@@ -94,6 +94,93 @@ def _fill_both_legs(book: ShadowBook, *, leg1_price: float = 75000.0, leg2_price
     book.consider_plan("005930", _snap(price=leg2_price), None, now=_NOW)   # leg2 fill
 
 
+# ───────────────────── DK-18 S1② 체결가 진실성(계획가 vs 관측가 · US SB-4 seen_above 파리티)
+
+def _entry_fills(tmp_path) -> list[dict]:
+    return [e["payload"] for e in _events(tmp_path) if e["event_type"] == "FILL"]
+
+
+def test_marketable_at_placement_leg1_fills_at_the_observed_price(tmp_path):
+    """등록 시점부터 marketable(관측가 74,000 < leg1 계획가 75,000) 이면 관측가로 체결한다.
+
+    재현(구 결함): 계획 등록 즉시 평가에서 ``price <= leg1.trigger_price`` 가 참이라 leg1 을 75,000 —
+    **시장에 프린트된 적 없는 가격** — 으로 매수했다. 진입 즉시 1,000원/주 가공 손실 + 허구 평단/MFE.
+    """
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=74_000.0), now=_NOW, atr=2000.0)
+    pos = _pos(book, "005930").position
+    assert pos.entry_price == 74_000.0                  # 관측가(구 거동은 75,000)
+    assert pos.high_water_price == 74_000.0             # MFE 도 계획가로 시딩되지 않는다
+    fill = _entry_fills(tmp_path)[0]
+    assert fill["price_krw"] == 74_000.0
+    assert fill["execution_condition"] == "MARKETABLE_LIMIT_AT_LAST"
+    assert fill["observed_price_krw"] == 74_000.0
+    assert fill["trigger_price_krw"] == 75_000.0        # 계획 좌표는 provenance 로 보존
+    assert fill["gap_through"] is True                  # 관측가 < 계획가 = 관통 표식
+
+
+def test_marketable_gap_through_fills_every_leg_at_the_observed_price(tmp_path):
+    """등록 시점 관측가가 두 leg 계획가 아래면 하위 leg 연쇄 체결도 전부 관측가다(계획가 날조 0)."""
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=71_500.0), now=_NOW, atr=2000.0)
+    pos = _pos(book, "005930").position
+    assert pos.entry_price == 71_500.0                  # 두 leg 가중평균도 관측가 하나
+    fills = _entry_fills(tmp_path)
+    assert [f["price_krw"] for f in fills] == [71_500.0, 71_500.0]
+    assert {f["execution_condition"] for f in fills} == {"MARKETABLE_LIMIT_AT_LAST"}
+
+
+def test_resting_touch_after_print_above_still_fills_at_the_plan_price(tmp_path):
+    """위->아래 관통(등록가 76,000 -> 75,000 터치)은 진짜 resting touch → 계획가 체결 유지(무회귀)."""
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
+    assert not _has_pos(book, "005930")                 # 76,000 에선 미체결(계획가 위)
+    book.consider_plan("005930", _snap(price=75_000.0), None, now=_NOW)
+    assert _pos(book, "005930").position.entry_price == 75_000.0
+    fill = _entry_fills(tmp_path)[0]
+    assert fill["execution_condition"] == "LIMIT_TOUCH"
+
+
+def test_resting_gap_through_keeps_plan_prices_for_both_legs(tmp_path):
+    """등록 후 두 leg 위에서 프린트된 뒤 갭 관통하면 두 leg 다 계획가 체결(구 gap-through 규약 보존)."""
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
+    book.consider_plan("005930", _snap(price=71_500.0), None, now=_NOW)
+    fills = _entry_fills(tmp_path)
+    assert [f["price_krw"] for f in fills] == [75_000.0, 72_000.0]
+    assert {f["execution_condition"] for f in fills} == {"LIMIT_TOUCH"}
+
+
+def test_seen_above_survives_restart(tmp_path):
+    """관통 판정은 book 왕복 대상 — 재기동 후에도 계획가 체결 자격이 유지된다."""
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
+    key = book.plan_keys()[0]
+    assert book.plans[key].seen_above_by_tranche == {1: True, 2: True}
+
+    restored = _book(tmp_path)
+    assert restored.plans[key].seen_above_by_tranche == {1: True, 2: True}
+    restored.consider_plan("005930", _snap(price=75_000.0), None, now=_NOW + timedelta(seconds=1))
+    assert _pos(restored, "005930").position.entry_price == 75_000.0
+
+
+def test_legacy_book_without_seen_above_restores_conservatively(tmp_path):
+    """구 book(키 부재)은 전 leg False 로 복원 — 관측되지 않은 관통을 가정해 계획가로 채우지 않는다."""
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
+    key = book.plan_keys()[0]
+
+    raw = json.loads((tmp_path / "shadow_book.json").read_text(encoding="utf-8"))
+    for rec in raw["plans"].values():
+        del rec["seen_above_by_tranche"]
+    (tmp_path / "shadow_book.json").write_text(json.dumps(raw), encoding="utf-8")
+
+    restored = _book(tmp_path)
+    assert restored.plans[key].seen_above_by_tranche == {}
+    restored.consider_plan("005930", _snap(price=74_000.0), None, now=_NOW + timedelta(seconds=1))
+    assert _pos(restored, "005930").position.entry_price == 74_000.0
+
+
 # ─────────────────────────────────────── 행 1: zone 유효 눌림 → 2-leg plan(단일 경로 비활성)
 def test_row1_zone_valid_pullback_creates_two_leg_plan(tmp_path):
     book = _book(tmp_path)

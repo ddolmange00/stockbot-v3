@@ -11,7 +11,9 @@ it through `raise_only`, so a falling high-water can never drag the stop down.
 `arm_breakeven_stop` closes a pre-TP1 leak: in INITIAL_RISK the stop never moves (breakeven is
 raised only AT TP1), so a position that ran to nearly +1R and gave it all back keeps its stop at
 entry-R and can become a full -1R loss. Once the max favorable excursion reaches `arm_r`, it raises
-the stop toward breakeven -- still raise-only clamped.
+the stop toward breakeven -- still raise-only clamped, and only while the lock level is still BELOW
+the current mark (DK-18 S1-3: a protective stop placed at or above the mark is not a "breakeven
+lock", it is a forced exit at a price worse than that level, booked under the BREAKEVEN label).
 """
 from __future__ import annotations
 
@@ -98,6 +100,16 @@ def trail_stop(
     return raise_only(current_stop, candidate)
 
 
+def breakeven_lock_level(entry_price: float, per_share_risk: float, lock_r: float) -> float:
+    """The stop level a breakeven arm locks in (``entry + lock_r * R``).
+
+    Single source of truth for that level: `arm_breakeven_stop` builds its candidate with it and
+    callers reuse it for their decision trace, so a traced level can never drift from the armed one.
+    Pure arithmetic -- input validation lives in `arm_breakeven_stop`.
+    """
+    return entry_price + lock_r * per_share_risk
+
+
 def arm_breakeven_stop(
     current_stop: float,
     entry_price: float,
@@ -105,6 +117,8 @@ def arm_breakeven_stop(
     mfe_r: float | None,
     arm_r: float,
     lock_r: float = 0.0,
+    *,
+    mark_price: float,
 ) -> float:
     """Pre-TP1 giveback protection: once the max favorable excursion reaches ``arm_r`` (in R), raise
     the stop to ``entry + lock_r*R`` (lock_r=0 -> breakeven), raise-only clamped. Closes the
@@ -113,9 +127,19 @@ def arm_breakeven_stop(
     caller wires it into the manage chain (BEFORE TP1, after the protective check) and emits
     TRAIL(reason=breakeven_armed) when it raises. See flow/09_position_management/plan.md §R2-c.
 
-    Contract: ``arm_r``/``lock_r`` (config) AND ``entry_price``/``per_share_risk`` (geometry) are
-    validated UNCONDITIONALLY -- a misconfiguration or corrupt R/entry fails loud on any call, not only
-    on ticks that carry MFE. ``mfe_r`` (data) is the current-tick-inclusive high-water excursion
+    ``mark_price`` (DK-18 S1-3, required keyword -- no silent bypass): the current tick mark. The arm
+    is DEFERRED (``current_stop`` returned unchanged) whenever the lock level is not strictly below
+    that mark. Rationale: a ladder's second fill lowers the average entry, which shrinks R, which can
+    push MFE_R past ``arm_r`` while the lock level (entry + lock_r*R) still sits ABOVE the market.
+    Arming there does not protect breakeven -- it guarantees an exit on the next tick at a price
+    WORSE than the lock level, booked as BREAKEVEN (the deterministic churn that burned US PAA on
+    2026-09-02). Deferring costs nothing: the plan stop keeps protecting the position and the arm
+    fires on any later tick whose mark clears the lock level. The raise-only invariant is untouched
+    -- deferring never lowers a stop, it only postpones a raise.
+
+    Contract: ``arm_r``/``lock_r`` (config) AND ``entry_price``/``per_share_risk``/``mark_price``
+    (geometry) are validated UNCONDITIONALLY -- a misconfiguration or a corrupt R/entry/mark fails
+    loud on any call, not only on ticks that carry MFE. ``mfe_r`` (data) is the current-tick-inclusive high-water excursion
     (>= 0; None when unavailable): a None mfe_r is a NO-OP (never raise a stop on absent data); a
     negative/non-finite mfe_r fails loud. lock_r is bounded to [0, arm_r]: < 0 would lock in a loss,
     > arm_r would place the stop above the excursion that armed it.
@@ -136,6 +160,13 @@ def arm_breakeven_stop(
     if type(per_share_risk) is bool or not isinstance(per_share_risk, (int, float)) \
             or not math.isfinite(per_share_risk) or per_share_risk <= 0:
         raise ValueError(f"per_share_risk must be a finite number > 0, got {per_share_risk!r}")
+    # mark_price gates WHERE an armed stop may be placed -> same fail-loud class as the geometry
+    # above. A non-finite/<=0 mark must never silently disable the guard (that would restore the
+    # exact defect this parameter closes).
+    if type(mark_price) is bool or not isinstance(mark_price, (int, float)) or (
+        not math.isfinite(mark_price) or mark_price <= 0
+    ):
+        raise ValueError(f"mark_price must be a finite number > 0, got {mark_price!r}")
 
     # Data: absent excursion -> no-op (never arm on missing data); present-but-invalid -> fail loud.
     if mfe_r is None:
@@ -145,7 +176,9 @@ def arm_breakeven_stop(
 
     if mfe_r < arm_r:
         return current_stop  # excursion has not reached the arming threshold yet
-    candidate = entry_price + lock_r * per_share_risk
+    candidate = breakeven_lock_level(entry_price, per_share_risk, lock_r)
+    if candidate >= mark_price:
+        return current_stop  # lock level not below the mark -> defer this tick (see docstring)
     return raise_only(current_stop, candidate)
 
 

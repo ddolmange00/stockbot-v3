@@ -245,6 +245,55 @@ def test_arm_is_raise_only_when_stop_already_above_breakeven():
     assert r.new_stop_loss == 70_500.0
 
 
+def test_arm_defers_when_lock_level_is_at_or_above_the_mark():
+    """DK-18 S1-3 재현: MFE 문턱은 넘었지만 잠금 레벨(entry 70,000)이 현재 마크(69,800) **위**다.
+
+    구 거동 = 스톱을 70,000 으로 arm -> 다음 틱 즉시 stop_hit(시장가보다 나쁜 가격의 강제 청산을
+    BREAKEVEN 으로 라벨). 신 거동 = 이번 틱 arm 보류(스톱 불변·계획 스톱이 계속 보호)이고 보류
+    사유가 결정 원장에 남는다.
+    """
+    r = PositionManager().manage(
+        _pos(high_water_price=70_500.0), _tick(69_800.0),  # MFE 0.5R >= arm_r 0.35
+    )
+    assert r.action == PositionAction.HOLD
+    assert r.new_stop_loss == _STOP0                       # arm 보류 = 스톱 불변(인하 아님)
+    assert r.new_state == PositionState.INITIAL_RISK
+    alt = {x.decision_key: x for x in r.reviewed_alternatives}["breakeven_protection"]
+    assert alt.rejection_reason == "breakeven_lock_not_below_mark"
+    assert alt.facts["lock_level"] == _ENTRY
+    assert alt.facts["last_price"] == 69_800.0
+
+
+def test_arm_fires_once_the_mark_recovers_above_the_lock_level():
+    # 보류는 취소가 아니다: 마크가 잠금 레벨 위로 회복하면 같은 기하에서 정상 arm 된다.
+    r = PositionManager().manage(
+        _pos(high_water_price=70_500.0), _tick(70_100.0),
+    )
+    assert r.action == PositionAction.TRAIL
+    assert r.reason == "breakeven_armed"
+    assert r.new_stop_loss == _ENTRY
+
+
+def test_ladder_second_fill_average_drop_no_longer_arms_a_stop_above_the_market():
+    """사다리 2차 체결 기하(DK-18 S1-3 원 실사고 형상).
+
+    leg1 10,000 / leg2 9,500 동수량 -> 평단 9,750 · plan_stop 9,400 -> R = 350. 실제 고점 10,000 이면
+    MFE_R = 0.714 >= arm_r 0.35 라 arm 문턱을 넘지만, lock_r 0.35 의 잠금 레벨 9,872.5 는 현재 마크
+    9,600 보다 위다 -> 보류. 구 거동은 여기서 시장가 위에 스톱을 세워 다음 틱 BREAKEVEN 강제손실을 냈다.
+    """
+    pm = PositionManager(ManageParams(arm_r=0.35, lock_r=0.35))
+    pos = _pos(
+        entry_price=9_750.0, initial_stop=9_400.0, per_share_risk=350.0,
+        current_stop=9_400.0, high_water_price=10_000.0,
+    )
+    r = pm.manage(pos, _tick(9_600.0))
+    assert r.action == PositionAction.HOLD
+    assert r.new_stop_loss == 9_400.0
+    alt = {x.decision_key: x for x in r.reviewed_alternatives}["breakeven_protection"]
+    assert alt.rejection_reason == "breakeven_lock_not_below_mark"
+    assert alt.facts["lock_level"] == pytest.approx(9_872.5)
+
+
 def test_arm_lock_r_locks_partial_profit():
     # lock_r 0.5, arm_r 0.75: +0.9R 에서 스톱을 entry+0.5R = 70500 으로 상향(부분 이익 고정).
     pm = PositionManager(ManageParams(arm_r=0.75, lock_r=0.5))

@@ -13,9 +13,14 @@ env(us_scan_runner 동형 해석·전부 운용 파라미터·shadow 조정 대�
 
 거동: 최신 US 후보 파일(candidate.v1)을 파싱해 시드 매칭 시나리오를 등록(심볼당 1계획·D-day 유효)
 → tick 마다 활성 심볼(현재가 필요한 pending+open)만 KIS 현재가 폴링(rate 페이싱 = client limiter)
-→ fill/manage 평가 → book atomic 영속 + TradeEvent 원장. **진입 fill 은 REGULAR 세션에서만**
-평가(관측가가 정규장 가격일 때만 limit touch 의미 — 시간외 = 관측만·전역 research §12 v1 권고),
-청산 평가는 세션 무관(EXIT-always 불변식 KR 동형·단 shadow 라 가격 관측이 있을 때만).
+→ fill/manage 평가 → book atomic 영속 + TradeEvent 원장. **진입 fill 도 관리·청산 평가도 REGULAR
+세션에서만** 한다(관측가가 정규장 가격일 때만 limit touch·스톱 체결의 의미가 있다 — 시간외 =
+관측만·전역 research §12 v1 권고). 후자는 DK-18 S1(2026-09-02 PBA 실사고 — 19:17 ET 시간외 프린트
+45.0 이 205주를 STOP_MARKET_EXIT · 그날 정규장 저가 48.44 · net -$788.75)로 KR SH-10
+(``is_kr_manage_session``) 파리티가 됐다: 시간외 폴은 mark 만 갱신하고 관리 격자는 다음 REGULAR
+첫 틱으로 유예하며, 유예 사실을 ``summary["manage_deferred"]`` + ``us_shadow_manage_deferred_
+off_session`` 로그로 각인한다(조용한 무평가 금지). 계획 무효화 reap 만 세션 무관(취소는 가격을
+날조하지 않는다).
 
 관리는 전량청산 하나가 아니라 KR 파리티 사다리다(G8 — 규칙·우선순위 SSOT =
 ``us_trade.manage.us_shadow_book.UsShadowBook._manage_open_position``): TP1/TP2 부분익절 · 본전
@@ -24,7 +29,7 @@ env(us_scan_runner 동형 해석·전부 운용 파라미터·shadow 조정 대�
 tick 에 걸쳐 여러 번 등장할 수 있고, 그 심볼은 잔량 관리를 위해 계속 폴링 대상이다). 비교 arm 3종은
 같은 book 클래스를 쓰므로 관리 규칙이 자동으로 동일하다(arm 별 분기 없음 = 대칭 유지).
 
-신규 진입 보류 게이트 2종(보수화 전용 — 등록·사다리 체결만 멈추고 관리·청산은 계속):
+신규 진입 보류 게이트 2종(보수화 전용 — 등록·사다리 체결만 멈추고 정규장 관리·청산은 계속):
   * kill switch(G9) — US state root ``kill_switch.json`` 매 틱 재읽기(주문 러너와 같은 파일·
     손상 = fail-safe ACTIVE).
   * 이벤트 임박(G10) — 오늘/내일(KST) 주요 미 경제지표 발표(us_market_brief 캐시 3상 판독:
@@ -392,19 +397,27 @@ def run_tick(
     fill/manage → persist. 보류 사유는 ``summary["entry_gate"]`` 로 돌려준다."""
     trading_date = market_trading_date("US", now)
     phase = us_phase(now, calendar)
+    # 세션 판정 SSOT 는 이 한 줄이다(phase 산출 = us_market_clock.us_phase 1지점). 진입 체결
+    # (fills_enabled)·관리/청산(manage_enabled)·stale 강제청산이 전부 여기서 파생돼 이원화가 없다.
+    # DK-18 S1: PRE/AFTER/CLOSED = 관리 창 닫힘(실 브로커 STOP 은 정규장에서만 활성).
+    session_open = phase is UsSessionPhase.REGULAR
     now_iso = now.astimezone(UTC).isoformat()
     summary: dict = {"trading_date": trading_date, "phase": str(phase),
                      "registered": 0, "fills": [], "exits": [], "reaped": [],
                      # rejects = 발화하지 않은 관리 단의 사유 영수증(UsTickReport.rejects·S3-10)
                      # failed/failed_symbols = 권위 book 의 심볼 단위 실패(S2-2 — 비교 arm 과 대칭)
                      "rejects": [], "failed": 0, "failed_symbols": [],
-                     "entry_denies": [],
+                     # manage_deferred = 정규장 밖 관측이라 관리 격자를 평가하지 않고 mark 만
+                     # 갱신한 보유 심볼(DK-18 S1 — 조용한 무평가 금지·다음 REGULAR 틱이 판정)
+                     "manage_deferred": [], "entry_denies": [],
                      "approval_gaps": {}, "comparison": {},
                      "watchlist": {"promoted": 0, "removed": 0, "failed": 0}}
 
     # ── 신규 진입 게이트(G9 kill = 보류 · G10 이벤트 임박 = 사이징 다이얼) ─────────────
     # 모든 채널은 **보수화 방향 전용**이다: 보유 관리·청산(stop/target/time-stop/stale 강제청산)과
-    # 계획 무효화 reap 은 어떤 게이트로도 멈추지 않는다(EXIT-always 불변식).
+    # 계획 무효화 reap 은 이 **진입** 게이트들로는 멈추지 않는다(EXIT-always 불변식 — 진입 보류가
+    # 보호를 끄지 않는다). 관리·청산을 유일하게 유예하는 축은 진입 게이트가 아니라 세션 창
+    # (session_open — DK-18 S1)이고, 그것은 "닫힌 창에는 체결시킬 프린트가 없다"는 사실이다.
     #   * kill = US state root 의 kill_switch.json 매 틱 재읽기(외부 flip 관측·손상/판독불가 =
     #     fail-safe ACTIVE). 안전 불변식 — 전면 보류 유지, 다이얼 대상 아님.
     #   * event_soon = 오늘/내일(KST) 주요 미 경제지표 발표(us_market_brief 캐시 직독·3상 판독).
@@ -449,7 +462,7 @@ def run_tick(
         # 대신 아래 quote 평가에서 실제 limit touch가 확인된 armed 기회만 별도 entry_deny 원장에
         # 남긴다. 이렇게 해야 전역 hold 자체와 실제 막힌 기회를 구분하면서 체결 계약도 오염하지 않는다.
         logger.warning(
-            "us_shadow: 신규 진입 보류 (%s) — 관리·청산은 계속", ",".join(entry_holds),
+            "us_shadow: 신규 진입 보류 (%s) — 정규장 관리·청산은 계속", ",".join(entry_holds),
         )
     elif event_dial_active:
         logger.info(
@@ -601,33 +614,38 @@ def run_tick(
 
     # stale 포지션 강제청산(검수 F4): N 세션 무시세(거래정지/상폐) = 마지막 실측가 청산·태깅 —
     # 패자가 장부에서 조용히 증발하는 생존편향 sink 차단.
+    # DK-18 S1: 이것도 합성 청산이므로 **정규장에서만** 평가한다(KR SH-10 이 stale-reap 을 관리
+    # 창 안에 두는 것과 동형). 시간외에 돌면 정규장에 없던 시각·가격의 청산이 원장에 들어간다 —
+    # 유예된 stale 은 사라지지 않고 다음 REGULAR 틱이 같은 기준으로 판정한다.
     held_fn = _sessions_held_factory(calendar)
-    stale_closed = book.force_close_stale(
-        current_trading_date=trading_date,
-        sessions_since_fn=held_fn,
-        max_stale_sessions=env_int(settings, "US_SHADOW_STALE_SESSIONS", 3),
-        now_iso=now_iso,
-    )
-    summary["exits"].extend(f"{s} stale_forced" for s in stale_closed)
-    for runtime in comparison_runtimes:
-        arm_summary = summary["comparison"][runtime.arm.value]
-        try:
-            closed = runtime.book.force_close_stale(
-                current_trading_date=trading_date,
-                sessions_since_fn=held_fn,
-                max_stale_sessions=env_int(settings, "US_SHADOW_STALE_SESSIONS", 3),
-                now_iso=now_iso,
-            )
-            arm_summary["exits"].extend(f"{symbol} stale_forced" for symbol in closed)
-        except Exception as exc:
-            arm_summary["failed"] += 1
-            logger.warning("us_shadow comparison stale-close failed arm=%s: %s", runtime.arm, exc)
+    if session_open:
+        stale_closed = book.force_close_stale(
+            current_trading_date=trading_date,
+            sessions_since_fn=held_fn,
+            max_stale_sessions=env_int(settings, "US_SHADOW_STALE_SESSIONS", 3),
+            now_iso=now_iso,
+        )
+        summary["exits"].extend(f"{s} stale_forced" for s in stale_closed)
+        for runtime in comparison_runtimes:
+            arm_summary = summary["comparison"][runtime.arm.value]
+            try:
+                closed = runtime.book.force_close_stale(
+                    current_trading_date=trading_date,
+                    sessions_since_fn=held_fn,
+                    max_stale_sessions=env_int(settings, "US_SHADOW_STALE_SESSIONS", 3),
+                    now_iso=now_iso,
+                )
+                arm_summary["exits"].extend(f"{symbol} stale_forced" for symbol in closed)
+            except Exception as exc:
+                arm_summary["failed"] += 1
+                logger.warning(
+                    "us_shadow comparison stale-close failed arm=%s: %s", runtime.arm, exc,
+                )
 
-    # 활성 심볼 폴링 — 진입 fill 은 REGULAR 세션만(검수 S2), 청산 평가는 항상.
+    # 활성 심볼 폴링 — 진입 fill 도 관리·청산 평가도 REGULAR 세션만(DK-18 S1·검수 S2).
     # 세션 게이트(session_open)와 진입 보류 게이트(G9/G10)는 분리한다: 보류 중에도 정규장이면
     # pending 심볼을 계속 폴링해야 **계획 무효화 reap**(stop 관통 = 취소·보수)이 살아 있다.
-    # 시간외에는 기존대로 보유 포지션 있는 심볼만 폴링(쿼트 예산).
-    session_open = phase is UsSessionPhase.REGULAR
+    # 시간외에는 기존대로 보유 포지션 있는 심볼만 폴링(쿼트 예산) — 그 폴은 mark 갱신 전용이다.
     fills_enabled = session_open and new_entries_allowed
     active_by_book: dict[str, set[str]] = {
         "LLM_SELECTED": {p.symbol for p in book.pending} | set(book.positions),
@@ -662,6 +680,7 @@ def run_tick(
         quote = fetch_us_quote(client, symbol)
         if quote is None:
             continue
+        manage_deferred = False   # 이 심볼의 어느 book 이든 관리 격자를 유예했는가(DK-18 S1)
         if symbol in active_by_book["LLM_SELECTED"]:
             # 심볼 단위 격리(safety-auditor S2-2): 비교 arm 은 이미 try/except 였는데 **권위 book 만**
             # 무방비라, 한 심볼의 예외가 같은 tick 의 남은 심볼 청산 평가와 tick 말 persist 를 통째로
@@ -672,6 +691,7 @@ def run_tick(
                     now_iso=now_iso, trading_date=trading_date,
                     sessions_held_fn=held_fn, excd=quote.excd,
                     fills_enabled=fills_enabled,
+                    manage_enabled=session_open,
                     entry_hold_active=session_open and bool(entry_holds),
                     live_swing_low=management_swings.get(symbol),
                 )
@@ -694,6 +714,7 @@ def run_tick(
                     comparison_arm="LLM_SELECTED",
                 ))
                 invalidated_symbols.update(report.invalidated_symbols)
+                manage_deferred = manage_deferred or bool(report.manage_deferred)
         for runtime in comparison_runtimes:
             if symbol not in active_by_book[runtime.arm.value]:
                 continue
@@ -704,9 +725,11 @@ def run_tick(
                     now_iso=now_iso, trading_date=trading_date,
                     sessions_held_fn=held_fn, excd=quote.excd,
                     fills_enabled=fills_enabled,
+                    manage_enabled=session_open,
                     entry_hold_active=session_open and bool(entry_holds),
                     live_swing_low=management_swings.get(symbol),
                 )
+                manage_deferred = manage_deferred or bool(report.manage_deferred)
                 arm_summary["fills"].extend(report.fills)
                 arm_summary["exits"].extend(report.exits)
                 arm_summary["reaped"].extend(report.reaped)
@@ -722,6 +745,13 @@ def run_tick(
             except Exception as exc:
                 arm_summary["failed"] += 1
                 logger.warning("us_shadow comparison quote failed arm=%s: %s", runtime.arm, exc)
+        if manage_deferred:
+            # 조용한 무평가 금지: 무엇을·어느 phase 에서·어떤 mark 로 유예했는지 각인한다.
+            summary["manage_deferred"].append(symbol)
+            logger.info(
+                "us_shadow_manage_deferred_off_session symbol=%s phase=%s mark=%.4f",
+                symbol, phase, quote.last,
+            )
     summary["watchlist"] = _curate_scenario_watchlist(
         book,
         expired_unfilled=expired_unfilled,
@@ -830,6 +860,7 @@ def run_loop(
         )
         holds = summary["entry_gate"]["holds"]
         _mult = summary["entry_gate"].get("entry_size_mult", 1.0)
+        _deferred = summary["manage_deferred"]
         print(
             f"[us-shadow] {summary['trading_date']} phase={summary['phase']} "
             f"{'entry_hold=' + ','.join(holds) + ' ' if holds else ''}"
@@ -837,8 +868,10 @@ def run_loop(
             f"registered={summary['registered']} pending={len(book.pending)} "
             f"open={len(book.positions)} fills={summary['fills']} exits={summary['exits']} "
             f"reaped={summary['reaped']} "
-            # 조용한 0 금지: 무발화 사유(rejects)와 심볼 단위 실패(failed)를 있을 때만 각인한다.
+            # 조용한 0 금지: 무발화 사유(rejects)·정규장 밖 관리 유예(manage_deferred)·심볼 단위
+            # 실패(failed)를 있을 때만 각인한다.
             f"{'rejects=' + str(summary['rejects']) + ' ' if summary['rejects'] else ''}"
+            f"{'manage_deferred=' + str(_deferred) + ' ' if _deferred else ''}"
             f"{'entry_denies=' + str(summary['entry_denies']) + ' ' if summary['entry_denies'] else ''}"
             f"{'failed=' + str(summary['failed_symbols']) + ' ' if summary['failed'] else ''}"
             f"net_total=${book.realized_net_usd_total:,.2f}"

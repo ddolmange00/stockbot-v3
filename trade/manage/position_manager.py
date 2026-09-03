@@ -99,6 +99,7 @@ from trade.manage.rescenario import (
 )
 from trade.manage.stop_manager import (
     arm_breakeven_stop,
+    breakeven_lock_level,
     breakeven_stop,
     pyramid_new_stop,
     trail_stop,
@@ -391,10 +392,14 @@ class PositionManager:
         # raise only) → PositionAction.TRAIL / reason="breakeven_armed". mfe_r uses only values already
         # computed (new_high, entry, r) — no new feed/IO. r > 0 by Position 계약; new_high >= entry so
         # mfe_r >= 0 (arm_breakeven_stop's contract).
+        # DK-18 S1-3: mark_price=price 를 넘겨 "잠금 레벨이 현재 마크 아래일 때만 arm" 가드를 태운다.
+        # 가드는 순수 함수(stop_manager)가 소유하고 여기서는 그 판정을 소비만 한다(이원화 금지). 문턱은
+        # 넘었는데 arm 이 안 된 틱은 전용 사유로 결정 원장·로그에 남긴다(무성 보류 금지).
+        _breakeven_traced = False
         if position.state == PositionState.INITIAL_RISK and price < tp1_price:
             mfe_r = (new_high - entry) / r
             armed = arm_breakeven_stop(
-                position.current_stop, entry, r, mfe_r, eff_arm_r, p.lock_r,
+                position.current_stop, entry, r, mfe_r, eff_arm_r, p.lock_r, mark_price=price,
             )
             if armed > position.current_stop:
                 return self._result(
@@ -403,11 +408,30 @@ class PositionManager:
                     new_qty=position.qty_open, new_high=new_high,
                     new_state=PositionState.INITIAL_RISK, last_price=price,
                 )
-        self._reject(
-            "breakeven_protection", PositionAction.TRAIL, "breakeven_raise_gate_not_met",
-            state=position.state.value, last_price=price, tp1_price=tp1_price,
-            current_stop=position.current_stop,
-        )
+            if mfe_r >= eff_arm_r:
+                # 문턱 도달했는데 미상향 = 잠금 레벨이 마크 이상(보류) 또는 이미 그 위 스톱(무해).
+                # 사다리 2차 체결로 평단이 내려가 R 이 줄면 여기 걸린다 — 마크 **위** 본전 스톱을 세워
+                # 다음 틱 BREAKEVEN 강제손실을 내던 경로를 대체하는 정직 보류다(스톱은 계획 스톱이
+                # 계속 보호하고, 마크가 잠금 레벨을 회복하면 이후 틱에서 정상 arm 된다).
+                _lock_level = breakeven_lock_level(entry, r, p.lock_r)
+                self._reject(
+                    "breakeven_protection", PositionAction.TRAIL, "breakeven_lock_not_below_mark",
+                    state=position.state.value, last_price=price, tp1_price=tp1_price,
+                    current_stop=position.current_stop, mfe_r=round(mfe_r, 6), arm_r=eff_arm_r,
+                    lock_level=_lock_level,
+                )
+                log.info(
+                    "breakeven_arm_deferred",
+                    extra={"symbol": position.symbol, "last_price": price,
+                           "lock_level": _lock_level, "mfe_r": round(mfe_r, 6)},
+                )
+                _breakeven_traced = True  # 같은 decision_key 에 모순된 사유 2건을 남기지 않는다
+        if not _breakeven_traced:
+            self._reject(
+                "breakeven_protection", PositionAction.TRAIL, "breakeven_raise_gate_not_met",
+                state=position.state.value, last_price=price, tp1_price=tp1_price,
+                current_stop=position.current_stop,
+            )
 
         # 4. TP1: partial out + raise stop to breakeven (#16/#17 eff_tp* 사용).
         if position.state == PositionState.INITIAL_RISK:

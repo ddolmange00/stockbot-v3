@@ -29,6 +29,12 @@ stop" 두 모양으로만 쌓여 KR(TP1 부분익절·본전 래칫·트레일)�
 한 틱 = 한 단(KR position_manager.py:55). 스톱 판정이 항상 먼저라 같은 폴에서 stop 과 상단 좌표가
 함께 관통돼도 보호가 이긴다(KR position_manager.py:56-58 동일 관례).
 
+**관리 창(DK-18 S1 — 2026-09-02 PBA 시간외 오청산 수리)**: 이 격자 전체는 **정규장에서만** 돈다
+(``on_quote(manage_enabled=...)`` — KR ``is_kr_manage_session``/SH-10 의 US 사본). 시간외 관측은
+mark 만 갱신하고 판정은 다음 REGULAR 첫 틱으로 유예한다. 실사고: 19:17 ET 프린트 45.0 이 205주를
+STOP_MARKET_EXIT 시켜 net -$788.75(-8.95R) 를 남겼는데 그날 정규장 저가는 48.44 였다 — 실계좌
+STOP 주문은 그 시각에 활성이 아니라 그 체결은 존재할 수 없다.
+
 **폴링 해상도 정직성(낙관 편향 금지)**: 이 책은 폴 관측가만 본다 — 폴 사이의 고가/저가는 **관측되지
 않는다**. 따라서 ``mfe_price`` 는 진짜 고점의 하한이고, 그것을 쓰는 트레일 스톱은 실제보다 **낮게**
 잡힌다(= 더 늦게 청산 = 되돌림을 더 많이 먹음 = 보수 방향). US 스캔이 완료 일봉에서 동결한
@@ -255,6 +261,9 @@ class UsTickReport:
     # entry_deny 원장으로 옮기며, 시간외 fills_disabled는 이 목록에 넣지 않는다.
     held_entries: list[UsPendingLeg] = field(default_factory=list)
     invalidated_symbols: set[str] = field(default_factory=set)
+    # DK-18 S1: 정규장 밖 관측이라 관리 격자를 평가하지 않고 mark 만 갱신한 보유 심볼. 조용한
+    # 무평가는 "관리할 것이 없었다"와 구분되지 않으므로 러너가 phase·mark 와 함께 로그로 각인한다.
+    manage_deferred: list[str] = field(default_factory=list)
 
 
 class UsShadowBook:
@@ -282,10 +291,11 @@ class UsShadowBook:
         self.positions: dict[str, UsShadowPosition] = {}   # symbol -> position (v1 단일 sleeve)
         self.realized_net_usd_total: float = 0.0
         # SB-4 churn 수리(2026-09-03): 계획 소비 원장 — plan_id → 소비된 trading_date.
-        # "계획 1회 실행"(KR KP-5b 파리티): 첫 leg 체결 순간 plan 이 소비되고, 그 포지션이 닫힌 뒤
-        # 같은 plan_id 가 재등록·재진입하지 못한다. 실사고(2026-09-02 PAA): 스톱아웃 → ~10초 뒤
-        # 같은 계획 재진입이 5회 반복돼 -$754.66 churn — busy(pending+open) 검사만으로는 청산
-        # 직후가 무방비였다. plan_id 가 날짜 스코프라 다음 거래일 새 계획은 자연히 영향 없다.
+        # "계획 1회 실행"(KR KP-5b 파리티). 소비 경로는 2개다: ①첫 leg 체결(:meth:`on_quote`
+        # step 2) ②plan_stop 관통 무효화 reap(step 1 · DK-18 S1). 어느 쪽이든 그 거래일에 같은
+        # plan_id 가 재등록·재진입하지 못한다. 실사고(2026-09-02 PAA): 스톱아웃 → ~10초 뒤 같은
+        # 계획 재진입이 5회 반복돼 -$754.66 churn — busy(pending+open) 검사만으로는 청산 직후와
+        # 무효화 직후가 무방비였다. plan_id 가 날짜 스코프라 다음 거래일 새 계획은 영향 없다.
         self.consumed_plan_ids: dict[str, str] = {}
         # 원장 emit 버퍼 + 변이 경계(emit-after-persist — :meth:`_commit` docstring).
         self._pending_events: list[TradeEvent] = []
@@ -439,8 +449,9 @@ class UsShadowBook:
         for sc in scenarios:
             if sc.symbol in busy:
                 continue
-            # SB-4 churn 수리: 이미 실행(첫 leg 체결)된 계획은 재등록 금지 — "계획 1회 실행".
-            # busy 만으로는 청산 직후 같은 계획이 ~10초 만에 재진입했다(2026-09-02 PAA 5회 churn).
+            # SB-4 churn 수리: 이미 소비된 계획(첫 leg 체결 또는 plan_stop 관통 무효화 — DK-18 S1)
+            # 은 재등록 금지 = "계획 1회 실행". busy 만으로는 청산 직후·무효화 직후 같은 계획이
+            # ~10초 만에 재등록·재진입했다(2026-09-02 PAA 5회 churn).
             if sc.plan.plan_id in self.consumed_plan_ids:
                 log.info("register skip (plan consumed) %s %s", sc.symbol, sc.plan.plan_id)
                 continue
@@ -597,6 +608,7 @@ class UsShadowBook:
         sessions_held_fn: Callable[[str, str], int] | None = None,
         excd: str | None = None,
         fills_enabled: bool = True,
+        manage_enabled: bool = True,
         entry_hold_active: bool = False,
         live_swing_low: float | None = None,
     ) -> UsTickReport:
@@ -605,9 +617,24 @@ class UsShadowBook:
 
         ``fills_enabled`` (검수 S2): 진입 touch-fill 게이트 — 러너가 REGULAR 세션이고 **신규 진입
         보류가 없을 때만** True 를 준다(시간외 관측가로 leg 를 채우면 net-R 낙관 왜곡 / 보류 =
-        kill switch·이벤트 임박, us_shadow_runner.run_tick). 청산 평가(step 3)는 이 플래그와
-        무관하게 항상 수행(EXIT-always 불변식). plan invalidation reap(step 1)도 항상 — 취소는
-        진입이 아니고, 죽은 thesis 를 세션 밖이라고 살려두지 않는다.
+        kill switch·이벤트 임박, us_shadow_runner.run_tick).
+
+        ``manage_enabled`` (DK-18 S1, 2026-09-02 PBA 시간외 오청산 수리): 관리 격자(스톱 체결·
+        target·TP 부분익절·본전/트레일 스톱 상향·time-stop)는 **정규장(REGULAR)에서만** 평가한다.
+        러너가 ``phase is UsSessionPhase.REGULAR`` 하나로 이 값과 ``fills_enabled`` 를 함께
+        파생시킨다(phase 판정 SSOT = ``us_trade.observe.us_market_clock.us_phase`` 1지점).
+        근거는 KR SH-10(``is_kr_manage_session``·observe_loop ``_run_shadow_step`` 조기 반환)과
+        같다: 실 브로커 STOP 은 정규장에서만 활성이고, 시간외 얇은 프린트로 섀도우 스톱을
+        체결시키면 **정규장에 존재한 적 없는 가격**이 원장에 들어간다(실사고: 19:17 ET 프린트
+        45.0 으로 205주 STOP_MARKET_EXIT · 그날 정규장 저가 48.44 · net -$788.75 · -8.95R).
+        장외 관측을 버리지는 않는다 — 보유 포지션의 mark(``last_price``·``last_quote_trading_date``)
+        는 갱신하고 심볼을 ``report.manage_deferred`` 로 돌려준다(러너가 phase 와 함께 로그 각인).
+        excursion(``mfe_price``/``mae_price``)과 구조 트레일 입력은 갱신하지 않는다: 정규장 밖
+        고점이 트레일 바닥을 올리면 다음 정규장 첫 틱이 **시장에 없던 고점** 때문에 잘린다.
+        관리 창이 닫히면 진입 창도 반드시 닫힌다(KR 상위집합 관계) — 아래에서 구조로 강제한다.
+
+        plan invalidation reap(step 1)은 세션과 무관하게 항상 — 취소는 진입이 아니고(가격을
+        날조하지 않는다), 죽은 thesis 를 세션 밖이라고 살려두지 않는다.
 
         ``entry_hold_active`` 는 정규장 gate hold와 단순 시간외를 구분한다. True이고 limit가 실제
         touch되면 ``held_entries``에 원 계획 leg를 남겨 러너가 armed-but-denied 원장을 쓴다.
@@ -619,6 +646,11 @@ class UsShadowBook:
         if not (math.isfinite(last) and last > 0):
             return report  # 쓰레기 가격에 행동 금지(날조 fill/청산 차단)
 
+        # 진입 게이트는 관리 창의 부분집합이다(KR ``is_kr_continuous_session`` ⊂
+        # ``is_kr_manage_session``). 호출자가 manage 만 내리고 fills 를 켜둔 조합으로 시간외
+        # 체결이 새지 않게 여기서 종속을 구조로 고정한다.
+        fills_enabled = fills_enabled and manage_enabled
+
         with self._transaction():
             # 1) 계획 무효화: 가격이 plan_stop 관통 → 그 plan 의 pending 전부 reap(shared 결정 로직)
             for p in [p for p in self.pending if p.symbol == symbol]:
@@ -629,6 +661,18 @@ class UsShadowBook:
                         q for q in self.pending
                         if not (q.plan_id == p.plan_id and q.symbol == symbol)
                     ]
+                    # DK-18 S1: 무효화 reap 도 "계획 1회 실행"의 소비다. 체결이 없어 소비 원장에
+                    # 안 들어가면 busy(pending+positions)까지 풀려, 다음 등록 루프(~10초)가 같은
+                    # plan_id 를 재등록하고 회복 프린트에서 다시 체결된다 — 그 진입은 관통으로
+                    # 죽은 thesis 를 되살리는 데다, 스톱이 현재가 바로 아래라 계획 R 의 수십분의
+                    # 1 리스크로 계획 전량 수량이 들어가는 사이징 붕괴다(실 probe: 평단 96.82 /
+                    # 스톱 96.80 · 204주). 값은 첫 체결 경로와 같은 trading_date 이므로
+                    # ``reap_expired_pending`` 의 D-day 정리 계약이 그대로 적용된다.
+                    self.consumed_plan_ids[p.plan_id] = trading_date
+                    log.info(
+                        "us_shadow plan consumed by invalidation %s %s plan_stop=%.4f last=%.4f",
+                        symbol, p.plan_id, p.plan_stop, last,
+                    )
                     report.reaped.append(f"{symbol} plan_invalidated@{last}")
                     report.invalidated_symbols.add(symbol)
                     self._dirty = True
@@ -663,9 +707,17 @@ class UsShadowBook:
                     self.pending.remove(p)
                     report.fills.append(f"{symbol} leg{p.leg_index}@{fill_price}")
 
-            # 3) manage: 오픈 포지션 — KR 우선순위 격자 미러(_manage_open_position docstring)
+            # 3) manage: 오픈 포지션 — KR 우선순위 격자 미러(_manage_open_position docstring).
+            #    정규장 밖(manage_enabled=False)이면 mark 만 갱신하고 격자는 유예한다(DK-18 S1 —
+            #    본 메서드 docstring). 유예된 관통은 사라지지 않고 다음 REGULAR 첫 틱이 **그 시점
+            #    관측가**로 평가한다(갭 관통이면 그 가격에 체결 = 실계좌와 같은 정직한 모양).
             pos = self.positions.get(symbol)
-            if pos is not None:
+            if pos is not None and not manage_enabled:
+                pos.last_price = last
+                pos.last_quote_trading_date = trading_date
+                self._dirty = True   # 관측 mark 갱신도 stale 판정 축이라 영속 대상이다
+                report.manage_deferred.append(symbol)
+            elif pos is not None:
                 pos.mfe_price = max(pos.mfe_price, last)
                 pos.mae_price = min(pos.mae_price or last, last)
                 pos.last_price = last
@@ -764,8 +816,9 @@ class UsShadowBook:
             #       손실을 BREAKEVEN 이라 라벨하는 것이다. 현재가가 잠금 레벨을 회복하면 다음
             #       틱들에서 정상 arm 된다(계획 스톱은 그동안 계속 보호). 구 주석은 이를 "KR
             #       파리티 성질(결함 아님)"로 두었으나 재진입 루프와 결합해 churn 을 만들었다 —
-            #       KR 의 동형 좌표(shadow_lifecycle ``max(high_water, leg_price)`` + arm)는 동류
-            #       잠재 결함으로 별도 등재(소유 분리·KR 은 이번에 무변경).
+            #       KR 의 동형 좌표는 DK-18 S1②③(2026-09-03)에서 닫혔다: ``shadow_lifecycle.
+            #       honest_leg_fill``(seen_above 파리티 — 위->아래 관통 touch 만 계획가 체결)과
+            #       ``stop_manager.arm_breakeven_stop(mark_price=...)`` 가드가 같은 규율을 강제한다.
             if pos.state == US_STATE_INITIAL_RISK and last < tp1_price:
                 mfe_r = (pos.mfe_price - pos.avg_price) / r
                 lock_level = pos.avg_price + US_LOCK_R * r

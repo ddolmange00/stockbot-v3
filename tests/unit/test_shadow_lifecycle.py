@@ -249,6 +249,38 @@ def test_upper_limit_lock_arms_durable_entry_without_claiming_fill(tmp_path):
     assert fills[0]["payload"]["price_krw"] == 92000.0
 
 
+def test_loose_immediate_leg_fills_at_the_observed_price_not_the_tick_rounded_plan(tmp_path):
+    """DK-18 S1② 재현(loose IMMEDIATE 1차): 계획가는 호가 정렬로 관측가 **위**로 반올림될 수 있다.
+
+    ``build_loose_tranche_plan`` 은 leg1 을 ``round_to_kr_tick(관측가, "nearest")`` 로 놓는다 —
+    72,651 관측가는 72,700 계획가가 된다. 구 코드는 그 72,700 으로 매수했다(시장에 프린트된 적 없는
+    가격 · 주당 49원 가공 손실). 지금은 IMMEDIATE leg 이라 관측가로 체결한다.
+    """
+    from trade.shared.quant.risk_sizer import SizingParams
+
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams())
+    candidate = replace(
+        _cand(),
+        key_levels=KeyLevels(
+            orb_high=73_000.0, support=71_800.0, prior_low=71_200.0,
+            resistance=80_000.0,
+        ),
+    )
+    assert book.consider_loose_plan_entry(
+        candidate, _snap(price=72_651.0), now=_NOW, tranche_fraction=1.0 / 3.0,
+        atr=1_000.0, setup_playbook="INTRADAY_ORB",
+    )
+    plan = next(iter(book.plans.values())).plan
+    assert plan.legs[0].trigger_price == 72_700.0        # 계획 좌표는 정렬가 그대로
+    pos = _pos(book, "005930").position
+    assert pos.entry_price == 72_651.0                   # 체결은 관측가(구 거동은 72,700)
+    fill = next(
+        e for e in _events(tmp_path) if e["event_type"] == "FILL"
+    )["payload"]
+    assert fill["price_krw"] == 72_651.0
+    assert fill["execution_condition"] == "MARKETABLE_LIMIT_AT_LAST"
+
+
 def test_loose_shadow_uses_existing_plan_for_remaining_tranches_and_persists_meta(tmp_path):
     from trade.shared.quant.risk_sizer import SizingParams
 
