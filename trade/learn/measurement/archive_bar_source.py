@@ -47,7 +47,7 @@ _ORCA = Path(__file__).resolve().parents[4]
 def _import_market_query() -> Any:
     if str(_ORCA) not in sys.path:
         sys.path.insert(0, str(_ORCA))
-    from marketdata.query import MarketQuery  # noqa: PLC0415
+    from marketdata.query import MarketQuery
 
     return MarketQuery
 
@@ -91,7 +91,7 @@ class ArchiveBarSource:
         ``market`` 은 pykrx 표기의 하위시장(``KOSPI``/``KOSDAQ``)이다 — 상위 ``KR`` 은
         provider 가 이미 두 번 나눠 부른다.
         """
-        from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow  # noqa: PLC0415
+        from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
 
         rows = self._q.cross_section(
             _to_ts(date), market=market, instrument=self._instrument, tradable_only=True

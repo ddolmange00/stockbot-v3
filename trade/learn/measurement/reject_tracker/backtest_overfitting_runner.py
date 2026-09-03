@@ -184,6 +184,11 @@ class OverfittingReport:
     # because their forward horizon had not fully elapsed (premature-VERTICAL guard). Parity with
     # TagReport's excluded_incomplete — surfaced, never silently dropped.
     excluded_incomplete_count: int = 0
+    # Per-signal breakdown (owner 2026-09-04: "전체 평균이 아니라 종목별로 뜯어봐야 한다").
+    # One row per (symbol, entry_date) with the SAME net return that fed the matrix — a display
+    # projection of signal_net, never a second computation. NONE-forward rows carry
+    # net_return_pct=None (they were padding-only, not trades).
+    per_signal: tuple[dict, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict:
         return {
@@ -208,6 +213,7 @@ class OverfittingReport:
             "rank_ic_mean": self.rank_ic_mean,
             "caveat": self.caveat,
             "candidate_dates": list(self.candidate_dates),
+            "per_signal": list(self.per_signal),
         }
 
 
@@ -702,9 +708,11 @@ def run_overfitting_analysis(
     flat_cost_pct = DEFAULT_KR_COST.round_trip_pct()
     cost_flat_fallback_count = 0
     signal_net: dict[tuple[str, str], float] = {}
+    signal_exit: dict[tuple[str, str], str] = {}   # per_signal 표시용 배리어 라벨(upper/lower/vertical/none)
     evaluable_keys: set[tuple[str, str]] = set()
     for key in row_keys:
         summ = run_backtest([paths[key]], barriers, DEFAULT_KR_COST)
+        signal_exit[key] = next((lb for lb, c in summ.label_counts.items() if c), "none")
         if not summ.n_evaluable:
             signal_net[key] = 0.0  # 세션 컬럼 padding용(flat) — descriptive 통계엔 제외(아래)
             continue
@@ -840,6 +848,12 @@ def run_overfitting_analysis(
         rank_ic_mean=rank_ic_mean,
         caveat=_SMALL_T_CAVEAT,
         candidate_dates=tuple(sorted({e.entry_date for e in entries})),
+        per_signal=tuple(
+            {"symbol": k[0], "entry_date": k[1], "rank": key_meta[k].rank,
+             "tags": sorted(key_meta[k].tags),
+             "net_return_pct": round(signal_net[k], 3) if k in evaluable_keys else None,
+             "exit": signal_exit.get(k)}
+            for k in row_keys),
     )
 
 
