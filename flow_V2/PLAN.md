@@ -1917,6 +1917,18 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   보유 포지션 시나리오 서술** — 포트폴리오 탭에 "왜 이 배분인가"(국면·슬리브·후보 근거) + 보유 포지션마다
   진입 근거·시나리오·무효화 조건·다음 액션을 원장 사실(thesis_text·scenario·ladder)로만 서술(LLM 은
   요약, 날조 금지).
+  **S7(b) 설계 입력(실측 2026-09-03, 11일·1,250후보·아카이브 60거래일)**: ①"꿀종목" 검색식 5종(SWING_QUALITY·
+  MEGA_MULTIDAY×3·52W_HIGH_LEADER) 0발화의 근본 = 전부 `RS_LEADER` 필수인데 RS/팩터 provider 가 self-sourcing
+  (`krx_rs_provider.py:32-36`)으로 KRX 유니버스를 2차 fetch 하다 파싱 실패 → 빈 맵을 warning 만 남기고 삼킴
+  (`logs/trade_runner.log:13529`) — 11일 중 9일 RS 맵 공백, `VALUE_PULLBACK_BUY` 부여 0건(`candidate_ranker.py:413`
+  하드게이트). **수리 = S8-a 에 편입**(스캐너 유니버스 주입·health 사유 전파). 완화 변종 2종(`_NEAR`)은 병목이 아닌
+  게이트를 완화해 효과 0. ②**역행 강도 축 = 원시 상대수익 금지**(전 종목 β 중앙값 0.46 → 저베타 방어주만 뽑힘·
+  실측 A표), **베타보정 잔차의 하락일 파티션**으로만: SSOT = `factor_momentum.py:277-287` 잔차 루프에 `r_m,t<0`
+  분기 추가 → `COUNTER_TREND_LEADER` 태그(신규 provider·데이터 0). 오늘 후보 173 은 이 축에서 시장 대비 무차별
+  (잔차 중앙값 +0.20% vs +0.11%). ③후보 등급 재료 교차표: screener hit≥1 34건·types≥3 52건·szc≥2 113건(결측
+  60)·sector_leading 0 → "3축 이상 = A" 시 13건(7.5%). A 그룹은 역행 잔차 ≥75분위 비율 58% vs 나머지 32% —
+  약한 양의 관계·독립 정보. ④검색식 레벨 부정 영수증(`SCREENER_*_DIED_AT_Gn`) 부재 → 신설 대상. 아카이브 생존편향
+  각인(폐지종목 0). forward edge 는 미검증 — measure-then-weight 사전 등재 필수.
 - [ ] **S8 KRX 의존 축 Open API 이관**: 유니버스 종목기본정보·일별매매(OHLCV·시총)·지수는 Open API
   (`krx_openapi_client` 확장·owner 전서비스 구독) 로 1차 소스 전환, MDC 로그인은 공매도 잔고만 잔류
   (Open API 미제공 실측 2026-09-03). `membership_as_of` 후보 파일·화면 노출(현 8/28 동결이 OK/LIVE/
