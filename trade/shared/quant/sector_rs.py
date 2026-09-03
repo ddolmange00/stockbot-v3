@@ -12,8 +12,11 @@ to keep leading short-term. V3 discipline: SOFT tag only (family_scores empty in
 membership carries edge. No magic absolute thresholds: leadership is a relative RANK within
 the day's cross-section (self-normalizing), with every cut in :class:`SectorRsParams`.
 
-Pure: no I/O. The KRX-authed data fetch (classifications + N-day-ago closes) lives in
-``krx_sector.py``; this module only does the grouping / cap-weighting / ranking math. Honest:
+Pure: no I/O. Data sourcing lives in ``krx_sector.py`` — since DK-18 S8 that is the **KIS master
+classification adapter** (no KRX login, no pykrx). ⚠️ 그 모듈이 주는 것은 **분류축뿐**이고 세션
+등락률·시총(수치축)은 소스가 없어(``SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE``) ``build_sector_rs_provider``
+가 항상 omit 한다 — 즉 이 계산기는 **현재 라이브 호출부가 없다**(수치축 이관 = 등재된 후속). 테스트와
+백테는 계속 이 함수를 직접 부른다. 이 모듈은 grouping / cap-weighting / ranking 수학만 소유한다. Honest:
 non-finite inputs are skipped, sectors below ``min_members`` are excluded, and when there are
 too few qualifying sectors to rank, nothing is flagged LEADING/LAGGING (RS still reported).
 """

@@ -1980,11 +1980,12 @@ def _start_signal_scorecard_settle() -> threading.Thread:
 def _run_kr_ohlcv_backfill_once(now: datetime | None = None) -> bool:
     """KR 전시장 OHLCV 벌크 백필(krx_ohlcv_cache CLI)을 KST 날짜당 1회 성공까지 재시도한다.
 
-    2026-08 KRX 정보데이터시스템 장애(로그인이 에러페이지 HTML 반환 — 간헐 회복형)로 백필이
-    세션 종속 감시 루프에 매달리던 것을 워커 소유로 이관(owner 2026-08-18 "세션 감시 없이").
-    CLI 는 결측 날짜만 fetch 하는 멱등이라 반복 실행이 안전하고, KRX 미복구면 로그인에서 즉시
-    exit 1(콜 1회 비용) → 미스탬프 → 다음 주기 재시도. 성공(exit 0)한 날만 스탬프를 남긴다 —
-    같은 날 재실행 no-op(retention 슬롯과 동일 관례). read-only(KRX_ID/PW 로그인·시세 조회만).
+    구 서술(2026-08 KRX MDC 로그인 장애·KRX_ID/PW)은 폐기됐다 — DK-18 S8 에서 **로그인 경로 자체를
+    제거**했다. 현재 CLI 가 쓰는 것은 키 방식 ``KRX_OPENAPI_KEY``(1차)와 로컬 봉 아카이브(2차)뿐이고,
+    키가 없어도 아카이브만으로 돈다(로그인 실패로 즉시 exit 1 하던 분기는 존재하지 않는다).
+    백필은 결측 날짜만 fetch 하는 멱등이라 반복 실행이 안전하고, 성공(exit 0)한 날만 스탬프를 남긴다 —
+    같은 날 재실행 no-op(retention 슬롯과 동일 관례). 워커 소유는 owner 2026-08-18 "세션 감시 없이".
+    전부 read-only(시세 조회만).
     """
     refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
     _state_dir, observe_dir, _ledger_dir = worker_dirs()

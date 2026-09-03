@@ -197,3 +197,65 @@ def test_build_universe_fetch_memoizes_per_date_and_submarket(tmp_path: Path):
 
     assert first is second
     assert [r.ticker for r in second] == ["005930"]
+
+
+# ── DK-18 S8-e: 공식 체결대금 우선(quant S2 — close x volume 은 상향 편향) ────────────
+
+
+def _write_bars_v2(
+    state_dir: Path, date: str, bars: dict[str, list[float]],
+    official: dict[str, list[float | None]],
+) -> None:
+    """envelope v2 = 계보 + 공식 거래대금/시총이 함께 있는 per-date 파일."""
+    d = state_dir / "market_ohlcv_history"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"KR_{date}.json").write_text(
+        json.dumps({
+            "version": 2, "source": "KRX_OPENAPI", "price_basis": "raw",
+            "symbol_count": len(bars), "turnover_source": "krx_official_acc_trdval",
+            "bars": bars, "official": official,
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_official_turnover_is_preferred_over_the_close_x_volume_estimate(tmp_path: Path):
+    from trade.observe.providers.krx_universe import TURNOVER_SOURCE_OFFICIAL
+
+    state = tmp_path / "state"
+    _write_master(state, {"005930": ("KOSPI", 5_000_000), "000660": ("KOSPI", 2_000_000)})
+    _write_bars_v2(
+        state, _DATE,
+        {
+            "005930": [69000, 70500, 68800, 70000, 12_000_000],
+            "000660": [199000, 201000, 198000, 200000, 3_000_000],
+        },
+        # 005930 만 공식 체결대금이 있다(종가x거래량보다 낮다 = 실제 체결가 평균이 종가보다 낮음).
+        {"005930": [830_000_000_000.0, 4.2e14], "000660": [None, 1.1e14]},
+    )
+
+    by_ticker = {r.ticker: r for r in fetch_kis_universe_rows(_DATE, "KOSPI", state_dir=state)}
+
+    samsung = by_ticker["005930"]
+    assert samsung.turnover_krw == 830_000_000_000.0
+    assert samsung.turnover_source == TURNOVER_SOURCE_OFFICIAL
+    assert samsung.turnover_krw < 70000 * 12_000_000  # 재계산은 상향 편향
+
+    # 공식값이 없는 행은 재계산 + 계보 각인(무한정 공식으로 위장하지 않는다).
+    hynix = by_ticker["000660"]
+    assert hynix.turnover_krw == 200000 * 3_000_000
+    assert hynix.turnover_source == TURNOVER_SOURCE_BAR
+    # 시총 축은 계속 밸류 마스터다(공식 MKTCAP 은 파일에 보존만 — 축 교체는 측정 후 별도 슬라이스).
+    assert hynix.market_cap_krw == 2_000_000 * 100_000_000
+
+
+def test_v1_bar_file_keeps_the_recomputed_turnover_contract(tmp_path: Path):
+    """구 v1 파일에는 공식값이 없다 — 그 사실이 행 계보에 그대로 남는다(회귀 보호)."""
+    state = tmp_path / "state"
+    _write_master(state, {"005930": ("KOSPI", 5_000_000)})
+    _write_bars(state, _DATE, {"005930": [69000, 70500, 68800, 70000, 12_000_000]})
+
+    row = fetch_kis_universe_rows(_DATE, "KOSPI", state_dir=state)[0]
+
+    assert row.turnover_krw == 70000 * 12_000_000
+    assert row.turnover_source == TURNOVER_SOURCE_BAR

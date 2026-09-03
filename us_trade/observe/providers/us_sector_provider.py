@@ -1,11 +1,12 @@
 """US sector + market-cap provider from the NASDAQ screener download API (U3c sector-RS).
 
-The KR sector RS (``trade/shared/quant/sector_rs.py`` + ``krx_sector.py``) gets
-stock→sector, market cap, and return in ONE pykrx call. US has no such single source: the NASDAQ
-listing files (``nasdaq_universe``) carry NO sector column, and yfinance ``.info`` is ~0.5-1s/ticker
-(49min+ for the whole universe, Yahoo 429s). The NASDAQ screener *download* endpoint returns EVERY
-listed stock's sector + industry + market cap in ONE ~1s JSON call — the US analogue of pykrx's
-single authed call.
+The KR sector RS (``trade/shared/quant/sector_rs.py`` + ``krx_sector.py``) used to get
+stock→sector, market cap, and return in ONE pykrx call; since DK-18 S8 that KR path is gone (pykrx/
+KRX login removed) and the KR side keeps only the KIS-master classification axis. US has no single
+source either: the NASDAQ listing files (``nasdaq_universe``) carry NO sector column, and yfinance
+``.info`` is ~0.5-1s/ticker (49min+ for the whole universe, Yahoo 429s). The NASDAQ screener
+*download* endpoint returns EVERY listed stock's sector + industry + market cap in ONE ~1s JSON
+call — so the US axis is the one that still has a working single-call source.
 
   https://api.nasdaq.com/api/screener/stocks?download=true
 

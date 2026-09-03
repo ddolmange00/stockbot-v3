@@ -21,7 +21,11 @@ from trade.observe.providers.kis_sector_master import (
     save_value_master_cache,
 )
 from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
-from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
+from trade.observe.providers.krx_ohlcv_cache import (
+    PRICE_BASIS_RAW,
+    SOURCE_INJECTED,
+    MarketOhlcvCache,
+)
 from trade.shared.contracts.core_screen import load_latest_core_screen
 from trade.shared.paths import (
     core_screen_forward_path,
@@ -95,7 +99,10 @@ def _write_caches(
                 ticker=code, open=close, high=close, low=close, close=close,
                 volume=1_000.0 + i, market_cap_krw=close * 1e6,
             )
-        cache.store_snapshots(date, rows, overwrite=True)
+        cache.store_snapshots(
+            date, rows, source=SOURCE_INJECTED,
+            price_basis=PRICE_BASIS_RAW, overwrite=True,
+        )
     return dates
 
 
@@ -208,7 +215,10 @@ def test_forward_measures_once_the_horizon_arrives(tmp_path):
                 ticker=code, open=close, high=close, low=close, close=close,
                 volume=1_000.0 + i, market_cap_krw=close * 1e6,
             )
-        cache.store_snapshots(date, rows, overwrite=True)
+        cache.store_snapshots(
+            date, rows, source=SOURCE_INJECTED,
+            price_basis=PRICE_BASIS_RAW, overwrite=True,
+        )
     assert dates[-1] < "20260201"
 
     assert main(argv) == 0
@@ -303,7 +313,10 @@ def test_measured_horizons_survive_when_the_screen_calendar_moves_past_them(tmp_
             )
             for i, code in enumerate(_SYMBOLS)
         }
-        cache.store_snapshots(date, rows, overwrite=True)
+        cache.store_snapshots(
+            date, rows, source=SOURCE_INJECTED,
+            price_basis=PRICE_BASIS_RAW, overwrite=True,
+        )
     _write_caches(tmp_path, trading_days=260, master_asof=extra[-1])
 
     assert main(argv) == 0
