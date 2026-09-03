@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, datetime
+from typing import ClassVar
 
 import pytest
 from trade.shared.contracts.candidate_schema import (
@@ -3112,3 +3113,308 @@ class TestSleeveRevisionStamp:
         snapshot = _entry_snapshot(events).payload["feature_snapshot"]
         assert snapshot["sleeve_revision"] == US_SLEEVE_DECLARATION_REVISION
         assert snapshot["sleeve_revision"].startswith("us-sleeve-")
+
+
+# ── DK-18 S6-① 진입 밴드 상태기계(즉시 / 대기 / 밴드활성 / 무효) ─────────────────────────
+
+
+class TestEntryBandStateMachine:
+    """분기표 실행부 — ``us_shadow_book.on_quote`` 가 밴드 판정을 어떻게 체결로 옮기는가."""
+
+    def _s02(self, **item_kw):
+        """S02(눌림·대기 허용) 2-leg 계획. 기본 좌표: leg1 99.0 · leg2 97.0 · stop 96.8."""
+        return _scenario(**item_kw)
+
+    def test_marketable_ladder_does_not_double_fill_on_the_same_tick(self, tmp_path):
+        """2026-09-02 JNJ 실사고 회귀: 첫 관측가가 두 rung **모두** 아래여도 leg2 는 체결되지 않는다.
+
+        실 원장(data/us/ledger/counterfactual/comparison_arms/*/trade_events-2026-09-02.jsonl):
+        JNJ leg1(계획 277.57)·leg2(계획 275.13)이 같은 틱 17:48:39.529765Z 에 **같은 가격 274.64**
+        로 각 11주 MARKETABLE_LIMIT_AT_LAST 체결 = 사다리가 한 점으로 붕괴(anti-martingale 사다리가
+        아니라 2배 시장가 매수). 2차 rung 은 평단을 낮출 때만 체결한다.
+        """
+        events = []
+        book = _book(tmp_path, events)
+        sc = self._s02()
+        book.register_scenarios([sc])
+        assert [p.price for p in book.pending] == [99.0, 97.0]
+
+        report = book.on_quote("NVDA", 96.9, now_iso=_NOW_ISO, trading_date=_DATE)
+
+        assert report.fills == ["NVDA leg1@96.9"]
+        assert any("fill_rejected_rung_not_below_average" in r for r in report.rejects)
+        assert [p.leg_index for p in book.pending] == [2]      # leg2 는 살아 남는다
+        assert book.positions["NVDA"].qty == sc.plan.legs[0].qty
+        assert book.positions["NVDA"].avg_price == 96.9
+
+    def test_the_surviving_rung_fills_once_it_actually_averages_down(self, tmp_path):
+        """거부는 계획 사망이 아니다 — 가격이 실제 평단 아래로 내려오면 계획대로 체결된다."""
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([self._s02()])
+        book.on_quote("NVDA", 96.9, now_iso=_NOW_ISO, trading_date=_DATE)
+
+        report = book.on_quote("NVDA", 96.85, now_iso=_NOW_ISO, trading_date=_DATE)
+
+        assert report.fills == ["NVDA leg2@96.85"]
+        assert book.pending == []
+        assert book.positions["NVDA"].avg_price < 96.9
+
+    def test_pullback_seed_pre_entry_stop_breach_aborts_with_a_typed_reason(self, tmp_path):
+        """현행 US 시드 전건(하방 터치)은 진입 전 스톱 하회 = 지지 붕괴 = 셋업 실패."""
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([self._s02()])
+
+        report = book.on_quote("NVDA", 96.8, now_iso=_NOW_ISO, trading_date=_DATE)
+
+        assert book.pending == [] and "NVDA" not in book.positions
+        assert report.reaped == ["NVDA plan_invalidated:price_stop@96.8"]
+        assert [(r.to_state, r.intent, r.reason) for r in report.band_transitions] == [
+            ("ABORTED", "ABORT", "price_stop"),
+        ]
+
+    def test_gap_seed_aborts_at_gap_fill_before_the_plan_stop(self, tmp_path):
+        """S01(갭 지속)의 전제 사망 좌표 = 전일 고가 회복 실패. 계획 스톱보다 **먼저** 발화한다."""
+        events = []
+        book = _book(tmp_path, events)
+        sc = _scenario(types=("GAP_FOLLOW",), capture=110.0, hi=102.0, lo=98.0)
+        assert sc.strategy_id == "US-S01_GAP_CONTINUATION"
+        assert (sc.invalidation_token, sc.invalidation_level) == ("gap_fill", 102.0)
+        assert sc.plan.plan_stop == 101.2          # 갭 하단 - 0.2*R1
+        book.register_scenarios([sc])
+
+        # 갭 유지(지정가 위 프린트) → 무효화 없음·체결 없음(지정가는 그대로 대기)
+        assert book.on_quote("NVDA", 111.0, now_iso=_NOW_ISO, trading_date=_DATE).reaped == []
+        assert len(book.pending) == 2
+        # 102.0 이하 = 갭 메움 = 전제 사망. 계획 스톱(101.2)에 닿기 전에 죽는다.
+        report = book.on_quote("NVDA", 101.9, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert report.reaped == ["NVDA plan_invalidated:invalidation@101.9"]
+        assert book.pending == [] and "NVDA" not in book.positions
+        row = report.band_transitions[-1]
+        assert (row.intent, row.reason, row.invalidation_fired) == (
+            "ABORT", "invalidation", ("gap_fill",),
+        )
+
+    def test_seeds_without_a_usable_sensor_declare_the_gap_instead_of_pretending(self, tmp_path):
+        """S04 의 진짜 무효화(거래량 급증 소멸)는 관측 축이 없다 — 이름만 붙이지 않고 각인한다."""
+        sc = _scenario(types=("INTRADAY_MOMENTUM",))
+        assert sc.strategy_id == "US-S04_VOLUME_SURGE"
+        assert sc.invalidation_token is None
+        assert sc.invalidation_unsupported == ("volume_surge_collapse",)
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([sc])
+        report = book.on_quote("NVDA", 98.5, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert report.band_transitions[0].invalidation_unsupported == (
+            "volume_surge_collapse",
+        )
+
+    # ── 대기(WAIT) ────────────────────────────────────────────────────────────────
+    # leg1 98 · leg2 94 · stop 91.6
+    _WAIT_ITEM: ClassVar[dict[str, float]] = {
+        "capture": 100.0, "hi": 102.0, "lo": 94.0, "atr": 2.0,
+    }
+
+    def test_wait_holds_the_entry_while_meaningful_improvement_remains(self, tmp_path):
+        events = []
+        book = _book(tmp_path, events)
+        sc = self._s02(**self._WAIT_ITEM)
+        assert (sc.band_worst, sc.band_best, sc.wait_policy) == (98.0, 94.0, "LEVEL_GAP_V1")
+        book.register_scenarios([sc])
+
+        report = book.on_quote(
+            "NVDA", 97.0, now_iso=_NOW_ISO, trading_date=_DATE,
+            band_wait_max_ticks=2, band_wait_gap_atr=0.3,
+        )
+
+        assert report.fills == [] and "NVDA" not in book.positions
+        assert report.waits and "ticks=1/2" in report.waits[0]
+        row = report.band_transitions[-1]
+        assert (row.from_state, row.to_state, row.intent, row.reason) == (
+            "WATCH", "IN_BAND", "WAIT", "wait_better",
+        )
+        assert row.wait_eps_basis == "atr" and row.wait_score == 1.0
+
+    def test_wait_budget_exhaustion_takes_the_entry(self, tmp_path):
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([self._s02(**self._WAIT_ITEM)])
+        kw = {
+            "now_iso": _NOW_ISO, "trading_date": _DATE,
+            "band_wait_max_ticks": 2, "band_wait_gap_atr": 0.3,
+        }
+        assert book.on_quote("NVDA", 97.0, **kw).fills == []
+        assert book.on_quote("NVDA", 97.0, **kw).fills == []
+        report = book.on_quote("NVDA", 97.0, **kw)          # 예산 소진 → 즉시
+        assert report.fills == ["NVDA leg1@97.0"]
+        assert report.band_transitions[-1].intent == "IMMEDIATE"
+
+    def test_wait_is_off_when_the_caller_does_not_enable_it(self, tmp_path):
+        """기본값(band_wait_max_ticks=0) = 구 거동 — 진입을 늦추는 기능은 호출자가 켜야 산다."""
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([self._s02(**self._WAIT_ITEM)])
+        assert book.on_quote(
+            "NVDA", 97.0, now_iso=_NOW_ISO, trading_date=_DATE,
+        ).fills == ["NVDA leg1@97.0"]
+
+    def test_a_genuine_resting_limit_never_waits(self, tmp_path):
+        """위→아래 관통 대기 중이던 지정가는 체결가가 계획가로 확정 = 더 좋은 자리가 없다."""
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([self._s02(**self._WAIT_ITEM)])
+        kw = {
+            "now_iso": _NOW_ISO, "trading_date": _DATE,
+            "band_wait_max_ticks": 6, "band_wait_gap_atr": 0.3,
+        }
+        book.on_quote("NVDA", 99.0, **kw)                    # leg1 위 프린트 → seen_above
+        report = book.on_quote("NVDA", 97.0, **kw)
+        assert report.fills == ["NVDA leg1@98.0"]            # 관측가 97.0 이 아니라 계획가 98.0
+        assert report.waits == []
+        assert report.band_transitions[-1].intent == "ENTER_BAND"
+
+    def test_price_below_the_best_rung_is_not_a_reason_to_wait(self, tmp_path):
+        """관측가가 이미 계획의 최선 자리 아래면 남은 개선분이 0 이다(거리 절대값 함정 회귀)."""
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([self._s02(**self._WAIT_ITEM)])
+        report = book.on_quote(
+            "NVDA", 93.0, now_iso=_NOW_ISO, trading_date=_DATE,   # band_best 94 아래
+            band_wait_max_ticks=6, band_wait_gap_atr=0.3,
+        )
+        assert report.waits == [] and report.fills
+
+    def test_single_leg_plan_never_waits_because_it_declares_no_better_price(self, tmp_path):
+        events = []
+        book = _book(tmp_path, events)
+        sc = self._s02(capture=100.0, hi=102.0, lo=99.5, atr=2.0)
+        assert len(sc.plan.legs) == 1 and sc.band_best == sc.band_worst
+        book.register_scenarios([sc])
+        report = book.on_quote(
+            "NVDA", 99.0, now_iso=_NOW_ISO, trading_date=_DATE,
+            band_wait_max_ticks=6, band_wait_gap_atr=0.3,
+        )
+        assert report.waits == [] and report.fills
+
+    def test_atr_less_plan_does_not_wait_on_a_price_percent_fallback(self, tmp_path):
+        events = []
+        book = _book(tmp_path, events)
+        sc = self._s02(capture=100.0, hi=102.0, lo=94.0)      # atr 미주입
+        assert sc.atr_at_entry is None
+        book.register_scenarios([sc])
+        report = book.on_quote(
+            "NVDA", 97.0, now_iso=_NOW_ISO, trading_date=_DATE,
+            band_wait_max_ticks=6, band_wait_gap_atr=0.3,
+        )
+        assert report.waits == [] and report.fills == ["NVDA leg1@97.0"]
+
+    # ── 세션 게이트·영속·원장 ──────────────────────────────────────────────────────
+    def test_off_session_tick_makes_no_band_judgement_at_all(self, tmp_path):
+        """DK-18 S1 파리티: 장외 폴은 mark 만 갱신한다 — 밴드 전이·대기·무효화 전부 유예."""
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([self._s02(**self._WAIT_ITEM)])
+        report = book.on_quote(
+            "NVDA", 91.0, now_iso=_NOW_ISO, trading_date=_DATE,   # 스톱(91.6) 아래 프린트
+            manage_enabled=False, quote_phase="after",
+            band_wait_max_ticks=6, band_wait_gap_atr=0.3,
+        )
+        assert report.band_transitions == [] and report.reaped == []
+        assert len(book.pending) == 2
+        assert [p.band_state for p in book.pending] == ["WATCH", "WATCH"]
+
+    def test_band_state_and_wait_budget_survive_restart(self, tmp_path):
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([self._s02(**self._WAIT_ITEM)])
+        book.on_quote(
+            "NVDA", 97.0, now_iso=_NOW_ISO, trading_date=_DATE,
+            band_wait_max_ticks=6, band_wait_gap_atr=0.3,
+        )
+        reloaded = UsShadowBook(tmp_path / "book.json")
+        assert [(p.band_state, p.band_wait_ticks) for p in reloaded.pending] == [
+            ("IN_BAND", 1), ("IN_BAND", 1),
+        ]
+        assert reloaded.pending[0].wait_policy == "LEVEL_GAP_V1"
+        assert reloaded.pending[0].entry_archetype == "pullback"
+
+    def test_old_book_documents_without_band_keys_restore_to_the_legacy_behaviour(
+        self, tmp_path,
+    ):
+        """구 book(밴드 키 없음) = 점 구간·대기 없음 — 승계가 조용히 거동을 바꾸지 않는다."""
+        events = []
+        book = _book(tmp_path, events)
+        book.register_scenarios([self._s02(**self._WAIT_ITEM)])
+        book.persist()
+        doc = json.loads((tmp_path / "book.json").read_text(encoding="utf-8"))
+        for leg in doc["pending"]:
+            for key in (
+                "band_best", "band_state", "band_wait_ticks", "wait_policy",
+                "entry_archetype", "invalidation_token", "invalidation_level",
+                "invalidation_unsupported", "trigger_intent",
+            ):
+                leg.pop(key)
+        (tmp_path / "book.json").write_text(json.dumps(doc), encoding="utf-8")
+
+        reloaded = UsShadowBook(tmp_path / "book.json")
+        assert [(p.band_state, p.wait_policy) for p in reloaded.pending] == [
+            ("WATCH", "OFF"), ("WATCH", "OFF"),
+        ]
+        assert reloaded.on_quote(
+            "NVDA", 97.0, now_iso=_NOW_ISO, trading_date=_DATE,
+            band_wait_max_ticks=6, band_wait_gap_atr=0.3,
+        ).fills == ["NVDA leg1@97.0"]
+
+    def test_corrupt_band_state_is_fail_loud(self, tmp_path):
+        with pytest.raises(ValueError, match="unknown band_state"):
+            UsPendingLeg(
+                plan_id="p", symbol="NVDA", strategy_id="s", playbook="SWING_PULLBACK_BUY",
+                leg_index=1, price=99.0, qty=1, plan_stop=96.8, target=105.0,
+                time_stop_sessions=8, trading_date=_DATE, band_state="IN_ZONE",
+            )
+
+    def test_transition_sink_receives_the_batch_and_failures_do_not_kill_the_tick(
+        self, tmp_path,
+    ):
+        seen = []
+        book = UsShadowBook(tmp_path / "book.json", band_transition_sink=seen.append)
+        book.register_scenarios([self._s02()])
+        book.on_quote("NVDA", 96.8, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert len(seen) == 1 and seen[0][0].to_state == "ABORTED"
+
+        def _boom(_rows):
+            raise OSError("disk full")
+
+        book2 = UsShadowBook(tmp_path / "book2.json", band_transition_sink=_boom)
+        book2.register_scenarios([self._s02()])
+        report = book2.on_quote("NVDA", 96.8, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert report.reaped and book2.pending == []      # 판정은 그대로 살아 있다
+
+    def test_ledger_writes_a_dated_partition_with_the_arm_label(self, tmp_path):
+        from us_trade.infra.us_shadow_runner import UsBandTransitionLedger
+
+        ledger = UsBandTransitionLedger(tmp_path, comparison_arm="deterministic_baseline")
+        book = UsShadowBook(tmp_path / "book.json", band_transition_sink=ledger)
+        book.register_scenarios([self._s02()])
+        book.on_quote("NVDA", 96.8, now_iso=_NOW_ISO, trading_date=_DATE)
+
+        written = sorted(tmp_path.glob("us_band_transitions-*.jsonl"))
+        assert len(written) == 1
+        rows = [json.loads(x) for x in written[0].read_text(encoding="utf-8").splitlines()]
+        assert len(rows) == 1
+        assert rows[0]["schema_version"] == "us_band_transition.v1"
+        assert rows[0]["comparison_arm"] == "deterministic_baseline"
+        assert rows[0]["intent"] == "ABORT" and rows[0]["market"] == "US"
+        assert ledger.write_failures == 0
+
+    def test_scenario_band_worst_is_exactly_the_first_rung(self):
+        """밴드 마지노선 = 사이징 앵커. 두 값이 갈리면 대기·무장 판정이 계획과 어긋난다."""
+        for types in (("SWING_TREND",), ("GAP_FOLLOW",), ("INTRADAY_MOMENTUM",)):
+            sc = _scenario(types=types, capture=110.0, hi=102.0, lo=94.0, atr=2.0)
+            assert sc.band_worst == sc.plan.legs[0].trigger_price
+            assert sc.band_best == (
+                sc.plan.legs[1].trigger_price if len(sc.plan.legs) > 1
+                else sc.plan.legs[0].trigger_price
+            )
+            assert sc.trigger_intent == "LIMIT_TOUCH"   # 지정가는 항상 capture 아래

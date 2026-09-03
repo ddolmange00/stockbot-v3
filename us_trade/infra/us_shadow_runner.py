@@ -13,6 +13,8 @@ env(us_scan_runner 동형 해석·전부 운용 파라미터·shadow 조정 대�
   US_SHADOW_MAX_COST_R        default 0.35    (계획 왕복비용/총리스크 상한 · inf = 해제)
   US_SHADOW_MIN_STOP_ATR      default 0.5     (계획 스톱거리 하한의 ATR 배수 · 0 = 해제)
   US_SHADOW_MAX_PER_SECTOR    default 2       (섹터당 동시 계획 상한 · 0 = 해제)
+  US_SHADOW_BAND_WAIT_MAX_TICKS default 6     (밴드 안 "더 좋은 자리" 대기 상한 틱 · 0 = 대기 끔)
+  US_SHADOW_BAND_WAIT_GAP_ATR   default 0.3   (대기 임계 — 남은 개선 여지의 ATR 배수)
 계획 게이트 3종은 ``UsPlanGates.from_settings`` 로 **한 번** 읽어 권위 book 과 비교 arm 이 같은
 객체를 쓴다(us_trade.entry.us_scenario — 산식·prior 근거는 그 모듈 상수 주석).
 
@@ -55,7 +57,7 @@ import sys
 import threading
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -80,6 +82,7 @@ from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from trade.shared.utils.log_partition import append_dated_jsonl
 from trade.shared.utils.time_utils import market_trading_date
 from trade.shared.watchlist import (
     CURATION_WRITE_LOCK,
@@ -91,6 +94,12 @@ from trade.shared.watchlist import (
     set_action_state,
 )
 
+from us_trade.entry.us_entry_band import (
+    DEFAULT_US_BAND_WAIT_GAP_ATR,
+    DEFAULT_US_BAND_WAIT_MAX_TICKS,
+    US_BAND_TRANSITION_STEM,
+    UsBandTransitionRecord,
+)
 from us_trade.entry.us_scenario import UsPlanGates, UsShadowSizing, build_us_scenarios
 from us_trade.execute.us_kill_switch import read_active as us_kill_switch_active
 from us_trade.infra.us_scan_runner import env_float, env_int, resolve_env_file
@@ -458,6 +467,48 @@ def _record_held_entries(
     return rows
 
 
+class UsBandTransitionLedger:
+    """DK-18 S6-① 밴드 전이 관측 원장 writer — ``us_band_transitions-<date>.jsonl`` append.
+
+    KR 자매 = ``trade.infra.runtime.observe_loop._record_band_transitions`` + mode 파티션
+    ``band_transitions.jsonl``. 위치 규약도 동일하다(shadow = counterfactual 파티션 —
+    ``entry_deny-*.jsonl``·``trade_events-*.jsonl`` 형제).
+
+    **trade-inert · fail-soft**: 기록 실패가 체결·관리·청산을 바꾸지 않는다. 다만 조용히 삼키지
+    않고 경고 카운터를 남긴다(관측 공백을 관측 성공으로 위장하지 않는다). ``entry_deny`` 의 health
+    sidecar 는 두지 않는다 — 그쪽은 "진입 기회를 놓친 사실"의 원장이라 유실이 곧 성과 왜곡이고,
+    이쪽은 사후 진단용 관측물이다(같은 무게로 다루면 정직성 등급이 흐려진다).
+    """
+
+    def __init__(self, base_dir: str | Path, *, comparison_arm: str | None = None) -> None:
+        self._base_log = Path(base_dir) / f"{US_BAND_TRANSITION_STEM}.jsonl"
+        self._arm = comparison_arm
+        self.write_failures = 0
+
+    def __call__(self, rows: Sequence[UsBandTransitionRecord]) -> None:
+        if not rows:
+            return
+        logger.info(
+            "us_shadow_band_transition n=%d arm=%s head=%s",
+            len(rows), self._arm or "operational",
+            [(r.symbol, r.from_state, r.to_state, r.intent, r.reason) for r in rows[:8]],
+        )
+        for row in rows:
+            try:
+                self._base_log.parent.mkdir(parents=True, exist_ok=True)
+                append_dated_jsonl(
+                    self._base_log,
+                    replace(row, comparison_arm=self._arm).to_dict(),
+                )
+            except Exception as exc:
+                self.write_failures += 1
+                logger.warning(
+                    "us_band_transition_write_failed symbol=%s error_type=%s",
+                    row.symbol, type(exc).__name__,
+                )
+                del exc
+
+
 def run_tick(
     client,
     calendar: UsTradingCalendar,
@@ -494,6 +545,22 @@ def run_tick(
     except ValueError as exc:
         plan_gates, plan_gate_error = None, str(exc)
         logger.error("us_shadow: 계획 게이트 env 오설정 — 신규 진입 보류: %s", exc)
+    # 진입 밴드 대기 knob(DK-18 S6-①) — 계획 게이트와 같은 규율로 틱당 한 번 읽어 권위 book 과
+    # 비교 arm 이 같은 값을 쓴다. 0 = 대기 비활성(밴드 판정·전이 원장은 그대로 돌고 체결만 즉시).
+    band_wait_max_ticks = env_int(
+        settings, "US_SHADOW_BAND_WAIT_MAX_TICKS", DEFAULT_US_BAND_WAIT_MAX_TICKS,
+    )
+    band_wait_gap_atr = env_float(
+        settings, "US_SHADOW_BAND_WAIT_GAP_ATR", DEFAULT_US_BAND_WAIT_GAP_ATR,
+    )
+    if band_wait_gap_atr <= 0.0:
+        # 0 이하는 ε 산출이 성립하지 않는다(level_gap_eps_frac fail-loud). 대기를 끄고 싶으면
+        # MAX_TICKS=0 이 그 축이므로, 여기서는 조용히 prior 로 되돌리지 말고 대기를 끈다.
+        logger.warning(
+            "us_shadow: US_SHADOW_BAND_WAIT_GAP_ATR=%r 는 > 0 이어야 한다 — 밴드 대기 비활성",
+            band_wait_gap_atr,
+        )
+        band_wait_max_ticks, band_wait_gap_atr = 0, DEFAULT_US_BAND_WAIT_GAP_ATR
     summary: dict = {"trading_date": trading_date, "phase": str(phase),
                      "registered": 0, "fills": [], "exits": [], "reaped": [],
                      # rejects = 발화하지 않은 관리 단의 사유 영수증(UsTickReport.rejects·S3-10)
@@ -502,6 +569,9 @@ def run_tick(
                      # manage_deferred = 정규장 밖 관측이라 관리 격자를 평가하지 않고 mark 만
                      # 갱신한 보유 심볼(DK-18 S1 — 조용한 무평가 금지·다음 REGULAR 틱이 판정)
                      "manage_deferred": [], "entry_denies": [],
+                     # DK-18 S6-①: 밴드가 "더 좋은 자리"를 기다린 계획(waits)과 그 틱에 난 상태
+                     # 전이 수(band_transitions). 조용한 무체결은 "기회가 없었다"와 구분되지 않는다.
+                     "waits": [], "band_transitions": 0,
                      # 마지막 mark 가 장외/미확인이라 강제청산을 미룬 보유 심볼(codex S1) —
                      # "stale 이 없었다"와 "쓸 수 있는 정규장 mark 가 없었다"를 구분한다.
                      "stale_close_deferred": [],
@@ -802,6 +872,8 @@ def run_tick(
                     live_swing_low=management_swings.get(symbol),
                     quote_phase=phase.value,
                     max_fill_cost_r=plan_gates.max_cost_r if plan_gates else None,
+                    band_wait_max_ticks=band_wait_max_ticks,
+                    band_wait_gap_atr=band_wait_gap_atr,
                 )
             except Exception as exc:
                 summary["failed"] += 1
@@ -812,6 +884,8 @@ def run_tick(
                 summary["exits"].extend(report.exits)
                 summary["reaped"].extend(report.reaped)
                 summary["rejects"].extend(report.rejects)
+                summary["waits"].extend(report.waits)
+                summary["band_transitions"] += len(report.band_transitions)
                 summary["entry_denies"].extend(_record_held_entries(
                     report.held_entries,
                     ledger=deny_ledger,
@@ -838,6 +912,8 @@ def run_tick(
                     live_swing_low=management_swings.get(symbol),
                     quote_phase=phase.value,
                     max_fill_cost_r=plan_gates.max_cost_r if plan_gates else None,
+                    band_wait_max_ticks=band_wait_max_ticks,
+                    band_wait_gap_atr=band_wait_gap_atr,
                 )
                 manage_deferred = manage_deferred or bool(report.manage_deferred)
                 arm_summary["fills"].extend(report.fills)
@@ -965,6 +1041,9 @@ def run_loop(
         state_root / US_SHADOW_BOOK_FILENAME,
         emit=journal.emit,
         external_context_stamp=external_context_stamp,
+        band_transition_sink=UsBandTransitionLedger(
+            us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR"))
+        ),
     )
     deny_ledger = UsEntryDenyLedger(us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")))
     comparison_runtimes = tuple(
@@ -974,6 +1053,13 @@ def run_loop(
                 shadow_comparison_book_dir(state_root, arm.value)
                 / US_SHADOW_BOOK_FILENAME,
                 external_context_stamp=external_context_stamp,
+                band_transition_sink=UsBandTransitionLedger(
+                    shadow_comparison_book_dir(
+                        us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
+                        arm.value,
+                    ),
+                    comparison_arm=arm.value,
+                ),
                 emit=UsTradeJournalWriter(
                     shadow_comparison_book_dir(
                         us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),

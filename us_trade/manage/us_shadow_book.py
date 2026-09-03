@@ -12,6 +12,21 @@ U4 목표(진입→관리→청산→net-R 원장)에 필요한 최소 완결 �
   - 청산 fill 규약(보수): stop = 관측 last(스톱 관통 시 더 나쁜 실측가) · target/TP1/TP2 = 트리거
     가격(limit sell 은 지정가 **이상** 체결 — 지정가로 보수 기록) · time-stop = 관측 last
 
+진입 3분기(DK-18 S6-① — 즉시 / 대기 / 밴드활성 / 무효). 구 v1 의 진입은 "resting limit 2개 등록"이
+전부라 ①"즉시"가 별도 판정이 아니라 **시장가가 지정가 아래일 때 우연히** 일어났고(2026-09-02 진입
+체결 6건 중 5건이 MARKETABLE_LIMIT_AT_LAST) ②"대기"라는 상태가 아예 없었으며 ③"무효"는 plan_stop
+관통 1축뿐이었다. 이제 ``on_quote`` step 1 이 계획 단위 밴드 상태기계를 돌린다(판정 SSOT =
+``us_trade/entry/us_entry_band.py`` · KR ``trade/entry/band_advance.py`` 이식):
+
+  WATCH  --(구간 진입)-->  IN_BAND  --(대기 종료·개선 여지 소진)-->  TRIGGERED(체결)
+                             |
+                             +--(스톱 관통 · 시드 무효화 토큰)-->  ABORTED(계획 소비·reap)
+
+여기에 사다리 불변식이 하나 붙는다: **2차 이상 rung 은 평단을 낮출 때만 체결한다**. 2026-09-02
+JNJ 는 leg1(계획 277.57)·leg2(275.13)이 같은 틱 같은 관측가 274.64 로 동시 체결돼 사다리가 한
+점으로 붕괴했다(anti-martingale 사다리가 아니라 2배 시장가 매수). 거부된 rung 은 죽지 않고 pending
+으로 남아 가격이 실제 평단 아래로 내려오면 계획대로 체결된다.
+
 관리 사다리(G8 — KR 파리티). 구 v1 은 ``_close`` 전량청산 하나뿐이라 표본이 "전량 target 또는 전량
 stop" 두 모양으로만 쌓여 KR(TP1 부분익절·본전 래칫·트레일)과 관리 품질 비교가 불가능했다. 이제 KR
 ``trade.manage.position_manager`` 의 우선순위 격자와 ``ManageParams`` 기본값을 그대로 미러한다
@@ -55,7 +70,7 @@ from __future__ import annotations
 
 import math
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -73,15 +88,39 @@ from trade.shared.contracts.trade_journal import (
     TradeFill,
     TradeSide,
 )
-from trade.shared.quant.limit_reaper import decide_plan_invalidation
 from trade.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
 from trade.shared.quant.us_cost_model import UsCostModel, realized_costs_usd, realized_net_usd
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 
+from us_trade.entry.us_entry_band import (
+    DEFAULT_US_BAND_WAIT_GAP_ATR,
+    INTENT_ABORT,
+    INTENT_ENTER_BAND,
+    INTENT_IMMEDIATE,
+    INTENT_WAIT,
+    INTENT_WATCH,
+    US_BAND_ABORTED,
+    US_BAND_IN_BAND,
+    US_BAND_STATES,
+    US_BAND_TRIGGERED,
+    US_BAND_WATCH,
+    US_WAIT_OFF,
+    US_WAIT_POLICY_OFF,
+    WB_LEVEL_GAP,
+    UsBandAction,
+    UsBandTransitionRecord,
+    UsWaitPolicy,
+    decide_band_advance,
+    evaluate_setup_phase_guard,
+    evaluate_wait_better,
+    level_gap_eps_frac,
+    score_level_gap,
+    wait_policy_by_name,
+)
 from us_trade.entry.us_scenario import UsScenario, realized_cost_r
-from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION
+from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION, seed_sleeve
 
 log = get_logger(__name__)
 
@@ -144,6 +183,8 @@ def _scale_out_qty(qty_open: int, fraction: float) -> int:
 EmitFn = Callable[[TradeEvent], Any]
 # symbol -> 외부 컨텍스트 counterfactual 스탬프(dict) 또는 None(honest 결측). G7 주입 계약.
 ExternalContextStampFn = Callable[[str], dict[str, Any] | None]
+# DK-18 S6-①: 밴드 전이 관측 배출 계약(KR ``transition_sink`` 동형 — 배치 1회 호출·trade-inert).
+BandTransitionSink = Callable[[Sequence[UsBandTransitionRecord]], Any]
 
 
 def market_from_excd(excd: str | None) -> Market:
@@ -186,12 +227,35 @@ class UsPendingLeg:
     # 없고 from_dict 가 기본값(빈 tuple·None)으로 복원한다.
     plan_provenance: tuple[str, ...] = ()
     plan_cost_r: float | None = None
+    # ── DK-18 S6-① 진입 밴드(즉시/대기/밴드/무효) ──────────────────────────────────
+    # 계획 좌표(``UsScenario.band_*``)와 시드 선언을 leg 에 실어 재기동 왕복시킨다. 계획 전 leg 가
+    # 같은 값을 들고 가므로(plan 단위 축) 어느 leg 이 먼저 평가돼도 판정이 같다. 구 book 파일은
+    # 키가 없어 기본값으로 복원되고, band_* 가 None 이면 밴드 판정이 비활성(구 거동 = 즉시 touch
+    # 체결)이라 승계가 정직하다.
+    # ``band_worst`` 는 싣지 않는다 — 그 값은 정의상 leg1 지정가(``price``)라 별도 필드로 두면
+    # 두 진실이 생긴다(계획 계약상의 선언은 ``UsScenario.band_worst``, 런타임 판정은 leg1.price).
+    band_best: float | None = None
+    #: 런타임 상태(us_entry_band.US_BAND_STATES). 등록 직후 = WATCH.
+    band_state: str = US_BAND_WATCH
+    #: 이 계획이 밴드 안에서 "더 좋은 자리"를 기다린 틱 수(상한 = 러너 env).
+    band_wait_ticks: int = 0
+    wait_policy: str = US_WAIT_POLICY_OFF
+    entry_archetype: str = "pullback"
+    invalidation_token: str | None = None
+    invalidation_level: float | None = None
+    invalidation_unsupported: tuple[str, ...] = ()
+    trigger_intent: str = "LIMIT_TOUCH"
 
     def __post_init__(self) -> None:
         # JSON 왕복은 tuple 을 list 로 되돌린다 — 타입을 한 곳에서 정규화해 소비처가 두 표현을
         # 알 필요가 없게 한다("스탬프 없음" 표현도 항상 빈 tuple 하나로 유지).
         if not isinstance(self.plan_provenance, tuple):
             self.plan_provenance = tuple(self.plan_provenance or ())
+        if not isinstance(self.invalidation_unsupported, tuple):
+            self.invalidation_unsupported = tuple(self.invalidation_unsupported or ())
+        if self.band_state not in US_BAND_STATES:
+            # 손상/구버전 문자열을 조용히 통과시키면 판정이 상태 기반이라 분기가 통째로 미끄러진다.
+            raise ValueError(f"unknown band_state {self.band_state!r}")
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -301,6 +365,12 @@ class UsTickReport:
     # DK-18 S1: 정규장 밖 관측이라 관리 격자를 평가하지 않고 mark 만 갱신한 보유 심볼. 조용한
     # 무평가는 "관리할 것이 없었다"와 구분되지 않으므로 러너가 phase·mark 와 함께 로그로 각인한다.
     manage_deferred: list[str] = field(default_factory=list)
+    # DK-18 S6-①: 이 틱에 밴드 상태기계가 낸 전이(즉시/대기/밴드/무효). 러너가 카운트해 요약에
+    # 싣고, 전수는 주입된 sink(``us_band_transitions-<date>.jsonl``)가 소유한다.
+    band_transitions: list[UsBandTransitionRecord] = field(default_factory=list)
+    # "더 좋은 자리"를 기다리느라 이번 틱에 체결하지 **않은** 계획("SYM plan_id wait score=… ticks=…").
+    # 조용한 무체결은 "기회가 없었다"와 구분되지 않는다(rejects 와 같은 영수증 규율).
+    waits: list[str] = field(default_factory=list)
 
 
 # 무시세 강제청산 유예 사유(typed — 로그 문자열 파싱 금지). 마지막 mark 가 장외/미확인이라
@@ -330,10 +400,15 @@ class UsShadowBook:
         cost_model: UsCostModel | None = None,
         emit: EmitFn | None = None,
         external_context_stamp: ExternalContextStampFn | None = None,
+        band_transition_sink: BandTransitionSink | None = None,
     ) -> None:
         self._path = Path(path)
         self._cost = cost_model or UsCostModel()
         self._emit = emit or (lambda event: None)
+        # DK-18 S6-①: 밴드 전이 관측 sink(주입점 — 책은 파일 경로를 모른다). KR 파리티 =
+        # ``ScenarioQueueStore.advance_band(transition_sink=...)`` / observe_loop
+        # ``_record_band_transitions``. 미주입 = inert(전이는 계속 report 로만 돌아간다).
+        # 실패는 삼키지 않고 경고로 각인하되 틱을 죽이지 않는다(관측물 fail-soft).
         # G7: 외부 컨텍스트 counterfactual 스탬프 생산자(관측 전용·주입점 — emit 과 같은 관례).
         # us_trade 는 KR 코어(trade.infra/trade.entry)를 import 할 수 없으므로(tests/unit/
         # test_us_layer_boundary.py) 이 책은 생산자를 **만들지 않고 받기만** 한다. 실제 SSOT =
@@ -341,6 +416,7 @@ class UsShadowBook:
         # 조립은 두 계층을 다 import 할 수 있는 합성 루트(trade/infra/runner.py 의 US shadow
         # 스케줄러)가 소유한다. 미주입(기본) = 완전 inert(스탬프 키 자체가 생기지 않음).
         self._external_context_stamp = external_context_stamp
+        self._band_transition_sink = band_transition_sink
         self.pending: list[UsPendingLeg] = []
         self.positions: dict[str, UsShadowPosition] = {}   # symbol -> position (v1 단일 sleeve)
         self.realized_net_usd_total: float = 0.0
@@ -557,6 +633,15 @@ class UsShadowBook:
                         # 같은 값을 들고 가므로 어느 leg 이 먼저 체결돼도 포지션 각인이 동일하다.
                         plan_provenance=tuple(sc.provenance),
                         plan_cost_r=sc.cost_r,
+                        # DK-18 S6-①: 밴드 좌표·시드 선언은 **계획 단위**라 leg 전수에 같은 값을
+                        # 싣는다(leg 별 파생 0 — 어느 leg 이 먼저 평가돼도 판정이 동일).
+                        band_best=sc.band_best,
+                        wait_policy=sc.wait_policy,
+                        entry_archetype=sc.entry_archetype,
+                        invalidation_token=sc.invalidation_token,
+                        invalidation_level=sc.invalidation_level,
+                        invalidation_unsupported=tuple(sc.invalidation_unsupported),
+                        trigger_intent=sc.trigger_intent,
                     )
                 )
             busy.add(sc.symbol)
@@ -698,6 +783,8 @@ class UsShadowBook:
         live_swing_low: float | None = None,
         quote_phase: str | None = None,
         max_fill_cost_r: float | None = None,
+        band_wait_max_ticks: int = 0,
+        band_wait_gap_atr: float = DEFAULT_US_BAND_WAIT_GAP_ATR,
     ) -> UsTickReport:
         """관측가 1건 처리. ``sessions_held_fn(entry_date, today)`` = 보유 세션 수(캘린더 주입 —
         book 은 캘린더를 모름). 미주입 = time-stop 비평가(정직 skip).
@@ -746,6 +833,12 @@ class UsShadowBook:
         아니라는 판정 — 관통하면 step 1 이 죽인다) 사유 영수증을 남긴다. ``None`` = 게이트 off
         (거버너 cap 규약 동형 — 호출자가 명시해야 살아난다. 러너는 env 로 항상 주입).
 
+        ``band_wait_max_ticks`` / ``band_wait_gap_atr`` (DK-18 S6-①) = 밴드 안 "더 좋은 자리
+        대기"의 상한 틱 수와 개선 여지 임계(ATR 배수). **기본 0 = 대기 비활성**이라 명시하지 않는
+        호출자는 구 거동(구간 도달 즉시 체결)을 그대로 얻는다 — 거버너 cap 과 같은 관례로,
+        진입을 늦추는 기능은 호출자가 켜야 산다. 러너가 env 로 항상 주입한다
+        (``US_SHADOW_BAND_WAIT_MAX_TICKS`` · ``US_SHADOW_BAND_WAIT_GAP_ATR``).
+
         ``entry_hold_active`` 는 정규장 gate hold와 단순 시간외를 구분한다. True이고 limit가 실제
         touch되면 ``held_entries``에 원 계획 leg를 남겨 러너가 armed-but-denied 원장을 쓴다.
 
@@ -779,31 +872,54 @@ class UsShadowBook:
                     report.manage_deferred.append(symbol)
                 return report
 
-            # 1) 계획 무효화: 가격이 plan_stop 관통 → 그 plan 의 pending 전부 reap(shared 결정 로직)
-            for p in [p for p in self.pending if p.symbol == symbol]:
-                if decide_plan_invalidation(
-                    plan_stop=p.plan_stop, reference_price=last,
-                ).should_reap:
-                    self.pending = [
-                        q for q in self.pending
-                        if not (q.plan_id == p.plan_id and q.symbol == symbol)
-                    ]
-                    # DK-18 S1: 무효화 reap 도 "계획 1회 실행"의 소비다. 체결이 없어 소비 원장에
-                    # 안 들어가면 busy(pending+positions)까지 풀려, 다음 등록 루프(~10초)가 같은
-                    # plan_id 를 재등록하고 회복 프린트에서 다시 체결된다 — 그 진입은 관통으로
-                    # 죽은 thesis 를 되살리는 데다, 스톱이 현재가 바로 아래라 계획 R 의 수십분의
-                    # 1 리스크로 계획 전량 수량이 들어가는 사이징 붕괴다(실 probe: 평단 96.82 /
-                    # 스톱 96.80 · 204주). 값은 첫 체결 경로와 같은 trading_date 이므로
-                    # ``reap_expired_pending`` 의 D-day 정리 계약이 그대로 적용된다.
-                    self.consumed_plan_ids[p.plan_id] = trading_date
-                    log.info(
-                        "us_shadow plan consumed by invalidation %s %s plan_stop=%.4f last=%.4f",
-                        symbol, p.plan_id, p.plan_stop, last,
-                    )
-                    report.reaped.append(f"{symbol} plan_invalidated@{last}")
-                    report.invalidated_symbols.add(symbol)
-                    self._dirty = True
-                    break
+            # 1) 밴드 상태기계 1-pass(DK-18 S6-①) — 즉시 / 대기 / 밴드 활성 / 무효를 한 지점에서
+            #    판정한다. 계획 무효화(스톱 관통·시드 무효화 토큰)도 이 판정의 한 분기라 stop 축이
+            #    두 곳에 흩어지지 않는다(판정 SSOT = us_trade/entry/us_entry_band.py).
+            band_actions = self._advance_bands(
+                symbol, last,
+                now_iso=now_iso,
+                trading_date=trading_date,
+                report=report,
+                wait_max_ticks=band_wait_max_ticks,
+                wait_gap_atr=band_wait_gap_atr,
+            )
+            aborted_plan_ids = {
+                plan_id for plan_id, (action, _r) in band_actions.items()
+                if action is UsBandAction.ABORT
+            }
+            armed_plan_ids = {
+                plan_id for plan_id, (action, _r) in band_actions.items()
+                if action in (
+                    UsBandAction.ENTER_BAND, UsBandAction.FORCE, UsBandAction.LOOSE_FILL,
+                )
+            }
+            for plan_id in aborted_plan_ids:
+                reason = band_actions[plan_id][1] or "invalidation"
+                stop_of_plan = next(
+                    (q.plan_stop for q in self.pending if q.plan_id == plan_id), float("nan"),
+                )
+                self.pending = [
+                    q for q in self.pending
+                    if not (q.plan_id == plan_id and q.symbol == symbol)
+                ]
+                # DK-18 S1: 무효화 reap 도 "계획 1회 실행"의 소비다. 체결이 없어 소비 원장에
+                # 안 들어가면 busy(pending+positions)까지 풀려, 다음 등록 루프(~10초)가 같은
+                # plan_id 를 재등록하고 회복 프린트에서 다시 체결된다 — 그 진입은 관통으로
+                # 죽은 thesis 를 되살리는 데다, 스톱이 현재가 바로 아래라 계획 R 의 수십분의
+                # 1 리스크로 계획 전량 수량이 들어가는 사이징 붕괴다(실 probe: 평단 96.82 /
+                # 스톱 96.80 · 204주). 값은 첫 체결 경로와 같은 trading_date 이므로
+                # ``reap_expired_pending`` 의 D-day 정리 계약이 그대로 적용된다.
+                self.consumed_plan_ids[plan_id] = trading_date
+                log.info(
+                    "us_shadow plan consumed by invalidation %s %s reason=%s "
+                    "plan_stop=%.4f last=%.4f",
+                    symbol, plan_id, reason, stop_of_plan, last,
+                )
+                # 사유를 원장 문자열에 실어 스톱 관통(price_stop)과 시드 무효화 토큰
+                # (invalidation)이 사후에 구분된다 — 구 형식 접두 ``plan_invalidated`` 는 유지.
+                report.reaped.append(f"{symbol} plan_invalidated:{reason}@{last}")
+                report.invalidated_symbols.add(symbol)
+                self._dirty = True
 
             # 2) touch-fill: resting BUY limit — last <= price 면 체결. 체결가 정직화(SB-4 churn
             #    수리 2026-09-03): 등록 후 관측가가 limit **위**에서 프린트된 적이 있는 leg
@@ -818,12 +934,44 @@ class UsShadowBook:
                     p.seen_above = True
                     self._dirty = True
             if not fills_enabled and entry_hold_active:
+                # armed 인 계획만 센다(DK-18 S6-①): 밴드가 대기 중인 leg 은 게이트가 열려 있었어도
+                # 이 틱에 체결되지 않았으므로 "게이트 때문에 놓친 기회"가 아니다 — 원인을 게이트로
+                # 잘못 귀속하면 deny 원장이 진입 보류의 비용을 부풀린다.
                 report.held_entries.extend(
-                    p for p in self.pending if p.symbol == symbol and last <= p.price
+                    p for p in self.pending
+                    if p.symbol == symbol and last <= p.price and p.plan_id in armed_plan_ids
                 )
             for p in [p for p in self.pending if p.symbol == symbol] if fills_enabled else []:
                 if last <= p.price:
+                    # DK-18 S6-①: 밴드가 무장하지 않은 계획은 체결하지 않는다. 실질 효과는
+                    # **대기(WAIT) 하나**다 — 구간 안(``plan_stop < last <= leg1``)이면 밴드는
+                    # 항상 무장하므로 구 거동과 동일하고, WAIT 로 판정된 틱만 지정가를 아직
+                    # 놓지 않은 것으로 본다(계획 사망이 아니라 "지금은 아니다").
+                    if p.plan_id not in armed_plan_ids:
+                        continue
                     fill_price = p.price if p.seen_above else last
+                    # 사다리 불변식(2026-09-02 JNJ 실사고): 2차 이상 rung 은 **평단을 낮출 때만**
+                    # 체결한다. 등록 시점에 시장가가 이미 두 rung 아래면 구 코드는 같은 틱·같은
+                    # 관측가로 leg1·leg2 를 동시에 채워(JNJ 11+11주 @ $274.64, 계획가 277.57/
+                    # 275.13) 사다리를 한 점으로 붕괴시켰다 — 그건 anti-martingale 사다리가 아니라
+                    # 그냥 2배 시장가 매수다. 이 rung 은 죽지 않고 pending 으로 남아, 가격이 실제
+                    # 평단 아래로 더 내려오면 그때 계획대로 체결된다(관통하면 step 1 이 죽인다).
+                    open_pos = self.positions.get(symbol)
+                    if (
+                        p.leg_index > 1
+                        and open_pos is not None
+                        and fill_price >= open_pos.avg_price
+                    ):
+                        log.info(
+                            "us_shadow fill_rejected_rung_not_below_average %s leg%d "
+                            "fill=%.4f avg=%.4f",
+                            symbol, p.leg_index, fill_price, open_pos.avg_price,
+                        )
+                        report.rejects.append(
+                            f"{symbol} leg{p.leg_index} fill_rejected_rung_not_below_average "
+                            f"fill={fill_price:.4f} avg={open_pos.avg_price:.4f}"
+                        )
+                        continue
                     # 체결 시점 수익성 재평가(quant 감사 U-1) — 계획가가 아니라 이 체결가로.
                     fill_cost_r = realized_cost_r(fill_price=fill_price, stop=p.plan_stop)
                     if max_fill_cost_r is not None and fill_cost_r > max_fill_cost_r:
@@ -847,6 +995,13 @@ class UsShadowBook:
                     self.consumed_plan_ids[p.plan_id] = trading_date
                     self.pending.remove(p)
                     report.fills.append(f"{symbol} leg{p.leg_index}@{fill_price}")
+                    # 남은 rung 의 밴드 상태를 TRIGGERED 로 승격(전이 원장에도 각인). 이후 틱의
+                    # 국면 가드가 post-touch 가 되어 스톱 하회를 archetype 무관 손절로 읽는다.
+                    self._mark_plan_triggered(
+                        p,
+                        reason=band_actions[p.plan_id][1],
+                        mark=last, now_iso=now_iso, trading_date=trading_date, report=report,
+                    )
 
             # 3) manage: 오픈 포지션 — KR 우선순위 격자 미러(_manage_open_position docstring).
             #    여기는 정규장 전용 구간이다(장외는 step 0 에서 이미 반환) — 유예된 관통은
@@ -879,7 +1034,305 @@ class UsShadowBook:
                     sessions_held_fn=sessions_held_fn,
                     report=report,
                 )
+        # 밴드 전이 배출 — 변이 경계(persist→emit) **밖**이다. 관측물이라 상태 확정 이후에
+        # 내보내는 것이 정직하고(없는 전이를 원장이 주장하지 못한다), sink 실패는 틱을 죽이지
+        # 않는다(KR ``_record_band_transitions`` 의 fail-soft 규약 동형 — 침묵이 아니라 경고).
+        if report.band_transitions and self._band_transition_sink is not None:
+            try:
+                self._band_transition_sink(tuple(report.band_transitions))
+            except Exception as exc:
+                log.warning(
+                    "us_band_transition_sink_failed symbol=%s n=%d error=%s",
+                    symbol, len(report.band_transitions), repr(exc)[:200],
+                )
         return report
+
+    # ── 진입 밴드 상태기계(DK-18 S6-① — 판정 SSOT = us_trade/entry/us_entry_band.py) ─────
+    def _band_coords(
+        self, legs: list[UsPendingLeg],
+    ) -> tuple[UsPendingLeg, float, float]:
+        """계획 1건의 밴드 좌표 — ``(leg1, band_best, band_worst)``.
+
+        ``band_worst`` = leg1 지정가(지불 상한 = 사이징 앵커) — 필드로 복제하지 않고 leg1 에서
+        파생한다(두 진실 금지). ``band_best`` = 계획이 선언한 "더 좋은 자리"(= leg2 지정가).
+        결측·기하 위반(구 book·단일 leg)은 **점 구간**으로 폴백한다: best == worst 면 개선 여지가
+        0 이라 대기 판정이 구조적으로 성립하지 않는다(근거 없는 대기 금지).
+        """
+        leg1 = min(legs, key=lambda p: p.leg_index)
+        worst = float(leg1.price)
+        best = leg1.band_best
+        if best is None or not math.isfinite(best) or not (0.0 < best <= worst):
+            best = worst
+        return leg1, float(best), worst
+
+    def _resolve_wait_inputs(
+        self,
+        leg1: UsPendingLeg,
+        *,
+        mark: float,
+        band_best: float,
+        band_worst: float,
+        wait_max_ticks: int,
+        wait_gap_atr: float,
+    ) -> tuple[UsWaitPolicy, dict[str, float | None] | None, str | None]:
+        """이 계획의 WAIT 정책·신호 features·ε 산출축.
+
+        대기를 **끄는** 사실 5가지(전부 "기다릴 것이 없다"의 다른 얼굴)는 순수 판정 함수에 US 전용
+        분기를 더하지 않고 **정책 선택**으로 표현한다(:data:`US_WAIT_OFF` = KR ``_POLICY_SCALP``
+        형상 ``enabled=False`` → 항상 loose fill):
+
+          ① 시드가 대기를 선언하지 않음(``wait_policy=OFF`` — 갭 지속·모멘텀 추격)
+          ② 호출자가 대기를 켜지 않음(``wait_max_ticks <= 0``, 기본값 = 구 거동 보존)
+          ③ 지정가가 이미 **진짜 resting limit**(``seen_above``) — 체결가가 계획가로 확정이라
+             "더 좋은 자리"가 정의되지 않는다(대기해도 얻을 것이 없고 놓칠 것만 있다)
+          ④ 대기 예산 소진(``band_wait_ticks >= wait_max_ticks``)
+          ⑤ 점 구간(단일 leg·구 book) — 개선 여지 0
+          ⑥ 관측가가 이미 ``band_best`` **이하** — 계획이 선언한 최선의 자리를 지났으므로 남은
+             개선분이 0 이다. KR ``score_level_gap`` 은 ``abs`` 거리라 이 경우도 "멀다"로 읽는데,
+             롱 진입 사다리는 단방향이라 아래쪽 거리는 대기 근거가 아니라 **체결 근거**다.
+          ⑦ ATR 결측 — 임계를 종목 노이즈로 정규화할 수 없다(:func:`level_gap_eps_frac`).
+        """
+        if (
+            leg1.wait_policy == US_WAIT_POLICY_OFF
+            or wait_max_ticks <= 0
+            or leg1.seen_above
+            or leg1.band_wait_ticks >= wait_max_ticks
+            or not (band_best < band_worst)
+            or mark <= band_best
+        ):
+            return US_WAIT_OFF, None, None
+        resolved = level_gap_eps_frac(
+            band_best=band_best, atr=leg1.atr_at_entry, gap_atr=wait_gap_atr,
+        )
+        if resolved is None:
+            return US_WAIT_OFF, None, None
+        eps, basis = resolved
+        return (
+            wait_policy_by_name(leg1.wait_policy),
+            {WB_LEVEL_GAP: score_level_gap(mark, band_best, eps_frac=eps)},
+            basis,
+        )
+
+    def _advance_bands(
+        self,
+        symbol: str,
+        last: float,
+        *,
+        now_iso: str,
+        trading_date: str,
+        report: UsTickReport,
+        wait_max_ticks: int,
+        wait_gap_atr: float,
+    ) -> dict[str, tuple[UsBandAction, str | None]]:
+        """이 심볼의 계획별 밴드 1-pass → ``{plan_id: (action, reason)}``.
+
+        상태·대기 카운터를 leg 전수에 반영하고(영속 대상) 전이를 ``report.band_transitions`` 로
+        돌려준다. 순수 판정은 전부 ``us_entry_band`` 소관이고 여기서는 **상태·좌표·기록**만 한다.
+        """
+        groups: dict[str, list[UsPendingLeg]] = {}
+        for p in self.pending:
+            if p.symbol == symbol:
+                groups.setdefault(p.plan_id, []).append(p)
+        actions: dict[str, tuple[UsBandAction, str | None]] = {}
+        for plan_id, legs in groups.items():
+            leg1, band_best, band_worst = self._band_coords(legs)
+            from_state = leg1.band_state
+            guard = evaluate_setup_phase_guard(
+                archetype=leg1.entry_archetype, current_state=from_state,
+            )
+            # 시드 무효화 토큰 — 계획 스톱보다 **먼저** 전제를 죽이는 좌표만 등재돼 있다
+            # (us_catalog.US_INVALIDATION_ANCHORS). 국면 가드가 억제한 토큰은 발화시키지 않는다.
+            fired: tuple[str, ...] = ()
+            if (
+                leg1.invalidation_token is not None
+                and leg1.invalidation_level is not None
+                and leg1.invalidation_token not in guard.suppressed_conditions
+                and last <= leg1.invalidation_level
+            ):
+                fired = (leg1.invalidation_token,)
+            policy, features, eps_basis = self._resolve_wait_inputs(
+                leg1, mark=last, band_best=band_best, band_worst=band_worst,
+                wait_max_ticks=wait_max_ticks, wait_gap_atr=wait_gap_atr,
+            )
+            action, reason = decide_band_advance(
+                current_state=from_state,
+                mark=last,
+                band_best=band_best,
+                band_worst=band_worst,
+                plan_stop=leg1.plan_stop,
+                invalidation_hit=bool(fired),
+                wait_features=features,
+                wait_policy=policy,
+                phase_guard=guard,
+            )
+            to_state = from_state
+            if action is UsBandAction.ABORT:
+                to_state = US_BAND_ABORTED
+            elif action is UsBandAction.ENTER_BAND:
+                # 밴드 진입과 진입 판정을 **같은 틱에** 연속 평가한다(2-pass). KR 큐는 상태만
+                # 옮기고 다음 pass 가 판정하지만, US 폴은 10초 주기·심볼당 1콜이라 한 틱을 미루면
+                # 구 거동(구간 도달 즉시 체결)이 아무 근거 없이 10초 느려진다 — 지연은 대기
+                # 정책이 명시로 결정할 일이지 상태 기계의 부산물이면 안 된다.
+                to_state = US_BAND_IN_BAND
+                action, reason = decide_band_advance(
+                    current_state=US_BAND_IN_BAND,
+                    mark=last,
+                    band_best=band_best,
+                    band_worst=band_worst,
+                    plan_stop=leg1.plan_stop,
+                    invalidation_hit=False,
+                    wait_features=features,
+                    wait_policy=policy,
+                    phase_guard=evaluate_setup_phase_guard(
+                        archetype=leg1.entry_archetype, current_state=US_BAND_IN_BAND,
+                    ),
+                )
+            elif action is UsBandAction.NONE and from_state == US_BAND_TRIGGERED:
+                # 이미 체결된 계획의 남은 rung 은 평범한 resting limit 이다 — 밴드의 즉시/대기
+                # 판정은 **진입 1회** 결정이고, 그 뒤 사다리를 지키는 것은 밴드가 아니라 사다리
+                # 불변식(평단을 낮출 때만 체결)이다. 여기서 무장을 풀면 계획된 2차가 영구 미체결로
+                # 죽는다(2026-09-02 PAA leg2 LIMIT_TOUCH 경로가 그 형상이다).
+                action, reason = UsBandAction.LOOSE_FILL, "loose_fill"
+            wait_res = (
+                evaluate_wait_better(features, policy) if features is not None else None
+            )
+            waited = action is UsBandAction.NONE and reason == "wait_better"
+            if waited:
+                for leg in legs:
+                    leg.band_wait_ticks += 1
+                self._dirty = True
+                report.waits.append(
+                    f"{symbol} {plan_id} wait "
+                    f"score={(wait_res.score if wait_res else 0.0):.3f} "
+                    f"ticks={leg1.band_wait_ticks}/{wait_max_ticks}"
+                )
+            if to_state != from_state:
+                for leg in legs:
+                    leg.band_state = to_state
+                self._dirty = True
+            intent = self._band_intent(action, reason, seen_above=leg1.seen_above)
+            # 기록 조건: 상태가 바뀐 틱 + 대기한 틱. 구간 안에서 무장만 반복하는 틱은 상태·의도가
+            # 그대로라 기록하지 않는다 — 원장이 폴 주기만큼 부풀면 ABORT·WAIT 같은 실제 사건이
+            # 묻힌다(KR 도 전이가 있을 때만 sink 를 부른다).
+            if to_state != from_state or waited:
+                report.band_transitions.append(self._band_transition_record(
+                    leg1, legs,
+                    at_utc=now_iso, trading_date=trading_date,
+                    from_state=from_state, to_state=to_state,
+                    reason=reason, intent=intent, mark=last,
+                    band_best=band_best, band_worst=band_worst,
+                    wait_score=(wait_res.score if wait_res else None),
+                    wait_eps_basis=eps_basis,
+                    fired=fired,
+                ))
+            actions[plan_id] = (action, reason)
+        return actions
+
+    @staticmethod
+    def _band_intent(
+        action: UsBandAction, reason: str | None, *, seen_above: bool,
+    ) -> str:
+        """밴드 판정 → owner 어휘(즉시 / 대기 / 밴드활성 / 무효).
+
+        ``LOOSE_FILL``/``FORCE`` 의 체결가는 ``seen_above`` 가 가른다: 위→아래 관통 대기 중이던
+        지정가면 계획가 체결(ENTER_BAND), 놓일 때부터 marketable 이었으면 관측가 체결(IMMEDIATE).
+        원장 ``execution_condition``(LIMIT_TOUCH vs MARKETABLE_LIMIT_AT_LAST)과 같은 축이다.
+        """
+        if action is UsBandAction.ABORT:
+            return INTENT_ABORT
+        if action is UsBandAction.NONE:
+            return INTENT_WAIT if reason == "wait_better" else INTENT_WATCH
+        if action is UsBandAction.ENTER_BAND:
+            return INTENT_ENTER_BAND
+        return INTENT_ENTER_BAND if seen_above else INTENT_IMMEDIATE
+
+    def _band_transition_record(
+        self,
+        leg1: UsPendingLeg,
+        legs: list[UsPendingLeg],
+        *,
+        at_utc: str,
+        trading_date: str,
+        from_state: str,
+        to_state: str,
+        reason: str | None,
+        intent: str,
+        mark: float,
+        band_best: float,
+        band_worst: float,
+        wait_score: float | None,
+        wait_eps_basis: str | None,
+        fired: tuple[str, ...],
+    ) -> UsBandTransitionRecord:
+        leg2 = next((p.price for p in legs if p.leg_index > 1), None)
+        return UsBandTransitionRecord(
+            at_utc=at_utc,
+            trading_date=trading_date,
+            scenario_id=leg1.plan_id,
+            symbol=leg1.symbol,
+            playbook=leg1.playbook,
+            style=seed_sleeve(leg1.strategy_id),
+            archetype=leg1.entry_archetype,
+            from_state=from_state,
+            to_state=to_state,
+            reason=reason,
+            intent=intent,
+            mark=mark,
+            band_best=band_best,
+            band_worst=band_worst,
+            entry1=leg1.price,
+            entry2=leg2,
+            stop=leg1.plan_stop,
+            target=leg1.target,
+            strategy_id=leg1.strategy_id,
+            wait_score=wait_score,
+            wait_ticks=leg1.band_wait_ticks,
+            wait_eps_basis=wait_eps_basis,
+            invalidation_tokens=(
+                (leg1.invalidation_token,) if leg1.invalidation_token else ()
+            ),
+            invalidation_fired=fired,
+            invalidation_unsupported=tuple(leg1.invalidation_unsupported),
+        )
+
+    def _mark_plan_triggered(
+        self,
+        filled: UsPendingLeg,
+        *,
+        reason: str | None,
+        mark: float,
+        now_iso: str,
+        trading_date: str,
+        report: UsTickReport,
+    ) -> None:
+        """leg 체결 후 계획 상태를 TRIGGERED 로 승격하고 전이를 각인한다.
+
+        승격의 실질 = 다음 틱부터 국면 가드가 **post-touch** 가 되어 archetype 과 무관하게 계획
+        손절·트리거 이탈이 전부 유효해진다(KR 동형). 남은 rung 이 없어도 전이는 남긴다 —
+        "체결로 끝난 계획"과 "무효로 끝난 계획"이 원장에서 구분돼야 한다.
+        """
+        remaining = [
+            p for p in self.pending
+            if p.plan_id == filled.plan_id and p.symbol == filled.symbol
+        ]
+        from_state = filled.band_state
+        for leg in remaining:
+            leg.band_state = US_BAND_TRIGGERED
+        if remaining:
+            self._dirty = True
+        _leg1, band_best, band_worst = self._band_coords([filled, *remaining])
+        report.band_transitions.append(self._band_transition_record(
+            filled, remaining,
+            at_utc=now_iso, trading_date=trading_date,
+            from_state=from_state, to_state=US_BAND_TRIGGERED,
+            reason=reason,
+            intent=self._band_intent(
+                UsBandAction.LOOSE_FILL, reason, seen_above=filled.seen_above,
+            ),
+            mark=mark,
+            band_best=band_best, band_worst=band_worst,
+            wait_score=None, wait_eps_basis=None, fired=(),
+        ))
 
     # ── 관리 격자(KR position_manager.PositionManager.manage 미러) ────────────────────
     def _manage_open_position(

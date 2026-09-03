@@ -21,6 +21,24 @@ from dataclasses import dataclass
 
 from trade.shared.contracts.candidate_schema import PLAYBOOKS, SLEEVES
 
+from us_trade.entry.us_entry_band import (
+    DOWNWARD_TOUCH_ARCHETYPES,
+    UPWARD_TRIGGER_ARCHETYPES,
+    US_WAIT_POLICIES,
+    US_WAIT_POLICY_LEVEL_GAP_V1,
+    US_WAIT_POLICY_OFF,
+)
+
+# ── 무효화 토큰 레지스트리(DK-18 S6-①) ────────────────────────────────────────────────
+# 시드 전제가 죽는 좌표를 **후보 파일에 실재하는 레벨**로만 선언한다: 토큰 → CandidateKeyLevels 필드명.
+# 관측가가 그 레벨 **이하**면 토큰이 발화한다(롱 전용). 여기 없는 토큰은 선언할 수 없다 —
+# "판정할 데이터가 없는 무효화"를 이름만 붙여 두면 원장에 '평가했다'는 인상만 남는다.
+US_INVALIDATION_ANCHORS: dict[str, str] = {
+    # 갭 지속 전제의 사망 = 갭 하단(전일 고가) 회복 실패. 계획 스톱(prior_high - 0.2*R1)보다
+    # 0.2*R1 먼저 발화한다 — 스톱은 "이미 메운 뒤"라 그 시점 진입은 죽은 전제를 사는 것이다(F5).
+    "gap_fill": "prior_high",
+}
+
 # ── 지평 슬리브 축(DK-18 S7 A7) ────────────────────────────────────────────────────────
 # 어휘 SSOT = ``candidate_schema.SLEEVES`` {DAY, SWING, CORE}. US 시드는 그중 **DAY/SWING 만**
 # 선언할 수 있다: CORE 는 장기 모아가기 자본 버킷인데 US 에는 그 버킷의 체결 장부(국장
@@ -64,6 +82,22 @@ class UsStrategySeed:
     #   True  → 둘 다 금지. 스톱을 노이즈 이유로 내리면 이미 죽은 전제의 가격대를 사게 되고,
     #           사다리가 앵커 아래로 내려간 좌표는 시나리오 자체가 미성립이다(F5).
     stop_is_thesis_invalidation: bool = False
+    # ── DK-18 S6-① 진입 3분기(즉시/대기/무효) 선언 ──────────────────────────────────
+    # 셋업 국면 archetype(us_entry_band 어휘). "pullback" = 가격이 **위에서 내려와** 지정가를
+    # 터치하는 셋업이라 pre-entry 스톱 하회 = 지지 붕괴 = 셋업 실패(무효). "breakout"/"reclaim" =
+    # 가격이 트리거를 **위로 통과**하는 셋업이라 pre-touch 스톱 하회가 정상 대기 상태다.
+    # 현행 geometry(leg1 = capture - leg1_offset_range*R1, offset >= 0)는 지정가를 항상 관측가
+    # 이하에 놓으므로 **하방 터치만 표현 가능**하다 → 아래 __post_init__ 이 상방 선언을 막는다
+    # (기하와 어긋난 선언은 pre-entry 무효화를 조용히 끄는 경로다).
+    entry_archetype: str = "pullback"
+    # 밴드 내 "더 좋은 자리 대기" 정책(us_entry_band ``US_WAIT_POLICIES``). OFF = 즉시 체결 허용.
+    wait_policy: str = US_WAIT_POLICY_OFF
+    # 계획 스톱보다 **먼저** 전제를 죽이는 무효화 토큰(``US_INVALIDATION_ANCHORS`` 등재분만).
+    # None = 그런 좌표가 없다(스톱이 곧 무효화) — 날조 금지.
+    invalidation_token: str | None = None
+    # 시드 전제에는 존재하나 **현재 데이터로 평가할 수 없는** 무효화 축(정직 gap · 원장에 각인).
+    # 침묵 누락하면 "무효화 축이 없는 시드"와 "센서가 없는 시드"가 구분되지 않는다.
+    invalidation_unsupported: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.playbook not in PLAYBOOKS:
@@ -94,6 +128,35 @@ class UsStrategySeed:
             )
         if self.authority not in {"SHADOW_ELIGIBLE", "OBSERVATION_ONLY"}:
             raise ValueError(f"{self.strategy_id}: unknown authority {self.authority!r}")
+        if self.entry_archetype not in (UPWARD_TRIGGER_ARCHETYPES | DOWNWARD_TOUCH_ARCHETYPES):
+            raise ValueError(
+                f"{self.strategy_id}: unknown entry_archetype {self.entry_archetype!r}"
+            )
+        if self.entry_archetype in UPWARD_TRIGGER_ARCHETYPES and self.leg1_offset_range >= 0.0:
+            # 현행 geometry 로는 지정가가 관측가 위에 놓일 수 없다 = 상방 트리거를 표현할 수 없다.
+            # 선언만 바꾸면 pre-entry 스톱 하회 무효화가 꺼진 채 하방 터치 계획이 돌아간다.
+            raise ValueError(
+                f"{self.strategy_id}: entry_archetype {self.entry_archetype!r} 는 지정가가 관측가 "
+                "**위**에 놓이는 기하를 요구한다 — 현행 leg1 = capture - leg1_offset_range*R1 "
+                "(offset >= 0)은 하방 터치만 표현한다. geometry 를 먼저 확장하라."
+            )
+        if self.wait_policy not in US_WAIT_POLICIES:
+            raise ValueError(
+                f"{self.strategy_id}: unknown wait_policy {self.wait_policy!r} "
+                f"(등재분 = {sorted(US_WAIT_POLICIES)})"
+            )
+        if self.invalidation_token is not None and (
+            self.invalidation_token not in US_INVALIDATION_ANCHORS
+        ):
+            raise ValueError(
+                f"{self.strategy_id}: unknown invalidation_token {self.invalidation_token!r} "
+                f"(등재분 = {sorted(US_INVALIDATION_ANCHORS)})"
+            )
+        if not isinstance(self.invalidation_unsupported, tuple):
+            raise ValueError(
+                f"{self.strategy_id}: invalidation_unsupported must be a tuple, "
+                f"got {self.invalidation_unsupported!r}"
+            )
 
 
 # 우선순위 순 레지스트리(첫 매칭 채택 — 한 후보 = 한 시드).
@@ -124,6 +187,14 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         stop_anchor="prior_high",
         # 그 앵커는 노이즈 버퍼가 아니라 전제 사망 좌표다 — ATR 하한 확대·단일 leg 강등 모두 금지.
         stop_is_thesis_invalidation=True,
+        # 하방 터치: leg1 = capture - 0.1*R1 < capture(갭 후 얕은 눌림을 기다린다) → pre-entry
+        # 스톱 하회 = 갭 소멸 = 셋업 실패. 상방 트리거가 아니다.
+        entry_archetype="pullback",
+        # 대기 금지. 갭 지속 전제에서 "더 깊은 눌림"은 유리한 자리가 아니라 **전제가 죽는 방향**이다
+        # (stop_is_thesis_invalidation=True 와 같은 뿌리) — 기다릴수록 사려는 것이 사라진다.
+        wait_policy=US_WAIT_POLICY_OFF,
+        # 갭 하단(전일 고가) 회복 실패 = 계획 스톱보다 먼저 발화하는 전제 사망.
+        invalidation_token="gap_fill",
     ),
     UsStrategySeed(
         strategy_id="US-S04_VOLUME_SURGE",
@@ -137,6 +208,15 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         # 지평 = DAY. 근거: ``time_stop_sessions=2`` + ``match_types={"INTRADAY_MOMENTUM"}``
         # (S01 과 같은 us_scan intraday 코호트). 당일 flatten 규율 부재는 S01 주석과 동일.
         sleeve="DAY",
+        # 하방 터치: leg1 = capture - 0.15*R1 < capture.
+        entry_archetype="pullback",
+        # 대기 금지 — playbook 이 INTRADAY_MOMENTUM_CHASE 다. 발화 중인 모멘텀에서 더 좋은 자리를
+        # 기다리는 것은 셋업의 전제(지금 움직이고 있다)와 정면 충돌한다.
+        wait_policy=US_WAIT_POLICY_OFF,
+        # 이 시드의 진짜 무효화는 **거래량 급증의 소멸**인데, shadow 폴은 ``last`` 하나만 보고
+        # 장중 거래량 producer 가 없다(us_shadow_book.on_quote 인자 확인 — 가격 1축). 이름만
+        # 붙여 '평가했다'는 인상을 남기지 않고 미지원으로 각인한다.
+        invalidation_unsupported=("volume_surge_collapse",),
     ),
     UsStrategySeed(
         strategy_id="US-S02_52W_HIGH_PULLBACK",
@@ -151,6 +231,17 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         # ②``match_types={"SWING_BREAKOUT","SWING_TREND"}`` = us_scan swing 코호트이고 그 상한이
         # ``US_SCAN_SWING_TOP_N``(us_trade/infra/us_scan_runner.py — "EOD 스윙 슬리브 상한").
         sleeve="SWING",
+        # 하방 터치: leg1 = capture - 0.25*R1 < capture(고점 추격 억제 = 내려오길 기다린다).
+        entry_archetype="pullback",
+        # **대기 허용** — 이 시드만 켠다. 근거: ①셋업 자체가 "눌림을 산다"라 더 깊은 눌림은 전제와
+        # 정합(S01/S04 와 정반대) ②지평이 SWING(8세션)이라 진입 1분 지연의 기회비용이 지평 대비
+        # 무시할 수준 ③2026-09-02 실계획 21건이 전부 이 시드였다(DK-18 S4 실측) = 미장 마켓어블
+        # 즉시체결 5/6 이 발생한 자리도 여기다. 정책 형상 = us_entry_band.US_WAIT_LEVEL_GAP_V1.
+        wait_policy=US_WAIT_POLICY_LEVEL_GAP_V1,
+        # 이 시드의 구조 무효화 좌표는 계획 스톱(prior_low - 0.3*R1) **그 자체**라 별도 토큰이
+        # 없다. 스톱보다 먼저 발화할 독립 구조 축(추세선·이평 이탈)은 후보 파일에 레벨이 없어
+        # 평가 불가 — 날조 대신 미지원으로 각인한다.
+        invalidation_unsupported=("trend_structure_break",),
     ),
 )
 

@@ -10,6 +10,12 @@
 날(조용한 inside day)의 스톱이 노이즈 폭보다 좁아지는 것이라, ①스톱 거리에 ATR 하한을 두고(수량은
 1R 예산이 자동으로 줄인다) ②그래도 남는 cost/R 초과분은 사유와 함께 거부한다(침묵 드롭 금지).
 
+진입 3분기(DK-18 S6-①): 계획은 좌표만 만들지 않고 **밴드**(``band_worst`` = leg1 지정가 =
+지불 상한 · ``band_best`` = leg2 지정가 = 계획이 선언한 더 좋은 자리)와 시드 선언(대기 정책·셋업
+국면 archetype·무효화 토큰)을 함께 싣는다. 런타임 판정(즉시 / 대기 / 밴드활성 / 무효)은
+``us_trade/entry/us_entry_band.py`` 가 소유하고 ``us_shadow_book.on_quote`` 가 소비한다. 밴드 폭에
+새 prior 를 두지 않는 이유 = 그 값은 이미 시드가 ``leg2_depth_range`` 로 선언했다.
+
 좌표는 전부 후보의 실측 레벨(prior_high/prior_low·capture_price)에서 파생하고 ``us_tick`` 격자로
 정렬한다. 좌표를 만들 수 없으면 사유와 함께 건너뛴다(honest gap — 날조 좌표 금지, KR scenario_gap
 _reason 규약 동형). 통화 주의: shared 사이징/저널 필드명의 ``_krw`` 접미는 KR 명명 유산이며 산술은
@@ -31,7 +37,11 @@ from trade.shared.quant.tranche_plan import (
 from trade.shared.quant.us_cost_model import DEFAULT_US_COST, UsCostModel
 from trade.shared.utils.us_tick import round_to_us_tick
 
-from us_trade.strategy.us_catalog import UsStrategySeed, match_seed
+from us_trade.strategy.us_catalog import (
+    US_INVALIDATION_ANCHORS,
+    UsStrategySeed,
+    match_seed,
+)
 
 
 @dataclass(frozen=True)
@@ -214,6 +224,24 @@ class UsScenario:
     # additive-optional — 소비처는 필드 단위로 읽는다(us_shadow_book.register_scenarios 동형).
     provenance: tuple[str, ...] = ()
     cost_r: float | None = None  # 계획 시점 왕복비용/총리스크(게이트 판정에 쓴 실제 값)
+    # ── DK-18 S6-① 진입 밴드 좌표(즉시/대기/밴드/무효 판정 입력) ─────────────────────
+    # ``band_worst`` = leg1 지정가(지불 상한 = 사이징 앵커) · ``band_best`` = leg2 지정가(계획이
+    # 스스로 선언한 "더 좋은 자리"). 단일 leg 계획은 둘이 같은 **점 구간**이라 개선 여지가 0 =
+    # 대기 근거가 0 이다. 새 prior 를 만들지 않고 이미 선언된 사다리 좌표를 그대로 쓴다
+    # (판정 SSOT = us_trade/entry/us_entry_band.py). None = 구 시나리오(밴드 판정 비활성).
+    band_best: float | None = None
+    band_worst: float | None = None
+    # 계획 시점의 진입 의도 — 어휘는 체결 원장의 ``execution_condition`` 재사용(신조어 0).
+    # capture 보다 지정가가 아래면 resting touch 대기(LIMIT_TOUCH), 같거나 위면 등록 즉시
+    # marketable(MARKETABLE_LIMIT_AT_LAST). 런타임 상태는 ``UsPendingLeg.band_state`` 가 갖는다.
+    trigger_intent: str = "LIMIT_TOUCH"
+    wait_policy: str = "OFF"              # 시드 선언(us_entry_band.US_WAIT_POLICIES)
+    entry_archetype: str = "pullback"     # 시드 선언(셋업 국면 가드 축)
+    # 계획 스톱보다 **먼저** 전제를 죽이는 좌표. 토큰과 레벨은 항상 쌍으로 존재하거나 둘 다 없다.
+    invalidation_token: str | None = None
+    invalidation_level: float | None = None
+    # 시드 전제에는 있으나 데이터가 없어 평가 못 하는 무효화 축(정직 gap — 원장에 각인).
+    invalidation_unsupported: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -381,6 +409,29 @@ def build_us_scenario(
         and 0 < levels.support < leg1
         else None
     )
+    # DK-18 S6-① 밴드 좌표 — 사다리에서 파생(새 prior 0). 단일 leg = 점 구간(best == worst).
+    band_worst = ladder[0]
+    band_best = ladder[1] if len(ladder) > 1 else ladder[0]
+    # 무효화 좌표: 시드가 선언한 토큰의 앵커 레벨을 후보 key_levels 에서 해소한다. 앵커가 계획
+    # 스톱 이하면 토큰은 스톱보다 늦게 발화해 아무것도 앞당기지 못하므로 싣지 않는다(중복 축을
+    # 원장에 남기면 "무효화 토큰이 발화했다"가 실제로는 스톱 관통과 같은 사건이 된다).
+    invalidation_token: str | None = None
+    invalidation_level: float | None = None
+    unsupported = list(seed.invalidation_unsupported)
+    if seed.invalidation_token is not None:
+        anchor_name = US_INVALIDATION_ANCHORS[seed.invalidation_token]
+        raw_level = getattr(levels, anchor_name, None)
+        if (
+            raw_level is not None
+            and math.isfinite(raw_level)
+            and stop < float(raw_level) < leg1
+        ):
+            invalidation_token = seed.invalidation_token
+            invalidation_level = round_to_us_tick(float(raw_level), "down")
+        else:
+            # 앵커가 없거나 [stop, leg1] 밖 = 이 계획에서는 그 토큰을 쓸 수 없다. 조용히 빼면
+            # "무효화 축이 없는 시드"로 보이므로 미지원 목록으로 이관해 사실을 남긴다.
+            unsupported.append(seed.invalidation_token)
     return UsScenario(
         symbol=item.symbol,
         strategy_id=seed.strategy_id,
@@ -393,6 +444,16 @@ def build_us_scenario(
         swing_low_at_entry=swing_low_at_entry,
         provenance=tuple(provenance),
         cost_r=cost_r,
+        band_best=band_best,
+        band_worst=band_worst,
+        trigger_intent=(
+            "MARKETABLE_LIMIT_AT_LAST" if leg1 >= capture else "LIMIT_TOUCH"
+        ),
+        wait_policy=seed.wait_policy,
+        entry_archetype=seed.entry_archetype,
+        invalidation_token=invalidation_token,
+        invalidation_level=invalidation_level,
+        invalidation_unsupported=tuple(unsupported),
     )
 
 

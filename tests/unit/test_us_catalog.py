@@ -12,6 +12,7 @@ import pytest
 from trade.shared.contracts.candidate_schema import SLEEVES
 
 from us_trade.strategy.us_catalog import (
+    US_INVALIDATION_ANCHORS,
     US_SEED_SLEEVES,
     US_SLEEVE_BY_STRATEGY_ID,
     US_SLEEVE_DECLARATION_REVISION,
@@ -127,3 +128,66 @@ def test_declaration_revision_is_order_independent_and_prefixed():
     assert sleeve_declaration_revision(tuple(reversed(US_STRATEGY_SEEDS))) == (
         US_SLEEVE_DECLARATION_REVISION
     )
+
+
+# ── DK-18 S6-① 진입 3분기 선언(즉시 / 대기 / 무효) ────────────────────────────────────
+
+
+class TestEntryBranchDeclarations:
+    def test_every_seed_declares_its_setup_phase_archetype_and_wait_policy(self):
+        """선언 실물. 값이 바뀌면(또는 시드가 늘면) 여기서 red 가 난다."""
+        assert {
+            seed.strategy_id: (seed.entry_archetype, seed.wait_policy)
+            for seed in US_STRATEGY_SEEDS
+        } == {
+            # 갭 지속: 하방 터치(leg1 = capture - 0.1*R1) · 더 깊은 눌림은 전제가 죽는 방향 = 대기 X
+            "US-S01_GAP_CONTINUATION": ("pullback", "OFF"),
+            # 모멘텀 추격: 하방 터치 · playbook 이 CHASE 라 지연이 전제와 충돌 = 대기 X
+            "US-S04_VOLUME_SURGE": ("pullback", "OFF"),
+            # 52주 고점 눌림: 하방 터치 · 더 깊은 눌림이 곧 셋업 = 대기 O(유일)
+            "US-S02_52W_HIGH_PULLBACK": ("pullback", "LEVEL_GAP_V1"),
+        }
+
+    def test_no_current_seed_is_an_upward_trigger_setup(self):
+        """현행 geometry(leg1 = capture - offset*R1 · offset >= 0)는 하방 터치만 표현한다.
+
+        이 사실이 곧 "US 는 pre-entry 스톱 하회를 전건 무효로 본다"의 근거다 — 상방 트리거
+        (돌파·되찾기)의 pre-touch 면제 셀은 KR 파리티로 보존만 하고 프로덕션 도달점이 없다.
+        """
+        for seed in US_STRATEGY_SEEDS:
+            assert seed.leg1_offset_range >= 0.0
+            assert seed.entry_archetype == "pullback"
+
+    def test_declaring_an_upward_trigger_against_the_geometry_fails_loud(self):
+        """선언만 바꿔 pre-entry 무효화를 조용히 끄는 경로를 막는다."""
+        with pytest.raises(ValueError, match="지정가가 관측가"):
+            _seed(entry_archetype="breakout")
+        with pytest.raises(ValueError, match="지정가가 관측가"):
+            _seed(entry_archetype="reclaim")
+
+    def test_unknown_archetype_or_wait_policy_is_rejected(self):
+        with pytest.raises(ValueError, match="unknown entry_archetype"):
+            _seed(entry_archetype="dip")
+        with pytest.raises(ValueError, match="unknown wait_policy"):
+            _seed(wait_policy="WAIT_A_BIT")
+
+    def test_invalidation_tokens_must_be_registered_with_a_real_candidate_level(self):
+        from trade.shared.contracts.candidate_schema import KeyLevels
+
+        with pytest.raises(ValueError, match="unknown invalidation_token"):
+            _seed(invalidation_token="vibes_lost")
+        # 등재 토큰의 앵커는 후보 계약에 실재하는 필드여야 한다(판정 불가 토큰 금지).
+        assert US_INVALIDATION_ANCHORS == {"gap_fill": "prior_high"}
+        for anchor in US_INVALIDATION_ANCHORS.values():
+            assert anchor in KeyLevels.__dataclass_fields__
+
+    def test_seeds_without_a_usable_sensor_declare_the_gap(self):
+        """평가할 수 없는 무효화 축은 침묵 누락이 아니라 미지원 선언으로 남긴다."""
+        by_id = {seed.strategy_id: seed for seed in US_STRATEGY_SEEDS}
+        assert by_id["US-S01_GAP_CONTINUATION"].invalidation_token == "gap_fill"
+        assert by_id["US-S04_VOLUME_SURGE"].invalidation_unsupported == (
+            "volume_surge_collapse",
+        )
+        assert by_id["US-S02_52W_HIGH_PULLBACK"].invalidation_unsupported == (
+            "trend_structure_break",
+        )
