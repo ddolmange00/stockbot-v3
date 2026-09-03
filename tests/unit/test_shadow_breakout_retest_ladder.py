@@ -278,6 +278,9 @@ def test_retest_plan_legs_fill_on_pullback(tmp_path):
     book = _book(tmp_path)
     book.consider_breakout_retest_plan(_cand(), _snap(price=79000.0), now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR)
     assert not _has_pos(book, "005930")  # 79000 > leg1 — 아직 resting
+    # DK-18 S1② 후속: 계획을 만든 스냅샷(79,000)은 주문이 놓이기 **전**의 프린트라 resting 근거가
+    # 아니다. 등록 이후 leg1 위 관측이 한 번 있어야 그 지정가가 실제로 시장에 대기했음이 확정된다.
+    book.consider_plan("005930", _snap(price=78500.0), None, now=_NOW)
     book.consider_plan("005930", _snap(price=77900.0), None, now=_NOW)  # 돌파선 리테스트
     assert _has_pos(book, "005930")
     pos1 = _pos(book, "005930").position

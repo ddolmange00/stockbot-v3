@@ -177,7 +177,7 @@ cohort/verdict 는 "그 관측이 돈을 벌었나"의 forward 검정. thesis �
 
 ## 6. RD-8.18 Shadow 측정 폐회로 (2026-08-09)
 
-- KR counterfactual fill은 `kr_l1_counterfactual.v2` 계보로 quote as-of/age, bid·ask·L1 잔량,
+- KR counterfactual fill은 `kr_l1_counterfactual.v3` 계보(2026-09-03 DK-18 S1: 등록 후 위 프린트가 확인된 resting leg 만 계획가 LIMIT_TOUCH, 그 외 관측가 MARKETABLE_LIMIT_AT_LAST, 구 book 키 부재 = LIMIT_TOUCH_ASSUMED)로 quote as-of/age, bid·ask·L1 잔량,
   요청·체결·미체결 수량, FULL/PARTIAL/NO_FILL, gap-through, 비용·세금·slippage와 측정 불가 latency를
   사건마다 고정한다. 상·하한가 반대호가 소멸과 L1 0수량은 포지션을 만들지 않는 `FILL_ATTEMPT`다.
 - entry arrival과 exit arrival을 보존해 implementation shortfall을 계산하며, pyramid/ladder 후에도

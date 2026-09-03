@@ -40,6 +40,7 @@ def trail_stop(
     chandelier_mult: float | None = None,
     structure_lo: float | None = None,
     structure_buffer_atr_mult: float | None = None,
+    structure_mark_price: float | None = None,
 ) -> float:
     """Runner trailing stop: ``trail_r`` R below the high-water mark, raise-only clamped.
 
@@ -72,6 +73,13 @@ def trail_stop(
     this is byte-identical to the fixed-R (+chandelier) trail. Non-finite/<=0 structure_lo or a
     non-finite/<0 buffer mult are treated as absent (no-op) — a runner trail never fails loud.
 
+    ``structure_mark_price`` (DK-18 S1 후속): the current tick mark. When provided, the structure term
+    is only evaluated for a swing low STRICTLY BELOW it (``structure_trail_lo`` — US parity). Callers
+    that know the mark MUST pass it; the production caller (``PositionManager`` RUNNER branch) also
+    pre-filters with the same helper and records the refusal reason, so this parameter is
+    defense-in-depth. When it is None the caller has no mark (pure stop-geometry probes/tests) and the
+    structure term keeps its geometry-only behaviour.
+
     [백테스트 이견 정직 표기 — research E2 §5-2]: 한 출처는 Chandelier/MA 트레일의 return-to-risk 가
     낮다고, 다른 출처는 ATR 트레일이 고정 트레일 대비 profit factor 26-48% 우수라 보고 → 단일 트레일
     맹신 금지·prior 값으로 두고 shadow 로 측정(prior-first). structure_buffer_atr_mult 0.3 도 동일 prior.
@@ -86,6 +94,8 @@ def trail_stop(
     ):
         chandelier = high_water - chandelier_mult * atr_entry
         candidate = max(candidate, chandelier)
+    if structure_mark_price is not None:
+        structure_lo = structure_trail_lo(structure_lo, mark_price=structure_mark_price)
     if (
         structure_lo is not None
         and math.isfinite(structure_lo)
@@ -98,6 +108,28 @@ def trail_stop(
         structure_candidate = structure_lo - structure_buffer_atr_mult * atr_entry
         candidate = max(candidate, structure_candidate)
     return raise_only(current_stop, candidate)
+
+
+def structure_trail_lo(swing_low: float | None, *, mark_price: float | None) -> float | None:
+    """The confirmed swing low a structure trail may consume, or None when it may not (DK-18 S1 후속).
+
+    Single source of truth for one rule: a stop must never be placed ABOVE the market. ``structure_lo``
+    (``ManageContext.live_swing_low``) is uncapped, so a swing low that sits at/above the current mark
+    yields a structure candidate that can exceed the mark; arming it does not protect anything -- it
+    guarantees an exit on the next tick at a price WORSE than the level (the same geometry the
+    breakeven ``mark_price`` guard closes, and the guard the US twin already applies at ingestion:
+    ``us_shadow_book`` only promotes ``live_swing_low`` when ``0 < live_swing_low < last``).
+
+    Returns the swing low only when it is finite, > 0 and STRICTLY below a finite, > 0 mark. Anything
+    else -> None (term not evaluated = byte-identical to the fixed-R/chandelier trail). Refusing is
+    never a stop lowering: the caller max-combines and raise-only clamps, so dropping a term can only
+    keep the stop where it is.
+    """
+    if swing_low is None or not math.isfinite(swing_low) or swing_low <= 0:
+        return None
+    if mark_price is None or not math.isfinite(mark_price) or mark_price <= 0:
+        return None  # 마크를 모르면 소비하지 않는다(fail-closed — 무성 우회 금지)
+    return swing_low if swing_low < mark_price else None
 
 
 def breakeven_lock_level(entry_price: float, per_share_risk: float, lock_r: float) -> float:

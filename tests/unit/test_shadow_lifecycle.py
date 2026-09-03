@@ -1493,7 +1493,7 @@ def test_pending_limit_l1_partial_fill_is_durable_and_accumulates(tmp_path):
     first_fill = next(e for e in _events(tmp_path) if e["event_type"] == "FILL")
     assert first_fill["payload"]["qty"] == 10
     assert first_fill["payload"]["fill_fidelity"] == "L1_CAPPED"
-    assert first_fill["payload"]["fill_model_revision"] == "kr_l1_counterfactual.v2"
+    assert first_fill["payload"]["fill_model_revision"] == "kr_l1_counterfactual.v3"
     assert first_fill["payload"]["quote_as_of"] == _TS
     assert first_fill["payload"]["requested_qty"] == 50
     assert first_fill["payload"]["filled_qty"] == 10

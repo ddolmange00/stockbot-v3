@@ -102,6 +102,7 @@ from trade.manage.stop_manager import (
     breakeven_lock_level,
     breakeven_stop,
     pyramid_new_stop,
+    structure_trail_lo,
     trail_stop,
 )
 from trade.manage.strategy_remap import decide_pattern_strategy_remap
@@ -409,22 +410,32 @@ class PositionManager:
                     new_state=PositionState.INITIAL_RISK, last_price=price,
                 )
             if mfe_r >= eff_arm_r:
-                # 문턱 도달했는데 미상향 = 잠금 레벨이 마크 이상(보류) 또는 이미 그 위 스톱(무해).
-                # 사다리 2차 체결로 평단이 내려가 R 이 줄면 여기 걸린다 — 마크 **위** 본전 스톱을 세워
-                # 다음 틱 BREAKEVEN 강제손실을 내던 경로를 대체하는 정직 보류다(스톱은 계획 스톱이
-                # 계속 보호하고, 마크가 잠금 레벨을 회복하면 이후 틱에서 정상 arm 된다).
+                # 문턱은 넘었는데 스톱이 안 올라간 두 경우를 **실제 분기대로** 가른다(둘을 한 사유로
+                # 뭉치면 결정 원장이 거짓말을 한다 — live manage 체인도 이 영수증을 공유한다).
+                #   ① 잠금 레벨 >= 마크: arm_breakeven_stop 이 보류한 경우. 사다리 2차 체결로 평단이
+                #      내려가 R 이 줄면 여기 걸린다 — 마크 **위** 본전 스톱을 세워 다음 틱 BREAKEVEN
+                #      강제손실을 내던 경로를 대체하는 정직 보류다(계획 스톱이 계속 보호하고, 마크가
+                #      잠금 레벨을 회복하면 이후 틱에서 정상 arm 된다).
+                #   ② 잠금 레벨 < 마크인데 현 스톱이 이미 그 이상: raise-only no-op(무해). 보류가
+                #      아니므로 로그도 내지 않는다 — 보류 실발화 계측을 오염시키지 않는다.
+                # 분기 순서는 arm_breakeven_stop 의 판정 순서와 같다(이원화 금지).
                 _lock_level = breakeven_lock_level(entry, r, p.lock_r)
+                _deferred = _lock_level >= price
                 self._reject(
-                    "breakeven_protection", PositionAction.TRAIL, "breakeven_lock_not_below_mark",
+                    "breakeven_protection", PositionAction.TRAIL,
+                    "breakeven_lock_not_below_mark" if _deferred
+                    else "breakeven_already_above_lock",
                     state=position.state.value, last_price=price, tp1_price=tp1_price,
                     current_stop=position.current_stop, mfe_r=round(mfe_r, 6), arm_r=eff_arm_r,
                     lock_level=_lock_level,
                 )
-                log.info(
-                    "breakeven_arm_deferred",
-                    extra={"symbol": position.symbol, "last_price": price,
-                           "lock_level": _lock_level, "mfe_r": round(mfe_r, 6)},
-                )
+                if _deferred:
+                    log.info(
+                        "breakeven_arm_deferred",
+                        extra={"symbol": position.symbol, "last_price": price,
+                               "lock_level": _lock_level, "mfe_r": round(mfe_r, 6),
+                               "current_stop": position.current_stop},
+                    )
                 _breakeven_traced = True  # 같은 decision_key 에 모순된 사유 2건을 남기지 않는다
         if not _breakeven_traced:
             self._reject(
@@ -481,13 +492,31 @@ class PositionManager:
         # M-L3: 확정 higher-low(ctx.live_swing_low) 구조항을 fixed-R·chandelier 와 max-결합(raise-only
         # 보존). 소스 None/atr 미스탬프면 trail_stop 이 미평가 = 기존 트레일 byte-identical.
         elif position.state == PositionState.RUNNER:
+            # DK-18 S1 후속: 구조항은 **마크 아래** 스윙로우만 소비한다(stop_manager SSOT·US 파리티).
+            # live_swing_low 는 상한이 없어 마크 이상 값이 들어오면 스톱이 시장가 위에 서고, 다음 틱이
+            # 그 레벨보다 나쁜 가격에 강제청산된다(본전 arm 가드와 같은 기하). 미소비는 스톱 인하가
+            # 아니라 구조항 미평가 = fixed-R/샹들리에 트레일 그대로다.
+            _struct_lo = (
+                structure_trail_lo(ctx.live_swing_low, mark_price=price)
+                if p.runner_structure_trail_enabled else None
+            )
+            if (
+                p.runner_structure_trail_enabled
+                and ctx.live_swing_low is not None
+                and _struct_lo is None
+            ):
+                self._reject(
+                    "runner_structure_trail", PositionAction.TRAIL,
+                    "structure_lo_not_below_mark",
+                    last_price=price, live_swing_low=ctx.live_swing_low,
+                    current_stop=position.current_stop, state=position.state.value,
+                )
             candidate = trail_stop(
                 position.current_stop, new_high, r, eff_trail_r,
                 atr_entry=position.atr_at_entry, chandelier_mult=eff_ch,
-                structure_lo=(
-                    ctx.live_swing_low if p.runner_structure_trail_enabled else None
-                ),
+                structure_lo=_struct_lo,
                 structure_buffer_atr_mult=p.runner_structure_buffer_atr_mult,
+                structure_mark_price=price,
             )
             if candidate > position.current_stop:
                 if should_defer_trail_raise(

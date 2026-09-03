@@ -165,7 +165,11 @@ from trade.strategy.trade_plan import (
 
 log = logging.getLogger(__name__)
 
-_SHADOW_FILL_MODEL_REVISION = "kr_l1_counterfactual.v2"
+# 체결 모델 revision. DK-18 S1② 후속(2026-09-03)으로 v2 -> v3 승격: leg 체결가가 "무조건 계획가"에서
+# "등록 후 관측된 위->아래 관통이 확인된 leg 만 계획가"로 바뀌었다. 구 표본의 LIMIT_TOUCH 는 검증되지
+# 않은 계획가 체결이라 신 표본과 같은 어휘를 쓰지만 의미가 다르다 — 성과 코호트는 이 revision 으로만
+# 가른다(execution_condition 으로는 갈리지 않는다).
+_SHADOW_FILL_MODEL_REVISION = "kr_l1_counterfactual.v3"
 _SHADOW_FILL_LATENCY_BASIS = "UNMEASURED_POLL_TO_SYNTHETIC_FILL"
 
 # D7 durable 페어링: 재시작/overnight 진입의 청산이 trade_id 를 잃어 orphan 되지 않도록, in-memory book 을
@@ -584,11 +588,17 @@ class ShadowPlan:
     prev_up: bool = False                       # 직전 전이가 상승이었나(2연속 판정 누적)
     partial_filled_qty: dict[int, int] = field(default_factory=dict)
     fill_seq_by_tranche: dict[int, int] = field(default_factory=dict)
-    # DK-18 S1② 체결가 정직화(2026-09-03 · US SB-4 ``seen_above`` 파리티): tranche_id -> 등록 후 관측가가
-    # 그 leg 의 trigger **위**에서 프린트된 적이 있는가. True = 위->아래 관통 = 진짜 resting touch 라
-    # 계획가(trigger) 체결이 정직하다. False = 놓일 때부터 marketable(시장가가 이미 trigger 아래)이라
-    # 그 계획가는 시장에 프린트된 적이 없다 -> 관측가로 체결한다(``_fill_leg``). 영속 왕복 대상이며 구
-    # book(키 부재)은 전부 False 로 복원한다 = 보수 방향(없던 가격을 날조하지 않는다).
+    # DK-18 S1② 체결가 정직화(2026-09-03 · US SB-4 ``seen_above`` 파리티): tranche_id -> **등록 이후**
+    # 관측가가 그 leg 의 trigger **위**에서 프린트된 적이 있는가. **3상태**(F3 수리 2026-09-03):
+    #   True      = 위->아래 관통 관측 = 진짜 resting touch -> 계획가(trigger) 체결이 정직하다.
+    #   False     = 등록 시 각인된 초기값이고 그 뒤 위 프린트가 없었다 = 놓일 때부터 marketable ->
+    #               그 계획가는 시장에 프린트된 적이 없으므로 관측가로 체결한다(``_fill_leg``).
+    #   키 부재   = UNKNOWN. 이 플래그 도입 **전**에 등록돼 판정 이력이 없는 구 book 의 in-flight
+    #               plan 뿐이다 -> 구 거동(계획가 체결)을 유지한다. 그 leg 들은 실제로 위에서 프린트된
+    #               뒤 대기하던 진짜 resting 일 수 있는데 이를 False 로 강등하면 매수자에게 유리한
+    #               관측가로 싸게 사서 P&L 을 낙관 편향시킨다(= 보수 방향은 계획가 쪽이다).
+    # 새 plan 은 등록 시 전 leg 를 명시 False 로 각인하므로(``_finalize_ladder_plan``) 부재 상태는
+    # 컷오버 시점의 in-flight plan 에서만 발생하고 그 plan 이 닫히면 영구 소멸한다.
     seen_above_by_tranche: dict[int, bool] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -619,15 +629,22 @@ def honest_leg_fill(
     새 어휘를 만들지 않는다.
 
     - ``LIMIT_TOUCH``: PULLBACK_LIMIT leg 이고 등록 후 관측가가 그 trigger **위**에서 프린트된 적이
-      있다(``seen_above_by_tranche``) -> 위->아래 관통이므로 trigger 는 실제로 거래된 가격 -> 계획가 체결.
-    - ``MARKETABLE_LIMIT_AT_LAST``: IMMEDIATE leg(계획가가 아니라 관측가로 나가는 진입) 또는 놓일 때부터
-      marketable 이던 limit(시장가가 이미 trigger 아래라 그 계획가가 프린트된 적 없음) -> 관측가 체결.
+      있다(``seen_above_by_tranche`` True) -> 위->아래 관통이므로 trigger 는 실제로 거래된 가격 ->
+      계획가 체결.
+    - ``LIMIT_TOUCH_ASSUMED``: 그 leg 의 판정 이력 자체가 없다(플래그 도입 전 등록된 구 book 의
+      in-flight plan = 키 부재 UNKNOWN). 구 거동인 계획가 체결을 유지하되 **검증된 관통이 아님**을
+      어휘로 분리한다 — 관측가로 강등하면 진짜 resting 이던 leg 를 시장가보다 싸게 사서 P&L 을 낙관
+      편향시킨다. 성과 코호트에서 검증 표본과 섞이지 않게 라벨이 다르다.
+    - ``MARKETABLE_LIMIT_AT_LAST``: IMMEDIATE leg(계획가가 아니라 관측가로 나가는 진입) 또는 등록 시
+      False 로 각인된 뒤 위 프린트가 없었던 limit(시장가가 이미 trigger 아래라 그 계획가가 프린트된 적
+      없음) -> 관측가 체결.
     """
-    if (
-        leg.trigger is TrancheTrigger.PULLBACK_LIMIT
-        and sp_plan.seen_above_by_tranche.get(leg.tranche_id, False)
-    ):
-        return leg.trigger_price, "LIMIT_TOUCH"
+    if leg.trigger is TrancheTrigger.PULLBACK_LIMIT:
+        seen = sp_plan.seen_above_by_tranche.get(leg.tranche_id)  # None = UNKNOWN(구 book)
+        if seen:
+            return leg.trigger_price, "LIMIT_TOUCH"
+        if seen is None:
+            return leg.trigger_price, "LIMIT_TOUCH_ASSUMED"
     return min(leg.trigger_price, observed), "MARKETABLE_LIMIT_AT_LAST"
 
 
@@ -2549,12 +2566,25 @@ class ShadowBook:
         self.plans[plan_key] = ShadowPlan(
             plan=tranche, provenance=prov, submitted_at=now.isoformat(),
             zone_hi=track_hi, zone_lo=track_lo,
+            # DK-18 S1② F3: 등록 시 전 leg 를 **명시 False**(= 아직 위 프린트 관측 0)로 각인한다.
+            # 이 각인이 "판정 이력 있음"과 "구 book 의 판정 이력 없음(키 부재 UNKNOWN)"을 가른다.
+            seen_above_by_tranche={leg.tranche_id: False for leg in tranche.legs},
         )
+        # 등록 자체를 즉시 durable 화한다. 구 코드는 5b) 마킹의 부수효과(_persist)로만 저장돼
+        # "등록 틱에 마킹도 체결도 없는" 계획(= placement tick 이 마킹을 멈춘 지금의 정상 경로)이
+        # 재기동에서 사라졌다. 사다리 등록은 crash-only 원장에 남아야 하는 사실이다.
+        self._persist()
         # leg1·leg2 모두 resting PULLBACK_LIMIT — 이 패스에서도 즉시 pullback 체결 여부를 평가(order_loop
         # 이 제출 즉시 reconcile 하는 것과 동형). ③-b: **방금 등록한 복합키로 직접** 평가(공존 시 symbol
         # resolver 첫 매치가 다른 setup 의 사다리를 잡는 것 차단). 앞당김 추적은 leg1 체결 후부터 의미.
+        # ``placement_tick=True``(DK-18 S1② 후속 2026-09-03): 이 스냅샷은 **계획을 만든 바로 그 관측**
+        # 이다. 그것을 "주문을 놓은 뒤의 시장 프린트"로 인정하면(seen_above 마킹) 등록 전 정보를 사후
+        # 관측처럼 쓰는 look-ahead 가 된다 — 예: 76,000 스냅샷으로 75,000/72,000 을 놓고, 등록 후 첫 실제
+        # 관측이 71,500 이어도 두 leg 를 계획가로 체결. 등록 이후 관측만 위 프린트로 인정한다(이 틱의
+        # IMMEDIATE/marketable leg 체결은 그대로 관측가 = 거동 불변).
         self.consider_plan_key(
             plan_key, snapshot, None, now=now, session_open=True, candidate=candidate,
+            placement_tick=True,
         )
         return True
 
@@ -2577,6 +2607,7 @@ class ShadowBook:
     def consider_plan_key(
         self, key: str, snapshot: PriceSnapshot | None, raw_rvol: float | None, *, now: datetime,
         session_open: bool = True, candidate: CandidateItem | None = None,
+        placement_tick: bool = False,
     ) -> None:
         """진행 중 사다리 1건(복합키)을 1틱 평가. leg 는 resting PULLBACK_LIMIT(관측가 풀백 시 체결 —
         체결가는 ``honest_leg_fill``: 위->아래 관통 touch 만 계획가, 놓일 때부터 marketable 이던
@@ -2591,6 +2622,8 @@ class ShadowBook:
           5) blind(가격 결손) — 보류(가격 필요 이후 no-op).
           5b) 체결가 진실성 플래그(seen_above_by_tranche) 갱신 — 관측가가 미체결 leg trigger 위에서
              프린트되면 그 leg 는 진짜 resting 이었음이 확정된다(체결 게이트보다 앞·아래 6 의 입력).
+             ``placement_tick=True``(계획 생성 스냅샷의 등록 즉시 평가)면 마킹하지 않는다 = 등록 전
+             관측을 사후 프린트로 인정하지 않는다(look-ahead 차단).
           6) NEW activity(체결·앞당김) 는 session_open 시만: leg1 체결(price<=leg1) → 하위 pending leg
              순회 체결(price<=trigger 인 leg 전부·내림차순) → 앞당김(조건 AND). **fill-through: leg 는 각
              지정가로 resting BUY LIMIT 이므로 gap-through(price<=plan_stop) 시 모든 leg 가 체결된다**
@@ -2716,8 +2749,11 @@ class ShadowBook:
         #    이라 계획가가 시장에 존재한 적이 없다(``_fill_leg`` 가 관측가로 체결). 체결 게이트(session/
         #    pause/degraded)보다 **앞**에서 갱신한다 — 주문이 시장에 놓여 있었다는 것은 우리 체결 평가
         #    가능 여부와 무관한 사실이고, True 로 새기는 방향은 계획가 체결(구 거동) = 보수 방향이다.
+        #    ``placement_tick`` = 이 호출이 **계획을 만든 그 스냅샷**의 등록 즉시 평가다(등록 전 관측) —
+        #    그 가격은 주문이 시장에 놓이기 **전**의 프린트라 resting 근거가 될 수 없다. 마킹하지 않고
+        #    등록 이후 관측만 인정한다(look-ahead 차단). 이 틱의 체결 자체는 계속 평가한다.
         _seen_changed = False
-        for _pending in plan.pending_legs():
+        for _pending in ([] if placement_tick else plan.pending_legs()):
             if price > _pending.trigger_price and not sp_plan.seen_above_by_tranche.get(
                 _pending.tranche_id, False
             ):
@@ -2764,13 +2800,15 @@ class ShadowBook:
             sp_plan.min_price_since_leg1 = price
         # 하위 leg 체결(fill-through 일반화 — C4a 3-leg). M-U7: EXIT lean 이면 2차+ 보류.
         # gap-through 도 약세 시 물타기 금지(손실 확대 경로 차단) — 잔여 leg 는 PLAN_INVALIDATED 가 닫음.
+        # F4: ``filled_any`` 는 **실제 체결**만 센다. 거부된 leg(가중평단 <= plan_stop)를 "체결"로 세면
+        # 아래 7) PLAN_INVALIDATED 를 건너뛰어 그 leg 이 소비도 reap 도 안 된 채 남는다.
         filled_any = False
         if _allow_add:
             for leg in plan.pending_legs():
                 if price > leg.trigger_price:
                     break  # 내림차순 — 이후 leg 는 더 낮아 도달 불가
-                self._fill_leg(key, leg.tranche_id, snapshot=snapshot, now=now)
-                filled_any = True
+                if self._fill_leg(key, leg.tranche_id, snapshot=snapshot, now=now):
+                    filled_any = True
         if filled_any:
             self._maybe_close_plan(key)
             sp_plan.prev_price, sp_plan.prev_up = price, up
@@ -2878,19 +2916,36 @@ class ShadowBook:
 
     def _fill_leg(
         self, key: str, tranche_id: int, *, snapshot: PriceSnapshot, now: datetime,
-    ) -> None:
+    ) -> bool:
         """leg 1건 체결. ``key`` = plan 복합키(F2 — plan/position 공유 키). leg1 = _open 으로 position
         생성(trade_id 배정·같은 (sym, strategy) 복합키). leg2 = 기존 position rebuild(가중평균 entry·
         per_share_risk 재산·raise-only stop·같은 trade_id ENTRY FILL).
 
         체결가(DK-18 S1② 정직화 2026-09-03 · US SB-4 파리티) = ``honest_leg_fill``:
-          - resting touch(PULLBACK_LIMIT leg 이 등록 후 관측가 **위**에서 프린트된 적 있음 = seen_above)
-            -> 계획가(trigger_price). 위->아래 관통이라 그 가격은 실제로 거래됐다(canonical resting·
-            slippage 0).
-          - 그 외(IMMEDIATE leg · 놓일 때부터 marketable 이던 leg) -> 관측가. 구 코드는 이 경우도
+          - resting touch(PULLBACK_LIMIT leg 이 등록 **이후** 관측가 **위**에서 프린트된 적 있음 =
+            seen_above True) -> 계획가(trigger_price). 위->아래 관통이라 그 가격은 실제로 거래됐다
+            (canonical resting·slippage 0). 판정 이력이 없는 구 book leg(UNKNOWN)도 계획가를 쓰되
+            어휘가 다르다(``LIMIT_TOUCH_ASSUMED``).
+          - 그 외(IMMEDIATE leg · 등록 후 위 프린트가 없던 leg) -> 관측가. 구 코드는 이 경우도
             계획가로 채워 **시장에 프린트된 적 없는 가격**으로 매수했다(관측가 < 계획가면 진입 즉시
             가공 손실 + 허구 평단/MFE -> 본전 스톱이 시장가 위에 서는 churn · 2026-09-02 US PAA 실사고와
-            동일 기하). 갭 관통으로 이어 체결되는 하위 leg 도 leg 별로 같은 판정을 받는다."""
+            동일 기하). 갭 관통으로 이어 체결되는 하위 leg 도 leg 별로 같은 판정을 받는다.
+
+        반환 = **이 leg 이 실제로 체결됐는가**. False 인 경우는 셋이고 전부 영수증(FILL_ATTEMPT)을
+        남긴다 — 호출부(``consider_plan_key`` 6)가 이 값으로 "체결 있었음" 분기를 판정하므로 체결되지
+        않은 leg 이 무효화 reap 을 건너뛰게 만들지 않는다(F4 수리 2026-09-03):
+          - L1 호가 실행가능 수량 0 -> ``LIMIT_LOCKED_NO_FILL``(leg pending 유지·구 거동).
+          - leg1 진입 거부(Position 계약: 체결가 <= plan_stop) -> ``ENTRY_REJECTED_BELOW_STOP`` 영수증
+            뒤 사다리 무산(구 코드는 무성 소멸).
+          - 추가 체결 거부(가중평단 <= plan_stop) -> ``LADDER_REBUILD_BELOW_STOP_NO_FILL`` 영수증·
+            **leg 은 PENDING·부분수량 그대로 유지**. 구 코드는 status/누적수량을 먼저 새긴 뒤 재조립이
+            조기 return 해 "체결도 원장도 없는데 leg 만 소비"되고 ``_maybe_close_plan`` 이 계획까지
+            지웠다. 이 거부는 체결가 <= plan_stop 일 때만 성립하므로(모든 leg trigger > plan_stop),
+            leg1 이 이미 FILLED 면 같은 틱의 7) PLAN_INVALIDATED 가 미체결 leg 를 걷는다. leg1 이
+            부분체결로 아직 PENDING 인 경우는 호출부 6) 이 그 자리에서 반환하므로(leg1 미체결 시
+            leg2·무효화 미평가 = 구 규약) 계획은 stale timeout 또는 포지션 청산 reap 까지 남고, 그
+            사이 관측가가 계획 스톱 위로 회복하면 잔여 수량은 정상 체결된다.
+        """
         sp_plan = self.plans[key]
         plan = sp_plan.plan
         leg = next(x for x in plan.legs if x.tranche_id == tranche_id)
@@ -2911,16 +2966,9 @@ class ShadowBook:
                 trigger_price=leg.trigger_price,
                 fill_fidelity=fidelity,
             )
-            return
+            return False
         fill_seq = sp_plan.fill_seq_by_tranche.get(tranche_id, 0) + 1
-        sp_plan.fill_seq_by_tranche[tranche_id] = fill_seq
         cumulative = sp_plan.partial_filled_qty.get(tranche_id, 0) + fill_qty
-        sp_plan.partial_filled_qty[tranche_id] = cumulative
-        # ENTRY_SNAPSHOT.target_qty = 계획 총량(leg1 qty 아님·IMPL_SPEC 확인포인트). SNAPSHOT 은 leg1
-        # 체결 시 1회(immutable·계획)·실 평단/R 은 Position/ClosedOutcome 이 담당(measurement 정직).
-        sp_plan.provenance["plan_target_qty"] = plan.total_qty()
-        if cumulative >= leg.qty:
-            sp_plan.plan = plan.with_status(tranche_id, TrancheStatus.FILLED)
         if fill_price <= plan.plan_stop:
             # marketable 체결가가 계획 스톱 이하 = 태어날 때 이미 무효인 계획(등록 시점에 시장이 이미
             # 스톱 아래). 계획가로 채워 즉시 스톱아웃 손실을 날조하지 않고, Position 계약(entry > stop)이
@@ -2931,6 +2979,9 @@ class ShadowBook:
                        "trigger": leg.trigger_price, "plan_stop": plan.plan_stop},
             )
         if sp_plan.trade_id is None:
+            # ENTRY_SNAPSHOT.target_qty = 계획 총량(leg1 qty 아님·IMPL_SPEC 확인포인트). SNAPSHOT 은
+            # leg1 체결 시 1회(immutable·계획)·실 평단/R 은 Position/ClosedOutcome 이 담당.
+            sp_plan.provenance["plan_target_qty"] = plan.total_qty()
             # leg1: 신규 포지션. _open 이 trade_id 배정·ENTRY_SNAPSHOT/FILL emit·book 등록(plan prov 의
             # primary_playbook 으로 동일 (sym, strategy) 복합키 = plan key). key 로 조회해 trade_id 페어링.
             opened = self._open(
@@ -2943,16 +2994,60 @@ class ShadowBook:
             )
             if opened and key in self.positions:
                 sp_plan.trade_id = self.positions[key].trade_id
-            else:  # 진입 거부(계약 위반 등·marketable 체결가가 plan_stop 이하) → 사다리 무산(honest)
-                del self.plans[key]
-        else:
-            self._rebuild_position_on_leg(
-                key, fill_price, fill_qty, now=now, tranche_id=tranche_id,
-                fill_sequence=fill_seq, fill_fidelity=fidelity,
-                snapshot=snapshot, requested_qty=remaining_qty,
-                execution_condition=fill_condition,
+                self._consume_leg(sp_plan, tranche_id, fill_seq, cumulative, leg.qty)
+                return True
+            # 진입 거부(Position 계약 위반 = marketable 체결가가 plan_stop 이하) → 사다리 무산.
+            # F4b: 무성 소멸 금지 — 왜 계획이 사라졌는지 영수증으로 남긴다(손익·포지션 변화 0).
+            self._emit_no_fill_attempt(
+                "shadow_plan_entry_rejected",
+                plan.plan_id,
+                snapshot=snapshot,
+                now=now,
+                requested_qty=remaining_qty,
+                execution_side="BUY",
+                execution_condition="ENTRY_REJECTED_BELOW_STOP",
                 trigger_price=leg.trigger_price,
+                fill_fidelity=fidelity,
             )
+            del self.plans[key]
+            return False
+        # leg2+ 재조립. F4(2026-09-03): 재조립이 계약 위반으로 거부되면 leg 을 **소비하지 않는다** —
+        # 구 코드는 status/누적수량을 먼저 새겨 체결도 원장도 없이 leg 이 사라지고(_maybe_close_plan 이
+        # 계획까지 삭제) 갭 관통 손실이 장부에서 지워졌다.
+        if not self._rebuild_position_on_leg(
+            key, fill_price, fill_qty, now=now, tranche_id=tranche_id,
+            fill_sequence=fill_seq, fill_fidelity=fidelity,
+            snapshot=snapshot, requested_qty=remaining_qty,
+            execution_condition=fill_condition,
+            trigger_price=leg.trigger_price,
+        ):
+            self._emit_no_fill_attempt(
+                "shadow_plan_rebuild_rejected",
+                sp_plan.trade_id,
+                snapshot=snapshot,
+                now=now,
+                requested_qty=remaining_qty,
+                execution_side="BUY",
+                execution_condition="LADDER_REBUILD_BELOW_STOP_NO_FILL",
+                trigger_price=leg.trigger_price,
+                fill_fidelity=fidelity,
+            )
+            return False
+        self._consume_leg(sp_plan, tranche_id, fill_seq, cumulative, leg.qty)
+        return True
+
+    @staticmethod
+    def _consume_leg(
+        sp_plan: ShadowPlan, tranche_id: int, fill_seq: int, cumulative: int, leg_qty: int,
+    ) -> None:
+        """체결이 **확정된 뒤** leg 소비를 새긴다(누적 수량·시퀀스·전량 시 FILLED).
+
+        F4: 이 각인은 포지션 생성/재조립이 성공한 다음에만 일어난다 — 실패 경로에서 leg 이 소비되면
+        원장에 없는 체결이 계획에서만 사라져 갭 관통 손실이 삭제된다."""
+        sp_plan.fill_seq_by_tranche[tranche_id] = fill_seq
+        sp_plan.partial_filled_qty[tranche_id] = cumulative
+        if cumulative >= leg_qty:
+            sp_plan.plan = sp_plan.plan.with_status(tranche_id, TrancheStatus.FILLED)
 
     def _fill_leg_early(
         self, key: str, tranche_id: int, *, price: float, snapshot: PriceSnapshot, now: datetime,
@@ -2975,9 +3070,10 @@ class ShadowBook:
         qty_early = min(leg.qty, int(remaining_risk // per_share_risk_early))
         if qty_early < 1:
             return  # 잔여예산으로 1주도 못 삼 → 앞당김 무산(leg pending 유지)
-        # leg 를 조기 체결로 마킹(FILLED)·qty 는 축소분(계획 qty 이하). 관측가 체결(LIMIT 개선 = slippage 0).
-        sp_plan.plan = plan.with_status(tranche_id, TrancheStatus.FILLED)
-        self._rebuild_position_on_leg(
+        # 관측가 체결(LIMIT 개선 = slippage 0). F4 동형: 재조립이 성공한 **뒤**에 leg 를 조기 체결로
+        # 마킹한다(qty 는 축소분·계획 qty 이하). 앞당김가는 plan_stop 위(위 가드)라 재조립 거부는
+        # 이론상 없지만, leg 소비와 원장이 갈리는 순서를 두 경로 모두에서 없앤다.
+        if self._rebuild_position_on_leg(
             key,
             price,
             qty_early,
@@ -2986,7 +3082,8 @@ class ShadowBook:
             tranche_id=tranche_id,
             snapshot=snapshot,
             requested_qty=leg.qty,
-        )
+        ):
+            sp_plan.plan = sp_plan.plan.with_status(tranche_id, TrancheStatus.FILLED)
 
     def _rebuild_position_on_leg(
         self, key: str, leg_price: float, leg_qty: int, *, now: datetime, early: bool = False,
@@ -2994,7 +3091,7 @@ class ShadowBook:
         fill_fidelity: FillFidelity | None = None, snapshot: PriceSnapshot | None = None,
         requested_qty: int | None = None, execution_condition: str | None = None,
         trigger_price: float | None = None,
-    ) -> None:
+    ) -> bool:
         """추가 leg(2차/3차) 체결 → position rebuild(가중평균 entry·per_share_risk 재산·raise-only stop).
         ``key`` = plan/position 공유 복합키(F2). 같은 trade_id 로 ENTRY FILL emit(추가 leg).
         initial_stop = plan_stop 불변(R 분모는 신규 평단 기준). ``tranche_id`` = 체결된 leg 의 인덱스
@@ -3003,20 +3100,33 @@ class ShadowBook:
 
         ``leg_price`` = **실 체결가**(정상 체결은 ``honest_leg_fill`` 판정가·앞당김은 관측가) —
         계획가가 아니다(DK-18 S1②). ``execution_condition``/``trigger_price`` 미전달(앞당김 경로)이면
-        구 어휘(LIMIT_EARLY_IMPROVEMENT)와 체결가 자기참조 trigger 를 유지한다."""
+        구 어휘(LIMIT_EARLY_IMPROVEMENT)와 체결가 자기참조 trigger 를 유지한다.
+
+        반환 = 재조립이 실제로 일어났는가(F4). False = **FILL emit 전에** 거부됨(포지션/계획 소멸 또는
+        가중평단 <= plan_stop) → 호출부가 leg 을 소비하지 않고 영수증을 남긴다. 원장에 FILL 을 낸 뒤
+        Position 계약이 터지는 경로(아래 ``PositionError``)는 True 다 — 그 체결은 이미 durable 이라
+        leg 을 되돌리면 다음 틱에 같은 체결이 두 번 기록된다(잔여 위험으로 보고)."""
         sp = self.positions.get(key)
         sp_plan = self.plans.get(key)
         if sp is None or sp_plan is None:
-            return
+            return False
         pos = sp.position
         plan_stop = sp_plan.plan.plan_stop
         old_qty, old_entry = pos.qty_open, pos.entry_price
         new_qty = old_qty + leg_qty
         weighted_entry = (old_entry * old_qty + leg_price * leg_qty) / new_qty
         per_share_risk = weighted_entry - plan_stop
-        if per_share_risk <= 0:  # 계약 위반(이론상 plan_stop<leg2<=weighted) — skip(honest)
-            log.warning("shadow_leg_rebuild_skip", extra={"symbol": pos.symbol, "reason": "psr<=0"})
-            return
+        if per_share_risk <= 0:
+            # 가중평단이 계획 스톱 이하 = 이 leg 를 사는 순간 이미 스톱 아래 = Position 계약(entry>stop)
+            # 위반. 체결을 날조하지 않고 거부하되 **leg 은 소비하지 않는다**(F4) — 호출부가 영수증을
+            # 남기고 같은 틱의 PLAN_INVALIDATED reap 이 미체결 leg 를 정상 경로로 걷는다.
+            log.warning(
+                "shadow_leg_rebuild_skip",
+                extra={"symbol": pos.symbol, "reason": "psr<=0",
+                       "leg_price": leg_price, "plan_stop": plan_stop,
+                       "weighted_entry": weighted_entry},
+            )
+            return False
         ts = now.isoformat()
         # 추가 leg ENTRY FILL(같은 trade_id·leg 메타) — build_closed_trades 가 fills 누적(진입 VWAP 은
         # Position.entry_price 가 담당·closed_trade_builder 는 첫 SNAPSHOT 채택). 결정론 entry leg id
@@ -3078,8 +3188,10 @@ class ShadowBook:
                 # 사다리는 내림차순이라 이 max 는 실질 no-op 이고, 방어적으로만 남긴다.
                 high_water_price=max(pos.high_water_price, leg_price),
             )
+            return True
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — leg rebuild 보류·경고
             log.warning("shadow_leg_rebuild_failed", extra={"symbol": pos.symbol, "error": repr(exc)})
+            return True  # FILL 은 이미 durable — leg 를 되돌리면 같은 체결이 두 번 기록된다
 
     def _rebuild_position_on_pending_fill(
         self, key: str, price: float, qty: int, *, now: datetime, fill_leg_seq: int,
@@ -3949,8 +4061,10 @@ class ShadowBook:
                             int(k): int(v)
                             for k, v in dict(rec.get("fill_seq_by_tranche", {})).items()
                         },
-                        # DK-18 S1②: 구 book 은 이 키가 없다 -> {} = 전 leg False 복원(보수 방향 —
-                        # 관측되지 않은 위->아래 관통을 가정해 계획가로 체결하지 않는다).
+                        # DK-18 S1②/F3: 구 book 은 이 키가 없다 -> {} 로 복원되고, 이는 전 leg
+                        # **UNKNOWN**(판정 이력 없음)이라 ``honest_leg_fill`` 이 구 거동인 계획가
+                        # 체결(LIMIT_TOUCH_ASSUMED)을 유지한다. 새 plan 은 등록 시 명시 False 가
+                        # 각인돼 있으므로 이 왕복으로 False 가 UNKNOWN 으로 승격되지 않는다.
                         seen_above_by_tranche={
                             int(k): bool(v)
                             for k, v in dict(rec.get("seen_above_by_tranche", {})).items()

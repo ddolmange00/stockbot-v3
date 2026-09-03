@@ -24,6 +24,7 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.risk_sizer import SizingParams
+from trade.shared.quant.tranche_plan import TrancheStatus
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 
@@ -130,22 +131,49 @@ def test_marketable_gap_through_fills_every_leg_at_the_observed_price(tmp_path):
     assert {f["execution_condition"] for f in fills} == {"MARKETABLE_LIMIT_AT_LAST"}
 
 
+def test_placement_snapshot_is_not_a_post_placement_print(tmp_path):
+    """DK-18 S1② 후속 재현(look-ahead): 계획을 만든 **그 스냅샷**은 사후 관측이 아니다.
+
+    구 결함 = ``_finalize_ladder_plan`` 이 계획 생성에 쓴 76,000 스냅샷을 그대로 등록 즉시 평가에
+    넘기고, 5b) 가 그 가격으로 두 leg 를 ``seen_above=True`` 로 새겼다 -> 등록 후 첫 실제 관측이
+    71,500(두 계획가 아래 갭)이어도 75,000/72,000 **계획가**로 매수했다. 주문이 시장에 놓이기 전의
+    프린트를 resting 근거로 쓴 것 = 등록 전 정보를 사후 관측처럼 사용.
+
+    지금은 등록 틱이 마킹하지 않으므로 두 leg 다 관측가 71,500 으로 체결한다.
+    """
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
+    key = book.plan_keys()[0]
+    assert book.plans[key].seen_above_by_tranche == {1: False, 2: False}  # 등록 틱 마킹 0
+    assert not _has_pos(book, "005930")                 # 76,000 에선 미체결(계획가 위)
+
+    book.consider_plan("005930", _snap(price=71_500.0), None, now=_NOW + timedelta(seconds=1))
+    fills = _entry_fills(tmp_path)
+    assert [f["price_krw"] for f in fills] == [71_500.0, 71_500.0]   # 구 거동 = [75,000, 72,000]
+    assert {f["execution_condition"] for f in fills} == {"MARKETABLE_LIMIT_AT_LAST"}
+    assert _pos(book, "005930").position.entry_price == 71_500.0
+
+
 def test_resting_touch_after_print_above_still_fills_at_the_plan_price(tmp_path):
-    """위->아래 관통(등록가 76,000 -> 75,000 터치)은 진짜 resting touch → 계획가 체결 유지(무회귀)."""
+    """등록 **이후** 위에서 프린트된 뒤의 터치는 진짜 resting touch → 계획가 체결 유지(무회귀)."""
     book = _book(tmp_path)
     assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
     assert not _has_pos(book, "005930")                 # 76,000 에선 미체결(계획가 위)
-    book.consider_plan("005930", _snap(price=75_000.0), None, now=_NOW)
+    # 등록 이후 관측이 leg1 위에서 프린트 = 이 limit 은 그 순간 진짜 시장가 아래 대기였다.
+    book.consider_plan("005930", _snap(price=75_500.0), None, now=_NOW + timedelta(seconds=1))
+    assert book.plans[book.plan_keys()[0]].seen_above_by_tranche == {1: True, 2: True}
+    book.consider_plan("005930", _snap(price=75_000.0), None, now=_NOW + timedelta(seconds=2))
     assert _pos(book, "005930").position.entry_price == 75_000.0
     fill = _entry_fills(tmp_path)[0]
     assert fill["execution_condition"] == "LIMIT_TOUCH"
 
 
 def test_resting_gap_through_keeps_plan_prices_for_both_legs(tmp_path):
-    """등록 후 두 leg 위에서 프린트된 뒤 갭 관통하면 두 leg 다 계획가 체결(구 gap-through 규약 보존)."""
+    """등록 **후** 두 leg 위에서 프린트된 뒤 갭 관통하면 두 leg 다 계획가 체결(gap-through 규약 보존)."""
     book = _book(tmp_path)
     assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
-    book.consider_plan("005930", _snap(price=71_500.0), None, now=_NOW)
+    book.consider_plan("005930", _snap(price=75_500.0), None, now=_NOW + timedelta(seconds=1))
+    book.consider_plan("005930", _snap(price=71_500.0), None, now=_NOW + timedelta(seconds=2))
     fills = _entry_fills(tmp_path)
     assert [f["price_krw"] for f in fills] == [75_000.0, 72_000.0]
     assert {f["execution_condition"] for f in fills} == {"LIMIT_TOUCH"}
@@ -156,16 +184,36 @@ def test_seen_above_survives_restart(tmp_path):
     book = _book(tmp_path)
     assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
     key = book.plan_keys()[0]
+    book.consider_plan("005930", _snap(price=75_500.0), None, now=_NOW + timedelta(seconds=1))
     assert book.plans[key].seen_above_by_tranche == {1: True, 2: True}
 
     restored = _book(tmp_path)
     assert restored.plans[key].seen_above_by_tranche == {1: True, 2: True}
-    restored.consider_plan("005930", _snap(price=75_000.0), None, now=_NOW + timedelta(seconds=1))
+    restored.consider_plan("005930", _snap(price=75_000.0), None, now=_NOW + timedelta(seconds=2))
     assert _pos(restored, "005930").position.entry_price == 75_000.0
 
 
-def test_legacy_book_without_seen_above_restores_conservatively(tmp_path):
-    """구 book(키 부재)은 전 leg False 로 복원 — 관측되지 않은 관통을 가정해 계획가로 채우지 않는다."""
+def test_explicit_false_survives_restart_and_still_fills_at_the_observed_price(tmp_path):
+    """등록 시 각인된 False 도 왕복한다 — 재기동이 "관측 없음"을 UNKNOWN 으로 승격시키지 않는다."""
+    book = _book(tmp_path)
+    assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
+    key = book.plan_keys()[0]
+
+    restored = _book(tmp_path)
+    assert restored.plans[key].seen_above_by_tranche == {1: False, 2: False}
+    restored.consider_plan("005930", _snap(price=74_000.0), None, now=_NOW + timedelta(seconds=1))
+    assert _pos(restored, "005930").position.entry_price == 74_000.0
+    assert _entry_fills(tmp_path)[0]["execution_condition"] == "MARKETABLE_LIMIT_AT_LAST"
+
+
+def test_legacy_book_without_seen_above_keeps_the_old_plan_price_fill(tmp_path):
+    """F3(3상태): 플래그 **이전**에 등록된 구 book 의 leg 는 키가 없다 = UNKNOWN.
+
+    그 leg 들은 실제로 위에서 프린트된 뒤 대기하던 진짜 resting 일 수 있다. 이를 False(= 관측 없음)로
+    강등하면 시장가보다 **싸게** 사서(min(계획가, 관측가)) 매수자에게 유리한 P&L 낙관 편향이 생긴다 —
+    컷오버 직후 in-flight plan 전부가 이 상태였다. 그래서 UNKNOWN 은 구 거동(계획가)을 유지하되
+    검증된 표본과 섞이지 않게 어휘를 분리한다(``LIMIT_TOUCH_ASSUMED``).
+    """
     book = _book(tmp_path)
     assert book.consider_plan_entry(_cand(), _snap(price=76_000.0), now=_NOW, atr=2000.0)
     key = book.plan_keys()[0]
@@ -178,7 +226,8 @@ def test_legacy_book_without_seen_above_restores_conservatively(tmp_path):
     restored = _book(tmp_path)
     assert restored.plans[key].seen_above_by_tranche == {}
     restored.consider_plan("005930", _snap(price=74_000.0), None, now=_NOW + timedelta(seconds=1))
-    assert _pos(restored, "005930").position.entry_price == 74_000.0
+    assert _pos(restored, "005930").position.entry_price == 75_000.0   # 계획가(구 거동)
+    assert _entry_fills(tmp_path)[0]["execution_condition"] == "LIMIT_TOUCH_ASSUMED"
 
 
 # ─────────────────────────────────────── 행 1: zone 유효 눌림 → 2-leg plan(단일 경로 비활성)
@@ -437,29 +486,141 @@ def test_row4_gapdown_after_leg1_fills_leg2_then_stops_position(tmp_path):
     assert total_loss <= book._risk_budget_krw + 1e-6
 
 
-def test_row4_gapdown_before_leg1_fills_both_legs_then_stops(tmp_path):
-    """leg1 미체결 상태에서 price 가 plan_stop 아래로 관통 → leg1·leg2 각 지정가 체결(fill-through) → 포지션
-    존재 → 다음 manage 패스가 stop-out. reap 으로 손실 trade 를 삭제하지 않는다(fill-before-invalidation)."""
+def test_row4_gapdown_after_resting_print_fills_both_legs_then_stops(tmp_path):
+    """등록 후 두 leg **위**에서 프린트된 뒤 plan_stop 아래로 갭 관통 → leg1·leg2 각 지정가 체결
+    (fill-through) → 포지션 존재 → 다음 manage 패스가 stop-out. reap 으로 손실 trade 를 삭제하지
+    않는다(fill-before-invalidation).
+
+    DK-18 S1② 후속: "위에서 프린트된 적 있는 resting limit" 일 때만 지정가 체결이므로 등록 직후
+    한 틱을 두 계획가 위에서 관측한다(등록 스냅샷 자체는 사후 프린트가 아니다)."""
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     plan = _plan(book, "005930").plan
     leg1_px, leg2_px = plan.legs[0].trigger_price, plan.legs[1].trigger_price
     plan_stop = plan.plan_stop
+    book.consider_plan("005930", _snap(price=75500.0), None, now=_NOW + timedelta(seconds=1))
     # 갭다운 관통(price <= plan_stop < leg2 < leg1) → 한 패스에서 leg1·leg2 모두 지정가 체결.
-    book.consider_plan("005930", _snap(price=plan_stop - 100.0), None, now=_NOW)
+    book.consider_plan(
+        "005930", _snap(price=plan_stop - 100.0), None, now=_NOW + timedelta(seconds=2),
+    )
     assert not _has_plan(book, "005930")           # 두 leg 체결 완료 → 사다리 종료
     assert _has_pos(book, "005930")           # 포지션 존재(reap 아님)
     pos = _pos(book, "005930").position
     # 가중 진입가는 leg1·leg2 지정가 사이(둘 다 체결됐다는 증거).
     assert leg2_px <= pos.entry_price <= leg1_px
     # 다음 manage 패스가 stop-out → 손실 저널링.
-    book.consider_manage("005930", _snap(price=plan_stop - 100.0), now=_NOW)
+    book.consider_manage(
+        "005930", _snap(price=plan_stop - 100.0), now=_NOW + timedelta(seconds=3),
+    )
     assert not _has_pos(book, "005930")
     closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
     assert len(closed) == 1
     # 1R property: 갭 관통 → 양 leg 체결 → stop-out 총손실 ≤ 계획 리스크.
     total_loss = pos.qty_open * (pos.entry_price - plan_stop)
     assert total_loss <= book._risk_budget_krw + 1e-6
+
+
+def test_row4_gapdown_before_any_print_rejects_the_entry_with_a_receipt(tmp_path):
+    """등록 후 **첫** 관측이 이미 plan_stop 아래면 이 계획은 태어날 때 죽어 있다(F4b).
+
+    두 leg 가 위에서 프린트된 적이 없으므로 체결가는 관측가이고, 그 관측가는 계획 스톱 아래다 —
+    Position 계약(entry > stop)이 진입을 거부한다. 구 코드는 여기서 사다리를 **무성 삭제**했다.
+    지금은 왜 사라졌는지 FILL_ATTEMPT 영수증(손익·포지션 변화 0)으로 남긴다.
+
+    (계획가로 채워 73,500 진입 -> 즉시 스톱아웃 "손실"을 기록하는 것은 시장에 없던 가격의 날조라
+    선택지가 아니다. 실제로는 두 지정가가 갭 시가에 체결되고 평단이 이미 스톱 아래라 같은 가격대에서
+    즉시 청산돼 기여가 ~0 이다.)"""
+    book = _book(tmp_path)
+    book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    plan_stop = _plan(book, "005930").plan.plan_stop
+    book.consider_plan(
+        "005930", _snap(price=plan_stop - 100.0), None, now=_NOW + timedelta(seconds=1),
+    )
+    assert not _has_plan(book, "005930")
+    assert not _has_pos(book, "005930")
+    assert _entry_fills(tmp_path) == []                       # 날조된 체결 0
+    attempts = [
+        e["payload"] for e in _events(tmp_path) if e["event_type"] == "FILL_ATTEMPT"
+    ]
+    assert [a["execution_condition"] for a in attempts] == ["ENTRY_REJECTED_BELOW_STOP"]
+    assert attempts[0]["filled_qty"] == 0                     # 영수증 = 포지션 변화 0
+    assert attempts[0]["observed_price_krw"] == plan_stop - 100.0
+
+
+def test_leg_remainder_below_stop_is_not_consumed_without_a_fill(tmp_path):
+    """F4 재현: 재조립 거부가 leg 을 **소비**하면 체결도 원장도 없이 계획만 사라진다.
+
+    leg1 이 L1 잔량 1주로 부분체결(PENDING 유지) → 다음 틱이 plan_stop 아래(71,000)로 갭 →
+    잔여 21-1 주의 체결가는 관측가 71,000 이고 가중평단 71,023.8 <= plan_stop 71,200 라
+    ``_rebuild_position_on_leg`` 가 거부한다. 구 코드는 **거부 전에** 누적수량·FILLED 를 먼저 새겨
+    leg 이 소비되고(_maybe_close_plan 이 계획까지 삭제) 그 leg 의 손익이 장부에서 지워졌다.
+
+    지금은 leg 이 PENDING·부분수량 그대로 남고 거부 사유가 영수증으로 남는다."""
+    book = _book(tmp_path)
+    book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    plan_stop = _plan(book, "005930").plan.plan_stop
+    book.consider_plan(
+        "005930", _snap(price=71_500.0, best_ask_qty=1), None, now=_NOW + timedelta(seconds=1),
+    )
+    sp_plan = _plan(book, "005930")
+    assert sp_plan.partial_filled_qty == {1: 1}
+    assert sp_plan.plan.legs[0].status is TrancheStatus.PENDING
+    assert _pos(book, "005930").position.qty_open == 1
+
+    book.consider_plan("005930", _snap(price=71_000.0), None, now=_NOW + timedelta(seconds=2))
+    sp_plan = _plan(book, "005930")
+    assert sp_plan.partial_filled_qty == {1: 1}                    # leg 소비 0
+    assert sp_plan.plan.legs[0].status is TrancheStatus.PENDING    # FILLED 로 새기지 않는다
+    assert sp_plan.fill_seq_by_tranche == {1: 1}                   # 시퀀스도 전진하지 않는다
+    assert _pos(book, "005930").position.qty_open == 1             # 포지션 무변(체결 0)
+    fills = _entry_fills(tmp_path)
+    assert [f["price_krw"] for f in fills] == [71_500.0]           # 71,000 체결 원장 없음
+    attempts = [
+        e["payload"] for e in _events(tmp_path) if e["event_type"] == "FILL_ATTEMPT"
+    ]
+    assert [a["execution_condition"] for a in attempts] == [
+        "LADDER_REBUILD_BELOW_STOP_NO_FILL"
+    ]
+    assert plan_stop == 71_200.0
+
+
+def test_leg2_rebuild_refusal_leaves_the_invalidation_reap_to_run(tmp_path):
+    """F4 두 번째 축: 거부된 leg 을 "체결 있었음" 으로 세면 같은 틱의 무효화 reap 이 건너뛰어진다.
+
+    EXIT lean 으로 leg2 가 보류된 채 leg1 만 관측가 71,900 에 체결 → lean 해제 후 70,000(plan_stop
+    71,200 아래) 틱에서 leg2 체결가는 관측가 70,000 이고 가중평단 70,950 <= plan_stop 이라 거부된다.
+    거부는 체결이 아니므로 7) PLAN_INVALIDATED 가 정상 작동해 미체결 leg 를 걷고, leg1 포지션과 그
+    손실은 그대로 남아 다음 manage 패스가 stop-out 으로 기록한다(손실 삭제 0)."""
+    from trade.infra.runtime import shadow_lifecycle as _sl
+
+    book = _book(tmp_path)
+    book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    _orig = _sl.should_allow_ladder_leg_add
+    _sl.should_allow_ladder_leg_add = lambda **kw: False   # M-U7 EXIT lean = 2차+ 보류
+    try:
+        book.consider_plan(
+            "005930", _snap(price=71_900.0), None, now=_NOW + timedelta(seconds=1),
+        )
+    finally:
+        _sl.should_allow_ladder_leg_add = _orig
+    sp_plan = _plan(book, "005930")
+    assert sp_plan.plan.legs[0].status is TrancheStatus.FILLED
+    assert sp_plan.plan.legs[1].status is TrancheStatus.PENDING
+    assert _pos(book, "005930").position.entry_price == 71_900.0
+
+    book.consider_plan("005930", _snap(price=70_000.0), None, now=_NOW + timedelta(seconds=2))
+    assert not _has_plan(book, "005930")                       # 무효화 reap 이 실행됐다
+    pos = _pos(book, "005930").position
+    assert pos.qty_open == 21 and pos.entry_price == 71_900.0  # leg1 포지션·손실 보존
+    attempts = [
+        e["payload"] for e in _events(tmp_path) if e["event_type"] == "FILL_ATTEMPT"
+    ]
+    assert [a["execution_condition"] for a in attempts] == [
+        "LADDER_REBUILD_BELOW_STOP_NO_FILL"
+    ]
+    book.consider_manage("005930", _snap(price=70_000.0), now=_NOW + timedelta(seconds=3))
+    closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
+    assert len(closed) == 1                                    # 손실 trade 기록됨
 
 
 # ─────────────────────────────────────── 행 5: 앞당김 조건 충족 → p 체결·qty 재계산·불변식 유지

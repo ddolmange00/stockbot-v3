@@ -15,7 +15,12 @@ from trade.manage.models import (
     PositionState,
 )
 from trade.manage.position_manager import PositionManager
-from trade.manage.stop_manager import breakeven_stop, raise_only, trail_stop
+from trade.manage.stop_manager import (
+    breakeven_stop,
+    raise_only,
+    structure_trail_lo,
+    trail_stop,
+)
 from trade.manage.take_profit_manager import scale_out_qty, tp_target
 
 _RUN = "run-2026-05-29-001"
@@ -236,13 +241,23 @@ def test_arm_does_not_preempt_tp1():
 
 
 def test_arm_is_raise_only_when_stop_already_above_breakeven():
-    # current_stop 70500 이 이미 breakeven(entry 70000) 위 → arm 후보(entry)가 더 낮아 raise-only no-op
-    # → arm 미발화·HOLD(스톱 불변). +0.9R 이라 arming 임계는 넘지만 스톱을 내리지 않는다.
+    """current_stop 70,500 이 이미 breakeven(entry 70,000) 위 → arm 후보가 더 낮아 raise-only no-op.
+
+    DK-18 S1 후속 재현(거짓 영수증): 잠금 레벨 70,000 은 마크 70,900 **아래**인데도 구 코드는 문턱
+    도달 시 무조건 ``breakeven_lock_not_below_mark`` 를 남겨, 실제 비교와 정반대인 사유가 결정
+    원장(live manage 체인 공유)에 들어갔다. 지금은 raise-only no-op 전용 사유로 분리한다.
+    """
     r = PositionManager().manage(
         _pos(current_stop=70_500.0, high_water_price=70_000.0), _tick(70_900.0)
     )
     assert r.action == PositionAction.HOLD
     assert r.new_stop_loss == 70_500.0
+    alts = [x for x in r.reviewed_alternatives if x.decision_key == "breakeven_protection"]
+    assert len(alts) == 1                                   # 한 decision_key 에 사유 1건
+    assert alts[0].rejection_reason == "breakeven_already_above_lock"
+    assert alts[0].facts["lock_level"] == _ENTRY            # 70,000 < 마크 70,900 (보류 아님)
+    assert alts[0].facts["last_price"] == 70_900.0
+    assert alts[0].facts["current_stop"] == 70_500.0       # 이미 잠금 레벨 위 = 진짜 사유
 
 
 def test_arm_defers_when_lock_level_is_at_or_above_the_mark():
@@ -258,10 +273,12 @@ def test_arm_defers_when_lock_level_is_at_or_above_the_mark():
     assert r.action == PositionAction.HOLD
     assert r.new_stop_loss == _STOP0                       # arm 보류 = 스톱 불변(인하 아님)
     assert r.new_state == PositionState.INITIAL_RISK
-    alt = {x.decision_key: x for x in r.reviewed_alternatives}["breakeven_protection"]
-    assert alt.rejection_reason == "breakeven_lock_not_below_mark"
-    assert alt.facts["lock_level"] == _ENTRY
-    assert alt.facts["last_price"] == 69_800.0
+    alts = [x for x in r.reviewed_alternatives if x.decision_key == "breakeven_protection"]
+    assert len(alts) == 1                                  # 두 사유가 모순되게 공존하지 않는다
+    assert alts[0].rejection_reason == "breakeven_lock_not_below_mark"
+    assert alts[0].facts["lock_level"] == _ENTRY           # 70,000 >= 마크 69,800 = 진짜 보류
+    assert alts[0].facts["last_price"] == 69_800.0
+    assert alts[0].facts["current_stop"] == _STOP0
 
 
 def test_arm_fires_once_the_mark_recovers_above_the_lock_level():
@@ -493,3 +510,79 @@ class TestForecastTrace:
         tr_b = pm.manage(_pos(), ctx_b).forecast_trace
         assert tr_a["sector_bias"] > 0.0
         assert tr_b["sector_bias"] == 0.0
+
+
+# --------------------------------------------------------------------------- #
+# DK-18 S1 후속 L1 — 구조 트레일도 마크 위에 스톱을 세우지 않는다 (US us_shadow_book 파리티)
+# --------------------------------------------------------------------------- #
+
+def test_structure_trail_lo_refuses_a_swing_low_at_or_above_the_mark():
+    # 마크 아래만 소비. 경계(== 마크)와 마크 위는 거부하고, 마크 미상/비유한은 fail-closed.
+    assert structure_trail_lo(126.0, mark_price=130.0) == 126.0
+    assert structure_trail_lo(126.0, mark_price=126.0) is None
+    assert structure_trail_lo(126.0, mark_price=125.0) is None
+    assert structure_trail_lo(None, mark_price=130.0) is None
+    assert structure_trail_lo(0.0, mark_price=130.0) is None
+    assert structure_trail_lo(126.0, mark_price=None) is None
+    assert structure_trail_lo(126.0, mark_price=float("nan")) is None
+
+
+def test_trail_stop_structure_term_is_skipped_when_not_below_the_mark():
+    """재현: swing_low 126 · buffer 0.3xATR2 → 구조 후보 125.4 가 마크 125.0 **위**였다.
+
+    구 코드는 그 125.4 로 스톱을 올려 다음 틱에 시장가보다 나쁜 가격의 강제청산을 예약했다(본전 arm
+    가드와 같은 기하). 마크를 넘기면 구조항이 미평가되고 fixed-R/샹들리에 트레일만 남는다 —
+    스톱 인하가 아니다(124 는 기존 current_stop 124 유지 = raise-only 불변).
+    """
+    unguarded = trail_stop(124.0, 130.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0,
+                           structure_lo=126.0, structure_buffer_atr_mult=0.3)
+    assert unguarded == 125.4                       # 마크 미인지(구 거동) — 125.0 위
+    guarded = trail_stop(124.0, 130.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0,
+                         structure_lo=126.0, structure_buffer_atr_mult=0.3,
+                         structure_mark_price=125.0)
+    assert guarded == 124.0                         # 샹들리에 124 = 현 스톱 → no-op
+    # 마크가 구조 후보 위면 그대로 소비(무회귀).
+    assert trail_stop(124.0, 130.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0,
+                      structure_lo=126.0, structure_buffer_atr_mult=0.3,
+                      structure_mark_price=130.0) == 125.4
+
+
+def test_runner_structure_trail_refuses_swing_low_above_mark_with_a_reason():
+    """RUNNER 배선: 마크 이상 swing low 는 소비하지 않고 사유를 결정 원장에 남긴다."""
+    params = ManageParams(
+        chandelier_mult=None, winner_conviction_modulated=False, trail_defer_enabled=False,
+        pyramid_max_adds=0, rescenario_enabled=False,
+    )
+    pos = _pos(
+        entry_price=110.0, initial_stop=100.0, per_share_risk=10.0, current_stop=118.0,
+        high_water_price=130.0, atr_at_entry=2.0, state=PositionState.RUNNER,
+    )
+    r = PositionManager(params).manage(
+        pos, ManageContext(last_price=125.0, live_swing_low=126.0)
+    )
+    assert r.new_stop_loss == 120.0                 # fixed-R(130-1R) 만 — 구조 125.4 미소비
+    alts = [x for x in r.reviewed_alternatives if x.decision_key == "runner_structure_trail"]
+    assert len(alts) == 1
+    assert alts[0].rejection_reason == "structure_lo_not_below_mark"
+    assert alts[0].facts["live_swing_low"] == 126.0
+    assert alts[0].facts["last_price"] == 125.0
+
+
+def test_runner_structure_trail_still_consumes_a_swing_low_below_the_mark():
+    """무회귀: 마크 아래 확정 higher-low 는 그대로 구조 트레일로 소비된다(사유 기록 0)."""
+    params = ManageParams(
+        chandelier_mult=None, winner_conviction_modulated=False, trail_defer_enabled=False,
+        pyramid_max_adds=0, rescenario_enabled=False,
+    )
+    pos = _pos(
+        entry_price=110.0, initial_stop=100.0, per_share_risk=10.0, current_stop=118.0,
+        high_water_price=130.0, atr_at_entry=2.0, state=PositionState.RUNNER,
+    )
+    r = PositionManager(params).manage(
+        pos, ManageContext(last_price=130.0, live_swing_low=126.0)
+    )
+    assert r.action == PositionAction.TRAIL
+    assert r.new_stop_loss == 125.4                 # 126 - 0.3*2
+    assert not [
+        x for x in r.reviewed_alternatives if x.decision_key == "runner_structure_trail"
+    ]
