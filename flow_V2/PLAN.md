@@ -1938,7 +1938,14 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   S6-① 에 편입. ③④ 완료(lead 정책 결정·커밋 — baseline 독립 발행·LLM=가산·arm 항등 붕괴 정직·US deactivate 사유 원문).
   **신규 결함(S5-③ probe)**: 큐 scenario_id ↔ 평가행 scenario_id 교집합 0 → join 구조적 실패(근본원인 조사 진행).
   **검수 상태(정직)**: S5-③ 커밋 da8ccc57 은 `self-reviewed, no cross-model` — codex 사용량 한도(9/7 재개)·grok headless 는 도구
-  미실행으로 검수 불가(memory 각인). 대체 = 맥락 독립 opus safety-auditor 진행. S8 a/b 도 codex 미완 → opus quant-reviewer 진행: ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
+  미실행으로 검수 불가(memory 각인). 대체 = 맥락 독립 opus safety-auditor **완료**: 기각 = fallback 의 kill/pause/이벤트 hold 우회 없음
+  (observe_loop:2055 gate_allowed 선행·us_shadow_runner:500 new_entries_allowed 안)·주문 경로 매니페스트 미참조(구조적 SHADOW_ONLY)·
+  상태∉WATCHING|READY 선택 없음·즉시만료 무해. accepted 15건 배정 → S5-⑤(KR: deactivate manifest_id 회전이 30초 재시도마다
+  COMMITTED claim 소실[S2·1회 승인 불변식]·원장 준비 실패에도 active 발행[S2·실패 클래스 분리]·fallback⊂baseline 이중 계상[S2]·
+  env 노브 os.getenv 도달 불가+상한 없음[S3]·expires min·evicted 미반영·심볼 중복·낡은 주석) / S5-⑥(US: 오류 문자열 해시를
+  fact_fingerprint 로 날조[S2]·무결성 실패까지 fallback[S2 정책: 무결성=fail-closed·전송/예산=fallback]·baseline 발행 오류 삼킴·
+  fallback 픽 LLM actor 워치리스트 자동 등록[S3]) / S4후속(US 러너 active_by_book·entry_deny LLM_SELECTED 하드코딩). E2E 락
+  test_observe_shadow_wiring 은 da8ccc57 시점 red(워킹트리 수리분 = S3 커밋에 동반). S8 a/b quant-reviewer 진행: ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
   요구 모순 해소(`prepare_shadow_evaluations.py:155` — 후보 pin 봉 기준 as-of 정합으로 재정의) ②재시도
   루프 `retryable==0` 완료 오판(`runner.py:1129`) + 멱등 job 재제출 예외(`analyze_symbol_jobs.py:337`)
   ③**owner 정책 결정 필요**: LLM stance≠SELECTIVE → 진입 0 / US LLM 실패 → 결정론 baseline 까지 0.
