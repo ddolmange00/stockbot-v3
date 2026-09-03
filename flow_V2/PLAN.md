@@ -1923,7 +1923,8 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   TRIGGERED→READY 로 올린다 — 즉 개장 전 매니페스트는 전건 REQUESTED 라 `EVALUATION_STATE_INELIGIBLE`(설계상
   정상), 장중 밴드 접근 후 재발행에서 적격이 된다. S3 의 pre-entry 오발화 해소 없이는 접근 전에 ABORTED→
   INVALIDATED 로 소멸하므로 S3 와 결합 실측 필요. US 동형 게이트 `us_shadow_approval.py:138 health!=LIVE` 는
-  S6-① 에 편입. ③④ 진행: ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
+  S6-① 에 편입. ③④ 완료(lead 정책 결정·커밋 — baseline 독립 발행·LLM=가산·arm 항등 붕괴 정직·US deactivate 사유 원문).
+  **신규 결함(S5-③ probe)**: 큐 scenario_id ↔ 평가행 scenario_id 교집합 0 → join 구조적 실패(근본원인 조사 진행): ①KR evaluation `bar_revision 일치 ∧ price_bars=LIVE(300s)` 동시
   요구 모순 해소(`prepare_shadow_evaluations.py:155` — 후보 pin 봉 기준 as-of 정합으로 재정의) ②재시도
   루프 `retryable==0` 완료 오판(`runner.py:1129`) + 멱등 job 재제출 예외(`analyze_symbol_jobs.py:337`)
   ③**owner 정책 결정 필요**: LLM stance≠SELECTIVE → 진입 0 / US LLM 실패 → 결정론 baseline 까지 0.
@@ -1961,7 +1962,8 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   아카이브 2차 · Open API probe 9/2 KOSPI 943·KOSDAQ 1,822행) · S8-c(측정 도구 4종+리플레이 아카이브 단일 경로·
   PENDING 정직·analyze_stock 공매도 UNSUPPORTED) 코더 완료·lead 통합 검증 대기 · S8-a(라이브 봉 경로 KIS 승격·멤버십
   SSOT·RS/팩터 provider 유니버스 주입) 진행 · S8-d(EOD 래퍼 --bars-archive 배선·resim/entry_selection·probe 삭제)
-  진행 · 최종 purge(krx_session·probe_krx_auth·pyproject pykrx·containment 테스트 반전)는 lead 일괄: 유니버스 종목기본정보·일별매매(OHLCV·시총)·지수는 Open API
+  진행 · **a/b 커밋 a07e0c8d · c 커밋 3cbdac8a** · 최종 purge(krx_session·probe_krx_auth·pyproject pykrx·containment 테스트
+  반전)는 S8-d 후 lead 일괄: 유니버스 종목기본정보·일별매매(OHLCV·시총)·지수는 Open API
   (`krx_openapi_client` 확장·owner 전서비스 구독) 로 1차 소스 전환, MDC 로그인은 공매도 잔고만 잔류
   (Open API 미제공 실측 2026-09-03). `membership_as_of` 후보 파일·화면 노출(현 8/28 동결이 OK/LIVE/
   coverage 1.0 으로 위장) + 공매도 provider None 무로그 → 사유 health.
