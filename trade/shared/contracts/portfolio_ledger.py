@@ -126,7 +126,9 @@ NORTH_STAR_CEILING_NOTE = (
 CAPITAL_BUCKET_CORE = "CORE"
 CAPITAL_BUCKET_SATELLITE = "SATELLITE"
 # sleeve → 자본 버킷. sleeve 축(어느 팀이 다루나)과 자본 축(어느 지갑에서 나가나)은 다른 축이라
-# 이 매핑이 유일 접점이다. DAY/SWING 은 둘 다 단타 성격이라 같은 satellite 예산을 나눠 쓴다.
+# 이 매핑이 유일 접점이다. DAY/SWING 은 같은 satellite 예산을 공유하되, 그 예산 안에서 별도
+# **지평 슬리브**로 분리 계상된다(``trade.strategy.regime_plan.split_attack_budget`` — 공격 예산을
+# DAY/SWING 으로 additive 분해). 자본 버킷 축은 여기서 2종 그대로다.
 SLEEVE_CAPITAL_BUCKET: dict[str, str] = {
     "CORE": CAPITAL_BUCKET_CORE,
     "DAY": CAPITAL_BUCKET_SATELLITE,

@@ -18,13 +18,31 @@ BEAR×panic 에서도 공격 예산을 0 으로 접지 않고 "capitulation 반�
 사전 등록한다. 지평 +5/+21 세션 지수 수익으로 방향 적중을 정산하는 계약을 플랜에 명시하되,
 정산기는 후속 슬라이스(DK-17⑤)다 — 그 사실도 플랜에 그대로 싣는다(측정 0 ≠ 효과 없음).
 
+**지평 슬리브 분해(DK-18 S7(a)-A2)**: owner 계약(2026-09-03) *"단타+스윙+장투 이 세가지를 적절하게
+섞으면서 가야 메리트 있다"* — 플레이북의 ``attack`` 은 모멘텀 예산 한 덩어리라 단타/스윙 지평이 화면에서
+구분되지 않았다. 그래서 9칸 플레이북은 **그대로 두고**(합 100·vol 단조성 불변) 그 위에 additive 분해
+1층만 얹는다(:func:`split_attack_budget`). 슬리브 어휘는 ``candidate_schema.SLEEVES``, 규율 값은 각
+계약 모듈이 SSOT 다 — 이 모듈은 임계를 새로 소유하지 않는다(:func:`sleeve_discipline`).
+
 **권한**: ADVISORY_ONLY. 주문·리스크·kill·runner 무접촉. 이 플랜은 화면 카드와 측정 원장만 만든다.
 """
 from __future__ import annotations
 
 import hashlib
+import math
+import os
 from dataclasses import dataclass
 from typing import Any
+
+from trade.shared.contracts.candidate_schema import SLEEVES
+from trade.shared.contracts.core_book import CoreFill
+from trade.shared.contracts.market_brief import BriefSectionHealth
+from trade.shared.contracts.portfolio_ledger import (
+    DEFAULT_REVIEW_HORIZON_DAYS,
+    EXIT_THESIS_ACTIONS,
+    SLEEVE_CAPITAL_BUCKET,
+)
+from trade.strategy.strategy_spec import eod_flatten_enabled
 
 REGIME_PLAN_SCHEMA = "regime_plan.v1"
 PLAYBOOK_ID = "aggressive_mix_v1"
@@ -44,6 +62,67 @@ _PRIOR_BASIS = (
 _VOL_BAND = {"calm": "normal", "normal": "normal", "elevated": "elevated", "panic": "panic"}
 
 
+# ── A2: 공격 예산의 지평 슬리브 분해 (DK-18 S7(a)) ─────────────────────────────────
+# ``attack`` 은 "모멘텀 예산" 한 덩어리다. owner 는 단타·스윙을 **다른 지평의 슬리브**로 보고 섞기를
+# 원하므로(모듈 docstring), 플레이북 값을 바꾸지 않고 additive 로만 쪼갠다:
+#   DAY = attack × ATTACK_DAY_SHARE · SWING = attack - DAY · CORE/CASH = 플레이북 항등.
+#
+# ATTACK_DAY_SHARE = 1/3(DAY:SWING = 1:2)의 근거 — **미측정 prior**(실측 표본 축적 후 조정 대상):
+#   · Barber-Lee-Liu-Odean(2014, 대만 전수 데이터): 데이트레이더 중 지속 수익층은 1% 미만이고 거래비용이
+#     총수익을 지배한다 → 단타 지평에 예산 다수를 싣는 것은 문헌 근거가 없다.
+#   · Jegadeesh-Titman(1993) 횡단면 모멘텀 · Moskowitz-Ooi-Pedersen(2012) TSMOM: 반복 검증된 모멘텀
+#     엣지의 보유 지평은 수일~수개월(= SWING 쪽)이다.
+#   · 코드 내적 정합: 리스크 계약이 이미 SWING 에 더 넓은 손절폭(RiskParams.max_stop_pct_swing 8% vs
+#     day 3%)과 더 긴 트리거 창(scenario_queue TTL 120h vs 24h)을 허용한다 — 같은 1R 예산에서 SWING 이
+#     더 오래·더 크게 실린다.
+# 국면 조건화(예: panic 이면 DAY 축소)는 **채택하지 않는다** — 측정 없는 두 번째 축을 만들지 않는다.
+ATTACK_DAY_SHARE = 1.0 / 3.0
+ATTACK_DAY_SHARE_ENV = "REGIME_ATTACK_DAY_SHARE"
+# 이 비율은 실측이 아니다. 화면·원장이 그 사실을 그대로 읽도록 값과 함께 실어 보낸다.
+ATTACK_SPLIT_BASIS = "UNMEASURED_PRIOR"
+
+# 슬리브 어휘 SSOT 드리프트 락: SLEEVES 가 늘어나면 공격 예산 분해가 새 슬리브를 조용히 누락한다
+# (portfolio_ledger.SLEEVE_CAPITAL_BUCKET 의 전수 커버 가드와 같은 관례 — 부분 커버는 fail-loud).
+if set(SLEEVES) != {"DAY", "SWING", "CORE"}:
+    raise RuntimeError(
+        "regime_plan 지평 분해는 candidate_schema.SLEEVES = {DAY, SWING, CORE} 를 전제한다: "
+        f"현재 {sorted(SLEEVES)}"
+    )
+
+
+def resolve_attack_day_share() -> float:
+    """DAY 지분(0<x<1). ``REGIME_ATTACK_DAY_SHARE`` 로 덮을 수 있고, 파싱 실패·범위 밖은 기본값."""
+    raw = os.environ.get(ATTACK_DAY_SHARE_ENV)
+    if raw is None:
+        return ATTACK_DAY_SHARE
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return ATTACK_DAY_SHARE
+    if not math.isfinite(value) or not (0.0 < value < 1.0):
+        return ATTACK_DAY_SHARE
+    return value
+
+
+def split_attack_budget(targets: SleeveTargets) -> dict[str, Any]:
+    """국면 1칸 → 지평 슬리브 배치(additive·합은 플레이북 100 항등).
+
+    SWING 은 나머지로 계산한다(``attack - DAY``) — 두 쪽을 각각 반올림하면 합이 attack 을 벗어난다.
+    """
+    share = resolve_attack_day_share()
+    day_pct = round(targets.attack_pct * share, 2)
+    swing_pct = round(targets.attack_pct - day_pct, 2)
+    return {
+        "DAY": {"pct": day_pct, "basis": "attack × day_share"},
+        "SWING": {"pct": swing_pct, "basis": "attack × (1 - day_share)"},
+        "CORE": {"pct": float(targets.core_pct), "basis": "playbook"},
+        "CASH": {"pct": float(targets.cash_pct), "basis": "playbook"},
+        "day_share": round(share, 4),
+        "split_basis": ATTACK_SPLIT_BASIS,
+        "owner_decision_pending": True,
+    }
+
+
 @dataclass(frozen=True)
 class SleeveTargets:
     """국면 1칸의 목표 배치(합 100). attack=모멘텀 단타/스윙(스캔 후보), core=펀더 알파
@@ -59,9 +138,13 @@ class SleeveTargets:
             raise ValueError("sleeve targets must sum to 100")
 
     def to_dict(self) -> dict[str, Any]:
+        """구 4키(attack/core/cash/stance)는 값·이름 그대로 보존한다(구 리더 회귀 락). A2 는
+        ``by_sleeve`` 만 additive 로 얹는다 — 이 키는 호출 시점 env 오버라이드를 반영하므로
+        순수 상수가 아니다(:func:`resolve_attack_day_share`)."""
         return {
             "attack_pct": self.attack_pct, "core_pct": self.core_pct,
             "cash_pct": self.cash_pct, "stance": self.stance,
+            "by_sleeve": split_attack_budget(self),
         }
 
 
@@ -255,6 +338,131 @@ def _pre_event_advice(
     }
 
 
+def _rule(
+    value: Any, source: str, source_kind: str, note: str | None = None
+) -> dict[str, Any]:
+    """규율 1줄 = 값 + 그 값이 사는 곳. ``source``/``source_kind`` 규약은
+    ``desk_methodology.build_methodology`` 의 ``sleeve_limits`` 와 동일하다(어휘 이원화 금지)."""
+    row: dict[str, Any] = {"value": value, "source": source, "source_kind": source_kind}
+    if note:
+        row["note"] = note
+    return row
+
+
+def sleeve_discipline() -> dict[str, Any]:
+    """슬리브별 지평·규율 표 — **값은 전부 기존 SSOT 에서 읽는다**(이 모듈은 임계를 소유하지 않는다).
+
+    화면이 "단타/스윙/장투를 섞는다"고 말하려면 각 슬리브가 *무엇이 다른지*(지평·손절폭·R:R·스탑
+    유무)를 같은 카드에서 보여야 한다. 그 값을 여기 적어 넣으면 두 번째 SSOT 가 생기므로, 상수를
+    그대로 인용하고 출처를 각인한다. 상수가 바뀌면 이 표가 따라 바뀌고 드리프트 테스트가 그것을 잡는다.
+
+    ⚠️ 이 표는 **규율**만 말한다. 자본 버킷의 상한 자체는 목표 원장이 소유한다
+    (``portfolio_ledger.CORE_MIN_TOTAL_FRAC`` = satellite 목표 합 ≤ 50%). 위 플레이북의 공격 예산은
+    최대 70%(bull×normal)이므로 그 원장 계약과 아직 정합되지 않았다 — 이 플랜은 ADVISORY 표시
+    계층이고 집행 경로가 아니라서 지금 당장의 충돌은 없지만, 집행에 연결할 때 먼저 풀어야 한다.
+    """
+    # 지연 import: 이 순수 빌더가 risk/entry 실행 그래프를 정적으로 끌고 오지 않게 한다
+    # (``desk_methodology.build_methodology`` 가 RiskParams 를 함수 안에서 import 하는 것과 같은 관례).
+    from trade.entry.scenario_queue import _COOLDOWN_HOURS_BY_STYLE, _TTL_HOURS_BY_STYLE
+    from trade.risk.models import HardBlockCode
+    from trade.risk.risk_engine import RiskParams
+
+    risk = RiskParams()
+    stop_required = "MISSING_STOP_LOSS" in HardBlockCode.__members__
+    out: dict[str, Any] = {}
+    for style, stop_cap, min_rr in (
+        ("DAY", risk.max_stop_pct_day, risk.min_rr_day),
+        ("SWING", risk.max_stop_pct_swing, risk.min_rr_swing),
+    ):
+        ttl = _TTL_HOURS_BY_STYLE[style]
+        cooldown = _COOLDOWN_HOURS_BY_STYLE[style]
+        flatten = eod_flatten_enabled(None, style_at_entry=style)
+        out[style] = {
+            "capital_bucket": SLEEVE_CAPITAL_BUCKET[style],
+            "horizon": (
+                f"트리거 대기 {ttl:.0f}h · 재무장 쿨다운 {cooldown:.0f}h · "
+                + ("장마감 강제청산" if flatten else "오버나이트 보유")
+            ),
+            "rules": {
+                "eod_flatten": _rule(
+                    flatten, "trade.strategy.strategy_spec:eod_flatten_enabled", "policy_function",
+                ),
+                "scenario_ttl_hours": _rule(
+                    ttl, "trade.entry.scenario_queue:_TTL_HOURS_BY_STYLE", "module_constant",
+                    "큐 구성자가 주입하면 달라질 수 있다(코드 기본값)",
+                ),
+                "scenario_cooldown_hours": _rule(
+                    cooldown, "trade.entry.scenario_queue:_COOLDOWN_HOURS_BY_STYLE",
+                    "module_constant",
+                    "env SCENARIO_COOLDOWN_HOURS_DAY/SWING 로 재정의 가능(코드 기본값)",
+                ),
+                "max_stop_pct": _rule(
+                    stop_cap, "trade.risk.risk_engine:RiskParams", "dataclass_default",
+                    "env MAX_STOP_PCT_DAY/SWING 로 재정의 가능 · 초과 시 "
+                    f"{HardBlockCode.STOP_TOO_WIDE.name}",
+                ),
+                "min_rr": _rule(
+                    min_rr, "trade.risk.risk_engine:RiskParams", "dataclass_default",
+                    f"env MIN_RR_DAY/SWING 로 재정의 가능 · 미달 시 {HardBlockCode.RR_TOO_LOW.name}",
+                ),
+                "per_symbol_stop": _rule(
+                    stop_required, "trade.risk.models:HardBlockCode", "enum_member",
+                    "스탑 없는 진입은 MISSING_STOP_LOSS 로 hard block",
+                ),
+            },
+        }
+
+    # core 는 "스탑 필드가 없는 것이 계약"이다(core_book 모듈 docstring). 그 사실을 문장이 아니라
+    # 체결 계약의 필드 집합에서 파생해 각인한다 — 누가 stop 필드를 더하면 이 값이 뒤집힌다.
+    core_stop_fields = sorted(f for f in CoreFill.__dataclass_fields__ if "stop" in f.lower())
+    out["CORE"] = {
+        "capital_bucket": SLEEVE_CAPITAL_BUCKET["CORE"],
+        "horizon": f"장기 적립 — 재평가 기한 기본 {DEFAULT_REVIEW_HORIZON_DAYS}일",
+        "rules": {
+            "per_symbol_stop": _rule(
+                bool(core_stop_fields), "trade.shared.contracts.core_book:CoreFill",
+                "contract_absence",
+                "Kaminski-Lo 명제 1 — core 종목별 하드 스탑 금지(체결 계약에 stop 필드 자체가 없다)",
+            ),
+            "review_horizon_days": _rule(
+                DEFAULT_REVIEW_HORIZON_DAYS,
+                "trade.shared.contracts.portfolio_ledger:DEFAULT_REVIEW_HORIZON_DAYS",
+                "module_constant", "편입 시 ExitThesis.review_horizon_days 로 종목별 재정의 가능",
+            ),
+            "planned_exit_actions": _rule(
+                sorted(EXIT_THESIS_ACTIONS),
+                "trade.shared.contracts.portfolio_ledger:EXIT_THESIS_ACTIONS", "module_constant",
+                "계획은 1회 지시 — 도달 집행 후 계획을 갱신하기 전까지 재집행하지 않는다",
+            ),
+        },
+    }
+    return out
+
+
+def market_scope() -> dict[str, Any]:
+    """이 플랜이 덮는 시장 범위. 미장은 **UNSUPPORTED 로 명시**한다(빈 값·중립 위장 금지).
+
+    KR 만 유효한 이유는 이 플랜의 세 입력이 전부 KR 경로이기 때문이다: 판정(KOSPI/KOSDAQ 보드만
+    존재 — ``surface_export`` 의 market_context), 픽(candidate.v1 · core_screen), 자본 원장
+    (``portfolio_ledger``/``core_book`` 은 KRW·정수 주 전용). 어휘는 ``BriefSectionHealth`` 재사용.
+    """
+    return {
+        "KR": {
+            "health": BriefSectionHealth.VALID.value,
+            "missing_capabilities": [],
+            "note": "판정·픽·규율 상수·자본 원장 전부 KR(KRW) 경로",
+        },
+        "US": {
+            "health": BriefSectionHealth.UNSUPPORTED.value,
+            "missing_capabilities": ["us_regime_board", "unified_nav_ledger"],
+            "note": (
+                "미장은 별도 트랙(us_flow) — 국면 판정 보드도, KR/US 통합 NAV 원장도 없다. "
+                "배분 숫자를 내면 없는 판정을 지어내는 것이라 UNSUPPORTED 로 남긴다"
+            ),
+        },
+    }
+
+
 def build_regime_plan(
     *,
     market_context: dict[str, Any] | None,
@@ -299,6 +507,8 @@ def build_regime_plan(
         "regime": regime_block,
         "status": "OK" if targets is not None else "DEGRADED_REGIME_UNKNOWN",
         "targets": targets.to_dict() if targets is not None else None,
+        "sleeve_discipline": sleeve_discipline(),
+        "market_scope": market_scope(),
         "prior_basis": _PRIOR_BASIS,
         "triggers": (
             _transition_triggers(trend, vol_band, targets)  # type: ignore[arg-type]
@@ -338,6 +548,9 @@ def judgment_row(plan: dict[str, Any]) -> dict[str, Any]:
         "confidence": reg.get("confidence"),
         "asof_session": reg.get("asof_session"),
         "targets": plan.get("targets"),
+        # 지평 슬리브 배치도 사전 등록 대상이다(정산 시 "어느 지평 예산이 맞았나"를 되물을 수 있어야
+        # 한다). 판정 불가(DEGRADED)면 targets 자체가 None 이므로 여기도 None 이다 — 0 위장 금지.
+        "by_sleeve": (plan.get("targets") or {}).get("by_sleeve"),
         "playbook_id": plan.get("playbook_id"),
         "horizons_sessions": (plan.get("measurement") or {}).get("horizons_sessions"),
     }
