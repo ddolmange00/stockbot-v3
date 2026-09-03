@@ -1839,6 +1839,8 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ⓑ국면 실판정 실측(현재 market_context 빈 상태[새벽 재기동·당일 스캔 전] → DEGRADED 정직 —
   다음 장전 스캔 후 OK 전환·judgment 첫 등록 확인) ⓒUS 축(SPY 레짐)·플레이북 배치 forward 성과
   측정은 표본 축적 후.
+  **ⓑ 수리(2026-09-03 커밋 d7ca7666)**: 러너가 최상위 `market_context` 를 읽어 영구 DEGRADED 였다(실제 키 =
+  `candidates.market_context`). 픽스처를 프로덕션 중첩으로 교체·경로 부재 사유 각인. probe OK·판정 1행.
 
 ### DK-18 — 정밀 자동매매 완성 캠페인 (owner /goal 2026-09-03 · 지휘관 = lead Fable · 일꾼 opus/sonnet/codex)
 
@@ -1865,7 +1867,8 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   결함 봉쇄(커밋 fix(krx)). **owner 액션** = KRX 잠금 해제·env KRX_PW 갱신(내가 못 하는 이유: 계정·env
   소관). 잔여 = 측정 슬롯 이중 로그인(scan_orchestration:640 fail-soft vs live_providers:107 fail-loud)
   단일화 → S8.
-- [ ] **S1 체결·청산 가격 진실성(0순위 — 이후 모든 표본의 전제)**: ①US 장외 관리/청산 게이트 —
+- [x] **S1 체결·청산 가격 진실성(0순위 — 이후 모든 표본의 전제)** — 완료(커밋 2b0fd688 · 4건 실패 재현→수리→락 ·
+  codex/safety-auditor 교차검수 진행) · 실가동 실측은 재기동 승인 후: ①US 장외 관리/청산 게이트 —
   `us_shadow_runner` 가 phase≠REGULAR 에 보유 심볼 관리 변이·스톱 체결을 평가하지 않는다(KR SH-10
   `is_kr_manage_session` 파리티; 실사고 PBA 19:17 ET $45.00 vs 당일 저가 $48.44, -8.95R) ②KR 계획가
   체결 정직화 — `shadow_lifecycle.py:2685` `price<=trigger` 를 계획가로 체결하던 것을 US seen_above 와
@@ -1891,7 +1894,9 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   통과"로(`_fresh_evidence_bypasses_cooldown` 역산과 원자적 변경) ④RVOL None→0 강등 제거
   (`observe_loop.py:2338 _finite_or_zero`) + 기록 dedup 을 "(거래일,심볼) 첫 1건"에서 장중 실측 포함으로
   ⑤빈 candidate_type 의 `recorded_as_identity` → 상류(분류기) 원인 수리.
-- [ ] **S4 US 수익성 게이트**: ①계획 시점 cost/R 하한(왕복 0.50% 가 1R 을 먹는 계획 거부 — 12건 중
+- [~] **S4 US 수익성 게이트** — ①②④⑤ 완료(커밋 daf56403 · cost/R 0.35·ATR k 0.5 prior env · 계획 12→7 ·
+  quant-reviewer 검수 진행) · 잔여 = 섹터 캡(데이터 실존·CandidateItem sector 계약 additive → 후속 코더)·러너 gates
+  주입·gaps.detail 노출·scenario_revision v4(S5-③ 후): ①계획 시점 cost/R 하한(왕복 0.50% 가 1R 을 먹는 계획 거부 — 12건 중
   6건 0.65~1.02) ②섹터/상관 집중 캡(12건 중 9건 단일 팩터) + 1R 예산이 실제 바인딩하도록 notional cap
   과의 우선순위 정리 ③`top_n=25` env 승격 + 스카우트 통과 835 중 적정 폭 실측 ④S02 눌림 시드 기하
   (leg2 < stop 무조건 탈락 43%) 수정 ⑤S01/S04 미발화(전 이력 0) 원인 = U7-a 분봉 생산자 실측.
