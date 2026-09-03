@@ -659,3 +659,251 @@ def test_risk_ratios_offline_keeps_skeleton(tmp_path):
     assert rr["n"] == 0 and rr["thin_sample"] is False
     assert rr["sortino_r"] is None and rr["calmar_r"] is None and rr["psr"] is None
     assert rr["deflated_sharpe_blank_reason"]
+
+
+# --------------------------------------------------- A5: 지평 슬리브(DAY/SWING/CORE) 분리 측정
+def _journal_path(log_dir):
+    return log_dir / "trade_events.jsonl"
+
+
+def _append_events(log_dir, events):
+    with _journal_path(log_dir).open("a", encoding="utf-8") as fh:
+        for ev in events:
+            fh.write(json.dumps(ev.to_dict()) + "\n")
+
+
+def _promote_decision_payload() -> dict:
+    """실제 producer(PositionManager)가 내는 PROMOTE_TO_SWING 판정의 payload.
+
+    문자열을 손으로 적으면 이 테스트는 reader 만 검사하게 된다 — 실 엔진에서 ManageResult 를 받아
+    ``to_dict()["decision"]`` 을 그대로 쓰면 producer 가 키/값을 바꿨을 때 여기서 red 가 된다.
+    """
+    from trade.manage.models import (
+        ManageContext,
+        ManageParams,
+        Position,
+        PositionAction,
+        PositionState,
+    )
+    from trade.manage.position_manager import PositionManager
+
+    pos = Position(
+        run_id="t", symbol="005930", entry_price=100.0, initial_stop=90.0,
+        per_share_risk=10.0, qty_initial=100, qty_open=100,
+        current_stop=100.0, high_water_price=115.0, state=PositionState.INITIAL_RISK,
+        strategy_id="S01_orb", style_at_entry="DAY", structure_lo=95.0,
+    )
+    pm = PositionManager(ManageParams(
+        winner_conviction_modulated=True, pyramid_conviction_gated=False, pyramid_max_adds=0,
+        structure_lo_raise_enabled=False, reverse_signal_enabled=False, dynamic_tp_enabled=False,
+        promote_to_swing_enabled=True, promote_min_mfe_r=1.0, giveback_frac=0.9, arm_r=0.35,
+    ))
+    res = pm.manage(pos, ManageContext(
+        last_price=105.0, data_ok=True, bars_held=0,
+        rvol=3.0, rsi=75.0, vwap=102.0, day_high=116.0, day_low=100.0,
+    ))
+    assert res.action is PositionAction.PROMOTE_TO_SWING  # 게이트 드리프트 시 즉시 red
+    return res.to_dict()["decision"]
+
+
+def _write_closed_trade(
+    log_dir, *, trade_id, strategy_id, promoted=False,
+    entry_ts="2026-06-26T01:00:00+00:00", exit_ts="2026-06-26T05:00:00+00:00",
+):
+    """ENTRY_SNAPSHOT(+선택적 승격 MANAGE_DECISION)+TRADE_CLOSED 를 원장에 직접 적는다.
+
+    승격은 ClosedTrade 계약에 필드가 없어 실 원장에서도 MANAGE_DECISION 이벤트로만 관측된다 —
+    그래서 슬리브 귀속·promoted 표시를 검사하려면 이벤트 수준에서 만들어야 한다.
+    """
+    from trade.shared.contracts.trade_journal import EntrySnapshot, Market, TradeSide
+    from trade.shared.quant.trade_attribution import PnlAttribution
+
+    entry = EntrySnapshot(
+        trade_id=trade_id, symbol="005930", market=Market.KOSPI, side=TradeSide.LONG,
+        entry_decision_ts=entry_ts, target_qty=10, entry_avg_fill_price_krw=70000.0,
+        initial_stop_price_krw=69000.0, initial_risk_per_share_krw=1000.0,
+        setup_archetype="INTRADAY_ORB", strategy_id=strategy_id,
+    )
+    events = [TradeEvent(
+        event_id=f"{trade_id}-entry", event_type=TradeEventType.ENTRY_SNAPSHOT,
+        trade_id=trade_id, ts=entry_ts, payload=entry.to_dict(),
+    )]
+    if promoted:
+        events.append(TradeEvent(
+            event_id=f"{trade_id}-manage", event_type=TradeEventType.MANAGE_DECISION,
+            trade_id=trade_id, ts="2026-06-26T03:00:00+00:00",
+            payload={"symbol": "005930", "decision": _promote_decision_payload()},
+        ))
+    outcome = ClosedOutcome(
+        exit_reason=ExitReason.TAKE_PROFIT, exit_tier=ExitTier.FINAL, closed_qty=10,
+        exit_decision_ts=exit_ts, exit_avg_fill_price_krw=72000.0,
+        risk_per_share=1000.0,
+        pnl=PnlAttribution(
+            realized_gross_pnl_krw=20000.0, realized_net_pnl_krw=19000.0,
+            realized_r_multiple=1.9,
+        ),
+    )
+    events.append(TradeEvent(
+        event_id=f"{trade_id}-closed", event_type=TradeEventType.TRADE_CLOSED,
+        trade_id=trade_id, ts=exit_ts, payload=outcome.to_dict(),
+    ))
+    _append_events(log_dir, events)
+
+
+def _sleeves(state):
+    return {row["sleeve"]: row for row in state["by_sleeve"]["rows"]}
+
+
+def test_sleeve_split_conserves_closed_count(tmp_path):
+    """계약 ①: DAY/SWING/UNKNOWN 의 n 합 = 집계 대상 청산 수(슬리브에서 표본이 새지 않는다)."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)          # DAY(S01_orb)
+    swing = _cand("000660", stop=50000.0, playbook="SWING_BREAKOUT")
+    book.consider_entry(swing, _snap("000660", price=52000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("000660", _snap("000660", price=49000.0), now=_NOW)  # SWING(S04)
+
+    st = _reader(tmp_path).state()
+    rows = _sleeves(st)
+    assert [r["sleeve"] for r in st["by_sleeve"]["rows"]] == ["DAY", "SWING", "CORE", "UNKNOWN"]
+    assert rows["DAY"]["n_closed"] == 1 and rows["SWING"]["n_closed"] == 1
+    assert rows["UNKNOWN"]["n_closed"] == 0
+    coverage = st["by_sleeve"]["coverage"]
+    assert coverage["n_closed_total"] == st["kpis"]["n_closed"] == 2
+    assert coverage["n_attributed_total"] == 2
+    # 슬리브별 실적이 실제로 갈린다(한 평균에 섞이지 않는다)
+    assert rows["DAY"]["total_gross_krw"] == pytest.approx(-150000.0)
+    assert rows["SWING"]["total_gross_krw"] == pytest.approx(-150000.0)
+    assert rows["DAY"]["avg_net_r"] is not None and rows["SWING"]["avg_net_r"] is not None
+    # 기존 축은 무변경(additive)
+    assert {b["strategy_id"] for b in st["by_strategy"]} == {"S01_orb", "S04_swing_breakout"}
+
+
+def test_promoted_day_trade_stays_in_day_sleeve(tmp_path):
+    """계약 ②: 보유 중 SWING 승격된 trade 는 SWING 표본에 들어가지 않는다(EntrySnapshot 귀속).
+
+    승격은 **수익 중인 단타**에서만 일어나므로 현재 strategy_id 로 귀속하면 SWING 이 생존편향으로
+    부풀고 DAY 에는 손실만 남는다. 승격 사실은 promoted_n 으로만 표시한다.
+    """
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    _write_closed_trade(log_dir, trade_id="t-promoted", strategy_id="S01_orb", promoted=True)
+    _write_closed_trade(log_dir, trade_id="t-plain", strategy_id="S01_orb")
+
+    rows = _sleeves(_reader(tmp_path).state())
+    assert rows["DAY"]["n_closed"] == 2
+    assert rows["SWING"]["n_closed"] == 0        # 승격 건이 SWING 표본으로 새지 않는다
+    assert rows["DAY"]["promoted_n"] == 1
+    assert rows["DAY"]["promoted_blank_reason"] is None
+
+
+def test_promote_action_literal_matches_position_action():
+    """드리프트 락: reader 의 승격 action 사본 == PositionAction.PROMOTE_TO_SWING.value."""
+    from trade.manage.models import PositionAction
+
+    from dashboard.shadow_perf_reader import _PROMOTE_TO_SWING_ACTION
+
+    assert PositionAction.PROMOTE_TO_SWING.value == _PROMOTE_TO_SWING_ACTION
+
+
+def test_promoted_count_unknown_when_journal_line_corrupt(tmp_path):
+    """원장 손상 → 승격 건수는 0 이 아니라 미상(None) + 사유(0건과 미상을 구분한다)."""
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    _write_closed_trade(log_dir, trade_id="t-plain", strategy_id="S01_orb")
+    with _journal_path(log_dir).open("a", encoding="utf-8") as fh:
+        fh.write("{broken json\n")
+
+    rows = _sleeves(_reader(tmp_path).state())
+    assert rows["DAY"]["n_closed"] == 1                  # 청산 집계는 honest-skip 으로 살아남는다
+    assert rows["DAY"]["promoted_n"] is None
+    assert "미상" in rows["DAY"]["promoted_blank_reason"]
+
+
+def test_unregistered_strategy_falls_to_unknown_sleeve(tmp_path):
+    """미등록 strategy_id 는 SWING 으로 추정하지 않고 UNKNOWN 슬리브로 남긴다."""
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    _write_closed_trade(log_dir, trade_id="t-x", strategy_id="no_such_strategy")
+
+    rows = _sleeves(_reader(tmp_path).state())
+    assert rows["UNKNOWN"]["n_closed"] == 1
+    assert rows["DAY"]["n_closed"] == 0 and rows["SWING"]["n_closed"] == 0
+
+
+def test_core_sleeve_row_is_unsupported_with_reasons(tmp_path):
+    """계약 ③: CORE 는 R 분모가 없고 체결 원장도 다르다 → 0 이 아니라 UNSUPPORTED + 두 사유."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+
+    core = _sleeves(_reader(tmp_path).state())["CORE"]
+    assert core["status"] == "UNSUPPORTED"
+    assert core["n_closed"] is None and core["total_gross_krw"] is None
+    assert core["avg_net_r"] is None and core["profit_factor"] is None
+    assert core["max_drawdown_r"] is None and core["max_drawdown_krw"] is None
+    assert "R 분모가 정의되지 않는다" in core["r_blank_reason"]
+    assert "core_fills.jsonl" in core["unsupported_reason"]
+    assert core["turnover"]["status"] == "UNSUPPORTED"
+    assert core["decision_gate"]["verdict"] == "UNSUPPORTED"
+
+
+def test_sleeve_turnover_is_unknown_not_zero(tmp_path):
+    """계약 ⑤: 회전율은 산출 경로가 없으면 UNKNOWN + 사유다 — 0 으로 채우지 않는다."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+
+    turnover = _sleeves(_reader(tmp_path).state())["DAY"]["turnover"]
+    assert turnover["status"] == "UNKNOWN"
+    assert turnover["bought_frac"] is None and turnover["sold_frac"] is None
+    assert "monthly_turnover_from_closed_trades" in turnover["blank_reason"]
+    assert "0 으로 채우지 않는다" in turnover["blank_reason"]
+
+
+def test_sleeve_net_gate_suppresses_net_columns(tmp_path):
+    """계약 ④: 전역 net 게이트가 False 면 슬리브 net 열도 전부 None(gross 는 정상)."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    real = load_shadow_closed_trades(_log_dir)[0]
+    lp = _dc.replace(real.outcome.pnl, realized_net_pnl_krw=None, realized_r_multiple=None)
+    legacy = _dc.replace(real, outcome=_dc.replace(real.outcome, pnl=lp))
+    reader = _reader(tmp_path)
+    closed = [real, legacy]
+    assert reader._net_available(closed) is False
+
+    rows = {row["sleeve"]: row for row in reader._by_sleeve(closed, False)["rows"]}
+    day = rows["DAY"]
+    assert day["n_closed"] == 2
+    assert day["avg_net_r"] is None and day["total_net_krw"] is None
+    assert day["net_win_rate"] is None and day["net_profit_factor"] is None
+    assert day["avg_gross_r"] is not None and day["total_gross_krw"] is not None
+
+
+def test_sleeve_decision_contract_is_pre_registered(tmp_path):
+    """판정 계약은 표본을 보기 전에 고정된 값으로 payload 에 실린다(사후 조정 방지)."""
+    st = _reader(tmp_path).state()          # 표본 0건(offline)에서도 계약은 그대로
+    block = st["by_sleeve"]
+    contract = block["decision_contract"]
+    assert contract["min_closed_per_sleeve"] == 30
+    assert contract["min_observation_months"] == 3
+    assert contract["primary_metric"] == "avg_net_r"
+    assert contract["secondary_metric"] == "profit_factor"
+    assert contract["risk_metric"] == "max_drawdown_r"
+    assert contract["core_axis"] == ["period_return", "turnover"]
+    assert "크기 비교하지 않는다" in contract["cross_sleeve_note"]
+    assert block["attribution_basis"] == "ENTRY_FROZEN_STRATEGY_ID"
+    day = _sleeves(st)["DAY"]
+    assert day["decision_gate"]["verdict"] == "INSUFFICIENT"
+    assert day["decision_gate"]["meets_min_closed"] is False
+    assert day["observation_months"] == 0
+
+
+def test_sleeve_vocabulary_matches_candidate_schema():
+    """슬리브 어휘 락: 행 어휘 = candidate_schema.SLEEVES + UNKNOWN(슬리브 추가 시 화면에서 누락 금지)."""
+    from trade.shared.contracts.candidate_schema import SLEEVES
+
+    from dashboard.shadow_perf_reader import _SLEEVE_ROW_ORDER
+
+    assert set(_SLEEVE_ROW_ORDER) == set(SLEEVES) | {"UNKNOWN"}

@@ -2,7 +2,8 @@
 
 대표님 철학: "후보 잘 뽑아도 매매 못하면 꽝" → 후보 성과가 아니라 **실제(반사실) 매매 성과**를 집계한다.
 소스 = ``<log_dir>/<mode>/trade_events.jsonl``(Gen2·D0 shadow가 counterfactual 파티션에 기록) →
-:func:`build_closed_trades`(멱등 페어링·OPEN 포함) → ClosedTrade[] → P&L 시계열·KPI·오픈/청산·archetype 집계.
+:func:`build_closed_trades`(멱등 페어링·OPEN 포함) → ClosedTrade[] → P&L 시계열·KPI·오픈/청산·archetype·
+지평 슬리브(DAY/SWING/CORE) 집계.
 
 옛 Gen1(paper_order_log·shadow_reader.py)은 라이브 死(2026-06-28 감사). 이 reader가 Gen2 대체. (docs/dashboard_redesign.md S1.)
 
@@ -24,7 +25,7 @@ from typing import Any
 
 from trade.infra.surface_export import journal_health_summary
 from trade.learn.deny_ledger import read_deny_ledger_health
-from trade.learn.exit_attribution import trade_event_partition_paths
+from trade.learn.exit_attribution import read_trade_events_span, trade_event_partition_paths
 from trade.learn.measurement.promotion_report import (
     build_promotion_report,
     load_promotion_availability,
@@ -40,7 +41,8 @@ from trade.learn.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
 from trade.learn.measurement.shadow_trade_summary import gross_r as _gross_r
 from trade.learn.measurement.shadow_trade_summary import net_pnl as _net_pnl
 from trade.learn.measurement.shadow_trade_summary import net_r as _net_r
-from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
+from trade.shared.contracts.candidate_schema import SLEEVES
+from trade.shared.contracts.trade_journal import ClosedTrade, TradeEventType, TradeStatus
 from trade.shared.paths import SHADOW_BOOK_FILENAME
 from trade.shared.quant.overfitting import (
     probabilistic_sharpe_ratio,
@@ -48,6 +50,7 @@ from trade.shared.quant.overfitting import (
     sample_skew_kurt,
 )
 from trade.shared.quant.risk_metrics import unrealized_r_multiple
+from trade.strategy.strategy_spec import entry_style_label
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
 # 비율 지표(Sortino·Calmar·Sharpe·PSR)에 "표본 얇음"을 붙이는 하한. 이 미만이면 값을 숨기지 않고
@@ -74,6 +77,77 @@ _SHADOW_BOOK_FILENAME = SHADOW_BOOK_FILENAME
 def _exit_date(t: ClosedTrade) -> str | None:
     """청산 귀속일(YYYY-MM-DD). 구형 원장 누락은 진입일로 추정하지 않는다."""
     return _summary_exit_date(t)
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# A5 — 지평 슬리브(DAY/SWING/CORE)별 분리 측정 계약
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 슬리브 어휘 = ``candidate_schema.SLEEVES`` + "UNKNOWN"(strategy_id 미상/미등록 진입). 행 순서는
+# 고정이라 화면 형상이 표본에 따라 흔들리지 않는다.
+_UNKNOWN_SLEEVE = "UNKNOWN"
+_SLEEVE_ROW_ORDER: tuple[str, ...] = ("DAY", "SWING", "CORE", _UNKNOWN_SLEEVE)
+if set(_SLEEVE_ROW_ORDER) - {_UNKNOWN_SLEEVE} != set(SLEEVES):
+    raise RuntimeError(
+        "_SLEEVE_ROW_ORDER must cover exactly candidate_schema.SLEEVES (+UNKNOWN) — 슬리브 하나가 "
+        "행에서 빠지면 그 슬리브의 성과가 화면에서 통째로 사라진다: "
+        f"missing={sorted(set(SLEEVES) - set(_SLEEVE_ROW_ORDER))} "
+        f"extra={sorted(set(_SLEEVE_ROW_ORDER) - set(SLEEVES) - {_UNKNOWN_SLEEVE})}"
+    )
+
+# 사전 등록 판정 계약(결과를 보기 전에 고정 — 원칙 E). 슬리브별로 이 문턱을 넘기 전에는 어느 지평이
+# 낫다고 말하지 않는다. payload 에 그대로 실어 화면·보고가 같은 기준을 인용하게 한다.
+_SLEEVE_MIN_CLOSED = 30
+_SLEEVE_MIN_OBSERVATION_MONTHS = 3
+
+# ``trade.manage.models.PositionAction.PROMOTE_TO_SWING.value`` 의 **사본**이다 — read-only 대시보드는
+# 관리 엔진을 import 하지 않는다(표면 경계). 값 드리프트는 tests/unit/test_shadow_perf_reader.py 의
+# lock 이 PositionAction 을 직접 import 해 잡는다.
+_PROMOTE_TO_SWING_ACTION = "promote_to_swing"
+
+_SLEEVE_ATTRIBUTION_NOTE = (
+    "슬리브 귀속 = EntrySnapshot.strategy_id(진입 시점 동결)의 entry_style_label 이다. 보유 중 승격"
+    "(PROMOTE_TO_SWING)으로 바뀐 현재 strategy_id 로 귀속하면, 승격은 **수익 중인 단타에서만** 일어나므로"
+    "(resolve_promote_swing_strategy) SWING 표본이 생존편향으로 부풀고 DAY 에는 손실만 남는다. 승격 건은 "
+    "진입 슬리브에 그대로 두고 promoted_n 으로 따로 표시한다."
+)
+
+_CORE_R_BLANK_REASON = (
+    "core 는 종목별 하드 스탑을 두지 않아(Kaminski-Lo 명제 1 — 준랜덤워크+양의 드리프트에서 stopping "
+    "premium 은 음수) 1R 분모가 정의되지 않는다. R 축 지표(avg_net_r·profit_factor·MDD_r)는 core 에 "
+    "존재하지 않는 값이라 0 으로 채우지 않는다 — core 는 기간수익률·회전율 축으로 읽는다."
+)
+
+_CORE_UNSUPPORTED_REASON = (
+    "이 reader 의 소스는 <파티션>/trade_events*.jsonl(단타 shadow book)이고 core 체결은 형제 원장"
+    "(core_fills.jsonl → core_book.json)에 있다. core 실현/미실현 회계는 dashboard/portfolio_reader.py "
+    "가 이미 소유하므로(core.book.realized_net_krw) 여기서 다시 집계하면 같은 값의 출처가 둘이 된다. "
+    "그래서 이 행은 0 이 아니라 UNSUPPORTED 이고, 값은 포트폴리오 카드에서 읽는다."
+)
+
+_SLEEVE_TURNOVER_BLANK_REASON = (
+    "슬리브 회전율(= 그 달 매도·매수 notional / 월초 자본)의 분자는 진입·청산 fill 을 회계 항등식으로 "
+    "분해해야 나오고(저널은 양쪽 fill 을 모두 side=LONG 으로 적는다), 그 분해의 SSOT 는 "
+    "trade/risk/portfolio_rebalance.py::monthly_turnover_from_closed_trades(_decompose_trade) 다. "
+    "read-only 대시보드는 order-path(trade.risk)를 import 할 수 없어(tests/unit/test_process_boundary.py"
+    "::test_dashboard_holds_no_order_capability) 이 reader 가 그 함수를 호출할 수 없고, 여기서 분해를 "
+    "다시 구현하면 회전율 정의가 이원화된다. 산출하려면 그 분해를 order-path 밖(trade/learn/measurement)"
+    "으로 승격하거나 코어 export 가 슬리브별 회전율을 내려줘야 한다. 미상을 0 으로 채우지 않는다."
+)
+
+_SLEEVE_MDD_LABEL = (
+    "슬리브 단독 청산곡선 MDD — 그 슬리브의 청산만 이어 붙인 곡선의 낙폭이지 포트폴리오 낙폭 기여분이 "
+    "아니다(슬리브 MDD 를 더해도 전체 MDD 가 되지 않는다)."
+)
+
+
+def _sleeve_key(t: ClosedTrade) -> str:
+    """청산 1건의 지평 슬리브 — **진입 시점 동결** strategy_id 로만 판정한다(look-ahead 차단).
+
+    ``EntrySnapshot.strategy_id`` 는 ENTRY_SNAPSHOT 이벤트에 동결된 값이라 보유 중 승격이 있어도
+    바뀌지 않는다. 승격 후 값(``Position.strategy_id``)을 쓰면 안 되는 이유 = :data:`_SLEEVE_ATTRIBUTION_NOTE`.
+    미상/미등록 strategy_id → ``"UNKNOWN"``(SWING 으로 추정하지 않는다).
+    """
+    return entry_style_label(t.entry.strategy_id) or _UNKNOWN_SLEEVE
 
 
 def _downside_deviation(values: list[float], *, mar: float = 0.0) -> float | None:
@@ -221,6 +295,9 @@ class ShadowPerfReader:
             "closed_feed": closed_rows,
             "by_archetype": self._by_archetype(closed, net_available),
             "by_strategy": self._by_strategy(closed, net_available),  # D4: 정책축 병기
+            # A5: 지평 슬리브축(DAY/SWING/CORE) — 단타·스윙 성과가 한 평균에 섞이지 않게 분리한다.
+            # 기존 키는 무변경(additive).
+            "by_sleeve": self._by_sleeve(closed, net_available),
             "r_distribution": self._r_distribution(closed),
             "monthly_returns": self._monthly_returns(closed),
             "by_setup": self._by_setup(closed),
@@ -770,6 +847,175 @@ class ShadowPerfReader:
         return self._grouped_gross(
             closed, lambda t: t.entry.strategy_id or "UNKNOWN", "strategy_id", net_available
         )
+
+    # ---- A5: 지평 슬리브(DAY/SWING/CORE) 분리 측정 --------------------------------
+    def _promoted_trade_ids(self) -> tuple[frozenset[str] | None, str | None]:
+        """관리 판정 원장에서 승격(promote_to_swing) 판정이 남은 trade_id 집합 + 미상 사유.
+
+        소스 = 같은 파티션의 MANAGE_DECISION 이벤트(``payload.decision.selected_action``) — shadow
+        수명주기가 승격을 적용하기 직전에 emit 한다(``shadow_lifecycle`` 0b 분기). 승격은 ClosedTrade
+        계약(EntrySnapshot/ClosedOutcome)에 필드가 없어 여기서만 관측 가능하다.
+
+        ``read_trade_events_span`` 은 JSON 라인 손상 시 raise 하는 무결성 계약이라(cohort 정책) 라이브
+        UI 에서 잡아 ``(None, 사유)`` 로 낮춘다 — 승격 수를 0 으로 강등하지 않는다(0건과 미상은 다르다).
+
+        ⚠️ 비용: 이 호출이 원장을 **한 번 더** 파싱한다(``state`` 의 ClosedTrade 로더가 raw 이벤트를
+        돌려주지 않아서다). 저널이 커져 이 2회 파싱이 문제가 되면 고칠 자리는 여기가 아니라 SSOT 로더
+        (``shadow_trade_summary.load_shadow_closed_trade_build_result_with_malformed``)가 조립에 쓴
+        이벤트를 함께 반환하게 하는 것이다 — 파서를 하나 더 만들면 이원화된다.
+        """
+        try:
+            events, _malformed = read_trade_events_span(self._dir)
+        except (OSError, ValueError) as exc:
+            return None, f"관리 판정 원장 판독 실패({type(exc).__name__}) — 승격 건수 미상."
+        promoted: set[str] = set()
+        for ev in events:
+            if ev.event_type is not TradeEventType.MANAGE_DECISION:
+                continue
+            decision = ev.payload.get("decision")
+            if not isinstance(decision, dict):
+                continue
+            if decision.get("selected_action") == _PROMOTE_TO_SWING_ACTION:
+                promoted.add(ev.trade_id)
+        return frozenset(promoted), None
+
+    def _sleeve_row(
+        self,
+        sleeve: str,
+        subset: list[ClosedTrade],
+        net_available: bool,
+        *,
+        promoted: frozenset[str] | None,
+        promoted_blank_reason: str | None,
+    ) -> dict[str, Any]:
+        """한 슬리브 행 — 통계는 전부 기존 SSOT 재사용(새 산식 0).
+
+        ``_kpis`` 를 슬리브 서브셋에 그대로 적용한다(``_grouped_gross`` 대신 쓰는 이유 = 판정 계약의
+        2차 지표 profit_factor 와 리스크 축 max_drawdown 이 이미 ``_kpis``·``_growth`` 안에 있고, 여기서
+        따로 만들면 같은 지표가 두 산식을 갖게 된다). net 은 **전역 게이트**(net_available)를 그대로
+        주입받아 버킷별 재판정을 하지 않는다(부분 net 오표시 차단·F2 규약).
+        """
+        row: dict[str, Any] = {"sleeve": sleeve, "status": "MEASURED"}
+        row.update(self._kpis(subset, net_available))
+        row["max_drawdown_r"] = self._growth(subset)["max_drawdown_r"]
+        row["max_drawdown_label"] = _SLEEVE_MDD_LABEL
+        months = sorted({d[:7] for t in subset if (d := _exit_date(t)) is not None})
+        row["observation_months"] = len(months)
+        row["first_exit_month"] = months[0] if months else None
+        row["last_exit_month"] = months[-1] if months else None
+        row["promoted_n"] = (
+            None if promoted is None
+            else sum(1 for t in subset if t.entry.trade_id in promoted)
+        )
+        row["promoted_blank_reason"] = promoted_blank_reason
+        row["r_blank_reason"] = None
+        row["turnover"] = {
+            "status": "UNKNOWN",
+            "bought_frac": None,
+            "sold_frac": None,
+            "year_month": months[-1] if months else None,
+            "blank_reason": _SLEEVE_TURNOVER_BLANK_REASON,
+        }
+        row["decision_gate"] = {
+            "min_closed": _SLEEVE_MIN_CLOSED,
+            "min_observation_months": _SLEEVE_MIN_OBSERVATION_MONTHS,
+            "meets_min_closed": len(subset) >= _SLEEVE_MIN_CLOSED,
+            "meets_min_observation_months": len(months) >= _SLEEVE_MIN_OBSERVATION_MONTHS,
+            "verdict": (
+                "EVALUABLE"
+                if len(subset) >= _SLEEVE_MIN_CLOSED
+                and len(months) >= _SLEEVE_MIN_OBSERVATION_MONTHS
+                else "INSUFFICIENT"
+            ),
+        }
+        return row
+
+    def _core_sleeve_row(self) -> dict[str, Any]:
+        """CORE 행 — 이 원장으로는 측정 불가(사유 명시). 지표를 0 으로 채우지 않는다.
+
+        core 는 ①체결이 다른 원장(core_fills.jsonl)에 있고 ②종목별 스탑이 없어 R 축 자체가 없다.
+        두 사실을 각각 ``unsupported_reason``·``r_blank_reason`` 으로 분리해 싣는다(원인이 하나가 아니다).
+        """
+        row: dict[str, Any] = {"sleeve": "CORE", "status": "UNSUPPORTED"}
+        # 키 뼈대는 MEASURED 행과 동일하게 유지하되 값은 전부 None — _kpis 의 빈-집합 0.0(="거래 0건")
+        # 은 core 에서 "측정 안 됨"과 뜻이 달라 쓰지 않는다.
+        row.update(dict.fromkeys(self._kpis([], False)))
+        row["max_drawdown_r"] = None
+        row["max_drawdown_label"] = _SLEEVE_MDD_LABEL
+        row["observation_months"] = None
+        row["first_exit_month"] = None
+        row["last_exit_month"] = None
+        row["promoted_n"] = None
+        row["promoted_blank_reason"] = _CORE_UNSUPPORTED_REASON
+        row["r_blank_reason"] = _CORE_R_BLANK_REASON
+        row["unsupported_reason"] = _CORE_UNSUPPORTED_REASON
+        row["turnover"] = {
+            "status": "UNSUPPORTED",
+            "bought_frac": None,
+            "sold_frac": None,
+            "year_month": None,
+            "blank_reason": _CORE_UNSUPPORTED_REASON,
+        }
+        row["decision_gate"] = {
+            "min_closed": _SLEEVE_MIN_CLOSED,
+            "min_observation_months": _SLEEVE_MIN_OBSERVATION_MONTHS,
+            "meets_min_closed": None,
+            "meets_min_observation_months": None,
+            "verdict": "UNSUPPORTED",
+        }
+        return row
+
+    def _by_sleeve(self, closed: list[ClosedTrade], net_available: bool) -> dict[str, Any]:
+        """지평 슬리브(DAY/SWING/CORE)별 분리 성과 — 단타와 스윙이 한 평균에 섞이지 않게 한다.
+
+        귀속 키 = :func:`_sleeve_key`(진입 동결 strategy_id). 행 어휘·순서는 :data:`_SLEEVE_ROW_ORDER`
+        로 고정이며 표본이 없는 슬리브도 뼈대를 유지한다(형상 drift 방지). CORE 는 이 원장에서 측정
+        불가라 UNSUPPORTED 행이다(0 아님).
+
+        ``coverage`` = 청산 보존식: DAY/SWING/UNKNOWN 의 n 합 == 집계 대상 청산 수. 슬리브가 늘거나
+        키 함수가 바뀌어 표본이 새면 이 두 수가 갈린다.
+        """
+        promoted, promoted_blank_reason = self._promoted_trade_ids()
+        groups: dict[str, list[ClosedTrade]] = defaultdict(list)
+        for t in closed:
+            groups[_sleeve_key(t)].append(t)
+        rows: list[dict[str, Any]] = []
+        attributed = 0
+        for sleeve in _SLEEVE_ROW_ORDER:
+            if sleeve == "CORE":
+                rows.append(self._core_sleeve_row())
+                continue
+            subset = groups.get(sleeve, [])
+            attributed += len(subset)
+            rows.append(self._sleeve_row(
+                sleeve, subset, net_available,
+                promoted=promoted, promoted_blank_reason=promoted_blank_reason,
+            ))
+        return {
+            "attribution_basis": "ENTRY_FROZEN_STRATEGY_ID",
+            "attribution_note": _SLEEVE_ATTRIBUTION_NOTE,
+            "net_available": net_available,
+            "coverage": {
+                "n_closed_total": len(closed),
+                "n_attributed_total": attributed,
+                "measured_sleeves": [s for s in _SLEEVE_ROW_ORDER if s != "CORE"],
+                "unsupported_sleeves": ["CORE"],
+            },
+            "rows": rows,
+            # 결과를 보기 전에 고정한 판정 계약(원칙 E) — 화면·보고가 이 문장을 그대로 인용한다.
+            "decision_contract": {
+                "min_closed_per_sleeve": _SLEEVE_MIN_CLOSED,
+                "min_observation_months": _SLEEVE_MIN_OBSERVATION_MONTHS,
+                "primary_metric": "avg_net_r",
+                "secondary_metric": "profit_factor",
+                "risk_metric": "max_drawdown_r",
+                "core_axis": ["period_return", "turnover"],
+                "cross_sleeve_note": (
+                    "CORE 는 R 축이 없어 DAY/SWING 과 같은 자로 크기 비교하지 않는다 — 세 슬리브를 한 "
+                    "순위표에 세우지 말고 CORE 는 기간수익률·회전율 축으로만 읽는다."
+                ),
+            },
+        }
 
     # ---- 분석 블록(대시보드 표시 전용·측정/order-path 무접촉) --------------------
     # 고정 R 구간(엣지 mutually-exclusive·gap 0): r 하나가 정확히 한 bin 에만 귀속.
