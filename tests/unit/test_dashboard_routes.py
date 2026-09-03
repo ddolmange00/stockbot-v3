@@ -5564,6 +5564,502 @@ class TestPortfolioReviewAndSeedAdvice:
         assert rebalance["thesis_fills"] == [] and rebalance["thesis_fill_count"] is None
 
 
+class TestPortfolioSleevePlanGap:
+    """DK-18 S7 A4/D3: 국면 플랜 슬리브 **목표** vs 실보유 갭 + 구축 계획 브리핑 문장.
+
+    이 카드가 잠그는 계약 5가지: ①4행(DAY/SWING/CORE/CASH) 갭이 **플랜 파일 값 그대로** 나온다
+    (화면 재계산 0) ②슬리브를 모르는 보유는 **어느 행에도 합산되지 않고** 금액과 사유로 격리된다
+    ③플랜 결손 3종(MISSING/UNREADABLE/DEGRADED)은 빈 표가 아니라 **사유와 함께** 빈다 ④충전 배분은
+    슬리브 갭에서만 나오고 합이 1이며 월 적립 금액은 **만들지 않는다**(입출금 축 부재) ⑤문장의 모든
+    숫자는 인용한 fact 에서 나온다(자기검증이 깨지면 문장을 폐기한다).
+    """
+
+    @pytest.fixture
+    def curve_path(self, tmp_path):
+        return tmp_path / "learning" / "equity_curve" / "counterfactual.json"
+
+    def _learning(self, curve_path) -> Path:
+        return Path(curve_path).parents[1]
+
+    def _client(self, dirs, snapshot_path, curve_path):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir,
+            surface_snapshot_path=snapshot_path, equity_curve_path=curve_path,
+            observe_dir=Path(curve_path).parents[2] / "observe",
+            # 플랜 계층 루트도 같은 tmp 로 준다 — 프로덕션에서 두 경로가 같은 ``resolve_learning_dir``
+            # 로 풀리므로(dashboard/app.py), 여기서도 ``/api/portfolio`` 와 ``/api/regime_plan`` 이
+            # **같은 디렉토리**를 읽는지 함께 확인한다.
+            learning_dir=self._learning(curve_path),
+        ))
+
+    def _body(self, dirs, snapshot_path, curve_path):
+        return self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
+
+    # ------------------------------------------------------------------ 픽스처 writer
+    def _write_plan(self, curve_path, *, trend: str | None = "bull", vol: str | None = "normal"):
+        """실 producer(``build_regime_plan``)로 만든 플랜 파일 — 손으로 짠 dict 가 아니다.
+
+        ``trend=None`` 이면 producer 스스로 ``DEGRADED_REGIME_UNKNOWN`` + ``degrade_note`` 를 낸다
+        (화면이 그 사유를 그대로 보존하는지 확인하는 입력).
+        """
+        from trade.strategy.regime_plan import build_regime_plan
+
+        plan = build_regime_plan(
+            market_context={
+                "kospi": {"trend_state": trend, "volatility_state": vol},
+                "asof_session": "2026-08-03",
+                "source": {"kind": "SCAN_PROVENANCE"},
+            },
+            candidate_doc=None, core_doc=None, upcoming_events=None,
+            trading_date="2026-08-03", now_utc_iso="2026-08-03T04:00:00+00:00",
+        )
+        plan_dir = self._learning(curve_path) / "regime_plan"
+        plan_dir.mkdir(parents=True, exist_ok=True)
+        write_json(plan_dir / "regime_plan_2026-08-03.json", plan)
+        return plan
+
+    def _write_curve(self, curve_path, *, weights, open_value: float):
+        doc = _equity_ledger_doc()
+        latest = doc["days"]["2026-08-03"]
+        latest["position_weights"] = weights
+        latest["open_positions_value_krw"] = open_value
+        latest["position_count"] = len(weights)
+        write_json(curve_path, doc)
+
+    def _row(self, symbol: str, *, qty: int, price: float, sleeve: str | None, source=...):
+        """표면 보유행 1건. ``sleeve=None`` 이면 **키 자체를 넣지 않는다**(A3 착지 전 스냅샷)."""
+        row = _position_row(symbol, qty=qty, entry=price, current=price)
+        if sleeve is not None:
+            row["sleeve"] = sleeve
+            row["sleeve_source"] = "style_at_entry" if source is ... else source
+        return row
+
+    def _write_snapshot(self, snapshot_path, *rows):
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(snapshot_path, _surface_doc(positions={
+            "rows": list(rows), "book_source": "shadow_book",
+            "blank_reason": None, "error": None,
+        }))
+
+    def _held(self, dirs, snapshot_path, curve_path, *, day=True, swing=True):
+        """단타 300만 + 스윙 100만 = satellite 400만 · 자본 1,000만 · 현금 600만."""
+        self._write_curve(
+            curve_path,
+            weights=[["005930", 3_000_000.0, 0.3], ["000660", 1_000_000.0, 0.1]],
+            open_value=4_000_000.0,
+        )
+        self._write_snapshot(
+            snapshot_path,
+            self._row("005930", qty=30, price=100_000.0, sleeve="DAY" if day else None),
+            self._row("000660", qty=10, price=100_000.0, sleeve="SWING" if swing else None),
+        )
+
+    # ------------------------------------------------------------------ ① 4행 갭
+    def test_four_sleeve_rows_come_from_the_plan_file_verbatim(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        plan = self._write_plan(curve_path)
+        self._held(dirs, snapshot_path, curve_path)
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        sleeve_plan = body["sleeve_plan"]
+        rows = {row["sleeve"]: row for row in sleeve_plan["rows"]}
+
+        assert sleeve_plan["plan_status"] == "OK"
+        assert [row["sleeve"] for row in sleeve_plan["rows"]] == ["DAY", "SWING", "CORE", "CASH"]
+        by_sleeve = plan["targets"]["by_sleeve"]
+        # 목표는 플랜 값 **그대로**(화면이 다시 나누지 않는다).
+        for sleeve in ("DAY", "SWING", "CORE", "CASH"):
+            assert rows[sleeve]["target_pct"] == by_sleeve[sleeve]["pct"]
+        # 실보유 = 자본 버킷이 낸 값(단타 300만/1,000만 = 30% · 스윙 10% · 코어 0% · 현금 60%).
+        assert rows["DAY"]["actual_pct"] == pytest.approx(30.0, abs=0.01)
+        assert rows["SWING"]["actual_pct"] == pytest.approx(10.0, abs=0.01)
+        assert rows["CORE"]["actual_pct"] == pytest.approx(0.0, abs=0.01)
+        assert rows["CASH"]["actual_pct"] == pytest.approx(60.0, abs=0.01)
+        # 갭 = 목표 - 실보유(비중·금액 둘 다) · 방향은 부호로만(밴드를 지어내지 않는다).
+        assert rows["SWING"]["gap_pp"] == pytest.approx(
+            by_sleeve["SWING"]["pct"] - 10.0, abs=0.01
+        )
+        assert rows["SWING"]["gap_krw"] == pytest.approx(
+            rows["SWING"]["gap_pp"] / 100.0 * 10_000_000.0, abs=1.0
+        )
+        assert rows["SWING"]["gap_direction"] == "UNDER"
+        assert rows["DAY"]["gap_direction"] == "OVER"      # 목표 23.33% < 실보유 30%
+        assert sleeve_plan["split_source"]["split_basis"] == "UNMEASURED_PRIOR"
+        assert sleeve_plan["split_source"]["owner_decision_pending"] is True
+        assert sleeve_plan["build_phase"] == "HELD"
+
+    def test_the_gap_table_uses_the_bucket_denominator_not_a_second_equity(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """분모는 자본 버킷이 이미 해소한 자본 하나다 — 같은 화면에 두 자본이 생기면 갭이 갈린다."""
+        self._write_plan(curve_path)
+        self._held(dirs, snapshot_path, curve_path)
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        buckets, sleeve_plan = body["buckets"], body["sleeve_plan"]
+        rows = {row["sleeve"]: row for row in sleeve_plan["rows"]}
+
+        assert sleeve_plan["equity_krw"] == buckets["equity_krw"] == 10_000_000.0
+        assert rows["CORE"]["actual_pct"] == buckets["core_pct"]
+        assert rows["CASH"]["actual_pct"] == buckets["cash_pct"]
+        # satellite 총액은 원장이 소유하고 표면 행은 **비율만** 준다(합이 어긋나면 그대로 표기).
+        assert sleeve_plan["actual_basis"]["satellite_value_krw"] == 4_000_000.0
+        assert sleeve_plan["actual_basis"]["rows_total_krw"] == 4_000_000.0
+        assert sleeve_plan["actual_basis"]["mix_divergence_pct"] == pytest.approx(0.0, abs=0.01)
+        assert sleeve_plan["actual_basis"]["mix_basis"] == "SURFACE_POSITION_ROWS"
+
+    def test_a_stale_surface_is_scaled_to_the_ledger_total_and_the_gap_is_reported(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """표면이 원장보다 크면(다른 시각) 비율만 쓰고 총액은 원장을 따른다 — 어긋남은 표기한다."""
+        self._write_plan(curve_path)
+        self._write_curve(
+            curve_path,
+            weights=[["005930", 3_000_000.0, 0.3], ["000660", 1_000_000.0, 0.1]],
+            open_value=4_000_000.0,
+        )
+        # 표면 합 500만(단타 400만 · 스윙 100만) vs 원장 satellite 400만 → 비율 4:1, 총액 400만.
+        self._write_snapshot(
+            snapshot_path,
+            self._row("005930", qty=40, price=100_000.0, sleeve="DAY"),
+            self._row("000660", qty=10, price=100_000.0, sleeve="SWING"),
+        )
+
+        sleeve_plan = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]
+        rows = {row["sleeve"]: row for row in sleeve_plan["rows"]}
+
+        assert rows["DAY"]["actual_value_krw"] == pytest.approx(3_200_000.0, abs=1.0)
+        assert rows["SWING"]["actual_value_krw"] == pytest.approx(800_000.0, abs=1.0)
+        assert sleeve_plan["actual_basis"]["rows_total_krw"] == 5_000_000.0
+        assert sleeve_plan["actual_basis"]["mix_divergence_pct"] == pytest.approx(25.0, abs=0.01)
+
+    # ------------------------------------------------------------------ ② 미상 격리
+    def test_positions_without_the_a3_sleeve_key_are_isolated_not_folded_into_day(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """A3 착지 전 스냅샷(sleeve 키 부재) = 전액 미상. DAY 로 접으면 관리 해석이 통째로 틀어진다."""
+        self._write_plan(curve_path)
+        self._held(dirs, snapshot_path, curve_path, day=False, swing=False)
+
+        sleeve_plan = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]
+        rows = {row["sleeve"]: row for row in sleeve_plan["rows"]}
+        unknown = sleeve_plan["unknown_sleeve"]
+
+        assert rows["DAY"]["actual_value_krw"] == 0.0 and rows["SWING"]["actual_value_krw"] == 0.0
+        assert unknown["value_krw"] == 4_000_000.0
+        assert unknown["actual_pct"] == pytest.approx(40.0, abs=0.01)
+        assert unknown["position_count"] == 2
+        assert unknown["reasons"] == {"SLEEVE_FIELD_ABSENT": 2}
+        # 미상은 어느 슬리브 행에도 더해지지 않는다(4행 실보유 합 + 미상 = 100%).
+        total = sum(
+            rows[sleeve]["actual_pct"] for sleeve in ("DAY", "SWING", "CORE", "CASH")
+        ) + unknown["actual_pct"]
+        assert total == pytest.approx(100.0, abs=0.01)
+
+    def test_an_unknown_style_at_entry_is_reported_with_its_own_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """A3 착지 후에도 원장에 style 이 없으면 sleeve=UNKNOWN/source=MISSING 이 온다."""
+        self._write_plan(curve_path)
+        self._write_curve(
+            curve_path, weights=[["005930", 3_000_000.0, 0.3]], open_value=3_000_000.0,
+        )
+        self._write_snapshot(
+            snapshot_path,
+            self._row("005930", qty=30, price=100_000.0, sleeve="UNKNOWN", source="MISSING"),
+        )
+
+        unknown = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]["unknown_sleeve"]
+
+        assert unknown["reasons"] == {"STYLE_AT_ENTRY_MISSING": 1}
+        assert unknown["value_krw"] == 3_000_000.0
+
+    def test_a_core_label_in_the_satellite_book_is_isolated_not_double_counted(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """satellite 장부의 CORE 라벨을 CORE 행에 더하면 core 원장과 같은 돈을 두 번 센다."""
+        self._write_plan(curve_path)
+        self._write_curve(
+            curve_path, weights=[["005930", 3_000_000.0, 0.3]], open_value=3_000_000.0,
+        )
+        self._write_snapshot(
+            snapshot_path, self._row("005930", qty=30, price=100_000.0, sleeve="CORE"),
+        )
+
+        sleeve_plan = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]
+        rows = {row["sleeve"]: row for row in sleeve_plan["rows"]}
+
+        assert rows["CORE"]["actual_value_krw"] == 0.0        # core 원장은 비어 있다
+        assert sleeve_plan["unknown_sleeve"]["reasons"] == {"CORE_LABEL_IN_SATELLITE_BOOK": 1}
+        assert sleeve_plan["unknown_sleeve"]["value_krw"] == 3_000_000.0
+
+    def test_a_ledger_satellite_without_surface_rows_becomes_unknown_with_a_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """원장은 보유를 아는데 표면이 비었다 — 지평을 모르므로 전액 미상(0 으로 접지 않는다)."""
+        self._write_plan(curve_path)
+        self._write_curve(
+            curve_path, weights=[["005930", 3_000_000.0, 0.3]], open_value=3_000_000.0,
+        )
+
+        sleeve_plan = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]
+
+        assert sleeve_plan["unknown_sleeve"]["value_krw"] == 3_000_000.0
+        assert sleeve_plan["unknown_sleeve"]["reasons"] == {"SURFACE_ROWS_ABSENT": 1}
+        assert "표면 보유행이 0건" in sleeve_plan["actual_basis"]["note"]
+
+    # ------------------------------------------------------------------ ③ 결손 3종
+    def test_a_missing_plan_blanks_the_gap_table_with_a_reason(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        self._held(dirs, snapshot_path, curve_path)
+
+        sleeve_plan = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]
+
+        assert sleeve_plan["plan_status"] == "MISSING"
+        assert "desk-regime-plan" in sleeve_plan["blank_reason"]
+        for row in sleeve_plan["rows"]:
+            assert row["target_pct"] is None and row["gap_pp"] is None
+            assert row["blank_reason"]
+            # 실보유는 그대로 산다 — 목표가 없다고 현재를 지우지 않는다.
+            assert row["actual_pct"] is not None
+
+    def test_a_degraded_plan_keeps_the_hold_previous_plan_wording(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        plan = self._write_plan(curve_path, trend=None, vol=None)
+        self._held(dirs, snapshot_path, curve_path)
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        sleeve_plan = body["sleeve_plan"]
+
+        assert plan["status"] == "DEGRADED_REGIME_UNKNOWN" and plan["targets"] is None
+        assert sleeve_plan["plan_status"] == "DEGRADED"
+        # 생산자가 쓴 문구를 **그대로** 보존한다(요약·재작성 금지).
+        assert sleeve_plan["blank_reason"] == plan["regime"]["degrade_note"]
+        assert "직전 플랜 유지 권고" in sleeve_plan["blank_reason"]
+        assert all(row["target_pct"] is None for row in sleeve_plan["rows"])
+
+    def test_a_corrupt_plan_file_is_unreadable_on_both_surfaces(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """손상 파일은 두 표면에서 같은 UNREADABLE 이다 — 500 도, 빈 정상도 아니다."""
+        self._held(dirs, snapshot_path, curve_path)
+        plan_dir = self._learning(curve_path) / "regime_plan"
+        plan_dir.mkdir(parents=True, exist_ok=True)
+        (plan_dir / "regime_plan_2026-08-03.json").write_text("{not json", encoding="utf-8")
+
+        client = self._client(dirs, snapshot_path, curve_path)
+        plan_body = client.get("/api/regime_plan").json()
+        sleeve_plan = client.get("/api/portfolio").json()["sleeve_plan"]
+
+        assert plan_body["status"] == "UNREADABLE" and plan_body["plan"] is None
+        assert sleeve_plan["plan_status"] == "UNREADABLE"
+        assert "판독 불가" in sleeve_plan["blank_reason"]
+
+    def test_a_plan_without_the_sleeve_split_says_so_instead_of_showing_zero_targets(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """A2 이전 플랜(by_sleeve 부재)을 0% 목표로 강등하지 않는다."""
+        self._held(dirs, snapshot_path, curve_path)
+        plan_dir = self._learning(curve_path) / "regime_plan"
+        plan_dir.mkdir(parents=True, exist_ok=True)
+        write_json(plan_dir / "regime_plan_2026-08-03.json", {
+            "schema_version": "regime_plan.v1", "status": "OK",
+            "targets": {"attack_pct": 70, "core_pct": 25, "cash_pct": 5, "stance": "x"},
+        })
+
+        sleeve_plan = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]
+
+        assert sleeve_plan["plan_status"] == "DEGRADED"
+        assert "by_sleeve" in sleeve_plan["blank_reason"]
+        assert all(row["target_pct"] is None for row in sleeve_plan["rows"])
+
+    # ------------------------------------------------------------------ ④ 시드 슬리브 축
+    def test_seed_allocation_splits_one_won_by_sleeve_gap_and_sums_to_one(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        self._write_plan(curve_path)
+        self._held(dirs, snapshot_path, curve_path)
+
+        seed = self._body(dirs, snapshot_path, curve_path)["seed_advice"]
+        allocation = seed["allocation_ratio"]
+        rows = {row["sleeve"]: row for row in seed["by_sleeve"]["rows"]}
+
+        assert [row["sleeve"] for row in seed["by_sleeve"]["rows"]] == ["CORE", "SWING", "DAY"]
+        assert [row["priority"] for row in seed["by_sleeve"]["rows"]] == [1, 2, 3]
+        assert allocation["basis"] == "SLEEVE_GAP_KRW" and allocation["excluded"] == ["CASH"]
+        assert sum(allocation["by_sleeve"].values()) == pytest.approx(1.0, abs=1e-9)
+        assert allocation["total"] == pytest.approx(1.0, abs=1e-9)
+        # 배분은 갭 금액에 비례한다(스윙 갭 > 코어 갭) · 과다인 단타는 0(부족하지 않다).
+        assert allocation["by_sleeve"]["SWING"] > allocation["by_sleeve"]["CORE"] > 0.0
+        assert rows["DAY"]["allocation_ratio"] == 0.0 and rows["DAY"]["needs_top_up"] is False
+        assert "진입 게이트" in rows["DAY"]["fill_path"] and "진입 게이트" in rows["SWING"]["fill_path"]
+        assert "적립 사다리" in rows["CORE"]["fill_path"]
+        # 종목·수량을 배정하지 않는다(이 카드는 예산 축이다).
+        assert not any(
+            key in row for row in seed["by_sleeve"]["rows"] for key in ("symbol", "qty", "symbols")
+        )
+
+    def test_seed_sleeve_axis_is_blank_with_a_reason_when_the_plan_is_missing(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        self._held(dirs, snapshot_path, curve_path)
+
+        seed = self._body(dirs, snapshot_path, curve_path)["seed_advice"]
+
+        assert seed["by_sleeve"]["status"] == "UNAVAILABLE"
+        assert "desk-regime-plan" in seed["by_sleeve"]["blank_reason"]
+        assert seed["allocation_ratio"]["by_sleeve"] == {}
+        assert seed["allocation_ratio"]["total"] is None
+        assert all(row["allocation_ratio"] is None for row in seed["by_sleeve"]["rows"])
+        # 종목 목표 축(기존 산식)은 그대로 살아 있다 — 슬리브 축 결손이 카드를 지우지 않는다.
+        assert seed["status"] in ("PRESENT", "MISSING", "UNREADABLE", "UNAVAILABLE")
+
+    @pytest.mark.parametrize("with_plan", [True, False])
+    def test_the_monthly_deposit_axis_is_always_unsupported(
+        self, dirs, snapshot_path, curve_path, with_plan,
+    ):
+        """섀도우 원장에 입출금 사건이 없으므로 월 적립액은 **만들지 않는다**(0 원 위장 금지)."""
+        if with_plan:
+            self._write_plan(curve_path)
+        self._held(dirs, snapshot_path, curve_path)
+
+        deposit = self._body(dirs, snapshot_path, curve_path)["seed_advice"]["deposit_axis"]
+
+        assert deposit["health"] == "UNSUPPORTED"
+        assert deposit["missing_capabilities"] == ["deposit_ledger_event"]
+        assert "입출금 사건" in deposit["note"]
+
+    def test_the_existing_shortfall_formula_is_untouched_by_the_sleeve_axis(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """슬리브 축은 종목 목표 축과 **다른 축**이다 — 기존 부족분 산식에 더해지지 않는다."""
+        self._write_plan(curve_path)
+        self._held(dirs, snapshot_path, curve_path)
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        seed = body["seed_advice"]
+
+        # 목표 원장이 없으므로 종목 축은 MISSING 그대로 — 슬리브 갭이 그 자리를 채우지 않는다.
+        assert seed["status"] == "MISSING" and seed["shortfall_krw"] is None
+        assert seed["by_sleeve"]["status"] == "PRESENT"
+
+    # ------------------------------------------------------------------ ⑤ D3 문장
+    def test_the_briefing_quotes_regime_targets_and_gaps_with_sourced_numbers(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        self._write_plan(curve_path)
+        self._held(dirs, snapshot_path, curve_path)
+
+        narrative = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]["narrative"]
+        text = " ".join(narrative["sentences"])
+        facts = {fact["fact_id"]: fact for fact in narrative["facts"]}
+
+        assert narrative["health"] == "VALID" and narrative["self_check"]["passed"] is True
+        assert narrative["authority"] == "ADVISORY_ONLY" and narrative["display_only"] is True
+        # 3축이 전부 문장에 있다: 국면 · 슬리브 목표 · 갭.
+        assert "추세 bull" in text and "변동성 normal" in text
+        assert "목표 배치는" in text and "가장 큰 갭" in text
+        assert {"regime_trend", "target_swing_pct", "top_gap_pp", "top_gap_krw"} <= set(
+            narrative["cited_fact_ids"]
+        )
+        # 문장의 모든 숫자 토큰 ⊂ 인용 fact 렌더 토큰(자기검증과 같은 규칙을 테스트가 다시 건다).
+        allowed = set()
+        for fact_id in narrative["cited_fact_ids"]:
+            allowed |= set(re.findall(r"\d+(?:\.\d+)?", facts[fact_id]["text"].replace(",", "")))
+        used = set(re.findall(r"\d+(?:\.\d+)?", text.replace(",", "")))
+        assert used <= allowed, f"인용 근거 없는 숫자: {sorted(used - allowed)}"
+
+    def test_the_briefing_says_pre_build_when_nothing_is_held(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        self._write_plan(curve_path)
+        self._write_curve(curve_path, weights=[], open_value=0.0)
+
+        sleeve_plan = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]
+        text = " ".join(sleeve_plan["narrative"]["sentences"])
+
+        assert sleeve_plan["build_phase"] == "PRE_BUILD"
+        assert "구축 전" in text and "목표 배치는" in text
+        # 목표는 그대로 서 있고 갭 = 목표 전액이다(현금은 과다).
+        rows = {row["sleeve"]: row for row in sleeve_plan["rows"]}
+        assert rows["CORE"]["gap_pp"] == pytest.approx(rows["CORE"]["target_pct"], abs=0.01)
+        assert rows["CASH"]["gap_direction"] == "OVER"
+
+    @pytest.mark.parametrize(
+        ("trend", "expect_status", "expect_phrase"),
+        [(None, "DEGRADED", "직전 플랜 유지 권고"), ("__missing__", "MISSING", "desk-regime-plan")],
+    )
+    def test_the_briefing_states_why_the_plan_cannot_give_targets(
+        self, dirs, snapshot_path, curve_path, trend, expect_status, expect_phrase,
+    ):
+        if trend is None:
+            self._write_plan(curve_path, trend=None, vol=None)
+        self._held(dirs, snapshot_path, curve_path)
+
+        narrative = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]["narrative"]
+        text = " ".join(narrative["sentences"])
+
+        assert narrative["health"] == "EMPTY" and narrative["blank_reason"]
+        assert narrative["self_check"]["passed"] is True
+        assert "배치 목표를 낼 수 없습니다" in text and expect_phrase in text
+        # 목표가 없어도 **현재 상태는 말한다**(빈 카드로 접지 않는다).
+        assert "실보유는" in text
+
+    def test_a_number_with_no_cited_fact_kills_the_sentences(
+        self, dirs, snapshot_path, curve_path, monkeypatch,
+    ):
+        """자기검증 뮤테이션: 인용 근거 없는 숫자가 문장에 섞이면 문장을 통째로 폐기한다."""
+        from dashboard import portfolio_reader
+
+        monkeypatch.setitem(portfolio_reader.SLEEVE_PLAN_LABELS, "SWING", "스윙99")
+        self._write_plan(curve_path)
+        self._held(dirs, snapshot_path, curve_path)
+
+        narrative = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]["narrative"]
+
+        assert narrative["self_check"]["passed"] is False
+        assert narrative["self_check"]["unsourced_tokens"] == ["99"]
+        assert narrative["sentences"] == [] and narrative["health"] == "EMPTY"
+        assert "자기검증 실패" in narrative["blank_reason"]
+
+    def test_targets_without_a_capital_ledger_are_shown_but_not_called_valid(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """자본곡선이 없으면 목표는 있어도 갭이 없다 — 부분 결손을 VALID 로 위장하지 않는다."""
+        self._write_plan(curve_path)      # 자본곡선 파일은 쓰지 않는다(원장 부재)
+
+        body = self._body(dirs, snapshot_path, curve_path)
+        sleeve_plan = body["sleeve_plan"]
+        rows = {row["sleeve"]: row for row in sleeve_plan["rows"]}
+
+        assert body["status"] == "MISSING"
+        assert sleeve_plan["plan_status"] == "OK"          # 플랜은 멀쩡하다
+        assert rows["CORE"]["target_pct"] is not None      # 목표는 그대로 선다
+        assert rows["CORE"]["actual_pct"] is None and rows["CORE"]["gap_pp"] is None
+        assert rows["CORE"]["blank_reason"] and sleeve_plan["blank_reason"]
+        assert sleeve_plan["narrative"]["health"] == "EMPTY"
+        assert sleeve_plan["narrative"]["blank_reason"]
+        assert "목표 배치는" in " ".join(sleeve_plan["narrative"]["sentences"])
+
+    def test_the_narrative_health_registers_coverage_metrics_without_faking_values(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        self._write_plan(curve_path)
+        self._held(dirs, snapshot_path, curve_path)
+
+        health = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]["narrative_health"]
+
+        assert health["denominator_position_count"] == 2
+        for name in ("narrative_coverage", "entry_rationale_coverage"):
+            assert health["metrics"][name]["value"] is None      # 0 이 아니라 None
+            assert health["metrics"][name]["blank_reason"]
+            assert health["metrics"][name]["definition"]
+
+
 class TestCoreScreenRoute:
     """SC-2: 장기 편입 후보 스크린 + forward 판정 투영(read-only·결손 정직·편입 경로 아님)."""
 

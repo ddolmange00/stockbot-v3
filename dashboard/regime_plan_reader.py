@@ -32,7 +32,12 @@ class RegimePlanReader:
                 ),
             }
         latest = files[0]
-        plan = read_json_or_none(latest)
+        # 손상 파일은 ``read_json`` 이 JSONDecodeError 를 던진다(``read_json_or_none`` 은 부재만
+        # 흡수한다) — 잡지 않으면 docstring 이 약속한 UNREADABLE 대신 화면이 500 이 된다.
+        try:
+            plan = read_json_or_none(latest)
+        except (OSError, ValueError):
+            plan = None
         if not isinstance(plan, dict):
             return {
                 "schema_version": REGIME_PLAN_API_SCHEMA, "available": False,

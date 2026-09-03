@@ -67,7 +67,9 @@ KP-5c 리뷰 카드의 수익률 표시에 대하여: 매도 입력 하드 차�
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -110,6 +112,7 @@ from trade.shared.contracts.core_screen import (
     core_screen_snapshot_files,
     read_core_screen_snapshot,
 )
+from trade.shared.contracts.market_brief import BriefSectionHealth
 from trade.shared.contracts.portfolio_ledger import (
     ADMIT_REASONS,
     CONCENTRATED_NAME_FRAC,
@@ -133,6 +136,7 @@ from trade.shared.contracts.portfolio_ledger import (
     REASON_THESIS_TARGET_REACHED,
     REMOVE_REASONS,
     SINGLE_NAME_ENTRY_CAP_FRAC,
+    SLEEVE_CAPITAL_BUCKET,
     TARGETS_RECONCILE_UNKNOWN,
     ExitThesis,
     PortfolioLedgerError,
@@ -150,9 +154,12 @@ from trade.shared.paths import (
     DATA_STATE_DIR,
     core_rebalance_status_path,
     core_screen_snapshot_path,
+    regime_plan_dir,
     shadow_book_path,
 )
 from trade.shared.utils.atomic_json import JsonStateRead, read_json_state
+
+from dashboard.regime_plan_reader import RegimePlanReader
 
 PORTFOLIO_SCHEMA = "portfolio_dashboard.v1"
 
@@ -304,6 +311,128 @@ _SCREEN_INDEX_CACHE_MAX = 8
 # 부푼다 — 총 건수(``thesis_fill_count``)는 그대로 싣는다(잘린 사실이 숨지 않는다).
 REVIEW_THESIS_FILL_LIMIT = 10
 
+# ── DK-18 S7 A4/D3: 국면 플랜 슬리브 목표 vs 실보유 갭 ────────────────────────────────
+# 국면 플랜(``trade.strategy.regime_plan`` — A2)은 "어느 지평에 얼마"를 말하고 이 계기판은 "지금
+# 실제로 얼마"를 안다. 두 값이 서로 다른 카드에 살아 있어 **갭이 아무 데도 없었다** — 여기서 한 표로
+# 합친다. 목표는 플랜 파일을 그대로 읽고(재계산 0), 실보유는 이미 해소된 버킷 비중
+# (:func:`_bucket_weights`)을 쓴다 — 새 분모·새 산식 0(§7-8③ 소스 이원화 금지).
+SLEEVE_PLAN_SCHEMA = "portfolio_sleeve_plan.v1"
+
+# 갭 표 행 순서(짧은 지평 → 긴 지평 → 현금). 앞 3개 어휘는 sleeve 축 SSOT 를 그대로 쓰고, 현금은
+# 플레이북 배치의 네 번째 칸이다(sleeve 가 아니라 미투입 자본 — 라벨로 구분한다).
+SLEEVE_PLAN_ROWS: tuple[str, ...] = ("DAY", "SWING", "CORE", "CASH")
+SLEEVE_PLAN_CASH = "CASH"
+SLEEVE_PLAN_LABELS: dict[str, str] = {
+    "DAY": "단타", "SWING": "스윙", "CORE": "장투(코어)", "CASH": "현금",
+}
+# 어휘 드리프트 락: sleeve 축이 늘어나면 이 표가 새 슬리브를 조용히 누락한다(regime_plan.A2 ·
+# portfolio_ledger.SLEEVE_CAPITAL_BUCKET 의 전수 커버 가드와 같은 관례 — 부분 커버는 fail-loud).
+if set(SLEEVE_PLAN_ROWS) - {SLEEVE_PLAN_CASH} != set(SLEEVE_CAPITAL_BUCKET):
+    raise RuntimeError(
+        "슬리브 갭 표는 portfolio_ledger.SLEEVE_CAPITAL_BUCKET 의 sleeve 전수 + 현금 1칸을 전제한다: "
+        f"표={sorted(SLEEVE_PLAN_ROWS)} · 계약={sorted(SLEEVE_CAPITAL_BUCKET)}"
+    )
+
+# 플랜 판독 상태 — "목표를 낼 수 있나" 하나로 요약한다. OK 가 아니면 갭 표는 **사유와 함께** 빈다
+# (빈 표를 0% 목표로 강등하지 않는다). DEGRADED = 플랜 파일은 있으나 목표가 없다(국면 판정 결측 ·
+# A2 이전 플랜) — 사유 문자열이 그 둘을 구분한다.
+SLEEVE_PLAN_OK = "OK"
+SLEEVE_PLAN_DEGRADED = "DEGRADED"
+SLEEVE_PLAN_MISSING = "MISSING"
+SLEEVE_PLAN_UNREADABLE = "UNREADABLE"
+
+# 갭 부호. **밴드를 만들지 않는다** — 드리프트 밴드(5/25 룰)는 종목 축 계약이고 슬리브 축 밴드는
+# 어느 계약에도 없다. 없는 임계를 화면이 지어내면 그것이 곧 두 번째 SSOT 다.
+SLEEVE_GAP_UNDER = "UNDER"          # 목표 > 실보유(채워야 함)
+SLEEVE_GAP_OVER = "OVER"            # 목표 < 실보유(과다)
+SLEEVE_GAP_ON_TARGET = "ON_TARGET"
+
+# 슬리브 미상 보유. **어느 슬리브 갭에도 합산하지 않는다** — 모르는 것을 DAY 로 접으면 관리 사다리
+# 해석이 통째로 틀어지고(원칙 D), 목표 쪽에 얹으면 갭이 실제보다 작아 보인다.
+SLEEVE_UNKNOWN = "UNKNOWN"
+SLEEVE_UNKNOWN_FIELD_ABSENT = "SLEEVE_FIELD_ABSENT"          # 표면 행에 sleeve 키 자체가 없다(A3 이전)
+SLEEVE_UNKNOWN_STYLE_MISSING = "STYLE_AT_ENTRY_MISSING"      # 원장에 진입 시점 style 이 없다
+SLEEVE_UNKNOWN_UNRECOGNIZED = "UNRECOGNIZED_SLEEVE"          # 어휘 밖 값
+SLEEVE_UNKNOWN_CORE_IN_SATELLITE = "CORE_LABEL_IN_SATELLITE_BOOK"  # satellite 장부에 CORE 라벨
+SLEEVE_UNKNOWN_ROWS_ABSENT = "SURFACE_ROWS_ABSENT"           # 원장 satellite > 0 인데 표면 행 0건
+
+# 실보유 슬리브 배분의 근거. satellite 총액은 자본 버킷(원장)이 소유하고, 그 안의 DAY/SWING 비율만
+# 표면 보유행에서 온다 — 행 평가액을 그대로 쓰면 분모(자본)와 다른 시각의 합이 섞인다.
+SLEEVE_MIX_BASIS = "SURFACE_POSITION_ROWS"
+
+# 구축 국면. 보유가 하나도 없으면 갭 = 목표 전액이고 화면은 "벗어났다"가 아니라 "아직 구축 전"으로
+# 읽어야 한다(같은 숫자, 다른 의미).
+SLEEVE_PHASE_PRE_BUILD = "PRE_BUILD"
+SLEEVE_PHASE_HELD = "HELD"
+
+# ── D3 브리핑 문장(결정론·날조 3중 차단) ──────────────────────────────────────────────
+# 규율 SSOT = ``trade/application/position_narrative.py``(D1). 그 모듈의 ``PositionFact`` 를 그대로
+# import 하지 않는 이유는 **계약이 포지션 전용**이기 때문이다: ``SOURCE_ROOTS`` 화이트리스트에
+# 국면 플랜·자본곡선 뿌리가 없고(있는 척 라벨을 바꾸면 그게 날조다), ``SECTION_ORDER`` 6섹션·
+# ``market``/``position_id`` 필수 필드도 포트폴리오 축에는 없다. 그래서 **같은 규율의 최소 helper**
+# 만 여기 둔다 — 값 없으면 fact 없음 · 문장은 fact.render() 만 끼움 · 조립 후 숫자 토큰 대조.
+SLEEVE_NARRATIVE_SCHEMA = "sleeve_plan_narrative.v1"
+SLEEVE_NARRATIVE_AUTHORITY = "ADVISORY_ONLY"
+SLEEVE_NARRATIVE_NOTE = (
+    "표시용 — 이 문장의 수치는 전부 인용한 원장 사실에서 나오며 집행 입력이 아닙니다."
+)
+#: fact ``source`` 뿌리 화이트리스트(실명만 — 어디서 온 값인지 문장 옆에 남는다).
+SLEEVE_FACT_SOURCE_ROOTS: frozenset[str] = frozenset({
+    "regime_plan",       # data/learning/regime_plan/regime_plan_<date>.json
+    "equity_curve",      # data/learning/equity_curve/<mode>.json (버킷 비중의 분모·분자)
+    "core_book",         # <partition>/core_book.json (core 평가액)
+    "shadow_positions",  # 표면 파생 보유행(surface_export._shadow_position_view)
+})
+_SLEEVE_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+
+# 측정 사전 등록(값은 아직 없다). 서술 커버리지는 포지션 서술(D1)이 표면에 투영된 뒤에야 분자를
+# 셀 수 있다 — 0 으로 적으면 "서술이 없다"와 "셀 수 없다"가 구분되지 않는다.
+SLEEVE_NARRATIVE_METRICS: dict[str, dict[str, str]] = {
+    "narrative_coverage": {
+        "definition": "서술 문장을 가진 보유 포지션 수 ÷ 전체 보유 포지션 수",
+        "blank_reason": (
+            "포지션 서술(position_narrative.v1)이 아직 표면 payload 에 투영되지 않아 분자를 "
+            "셀 수 없습니다 — 배선(D4/A6) 후 산출됩니다."
+        ),
+    },
+    "entry_rationale_coverage": {
+        "definition": "ENTRY_RATIONALE 섹션이 VALID 인 포지션 수 ÷ 전체 보유 포지션 수",
+        "blank_reason": (
+            "진입 논지 축(thesis_text·시나리오 pin)이 표면 보유행 화이트리스트에 아직 없어 "
+            "섹션 health 를 셀 수 없습니다."
+        ),
+    },
+}
+
+# ── KP-5d 시드 조언의 슬리브 축 ───────────────────────────────────────────────────────
+# 충전 우선순위. **측정값이 아니라 운용 규율**이다: core 는 적립 사다리가 자동으로 소비하는 자리라
+# 돈이 들어오면 먼저 그쪽으로 가고(장기 지평·종목별 스탑 없음), 스윙·단타는 진입 게이트가 후보를
+# 고른 뒤에야 자본이 나가므로 예산만 확충한다.
+SEED_SLEEVE_PRIORITY: dict[str, int] = {"CORE": 1, "SWING": 2, "DAY": 3}
+SEED_SLEEVE_FILL_PATH: dict[str, str] = {
+    "CORE": (
+        "목표 원장 편입(portfolio_targets) → core 적립 사다리가 트랜치로 채웁니다."
+    ),
+    "SWING": (
+        "예산 확충까지가 이 조언의 몫이고, 종목·수량 배정은 진입 게이트 소관입니다."
+    ),
+    "DAY": (
+        "예산 확충까지가 이 조언의 몫이고, 종목·수량 배정은 진입 게이트 소관입니다."
+    ),
+}
+# 배분 근거 = 슬리브 갭 금액(현금 슬리브 제외 — 충전은 그 자체로 현금을 늘리므로 현금 갭을 충전
+# 대상으로 세면 같은 돈을 두 번 배분한다).
+SEED_ALLOCATION_BASIS = "SLEEVE_GAP_KRW"
+# 입출금 축은 이 원장에 **존재하지 않는다**(``_nav_bridge`` 가 같은 사실을 note 로 말한다). 월 적립
+# 금액을 지어내지 않고 능력 부재로 남긴다 — 0 원으로 적으면 "적립을 안 했다"로 읽힌다.
+SEED_DEPOSIT_AXIS: dict[str, Any] = {
+    "health": BriefSectionHealth.UNSUPPORTED.value,
+    "missing_capabilities": ["deposit_ledger_event"],
+    "note": (
+        "섀도우 원장에 입출금 사건 축이 없어 월 적립액을 원장으로 확정할 수 없습니다"
+    ),
+}
+
 # 사유 코드 → 화면 라벨(표시 전용). **어휘 자체는 계약이 소유**하고 여기는 그것을 사람이 읽는 말로
 # 옮기기만 한다 — 옵션 목록을 계약의 frozenset 에서 생성하므로(:func:`_reason_options`) 새 코드가
 # 추가되면 라벨이 없어도 코드 그대로 노출된다(조용히 사라지지 않는다).
@@ -400,6 +529,10 @@ def _snapshot_positions(
     원장·book 의 종목별 분해와 조인하려면 후자가 필요하다(포트폴리오 비중은 종목 단위, KP-2b 규약).
     같은 종목이 여러 행이면 수량은 합산하고, 단가는 마크가 있는 행을 우선한다(같은 종목의 시장가는
     하나이므로 값 충돌이 아니다). 전략은 중복 없이 이어 붙인다.
+
+    슬리브 라벨(``sleeve``/``sleeve_source``)은 **행 단위 그대로 통과**시킨다 — 같은 종목을 단타와
+    스윙이 나눠 들고 있을 수 있어 종목 단위 색인에 접으면 그 사실이 사라진다(슬리브 갭의 분자는
+    행 단위다).
     """
     section = snapshot.get("positions")
     section = section if isinstance(section, dict) else {}
@@ -418,6 +551,11 @@ def _snapshot_positions(
             "price_basis": basis,
             "market_value_krw": value,
             "strategy_id": raw.get("strategy_id"),
+            # A3 이 표면 행에 실은 진입 시점 지평 라벨. **여기서 만들지 않고 통과만 시킨다** —
+            # 소유자는 ``surface_export._sleeve_of``(style_at_entry)이고, 키가 없는 구 스냅샷은
+            # None 으로 남아 슬리브 갭 표에서 미상으로 격리된다(:func:`_sleeve_mix`).
+            "sleeve": raw.get("sleeve"),
+            "sleeve_source": raw.get("sleeve_source"),
         })
     meta: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -874,6 +1012,7 @@ class PortfolioReader:
         ledger_dir: str | Path | None = None,
         state_dir: str | Path | None = None,
         observe_dir: str | Path | None = None,
+        plan_dir: str | Path | None = None,
     ) -> None:
         self._path = Path(curve_path)
         self._snapshot = snapshot_fn
@@ -894,6 +1033,14 @@ class PortfolioReader:
         # 경로 → (mtime_ns, 파생 순위표). 파일이 바뀌면 자동 무효화된다(내용 해시 불필요 — 스냅샷은
         # atomic write 라 mtime 이 바뀌지 않는 내용 변경이 없다).
         self._screen_cache: dict[str, tuple[int, _ScreenIndex]] = {}
+        # DK-18 S7 A4: 국면 플랜 디렉토리. 미지정이면 **자본곡선 경로에서 계층 루트를 되짚는다** —
+        # 원장 경로 계약이 ``<learning>/equity_curve/<mode>.json``(``paths.equity_curve_path``)이므로
+        # 상위 두 단계가 곧 learning 루트이고, 그 아래 ``regime_plan/`` 이 플랜 자리다
+        # (``paths.regime_plan_dir``). 앱은 두 경로를 같은 ``resolve_learning_dir`` 로 풀기 때문에
+        # 프로덕션에서 이 파생은 ``/api/regime_plan`` 이 읽는 디렉토리와 **같은 곳**을 가리킨다.
+        self._regime_plan_dir = (
+            Path(plan_dir) if plan_dir is not None else regime_plan_dir(self._path.parent.parent)
+        )
 
     # ------------------------------------------------------------------ public
     def state(self) -> dict[str, Any]:
@@ -919,6 +1066,20 @@ class PortfolioReader:
         )
 
     # ------------------------------------------------------------------ internals
+    def _read_regime_plan(self) -> dict[str, Any]:
+        """국면 플랜 판독 — ``/api/regime_plan`` 과 **같은 리더**를 부른다(두 화면 두 진실 금지).
+
+        리더가 MISSING/UNREADABLE 을 스스로 판정하므로 여기서 파일을 다시 열지 않는다. 리더가 예상
+        밖 IO 로 죽어도 계기판은 500 이 되면 안 되므로 사유로 흡수한다(빈 정상 위장이 아니라 UNREADABLE).
+        """
+        try:
+            return RegimePlanReader(self._regime_plan_dir).state()
+        except (OSError, ValueError) as exc:      # pragma: no cover - 리더가 이미 흡수한다
+            return {
+                "available": False, "status": SLEEVE_PLAN_UNREADABLE, "plan": None,
+                "blank_reason": f"국면 플랜 판독 실패({type(exc).__name__}).",
+            }
+
     def _read_snapshot(self) -> dict[str, Any]:
         """표면 스냅샷 1회 읽기. reader 자체가 fail-soft 지만 주입 함수의 IO 실패까지 흡수한다."""
         try:
@@ -972,6 +1133,10 @@ class PortfolioReader:
         # 읽으면 같은 payload 안의 두 카드가 다른 거래일 스냅샷을 인용할 수 있다(§7-8③).
         latest_screen = self._latest_screen_index()
         targets_block = self._targets(targets_read, snapshot_meta, ledger_error, marks)
+        # DK-18 S7 A4: 자본 버킷을 **먼저** 만들어 슬리브 갭 표가 그 분모·값을 그대로 소비한다
+        # (버킷과 갭 표가 각자 자본을 해소하면 같은 화면에 두 분모가 생긴다).
+        buckets_block = _bucket_weights(latest, core)
+        sleeve_plan_block = _sleeve_plan(self._read_regime_plan(), buckets_block, snapshot_rows)
         concentration_block = self._concentration(
             snapshot, latest, holdings, snapshot_rows, snapshot_meta,
         )
@@ -1011,8 +1176,12 @@ class PortfolioReader:
                 targets_read, core_block, core, marks, snapshot_meta, ledger_error,
                 latest_screen, now=datetime.now(UTC),
             ),
-            "seed_advice": _seed_advice(drift_block, holdings, core_block),
-            "buckets": _bucket_weights(latest, core),
+            "seed_advice": _seed_advice(
+                drift_block, holdings, core_block, sleeve_plan_block,
+            ),
+            "buckets": buckets_block,
+            # DK-18 S7 A4/D3: 국면 플랜 슬리브 목표 vs 실보유 갭 + 구축 계획 브리핑 문장.
+            "sleeve_plan": sleeve_plan_block,
             "snapshot": {
                 "data_status": snapshot.get("data_status"),
                 "generated_at_utc": snapshot.get("generated_at_utc"),
@@ -2289,8 +2458,636 @@ def _review_position(
     }
 
 
+# ── DK-18 S7 A4/D3: 슬리브 목표 vs 실보유 갭 + 브리핑 문장 ────────────────────────────
+@dataclass(frozen=True)
+class _PlanFact:
+    """서술이 인용하는 **원장 사실 1개**. 결손에서는 만들어지지 않는다(:meth:`_FactSheet.add`).
+
+    규율 SSOT = ``trade/application/position_narrative.py`` 의 ``PositionFact``(D1). 그 클래스를
+    그대로 import 하지 않는 이유는 **계약이 포지션 전용**이기 때문이다: ``SOURCE_ROOTS`` 에 국면
+    플랜·자본곡선 뿌리가 없고(맞지 않는 뿌리 이름을 빌려 쓰는 순간 출처가 거짓이 된다), 6섹션
+    ``SECTION_ORDER``·``position_id``/``market`` 필수 필드도 포트폴리오 축에는 없다. 규율(값 없으면
+    fact 없음 · 문장은 :meth:`render` 결과만 끼움 · 조립 후 숫자 토큰 대조)은 동일하게 따른다.
+    """
+
+    fact_id: str
+    label: str
+    value: Any
+    unit: str | None
+    source: str
+
+    def render(self) -> str:
+        """문장에 끼워 넣는 **유일한** 표현. 문장의 숫자는 전부 여기서 나온다(자기검증의 기준)."""
+        value = self.value
+        if isinstance(value, bool):
+            return "예" if value else "아니오"
+        if isinstance(value, int):
+            return f"{value:,}"
+        if isinstance(value, float):
+            if self.unit == "KRW":
+                return f"{value:,.0f}"
+            if self.unit in ("%", "%p"):
+                return f"{value:,.2f}"
+            return f"{value:,.4f}".rstrip("0").rstrip(".")
+        return str(value)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "fact_id": self.fact_id, "label": self.label, "value": self.value,
+            "unit": self.unit, "source": self.source, "text": self.render(),
+        }
+
+
+class _FactSheet:
+    """fact 모음 — **결손에서는 fact 를 만들지 않는다**(그래서 그 값을 쓰는 문장도 못 만들어진다).
+
+    ``add`` 가 ``None`` 을 돌려주면 호출부는 그 문장을 통째로 건너뛴다(:func:`_say` 규약).
+    """
+
+    __slots__ = ("_facts",)
+
+    def __init__(self) -> None:
+        self._facts: dict[str, _PlanFact] = {}
+
+    def add(
+        self, fact_id: str, label: str, value: Any, *, source: str, unit: str | None = None,
+    ) -> _PlanFact | None:
+        root = source.split(".", 1)[0].split("[", 1)[0]
+        if root not in SLEEVE_FACT_SOURCE_ROOTS:
+            # 개발 시점 드리프트 가드 — source 인자는 전부 이 모듈의 리터럴이라 런타임 입력이 아니다.
+            raise ValueError(f"unknown sleeve fact source root: {root!r}")
+        if isinstance(value, bool):
+            pass
+        elif isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return None
+        elif isinstance(value, int | float):
+            if not math.isfinite(float(value)):
+                return None
+        else:
+            return None
+        fact = _PlanFact(fact_id=fact_id, label=label, value=value, unit=unit, source=source)
+        self._facts[fact_id] = fact
+        return fact
+
+    def get(self, fact_id: str) -> _PlanFact | None:
+        return self._facts.get(fact_id)
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [fact.to_dict() for fact in self._facts.values()]
+
+
+def _number_tokens(text: str) -> set[str]:
+    """문자열의 숫자 토큰 집합(천단위 쉼표 제거 — ``12,345`` 와 ``12345`` 를 같게 본다)."""
+    return set(_SLEEVE_NUMBER_RE.findall(text.replace(",", "")))
+
+
+def _sleeve_mix(snapshot_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """표면 보유행 → satellite 안의 **지평 비율**(DAY/SWING/미상)과 그 사유.
+
+    슬리브 라벨의 소유자는 표면 export(``surface_export._sleeve_of`` — 진입 시점 ``style_at_entry``)
+    다. 여기서는 라벨을 만들지 않는다: 키가 없거나 ``UNKNOWN`` 이면 **미상**으로 격리하고 왜 미상인지
+    코드로 남긴다(모르는 것을 DAY 로 접으면 관리 사다리 해석이 통째로 틀어진다 — 원칙 D).
+    satellite 장부에 ``CORE`` 라벨이 오면 그것도 미상이다 — core 평가액은 core 원장이 소유하므로
+    여기서 합산하면 같은 돈이 두 번 계상된다.
+    """
+    values: dict[str, float] = {"DAY": 0.0, "SWING": 0.0, SLEEVE_UNKNOWN: 0.0}
+    counts: dict[str, int] = {"DAY": 0, "SWING": 0, SLEEVE_UNKNOWN: 0}
+    reasons: dict[str, int] = {}
+    unvalued = 0
+    for row in snapshot_rows:
+        raw = row.get("sleeve")
+        source = row.get("sleeve_source")
+        if isinstance(raw, str) and raw in ("DAY", "SWING"):
+            key = raw
+        else:
+            key = SLEEVE_UNKNOWN
+            if raw is None:
+                code = (
+                    SLEEVE_UNKNOWN_FIELD_ABSENT if source is None
+                    else SLEEVE_UNKNOWN_STYLE_MISSING
+                )
+            elif raw == SLEEVE_UNKNOWN:
+                code = (
+                    SLEEVE_UNKNOWN_STYLE_MISSING if source == "MISSING"
+                    else SLEEVE_UNKNOWN_UNRECOGNIZED
+                )
+            elif raw == "CORE":
+                code = SLEEVE_UNKNOWN_CORE_IN_SATELLITE
+            else:
+                code = SLEEVE_UNKNOWN_UNRECOGNIZED
+            reasons[code] = reasons.get(code, 0) + 1
+        counts[key] += 1
+        value = _finite(row.get("market_value_krw"))
+        if value is None:
+            unvalued += 1
+            continue
+        values[key] += value
+    total = round(math.fsum(values.values()), 2)
+    return {
+        "values": values, "counts": counts, "reasons": reasons,
+        "total_krw": total, "position_count": len(snapshot_rows),
+        "unvalued_position_count": unvalued,
+    }
+
+
+def _sleeve_plan(
+    plan_read: dict[str, Any],
+    buckets: dict[str, Any],
+    snapshot_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """국면 플랜의 슬리브 **목표** vs 자본 버킷의 **실보유** → 4행 갭 표 + 미상 격리 행 + 서술.
+
+    목표는 플랜 파일(``data/learning/regime_plan/regime_plan_<date>.json`` — A2 ``targets.by_sleeve``)
+    을 **그대로** 읽는다(재계산 0 · 플랜 생산자의 자본 판독 없음). 실보유는 이미 해소된 버킷 비중
+    (:func:`_bucket_weights`)이고 그 분모(시가평가 자본)가 이 표의 유일한 분모다 — 같은 화면이 두
+    분모를 쓰면 같은 갭이 카드마다 다르게 보인다(§7-8③).
+
+    satellite(단타+스윙) 총액은 **원장이 소유**하고, 그 안의 DAY:SWING 비율만 표면 보유행에서 온다
+    (:func:`_sleeve_mix`). 행 평가액을 그대로 쓰지 않는 이유는 표면 export 시각과 원장 시각이 달라
+    합이 어긋나기 때문이다 — 어긋난 정도는 ``mix_divergence_pct`` 로 그대로 싣는다(조용한 오차 금지).
+    """
+    plan = plan_read.get("plan") if isinstance(plan_read.get("plan"), dict) else None
+    reader_status = plan_read.get("status")
+    by_sleeve: dict[str, Any] = {}
+    plan_blank: str | None = None
+    if reader_status == SLEEVE_PLAN_MISSING or (plan is None and reader_status != "OK"):
+        plan_status = (
+            SLEEVE_PLAN_UNREADABLE if reader_status == SLEEVE_PLAN_UNREADABLE
+            else SLEEVE_PLAN_MISSING
+        )
+        plan_blank = plan_read.get("blank_reason") or "국면 플랜을 읽지 못했습니다."
+    else:
+        raw_targets = (plan or {}).get("targets")
+        raw_by_sleeve = raw_targets.get("by_sleeve") if isinstance(raw_targets, dict) else None
+        if isinstance(raw_by_sleeve, dict):
+            by_sleeve = raw_by_sleeve
+            plan_status = SLEEVE_PLAN_OK
+        else:
+            plan_status = SLEEVE_PLAN_DEGRADED
+            degrade = ((plan or {}).get("regime") or {}).get("degrade_note")
+            if isinstance(raw_targets, dict):
+                plan_blank = (
+                    "플랜에 지평 슬리브 분해(targets.by_sleeve)가 없습니다 — 슬리브 분해 이전에 "
+                    "산출된 플랜 파일이라 목표를 슬리브 축으로 낼 수 없습니다."
+                )
+            elif isinstance(degrade, str) and degrade.strip():
+                plan_blank = degrade.strip()
+            else:
+                plan_blank = (
+                    "국면 판정 결측으로 배치 목표가 산출되지 않았습니다 — 판정 불가이므로 "
+                    "직전 플랜 유지 권고."
+                )
+
+    equity = _finite(buckets.get("equity_krw"))
+    available = bool(buckets.get("available")) and equity is not None and equity > 0.0
+    actual_blank = None if available else (
+        buckets.get("blank_reason") or "자본 버킷 비중이 없어 실보유를 낼 수 없습니다."
+    )
+    mix = _sleeve_mix(snapshot_rows)
+    satellite_value = _finite(buckets.get("satellite_value_krw")) if available else None
+    core_value = _finite(buckets.get("core_value_krw")) if available else None
+    cash_value = _finite(buckets.get("cash_krw")) if available else None
+
+    # satellite 총액을 표면 행 비율로 배분한다(총액은 원장, 비율만 표면 — 분모 이원화 0).
+    rows_total = mix["total_krw"]
+    unknown_value: float | None = None
+    actual_value: dict[str, float | None] = dict.fromkeys(SLEEVE_PLAN_ROWS)
+    mix_note: str | None = None
+    if satellite_value is not None:
+        if rows_total > 0.0:
+            factor = satellite_value / rows_total
+            actual_value["DAY"] = round(mix["values"]["DAY"] * factor, 2)
+            actual_value["SWING"] = round(mix["values"]["SWING"] * factor, 2)
+            unknown_value = round(mix["values"][SLEEVE_UNKNOWN] * factor, 2)
+        elif satellite_value > 0.0:
+            # 원장은 satellite 를 들고 있는데 표면 행이 없다 — 지평을 알 수 없으므로 전액 미상이다.
+            actual_value["DAY"] = 0.0
+            actual_value["SWING"] = 0.0
+            unknown_value = round(satellite_value, 2)
+            mix["reasons"][SLEEVE_UNKNOWN_ROWS_ABSENT] = 1
+            mix_note = (
+                "원장 satellite 평가액이 남아 있는데 표면 보유행이 0건이라 지평을 나눌 수 없습니다 "
+                "— 전액 미상으로 격리했습니다."
+            )
+        else:
+            actual_value["DAY"] = 0.0
+            actual_value["SWING"] = 0.0
+            unknown_value = 0.0
+    actual_value["CORE"] = core_value
+    actual_value[SLEEVE_PLAN_CASH] = cash_value
+
+    rows: list[dict[str, Any]] = []
+    for sleeve in SLEEVE_PLAN_ROWS:
+        entry = by_sleeve.get(sleeve) if isinstance(by_sleeve.get(sleeve), dict) else None
+        target_pct = _finite(entry.get("pct")) if entry else None
+        value = actual_value.get(sleeve)
+        actual_pct = _pct(value, equity) if (available and value is not None) else None
+        gap_pp = (
+            round(target_pct - actual_pct, 4)
+            if target_pct is not None and actual_pct is not None else None
+        )
+        rows.append({
+            "sleeve": sleeve,
+            "label": SLEEVE_PLAN_LABELS[sleeve],
+            "target_pct": target_pct,
+            "target_basis": (entry or {}).get("basis"),
+            "target_value_krw": (
+                round(target_pct / 100.0 * equity, 2)
+                if target_pct is not None and equity is not None else None
+            ),
+            "actual_pct": actual_pct,
+            "actual_value_krw": value,
+            "gap_pp": gap_pp,
+            "gap_krw": (
+                round(gap_pp / 100.0 * equity, 2)
+                if gap_pp is not None and equity is not None else None
+            ),
+            "gap_direction": (
+                None if gap_pp is None
+                else SLEEVE_GAP_UNDER if gap_pp > 0.0
+                else SLEEVE_GAP_OVER if gap_pp < 0.0
+                else SLEEVE_GAP_ON_TARGET
+            ),
+            "blank_reason": (
+                None if gap_pp is not None
+                else (plan_blank if target_pct is None else actual_blank)
+            ),
+        })
+
+    unknown_pct = _pct(unknown_value, equity) if available else None
+    phase = (
+        SLEEVE_PHASE_PRE_BUILD
+        if available and mix["position_count"] == 0 and not core_value
+        else SLEEVE_PHASE_HELD
+    )
+    split = {
+        "split_basis": by_sleeve.get("split_basis"),
+        "owner_decision_pending": by_sleeve.get("owner_decision_pending"),
+        "day_share": by_sleeve.get("day_share"),
+        "note": (
+            "지평 분해 비율은 국면 플랜(regime_plan.split_attack_budget)이 소유합니다 — 이 화면은 "
+            "값을 그대로 읽고 다시 계산하지 않습니다."
+        ),
+        "blank_reason": None if by_sleeve else plan_blank,
+    }
+    block: dict[str, Any] = {
+        "schema": SLEEVE_PLAN_SCHEMA,
+        "plan_status": plan_status,
+        "plan_source_file": plan_read.get("source_file"),
+        "plan_trading_date": (plan or {}).get("trading_date"),
+        "plan_generated_at_utc": (plan or {}).get("generated_at_utc"),
+        "plan_authority": (plan or {}).get("execution_authority"),
+        "regime": {
+            key: ((plan or {}).get("regime") or {}).get(key)
+            for key in (
+                "trend_state", "volatility_state", "vol_band_used", "asof_session",
+                "blank_reason", "degrade_note",
+            )
+        },
+        "stance": (
+            ((plan or {}).get("targets") or {}).get("stance")
+            if isinstance((plan or {}).get("targets"), dict) else None
+        ),
+        "rows": rows,
+        "unknown_sleeve": {
+            "sleeve": SLEEVE_UNKNOWN,
+            "label": "슬리브 미상",
+            "value_krw": unknown_value,
+            "actual_pct": unknown_pct,
+            "position_count": mix["counts"][SLEEVE_UNKNOWN],
+            "reasons": mix["reasons"],
+            "note": (
+                "어느 슬리브 갭에도 합산하지 않았습니다 — 진입 시점 지평(style_at_entry)을 모르는 "
+                "보유를 임의로 단타·스윙에 얹으면 갭이 사실과 달라집니다."
+            ),
+        },
+        "split_source": split,
+        "equity_krw": equity,
+        "actual_basis": {
+            "bucket_source": "CAPITAL_BUCKETS",
+            "mix_basis": SLEEVE_MIX_BASIS,
+            "position_count": mix["position_count"],
+            "unvalued_position_count": mix["unvalued_position_count"],
+            "rows_total_krw": rows_total,
+            "satellite_value_krw": satellite_value,
+            "mix_divergence_pct": (
+                _pct(rows_total - satellite_value, satellite_value)
+                if satellite_value is not None else None
+            ),
+            "stale_row": bool(buckets.get("stale_row")),
+            "note": mix_note,
+        },
+        "build_phase": phase,
+        "blank_reason": plan_blank or actual_blank,
+        "authority": SLEEVE_NARRATIVE_AUTHORITY,
+    }
+    block["narrative"] = _sleeve_narrative(block)
+    block["narrative_health"] = _sleeve_narrative_health(mix["position_count"])
+    return block
+
+
+def _sleeve_narrative(block: dict[str, Any]) -> dict[str, Any]:
+    """D3 구축 계획 브리핑 — 국면·목표·갭 3축을 **전부 인용하는** 결정론 문장.
+
+    날조 차단은 D1(``position_narrative``)과 같은 3중이다: ①결손에서는 fact 가 없어 그 값을 쓰는
+    문장이 구조적으로 만들어지지 않고 ②문장에는 :meth:`_PlanFact.render` 결과만 끼워 넣으며(산문에
+    숫자 리터럴 0) ③조립 직후 문장의 숫자 토큰이 인용 fact 의 렌더 토큰에 포함되는지 대조한다.
+    검증에 걸리면 문장을 **버리고** 사유를 남긴다 — 화면은 500 이 되면 안 되지만, 근거 없는 숫자를
+    내보내는 것은 더 나쁘다.
+    """
+    facts = _FactSheet()
+    sentences: list[str] = []
+    cited: list[str] = []
+    per_sentence: list[tuple[str, tuple[str, ...]]] = []
+
+    def say(text: str, *used: _PlanFact | None) -> None:
+        if any(fact is None for fact in used):
+            return
+        ids = tuple(fact.fact_id for fact in used if fact is not None)
+        sentences.append(text)
+        per_sentence.append((text, ids))
+        for fact_id in ids:
+            if fact_id not in cited:
+                cited.append(fact_id)
+
+    regime = block.get("regime") or {}
+    status = block.get("plan_status")
+    trend = facts.add(
+        "regime_trend", "국면 추세 판정", regime.get("trend_state"),
+        source="regime_plan.regime.trend_state",
+    )
+    vol = facts.add(
+        "regime_volatility", "국면 변동성 판정", regime.get("volatility_state"),
+        source="regime_plan.regime.volatility_state",
+    )
+    asof = facts.add(
+        "regime_asof_session", "국면 판정 기준 세션", regime.get("asof_session"),
+        source="regime_plan.regime.asof_session",
+    )
+    stance = facts.add(
+        "plan_stance", "배치 자세", block.get("stance"),
+        source="regime_plan.targets.stance",
+    )
+    equity = facts.add(
+        "equity_krw", "시가평가 자본", block.get("equity_krw"), unit="KRW",
+        source="equity_curve.equity_krw",
+    )
+    row_by_sleeve = {row["sleeve"]: row for row in block.get("rows") or []}
+    targets = {
+        sleeve: facts.add(
+            f"target_{sleeve.lower()}_pct", f"{SLEEVE_PLAN_LABELS[sleeve]} 목표 비중",
+            row_by_sleeve.get(sleeve, {}).get("target_pct"), unit="%",
+            source=f"regime_plan.targets.by_sleeve[{sleeve.lower()}].pct",
+        )
+        for sleeve in SLEEVE_PLAN_ROWS
+    }
+    actuals = {
+        sleeve: facts.add(
+            f"actual_{sleeve.lower()}_pct", f"{SLEEVE_PLAN_LABELS[sleeve]} 실보유 비중",
+            row_by_sleeve.get(sleeve, {}).get("actual_pct"), unit="%",
+            source=(
+                "core_book.holdings_value" if sleeve == "CORE"
+                else "equity_curve.cash_krw" if sleeve == SLEEVE_PLAN_CASH
+                else "shadow_positions.market_value_krw"
+            ),
+        )
+        for sleeve in SLEEVE_PLAN_ROWS
+    }
+
+    if trend is not None and vol is not None:
+        say(f"국면은 추세 {trend.render()} · 변동성 {vol.render()} 판정입니다.", trend, vol)
+    if asof is not None:
+        say(f"판정 기준 세션은 {asof.render()} 입니다.", asof)
+
+    if status == SLEEVE_PLAN_OK and all(targets[s] is not None for s in SLEEVE_PLAN_ROWS):
+        body = (
+            f"단타 {targets['DAY'].render()}% · 스윙 {targets['SWING'].render()}% · "
+            f"장투 {targets['CORE'].render()}% · 현금 {targets['CASH'].render()}% 입니다."
+        )
+        used = (targets["DAY"], targets["SWING"], targets["CORE"], targets["CASH"])
+        if stance is not None:
+            say(f"배치 자세: {stance.render()}", stance)
+        say("목표 배치는 " + body, *used)
+    else:
+        reason = facts.add(
+            "plan_blank_reason", "목표 결손 사유", block.get("blank_reason"),
+            source="regime_plan.blank_reason",
+        )
+        say("국면 플랜에서 배치 목표를 낼 수 없습니다.")
+        if reason is not None:
+            say(f"사유: {reason.render()}", reason)
+
+    if block.get("build_phase") == SLEEVE_PHASE_PRE_BUILD:
+        say("보유가 아직 없어 구축 전입니다 — 위 목표가 앞으로 채워야 할 배치입니다.")
+    if all(actuals[s] is not None for s in SLEEVE_PLAN_ROWS):
+        say(
+            f"실보유는 단타 {actuals['DAY'].render()}% · 스윙 {actuals['SWING'].render()}% · "
+            f"장투 {actuals['CORE'].render()}% · 현금 {actuals['CASH'].render()}% 입니다.",
+            actuals["DAY"], actuals["SWING"], actuals["CORE"], actuals["CASH"],
+        )
+    if equity is not None:
+        say(f"비중의 분모는 시가평가 자본 {equity.render()}원입니다.", equity)
+
+    gaps = [
+        row for row in block.get("rows") or []
+        if row.get("gap_pp") is not None and row["gap_pp"] > 0.0
+    ]
+    if gaps:
+        top = max(gaps, key=lambda row: row["gap_pp"])
+        gap_pp = facts.add(
+            "top_gap_pp", f"{top['label']} 목표 대비 부족(비중)", top["gap_pp"], unit="%p",
+            source=f"regime_plan.targets.by_sleeve[{str(top['sleeve']).lower()}].pct",
+        )
+        gap_krw = facts.add(
+            "top_gap_krw", f"{top['label']} 목표 대비 부족(금액)", top.get("gap_krw"), unit="KRW",
+            source="equity_curve.equity_krw",
+        )
+        if gap_pp is not None and gap_krw is not None:
+            say(
+                f"가장 큰 갭 — {top['label']}: 목표까지 {gap_pp.render()}%p"
+                f"({gap_krw.render()}원) 부족합니다.",
+                gap_pp, gap_krw,
+            )
+    elif any(row.get("gap_pp") is not None for row in block.get("rows") or []):
+        say("목표보다 부족한 슬리브는 없습니다.")
+
+    unknown = block.get("unknown_sleeve") or {}
+    if (_finite(unknown.get("value_krw")) or 0.0) > 0.0:
+        unknown_value = facts.add(
+            "unknown_sleeve_krw", "슬리브 미상 보유", unknown.get("value_krw"), unit="KRW",
+            source="shadow_positions.market_value_krw",
+        )
+        if unknown_value is not None:
+            say(
+                f"슬리브 미상 보유 {unknown_value.render()}원은 어느 슬리브 갭에도 "
+                "합산하지 않았습니다.",
+                unknown_value,
+            )
+    split = block.get("split_source") or {}
+    if split.get("split_basis") == "UNMEASURED_PRIOR":
+        say("이 지평 분해 비율은 실측이 아니라 미측정 prior 이며 owner 결정 대기 상태입니다.")
+
+    # ③ 자기검증: 문장의 숫자 토큰 ⊂ 그 문장이 인용한 fact 의 렌더 토큰.
+    unsourced: set[str] = set()
+    for text, ids in per_sentence:
+        allowed: set[str] = set()
+        for fact_id in ids:
+            fact = facts.get(fact_id)
+            if fact is not None:
+                allowed |= _number_tokens(fact.render())
+        unsourced |= _number_tokens(text) - allowed
+    if unsourced:
+        return {
+            "schema": SLEEVE_NARRATIVE_SCHEMA,
+            "health": BriefSectionHealth.EMPTY.value,
+            "sentences": [], "cited_fact_ids": [], "facts": facts.rows(),
+            "self_check": {
+                "passed": False, "unsourced_tokens": sorted(unsourced),
+                "rule": "문장의 모든 숫자 토큰은 그 문장이 인용한 fact 의 렌더 값에서 나와야 한다",
+            },
+            "authority": SLEEVE_NARRATIVE_AUTHORITY,
+            "display_only": True,
+            "display_only_note": SLEEVE_NARRATIVE_NOTE,
+            "blank_reason": (
+                "문장 자기검증 실패 — 인용 근거가 없는 숫자가 섞여 문장을 폐기했습니다"
+                f"(토큰 {sorted(unsourced)})."
+            ),
+        }
+    # VALID 은 **목표와 실보유가 둘 다 있을 때만**이다. 목표만 있고 자본을 못 읽은 상태를 VALID 로
+    # 두면 부분 결손이 사유 없이 사라진다(``block["blank_reason"]`` 이 그 둘을 이미 합쳐 놓는다).
+    valid = (
+        status == SLEEVE_PLAN_OK and bool(sentences) and block.get("blank_reason") is None
+    )
+    return {
+        "schema": SLEEVE_NARRATIVE_SCHEMA,
+        "health": (
+            BriefSectionHealth.VALID.value if valid else BriefSectionHealth.EMPTY.value
+        ),
+        "sentences": sentences,
+        "cited_fact_ids": cited,
+        "facts": facts.rows(),
+        "self_check": {
+            "passed": True, "unsourced_tokens": [],
+            "rule": "문장의 모든 숫자 토큰은 그 문장이 인용한 fact 의 렌더 값에서 나와야 한다",
+        },
+        "authority": SLEEVE_NARRATIVE_AUTHORITY,
+        "display_only": True,
+        "display_only_note": SLEEVE_NARRATIVE_NOTE,
+        "blank_reason": None if valid else (
+            block.get("blank_reason") or "배치 목표가 없어 구축 계획 문장을 완성하지 못했습니다."
+        ),
+    }
+
+
+def _sleeve_narrative_health(position_count: int) -> dict[str, Any]:
+    """서술 커버리지 **측정 사전 등록**(값은 아직 없다 — 분자를 셀 수 없다).
+
+    측정 계약을 결과보다 먼저 박아 두는 것은 A5(슬리브 성과)·DK-17(국면 판정) 원장과 같은 관례다.
+    0 으로 적지 않는 이유: "서술이 하나도 없다"와 "셀 수 없다"는 다른 상태다(원칙 D).
+    """
+    return {
+        "denominator_position_count": position_count,
+        "metrics": {
+            name: {
+                "value": None, "unit": "%",
+                "definition": spec["definition"], "blank_reason": spec["blank_reason"],
+            }
+            for name, spec in SLEEVE_NARRATIVE_METRICS.items()
+        },
+        "note": (
+            "사전 등록만 — 분모(보유 포지션 수)는 지금도 세지만 분자(서술을 가진 포지션)는 "
+            "포지션 서술이 표면에 투영된 뒤에 셉니다."
+        ),
+    }
+
+
+def _seed_sleeve_axis(sleeve_plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """시드 충전의 **슬리브 축**(by_sleeve · allocation_ratio). 갭은 :func:`_sleeve_plan` 것을 재사용.
+
+    이 축은 기존 종목 목표 축(``shortfall_krw`` — 드리프트 표의 언더웨이트 합)과 **다른 축**이다.
+    둘을 더하지 않는다: 종목 목표는 core 편입 원장에서, 슬리브 갭은 국면 플랜에서 온다.
+    현금 슬리브는 배분 대상이 아니다 — 충전은 그 자체로 현금을 늘리므로 현금 갭을 충전 대상으로
+    세면 같은 돈을 두 번 배분한다.
+    """
+    blank_reason = sleeve_plan.get("blank_reason")
+    rows_by_sleeve = {row["sleeve"]: row for row in sleeve_plan.get("rows") or []}
+    rows: list[dict[str, Any]] = []
+    for sleeve, priority in sorted(SEED_SLEEVE_PRIORITY.items(), key=lambda item: item[1]):
+        row = rows_by_sleeve.get(sleeve) or {}
+        gap_krw = _finite(row.get("gap_krw"))
+        rows.append({
+            "sleeve": sleeve,
+            "label": SLEEVE_PLAN_LABELS[sleeve],
+            "priority": priority,
+            "gap_pp": row.get("gap_pp"),
+            "gap_krw": gap_krw,
+            "needs_top_up": bool(gap_krw is not None and gap_krw > 0.0),
+            "allocation_ratio": None,
+            "fill_path": SEED_SLEEVE_FILL_PATH[sleeve],
+            "blank_reason": row.get("blank_reason") if gap_krw is None else None,
+        })
+    positive = {
+        row["sleeve"]: row["gap_krw"] for row in rows
+        if row["gap_krw"] is not None and row["gap_krw"] > 0.0
+    }
+    by_sleeve = {
+        "status": (
+            TARGETS_STATUS_PRESENT
+            if any(row["gap_krw"] is not None for row in rows) else TARGETS_STATUS_UNAVAILABLE
+        ),
+        "rows": rows,
+        "note": (
+            "우선순위는 운용 규율입니다(측정값 아님): core 는 적립 사다리가 자동 소비하고, "
+            "스윙·단타는 예산만 확충합니다 — 종목·수량 배정은 진입 게이트 소관입니다."
+        ),
+        "blank_reason": (
+            None if any(row["gap_krw"] is not None for row in rows)
+            else (blank_reason or "슬리브 갭을 낼 수 없어 충전 배분을 계산하지 않았습니다.")
+        ),
+    }
+    if not positive:
+        allocation = {
+            "basis": SEED_ALLOCATION_BASIS, "by_sleeve": {}, "total": None,
+            "excluded": [SLEEVE_PLAN_CASH],
+            "note": (
+                "충전액 1원당 배분 비율입니다(합 = 1). 현금 슬리브는 제외합니다 — 충전 자체가 "
+                "현금을 늘리므로 현금 갭을 배분 대상으로 세면 같은 돈을 두 번 셉니다."
+            ),
+            "blank_reason": (
+                by_sleeve["blank_reason"]
+                or "목표보다 부족한 슬리브가 없어 충전 배분이 정의되지 않습니다."
+            ),
+        }
+        return by_sleeve, allocation
+    total = math.fsum(positive.values())
+    ratios = {sleeve: round(value / total, 6) for sleeve, value in positive.items()}
+    # 반올림 잔차는 **가장 큰 몫**에 흡수시킨다(합 1 항등 — 잔차를 버리면 합이 1 이 아니다).
+    largest = max(ratios, key=lambda sleeve: positive[sleeve])
+    ratios[largest] = round(ratios[largest] + (1.0 - math.fsum(ratios.values())), 6)
+    for row in rows:
+        # 갭을 못 낸 슬리브는 0 이 아니라 None 이다("배분 안 함"과 "모름"은 다른 상태).
+        row["allocation_ratio"] = (
+            None if row["gap_krw"] is None else ratios.get(row["sleeve"], 0.0)
+        )
+    allocation = {
+        "basis": SEED_ALLOCATION_BASIS,
+        "by_sleeve": ratios,
+        "total": round(math.fsum(ratios.values()), 6),
+        "excluded": [SLEEVE_PLAN_CASH],
+        "note": (
+            "충전액 1원당 배분 비율입니다(합 = 1). 현금 슬리브는 제외합니다 — 충전 자체가 현금을 "
+            "늘리므로 현금 갭을 배분 대상으로 세면 같은 돈을 두 번 셉니다."
+        ),
+        "blank_reason": None,
+    }
+    return by_sleeve, allocation
+
+
 def _seed_advice(
-    drift: dict[str, Any], holdings: _Holdings, core_block: dict[str, Any]
+    drift: dict[str, Any], holdings: _Holdings, core_block: dict[str, Any],
+    sleeve_plan: dict[str, Any],
 ) -> dict[str, Any]:
     """KP-5d 시드 충전 조언 — **목표를 다 채우려면 얼마가 더 필요한가**.
 
@@ -2304,6 +3101,13 @@ def _seed_advice(
         섀도우에는 브로커 예수금이 없으므로 이것은 **미투입 명목자본**이다.
       · **부족분** = max(0, 언더웨이트 총액 - 현금).
 
+    **슬리브 축(DK-18 S7 A4)**: 위 3줄은 *종목 목표* 축(드리프트 표)이고, ``by_sleeve``/
+    ``allocation_ratio`` 는 *국면 플랜 슬리브* 축(:func:`_sleeve_plan` 의 갭)이다 — **두 축을 더하지
+    않는다**(소스가 다른 두 부족분을 합치면 같은 돈을 두 번 센다). 슬리브 축은 "충전액 1원이 어디로
+    가나"만 말하고 종목·수량은 배정하지 않는다(진입 게이트 소관). 월 적립 금액은 원장에 입출금 사건
+    축이 없어 **산출하지 않는다**(:data:`SEED_DEPOSIT_AXIS` — 0 원으로 적으면 "적립을 안 했다"로
+    읽힌다).
+
     ⚠️ 부족분은 **"다 채우려면"** 기준이다 — core 적립은 목표까지 트랜치로 나눠 들어가므로 오늘
     당장 그 금액이 필요한 것이 아니다. 그 사실을 문구로 함께 싣는다(급하게 읽히면 안 되는 숫자다).
     이 블록은 조언 텍스트만 만들고 주문·요청·이체를 만들지 않는다.
@@ -2315,8 +3119,14 @@ def _seed_advice(
            else "여러 날에 걸친 분할")
         + "로 나눠 들어가므로 이 금액이 오늘 당장 필요한 것은 아닙니다 — '다 채우려면' 기준입니다."
     )
+    sleeve_rows, allocation = _seed_sleeve_axis(sleeve_plan)
     blank: dict[str, Any] = {
         "status": DRIFT_STATUS_UNAVAILABLE,
+        # 슬리브 축은 드리프트(종목 목표) 판독과 **독립**이라 모든 반환 경로에 그대로 실린다 —
+        # 목표 원장이 없어도 국면 플랜 갭은 말할 수 있다(한 소스 부재가 카드를 통째로 지우지 않는다).
+        "by_sleeve": sleeve_rows,
+        "allocation_ratio": allocation,
+        "deposit_axis": dict(SEED_DEPOSIT_AXIS),
         "underweight_total_krw": None,
         "underweight_symbol_count": 0,
         "cash_krw": None,
@@ -3218,6 +4028,9 @@ def _bucket_weights(latest: EquityPoint | None, core: _CoreRead) -> dict[str, An
     blank = {
         "available": False, "core_pct": None, "satellite_pct": None, "cash_pct": None,
         "core_value_krw": None, "satellite_value_krw": None, "cash_krw": None,
+        # 분모를 payload 에 함께 싣는다 — 슬리브 갭 표(:func:`_sleeve_plan`)가 이 값으로 금액을
+        # 환산하므로, 분모를 다시 해소하면 같은 화면에 두 자본이 생긴다(§7-8③).
+        "equity_krw": None,
         "satellite_cap_pct": round((1.0 - CORE_MIN_TOTAL_FRAC) * 100.0, 2),
         "satellite_over_cap": False, "stale_row": False,
         "blank_reason": "자본곡선 행이 없어 버킷 비중을 낼 수 없습니다.",
@@ -3237,6 +4050,7 @@ def _bucket_weights(latest: EquityPoint | None, core: _CoreRead) -> dict[str, An
     cap_pct = round((1.0 - CORE_MIN_TOTAL_FRAC) * 100.0, 2)
     return {
         "available": True,
+        "equity_krw": round(equity, 2),
         "core_pct": _pct(core_value, equity),
         "satellite_pct": satellite_pct,
         "cash_pct": _pct(cash, equity),
@@ -3346,8 +4160,27 @@ __all__ = [
     "SCREEN_FLAG_LABELS",
     "SCREEN_RANKED",
     "SCREEN_UNAVAILABLE",
+    "SEED_ALLOCATION_BASIS",
+    "SEED_DEPOSIT_AXIS",
+    "SEED_SLEEVE_FILL_PATH",
+    "SEED_SLEEVE_PRIORITY",
     "SLATE_DEFER_MAX_NAMES",
     "SLATE_DEFER_SECTOR_CAP",
+    "SLEEVE_GAP_ON_TARGET",
+    "SLEEVE_GAP_OVER",
+    "SLEEVE_GAP_UNDER",
+    "SLEEVE_MIX_BASIS",
+    "SLEEVE_NARRATIVE_SCHEMA",
+    "SLEEVE_PHASE_HELD",
+    "SLEEVE_PHASE_PRE_BUILD",
+    "SLEEVE_PLAN_DEGRADED",
+    "SLEEVE_PLAN_LABELS",
+    "SLEEVE_PLAN_MISSING",
+    "SLEEVE_PLAN_OK",
+    "SLEEVE_PLAN_ROWS",
+    "SLEEVE_PLAN_SCHEMA",
+    "SLEEVE_PLAN_UNREADABLE",
+    "SLEEVE_UNKNOWN",
     "STATUS_BROKEN",
     "STATUS_LIVE",
     "STATUS_MISSING",
