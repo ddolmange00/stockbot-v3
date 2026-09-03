@@ -1811,7 +1811,7 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   인스턴스가 없음을 전수 확인(변경 0). 검증 = us_shadow_book·entry_deny·desk layout·comparison
   **139건 exit 0**·ruff 클린. 잔여 = 다음 지표일 실가동 실측(축소 등록 실물)과 event-window 진입의
   forward 성과 비교(다이얼 값 조정은 측정 후 — 측정 없는 가중 금지).
-- [ ] **DK-17 국면(레짐) 포트폴리오 플랜 + 지표 선행 포지셔닝(2026-09-03, owner 지시 "애가 알아서
+- [~] **DK-17 국면(레짐) 포트폴리오 플랜 + 지표 선행 포지셔닝(2026-09-03, owner 지시 "애가 알아서
   어느 국면이니 뭐 사두고 어떤 상황되면 또 뭐 사두는 플랜 — 포트폴리오는 모든 국면을 대비"):**
   ADVISORY_ONLY 국면 대비 배치 플랜 엔진. 계약:
   ① **국면 판정기** — 기존 `regime_state` 신호(SSOT 재사용·이원화 금지)를 시장 수준 스냅샷으로
@@ -1824,6 +1824,21 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   탭 "국면 플랜" 카드: 현재 국면 + 근거 + 목표 배치 vs 실보유 갭 + 다음 트리거("어떤 상황되면 뭐").
   ⑤ **측정** — 국면 판정 사후 적중과 플레이북 배치의 forward 수익을 판정 계약 사전 등록 방식
   (SC-2 rank-IC 동형)으로 등재. 경계 = 주문·리스크·kill 무접촉, ADVISORY_ONLY 불변.
+  **구현(2026-09-03 1차 완료)**: `trade/strategy/regime_plan.py`(플레이북 9칸 — 공격 성향 tilt:
+  bull×normal 공격 70%·bear×panic 에도 공격 15% 반등 대기 예산, 합 100·단조성 테스트 잠금,
+  vol 결측 = 보수 밴드 대체 각인·trend 결측 = DEGRADED 정직) + `trade/application/
+  regime_plan_runner.py`(기영속 파일만 조립·네트워크 0 — surface market_context 판정 SSOT 소비·
+  candidate.v1 공격 픽·core_screen 코어 픽·macro upcoming 선행 조언) → `data/learning/regime_plan/`
+  플랜 + `judgment_log.jsonl` append-only 판정 사전 등록(중복 등록 금지·DEGRADED 미등록).
+  선행 포지셔닝 = 예측시장 확률 쏠림(≥0.70/≤0.30)일 때만 방향 조언, 부재/중립 = "사전 배치
+  비추 + 이벤트 다이얼 유지"(방향 날조 금지). 워커 슬롯 `desk-regime-plan`(600s) →
+  `/api/regime_plan`(MISSING/UNREADABLE 정직) → 데스크 포트폴리오 `pfRegimePlanCard`(국면·3슬리브·
+  전이 트리거 표·선행 조언·ADVISORY_ONLY 각인). 검증 = 신규 8건 + routes/desk/worker/boundary
+  **443건 exit 0**·ruff 클린·실가동 probe(워커 재기동 20초 내 플랜 실산출·API 200·실 NFP 9/4 에
+  선행 조언 3건 NO_EDGE_WAIT 정직). **잔여** = ⓐ판정 정산기(+5/+21 세션 방향 적중 — DK-17⑤ 후속)
+  ⓑ국면 실판정 실측(현재 market_context 빈 상태[새벽 재기동·당일 스캔 전] → DEGRADED 정직 —
+  다음 장전 스캔 후 OK 전환·judgment 첫 등록 확인) ⓒUS 축(SPY 레짐)·플레이북 배치 forward 성과
+  측정은 표본 축적 후.
 
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 

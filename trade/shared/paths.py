@@ -76,6 +76,8 @@ __all__ = [
     "PREMARKET_TRADER_PLAN_FILENAME",
     "QUOTE_POLL_FILENAME",
     "QUOTE_WATCH_DIRNAME",
+    "REGIME_PLAN_DIRNAME",
+    "REGIME_PLAN_JUDGMENT_LOG_FILENAME",
     "REJECT_RECORDS_DIRNAME",
     "SCAN_MARKERS_DIRNAME",
     "SCAN_REQUESTS_DIRNAME",
@@ -179,6 +181,7 @@ __all__ = [
     "premarket_trader_plan_path",
     "quote_poll_path",
     "quote_watch_dir",
+    "regime_plan_dir",
     "reject_records_dir",
     "resolve_desk_ledger_dir",
     "resolve_desk_state_dir",
@@ -390,6 +393,9 @@ EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장�
 EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별 시가평가 자본곡선 원장(모드별 1파일)
 CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크린 forward 측정(전 등재일 1파일)
 US_CORE_SCREEN_FORWARD_FILENAME = "us_core_screen_forward.json"    # US-1 미장 스크린 forward 예측 등록부
+# DK-17 국면 포트폴리오 플랜 — 판정+배치 플랜(당일 1파일·장중 갱신) + 판정 이력(append-only·측정용).
+REGIME_PLAN_DIRNAME = "regime_plan"
+REGIME_PLAN_JUDGMENT_LOG_FILENAME = "judgment_log.jsonl"
 # DK-8 신호 스코어카드(불변 발행 + exact-session 결과 정산). 측정물이라 learning 계층이다
 # (core_screen_forward 형제) — 계약·판독기 SSOT = trade/infra/signal_scorecard_store.py.
 SIGNAL_SCORECARD_FILENAME = "signal_scorecard.sqlite3"
@@ -1037,6 +1043,16 @@ def verdict_reports_dir(learning_dir: str | Path | None = None) -> Path:
 def improvement_dir(learning_dir: str | Path | None = None) -> Path:
     """improvement_loop promotion 기록 디렉토리(``data/learning/improvement``). learning_dir 미지정 시 기본."""
     return _under(learning_dir, DATA_LEARNING_DIR, IMPROVEMENT_DIRNAME)
+
+
+def regime_plan_dir(learning_dir: str | Path | None = None) -> Path:
+    """DK-17 국면 포트폴리오 플랜 디렉토리(``data/learning/regime_plan``).
+
+    플랜(당일 1파일 ``regime_plan_<KR_date>.json``·장중 덮어쓰기)과 판정 이력
+    (:data:`REGIME_PLAN_JUDGMENT_LOG_FILENAME` — append-only·forward 측정 원장)이 함께 산다.
+    learning 계층(측정물·core_screen_forward 형제). learning_dir 미지정 시 기본.
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, REGIME_PLAN_DIRNAME)
 
 
 def equity_curve_dir(learning_dir: str | Path | None = None) -> Path:

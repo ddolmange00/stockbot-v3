@@ -702,6 +702,43 @@ class TestReadOnly:
         assert 'method="post"' not in html
 
 
+class TestRegimePlan:
+    """DK-17: /api/regime_plan — 국면 배치 플랜 직독(ADVISORY_ONLY·부재 MISSING 정직)."""
+
+    def _client(self, dirs, snapshot_path, learning_dir):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, learning_dir=learning_dir,
+            surface_snapshot_path=snapshot_path,
+        ))
+
+    def test_missing_honest(self, dirs, snapshot_path, tmp_path):
+        body = self._client(dirs, snapshot_path, tmp_path / "learning").get("/api/regime_plan").json()
+        assert body["available"] is False and body["status"] == "MISSING"
+        assert body["plan"] is None and body["blank_reason"]
+
+    def test_latest_plan_surfaced_verbatim(self, dirs, snapshot_path, tmp_path):
+        plan_dir = tmp_path / "learning" / "regime_plan"
+        plan_dir.mkdir(parents=True)
+        write_json(plan_dir / "regime_plan_2026-09-02.json", {"schema_version": "regime_plan.v1"})
+        newer = {
+            "schema_version": "regime_plan.v1", "status": "OK",
+            "execution_authority": "ADVISORY_ONLY", "trading_date": "2026-09-03",
+            "regime": {"trend_state": "bull", "volatility_state": "normal"},
+            "targets": {"attack_pct": 70, "core_pct": 25, "cash_pct": 5, "stance": "x"},
+        }
+        write_json(plan_dir / "regime_plan_2026-09-03.json", newer)
+
+        body = self._client(dirs, snapshot_path, tmp_path / "learning").get("/api/regime_plan").json()
+
+        assert body["available"] is True and body["source_file"] == "regime_plan_2026-09-03.json"
+        assert body["plan"] == newer  # verbatim passthrough(리더 재계산·필드 조작 0)
+
+    def test_post_rejected(self, dirs, snapshot_path, tmp_path):
+        client = self._client(dirs, snapshot_path, tmp_path / "learning")
+        assert client.post("/api/regime_plan").status_code == 405
+
+
 class TestShadowMeasurement:
     """SB-4 M4: /api/shadow — 2026-09-02 검수까지 소비자 0(영구 미렌더)이던 스캐너 측정 표면.
 

@@ -2552,6 +2552,47 @@ def _start_us_core_screen() -> threading.Thread:
     return thread
 
 
+# ══════════════════════════════════════════════════════════════════════════════════════
+# DK-17 국면 포트폴리오 플랜 — 판정 소비(surface market_context) + 공격/안정 배합 플레이북
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 입력이 전부 기영속 파일(surface 스냅샷·candidate·core_screen)이라 네트워크 0·경량이다.
+# 플랜은 당일 파일 덮어쓰기, 판정 원장은 판정 변경 시에만 append(측정 사전 등록·ADVISORY_ONLY).
+_REGIME_PLAN_CHECK_SEC = 600
+
+
+def _run_regime_plan_once(now: datetime | None = None) -> bool:
+    from trade.application.regime_plan_runner import run_regime_plan
+
+    plan = run_regime_plan(_surface_settings(), now=now)
+    return plan.get("status") == "OK"
+
+
+def _regime_plan_loop() -> None:
+    while True:
+        try:
+            _run_regime_plan_once()
+        except Exception as exc:
+            print(f"regime plan slot failed: {exc!r}", file=sys.stderr)
+        time.sleep(_REGIME_PLAN_CHECK_SEC)
+
+
+_regime_plan_thread: threading.Thread | None = None
+
+
+def _start_regime_plan() -> threading.Thread:
+    global _regime_plan_thread
+    if _regime_plan_thread is not None and _regime_plan_thread.is_alive():
+        return _regime_plan_thread
+    thread = threading.Thread(
+        target=_regime_plan_loop,
+        name="desk-regime-plan",
+        daemon=True,
+    )
+    thread.start()
+    _regime_plan_thread = thread
+    return thread
+
+
 def _refresh_us_universe() -> None:
     """미장 검색 유니버스 마스터 일 1회 갱신(SU-1) — keyless(NASDAQ 공개 파일 · KIS/DART 무관).
 
@@ -2659,6 +2700,7 @@ def main() -> int:
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     _start_us_core_screen()  # US-1 SEC 재무 전량 스윕 → 미장 횡단면 스크린(하루 1회 · 주문 0)
+    _start_regime_plan()  # DK-17 국면 배치 플랜(기영속 파일만 조립 · ADVISORY_ONLY · 주문 0)
     _start_watchlist_disclosures()  # 관심종목 OpenDART/SEC 최신 접수 5분 감시 + 중요 원문 캐시
     _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
     _start_public_figure_digest()  # 레이더 공식 원문 실독 → 로컬 LLM 핵심 추출(피드 host 만 · 주문 0)

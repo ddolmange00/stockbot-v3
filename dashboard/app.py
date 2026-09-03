@@ -164,6 +164,7 @@ from trade.shared.paths import (
     index_history_cache_path,
     live_chart_bars_path,
     manual_positions_path,
+    regime_plan_dir,
     resolve_inbox_dir,
     resolve_knowledge_dir,
     resolve_learning_dir,
@@ -189,6 +190,7 @@ from dashboard.observation_reader import ObservationReader
 from dashboard.ops_reader import OpsReader
 from dashboard.portfolio_reader import PortfolioReader
 from dashboard.progress_reader import ProgressReader
+from dashboard.regime_plan_reader import RegimePlanReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
 from dashboard.shadow_reader import ShadowReader
 from dashboard.stock_chart_reader import StockChartReader
@@ -787,6 +789,8 @@ def create_app(
     # SC-2: core(장기 편입) 후보 횡단면 스크린 + forward 측정 직독. producer 는 러너가 아니라
     # one-shot 스크립트(scripts/run_core_screen.py)라 봇 off 에서도 최신 등재일이 그대로 렌더된다.
     core_screen = CoreScreenReader(observe_dir, learning_dir)
+    # DK-17: 국면 배치 플랜 직독(producer = 분석 워커 desk-regime-plan 슬롯 · ADVISORY_ONLY).
+    regime_plan = RegimePlanReader(regime_plan_dir(learning_dir))
     # 증권사 리포트(2026-08-05): owner 가 직접 받은 PDF 를 워커가 파싱해 둔 기록을 직독한다.
     # ``observe_dir`` = 기록 루트(producer 와 같은 해석) · ``inbox_dir`` = owner 원본 드롭 자리
     # (업로드 write 와 '처리 대기' 판정에만 쓴다 — 원문 PDF 는 서빙하지 않는다).
@@ -1180,6 +1184,13 @@ def create_app(
             resolved_us_state_dir, resolved_us_ledger_dir
         )
         return JSONResponse(body)
+
+    @app.get("/api/regime_plan")
+    def regime_plan_state() -> JSONResponse:
+        """DK-17 국면 포트폴리오 플랜 — 판정(국면)·목표 배치(공격/코어/현금)·전이 트리거·
+        선행 포지셔닝 조언 직독. producer = 분석 워커 슬롯(기영속 파일 조립·재계산 0).
+        ADVISORY_ONLY — 이 라우트는 편입 요청·주문을 만들지 않는다. 부재 MISSING·손상 UNREADABLE 정직."""
+        return JSONResponse(regime_plan.state())
 
     @app.get("/api/core_screen")
     def core_screen_state() -> JSONResponse:

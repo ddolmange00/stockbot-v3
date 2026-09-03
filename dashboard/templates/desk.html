@@ -3865,9 +3865,10 @@ function renderBrief(s){
 //   /api/cohort       EOD 축별 net-R
 //   /api/core_screen  SC-2 장기 편입 후보 스크린 + forward 판정(발굴 목록 — 편입 경로 아님)
 //   /api/shadow       스캐너 측정(verdict 직독) — 과필터·태그 lift·채택 적중률 시계열 (SB-4 배선)
-// SNAP(표면 스냅샷)과 달리 이 다섯은 이 화면 전용 캐시다 — 진입 시 1회 + 15초 폴링에서만 갱신한다.
+//   /api/regime_plan  DK-17 국면 배치 플랜 — 판정·목표 배치·전이 트리거·선행 포지셔닝(ADVISORY)
+// SNAP(표면 스냅샷)과 달리 이 여섯은 이 화면 전용 캐시다 — 진입 시 1회 + 15초 폴링에서만 갱신한다.
 // 값이 없으면 카드를 없애지 않고 blankBlock 으로 사유를 표기한다(사유 없는 카드 소멸 금지).
-var _PF=null, _PERF=null, _COH=null, _CS=null, _SHM=null, _pfBusy=false;
+var _PF=null, _PERF=null, _COH=null, _CS=null, _SHM=null, _RPL=null, _pfBusy=false;
 function _pfFetch(url){
   // r.ok 검사(SB-4 티켓): FastAPI 는 5xx 도 JSON 본문을 주므로 .json() 만 보면 오류 봉투가
   // 정상 payload 처럼 카드에 렌더된다 — HTTP 오류는 available:false + 상태·사유로 정직화한다.
@@ -3887,9 +3888,10 @@ function loadPortfolio(){
   if(_pfBusy) return Promise.resolve();
   _pfBusy=true;
   return Promise.all([_pfFetch('/api/portfolio'), _pfFetch('/api/shadow_perf'), _pfFetch('/api/cohort'),
-                      _pfFetch('/api/core_screen'), _pfFetch('/api/shadow')])
+                      _pfFetch('/api/core_screen'), _pfFetch('/api/shadow'), _pfFetch('/api/regime_plan'),
+                      _pfFetch('/api/us/shadow_perf')])
     .then(function(rs){
-      _PF=rs[0]; _PERF=rs[1]; _COH=rs[2]; _CS=rs[3]; _SHM=rs[4]; _pfBusy=false;
+      _PF=rs[0]; _PERF=rs[1]; _COH=rs[2]; _CS=rs[3]; _SHM=rs[4]; _RPL=rs[5]; _US_PERF=rs[6]; _pfBusy=false;
       if(curView==='portfolio' && SNAP) renderPortfolio(SNAP);
       if(curView==='us' && SNAP) renderUs(SNAP);
       if(curView==='auto' && _autoMarket==='US' && SNAP) renderAuto(SNAP);
@@ -5752,6 +5754,134 @@ function pfCohortCard(coh){
     comparison+body+'<p class="note">EOD 코호트 리포트 직독(재계산 0) · 표본부족 셀은 판정 보류 표기 그대로. 소스 '+esc(coh.source_file||'—')+'</p>');
 }
 
+// ── f-1b. 국면 배치 플랜(/api/regime_plan — DK-17·ADVISORY_ONLY·재계산 0) ────
+// owner 계약: 공격(모멘텀)·안정(코어 알파)·현금을 국면이 조절 — 방어형 정적 배분표가 아니다.
+// 판정은 봇의 정본 레짐 엔진 산출(surface market_context)을 소비만 하며, 결측은 사유 그대로.
+var RP_TREND_KO={bull:'강세', sideways:'횡보', bear:'약세'};
+var RP_VOL_KO={calm:'저변동', normal:'보통', elevated:'고변동', panic:'패닉'};
+function pfRegimePlanCard(rp){
+  var title='국면 배치 플랜 — 공격·코어·현금 (ADVISORY)';
+  if(!rp) return cardT('t1',title,'', '<p class="note" style="margin:0">불러오는 중…</p>');
+  var plan=rp.plan;
+  if(!rp.available||!plan){
+    return cardT('t1',title,'',
+      blankBlock({blank_reason:rp.blank_reason||'국면 플랜 미산출.', health:rp.status||'MISSING'},'국면 플랜 없음'));
+  }
+  var reg=plan.regime||{}, tg=plan.targets;
+  var trendKo=RP_TREND_KO[reg.trend_state]||reg.trend_state||'판정 불가';
+  var volKo=RP_VOL_KO[reg.volatility_state]||reg.volatility_state||'미산출';
+  var head='<div class="kpis">'+
+    '<div class="kpi"><div class="label">현재 국면</div><div class="val">'+esc(trendKo)+' · '+esc(volKo)+'</div>'+
+      '<div class="foot">'+esc(reg.composite_regime||'—')+(reg.confidence!=null?' · 확신 '+fmtRate(reg.confidence):'')+'</div></div>'+
+    (tg
+      ? '<div class="kpi"><div class="label">공격(모멘텀)</div><div class="val num">'+fmtNum(tg.attack_pct)+'%</div><div class="foot">스캔 후보 축</div></div>'+
+        '<div class="kpi"><div class="label">코어(펀더 알파)</div><div class="val num">'+fmtNum(tg.core_pct)+'%</div><div class="foot">장기 스크린 축</div></div>'+
+        '<div class="kpi"><div class="label">현금(실탄)</div><div class="val num">'+fmtNum(tg.cash_pct)+'%</div><div class="foot">전환 대기 예산</div></div>'
+      : '<div class="kpi"><div class="label">목표 배치</div><div class="val">—</div><div class="foot">판정 불가 — 직전 플랜 유지</div></div>')+
+    '</div>'+
+    (tg?'<p class="note">'+esc(tg.stance||'')+'</p>':'')+
+    (reg.degrade_note?'<p class="note" style="color:var(--warn)">'+esc(reg.degrade_note)+'</p>':'')+
+    (reg.blank_reason?'<p class="note" style="color:var(--warn)">판정 소스: '+esc(reg.blank_reason)+'</p>':'');
+  var picks=plan.picks||{}, atk=picks.attack||{}, core=picks.core||{};
+  function pickTbl(p, cols, mapRow, blankTitle){
+    var rows=p.rows||[];
+    if(!rows.length) return '<p class="note">'+esc(p.blank_reason||blankTitle)+'</p>';
+    return '<div class="tbl-wrap"><table><thead><tr>'+cols+'</tr></thead><tbody>'+
+      rows.map(mapRow).join('')+'</tbody></table></div>'+
+      (p.asof?'<p class="note">기준 '+esc(p.asof)+'</p>':'');
+  }
+  var picksHtml='<div class="pf-row" style="margin-top:9px">'+
+    '<div><div class="eyebrow" style="margin:0 0 5px">공격 슬리브 — 스캔 상위(모멘텀)</div>'+
+    pickTbl(atk, '<th class="l">종목</th><th>rank</th><th class="l">스캔 태그</th>', function(r){
+      return '<tr><td class="l"><span class="sym">'+esc(r.symbol)+'</span></td><td class="num">'+fmtNum(r.rank)+'</td>'+
+        '<td class="l">'+esc((r.candidate_types||[]).join(', '))+'</td></tr>';
+    }, '공격 픽 없음')+'</div>'+
+    '<div><div class="eyebrow" style="margin:0 0 5px">코어 슬리브 — 장기 스크린 상위(펀더)</div>'+
+    pickTbl(core, '<th class="l">종목</th><th>종합점수</th>', function(r){
+      return '<tr><td class="l"><span class="sym">'+esc(r.symbol)+'</span>'+(r.name?' '+esc(r.name):'')+'</td>'+
+        '<td class="num">'+fmtDec(r.composite_score,1)+'</td></tr>';
+    }, '코어 픽 없음')+'</div></div>';
+  var trig=(plan.triggers||[]).map(function(t){
+    return '<tr><td class="l">'+esc(t.when)+'</td><td class="l">'+esc(t.action)+'</td></tr>';
+  }).join('');
+  var trigHtml=trig
+    ? '<div class="eyebrow" style="margin:10px 0 5px">전이 트리거 — "어떤 상황되면 뭐"</div>'+
+      '<div class="tbl-wrap"><table><thead><tr><th class="l">상황</th><th class="l">목표 배치 변경</th></tr></thead><tbody>'+trig+'</tbody></table></div>'
+    : '';
+  var pe=plan.pre_event||{}, evs=pe.events||[];
+  var peHtml=evs.length
+    ? '<div class="eyebrow" style="margin:10px 0 5px">지표 선행 포지셔닝(D-1 조언)</div>'+
+      evs.map(function(e){
+        return '<div class="ai-note"><div class="k">'+esc(e.event_id||'—')+' · '+esc(fmtKstStamp(e.scheduled_at_utc))+
+          (e.survey_consensus!=null?' · 컨센서스 '+fmtNum(e.survey_consensus):'')+
+          (e.prediction_probability!=null?' · 예측시장 '+fmtRate(e.prediction_probability):'')+'</div>'+
+          '<div class="v">'+esc(e.advice||'')+'</div></div>';
+      }).join('')
+    : '<p class="note">지표 선행 조언 없음 — '+esc(pe.blank_reason||'대상 이벤트 없음')+'.</p>';
+  var meas=plan.measurement||{};
+  return cardT('t1',title, esc(plan.trading_date||''),
+    head+picksHtml+trigHtml+peHtml+
+    '<p class="note">권한 <b>ADVISORY_ONLY</b> — 이 카드는 주문·편입을 만들지 않는다. 배치 prior: '+
+    esc(plan.prior_basis||'')+' · 판정 측정: '+esc(meas.contract||'')+
+    (meas.settlement_blank_reason?' · '+esc(meas.settlement_blank_reason):'')+'</p>');
+}
+
+// ── f-1c. 통합 보유 포지션(국장 봇 + 미장 본장부 + 미장 비교군 — owner 2026-09-03) ──
+// "보유중인 포지션 국장, 미장 합쳐서 볼 수 있게" — 세 원장을 한 카드에, 단 **분리 표기**한다:
+// 비교군(LLM 증분가치 대조 arm)은 봇이 고른 보유가 아니므로 본장부와 절대 합산하지 않는다
+// (실사고: 비교군 RPRX 관리 로그를 본장부 보유로 오인). 소스 = SNAP.positions(국장 shadow book
+// 투영) + /api/us/shadow_perf(open_positions·comparison). 재계산 0 — 원장 값 그대로.
+function pfHoldingsCard(s, usp){
+  var title='보유 포지션 — 통합(국장·미장)';
+  var pos=(s&&s.positions)||{};
+  var krRows=(pos.rows||[]).filter(function(r){ return r&&r.ownership!=='MANUAL_EXTERNAL'; });
+  var krHtml=krRows.length
+    ? '<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th>수량</th><th>평단</th><th>현재가</th><th>R</th><th>스톱</th><th class="l">상태</th></tr></thead><tbody>'+
+      krRows.map(function(r){
+        return '<tr><td class="l"><span class="sym">'+esc(r.symbol)+'</span>'+
+          (nm(r.symbol)!==r.symbol?' '+esc(nm(r.symbol)):'')+'</td>'+
+          '<td class="num">'+fmtNum(r.qty_open)+'</td><td class="num">'+fmtWon(r.actual_avg_entry)+'</td>'+
+          '<td class="num">'+fmtWon(r.current_price)+'</td>'+
+          '<td class="num '+clsOf(r.r_now)+'">'+fmtR(r.r_now)+'</td>'+
+          '<td class="num">'+fmtWon(r.active_sl)+'</td><td class="l">'+esc(r.position_state||'—')+'</td></tr>';
+      }).join('')+'</tbody></table></div>'
+    : '<p class="note">'+esc(pos.blank_reason||'국장 봇 보유 0건.')+'</p>';
+  var usRows=(usp&&usp.open_positions)||[];
+  function usTbl(rows){
+    return '<div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th>수량</th><th>평단</th><th>현재가</th><th>미실현</th><th>R</th><th>스톱</th></tr></thead><tbody>'+
+      rows.map(function(r){
+        return '<tr><td class="l"><span class="sym">'+esc(r.symbol)+'</span></td>'+
+          '<td class="num">'+fmtNum(r.qty)+'</td><td class="num">'+usdText(r.avg_price_usd,2)+'</td>'+
+          '<td class="num">'+usdText(r.last_price_usd,2)+'</td>'+
+          '<td class="num '+clsOf(r.unrealized_usd)+'">'+usdText(r.unrealized_usd)+'</td>'+
+          '<td class="num '+clsOf(r.unrealized_r)+'">'+fmtR(r.unrealized_r)+'</td>'+
+          '<td class="num">'+usdText(r.stop_usd,2)+'</td></tr>';
+      }).join('')+'</tbody></table></div>';
+  }
+  var usHtml=usRows.length ? usTbl(usRows)
+    : '<p class="note">'+esc((usp&&usp.blank_reason)||'미장 본장부(LLM 선택) 보유 0건 — 오늘 LLM 이 고른 진입이 없거나 전량 청산.')+'</p>';
+  var comp=(usp&&usp.comparison)||{};
+  var compHtml=Object.keys(comp).map(function(arm){
+    var a=comp[arm]||{}, rows=a.open_positions||[];
+    if(!rows.length) return '';
+    return '<details style="margin-top:6px"><summary class="note">비교군 '+esc(arm)+' — 보유 '+fmtNum(rows.length)+
+      '건 · 실현 '+usdText(a.realized_net_usd_total)+' <span class="tag" style="padding:0 5px">관측 전용</span></summary>'+
+      usTbl(rows)+'</details>';
+  }).join('');
+  if(compHtml){
+    compHtml='<div class="eyebrow" style="margin:10px 0 5px">미장 비교군(LLM 증분가치 대조 — 봇 보유 아님)</div>'+compHtml+
+      '<p class="note">비교군 = 규칙 적격 후보 전체/비선택군이 들었다면의 반사실 장부. 본장부와 합산 금지 — '+
+      'LLM 선택이 돈을 더 벌었는지 재는 대조군이다.</p>';
+  }
+  var manualN=(((pos.lanes||{}).MANUAL_EXTERNAL||{}).items||[]).length;
+  return cardT('t1',title,'',
+    '<div class="eyebrow" style="margin:0 0 5px">국장 — 봇 섀도우 장부</div>'+krHtml+
+    '<div class="eyebrow" style="margin:10px 0 5px">미장 — 본장부(LLM 선택)</div>'+usHtml+
+    compHtml+
+    '<p class="note">수동(토스) 보유 '+fmtNum(manualN)+'건은 포지션 화면의 MANUAL_EXTERNAL 레인에서 봅니다. '+
+    '전부 섀도우(실주문 0) 원장이며 이 카드는 재계산 없이 원장 값을 그대로 투영합니다.</p>');
+}
+
 // ── f-2. 스캐너 측정(/api/shadow — verdict 리포트 직독·재계산 0) ─────────────
 // SB-4 배선: 이 라우트는 2026-09-02 검수까지 소비자 0(영구 미렌더)이었다. reject_tracker forward
 // verdict(과필터·태그 lift·채택 적중률 시계열)를 그대로 투영한다. 리포트 미산출(EOD verdict 배치
@@ -5883,6 +6013,8 @@ function renderPortfolio(s){
     '<div class="atlas-single" style="padding-bottom:0;border-bottom:1px solid var(--border)">'+pfStrip(pf)+'</div>'+
     '<div class="atlas-single"><div class="pf-stack">'+
       pfCurveCard(pf)+
+      pfHoldingsCard(s, _US_PERF)+
+      pfRegimePlanCard(_RPL)+
       '<div class="pf-row">'+pfTargetsCard(pf)+pfDriftCard(pf)+'</div>'+
       pfUsTargetsCard(pf)+
       '<div class="pf-row">'+pfReviewCard(pf)+pfCoreCard(pf)+'</div>'+

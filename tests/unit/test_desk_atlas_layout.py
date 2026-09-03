@@ -713,6 +713,40 @@ def test_portfolio_wires_scanner_measurement_api() -> None:
         assert key in card, f"스캐너 측정 카드가 {key} 를 읽지 않는다"
 
 
+def test_portfolio_wires_unified_holdings_card() -> None:
+    """F1(owner 2026-09-03): 보유 포지션을 국장·미장 합쳐 한 카드에 — 단 비교군은 '관측 전용'
+    분리 표기(본장부 합산 금지). 국장 = SNAP.positions, 미장 = /api/us/shadow_perf."""
+    loader = _fn("loadPortfolio")
+    assert "_pfFetch('/api/us/shadow_perf')" in loader and "_US_PERF=" in loader
+    assert "pfHoldingsCard(s, _US_PERF)" in _fn("renderPortfolio")
+
+    card = _fn("pfHoldingsCard")
+    for key in ("qty_open", "actual_avg_entry", "r_now", "active_sl",          # 국장 행
+                "avg_price_usd", "unrealized_usd", "unrealized_r", "stop_usd",  # 미장 행
+                "comparison", "관측 전용", "합산 금지", "MANUAL_EXTERNAL"):
+        assert key in card, f"통합 보유 카드가 {key} 를 읽지 않는다"
+    assert "blank_reason" in card  # 보유 0 은 사유와 함께(사유 없는 빈 칸 금지)
+
+
+def test_portfolio_wires_regime_plan_card() -> None:
+    """DK-17: 국면 배치 플랜(/api/regime_plan)을 포트폴리오 화면이 실fetch·실렌더한다.
+
+    owner 계약(공격·안정 배합·모든 국면 대비)이 화면에 그대로 드러나야 한다 — 국면·3슬리브
+    목표·전이 트리거·선행 포지셔닝·ADVISORY_ONLY 각인. 결측은 blankBlock 사유 정직."""
+    loader = _fn("loadPortfolio")
+    assert "_pfFetch('/api/regime_plan')" in loader and "_RPL=" in loader
+    assert "pfRegimePlanCard(_RPL)" in _fn("renderPortfolio")
+
+    card = _fn("pfRegimePlanCard")
+    assert "blankBlock" in card
+    for key in ("trend_state", "volatility_state", "attack_pct", "core_pct", "cash_pct",
+                "triggers", "pre_event", "prediction_probability", "survey_consensus",
+                "ADVISORY_ONLY", "prior_basis", "degrade_note", "settlement_blank_reason"):
+        assert key in card, f"국면 플랜 카드가 {key} 를 읽지 않는다"
+    # "어떤 상황되면 뭐" 트리거 표가 실제로 렌더된다
+    assert "전이 트리거" in card and "지표 선행 포지셔닝" in card
+
+
 def test_us_cross_section_screen_card_consumes_its_own_api_and_stays_honest() -> None:
     """US-1 횡단면 스크린은 생산자·API 만 있고 화면 소비자가 0 이었다(§3-O 생산자→소비자).
 
