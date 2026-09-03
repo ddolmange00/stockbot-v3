@@ -1904,8 +1904,14 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   (`observe_loop.py:2338 _finite_or_zero`) + 기록 dedup 을 "(거래일,심볼) 첫 1건"에서 장중 실측 포함으로
   ⑤빈 candidate_type 의 `recorded_as_identity` → 상류(분류기) 원인 수리.
 - [~] **S4 US 수익성 게이트** — ①②④⑤ 완료(커밋 daf56403 · cost/R 0.35·ATR k 0.5 prior env · 계획 12→7 ·
-  quant-reviewer 검수 진행) · 잔여 = 섹터 캡(데이터 실존·CandidateItem sector 계약 additive → 후속 코더)·러너 gates
-  주입·gaps.detail 노출·scenario_revision v4(S5-③ 후): ①계획 시점 cost/R 하한(왕복 0.50% 가 1R 을 먹는 계획 거부 — 12건 중
+  quant-reviewer 검수 완료 — 항등식·커널 무회귀(200k 차등 퍼즈 mismatch 0)·look-ahead 없음·§E 무위반 확인,
+  accepted = 게이트 판단이 원장·측정·테스트에 미도달(env 미주입·provenance 소실·gaps detail 소실·기본 게이트
+  뮤테이션 미검출)·체결 시점 실현 cost/R 무제한(잠재) → 전부 S4 후속 코더에 배정. **미고지 사실 각인**: k=0.5 에서
+  21계획 중 20건 단일 leg(사다리 사실상 소멸)·leg1-only 체결 리스크 계획 대비 2.00x(총리스크는 1R 이내)·기본 게이트
+  통과 7건 중 6건 여전히 notional cap 바인딩(1R 의 65~93%) — R 배수 성과 측정 시 분모 이질성. 신규 env 4종 =
+  `US_SCAN_SWING_TOP_N`(20)·`US_SCAN_EVENT_TOP_N`(5)·`US_SHADOW_MAX_COST_R`(0.35)·`US_SHADOW_MIN_STOP_ATR`(0.5 —
+  k=1.0 이면 19계획·k=1.5 면 18/21 RISK_BUDGET 바인딩, owner 결정점). 잔여 = 섹터 캡·러너 gates 주입·gaps.detail·
+  scenario_revision v4(S5-③ 후)·`LadderSizing` docstring "normalized" 거짓(tranche_plan.py:307 — lead): ①계획 시점 cost/R 하한(왕복 0.50% 가 1R 을 먹는 계획 거부 — 12건 중
   6건 0.65~1.02) ②섹터/상관 집중 캡(12건 중 9건 단일 팩터) + 1R 예산이 실제 바인딩하도록 notional cap
   과의 우선순위 정리 ③`top_n=25` env 승격 + 스카우트 통과 835 중 적정 폭 실측 ④S02 눌림 시드 기하
   (leg2 < stop 무조건 탈락 43%) 수정 ⑤S01/S04 미발화(전 이력 0) 원인 = U7-a 분봉 생산자 실측.

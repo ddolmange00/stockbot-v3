@@ -305,8 +305,9 @@ class SizingBinding(StrEnum):
 
 @dataclass(frozen=True)
 class LadderSizing:
-    """Solved ladder scalar + which budget bound it. ``weights`` are the normalized per-tranche
-    relative sizes actually used (default equal)."""
+    """Solved ladder scalar + which budget bound it. ``weights`` are the caller's raw per-tranche
+    relative weights exactly as passed in (default equal) — NOT normalized to sum 1
+    (trade_plan.py:734 "합=1 강제 없음"; quant audit 2026-09-03 U-6). Callers must not assume Σ=1."""
 
     base: float
     risk_bound_base: float
