@@ -67,11 +67,11 @@ SECTION_ORDER: tuple[str, ...] = (
 SUPPORTED_MARKETS: tuple[str, ...] = ("KR", "US")
 
 #: ``Position.style_at_entry`` 어휘(``trade/strategy/strategy_spec.py`` ``entry_style_label`` =
-#: eod_flatten 참이면 ``DAY``, 아니면 ``SWING``). 이 값은 원장에는 있으나
-#: (``trade/infra/runtime/shadow_lifecycle.py`` ``_serialize_position``) 표면 행 화이트리스트에는
-#: **아직 없다**(S7 A3 후속 소관) — 그래서 보통 ``UNKNOWN`` 이다. ``DAY`` 로 접지 않는다(모르는 것을
-#: 단타로 강등하면 관리 사다리 해석이 통째로 틀어진다).
-SLEEVES: tuple[str, ...] = ("DAY", "SWING", "UNKNOWN")
+#: eod_flatten 참이면 ``DAY``, 아니면 ``SWING``) + CORE 장부(``candidate_schema.SLEEVES`` 와 동일 어휘).
+#: 표면 행에는 A3(커밋 29f6fbe4)부터 ``style_at_entry``·``sleeve``·``sleeve_source`` 가 실린다 — 이 모듈은
+#: 원본 ``style_at_entry`` 에서 자체 파생한다(표면 ``sleeve_source`` 어휘와는 독립). 부재는 ``UNKNOWN`` —
+#: ``DAY`` 로 접지 않는다(모르는 것을 단타로 강등하면 관리 사다리 해석이 통째로 틀어진다).
+SLEEVES: tuple[str, ...] = ("DAY", "SWING", "CORE", "UNKNOWN")
 SLEEVE_SOURCES: tuple[str, ...] = ("POSITION_STYLE_AT_ENTRY", "MISSING", "UNRECOGNIZED")
 
 BOOK_LANES: tuple[str, ...] = ("MAIN", "COMPARISON_ARM")

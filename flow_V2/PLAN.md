@@ -1867,8 +1867,9 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   결함 봉쇄(커밋 fix(krx)). **owner 액션** = KRX 잠금 해제·env KRX_PW 갱신(내가 못 하는 이유: 계정·env
   소관). 잔여 = 측정 슬롯 이중 로그인(scan_orchestration:640 fail-soft vs live_providers:107 fail-loud)
   단일화 → S8.
-- [x] **S1 체결·청산 가격 진실성(0순위 — 이후 모든 표본의 전제)** — 완료(커밋 2b0fd688 · 4건 실패 재현→수리→락 ·
-  codex/safety-auditor 교차검수 진행) · 실가동 실측은 재기동 승인 후: ①US 장외 관리/청산 게이트 —
+- [x] **S1 체결·청산 가격 진실성(0순위 — 이후 모든 표본의 전제)** — 완료(커밋 2b0fd688 + 교차검수 accepted 6건 후속
+  de596daf: 등록 스냅샷 look-ahead·leg2 팬텀 소비·3상태 seen_above·RUNNER 트레일 마크 가드·영수증 분리·fill 모델 v3;
+  US 측 F1/F2/stale mark/revision 은 S4 후속 코더 진행) · 실가동 실측은 재기동 승인 후: ①US 장외 관리/청산 게이트 —
   `us_shadow_runner` 가 phase≠REGULAR 에 보유 심볼 관리 변이·스톱 체결을 평가하지 않는다(KR SH-10
   `is_kr_manage_session` 파리티; 실사고 PBA 19:17 ET $45.00 vs 당일 저가 $48.44, -8.95R) ②KR 계획가
   체결 정직화 — `shadow_lifecycle.py:2685` `price<=trigger` 를 계획가로 체결하던 것을 US seen_above 와
@@ -1949,7 +1950,11 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   ②화면 3건 — 스캔 종류별 그룹/필터(`desk.html:6376 wlFilterChips` 패턴·`intake_by_playbook` 이미
   surface 도달)·`scan_strategies` 전량 태그·KR `candidate_types`/단타·스윙 점수 컬럼(US 표 선례,
   `surface_export.py:1843` 화이트리스트 3필드 추가) ③US-14 `risk_definition_mismatch` ERROR 상시화 정리.
-- [ ] **S7 owner 신규 요구(정밀 봇)**: (a) **3-슬리브 포트폴리오**(단타/스윙/장투) — DK-17 regime_plan
+- [~] **S7 owner 신규 요구(정밀 봇)** — 설계안 채택(신 enum·신 플랜 파일 0 · DAY/SWING/CORE 매핑 · 관습해 기각 근거 PLAN 본문
+  아래) · 완료 = A1(DK-17 키 경로 d7ca7666)·A2(슬리브 3분할 336bba25)·A5(슬리브 성과 e78af054)·D1(포지션 서술 조립기
+  1b3f3dbc)·A3(표면 투영 29f6fbe4) · 진행 = A4/D3(갭·시드·브리핑 문장)·A7(US 슬리브) · 대기 = A6/D4(데스크 렌더)·D5(LLM
+  overlay, 기본 OFF·owner 승인 시만) · owner 결정 항목 = DAY:SWING 1:2 prior(UNMEASURED_PRIOR 각인)·KR/US 자본 분할(통합
+  NAV 선결)·월 적립 원장 사건(UNSUPPORTED 유지)·슬리브 예산의 사이징 바인딩(ADVISORY_ONLY 유지): (a) **3-슬리브 포트폴리오**(단타/스윙/장투) — DK-17 regime_plan
   의 공격/코어/현금 3슬리브를 지평 3슬리브로 재정의(이원화 금지·같은 플랜 파일), 슬리브별 예산·회전
   목표·국면별 tilt, 월 적립 시나리오(owner "매달 꾸준히") (b) **꿀종목 선별층** — family_scores 입력을
   결정론 confluence(screener hit 수·candidate_types 수·support_zone_count·섹터 RS)로 채워 A/B/C 후보
@@ -1975,8 +1980,9 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   아카이브 2차 · Open API probe 9/2 KOSPI 943·KOSDAQ 1,822행) · S8-c(측정 도구 4종+리플레이 아카이브 단일 경로·
   PENDING 정직·analyze_stock 공매도 UNSUPPORTED) 코더 완료·lead 통합 검증 대기 · S8-a(라이브 봉 경로 KIS 승격·멤버십
   SSOT·RS/팩터 provider 유니버스 주입) 진행 · S8-d(EOD 래퍼 --bars-archive 배선·resim/entry_selection·probe 삭제)
-  진행 · **a/b 커밋 a07e0c8d · c 커밋 3cbdac8a** · 최종 purge(krx_session·probe_krx_auth·pyproject pykrx·containment 테스트
-  반전)는 S8-d 후 lead 일괄: 유니버스 종목기본정보·일별매매(OHLCV·시총)·지수는 Open API
+  완료(커밋 daff3198 — EOD 래퍼·resim/entry_selection --bars-archive·probe 삭제·overfitting 테스트 키 정정) · **a/b 커밋
+  a07e0c8d · c 커밋 3cbdac8a** · 최종 purge(krx_session·probe_krx_auth·krx_short_interest·krx_sector pykrx 폴백·bar_provider
+  캘린더 기본값·pyproject pykrx·containment 반전·run_experiment/run_stock_lab 아카이브 배선) 코더 진행: 유니버스 종목기본정보·일별매매(OHLCV·시총)·지수는 Open API
   (`krx_openapi_client` 확장·owner 전서비스 구독) 로 1차 소스 전환, MDC 로그인은 공매도 잔고만 잔류
   (Open API 미제공 실측 2026-09-03). `membership_as_of` 후보 파일·화면 노출(현 8/28 동결이 OK/LIVE/
   coverage 1.0 으로 위장) + 공매도 provider None 무로그 → 사유 health.
