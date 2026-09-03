@@ -314,3 +314,47 @@ def test_up_and_down_thresholds_are_symmetric(tmp_path):
     assert pytest.approx(1.31) == _KR_DAILY_LIMIT_UP_RATIO
     assert pytest.approx(0.69) == _KR_DAILY_LIMIT_DOWN_RATIO
     assert pytest.approx(1.0 - _KR_DAILY_LIMIT_DOWN_RATIO) == _KR_DAILY_LIMIT_UP_RATIO - 1.0
+
+
+# --------------------------------------------------------------------------- #
+# 기본 소스 체인 통합 (DK-18 S8-b) — 로그인 없이 Open API·아카이브만
+# --------------------------------------------------------------------------- #
+
+def test_source_stale_day_is_not_frozen_as_an_empty_trading_day(tmp_path, monkeypatch):
+    """발행 전 하루는 캐시되지 않아야 한다 — 빈 파일로 굳으면 그날이 영구히 사라진다."""
+    from trade.observe.providers import krx_ohlcv
+
+    monkeypatch.setattr(krx_ohlcv, "_config", krx_ohlcv.DailySourceConfig(
+        openapi_key="SECRET", get_json=lambda url, params, headers: {"OutBlock_1": []}
+    ))
+    monkeypatch.setattr(krx_ohlcv, "_archive", None)
+    monkeypatch.setattr(
+        krx_ohlcv, "_archive_source",
+        lambda: (_ for _ in ()).throw(RuntimeError("archive absent in this test")),
+    )
+    cache = MarketOhlcvCache(tmp_path, ("KOSPI", "KOSDAQ"))
+
+    fetched = cache.warm(["20260902"])  # 수요일 = 개장일
+
+    assert fetched == 0
+    assert not (tmp_path / "KR_20260902.json").exists()
+
+
+def test_confirmed_non_trading_day_is_cached_empty_without_network(tmp_path, monkeypatch):
+    """주말은 캘린더가 확정하는 사실이라 소스를 부르지 않고 빈 캐시로 굳힌다(재fetch 방지)."""
+    from trade.observe.providers import krx_ohlcv
+
+    def explode(*args, **kwargs):
+        raise AssertionError("network touched on a confirmed non-trading day")
+
+    monkeypatch.setattr(krx_ohlcv, "_config", krx_ohlcv.DailySourceConfig(
+        openapi_key="SECRET", get_json=explode
+    ))
+    monkeypatch.setattr(krx_ohlcv, "_archive_source", explode)
+    cache = MarketOhlcvCache(tmp_path, ("KOSPI", "KOSDAQ"))
+
+    fetched = cache.warm(["20260905"])  # 토요일
+
+    assert fetched == 1
+    assert (tmp_path / "KR_20260905.json").exists()
+    assert cache.history_fetch("20260101", "20261231", "005930") == ()

@@ -146,3 +146,106 @@ def test_news_provider_injects_master_name_fn(tmp_path):
 
     assert provider is not None
     assert provider._resolve_name("005930") == "삼성전자"
+
+
+# --------------------------------------------------------------------------- #
+# DK-18 S8-a: KRX MDC 이탈 — 일봉 provider 조립이 KIS 로 완결된다
+#
+# owner 결정(2026-09-03) "krx 완전히 빼고 … kis 로 대체" + KRX 계정 CD007 잠금.
+# 여기서 잠그는 것: ①KRX 로그인이 불가능한 상태에서도 조립이 성공한다 ②로그인 호출이 0 이다
+# ③멤버십 as-of 가 provider 이름과 evidence 에 실려 나간다(구 구현은 로그 1줄이 유일한 흔적).
+# --------------------------------------------------------------------------- #
+
+def _write_value_master(state_dir, asof: str, codes=("005930", "000660")):
+    import json
+
+    path = kis_value_master_cache_path(state_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({
+            "version": 1,
+            "fetched_at_utc": "2026-09-03T00:00:00+00:00",
+            "asof": asof,
+            "rows": {
+                code: [f"종목{code}", "KOSPI", 2500, "20260630", 6,
+                       None, None, None, None, None, None, []]
+                for code in codes
+            },
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return path
+
+
+class _MasterStubClient:
+    """KisReadOnlyClient.query 대역 — 조립만 검증하므로 스윕은 유발하지 않는다."""
+
+    def __init__(self) -> None:
+        import types
+
+        self.config = types.SimpleNamespace(
+            tr_ids=types.SimpleNamespace(
+                daily_chart="FHKST03010100", index_chart="FHKUP03500100"
+            )
+        )
+        self.calls: list[str] = []
+
+    def query(self, *, tr_id, path, params):
+        del path, params
+        self.calls.append(tr_id)
+        return {}
+
+
+def test_live_provider_assembles_with_krx_locked_and_never_logs_in(tmp_path, monkeypatch):
+    from trade.observe.providers import krx_session
+
+    logins: list[object] = []
+    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
+    # 마스터 재다운로드는 이 테스트 범위 밖(네트워크 0) — 이미 놓아둔 캐시를 쓰게 한다.
+    monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda *_a, **_kw: None)
+
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    _write_value_master(tmp_path, "20260903")
+    client = _MasterStubClient()
+
+    provider = lp.build_live_provider(
+        settings, "KR", client=client, today_yyyymmdd="20260903"
+    )
+
+    assert logins == []                                        # KRX 로그인 호출 0
+    assert provider.name == "kis_daily@membership=20260903"     # as-of 가 provider 이름에 각인
+    assert client.calls == []                                   # 조립만으로 스윕을 유발하지 않는다
+
+    evidence = provider.source_evidence()
+    assert evidence.source == "kis_value_master_membership"
+    assert evidence.revision == "membership:20260903:2"
+    assert evidence.as_of == "2026-09-03T00:00:00+09:00"
+
+
+def test_live_provider_marks_stale_membership_instead_of_pretending_fresh(tmp_path, monkeypatch):
+    """멤버십이 오늘자가 아니면 STALE + 사유 — 신규상장 누락이 OK 로 위장되던 사고의 회귀 락."""
+    from trade.shared.contracts.instrument_evidence import EvidenceHealth
+
+    monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda *_a, **_kw: None)
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    _write_value_master(tmp_path, "20260828")
+
+    provider = lp.build_live_provider(
+        settings, "KR", client=_MasterStubClient(), today_yyyymmdd="20260903"
+    )
+    evidence = provider.source_evidence()
+
+    assert provider.name == "kis_daily@membership=20260828"
+    assert evidence.health is EvidenceHealth.STALE
+    assert evidence.error_code == "MEMBERSHIP_STALE"
+    assert "20260828" in (evidence.blank_reason or "")
+
+
+def test_live_provider_without_kis_credentials_fails_loud(tmp_path, monkeypatch):
+    """KIS 자격증명 부재 = 빈 스캔 날조가 아니라 KisConfigError(원칙 D)."""
+    import pytest
+    from trade.shared.kis.config import KisConfigError
+
+    monkeypatch.setattr(lp, "_shared_quote_client_or_none", lambda _s: None)
+    with pytest.raises(KisConfigError):
+        lp.build_live_provider(Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"), "KR")

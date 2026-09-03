@@ -1,75 +1,34 @@
 """시총 universe 빌더 테스트 (Phase 1-B L1).
 
-라이브 컬럼 실측 확정(2026-05-31 authed probe):
-['종가','시가총액','거래량','거래대금','상장주식수'], index=티커.
+**소스 교체(DK-18 S8-a · 2026-09-03)**: 구 소스는 pykrx ``get_market_cap_by_ticker``
+(KRX MDC 로그인 필수)의 한글 컬럼 프레임이었다. owner 결정으로 KRX 를 라이브 경로에서 빼고
+KIS 파생 로컬 소스 2개(밸류 마스터 = 멤버십·시총 · per-date 일봉 캐시 = 종가·거래량)의 조인으로
+바꿨다. 그래서 프레임 파서 테스트가 사라지고 **조인·정직성 계약** 테스트가 그 자리를 대신한다.
 
-분기 테이블(원칙 H): 매핑/필수컬럼/빈/임계값 경계/비유한 제외/래퍼/e2e.
+분기 테이블(원칙 H): predicate 경계 / 비유한 제외 / 조인 성공 / 마스터 부재 / 봉 결손 /
+submarket 분리 / turnover 계보 / 메모이즈.
 """
 from __future__ import annotations
 
-import pandas as pd
-import pytest
+import json
+import math
+from pathlib import Path
+
 from trade.observe.providers.krx_universe import (
     KR_MIN_MARKET_CAP_KRW,
     KR_MIN_TURNOVER_KRW,
-    KrxUniverseParseError,
+    TURNOVER_SOURCE_BAR,
     UniverseParams,
     UniverseRow,
+    build_universe_fetch,
+    fetch_kis_universe_rows,
     fetch_universe,
     filter_universe_rows,
-    parse_market_cap_frame,
     passes_kr_universe,
 )
 
 _BIG_MCAP = KR_MIN_MARKET_CAP_KRW * 2
 _BIG_TURNOVER = KR_MIN_TURNOVER_KRW * 2
-
-
-def _frame(rows: list[tuple[str, float, float, float, float, float]]) -> pd.DataFrame:
-    """rows = [(ticker, 종가, 시가총액, 거래량, 거래대금, 상장주식수)]."""
-    return pd.DataFrame(
-        {
-            "종가": [r[1] for r in rows],
-            "시가총액": [r[2] for r in rows],
-            "거래량": [r[3] for r in rows],
-            "거래대금": [r[4] for r in rows],
-            "상장주식수": [r[5] for r in rows],
-        },
-        index=[r[0] for r in rows],
-    )
-
-
-# ── parser ────────────────────────────────────────────────────────────────
-def test_parse_maps_columns():
-    df = _frame([("005930", 55000.0, _BIG_MCAP, 1000.0, _BIG_TURNOVER, 5_900_000.0)])
-    rows = parse_market_cap_frame(df)
-    assert len(rows) == 1
-    r = rows[0]
-    assert r.ticker == "005930"
-    assert r.close == 55000.0
-    assert r.market_cap_krw == _BIG_MCAP
-    assert r.turnover_krw == _BIG_TURNOVER
-    assert r.volume == 1000.0
-    assert r.shares == 5_900_000.0
-
-
-def test_parse_missing_column_raises():
-    df = _frame([("005930", 1.0, 1.0, 1.0, 1.0, 1.0)]).drop(columns=["시가총액"])
-    with pytest.raises(KrxUniverseParseError):
-        parse_market_cap_frame(df)
-
-
-def test_parse_empty_returns_empty():
-    assert parse_market_cap_frame(pd.DataFrame()) == []
-
-
-def test_parse_preserves_nan():
-    df = _frame([("000001", float("nan"), _BIG_MCAP, 0.0, 0.0, 100.0)])
-    rows = parse_market_cap_frame(df)
-    assert rows[0].turnover_krw == 0.0
-    import math
-
-    assert math.isnan(rows[0].close)
 
 
 # ── predicate / filter ──────────────────────────────────────────────────────
@@ -90,9 +49,8 @@ def test_fails_low_turnover():
 
 
 def test_price_no_longer_gates():
-    # 가격필터 폐지(owner 2026-07-14): 저가(499)·고가(500,001) 전부 통과 — 시총/거래대금만 게이트.
-    assert passes_kr_universe(market_cap_krw=_BIG_MCAP, turnover_krw=_BIG_TURNOVER)  # 가격 무관
-    # (predicate 는 이제 close 를 받지 않는다 — 가격은 eligibility 축이 아님)
+    # 가격필터 폐지(owner 2026-07-14): predicate 는 close 를 받지 않는다 — 시총/거래대금만 게이트.
+    assert passes_kr_universe(market_cap_krw=_BIG_MCAP, turnover_krw=_BIG_TURNOVER)
 
 
 def test_nan_market_cap_excluded():
@@ -103,7 +61,7 @@ def test_filter_rows_excludes_failing():
     rows = [
         UniverseRow("BIG", 10000.0, _BIG_MCAP, _BIG_TURNOVER),  # pass
         UniverseRow("SMALL", 10000.0, 1_000.0, _BIG_TURNOVER),  # 시총 미달
-        UniverseRow("PENNY", 100.0, _BIG_MCAP, _BIG_TURNOVER),  # 저가지만 시총/거래대금 충족 → 통과(가격필터 폐지)
+        UniverseRow("PENNY", 100.0, _BIG_MCAP, _BIG_TURNOVER),  # 저가지만 통과(가격필터 폐지)
         UniverseRow("ILLIQ", 10000.0, _BIG_MCAP, 1_000.0),  # 거래대금 미달
     ]
     kept = filter_universe_rows(rows)
@@ -117,29 +75,125 @@ def test_filter_custom_params_loosens():
     assert len(filter_universe_rows(rows, loose)) == 1
 
 
-# ── fetch wrapper ───────────────────────────────────────────────────────────
-def test_fetch_universe_injected():
+# ── KIS 조인 어댑터 ──────────────────────────────────────────────────────────
+_DATE = "20260902"
+
+
+def _write_master(state_dir: Path, rows: dict[str, tuple[str, int]]) -> None:
+    """rows = {code: (market, market_cap_100m)}."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "kis_value_master.json").write_text(
+        json.dumps({
+            "version": 1,
+            "fetched_at_utc": "2026-09-02T21:31:00+00:00",
+            "asof": _DATE,
+            "rows": {
+                code: [f"종목{code}", market, mcap, "20260630", 6,
+                       None, None, None, None, None, None, []]
+                for code, (market, mcap) in rows.items()
+            },
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def _write_bars(state_dir: Path, date: str, bars: dict[str, list[float]]) -> None:
+    d = state_dir / "market_ohlcv_history"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"KR_{date}.json").write_text(
+        json.dumps({"version": 1, "bars": bars}), encoding="utf-8"
+    )
+
+
+def test_join_builds_rows_from_master_and_bar_cache(tmp_path: Path):
+    state = tmp_path / "state"
+    _write_master(state, {"005930": ("KOSPI", 5_000_000), "000660": ("KOSPI", 2_000_000)})
+    _write_bars(state, _DATE, {
+        "005930": [69000, 70500, 68800, 70000, 12_000_000],
+        "000660": [199000, 201000, 198000, 200000, 3_000_000],
+    })
+
+    rows = fetch_kis_universe_rows(_DATE, "KOSPI", state_dir=state)
+
+    by_ticker = {r.ticker: r for r in rows}
+    assert set(by_ticker) == {"005930", "000660"}
+    samsung = by_ticker["005930"]
+    assert samsung.close == 70000
+    assert samsung.volume == 12_000_000
+    assert samsung.market_cap_krw == 5_000_000 * 100_000_000  # 억원 → KRW
+    assert samsung.turnover_krw == 70000 * 12_000_000         # close x volume 재계산
+    assert samsung.turnover_source == TURNOVER_SOURCE_BAR     # 계보 각인(공식 체결대금 아님)
+    assert math.isnan(samsung.shares)                         # 마스터 미영속 — 역산 금지
+
+
+def test_submarkets_stay_separated(tmp_path: Path):
+    # RS/factor 는 서브마켓별로 부르고 한쪽이 비면 cross-section 을 통째로 버린다 — 분리 유지.
+    state = tmp_path / "state"
+    _write_master(state, {"005930": ("KOSPI", 5_000_000), "247540": ("KOSDAQ", 900_000)})
+    _write_bars(state, _DATE, {
+        "005930": [69000, 70500, 68800, 70000, 12_000_000],
+        "247540": [300000, 305000, 299000, 302000, 500_000],
+    })
+
+    assert [r.ticker for r in fetch_kis_universe_rows(_DATE, "KOSPI", state_dir=state)] == ["005930"]
+    assert [r.ticker for r in fetch_kis_universe_rows(_DATE, "KOSDAQ", state_dir=state)] == ["247540"]
+
+
+def test_missing_value_master_returns_empty_not_fabricated(tmp_path: Path):
+    state = tmp_path / "state"
+    _write_bars(state, _DATE, {"005930": [69000, 70500, 68800, 70000, 12_000_000]})
+    assert fetch_kis_universe_rows(_DATE, "KOSPI", state_dir=state) == []
+
+
+def test_missing_bar_snapshot_does_not_substitute_another_date(tmp_path: Path):
+    """날짜 파일이 없으면 빈 결과 — 다른 날짜 봉으로 turnover 를 만들면 조용한 오염이다."""
+    state = tmp_path / "state"
+    _write_master(state, {"005930": ("KOSPI", 5_000_000)})
+    _write_bars(state, "20260901", {"005930": [69000, 70500, 68800, 70000, 12_000_000]})
+
+    assert fetch_kis_universe_rows(_DATE, "KOSPI", state_dir=state) == []
+
+
+def test_symbol_missing_from_one_side_is_dropped(tmp_path: Path):
+    state = tmp_path / "state"
+    _write_master(state, {"005930": ("KOSPI", 5_000_000), "000660": ("KOSPI", 2_000_000)})
+    _write_bars(state, _DATE, {"005930": [69000, 70500, 68800, 70000, 12_000_000]})
+
+    rows = fetch_kis_universe_rows(_DATE, "KOSPI", state_dir=state)
+    assert [r.ticker for r in rows] == ["005930"]  # 봉 없는 000660 은 제외
+
+
+def test_unsupported_submarket_is_empty(tmp_path: Path):
+    state = tmp_path / "state"
+    _write_master(state, {"005930": ("KOSPI", 5_000_000)})
+    _write_bars(state, _DATE, {"005930": [69000, 70500, 68800, 70000, 12_000_000]})
+    assert fetch_kis_universe_rows(_DATE, "NASDAQ", state_dir=state) == []
+
+
+# ── fetch wrapper / 메모이즈 ─────────────────────────────────────────────────
+def test_fetch_universe_injected_rows():
     captured = {}
 
     def fake(date, market):
         captured["args"] = (date, market)
-        return _frame([("005930", 55000.0, _BIG_MCAP, 1000.0, _BIG_TURNOVER, 5_900_000.0)])
+        return [UniverseRow("005930", 55000.0, _BIG_MCAP, _BIG_TURNOVER)]
 
     rows = fetch_universe("20250523", "KOSPI", fetch_fn=fake)
     assert captured["args"] == ("20250523", "KOSPI")
     assert rows[0].ticker == "005930"
 
 
-def test_fetch_empty_returns_empty():
-    rows = fetch_universe("20250523", "KOSPI", fetch_fn=lambda *_: pd.DataFrame())
-    assert rows == []
+def test_build_universe_fetch_memoizes_per_date_and_submarket(tmp_path: Path):
+    """RS·factor 가 같은 인스턴스를 공유하면 (date, submarket) 당 조달 1회여야 한다."""
+    state = tmp_path / "state"
+    _write_master(state, {"005930": ("KOSPI", 5_000_000)})
+    _write_bars(state, _DATE, {"005930": [69000, 70500, 68800, 70000, 12_000_000]})
 
+    fetch = build_universe_fetch(state)
+    first = fetch(_DATE, "KOSPI")
+    # 캐시 파일을 지워도 같은 인스턴스는 같은 결과를 준다(= 두 번째 디스크 조달이 없었다).
+    (state / "market_ohlcv_history" / f"KR_{_DATE}.json").unlink()
+    second = fetch(_DATE, "KOSPI")
 
-def test_end_to_end_fetch_then_filter():
-    df = _frame([
-        ("BIG", 10000.0, _BIG_MCAP, 1000.0, _BIG_TURNOVER, 5_000_000.0),
-        ("PENNY", 100.0, _BIG_MCAP, 1000.0, _BIG_TURNOVER, 5_000_000.0),  # 저가·시총/거래대금 충족 → 통과
-    ])
-    rows = fetch_universe("x", "KOSPI", fetch_fn=lambda *_: df)
-    kept = filter_universe_rows(rows)
-    assert [r.ticker for r in kept] == ["BIG", "PENNY"]
+    assert first is second
+    assert [r.ticker for r in second] == ["005930"]

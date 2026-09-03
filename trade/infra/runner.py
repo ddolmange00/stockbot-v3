@@ -200,26 +200,23 @@ def _shadow_nominal_equity_or_none(settings: Settings) -> float | None:
 
 
 def _prepare_scan_dependencies(settings: Settings) -> None:
-    """Load/authenticate pykrx on the main thread before worker threads can import it."""
-    from trade.observe.providers.krx_session import KrxAuthError, authenticate_krx
+    """스캔 스레드가 쓸 KR 거래일 캘린더를 main 스레드에서 1회 확인한다(네트워크 0).
 
-    try:
-        authenticate_krx(settings)
-    except KrxAuthError as exc:
-        log.warning("runner_krx_mdc_login_failed", extra={"error": str(exc)})
-    try:
-        # Importing pykrx from the scan and observe threads concurrently can raise
-        # importlib's _DeadlockError because its modules cross-import each other.
-        # Complete that module graph while runner.main is still single-threaded.
-        from pykrx import stock as _pykrx_stock
+    DK-18 S8-a(2026-09-03): 구 구현은 ⑴``authenticate_krx``(KRX MDC 로그인)와 ⑵pykrx 모듈
+    그래프 선로드(스캔·관측 스레드가 동시에 import 하면 ``_DeadlockError``)를 했다. owner
+    결정으로 라이브 스캔의 KRX 의존을 제거해 둘 다 무의미해졌다 — 로그인은 계정 잠금(CD007)으로
+    영구 실패하고, 스캔 경로는 더 이상 pykrx 를 import 하지 않는다.
 
-        _calendar_api = _pykrx_stock.get_index_ohlcv_by_date
-    except Exception as exc:
-        # KRX powers enrichment/scans; a dependency failure must stay loud but must
-        # not prevent the read-only observe loop from protecting Shadow positions.
+    남은 선행 준비 = **KR 휴장 캘린더**(XKRX 로컬 세션 테이블 · ``exchange_calendars``). 이것도
+    여러 스레드가 처음 만들 때 무거운 테이블을 각자 만들므로 main 스레드에서 1회 워밍한다.
+    실패는 fail-soft(요일 폴백) — 관측 루프가 Shadow 포지션을 보호하는 것을 막지 않는다.
+    """
+    del settings  # 캘린더 워밍은 설정을 읽지 않는다(로컬 패키지 데이터)
+    calendar = xkrx_calendar_or_none()
+    if calendar is None:
         log.warning(
-            "runner_pykrx_prepare_failed",
-            extra={"error": f"{type(exc).__name__}: {exc}"},
+            "runner_kr_calendar_unavailable",
+            extra={"detail": "XKRX 캘린더 구성 실패 — 절전·세션 판정이 요일 폴백으로 강등된다"},
         )
 
 

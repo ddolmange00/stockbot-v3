@@ -105,16 +105,25 @@ def test_watch_universe_below_trade_floor_but_positive():
     assert 0 < WATCH_UNIVERSE.min_turnover < KR_MIN_TURNOVER_KRW
 
 
-def test_build_live_provider_requires_krx_auth():
-    """라이브 provider는 KRX authed 세션 선행 — creds 없는 Settings면 KrxAuthError(fail-loud).
+def test_build_live_provider_requires_kis_client_and_never_logs_into_krx(monkeypatch):
+    """DK-18 S8-a: 라이브 provider 의 전제는 **KIS quote client** 다(KRX 로그인 아님).
 
-    A-1: build_live_provider가 NotImplementedError stub → KRX provider 배선으로 전환됨.
-    빈 스캔 dangling 대신, 인증 실패를 명시적으로 표면화(자격증명 미누출).
+    구 계약은 ``KrxAuthError``(KRX MDC 로그인 실패)였다. owner 결정(2026-09-03)으로 KRX 를
+    라이브 경로에서 빼면서 전제가 뒤집혔다 — 자격증명 부재는 KisConfigError 로 fail-loud 하고,
+    **KRX 로그인 함수는 단 한 번도 불리지 않는다**(회귀 락: import 자체가 사라졌는지 확인).
     """
-    from trade.observe.providers.krx_session import KrxAuthError
+    import trade.observe.orchestration.live_providers as lp
+    from trade.observe.providers import krx_session
+    from trade.shared.kis.config import KisConfigError
 
-    with pytest.raises(KrxAuthError):
+    logins: list[object] = []
+    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
+
+    with pytest.raises(KisConfigError):
         build_live_provider(Settings({}, "test"))
+
+    assert logins == []                      # 로그인 호출 0
+    assert not hasattr(lp, "authenticate_krx")  # 모듈에 KRX 로그인 배선 자체가 없다
 
 
 def test_execute_live_scan_nxt_fails_fast_before_provider_build(tmp_path: Path):
@@ -850,75 +859,53 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
     assert report is not None
 
 
-def test_krx_first_selector_does_not_build_kis_when_krx_is_healthy():
+def test_daily_provider_probe_returns_anchor_and_validates_bulk_once():
+    """DK-18 S8-a: KRX-first probe/failover 소멸 — anchor 조회 + bulk 검증 1회만 남는다."""
     import trade.infra.scan_orchestration as sr
 
-    class _Healthy:
-        latest_completed_date = "2026-07-17"
+    probes: list[int] = []
 
-    calls = []
-    _provider, latest = sr._select_daily_provider(
-        _Healthy(), lambda exc: calls.append(exc)
-    )
+    class _Kis:
+        name = "kis_daily@membership=20260903"
+        capabilities = frozenset({"daily_bars"})
+        latest_completed_date = "2026-09-02"
 
-    assert latest == "2026-07-17"
-    assert calls == []
+        def probe_latest_snapshot(self):
+            probes.append(1)
+
+    assert sr._probe_daily_provider(_Kis()) == "2026-09-02"
+    assert probes == [1]
 
 
-def test_krx_first_selector_switches_provider_on_any_krx_exception():
+def test_daily_provider_probe_fails_loud_instead_of_swapping_source():
+    """갈아탈 두 번째 소스가 없으므로 degenerate universe 를 조용히 통과시키지 않는다.
+
+    구 구현은 어떤 예외든 삼키고 KIS 폴백으로 교체했다. 이제 KIS 가 유일 소스라 예외를 삼키면
+    "잘못된 거래일/대량 fetch 실패"가 그대로 후보 파일이 된다 — fail-loud 가 맞다(원칙 D).
+    """
     import trade.infra.scan_orchestration as sr
 
     class _Broken:
-        @property
-        def latest_completed_date(self):
-            raise KeyError("지수명")
-
-    class _Fallback:
-        name = "krx_kis_fallback"
-        capabilities = frozenset()
-        latest_completed_date = "2026-07-17"
-
-    seen = []
-    provider, latest = sr._select_daily_provider(
-        _Broken(), lambda exc: seen.append(exc) or _Fallback()
-    )
-
-    assert provider.name == "krx_kis_fallback"
-    assert latest == "2026-07-17"
-    assert isinstance(seen[0], KeyError)
-
-
-def test_krx_first_selector_switches_if_bulk_universe_fails_after_calendar_probe():
-    import trade.infra.scan_orchestration as sr
-
-    class _CalendarOnlyKrx:
-        name = "krx"
+        name = "kis_daily"
         capabilities = frozenset({"daily_bars"})
-        latest_completed_date = "2026-07-17"
+        latest_completed_date = "2026-09-02"
 
         def probe_latest_snapshot(self):
-            raise KeyError("컬럼 없음")
+            raise RuntimeError("최신 완료세션 유효종목 12 < 500")
 
-        def get_universe_bars(self, market, trading_date):
-            raise AssertionError("bulk scan must not reach broken KRX after the assembly probe")
+    with pytest.raises(RuntimeError, match="유효종목"):
+        sr._probe_daily_provider(_Broken())
 
-    class _Fallback:
-        name = "krx_kis_fallback"
-        capabilities = frozenset({"daily_bars"})
-        latest_completed_date = "2026-07-18"
 
-        def get_universe_bars(self, market, trading_date):
-            return {"RECOVERED": object()}
+def test_daily_provider_probe_tolerates_providers_without_probe_seam():
+    import trade.infra.scan_orchestration as sr
 
-    seen = []
-    provider, latest = sr._select_daily_provider(
-        _CalendarOnlyKrx(), lambda exc: seen.append(exc) or _Fallback()
-    )
+    class _NoProbe:
+        name = "stub"
+        capabilities = frozenset()
+        latest_completed_date = None
 
-    assert latest == "2026-07-18"
-    assert set(provider.get_universe_bars("KR", "2026-07-20")) == {"RECOVERED"}
-    assert provider.name == "krx_kis_fallback"
-    assert isinstance(seen[0], KeyError)
+    assert sr._probe_daily_provider(_NoProbe()) is None
 
 
 def test_sector_rs_assembly_is_fail_soft_for_unexpected_pykrx_exception():
@@ -932,69 +919,21 @@ def test_sector_rs_assembly_is_fail_soft_for_unexpected_pykrx_exception():
     ) is None
 
 
-def test_execute_live_scan_survives_krx_calendar_and_sector_pykrx_failures(
+def test_execute_live_scan_stamps_kis_membership_asof_in_candidate_file(
     tmp_path: Path, monkeypatch
 ):
+    """DK-18 S8-a: 후보 파일의 ``data_quality.provider`` 가 **멤버십 as-of 를 들고 있어야** 한다.
+
+    구 구현은 membership_as_of 가 로그 1줄뿐이라, 멤버십이 20260828 에 동결된 채로도 파일에는
+    coverage 1.0·``data_quality=OK``·``provider=krx_kis_fallback`` 만 남았다(신규상장 누락·폐지
+    잔존이 위장됨). 이제 파일만 봐도 as-of 가 보인다.
+    """
     import trade.infra.scan_orchestration as sr
 
-    settings = Settings(
-        {"DATA_OBSERVE_DIR": str(tmp_path / "observe"), "DATA_STATE_DIR": str(tmp_path / "state")},
-        "test",
-    )
+    settings = _isolated_settings(tmp_path)
 
-    class _BrokenKrx:
-        name = "krx"
-        capabilities = frozenset({"daily_bars", "daily_history"})
-
-        @property
-        def latest_completed_date(self):
-            raise KeyError("지수명")
-
-    class _Fallback:
-        name = "krx_kis_fallback"
-        capabilities = frozenset({"daily_bars", "daily_history"})
-        latest_completed_date = "2026-07-17"
-
-        def get_universe_bars(self, market, trading_date):
-            return {"005930": _bar("005930", trading_date="2026-07-17")}
-
-        def get_daily_history(self, symbol, trading_date):
-            return None
-
-    fake_client = object()
-    seen = []
-    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _BrokenKrx())
-    monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: fake_client)
-    monkeypatch.setattr(
-        sr,
-        "build_kis_fallback_provider",
-        lambda _s, **kwargs: seen.append(kwargs) or _Fallback(),
-    )
-    monkeypatch.setattr(
-        sr, "build_sector_rs_provider", lambda *_a, **_kw: (_ for _ in ()).throw(KeyError("지수명"))
-    )
-    monkeypatch.setattr(sr, "build_news_provider", lambda _s: None)
-    monkeypatch.setattr(sr, "build_status_provider", lambda *_a, **_kw: None)
-
-    report = sr.execute_live_scan(settings, capture_rejects=False, now_iso="2026-07-20T01:00:00+00:00")
-
-    assert report.path is not None
-    payload = read_json(report.path)
-    assert payload["data_quality"]["provider"] == "krx_kis_fallback"
-    assert seen[0]["client"] is fake_client
-    assert isinstance(seen[0]["cause"], KeyError)
-
-
-def test_late_bulk_failover_uses_fallback_anchor_for_data_quality(tmp_path: Path, monkeypatch):
-    import trade.infra.scan_orchestration as sr
-
-    settings = Settings(
-        {"DATA_OBSERVE_DIR": str(tmp_path / "observe"), "DATA_STATE_DIR": str(tmp_path / "state")},
-        "test",
-    )
-
-    class _LateBrokenKrx:
-        name = "krx"
+    class _Kis:
+        name = "kis_daily@membership=20260903"
         capabilities = frozenset({"daily_bars", "daily_history"})
         latest_completed_date = "2026-07-17"
 
@@ -1002,23 +941,24 @@ def test_late_bulk_failover_uses_fallback_anchor_for_data_quality(tmp_path: Path
             return None
 
         def get_universe_bars(self, market, trading_date):
-            raise KeyError("older session failed")
-
-    class _Fallback:
-        name = "krx_kis_fallback"
-        capabilities = frozenset({"daily_bars", "daily_history"})
-        latest_completed_date = "2026-07-18"
-
-        def get_universe_bars(self, market, trading_date):
-            return {"005930": _bar("005930", trading_date="2026-07-18")}
+            return {"005930": _bar("005930", trading_date="2026-07-17")}
 
         def get_daily_history(self, symbol, trading_date):
             return None
 
-    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _LateBrokenKrx())
-    monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: object())
-    monkeypatch.setattr(sr, "build_kis_fallback_provider", lambda *_a, **_kw: _Fallback())
-    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda *_a, **_kw: None)
+    seen: dict[str, object] = {}
+
+    def _capture_builder(_settings, market, *, client=None, today_yyyymmdd=None):
+        seen["client"] = client
+        seen["today"] = today_yyyymmdd
+        return _Kis()
+
+    fake_client = object()
+    monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: fake_client)
+    monkeypatch.setattr(sr, "_build_live_bar_provider", _capture_builder)
+    monkeypatch.setattr(
+        sr, "build_sector_rs_provider", lambda *_a, **_kw: (_ for _ in ()).throw(KeyError("지수명"))
+    )
     monkeypatch.setattr(sr, "build_news_provider", lambda _s: None)
     monkeypatch.setattr(sr, "build_status_provider", lambda *_a, **_kw: None)
 
@@ -1026,8 +966,13 @@ def test_late_bulk_failover_uses_fallback_anchor_for_data_quality(tmp_path: Path
         settings, capture_rejects=False, now_iso="2026-07-20T01:00:00+00:00"
     )
 
-    assert report.data_quality == "OK"
-    assert read_json(report.path)["data_quality"]["provider"] == "krx_kis_fallback"
+    assert report.path is not None
+    payload = read_json(report.path)
+    assert payload["data_quality"]["provider"] == "kis_daily@membership=20260903"
+    # 공유 quote client 가 provider 조립보다 먼저 만들어져 그대로 주입된다(새 client 생성 0).
+    assert seen["client"] is fake_client
+    assert seen["today"] is not None and len(str(seen["today"])) == 8
+
 
 
 def test_execute_live_scan_wires_chart_store_under_observe_root(tmp_path: Path, monkeypatch):
@@ -1097,13 +1042,17 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
 
     seen = {}
 
-    def _capture_rs(s, *, latest_completed_date, market="KR", ohlcv_cache=None):
+    def _capture_rs(s, *, latest_completed_date, market="KR", ohlcv_cache=None,
+                    universe_fetch=None):
+        seen["universe_fetch"] = universe_fetch
         seen["anchor"] = latest_completed_date
         return None  # provider None → enrich omits; we only assert the anchor passed
 
     factor_seen = {}
 
-    def _capture_factor(s, *, latest_completed_date, market="KR", ohlcv_cache=None):
+    def _capture_factor(s, *, latest_completed_date, market="KR", ohlcv_cache=None,
+                        universe_fetch=None):
+        factor_seen["universe_fetch"] = universe_fetch
         factor_seen["anchor"] = latest_completed_date
         return None  # provider None → enrich omits; only assert the anchor passed
 
@@ -1127,6 +1076,11 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
     assert seen["anchor"] == "20260605"          # dash-stripped completed-session anchor
     assert factor_seen["anchor"] == "20260605"   # factor momentum gated to PREMARKET_DAILY + anchor
     assert breadth_seen["anchor"] == "20260605"  # breadth gated to daily profile + anchor
+    # DK-18 S8-a: RS·factor 가 **같은 유니버스 콜러블 인스턴스**를 받는다(중복 조달 0). 구 구조는
+    # 두 provider 가 각자 pykrx 유니버스를 조달했고, 그 두 번째 경로가 조용히 깨지면 RS 맵이
+    # 통째로 비었다(2026-09-02 프리마켓 실측: 컬럼 부재 ValueError → RS map empty).
+    assert seen["universe_fetch"] is not None
+    assert seen["universe_fetch"] is factor_seen["universe_fetch"]
 
 
 def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path, monkeypatch):
@@ -1145,7 +1099,7 @@ def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path
             return None
 
     built: dict[str, bool] = {}
-    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _MeasKrx())
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _MeasKrx())
     monkeypatch.setattr(
         sr, "build_status_provider", lambda s, **kw: built.setdefault("status", True) and None
     )
@@ -1177,44 +1131,43 @@ def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path
     assert payload["scan_profile"] == "measurement_close"     # 측정 코호트 식별자
 
 
-def test_execute_measurement_scan_falls_back_to_kis_when_krx_calendar_breaks(
+def test_execute_measurement_scan_uses_kis_daily_provider_without_krx_login(
     tmp_path: Path, monkeypatch
 ):
-    """16:10 measurement도 거래 스캔과 동일하게 KRX 캘린더 스키마 드리프트를
-    KIS 일봉 폴백으로 회복해야 한다. 실사고: KeyError('지수명') 3회 후 slot give-up."""
+    """16:10 measurement 도 거래 스캔과 같은 KIS 일봉 경로다 — KRX 로그인 호출 0(DK-18 S8-a).
+
+    구 계약은 "KRX 캘린더 스키마 드리프트를 KIS 폴백으로 회복"이었다. KRX 를 라이브 경로에서
+    빼면서 폴백이 아니라 **1차 경로**가 됐고, 인증 함수는 아예 호출되지 않는다.
+    """
     import types
 
     import trade.infra.scan_orchestration as sr
+    from trade.observe.providers import krx_session
 
-    class _BrokenKrx:
-        name = "krx"
-        capabilities = frozenset({"daily_bars", "daily_history"})
-
-        @property
-        def latest_completed_date(self):
-            raise KeyError("지수명")
-
-    class _Fallback:
-        name = "krx_kis_fallback"
+    class _Kis:
+        name = "kis_daily@membership=20260722"
         capabilities = frozenset({"daily_bars", "daily_history"})
         latest_completed_date = "2026-07-22"
 
-    fallback = _Fallback()
+        def probe_latest_snapshot(self):
+            return None
+
+    provider = _Kis()
     captured: dict[str, object] = {}
-    monkeypatch.setattr(sr, "authenticate_krx", lambda _s: None)
+    logins: list[object] = []
+    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
     monkeypatch.setattr(sr, "market_trading_date", lambda _m: "2026-07-22")
-    monkeypatch.setattr(sr, "build_live_provider", lambda *_a, **_kw: _BrokenKrx())
     monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: object())
-    monkeypatch.setattr(sr, "build_kis_fallback_provider", lambda *_a, **_kw: fallback)
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: provider)
     monkeypatch.setattr(sr, "build_status_provider", lambda *_a, **_kw: None)
     monkeypatch.setattr(sr, "build_fundamentals_provider", lambda *_a, **_kw: None)
     monkeypatch.setattr(sr, "build_disclosure_provider", lambda *_a, **_kw: None)
     monkeypatch.setattr(sr, "_build_watchlist", lambda _s: (object(), None))
 
-    def _capture(provider, **_kwargs):
-        captured["provider"] = provider
+    def _capture(prov, **_kwargs):
+        captured["provider"] = prov
         return types.SimpleNamespace(
-            run_id="measurement-fallback",
+            run_id="measurement-kis",
             candidate_count=0,
             reject_count=0,
             data_quality="OK",
@@ -1231,7 +1184,9 @@ def test_execute_measurement_scan_falls_back_to_kis_when_krx_calendar_breaks(
 
     sr.execute_measurement_scan(settings)
 
-    assert getattr(captured["provider"], "name", None) == "krx_kis_fallback"
+    assert getattr(captured["provider"], "name", "").startswith("kis_daily@membership=")
+    assert logins == []   # KRX MDC 로그인 시도 0
+
 
 
 def test_cli_measurement_flag_routes(monkeypatch, tmp_path: Path):
@@ -1451,129 +1406,115 @@ def test_export_sector_rs_snapshot_noop_without_accessor(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# KRX MDC 로그인 배선 (2026-07-21 실사고 회귀 락)
+# KRX MDC 이탈 회귀 락 (DK-18 S8-a · 2026-09-03 · owner 결정)
+#
+# 이 절의 의미는 **반전됐다**. 2026-07-21 실사고 이후 여기 있던 락은 "스캔 경로가 KRX MDC
+# 로그인을 반드시 시도해야 한다"였다. KRX 계정이 CD007 로 잠기고 owner 가 "krx 완전히 빼고
+# kis 로 대체"를 지시하면서, 이제 락은 **"스캔이 KRX 로그인 없이 KIS 로 완결되고 로그인 호출이
+# 0 이어야 한다"** 이다. 방향만 뒤집혔을 뿐 잠그는 대상(스캔 경로의 데이터 소스 배선)은 같다.
 # --------------------------------------------------------------------------- #
 
-def test_execute_live_scan_installs_krx_mdc_session(tmp_path: Path, monkeypatch):
-    """스캔 조립이 KRX MDC 로그인을 **반드시** 시도해야 한다.
-
-    실사고: `authenticate_krx` 는 2026-05-31 부터 존재했으나 호출부가 verdict/replay 계열뿐이고
-    스캔 경로에 없었다. MDC 엔드포인트는 익명 차단(HTTP 400 LOGOUT)이라 지수 캘린더가
-    KeyError('지수명') 로 터졌고 2026-07-20 스캔 슬롯 4개가 전멸했다.
-    """
+def test_execute_live_scan_never_attempts_krx_mdc_login(tmp_path: Path, monkeypatch):
+    """거래 스캔 조립이 KRX MDC 로그인을 **시도하지 않는다**(호출 0)."""
     from trade.infra import scan_orchestration
+    from trade.observe.providers import krx_session
 
-    called: list[object] = []
-    monkeypatch.setattr(
-        scan_orchestration, "authenticate_krx", lambda s: called.append(s)
-    )
-    # 조립 이후 단계는 이 테스트 범위 밖 — 로그인 호출 여부만 본다.
+    logins: list[object] = []
+    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
     monkeypatch.setattr(
         scan_orchestration, "market_trading_date",
-        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-after-auth")),
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-early")),
     )
-    with pytest.raises(RuntimeError, match="stop-after-auth"):
+    with pytest.raises(RuntimeError, match="stop-early"):
         scan_orchestration.execute_live_scan(_isolated_settings(tmp_path))
-    assert called, "스캔 조립이 KRX MDC 로그인을 시도하지 않음 — 캘린더·시총·수급이 익명으로 죽는다"
+    assert logins == []
+    assert not hasattr(scan_orchestration, "authenticate_krx")
 
 
-def test_execute_measurement_scan_installs_krx_mdc_session(tmp_path: Path, monkeypatch):
-    """측정 슬롯도 provider 조립 전에 KRX MDC 세션을 설치해야 한다."""
+def test_execute_measurement_scan_never_attempts_krx_mdc_login(tmp_path: Path, monkeypatch):
+    """측정 슬롯도 동일 — KRX 로그인 배선이 남아 있으면 안 된다."""
     from trade.infra import scan_orchestration
+    from trade.observe.providers import krx_session
 
-    called: list[object] = []
-    monkeypatch.setattr(
-        scan_orchestration, "authenticate_krx", lambda s: called.append(s)
-    )
+    logins: list[object] = []
+    monkeypatch.setattr(krx_session, "authenticate_krx", lambda *a, **k: logins.append(a))
     monkeypatch.setattr(
         scan_orchestration, "market_trading_date",
-        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-after-auth")),
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-early")),
     )
-
-    with pytest.raises(RuntimeError, match="stop-after-auth"):
+    with pytest.raises(RuntimeError, match="stop-early"):
         scan_orchestration.execute_measurement_scan(_isolated_settings(tmp_path))
-    assert called, "측정 스캔이 provider 조립 전에 KRX MDC 로그인을 시도하지 않음"
+    assert logins == []
 
 
-def test_execute_live_scan_survives_krx_login_failure(tmp_path: Path, monkeypatch):
-    """로그인 실패는 스캔을 죽이지 않는다(fail-soft) — OHLCV(naver 백엔드)와 KIS 폴백이 남는다.
-    단 조용히 넘어가면 안 되므로 경고 경로를 탄다."""
+def test_scan_path_imports_no_pykrx():
+    """스캔 조립 모듈들이 pykrx 를 **import 하지 않는다**(라이브 경로 MDC 의존 0 증명).
+
+    ⚠️ 범위는 '조립·유니버스·일봉 seam' 이다. 업종 분류(``krx_sector``)와 시장 폭
+    (``krx_breadth_provider`` → ``krx_ohlcv`` 경유)은 아직 KRX 소스를 쓰고 fail-soft 로 omit
+    된다 — 별도 슬라이스 소관이며, 여기서 "전 경로 pykrx 0" 이라는 거짓 통과를 만들지 않기 위해
+    범위를 명시한다. 전 저장소 허용목록 동결은 ``tests/unit/test_pykrx_containment.py``.
+    """
+    import ast
+
+    scanned = (
+        "trade/infra/runner.py",
+        "trade/infra/scan_orchestration.py",
+        "trade/observe/orchestration/live_providers.py",
+        "trade/observe/providers/krx_universe.py",
+        "trade/observe/providers/kis_krx_fallback.py",
+    )
+    offenders: list[str] = []
+    for rel in scanned:
+        tree = ast.parse(Path(rel).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import) and any(
+                a.name.split(".")[0] == "pykrx" for a in node.names
+            ):
+                offenders.append(rel)
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "pykrx":
+                offenders.append(rel)
+    assert offenders == []
+
+
+def test_short_interest_is_omitted_with_an_explicit_reason(caplog):
+    """공매도 **잔고**는 소스가 없어 omit 되지만 **사유가 반드시 로그로 남는다**(조용한 None 금지).
+
+    KIS ``daily-short-sale`` 은 공매도 *거래량*이라 잔고의 대체재가 아니므로 끼워 넣지 않는다.
+    """
+    import logging
+
     from trade.infra import scan_orchestration
-    from trade.observe.providers.krx_session import KrxAuthError
 
-    def _boom(_s):
-        raise KrxAuthError("no creds")
-
-    monkeypatch.setattr(scan_orchestration, "authenticate_krx", _boom)
-    monkeypatch.setattr(
-        scan_orchestration, "market_trading_date",
-        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop-after-auth")),
-    )
-    # KrxAuthError 가 새어나오지 않고 그 다음 단계까지 진행돼야 한다.
-    with pytest.raises(RuntimeError, match="stop-after-auth"):
-        scan_orchestration.execute_live_scan(_isolated_settings(tmp_path))
-
-
-def test_krx_login_failure_keeps_supply_short_providers_none(monkeypatch):
-    """인증 실패 상태에서는 KRX 수급 provider를 조립하지 않아 스캔 core에 주입하지 않는다."""
-    from trade.infra import scan_orchestration
-
-    built: list[str] = []
-    monkeypatch.setattr(
-        scan_orchestration, "build_supply_flow_provider", lambda _s: built.append("supply")
-    )
-    monkeypatch.setattr(
-        scan_orchestration, "build_short_interest_provider", lambda _s: built.append("short")
-    )
-
-    supply, short = scan_orchestration._build_krx_flow_providers(
-        Settings({}, "test"), krx_authenticated=False
-    )
+    with caplog.at_level(logging.WARNING):
+        supply, short = scan_orchestration._build_krx_flow_providers(
+            Settings({}, "test"), client=None
+        )
 
     assert (supply, short) == (None, None)
-    assert built == []
-
-
-def test_execute_live_scan_threads_failed_auth_to_daily_provider_builder(tmp_path, monkeypatch):
-    """첫 KRX 로그인 실패 뒤 무가드 재로그인을 하지 않도록 인증 상태를 조립 경계에 전달한다."""
-    from trade.infra import scan_orchestration
-    from trade.observe.providers.krx_session import KrxAuthError
-
-    seen: list[bool] = []
-    monkeypatch.setattr(
-        scan_orchestration,
-        "authenticate_krx",
-        lambda _s: (_ for _ in ()).throw(KrxAuthError("no creds")),
+    assert any(
+        getattr(rec, "reason", None) == "SHORT_INTEREST_SOURCE_UNAVAILABLE"
+        for rec in caplog.records
     )
-    monkeypatch.setattr(scan_orchestration, "market_trading_date", lambda _m: "2026-07-21")
-
-    def stop(_settings, _market, *, krx_authenticated):
-        seen.append(krx_authenticated)
-        raise RuntimeError("stop-after-provider-selection")
-
-    monkeypatch.setattr(scan_orchestration, "_build_live_bar_provider", stop)
-    settings = _isolated_settings(tmp_path)
-
-    with pytest.raises(RuntimeError, match="stop-after-provider-selection"):
-        scan_orchestration.execute_live_scan(settings)
-    assert seen == [False]
 
 
-def test_live_bar_provider_reuses_session_without_second_auth(monkeypatch):
-    """execute_live_scan의 선행 인증 뒤에는 KrxBarProvider만 조립하고 인증 builder를 재호출하지 않는다."""
+def test_live_bar_provider_delegates_to_kis_builder_with_shared_client(monkeypatch):
+    """조립 경계는 공유 quote client 를 그대로 물려 KIS 일봉 빌더에 위임한다(2차 client 생성 0)."""
     from trade.infra import scan_orchestration
 
     sentinel = object()
-    monkeypatch.setattr(scan_orchestration, "KrxBarProvider", lambda _market: sentinel)
-    monkeypatch.setattr(
-        scan_orchestration,
-        "build_live_provider",
-        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("second auth")),
-    )
+    client = object()
+    seen: dict[str, object] = {}
 
+    def _fake_builder(_settings, market="KR", *, client=None, today_yyyymmdd=None):
+        seen.update(market=market, client=client, today=today_yyyymmdd)
+        return sentinel
+
+    monkeypatch.setattr(scan_orchestration, "build_live_provider", _fake_builder)
     assert scan_orchestration._build_live_bar_provider(
-        Settings({}, "test"), "KR", krx_authenticated=True
+        Settings({}, "test"), "KR", client=client, today_yyyymmdd="20260903"
     ) is sentinel
+    assert seen == {"market": "KR", "client": client, "today": "20260903"}
 
 
 # --------------------------------------------------------------------------
@@ -1637,41 +1578,26 @@ def test_build_supply_flow_provider_omits_without_kis_credentials(tmp_path: Path
     assert provider is None
 
 
-def test_krx_flow_providers_thread_kis_client_and_keep_short_on_krx(tmp_path: Path):
-    """조립 경계가 client 를 수급에 흘리고, 공매도 **잔고**는 KRX 전용으로 남긴다.
+def test_krx_flow_providers_keep_supply_on_kis_and_omit_short_balance(tmp_path: Path):
+    """조립 경계가 client 를 수급에 흘리고, 공매도 **잔고**는 소스 부재로 항상 omit 한다.
 
-    KIS ``daily-short-sale`` 은 공매도 *거래량*이라 잔고의 대체재가 아니다 — 이 경계가 무너지면
-    'compute_short_signal 의 급감=커버=스퀴즈' 해석이 조용히 거짓이 된다.
+    DK-18 S8-a: 잔고의 유일 소스였던 KRX MDC 를 라이브 경로에서 뺐다. KIS ``daily-short-sale``
+    은 공매도 *거래량*이라 잔고의 대체재가 아니다 — 끼워 넣으면 'compute_short_signal 의
+    급감=커버=스퀴즈' 해석이 조용히 거짓이 된다. 그래서 대체하지 않고 사유와 함께 omit 한다.
     """
     from trade.infra import scan_orchestration
     from trade.observe.providers.kis_supply_short_providers import KisSupplyFlowProvider
-    from trade.observe.providers.krx_supply_short_providers import KrxShortInterestProvider
 
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+
     supply, short = scan_orchestration._build_krx_flow_providers(
-        settings, krx_authenticated=True, client=_StubQuoteClient()
+        settings, client=_StubQuoteClient()
     )
     assert isinstance(supply, KisSupplyFlowProvider)
-    assert isinstance(short, KrxShortInterestProvider)
+    assert short is None                       # 잔고 = 소스 부재(대체재 금지)
 
-    # KRX 로그인 실패해도 KIS 가 있으면 수급은 살아남는다(SH-8.12 의 존재 이유). 잔고는 KRX 전용이라 None.
-    supply2, short2 = scan_orchestration._build_krx_flow_providers(
-        settings, krx_authenticated=False, client=_StubQuoteClient()
-    )
-    assert isinstance(supply2, KisSupplyFlowProvider)
-    assert short2 is None
-
-    # 둘 다 없으면 구 거동 그대로 omit.
-    assert scan_orchestration._build_krx_flow_providers(
-        settings, krx_authenticated=False, client=None
-    ) == (None, None)
-
-    # KRX 인증만 있고 KIS client 가 없으면 수급은 omit(pykrx 폴백 부활 금지 · RD-8.9).
-    supply3, short3 = scan_orchestration._build_krx_flow_providers(
-        settings, krx_authenticated=True, client=None
-    )
-    assert supply3 is None
-    assert isinstance(short3, KrxShortInterestProvider)
+    # KIS client 가 없으면 수급도 omit(pykrx 폴백 부활 금지 · RD-8.9).
+    assert scan_orchestration._build_krx_flow_providers(settings, client=None) == (None, None)
 
 
 def test_realtime_rank_seed_is_intraday_only_and_uses_shared_client():
@@ -1794,3 +1720,66 @@ def test_every_observability_capable_provider_has_a_systemic_failure_backstop():
     }
     missing = expected - backstopped
     assert not missing, f"전멸 신호를 계산하는데 소비자가 없는 축: {sorted(missing)}"
+
+
+def test_rs_universe_failure_reaches_the_candidate_file_evidence(tmp_path: Path, monkeypatch):
+    """RS 유니버스 결손 사유가 **후보 파일** ``scan_run_evidence.providers`` 까지 간다.
+
+    실사고(2026-09-02): RS 맵이 통째로 비어 RS_LEADER 발화가 0 이었는데 후보 파일에는 아무
+    흔적이 없어(로그 1줄뿐) 검색식 5종이 조용히 전멸한 원인을 파일에서 볼 수 없었다.
+    """
+    import trade.infra.scan_orchestration as sr
+    from trade.observe.providers.krx_rs_provider import KrxRsRatingProvider
+    from trade.observe.scan_profile import CAP_DAILY_BARS
+    from trade.shared.market_session import ScanProfile
+
+    settings = _isolated_settings(tmp_path)
+
+    class _Daily:
+        name = "kis_daily@membership=20260903"
+        capabilities = frozenset({CAP_DAILY_BARS})
+        latest_completed_date = "2026-06-05"
+
+        def probe_latest_snapshot(self):
+            return None
+
+        def get_universe_bars(self, market, trading_date):
+            return {"005930": _bar("005930", trading_date="2026-06-05")}
+
+        def get_daily_history(self, symbol, trading_date):
+            return None
+
+    def _broken_universe(_date, _mkt):
+        raise ValueError("None of [Index(['종가','시가총액','거래량','거래대금'])] are in the [columns]")
+
+    monkeypatch.setattr(sr, "_shared_quote_client_or_none", lambda _s: object())
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _Daily())
+    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_market_ohlcv_cache", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_factor_momentum_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_market_breadth_provider", lambda **_kw: None)
+    monkeypatch.setattr(sr, "build_news_provider", lambda _s: None)
+    monkeypatch.setattr(sr, "build_status_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_fundamentals_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_disclosure_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(sr, "build_credit_provider", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        sr, "build_rs_rating_provider",
+        lambda _s, *, latest_completed_date, market="KR", ohlcv_cache=None, universe_fetch=None:
+            KrxRsRatingProvider(
+                latest_completed_date, top_n=10, market=market,
+                universe_fetch=_broken_universe,
+                history_fetch=lambda a, b, c: (),
+            ),
+    )
+
+    report = sr.execute_live_scan(
+        settings, profile=ScanProfile.PREMARKET_DAILY, capture_rejects=False,
+        now_iso="2026-06-08T00:00:00+00:00",
+    )
+
+    payload = read_json(report.path)
+    sources = {p["source"]: p for p in payload["scan_run_evidence"]["providers"]}
+    assert "rs_rating" in sources, "RS 결손 사유가 후보 파일에 없다(조용한 폴백 회귀)"
+    assert sources["rs_rating"]["error_code"] == "RS_UNIVERSE_UNAVAILABLE"
+    assert sources["rs_rating"]["health"] == "BROKEN"

@@ -224,6 +224,30 @@ class ScanReport:
     reject_count: int        # reject_tracker 캡처한 거른 종목(now_iso 미주입 시 0)
 
 
+def _collect_provider_evidence(providers: Sequence[object]) -> tuple[SourceEvidence, ...]:
+    """``source_evidence()`` 를 노출하는 provider 의 계보를 모은다(중복 source 는 1회).
+
+    옵트인 seam 이다 — 미노출 provider 는 아무것도 내지 않으므로 기존 후보 파일과 byte 동일하다.
+    evidence 생산 자체가 스캔을 죽이면 안 되므로 개별 실패는 로그만 남기고 건너뛴다.
+    """
+    collected: dict[str, SourceEvidence] = {}
+    for candidate in providers:
+        emit = getattr(candidate, "source_evidence", None)
+        if not callable(emit):
+            continue
+        try:
+            evidence = emit()
+        except Exception as exc:
+            log.warning(
+                "provider_evidence_failed",
+                extra={"provider": type(candidate).__name__, "error": repr(exc)[:200]},
+            )
+            continue
+        if isinstance(evidence, SourceEvidence):
+            collected.setdefault(evidence.source, evidence)
+    return tuple(collected.values())
+
+
 def run_scan(
     provider: BarProvider,
     market: str,
@@ -772,6 +796,16 @@ def run_scan(
         reject_evidence.append(RejectEvidence(
             stage=f"ENRICHER:{enricher_name}", reason_code=reason_code, count=count
         ))
+    # DK-18 S8-a: enrichment provider 가 자기 계보를 직접 실어 보낸다. 지금까지 evidence 는
+    # bar provider 한 줄뿐이라, RS 유니버스가 죽어 전 종목 태그가 사라져도 후보 파일에는 아무
+    # 흔적이 없었다(2026-09-02 실사고 — 11일 중 9일 RS_LEADER 0). ``source_evidence()`` 를
+    # 노출하는 provider 는 자동으로 포함된다(미노출 provider 는 종전과 byte 동일).
+    extra_provider_evidence = _collect_provider_evidence((
+        provider,
+        rs_rating_provider,
+        residual_momentum_provider,
+        dynamic_momentum_provider,
+    ))
     scan_run_evidence = ScanRunEvidence(
         scan_run_id=run_id,
         market=market,
@@ -784,7 +818,7 @@ def run_scan(
         filtered_count=len(universe),
         scout_count=len(scout_symbols),
         candidate_count=len(ranked_for_write),  # writer가 quarantine/seed 반영 실제 count로 finalize
-        providers=(provider_evidence,),
+        providers=(provider_evidence, *extra_provider_evidence),
         rejects=tuple(reject_evidence),
     )
     candidate_evidence_by_symbol: dict[str, CandidateEvidence] = {}

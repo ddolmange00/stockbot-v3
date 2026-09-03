@@ -39,7 +39,6 @@ from trade.observe.orchestration.live_providers import (
     build_factor_momentum_provider,
     build_foreign_member_provider,
     build_fundamentals_provider,
-    build_kis_fallback_provider,
     build_live_intraday_provider,
     build_live_provider,
     build_market_breadth_provider,
@@ -48,7 +47,6 @@ from trade.observe.orchestration.live_providers import (
     build_order_book_provider,
     build_rs_rating_provider,
     build_sector_rs_provider,
-    build_short_interest_provider,
     build_status_provider,
     build_supply_flow_provider,
 )
@@ -66,12 +64,11 @@ from trade.observe.providers.kis_ranking import (
     fetch_volume_rank,
     realtime_seed_symbols,
 )
-from trade.observe.providers.krx_bar_provider import KrxBarProvider
-from trade.observe.providers.krx_session import KrxAuthError, authenticate_krx
 from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     UniverseParams,
+    build_universe_fetch,
 )
 from trade.observe.scan_profile import (
     CAP_MINUTE_BARS,
@@ -135,69 +132,20 @@ log = get_logger(__name__)
 _SCAN_NET_TIMEOUT_S = 20.0
 
 
-class _KrxFirstFailoverProvider:
-    """캘린더 또는 bulk universe 실패 시 provider 전체를 KIS로 한 번만 교체한다."""
+def _probe_daily_provider(provider: BarProvider) -> str | None:
+    """일봉 provider 의 최신 완료 세션 anchor 를 얻고 bulk endpoint 를 1회 검증한다.
 
-    def __init__(
-        self,
-        primary: BarProvider,
-        fallback_factory: Callable[[Exception], BarProvider],
-    ) -> None:
-        self._primary = primary
-        self._active = primary
-        self._fallback_factory = fallback_factory
-
-    @property
-    def name(self) -> str:
-        return self._active.name
-
-    @property
-    def capabilities(self) -> frozenset[str]:
-        return self._active.capabilities
-
-    def _switch(self, exc: Exception) -> BarProvider:
-        if self._active is self._primary:
-            self._active = self._fallback_factory(exc)
-        return self._active
-
-    @property
-    def latest_completed_date(self) -> str | None:
-        try:
-            return self._active.latest_completed_date  # type: ignore[attr-defined]
-        except Exception as exc:
-            return self._switch(exc).latest_completed_date  # type: ignore[attr-defined]
-
-    def get_universe_bars(self, market: str, trading_date: str):
-        try:
-            return self._active.get_universe_bars(market, trading_date)
-        except Exception as exc:
-            if self._active is not self._primary:
-                raise
-            return self._switch(exc).get_universe_bars(market, trading_date)
-
-    def get_daily_history(self, symbol: str, trading_date: str, **kwargs):
-        # **kwargs = DK-2 lookback override 관통(krx provider 가 지원). fallback provider 가
-        # 미지원이면 TypeError 가 호출부(scan_orchestrator)로 올라가 funnel history 폴백된다.
-        history_fn = getattr(self._active, "get_daily_history", None)
-        return history_fn(symbol, trading_date, **kwargs) if callable(history_fn) else None
-
-
-def _select_daily_provider(
-    provider: BarProvider,
-    fallback_factory: Callable[[Exception], BarProvider],
-) -> tuple[BarProvider, str | None]:
-    """KRX-first cheap calendar probe; any KRX exception swaps the whole provider."""
-    wrapped = _KrxFirstFailoverProvider(provider, fallback_factory)
-    latest = wrapped.latest_completed_date
-    if wrapped._active is provider:
-        probe = getattr(provider, "probe_latest_snapshot", None)
-        if callable(probe):
-            try:
-                probe()
-            except Exception as exc:
-                wrapped._switch(exc)
-                latest = wrapped.latest_completed_date
-    return wrapped, latest
+    DK-18 S8-a(2026-09-03): 구 구현은 ``_KrxFirstFailoverProvider`` 로 **KRX-first probe →
+    실패 시 KIS 전면 교체**를 했다. KRX 를 라이브 경로에서 뺐으므로 갈아탈 두 번째 소스가 없다
+    — 이제 KIS provider 하나뿐이고, ``probe_latest_snapshot`` 이 던지는 예외는 **삼키지 않는다**
+    (degenerate universe 를 조용히 내보내는 것보다 fail-loud 가 맞다 — ``KrxBarProvider``
+    ``_validate_latest_counts`` 의 존재 이유가 그것이다).
+    """
+    latest = provider.latest_completed_date  # type: ignore[attr-defined]
+    probe = getattr(provider, "probe_latest_snapshot", None)
+    if callable(probe):
+        probe()
+    return latest
 
 
 def _build_sector_rs_failsoft(
@@ -220,30 +168,36 @@ def _build_sector_rs_failsoft(
 def _build_krx_flow_providers(
     settings: Settings,
     *,
-    krx_authenticated: bool,
     client: KisReadOnlyClient | None = None,
 ) -> tuple[SupplyFlowProvider | None, ShortInterestProvider | None]:
-    """일별 수급/공매도잔고 provider 조립 — 수급은 **KIS 단일**, 공매도잔고는 KRX 전용.
+    """일별 수급/공매도잔고 provider 조립 — 수급은 **KIS 단일**, 공매도 잔고는 **소스 부재**.
 
-    ``client``(공유 quote client) 주입 시 수급은 KIS 를 쓰므로 **KRX MDC 로그인이 실패해도
-    살아남는다** — SH-8.12 의 존재 이유가 정확히 그것이다(KRX 스크래핑이 죽은 시각에도 KIS 는
-    정상 반환했다). RD-8.9 에서 pykrx 수급 폴백을 삭제해 두 축의 소스가 완전히 갈라졌다:
+    - 수급(``SupplyFlowProvider``): KIS ``inquire-investor`` 단일 소스. ``client`` 부재면
+      ``None``(정직 실패 — 대체 소스 없음, RD-8.9 에서 pykrx 폴백 삭제).
+    - 공매도 **잔고**(``ShortInterestProvider``): **항상 ``None``**(DK-18 S8-a, 2026-09-03).
+      유일 소스였던 KRX MDC 가 라이브 경로에서 제거됐고(계정 CD007 잠금 · owner 결정), KIS
+      ``daily-short-sale`` 은 공매도 *거래량*이라 **잔고의 대체재가 아니다** — 끼워 넣으면
+      ``compute_short_signal`` 의 "급감 = 커버 = 스퀴즈" 해석이 조용히 거짓이 된다
+      (``kis_supply_short_providers`` §②). 그래서 대체하지 않고 사유를 남긴 채 omit 한다.
 
-    - 수급(``SupplyFlowProvider``): **KIS client 필수**. 부재면 ``None``(정직 실패 — 대체 소스 없음).
-    - 공매도 **잔고**(``ShortInterestProvider``): KRX 인증 필수 — KIS ``daily-short-sale`` 은
-      공매도 *거래량*이지 잔고가 아니라 대체재가 아니다(``kis_supply_short_providers`` §②).
-      잔고의 유일 소스는 KRX 다.
-
-    둘 다 없으면 ``(None, None)`` — 조립해봐야 전 fetch 가 실패해 소음만 남는다.
+    ⚠️ 공매도 잔고 omit 은 **매번 사유를 로그로 남긴다**(``SHORT_INTEREST_SOURCE_UNAVAILABLE``).
+    구 구현은 ``krx_authenticated`` 가 False 면 아무 말 없이 ``None`` 을 돌려줘서, 축이 통째로
+    빠진 사실이 어디에도 안 남았다(조용한 폴백 = 거짓 정상).
     """
-    if not krx_authenticated and client is None:
+    log.warning(
+        "short_interest_omitted",
+        extra={
+            "reason": "SHORT_INTEREST_SOURCE_UNAVAILABLE",
+            "detail": "KRX MDC removed from the live path; KIS daily-short-sale is TRADE volume, "
+                      "not outstanding balance — not an equivalent substitute",
+        },
+    )
+    if client is None:
         return None, None
     try:
-        supply = build_supply_flow_provider(settings, client=client)
-        short = build_short_interest_provider(settings) if krx_authenticated else None
-        return supply, short
+        return build_supply_flow_provider(settings, client=client), None
     except Exception as exc:
-        log.warning("supply/short provider assembly skipped (scan unaffected): %s", exc)
+        log.warning("supply provider assembly skipped (scan unaffected): %s", exc)
         return None, None
 
 
@@ -284,11 +238,21 @@ def _build_realtime_seed_symbols(
 
 
 def _build_live_bar_provider(
-    settings: Settings, market: str, *, krx_authenticated: bool
+    settings: Settings,
+    market: str,
+    *,
+    client: KisReadOnlyClient | None = None,
+    today_yyyymmdd: str | None = None,
 ) -> BarProvider:
-    """execute_live_scan의 단일 선행 인증 뒤 KRX bar provider를 조립(재인증 금지)."""
-    del settings, krx_authenticated
-    return KrxBarProvider(market)
+    """라이브 일봉 provider 조립 — KIS 정규 경로(DK-18 S8-a).
+
+    구 구현은 ``execute_live_scan`` 의 선행 ``authenticate_krx`` 뒤에 bare ``KrxBarProvider``
+    (pykrx 기본 seam)를 조립했다. KRX 를 뺀 뒤로는 공유 quote client 를 그대로 물려
+    ``build_live_provider`` 에 위임한다(client 재사용 = 앱키 rate-limit 단편화 방지).
+    """
+    return build_live_provider(
+        settings, market, client=client, today_yyyymmdd=today_yyyymmdd
+    )
 
 
 def _install_scan_net_timeout() -> None:
@@ -636,15 +600,6 @@ def execute_measurement_scan(
     등록/제거 정책은 여전히 미접촉, Q6 코호트 오염 방지 불변). 마크가 없으면 대시보드 워치리스트가
     장 마감 후에도 전일 종가에 멈춘다(실사고 2026-07-21 관측).
     """
-    try:
-        authenticate_krx(settings)
-        log.info("krx_mdc_session_ready", extra={"scan_profile": "measurement_close"})
-    except KrxAuthError as exc:
-        log.warning(
-            "krx_mdc_login_failed — 측정 스캔의 지수 캘린더·시총·수급이 제한된다: %s",
-            exc,
-        )
-
     trading_date = market_trading_date(market)
     now_iso = now_iso or utc_now_iso()
     run_id = new_run_id()
@@ -658,27 +613,13 @@ def execute_measurement_scan(
     # 정책도 만들지만 여기선 store 만 쓴다; 등록/제거는 여전히 이 측정 스캔에서 미접촉 — Q6 동형).
     watch_marks_store, _ = _build_watchlist(settings)
 
-    provider = build_live_provider(settings, market)
-    # P2-5: 측정 스캔도 단일 quote client 공유(빌더별 limiter 단편화 제거).
-    # 2026-07-22 실사고: KRX 로그인은 성공했지만 pykrx 지수 응답 스키마가 변해
-    # calendar probe가 KeyError('지수명')로 3회 죽었다. 거래 스캔에는 이미 있던
-    # whole-provider KIS failover를 measurement에도 동일하게 적용한다.
+    # P2-5: 측정 스캔도 단일 quote client 공유(빌더별 limiter 단편화 제거). DK-18 S8-a 이후
+    # 일봉 소스 자체가 KIS 라 이 client 가 provider 조립의 전제다(KRX 로그인·failover 소멸).
     shared_quote = _shared_quote_client_or_none(settings)
-
-    def _fallback_factory(cause: Exception) -> BarProvider:
-        if shared_quote is None:
-            raise RuntimeError(
-                "KRX measurement source failed and no KIS read-only quote client is available"
-            ) from cause
-        return build_kis_fallback_provider(
-            settings,
-            client=shared_quote,
-            market=market,
-            today_yyyymmdd=trading_date.replace("-", ""),
-            cause=cause,
-        )
-
-    provider, latest_dash = _select_daily_provider(provider, _fallback_factory)
+    provider = _build_live_bar_provider(
+        settings, market, client=shared_quote, today_yyyymmdd=trading_date.replace("-", "")
+    )
+    latest_dash = _probe_daily_provider(provider)
     latest_yyyymmdd = latest_dash.replace("-", "") if latest_dash is not None else None
 
     status_provider = build_status_provider(settings, client=shared_quote)
@@ -880,25 +821,10 @@ def execute_live_scan(
     봇이 여러 번 재스캔해도 reject_records cohort(baseline)를 오염시키지 않는다 — Track2는
     launchd 1회 스캔의 reject만 측정 대상으로 본다(원칙: 측정 데이터 무결성).
     """
-    # KRX MDC 로그인 세션 설치(2026-07-21 실사고 수리 — 배선 누락이었다).
-    # `data.krx.co.kr` MDC 엔드포인트는 익명 접근이 막혀 있다(2026-05-31 확인: 익명 POST →
-    # HTTP 400 "LOGOUT"). pykrx 의 지수 캘린더·시총·수급·공매도가 전부 이 엔드포인트를 쓰므로
-    # 로그인 없이는 조용히 죽는다 — 실제로 `_default_calendar_fn`(KOSPI 지수 일봉)이
-    # KeyError('지수명') 로 터져 2026-07-20 스캔 슬롯 4개가 전멸했다. `authenticate_krx` 는
-    # 5월부터 존재했으나 호출부가 verdict/replay 계열뿐이고 **스캔 경로에 없었다**.
-    # fail-soft: 자격증명 부재·로그인 실패는 스캔을 죽이지 않는다(익명으로 되는 OHLCV[naver
-    # 백엔드]와 KIS 폴백이 남아 있다). 단 경고로 크게 남긴다 — 조용한 열화 금지.
-    krx_authenticated = False
-    try:
-        authenticate_krx(settings)
-        krx_authenticated = True
-        log.info("krx_mdc_session_ready")
-    except KrxAuthError as exc:
-        log.warning(
-            "krx_mdc_login_failed — 지수 캘린더·시총·수급·공매도가 제한된다(OHLCV·KIS 폴백은 유지): %s",
-            exc,
-        )
-
+    # DK-18 S8-a(2026-09-03): KRX MDC 로그인(``authenticate_krx``)을 이 경로에서 제거했다.
+    # 구 배선(2026-07-21 수리)은 pykrx 지수 캘린더·시총·수급·공매도가 전부 MDC 엔드포인트를
+    # 쓰기 때문에 필요했지만, KRX 계정이 CD007 로 잠기면서 매 스캔 실패만 남기는 죽은 호출이
+    # 됐다. owner 결정으로 일봉·유니버스·캘린더의 1차 소스를 KIS 로 바꿨다(아래 provider 조립).
     trading_date = market_trading_date(market)
     # Engine on/off toggle (env SCAN_DISABLED_ENGINES) — lets an operator disable specialist engines
     # by name without code changes. None of this changes ranking/weighting (family_scores stay {});
@@ -940,15 +866,19 @@ def execute_live_scan(
     output_dir = candidates_dir(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR))
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    # P2-5: 스캔 전체가 공유하는 단일 quote client 를 **일봉 provider 조립보다 먼저** 만든다 —
+    # DK-18 S8-a 이후 일봉 소스 자체가 KIS 라 client 가 provider 의 전제이기 때문이다(구 순서는
+    # KRX provider 를 먼저 만들고 client 는 폴백 시에만 lazy 하게 만들었다). 자격증명 부재 →
+    # None → build_live_provider 가 KisConfigError 로 fail-loud(빈 스캔 날조 금지).
+    shared_quote = _shared_quote_client_or_none(settings)
     provider = _build_live_bar_provider(
-        settings, market, krx_authenticated=krx_authenticated
+        settings, market, client=shared_quote, today_yyyymmdd=trading_date.replace("-", "")
     )
 
     intraday_provider: IntradayBarsProvider | None = None
     order_book_provider: OrderBookProvider | None = None
     broker_provider: BrokerFlowProvider | None = None
     foreign_member_provider: ForeignMemberProvider | None = None
-    shared_quote = None
     scan_profile: str | None = None
     expires = 7.0  # legacy 기본(profile 미주입 시)
     if profile is not None:
@@ -1006,27 +936,7 @@ def execute_live_scan(
     # 없으면 None — krx_bar_provider). 과거엔 sector_rs/disclosure가 이걸 .replace() 무가드 호출해
     # 완료 세션 0일 때 AttributeError로 라이브 스캔이 크래시했다(Codex MAJOR). None이면 세 daily-anchor
     # 신호(sector_rs/rs_rating/disclosure)를 통째로 omit(data-honest) — 앵커 1회 가드로 근본수정.
-    def _fallback_factory(cause: Exception) -> BarProvider:
-        nonlocal shared_quote
-        if shared_quote is None:
-            shared_quote = (
-                intraday_provider.client
-                if intraday_provider is not None
-                else _shared_quote_client_or_none(settings)
-            )
-        if shared_quote is None:
-            raise RuntimeError(
-                "KRX daily source failed and no KIS read-only quote client is available"
-            ) from cause
-        return build_kis_fallback_provider(
-            settings,
-            client=shared_quote,
-            market=market,
-            today_yyyymmdd=trading_date.replace("-", ""),
-            cause=cause,
-        )
-
-    provider, latest_dash = _select_daily_provider(provider, _fallback_factory)
+    latest_dash = _probe_daily_provider(provider)
     latest_yyyymmdd = latest_dash.replace("-", "") if latest_dash is not None else None
 
     # sector RS(SCAN-9): 최신 완료 세션의 업종 분류로 cross-section 1일 RS 맵 1회 구성.
@@ -1096,9 +1006,18 @@ def execute_live_scan(
     # IBD RS Rating(per-stock 1-99, T4/AB-0002): **PREMARKET_DAILY 전용**. top-N 유동 종목의 완료봉
     # 종가를 ohlcv_cache(벌크 per-date)에서 조립 — per-symbol fetch 대체. 종목→자기 RS soft 태그(family
     # 비움 = 가중 배선은 prior-first로 예정). legacy profile=None은 보수적 omit.
+    # DK-18 S8-a: RS·factor 가 **같은 유니버스 콜러블 인스턴스**를 공유한다(메모이즈 → 스캔당
+    # 서브마켓 1회 조달). 구 구조는 두 provider 가 각자 pykrx 유니버스를 조달해 같은 스캔에서
+    # 4회 fetch 했고, 그 두 번째 경로가 조용히 깨지면 RS 맵이 통째로 비었다(2026-09-02 실사고).
+    shared_universe_fetch = (
+        build_universe_fetch(resolve_state_dir(settings))
+        if latest_yyyymmdd is not None
+        else None
+    )
     rs_rating_provider = (
         build_rs_rating_provider(
-            settings, latest_completed_date=latest_yyyymmdd, market=market, ohlcv_cache=ohlcv_cache
+            settings, latest_completed_date=latest_yyyymmdd, market=market,
+            ohlcv_cache=ohlcv_cache, universe_fetch=shared_universe_fetch,
         )
         if profile == ScanProfile.PREMARKET_DAILY and latest_yyyymmdd is not None
         else None
@@ -1109,7 +1028,8 @@ def execute_live_scan(
     # 종목→자기 factor RS soft 태그(family 비움 = 가중 배선은 prior-first로 예정). legacy profile=None은 보수적 omit.
     factor_momentum_provider = (
         build_factor_momentum_provider(
-            settings, latest_completed_date=latest_yyyymmdd, market=market, ohlcv_cache=ohlcv_cache
+            settings, latest_completed_date=latest_yyyymmdd, market=market,
+            ohlcv_cache=ohlcv_cache, universe_fetch=shared_universe_fetch,
         )
         if profile == ScanProfile.PREMARKET_DAILY and latest_yyyymmdd is not None
         else None
@@ -1189,7 +1109,7 @@ def execute_live_scan(
     # 단편화된다)를 그대로 주입한다. 공매도 **잔고**는 KIS 대체재가 없어 KRX 전용으로 남는다.
     supply_provider, short_provider = (
         _build_krx_flow_providers(
-            settings, krx_authenticated=krx_authenticated, client=shared_quote
+            settings, client=shared_quote
         )
         if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW) and market == "KR"
         else (None, None)

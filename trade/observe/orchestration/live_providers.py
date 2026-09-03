@@ -1,8 +1,15 @@
-"""라이브 provider 빌더 — settings → KIS/KRX authed provider 조립 (scan_runner에서 추출, 2026-06-14).
+"""라이브 provider 빌더 — settings → provider 조립 (scan_runner에서 추출, 2026-06-14).
 
-scan_runner의 '라이브 wiring' 관심사(build_*_provider)를 '스캔 실행/CLI'에서 분리. 동작 불변
-(byte-identical 추출). 외부 소비처 0(scan_runner 실행코드만 호출) — scan_runner가 import-back.
-⚠️ 방화벽: v3_discord 스캐너 내부, v3_trader 미import.
+scan_runner의 '라이브 wiring' 관심사(build_*_provider)를 '스캔 실행/CLI'에서 분리.
+소비처 = scan_orchestration(스캔 조립)과 scan_runner(import-back).
+
+DK-18 S8-a(2026-09-03): KR 일봉·유니버스·캘린더의 1차 소스가 KRX MDC(pykrx 로그인)에서 **KIS**
+로 바뀌었다(owner 결정 · KRX 계정 CD007 잠금). 이 모듈에는 더 이상 ``authenticate_krx`` 호출이
+없다. 남은 KRX 의존은 ``build_sector_rs_provider``(업종 분류 프레임 — ``krx_sector`` 가 아직
+pykrx MDC)와 ``build_market_breadth_provider``(전종목 스냅샷)이며 둘 다 fail-soft 라 스캔을 죽이지
+않고 실패하면 해당 태그가 omit 된다 — 별도 슬라이스 소관. ``build_market_ohlcv_cache`` 의 벌크
+fetch 와 ``build_factor_momentum_provider`` 의 지수 history 는 S8-b 에서 KRX Open API(키)+로컬
+아카이브로 이관돼 MDC 로그인을 쓰지 않는다.
 """
 from __future__ import annotations
 
@@ -27,7 +34,7 @@ from trade.observe.providers.kis_credit_provider import KisCreditBalanceProvider
 from trade.observe.providers.kis_frgnmem_provider import KisForeignMemberProvider
 from trade.observe.providers.kis_fundamentals import KisFundamentalsProvider
 from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
-from trade.observe.providers.kis_krx_fallback import KisKrxFallbackBackend
+from trade.observe.providers.kis_krx_fallback import KisDailyBarBackend
 from trade.observe.providers.kis_order_book_provider import KisOrderBookProvider
 from trade.observe.providers.kis_quote_feed import build_quote_client
 from trade.observe.providers.kis_stock_status_provider import KisStockStatusProvider
@@ -43,9 +50,10 @@ from trade.observe.providers.krx_sector import (
     build_sector_members,
     fetch_sector_classifications,
 )
-from trade.observe.providers.krx_session import authenticate_krx
 from trade.observe.providers.krx_supply_short_providers import KrxShortInterestProvider
+from trade.observe.providers.krx_universe import build_universe_fetch
 from trade.observe.providers.naver_news import NaverNewsProvider
+from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.config import KisConfigError
 from trade.shared.quant.sector_rs import SectorRsLookup
@@ -88,64 +96,144 @@ def build_supply_flow_provider(
 
 
 def build_short_interest_provider(settings: Settings) -> ShortInterestProvider:
-    """조립 전에 설치된 KRX 인증 세션을 쓰는 일별 공매도 잔고 provider."""
+    """KRX MDC 인증 세션을 전제로 하는 일별 공매도 **잔고** provider.
+
+    ⚠️ **라이브 스캔 경로에서는 더 이상 호출되지 않는다**(DK-18 S8-a, 2026-09-03): KRX 계정이
+    CD007 로 잠겨 MDC 세션을 만들 수 없고, owner 결정으로 KRX 의존을 라이브 경로에서 제거했다.
+    KIS ``daily-short-sale`` 은 공매도 *거래량*이라 잔고의 대체재가 아니므로(등가 아님 —
+    ``kis_supply_short_providers`` §②) 스캔은 이 축을 **omit + 사유**로 남긴다
+    (``scan_orchestration._build_krx_flow_providers`` 의 ``SHORT_INTEREST_SOURCE_UNAVAILABLE``).
+
+    남아 있는 호출부는 사람이 직접 돌리는 KRX-authed 분석 도구(``scripts/analyze_stock.py``)뿐이다.
+    """
     from trade.shared.paths import krx_supply_short_cache_dir, resolve_state_dir
 
     root = krx_supply_short_cache_dir(resolve_state_dir(settings))
     return KrxShortInterestProvider(root / "short")
 
 
-def build_live_provider(settings: Settings, market: str = "KR") -> KrxBarProvider:
-    """라이브 KRX 일봉 universe-bar + 일봉 history provider (A-1, KRX-first).
+def build_live_provider(
+    settings: Settings,
+    market: str = "KR",
+    *,
+    client: KisReadOnlyClient | None = None,
+    today_yyyymmdd: str | None = None,
+) -> KrxBarProvider:
+    """라이브 KR 일봉 universe-bar + 일봉 history provider — **KIS 정규 경로**(DK-18 S8-a).
 
-    KRX authed 세션을 먼저 설치(KRX_ID/KRX_PW, env/discord.env)한 뒤 KrxBarProvider 반환.
-    이 provider는 BarProvider(get_universe_bars) + DailyHistoryProvider(get_daily_history)를
-    둘 다 구현 → premarket 일봉 스캔 + VCP/oversold/gapdown specialist 일봉 history 공급.
+    구 구현은 ``authenticate_krx`` 로 KRX MDC 세션을 설치한 뒤 pykrx 백엔드 ``KrxBarProvider``
+    를 돌려주고, 캘린더 probe 가 깨질 때만 KIS 로 갈아탔다. owner 결정(2026-09-03)으로 KRX 를
+    라이브 경로에서 완전히 뺐으므로 **KIS 가 1차이자 유일 소스**다 — probe·failover·로그인이
+    전부 사라졌다.
 
-    KIS 키 불요(env/discord.env엔 KRX creds만). intraday VWAP/분봉은 KIS common 승격(A-2-5).
+    KIS read-only quote client 가 필수다. ``client`` 미주입이면 공유 quote client 를 1회
+    조립한다(``_shared_quote_client_or_none`` — 앱키 rate-limit 은 전역이므로 호출부가 이미
+    client 를 갖고 있으면 그것을 주입해야 한다). 자격증명 부재 → ``KisConfigError``(fail-loud:
+    빈 스캔 날조 금지, 원칙 D).
     """
-    authenticate_krx(settings)
-    return KrxBarProvider(market)
+    if client is None:
+        client = _shared_quote_client_or_none(settings)
+    if client is None:
+        raise KisConfigError(
+            "KR daily scan requires a KIS read-only quote client (KRX MDC path removed, DK-18 S8-a)"
+        )
+    return build_kis_daily_provider(
+        settings,
+        client=client,
+        market=market,
+        today_yyyymmdd=today_yyyymmdd or market_trading_date(market).replace("-", ""),
+    )
 
 
-def build_kis_fallback_provider(
+def build_kis_daily_provider(
     settings: Settings,
     *,
     client: KisReadOnlyClient,
     market: str = "KR",
     today_yyyymmdd: str,
-    cause: Exception,
 ) -> KrxBarProvider:
-    """KRX 캘린더 probe 실패 뒤에만 조립되는 KIS 완료-일봉 provider."""
+    """KIS 완료-일봉 provider 조립(멤버십 = KIS 밸류 마스터).
+
+    구 이름 ``build_kis_fallback_provider`` — KRX 캘린더 probe 가 깨진 뒤에만 조립되던 폴백이
+    2026-09-03 부터 정규 경로가 됐다(``cause`` 인자 소멸).
+
+    조립 전에 ``build_kis_sector_taxonomy`` 를 1회 태워 밸류 마스터(``kis_value_master.json``)
+    를 오늘자로 맞춘다 — 마스터 zip 은 무인증 정적 파일이라 신선하면 네트워크 0콜이고, 그
+    한 파일이 곧 유니버스 멤버십 SSOT 이므로 stale 이면 신규상장이 통째로 빠진다.
+
+    ``source_name`` 에 **멤버십 as-of 를 각인**한다: 이 문자열이 candidate 파일의
+    ``data_quality.provider`` 로 그대로 떨어지므로, 8/28 동결 같은 사고가 다시 나면 파일만 봐도
+    보인다(구 구현은 로그 1줄이 유일한 흔적이었고 파일에는 coverage 1.0·OK 로만 남았다).
+    """
     if market != "KR":
-        raise ValueError(f"KIS KRX fallback supports only KR, got {market!r}")
+        raise ValueError(f"KIS daily provider supports only KR, got {market!r}")
     from trade.shared.paths import (
         index_history_cache_path,
+        kis_value_master_cache_path,
         market_ohlcv_cache_dir,
         resolve_state_dir,
     )
 
     state_dir = resolve_state_dir(settings)
-    backend = KisKrxFallbackBackend(
+    # 멤버십 신선화(fail-soft): 실패하면 마지막 성공 마스터로 조립하고, 그 as-of 가 아래
+    # source_name·evidence 에 그대로 실려 stale 이 보이게 된다.
+    build_kis_sector_taxonomy(settings, client=client)
+    backend = KisDailyBarBackend(
         client,
         cache_dir=market_ohlcv_cache_dir(state_dir),
         index_cache_path=index_history_cache_path("KOSPI", state_dir),
+        membership_path=kis_value_master_cache_path(state_dir),
         today_yyyymmdd=today_yyyymmdd,
     )
-    log.warning(
-        "KRX data blocked; activating KIS scan fallback (cause=%s, membership_as_of=%s)",
-        type(cause).__name__,
-        backend.membership_as_of,
-    )
-    return KrxBarProvider(
+    log.info("kis_daily_provider_assembled", extra=backend.sweep_evidence())
+    provider = KrxBarProvider(
         market,
         today_yyyymmdd=today_yyyymmdd,
         submarkets=("KR",),
-        source_name="krx_kis_fallback",
+        source_name=f"kis_daily@membership={backend.membership_as_of}",
         by_ticker_fn=backend.by_ticker,
         history_fn=backend.history,
         calendar_fn=backend.calendar,
     )
+    # 멤버십 계보를 **후보 파일 evidence** 로 흘린다(scan_run_evidence.providers). 구 구현은
+    # membership_as_of 가 로그 1줄뿐이라 8/28 동결이 파일에서 안 보였다.
+    def _membership_evidence() -> SourceEvidence:
+        ev = backend.sweep_evidence()
+        swept = bool(ev["swept"])
+        complete = bool(ev["sweep_complete"])
+        stale = backend.membership_as_of != today_yyyymmdd
+        # 신선도가 먼저다: 멤버십 as-of 는 스윕 실행 여부와 무관하게 조립 시점에 이미 아는
+        # 사실이라, 스윕 전이라고 stale 을 EMPTY 로 덮으면 "왜 비었나"가 흐려진다.
+        if stale:
+            health = EvidenceHealth.STALE
+        elif not swept:
+            health = EvidenceHealth.EMPTY
+        elif not complete:
+            health = EvidenceHealth.STALE
+        else:
+            health = EvidenceHealth.LIVE
+        reasons = []
+        if stale:
+            reasons.append(f"membership stale (as_of={backend.membership_as_of} < {today_yyyymmdd})")
+        if swept and not complete:
+            reasons.append(f"sweep failed for {ev['failed_tickers']} symbol(s)")
+        if not swept:
+            reasons.append("universe sweep not executed in this scan")
+        as_of = backend.membership_as_of
+        return SourceEvidence(
+            source="kis_value_master_membership",
+            revision=f"membership:{as_of}:{backend.membership_size}",
+            # 계약상 타임스탬프가 필요하지만 마스터가 아는 사실은 **as-of 날짜**뿐이다 — 없는
+            # 시각을 지어내지 않고 그 날짜의 KST 자정으로 정규화한다(정확한 값은 revision).
+            as_of=f"{as_of[:4]}-{as_of[4:6]}-{as_of[6:8]}T00:00:00+09:00" if len(as_of) == 8 else None,
+            health=health,
+            coverage=float(ev["sweep_coverage"]) if swept else 0.0,
+            blank_reason="; ".join(reasons) or None,
+            error_code="MEMBERSHIP_STALE" if stale else None,
+        )
+
+    provider.source_evidence = _membership_evidence  # type: ignore[attr-defined]
+    return provider
 
 
 def build_live_intraday_provider(
@@ -276,7 +364,9 @@ def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
     return NaverNewsProvider(cid, sec, ticker_name_fn=build_kis_master_name_fn(settings))
 
 
-def build_kis_sector_taxonomy(settings: Settings | None) -> object | None:
+def build_kis_sector_taxonomy(
+    settings: Settings | None, *, client: KisReadOnlyClient | None = None
+) -> object | None:
     """SH-8.15: 종목→업종 분류(KIS 마스터 1차) 로드 — 일 캐시라 정상 상태의 스캔당 네트워크 0.
 
     마스터 zip 자체는 **무인증 정적 다운로드**라 ``settings`` 없이도 분류를 얻는다. ``settings``
@@ -300,7 +390,8 @@ def build_kis_sector_taxonomy(settings: Settings | None) -> object | None:
 
     try:
         state_dir = resolve_state_dir(settings) if settings is not None else None
-        client = _shared_quote_client_or_none(settings) if settings is not None else None
+        if client is None and settings is not None:
+            client = _shared_quote_client_or_none(settings)
         if settings is not None and client is None:
             log.warning(
                 "sector_taxonomy: KIS quote 키 부재 — 업종명 스윕 생략(마스터 분류 + 마지막 성공 이름맵)"
@@ -323,7 +414,8 @@ def build_sector_rs_provider(
     """라이브 섹터 RS provider(1일 sector RS, SCAN-9) — **업종 분류는 KIS 1차 · KRX 폴백**(SH-8.15).
 
     ref_date 세션의 등락률·시가총액(KRX 분류 프레임)에 KIS 마스터 업종 분류를 오버레이해
-    cross-section RS 맵을 1회 구성 → 종목→자기섹터 RS 룩업. authed KRX 선행(build_live_provider).
+    cross-section RS 맵을 1회 구성 → 종목→자기섹터 RS 룩업. ⚠️ 등락률·시총 프레임은 아직 pykrx
+    (KRX MDC)라 로그인 없는 현재는 fetch 가 실패해 None(태그 omit) 이 된다 — 정직한 결손이다.
 
     KR=KOSPI+KOSDAQ 분류 머지. **전 market 성공 필수**(Codex MAJOR): 한쪽 fetch 실패 시 RS의
     benchmark universe가 KR전체→KOSPI-only로 바뀌는데 SECTOR_LEADING/LAGGING 태그·Track2 cohort엔
@@ -432,10 +524,15 @@ def build_market_ohlcv_cache(
     ``MARKET_OHLCV_CACHE_ENABLED``(기본 true)로 킬. lookback = factor 620봉을 덮는
     ``MARKET_OHLCV_LOOKBACK_DAYS``(기본 620 cal). 런타임은 ``MARKET_OHLCV_RUNTIME_MAX_FETCH``(기본
     5)로 **최신 결측만** 증분 fetch(non-blocking) — 콜드 캐시의 full backfill 은 별도 warmup CLI
-    (``python -m trade.observe.providers.krx_ohlcv_cache``)가 out-of-band 로 채운다(§14 런타임/warmup 분리).
+    (``python -m trade.observe.providers.krx_ohlcv_cache``)가 out-of-band 로 채운다.
 
-    authed KRX 선행(build_live_provider 가 스캔당 1회 인증). 반환 캐시를 RS·factor 빌더에 함께 주입해
-    한 벌크 스냅샷 세트를 공유(중복 fetch·메모리 방지).
+    **이 캐시에는 writer 가 둘**이고 둘 다 MDC 로그인을 쓰지 않는다(DK-18):
+    ①``warm`` 의 per-date 벌크 = ``krx_ohlcv.fetch_ohlcv_by_ticker``(S8-b 로 KRX Open API 키
+    방식 + 로컬 봉 아카이브로 이관 — pykrx/MDC 아님) ②KIS 일봉 스윕의 write-through
+    (``KisDailyBarBackend._write_through`` — S8-a). 같은 날짜 파일은 absent-check 로 보호되므로
+    둘이 충돌하지 않고, 한쪽이 죽어도 다른 쪽이 캐시를 전진시킨다.
+
+    반환 캐시를 RS·factor 빌더에 함께 주입해 한 벌크 스냅샷 세트를 공유(중복 fetch·메모리 방지).
     """
     if not settings.get_bool("MARKET_OHLCV_CACHE_ENABLED", True):
         return None
@@ -471,12 +568,13 @@ def build_rs_rating_provider(
     latest_completed_date: str,
     market: str = "KR",
     ohlcv_cache: MarketOhlcvCache | None = None,
+    universe_fetch: Callable[[str, str], list] | None = None,
 ) -> RsRatingProvider | None:
     """라이브 KRX IBD RS Rating provider(T4/AB-0002, **PREMARKET_DAILY 전용**).
 
     per-stock cross-sectional momentum(1-99). latest_completed_date(YYYYMMDD, 최신 완료 세션)를
     anchor로 top-N 유동 종목의 **수정주가** 일봉(252+봉)을 lazy하게 1회 fetch → RS 맵 구성 →
-    종목→자기 RS 룩업. authed KRX 선행(build_live_provider). per-symbol fetch가 비싸므로(top_n개
+    종목→자기 RS 룩업. 유니버스·history 는 KIS 파생 캐시에서 온다. per-symbol fetch가 비싸므로(top_n개
     by_date 호출) 08:30 premarket 배치에서만 게이트(CLOSE_REVIEW/INTRADAY 부적합).
 
     top_n은 env(RS_RATING_TOP_N)로 튜닝 가능, 기본 500(유동성 상위만 = 스캐너가 실제 트레이드하는
@@ -493,8 +591,13 @@ def build_rs_rating_provider(
     # completed closes without top_n network calls. Cold cache → short series → honest empty (as
     # before, but fast — no 180s budget burn / KRX reset). None cache → legacy per-symbol fallback.
     history_fetch = ohlcv_cache.history_fetch if ohlcv_cache is not None else None
+    from trade.shared.paths import resolve_state_dir
+
+    # universe_fetch 미주입 = 이 빌더가 자체 인스턴스를 만든다(standalone). 정규 스캔 경로는
+    # scan_orchestration 이 **RS·factor 공용 인스턴스 하나**를 주입해 중복 조달을 없앤다.
     return KrxRsRatingProvider(
-        latest_completed_date, top_n=top_n, market=market, history_fetch=history_fetch
+        latest_completed_date, top_n=top_n, market=market, history_fetch=history_fetch,
+        universe_fetch=universe_fetch or build_universe_fetch(resolve_state_dir(settings)),
     )
 
 
@@ -504,6 +607,7 @@ def build_factor_momentum_provider(
     latest_completed_date: str,
     market: str = "KR",
     ohlcv_cache: MarketOhlcvCache | None = None,
+    universe_fetch: Callable[[str, str], list] | None = None,
 ) -> KrxFactorMomentumProvider:
     """라이브 KRX residual/dynamic 모멘텀 provider(V2 factor port, **PREMARKET_DAILY 전용**).
 
@@ -512,8 +616,9 @@ def build_factor_momentum_provider(
     지수 시계열(1001, beta hedge)을 1회 fetch → 두 cross-section 맵 구성. per-symbol fetch가
     비싸므로(top_n개 by_date) 08:30 premarket 배치에서만 게이트(RS rating과 동일 cadence).
 
-    top_n은 RS_RATING_TOP_N env를 공유(같은 유동성 풀 = 같은 cross-section 벤치마크). authed KRX
-    선행(build_live_provider). 데이터/지수 fetch 실패는 provider 내부서 빈 맵(전 종목 None, honest)으로
+    top_n은 RS_RATING_TOP_N env를 공유(같은 유동성 풀 = 같은 cross-section 벤치마크). ⚠️ 잔차
+    모멘텀의 KOSPI 지수 history 는 아직 pykrx(KRX MDC)라 로그인 없는 현재는 실패한다.
+    데이터/지수 fetch 실패는 provider 내부서 빈 맵(전 종목 None, honest)으로
     흡수 → 항상 provider 반환(omit은 enrich가 None vote에서 처리). market="KR"=KOSPI+KOSDAQ.
     """
     top_n_raw = settings.get("RS_RATING_TOP_N", "") or ""
@@ -525,8 +630,11 @@ def build_factor_momentum_provider(
     # Same per-date OHLCV cache as RS (shared instance) replaces the per-symbol by_date fetch. The
     # KOSPI index history (beta hedge) stays a single direct fetch. Cold cache → honest empty.
     history_fetch = ohlcv_cache.history_fetch if ohlcv_cache is not None else None
+    from trade.shared.paths import resolve_state_dir
+
     return KrxFactorMomentumProvider(
-        latest_completed_date, top_n=top_n, market=market, history_fetch=history_fetch
+        latest_completed_date, top_n=top_n, market=market, history_fetch=history_fetch,
+        universe_fetch=universe_fetch or build_universe_fetch(resolve_state_dir(settings)),
     )
 
 
@@ -540,7 +648,8 @@ def build_market_breadth_provider(
     get_market_breadth()로 읽어 snapshot.health를 로그로 남기고, 후보 engine_votes에는 절대 안 찍는다
     (market-wide regime을 per-tag promotion이 stock-selection edge로 오승격하는 것 방지). per-symbol
     fetch 없음(전종목 스냅샷 1회/서브마켓 = sector RS와 동형, rate-limit 가벼움) → daily profile에서
-    주입. 데이터 부재/소표본은 provider 내부서 None으로 흡수(orchestrator가 omit). authed KRX 선행."""
+    주입. 데이터 부재/소표본은 provider 내부서 None으로 흡수(orchestrator가 omit).
+    ⚠️ 전종목 스냅샷 fetch 는 아직 pykrx(KRX MDC) — 로그인 없는 현재는 breadth 가 omit 된다(정직)."""
     return KrxMarketBreadthProvider(latest_completed_date, market=market)
 
 

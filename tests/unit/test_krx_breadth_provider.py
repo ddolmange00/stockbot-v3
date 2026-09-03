@@ -115,3 +115,42 @@ def test_bad_latest_date_raises():
         KrxMarketBreadthProvider("2026-06-05")
     with pytest.raises(ValueError):
         KrxMarketBreadthProvider("bad")
+
+
+# --------------------------------------------------------------------------- #
+# 소스 provenance (DK-18 S8-b) — health(regime 라벨)와 분리된 축
+# --------------------------------------------------------------------------- #
+
+def test_injected_fetch_is_reported_as_injected_provenance():
+    prov = KrxMarketBreadthProvider(LATEST, snapshot_fetch=_strong_snapshot)
+
+    assert prov.source_provenance is None  # build 전
+    assert prov.get_market_breadth() is not None
+    prov_info = prov.source_provenance
+    assert prov_info is not None
+    assert prov_info.sources == ("INJECTED", "INJECTED")
+    assert prov_info.stale is False and prov_info.asof is None
+
+
+def test_default_fetch_carries_source_and_stale_flag(monkeypatch):
+    """아카이브로 강등된 스캔은 화면·로그에서 라이브 스캔과 구분돼야 한다(조용한 폴백 금지)."""
+    from trade.observe.providers import krx_ohlcv
+
+    def fake_with_source(date, market):
+        return krx_ohlcv.DailySnapshot(
+            _strong_snapshot(date, market), "LOCAL_ARCHIVE", asof="20260604", stale=True
+        )
+
+    monkeypatch.setattr(
+        "trade.observe.providers.krx_breadth_provider.fetch_ohlcv_by_ticker_with_source",
+        fake_with_source,
+    )
+    prov = KrxMarketBreadthProvider(LATEST)
+
+    snap = prov.get_market_breadth()
+
+    assert snap is not None and snap.health in {"STRONG", "NORMAL", "WEAK", "DETERIORATING"}
+    prov_info = prov.source_provenance
+    assert prov_info is not None
+    assert prov_info.sources == ("LOCAL_ARCHIVE", "LOCAL_ARCHIVE")
+    assert prov_info.stale is True and prov_info.asof == "20260604"

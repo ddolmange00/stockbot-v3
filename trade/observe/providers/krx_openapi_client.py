@@ -26,6 +26,10 @@ _STOCK_ENDPOINTS = {"KOSPI": "sto/stk_bydd_trd", "KOSDAQ": "sto/ksq_bydd_trd"}
 # KRX Open API get_json 주입 시그니처: (endpoint_url, params, headers) → dict.
 GetJson = Callable[[str, dict[str, str], dict[str, str]], dict]
 
+# 라이브 HTTP 상한(초). KRX 실측 응답 ~0.1~2.5s(2026-09-03 probe: KOSPI 1.98s·KOSDAQ 2.47s)라
+# 넉넉하되, hang 이 스캔 예산을 잡아먹지 않도록 유한값을 **항상** 건다.
+DEFAULT_HTTP_TIMEOUT_S = 30.0
+
 
 class KrxOpenApiError(Exception):
     """KRX Open API 오류(인증/한도/서버) — respMsg 정규화. 비밀(AUTH_KEY) 미포함."""
@@ -49,7 +53,7 @@ class KrxIndexBar:
 class KrxStockDaily:
     """한 종목의 일별 매매(공식 OHLCV·거래대금·시총). 파싱 불가 가격은 None(honest)."""
 
-    symbol: str          # ISU_CD (표준코드 6자리 or KR7...)
+    symbol: str          # ISU_CD — 6자리 단축코드(2026-09-03 probe 실측: KOSPI 943·KOSDAQ 1,822행 전부 len 6)
     name: str            # ISU_NM
     market: str          # MKT_NM
     date: str            # BAS_DD
@@ -98,6 +102,31 @@ def _out_block(payload: dict) -> list[dict]:
     # 오류 응답(예 401): {"respCode": "401", "respMsg": "Unauthorized API Call"}
     msg = payload.get("respMsg") or payload.get("respCode") or "OutBlock_1 missing"
     raise KrxOpenApiError(f"KRX Open API error: {msg}")
+
+
+def http_get_json(
+    url: str,
+    params: dict[str, str],
+    headers: dict[str, str],
+    *,
+    timeout: float = DEFAULT_HTTP_TIMEOUT_S,
+) -> dict:
+    """기본 HTTP 전송(httpx GET) — ``GetJson`` 계약의 라이브 구현.
+
+    이 모듈이 전송을 소유하는 이유: 소비자마다 ``httpx.get`` 클로저를 다시 쓰면 timeout·오류 처리가
+    호출부 수만큼 갈린다(실제로 ``live_providers``·``warmup_regime_index`` 가 각자 갖고 있었다).
+    AUTH_KEY 는 헤더로만 전달하며 이 함수는 키를 로그·예외 메시지에 넣지 않는다.
+    비-JSON 응답(HTML 오류면 등)은 삼키지 않고 :class:`KrxOpenApiError` 로 올린다.
+    """
+    import httpx
+
+    resp = httpx.get(url, params=params, headers=headers, timeout=timeout)
+    try:
+        return resp.json()
+    except ValueError as exc:  # JSONDecodeError 포함 — 상태코드만 노출(본문·키 미노출)
+        raise KrxOpenApiError(
+            f"KRX Open API non-JSON response (HTTP {resp.status_code})"
+        ) from exc
 
 
 def parse_index_daily(payload: dict) -> list[KrxIndexBar]:
@@ -157,11 +186,13 @@ def fetch_stock_daily(
 
 
 __all__ = [
+    "DEFAULT_HTTP_TIMEOUT_S",
     "KrxIndexBar",
     "KrxOpenApiError",
     "KrxStockDaily",
     "fetch_index_daily",
     "fetch_stock_daily",
+    "http_get_json",
     "parse_index_daily",
     "parse_stock_daily",
 ]

@@ -9,21 +9,21 @@ ResidualMomentumProvider / DynamicMomentumProvider seams in ``signal_enrichment`
 
 Mirrors ``KrxRsRatingProvider`` EXACTLY (same data-sourcing decisions):
 
-- **adjusted prices** via ``krx_ohlcv.fetch_ohlcv_history`` (pykrx ``get_market_ohlcv_by_date``,
-  adjusted=True = 수정주가) — a split makes a 252-day momentum/beta catastrophically wrong if
-  unadjusted. Per-symbol fetch is the cost; accepted (gated to PREMARKET_DAILY).
+- **adjusted prices** via ``krx_ohlcv.fetch_ohlcv_history`` (since DK-18 S8-b the default source is
+  the local bar archive's adjusted ``bars`` 1d — no KRX login, no pykrx) — a split makes a 252-day
+  momentum/beta catastrophically wrong if unadjusted. In live scans ``build_factor_momentum_provider``
+  injects ``MarketOhlcvCache.history_fetch`` instead, so this default only fires when that cache is
+  disabled.
 - **bounded universe**: top-N most-liquid names by turnover (default 500). The factor is a
   CROSS-SECTION among the liquid pool the scanner actually trades — the correct benchmark, and it
   caps the per-symbol fetch count. Same ``fetch_universe`` + ``filter_universe_rows`` path as RS.
 - **market-index series for the beta hedge**: the residual-momentum OLS regresses each stock's
   daily returns on the MARKET's daily returns. The market series = the KOSPI index (ticker 1001)
-  daily ADJUSTED-equivalent closes via pykrx ``get_index_ohlcv_by_date`` — the SAME pykrx/authed-
-  KRX path the bar provider already uses for the trading-day calendar (``krx_bar_provider.
-  _default_calendar_fn``), parsed by the existing ``parse_ohlcv_history_frame`` (the index frame
-  has the identical 시가/고가/저가/종가/거래량 schema, live-confirmed in pykrx's docstring). This
-  is a v3_discord-safe read-only KRX fetch — NOT a v3_trader import (v3_trader sources the index
-  via KIS; importing it would violate the process boundary). Dynamic momentum is market-independent
-  (per-stock vol scaling) and needs no index.
+  daily closes read from the local bar archive's ``index_bars`` (DK-18 S8-b — 구 pykrx
+  ``get_index_ohlcv_by_date`` 는 KRX 로그인 전제라 로그인 제거 후 조용히 죽는 경로였다). A fresher
+  source (``krx_index_history``: KIS 1차·KRX Open API 폴백·디스크 캐시) can be injected through the
+  ``index_fetch`` seam. Dynamic momentum is market-independent (per-stock vol scaling) and needs
+  no index.
 - **look-ahead gate**: everything is anchored to ``latest_completed_date`` (a COMPLETED session,
   NOT today). History is fetched with ``end=latest_completed`` and each bar is additionally filtered
   to ``DailyBar.date <= latest_completed`` before extracting closes, so a forming/today bar can never
@@ -37,8 +37,9 @@ Role boundary: this module only produces the factor maps. The funnel votes set
 ``family_scores={}`` so the factors have ZERO ranking / activation weight (wired prior-first later).
 
 Pure-ish: depends only on engine/shared/ + scanner siblings + injected fetch callables. No network at
-import; all fetches accept injected functions so unit tests run with no I/O. authed KRX session is a
-precondition of the live default fetchers (installed once at boot by ``build_live_provider``).
+import; all fetches accept injected functions so unit tests run with no I/O. No default fetcher
+needs a KRX session any more (history·index = local archive); the universe fetch has no default and
+must be injected by the caller.
 """
 from __future__ import annotations
 
@@ -49,14 +50,13 @@ from datetime import datetime, timedelta
 from trade.observe.providers.krx_ohlcv import (
     fetch_ohlcv_history,
     fetch_symbols_concurrent,
-    parse_ohlcv_history_frame,
 )
 from trade.observe.providers.krx_universe import (
     UniverseRow,
-    fetch_universe,
     filter_universe_rows,
 )
 from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.factors.factor_momentum import (
     DynamicMomentumParams,
@@ -69,7 +69,14 @@ from trade.strategy.signals.factors.factor_momentum import (
 
 log = get_logger(__name__)
 
-# candidate-schema market → pykrx 서브마켓 (KrxRsRatingProvider와 동형).
+
+def _anchor_as_of(latest_yyyymmdd: str) -> str:
+    """완료 세션 날짜(YYYYMMDD) → KST 자정 ISO 타임스탬프(SourceEvidence 계약 충족용)."""
+    return (
+        f"{latest_yyyymmdd[:4]}-{latest_yyyymmdd[4:6]}-{latest_yyyymmdd[6:8]}T00:00:00+09:00"
+    )
+
+# candidate-schema market → 하위시장 (KrxRsRatingProvider와 동형).
 _MARKET_MAP: dict[str, tuple[str, ...]] = {
     "KR": ("KOSPI", "KOSDAQ"),
 }
@@ -77,7 +84,10 @@ _MARKET_MAP: dict[str, tuple[str, ...]] = {
 # KOSPI 지수 = 시장 벤치마크(beta hedge). krx_bar_provider._KOSPI_INDEX와 동일 티커.
 _KOSPI_INDEX = "1001"
 
-# Universe fetch callable: (date_yyyymmdd, pykrx_market) -> list[UniverseRow].
+# 지수 아카이브 핸들(프로세스 공용·읽기 전용). 스캔마다 새 provider 가 만들어져도 커넥션은 1벌.
+_ARCHIVE_INDEX_SOURCE = None
+
+# Universe fetch callable: (date_yyyymmdd, submarket) -> list[UniverseRow].
 UniverseFetch = Callable[[str, str], list[UniverseRow]]
 # History fetch callable: (start_yyyymmdd, end_yyyymmdd, ticker) -> tuple[DailyBar, ...].
 HistoryFetch = Callable[[str, str, str], tuple[DailyBar, ...]]
@@ -96,14 +106,24 @@ def _submarkets(market: str) -> tuple[str, ...]:
 
 
 def _fetch_index_history(start: str, end: str, index_ticker: str) -> tuple[DailyBar, ...]:
-    """KOSPI 지수 일봉 history → tuple[DailyBar] (chronological). authed KRX 세션 선행.
+    """KOSPI 지수 일봉 history → tuple[DailyBar] (chronological) — 로컬 봉 아카이브 ``index_bars``.
 
-    pykrx get_index_ohlcv_by_date(start, end, ticker)는 종목 history와 동일한
-    시가/고가/저가/종가/거래량 스키마(pykrx docstring 라이브 확정) → parse_ohlcv_history_frame 재사용.
+    **DK-18 S8-b 교체**: 구 구현은 pykrx ``get_index_ohlcv_by_date`` 였고 KRX MDC 로그인 세션을
+    전제했다. 그 로그인이 사라진 뒤에는 이 fetch 가 매번 실패해 residual momentum 이 **조용히**
+    전 종목 None 이 됐을 것이다(``_index_closes_by_date`` 가 예외를 fail-soft 로 삼킨다) — 그래서
+    소스를 네트워크 0 인 아카이브로 옮긴다(U001 12,386봉·1980~ 실측, 620일 창을 충분히 덮는다).
+
+    한계(정직): 아카이브는 EOD 배치라 **당일·전일 최신 봉이 없을 수 있다**. 그 경우 date spine 이
+    그만큼 짧아질 뿐 정렬은 유지된다(``_date_align`` 이 지수 날짜를 spine 으로 쓴다). 더 최신이
+    필요하면 ``krx_index_history``(KIS 1차·KRX Open API 폴백·디스크 캐시)의 bar_source 를
+    ``KrxFactorMomentumProvider(index_fetch=...)`` 로 주입한다 — 그 seam 은 이미 열려 있다.
     """
-    from pykrx import stock
+    from trade.observe.providers.archive_daily_source import ArchiveDailySource
 
-    return parse_ohlcv_history_frame(stock.get_index_ohlcv_by_date(start, end, index_ticker))
+    global _ARCHIVE_INDEX_SOURCE
+    if _ARCHIVE_INDEX_SOURCE is None:
+        _ARCHIVE_INDEX_SOURCE = ArchiveDailySource()
+    return _ARCHIVE_INDEX_SOURCE.index_history(start, end, index_ticker)
 
 
 class KrxFactorMomentumProvider:
@@ -138,8 +158,8 @@ class KrxFactorMomentumProvider:
         trading days/year that is ~600 calendar days, so history_calendar_days defaults to 620
         (Codex MAJOR: the old 500 ≈ 343 trading days STARVED the residual map — it would compute
         empty live while dynamic momentum, which needs far fewer bars, still worked). market="KR"
-        merges KOSPI+KOSDAQ. All fetches injectable for network-free tests (defaults = live pykrx
-        adapters; authed KRX session required).
+        merges KOSPI+KOSDAQ. All fetches injectable for network-free tests: history·index 기본값은
+        로컬 아카이브(KRX 로그인 0)이고 ``universe_fetch`` 는 **기본값 없음**(미주입 = 빈 맵).
         """
         if not (isinstance(latest_completed_date, str) and len(latest_completed_date) == 8
                 and latest_completed_date.isdigit()):
@@ -161,9 +181,9 @@ class KrxFactorMomentumProvider:
         self._dynamic_params = dynamic_params or DynamicMomentumParams()
         self._submarkets = _submarkets(market)
         self._index_ticker = index_ticker
-        self._universe_fetch: UniverseFetch = (
-            universe_fetch if universe_fetch is not None else fetch_universe
-        )
+        # DK-18 S8-a: self-sourcing 제거(RS provider 동형 — 같은 실사고 클래스). 유니버스는 조립
+        # 경계가 주입하고 RS 와 **같은 인스턴스를 공유**한다(스캔당 submarket 1회 fetch).
+        self._universe_fetch: UniverseFetch | None = universe_fetch
         self._history_fetch: HistoryFetch = (
             history_fetch if history_fetch is not None else fetch_ohlcv_history
         )
@@ -177,6 +197,36 @@ class KrxFactorMomentumProvider:
         self._residual_map: dict[str, ResidualMomentumSignal] | None = None
         self._dynamic_map: dict[str, DynamicMomentumSignal] | None = None
         self._built = False
+        # 유니버스 결손 사유(조용한 빈 맵 금지 — source_evidence 로 후보 파일까지 전파).
+        self._universe_error: str | None = None
+        self._universe_size = 0
+
+    # ---- health / evidence ------------------------------------------------- #
+
+    def source_evidence(self) -> SourceEvidence:
+        """이 스캔에서 잔차/동적 모멘텀 축이 실제로 살아 있었는지(RS provider 동형)."""
+        rated = len(self._residual_map) if self._residual_map else 0
+        if self._universe_error is not None:
+            health = EvidenceHealth.BROKEN
+        elif not self._built or rated == 0:
+            health = EvidenceHealth.EMPTY
+        else:
+            health = EvidenceHealth.LIVE
+        return SourceEvidence(
+            source="factor_momentum",
+            revision=f"universe:{self._universe_size}:top{self._top_n}@{self._latest}",
+            # 계약상 as_of 는 타임스탬프여야 하는데 이 축이 아는 사실은 **완료 세션 날짜**
+            # 뿐이다 — 없는 시각을 지어내지 않고 그 날짜의 KST 자정으로 정규화한다
+            # (정확한 anchor 는 revision 의 @YYYYMMDD 가 그대로 들고 있다).
+            as_of=_anchor_as_of(self._latest),
+            health=health,
+            coverage=(rated / self._universe_size) if self._universe_size else 0.0,
+            blank_reason=(
+                None if health is EvidenceHealth.LIVE
+                else (self._universe_error or "factor cross-section empty (no rated symbols)")
+            ),
+            error_code=self._universe_error,
+        )
 
     # ---- public seams ------------------------------------------------------ #
 
@@ -293,17 +343,26 @@ class KrxFactorMomentumProvider:
         a fetch raising OR a submarket returning ZERO rows → [] (empty maps) — never proceed with
         a partial (KOSPI-only) cross-section that would invisibly contaminate the ranking + cohort.
         """
+        if self._universe_fetch is None:
+            self._universe_error = "FACTOR_UNIVERSE_NOT_INJECTED"
+            log.warning(
+                "factor_momentum: universe_fetch not injected — maps empty "
+                "(self-sourcing removed, DK-18 S8-a)"
+            )
+            return []
         per_sub: list[list[UniverseRow]] = []
         for sub in self._submarkets:
             try:
                 rows = self._universe_fetch(self._latest, sub)
-            except Exception as exc:  # network / pykrx / parse — honest empty
+            except Exception as exc:  # source / parse — honest empty
+                self._universe_error = "FACTOR_UNIVERSE_UNAVAILABLE"
                 log.warning(
                     "factor_momentum: universe fetch failed for %s@%s: %s — maps empty (all None)",
                     sub, self._latest, exc,
                 )
                 return []
             if not rows:
+                self._universe_error = "FACTOR_UNIVERSE_PARTIAL"
                 log.warning(
                     "factor_momentum: empty universe for %s@%s — maps empty (partial benchmark "
                     "would contaminate the cross-section)", sub, self._latest,
@@ -313,7 +372,9 @@ class KrxFactorMomentumProvider:
 
         merged: list[UniverseRow] = [r for rows in per_sub for r in rows]
         eligible = filter_universe_rows(merged)
+        self._universe_size = len(eligible)
         if not eligible:
+            self._universe_error = "FACTOR_UNIVERSE_NO_ELIGIBLE_ROWS"
             log.warning(
                 "factor_momentum: no tradeable-universe rows for %s — maps empty", self._latest
             )
