@@ -1975,8 +1975,9 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   `surface_export.py:1843` 화이트리스트 3필드 추가) ③US-14 `risk_definition_mismatch` ERROR 상시화 정리.
 - [~] **S7 owner 신규 요구(정밀 봇)** — 설계안 채택(신 enum·신 플랜 파일 0 · DAY/SWING/CORE 매핑 · 관습해 기각 근거 PLAN 본문
   아래) · 완료 = A1(DK-17 키 경로 d7ca7666)·A2(슬리브 3분할 336bba25)·A5(슬리브 성과 e78af054)·D1(포지션 서술 조립기
-  1b3f3dbc)·A3(표면 투영 29f6fbe4) · 진행 = A4/D3(갭·시드·브리핑 문장)·A7(US 슬리브) · 대기 = A6/D4(데스크 렌더)·D5(LLM
-  overlay, 기본 OFF·owner 승인 시만) · owner 결정 항목 = DAY:SWING 1:2 prior(UNMEASURED_PRIOR 각인)·KR/US 자본 분할(통합
+  1b3f3dbc)·A3(표면 투영 29f6fbe4)·A4/D3(갭·시드·브리핑 문장 c6048cbd)·A7(US 슬리브 ea45e2f3)·A6/D4(데스크 렌더+
+  /api/position_narrative a12b7407) · 진행 = S7(b) 꿀종목 선별층 코더 · 대기 = D5(LLM overlay, 기본 OFF·owner 승인 시만)·
+  narrative_coverage 분자 산출 · owner 결정 항목 = DAY:SWING 1:2 prior(UNMEASURED_PRIOR 각인)·KR/US 자본 분할(통합
   NAV 선결)·월 적립 원장 사건(UNSUPPORTED 유지)·슬리브 예산의 사이징 바인딩(ADVISORY_ONLY 유지): (a) **3-슬리브 포트폴리오**(단타/스윙/장투) — DK-17 regime_plan
   의 공격/코어/현금 3슬리브를 지평 3슬리브로 재정의(이원화 금지·같은 플랜 파일), 슬리브별 예산·회전
   목표·국면별 tilt, 월 적립 시나리오(owner "매달 꾸준히") (b) **꿀종목 선별층** — family_scores 입력을
@@ -2004,11 +2005,25 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   PENDING 정직·analyze_stock 공매도 UNSUPPORTED) 코더 완료·lead 통합 검증 대기 · S8-a(라이브 봉 경로 KIS 승격·멤버십
   SSOT·RS/팩터 provider 유니버스 주입) 진행 · S8-d(EOD 래퍼 --bars-archive 배선·resim/entry_selection·probe 삭제)
   완료(커밋 daff3198 — EOD 래퍼·resim/entry_selection --bars-archive·probe 삭제·overfitting 테스트 키 정정) · **a/b 커밋
-  a07e0c8d · c 커밋 3cbdac8a** · 최종 purge(krx_session·probe_krx_auth·krx_short_interest·krx_sector pykrx 폴백·bar_provider
-  캘린더 기본값·pyproject pykrx·containment 반전·run_experiment/run_stock_lab 아카이브 배선) 코더 진행: 유니버스 종목기본정보·일별매매(OHLCV·시총)·지수는 Open API
-  (`krx_openapi_client` 확장·owner 전서비스 구독) 로 1차 소스 전환, MDC 로그인은 공매도 잔고만 잔류
-  (Open API 미제공 실측 2026-09-03). `membership_as_of` 후보 파일·화면 노출(현 8/28 동결이 OK/LIVE/
-  coverage 1.0 으로 위장) + 공매도 provider None 무로그 → 사유 health.
+  a07e0c8d · c 커밋 3cbdac8a** · **S8-e 최종 purge 완료(미커밋)**: `krx_session`·`probe_krx_auth`·
+  `krx_short_interest`·`test_krx_session`·`test_krx_short_interest` 삭제 · `KrxShortInterestProvider`
+  와 `build_short_interest_provider` 제거(공매도 잔고 = provider 부재 + 매 스캔
+  `SHORT_INTEREST_SOURCE_UNAVAILABLE` 사유) · `krx_sector` 를 **KIS 마스터 단일 분류 어댑터**로 재작성
+  (KRX 업종명 폴백·프레임 파서 삭제) · `krx_bar_provider._default_calendar_fn` → XKRX 로컬 세션
+  (XKRX 부재 시 fail-loud — 요일 폴백 금지) · `paths.krx_auth_lockout_path` 제거 · pyproject 에서
+  `pykrx`·미사용 `finance-datareader` 선언 삭제 · containment 테스트 **허용목록 → 저장소 0 강제**로 반전 ·
+  LAB 실험(`run_experiment`/`run_stock_lab`)에 `--bars-archive` 배선(구 배선은 봉 소스 없이
+  `load_and_replay` 호출 → 영구 FAILED 영수증).
+  **미해결(등재)**: ①**섹터 RS 수치축 이관** — 분류는 KIS 마스터로 살아 있으나 세션 등락률·시총
+  소스가 없어 `build_sector_rs_provider` 가 `SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE` 로 항상 omit
+  한다(후보 sector 태그·`exit_forecast.sector_bias` 전면 무발화). 후보 소스 = 아카이브 `index_bars`
+  (KOSPI 업종 22종·KOSDAQ 미수집) 또는 KIS `FHPUP02140000`. ②공매도 잔고 대체 소스 부재는 계속
+  실측 확인 상태(KIS 334 TR·Open API 미제공). ③`data/state/krx_auth_lockout.json` 실 파일은 남아
+  있다(코드 소비자 0 — 삭제는 owner 소관).
+  **S2-1 동반 수리(quant-reviewer)**: `configure_daily_source` 프로덕션 호출부가 warmup CLI 1곳뿐이라
+  러너/스캔 프로세스에서 KRX Open API 1차가 통째로 빠지고(`openapi_key_absent` → 아카이브 →
+  `SOURCE_STALE`) breadth omit → 후보 파일 `market_context` 결손이 화면에는 정상으로 보였다. 설치
+  지점을 `live_providers.build_kis_daily_provider` 로 올리고 회귀 락 + 키 부재 경고를 넣었다.
 
 ## 3. Phase 4 자동매매 후속 backlog — 현재 비활성
 
