@@ -816,6 +816,7 @@ def test_run_overfitting_analysis_default_unchanged_regression():
         "sharpe_variance", "expected_max_sharpe", "deflated_sharpe_ratio", "dsr_significant",
         "pbo", "purged_pbo", "rank_ic_per_date", "rank_icir", "rank_ic_mean", "caveat",
         "candidate_dates",
+        "per_signal",  # SB-6(6d8a1f5c): 신호별 분해 — 매트릭스 net 의 표시 투영, 재계산 아님
     }
 
 

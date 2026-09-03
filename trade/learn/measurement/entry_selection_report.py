@@ -105,13 +105,18 @@ def build_entry_selection_report(
     forward_days: int = DEFAULT_FORWARD_DAYS,
     risk_budget_krw: float = DEFAULT_RISK_BUDGET_KRW,
     fetch_fn=None,
+    history_provider=None,
     market: str = "KR",
 ) -> EntrySelectionReport:
     """real-path(선택층) vs enter-at-open(무선택) expectancy 를 조합한다.
 
     ``dates`` 지정 시 real-path 는 ``entry_date ∈ dates`` 로 필터(baseline candidate 파일과 정렬 —
     swing 은 진입≠스캔일 근사). ``None`` 이면 파티션 전 청산분. baseline 은 ``candidate_paths`` 전 후보.
-    ``fetch_fn`` 은 baseline forward OHLC 주입점(테스트 결정론·prod 기본=pykrx)."""
+
+    baseline forward 봉 소스는 **필수**다(DK-18 S8-c): 운영 경로 = ``history_provider``
+    (=``ArchiveBarSource.history_fn`` · 로컬 아카이브), 오프라인 테스트 = ``fetch_fn`` 프레임 스텁.
+    둘 다 없으면 ``load_and_replay`` → ``build_signal_paths`` 가 ``ValueError`` 로 즉시 실패한다
+    (구 "기본=pykrx(MDC 로그인)" 서술은 그 암묵 기본값과 함께 삭제됐다)."""
     trades = load_shadow_closed_trades(partition_dir)
     if dates is not None:
         dset = set(dates)
@@ -121,7 +126,8 @@ def build_entry_selection_report(
 
     _inputs, base = load_and_replay(
         candidate_paths, now_iso=now_iso, forward_days=forward_days,
-        risk_budget_krw=risk_budget_krw, fetch_fn=fetch_fn, market=market,
+        risk_budget_krw=risk_budget_krw, fetch_fn=fetch_fn,
+        history_provider=history_provider, market=market,
     )
 
     lift = (
@@ -173,6 +179,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="M-harness: real-path vs enter-at-open expectancy 비교 (PLAN Phase M·§11-12)")
     ap.add_argument("--dates", required=True,
                     help="쉼표구분 YYYY-MM-DD (baseline=KR_PREMARKET_<date>.json · real-path=entry_date 필터)")
+    ap.add_argument("--bars-archive", required=True,
+                    help="로컬 봉 아카이브(SQLite) — baseline forward 봉의 단일 소스(네트워크·로그인 0)")
     ap.add_argument("--mode", default="counterfactual", help="RunMode 파티션(기본 counterfactual=shadow)")
     ap.add_argument("--forward-days", type=int, default=DEFAULT_FORWARD_DAYS)
     ap.add_argument("--risk-budget", type=float, default=DEFAULT_RISK_BUDGET_KRW)
@@ -189,14 +197,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     partition = resolve_partition(mode, state_root=args.state_root, log_root=args.log_root)
 
-    report = build_entry_selection_report(
-        partition_dir=partition.log_dir,
-        candidate_paths=_resolve_paths(dates),
-        now_iso=datetime.now(UTC).isoformat(),
-        dates=dates,
-        forward_days=args.forward_days,
-        risk_budget_krw=args.risk_budget,
-    )
+    # baseline 봉 소스 = 로컬 아카이브 하나(DK-18 S8-c) — history_fn seam 을 그대로 넘긴다.
+    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
+
+    archive = ArchiveBarSource(args.bars_archive)
+    try:
+        report = build_entry_selection_report(
+            partition_dir=partition.log_dir,
+            candidate_paths=_resolve_paths(dates),
+            now_iso=datetime.now(UTC).isoformat(),
+            dates=dates,
+            forward_days=args.forward_days,
+            risk_budget_krw=args.risk_budget,
+            history_provider=archive.history_fn,
+        )
+    finally:
+        archive.close()
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2) if args.json else _format(report))
     return 0
 

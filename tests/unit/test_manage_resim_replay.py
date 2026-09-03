@@ -211,3 +211,68 @@ def test_pyramid_off_removes_adds():
     # pyramid_off 는 add 가 0 이어야 함(baseline 은 추세라 add 발생 가능)
     assert sweep["pyramid_off"].total_pyramid_adds == 0
     assert sweep["baseline"].total_pyramid_adds >= sweep["pyramid_off"].total_pyramid_adds
+
+
+# ── CLI 봉 소스 배선 (DK-18 S8-d) ─────────────────────────────────────────────
+#
+# S8-c 가 `build_signal_paths` 의 "인자 없으면 pykrx(MDC 로그인)" 암묵 기본값을 삭제하고
+# fail-loud 로 바꿨다. 이 드라이버는 `fetch_fn=None` 으로만 부르고 있어 CLI 가 ValueError 로
+# 죽는 상태였다 → 아래 두 테스트가 `--bars-archive` 배선을 잠근다.
+
+_PREMARKET_CANDIDATE = {
+    "schema_version": "candidate.v1",
+    "trading_date": "2026-07-21",
+    "market": "KR",
+    "scan_mode": "PREMARKET",
+    "created_at_utc": "2026-07-20T23:30:00+00:00",  # = 2026-07-21 08:30 KST(장전)
+    "candidates": [{"symbol": "005930", "rank": 1, "engine_votes": ["ORB"]}],
+}
+
+
+def test_cli_requires_an_explicit_bar_archive():
+    """봉 소스 없이 도는 측정기를 만들지 않는다(fail-closed)."""
+    from trade.learn.measurement import manage_resim_replay as mod
+
+    with pytest.raises(SystemExit):
+        mod.main(["--dates", "2026-07-21"])
+
+
+def test_cli_feeds_the_archive_history_seam_into_build_signal_paths(tmp_path, monkeypatch):
+    """`--bars-archive` → ArchiveBarSource.history_fn → build_signal_paths 까지 실제로 흐른다."""
+    from trade.learn.measurement import manage_resim_replay as mod
+    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
+
+    from tests.unit.test_reject_verdict_runner import _FakeMarketQuery
+
+    (tmp_path / "KR_PREMARKET_2026-07-21.json").write_text(
+        json.dumps(_PREMARKET_CANDIDATE), encoding="utf-8"
+    )
+    monkeypatch.setattr(mod, "candidates_dir", lambda: tmp_path)
+
+    query = _FakeMarketQuery({})
+    seen: list[str] = []
+    history_calls: list[str] = []
+
+    def factory(db_path=None, **kwargs):
+        seen.append(str(db_path))
+        src = ArchiveBarSource(query=query)
+        original = src.history_fn
+
+        def spy(start: str, end: str, ticker: str):
+            history_calls.append(ticker)
+            return original(start, end, ticker)
+
+        src.history_fn = spy  # 인스턴스 속성이 바운드 메서드를 가린다
+        return src
+
+    monkeypatch.setattr(
+        "trade.learn.measurement.archive_bar_source.ArchiveBarSource", factory
+    )
+
+    rc = mod.main(["--bars-archive", "/opaque/kr.sqlite3", "--dates", "2026-07-21"])
+
+    assert rc == 0
+    assert seen == ["/opaque/kr.sqlite3"]
+    # 아카이브에 봉이 0건이라 코호트는 NO_EVIDENCE 지만, seam 은 실제로 호출됐다.
+    assert history_calls == ["005930"]
+    assert query.closed is True

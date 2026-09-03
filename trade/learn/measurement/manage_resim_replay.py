@@ -319,11 +319,16 @@ def load_and_replay(
     risk_budget_krw: float = DEFAULT_RISK_BUDGET_KRW,
     params: ManageParams | None = None,
     fetch_fn=None,
+    history_provider=None,
     market: str = "KR",
 ) -> tuple[list[CampaignInput], ReplaySummary]:
     """candidate 파일 목록 → look-ahead-gated 코호트 재시뮬. (inputs, summary) 반환.
 
     inputs 를 반환해 caller 가 attribution_sweep 을 추가로 돌릴 수 있게 한다(코호트 1회 조립).
+
+    봉 소스는 **필수**다(DK-18 S8-c 이후 ``build_signal_paths`` 가 fail-loud): 운영 경로는
+    ``history_provider=ArchiveBarSource.history_fn``, 오프라인 테스트는 ``fetch_fn`` 프레임 스텁.
+    둘 다 없으면 ``ValueError`` — 구 "인자 없으면 pykrx(MDC 로그인)" 암묵 기본값은 삭제됐다.
     """
     all_entries: list = []
     stop_map: dict[tuple[str, str], float] = {}
@@ -333,6 +338,7 @@ def load_and_replay(
     build_stats: dict[str, int] = {}
     paths = build_signal_paths(
         all_entries, forward_days=forward_days, fetch_fn=fetch_fn,
+        history_provider=history_provider,
         now_iso=now_iso, market=market, stats=build_stats,
     )
     skip_reasons: dict[str, int] = {}
@@ -353,6 +359,10 @@ def _resolve_paths(dates: Sequence[str]) -> list[str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="manage-resim replay driver (S0 잔여·S1/S2 하네스)")
+    ap.add_argument(
+        "--bars-archive", required=True,
+        help="로컬 봉 아카이브(SQLite) — forward 봉의 단일 소스(네트워크·로그인 0)",
+    )
     ap.add_argument("--dates", help="쉼표구분 YYYY-MM-DD(KR_PREMARKET_<date>.json)")
     ap.add_argument("--all-premarket", action="store_true", help="candidates_dir 의 모든 KR_PREMARKET 파일")
     ap.add_argument("--forward-days", type=int, default=DEFAULT_FORWARD_DAYS)
@@ -369,10 +379,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap.error("--dates 또는 --all-premarket 중 하나 필요")
 
     now_iso = datetime.now(UTC).isoformat()
-    inputs, summary = load_and_replay(
-        paths, now_iso=now_iso, forward_days=args.forward_days,
-        risk_budget_krw=args.risk_budget,
-    )
+    # 봉 소스 = 로컬 아카이브 하나(DK-18 S8-c). ``backtest_overfitting_runner.main`` 과 동일 패턴 —
+    # history_fn seam 을 그대로 넘기고 소스 수명은 여기서 닫는다(재구현 0).
+    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
+
+    archive = ArchiveBarSource(args.bars_archive)
+    try:
+        inputs, summary = load_and_replay(
+            paths, now_iso=now_iso, forward_days=args.forward_days,
+            risk_budget_krw=args.risk_budget,
+            history_provider=archive.history_fn,
+        )
+    finally:
+        archive.close()
 
     if args.json:
         out = {"baseline": summary.to_dict()}

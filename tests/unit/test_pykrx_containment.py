@@ -49,6 +49,9 @@ _ARCHIVE_ONLY_MEASUREMENT_TOOLS = (
     "trade/learn/measurement/reject_tracker/tag_verdict.py",
     "trade/learn/measurement/reject_tracker/improvement_loop.py",
     "trade/learn/measurement/reject_tracker/backtest_overfitting_runner.py",
+    # S8-d: 같은 아카이브 seam 으로 배선한 오프라인 EV 하네스 2종.
+    "trade/learn/measurement/manage_resim_replay.py",
+    "trade/learn/measurement/entry_selection_report.py",
 )
 
 # 이관 완료 = 파일 안에 pykrx 문자열 자체가 남지 않아야 하는 경로(주석 포함).
@@ -117,7 +120,7 @@ def test_migrated_paths_have_no_executable_pykrx_reference() -> None:
 
 
 def test_measurement_tools_have_no_pykrx_or_krx_login_token() -> None:
-    """측정·리플레이 도구 5종은 아카이브 단일 소스 — pykrx·MDC 로그인 실행 토큰 0(DK-18 S8-c).
+    """측정·리플레이 도구 7종은 아카이브 단일 소스 — pykrx·MDC 로그인 실행 토큰 0(DK-18 S8-c/S8-d).
 
     문자열 검사가 아니라 **실행 토큰** 검사다: 주석·docstring 의 이력 서술("구 경로는 pykrx 였다")
     은 남겨도 되고, 실제로 부르는 코드만 위반이다.

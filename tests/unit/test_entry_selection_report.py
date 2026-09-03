@@ -149,3 +149,63 @@ def test_offline_empty_partition_baseline_only(tmp_path):
     d = report.to_dict()
     assert d["real_path"]["n_closed"] == 0 and d["gross_r_lift"] is None
     assert d["enter_at_open_baseline"]["n_campaigns"] >= 1
+
+
+# ── CLI 봉 소스 배선 (DK-18 S8-d) ─────────────────────────────────────────────
+#
+# S8-c 가 `build_signal_paths` 의 "인자 없으면 pykrx(MDC 로그인)" 암묵 기본값을 삭제하고
+# fail-loud 로 바꿨다. 이 CLI 는 봉 소스를 아예 안 넘겨 ValueError 로 죽는 상태였다.
+
+def test_cli_requires_an_explicit_bar_archive():
+    """봉 소스 없이 도는 측정기를 만들지 않는다(fail-closed)."""
+    import pytest
+    from trade.learn.measurement import entry_selection_report as mod
+
+    with pytest.raises(SystemExit):
+        mod.main(["--dates", "2026-06-27"])
+
+
+def test_cli_feeds_the_archive_history_seam_into_the_baseline(tmp_path, monkeypatch, capsys):
+    """`--bars-archive` → ArchiveBarSource.history_fn → baseline(load_and_replay) 까지 흐른다."""
+    from trade.learn.measurement import entry_selection_report as mod
+    from trade.learn.measurement import manage_resim_replay as replay_mod
+    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
+
+    from tests.unit.test_reject_verdict_runner import _FakeMarketQuery
+
+    _baseline_candidate_file(tmp_path)
+    monkeypatch.setattr(replay_mod, "candidates_dir", lambda: tmp_path)
+
+    query = _FakeMarketQuery({})
+    seen: list[str] = []
+    history_calls: list[str] = []
+
+    def factory(db_path=None, **kwargs):
+        seen.append(str(db_path))
+        src = ArchiveBarSource(query=query)
+        original = src.history_fn
+
+        def spy(start: str, end: str, ticker: str):
+            history_calls.append(ticker)
+            return original(start, end, ticker)
+
+        src.history_fn = spy  # 인스턴스 속성이 바운드 메서드를 가린다
+        return src
+
+    monkeypatch.setattr(
+        "trade.learn.measurement.archive_bar_source.ArchiveBarSource", factory
+    )
+
+    rc = mod.main([
+        "--dates", "2026-06-27",
+        "--bars-archive", "/opaque/kr.sqlite3",
+        "--state-root", str(tmp_path / "state"),
+        "--log-root", str(tmp_path / "ledger"),
+    ])
+
+    assert rc == 0
+    assert seen == ["/opaque/kr.sqlite3"]
+    # 아카이브에 봉이 0건이라 baseline 은 코호트 0 이지만, seam 은 실제로 호출됐다.
+    assert history_calls == ["005930"]
+    assert query.closed is True
+    assert "enter-at-open" in capsys.readouterr().out

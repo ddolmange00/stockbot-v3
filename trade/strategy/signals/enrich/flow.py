@@ -89,7 +89,7 @@ class ShortInterestProvider(Protocol):
 # SHORT→T01_OPEN_UPSIDE). 즉 묵은 데이터로 발화하면 "오늘의 진입 계획"이 옛 사실 위에 세워진다.
 # `data_as_of` 태그로 날짜를 남기는 것만으로는 부족하다 — 태그는 사후 측정용이지 사전 차단이 아니다.
 #
-# 실측(2026-07-21, scripts/probe_krx_supply_short.py):
+# 실측(2026-07-21, 구 probe `scripts/probe_krx_supply_short.py` — 2026-09-03 삭제·KRX MDC 폐기):
 #   수급(투자자 순매수) : 최신 20260720  = T+1
 #   공매도 잔고         : 최신 20260715  = T+6   ← KRX 공시 주기가 구조적으로 느리다
 # 여기에 국내 연휴(설·추석 최대 ~5일)를 더한 값이 "정상 지연의 상한"이다. 그 밖은 공시 중단·

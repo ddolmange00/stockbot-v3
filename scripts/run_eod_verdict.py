@@ -7,8 +7,10 @@ verdict_runner는 순수 분석기(명시 파일 입력)라, "오늘 → 파일 
 - forward(오늘 일봉 high/low)는 15:30 KST 마감 후 완성 → launchd 16:00 KST 실행.
 - git_sha는 `--infer-git-sha`로 파일의 premarket 코호트에서 추론(아침 스캔 후 커밋해도 정확).
 - reject 파일 부재(휴장/주말) → no-op exit 0(에러 아님).
-- read-only: KRX OHLCV 조회 + 리포트 파일 쓰기. ``--kis-env-file`` 지정 시 account-less KIS
-  quote 폴백만 사용하며 주문 client는 생성하지 않는다.
+- read-only: 로컬 봉 아카이브(SQLite) 읽기 + 리포트 파일 쓰기. ``--kis-env-file`` 지정 시
+  account-less KIS quote 폴백만 사용하며 주문 client는 생성하지 않는다.
+- 봉 소스 = ``--bars-archive`` 하나(DK-18 S8-c 이후 코어 CLI 의 required 인자). 구 KRX MDC
+  로그인용 ``--env-file``(KRX_ID/PW)은 코어에서 삭제돼 이 래퍼에서도 사라졌다.
 
 수동 1회:
   .venv/bin/python scripts/run_eod_verdict.py
@@ -34,6 +36,9 @@ from trade.learn.measurement.reject_tracker.tag_verdict import (  # noqa: E402
 from trade.learn.measurement.reject_tracker.verdict_runner import (  # noqa: E402
     main as verdict_main,
 )
+from trade.observe.providers.archive_daily_source import (  # noqa: E402
+    DEFAULT_ARCHIVE_DB,
+)
 from trade.shared.paths import (  # noqa: E402
     candidates_dir,
     reject_records_dir,
@@ -53,7 +58,12 @@ def main(argv: list[str] | None = None) -> int:
         "--date", default=None,
         help="대상 거래일 YYYY-MM-DD(미지정=오늘 KST). reject 파일=KR_<date>.jsonl",
     )
-    p.add_argument("--env-file", default=str(_REPO / "env" / "discord.env"))
+    p.add_argument(
+        "--bars-archive", default=str(DEFAULT_ARCHIVE_DB),
+        help="로컬 봉 아카이브(SQLite) 경로 — verdict/tag 코어의 forward 단일 소스. launchd 는 "
+             "인자를 주지 않으므로 경로 SSOT(archive_daily_source.DEFAULT_ARCHIVE_DB)를 기본값으로 "
+             "쓴다. 부재 시 코어가 FileNotFoundError 로 즉시 실패한다(빈 결과 위장 없음).",
+    )
     p.add_argument(
         "--kis-env-file",
         default=None,
@@ -75,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     verdict_argv = [
         "--reject-file", str(reject_file),
         "--infer-git-sha",
-        "--env-file", args.env_file,
+        "--bars-archive", args.bars_archive,
         "--market", _MARKET,
         "--out", str(out_file),
         "--log-json",
@@ -99,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         if cand_files:
             tag_rc = tag_verdict_main([
                 "--candidates-file", *[str(f) for f in cand_files],
-                "--env-file", args.env_file,
+                "--bars-archive", args.bars_archive,
                 "--market", _MARKET,
                 "--out", str(out_dir / f"{_MARKET}_tag_verdict_{date_str}.json"),
                 "--edge-out", str(out_dir / f"{_MARKET}_edge_{date_str}.json"),

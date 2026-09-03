@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""장마감 후 누적 PREMARKET 후보로 improvement loop를 실행하는 얇은 EOD 래퍼."""
+"""장마감 후 누적 PREMARKET 후보로 improvement loop를 실행하는 얇은 EOD 래퍼.
+
+봉 소스 = ``--bars-archive`` 하나(DK-18 S8-c 이후 ``improvement_loop`` 의 required 인자).
+구 KRX MDC 로그인용 ``--env-file``(KRX_ID/PW)은 코어에서 삭제돼 이 래퍼에서도 사라졌다.
+"""
 from __future__ import annotations
 
 import _thread
@@ -21,6 +25,9 @@ if str(_REPO) not in sys.path:
 from trade.learn.measurement.reject_tracker.improvement_loop import (  # noqa: E402
     main as improvement_main,
 )
+from trade.observe.providers.archive_daily_source import (  # noqa: E402
+    DEFAULT_ARCHIVE_DB,
+)
 from trade.shared.market_session import KST as _KST  # noqa: E402
 from trade.shared.paths import candidates_dir, improvement_dir  # noqa: E402
 
@@ -39,7 +46,13 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="대상 거래일 YYYY-MM-DD(미지정=오늘 KST)",
     )
-    p.add_argument("--env-file", default=str(_REPO / "env" / "discord.env"))
+    p.add_argument(
+        "--bars-archive",
+        default=str(DEFAULT_ARCHIVE_DB),
+        help="로컬 봉 아카이브(SQLite) 경로 — improvement_loop 의 스냅샷·일봉·캘린더 단일 소스. "
+             "launchd 는 인자를 주지 않으므로 경로 SSOT"
+             "(archive_daily_source.DEFAULT_ARCHIVE_DB)를 기본값으로 쓴다.",
+    )
     p.add_argument(
         "--kis-env-file",
         default=None,
@@ -82,8 +95,8 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     out_file = out_dir / f"{_MARKET}_improvement_{date_str}.json"
     core_argv = [
-        "--env-file",
-        args.env_file,
+        "--bars-archive",
+        args.bars_archive,
         "--candidates-file",
         *[str(path) for path in candidate_files],
         "--market",
