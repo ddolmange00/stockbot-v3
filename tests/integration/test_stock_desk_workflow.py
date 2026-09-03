@@ -74,10 +74,12 @@ def test_kr_candidate_to_multi_scenario_auto_arm_stays_readable_for_the_desk(tmp
         "current_price_stale": False, "scenario_match_set": match_set.to_dict(),
     })
     analysis = {
-        "symbol": "005930", "analysis_id": "analysis-acceptance",
+        "symbol": "005930", "market": "KR", "analysis_id": "analysis-acceptance",
         "revision": "analysis.rev1", "evidence_set_id": "evidence-set-1",
         "quick": {
-            "market_snapshot": {"bar_revision": evidence.bar_revision},
+            "market_snapshot": {
+                "bar_revision": evidence.bar_revision, "price_as_of": NOW.isoformat(),
+            },
             "section_health": [["price_bars", "LIVE"]],
         },
     }
@@ -222,10 +224,10 @@ def test_auto_off_research_desk_durable_workflow_is_immediately_readable(tmp_pat
     WatchlistCurationStore(watchlist_path(state_dir)).save(records)
 
     analysis_projection = {
-        "symbol": "005930", "analysis_id": analysis.analysis_id,
+        "symbol": "005930", "market": "KR", "analysis_id": analysis.analysis_id,
         "revision": analysis.revision, "evidence_set_id": analysis.evidence.evidence_set_id,
         "quick": {
-            "market_snapshot": {"bar_revision": bar_revision},
+            "market_snapshot": {"bar_revision": bar_revision, "price_as_of": NOW.isoformat()},
             "section_health": [["price_bars", "LIVE"]],
         },
     }

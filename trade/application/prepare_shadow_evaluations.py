@@ -2,7 +2,9 @@
 
 This coordinator performs no provider calls and creates no synthetic research or price levels.  It
 submits the existing analysis-worker contract when an exact candidate-pinned analysis is missing,
-then only evaluates candidates whose stored analysis already pins the same bar revision.
+then only evaluates candidates whose stored analysis is exact for the candidate under the shared
+contract :func:`trade.application.nominate_candidate.check_analysis_candidate_consistency`
+(same bar revision, same trading day, analysis not older than the scan cutoff).
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from trade.application.analyze_symbol_jobs import (
+    AnalyzeSymbolJobStatus,
     AnalyzeSymbolJobStore,
     CandidateAnalysisPin,
     submit_analyze_symbol,
@@ -29,8 +32,10 @@ from trade.application.evaluate_scenarios_jobs import (
     submit_scenario_evaluation,
 )
 from trade.application.nominate_candidate import (
+    AnalysisCandidateConsistency,
     EvaluationRequestState,
     ScenarioEvaluationStore,
+    check_analysis_candidate_consistency,
     nominate_candidate,
 )
 from trade.shared.contracts.candidate_schema import (
@@ -38,11 +43,14 @@ from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     parse_candidate_file,
 )
+from trade.shared.contracts.company_analysis import SupplySnapshot
 from trade.shared.contracts.scenario_match import ScenarioMatchStatus
 from trade.shared.paths import candidates_dir
 from trade.shared.utils.atomic_json import read_json_or_none
 
 _ACTOR = "shadow_premarket"
+_REASON_SAMPLE_LIMIT = 3
+_REASON_SAMPLE_CHARS = 120
 _ACTIVE_EVALUATION_STATES = frozenset({
     EvaluationRequestState.REQUESTED,
     EvaluationRequestState.WATCHING,
@@ -62,12 +70,45 @@ class PreparationReport:
     nominations_reused: int
     previous_nominations_invalidated: int
     reason_counts: dict[str, int]
+    # Up to :data:`_REASON_SAMPLE_LIMIT` verbatim details per reason.  A bare counter cannot say
+    # *why* a swallowed error happened, so every excepted branch keeps its exception type and the
+    # first :data:`_REASON_SAMPLE_CHARS` characters of the message.
+    reason_samples: dict[str, list[str]]
 
     def to_dict(self) -> dict[str, Any]:
+        skipped = ("reason_counts", "reason_samples")
         return {
-            **{key: value for key, value in self.__dict__.items() if key != "reason_counts"},
+            **{key: value for key, value in self.__dict__.items() if key not in skipped},
             "reason_counts": dict(self.reason_counts),
+            "reason_samples": {key: list(value) for key, value in self.reason_samples.items()},
         }
+
+
+class _ReasonLog:
+    """Counter plus bounded verbatim samples for every rejection/failure reason."""
+
+    def __init__(self) -> None:
+        self._counts: Counter[str] = Counter()
+        self._samples: dict[str, list[str]] = {}
+
+    def add(self, reason: str, *, count: int = 1, detail: str | None = None) -> None:
+        self._counts[reason] += count
+        if detail is None:
+            return
+        samples = self._samples.setdefault(reason, [])
+        if len(samples) < _REASON_SAMPLE_LIMIT:
+            samples.append(" ".join(detail.split())[:_REASON_SAMPLE_CHARS])
+
+    def add_exception(self, reason: str, exc: BaseException) -> None:
+        self.add(reason, detail=f"{type(exc).__name__}: {exc}")
+
+    @property
+    def counts(self) -> dict[str, int]:
+        return dict(sorted(self._counts.items()))
+
+    @property
+    def samples(self) -> dict[str, list[str]]:
+        return {key: list(self._samples[key]) for key in sorted(self._samples)}
 
 
 @dataclass(frozen=True)
@@ -89,8 +130,15 @@ def _stable_id(prefix: str, payload: dict[str, Any]) -> str:
 
 
 def _latest_unexpired_candidates(
-    observe_dir: str | Path, *, completed_at: datetime, reasons: Counter[str],
+    observe_dir: str | Path, *, completed_at: datetime, reasons: _ReasonLog,
 ) -> tuple[int, tuple[_CandidateBundle, ...]]:
+    """Return the newest unexpired candidate per (market, symbol) across the durable files.
+
+    Expired and not-OK files are counted **once per file**, not once per candidate they hold: the
+    directory keeps every past trading day, so per-candidate counting grew without bound (35 stale
+    files x ~170 rows on every pass) and buried the reasons that describe today's candidates.  The
+    fact that files expired is kept; only the inflated unit is removed.
+    """
     root = candidates_dir(observe_dir)
     if not root.exists():
         return 0, ()
@@ -104,23 +152,26 @@ def _latest_unexpired_candidates(
             candidate_file = parse_candidate_file(raw)
             expiry = _parse_iso(candidate_file.expires_at)
             created = _parse_iso(candidate_file.created_at_utc)
-        except (OSError, TypeError, ValueError):
-            reasons["candidate_file_unreadable"] += 1
+        except (OSError, TypeError, ValueError) as exc:
+            reasons.add_exception("candidate_file_unreadable", exc)
             continue
         files_read += 1
         if expiry <= completed_at:
-            reasons["candidate_file_expired"] += len(candidate_file.candidates)
+            reasons.add("candidate_files_expired", detail=path.name)
             continue
         if candidate_file.data_quality.status != "OK":
-            reasons["candidate_file_not_ok"] += len(candidate_file.candidates)
+            reasons.add(
+                "candidate_files_not_ok",
+                detail=f"{path.name}: {candidate_file.data_quality.status}",
+            )
             continue
         for candidate in candidate_file.candidates:
             evidence = candidate.candidate_evidence
             if evidence is None:
-                reasons["candidate_evidence_missing"] += 1
+                reasons.add("candidate_evidence_missing")
                 continue
             if evidence.market != candidate_file.market or evidence.symbol != candidate.symbol:
-                reasons["candidate_identity_mismatch"] += 1
+                reasons.add("candidate_identity_mismatch")
                 continue
             key = (candidate_file.market, candidate.symbol)
             existing = latest.get(key)
@@ -137,25 +188,29 @@ def _latest_unexpired_candidates(
     )
 
 
-def _analysis_is_exact(analysis: Any, candidate: CandidateItem, market: str) -> bool:
+def _analysis_consistency(
+    analysis: Any, candidate: CandidateItem, market: str,
+) -> AnalysisCandidateConsistency:
+    """Judge one stored analysis against one candidate with the shared exactness contract."""
     evidence = candidate.candidate_evidence
-    if evidence is None or analysis is None:
-        return False
+    if evidence is None:
+        return AnalysisCandidateConsistency(
+            ok=False, code="CANDIDATE_EVIDENCE_MISSING", reason="candidate evidence is missing",
+        )
+    if analysis is None:
+        return AnalysisCandidateConsistency(
+            ok=False, code="COMPANY_ANALYSIS_MISSING", reason="company analysis is unavailable",
+        )
     if analysis.identity.market != market or analysis.identity.symbol != candidate.symbol:
-        return False
-    document = build_analysis_evaluation_document(analysis)
-    quick = document.get("quick")
-    market_snapshot = quick.get("market_snapshot") if isinstance(quick, dict) else None
-    health_rows = quick.get("section_health") if isinstance(quick, dict) else None
-    health = {
-        str(row[0]): str(row[1])
-        for row in health_rows or []
-        if isinstance(row, list) and len(row) == 2
-    }
-    return (
-        isinstance(market_snapshot, dict)
-        and market_snapshot.get("bar_revision") == evidence.bar_revision
-        and health.get("price_bars") == "LIVE"
+        return AnalysisCandidateConsistency(
+            ok=False,
+            code="ANALYSIS_IDENTITY_MISMATCH",
+            reason="stored analysis identity does not match the candidate",
+        )
+    return check_analysis_candidate_consistency(
+        build_analysis_evaluation_document(analysis),
+        candidate_bar_revision=evidence.bar_revision,
+        candidate_asof=evidence.pit_cutoff,
     )
 
 
@@ -163,14 +218,21 @@ def _submit_analysis_job(
     state_dir: str | Path,
     *,
     bundle: _CandidateBundle,
-    reasons: Counter[str],
+    reasons: _ReasonLog,
 ) -> tuple[bool, bool]:
+    """Submit (or re-resolve) the candidate-pinned analysis job.
+
+    Returns ``(newly_submitted, retryable)`` where ``retryable`` means "a later pass can still make
+    progress on this candidate".  A job that already reached a terminal status under the same
+    deterministic request id is **not** retryable - resubmitting cannot change its outcome - and is
+    reported with its own reason instead of being counted as pending work.
+    """
     candidate, candidate_file = bundle.candidate, bundle.candidate_file
     evidence = candidate.candidate_evidence
     if evidence is None:
         return False, False
     if candidate_file.market != "KR":
-        reasons["exact_analysis_unavailable"] += 1
+        reasons.add("exact_analysis_unavailable")
         return False, False
     price = candidate.capture_price
     if (
@@ -179,8 +241,13 @@ def _submit_analysis_job(
         or not math.isfinite(price)
         or price <= 0
     ):
-        reasons["candidate_price_missing"] += 1
+        reasons.add("candidate_price_missing")
         return False, False
+    # ``CandidateEvidence`` carries the supply snapshot as the raw object it was written as (and
+    # validates that it parses); the pin contract holds the typed record.  Passing the mapping
+    # through raised ``supply_snapshot must be SupplySnapshot`` for every candidate that carries
+    # one - which is every KR scan candidate - so no pinned analysis job was ever created.
+    supply = evidence.supply_snapshot
     pin = CandidateAnalysisPin(
         candidate_id=evidence.candidate_id,
         scan_run_id=evidence.scan_run_id,
@@ -189,15 +256,16 @@ def _submit_analysis_job(
         current_price=float(price),
         current_price_asof=evidence.pit_cutoff,
         market_cap_krw=candidate.market_cap_krw,
-        supply_snapshot=evidence.supply_snapshot,
+        supply_snapshot=(
+            SupplySnapshot.from_dict(supply) if isinstance(supply, dict) else supply
+        ),
     )
     request_id = _stable_id("auto-analyze", {
         "candidate_id": evidence.candidate_id,
         "bar_revision": evidence.bar_revision,
     })
-    store = AnalyzeSymbolJobStore(state_dir)
-    existed = store.load(request_id) is not None
-    submit_analyze_symbol(
+    existed = AnalyzeSymbolJobStore(state_dir).load(request_id) is not None
+    job = submit_analyze_symbol(
         state_dir,
         symbol=candidate.symbol,
         fallback_name=candidate.symbol,
@@ -207,7 +275,21 @@ def _submit_analysis_job(
         requested_at=evidence.pit_cutoff,
         candidate_pin=pin,
     )
-    reasons["exact_analysis_pending"] += 1
+    if job.status is AnalyzeSymbolJobStatus.SUCCEEDED:
+        # The worker already produced this exact request, yet the stored analysis is not exact for
+        # the candidate - the per-symbol analysis record was overwritten by a later analysis.  No
+        # amount of retrying this deterministic request id changes that.
+        reasons.add(
+            "exact_analysis_job_succeeded_but_superseded",
+            detail=f"{candidate.symbol}: analysis_revision={job.analysis_revision}",
+        )
+        return False, False
+    if job.status is AnalyzeSymbolJobStatus.FAILED:
+        reasons.add(
+            "exact_analysis_job_failed", detail=f"{candidate.symbol}: {job.detail or ''}",
+        )
+        return False, False
+    reasons.add("exact_analysis_pending")
     return not existed, True
 
 
@@ -251,7 +333,7 @@ def prepare_shadow_evaluations(
 ) -> PreparationReport:
     """Prepare exact supported scenarios using only durable, revision-matched evidence."""
     completed = _parse_iso(completed_at)
-    reasons: Counter[str] = Counter()
+    reasons = _ReasonLog()
     files_read, bundles = _latest_unexpired_candidates(
         observe_dir, completed_at=completed, reasons=reasons,
     )
@@ -266,26 +348,36 @@ def prepare_shadow_evaluations(
         candidate, candidate_file = bundle.candidate, bundle.candidate_file
         evidence = candidate.candidate_evidence
         if evidence is None:  # guarded by loader; retained as a local fail-closed boundary
-            reasons["candidate_evidence_missing"] += 1
+            reasons.add("candidate_evidence_missing")
             continue
         try:
             analysis = analysis_store.load(candidate_file.market, candidate.symbol)
-        except (OSError, TypeError, ValueError):
-            reasons["company_analysis_unreadable"] += 1
+        except (OSError, TypeError, ValueError) as exc:
+            reasons.add_exception("company_analysis_unreadable", exc)
             continue
-        if not _analysis_is_exact(analysis, candidate, candidate_file.market):
+        consistency = _analysis_consistency(analysis, candidate, candidate_file.market)
+        if not consistency.ok:
             if analysis is None:
-                reasons["company_analysis_missing"] += 1
+                reasons.add("company_analysis_missing")
             else:
-                reasons["analysis_bar_or_health_mismatch"] += 1
+                reasons.add(
+                    f"analysis_inexact_{consistency.code.lower()}",
+                    detail=(
+                        f"{candidate.symbol}: {consistency.reason} "
+                        f"(price_bars={consistency.price_bars_health})"
+                    ),
+                )
             try:
                 submitted, retryable = _submit_analysis_job(
                     state_dir, bundle=bundle, reasons=reasons,
                 )
                 analysis_submitted += int(submitted)
                 retryable_candidates += int(retryable)
-            except (OSError, TypeError, ValueError):
-                reasons["analysis_job_submit_failed"] += 1
+            except (OSError, TypeError, ValueError) as exc:
+                # An unexplained submit failure is not progress and not a terminal verdict; the
+                # next pass must try again instead of the loop reading it as "everything is done".
+                reasons.add_exception("analysis_job_submit_failed", exc)
+                retryable_candidates += 1
             continue
         assert analysis is not None
         request_id = _stable_id("auto-evaluate", {
@@ -341,12 +433,12 @@ def prepare_shadow_evaluations(
                 request_id=job.request_id,
                 completed_at=completed_at,
             )
-        except (OSError, TypeError, ValueError):
-            reasons["scenario_evaluation_failed"] += 1
+        except (OSError, TypeError, ValueError) as exc:
+            reasons.add_exception("scenario_evaluation_failed", exc)
             continue
         if job.status is not ScenarioEvaluationJobStatus.SUCCEEDED or job.match_set is None:
             for missing in job.missing_capabilities or ("scenario_evaluation_rejected",):
-                reasons[str(missing)] += 1
+                reasons.add(str(missing), detail=f"{candidate.symbol}: {job.detail or ''}")
             continue
         evaluation_succeeded += 1
         invalidated += _invalidate_previous_nominations(
@@ -397,8 +489,8 @@ def prepare_shadow_evaluations(
                     now=completed,
                     request_id=nomination_id,
                 )
-            except (OSError, TypeError, ValueError):
-                reasons["nomination_failed"] += 1
+            except (OSError, TypeError, ValueError) as exc:
+                reasons.add_exception("nomination_failed", exc)
                 continue
             nominations_created += 1
 
@@ -412,7 +504,8 @@ def prepare_shadow_evaluations(
         nominations_created=nominations_created,
         nominations_reused=nominations_reused,
         previous_nominations_invalidated=invalidated,
-        reason_counts=dict(sorted(reasons.items())),
+        reason_counts=reasons.counts,
+        reason_samples=reasons.samples,
     )
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -17,8 +18,10 @@ from trade.shared.contracts.scenario_match import (
 )
 from trade.shared.paths import scenario_evaluation_path, scenario_evaluations_dir
 from trade.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
+from trade.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date
 
 SCHEMA_VERSION = "scenario_evaluation.v1"
+ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT = "analysis_candidate_consistency.v1"
 
 
 class EvaluationRequestError(ValueError):
@@ -74,31 +77,148 @@ def _iso(value: object, name: str) -> str:
     return text
 
 
-def _analysis_bar_revision(analysis: dict[str, Any]) -> str:
-    for view_name in ("quick", "full"):
-        view = analysis.get(view_name)
-        market = view.get("market_snapshot") if isinstance(view, dict) else None
-        if isinstance(market, dict) and market.get("bar_revision") is not None:
-            return _text(market.get("bar_revision"), "analysis bar_revision")
-    raise EvaluationRequestError("analysis market bar revision is required")
+@dataclass(frozen=True)
+class AnalysisCandidateConsistency:
+    """Verdict on whether one stored analysis may back an approval row for one candidate.
+
+    ``price_bars_health`` is carried out of the check so every consumer can **record** the
+    human freshness label without letting it decide anything.
+    """
+
+    ok: bool
+    code: str
+    reason: str
+    market: str | None = None
+    bar_revision: str | None = None
+    price_as_of: str | None = None
+    price_bars_health: str | None = None
+    contract_version: str = ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT
 
 
-def _require_live_analysis_market(analysis: dict[str, Any]) -> None:
+def _analysis_market_view(
+    analysis: Mapping[str, Any],
+) -> tuple[Mapping[str, Any], dict[str, str]] | None:
+    """Return the first (market_snapshot, section_health) pair from the same analysis view.
+
+    Reading the snapshot from ``quick`` and the health from ``full`` would pair a revision with
+    another view's provenance, so both come from one view or the analysis is treated as missing.
+    """
     for view_name in ("quick", "full"):
         view = analysis.get(view_name)
-        raw_health = view.get("section_health") if isinstance(view, dict) else None
-        if not isinstance(raw_health, list):
+        if not isinstance(view, Mapping):
             continue
+        snapshot = view.get("market_snapshot")
+        if not isinstance(snapshot, Mapping) or not isinstance(
+            snapshot.get("bar_revision"), str
+        ):
+            continue
+        raw_health = view.get("section_health")
         health = {
-            str(item[0]): str(item[1])
-            for item in raw_health
-            if isinstance(item, list) and len(item) == 2
-        }
-        if "price_bars" in health:
-            if health["price_bars"] != "LIVE":
-                raise EvaluationRequestError("analysis price_bars must be LIVE")
-            return
-    raise EvaluationRequestError("analysis price_bars health is required")
+            str(row[0]): str(row[1])
+            for row in raw_health or ()
+            if isinstance(row, (list, tuple)) and len(row) == 2
+        } if isinstance(raw_health, (list, tuple)) else {}
+        return snapshot, health
+    return None
+
+
+def check_analysis_candidate_consistency(
+    analysis: Mapping[str, Any],
+    *,
+    candidate_bar_revision: str,
+    candidate_asof: str,
+) -> AnalysisCandidateConsistency:
+    """Single definition of "this analysis is exact for this candidate" (SSOT).
+
+    Approval consistency is **bar identity plus decision-time identity**, not a freshness label:
+
+    * The candidate pins one ``bar_revision``. That revision *is* the as-of of the decision, and
+      the analysis was computed on top of those very bars, so equal revisions means the two
+      records describe the same market state — that is the whole of consistency.
+    * The analysis market snapshot must not be older than the candidate cutoff (it would then
+      describe a state the scan had already moved past) and must fall on the same exchange
+      trading day (a later session's snapshot is different-day evidence, not this decision's).
+
+    ``price_bars`` health (LIVE/STALE by :data:`MARK_STALE_AFTER_SECONDS`) is a **human freshness
+    label about wall-clock age of the mark**, not a statement about which bars were used.  The
+    analysis worker is asynchronous by contract, so demanding LIVE demanded that a candidate-pinned
+    analysis be produced within 300s of the scan cutoff while simultaneously demanding it reuse the
+    scan's pinned bars — mutually unsatisfiable, which is why no approval row was ever produced.
+    The label is returned for the record instead of gating.
+    """
+    pair = _analysis_market_view(analysis)
+    if pair is None:
+        return AnalysisCandidateConsistency(
+            ok=False,
+            code="ANALYSIS_MARKET_SNAPSHOT_MISSING",
+            reason="analysis market bar revision is required",
+        )
+    snapshot, health = pair
+    bar_revision = str(snapshot["bar_revision"])
+    price_bars_health = health.get("price_bars")
+    if bar_revision != candidate_bar_revision:
+        return AnalysisCandidateConsistency(
+            ok=False,
+            code="BAR_REVISION_MISMATCH",
+            reason="analysis bar revision does not match candidate bar revision",
+            bar_revision=bar_revision,
+            price_bars_health=price_bars_health,
+        )
+    if price_bars_health is None:
+        return AnalysisCandidateConsistency(
+            ok=False,
+            code="PRICE_BARS_HEALTH_MISSING",
+            reason="analysis price_bars health is required",
+            bar_revision=bar_revision,
+        )
+    market = analysis.get("market")
+    if not isinstance(market, str) or market not in MARKET_TIMEZONES:
+        return AnalysisCandidateConsistency(
+            ok=False,
+            code="ANALYSIS_MARKET_UNSUPPORTED",
+            reason="analysis market is required for the trading-day comparison",
+            bar_revision=bar_revision,
+            price_bars_health=price_bars_health,
+        )
+    price_as_of = snapshot.get("price_as_of")
+    try:
+        analysis_at = datetime.fromisoformat(_iso(price_as_of, "analysis price_as_of"))
+        candidate_at = datetime.fromisoformat(_iso(candidate_asof, "candidate as-of"))
+    except EvaluationRequestError as exc:
+        return AnalysisCandidateConsistency(
+            ok=False,
+            code="PRICE_AS_OF_INVALID",
+            reason=str(exc),
+            market=market,
+            bar_revision=bar_revision,
+            price_bars_health=price_bars_health,
+        )
+    common = {
+        "market": market,
+        "bar_revision": bar_revision,
+        "price_as_of": str(price_as_of),
+        "price_bars_health": price_bars_health,
+    }
+    if analysis_at < candidate_at:
+        return AnalysisCandidateConsistency(
+            ok=False,
+            code="PRICE_AS_OF_BEFORE_CANDIDATE",
+            reason="analysis market snapshot precedes the candidate decision cutoff",
+            **common,
+        )
+    if market_trading_date(market, analysis_at) != market_trading_date(market, candidate_at):
+        return AnalysisCandidateConsistency(
+            ok=False,
+            code="PRICE_AS_OF_OTHER_TRADING_DAY",
+            reason="analysis market snapshot is from a different trading day",
+            **common,
+        )
+    return AnalysisCandidateConsistency(
+        ok=True,
+        code="EXACT",
+        reason="analysis pins the candidate bar revision on the same trading day",
+        **common,
+    )
 
 
 @dataclass(frozen=True)
@@ -170,6 +290,10 @@ class ScenarioEvaluationRequest:
     timeline: tuple[EvaluationEvent, ...]
     confirmation_predicates: tuple[str, ...] = ()
     confirmation_contract_version: str | None = None
+    # Recorded human freshness label of the backing analysis price_bars section (LIVE/STALE).
+    # Additive and never a gate: consistency is bar identity (check_analysis_candidate_consistency).
+    # Records written before this field exist read back as None.
+    analysis_price_bars_health: str | None = None
     schema_version: str = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -203,6 +327,8 @@ class ScenarioEvaluationRequest:
             and self.confirmation_contract_version != "predicate_refs.v1"
         ):
             raise EvaluationRequestError("unsupported confirmation contract version")
+        if self.analysis_price_bars_health is not None:
+            _text(self.analysis_price_bars_health, "analysis_price_bars_health")
         if self.supported_scenario_count < 1 or self.rejected_scenario_count < 0:
             raise EvaluationRequestError("scenario counts are invalid")
         if not self.legs or not all(isinstance(item, ScenarioLeg) for item in self.legs):
@@ -227,6 +353,7 @@ class ScenarioEvaluationRequest:
             "invalidation_predicates": list(self.invalidation_predicates),
             "confirmation_predicates": list(self.confirmation_predicates),
             "confirmation_contract_version": self.confirmation_contract_version,
+            "analysis_price_bars_health": self.analysis_price_bars_health,
             "data_quality_status": self.data_quality_status, "bar_revision": self.bar_revision,
             "price": self.price, "price_asof": self.price_asof,
             "distance_to_entry_pct": self.distance_to_entry_pct,
@@ -264,6 +391,11 @@ class ScenarioEvaluationRequest:
                     None
                     if raw.get("confirmation_contract_version") is None
                     else str(raw["confirmation_contract_version"])
+                ),
+                analysis_price_bars_health=(
+                    None
+                    if raw.get("analysis_price_bars_health") is None
+                    else str(raw["analysis_price_bars_health"])
                 ),
                 data_quality_status=str(raw["data_quality_status"]), bar_revision=str(raw["bar_revision"]),
                 price=float(raw["price"]), price_asof=str(raw["price_asof"]),
@@ -448,9 +580,14 @@ def nominate_candidate(
     if actual_revision != expected_analysis_revision:
         raise EvaluationRequestError("analysis revision changed before nomination")
     bar_revision = _text(candidate.get("bar_revision"), "bar_revision")
-    if _analysis_bar_revision(analysis) != bar_revision:
-        raise EvaluationRequestError("analysis bar revision does not match candidate bar revision")
-    _require_live_analysis_market(analysis)
+    price_asof = _iso(candidate.get("current_price_asof"), "current_price_asof")
+    # ``current_price_asof`` is the candidate's decision as-of; the shadow preparer pins it to the
+    # scan ``pit_cutoff`` so this is the same instant the candidate evidence was cut at.
+    consistency = check_analysis_candidate_consistency(
+        analysis, candidate_bar_revision=bar_revision, candidate_asof=price_asof,
+    )
+    if not consistency.ok:
+        raise EvaluationRequestError(consistency.reason)
     if candidate.get("evidence_status") != "VALID":
         raise EvaluationRequestError("candidate data quality is not VALID")
     if candidate.get("current_price_stale") is True:
@@ -475,7 +612,6 @@ def nominate_candidate(
     price = candidate.get("current_price")
     if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price):
         raise EvaluationRequestError("fresh current price is required")
-    price_asof = _iso(candidate.get("current_price_asof"), "current_price_asof")
     created = now.isoformat()
     initial = EvaluationEvent(
         None, EvaluationRequestState.REQUESTED, created,
@@ -502,6 +638,7 @@ def nominate_candidate(
         confirmation_predicates=tuple(ref.predicate_id for ref in selected.confirmation),
         confirmation_contract_version="predicate_refs.v1",
         invalidation_predicates=tuple(ref.predicate_id for ref in selected.invalidation),
+        analysis_price_bars_health=consistency.price_bars_health,
         data_quality_status="VALID", bar_revision=bar_revision, price=float(price),
         price_asof=price_asof, distance_to_entry_pct=(float(price) - entry) / entry * 100.0,
         state=EvaluationRequestState.REQUESTED, created_at=created, timeline=(initial,),
@@ -510,7 +647,9 @@ def nominate_candidate(
 
 
 __all__ = [
+    "ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT", "AnalysisCandidateConsistency",
     "EvaluationEvent", "EvaluationRequestError", "EvaluationRequestState",
     "ScenarioEvaluationCatalog", "ScenarioEvaluationRequest", "ScenarioEvaluationStore",
-    "apply_scenario_queue_transitions", "mark_evaluation_entered", "nominate_candidate",
+    "apply_scenario_queue_transitions", "check_analysis_candidate_consistency",
+    "mark_evaluation_entered", "nominate_candidate",
 ]

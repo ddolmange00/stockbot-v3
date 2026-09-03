@@ -313,6 +313,17 @@ class AnalyzeSymbolJob:
             raise AnalyzeSymbolJobError(f"corrupt analyze-symbol job: {exc}") from exc
 
 
+# Fields that define the *request*.  Execution/result fields (status, timestamps, analysis
+# identity, detail) are the worker's answer to it, not part of the request identity.
+_REQUEST_IDENTITY_FIELDS = (
+    "request_id", "actor", "market", "symbol", "fallback_name", "requested_at", "candidate_pin",
+)
+
+
+def _request_identity(job: AnalyzeSymbolJob) -> tuple[object, ...]:
+    return tuple(getattr(job, name) for name in _REQUEST_IDENTITY_FIELDS)
+
+
 @dataclass(frozen=True)
 class AnalyzeSymbolJobCatalog:
     jobs: tuple[AnalyzeSymbolJob, ...]
@@ -335,9 +346,18 @@ class AnalyzeSymbolJobStore:
         return job
 
     def create(self, job: AnalyzeSymbolJob) -> AnalyzeSymbolJob:
+        """Create the job, or return the existing one for the same deterministic request.
+
+        Callers submit a freshly built PENDING job under a deterministic ``request_id``.  Comparing
+        whole records made every resubmission of an already executed request raise (a SUCCEEDED
+        record can never equal a PENDING one), so a caller retrying its own deterministic id was
+        told "different payload" and lost the completed result.  Only a genuine request conflict -
+        a different symbol/actor/market/pin/requested_at under the same id - is an error; an
+        identical request resolves to the stored job whatever the worker already did with it.
+        """
         existing = self.load(job.request_id)
         if existing is not None:
-            if existing != job:
+            if _request_identity(existing) != _request_identity(job):
                 raise AnalyzeSymbolJobError("request_id already exists with different payload")
             return existing
         write_json(analysis_job_path(self._state_dir, job.request_id), job.to_dict())

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.application.nominate_candidate import check_analysis_candidate_consistency
 from trade.shared.contracts.candidate_schema import CandidateItem, parse_candidate_file
 from trade.shared.contracts.scenario_match import ScenarioMatchSet, parse_scenario_match_set
 from trade.shared.paths import (
@@ -270,23 +271,6 @@ def submit_scenario_evaluation(
     return store.save(job)
 
 
-def _analysis_bar_revision(analysis: dict[str, Any]) -> tuple[str | None, str | None]:
-    for view_name in ("quick", "full"):
-        view = analysis.get(view_name)
-        if not isinstance(view, dict):
-            continue
-        health_rows = view.get("section_health")
-        health = {
-            str(row[0]): str(row[1])
-            for row in health_rows
-            if isinstance(row, list) and len(row) == 2
-        } if isinstance(health_rows, list) else {}
-        market = view.get("market_snapshot")
-        if isinstance(market, dict) and isinstance(market.get("bar_revision"), str):
-            return market["bar_revision"], health.get("price_bars")
-    return None, None
-
-
 def _reject(
     store: ScenarioEvaluationJobStore,
     job: ScenarioEvaluationJob,
@@ -342,13 +326,6 @@ def evaluate_scenario_job(
             missing=("exact_analysis_identity",),
             detail="analysis identity does not match request",
         )
-    analysis_bar, price_health = _analysis_bar_revision(analysis)
-    if analysis_bar != job.bar_revision or price_health != "LIVE":
-        return _reject(
-            store, job, completed_at=completed_at,
-            missing=("exact_bar_identity",),
-            detail="analysis bar revision or price health does not match request",
-        )
     if candidate is None:
         return _reject(
             store, job, completed_at=completed_at,
@@ -371,6 +348,26 @@ def evaluate_scenario_job(
             store, job, completed_at=completed_at,
             missing=("exact_candidate_identity",),
             detail="candidate evidence does not match request",
+        )
+    # Bar identity + decision-time identity is the approval contract (SSOT =
+    # check_analysis_candidate_consistency): the analysis must pin the candidate's bar revision and
+    # sit on the same trading day, not before the candidate's PIT cutoff.  The ``price_bars``
+    # freshness label is recorded in the detail and never gated on - the analysis worker is
+    # asynchronous by contract, so demanding a LIVE (<= MARK_STALE_AFTER_SECONDS) mark *and* reuse
+    # of the scan's pinned bars was unsatisfiable and rejected every candidate-pinned analysis.
+    consistency = check_analysis_candidate_consistency(
+        analysis,
+        candidate_bar_revision=evidence.bar_revision,
+        candidate_asof=evidence.pit_cutoff,
+    )
+    if not consistency.ok:
+        return _reject(
+            store, job, completed_at=completed_at,
+            missing=("exact_bar_identity",),
+            detail=(
+                f"{consistency.reason} (code={consistency.code}, "
+                f"price_bars={consistency.price_bars_health})"
+            ),
         )
     expiry = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
     completion = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))

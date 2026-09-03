@@ -36,6 +36,43 @@ def test_submit_analyze_symbol_is_pending_and_idempotent(tmp_path) -> None:
     assert AnalyzeSymbolJobStore(tmp_path).pending() == (first,)
 
 
+def test_resubmitting_a_finished_request_returns_it_instead_of_raising(tmp_path) -> None:
+    """A deterministic ``request_id`` identifies the *request*, not the worker's answer to it.
+
+    Comparing whole records meant a resubmission (always built PENDING) could never equal a
+    SUCCEEDED/FAILED record, so callers that retry their own deterministic id were told "different
+    payload" and lost the finished result instead of reusing it.
+    """
+    common = {
+        "symbol": "005930",
+        "fallback_name": "삼성전자",
+        "actor": "shadow_premarket",
+        "request_id": "analysis-job-finished",
+        "requested_at": "2026-07-30T01:00:00+00:00",
+    }
+    submit_analyze_symbol(tmp_path, **common)
+    store = AnalyzeSymbolJobStore(tmp_path)
+    store.start("analysis-job-finished", started_at="2026-07-30T01:00:10+00:00")
+    finished = store.succeed(
+        "analysis-job-finished",
+        completed_at="2026-07-30T01:05:00+00:00",
+        analysis_id="analysis-1",
+        analysis_revision="analysis-rev-1",
+        evidence_set_id="evidence-1",
+        surface_snapshot="surface-1",
+    )
+
+    assert submit_analyze_symbol(tmp_path, **common) == finished
+
+    with pytest.raises(AnalyzeSymbolJobError, match="different payload"):
+        submit_analyze_symbol(tmp_path, **{**common, "symbol": "000660"})
+    with pytest.raises(AnalyzeSymbolJobError, match="different payload"):
+        submit_analyze_symbol(
+            tmp_path, **{**common, "requested_at": "2026-07-30T02:00:00+00:00"}
+        )
+    assert store.load("analysis-job-finished") == finished
+
+
 def test_job_transitions_preserve_request_and_result_identity(tmp_path) -> None:
     job = submit_analyze_symbol(
         tmp_path,

@@ -23,7 +23,18 @@ from tests.unit.test_company_analysis import _analysis as _stored_analysis
 from tests.unit.test_scenario_matcher import _candidate
 
 
-def _analysis(*, bar_revision: str = "krx:005930:2026-07-29") -> dict:
+def _analysis(
+    *,
+    bar_revision: str = "krx:005930:2026-07-29",
+    price_as_of: str = "2026-07-30T00:30:00+00:00",
+    price_bars_health: str = "LIVE",
+) -> dict:
+    """Analysis projection pinned to the candidate bar on the candidate's trading day.
+
+    ``price_as_of`` is not before the fixture candidate PIT cutoff (2026-07-30T00:00:00Z) and lands
+    on the same KST trading day, which is what approval consistency requires; the ``price_bars``
+    freshness label is recorded, not gated.
+    """
     return {
         "symbol": "005930",
         "market": "KR",
@@ -31,8 +42,8 @@ def _analysis(*, bar_revision: str = "krx:005930:2026-07-29") -> dict:
         "revision": "analysis-rev-1",
         "evidence_set_id": "evidence-1",
         "quick": {
-            "market_snapshot": {"bar_revision": bar_revision},
-            "section_health": [["price_bars", "LIVE"]],
+            "market_snapshot": {"bar_revision": bar_revision, "price_as_of": price_as_of},
+            "section_health": [["price_bars", price_bars_health]],
         },
     }
 

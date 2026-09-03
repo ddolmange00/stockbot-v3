@@ -347,6 +347,77 @@ def test_premarket_retry_publisher_reissues_after_late_analysis_without_blocking
     assert calls == [True, False]
 
 
+def test_premarket_retry_publisher_does_not_settle_when_every_submit_failed(
+    tmp_path, monkeypatch,
+) -> None:
+    """A pass whose analysis submissions all failed is not a finished closure.
+
+    The publisher treats ``retryable_candidates == 0`` as "nothing left to wait for".  This builds
+    the real report from a preparation pass where every submit raises, so the completion signal is
+    exercised through the actual producer instead of a hand-written stub.
+    """
+    from dataclasses import replace as _replace
+
+    from trade.application import prepare_shadow_evaluations as preparer
+    from trade.application.prepare_shadow_evaluations import prepare_shadow_evaluations
+    from trade.shared.contracts.candidate_schema import (
+        SCHEMA_VERSION as CANDIDATE_SCHEMA_VERSION,
+    )
+    from trade.shared.contracts.candidate_schema import CandidateFile, DataQuality, KeyLevels
+    from trade.shared.paths import candidates_dir
+    from trade.shared.utils.atomic_json import write_json
+
+    from tests.unit.test_scenario_matcher import _candidate
+
+    observe_dir = tmp_path / "observe"
+    candidate = _candidate(
+        key_levels=KeyLevels(support=90.0, resistance=110.0),
+        playbooks=("SWING_BREAKOUT",),
+    )
+    write_json(
+        candidates_dir(observe_dir) / "KR_PREMARKET_2026-07-30.json",
+        CandidateFile(
+            schema_version=CANDIDATE_SCHEMA_VERSION,
+            trading_date="2026-07-30",
+            market="KR",
+            scan_mode="PREMARKET",
+            created_at_utc="2026-07-30T00:00:00+00:00",
+            expires_at="2026-07-31T00:00:00+00:00",
+            data_quality=DataQuality(status="OK", provider="fixture"),
+            candidates=(candidate,),
+        ).to_dict(),
+    )
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("analysis job store is unwritable")
+
+    monkeypatch.setattr(preparer, "submit_analyze_symbol", _boom)
+    report = prepare_shadow_evaluations(
+        tmp_path / "state", observe_dir, completed_at="2026-07-30T01:00:00+00:00"
+    )
+    assert report.reason_counts["analysis_job_submit_failed"] == 1
+
+    stop = threading.Event()
+    calls = 0
+
+    def publish(_settings, *, force_model):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            stop.set()
+            return _replace(report, retryable_candidates=0)
+        return report
+
+    publisher = runner._PremarketPlanPublisher(
+        Settings({}, "test"), stop=stop, publish=publish,
+        retry_seconds=0.01, max_wait_seconds=5.0,
+    )
+    publisher.request()
+    publisher.run()
+
+    assert calls == 3
+
+
 def test_premarket_retry_publisher_retries_transient_publication_failure(tmp_path) -> None:
     stop = threading.Event()
     calls = 0

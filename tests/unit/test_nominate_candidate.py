@@ -78,15 +78,23 @@ def _candidate(*, price_stale: bool = False) -> dict:
     }
 
 
-def _analysis(*, revision: str = "analysis.rev1", bar_revision: str = "bars.rev1") -> dict:
+def _analysis(
+    *,
+    revision: str = "analysis.rev1",
+    bar_revision: str = "bars.rev1",
+    price_as_of: str = NOW.isoformat(),
+    price_bars_health: str = "LIVE",
+    market: str = "KR",
+) -> dict:
     return {
         "symbol": "005930",
+        "market": market,
         "analysis_id": "analysis-1",
         "revision": revision,
         "evidence_set_id": "evidence-1",
         "quick": {
-            "market_snapshot": {"bar_revision": bar_revision},
-            "section_health": [["price_bars", "LIVE"]],
+            "market_snapshot": {"bar_revision": bar_revision, "price_as_of": price_as_of},
+            "section_health": [["price_bars", price_bars_health]],
         },
     }
 
@@ -183,19 +191,75 @@ def test_nomination_rejects_analysis_bar_identity_mismatch(tmp_path):
         )
 
 
-def test_nomination_rejects_stale_analysis_market_evidence(tmp_path):
-    analysis = _analysis()
-    analysis["quick"]["section_health"] = [["price_bars", "STALE"]]
+def test_nomination_accepts_stale_labelled_analysis_and_records_the_label(tmp_path):
+    """STALE is a wall-clock freshness label, not an approval verdict.
 
-    with pytest.raises(EvaluationRequestError, match="price_bars must be LIVE"):
+    The analysis worker is asynchronous by contract, so a candidate-pinned analysis is virtually
+    always produced more than ``MARK_STALE_AFTER_SECONDS`` after the scan cutoff it pins.  Gating
+    on LIVE therefore demanded two mutually exclusive things (reuse the scan's pinned bars *and*
+    carry a mark younger than 300s) and no evaluation row was ever produced.  Consistency is bar
+    identity plus same-trading-day decision identity; the label is recorded on the request.
+    """
+    request = nominate_candidate(
+        tmp_path,
+        candidate=_candidate(),
+        analysis=_analysis(price_bars_health="STALE"),
+        scenario_id="scenario-1",
+        expected_analysis_revision="analysis.rev1",
+        actor="desk",
+        now=NOW,
+        request_id="evaluation-stale-label",
+    )
+
+    assert request.state is EvaluationRequestState.REQUESTED
+    assert request.analysis_price_bars_health == "STALE"
+    assert ScenarioEvaluationStore(tmp_path).load(
+        "evaluation-stale-label"
+    ).analysis_price_bars_health == "STALE"
+
+
+def test_nomination_rejects_analysis_market_older_than_candidate_cutoff(tmp_path):
+    with pytest.raises(EvaluationRequestError, match="precedes the candidate decision cutoff"):
         nominate_candidate(
             tmp_path,
             candidate=_candidate(),
-            analysis=analysis,
+            analysis=_analysis(
+                price_as_of=(NOW - timedelta(minutes=1)).isoformat(),
+            ),
             scenario_id="scenario-1",
             expected_analysis_revision="analysis.rev1",
             actor="desk",
             now=NOW,
+        )
+
+
+def test_nomination_rejects_analysis_market_from_another_trading_day(tmp_path):
+    """Same bar revision on the next KST session is different-day evidence, not this decision."""
+    with pytest.raises(EvaluationRequestError, match="different trading day"):
+        nominate_candidate(
+            tmp_path,
+            candidate=_candidate(),
+            analysis=_analysis(price_as_of=(NOW + timedelta(days=1)).isoformat()),
+            scenario_id="scenario-1",
+            expected_analysis_revision="analysis.rev1",
+            actor="desk",
+            now=NOW,
+        )
+
+
+def test_nomination_requires_recorded_price_bars_health_and_known_market(tmp_path):
+    analysis = _analysis()
+    analysis["quick"]["section_health"] = [["financials", "LIVE"]]
+    with pytest.raises(EvaluationRequestError, match="price_bars health is required"):
+        nominate_candidate(
+            tmp_path, candidate=_candidate(), analysis=analysis, scenario_id="scenario-1",
+            expected_analysis_revision="analysis.rev1", actor="desk", now=NOW,
+        )
+    with pytest.raises(EvaluationRequestError, match="analysis market is required"):
+        nominate_candidate(
+            tmp_path, candidate=_candidate(), analysis=_analysis(market="MARS"),
+            scenario_id="scenario-1", expected_analysis_revision="analysis.rev1",
+            actor="desk", now=NOW,
         )
 
 

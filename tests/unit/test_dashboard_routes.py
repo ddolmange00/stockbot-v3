@@ -4029,6 +4029,45 @@ class TestDeskSurface:
         assert "_mkts[code]='US'" in _js_function_body(html, "openUsCandidate")
         assert "window.scanTab=scanTab" in html
 
+    def test_desk_scan_groups_candidates_by_kind_and_shows_both_horizon_scores(self, client):
+        """DK-18 S6-②: 국장 스캔이 173건 평면 표 하나였다 — 종류별 모아보기·2축 점수·전량 태그.
+
+        ①칩 어휘는 화면이 지어내지 않고 생산자 3소스(intake_by_playbook·strategy_vocab·
+        candidate_types)에서만 온다 ②칩은 표 입력만 거르고 스냅샷·원장·요청 마커를 만지지 않는다
+        ③필터 결과 0건을 빈 표로 위장하지 않는다 ④표가 스캔 전략을 첫 태그로 잘라 버리지 않는다
+        ⑤단타·스윙 점수가 미장 표와 같은 셀 포매터로 국장에도 뜬다."""
+        html = client.get("/desk").text
+
+        scan = _js_function_body(html, "renderScan")
+        assert "scanFilterChips(items,s)" in scan, "종류별 모아보기 칩이 스캔 화면에 없다"
+        assert "items.filter(candMatchesScanFilter)" in scan, "칩이 표 입력을 거르지 않는다"
+        assert "candRowsHtml(shownItems)" in scan
+        assert "선택한 종류에 해당하는 후보가 0건입니다" in scan, "필터 0건을 사유 없이 빈 표로 만든다"
+        for header in ("<th>단타</th>", "<th>스윙</th>", '<th class="l">후보 유형</th>'):
+            assert header in scan, f"국장 표에 {header} 컬럼이 없다(미장 표와 비대칭)"
+
+        chips = _js_function_body(html, "scanFilterChips")
+        assert "intake_by_playbook" in chips and "strategy_vocab" in chips
+        assert "candTypes(it)" in chips and "candPlaybooks(it)" in chips
+        # 필터는 화면 상태뿐 — 원장/요청 마커로 새는 경로가 없다.
+        assert "fetch(" not in chips and "fetch(" not in _js_function_body(html, "scanFilter")
+        assert "renderScan(SNAP)" in _js_function_body(html, "scanFilter")
+        assert "window.scanFilter=scanFilter" in html, "칩 onclick 핸들러가 전역에 없다"
+
+        rows = _js_function_body(html, "candRowsHtml")
+        assert "candScanStrategies(it)" in rows and ".map(" in rows
+        assert "fmtScore(it.intraday_potential_score)" in rows
+        assert "fmtScore(it.swing_context_score)" in rows
+        assert "candTypes(it)" in rows
+        # 구 표시(첫 태그만) 회귀 금지
+        assert "it.scan_strategies&&it.scan_strategies[0]" not in rows
+
+        funnel = _js_function_body(html, "funnelCard")
+        assert "intake_by_playbook" in funnel and "skipped_by_reason" in funnel
+        # 키 부재를 0 건으로 강등하지 않는다(구 스냅샷과 진짜 0 을 구분).
+        assert "intake_by_playbook 키가 없습니다" in funnel
+        assert "skipped_by_reason 키가 없습니다" in funnel
+
     def test_desk_core_screen_card_shows_the_forward_decision_progress(self, client):
         """SC-5 D: "언제 방향을 말할 수 있나"를 카드 첫 화면이 말한다.
 
@@ -6719,7 +6758,10 @@ def _scenario_evaluation_jobs() -> list[dict]:
         "symbol": "005930", "market": "KR", "analysis_id": "analysis-1",
         "revision": "analysis-rev-1", "evidence_set_id": "evidence-1",
         "quick": {
-            "market_snapshot": {"bar_revision": "krx:005930:2026-07-29"},
+            "market_snapshot": {
+                "bar_revision": "krx:005930:2026-07-29",
+                "price_as_of": "2026-07-30T00:30:00+00:00",
+            },
             "section_health": [["price_bars", "LIVE"]],
         },
     }
