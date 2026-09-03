@@ -47,6 +47,7 @@ from trade.application.discover_broker_reports import (  # noqa: E402
 from trade.application.produce_company_analysis import (  # noqa: E402
     CompanyAnalysisRequest,
     SectionLoad,
+    SectionUnavailable,
 )
 from trade.application.produce_kr_company_analysis import (  # noqa: E402
     produce_kr_company_analysis,
@@ -63,9 +64,6 @@ from trade.observe.market_context.krx_index_history import (  # noqa: E402
     cache_to_bars,
     load_cache,
 )
-from trade.observe.orchestration.live_providers import (  # noqa: E402
-    build_short_interest_provider,
-)
 from trade.observe.providers.dart_client import load_dart_corp_code_map  # noqa: E402
 from trade.observe.providers.kis_quote_feed import build_quote_client  # noqa: E402
 from trade.observe.providers.kis_sector_master import (  # noqa: E402
@@ -73,10 +71,6 @@ from trade.observe.providers.kis_sector_master import (  # noqa: E402
     KisValueSnapshot,
     load_cached_taxonomy,
     load_value_master_cache,
-)
-from trade.observe.providers.krx_session import (  # noqa: E402
-    KrxAuthError,
-    authenticate_krx,
 )
 from trade.shared.contracts.company_analysis import MarketSnapshot  # noqa: E402
 from trade.shared.contracts.instrument_evidence import (  # noqa: E402
@@ -317,16 +311,26 @@ def _require_accountless_quote_client(client: Any) -> None:
         raise RuntimeError("stock analysis requires an account-less quote-only client")
 
 
-def _kr_short_provider_or_none(settings: Settings | _SettingsOverlay):
-    """KRX 로그인 정본 공매도 잔고 provider. 자격증명/로그인 실패는 해당 분석축만 비운다."""
-    if not settings.get("KRX_ID") or not settings.get("KRX_PW"):
-        return None
-    try:
-        authenticate_krx(settings)
-        return build_short_interest_provider(settings)
-    except KrxAuthError as exc:
-        print(f"kr short-interest unavailable: {type(exc).__name__}", file=sys.stderr)
-        return None
+# 공매도 **잔고**(short interest)의 유일한 정본이던 KRX MDC 는 DK-18 S8-c 에서 계정을 폐기했다.
+# 대체 소스는 실측으로 부재를 확인했다: KIS 는 공매도 **거래량**(FHPST04830000)만 주고 잔고 TR 이
+# 없으며(전수 부재), KRX Open API 도 잔고를 제공하지 않는다. 거래량·대차잔고는 잔고의 **대용재가
+# 아니므로** 이름만 바꿔 채우지 않는다 — 축을 UNSUPPORTED 로 비우고 사유를 남긴다(§D 강등 금지).
+_KR_SHORT_UNSUPPORTED_REASON = (
+    "공매도 잔고는 KIS/Open API 미제공 · KRX MDC 계정 폐기 — 대체 정본 없음(거래량·대차잔고는 대용재 아님)"
+)
+
+
+class _KrShortInterestUnavailable:
+    """공매도 잔고 축을 **사유와 함께** 비우는 sentinel provider.
+
+    ``short_provider=None`` 로 넘기면 계약이 "provider not configured"(설정 누락)로 기록돼 사실과
+    다르다 — 설정 문제가 아니라 **소스가 존재하지 않는다**. ``SectionUnavailable`` 를 던지면
+    ``produce_company_analysis`` 가 그 문자열을 그대로 담아 ``short`` 섹션을 UNSUPPORTED 로
+    영속한다(``EvidenceHealth.UNSUPPORTED`` + ``blank_reason``).
+    """
+
+    def get_short_balances(self, symbol: str, trading_date: str):
+        raise SectionUnavailable(_KR_SHORT_UNSUPPORTED_REASON)
 
 
 def _candidate_market_loader(
@@ -435,7 +439,7 @@ def analyze_once(
         settings, sector_taxonomy, normalized_symbol
     )
     effective_short_provider = (
-        _kr_short_provider_or_none(settings)
+        _KrShortInterestUnavailable()
         if short_provider is _AUTO_SHORT_PROVIDER
         else short_provider
     )

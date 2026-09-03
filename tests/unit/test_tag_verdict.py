@@ -1,13 +1,15 @@
 """Tests for the per-tag forward verdict (Track2 edge-calibration loop closure).
 
 load_candidate_tags (premarket-only) + run_tag_verdicts (forward HIT via injected snapshots)
-+ build_tag_report (per-tag lift). Network-free via fetch_fn injection.
++ build_tag_report (per-tag lift). Network-free: forward 소스는 항상 주입된다
+(운영 = ``ArchiveForwardSource``, 테스트 = dict 스냅샷 · DK-18 S8-c).
 """
 from __future__ import annotations
 
 import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-import pandas as pd
 from trade.learn.measurement.reject_tracker.models import VerdictParams
 from trade.learn.measurement.reject_tracker.tag_verdict import (
     CandidateTagRecord,
@@ -102,34 +104,24 @@ def test_load_candidate_tags_excludes_watchlist_seed(tmp_path):
 
 # ── run_tag_verdicts (forward via injected snapshots) ─────────────────────────
 
-def _ohlcv_df(rows: dict[str, tuple[float, float, float]]):
-    """{ticker: (high, low, close)} → parse_ohlcv_by_ticker_frame required columns."""
-    tickers = list(rows)
-    return pd.DataFrame(
-        {
-            "시가": [1000.0 for _ in tickers],
-            "고가": [rows[t][0] for t in tickers],
-            "저가": [rows[t][1] for t in tickers],
-            "종가": [rows[t][2] for t in tickers],
-            # 유동(close*volume=turnover 큼) → size-aware 왕복비용 무시가능 → tag verdict 의도 보존.
-            "거래량": [100_000_000.0 for _ in tickers],
-            "시가총액": [1.0e12 for _ in tickers],
-        },
-        index=tickers,
-    )
+def _rows(day: dict[str, tuple[float, float, float]]) -> dict[str, OhlcvSnapshotRow]:
+    """{ticker: (high, low, close)} → 스냅샷 행(소스가 이미 파싱해 내는 모양).
+
+    유동(close*volume=turnover 큼) → size-aware 왕복비용 무시가능 → tag verdict 의도 보존.
+    """
+    return {
+        t: OhlcvSnapshotRow(
+            ticker=t, open=1000.0, high=hi, low=lo, close=close,
+            volume=100_000_000.0, market_cap_krw=1.0e12,
+        )
+        for t, (hi, lo, close) in day.items()
+    }
 
 
-def _fetch(forward: dict, reference: dict):
-    """KOSPI returns forward(20260604)/reference(20260602); 20260603 empty (holiday)."""
-    def fetch(date, market):
-        if market != "KOSPI":
-            return _ohlcv_df({})
-        if date == "20260604":
-            return _ohlcv_df(forward)
-        if date == "20260602":
-            return _ohlcv_df(reference)
-        return _ohlcv_df({})       # 20260603 holiday → probe skips back to 20260602
-    return fetch
+def _snapshot_provider(forward: dict, reference: dict):
+    """forward(20260604)/reference(20260602) 스냅샷; 20260603 은 휴장(빈) → 후방 probe 가 20260602 로."""
+    table = {"20260604": _rows(forward), "20260602": _rows(reference)}
+    return lambda date: dict(table.get(date, {}))
 
 
 def test_run_tag_verdicts_hit_and_miss():
@@ -138,13 +130,12 @@ def test_run_tag_verdicts_hit_and_miss():
         CandidateTagRecord("MISS", ("CLOSE_WEAK",), "20260604", "sha"),
     ]
     # ref close 100; HIT high 110 (+10% >= 5) = hit; MISS high 102 (+2% < 5) = miss
-    fetch = _fetch(
+    snapshots = _snapshot_provider(
         forward={"HIT": (110.0, 95.0, 108.0), "MISS": (102.0, 98.0, 101.0)},
         reference={"HIT": (101.0, 99.0, 100.0), "MISS": (101.0, 99.0, 100.0)},
     )
     pairs = run_tag_verdicts(
-        recs, VerdictParams(), markets=("KOSPI",), fetch_fn=fetch,
-        min_reference_symbols=1,
+        recs, VerdictParams(), snapshot_provider=snapshots, min_reference_symbols=1,
     )
     hit = {r.symbol: h for r, h in pairs}
     assert hit["HIT"] is True
@@ -154,10 +145,11 @@ def test_run_tag_verdicts_hit_and_miss():
 def test_run_tag_verdicts_unknown_when_no_reference():
     recs = [CandidateTagRecord("NEW", ("VCP_DETECTED",), "20260604", "sha")]
     # NEW present in forward but absent from reference (new listing) → None
-    fetch = _fetch(forward={"NEW": (110.0, 95.0, 108.0)}, reference={"OTHER": (101.0, 99.0, 100.0)})
+    snapshots = _snapshot_provider(
+        forward={"NEW": (110.0, 95.0, 108.0)}, reference={"OTHER": (101.0, 99.0, 100.0)}
+    )
     pairs = run_tag_verdicts(
-        recs, VerdictParams(), markets=("KOSPI",), fetch_fn=fetch,
-        min_reference_symbols=1,
+        recs, VerdictParams(), snapshot_provider=snapshots, min_reference_symbols=1,
     )
     assert pairs[0][1] is None
 
@@ -255,6 +247,57 @@ def test_partition_today_after_close_is_complete():
     recs = [CandidateTagRecord("today", (), "20260605", "s")]
     complete, incomplete = partition_by_forward_complete(recs, now, "KR")
     assert {r.symbol for r in complete} == {"today"} and incomplete == []
+
+
+def test_pending_forward_is_excluded_not_scored_as_a_miss():
+    """세션은 마감됐지만 아카이브가 아직 그 날을 수집하지 않았으면 PENDING이다(DK-18 S8-c).
+
+    forward 스냅샷이 없는 날을 그대로 판정하면 "고가 미달 = miss"로 계상돼 tag lift 가 최근
+    날짜만큼 비관 편향된다. 사유가 다른 두 제외(세션 미마감 vs 미수집)를 따로 세는지 잠근다.
+    """
+    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
+    from trade.learn.measurement.reject_tracker.verdict_runner import ArchiveForwardSource
+
+    class _Q:
+        """20260604 까지만 채워진 아카이브(= as-of 20260604)."""
+
+        _KST = ZoneInfo("Asia/Seoul")
+        _CAL = ("20260603", "20260604", "20260605")
+
+        def _ts(self, d):
+            return int(datetime.strptime(d, "%Y%m%d").replace(tzinfo=self._KST).timestamp())
+
+        def trading_days(self, start_ts, end_ts, *, code="U001"):
+            return [self._ts(d) for d in self._CAL if start_ts <= self._ts(d) <= end_ts]
+
+        def cross_section(self, ts, *, market=None, instrument="ST", tradable_only=True):
+            date = datetime.fromtimestamp(ts, self._KST).strftime("%Y%m%d")
+            if date > "20260604" or market != "KOSPI":
+                return []
+            return [{
+                "symbol": "AHIT", "open": 100.0, "high": 110.0, "low": 95.0, "close": 108.0,
+                "volume": 1e8, "tradable": 1, "source": "krx", "market_cap": 1e12,
+                "turnover": 1e11,
+            }]
+
+        def bars(self, *_a, **_k):
+            return []
+
+        def close(self):
+            pass
+
+    source = ArchiveForwardSource(ArchiveBarSource(query=_Q()))
+
+    assert source.as_of == "20260604"
+    assert source.is_pending("20260605") is True    # 세션 마감 O, 수집 X → PENDING
+    assert source.is_pending("20260604") is False
+
+    recs = [
+        CandidateTagRecord("HIT", ("VCP_DETECTED",), "20260604", "sha"),
+        CandidateTagRecord("PEND", ("VCP_DETECTED",), "20260605", "sha"),
+    ]
+    measurable = [r for r in recs if not source.is_pending(r.forward_date)]
+    assert [r.symbol for r in measurable] == ["HIT"]  # PEND 는 miss(False)가 아니라 제외
 
 
 def test_build_tag_report_measures_quality_swing_cohort_tags():

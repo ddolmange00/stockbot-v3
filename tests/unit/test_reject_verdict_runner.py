@@ -5,15 +5,18 @@
 - load_reject_records: clean cohort 채택 / 오염(git_sha·policy 불일치·unknown) fail-closed 제외
   / (scan_id, symbol) dedup / from_dict 실패 skip / expected_git_sha=unknown 거부
 - run_eod_verdicts: forward provider → EOD verdict(MISSED/GOOD/UNKNOWN)
-- KrxDailyForwardProvider: 정상 (high,low) / 빈·예외 fail-soft None
+- ArchiveForwardSource(DK-18 S8-c): 로컬 봉 아카이브 단일 소스 — 스냅샷 캐시/깨진 봉 None/
+  결손 fail-loud/휴장 빈 스냅샷/as-of 이후 PENDING (네트워크·KRX 로그인 0)
 - _kst_trade_date: UTC reject_time → KST 거래일 경계
 """
 from __future__ import annotations
 
 import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-import pandas as pd
 import pytest
+from trade.learn.measurement.archive_bar_source import ArchiveBarSource
 from trade.learn.measurement.reject_tracker import verdict_runner as verdict_runner_module
 from trade.learn.measurement.reject_tracker.loader import load_reject_records
 from trade.learn.measurement.reject_tracker.models import (
@@ -27,10 +30,9 @@ from trade.learn.measurement.reject_tracker.models import (
     VerdictParams,
 )
 from trade.learn.measurement.reject_tracker.verdict_runner import (
-    BatchedKrxDailyForwardProvider,
+    ArchiveForwardSource,
     DailyForwardProvider,
     ForwardFetchError,
-    KrxDailyForwardProvider,
     _infer_premarket_git_sha,
     _is_premarket_eod_eligible,
     _kst_trade_date,
@@ -258,145 +260,179 @@ def test_run_eod_unknown_without_forward():
     assert pairs[0][1].verdict is Verdict.UNKNOWN
 
 
-# ── KrxDailyForwardProvider fail-soft ────────────────────────────────────────
+# ── ArchiveForwardSource (로컬 봉 아카이브 단일 소스, DK-18 S8-c) ─────────────
+#
+# 구 테스트는 pykrx 프레임 stub 을 KRX provider 에 꽂았다. MDC 계정 폐기로 그 경로가 사라졌으므로
+# 이제는 **fake MarketQuery**(무네트워크·무DB)를 ArchiveBarSource 에 주입해 같은 계약을 검증한다.
 
-def _ohlcv_df(high: float, low: float):
-    return pd.DataFrame(
-        {"시가": [1000.0], "고가": [high], "저가": [low], "종가": [1050.0], "거래량": [10000.0]},
-        index=pd.to_datetime(["2026-06-02"]),
+_KST_TZ = ZoneInfo("Asia/Seoul")
+
+
+def _ts(yyyymmdd: str) -> int:
+    return int(
+        datetime.strptime(yyyymmdd, "%Y%m%d").replace(tzinfo=_KST_TZ).timestamp()
     )
 
 
-def test_krx_forward_returns_high_low():
-    p = KrxDailyForwardProvider(fetch_fn=lambda s, e, t: _ohlcv_df(1100.0, 950.0))
-    assert p.get_daily_high_low("005930", "20260602") == (1100.0, 950.0)
+class _FakeMarketQuery:
+    """marketdata.query.MarketQuery 의 읽기 계약만 흉내내는 무DB 스텁.
+
+    ``rows`` = {YYYYMMDD: {market: {6자리티커: (high, low, close)}}} — 아카이브 횡단면은
+    ``A`` 접두 심볼로 저장되므로 여기서도 접두를 붙여 경계 변환(접두 제거)까지 태운다.
+    """
+
+    def __init__(
+        self,
+        rows: dict[str, dict[str, dict[str, tuple[float, float, float]]]],
+        *,
+        calendar: tuple[str, ...] = (),
+        bars: dict[str, tuple] | None = None,
+    ) -> None:
+        self.rows = rows
+        self.calendar = calendar or tuple(sorted(rows))
+        self._bars = bars or {}
+        self.cross_section_calls: list[tuple[str, str]] = []
+        self.closed = False
+
+    def trading_days(self, start_ts: int, end_ts: int, *, code: str = "U001") -> list[int]:
+        return [_ts(d) for d in self.calendar if start_ts <= _ts(d) <= end_ts]
+
+    def cross_section(
+        self, ts: int, *, market: str | None = None, instrument: str | None = "ST",
+        tradable_only: bool = True,
+    ) -> list[dict]:
+        date = datetime.fromtimestamp(ts, _KST_TZ).strftime("%Y%m%d")
+        self.cross_section_calls.append((date, market))
+        day = self.rows.get(date, {}).get(market, {})
+        return [
+            {
+                "symbol": "A" + ticker, "open": 1000.0, "high": hi, "low": lo,
+                "close": close, "volume": 100_000_000.0, "tradable": 1, "source": "krx",
+                "market_cap": 1.0e12, "turnover": 1.0e11,
+            }
+            for ticker, (hi, lo, close) in day.items()
+        ]
+
+    def bars(self, symbol: str, timeframe: str, **_kwargs) -> list:
+        return list(self._bars.get(symbol, ()))
+
+    def close(self) -> None:
+        self.closed = True
 
 
-def test_krx_forward_empty_returns_none():
-    p = KrxDailyForwardProvider(fetch_fn=lambda s, e, t: pd.DataFrame())
-    assert p.get_daily_high_low("005930", "20260602") is None
+def _archive_source(
+    rows: dict[str, dict[str, dict[str, tuple[float, float, float]]]],
+    **kwargs,
+) -> tuple[ArchiveForwardSource, _FakeMarketQuery]:
+    q = _FakeMarketQuery(rows, **kwargs)
+    return ArchiveForwardSource(ArchiveBarSource(query=q)), q
 
 
-def test_krx_forward_exception_returns_none():
-    def boom(s, e, t):
-        raise RuntimeError("krx down")
+def test_archive_forward_serves_high_low_from_both_submarkets():
+    src, _q = _archive_source({
+        "20260604": {
+            "KOSPI": {"005930": (1100.0, 950.0, 1050.0)},
+            "KOSDAQ": {"035720": (220.0, 180.0, 200.0)},
+        }
+    })
 
-    p = KrxDailyForwardProvider(fetch_fn=boom)
-    assert p.get_daily_high_low("005930", "20260602") is None
-
-
-# ── BatchedKrxDailyForwardProvider (by_ticker 1콜/거래일) ──────────────────────
-
-def _ticker_df(rows: dict[str, tuple[float, float]]):
-    """{ticker: (high, low)} → parse_ohlcv_by_ticker_frame 필수컬럼 프레임."""
-    tickers = list(rows)
-    return pd.DataFrame(
-        {
-            "시가": [1000.0 for _ in tickers],
-            "고가": [rows[t][0] for t in tickers],
-            "저가": [rows[t][1] for t in tickers],
-            "종가": [1050.0 for _ in tickers],
-            "거래량": [10000.0 for _ in tickers],
-            "시가총액": [1.0e12 for _ in tickers],
-        },
-        index=tickers,
-    )
+    assert src.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
+    assert src.get_daily_high_low("035720", "20260604") == (220.0, 180.0)
+    assert src.get_daily_high_low("999999", "20260604") is None  # 미존재 → None
 
 
-def test_batched_forward_serves_high_low_from_snapshot():
-    # 거래일별 단일 fetch — KOSPI에 005930, KOSDAQ에 035720
-    def fetch(date, market):
-        if market == "KOSPI":
-            return _ticker_df({"005930": (1100.0, 950.0)})
-        return _ticker_df({"035720": (220.0, 180.0)})
+def test_archive_forward_caches_per_date():
+    src, q = _archive_source({
+        "20260604": {
+            "KOSPI": {"005930": (1100.0, 950.0, 1050.0)},
+            "KOSDAQ": {"035720": (220.0, 180.0, 200.0)},
+        }
+    })
+    assert src.as_of == "20260604"   # as-of 확정(캘린더 후방 probe)까지 마친 뒤 계수 시작
+    q.cross_section_calls.clear()
 
-    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
-    assert p.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
-    assert p.get_daily_high_low("035720", "20260604") == (220.0, 180.0)
-    assert p.get_daily_high_low("999999", "20260604") is None  # 미존재 → None
+    src.get_daily_high_low("005930", "20260604")
+    src.get_daily_high_low("005930", "20260604")  # 같은 날 재조회 → 추가 조회 0
+    src.get_daily_high_low("035720", "20260604")
 
-
-def test_batched_forward_caches_per_date():
-    calls: list[tuple[str, str]] = []
-
-    def fetch(date, market):
-        calls.append((date, market))
-        return _ticker_df({"005930": (1100.0, 950.0)})
-
-    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
-    p.get_daily_high_low("005930", "20260604")
-    p.get_daily_high_low("005930", "20260604")  # 같은 날 재조회 → 추가 fetch 0
-    p.get_daily_high_low("000660", "20260604")
-    # 거래일 1개 x market 2개 = 2콜만(종목 수와 무관)
-    assert calls == [("20260604", "KOSPI"), ("20260604", "KOSDAQ")]
+    # 거래일 1개 x 하위시장 2개 = 2회만(종목 수와 무관)
+    assert q.cross_section_calls == [("20260604", "KOSPI"), ("20260604", "KOSDAQ")]
 
 
-def test_batched_forward_one_market_fails_other_still_served():
-    def fetch(date, market):
-        if market == "KOSPI":
-            raise RuntimeError("kospi mdc 5xx")
-        return _ticker_df({"035720": (220.0, 180.0)})
-
-    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
-    assert p.get_daily_high_low("035720", "20260604") == (220.0, 180.0)
+def test_archive_forward_non_finite_returns_none():
+    src, _q = _archive_source({
+        "20260604": {"KOSPI": {"005930": (float("nan"), 950.0, 1050.0)}, "KOSDAQ": {}}
+    })
+    assert src.get_daily_high_low("005930", "20260604") is None
 
 
-def test_batched_forward_non_finite_returns_none():
-    import math as _m
-
-    def fetch(date, market):
-        if market == "KOSPI":
-            return _ticker_df({"005930": (_m.nan, 950.0)})  # 비유한 high
-        return _ticker_df({})
-
-    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
-    assert p.get_daily_high_low("005930", "20260604") is None
-
-
-def test_batched_forward_inverted_high_low_returns_none():
+def test_archive_forward_inverted_high_low_returns_none():
     # 깨진 봉(high < low) → None (inverted로 verdict 만들지 않음)
-    def fetch(date, market):
-        if market == "KOSPI":
-            return _ticker_df({"005930": (900.0, 1100.0)})  # high < low
-        return _ticker_df({})
-
-    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
-    assert p.get_daily_high_low("005930", "20260604") is None
+    src, _q = _archive_source({
+        "20260604": {"KOSPI": {"005930": (900.0, 1100.0, 1000.0)}, "KOSDAQ": {}}
+    })
+    assert src.get_daily_high_low("005930", "20260604") is None
 
 
-def test_batched_forward_all_markets_fail_raises():
-    # 전 market 실패 → 빈 결과를 '기회 없음'으로 위장하지 않고 fail-loud
-    def boom(date, market):
-        raise RuntimeError("krx down")
-
-    p = BatchedKrxDailyForwardProvider(fetch_fn=boom)
-    with pytest.raises(ForwardFetchError, match="all forward markets failed"):
-        p.get_daily_high_low("005930", "20260604")
-
-
-def test_batched_forward_all_markets_empty_raises():
-    """로그인 차단이 빈 frame으로 위장돼도 성공으로 계수하지 않는다."""
-    p = BatchedKrxDailyForwardProvider(fetch_fn=lambda date, market: _ticker_df({}))
-
-    with pytest.raises(ForwardFetchError, match="all forward markets failed"):
-        p.get_daily_high_low("005930", "20260604")
+def test_archive_forward_missing_trading_day_rows_raises():
+    """거래일인데 0행 = 아카이브 결손 → 빈 스냅샷을 '기회 없음'으로 위장하지 않고 fail-loud."""
+    src, _q = _archive_source(
+        {
+            "20260603": {"KOSPI": {}, "KOSDAQ": {}},   # 거래일인데 0행 = 결손
+            "20260604": {"KOSPI": {"005930": (1100.0, 950.0, 1050.0)}, "KOSDAQ": {}},
+        },
+        calendar=("20260603", "20260604"),
+    )
+    assert src.as_of == "20260604"  # 결손일 뒤에 데이터가 있으므로 미도래(PENDING)가 아니다
+    with pytest.raises(ForwardFetchError, match="no KR cross-section rows"):
+        src.get_snapshot("20260603")
 
 
-def test_batched_forward_failed_market_not_cached_allows_retry():
-    # 첫 호출 전체 실패→raise(미캐시), 둘째 호출 복구 시 정상 fetch
-    calls = {"n": 0}
+def test_archive_forward_non_trading_day_is_empty_not_an_error():
+    """휴장일은 결손이 아니다 — 빈 스냅샷(그 날 skip)이지 fail-loud 대상이 아니다."""
+    src, _q = _archive_source(
+        {"20260604": {"KOSPI": {"005930": (1100.0, 950.0, 1050.0)}, "KOSDAQ": {}}},
+        calendar=("20260602", "20260604"),
+    )
+    # 20260603 = as-of 이전이지만 캘린더에 없는 날(휴장) → 결손이 아니라 빈 스냅샷
+    assert src.get_snapshot("20260603") == {}
 
-    def flaky(date, market):
-        calls["n"] += 1
-        if calls["n"] <= 2:  # 첫 라운드(KOSPI+KOSDAQ) 실패
-            raise RuntimeError("transient")
-        return _ticker_df({"005930": (1100.0, 950.0)})
 
-    p = BatchedKrxDailyForwardProvider(fetch_fn=flaky)
-    with pytest.raises(ForwardFetchError):
-        p.get_daily_high_low("005930", "20260604")
-    # 미캐시 → 재시도가 다시 fetch
-    assert p.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
+def test_archive_forward_beyond_as_of_is_pending_not_empty():
+    """아카이브 최신일 이후 = 미도래(PENDING). 0(기회 없음)으로 강등하지 않는다."""
+    src, _q = _archive_source(
+        {"20260604": {"KOSPI": {"005930": (1100.0, 950.0, 1050.0)}, "KOSDAQ": {}}},
+        calendar=("20260604", "20260605"),
+    )
+
+    assert src.as_of == "20260604"
+    assert src.is_pending("20260605") is True
+    assert src.is_pending("20260604") is False
+    with pytest.raises(ForwardFetchError, match="beyond the archive as-of"):
+        src.get_snapshot("20260605")
+
+
+def test_archive_forward_provenance_records_as_of_and_price_basis():
+    src, _q = _archive_source({
+        "20260604": {"KOSPI": {"005930": (1100.0, 950.0, 1050.0)}, "KOSDAQ": {}}
+    })
+    prov = src.provenance()
+
+    assert prov["bars_source"] == "local_archive_sqlite"
+    assert prov["archive_as_of"] == "20260604"
+    assert prov["cross_section_price_basis"] == "raw"      # reference_price 와 같은 축
+    assert prov["history_price_basis"] == "adjusted"
+    assert "removed" in prov["krx_mdc"]
+
+
+def test_archive_forward_produces_known_verdict_end_to_end():
+    src, _q = _archive_source({
+        "20260602": {"KOSPI": {"005930": (1100.0, 950.0, 1050.0)}, "KOSDAQ": {}}
+    })
+
+    pairs = run_eod_verdicts([_record(symbol="005930", ref=1000.0)], src, VerdictParams())
+
+    assert pairs[0][1].verdict is Verdict.MISSED_OPPORTUNITY
 
 
 class _FakeKisDailyBackend:
@@ -455,17 +491,21 @@ def test_kis_daily_adapter_rejects_partial_universe_snapshot():
         adapter.get_snapshot("20260604")
 
 
-def test_krx_failure_falls_back_to_kis_and_produces_known_verdict():
+def test_archive_failure_falls_back_to_kis_and_produces_known_verdict():
     kis = verdict_runner_module.KisDailyForwardProvider(
         _FakeKisDailyBackend(
             {"005930": _snapshot_row("005930", high=1100.0, low=950.0)}
         )
     )
-    krx = BatchedKrxDailyForwardProvider(
-        fetch_fn=lambda date, market: _ticker_df({}),
-        require_all_markets=True,
+    # 아카이브가 그 거래일을 아직 수집하지 못한 상태(결손) → KIS 폴백이 메운다.
+    archive, _q = _archive_source(
+        {
+            "20260602": {"KOSPI": {}, "KOSDAQ": {}},                     # 결손
+            "20260603": {"KOSPI": {"000660": (1.0, 1.0, 1.0)}, "KOSDAQ": {}},
+        },
+        calendar=("20260602", "20260603"),
     )
-    source = verdict_runner_module.KrxFirstKisForwardSource(krx, kis)
+    source = verdict_runner_module.ArchiveFirstKisForwardSource(archive, kis)
 
     pairs = run_eod_verdicts([_record(symbol="005930", ref=1000.0)], source, VerdictParams())
 
@@ -479,13 +519,20 @@ def test_kis_unconfigured_does_not_attempt_fallback():
         attempts["n"] += 1
         raise AssertionError("KIS fallback must remain opt-in")
 
+    archive, _q = _archive_source(
+        {
+            "20260604": {"KOSPI": {}, "KOSDAQ": {}},                     # 결손
+            "20260605": {"KOSPI": {"000660": (1.0, 1.0, 1.0)}, "KOSDAQ": {}},
+        },
+        calendar=("20260604", "20260605"),
+    )
     source = verdict_runner_module.build_forward_source(
+        archive_source=archive,
         kis_env_file=None,
         today_yyyymmdd="20260604",
         kis_source_factory=forbidden_fallback,
-        krx_by_ticker_fetch_fn=lambda date, market: _ticker_df({}),
     )
-    with pytest.raises(ForwardFetchError, match="all forward markets failed"):
+    with pytest.raises(ForwardFetchError, match="no KR cross-section rows"):
         source.get_daily_high_low("005930", "20260604")
 
     assert attempts["n"] == 0
@@ -503,40 +550,51 @@ def test_kis_opt_in_is_built_lazily_only_after_krx_failure():
         attempts["n"] += 1
         return kis
 
+    healthy_archive, _q1 = _archive_source({
+        "20260604": {"KOSPI": {"005930": (1090.0, 960.0, 1000.0)}, "KOSDAQ": {}}
+    })
     healthy = verdict_runner_module.build_forward_source(
+        archive_source=healthy_archive,
         kis_env_file="/opaque/trade.env",
         today_yyyymmdd="20260604",
         kis_source_factory=build_kis,
-        krx_by_ticker_fetch_fn=lambda date, market: _ticker_df(
-            {"005930": (1090.0, 960.0)}
-        ),
     )
     assert healthy.get_daily_high_low("005930", "20260604") == (1090.0, 960.0)
     assert attempts["n"] == 0
 
+    blocked_archive, _q2 = _archive_source(
+        {
+            "20260604": {"KOSPI": {}, "KOSDAQ": {}},                     # 결손
+            "20260605": {"KOSPI": {"000660": (1.0, 1.0, 1.0)}, "KOSDAQ": {}},
+        },
+        calendar=("20260604", "20260605"),
+    )
     blocked = verdict_runner_module.build_forward_source(
+        archive_source=blocked_archive,
         kis_env_file="/opaque/trade.env",
         today_yyyymmdd="20260604",
         kis_source_factory=build_kis,
-        krx_by_ticker_fetch_fn=lambda date, market: _ticker_df({}),
     )
     assert blocked.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
     assert blocked.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
     assert attempts["n"] == 1
 
 
-def test_krx_history_exception_falls_back_to_same_kis_source():
-    def broken_history(start: str, end: str, symbol: str):
-        raise RuntimeError("KRX history blocked")
-
+def test_archive_history_exception_falls_back_to_same_kis_source():
     expected = (
         DailyBar("20260604", open=1000.0, high=1100.0, low=950.0, close=1050.0, volume=10_000.0),
     )
-    krx = BatchedKrxDailyForwardProvider(history_fetch_fn=broken_history)
+
+    class _BrokenHistoryArchive:
+        def get_daily_history(self, start: str, end: str, symbol: str):
+            raise ForwardFetchError("archive history unreadable")
+
     kis = verdict_runner_module.KisDailyForwardProvider(
         _FakeKisDailyBackend({}, history_rows=expected)
     )
-    source = verdict_runner_module.KrxFirstKisForwardSource(krx, kis)
+    source = verdict_runner_module.ArchiveFirstKisForwardSource(
+        _BrokenHistoryArchive(), kis
+    )
 
     assert source.get_daily_history("20260601", "20260605", "005930") == expected
 
@@ -565,41 +623,39 @@ def test_premarket_eligible_naive_raises():
 
 # ── universe baseline (분모) ──────────────────────────────────────────────────
 
-def _ohlcv_full_df(rows: dict[str, tuple[float, float, float]]):
-    """{ticker: (high, low, close)} → parse_ohlcv_by_ticker_frame 필수컬럼 프레임."""
-    tickers = list(rows)
-    return pd.DataFrame(
-        {
-            "시가": [1000.0 for _ in tickers],
-            "고가": [rows[t][0] for t in tickers],
-            "저가": [rows[t][1] for t in tickers],
-            "종가": [rows[t][2] for t in tickers],
-            # 유동(close*volume=turnover 큼) → size-aware 왕복비용 무시가능 → verdict-로직 의도 보존.
-            # thin-name이 size-aware 비용으로 verdict 뒤집히는 검증은 test_reject_tracker의 전용 테스트.
-            "거래량": [100_000_000.0 for _ in tickers],
-            "시가총액": [1.0e12 for _ in tickers],
-        },
-        index=tickers,
-    )
+def _rows(day: dict[str, tuple[float, float, float]]) -> dict[str, OhlcvSnapshotRow]:
+    """{ticker: (high, low, close)} → 스냅샷 행(소스가 이미 파싱해 내는 모양).
+
+    유동(close*volume=turnover 큼) → size-aware 왕복비용 무시가능 → verdict-로직 의도 보존.
+    thin-name이 size-aware 비용으로 verdict 뒤집히는 검증은 test_reject_tracker의 전용 테스트.
+    """
+    return {
+        t: OhlcvSnapshotRow(
+            ticker=t, open=1000.0, high=hi, low=lo, close=close,
+            volume=100_000_000.0, market_cap_krw=1.0e12,
+        )
+        for t, (hi, lo, close) in day.items()
+    }
+
+
+def _snapshots(days: dict[str, dict[str, tuple[float, float, float]]]):
+    """날짜별 스냅샷 provider(무네트워크). 미등재 날짜 = 휴장(빈 스냅샷 → 그 날 skip)."""
+    table = {date: _rows(day) for date, day in days.items()}
+    return lambda date: dict(table.get(date, {}))
 
 
 def test_compute_universe_baseline_hit_and_accepted():
     # forward 06-04: A 고가 +10%(hit), B 고가 +2%(miss). reference 06-02 종가 100.
     # 06-03 휴장(빈) → resolver가 06-02로 후방 probe. accepted={A}.
-    def fetch(date, market):
-        if market != "KOSPI":  # KOSDAQ 비움(단일 market 표본)
-            return _ohlcv_full_df({})
-        if date == "20260604":
-            return _ohlcv_full_df({"A": (110.0, 95.0, 108.0), "B": (102.0, 98.0, 101.0)})
-        if date == "20260603":
-            return _ohlcv_full_df({})  # 휴장
-        if date == "20260602":
-            return _ohlcv_full_df({"A": (101.0, 99.0, 100.0), "B": (101.0, 99.0, 100.0)})
-        return _ohlcv_full_df({})
+    snapshots = _snapshots({
+        "20260604": {"A": (110.0, 95.0, 108.0), "B": (102.0, 98.0, 101.0)},
+        # 20260603 미등재 = 휴장 → resolver 가 20260602 로 후방 probe
+        "20260602": {"A": (101.0, 99.0, 100.0), "B": (101.0, 99.0, 100.0)},
+    })
 
     base = compute_universe_baseline(
-        ["20260604"], {"A"}, VerdictParams(), markets=("KOSPI",),
-        fetch_fn=fetch, min_reference_symbols=1,
+        ["20260604"], {"A"}, VerdictParams(),
+        snapshot_provider=snapshots, min_reference_symbols=1,
     )
     assert base is not None
     assert base.universe_size == 2          # A, B
@@ -610,32 +666,25 @@ def test_compute_universe_baseline_hit_and_accepted():
 
 def test_compute_universe_baseline_no_reference_returns_none():
     # forward만 있고 직전 거래일이 max_back 내 전부 휴장 → reference 없음 → None
-    def fetch(date, market):
-        if market == "KOSPI" and date == "20260604":
-            return _ohlcv_full_df({"A": (110.0, 95.0, 108.0)})
-        return _ohlcv_full_df({})  # 그 외 전부 빈(휴장 가정)
+    snapshots = _snapshots({"20260604": {"A": (110.0, 95.0, 108.0)}})
 
     base = compute_universe_baseline(
-        ["20260604"], set(), VerdictParams(), markets=("KOSPI",),
-        fetch_fn=fetch, min_reference_symbols=1,
+        ["20260604"], set(), VerdictParams(),
+        snapshot_provider=snapshots, min_reference_symbols=1,
     )
     assert base is None
 
 
 def test_compute_universe_baseline_skips_symbol_without_reference():
     # forward에 있지만 reference에 없는 종목은 기저율 표본에서 제외(날조 금지)
-    def fetch(date, market):
-        if market != "KOSPI":
-            return _ohlcv_full_df({})
-        if date == "20260604":
-            return _ohlcv_full_df({"A": (110.0, 95.0, 108.0), "NEW": (200.0, 150.0, 190.0)})
-        if date == "20260602":
-            return _ohlcv_full_df({"A": (101.0, 99.0, 100.0)})  # NEW 신규상장(reference 없음)
-        return _ohlcv_full_df({})
+    snapshots = _snapshots({
+        "20260604": {"A": (110.0, 95.0, 108.0), "NEW": (200.0, 150.0, 190.0)},
+        "20260602": {"A": (101.0, 99.0, 100.0)},  # NEW 신규상장(reference 없음)
+    })
 
     base = compute_universe_baseline(
-        ["20260604"], set(), VerdictParams(), markets=("KOSPI",),
-        fetch_fn=fetch, min_reference_symbols=1,
+        ["20260604"], set(), VerdictParams(),
+        snapshot_provider=snapshots, min_reference_symbols=1,
     )
     assert base is not None
     assert base.universe_size == 1          # A만(NEW 제외)
@@ -699,32 +748,27 @@ def test_infer_premarket_git_sha_missing_file_none(tmp_path):
 
 
 def test_baseline_partial_market_coverage_skips_date():
-    # 한 market(KOSDAQ) fetch가 raise → full coverage 실패 → 그 forward date skip → None
-    def fetch(date, market):
-        if market == "KOSDAQ":
-            raise RuntimeError("kosdaq mdc down")
-        return _ohlcv_full_df({"A": (110.0, 95.0, 108.0)})
+    # 스냅샷 소스가 결손 fail-loud → 그 forward date skip → 표본 0 → None
+    def unavailable(date):
+        raise ForwardFetchError(f"archive has no KR cross-section rows for {date}")
 
     base = compute_universe_baseline(
-        ["20260604"], set(), VerdictParams(), fetch_fn=fetch, min_reference_symbols=1
+        ["20260604"], set(), VerdictParams(),
+        snapshot_provider=unavailable, min_reference_symbols=1,
     )
     assert base is None  # forward coverage 불완전 → 표본 0 → None
 
 
 def test_baseline_unmeasurable_accepted_kept_as_unknown():
     # accepted "GHOST"가 forward에 없음(거래정지) → 조용한 제외 대신 UNKNOWN으로 accepted_count 보존
-    def fetch(date, market):
-        if market != "KOSPI":
-            return _ohlcv_full_df({})
-        if date == "20260604":
-            return _ohlcv_full_df({"A": (110.0, 95.0, 108.0)})  # GHOST 없음
-        if date == "20260602":
-            return _ohlcv_full_df({"A": (101.0, 99.0, 100.0)})
-        return _ohlcv_full_df({})
+    snapshots = _snapshots({
+        "20260604": {"A": (110.0, 95.0, 108.0)},  # GHOST 없음
+        "20260602": {"A": (101.0, 99.0, 100.0)},
+    })
 
     base = compute_universe_baseline(
-        ["20260604"], {"A", "GHOST"}, VerdictParams(), markets=("KOSPI",), fetch_fn=fetch,
-        min_reference_symbols=1,
+        ["20260604"], {"A", "GHOST"}, VerdictParams(),
+        snapshot_provider=snapshots, min_reference_symbols=1,
     )
     assert base is not None
     assert base.accepted_count == 2          # A(측정) + GHOST(UNKNOWN) — 조용히 안 줄음

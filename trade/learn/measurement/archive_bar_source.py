@@ -30,7 +30,7 @@ provider·스캐너·룩어헤드 가드는 한 줄도 바뀌지 않는다(원�
 from __future__ import annotations
 
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -42,6 +42,11 @@ _KST = ZoneInfo("Asia/Seoul")
 _PREFIX = "A"
 # 아카이브 패키지는 stockbot 밖에 있다(별도 프로젝트). 경로를 넣어 import 한다.
 _ORCA = Path(__file__).resolve().parents[4]
+# KR 전체 유니버스 = 두 하위시장. 아카이브 ``symbols.market`` 실측값(2026-09-03 read-only probe:
+# markets() == ['KOSDAQ', 'KOSPI', 'US']) 이며 pykrx 표기와 같아 소비자 코드가 그대로 붙는다.
+KR_SUBMARKETS = ("KOSPI", "KOSDAQ")
+# as_of 후방 탐색 창(캘린더 일). 최장 연휴 + 수집 지연을 덮는다.
+_AS_OF_LOOKBACK_DAYS = 400
 
 
 def _import_market_query() -> Any:
@@ -60,6 +65,10 @@ def _to_yyyymmdd(ts: int) -> str:
     return datetime.fromtimestamp(ts, _KST).strftime("%Y%m%d")
 
 
+class ArchiveEmptyError(RuntimeError):
+    """아카이브에 KR 횡단면이 전혀 없다 = 측정 불가(빈 결과를 '기회 없음'으로 위장 금지)."""
+
+
 class ArchiveBarSource:
     """아카이브를 읽어 replay 주입점 세 개를 제공한다. 읽기 전용.
 
@@ -67,9 +76,23 @@ class ArchiveBarSource:
         replay_dates(dates, out, **src.seams())
     """
 
-    def __init__(self, db_path: str | Path, *, instrument: str | None = "ST") -> None:
-        MarketQuery = _import_market_query()
-        self._q = MarketQuery(db_path)
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        *,
+        instrument: str | None = "ST",
+        query: Any | None = None,
+    ) -> None:
+        # ``query`` 는 무네트워크·무DB 테스트 주입점이다(fake MarketQuery). 운영 경로는 db_path 만
+        # 준다 — 두 인자를 다 비우면 소스 없이 조용히 도는 객체가 되므로 fail-closed.
+        if query is None:
+            if db_path is None:
+                raise ValueError("ArchiveBarSource: db_path 또는 query 중 하나는 필수")
+            MarketQuery = _import_market_query()
+            query = MarketQuery(db_path)
+        self._db_path = str(db_path) if db_path is not None else "<injected-query>"
+        self._as_of: str | None = None
+        self._q = query
         # 기본값이 "ST"(주식)인 이유: 아카이브에는 ETF·ETN·리츠가 함께 있고(1,590종목),
         # 주식 스캐너 유니버스에 ETN 이 섞이면 그건 버그다. ETF 백테스트를 하려면 None.
         self._instrument = instrument
@@ -159,4 +182,52 @@ class ArchiveBarSource:
             "by_ticker_fn": self.by_ticker_fn,
             "history_fn": self.history_fn,
             "calendar_fn": self.calendar_fn,
+        }
+
+    # ── as-of / provenance ─────────────────────────────────────────────────
+    def as_of(self, *, now: datetime | None = None) -> str:
+        """아카이브가 **실제로 채워져 있는** 마지막 KR 거래일(YYYYMMDD).
+
+        정의를 지수 캘린더 하나로만 두지 않는다: ``index_bars`` 가 종목 횡단면보다 하루 먼저
+        들어오는 순간이 있어(수집 순서) 그 날을 as-of 로 부르면 "데이터가 있다"고 거짓말한다.
+        그래서 캘린더를 뒤에서부터 훑되 **횡단면에 종목이 실재하는 첫 날**을 채택한다.
+        (2026-09-03 read-only probe: 1d coverage.last_ts=20260902 는 US 심볼이 올린 값이고
+        KR 횡단면은 20260901 이 마지막 — 캘린더+횡단면 대조가 이 함정을 잡는다.)
+
+        측정 도구는 이 값으로 **forward 지평 미도래(PENDING)** 를 판정한다 — 아카이브에 없는
+        미래를 "기회 없음(0)" 으로 강등하지 않기 위해서다.
+        """
+        if self._as_of is not None:
+            return self._as_of
+        end = (now or datetime.now(_KST)).astimezone(_KST)
+        start = end - timedelta(days=_AS_OF_LOOKBACK_DAYS)
+        days = self._q.trading_days(int(start.timestamp()), int(end.timestamp()))
+        for ts in reversed(days):
+            if any(
+                self._q.cross_section(
+                    ts, market=m, instrument=self._instrument, tradable_only=True
+                )
+                for m in KR_SUBMARKETS
+            ):
+                self._as_of = _to_yyyymmdd(ts)
+                return self._as_of
+        raise ArchiveEmptyError(
+            f"아카이브에 최근 {_AS_OF_LOOKBACK_DAYS}일 KR 횡단면이 없다: {self._db_path}"
+        )
+
+    def provenance(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """산출물 JSON 에 각인할 데이터 출처·기준 (정직성 각인, DK-18 S8-c).
+
+        as-of 와 **가격 기준**을 함께 남기는 이유: 횡단면은 원주가, 시계열은 수정주가라는
+        비대칭이 이 소스의 계약이고(모듈 docstring §2), 리포트를 나중에 읽는 사람이 그것을
+        모르면 두 축의 수치를 같은 자로 비교한다.
+        """
+        return {
+            "bars_source": "local_archive_sqlite",
+            "archive_path": self._db_path,
+            "archive_as_of": self.as_of(now=now),
+            "cross_section_price_basis": "raw",
+            "history_price_basis": "adjusted",
+            "trading_calendar": "archive_index_bars(U001 KOSPI)",
+            "krx_mdc": "removed(DK-18 S8-c) — 로그인 세션·pykrx 경로 없음",
         }

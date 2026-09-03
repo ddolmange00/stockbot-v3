@@ -343,6 +343,123 @@ def test_last_n_rejects_nonpositive():
         last_n_trading_dates(0, "20260605", calendar_fn=_calendar_fn)
 
 
+# ── 아카이브 단일 소스 (DK-18 S8-c) ───────────────────────────────────────────
+#
+# 구 코드는 seam 을 안 주면 조용히 라이브 KRX(pykrx + MDC 로그인)로 떨어졌다. MDC 계정 폐기 후
+# 그 기본값은 "오프라인 재생"이라는 계약을 거짓말로 만들 뿐이라 삭제했고, 아래 세 테스트가
+# **암묵 네트워크 기본값이 되살아나지 않는지**를 잠근다.
+
+
+def test_replay_requires_an_injected_calendar_source():
+    with pytest.raises(ValueError, match="calendar_fn is required"):
+        replay_date("20260605", Path(_tmp()), by_ticker_fn=_by_ticker_fn, history_fn=_history_fn)
+
+
+def test_enumerate_trading_dates_requires_a_calendar_source():
+    with pytest.raises(ValueError, match="calendar_fn is required"):
+        enumerate_trading_dates("20260501", "20260608")
+
+
+def test_guard_fns_require_an_injected_bar_source():
+    from trade.learn.measurement.historical_replay import (
+        _guard_by_ticker_fn,
+        _guard_history_fn,
+    )
+
+    with pytest.raises(ValueError, match="history_fn is required"):
+        _guard_history_fn(None, "20260605")
+    with pytest.raises(ValueError, match="by_ticker_fn is required"):
+        _guard_by_ticker_fn(None, "20260605")
+
+
+class _FakeArchiveQuery:
+    """marketdata.query.MarketQuery 의 읽기 계약만 흉내내는 무DB 스텁(네트워크 0)."""
+
+    def __init__(self, calendar: list[str], universe: dict[str, float]) -> None:
+        self._calendar = calendar
+        self._universe = universe
+        self.closed = False
+
+    @staticmethod
+    def _ts(yyyymmdd: str) -> int:
+        from zoneinfo import ZoneInfo
+
+        return int(
+            datetime.strptime(yyyymmdd, "%Y%m%d")
+            .replace(tzinfo=ZoneInfo("Asia/Seoul"))
+            .timestamp()
+        )
+
+    @staticmethod
+    def _date(ts: int) -> str:
+        from zoneinfo import ZoneInfo
+
+        return datetime.fromtimestamp(ts, ZoneInfo("Asia/Seoul")).strftime("%Y%m%d")
+
+    def trading_days(self, start_ts: int, end_ts: int, *, code: str = "U001") -> list[int]:
+        return [self._ts(d) for d in self._calendar if start_ts <= self._ts(d) <= end_ts]
+
+    def cross_section(self, ts: int, *, market=None, instrument="ST", tradable_only=True):
+        if self._date(ts) not in self._calendar or market != "KOSPI":
+            return []
+        return [
+            {
+                "symbol": "A" + t, "open": px, "high": px * 1.02, "low": px * 0.98,
+                "close": px, "volume": 3_000_000.0, "tradable": 1, "source": "krx",
+                "market_cap": 5e11, "turnover": px * 3_000_000.0,
+            }
+            for t, px in self._universe.items()
+        ]
+
+    def bars(self, symbol: str, timeframe: str, *, start_ts=None, end_ts=None, **_kw):
+        px = self._universe.get(symbol.removeprefix("A"))
+        if px is None:
+            return []
+
+        class _Bar:
+            def __init__(self, ts, px):
+                self.ts, self.open, self.high = ts, px, px * 1.02
+                self.low, self.close, self.volume = px * 0.98, px, 3_000_000.0
+
+        return [
+            _Bar(self._ts(d), px)
+            for d in self._calendar
+            if (start_ts is None or self._ts(d) >= start_ts)
+            and (end_ts is None or self._ts(d) < end_ts)
+        ]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_archive_seams_drive_the_replay_with_zero_network():
+    """ArchiveBarSource 의 3-seam 주입만으로 replay 가 완주한다(fake MarketQuery = 무DB·무네트워크).
+
+    이것이 S8-c 의 실제 배선 계약이다 — CLI 는 이 seam 묶음을 그대로 ``replay_dates`` 에 펼친다.
+    """
+    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
+
+    query = _FakeArchiveQuery(_CAL, {"AAA": 10_000.0, "BBB": 20_000.0})
+    src = ArchiveBarSource(query=query)
+
+    assert set(src.seams()) == {"by_ticker_fn", "history_fn", "calendar_fn"}
+    assert src.as_of() == _CAL[-1]
+    prov = src.provenance()
+    assert prov["bars_source"] == "local_archive_sqlite"
+    assert prov["archive_as_of"] == _CAL[-1]
+
+    res = replay_date(
+        "20260605", Path(_tmp()),
+        provider_kwargs={"min_history_bars": 5, "min_latest_session_tickers": 1},
+        **src.seams(),
+    )
+
+    assert res.trading_date == "2026-06-05"
+    assert res.universe_count >= 1
+    src.close()
+    assert query.closed is True
+
+
 # ── END-TO-END: replay → candidate files → load_candidate_entries → overfitting report ──
 
 

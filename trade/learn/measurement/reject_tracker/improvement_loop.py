@@ -53,8 +53,10 @@ The loop (over accumulated or replayed candidate cohorts):
      stays a deferred human/calibration decision per V3 ⑤). The loop PRODUCES the evidence.
 
   5. **CLI** — run over the last N replayed trading days (reuse ``historical_replay`` to build cohorts
-     if no candidate files are passed) → emit the record. KRX is primary; ``--kis-env-file`` opts
-     into the shared account-less KIS quote fallback for both snapshot and history paths.
+     if no candidate files are passed) → emit the record. The LOCAL BAR ARCHIVE (``--bars-archive``)
+     is the single primary source for snapshots, history and the trading-day calendar (KRX MDC 로그인
+     경로는 DK-18 S8-c 에서 폐지); ``--kis-env-file`` opts into the shared account-less KIS quote
+     fallback for the snapshot/history paths when the archive lacks a session.
 
 GOVERNANCE — the record is a clean artifact a future aibrain cycle can read. It embeds an
 ``aibrain_trial_contract_hint`` mapping each promoted config to the aibrain trial-contract fields
@@ -66,7 +68,7 @@ v3_discord-only (never imports v3_trader). No look-ahead: the loop consumes ``ru
 / ``historical_replay`` / ``tag_verdict``, which are ALREADY look-ahead-gated — it adds NO new data
 path that bypasses their gates.
 
-CLI: ``python -m trade.learn.measurement.reject_tracker.improvement_loop --env-file <env>
+CLI: ``python -m trade.learn.measurement.reject_tracker.improvement_loop --bars-archive <db>
 [--candidates-file <f...>] [--last-n-days N] [--min-cohorts M] [--out <record.json>]``.
 """
 from __future__ import annotations
@@ -102,7 +104,6 @@ from trade.shared.market_session import KST
 from trade.shared.paths import improvement_dir
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.time_utils import utc_now_iso
 
@@ -827,13 +828,15 @@ def _tag_report_from_files(
     market: str,
     now_iso: str,
     *,
-    snapshot_provider=None,
+    snapshot_provider,
 ) -> TagReport:
     """Build the tag_verdict report (the edge signal) over the STRICT-gated file population.
 
     Same net-of-cost, forward-complete path tag_verdict's own ``main`` runs, but restricted to the
     files that also pass the backtest loader's date-equality gate (so signal and measurement share one
-    look-ahead-safe population). Network (KRX snapshot fetch) happens inside ``run_tag_verdicts``.
+    look-ahead-safe population). ``snapshot_provider`` is REQUIRED (live = the archive forward
+    source): the edge SIGNAL and the DSR MEASUREMENT must read the same bars, so an optional/None
+    source would let the two halves silently diverge (DK-18 S8-c — 소스 이원화 금지).
     """
     records = []
     for path in candidate_files:
@@ -910,11 +913,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "hypotheses from tag_verdict, measure them with the DSR/PBO overfitting runner over "
         "independent cohorts, and emit a promotion record (calibration evidence for prior-first tuning)."
     )
-    p.add_argument("--env-file", required=True, help="KRX 인증용 env(KRX_ID/KRX_PW), KIS-firewalled")
+    p.add_argument(
+        "--bars-archive", required=True,
+        help="로컬 봉 아카이브(SQLite) — 스냅샷·일봉·거래일 캘린더의 단일 소스(네트워크·로그인 0)",
+    )
     p.add_argument(
         "--kis-env-file",
         default=None,
-        help="KRX forward 실패 시 KIS quote-only 폴백용 trader env. 미지정=KRX-only",
+        help="아카이브 forward 실패(as-of 이후·수집 결손) 시 KIS quote-only 폴백용 trader env. "
+             "미지정=아카이브 단독",
     )
     p.add_argument("--market", default="KR")
     p.add_argument(
@@ -943,135 +950,150 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
 
+    from trade.learn.measurement.archive_bar_source import (
+        ArchiveBarSource,
+        ArchiveEmptyError,
+    )
     from trade.learn.measurement.reject_tracker.verdict_runner import (
-        _preimport_pykrx_quietly,
+        ArchiveForwardSource,
         build_forward_source,
     )
-    from trade.observe.providers.krx_session import authenticate_krx
 
-    _preimport_pykrx_quietly()
-    settings = load_env(args.env_file)  # KRX namespace; KIS는 별도 opt-in 파일만 사용
-    authenticate_krx(settings)
-    forward_source = (
-        build_forward_source(
-            kis_env_file=args.kis_env_file,
-            today_yyyymmdd=datetime.now(KST).strftime("%Y%m%d"),
-        )
-        if args.kis_env_file
-        else None
-    )
-
-    candidate_files: list[str]
-    if args.candidates_file:
-        candidate_files = list(args.candidates_file)
-        cohort_source = "accumulated_files"
-    else:
-        # No files passed → reuse historical_replay to BUILD a cohort of look-ahead-gated files.
-        from trade.learn.measurement.historical_replay import (
-            last_n_trading_dates,
-            replay_dates,
-        )
-
-        end = args.end_date or datetime.now(UTC).astimezone().strftime("%Y%m%d")
-        dates = last_n_trading_dates(args.last_n_days, end)
-        if not dates:
-            log.error("no past trading dates resolved for last %d on/before %s", args.last_n_days, end)
-            return 1
-        replay_dir = Path(tempfile.mkdtemp(prefix="improve_replay_"))
-        log.info("improvement_loop: replaying %d dates into %s", len(dates), replay_dir)
-        summary = replay_dates(dates, replay_dir, market=args.market)
-        candidate_files = [str(p) for p in summary.candidate_files]
-        # SB-4 funnel honesty: replay runs a REDUCED funnel (daily bars only) — stamp the record.
-        cohort_source = "historical_replay_reduced_funnel"
-        if not candidate_files:
-            log.error("historical_replay produced no candidate files — nothing to measure")
-            return 1
-
-    # Intersect to the STRICT-gated population so the edge signal (tag_report) and the measurement
-    # (entries) share ONE look-ahead-safe set of files (Codex MAJOR — tag loader's gate is looser).
-    gated_files = strict_gated_files(candidate_files, args.market)
-    if not gated_files:
-        log.error("no candidate file passes the backtest look-ahead gate — nothing to measure")
+    archive = ArchiveBarSource(args.bars_archive)
+    try:
+        bars_provenance = archive.provenance()
+    except ArchiveEmptyError as exc:
+        log.error("archive unusable: %s", exc)
+        archive.close()
         return 1
-    if len(gated_files) < len(candidate_files):
-        log.warning(
-            "dropped %d candidate file(s) failing the strict date-equality gate (edge signal and "
-            "measurement share one population)", len(candidate_files) - len(gated_files),
-        )
-    now_iso = utc_now_iso()
-    thresholds = ProbationThresholds(min_cohorts=max(2, args.min_cohorts))
-
-    # F2 FIX (held-out propose/measure): build the hypothesis SEED (tag_verdict) on an EARLIER
-    # propose window and MEASURE DSR/PBO on disjoint, unseen later dates — so the tag pre-screen is
-    # not a second selection on the same data the DSR deflates. Falls back to the pooled mode (single
-    # population, F2 caveat recorded) only when there are too few distinct dates to hold out.
-    propose_files, measure_files = split_files_propose_measure(
-        gated_files, args.market, min_measure_dates=thresholds.min_cohorts
+    log.info("bars source = archive", extra=bars_provenance)
+    # 스냅샷·history 는 한 소스 객체(같은 DB 핸들)를 공유한다 — tag 신호와 DSR 측정이 서로 다른
+    # 데이터에서 나오면 held-out 논증 자체가 무의미해진다(§③ 소스 이원화 금지).
+    forward_source = build_forward_source(
+        archive_source=ArchiveForwardSource(archive),
+        kis_env_file=args.kis_env_file,
+        today_yyyymmdd=datetime.now(KST).strftime("%Y%m%d"),
     )
-    if propose_files is not None and measure_files is not None:
-        tag_report = _tag_report_from_files(
-            propose_files,
-            args.market,
-            now_iso,
-            snapshot_provider=(forward_source.get_snapshot if forward_source else None),
+
+    try:
+        candidate_files: list[str]
+        if args.candidates_file:
+            candidate_files = list(args.candidates_file)
+            cohort_source = "accumulated_files"
+        else:
+            # No files passed → reuse historical_replay to BUILD a cohort of look-ahead-gated files.
+            from trade.learn.measurement.historical_replay import (
+                last_n_trading_dates,
+                replay_dates,
+            )
+
+            end = args.end_date or datetime.now(UTC).astimezone().strftime("%Y%m%d")
+            # 거래일 캘린더도 아카이브(index_bars U001)에서 온다 — 봉만 로컬이고 캘린더만 네트워크인
+            # 반쪽 오프라인을 만들지 않는다.
+            dates = last_n_trading_dates(
+                args.last_n_days, end, calendar_fn=archive.calendar_fn
+            )
+            if not dates:
+                log.error("no past trading dates resolved for last %d on/before %s", args.last_n_days, end)
+                return 1
+            replay_dir = Path(tempfile.mkdtemp(prefix="improve_replay_"))
+            log.info("improvement_loop: replaying %d dates into %s", len(dates), replay_dir)
+            summary = replay_dates(dates, replay_dir, market=args.market, **archive.seams())
+            candidate_files = [str(p) for p in summary.candidate_files]
+            # SB-4 funnel honesty: replay runs a REDUCED funnel (daily bars only) — stamp the record.
+            cohort_source = "historical_replay_reduced_funnel"
+            if not candidate_files:
+                log.error("historical_replay produced no candidate files — nothing to measure")
+                return 1
+
+        # Intersect to the STRICT-gated population so the edge signal (tag_report) and the measurement
+        # (entries) share ONE look-ahead-safe set of files (Codex MAJOR — tag loader's gate is looser).
+        gated_files = strict_gated_files(candidate_files, args.market)
+        if not gated_files:
+            log.error("no candidate file passes the backtest look-ahead gate — nothing to measure")
+            return 1
+        if len(gated_files) < len(candidate_files):
+            log.warning(
+                "dropped %d candidate file(s) failing the strict date-equality gate (edge signal and "
+                "measurement share one population)", len(candidate_files) - len(gated_files),
+            )
+        now_iso = utc_now_iso()
+        thresholds = ProbationThresholds(min_cohorts=max(2, args.min_cohorts))
+
+        # F2 FIX (held-out propose/measure): build the hypothesis SEED (tag_verdict) on an EARLIER
+        # propose window and MEASURE DSR/PBO on disjoint, unseen later dates — so the tag pre-screen is
+        # not a second selection on the same data the DSR deflates. Falls back to the pooled mode (single
+        # population, F2 caveat recorded) only when there are too few distinct dates to hold out.
+        propose_files, measure_files = split_files_propose_measure(
+            gated_files, args.market, min_measure_dates=thresholds.min_cohorts
         )
-        entries = _entries_from_files(measure_files, args.market)
-        selection_mode = "held_out"
+        if propose_files is not None and measure_files is not None:
+            tag_report = _tag_report_from_files(
+                propose_files,
+                args.market,
+                now_iso,
+                snapshot_provider=forward_source.get_snapshot,
+            )
+            entries = _entries_from_files(measure_files, args.market)
+            selection_mode = "held_out"
+            log.info(
+                "improvement_loop: HELD-OUT mode — propose on %d earlier file(s), measure on %d "
+                "disjoint later file(s) (F2 double-selection-bias eliminated)",
+                len(propose_files), len(measure_files),
+            )
+        else:
+            tag_report = _tag_report_from_files(
+                gated_files,
+                args.market,
+                now_iso,
+                snapshot_provider=forward_source.get_snapshot,
+            )
+            entries = _entries_from_files(gated_files, args.market)
+            selection_mode = "pooled"
+            log.warning(
+                "improvement_loop: POOLED fallback — too few distinct trading dates for a held-out "
+                "propose/measure split; tag pre-screen and DSR share one population (F2 caveat applies)",
+            )
+        if not entries:
+            log.error("no look-ahead-gated candidate entries loaded — nothing to measure")
+            return 1
+        record = run_improvement_loop(
+            entries,
+            tag_report,
+            forward_days=args.forward_days,
+            thresholds=thresholds,
+            max_hypotheses=args.max_hypotheses,
+            label=f"{args.market}_improvement_loop",
+            git_sha=args.git_sha,
+            selection_mode=selection_mode,
+            cohort_source=cohort_source,
+            now_iso=now_iso,  # same clock as the tag-side completeness gate (single convention)
+            history_provider=forward_source.get_daily_history,
+        )
+
+        out = record.to_dict()
+        out["bars_provenance"] = bars_provenance  # 데이터 출처·as-of·가격기준 각인(정직성)
+        out_path = Path(args.out) if args.out else _default_out_path()
+        write_json(out_path, out)
         log.info(
-            "improvement_loop: HELD-OUT mode — propose on %d earlier file(s), measure on %d "
-            "disjoint later file(s) (F2 double-selection-bias eliminated)",
-            len(propose_files), len(measure_files),
+            "promotion_record_written",
+            extra={
+                "path": str(out_path),
+                "n_cohorts": record.n_cohorts,
+                "n_configs": record.n_configs_tested,
+                "promoted": len(record.promoted),
+                "insufficient_evidence": record.insufficient_evidence,
+            },
         )
-    else:
-        tag_report = _tag_report_from_files(
-            gated_files,
-            args.market,
-            now_iso,
-            snapshot_provider=(forward_source.get_snapshot if forward_source else None),
-        )
-        entries = _entries_from_files(gated_files, args.market)
-        selection_mode = "pooled"
-        log.warning(
-            "improvement_loop: POOLED fallback — too few distinct trading dates for a held-out "
-            "propose/measure split; tag pre-screen and DSR share one population (F2 caveat applies)",
-        )
-    if not entries:
-        log.error("no look-ahead-gated candidate entries loaded — nothing to measure")
-        return 1
-    record = run_improvement_loop(
-        entries,
-        tag_report,
-        forward_days=args.forward_days,
-        thresholds=thresholds,
-        max_hypotheses=args.max_hypotheses,
-        label=f"{args.market}_improvement_loop",
-        git_sha=args.git_sha,
-        selection_mode=selection_mode,
-        cohort_source=cohort_source,
-        now_iso=now_iso,  # same clock as the tag-side completeness gate (single convention)
-        history_provider=(forward_source.get_daily_history if forward_source else None),
-    )
-
-    out = record.to_dict()
-    out_path = Path(args.out) if args.out else _default_out_path()
-    write_json(out_path, out)
-    log.info(
-        "promotion_record_written",
-        extra={
-            "path": str(out_path),
-            "n_cohorts": record.n_cohorts,
-            "n_configs": record.n_configs_tested,
-            "promoted": len(record.promoted),
-            "insufficient_evidence": record.insufficient_evidence,
-        },
-    )
-    # surface the headline honestly to stdout
-    if record.insufficient_evidence:
-        print(f"[improvement_loop] INSUFFICIENT EVIDENCE — promoted 0 config(s). {record.note}")
-    else:
-        names = ", ".join(v.config_name for v in record.promoted)
-        print(f"[improvement_loop] promoted {len(record.promoted)} config(s): {names}")
-    return 0
+        # surface the headline honestly to stdout
+        if record.insufficient_evidence:
+            print(f"[improvement_loop] INSUFFICIENT EVIDENCE — promoted 0 config(s). {record.note}")
+        else:
+            names = ", ".join(v.config_name for v in record.promoted)
+            print(f"[improvement_loop] promoted {len(record.promoted)} config(s): {names}")
+        return 0
+    finally:
+        archive.close()
 
 
 if __name__ == "__main__":

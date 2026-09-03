@@ -41,8 +41,10 @@ clock — wrong for a replay), so after the funnel writes the file we RE-STAMP `
 deterministic PREMARKET-of-D instant (08:30 KST on D) and ``trading_date`` to D, then re-validate the
 schema. That makes every replay file pass the same look-ahead gate the live premarket files do.
 
-v3_discord-only (never imports v3_trader). Network is fully injectable (the pykrx calls live behind
-the same ``fetch_fn`` seam as ``krx_ohlcv``), so the whole replay runs offline in tests.
+v3_discord-only (never imports v3_trader). **데이터 소스 = 로컬 봉 아카이브 단일 경로**
+(DK-18 S8-c): 구 라이브 KRX(MDC 로그인 + pykrx) 분기는 계정 폐기와 함께 삭제했다. 세 주입점
+(``by_ticker_fn``/``history_fn``/``calendar_fn``)은 그대로이고 ``ArchiveBarSource`` 가 채운다 —
+주입 없이 부르면 fail-loud(암묵 네트워크 기본값 금지)라 replay 는 항상 오프라인이다.
 """
 from __future__ import annotations
 
@@ -54,23 +56,14 @@ from pathlib import Path
 from typing import Any
 
 from trade.observe.orchestration.scan_orchestrator import ScanReport, run_scan
-from trade.observe.providers.krx_bar_provider import (
-    KrxBarProvider,
-    _dash,
-    _default_calendar_fn,
-)
-from trade.observe.providers.krx_ohlcv import (
-    OhlcvSnapshotRow,
-    fetch_ohlcv_by_ticker,
-    fetch_ohlcv_history,
-)
+from trade.observe.providers.krx_bar_provider import KrxBarProvider, _dash
+from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
 from trade.shared.contracts.candidate_schema import parse_candidate_file
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.market_session import KST
 from trade.shared.paths import CANDIDATES_DIRNAME
 from trade.shared.utils.atomic_json import read_json, write_json
-from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.provenance import new_run_id
 
@@ -106,14 +99,20 @@ def _guard_history_fn(
 ) -> Callable[[str, str, str], tuple[DailyBar, ...]]:
     """Wrap a PARSED-history fetch fn so it NEVER returns a bar ``date >= as_of`` (barrier 2).
 
-    This operates at the ``KrxBarProvider.history_fn`` seam (PARSED ``tuple[DailyBar]``, NOT raw
-    pykrx frames). ``inner=None`` → live ``fetch_ohlcv_history`` (calls pykrx + parses, no second KRX
-    client); otherwise the injected parsed fetcher (offline test). Either way we drop every bar dated
+    This operates at the ``KrxBarProvider.history_fn`` seam (PARSED ``tuple[DailyBar]``). The source
+    is ALWAYS injected — live = ``ArchiveBarSource.history_fn`` (local SQLite), tests = a stub. There
+    is no implicit fallback: the old default called pykrx behind an MDC login, so forgetting the seam
+    silently turned an "offline replay" into a credentialed network run. We drop every bar dated
     on/after ``as_of``. Defense in depth: the as-of ``KrxBarProvider`` cutoff already excludes ``D``,
     but stripping at the source guarantees a future bar cannot leak even through a provider-internal
     cutoff bug — the look-ahead bug class is closed at the data boundary, not only at the cutoff.
     """
-    fetcher = inner if inner is not None else fetch_ohlcv_history
+    if inner is None:
+        raise ValueError(
+            "historical_replay: history_fn is required (pass ArchiveBarSource.seams()) — "
+            "the live KRX/pykrx default was removed in DK-18 S8-c"
+        )
+    fetcher = inner
 
     def fetch(start: str, end: str, ticker: str) -> tuple[DailyBar, ...]:
         bars = fetcher(start, end, ticker)
@@ -127,15 +126,20 @@ def _guard_by_ticker_fn(
 ) -> Callable[[str, str], dict[str, OhlcvSnapshotRow]]:
     """Wrap a PARSED by-ticker snapshot fetch fn so it is NEVER called for ``date >= as_of`` (barrier 2).
 
-    This operates at the ``KrxBarProvider.by_ticker_fn`` seam (PARSED ``{ticker: OhlcvSnapshotRow}``,
-    NOT raw pykrx frames). ``inner=None`` → live ``fetch_ohlcv_by_ticker`` (pykrx + parse, no second
-    client); otherwise the injected parsed fetcher. The by-ticker snapshot is a SINGLE trading date's
-    universe; ``KrxBarProvider`` only ever calls it for completed sessions (dates ``<= D-1``) derived
-    from the index calendar, so a ``>= D`` call would itself be a cutoff bug. We hard-stop it: a
-    snapshot request for a date on/after ``as_of`` returns an empty dict (no future universe row can
-    enter).
+    This operates at the ``KrxBarProvider.by_ticker_fn`` seam (PARSED ``{ticker: OhlcvSnapshotRow}``).
+    The source is ALWAYS injected (live = ``ArchiveBarSource.by_ticker_fn``, tests = a stub) — see
+    ``_guard_history_fn`` for why the implicit live default is gone. The by-ticker snapshot is a
+    SINGLE trading date's universe; ``KrxBarProvider`` only ever calls it for completed sessions
+    (dates ``<= D-1``) derived from the index calendar, so a ``>= D`` call would itself be a cutoff
+    bug. We hard-stop it: a snapshot request for a date on/after ``as_of`` returns an empty dict (no
+    future universe row can enter).
     """
-    fetcher = inner if inner is not None else fetch_ohlcv_by_ticker
+    if inner is None:
+        raise ValueError(
+            "historical_replay: by_ticker_fn is required (pass ArchiveBarSource.seams()) — "
+            "the live KRX/pykrx default was removed in DK-18 S8-c"
+        )
+    fetcher = inner
 
     def fetch(date: str, market: str) -> dict[str, OhlcvSnapshotRow]:
         if date >= as_of_yyyymmdd:
@@ -236,14 +240,18 @@ def enumerate_trading_dates(
 ) -> list[str]:
     """Past KR trading dates (YYYYMMDD, ascending) in [start, end], from the KOSPI index calendar.
 
-    REUSES ``krx_bar_provider._default_calendar_fn`` (KOSPI 1001 index-trading days — weekends and
-    public holidays are intrinsically excluded because the index is only computed on open days). We
-    NEVER synthesize a date range with weekday math (a fabricated weekend/holiday would become a
-    replay date with no real session → degenerate as-of view). ``calendar_fn`` injection → offline
-    test (same seam KrxBarProvider uses).
+    ``calendar_fn`` is REQUIRED and live = ``ArchiveBarSource.calendar_fn`` → the archive's
+    ``index_bars`` (U001 KOSPI) trading days: weekends and public holidays are intrinsically excluded
+    because the index is only computed on open days. We NEVER synthesize a date range with weekday
+    math (a fabricated weekend/holiday would become a replay date with no real session → degenerate
+    as-of view), and there is no implicit live-KRX default any more (DK-18 S8-c).
     """
-    cal = calendar_fn if calendar_fn is not None else _default_calendar_fn
-    dates = cal(start_yyyymmdd, end_yyyymmdd)
+    if calendar_fn is None:
+        raise ValueError(
+            "enumerate_trading_dates: calendar_fn is required (pass "
+            "ArchiveBarSource.calendar_fn) — the live KRX/pykrx default was removed in DK-18 S8-c"
+        )
+    dates = calendar_fn(start_yyyymmdd, end_yyyymmdd)
     return sorted(d for d in dates if start_yyyymmdd <= d <= end_yyyymmdd)
 
 
@@ -360,6 +368,13 @@ def replay_date(
     output_dir = Path(output_dir)
     _assert_not_prod_candidates_dir(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    if calendar_fn is None:
+        # KrxBarProvider 는 calendar_fn=None 이면 라이브 KRX 지수 캘린더로 떨어진다. 봉만
+        # 아카이브고 캘린더만 네트워크인 반쪽 오프라인이 생기지 않도록 여기서 막는다.
+        raise ValueError(
+            "replay_date: calendar_fn is required (pass ArchiveBarSource.seams()) — "
+            "the live KRX/pykrx calendar default was removed in DK-18 S8-c"
+        )
     if require_trading_day and as_of_yyyymmdd not in enumerate_trading_dates(
         as_of_yyyymmdd, as_of_yyyymmdd, calendar_fn=calendar_fn
     ):
@@ -469,13 +484,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "overfitting runner to measure."
     )
     p.add_argument(
-        "--env-file", default=None,
-        help="KRX 인증용 env(KRX_ID/KRX_PW) — 무 KIS(로컬/KRX read-only). "
-             "--bars-archive 를 쓰면 네트워크를 타지 않으므로 불요.",
-    )
-    p.add_argument(
-        "--bars-archive", default=None,
-        help="로컬 봉 아카이브(SQLite) 경로. 주면 pykrx 네트워크 대신 아카이브를 읽는다 — "
+        "--bars-archive", required=True,
+        help="로컬 봉 아카이브(SQLite) 경로 — 봉·유니버스·거래일 캘린더의 단일 소스. "
              "오프라인·고속이고, 2010년 이후는 상장폐지 종목까지 포함해 생존편향이 없다.",
     )
     p.add_argument("--market", default="KR")
@@ -502,26 +512,13 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
 
-    # 데이터 소스는 둘 중 하나다 — 아카이브(오프라인)면 KRX 로그인 자체를 하지 않는다.
-    # 로그인만 해두고 안 쓰는 것은 "쓰지도 않는 자격증명을 요구"하는 것이라 경계를 흐린다.
-    seams: dict[str, Any] = {}
-    source: object | None = None
-    if args.bars_archive:
-        from trade.learn.measurement.archive_bar_source import ArchiveBarSource
+    # 데이터 소스 = 로컬 봉 아카이브 하나. KRX MDC 로그인 경로는 DK-18 S8-c 에서 삭제했다 —
+    # 쓰지도 않을 자격증명을 요구하는 분기를 남기면 "오프라인 재생"이라는 말이 거짓이 된다.
+    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
 
-        source = ArchiveBarSource(args.bars_archive)
-        seams = source.seams()
-        log.info("replay source = archive", extra={"archive": args.bars_archive})
-    else:
-        if not args.env_file:
-            log.error("--env-file 이 필요합니다(라이브 KRX 경로). 오프라인이면 --bars-archive 를 주십시오.")
-            return 1
-        # 무 KIS(로컬/KRX read-only) — env 는 KRX MDC 로그인용 KRX_ID/KRX_PW 만 쓴다(env guard 불요).
-        settings = load_env(args.env_file)
-        from trade.observe.providers.krx_session import authenticate_krx
-
-        authenticate_krx(settings)
-        log.info("replay source = live krx (pykrx)")
+    source = ArchiveBarSource(args.bars_archive)
+    seams: dict[str, Any] = source.seams()
+    log.info("replay source = archive", extra=source.provenance())
 
     end = args.end_date or datetime.now(_KST).strftime("%Y%m%d")
     if len(end) != 8 or not end.isdigit():
@@ -541,9 +538,7 @@ def main(argv: list[str] | None = None) -> int:
             top_n=args.top_n, **seams,
         )
     finally:
-        close = getattr(source, "close", None)
-        if callable(close):
-            close()
+        source.close()
     total = sum(r.candidate_count for r in summary.results)
     log.info(
         "historical_replay done",

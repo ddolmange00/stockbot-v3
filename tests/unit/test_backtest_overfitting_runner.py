@@ -145,6 +145,43 @@ def test_build_signal_paths_injected_fetch():
     assert list(p.highs) == [106, 107]              # entry_date session onward
 
 
+def test_build_signal_paths_requires_an_explicit_bar_source():
+    """소스를 안 주면 fail-loud — 구 기본값(pykrx + KRX MDC 로그인)은 DK-18 S8-c 에서 삭제했다.
+
+    "인자를 빼먹으면 조용히 네트워크를 탄다"가 이 클래스의 결함이었다: 오프라인이라 믿은 측정이
+    자격증명에 의존하고, 계정이 죽으면 측정이 조용히 0건이 된다.
+    """
+    entries = [CandidateEntry("AAA", "20260602", rank=1, tags=("T1",))]
+
+    with pytest.raises(ValueError, match="bar source is required"):
+        build_signal_paths(entries, forward_days=2, now_iso=_TEST_NOW)
+
+
+def test_build_signal_paths_accepts_the_archive_history_seam():
+    """운영 배선 형태 그대로: ``ArchiveBarSource.history_fn`` 시그니처(파싱된 DailyBar 튜플) 주입."""
+    from trade.shared.contracts.daily_bar import DailyBar
+
+    bars = (
+        DailyBar("20260601", open=100.0, high=101.0, low=99.0, close=100.0, volume=100_000_000.0),
+        DailyBar("20260602", open=100.0, high=106.0, low=100.0, close=105.0, volume=100_000_000.0),
+        DailyBar("20260603", open=105.0, high=107.0, low=104.0, close=106.0, volume=100_000_000.0),
+    )
+    calls: list[tuple[str, str, str]] = []
+
+    def history_fn(start: str, end: str, ticker: str):
+        calls.append((start, end, ticker))
+        return tuple(b for b in bars if start <= b.date <= end)
+
+    entries = [CandidateEntry("AAA", "20260602", rank=1, tags=("T1",))]
+    paths = build_signal_paths(
+        entries, forward_days=2, history_provider=history_fn, now_iso=_TEST_NOW
+    )
+
+    assert set(paths) == {("AAA", "20260602")}
+    assert list(paths[("AAA", "20260602")].highs) == [106.0, 107.0]
+    assert calls and calls[0][2] == "AAA"
+
+
 # ── load_candidate_entries look-ahead gate (premarket only) ────────────────────────
 
 

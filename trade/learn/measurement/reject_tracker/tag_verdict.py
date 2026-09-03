@@ -14,10 +14,13 @@ calibration would weight (V3 §G — measured edge, never a magic number).
 Look-ahead: candidates are PREMARKET (08:30 KST) — the whole trading_date session is after the
 scan, so same-day forward is clean (identical guard to the reject EOD verdict). Intraday candidate
 files are skipped. Forward fetch reuses the reject verdict's full-coverage / reference primitives
-(authed KRX by_ticker) — no per-symbol calls. n-per-tag is small early; the loop accumulates daily.
+over the **local bar archive** (``ArchiveForwardSource`` — KRX MDC 로그인 경로는 DK-18 S8-c 에서
+폐지) — no per-symbol calls, no network. Candidates whose forward date is beyond the archive as-of
+are PENDING (excluded + counted, never scored as a miss). n-per-tag is small early; the loop
+accumulates daily.
 
 CLI: ``python -m trade.learn.measurement.reject_tracker.tag_verdict --candidates-file <f...>
---env-file <env> [--out <report.json>]``.
+--bars-archive <db> [--out <report.json>]``.
 """
 from __future__ import annotations
 
@@ -31,20 +34,22 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from trade.learn.measurement.archive_bar_source import (
+    ArchiveBarSource,
+    ArchiveEmptyError,
+)
 from trade.learn.measurement.reject_tracker.forward import compute_eod
 from trade.learn.measurement.reject_tracker.models import VerdictParams, resolve_turnover_krw
 from trade.learn.measurement.reject_tracker.verdict_runner import (
+    ArchiveForwardSource,
     _full_coverage_snapshot,
     _is_premarket_eod_eligible,
-    _preimport_pykrx_quietly,
     _resolve_reference_snapshot,
 )
-from trade.observe.providers.krx_session import authenticate_krx
 from trade.shared.market_session import KR_SESSION_COMPLETE
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from trade.shared.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_ge
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
-from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now_iso
 from trade.strategy.watchlist import SEED_PROVENANCE_TAGS
@@ -202,15 +207,16 @@ def run_tag_verdicts(
     records: Sequence[CandidateTagRecord],
     params: VerdictParams,
     *,
-    markets: Sequence[str] = ("KOSPI", "KOSDAQ"),
-    fetch_fn: Callable[[str, str], Any] | None = None,
+    snapshot_provider: Callable[[str], dict[str, Any]],
     min_reference_symbols: int = 100,
-    snapshot_provider: Callable[[str], dict[str, Any]] | None = None,
 ) -> list[tuple[CandidateTagRecord, bool | None]]:
     """Each candidate → HIT (forward upside >= missed threshold) / miss / None(unknown forward).
 
     Forward = prior-session close → trading_date session high (same basis as the reject verdict).
     Snapshots fetched once per distinct forward_date (full-coverage + reference, fail-soft None).
+    ``snapshot_provider`` = the single forward source (live = ``ArchiveForwardSource.get_snapshot``;
+    a dict-backed stub in tests). There is no implicit network fallback — a measurement runner
+    without an explicit source would be a silent network dependency.
     """
     by_date: dict[str, list[CandidateTagRecord]] = collections.defaultdict(list)
     for r in records:
@@ -218,15 +224,9 @@ def run_tag_verdicts(
 
     out: list[tuple[CandidateTagRecord, bool | None]] = []
     for fdate, recs in sorted(by_date.items()):
-        fwd_snap = _full_coverage_snapshot(
-            fdate, markets, fetch_fn, snapshot_provider=snapshot_provider
-        )
+        fwd_snap = _full_coverage_snapshot(fdate, snapshot_provider)
         resolved = _resolve_reference_snapshot(
-            fdate,
-            markets,
-            fetch_fn,
-            min_symbols=min_reference_symbols,
-            snapshot_provider=snapshot_provider,
+            fdate, snapshot_provider, min_symbols=min_reference_symbols
         )
         if fwd_snap is None or resolved is None:
             log.warning("tag_verdict: no forward/reference for %s — those candidates UNKNOWN", fdate)
@@ -445,7 +445,10 @@ def build_edge_analysis(
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Track2 per-tag forward verdict")
     p.add_argument("--candidates-file", required=True, nargs="+", help="accepted candidate JSON(s)")
-    p.add_argument("--env-file", required=True, help="KRX 인증용 env(KRX_ID/KRX_PW)")
+    p.add_argument(
+        "--bars-archive", required=True,
+        help="로컬 봉 아카이브(SQLite) 경로. forward 스냅샷의 단일 소스 — 네트워크·로그인 0",
+    )
     p.add_argument("--market", default="KR")
     p.add_argument(
         "--git-sha", default=None,
@@ -456,7 +459,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--edge-out", default=None,
         help="O-9 분석층 edge 스위트(JSON) 출력 — tag/flow/sector/breadth cohort + 가설 그리드"
-             "(같은 pairs 재사용·추가 KRX 콜 0). 미지정 = 미산출(구 거동)",
+             "(같은 pairs 재사용·추가 봉 조회 0). 미지정 = 미산출(구 거동)",
     )
     p.add_argument("--log-json", action="store_true")
     return p.parse_args(argv)
@@ -465,10 +468,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
-    _preimport_pykrx_quietly()
 
-    settings = load_env(args.env_file)  # 무 KIS(로컬/KRX read-only) — env guard 불요
-    authenticate_krx(settings)
+    source = ArchiveForwardSource(ArchiveBarSource(args.bars_archive))
+    try:
+        provenance = source.provenance()
+    except ArchiveEmptyError as exc:
+        log.error("archive unusable: %s", exc)
+        return 1
+    log.info("forward source = archive", extra=provenance)
 
     records: list[CandidateTagRecord] = []
     for path in args.candidates_file:
@@ -486,27 +493,48 @@ def main(argv: list[str] | None = None) -> int:
             "excluding %d candidate(s) with an unclosed forward session (partial high)",
             len(incomplete),
         )
+    # 세션은 마감됐지만 아카이브가 아직 그 날을 수집하지 않은 구간 = PENDING. 세션 미마감
+    # (incomplete)과 사유가 달라 따로 계수한다 — 둘 다 "miss(0)"로 강등하지 않는다(§D).
+    measurable = [r for r in complete if not source.is_pending(r.forward_date)]
+    pending = len(complete) - len(measurable)
+    if pending:
+        log.warning(
+            "excluding %d candidate(s) whose forward date is beyond the archive as-of %s "
+            "(PENDING — re-run after the next archive ingest)",
+            pending, provenance["archive_as_of"],
+        )
     log.info(
         "candidate_tags_loaded",
-        extra={"complete": len(complete), "incomplete": len(incomplete)},
+        extra={
+            "measurable": len(measurable),
+            "incomplete": len(incomplete),
+            "pending_archive": pending,
+        },
     )
 
     # 생산 측정은 net-of-cost: gross upside에서 KR 왕복비용 차감(낙관 편향 제거).
-    pairs = run_tag_verdicts(complete, VerdictParams(round_trip_cost_pct=DEFAULT_ROUND_TRIP_PCT))
+    pairs = run_tag_verdicts(
+        measurable,
+        VerdictParams(round_trip_cost_pct=DEFAULT_ROUND_TRIP_PCT),
+        snapshot_provider=source.get_snapshot,
+    )
     report = build_tag_report(
         f"{args.market}_tag_verdict", pairs, excluded_incomplete=len(incomplete)
     )
     out = report.to_dict()
+    out["excluded_pending_forward"] = pending
+    out["bars_provenance"] = provenance
     if args.out:
         write_json(args.out, out)
         log.info("tag_report_written", extra={"path": args.out, "known": report.known})
     else:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     if args.edge_out:
-        # O-9: 같은 pairs 로 분석층 4종+가설 일괄(추가 KRX 콜 0·섹션별 fail-soft).
+        # O-9: 같은 pairs 로 분석층 4종+가설 일괄(추가 봉 조회 0·섹션별 fail-soft).
         edge = build_edge_analysis(
             pairs, report, load_day_breadth(args.candidates_file, args.market)
         )
+        edge["bars_provenance"] = provenance
         write_json(args.edge_out, edge)
         log.info("edge_suite_written", extra={"path": args.edge_out})
     return 0

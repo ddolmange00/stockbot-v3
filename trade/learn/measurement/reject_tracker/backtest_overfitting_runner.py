@@ -13,9 +13,9 @@ honestly, whether the best-looking config is real skill or backtest overfitting:
     candidate files (``created_at_utc`` < 09:00 KST AND scan-day <= trading_date), entry reference =
     the PRIOR completed session's adjusted close (the price the premarket scan actually saw), and
     the forward window = the trading_date session ONWARD for ~N trading days (all unseen at scan).
-    Bars come from KRX via ``fetch_ohlcv_history`` (adjusted by_date — the SAME fetcher the reject
-    verdict uses, no second KRX client). ``run_backtest`` (triple-barrier, net-of-cost) yields each
-    signal's ``net_return_pct``.
+    Bars come from the LOCAL BAR ARCHIVE via ``ArchiveBarSource.history_fn`` (adjusted daily — the
+    SAME source the reject verdict now uses; KRX MDC 로그인 경로는 DK-18 S8-c 에서 폐지).
+    ``run_backtest`` (triple-barrier, net-of-cost) yields each signal's ``net_return_pct``.
   - We assemble ONE TxN per-period return matrix (rows = the union of (symbol, entry_date) signals
     = the observations; cols = configs; cell = the signal's net return if the config selected it,
     else 0.0 = flat per-period portfolio return). The per-config Sharpe, the trial-Sharpe variance,
@@ -30,8 +30,9 @@ The machinery is the deliverable; it tightens as cohorts accumulate. Do NOT flip
 on an early DSR/PBO reading (§G).
 
 CLI: ``python -m trade.learn.measurement.reject_tracker.backtest_overfitting_runner
---candidates-file <f...> --env-file <env> [--forward-days N] [--topk K] [--out report.json]``.
-Reuses authenticate_krx (KRX MDC login gate for adjusted bars) — 무 KIS(로컬/KRX read-only, env guard 불요).
+--candidates-file <f...> --bars-archive <db> [--forward-days N] [--topk K] [--out report.json]``.
+네트워크·자격증명 0(로컬 SQLite read-only). forward 지평이 아카이브 as-of 를 넘는 신호는
+``excluded_incomplete`` 로 제외+계수한다 — 0(무수익)으로 강등하지 않는다.
 """
 from __future__ import annotations
 
@@ -47,12 +48,8 @@ from typing import Any
 
 from trade.learn.measurement.reject_tracker.models import VerdictParams, resolve_turnover_krw
 from trade.learn.measurement.reject_tracker.tag_verdict import forward_session_complete
-from trade.learn.measurement.reject_tracker.verdict_runner import (
-    _is_premarket_eod_eligible,
-    _preimport_pykrx_quietly,
-)
+from trade.learn.measurement.reject_tracker.verdict_runner import _is_premarket_eod_eligible
 from trade.observe.providers.krx_ohlcv import fetch_ohlcv_history
-from trade.observe.providers.krx_session import authenticate_krx
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.quant.backtest import SignalPath, run_backtest
 from trade.shared.quant.cost_model import DEFAULT_KR_COST
@@ -67,7 +64,6 @@ from trade.shared.quant.overfitting import (
 )
 from trade.shared.quant.triple_barrier import Barriers
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
-from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.time_utils import market_trading_date
 
@@ -369,14 +365,18 @@ def build_signal_paths(
 ) -> dict[tuple[str, str], SignalPath]:
     """Each unique (symbol, entry_date) → a SignalPath from KRX adjusted forward bars.
 
-    Reuses ``fetch_ohlcv_history`` (adjusted by_date — the verdict reference fetcher; NO second KRX
-    client). One history fetch per (symbol, entry_date): a window starting before the PRIOR session
-    through ``forward_days`` trading days from entry_date onward. ``_forward_window_after`` enforces
-    the look-ahead gate and the ``entry_basis`` (default ``"open"`` = entry-date open, the fillable
+    A bar source is REQUIRED — either ``history_provider`` (live = ``ArchiveBarSource.history_fn``,
+    parsed ``tuple[DailyBar]``) or ``fetch_fn`` (a raw-frame stub parsed by ``fetch_ohlcv_history``,
+    offline tests / callers that own their own frames). Passing NEITHER used to mean "call pykrx
+    behind an MDC login"; that implicit network default is GONE (DK-18 S8-c) and now raises, so a
+    caller can never silently acquire a credentialed network dependency.
+
+    One history fetch per (symbol, entry_date): a window starting before the PRIOR session through
+    ``forward_days`` trading days from entry_date onward. ``_forward_window_after`` enforces the
+    look-ahead gate and the ``entry_basis`` (default ``"open"`` = entry-date open, the fillable
     price — audit 2026-06-10 M6; ``"prior_close"`` keeps the scan-information basis). The prior
     session's turnover proxy rides on ``SignalPath.turnover_krw`` for size-aware costing (M7).
-    Symbols with no evaluable path are omitted (honest — never a fabricated flat path). ``fetch_fn``
-    injection → no-network test.
+    Symbols with no evaluable path are omitted (honest — never a fabricated flat path).
 
     FORWARD-COMPLETENESS GATE (deep-review 2026-06-10 MAJOR — required ``now_iso``): a signal is
     evaluable ONLY when its full ``forward_days`` horizon has elapsed — the window must contain
@@ -391,6 +391,12 @@ def build_signal_paths(
     fabricated). ``now_iso`` has NO default — fail-closed (a forgotten clock must not silently
     disable the gate).
     """
+    if history_provider is None and fetch_fn is None:
+        raise ValueError(
+            "build_signal_paths: a bar source is required — pass history_provider="
+            "ArchiveBarSource.history_fn (or fetch_fn for a frame stub). The live KRX/pykrx "
+            "default was removed in DK-18 S8-c"
+        )
     keys = {(e.symbol, e.entry_date) for e in entries}
     out: dict[tuple[str, str], SignalPath] = {}
     excluded_incomplete = 0
@@ -1290,13 +1296,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Strategy-comparison DSR + PBO overfitting analysis")
     p.add_argument("--candidates-file", required=True, nargs="+", help="accepted candidate JSON(s)")
     p.add_argument(
-        "--env-file", default=None,
-        help="KRX 인증용 env(KRX_ID/KRX_PW). --bars-archive 를 쓰면 네트워크를 타지 않아 불요.",
-    )
-    p.add_argument(
-        "--bars-archive", default=None,
-        help="로컬 봉 아카이브(SQLite). 주면 forward 봉을 pykrx 대신 아카이브에서 읽는다 — "
-             "오프라인이고, 상장폐지 종목의 forward 경로도 끊기지 않는다.",
+        "--bars-archive", required=True,
+        help="로컬 봉 아카이브(SQLite) — forward 봉의 단일 소스. 오프라인이고, "
+             "상장폐지 종목의 forward 경로도 끊기지 않는다(생존편향 제거).",
     )
     p.add_argument("--market", default="KR")
     p.add_argument("--forward-days", type=int, default=_DEFAULT_FORWARD_DAYS, help="forward 거래일 수")
@@ -1316,28 +1318,27 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
 
-    # 봉 소스는 둘 중 하나다. 아카이브면 pykrx 를 import 하지도, KRX 에 로그인하지도 않는다 —
-    # 쓰지 않을 자격증명을 요구하면 "오프라인 경로"라는 말이 거짓이 된다.
+    # 봉 소스 = 로컬 아카이브 하나(DK-18 S8-c). 구 KRX MDC 분기는 삭제했다 — 쓰지 않을
+    # 자격증명을 요구하는 분기를 남기면 "오프라인 경로"라는 말이 거짓이 된다.
     #
     # 아카이브 쪽이 나은 이유가 하나 더 있다: forward 경로는 **진입 이후** 봉을 본다. pykrx 는
     # 현재 상장 종목만 주므로 진입 후 상장폐지된 종목은 forward 봉을 못 받아 통째로 제외되고,
     # 그러면 "망한 종목이 성적에서 빠지는" 생존편향이 2단계에서 다시 들어온다. 아카이브는
     # 2010년 이후 KRX 횡단면이라 폐지 직전까지의 봉을 갖고 있다.
-    history_provider = None
-    archive_src = None
-    if args.bars_archive:
-        from trade.learn.measurement.archive_bar_source import ArchiveBarSource
+    from trade.learn.measurement.archive_bar_source import (
+        ArchiveBarSource,
+        ArchiveEmptyError,
+    )
 
-        archive_src = ArchiveBarSource(args.bars_archive)
-        history_provider = archive_src.history_fn
-        log.info("bars source = archive", extra={"archive": args.bars_archive})
-    else:
-        if not args.env_file:
-            log.error("--env-file 이 필요합니다(라이브 KRX 경로). 오프라인이면 --bars-archive 를 주십시오.")
-            return 1
-        _preimport_pykrx_quietly()
-        settings = load_env(args.env_file)  # 무 KIS(로컬/KRX read-only) — env guard 불요
-        authenticate_krx(settings)
+    archive_src = ArchiveBarSource(args.bars_archive)
+    history_provider = archive_src.history_fn
+    try:
+        provenance = archive_src.provenance()
+    except ArchiveEmptyError as exc:
+        log.error("archive unusable: %s", exc)
+        archive_src.close()
+        return 1
+    log.info("bars source = archive", extra=provenance)
 
     entries: list[CandidateEntry] = []
     for path in args.candidates_file:
@@ -1368,8 +1369,7 @@ def main(argv: list[str] | None = None) -> int:
             stats=path_stats, history_provider=history_provider,
         )
     finally:
-        if archive_src is not None:
-            archive_src.close()
+        archive_src.close()
     excluded_incomplete = path_stats.get("excluded_incomplete", 0)
     if not paths:
         log.error(
@@ -1392,6 +1392,9 @@ def main(argv: list[str] | None = None) -> int:
             excluded_incomplete_count=excluded_incomplete,
         )
         out = {"single_horizon": out, "multi_horizon": mh.to_dict()}
+    # 데이터 출처·as-of·가격기준 각인(정직성): forward 지평이 as-of 를 넘어 제외된 표본은
+    # excluded_incomplete 로 이미 계수돼 있고, 이 블록이 "어느 시점 아카이브였나"를 고정한다.
+    out["bars_provenance"] = provenance
     if args.out:
         write_json(args.out, out)
         log.info(

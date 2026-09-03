@@ -23,16 +23,23 @@ from trade.application.analyze_symbol_jobs import (
 )
 from trade.application.chart_series_store import ChartSeriesStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.application.produce_company_analysis import (
+    CompanyAnalysisRequest,
+    SectionUnavailable,
+    produce_company_analysis,
+)
 from trade.observe.providers.kis_sector_master import (
     MasterRow,
     save_master_cache,
     save_sector_names_cache,
 )
 from trade.shared.contracts.company_analysis import SupplySnapshot
+from trade.shared.contracts.instrument_evidence import EvidenceHealth
 from trade.shared.paths import kis_sector_master_cache_path, kis_sector_names_cache_path
 from trade.shared.utils.env_loader import Settings
 
 from tests.unit.test_chart_series import _series
+from tests.unit.test_produce_company_analysis import _IdentityLoader
 from tests.unit.test_produce_kr_company_analysis import (
     _business_document_zip,
     _dart_get_json,
@@ -299,6 +306,80 @@ def test_analyze_once_wires_kr_short_provider_into_company_producer(
     )
 
     assert captured["short_provider"] is short_provider
+
+
+def test_kr_short_axis_defaults_to_unsupported_with_an_honest_reason(tmp_path, monkeypatch) -> None:
+    """DK-18 S8-c: 공매도 **잔고** 축은 KRX MDC 계정 폐기로 소스가 사라졌다.
+
+    KRX 로그인을 시도하지 않고(자격증명 경로 자체가 없다), 축을 조용히 비우지도 않는다 —
+    ``short`` 섹션은 UNSUPPORTED + 사유 문자열로 영속돼야 한다(§D: 결손을 정상으로 강등 금지).
+    """
+    settings = Settings({
+        "DART_API_KEY": "secret", "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+    }, "test")
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(
+        "scripts.analyze_stock.load_dart_corp_code_map",
+        lambda *_args, **_kwargs: {"005930": "00126380"},
+    )
+    monkeypatch.setattr("scripts.analyze_stock._load_cached_sector_taxonomy", lambda _s: None)
+    monkeypatch.setattr("scripts.analyze_stock._load_cached_value_snapshot", lambda _s: None)
+    monkeypatch.setattr("scripts.analyze_stock._benchmark_for_symbol", lambda *_a: (None, None))
+
+    def _produce(_request, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            analysis_id="a", revision="r", pit_cutoff="2026-09-03T23:00:00+00:00",
+            evidence=SimpleNamespace(evidence_set_id="e", sections=()),
+            missing_capabilities=(),
+        )
+
+    monkeypatch.setattr("scripts.analyze_stock.produce_kr_company_analysis", _produce)
+    monkeypatch.setattr(
+        "scripts.analyze_stock.export_surface_snapshot", lambda *_a, **_k: tmp_path / "surface.json",
+    )
+
+    analyze_once(
+        settings, symbol="005930", fallback_name="삼성전자",
+        quote_client=_FakeQuoteClient(), dart_get_bytes=lambda *_a: b"",
+        dart_get_json=lambda *_a: {},
+        now=datetime(2026, 9, 3, 23, 0, tzinfo=UTC),
+    )
+
+    provider = captured["short_provider"]
+    assert provider is not None  # None 이면 계약이 "설정 누락"으로 기록돼 사실과 다르다
+    with pytest.raises(SectionUnavailable) as exc:
+        provider.get_short_balances("005930", "20260903")
+    assert "KRX MDC 계정 폐기" in str(exc.value)
+    assert "KIS/Open API 미제공" in str(exc.value)
+
+    # 계약 대조: 이 예외가 실제로 UNSUPPORTED + blank_reason 으로 영속되는가(생산자 경로 실행).
+    analysis = produce_company_analysis(
+        CompanyAnalysisRequest(
+            symbol="005930", market="KR", fallback_name="삼성전자",
+            pit_cutoff="2026-09-03T23:00:00+00:00", generator_revision="git:test",
+        ),
+        store=CompanyAnalysisStore(tmp_path / "contract"),
+        identity_loader=_IdentityLoader(),
+        short_loader=lambda req: provider.get_short_balances(req.symbol, "20260903"),
+    )
+    section = analysis.evidence.section("short")
+    assert analysis.short_interest is None
+    assert section.health is EvidenceHealth.UNSUPPORTED
+    assert "KRX MDC 계정 폐기" in (section.blank_reason or "")
+    assert "short" in analysis.missing_capabilities
+
+
+def test_analyze_stock_never_attempts_a_krx_login() -> None:
+    """MDC 로그인 호출이 스크립트에서 완전히 사라졌는지(되살아나지 않는지) 기계적으로 잠근다."""
+    source = (Path(__file__).resolve().parents[2] / "scripts" / "analyze_stock.py").read_text(
+        encoding="utf-8"
+    )
+
+    assert "authenticate_krx" not in source
+    assert "krx_session" not in source
 
 
 def test_analyze_once_refuses_account_bearing_client_before_any_network(tmp_path) -> None:

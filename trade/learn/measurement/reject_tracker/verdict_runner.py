@@ -12,23 +12,26 @@ same-day 고가가 reject 이전 고가를 포함**해 look-ahead로 오염되�
 (downstream 미평가 + 고가 touch). 실거래 가능성(스프레드·체결)은 minute source로 분리 평가.
 
 ⚠️ **same-day 계약**: forward 날짜 = reject_time의 KST 캘린더 날짜로 고정한다. 그 날이 휴장이면
-by_ticker가 0봉 → forward None → UNKNOWN(정직). 'reject 이후 첫 거래일'로 재정의하려면 KR
-거래일 캘린더 인프라가 필요 → defer(PHASES). 현 계약은 same_day_eod.
+스냅샷이 0행 → forward None → UNKNOWN(정직). 'reject 이후 첫 거래일'로 재정의하는 것은 계약
+변경이라 별도 결정 사항이다(아카이브 거래일 캘린더가 생겨 기술적 제약은 없어졌다 — DK-18 S8-c).
+현 계약은 same_day_eod.
 
 baseline(universe/accepted hit율)은 accepted forward snapshot 별도 영속이 필요 → PHASES Track2
 ③로 defer. 현재는 rejected MISSED율 + blocked_gate별 분해로 1차 over-filter 진단(baseline=None).
 
 실행 시점: reject 다음 거래일(forward 일봉이 완성된 뒤). CLI = `python -m
-trade.learn.measurement.reject_tracker.verdict_runner --reject-file <jsonl> --env-file <env>
-[--kis-env-file <trader-env>] [--git-sha <sha>]`. by_ticker forward는 KRX MDC 로그인 게이트 →
---env-file(KRX_ID/PW) 필수. KIS quote-only 폴백은 --kis-env-file 지정 시에만 활성화한다.
+trade.learn.measurement.reject_tracker.verdict_runner --reject-file <jsonl> --bars-archive <db>
+[--kis-env-file <trader-env>] [--git-sha <sha>]`.
+
+**forward 소스 = 로컬 봉 아카이브 단일 경로(DK-18 S8-c)**. 구 경로는 KRX MDC 로그인 세션 +
+pykrx by_ticker 였는데 MDC 계정이 폐기돼 "자격증명이 있어야 측정이 도는" 구조 자체를 없앴다 —
+로그인·네트워크 0. 아카이브 최신일(as-of)을 넘는 forward 는 **PENDING 으로 제외+계수**하고
+0(기회 없음)으로 강등하지 않는다. KIS quote-only 폴백은 --kis-env-file 지정 시에만 활성화한다.
 """
 from __future__ import annotations
 
 import argparse
 import collections
-import contextlib
-import io
 import json
 import math
 from collections.abc import Callable, Sequence
@@ -36,6 +39,11 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
+from trade.learn.measurement.archive_bar_source import (
+    KR_SUBMARKETS,
+    ArchiveBarSource,
+    ArchiveEmptyError,
+)
 from trade.learn.measurement.reject_tracker.baseline import SymbolForward, compute_baseline
 from trade.learn.measurement.reject_tracker.forward import compute_eod
 from trade.learn.measurement.reject_tracker.loader import load_reject_records
@@ -48,12 +56,7 @@ from trade.learn.measurement.reject_tracker.models import (
 )
 from trade.learn.measurement.reject_tracker.report import build_report
 from trade.learn.measurement.reject_tracker.verdict import judge
-from trade.observe.providers.krx_ohlcv import (
-    OhlcvSnapshotRow,
-    fetch_ohlcv_by_ticker,
-    fetch_ohlcv_history,
-)
-from trade.observe.providers.krx_session import authenticate_krx
+from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
 from trade.shared.market_session import KR_CONTINUOUS_OPEN, KST
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from trade.shared.utils.atomic_json import read_json_or_none, read_jsonl, write_json
@@ -95,125 +98,88 @@ class ForwardSource(DailyForwardProvider, Protocol):
         ...
 
 
-class KrxDailyForwardProvider:
-    """KRX 일봉 high/low forward provider (by_date, 종목당 1콜).
-
-    fetch_ohlcv_history(date, date, ticker) 재사용 — 단일 거래일 1봉. 미존재(거래정지/미래
-    날짜)/조회 실패 → None(fail-soft, verdict UNKNOWN). fetch_fn 주입 시 무네트워크 테스트.
-
-    ⚠️ **basis**: get_market_ohlcv_by_date는 **수정주가(adjusted)** 기본. reject record의
-    reference_price는 KrxBarProvider의 **by_ticker raw close** 출처라, 분할/배당이 reject↔forward
-    사이에 끼면 이 provider의 forward와 basis가 어긋날 수 있다. 코호트 단위 정합은
-    BatchedKrxDailyForwardProvider(by_ticker raw, reference_price와 동일 basis)를 쓴다. 이
-    클래스는 단건 조회/테스트 호환용으로 유지(main 미사용).
-    """
-
-    def __init__(self, fetch_fn: Callable[..., Any] | None = None) -> None:
-        self._fetch_fn = fetch_fn
-
-    def get_daily_high_low(
-        self, symbol: str, date_yyyymmdd: str
-    ) -> tuple[float, float] | None:
-        try:
-            bars = fetch_ohlcv_history(
-                date_yyyymmdd, date_yyyymmdd, symbol, fetch_fn=self._fetch_fn
-            )
-        except Exception as exc:
-            log.warning(
-                "forward: ohlcv fetch failed for %s@%s: %s", symbol, date_yyyymmdd, exc
-            )
-            return None
-        if not bars:
-            return None
-        bar = bars[-1]
-        return (bar.high, bar.low)
-
-
 def _finite_pos(x: float) -> bool:
     return math.isfinite(x) and x > 0
 
 
-def _fetch_merged_by_ticker(
-    date_yyyymmdd: str,
-    markets: Sequence[str],
-    fetch_fn: Callable[[str, str], Any] | None,
-) -> tuple[dict[str, OhlcvSnapshotRow], int]:
-    """markets별 by_ticker를 1회씩 fetch해 머지 — (merged, 성공한 market 수).
-
-    market별 try/except(실패=log.warning + 생략). 성공 카운트를 반환해 호출자가 fail-loud
-    (forward) vs fail-soft(reference probe)를 분기하게 한다.
-    """
-    merged: dict[str, OhlcvSnapshotRow] = {}
-    succeeded = 0
-    for market in markets:
-        try:
-            rows = fetch_ohlcv_by_ticker(date_yyyymmdd, market, fetch_fn=fetch_fn)
-        except Exception as exc:
-            log.warning(
-                "by_ticker fetch failed for %s@%s: %s", market, date_yyyymmdd, exc
-            )
-            continue
-        if not rows:
-            log.warning(
-                "by_ticker fetch returned no rows for %s@%s", market, date_yyyymmdd
-            )
-            continue
-        succeeded += 1
-        merged.update(rows)
-    return merged, succeeded
+# 아카이브 거래일 캘린더를 한 번에 읽는 후방 창(캘린더 일). 측정 코호트는 최근 구간이라 충분하고,
+# 창 하나로 읽어 두면 날짜당 조회가 사라진다.
+_CALENDAR_WINDOW_DAYS = 400
 
 
-class BatchedKrxDailyForwardProvider:
-    """거래일별 전종목 1회 스냅샷(by_ticker)으로 high/low 조회 — 코호트=단일 거래일이라
-    종목당 fetch(코호트당 수천 콜)를 거래일당 ``len(markets)`` 콜로 축소.
+class ArchiveForwardSource:
+    """거래일별 전종목 스냅샷 + 일봉 history 를 **로컬 봉 아카이브**에서 제공하는 forward 소스.
 
-    근거: 한 reject 파일의 모든 record는 같은 거래일을 forward로 본다(premarket EOD). 종목별
-    ``get_market_ohlcv_by_date``(naver, 콜당 1종목)를 ``get_market_ohlcv_by_ticker``(KRX MDC,
-    콜당 전종목)로 바꿔 rate-limit·시간을 제거한다. **authed KRX 세션 선행 필수**(by_ticker는
-    MDC 로그인 게이트). 한 거래일 결과를 캐시(같은 날 중복 fetch 0).
+    구 구현(``BatchedKrxDailyForwardProvider``)은 KRX MDC 로그인 세션 + pykrx ``by_ticker`` 였다.
+    DK-18 S8-c 에서 MDC 계정을 폐기하며 **계약은 그대로 두고 소스만** 아카이브로 바꿨다 —
+    소비자(``run_eod_verdicts`` / ``run_tag_verdicts`` / ``compute_universe_baseline``)는 한 줄도
+    바뀌지 않는다(원칙 D: 재구현이 아니라 배선).
 
-    fail-soft vs fail-loud: 한 market fetch 실패 → log.warning + 그 market 생략(나머지 유효, 그
-    market 종목은 None=UNKNOWN). **모든 market 실패 → raise(ForwardFetchError)** — 빈 스냅샷을
-    "기회 없음"으로 위장하면 측정 전체가 silent하게 무효가 되므로 fail-loud. **실패한 fetch는
-    캐시하지 않는다**(부분/전체 실패를 재시도 가능하게; 성공 머지만 캐시). 비유한/≤0/inverted
-    (high<low) → None(거래정지·결손·깨진봉 위장 금지). fetch_fn 주입 시 무네트워크 테스트.
+    보존한 계약:
+      · 거래일당 스냅샷 1회 + 캐시(같은 날 중복 조회 0)
+      · 비유한/≤0/inverted(high<low) → ``None``(깨진 봉으로 verdict 만들지 않음)
+      · 결손을 "기회 없음"으로 위장 금지 → ``ForwardFetchError``(fail-loud, 미캐시 = 재시도 가능)
+
+    basis 정합: 스냅샷은 아카이브 횡단면(**원주가**)이라 reject record 의 ``reference_price``
+    (스캔 시점 by_ticker raw close)와 같은 축이다. 여기서 수정주가를 쓰면 분할이 낀 종목의
+    forward 수익률이 조용히 틀어진다. 반대로 ``get_daily_history`` 는 **수정주가**다(지표·
+    triple-barrier 용 — 구 ``fetch_ohlcv_history`` 와 동일 기준).
+
+    **PENDING**: 아카이브 최신일(as-of)을 넘는 날짜는 "세션이 없던 날"이 아니라 "아직 수집되지
+    않은 미래"다. ``is_pending`` 으로 분리해 소비자가 제외+계수하게 하고, 0 으로 강등하지 않는다.
     """
 
     def __init__(
         self,
-        markets: Sequence[str] = ("KOSPI", "KOSDAQ"),
-        fetch_fn: Callable[[str, str], Any] | None = None,
+        source: ArchiveBarSource,
         *,
-        history_fetch_fn: Callable[..., Any] | None = None,
-        require_all_markets: bool = False,
+        markets: Sequence[str] = KR_SUBMARKETS,
     ) -> None:
+        self._src = source
         self._markets = tuple(markets)
-        self._fetch_fn = fetch_fn
-        self._history_fetch_fn = history_fetch_fn
-        self._require_all_markets = require_all_markets
         self._cache: dict[str, dict[str, OhlcvSnapshotRow]] = {}
+        self._calendar: set[str] | None = None
+
+    @property
+    def as_of(self) -> str:
+        """아카이브가 실제로 채워져 있는 마지막 KR 거래일(YYYYMMDD)."""
+        return self._src.as_of()
+
+    def provenance(self) -> dict[str, Any]:
+        return self._src.provenance()
+
+    def is_pending(self, date_yyyymmdd: str) -> bool:
+        """forward 지평 미도래(아카이브 as-of 이후) 여부 — ``excluded_incomplete`` 동형 판정."""
+        return date_yyyymmdd > self.as_of
+
+    def _is_trading_day(self, date_yyyymmdd: str) -> bool:
+        if self._calendar is None:
+            end = datetime.strptime(self.as_of, "%Y%m%d").date()
+            start = (end - timedelta(days=_CALENDAR_WINDOW_DAYS)).strftime("%Y%m%d")
+            self._calendar = set(self._src.calendar_fn(start, end.strftime("%Y%m%d")))
+        return date_yyyymmdd in self._calendar
 
     def _snapshot(self, date_yyyymmdd: str) -> dict[str, OhlcvSnapshotRow]:
         cached = self._cache.get(date_yyyymmdd)
         if cached is not None:
             return cached
-        merged, succeeded = _fetch_merged_by_ticker(
-            date_yyyymmdd, self._markets, self._fetch_fn
-        )
-        if succeeded == 0:
-            # 전 market 실패 = forward 데이터 자체를 못 받음 → 측정 무효. 빈 스냅샷을
-            # "기회 없음"으로 캐시·위장하지 않고 fail-loud(미캐시 → 재시도 가능).
+        if self.is_pending(date_yyyymmdd):
             raise ForwardFetchError(
-                f"all forward markets failed for {date_yyyymmdd} "
+                f"forward date {date_yyyymmdd} is beyond the archive as-of {self.as_of} "
+                "(not yet ingested) — PENDING, not an empty session"
+            )
+        if not self._is_trading_day(date_yyyymmdd):
+            return {}  # 휴장일 = 결손이 아니다(세션 자체가 없다).
+        merged: dict[str, OhlcvSnapshotRow] = {}
+        for market in self._markets:
+            merged.update(self._src.by_ticker_fn(date_yyyymmdd, market))
+        if not merged:
+            # 거래일인데 0행 = 아카이브 결손. 빈 스냅샷을 "기회 없음"으로 캐시·위장하지 않고
+            # fail-loud(미캐시 → 재수집 후 재시도 가능).
+            raise ForwardFetchError(
+                f"archive has no KR cross-section rows for trading day {date_yyyymmdd} "
                 f"({list(self._markets)}); cannot judge this cohort"
             )
-        if self._require_all_markets and succeeded != len(self._markets):
-            raise ForwardFetchError(
-                f"forward market coverage failed for {date_yyyymmdd} "
-                f"({succeeded}/{len(self._markets)} from {list(self._markets)}); "
-                "cannot judge this cohort"
-            )
-        # 성공한 머지만 캐시(실패 market은 캐시에 'missing'으로 남아 재시도 시 재fetch 가능).
         self._cache[date_yyyymmdd] = merged
         return merged
 
@@ -221,19 +187,9 @@ class BatchedKrxDailyForwardProvider:
         return dict(self._snapshot(date_yyyymmdd))
 
     def get_daily_history(self, start: str, end: str, symbol: str):
-        try:
-            bars = fetch_ohlcv_history(
-                start, end, symbol, fetch_fn=self._history_fetch_fn
-            )
-        except Exception as exc:
-            raise ForwardFetchError(
-                f"KRX history failed for {symbol} [{start}..{end}]: {exc}"
-            ) from exc
-        if not bars:
-            raise ForwardFetchError(
-                f"KRX returned no history rows for {symbol} [{start}..{end}]"
-            )
-        return bars
+        """수정주가 일봉(시간순). 결손은 빈 튜플 — 소비자(``build_signal_paths``)가
+        ``excluded_incomplete`` 로 계수한다(예외로 던지면 그 표본이 조용히 사라진다)."""
+        return self._src.history_fn(start, end, symbol)
 
     def get_daily_high_low(
         self, symbol: str, date_yyyymmdd: str
@@ -245,6 +201,9 @@ class BatchedKrxDailyForwardProvider:
         if not _finite_pos(row.high) or not _finite_pos(row.low) or row.high < row.low:
             return None
         return (row.high, row.low)
+
+    def close(self) -> None:
+        self._src.close()
 
 
 class KisDailyForwardProvider:
@@ -279,17 +238,21 @@ class KisDailyForwardProvider:
         return (row.high, row.low)
 
 
-class KrxFirstKisForwardSource:
-    """KRX를 우선하고 KRX source 실패 시에만 opt-in KIS source를 사용하는 공용 seam."""
+class ArchiveFirstKisForwardSource:
+    """아카이브를 우선하고 아카이브 source 실패 시에만 opt-in KIS source를 사용하는 공용 seam.
+
+    아카이브가 실패하는 경우는 둘이다: ①as-of 이후(아직 수집 안 된 최신 세션) ②거래일인데 0행
+    (수집 결손). 둘 다 KIS quote-only 가 메울 수 있는 자리라 폴백 대상이 맞다.
+    """
 
     def __init__(
         self,
-        krx_source: Any,
+        archive_source: Any,
         kis_source: Any | None,
         *,
         kis_source_factory: Callable[[], Any] | None = None,
     ) -> None:
-        self._krx = krx_source
+        self._archive = archive_source
         self._kis = kis_source
         self._kis_source_factory = kis_source_factory
 
@@ -301,12 +264,12 @@ class KrxFirstKisForwardSource:
 
     def _fallback(self, method: str, *args: Any):
         try:
-            return getattr(self._krx, method)(*args)
+            return getattr(self._archive, method)(*args)
         except ForwardFetchError:
             kis = self._get_kis()
             if kis is None:
                 raise
-            log.warning("KRX forward source failed; activating KIS fallback")
+            log.warning("archive forward source failed; activating KIS fallback")
             return getattr(kis, method)(*args)
 
     def get_daily_high_low(
@@ -323,34 +286,42 @@ class KrxFirstKisForwardSource:
 
 def build_forward_source(
     *,
+    bars_archive: str | None = None,
     kis_env_file: str | None,
     today_yyyymmdd: str,
-    krx_by_ticker_fetch_fn: Callable[[str, str], Any] | None = None,
-    krx_history_fetch_fn: Callable[..., Any] | None = None,
+    archive_source: Any | None = None,
     kis_source_factory: Callable[[str, str], Any] | None = None,
 ) -> ForwardSource:
-    """공용 KRX-first forward source를 조립한다. KIS는 env 경로가 있을 때만 생성한다."""
-    krx = BatchedKrxDailyForwardProvider(
-        fetch_fn=krx_by_ticker_fetch_fn,
-        history_fetch_fn=krx_history_fetch_fn,
-        require_all_markets=bool(kis_env_file),
-    )
+    """공용 archive-first forward source를 조립한다. KIS는 env 경로가 있을 때만 생성한다.
+
+    ``bars_archive`` = 로컬 봉 아카이브(SQLite) 경로. ``archive_source`` 는 이미 열린 소스를
+    재사용하거나(같은 DB 핸들 공유) 무DB 테스트에서 fake 를 꽂는 주입점이다 — 둘 다 없으면
+    fail-closed(소스 없이 조용히 도는 측정기를 만들지 않는다).
+    """
+    if archive_source is None:
+        if not bars_archive:
+            raise ValueError(
+                "build_forward_source: --bars-archive(로컬 봉 아카이브)가 필요합니다 "
+                "(KRX MDC 로그인 경로는 DK-18 S8-c 에서 폐지)"
+            )
+        archive_source = ArchiveForwardSource(ArchiveBarSource(bars_archive))
     if not kis_env_file:
-        return krx
+        return archive_source
 
     if kis_source_factory is not None:
-        return KrxFirstKisForwardSource(
-            krx,
+        return ArchiveFirstKisForwardSource(
+            archive_source,
             None,
             kis_source_factory=lambda: kis_source_factory(
                 kis_env_file, today_yyyymmdd
             ),
         )
 
-    from trade.observe.providers.kis_krx_fallback import KisKrxFallbackBackend
+    from trade.observe.providers.kis_krx_fallback import KisDailyBarBackend
     from trade.observe.providers.kis_quote_feed import build_quote_client
     from trade.shared.paths import (
         index_history_cache_path,
+        kis_value_master_cache_path,
         market_ohlcv_cache_dir,
         resolve_state_dir,
     )
@@ -362,16 +333,19 @@ def build_forward_source(
 
     def _build_kis_source() -> KisDailyForwardProvider:
         client = build_quote_client(kis_settings, probe_auth=True)
-        backend = KisKrxFallbackBackend(
+        # DK-18 S8-a: 멤버십 SSOT = KIS 밸류 마스터(구 일봉-캐시 glob 은 갱신이 막히면 함께
+        # 얼어붙는 자기참조 구조라 2026-08-28 에 동결됐다).
+        backend = KisDailyBarBackend(
             client,
             cache_dir=market_ohlcv_cache_dir(state_dir),
             index_cache_path=index_history_cache_path("KOSPI", state_dir),
+            membership_path=kis_value_master_cache_path(state_dir),
             today_yyyymmdd=today_yyyymmdd,
         )
         return KisDailyForwardProvider(backend)
 
-    return KrxFirstKisForwardSource(
-        krx, None, kis_source_factory=_build_kis_source
+    return ArchiveFirstKisForwardSource(
+        archive_source, None, kis_source_factory=_build_kis_source
     )
 
 
@@ -415,26 +389,25 @@ def _count_valid_closes(snapshot: dict[str, OhlcvSnapshotRow]) -> int:
 
 def _full_coverage_snapshot(
     date_yyyymmdd: str,
-    markets: Sequence[str],
-    fetch_fn: Callable[[str, str], Any] | None,
-    *,
-    snapshot_provider: Callable[[str], dict[str, OhlcvSnapshotRow]] | None = None,
+    snapshot_provider: Callable[[str], dict[str, OhlcvSnapshotRow]],
 ) -> dict[str, OhlcvSnapshotRow] | None:
-    """요청한 markets **전부** fetch 성공한 경우에만 머지 스냅샷, 아니면 None.
+    """그 거래일 KR 전종목 스냅샷, 없으면 None(그 날 skip).
 
-    baseline 분모는 KR universe(KOSPI+KOSDAQ) 전체 coverage가 전제 — 한 market만 성공한 partial
-    스냅샷을 "전체시장"으로 쓰면 분모가 조용히 한 시장으로 줄어 over/under-filter 판정이 왜곡된다.
+    baseline 분모는 KR universe(KOSPI+KOSDAQ) 전체 coverage가 전제 — partial 스냅샷을 "전체시장"
+    으로 쓰면 분모가 조용히 한 시장으로 줄어 over/under-filter 판정이 왜곡된다. 전종목 coverage
+    보장은 소스(``ArchiveForwardSource``/``KisDailyForwardProvider``) 안에 있고, 여기서는 그
+    소스가 낸 결과만 판정한다: 결손·미도래(ForwardFetchError)와 휴장(빈 스냅샷) 둘 다 **그 날
+    제외**이며, 어느 쪽도 "기회 없음(0)"으로 계상하지 않는다(소비자는 UNKNOWN 으로 표현).
     """
-    if snapshot_provider is not None:
-        return snapshot_provider(date_yyyymmdd)
-    merged, succeeded = _fetch_merged_by_ticker(date_yyyymmdd, markets, fetch_fn)
-    if succeeded != len(markets):
-        log.warning(
-            "baseline: incomplete market coverage for %s (%d/%d) — skip",
-            date_yyyymmdd, succeeded, len(markets),
-        )
+    try:
+        snapshot = snapshot_provider(date_yyyymmdd)
+    except ForwardFetchError as exc:
+        log.warning("snapshot unavailable for %s (%s) — skip", date_yyyymmdd, exc)
         return None
-    return merged
+    if not snapshot:
+        log.warning("no snapshot rows for %s (non-session?) — skip", date_yyyymmdd)
+        return None
+    return snapshot
 
 
 # KR 최장 연휴(설/추석 + 주말 인접) 후 첫 거래일도 직전 거래일을 찾도록 14일 후방. 진짜
@@ -444,29 +417,25 @@ _MAX_REFERENCE_BACK_DAYS = 14
 
 def _resolve_reference_snapshot(
     forward_date: str,
-    markets: Sequence[str],
-    fetch_fn: Callable[[str, str], Any] | None,
+    snapshot_provider: Callable[[str], dict[str, OhlcvSnapshotRow]],
     *,
     max_back: int = _MAX_REFERENCE_BACK_DAYS,
     min_symbols: int = _MIN_TRADING_DAY_SYMBOLS,
-    snapshot_provider: Callable[[str], dict[str, OhlcvSnapshotRow]] | None = None,
 ) -> tuple[str, dict[str, OhlcvSnapshotRow]] | None:
     """forward_date 직전의 실거래일과 그 **전 market** 전종목 스냅샷을 후방 probe.
 
-    휴장/주말(빈 스냅샷 또는 0-close 다수행)은 유효 종가 수 < floor로 식별해 skip. partial market
-    coverage도 skip(전체시장 baseline 전제). max_back일 내 거래일을 못 찾으면 None(fail-soft).
-    KR 거래일 캘린더 인프라 부재의 우회(_MAX_REFERENCE_BACK_DAYS가 최장 연휴 커버).
+    휴장/주말(빈 스냅샷 또는 0-close 다수행)은 유효 종가 수 < floor로 식별해 skip. coverage 결손도
+    skip(전체시장 baseline 전제). max_back일 내 거래일을 못 찾으면 None(fail-soft).
+
+    캘린더 대신 **행 수 probe** 로 거래일을 식별하는 이유: 소스가 아카이브든 KIS 폴백이든 같은 한
+    가지 판정으로 동작해야 하고(소스별 분기 금지), 실제로 필요한 것은 "그 날 종가가 있었나"이지
+    "달력상 개장일이었나"가 아니다. 아카이브에 결손이 있으면 개장일이어도 reference 가 될 수 없다.
     """
     d = datetime.strptime(forward_date, "%Y%m%d").date()
     for _ in range(max_back):
         d = d - timedelta(days=1)
         cand = d.strftime("%Y%m%d")
-        try:
-            snap = _full_coverage_snapshot(
-                cand, markets, fetch_fn, snapshot_provider=snapshot_provider
-            )
-        except ForwardFetchError:
-            continue
+        snap = _full_coverage_snapshot(cand, snapshot_provider)
         if snap is not None and _count_valid_closes(snap) >= min_symbols:
             return cand, snap
     return None
@@ -483,10 +452,8 @@ def compute_universe_baseline(
     accepted_symbols: set[str],
     params: VerdictParams,
     *,
-    markets: Sequence[str] = ("KOSPI", "KOSDAQ"),
-    fetch_fn: Callable[[str, str], Any] | None = None,
+    snapshot_provider: Callable[[str], dict[str, OhlcvSnapshotRow]],
     min_reference_symbols: int = _MIN_TRADING_DAY_SYMBOLS,
-    snapshot_provider: Callable[[str], dict[str, OhlcvSnapshotRow]] | None = None,
 ) -> UniverseBaseline | None:
     """universe 전체 기저율 스냅샷(분모). 각 forward 거래일의 전종목에 (직전 거래일 종가 → 당일
     고가) forward verdict를 매겨 compute_baseline에 위임 → universe_hit(전체 중 +5%↑) +
@@ -507,17 +474,11 @@ def compute_universe_baseline(
     forwards: list[SymbolForward] = []
     measured: set[str] = set()
     for fdate in sorted(set(forward_dates)):
-        fsnap = _full_coverage_snapshot(
-            fdate, markets, fetch_fn, snapshot_provider=snapshot_provider
-        )
+        fsnap = _full_coverage_snapshot(fdate, snapshot_provider)
         if fsnap is None:
             continue  # forward coverage 불완전(_full_coverage_snapshot이 log)
         resolved = _resolve_reference_snapshot(
-            fdate,
-            markets,
-            fetch_fn,
-            min_symbols=min_reference_symbols,
-            snapshot_provider=snapshot_provider,
+            fdate, snapshot_provider, min_symbols=min_reference_symbols
         )
         if resolved is None:
             log.warning("baseline: no reference trading day before %s; skip", fdate)
@@ -595,13 +556,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Track2 forward verdict (EOD 1차)")
     p.add_argument("--reject-file", required=True, help="reject jsonl 경로")
     p.add_argument(
-        "--env-file", required=True,
-        help="KRX 인증용 env(KRX_ID/KRX_PW). by_ticker forward는 KRX MDC 로그인 게이트",
+        "--bars-archive", required=True,
+        help="로컬 봉 아카이브(SQLite) 경로. forward 스냅샷·일봉의 단일 소스 — 네트워크·로그인 0",
     )
     p.add_argument(
         "--kis-env-file",
         default=None,
-        help="KRX forward 실패 시 KIS quote-only 폴백용 trader env. 미지정=KRX-only",
+        help="아카이브 forward 실패(as-of 이후·수집 결손) 시 KIS quote-only 폴백용 trader env. "
+             "미지정=아카이브 단독",
     )
     p.add_argument(
         "--git-sha", default=None,
@@ -680,18 +642,9 @@ def _infer_premarket_git_sha(reject_file: str, market: str) -> str | None:
     return counts.most_common(1)[0][0] if counts else None
 
 
-def _preimport_pykrx_quietly() -> None:
-    """pykrx는 import 시 KRX 자동로그인 배너를 **stdout**에 출력한다(load_env가 os.environ에
-    KRX_ID/PW를 안 넣어 auto-login 실패 메시지). 리포트 JSON(stdout)이 오염되지 않도록 pykrx를
-    redirect 하에 선import해 배너를 흡수한다(모듈 캐시 → 이후 fetch import는 재출력 없음)."""
-    with contextlib.redirect_stdout(io.StringIO()):
-        from pykrx import stock as _stock  # noqa: F401
-
-
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
-    _preimport_pykrx_quietly()
 
     if args.infer_git_sha:
         git_sha = _infer_premarket_git_sha(args.reject_file, args.market)
@@ -707,11 +660,6 @@ def main(argv: list[str] | None = None) -> int:
         if not git_sha or git_sha == _UNKNOWN_GIT_SHA:
             log.error("cannot determine git_sha (pass --git-sha for a specific cohort)")
             return 1
-
-    # KRX 인증 — by_ticker forward는 MDC 로그인 게이트. KIS는 별도 opt-in env가 있을 때만
-    # build_forward_source 내부에서 TraderEnvGuard + account-less quote client로 조립한다.
-    settings = load_env(args.env_file)
-    authenticate_krx(settings)
 
     loaded = load_reject_records(
         args.reject_file,
@@ -742,23 +690,44 @@ def main(argv: list[str] | None = None) -> int:
 
     # 생산 verdict/baseline은 net-of-cost: gross upside에서 KR 왕복비용 차감(tag_verdict와 동일 기준).
     params = VerdictParams(round_trip_cost_pct=DEFAULT_ROUND_TRIP_PCT)
+    archive = ArchiveForwardSource(ArchiveBarSource(args.bars_archive))
     provider = build_forward_source(
+        archive_source=archive,
         kis_env_file=args.kis_env_file,
         today_yyyymmdd=datetime.now(KST).strftime("%Y%m%d"),
     )
-    pairs = run_eod_verdicts(premarket, provider, params, market=args.market)
+    try:
+        provenance = archive.provenance()
+    except ArchiveEmptyError as exc:
+        log.error("archive unusable: %s", exc)
+        return 1
+    log.info("forward source = archive", extra=provenance)
+
+    # forward 지평 미도래(아카이브 as-of 이후) reject 는 **PENDING 으로 제외+계수**한다.
+    # 그대로 판정하면 아직 수집되지 않은 세션이 "고가 미달 = 기회 없음(0)"으로 계상돼
+    # over-filter 진단이 최근 날짜만큼 낙관 편향된다(§D 강등 금지).
+    eligible = [
+        r for r in premarket
+        if not archive.is_pending(_kst_trade_date(r.reject_time, args.market))
+    ]
+    excluded_pending = len(premarket) - len(eligible)
+    if excluded_pending:
+        log.warning(
+            "excluded %d reject(s) whose forward date is beyond the archive as-of %s "
+            "(PENDING — re-run after the next archive ingest)",
+            excluded_pending, provenance["archive_as_of"],
+        )
+    pairs = run_eod_verdicts(eligible, provider, params, market=args.market)
 
     # universe baseline(분모) — premarket reject들의 forward 거래일에 대해 전종목 기저율.
-    # baseline은 forward·reference 둘 다 full-coverage 자체 fetch(partial 분모 왜곡 방지).
-    forward_dates = {_kst_trade_date(r.reject_time, args.market) for r in premarket}
+    # baseline은 forward·reference 둘 다 full-coverage 스냅샷(partial 분모 왜곡 방지).
+    forward_dates = {_kst_trade_date(r.reject_time, args.market) for r in eligible}
     accepted_symbols = _load_accepted_symbols(args.candidates_file, market=args.market)
     baseline = compute_universe_baseline(
         sorted(forward_dates),
         accepted_symbols,
         params,
-        snapshot_provider=(
-            provider.get_snapshot if args.kis_env_file else None
-        ),
+        snapshot_provider=provider.get_snapshot,
     )
     if baseline is None:
         log.warning("baseline not computed (no reference/forward data) — rates null")
@@ -769,6 +738,8 @@ def main(argv: list[str] | None = None) -> int:
     out = report.to_dict()
     out["eod_premarket_only"] = True
     out["excluded_intraday"] = excluded_intraday
+    out["excluded_pending_forward"] = excluded_pending
+    out["bars_provenance"] = provenance
     if baseline is not None:
         out["baseline"] = baseline.to_dict()
     if args.out:
