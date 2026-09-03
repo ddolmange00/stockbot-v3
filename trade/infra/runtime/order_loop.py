@@ -154,6 +154,7 @@ from trade.infra.runtime.observe_loop import (
     load_activation_params,
     load_entry_confirm_params,
     load_watcher_params,
+    make_band_transition_sink,
 )
 from trade.infra.runtime.observe_scheduler import (
     ObserveScheduler,
@@ -7998,6 +7999,9 @@ def main(argv: list[str] | None = None) -> None:
             state_root, scenario_id=sid, scenario_revision=revision,
             match_set_id=match_set, now_utc=now.isoformat(),
         ),
+        # DK-18 S2-①: 밴드 전이 관측 원장(band_transitions-<date>.jsonl) — observe 러너와 같은 mode
+        # 파티션(reconcile_log 형제). 이 sink 가 없으면 paper/live 러너의 밴드 ABORT 는 로그로만 남는다.
+        band_transition_sink=make_band_transition_sink(runtime.partition.log_dir),
     )
     # P1-2: per-tick liveness heartbeat at <DATA_STATE_DIR>/heartbeat_order.json (shared root, like
     # kill_switch.json — one external checker covers all loops). The external checker (launchd) alerts

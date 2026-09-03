@@ -285,7 +285,10 @@ def test_script_invalid_today_returns_2(tmp_path: Path):
 def test_default_policies_cover_all_log_classes():
     from trade.learn.exit_attribution.retention import DEFAULT_POLICIES
     stems = {p.stem for p in DEFAULT_POLICIES}
-    assert stems == {"trade_events", "risk_score_log", "rvol_band_log", "alerts", "reconciliation_log"}
+    assert stems == {
+        "trade_events", "risk_score_log", "rvol_band_log", "alerts", "reconciliation_log",
+        "band_transitions",  # DK-18 S2-① 밴드 전이 관측 원장(압축만·삭제 없음)
+    }
 
 
 def test_script_compresses_telemetry_and_deletes_old_alerts(tmp_path: Path):

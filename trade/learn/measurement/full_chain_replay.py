@@ -46,7 +46,11 @@ from pathlib import Path
 from trade.entry.conviction import grade_entry
 from trade.entry.scenario_intake import reintake_from_candidate_file
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioState
-from trade.infra.runtime.observe_loop import EntryEvalRow, _run_shadow_step
+from trade.infra.runtime.observe_loop import (
+    EntryEvalRow,
+    _run_shadow_step,
+    make_band_transition_sink,
+)
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.market_session import KST
@@ -123,6 +127,9 @@ def replay_cohort(
         age_now_fn=lambda: clock["now"],
     )
 
+    # DK-18 S2-①: 밴드 전이 원장 sink — 라이브(mode 파티션)와 같은 규약·같은 스키마로 run 디렉토리에.
+    band_transition_sink = make_band_transition_sink(out_dir)
+
     con = sqlite3.connect(f"file:{archive}?mode=ro", uri=True)
     transitions_log: list[dict] = []
     intake_log: list[dict] = []
@@ -177,6 +184,9 @@ def replay_cohort(
                     wait_enabled=True,
                     use_scenario_invalidation=True,
                     use_entry_gate_profile=True,
+                    # DK-18 S2-①: 라이브와 같은 전이 원장(사유·마크·좌표·쿨다운)을 run 디렉토리에
+                    # 남긴다 — entry_deny-*.jsonl 와 같은 자리(summarize 가 이미 읽는 축).
+                    transition_sink=band_transition_sink,
                 )
                 for t in trans:
                     transitions_log.append({

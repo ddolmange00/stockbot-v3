@@ -69,6 +69,11 @@ RISK_SCORE_POLICY = RetentionPolicy(
 RVOL_BAND_POLICY = RetentionPolicy(
     stem="rvol_band_log", compress_after_days=30, delete_after_days=90
 )
+# band_transitions(DK-18 S2-①): 진입 밴드 전이 관측 원장(ABORT 사유·마크·좌표). 수리 효과의 사후 검증
+# 표본이라 삭제하지 않고 90d 後 gzip 압축만(first5m_volume 동형 — 리플레이/측정이 압축본도 읽는다).
+BAND_TRANSITION_POLICY = RetentionPolicy(
+    stem="band_transitions", compress_after_days=90, delete_after_days=None
+)
 # alerts: 운영자-주의 CRITICAL 디버그/텔레메트리(14-30일). reconciliation: 운영 감사(1-2년·삭제 아니오·압축만).
 ALERTS_POLICY = RetentionPolicy(stem="alerts", compress_after_days=7, delete_after_days=30)
 RECONCILIATION_POLICY = RetentionPolicy(
@@ -78,6 +83,7 @@ DEFAULT_POLICIES: tuple[RetentionPolicy, ...] = (
     TRADE_EVENTS_POLICY,
     RISK_SCORE_POLICY,
     RVOL_BAND_POLICY,
+    BAND_TRANSITION_POLICY,
     ALERTS_POLICY,
     RECONCILIATION_POLICY,
 )
@@ -168,6 +174,7 @@ def plan_partition_dir(
 
 __all__ = [
     "ALERTS_POLICY",
+    "BAND_TRANSITION_POLICY",
     "DEFAULT_POLICIES",
     "FIRST5M_VOLUME_POLICY",
     "RECONCILIATION_POLICY",

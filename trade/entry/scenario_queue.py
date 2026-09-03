@@ -589,6 +589,89 @@ class ScenarioTransition:
     at: str
 
 
+BAND_TRANSITION_SCHEMA_VERSION = "band_transition.v1"
+
+
+@dataclass(frozen=True)
+class BandTransitionRecord:
+    """DK-18 S2-①: ``advance_band`` 1-pass 가 낸 전이 1건의 **관측 레코드**(순수·trade-inert).
+
+    :class:`ScenarioTransition` 은 소비자(워치리스트 강등·평가 원장 동기화)가 쓰는 최소 축이라 전이의
+    *사유·마크·좌표*가 없다 — 2026-09-03 프리마켓에서 시나리오 104건이 첫 밴드 패스에 일괄 ABORT 됐는데
+    그 사실이 로그·원장 어디에도 없고 ``scenario_enqueue_cooldown_skip`` 이라는 간접 증상으로만 보였다.
+    이 레코드는 그 공백만 메운다: **왜(reason·발화한 invalidation 토큰) · 무엇을 보고(mark) · 어떤
+    좌표에서(band/entry/stop/zone) · 무엇이 잠겼나(cooldown_until)**.
+
+    큐는 이 레코드를 *만들기만* 하고 어디에 쓸지는 모른다(파일 경로 비의존) — 기록은 호출부가 주입한
+    ``transition_sink`` 가 소유한다(observe/order 러너=mode 파티션 원장, 리플레이=run 디렉토리).
+    """
+
+    # 전이 시각 = advance_band pass 의 ``now``(ScenarioTransition.at 와 동일 값). tz-aware ISO 이며
+    # 라이브는 UTC, 리플레이는 주입된 봉 시각(KST offset)이다 — 키 이름은 ``append_dated_jsonl`` 의
+    # 파티션 라우팅 계약(at_utc)을 따르고, 값은 offset 을 그대로 보존해 재해석 없이 읽힌다.
+    at_utc: str
+    trading_date: str | None                 # 시나리오 provenance 거래일(구파일 부재=None)
+    scenario_id: str
+    symbol: str
+    playbook: str
+    style: str | None                        # DAY | SWING (쿨다운·TTL 축)
+    archetype: str                           # Archetype.value
+    from_state: str                          # ScenarioState.value (전)
+    to_state: str                            # ScenarioState.value (후)
+    reason: str | None                       # invalidation | price_stop | enter_band | force_at_edge | loose_fill
+    mark: float | None                       # 판정에 쓰인 관측가(비유한·부재=None)
+    band_best: float | None                  # leg1 EntryBand 유리가
+    band_worst: float | None                 # leg1 EntryBand 마지노선(= edge FORCE 기준)
+    entry1: float
+    entry1_best: float | None
+    entry2: float | None
+    stop: float                              # 계획 손절가(= price_stop ABORT 기준)
+    target: float | None
+    zone_lo: float | None
+    zone_hi: float | None
+    invalidation_tokens: tuple[str, ...]     # 레코드에 등록된 무효화 토큰 전체
+    invalidation_fired: tuple[str, ...] | None  # 실제 발화 토큰. None = 미확인(주입 invalidation_fn 경로)
+    cooldown_until: str | None               # 이 전이가 각인한 재적재 차단 만료(비terminal·쿨다운 0 = None)
+    scan_strategy: str | None                # 2단 라벨 ①
+    entry_strategy: str | None               # 2단 라벨 ②
+    origin: str                              # scan | watchlist
+    coord_source: str                        # scan | intraday_rescue
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": BAND_TRANSITION_SCHEMA_VERSION,
+            "at_utc": self.at_utc,
+            "trading_date": self.trading_date,
+            "scenario_id": self.scenario_id,
+            "symbol": self.symbol,
+            "playbook": self.playbook,
+            "style": self.style,
+            "archetype": self.archetype,
+            "from_state": self.from_state,
+            "to_state": self.to_state,
+            "reason": self.reason,
+            "mark": self.mark,
+            "band_best": self.band_best,
+            "band_worst": self.band_worst,
+            "entry1": self.entry1,
+            "entry1_best": self.entry1_best,
+            "entry2": self.entry2,
+            "stop": self.stop,
+            "target": self.target,
+            "zone_lo": self.zone_lo,
+            "zone_hi": self.zone_hi,
+            "invalidation_tokens": list(self.invalidation_tokens),
+            "invalidation_fired": (
+                None if self.invalidation_fired is None else list(self.invalidation_fired)
+            ),
+            "cooldown_until": self.cooldown_until,
+            "scan_strategy": self.scan_strategy,
+            "entry_strategy": self.entry_strategy,
+            "origin": self.origin,
+            "coord_source": self.coord_source,
+        }
+
+
 # ── 순수 헬퍼 ──────────────────────────────────────────────────────────────────
 def _finite_pos(v: Any) -> bool:
     try:
@@ -1376,6 +1459,7 @@ class ScenarioQueueStore:
         wait_enabled: bool = False,
         use_scenario_invalidation: bool = False,
         use_entry_gate_profile: bool = False,
+        transition_sink: Callable[[Sequence[BandTransitionRecord]], None] | None = None,
     ) -> list[ScenarioTransition]:
         """EB-2/EB-3/EB-4 Band 상태기계 1-pass. ``mark_fn(symbol)`` → 관측가(None=전진 없음).
 
@@ -1386,8 +1470,16 @@ class ScenarioQueueStore:
         EB-4: ``use_scenario_invalidation=True`` → ``evaluate_scenario_invalidation`` 배선
         (invalidation_fn 우선). ``use_entry_gate_profile=True`` → playbook EntryGateProfile 로
         force_at_edge·wait_policy 해석(wait_family_fn 오버라이드 가능).
+
+        DK-18 S2-①: ``transition_sink`` 를 주면 이 패스가 낸 전이 전체를
+        :class:`BandTransitionRecord`(사유·마크·좌표·쿨다운)로 만들어 **락 밖에서 1회** 넘긴다 —
+        전이 0건이면 호출 0(매 틱 수백 레코드 × 전이 0 이 정상이라 무전이 틱의 I/O 는 0이어야 한다).
+        미주입(None)이면 레코드를 만들지도 않는다(기존 거동 byte-identical). 큐는 sink 가 무엇을 하는지
+        모른다(파일 경로 비의존) — 기록 매체는 호출부 소유. sink 는 던지지 않는 계약이며 예외는
+        여기서 삼켜 로그만 남긴다(관측이 진입 평가를 절대 막지 않는다).
         """
         transitions: list[ScenarioTransition] = []
+        band_records: list[BandTransitionRecord] = []
         with self._guard():
             data = self._read()
             changed = False
@@ -1407,16 +1499,23 @@ class ScenarioQueueStore:
                 except Exception:
                     mark = None
                 inv = False
+                # DK-18 S2-①: 발화한 무효화 토큰(관측 전용). None = 미확인(주입 fn 은 bool 만 준다) —
+                # 빈 튜플("평가했고 발화 0")과 구분해 날조하지 않는다.
+                inv_fired: tuple[str, ...] | None = None
                 if invalidation_fn is not None:
                     try:
                         inv = bool(invalidation_fn(rec))
                     except Exception:
                         inv = False
                 elif use_scenario_invalidation:
-                    from trade.entry.watch.invalidation import scenario_invalidation_hit
+                    # bool 래퍼(scenario_invalidation_hit) 대신 report 를 직접 받는다 — 같은 SSOT·같은
+                    # 판정(`.invalidated`)이고 어떤 토큰이 발화했는지만 추가로 보존한다.
+                    from trade.entry.watch.invalidation import evaluate_scenario_invalidation
 
                     try:
-                        inv = scenario_invalidation_hit(rec, price=mark)
+                        _report = evaluate_scenario_invalidation(rec, price=mark)
+                        inv = _report.invalidated
+                        inv_fired = _report.fired
                     except Exception:
                         inv = False
                 # TRIGGERED: abort/price_stop only (FORCE 재발화·IN_BAND 재진입 금지)
@@ -1434,18 +1533,23 @@ class ScenarioQueueStore:
                         continue
                     at = now.isoformat()
                     _cd = self._cooldown_hours_for(rec.style)
+                    _cd_until: str | None = None
                     if _cd > 0:
+                        _cd_until = (now + timedelta(hours=_cd)).isoformat()
                         cooldowns = {
                             **cooldowns,
-                            _cooldown_key(rec.symbol, rec.playbook): (
-                                now + timedelta(hours=_cd)
-                            ).isoformat(),
+                            _cooldown_key(rec.symbol, rec.playbook): _cd_until,
                         }
                     transitions.append(ScenarioTransition(
                         scenario_id=rec.scenario_id, symbol=rec.symbol,
                         from_state=rec.state, to_state=new_state, reason=reason,
                         at=at,
                     ))
+                    if transition_sink is not None:
+                        band_records.append(_build_band_transition_record(
+                            rec, mark=mark, new_state=new_state, reason=reason, at=at,
+                            cooldown_until=_cd_until, invalidation_fired=inv_fired,
+                        ))
                     changed = True
                     continue  # terminal evict
                 wait_features = None
@@ -1510,18 +1614,23 @@ class ScenarioQueueStore:
                 at = now.isoformat()
                 if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED):
                     _cd = self._cooldown_hours_for(rec.style)
+                    _cd_until = None
                     if _cd > 0:
+                        _cd_until = (now + timedelta(hours=_cd)).isoformat()
                         cooldowns = {
                             **cooldowns,
-                            _cooldown_key(rec.symbol, rec.playbook): (
-                                now + timedelta(hours=_cd)
-                            ).isoformat(),
+                            _cooldown_key(rec.symbol, rec.playbook): _cd_until,
                         }
                     transitions.append(ScenarioTransition(
                         scenario_id=rec.scenario_id, symbol=rec.symbol,
                         from_state=rec.state, to_state=new_state, reason=reason,
                         at=at,
                     ))
+                    if transition_sink is not None:
+                        band_records.append(_build_band_transition_record(
+                            rec, mark=mark, new_state=new_state, reason=reason, at=at,
+                            cooldown_until=_cd_until, invalidation_fired=inv_fired,
+                        ))
                     changed = True
                     continue  # terminal evict
                 survivors.append(rec.with_state(new_state, at=at, reason=reason))
@@ -1530,9 +1639,20 @@ class ScenarioQueueStore:
                     from_state=rec.state, to_state=new_state, reason=reason,
                     at=at,
                 ))
+                if transition_sink is not None:
+                    band_records.append(_build_band_transition_record(
+                        rec, mark=mark, new_state=new_state, reason=reason, at=at,
+                        cooldown_until=None, invalidation_fired=inv_fired,
+                    ))
                 changed = True
             if changed:
                 self._write(survivors, cooldowns)
+        # 관측 배출은 큐 락 **밖**에서(파일 I/O 를 스토어 락 안으로 끌고 들어오지 않는다).
+        if transition_sink is not None and band_records:
+            try:
+                transition_sink(band_records)
+            except Exception:  # 관측 실패가 진입 평가·큐 전진을 절대 막지 않는다(원칙 D)
+                log.warning("band_transition_sink_failed", exc_info=True)
         return transitions
 
     # ── record_fire (submit-marker-first 멱등 — R4 게이트) ─────────────────────
@@ -2087,6 +2207,65 @@ def _band_advance(
     return None, None
 
 
+def _finite_or_none(value: float | None) -> float | None:
+    """비유한(NaN/inf)·부재 마크를 관측 레코드에서 None 으로 정직화(0 강등 금지·JSONL 직렬화 안전)."""
+    if value is None:
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _build_band_transition_record(
+    rec: ScenarioRecord,
+    *,
+    mark: float | None,
+    new_state: ScenarioState,
+    reason: str | None,
+    at: str,
+    cooldown_until: str | None,
+    invalidation_fired: tuple[str, ...] | None,
+) -> BandTransitionRecord:
+    """전이 1건 → :class:`BandTransitionRecord` (순수·좌표는 레코드에 실재하는 것만)."""
+    try:
+        band = rec.leg1_band()
+        band_best: float | None = float(band.best)
+        band_worst: float | None = float(band.worst)
+    except Exception:  # 기하 위반/구파일 — 좌표 부재를 날조 대신 None 으로
+        band_best = band_worst = None
+    return BandTransitionRecord(
+        at_utc=at,
+        trading_date=rec.trading_date,
+        scenario_id=rec.scenario_id,
+        symbol=rec.symbol,
+        playbook=rec.playbook,
+        style=rec.style,
+        archetype=rec.archetype.value,
+        from_state=rec.state.value,
+        to_state=new_state.value,
+        reason=reason,
+        mark=_finite_or_none(mark),
+        band_best=band_best,
+        band_worst=band_worst,
+        entry1=rec.entry1,
+        entry1_best=rec.entry1_best,
+        entry2=rec.entry2,
+        stop=rec.stop,
+        target=rec.target,
+        zone_lo=rec.zone_lo,
+        zone_hi=rec.zone_hi,
+        invalidation_tokens=tuple(rec.invalidation),
+        invalidation_fired=invalidation_fired,
+        cooldown_until=cooldown_until,
+        scan_strategy=rec.scan_strategy,
+        entry_strategy=rec.entry_strategy,
+        origin=rec.origin,
+        coord_source=rec.coord_source,
+    )
+
+
 def _retest_hold_verdict(
     level: float | None, close: float | None, low: float | None,
     bars: Sequence[RetestBar] | None,
@@ -2159,9 +2338,11 @@ def _retest_advance(
 
 
 __all__ = [
+    "BAND_TRANSITION_SCHEMA_VERSION",
     "LEG1",
     "LEG2",
     "Archetype",
+    "BandTransitionRecord",
     "ScenarioQueueStore",
     "ScenarioRecord",
     "ScenarioRecordError",

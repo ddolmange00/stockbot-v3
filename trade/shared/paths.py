@@ -19,6 +19,7 @@ from typing import Protocol
 
 __all__ = [
     "ANALYSIS_JOBS_DIRNAME",
+    "BAND_TRANSITION_LOG_FILENAME",
     "BROKER_REPORTS_DIRNAME",
     "CANDIDATES_DIRNAME",
     "CHART_SERIES_DIRNAME",
@@ -110,6 +111,7 @@ __all__ = [
     "WATCH_MARKS_FILENAME",
     "analysis_job_path",
     "analysis_jobs_dir",
+    "band_transition_log_path",
     "broker_report_path",
     "broker_report_symbol_dir",
     "broker_reports_dir",
@@ -321,6 +323,14 @@ WATCH_MARKS_FILENAME = "watch_marks.json"
 # reconcile 형제)에 append_dated_jsonl 로 일단위 영속한다. 파일명만 SSOT(base_dir 는 이미 해소된 파티션을
 # 호출자가 전달 — risk_score/reconcile 형제 관례). trade/learn/deny_ledger 가 소비.
 ENTRY_DENY_LOG_FILENAME = "entry_deny.jsonl"
+
+# DK-18 S2-① band 전이 관측 원장(band_transitions.jsonl). ``advance_band`` 1-pass 가 낸 상태 전이
+# (→IN_BAND / →TRIGGERED / →ABORTED)를 사유·마크·좌표·쿨다운과 함께 mode 파티션 log_dir
+# (order=data/ledger/<mode>·shadow=counterfactual — entry_deny.jsonl·risk_score.jsonl 형제)에
+# append_dated_jsonl 로 일단위 영속한다. 파일명만 SSOT(base_dir 는 이미 해소된 파티션을 호출자가 전달 —
+# entry_deny 동형 관례). 취지: ABORT 가 어디에도 남지 않아 쿨다운 skip 이라는 간접 증상으로만 보이던
+# 관측 공백(2026-09-03 프리마켓 104건 일괄 ABORT)을 1차 증거로 만든다. trade-inert(측정 substrate).
+BAND_TRANSITION_LOG_FILENAME = "band_transitions.jsonl"
 
 # S6-B2 표면→코어 요청 마커 디렉토리(파일 경계). keyless 운영표면(discord)은 KIS 키가 없어 스캔/워치
 # 큐레이션을 직접 실행할 수 없다 → 요청을 이 디렉토리에 JSON 마커로 write 하고, 트레이드 러너가
@@ -916,6 +926,16 @@ def entry_deny_log_path(base_dir: str | Path) -> Path:
     risk_score.jsonl·reconcile 형제 위치라 파티션 firewall 을 그대로 승계한다(계층 루트를 이 함수가 다시
     풀지 않음). ``append_dated_jsonl`` 이 이 base 를 일자 파티션(entry_deny-<date>.jsonl)으로 라우팅한다."""
     return Path(base_dir) / ENTRY_DENY_LOG_FILENAME
+
+
+def band_transition_log_path(base_dir: str | Path) -> Path:
+    """DK-18 S2-① band 전이 원장 base 경로(``<base_dir>/band_transitions.jsonl``).
+
+    ``base_dir`` = 이미 해소된 mode 파티션 log_dir(order 러너=data/ledger/<mode>·shadow=counterfactual)
+    또는 리플레이 run 디렉토리 — 계층 루트를 이 함수가 다시 풀지 않는다(:func:`entry_deny_log_path`
+    동형 규약). ``append_dated_jsonl`` 이 이 base 를 일자 파티션(band_transitions-<date>.jsonl)으로
+    라우팅한다."""
+    return Path(base_dir) / BAND_TRANSITION_LOG_FILENAME
 
 
 def factor_snapshots_dir(observe_dir: str | Path | None = None) -> Path:

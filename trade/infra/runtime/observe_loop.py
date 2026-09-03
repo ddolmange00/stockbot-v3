@@ -35,6 +35,7 @@ authenticate or cannot trust the balance must surface loudly, not press on.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import secrets
@@ -80,6 +81,7 @@ from trade.entry.retest import load_retest_knobs
 from trade.entry.scenario_intake import rescue_scenarioless_candidates
 from trade.entry.scenario_queue import (
     LEG1,
+    BandTransitionRecord,
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioState,
@@ -225,6 +227,7 @@ from trade.shared.kis.rate_limiter import KisRateLimiter
 from trade.shared.market_session import TradingDayCalendar
 from trade.shared.paths import (
     DATA_STATE_DIR,
+    band_transition_log_path,
     control_requests_dir,
     entry_pause_path,
     marks_path,
@@ -247,7 +250,7 @@ from trade.shared.quant.sector_rs import SectorRsLookup, normalize_sector_streng
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.kr_tick import round_to_kr_tick
-from trade.shared.utils.log_partition import append_dated_jsonl
+from trade.shared.utils.log_partition import append_dated_jsonl, dated_partition_path
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.policy_lineage import current_code_fingerprint, resolve_policy_lineage
 from trade.shared.utils.time_utils import (
@@ -3129,6 +3132,54 @@ def run_observe_loop(
 # ------------------------------- entrypoint -------------------------------
 
 
+def make_band_transition_sink(
+    base_dir: str | Path,
+) -> Callable[[Sequence[BandTransitionRecord]], None]:
+    """DK-18 S2-①: band 전이 관측 레코드를 append-only 원장에 쓰는 sink 를 만든다.
+
+    ``base_dir`` = 이미 해소된 mode 파티션 log_dir(order=data/ledger/<mode>·shadow=counterfactual —
+    entry_deny.jsonl 형제) 또는 리플레이 run 디렉토리. 파일명·일자 파티션 규약은
+    ``band_transition_log_path`` + ``dated_partition_path``(record 의 at_utc 자기-라우팅) 단일 SSOT 다.
+
+    **패스당 1 open**: 한 ``advance_band`` 패스의 전이는 전부 같은 ``at_utc`` = 같은 날짜 파티션이라
+    경로별로 묶어 한 번만 연다. 레코드마다 ``append_dated_jsonl`` 을 부르면 호출당 mkdir+open+close 라
+    실측 104건 = 137ms(Windows) 로 틱을 물어뜯는다 — 2026-09-03 프리마켓의 104건 일괄 ABORT 가 정확히
+    그 규모다. 직렬화 정책(ensure_ascii=False·allow_nan=False)은 ``append_jsonl`` 과 동일하게 맞춘다
+    (한 줄 = 완결 JSON object 라는 JSONL 계약 공유).
+
+    fail-soft: 원장 write 실패·직렬화 불가 행은 warning 만 남기고 삼킨다(관측이 큐 전진·진입 평가를
+    막지 않는다). 큐가 전이 0건이면 sink 자체가 호출되지 않아 무전이 틱의 I/O 는 0이다.
+    """
+    base_log = band_transition_log_path(base_dir)
+
+    def _sink(rows: Sequence[BandTransitionRecord]) -> None:
+        by_path: dict[Path, list[str]] = {}
+        for row in rows:
+            record = row.to_dict()
+            try:
+                line = json.dumps(record, ensure_ascii=False, allow_nan=False)
+            except ValueError:  # 비유한 값이 새 필드로 들어온 경우 — 그 행만 버리고 나머지는 보존
+                log.warning(
+                    "band_transition_row_unserializable",
+                    extra={"scenario_id": row.scenario_id, "symbol": row.symbol},
+                )
+                continue
+            by_path.setdefault(dated_partition_path(base_log, row.at_utc), []).append(line)
+        for path, lines in by_path.items():
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as fh:
+                    fh.writelines(f"{line}\n" for line in lines)
+            except OSError:
+                log.warning(
+                    "band_transition_log_write_failed",
+                    extra={"n": len(lines), "path": str(path)},
+                    exc_info=True,
+                )
+
+    return _sink
+
+
 class ScenarioQueueReloader:
     """Source the live candidate set from the SCENARIO QUEUE (S4-6c1 cutover — replaces the
     shared/candidates file boundary + ``CandidateReloader``).
@@ -3165,8 +3216,13 @@ class ScenarioQueueReloader:
         records_fn: Callable[[], list[ScenarioRecord]] | None = None,
         watchlist_store: WatchlistCurationStore | None = None,
         cohort_gate: Callable[[str, str | None, str | None, datetime], bool] | None = None,
+        band_transition_sink: Callable[[Sequence[BandTransitionRecord]], None] | None = None,
     ) -> None:
         self._store = store or ScenarioQueueStore(scenario_queue_path(resolve_state_dir(settings)))
+        # DK-18 S2-①: band 전이 관측 원장 sink(mode 파티션 log_dir 를 아는 main 이 주입).
+        # 미주입이면 원장 write 0이고 구조화 로그만 남는다 — 리로더는 파티션 모드를 스스로 정하지
+        # 않는다(sentinel 소유권 firewall 을 관측 코드가 건드리면 안 된다).
+        self._band_transition_sink = band_transition_sink
         # W7-1b: 장중 stop 재산출 rescue 패스 설정(prior-first opt-out — 기본 ON). cadence(interval)로
         # feed fetch 예산 제한, TOP_N cap 으로 심볼 수 bound. observe_dir = candidate 파일 위치(스캔 산출).
         # 프로덕션·대다수 테스트는 Settings(typed env API) 주입 — raw dict 를 넘기는 일부 테스트(.get-only
@@ -3820,6 +3876,7 @@ class ScenarioQueueReloader:
                     use_entry_gate_profile=True,
                     wait_enabled=band_wait_enabled,
                     wait_features_fn=wait_features_fn,
+                    transition_sink=self._record_band_transitions,
                 )
             )
             # 종료된 시나리오 상태 청소(메모리 누수 방지)
@@ -3841,6 +3898,42 @@ class ScenarioQueueReloader:
             # W7-2: 무효화된 셋업의 심볼을 워치리스트에서 강등(fail-soft). early-return(band off)·
             # 예외 경로에서도 이번 pass 의 retest/preentry abort 를 반영하도록 finally 에서 처리한다.
             self._demote_watchlist_on_abort(_transitions, now=now)
+
+    def _record_band_transitions(self, rows: Sequence[BandTransitionRecord]) -> None:
+        """DK-18 S2-①: band 전이 관측 배출 — 구조화 로그 1줄 + append-only 원장(sink 주입 시).
+
+        2026-09-03 프리마켓 실사고: 첫 밴드 패스에서 104건이 ABORT 되고 24h 쿨다운이 찍혔는데 그
+        사실이 로그·원장 어디에도 없어 ``scenario_enqueue_cooldown_skip`` 이라는 간접 증상으로만
+        보였다(사유는 후보 파일 좌표 역산으로 추정해야 했다). 로그 어휘는 ``scenario_retest_latch``
+        형상을 그대로 승계하고(symbol/from/to) 밴드 고유 축(reason/mark)을 더한다 — 표본은 앞 8건만
+        로그에 싣고 **전수는 원장이 소유**한다(로그 truncation 이 관측 손실이 되지 않게).
+
+        큐(``advance_band``)가 전이가 있을 때만 호출하므로 무전이 틱의 로그·I/O 는 0이다.
+        """
+        if not rows:
+            return
+        log.info(
+            "scenario_band_transition",
+            extra={
+                "n": len(rows),
+                "transitions": [
+                    {
+                        "symbol": r.symbol,
+                        "from": r.from_state,
+                        "to": r.to_state,
+                        "reason": r.reason,
+                        "mark": r.mark,
+                    }
+                    for r in rows[:8]
+                ],
+            },
+        )
+        if self._band_transition_sink is None:
+            return
+        try:
+            self._band_transition_sink(rows)
+        except Exception:  # sink 계약 위반도 틱을 죽이지 않는다(관측 fail-soft)
+            log.warning("band_transition_sink_failed", exc_info=True)
 
     def _demote_watchlist_on_abort(
         self, transitions: Sequence[ScenarioTransition], *, now: datetime
@@ -4124,7 +4217,12 @@ def main(argv: list[str] | None = None) -> None:
     # contaminate observation_history / the RG-M1 substrate. The reloader rehydrates the queue only on
     # a file change (cheap stat() otherwise) and run_observe_loop drops expired candidates each pass.
     state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
-    candidate_reloader = ScenarioQueueReloader(settings)
+    # DK-18 S2-①: band 전이 관측 원장을 이 러너의 mode 파티션(shadow=counterfactual)에 배선한다 —
+    # reconcile_log 와 같은 파티션 log_dir 형제. 전이가 있을 때만 write(무전이 틱 I/O 0).
+    candidate_reloader = ScenarioQueueReloader(
+        settings,
+        band_transition_sink=make_band_transition_sink(runtime.partition.log_dir),
+    )
     shadow_approval_gate = ShadowApprovalGate(state_root)
     # Bridge the observation to the dashboard: project each pass into DashboardState and write the
     # ROOT DATA_STATE_DIR/dashboard.json (NOT the mode partition — the dashboard reads the root, same
