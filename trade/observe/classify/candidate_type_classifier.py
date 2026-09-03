@@ -106,6 +106,11 @@ def classify(scout: ScoutResult, params: ClassifierParams | None = None) -> Clas
     # activation/scheduling/label). Was incidental CODE order; CANDIDATE_TYPE_ORDER makes [0] a
     # declared, vote-order-independent choice (F 등록부 항목 'F13-c'). Unknown types (shouldn't occur —
     # all appended labels are CANDIDATE_TYPES) sort to the end deterministically.
+    # DK-18 S3: 어떤 규칙에도 안 걸리면 ``deduped`` 는 **빈 리스트**이고 그것이 정직한 결과다
+    # (없는 타입을 지어내지 않는다 — 원칙 A). 2026-09-03 후보 파일 173건 중 2건이 여기에 해당했다.
+    # 빈 결과는 하류에서 ``candidate_types[0] if ... else ""`` 로 흘러가는데, 활성화 계층이 그
+    # 빈 문자열을 ``rvol_band.UNCLASSIFIED_TYPE`` 명시 라벨로 정규화해 identity 계수로 처리한다
+    # (``CANDIDATE_TYPES`` 는 후보 파일 스키마 어휘라 여기에 미분류 멤버를 넣지 않는다).
     deduped = list(dict.fromkeys(types))
     deduped.sort(key=lambda t: (_TYPE_RANK.get(t, len(_TYPE_RANK)), t))
     return ClassifiedCandidate(scout=scout, candidate_types=deduped)

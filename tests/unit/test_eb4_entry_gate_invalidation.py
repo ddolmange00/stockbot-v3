@@ -12,7 +12,6 @@ from trade.entry.scenario_queue import (
 from trade.entry.wait_better import FAMILY_OPEN, FAMILY_RECLAIM, FAMILY_SUPPORT
 from trade.entry.watch.invalidation import (
     evaluate_scenario_invalidation,
-    scenario_invalidation_hit,
 )
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -104,12 +103,12 @@ def test_scenario_invalidation_fires_on_support_break():
 
 def test_scenario_invalidation_not_fired_above_support():
     rec = _rec(invalidation=("support_break_intraday",))
-    assert scenario_invalidation_hit(rec, price=95.0) is False
+    assert evaluate_scenario_invalidation(rec, price=95.0).invalidated is False
 
 
 def test_scenario_empty_invalidation_never_hits():
     rec = _rec(invalidation=())
-    assert scenario_invalidation_hit(rec, price=50.0) is False
+    assert evaluate_scenario_invalidation(rec, price=50.0).invalidated is False
 
 
 def test_advance_band_uses_scenario_invalidation(tmp_path):

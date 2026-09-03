@@ -1307,6 +1307,11 @@ def build_scenarios_section(
                 last_price=price,
                 snapshot=None,
                 enabled=True,
+                # DK-18 S3: 표시층도 큐와 같은 국면 가드(돌파 pre-touch 의 스톱 하회는 정상 대기) —
+                # 이것이 없으면 돌파 시나리오를 REBUILD_REQUIRED 로 오표기한다.
+                archetype=rec.archetype.value,
+                current_state=rec.state.value,
+                first_touch_at=rec.first_touch_at,
             )
             if decision.action is PreEntryAction.ABORT:
                 row["lifecycle_status"] = "REBUILD_REQUIRED"

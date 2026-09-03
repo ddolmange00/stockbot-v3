@@ -3802,7 +3802,9 @@ def _evaluate_and_submit_entry(
             symbol=symbol,
             candidate_type=candidate.candidate_types[0] if candidate.candidate_types else "",
             activation_required=candidate.activation_required,
-            raw_rvol=raw_rvol,
+            # DK-18 S3: observe _dry_run_entry 와 **같은 값**(RAW Optional). 한쪽만 0.0 으로 강등하면
+            # shadow 와 live 의 activation 판정이 갈린다(parity 계약).
+            raw_rvol=raw_rvol_opt,
             signals=assemble_signals(candidate, snapshot),
             tier=tier,
         )

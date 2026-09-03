@@ -60,6 +60,7 @@ REASON_SECTOR_UNSUPPORTED = "sector_rs_unsupported"   # 트레이더 장중 sect
 REASON_EXCLUDED_POLICY = "excluded_by_owner_policy"   # regime_flip_bearish — 대표님 어휘 제외
 REASON_HANDLED_UPSTREAM = "handled_upstream_c1"       # time_stop_expired — C1 expires_at가 이미 집행
 REASON_UNKNOWN = "unknown_condition"                  # 어휘 밖 토큰(방어, 침묵 무시 금지)
+REASON_SETUP_PHASE = "setup_phase_not_applicable"     # DK-18 S3 — 이 셋업 국면에서 정의되지 않는 토큰
 
 # semantics 라벨(verdict.semantics) — 평가가 '진짜 그것'인지 근사인지 정직 표기.
 SEM_INTRADAY_APPROX = "intraday_approx"  # *_break_close를 장중 price로 근사(종가 아님)
@@ -67,6 +68,7 @@ SEM_LIVE = "live"                        # 라이브 값 그대로(rvol)
 SEM_UNSUPPORTED = "unsupported"          # 데이터 생산자 자체 부재
 SEM_EXCLUDED = "excluded_policy"         # 정책상 평가 제외
 SEM_UPSTREAM = "handled_upstream"        # 상위 게이트가 이미 집행
+SEM_SETUP_PHASE = "setup_phase_scoped"   # 셋업 국면 밖(pre-touch 의 트리거 이탈 등) — 평가 불가
 
 # 평가 어휘 = 계약 SSOT(INVALIDATION_CONDITIONS). *_intraday(정본, S2-a classifier가 스탬프)와
 # *_break_close(deprecated 하위호환) 둘 다 동일한 장중 근사 로직으로 평가한다 — 트레이더에 종가가
@@ -181,6 +183,7 @@ def evaluate_invalidation(
     raw_rvol: float | None = None,
     trigger_ref: float | None = None,
     params: InvalidationParams = _DEFAULT_PARAMS,
+    suppressed_conditions: frozenset[str] | None = None,
 ) -> InvalidationReport:
     """후보 invalidation 어휘를 매 틱 tri-state 평가한다.
 
@@ -195,13 +198,20 @@ def evaluate_invalidation(
         trigger_ref: watcher가 해소한 돌파/트리거 레벨. trigger_level_break는 **이 값만** 쓴다
             (없으면 SKIPPED — flat key_levels 폴백은 playbook별 트리거 기준을 어겨 제거됨, Codex F3).
         params: 임계값(이론 prior 보수 기본).
+        suppressed_conditions: DK-18 S3 셋업 국면 가드(:func:`~trade.entry.band_advance.
+            evaluate_setup_phase_guard`)가 "이 국면에서 정의되지 않는다"고 판정한 토큰들. 침묵 드롭이
+            아니라 :attr:`InvalidationStatus.SKIPPED`(``setup_phase_not_applicable``)로 사유를
+            표면화한다 — 어떤 토큰이 왜 미평가였는지 원장·리포트에서 그대로 읽힌다.
 
     Returns:
         :class:`InvalidationReport` — 토큰별 verdict + OR 판정. trade-inert(소비는 배선 슬라이스).
     """
     p = _finite_pos(price)
+    suppressed = suppressed_conditions or frozenset()
     verdicts = tuple(
-        _evaluate_one(cond, p, key_levels, vwap, raw_rvol, trigger_ref, params)
+        ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_SETUP_PHASE, SEM_SETUP_PHASE)
+        if cond in suppressed
+        else _evaluate_one(cond, p, key_levels, vwap, raw_rvol, trigger_ref, params)
         for cond in invalidation
     )
     return InvalidationReport(verdicts=verdicts)
@@ -244,6 +254,21 @@ def evaluate_candidate_invalidation(
         return InvalidationReport(verdicts=())
 
 
+def scenario_trigger_ref(rec: object) -> float | None:
+    """ScenarioRecord 의 **트리거 좌표**(``trigger_level_break_*`` 의 유일한 기준선).
+
+    DK-18 S3: 구 코드는 이 값을 :func:`evaluate_scenario_invalidation` 안의 침묵 폴백으로 두어
+    "큐가 trigger_ref 를 안 넘긴다"는 오독을 낳았다. 좌표의 주인이 레코드이므로 해소 규칙을 이름
+    있는 함수로 올린다.
+
+    규칙 = ``entry1``. 시나리오 레코드의 ``entry1`` 은 "1차 마지노선" = 진입가가 걸린 레벨 그 자체이며
+    (돌파면 뚫어야 할 레벨, 눌림이면 받쳐야 할 레벨), 2026-09-03 실 큐 128건 전부 ``entry1_best ==
+    entry1`` 인 점 구간이고 ``zone_hi`` 는 전건 None 이다 — 실재 인스턴스 0인 zone 규칙을 날조하지
+    않는다. zone 좌표를 쓰는 셋업이 실제로 생기면 그때 이 함수 한 곳만 확장한다.
+    """
+    return getattr(rec, "entry1", None)
+
+
 def evaluate_scenario_invalidation(
     rec: object,
     *,
@@ -252,6 +277,7 @@ def evaluate_scenario_invalidation(
     raw_rvol: float | None = None,
     trigger_ref: float | None = None,
     params: InvalidationParams = _DEFAULT_PARAMS,
+    suppressed_conditions: frozenset[str] | None = None,
 ) -> InvalidationReport:
     """EB-4: ScenarioRecord → InvalidationReport (band ABORT 입력).
 
@@ -259,6 +285,11 @@ def evaluate_scenario_invalidation(
     :func:`evaluate_invalidation` 단일 소스로 평가(candidate 경로와 이원화 0).
     fail-soft: 예외 → 빈 report(무효화 0). price_stop 기하(mark≤stop)는 band_advance 가
     별도 HARD 로 처리(여기 토큰 OR 와 보완).
+
+    ``trigger_ref`` 미지정 = :func:`scenario_trigger_ref` 해소(레코드 좌표).
+    ``suppressed_conditions`` = DK-18 S3 셋업 국면 가드 결과(호출부가 :func:`~trade.entry.
+    band_advance.evaluate_setup_phase_guard` 로 산출) — pre-touch 의 ``trigger_level_break_*`` 처럼
+    이 국면에서 정의되지 않는 토큰을 SKIPPED 로 표면화한다.
     """
     try:
         inv = tuple(getattr(rec, "invalidation", ()) or ())
@@ -268,9 +299,7 @@ def evaluate_scenario_invalidation(
         kl = getattr(cv, "key_levels", None)
         if kl is None:
             kl = KeyLevels()
-        tr = trigger_ref
-        if tr is None:
-            tr = getattr(rec, "entry1", None)
+        tr = trigger_ref if trigger_ref is not None else scenario_trigger_ref(rec)
         return evaluate_invalidation(
             inv,
             price=price,
@@ -279,6 +308,7 @@ def evaluate_scenario_invalidation(
             raw_rvol=raw_rvol,
             trigger_ref=tr,
             params=params,
+            suppressed_conditions=suppressed_conditions,
         )
     except Exception:
         _log.warning(
@@ -287,26 +317,6 @@ def evaluate_scenario_invalidation(
             exc_info=True,
         )
         return InvalidationReport(verdicts=())
-
-
-def scenario_invalidation_hit(
-    rec: object,
-    *,
-    price: float | None,
-    vwap: float | None = None,
-    raw_rvol: float | None = None,
-    trigger_ref: float | None = None,
-    params: InvalidationParams = _DEFAULT_PARAMS,
-) -> bool:
-    """EB-4: advance_band ``invalidation_fn`` 용 bool 래퍼(OR fired)."""
-    return evaluate_scenario_invalidation(
-        rec,
-        price=price,
-        vwap=vwap,
-        raw_rvol=raw_rvol,
-        trigger_ref=trigger_ref,
-        params=params,
-    ).invalidated
 
 
 def _evaluate_one(

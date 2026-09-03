@@ -52,7 +52,11 @@ class ActivationContext:
     symbol: str
     candidate_type: str
     activation_required: tuple[str, ...]
-    raw_rvol: float
+    #: DK-18 S3: ``get_rvol`` 의 **RAW Optional** 그대로. None = 생산자 부재(측정 불가). 구 호출부는
+    #: ``_finite_or_zero`` 로 0.0 을 넘겼는데, 그러면 "생산자 없음"과 "거래량 0"이 "RVOL 이 낮다"로
+    #: 뭉개져 WEAK 로 강등됐다(invalidation 평가기는 같은 footgun 을 이미 막고 있었다 —
+    #: :func:`trade.entry.watch.invalidation._eval_rvol`). 두 축이 같은 규율을 쓰도록 통일한다.
+    raw_rvol: float | None
     signals: Mapping[str, float] = field(default_factory=dict)
     tier: str = "large"
 

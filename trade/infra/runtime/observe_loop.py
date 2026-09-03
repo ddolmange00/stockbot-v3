@@ -280,11 +280,11 @@ from trade.strategy.watchlist import (
 )
 from us_trade.observe.us_market_brief import load_us_event_soon
 
-# Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
-# producer for KIS yet, so the dry-run feeds raw_rvol=0.0 exactly as the loop's
-# NullIndicatorFeed would — activation then honestly reports rvol_confirm as unmet rather
-# than fabricating a band. The dry-run's value is the WATCHER firing on live prices.
-# Tier mirrors the live loop's M4 derivation (classify_market_cap_tier from the candidate's
+# Entry dry-run constants (mirror the loop's neutral stand-ins). RVOL comes from the live
+# indicator feed and is passed to activation as the RAW Optional (DK-18 S3): None/<=0 means
+# "not measurable" (no producer, or pre-open where today's volume is 0) and resolves to
+# RvolBand.UNKNOWN → soft, never a fabricated band and never a WEAK verdict on an unmeasured
+# quantity. Tier mirrors the live loop's M4 derivation (classify_market_cap_tier from the candidate's
 # stamped market cap) so the dry-run predicts the same activation gates the loop would apply.
 _TRIGGERING_INTENTS = frozenset({TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT})
 _RVOL_BAND_LOG_NAME = "rvol_band_log.jsonl"
@@ -299,16 +299,6 @@ _WATCHLIST_DEMOTE_LOCK_TIMEOUT_S = 1.0
 _WATCHER_PARAMS = WatcherParams()
 
 log = get_logger(__name__)
-
-
-def _finite_or_zero(value: float | None) -> float:
-    """None / NaN / inf → 0.0 (honest no-producer). Mirrors order_loop._finite_or_zero: a 0 rvol
-    leaves activation unmet (never a fabricated band) — so a missing/failed rvol fetch yields no
-    would_trigger rather than a false entry."""
-    if value is None:
-        return 0.0
-    fv = float(value)
-    return fv if math.isfinite(fv) else 0.0
 
 
 def _finite_pos_or_none(value: float | None) -> float | None:
@@ -2302,8 +2292,9 @@ def _dry_run_entry(
 
     D0-S4: raw_rvol comes from the live indicator feed (``obs.indicators``) — the SAME producer the
     order loop uses (KisIndicatorFeed in paper) — so observe's would_trigger now MATCHES what the order
-    loop would do (rvol_confirm can actually be met). No producer / failed fetch → None → 0.0 →
-    activation unmet (honest no-entry, never a fabricated band). Still no sizing/order (read-only). The
+    loop would do (rvol_confirm can actually be met). DK-18 S3: activation·invalidation 은 둘 다 RAW
+    Optional 을 받는다 — 생산자 부재/개장 전(거래량 0)은 ``RvolBand.UNKNOWN`` → soft 로 정직 표기되고,
+    0.0 으로 강등돼 WEAK 로 오판되지 않는다. Still no sizing/order (read-only). The
     watcher intent IS live and meaningful (real price vs the candidate's key levels).
 
     AC-4: also derives the adaptive-poll proximity[0,1] + tier from the SAME watcher verdict, and (when
@@ -2334,12 +2325,10 @@ def _dry_run_entry(
         if candidate.scenario_match_set is not None:
             primary_override = None
     primary_type = candidate.candidate_types[0] if candidate.candidate_types else ""
-    # rvol from the live feed (mirror order_loop): ONE get_rvol call, both values derived. The snapshot's
-    # volume is passed so no extra inquire-price (the daily-bar baseline is day-cached). ``raw_rvol_opt``
-    # keeps the RAW Optional (None = no producer) for invalidation; activation gets the 0.0-normalised
-    # value (a 0 rvol leaves rvol_confirm unmet — never a fabricated band).
+    # rvol from the live feed (mirror order_loop): ONE get_rvol call. The snapshot's volume is passed
+    # so no extra inquire-price (the daily-bar baseline is day-cached). DK-18 S3: activation·
+    # invalidation 이 **같은 RAW Optional** 을 소비한다(None/0 = 측정 불가 → UNKNOWN·SKIPPED).
     raw_rvol_opt = obs.indicators.get_rvol(candidate.symbol, today_volume=snapshot.volume)
-    raw_rvol = _finite_or_zero(raw_rvol_opt)
     # Market regime is NOT a gate (2026-06-15): no kospi_* signal is injected into activation —
     # the KOSPI regime survives only as the cohort LABEL on the pass report (kospi_regime_state).
     activation = obs.activation.evaluate(
@@ -2347,7 +2336,8 @@ def _dry_run_entry(
             symbol=candidate.symbol,
             candidate_type=primary_type,
             activation_required=candidate.activation_required,
-            raw_rvol=raw_rvol,
+            # DK-18 S3: RAW Optional 그대로(0.0 강등 금지) — None/0 = 측정 불가이지 '약함'이 아니다.
+            raw_rvol=raw_rvol_opt,
             signals=assemble_signals(candidate, snapshot),
             tier=classify_market_cap_tier(candidate.market_cap_krw),
         )
@@ -3741,6 +3731,10 @@ class ScenarioQueueReloader:
                         _preentry_snap,
                         now=now,
                         enabled=True,
+                        # DK-18 S3-6: pre-entry ABORT 도 밴드 전이와 **같은 원장·같은 형상**으로
+                        # 태운다 — 이 패스가 밴드 패스보다 앞이라 여기서 ABORT 된 레코드는 밴드
+                        # 원장에 도달하지 않는다(9/3 ABORT 103건 중 48건이 이 경로였다).
+                        transition_sink=self._record_band_transitions,
                     )
                 )
             except Exception:

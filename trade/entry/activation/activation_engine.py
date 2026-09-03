@@ -8,6 +8,10 @@ Researcher); rvol_confirm is wired here to the RvolBandClassifier because it is 
 rvol_confirm resolution:
     CONFIRMED  -> PASS
     WEAK       -> FAIL
+    UNKNOWN    -> NA (DK-18 S3).  A missing/undefined RVOL is "not measured", not "measured
+                  and weak".  NA already means "couldn't check" and, like every non-PASS,
+                  keeps the candidate PENDING -- the gate is unchanged, only the LABEL is
+                  honest now (WEAK previously claimed a measurement that never happened).
     SOFT_ZONE  -> PASS only if this candidate_type's corroboration condition also PASSes;
                   otherwise FAIL.  The corroboration condition is chosen per candidate_type
                   (대표님 decision) and supplied via `corroboration_map`.  When no corroboration
@@ -16,6 +20,29 @@ rvol_confirm resolution:
 
 State decision: ACTIVATED iff every condition in activation_required is PASS; any FAIL or NA
 keeps the candidate in ACTIVATION_PENDING.
+
+DK-18 S3 -- why UNKNOWN is labelled honestly but still blocks (measured decision)
+-------------------------------------------------------------------------------
+S3 asked whether an unmeasurable RVOL should stop hard-blocking ("결손은 미확인이지 약함이
+아니다").  The label was indeed wrong and is fixed: an unmeasurable reading is UNKNOWN/NA, not
+WEAK/FAIL.  Making it NON-blocking was measured and rejected:
+
+* Benefit ~0.  Entries are session-gated, and inside the regular session RVOL is present:
+  2026-09-03 runner log = 26 of 11,484 in-session classify calls missing (0.23%).  The 40.9%
+  overall zero-rate is entirely the pre-open window (100% at 07:xx KST, 90% at 08:xx, ~0%
+  from 09:xx), where no entry can be submitted anyway.
+* Cost 1 -- poll prioritisation collapses.  ``observe_scheduler.classify_tier`` returns HOT
+  whenever ``activated`` is True, so a non-blocking UNKNOWN would make EVERY pre-open
+  candidate HOT and flatten the adaptive polling budget.
+* Cost 2 -- the live order path's structural-0 guarantee
+  (``test_order_loop_entry.test_null_indicator_feed_submits_no_order``) would stop resting on
+  the activation gate and start resting incidentally on the risk sizer rejecting a 0 ATR.
+
+So the gate is unchanged and the honesty + measurement land instead: the band is UNKNOWN, the
+outcome is NA ("couldn't check") rather than FAIL ("checked and short"), and every occurrence
+emits ``activation_rvol_unavailable`` with the symbol and raw reading.  If that ledger later
+shows a material in-session rate, flipping the policy is a one-line change here (add the name
+to a soft set excluded from ``unmet``) -- decided on data, not on this session's guess.
 """
 from __future__ import annotations
 
@@ -28,7 +55,12 @@ from trade.entry.activation.models import (
     ActivationState,
     ConditionOutcome,
 )
-from trade.entry.activation.rvol_band import RvolBand, RvolBandClassifier
+from trade.entry.activation.rvol_band import (
+    UNCLASSIFIED_TYPE,
+    RvolBand,
+    RvolBandClassifier,
+    normalize_candidate_type,
+)
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date
 
@@ -57,7 +89,8 @@ class ActivationEngine:
         PENDING (strict gating). The old paper-only ``soft_conditions`` mechanism existed solely to
         soften the regime gate; that gate was removed (2026-06-15 섀도우 기본거래 전환), so there is
         nothing left to soften. ``ActivationResult.soft_unmet`` is retained as always-() for
-        serialization back-compat.
+        serialization back-compat. DK-18 S3 은 rvol_confirm 의 **라벨**만 정직화했고(WEAK→UNKNOWN·
+        FAIL→NA) 차단 정책은 바꾸지 않았다 — 근거는 모듈 docstring.
         """
         self._rvol = rvol_classifier
         self._conditions = dict(conditions)
@@ -81,6 +114,7 @@ class ActivationEngine:
                 outcomes[name] = self._eval_plain(name, ctx)
 
         # Every required condition hard-blocks: any non-PASS keeps the candidate PENDING.
+        # DK-18 S3: UNKNOWN 은 NA 로 여기 포함된다 — 라벨만 정직해졌고 게이트는 불변(모듈 docstring).
         unmet = tuple(
             name for name in ctx.activation_required
             if outcomes[name] is not ConditionOutcome.PASS
@@ -141,8 +175,12 @@ class ActivationEngine:
                 self._recorded_symbols = set()
             if ctx.symbol in self._recorded_symbols:
                 return
-            self._recorded_symbols.add(ctx.symbol)
-            self._rvol.record(ctx.raw_rvol, ctx.candidate_type, ctx.symbol, date)
+            # DK-18 S3: dedup 소진은 **실제로 적재된 뒤에만**. 구 코드는 호출 전에 심볼을 소진해서,
+            # 그날 첫 평가가 개장 전(rvol 0 = 측정 불가)이면 그 종목은 하루 내내 표본이 0건이 됐다.
+            # 2026-09-03 표본 157건 중 125건(79.6%)이 그 07:39 스냅샷의 0 이었다. 이제 "그날 첫
+            # **실측**" 이 적재되고 그 뒤로만 dedup 이 걸린다((거래일,심볼) 단면 성질은 그대로).
+            if self._rvol.record(ctx.raw_rvol, ctx.candidate_type, ctx.symbol, date):
+                self._recorded_symbols.add(ctx.symbol)
         except Exception as exc:
             log.warning("rvol_band_record_failed", extra={"error": repr(exc)[:120]})
 
@@ -155,17 +193,38 @@ class ActivationEngine:
 
         if band is RvolBand.CONFIRMED:
             return ConditionOutcome.PASS, band.value
+        if band is RvolBand.UNKNOWN:
+            # DK-18 S3: 측정 불가 = UNAVAILABLE. NA('확인 못함')로 정직 표기한다 — FAIL('확인했고
+            # 미달')은 하지 않은 측정을 했다고 주장하는 것이다. 차단 여부는 불변(NA 도 PENDING).
+            # 이 로그가 정책 재론의 측정 단위다: 정규장 구간 건수가 유의미해지면 비차단 전환 검토
+            # (2026-09-03 실측 = 11,484 중 26건 = 0.23%).
+            log.info(
+                "activation_rvol_unavailable",
+                extra={
+                    "symbol": ctx.symbol,
+                    "candidate_type": ctx.candidate_type,
+                    "raw_rvol": ctx.raw_rvol,
+                    "outcome": "NA_SOFT",
+                },
+            )
+            return ConditionOutcome.NA, band.value
         if band is RvolBand.WEAK:
             return ConditionOutcome.FAIL, band.value
 
         # SOFT_ZONE -> needs the candidate_type's corroboration condition.
-        corr_name = self._corroboration.get(ctx.candidate_type)
+        # DK-18 S3: 빈 candidate_type 은 여기서 명시 라벨로 정규화된다. UNCLASSIFIED 에는
+        # corroboration 이 정의되지 않으므로 결과는 FAIL 이고 그것이 **의도된 정책**이다 —
+        # SOFT_ZONE 은 '측정했고 중간대'라는 뜻이라(UNKNOWN 과 다르다) 보강 근거 없이 자기
+        # 확증시키지 않는다. 이 경로는 2026-09-03 러너 로그에서 실발생 0건이다(잠재 결함).
+        corr_name = self._corroboration.get(normalize_candidate_type(ctx.candidate_type))
         if corr_name is None:
             log.info(
                 "activation_rvol_soft_zone_no_corroboration",
                 extra={
                     "symbol": ctx.symbol,
-                    "candidate_type": ctx.candidate_type,
+                    "candidate_type": normalize_candidate_type(ctx.candidate_type),
+                    "unclassified": normalize_candidate_type(ctx.candidate_type)
+                    == UNCLASSIFIED_TYPE,
                     "outcome": "FAIL",
                 },
             )

@@ -45,13 +45,19 @@ import threading
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from trade.entry.band_advance import BandAction, decide_band_advance
+from trade.entry.band_advance import (
+    BandAction,
+    SetupPhaseGuard,
+    decide_band_advance,
+    evaluate_setup_phase_guard,
+    touch_states_for,
+)
 from trade.entry.entry_band import leg_worst_case_risk_krw
 from trade.entry.retest import (
     _HOLD_N_DEFAULT,
@@ -295,6 +301,11 @@ class ScenarioRecord:
     last_transition_at: str = ""
     fired_legs: tuple[str, ...] = ()     # 제출 마커(fire-before-submit) — 존재 = 중복제출 금지
     abort_reason: str | None = None
+    # DK-18 S3: **첫 밴드/트리거 경유 시각**(ISO). 셋업 국면(pre-touch vs post-touch) 판정의 영속 축 —
+    # 상방 트리거 셋업(돌파·되찾기)의 "스톱 하회·트리거 이탈"은 이 시각 이후에만 무효화를 뜻한다
+    # (:func:`trade.entry.band_advance.evaluate_setup_phase_guard`). None = 아직 경유 없음.
+    # 구 레코드(필드 부재)는 상태 폴백(POST_TOUCH_STATES)이 보수적으로 경유로 판정한다.
+    first_touch_at: str | None = None
 
     def __post_init__(self) -> None:
         if not self.symbol.strip():
@@ -452,6 +463,7 @@ class ScenarioRecord:
             "last_transition_at": self.last_transition_at,
             "fired_legs": list(self.fired_legs),
             "abort_reason": self.abort_reason,
+            "first_touch_at": self.first_touch_at,
         }
 
     @classmethod
@@ -493,6 +505,8 @@ class ScenarioRecord:
                 last_transition_at=str(d.get("last_transition_at", "")),
                 fired_legs=tuple(str(x) for x in d.get("fired_legs", ())),
                 abort_reason=_opt_str(d.get("abort_reason")),
+                # DK-18 S3 하위호환: 필드 없는 구 레코드 → None(상태 폴백이 보수 판정).
+                first_touch_at=_opt_str(d.get("first_touch_at")),
             )
         except (KeyError, TypeError, ValueError) as exc:
             # ScenarioRecordError 는 ValueError 서브클래스 → 여기서 잡혀 corrupt 로 재라벨(격리는 상위에서).
@@ -924,6 +938,9 @@ def _reconcile_stop_raise(rec: ScenarioRecord, new_stop: float) -> tuple[dict[st
 class _StoreData:
     records: list[ScenarioRecord]
     cooldowns: dict[str, str]
+    # DK-18 S3-3: 쿨다운 키 → **각인 시각**(ISO). 만료(``cooldowns``)와 짝을 이루며 새 증거 bypass 의
+    # 기준선을 역산 없이 제공한다. 구 파일에는 없으므로 부재 = 역산 폴백(하위호환).
+    cooldown_anchors: dict[str, str] = field(default_factory=dict)
 
 
 class ScenarioQueueStore:
@@ -978,6 +995,8 @@ class ScenarioQueueStore:
         # F6-3: number of per-record corrupt evictions in the MOST RECENT ``_read`` — a health
         # signal so an all-records-evicted read cannot masquerade as a genuinely-empty queue.
         self._last_read_evicted = 0
+        # DK-18 S3-3: 직전 ``_read`` 가 실은 쿨다운 앵커맵(guard 안에서만 유효한 승계 채널).
+        self._last_read_anchors: dict[str, str] = {}
 
     # ── locking ────────────────────────────────────────────────────────────────
     @contextmanager
@@ -1018,6 +1037,7 @@ class ScenarioQueueStore:
         try:
             raw = read_json(self.path)
         except FileNotFoundError:
+            self._last_read_anchors = {}
             return _StoreData(records=[], cooldowns={})
         except (json.JSONDecodeError, OSError) as exc:
             # 파일 전체 corrupt/IO 실패 = fail-loud(전 시나리오 무성 유실 차단, C2/C9 승계).
@@ -1041,13 +1061,31 @@ class ScenarioQueueStore:
         self._last_read_evicted = evicted  # F6-3: health signal (all-evicted ≠ empty queue)
         cd = raw.get("cooldowns", {})
         cooldowns = {str(k): str(v) for k, v in cd.items()} if isinstance(cd, dict) else {}
-        return _StoreData(records=records, cooldowns=cooldowns)
+        ca = raw.get("cooldown_anchors", {})
+        anchors = {str(k): str(v) for k, v in ca.items()} if isinstance(ca, dict) else {}
+        # 이 guard 안에서 이어지는 _write 가 앵커를 실어 나를 수 있도록 보관(_last_read_evicted 동형).
+        self._last_read_anchors = anchors
+        return _StoreData(records=records, cooldowns=cooldowns, cooldown_anchors=anchors)
 
-    def _write(self, records: list[ScenarioRecord], cooldowns: dict[str, str]) -> None:
+    def _write(
+        self,
+        records: list[ScenarioRecord],
+        cooldowns: dict[str, str],
+        anchors: dict[str, str] | None = None,
+    ) -> None:
+        """큐 전체를 atomic 하게 쓴다.
+
+        ``anchors`` 미지정 = **직전 ``_read`` 의 앵커를 승계**(모든 ``_write`` 는 같은 ``_guard`` 안에서
+        ``_read`` 뒤에 온다). 승계된 앵커는 살아있는 쿨다운 키로 잘라 만료맵과 항상 동형을 유지한다 —
+        쿨다운을 건드리지 않는 write 가 앵커만 유실시키는 비대칭을 구조로 차단한다.
+        """
+        src = self._last_read_anchors if anchors is None else anchors
+        kept = {k: v for k, v in src.items() if k in cooldowns}
         payload = {
             "version": _SCHEMA_VERSION,
             "records": [r.to_dict() for r in records],
             "cooldowns": dict(cooldowns),
+            "cooldown_anchors": kept,
         }
         write_json(self.path, payload, indent=None)  # atomic(tmp→os.replace)
 
@@ -1058,6 +1096,61 @@ class ScenarioQueueStore:
             if until is not None and until > now:
                 out[k] = v
         return out
+
+    def _cooldown_until_for(
+        self,
+        rec: ScenarioRecord,
+        *,
+        new_state: ScenarioState,
+        now: datetime,
+    ) -> str | None:
+        """terminal 전이 1건이 각인할 재적재 차단 만료(ISO) — **쿨다운 앵커 SSOT**(DK-18 S3-3).
+
+        band ABORT · retest ABORT · pre-entry ABORT · TTL EXPIRED 가 각각 앵커를 손으로 계산하던 것을
+        한 곳으로 모은다(앵커 규칙이 경로마다 갈리면 ``_fresh_evidence_bypasses_cooldown`` 의 기준선이
+        경로별로 달라진다).
+
+        앵커 = ABORT 계열은 **판정 시각(now)**, EXPIRED 는 **실제 만료 시각(``rec.expires_at``)** —
+        재기동이 오래전 만료를 '지금'으로 앵커해 차단 창을 늘리지 않게 한다. 창 ≤ 0 이거나 이미 지난
+        만료면 None(각인 안 함). 창 길이(시간)는 style 별 env prior 그대로(``_cooldown_hours_for``).
+        """
+        hours = self._cooldown_hours_for(rec.style)
+        if hours <= 0:
+            return None
+        anchor = now
+        if new_state is ScenarioState.EXPIRED:
+            anchor = _parse_iso(rec.expires_at) or now
+        until = anchor + timedelta(hours=hours)
+        return until.isoformat() if until > now else None
+
+    def _stamp_cooldown(
+        self,
+        cooldowns: dict[str, str],
+        anchors: dict[str, str],
+        rec: ScenarioRecord,
+        *,
+        new_state: ScenarioState,
+        now: datetime,
+    ) -> str | None:
+        """:meth:`_cooldown_until_for` 결과를 만료맵·앵커맵에 함께 각인하고 until 을 반환한다.
+
+        앵커를 **같이 영속**하는 이유: 구 ``_fresh_evidence_bypasses_cooldown`` 은 시작 시각을
+        ``until - _cooldown_hours_for(incoming.style)`` 로 역산했는데, 이때 쓰이는 style 은 각인한
+        레코드가 아니라 **재적재를 시도하는 레코드**의 것이다. DAY(6h)/SWING(24h) 이 섞이면 기준선이
+        최대 18h 어긋나 쿨다운이 무력화되거나(SWING 이 DAY 각인을 지나침) 새 증거를 부당하게 막는다.
+        env 값을 중간에 바꿔도 같은 드리프트가 난다. 실제 각인 시각을 적어두면 역산 자체가 사라진다.
+        """
+        until = self._cooldown_until_for(rec, new_state=new_state, now=now)
+        if until is None:
+            return None
+        key = _cooldown_key(rec.symbol, rec.playbook)
+        cooldowns[key] = until
+        anchors[key] = (
+            (_parse_iso(rec.expires_at) or now)
+            if new_state is ScenarioState.EXPIRED
+            else now
+        ).isoformat()
+        return until
 
     def _compute_expires(self, created: datetime, style: str | None) -> str:
         hours = self._ttl_by_style.get((style or "").upper(), self._default_ttl_hours)
@@ -1071,13 +1164,25 @@ class ScenarioQueueStore:
         self,
         record: ScenarioRecord,
         cooldown_until: str,
+        cooldown_anchor: str | None = None,
     ) -> bool:
-        """Return whether a PIT revision postdates the evidence that created a cooldown."""
+        """이 후보의 PIT 증거가 쿨다운을 만든 사건보다 **뒤**인가(= 새 분석이므로 재적재 허용).
+
+        쿨다운은 "같은 증거의 churn"만 막는다 — 같은 세션에서 스캔이 새 좌표를 내면 그것은 새 증거이고,
+        익일 프리마켓 스캔은 당연히 새 증거다. 둘 다 이 판정으로 통과한다.
+
+        기준선(``cooldown_anchor``) = ``_stamp_cooldown`` 이 각인한 **실제 사건 시각**. 각인 없는 구
+        레코드만 ``until - _cooldown_hours_for(record.style)`` 로 역산하는데, 이 역산은 각인한 레코드가
+        아니라 **재적재를 시도하는 레코드**의 style 을 쓰므로 DAY(6h)/SWING(24h) 혼재 시 최대 18h
+        어긋난다(그래서 앵커를 영속시켰다). 증거·만료가 파싱 불가면 보수적으로 차단 유지.
+        """
         evidence_at = _record_evidence_at(record)
         until = _parse_iso(cooldown_until)
         if evidence_at is None or until is None:
             return False
-        started_at = until - timedelta(hours=self._cooldown_hours_for(record.style))
+        started_at = _parse_iso(cooldown_anchor) if cooldown_anchor else None
+        if started_at is None:
+            started_at = until - timedelta(hours=self._cooldown_hours_for(record.style))
         return evidence_at > started_at
 
     def reconcile_candidate_hypotheses(
@@ -1111,6 +1216,7 @@ class ScenarioQueueStore:
         with self._guard():
             data = self._read()
             cooldowns = self._prune_cooldowns(data.cooldowns, now)
+            anchors = dict(data.cooldown_anchors)
             survivors: list[ScenarioRecord] = []
             removed = 0
             for rec in data.records:
@@ -1141,16 +1247,14 @@ class ScenarioQueueStore:
                             continue
                 if rec.state in _PRE_POSITION and is_expired(rec.expires_at, now):
                     removed += 1
-                    cd_hours = self._cooldown_hours_for(rec.style)
-                    expired_at = _parse_iso(rec.expires_at)
-                    if cd_hours > 0 and expired_at is not None:
-                        until = expired_at + timedelta(hours=cd_hours)
-                        if until > now:
-                            cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = until.isoformat()
+                    self._stamp_cooldown(
+                        cooldowns, anchors, rec,
+                        new_state=ScenarioState.EXPIRED, now=now,
+                    )
                     continue
                 survivors.append(rec)
             if removed or survivors != data.records or cooldowns != data.cooldowns:
-                self._write(survivors, self._prune_cooldowns(cooldowns, now))
+                self._write(survivors, self._prune_cooldowns(cooldowns, now), anchors)
             return removed
 
     # ── enqueue (C게이트 승계 — 주문 0) ─────────────────────────────────────────
@@ -1278,13 +1382,15 @@ class ScenarioQueueStore:
                 return None
             # 쿨다운은 같은 증거의 churn 만 막는다. 이후 PIT revision 은 새 분석이므로 허용한다.
             if key in cooldowns:
-                if self._fresh_evidence_bypasses_cooldown(record, cooldowns[key]):
+                _anchor = data.cooldown_anchors.get(key)
+                if self._fresh_evidence_bypasses_cooldown(record, cooldowns[key], _anchor):
                     cooldowns.pop(key, None)
                 else:
                     log.info(
                         "scenario_enqueue_cooldown_skip",
                         extra={"symbol": record.symbol, "playbook": record.playbook,
-                               "cooldown_until": cooldowns[key]},
+                               "cooldown_until": cooldowns[key],
+                               "cooldown_anchor": _anchor},
                     )
                     return None
             # 신규 — 수명 필드 부여(C6 expires 산정).
@@ -1321,6 +1427,7 @@ class ScenarioQueueStore:
         with self._guard():
             data = self._read()
             cooldowns = self._prune_cooldowns(data.cooldowns, now)
+            anchors = dict(data.cooldown_anchors)
             survivors: list[ScenarioRecord] = []
             new_cooldowns: dict[str, str] = {}
             for rec in data.records:
@@ -1342,20 +1449,14 @@ class ScenarioQueueStore:
                 if new_state in _TERMINAL:
                     # 쿨다운 기록: advance 는 D1/D2 후 EXPIRED 만 생성한다(ABORTED=invalidation veto·
                     # MANAGED=handoff_to_manage 소유). ABORTED 조건은 방어적으로 유지(직접 호출 대비).
-                    _cd = self._cooldown_hours_for(rec.style)
-                    if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED) and _cd > 0:
-                        cooldown_base = now
-                        if new_state is ScenarioState.EXPIRED:
-                            cooldown_base = _parse_iso(rec.expires_at) or now
-                        cooldown_until = cooldown_base + timedelta(hours=_cd)
-                        if cooldown_until > now:
-                            new_cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = (
-                                cooldown_until.isoformat()
-                            )
+                    if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED):
+                        self._stamp_cooldown(
+                            new_cooldowns, anchors, rec, new_state=new_state, now=now,
+                        )
                     continue  # terminal evict
                 survivors.append(rec2)
             merged = {**cooldowns, **new_cooldowns}
-            self._write(survivors, self._prune_cooldowns(merged, now))
+            self._write(survivors, self._prune_cooldowns(merged, now), anchors)
         return transitions
 
     def advance_retest(
@@ -1383,6 +1484,7 @@ class ScenarioQueueStore:
         transitions: list[ScenarioTransition] = []
         with self._guard():
             data = self._read()
+            anchors = dict(data.cooldown_anchors)
             survivors: list[ScenarioRecord] = []
             new_cooldowns: dict[str, str] = {}
             changed = False
@@ -1433,18 +1535,17 @@ class ScenarioQueueStore:
                 if new_state in _TERMINAL:
                     # A-4: RETEST_ARMED → ABORTED(종가확정 하방 무효화). terminal 은 write-back 안 함
                     # (_read 가 terminal 을 evict 하지 않으므로 미기록 = evict) + 쿨다운(재적재 churn 방지).
-                    _cd = self._cooldown_hours_for(rec.style)
-                    if _cd > 0:
-                        new_cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = (
-                            now + timedelta(hours=_cd)
-                        ).isoformat()
+                    self._stamp_cooldown(
+                        new_cooldowns, anchors, rec, new_state=new_state, now=now,
+                    )
                     continue
-                survivors.append(rec.with_state(
-                    new_state, at=now.isoformat(), reason=reason
+                survivors.append(_stamp_first_touch(
+                    rec.with_state(new_state, at=now.isoformat(), reason=reason),
+                    new_state, now.isoformat(),
                 ))
             if changed:
                 merged = {**self._prune_cooldowns(data.cooldowns, now), **new_cooldowns}
-                self._write(survivors, self._prune_cooldowns(merged, now))
+                self._write(survivors, self._prune_cooldowns(merged, now), anchors)
         return transitions
 
     def advance_band(
@@ -1484,6 +1585,7 @@ class ScenarioQueueStore:
             data = self._read()
             changed = False
             cooldowns = self._prune_cooldowns(data.cooldowns, now)
+            anchors = dict(data.cooldown_anchors)
             survivors: list[ScenarioRecord] = []
             for rec in data.records:
                 # EB-6: TRIGGERED 도 invalidation/price_stop ABORT 대상(immortal-TRIGGERED 차단).
@@ -1498,6 +1600,8 @@ class ScenarioQueueStore:
                     mark = mark_fn(rec.symbol)
                 except Exception:
                     mark = None
+                # DK-18 S3: 국면 가드는 레코드당 1회 산출해 무효화 평가·밴드 판정이 **같은 값**을 본다.
+                guard = scenario_phase_guard(rec)
                 inv = False
                 # DK-18 S2-①: 발화한 무효화 토큰(관측 전용). None = 미확인(주입 fn 은 bool 만 준다) —
                 # 빈 튜플("평가했고 발화 0")과 구분해 날조하지 않는다.
@@ -1508,12 +1612,16 @@ class ScenarioQueueStore:
                     except Exception:
                         inv = False
                 elif use_scenario_invalidation:
-                    # bool 래퍼(scenario_invalidation_hit) 대신 report 를 직접 받는다 — 같은 SSOT·같은
-                    # 판정(`.invalidated`)이고 어떤 토큰이 발화했는지만 추가로 보존한다.
+                    # report 를 직접 받는다 — `.invalidated` 판정은 동일하고 어떤 토큰이 발화했는지만
+                    # 추가로 보존한다. trigger_ref 는 evaluator 가 scenario_trigger_ref 로 해소한다.
                     from trade.entry.watch.invalidation import evaluate_scenario_invalidation
 
                     try:
-                        _report = evaluate_scenario_invalidation(rec, price=mark)
+                        _report = evaluate_scenario_invalidation(
+                            rec,
+                            price=mark,
+                            suppressed_conditions=guard.suppressed_conditions,
+                        )
                         inv = _report.invalidated
                         inv_fired = _report.fired
                     except Exception:
@@ -1521,7 +1629,8 @@ class ScenarioQueueStore:
                 # TRIGGERED: abort/price_stop only (FORCE 재발화·IN_BAND 재진입 금지)
                 if rec.state is ScenarioState.TRIGGERED:
                     if inv or (
-                        mark is not None
+                        guard.stop_breach_aborts
+                        and mark is not None
                         and math.isfinite(mark)
                         and mark <= rec.stop
                     ):
@@ -1532,14 +1641,9 @@ class ScenarioQueueStore:
                         survivors.append(rec)
                         continue
                     at = now.isoformat()
-                    _cd = self._cooldown_hours_for(rec.style)
-                    _cd_until: str | None = None
-                    if _cd > 0:
-                        _cd_until = (now + timedelta(hours=_cd)).isoformat()
-                        cooldowns = {
-                            **cooldowns,
-                            _cooldown_key(rec.symbol, rec.playbook): _cd_until,
-                        }
+                    _cd_until = self._stamp_cooldown(
+                        cooldowns, anchors, rec, new_state=new_state, now=now,
+                    )
                     transitions.append(ScenarioTransition(
                         scenario_id=rec.scenario_id, symbol=rec.symbol,
                         from_state=rec.state, to_state=new_state, reason=reason,
@@ -1607,20 +1711,16 @@ class ScenarioQueueStore:
                     force_at_edge=edge,
                     wait_features=wait_features,
                     wait_policy=wait_policy,
+                    phase_guard=guard,
                 )
                 if new_state is None or new_state == rec.state:
                     survivors.append(rec)
                     continue
                 at = now.isoformat()
                 if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED):
-                    _cd = self._cooldown_hours_for(rec.style)
-                    _cd_until = None
-                    if _cd > 0:
-                        _cd_until = (now + timedelta(hours=_cd)).isoformat()
-                        cooldowns = {
-                            **cooldowns,
-                            _cooldown_key(rec.symbol, rec.playbook): _cd_until,
-                        }
+                    _cd_until = self._stamp_cooldown(
+                        cooldowns, anchors, rec, new_state=new_state, now=now,
+                    )
                     transitions.append(ScenarioTransition(
                         scenario_id=rec.scenario_id, symbol=rec.symbol,
                         from_state=rec.state, to_state=new_state, reason=reason,
@@ -1633,7 +1733,9 @@ class ScenarioQueueStore:
                         ))
                     changed = True
                     continue  # terminal evict
-                survivors.append(rec.with_state(new_state, at=at, reason=reason))
+                survivors.append(_stamp_first_touch(
+                    rec.with_state(new_state, at=at, reason=reason), new_state, at,
+                ))
                 transitions.append(ScenarioTransition(
                     scenario_id=rec.scenario_id, symbol=rec.symbol,
                     from_state=rec.state, to_state=new_state, reason=reason,
@@ -1646,7 +1748,7 @@ class ScenarioQueueStore:
                     ))
                 changed = True
             if changed:
-                self._write(survivors, cooldowns)
+                self._write(survivors, cooldowns, anchors)
         # 관측 배출은 큐 락 **밖**에서(파일 I/O 를 스토어 락 안으로 끌고 들어오지 않는다).
         if transition_sink is not None and band_records:
             try:
@@ -1726,7 +1828,9 @@ class ScenarioQueueStore:
             if rec.state is ScenarioState.TRIGGERED:
                 return rec  # idempotent — 이미 발주 후보(디스크 미변경)
             # WATCH/APPROACH/IN_BAND → TRIGGERED (with_state 가 전이표로 강제).
-            rec2 = rec.with_state(ScenarioState.TRIGGERED, at=at)
+            rec2 = _stamp_first_touch(
+                rec.with_state(ScenarioState.TRIGGERED, at=at), ScenarioState.TRIGGERED, at,
+            )
             data.records[idx] = rec2
             _now = _parse_iso(at)
             self._write(
@@ -1783,15 +1887,11 @@ class ScenarioQueueStore:
             _require_transition(rec.state, ScenarioState.ABORTED)
             survivors = [r for j, r in enumerate(data.records) if j != idx]
             cooldowns = self._prune_cooldowns(data.cooldowns, now)
-            _cd = self._cooldown_hours_for(rec.style)
-            if _cd > 0:
-                cooldowns = {
-                    **cooldowns,
-                    _cooldown_key(rec.symbol, rec.playbook): (
-                        now + timedelta(hours=_cd)
-                    ).isoformat(),
-                }
-            self._write(survivors, cooldowns)
+            anchors = dict(data.cooldown_anchors)
+            self._stamp_cooldown(
+                cooldowns, anchors, rec, new_state=ScenarioState.ABORTED, now=now,
+            )
+            self._write(survivors, cooldowns, anchors)
             return ScenarioTransition(
                 scenario_id=rec.scenario_id, symbol=rec.symbol,
                 from_state=rec.state, to_state=ScenarioState.ABORTED,
@@ -1910,15 +2010,11 @@ class ScenarioQueueStore:
                 return None
             survivors = [r for j, r in enumerate(data.records) if j != idx]
             cooldowns = self._prune_cooldowns(data.cooldowns, now)
-            _cd = self._cooldown_hours_for(rec.style)
-            if _cd > 0:
-                cooldowns = {
-                    **cooldowns,
-                    _cooldown_key(rec.symbol, rec.playbook): (
-                        now + timedelta(hours=_cd)
-                    ).isoformat(),
-                }
-            self._write(survivors, cooldowns)
+            anchors = dict(data.cooldown_anchors)
+            self._stamp_cooldown(
+                cooldowns, anchors, rec, new_state=ScenarioState.ABORTED, now=now,
+            )
+            self._write(survivors, cooldowns, anchors)
             log.info(
                 "scenario_preentry_abort",
                 extra={
@@ -1944,10 +2040,17 @@ class ScenarioQueueStore:
         *,
         now: datetime,
         enabled: bool = True,
+        transition_sink: Callable[[Sequence[BandTransitionRecord]], None] | None = None,
     ) -> list[ScenarioTransition]:
         """P-RS-3: pre-position 전수 1-pass 재작성/ABORT. ``snapshot_fn(rec, mark)`` → PatternReevalSnapshot|None.
 
         발주 0. fail-soft per record. transitions 는 ABORT 만(REWRITE 는 좌표 갱신·전이 아님).
+
+        DK-18 S3-6: ``transition_sink`` 는 ``advance_band`` 와 **같은 계약·같은 레코드 형상**
+        (:class:`BandTransitionRecord`)이다. 리로더는 이 패스를 밴드 패스 **앞**에서 돌리므로,
+        여기서 ABORT 된 레코드는 밴드 원장에 아예 도달하지 않는다 — 2026-09-03 에 실제로 ABORT 의
+        다수(48/103)가 이 경로였는데 원장이 밴드 쪽만 봐서 "밴드 전이 0건"으로 보였다. 두 경로가 한
+        원장을 공유해야 사유별 분해가 성립한다. sink 는 던지지 않는 계약이며 예외는 여기서 삼킨다.
         """
         if not enabled:
             return []
@@ -1957,6 +2060,7 @@ class ScenarioQueueStore:
         )
 
         transitions: list[ScenarioTransition] = []
+        band_records: list[BandTransitionRecord] = []
         # snapshot of ids first — rewrite/abort mutates store
         try:
             watching = [
@@ -1984,6 +2088,11 @@ class ScenarioQueueStore:
                     last_price=float(mark),
                     snapshot=snap,  # type: ignore[arg-type]
                     enabled=True,
+                    # DK-18 S3: 밴드 패스와 **같은 국면 판정 SSOT**. 이 3축을 넘기지 않으면 돌파 셋업의
+                    # 정상 대기(가격 < 스톱)가 이 경로에서 손절로 오독된다(2026-09-03 breakout 48건).
+                    archetype=rec.archetype.value,
+                    current_state=rec.state.value,
+                    first_touch_at=rec.first_touch_at,
                 )
             except Exception:
                 continue
@@ -1995,6 +2104,20 @@ class ScenarioQueueStore:
                     tr = self.abort_preentry(rec.scenario_id, now=now, reason=d.reason)
                     if tr is not None:
                         transitions.append(tr)
+                        if transition_sink is not None:
+                            band_records.append(_build_band_transition_record(
+                                rec,
+                                mark=float(mark),
+                                new_state=ScenarioState.ABORTED,
+                                reason=d.reason,
+                                at=tr.at,
+                                # abort_preentry 와 **같은 SSOT** 로 각인값을 재계산(이원화 0).
+                                cooldown_until=self._cooldown_until_for(
+                                    rec, new_state=ScenarioState.ABORTED, now=now,
+                                ),
+                                # 이 경로는 토큰 무효화가 아니라 좌표·구조 재판정이라 발화 토큰이 없다.
+                                invalidation_fired=(),
+                            ))
                 elif d.action is PreEntryAction.REWRITE:
                     self.rewrite_preentry(
                         rec.scenario_id,
@@ -2011,6 +2134,12 @@ class ScenarioQueueStore:
                     exc_info=True,
                 )
                 continue
+        # 관측 배출은 레코드 루프 밖에서 1회(무전이 패스의 I/O 는 0 — advance_band 와 동형 계약).
+        if transition_sink is not None and band_records:
+            try:
+                transition_sink(band_records)
+            except Exception:  # 관측 실패가 진입 평가·큐 전진을 절대 막지 않는다(원칙 D)
+                log.warning("preentry_transition_sink_failed", exc_info=True)
         return transitions
 
     # ── crash 재로드 파티션 ─────────────────────────────────────────────────────
@@ -2170,6 +2299,35 @@ def _advance(
     return rec.state, None
 
 
+def scenario_phase_guard(rec: ScenarioRecord) -> SetupPhaseGuard:
+    """DK-18 S3: ScenarioRecord → :class:`SetupPhaseGuard` (밴드·pre-entry·리테스트 공통 진입점).
+
+    레코드가 가진 3개 축(archetype·현재 상태·첫 경유 시각)을 순수 판정기에 넘기는 얇은 어댑터다.
+    이원화 방지: 국면 판정을 하는 코드는 이 함수 하나만 부른다.
+    """
+    return evaluate_setup_phase_guard(
+        archetype=rec.archetype.value,
+        current_state=rec.state.value,
+        first_touch_at=rec.first_touch_at,
+    )
+
+
+def _stamp_first_touch(
+    rec: ScenarioRecord, new_state: ScenarioState, at: str
+) -> ScenarioRecord:
+    """DK-18 S3: 트리거 **첫 충족** 시각 각인(write-once). 각인 조건은 archetype 이 정한다.
+
+    ``touch_states_for`` 가 SSOT — 돌파·되찾기는 TRIGGERED/RETEST_ARMED 만, 눌림은 IN_BAND 부터.
+    돌파의 IN_BAND 는 "트리거 **아래**에서 무장"이라 아직 충족이 아니다(band_advance 모듈 docstring).
+    이미 각인돼 있으면 불변(첫 시각이 국면 경계이므로 갱신하면 경계가 뒤로 밀린다).
+    """
+    if rec.first_touch_at is not None:
+        return rec
+    if new_state.value not in touch_states_for(rec.archetype.value):
+        return rec
+    return replace(rec, first_touch_at=at)
+
+
 def _band_advance(
     rec: ScenarioRecord,
     mark: float | None,
@@ -2178,13 +2336,16 @@ def _band_advance(
     force_at_edge: bool = True,
     wait_features: dict | None = None,
     wait_policy: object | None = None,
+    phase_guard: SetupPhaseGuard | None = None,
 ) -> tuple[ScenarioState | None, str | None]:
     """EB-2/EB-3 Band 1-pass(순수 래퍼) — decide_band_advance → 큐 상태.
 
     entry1/entry1_best = leg1 band(worst/best). 반환 (new_state|None, reason).
     FORCE/LOOSE_FILL → TRIGGERED · ENTER_BAND → IN_BAND · ABORT → ABORTED.
+    ``phase_guard`` 미주입 = 레코드에서 직접 산출(DK-18 S3 SSOT).
     """
     band = rec.leg1_band()
+    guard = phase_guard if phase_guard is not None else scenario_phase_guard(rec)
     action, reason = decide_band_advance(
         current_state=rec.state.value,
         mark=mark,
@@ -2195,6 +2356,7 @@ def _band_advance(
         force_at_edge=force_at_edge,
         wait_features=wait_features,
         wait_policy=wait_policy,
+        phase_guard=guard,
     )
     if action is BandAction.FORCE:
         return ScenarioState.TRIGGERED, reason or "force_at_edge"

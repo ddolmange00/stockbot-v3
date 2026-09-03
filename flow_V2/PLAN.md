@@ -255,7 +255,7 @@ runner 재기동, Shadow 진입·성과 수집과 주문 경로는 Phase 2의 �
   `KrxSupplyFlowProvider` 삭제)·시장 board(`krx_board_context` 폴백 삭제) → KIS `FHKST01010900`/
   `FHPTJ04040000` 단일 소스. KIS 자격증명 부재 = provider `None`·`blank_reasons` 사유(정직 실패 —
   폴백은 켜지는 순간이 위반이므로 죽은 안전망으로 두지 않는다). 소비처 0이 된 `krx_investor_flow`
-  모듈·테스트 삭제, `probe_krx_supply_short.py` 는 공매도 전용으로 축소.
+  모듈·테스트 삭제, `probe_krx_supply_short.py` 는 공매도 전용으로 축소(→ 2026-09-03 KRX MDC 폐기로 스크립트 삭제됨).
   **잔존(제거 불가·의도)** = 공매도 **잔고**(KIS 동등 TR 미발견·2026-08-02 재확인) · 일봉/유니버스/
   RS/팩터/breadth/섹터 수치축(KRX 가 1차·KIS 는 폴백이며 등락률·시총 프레임 대체 불가) · 그 경로의
   MDC 로그인(`krx_session`) · import 부작용 관리(runner·verdict_runner) · `probe_krx_auth.py`.
@@ -1906,8 +1906,14 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   ABORT 를 상방 트리거 셋업에서만 비적용(눌림은 유지 = 011070 교정 보존) ③쿨다운 앵커를 `_stamp_cooldown`
   한 헬퍼로 통일(band/retest/pre-entry/EXPIRED 4경로)하고 앵커를 `cooldown_anchors` 로 영속 —
   `_fresh_evidence_bypasses_cooldown` 의 style 역산 드리프트(DAY 6h/SWING 24h 혼재 시 최대 18h) 제거
-  ④RVOL `RvolBand.UNKNOWN` 신설(None·비유한·<=0 = 측정 불가) → activation 은 FAIL 이 아니라 NA+`soft_unmet`
-  (`entry_confirm` X-1 fail-open 정책과 정합) · 표본 적재는 실측만·dedup 은 실제 적재 후에만 소진
+  ④RVOL `RvolBand.UNKNOWN` 신설(None·비유한·<=0 = 측정 불가) → 밴드는 WEAK 가 아니라 UNKNOWN, outcome 은
+  FAIL('확인했고 미달')이 아니라 NA('확인 못함')로 **라벨만** 정직화하고 **차단 정책은 불변**(NA 도 PENDING) ·
+  표본 적재는 실측만·dedup 은 실제 적재 후에만 소진(개장 전 0 이 그날 유일 표본이 되던 것 = 157중 125개 0 →
+  p45=p65=0.0 → 임계 전건 floor 고정의 근본) · 매 발생 `activation_rvol_unavailable` 로그로 정책 재론의 분모 확보.
+  **비차단 전환은 실측으로 기각**: 진입은 세션 게이트를 지나는데 정규장 구간 rvol 결손은 11,484중 26건(0.23%)
+  이라 얻는 것이 사실상 0인 반면, `observe_scheduler.classify_tier` 가 `activated` 하나로 HOT 을 주어 개장 전
+  전 후보가 HOT 이 되고(적응형 폴 예산 붕괴) `test_null_indicator_feed_submits_no_order` 의 structural-0 가
+  activation 게이트에서 리스크 사이저로 옮겨간다. 재론 트리거 = 위 로그의 정규장 건수.
   ⑤빈 candidate_type → `rvol_band.UNCLASSIFIED_TYPE` 명시 라벨·ERROR→WARN(분류기의 빈 결과는 정직한
   결과라 `CANDIDATE_TYPES` 스키마 어휘는 불변) ⑥pre-entry ABORT 를 S2 `BandTransitionRecord` 원장에 통합.
   **실데이터 A/B 리플레이**(`KR_PREMARKET_2026-09-03` 173후보→154시나리오, capture_price 마크):
@@ -2053,7 +2059,7 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   연속실패 breaker·로그인 실패 시 None. **신선도 한계선 신설**(supply 6일·short 12일 초과 시 미발화):
   이 신호들이 `SCREENER_SUPPLY_LEADER`→T05_SUPPORT·`SCREENER_SHORT_SQUEEZE_SETUP`→T01_OPEN_UPSIDE
   로 **진입 기하를 고르기** 때문(as-of 태그는 사후 측정용이지 사전 차단이 아니었다). 근거 = 실측
-  지연 수급 T+1·공매도 T+6(`scripts/probe_krx_supply_short.py`) + 국내 연휴 상한. prior 이며 ASOF
+  지연 수급 T+1·공매도 T+6(구 probe 스크립트(2026-09-03 삭제)) + 국내 연휴 상한. prior 이며 ASOF
   태그 누적으로 재교정 대상. 적대검수 F1(빈 응답이 성공 경로 → breaker 무력화+일 캐시 오염 —
   verdict_runner 와 동일 결함 클래스)·F2(short 창 부족으로 lookback 조용한 폴백)·F4(게이트 fail-open
   무음) 봉합. **잔여 = 라이브 실발화 검증**(다음 daily 스캔에서 SUPPLY/SHORT 태그 확인)

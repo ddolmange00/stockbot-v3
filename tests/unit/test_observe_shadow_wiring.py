@@ -53,6 +53,9 @@ from .test_shadow_approval import (
 from .test_shadow_approval import (
     _record as _approval_record,
 )
+from .test_shadow_approval import (
+    _row as _approval_row,
+)
 from .test_shadow_lifecycle import _cand_with_lineage
 
 NOW = "2026-05-29T06:00:00+00:00"
@@ -187,8 +190,10 @@ def test_shadow_approval_claim_commits_only_after_book_establishes_exposure(tmp_
 
 def test_committed_comparison_scenario_cannot_reenter_after_close(tmp_path):
     state_root = tmp_path / "state"
+    # LLM 이 실제로 선택한 매니페스트여야 DETERMINISTIC_BASELINE 이 독립 비교 팔로 발행된다
+    # (기권일에는 baseline ≡ 운영 선택이라 팔이 붕괴한다 — 중복 계상 방지).
     manifest = build_approved_shadow_manifest(
-        _approval_plan(),
+        _approval_plan(_approval_row()),
         records=[_approval_record()], evaluations=[_approval_evaluation()], now=_APPROVAL_NOW,
     )
     write_json(shadow_approval_manifest_path(state_root), manifest)
@@ -508,7 +513,9 @@ def test_observe_once_e2e_entry_then_exit_round_trip(tmp_path):
 
 
 def test_observe_once_runs_abstained_baseline_and_not_selected_with_independent_books(tmp_path):
-    """LLM 기권일에도 두 비교 book은 같은 dry-run/snapshot으로 진입하고 서로 claim·자본을 공유하지 않는다."""
+    """LLM 기권일: 운영 book 이 결정론 fallback 을 집행하고, **그 선택이 곧 DETERMINISTIC_BASELINE**
+    이다. 두 비교 팔은 발행되지 않으므로(arm_identity_collapsed) 같은 거래를 두 번 계상하지 않는다 —
+    구현 전에는 baseline 팔이 운영 fallback 의 상위집합으로 따로 발행돼 n=1 이 n=2 로 보였다."""
     candidate = _cand_with_lineage()
     manifest = build_approved_shadow_manifest(
         _approval_plan(stance="RISK_OFF"),
@@ -549,17 +556,23 @@ def test_observe_once_runs_abstained_baseline_and_not_selected_with_independent_
         )
 
     assert report.orders_submitted == 0
-    assert not selected_book.has_symbol("005930")
-    assert all(item.book.has_symbol("005930") for item in comparison)
+    assert selected_book.has_symbol("005930")           # 결정론 fallback 이 운영 선택
+    assert not comparison[0].book.has_symbol("005930")  # BASELINE ≡ 운영 선택(중복 계상 금지)
+    assert not comparison[1].book.has_symbol("005930")  # ELIGIBLE_NOT_SELECTED = 여집합 공집합
     assert comparison[0].book._book_path != comparison[1].book._book_path
-    for item in comparison:
-        events = _events(item.book._book_path.parent)
-        entry = next(event for event in events if event["event_type"] == "ENTRY_SNAPSHOT")
-        assert entry["payload"]["feature_snapshot"]["llm_selection"]["cohort"] == item.arm.value
-        assert item.book._book_path.exists()
+    collapsed = manifest["comparison"]["arms"]["DETERMINISTIC_BASELINE"]
+    assert collapsed["active"] is False
+    assert collapsed["inactive_reason"] == "IDENTICAL_TO_OPERATIONAL_SELECTION"
+    selected_entry = next(
+        event for event in _events(selected_book._book_path.parent)
+        if event["event_type"] == "ENTRY_SNAPSHOT"
+    )
+    assert selected_entry["payload"]["feature_snapshot"]["llm_selection"]["cohort"] == (
+        "DETERMINISTIC_FALLBACK"
+    )
 
     restarted = ShadowBook(
-        comparison[0].book._book_path.parent,
+        selected_book._book_path.parent,
         run_id=f"{rt.run_id}-restart",
         max_stop_pct_day=0.49,
         max_stop_pct_swing=0.49,
@@ -633,17 +646,30 @@ def test_observe_once_shadow_failure_does_not_kill_pass(tmp_path):
 
 
 # ============================================================ (D) D0-S4 live rvol → would_trigger parity
-def test_finite_or_zero():
-    from trade.infra.runtime.observe_loop import _finite_or_zero
-    assert _finite_or_zero(None) == 0.0
-    assert _finite_or_zero(float("nan")) == 0.0
-    assert _finite_or_zero(float("inf")) == 0.0
-    assert _finite_or_zero(2.5) == 2.5
+def test_activation_receives_raw_optional_rvol():
+    """DK-18 S3: observe 는 activation 에 RAW Optional 을 넘긴다(0.0 강등 헬퍼는 소비자 0으로 제거).
+
+    측정 불가(None)는 ``RvolBand.UNKNOWN`` 으로 정직 표기되고 hard block 이 아니라 soft 로 남는다 —
+    '생산자 없음'을 '거래량이 약함'으로 오판하던 경로의 회귀 락.
+    """
+    import trade.infra.runtime.observe_loop as _ol
+    from trade.entry.activation.rvol_band import RvolBandClassifier
+
+    assert not hasattr(_ol, "_finite_or_zero")
+    band = RvolBandClassifier.__dict__["_measurable"].__func__
+    assert band(None) is None
+    assert band(0.0) is None
+    assert band(float("nan")) is None
+    assert band(2.5) == 2.5
 
 
 def test_rvol_gated_candidate_unmet_without_producer(tmp_path):
-    """rvol_confirm 후보: default(NullIndicatorFeed) → rvol None → activation 미충족 → would_trigger False
-    (pre-S4 byte-identical)."""
+    """rvol_confirm 후보: default(NullIndicatorFeed) → rvol None → activation 미충족 → would_trigger False.
+
+    DK-18 S3: **게이트는 불변**이고 라벨만 정직해졌다 — 밴드는 WEAK 가 아니라 UNKNOWN, outcome 은 FAIL
+    ('확인했고 미달')이 아니라 NA('확인 못함')다. NA 도 PENDING 을 유지하므로 structural-0 는 그대로다.
+    비차단 전환은 실측(정규장 결손 0.23%) 대비 비용이 커서 기각했다 — activation_engine 모듈 docstring.
+    """
     price = [_PRICE_HI]
     rt, http = _runtime(tmp_path, price)
     with http:
@@ -654,6 +680,7 @@ def test_rvol_gated_candidate_unmet_without_producer(tmp_path):
     ev = report.entry_evals["000660"]
     assert ev.would_trigger is False
     assert "rvol_confirm" in ev.unmet
+    assert ev.rvol_unavailable is True   # 미측정 사실이 기존 관측 채널로 집계된다(정책 재론의 분모)
 
 
 def test_live_rvol_enables_would_trigger(tmp_path):
@@ -688,15 +715,19 @@ def test_weak_rvol_stays_unmet(tmp_path):
 
 def test_shadow_enters_only_with_live_rvol(tmp_path):
     """E2E 게이트 증명: rvol_confirm 후보 + shadow_book — Null이면 진입 0, 라이브 rvol이면 반사실 진입.
-    (= D0-S4가 'shadow가 실제 trade를 생성'을 가능케 한다는 실증)."""
+    (= D0-S4가 'shadow가 실제 trade를 생성'을 가능케 한다는 실증)
+
+    DK-18 S3 회귀 락: ①의 진입 0 은 **UNKNOWN 밴드가 NA 로 PENDING 을 유지**하기 때문이며(라벨은
+    정직해졌고 게이트는 불변), 그 사실이 ``rvol_unavailable`` 로 집계된다."""
     cand = _cand(activation_required=("rvol_confirm",))
-    # ① Null producer → would_trigger False → shadow 진입 0
+    # ① Null producer → UNKNOWN → NA → would_trigger False → shadow 진입 0
     rt1, http1 = _runtime(tmp_path / "null", [_PRICE_HI])
     with http1:
         obs1 = build_observe_runtime(rt1)
         book1 = ShadowBook(rt1.partition.log_dir, run_id=rt1.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
-        observe_once(rt1, obs1, candidates=[cand], shadow_book=book1, now=_NOW)
+        rep1 = observe_once(rt1, obs1, candidates=[cand], shadow_book=book1, now=_NOW)
     assert book1.positions == {}
+    assert rep1.entry_evals["000660"].rvol_unavailable is True
     # ② 라이브 rvol → would_trigger True → 반사실 진입 발생
     rt2, http2 = _runtime(tmp_path / "live", [_PRICE_HI])
     with http2:

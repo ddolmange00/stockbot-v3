@@ -11,6 +11,7 @@ import math
 from dataclasses import dataclass
 from enum import StrEnum
 
+from trade.entry.band_advance import evaluate_setup_phase_guard
 from trade.manage.pattern_reeval import PatternReevalSnapshot
 
 __all__ = [
@@ -51,12 +52,21 @@ def decide_preentry_rescenario(
     last_price: float,
     snapshot: PatternReevalSnapshot | None,
     enabled: bool = True,
+    archetype: str | None = None,
+    current_state: str = "WATCH",
+    first_touch_at: str | None = None,
 ) -> PreEntryDecision:
     """pre-position 시나리오 1건 재판정.
 
-    - ABORT: 패턴/구조 붕괴(bearish_risk) 또는 price < stop
+    - ABORT: 패턴/구조 붕괴(bearish_risk) 또는 (셋업 국면 가드를 통과한) price < stop
     - REWRITE: support 로 stop 상향( entry1 미만) · pattern_target 로 target 상향
     - entry1 은 추격 방지를 위해 변경하지 않음
+
+    DK-18 S3 — ``archetype``/``current_state``/``first_touch_at`` 은 :func:`~trade.entry.band_advance.
+    evaluate_setup_phase_guard` 입력(밴드 패스와 **같은 판정 SSOT**). 돌파·되찾기 셋업이 아직 트리거를
+    넘지 않았으면(pre-touch) ``price < stop`` 은 손절이 아니라 정상 대기 상태다 — 2026-09-03 프리마켓
+    리플레이에서 이 경로 하나가 breakout 48건을 첫 마크에 ABORT 시켰다. ``archetype=None``(미상) 은
+    기존 거동(항상 적용) — 국면을 모르는 호출부에서 보호를 조용히 약화시키지 않는다.
     """
     if not enabled:
         return PreEntryDecision(PreEntryAction.HOLD, reason="preentry_inert")
@@ -71,7 +81,12 @@ def decide_preentry_rescenario(
     ):
         return PreEntryDecision(PreEntryAction.HOLD, reason="bad_geometry")
 
-    if last_price < stop:
+    guard = evaluate_setup_phase_guard(
+        archetype=archetype,
+        current_state=current_state,
+        first_touch_at=first_touch_at,
+    )
+    if guard.stop_breach_aborts and last_price < stop:
         return PreEntryDecision(PreEntryAction.ABORT, reason="price_below_scenario_stop")
 
     if snapshot is None:
