@@ -152,12 +152,17 @@ def test_pre_event_advice_uses_prediction_skew_and_never_invents_direction():
 
 
 # ── 글루: 영속 + 판정 원장 ────────────────────────────────────────────────────
-def _glue_env(tmp_path, *, with_market_context=True):
+def _glue_env(tmp_path, *, with_market_context=True, legacy_top_level=False):
     observe = tmp_path / "observe"
     (observe / "candidates").mkdir(parents=True)
     surface = {"macro_release_analysis": {"upcoming": _upcoming()}}
     if with_market_context:
-        surface["market_context"] = _mc()
+        # 프로덕션 중첩(surface_export build_candidates_section) — 실사고 2026-09-03: 픽스처가 최상위만 재현해
+        # 러너의 잘못된 키 경로를 못 잡았다. 기본은 실배치, legacy_top_level 은 구 배치 호환 회귀 락.
+        if legacy_top_level:
+            surface["market_context"] = _mc()
+        else:
+            surface["candidates"] = {"market_context": _mc()}
     write_json(observe / "surface_snapshot.json", surface)
     write_json(observe / "candidates" / "KR_PREMARKET_2026-09-02.json", _cand_doc())
     settings = Settings({
@@ -187,10 +192,19 @@ def test_runner_persists_plan_and_registers_judgment_once(tmp_path):
     assert len(rows2) == 1
 
 
+def test_runner_reads_legacy_top_level_market_context(tmp_path):
+    settings, _ = _glue_env(tmp_path, legacy_top_level=True)
+    plan = run_regime_plan(settings, now=datetime(2026, 9, 3, 0, 30, tzinfo=UTC))
+    assert plan["status"] == "OK" and plan["regime"]["trend_state"] == "bull"
+
+
 def test_runner_degraded_plan_does_not_register_judgment(tmp_path):
     settings, out_dir = _glue_env(tmp_path, with_market_context=False)
     plan = run_regime_plan(settings, now=datetime(2026, 9, 3, 0, 30, tzinfo=UTC))
     assert plan["status"] == "DEGRADED_REGIME_UNKNOWN"
+    # 조용한 DEGRADED 금지 — 탐색한 두 경로를 실명으로 각인
+    assert "candidates.market_context" in (plan["regime"]["blank_reason"] or "")
+    assert "market_context" in (plan["regime"]["blank_reason"] or "")
     assert (out_dir / "regime_plan_2026-09-03.json").exists()  # 플랜은 정직 상태로 영속
     assert not (out_dir / "judgment_log.jsonl").exists()       # 판정 불가는 측정 원장에 안 실림
 
