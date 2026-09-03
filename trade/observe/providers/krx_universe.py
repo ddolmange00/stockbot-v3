@@ -12,15 +12,18 @@
 필드              소스                                        비고
 ===============  ==========================================  =========================
 market_cap_krw   ``kis_value_master.json`` ``market_cap_100m``  기준가x상장주수 파생(억원x1e8)
-close / volume   ``market_ohlcv_history/KR_<date>.json``       KIS 일봉 스윕 write-through
-turnover_krw     close x volume (**재계산**)                   마스터에 거래대금 필드 없음
+close / volume   ``market_ohlcv_history/KR_<date>.json``       Open API 벌크 · KIS 스윕 write-through
+turnover_krw     같은 파일의 **공식 ACC_TRDVAL**(v2 envelope)  없으면 close x volume 재계산
 shares           **부재 → NaN**                                밸류 스냅샷이 상장주수를 영속하지 않음
 ===============  ==========================================  =========================
 
 정직성 3가지(날조 금지):
 
-1. ``turnover_krw`` 는 KRX 공식 체결대금(Σ 체결가x수량)이 아니라 종가x거래량 근사다. 그래서
-   행마다 :attr:`UniverseRow.turnover_source` = ``bar_close_x_volume`` 을 각인한다.
+1. ``turnover_krw`` 는 그 날짜 캐시 파일이 **공식 체결대금**(KRX ``ACC_TRDVAL``)을 들고 있으면
+   그것을 쓰고(:attr:`UniverseRow.turnover_source` = ``krx_official_acc_trdval``), 없으면 종가x
+   거래량 근사로 채우고 ``bar_close_x_volume`` 을 각인한다. 재계산은 **상향 편향**이 있다
+   (2026-09-03 실측 중앙 +0.29% — 체결가 평균 대신 종가를 쓰기 때문 · 유동성 임계 근처 5~8종목이
+   그 차이로 통과/탈락이 뒤집힌다). 계보는 행마다 남으므로 두 축이 조용히 섞이지 않는다.
 2. ``shares`` 는 NaN 이다 — 밸류 스냅샷(``KisValueRow``)에 상장주수가 없다. 시총/종가로
    역산하지 않는다(시총은 마스터 **기준가** 기준, 종가는 해당 세션 종가라 분모가 다르다).
 3. ``market_cap_krw`` 의 as-of 는 밸류 마스터 asof 이지 ``date`` 가 아니다 —
@@ -60,8 +63,10 @@ _MCAP_100M_TO_KRW = 100_000_000.0
 # 각 응답이 비면 cross-section 을 통째로 버리므로(부분 벤치마크 오염 방지) 분리 축을 보존한다.
 _SUBMARKET_ALIASES: dict[str, str] = {"KOSPI": "KOSPI", "KOSDAQ": "KOSDAQ"}
 
-# turnover 계보 라벨 — 공식 체결대금이 아니라 종가x거래량 재계산임을 행마다 각인한다.
-TURNOVER_SOURCE_BAR = "bar_close_x_volume"
+# turnover 계보 라벨(단일 SSOT — per-date 캐시 envelope 도 이 어휘를 쓴다).
+TURNOVER_SOURCE_BAR = "bar_close_x_volume"        # 종가x거래량 재계산(상향 편향·근사)
+TURNOVER_SOURCE_OFFICIAL = "krx_official_acc_trdval"  # KRX 공식 체결대금 Σ(체결가x수량)
+TURNOVER_SOURCE_ABSENT = "unavailable"            # 그 소스가 공식값을 주지 않았다
 
 
 @dataclass(frozen=True)
@@ -194,8 +199,10 @@ def fetch_kis_universe_rows(
         )
         return []
 
+    envelope = cache.envelope(date)
     out: list[UniverseRow] = []
     matched_bars = 0
+    official_turnover_rows = 0
     for code, row in snapshot.rows.items():
         if row.market != submarket:
             continue
@@ -209,7 +216,17 @@ def fetch_kis_universe_rows(
             if isinstance(row.market_cap_100m, int)
             else math.nan
         )
-        turnover = close * volume if _finite(close) and _finite(volume) else math.nan
+        # 공식 체결대금이 그 날짜 파일에 있으면 그것이 1차다(재계산은 상향 편향 — 모듈 docstring
+        # 정직성 ①). 시총은 계속 밸류 마스터 축을 쓴다: 공식 MKTCAP 은 파일에 보존만 하고
+        # universe 게이트의 분모를 갈아끼우지 않는다(축 교체는 측정 후 별도 슬라이스).
+        official_turnover, _official_cap = cache.official_values(date, code)
+        if _finite(official_turnover):
+            turnover = official_turnover
+            turnover_source = TURNOVER_SOURCE_OFFICIAL
+            official_turnover_rows += 1
+        else:
+            turnover = close * volume if _finite(close) and _finite(volume) else math.nan
+            turnover_source = TURNOVER_SOURCE_BAR
         out.append(
             UniverseRow(
                 ticker=code,
@@ -218,7 +235,7 @@ def fetch_kis_universe_rows(
                 turnover_krw=_to_float(turnover),
                 volume=_to_float(volume),
                 shares=math.nan,  # 밸류 스냅샷 미영속 — 역산 금지(분모 기준일이 다르다)
-                turnover_source=TURNOVER_SOURCE_BAR,
+                turnover_source=turnover_source,
             )
         )
     log.info(
@@ -230,7 +247,10 @@ def fetch_kis_universe_rows(
             "membership_as_of": snapshot.asof,
             "membership_rows": len(snapshot.rows),
             "matched_bar_tickers": matched_bars,
-            "turnover_source": TURNOVER_SOURCE_BAR,
+            "official_turnover_rows": official_turnover_rows,
+            "bar_turnover_rows": len(out) - official_turnover_rows,
+            "bars_source": envelope.source if envelope is not None else None,
+            "bars_price_basis": envelope.price_basis if envelope is not None else None,
         },
     )
     return out
@@ -285,7 +305,9 @@ def build_universe_fetch(
 __all__ = [
     "KR_MIN_MARKET_CAP_KRW",
     "KR_MIN_TURNOVER_KRW",
+    "TURNOVER_SOURCE_ABSENT",
     "TURNOVER_SOURCE_BAR",
+    "TURNOVER_SOURCE_OFFICIAL",
     "UniverseParams",
     "UniverseRow",
     "build_universe_fetch",

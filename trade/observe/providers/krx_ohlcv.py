@@ -316,7 +316,12 @@ class DailySnapshot:
 
     ``source`` = ``KRX_OPENAPI``(1차) · ``LOCAL_ARCHIVE``(2차·EOD 배치) ·
     ``NON_TRADING_DAY``(캘린더 확인 휴장 — rows 는 빈 dict) · ``INJECTED``(호출자 주입 fetch_fn).
-    ``asof`` = 그 값이 실제로 대표하는 최신 거래일(아카이브면 아카이브 커버리지 끝).
+
+    ``asof`` = **소스의 신선도 축**이고 ``rows`` 의 날짜가 아니다(S8-e 정정). 분기별로 뜻이 다르다:
+    Open API 는 요청한 ``date`` 그대로(그 날짜를 라이브로 받았다는 뜻)이고, **아카이브는 그 DB 의
+    수집 커버리지 끝**(``coverage_asof``)이라 요청 날짜보다 뒤일 수도 앞일 수도 있다 — rows 자체는
+    두 분기 모두 요청한 ``date`` 의 행이다. 커버리지 끝을 쓰는 이유는 "이 소스가 어디까지 채워져
+    있나"가 stale 판정에 필요한 사실이기 때문이다.
     ``stale`` = 라이브 1차가 아님(아카이브는 수동 EOD 갱신이라 항상 True).
     """
 

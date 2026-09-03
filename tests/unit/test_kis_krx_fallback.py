@@ -147,8 +147,73 @@ def test_history_pages_backwards_without_refetching_first_page(tmp_path: Path) -
     bars = backend.history("20260714", "20260720", "005930")
 
     assert [bar.date for bar in bars] == ["20260714", "20260715", "20260716", "20260717"]
-    symbol_calls = [params for tr, params in client.calls if tr == "FHKST03010100" and params["FID_INPUT_ISCD"] == "005930"]
-    assert [call["FID_INPUT_DATE_2"] for call in symbol_calls] == ["20260720", "20260715"]
+    symbol_calls = [
+        params for tr, params in client.calls
+        if tr == "FHKST03010100" and params["FID_INPUT_ISCD"] == "005930"
+    ]
+    # 스윕 1콜(원주가) + history 페이징 2콜(수정주가). history 는 스윕이 받아 둔 **원주가** 봉을
+    # 재사용하지 않는다 — 두 축을 섞으면 그것이 S1 결함이다.
+    assert [(c["FID_INPUT_DATE_2"], c["FID_ORG_ADJ_PRC"]) for c in symbol_calls] == [
+        ("20260720", "1"), ("20260720", "0"), ("20260715", "0"),
+    ]
+
+
+def test_sweep_uses_raw_prices_and_history_uses_adjusted(tmp_path: Path) -> None:
+    """조정기준 분리 락(DK-18 S8-e·quant S1) — 캐시 계약=원주가, history 계약=수정주가.
+
+    FHKST03010100 의 FID_ORG_ADJ_PRC 는 "0:수정주가 1:원주가"(SSOT = kis_daily_records:129).
+    구 구현은 스윕까지 "0"(수정주가)으로 받아 **미수정 계약** per-date 캐시에 계보 없이 썼다.
+    """
+    cache_dir = tmp_path / "market"
+    _membership(cache_dir)
+    client = _FakeClient()
+    backend = KisDailyBarBackend(
+        client,
+        cache_dir=cache_dir,
+        membership_path=cache_dir.parent / "kis_value_master.json",
+        index_cache_path=tmp_path / "kospi.json",
+        today_yyyymmdd="20260720",
+    )
+
+    backend.by_ticker("20260717", "KR")
+    sweep_flags = {c[1]["FID_ORG_ADJ_PRC"] for c in client.calls if c[0] == "FHKST03010100"}
+    assert sweep_flags == {"1"}  # 전 스윕 호출이 원주가
+
+    before = len(client.calls)
+    backend.history("20260716", "20260720", "005930")
+    history_flags = {
+        c[1]["FID_ORG_ADJ_PRC"] for c in client.calls[before:] if c[0] == "FHKST03010100"
+    }
+    assert history_flags == {"0"}  # history 는 수정주가
+
+    written = json.loads((cache_dir / "KR_20260717.json").read_text(encoding="utf-8"))
+    assert written["price_basis"] == "raw"
+    assert written["source"] == "KIS_SWEEP"
+
+
+def test_history_does_not_sweep_or_write_through(tmp_path: Path) -> None:
+    """history 는 스윕을 유발하지도, per-date 캐시를 쓰지도 않는다(S2 — 호출당 2.2s 의 근본).
+
+    구 구현은 호출마다 ``_ensure_sweep`` + date-map 재구축 + 전 날짜 write-through 를 했다
+    (실측 2.23s/호출 · 종목 300 = 669s · 파일락 수만 회).
+    """
+    cache_dir = tmp_path / "market"
+    _membership(cache_dir, codes=("005930", "000660"))
+    client = _FakeClient()
+    backend = KisDailyBarBackend(
+        client,
+        cache_dir=cache_dir,
+        membership_path=cache_dir.parent / "kis_value_master.json",
+        index_cache_path=tmp_path / "kospi.json",
+        today_yyyymmdd="20260720",
+    )
+
+    bars = backend.history("20260716", "20260720", "005930")
+
+    assert [bar.date for bar in bars] == ["20260716", "20260717"]
+    queried = {c[1]["FID_INPUT_ISCD"] for c in client.calls if c[0] == "FHKST03010100"}
+    assert queried == {"005930"}                       # 멤버십 전종목 스윕 없음
+    assert list(cache_dir.glob("KR_*.json")) == []     # per-date write-through 없음
 
 
 def test_sweep_write_through_is_market_cache_compatible(tmp_path: Path) -> None:
@@ -165,7 +230,20 @@ def test_sweep_write_through_is_market_cache_compatible(tmp_path: Path) -> None:
 
     payload = json.loads((cache_dir / "KR_20260717.json").read_text(encoding="utf-8"))
     assert payload == {
-        "version": 1,
+        "version": 2,
+        "source": "KIS_SWEEP",
+        "price_basis": "raw",
+        "symbol_count": 2,
+        "coverage": 1.0,
+        "membership_as_of": "20260720",
+        "failed_symbol_count": 0,
+        "failed_symbols": [],
+        "non_trading_reason": None,
+        # 스윕은 공식 체결대금을 주지 않는다(hts_avls = 시총뿐) → 소비자가 재계산하고 그 사실이
+        # 파일에 남는다.
+        "turnover_source": "unavailable",
+        "supplemented_symbols": 0,
+        "official": {"000660": [None, 250000000000.0], "005930": [None, 250000000000.0]},
         "bars": {
             "000660": [101.0, 106.0, 99.0, 103.0, 1000000.0],
             "005930": [101.0, 106.0, 99.0, 103.0, 1000000.0],
@@ -217,7 +295,7 @@ def test_systemic_failure_stops_sweep_and_writes_no_partial_cache(tmp_path: Path
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
-        max_consecutive_failures=2,
+        systemic_min_attempts=2,
     )
 
     import pytest
@@ -267,7 +345,7 @@ def test_repeated_empty_payloads_trip_systemic_breaker(tmp_path: Path) -> None:
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
-        max_consecutive_failures=2,
+        systemic_min_attempts=2,
     )
 
     import pytest
@@ -381,9 +459,129 @@ def test_sweep_below_coverage_floor_refuses_to_persist_degenerate_snapshot(tmp_p
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
-        max_consecutive_failures=50,
+        systemic_failure_ratio=1.0,  # 절반 실패로는 중단하지 않는다(커버리지 하한 판정만 본다)
     )
 
     backend.by_ticker("20260717", "KR")
     assert not (cache_dir / "KR_20260717.json").exists()
     assert backend.sweep_evidence()["write_through_dates"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# DK-18 S8-e(quant-reviewer accepted): 스윕 증폭 억제 · 비율 기반 breaker · 선점 우선순위
+# --------------------------------------------------------------------------- #
+
+def test_adjacent_symbol_failures_do_not_trip_the_systemic_breaker(tmp_path: Path) -> None:
+    """정렬 순서로 **인접한** 소수 종목 실패는 전면 장애가 아니다(구 연속-N 판정의 오판 클래스).
+
+    멤버십은 코드 오름차순이라 신규상장 직후·정리매매 종목이 나란히 붙는다. 구 breaker(연속 5건)는
+    그 다섯이 붙어 있다는 이유만으로 2,716종목 스윕 전체를 죽였고, 러너 재시도마다 같은 자리에서
+    또 죽어 콜만 배로 들었다.
+    """
+    codes = tuple(f"{i:06d}" for i in range(1, 41))
+    cache_dir = tmp_path / "market"
+    _membership(cache_dir, codes=codes)
+    broken = {"000010", "000011", "000012", "000013", "000014"}  # 연속 5건
+
+    class _AdjacentBrokenClient(_FakeClient):
+        def query(self, *, tr_id: str, path: str, params: dict[str, str]) -> dict:
+            if tr_id == "FHKST03010100" and params["FID_INPUT_ISCD"] in broken:
+                self.calls.append((tr_id, dict(params)))
+                raise RuntimeError("symbol unavailable")
+            return super().query(tr_id=tr_id, path=path, params=params)
+
+    backend = KisDailyBarBackend(
+        _AdjacentBrokenClient(),
+        cache_dir=cache_dir,
+        membership_path=cache_dir.parent / "kis_value_master.json",
+        index_cache_path=tmp_path / "kospi.json",
+        today_yyyymmdd="20260720",
+    )
+
+    rows = backend.by_ticker("20260717", "KR")
+
+    assert len(rows) == 35                       # 스윕은 끝까지 돈다
+    assert backend.sweep_evidence()["failed_tickers"] == 5
+    assert backend.sweep_evidence()["sweep_error"] is None
+
+
+def test_failed_sweep_is_not_retried_in_the_same_process(tmp_path: Path) -> None:
+    """스윕이 한 번 무너지면 같은 프로세스에서 다시 돌지 않는다(최대 9회 증폭 차단)."""
+    import pytest
+
+    cache_dir = tmp_path / "market"
+    _membership(cache_dir, codes=tuple(f"{i:06d}" for i in range(1, 41)))
+
+    class _BrokenClient(_FakeClient):
+        def query(self, *, tr_id: str, path: str, params: dict[str, str]) -> dict:
+            self.calls.append((tr_id, dict(params)))
+            raise RuntimeError("KIS unavailable")
+
+    client = _BrokenClient()
+    backend = KisDailyBarBackend(
+        client,
+        cache_dir=cache_dir,
+        membership_path=cache_dir.parent / "kis_value_master.json",
+        index_cache_path=tmp_path / "kospi.json",
+        today_yyyymmdd="20260720",
+    )
+
+    with pytest.raises(RuntimeError, match="systemic failure"):
+        backend.by_ticker("20260717", "KR")
+    calls_after_first = len(client.calls)
+    assert calls_after_first == 20  # systemic_min_attempts 기본값에서 중단
+
+    for _ in range(3):  # _with_retry(3) x 러너 재시도 자리
+        with pytest.raises(RuntimeError, match="retry suppressed"):
+            backend.by_ticker("20260717", "KR")
+    assert len(client.calls) == calls_after_first  # 추가 콜 0
+    assert backend.sweep_evidence()["sweep_error"] is not None
+
+
+def test_write_through_supplements_instead_of_overwriting_a_wider_source(tmp_path: Path) -> None:
+    """이미 있는 날짜(Open API)를 스윕이 덮지 않고 **결손 심볼만 보충**한다.
+
+    스윕 멤버십은 6자리 숫자 코드뿐이라 Open API 에만 있는 REIT·비숫자 코드가 스윕 산출에 없다.
+    덮으면 그 종목들이 그 날짜에서 소멸한다(모집단 비대칭 — quant S2).
+    """
+    cache_dir = tmp_path / "market"
+    _membership(cache_dir, codes=("005930", "000660"))
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "KR_20260717.json").write_text(
+        json.dumps({
+            "version": 2,
+            "source": "KRX_OPENAPI",
+            "price_basis": "raw",
+            "symbol_count": 2,
+            "coverage": None,
+            "membership_as_of": None,
+            "failed_symbol_count": 0,
+            "failed_symbols": [],
+            "non_trading_reason": None,
+            "turnover_source": "krx_official_acc_trdval",
+            "supplemented_symbols": 0,
+            "bars": {
+                "005930": [1.0, 1.0, 1.0, 1.0, 5.0],
+                "35320K": [2.0, 2.0, 2.0, 2.0, 7.0],   # 비숫자 코드 — 스윕 멤버십 밖
+            },
+            "official": {"005930": [123.0, 456.0], "35320K": [7.0, 8.0]},
+        }),
+        encoding="utf-8",
+    )
+
+    backend = KisDailyBarBackend(
+        _FakeClient(),
+        cache_dir=cache_dir,
+        membership_path=cache_dir.parent / "kis_value_master.json",
+        index_cache_path=tmp_path / "kospi.json",
+        today_yyyymmdd="20260720",
+    )
+    backend.by_ticker("20260717", "KR")
+
+    payload = json.loads((cache_dir / "KR_20260717.json").read_text(encoding="utf-8"))
+    assert payload["bars"]["35320K"] == [2.0, 2.0, 2.0, 2.0, 7.0]     # 소멸하지 않음
+    assert payload["bars"]["005930"] == [1.0, 1.0, 1.0, 1.0, 5.0]     # 상위 소스 행 보존
+    assert payload["bars"]["000660"] == [101.0, 106.0, 99.0, 103.0, 1000000.0]  # 결손만 보충
+    assert payload["source"] == "KRX_OPENAPI+KIS_SWEEP"
+    assert payload["supplemented_symbols"] == 1
+    assert payload["official"]["005930"] == [123.0, 456.0]            # 공식값 보존

@@ -536,10 +536,11 @@ def build_market_ohlcv_cache(
     (``python -m trade.observe.providers.krx_ohlcv_cache``)가 out-of-band 로 채운다.
 
     **이 캐시에는 writer 가 둘**이고 둘 다 MDC 로그인을 쓰지 않는다(DK-18):
-    ①``warm`` 의 per-date 벌크 = ``krx_ohlcv.fetch_ohlcv_by_ticker``(S8-b 로 KRX Open API 키
-    방식 + 로컬 봉 아카이브로 이관 — MDC 로그인 아님) ②KIS 일봉 스윕의 write-through
-    (``KisDailyBarBackend._write_through`` — S8-a). 같은 날짜 파일은 absent-check 로 보호되므로
-    둘이 충돌하지 않고, 한쪽이 죽어도 다른 쪽이 캐시를 전진시킨다.
+    ①``warm`` 의 per-date 벌크 = ``krx_ohlcv.fetch_ohlcv_by_ticker_with_source``(S8-b 로 KRX Open
+    API 키 방식 + 로컬 봉 아카이브로 이관 — MDC 로그인 아님) ②KIS 일봉 스윕의 write-through
+    (``KisDailyBarBackend._write_through`` — S8-a). 둘 다 **원주가**이고(S8-e 로 스윕의 조정기준을
+    캐시 계약에 맞췄다), 같은 날짜 파일은 absent-check + 선점 우선순위(Open API > 아카이브 >
+    스윕, 결손 심볼만 보충)로 보호되므로 충돌하지 않고 한쪽이 죽어도 다른 쪽이 캐시를 전진시킨다.
 
     반환 캐시를 RS·factor 빌더에 함께 주입해 한 벌크 스냅샷 세트를 공유(중복 fetch·메모리 방지).
     """
@@ -565,6 +566,10 @@ def build_market_ohlcv_cache(
     cached_trading_days = len(
         cache.load_cached_trading_days(since=dates[0], end_date=dates[-1])
     ) if dates else 0
+    # 창 안 날짜들의 **조정기준 분포**(S8-e). v1 잔존 파일은 ``unknown`` 으로 잡히므로 이관 진행률이
+    # 그대로 보이고, ``raw`` 와 ``adjusted`` 가 동시에 있으면 그 창의 시계열은 기준이 섞인 것이다
+    # (그 종목들은 ``history_fetch`` 가 omit 한다 — 조용한 혼합 금지).
+    basis_counts = cache.price_basis_counts(dates) if dates else {}
     log.info(
         "market_ohlcv_cache_warm",
         extra={
@@ -574,8 +579,21 @@ def build_market_ohlcv_cache(
             "fetched_this_scan": fetched,
             "cached_trading_days_in_window": cached_trading_days,
             "runtime_max_fetch": max_fetch,
+            "price_basis_counts": basis_counts,
         },
     )
+    if len({b for b in basis_counts if b != "unknown"}) > 1:
+        log.warning(
+            "market_ohlcv_cache_basis_mixed_window",
+            extra={
+                "market": market,
+                "price_basis_counts": basis_counts,
+                "detail": (
+                    "the lookback window holds more than one confirmed price basis — affected "
+                    "symbols are omitted from RS/factor instead of being silently spliced"
+                ),
+            },
+        )
     if cached_trading_days == 0:
         log.warning(
             "market_ohlcv_cache_empty",
@@ -662,9 +680,14 @@ def build_factor_momentum_provider(
     history_fetch = ohlcv_cache.history_fetch if ohlcv_cache is not None else None
     from trade.shared.paths import resolve_state_dir
 
+    # 지수 spine 허용 지연(세션). 기본 1 = 아카이브 EOD 배치가 하루 늦는 정상 상태까지만 허용하고,
+    # 그 이상이면 residual 이 최근 구간을 못 본 채 계산된 것이라 evidence 를 STALE 로 강등한다
+    # (DK-18 S8-e · 측정 전 prior 이므로 env 로 조정 가능).
+    spine_lag = settings.get_int("FACTOR_INDEX_SPINE_MAX_LAG_SESSIONS", 1)
     return KrxFactorMomentumProvider(
         latest_completed_date, top_n=top_n, market=market, history_fetch=history_fetch,
         universe_fetch=universe_fetch or build_universe_fetch(resolve_state_dir(settings)),
+        spine_max_lag_sessions=max(0, spine_lag),
     )
 
 

@@ -443,3 +443,35 @@ def test_archive_index_history_rejects_unknown_index_ticker(archive_db):
             source.index_history("20260901", "20260902", "9999")
     finally:
         source.close()
+
+
+def test_archive_close_releases_connections_opened_by_other_threads(archive_db):
+    """close() 는 **전 스레드**의 커넥션을 닫는다(S8-e — 구 구현은 호출 스레드 것만 닫아 누수).
+
+    RS/factor 의 history fetch 는 8워커로 돌아 워커마다 커넥션이 열린다. 그 핸들을
+    ``configure_daily_source`` 가 폐기할 때 워커 커넥션이 남으면 프로세스 수명 내내 파일 핸들이
+    쌓인다.
+    """
+    import sqlite3 as _sqlite3
+    import threading as _threading
+
+    source = ArchiveDailySource(archive_db)
+
+    def worker() -> None:
+        source.by_ticker("20260902", "KOSPI")
+
+    threads = [_threading.Thread(target=worker) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    opened = list(source._open_connections)
+    assert len(opened) == 3  # 워커별 커넥션
+
+    source.close()
+
+    assert source._open_connections == []
+    for con in opened:
+        with pytest.raises(_sqlite3.ProgrammingError):
+            con.execute("SELECT 1")  # 닫힌 커넥션

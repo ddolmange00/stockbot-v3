@@ -5,8 +5,10 @@ owner 가 KRX 정보데이터시스템 Open API 전서비스 구독(2026-07-14).
 (``get_json`` 주입=무네트워크 테스트) — ``dart_client`` 패턴 동일. 응답 = ``{"OutBlock_1": [row...]}``,
 값은 문자열(안전 파싱·빈 문자열→None). 오류(예 401)는 ``respCode``/``respMsg`` 만 오고 OutBlock_1 부재.
 
-⚠️ **SECT_TP_NM 은 KOSPI 0/945**(코스닥만 채움·I2 probe 실측) → 섹터는 pykrx ``krx_sector`` 소관. 이
-client 실가치 = **지수(regime·I4)·공식 OHLCV/거래대금/시총(K3)**. 파생/채권/ESG = via-negativa(§7-6·미배선).
+⚠️ **SECT_TP_NM 은 KOSPI 0/945**(코스닥만 채움·I2 probe 실측)라 이 API 는 섹터 분류의 소스가 아니다 —
+분류는 KIS 종목 마스터(``krx_sector.sector_taxonomy_from_kis_master``) 단일 소스다(DK-18 S8: pykrx 경로
+삭제). 이 client 실가치 = **지수(regime·I4)·공식 OHLCV/거래대금/시총(K3)**이며, 공식 거래대금·시총은
+per-date 캐시 envelope v2 에 그대로 보존된다(S8-e). 파생/채권/ESG = via-negativa(§7-6·미배선).
 """
 from __future__ import annotations
 

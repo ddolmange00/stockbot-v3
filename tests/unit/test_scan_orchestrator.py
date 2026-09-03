@@ -1268,6 +1268,46 @@ def test_market_context_in_provenance_byte_identical_candidates(tmp_path: Path):
     assert data_yes["provenance"]["market_regime"] == "STRONG"
 
 
+def test_breadth_provider_evidence_lands_in_scan_run_evidence(tmp_path: Path):
+    """DK-18 S8-e 잔여①: breadth provider 가 ``source_evidence()`` 를 노출하면 후보 파일
+    ``scan_run_evidence.providers`` 에 ``market_breadth`` 계보가 실린다(옵트인 seam —
+    미노출 provider 는 종전과 byte 동일). 휴장·부분결손으로 breadth 가 omit 된 스캔도
+    "왜 없는지"가 후보 파일에 남아야 한다."""
+    from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+
+    class _EvidenceBreadth(_Breadth):
+        def source_evidence(self):
+            return SourceEvidence(
+                source="market_breadth",
+                revision="breadth:unbuilt@20260601",
+                as_of="2026-06-01T00:00:00+09:00",
+                health=EvidenceHealth.BROKEN,
+                coverage=0.0,
+                blank_reason="NON_TRADING_DAY:XKRX_HOLIDAY",
+                error_code="NON_TRADING_DAY",
+            )
+
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_EvidenceBreadth(None),
+        run_id="breadth-evidence", now_iso="2026-06-01T00:00:00+00:00",
+    )
+    sources = {p["source"]: p for p in read_json(rep.path)["scan_run_evidence"]["providers"]}
+    assert "market_breadth" in sources
+    assert sources["market_breadth"]["health"] == "BROKEN"
+    assert sources["market_breadth"]["blank_reason"] == "NON_TRADING_DAY:XKRX_HOLIDAY"
+
+    # 미노출 breadth(get_market_breadth 만) → 종전과 동일하게 계보 없음
+    rep_plain = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_Breadth(None),
+        run_id="breadth-evidence-plain", now_iso="2026-06-01T00:00:00+00:00",
+    )
+    plain = {p["source"] for p in read_json(rep_plain.path)["scan_run_evidence"]["providers"]}
+    assert "market_breadth" not in plain
+
+
 def _rising_index_bars(n: int = 300) -> list[DailyBar]:
     """꾸준한 상승추세 완료 지수봉 n개 → compute_trend_state bull(≥264봉)."""
     import datetime as _dt

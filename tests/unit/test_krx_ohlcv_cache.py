@@ -5,6 +5,8 @@ by_ticker_fetch 주입으로 pykrx 우회 — 증분 refresh·비거래일 skip-
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
 from trade.observe.providers.krx_ohlcv_cache import (
@@ -14,7 +16,9 @@ from trade.observe.providers.krx_ohlcv_cache import (
 )
 
 
-def _row(ticker: str, close: float, *, o=None, h=None, low=None, v=1000.0) -> OhlcvSnapshotRow:
+def _row(
+    ticker: str, close: float, *, o=None, h=None, low=None, v=1000.0, turnover=None
+) -> OhlcvSnapshotRow:
     return OhlcvSnapshotRow(
         ticker=ticker,
         open=o if o is not None else close,
@@ -23,6 +27,7 @@ def _row(ticker: str, close: float, *, o=None, h=None, low=None, v=1000.0) -> Oh
         close=close,
         volume=v,
         market_cap_krw=close * 1e6,
+        turnover_krw=float("nan") if turnover is None else turnover,
     )
 
 
@@ -358,3 +363,108 @@ def test_confirmed_non_trading_day_is_cached_empty_without_network(tmp_path, mon
     assert fetched == 1
     assert (tmp_path / "KR_20260905.json").exists()
     assert cache.history_fetch("20260101", "20261231", "005930") == ()
+
+
+# --------------------------------------------------------------------------- #
+# DK-18 S8-e(quant-reviewer accepted): envelope v2 계보 · 봉인 근거 · 공식값 보존
+# --------------------------------------------------------------------------- #
+
+def test_v1_file_is_read_with_unknown_provenance_not_guessed(tmp_path):
+    """구 v1 파일은 계속 읽되 계보는 **모른다**고 각인한다(raw 라고 추정하지 않는다)."""
+    from trade.observe.providers.krx_ohlcv_cache import PRICE_BASIS_UNKNOWN, SOURCE_UNKNOWN
+
+    (tmp_path / "KR_20260102.json").write_text(
+        '{"version": 1, "bars": {"005930": [100, 101, 99, 100, 5]}}', encoding="utf-8"
+    )
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+
+    env = cache.envelope("20260102")
+    assert env is not None
+    assert (env.version, env.source, env.price_basis) == (1, SOURCE_UNKNOWN, PRICE_BASIS_UNKNOWN)
+    assert cache.history_fetch("20260101", "20260103", "005930") == ()  # 아직 warm 전
+    cache.load_cached_trading_days()
+    assert [b.close for b in cache.history_fetch("20260101", "20260103", "005930")] == [100.0]
+
+
+def test_v2_envelope_records_source_basis_and_official_values(tmp_path):
+    from trade.observe.providers.krx_ohlcv_cache import PRICE_BASIS_UNKNOWN
+
+    data = {("20260102", "KOSPI"): {"005930": _row("005930", 100.0, v=7.0, turnover=712.0)}}
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch(data))
+    cache.warm(["20260102"])
+
+    env = cache.envelope("20260102")
+    assert env is not None
+    assert env.version == 2
+    assert env.source == "INJECTED"
+    assert env.price_basis == PRICE_BASIS_UNKNOWN  # 주입 소스는 계보를 모른다
+    assert env.turnover_source == "krx_official_acc_trdval"
+    assert env.symbol_count == 1
+    # 공식 거래대금이 보존된다(구 5필드 포맷은 폐기했다 — universe 가 close x volume 으로 재계산).
+    turnover, cap = cache.official_values("20260102", "005930")
+    assert turnover == 712.0
+    assert cap == 100.0 * 1e6
+    import math
+
+    assert all(math.isnan(v) for v in cache.official_values("20260102", "ZZZ"))  # 없으면 NaN
+
+
+def test_empty_session_day_file_is_refetchable_not_sealed_forever(tmp_path):
+    """근거 없는 빈 파일(v1 잔존)은 재fetch 대상이다 — 실측 20260603·20260717 이 이 사고였다."""
+    (tmp_path / "KR_20260603.json").write_text(
+        '{"version": 1, "bars": {}}', encoding="utf-8"
+    )  # XKRX 세션일인데 빈 채로 굳어 있던 파일
+    data = {("20260603", "KOSPI"): {"005930": _row("005930", 100.0)}}
+    fetch = _FakeFetch(data)
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch)
+
+    assert cache.warm(["20260603"]) == 1
+    assert fetch.calls == [("20260603", "KOSPI")]
+    assert [b.close for b in cache.history_fetch("20260603", "20260603", "005930")] == [100.0]
+
+
+def test_holiday_v1_empty_file_is_resealed_with_a_reason_and_then_hit(tmp_path):
+    """캘린더 근거가 있는 휴장일은 네트워크 0 으로 v2 봉인되고 그 뒤로는 재fetch 되지 않는다."""
+    from trade.observe.providers.krx_ohlcv_cache import NON_TRADING_XKRX_HOLIDAY
+
+    (tmp_path / "KR_20260101.json").write_text(
+        '{"version": 1, "bars": {}}', encoding="utf-8"
+    )
+    fetch = _FakeFetch({})
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch)
+
+    cache.warm(["20260101"])
+    env = cache.envelope("20260101")
+    assert env is not None and env.non_trading_reason == NON_TRADING_XKRX_HOLIDAY
+
+    calls = len(fetch.calls)
+    MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch).warm(["20260101"])
+    assert len(fetch.calls) == calls  # 봉인된 날짜는 다시 부르지 않는다
+
+
+def test_unconfirmed_empty_snapshot_is_not_frozen_as_a_file(tmp_path):
+    """캘린더가 확인해 주지 않는 빈 응답은 파일로 굳히지 않는다(그 세션이 영구 소실되지 않게)."""
+    fetch = _FakeFetch({("20260102", "KOSPI"): {}})  # 평일 · 근거 없음
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=fetch)
+
+    assert cache.warm(["20260102"]) == 0
+    assert not cache._date_file("20260102").exists()
+
+
+def test_series_with_two_known_bases_is_omitted(tmp_path):
+    """raw 와 adjusted 가 섞인 시계열은 랭킹 채널에 넣지 않는다(조용한 혼합 금지)."""
+    for date, basis in (("20260102", "raw"), ("20260105", "adjusted")):
+        (tmp_path / f"KR_{date}.json").write_text(
+            json.dumps({
+                "version": 2, "source": "KRX_OPENAPI", "price_basis": basis,
+                "symbol_count": 1, "bars": {"005930": [100, 101, 99, 100, 5]},
+            }),
+            encoding="utf-8",
+        )
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+    cache.load_cached_trading_days()
+
+    assert cache.history_fetch("20260101", "20260106", "005930") == ()
+    # 같은 기준만 담긴 구간은 그대로 살아 있다(과잉 omit 금지).
+    assert len(cache.history_fetch("20260101", "20260103", "005930")) == 1
+    assert cache.price_basis_counts(["20260102", "20260105"]) == {"raw": 1, "adjusted": 1}

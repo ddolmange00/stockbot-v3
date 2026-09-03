@@ -281,3 +281,65 @@ def test_bad_latest_date_raises():
         KrxFactorMomentumProvider("2026-06-05", top_n=10)
     with pytest.raises(ValueError):
         KrxFactorMomentumProvider("bad", top_n=10)
+
+
+# ─────────────────────────────────────────────── DK-18 S8-e: spine 신선도 · 축 분리
+
+
+def test_stale_index_spine_is_reported_as_stale_evidence():
+    """지수 spine 이 anchor 보다 뒤처지면 evidence 가 STALE + spine 끝을 각인한다.
+
+    실측(2026-09-03): 아카이브 index_bars 끝이 9/1 인데 evidence as_of 는 latest_completed(9/2)라,
+    residual 이 **최근 세션을 못 본 채** 계산된 사실이 어디에도 없었다(quant S2).
+    """
+    rows = [_row(f"{i:06d}") for i in range(1, 6)]
+
+    def history_fetch(start, end, ticker):
+        return _stock_history(start, end, ticker, accel=0.0000003 * int(ticker))
+
+    def lagging_index(start, end, ticker):
+        # 패널은 LATEST 까지 있는데 지수는 그 앞 2세션에서 끝난다.
+        return _index_fetch(start, end, ticker)[:-2]
+
+    prov = _provider(rows, history_fetch, index_fetch=lagging_index)
+    prov.get_residual_momentum("000005")
+    ev = prov.source_evidence()
+
+    assert ev.health.value == "STALE"
+    assert ev.error_code == "FACTOR_INDEX_SPINE_STALE"
+    assert "behind anchor" in (ev.blank_reason or "")
+    assert ":spine" in ev.revision and LATEST in ev.revision
+
+
+def test_fresh_spine_is_live_and_records_zero_lag():
+    rows = [_row(f"{i:06d}") for i in range(1, 6)]
+
+    def history_fetch(start, end, ticker):
+        return _stock_history(start, end, ticker, accel=0.0000003 * int(ticker))
+
+    prov = _provider(rows, history_fetch)
+    prov.get_residual_momentum("000005")
+    ev = prov.source_evidence()
+
+    assert ev.health.value == "LIVE"
+    assert ev.error_code is None
+    assert f":spine{LATEST}" in ev.revision
+
+
+def test_dynamic_axis_survival_is_not_reported_as_empty():
+    """residual 만 죽은 스캔을 EMPTY 로 보고하지 않는다(축 분리 — 구 구현은 residual 만 셌다)."""
+    rows = [_row(f"{i:06d}") for i in range(1, 6)]
+
+    def history_fetch(start, end, ticker):
+        return _stock_history(start, end, ticker, accel=0.0000003 * int(ticker))
+
+    def bad_index(start, end, ticker):
+        raise RuntimeError("index source down")
+
+    prov = _provider(rows, history_fetch, index_fetch=bad_index)
+    assert prov.get_dynamic_momentum("000005") is not None
+    ev = prov.source_evidence()
+
+    assert ev.health.value == "LIVE"          # dynamic 축은 살아 있다
+    assert "residual axis empty" in (ev.blank_reason or "")
+    assert ":residual0:" in ev.revision

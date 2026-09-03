@@ -890,8 +890,73 @@ def test_daily_provider_probe_fails_loud_instead_of_swapping_source():
         def probe_latest_snapshot(self):
             raise RuntimeError("최신 완료세션 유효종목 12 < 500")
 
-    with pytest.raises(RuntimeError, match="유효종목"):
-        sr._probe_daily_provider(_Broken())
+    sr._probe_failures.pop(_Broken.name, None)
+    try:
+        with pytest.raises(RuntimeError, match="유효종목"):
+            sr._probe_daily_provider(_Broken())
+    finally:
+        sr._probe_failures.pop(_Broken.name, None)  # 프로세스 쿨다운 마커 누수 방지
+
+
+def test_daily_provider_probe_failure_is_not_re_swept_within_the_cooldown():
+    """전면 장애 때 스윕(~2,700콜)이 러너 재시도마다 다시 돌지 않는다(quant S2 · 최대 9회 증폭).
+
+    억제는 **조용한 성공이 아니라** 같은 사유의 재-raise 다 — 스캔은 계속 실패로 보인다.
+    """
+    import trade.infra.scan_orchestration as sr
+
+    probes: list[int] = []
+    clock = {"t": 1000.0}
+
+    class _Broken:
+        name = "kis_daily@cooldown-test"
+        capabilities = frozenset({"daily_bars"})
+        latest_completed_date = "2026-09-02"
+
+        def probe_latest_snapshot(self):
+            probes.append(1)
+            raise RuntimeError("KIS daily sweep systemic failure: symbol queries failed")
+
+    sr._probe_failures.pop(_Broken.name, None)
+    try:
+        for _ in range(3):  # 러너 슬롯 재시도 3회(매번 provider 재조립)
+            with pytest.raises(RuntimeError, match="systemic failure"):
+                sr._probe_daily_provider(_Broken(), now_fn=lambda: clock["t"])
+        assert probes == [1]  # 스윕은 첫 회만
+
+        clock["t"] += sr._PROBE_FAILURE_COOLDOWN_S + 1.0  # 다음 슬롯 = 재시도 허용
+        with pytest.raises(RuntimeError, match="systemic failure"):
+            sr._probe_daily_provider(_Broken(), now_fn=lambda: clock["t"])
+        assert probes == [1, 1]
+    finally:
+        sr._probe_failures.pop(_Broken.name, None)
+
+
+def test_daily_provider_probe_success_clears_the_cooldown():
+    import trade.infra.scan_orchestration as sr
+
+    class _Flaky:
+        name = "kis_daily@flaky-test"
+        capabilities = frozenset({"daily_bars"})
+        latest_completed_date = "2026-09-02"
+
+        def __init__(self, boom: bool) -> None:
+            self._boom = boom
+
+        def probe_latest_snapshot(self):
+            if self._boom:
+                raise RuntimeError("transient")
+
+    sr._probe_failures.pop(_Flaky.name, None)
+    clock = {"t": 10.0}
+    try:
+        with pytest.raises(RuntimeError, match="transient"):
+            sr._probe_daily_provider(_Flaky(True), now_fn=lambda: clock["t"])
+        clock["t"] += sr._PROBE_FAILURE_COOLDOWN_S + 1.0
+        assert sr._probe_daily_provider(_Flaky(False), now_fn=lambda: clock["t"]) == "2026-09-02"
+        assert _Flaky.name not in sr._probe_failures  # 성공하면 마커가 사라진다
+    finally:
+        sr._probe_failures.pop(_Flaky.name, None)
 
 
 def test_daily_provider_probe_tolerates_providers_without_probe_seam():

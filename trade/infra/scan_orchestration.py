@@ -9,6 +9,7 @@ observe/orchestration/live_providers 로 추출돼 있고, 이 모듈은 그것�
 from __future__ import annotations
 
 import socket
+import time as _time
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
@@ -131,8 +132,17 @@ log = get_logger(__name__)
 # 스캔 전체가 멈춘다(2026-06-08 실측: RS provider가 KRX 응답대기로 73분 hang → candidate 미생성).
 _SCAN_NET_TIMEOUT_S = 20.0
 
+# 일봉 provider probe(=전종목 스윕) 실패 후 같은 프로세스에서 재시도를 억제하는 시간(초).
+# 러너 슬롯 재시도는 같은 창 안에서 수십 초 간격으로 오므로 5분이면 그 3회를 1회로 접고,
+# 다음 스캔 슬롯(수십 분 뒤)은 정상적으로 다시 시도한다.
+_PROBE_FAILURE_COOLDOWN_S = 300.0
+# {provider name: (monotonic 실패 시각, 사유)} — 프로세스 수명 한정(재기동하면 즉시 재시도).
+_probe_failures: dict[str, tuple[float, str]] = {}
 
-def _probe_daily_provider(provider: BarProvider) -> str | None:
+
+def _probe_daily_provider(
+    provider: BarProvider, *, now_fn: Callable[[], float] = _time.monotonic
+) -> str | None:
     """일봉 provider 의 최신 완료 세션 anchor 를 얻고 bulk endpoint 를 1회 검증한다.
 
     DK-18 S8-a(2026-09-03): 구 구현은 ``_KrxFirstFailoverProvider`` 로 **KRX-first probe →
@@ -140,11 +150,35 @@ def _probe_daily_provider(provider: BarProvider) -> str | None:
     — 이제 KIS provider 하나뿐이고, ``probe_latest_snapshot`` 이 던지는 예외는 **삼키지 않는다**
     (degenerate universe 를 조용히 내보내는 것보다 fail-loud 가 맞다 — ``KrxBarProvider``
     ``_validate_latest_counts`` 의 존재 이유가 그것이다).
+
+    **재시도 억제(DK-18 S8-e · quant S2)**: 이 probe 는 KIS 멤버십 전종목 스윕(~2,700콜)을
+    유발한다. 그런데 호출자 쪽에 재시도가 두 겹 있다 — ``KrxBarProvider._with_retry``(3회)와
+    러너 슬롯 재시도(``runner._MAX_SCAN_TRIES`` 3회, 매번 provider 를 새로 조립). 전면 장애 때
+    최대 9회 = ~24,500콜이 그대로 나간다. provider 인스턴스 안의 실패 마커가 첫 겹을 막고
+    (``KisDailyBarBackend._ensure_sweep``), 이 **프로세스 단위 쿨다운**이 두 번째 겹을 막는다:
+    같은 provider 이름으로 :data:`_PROBE_FAILURE_COOLDOWN_S` 안에 다시 들어오면 스윕을 태우지
+    않고 **첫 실패 사유를 그대로 다시 올린다**(사유 소실 없음 · 조용한 성공으로 강등하지 않음).
+    쿨다운이 지나면 다시 시도하므로 일시 장애는 다음 슬롯에서 정상 복구된다.
     """
+    name = str(getattr(provider, "name", type(provider).__name__))
+    failed = _probe_failures.get(name)
+    if failed is not None:
+        failed_at, reason = failed
+        if now_fn() - failed_at < _PROBE_FAILURE_COOLDOWN_S:
+            raise RuntimeError(
+                f"daily provider probe suppressed for {name}: {reason} "
+                f"(retry cooldown {_PROBE_FAILURE_COOLDOWN_S:.0f}s — 전종목 스윕 재폭주 방지)"
+            )
+        del _probe_failures[name]
     latest = provider.latest_completed_date  # type: ignore[attr-defined]
     probe = getattr(provider, "probe_latest_snapshot", None)
     if callable(probe):
-        probe()
+        try:
+            probe()
+        except Exception as exc:
+            _probe_failures[name] = (now_fn(), f"{type(exc).__name__}: {exc}")
+            raise
+    _probe_failures.pop(name, None)
     return latest
 
 

@@ -106,6 +106,7 @@ class ArchiveDailySource:
 
     스레드 안전: RS/factor 의 history fetch 는 ``fetch_symbols_concurrent`` 가 8스레드로 돌린다.
     sqlite3 커넥션은 스레드 간 공유가 금지되므로 **스레드별 커넥션**을 연다(``threading.local``).
+    다만 **소유는 인스턴스**라 :meth:`close` 는 그동안 열린 전 스레드의 커넥션을 닫는다(S8-e).
     """
 
     def __init__(self, db_path: str | Path | None = None) -> None:
@@ -113,6 +114,14 @@ class ArchiveDailySource:
         self._local = threading.local()
         self._lock = threading.Lock()
         self._coverage: ArchiveCoverage | None = None
+        # 자원 원장 전용 lock — ``coverage()`` 가 ``self._lock`` 을 쥔 채 ``_con()`` 을 부르므로
+        # 같은 lock 을 재사용하면 커넥션 최초 생성에서 자기교착이 난다(non-reentrant Lock).
+        self._resources_lock = threading.Lock()
+        # 열린 자원 원장(스레드별로 만들어지지만 소유는 이 인스턴스). ``close()`` 가 **전 스레드**
+        # 것을 닫기 위해 필요하다 — 구 구현은 호출 스레드 것만 닫아, RS/factor 의 8워커가 연
+        # 커넥션이 프로세스가 죽을 때까지 남았다(파일 핸들 누수 · quant S3).
+        self._open_connections: list[sqlite3.Connection] = []
+        self._open_bar_sources: list[object] = []
 
     @property
     def db_path(self) -> Path:
@@ -131,18 +140,33 @@ class ArchiveDailySource:
         except sqlite3.Error as exc:
             raise ArchiveUnavailable(f"KR bar archive open failed: {type(exc).__name__}") from exc
         self._local.con = con
+        with self._resources_lock:
+            self._open_connections.append(con)
         return con
 
     def close(self) -> None:
-        """이 스레드의 커넥션만 닫는다(다른 스레드 것은 그 스레드가 소유)."""
-        con = getattr(self._local, "con", None)
-        if con is not None:
-            con.close()
-            self._local.con = None
-        source = getattr(self._local, "bar_source", None)
-        if source is not None:
-            source.close()
-            self._local.bar_source = None
+        """이 핸들이 연 **모든 스레드의** 커넥션을 닫는다(누수 금지 · S8-e).
+
+        sqlite3 커넥션은 스레드 간 *사용*이 금지될 뿐 ``close()`` 는 다른 스레드에서도 안전하다
+        (``check_same_thread`` 는 실행 시점 검사이고 close 는 자원 해제다). 구 구현은 호출 스레드
+        것만 닫아, ``configure_daily_source`` 가 경로를 바꿔 핸들을 폐기할 때 워커 스레드들이 연
+        커넥션이 그대로 남았다 — 재구성이 잦은 테스트·장기 프로세스에서 파일 핸들이 쌓인다.
+        """
+        with self._resources_lock:
+            connections, self._open_connections = self._open_connections, []
+            sources, self._open_bar_sources = self._open_bar_sources, []
+        for con in connections:
+            try:
+                con.close()
+            except sqlite3.Error:  # 이미 닫혔거나 스레드가 죽은 커넥션 — 나머지를 계속 닫는다
+                log.debug("archive connection close failed", exc_info=True)
+        for source in sources:
+            try:
+                source.close()  # type: ignore[attr-defined]
+            except Exception:
+                log.debug("archive bar source close failed", exc_info=True)
+        self._local.con = None
+        self._local.bar_source = None
 
     # ── 커버리지 ────────────────────────────────────────────────────────────
     def coverage(self, *, refresh: bool = False) -> ArchiveCoverage:
@@ -263,6 +287,8 @@ class ArchiveDailySource:
 
             source = ArchiveBarSource(str(self._db_path))
             self._local.bar_source = source
+            with self._resources_lock:
+                self._open_bar_sources.append(source)
         return source.history_fn(start, end, ticker)
 
 

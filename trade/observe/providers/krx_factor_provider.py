@@ -44,6 +44,7 @@ must be injected by the caller.
 from __future__ import annotations
 
 import math
+import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
@@ -85,7 +86,14 @@ _MARKET_MAP: dict[str, tuple[str, ...]] = {
 _KOSPI_INDEX = "1001"
 
 # 지수 아카이브 핸들(프로세스 공용·읽기 전용). 스캔마다 새 provider 가 만들어져도 커넥션은 1벌.
+# lock 으로 감싼다: RS/factor build 는 스레드 병렬이라 무락 lazy-init 은 두 핸들을 만들고 하나를
+# 유실시킨다(누수). 핸들 자체는 스레드별 sqlite 커넥션을 그 클래스가 소유한다.
 _ARCHIVE_INDEX_SOURCE = None
+_ARCHIVE_INDEX_LOCK = threading.Lock()
+
+# 지수 spine 이 anchor 보다 몇 세션까지 뒤처져도 되나(prior 1 = 전일 EOD 배치 지연 1세션 허용).
+# 이 값을 넘으면 residual 축은 그 구간을 못 본 채 계산된 것이라 evidence 를 STALE 로 강등한다.
+_SPINE_MAX_LAG_SESSIONS = 1
 
 # Universe fetch callable: (date_yyyymmdd, submarket) -> list[UniverseRow].
 UniverseFetch = Callable[[str, str], list[UniverseRow]]
@@ -114,16 +122,20 @@ def _fetch_index_history(start: str, end: str, index_ticker: str) -> tuple[Daily
     소스를 네트워크 0 인 아카이브로 옮긴다(U001 12,386봉·1980~ 실측, 620일 창을 충분히 덮는다).
 
     한계(정직): 아카이브는 EOD 배치라 **당일·전일 최신 봉이 없을 수 있다**. 그 경우 date spine 이
-    그만큼 짧아질 뿐 정렬은 유지된다(``_date_align`` 이 지수 날짜를 spine 으로 쓴다). 더 최신이
-    필요하면 ``krx_index_history``(KIS 1차·KRX Open API 폴백·디스크 캐시)의 bar_source 를
+    그만큼 짧아질 뿐 정렬은 유지되지만, residual 은 **그 최근 구간을 못 본 채** 계산된 값이다 —
+    그래서 provider 가 spine 끝과 지연 세션 수를 evidence(``revision``)에 각인하고 지연이
+    ``spine_max_lag_sessions``(기본 1)를 넘으면 STALE 로 강등한다(S8-e). 더 최신이 필요하면
+    ``krx_index_history``(KIS 1차·KRX Open API 폴백·디스크 캐시)의 bar_source 를
     ``KrxFactorMomentumProvider(index_fetch=...)`` 로 주입한다 — 그 seam 은 이미 열려 있다.
     """
     from trade.observe.providers.archive_daily_source import ArchiveDailySource
 
     global _ARCHIVE_INDEX_SOURCE
-    if _ARCHIVE_INDEX_SOURCE is None:
-        _ARCHIVE_INDEX_SOURCE = ArchiveDailySource()
-    return _ARCHIVE_INDEX_SOURCE.index_history(start, end, index_ticker)
+    with _ARCHIVE_INDEX_LOCK:
+        if _ARCHIVE_INDEX_SOURCE is None:
+            _ARCHIVE_INDEX_SOURCE = ArchiveDailySource()
+        source = _ARCHIVE_INDEX_SOURCE
+    return source.index_history(start, end, index_ticker)
 
 
 class KrxFactorMomentumProvider:
@@ -150,6 +162,7 @@ class KrxFactorMomentumProvider:
         index_fetch: IndexFetch | None = None,
         build_budget_s: float = 180.0,
         max_workers: int = 8,
+        spine_max_lag_sessions: int = _SPINE_MAX_LAG_SESSIONS,
     ) -> None:
         """latest_completed_date = YYYYMMDD of the most recent COMPLETED session (look-ahead anchor).
 
@@ -172,6 +185,9 @@ class KrxFactorMomentumProvider:
             raise ValueError("build_budget_s must be > 0")
         if max_workers < 1:
             raise ValueError("max_workers must be >= 1")
+        if spine_max_lag_sessions < 0:
+            raise ValueError("spine_max_lag_sessions must be >= 0")
+        self._spine_max_lag_sessions = spine_max_lag_sessions
         self._latest = latest_completed_date
         self._top_n = top_n
         self._history_days = history_calendar_days
@@ -200,32 +216,69 @@ class KrxFactorMomentumProvider:
         # 유니버스 결손 사유(조용한 빈 맵 금지 — source_evidence 로 후보 파일까지 전파).
         self._universe_error: str | None = None
         self._universe_size = 0
+        # 지수 spine 신선도(build 후에만 값이 있다). ``None`` = 아직/끝내 spine 을 못 얻음.
+        self._spine_end: str | None = None
+        self._spine_lag_sessions: int | None = None
 
     # ---- health / evidence ------------------------------------------------- #
 
     def source_evidence(self) -> SourceEvidence:
-        """이 스캔에서 잔차/동적 모멘텀 축이 실제로 살아 있었는지(RS provider 동형)."""
-        rated = len(self._residual_map) if self._residual_map else 0
+        """이 스캔에서 잔차/동적 모멘텀 축이 실제로 살아 있었는지(RS provider 동형).
+
+        **두 축을 분리해 센다**(S8-e·quant S2): 구 구현은 ``rated`` 를 residual 로만 세서, 지수
+        spine 이 없어 residual 만 죽은 스캔이 dynamic 이 멀쩡한데도 EMPTY 로 보고됐다.
+
+        **spine 신선도**: residual 은 종목 수익률을 KOSPI 지수 수익률에 회귀하므로 지수 시계열
+        (아카이브 ``index_bars``·EOD 배치)이 anchor 보다 뒤처지면 그만큼 **최근 구간이 통째로
+        빠진 채** 베타·잔차가 계산된다. 실측(2026-09-03): spine 끝 9/1 vs anchor 9/2 인데 evidence
+        의 as_of 는 anchor 라 그 사실이 어디에도 없었다. 이제 spine 끝을 ``revision`` 에 각인하고
+        지연이 ``spine_max_lag_sessions`` 를 넘으면 STALE 로 강등한다(계약에 DEGRADED 등급이 없어
+        의미가 같은 STALE 을 쓰고 사유는 ``error_code`` 로 구분한다).
+        """
+        residual_rated = len(self._residual_map) if self._residual_map else 0
+        dynamic_rated = len(self._dynamic_map) if self._dynamic_map else 0
+        rated = max(residual_rated, dynamic_rated)
+        spine_stale = (
+            self._spine_lag_sessions is not None
+            and self._spine_lag_sessions > self._spine_max_lag_sessions
+        )
+        error_code = self._universe_error
         if self._universe_error is not None:
             health = EvidenceHealth.BROKEN
         elif not self._built or rated == 0:
             health = EvidenceHealth.EMPTY
+        elif spine_stale:
+            health = EvidenceHealth.STALE
+            error_code = "FACTOR_INDEX_SPINE_STALE"
         else:
             health = EvidenceHealth.LIVE
+        reasons: list[str] = []
+        if self._universe_error is not None:
+            reasons.append(self._universe_error)
+        elif rated == 0:
+            reasons.append("factor cross-section empty (no rated symbols)")
+        if spine_stale:
+            reasons.append(
+                f"index spine ends {self._spine_end} — {self._spine_lag_sessions} session(s) "
+                f"behind anchor {self._latest} (residual momentum misses that window)"
+            )
+        elif self._built and residual_rated == 0 and dynamic_rated > 0:
+            reasons.append("residual axis empty (index spine unavailable); dynamic axis live")
         return SourceEvidence(
             source="factor_momentum",
-            revision=f"universe:{self._universe_size}:top{self._top_n}@{self._latest}",
+            revision=(
+                f"universe:{self._universe_size}:top{self._top_n}@{self._latest}"
+                f":residual{residual_rated}:dynamic{dynamic_rated}"
+                f":spine{self._spine_end or 'none'}"
+            ),
             # 계약상 as_of 는 타임스탬프여야 하는데 이 축이 아는 사실은 **완료 세션 날짜**
             # 뿐이다 — 없는 시각을 지어내지 않고 그 날짜의 KST 자정으로 정규화한다
             # (정확한 anchor 는 revision 의 @YYYYMMDD 가 그대로 들고 있다).
             as_of=_anchor_as_of(self._latest),
             health=health,
             coverage=(rated / self._universe_size) if self._universe_size else 0.0,
-            blank_reason=(
-                None if health is EvidenceHealth.LIVE
-                else (self._universe_error or "factor cross-section empty (no rated symbols)")
-            ),
-            error_code=self._universe_error,
+            blank_reason="; ".join(reasons) or None,
+            error_code=error_code,
         )
 
     # ---- public seams ------------------------------------------------------ #
@@ -286,6 +339,7 @@ class KrxFactorMomentumProvider:
         # share the SAME calendar (Codex MAJOR: positional trailing alignment was a silent bug).
         index_dated = self._index_closes_by_date()
         if index_dated is not None and symbol_to_dated:
+            self._record_spine_lag(index_dated, symbol_to_dated)
             aligned_stock, aligned_market = self._date_align(symbol_to_dated, index_dated)
             self._residual_map = compute_residual_momentum_map(
                 aligned_stock, aligned_market, self._residual_params
@@ -299,8 +353,41 @@ class KrxFactorMomentumProvider:
                 "residual_rated": len(self._residual_map),
                 "dynamic_rated": len(self._dynamic_map),
                 "index_available": index_dated is not None,
+                "index_spine_end": self._spine_end,
+                "index_spine_lag_sessions": self._spine_lag_sessions,
             },
         )
+
+    def _record_spine_lag(
+        self, index_dated: dict[str, float], symbol_to_dated: dict[str, dict[str, float]]
+    ) -> None:
+        """지수 spine 끝과 그 뒤로 **패널이 실제로 가진 세션 수**(= 지연)를 기록한다.
+
+        캘린더를 새로 부르지 않는다: 종목 패널에 있는 날짜가 곧 그 창의 실거래 세션이므로,
+        spine 끝 이후·anchor 이하의 패널 날짜 수가 그대로 "residual 이 놓친 세션 수"다.
+        """
+        self._spine_end = max(index_dated)
+        panel_dates = {
+            date
+            for dated in symbol_to_dated.values()
+            for date in dated
+            if self._spine_end < date <= self._latest
+        }
+        self._spine_lag_sessions = len(panel_dates)
+        if self._spine_lag_sessions > self._spine_max_lag_sessions:
+            log.warning(
+                "factor_index_spine_stale",
+                extra={
+                    "spine_end": self._spine_end,
+                    "anchor": self._latest,
+                    "lag_sessions": self._spine_lag_sessions,
+                    "max_lag_sessions": self._spine_max_lag_sessions,
+                    "detail": (
+                        "residual momentum was computed without the most recent session(s) — "
+                        "the index source (local archive index_bars) is behind the price panel"
+                    ),
+                },
+            )
 
     @staticmethod
     def _date_align(
