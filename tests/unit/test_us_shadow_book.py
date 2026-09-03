@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime
 
 import pytest
@@ -15,11 +16,14 @@ from trade.shared.quant.us_cost_model import UsCostModel, realized_net_usd
 from trade.shared.us_calendar import UsTradingCalendar
 
 from us_trade.entry.us_scenario import (
+    US_PLAN_GATES_OFF,
+    UsPlanGates,
     UsScenario,
     UsScenarioGap,
     UsShadowSizing,
     build_us_scenario,
     build_us_scenarios,
+    plan_cost_r,
 )
 from us_trade.manage import us_shadow_book as usb
 from us_trade.manage.us_shadow_book import UsPendingLeg, UsShadowBook, market_from_excd
@@ -64,6 +68,12 @@ def _sizing(equity=100_000.0):
 def _scenario(
     symbol="NVDA", types=("SWING_TREND",), *, trading_date=_DATE, **item_kw,
 ) -> UsScenario:
+    """book 수명주기용 좌표 fixture — 수익성 게이트(DK-18 S4)는 **명시 우회**한다.
+
+    이 좌표(100/102/98)는 스톱거리가 2.2% 라 cost/R 0.45 로 프로덕션 게이트에 걸린다. 아래
+    수명주기 테스트들이 검증하는 것은 book 의 체결·관리·청산이지 계획 채택 여부가 아니므로
+    게이트를 끄고 좌표를 고정한다(게이트 자체의 분기는 TestPlanGates 가 전수 검증).
+    """
     seed = match_seed(list(types))
     if seed is None:  # observation-only 시드의 geometry/book 단위 테스트용 명시 우회
         seed = match_seed(list(types), shadow_eligible_only=False)
@@ -71,6 +81,7 @@ def _scenario(
     out = build_us_scenario(
         _item(symbol=symbol, types=types, **item_kw), seed=seed,
         sizing=_sizing(), trading_date=trading_date, now_iso=_NOW_ISO,
+        gates=US_PLAN_GATES_OFF,
     )
     assert isinstance(out, UsScenario), out
     return out
@@ -139,7 +150,7 @@ class TestScenario:
         seed = match_seed(["SWING_TREND"])
         out = build_us_scenario(
             _item(**kw), seed=seed, sizing=_sizing(),
-            trading_date=_DATE, now_iso=_NOW_ISO,
+            trading_date=_DATE, now_iso=_NOW_ISO, gates=US_PLAN_GATES_OFF,
         )
         assert isinstance(out, UsScenarioGap) and out.reason == reason
 
@@ -148,7 +159,7 @@ class TestScenario:
         out = build_us_scenario(
             _item(capture=90_000.0, hi=91_000.0, lo=89_000.0),  # BRK급 — 극소 계좌
             seed=seed, sizing=_sizing(equity=1_000.0),
-            trading_date=_DATE, now_iso=_NOW_ISO,
+            trading_date=_DATE, now_iso=_NOW_ISO, gates=US_PLAN_GATES_OFF,
         )
         assert isinstance(out, UsScenarioGap) and out.reason == "budget_unfundable"
 
@@ -156,10 +167,207 @@ class TestScenario:
         items = [_item(symbol=f"S{i}") for i in range(3)] + [_item(symbol="X", types=("EVENT_DRIVEN",))]
         scenarios, gaps = build_us_scenarios(
             items, sizing=_sizing(), trading_date=_DATE, now_iso=_NOW_ISO, max_scenarios=2,
+            gates=US_PLAN_GATES_OFF,
         )
         assert len(scenarios) == 2
         # 정확 판정: S2 는 cut(시드 매칭됐으나 상한), X 는 무매칭(cap 소비 안 함)
         assert {g.symbol: g.reason for g in gaps} == {"S2": "max_scenarios_cut", "X": "no_seed_match"}
+
+
+# ── DK-18 S4: 계획 생성 수익성 게이트(비용/스톱거리/사이징 예산/단일 leg 강등) ────────
+#
+# 실측 재현(2026-09-02 US_PREMARKET, sizing 100k·0.5%·20%): 계획 12건 중 11건이 명목 상한에
+# 붙어 1R 예산이 한 번도 바인딩하지 않았고, 왕복비용/총리스크(cost/R)가 PAA 1.02·RY 1.00 등
+# "이기고도 지는" 구간이었다. 아래 분기표를 좌표 단위로 고정한다.
+
+
+class TestPlanGates:
+    def _build(self, gates, types=("SWING_TREND",), **item_kw):
+        seed = match_seed(list(types), shadow_eligible_only=False)
+        assert seed is not None
+        return build_us_scenario(
+            _item(types=types, **item_kw), seed=seed, sizing=_sizing(),
+            trading_date=_DATE, now_iso=_NOW_ISO, gates=gates,
+        )
+
+    # ── ① cost/R 상한 ────────────────────────────────────────────────────────
+    def test_cost_r_above_cap_is_rejected_with_the_numbers_in_detail(self):
+        """게이트 없으면 만들어지는 좌표가(재현) 상한 초과로 거부되고 수치가 남는다."""
+        off = self._build(US_PLAN_GATES_OFF)
+        assert isinstance(off, UsScenario)
+        assert off.cost_r == pytest.approx(0.451, abs=0.002)  # 스톱거리 2.2% x 왕복 0.552%
+
+        gap = self._build(UsPlanGates(max_cost_r=0.35, min_stop_atr=0.0))
+        assert isinstance(gap, UsScenarioGap)
+        assert gap.reason == "cost_r_above_cap"          # 집계 키 — 수치 없음
+        assert "cost_r=0.451" in gap.detail and "cap=0.350" in gap.detail
+        # 스톱거리는 **계획 평단**(98.0) 기준이다 — leg1(99.0) 기준이 아니라 cost/R 분모와 같은 축
+        assert "stop_dist_pct=1.224" in gap.detail
+
+    def test_cost_r_cap_admits_the_same_geometry_with_a_wider_structural_stop(self):
+        """공허하지 않음 — 스톱거리가 넓은 좌표는 같은 상한에서 통과한다."""
+        sc = self._build(UsPlanGates(max_cost_r=0.35, min_stop_atr=0.0), hi=102.0, lo=90.0)
+        assert isinstance(sc, UsScenario) and sc.cost_r < 0.35
+
+    def test_cost_r_is_independent_of_size_so_the_gate_cannot_be_sized_around(self):
+        """cost/R = 왕복비용% / 스톱거리% — 자본·수량을 바꿔도 동일(사이징 우회 불가)."""
+        seed = match_seed(["SWING_TREND"])
+        assert seed is not None
+        values = []
+        for equity in (50_000.0, 100_000.0, 1_000_000.0):
+            out = build_us_scenario(
+                _item(), seed=seed, sizing=UsShadowSizing(equity_usd=equity),
+                trading_date=_DATE, now_iso=_NOW_ISO, gates=US_PLAN_GATES_OFF,
+            )
+            assert isinstance(out, UsScenario)
+            values.append(out.cost_r)
+        assert values[0] == pytest.approx(values[1], rel=1e-3)
+        assert values[1] == pytest.approx(values[2], rel=1e-3)
+
+    def test_plan_cost_r_matches_the_shared_cost_model(self):
+        """게이트 산식이 비용모델 SSOT 와 같은 값을 낸다(이원화 금지)."""
+        sc = self._build(US_PLAN_GATES_OFF)
+        assert isinstance(sc, UsScenario)
+        entry = sc.plan.weighted_entry()
+        expected = (
+            UsCostModel().round_trip_pct(price=entry) / 100.0 * sc.plan.total_notional_krw()
+        ) / sc.plan.total_risk_krw()
+        assert plan_cost_r(sc.plan) == pytest.approx(expected)
+        assert sc.cost_r == pytest.approx(expected)
+
+    # ── ② ATR 스톱 하한 + 수량 축소(1R 고정) ────────────────────────────────
+    def test_atr_floor_widens_the_stop_and_the_1r_budget_shrinks_the_quantity(self):
+        """스톱거리 < k*ATR 이면 스톱을 ATR 기준으로 넓히고 **수량이 그만큼 줄어든다**."""
+        gates = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5)
+        base = self._build(gates)                       # ATR 없음 → 구조 스톱 96.8
+        wide = self._build(gates, atr=6.0)              # 0.5*ATR=3.0 > 2.2 → 스톱 96.0
+        wider = self._build(gates, atr=8.0)             # 0.5*ATR=4.0        → 스톱 95.0
+        assert isinstance(base, UsScenario) and isinstance(wide, UsScenario)
+        assert isinstance(wider, UsScenario)
+        assert base.plan.plan_stop == pytest.approx(96.8)
+        assert wide.plan.plan_stop == pytest.approx(96.0)
+        assert wider.plan.plan_stop == pytest.approx(95.0)
+        assert "STOP_WIDENED_TO_ATR_FLOOR" in wide.provenance
+        assert "STOP_WIDENED_TO_ATR_FLOOR" not in base.provenance
+        # 스톱이 넓어질수록 수량은 줄고, 총리스크는 예산 안에 머문다(1R 예산 고정)
+        assert wider.plan.total_qty() < wide.plan.total_qty()
+        for sc in (base, wide, wider):
+            assert sc.plan.total_risk_krw() <= _sizing().risk_budget_usd + 1e-6
+
+    def test_atr_floor_off_when_multiplier_is_zero(self):
+        gates = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.0)
+        sc = self._build(gates, atr=8.0)
+        assert isinstance(sc, UsScenario) and sc.plan.plan_stop == pytest.approx(96.8)
+        assert sc.provenance == ("SIZED_BY_NOTIONAL_CAP",)
+
+    def test_atr_floor_never_narrows_an_already_wide_structural_stop(self):
+        """하한이지 대체가 아니다 — 구조 스톱이 더 넓으면 그대로 둔다(R1 축 보존)."""
+        gates = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5)
+        sc = self._build(gates, atr=0.5)   # 0.5*ATR=0.25 << 구조 스톱거리 2.2
+        assert isinstance(sc, UsScenario) and sc.plan.plan_stop == pytest.approx(96.8)
+        assert "STOP_WIDENED_TO_ATR_FLOOR" not in sc.provenance
+
+    def test_atr_floor_that_pushes_the_stop_to_zero_is_an_honest_gap(self):
+        """초저가 x 거대 ATR — 구조 스톱으로 조용히 되돌아가지 않고 사유를 남긴다."""
+        gates = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5)
+        out = self._build(gates, capture=2.0, hi=2.1, lo=1.9, atr=12.0)
+        assert isinstance(out, UsScenarioGap) and out.reason == "atr_stop_invalid"
+        assert "stop=" in out.detail
+
+    # ── ③ 사이징을 실제로 결정한 예산(1R 바인딩) ─────────────────────────────
+    def test_provenance_records_which_budget_actually_sized_the_plan(self):
+        """좁은 스톱 = 명목 상한 바인딩(1R 미사용), ATR 로 넓히면 1R 예산이 바인딩한다."""
+        gates = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5)
+        capped = self._build(gates)
+        risked = self._build(gates, atr=6.0)
+        assert isinstance(capped, UsScenario) and isinstance(risked, UsScenario)
+        assert "SIZED_BY_NOTIONAL_CAP" in capped.provenance
+        assert "SIZED_BY_RISK_BUDGET" in risked.provenance
+        budget = _sizing().risk_budget_usd
+        # cap 바인딩 = 계획이 1R 을 다 쓰지 못한 상태(관측 축의 실제 의미)
+        assert capped.plan.total_risk_krw() < budget * 0.6
+        assert risked.plan.total_risk_krw() > budget * 0.9
+
+    # ── ④ 2차 leg 강등(눌림 좌표를 버리지 않는다) ────────────────────────────
+    def test_leg2_below_stop_degrades_to_a_single_leg_instead_of_dropping_the_plan(self):
+        """종가가 전일 저가 근처(눌림) → leg2 < stop. 계획 폐기 대신 1차 전량 단일 leg."""
+        # capture 98.4/hi 102/lo 98 → leg1 97.4 · leg2 95.4 · stop 96.8 (leg2 < stop)
+        out = self._build(US_PLAN_GATES_OFF, capture=98.4)
+        assert isinstance(out, UsScenario)
+        assert [leg.trigger_price for leg in out.plan.legs] == [pytest.approx(97.4)]
+        assert "LEG2_INFEASIBLE_SINGLE_LEG" in out.provenance
+        assert out.plan.plan_stop == pytest.approx(96.8)   # 스톱은 구조 그대로
+
+    def test_gap_seed_never_degrades_to_a_single_leg(self):
+        """S01 의 stop 은 thesis 무효화 좌표 — 단일 leg 강등도 ATR 확대도 금지(F5)."""
+        out = self._build(
+            US_PLAN_GATES_OFF, types=("GAP_FOLLOW",), capture=102.5, atr=20.0,
+        )
+        assert isinstance(out, UsScenarioGap) and out.reason == "geometry_invalid"
+        deep = self._build(
+            UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5),
+            types=("GAP_FOLLOW",), capture=110.0, atr=20.0,
+        )
+        assert isinstance(deep, UsScenario)
+        assert deep.plan.plan_stop == pytest.approx(101.2)   # ATR 하한 미적용
+        assert deep.provenance == ("SIZED_BY_RISK_BUDGET",)  # 스톱거리 7.6% → 1R 이 바인딩
+
+    def test_a_rung_inside_the_noise_floor_is_dropped_because_it_dilutes_r(self):
+        """leg2 가 스톱 위지만 k*ATR 안 = 평단을 스톱 쪽으로 끌어내려 R 을 희석한다.
+
+        실측 재현(BNY 2026-09-02): 스톱을 ATR 하한까지 넓히자 죽어 있던 leg2 가 되살아나
+        cost/R 이 0.718 → 1.066 으로 **악화**됐다. rung 단위 하한이 그 경로를 막는다.
+        """
+        gates = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5)
+        two_leg = self._build(US_PLAN_GATES_OFF, atr=1.0)      # 하한 0 → leg2 97.0 유지
+        one_leg = self._build(gates, atr=1.0)                  # 0.5*ATR=0.5 > 97.0-96.8
+        assert isinstance(two_leg, UsScenario) and isinstance(one_leg, UsScenario)
+        assert len(two_leg.plan.legs) == 2 and len(one_leg.plan.legs) == 1
+        assert "LEG2_WITHIN_ATR_FLOOR_SINGLE_LEG" in one_leg.provenance
+        assert one_leg.cost_r < two_leg.cost_r                 # 희석 제거 = R 회복
+        # 계획 평단 기준 스톱거리 >= k*ATR 가 실제로 보장된다(하한의 정의)
+        entry = one_leg.plan.weighted_entry()
+        assert entry - one_leg.plan.plan_stop >= 0.5 * 1.0 - 1e-9
+
+    # ── ⑤ 배치 경로·집계 키 ─────────────────────────────────────────────────
+    def test_batch_reports_cost_gaps_as_stable_counter_keys(self):
+        """러너가 {reason: count} 로 집계한다 — 수치는 detail 로 분리(사유 유실 금지)."""
+        items = [_item(symbol=f"S{i}") for i in range(3)]
+        scenarios, gaps = build_us_scenarios(
+            items, sizing=_sizing(), trading_date=_DATE, now_iso=_NOW_ISO,
+            max_scenarios=10, gates=UsPlanGates(max_cost_r=0.35, min_stop_atr=0.0),
+        )
+        assert scenarios == []
+        assert {g.reason for g in gaps} == {"cost_r_above_cap"}
+        assert len({g.reason for g in gaps}) == 1          # 집계 키 폭발 없음
+        assert all(g.detail and g.symbol in {"S0", "S1", "S2"} for g in gaps)
+
+    # ── ⑥ env 소싱 ──────────────────────────────────────────────────────────
+    def test_gates_from_settings_reads_env_with_documented_defaults(self):
+        from trade.shared.utils.env_loader import Settings
+
+        assert UsPlanGates.from_settings(Settings({}, "<test>")) == UsPlanGates(0.35, 0.5)
+        tuned = UsPlanGates.from_settings(Settings({
+            "US_SHADOW_MAX_COST_R": "0.5", "US_SHADOW_MIN_STOP_ATR": "1.5",
+        }, "<test>"))
+        assert (tuned.max_cost_r, tuned.min_stop_atr) == (0.5, 1.5)
+        blank = UsPlanGates.from_settings(Settings({
+            "US_SHADOW_MAX_COST_R": "  ", "US_SHADOW_MIN_STOP_ATR": "",
+        }, "<test>"))
+        assert blank == UsPlanGates(0.35, 0.5)             # 빈 값 = 미설정
+        assert UsPlanGates.from_settings(Settings(
+            {"US_SHADOW_MAX_COST_R": "inf"}, "<test>"),
+        ).max_cost_r == math.inf                            # 명시 해제
+        with pytest.raises(ValueError, match="US_SHADOW_MAX_COST_R"):
+            UsPlanGates.from_settings(Settings({"US_SHADOW_MAX_COST_R": "x"}, "<test>"))
+
+    @pytest.mark.parametrize(
+        "kw", [{"max_cost_r": 0.0}, {"max_cost_r": -1.0}, {"min_stop_atr": -0.1},
+               {"min_stop_atr": math.inf}],
+    )
+    def test_invalid_gate_values_fail_loud(self, kw):
+        with pytest.raises(ValueError):
+            UsPlanGates(**kw)
 
 
 # ── shadow book 수명주기 ───────────────────────────────────────────────────────
@@ -974,7 +1182,10 @@ class TestRunTick:
                 "intraday_potential_score": 60.0, "swing_context_score": 90.0,
                 "candidate_types": ["SWING_TREND"],
                 "engine_family_scores": {}, "allowed_playbooks": [],
-                "key_levels": {"prior_high": 102.0, "prior_low": 98.0},
+                # 전일 레인지 8.0(102/94) — 계획 스톱거리 6.6% 로 수익성 게이트(cost/R<=0.35)를
+                # 실제로 통과하는 좌표다(DK-18 S4). 구 좌표(prior_low 98)는 스톱거리 2.2%·
+                # cost/R 0.45 라 러너가 계획을 만들지 않는다.
+                "key_levels": {"prior_high": 102.0, "prior_low": 94.0},
                 "activation_required": [], "risk_flags": [], "engine_votes": [],
                 "capture_price": 100.0,
                 "candidate_evidence": {
@@ -1021,10 +1232,10 @@ class TestRunTick:
 
         class _QuoteStub:
             def query(self, *, tr_id, path, params):
-                # 현재가: 시나리오 leg1(=capture-0.25*range=99.0) 아래 → touch fill
+                # 현재가: 시나리오 leg1(=capture-0.25*range=98.0) 아래 → touch fill
                 return {"rt_cd": "0", "output": {
                     "rsym": "DNASNVDA", "zdiv": "4", "base": "100", "pvol": "1",
-                    "last": "98.90", "sign": "2", "diff": "0", "rate": "0",
+                    "last": "97.90", "sign": "2", "diff": "0", "rate": "0",
                     "tvol": "1", "tamt": "1", "ordy": "",
                 }}
 
@@ -1285,8 +1496,10 @@ class TestRunTick:
 
 
 class TestReviewFixes:
-    def test_off_session_blocks_fills_but_not_exits(self, tmp_path):
-        # quant S2: fills_enabled=False = 진입 체결 차단 · 청산 평가는 계속
+    def test_off_session_blocks_fills_and_defers_manage(self, tmp_path):
+        # quant S2: fills_enabled=False = 진입 체결 차단.
+        # DK-18 S1(2026-09-02 PBA 실사고): 구 계약("청산 평가는 세션 무관")은 폐기됐다 —
+        # 정규장 밖에서는 관리·청산도 평가하지 않는다(전수 = TestOffSessionManageGate).
         events = []
         book = _book(tmp_path, events)
         sc = _scenario()
@@ -1294,13 +1507,16 @@ class TestReviewFixes:
         leg1 = sc.plan.legs[0]
         # 시간외 관측가가 limit 아래여도 체결 금지
         r = book.on_quote("NVDA", leg1.trigger_price - 0.5, now_iso=_NOW_ISO,
-                          trading_date=_DATE, fills_enabled=False)
+                          trading_date=_DATE, fills_enabled=False, manage_enabled=False)
         assert not r.fills and not book.positions
-        # 정규장 체결 후 → 시간외에도 stop 청산은 평가
+        # 정규장 체결 후 → 시간외 stop 관통은 유예(다음 정규장 첫 틱이 현재가로 평가)
         book.on_quote("NVDA", leg1.trigger_price, now_iso=_NOW_ISO, trading_date=_DATE)
         r2 = book.on_quote("NVDA", book.positions["NVDA"].stop - 0.5, now_iso=_NOW_ISO,
-                           trading_date=_DATE, fills_enabled=False)
-        assert r2.exits and not book.positions
+                           trading_date=_DATE, fills_enabled=False, manage_enabled=False)
+        assert not r2.exits and "NVDA" in book.positions
+        r3 = book.on_quote("NVDA", book.positions["NVDA"].stop - 0.5, now_iso=_NOW_ISO,
+                           trading_date=_DATE)
+        assert r3.exits and not book.positions
 
     def test_portfolio_governor_caps_registration(self, tmp_path):
         # strategy F1: gross/at-risk cap — 등록이 cap 에서 멈춘다(plan 간 합산 거버너)
@@ -1341,15 +1557,188 @@ class TestReviewFixes:
         shallow = build_us_scenario(
             _item(types=("GAP_FOLLOW",), capture=102.5, hi=102.0, lo=98.0),
             seed=seed, sizing=_sizing(), trading_date=_DATE, now_iso=_NOW_ISO,
+            gates=US_PLAN_GATES_OFF,
         )
         assert isinstance(shallow, UsScenarioGap) and shallow.reason == "geometry_invalid"
         real_gap = build_us_scenario(
             _item(types=("GAP_FOLLOW",), capture=110.0, hi=102.0, lo=98.0),
             seed=seed, sizing=_sizing(), trading_date=_DATE, now_iso=_NOW_ISO,
+            gates=US_PLAN_GATES_OFF,
         )
         assert isinstance(real_gap, UsScenario)
         # 무효화 센서 = 전일 고가(갭 하단) 기준 — prior_low 가 아니라 그 위
         assert real_gap.plan.plan_stop > 98.0
+
+
+# ── DK-18 S1: 정규장 밖 관리·청산 차단(실사고 재현 잠금) ──────────────────────────
+
+
+class TestOffSessionManageGate:
+    """2026-09-02 PBA 실사고 재현 잠금: 시간외 프린트로 스톱이 체결됐다.
+
+    실원장(data/us/ledger/counterfactual/comparison_arms/deterministic_baseline/
+    trade_events-2026-09-02.jsonl) = 205주 STOP_MARKET_EXIT · observed 45.0 ·
+    2026-09-02T23:17:48Z(=19:17 ET, 정규장 마감 3h 뒤) · net -$788.75. 같은 날 일봉은
+    L 48.44 라 그 가격은 정규장에 프린트된 적이 없다. 실 브로커 STOP 은 정규장에서만 활성이므로
+    관리 격자 전체(스톱 체결·본전/트레일 상향·TP)를 정규장 밖에서 평가하지 않는다.
+    KR 형제 = ``is_kr_manage_session``(SH-10) + observe_loop ``_run_shadow_step`` 조기 반환.
+    """
+
+    def _open_position(self, tmp_path, events, *, trading_date=_DATE):
+        book = _book(tmp_path, events)
+        sc = _scenario(trading_date=trading_date)
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=trading_date)
+        assert "NVDA" in book.positions
+        return book, sc
+
+    def test_off_session_stop_pierce_defers_instead_of_closing(self, tmp_path):
+        events: list = []
+        book, _sc = self._open_position(tmp_path, events)
+        pos = book.positions["NVDA"]
+        entry_mae = pos.mae_price
+        off_print = pos.stop - 3.0
+        events.clear()
+
+        report = book.on_quote("NVDA", off_print, now_iso=_NOW_ISO, trading_date=_DATE,
+                               fills_enabled=False, manage_enabled=False)
+
+        assert not report.exits and not report.fills
+        assert "NVDA" in book.positions           # 시간외 프린트로 잘리지 않는다
+        assert events == []                       # 원장에 시간외 체결/청산 0
+        assert report.manage_deferred == ["NVDA"]
+        # 관측은 버리지 않는다 — mark 는 갱신(stale 판정 축 보존)
+        assert pos.last_price == off_print
+        assert pos.last_quote_trading_date == _DATE
+        # 다만 excursion 은 오염시키지 않는다(정규장 밖 프린트는 관리 결정 입력이 아니다)
+        assert pos.mae_price == entry_mae
+
+        # 다음 REGULAR 첫 틱에서 기존 로직이 그 시점 관측가로 평가한다(갭 관통 = 정직 체결)
+        resumed = book.on_quote("NVDA", off_print, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert resumed.exits and "NVDA" not in book.positions
+        assert [e.event_type for e in events].count(TradeEventType.TRADE_CLOSED) == 1
+
+    def test_off_session_print_cannot_raise_the_stop(self, tmp_path):
+        events: list = []
+        book, sc = self._open_position(tmp_path, events)
+        pos = book.positions["NVDA"]
+        risk = pos.per_share_risk()
+        assert risk > 0
+        arm_print = pos.avg_price + 0.5 * risk   # MFE 0.5R > arm_r(0.35R) · tp1(1.0R) 미만
+        events.clear()
+
+        book.on_quote("NVDA", arm_print, now_iso=_NOW_ISO, trading_date=_DATE,
+                      fills_enabled=False, manage_enabled=False)
+
+        assert pos.stop == sc.plan.plan_stop
+        assert pos.mfe_price == pos.avg_price     # 시간외 고점은 트레일 바닥을 올리지 않는다
+        assert not [e for e in events if e.event_type == TradeEventType.STOP_MOVED]
+
+        book.on_quote("NVDA", arm_print, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert pos.stop > sc.plan.plan_stop
+        assert [e for e in events if e.event_type == TradeEventType.STOP_MOVED]
+
+    def test_entry_fill_gate_is_subordinate_to_the_manage_window(self, tmp_path):
+        # 관리 창이 닫혀 있으면 진입 창도 닫혀 있다(KR: manage ⊃ continuous). 호출자가 한쪽만
+        # 내려도 구조가 강제한다 — 시간외 체결이 플래그 조합 실수로 새는 경로를 없앤다.
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        report = book.on_quote("NVDA", sc.plan.legs[0].trigger_price - 0.5, now_iso=_NOW_ISO,
+                               trading_date=_DATE, fills_enabled=True, manage_enabled=False)
+        assert not report.fills and not book.positions and events == []
+
+    def test_run_tick_after_hours_defers_the_stop_exit(self, tmp_path):
+        """러너 폐회로 재현: AFTER 틱은 청산 0·mark 만 · 다음 REGULAR 틱이 청산한다."""
+        from trade.shared.utils.env_loader import Settings
+
+        from us_trade.infra.us_shadow_runner import run_tick
+
+        trading_date = "2026-07-10"
+        state = tmp_path / "state"
+        events: list = []
+        book = UsShadowBook(state / "book.json", emit=events.append)
+        sc = _scenario(trading_date=trading_date)
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso="2026-07-10T19:00:00+00:00", trading_date=trading_date)
+        off_print = round(book.positions["NVDA"].stop - 3.0, 2)
+        assert off_print > 0
+
+        class _QuoteStub:
+            def query(self, *, tr_id, path, params):
+                return {"rt_cd": "0", "output": {
+                    "rsym": "DNASNVDA", "zdiv": "4", "base": "100", "pvol": "1",
+                    "last": f"{off_print}", "sign": "5", "diff": "0", "rate": "0",
+                    "tvol": "1", "tamt": "1", "ordy": "",
+                }}
+
+        settings = Settings({
+            "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),   # 후보 파일 없음 = 등록 0
+            "DATA_STATE_DIR": str(tmp_path / "kr-state"),       # 실 state 유출 차단(G10 캐시)
+        }, source="<test>")
+        events.clear()
+
+        # 2026-07-10 23:17 UTC = 19:17 ET = AFTER (실사고와 같은 시각대)
+        after = run_tick(_QuoteStub(), UsTradingCalendar(), book, settings,
+                         now=datetime(2026, 7, 10, 23, 17, tzinfo=UTC))
+        assert after["phase"] == "after"
+        assert after["exits"] == [] and "NVDA" in book.positions
+        assert after["manage_deferred"] == ["NVDA"]
+        assert events == []
+        assert book.positions["NVDA"].last_price == off_print
+
+        # 19:00 UTC = 15:00 ET = REGULAR
+        regular = run_tick(_QuoteStub(), UsTradingCalendar(), book, settings,
+                           now=datetime(2026, 7, 10, 19, 0, tzinfo=UTC))
+        assert regular["phase"] == "regular"
+        assert regular["exits"] and "NVDA" not in book.positions
+        assert regular["manage_deferred"] == []
+
+
+# ── DK-18 S1: 무효화로 reap 된 계획의 재등록 차단 ────────────────────────────────
+
+
+class TestInvalidatedPlanConsumption:
+    def test_invalidation_reap_consumes_the_plan(self, tmp_path):
+        """plan_stop 관통 reap 도 "계획 1회 실행" 원장에 각인한다.
+
+        구 코드는 체결이 있었던 계획만 ``consumed_plan_ids`` 에 넣어, 무효화로 걷힌 계획은 busy
+        도 풀린 채 10초 뒤 등록 루프가 같은 plan_id 를 재등록했다(회복가 체결 시 평단 96.82 /
+        스톱 96.80 = 계획 R 의 1/100 리스크로 204주 진입).
+        """
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        assert book.register_scenarios([sc]) == 1
+
+        report = book.on_quote("NVDA", sc.plan.plan_stop - 0.01,
+                               now_iso=_NOW_ISO, trading_date=_DATE)
+        assert report.reaped and not book.pending and not book.positions
+        assert book.consumed_plan_ids.get(sc.plan.plan_id) == _DATE
+
+        assert book.register_scenarios([sc]) == 0
+        assert not book.pending
+        # 재기동을 넘어 유지되고, 다음 거래일 정리에서 같은 D-day 계약으로 소거된다
+        reloaded = UsShadowBook(book.path, emit=events.append)
+        assert reloaded.register_scenarios([sc]) == 0
+        reloaded.reap_expired_pending("2026-07-14")
+        assert sc.plan.plan_id not in reloaded.consumed_plan_ids
+
+    def test_recovery_print_cannot_refill_an_invalidated_plan(self, tmp_path):
+        """무효화 → 재등록 → 회복가 체결(실 probe 재현 경로)이 닫혔는지 끝까지 확인한다."""
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.plan_stop - 0.01, now_iso=_NOW_ISO, trading_date=_DATE)
+        book.register_scenarios([sc])                       # 등록 루프 재시도(10초 뒤)
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price - 0.01,
+                      now_iso=_NOW_ISO, trading_date=_DATE)  # 회복가 프린트
+        assert not book.positions
+        assert not [e for e in events if e.event_type == TradeEventType.ENTRY_SNAPSHOT]
 
 
 # ── G7 외부 컨텍스트 counterfactual 스탬프(KR SSOT 주입 seam) ────────────────────
@@ -1669,7 +2058,7 @@ class TestEntryHoldGates:
         from us_trade.infra.us_shadow_runner import run_tick
 
         return run_tick(
-            client if client is not None else _QuoteAt(98.90),
+            client if client is not None else _QuoteAt(97.90),
             UsTradingCalendar(), book, settings, now=self._NOW,
             deny_ledger=deny_ledger,
             analysis_identity_loader=lambda _root, _symbol: analysis,

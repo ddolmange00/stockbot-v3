@@ -64,7 +64,8 @@ def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolate
             self.calls += 1
             return {"rt_cd": "0", "output": {
                 "rsym": "DNASNVDA", "zdiv": "4", "base": "100", "pvol": "1",
-                "last": "98.90", "sign": "2", "diff": "0", "rate": "0",
+                # leg1 = capture 100 - 0.25*range 8 = 98.0 → 그 아래 = touch fill
+                "last": "97.90", "sign": "2", "diff": "0", "rate": "0",
                 "tvol": "1", "tamt": "1", "ordy": "",
             }}
 

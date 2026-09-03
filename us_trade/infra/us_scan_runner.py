@@ -11,7 +11,9 @@ env is loaded (US_SCAN_* knobs + data root) and TraderEnvGuard asserts an order-
 Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
   US_SCAN_MIN_PRICE_USD  default 1.0    (NYSE/Nasdaq $1 continued-listing rule)
   US_SCAN_MIN_ADV_USD    default 1e7    (20d average dollar-volume liquidity floor — the durable cut)
-  US_SCAN_TOP_N          default 25     (candidate pass width — wide net)
+  US_SCAN_TOP_N          default 25     (candidate pass width — 슬리브 합집합의 최종 상한)
+  US_SCAN_SWING_TOP_N    default 20     (EOD 스윙 슬리브 상한 — 실측상 **실제 바인딩 컷**)
+  US_SCAN_EVENT_TOP_N    default 5      (완료세션 이벤트 지속 슬리브 상한)
   US_SCAN_EXCLUDE_ETF    default true   (개별주 셋업 시스템 — hard ETF flag from the listing files)
   US_SCAN_YF_PERIOD      default 2y     (history depth — >=252 sessions for 12-1 momentum)
   US_SCAN_YF_BATCH       default 200    (yfinance tickers per download call — probe-measured ~8s/200)
@@ -79,7 +81,12 @@ def build_config(settings: Settings) -> UsScanConfig:
             exclude_etf=env_bool(settings, "US_SCAN_EXCLUDE_ETF", True),
         ),
         thresholds=UsScoutThresholds(),
+        # 폭 knob 4종은 독립이다: 슬리브별 상한(swing/event/intraday)이 먼저 자르고 top_n 은 그
+        # 합집합을 최종 절단한다. 2026-09-02 실측(swing 20/event 5 = 합 25 = top_n)에서는 top_n 이
+        # 아니라 **swing 상한이 바인딩**했다 — 폭을 넓히려면 슬리브 상한부터 올려야 한다.
         top_n=env_int(settings, "US_SCAN_TOP_N", 25),
+        swing_top_n=env_int(settings, "US_SCAN_SWING_TOP_N", 20),
+        event_top_n=env_int(settings, "US_SCAN_EVENT_TOP_N", 5),
         intraday_probe_top_n=env_int(settings, "US_SCAN_INTRADAY_PROBE_TOP_N", 10),
         intraday_top_n=env_int(settings, "US_SCAN_INTRADAY_TOP_N", 5),
         min_adv_usd=env_float(settings, "US_SCAN_MIN_ADV_USD", 10e6),

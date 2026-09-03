@@ -836,3 +836,63 @@ class TestUsExpiresAt:
         assert us_expires_at("2026-07-02", scan_mode="CLOSE") == (
             "2026-07-06T20:00:00-04:00"
         )
+
+
+# ── DK-18 S4: 스캔 폭 knob 의 env 승격(기본값 불변) ─────────────────────────────
+
+
+class TestScanWidthEnvKnobs:
+    """폭 상한 4종이 env 로 열려 있고 기본값은 그대로임을 고정한다(값 변경은 owner 판단).
+
+    실측(2026-09-02 US_PREMARKET): 후보 25 = 스윙 슬리브 20 + 이벤트 슬리브 5 라 **top_n 이 아니라
+    swing 상한이 바인딩**했다. top_n 만 올리면 폭이 30 에서 포화하므로 슬리브 상한도 env 다.
+    """
+
+    def _build(self, env):
+        from trade.shared.utils.env_loader import Settings
+
+        from us_trade.infra.us_scan_runner import build_config
+
+        return build_config(Settings(env, "<test>"))
+
+    def test_defaults_are_unchanged_by_the_env_promotion(self):
+        config = self._build({})
+        assert (config.top_n, config.swing_top_n, config.event_top_n) == (25, 20, 5)
+        assert (config.intraday_probe_top_n, config.intraday_top_n) == (10, 5)
+
+    def test_each_width_knob_is_env_overridable(self):
+        config = self._build({
+            "US_SCAN_TOP_N": "60",
+            "US_SCAN_SWING_TOP_N": "50",
+            "US_SCAN_EVENT_TOP_N": "8",
+            "US_SCAN_INTRADAY_TOP_N": "9",
+            "US_SCAN_INTRADAY_PROBE_TOP_N": "12",
+        })
+        assert (config.top_n, config.swing_top_n, config.event_top_n) == (60, 50, 8)
+        assert (config.intraday_probe_top_n, config.intraday_top_n) == (12, 9)
+
+    def test_a_nonsense_width_fails_loud_instead_of_emptying_the_scan(self):
+        with pytest.raises(ValueError, match="swing_top_n"):
+            self._build({"US_SCAN_SWING_TOP_N": "0"})
+        with pytest.raises(SystemExit, match="US_SCAN_TOP_N"):
+            self._build({"US_SCAN_TOP_N": "wide"})
+
+    def test_sleeve_caps_bind_before_top_n(self):
+        """슬리브 상한이 top_n 보다 먼저 자른다 — knob 간 우선순위 고정."""
+        from us_trade.observe.us_scan import _select_strategy_top_k
+
+        class _R:
+            def __init__(self, symbol, types, score):
+                self.symbol = symbol
+                self.candidate_types = types
+                self.context_score = score
+                self.swing_score = score
+                self.event_score = score
+                self.intraday_score = score
+
+        results = [_R(f"S{i}", ("SWING_TREND",), 100 - i) for i in range(30)]
+        config = UsScanConfig(top_n=25, swing_top_n=20)
+        assert len(_select_strategy_top_k(results, config)) == 20   # top_n 25 가 아니라 20
+        assert len(_select_strategy_top_k(results, UsScanConfig(
+            top_n=25, swing_top_n=30,
+        ))) == 25                                                    # 슬리브를 열면 top_n 이 바인딩

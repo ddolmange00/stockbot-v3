@@ -7,9 +7,10 @@ U7-a에서 S01/S04는 실제 시가·완료 1분봉·시간보정 거래량 prod
 바인딩한다.
 
 진입 geometry 는 자의 상수 대신 **후보의 구조 레벨에서 파생**한다: 전일 레인지(prior_high - prior_low)
-를 1일 변동성 프록시로 쓰고(후보 계약에 ATR 부재 — 정직한 구조 파생·research §5 P-U4-1 계열),
-1차 오프셋·2차 깊이·stop 버퍼는 그 레인지의 비율로 표현된다(prior 출처 주석·env 오버라이드는 러너
-소관). KR 카탈로그(shared strategy_catalog)에는 등록하지 않는다 — U3 엔진 레지스트리 판정과 동형
+를 1일 변동성 프록시로 쓰고, 1차 오프셋·2차 깊이·stop 버퍼는 그 레인지의 비율로 표현된다(prior 출처
+주석·env 오버라이드는 러너 소관). 2026-09-03(DK-18 S4)부터 후보 계약의 ``atr_at_scan`` 이 **스톱거리
+하한**으로 병용된다 — R1 이 ATR 대비 비정상적으로 좁은 날(조용한 inside day)의 스톱이 노이즈 폭
+안에 놓이는 것을 막는다. R1 축을 대체하지 않고 하한만 건다(us_trade/entry/us_scenario.py). KR 카탈로그(shared strategy_catalog)에는 등록하지 않는다 — U3 엔진 레지스트리 판정과 동형
 (KR pin 무접촉), playbook 값만 shared PLAYBOOKS 어휘를 쓴다(단일 vocabulary — 이원화 금지).
 """
 from __future__ import annotations
@@ -37,6 +38,12 @@ class UsStrategySeed:
     # "prior_high"(갭 유지 전제 — 전일 고가 아래 = 갭 메움 진행 = thesis 사망. 갭이 얕아 사다리가
     # 앵커 아래로 내려가면 시나리오 자체가 성립하지 않는다 = 죽은 전제 가격대 매수 구조 차단).
     stop_anchor: str = "prior_low"
+    # 이 시드의 stop 이 **thesis 무효화 좌표**인가(True) 아니면 구조 하단의 **노이즈 버퍼**인가
+    # (False, 기본). DK-18 S4 의 두 계획 규칙이 이 한 축을 공유한다:
+    #   False → ①ATR 스톱 하한으로 스톱을 넓힐 수 있고 ②2차가 스톱 아래면 1차 단일 leg 로 강등.
+    #   True  → 둘 다 금지. 스톱을 노이즈 이유로 내리면 이미 죽은 전제의 가격대를 사게 되고,
+    #           사다리가 앵커 아래로 내려간 좌표는 시나리오 자체가 미성립이다(F5).
+    stop_is_thesis_invalidation: bool = False
 
     def __post_init__(self) -> None:
         if self.playbook not in PLAYBOOKS:
@@ -55,6 +62,11 @@ class UsStrategySeed:
             raise ValueError(f"{self.strategy_id}: target_r/time_stop_sessions must be > 0")
         if self.stop_anchor not in ("prior_low", "prior_high"):
             raise ValueError(f"{self.strategy_id}: unknown stop_anchor {self.stop_anchor!r}")
+        if not isinstance(self.stop_is_thesis_invalidation, bool):
+            raise ValueError(
+                f"{self.strategy_id}: stop_is_thesis_invalidation must be bool, "
+                f"got {self.stop_is_thesis_invalidation!r}"
+            )
         if self.authority not in {"SHADOW_ELIGIBLE", "OBSERVATION_ONLY"}:
             raise ValueError(f"{self.strategy_id}: unknown authority {self.authority!r}")
 
@@ -76,6 +88,8 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         # 갭 유지 전제: 무효화 = 전일 고가(갭 하단) 이탈 — 갭이 레인지 대비 얕으면(사다리가 앵커
         # 아래) 시나리오 미성립 = "갭 메워진 가격대 물타기"(F5) 구조 차단.
         stop_anchor="prior_high",
+        # 그 앵커는 노이즈 버퍼가 아니라 전제 사망 좌표다 — ATR 하한 확대·단일 leg 강등 모두 금지.
+        stop_is_thesis_invalidation=True,
     ),
     UsStrategySeed(
         strategy_id="US-S04_VOLUME_SURGE",

@@ -45,6 +45,8 @@ from trade.shared.quant.limit_reaper import (
 
 __all__ = [
     "MAX_TRANCHES",
+    "LadderSizing",
+    "SizingBinding",
     "TrancheLeg",
     "TranchePlan",
     "TranchePlanError",
@@ -52,6 +54,7 @@ __all__ = [
     "TrancheTrigger",
     "build_tranche_plan",
     "plan_reap_targets",
+    "solve_ladder_base",
 ]
 
 # A planned ladder is capped at 3 (대표님: 1·2·3차). More legs spread the budget so thin each
@@ -284,30 +287,48 @@ class TranchePlan:
             raise TranchePlanError(f"corrupt TranchePlan: {exc}") from exc
 
 
-def build_tranche_plan(
+class SizingBinding(StrEnum):
+    """WHICH budget actually set the ladder size (observability for the 1R contract).
+
+    The planner takes ``min(risk-bound base, notional-bound base)``, so ``NOTIONAL_CAP`` means the
+    position cap — not the risk budget — decided the quantity, i.e. the plan is committing LESS
+    than the intended 1R (a tight stop makes 1R imply a position bigger than the cap allows).
+    Arithmetic identity: risk binds exactly when the stop distance (as a fraction of entry) exceeds
+    ``total_risk_budget / notional_cap``. Reporting this is what keeps "1R 예산 고정" honest instead
+    of silently degrading into "cap 고정" (DK-18 S4).
+    """
+
+    RISK_BUDGET = "RISK_BUDGET"
+    NOTIONAL_CAP = "NOTIONAL_CAP"
+    BOTH = "BOTH"
+
+
+@dataclass(frozen=True)
+class LadderSizing:
+    """Solved ladder scalar + which budget bound it. ``weights`` are the normalized per-tranche
+    relative sizes actually used (default equal)."""
+
+    base: float
+    risk_bound_base: float
+    notional_bound_base: float
+    binding: SizingBinding
+    weights: tuple[float, ...]
+
+
+def solve_ladder_base(
     *,
-    plan_id: str,
-    symbol: str,
     ladder_prices: Sequence[float],
     plan_stop: float,
     total_risk_budget_krw: float,
     account_equity: float,
-    created_at_utc: str,
     max_position_pct: float = 20.0,
     weights: Sequence[float] | None = None,
-    first_is_immediate: bool = True,
-) -> TranchePlan | None:
-    """Plan a 1·2·3차 ladder under a FIXED 1R risk budget with anti-martingale sizing.
+) -> LadderSizing | None:
+    """Solve the single ``base`` scalar the ladder is sized on (pure; the planner's own solver).
 
-    ``ladder_prices`` are the planned entry prices, strictly DESCENDING (1차 highest). ``weights``
-    are per-tranche relative sizes — default equal (1,1,1); must be NON-INCREASING and positive
-    (an increasing weight = martingale and is rejected, not silently fixed). Quantities solve a
-    single ``base`` scalar so that BOTH the total risk (sum qty_i*(price_i-plan_stop)) stays within
-    ``total_risk_budget_krw`` AND the total notional stays within ``account_equity*max_position_pct``.
-
-    Returns None when the budget cannot fund even one share of the first tranche (honest no-plan,
-    not a degenerate plan). Trailing tranches that round to <1 share are DROPPED (a smaller but
-    still-valid ladder), preserving the descending-price / non-increasing-qty invariants.
+    ``build_tranche_plan`` calls THIS — there is no second copy of the sizing arithmetic (원칙 3).
+    A caller that wants to know which budget bound the size calls it with the same arguments.
+    Returns None on any input the planner would refuse (same guards, same order).
     """
     n = len(ladder_prices)
     if not (1 <= n <= MAX_TRANCHES):
@@ -349,9 +370,60 @@ def build_tranche_plan(
     notional_cap = account_equity * max_position_pct / 100.0
     if risk_per_base <= 0.0 or notional_per_base <= 0.0:
         return None
-    base = min(total_risk_budget_krw / risk_per_base, notional_cap / notional_per_base)
+    risk_bound_base = total_risk_budget_krw / risk_per_base
+    notional_bound_base = notional_cap / notional_per_base
+    if math.isclose(risk_bound_base, notional_bound_base, rel_tol=1e-12, abs_tol=0.0):
+        binding = SizingBinding.BOTH
+    elif risk_bound_base < notional_bound_base:
+        binding = SizingBinding.RISK_BUDGET
+    else:
+        binding = SizingBinding.NOTIONAL_CAP
+    return LadderSizing(
+        base=min(risk_bound_base, notional_bound_base),
+        risk_bound_base=risk_bound_base,
+        notional_bound_base=notional_bound_base,
+        binding=binding,
+        weights=tuple(w),
+    )
 
-    qtys = [math.floor(base * w_i) for w_i in w]
+
+def build_tranche_plan(
+    *,
+    plan_id: str,
+    symbol: str,
+    ladder_prices: Sequence[float],
+    plan_stop: float,
+    total_risk_budget_krw: float,
+    account_equity: float,
+    created_at_utc: str,
+    max_position_pct: float = 20.0,
+    weights: Sequence[float] | None = None,
+    first_is_immediate: bool = True,
+) -> TranchePlan | None:
+    """Plan a 1·2·3차 ladder under a FIXED 1R risk budget with anti-martingale sizing.
+
+    ``ladder_prices`` are the planned entry prices, strictly DESCENDING (1차 highest). ``weights``
+    are per-tranche relative sizes — default equal (1,1,1); must be NON-INCREASING and positive
+    (an increasing weight = martingale and is rejected, not silently fixed). Quantities solve a
+    single ``base`` scalar so that BOTH the total risk (sum qty_i*(price_i-plan_stop)) stays within
+    ``total_risk_budget_krw`` AND the total notional stays within ``account_equity*max_position_pct``.
+
+    Returns None when the budget cannot fund even one share of the first tranche (honest no-plan,
+    not a degenerate plan). Trailing tranches that round to <1 share are DROPPED (a smaller but
+    still-valid ladder), preserving the descending-price / non-increasing-qty invariants.
+    """
+    sizing = solve_ladder_base(
+        ladder_prices=ladder_prices,
+        plan_stop=plan_stop,
+        total_risk_budget_krw=total_risk_budget_krw,
+        account_equity=account_equity,
+        max_position_pct=max_position_pct,
+        weights=weights,
+    )
+    if sizing is None:
+        return None
+    prices = [float(p) for p in ladder_prices]
+    qtys = [math.floor(sizing.base * w_i) for w_i in sizing.weights]
 
     # Drop trailing tranches that round to 0 shares (budget too thin for the full ladder). Because
     # weights are non-increasing, only the tail can underflow — keep the contiguous head.

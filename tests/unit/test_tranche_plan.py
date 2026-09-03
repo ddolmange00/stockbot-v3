@@ -8,6 +8,7 @@ import pytest
 from trade.shared.quant.limit_reaper import ReapTrigger
 from trade.shared.quant.tranche_plan import (
     MAX_TRANCHES,
+    SizingBinding,
     TrancheLeg,
     TranchePlan,
     TranchePlanError,
@@ -15,6 +16,7 @@ from trade.shared.quant.tranche_plan import (
     TrancheTrigger,
     build_tranche_plan,
     plan_reap_targets,
+    solve_ladder_base,
 )
 
 _NOW = "2026-06-15T00:00:00+00:00"
@@ -345,3 +347,71 @@ def test_plan_with_status_transitions_one_leg() -> None:
     # 프라이스·qty 보존
     assert [leg.trigger_price for leg in p2.legs] == [1100, 1000]
     assert [leg.qty for leg in p2.legs] == [2, 1]
+
+
+# ── DK-18 S4: 사이징을 실제로 결정한 예산의 관측(solve_ladder_base) ──────────────────
+
+
+def test_solve_ladder_base_reports_the_binding_budget() -> None:
+    """어떤 예산이 수량을 정했는지 = 관측 축. cap 이 바인딩하면 계획은 1R 을 다 쓰지 못한다.
+
+    항등식: 리스크 예산이 바인딩 <=> 스톱거리 비율 > risk_budget / notional_cap.
+    (equity 1,000,000 · 예산 5,000 · cap 20% = 200,000 → 임계 2.5%)
+    """
+    common = {
+        "total_risk_budget_krw": 5_000.0,
+        "account_equity": 1_000_000.0,
+        "max_position_pct": 20.0,
+    }
+    # 스톱거리 1% (< 2.5%) → 명목 상한이 먼저 걸린다
+    tight = solve_ladder_base(ladder_prices=[1000.0], plan_stop=990.0, **common)
+    assert tight is not None and tight.binding is SizingBinding.NOTIONAL_CAP
+    assert tight.base == pytest.approx(200.0)             # 200,000 / 1000
+    assert tight.risk_bound_base == pytest.approx(500.0)  # 5,000 / 10 — 더 컸다
+    # 스톱거리 5% (> 2.5%) → 1R 예산이 먼저 걸린다
+    wide = solve_ladder_base(ladder_prices=[1000.0], plan_stop=950.0, **common)
+    assert wide is not None and wide.binding is SizingBinding.RISK_BUDGET
+    assert wide.base == pytest.approx(100.0)              # 5,000 / 50
+    # 정확히 임계(2.5%) → 양쪽 동시
+    exact = solve_ladder_base(ladder_prices=[1000.0], plan_stop=975.0, **common)
+    assert exact is not None and exact.binding is SizingBinding.BOTH
+
+
+def test_solve_ladder_base_is_the_planner_own_solver() -> None:
+    """build_tranche_plan 의 수량 = floor(base * weight) — 산식 사본이 없음을 값으로 고정."""
+    kwargs = {
+        "ladder_prices": [1000.0, 950.0],
+        "plan_stop": 900.0,
+        "total_risk_budget_krw": 10_000.0,
+        "account_equity": 1_000_000.0,
+        "max_position_pct": 20.0,
+        "weights": [2.0, 1.0],
+    }
+    solved = solve_ladder_base(**kwargs)
+    plan = build_tranche_plan(
+        plan_id="P", symbol="005930", created_at_utc=_NOW, first_is_immediate=False, **kwargs,
+    )
+    assert solved is not None and plan is not None
+    assert [leg.qty for leg in plan.legs] == [
+        int(solved.base * w) for w in solved.weights
+    ]
+    assert plan.total_risk_krw() <= 10_000.0 + 1e-9
+
+
+def test_solve_ladder_base_refuses_what_the_planner_refuses() -> None:
+    """거절 조건 동형(사본 아님) — 오름차순 가격·스톱 위치·마틴게일 가중 전부 None."""
+    bad = [
+        {"ladder_prices": [900.0, 1000.0], "plan_stop": 800.0},       # 가격 오름차순
+        {"ladder_prices": [1000.0], "plan_stop": 1000.0},              # 스톱이 최저가 위
+        {"ladder_prices": [1000.0, 950.0], "plan_stop": 900.0,
+         "weights": [1.0, 2.0]},                                       # 마틴게일 가중
+        {"ladder_prices": [], "plan_stop": 900.0},                     # leg 0개
+    ]
+    for kw in bad:
+        assert solve_ladder_base(
+            total_risk_budget_krw=10_000.0, account_equity=1_000_000.0, **kw,
+        ) is None
+        assert build_tranche_plan(
+            plan_id="P", symbol="005930", created_at_utc=_NOW,
+            total_risk_budget_krw=10_000.0, account_equity=1_000_000.0, **kw,
+        ) is None

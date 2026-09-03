@@ -4,6 +4,12 @@
 **계획된 2차 사다리**(shared ``build_tranche_plan`` — anti-martingale·1R 예산 고정을 구조로 강제) +
 구조 손절(전일 저가 - 버퍼) + 비대칭 target(R 배수).
 
+수익성 게이트(DK-18 S4, 2026-09-03 실측 환류): 좌표가 기하학적으로 유효해도 **비용을 못 이기는
+계획은 만들지 않는다**. 2026-09-02 PREMARKET 실계획 12건 중 11건이 왕복비용/총리스크(cost/R) 0.3~1.0
+이었고 PAA 는 1.02 = "이기고도 지는" 구조였다. 근본은 전일 레인지(R1)가 ATR 대비 비정상적으로 좁은
+날(조용한 inside day)의 스톱이 노이즈 폭보다 좁아지는 것이라, ①스톱 거리에 ATR 하한을 두고(수량은
+1R 예산이 자동으로 줄인다) ②그래도 남는 cost/R 초과분은 사유와 함께 거부한다(침묵 드롭 금지).
+
 좌표는 전부 후보의 실측 레벨(prior_high/prior_low·capture_price)에서 파생하고 ``us_tick`` 격자로
 정렬한다. 좌표를 만들 수 없으면 사유와 함께 건너뛴다(honest gap — 날조 좌표 금지, KR scenario_gap
 _reason 규약 동형). 통화 주의: shared 사이징/저널 필드명의 ``_krw`` 접미는 KR 명명 유산이며 산술은
@@ -13,9 +19,16 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 from trade.shared.contracts.candidate_schema import CandidateItem
-from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
+from trade.shared.quant.tranche_plan import (
+    SizingBinding,
+    TranchePlan,
+    build_tranche_plan,
+    solve_ladder_base,
+)
+from trade.shared.quant.us_cost_model import DEFAULT_US_COST, UsCostModel
 from trade.shared.utils.us_tick import round_to_us_tick
 
 from us_trade.strategy.us_catalog import UsStrategySeed, match_seed
@@ -39,6 +52,90 @@ class UsShadowSizing:
         return self.equity_usd * self.risk_per_trade_pct / 100.0
 
 
+# ── 수익성 게이트 prior (전부 env 튜너블 · shadow 실측 후 조정 대상) ────────────────
+# US_SHADOW_MAX_COST_R = 왕복비용/계획총리스크 상한. 0.35 근거: 목표 2R 에서 비용 0.35R 이면
+#   실현 손익비가 2:1 → 1.65:1.35 로 눌리고 손익분기 승률이 33% → 45% 로 오른다(2R 계획의
+#   기대값이 12%p 승률 여유만 남는 지점). 0.5 를 넘으면 2R 목표로도 손익분기 승률이 50% 이상이라
+#   방향성 우위가 없는 한 구조적 마이너스다. **측정 후 조정**: shadow 표본이 쌓이면 실현
+#   손익비·승률로 재설정한다(현재는 사전 prior 이지 최적값 주장이 아니다).
+# 항등식(주의): cost/R = 왕복비용% ÷ 스톱거리%(계획 평단 기준)라 수량과 무관하다. 즉 이 상한은
+#   "스톱거리 하한"과 같은 말이고(0.35 ⇔ 스톱거리 ≥ 0.5523/0.35 = 1.58%), 수량을 줄여서는 절대
+#   통과할 수 없다. 그래서 미달분은 사이징이 아니라 **거부**로 처리한다.
+DEFAULT_US_MAX_COST_R = 0.35
+# US_SHADOW_MIN_STOP_ATR = 스톱거리 하한의 ATR 배수(계획 1차 기준). 0.5 근거: 완료 일봉 ATR14 의
+#   절반보다 가까운 스톱은 종목의 통상 일중 노이즈 안에 놓여 방향과 무관하게 긁힌다(전일 레인지
+#   R1 이 ATR 대비 좁은 조용한 inside day 에서 구조 스톱이 그렇게 된다 — 2026-09-02 PAA 는
+#   R1=0.21 vs ATR=0.486 으로 스톱거리가 0.39 ATR 였다). R1 파생 구조 스톱을 **대체하지 않고**
+#   하한만 건다(더 넓은 쪽 채택). **측정 후 조정**: 실 shadow 의 스톱 적중 분포로 재설정한다.
+DEFAULT_US_MIN_STOP_ATR = 0.5
+
+# provenance 스탬프 어휘(계획이 왜 이 모양인지의 정직 기록 — 라벨이지 판단이 아니다).
+PROV_LEG2_INFEASIBLE_SINGLE_LEG = "LEG2_INFEASIBLE_SINGLE_LEG"
+PROV_LEG2_WITHIN_ATR_FLOOR_SINGLE_LEG = "LEG2_WITHIN_ATR_FLOOR_SINGLE_LEG"
+PROV_STOP_WIDENED_TO_ATR_FLOOR = "STOP_WIDENED_TO_ATR_FLOOR"
+PROV_SIZED_BY = {
+    SizingBinding.RISK_BUDGET: "SIZED_BY_RISK_BUDGET",
+    SizingBinding.NOTIONAL_CAP: "SIZED_BY_NOTIONAL_CAP",
+    SizingBinding.BOTH: "SIZED_BY_RISK_BUDGET_AND_NOTIONAL_CAP",
+}
+
+
+@dataclass(frozen=True)
+class UsPlanGates:
+    """계획 생성 수익성 게이트(DK-18 S4). 값은 prior — 러너가 env 로 덮는다.
+
+    ``max_cost_r``  : env ``US_SHADOW_MAX_COST_R``  (기본 0.35 · ``inf`` = 게이트 해제)
+    ``min_stop_atr``: env ``US_SHADOW_MIN_STOP_ATR`` (기본 0.5 · 0 = 하한 없음)
+    """
+
+    max_cost_r: float = DEFAULT_US_MAX_COST_R
+    min_stop_atr: float = DEFAULT_US_MIN_STOP_ATR
+
+    def __post_init__(self) -> None:
+        if math.isnan(self.max_cost_r) or self.max_cost_r <= 0.0:
+            raise ValueError(f"max_cost_r must be > 0 (inf=off), got {self.max_cost_r!r}")
+        if not (math.isfinite(self.min_stop_atr) and self.min_stop_atr >= 0.0):
+            raise ValueError(f"min_stop_atr must be finite >= 0, got {self.min_stop_atr!r}")
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> UsPlanGates:
+        """``Settings``(또는 ``get(key)`` 를 갖는 매핑)에서 env 오버라이드를 읽는다.
+
+        빈 문자열은 미설정과 동일(러너 ``env_float`` 규약 동형), 비수치는 fail-loud.
+        """
+        def _f(key: str, default: float) -> float:
+            raw = settings.get(key)
+            if raw is None or str(raw).strip() == "":
+                return default
+            try:
+                return float(str(raw).strip())
+            except ValueError as exc:
+                raise ValueError(f"{key} must be numeric") from exc
+
+        return cls(
+            max_cost_r=_f("US_SHADOW_MAX_COST_R", DEFAULT_US_MAX_COST_R),
+            min_stop_atr=_f("US_SHADOW_MIN_STOP_ATR", DEFAULT_US_MIN_STOP_ATR),
+        )
+
+
+DEFAULT_US_PLAN_GATES = UsPlanGates()
+# 게이트 없는 좌표만 필요한 호출자(book 수명주기 단위 테스트 등)의 명시 우회 — 프로덕션 경로는
+# 기본값(DEFAULT_US_PLAN_GATES)을 쓴다.
+US_PLAN_GATES_OFF = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.0)
+
+
+def plan_cost_r(plan: TranchePlan, *, cost: UsCostModel = DEFAULT_US_COST) -> float:
+    """계획 왕복비용 ÷ 계획 총리스크 (단일 SSOT — 게이트와 보고가 같은 산식을 쓴다).
+
+    비용은 계획 평단(``weighted_entry``)에서 평가한 왕복 %를 계획 총명목에 적용한다(1차 근사 —
+    ``UsCostModel.round_trip_pct`` 규약: TAF cap 무시 = 보수적). 분모는 계획 총리스크(= 각 leg
+    수량 x (leg 가격 - 공유 스톱))이며 이것이 계획이 커밋한 1R 이다.
+    """
+    entry = plan.weighted_entry()
+    round_trip_usd = cost.round_trip_pct(price=entry) / 100.0 * plan.total_notional_krw()
+    return round_trip_usd / plan.total_risk_krw()
+
+
 @dataclass(frozen=True)
 class UsScenario:
     """One planned shadow entry — ladder plan + stop/target/time-stop (전부 사전 계획)."""
@@ -50,18 +147,29 @@ class UsScenario:
     target: float                # leg1 기준 target_r 배수 (사전 계획 1차 목표)
     time_stop_sessions: int
     trading_date: str            # 후보 파일의 trading_date (시나리오 유효일)
-    # 완료 일봉에서 계획 시점에 동결한 관리 축. None은 생산 불가/구 후보이며 기존 fixed-R 관리로
-    # 정직하게 폴백한다. fill 뒤 재계산하지 않아 미래 봉이 진입 조건을 소급 변경하지 못한다.
+    # 완료 일봉에서 계획 시점에 동결한 변동성 축. 관리(Chandelier)와 **계획**(스톱거리 하한·rung
+    # 노이즈 컷, DK-18 S4) 양쪽이 이 한 값을 쓴다. None은 생산 불가/구 후보이며 기존 fixed-R 관리와
+    # 하한 미적용으로 정직하게 폴백한다. fill 뒤 재계산하지 않아 미래 봉이 진입 조건을 소급 변경
+    # 하지 못한다.
     atr_at_entry: float | None = None
     swing_low_at_entry: float | None = None
+    # 계획이 왜 이 모양인지(단일 leg 강등·ATR 하한 적용·수량을 실제로 결정한 예산)의 정직 스탬프.
+    # additive-optional — 소비처는 필드 단위로 읽는다(us_shadow_book.register_scenarios 동형).
+    provenance: tuple[str, ...] = ()
+    cost_r: float | None = None  # 계획 시점 왕복비용/총리스크(게이트 판정에 쓴 실제 값)
 
 
 @dataclass(frozen=True)
 class UsScenarioGap:
-    """좌표 미산출 후보의 정직 기록(사유 스탬프 — 침묵 드롭 금지)."""
+    """좌표 미산출 후보의 정직 기록(사유 스탬프 — 침묵 드롭 금지).
+
+    ``reason`` 은 집계 키다(러너가 ``{reason: count}`` 로 센다) — 수치를 섞지 않는다.
+    수치는 ``detail`` 로 분리해 개별 사유를 잃지 않게 한다.
+    """
 
     symbol: str
     reason: str
+    detail: str | None = None
 
 
 def build_us_scenario(
@@ -71,6 +179,7 @@ def build_us_scenario(
     sizing: UsShadowSizing,
     trading_date: str,
     now_iso: str,
+    gates: UsPlanGates = DEFAULT_US_PLAN_GATES,
 ) -> UsScenario | UsScenarioGap:
     """한 후보의 진입 geometry 를 시드 규칙으로 산출. 실패 = 사유 있는 gap(날조 금지)."""
     capture = item.capture_price
@@ -80,7 +189,15 @@ def build_us_scenario(
         return UsScenarioGap(item.symbol, "no_capture_price")
     if hi is None or lo is None or not (hi > lo > 0):
         return UsScenarioGap(item.symbol, "levels_absent")
-    day_range = hi - lo  # 1일 변동성 프록시(후보 계약에 ATR 부재 — 구조 파생·research §5)
+    day_range = hi - lo  # 1일 변동성 프록시(구조 파생·research §5). ATR 은 아래 하한 축으로 병용.
+
+    atr_at_entry = (
+        float(item.atr_at_scan)
+        if item.atr_at_scan is not None
+        and math.isfinite(item.atr_at_scan)
+        and item.atr_at_scan > 0
+        else None
+    )
 
     # 라운딩 전에 raw geometry 를 검증한다 — us_tick 은 비양수 가격에 fail-loud 이므로(정확 산술
     # 계약) 병리 입력(레인지 >> 가격 등)은 여기서 정직 gap 으로 걸러져야 한다.
@@ -89,18 +206,76 @@ def build_us_scenario(
     # stop 앵커(검수 F5): 시드 전제에 무효화 센서를 결부 — gap 시드는 전일 고가(갭 하단) 기준.
     stop_anchor_level = hi if seed.stop_anchor == "prior_high" else lo
     raw_stop = stop_anchor_level - seed.stop_buffer_range * day_range
-    if not (raw_leg1 > raw_leg2 > raw_stop > 0):
+    if not (raw_leg1 > raw_leg2 > 0):
         return UsScenarioGap(item.symbol, "geometry_invalid")
+
+    # ATR 스톱 하한 — 계획 1차 기준. 스톱을 **넓히기만** 하며 수량은 shared 사이징이 1R 예산 안에서
+    # 자동으로 줄인다(원칙 "SL 폭이 넓어지면 수량 줄임"). 시드가 스톱을 **thesis 무효화**로 쓰는
+    # 경우(S01 갭 유지 전제)는 적용하지 않는다 — 그 스톱은 노이즈 버퍼가 아니라 "전제 사망" 좌표라,
+    # 노이즈를 이유로 아래로 옮기면 이미 죽은 전제의 가격대를 사게 된다(F5 와 정면 충돌).
+    stop_widened = False
+    if (
+        atr_at_entry is not None
+        and gates.min_stop_atr > 0.0
+        and not seed.stop_is_thesis_invalidation
+    ):
+        atr_floor_stop = raw_leg1 - gates.min_stop_atr * atr_at_entry
+        if atr_floor_stop < raw_stop:
+            raw_stop = atr_floor_stop
+            stop_widened = True
+    if not (raw_leg1 > raw_stop > 0):
+        # 하한 적용이 스톱을 0 이하로 밀면(초저가 x 고 ATR) 계획이 성립하지 않는다 — 구조 스톱을
+        # 되살리는 조용한 폴백 대신 사유를 남긴다.
+        return UsScenarioGap(
+            item.symbol,
+            "atr_stop_invalid" if stop_widened else "geometry_invalid",
+            detail=f"leg1={raw_leg1:.4f} stop={raw_stop:.4f}",
+        )
+
     leg1 = round_to_us_tick(raw_leg1, "down")
     leg2 = round_to_us_tick(raw_leg2, "down")
     stop = round_to_us_tick(raw_stop, "down")
-    if not (leg1 > leg2 > stop > 0):  # 동일-틱 붕괴(초저가 서브페니 등) 재검
+    if not (leg1 > stop > 0):  # 동일-틱 붕괴(초저가 서브페니 등) 재검
         return UsScenarioGap(item.symbol, "geometry_invalid")
+
+    # 2차 rung 판정 — 두 사유로 1차 단일 leg 로 강등한다(계획 전체 폐기 대신·정직 라벨).
+    #  ① leg2 <= stop: 종가가 전일 저가 근처인 눌림 좌표 = 2026-09-02 후보 21건 중 9건의 실제
+    #     탈락 사유였다. 계획을 버리면 "눌림에서 산다"는 시드가 정작 눌린 종목에서 계획을 못 만든다.
+    #  ② leg2 - stop < k*ATR: 스톱에서 노이즈 폭 안에 붙은 rung. 스톱 위지만 체결되는 순간 1틱
+    #     흔들림에 잘리는 자리이고, **평단을 스톱 쪽으로 끌어내려 계획 R 을 희석**한다(실측: BNY 는
+    #     stop 을 ATR 하한까지 넓히자 죽어 있던 leg2 가 되살아나 cost/R 이 0.718 → 1.066 으로 오히려
+    #     악화됐다). 하한은 rung 단위로 걸어야 계획 평단 기준 스톱거리 >= k*ATR 이 실제로 보장된다.
+    # 갭 시드(stop = thesis 무효화)는 두 강등 모두 금지 — 사다리가 앵커 아래로 내려간 좌표는
+    # 시나리오 자체가 미성립이다(F5 구조 차단).
+    provenance: list[str] = []
+    rung_floor = (
+        gates.min_stop_atr * atr_at_entry
+        if atr_at_entry is not None
+        and gates.min_stop_atr > 0.0
+        and not seed.stop_is_thesis_invalidation  # 갭 시드는 ATR 축을 아예 쓰지 않는다(위 주석)
+        else 0.0
+    )
+    leg2_below_stop = not (leg1 > leg2 > stop)
+    leg2_inside_floor = not leg2_below_stop and (leg2 - stop) < rung_floor
+    if not (leg2_below_stop or leg2_inside_floor):
+        ladder = (leg1, leg2)
+    elif seed.stop_is_thesis_invalidation:
+        return UsScenarioGap(
+            item.symbol, "geometry_invalid", detail=f"leg2={leg2:.4f} stop={stop:.4f}",
+        )
+    else:
+        ladder = (leg1,)
+        provenance.append(
+            PROV_LEG2_INFEASIBLE_SINGLE_LEG if leg2_below_stop
+            else PROV_LEG2_WITHIN_ATR_FLOOR_SINGLE_LEG
+        )
+    if stop_widened:
+        provenance.append(PROV_STOP_WIDENED_TO_ATR_FLOOR)
 
     plan = build_tranche_plan(
         plan_id=f"{trading_date}_{item.symbol}_{seed.strategy_id}",
         symbol=item.symbol,
-        ladder_prices=(leg1, leg2),
+        ladder_prices=ladder,
         plan_stop=stop,
         total_risk_budget_krw=sizing.risk_budget_usd,   # 필드명 KR 유산·값 = USD(모듈 docstring)
         account_equity=sizing.equity_usd,
@@ -111,14 +286,33 @@ def build_us_scenario(
     if plan is None:
         return UsScenarioGap(item.symbol, "budget_unfundable")
 
-    target = round_to_us_tick(leg1 + seed.target_r * (leg1 - stop), "nearest")
-    atr_at_entry = (
-        float(item.atr_at_scan)
-        if item.atr_at_scan is not None
-        and math.isfinite(item.atr_at_scan)
-        and item.atr_at_scan > 0
-        else None
+    # 수량을 실제로 결정한 예산을 각인한다. NOTIONAL_CAP = 계획이 1R 을 다 쓰지 못했다는 뜻
+    # (스톱이 좁아 1R 이 명목 상한을 넘는 포지션을 요구) — 게이트가 아니라 관측 축이다.
+    solved = solve_ladder_base(
+        ladder_prices=ladder,
+        plan_stop=stop,
+        total_risk_budget_krw=sizing.risk_budget_usd,
+        account_equity=sizing.equity_usd,
+        max_position_pct=sizing.max_position_pct,
     )
+    if solved is not None:
+        provenance.append(PROV_SIZED_BY[solved.binding])
+
+    # 비용 게이트 — 수량과 무관한 축(항등식은 위 상수 주석)이라 사이징으로 구제되지 않는다.
+    cost_r = plan_cost_r(plan)
+    if cost_r > gates.max_cost_r:
+        entry = plan.weighted_entry()
+        return UsScenarioGap(
+            item.symbol,
+            "cost_r_above_cap",
+            detail=(
+                f"cost_r={cost_r:.3f} cap={gates.max_cost_r:.3f} "
+                f"stop_dist_pct={(entry - plan.plan_stop) / entry * 100.0:.3f} "
+                f"risk_usd={plan.total_risk_krw():.2f}"
+            ),
+        )
+
+    target = round_to_us_tick(leg1 + seed.target_r * (leg1 - stop), "nearest")
     swing_low_at_entry = (
         float(levels.support)
         if levels.support is not None
@@ -136,6 +330,8 @@ def build_us_scenario(
         trading_date=trading_date,
         atr_at_entry=atr_at_entry,
         swing_low_at_entry=swing_low_at_entry,
+        provenance=tuple(provenance),
+        cost_r=cost_r,
     )
 
 
@@ -146,6 +342,7 @@ def build_us_scenarios(
     trading_date: str,
     now_iso: str,
     max_scenarios: int,
+    gates: UsPlanGates = DEFAULT_US_PLAN_GATES,
 ) -> tuple[list[UsScenario], list[UsScenarioGap]]:
     """후보 리스트(랭킹 순 가정) → 시나리오 상한까지. 무시드 후보 = 매칭 없음 gap(관측)."""
     scenarios: list[UsScenario] = []
@@ -159,7 +356,8 @@ def build_us_scenarios(
             gaps.append(UsScenarioGap(item.symbol, "max_scenarios_cut"))
             continue
         out = build_us_scenario(
-            item, seed=seed, sizing=sizing, trading_date=trading_date, now_iso=now_iso
+            item, seed=seed, sizing=sizing, trading_date=trading_date, now_iso=now_iso,
+            gates=gates,
         )
         if isinstance(out, UsScenario):
             scenarios.append(out)
