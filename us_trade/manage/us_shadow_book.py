@@ -161,6 +161,11 @@ class UsPendingLeg:
     external_context: dict[str, object] | None = None
     atr_at_entry: float | None = None
     swing_low_at_entry: float | None = None
+    # SB-4 churn 수리(2026-09-03): 등록 후 관측가가 이 limit **위**에서 프린트된 적이 있는가.
+    # False 인 채 touch 되면 이 limit 은 놓일 때부터 marketable(시장가가 이미 limit 아래)이었다는
+    # 뜻 — 실체결은 limit 가(위쪽 허구가)가 아니라 관측가로 난다. True 면 위→아래 관통 = 진짜
+    # resting touch 라 limit 가 체결이 정직하다. 영속 왕복 대상(구 book 은 False 복원 = 보수 방향).
+    seen_above: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -276,6 +281,12 @@ class UsShadowBook:
         self.pending: list[UsPendingLeg] = []
         self.positions: dict[str, UsShadowPosition] = {}   # symbol -> position (v1 단일 sleeve)
         self.realized_net_usd_total: float = 0.0
+        # SB-4 churn 수리(2026-09-03): 계획 소비 원장 — plan_id → 소비된 trading_date.
+        # "계획 1회 실행"(KR KP-5b 파리티): 첫 leg 체결 순간 plan 이 소비되고, 그 포지션이 닫힌 뒤
+        # 같은 plan_id 가 재등록·재진입하지 못한다. 실사고(2026-09-02 PAA): 스톱아웃 → ~10초 뒤
+        # 같은 계획 재진입이 5회 반복돼 -$754.66 churn — busy(pending+open) 검사만으로는 청산
+        # 직후가 무방비였다. plan_id 가 날짜 스코프라 다음 거래일 새 계획은 자연히 영향 없다.
+        self.consumed_plan_ids: dict[str, str] = {}
         # 원장 emit 버퍼 + 변이 경계(emit-after-persist — :meth:`_commit` docstring).
         self._pending_events: list[TradeEvent] = []
         self._txn_depth = 0
@@ -304,6 +315,10 @@ class UsShadowBook:
         }
         total = doc.get("realized_net_usd_total", 0.0)
         self.realized_net_usd_total = float(total) if isinstance(total, (int, float)) else 0.0
+        consumed = doc.get("consumed_plan_ids")
+        self.consumed_plan_ids = (
+            {str(k): str(v) for k, v in consumed.items()} if isinstance(consumed, dict) else {}
+        )
 
     def persist(self) -> None:
         write_json(
@@ -319,6 +334,8 @@ class UsShadowBook:
                 "pending": [p.to_dict() for p in self.pending],
                 "positions": {sym: p.to_dict() for sym, p in self.positions.items()},
                 "realized_net_usd_total": self.realized_net_usd_total,
+                # SB-4 churn 수리: 계획 소비 원장(재기동 후에도 같은 계획 재진입 차단 유지).
+                "consumed_plan_ids": dict(self.consumed_plan_ids),
             },
         )
 
@@ -422,6 +439,11 @@ class UsShadowBook:
         for sc in scenarios:
             if sc.symbol in busy:
                 continue
+            # SB-4 churn 수리: 이미 실행(첫 leg 체결)된 계획은 재등록 금지 — "계획 1회 실행".
+            # busy 만으로는 청산 직후 같은 계획이 ~10초 만에 재진입했다(2026-09-02 PAA 5회 churn).
+            if sc.plan.plan_id in self.consumed_plan_ids:
+                log.info("register skip (plan consumed) %s %s", sc.symbol, sc.plan.plan_id)
+                continue
             plan_notional = sum(leg.qty * leg.trigger_price for leg in sc.plan.legs)
             plan_risk = sum(
                 leg.qty * (leg.trigger_price - sc.plan.plan_stop) for leg in sc.plan.legs
@@ -479,6 +501,15 @@ class UsShadowBook:
             self.pending = [
                 p for p in self.pending if p.trading_date == current_trading_date
             ]
+        # 소비 원장도 같은 D-day 계약으로 정리 — plan_id 가 날짜 스코프라 지난 날 항목은 더 이상
+        # 등록 후보와 충돌하지 않는다(무한 성장 방지·현재 거래일 항목만 유지).
+        stale_consumed = [
+            pid for pid, d in self.consumed_plan_ids.items() if d != current_trading_date
+        ]
+        for pid in stale_consumed:
+            del self.consumed_plan_ids[pid]
+        if stale_consumed:
+            self._dirty = True
         return sorted(set(reaped))
 
     # ── stale 포지션 강제청산(검수 F4 — 거래정지/상폐 심볼이 손실을 영원히 미실현하는
@@ -603,20 +634,34 @@ class UsShadowBook:
                     self._dirty = True
                     break
 
-            # 2) touch-fill: resting BUY limit — last <= price 면 limit 가격에 체결(P-U4-1 편향).
+            # 2) touch-fill: resting BUY limit — last <= price 면 체결. 체결가 정직화(SB-4 churn
+            #    수리 2026-09-03): 등록 후 관측가가 limit **위**에서 프린트된 적이 있는 leg
+            #    (seen_above) = 진짜 위→아래 관통 touch → limit 가 체결(P-U4-1 보수 편향 유지).
+            #    그런 적이 없는 leg = 놓일 때부터 marketable(시장가가 이미 limit 아래) → 실체결은
+            #    관측가로 난다. 구 코드는 이 경우도 limit 가(관측가 위 허구가)로 채워 진입 즉시
+            #    가공 손실을 만들고, 허구 평단·허구 MFE 로 본전 스톱이 시장가 위에 서는 결정론
+            #    churn 을 만들었다(2026-09-02 PAA 실사고 — 그 가격은 시장에 프린트된 적이 없다).
             #    fills_enabled=False(시간외) 면 진입 평가 전체 skip(검수 S2 — off-session 체결 차단).
+            for p in [p for p in self.pending if p.symbol == symbol]:
+                if last > p.price and not p.seen_above:
+                    p.seen_above = True
+                    self._dirty = True
             if not fills_enabled and entry_hold_active:
                 report.held_entries.extend(
                     p for p in self.pending if p.symbol == symbol and last <= p.price
                 )
             for p in [p for p in self.pending if p.symbol == symbol] if fills_enabled else []:
                 if last <= p.price:
+                    fill_price = p.price if p.seen_above else last
                     self._fill_leg(
-                        p, observed_last=last, now_iso=now_iso,
+                        p, fill_price=fill_price, observed_last=last, now_iso=now_iso,
                         trading_date=trading_date, excd=excd,
                     )
+                    # "계획 1회 실행"(SB-4 churn 수리): 첫 체결 = 계획 소비. 같은 트랜잭션 안이라
+                    # 포지션 생성과 원자적으로 영속된다 — 청산 후 재등록·같은 틱 되사기 차단.
+                    self.consumed_plan_ids[p.plan_id] = trading_date
                     self.pending.remove(p)
-                    report.fills.append(f"{symbol} leg{p.leg_index}@{p.price}")
+                    report.fills.append(f"{symbol} leg{p.leg_index}@{fill_price}")
 
             # 3) manage: 오픈 포지션 — KR 우선순위 격자 미러(_manage_open_position docstring)
             pos = self.positions.get(symbol)
@@ -710,16 +755,23 @@ class UsShadowBook:
             # 3) P3 pre-TP1 본전 arm(KR arm_breakeven_stop) — 최대유리이탈이 arm_r R 에 닿으면
             #    스톱을 entry+lock_r*R 로 올린다. +0.9R 갔다 되돌려 -1R 전손실 나던 구멍을 닫는
             #    조치이고, 스톱 상향뿐이라 리스크는 축소만 된다.
-            #    ⚠️ KR 승계 성질(결함 아님·파리티): 사다리 2차가 체결되면 평단이 내려가고 최고
-            #    관측가는 그대로라(KR shadow_lifecycle.py:2983 ``max(high_water, leg_price)``와 동형)
-            #    MFE_R 이 즉시 arm 문턱을 넘을 수 있다 → 스톱이 현재가 **위**에 armed 되고 다음 틱에
-            #    본전 스톱아웃이 난다. KR 도 같은 좌표에서 같은 결정을 하므로 여기서 임의 가드를
-            #    덧대지 않는다(대칭 유지 · 방향도 조기 청산 = 보수).
+            #    SB-4 churn 수리(2026-09-03) 2중 — 실사고(2026-09-02 PAA) 원천 봉쇄:
+            #    ⓐ MFE 는 **관측 프린트만** 반영한다(_fill_leg — 구 코드는 leg 계획가[시장에 없던
+            #       값]를 MFE 로 심어 허구 문턱 돌파를 만들었다).
+            #    ⓑ **잠금 레벨이 현재가 아래일 때만 arm 한다**: 사다리 2차 체결로 평단이 내려가면
+            #       실 프린트 MFE 로도 문턱을 넘을 수 있는데, 그때 현재가 위에 스톱을 세우는 것은
+            #       "본전 잠금"이 아니라 다음 틱에 잠금 레벨보다 **나쁜** 가격으로 나가는 강제
+            #       손실을 BREAKEVEN 이라 라벨하는 것이다. 현재가가 잠금 레벨을 회복하면 다음
+            #       틱들에서 정상 arm 된다(계획 스톱은 그동안 계속 보호). 구 주석은 이를 "KR
+            #       파리티 성질(결함 아님)"로 두었으나 재진입 루프와 결합해 churn 을 만들었다 —
+            #       KR 의 동형 좌표(shadow_lifecycle ``max(high_water, leg_price)`` + arm)는 동류
+            #       잠재 결함으로 별도 등재(소유 분리·KR 은 이번에 무변경).
             if pos.state == US_STATE_INITIAL_RISK and last < tp1_price:
                 mfe_r = (pos.mfe_price - pos.avg_price) / r
-                if mfe_r >= US_ARM_R and self.raise_stop(
+                lock_level = pos.avg_price + US_LOCK_R * r
+                if mfe_r >= US_ARM_R and last > lock_level and self.raise_stop(
                     symbol,
-                    _raise_only(pos.stop, pos.avg_price + US_LOCK_R * r),
+                    _raise_only(pos.stop, lock_level),
                     reason="breakeven_armed",
                     now_iso=now_iso,
                 ):
@@ -902,11 +954,16 @@ class UsShadowBook:
         self,
         leg: UsPendingLeg,
         *,
+        fill_price: float,
         observed_last: float,
         now_iso: str,
         trading_date: str,
         excd: str | None,
     ) -> None:
+        """leg 1건 체결 반영. ``fill_price`` = 호출자가 판정한 정직 체결가(resting touch = limit 가 ·
+        marketable = 관측가 — on_quote step 2). MFE/MAE 는 **관측 프린트**로만 시딩한다: 구 코드는
+        leg 계획가(시장에 없던 값)를 MFE 로 심어, 2차 체결로 평단이 내려가는 순간 허구 MFE 가 본전
+        arm 문턱(0.35R)을 넘겨 스톱이 시장가 위에 서는 결정론 즉사를 만들었다(2026-09-02 PAA)."""
         pos = self.positions.get(leg.symbol)
         if pos is None:
             trade_id = uuid.uuid4().hex[:12]
@@ -914,7 +971,7 @@ class UsShadowBook:
             initial_risk_per_share = (
                 leg.plan_total_risk_usd / target_qty
                 if leg.plan_total_risk_usd > 0.0 and target_qty > 0
-                else leg.price - leg.plan_stop
+                else fill_price - leg.plan_stop
             )
             pos = UsShadowPosition(
                 trade_id=trade_id,
@@ -922,7 +979,7 @@ class UsShadowBook:
                 strategy_id=leg.strategy_id,
                 playbook=leg.playbook,
                 qty=leg.qty,
-                avg_price=leg.price,
+                avg_price=fill_price,
                 stop=leg.plan_stop,
                 initial_stop=leg.plan_stop,
                 target=leg.target,
@@ -930,8 +987,8 @@ class UsShadowBook:
                 entry_trading_date=trading_date,
                 entry_ts=now_iso,
                 market=market_from_excd(excd).value,
-                mfe_price=leg.price,
-                mae_price=leg.price,
+                mfe_price=observed_last,
+                mae_price=observed_last,
                 last_price=observed_last,
                 last_quote_trading_date=trading_date,
                 entry_arrival_price=observed_last,
@@ -952,7 +1009,7 @@ class UsShadowBook:
                 side=TradeSide.LONG,
                 entry_decision_ts=now_iso,
                 target_qty=target_qty,
-                entry_avg_fill_price_krw=leg.price,          # USD (모듈 docstring 통화 규약)
+                entry_avg_fill_price_krw=fill_price,         # USD (모듈 docstring 통화 규약)
                 initial_stop_price_krw=leg.plan_stop,
                 initial_risk_per_share_krw=initial_risk_per_share,
                 setup_archetype=leg.playbook,
@@ -1003,7 +1060,7 @@ class UsShadowBook:
             ))
         else:
             new_qty = pos.qty + leg.qty
-            pos.avg_price = (pos.avg_price * pos.qty + leg.price * leg.qty) / new_qty
+            pos.avg_price = (pos.avg_price * pos.qty + fill_price * leg.qty) / new_qty
             pos.qty = new_qty
             pos.entry_arrival_notional += observed_last * leg.qty
             pos.entry_filled_qty += leg.qty
@@ -1017,7 +1074,7 @@ class UsShadowBook:
                 **TradeFill(
                     side=TradeSide.LONG,
                     qty=leg.qty,
-                    price_krw=leg.price,
+                    price_krw=fill_price,
                     ts=now_iso,
                     fill_id=f"{pos.trade_id}:entry:leg{leg.leg_index}",
                     tranche_id=leg.leg_index,
@@ -1026,11 +1083,15 @@ class UsShadowBook:
                 "leg_index": leg.leg_index, "plan_id": leg.plan_id,
                 **self._fill_provenance(
                     observed_price=observed_last,
-                    fill_price=leg.price,
+                    fill_price=fill_price,
                     qty=leg.qty,
                     now_iso=now_iso,
                     execution_side="BUY",
-                    execution_condition="LIMIT_TOUCH",
+                    # marketable-at-placement(=관측가 체결)과 resting touch(=limit 가 체결)를
+                    # provenance 로 구분해 남긴다(사후 fill 모델 감사 축).
+                    execution_condition=(
+                        "LIMIT_TOUCH" if fill_price == leg.price else "MARKETABLE_LIMIT_AT_LAST"
+                    ),
                     trigger_price=leg.price,
                     gap_through=observed_last < leg.price,
                     market_fill=False,

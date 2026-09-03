@@ -178,19 +178,36 @@ class TestShadowBook:
         assert book.register_scenarios([sc]) == 0          # 같은 심볼 재등록 skip
         assert len(book.pending) == 2                       # leg1 + leg2
 
-    def test_touch_fill_opens_position_and_emits(self, tmp_path):
+    def test_marketable_limit_fills_at_observed_print_not_the_limit(self, tmp_path):
+        """SB-4 churn 수리: 등록 후 첫 관측가가 이미 limit 아래(=놓일 때부터 marketable)면 실체결은
+        관측가다 — limit 가(시장에 없던 위쪽 값)로 채우면 진입 즉시 가공 손실 + 허구 평단으로 본전
+        스톱이 시장가 위에 서는 결정론 churn 이 된다(2026-09-02 PAA 실사고)."""
         events = []
         book = _book(tmp_path, events)
         sc = _scenario()
         book.register_scenarios([sc])
         leg1 = sc.plan.legs[0].trigger_price
-        r = book.on_quote("NVDA", leg1 - 0.01, now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        observed = leg1 - 0.01
+        r = book.on_quote("NVDA", observed, now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
         assert r.fills and "leg1" in r.fills[0]
         pos = book.positions["NVDA"]
-        assert pos.qty == sc.plan.legs[0].qty and pos.avg_price == leg1  # limit 가격 체결
+        assert pos.qty == sc.plan.legs[0].qty and pos.avg_price == observed  # 관측가 체결
+        assert pos.mfe_price == observed  # MFE 는 관측 프린트만(계획가 시딩 금지)
         types = [e.event_type for e in events]
         assert TradeEventType.ENTRY_SNAPSHOT in types and TradeEventType.FILL in types
         assert events[0].payload["market"] == "NASDAQ"
+
+    def test_resting_limit_touched_from_above_fills_at_the_limit(self, tmp_path):
+        """위→아래 관통(진짜 resting touch)은 limit 가 체결 유지(P-U4-1 보수 편향)."""
+        events = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        leg1 = sc.plan.legs[0].trigger_price
+        assert not book.on_quote("NVDA", leg1 + 0.5, now_iso=_NOW_ISO, trading_date=_DATE).fills
+        r = book.on_quote("NVDA", leg1 - 0.05, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert r.fills
+        assert book.positions["NVDA"].avg_price == leg1  # 관통 touch = limit 가
 
     def test_no_fill_above_limit(self, tmp_path):
         events = []
@@ -216,6 +233,42 @@ class TestShadowBook:
         assert pos.qty == leg1.qty + leg2.qty
         expected_avg = (leg1.trigger_price * leg1.qty + leg2.trigger_price * leg2.qty) / pos.qty
         assert abs(pos.avg_price - expected_avg) < 1e-9
+
+    def test_paa_churn_reproduction_locked_out(self, tmp_path):
+        """2026-09-02 PAA 실사고(-$754.66 · 5회 반복) 재현 잠금 — 세 결함이 함께 닫혀야 한다:
+        ①marketable leg 를 limit 가로 채우던 허구 체결 ②계획가 MFE 시딩이 2-leg 체결 순간 본전
+        arm 문턱을 넘겨 스톱이 시장가 위에 서던 즉사 ③스톱아웃 뒤 같은 계획 재등록(재진입 루프)."""
+        events = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        leg1, leg2 = sc.plan.legs
+        book.register_scenarios([sc])
+
+        # 사고 동형: 첫 관측가가 이미 leg1 아래(마켓터블) — 이어서 leg2 가 위→아래 관통.
+        first = leg1.trigger_price - 0.01
+        assert first > leg2.trigger_price
+        book.on_quote("NVDA", first, now_iso=_NOW_ISO, trading_date=_DATE)
+        book.on_quote("NVDA", leg2.trigger_price, now_iso=_NOW_ISO, trading_date=_DATE)
+        pos = book.positions["NVDA"]
+        # ①② 체결·MFE 가 관측 프린트 기반 → 허구 본전 arm 이 서지 않는다(스톱 = 계획 스톱 유지,
+        #    시장가 위 스톱 없음). 구 코드는 여기서 breakeven_armed STOP_MOVED 가 났다.
+        assert pos.mfe_price == first
+        assert pos.stop == sc.plan.plan_stop
+        assert pos.stop < leg2.trigger_price
+        assert not [e for e in events if e.event_type == TradeEventType.STOP_MOVED]
+
+        # 스톱아웃 → ③ 같은 계획은 재등록되지 않는다(계획 1회 실행 — 재진입 루프 차단).
+        book.on_quote("NVDA", sc.plan.plan_stop - 0.01, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert "NVDA" not in book.positions
+        assert book.register_scenarios([sc]) == 0
+        assert not book.pending
+
+        # 소비 원장은 재기동을 넘어 유지되고(영속 왕복), 다음 거래일 정리 때 함께 소거된다.
+        reloaded = UsShadowBook(book.path, emit=events.append)
+        assert sc.plan.plan_id in reloaded.consumed_plan_ids
+        assert reloaded.register_scenarios([sc]) == 0
+        reloaded.reap_expired_pending("2026-07-14")
+        assert sc.plan.plan_id not in reloaded.consumed_plan_ids
 
     def test_plan_invalidation_reaps_before_fill(self, tmp_path):
         events = []
@@ -492,17 +545,23 @@ class TestManageLadder:
         assert moved[0].payload["reason"] == "breakeven_armed"
         assert moved[0].payload["prev_stop"] == pytest.approx(96.8)
 
-    def test_ladder_add_keeps_the_high_water_and_can_arm_at_once(self, tmp_path):
-        """KR 승계 성질 잠금(파리티): 2차 체결로 평단이 내려가면 기존 최고관측가가 곧바로 arm
-        문턱을 넘겨 스톱이 현재가 위에 무장되고, 다음 틱에 본전 스톱아웃이 난다.
-        KR(shadow_lifecycle.py:2983 이 high_water 를 승계)과 같은 결정이므로 가드를 덧대지 않는다.
-        """
+    def test_ladder_add_never_arms_a_stop_above_the_market(self, tmp_path):
+        """SB-4 churn 수리(구 "KR 승계 성질" 잠금의 명시 개정 — 2026-09-02 PAA 실사고): 2차 체결로
+        평단이 내려가 MFE 문턱을 넘어도 **잠금 레벨이 현재가 아래일 때만** arm 한다. 현재가 위
+        스톱은 본전 잠금이 아니라 다음 틱 강제 손실을 BREAKEVEN 으로 라벨하는 것이다. 현재가가
+        잠금 레벨을 회복하면 그때 정상 arm 되고, 그 전까지는 계획 스톱이 계속 보호한다."""
         book, events, sc = self._opened(tmp_path)
         book.on_quote("NVDA", sc.plan.legs[1].trigger_price,   # 97.0 = 계획 2차 체결
                       now_iso=_NOW_ISO, trading_date=_DATE)
         pos = book.positions["NVDA"]
         assert (pos.qty, pos.avg_price) == (204, 98.0)
-        assert pos.mfe_price == 99.0 and pos.stop == pytest.approx(98.0)  # 본전 arm
+        assert pos.mfe_price == 99.0
+        # 현재가(97.0) < 잠금 레벨(98.0) → arm 금지: 스톱은 계획 스톱 그대로, 즉사 없음.
+        assert pos.stop == sc.plan.plan_stop
+        assert not [e for e in events if e.event_type == TradeEventType.STOP_MOVED]
+        # 현재가가 잠금 레벨을 회복하면 그때 arm — 이후 되돌림은 정직한 본전 스톱아웃이다.
+        book.on_quote("NVDA", 98.5, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert book.positions["NVDA"].stop == pytest.approx(98.0)  # 본전 arm(현재가 아래)
         rep = book.on_quote("NVDA", 97.5, now_iso=_NOW_ISO, trading_date=_DATE)
         assert rep.exits == ["NVDA stop@97.5"]
         assert _closed(events)[0].payload["exit_reason"] == (

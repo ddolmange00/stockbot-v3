@@ -45,6 +45,10 @@ DEFAULT_US_LEDGER_DIR = "data/us/ledger"
 DEFAULT_US_STATE_DIR = "data/us/state"
 # us_trade/infra/us_shadow_runner.py US_SHADOW_BOOK_FILENAME 와 동일 리터럴.
 _US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"
+# 비교군(LLM 증분가치 대조) book 루트 — us_shadow_runner 의 comparison arm 파티션과 동일 리터럴.
+# 본장부와 분리 노출한다: "봇이 고른 보유"와 "규칙 적격 전체가 들었을 보유"를 섞으면 owner 가
+# 봇 성과를 오독한다(2026-09-03 실사고 — 비교군 RPRX 관리 로그를 본장부 보유로 오인).
+_COMPARISON_ARMS_DIRNAME = "comparison_arms"
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
 # round-trip 페어링엔 ENTRY_SNAPSHOT + TRADE_CLOSED 만 필요하고, US FILL payload 는 ``price``/``qty`` 키를
@@ -78,6 +82,7 @@ class UsShadowPerfReader:
         # 파티션 디렉토리(<ledger_dir>/<mode>) — 국장 ShadowPerfReader 와 동형(counterfactual=shadow).
         self._dir = Path(ledger_dir) / mode
         self._book_path = Path(state_dir) / _US_SHADOW_BOOK_FILENAME
+        self._comparison_root = Path(state_dir) / _COMPARISON_ARMS_DIRNAME
 
     # ------------------------------------------------------------------ load
     def _load(self) -> tuple[list[ClosedTrade], dict[str, float]]:
@@ -206,7 +211,31 @@ class UsShadowPerfReader:
             "closed_feed": closed_rows,
             "entries": self._entries(trades, closed, open_rows),
             "entry_denies": self._entry_denies(),
+            # 비교군(관측 전용) 보유 — 본장부 open_positions 와 절대 합산하지 않는다(봇 성과 아님).
+            "comparison": self._comparison_state(),
         }
+
+    def _comparison_state(self) -> dict[str, Any]:
+        """비교군 arm 별 book 오픈 포지션(관측 전용). arm 디렉토리 부재 = 빈 dict(비교 미가동 정상)."""
+        out: dict[str, Any] = {}
+        try:
+            arm_dirs = sorted(p for p in self._comparison_root.iterdir() if p.is_dir())
+        except OSError:
+            return out
+        for arm_dir in arm_dirs:
+            path = arm_dir / _US_SHADOW_BOOK_FILENAME
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue  # book 없는 arm 디렉토리/손상 — honest-skip(비교군은 표시 보조축)
+            if not isinstance(raw, dict):
+                continue
+            out[arm_dir.name.upper()] = {
+                "execution_authority": "OBSERVATION_ONLY",
+                "open_positions": self._open_rows(raw),
+                "realized_net_usd_total": _finite(raw.get("realized_net_usd_total")),
+            }
+        return out
 
     # ------------------------------------------------------------------ aggregations
     def _net_usd(self, t: ClosedTrade, net_by_tid: dict[str, float]) -> float | None:

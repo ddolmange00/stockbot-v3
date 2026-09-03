@@ -122,6 +122,37 @@ def _pos(trade_id: str, symbol: str, *, avg=10.0, last=11.0, qty=50, stop=9.0, i
     }
 
 
+def test_comparison_arm_books_exposed_separately_and_never_merged(tmp_path):
+    """F1(owner 2026-09-03): 비교군 arm 보유는 `comparison` 축으로 분리 노출 — 본장부
+    open_positions 와 절대 합산하지 않는다(비교군 RPRX 를 본장부 보유로 오인한 실사고 봉쇄)."""
+    from trade.shared.utils.atomic_json import write_json
+
+    write_json(tmp_path / "state" / "us_shadow_book.json", _book([]))
+    arm = tmp_path / "state" / "comparison_arms" / "deterministic_baseline"
+    write_json(arm / "us_shadow_book.json",
+               _book([_pos("t-rprx", "RPRX", avg=62.475, last=63.0, qty=128)], realized=12.5))
+    (tmp_path / "state" / "comparison_arms" / "broken_arm").mkdir(parents=True)
+    (tmp_path / "state" / "comparison_arms" / "broken_arm" / "us_shadow_book.json").write_text(
+        "{not json", encoding="utf-8",
+    )
+
+    st = _reader(tmp_path).state()
+
+    assert st["open_positions"] == []  # 본장부 0 유지 — 비교군이 새어 들어오지 않는다
+    comp = st["comparison"]
+    assert list(comp) == ["DETERMINISTIC_BASELINE"]  # 손상 arm 은 honest-skip
+    arm_state = comp["DETERMINISTIC_BASELINE"]
+    assert arm_state["execution_authority"] == "OBSERVATION_ONLY"
+    assert [r["symbol"] for r in arm_state["open_positions"]] == ["RPRX"]
+    assert arm_state["open_positions"][0]["qty"] == 128
+    assert arm_state["realized_net_usd_total"] == 12.5
+
+
+def test_comparison_absent_is_empty_not_error(tmp_path):
+    st = _reader(tmp_path).state()
+    assert st["comparison"] == {}
+
+
 # ----------------------------------------------------------------- offline
 def test_offline_when_no_trade_events(tmp_path):
     st = _reader(tmp_path).state()
