@@ -34,10 +34,35 @@ archetype 이고 전건 pre-touch(WATCH)** 였다. 원인은 "돌파 셋업이 �
 판정 SSOT = :func:`evaluate_setup_phase_guard` 하나이며 밴드 패스·pre-entry 재판정·리테스트 래치가
 전부 이것을 소비한다(이원화 0).
 
+진입 구간 기하는 archetype 이 정한다 (DK-18 S10-a · 2026-09-04 실사고)
+======================================================================
+``mark_in_entry_zone`` 의 ``plan_stop < mark <= band_worst`` 는 **하방 터치(눌림) 기하**다 — 위에서
+내려오는 셋업은 레벨 아래 어디서 사도 계획보다 유리하므로 하한이 손절선인 것이 맞다. 그런데 이 식이
+돌파(상방 트리거)에도 그대로 적용돼 **손절선~트리거 사이 전 구간이 "진입 구간"** 이 됐고, 2026-09-04
+실가동에서 ``loose_fill`` 250건 **전건이 트리거 아래**(중앙 3.36% 아래)에서 TRIGGERED 됐다. 그중 231건은
+같은 좌표의 ``trigger_level_break_intraday``(버퍼 0.5%)와 정면 모순이라 평균 144초 뒤 곧바로
+``invalidation`` ABORT 되고 익일까지 쿨다운이 찍혔다(396470: 밴드 6530 · 마크 6360 진입 · 6370 무효).
+
+정정: 상방 트리거 셋업의 진입 구간은 **``[트리거, 트리거x(1+chase_cap)]``** 이다 — watcher 가 이미
+쓰는 기하 그대로다(``watcher._breakout``: ``price < trigger`` = WATCH · ``entry_high = trigger x
+(1+cap/100)``). 밴드 상태기계가 자기 기하를 따로 갖고 있었던 것이 이원화의 실체이며, 폭·캡은
+:func:`trade.entry.watch.watcher.resolve_chase_cap_pct` 단일 SSOT(템플릿 오버라이드·ATR 정규화 포함)에서
+읽는다 — **새 상수 0**.
+
+산출 = :func:`resolve_entry_zone` (순수) · 큐 어댑터 = ``scenario_queue.scenario_entry_zone``.
+``decide_band_advance(entry_zone=None)`` 은 구 기하(하방 터치)로 폴백하는데, 이는 US 이식본
+(``us_trade/entry/us_entry_band.py``)과의 격자 파리티 테스트가 **인자 없는 호출**로 두 판정기를
+대조하기 때문이다(US 는 현행 시드 전부가 하방 터치라 상방 트리거 셀의 실 도달이 0). KR 큐 경로는
+``_band_advance`` 가 **항상** 주입한다(회귀 락 = ``test_band_advance`` S10-a 절).
+
 점 구간(best=worst): 위에서 내려와 첫 터치 = ENTER_BAND(IN_BAND), 유지·반등 이탈 시 FORCE.
 
-**trade-inert**: 큐 상태 배선은 ``ScenarioQueueStore.advance_band`` (flag·shadow first).
-WAIT_BETTER 가중합 = EB-3. 발주 0.
+**발주 0**(이 모듈은 순수 판정이며 I/O·상태를 모른다). 큐 상태 배선 =
+``ScenarioQueueStore.advance_band`` — observe·order 두 루프가 같이 돌린다
+(``ENTRY_BAND_ADVANCE_ENABLED`` 기본 True). 판정 결과는 진입 후보 모집단(ABORT evict)과
+``demote_immediate_for_retest``(TRIGGERED = 강등 해제)를 통해 **라이브 진입에 영향**을 준다 —
+구 "trade-inert / shadow first" 서술은 사실이 아니어서 2026-09-05 정정.
+WAIT_BETTER 가중합 = EB-3.
 """
 from __future__ import annotations
 
@@ -54,9 +79,11 @@ UPWARD_TRIGGER_ARCHETYPES: frozenset[str] = frozenset({"breakout", "reclaim"})
 #: 트리거로 **내려와** 진입하는 archetype — pre-entry 스톱 하회 = 지지 붕괴 = 셋업 실패(011070 교정).
 DOWNWARD_TOUCH_ARCHETYPES: frozenset[str] = frozenset({"pullback"})
 #: 상방 트리거 셋업(돌파·되찾기)이 **트리거를 실제로 충족**했음이 상태만으로 확정되는 큐 상태.
-#: ``IN_BAND`` 는 여기 없다 — 돌파 밴드는 ``plan_stop < mark ≤ entry1`` 이라 "트리거 **아래**에서 무장"이
-#: IN_BAND 다(FORCE at edge = ``mark ≥ entry1`` 이 곧 돌파 성립). IN_BAND 를 경유로 치면 돌파를 아직
-#: 안 한 종목이 post-touch 로 승격돼 같은 오발화가 한 단계 뒤에서 재현된다.
+#: ``IN_BAND`` 는 (보수적으로) 여기 없다. S10-a 기하 교정 이후 KR 큐의 상방 트리거 IN_BAND 는 실제로
+#: ``mark >= 트리거`` 를 뜻하지만, 이 집합을 넓히면 ①US 이식본(``us_entry_band``)과 격자 파리티가 깨지고
+#: ②IN_BAND 한 틱 만에 0.5% 되밀리는 whipsaw 가 즉시 ABORT + 24h 쿨다운이 된다. IN_BAND 는 통상 1틱
+#: 뒤 TRIGGERED 로 넘어가며 거기서 ``first_touch_at`` 이 각인되므로 국면 판정의 실효 손실은 그 1틱뿐이다
+#: (미-ABORT 쪽 오차 비용이 더 싸다는 :func:`is_post_touch` 의 비대칭 판단과 같은 방향).
 UPWARD_TOUCH_STATES: frozenset[str] = frozenset({"TRIGGERED", "RETEST_ARMED"})
 #: 하방 터치 셋업(눌림)의 경유 = 진입 존 도달(IN_BAND) 이후 전부.
 DOWNWARD_TOUCH_STATES: frozenset[str] = frozenset({"IN_BAND", "TRIGGERED", "RETEST_ARMED"})
@@ -142,6 +169,105 @@ def evaluate_setup_phase_guard(
     return SetupPhaseGuard(arch, False, True, frozenset(), "unknown_archetype")
 
 
+def _finite_pos(x: float | None) -> float | None:
+    if x is None or not isinstance(x, (int, float)) or isinstance(x, bool):
+        return None
+    v = float(x)
+    return v if math.isfinite(v) and v > 0.0 else None
+
+
+# ── 진입 구간 기하(DK-18 S10-a) ──────────────────────────────────────────────
+#: 하방 터치(눌림) 구간 = ``plan_stop < mark <= band_worst`` — 레벨 아래는 계획보다 유리.
+ZONE_DOWNWARD_TOUCH = "downward_touch"
+#: 상방 트리거(돌파·되찾기) 구간 = ``트리거 <= mark <= 트리거x(1+chase_cap)`` — 레벨 아래는 **미도달**.
+ZONE_UPWARD_TRIGGER = "upward_trigger"
+#: 구간을 산출할 수 없을 때(캡 무효·기하 위반) 호출부가 쓰는 **점 구간** 폴백 = ``mark == 레벨`` 만 진입.
+#: 구 하방 기하로 되돌리지 않기 위한 자리다 — 폭을 모른다고 "레벨 아래 전 구간"을 열면 그것이 결함이다.
+ZONE_POINT_FALLBACK = "point_fallback"
+
+
+@dataclass(frozen=True)
+class EntryZone:
+    """이 셋업이 "지금 사도 되는" 가격 구간(순수 좌표 · 발주 0).
+
+    ``lo_inclusive`` 가 kind 별로 갈리는 이유: 하방 터치의 하한은 **손절선**이라 그 값 자체는 진입이
+    아니라 무효(``mark <= plan_stop`` = ABORT 축)이므로 열린 구간이고, 상방 트리거의 하한은
+    **트리거 레벨**이라 그 값에 닿는 순간이 곧 돌파 성립이므로 닫힌 구간이다.
+    """
+
+    lo: float
+    hi: float
+    lo_inclusive: bool
+    kind: str
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.lo) and self.lo > 0.0):
+            raise ValueError(f"EntryZone.lo must be finite > 0, got {self.lo!r}")
+        if not (math.isfinite(self.hi) and self.hi > 0.0):
+            raise ValueError(f"EntryZone.hi must be finite > 0, got {self.hi!r}")
+        if self.lo > self.hi:
+            raise ValueError(f"EntryZone requires lo <= hi, got lo={self.lo} hi={self.hi}")
+        if self.kind not in (ZONE_DOWNWARD_TOUCH, ZONE_UPWARD_TRIGGER, ZONE_POINT_FALLBACK):
+            raise ValueError(f"EntryZone.kind unknown: {self.kind!r}")
+
+    def contains(self, mark: float | None) -> bool:
+        m = _finite_pos(mark)
+        if m is None:
+            return False
+        if m > self.hi:
+            return False
+        return m >= self.lo if self.lo_inclusive else m > self.lo
+
+
+def resolve_entry_zone(
+    *,
+    archetype: str | None,
+    band_best: float,
+    band_worst: float,
+    plan_stop: float,
+    chase_cap_pct: float | None = None,
+) -> EntryZone | None:
+    """archetype 이 정하는 진입 구간(S10-a SSOT). 기하 위반/좌표 부재 → ``None``.
+
+    - 상방 트리거(돌파·되찾기) = ``[band_worst, band_worst x (1+chase_cap_pct/100)]``.
+      하한이 ``band_worst`` 인 이유: ``band_worst`` = ``entry1`` = 트리거 레벨이고
+      (``invalidation.scenario_trigger_ref`` 와 **같은 좌표 SSOT**), 돌파 셋업에서 레벨 아래는
+      "더 유리한 자리"가 아니라 **논지 미성립**이다. 상한(chase cap)은 새 prior 가 아니라
+      ``watcher._breakout`` 의 ``entry_high`` 그대로 — 캡 해소는
+      :func:`trade.entry.watch.watcher.resolve_chase_cap_pct` 가 소유한다.
+    - 하방 터치(눌림)·archetype 미상 = ``(plan_stop, band_worst]`` (구 거동 verbatim).
+    - 상방 트리거인데 ``chase_cap_pct`` 가 없거나 무효면 **하방 기하로 강등하지 않고** ``None``
+      을 돌려준다 — 캡 부재를 "레벨 아래 전 구간 허용"으로 강등하는 것이 바로 이 결함이었다.
+
+    ⚠️ ``None`` 을 그대로 :func:`decide_band_advance` 의 ``entry_zone`` 으로 넘기면 **구 하방 기하로
+    폴백**한다(그 인자의 ``None`` 은 "US 파리티용 구 거동"을 뜻한다). 호출부는 ``None`` 을 받으면
+    :data:`ZONE_POINT_FALLBACK` 점 구간으로 좁혀야 한다 — ``scenario_queue._band_advance`` 가 그렇게
+    한다(사유 로그 ``scenario_entry_zone_unresolved``).
+    """
+    lo = _finite_pos(plan_stop)
+    worst = _finite_pos(band_worst)
+    best = _finite_pos(band_best)
+    if lo is None or worst is None or best is None:
+        return None
+    if not (lo < best <= worst):
+        return None
+    arch = "" if archetype is None else str(archetype).strip().lower()
+    if arch in UPWARD_TRIGGER_ARCHETYPES:
+        cap = chase_cap_pct
+        if cap is None or isinstance(cap, bool) or not isinstance(cap, (int, float)):
+            return None
+        capf = float(cap)
+        if not (math.isfinite(capf) and capf > 0.0):
+            return None
+        return EntryZone(
+            lo=worst, hi=worst * (1.0 + capf / 100.0),
+            lo_inclusive=True, kind=ZONE_UPWARD_TRIGGER,
+        )
+    return EntryZone(
+        lo=lo, hi=worst, lo_inclusive=False, kind=ZONE_DOWNWARD_TOUCH,
+    )
+
+
 class BandAction(StrEnum):
     """1-tick band 판정 결과(상태 전이는 소비자가 맵)."""
 
@@ -150,13 +276,6 @@ class BandAction(StrEnum):
     FORCE = "force"            # → TRIGGERED (FORCE_FILL 경로 · 발주 후보는 러너)
     LOOSE_FILL = "loose_fill"  # → TRIGGERED (EB-3: score < thr · 지표 전무 포함)
     ABORT = "abort"            # → ABORTED
-
-
-def _finite_pos(x: float | None) -> float | None:
-    if x is None or not isinstance(x, (int, float)) or isinstance(x, bool):
-        return None
-    v = float(x)
-    return v if math.isfinite(v) and v > 0.0 else None
 
 
 def mark_in_entry_zone(
@@ -208,12 +327,13 @@ def decide_band_advance(
     wait_features: dict | None = None,
     wait_policy: object | None = None,
     phase_guard: SetupPhaseGuard | None = None,
+    entry_zone: EntryZone | None = None,
 ) -> tuple[BandAction, str | None]:
     """Band 1-tick 순수 판정 → (action, reason).
 
     우선순위(원칙 H):
       1. invalidation_hit 또는 (국면 가드 통과한) mark ≤ plan_stop → ABORT (FORCE보다 앞)
-      2. IN_BAND ∧ mark ≥ worst ∧ force_at_edge → FORCE (WAIT 점수 무관 · D1 — 밴드 경유 후 이탈만)
+      2. IN_BAND ∧ mark ≥ 구간 상한 ∧ force_at_edge → FORCE (WAIT 점수 무관 · D1 — 밴드 경유 후 이탈만)
       3. WATCH/APPROACH ∧ 구간 안(미 edge) → ENTER_BAND
       4. IN_BAND ∧ 구간 안 ∧ wait_policy:
            wait_better → NONE · loose_fill → LOOSE_FILL (EB-3)
@@ -224,6 +344,10 @@ def decide_band_advance(
     ``wait_policy`` = WaitBetterPolicy | None (타입 object 로 순환 import 회피).
     ``phase_guard`` = :func:`evaluate_setup_phase_guard` 결과. 미주입(None) = 기존 거동(스톱 하회 항상
     ABORT) — 레코드를 가진 호출부는 반드시 주입한다(DK-18 S3 모듈 docstring 참조).
+    ``entry_zone`` = :func:`resolve_entry_zone` 결과(S10-a). **미주입(None) = 하방 터치 기하 폴백**
+    (``plan_stop < mark ≤ band_worst``·구 거동) — 이 폴백은 US 이식본 격자 파리티 전용이며 KR 큐
+    경로(``scenario_queue._band_advance``)는 archetype 별 구간을 항상 주입한다. 구간 상한이 곧
+    edge(FORCE 기준)이므로 상방 트리거는 chase cap 밖에서 시장가 강제되지 않는다.
     """
     st = str(current_state)
     # 1) HARD invalidation
@@ -244,11 +368,18 @@ def decide_band_advance(
     if m is None:
         return BandAction.NONE, None
 
+    # S10-a: 구간(및 그 상한 = edge)의 권위는 archetype 이 정한 EntryZone. 미주입이면 구 하방 터치
+    # 기하(band_worst 가 상한)로 폴백한다 — 폴백 사유는 docstring 참조.
+    edge_ref = entry_zone.hi if entry_zone is not None else band_worst
     at_edge = mark_at_or_beyond_edge(
-        m, band_worst=band_worst, force_at_edge=force_at_edge,
+        m, band_worst=edge_ref, force_at_edge=force_at_edge,
     )
-    in_zone = mark_in_entry_zone(
-        m, band_best=band_best, band_worst=band_worst, plan_stop=plan_stop,
+    in_zone = (
+        entry_zone.contains(m)
+        if entry_zone is not None
+        else mark_in_entry_zone(
+            m, band_best=band_best, band_worst=band_worst, plan_stop=plan_stop,
+        )
     )
 
     # 2) FORCE at edge (D1) — WAIT 점수 무관. IN_BAND 한정: 밴드 아래(눌림 대기)에서 가격이 밴드 위에
@@ -282,12 +413,17 @@ __all__ = [
     "TRIGGER_DIRECTION_TOKENS",
     "UPWARD_TOUCH_STATES",
     "UPWARD_TRIGGER_ARCHETYPES",
+    "ZONE_DOWNWARD_TOUCH",
+    "ZONE_POINT_FALLBACK",
+    "ZONE_UPWARD_TRIGGER",
     "BandAction",
+    "EntryZone",
     "SetupPhaseGuard",
     "decide_band_advance",
     "evaluate_setup_phase_guard",
     "is_post_touch",
     "mark_at_or_beyond_edge",
     "mark_in_entry_zone",
+    "resolve_entry_zone",
     "touch_states_for",
 ]

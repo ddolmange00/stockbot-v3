@@ -278,6 +278,57 @@ class WatcherParams:
             )
 
 
+def atr_normalized_cap(
+    cap_pct: float, *, params: WatcherParams, atr_at_scan: float | None, trigger: float,
+) -> float:
+    """R2: chase 밴드 % 를 종목 ATR 비례로 스케일(base x clamp(atr_pct/ref, min, max)).
+
+    disabled/ATR 부재·무효/trigger 무효 = cap 그대로(fail-open). atr_pct = atr_at_scan/trigger x 100
+    (밴드 앵커 = 트리거라 트리거 상대). 스케일 [min,max] 클램프 = 위험 증가 상한(base 2배)·퇴화 방지.
+    눌림 resting band(``_pullback``)는 별개 시맨틱이라 무접촉.
+    """
+    if not params.atr_chase_norm_enabled:
+        return cap_pct
+    if (atr_at_scan is None or not math.isfinite(atr_at_scan) or atr_at_scan <= 0
+            or not math.isfinite(trigger) or trigger <= 0):
+        return cap_pct
+    atr_pct = atr_at_scan / trigger * 100.0
+    scale = min(max(atr_pct / params.atr_chase_ref_pct, params.atr_chase_scale_min),
+                params.atr_chase_scale_max)
+    return cap_pct * scale
+
+
+def resolve_chase_cap_pct(
+    *,
+    params: WatcherParams,
+    is_reclaim: bool,
+    scan_strategy: str | None,
+    primary_playbook: str | None,
+    trigger: float,
+    atr_at_scan: float | None,
+) -> float:
+    """상방 트리거 셋업의 chase 밴드 폭(%) **단일 SSOT** — 템플릿 오버라이드 + ATR 정규화.
+
+    ``entry_high = trigger x (1 + 반환값/100)``. watcher 의 두 진입 해석 경로(playbook 파생 ·
+    시나리오 라벨)와 밴드 상태기계(``scenario_queue.scenario_entry_zone`` → S10-a EntryZone)가
+    **같은 폭**을 쓰도록 여기 한 곳에서만 계산한다. 이 함수가 없던 동안 밴드 상태기계는 자기 기하
+    (``plan_stop < mark <= entry1``)를 따로 갖고 있었고 그것이 2026-09-04 레벨-아래 격발 250건의
+    근본이다(band_advance 모듈 docstring S10-a).
+    """
+    tmpl = resolve_scenario_template(
+        scan_strategy=scan_strategy, primary_playbook=primary_playbook,
+    )
+    cap = chase_cap_pct_for(
+        tmpl,
+        default_chase=params.chase_cap_pct,
+        default_reclaim=params.reclaim_chase_cap_pct,
+        is_reclaim=is_reclaim,
+    )
+    return atr_normalized_cap(
+        cap, params=params, atr_at_scan=atr_at_scan, trigger=trigger,
+    )
+
+
 def _finite_pos(value: float | None) -> float | None:
     if value is None or not math.isfinite(value) or value <= 0.0:
         return None
@@ -568,22 +619,11 @@ class Watcher:
     def _atr_normalized_cap(
         self, cap_pct: float, candidate: CandidateItem, trigger: float,
     ) -> float:
-        """R2: chase 밴드 % 를 종목 ATR 비례로 스케일(base x clamp(atr_pct/ref, min, max)).
-
-        disabled/ATR 부재·무효/trigger 무효 = cap 그대로(fail-open·byte-identical). atr_pct =
-        atr_at_scan/trigger x 100(밴드 앵커 = 트리거라 trigger 상대). 스케일 [min,max] 클램프 =
-        위험 증가 상한(base 2배)·퇴화 방지. 눌림 resting band(_pullback)는 별개 시맨틱이라 무접촉.
-        """
-        if not self._p.atr_chase_norm_enabled:
-            return cap_pct
-        atr = candidate.atr_at_scan
-        if (atr is None or not math.isfinite(atr) or atr <= 0
-                or not math.isfinite(trigger) or trigger <= 0):
-            return cap_pct
-        atr_pct = atr / trigger * 100.0
-        scale = min(max(atr_pct / self._p.atr_chase_ref_pct, self._p.atr_chase_scale_min),
-                    self._p.atr_chase_scale_max)
-        return cap_pct * scale
+        """R2 ATR 정규화 — 구현은 모듈 함수 :func:`atr_normalized_cap` 단일 SSOT(밴드 상태기계 공유)."""
+        return atr_normalized_cap(
+            cap_pct, params=self._p,
+            atr_at_scan=candidate.atr_at_scan, trigger=trigger,
+        )
 
     def _chase_demoted(
         self, price: float, candidate: CandidateItem, vi_recent: bool,

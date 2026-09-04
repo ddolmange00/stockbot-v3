@@ -3231,6 +3231,10 @@ class ScenarioQueueReloader:
             else Settings(dict(settings), source="scenario-reloader-compat")
         )
         self._plan_sizing = load_shadow_sizing_context(sizing_settings)
+        # DK-18 S10-a: 밴드 진입 구간(상방 트리거 chase cap)을 watcher 와 **같은 env 값**으로 산출한다.
+        # 두 루프가 이미 load_watcher_params(settings) 로 watcher 를 짓는 것과 같은 소스 — 리로더가
+        # 자기 상수를 갖지 않게 하려고 여기서 한 번 읽어 advance_band 에 넘긴다.
+        self._watcher_params = load_watcher_params(sizing_settings)
         self._rescue_observe_dir = resolve_observe_dir(
             settings
         )  # O-1: 빈문자 split-brain 봉합(SSOT 해석)
@@ -3806,7 +3810,7 @@ class ScenarioQueueReloader:
                 return
             wait_features_fn = None
             if band_wait_enabled:
-                from trade.entry.band_advance import mark_in_entry_zone
+                from trade.entry.scenario_queue import scenario_entry_zone
                 from trade.entry.wait_features import (
                     WaitFeatureState,
                     WaitTickContext,
@@ -3840,13 +3844,10 @@ class ScenarioQueueReloader:
                             )
                     else:
                         ctx = WaitTickContext(mark=mark)
-                    band = rec.leg1_band()
-                    in_zone = mark_in_entry_zone(
-                        ctx.mark,
-                        band_best=band.best,
-                        band_worst=band.worst,
-                        plan_stop=rec.stop,
-                    )
+                    # S10-a: WAIT 피처의 "구간 안" 판정도 밴드 전이와 **같은 구간**을 봐야 한다
+                    # (구 mark_in_entry_zone 은 하방 터치 기하라 돌파에서 레벨 아래를 구간 안으로 셌다).
+                    _zone = scenario_entry_zone(rec, watcher_params=self._watcher_params)
+                    in_zone = _zone is not None and _zone.contains(ctx.mark)
                     prev = self._wait_feature_state.get(rec.scenario_id)
                     if prev is not None and not isinstance(prev, WaitFeatureState):
                         prev = None
@@ -3871,6 +3872,7 @@ class ScenarioQueueReloader:
                     wait_enabled=band_wait_enabled,
                     wait_features_fn=wait_features_fn,
                     transition_sink=self._record_band_transitions,
+                    watcher_params=self._watcher_params,
                 )
             )
             # 종료된 시나리오 상태 청소(메모리 누수 방지)

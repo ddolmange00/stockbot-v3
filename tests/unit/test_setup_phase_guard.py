@@ -240,26 +240,33 @@ def test_advance_band_breakout_below_stop_survives_and_is_not_cooled_down(tmp_pa
 
 
 def test_advance_band_breakout_stamps_first_touch_only_at_trigger(tmp_path):
+    """S10-a 이후: 트리거(8,980) **아래**는 IN_BAND 도 아니다 — 각인은 트리거 상회 후에만."""
     store = ScenarioQueueStore(tmp_path / "q.json")
     store.enqueue(_record(Archetype.BREAKOUT, ()), now=_NOW)
-    # 밴드 안(stop<mark<=entry1) → IN_BAND 이지만 돌파는 아직 → 각인 없음
-    store.advance_band(lambda _s: 8900.0, now=_NOW + timedelta(seconds=1))
+    # 트리거 아래(8,900) = 정상 대기 → 상태 전진 0 · 각인 없음
+    assert store.advance_band(lambda _s: 8900.0, now=_NOW + timedelta(seconds=1)) == []
+    (rec,) = store.active_records()
+    assert rec.state is ScenarioState.WATCH
+    assert rec.first_touch_at is None
+    # 트리거 도달(mark >= entry1) → 진입 구간 안 → ENTER_BAND. 아직 각인 아님(TRIGGERED 에서 각인).
+    store.advance_band(lambda _s: 9000.0, now=_NOW + timedelta(seconds=2))
     (rec,) = store.active_records()
     assert rec.state is ScenarioState.IN_BAND
     assert rec.first_touch_at is None
-    # 트리거 도달(mark >= entry1) → FORCE → TRIGGERED → 각인
-    store.advance_band(lambda _s: 9000.0, now=_NOW + timedelta(seconds=2))
+    # chase cap(3%) 밖 = 구간 이탈 edge → FORCE → TRIGGERED → 각인
+    store.advance_band(lambda _s: 9300.0, now=_NOW + timedelta(seconds=3))
     (rec,) = store.active_records()
     assert rec.state is ScenarioState.TRIGGERED
-    assert rec.first_touch_at == (_NOW + timedelta(seconds=2)).isoformat()
+    assert rec.first_touch_at == (_NOW + timedelta(seconds=3)).isoformat()
 
 
 def test_first_touch_at_round_trips_through_disk(tmp_path):
     store = ScenarioQueueStore(tmp_path / "q.json")
     store.enqueue(_record(Archetype.BREAKOUT, ()), now=_NOW)
     # FORCE 는 IN_BAND 경유 후에만(011070 교정) → 밴드 진입 1패스 + edge 1패스.
-    store.advance_band(lambda _s: 8900.0, now=_NOW + timedelta(seconds=1))
-    store.advance_band(lambda _s: 9000.0, now=_NOW + timedelta(seconds=2))
+    # S10-a: 돌파의 밴드 진입은 트리거 상회부터, edge 는 chase cap(8,980x1.03 = 9,249.4) 위.
+    store.advance_band(lambda _s: 9000.0, now=_NOW + timedelta(seconds=1))
+    store.advance_band(lambda _s: 9300.0, now=_NOW + timedelta(seconds=2))
     reopened = ScenarioQueueStore(tmp_path / "q.json")
     (rec,) = reopened.active_records()
     assert rec.state is ScenarioState.TRIGGERED

@@ -9,6 +9,7 @@ from trade.entry.band_advance import (
     decide_band_advance,
     mark_at_or_beyond_edge,
     mark_in_entry_zone,
+    resolve_entry_zone,
 )
 from trade.entry.scenario_queue import (
     Archetype,
@@ -17,6 +18,7 @@ from trade.entry.scenario_queue import (
     ScenarioState,
     is_legal_transition,
 )
+from trade.entry.wait_better import WaitBetterPolicy
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -25,6 +27,8 @@ from trade.shared.contracts.candidate_schema import (
 
 _NOW = datetime(2026, 7, 15, 1, 0, 0, tzinfo=UTC)
 S = ScenarioState
+#: 지표 전무(전 축 결측 = score 0) → thr 0.5 미만 → 항상 loose_fill (EB-3 규약).
+_LOOSE_ALWAYS = WaitBetterPolicy(family="X", signal_ids=(), weights=(), thr=0.5)
 
 
 def _view(symbol: str = "005930") -> CandidateItem:
@@ -280,3 +284,227 @@ def test_advance_band_does_not_touch_entered(tmp_path):
     trs = store.advance_band(lambda _s: 50.0, now=_NOW + timedelta(seconds=1))
     assert trs == []
     assert store.active_records()[0].state is S.SUBMITTED_LEG1
+
+
+# ── DK-18 S10-a: 상방 트리거 진입 구간 기하 ────────────────────────────────────
+# 2026-09-04 실가동 원장(``band_transitions-2026-09-04.jsonl``) 재현.
+#   scn_552aec2bc91569bc24f7183e / 396470 / SWING_BREAKOUT / BREAKOUT_WAIT
+#   entry1 = entry1_best = band_best = band_worst = 6530 · stop 6347.63
+#   WATCH →(mark 6410, enter_band) IN_BAND →(mark 6360, loose_fill) TRIGGERED
+#   →(mark 6370, invalidation[trigger_level_break_intraday]) ABORTED · 익일 쿨다운
+# 세 마크 전부 트리거 6530 **아래**이고, 무효화 술어(버퍼 0.5% → 6497.35 미만 발동)와 정면 모순.
+_S10A_ENTRY1 = 6530.0
+_S10A_STOP = 6347.63
+_S10A_MARKS = (6410.0, 6360.0, 6370.0)
+
+
+def _s10a_rec(archetype: Archetype = Archetype.BREAKOUT, **over) -> ScenarioRecord:
+    base = {
+        "symbol": "396470",
+        "playbook": "SWING_BREAKOUT",
+        "archetype": archetype,
+        "entry1": _S10A_ENTRY1,
+        "entry1_best": _S10A_ENTRY1,  # 실 원장: 전건 점 구간
+        "stop": _S10A_STOP,
+        "candidate_view": _view("396470"),
+        "style": "SWING",
+        "scan_strategy": "SWING_BREAKOUT",
+        "entry_strategy": "BREAKOUT_WAIT",
+        "invalidation": ("trigger_level_break_intraday",),
+    }
+    base.update(over)
+    return ScenarioRecord(**base)
+
+
+def _s10a_store(tmp_path) -> ScenarioQueueStore:
+    return ScenarioQueueStore(
+        tmp_path / "scenario_queue.json",
+        ttl_hours_by_style={"DAY": 24.0, "SWING": 120.0},
+        default_ttl_hours=24.0,
+        cooldown_hours=24.0,
+        approach_pct=0.01,
+    )
+
+
+def test_s10a_breakout_never_triggers_below_its_trigger_level(tmp_path):
+    """재현 락: 9/4 실 마크 시퀀스를 그대로 돌려도 트리거 아래 격발·자기모순 ABORT 가 0."""
+    store = _s10a_store(tmp_path)
+    store.enqueue(_s10a_rec(), now=_NOW)
+    transitions = []
+    for i, mark in enumerate(_S10A_MARKS):
+        transitions += store.advance_band(
+            lambda _s, m=mark: m,
+            now=_NOW + timedelta(seconds=i + 1),
+            use_scenario_invalidation=True,
+            wait_enabled=True,
+            use_entry_gate_profile=True,
+        )
+    # 구 기하에서는 [enter_band, loose_fill, invalidation] 3전이가 났다.
+    assert transitions == []
+    (rec,) = store.active_records()
+    assert rec.state is S.WATCH
+    assert rec.first_touch_at is None
+    # 쿨다운 각인 0 — 감시 행이 익일까지 잠기지 않는다.
+    assert store.cooldowns(now=_NOW + timedelta(seconds=4)) == {}
+
+
+def test_s10a_breakout_enters_band_only_at_or_above_trigger(tmp_path):
+    """트리거 상회 = 진입 구간 도달. chase cap(3%) 안에서 loose_fill 로 TRIGGERED."""
+    store = _s10a_store(tmp_path)
+    store.enqueue(_s10a_rec(), now=_NOW)
+    trs = store.advance_band(
+        lambda _s: _S10A_ENTRY1, now=_NOW + timedelta(seconds=1),
+        use_scenario_invalidation=True, wait_enabled=True, use_entry_gate_profile=True,
+    )
+    assert [(t.to_state, t.reason) for t in trs] == [(S.IN_BAND, "enter_band")]
+    trs2 = store.advance_band(
+        lambda _s: _S10A_ENTRY1 * 1.01, now=_NOW + timedelta(seconds=2),
+        use_scenario_invalidation=True, wait_enabled=True, use_entry_gate_profile=True,
+    )
+    assert [(t.to_state, t.reason) for t in trs2] == [(S.TRIGGERED, "loose_fill")]
+    (rec,) = store.active_records()
+    assert rec.first_touch_at == (_NOW + timedelta(seconds=2)).isoformat()
+
+
+def test_s10a_loose_fill_below_trigger_is_impossible_for_upward_setups(tmp_path):
+    """EB-3 증명: 기하가 고쳐지면 레벨 아래 ``loose_fill`` 발화가 구조적으로 0."""
+    for archetype in (Archetype.BREAKOUT, Archetype.RECLAIM):
+        store = _s10a_store(tmp_path / archetype.value)
+        store.enqueue(_s10a_rec(archetype), now=_NOW)
+        fired = []
+        # 스톱 바로 위 ~ 트리거 바로 아래를 촘촘히 훑는다(구 기하에선 전 구간이 "진입 구간").
+        for i in range(40):
+            mark = _S10A_STOP + (i + 1) * (_S10A_ENTRY1 - _S10A_STOP) / 41.0
+            fired += store.advance_band(
+                lambda _s, m=mark: m, now=_NOW + timedelta(seconds=i + 1),
+                wait_enabled=True, use_entry_gate_profile=True,
+            )
+        assert fired == [], f"{archetype.value}: {fired}"
+
+
+def test_s10a_upward_force_is_capped_at_the_chase_band(tmp_path):
+    """edge(FORCE) 기준 = chase cap 상단. 구 기하에선 트리거 자체가 edge 라 캡이 없었다."""
+    store = _s10a_store(tmp_path)
+    store.enqueue(_s10a_rec(), now=_NOW)
+    store.advance_band(lambda _s: _S10A_ENTRY1, now=_NOW + timedelta(seconds=1))
+    # cap 안(+1%)에서는 FORCE 가 아니다(wait_policy 미주입 → NONE 유지).
+    assert store.advance_band(
+        lambda _s: _S10A_ENTRY1 * 1.01, now=_NOW + timedelta(seconds=2)
+    ) == []
+    # cap(3%) 밖 → FORCE.
+    trs = store.advance_band(
+        lambda _s: _S10A_ENTRY1 * 1.05, now=_NOW + timedelta(seconds=3)
+    )
+    assert [(t.to_state, t.reason) for t in trs] == [(S.TRIGGERED, "force_at_edge")]
+
+
+def test_s10a_gap_above_chase_cap_does_not_chase_from_watch(tmp_path):
+    """WATCH 에서 캡 위로 갭업 = 구간 밖 = 진입 없음(watcher QUEUE/리테스트 시맨틱과 정합)."""
+    store = _s10a_store(tmp_path)
+    store.enqueue(_s10a_rec(), now=_NOW)
+    assert store.advance_band(
+        lambda _s: _S10A_ENTRY1 * 1.10, now=_NOW + timedelta(seconds=1)
+    ) == []
+    assert store.active_records()[0].state is S.WATCH
+
+
+def test_s10a_reclaim_uses_the_tighter_reclaim_chase_cap(tmp_path):
+    """되찾기 캡(1.5%)이 돌파 캡(3%)보다 좁다 — WatcherParams SSOT 를 그대로 읽는다."""
+    from trade.entry.scenario_queue import scenario_entry_zone
+
+    bo = scenario_entry_zone(_s10a_rec(Archetype.BREAKOUT))
+    rc = scenario_entry_zone(
+        _s10a_rec(Archetype.RECLAIM, playbook="INTRADAY_VWAP_RECLAIM",
+                  entry_strategy="VWAP_RECLAIM_WAIT", scan_strategy=None),
+    )
+    assert bo is not None and rc is not None
+    assert bo.lo == rc.lo == _S10A_ENTRY1          # 하한 = 트리거(점 구간이어도 동일)
+    assert bo.hi == pytest.approx(_S10A_ENTRY1 * 1.03)
+    assert rc.hi == pytest.approx(_S10A_ENTRY1 * 1.015)
+
+
+def test_s10a_pullback_zone_is_byte_identical_to_the_legacy_geometry():
+    """하방 터치 뮤테이션 락: 눌림 구간은 구 ``mark_in_entry_zone`` 과 전 격자에서 동일."""
+    from trade.entry.scenario_queue import scenario_entry_zone
+
+    rec = _s10a_rec(Archetype.PULLBACK, playbook="INTRADAY_PULLBACK_RETEST",
+                    entry_strategy="SUPPORT_WAIT", entry1_best=6400.0)
+    zone = scenario_entry_zone(rec)
+    assert zone is not None
+    for i in range(0, 4001):
+        mark = _S10A_STOP - 100.0 + i * 0.1
+        legacy = mark_in_entry_zone(
+            mark, band_best=6400.0, band_worst=_S10A_ENTRY1, plan_stop=_S10A_STOP,
+        )
+        assert zone.contains(mark) is legacy, mark
+
+
+def test_s10a_band_advance_always_injects_the_archetype_zone(tmp_path, monkeypatch):
+    """뮤테이션 락: ``_band_advance`` 가 구간 주입을 멈추면(=구 기하 폴백) 이 테스트가 깨진다."""
+    import trade.entry.scenario_queue as sq
+
+    seen: list[object] = []
+    real = sq.decide_band_advance
+
+    def _spy(**kw):
+        seen.append(kw.get("entry_zone"))
+        return real(**kw)
+
+    monkeypatch.setattr(sq, "decide_band_advance", _spy)
+    store = _s10a_store(tmp_path)
+    store.enqueue(_s10a_rec(), now=_NOW)
+    store.advance_band(lambda _s: 6400.0, now=_NOW + timedelta(seconds=1))
+    assert seen and all(z is not None for z in seen)
+    assert seen[0].kind == "upward_trigger"
+    assert seen[0].lo == _S10A_ENTRY1
+
+
+def test_s10a_zone_respects_env_tuned_watcher_params(tmp_path):
+    """캡은 watcher 와 같은 env 소스여야 한다 — 주입한 WatcherParams 가 구간 폭을 바꾼다."""
+    from trade.entry.scenario_queue import scenario_entry_zone
+    from trade.entry.watch.watcher import WatcherParams
+
+    tuned = WatcherParams(chase_cap_pct=1.0)
+    zone = scenario_entry_zone(_s10a_rec(), watcher_params=tuned)
+    assert zone is not None
+    assert zone.hi == pytest.approx(_S10A_ENTRY1 * 1.01)
+
+
+def test_s10a_legacy_geometry_still_reproduces_the_self_contradiction():
+    """결함 자체의 재현·각인(회귀 방지의 반대편 락).
+
+    구 기하(``entry_zone`` 미주입 = 하방 터치 식)를 9/4 실 마크에 그대로 돌리면 ①트리거 6,530 보다
+    2.6% **아래**인 6,360 에서 TRIGGERED 가 되고 ②그 순간 국면이 post-touch 로 바뀌어 같은 좌표의
+    ``trigger_level_break_intraday``(6,530x0.995 = 6,497.35 미만 발동)가 **곧바로** 발화한다 —
+    진입과 무효화가 같은 가격대에서 서로를 부정하는 상태. 새 기하는 위 테스트들이 잠근다.
+    """
+    from trade.entry.band_advance import evaluate_setup_phase_guard
+    from trade.entry.watch.invalidation import evaluate_invalidation
+
+    coords = {
+        "band_best": _S10A_ENTRY1, "band_worst": _S10A_ENTRY1, "plan_stop": _S10A_STOP,
+    }
+    pre = evaluate_setup_phase_guard(archetype="breakout", current_state="WATCH")
+    a1, r1 = decide_band_advance(
+        current_state="WATCH", mark=_S10A_MARKS[0], phase_guard=pre, **coords,
+    )
+    assert (a1, r1) == (BandAction.ENTER_BAND, "enter_band")  # 6,410 = 트리거 아래인데 밴드 진입
+    in_band = evaluate_setup_phase_guard(archetype="breakout", current_state="IN_BAND")
+    a2, r2 = decide_band_advance(
+        current_state="IN_BAND", mark=_S10A_MARKS[1], phase_guard=in_band,
+        wait_policy=_LOOSE_ALWAYS, **coords,
+    )
+    assert (a2, r2) == (BandAction.LOOSE_FILL, "loose_fill")  # 6,360 = 2.6% 아래에서 격발
+    # 같은 마크가 TRIGGERED(post-touch) 에서는 즉시 무효 — 진입 조건과 무효 조건이 겹친다.
+    post = evaluate_setup_phase_guard(archetype="breakout", current_state="TRIGGERED")
+    report = evaluate_invalidation(
+        ("trigger_level_break_intraday",),
+        price=_S10A_MARKS[2], key_levels=KeyLevels(), trigger_ref=_S10A_ENTRY1,
+        suppressed_conditions=post.suppressed_conditions,
+    )
+    assert report.invalidated is True
+    assert report.fired == ("trigger_level_break_intraday",)
+    # 새 기하에서는 같은 마크가 애초에 구간 밖이라 ①②가 성립하지 않는다.
+    zone = resolve_entry_zone(archetype="breakout", chase_cap_pct=3.0, **coords)
+    assert zone is not None
+    assert not any(zone.contains(m) for m in _S10A_MARKS)

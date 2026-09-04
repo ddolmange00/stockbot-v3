@@ -52,10 +52,14 @@ from pathlib import Path
 from typing import Any
 
 from trade.entry.band_advance import (
+    UPWARD_TRIGGER_ARCHETYPES,
+    ZONE_POINT_FALLBACK,
     BandAction,
+    EntryZone,
     SetupPhaseGuard,
     decide_band_advance,
     evaluate_setup_phase_guard,
+    resolve_entry_zone,
     touch_states_for,
 )
 from trade.entry.entry_band import leg_worst_case_risk_krw
@@ -1580,11 +1584,16 @@ class ScenarioQueueStore:
         use_scenario_invalidation: bool = False,
         use_entry_gate_profile: bool = False,
         transition_sink: Callable[[Sequence[BandTransitionRecord]], None] | None = None,
+        watcher_params: object | None = None,
     ) -> list[ScenarioTransition]:
         """EB-2/EB-3/EB-4 Band 상태기계 1-pass. ``mark_fn(symbol)`` → 관측가(None=전진 없음).
 
         WATCH/APPROACH → IN_BAND · edge FORCE / loose_fill → TRIGGERED · ABORT.
-        **shadow 전용 호출 권장**(order_loop 미호출 = live-inert). 발주 0.
+        **발주 0**(이 패스는 상태·관측만 쓴다). 단 "shadow 전용"은 아니다 — observe·order 두 루프가
+        같은 ``ScenarioQueueReloader.advance`` 를 통해 이것을 돌리고(``ENTRY_BAND_ADVANCE_ENABLED``
+        기본 True), 이 패스의 ABORT 는 레코드를 evict 해 order_loop 의 진입 후보 모집단에서 지우며
+        TRIGGERED 는 ``demote_immediate_for_retest`` 의 강등 해제 신호로 소비된다(구 "live-inert"
+        주석은 사실이 아니어서 2026-09-05 정정).
 
         EB-3: ``wait_enabled=True`` → WaitBetter 가중합.
         EB-4: ``use_scenario_invalidation=True`` → ``evaluate_scenario_invalidation`` 배선
@@ -1597,6 +1606,10 @@ class ScenarioQueueStore:
         미주입(None)이면 레코드를 만들지도 않는다(기존 거동 byte-identical). 큐는 sink 가 무엇을 하는지
         모른다(파일 경로 비의존) — 기록 매체는 호출부 소유. sink 는 던지지 않는 계약이며 예외는
         여기서 삼켜 로그만 남긴다(관측이 진입 평가를 절대 막지 않는다).
+
+        DK-18 S10-a: ``watcher_params`` = ``load_watcher_params(settings)`` 결과(``WatcherParams``).
+        상방 트리거 셋업의 진입 구간 상한(chase cap)을 watcher 와 **같은 env 값**으로 산출하기 위한
+        것이며, 미주입이면 ``WatcherParams()`` prior 기본값을 쓴다(env 미설정 시 watcher 와 동일).
         """
         transitions: list[ScenarioTransition] = []
         band_records: list[BandTransitionRecord] = []
@@ -1731,6 +1744,7 @@ class ScenarioQueueStore:
                     wait_features=wait_features,
                     wait_policy=wait_policy,
                     phase_guard=guard,
+                    watcher_params=watcher_params,
                 )
                 if new_state is None or new_state == rec.state:
                     survivors.append(rec)
@@ -2318,6 +2332,47 @@ def _advance(
     return rec.state, None
 
 
+def scenario_entry_zone(
+    rec: ScenarioRecord, *, watcher_params: object | None = None,
+) -> EntryZone | None:
+    """DK-18 S10-a: ScenarioRecord → 진입 구간(:class:`~trade.entry.band_advance.EntryZone`).
+
+    좌표(entry1/entry1_best/stop)와 archetype 은 레코드가, 상방 트리거의 밴드 폭은 watcher 의
+    :func:`~trade.entry.watch.watcher.resolve_chase_cap_pct` 가 소유한다 — 큐가 자기 폭을 발명하면
+    watcher 해석(``IMMEDIATE`` vs ``QUEUE``)과 밴드 전이가 다시 갈린다(이원화 0).
+
+    ``watcher_params`` 미주입 = ``WatcherParams()`` prior 기본값. env(``WATCHER_*``·``ATR_CHASE_*``)를
+    바꿨다면 호출부가 ``load_watcher_params(settings)`` 결과를 넘겨야 폭이 watcher 와 일치한다
+    (``ScenarioQueueReloader`` 가 그렇게 주입한다).
+    """
+    from trade.entry.watch.watcher import WatcherParams, resolve_chase_cap_pct
+
+    params = watcher_params if isinstance(watcher_params, WatcherParams) else WatcherParams()
+    try:
+        band = rec.leg1_band()
+    except Exception:  # 기하 위반/구파일 좌표 — 구간 부재(honest no-entry)
+        return None
+    arch = rec.archetype.value
+    cap: float | None = None
+    if arch in UPWARD_TRIGGER_ARCHETYPES:
+        cv = rec.candidate_view
+        cap = resolve_chase_cap_pct(
+            params=params,
+            is_reclaim=rec.archetype is Archetype.RECLAIM,
+            scan_strategy=rec.scan_strategy or getattr(cv, "scan_strategy", None),
+            primary_playbook=rec.playbook,
+            trigger=float(band.worst),
+            atr_at_scan=getattr(cv, "atr_at_scan", None),
+        )
+    return resolve_entry_zone(
+        archetype=arch,
+        band_best=band.best,
+        band_worst=band.worst,
+        plan_stop=rec.stop,
+        chase_cap_pct=cap,
+    )
+
+
 def scenario_phase_guard(rec: ScenarioRecord) -> SetupPhaseGuard:
     """DK-18 S3: ScenarioRecord → :class:`SetupPhaseGuard` (밴드·pre-entry·리테스트 공통 진입점).
 
@@ -2356,15 +2411,31 @@ def _band_advance(
     wait_features: dict | None = None,
     wait_policy: object | None = None,
     phase_guard: SetupPhaseGuard | None = None,
+    watcher_params: object | None = None,
 ) -> tuple[ScenarioState | None, str | None]:
     """EB-2/EB-3 Band 1-pass(순수 래퍼) — decide_band_advance → 큐 상태.
 
     entry1/entry1_best = leg1 band(worst/best). 반환 (new_state|None, reason).
     FORCE/LOOSE_FILL → TRIGGERED · ENTER_BAND → IN_BAND · ABORT → ABORTED.
     ``phase_guard`` 미주입 = 레코드에서 직접 산출(DK-18 S3 SSOT).
+    S10-a: 진입 구간은 **항상** :func:`scenario_entry_zone` 이 archetype 별로 산출해 주입한다 —
+    돌파가 트리거 아래 구간에서 격발하던 결함의 회귀 락(``entry_zone`` 폴백은 US 파리티 전용).
     """
     band = rec.leg1_band()
     guard = phase_guard if phase_guard is not None else scenario_phase_guard(rec)
+    zone = scenario_entry_zone(rec, watcher_params=watcher_params)
+    if zone is None:
+        # 구간 산출 불가(레코드 불변식상 도달 불가한 방어 분기 — 좌표 기하 위반·캡 무효). 구 하방
+        # 기하로 **되돌리지 않고** 레벨 점 구간으로 좁힌다: 폭을 모른다고 "레벨 아래 전 구간"을 여는
+        # 것이 바로 S10-a 결함이다. 무효화·스톱 하회 축은 구간과 무관하므로 그대로 평가된다.
+        zone = EntryZone(
+            lo=band.worst, hi=band.worst, lo_inclusive=True, kind=ZONE_POINT_FALLBACK,
+        )
+        log.warning(
+            "scenario_entry_zone_unresolved",
+            extra={"scenario_id": rec.scenario_id, "symbol": rec.symbol,
+                   "archetype": rec.archetype.value, "entry1": rec.entry1, "stop": rec.stop},
+        )
     action, reason = decide_band_advance(
         current_state=rec.state.value,
         mark=mark,
@@ -2376,6 +2447,7 @@ def _band_advance(
         wait_features=wait_features,
         wait_policy=wait_policy,
         phase_guard=guard,
+        entry_zone=zone,
     )
     if action is BandAction.FORCE:
         return ScenarioState.TRIGGERED, reason or "force_at_edge"
