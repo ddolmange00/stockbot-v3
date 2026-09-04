@@ -25,8 +25,11 @@ position_narrative)·꿀종목 선별층(역행 강도 = 잔차 모멘텀 하락
 **미완료/승인 경계(정직)** = 오늘 산출 전부 **실가동 미실측**(러너·대시보드·분석 워커 재기동 = owner 승인 대기; 재기동 후 첫 세션의
 `band_transitions-<date>.jsonl`·`scenario_evaluations/`·fallback 매니페스트 `selection_source`·Open API 1차 설치 후
 `market_context` 실물 확인이 완료 조건) · S8-e 완료(데이터층 감사: 스윕 원주가/히스토리 수정주가 분리·캐시 envelope v2·빈 캐시 복구·history()
-2.23s→0.8ms·spine 스테일 게이트·breadth 계보 후보파일 배선) · 잔여 등재 = 섹터 RS 수치축 소스 부재·등급 정산기·COUNTER_TREND registry·narrative_coverage 분자·
-us_order_runner gates 미주입(LIVE·보수)·approval revision v4. owner 액션 = `data/state/krx_auth_lockout.json` 삭제·`.venv` pykrx
+2.23s→0.8ms·spine 스테일 게이트·breadth 계보 후보파일 배선) · **S9 소비자 배선 완결(2026-09-05 새벽, 커밋 6건 — 섹터 RS 수치축 API 콜 0 복원 24섹터·COUNTER_TREND 태그 registry/
+매트릭스 근거/렌즈 배선(가중 0 락)·등급 A/B/C+검색식 영수증 데스크 투영·포지션 서술 n/6·등급 forward 정산기 워커 슬롯+API)** ·
+잔여 등재 = us_order_runner gates 미주입(LIVE·보수)·approval revision v4·S9 잔여(PLAN). ⚠️ 워킹트리에 **타 세션 미커밋 11파일**
+(9/4~9/5: us_trader_advisor 축약·us_shadow_runner/approval·watchlist·stock_desk `--stop`) 보존 중 — 그 파일이 원인인
+test_process_boundary 1건 red·ruff 7건은 해당 세션 소관. owner 액션 = `data/state/krx_auth_lockout.json` 삭제·`.venv` pykrx
 제거·루트 리플레이 잔재 로그 9개. 상세 = `flow_V2/PLAN.md` **DK-18**.
 
 ## 과거 누적 상태

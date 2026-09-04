@@ -1995,8 +1995,24 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   ②화면 3건 — 스캔 종류별 그룹/필터(`desk.html:6376 wlFilterChips` 패턴·`intake_by_playbook` 이미
   surface 도달)·`scan_strategies` 전량 태그·KR `candidate_types`/단타·스윙 점수 컬럼(US 표 선례,
   `surface_export.py:1843` 화이트리스트 3필드 추가) ③US-14 `risk_definition_mismatch` ERROR 상시화 정리.
-- [~] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST, opus 코더 4팀
-  병렬·쓰기 범위 서로소. (a) 섹터 RS 수치축 복원: S8-e 캐시 envelope v2(종목 close·공식 MKTCAP)+KIS 마스터 분류로 API 콜 0
+- [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
+  으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
+  (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
+  21세션 창 · 분류 2,472/멤버 2,265 · 시총 official 2,265 · 24섹터(TOP 보험+12.1%·비금속·화학 / BOT 운송장비·부품 −7.6%) ·
+  API 콜 0 · 계보 STALE(창 22일 중 21일 v1 basis unknown) · horizon 21 = UNMEASURED_PRIOR(`SECTOR_RS_HORIZON_SESSIONS`).
+  (b) registry 등록으로 tag_edge_report 편입·매트릭스 근거 계층 `leadership_evidence()`(BREAKOUT_WAIT/SUPPORT_WAIT 뒷받침·
+  SWING/CORE 힌트·가중 0) · 뮤테이션 락 = 순위 13필드·시나리오 좌표 18필드·매니페스트 해시 byte-identical · lead 가
+  `engine_lens` 렌즈 2종(리더 양성/열위 ⚠️)으로 데스크 소비 배선. (c) 후보 카드 `candidate_grade`(PRESENT/ABSENT/BROKEN 사유·
+  구 스키마 C 강등 금지)·`screener_receipts`(15종 × hit/사망 게이트 상위 3)·등급 칩 필터 축·`UNMEASURED_PRIOR · 가중 0`
+  헤더 · 실데이터 9/4 INTRADAY 219 = A13/B54/C152, 검색식 3종(SUPPLY_LEADER·SHORT_SQUEEZE·EARNINGS_DRIFT) 전량 단일
+  게이트 사망 · 포지션 서술 `coverage` n/6 = VALID 섹션 파생(위조 payload 복원 락). (d) 정산기 = 동결 계약 그대로,
+  진입가 = 결정 시각 이후 첫 개장 시가(SC-2 근사 교정)·미도래 PENDING·price_lookup 미래 조회 0 락·대조군 = 같은 스캔 비태그
+  또래(지수 소스 부재라 라벨 일치) · 실데이터: 등급 실린 파일 2건(9/4)뿐·도래 0·verdict INSUFFICIENT_SAMPLE 0/12(primary
+  +21d 도래 ≈ 2026-10-08, 계약 판정 ≈ 1년 뒤). **잔여(정직)**: `surface_export` 시나리오 뷰에 `leadership_evidence` 키(새 키 —
+  lead 판정 대기) · `candidates.top[]`·브리핑 요약 카드 등급 미투영(strict 화이트리스트 보존 판정) · `surface_reader` 봇-off
+  미러 하위키 미확장 · `portfolio_reader` narrative_coverage(포지션 수 기준) blank 유지 · candidates payload +4.3% ·
+  no_return 계수가 끝점 결손+CA omit 합산 · 실브라우저·실가동 미실측(대시보드·워커 --ensure 재기동 후 확인, 러너 승인 대기).
+  원계약 = (a) 섹터 RS 수치축 복원: S8-e 캐시 envelope v2(종목 close·공식 MKTCAP)+KIS 마스터 분류로 API 콜 0
   계산(관습해 "KIS FHPUP02140000 신규 호출" 기각) → 후보 sector 태그·`exit_forecast.sector_bias` 재발화, v1-only 날짜는
   basis unknown 사유 각인 (b) `COUNTER_TREND_LEADER/LAGGARD` registry·매트릭스 등록 → 시나리오 근거 채널까지(가중 0·순위/
   사이징 byte-identical 뮤테이션 락) (c) 등급 A/B/C·검색식 영수증 데스크 투영(UNMEASURED_PRIOR 표기)+`narrative_coverage`
