@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from trade.application.chart_series_store import ChartSeriesStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.application.nominate_candidate import check_analysis_candidate_consistency
 from trade.shared.contracts.candidate_schema import CandidateItem, parse_candidate_file
+from trade.shared.contracts.chart_series import (
+    BarRevisionMatch,
+    ChartSeries,
+    compare_bar_revisions,
+)
 from trade.shared.contracts.scenario_match import ScenarioMatchSet, parse_scenario_match_set
 from trade.shared.paths import (
     candidates_dir,
@@ -350,11 +357,14 @@ def evaluate_scenario_job(
             detail="candidate evidence does not match request",
         )
     # Bar identity + decision-time identity is the approval contract (SSOT =
-    # check_analysis_candidate_consistency): the analysis must pin the candidate's bar revision and
-    # sit on the same trading day, not before the candidate's PIT cutoff.  The ``price_bars``
-    # freshness label is recorded in the detail and never gated on - the analysis worker is
-    # asynchronous by contract, so demanding a LIVE (<= MARK_STALE_AFTER_SECONDS) mark *and* reuse
-    # of the scan's pinned bars was unsatisfiable and rejected every candidate-pinned analysis.
+    # check_analysis_candidate_consistency): the analysis must pin the candidate's bar set and sit
+    # on the same trading day, not before the candidate's PIT cutoff.  The ``price_bars`` freshness
+    # label is recorded in the detail and never gated on - the analysis worker is asynchronous by
+    # contract, so demanding a LIVE (<= MARK_STALE_AFTER_SECONDS) mark *and* reuse of the scan's
+    # pinned bars was unsatisfiable and rejected every candidate-pinned analysis.  ``bar identity``
+    # is the *bar set*, not the id string: ``build_analysis_evaluation_document`` above resolved the
+    # per-scan ``bar_set_id`` alias (DK-18 S10-b) before this comparison, so an analysis computed on
+    # byte-identical bars is exact and one computed on different bars still is not.
     consistency = check_analysis_candidate_consistency(
         analysis,
         candidate_bar_revision=evidence.bar_revision,
@@ -409,10 +419,52 @@ def evaluate_scenario_job(
     ))
 
 
-def build_analysis_evaluation_document(analysis: Any) -> dict[str, Any]:
-    """Project one stored analysis into the exact identity contract used by evaluation."""
+def build_analysis_evaluation_document(
+    analysis: Any,
+    *,
+    candidate_bar_revision: str | None = None,
+    load_bar_set: Callable[[str], ChartSeries | None] | None = None,
+) -> dict[str, Any]:
+    """Project one stored analysis into the exact identity contract used by evaluation.
+
+    ``candidate_bar_revision``/``load_bar_set`` resolve the **bar_set_id alias** problem that made
+    the approval consistency check unsatisfiable in production (DK-18 S10-b).  ``bar_set_id`` is
+    hashed over the scan's wall-clock ``as_of`` as well as the bars, so every scan mints a fresh
+    revision for a byte-identical bar set (2026-09-04 실측: 067290 의 731봉이 5개 revision).  The
+    analysis worker pins the revision of the scan that requested it, runs asynchronously for hours,
+    and ``CompanyAnalysisStore`` keeps one record per symbol - so the stored analysis always pinned
+    an *older alias of the same bars* and string equality rejected it forever
+    (``analysis_inexact_bar_revision_mismatch`` 137/151).
+
+    When both revisions provably address the **same bar set**
+    (:func:`trade.shared.contracts.chart_series.compare_bar_revisions`), the projection reports the
+    candidate's alias so the identity comparison sees what is true - the two records were computed
+    on the very same bars.  Nothing is invented: the alias is only applied after loading both
+    revisions and finding every bar and every series identity field equal, the analysis's own
+    revision is kept in ``analysis_bar_revision``, and an analysis that saw *different* bars
+    (including a later completed bar - look-ahead) keeps its own revision and is rejected.
+    """
     market = analysis.market_snapshot.to_dict() if analysis.market_snapshot is not None else None
-    return {
+    alias: dict[str, Any] | None = None
+    if (
+        isinstance(market, dict)
+        and candidate_bar_revision is not None
+        and load_bar_set is not None
+    ):
+        analysis_bar_revision = market.get("bar_revision")
+        match = compare_bar_revisions(
+            candidate_bar_revision, analysis_bar_revision, load_bar_set=load_bar_set,
+        )
+        market["analysis_bar_revision"] = analysis_bar_revision
+        market["bar_revision_match"] = match.value
+        if match is BarRevisionMatch.SAME_BAR_SET:
+            market["bar_revision"] = candidate_bar_revision
+        alias = {
+            "candidate_bar_revision": candidate_bar_revision,
+            "analysis_bar_revision": analysis_bar_revision,
+            "match": match.value,
+        }
+    document = {
         "symbol": analysis.identity.symbol,
         "market": analysis.identity.market,
         "analysis_id": analysis.analysis_id,
@@ -426,6 +478,9 @@ def build_analysis_evaluation_document(analysis: Any) -> dict[str, Any]:
             ],
         },
     }
+    if alias is not None:
+        document["bar_revision_alias"] = alias
+    return document
 
 
 def _find_exact_candidate(
@@ -496,10 +551,15 @@ def run_scenario_evaluation_job(
         if candidate_bundle is not None
         else (None, completed_at, "git:unavailable")
     )
+    chart_store = ChartSeriesStore(observe_dir)
     return evaluate_scenario_job(
         state_dir,
         request_id=request_id,
-        analysis=build_analysis_evaluation_document(analysis),
+        analysis=build_analysis_evaluation_document(
+            analysis,
+            candidate_bar_revision=job.bar_revision,
+            load_bar_set=chart_store.load_by_id,
+        ),
         candidate=candidate,
         expires_at=expires_at,
         strategy_revision=strategy_revision,

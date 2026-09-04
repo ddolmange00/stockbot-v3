@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from trade.application import prepare_shadow_evaluations as preparer
 from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore
+from trade.application.build_chart_series import build_chart_series
+from trade.application.chart_series_store import ChartSeriesStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.application.nominate_candidate import EvaluationRequestState, ScenarioEvaluationStore
 from trade.application.prepare_shadow_evaluations import prepare_shadow_evaluations
@@ -21,6 +23,7 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.company_analysis import SupplySnapshot
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.instrument_evidence import EvidenceHealth
 from trade.shared.paths import candidates_dir, scenario_queue_path
 from trade.shared.utils.atomic_json import write_json
@@ -30,11 +33,19 @@ from tests.unit.test_company_analysis import _analysis as _stored_analysis
 from tests.unit.test_scenario_matcher import _candidate
 
 
-def _analysis(*, price_bars_health=None, price_as_of: str | None = None, revision=None):
+def _analysis(
+    *,
+    price_bars_health=None,
+    price_as_of: str | None = None,
+    revision=None,
+    bar_revision: str | None = None,
+):
     """Stored analysis whose price evidence is pinned to the fixture candidate bar revision.
 
     ``price_bars_health`` lets a test carry the STALE freshness label that a real asynchronous
     analysis worker always produces; it must not change whether the row is approvable.
+    ``bar_revision`` re-pins the price section *and* the market snapshot together, which is how a
+    real worker output looks when it ran against another scan's revision of the same bars.
     """
     base = _stored_analysis()
     sections = tuple(
@@ -42,6 +53,7 @@ def _analysis(*, price_bars_health=None, price_as_of: str | None = None, revisio
             section,
             section="price_bars",
             health=price_bars_health or section.health,
+            revision=bar_revision or section.revision,
         )
         if section.section == "price_supply"
         else section
@@ -50,6 +62,8 @@ def _analysis(*, price_bars_health=None, price_as_of: str | None = None, revisio
     snapshot = base.market_snapshot
     if price_as_of is not None:
         snapshot = replace(snapshot, price_as_of=price_as_of)
+    if bar_revision is not None:
+        snapshot = replace(snapshot, bar_revision=bar_revision)
     return replace(
         base,
         evidence=replace(base.evidence, sections=sections),
@@ -295,8 +309,11 @@ def test_analysis_bar_mismatch_never_reaches_scenario_evaluation(tmp_path) -> No
     )
 
     assert report.reason_counts["analysis_inexact_bar_revision_mismatch"] == 1
+    # ``bars=UNRESOLVED``: 이 fixture 의 revision 은 chart 저장소에 없는 문자열이라 별칭 해소가
+    # 불가하다 — 판정 불가를 "같다"로 강등하지 않고 사유에 그대로 남긴다.
     assert report.reason_samples["analysis_inexact_bar_revision_mismatch"] == [
-        "005930: analysis bar revision does not match candidate bar revision (price_bars=LIVE)"
+        "005930: analysis bar revision does not match candidate bar revision "
+        "(bars=UNRESOLVED, price_bars=LIVE)"
     ]
     assert report.analysis_jobs_submitted == 1
     assert report.evaluation_jobs_submitted == report.nominations_created == 0
@@ -574,3 +591,141 @@ def test_candidate_supply_snapshot_is_typed_into_the_analysis_pin(tmp_path) -> N
     job = AnalyzeSymbolJobStore(state_dir).pending()[0]
     assert isinstance(job.candidate_pin.supply_snapshot, SupplySnapshot)
     assert job.candidate_pin.supply_snapshot.foreign_net_buy == -2683.0
+
+
+# ── DK-18 S10-b: 스캔마다 갈리는 bar_set_id 별칭 ─────────────────────────────
+def _dated_series(*, as_of: str, bar_count: int = 60):
+    """One KR daily series ending before the fixture trading date; ``as_of`` is the only thing a
+    re-scan changes (``bar_count`` grows only when a genuinely later bar completed)."""
+    bars: list[DailyBar] = []
+    day = datetime(2026, 4, 1, tzinfo=UTC)
+    while len(bars) < bar_count:
+        if day.weekday() < 5:
+            price = 70000.0 + len(bars)
+            bars.append(DailyBar(
+                day.strftime("%Y%m%d"), price, price + 1000, price - 500, price + 500, 1_000_000,
+            ))
+        day += timedelta(days=1)
+    return build_chart_series(
+        symbol="005930", market="KR", interval="1d", adjusted=True,
+        timezone="Asia/Seoul", session="KRX_REGULAR", source="kis_daily_history",
+        as_of=as_of, gap_count=None, bars=tuple(bars),
+    )
+
+
+def _repinned_candidate(bar_revision: str):
+    candidate = _one_playbook_candidate()
+    return _scanned(
+        replace(
+            candidate,
+            scenario_match_set=None,
+            candidate_evidence=replace(
+                candidate.candidate_evidence, bar_revision=bar_revision,
+            ),
+        )
+    )
+
+
+def _alias_case(tmp_path, *, analysis_series, analysis_price_as_of: str, store_analysis=True):
+    """9/4 실형상: 후보 revision 과 분석 revision 이 서로 다른 스캔에서 발행된 상태."""
+    state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
+    chart_store = ChartSeriesStore(observe_dir)
+    candidate_series = _dated_series(as_of="2026-07-30T00:00:00+00:00")
+    chart_store.save(candidate_series)
+    if store_analysis and analysis_series is not None:
+        chart_store.save(analysis_series)
+    if analysis_series is not None:
+        CompanyAnalysisStore(observe_dir).save(_analysis(
+            bar_revision=analysis_series.bar_set_id,
+            price_as_of=analysis_price_as_of,
+            price_bars_health=EvidenceHealth.STALE,
+        ))
+    _enqueue(state_dir, _repinned_candidate(candidate_series.bar_set_id))
+    return state_dir, observe_dir, candidate_series
+
+
+def test_same_bars_published_by_an_earlier_scan_is_exact_for_the_candidate(tmp_path) -> None:
+    """실사고 근본 회귀: 봉이 byte 동일한데 발행 시각만 다른 별칭은 exact 여야 한다.
+
+    ``bar_set_id`` 는 봉뿐 아니라 스캔 벽시계 ``as_of`` 까지 해시하므로, 한 세션에 5번 도는 스캔이
+    같은 731봉에 5개 id 를 발행한다(2026-09-04 067290 실측). 분석 워커는 요청 당시 revision 을 pin
+    한 채 몇 시간 뒤에 끝나고 심볼당 한 칸짜리 저장소에 쓰므로, 저장된 분석은 **항상 같은 봉의 옛
+    별칭**을 들고 있었다 → ``analysis_inexact_bar_revision_mismatch`` 137/151·평가 job 0.
+    """
+    analysis_series = _dated_series(as_of="2026-07-29T23:00:00+00:00")
+    state_dir, observe_dir, candidate_series = _alias_case(
+        tmp_path,
+        analysis_series=analysis_series,
+        analysis_price_as_of="2026-07-30T00:30:00+00:00",
+    )
+    assert analysis_series.bar_set_id != candidate_series.bar_set_id
+    assert analysis_series.bars == candidate_series.bars
+
+    report = prepare_shadow_evaluations(
+        state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
+    )
+
+    assert "analysis_inexact_bar_revision_mismatch" not in report.reason_counts
+    assert report.evaluation_jobs_succeeded == 1
+    assert report.nominations_created == 1
+    request = ScenarioEvaluationStore(state_dir).load_all().requests[0]
+    # 영속되는 bar_revision 은 후보의 것 그대로 — 별칭 해소는 판정용이지 원장을 바꾸지 않는다.
+    assert request.bar_revision == candidate_series.bar_set_id
+    assert request.state is EvaluationRequestState.WATCHING
+
+
+def test_analysis_on_a_later_completed_bar_is_never_aliased_into_exact(tmp_path) -> None:
+    """뮤테이션: 분석이 후보보다 미래 봉을 봤으면 절대 exact 가 아니다(look-ahead 차단)."""
+    state_dir, observe_dir, _candidate_series = _alias_case(
+        tmp_path,
+        analysis_series=_dated_series(as_of="2026-07-30T00:20:00+00:00", bar_count=61),
+        analysis_price_as_of="2026-07-30T00:30:00+00:00",
+    )
+
+    report = prepare_shadow_evaluations(
+        state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
+    )
+
+    assert report.reason_counts["analysis_inexact_bar_revision_mismatch"] == 1
+    assert report.evaluation_jobs_submitted == report.nominations_created == 0
+
+
+def test_unreadable_analysis_revision_stays_mismatch_not_exact(tmp_path) -> None:
+    """정직성: 한쪽 revision 을 읽을 수 없으면 UNRESOLVED — '같다'로 강등하지 않는다."""
+    state_dir, observe_dir, _candidate_series = _alias_case(
+        tmp_path,
+        analysis_series=_dated_series(as_of="2026-07-29T23:00:00+00:00"),
+        analysis_price_as_of="2026-07-30T00:30:00+00:00",
+        store_analysis=False,
+    )
+
+    report = prepare_shadow_evaluations(
+        state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
+    )
+
+    assert report.reason_counts["analysis_inexact_bar_revision_mismatch"] == 1
+    assert report.nominations_created == 0
+
+
+def test_same_bars_but_analysis_snapshot_precedes_the_candidate_cutoff_is_still_rejected(
+    tmp_path,
+) -> None:
+    """현행 계약의 남은 관문을 정직하게 고정한다(수리 대상 아님 — 소유 = S10-b 잔여).
+
+    별칭이 해소돼 bar identity 는 통과해도, 분석 스냅샷 시각이 후보 컷오프보다 **앞서면**
+    ``check_analysis_candidate_consistency`` 의 ``PRICE_AS_OF_BEFORE_CANDIDATE`` 가 계속 거부한다.
+    9/4 INTRADAY 후보 219건 중 같은 봉 집합 155건이 전부 이 분기에 걸린다(PREMARKET 은 121건 중
+    120건이 통과). 규칙 완화는 ``nominate_candidate.py`` 소관이라 여기서 바꾸지 않는다.
+    """
+    state_dir, observe_dir, _candidate_series = _alias_case(
+        tmp_path,
+        analysis_series=_dated_series(as_of="2026-07-29T23:00:00+00:00"),
+        analysis_price_as_of="2026-07-29T23:10:00+00:00",
+    )
+
+    report = prepare_shadow_evaluations(
+        state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
+    )
+
+    assert report.reason_counts["analysis_inexact_price_as_of_before_candidate"] == 1
+    assert report.nominations_created == 0

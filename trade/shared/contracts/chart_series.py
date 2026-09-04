@@ -1,10 +1,14 @@
 """Immutable OHLCV chart series shared by decision and human surfaces."""
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 CHART_SERIES_SCHEMA_VERSION = "chart_series.v1"
@@ -186,7 +190,83 @@ def parse_chart_series(raw: object) -> ChartSeries:
     )
 
 
+# ``bar_set_id`` 는 :func:`trade.application.build_chart_series._assemble` 가
+# ``as_of``(스캔 벽시계 컷오프)까지 포함해 해시한 값이라, **완결봉이 한 개도 바뀌지 않아도**
+# 스캔마다 새 id 가 발행된다(2026-09-04 실측: 067290 의 731봉·메타가 byte 동일한데 21:30Z·
+# 23:30Z·00:15Z·01:00Z·02:30Z 다섯 스캔이 서로 다른 bar_set_id 를 발행). 따라서 id 문자열
+# 동등성은 "같은 봉을 봤다"를 뜻하지 않는다. 아래 두 함수가 **봉 집합 자체의 동일성**(as_of 제외)
+# 을 판정하는 단일 출처이며, 승인 정합의 bar identity 비교는 전부 이것을 통과해야 한다.
+BAR_SET_IDENTITY_FIELDS = (
+    "symbol", "market", "interval", "adjusted", "timezone", "session", "source", "gap_count",
+)
+
+
+def bar_set_content_id(series: ChartSeries) -> str:
+    """``as_of`` 를 제외한 봉 집합의 content address.
+
+    두 시계열이 같은 값을 내면 **완전히 같은 봉 집합**(같은 심볼·시장·입도·수정주가 기준·
+    세션·소스·봉 전량)이다. ``bar_set_id`` 와 달리 발행 시각에 오염되지 않는다.
+    """
+    if not isinstance(series, ChartSeries):
+        raise ChartSeriesContractError("series must be ChartSeries")
+    content = {
+        **{field: getattr(series, field) for field in BAR_SET_IDENTITY_FIELDS},
+        "bars": [item.to_dict() for item in series.bars],
+    }
+    digest = hashlib.sha256(json.dumps(
+        content, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()[:24]
+    return f"barset_{digest}"
+
+
+class BarRevisionMatch(StrEnum):
+    """두 ``bar_set_id`` 가 같은 봉 집합을 가리키는지에 대한 판정."""
+
+    SAME_REVISION = "SAME_REVISION"
+    """id 문자열이 같다 — 같은 발행본."""
+
+    SAME_BAR_SET = "SAME_BAR_SET"
+    """id 는 다르지만 봉 전량과 시계열 신원이 동일하다(발행 시각만 다른 별칭)."""
+
+    DIFFERENT_BAR_SET = "DIFFERENT_BAR_SET"
+    """봉 또는 시계열 신원이 실제로 다르다 — 다른 시장 상태."""
+
+    UNRESOLVED = "UNRESOLVED"
+    """한쪽 이상의 revision 을 저장소에서 읽을 수 없어 판정 불가(정상으로 강등 금지)."""
+
+
+def compare_bar_revisions(
+    left: object,
+    right: object,
+    *,
+    load_bar_set: Callable[[str], ChartSeries | None],
+) -> BarRevisionMatch:
+    """두 revision 이 같은 봉 집합인지 판정한다(bar identity 비교의 SSOT).
+
+    ``load_bar_set`` 은 revision id 로 영속된 시계열을 돌려주는 조회자다(부재는 ``None``).
+    조회 실패·부재는 :attr:`BarRevisionMatch.UNRESOLVED` 로 정직하게 남기고 절대
+    "같다"로 강등하지 않는다.
+    """
+    if not isinstance(left, str) or not isinstance(right, str) or not left or not right:
+        return BarRevisionMatch.UNRESOLVED
+    if left == right:
+        return BarRevisionMatch.SAME_REVISION
+    try:
+        left_series = load_bar_set(left)
+        right_series = load_bar_set(right)
+    except (OSError, TypeError, ValueError):
+        return BarRevisionMatch.UNRESOLVED
+    if left_series is None or right_series is None:
+        return BarRevisionMatch.UNRESOLVED
+    return (
+        BarRevisionMatch.SAME_BAR_SET
+        if bar_set_content_id(left_series) == bar_set_content_id(right_series)
+        else BarRevisionMatch.DIFFERENT_BAR_SET
+    )
+
+
 __all__ = [
-    "CHART_SERIES_SCHEMA_VERSION", "ChartBar", "ChartSeries",
-    "ChartSeriesContractError", "is_intraday_interval", "parse_chart_series",
+    "BAR_SET_IDENTITY_FIELDS", "CHART_SERIES_SCHEMA_VERSION", "BarRevisionMatch",
+    "ChartBar", "ChartSeries", "ChartSeriesContractError", "bar_set_content_id",
+    "compare_bar_revisions", "is_intraday_interval", "parse_chart_series",
 ]

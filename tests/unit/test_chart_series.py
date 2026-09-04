@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -12,9 +12,13 @@ from trade.application.build_chart_series import (
 )
 from trade.application.chart_series_store import ChartSeriesStore
 from trade.shared.contracts.chart_series import (
+    BAR_SET_IDENTITY_FIELDS,
+    BarRevisionMatch,
     ChartBar,
     ChartSeries,
     ChartSeriesContractError,
+    bar_set_content_id,
+    compare_bar_revisions,
     parse_chart_series,
 )
 from trade.shared.contracts.daily_bar import DailyBar
@@ -273,3 +277,83 @@ def test_intraday_and_daily_share_one_bar_set_id_formula() -> None:
     assert first.bar_set_id == same.bar_set_id
     assert changed.bar_set_id != first.bar_set_id
     assert first.bar_set_id.startswith("bars_")
+
+
+# ── DK-18 S10-b: bar_set_id 별칭 vs 봉 집합 동일성 ───────────────────────────
+def test_bar_set_id_is_salted_by_as_of_but_content_id_is_not() -> None:
+    """실사고 재현: 같은 봉을 다른 시각에 발행하면 ``bar_set_id`` 만 갈라진다.
+
+    2026-09-04 실측(067290) — 21:30Z·23:30Z·00:15Z·01:00Z·02:30Z 다섯 스캔이 731봉·메타가
+    byte 동일한 시계열에 서로 다른 ``bar_set_id`` 를 발행했고, 승인 정합이 id 문자열 동등성으로
+    exact 를 판정하는 바람에 후보-분석 짝이 영구히 mismatch 였다.
+    """
+    early = _daily_series(120, as_of="2026-09-03T23:30:01+00:00")
+    later = _daily_series(120, as_of="2026-09-04T02:30:38+00:00")
+
+    assert early.bars == later.bars
+    assert early.bar_set_id != later.bar_set_id
+    assert bar_set_content_id(early) == bar_set_content_id(later)
+    assert bar_set_content_id(early).startswith("barset_")
+
+
+def test_bar_set_content_id_changes_with_bars_and_series_identity() -> None:
+    base = _daily_series(120, as_of="2026-09-04T02:30:38+00:00")
+    appended = _daily_series(121, as_of="2026-09-04T02:30:38+00:00")
+    other_source = _daily_series(
+        120, as_of="2026-09-04T02:30:38+00:00", source="krx_kis_fallback_daily_history",
+    )
+    unadjusted = replace(base, adjusted=False)
+
+    assert bar_set_content_id(appended) != bar_set_content_id(base)
+    assert bar_set_content_id(other_source) != bar_set_content_id(base)
+    assert bar_set_content_id(unadjusted) != bar_set_content_id(base)
+
+
+def test_compare_bar_revisions_classifies_every_branch(tmp_path) -> None:
+    store = ChartSeriesStore(tmp_path)
+    early = _daily_series(120, as_of="2026-09-03T23:30:01+00:00")
+    later = _daily_series(120, as_of="2026-09-04T02:30:38+00:00")
+    appended = _daily_series(121, as_of="2026-09-04T02:30:38+00:00")
+    for series in (early, later, appended):
+        store.save(series)
+
+    assert compare_bar_revisions(
+        early.bar_set_id, early.bar_set_id, load_bar_set=store.load_by_id,
+    ) is BarRevisionMatch.SAME_REVISION
+    assert compare_bar_revisions(
+        later.bar_set_id, early.bar_set_id, load_bar_set=store.load_by_id,
+    ) is BarRevisionMatch.SAME_BAR_SET
+    # 뮤테이션: 분석이 후보보다 **한 봉 더 미래**를 봤으면 절대 같은 봉 집합이 아니다(look-ahead).
+    assert compare_bar_revisions(
+        later.bar_set_id, appended.bar_set_id, load_bar_set=store.load_by_id,
+    ) is BarRevisionMatch.DIFFERENT_BAR_SET
+    assert compare_bar_revisions(
+        later.bar_set_id, "bars_" + "0" * 24, load_bar_set=store.load_by_id,
+    ) is BarRevisionMatch.UNRESOLVED
+    assert compare_bar_revisions(
+        later.bar_set_id, "krx:005930:2026-09-03", load_bar_set=store.load_by_id,
+    ) is BarRevisionMatch.UNRESOLVED
+    assert compare_bar_revisions(
+        later.bar_set_id, None, load_bar_set=store.load_by_id,
+    ) is BarRevisionMatch.UNRESOLVED
+
+
+def test_compare_bar_revisions_never_downgrades_a_read_failure_to_equal() -> None:
+    def broken(_bar_set_id: str):
+        raise OSError("disk gone")
+
+    assert compare_bar_revisions(
+        "bars_" + "a" * 24, "bars_" + "b" * 24, load_bar_set=broken,
+    ) is BarRevisionMatch.UNRESOLVED
+
+
+def test_bar_set_identity_fields_cover_every_series_field_except_as_of() -> None:
+    """드리프트 락: 새 시계열 필드가 생기면 봉 동일성 판정에서 조용히 빠지지 않는다.
+
+    ``bar_set_content_id`` 는 ``bar_set_id`` 산식(:mod:`trade.application.build_chart_series`)에서
+    ``as_of`` 만 뺀 것이어야 한다. 필드가 추가됐는데 여기 등재되지 않으면 서로 다른 시계열이
+    같은 content id 를 갖게 되므로, 계약 필드 집합과 직접 대조해 잠근다.
+    """
+    hashed = {field.name for field in fields(ChartSeries)} - {"bar_set_id", "schema_version"}
+
+    assert set(BAR_SET_IDENTITY_FIELDS) | {"as_of", "bars"} == hashed

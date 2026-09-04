@@ -19,7 +19,16 @@ submits the existing analysis-worker contract when an exact candidate-pinned ana
 then only evaluates queue records whose stored analysis is exact for the pinned candidate under the
 shared contract
 :func:`trade.application.nominate_candidate.check_analysis_candidate_consistency`
-(same bar revision, same trading day, analysis not older than the scan cutoff).
+(same bar set, same trading day, analysis not older than the scan cutoff).
+
+DK-18 S10-b: "same bar set" is not "same ``bar_set_id`` string".  ``bar_set_id`` is hashed over the
+scan's wall-clock ``as_of`` as well as the bars, so five scans of one session mint five ids for a
+byte-identical 731-bar series (실측 2026-09-04, 067290), while the analysis worker - asynchronous by
+contract, hours behind, and writing into a one-record-per-symbol store - can only ever have pinned an
+earlier alias.  Equality of the id string was therefore unsatisfiable by construction and produced
+``analysis_inexact_bar_revision_mismatch`` 137/151 with zero evaluation jobs.  The alias is resolved
+by loading both revisions and comparing the bars themselves
+(:func:`trade.shared.contracts.chart_series.compare_bar_revisions`) before the consistency check.
 """
 from __future__ import annotations
 
@@ -27,6 +36,7 @@ import hashlib
 import json
 import math
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +48,7 @@ from trade.application.analyze_symbol_jobs import (
     CandidateAnalysisPin,
     submit_analyze_symbol,
 )
+from trade.application.chart_series_store import ChartSeriesStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
 from trade.application.evaluate_scenarios_jobs import (
     ScenarioEvaluationJobStatus,
@@ -55,6 +66,7 @@ from trade.application.nominate_candidate import (
 )
 from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioRecord, ScenarioState
 from trade.shared.contracts.candidate_schema import CandidateItem
+from trade.shared.contracts.chart_series import ChartSeries
 from trade.shared.contracts.company_analysis import SupplySnapshot
 from trade.shared.contracts.scenario_match import ScenarioMatchStatus
 from trade.shared.paths import scenario_queue_path
@@ -277,19 +289,49 @@ def _queue_anchored_candidates(
     )
 
 
+def _memoized_bar_set_loader(
+    store: ChartSeriesStore,
+) -> Callable[[str], ChartSeries | None]:
+    """Per-pass cache in front of ``load_by_id`` (a KR daily revision is a ~700-bar file)."""
+    cache: dict[str, ChartSeries | None] = {}
+
+    def load(bar_set_id: str) -> ChartSeries | None:
+        if bar_set_id not in cache:
+            try:
+                cache[bar_set_id] = store.load_by_id(bar_set_id)
+            except (OSError, TypeError, ValueError):
+                # Unreadable/contract-violating revision is *unknown*, never "equal": the caller
+                # maps a failed load to UNRESOLVED and the candidate stays rejected.
+                cache[bar_set_id] = None
+        return cache[bar_set_id]
+
+    return load
+
+
 def _analysis_consistency(
-    analysis: Any, bundle: _CandidateBundle,
-) -> AnalysisCandidateConsistency:
-    """Judge one stored analysis against one queued candidate with the shared exactness contract."""
+    analysis: Any,
+    bundle: _CandidateBundle,
+    *,
+    load_bar_set: Callable[[str], ChartSeries | None],
+) -> tuple[AnalysisCandidateConsistency, str | None]:
+    """Judge one stored analysis against one queued candidate with the shared exactness contract.
+
+    The second element is the bar-set verdict
+    (:class:`trade.shared.contracts.chart_series.BarRevisionMatch`) so a rejection can say *why*
+    the bars disagreed.  Without it every rejection read identically ("analysis bar revision does
+    not match candidate bar revision") whether the analysis was on the same bars under another
+    scan's alias, on genuinely different bars, or simply unreadable - which is why the 9/4 runner
+    log could not distinguish the three.
+    """
     evidence = bundle.candidate.candidate_evidence
     if evidence is None:
         return AnalysisCandidateConsistency(
             ok=False, code="CANDIDATE_EVIDENCE_MISSING", reason="candidate evidence is missing",
-        )
+        ), None
     if analysis is None:
         return AnalysisCandidateConsistency(
             ok=False, code="COMPANY_ANALYSIS_MISSING", reason="company analysis is unavailable",
-        )
+        ), None
     if (
         analysis.identity.market != bundle.market
         or analysis.identity.symbol != bundle.candidate.symbol
@@ -298,12 +340,18 @@ def _analysis_consistency(
             ok=False,
             code="ANALYSIS_IDENTITY_MISMATCH",
             reason="stored analysis identity does not match the candidate",
-        )
+        ), None
+    document = build_analysis_evaluation_document(
+        analysis,
+        candidate_bar_revision=evidence.bar_revision,
+        load_bar_set=load_bar_set,
+    )
+    alias = document.get("bar_revision_alias")
     return check_analysis_candidate_consistency(
-        build_analysis_evaluation_document(analysis),
+        document,
         candidate_bar_revision=evidence.bar_revision,
         candidate_asof=evidence.pit_cutoff,
-    )
+    ), (alias.get("match") if isinstance(alias, dict) else None)
 
 
 def _submit_analysis_job(
@@ -458,6 +506,9 @@ def prepare_shadow_evaluations(
     analysis_store = CompanyAnalysisStore(observe_dir)
     evaluation_job_store = ScenarioEvaluationJobStore(state_dir)
     nomination_store = ScenarioEvaluationStore(state_dir)
+    # One memoized reader for the whole pass: each candidate compares two revisions and projects
+    # the analysis document up to three times, and a KR daily revision is a ~700-bar file.
+    load_bar_set = _memoized_bar_set_loader(ChartSeriesStore(observe_dir))
 
     for bundle in bundles:
         candidate = bundle.candidate
@@ -470,7 +521,9 @@ def prepare_shadow_evaluations(
         except (OSError, TypeError, ValueError) as exc:
             reasons.add_exception("company_analysis_unreadable", exc)
             continue
-        consistency = _analysis_consistency(analysis, bundle)
+        consistency, bar_match = _analysis_consistency(
+            analysis, bundle, load_bar_set=load_bar_set,
+        )
         if not consistency.ok:
             if analysis is None:
                 reasons.add("company_analysis_missing")
@@ -479,7 +532,7 @@ def prepare_shadow_evaluations(
                     f"analysis_inexact_{consistency.code.lower()}",
                     detail=(
                         f"{candidate.symbol}: {consistency.reason} "
-                        f"(price_bars={consistency.price_bars_health})"
+                        f"(bars={bar_match}, price_bars={consistency.price_bars_health})"
                     ),
                 )
             try:
@@ -551,7 +604,11 @@ def prepare_shadow_evaluations(
             job = evaluate_scenario_job(
                 state_dir,
                 request_id=job.request_id,
-                analysis=build_analysis_evaluation_document(analysis),
+                analysis=build_analysis_evaluation_document(
+                    analysis,
+                    candidate_bar_revision=evidence.bar_revision,
+                    load_bar_set=load_bar_set,
+                ),
                 candidate=candidate,
                 expires_at=bundle.queue_expires_at,
                 strategy_revision=bundle.strategy_revision,
@@ -603,7 +660,11 @@ def prepare_shadow_evaluations(
             "current_price_stale": False,
             "scenario_match_set": job.match_set.to_dict(),
         })
-        analysis_document = build_analysis_evaluation_document(analysis)
+        analysis_document = build_analysis_evaluation_document(
+            analysis,
+            candidate_bar_revision=evidence.bar_revision,
+            load_bar_set=load_bar_set,
+        )
         nomination_id = _stable_id("auto-evaluation", {
             "candidate_id": evidence.candidate_id,
             "analysis_revision": analysis.revision,
