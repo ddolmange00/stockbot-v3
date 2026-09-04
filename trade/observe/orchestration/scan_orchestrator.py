@@ -806,6 +806,7 @@ def run_scan(
         residual_momentum_provider,
         dynamic_momentum_provider,
         market_breadth_provider,
+        sector_rs_provider,
     ))
     scan_run_evidence = ScanRunEvidence(
         scan_run_id=run_id,
