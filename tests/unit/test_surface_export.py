@@ -2363,6 +2363,112 @@ def test_candidates_items_project_both_horizon_scores_for_the_desk_table():
     json.dumps(sec)                                                   # 직렬화 가능(NaN 누출 0)
 
 
+# ── DK-18 S9-c: 후보 등급·검색식 부정 영수증 표면 투영 ────────────────────────────────
+# 생산자(S7(b))가 후보 파일에 이미 싣던 두 축이 표면 화이트리스트에서 끊겨 데스크가 못 보던 결함의
+# 회귀 락. 등급은 trade-inert 이므로 여기서 재산출하지 않고 **투영 사실**만 잠근다.
+
+
+def _grade_doc(*candidates):
+    return {"created_at_utc": "2026-09-04T00:30:00+00:00", "candidates": list(candidates)}
+
+
+def test_candidate_grade_projects_axes_and_basis_without_recomputation():
+    from trade.strategy.ranking.screeners import SCREENER_TAGS
+
+    doc = _grade_doc({
+        "rank": 1, "symbol": "005930", "context_score": 82.0,
+        "engine_votes": [SCREENER_TAGS[0]],
+        "candidate_grade": {
+            "grade": "A",
+            "axes_hit": ["SCREENER_HIT", "CANDIDATE_TYPES", "SUPPORT_CONFLUENCE"],
+            "axes_missing": ["LEADERSHIP"],
+            "basis": "UNMEASURED_PRIOR",
+            "measurement_contract": {"metric": "rank_ic_spearman", "horizon_days": 21},
+        },
+    })
+    sec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)
+    grade = sec["items"][0]["candidate_grade"]
+    assert grade["grade"] == "A" and grade["status"] == "PRESENT"
+    # 못 잰 축은 적중 축과 **별 축**으로 남는다(합치면 커버리지가 사라진다).
+    assert grade["axes_hit"] == ["SCREENER_HIT", "CANDIDATE_TYPES", "SUPPORT_CONFLUENCE"]
+    assert grade["axes_missing"] == ["LEADERSHIP"] and grade["blank_reason"] is None
+    assert grade["basis"] == "UNMEASURED_PRIOR"
+    # 어휘·계약 사실은 섹션에 실린다(화면이 지어내지 않게).
+    assert sec["grade_vocab"] == ["A", "B", "C"]
+    assert "가중 0" in sec["grade_note"] and "UNMEASURED_PRIOR" in sec["grade_note"]
+
+
+def test_candidate_grade_absent_and_broken_carry_reasons_not_c_grade():
+    """구 스키마·계약 위반을 C 로 강등하거나 조용히 비우지 않는다(원칙 D · §3-O⑤)."""
+    doc = _grade_doc(
+        {"rank": 1, "symbol": "005930", "context_score": 82.0},                  # 구 스키마
+        {"rank": 2, "symbol": "000660", "context_score": 70.0,
+         "candidate_grade": {"grade": "S", "basis": "UNMEASURED_PRIOR"}},        # 어휘 밖 등급
+        {"rank": 3, "symbol": "035720", "context_score": 60.0,
+         "candidate_grade": {"grade": "A", "basis": "MEASURED_SOMEHOW"}},        # 어휘 밖 기준
+        {"rank": 4, "symbol": "051910", "context_score": 50.0,
+         "candidate_grade": "A"},                                               # 손상 타입
+    )
+    items = surface_export.build_candidates_section(doc, "f.json", now=_NOW)["items"]
+    assert [i["candidate_grade"]["grade"] for i in items] == [None, None, None, None]
+    assert [i["candidate_grade"]["status"] for i in items] == [
+        "ABSENT", "BROKEN", "BROKEN", "BROKEN",
+    ]
+    assert "구 스키마" in items[0]["candidate_grade"]["blank_reason"]
+    assert "'S'" in items[1]["candidate_grade"]["blank_reason"]
+    assert "MEASURED_SOMEHOW" in items[2]["candidate_grade"]["blank_reason"]
+    assert items[3]["candidate_grade"]["blank_reason"]
+
+
+def test_screener_receipts_count_hits_and_first_death_gates_from_vocabulary():
+    from trade.strategy.ranking.screeners import (
+        SCREENER_DEATH_INFIX,
+        SCREENER_DEATH_TAGS,
+        SCREENER_TAGS,
+    )
+
+    # 태그는 전부 어휘에서 집는다(리터럴 조립 = 어휘 밖 태그가 되어 집계가 조용히 0 이 된다).
+    death_a = SCREENER_DEATH_TAGS[0]
+    screener_a = death_a.split(SCREENER_DEATH_INFIX, 1)[0]
+    death_b = next(
+        t for t in SCREENER_DEATH_TAGS if not t.startswith(screener_a + SCREENER_DEATH_INFIX)
+    )
+    hit_tag = next(t for t in SCREENER_TAGS if t != screener_a)
+    doc = _grade_doc(
+        {"rank": 1, "symbol": "005930", "engine_votes": [hit_tag, death_a]},
+        {"rank": 2, "symbol": "000660", "engine_votes": [death_a, death_b]},
+        {"rank": 3, "symbol": "035720", "engine_votes": ["SCREENER_NOT_A_REAL_ONE_DIED_AT_X"]},
+    )
+    rec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)["screener_receipts"]
+    assert rec["status"] == "PRESENT" and rec["blank_reason"] is None
+    assert rec["scanned_count"] == 3 and rec["death_tag_count"] == 3
+    # 행은 어휘 전량 = 0발화 검색식도 자리를 지킨다(빈 자리를 숨기면 "그런 검색식은 없다"가 된다).
+    assert [row["screener"] for row in rec["rows"]] == list(SCREENER_TAGS)
+    by_tag = {row["screener"]: row for row in rec["rows"]}
+    assert by_tag[hit_tag]["hit_count"] == 1
+    gate_a = death_a.split(SCREENER_DEATH_INFIX, 1)[1]
+    assert by_tag[screener_a]["died_count"] == 2
+    assert by_tag[screener_a]["top_death_gate"] == gate_a
+    assert by_tag[screener_a]["top_death_count"] == 2
+    # 어휘 밖 태그는 드롭하지 않고 따로 센다(생산자 어휘가 앞서 나간 경우를 숨기지 않는다).
+    assert rec["unknown_tags"] == [{"tag": "SCREENER_NOT_A_REAL_ONE_DIED_AT_X", "count": 1}]
+
+
+def test_screener_receipts_old_file_without_death_tags_says_so():
+    from trade.strategy.ranking.screeners import SCREENER_TAGS
+
+    doc = _grade_doc({"rank": 1, "symbol": "005930", "engine_votes": [SCREENER_TAGS[0]]})
+    rec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)["screener_receipts"]
+    assert rec["status"] == "ABSENT" and rec["death_tag_count"] == 0
+    assert "구 스키마" in rec["blank_reason"]
+    # 매칭 건수는 그래도 센다(영수증 부재 ≠ 매칭 부재).
+    assert {row["screener"]: row["hit_count"] for row in rec["rows"]}[SCREENER_TAGS[0]] == 1
+
+    novotes = _grade_doc({"rank": 1, "symbol": "005930"})
+    rec2 = surface_export.build_candidates_section(novotes, "f.json", now=_NOW)["screener_receipts"]
+    assert rec2["status"] == "UNSUPPORTED" and rec2["blank_reason"]
+
+
 def test_candidates_empty_sections_still_carry_vocab_and_items_shape():
     for sec in (
         surface_export.build_candidates_section(None, None, now=_NOW),
@@ -2370,6 +2476,11 @@ def test_candidates_empty_sections_still_carry_vocab_and_items_shape():
     ):
         assert sec["items"] == []
         assert isinstance(sec["strategy_vocab"], list) and sec["strategy_vocab"]
+        # S9-c: 등급 어휘·영수증 블록도 같은 형상으로 남는다(키가 사라지면 화면이 사유를 못 쓴다).
+        assert sec["grade_vocab"] == ["A", "B", "C"] and sec["grade_note"]
+        assert sec["screener_receipts"]["status"] == "UNSUPPORTED"
+        assert sec["screener_receipts"]["rows"] == []
+        assert sec["screener_receipts"]["blank_reason"]
 
 
 def test_read_sector_rs_absent_broken_and_present(tmp_path):

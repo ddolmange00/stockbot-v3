@@ -18,6 +18,7 @@ from trade.application.position_narrative import (
     _NUMBER_RE,
     _SOURCE_RE,
     DISPLAY_ONLY_NOTE,
+    NARRATIVE_COVERAGE_BASIS,
     POSITION_NARRATIVE_SCHEMA,
     SECTION_ORDER,
     SOURCE_ROOTS,
@@ -511,10 +512,50 @@ def test_to_dict_is_finite_json_and_round_trips(narrative: PositionNarrative):
     assert payload["authority"] == "ADVISORY_ONLY"
     assert payload["display_only"] is True
     assert [section["name"] for section in payload["sections"]] == list(SECTION_ORDER)
+    # S9-c: 커버리지도 payload 계약의 일부다(reader·데스크가 이 키를 읽는다).
+    assert payload["coverage"]["total"] == len(SECTION_ORDER)
     assert all(
         set(fact) == {"fact_id", "label", "value", "unit", "source", "text"}
         for fact in payload["facts"]
     )
+
+
+def test_coverage_counts_only_sections_filled_with_real_data():
+    """DK-18 S9-c: 커버리지 분자 = **VALID 섹션 수**(6 분모). 못 채운 자리는 분자에서 빠지고 이름이 남는다.
+
+    완전 입력은 6/6 이고, 원장 행만 있는 미장 포지션(상세·후보·리뷰 부재)은 그보다 작아야 한다 —
+    같으면 "빈 섹션을 채워진 것으로 세고 있다"는 뜻이다(날조 차단 규칙과 같은 축)."""
+    full = _full_kr().coverage()
+    assert full == {
+        "filled": 6,
+        "total": 6,
+        "basis": NARRATIVE_COVERAGE_BASIS,
+        "filled_sections": list(SECTION_ORDER),
+        "unfilled_sections": [],
+    }
+
+    bare = build_position_narrative(_us_row(), None, None, None, market="US")
+    cov = bare.coverage()
+    valid = [
+        section.name for section in bare.sections
+        if section.health is BriefSectionHealth.VALID
+    ]
+    assert cov["filled"] == len(valid) < 6 and cov["total"] == 6
+    assert cov["filled_sections"] == valid
+    assert cov["unfilled_sections"] and set(cov["unfilled_sections"]).isdisjoint(valid)
+    # 못 채운 섹션은 사유를 들고 남는다(숫자만 주고 숨기지 않는다).
+    sections = _sections(bare)
+    for name in cov["unfilled_sections"]:
+        assert sections[name].blank_reason
+
+
+def test_coverage_is_derived_not_stored_and_survives_round_trip():
+    """``coverage`` 는 sections 에서 파생된다 — 저장값이 아니라서 왕복해도 위조가 남지 않는다."""
+    payload = _full_kr().to_dict()
+    assert payload["coverage"]["filled"] == 6
+    payload["coverage"] = {"filled": 99, "total": 6, "basis": "LIE",
+                           "filled_sections": [], "unfilled_sections": []}
+    assert parse_position_narrative(payload).coverage()["filled"] == 6
 
 
 def test_parse_rejects_a_narrative_whose_section_cites_a_missing_fact():

@@ -20,6 +20,10 @@ D1 인자             이 글루가 먹이는 값
 식별자·개정판·봉 개정판이 전부 맞을 때만 붙이고, 아니면 **붙이지 않은 사실과 그 사유**를
 ``inputs.candidate_match`` 로 남긴다(조용히 비우지 않는다 — §3-O⑤).
 
+서술 커버리지(``rows[].coverage`` = 실데이터로 채워진 섹션 수 / 6)는 **조립기가 세어 payload 에
+담아 준다**(D1 ``PositionNarrative.coverage``) — 이 글루도 데스크도 다시 세지 않는다(같은 값을 두
+경로로 계산하면 화면 안에서 갈린다). 여기서는 그 payload 를 그대로 실어 보내기만 한다.
+
 권한 = ``ADVISORY_ONLY``. 이 모듈은 주문·편입·요청을 만들지 않고 파일을 쓰지 않는다.
 """
 from __future__ import annotations

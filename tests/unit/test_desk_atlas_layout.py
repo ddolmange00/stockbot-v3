@@ -309,9 +309,10 @@ process.stdout.write(JSON.stringify(out));
         + "".join(
             _fn(name)
             for name in (
-                "candPlaybooks", "candScanStrategies", "candTypes", "candMatchesScanFilter",
-                "scanChip", "scanChipVocab", "scanChipGroup", "scanFilterChips",
-                "candRowsHtml", "funnelCard",
+                "candPlaybooks", "candScanStrategies", "candTypes",
+                "candGrade", "candGradeReason", "candMatchesScanFilter",
+                "scanChip", "scanChipVocab", "scanChipGroup", "screenerReceiptsHtml",
+                "scanFilterChips", "candRowsHtml", "funnelCard",
             )
         )
         + case,
@@ -354,6 +355,136 @@ process.stdout.write(JSON.stringify(out));
     assert "전환 2" in funnel and "제외 1" in funnel
     assert "WYCKOFF SPRING" in funnel
     assert "R:R 하한 미달(rr_below_floor) 1" in funnel
+
+
+def test_scan_grade_chips_and_screener_receipts_render_in_node_vm(tmp_path) -> None:
+    """DK-18 S9-c: 후보 등급(A/B/C)·검색식 부정 영수증이 **생산자 산출물 그대로** 렌더된다.
+
+    입력은 손으로 짠 화면 dict 가 아니라 ``surface_export.build_candidates_section`` 산출이다 —
+    생산자가 키를 바꾸거나 화면이 다른 키를 읽으면 여기서 깨진다(계약 왕복 락). 검증 축은 ①등급
+    칩이 어휘 전량(0건 등급 포함)을 유지하고 ②구 스키마 후보를 "등급 없음"으로 조용히 지우지 않고
+    ③등급 옆에 UNMEASURED_PRIOR · 가중 0 이 붙고 ④영수증이 "어디서 죽었나"를 건수와 함께 낸다."""
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+
+        pytest.skip("node 부재 — 등급·영수증 런타임 검증 미실행")
+
+    from datetime import UTC, datetime
+
+    from trade.infra import surface_export
+    from trade.strategy.ranking.screeners import (
+        SCREENER_DEATH_INFIX,
+        SCREENER_DEATH_TAGS,
+        SCREENER_TAGS,
+    )
+
+    # 영수증 태그는 **어휘(SCREENER_DEATH_TAGS)에서 집는다** — 리터럴로 지어내면 어휘 밖 태그가 되어
+    # 집계가 0 이 되고 테스트만 통과한다.
+    hit_tag = SCREENER_TAGS[0]
+    death_tag = next(
+        t for t in SCREENER_DEATH_TAGS if not t.startswith(hit_tag + SCREENER_DEATH_INFIX)
+    )
+    dead_tag, death_gate = death_tag.split(SCREENER_DEATH_INFIX, 1)
+    doc = {
+        "created_at_utc": "2026-09-04T00:30:00+00:00",
+        "candidates": [
+            {
+                "rank": 1, "symbol": "005930", "context_score": 82.0,
+                "engine_votes": [hit_tag, death_tag],
+                "candidate_types": ["INTRADAY_ORB"], "key_levels": {},
+                "candidate_grade": {
+                    "grade": "A",
+                    "axes_hit": ["SCREENER_HIT", "CANDIDATE_TYPES", "SUPPORT_CONFLUENCE"],
+                    "axes_missing": ["LEADERSHIP"],
+                    "basis": "UNMEASURED_PRIOR",
+                    "measurement_contract": {"metric": "rank_ic_spearman", "horizon_days": 21},
+                },
+            },
+            {
+                "rank": 2, "symbol": "000660", "context_score": 70.0,
+                "engine_votes": [death_tag],
+                "candidate_types": [], "key_levels": {},
+                "candidate_grade": {
+                    "grade": "C", "axes_hit": [], "axes_missing": ["LEADERSHIP"],
+                    "basis": "UNMEASURED_PRIOR",
+                },
+            },
+            # 구 스키마(등급 산출 이전 파일) — 사유 문자열이 남아야 한다.
+            {"rank": 3, "symbol": "035720", "context_score": 60.0, "engine_votes": []},
+        ],
+    }
+    sec = surface_export.build_candidates_section(
+        doc, "KR_INTRADAY_2026-09-04.json", now=datetime(2026, 9, 4, 1, tzinfo=UTC)
+    )
+    assert [i["candidate_grade"]["grade"] for i in sec["items"]] == ["A", "C", None]
+    assert sec["items"][2]["candidate_grade"]["status"] == "ABSENT"
+
+    stubs = r"""
+var _scanFilter='';
+function prettyToken(t){ return String(t||'').replace(/_/g,' '); }
+function candName(it){ return it.name||null; }
+function fmtScore(v){ return fmtDec(v,1); }
+function fmtPx(v){ return v==null?'—':String(v); }
+"""
+    case = (
+        "const CAND=" + json.dumps(sec, ensure_ascii=False) + ";\n"
+        "const ITEMS=CAND.items;\n"
+        "const out={};\n"
+        "out.chips=scanFilterChips(ITEMS,{candidates:CAND});\n"
+        "out.rows=candRowsHtml(ITEMS);\n"
+        "_scanFilter='gr:A';\n"
+        "out.gradeA=ITEMS.filter(candMatchesScanFilter).map(function(i){return i.symbol;});\n"
+        "_scanFilter='gr:__none__';\n"
+        "out.noGrade=ITEMS.filter(candMatchesScanFilter).map(function(i){return i.symbol;});\n"
+        "_scanFilter='';\n"
+        "process.stdout.write(JSON.stringify(out));\n"
+    )
+    source = tmp_path / "desk_scan_grade_case.js"
+    source.write_text(
+        _STUBS + stubs
+        + "".join(
+            _js_fn(name)
+            for name in (
+                "candPlaybooks", "candScanStrategies", "candTypes",
+                "candGrade", "candGradeReason", "candMatchesScanFilter",
+                "scanChip", "scanChipVocab", "scanChipGroup", "screenerReceiptsHtml",
+                "scanFilterChips", "candRowsHtml",
+            )
+        )
+        + case,
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [node, str(source)], capture_output=True, text=True, encoding="utf-8"
+    )
+    assert proc.returncode == 0, f"등급·영수증 런타임 실패:\n{proc.stderr}"
+    out = json.loads(proc.stdout)
+    chips, rows = out["chips"], out["rows"]
+
+    # ① 어휘 전량 유지(0건 등급도 자리를 지킨다) + 실건수.
+    assert "scanFilter('gr:A')\">A 1</button>" in chips
+    assert "scanFilter('gr:B')\">B 0</button>" in chips
+    assert "scanFilter('gr:C')\">C 1</button>" in chips
+    # ② 구 스키마 후보를 숨기지 않는다.
+    assert "scanFilter('gr:__none__')\">등급 없음(구 스키마) 1</button>" in chips
+    # ③ 측정 전 등급을 신호로 오인하지 않게 계약 사실이 칩 옆에 붙는다(생산자 문자열).
+    assert "UNMEASURED_PRIOR · 가중 0" in chips
+    # ④ 필터는 실제로 후보를 고른다(화면 상태만).
+    assert out["gradeA"] == ["005930"] and out["noGrade"] == ["035720"]
+    # ⑤ 표의 등급 칸: A 는 강조 태그 + 못 잰 축 개수, 구 스키마는 사유 문자열.
+    assert "등급 없음" in rows and "구 스키마" in rows
+    assert 'class="tag lead"' in rows and "못 잰 축 1" in rows
+    # ⑥ 영수증: 어느 검색식이 어디서 몇 건 죽었나(전문 아님 — 상위 사유).
+    assert "검색식 부정 영수증" in chips
+    # 두 후보가 같은 게이트에서 죽었다 → 사유 상위에 건수 2 로 합산된다.
+    assert prettyish(death_gate) + " 2" in chips and prettyish(dead_tag) in chips
+    assert "후보 3건에서 영수증 2건" in chips
+
+
+def prettyish(token: str) -> str:
+    """desk 의 ``prettyToken`` 스텁과 같은 변환(밑줄→공백)."""
+    return token.replace("_", " ")
 
 
 def test_briefing_uses_completed_session_and_does_not_clamp_house_view() -> None:
@@ -1220,7 +1351,8 @@ def test_position_narrative_drilldown_renders_six_sections_in_node_vm(tmp_path) 
     out = _node_run(tmp_path, "desk_position_narrative_case", _STUBS
         + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
         + _js_src("var PNAR_SECTION_KO=", "\nvar _PNAR=")
-        + _js_fn("pnarSectionHtml") + _js_fn("pnarCardHtml") + _js_fn("pnarBodyHtml") + case)
+        + _js_fn("pnarSectionHtml") + _js_fn("pnarCoverageChip")
+        + _js_fn("pnarCardHtml") + _js_fn("pnarBodyHtml") + case)
     rendered, missing, wrong_lane = out.split("\n@@@\n")
 
     for label in (
@@ -1235,6 +1367,12 @@ def test_position_narrative_drilldown_renders_six_sections_in_node_vm(tmp_path) 
     # 오늘 후보로 대체하지 않았다는 사실이 화면에 남는다(조용한 대체 금지).
     assert "NO_IDENTITY_MATCH" in rendered and "오늘 논지(붙이면 안 된다)" not in rendered
     assert "ADVISORY_ONLY" in rendered
+    # S9-c: 커버리지 분자(실데이터로 채워진 섹션 수)는 **조립기가 세어** payload 로 오고 화면은
+    # 그 값을 그대로 놓는다 — 키 이름이 바뀌면 여기서 깨진다(뮤테이션 락).
+    coverage = payload["rows"][0]["coverage"]
+    assert coverage["filled"] == 6 and coverage["total"] == 6
+    assert coverage["basis"] == "VALID_SECTIONS" and coverage["unfilled_sections"] == []
+    assert f"근거 채움 {coverage['filled']}/{coverage['total']}" in rendered
     # 없는 포지션은 빈 칸이 아니라 사유다.
     assert "찾지 못했" in missing or "없습니다" in missing
     # 같은 식별자라도 비교군 lane 을 요구하면 본장부 서술을 붙이지 않는다(오인 표시 차단).

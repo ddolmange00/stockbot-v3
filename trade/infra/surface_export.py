@@ -137,7 +137,12 @@ from trade.observe.providers.public_figure_feed import interpret_public_figure_p
 from trade.observe.providers.stock_ownership_radar import build_stock_ownership_radar
 from trade.risk.kill_switch import read_active as read_kill_active
 from trade.risk.kill_switch import read_pause_active
-from trade.shared.contracts.candidate_schema import SLEEVES, KeyLevels
+from trade.shared.contracts.candidate_schema import (
+    GRADE_BASES,
+    GRADES,
+    SLEEVES,
+    KeyLevels,
+)
 from trade.shared.contracts.dashboard_state import PositionView
 from trade.shared.contracts.external_broker_snapshot import (
     ExternalBrokerContractError,
@@ -201,7 +206,11 @@ from trade.shared.utils.time_utils import (
 from trade.shared.utils.time_utils import (
     parse_iso_or_none as _parse_iso,
 )
-from trade.strategy.ranking.screeners import SCREENER_TAGS
+from trade.strategy.ranking.screeners import (
+    SCREENER_DEATH_INFIX,
+    SCREENER_DEATH_TAGS,
+    SCREENER_TAGS,
+)
 from trade.strategy.scenario_template import TEMPLATE_BY_ID
 from trade.strategy.strategy_spec import (
     resolve_strategy,
@@ -1698,6 +1707,11 @@ def _broken_candidates_section(
         "top": [],
         "items": [],
         "strategy_vocab": list(SCREENER_TAGS),
+        "grade_vocab": sorted(GRADES),
+        "grade_note": GRADE_TRADE_INERT_NOTE,
+        "screener_receipts": _blank_screener_receipts(
+            "후보 파일이 손상돼 검색식 영수증을 셀 수 없습니다."
+        ),
         "trading_date": None,
         "scan_mode": None,
         "expires_at": None,
@@ -1738,6 +1752,11 @@ def build_candidates_section(
             "top": [],
             "items": [],
             "strategy_vocab": list(SCREENER_TAGS),
+            "grade_vocab": sorted(GRADES),
+            "grade_note": GRADE_TRADE_INERT_NOTE,
+            "screener_receipts": _blank_screener_receipts(
+                "최신 스캔 후보 파일이 없어 검색식 영수증을 셀 수 없습니다."
+            ),
             "trading_date": None,
             "scan_mode": None,
             "expires_at": None,
@@ -1900,6 +1919,10 @@ def build_candidates_section(
                 "situation": situation,
                 "target_policy": target_policy,
                 "approach_facts": _approach_facts_view(c),
+                # DK-18 S9-c: 후보 결정론 등급(A/B/C · 4축 커버리지). 생산·영속은 S7(b)부터 완비였고
+                # (2026-09-04 후보 219/219 에 candidate_grade) 이 화이트리스트에서만 끊겨 데스크가
+                # 등급을 못 봤다. 값은 계약 그대로 옮기고, 부재/어휘밖은 사유 문자열로 남긴다.
+                "candidate_grade": _candidate_grade_view(c),
                 # 지지·저항·매물대·VP 좌표(KeyLevels 계약 그대로) — desk 차트/드릴다운이 소비.
                 # 구 화이트리스트가 통째로 드롭하던 축(생산·영속은 완비였고 표면에서만 끊겼다).
                 "key_levels": _key_levels_view(c),
@@ -1924,6 +1947,11 @@ def build_candidates_section(
         # 전략 카드의 전체 어휘(검색식 15종 — 발화 0 전략도 빈 카드로 관측: 배치2 발화율 목표).
         # SSOT = trade.strategy.ranking.screeners.SCREENER_TAGS(레지스트리 파생·하드코딩 0).
         "strategy_vocab": list(SCREENER_TAGS),
+        # DK-18 S9-c: 등급 어휘(계약 GRADES 파생 — 0건 등급도 칩 자리를 지킨다)와 계약 사실 문구.
+        "grade_vocab": sorted(GRADES),
+        "grade_note": GRADE_TRADE_INERT_NOTE,
+        # 검색식 15종의 매칭 수 + "어디서 죽었나" 상위 사유(부정 영수증 집계 — 재평가 0).
+        "screener_receipts": _screener_receipts_view(cands),
         "trading_date": doc.get("trading_date"),
         "scan_mode": doc.get("scan_mode"),
         "expires_at": doc.get("expires_at"),
@@ -2690,6 +2718,180 @@ def _key_levels_view(c: dict[str, Any]) -> dict[str, Any]:
             continue
         out[name] = v
     return out
+
+
+# ── 후보 등급·검색식 부정 영수증 투영(DK-18 S9-c) ─────────────────────────────────
+# 생산자(S7(b))는 후보 파일에 ①4축 confluence 등급 ``candidate_grade`` ②미매칭 검색식의 첫 사망
+# 게이트 태그(``SCREENER_<NAME>_DIED_AT_<GATE>`` — engine_votes 안)를 이미 싣는데, 표면 화이트리스트가
+# 둘 다 드롭해 데스크에서는 "이 후보가 몇 축을 맞췄나"도 "검색식이 어디서 죽었나"도 볼 수 없었다.
+# 여기서는 **투영·카운트만** 한다 — 등급 재산출·검색식 재평가 0(랭킹·사이징·진입 무접촉).
+GRADE_STATUS_PRESENT = "PRESENT"
+GRADE_STATUS_ABSENT = "ABSENT"
+GRADE_STATUS_BROKEN = "BROKEN"
+#: 구 스키마 후보(등급 산출 이전 파일)의 사유 문자열. 빈 칸을 조용히 두지 않는다(§3-O⑤).
+GRADE_ABSENT_REASON = "등급 없음(구 스키마 — 후보 파일에 candidate_grade 필드 부재)"
+#: 등급 옆에 항상 따라붙는 계약 사실. 측정 전 등급을 신호로 오인하지 않게 표면에 못 박는다.
+GRADE_TRADE_INERT_NOTE = (
+    "등급은 랭킹·사이징·진입에 들어가지 않습니다 — UNMEASURED_PRIOR · 가중 0."
+)
+
+
+def _candidate_grade_view(c: dict[str, Any]) -> dict[str, Any]:
+    """후보 1건의 ``candidate_grade`` 화이트리스트 투영(A/B/C + 커버리지 + 판정 기준).
+
+    소스 = candidate.v1 의 ``candidate_grade``(:meth:`CandidateGrade.to_dict`). 부재(구 스키마)는
+    ``status=ABSENT`` + 사유 문자열이고, 어휘 밖 등급·기준은 ``BROKEN`` 으로 남긴다 — 어느 경우에도
+    C 로 강등하거나 조용히 빈 값으로 만들지 않는다(원칙 D: 못 잰 것 ≠ 나쁜 것).
+
+    ``axes_missing`` 은 "못 잰 축"이라 표면에서도 hit 와 **별 축**으로 간다(합치면 커버리지가 사라진다).
+    """
+    raw = c.get("candidate_grade")
+    view: dict[str, Any] = {
+        "grade": None,
+        "status": GRADE_STATUS_ABSENT,
+        "axes_hit": [],
+        "axes_missing": [],
+        "basis": None,
+        "blank_reason": GRADE_ABSENT_REASON,
+    }
+    if raw is None:
+        return view
+    if not isinstance(raw, dict):
+        view["status"] = GRADE_STATUS_BROKEN
+        view["blank_reason"] = "등급 블록이 객체가 아닙니다(계약 위반) — 표시하지 않습니다."
+        return view
+    grade = raw.get("grade")
+    basis = raw.get("basis")
+    if not isinstance(grade, str) or grade not in GRADES:
+        view["status"] = GRADE_STATUS_BROKEN
+        view["blank_reason"] = (
+            f"등급 값이 계약 어휘 밖입니다({grade!r} ∉ {sorted(GRADES)}) — 표시하지 않습니다."
+        )
+        return view
+    if not isinstance(basis, str) or basis not in GRADE_BASES:
+        view["status"] = GRADE_STATUS_BROKEN
+        view["blank_reason"] = (
+            f"등급 판정 기준이 계약 어휘 밖입니다({basis!r} ∉ {sorted(GRADE_BASES)}) — 표시하지 않습니다."
+        )
+        return view
+    return {
+        "grade": grade,
+        "status": GRADE_STATUS_PRESENT,
+        "axes_hit": _str_list(raw.get("axes_hit")),
+        "axes_missing": _str_list(raw.get("axes_missing")),
+        "basis": basis,
+        "blank_reason": None,
+    }
+
+
+def _str_list(raw: object) -> list[str]:
+    """리스트 안의 문자열만(비문자열·비리스트 = 없음). 값 날조 0."""
+    if not isinstance(raw, list):
+        return []
+    return [v for v in raw if isinstance(v, str) and v]
+
+
+#: 부정 영수증 태그 → (검색식, 사망 게이트). **유한 고정 vocabulary**(screeners.SCREENER_DEATH_TAGS)에서
+#: 파생하므로 문자열 재조립·추측 파싱이 없다. 어휘 밖 태그는 드롭하지 않고 따로 센다.
+_SCREENER_DEATH_BY_TAG: dict[str, tuple[str, str]] = {
+    tag: (tag.split(SCREENER_DEATH_INFIX, 1)[0], tag.split(SCREENER_DEATH_INFIX, 1)[1])
+    for tag in SCREENER_DEATH_TAGS
+}
+_SCREENER_TAG_SET = frozenset(SCREENER_TAGS)
+#: 검색식별로 표면에 싣는 사망 게이트 수(전문이 아니라 "왜 죽었나" 상위 사유).
+_SCREENER_RECEIPT_TOP_GATES = 3
+
+RECEIPTS_STATUS_PRESENT = "PRESENT"
+RECEIPTS_STATUS_ABSENT = "ABSENT"
+RECEIPTS_STATUS_UNSUPPORTED = "UNSUPPORTED"
+RECEIPTS_ABSENT_REASON = (
+    "부정 영수증 없음(구 스키마 — 스캔이 SCREENER_*_DIED_AT_* 태그를 남기기 전 파일). "
+    "매칭 건수만 셉니다."
+)
+RECEIPTS_UNSUPPORTED_REASON = (
+    "후보 행에 engine_votes 가 없어 검색식 매칭·사망 사유를 셀 수 없습니다."
+)
+
+
+def _screener_receipts_view(cands: list[Any]) -> dict[str, Any]:
+    """검색식 15종 × (매칭 수 · 첫 사망 게이트 상위 사유) 집계 — **태그 카운트만**(재평가 0).
+
+    소스 = 각 후보의 ``engine_votes``(생산자가 이미 붙인 문자열 태그). 매칭 태그는 ``SCREENER_*``,
+    부정 영수증은 ``SCREENER_*_DIED_AT_*`` 이고 검색식당 첫 사망 게이트 1개가 상한이다
+    (``compute_screener_cohorts(death_receipts=True)``). 행은 **어휘 순서 전량**이라 0발화 검색식도
+    자리를 지킨다(빈 자리를 숨기면 "그런 검색식은 없다"가 된다).
+    """
+    hits: dict[str, int] = {}
+    deaths: dict[str, dict[str, int]] = {}
+    unknown: dict[str, int] = {}
+    scanned = 0
+    death_tag_count = 0
+    for c in cands:
+        if not isinstance(c, dict):
+            continue
+        votes = c.get("engine_votes")
+        if not isinstance(votes, list):
+            continue
+        scanned += 1
+        for v in votes:
+            if not isinstance(v, str):
+                continue
+            if SCREENER_DEATH_INFIX in v:
+                pair = _SCREENER_DEATH_BY_TAG.get(v)
+                if pair is None:
+                    unknown[v] = unknown.get(v, 0) + 1
+                    continue
+                screener, gate = pair
+                gates = deaths.setdefault(screener, {})
+                gates[gate] = gates.get(gate, 0) + 1
+                death_tag_count += 1
+            elif v in _SCREENER_TAG_SET:
+                hits[v] = hits.get(v, 0) + 1
+    rows: list[dict[str, Any]] = []
+    for tag in SCREENER_TAGS:
+        gates = deaths.get(tag, {})
+        ordered = sorted(gates.items(), key=lambda kv: (-kv[1], kv[0]))
+        rows.append({
+            "screener": tag,
+            "hit_count": hits.get(tag, 0),
+            "died_count": sum(gates.values()),
+            "top_death_gate": ordered[0][0] if ordered else None,
+            "top_death_count": ordered[0][1] if ordered else 0,
+            "death_gates": [
+                {"gate": gate, "count": count}
+                for gate, count in ordered[:_SCREENER_RECEIPT_TOP_GATES]
+            ],
+        })
+    if scanned == 0:
+        status, blank = RECEIPTS_STATUS_UNSUPPORTED, RECEIPTS_UNSUPPORTED_REASON
+    elif death_tag_count == 0:
+        status, blank = RECEIPTS_STATUS_ABSENT, RECEIPTS_ABSENT_REASON
+    else:
+        status, blank = RECEIPTS_STATUS_PRESENT, None
+    return {
+        "status": status,
+        "rows": rows,
+        "scanned_count": scanned,
+        "death_tag_count": death_tag_count,
+        # 어휘 밖 영수증 태그(생산자 어휘가 앞서 나간 경우). 버리면 화면이 "그런 사망은 없었다"고 말한다.
+        "unknown_tags": [
+            {"tag": tag, "count": count}
+            for tag, count in sorted(unknown.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "blank_reason": blank,
+    }
+
+
+def _blank_screener_receipts(reason: str) -> dict[str, Any]:
+    """후보 문서 자체가 없거나 손상일 때의 영수증 블록(형상 동일 — 키 실종 위장 0)."""
+    return {
+        "status": RECEIPTS_STATUS_UNSUPPORTED,
+        "rows": [],
+        "scanned_count": 0,
+        "death_tag_count": 0,
+        "unknown_tags": [],
+        "blank_reason": reason,
+    }
 
 
 def _thesis_view(c: dict[str, Any]) -> dict[str, Any]:

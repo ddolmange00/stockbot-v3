@@ -6120,8 +6120,24 @@ function pnarSectionHtml(sec){
     ? '<p class="note" style="margin:2px 0">부재 능력: '+esc(sec.missing_capabilities.join(', '))+'</p>' : '';
   return head+lines+blank+miss;
 }
+// DK-18 S9-c: 서술 커버리지 n/6 — 조립기(trade/application/position_narrative.py ``coverage()``)가
+// **VALID 섹션 수**를 세어 payload 에 실어 준다. 화면은 세지 않는다(같은 값을 두 경로로 계산하면
+// 갈린다). 키가 없으면 0/6 으로 위장하지 않고 "구 payload" 사유를 쓴다.
+function pnarCoverageChip(n){
+  var c=n&&n.coverage;
+  if(!c || typeof c!=='object' || typeof c.filled!=='number' || typeof c.total!=='number')
+    return '<span class="chip closed" title="서술 커버리지가 payload 에 없습니다(구 payload — coverage 키 부재).">근거 채움 미상</span> ';
+  var un=(c.unfilled_sections instanceof Array)? c.unfilled_sections : [];
+  var title='채운 섹션 '+(((c.filled_sections instanceof Array)? c.filled_sections : []).map(function(k){
+      return PNAR_SECTION_KO[k]||k; }).join(', ')||'없음')+
+    ' · 못 채운 섹션 '+(un.map(function(k){ return PNAR_SECTION_KO[k]||k; }).join(', ')||'없음')+
+    ' · 기준 '+String(c.basis||'');
+  return '<span class="chip'+(c.filled>=c.total?' open':'')+'" title="'+esc(title)+'">근거 채움 '+
+    fmtNum(c.filled)+'/'+fmtNum(c.total)+'</span> ';
+}
 function pnarCardHtml(n){
   var chips='<div style="margin:4px 0 6px">'+
+    pnarCoverageChip(n)+
     '<span class="chip">슬리브 '+esc(RP_SLEEVE_KO[n.sleeve]||n.sleeve||'—')+'</span> '+
     (n.book_lane==='COMPARISON_ARM'
       ? '<span class="chip closed">비교군 '+esc(n.comparison_arm||'')+' · 본장부 아님</span> ' : '')+
@@ -6558,6 +6574,19 @@ function candTypes(it){
   if(!(raw instanceof Array)) return [];
   return raw.filter(function(t){ return typeof t==='string' && t; });
 }
+// DK-18 S9-c: 후보 등급(A/B/C)은 **생산자가 이미 계산해 후보 파일에 박아 둔 값**이고 화면은 고르지
+// 않는다(surface_export._candidate_grade_view 투영). status!=='PRESENT' 는 등급이 "없다"가 아니라
+// "구 스키마이거나 계약 위반"이라는 뜻이라 사유 문자열을 그대로 들고 다닌다(조용한 폴백 금지).
+function candGrade(it){
+  var g=it&&it.candidate_grade;
+  if(!g || typeof g!=='object') return null;
+  return g.status==='PRESENT' && g.grade ? String(g.grade) : null;
+}
+function candGradeReason(it){
+  var g=it&&it.candidate_grade;
+  if(!g || typeof g!=='object') return '등급 없음(구 스냅샷 — candidate_grade 키 부재).';
+  return String(g.blank_reason||'등급 없음(사유 미상).');
+}
 function candMatchesScanFilter(it){
   if(!_scanFilter) return true;
   var kind=_scanFilter.slice(0,3), key=_scanFilter.slice(3);
@@ -6567,6 +6596,10 @@ function candMatchesScanFilter(it){
   }
   if(kind==='ss:') return candScanStrategies(it).indexOf(key)>=0;
   if(kind==='ct:') return candTypes(it).indexOf(key)>=0;
+  if(kind==='gr:'){
+    var g=candGrade(it);
+    return key==='__none__' ? !g : g===key;
+  }
   return true;
 }
 function scanFilter(key){ _scanFilter=(_scanFilter===key)?'':key; if(SNAP) renderScan(SNAP); }
@@ -6595,13 +6628,15 @@ function scanChipGroup(title, kind, vocab, counts, absentNote, extra){
     '<span class="note" style="margin:0;min-width:62px">'+esc(title)+'</span>'+body+'</div>';
 }
 function scanFilterChips(items, s){
-  var pbC={}, ssC={}, ctC={}, noPb=0, shown=0;
+  var pbC={}, ssC={}, ctC={}, grC={}, noPb=0, noGrade=0, shown=0;
   items.forEach(function(it){
     var pbs=candPlaybooks(it);
     if(!pbs.length) noPb++;
     pbs.forEach(function(p){ pbC[p]=(pbC[p]||0)+1; });
     candScanStrategies(it).forEach(function(t){ ssC[t]=(ssC[t]||0)+1; });
     candTypes(it).forEach(function(t){ ctC[t]=(ctC[t]||0)+1; });
+    var g=candGrade(it);
+    if(g) grC[g]=(grC[g]||0)+1; else noGrade++;
     if(candMatchesScanFilter(it)) shown++;
   });
   var fn=(s&&s.intake_funnel)||{}, cand=(s&&s.candidates)||{};
@@ -6620,8 +6655,50 @@ function scanFilterChips(items, s){
       '검색식 어휘가 스냅샷에 없습니다(구 파일 — strategy_vocab 키 부재).','')+
     scanChipGroup('후보 유형','ct:',scanChipVocab([],ctC),ctC,
       '후보 유형 라벨이 0건입니다(분류기 미발화).','')+
+    scanChipGroup('등급','gr:',scanChipVocab(cand.grade_vocab,grC),grC,
+      '등급 어휘가 스냅샷에 없습니다(구 스냅샷 — grade_vocab 키 부재).',
+      (noGrade? scanChip('gr:__none__','등급 없음(구 스키마)',noGrade,null) : '')+
+      '<span class="note" style="margin:0">'+esc(cand.grade_note||
+        '등급 판정 기준이 스냅샷에 없습니다(구 스냅샷 — grade_note 키 부재).')+'</span>')+
     '<p class="note" style="margin:2px 0 0">플레이북=시나리오로 평가된 전략 · 검색식=스캔이 붙인 전략 태그 · '+
-    '후보 유형=분류기 라벨. 한 종목이 여러 칩에 겹쳐 세어지므로 칩 합계는 후보 수와 다릅니다.</p></div>';
+    '후보 유형=분류기 라벨 · 등급=4축 confluence(A/B/C). 한 종목이 여러 칩에 겹쳐 세어지므로 칩 합계는 후보 수와 다릅니다.</p>'+
+    screenerReceiptsHtml(cand)+'</div>';
+}
+// DK-18 S9-c: 검색식 부정 영수증 — 생산자가 후보마다 남긴 "첫 사망 게이트"(SCREENER_*_DIED_AT_*)를
+// 표면이 검색식별로 집계해 둔 것(surface_export._screener_receipts_view)을 그대로 놓는다. 0발화
+// 검색식이 **어디서** 죽었는지가 여기서만 보인다 — 화면은 재평가·재계산을 하지 않는다.
+function screenerReceiptsHtml(cand){
+  var r=cand&&cand.screener_receipts;
+  if(!r || typeof r!=='object')
+    return '<p class="note" style="margin:6px 0 0">검색식 영수증이 스냅샷에 없습니다(구 스냅샷 — screener_receipts 키 부재).</p>';
+  var rows=(r.rows instanceof Array)? r.rows : [];
+  var badge='<span class="hbadge '+esc(r.status||'')+'">'+esc(r.status||'')+'</span>';
+  var reason=r.blank_reason? '<p class="note" style="margin:2px 0">'+esc(r.blank_reason)+'</p>' : '';
+  if(!rows.length) return '<div style="margin:6px 0 0">'+badge+reason+'</div>';
+  var body=rows.map(function(row){
+    var gates=(row.death_gates instanceof Array)? row.death_gates : [];
+    var why=gates.length
+      ? gates.map(function(g){ return esc(prettyToken(g.gate||''))+' '+fmtNum(g.count); }).join(' · ')
+      : '—';
+    return '<tr><td class="l"><span class="tag" title="'+esc(row.screener||'')+'">'+
+      esc(prettyToken(row.screener||''))+'</span></td>'+
+      '<td class="num">'+fmtNum(row.hit_count)+'</td>'+
+      '<td class="num">'+fmtNum(row.died_count)+'</td>'+
+      '<td class="l">'+why+'</td></tr>';
+  }).join('');
+  var unknown=(r.unknown_tags instanceof Array)? r.unknown_tags : [];
+  var unknownNote=unknown.length
+    ? '<p class="note" style="margin:2px 0;color:var(--warn)">어휘 밖 영수증 태그 '+fmtNum(unknown.length)+
+      '종 — '+esc(unknown.slice(0,3).map(function(u){ return String(u.tag)+' '+u.count; }).join(' · '))+'</p>'
+    : '';
+  return '<details style="margin:6px 0 0"><summary class="note">검색식 부정 영수증 — 어디서 죽었나 '+
+    badge+'</summary>'+reason+
+    '<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l">검색식</th><th>매칭</th>'+
+    '<th>사망</th><th class="l">사망 사유 상위(게이트 · 건수)</th></tr></thead><tbody>'+body+
+    '</tbody></table></div>'+unknownNote+
+    '<p class="note" style="margin:2px 0 0">후보 '+fmtNum(r.scanned_count)+'건에서 영수증 '+
+    fmtNum(r.death_tag_count)+'건. 검색식당 첫 사망 게이트 1개만 기록되므로 그 뒤 게이트는 보이지 않습니다.</p>'+
+    '</details>';
 }
 function candRowsHtml(items){
   return items.map(function(it){
@@ -6640,6 +6717,15 @@ function candRowsHtml(items){
           return '<span class="tag" title="'+esc(t)+'">'+esc(prettyToken(t))+'</span>'; }).join('')+'</div>'
       : '—';
     var entry=it.entry_strategy||'';
+    var g=candGrade(it);
+    var gm=(it.candidate_grade&&it.candidate_grade.axes_missing)||[];
+    var gh=(it.candidate_grade&&it.candidate_grade.axes_hit)||[];
+    var gradeCell=g
+      ? '<span class="tag'+(g==='A'?' lead':'')+'" title="'+
+        esc('적중 축 '+(gh.join(', ')||'없음')+' · 못 잰 축 '+(gm.join(', ')||'없음')+
+            ' · '+((it.candidate_grade&&it.candidate_grade.basis)||'')+' · 가중 0')+'">'+esc(g)+'</span>'+
+        (gm.length? '<span class="note" style="margin:0 0 0 4px">못 잰 축 '+fmtNum(gm.length)+'</span>' : '')
+      : '<span class="tag" title="'+esc(candGradeReason(it))+'">등급 없음</span>';
     var kl=it.key_levels||{};
     var supply=(kl.supply_zone_lo!=null&&kl.supply_zone_hi!=null)? fmtPx(kl.supply_zone_lo)+'~'+fmtPx(kl.supply_zone_hi) : '—';
     return '<tr class="clickable" onclick="openAnalysis(\''+esc(code)+'\')">'+
@@ -6651,6 +6737,7 @@ function candRowsHtml(items){
       '<td class="l">'+stratCell+'</td>'+
       '<td class="l">'+esc(entry?prettyToken(entry):'—')+'</td>'+
       '<td class="l">'+typeCell+'</td>'+
+      '<td class="l">'+gradeCell+'</td>'+
       '<td class="num">'+(kl.support!=null?fmtPx(kl.support):'—')+'</td>'+
       '<td class="num">'+(kl.resistance!=null?fmtPx(kl.resistance):'—')+'</td>'+
       '<td class="num">'+supply+'</td>'+
@@ -6797,7 +6884,7 @@ function renderScan(s){
   // 필터 결과 0건은 표를 조용히 비우지 않고 사유를 쓴다(빈 표 = "후보가 없다"는 거짓말).
   var shownItems=items.filter(candMatchesScanFilter);
   var scanTable=shownItems.length
-    ? '<div class="atlas-table"><div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th class="l">순위·종목</th><th>적합도</th><th>단타</th><th>스윙</th><th class="l">스캔 전략</th><th class="l">진입 전략</th><th class="l">후보 유형</th><th>지지</th><th>저항</th><th>매물대</th><th class="l">시장</th></tr></thead>'+
+    ? '<div class="atlas-table"><div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th class="l">순위·종목</th><th>적합도</th><th>단타</th><th>스윙</th><th class="l">스캔 전략</th><th class="l">진입 전략</th><th class="l">후보 유형</th><th class="l">등급 <span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th><th>지지</th><th>저항</th><th>매물대</th><th class="l">시장</th></tr></thead>'+
       '<tbody>'+candRowsHtml(shownItems)+'</tbody></table></div></div>'
     : '<p class="note">선택한 종류에 해당하는 후보가 0건입니다 — 후보 '+fmtNum(items.length)+'건 중 이 조합은 비어 있습니다(같은 칩을 다시 누르면 전체).</p>';
   $('v-scan').innerHTML=shell(fmtNum(cand.count||0)+'건 · '+esc(cand.freshness||'')+(_scanFilter?' · 표시 '+fmtNum(shownItems.length)+'건':''),

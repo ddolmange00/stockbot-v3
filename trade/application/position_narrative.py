@@ -66,6 +66,13 @@ SECTION_ORDER: tuple[str, ...] = (
 
 SUPPORTED_MARKETS: tuple[str, ...] = ("KR", "US")
 
+#: 서술 커버리지(DK-18 S9-c) 분자의 정의 = **VALID 섹션 수**. 분모는 언제나 6(SECTION_ORDER).
+#: 분자를 여기서 새로 판정하지 않는 이유 = ``NarrativeSection`` 계약상 VALID 는 "문장 1개 이상 +
+#: 그 문장의 숫자가 전부 인용 fact 에서 나옴"(조립 시 자기검증)이라 **이미 '실데이터로 채워졌다'는
+#: 뜻**이기 때문이다 — 별도 규칙을 만들면 날조 가드와 이원화된다. EMPTY/UNSUPPORTED/STALE 은
+#: "못 채운 자리"라 분자에서 빠지고 사유(blank_reason)와 함께 분모에 남는다(숨김 금지).
+NARRATIVE_COVERAGE_BASIS = "VALID_SECTIONS"
+
 #: ``Position.style_at_entry`` 어휘(``trade/strategy/strategy_spec.py`` ``entry_style_label`` =
 #: eod_flatten 참이면 ``DAY``, 아니면 ``SWING``) + CORE 장부(``candidate_schema.SLEEVES`` 와 동일 어휘).
 #: 표면 행에는 A3(커밋 29f6fbe4)부터 ``style_at_entry``·``sleeve``·``sleeve_source`` 가 실린다 — 이 모듈은
@@ -302,6 +309,28 @@ class PositionNarrative:
                         f"produced: {sorted(unsourced)}"
                     )
 
+    def coverage(self) -> dict[str, Any]:
+        """서술 커버리지 ``n/6`` — 분자 = 실데이터로 채워진(VALID) 섹션 수. 파생값·부수효과 0.
+
+        화면 헤더가 "6섹션 중 몇 개가 실제로 채워졌나"를 한 눈에 보게 하는 축이다. 채워지지 않은
+        섹션 이름도 같이 낸다 — 숫자만 주면 "무엇이 비었나"를 다시 펼쳐야 알 수 있다.
+        """
+        filled = [
+            section.name for section in self.sections
+            if section.health is BriefSectionHealth.VALID
+        ]
+        unfilled = [
+            section.name for section in self.sections
+            if section.health is not BriefSectionHealth.VALID
+        ]
+        return {
+            "filled": len(filled),
+            "total": len(SECTION_ORDER),
+            "basis": NARRATIVE_COVERAGE_BASIS,
+            "filled_sections": filled,
+            "unfilled_sections": unfilled,
+        }
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
@@ -317,6 +346,8 @@ class PositionNarrative:
             "display_only_note": self.display_only_note,
             "facts": [fact.to_dict() for fact in self.facts],
             "sections": [section.to_dict() for section in self.sections],
+            # 파생 커버리지(저장값 아님 — round-trip 시 sections 에서 다시 계산된다).
+            "coverage": self.coverage(),
         }
 
 
@@ -1529,6 +1560,7 @@ __all__ = [
     "AUTHORITY",
     "BOOK_LANES",
     "DISPLAY_ONLY_NOTE",
+    "NARRATIVE_COVERAGE_BASIS",
     "POSITION_NARRATIVE_SCHEMA",
     "SECTION_ORDER",
     "SLEEVES",
