@@ -3796,15 +3796,54 @@ function atlasEarningsExpectationsCard(s){
     '</div>';
   return cardT('','다가오는 실적 · 예상치','미장 ∥ 국장 — 미국 컨센서스 / 국내 일정 추정',body);
 }
+// DK-18 S9-e: 요약 카드는 ``top[]`` 을 우선 소비하는데 top 행 화이트리스트는 **계약상 동결**이라
+// (tests/unit/test_surface_export.py 가 top 행을 dict 동등으로 못 박고, thesis 축도 같은 이유로
+// items 전용이다) 등급이 실리지 않는다. 그래서 등급은 생산자를 바꾸지 않고 **본표 items 에서 심볼로
+// 조인**한다 — 같은 스냅샷·같은 생산자 값이라 두 표가 다른 등급을 말할 수 없다. 같은 심볼이 items 에
+// 여러 행이면 어느 행의 등급인지 확정할 수 없으므로 **조인하지 않고 사유를 남긴다**(추측 금지).
+function candGradeIndex(c){
+  var bySymbol={}, ambiguous={};
+  (((c||{}).items)||[]).forEach(function(it){
+    var sym=it&&it.symbol; if(!sym) return;
+    if(Object.prototype.hasOwnProperty.call(bySymbol,sym)){ ambiguous[sym]=1; return; }
+    bySymbol[sym]=it;
+  });
+  Object.keys(ambiguous).forEach(function(sym){ delete bySymbol[sym]; });
+  return {bySymbol:bySymbol, ambiguous:ambiguous};
+}
+// 등급을 들고 있는 행(자기 자신 = 본표 행, 또는 심볼로 조인한 본표 행). 없으면 null 이고 사유는 호출부가 낸다.
+function candGradeSource(r, idx){
+  if(r && r.candidate_grade) return r;
+  var sym=r&&r.symbol;
+  return (sym && idx.bySymbol[sym]) || null;
+}
+//: 조인이 필요 없는 자리(본표 행 자체)는 빈 인덱스를 쓴다 — 없는 조인을 있는 척하지 않는다.
+var _CAND_GRADE_NO_JOIN={bySymbol:{}, ambiguous:{}};
+function candGradeTitle(it){
+  var gr=(it&&it.candidate_grade)||{};
+  var hit=(gr.axes_hit instanceof Array)?gr.axes_hit:[], miss=(gr.axes_missing instanceof Array)?gr.axes_missing:[];
+  return '적중 축 '+(hit.join(', ')||'없음')+' · 못 잰 축 '+(miss.join(', ')||'없음')+' · '+(gr.basis||'')+' · 가중 0';
+}
+function candGradeCell(r, idx){
+  idx=idx||_CAND_GRADE_NO_JOIN;
+  var src=candGradeSource(r, idx), g=src?candGrade(src):null;
+  if(g) return '<span class="tag'+(g==='A'?' lead':'')+'" title="'+esc(candGradeTitle(src))+'">'+esc(g)+'</span>';
+  var why=src?candGradeReason(src)
+    :((r&&idx.ambiguous[r.symbol])
+      ? '같은 종목 후보 행이 본표에 여러 건이라 어느 등급인지 확정할 수 없습니다.'
+      : '본표(items)에 이 종목 행이 없어 등급을 조인하지 못했습니다.');
+  return '<span class="tag" title="'+esc(why)+'">등급 없음</span>';
+}
 function atlasCandidateCard(s){
   var c=s.candidates||{}, rows=(c.top||c.items||[]).slice(0,7);
   var session=((s.briefing_session||{}).session_date)||null, stale=session&&c.trading_date&&String(c.trading_date)<String(session);
   if(!rows.length) return cardT('','마지막 스캔 후보','',blankBlock(c,'스캔 후보 없음'));
-  var table='<div class="atlas-table"><div class="tbl-wrap"><table><thead><tr><th>코드</th><th>이름</th><th>적합</th><th>전략</th><th>상태</th><th>현재가</th></tr></thead><tbody>'+rows.map(function(r){
+  var idx=candGradeIndex(c);
+  var table='<div class="atlas-table"><div class="tbl-wrap"><table><thead><tr><th>코드</th><th>이름</th><th>적합</th><th>등급</th><th>전략</th><th>상태</th><th>현재가</th></tr></thead><tbody>'+rows.map(function(r){
     var outs=((r.scenario_match_set||{}).outcomes)||[], state=outs.length?outs[0].status:(r.scenario_match_status||'—');
-    return '<tr class="clickable" onclick="openAnalysis(\''+esc(r.symbol)+'\')"><td class="num">'+esc(r.symbol)+'</td><td>'+esc(candName(r)||r.symbol)+'</td><td class="num">'+fmtScore(r.context_score)+'</td><td>'+esc(prettyToken(r.scan_strategy||'—'))+'</td><td>'+esc(state)+'</td><td class="num">'+fmtNum(r.current_price)+'</td></tr>';
+    return '<tr class="clickable" onclick="openAnalysis(\''+esc(r.symbol)+'\')"><td class="num">'+esc(r.symbol)+'</td><td>'+esc(candName(r)||r.symbol)+'</td><td class="num">'+fmtScore(r.context_score)+'</td><td>'+candGradeCell(r, idx)+'</td><td>'+esc(prettyToken(r.scan_strategy||'—'))+'</td><td>'+esc(state)+'</td><td class="num">'+fmtNum(r.current_price)+'</td></tr>';
   }).join('')+'</tbody></table></div></div>';
-  return cardT('','마지막 스캔 후보 · 행 클릭=분석',(stale?'이전 자료 · ':'')+fmtNum(c.count||rows.length)+'건',table+'<p class="note">실제 스캔일 '+esc(c.trading_date||'—')+(stale?' · 브리핑 기준 '+esc(session)+'보다 이전이라 오늘 후보로 부르지 않음':'')+' · 후보 원장을 재계산하지 않고 표시</p>');
+  return cardT('','마지막 스캔 후보 · 행 클릭=분석',(stale?'이전 자료 · ':'')+fmtNum(c.count||rows.length)+'건',table+'<p class="note">실제 스캔일 '+esc(c.trading_date||'—')+(stale?' · 브리핑 기준 '+esc(session)+'보다 이전이라 오늘 후보로 부르지 않음':'')+' · 후보 원장을 재계산하지 않고 표시 · 등급은 본표에서 조인 · '+esc(c.grade_note||'등급 계약 문구가 스냅샷에 없습니다(구 스냅샷 — grade_note 키 부재).')+'</p>');
 }
 function atlasMacroCard(s){
   var m=s.macro_kr||{}, rows=(m.indicators||[]).slice(0,7);
@@ -5912,6 +5951,31 @@ function rpSplitBadge(sp, seen){
     (s.note?' · '+esc(s.note):'')+'</span></div>';
 }
 // 구축 계획 브리핑 — 서버 문장 그대로. 화면은 문장을 만들지도 잇지도 않는다(자기검증 실패면 폐기 사실을 표기).
+// DK-18 S9-e: 보유 서술 커버리지(narrative_health). 분자·분모·정의는 전부 서버가 낸 값이고 화면은
+// 비율을 다시 계산하지 않는다 — 값이 없으면 0% 가 아니라 **사유**를 놓는다(분모 0 ≠ 서술 0).
+function rpSleeveCoverage(sp){
+  // 지표 라벨은 이 함수 안에 둔다(모듈 var 로 빼면 desk 조각 테스트가 함수만 잘라 쓸 때 깨진다).
+  var PF_COVERAGE_KO={narrative_coverage:'서술 있는 보유', entry_rationale_coverage:'진입 논지 있는 보유'};
+  var h=(sp&&sp.narrative_health)||null;
+  if(!h) return '';
+  var ms=h.metrics||{};
+  var body=Object.keys(PF_COVERAGE_KO).map(function(k){
+    var m=ms[k];
+    if(!m) return '<p class="note" style="margin:2px 0">'+esc(PF_COVERAGE_KO[k])+
+      ' — 이 지표가 payload 에 없습니다(구 스냅샷).</p>';
+    var val=(m.value==null)
+      ? '<span class="note" style="margin:0">'+esc(m.blank_reason||'값 없음(사유 미상).')+'</span>'
+      : '<b>'+fmtNum(m.numerator)+'/'+fmtNum(m.denominator)+'</b> ('+fmtDec(m.value,1)+'%)';
+    return '<p class="note" style="margin:2px 0" title="'+esc(m.definition||'')+'">'+
+      esc(PF_COVERAGE_KO[k])+' '+val+'</p>';
+  }).join('');
+  var foot=[];
+  if(h.rejected_count) foot.push('서술 조립 거부 '+fmtNum(h.rejected_count)+'건');
+  if(h.denominator_divergence) foot.push(String(h.denominator_divergence));
+  if(h.note) foot.push(String(h.note));
+  return '<div class="eyebrow" style="margin:10px 0 5px">보유 서술 커버리지</div>'+body+
+    (foot.length?'<p class="note">'+esc(foot.join(' · '))+'</p>':'');
+}
 function rpSleeveNarrative(sp){
   var n=(sp&&sp.narrative)||null;
   if(!n) return '';
@@ -5984,7 +6048,7 @@ function rpSleeveSection(plan, pf){
   // 같은 결손 사유가 표·배지·문장에 세 번 실리지 않게 카드 하나가 사유 목록을 공유한다.
   var seen=[];
   return head+rpSleeveStrip(sp)+rpSleeveGapTable(sp, seen)+rpSplitBadge(sp, seen)+
-    rpSleeveNarrative(sp)+rpDisciplineTable(plan)+rpMarketScope(plan);
+    rpSleeveNarrative(sp)+rpSleeveCoverage(sp)+rpDisciplineTable(plan)+rpMarketScope(plan);
 }
 function pfRegimePlanCard(rp, pf){
   var title='국면 배치 플랜 — 공격·코어·현금 (ADVISORY)';
@@ -6719,13 +6783,10 @@ function candRowsHtml(items){
     var entry=it.entry_strategy||'';
     var g=candGrade(it);
     var gm=(it.candidate_grade&&it.candidate_grade.axes_missing)||[];
-    var gh=(it.candidate_grade&&it.candidate_grade.axes_hit)||[];
-    var gradeCell=g
-      ? '<span class="tag'+(g==='A'?' lead':'')+'" title="'+
-        esc('적중 축 '+(gh.join(', ')||'없음')+' · 못 잰 축 '+(gm.join(', ')||'없음')+
-            ' · '+((it.candidate_grade&&it.candidate_grade.basis)||'')+' · 가중 0')+'">'+esc(g)+'</span>'+
-        (gm.length? '<span class="note" style="margin:0 0 0 4px">못 잰 축 '+fmtNum(gm.length)+'</span>' : '')
-      : '<span class="tag" title="'+esc(candGradeReason(it))+'">등급 없음</span>';
+    // 등급 칸 본체·툴팁은 브리핑 요약 카드와 **같은 helper**(candGradeCell/candGradeTitle)를 쓴다 —
+    // 두 자리가 각자 문구를 만들면 같은 등급이 화면마다 다르게 설명된다(S9-e 통일).
+    var gradeCell=candGradeCell(it, _CAND_GRADE_NO_JOIN)+
+      (g&&gm.length? '<span class="note" style="margin:0 0 0 4px">못 잰 축 '+fmtNum(gm.length)+'</span>' : '');
     var kl=it.key_levels||{};
     var supply=(kl.supply_zone_lo!=null&&kl.supply_zone_hi!=null)? fmtPx(kl.supply_zone_lo)+'~'+fmtPx(kl.supply_zone_hi) : '—';
     return '<tr class="clickable" onclick="openAnalysis(\''+esc(code)+'\')">'+
@@ -7380,8 +7441,8 @@ function renderAuto(s){
   var scn=(s.scenarios||{});
   var watching=scn.watching||[];
   var scnHtml = watching.length ?
-    ('<div class="card"><div class="ph"><span class="t" role="heading" aria-level="2">관찰 시나리오 — 봇이 노리는 자리</span></div><div class="atlas-table"><div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th class="l">플레이북</th><th>진입1</th><th>손절</th><th>목표</th><th class="l">상태</th></tr></thead><tbody>'+
-      watching.slice(0,15).map(function(r){ return '<tr class="clickable" onclick="openAnalysis(\''+esc(r.symbol)+'\')"><td class="l"><span class="sym">'+esc(nm(r.symbol)||r.symbol)+'<span class="code">'+esc(r.symbol)+'</span></span></td><td class="l"><span class="tag">'+esc(prettyToken(r.playbook||''))+'</span></td><td class="num">'+fmtPx(r.entry1)+'</td><td class="num">'+fmtPx(r.stop)+'</td><td class="num">'+fmtPx(r.target)+'</td><td class="l">'+esc(r.state||'—')+'</td></tr>'; }).join('')+'</tbody></table></div></div></div>')
+    ('<div class="card"><div class="ph"><span class="t" role="heading" aria-level="2">관찰 시나리오 — 봇이 노리는 자리</span></div><div class="atlas-table"><div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th class="l">플레이북</th><th>진입1</th><th>손절</th><th>목표</th><th class="l">상태</th><th class="l">리더십 근거</th></tr></thead><tbody>'+
+      watching.slice(0,15).map(function(r){ return '<tr class="clickable" onclick="openAnalysis(\''+esc(r.symbol)+'\')"><td class="l"><span class="sym">'+esc(nm(r.symbol)||r.symbol)+'<span class="code">'+esc(r.symbol)+'</span></span></td><td class="l"><span class="tag">'+esc(prettyToken(r.playbook||''))+'</span></td><td class="num">'+fmtPx(r.entry1)+'</td><td class="num">'+fmtPx(r.stop)+'</td><td class="num">'+fmtPx(r.target)+'</td><td class="l">'+esc(r.state||'—')+'</td><td class="l">'+scenarioLeadershipCell(r)+'</td></tr>'; }).join('')+'</tbody></table></div></div></div>')
     : '';
   var pnlLabel=(function(){var d=perf.realized_pnl_date;var today=new Date(Date.now()+9*3600e3).toISOString().slice(0,10);return !d?'실현손익(날짜 미측정)':(d===today?'당일 실현손익':'최근 실현손익 '+d);})();
   var strip='<div class="atlas-stat">'+
@@ -9095,6 +9156,30 @@ function scenarioReachability(r){
     return dist+' 아래의 계획가입니다. 이미 크게 이탈했으므로 추격하지 않고 새 시나리오 재산출이 우선입니다.';
   return dist+' 거리의 활성 계획입니다. 확인 조건 충족 전에는 진입 신호가 아닙니다.';
 }
+// DK-18 S9-e: 리더십 근거(S9-b ``LEADERSHIP_EVIDENCE``)를 시나리오에 그대로 놓는다. 문장은
+// 매트릭스가 소유하고 표면(``_scenario_view.leadership_evidence``)이 그대로 실어 온다 — 화면은
+// 재작성·재판정·순위 반영을 하지 않는다(가중 0). 키가 없는 구 스냅샷은 빈 줄이 아니라 사유를 낸다.
+function scenarioLeadershipList(r){
+  var ev=r&&r.leadership_evidence;
+  return (ev instanceof Array)? ev.filter(function(x){ return typeof x==='string' && x; }) : null;
+}
+// 큐 표는 좁아서 문장을 통째로 놓으면 표가 무너진다 — 첫 근거의 머리말만 놓고 나머지는 개수로
+// 말한다(버리지 않는다: 전문은 title 에 그대로 있고 행을 열면 시나리오 카드에 전부 있다).
+function scenarioLeadershipCell(r){
+  var ev=scenarioLeadershipList(r);
+  if(ev===null) return '<span class="note" style="margin:0" title="구 스냅샷 — leadership_evidence 키 부재">축 없음</span>';
+  if(!ev.length) return '—';
+  var head=ev[0].split(' — ')[0];
+  return '<span class="tag" title="'+esc(ev.join(' · '))+'">'+esc(head)+'</span>'+
+    (ev.length>1? '<span class="note" style="margin:0 0 0 4px">외 '+fmtNum(ev.length-1)+'</span>' : '');
+}
+function scenarioLeadershipHtml(r){
+  var ev=scenarioLeadershipList(r);
+  if(ev===null)
+    return '<div class="note" style="margin-top:4px">리더십 근거: 스냅샷에 근거 축이 없습니다(구 스냅샷 — leadership_evidence 키 부재).</div>';
+  if(!ev.length) return '';
+  return '<div class="note" style="margin-top:4px">리더십 근거: '+esc(ev.join(' · '))+'</div>';
+}
 function scenarioCards(code){
   var scns=findScenarios(code);
   var sc=(SNAP&&SNAP.scenarios)||{};
@@ -9134,6 +9219,7 @@ function scenarioCards(code){
       (reachability?'<div class="note" style="margin-top:4px">거리 해석: '+esc(reachability)+'</div>':'')+
       ((r.zone_lo!=null&&r.zone_hi!=null)?'<div class="note" style="margin-top:6px">진입 존 '+fmtPx(r.zone_lo)+' ~ '+fmtPx(r.zone_hi)+'</div>':'')+
       (r.thesis_text?'<div class="note" style="margin-top:4px">관찰 이유: '+esc(r.thesis_text)+'</div>':'')+
+      scenarioLeadershipHtml(r)+
       (r.scenario_basis?'<div class="note" style="margin-top:4px">가격 근거: '+esc(prettyToken(r.scenario_basis))+'</div>':'')+
       (confirm?'<div class="note" style="margin-top:4px">확인 조건: '+esc(confirm)+'</div>':'')+
       (r.scenario_gap_reason?'<div class="note" style="margin-top:4px">'+esc(r.scenario_gap_reason)+'</div>':'')+

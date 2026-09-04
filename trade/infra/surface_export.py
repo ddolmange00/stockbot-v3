@@ -206,6 +206,7 @@ from trade.shared.utils.time_utils import (
 from trade.shared.utils.time_utils import (
     parse_iso_or_none as _parse_iso,
 )
+from trade.strategy.matrix import leadership_evidence
 from trade.strategy.ranking.screeners import (
     SCREENER_DEATH_INFIX,
     SCREENER_DEATH_TAGS,
@@ -1129,6 +1130,8 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
     온다(표면 무키·직접 조회 금지) — 부재(스캔 탈락·봇 off)면 None(정직한 blank). 마크 시각(asof/age/stale)을
     동반해 오래된 관측가를 '라이브'로 위장하지 않는다. situation/target_policy 는 playbook 재파생(레지스트리 SSOT).
     ``origin``(심볼 출처 raw) + ``lane``(정규화 축)을 각 행에 실어 소비자가 스캔/워치리스트 lane 으로 분리한다.
+    ``leadership_evidence``(S9-e) = 후보 ``engine_votes`` 의 등록 태그를 매트릭스 문장으로 옮긴 표시 축이다
+    (문장 소유자 = ``trade.strategy.matrix`` · 가중 0 · 좌표·순위 무접촉).
     """
     cv = getattr(rec, "candidate_view", None)
     candidate_evidence = getattr(cv, "candidate_evidence", None) if cv is not None else None
@@ -1212,6 +1215,18 @@ def _scenario_view(rec: Any, marks: dict[str, dict[str, Any]]) -> dict[str, Any]
             if hypothesis is not None else getattr(cv, "scenario_basis", None)
         ),
         "thesis_text": getattr(cv, "thesis_text", None) if cv is not None else None,
+        # DK-18 S9-e: 리더십 근거(S9-b ``LEADERSHIP_EVIDENCE``) — 후보의 ``engine_votes`` 중 등록된
+        # 횡단면 태그만 사람이 읽는 문장으로 옮긴다. **매트릭스 SSOT 가 문장을 소유**하고 여기서는
+        # 재작성·재판정을 하지 않는다(리터럴 복제 = 이원화). 긍정 근거는 이 시나리오의 2차 라벨
+        # (``entry_strategy``)을 뒷받침할 때만 나오고 부정 근거(caution)는 라벨과 무관하게 항상 나온다
+        # — 회피 사유를 진입 자세에 따라 감추면 그것이 곧 숨김이다(§3-O⑤). 반환은 문자열 리스트뿐이라
+        # 소비자가 이 값으로 수량·순위를 만들 수 없다(가중 0 을 계약으로 강제).
+        "leadership_evidence": list(
+            leadership_evidence(
+                getattr(cv, "engine_votes", ()) or (),
+                entry_strategy=rec.entry_strategy,
+            )
+        ),
         "activation_required": list(getattr(cv, "activation_required", ()) or ()),
         "confirmation_predicates": (
             [ref.predicate_id for ref in hypothesis.confirmation]

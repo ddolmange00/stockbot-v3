@@ -68,6 +68,123 @@ def test_offline_mirror_section_keys_match_producer(tmp_path):
     assert offline["intake_funnel"]["blank_reason"]
 
 
+#: 봇-off 미러가 producer 보다 **적게** 내는 하위키의 실측 baseline(HEAD 기준·DK-18 S9-e).
+#: 최상위 섹션만 보던 구 가드가 못 보던 자리다 — 지우지 않고 적어 두고(부채를 숨기지 않는다),
+#: 목록이 **늘어나면** red 로 만든다. 각 항목은 "봇-off 화면이 이 키를 못 읽는다"는 뜻이며,
+#: 소비자가 ``x||{}`` 로 접고 있어 당장 렌더는 깨지지 않지만 사유는 사라진다(§3-O②).
+#: 해소는 각 섹션 소유 슬라이스 소관이고, 여기서 줄어들면(=고치면) stale 로 잡혀 목록에서 빠진다.
+_KNOWN_MIRROR_SUBKEY_GAPS: dict[str, set[str]] = {
+    "system": {"runtime", "scan_supervision"},
+    "performance": {"capital_halt", "journal_health", "book_persist_health"},
+    "positions": {"trade_event_error"},
+    "scenarios": {"inactive", "inactive_count", "lane_blank_reasons"},
+    "auto": {"errors"},
+    "market_flows": {"source_contract", "computed_at_utc", "freshness"},
+    "analysis_jobs": {"errors"},
+    "company_analysis": {"errors"},
+    "instrument_workspaces": {"warnings"},
+    "chart_series": {"errors"},
+    "command_receipts": {"status", "count", "items", "errors"},
+    "market_briefs": {
+        "status", "session_date", "kinds", "non_trading_session", "non_trading_dates", "errors",
+    },
+    "sector_flow": {"status"},
+    "market_flow_analysis": {"price_date", "flow_date"},
+    "intake_funnel": {"scenario_attempts"},
+    "us_market": {
+        "schema_version", "market_data_at_utc", "futures_live", "index_live", "sectors_live",
+    },
+    "kr_index_live": {"status"},
+    "stock_ownership_radar": {"registration_error"},
+}
+
+#: producer 는 dict 를 내지만 미러는 **의도적으로** 다른 타입을 내는 자리.
+#: ``producer_roots`` = 미러 None(스냅샷이 없으면 "루트를 안다"고 위장하지 않는다 — SC-0 재발 가드).
+_MIRROR_NON_DICT_SECTIONS = {"producer_roots"}
+
+
+def _produced_snapshot(tmp_path):
+    from trade.infra import surface_export
+    from trade.shared.utils.env_loader import Settings
+
+    settings = Settings(
+        {
+            "TRADE_MODE": "shadow",
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_LEDGER_DIR": str(tmp_path / "logs"),
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "SCAN_MARKET": "KR",
+        },
+        source="test",
+    )
+    return surface_export.build_surface_snapshot(settings, allow_network_enrichment=False)
+
+
+def test_offline_mirror_subkeys_match_producer(tmp_path):
+    """§6 mirror drift **하위키** 락(DK-18 S9-e).
+
+    구 가드는 최상위 섹션만 봐서, 생산자가 섹션 **안에** 새 키를 실어도(S9-c 의 ``grade_vocab``·
+    ``grade_note``·``screener_receipts``) 통과했다 — 봇-off 화면은 그 자리를 영원히 못 읽는데도
+    테스트는 green 이었다. 여기서는 섹션마다 하위키 집합을 대조하고, 이미 벌어져 있던 자리만
+    :data:`_KNOWN_MIRROR_SUBKEY_GAPS` 로 명시한다(새 드리프트 = red · 목록이 낡으면 = red).
+    """
+    produced = _produced_snapshot(tmp_path)
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+
+    new_gaps: dict[str, list[str]] = {}
+    stale: dict[str, list[str]] = {}
+    for key, produced_section in produced.items():
+        if not isinstance(produced_section, dict):
+            continue
+        mirror_section = offline.get(key)
+        if not isinstance(mirror_section, dict):
+            assert key in _MIRROR_NON_DICT_SECTIONS, (
+                f"offline 미러의 '{key}' 가 dict 가 아니다(형상 발산): {type(mirror_section).__name__}"
+            )
+            continue
+        gap = set(produced_section) - set(mirror_section)
+        allowed = _KNOWN_MIRROR_SUBKEY_GAPS.get(key, set())
+        if gap - allowed:
+            new_gaps[key] = sorted(gap - allowed)
+        if allowed - gap:
+            stale[key] = sorted(allowed - gap)
+    assert not new_gaps, f"봇-off 미러가 producer 하위키를 새로 놓쳤다(§6 mirror drift): {new_gaps}"
+    assert not stale, f"baseline 이 낡았다 — 이 키들은 이미 미러에 있다(목록에서 제거): {stale}"
+
+
+def test_offline_mirror_carries_the_candidate_grade_and_receipt_subkeys(tmp_path):
+    """DK-18 S9-c 신설 키가 봇-off 미러에도 **사유와 함께** 선다(S9-e 수리 지점의 직접 락).
+
+    빈 목록·None 은 "어휘를 재현하지 않는다"는 뜻이고, 사유 문자열은 왜 셀 수 없었는지를 말한다 —
+    키 자체가 없어서 화면이 ``undefined`` 를 보는 상태와 구분된다.
+    """
+    candidates = SurfaceReader(tmp_path / "nope.json").state()["candidates"]
+
+    assert candidates["grade_vocab"] == [] and candidates["grade_note"] is None
+    receipts = candidates["screener_receipts"]
+    assert receipts["status"] == "UNSUPPORTED" and receipts["rows"] == []
+    assert receipts["blank_reason"]
+    assert candidates["scan_evidence_status"] == "UNSUPPORTED"
+    assert candidates["market_context"]["blank_reason"] and candidates["news_digest"] == []
+
+
+def test_offline_mirror_subkey_guard_is_not_vacuous(tmp_path, monkeypatch):
+    """가드 자기검증(뮤테이션): 생산자가 후보 섹션에 키를 하나 더 실으면 위 락이 red 가 된다."""
+    import pytest
+    from trade.infra import surface_export
+
+    original = surface_export.build_candidates_section
+
+    def _extra(*args, **kwargs):
+        section = original(*args, **kwargs)
+        section["grade_vocab_v2"] = []
+        return section
+
+    monkeypatch.setattr(surface_export, "build_candidates_section", _extra)
+    with pytest.raises(AssertionError, match="grade_vocab_v2"):
+        test_offline_mirror_subkeys_match_producer(tmp_path)
+
+
 def test_offline_mirror_keeps_both_scorecard_lanes(tmp_path):
     """producer(build_signal_scorecard_section)는 정책 레인과 LLM 가산 레인을 **항상 나란히** 낸다.
 

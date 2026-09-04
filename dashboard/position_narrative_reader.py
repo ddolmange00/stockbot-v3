@@ -23,6 +23,10 @@ D1 인자             이 글루가 먹이는 값
 서술 커버리지(``rows[].coverage`` = 실데이터로 채워진 섹션 수 / 6)는 **조립기가 세어 payload 에
 담아 준다**(D1 ``PositionNarrative.coverage``) — 이 글루도 데스크도 다시 세지 않는다(같은 값을 두
 경로로 계산하면 화면 안에서 갈린다). 여기서는 그 payload 를 그대로 실어 보내기만 한다.
+포트폴리오 카드의 서술 커버리지 분자(``portfolio_reader`` ``narrative_health``)도 같은 값을 쓴다 —
+:func:`kr_narrative_coverage` 가 이 모듈의 조립 경로(:func:`append_narrative_row`)를 그대로 태우고
+``coverage`` 만 센다(S9-e). 포트폴리오 판독기는 core 리뷰의 **소유자**라 리뷰 행을 인자로 넘겨 준다:
+거기서 이 클래스를 부르면 ``review_fn`` → ``portfolio.state()`` → 다시 서술로 도는 재귀가 된다.
 
 권한 = ``ADVISORY_ONLY``. 이 모듈은 주문·편입·요청을 만들지 않고 파일을 쓰지 않는다.
 """
@@ -183,6 +187,124 @@ def _detail_status(row: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     return detail, status
 
 
+def append_narrative_row(
+    rows: list[dict[str, Any]],
+    skipped: list[dict[str, Any]],
+    row: dict[str, Any],
+    *,
+    market: str,
+    row_source: str,
+    candidates: dict[str, list[dict[str, Any]]],
+    review_rows: dict[str, dict[str, Any]],
+    review_status: str,
+    review_blank: str | None,
+) -> None:
+    """보유행 1건 → 서술 payload 를 ``rows`` 에(조립 거부는 사유와 함께 ``skipped`` 에).
+
+    ``PositionNarrativeReader.state`` 와 :func:`kr_narrative_coverage` 가 **같은 이 함수**를 쓴다 —
+    후보 identity 게이트·조립기 호출·거부 처리가 한 자리에 있어야 두 소비자가 다른 서술을 보지
+    않는다(§7-8③ 소스 이원화 금지). 순수 함수(파일·네트워크·쓰기 0)다.
+    """
+    symbol = _str(row.get("symbol"))
+    detail, detail_status = _detail_status(row)
+    candidate, candidate_receipt = _match_candidate(row, candidates, market=market)
+    core_review = review_rows.get(symbol or "")
+    row_review_status = (
+        REVIEW_MATCHED if core_review is not None
+        else review_status if review_status != REVIEW_MATCHED else REVIEW_NO_ROW
+    )
+    try:
+        narrative = build_position_narrative(
+            row, detail, candidate, core_review, market=market,
+        )
+    except PositionNarrativeError as exc:
+        # 조립 거부는 **숨기지 않는다** — D1 의 날조 가드가 걸렸다는 사실 자체가 화면에 남아야
+        # 한다(빈 행으로 조용히 사라지면 다음 세션이 "서술이 없는 포지션"으로 오독한다).
+        skipped.append({
+            "position_id": _str(row.get("trade_id")),
+            "symbol": symbol,
+            "market": market,
+            "row_source": row_source,
+            "reason": f"서술 조립 거부({type(exc).__name__}): {exc}"[:300],
+        })
+        return
+    payload = narrative.to_dict()
+    payload["name"] = _str(row.get("name")) or symbol
+    payload["ownership"] = _str(row.get("ownership"))
+    payload["inputs"] = {
+        "row_source": row_source,
+        "detail_status": detail_status,
+        "candidate_match": candidate_receipt,
+        "core_review": {
+            "status": row_review_status,
+            "blank_reason": (
+                review_blank if row_review_status == REVIEW_UNAVAILABLE else None
+            ),
+        },
+    }
+    rows.append(payload)
+
+
+#: 커버리지 분자의 근거 축(포트폴리오 카드가 인용한다). 분자 판정은 조립기 계약을 그대로 쓴다 —
+#: ``PositionNarrative.coverage()`` 의 ``filled``(=VALID 섹션 수)와 ``filled_sections`` 뿐이다.
+COVERAGE_BASIS = "POSITION_NARRATIVE_VALID_SECTIONS"
+
+
+def kr_narrative_coverage(
+    snapshot: dict[str, Any], review_rows: dict[str, dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """국장 보유행의 서술 커버리지 분자(=VALID 섹션을 가진 포지션 수). 재계산·재판정 0.
+
+    ``/api/position_narrative`` 와 **같은 조립 경로**(:func:`append_narrative_row`)를 태우고, 세는
+    것은 조립기가 이미 payload 에 담아 준 ``coverage`` 뿐이다 — 포트폴리오 카드가 자기 규칙으로
+    "서술이 있다"를 다시 판정하면 같은 보유가 두 화면에서 다르게 세어진다(§7-8③).
+
+    ``review_rows`` = 호출자가 이미 해소한 core 리뷰 행 색인(종목→행). 없으면 붙이지 않고 그 사실이
+    행별 ``inputs.core_review`` 에 남는다 — 리뷰를 다시 읽지 않는다(재귀 호출 차단: 포트폴리오
+    판독기가 리뷰의 소유자다).
+
+    반환: ``denominator``(국장 보유행 수) · ``narrative_covered``(VALID 섹션 ≥1) ·
+    ``entry_rationale_covered``(ENTRY_RATIONALE 섹션이 VALID) · ``rejected``(조립 거부 건수) ·
+    ``blank_reason``(분모 0 사유 — 0/0 을 0% 로 강등하지 않는다).
+    """
+    kr_rows = _rows(snapshot.get("positions"), "rows") if isinstance(snapshot, dict) else []
+    rows: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    index = _index_candidates(snapshot) if isinstance(snapshot, dict) else {}
+    review_rows = review_rows or {}
+    for row in kr_rows:
+        append_narrative_row(
+            rows, skipped, row, market="KR", row_source=ROW_SOURCE_KR,
+            candidates=index, review_rows=review_rows,
+            review_status=REVIEW_MATCHED if review_rows else REVIEW_NO_ROW,
+            review_blank=None,
+        )
+    covered = 0
+    entry_covered = 0
+    for payload in rows:
+        coverage = payload.get("coverage")
+        if not isinstance(coverage, dict):
+            continue
+        filled = coverage.get("filled")
+        if isinstance(filled, int) and filled > 0:
+            covered += 1
+        sections = coverage.get("filled_sections")
+        if isinstance(sections, list) and "ENTRY_RATIONALE" in sections:
+            entry_covered += 1
+    return {
+        "basis": COVERAGE_BASIS,
+        "denominator": len(kr_rows),
+        "assembled": len(rows),
+        "rejected": len(skipped),
+        "narrative_covered": covered,
+        "entry_rationale_covered": entry_covered,
+        "blank_reason": (
+            None if kr_rows
+            else "국장 봇 섀도우 보유 0건 — 분모가 0 이라 커버리지 비율을 내지 않습니다."
+        ),
+    }
+
+
 class PositionNarrativeReader:
     """보유 포지션 → ``position_narrative.v1`` payload 목록(read-only·주문 능력 0).
 
@@ -224,14 +346,14 @@ class PositionNarrativeReader:
         rows: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
         for row in kr_rows:
-            self._append(
+            append_narrative_row(
                 rows, skipped, row, market="KR", row_source=ROW_SOURCE_KR,
                 candidates=candidates, review_rows=review_rows,
                 review_status=review_status, review_blank=review_blank,
             )
         us_state, us_blank = self._us_state()
         for row in _rows(us_state, "open_positions"):
-            self._append(
+            append_narrative_row(
                 rows, skipped, row, market="US", row_source=ROW_SOURCE_US_MAIN,
                 candidates=candidates, review_rows={},
                 review_status=REVIEW_NO_ROW, review_blank=None,
@@ -245,7 +367,7 @@ class PositionNarrativeReader:
                     # 보고 lane 을 COMPARISON_ARM 으로 잠그며, 본장부 표와 절대 합산되지 않는다.
                     row = dict(raw)
                     row["comparison_arm"] = arm
-                    self._append(
+                    append_narrative_row(
                         rows, skipped, row, market="US",
                         row_source=ROW_SOURCE_US_ARM.replace("<arm>", str(arm)),
                         candidates=candidates, review_rows={},
@@ -288,58 +410,6 @@ class PositionNarrativeReader:
         }
 
     # ------------------------------------------------------------------ internals
-    def _append(
-        self,
-        rows: list[dict[str, Any]],
-        skipped: list[dict[str, Any]],
-        row: dict[str, Any],
-        *,
-        market: str,
-        row_source: str,
-        candidates: dict[str, list[dict[str, Any]]],
-        review_rows: dict[str, dict[str, Any]],
-        review_status: str,
-        review_blank: str | None,
-    ) -> None:
-        symbol = _str(row.get("symbol"))
-        detail, detail_status = _detail_status(row)
-        candidate, candidate_receipt = _match_candidate(row, candidates, market=market)
-        core_review = review_rows.get(symbol or "")
-        row_review_status = (
-            REVIEW_MATCHED if core_review is not None
-            else review_status if review_status != REVIEW_MATCHED else REVIEW_NO_ROW
-        )
-        try:
-            narrative = build_position_narrative(
-                row, detail, candidate, core_review, market=market,
-            )
-        except PositionNarrativeError as exc:
-            # 조립 거부는 **숨기지 않는다** — D1 의 날조 가드가 걸렸다는 사실 자체가 화면에 남아야
-            # 한다(빈 행으로 조용히 사라지면 다음 세션이 "서술이 없는 포지션"으로 오독한다).
-            skipped.append({
-                "position_id": _str(row.get("trade_id")),
-                "symbol": symbol,
-                "market": market,
-                "row_source": row_source,
-                "reason": f"서술 조립 거부({type(exc).__name__}): {exc}"[:300],
-            })
-            return
-        payload = narrative.to_dict()
-        payload["name"] = _str(row.get("name")) or symbol
-        payload["ownership"] = _str(row.get("ownership"))
-        payload["inputs"] = {
-            "row_source": row_source,
-            "detail_status": detail_status,
-            "candidate_match": candidate_receipt,
-            "core_review": {
-                "status": row_review_status,
-                "blank_reason": (
-                    review_blank if row_review_status == REVIEW_UNAVAILABLE else None
-                ),
-            },
-        }
-        rows.append(payload)
-
     def _review_index(
         self, needed: bool
     ) -> tuple[dict[str, dict[str, Any]], str, str | None]:
@@ -415,6 +485,9 @@ class PositionNarrativeReader:
 
 __all__ = [
     "AUTHORITY",
+    "COVERAGE_BASIS",
     "POSITION_NARRATIVE_API_SCHEMA",
     "PositionNarrativeReader",
+    "append_narrative_row",
+    "kr_narrative_coverage",
 ]

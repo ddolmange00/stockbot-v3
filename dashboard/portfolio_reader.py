@@ -159,6 +159,7 @@ from trade.shared.paths import (
 )
 from trade.shared.utils.atomic_json import JsonStateRead, read_json_state
 
+from dashboard.position_narrative_reader import kr_narrative_coverage
 from dashboard.regime_plan_reader import RegimePlanReader
 
 PORTFOLIO_SCHEMA = "portfolio_dashboard.v1"
@@ -385,22 +386,23 @@ SLEEVE_FACT_SOURCE_ROOTS: frozenset[str] = frozenset({
 })
 _SLEEVE_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 
-# 측정 사전 등록(값은 아직 없다). 서술 커버리지는 포지션 서술(D1)이 표면에 투영된 뒤에야 분자를
-# 셀 수 있다 — 0 으로 적으면 "서술이 없다"와 "셀 수 없다"가 구분되지 않는다.
+# 서술 커버리지 2축(DK-18 S9-e 로 분자 배선 완료). 분자는 **포지션 서술 조립기가 낸 값**만 쓴다
+# (``dashboard.position_narrative_reader.kr_narrative_coverage`` → ``PositionNarrative.coverage()``) —
+# 여기서 "서술이 있다"를 다시 판정하면 같은 보유가 /api/position_narrative 와 이 카드에서 다르게
+# 세어진다(§7-8③). 분모 0(보유 없음)은 0% 가 아니라 사유 문자열이다(원칙 D).
+#: 분자별 (정의, 커버리지 payload 의 분자 키).
 SLEEVE_NARRATIVE_METRICS: dict[str, dict[str, str]] = {
     "narrative_coverage": {
-        "definition": "서술 문장을 가진 보유 포지션 수 ÷ 전체 보유 포지션 수",
-        "blank_reason": (
-            "포지션 서술(position_narrative.v1)은 /api/position_narrative 로 투영되지만(A6/D4) 이 "
-            "portfolio payload 에는 실리지 않아 분자를 여기서 셀 수 없습니다 — 커버리지 산출은 후속."
+        "definition": (
+            "VALID 섹션이 1개 이상인 국장 보유 포지션 수 ÷ 국장 보유 포지션 수"
         ),
+        "numerator_key": "narrative_covered",
     },
     "entry_rationale_coverage": {
-        "definition": "ENTRY_RATIONALE 섹션이 VALID 인 포지션 수 ÷ 전체 보유 포지션 수",
-        "blank_reason": (
-            "진입 논지 축(thesis_text·시나리오 pin)이 표면 보유행 화이트리스트에 아직 없어 "
-            "섹션 health 를 셀 수 없습니다."
+        "definition": (
+            "ENTRY_RATIONALE 섹션이 VALID 인 국장 보유 포지션 수 ÷ 국장 보유 포지션 수"
         ),
+        "numerator_key": "entry_rationale_covered",
     },
 }
 
@@ -1140,6 +1142,18 @@ class PortfolioReader:
         concentration_block = self._concentration(
             snapshot, latest, holdings, snapshot_rows, snapshot_meta,
         )
+        review_block = self._review(
+            targets_read, core_block, core, marks, snapshot_meta, ledger_error,
+            latest_screen, now=datetime.now(UTC),
+        )
+        # DK-18 S9-e: 서술 커버리지 분자. **리뷰 블록을 먼저 만들고 그 행을 그대로 넘긴다** —
+        # 서술 판독기(PositionNarrativeReader)는 리뷰를 콜백으로 되받으므로 여기서 그 판독기를
+        # 부르면 portfolio.state() ↔ 서술 판독기가 서로를 부르는 무한 재귀가 된다(app.py 배선).
+        # 그래서 같은 조립 경로(append_narrative_row)를 **인자 주입 형태로** 재사용한다.
+        sleeve_plan_block["narrative_health"] = _sleeve_narrative_health(
+            sleeve_plan_block["actual_basis"]["position_count"],
+            kr_narrative_coverage(snapshot, _review_index(review_block)),
+        )
         return {
             "schema": PORTFOLIO_SCHEMA,
             "mode": latest.mode if latest is not None and latest.mode else self._mode,
@@ -1172,10 +1186,7 @@ class PortfolioReader:
             "core": core_block,
             # KP-5c 편입 근거 대비 성과 리뷰 · KP-5d 시드 충전 조언. 둘 다 위 블록이 이미 해소한
             # 값만 소비한다(스크린 순위는 위에서 한 번 읽어 주입 — 신규 네트워크 호출 0).
-            "review": self._review(
-                targets_read, core_block, core, marks, snapshot_meta, ledger_error,
-                latest_screen, now=datetime.now(UTC),
-            ),
+            "review": review_block,
             "seed_advice": _seed_advice(
                 drift_block, holdings, core_block, sleeve_plan_block,
             ),
@@ -2784,7 +2795,9 @@ def _sleeve_plan(
         "authority": SLEEVE_NARRATIVE_AUTHORITY,
     }
     block["narrative"] = _sleeve_narrative(block)
-    block["narrative_health"] = _sleeve_narrative_health(mix["position_count"])
+    # ``narrative_health`` 는 **호출자가** core 리뷰를 만든 뒤에 채운다(:meth:`PortfolioReader._payload`)
+    # — 분자가 포지션 서술 조립 결과이고 그 조립이 리뷰 행을 입력으로 받기 때문이다. 여기서는
+    # 키 자리를 미리 세워 두지 않는다(빈 dict 를 남기면 화면이 "0% 커버리지"로 읽는다).
     return block
 
 
@@ -2981,24 +2994,62 @@ def _sleeve_narrative(block: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _sleeve_narrative_health(position_count: int) -> dict[str, Any]:
-    """서술 커버리지 **측정 사전 등록**(값은 아직 없다 — 분자를 셀 수 없다).
+def _review_index(review_block: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """core 리뷰 블록 → 종목별 행 색인. 서술 조립기가 편입 계획 축을 붙일 때 쓰는 입력이며,
+    :class:`~dashboard.position_narrative_reader.PositionNarrativeReader` 의 ``_review_index`` 와
+    같은 규약(종목 문자열 키)이다 — 리뷰를 다시 읽지 않고 이미 만든 블록만 인덱싱한다."""
+    rows = (review_block or {}).get("rows")
+    if not isinstance(rows, list):
+        return {}
+    return {
+        row["symbol"]: row
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("symbol"), str) and row["symbol"]
+    }
 
-    측정 계약을 결과보다 먼저 박아 두는 것은 A5(슬리브 성과)·DK-17(국면 판정) 원장과 같은 관례다.
-    0 으로 적지 않는 이유: "서술이 하나도 없다"와 "셀 수 없다"는 다른 상태다(원칙 D).
+
+def _sleeve_narrative_health(
+    position_count: int, coverage: dict[str, Any]
+) -> dict[str, Any]:
+    """서술 커버리지 2축(DK-18 S9-e — 분자 배선 완료).
+
+    분자·분모는 전부 :func:`kr_narrative_coverage` 가 낸 값이고 여기서는 비율만 만든다(재판정 0).
+    분모 0 이면 값은 ``None`` + 사유다 — 0/0 을 0% 로 적으면 "서술이 하나도 없다"로 읽힌다(원칙 D).
+    조립이 거부된 포지션(``rejected``)은 분모에 남고 분자에서 빠진다(숨김 0).
     """
+    denominator = coverage.get("denominator")
+    denominator = denominator if isinstance(denominator, int) else 0
+    blank = coverage.get("blank_reason")
+    metrics: dict[str, Any] = {}
+    for name, spec in SLEEVE_NARRATIVE_METRICS.items():
+        numerator = coverage.get(spec["numerator_key"])
+        numerator = numerator if isinstance(numerator, int) else None
+        usable = denominator > 0 and numerator is not None
+        metrics[name] = {
+            "value": round(numerator / denominator * 100.0, 1) if usable else None,
+            "unit": "%",
+            "numerator": numerator if usable else None,
+            "denominator": denominator if usable else None,
+            "definition": spec["definition"],
+            "blank_reason": None if usable else (
+                blank or "서술 커버리지 분자를 세지 못했습니다(조립 payload 결손)."
+            ),
+        }
     return {
         "denominator_position_count": position_count,
-        "metrics": {
-            name: {
-                "value": None, "unit": "%",
-                "definition": spec["definition"], "blank_reason": spec["blank_reason"],
-            }
-            for name, spec in SLEEVE_NARRATIVE_METRICS.items()
-        },
+        "basis": coverage.get("basis"),
+        "assembled_count": coverage.get("assembled"),
+        "rejected_count": coverage.get("rejected"),
+        "metrics": metrics,
+        # 분모가 두 경로에서 갈리면(표면 보유행 vs 서술 조립 대상) 숫자를 그대로 두고 사실만 남긴다.
+        "denominator_divergence": (
+            None if denominator == position_count
+            else f"슬리브 표 보유행 {position_count}건 vs 서술 조립 대상 {denominator}건"
+        ),
         "note": (
-            "사전 등록만 — 분모(보유 포지션 수)는 지금도 세지만 분자(서술을 가진 포지션)는 "
-            "포지션 서술이 표면에 투영된 뒤에 셉니다."
+            "분자는 포지션 서술(position_narrative.v1)의 VALID 섹션에서 나옵니다 — 같은 값을 "
+            "/api/position_narrative 가 행마다 보여 주며 이 카드가 다시 판정하지 않습니다. "
+            "국장 보유행만 셉니다(미장은 별도 장부)."
         ),
     }
 

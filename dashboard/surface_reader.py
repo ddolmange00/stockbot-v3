@@ -128,6 +128,11 @@ def _broken_section(err: str) -> dict[str, Any]:
 def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> dict[str, Any]:
     """스냅샷 부재/손상 시의 표면(각 섹션이 자체 blank_reason 또는 error 로 사유를 갖는다)."""
     section = _broken_section(error) if error else _offline_section(reason)
+    # 섹션 **하위** 블록(자체 blank_reason 을 갖는 것들)이 쓸 사유. 섹션 사유를 그대로 물려주지 않고
+    # 한 문장으로 합쳐 둔다 — 하위 블록이 사유 없이 비면 화면은 "셀 게 없었다"와 "읽을 파일이
+    # 없었다"를 구분하지 못한다(§3-O⑤).
+    subsection_reason = error or reason or "표면 스냅샷 없음."
+
     snap: dict[str, Any] = {
         "schema_version": SURFACE_DASHBOARD_SCHEMA,
         "snapshot_id": None,
@@ -197,7 +202,37 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "count": 0,
             "top": [],
             "items": [],
+            # 어휘(검색식·등급)는 **생산자 계약이 소유**한다. 미러는 그 어휘를 재현하지 않고 빈
+            # 목록으로 둔다 — 여기서 리터럴을 복제하면 계약이 바뀔 때 봇-off 화면만 옛 어휘를 말한다.
+            # 화면은 0건 후보에서 칩 대신 섹션 blank_reason 을 렌더한다(renderScan 의 빈 분기).
             "strategy_vocab": [],
+            # DK-18 S9-e: S9-c 가 신설한 등급·영수증 하위키를 미러에도 세운다(§6 mirror drift).
+            # 키가 아예 없으면 화면은 "등급 축이 없는 옛 스냅샷"과 "봇-off"를 구분하지 못한다.
+            "grade_vocab": [],
+            "grade_note": None,
+            "screener_receipts": {
+                "status": "UNSUPPORTED",
+                "rows": [],
+                "scanned_count": 0,
+                "death_tag_count": 0,
+                "unknown_tags": [],
+                "blank_reason": subsection_reason,
+            },
+            # 스캔 깔때기·오늘의 판·뉴스 다이제스트도 생산자 형상 그대로 자리를 만든다(값은 없음).
+            "scan_run_evidence": None,
+            "scan_evidence_status": "UNSUPPORTED",
+            "scan_evidence_error": None,
+            "market_context": {
+                "market_regime": None,
+                "asof_session": None,
+                "computed_at_utc": None,
+                "data_sources": {},
+                "kospi": None,
+                "kosdaq": None,
+                "source": None,
+                "blank_reason": subsection_reason,
+            },
+            "news_digest": [],
             "trading_date": None,
             "scan_mode": None,
             "expires_at": None,

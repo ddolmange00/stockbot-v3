@@ -6045,19 +6045,63 @@ class TestPortfolioSleevePlanGap:
         assert sleeve_plan["narrative"]["blank_reason"]
         assert "목표 배치는" in " ".join(sleeve_plan["narrative"]["sentences"])
 
-    def test_the_narrative_health_registers_coverage_metrics_without_faking_values(
+    def test_the_narrative_coverage_numerator_comes_from_the_position_narrative(
         self, dirs, snapshot_path, curve_path,
     ):
+        """DK-18 S9-e: 분자는 **포지션 서술 조립기**(VALID 섹션)에서 나오고 화면이 다시 세지 않는다.
+
+        같은 스냅샷을 ``/api/position_narrative`` 로도 읽어 두 표면의 분자가 **행 단위로 같은지**
+        대조한다 — 한쪽이 자기 규칙으로 "서술이 있다"를 판정하면 여기서 갈린다(§7-8③).
+        """
         self._write_plan(curve_path)
         self._held(dirs, snapshot_path, curve_path)
 
-        health = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]["narrative_health"]
+        client = self._client(dirs, snapshot_path, curve_path)
+        health = client.get("/api/portfolio").json()["sleeve_plan"]["narrative_health"]
+        narrative_rows = client.get("/api/position_narrative").json()["rows"]
+
+        expected_covered = sum(
+            1 for row in narrative_rows if row["coverage"]["filled"] > 0
+        )
+        expected_entry = sum(
+            1 for row in narrative_rows
+            if "ENTRY_RATIONALE" in row["coverage"]["filled_sections"]
+        )
+        assert len(narrative_rows) == 2 and expected_covered == 2
 
         assert health["denominator_position_count"] == 2
+        assert health["basis"] == "POSITION_NARRATIVE_VALID_SECTIONS"
+        assert health["assembled_count"] == 2 and health["rejected_count"] == 0
+        assert health["denominator_divergence"] is None
+        metrics = health["metrics"]
+        assert metrics["narrative_coverage"]["numerator"] == expected_covered
+        assert metrics["narrative_coverage"]["denominator"] == 2
+        assert metrics["narrative_coverage"]["value"] == pytest.approx(
+            expected_covered / 2 * 100.0
+        )
+        assert metrics["entry_rationale_coverage"]["numerator"] == expected_entry
+        assert metrics["entry_rationale_coverage"]["value"] == pytest.approx(
+            expected_entry / 2 * 100.0
+        )
+        for name in ("narrative_coverage", "entry_rationale_coverage"):
+            assert metrics[name]["definition"] and metrics[name]["unit"] == "%"
+            assert metrics[name]["blank_reason"] is None
+
+    def test_the_narrative_coverage_is_blank_not_zero_when_nothing_is_held(
+        self, dirs, snapshot_path, curve_path,
+    ):
+        """분모 0(보유 없음)은 0% 가 아니라 사유다 — 0% 는 "서술을 하나도 못 만들었다"는 뜻이다."""
+        self._write_plan(curve_path)
+        self._write_curve(curve_path, weights=[], open_value=0.0)
+        self._write_snapshot(snapshot_path)
+
+        health = self._body(dirs, snapshot_path, curve_path)["sleeve_plan"]["narrative_health"]
+
+        assert health["denominator_position_count"] == 0
         for name in ("narrative_coverage", "entry_rationale_coverage"):
             assert health["metrics"][name]["value"] is None      # 0 이 아니라 None
-            assert health["metrics"][name]["blank_reason"]
-            assert health["metrics"][name]["definition"]
+            assert health["metrics"][name]["numerator"] is None
+            assert "0건" in health["metrics"][name]["blank_reason"]
 
 
 class TestCoreScreenRoute:

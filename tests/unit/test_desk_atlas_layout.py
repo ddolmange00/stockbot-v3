@@ -310,7 +310,9 @@ process.stdout.write(JSON.stringify(out));
             _fn(name)
             for name in (
                 "candPlaybooks", "candScanStrategies", "candTypes",
-                "candGrade", "candGradeReason", "candMatchesScanFilter",
+                # S9-e: 등급 칸은 브리핑 요약 카드와 같은 helper 를 쓴다(문구 이원화 제거).
+                "candGrade", "candGradeReason", "candGradeIndex", "candGradeSource",
+                "candGradeTitle", "candGradeCell", "candMatchesScanFilter",
                 "scanChip", "scanChipVocab", "scanChipGroup", "screenerReceiptsHtml",
                 "scanFilterChips", "candRowsHtml", "funnelCard",
             )
@@ -447,7 +449,9 @@ function fmtPx(v){ return v==null?'—':String(v); }
             _js_fn(name)
             for name in (
                 "candPlaybooks", "candScanStrategies", "candTypes",
-                "candGrade", "candGradeReason", "candMatchesScanFilter",
+                # S9-e: 등급 칸은 브리핑 요약 카드와 같은 helper 를 쓴다(문구 이원화 제거).
+                "candGrade", "candGradeReason", "candGradeIndex", "candGradeSource",
+                "candGradeTitle", "candGradeCell", "candMatchesScanFilter",
                 "scanChip", "scanChipVocab", "scanChipGroup", "screenerReceiptsHtml",
                 "scanFilterChips", "candRowsHtml",
             )
@@ -485,6 +489,178 @@ function fmtPx(v){ return v==null?'—':String(v); }
 def prettyish(token: str) -> str:
     """desk 의 ``prettyToken`` 스텁과 같은 변환(밑줄→공백)."""
     return token.replace("_", " ")
+
+
+def test_scenario_leadership_evidence_renders_from_the_producer_payload(tmp_path) -> None:
+    """DK-18 S9-e: 리더십 근거가 **생산자 산출물 그대로** 큐 표·시나리오 카드에 놓인다.
+
+    입력은 손으로 짠 dict 가 아니라 ``surface_export.build_scenarios_section`` 산출이다 — 생산자가
+    ``leadership_evidence`` 키 이름을 바꾸면 여기서 깨진다(뮤테이션 락). 검증 축: ①문장은 매트릭스
+    SSOT 것과 **글자 그대로** 같다(화면 재작성 0) ②큐 표는 첫 근거 머리말 + 나머지 개수로 줄이되
+    전문을 title 로 보존한다(숨김 0) ③키가 없는 구 스냅샷은 빈 줄이 아니라 사유 문자열이다.
+    """
+    from trade.entry.scenario_queue import Archetype, ScenarioRecord
+    from trade.infra import surface_export
+    from trade.shared.contracts.candidate_schema import (
+        CandidateItem,
+        EngineFamilyScores,
+        KeyLevels,
+    )
+    from trade.strategy.matrix import LEADERSHIP_EVIDENCE
+    from trade.strategy.signals.enrich.momentum import (
+        TAG_COUNTER_TREND_LAGGARD,
+        TAG_COUNTER_TREND_LEADER,
+    )
+
+    view = CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("SWING_TREND",),
+        engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
+        key_levels=KeyLevels(), activation_required=(), risk_flags=(),
+        engine_votes=(TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD),
+    )
+    record = ScenarioRecord(
+        symbol="005930", playbook="value_pullback_buy", archetype=Archetype.PULLBACK,
+        entry1=100.0, entry2=95.0, stop=90.0, target=120.0, zone_lo=99.0, zone_hi=105.0,
+        style="SWING", scan_strategy="SCREENER_SWING_QUALITY", entry_strategy="SUPPORT_WAIT",
+        candidate_view=view,
+    )
+    section = surface_export.build_scenarios_section([record], [])
+    row = section["watching"][0]
+    expected = [
+        LEADERSHIP_EVIDENCE[TAG_COUNTER_TREND_LEADER].line(),
+        LEADERSHIP_EVIDENCE[TAG_COUNTER_TREND_LAGGARD].line(),
+    ]
+    assert row["leadership_evidence"] == expected
+
+    legacy = dict(row)
+    legacy.pop("leadership_evidence")
+    case = (
+        "const R=" + json.dumps(row, ensure_ascii=False) + ";\n"
+        "const OLD=" + json.dumps(legacy, ensure_ascii=False) + ";\n"
+        "process.stdout.write(scenarioLeadershipCell(R)+'\\n@@@\\n'"
+        "+scenarioLeadershipHtml(R)+'\\n@@@\\n'"
+        "+scenarioLeadershipCell(OLD)+'\\n@@@\\n'+scenarioLeadershipHtml(OLD));\n"
+    )
+    out = _node_run(
+        tmp_path, "desk_scenario_leadership_case",
+        _STUBS + _js_fn("scenarioLeadershipList") + _js_fn("scenarioLeadershipCell")
+        + _js_fn("scenarioLeadershipHtml") + case,
+    )
+    cell, card, old_cell, old_card = out.split("\n@@@\n")
+
+    # ① 카드는 매트릭스 문장을 글자 그대로 낸다(화면이 다시 쓰지 않는다).
+    for line in expected:
+        assert line in card
+    # ② 큐 표는 첫 근거 머리말만 놓되 전문은 title 에 남긴다(줄이는 것 ≠ 버리는 것).
+    assert expected[0].split(" — ")[0] in cell and "외 1" in cell
+    assert expected[1] in cell          # title 안에 나머지 근거 전문
+    # ③ 구 스냅샷(키 부재)은 빈 줄이 아니라 사유다.
+    assert "축 없음" in old_cell and "leadership_evidence" in old_cell
+    assert "구 스냅샷" in old_card
+
+
+def test_briefing_candidate_card_joins_the_grade_from_the_main_table(tmp_path) -> None:
+    """DK-18 S9-e: 요약 카드의 등급은 **본표(items) 조인**으로 온다(top 화이트리스트 무접촉).
+
+    ``top[]`` 계약은 tests/unit/test_surface_export.py 가 dict 동등으로 못 박고 있어 생산자에서
+    등급을 실을 수 없다. 그래서 화면이 심볼로 조인하고, 조인 실패(본표에 행 없음·같은 심볼 중복)는
+    **사유 문자열**로 남는다 — 등급 칸을 조용히 비우면 "등급이 없는 후보"로 오독된다.
+    """
+    from datetime import UTC, datetime
+
+    from trade.infra import surface_export
+
+    doc = {
+        "created_at_utc": "2026-09-04T00:30:00+00:00",
+        "candidates": [
+            {
+                "rank": 1, "symbol": "005930", "context_score": 82.0, "engine_votes": [],
+                "candidate_grade": {
+                    "grade": "A", "axes_hit": ["SCREENER_HIT"], "axes_missing": ["LEADERSHIP"],
+                    "basis": "UNMEASURED_PRIOR",
+                },
+            },
+            # 구 스키마(등급 산출 이전 파일) — 사유가 남아야 한다.
+            {"rank": 2, "symbol": "000660", "context_score": 70.0, "engine_votes": []},
+        ],
+    }
+    section = surface_export.build_candidates_section(
+        doc, "KR_INTRADAY_2026-09-04.json", now=datetime(2026, 9, 4, 1, tzinfo=UTC)
+    )
+    # 생산자 계약 재확인: 등급은 items 에만 있고 top 행에는 없다(조인이 필요한 이유).
+    assert "candidate_grade" not in section["top"][0]
+    assert section["items"][0]["candidate_grade"]["grade"] == "A"
+
+    case = (
+        "const S={candidates:" + json.dumps(section, ensure_ascii=False) + "};\n"
+        "const MISS={candidates:{top:[{symbol:'900000',context_score:1}],items:[],"
+        "count:1,trading_date:'2026-09-04'}};\n"
+        "process.stdout.write(atlasCandidateCard(S)+'\\n@@@\\n'+atlasCandidateCard(MISS));\n"
+    )
+    out = _node_run(
+        tmp_path, "desk_brief_candidate_grade_case",
+        _STUBS
+        + "function candName(it){ return it.name||null; }\n"
+        + "function fmtScore(v){ return fmtDec(v,1); }\n"
+        + "function prettyToken(t){ return String(t||'').replace(/_/g,' '); }\n"
+        + _js_fn("candGrade") + _js_fn("candGradeReason")
+        + _js_fn("candGradeIndex") + _js_fn("candGradeSource") + _js_fn("candGradeTitle")
+        + _js_fn("candGradeCell") + _js_fn("atlasCandidateCard") + case,
+    )
+    joined, missing = out.split("\n@@@\n")
+
+    assert "<th>등급</th>" in joined
+    assert 'class="tag lead"' in joined and ">A</span>" in joined
+    assert "UNMEASURED_PRIOR" in joined and "가중 0" in joined
+    # 구 스키마 후보는 "등급 없음" + 생산자 사유(조용히 비우지 않는다).
+    assert "등급 없음" in joined and "구 스키마" in joined
+    # 본표에 행이 없는 top 행도 사유를 남긴다(빈 칸 금지).
+    assert "본표(items)에 이 종목 행이 없어" in missing
+
+
+
+def test_narrative_coverage_renders_from_the_portfolio_payload(tmp_path) -> None:
+    """DK-18 S9-e: 서술 커버리지가 **portfolio payload 값 그대로** 슬리브 섹션에 렌더된다.
+
+    입력은 실 생산자(:func:`dashboard.portfolio_reader._sleeve_narrative_health`) 산출이라 키 이름이
+    바뀌면 여기서 깨진다. 축 두 개: ①분자·분모가 있으면 n/m 과 % 를 그대로 놓는다(화면 재계산 0)
+    ②분모 0 은 0% 가 아니라 사유 문자열이다(§3-O⑤ · 원칙 D).
+    """
+    from dashboard.portfolio_reader import _sleeve_narrative_health
+
+    held = _sleeve_narrative_health(2, {
+        "basis": "POSITION_NARRATIVE_VALID_SECTIONS", "denominator": 2, "assembled": 2,
+        "rejected": 1, "narrative_covered": 2, "entry_rationale_covered": 1,
+        "blank_reason": None,
+    })
+    empty = _sleeve_narrative_health(0, {
+        "basis": "POSITION_NARRATIVE_VALID_SECTIONS", "denominator": 0, "assembled": 0,
+        "rejected": 0, "narrative_covered": 0, "entry_rationale_covered": 0,
+        "blank_reason": "국장 봇 섀도우 보유 0건 — 분모가 0 이라 커버리지 비율을 내지 않습니다.",
+    })
+    assert held["metrics"]["narrative_coverage"]["value"] == 100.0
+    assert held["metrics"]["entry_rationale_coverage"]["value"] == 50.0
+    assert empty["metrics"]["narrative_coverage"]["value"] is None
+
+    case = (
+        "const HELD={narrative_health:" + json.dumps(held, ensure_ascii=False) + "};\n"
+        "const EMPTY={narrative_health:" + json.dumps(empty, ensure_ascii=False) + "};\n"
+        "process.stdout.write(rpSleeveCoverage(HELD)+'\\n@@@\\n'+rpSleeveCoverage(EMPTY)"
+        "+'\\n@@@\\n'+rpSleeveCoverage({}));\n"
+    )
+    out = _node_run(
+        tmp_path, "desk_narrative_coverage_case",
+        _STUBS + _js_fn("rpSleeveCoverage") + case,
+    )
+    filled, blank, absent = out.split("\n@@@\n")
+
+    assert "서술 있는 보유" in filled and "<b>2/2</b> (100.0%)" in filled
+    assert "진입 논지 있는 보유" in filled and "<b>1/2</b> (50.0%)" in filled
+    assert "서술 조립 거부 1건" in filled            # 거부는 분모에 남고 사유가 보인다
+    assert "0.0%" not in blank and "보유 0건" in blank   # 분모 0 = 0% 가 아니라 사유
+    assert absent == ""                              # payload 축 자체가 없으면 빈 칸(구 스냅샷)
+
 
 
 def test_briefing_uses_completed_session_and_does_not_clamp_house_view() -> None:
@@ -1193,7 +1369,8 @@ def test_regime_plan_card_renders_sleeve_targets_gap_and_discipline_in_node_vm(t
     rendered = _node_run(tmp_path, "desk_sleeve_section_case", _STUBS
         + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
         + _js_fn("rpRuleValue") + _js_fn("rpSleeveStrip") + _js_fn("rpSleeveGapTable")
-        + _js_fn("rpSplitBadge") + _js_fn("rpSleeveNarrative") + _js_fn("rpDisciplineTable")
+        + _js_fn("rpSplitBadge") + _js_fn("rpSleeveNarrative") + _js_fn("rpSleeveCoverage")
+        + _js_fn("rpDisciplineTable")
         + _js_fn("rpMarketScope") + _js_fn("rpSleeveSection") + case)
 
     by_sleeve = real["plan"]["targets"]["by_sleeve"]
@@ -1257,6 +1434,7 @@ def test_a_missing_regime_plan_still_shows_holdings_and_the_reason(tmp_path) -> 
         + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
         + _js_fn("rpRuleValue") + _js_fn("rpSleeveStrip")
         + _js_fn("rpSleeveGapTable") + _js_fn("rpSplitBadge") + _js_fn("rpSleeveNarrative")
+        + _js_fn("rpSleeveCoverage")
         + _js_fn("rpDisciplineTable") + _js_fn("rpMarketScope") + _js_fn("rpSleeveSection")
         + case)
 

@@ -1261,6 +1261,72 @@ def test_scenario_surface_projects_pinned_candidate_bar_revision():
     assert sec["watching"][0]["bar_revision"] == "bars_exact"
 
 
+# ── DK-18 S9-e: 리더십 근거(S9-b) 시나리오 뷰 투영 ──────────────────────────────────
+def _votes_view(*votes: str) -> CandidateItem:
+    return dataclasses.replace(_view("005930"), engine_votes=tuple(votes))
+
+
+def test_scenario_view_projects_leadership_evidence_from_the_matrix_ssot():
+    """근거 문장은 **매트릭스가 소유**하고 표면은 그대로 옮긴다(리터럴 재작성 0)."""
+    from trade.strategy.matrix import LEADERSHIP_EVIDENCE
+    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+
+    sec = surface_export.build_scenarios_section(
+        [_scenario(candidate_view=_votes_view(TAG_COUNTER_TREND_LEADER))], []
+    )
+
+    # SUPPORT_WAIT(기본 시나리오 라벨)는 이 근거가 뒷받침하는 2차 라벨이라 실린다.
+    assert sec["watching"][0]["leadership_evidence"] == [
+        LEADERSHIP_EVIDENCE[TAG_COUNTER_TREND_LEADER].line()
+    ]
+
+
+def test_scenario_view_hides_positive_evidence_that_does_not_back_this_entry_label():
+    """다일 지평 근거를 일중 대기 후보에 붙이지 않는다(오배선 차단) — 회피 근거는 항상 남는다."""
+    from trade.strategy.matrix import LEADERSHIP_EVIDENCE
+    from trade.strategy.signals.enrich.momentum import (
+        TAG_COUNTER_TREND_LAGGARD,
+        TAG_COUNTER_TREND_LEADER,
+    )
+
+    view = _votes_view(TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD)
+    sec = surface_export.build_scenarios_section(
+        [_scenario(candidate_view=view, entry_strategy="VWAP_RECLAIM_WAIT")], []
+    )
+
+    assert sec["watching"][0]["leadership_evidence"] == [
+        LEADERSHIP_EVIDENCE[TAG_COUNTER_TREND_LAGGARD].line()
+    ]
+
+
+def test_scenario_view_leadership_evidence_is_empty_for_unregistered_votes():
+    """미등록 태그·후보 뷰 부재는 빈 목록(날조 0) — 키 자체는 항상 실린다(소비자 undefined 금지)."""
+    sec = surface_export.build_scenarios_section(
+        [_scenario(candidate_view=_votes_view("TOTALLY_MADE_UP_TAG"))], []
+    )
+    assert sec["watching"][0]["leadership_evidence"] == []
+
+    entered = surface_export.build_scenarios_section([], [_scenario(candidate_view=_view())])
+    assert entered["entered"][0]["leadership_evidence"] == []
+
+
+def test_scenario_view_leadership_evidence_carries_no_numbers_for_ranking():
+    """계약 락: 반환은 문자열뿐이라 소비자가 이 축으로 수량·순위를 만들 수 없다(가중 0)."""
+    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+
+    sec = surface_export.build_scenarios_section(
+        [_scenario(candidate_view=_votes_view(TAG_COUNTER_TREND_LEADER))], []
+    )
+    row = sec["watching"][0]
+
+    assert all(isinstance(line, str) for line in row["leadership_evidence"])
+    # 순위·사이징 좌표는 근거 유무와 무관하게 그대로다(이 축은 표시 계층이다).
+    plain = surface_export.build_scenarios_section([_scenario()], [])["watching"][0]
+    for key in ("entry1", "entry2", "stop", "target", "plan_qty_leg1", "plan_qty_leg2",
+                "plan_risk_krw", "candidate_rank", "candidate_context_score"):
+        assert row[key] == plain[key]
+
+
 def test_build_candidates_section_projects_whitelist_only():
     doc = {
         "created_at_utc": "2026-06-15T00:00:00+00:00",
