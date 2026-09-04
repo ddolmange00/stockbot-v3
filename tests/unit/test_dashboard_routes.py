@@ -8081,3 +8081,143 @@ class TestPositionNarrativeRoute:
         assert "ADVISORY_ONLY" in src
         for forbidden in ("write_json", "open(", "subprocess", "requests", "httpx"):
             assert forbidden not in src, f"판독 전용 라우트에 {forbidden} 이 있다"
+
+
+class TestCandidateGradeForward:
+    """S9(d): /api/candidate_grade_forward — 등급/역행 태그 forward 정산 직독.
+
+    §3-O 소비자 배선 잠금: 생산자(``trade.learn.measurement.candidate_grade_forward``)가 쓴 그
+    파일을 라우트가 실제로 읽어 등급별 표본·평균·rank-IC·역행 상대수익을 낸다. 표본 미달이면
+    ``INSUFFICIENT_SAMPLE`` 사유가 그대로 나가고(방향 무결론), 부재는 사유와 함께 정직 반환한다.
+    """
+
+    @staticmethod
+    def _calendar() -> list[str]:
+        """합성 거래일 11개 — "캐시에 있는 날짜의 순서"가 곧 거래일이라는 규약 그대로."""
+        return [f"202606{day:02d}" for day in range(1, 12)]
+
+    def _client(self, dirs, snapshot_path, learning_dir):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, learning_dir=learning_dir,
+            surface_snapshot_path=snapshot_path,
+        ))
+
+    def _write_report(self, learning_dir):
+        from trade.learn.measurement import candidate_grade_forward as gf
+        from trade.shared.contracts.candidate_schema import (
+            SCHEMA_VERSION,
+            GradeMeasurementContract,
+            parse_candidate_file,
+        )
+        from trade.shared.contracts.daily_bar import DailyBar
+
+        contract = GradeMeasurementContract(horizon_days=3)
+        family = {
+            "liquidity": 50.0, "volume": 50.0, "trend": 50.0, "level": 50.0,
+            "event": 50.0, "regime": 50.0, "risk": 50.0, "playbook": 50.0,
+        }
+
+        def row(symbol: str, rank: int, grade: str, votes: list[str]) -> dict[str, Any]:
+            return {
+                "symbol": symbol, "rank": rank, "context_score": 50.0,
+                "intraday_potential_score": 50.0, "swing_context_score": 50.0,
+                "candidate_types": ["SWING_BREAKOUT"], "engine_family_scores": dict(family),
+                "allowed_playbooks": [], "key_levels": {}, "activation_required": [],
+                "risk_flags": [], "engine_votes": votes,
+                "candidate_grade": {
+                    "grade": grade, "axes_hit": [], "axes_missing": [],
+                    "basis": "UNMEASURED_PRIOR",
+                    "measurement_contract": contract.to_dict(),
+                },
+            }
+
+        document = parse_candidate_file({
+            "schema_version": SCHEMA_VERSION, "trading_date": "2026-06-02", "market": "KR",
+            "scan_mode": "CLOSE", "created_at_utc": "2026-06-02T07:00:00+00:00",
+            "expires_at": "2026-06-02T23:00:00+00:00",
+            "data_quality": {"status": "OK", "provider": "test", "stale_symbols": []},
+            "candidates": [
+                row("000001", 1, "A", [gf.COUNTER_TREND_TAGS[0]]),
+                row("000002", 2, "B", []),
+                row("000003", 3, "C", []),
+            ],
+        })
+        steps = {"000001": 0.02, "000002": 0.005, "000003": -0.01}
+
+        def lookup(start: str, end: str, symbol: str):
+            step = steps.get(symbol)
+            if step is None:
+                return ()
+            bars, price = [], 10_000.0
+            for date in self._calendar():
+                close = price * (1.0 + step)
+                if start <= date <= end:
+                    bars.append(DailyBar(
+                        date=date, open=price, high=max(price, close),
+                        low=min(price, close), close=close, volume=1000.0,
+                    ))
+                price = close
+            return tuple(bars)
+
+        report = gf.build_grade_forward_report(
+            [("KR_CLOSE_2026-06-02.json", document)],
+            calendar=self._calendar(), price_lookup=lookup,
+            generated_at_utc="2026-06-10T00:00:00+00:00",
+            price_source="market_ohlcv_history", price_basis_counts={"raw": 11},
+            reference_horizons=(3,),
+        )
+        return gf.save_grade_forward_report(report, learning_dir=learning_dir)
+
+    def test_missing_report_is_honest(self, dirs, snapshot_path, tmp_path):
+        body = self._client(dirs, snapshot_path, tmp_path / "learning").get(
+            "/api/candidate_grade_forward"
+        ).json()
+        assert body["available"] is False
+        assert body["blank_reason"]
+        assert body["caveats"]
+
+    def test_measured_report_projects_grades_and_counter_trend(
+        self, dirs, snapshot_path, tmp_path
+    ):
+        learning_dir = tmp_path / "learning"
+        learning_dir.mkdir()
+        self._write_report(learning_dir)
+
+        body = self._client(dirs, snapshot_path, learning_dir).get(
+            "/api/candidate_grade_forward"
+        ).json()
+
+        assert body["available"] is True
+        assert body["contract"]["metric"] == "rank_ic_spearman"
+        assert body["contract"]["basis"] == "NEXT_OPEN_TO_CLOSE"
+        assert body["price_basis_counts"] == {"raw": 11}
+        # 표본 미달 = 방향 무결론(가중 0 유지)이 화면 계약이다.
+        assert body["insufficient_sample"] is True
+        assert body["verdict"]["status"] == "INSUFFICIENT_SAMPLE"
+        assert "0/12" in body["verdict"]["reason"] or "1/12" in body["verdict"]["reason"]
+
+        grades = {row["grade"]: row for row in body["aggregate"]["grades"]}
+        assert grades["A"]["n"] == grades["B"]["n"] == grades["C"]["n"] == 1
+        assert (
+            grades["A"]["mean_return"] > grades["B"]["mean_return"]
+            > grades["C"]["mean_return"]
+        )
+        # 등급 순서와 수익 순서가 정확히 일치하는 fixture → rank-IC = +1.
+        assert body["aggregate"]["rank_ic_mean"] == pytest.approx(1.0)
+        contrast = body["aggregate"]["counter_trend"][0]
+        assert contrast["control"] == "SAME_SCAN_NON_TAGGED_PEERS"
+        assert contrast["relative_mean"] > 0
+
+        latest = body["scans"][0]
+        assert latest["entry_open_date"] == "20260603"   # 16:00 KST 결정 → 다음 세션 시가
+        assert latest["primary"]["measured"] is True
+        assert latest["primary"]["horizon_days"] == 3
+
+    def test_route_is_read_only(self, dirs, snapshot_path, tmp_path):
+        client = self._client(dirs, snapshot_path, tmp_path / "learning")
+        assert client.post("/api/candidate_grade_forward").status_code == 405
+
+        src = _route_src("candidate_grade_forward_state")
+        for forbidden in ("write_json", "open(", "subprocess", "requests", "httpx"):
+            assert forbidden not in src, f"판독 전용 라우트에 {forbidden} 이 있다"

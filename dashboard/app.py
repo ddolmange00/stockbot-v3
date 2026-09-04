@@ -183,6 +183,7 @@ from trade.shared.utils.atomic_json import (
 from trade.shared.utils.time_utils import parse_iso_or_none
 
 from dashboard.broker_report_reader import BrokerReportReader
+from dashboard.candidate_grade_forward_reader import CandidateGradeForwardReader
 from dashboard.cohort_reader import CohortReader
 from dashboard.core_screen_reader import CoreScreenReader
 from dashboard.improvement_reader import ImprovementReader
@@ -790,6 +791,9 @@ def create_app(
     # SC-2: core(장기 편입) 후보 횡단면 스크린 + forward 측정 직독. producer 는 러너가 아니라
     # one-shot 스크립트(scripts/run_core_screen.py)라 봇 off 에서도 최신 등재일이 그대로 렌더된다.
     core_screen = CoreScreenReader(observe_dir, learning_dir)
+    # S9(d): 후보 등급 A/B/C·역행 강도 태그의 forward 정산 직독(producer = 분석 워커 정산 슬롯).
+    # 등급은 랭킹·사이징에 들어가지 않는다 — 이 화면은 "그 등급이 실제로 맞았나"의 측정 표면이다.
+    candidate_grade_forward = CandidateGradeForwardReader(learning_dir)
     # DK-17: 국면 배치 플랜 직독(producer = 분석 워커 desk-regime-plan 슬롯 · ADVISORY_ONLY).
     regime_plan = RegimePlanReader(regime_plan_dir(learning_dir))
     # 증권사 리포트(2026-08-05): owner 가 직접 받은 PDF 를 워커가 파싱해 둔 기록을 직독한다.
@@ -1227,6 +1231,17 @@ def create_app(
         스냅샷 부재는 ``MISSING``·손상은 ``UNREADABLE`` 로 정직 반환한다(빈 표 위장 금지).
         이 라우트는 편입 요청을 만들지 않는다 — 편입 경로는 분석 → ``/api/portfolio/jobs`` 하나뿐."""
         return JSONResponse(core_screen.state())
+
+    @app.get("/api/candidate_grade_forward")
+    def candidate_grade_forward_state() -> JSONResponse:
+        """S9(d) 후보 등급 A/B/C·역행 강도 태그 forward 정산 — 등급별 표본·평균·rank-IC·상대수익.
+
+        소스 = ``data/learning/candidate_grade_forward.json`` (생산자 = 분석 워커 정산 슬롯이
+        S7(b) 가 후보 파일에 **동결한 판정 계약**대로 잰 결과). 읽기 전용·재계산 0이다.
+        계약이 정한 월 독립관측(12)에 못 미치면 ``verdict.status=INSUFFICIENT_SAMPLE`` 과 진행도를
+        그대로 낸다 — 부분 표본으로 방향을 말하지 않고, 등급 가중은 계속 0이다.
+        부재·손상은 ``available=false`` + 사유로 정직 반환한다(빈 표 위장 금지)."""
+        return JSONResponse(candidate_grade_forward.state())
 
     @app.get("/api/stock/chart")
     def stock_chart_data(

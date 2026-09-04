@@ -1950,13 +1950,63 @@ def _run_signal_scorecard_settle_once(now: datetime | None = None) -> bool:
     return True
 
 
+def _run_candidate_grade_forward_once(now: datetime | None = None) -> bool:
+    """후보 등급 A/B/C·역행 강도 태그의 forward 정산을 KST 날짜당 1회 수행한다(네트워크 0·주문 0).
+
+    S7(b) 가 후보 파일에 **동결한 판정 계약**(rank-IC · +21거래일 · 익일시가)을 그대로 이행하는
+    슬롯이다 — 정산기가 안 돌면 등급은 영원히 ``UNMEASURED_PRIOR`` 이고 가중은 0 에 묶인다.
+    소스는 이미 축적된 후보 파일 + per-date 일봉 캐시뿐이라 콜·자격증명이 0 이고, 리포트는
+    전량 재생 파생물이라 반복 실행이 멱등이다(같은 입력 → 같은 파일). 정산 결과가 0 건이어도
+    (지평 미도래) 그날의 시도는 스탬프로 남긴다 — 예외로 끝난 실행만 다음 주기가 재시도한다.
+    """
+    refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
+    state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "candidate_grade_forward_settle.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from trade.learn.measurement.candidate_grade_forward import settle_candidate_grade_forward
+
+    rebuild = settle_candidate_grade_forward(
+        generated_at_utc=(now or utc_now()).isoformat(),
+        state_dir=state_dir,
+        observe_dir=observe_dir,
+        learning_dir=resolve_learning_dir(_surface_settings()),
+    )
+    verdict = rebuild.report.verdict
+    print(
+        f"candidate grade forward: 스캔 {len(rebuild.report.evaluations)} · 판정 "
+        f"{rebuild.measured_horizons} · 미도래 {rebuild.pending_horizons} · "
+        f"{verdict.status}({len(verdict.observed_months)}/{verdict.required_observations}월) "
+        f"→ {rebuild.path}"
+    )
+    write_json(stamp_path, {
+        "schema_version": "candidate_grade_forward_settle.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "measured_horizons": rebuild.measured_horizons,
+        "pending_horizons": rebuild.pending_horizons,
+        "verdict_status": verdict.status,
+        "observed_observations": len(verdict.observed_months),
+    })
+    return True
+
+
 def _signal_scorecard_settle_loop() -> None:
-    """정산은 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다(sqlite 쓰기 1일 1회)."""
+    """정산은 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다(sqlite 쓰기 1일 1회).
+
+    같은 데몬에 후보 등급 forward 정산도 얹되 **try 를 분리**한다 — 한쪽이 실패해도 다른 쪽의
+    그날 정산이 통째로 건너뛰어지면 안 된다.
+    """
     while True:
         try:
             _run_signal_scorecard_settle_once()
         except Exception as exc:
             print(f"signal scorecard settle failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_candidate_grade_forward_once()
+        except Exception as exc:
+            print(f"candidate grade forward settle failed: {exc!r}", file=sys.stderr)
         time.sleep(_RETENTION_CHECK_SEC)
 
 
@@ -2697,7 +2747,7 @@ def main() -> int:
     _start_us_research_bulk_refresh()  # SEC FTD/N-PORT 하루 1회·기존 immutable 세대 재사용
     _start_retention()  # 디스크 retention --apply KST 하루 1회(owner 승인 2026-08-18 · 3중 안전)
     _start_kr_ohlcv_backfill()  # KR 전시장 OHLCV 결측 백필 — KRX 복구 시 자동 완주(세션 감시 대체)
-    _start_signal_scorecard_settle()  # DK-8 발행 신호 5세션 정산(로컬 캐시·네트워크 0 · 주문 0)
+    _start_signal_scorecard_settle()  # DK-8 발행 신호 5세션 정산 + S9(d) 후보 등급 forward 정산(네트워크 0 · 주문 0)
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     _start_us_core_screen()  # US-1 SEC 재무 전량 스윕 → 미장 횡단면 스크린(하루 1회 · 주문 0)

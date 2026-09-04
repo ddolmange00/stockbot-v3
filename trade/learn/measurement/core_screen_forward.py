@@ -485,7 +485,7 @@ class SymbolMeasure:
     partial_return: float | None = None
 
 
-def _measure_symbol(
+def measure_symbol_forward(
     symbol: str,
     *,
     entry_date: str,
@@ -493,7 +493,11 @@ def _measure_symbol(
     exit_date: str,
     price_lookup: PriceLookup,
 ) -> SymbolMeasure:
-    """한 종목의 기준가격별 forward 수익 + 탈락 사유. 사유는 **기준가격 무관 공통**만 담는다."""
+    """한 종목의 기준가격별 forward 수익 + 탈락 사유. 사유는 **기준가격 무관 공통**만 담는다.
+
+    공개 프리미티브다 — 후보 등급 forward 정산기(``candidate_grade_forward``)가 같은 측정·같은
+    탈락 어휘를 쓰도록 이 함수를 그대로 호출한다(측정 계산기 이원화 금지).
+    """
     bars = price_lookup(entry_date, exit_date, symbol)  # 인자 순서 = history_fetch(start, end, ticker)
     if not bars:
         # 빈 시퀀스 = 이력 없음 **또는** 구간 내 corporate action(캐시 판독기가 통째로 비운다).
@@ -676,7 +680,7 @@ def evaluate_snapshot(
             continue
         exit_date = dates[exit_index]
         measures = {
-            symbol: _measure_symbol(
+            symbol: measure_symbol_forward(
                 symbol,
                 entry_date=entry_date,
                 next_date=next_date,
@@ -967,6 +971,7 @@ __all__ = [
     "build_forward_report",
     "eligible_rows",
     "evaluate_snapshot",
+    "measure_symbol_forward",
     "read_forward_report",
     "rebuild_forward_report",
     "save_forward_report",

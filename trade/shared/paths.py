@@ -22,6 +22,7 @@ __all__ = [
     "BAND_TRANSITION_LOG_FILENAME",
     "BROKER_REPORTS_DIRNAME",
     "CANDIDATES_DIRNAME",
+    "CANDIDATE_GRADE_FORWARD_FILENAME",
     "CHART_SERIES_DIRNAME",
     "COMPANY_ANALYSIS_DIRNAME",
     "COMPANY_DECISION_PACKET_DIRNAME",
@@ -114,6 +115,7 @@ __all__ = [
     "broker_report_path",
     "broker_report_symbol_dir",
     "broker_reports_dir",
+    "candidate_grade_forward_path",
     "candidates_dir",
     "chart_series_dir",
     "chart_series_path",
@@ -402,6 +404,7 @@ EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장�
 EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별 시가평가 자본곡선 원장(모드별 1파일)
 CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크린 forward 측정(전 등재일 1파일)
 US_CORE_SCREEN_FORWARD_FILENAME = "us_core_screen_forward.json"    # US-1 미장 스크린 forward 예측 등록부
+CANDIDATE_GRADE_FORWARD_FILENAME = "candidate_grade_forward.json"   # S9(d) 후보 등급/역행 태그 forward 정산
 # DK-17 국면 포트폴리오 플랜 — 판정+배치 플랜(당일 1파일·장중 갱신) + 판정 이력(append-only·측정용).
 REGIME_PLAN_DIRNAME = "regime_plan"
 REGIME_PLAN_JUDGMENT_LOG_FILENAME = "judgment_log.jsonl"
@@ -996,6 +999,16 @@ def core_screen_forward_path(learning_dir: str | Path | None = None) -> Path:
     때문이다 — 원장이 아니므로 매 실행에서 통째로 다시 쓰는 것이 안전하다(부분 상태 없음).
     """
     return _under(learning_dir, DATA_LEARNING_DIR, CORE_SCREEN_FORWARD_FILENAME)
+
+
+def candidate_grade_forward_path(learning_dir: str | Path | None = None) -> Path:
+    """S9(d) 후보 등급/역행 태그 forward 정산 리포트(``data/learning/candidate_grade_forward.json``).
+
+    측정물이라 observe 가 아니라 learning 계층이다(:func:`core_screen_forward_path` 형제). 후보
+    파일 + 일봉 캐시에서 **전량 재생되는 파생물**이라 파일 하나에 전 스캔 판정을 모아 두고 매
+    실행에서 통째로 다시 쓴다(원장이 아니므로 부분 상태가 없다).
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, CANDIDATE_GRADE_FORWARD_FILENAME)
 
 
 def us_sec_facts_dir(observe_dir: str | Path) -> Path:
