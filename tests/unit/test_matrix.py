@@ -14,6 +14,7 @@ from trade.shared.contracts.candidate_schema import (
     CANDIDATE_TYPES,
     PLAYBOOK_ORDER,
     PLAYBOOKS,
+    SLEEVES,
 )
 from trade.shared.contracts.scanner_models import (
     BarData,
@@ -33,8 +34,10 @@ from trade.strategy.labels import (
     derive_entry_strategy_v0,
 )
 from trade.strategy.matrix import (
+    LEADERSHIP_EVIDENCE,
     SCAN_ENTRY_MATRIX,
     granted_playbooks,
+    leadership_evidence,
     resolve_entry_strategy,
     resolve_row,
 )
@@ -47,6 +50,10 @@ from trade.strategy.ranking.screeners import (
     SCREENER_SUPPLY_LEADER,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
+)
+from trade.strategy.signals.enrich.momentum import (
+    TAG_COUNTER_TREND_LAGGARD,
+    TAG_COUNTER_TREND_LEADER,
 )
 
 _GRANT_TRIGGER_MAP = derive_grant_trigger_map()
@@ -263,3 +270,143 @@ def test_playbook_levels_pair_with_reconstructed_grant() -> None:
                        activation_conditions=[], risk_flags=[], allowed_playbooks=[])
     [r] = rank([ScoredCandidate(classified=classified, specialist_votes=[v])])
     assert r.playbook_levels["SWING_BREAKOUT"]["resistance"] == 205.0
+
+
+# --------------------------------------------------------------------------- #
+# S9-b 리더십 근거 오버레이(역행 강도) — 행 아님·가중 0·뮤테이션 락
+# --------------------------------------------------------------------------- #
+_CT_TAGS = (TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD)
+
+
+def test_leadership_evidence_registered_with_first_source_constants() -> None:
+    """근거 표의 키는 1차 출처 상수다(리터럴 재작성 0·원칙 A)."""
+    assert set(LEADERSHIP_EVIDENCE) == set(_CT_TAGS)
+    for tag in _CT_TAGS:
+        ev = LEADERSHIP_EVIDENCE[tag]
+        assert ev.tag == tag
+        assert set(ev.corroborates) <= ENTRY_STRATEGY_LABELS and ev.corroborates
+        assert set(ev.sleeve_hint) <= SLEEVES and ev.sleeve_hint
+        assert tag in ev.line() or ev.label in ev.line()
+
+
+def test_leadership_evidence_tags_are_never_matrix_rows() -> None:
+    """근거 태그는 **행이 될 수 없다** — 행이 되면 라우팅·시나리오 템플릿·사이징에 닿는다(S9-b 기각안)."""
+    for tag in _CT_TAGS:
+        assert tag not in SCAN_ENTRY_MATRIX
+        assert resolve_row(tag) is None
+        assert resolve_entry_strategy(tag) is None
+        assert granted_playbooks(tag) == ()
+    assert not set(LEADERSHIP_EVIDENCE) & set(SCREENER_TAGS)
+
+
+def test_leadership_evidence_positive_is_entry_label_conditional() -> None:
+    """다일 지평 사실은 다일 진입 라벨만 뒷받침한다(일중 대기 후보에 오배선 금지)."""
+    lead_ev = LEADERSHIP_EVIDENCE[TAG_COUNTER_TREND_LEADER]
+    assert set(lead_ev.corroborates) == {
+        EntryStrategyLabel.BREAKOUT_WAIT.value, EntryStrategyLabel.SUPPORT_WAIT.value,
+    }
+    votes = [TAG_COUNTER_TREND_LEADER, "MOMENTUM_52W_BREAKOUT_DETECTED"]
+    assert leadership_evidence(votes, entry_strategy=EntryStrategyLabel.BREAKOUT_WAIT.value) == (
+        lead_ev.line(),
+    )
+    assert leadership_evidence(votes, entry_strategy=EntryStrategyLabel.SUPPORT_WAIT.value) == (
+        lead_ev.line(),
+    )
+    # 일중 대기 라벨에는 근거로 붙지 않는다(라벨 미지정이면 전부 낸다).
+    for label in (
+        EntryStrategyLabel.IMMEDIATE.value,
+        EntryStrategyLabel.VWAP_RECLAIM_WAIT.value,
+        EntryStrategyLabel.RETEST_WAIT.value,
+    ):
+        assert leadership_evidence(votes, entry_strategy=label) == ()
+    assert leadership_evidence(votes) == (lead_ev.line(),)
+
+
+def test_leadership_evidence_caution_is_never_hidden_and_never_blocks() -> None:
+    """부정 근거는 진입 자세와 무관하게 항상 문자열로 나온다(숨김 금지) — 차단 값이 아니다."""
+    ev = LEADERSHIP_EVIDENCE[TAG_COUNTER_TREND_LAGGARD]
+    assert ev.caution is True
+    for label in (None, EntryStrategyLabel.IMMEDIATE.value, EntryStrategyLabel.BREAKOUT_WAIT.value):
+        assert leadership_evidence([TAG_COUNTER_TREND_LAGGARD], entry_strategy=label) == (ev.line(),)
+    # 반환 계약은 문자열뿐 — 소비자가 이 값으로 수량/순위를 만들 수 없다(가중 0을 계약으로 강제).
+    assert all(isinstance(x, str) for x in leadership_evidence(list(_CT_TAGS)))
+
+
+def test_leadership_evidence_skips_unknown_and_dedups() -> None:
+    assert leadership_evidence(["TOTALLY_MADE_UP_TAG", "RS_LEADER"]) == ()
+    assert leadership_evidence([]) == ()
+    assert len(leadership_evidence([TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LEADER])) == 1
+
+
+# ── 뮤테이션 락: 태그 부착이 순위·사이징 입력을 바꾸지 않는다 ────────────────────────────────
+_MUTATION_BATCH = [
+    ("A", ["MOMENTUM_52W_BREAKOUT_DETECTED"], ["SWING_BREAKOUT"]),
+    ("B", list(_SWING_QUALITY_6), ["SWING_PULLBACK"]),
+    ("C", ["VCP_DETECTED"], ["SWING_BREAKOUT"]),
+    ("D", [], ["INTRADAY_MOMENTUM"]),
+]
+# 랭킹·사이징이 실제로 읽는 필드 전수(candidate_grade 만 제외 — 아래에서 따로 판정).
+_ROUTING_FIELDS = (
+    "rank", "context_score", "intraday_potential_score", "swing_context_score",
+    "engine_family_scores", "key_levels", "activation_conditions", "risk_flags",
+    "allowed_playbooks", "playbook_levels", "scan_strategy", "scan_strategies", "entry_strategy",
+)
+
+
+def _rank_batch(extra_tag: str | None):
+    scored = []
+    for sym, votes, ctypes in _MUTATION_BATCH:
+        v = list(votes) + ([extra_tag] if extra_tag else [])
+        scored.append(_scored(sym, v, ctypes))
+    return rank(scored)
+
+
+def test_counter_trend_tag_does_not_move_rank_or_sizing_inputs() -> None:
+    """등록 전후 후보 순위·랭킹/사이징 입력 필드가 전부 동일(가중 0의 실증).
+
+    바뀌는 것은 ``engine_votes`` 에 태그 한 개가 더 실리는 것뿐이다 — 그 태그는 근거 문자열과
+    측정 family 로만 흐르고 정렬·점수·진입권한·2단 라벨 어디에도 닿지 않는다.
+    """
+    for tag in _CT_TAGS:
+        base = _rank_batch(None)
+        with_tag = _rank_batch(tag)
+        assert [r.scored.classified.scout.symbol for r in base] == [
+            r.scored.classified.scout.symbol for r in with_tag
+        ]
+        for b, w in zip(base, with_tag, strict=True):
+            for field_name in _ROUTING_FIELDS:
+                assert getattr(b, field_name) == getattr(w, field_name), (tag, field_name)
+            # 유일한 diff = engine_votes 에 그 태그 1개 추가.
+            assert [v for v in w.engine_votes if v != tag] == list(b.engine_votes)
+
+
+def test_counter_trend_tag_grade_axis_is_the_only_documented_consumer() -> None:
+    """등급 LEADERSHIP 축(S7(b) 기배선)만이 태그를 읽는다 — 등급은 랭킹/사이징 무소비 라벨이다.
+
+    횡단면 rating raw 가 하나도 없으면 리더십 축은 '리더 아님'이 아니라 **결측**이라 태그가 있어도
+    등급이 움직이지 않는다(원칙 D). rating 이 있을 때만 축이 적중한다.
+    """
+    def _one(votes, raw):
+        bar = BarData(symbol="X", trading_date="2026-06-01", open=100.0, high=101.0, low=99.0,
+                      close=100.0, volume=1000, market_cap_krw=2e11, avg_volume_20=1000.0,
+                      atr_14=2.0, rvol=8.0)
+        scout = ScoutResult(symbol="X", bar=bar, scout_score=50.0, rvol_score=50.0,
+                            level_proximity_score=50.0)
+        classified = ClassifiedCandidate(scout=scout, candidate_types=["SWING_BREAKOUT"])
+        vote = SpecialistVote(engine_name="t", family_scores={}, votes=list(votes), key_levels={},
+                              activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+                              raw_factors=dict(raw))
+        [r] = rank([ScoredCandidate(classified=classified, specialist_votes=[vote])])
+        return r
+
+    no_rating = _one(["MOMENTUM_52W_BREAKOUT_DETECTED", TAG_COUNTER_TREND_LEADER], {})
+    assert "LEADERSHIP" in no_rating.candidate_grade.axes_missing
+    assert "LEADERSHIP" not in no_rating.candidate_grade.axes_hit
+    rated = _one(["MOMENTUM_52W_BREAKOUT_DETECTED", TAG_COUNTER_TREND_LEADER],
+                 {"residual_mom_rating": 91.0})
+    assert "LEADERSHIP" in rated.candidate_grade.axes_hit
+    # 등급은 라벨일 뿐 — 정렬·점수·진입권한은 그대로다.
+    assert rated.rank == no_rating.rank == 1
+    assert rated.allowed_playbooks == no_rating.allowed_playbooks
+    assert rated.entry_strategy == no_rating.entry_strategy
+    assert rated.candidate_grade.basis == no_rating.candidate_grade.basis

@@ -31,15 +31,22 @@ stamp 승계·reconstruction byte-identical).
 (strategy_spec 직독) ③SCREENER-언더레이 archetype 정합 = candidate_writer 의 entry_strategy 재유도
 (S5·select_primary_playbook). 사본을 남겨두면 미래에 이 값을 읽어 거동을 바꿀 때 SSOT 와 이원화될 위험이
 있어(§3-J) 원천 제거했다. 로드맵 = flow_V2/strategy/plan.md §W2-S6.
+
+**S9-b(2026-09-05): 리더십 근거 오버레이(``LEADERSHIP_EVIDENCE``·``leadership_evidence``) 추가**.
+역행 강도(``COUNTER_TREND_LEADER``/``LAGGARD``)는 스캔 전략이 아니라 후보 태그라 **행이 아니다** —
+어느 2차 라벨을 뒷받침하는 사실인지와 슬리브 지평만 표로 고정하는 별 계층이고, 행·부여·랭킹·
+사이징에는 닿지 않는다(가중 0·measure-then-weight). 근거·기각한 두 대안은 그 절 주석에 있다.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from trade.shared.contracts.candidate_schema import (
     CANDIDATE_TYPES,
     PLAYBOOK_ORDER,
     PLAYBOOKS,
+    SLEEVES,
 )
 from trade.shared.contracts.strategy_catalog import (
     derive_engine_producer_playbooks,
@@ -68,11 +75,18 @@ from trade.strategy.ranking.screeners import (
     SCREENER_TAGS,
     SCREENER_THEME_LEADER,
 )
+from trade.strategy.signals.enrich.momentum import (
+    TAG_COUNTER_TREND_LAGGARD,
+    TAG_COUNTER_TREND_LEADER,
+)
 
 __all__ = [
+    "LEADERSHIP_EVIDENCE",
     "SCAN_ENTRY_MATRIX",
+    "LeadershipEvidence",
     "MatrixRow",
     "granted_playbooks",
+    "leadership_evidence",
     "resolve_entry_strategy",
     "resolve_row",
 ]
@@ -239,6 +253,119 @@ def _validate_matrix() -> None:
 
 
 _validate_matrix()
+
+
+# ── 리더십 근거 오버레이(DK-18 S9-b · 가중 0 · 매트릭스 행 아님) ─────────────────────────────────
+# 역행 강도(``COUNTER_TREND_*``)는 "지수가 빠진 날에도 자기 힘으로 오른 종목"(owner 의 '꿀종목')을
+# 가리키는 **후보 engine_vote 태그**다 — 스캔 전략(1차 라벨)이 아니다. 그래서 배선 자리를 두 번
+# 잘못 잡을 수 있고, 둘 다 명시적으로 기각했다(§3-J 미래 결합 · 원칙 G):
+#   ✗ 매트릭스 **행**으로 등록: 어떤 후보의 ``scan_strategy`` 와도 일치하지 않아 영원히 죽은 행이 된다
+#     (``derive_scan_strategy`` 는 SCREENER_TAGS·playbook·candidate_type 어휘만 낸다).
+#   ✗ 새 **검색식(SCREENER_*)** 신설: primary 스캔 전략이 바뀌면서 ``resolve_scenario_template`` 가족이
+#     달라지고 leg2 정책 → ``entry2`` → ``plan_qty_leg2`` 까지 흔든다. forward edge 를 아직 한 번도
+#     재지 않은 축에 사이징 변경을 붙이는 것이라 measure-then-weight 위반이다.
+# 채택 = **근거(evidence) 계층**. 태그가 *어느 2차 라벨을 뒷받침하는 사실인지* 와 *어느 슬리브 지평의
+# 사실인지* 만 표로 고정하고, ``SCAN_ENTRY_MATRIX``·``granted_playbooks``·랭킹·사이징에는 닿지 않는다.
+# 구조적 보증 = 아래 ``_validate_leadership_evidence`` 가 "근거 태그 ∩ 매트릭스 키 = ∅" 을 import-time
+# 에 강제한다(미래에 실수로 행이 되는 경로를 원천 차단).
+#
+# 지평 근거(창작 아님·원칙 A): 이 축의 원천은 ``factor_momentum.ResidualMomentumParams``
+# (lookback 252거래일 · skip 21거래일 = 12-1 잔차)의 **하락일 파티션**이다. 다일~다월 지평의 횡단면
+# 사실이라 일중 대기 기제(VWAP 회복·ORB·즉시 진입)를 뒷받침할 수 없고, 다일 지속 진입(돌파 대기·
+# 눌림 대기)만 뒷받침한다. 슬리브 힌트도 같은 근거에서 나온다(DAY 아님).
+_COUNTER_TREND_CORROBORATES: tuple[str, ...] = (
+    EntryStrategyLabel.BREAKOUT_WAIT.value,
+    EntryStrategyLabel.SUPPORT_WAIT.value,
+)
+# 스캐너는 CORE 를 emit 하지 않는다(``candidate_schema`` 주석 — ``eligible_sleeves`` 는 DAY/SWING 만).
+# 여기 CORE 가 있는 것은 **사람이 읽는 지평 힌트**이지 ``eligible_sleeves`` 주입이 아니다.
+_COUNTER_TREND_SLEEVES: tuple[str, ...] = ("SWING", "CORE")
+
+
+@dataclass(frozen=True)
+class LeadershipEvidence:
+    """횡단면 리더십 태그 1개의 근거 계약. 사이징·순위·진입권한 필드가 **존재하지 않는 것**이 불변식."""
+
+    tag: str                          # engine_vote 태그(1차 출처 상수 — 리터럴 재작성 금지)
+    label: str                        # 사람이 읽는 근거 문장
+    corroborates: tuple[str, ...]     # 이 사실이 뒷받침하는 2차 라벨(⊆ ENTRY_STRATEGY_LABELS)
+    sleeve_hint: tuple[str, ...]      # 이 사실이 속한 지평 슬리브(⊆ SLEEVES) — 표시 힌트·라우팅 아님
+    caution: bool = False             # True = 부정 근거(진입 회피 사유 문자열 · 차단 아님)
+
+    def line(self) -> str:
+        """근거 문자열(슬리브 지평은 필드에서 파생 — 텍스트에 이중 SSOT 금지)."""
+        return f"{self.label} [{'/'.join(self.sleeve_hint)} 지평]"
+
+
+LEADERSHIP_EVIDENCE: dict[str, LeadershipEvidence] = {
+    TAG_COUNTER_TREND_LEADER: LeadershipEvidence(
+        tag=TAG_COUNTER_TREND_LEADER,
+        label="역행 강도 리더 — 지수 하락일만 모은 잔차 누적이 횡단면 상위(하락장에도 자기 힘으로 오름)",
+        corroborates=_COUNTER_TREND_CORROBORATES,
+        sleeve_hint=_COUNTER_TREND_SLEEVES,
+    ),
+    TAG_COUNTER_TREND_LAGGARD: LeadershipEvidence(
+        tag=TAG_COUNTER_TREND_LAGGARD,
+        label=(
+            "역행 강도 열위 — 지수 하락일 잔차가 횡단면 하위(하락장에서 더 밀림). "
+            "진입 회피 사유이며 차단이 아니다"
+        ),
+        corroborates=_COUNTER_TREND_CORROBORATES,
+        sleeve_hint=_COUNTER_TREND_SLEEVES,
+        caution=True,
+    ),
+}
+
+
+def _validate_leadership_evidence() -> None:
+    for key, ev in LEADERSHIP_EVIDENCE.items():
+        if ev.tag != key:
+            raise RuntimeError(f"leadership evidence key {key!r} != tag {ev.tag!r}")
+        if not ev.label.strip():
+            raise RuntimeError(f"leadership evidence {key!r} has an empty label")
+        unknown_entry = set(ev.corroborates) - ENTRY_STRATEGY_LABELS
+        if unknown_entry or not ev.corroborates:
+            raise RuntimeError(
+                f"leadership evidence {key!r} corroborates unknown/empty entry labels "
+                f"{sorted(unknown_entry)}")
+        unknown_sleeve = set(ev.sleeve_hint) - SLEEVES
+        if unknown_sleeve or not ev.sleeve_hint:
+            raise RuntimeError(
+                f"leadership evidence {key!r} sleeve_hint unknown/empty {sorted(unknown_sleeve)}")
+        _ = ev.line()
+    # 구조적 분리: 근거 태그는 매트릭스 **행 키가 될 수 없다**(행이 되는 순간 라우팅·템플릿·사이징에
+    # 닿는다). 미래에 누가 같은 문자열을 스캔 전략 어휘로 승격하면 여기서 import-time fail-loud.
+    collision = set(LEADERSHIP_EVIDENCE) & set(SCAN_ENTRY_MATRIX)
+    if collision:
+        raise RuntimeError(
+            f"leadership evidence tags must not be matrix rows: {sorted(collision)}")
+
+
+_validate_leadership_evidence()
+
+
+def leadership_evidence(
+    engine_votes: Iterable[str], *, entry_strategy: str | None = None
+) -> tuple[str, ...]:
+    """후보의 ``engine_votes`` → 리더십 근거 문자열(등록 순·중복 제거). 순수·결정론·부수효과 없음.
+
+    ``entry_strategy`` 를 주면 **그 2차 라벨을 뒷받침하는 긍정 근거만** 낸다(다일 지평 사실을 일중
+    대기 후보의 근거로 붙이는 오배선 차단). 부정 근거(``caution``)는 라벨과 무관하게 항상 낸다 —
+    회피 사유를 진입 자세에 따라 감추면 그것이 곧 조용한 숨김이다(§3-O⑤).
+    미등록 태그는 조용히 건너뛴다(날조 금지·원칙 A). 반환값은 **문자열뿐**이라 소비자가 이 값으로
+    수량·순위를 만들 수 없다(계약으로 가중 0을 강제).
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for vote in engine_votes:
+        ev = LEADERSHIP_EVIDENCE.get(vote)
+        if ev is None or vote in seen:
+            continue
+        if not ev.caution and entry_strategy is not None and entry_strategy not in ev.corroborates:
+            continue
+        seen.add(vote)
+        out.append(ev.line())
+    return tuple(out)
 
 
 def resolve_row(scan_strategy: str | None) -> MatrixRow | None:

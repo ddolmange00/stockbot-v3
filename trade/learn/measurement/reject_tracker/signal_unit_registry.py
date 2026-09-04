@@ -69,6 +69,8 @@ from trade.strategy.signals.enrich.intraday import (
     TAG_OBI_BID_HEAVY,
 )
 from trade.strategy.signals.enrich.momentum import (
+    TAG_COUNTER_TREND_LAGGARD,
+    TAG_COUNTER_TREND_LEADER,
     TAG_DYNAMIC_MOMENTUM_LAGGARD,
     TAG_DYNAMIC_MOMENTUM_LEADER,
     TAG_RESIDUAL_MOMENTUM_LAGGARD,
@@ -91,6 +93,14 @@ MOMENTUM_TAGS: tuple[str, ...] = (
     TAG_RS_LEADER, TAG_RS_LAGGARD,
     TAG_RESIDUAL_MOMENTUM_LEADER, TAG_RESIDUAL_MOMENTUM_LAGGARD,
     TAG_DYNAMIC_MOMENTUM_LEADER, TAG_DYNAMIC_MOMENTUM_LAGGARD,
+    # 역행 강도(DK-18 S7(b)·S9-b) — 잔차 모멘텀의 **지수 하락일 파티션** 횡단면 리더/열위.
+    # RS_LEADER/RS_LAGGARD 와 동일 계약으로 등록한다: ①PER_STOCK(같은 날 종목마다 값이 다름 =
+    # within-day contrast 존재) ②import 가능 상수라 drift-guard 를 소스 re-parse 아닌 import 로 충족
+    # (원칙 A) ③가중 0 — 등록의 효과는 ``tag_edge_report`` day-stratified forward edge 측정 대상이
+    # 되는 것뿐이고 랭킹/진입/사이징에는 닿지 않는다(measure-then-weight·원칙 G).
+    # 전체 창 RESIDUAL_MOMENTUM_* 과 **별 축**이며 한 후보에 동시 부착될 수 있다(같은 잔차의 다른
+    # 구간 합이라 포함관계가 아니다) — 두 태그가 함께 걸린 날은 stratified 2x2 가 각각 독립 측정한다.
+    TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD,
 )
 FLOW_TAGS: tuple[str, ...] = (
     TAG_FOREIGN_BROKER_NET_BUY, TAG_FOREIGN_MEMBER_ACCUM, TAG_FOREIGN_MEMBER_DISTRIB,

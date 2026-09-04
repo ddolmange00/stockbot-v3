@@ -53,6 +53,41 @@ def test_tags_are_the_real_sourced_constants():
     assert TAG_FUND_QUALITY_STRONG in reg.PER_STOCK_TAGS
 
 
+def test_counter_trend_registered_with_the_rs_leader_contract():
+    """역행 강도(S9-b)는 RS_LEADER 와 **동일 계약**으로 momentum family 에 등록된다.
+
+    동일 계약의 뜻: ①1차 출처 상수 import(리터럴 재작성 0 = drift-guard 를 import 로 충족·원칙 A)
+    ②PER_STOCK 측정 family 멤버 → ``measure_tag_edges`` 기본 태그 집합에 자동 포함 ③가중 0
+    (등록은 측정 자격일 뿐 랭킹/진입/사이징 채널이 아니다).
+    """
+    from trade.strategy.signals.enrich.momentum import (
+        TAG_COUNTER_TREND_LAGGARD,
+        TAG_COUNTER_TREND_LEADER,
+        TAG_RS_LEADER,
+    )
+
+    for tag in (TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD):
+        assert tag in reg.PER_STOCK_TAGS
+        assert reg.TAG_FAMILY[tag] == reg.TAG_FAMILY[TAG_RS_LEADER] == "momentum"
+    # 전체 창 잔차 축과 **별 축**(포함관계 아님) — 둘 다 독립 등록되어 각각 측정된다.
+    from trade.strategy.signals.enrich.momentum import TAG_RESIDUAL_MOMENTUM_LEADER
+
+    assert TAG_RESIDUAL_MOMENTUM_LEADER in reg.PER_STOCK_TAGS
+    assert TAG_RESIDUAL_MOMENTUM_LEADER != TAG_COUNTER_TREND_LEADER
+
+
+def test_counter_trend_reaches_the_default_edge_measurement_family():
+    """등록의 **소비자**가 실재함을 고정: 태그 edge 리포트의 기본 태그 집합 = PER_STOCK_TAGS."""
+    import inspect
+
+    from trade.learn.measurement.reject_tracker import tag_edge_report
+    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+
+    default_tags = inspect.signature(tag_edge_report.measure_tag_edges).parameters["tags"].default
+    assert default_tags is reg.PER_STOCK_TAGS
+    assert TAG_COUNTER_TREND_LEADER in default_tags
+
+
 def test_day_level_signals_excluded_invariant():
     # market breadth / regime are DAY_LEVEL / FILE_LEVEL — must NOT be in the per-stock measurement family
     # (their value is identical on every candidate that day → no within-day contrast). breadth.py keeps
@@ -65,7 +100,7 @@ def test_day_level_signals_excluded_invariant():
 
 def test_expected_family_counts():
     # locks the current curated family sizes. A change here is intentional curation, not silent drift.
-    assert len(reg.MOMENTUM_TAGS) == 8
+    assert len(reg.MOMENTUM_TAGS) == 10       # 8 + 역행 강도 COUNTER_TREND_LEADER/LAGGARD(S9-b)
     assert len(reg.FLOW_TAGS) == 8
     assert len(reg.FUNDAMENTAL_TAGS) == 7
     assert len(reg.NEWS_TAGS) == 1
@@ -79,7 +114,7 @@ def test_expected_family_counts():
     assert len(reg.MPL_TAGS) == 3               # 급등일-되돌림 눌림 T1/T2/T3
     assert len(reg.THEME_TAGS) == 2             # 뉴스 테마 멤버/대장주(THEME_CLUSTER_MEMBER·THEME_LEADER_CANDIDATE)
     assert len(reg.SCREENER_TAGS) == 15         # 6 + A1~A3·B3 (4) + 배치2 (5: SUPPLY·SQUEEZE·PEAD·52W·SECTOR_ROT)
-    assert len(reg.PER_STOCK_TAGS) == 87        # 76 + screener A1~A3·B3 (4) + theme (2) + 배치2 screener (5)
+    assert len(reg.PER_STOCK_TAGS) == 89        # 87 + 역행 강도 2(S9-b)
 
 
 # ── drift guard for the detector tags (no adapter constant → verified against parsed source) ──────────

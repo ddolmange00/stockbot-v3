@@ -807,3 +807,73 @@ def test_reintake_latest_corrupt_file_is_noop(tmp_path):
     assert summary["attempted"] == 0
     assert summary["noop_reason"] in ("unreadable_file", "schema_violation")
     assert store.records_watching() == []
+
+
+# ── S9-b: 역행 강도 태그가 시나리오 큐까지 흐르는가(근거 채널 재사용·좌표/사이징 불변) ────────────
+def _plan_fields(rec):
+    """시나리오 좌표 + worst-case 사이징 전수(태그 부착이 여기 닿으면 안 된다)."""
+    return (
+        rec.entry1, rec.entry1_best, rec.entry2, rec.entry2_best, rec.stop, rec.target,
+        rec.zone_lo, rec.zone_hi, rec.plan_qty_leg1, rec.plan_qty_leg2, rec.plan_risk_krw,
+        rec.playbook, rec.archetype, rec.style, rec.scan_strategy, rec.entry_strategy,
+        rec.scenario_gap_reason, rec.invalidation,
+    )
+
+
+def test_counter_trend_tag_rides_scenario_queue_via_existing_candidate_view():
+    """근거 채널은 **기존** ``candidate_view.engine_votes`` 다 — 새 필드 0.
+
+    시나리오 큐 레코드가 후보 스냅샷을 통째로 임베드하므로(F1 과도기 운반체) 태그는 별도 배선
+    없이 큐·재로드까지 그대로 실린다. 이것이 승인 계층이 읽는 계보의 근거 축이다.
+    """
+    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+
+    rec = candidate_to_scenario(
+        _cand("A", engine_votes=("VCP_DETECTED", TAG_COUNTER_TREND_LEADER))
+    )
+    assert rec is not None
+    assert TAG_COUNTER_TREND_LEADER in rec.candidate_view.engine_votes
+    # to_dict/from_dict 왕복(영속 경계)에서도 보존.
+    restored = type(rec).from_dict(rec.to_dict())
+    assert TAG_COUNTER_TREND_LEADER in restored.candidate_view.engine_votes
+
+
+def test_counter_trend_tag_does_not_change_scenario_coordinates_or_sizing():
+    """뮤테이션 락: 태그 부착 전후 좌표·plan_qty·plan_risk 가 전부 동일(가중 0)."""
+    from trade.strategy.signals.enrich.momentum import (
+        TAG_COUNTER_TREND_LAGGARD,
+        TAG_COUNTER_TREND_LEADER,
+    )
+
+    base_votes = ("VCP_DETECTED",)
+    base = candidate_to_scenario(
+        _cand("A", engine_votes=base_votes),
+        risk_budget_krw=200_000.0, account_equity=10_000_000.0,
+    )
+    assert base is not None and base.plan_qty_leg1 is not None
+    for tag in (TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD):
+        tagged = candidate_to_scenario(
+            _cand("A", engine_votes=(*base_votes, tag)),
+            risk_budget_krw=200_000.0, account_equity=10_000_000.0,
+        )
+        assert tagged is not None
+        assert _plan_fields(tagged) == _plan_fields(base), tag
+        # 유일한 diff = 후보 스냅샷 votes 에 태그 1개.
+        assert tuple(
+            v for v in tagged.candidate_view.engine_votes if v != tag
+        ) == tuple(base.candidate_view.engine_votes)
+
+
+def test_counter_trend_evidence_string_matches_the_scenario_entry_label():
+    """근거 문자열 계층(matrix)과 시나리오의 2차 라벨이 같은 어휘로 만난다 — 라우팅은 여전히 0."""
+    from trade.strategy.matrix import LEADERSHIP_EVIDENCE, leadership_evidence
+    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+
+    rec = candidate_to_scenario(
+        _cand("A", entry_strategy="SUPPORT_WAIT",
+              engine_votes=("VCP_DETECTED", TAG_COUNTER_TREND_LEADER))
+    )
+    assert rec is not None and rec.entry_strategy == "SUPPORT_WAIT"
+    assert leadership_evidence(
+        rec.candidate_view.engine_votes, entry_strategy=rec.entry_strategy
+    ) == (LEADERSHIP_EVIDENCE[TAG_COUNTER_TREND_LEADER].line(),)

@@ -38,6 +38,18 @@ cross-sectional leader/laggard flags. The funnel vote (``signal_enrichment``) se
 ``family_scores={}`` so these factors currently have ZERO ranking / activation weight
 (weighting is wired prior-first). No magic absolute thresholds: leadership is a relative
 percentile within the day's cross-section (self-normalizing), every cut in the params dataclass.
+
+Tag routing (DK-18 S9-b, 2026-09-05) — where the COUNTER_TREND flags go once they become
+``engine_votes`` tags (``enrich.momentum.residual_momentum_vote``), all at weight 0:
+  · measurement — ``signal_unit_registry.MOMENTUM_TAGS`` (RS_LEADER 와 동일 import 계약) → the
+    day-stratified / FDR-controlled forward edge table (``tag_edge_report.measure_tag_edges``).
+    This is the ONLY place the axis can earn weight later, and only after a significant q.
+  · entry evidence — ``trade.strategy.matrix.LEADERSHIP_EVIDENCE``: which 2nd-stage entry label
+    (BREAKOUT_WAIT / SUPPORT_WAIT — 12-1 residual horizon, never an intraday wait) this fact
+    corroborates + the sleeve horizon hint. Strings only; not a matrix row, not a screener, so
+    candidate rank / scenario template / plan_qty are byte-identical with or without the tag.
+  · grade axis — ``candidate_ranker.compute_candidate_grade`` LEADERSHIP (UNMEASURED_PRIOR label).
+Ranking / sizing / order path consume none of these.
 """
 from __future__ import annotations
 

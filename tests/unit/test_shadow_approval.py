@@ -837,3 +837,49 @@ def test_unrelated_comparison_expiry_does_not_shorten_selected_authority(tmp_pat
     )
     assert baseline.reserve(short, now=after_short_expiry) is None
     assert baseline.reserve(selected, now=after_short_expiry) is not None
+
+
+# ── S9-b: 승인 매니페스트는 근거 필드를 갖지 않는다(계보로만 가리킨다) ────────────────────────
+def _record_with_votes(votes: tuple[str, ...]):
+    rec = _record()
+    rec.candidate_view = SimpleNamespace(
+        candidate_evidence=rec.candidate_view.candidate_evidence,
+        rank=rec.candidate_view.rank,
+        engine_votes=votes,
+    )
+    return rec
+
+
+def test_manifest_is_byte_identical_regardless_of_counter_trend_tag() -> None:
+    """역행 강도 태그(S9-b)는 승인 매니페스트를 **한 바이트도** 바꾸지 않는다.
+
+    매니페스트는 identity(scenario/candidate/bar revision) + evidence_set_id 만 싣는 계약이라
+    근거 문자열 필드가 애초에 없다 — 근거는 큐 레코드의 ``candidate_view.engine_votes`` 와 후보
+    파일이 소유하고, 매니페스트는 ``evidence_set_id`` 로 그 계보를 가리킬 뿐이다. 따라서 태그를
+    싣기 위해 매니페스트에 새 필드를 붙일 이유가 없고(최후 수단 미발동), 태그가 승인 경계로
+    새는 경로도 없다.
+    """
+    from trade.strategy.signals.enrich.momentum import (
+        TAG_COUNTER_TREND_LAGGARD,
+        TAG_COUNTER_TREND_LEADER,
+    )
+
+    base = build_approved_shadow_manifest(
+        _plan(_row()),
+        records=[_record_with_votes(("VCP_DETECTED",))],
+        evaluations=[_evaluation()],
+        now=NOW,
+    )
+    for tag in (TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD):
+        tagged = build_approved_shadow_manifest(
+            _plan(_row()),
+            records=[_record_with_votes(("VCP_DETECTED", tag))],
+            evaluations=[_evaluation()],
+            now=NOW,
+        )
+        assert tagged == base, tag
+        assert tagged["manifest_id"] == base["manifest_id"], tag
+    # 근거 필드 부재를 명시적으로 고정(미래에 누가 문자열 근거를 매니페스트에 흘리면 실패).
+    scenario = base["scenarios"][0]
+    assert "engine_votes" not in scenario and "evidence" not in scenario
+    assert scenario["evidence_set_id"] == "evidence-1"
