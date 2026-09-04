@@ -2040,6 +2040,21 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   claim 3·체결 2 를 냈다(S5 LLM 독립 발행 실가동 작동 확인) — 장중 진입이 적은 이유는 baseline 5픽(`DEFAULT_BASELINE_MAX_
   SELECT`)·선택 밖 후보의 정상 거절 3,908회. 잔여 = runner `_PremarketPlanPublisher` 연속 실패 통지(타 세션 편집 중 보류)·
   surface snapshot 193MB 다이어트(대시보드 로드·사실시트 병목 공통 뿌리 — 별도 슬라이스).
+  **S10-a 완료(커밋 b2b62a9c)**: `loose_fill` 250건 전건이 트리거 아래(중앙 3.36% 아래) → `EntryZone` SSOT(상방 = 트리거~
+  트리거·(1+chase_cap) — watcher 캡·ATR 정규화 재사용, 새 상수 0)·큐 항상 주입(산출 불가면 점 구간 + 경고, 구 기하 무폴백)·
+  하방 기하 4,001격자 byte-identical 락·9/4 실좌표 자기모순 재현 락. 정정 = 밴드 상태기계는 order_loop 도 소비(구 "shadow
+  전용" 주석 거짓)·쿨다운 키는 이미 symbol|playbook 이며 000430 4회 재등재는 `_fresh_evidence_bypasses_cooldown` 시각
+  규칙(S3 계약 테스트 2건이 좌표 동일 재적재 통과를 명시 고정) → **lead 판정: S3 계약 유지** — 기하 수리로 spurious ABORT 가
+  사라지면 루프 원천 소멸, 남는 "진짜 failed breakout 후 동일 좌표 재무장"(9/4 22건/일)은 측정 후 정책. 9/4 체결 6건 중 이
+  결함 원인 0건(189300 레벨 아래 3건 = owner 승인 `loose_entry` 정책). 잔여 = US 이식본 `us_entry_band` 구 기하(현 시드
+  전부 하방 터치라 도달 0 — ORB/PEAD 등재 시 KR/US 쌍 배선+파리티 테스트)·`full_chain_replay` watcher_params 미주입·reclaim
+  trigger_ref 축 불일치(기존)·loose_entry 3% vs 무효화 버퍼 0.5% 비대칭(§3-J). **S10-c 완료(커밋 a87ab988)**: EACCES/
+  winerror 5·32·33 을 경합 클래스로 bounded 재시도(6회·0.31s UNMEASURED_PRIOR·env)·`TransientAccessError`·큐
+  `ScenarioStoreUnavailableError`·surface_intake 경합/손상/부재 사유 분리·kill_switch fail-safe 불변·supervisor 9/4 재현
+  크래시 0(뮤테이션: 재시도 끄면 crashes=2 재현). 잔여 = `dashboard/app.py:1909` 소진 시 "손상" 라벨·run_mode sentinel 사유
+  미분리. **S10-b 잔여 적용(커밋 704bfb39)**: SAME_REVISION/SAME_BAR_SET 이면 PRICE_AS_OF_BEFORE_CANDIDATE 면제(같은
+  거래일 검사 유지) → 9/4 INTRADAY 같은 봉 155건 통과. 전수 게이트 = HEAD 704bfb39 재실행 중(타 세션 미커밋발 red 2건 예상:
+  test_process_boundary `--stop`·test_position_advisor 기본 모델 gemma4:12b).
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
