@@ -1308,6 +1308,39 @@ def test_breadth_provider_evidence_lands_in_scan_run_evidence(tmp_path: Path):
     assert "market_breadth" not in plain
 
 
+def test_sector_rs_provider_evidence_lands_in_scan_run_evidence(tmp_path: Path):
+    """DK-18 S9-a 잔여: 섹터 RS provider 가 ``source_evidence()`` 를 노출하면 후보 파일
+    ``scan_run_evidence.providers`` 에 ``sector_rs`` 계보(v1 캐시 basis unknown → STALE 사유)가
+    실린다. 태그 부착과 계보는 별개 채널 — 이 테스트는 계보 채널만 잠근다."""
+    from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+
+    class _SectorRs:
+        def get_sector_rs(self, symbol: str):
+            return None
+
+        def source_evidence(self):
+            return SourceEvidence(
+                source="sector_rs",
+                revision="anchor:20260903:base:20260804:h21:2265/2472:sectors24",
+                as_of="2026-09-03T00:00:00+09:00",
+                health=EvidenceHealth.STALE,
+                coverage=0.9163,
+                blank_reason="price_basis=unknown on 21/22 window dates (v1 cache)",
+                error_code="SECTOR_RS_PRICE_BASIS_UNKNOWN",
+            )
+
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        sector_rs_provider=_SectorRs(),
+        run_id="sector-rs-evidence", now_iso="2026-06-01T00:00:00+00:00",
+    )
+    sources = {p["source"]: p for p in read_json(rep.path)["scan_run_evidence"]["providers"]}
+    assert "sector_rs" in sources
+    assert sources["sector_rs"]["health"] == "STALE"
+    assert sources["sector_rs"]["error_code"] == "SECTOR_RS_PRICE_BASIS_UNKNOWN"
+
+
 def _rising_index_bars(n: int = 300) -> list[DailyBar]:
     """꾸준한 상승추세 완료 지수봉 n개 → compute_trend_state bull(≥264봉)."""
     import datetime as _dt

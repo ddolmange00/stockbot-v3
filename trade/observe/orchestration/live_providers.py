@@ -7,14 +7,16 @@ DK-18 S8(2026-09-03, owner "krx 완전히 빼고"): KRX MDC 로그인 세션은 
 (계정 CD007 잠금). 이 모듈이 조립하는 KR 소스는 셋뿐이다 —
 ①KIS(일봉·유니버스 멤버십·캘린더·수급·분봉·호가·상태) ②KRX Open API 키 방식(전시장 일봉 벌크 —
 ``krx_ohlcv.configure_daily_source`` 가 이 모듈에서 1회 설치된다) ③로컬 봉 아카이브(2차).
-소스가 없어진 두 축은 **대체하지 않고 사유를 남긴 채 omit** 한다:
-  · 공매도 **잔고** — KIS ``daily-short-sale`` 은 거래량이라 대체재가 아니다. provider 자체가
-    없고 사유는 ``scan_orchestration`` 의 ``SHORT_INTEREST_SOURCE_UNAVAILABLE``.
-  · 섹터 RS **수치축**(등락률·시총) — 분류는 KIS 마스터로 살아 있지만 일별 등락률 소스가 없다.
-    사유 = ``krx_sector.SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE``(수치축 이관은 별도 슬라이스).
+소스가 없어진 축은 **대체하지 않고 사유를 남긴 채 omit** 한다 — 남은 것은 공매도 **잔고** 하나다
+(KIS ``daily-short-sale`` 은 거래량이라 대체재가 아니다. provider 자체가 없고 사유는
+``scan_orchestration`` 의 ``SHORT_INTEREST_SOURCE_UNAVAILABLE``).
+섹터 RS **수치축**(등락률·시총)은 S9-a 에서 ③per-date 전시장 OHLCV 캐시로 복원했다(추가 콜 0 —
+``build_sector_rs_provider``). 캐시가 콜드해 창을 못 만드는 경우만
+``krx_sector.SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE`` 사유로 omit 한다.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -46,10 +48,24 @@ from trade.observe.providers.krx_board_context import KrxBoardContextProvider
 from trade.observe.providers.krx_breadth_provider import KrxMarketBreadthProvider
 from trade.observe.providers.krx_factor_provider import KrxFactorMomentumProvider
 from trade.observe.providers.krx_ohlcv import DailySourceConfig, configure_daily_source
-from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache, calendar_dates
-from trade.observe.providers.krx_rs_provider import KrxRsRatingProvider, _submarkets
+from trade.observe.providers.krx_ohlcv_cache import (
+    PRICE_BASIS_UNKNOWN,
+    MarketOhlcvCache,
+    calendar_dates,
+)
+from trade.observe.providers.krx_rs_provider import (
+    KrxRsRatingProvider,
+    _anchor_as_of,
+    _submarkets,
+)
 from trade.observe.providers.krx_sector import (
+    CAP_SOURCE_MISSING,
+    CAP_SOURCE_OFFICIAL,
+    CAP_SOURCE_VALUE_MASTER,
+    SECTOR_RS_CROSS_SECTION_EMPTY,
+    SECTOR_RS_HORIZON_SESSIONS_DEFAULT,
     SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE,
+    build_sector_members,
     sector_taxonomy_from_kis_master,
 )
 from trade.observe.providers.krx_universe import build_universe_fetch
@@ -416,28 +432,93 @@ def build_kis_sector_taxonomy(
         return None
 
 
+def _read_only_ohlcv_cache(
+    settings: Settings | None, market: str
+) -> MarketOhlcvCache | None:
+    """섹터 RS 수치축용 **판독 전용** 캐시 핸들 — ``warm`` 을 부르지 않으므로 네트워크·API 콜 0.
+
+    정규 스캔에서 이 빌더는 ``build_market_ohlcv_cache`` 보다 **먼저** 조립된다(그 캐시는
+    PREMARKET_DAILY 전용이기도 하다). 그래서 자기 핸들을 하나 열고 ``load_cached_trading_days``
+    로 **이미 디스크에 있는 날짜만** 올린다 — 같은 파일·같은 판독 코드(SSOT)이고, 결측 날짜를
+    채우는 일(fetch)은 계속 캐시 warm 소유다. 호출부가 이미 warm 된 인스턴스를 갖고 있으면
+    ``ohlcv_cache`` 로 주입해 중복 판독을 없앨 수 있다.
+    """
+    from trade.shared.paths import market_ohlcv_cache_dir, resolve_state_dir
+
+    try:
+        submarkets = _submarkets(market)
+    except ValueError:
+        log.warning("sector_rs: unsupported market %r — 수치축 omit", market)
+        return None
+    state_dir = resolve_state_dir(settings) if settings is not None else None
+    return MarketOhlcvCache(market_ohlcv_cache_dir(state_dir), submarkets, prefix=market)
+
+
+def _sector_rs_cap_lookup(
+    cache: MarketOhlcvCache, anchor: str, settings: Settings | None
+) -> Callable[[str], tuple[float | None, str]]:
+    """종목 → (시가총액 KRW, 출처). 1차 = anchor 날짜 파일의 공식 MKTCAP, 2차 = 밸류 마스터.
+
+    1차는 그 세션의 값이라 정확하고, 2차(``kis_value_master.json``)는 마스터 스냅샷 as-of 의
+    값이라 근사다 — 둘을 섞되 **어느 쪽을 썼는지 세어**(:class:`SectorRsNumericStats`) 가중치의
+    계보를 남긴다. 둘 다 없으면 ``(None, "")``: 가중 불가라 그 종목은 cross-section 에서 빠진다
+    (0 으로 채우면 "시총 0원" 이라는 거짓이 cap-weight 로 들어간다).
+    """
+    from trade.observe.providers.kis_sector_master import load_value_master_cache
+    from trade.shared.paths import kis_value_master_cache_path, resolve_state_dir
+
+    state_dir = resolve_state_dir(settings) if settings is not None else None
+    try:
+        snapshot = load_value_master_cache(kis_value_master_cache_path(state_dir))
+    except Exception as exc:  # fail-soft: 폴백 소스 부재는 1차만으로 계속 간다
+        log.warning("sector_rs: 밸류 마스터 시총 폴백 판독 실패(1차만 사용): %s", exc)
+        snapshot = None
+    value_rows = snapshot.rows if snapshot is not None else {}
+
+    def _cap(ticker: str) -> tuple[float | None, str]:
+        _turnover, cap = cache.official_values(anchor, ticker)
+        if math.isfinite(cap) and cap > 0:
+            return cap, CAP_SOURCE_OFFICIAL
+        row = value_rows.get(ticker)
+        cap_100m = getattr(row, "market_cap_100m", None) if row is not None else None
+        if isinstance(cap_100m, int) and not isinstance(cap_100m, bool) and cap_100m > 0:
+            return float(cap_100m) * 1e8, CAP_SOURCE_VALUE_MASTER  # 억원 → 원
+        return None, CAP_SOURCE_MISSING
+
+    return _cap
+
+
 def build_sector_rs_provider(
     ref_date_yyyymmdd: str, market: str = "KR",
     *, listed_names_out: set[str] | None = None, settings: Settings | None = None,
+    ohlcv_cache: MarketOhlcvCache | None = None,
 ) -> SectorRsLookup | None:
-    """섹터 RS provider 조립 — **분류는 KIS 마스터 단일, 수치축은 소스 부재**(DK-18 S8, 2026-09-03).
+    """섹터 RS provider 조립 — **분류 = KIS 마스터 · 수치축 = per-date OHLCV 캐시**(DK-18 S9-a).
 
     RS 는 두 축이 다 있어야 성립한다: ①종목→업종 분류 ②그 세션의 종목별 등락률·시가총액.
-    ①은 KIS 종목 마스터가 유일 소스로 살아 있다(무인증 정적 zip·콜 0). ②는 구 KRX MDC 분류
-    프레임이 유일 소스였고 owner 결정으로 그 경로를 폐기했으므로 **지금은 없다** — KIS 마스터는
-    시총은 주지만 일별 등락률이 없고, 지수 아카이브는 업종 22종(KOSDAQ 미수집)뿐이다.
+    ①은 KIS 종목 마스터가 유일 소스다(무인증 정적 zip·콜 0). ②는 구 KRX MDC 분류 프레임이
+    유일 소스였고 owner 결정으로 폐기해 S8 동안 전면 omit 이었는데, S9-a 가 **이미 스캐너가
+    채워 두는 로컬 파일**로 복원했다 — 추가 API 콜 0:
 
-    그래서 이 빌더는 **RS 를 날조하지 않고 ``None`` 을 돌려주되 사유를 남긴다**
-    (``sector_rs_omitted`` + :data:`SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE`). 구 구현은 fetch 예외를
-    "classification fetch failed" 로만 흘려 "일시 장애"처럼 보였는데, 실제로는 소스가 영구히
-    없어진 것이라 사유가 달라야 한다(조용한 폴백 금지 · 원칙 D).
+    * 등락률 = ``MarketOhlcvCache`` 의 완료 세션 종가로 ``SECTOR_RS_HORIZON_SESSIONS``(기본
+      :data:`SECTOR_RS_HORIZON_SESSIONS_DEFAULT` = 21 세션·UNMEASURED_PRIOR) 창 수익률. 창 양
+      끝(anchor·base) 완료봉이 **둘 다** 있어야 채택한다 — 종목마다 다른 창을 쓰면 한
+      cross-section 안에서 지평이 섞인다. corporate-action 갭·조정기준 혼합 series 는 캐시의
+      ``history_fetch`` 가 이미 omit 한다(같은 규율 재사용).
+    * 시가총액 = 같은 anchor 파일의 공식 ``official`` MKTCAP(1차) → 밸류 마스터(2차).
 
-    **분류 축은 계속 소비된다**: ``listed_names_out``(뉴스 관련성 필터의 상장사 사전)은 KIS
-    마스터 이름에서 그대로 채운다 — 구 구현이 KRX 프레임의 ``종목명`` 을 썼기 때문에 여기서 안
-    채우면 뉴스 관련성 필터가 조용히 사전 없이 돈다(소비자 유실 금지).
+    이 빌더는 ``warm`` 을 부르지 않는다(판독 전용 — 결측 날짜 fetch 는 캐시 warm 소유). 캐시가
+    콜드해 **완료 거래일이 2개 미만**이면 RS 를 날조하지 않고 ``None`` + 사유
+    (:data:`SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE`), 창은 있으나 쓸 수 있는 종목이 0 이면
+    :data:`SECTOR_RS_CROSS_SECTION_EMPTY` 로 omit 한다.
 
-    수치축 이관(아카이브 ``index_bars`` 또는 KIS ``FHPUP02140000``)은 별도 슬라이스 소관이며,
-    그때 이 함수가 members 를 만들어 ``SectorRsLookup`` 을 돌려주게 된다.
+    **정직성(숨김 금지)**: 캐시 anchor 가 요청 세션보다 오래됐거나, 창이 요청 지평보다 짧거나,
+    창에 v1(계보 미상·``price_basis=unknown``) 파일이 섞여 있어도 **계산은 하고** 그 사실을
+    ``source_evidence()`` 의 ``health=STALE`` + ``blank_reason``/``error_code`` 로 각인한다
+    (v1 파일을 버리면 이관 기간에 축이 통째로 죽는다 — ``history_fetch`` 와 같은 판정).
+
+    **분류 축의 부산물도 계속 소비된다**: ``listed_names_out``(뉴스 관련성 필터의 상장사 사전)은
+    KIS 마스터 이름에서 채운다 — 여기서 안 채우면 뉴스 필터가 조용히 사전 없이 돈다.
     """
     taxonomy = build_kis_sector_taxonomy(settings)
     rows, stats = sector_taxonomy_from_kis_master(taxonomy)
@@ -459,21 +540,141 @@ def build_sector_rs_provider(
     # 실존 타 상장사명일 때만 기각(서비스명/희귀 조사 위음성 클래스 해소). 전달 시에만 채움.
     if listed_names_out is not None:
         listed_names_out.update(row.name for row in rows.values() if row.name)
-    log.warning(
-        "sector_rs_omitted",
+
+    classified = stats.from_kis + stats.kis_code_only
+    horizon = max(1, (
+        settings.get_int("SECTOR_RS_HORIZON_SESSIONS", SECTOR_RS_HORIZON_SESSIONS_DEFAULT)
+        if settings is not None
+        else SECTOR_RS_HORIZON_SESSIONS_DEFAULT
+    ))
+    cache = ohlcv_cache if ohlcv_cache is not None else _read_only_ohlcv_cache(settings, market)
+    window = (
+        cache.load_cached_trading_days(end_date=ref_date_yyyymmdd, limit=horizon + 1)
+        if cache is not None
+        else []
+    )
+    if len(window) < 2:
+        log.warning(
+            "sector_rs_omitted",
+            extra={
+                "reason": SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE,
+                "market": market,
+                "ref_date": ref_date_yyyymmdd,
+                "classified_symbols": classified,
+                "cached_window_dates": len(window),
+                "detail": (
+                    "sector taxonomy is available (KIS master) but the per-date OHLCV cache holds "
+                    "fewer than 2 completed trading days at/below the anchor — the return axis "
+                    "cannot be computed and is omitted rather than fabricated"
+                ),
+            },
+        )
+        return None
+
+    base, anchor = window[0], window[-1]
+    actual_horizon = len(window) - 1
+
+    def _return_pct(ticker: str) -> float | None:
+        # 캐시 판독 전용(네트워크 0). history_fetch 는 조정기준 혼합·CA 갭 series 를 ()로 omit
+        # 하므로 그 규율이 여기서도 그대로 적용된다(같은 SSOT).
+        bars = cache.history_fetch(base, anchor, ticker)
+        if len(bars) < 2 or bars[0].date != base or bars[-1].date != anchor:
+            return None  # 창 양 끝이 없으면 종목마다 지평이 달라진다 → 채택 금지(honest omit)
+        if bars[0].close <= 0:
+            return None
+        return (bars[-1].close / bars[0].close - 1.0) * 100.0
+
+    members, numeric = build_sector_members(
+        rows,
+        return_pct_fn=_return_pct,
+        market_cap_fn=_sector_rs_cap_lookup(cache, anchor, settings),
+    )
+    basis_counts = cache.price_basis_counts(window)
+    if not members:
+        log.warning(
+            "sector_rs_omitted",
+            extra={
+                "reason": SECTOR_RS_CROSS_SECTION_EMPTY,
+                "market": market,
+                "ref_date": ref_date_yyyymmdd,
+                "anchor_date": anchor,
+                "classified_symbols": classified,
+                "no_return": numeric.no_return,
+                "cap_missing": numeric.cap_missing,
+                "detail": (
+                    "the cache window exists but no classified symbol had both a usable return "
+                    "series and a positive market cap — RS is omitted rather than fabricated"
+                ),
+            },
+        )
+        return None
+
+    lookup = SectorRsLookup(members)
+    ranked = lookup.sector_signals()
+    log.info(
+        "sector_rs_built",
         extra={
-            "reason": SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE,
             "market": market,
             "ref_date": ref_date_yyyymmdd,
-            "classified_symbols": stats.from_kis + stats.kis_code_only,
-            "detail": (
-                "sector taxonomy is available (KIS master) but the per-session return/market-cap "
-                "axis has no source after the KRX MDC removal — sector RS tags are omitted rather "
-                "than fabricated"
-            ),
+            "anchor_date": anchor,
+            "base_date": base,
+            "horizon_sessions": actual_horizon,
+            "requested_horizon_sessions": horizon,
+            "classified_symbols": numeric.classified,
+            "members": numeric.members,
+            "no_return": numeric.no_return,
+            "cap_official": numeric.cap_official,
+            "cap_value_master": numeric.cap_value_master,
+            "cap_missing": numeric.cap_missing,
+            "ranked_sectors": len(ranked),
+            "price_basis_counts": basis_counts,
         },
     )
-    return None
+
+    def _sector_rs_evidence() -> SourceEvidence:
+        """이 스캔에서 섹터 RS 축이 무엇으로 계산됐는지 — 후보 파일 evidence 로 나가는 계보.
+
+        omit 이 아닌 **강등 상태**(anchor 지연·짧은 창·계보 미상 v1 파일·시총 폴백)를 숨기지 않고
+        STALE 로 각인한다. 값은 그대로 나가되 어떤 조건에서 나왔는지가 파일에 남는다.
+        """
+        reasons: list[str] = []
+        error_code: str | None = None
+        if anchor != ref_date_yyyymmdd:
+            reasons.append(f"cache anchor {anchor} older than requested {ref_date_yyyymmdd}")
+            error_code = "SECTOR_RS_ANCHOR_STALE"
+        if actual_horizon < horizon:
+            reasons.append(
+                f"return window {actual_horizon}/{horizon} sessions (cache holds fewer days)"
+            )
+            error_code = error_code or "SECTOR_RS_HORIZON_SHORT"
+        unknown_basis = basis_counts.get(PRICE_BASIS_UNKNOWN, 0)
+        if unknown_basis:
+            reasons.append(
+                f"price_basis=unknown on {unknown_basis}/{len(window)} window dates (v1 cache)"
+            )
+            error_code = error_code or "SECTOR_RS_PRICE_BASIS_UNKNOWN"
+        if numeric.cap_value_master:
+            reasons.append(
+                f"market cap fell back to the KIS value master for "
+                f"{numeric.cap_value_master}/{numeric.members} member(s)"
+            )
+        return SourceEvidence(
+            source="sector_rs",
+            revision=(
+                f"anchor:{anchor}:base:{base}:h{actual_horizon}:"
+                f"{numeric.members}/{numeric.classified}:sectors{len(ranked)}"
+            ),
+            # 계약상 as_of 는 타임스탬프여야 하는데 이 축이 아는 사실은 **완료 세션 날짜**뿐이다 —
+            # 없는 시각을 지어내지 않고 그 날짜의 KST 자정으로 정규화한다(정확한 값은 revision).
+            as_of=_anchor_as_of(anchor),
+            health=EvidenceHealth.STALE if error_code else EvidenceHealth.LIVE,
+            coverage=(numeric.members / numeric.classified) if numeric.classified else 0.0,
+            blank_reason="; ".join(reasons) or None,
+            error_code=error_code,
+        )
+
+    lookup.source_evidence = _sector_rs_evidence  # type: ignore[attr-defined]
+    return lookup
 
 
 def build_sector_rs_lookup_for_session(
@@ -490,11 +691,10 @@ def build_sector_rs_lookup_for_session(
     직전 거래일 — 미완료 세션 혼입(look-ahead) 구조적 차단. exit_forecast 의 sector_bias 는 **전일 RS**
     (day-cached·프로세스 일일 재기동)라 boot 1회 build 로 충분.
 
-    ⚠️ **현재 반환값은 항상 ``None``** 이다(DK-18 S8): 위임 대상 ``build_sector_rs_provider`` 가 RS
-    수치축(등락률·시총) 소스 부재로 ``SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE`` 사유와 함께 omit 한다.
-    anchor·분류 조립은 그대로 태운다 — ①사유 로그가 observe/order boot 에서도 anchor 와 함께 남고
-    ②KIS 마스터 일 캐시(업종·이름·밸류)가 여기서 warm 되며 ③수치축이 배선되는 순간 이 경로가 바로
-    살아난다. 캘린더 기본값은 XKRX 로컬 세션 테이블이라 네트워크 0 이다.
+    S9-a 부터 위임 대상 ``build_sector_rs_provider`` 가 per-date OHLCV 캐시로 **실제 RS 를 돌려준다**
+    (구 DK-18 S8 상태 = 수치축 소스 부재로 항상 ``None``). 캐시가 콜드하면 여전히 ``None`` 이고
+    사유가 로그에 남는다. 여기서 KIS 마스터 일 캐시(업종·이름·밸류)도 함께 warm 된다. 캘린더
+    기본값은 XKRX 로컬 세션 테이블이라 네트워크 0 이다.
 
     fail-soft: 캘린더/분류 조립 실패 = None(sector_bias 0·byte-inert). 두 조립 경로(observe main·
     build_order_runtime)의 단일 진입점.

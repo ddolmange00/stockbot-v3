@@ -2,7 +2,8 @@
 
 The KR sector RS (``trade/shared/quant/sector_rs.py`` + ``krx_sector.py``) used to get
 stock→sector, market cap, and return in ONE pykrx call; since DK-18 S8 that KR path is gone (pykrx/
-KRX login removed) and the KR side keeps only the KIS-master classification axis. US has no single
+KRX login removed) and the KR axis is now assembled from TWO local sources — the KIS master
+(classification) plus the per-date OHLCV cache (return + official market cap, S9-a). US has no single
 source either: the NASDAQ listing files (``nasdaq_universe``) carry NO sector column, and yfinance
 ``.info`` is ~0.5-1s/ticker (49min+ for the whole universe, Yahoo 429s). The NASDAQ screener
 *download* endpoint returns EVERY listed stock's sector + industry + market cap in ONE ~1s JSON
