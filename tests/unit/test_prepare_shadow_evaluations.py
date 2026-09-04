@@ -707,16 +707,11 @@ def test_unreadable_analysis_revision_stays_mismatch_not_exact(tmp_path) -> None
     assert report.nominations_created == 0
 
 
-def test_same_bars_but_analysis_snapshot_precedes_the_candidate_cutoff_is_still_rejected(
-    tmp_path,
-) -> None:
-    """현행 계약의 남은 관문을 정직하게 고정한다(수리 대상 아님 — 소유 = S10-b 잔여).
-
-    별칭이 해소돼 bar identity 는 통과해도, 분석 스냅샷 시각이 후보 컷오프보다 **앞서면**
-    ``check_analysis_candidate_consistency`` 의 ``PRICE_AS_OF_BEFORE_CANDIDATE`` 가 계속 거부한다.
-    9/4 INTRADAY 후보 219건 중 같은 봉 집합 155건이 전부 이 분기에 걸린다(PREMARKET 은 121건 중
-    120건이 통과). 규칙 완화는 ``nominate_candidate.py`` 소관이라 여기서 바꾸지 않는다.
-    """
+def test_same_bars_and_earlier_snapshot_on_the_same_trading_day_is_exact(tmp_path) -> None:
+    """DK-18 S10-b 잔여(lead 적용): 별칭이 해소돼 봉 집합이 byte 동일(SAME_BAR_SET)이면, 분석 스냅샷
+    시각이 후보 컷오프보다 **앞서도** stale 이 아니라 look-ahead 가 더 적은 것이다 — 같은 거래일이면 exact.
+    9/4 INTRADAY 후보 219건 중 같은 봉 155건이 이 분기에서만 거부됐다(수리 전 0 → 155 통과).
+    같은 거래일 검사는 그대로 살아 있다(아래 테스트)."""
     state_dir, observe_dir, _candidate_series = _alias_case(
         tmp_path,
         analysis_series=_dated_series(as_of="2026-07-29T23:00:00+00:00"),
@@ -727,5 +722,23 @@ def test_same_bars_but_analysis_snapshot_precedes_the_candidate_cutoff_is_still_
         state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
     )
 
-    assert report.reason_counts["analysis_inexact_price_as_of_before_candidate"] == 1
+    assert "analysis_inexact_price_as_of_before_candidate" not in report.reason_counts
+    assert report.nominations_created == 1
+
+
+def test_same_bars_but_earlier_snapshot_on_a_previous_trading_day_is_still_rejected(tmp_path) -> None:
+    """뮤테이션 짝: 봉이 같아도 스냅샷이 **전 거래일**이면 같은 거래일 검사가 계속 거부한다 —
+    SAME_BAR_SET 면제는 PRICE_AS_OF_BEFORE_CANDIDATE 한 분기에만 적용된다."""
+    state_dir, observe_dir, _candidate_series = _alias_case(
+        tmp_path,
+        analysis_series=_dated_series(as_of="2026-07-29T05:00:00+00:00"),
+        analysis_price_as_of="2026-07-29T05:10:00+00:00",
+    )
+
+    report = prepare_shadow_evaluations(
+        state_dir, observe_dir, completed_at="2026-07-30T01:00:00+00:00"
+    )
+
     assert report.nominations_created == 0
+    assert "analysis_inexact_price_as_of_before_candidate" not in report.reason_counts
+    assert report.reason_counts["analysis_inexact_price_as_of_other_trading_day"] == 1

@@ -122,6 +122,11 @@ def _analysis_market_view(
     return None
 
 
+# 봉 집합 동일성이 증명된 match 값(trade.shared.contracts.chart_series.BarRevisionMatch) — 이 둘일 때만
+# "분석 스냅샷이 후보 컷오프보다 이르다"를 stale 로 읽지 않는다.
+_SAME_BARS_MATCHES = frozenset({"SAME_REVISION", "SAME_BAR_SET"})
+
+
 def check_analysis_candidate_consistency(
     analysis: Mapping[str, Any],
     *,
@@ -199,7 +204,11 @@ def check_analysis_candidate_consistency(
         "price_as_of": str(price_as_of),
         "price_bars_health": price_bars_health,
     }
-    if analysis_at < candidate_at:
+    # DK-18 S10-b: "컷오프보다 앞선다"가 "스캔이 이미 지나친 상태"를 뜻하는 것은 두 기록이 *다른 봉*에
+    # 있을 때뿐이다. 투영이 봉 집합 byte 동일(SAME_BAR_SET — evaluate_scenarios_jobs 가 양쪽 revision 을
+    # 실제로 로드해 증명)임을 각인했으면 벽시계가 이른 것은 stale 이 아니라 look-ahead 가 더 적은 것이다.
+    # 실측 2026-09-04 KR_INTRADAY: 같은 봉 155건이 이 분기에서만 거부됐다(같은 거래일 검사는 아래 그대로).
+    if analysis_at < candidate_at and snapshot.get("bar_revision_match") not in _SAME_BARS_MATCHES:
         return AnalysisCandidateConsistency(
             ok=False,
             code="PRICE_AS_OF_BEFORE_CANDIDATE",
