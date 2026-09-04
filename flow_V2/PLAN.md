@@ -1995,6 +1995,31 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   ②화면 3건 — 스캔 종류별 그룹/필터(`desk.html:6376 wlFilterChips` 패턴·`intake_by_playbook` 이미
   surface 도달)·`scan_strategies` 전량 태그·KR `candidate_types`/단타·스윙 점수 컬럼(US 표 선례,
   `surface_export.py:1843` 화이트리스트 3필드 추가) ③US-14 `risk_definition_mismatch` ERROR 상시화 정리.
+- [~] **S10 실가동 실측 환류(2026-09-05 새벽 — 9/4 세션 원장 read-only 실측 → 결함 클래스 4건, 코더 3팀 + 분석 1팀)** —
+  러너는 9/3 22:35Z(9/4 07:35 KST) 타 세션 restart_bot 재기동(run_id counterfactual-20260903223605, S3 이후 코드)으로 9/4
+  세션을 돌고 **9/4 09:22Z(18:22 KST) 오류·종료 마커 없이 로그 종료**(외부 종료 추정·미확인). 07:07 KST 개장 전 트리거 71건은
+  재기동 **전** 옛 코드 산출. 실측 = ①`band_transitions-2026-09-04.jsonl` 1,168행: IN_BAND→TRIGGERED 368 · TRIGGERED→
+  ABORTED 314(invalidation 231 = 사실상 전부 `trigger_level_break_intraday`, BREAKOUT_WAIT/SWING 230; 장중 171건 TRIGGERED→
+  ABORTED 지연 min 50s·중앙 144s) — **근본 = `mark_in_entry_zone`(stop<mark≤band_worst) 하방 터치 기하가 돌파 셋업에도 적용
+  → 레벨 2.6% 아래에서 loose_fill TRIGGERED → 무효화 술어와 정면 모순** + ABORT cooldown 이 scenario_id 단위라 같은 심볼이
+  하루 4회 재등재(000430) → **S10-a**(band_advance 기하·쿨다운 심볼 단위) ②`premarket_trader_plan_published` 2회(9/3 22:03Z·
+  9/4 07:01Z) 모두 selected 0·shadow_approved 0 — reason_counts `analysis_inexact_bar_revision_mismatch` 137/151·
+  `company_analysis_missing` 36/14·`exact_analysis_pending` 173/165·evaluation_jobs 0 → 장중 `shadow_entry_not_approved`
+  **3,908회**, 체결 6건(FILL)·청산 2건(BREAKEVEN_STOP_HIT)뿐 → **S10-b**(분석↔후보 bar revision as-of 정합) ③`scenario_queue.json`
+  `[Errno 13] Permission denied` 가 "corrupt" 로 분류 → 큐 판독 실패 2회(00:33Z·03:21Z)·`supervisor_target_crashed` 1회(03:34Z)
+  → **S10-c**(atomic_json Windows 경합 bounded retry·손상/경합 분리) ④RVOL 라이브 producer 는 정상(장중 295건 raw 사분위
+  0.33/0.76/1.73, 개장 전 18건 ≈0 — S3 UNKNOWN 규율 소비 확인 필요) ⑤approved manifest 16:03 KST = DETERMINISTIC_FALLBACK·
+  eligible 0·LLM NOT_CALLED(큐 0 시점). **US cost/R 분석(quant-reviewer, C:/tmp/us_costr_probe/)**: 전제 정정 — cap 은 0.30
+  아닌 **0.35**(코드 기본·env 오버라이드 없음)·`registered` 는 틱당 신규 등록 수(9/4 pre 창 registered=5 pending=6 실존)·
+  scenario_gaps 14 = cost 10 + sector_cap 4. cost/R ≡ round_trip%/stop_dist%(순수 기하, 호가·스프레드 입력 0; commission
+  0.25%/편도 = 90.5%, 공식 페이지 CONFIRMED). 분포(후보 재계산 n=211, 로그와 소수 3자리 일치): 중앙 0.438·cap 0.35 통과 35%.
+  **cap 0.35→0.50 의 한계 효과 = +0/+0/+1 플랜**(슬롯이 즉시 `US_SHADOW_MAX_PER_SECTOR=2` 로 이동 — 9/4 시드 매칭 21건 중
+  Finance 15) · ATR rung 하한은 R 을 **키움**(끄면 중앙 cost/R 0.438→0.654) · 실현 3건(게이트 도입 전)은 전부 손실이며 PAA 실현
+  cost/R 1.322(gap-through 로 스톱거리 1.17%→0.42% 붕괴). **판정: US 진입 0 의 병목은 cap 이 아니라 "정규장 × pending>0 노출
+  틱 = 0"(러너 생애가 9/3 마감 8분 전 부팅~9/4 개장 4시간 전 사망)**. 권고 = cap 불변·러너를 개장 전 가동·gap cost_r 전건
+  dated jsonl 영속(현재 미영속 = F1)·단일 시드 S02 monoculture(F2)·sector 라벨 결손(F3). 미확인 = KIS 실적용 수수료율(0.15%
+  면 통과율 35→70%)·환전 비용(모델 부재)·게이트 통과 계획 실현 표본 0. 잔여(등재) = F1 영속 배선(`us_shadow_runner.py` 타 세션
+  미커밋 중이라 보류)·F2 US 시드 다양성·환전 비용 축.
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
