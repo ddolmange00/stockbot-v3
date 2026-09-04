@@ -81,7 +81,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.scenario_match import ScenarioLeg
 from trade.shared.paths import scenario_queue_path
-from trade.shared.utils.atomic_json import read_json, write_json
+from trade.shared.utils.atomic_json import TransientAccessError, read_json, write_json
 from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import is_expired
@@ -237,6 +237,16 @@ class ScenarioStateError(RuntimeError):
 
 class ScenarioStoreError(RuntimeError):
     """스토어 파일 전체 corrupt/손상(fail-loud) — 개별 레코드 격리와 구분."""
+
+
+class ScenarioStoreUnavailableError(ScenarioStoreError):
+    """일시적 파일 경합으로 판독 실패(TRANSIENT_ACCESS_DENIED) — **손상이 아니다**(S10-c).
+
+    Windows 는 다른 프로세스가 쥔 파일의 open/replace 를 EACCES 로 거절한다. 바운디드 재시도
+    (:func:`trade.shared.utils.atomic_json.retry_transient_access`)를 소진했을 때만 여기 온다.
+    ``ScenarioStoreError`` 하위형이라 기존 fail-soft 소비자(observe_loop·surface_export·
+    scan_orchestrator)의 계약은 그대로고, 구분이 필요한 곳만 이 타입을 먼저 잡는다.
+    """
 
 
 def is_legal_transition(old: ScenarioState, new: ScenarioState) -> bool:
@@ -948,7 +958,8 @@ class ScenarioQueueStore:
 
     발주는 하지 않는다(R4). 러너가 ``advance_all`` 로 zone 도달을 감지(→TRIGGERED)하고, risk 통과 후
     ``record_fire`` 로 체결 마커를 커밋(fire-after-save)한 뒤에만 발주한다. 파일 전체 corrupt = fail-loud
-    (:class:`ScenarioStoreError`), 개별 레코드 deser 실패 = 그 레코드만 evict(나머지 보존).
+    (:class:`ScenarioStoreError`), 개별 레코드 deser 실패 = 그 레코드만 evict(나머지 보존). 일시적 파일
+    경합(Windows 공유 위반)은 손상이 아니라 :class:`ScenarioStoreUnavailableError` 다(S10-c).
     """
 
     def __init__(
@@ -1039,6 +1050,14 @@ class ScenarioQueueStore:
         except FileNotFoundError:
             self._last_read_anchors = {}
             return _StoreData(records=[], cooldowns={})
+        except TransientAccessError as exc:
+            # S10-c: 경합(Windows 공유 위반)은 손상이 아니다 — read_json 이 이미 바운디드 재시도를
+            # 소진한 뒤라 여기선 별도 사유로만 올린다. 9/4 실가동에서 이 경로가 "corrupt" 로 강등돼
+            # 큐 판독 실패(surface_intake)와 감독 대상 크래시·재기동을 만들었다.
+            raise ScenarioStoreUnavailableError(
+                f"scenario_queue file temporarily unreadable (TRANSIENT_ACCESS_DENIED): "
+                f"{self.path}: {exc}"
+            ) from exc
         except (json.JSONDecodeError, OSError) as exc:
             # 파일 전체 corrupt/IO 실패 = fail-loud(전 시나리오 무성 유실 차단, C2/C9 승계).
             raise ScenarioStoreError(f"scenario_queue file corrupt: {self.path}: {exc}") from exc
@@ -2511,6 +2530,7 @@ __all__ = [
     "ScenarioState",
     "ScenarioStateError",
     "ScenarioStoreError",
+    "ScenarioStoreUnavailableError",
     "ScenarioTransition",
     "is_legal_transition",
 ]

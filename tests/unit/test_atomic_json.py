@@ -9,12 +9,44 @@ from trade.shared.utils import atomic_json
 from trade.shared.utils.atomic_json import (
     AtomicWriteError,
     JsonStateRead,
+    TransientAccessError,
     append_jsonl,
     read_json,
     read_json_or_none,
     read_json_state,
     read_jsonl,
     write_json,
+)
+
+
+def hold_windows_exclusive(path):
+    """Open *path* with dwShareMode=0 (the real Windows contention producer) and return a closer.
+
+    This is what an antivirus scan, an indexer or a reader without full sharing does to a state
+    file: every other ``open()``/``os.replace()`` on that path is refused with EACCES until the
+    handle is closed. Reproducing it with the OS (not a monkeypatched raise) is what proves the
+    retry actually clears the failure the 9/4 runner log recorded.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    handle = k32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)  # GENERIC_READ, share 0
+    assert handle != -1, f"CreateFileW failed: {ctypes.get_last_error()}"
+
+    def close():
+        k32.CloseHandle(handle)
+
+    return close
+
+
+windows_only = pytest.mark.skipif(
+    os.name != "nt", reason="Windows-only sharing-violation class (POSIX has no share modes)"
 )
 
 # ---------------------------------------------------------------------------
@@ -138,6 +170,168 @@ class TestWriteReadJson:
         assert len(calls) == 6
         assert not dest.exists()
         assert list(tmp_path.glob("*.tmp")) == []
+
+
+# ---------------------------------------------------------------------------
+# S10-c: Windows file CONTENTION is not corruption.
+# 9/4 실가동: 러너가 ``data/state/scenario_queue.json`` 을 읽다 [Errno 13] Permission denied 를 받고
+# 그것을 "file corrupt" 로 분류 → 큐 판독 실패(surface_intake) + 감독 대상 크래시·재기동.
+# 아래는 진짜 Windows 공유 위반(CreateFileW dwShareMode=0)으로 재현한 회귀 락이다.
+# ---------------------------------------------------------------------------
+
+class TestTransientAccessRetry:
+    @windows_only
+    def test_real_sharing_violation_on_read_is_retried_then_succeeds(self, tmp_path, monkeypatch):
+        dest = tmp_path / "held.json"
+        write_json(dest, {"records": [1, 2]})
+        close = hold_windows_exclusive(dest)
+        released = []
+
+        def release_during_backoff(_seconds):
+            if not released:          # 첫 백오프에서 보유 프로세스가 손을 뗀다(결정론적 재현)
+                close()
+                released.append(True)
+
+        monkeypatch.setattr(atomic_json.time, "sleep", release_during_backoff)
+        try:
+            with pytest.raises(PermissionError):   # 재시도가 없다면 이것이 그대로 "corrupt" 가 됐다
+                dest.open("r", encoding="utf-8").close()
+            assert read_json(dest) == {"records": [1, 2]}
+        finally:
+            if not released:
+                close()
+        assert released == [True]
+
+    @windows_only
+    def test_real_sharing_violation_on_replace_is_retried_then_succeeds(
+        self, tmp_path, monkeypatch,
+    ):
+        dest = tmp_path / "held.json"
+        write_json(dest, {"v": 1})
+        close = hold_windows_exclusive(dest)
+        released = []
+
+        def release_during_backoff(_seconds):
+            if not released:
+                close()
+                released.append(True)
+
+        monkeypatch.setattr(atomic_json.time, "sleep", release_during_backoff)
+        try:
+            write_json(dest, {"v": 2})
+        finally:
+            if not released:
+                close()
+        assert read_json(dest) == {"v": 2}
+        assert released == [True]
+        assert list(tmp_path.glob("*.tmp")) == []
+
+    @windows_only
+    def test_real_sharing_violation_on_state_read_is_retried_then_succeeds(
+        self, tmp_path, monkeypatch,
+    ):
+        dest = tmp_path / "kill_switch.json"
+        write_json(dest, {"active": False})
+        close = hold_windows_exclusive(dest)
+        released = []
+
+        def release_during_backoff(_seconds):
+            if not released:
+                close()
+                released.append(True)
+
+        monkeypatch.setattr(atomic_json.time, "sleep", release_during_backoff)
+        try:
+            # 경합이 UNREADABLE 로 강등되면 kill switch 가 근거 없이 fail-safe ACTIVE 로 넘어간다.
+            assert read_json_state(dest) == {"active": False}
+        finally:
+            if not released:
+                close()
+
+    def test_retry_exhaustion_raises_distinct_transient_reason(self, tmp_path, monkeypatch):
+        dest = tmp_path / "locked.json"
+        write_json(dest, {"v": 1})
+        attempts = []
+
+        def always_denied(*_args, **_kwargs):
+            attempts.append(1)
+            raise PermissionError(13, "held by another process")
+
+        monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+        monkeypatch.setattr(atomic_json.Path, "open", always_denied)
+        monkeypatch.setattr(atomic_json.time, "sleep", lambda _s: None)
+
+        with pytest.raises(TransientAccessError, match="TRANSIENT_ACCESS_DENIED") as excinfo:
+            read_json(dest)
+        assert len(attempts) == atomic_json._ACCESS_RETRY_ATTEMPTS
+        # 소진돼도 손상 어휘로 번지지 않는다 — 상위(scenario_queue)가 corrupt 로 부르지 못하게.
+        assert "corrupt" not in str(excinfo.value)
+
+    def test_state_read_exhaustion_is_unreadable_with_its_own_reason(
+        self, tmp_path, monkeypatch, caplog,
+    ):
+        dest = tmp_path / "s.json"
+        write_json(dest, {"active": True})
+        monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+        monkeypatch.setattr(atomic_json.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(
+            atomic_json.Path, "read_text",
+            lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, "still held")),
+        )
+        with caplog.at_level("WARNING"):
+            out = read_json_state(dest)
+        # UNREADABLE 은 fail-safe 게이트의 보수 방향(kill→ACTIVE·arm→disarmed)이라 유지하고,
+        # 사유만 분리해 남긴다(§ JsonStateRead 주석의 계약).
+        assert out is JsonStateRead.UNREADABLE
+        record = next(r for r in caplog.records if r.msg == "json_state_read_transient_denied")
+        assert record.reason == "TRANSIENT_ACCESS_DENIED"
+
+    def test_corrupt_json_is_not_retried_and_stays_corrupt(self, tmp_path, monkeypatch):
+        # 손상은 재시도 대상이 아니다 — 첫 시도에서 즉시 fail-loud(백오프 0회).
+        dest = tmp_path / "bad.json"
+        dest.write_text("{ not json", encoding="utf-8")
+        sleeps = []
+        monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+        monkeypatch.setattr(atomic_json.time, "sleep", sleeps.append)
+        with pytest.raises(json.JSONDecodeError):
+            read_json(dest)
+        assert read_json_state(dest) is JsonStateRead.UNREADABLE
+        assert sleeps == []
+
+    def test_missing_file_is_not_retried(self, tmp_path, monkeypatch):
+        # FileNotFoundError 는 OSError 지만 경합이 아니다 — MISSING/즉시 raise 계약 불변.
+        sleeps = []
+        monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+        monkeypatch.setattr(atomic_json.time, "sleep", sleeps.append)
+        with pytest.raises(FileNotFoundError):
+            read_json(tmp_path / "nope.json")
+        assert read_json_state(tmp_path / "nope.json") is JsonStateRead.MISSING
+        assert read_json_or_none(tmp_path / "nope.json") is None
+        assert sleeps == []
+
+    def test_posix_permission_error_is_not_retried(self, tmp_path, monkeypatch):
+        # POSIX 에는 공유 위반 개념이 없다 — EACCES 는 진짜 권한 문제라 즉시 올린다(동작 불변).
+        dest = tmp_path / "s.json"
+        write_json(dest, {"v": 1})
+        sleeps = []
+        monkeypatch.setattr(atomic_json, "_IS_WINDOWS", False)
+        monkeypatch.setattr(atomic_json.time, "sleep", sleeps.append)
+        monkeypatch.setattr(
+            atomic_json.Path, "open",
+            lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied")),
+        )
+        with pytest.raises(PermissionError) as excinfo:
+            read_json(dest)
+        assert not isinstance(excinfo.value, TransientAccessError)
+        assert sleeps == []
+
+    def test_retry_budget_is_env_tunable(self, monkeypatch):
+        monkeypatch.setenv("ATOMIC_JSON_ACCESS_RETRY_ATTEMPTS", "3")
+        assert atomic_json._env_number("ATOMIC_JSON_ACCESS_RETRY_ATTEMPTS", 6) == 3.0
+        monkeypatch.setenv("ATOMIC_JSON_ACCESS_RETRY_ATTEMPTS", "not-a-number")
+        assert atomic_json._env_number("ATOMIC_JSON_ACCESS_RETRY_ATTEMPTS", 6) == 6.0
+        monkeypatch.delenv("ATOMIC_JSON_ACCESS_RETRY_ATTEMPTS")
+        assert atomic_json._env_number("ATOMIC_JSON_ACCESS_RETRY_ATTEMPTS", 6) == 6.0
 
 
 # ---------------------------------------------------------------------------

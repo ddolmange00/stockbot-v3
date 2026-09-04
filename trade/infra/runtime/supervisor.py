@@ -16,6 +16,16 @@ Contract for the target:
   * ``KeyboardInterrupt`` / ``SystemExit`` propagate unchanged (operator stop) — never
     swallowed, never restarted.
 
+S10-c judgement (2026-09-05): the supervisor stays exception-AGNOSTIC. A 9/4 crash was a
+transient Windows file-contention denial (EACCES on ``data/state/scenario_queue.json``) that the
+store mislabelled as corruption; the fix is upstream — the bounded contention retry at the single
+JSON read/write choke point (``trade/shared/utils/atomic_json.retry_transient_access``), which
+absorbs the class BEFORE it becomes an exception. No transient-exception allowlist is added here:
+teaching this loop-agnostic breaker about domain exception types would both break its contract and
+exempt a PERSISTENTLY locked state file from the breaker — and a file that stays denied for the
+whole retry budget IS a halt-worthy condition an operator must see, not something to restart
+around forever.
+
 Pure of hidden clocks: ``now_fn`` (monotonic), ``sleep_fn`` and ``alert`` are injected
 so the backoff/window/breaker logic is deterministically testable. The OS-level layer
 (launchd KeepAlive, for restart-after-hard-death) is deferred to b3-④ when there is a

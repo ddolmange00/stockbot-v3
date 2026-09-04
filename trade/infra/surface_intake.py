@@ -22,7 +22,12 @@ from trade.application.operator_commands import (
     BASELINE_WATCHLIST_REQUEST_PREFIX,
     PROPOSAL_ONLY_DETAIL,
 )
-from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioState, ScenarioStoreError
+from trade.entry.scenario_queue import (
+    ScenarioQueueStore,
+    ScenarioState,
+    ScenarioStoreError,
+    ScenarioStoreUnavailableError,
+)
 from trade.infra.surface_command_receipts import (
     CommandAction,
     CommandReceiptError,
@@ -40,7 +45,12 @@ from trade.shared.paths import (
     watchlist_path,
     watchlist_requests_dir,
 )
-from trade.shared.utils.atomic_json import JsonStateRead, read_json_state
+from trade.shared.utils.atomic_json import (
+    JsonStateRead,
+    TransientAccessError,
+    read_json_state,
+    retry_transient_access,
+)
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 from trade.strategy.watchlist import (
@@ -100,10 +110,30 @@ def _registration_source(payload: dict) -> str:
 
 
 def _queue_revision(path: Path) -> str:
+    """큐 파일 내용 해시(evidence revision). 부재/판독 실패는 사유를 구분해 라벨한다.
+
+    S10-c: 일시적 경합(Windows 공유 위반)은 바운디드 재시도로 흡수하고, 소진해도 "MISSING"(부재)으로
+    강등하지 않는다 — 파일이 멀쩡히 있는데 근거 라벨만 사라지면 전이 근거가 조용히 거짓이 된다.
+    """
     try:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
-    except OSError:
+        digest = hashlib.sha256(
+            retry_transient_access(path.read_bytes, what="read", path=path)
+        ).hexdigest()[:16]
+    except TransientAccessError as exc:
+        log.warning(
+            "scenario_queue_revision_transient_denied",
+            extra={"path": str(path), "reason": "TRANSIENT_ACCESS_DENIED",
+                   "error": str(exc)[:200]},
+        )
+        return "scenario_queue:TRANSIENT_ACCESS_DENIED"
+    except FileNotFoundError:
         return "scenario_queue:MISSING"
+    except OSError as exc:
+        log.warning(
+            "scenario_queue_revision_unreadable",
+            extra={"path": str(path), "error": str(exc)[:200]},
+        )
+        return "scenario_queue:UNREADABLE"
     return f"scenario_queue:{digest}"
 
 
@@ -121,6 +151,14 @@ def consume_scenario_evaluation_requests(
     catalog = evaluations.load_all()
     try:
         queue_records = ScenarioQueueStore(scenario_queue_path(root)).active_records()
+    except ScenarioStoreUnavailableError as exc:
+        # S10-c: 파일 경합(재시도 소진) — 손상이 아니다. 같은 fail-soft(이번 패스 스킵)지만 사유를
+        # 분리해 로그한다. 다음 패스가 그대로 재시도한다(상태 전이 없음 = 유실 없음).
+        log.warning(
+            "scenario_evaluation_queue_contended",
+            extra={"reason": "TRANSIENT_ACCESS_DENIED", "error": str(exc)[:300]},
+        )
+        return 0
     except ScenarioStoreError as exc:
         log.warning("scenario_evaluation_queue_unreadable", extra={"error": str(exc)[:300]})
         return 0

@@ -121,3 +121,60 @@ def test_bad_params_rejected():
         SupervisorParams(max_restarts=0)
     with pytest.raises(ValueError):
         SupervisorParams(window_sec=0)
+
+
+# ---------------------------------------------------------------------------
+# S10-c 회귀: 감독 대상이 파일 경합으로 크래시하지 않는다.
+# 9/4 03:34:49Z 실가동 재현 — 관찰 패스가 시나리오 큐를 읽다 [Errno 13] 을 받고
+# ScenarioStoreError("... file corrupt") 로 크래시 → supervisor 재기동까지 갔다.
+# 근본 수리는 atomic_json 의 경합 재시도이므로, 여기선 "그 경로가 이제 크래시를
+# 만들지 않는다"와 "그럼에도 브레이커 계약은 그대로다"를 함께 잠근다.
+# ---------------------------------------------------------------------------
+
+def test_transient_file_contention_no_longer_crashes_the_supervised_target(
+    tmp_path, monkeypatch,
+):
+    from trade.entry.scenario_queue import ScenarioQueueStore
+    from trade.shared.utils import atomic_json
+
+    path = tmp_path / "scenario_queue.json"
+    path.write_text('{"version": 1, "records": [], "cooldowns": {}}', encoding="utf-8")
+    real_open = atomic_json.Path.open
+    denials = {"n": 0}
+
+    def flaky_open(self, *args, **kwargs):
+        if self == path and denials["n"] < 2:      # 다른 writer 가 잠깐 쥔 구간
+            denials["n"] += 1
+            raise PermissionError(13, "Permission denied")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_json.Path, "open", flaky_open)
+    monkeypatch.setattr(atomic_json.time, "sleep", lambda _s: None)
+
+    def observe_pass() -> None:
+        ScenarioQueueStore(path, lock_path=tmp_path / "q.lock").active_records()
+
+    report = supervise(observe_pass, now_fn=_clock(), sleep_fn=lambda _s: None)
+
+    assert report.crashes == 0 and report.runs == 1 and not report.halted
+    assert denials["n"] == 2      # 경합은 실제로 발생했고 재시도가 흡수했다
+
+
+def test_persistently_locked_state_file_still_counts_toward_the_breaker():
+    """경합 재시도를 소진한 실패는 여전히 크래시다 — 브레이커를 우회시키지 않는다(S10-c 판정).
+
+    영구 잠금은 운영자가 봐야 하는 정지 조건이지, 무한 재기동으로 감출 대상이 아니다.
+    """
+    from trade.entry.scenario_queue import ScenarioStoreUnavailableError
+
+    def always_contended() -> None:
+        raise ScenarioStoreUnavailableError("TRANSIENT_ACCESS_DENIED: still denied")
+
+    report = supervise(
+        always_contended,
+        params=SupervisorParams(max_restarts=2, window_sec=300.0, backoff_base_sec=0.0),
+        now_fn=_clock(step=1.0),
+        sleep_fn=lambda _s: None,
+    )
+    assert report.halted and report.crashes == 2

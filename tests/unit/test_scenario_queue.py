@@ -21,6 +21,7 @@ from trade.entry.scenario_queue import (
     ScenarioState,
     ScenarioStateError,
     ScenarioStoreError,
+    ScenarioStoreUnavailableError,
     _retest_advance,
     is_legal_transition,
 )
@@ -741,8 +742,68 @@ def test_per_record_corrupt_isolation(tmp_path):
 def test_whole_file_corrupt_fail_loud(tmp_path):
     path = tmp_path / "scenario_queue.json"
     path.write_text("{ this is not valid json ")
-    with pytest.raises(ScenarioStoreError):
+    with pytest.raises(ScenarioStoreError) as excinfo:
         ScenarioQueueStore(path).active_records()
+    # S10-c: 진짜 손상은 여전히 corrupt 다 — 경합 어휘로 새지 않는다.
+    assert not isinstance(excinfo.value, ScenarioStoreUnavailableError)
+    assert "corrupt" in str(excinfo.value)
+
+
+# ── S10-c: 파일 경합(Windows 공유 위반) ≠ 손상 ──────────────────────────────────
+# 9/4 실가동 재현: 큐 판독의 [Errno 13] Permission denied 가 "scenario_queue file corrupt" 로
+# 분류돼 surface_intake 판독 실패와 감독 대상 크래시·재기동을 만들었다.
+
+def test_transient_permission_denied_is_retried_then_succeeds(tmp_path, monkeypatch):
+    from trade.shared.utils import atomic_json
+
+    path = tmp_path / "scenario_queue.json"
+    store = ScenarioQueueStore(path, lock_path=tmp_path / "q.lock")
+    store.enqueue(_pullback_record(symbol="G00001"), data_quality="OK", now=_NOW)
+
+    real_open = atomic_json.Path.open
+    calls = {"n": 0}
+
+    def flaky_open(self, *args, **kwargs):
+        if self == path:
+            calls["n"] += 1
+            if calls["n"] < 3:      # 다른 프로세스가 잠깐 쥐고 있는 구간
+                raise PermissionError(13, "Permission denied")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_json.Path, "open", flaky_open)
+    monkeypatch.setattr(atomic_json.time, "sleep", lambda _s: None)
+
+    assert [r.symbol for r in ScenarioQueueStore(
+        path, lock_path=tmp_path / "q.lock").active_records()] == ["G00001"]
+    assert calls["n"] == 3
+
+
+def test_permission_denied_exhaustion_is_unavailable_not_corrupt(tmp_path, monkeypatch):
+    from trade.shared.utils import atomic_json
+
+    path = tmp_path / "scenario_queue.json"
+    store = ScenarioQueueStore(path, lock_path=tmp_path / "q.lock")
+    store.enqueue(_pullback_record(symbol="G00001"), data_quality="OK", now=_NOW)
+
+    real_open = atomic_json.Path.open
+
+    def always_denied(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError(13, "Permission denied")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_json.Path, "open", always_denied)
+    monkeypatch.setattr(atomic_json.time, "sleep", lambda _s: None)
+
+    with pytest.raises(ScenarioStoreUnavailableError) as excinfo:
+        ScenarioQueueStore(path, lock_path=tmp_path / "q.lock").active_records()
+    message = str(excinfo.value)
+    assert "TRANSIENT_ACCESS_DENIED" in message
+    assert "corrupt" not in message
+    # 하위형이라 기존 fail-soft 소비자(observe_loop·surface_export·scan_orchestrator)는 무변경.
+    assert isinstance(excinfo.value, ScenarioStoreError)
 
 
 # ── F6-1: state↔fired_legs coherence (deser guard) ──────────────────────────────

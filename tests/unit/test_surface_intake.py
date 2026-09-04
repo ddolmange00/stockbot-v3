@@ -8,6 +8,7 @@ WITHOUT raising and RE-QUEUES the already-drained valid requests so the next tic
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import trade.strategy.watchlist as wl
@@ -23,7 +24,11 @@ from trade.infra.surface_command_receipts import (
     CommandReceiptStatus,
     SurfaceCommandReceiptStore,
 )
-from trade.infra.surface_intake import consume_watchlist_requests
+from trade.infra.surface_intake import (
+    _queue_revision,
+    consume_scenario_evaluation_requests,
+    consume_watchlist_requests,
+)
 from trade.infra.surface_requests import write_request
 from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
 from trade.shared.paths import watchlist_path, watchlist_requests_dir
@@ -444,3 +449,63 @@ def test_remove_watchlist_only_does_not_mutate_scenario_or_position_artifacts(tm
 
     assert _load(state)["005930"].active is False
     assert (scenario_path.read_bytes(), position_path.read_bytes()) == before
+
+
+# ── S10-c: 큐 파일 경합은 손상이 아니다(사유 분리 · fail-soft 유지) ─────────────
+# 9/4 실가동: [Errno 13] Permission denied 가 "scenario_queue file corrupt" 로 로그돼
+# 운영자가 손상된 원장을 찾게 만들었다. 실제로는 다른 writer 와의 일시 경합이었다.
+
+def _always_denied_open(monkeypatch, target: Path) -> None:
+    from trade.shared.utils import atomic_json
+
+    real_open = atomic_json.Path.open
+
+    def denied(self, *args, **kwargs):
+        if self == target:
+            raise PermissionError(13, "Permission denied")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_json.Path, "open", denied)
+    monkeypatch.setattr(atomic_json.time, "sleep", lambda _s: None)
+
+
+def test_contended_queue_is_reported_as_contention_not_corruption(
+    tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir(parents=True)
+    queue_path = state / "scenario_queue.json"
+    queue_path.write_text('{"version": 1, "records": [], "cooldowns": {}}', encoding="utf-8")
+    _always_denied_open(monkeypatch, queue_path)
+
+    with caplog.at_level("WARNING"):
+        changed = consume_scenario_evaluation_requests(
+            state, now=datetime(2026, 9, 4, 3, 34, tzinfo=UTC)
+        )
+
+    assert changed == 0                       # fail-soft 는 그대로(다음 패스가 재시도)
+    messages = [r.msg for r in caplog.records]
+    assert "scenario_evaluation_queue_contended" in messages
+    assert "scenario_evaluation_queue_unreadable" not in messages
+    contended = next(r for r in caplog.records if r.msg == "scenario_evaluation_queue_contended")
+    assert contended.reason == "TRANSIENT_ACCESS_DENIED"
+
+
+def test_queue_revision_labels_contention_distinctly_from_absence(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    queue_path = tmp_path / "scenario_queue.json"
+    assert _queue_revision(queue_path) == "scenario_queue:MISSING"
+
+    queue_path.write_text("{}", encoding="utf-8")
+    from trade.shared.utils import atomic_json
+
+    monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_json.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        atomic_json.Path, "read_bytes",
+        lambda self: (_ for _ in ()).throw(PermissionError(13, "Permission denied")),
+    )
+    # 존재하는 파일의 경합을 "MISSING" 으로 적으면 전이 근거(evidence_revision)가 거짓이 된다.
+    assert _queue_revision(queue_path) == "scenario_queue:TRANSIENT_ACCESS_DENIED"
