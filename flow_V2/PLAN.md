@@ -2020,6 +2020,26 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   dated jsonl 영속(현재 미영속 = F1)·단일 시드 S02 monoculture(F2)·sector 라벨 결손(F3). 미확인 = KIS 실적용 수수료율(0.15%
   면 통과율 35→70%)·환전 비용(모델 부재)·게이트 통과 계획 실현 표본 0. 잔여(등재) = F1 영속 배선(`us_shadow_runner.py` 타 세션
   미커밋 중이라 보류)·F2 US 시드 다양성·환전 비용 축.
+  **진행 커서(2026-09-05 오전)**: S9-e 표면 잔여 4건 완료(커밋 91996908 — leadership_evidence 시나리오 뷰·요약 카드 등급
+  화면 조인·봇-off 미러 하위키 8종+드리프트 락 실효화(기존 부채 18섹션 `_KNOWN_MIRROR_SUBKEY_GAPS` 명시)·narrative_coverage
+  분자 재귀 차단 주입+데스크 소비자) · **S10-b 완료(커밋 d645a7a9)** — 근본은 경주가 아니라 `bar_set_id = sha256(bars+meta+
+  as_of)` 가 스캔 벽시계로 salt 되어 같은 봉이 스캔마다 새 id(067290: 731봉 byte 동일 5 revision) → mismatch 의 76~80% 가
+  "같은 봉·다른 id" · 봉 집합 content 동일성 SSOT(`compare_bar_revisions`: SAME_REVISION/SAME_BAR_SET/DIFFERENT_BAR_SET/
+  UNRESOLVED)로 exact 판정·미래 봉 절대 별칭 금지 · 드라이런 9/4 PREMARKET 공천 29→170, 분석 job 121→4 · 잔여 = ①
+  `nominate_candidate.py:202` `PRICE_AS_OF_BEFORE_CANDIDATE` 가 SAME_BAR_SET 에도 발동(INTRADAY 155건 전부 거부 — 1줄 수정
+  lead 적용 예정) ②salt 원천(`build_chart_series.py:39`·`scan_orchestrator.py:864`) 은 blast radius(by_id 8,843) 로 보류.
+  **승인 선택 0 조사(researcher, `C:/tmp/approval_probe/`)**: RC-1(S1) = 데스크 사실시트 **배치 불변 고정부 ≈51KB > 예산
+  48,000B** → 시나리오 1건이라도 있으면 LLM 플랜 발행이 구조적 불가(`desk_trader_advisor.py:312-317` raise·`:626-636` 12개
+  단위 분할이 고정부를 배치마다 중복) → 9/4 `premarket_plan_retry_failed` 연속 **150회**(WARNING 5회당 1회라 하루 종일 조용) ·
+  16:01/16:03 "성공" 은 시나리오 0 으로 예산 검사를 건너뛴 경우 · 코드는 8/23 이후 무변경 = snapshot(193MB: chart_series 92·
+  company_analysis 47·market_briefs 41MB)이 자라며 생긴 드리프트 회귀 → **S10-d**(투영 축소 사다리·바이트 기준 배치·pass 당 배치
+  상한+절단 사유·정직 실패) 착수. RC-2 = "eligible 10" 은 prepare 작업 카운터이지 승인 모수 아님(manifest eligible_count 0).
+  RC-3 = 16:01 pass 가 16:00 KST 만료선을 걸침(prepare 는 만료 전, manifest 빌드는 만료 후 → EVALUATION_STATE_INELIGIBLE) —
+  `UNIVERSE_EXPIRED_AT_SESSION_CLOSE` 사유 각인 제안. RC-4(§3-J) = `observe_loop.py:2128` approval_gate None 이면 fail-OPEN
+  (프로덕션 조립은 항상 주입 — 미래 배선 위험). **전제 정정**: 장중 승인 갱신은 0 이 아니라 결정론 fallback 이 ≈150회 재발행해
+  claim 3·체결 2 를 냈다(S5 LLM 독립 발행 실가동 작동 확인) — 장중 진입이 적은 이유는 baseline 5픽(`DEFAULT_BASELINE_MAX_
+  SELECT`)·선택 밖 후보의 정상 거절 3,908회. 잔여 = runner `_PremarketPlanPublisher` 연속 실패 통지(타 세션 편집 중 보류)·
+  surface snapshot 193MB 다이어트(대시보드 로드·사실시트 병목 공통 뿌리 — 별도 슬라이스).
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
