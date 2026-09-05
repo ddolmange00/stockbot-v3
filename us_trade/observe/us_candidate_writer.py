@@ -185,7 +185,11 @@ def _to_item(
             trend=_clamp_score(fams.get("trend", 0.0)),
             level=_clamp_score(fams.get("level", 0.0)),
             event=_clamp_score(fams.get("eod_continuation", 0.0)),
-            regime=0.0,   # US regime source undecided (전역 research §12-A) — 미배선 정직 0
+            # US 레짐 축은 **후보별로** 미배선(정직 0). 시장 내부지표(W4-P0c)는 이 자리에 오지
+            # 않는다 — 시장 전체 값이라 모든 행이 같아지고 family score 는 후보별 축이기 때문이다
+            # (KR 에서 이 필드는 specialist vote 의 max 다). 그 값은 파일 레벨
+            # ``provenance.market_context`` 로 간다(KR RG-M1 과 같은 자리).
+            regime=0.0,
             risk=_clamp_score(fams.get("risk", 0.0)),
             playbook=0.0,  # US playbook 어휘는 U4 시드 — 미주장
         ),
@@ -248,6 +252,7 @@ def write_us_candidate_file(
     scan_profile: str = US_SCAN_PROFILE,
     pit_cutoff: str | None = None,
     scan_run_evidence: ScanRunEvidence | None = None,
+    market_context: dict[str, Any] | None = None,
 ) -> tuple[Path, str]:
     """Assemble + self-validate + atomically write the US candidate file.
 
@@ -257,6 +262,12 @@ def write_us_candidate_file(
 
     ``scan_run_evidence`` (optional, DK-4 2b) is the funnel receipt for this pass. Omitted →
     the file is byte-identical to before (old consumers unaffected, the key simply stays absent).
+
+    ``market_context`` (optional, W4-P0c) is the scan-level US market-internals dict
+    (``UsBreadthProvider.market_context()``) and lands on **file-level** provenance — the same seat
+    KR's RG-M1 uses. It is NOT projected onto candidate rows: a market-wide value repeated per row
+    would read as a per-stock edge (``signal_unit_registry`` red line). Omitted/None → ``Provenance.
+    to_dict`` drops the key, so the file stays byte-identical to before.
 
     ``trading_date`` is the OBSERVED date (when this pass ran). The stamped
     ``CandidateFile.trading_date`` is the **target session** (:func:`us_target_session_date`) and
@@ -292,6 +303,7 @@ def write_us_candidate_file(
             generator=_GENERATOR,
             git_sha=current_git_sha(),
             host=hostname(),
+            market_context=market_context,
         ),
         scan_profile=scan_profile,
         scan_run_evidence=scan_run_evidence,

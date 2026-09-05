@@ -54,7 +54,10 @@ from trade.observe.gates.data_quality_gate import QualityResult, check_quality
 from trade.observe.gates.stock_status import StockStatus
 from trade.observe.gates.universe_filter import filter_universe
 from trade.observe.market_context.board_context import BoardContextProvider
-from trade.observe.market_context.market_context_builder import build_market_context
+from trade.observe.market_context.market_context_builder import (
+    breadth_internals_payload,
+    build_market_context,
+)
 from trade.observe.market_context.theme_cluster import (
     THEME_CLUSTER_MEMBER,
     THEME_LEADER_CANDIDATE,
@@ -253,6 +256,35 @@ def _collect_provider_evidence(providers: Sequence[object]) -> tuple[SourceEvide
     return tuple(collected.values())
 
 
+def _warm_breadth_build(anchor_session: str):
+    """이미 조립된 시장 내부지표 build 를 **재사용만** 한다 — 여기서 새로 조립하지 않는다.
+
+    W6-e 가 `above_ma200_pct`·`concentration_hhi`·`index_up_breadth_down` 3축의 생산자를
+    만들었지만, 그 조립은 전 종목 253세션 시계열이라 실측 4.6~6.0s · traced peak 213MB 다.
+    같은 프로세스의 폴백 데몬(``runner._MarketContextFallbackScheduler`` — 러너가 항상 켠다)이
+    이미 세션당 1회 조립해 ``market_context_builder`` 의 단일 memo 에 넣어 두므로, 스캔은 그
+    **warm 인스턴스를 집어 쓰기만** 한다: 신규 디스크 판독 0 · 메모리 스파이크 0 · memo 2벌 금지.
+
+    아직 조립 전(부팅 직후)이면 ``None`` — 그 패스의 3축만 종전처럼 비고, 다음 패스가 채운다
+    (없는 값을 스캔이 대신 지어내지 않는다). 테스트는 memo 가 비어 있어 항상 ``None`` 이므로
+    이 배선은 hermetic 하고, 명시 검증은 ``breadth_build`` 주입으로 한다.
+
+    선택 규칙 = ``effective_anchor <= anchor_session`` 중 최신 — 판정 세션보다 뒤의 캐시를
+    쓰지 않는다(look-ahead 금지).
+    """
+    from trade.observe.market_context import market_context_builder as mcb
+
+    best = None
+    # list() 로 스냅샷을 떠 폴백 스레드의 동시 갱신과 경합하지 않는다(GIL 하 단일 C 호출).
+    for _session, build in list(mcb._BREADTH_BUILD_CACHE.values()):
+        effective = getattr(build, "effective_anchor", None)
+        if not isinstance(effective, str) or effective > anchor_session:
+            continue
+        if best is None or effective > best.effective_anchor:
+            best = build
+    return best
+
+
 def run_scan(
     provider: BarProvider,
     market: str,
@@ -289,6 +321,7 @@ def run_scan(
     dynamic_momentum_provider: DynamicMomentumProvider | None = None,
     market_breadth_provider: MarketBreadthProvider | None = None,
     board_context_provider: BoardContextProvider | None = None,
+    breadth_build: object | None = None,
     thesis_store: WatchlistStore | None = None,
     watchlist_store: WatchlistCurationStore | None = None,
     watchlist_policy: WatchlistPolicy | None = None,
@@ -330,6 +363,12 @@ def run_scan(
     profile에서 KIS 호가 provider 주입(scan_runner) — intraday 미시구조라 장전/장후엔 무의미.
     per-symbol 1콜(단일 스냅샷, 분봉 페이지네이션 없음) → intraday와 같은 top-N cap을 공유. 미주입
     시 omit(behavior 불변).
+
+    breadth_build(W6-e, ``CachedBreadthBuild``): 보드별 시장 내부지표 조립 결과를 **명시 주입**
+    하는 seam. 미주입이면 같은 프로세스의 폴백 데몬이 이미 만들어 둔 warm build 를 집는다
+    (:func:`_warm_breadth_build` — 조립 0·판독 0). 둘 다 없으면 3축(above_ma200_pct·
+    concentration_hhi·index_up_breadth_down)은 종전처럼 None 이고 나머지 market_context 는
+    byte-identical 이다. 랭킹·게이트 무영향(provenance 전용 soft cohort 축).
 
     intraday_top_n: 분봉(~4-13 KIS콜/종목)과 KRX 수급/공매도(각 1콜/종목) 등 비싼 per-symbol
     enrichment를 전체 scout(~66)에 돌리지 않고 scout_score 상위 N개에만 제한한다. 그 N개는
@@ -715,6 +754,11 @@ def run_scan(
                     if isinstance(flow_provenance, dict):
                         kospi_flow_source = flow_provenance.get("KOSPI")
                         kosdaq_flow_source = flow_provenance.get("KOSDAQ")
+                # W6-e: 보드별 시장 내부지표(위 warm build). 주입/warm 둘 다 없으면 종전과
+                # byte-identical — 3축은 None 으로 남고 사유는 build 쪽 provenance 가 든다.
+                internals_build = breadth_build or _warm_breadth_build(
+                    trading_date.replace("-", "")
+                )
                 market_context_dict = build_market_context(
                     snap,
                     asof_session=trading_date,
@@ -725,7 +769,20 @@ def run_scan(
                     kosdaq_flow_days=kosdaq_flow,
                     kospi_flow_source=kospi_flow_source,
                     kosdaq_flow_source=kosdaq_flow_source,
+                    breadth_internals=(
+                        internals_build.internals if internals_build is not None else None
+                    ),
+                    concentration_hhi=(
+                        internals_build.concentration_hhi
+                        if internals_build is not None else None
+                    ),
                 ).to_dict()
+                if internals_build is not None:
+                    # 폴백 산출물과 **같은 키·같은 모양**(형제 키 — BoardContext 계약에 자리가
+                    # 없는 20/50일선·52주 신고저·평활 A/D 가 여기 실린다).
+                    market_context_dict["breadth_internals"] = breadth_internals_payload(
+                        internals_build
+                    )
                 log.info(
                     "market_breadth_regime",
                     extra={

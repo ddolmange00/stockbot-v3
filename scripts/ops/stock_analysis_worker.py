@@ -2069,11 +2069,55 @@ def _run_candidate_grade_forward_once(now: datetime | None = None) -> bool:
     return True
 
 
+def _run_market_direction_forward_once(now: datetime | None = None) -> bool:
+    """국면 플랜 방향 판정(regime_plan)의 forward 정산을 KST 날짜당 1회 수행한다(네트워크 0·주문 0).
+
+    입력은 전부 이미 축적된 봇 산출물이다 — 판정 원장(``regime_plan/judgment_log.jsonl``) ·
+    지수 일봉 캐시 · 시장 내부지표 일 원장(``market_internals_history.json``). 이 슬롯이 안 돌면
+    "봇이 오늘 시장 방향을 맞혔나"가 **영원히 미측정**이고, 그 답 없이는 국면 플랜의 가중을
+    올릴 근거가 생기지 않는다. 지평 미도래·표본 미달이면 리포트가 ``INSUFFICIENT_SAMPLE`` 로
+    나온다 — 그것도 정직한 산출이라 스탬프를 남기고, 예외로 끝난 실행만 다음 주기가 재시도한다.
+    """
+    refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
+    state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "market_direction_forward_settle.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from trade.learn.measurement.market_direction_forward import (
+        settle_market_direction_forward,
+    )
+
+    report = settle_market_direction_forward(
+        generated_at_utc=(now or utc_now()).isoformat(),
+        state_dir=state_dir,
+        learning_dir=resolve_learning_dir(_surface_settings()),
+    )
+    statuses = {
+        int(h.get("horizon_sessions", 0)): h.get("status") for h in report.horizons
+    }
+    print(
+        f"market direction forward: 판정 {len(report.outcomes)}건 · 내부지표 "
+        f"{report.internals_days}일 · 지평별 {statuses}"
+        + (f" · {report.blank_reason}" if report.blank_reason else "")
+    )
+    write_json(stamp_path, {
+        "schema_version": "market_direction_forward_settle.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "outcomes": len(report.outcomes),
+        "internals_days": report.internals_days,
+        "horizon_status": {str(k): v for k, v in statuses.items()},
+        "blank_reason": report.blank_reason,
+    })
+    return True
+
+
 def _signal_scorecard_settle_loop() -> None:
     """정산은 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다(sqlite 쓰기 1일 1회).
 
-    같은 데몬에 후보 등급 forward 정산도 얹되 **try 를 분리**한다 — 한쪽이 실패해도 다른 쪽의
-    그날 정산이 통째로 건너뛰어지면 안 된다.
+    같은 데몬에 후보 등급 forward·시장 방향 forward 정산도 얹되 **슬롯마다 try 를 분리**한다 —
+    한쪽이 실패해도 다른 쪽의 그날 정산이 통째로 건너뛰어지면 안 된다.
     """
     while True:
         try:
@@ -2084,6 +2128,10 @@ def _signal_scorecard_settle_loop() -> None:
             _run_candidate_grade_forward_once()
         except Exception as exc:
             print(f"candidate grade forward settle failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_market_direction_forward_once()
+        except Exception as exc:
+            print(f"market direction forward settle failed: {exc!r}", file=sys.stderr)
         time.sleep(_RETENTION_CHECK_SEC)
 
 
@@ -2101,6 +2149,341 @@ def _start_signal_scorecard_settle() -> threading.Thread:
     )
     thread.start()
     _signal_scorecard_thread = thread
+    return thread
+
+
+# ── W3-T3: 봉 무결성 원장 + SUSPECT_CA 사후 대조 ────────────────────────────────────────────
+#: 대조에 쓸 SUSPECT_CA 플래그를 몇 일치 파티션까지 거슬러 읽나(D+5 도래분 + 여유).
+_BAR_INTEGRITY_LOOKBACK_DAYS = 30
+
+
+def _chart_series_integrity(series):
+    """저장된 ChartSeries 1개 → 커널 판정.
+
+    데스크 배지(``dashboard.stock_chart_reader._series_integrity``)와 **같은 커널·같은 규칙**의
+    원장측 쌍둥이다. 그쪽은 판독 시점의 원본 dict 를, 이쪽은 이미 계약 파싱된 typed 시리즈를
+    받는다(워커는 dashboard 계층을 import 하지 않는다 — 표면 의존 금지). 두 dispatch 를 하나로
+    합치려면 커널에 ``series_integrity(market, interval, labels, ...)`` 를 올려야 하고 그 파일은
+    이 작업의 쓰기 경계 밖이라, 지금은 두 호출부가 같은 커널 함수를 부르는 형태로 둔다.
+    """
+    from trade.shared.contracts.bar_integrity import (
+        UNKNOWN_INTEGRITY,
+        BarIntegrityError,
+        price_basis_of,
+    )
+    from trade.shared.kr_calendar import kr_is_open_day
+    from trade.shared.quant.bar_integrity import (
+        daily_series_integrity,
+        expected_sessions_between,
+        intraday_series_integrity,
+    )
+
+    labels = [bar.date for bar in series.bars]
+    if not labels:
+        return UNKNOWN_INTEGRITY
+    market = str(series.market).upper()
+    basis = price_basis_of(series.adjusted)
+    try:
+        if series.interval == "1d":
+            expected = None
+            if market == "KR":
+                expected = expected_sessions_between(labels[0], labels[-1], kr_is_open_day)
+            elif market == "US":
+                expected = expected_sessions_between(
+                    labels[0], labels[-1], UsTradingCalendar().is_open_day
+                )
+            return daily_series_integrity(labels, expected_sessions=expected, price_basis=basis)
+        if market not in {"KR", "US"}:
+            return UNKNOWN_INTEGRITY
+        early = []
+        if market == "US":
+            calendar = UsTradingCalendar()
+            early = [
+                day for day in {label[:10] for label in labels}
+                if calendar.is_early_close_day(datetime.strptime(day, "%Y-%m-%d").date())
+            ]
+        return intraday_series_integrity(
+            labels,
+            market=market,
+            minutes=int(series.interval[:-1]),
+            timezone=ZoneInfo(series.timezone),
+            early_close_sessions=early,
+            price_basis=basis,
+        )
+    except (BarIntegrityError, ValueError, KeyError):
+        return UNKNOWN_INTEGRITY
+
+
+def _cross_tf_rows(by_symbol: dict, at_utc: str) -> list[dict]:
+    """같은 심볼의 분봉↔일봉 종가 대조 행 — **SUSPECT_CA 는 여기서만 나온다**.
+
+    시계열 *하나* 안의 결번/stale 은 조정기준 변경을 볼 수 없다. 분할·무상증자는 두 시계열의
+    기준선이 갈라질 때만 상수 편차로 드러나므로, 이 축이 없으면 뒤의 precision 대조는 표본 0 인
+    채로 영원히 판정 불가다(= 생산자 없는 정산기).
+    """
+    from trade.shared.quant.bar_integrity import (
+        cross_tf_basis_deviation,
+        session_last_close,
+    )
+
+    rows: list[dict] = []
+    for (market, symbol), intervals in sorted(by_symbol.items()):
+        daily = intervals.get("1d")
+        minute = next((intervals[i] for i in ("1m", "5m", "15m") if i in intervals), None)
+        if daily is None or minute is None:
+            continue
+        calendar = UsTradingCalendar() if market == "US" else None
+        early = (
+            [
+                day for day in {bar.date[:10] for bar in minute.bars}
+                if calendar.is_early_close_day(datetime.strptime(day, "%Y-%m-%d").date())
+            ]
+            if calendar is not None else []
+        )
+        lower = session_last_close(
+            ((bar.date, bar.close) for bar in minute.bars),
+            market=market,
+            early_close_sessions=early,
+        )
+        upper = {
+            bar.date.replace("-", ""): bar.close
+            for bar in daily.bars
+            if len(bar.date) == len("YYYY-MM-DD")
+        }
+        basis = cross_tf_basis_deviation(lower, upper)
+        rows.append({
+            "at_utc": at_utc,
+            "axis": "cross_tf",
+            "market": market,
+            "symbol": symbol,
+            "interval": f"{minute.interval}/1d",
+            "bar_set_id": minute.bar_set_id,
+            "upper_bar_set_id": daily.bar_set_id,
+            "verdict": basis.verdict.value,
+            "codes": [basis.code] if basis.code else [],
+            "overlap_sessions": basis.overlap_sessions,
+            "dev_pct_median": basis.dev_pct_median,
+            "dev_pct_spread_pp": basis.dev_pct_spread_pp,
+        })
+    return rows
+
+
+def _run_bar_integrity_census_once(now: datetime | None = None) -> bool:
+    """저장된 ChartSeries 전건을 커널로 재판정해 일자 파티션 원장에 append 한다(네트워크 0·주문 0).
+
+    이 슬롯이 없으면 ``bar_integrity_verdicts.jsonl`` 의 **생산자가 0** 이라 D+5 precision 대조도,
+    "우리 봉이 실제로 온전한가"라는 질문도 영원히 표본 0 이다(판정 함수·경로·계약만 있고 쓰는
+    곳이 없던 상태). 산출은 관측 전용 — 진입·랭킹·주문 경로는 이 원장을 읽지 않는다.
+    """
+    refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "bar_integrity_census.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from trade.application.chart_series_store import ChartSeriesStore
+    from trade.shared.paths import bar_integrity_verdict_log_path
+    from trade.shared.utils.log_partition import append_dated_jsonl
+
+    at_utc = (now or utc_now()).isoformat()
+    catalog = ChartSeriesStore(observe_dir).load_all()
+    log_path = bar_integrity_verdict_log_path(observe_dir)
+    verdicts: dict[str, int] = {}
+    by_symbol: dict[tuple[str, str], dict] = {}
+    written = 0
+    for series in catalog.series:
+        integrity = _chart_series_integrity(series)
+        by_symbol.setdefault(
+            (str(series.market).upper(), series.symbol), {}
+        )[series.interval] = series
+        row = {
+            "at_utc": at_utc,
+            "axis": "series",
+            "market": series.market,
+            "symbol": series.symbol,
+            "interval": series.interval,
+            "bar_set_id": series.bar_set_id,
+            "source": series.source,
+            "series_as_of": series.as_of,
+            **integrity.to_dict(),
+        }
+        append_dated_jsonl(log_path, row)
+        verdicts[integrity.verdict.value] = verdicts.get(integrity.verdict.value, 0) + 1
+        written += 1
+    for row in _cross_tf_rows(by_symbol, at_utc):
+        key = "cross_tf:" + str(row["verdict"])
+        append_dated_jsonl(log_path, row)
+        verdicts[key] = verdicts.get(key, 0) + 1
+        written += 1
+    print(
+        f"bar integrity census: 시리즈 {len(catalog.series)} · 행 {written} · {verdicts}"
+        + (f" · 판독 실패 {len(catalog.errors)}" if catalog.errors else "")
+    )
+    write_json(stamp_path, {
+        "schema_version": "bar_integrity_census.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "series": len(catalog.series),
+        "rows": written,
+        "verdicts": verdicts,
+        "unreadable": len(catalog.errors),
+    })
+    return True
+
+
+def _ca_disclosure_events(observe_dir: Path) -> tuple[list[tuple[str, str]], set[str]]:
+    """durable 공시 피드 → (조정기준을 옮기는 사건, 그 피드가 **커버한 심볼 집합**). 네트워크 0.
+
+    커버 집합을 함께 내는 이유: 피드에 아예 없는 심볼의 플래그를 '오탐'으로 세면 precision 이
+    **못 잰 것 때문에** 떨어진다(원칙 D — unknown 을 negative 로 강등 금지). 호출부가 그 심볼을
+    분모에서 빼고 ``uncovered_flags`` 로 따로 센다.
+    """
+    from trade.shared.contracts.bar_integrity import (
+        CA_DISCLOSURE_CATEGORIES,
+        CA_TITLE_TERMS_OUTSIDE_SEVERITY_TABLE,
+    )
+    from trade.strategy.signals.fundamentals.dart_disclosure import classify_disclosure
+
+    feed = read_json_or_none(watchlist_disclosures_path(observe_dir))
+    rows = feed.get("rows") if isinstance(feed, dict) else []
+    events: list[tuple[str, str]] = []
+    covered: set[str] = set()
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("market") != "KR":
+            continue
+        symbol = str(row.get("symbol") or "").strip().upper()
+        filed = str(row.get("filed_date") or "").strip()
+        if not symbol or not filed:
+            continue
+        covered.add(symbol)
+        title = str(row.get("title") or "")
+        is_ca = classify_disclosure(title).category in CA_DISCLOSURE_CATEGORIES or any(
+            term in title for term in CA_TITLE_TERMS_OUTSIDE_SEVERITY_TABLE
+        )
+        if is_ca:
+            events.append((symbol, filed))
+    return events, covered
+
+
+def _run_suspect_ca_reconcile_once(now: datetime | None = None) -> bool:
+    """D+5 도래한 SUSPECT_CA 플래그를 실제 CA 공시와 대조해 precision 을 낸다(네트워크 0·주문 0).
+
+    사전 고정 기준(``SUSPECT_CA_PRECISION_FLOOR`` = 0.80)은 결과를 보기 전에 계약 모듈에 각인돼
+    있다 — 미달이면 탐지기를 **관측축으로 강등**하고 진입 게이트 승격을 하지 않는다. 표본 0 이면
+    precision 은 ``None`` 이고 판정은 ``INSUFFICIENT_SAMPLE`` 이다(0.0 이 아니다).
+    """
+    stamp_now = now or utc_now()
+    refresh_date = (stamp_now.astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "suspect_ca_reconcile.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from trade.shared.contracts.bar_integrity import SUSPECT_CA_RECONCILE_HORIZON_SESSIONS
+    from trade.shared.paths import bar_integrity_verdict_log_path
+    from trade.shared.quant.bar_integrity import reconcile_suspect_ca
+    from trade.shared.utils.log_partition import dated_log_partition_paths
+
+    log_path = bar_integrity_verdict_log_path(observe_dir)
+    cutoff = (stamp_now - timedelta(days=_BAR_INTEGRITY_LOOKBACK_DAYS)).date()
+    flags: list[tuple[str, str]] = []
+    pending = 0
+    for path in dated_log_partition_paths(log_path.parent, log_path.stem):
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue   # 손상 행 하나가 전체 대조를 죽이지 않는다
+            if not isinstance(row, dict) or row.get("verdict") != "SUSPECT_CA":
+                continue
+            if str(row.get("market") or "").upper() != "KR":
+                continue   # 대조 상대(DART 표제축)가 국장뿐 — 미장은 정직하게 미대조
+            observed = str(row.get("at_utc") or "")[:10]
+            try:
+                observed_date = datetime.strptime(observed, "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if observed_date < cutoff:
+                continue
+            # D+5 미도래분은 대조하지 않는다 — 권리락 공시는 며칠 뒤에 온다.
+            if (stamp_now.date() - observed_date).days < SUSPECT_CA_RECONCILE_HORIZON_SESSIONS:
+                pending += 1
+                continue
+            symbol = str(row.get("symbol") or "").strip().upper()
+            if symbol:
+                flags.append((symbol, observed))
+
+    events, covered = _ca_disclosure_events(observe_dir)
+    measurable = [flag for flag in flags if flag[0] in covered]
+    uncovered = len(flags) - len(measurable)
+    precision = reconcile_suspect_ca(measurable, events)
+    status = (
+        "INSUFFICIENT_SAMPLE" if precision.precision is None
+        else ("MEETS_FLOOR" if precision.meets_floor else "OBSERVATION_ONLY_DOWNGRADE")
+    )
+    report = {
+        "schema_version": "suspect_ca_reconcile.v1",
+        "generated_at_utc": stamp_now.isoformat(),
+        "market": "KR",
+        **precision.to_dict(),
+        "pending_horizon": pending,
+        # 공시 피드가 못 덮은 심볼 — 오탐이 아니라 **미측정**이다(분모 밖).
+        "uncovered_flags": uncovered,
+        "ca_source": "watchlist_disclosures(OpenDART 표제축)",
+        "ca_events": len(events),
+        "ca_covered_symbols": len(covered),
+        "status": status,
+    }
+    write_json(observe_dir / "suspect_ca_reconcile_report.json", report)
+    print(
+        f"suspect CA reconcile: 플래그 {precision.flagged}(미도래 {pending} · 미커버 "
+        f"{uncovered}) · 확인 {precision.confirmed} · precision {precision.precision} "
+        f"→ {status}"
+    )
+    write_json(stamp_path, {
+        "schema_version": "suspect_ca_reconcile_stamp.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "flagged": precision.flagged,
+        "status": status,
+    })
+    return True
+
+
+def _bar_integrity_census_loop() -> None:
+    """관측 전용 원장 데몬 — 정산 데몬과 분리한다(판독량이 크고 실패면이 다르다).
+
+    슬롯마다 try 를 분리한다: 재판정이 실패해도 그날의 대조가 통째로 건너뛰어지면 안 된다.
+    """
+    while True:
+        try:
+            _run_bar_integrity_census_once()
+        except Exception as exc:
+            print(f"bar integrity census failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_suspect_ca_reconcile_once()
+        except Exception as exc:
+            print(f"suspect CA reconcile failed: {exc!r}", file=sys.stderr)
+        time.sleep(_RETENTION_CHECK_SEC)
+
+
+_bar_integrity_thread: threading.Thread | None = None
+
+
+def _start_bar_integrity_census() -> threading.Thread:
+    global _bar_integrity_thread
+    if _bar_integrity_thread is not None and _bar_integrity_thread.is_alive():
+        return _bar_integrity_thread
+    thread = threading.Thread(
+        target=_bar_integrity_census_loop,
+        name="desk-bar-integrity-census",
+        daemon=True,
+    )
+    thread.start()
+    _bar_integrity_thread = thread
     return thread
 
 
@@ -3937,6 +4320,7 @@ def main() -> int:
     _start_retention()  # 디스크 retention --apply KST 하루 1회(owner 승인 2026-08-18 · 3중 안전)
     _start_kr_ohlcv_backfill()  # KR 전시장 OHLCV 결측 백필 — KRX 복구 시 자동 완주(세션 감시 대체)
     _start_signal_scorecard_settle()  # DK-8 발행 신호 5세션 정산 + S9(d) 후보 등급 forward 정산(네트워크 0 · 주문 0)
+    _start_bar_integrity_census()  # W3-T3 저장 봉 전건 재판정 원장 + D+5 SUSPECT_CA 대조(관측 전용)
     _start_eod_batches()  # S12-a/a2 EOD 배치 5종(cohort·verdict·review·digest·improvement) 단일 데몬
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)

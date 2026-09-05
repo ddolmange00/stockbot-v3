@@ -19,6 +19,7 @@ from trade.shared.paths import us_market_ohlcv_cache_dir
 from trade.shared.us_calendar import UsTradingCalendar
 
 from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsSymbol
+from us_trade.observe.providers.us_breadth_provider import UsBreadthDailyLedger
 from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.providers.us_sector_provider import UsSectorMap, UsSectorRow
 from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
@@ -640,7 +641,9 @@ class TestScanRunEvidence:
         # sector 미주입 = 미주장. 역행 강도 축(S11-g)은 **항상** 영수증을 남긴다 — 축이 죽어도
         # "오늘 리더가 없었다"와 "못 쟀다"가 구분돼야 하기 때문이다(여기선 이력 부족 = EMPTY).
         sources = [p.source for p in summary.scan_run_evidence.providers]
-        assert sources == ["yfinance", "us_factor_momentum"]
+        # 시장 내부지표(W4-P0c)도 **항상** 영수증을 남긴다 — 같은 이유다(여기선 표본 1종목 =
+        # EMPTY). 순서는 조립 순서 그대로: yfinance → (sector) → factor → breadth → (intraday).
+        assert sources == ["yfinance", "us_factor_momentum", "us_market_breadth"]
 
     def test_sector_provider_health_is_live_or_broken_not_silent(self, tmp_path):
         rows = [(f"S{i}", "NASDAQ", False) for i in range(9)]
@@ -1486,3 +1489,153 @@ class TestIntradayShortlistReceiptSink:
         row = next(iter(seen_at_fetch[0].values()))
         assert row["rank"] == 1
         assert "intraday_prior" in row and "low_vol_pctile" in row
+
+
+class TestMarketBreadthWiring:
+    """시장 내부지표(W4-P0c) 배선 — 생산자가 만든 값이 **후보 파일과 일 원장까지** 실제로 간다.
+
+    §3-O: 생산자만 만들고 끝내지 않는다. 여기서 잠그는 계약은 세 가지다.
+      ① 소비자가 읽는 키(``provenance.market_context.breadth``)를 이 패스가 실제로 생산하는가
+      ② 그 값이 랭킹·후보 행에 **한 바이트도** 영향을 주지 않는가(가중 0)
+      ③ 축이 죽어도 스캔은 살아남고 사유가 남는가
+    """
+
+    _SESSIONS = 300
+
+    def _panel_universe(self, n_up: int = 13, n_down: int = 12):
+        rows = [(f"U{i}", "NASDAQ", False) for i in range(n_up)]
+        rows += [(f"D{i}", "NYSE", False) for i in range(n_down)]
+        return _universe(*rows)
+
+    def _panel_bulk(self, n_up: int = 13, n_down: int = 12):
+        bars = {
+            f"U{i}": _uptrend(self._SESSIONS, start=10.0 + i, step=1.01)
+            for i in range(n_up)
+        }
+        bars.update({
+            f"D{i}": _uptrend(self._SESSIONS, start=500.0 + i, step=0.995)
+            for i in range(n_down)
+        })
+        return _bulk(bars)
+
+    def _run_panel(self, tmp_path, *, ledger=None, store=None):
+        return run_us_scan(
+            _config(), now=_NOW, output_dir=tmp_path / "candidates",
+            load_universe=lambda: self._panel_universe(),
+            fetch_bars=lambda _syms: self._panel_bulk(),
+            calendar=_CAL,
+            history_store=store,
+            breadth_ledger=ledger,
+            load_benchmark=_benchmark(),
+        )
+
+    def test_market_context_is_produced_into_the_candidate_file(self, tmp_path):
+        store = UsMarketOhlcvStore(
+            us_market_ohlcv_cache_dir(tmp_path / "state"), calendar=_CAL
+        )
+        summary = self._run_panel(tmp_path, store=store)
+
+        payload = json.loads(
+            (tmp_path / "candidates" / "US_CLOSE_2026-07-10.json").read_text("utf-8")
+        )
+        mc = payload["provenance"]["market_context"]
+        assert mc["market"] == "US"
+        assert mc["asof_session"] == "2026-07-10"
+        assert mc["blank_reason"] is None
+        breadth = mc["breadth"]
+        # 계산된 사실: 13 종목 상승 · 12 종목 하락(직전 종가 대비)이고 분모가 함께 실린다.
+        assert breadth["session"] == "20260710"
+        assert (breadth["advances"], breadth["declines"]) == (13, 12)
+        assert breadth["member_count"] == 25
+        assert breadth["above_ma200_pct"] is not None
+        assert breadth["above_ma200_counted"] == 25
+        assert breadth["high_low_window"] == 252
+        # 판정 계약은 **결과를 보기 전에** 동결된 그 계약이다(정산기가 나중에 고르지 못한다).
+        assert mc["measurement_contract"]["min_observations"] == 250
+        # 계보 = 실제로 값을 먹인 재료(원장 재판독이 아니라 이 패스의 벌크).
+        assert mc["data_sources"]["breadth_internals"] == "scan_bulk"
+        assert summary.breadth_counts["members"] == 25
+
+    def test_the_evidence_receipt_carries_the_axis_health(self, tmp_path):
+        summary = self._run_panel(tmp_path)
+        breadth = next(
+            p for p in summary.scan_run_evidence.providers
+            if p.source == "us_market_breadth"
+        )
+        assert breadth.health.value == "LIVE"
+        assert breadth.blank_reason is None
+        assert "contract" in breadth.revision
+
+    def test_daily_ledger_row_is_appended_once_and_never_overwritten(self, tmp_path):
+        ledger = UsBreadthDailyLedger(tmp_path / "state" / "us_breadth_daily.json")
+        self._run_panel(tmp_path, ledger=ledger)
+        rows = ledger.load()
+        assert list(rows) == ["20260710"]
+        assert rows["20260710"]["advances"] == 13
+        assert rows["20260710"]["panel_source"] == "scan_bulk"
+        first = ledger.path.read_text("utf-8")
+
+        self._run_panel(tmp_path, ledger=ledger)   # 같은 세션 재실행
+        assert ledger.path.read_text("utf-8") == first   # 불변(첫 기록만 유효)
+
+    def test_ranking_and_rows_are_byte_identical_with_and_without_the_axis(self, tmp_path):
+        """가중 0 락 — breadth 를 끄고 켠 두 파일의 **후보 행**이 바이트 동일해야 한다."""
+        wired = self._run_panel(tmp_path / "wired")
+        plain = json.loads(
+            (tmp_path / "wired" / "candidates" / "US_CLOSE_2026-07-10.json")
+            .read_text("utf-8")
+        )
+        assert plain["provenance"]["market_context"] is not None
+        assert wired.written > 0
+
+        # market_context 만 걷어낸 파일과 후보 배열이 동일한지(랭킹·점수·등급 전부).
+        no_axis_dir = tmp_path / "no_axis"
+        no_axis_dir.mkdir(parents=True)
+        dest, _run_id = write_us_candidate_file(
+            [],
+            output_dir=no_axis_dir,
+            trading_date="2026-07-10",
+            scan_mode="CLOSE",
+            data_quality=DataQuality(status="OK", provider="yfinance"),
+            run_id=plain["provenance"]["run_id"],
+            pit_cutoff=_NOW.isoformat(),
+        )
+        # 미주입 = 키 자체가 없다(None 을 실어 구 파일과 달라지지 않는다).
+        assert "market_context" not in json.loads(dest.read_text("utf-8"))["provenance"]
+        # 시장 전체 값이 후보별 축(regime family score)으로 새지 않는다.
+        assert {c["engine_family_scores"]["regime"] for c in plain["candidates"]} == {0.0}
+
+    def test_a_dead_axis_leaves_a_reason_and_never_eats_the_candidate_file(self, tmp_path):
+        """seam 을 갖추지 않은 store 주입 = 관측 축 사고. 후보 파일은 그대로 나온다."""
+        class _NoPanelSeam:
+            def write_through(self, *_args, **_kwargs):
+                raise OSError("disk full")
+
+        summary = self._run_panel(tmp_path, store=_NoPanelSeam())
+        assert summary.written > 0
+        assert (tmp_path / "candidates" / "US_CLOSE_2026-07-10.json").exists()
+        assert summary.drop_reasons["breadth_unavailable"] == 1
+        # 심볼 드롭이 아니므로 퍼널 receipt 에는 들어가지 않는다(단위 혼합 금지).
+        assert "BREADTH_UNAVAILABLE" not in {
+            r.reason_code for r in summary.scan_run_evidence.rejects
+        }
+        payload = json.loads(
+            (tmp_path / "candidates" / "US_CLOSE_2026-07-10.json").read_text("utf-8")
+        )
+        assert "market_context" not in payload["provenance"]
+
+    def test_sub_min_members_is_empty_not_a_fabricated_zero(self, tmp_path):
+        """표본 미달은 '시장 폭 0' 이 아니라 EMPTY + 사유다."""
+        summary = _run(
+            _universe(("MOMO", "NASDAQ", False)), _bulk({"MOMO": _uptrend()}),
+            output_dir=tmp_path,
+        )
+        breadth = next(
+            p for p in summary.scan_run_evidence.providers
+            if p.source == "us_market_breadth"
+        )
+        assert breadth.health.value == "EMPTY"
+        assert "SUB_MIN_MEMBERS" in breadth.blank_reason
+        payload = json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text("utf-8"))
+        assert payload["provenance"]["market_context"]["breadth"] is None
+        assert summary.breadth_counts == {"sessions": 253, "members": 0}

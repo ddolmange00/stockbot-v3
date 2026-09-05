@@ -39,7 +39,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from trade.shared.paths import us_market_ohlcv_cache_dir
+from trade.shared.paths import us_breadth_daily_path, us_market_ohlcv_cache_dir
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.file_lock import try_lock_exclusive
@@ -53,6 +53,7 @@ from us_trade.observe.providers.nasdaq_universe import (
     UsUniverseParams,
     load_nasdaq_universe,
 )
+from us_trade.observe.providers.us_breadth_provider import UsBreadthDailyLedger
 from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.providers.us_sector_provider import load_us_sectors
 from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
@@ -268,6 +269,9 @@ def main(argv: list[str] | None = None) -> int:
         history_store=UsMarketOhlcvStore(
             us_market_ohlcv_cache_dir(state_root), calendar=calendar
         ),
+        # 시장 내부지표 일 원장(W4-P0c) — 세션 키 불변·append 1회. forward 정산의 유일한 표본
+        # 축적 경로이며 재료는 위 원장/벌크라 신규 콜 0.
+        breadth_ledger=UsBreadthDailyLedger(us_breadth_daily_path(state_root)),
         # 분봉 예산 영수증 sink(위 load_intraday 클로저가 읽는다).
         shortlist_receipt_out=shortlist_receipt,
     )

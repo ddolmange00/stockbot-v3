@@ -123,5 +123,24 @@ def test_settlement_daemon_calls_the_slot_in_its_own_try():
     ]
     assert "_run_candidate_grade_forward_once" in guarded
     assert "_run_signal_scorecard_settle_once" in guarded
+    # W6-e 로 시장 방향 forward 정산이 같은 데몬에 얹혔다 — 슬롯 수를 세지 않고 **슬롯마다
+    # try 하나**라는 불변식을 센다(정산이 더 늘어도 이 계약은 그대로 유효하다).
+    slots = {
+        "_run_signal_scorecard_settle_once",
+        "_run_candidate_grade_forward_once",
+        "_run_market_direction_forward_once",
+    }
     tries = [node for node in ast.walk(loop) if isinstance(node, ast.Try)]
-    assert len(tries) == 2, "두 정산을 한 try 에 묶으면 한쪽 실패가 다른 쪽을 굶긴다"
+    called_in = [
+        {
+            call.func.id
+            for call in ast.walk(block)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+        } & slots
+        for block in tries
+    ]
+    assert slots <= set().union(*called_in), "모든 정산 슬롯이 try 안에 있어야 한다"
+    assert all(len(names) == 1 for names in called_in), (
+        "두 정산을 한 try 에 묶으면 한쪽 실패가 다른 쪽을 굶긴다"
+    )
+    assert len(tries) == len(slots)

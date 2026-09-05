@@ -76,6 +76,10 @@ from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import market_trading_date
 
 from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsUniverseParams
+from us_trade.observe.providers.us_breadth_provider import (
+    UsBreadthDailyLedger,
+    UsBreadthProvider,
+)
 from us_trade.observe.providers.us_factor_provider import (
     US_FACTOR_LEADER_TAGS,
     BenchmarkFetch,
@@ -198,6 +202,10 @@ class UsScanSummary:
     universe_counts: dict = field(default_factory=dict)
     sector_counts: dict = field(default_factory=dict)   # provider coverage + RS members/ranked
     history_counts: dict = field(default_factory=dict)  # per-date OHLCV 원장 write-through 결과
+    # 시장 내부지표(W4-P0c) 관측 카운트 — A/D 분모·이평 분모·신고저 건수. 랭킹/사이징 무영향이며
+    # 산출 실패는 ``{"sessions": n, "members": 0}`` 로만 남고 **사유**는 breadth SourceEvidence 가
+    # 든다(카운터에 사유를 섞지 않는다 = provider 규약).
+    breadth_counts: dict = field(default_factory=dict)
     intraday_requested: int = 0
     intraday_loaded: int = 0
     intraday_typed: int = 0
@@ -496,8 +504,12 @@ _REJECT_REASON_ALIASES = {"stale_tail": "STALE", "short_history": "INSUFFICIENT_
 #                                 symbols stayed in the funnel (only the tags are absent, and the
 #                                 factor SourceEvidence carries the reason)
 #   *_abort / empty_*     = paths that return before any file is written
+#   breadth_unavailable  = the market-internals observation axis failed to assemble; no symbol left
+#                          the funnel (only provenance.market_context is absent, and the breadth
+#                          SourceEvidence carries the reason)
 _NON_SYMBOL_DROP_KEYS = frozenset({
     "yf_failed_batches",
+    "breadth_unavailable",
     "factor_momentum_unavailable",
     "sector_rs_unavailable",
     "history_store_unavailable",
@@ -547,6 +559,7 @@ def _build_scan_run_evidence(
     sector_map: UsSectorMap | None,
     intraday_requested: bool,
     factor_evidence: SourceEvidence | None = None,
+    breadth_evidence: SourceEvidence | None = None,
 ) -> ScanRunEvidence:
     """Assemble the funnel receipt for one written scan pass.
 
@@ -597,6 +610,11 @@ def _build_scan_run_evidence(
     # 없었다"와 "오늘 못 쟀다"가 구분되지 않는다.
     if factor_evidence is not None:
         providers.append(factor_evidence)
+    # 시장 내부지표 축(W4-P0c) — 생산자가 만든 evidence 를 **그대로** 싣는다(재판정 0):
+    # BROKEN=못 잼 · EMPTY=표본 미달 · STALE=원장이 앵커보다 뒤 · LIVE. 이 사실이 파일에 없으면
+    # "오늘 시장 폭이 좁았다"와 "오늘 못 쟀다"가 구분되지 않는다(factor 축과 같은 규약).
+    if breadth_evidence is not None:
+        providers.append(breadth_evidence)
     if intraday_requested:
         requested = summary.intraday_requested
         loaded = summary.intraday_loaded
@@ -652,6 +670,7 @@ def run_us_scan(
     ] | None = None,
     calendar: UsTradingCalendar | None = None,
     history_store: UsMarketOhlcvStore | None = None,
+    breadth_ledger: UsBreadthDailyLedger | None = None,
     load_benchmark: BenchmarkFetch | None = None,
     shortlist_receipt_out: dict[str, dict] | None = None,
 ) -> UsScanSummary:
@@ -669,6 +688,12 @@ def run_us_scan(
     ledger (no extra network, completed sessions only). Also FAIL-SOFT for the same reason: a disk
     problem in a durable side effect must never destroy the candidate output. Omitted → nothing is
     persisted and the scan is byte-identical to before.
+
+    ``breadth_ledger`` (optional, W4-P0c) persists ONE immutable row per completed session for the
+    market-internals snapshot this pass computed (``data/us/state/us_breadth_daily.json``). The
+    snapshot itself is computed whenever the pass reaches the write-through point (재료 = 이미 받은
+    벌크 = 신규 콜 0) and rides out on ``provenance.market_context``; the ledger only adds the
+    forward-measurement substrate. Omitted → nothing is persisted, provenance is unchanged.
 
     ``load_benchmark`` (optional, S11-g) is the residual-momentum market series seam. Omitted → the
     factor adapter reads the SPY daily cache from disk (network 0). Tests inject a stub so the pass
@@ -824,6 +849,13 @@ def run_us_scan(
     # today's candidates, not to decide what history is worth keeping). Keyed by the canonical
     # listing symbol (candidates/analysis/scorecard axis), NOT the yfinance form. Completed
     # sessions only (``latest_completed`` = the same look-ahead cut us_gates applies).
+    # 이 패스의 완료-일봉 패널(canonical 심볼 축). 원장 write-through 와 시장 내부지표가 **같은**
+    # dict 를 공유한다 — 두 번 만들면 5,500 심볼 × 500 봉짜리 사본이 둘이 된다.
+    market_panel = {
+        sym.symbol: bars
+        for sym in universe.symbols
+        if (bars := bulk.bars.get(sym.yf_symbol))
+    }
     if history_store is not None:
         # 열화 패스에서는 깊은 백필 금지 — 불변 원장이라 더러운 첫 백필이 그 심볼들을 2y 전
         # 구간 영구 결측으로 동결한다. 최신 1세션만 쓰고, 깊은 백필은 깨끗한 패스가 온 날 마저
@@ -834,11 +866,7 @@ def run_us_scan(
         degraded = bool(bulk.failed_batches) or pass_rate < _HISTORY_MIN_PASS_RATE
         try:
             summary.history_counts = history_store.write_through(
-                {
-                    sym.symbol: bars
-                    for sym in universe.symbols
-                    if (bars := bulk.bars.get(sym.yf_symbol))
-                },
+                market_panel,
                 latest_completed=latest_completed,
                 fetched_at=now,
                 requested_symbols=summary.universe_size,
@@ -847,6 +875,36 @@ def run_us_scan(
         except (OSError, ValueError) as exc:
             summary.drop_reasons["history_store_unavailable"] += 1
             logger.warning("us_scan history write-through failed (fail-soft): %s", exc)
+
+    # 시장 내부지표(W4-P0c) — DAY_LEVEL·가중 0·신규 콜 0. 재료는 방금 원장에 쓴 그 패널이고, 세션
+    # 축은 원장 파일명(캘린더 소유자가 만든 사실)이다. 값은 후보 **행**이 아니라 **파일 레벨**
+    # provenance 로만 나간다: 시장 전체 값을 후보별 축에 실으면 모든 행이 같은 값이 되고,
+    # signal_unit_registry 가 금지한 "시장 타이밍의 종목 선별 edge 둔갑" 경로가 열린다.
+    # FAIL-SOFT: 관측 축의 실패가 후보 생산을 막지 않는다(factor·sector 축과 같은 경계).
+    breadth_evidence: SourceEvidence | None = None
+    market_context: dict | None = None
+    try:
+        breadth = UsBreadthProvider(
+            latest_completed.strftime("%Y%m%d"),
+            bars_by_symbol=market_panel,
+            store=history_store,
+            computed_at_utc=now.astimezone(UTC).isoformat(),
+        )
+        breadth_snapshot = breadth.get_breadth_internals()
+        breadth_evidence = breadth.source_evidence()
+        market_context = breadth.market_context()
+        summary.breadth_counts = breadth.counts()
+        if breadth_snapshot is not None and breadth_ledger is not None:
+            breadth_ledger.record(
+                breadth_snapshot, panel_source=breadth.panel_source or ""
+            )
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        # 조립 경계는 factor 축(OSError/ValueError)보다 **한 칸 넓다**: 이 블록은 주입된
+        # ``history_store`` 를 판독 seam 으로도 쓰므로, 그 seam 을 갖추지 않은 store 가 들어오면
+        # AttributeError/TypeError 가 난다. 관측 축의 seam 불일치가 후보 생산을 죽이는 것은
+        # 어떤 경우에도 허용되지 않으므로(=이 파일의 fail-soft red line) 사유를 남기고 넘어간다.
+        summary.drop_reasons["breadth_unavailable"] += 1
+        logger.warning("us_scan market breadth unavailable (fail-soft): %s", exc)
 
     # sector RS (U3c) — FAIL-SOFT: a screener fetch/parse failure or an injected-provider error
     # leaves sector RS absent (ranking byte-identical to before), never aborts the scan.
@@ -1088,6 +1146,7 @@ def run_us_scan(
         sector_map=sector_map,
         intraday_requested=intraday_requested,
         factor_evidence=factor_evidence,
+        breadth_evidence=breadth_evidence,
     )
     dest, run_id = write_us_candidate_file(
         inputs,
@@ -1098,6 +1157,7 @@ def run_us_scan(
         run_id=run_id,
         pit_cutoff=pit_cutoff,
         scan_run_evidence=scan_run_evidence,
+        market_context=market_context,
     )
     summary.scan_run_evidence = scan_run_evidence
     summary.written = len(inputs)
@@ -1116,4 +1176,6 @@ def run_us_scan(
     logger.info("us_scan selected sector mix: %s", summary.selected_sector_counts)
     if summary.factor_counts:
         logger.info("us_scan residual momentum: %s", summary.factor_counts)
+    if summary.breadth_counts:
+        logger.info("us_scan market breadth: %s", summary.breadth_counts)
     return summary

@@ -9,6 +9,7 @@ from datetime import UTC
 from datetime import datetime as DateTime
 from pathlib import Path
 
+import pytest
 from trade.application.chart_series_store import ChartSeriesStore
 from trade.infra.surface_export import build_candidates_section
 from trade.learn.measurement.factor_snapshot import FactorSnapshot
@@ -2325,3 +2326,162 @@ def test_build_news_digest_none_when_unwired():
     from trade.observe.orchestration.scan_orchestrator import build_news_digest
 
     assert build_news_digest(None, []) is None
+
+
+# ── W6-e: 시장 내부지표 3축이 스캔 경로의 후보 파일까지 간다 ──────────────────────────────
+
+def _internals_snapshot(*, above_ratio: float = 0.75, sessions: int = 210):
+    """결정론 커널 산출 — 4 종목 중 3 종목이 이평 위(75%)인 세션 축."""
+    from trade.shared.quant.breadth_internals import (
+        BreadthInternalsParams,
+        compute_breadth_internals,
+    )
+
+    axis: list[str] = []
+    year, month, day = 2025, 1, 1
+    while len(axis) < sessions:
+        axis.append(f"{year:04d}{month:02d}{day:02d}")
+        day += 1
+        if day > 28:
+            day, month = 1, month + 1
+        if month > 12:
+            month, year = 1, year + 1
+    panel = {}
+    for index in range(4):
+        rising = index < round(4 * above_ratio)
+        step = 1.01 if rising else 0.99
+        panel[f"S{index}"] = tuple(
+            DailyBar(
+                date=session, open=10.0 * step**i, high=10.5 * step**i,
+                low=9.5 * step**i, close=10.0 * step**i, volume=1_000.0,
+            )
+            for i, session in enumerate(axis)
+        )
+    return compute_breadth_internals(
+        panel, axis,
+        params=BreadthInternalsParams(
+            ma_windows=(20, 50, 200), high_low_window=200, min_members=2,
+        ),
+    )
+
+
+def _cached_build(anchor: str = "20260601"):
+    from trade.observe.providers.krx_breadth_provider import (
+        BreadthSourceProvenance,
+        CachedBreadthBuild,
+    )
+
+    snapshot = _internals_snapshot()
+    return CachedBreadthBuild(
+        requested_anchor=anchor,
+        effective_anchor=anchor,
+        window_sessions=210,
+        snapshot=None,
+        internals={"KOSPI": snapshot, "KOSDAQ": snapshot},
+        concentration_hhi={"KOSPI": 0.1295, "KOSDAQ": 0.0056},
+        provenance=BreadthSourceProvenance(
+            sources=("LOCAL_CACHE",), asof=anchor, stale=False,
+        ),
+        symbols_scanned=4,
+        symbols_with_anchor_bar=4,
+    )
+
+
+def test_breadth_internals_fill_the_three_null_axes_in_the_scan_file(tmp_path: Path):
+    """§3-O 소비자 배선 — 데스크가 읽는 3축을 **스캔 경로가 실제로 생산**한다.
+
+    구 상태: 폴백 데몬만 이 3축을 채우고 스캔 후보 파일은 탄생 이래 계속 null 이었다.
+    """
+    provider = FakeProvider({"005930": _bar("005930")})
+    build = _cached_build()
+
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_Breadth(_strong_snap()),
+        board_context_provider=None,
+        breadth_build=build,
+        run_id="breadth-internals-wiring",
+        now_iso="2026-06-01T00:00:00+00:00",
+    )
+    mc = read_json(rep.path)["provenance"]["market_context"]
+    assert mc["kospi"]["above_ma200_pct"] == 75.0
+    assert mc["kospi"]["concentration_hhi"] == 0.1295
+    assert mc["kosdaq"]["concentration_hhi"] == 0.0056
+    # 지수 봉이 없으면 "지수 상승 vs 종목 하락" 판정은 불가 = None(False 로 접지 않는다).
+    assert mc["kospi"]["index_up_breadth_down"] is None
+    # 형제 키(BoardContext 계약에 자리가 없는 축)도 같은 파일에 실린다.
+    internals = mc["breadth_internals"]
+    assert internals["effective_anchor"] == "20260601"
+    assert internals["boards"]["KOSPI"]["above_ma20_pct"] is not None
+    assert internals["boards"]["KOSPI"]["concentration_hhi"] == 0.1295
+    assert internals["measurement_contract"]["min_observations"] > 0
+
+
+def test_scan_file_is_byte_identical_without_a_breadth_build(tmp_path: Path):
+    """뮤테이션 락 — build 를 빼면 3축이 정확히 None 으로 돌아가고 후보 본문은 무변경."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    kwargs = {
+        "market_breadth_provider": _Breadth(_strong_snap()),
+        "run_id": "breadth-internals-wiring",
+        "now_iso": "2026-06-01T00:00:00+00:00",
+    }
+    wired = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        breadth_build=_cached_build(), **kwargs,
+    )
+    wired_doc = read_json(wired.path)
+    plain = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path, **kwargs)
+    plain_doc = read_json(plain.path)
+
+    assert wired_doc["candidates"] == plain_doc["candidates"]        # 랭킹 무영향(가중 0)
+    plain_mc = plain_doc["provenance"]["market_context"]
+    assert plain_mc["kospi"]["above_ma200_pct"] is None
+    assert plain_mc["kospi"]["concentration_hhi"] is None
+    assert "breadth_internals" not in plain_mc
+    # 그리고 배선본은 실제로 값이 달랐다(tautology 방지).
+    assert wired_doc["provenance"]["market_context"]["kospi"]["above_ma200_pct"] == 75.0
+
+
+def test_warm_build_is_reused_and_never_reassembled_in_the_scan(tmp_path: Path, monkeypatch):
+    """조립 비용(실측 4.6~6.0s·213MB)은 스캔이 물지 않는다 — 폴백 데몬 memo 재사용뿐."""
+    from trade.observe.market_context import market_context_builder as mcb
+    from trade.observe.orchestration import scan_orchestrator as subject
+
+    build = _cached_build()
+    monkeypatch.setitem(mcb._BREADTH_BUILD_CACHE, "warm-key", ("20260601", build))
+    # 스캔이 캐시 조립 함수를 부르면 즉시 실패한다(호출 0 을 락).
+    monkeypatch.setattr(
+        mcb, "_cached_breadth_build",
+        lambda *_a, **_k: pytest.fail("scan must not assemble the breadth cache"),
+    )
+    assert subject._warm_breadth_build("20260601") is build
+
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_Breadth(_strong_snap()),
+        run_id="breadth-warm-reuse",
+        now_iso="2026-06-01T00:00:00+00:00",
+    )
+    assert read_json(rep.path)["provenance"]["market_context"]["kospi"][
+        "above_ma200_pct"
+    ] == 75.0
+
+
+def test_warm_build_never_uses_a_session_after_the_scan_anchor():
+    """look-ahead 금지 — 앵커보다 뒤의 캐시는 집지 않는다(빈 memo 는 None)."""
+    from trade.observe.market_context import market_context_builder as mcb
+    from trade.observe.orchestration import scan_orchestrator as subject
+
+    saved = dict(mcb._BREADTH_BUILD_CACHE)
+    mcb._BREADTH_BUILD_CACHE.clear()
+    try:
+        assert subject._warm_breadth_build("20260601") is None
+        mcb._BREADTH_BUILD_CACHE["future"] = ("20260701", _cached_build("20260701"))
+        assert subject._warm_breadth_build("20260601") is None
+        mcb._BREADTH_BUILD_CACHE["past"] = ("20260528", _cached_build("20260528"))
+        picked = subject._warm_breadth_build("20260601")
+        assert picked is not None and picked.effective_anchor == "20260528"
+    finally:
+        mcb._BREADTH_BUILD_CACHE.clear()
+        mcb._BREADTH_BUILD_CACHE.update(saved)
