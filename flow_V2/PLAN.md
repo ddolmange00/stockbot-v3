@@ -1901,8 +1901,22 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   **W4-P0a**(VIX 기간구조·BEA·ForexFactory 다통화) · **W4-P0b**(KR 경제지표 캘린더 provider·KOGL 유형 각인) · **W4-P0c**(US breadth
   내부 계산 커널·provider). P1 = EDGAR FTS(8-K 사건유형 축·SEC 10 req/s 파일락 재사용)·SPDR holdings·AAII(23주 창). owner 결정 = KRX
   MDC 본인 인증·KOGL 제2유형 해석·Alpha Vantage 키 probe·네이버 테마 robots/약관 상충·Cboe 서면 동의·nasdaq.com 잣대 통일.
-- [~] **W5 데스크 UI/UX 개편(impeccable · coder 2)** — 레이아웃 정렬·위계·신규 위젯(US 태그/등급·tag_edge·EOD 회고·cohort·방향성)·
-  브리핑 화면. 실브라우저 검증.
+- [x] **W5 데스크 UI/UX 개편 완료(c892b6e2)** — W5-a: 실 `/api/*` 31개 페이로드로 8화면 node 렌더 감사 → 결함 11건(소제목 클래스 부재·
+  인라인 간격 210값 격자 밖·표 열 정렬 7건·상태 배지 팔레트 결손으로 MEASURED/WARN/INSUFFICIENT_SAMPLE 무색 소멸·미정의 CSS 변수 4종)
+  수리, 토큰 SSOT 7항목 각인 + 회귀 락 4건 · W5-b: 생산자만 있던 축 5개 위젯(US 태그/등급 열·tag_edge·EOD 회고·improvement/cohort·US
+  등급 정산·시드축 성과, 실 판독기 payload·키 rename 뮤테이션 red·read-only 락 20건) · lead: `--danger`→`--err`·실브라우저 스캔 레일
+  렌더 확인. 잔여 = `.whale-stats` 320px 3열 고정(기존)·`pfCohortCard` 배지 소문자 1줄·실브라우저 320/390 미실측·미장 표 11열 가로 스크롤.
+- [x] **W8 완료(fd7bafa2·cd41c7a2)** — PREMARKET 슬롯 개장 파생(개장−50분: 06:30~08:10 / 08:00~08:10; 9/4 실측 premarket 44m17s 로
+  08:30 시작은 구조적 개장 초과, PIT 재각인은 개장 후 뉴스/상태 축 혼입이라 기각)·플랜 연속 실패 알림(prior 10·사유 200자·복구
+  재무장)·S10-d 예산 노브 3종 호출부 주입+발행 로그 truncation·US 마커 14일 청소(KR 오버라이드 파생 경로 락) · 낡은 08:30 서술 3곳.
+- [x] **W2-1 완료(76937bce)** — 병 = "가격이 지켜낸 적 없는 계획 좌표를 구조로 믿고 진입 직후 무제한 raise"(사다리는 인스턴스 1) →
+  소스를 확정 분봉 스윙 저(`stop_manager.structure_trail_lo` SSOT)로·MFE≥0.5R arm(UNMEASURED_PRIOR·env `STRUCTURE_LO_RAISE_ARM_R`)·
+  BREAKEVEN 라벨은 스톱≥평단일 때만(아니면 TRAILING_STOP_HIT)·`feature_snapshot` daily_atr/structure_lo 스탬프 · 9/4 STOP_MOVED
+  두 값 byte 재현→미발화 · 집행 stop −18.3% 근본 = 사이저 min-floor 1.0×ATR(문서화된 정당 사유, 무변경 — 관리층에서 R 괴리 봉합) ·
+  2-arm 은 `policy_version`(env 해시) 코호트로 대체(comparison_arms 확장 5파일은 보류). 잔여 = US 쌍둥이 가드 1줄(`us_shadow_book:1503`,
+  W7 후)·ATR 값 자체 정합(스탬프로 다음 세션 판정)·`stop_below_frac` vs RUNNER 0.3×ATR 파리티. **W2-2 완료(c587e9ac)** — 전제 3건
+  정정 후 실재 구멍(체결 게이트가 비용 바닥뿐) 확정, 계획이 `stop_atr_floor` 동결·체결 predicate 생산 · book 체결 게이트 hunk 는 W7 후
+  lead 적용(`scratchpad/W7_diff_proposal.patch`).
 - [x] **W6 방향성 예측 조사 완료(researcher, `C:/tmp/w6_direction/`)** — 현황: 국면/방향 생산자 8종 중 **측정 있는 것 = 스코어카드 1종뿐**
   이고 그마저 기준선 팔 없음(41.3% 적중 = 그 3세션의 시장 상승비율 72/38/36% 대비 스킬 −10.9/+6.1/+0.9%p, 독립 관측 3) ·
   `open_gap_forecast` 는 학습기 부재+야간 피처 영속 0(KR 내생 대안 BSS −0.0017 → honest blank 유지) · `market_context` 7축 중 라이브
