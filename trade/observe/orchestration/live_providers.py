@@ -1181,7 +1181,7 @@ def _build_governance_scan_loader(
 
     두 seam 을 **disclosure provider 것 그대로** 넘긴다(이원화 금지):
     ①corp_code 매핑 = ``inner`` 가 이미 받아 둔 그 맵. ``DartDisclosureProvider`` 에 공개
-      접근자가 없어 내부 ``_ensure_map`` 을 쓴다 — 별도 맵을 만들면 두 축이 다른 날의 매핑을
+      공개 접근자 ``corp_code_map`` 을 공유한다 — 별도 맵을 만들면 두 축이 다른 날의 매핑을
       보고 같은 종목에 다른 corp_code 를 써 캐시가 통째로 빗나간다(공개 접근자 추가는 별건 제안).
     ②list.json = ``get_assessment`` 이 쓴 것과 **같은 캐시 파일**. 조회창 산식(``min(bgn_de,
       end-history_lookback)``)을 그대로 복제하고, 어긋나면 list.json 이 두 번 불린다 —
@@ -1205,7 +1205,7 @@ def _build_governance_scan_loader(
     return GovernanceScanTagLoader(
         get_json,
         api_key,
-        corp_codes=inner._ensure_map,
+        corp_codes=inner.corp_code_map,
         records_for=lambda corp: load_disclosure_list_cached(
             get_json, api_key, corp, query_begin, end_de,
             cache_dir / f"disclosures_{corp}_{query_begin}_{end_de}.json",

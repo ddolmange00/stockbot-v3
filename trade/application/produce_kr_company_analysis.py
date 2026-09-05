@@ -58,7 +58,10 @@ from trade.observe.providers.dart_company_fundamentals import (
     load_company_profile_cached,
     load_full_financial_report_cached,
 )
-from trade.observe.providers.dart_governance_events import load_governance_events
+from trade.observe.providers.dart_governance_events import (
+    DEFAULT_GOVERNANCE_LOOKBACK_DAYS,
+    load_governance_events,
+)
 from trade.observe.providers.dart_structured_risk import load_dart_structured_risk
 from trade.observe.providers.fnspace_consensus import (
     FetchFn as FnSpaceFetchFn,
@@ -136,7 +139,7 @@ _SHORT_FLOW_LOOKBACK_DAYS = 180
 # 지배구조·자본거래 결정공시 창(자사주·CB·BW·유증). 3년 = 리픽싱 조항이 붙은 CB 의 통상 만기
 # (3~5년) 안쪽 발행을 잡는 최소 창이다 — 미상환 CB 는 지금도 희석 압력이라 최근 1년만 보면
 # 놓친다. 내부자·5% 축은 API 가 기간 파라미터를 받지 않아 이 창과 무관하게 최신 N건이다.
-_GOVERNANCE_LOOKBACK_DAYS = 1095
+_GOVERNANCE_LOOKBACK_DAYS = DEFAULT_GOVERNANCE_LOOKBACK_DAYS  # 스캔 거버넌스 레인(S12-e)과 같은 조회창 = 캐시 공유
 # 최신 감사의견 상태는 90일 공시창보다 오래 지속된다. 최근 정기보고서를 찾기 위한 장기 목록은
 # 종목당 한 번만 받고, 표제/이벤트 표시창은 기존 90일을 유지한다.
 _DISCLOSURE_STATE_LOOKBACK_DAYS = 450

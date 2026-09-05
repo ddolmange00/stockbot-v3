@@ -541,7 +541,11 @@ def _us_shadow_quote_symbols(path: Path) -> tuple[list[str], list[str]]:
     raw = read_json_or_none(path)
     if raw is None:
         return [], []
-    if not isinstance(raw, dict) or raw.get("schema_version") != "us_shadow_book.v1":
+    # DK-18 S12-b: 실물은 us_shadow_book.v2(커밋 995d42c4) — v1 핀은 US 섀도우 시세 폴을 통째로 죽였다.
+    # 허용 집합은 external_context_features 와 같은 SSOT 를 쓴다(§3-K 전 인스턴스).
+    from trade.application.external_context_features import US_SHADOW_BOOK_SCHEMAS
+
+    if not isinstance(raw, dict) or raw.get("schema_version") not in US_SHADOW_BOOK_SCHEMAS:
         raise ValueError(f"unsupported US shadow book shape: {path}")
     positions = raw.get("positions")
     pending = raw.get("pending")

@@ -379,6 +379,11 @@ class DartDisclosureProvider:
         self._corp_map: dict[str, str] | None = None   # 비어있지 않은 성공 맵만 캐시
         self._map_attempts = 0
 
+    def corp_code_map(self) -> dict[str, str]:
+        """종목→corp_code 맵(이 provider 가 이미 받아 둔 것, 시도 소진이면 {}). S12-e 거버넌스 레인이
+        같은 맵을 공유하려고 쓰는 공개 접근자 — 별도 맵을 두면 두 축이 다른 날 매핑을 쓴다."""
+        return self._ensure_map()
+
     def _ensure_map(self) -> dict[str, str]:
         if self._corp_map is not None:   # 성공(non-empty) 또는 시도소진({}) 고정
             return self._corp_map
