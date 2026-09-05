@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from trade.shared.contracts.bar_integrity import BarIntegrity
 from trade.shared.contracts.candidate_schema import CandidateGrade
 from trade.shared.contracts.daily_bar import DailyBar
 
@@ -39,6 +40,11 @@ class BarData:
     # provider). candidate_writer 가 CandidateItem.board 로 전파 → 트레이더가 board별 시장 레짐 라우팅(안 B).
     # additive-optional(비-KR/테스트 bar → None = 하위호환). trade-inert(진입 게이트 아님·소프트 사이징 축).
     board: str | None = None
+    # W3-T2 봉 무결성(관측 전용). provider 가 그 종목의 완료 일봉 시계열을 만들 때 **기대 세션 대비
+    # 결번**을 계량해 붙인다 — ATR14/RVOL20 이 비연속 창에서 계산됐는지를 소비자가 알 수 있게 하는
+    # 사실값이다. additive-optional(비-KR·테스트 bar → None = 하위호환) · **trade-inert**: 진입 게이트
+    # 아니고 점수도 바꾸지 않는다(차단 승격은 후속 T4 소관).
+    bar_integrity: BarIntegrity | None = None
 
 
 @dataclass

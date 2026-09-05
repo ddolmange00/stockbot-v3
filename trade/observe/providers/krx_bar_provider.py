@@ -28,11 +28,13 @@ from trade.observe.providers.krx_ohlcv import (
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,
 )
+from trade.shared.contracts.bar_integrity import PRICE_BASIS_RAW, BarIntegrity
 from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.indicators.daily_indicators import avg_volume, wilder_atr
 from trade.shared.kr_calendar import xkrx_calendar_or_none
 from trade.shared.market_session import latest_completed_session
+from trade.shared.quant.bar_integrity import daily_series_integrity
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date, utc_now
 
@@ -313,10 +315,11 @@ class KrxBarProvider:
             if not _finite_positive_ohlc(latest_row):
                 excluded += 1
                 continue
-            series = self._aligned_series(ticker, sessions, per_date)
+            series, integrity = self._aligned_series(ticker, sessions, per_date)
             bar = self._build_bar(
                 ticker, series, latest_session, latest_dash,
                 board=ticker_board.get(ticker),
+                integrity=integrity,
             )
             if bar is None:
                 excluded += 1
@@ -330,24 +333,41 @@ class KrxBarProvider:
 
     def _aligned_series(
         self, ticker: str, sessions: list[str], per_date: dict[str, dict[str, OhlcvSnapshotRow]]
-    ) -> list[tuple[str, OhlcvSnapshotRow]]:
-        """종목의 완료봉 시계열(오름차순, date 동반). 결손/0/비유한 OHLC 세션은 제외(날조 금지)."""
+    ) -> tuple[list[tuple[str, OhlcvSnapshotRow]], BarIntegrity]:
+        """종목의 완료봉 시계열(오름차순, date 동반) + **그 압축의 계량**.
+
+        결손/0/비유한 OHLC 세션은 제외한다(날조 금지). 그런데 그렇게 제외하면 남은 봉들이 **연속인
+        것처럼** 이어 붙는다 — ATR14·RVOL20 이 실제로는 비연속 창에서 계산되는데 그 사실이 어디에도
+        남지 않았다(2026-09-05 실측: KR 2,498 종목 중 68 종목[2.72%]이 60 세션 창 내부에 결번을
+        가졌는데 플래그 0). 여기서 세는 :class:`BarIntegrity` 가 그 압축의 영수증이고, 값 자체는
+        바꾸지 않는다(관측 전용 — 차단 승격은 후속 T4).
+        """
         out: list[tuple[str, OhlcvSnapshotRow]] = []
         for date in sessions:
             row = per_date.get(date, {}).get(ticker)
             if row is None or not _finite_positive_ohlc(row):
                 continue
             out.append((date, row))
-        return out
+        integrity = daily_series_integrity(
+            [date for date, _row in out],
+            expected_sessions=sessions,
+            latest_completed_session=sessions[-1] if sessions else None,
+            # universe 윈도우 bulk 는 **원주가** 스냅샷이다(모듈 docstring 'adjusted' 절 ·
+            # krx_ohlcv_cache._has_corporate_action_gap 이 같은 사실 위에 서 있다).
+            price_basis=PRICE_BASIS_RAW,
+        )
+        return out, integrity
 
     def _build_bar(
         self, ticker: str, dated_series: list[tuple[str, OhlcvSnapshotRow]],
         latest_session: str, latest_dash: str,
         board: str | None = None,
+        integrity: BarIntegrity | None = None,
     ) -> BarData | None:
         """완료봉 시계열 → BarData. 부족/지표 불가/최신세션 결손 → None(universe서 제외, 정직).
 
         ``board`` = 소속 보드(KOSPI|KOSDAQ) 사실값(페치 서브마켓 origin). 미상 → None(하위호환).
+        ``integrity`` = :meth:`_aligned_series` 가 센 결번 계량(관측 전용, 값·필터 불변).
         """
         if len(dated_series) < self._min_history_bars:
             return None
@@ -382,6 +402,7 @@ class KrxBarProvider:
             premarket_low=None,
             turnover_krw=latest.turnover_krw,  # 공식 거래대금(R2: closexvolume 재계산 제거)
             board=board,  # 소속 보드(KOSPI|KOSDAQ) 사실값 — 안 B board별 레짐 라우팅 축
+            bar_integrity=integrity,  # 결번 계량(관측 전용 — 지표·필터를 바꾸지 않는다)
         )
 
     # ---- daily history (A-0 specialist) ------------------------------------ #

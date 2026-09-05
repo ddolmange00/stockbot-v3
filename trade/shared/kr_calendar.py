@@ -13,6 +13,7 @@ import 할 수 없다(``tests/unit/test_process_boundary.py`` 의 전이 order-p
 from __future__ import annotations
 
 import logging
+from functools import lru_cache
 
 from trade.shared.market_session import TradingDayCalendar
 
@@ -48,4 +49,28 @@ def xkrx_calendar_or_none() -> TradingDayCalendar | None:
             "xkrx_calendar_unavailable",
             extra={"error": type(exc).__name__, "detail": str(exc)[:120]},
         )
+        return None
+
+
+@lru_cache(maxsize=1)
+def _cached_calendar() -> TradingDayCalendar | None:
+    """프로세스 수명 1벌. 어댑터 구성은 매번 같은 결과라 캐시가 사실을 바꾸지 않는다."""
+    return xkrx_calendar_or_none()
+
+
+def kr_is_open_day(yyyymmdd: str) -> bool | None:
+    """그 날짜가 KR 개장일인가. **모르면 None**(휴장으로 접지 않는다).
+
+    W3-T2/T3 의 기대 세션 계산(:func:`trade.shared.quant.bar_integrity.expected_sessions_between`)
+    이 쓰는 술어다. 캘린더 부재·범위 밖·구현 예외는 전부 ``None`` = 미상이며, 그것을 "휴장"으로
+    접으면 그 날의 결번이 영원히 안 보인다(원칙 D — 미상을 정상으로 강등 금지). 소비자는 미상을
+    받으면 기대 세션 전체를 포기하고 ``UNKNOWN`` 판정을 낸다.
+    """
+    calendar = _cached_calendar()
+    if calendar is None:
+        return None
+    try:
+        return bool(calendar.is_open_day(yyyymmdd))
+    except Exception as exc:  # 범위 밖 날짜·구현 예외 — 지어내지 않는다
+        log.debug("kr_is_open_day unavailable for %s: %r", yyyymmdd, exc)
         return None

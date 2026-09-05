@@ -24,7 +24,20 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from trade.application.chart_series_store import ChartSeriesStore
+from trade.shared.contracts.bar_integrity import (
+    UNKNOWN_INTEGRITY,
+    BarIntegrity,
+    BarIntegrityError,
+    price_basis_of,
+)
 from trade.shared.contracts.chart_series import ChartSeriesContractError
+from trade.shared.kr_calendar import kr_is_open_day
+from trade.shared.quant.bar_integrity import (
+    daily_series_integrity,
+    expected_sessions_between,
+    intraday_series_integrity,
+)
+from trade.shared.us_calendar import UsTradingCalendar
 
 # 생산자가 실제로 저장하는 시계열 단위만 허용한다. 임의 문자열을 받아 CHART_NOT_FOUND 로
 # 흘리면 오타가 "데이터 없음"으로 보인다.
@@ -397,6 +410,7 @@ def _project_series(
     if not candles:
         base["error"] = "CHART_EMPTY"
         return base
+    integrity = _series_integrity(matching, requested_interval, chart_tz)
     base.update(
         {
             "bar_set_id": matching.get("bar_set_id"),
@@ -406,11 +420,69 @@ def _project_series(
             "source": matching.get("source"),
             "as_of": matching.get("as_of"),
             "adjusted": matching.get("adjusted"),
+            # 저장된 gap_count 는 그 시계열을 **쓴 시점**의 사실이다(생산자 각인). v1 시절 파일은
+            # null 이라 그대로 null 로 남고, 아래 판독-시점 재계산이 그 빈자리를 메운다.
             "gap_count": matching.get("gap_count"),
+            "bar_integrity": integrity.to_dict(),
             "timezone": timezone_name,
         }
     )
     return base
+
+
+_US_CALENDAR = UsTradingCalendar()
+
+
+def _series_integrity(
+    matching: dict[str, Any], requested_interval: str, chart_tz: ZoneInfo | None
+) -> BarIntegrity:
+    """저장된 봉으로 **판독 시점에** 무결성을 다시 센다(W3-T3 데스크 배지의 사실 원천).
+
+    왜 재계산인가: 영속된 ``gap_count`` 는 생산 시점의 스칼라 하나뿐이라 "왜"(결번인지 stale
+    인지 조정기준 미상인지)를 담지 못하고, 2026-09-05 이전에 쓰인 1,036 파일은 그 값마저
+    null 이다. 봉 라벨은 파일 안에 전부 있으므로 같은 커널로 다시 세면 옛 파일도 판정이 선다.
+    실패하면 ``UNKNOWN``(사유 코드 동반) — 빈 값이나 COMPLETE 로 강등하지 않는다.
+    """
+    labels = [
+        item.get("date") for item in matching.get("bars", [])
+        if isinstance(item, dict) and isinstance(item.get("date"), str)
+    ]
+    if not labels:
+        return UNKNOWN_INTEGRITY
+    market = str(matching.get("market") or "").upper()
+    basis = price_basis_of(matching.get("adjusted"))
+    try:
+        if requested_interval == DEFAULT_INTERVAL:
+            expected = None
+            if market == "KR":
+                expected = expected_sessions_between(labels[0], labels[-1], kr_is_open_day)
+            elif market == "US":
+                expected = expected_sessions_between(
+                    labels[0], labels[-1], _US_CALENDAR.is_open_day
+                )
+            return daily_series_integrity(
+                labels, expected_sessions=expected, price_basis=basis
+            )
+        if market not in {"KR", "US"}:
+            return UNKNOWN_INTEGRITY
+        early = []
+        if market == "US":
+            early = [
+                day for day in {label[:10] for label in labels}
+                if _US_CALENDAR.is_early_close_day(
+                    datetime.strptime(day, "%Y-%m-%d").date()
+                )
+            ]
+        return intraday_series_integrity(
+            labels,
+            market=market,
+            minutes=int(requested_interval[:-1]),
+            timezone=chart_tz,
+            early_close_sessions=early,
+            price_basis=basis,
+        )
+    except (BarIntegrityError, ValueError):
+        return UNKNOWN_INTEGRITY
 
 
 def _items(snapshot: object, section: str, *, key: str = "items") -> list[dict[str, Any]]:

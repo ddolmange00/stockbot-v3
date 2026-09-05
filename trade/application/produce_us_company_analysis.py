@@ -63,6 +63,7 @@ from trade.application.produce_company_analysis import (
 from trade.application.quote_poll import expected_us_display_session
 from trade.observe.feed.kis_daily_minute_records import resample_minute_bars
 from trade.observe.market_data.kis_minute_records import MinuteBar
+from trade.shared.contracts.bar_integrity import price_basis_of
 from trade.shared.contracts.chart_series import ChartSeries
 from trade.shared.contracts.company_analysis import (
     CompanyAnalysis,
@@ -80,6 +81,11 @@ from trade.shared.contracts.company_analysis import (
 )
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from trade.shared.contracts.us_research import US_RESEARCH_COMPONENT_KEYS, UsResearchComponent
+from trade.shared.quant.bar_integrity import (
+    daily_series_integrity,
+    expected_sessions_between,
+    intraday_series_integrity,
+)
 from trade.shared.us_calendar import UsTradingCalendar
 from us_trade.application.us_research_bundle import (
     build_earnings_history_component,
@@ -376,6 +382,21 @@ def produce_us_company_analysis(
                 )
                 if not resampled:
                     return {}, f"분봉: 완료된 {minutes}분 구간 없음", tuple(raw)
+                # W3-T3: 기대 격자 = **정규장 [09:30, close)** 만(조기폐장은 캘린더가 안다).
+                # 04:00~09:30·close~20:00 확장장 봉은 결번이 아니라 **세션 혼입**이라 결번
+                # 분자에서 빼고 ``session_mix`` 로 따로 센다(1m↔1d 종가 비교가 어긋나던 근본).
+                integrity = intraday_series_integrity(
+                    [bar.timestamp for bar in resampled],
+                    market="US",
+                    minutes=minutes,
+                    cutoff=cutoff_et,
+                    timezone=_ET,
+                    early_close_sessions=[
+                        day for day in {bar.timestamp.date() for bar in resampled}
+                        if _US_CALENDAR.is_early_close_day(day)
+                    ],
+                    price_basis=price_basis_of(False),
+                )
                 series_by_interval[interval] = build_intraday_chart_series(
                     symbol=inner.symbol,
                     market="US",
@@ -385,7 +406,7 @@ def produce_us_company_analysis(
                     session="US_INTRADAY",
                     source="kis_us_minute_history_1m",
                     as_of=inner.pit_cutoff,
-                    gap_count=None,
+                    gap_count=integrity.gap_count,
                     bars=resampled,
                 )
             for series in series_by_interval.values():
@@ -447,6 +468,16 @@ def produce_us_company_analysis(
             ))
             if not bars:
                 raise RuntimeError("KIS overseas daily history returned no usable bars")
+            # W3-T3: NYSE 거래일 대비 결번 계량(KR 동형). 캘린더가 한 날이라도 모르면 expected 는
+            # None → verdict UNKNOWN(온전한 것으로 접지 않는다).
+            daily_integrity = daily_series_integrity(
+                [bar.date for bar in bars],
+                expected_sessions=expected_sessions_between(
+                    bars[0].date, bars[-1].date, _US_CALENDAR.is_open_day
+                ),
+                pit_cutoff_session=cutoff_et.strftime("%Y%m%d"),
+                price_basis=price_basis_of(True),
+            )
             series = build_chart_series(
                 symbol=inner.symbol,
                 market="US",
@@ -456,7 +487,7 @@ def produce_us_company_analysis(
                 session="US_AS_OF",
                 source="kis_us_daily_history",
                 as_of=inner.pit_cutoff,
-                gap_count=None,
+                gap_count=daily_integrity.gap_count,
                 bars=bars,
             )
             chart_store.save(series)
@@ -521,7 +552,9 @@ def produce_us_company_analysis(
                     member_revisions=members,
                     as_of=inner.pit_cutoff,
                     health=EvidenceHealth.LIVE,
-                    coverage=1.0,
+                    # W3-T3(KR price_bars 동형): 구 하드코딩 1.0 은 주장이었다 — 실값 = 창 내부
+                    # NYSE 거래일 대비 실제 봉 비율(캘린더 미상이면 None = 미상).
+                    coverage=daily_integrity.coverage,
                     blank_reason=intraday_blank,
                 ),
                 payload=MarketSnapshot(

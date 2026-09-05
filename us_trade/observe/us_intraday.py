@@ -25,6 +25,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from trade.shared.contracts.bar_integrity import (
+    CODE_INCOMPLETE_OPENING_RANGE,
+    CODE_INSUFFICIENT_COMPLETED_BARS,
+    CODE_MISSING_OPENING_BAR,
+)
 from trade.shared.paths import us_intraday_evidence_log_path
 from trade.shared.us_session import ET, US_REGULAR_OPEN
 from trade.shared.utils.atomic_json import append_jsonl
@@ -157,6 +162,11 @@ def build_us_intraday_evidence(
 
     Returns a :class:`UsIntradayBuild` -- callers that only want the evidence read ``.evidence``,
     and the observation ledger reads ``.reason`` so a refusal is auditable instead of silent.
+
+    The three bar-integrity refusals (insufficient completed bars / missing opening bar /
+    incomplete opening range) are declared once in ``trade.shared.contracts.bar_integrity``
+    (W3-T3) -- the same vocabulary the KR/US integrity kernel emits.  The string VALUES are
+    unchanged so ledger rows written since U-D stay comparable.
     """
     for value in (
         request.prior_close,
@@ -168,9 +178,9 @@ def build_us_intraday_evidence(
             return UsIntradayBuild(None, "INVALID_PRIOR_SESSION_INPUT")
     completed = _completed_regular_bars(bars, now=now)
     if len(completed) < _MIN_COMPLETED_BARS:
-        return UsIntradayBuild(None, "INSUFFICIENT_COMPLETED_BARS")
+        return UsIntradayBuild(None, CODE_INSUFFICIENT_COMPLETED_BARS)
     if completed[0][0].strftime("%H%M%S") != "093000":
-        return UsIntradayBuild(None, "MISSING_OPENING_BAR")
+        return UsIntradayBuild(None, CODE_MISSING_OPENING_BAR)
 
     first_start = completed[0][0]
     latest_start = completed[-1][0]
@@ -179,7 +189,7 @@ def build_us_intraday_evidence(
     # ORB fields are exact wall-clock ranges, not "first N rows". A missing opening minute makes
     # the opening-range evidence incomplete, so the symbol is omitted from this enrichment pass.
     if len(first5) != 5 or len(first15) != 15:
-        return UsIntradayBuild(None, "INCOMPLETE_OPENING_RANGE")
+        return UsIntradayBuild(None, CODE_INCOMPLETE_OPENING_RANGE)
     rows = [bar for _, bar in completed]
     elapsed_minutes = min(
         _REGULAR_SESSION_MINUTES,

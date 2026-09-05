@@ -380,3 +380,38 @@ def test_unsupported_interval_is_rejected_instead_of_looking_empty():
 
     assert out["available"] is False
     assert out["error"] == "INTERVAL_UNSUPPORTED"
+
+
+# ── W3-T3: 데스크 배지의 사실 원천(판독 시점 재계산) ─────────────────────────────────────────
+def test_daily_chart_projects_a_bar_integrity_verdict_even_for_legacy_null_gap_count():
+    """영속된 ``gap_count`` 가 null(2026-09-05 이전 1,036 파일 전건)이어도 판정은 선다.
+
+    봉 라벨이 파일 안에 있으므로 같은 커널로 다시 세면 된다 — 화면이 "결번 미상"에 영원히
+    묶여 있던 근본을 판독층에서 닫는다(생산자 각인은 별도로 살아 있다).
+    """
+    series = _series().to_dict()
+    series["gap_count"] = None  # 구 생산자 각인 = 미상(영속된 1,036 파일 전건)
+    out = StockChartReader(snapshot_fn=lambda: {
+        "chart_series": {"status": "VALID", "items": [series]}
+    }).candles("005930", bar_set_id=series["bar_set_id"])
+
+    integrity = out["bar_integrity"]
+    # 2026-07-28(화)·07-29(수) 연속 거래일 = 결번 0.
+    assert integrity["verdict"] == "COMPLETE"
+    assert integrity["gap_count"] == 0 and integrity["expected_bars"] == 2
+    assert integrity["price_basis"] == "raw"  # fixture 는 adjusted=False
+    assert out["gap_count"] is None  # 저장본 각인(null)은 그대로 보존 — 재계산이 덮어쓰지 않는다
+
+
+def test_intraday_chart_integrity_counts_the_session_grid():
+    series = _minute_series("15m").to_dict()
+    out = StockChartReader(snapshot_fn=lambda: {
+        "chart_series": {"status": "VALID", "items": [series]}
+    }).candles("005930", bar_set_id=series["bar_set_id"], interval="15m")
+
+    integrity = out["bar_integrity"]
+    # fixture 는 한 세션의 일부 구간만 담는다 → 격자 대비 결번이 사실로 보인다.
+    assert integrity["verdict"] in {"COMPLETE", "GAPPED"}
+    assert integrity["expected_bars"] is not None
+    assert integrity["observed_bars"] == len(out["candles"])
+    assert integrity["price_basis"] == "raw"

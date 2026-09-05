@@ -10,6 +10,11 @@ from zoneinfo import ZoneInfo
 
 from trade.observe.providers.krx_bar_provider import KrxBarProvider
 from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
+from trade.shared.contracts.bar_integrity import (
+    CODE_SESSION_BARS_MISSING,
+    PRICE_BASIS_RAW,
+    BarIntegrityVerdict,
+)
 from trade.shared.contracts.daily_bar import DailyBar
 
 TODAY = "20260202"
@@ -390,3 +395,53 @@ def test_daily_history_transient_failure_returns_none():
                           by_ticker_fn=lambda d, m: {}, history_fn=history_fn,
                           calendar_fn=lambda s, e: list(_sessions(24)))
     assert prov.get_daily_history("AAA", "2026-02-02") is None
+
+
+# ── W3-T2: 결번 압축 계량(관측 전용) ──────────────────────────────────────────────────────────
+def _provider_with_a_hole(missing_offset: int = -3):
+    """AAA 가 완료세션 하나에서 결손인 provider. 나머지는 정상."""
+    all_dates = _sessions(24)
+    completed = all_dates[:-1]
+    hole = completed[missing_offset]
+
+    def calendar_fn(start, end):
+        return list(all_dates)
+
+    def by_ticker_fn(date, market):
+        if market != "KOSPI" or date == hole:
+            return {}
+        idx = completed.index(date) if date in completed else len(completed)
+        return {"AAA": _row("AAA", 100.0 + idx, 1000.0)}
+
+    provider = KrxBarProvider(
+        "KR", today_yyyymmdd=TODAY, universe_window=25, min_history_bars=21,
+        min_latest_session_tickers=1, sleep_fn=lambda s: None,
+        by_ticker_fn=by_ticker_fn, history_fn=lambda s, e, t: (),
+        calendar_fn=calendar_fn, now_fn=_now_intraday,
+    )
+    return provider, hole
+
+
+def test_universe_bar_carries_a_complete_integrity_when_no_session_is_missing():
+    prov, _completed = _make_provider()
+    bar = prov.get_universe_bars("KR", "2026-02-02")["AAA"]
+    assert bar.bar_integrity is not None
+    assert bar.bar_integrity.verdict is BarIntegrityVerdict.COMPLETE
+    assert bar.bar_integrity.gap_count == 0
+    # 윈도우 bulk 는 원주가 스냅샷이다(모듈 docstring) — 조정기준을 지어내지 않는다.
+    assert bar.bar_integrity.price_basis == PRICE_BASIS_RAW
+
+
+def test_a_compressed_session_hole_is_counted_without_changing_the_indicators():
+    """결번을 압축해도 ATR/RVOL 은 그대로 나오되, **압축했다는 사실**이 남는다."""
+    prov, _hole = _provider_with_a_hole()
+    bar = prov.get_universe_bars("KR", "2026-02-02")["AAA"]
+    integrity = bar.bar_integrity
+    assert integrity is not None
+    assert integrity.verdict is BarIntegrityVerdict.GAPPED
+    assert integrity.codes == (CODE_SESSION_BARS_MISSING,)
+    assert integrity.gap_count == 1 and integrity.max_gap_bars == 1
+    assert integrity.expected_bars == integrity.observed_bars + 1
+    assert integrity.coverage is not None and integrity.coverage < 1.0
+    # 값 경로 무변경: 지표는 여전히 산출되고 종목은 universe 에 남는다(차단 아님).
+    assert bar.atr_14 > 0 and bar.rvol > 0

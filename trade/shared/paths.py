@@ -20,6 +20,7 @@ from typing import Protocol
 __all__ = [
     "ANALYSIS_JOBS_DIRNAME",
     "BAND_TRANSITION_LOG_FILENAME",
+    "BAR_INTEGRITY_VERDICT_LOG_FILENAME",
     "BROKER_REPORTS_DIRNAME",
     "CANDIDATES_DIRNAME",
     "CANDIDATE_GRADE_FORWARD_FILENAME",
@@ -114,6 +115,7 @@ __all__ = [
     "analysis_job_path",
     "analysis_jobs_dir",
     "band_transition_log_path",
+    "bar_integrity_verdict_log_path",
     "broker_report_path",
     "broker_report_symbol_dir",
     "broker_reports_dir",
@@ -353,6 +355,12 @@ US_INTRADAY_EVIDENCE_LOG_FILENAME = "us_intraday_evidence.jsonl"
 # 있을 때도 읽혀야 하므로 **러너가 쓰는 surface 스냅샷이 아니라** 워커가 직접 쓰는 파일이다
 # (`data/state/runtime_watchdog.json` 은 breaker 회계 = trade/infra/runtime/runtime_watchdog.py 소유).
 RUNNER_WATCHDOG_LOG_FILENAME = "runner_watchdog.jsonl"
+
+# W3-T2/T3 봉 무결성 관측 원장(bar_integrity_verdicts.jsonl · data/observe 루트). 시계열 하나당
+# 1행 = {market, symbol, interval, bar_set_id} + BarIntegrity.to_dict(). 시장 중립(KR/US 공용)이고
+# **주문·시나리오 소비자 0**(관측 substrate — 차단 승격은 후속 T4). 일자 파티션은
+# ``append_dated_jsonl``(KST) 이 라우팅한다: bar_integrity_verdicts-<date>.jsonl.
+BAR_INTEGRITY_VERDICT_LOG_FILENAME = "bar_integrity_verdicts.jsonl"
 
 # S6-B2 표면→코어 요청 마커 디렉토리(파일 경계). keyless 운영표면(discord)은 KIS 키가 없어 스캔/워치
 # 큐레이션을 직접 실행할 수 없다 → 요청을 이 디렉토리에 JSON 마커로 write 하고, 트레이드 러너가
@@ -988,6 +996,17 @@ def runner_watchdog_log_path(observe_dir: str | Path | None = None) -> Path:
     """
     root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
     return root / RUNNER_WATCHDOG_LOG_FILENAME
+
+
+def bar_integrity_verdict_log_path(observe_dir: str | Path | None = None) -> Path:
+    """W3 봉 무결성 원장 base 경로(``data/observe/bar_integrity_verdicts.jsonl``).
+
+    ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본(:func:`runner_watchdog_log_path` 동형).
+    ``append_dated_jsonl`` 이 이 base 를 일자 파티션으로 라우팅하므로 닫힌 날짜는 불변이 되고
+    SUSPECT_CA 사후 대조(D+5 precision)가 그 날짜 파일만 읽으면 된다.
+    """
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / BAR_INTEGRITY_VERDICT_LOG_FILENAME
 
 
 def factor_snapshots_dir(observe_dir: str | Path | None = None) -> Path:

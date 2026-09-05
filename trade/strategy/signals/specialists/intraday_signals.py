@@ -171,11 +171,14 @@ def compute_orb(
     look-ahead: the opening range is strictly earlier than the latest bar; vol_ratio and
     turnover use only bars up to (and including) the latest. No future bar is read.
 
-    NOTE (deferred, input completeness = provider's responsibility): turnover/range assume the
-    injected bars are the full paginated session (slice-2 fetch_intraday_minute_bars, live-
-    verified). A truncated feed under-counts turnover (conservative: biases turnover_ok False,
-    a false-negative, not a fabricated pass) and could anchor a partial range; gap-vs-no-trade-
-    minute is indistinguishable here, so this is not guarded at the pure layer.
+    input completeness: turnover/range assume the injected bars are the full paginated session
+    (slice-2 fetch_intraday_minute_bars, live-verified). A truncated feed under-counts turnover
+    (conservative: biases turnover_ok False, a false-negative, not a fabricated pass) and could
+    anchor a partial range. That completeness is no longer an unowned "provider responsibility"
+    note: ``trade.shared.quant.bar_integrity.intraday_series_integrity`` (W3-T3) counts the
+    session grid and emits GAPPED with the missing-bar count, so a truncated feed is visible as
+    a fact instead of being inferred from a suppressed signal. This function still does not gate
+    on it -- the integrity axis is observation-only until T4 wires a consumer.
     """
     p = params or IntradayParams()
     if not bars:
@@ -344,10 +347,12 @@ def compute_vwap(
 
     look-ahead: the accumulation is up-to-last only (running VWAP_i uses bars 0..i).
 
-    NOTE (deferred, input completeness = provider's responsibility): the anchor is the first
-    injected session bar; on the live full-day feed (slice 2) that is the 09:00 open. A
-    truncated feed would anchor later — not guarded at the pure layer (provider supplies the
-    full paginated session; a no-trade opening minute legitimately shifts the first bar).
+    input completeness: the anchor is the first injected session bar; on the live full-day feed
+    (slice 2) that is the 09:00 open. A truncated feed would anchor later. This function does not
+    guard it (a no-trade opening minute legitimately shifts the first bar and is indistinguishable
+    here), but the fact is now measured upstream rather than left unowned —
+    ``trade.shared.quant.bar_integrity.intraday_series_integrity`` (W3-T3) reports the session
+    grid coverage and the largest missing run for the same bars.
     """
     p = params or IntradayParams()
     if not bars:

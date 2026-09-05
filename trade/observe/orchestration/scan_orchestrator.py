@@ -89,7 +89,12 @@ from trade.shared.contracts.scanner_models import (
     SpecialistVote,
 )
 from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
+from trade.shared.kr_calendar import kr_is_open_day
 from trade.shared.paths import watch_marks_path
+from trade.shared.quant.bar_integrity import (
+    daily_series_integrity,
+    expected_sessions_between,
+)
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, new_run_id
@@ -852,6 +857,18 @@ def run_scan(
                     )
                 if deep is not None and len(deep) > len(chart_bars):
                     chart_bars = deep
+            # W3-T3: 결번 계량(관측 전용). 기대 거래일은 KR 캘린더가 소유하고, 다른 시장은 이
+            # 경로에 캘린더가 없어 **미상**이다 — 그때 gap_count 는 None 으로 남고(0 이 아니다)
+            # 소비자는 "결번 미상"을 그대로 읽는다(없는 사실을 0 으로 지어내지 않는다).
+            chart_integrity = daily_series_integrity(
+                [bar.date for bar in chart_bars],
+                expected_sessions=(
+                    expected_sessions_between(
+                        chart_bars[0].date, chart_bars[-1].date, kr_is_open_day
+                    )
+                    if market == "KR" and chart_bars else None
+                ),
+            )
             try:
                 chart_series = build_chart_series(
                     symbol=symbol,
@@ -862,7 +879,7 @@ def run_scan(
                     session="KRX_REGULAR" if market == "KR" else f"{market}_REGULAR",
                     source=f"{provider.name}_daily_history",
                     as_of=pit_cutoff,
-                    gap_count=None,
+                    gap_count=chart_integrity.gap_count,
                     bars=chart_bars,
                 )
             except (ChartSeriesContractError, ValueError) as exc:

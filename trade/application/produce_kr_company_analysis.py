@@ -7,7 +7,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from datetime import time as dt_time
 from pathlib import Path
 from typing import Any
@@ -88,6 +88,7 @@ from trade.observe.providers.kis_supply_short_providers import (
     fetch_kis_investor_flow,
 )
 from trade.observe.providers.naver_news import FetchFn, fetch_naver_news
+from trade.shared.contracts.bar_integrity import price_basis_of
 from trade.shared.contracts.chart_series import ChartSeries, ChartSeriesContractError
 from trade.shared.contracts.company_analysis import (
     CompanyAnalysis,
@@ -105,7 +106,13 @@ from trade.shared.contracts.company_analysis import (
     build_consensus_snapshot,
 )
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+from trade.shared.kr_calendar import kr_is_open_day
 from trade.shared.paths import display_extended_chart_path
+from trade.shared.quant.bar_integrity import (
+    daily_series_integrity,
+    expected_sessions_between,
+    intraday_series_integrity,
+)
 from trade.shared.utils.atomic_json import write_json
 from trade.strategy.ranking.sector_peers import (
     SectorPeerStanding,
@@ -306,19 +313,45 @@ def _stored_intraday_bars(series: ChartSeries | None) -> list[MinuteBar]:
 
 
 def _merge_intraday_bars(
-    stored: Sequence[MinuteBar], fetched: Sequence[MinuteBar], *, keep_sessions: int
+    stored: Sequence[MinuteBar],
+    fetched: Sequence[MinuteBar],
+    *,
+    keep_sessions: int,
+    is_open_day: Callable[[str], bool | None] | None = None,
 ) -> list[MinuteBar]:
-    """저장본 + 이번 조회분 → 시간순 병합 후 최근 ``keep_sessions`` 거래일만 남긴다.
+    """저장본 + 이번 조회분 → 시간순 병합 후 최근 ``keep_sessions`` **거래일** 창만 남긴다.
 
     같은 시각은 **이번 조회분이 이긴다** — 부분 세션을 다시 받아 완성하는 것이 재조회의
     목적이라 옛 봉이 새 봉을 이기면 갱신 자체가 무의미해진다. 보관 세션 트림은 파일 크기
     상한(시간축별 계약)이자 latest 포인터가 무한히 커지지 않게 하는 지점이다.
+
+    **W3-T3 정정**: 구 구현은 "봉이 있는 날짜" 상위 N 개를 남겼다. 그래서 한 세션이 통째로
+    결손되면 창이 조용히 **더 과거로 늘어나** 결번이 메워진 것처럼 보였다(결번 계량의 분모가
+    관측에 따라 움직이는 자기참조). 캘린더를 주면 최신 관측일 기준 최근 N **거래일** 집합으로
+    자르므로 결손 세션은 결손인 채 창 안에 남아 ``gap_count`` 에 잡힌다. 캘린더가 없거나
+    판정을 모르면 구 동작(관측 날짜 기준)으로 폴백한다 — 트림은 안전 불변식이 아니라 크기
+    상한이라 여기서 fail-loud 할 이유가 없다.
     """
     if keep_sessions < 1:
         raise ValueError(f"keep_sessions must be >= 1, got {keep_sessions}")
     merged = {bar.timestamp: bar for bar in stored}
     merged.update({bar.timestamp: bar for bar in fetched})
-    keep = set(sorted({stamp.date() for stamp in merged}, reverse=True)[:keep_sessions])
+    if not merged:
+        return []
+    observed = sorted({stamp.date() for stamp in merged}, reverse=True)
+    keep: set[date] = set()
+    if is_open_day is not None:
+        cursor = observed[0]
+        while len(keep) < keep_sessions:
+            verdict = is_open_day(cursor.strftime("%Y%m%d"))
+            if verdict is None:
+                keep = set()  # 캘린더가 모르는 구간 — 관측 기준 폴백
+                break
+            if verdict:
+                keep.add(cursor)
+            cursor -= timedelta(days=1)
+    if not keep:
+        keep = set(observed[:keep_sessions])
     return [merged[stamp] for stamp in sorted(merged) if stamp.date() in keep]
 
 
@@ -851,6 +884,18 @@ def produce_kr_company_analysis(
                     history_by_interval.get(interval, []),
                     resampled,
                     keep_sessions=sessions,
+                    is_open_day=kr_is_open_day,
+                )
+                # W3-T3: 결번은 **세어서 싣는다**(구 하드코딩 None → 데스크가 늘 "결번 미상").
+                # 기대 격자 = 접속매매 + 종가단일가 1봉(15:20~15:29 는 체결봉이 원래 없다) ·
+                # PIT 컷오프 이후 버킷은 기대에서 빠진다(리샘플러 완료 규칙과 같은 식).
+                integrity = intraday_series_integrity(
+                    [bar.timestamp for bar in merged],
+                    market="KR",
+                    minutes=minutes,
+                    cutoff=cutoff_kst,
+                    timezone=_KST,
+                    price_basis=price_basis_of(False),
                 )
                 series_by_interval[interval] = build_intraday_chart_series(
                     symbol=inner.symbol,
@@ -861,7 +906,7 @@ def produce_kr_company_analysis(
                     session="KRX_INTRADAY",
                     source="kis_daily_minute_history",
                     as_of=inner.pit_cutoff,
-                    gap_count=None,
+                    gap_count=integrity.gap_count,
                     bars=merged,
                 )
             for series in series_by_interval.values():
@@ -925,6 +970,16 @@ def produce_kr_company_analysis(
             ))
             if not bars:
                 raise RuntimeError("KIS daily history returned no usable bars")
+            # W3-T3: 이 창에 **있어야 할 거래일** 대비 실제 봉을 센다. 캘린더가 한 날이라도 모르면
+            # expected 는 None 이고 그때 verdict 는 UNKNOWN 이다(온전한 것으로 접지 않는다).
+            daily_integrity = daily_series_integrity(
+                [bar.date for bar in bars],
+                expected_sessions=expected_sessions_between(
+                    bars[0].date, bars[-1].date, kr_is_open_day
+                ),
+                pit_cutoff_session=cutoff_kst.strftime("%Y%m%d"),
+                price_basis=price_basis_of(True),
+            )
             series = build_chart_series(
                 symbol=inner.symbol,
                 market="KR",
@@ -938,7 +993,7 @@ def produce_kr_company_analysis(
                 session="KRX_AS_OF",
                 source="kis_daily_history",
                 as_of=inner.pit_cutoff,
-                gap_count=None,
+                gap_count=daily_integrity.gap_count,
                 bars=bars,
             )
             chart_store.save(series)
@@ -966,7 +1021,9 @@ def produce_kr_company_analysis(
                     member_revisions=members,
                     as_of=inner.pit_cutoff,
                     health=EvidenceHealth.LIVE,
-                    coverage=1.0,
+                    # W3-T3: 구 하드코딩 1.0 은 "받은 것 = 있어야 할 것 전부"라는 **주장**이었다.
+                    # 실값 = 창 내부 기대 거래일 대비 실제 봉 비율(캘린더 미상이면 None = 미상).
+                    coverage=daily_integrity.coverage,
                     # 일봉은 살아 있는데 분봉만 실패한 경우를 조용히 넘기지 않는다(빈 15분 차트가
                     # "거래 없음"으로 오독되는 것을 막는 사유 문자열).
                     blank_reason=intraday_blank,

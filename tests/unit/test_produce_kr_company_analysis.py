@@ -1695,6 +1695,37 @@ def test_merge_lets_the_refetched_bar_win_and_keeps_only_the_recent_sessions() -
         _merge_intraday_bars(stored, fetched, keep_sessions=0)
 
 
+def test_merge_trims_by_calendar_sessions_so_a_missing_day_stays_missing() -> None:
+    """W3-T3: 창은 **거래일**로 자른다 — 세션 하나가 통째로 결손이면 창이 과거로 늘어나지 않는다.
+
+    구 구현은 "봉이 있는 날짜" 상위 N 개를 남겨서, 07-29 가 통째로 빠지면 07-27 을 끌어와 창을
+    채웠다(결번이 메워진 것처럼 보였다). 캘린더 기준이면 07-29 는 결번인 채 창 안에 남는다.
+    """
+    stored = [
+        _kst_minute(27, 9, 0, close=100, volume=1),
+        _kst_minute(28, 9, 0, close=200, volume=1),
+        # 07-29(수)는 통째로 결손
+        _kst_minute(30, 9, 0, close=400, volume=1),
+    ]
+    weekdays_only = lambda d: datetime.strptime(d, "%Y%m%d").weekday() < 5  # noqa: E731
+
+    calendar_trimmed = _merge_intraday_bars(
+        stored, [], keep_sessions=2, is_open_day=weekdays_only
+    )
+    # 최신 관측일(07-30) 기준 최근 2거래일 = 07-29·07-30 → 07-29 는 없으므로 07-30 만 남는다.
+    assert {bar.timestamp.day for bar in calendar_trimmed} == {30}
+
+    # 캘린더가 없으면(폴백) 구 동작 그대로 — 관측 날짜 상위 2개.
+    observed_trimmed = _merge_intraday_bars(stored, [], keep_sessions=2)
+    assert {bar.timestamp.day for bar in observed_trimmed} == {28, 30}
+
+    # 캘린더가 "모른다"고 하면 폴백한다(휴장으로 접지 않는다).
+    unsure_trimmed = _merge_intraday_bars(
+        stored, [], keep_sessions=2, is_open_day=lambda _d: None
+    )
+    assert {bar.timestamp.day for bar in unsure_trimmed} == {28, 30}
+
+
 def test_price_basis_check_reads_the_oldest_session_close_against_the_daily_bar() -> None:
     stored = [
         _kst_minute(28, 15, 15, close=1000, volume=1),

@@ -54,15 +54,28 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from trade.shared.contracts.bar_integrity import (
+    PRICE_BASES,
+    PRICE_BASIS_ADJUSTED,
+    PRICE_BASIS_UNKNOWN,
+    BarIntegrity,
+)
 from trade.shared.contracts.daily_bar import DailyBar, daily_bar_issue_values
+from trade.shared.quant.bar_integrity import daily_series_integrity
 from trade.shared.us_calendar import UsTradingCalendar
 from trade.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none, write_json
 
 logger = logging.getLogger(__name__)
 
-STORE_VERSION = 1
+# v2(W3-T6): envelope 에 ``price_basis`` 를 각인한다. v1 파일에는 그 필드가 **없고**, 없는 것을
+# "adjusted 였겠지"로 읽으면 그 순간 거짓이 된다 — 판독기는 v1 을 ``PRICE_BASIS_UNKNOWN`` 으로
+# 돌려주고, 그 미상이 창을 가로지르면 :class:`BarIntegrity` 가 UNKNOWN 을 낸다(COMPLETE 강등 금지).
+STORE_VERSION = 2
 STORE_SOURCE = "yfinance"
 STORE_PREFIX = "US"
+# 이 원장의 값 기준. 생산자는 ``yf_bar_provider``(``auto_adjust=True`` — 그 파일 53 행)뿐이므로
+# 조정가가 사실이다. 다른 기준의 소스를 붙이면 생성자 인자로 바꿔 각인한다(추정 금지).
+STORE_PRICE_BASIS = PRICE_BASIS_ADJUSTED
 
 # 한 번에 메모리로 pivot 하는 날짜 수. 전 유니버스 × 전체 2y 를 한 번에 pivot 하면 백필 첫
 # 실행에서 수백 MB 가 뜨므로(6.2k 심볼 × ~500 세션 = ~3.1M 행) 날짜를 나눠 처리한다. 대신 벌크를
@@ -163,11 +176,13 @@ class UsMarketOhlcvStore:
         calendar: UsTradingCalendar | None = None,
         prefix: str = STORE_PREFIX,
         source: str = STORE_SOURCE,
+        price_basis: str = STORE_PRICE_BASIS,
     ) -> None:
         self._dir = Path(cache_dir)
         self._calendar = calendar or UsTradingCalendar()
         self._prefix = prefix
         self._source = source
+        self._price_basis = price_basis
 
     @property
     def cache_dir(self) -> Path:
@@ -324,6 +339,10 @@ class UsMarketOhlcvStore:
             "date": date_str,
             "source": self._source,
             "fetched_at": fetched_at.astimezone(UTC).isoformat(),
+            # v2 각인: 이 파일의 값이 **어느 기준으로 찍혔나**. ``fetched_at`` 은 "언제 받았나"이고
+            # 이 필드는 "무엇으로 조정된 값인가"다 — 둘을 한 필드로 겸하면 소비자가 조정기준
+            # 경계를 시각 비교로 추측하게 된다(구 판독기가 ``fetched_at`` 소비자 0 이던 이유).
+            "price_basis": self._price_basis,
             "symbol_count": len(rows),
             "requested_symbol_count": requested_symbols,
             # 심볼 정렬: 같은 입력이면 유니버스 순회 순서와 무관하게 같은 바이트가 나온다
@@ -334,6 +353,53 @@ class UsMarketOhlcvStore:
         # (core_screen 스냅샷과 같은 판정).
         write_json(path, payload, indent=None)
         return True
+
+    # ── envelope v1 -> v2 마이그레이션(W3-T6) ────────────────────────────────────────────────
+    def migrate_envelope_price_basis(
+        self, *, price_basis: str = STORE_PRICE_BASIS, dry_run: bool = True
+    ) -> dict[str, int]:
+        """v1 날짜 파일(``price_basis`` 부재)에 조정기준을 각인한다. **봉은 건드리지 않는다**.
+
+        기본 ``dry_run=True`` — 무엇이 바뀔지 세기만 한다. 실제 적용은 명시적으로 끄고 호출한다
+        (운영 원장 쓰기는 owner/lead 판단).
+
+        각인 근거를 지어내지 않는다: envelope 의 ``source`` 가 이 store 의 소스와 **같을 때만**
+        각인한다(그 소스의 조정기준을 우리가 알기 때문이다 — ``yfinance``/``auto_adjust=True``).
+        소스가 다르면 그 파일은 건드리지 않고 ``skipped_unknown_source`` 로 센다: 모르는 파일에
+        기준을 찍는 순간 "미상"이 "확인됨"으로 둔갑한다(원칙 D).
+
+        반환 = {"scanned", "already_v2", "migrated", "skipped_unknown_source", "unreadable"}.
+        """
+        if price_basis not in PRICE_BASES:
+            raise ValueError(f"unsupported price_basis: {price_basis!r}")
+        counts = {
+            "scanned": 0, "already_v2": 0, "migrated": 0,
+            "skipped_unknown_source": 0, "unreadable": 0,
+        }
+        for date_str in self.load_cached_trading_days():
+            counts["scanned"] += 1
+            payload = self._load_payload(date_str)
+            if payload is None:
+                counts["unreadable"] += 1
+                continue
+            if isinstance(payload.get("price_basis"), str) and payload["price_basis"].strip():
+                counts["already_v2"] += 1
+                continue
+            if payload.get("source") != self._source:
+                counts["skipped_unknown_source"] += 1
+                continue
+            counts["migrated"] += 1
+            if dry_run:
+                continue
+            migrated = {
+                **payload, "version": STORE_VERSION, "price_basis": price_basis,
+            }
+            # bars 는 그대로 옮긴다(값 무변경). indent=None 은 생성 시와 같은 규약.
+            write_json(self._date_file(date_str), migrated, indent=None)
+        logger.info(
+            "us_ohlcv_history envelope migration (dry_run=%s): %s", dry_run, counts
+        )
+        return counts
 
     # ── 판독(오프라인 소비자: 스코어카드 US 정산·횡단면 스크린) ──────────────────────────────
     def load_cached_trading_days(
@@ -372,16 +438,29 @@ class UsMarketOhlcvStore:
             available = available[-limit:] if limit > 0 else []
         return available
 
-    def _load_bars(self, date_str: str) -> dict[str, object] | None:
-        """한 날짜 파일의 ``bars`` dict. 부재/손상/형태불일치 → None(사유 로그, 날조 없음)."""
+    def _load_payload(self, date_str: str) -> dict[str, object] | None:
+        """한 날짜 파일 전체(envelope + bars). 부재/손상 → None(사유 로그, 날조 없음)."""
         try:
             payload = read_json_or_none(self._date_file(date_str))
         except JSON_STATE_READ_ERRORS as exc:
             logger.warning("us_ohlcv_history unreadable date file %s: %s", date_str, exc)
             return None
-        if not isinstance(payload, dict):
-            return None
-        bars = payload.get("bars")
+        return payload if isinstance(payload, dict) else None
+
+    @staticmethod
+    def _payload_price_basis(payload: Mapping[str, object] | None) -> str:
+        """envelope 의 조정기준. v1(필드 부재)·미상 값 → ``unknown``(adjusted 로 가정하지 않는다)."""
+        value = (payload or {}).get("price_basis")
+        return value if isinstance(value, str) and value.strip() else PRICE_BASIS_UNKNOWN
+
+    def price_basis(self, date_str: str) -> str:
+        """그 날짜 파일이 각인한 조정기준(판독 진입점). 파일 부재도 ``unknown``."""
+        return self._payload_price_basis(self._load_payload(date_str))
+
+    def _load_bars(self, date_str: str) -> dict[str, object] | None:
+        """한 날짜 파일의 ``bars`` dict. 부재/손상/형태불일치 → None."""
+        payload = self._load_payload(date_str)
+        bars = (payload or {}).get("bars")
         return bars if isinstance(bars, dict) else None
 
     def bar_series(
@@ -442,18 +521,59 @@ class UsMarketOhlcvStore:
         그것이 정확히 틀린 지점이었다: ``auto_adjust`` 는 **fetch 시점 기준**이라 서로 다른 시점에
         쓰인 날짜 파일을 이어 붙이는 이 함수의 산출이 바로 그 봉합면을 만든다(모듈 docstring ⚠️ 절).
         판독층에서 지우지 않는 이유는 "무엇이 저장돼 있었나"를 사후 확인 가능하게 두기 위함이고,
-        값 소비자(모멘텀·정산)는 각자 임계 가드를 통과시킨 뒤에만 값으로 쓴다.
+        값 소비자(모멘텀·정산)는 각자 임계 가드를 통과시킨 뒤에만 값으로 쓴다. 그 봉합면 자체를
+        **관측**하려면 :meth:`history_fetch_with_integrity` 가 조정기준 경계와 결번을 함께 낸다
+        (W3-T6 — 값은 동일, 영수증만 추가).
+        """
+        return self.history_fetch_with_integrity(start, end, symbol)[0]
+
+    def history_fetch_with_integrity(
+        self, start: str, end: str, symbol: str
+    ) -> tuple[tuple[DailyBar, ...], BarIntegrity]:
+        """:meth:`history_fetch` + **그 산출의 무결성 계량**(W3-T2 US 판, KR 동형).
+
+        구 판독기는 날짜 파일이 없거나 그 심볼 행이 없으면 조용히 건너뛰었고(``continue``),
+        소비자는 "촘촘한 시계열"만 받아 **무엇이 빠졌는지 알 수 없었다**(2026-09-05 실측: US
+        5,444 심볼 중 1,358[24.94%]이 60 세션 창 내부에 결번). 여기서 세는 값은 봉을 바꾸지
+        않는다 — 관측 전용이고 결번 봉을 채우지도 지우지도 않는다.
+
+        조정기준(``price_basis``)은 파일마다 각인돼 있고, 창 안에서 기준이 **섞이면**
+        ``MISALIGNED``(``fetched_at`` 시점이 다른 파일을 이어 붙인 봉합면 — 모듈 docstring ⚠️ 절).
+        v1 파일이 섞이면 ``unknown`` 이라 ``UNKNOWN`` 이다(온전하다고 말하지 않는다).
         """
         bars: list[DailyBar] = []
+        observed: list[str] = []
+        bases: set[str] = set()
         for date_str in self.load_cached_trading_days(since=start, end_date=end):
-            rows = self._load_bars(date_str)
-            if not rows:
+            payload = self._load_payload(date_str)
+            rows = (payload or {}).get("bars")
+            if not isinstance(rows, dict) or not rows:
                 continue
             bar = _row_to_bar(date_str, rows.get(symbol))
-            if bar is not None:
-                bars.append(bar)
+            if bar is None:
+                continue
+            bars.append(bar)
+            observed.append(date_str)
+            bases.add(self._payload_price_basis(payload))
         bars.sort(key=lambda b: b.date)
-        return tuple(bars)
+        expected = None
+        start_date, end_date = _parse_yyyymmdd(start), _parse_yyyymmdd(end)
+        if start_date is not None and end_date is not None and start_date <= end_date:
+            expected = [
+                d.strftime("%Y%m%d")
+                for d in self._calendar.trading_days_between(start_date, end_date)
+            ]
+        if len(bases) == 1:
+            basis = next(iter(bases))
+        else:
+            basis = PRICE_BASIS_UNKNOWN if bases else None
+        integrity = daily_series_integrity(
+            observed,
+            expected_sessions=expected,
+            price_basis=basis,
+            price_basis_boundary=len(bases) > 1,  # 서로 다른 기준의 파일을 이어 붙였다
+        )
+        return tuple(bars), integrity
 
 
 __all__ = [
