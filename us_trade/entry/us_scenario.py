@@ -35,7 +35,7 @@ from trade.shared.quant.tranche_plan import (
     solve_ladder_base,
 )
 from trade.shared.quant.us_cost_model import DEFAULT_US_COST, UsCostModel
-from trade.shared.utils.us_tick import round_to_us_tick
+from trade.shared.utils.us_tick import round_to_us_tick, us_tick_size
 
 from us_trade.strategy.us_catalog import (
     US_INVALIDATION_ANCHORS,
@@ -79,6 +79,8 @@ DEFAULT_US_MAX_COST_R = 0.35
 #   R1 이 ATR 대비 좁은 조용한 inside day 에서 구조 스톱이 그렇게 된다 — 2026-09-02 PAA 는
 #   R1=0.21 vs ATR=0.486 으로 스톱거리가 0.39 ATR 였다). R1 파생 구조 스톱을 **대체하지 않고**
 #   하한만 건다(더 넓은 쪽 채택). **측정 후 조정**: 실 shadow 의 스톱 적중 분포로 재설정한다.
+#   이 하한은 계획가에서 한 번, **체결가에서 다시** 판정한다(W2-2) — 아래
+#   :func:`fill_breaches_stop_atr_floor` 와 ``UsScenario.stop_atr_floor`` 참조.
 DEFAULT_US_MIN_STOP_ATR = 0.5
 # US_SHADOW_MAX_PER_SECTOR = 한 섹터에서 동시에 만들 계획 수 상한(0 = 해제). 2 근거: 같은 섹터의
 #   종목들은 같은 매크로 충격(유가·금리·규제)에 함께 움직이므로 계획 N 개가 사실상 하나의 베팅
@@ -203,6 +205,61 @@ def realized_cost_r(
     return cost.round_trip_pct(price=fill_price) / 100.0 * fill_price / distance
 
 
+def realized_stop_atr(
+    *, entry_price: float, stop: float, atr: float | None,
+) -> float | None:
+    """**체결 시점** 스톱거리 ÷ ATR — 계획 하한(``min_stop_atr``)과 같은 축의 실현 형태.
+
+    ``entry_price`` 는 이 체결 **이후의 평단**이다(사다리 2차는 평단을 끌어내리므로 leg 체결가가
+    아니라 blended 값이 참인 리스크 폭이다 — ``UsShadowPosition.per_share_risk`` 규약 동형).
+
+    ATR 부재/비정상은 ``None`` = **판정 불가**(0 을 날조하지 않는다 — 계획 계층이 ``atr_at_scan``
+    결손 때 하한을 아예 적용하지 않는 것과 같은 정직 규약). 스톱 이하 체결은 ``0.0`` = 남은 여유
+    0 이며, 이것은 ``realized_cost_r`` 이 같은 상황을 ``inf``(무한히 나쁨)로 내는 것과 같은 사실의
+    반대 방향 표현이다.
+    """
+    if atr is None or not (math.isfinite(atr) and atr > 0.0):
+        return None
+    distance = entry_price - stop
+    if not math.isfinite(distance):
+        return None
+    return max(distance, 0.0) / atr
+
+
+def fill_breaches_stop_atr_floor(
+    *, entry_price: float, stop: float, atr: float | None, stop_atr_floor: float,
+) -> bool:
+    """체결 평단 기준 스톱거리가 **그 계획이 커밋한** ATR 하한 미만인가(W2-2).
+
+    필요한 이유(실측 확정): 체결 시점 게이트는 ``realized_cost_r`` 하나뿐인데 그것은 **비용 대비**
+    하한이라 ``거리 >= 왕복%/cap x 가격`` 이라는 *가격 %* 바닥으로 환산된다(기본값에서 1.578%).
+    ATR 하한은 *변동성* 바닥(``0.5 x ATR``)이라 축이 다르고, ``ATR/가격 > 3.16%`` 인 종목에서는
+    ATR 쪽이 더 엄격하다 — 그 구간에서는 갭다운 marketable 체결이 스톱 바로 위에 붙어도 비용
+    게이트를 통과한다. 2026-09-02~03 실계획 18건 중 **8건**이 이 창이 열려 있었다(probe: MMED·
+    EIX·FRVO·CRK·DELL·GTLB·JLHL·GPRO — 전부 ATR/가격 4.2~25%).
+
+    ``stop_atr_floor`` 는 env 현재값이 아니라 :attr:`UsScenario.stop_atr_floor` = **계획이 확정될
+    때 동결한 배수**다(0 = 미적용 계획: ATR 결손·게이트 해제·thesis 무효화 시드[S01 갭]). 계획과
+    체결이 서로 다른 하한을 쓰면 게이트가 이원화되고, 시드 예외(F5)가 체결 계층에서 조용히
+    되살아난다.
+
+    **격자 잔차 1틱 허용**(quant 감사 U-4 와 같은 사실): 계획은 하한을 raw 좌표에 적용한 뒤 leg
+    가격과 스톱을 각각 독립으로 ``us_tick`` 내림하므로, 계획가 그대로의 정직한 resting touch
+    체결도 거리가 최대 1틱 짧게 측정된다(실측: 2026-09-02 PAA 계획은 0.494 ATR). 그 잔차를 빼지
+    않으면 이 게이트는 **계획 자신의 지정가 체결을 거부**한다.
+    """
+    if not (math.isfinite(stop_atr_floor) and stop_atr_floor > 0.0):
+        return False        # 하한을 걸지 않은 계획 — 체결 계층이 새 하한을 만들어내지 않는다
+    if atr is None or not (math.isfinite(atr) and atr > 0.0):
+        return False        # 판정 불가 = 미적용(계획 계층 동형)
+    if not (math.isfinite(entry_price) and entry_price > 0.0):
+        return False        # 가격 손상은 이 게이트의 소관이 아니다(us_tick 은 fail-loud)
+    required = stop_atr_floor * atr - us_tick_size(entry_price)
+    if required <= 0.0:
+        return False        # 하한이 한 틱보다 좁다 = 격자가 이미 상한이라 판정이 무의미
+    return (entry_price - stop) < required
+
+
 @dataclass(frozen=True)
 class UsScenario:
     """One planned shadow entry — ladder plan + stop/target/time-stop (전부 사전 계획)."""
@@ -224,6 +281,12 @@ class UsScenario:
     # additive-optional — 소비처는 필드 단위로 읽는다(us_shadow_book.register_scenarios 동형).
     provenance: tuple[str, ...] = ()
     cost_r: float | None = None  # 계획 시점 왕복비용/총리스크(게이트 판정에 쓴 실제 값)
+    # 이 계획이 **실제로 커밋한** ATR 스톱 하한 배수(0.0 = 미적용). ``gates.min_stop_atr`` 을 그대로
+    # 복사하지 않는 이유 = 하한은 세 조건이 모두 참일 때만 산다(ATR 존재 ∧ 게이트 > 0 ∧ 시드가
+    # 스톱을 thesis 무효화로 쓰지 않음). 체결 계층(``fill_breaches_stop_atr_floor``)이 env 현재값이
+    # 아니라 이 동결값을 재적용해야 ①계획·체결 게이트 이원화가 없고 ②S01 갭 시드의 하한 면제(F5)가
+    # 체결 계층에서 되살아나지 않는다. 계획 확정 tick 에 동결 = look-ahead-safe.
+    stop_atr_floor: float = 0.0
     # ── DK-18 S6-① 진입 밴드 좌표(즉시/대기/밴드/무효 판정 입력) ─────────────────────
     # ``band_worst`` = leg1 지정가(지불 상한 = 사이징 앵커) · ``band_best`` = leg2 지정가(계획이
     # 스스로 선언한 "더 좋은 자리"). 단일 leg 계획은 둘이 같은 **점 구간**이라 개선 여지가 0 =
@@ -298,13 +361,20 @@ def build_us_scenario(
     # 자동으로 줄인다(원칙 "SL 폭이 넓어지면 수량 줄임"). 시드가 스톱을 **thesis 무효화**로 쓰는
     # 경우(S01 갭 유지 전제)는 적용하지 않는다 — 그 스톱은 노이즈 버퍼가 아니라 "전제 사망" 좌표라,
     # 노이즈를 이유로 아래로 옮기면 이미 죽은 전제의 가격대를 사게 된다(F5 와 정면 충돌).
-    stop_widened = False
-    if (
-        atr_at_entry is not None
+    # 이 계획에 실제로 적용되는 하한을 **한 곳에서** 확정한다 — 스톱 확대·rung 판정·체결 계층
+    # (``UsScenario.stop_atr_floor`` → ``fill_breaches_stop_atr_floor``)이 전부 이 값을 공유한다.
+    stop_atr_floor = (
+        gates.min_stop_atr
+        if atr_at_entry is not None
         and gates.min_stop_atr > 0.0
-        and not seed.stop_is_thesis_invalidation
-    ):
-        atr_floor_stop = raw_leg1 - gates.min_stop_atr * atr_at_entry
+        and not seed.stop_is_thesis_invalidation  # 갭 시드는 ATR 축을 아예 쓰지 않는다(위 주석)
+        else 0.0
+    )
+    floor_distance = stop_atr_floor * atr_at_entry if atr_at_entry is not None else 0.0
+
+    stop_widened = False
+    if floor_distance > 0.0:
+        atr_floor_stop = raw_leg1 - floor_distance
         if atr_floor_stop < raw_stop:
             raw_stop = atr_floor_stop
             stop_widened = True
@@ -337,15 +407,8 @@ def build_us_scenario(
     # 갭 시드(stop = thesis 무효화)는 두 강등 모두 금지 — 사다리가 앵커 아래로 내려간 좌표는
     # 시나리오 자체가 미성립이다(F5 구조 차단).
     provenance: list[str] = []
-    rung_floor = (
-        gates.min_stop_atr * atr_at_entry
-        if atr_at_entry is not None
-        and gates.min_stop_atr > 0.0
-        and not seed.stop_is_thesis_invalidation  # 갭 시드는 ATR 축을 아예 쓰지 않는다(위 주석)
-        else 0.0
-    )
     leg2_below_stop = not (leg1 > leg2 > stop)
-    leg2_inside_floor = not leg2_below_stop and (leg2 - stop) < rung_floor
+    leg2_inside_floor = not leg2_below_stop and (leg2 - stop) < floor_distance
     if not (leg2_below_stop or leg2_inside_floor):
         ladder = (leg1, leg2)
     elif seed.stop_is_thesis_invalidation:
@@ -444,6 +507,7 @@ def build_us_scenario(
         swing_low_at_entry=swing_low_at_entry,
         provenance=tuple(provenance),
         cost_r=cost_r,
+        stop_atr_floor=stop_atr_floor,
         band_best=band_best,
         band_worst=band_worst,
         trigger_intent=(
