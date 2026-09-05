@@ -112,6 +112,7 @@ __all__ = [
     "WATCHLIST_THESIS_DIRNAME",
     "WATCH_MARKS_FILENAME",
     "aaii_sentiment_path",
+    "alpha_vantage_state_path",
     "analysis_job_path",
     "analysis_jobs_dir",
     "band_transition_log_path",
@@ -1500,6 +1501,21 @@ def us_8k_event_index_path(state_dir: str | Path) -> Path:
     ``us_trade/observe/providers/us_edgar_fts.py`` 가 소유한다.
     """
     return Path(state_dir) / "us_8k_event_index.json"
+
+
+def alpha_vantage_state_path(state_dir: str | Path, artifact: str) -> Path:
+    """Alpha Vantage 산출물 경로 해석기 — ``alpha_vantage_<artifact>.json`` 한 가족.
+
+    :func:`us_sector_etf_holdings_path` 와 같은 규약(``state_dir`` 필수 — US 데이터 루트 SSOT 는
+    ``us_trade/paths.py`` 이고 KR 기본값으로 폴백하면 미장 관측이 국장 트리에 섞인다).  한 소스가
+    예산 원장 1개 + 관측 2종을 쓰므로 파일마다 함수를 늘리지 않고 **이름을 화이트리스트로 고정한
+    해석기 하나**를 둔다 — 오타로 새 파일이 조용히 생기는 경로를 없앤다(모르는 이름은 ValueError).
+    생산·판독 계약은 ``us_trade/observe/providers/alpha_vantage.py`` 가 소유한다.
+    """
+    name = str(artifact or "").strip()
+    if name not in ALPHA_VANTAGE_ARTIFACTS:
+        raise ValueError(f"unknown alpha vantage artifact: {artifact!r}")
+    return Path(state_dir) / f"alpha_vantage_{name}.json"
 
 
 def us_sector_etf_holdings_path(state_dir: str | Path) -> Path:

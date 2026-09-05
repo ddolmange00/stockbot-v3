@@ -1,0 +1,2271 @@
+{
+    "items": "50",
+    "sentiment_score_definition": "x <= -0.35: Bearish; -0.35 < x <= -0.15: Somewhat-Bearish; -0.15 < x < 0.15: Neutral; 0.15 <= x < 0.35: Somewhat_Bullish; x >= 0.35: Bullish",
+    "relevance_score_definition": "0 < x <= 1, with a higher score indicating higher relevance.",
+    "feed": [
+        {
+            "title": "Morgan Stanley estimates Apple foldable iPhone could generate $14 billion in December-quarter revenue",
+            "url": "https://finance.yahoo.com/markets/stocks/articles/morgan-stanley-estimates-apple-foldable-131000560.html",
+            "time_published": "20260905T131126",
+            "authors": [
+                "Fiona Craig"
+            ],
+            "summary": "Morgan Stanley projects that Apple's first foldable iPhone could bring in approximately $14 billion in revenue during the December quarter, marking it as the most significant iPhone form-factor change since the iPhone X. The bank anticipates high initial demand relative to supply, forecasting 7 to 8 million units built in the second half of 2026. This launch is also expected to feature substantial price increases for Pro models due to higher component costs and the introduction of a new CEO, John Ternus, leading the event.",
+            "banner_image": "https://s.yimg.com/lo/mysterio/api/9d94772b2e4cc08ca3675ba761a046ca4c6de53eebbf746add454d65acae6b30/lightyear_networkapi/resizefill_h48%3Bquality_100%3Bformat_webp/https%3A%2F%2Fd29szjachogqwa.cloudfront.net%2Fimages%2Fuser-uploaded%2Finvestorshub-light_0007.png",
+            "source": "Yahoo Finance",
+            "category_within_source": "General",
+            "source_domain": "Yahoo Finance",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.936097"
+                },
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.809308"
+                }
+            ],
+            "overall_sentiment_score": 0.235656,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "MS",
+                    "relevance_score": "0.870138",
+                    "ticker_sentiment_score": "0.277239",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.999404",
+                    "ticker_sentiment_score": "0.461632",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "COIN",
+                    "relevance_score": "0.562450",
+                    "ticker_sentiment_score": "0.031690",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Get ready, Apple’s iPhone event is massive this year",
+            "url": "https://www.macworld.com/article/3209849/apple-surprise-shine-event-iphone-18-pro-ultra-watch-smart-home.html",
+            "time_published": "20260905T110219",
+            "authors": [
+                "Jason Cross"
+            ],
+            "summary": "Apple's upcoming September 9th event, \"Surprise and Shine,\" is anticipated to be one of its biggest in years, featuring a new CEO, John Ternus, taking the stage for the first time. The event is expected to unveil a revolutionary folding iPhone Ultra, updated iPhone 18 Pro and Pro Max models, and new Apple Watch Series 12 and Ultra 4. Apple is also poised to introduce updated Apple TV and HomePod mini devices, leveraging a new Siri architecture, with a potential preview of the long-rumored HomePad smart hub.",
+            "banner_image": "https://www.macworld.com/wp-content/uploads/2026/09/3209849-0-71701900-1788606035-john-ternus-scary-fast-event.jpg?quality=50&strip=all&w=1024",
+            "source": "Macworld",
+            "category_within_source": "General",
+            "source_domain": "Macworld",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.907823"
+                }
+            ],
+            "overall_sentiment_score": 0.469822,
+            "overall_sentiment_label": "Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.453844",
+                    "ticker_sentiment_label": "Bullish"
+                }
+            ]
+        },
+        {
+            "title": "What to expect at Apple’s iPhone 18 launch event on Wednesday",
+            "url": "https://www.fastcompany.com/91596585/what-to-expect-apple-iphone-18-launch-event-wednesday-fold-watch-tv-price-john-ternus",
+            "time_published": "20260905T091712",
+            "authors": [
+                "Michael Grothaus"
+            ],
+            "summary": "Apple's annual iPhone launch event on Wednesday is highly anticipated, as the company is expected to unveil its first-ever foldable iPhone, possibly named \"iPhone Ultra\" or \"iPhone Fold.\" This event is particularly significant as it marks a major design change for the iPhone in its nearly 20-year history and will be the first under Apple's new CEO, John Ternus. The new foldable iPhone is anticipated to feature a unique passport-style design, moving away from traditional flip or book-style folds seen in other brands.",
+            "banner_image": "https://images.fastcompany.com/image/upload/f_webp,c_fit,w_1920,q_auto/wp-cms-2/2026/09/p-1-91596585-what-to-expect-apple-iphone-18-launch-event-wednesday-fold-watch-tv-price-john-ternus.jpg",
+            "source": "Fast Company",
+            "category_within_source": "General",
+            "source_domain": "Fast Company",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.944230"
+                }
+            ],
+            "overall_sentiment_score": 0.304239,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.307141",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Sam Altman says he's 'a mega Apple fan boy' and is sad they are suing OpenAI",
+            "url": "https://uk.finance.yahoo.com/news/sam-altman-says-hes-mega-090101355.html",
+            "time_published": "20260905T091509",
+            "authors": [
+                "Brent D. Griffiths"
+            ],
+            "summary": "Sam Altman, CEO of OpenAI, expressed sadness over Apple's lawsuit against his company, calling himself a \"mega Apple fanboy.\" Apple sued OpenAI in July, alleging \"coordinated misconduct\" and theft of trade secrets, which OpenAI denies. This legal conflict marks a significant shift from their previous partnership, which included Apple integrating ChatGPT into its products and Altman's collaboration with Jony Ive on a new hardware venture.",
+            "banner_image": "https://s.yimg.com/lo/mysterio/api/6d6cacb94b9834390feef5f6af72c6f15ba56ea56ebe847baaba3fa05c73d412/lightyear_networkapi/resizefill_h48%3Bquality_100%3Bformat_webp/https%3A%2F%2Fs.yimg.com%2Fos%2Fcreatr-uploaded-images%2F2026-01%2F455be6f0-f194-11f0-b877-da875de334fc",
+            "source": "Yahoo Finance UK",
+            "category_within_source": "General",
+            "source_domain": "Yahoo Finance UK",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.927844"
+                }
+            ],
+            "overall_sentiment_score": 0.117654,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.148435",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Hartree Partners, Hudson Technologies 10% owner, buys $27,116 stock",
+            "url": "https://www.investing.com/news/insider-trading-news/hartree-partners-hudson-technologies-10-owner-buys-27116-stock-93CH-4890093",
+            "time_published": "20260904T232630",
+            "authors": [
+                "Investing.com"
+            ],
+            "summary": "Hartree Partners, a 10% owner of Hudson Technologies Inc. (NASDAQ:HDSN), purchased 5,317 shares for $27,116. This insider buying aligns with the company's aggressive share buyback program and comes as Hudson Technologies stock appears undervalued despite recent financial challenges. The company also reported an 8% revenue increase in Q2 2026 but missed EPS expectations due to weakened refrigerant prices and increased costs.",
+            "banner_image": "https://content-media.investing.com/news/moved_LYNXMPEM40318_1200_L.jpg",
+            "source": "Investing.com",
+            "category_within_source": "General",
+            "source_domain": "Investing.com",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.933473"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.813986"
+                },
+                {
+                    "topic": "finance",
+                    "relevance_score": "0.614973"
+                }
+            ],
+            "overall_sentiment_score": -0.07113,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "HDSN",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.260208",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "GOOGL",
+                    "relevance_score": "0.530389",
+                    "ticker_sentiment_score": "-0.120723",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.527721",
+                    "ticker_sentiment_score": "-0.223188",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.549763",
+                    "ticker_sentiment_score": "0.101463",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "TSLA",
+                    "relevance_score": "0.524996",
+                    "ticker_sentiment_score": "-0.322241",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                }
+            ]
+        },
+        {
+            "title": "Oura Revenue Surges as Smart-Ring Company Looks to Go Public. Apple Is a Risk.",
+            "url": "https://www.barrons.com/articles/oura-ring-stock-ipo-revenue-91f3e7b9",
+            "time_published": "20260904T162147",
+            "authors": [
+                "Angela Palumbo"
+            ],
+            "summary": "Smart-ring maker Oura is reportedly preparing to go public, driven by significant financial growth. The company has filed an S-1 with the SEC, indicating its intent to enter the public markets. However, the article suggests that Apple poses a potential risk to Oura's future prospects.",
+            "banner_image": "https://images.barrons.com/im-95445647?width=700&height=466",
+            "source": "Barron's",
+            "category_within_source": "General",
+            "source_domain": "Barron's",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.939582"
+                },
+                {
+                    "topic": "ipo",
+                    "relevance_score": "0.922601"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.829739"
+                }
+            ],
+            "overall_sentiment_score": 0.125827,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.947041",
+                    "ticker_sentiment_score": "0.104424",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Intel '100% committed' to getting New Albany fab completed, Moreno says",
+            "url": "https://eu.dispatch.com/story/news/local/2026/09/04/moreno-confident-intel-plant-despite-delays-new-albany/91608798007/",
+            "time_published": "20260904T161413",
+            "authors": [
+                "Dean Narciso"
+            ],
+            "summary": "U.S. Sen. Bernie Moreno expressed renewed confidence in Intel's commitment to completing its New Albany computer chip plant, despite previous delays and his initial skepticism. After contacting Intel's CEO last year, Moreno now believes the company is \"100% committed\" to fulfilling its promises, even though the completion date has been pushed to 2031. He also highlighted the U.S. government's equity stake in Intel, asserting it provides a better approach than mere handouts for such large projects.",
+            "banner_image": null,
+            "source": "The Columbus Dispatch",
+            "category_within_source": "General",
+            "source_domain": "The Columbus Dispatch",
+            "topics": [
+                {
+                    "topic": "manufacturing",
+                    "relevance_score": "0.801912"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.808384"
+                },
+                {
+                    "topic": "economy_fiscal",
+                    "relevance_score": "0.703660"
+                }
+            ],
+            "overall_sentiment_score": 0.290595,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "INTC",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.281440",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.706203",
+                    "ticker_sentiment_score": "0.333944",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "FTI Consulting News Bytes – 4 September 2026",
+            "url": "https://fticommunications.com/fti-consulting-news-bytes-4-september-2026/",
+            "time_published": "20260904T155859",
+            "authors": [],
+            "summary": "This FTI Consulting News Bytes for September 4, 2026, covers several key developments in tech and AI, including the UK's Sovereign AI Fund urging an investor mindset, Anthropic's $35 billion cloud-computing deal with Lambda and Nvidia, and OpenAI's new Astra model triggering safety protocols. It also highlights Ukraine's former Defence Minister launching a defence tech venture backed by Palantir's CEO and London's Tube expanding mobile coverage.",
+            "banner_image": "https://fticommunications.com/wp-content/uploads/2026/09/GettyImages-1477032950-scaled.jpeg",
+            "source": "fticommunications.com",
+            "category_within_source": "General",
+            "source_domain": "fticommunications.com",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "1.000000"
+                }
+            ],
+            "overall_sentiment_score": 0.210804,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "FCN",
+                    "relevance_score": "0.932956",
+                    "ticker_sentiment_score": "0.124364",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.823032",
+                    "ticker_sentiment_score": "0.333319",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "PLTR",
+                    "relevance_score": "0.741540",
+                    "ticker_sentiment_score": "0.323381",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "GOOGL",
+                    "relevance_score": "0.611405",
+                    "ticker_sentiment_score": "0.123948",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.632374",
+                    "ticker_sentiment_score": "0.127115",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "BASF Units Bring Patent Suit Against Apple Over Face ID Tech",
+            "url": "https://news.bloomberglaw.com/ip-law/basf-units-bring-patent-suit-against-apple-over-face-id-tech",
+            "time_published": "20260904T154100",
+            "authors": [
+                "Lauren Castle"
+            ],
+            "summary": "Two units of BASF SE, TrinamiX Sensing LLC and trinamiX GmbH, have filed a patent infringement lawsuit against Apple Inc. They allege that Apple's Face ID technology in various iPhone and iPad models infringes on seven of their patents related to optical skin detection and material identification. The complaint was filed in the US District Court for the Western District of Texas, specifically naming the iPhone 15, 16, 17 series, and recent iPad Pro models.",
+            "banner_image": "https://news-api.bloomberglaw.com/v1/resize-image?url=https%3A%2F%2Fbloomberg-bna-brightspot.s3.us-east-1.amazonaws.com%2Fab%2F68%2Fb8381ec543cb8ad58444936f02d7%2Fbli-automated-stories-cover-5.png&width=1240&height=480&fit=cover&crop=2000x771%2B0%2B0",
+            "source": "Bloomberg Law News",
+            "category_within_source": "General",
+            "source_domain": "Bloomberg Law News",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.914732"
+                },
+                {
+                    "topic": "finance",
+                    "relevance_score": "0.731215"
+                }
+            ],
+            "overall_sentiment_score": -0.419642,
+            "overall_sentiment_label": "Bearish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.977703",
+                    "ticker_sentiment_score": "-0.417940",
+                    "ticker_sentiment_label": "Bearish"
+                }
+            ]
+        },
+        {
+            "title": "Buy the dip on this networking stock that set to more than double, says Citi",
+            "url": "https://www.cnbc.com/2026/09/04/buy-the-dip-on-this-networking-stock-that-set-to-more-than-double-says-citi.html",
+            "time_published": "20260904T142147",
+            "authors": [
+                "Liz Napolitano"
+            ],
+            "summary": "Citi recommends buying Ciena stock after its recent dip, suggesting a potential for more than double its current value with a $658 price target. The firm believes Ciena's leadership in optical transport and the growing demand from AI-related data center buildouts will drive its re-rating despite an underwhelming revenue outlook. Most analysts align with Citi's \"buy\" rating, indicating strong market confidence in the networking company.",
+            "banner_image": "https://image.cnbcfm.com/api/v1/image/108212965-1760623103211-IMG_9412-2.jpg?v=1760623110&w=60&h=60&ffmt=webp",
+            "source": "CNBC",
+            "category_within_source": "General",
+            "source_domain": "CNBC",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.911341"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.843609"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.701642"
+                }
+            ],
+            "overall_sentiment_score": 0.338046,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "C",
+                    "relevance_score": "0.714694",
+                    "ticker_sentiment_score": "0.309061",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.642591",
+                    "ticker_sentiment_score": "0.328419",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "TSLA",
+                    "relevance_score": "0.620993",
+                    "ticker_sentiment_score": "0.321968",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.640595",
+                    "ticker_sentiment_score": "0.344020",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Bilibili stock rises amid $700M convertible notes with Tencent",
+            "url": "https://www.investing.com/news/stock-market-news/bilibili-stock-rises-amid-700m-convertible-notes-with-tencent-93CH-4889669",
+            "time_published": "20260904T133230",
+            "authors": [
+                "Luke Juricic"
+            ],
+            "summary": "Bilibili Inc. shares rose after the company announced a $700 million convertible senior notes offering, with Tencent Holdings Limited subscribing to $200 million. The proceeds will fund share repurchases, AI-driven growth initiatives, and general corporate purposes. Bilibili will repurchase shares from the market and Tencent, while also conducting a fixed-price share offering to facilitate hedging strategies.",
+            "banner_image": "https://content-media.investing.com/news/LYNXNPEC6E0CG_L.jpg",
+            "source": "Investing.com",
+            "category_within_source": "General",
+            "source_domain": "Investing.com",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.916249"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.714657"
+                },
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.611969"
+                }
+            ],
+            "overall_sentiment_score": 0.075008,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "BILI",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.313159",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "T",
+                    "relevance_score": "0.705570",
+                    "ticker_sentiment_score": "0.207612",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.572819",
+                    "ticker_sentiment_score": "-0.293345",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.597240",
+                    "ticker_sentiment_score": "0.212644",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "GOOGL",
+                    "relevance_score": "0.593023",
+                    "ticker_sentiment_score": "-0.224265",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                }
+            ]
+        },
+        {
+            "title": "Fold Holdings CEO Reeves sells $2,641 of FLD stock By Investing.com",
+            "url": "https://ca.investing.com/news/stock-market-news/fold-holdings-ceo-reeves-sells-2641-of-fld-stock-93CH-4828397",
+            "time_published": "20260904T132222",
+            "authors": [
+                "Investing.com"
+            ],
+            "summary": "Fold Holdings CEO William Brian Poppic Reeves sold $2,641 worth of FLD stock to cover tax withholding obligations related to restricted stock unit vesting. This transaction follows his acquisition of 12,624 shares through restricted stock unit conversions on September 1, 2026. The company recently reported a 26% decline in Q2 2026 revenue, falling short of analyst expectations amidst challenges in the crypto market.",
+            "banner_image": "https://content-media.investing.com/news/LYNXNPEB6J0AJ_L.jpg",
+            "source": "Investing.com Canada",
+            "category_within_source": "General",
+            "source_domain": "Investing.com Canada",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.945087"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.828044"
+                }
+            ],
+            "overall_sentiment_score": -0.181463,
+            "overall_sentiment_label": "Somewhat-Bearish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "FLD",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "-0.227420",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "AVGO",
+                    "relevance_score": "0.527839",
+                    "ticker_sentiment_score": "0.019395",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.515151",
+                    "ticker_sentiment_score": "-0.214532",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "TSLA",
+                    "relevance_score": "0.514476",
+                    "ticker_sentiment_score": "-0.235078",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                }
+            ]
+        },
+        {
+            "title": "What Happens To Qualcomm Stock If The New Revenue Earns Less?",
+            "url": "https://finance.yahoo.com/markets/stocks/articles/happens-qualcomm-stock-revenue-earns-204305867.html",
+            "time_published": "20260903T211123",
+            "authors": [
+                "Trefis Team"
+            ],
+            "summary": "Qualcomm's stock has dropped due to decreased smartphone market demand and Apple reducing its reliance on Qualcomm chips faster than expected. While Qualcomm plans to offset this revenue loss with growth in non-handset areas like automotive and data centers, the new data center revenue streams are expected to have significantly lower gross margins, potentially impacting overall profitability despite top-line growth. Investors should monitor QCT's gross margin as custom silicon revenue from data centers begins to be reported.",
+            "banner_image": "https://s.yimg.com/lo/mysterio/api/83f2565fd2804101eb9e4756841cb7c96154ddf6088e9e20100f4285b37e5f85/lightyear_networkapi/resizefill_h48%3Bquality_100%3Bformat_webp/https%3A%2F%2Fd29szjachogqwa.cloudfront.net%2Fimages%2Fuser-uploaded%2Ftrefis-light.png",
+            "source": "Yahoo Finance",
+            "category_within_source": "General",
+            "source_domain": "Yahoo Finance",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.945368"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.816818"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.735811"
+                },
+                {
+                    "topic": "economy_macro",
+                    "relevance_score": "0.602967"
+                }
+            ],
+            "overall_sentiment_score": -0.085876,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "QCOM",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "-0.275873",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.702921",
+                    "ticker_sentiment_score": "0.129704",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Aptargroup CHRO Shiela Vinczeller sells $99,732 in company stock By Investing.com",
+            "url": "https://ca.investing.com/news/stock-market-news/aptargroup-chro-shiela-vinczeller-sells-99732-in-company-stock-93CH-4827991",
+            "time_published": "20260903T194157",
+            "authors": [
+                "Investing.com"
+            ],
+            "summary": "Shiela Vinczeller, Chief Human Resources Officer at Aptargroup, Inc. (NASDAQ:ATR), sold 765 shares of the company's common stock for approximately $99,732. This transaction occurred on September 2, 2026, with shares sold at an average price of $130.3693. Despite the sale, Vinczeller still holds 26,313 shares, and InvestingPro suggests the company is undervalued, having raised its dividend for 33 consecutive years.",
+            "banner_image": "https://content-media.investing.com/news/moved_LYNXMPEM4510G_1200_L.jpg",
+            "source": "Investing.com Canada",
+            "category_within_source": "General",
+            "source_domain": "Investing.com Canada",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.927544"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.833559"
+                }
+            ],
+            "overall_sentiment_score": -0.142217,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "ATR",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.066320",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AVGO",
+                    "relevance_score": "0.538805",
+                    "ticker_sentiment_score": "0.105685",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.550540",
+                    "ticker_sentiment_score": "-0.312753",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "TSLA",
+                    "relevance_score": "0.511818",
+                    "ticker_sentiment_score": "-0.334316",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                }
+            ]
+        },
+        {
+            "title": "Apple Inc. | History, Products, & Headquarters - Tim Cook, Trillion Dollar, Tech Giant",
+            "url": "https://www.britannica.com/money/Apple-Inc/2011-2019-Tim-Cook-and-Apples-expansion",
+            "time_published": "20260903T184034",
+            "authors": [
+                "Steven Levy",
+                "Karl Montevirgen"
+            ],
+            "summary": "This article details Apple Inc.'s history, focusing on the Tim Cook era from 2011 until his planned departure in 2026. It highlights key product introductions like the Apple Watch and AirPods, the company's expansion into services, and its unprecedented market capitalization growth, reaching $1 trillion in 2018 and surpassing $4 trillion by 2025. The article concludes with the announcement of John Ternus succeeding Cook as CEO.",
+            "banner_image": "https://cdn.britannica.com/34/155334-004-FFB8E02A/Tim-Cook.jpg?w=385",
+            "source": "Britannica",
+            "category_within_source": "General",
+            "source_domain": "Britannica",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "1.000000"
+                },
+                {
+                    "topic": "finance",
+                    "relevance_score": "0.801683"
+                }
+            ],
+            "overall_sentiment_score": 0.233396,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.489320",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "IBM",
+                    "relevance_score": "0.605727",
+                    "ticker_sentiment_score": "0.147681",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "INTC",
+                    "relevance_score": "0.621851",
+                    "ticker_sentiment_score": "0.148180",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Nykredit A S Makes New $88.91 Million Investment in Stryker Corporation $SYK",
+            "url": "https://www.marketbeat.com/instant-alerts/filing-nykredit-a-s-makes-new-8891-million-investment-in-stryker-corporation-syk-2026-09-03/",
+            "time_published": "20260903T100401",
+            "authors": [
+                "MarketBeat"
+            ],
+            "summary": "Nykredit A S has made a new $88.91 million investment in Stryker Corporation, acquiring 282,407 shares during the second quarter. This move makes Nykredit A S a 0.07% owner of Stryker. The article also details recent insider trades, analyst ratings, and other institutional investor activities related to Stryker.",
+            "banner_image": "https://www.marketbeat.com/logos/stryker-logo-1200x675.png",
+            "source": "MarketBeat",
+            "category_within_source": "General",
+            "source_domain": "MarketBeat",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.913928"
+                },
+                {
+                    "topic": "life_sciences",
+                    "relevance_score": "0.823995"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.704722"
+                }
+            ],
+            "overall_sentiment_score": 0.289168,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "SYK",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.239467",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.745595",
+                    "ticker_sentiment_score": "0.337396",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Envista Holdings stock rises on JPMorgan upgrade By Investing.com",
+            "url": "https://ca.investing.com/news/stock-market-news/envista-holdings-stock-rises-on-jpmorgan-upgrade-93CH-4827624",
+            "time_published": "20260903T084804",
+            "authors": [
+                "Luke Juricic"
+            ],
+            "summary": "Envista Holdings Corp. (NYSE:NVST) shares rose 2.3% in premarket trading after JPMorgan upgraded the stock from Neutral to Overweight, setting a new price target of $32.00. The upgrade, ahead of the company’s September 17th Investor Day, reflects improved execution and a more durable organic growth algorithm. JPMorgan believes Envista merits a higher valuation given its strengthening fundamentals and resilient performance despite macroeconomic uncertainties.",
+            "banner_image": "https://content-media.investing.com/news/moved_LYNXMPEM7215N_L.jpg",
+            "source": "Investing.com Canada",
+            "category_within_source": "General",
+            "source_domain": "Investing.com Canada",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.922581"
+                },
+                {
+                    "topic": "life_sciences",
+                    "relevance_score": "0.736609"
+                }
+            ],
+            "overall_sentiment_score": 0.187198,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "NVST",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.458410",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "JPM",
+                    "relevance_score": "0.725527",
+                    "ticker_sentiment_score": "0.300011",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AVGO",
+                    "relevance_score": "0.553957",
+                    "ticker_sentiment_score": "-0.085414",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.596883",
+                    "ticker_sentiment_score": "0.097293",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "TSLA",
+                    "relevance_score": "0.594121",
+                    "ticker_sentiment_score": "0.100226",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "A Rare Working \"Hatfield\" Apple-1 Could Fetch Up to $800,000 USD at Bonhams",
+            "url": "https://hypebeast.com/2026/9/a-rare-working-hatfield-apple-1-could-fetch-up-to-800000-usd-at-bonhams",
+            "time_published": "20260903T081341",
+            "authors": [
+                "Sophie Caraan",
+                "Mai Vo"
+            ],
+            "summary": "Bonhams will auction the \"Hatfield\" Apple-1, a rare and still-functional example of Apple's first pre-assembled personal computer, with an estimated value of $500,000 to $800,000 USD. The unit, traceable to its original owner, includes a motherboard signed by Steve Wozniak and a 1978 letter signed by Steve Jobs. It is ranked No. 48 on the Apple-1 Registry as one of only 74 verified survivors, with even fewer remaining operational.",
+            "banner_image": "https://image-cdn.hypb.st/https%3A%2F%2Fhypebeast.com%2Fimage%2F2026%2F09%2F03%2Frare-working-Hatfield-Apple-1-Computer-steve-wozniak-signed-letter-steve-jobs-auction-for-sale-Bonhams-1.jpg?q=90&w=800&cbr=1&fit=max",
+            "source": "Hypebeast",
+            "category_within_source": "General",
+            "source_domain": "Hypebeast",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.936242"
+                }
+            ],
+            "overall_sentiment_score": 0.288949,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.297099",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Inside Texas Instruments' Sherman factory",
+            "url": "https://www.axios.com/local/dallas/2026/09/02/texas-instruments-sherman",
+            "time_published": "20260903T001618",
+            "authors": [
+                "Naheed Rajwani-Dharsi"
+            ],
+            "summary": "Texas Instruments (TI) opened its Sherman factory, SM1, last year, which manufactures 300mm wafers for semiconductor chips. These chips are essential components in various electronics, from cars to phones, and are TI's primary revenue source. The Sherman site has one factory operational and plans for three more, with the capacity to produce over 100 million chips per day once fully operational.",
+            "banner_image": "https://images.axios.com/tykPnp0z78GG30WvqQH0iJ-tVfA=/0x0:5618x3160/1920x1080/2026/09/01/1788294914547.jpeg?w=3840",
+            "source": "Axios",
+            "category_within_source": "General",
+            "source_domain": "Axios",
+            "topics": [
+                {
+                    "topic": "manufacturing",
+                    "relevance_score": "0.903946"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.812279"
+                }
+            ],
+            "overall_sentiment_score": 0.224651,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "TXN",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.531661",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.636354",
+                    "ticker_sentiment_score": "0.115868",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "F",
+                    "relevance_score": "0.636651",
+                    "ticker_sentiment_score": "0.144703",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.634980",
+                    "ticker_sentiment_score": "0.120528",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Broadcom beats expectations as AI labs double down on custom chips",
+            "url": "https://siliconangle.com/2026/09/02/broadcom-beats-expectations-as-ai-labs-double-down-on-custom-chips/",
+            "time_published": "20260902T231455",
+            "authors": [
+                "Mike Wheatley"
+            ],
+            "summary": "Broadcom Inc. exceeded earnings and revenue expectations in its third-quarter financial report, primarily driven by its semiconductor business and increasing demand from AI labs for custom chips. Despite strong performance and optimistic long-term projections for its AI revenue, the company's stock declined due to a conservative forecast for the current quarter which fell short of Wall Street estimates. Broadcom is actively collaborating with major AI players like Google, OpenAI, and Meta, developing specialized processors to support their growing AI infrastructure needs.",
+            "banner_image": "https://images.siliconangle.com/blogs.dir/1/files/2026/09/Screenshot-from-2024-12-23-08-18-42.png",
+            "source": "SiliconANGLE",
+            "category_within_source": "General",
+            "source_domain": "SiliconANGLE",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.933559"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.827623"
+                }
+            ],
+            "overall_sentiment_score": 0.164493,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AVGO",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "-0.071923",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "GOOGL",
+                    "relevance_score": "0.715962",
+                    "ticker_sentiment_score": "0.304437",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "META",
+                    "relevance_score": "0.741504",
+                    "ticker_sentiment_score": "0.292986",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.613099",
+                    "ticker_sentiment_score": "0.142365",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.584590",
+                    "ticker_sentiment_score": "0.115532",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "ATLQ Price Today: JAB Acquisition Corp I Stock Price, Quote & Chart | MEXC",
+            "url": "https://www.mexc.com/en-GB/stocks/atlq",
+            "time_published": "20260902T223059",
+            "authors": [],
+            "summary": "This article provides detailed real-time stock information for JAB Acquisition Corp I (ATLQ) on MEXC, including its current price of $9.98, market capitalization of $283.77M, and recent price movements. It outlines the company's business as a blank check company and offers a comprehensive FAQ section addressing common investor questions about its performance, valuation, and how to trade its stock. The article also includes instructions on how to buy ATLQ on the MEXC platform.",
+            "banner_image": null,
+            "source": "MEXC",
+            "category_within_source": "General",
+            "source_domain": "MEXC",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.931924"
+                }
+            ],
+            "overall_sentiment_score": 0.110553,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "ATLQR",
+                    "relevance_score": "0.322291",
+                    "ticker_sentiment_score": "0.049981",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.566022",
+                    "ticker_sentiment_score": "0.110372",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.597348",
+                    "ticker_sentiment_score": "0.143719",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "GOOGL",
+                    "relevance_score": "0.586556",
+                    "ticker_sentiment_score": "0.125935",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "GOOG",
+                    "relevance_score": "0.560503",
+                    "ticker_sentiment_score": "0.117209",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Is Microsoft Stock Winning The Move To The Cloud Or Just The AI Boom?",
+            "url": "https://www.trefis.com/stock/msft/articles/613952/is-microsoft-stock-winning-the-move-to-the-cloud-or-just-the-ai-boom/2026-09-02",
+            "time_published": "20260902T191029",
+            "authors": [
+                "Trefis Team"
+            ],
+            "summary": "Microsoft's growth engine has shifted from cloud migrations to AI consumption, with the company focusing on monetizing AI workloads and Azure AI platform adoption. While Azure's 43% growth is driven by AI, the overall Intelligent Cloud segment still grows at 32%. This change indicates Microsoft's successful pivot to a recurring, consumption-based AI model, and its future performance hinges significantly on continued AI adoption.",
+            "banner_image": "https://s3.amazonaws.com/wp-uploads-trefis/articles/wp-content/uploads/2025/08/20013424/laptop-design-technology-freelancer-programmer-computer-internet-screen-communication-notebook-digital-stockpack-pixabay.jpg",
+            "source": "Trefis",
+            "category_within_source": "General",
+            "source_domain": "Trefis",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.917093"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.831152"
+                }
+            ],
+            "overall_sentiment_score": 0.170579,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "MSFT",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.455424",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "AMZN",
+                    "relevance_score": "0.648629",
+                    "ticker_sentiment_score": "0.104647",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.637256",
+                    "ticker_sentiment_score": "0.121810",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "ORCL",
+                    "relevance_score": "0.630688",
+                    "ticker_sentiment_score": "0.127491",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "CRM",
+                    "relevance_score": "0.613244",
+                    "ticker_sentiment_score": "0.133496",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Apple's Foldable iPhone May Contribute $14 Billion to December Quarter Revenue, Morgan Stanley Says",
+            "url": "https://finance.yahoo.com/markets/stocks/articles/apple-apos-foldable-iphone-may-180909159.html",
+            "time_published": "20260902T180843",
+            "authors": [
+                "MT Newswires"
+            ],
+            "summary": "Morgan Stanley projects that Apple's upcoming foldable iPhone could add approximately $14 billion to the company's December quarter revenue. This forecast highlights the potential financial impact of Apple's entry into the foldable smartphone market. The article is from MT Newswires, suggesting a focus on financial analysis and market predictions.",
+            "banner_image": "https://s.yimg.com/lo/mysterio/api/53c49fddf33509f464cd39ea82754da143d423cb49bae59a4b0f2bc48c6389d5/lightyear_networkapi/resizefill_h48%3Bquality_100%3Bformat_webp/https%3A%2F%2Fs.yimg.com%2Fos%2Fcreatr-uploaded-images%2F2024-04%2F574923e0-f0fc-11ee-974b-71130e999eaa",
+            "source": "Yahoo Finance",
+            "category_within_source": "General",
+            "source_domain": "Yahoo Finance",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.933273"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.817925"
+                }
+            ],
+            "overall_sentiment_score": 0.244078,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "MS",
+                    "relevance_score": "0.645264",
+                    "ticker_sentiment_score": "0.120729",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.939709",
+                    "ticker_sentiment_score": "0.316624",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "MapQuest surges to No. 1 in App Store after Google, Apple adopt Trump’s ‘Lake America’",
+            "url": "https://nypost.com/2026/09/02/business/mapquest-hits-no-1-in-app-store-after-google-apple-adopt-trumps-lake-america/",
+            "time_published": "20260902T171931",
+            "authors": [
+                "Ariel Zilber"
+            ],
+            "summary": "MapQuest has reached the top spot in Apple's App Store after refusing to adopt President Trump's controversial renaming of Lake Ontario to \"Lake America.\" This surge in popularity comes as Google and Apple have both implemented the name change on their respective map apps following a presidential executive order. MapQuest stated its decision was based on preserving names familiar to its users, leading to widespread support and app downloads.",
+            "banner_image": "https://nypost.com/wp-content/uploads/sites/2/2026/09/apps-apple-com-us-iphone-139318718.jpg?w=1024",
+            "source": "New York Post",
+            "category_within_source": "General",
+            "source_domain": "New York Post",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.912043"
+                }
+            ],
+            "overall_sentiment_score": 0.049748,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.920060",
+                    "ticker_sentiment_score": "0.281355",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "GOOGL",
+                    "relevance_score": "0.892244",
+                    "ticker_sentiment_score": "0.061004",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "UBER",
+                    "relevance_score": "0.553316",
+                    "ticker_sentiment_score": "-0.245917",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                }
+            ]
+        },
+        {
+            "title": "Rare, Working Apple I Computer Heads To Auction",
+            "url": "https://www.engadget.com/2249655/rare-working-apple-1-computer-heads-to-auction/",
+            "time_published": "20260902T171847",
+            "authors": [
+                "Will Shanklin"
+            ],
+            "summary": "A rare, working Apple I computer, known as the \"Hatfield\" Apple I, is heading to auction again with an expected sale price of $500,000 to $800,000. This particular machine, signed by Steve Wozniak, is one of fewer than 75 surviving Apple I computers and includes a letter signed by Steve Jobs offering a trade-in. The computer will be toured by Bonhams before its October 14 auction.",
+            "banner_image": "https://www.engadget.com/img/gallery/rare-working-apple-i-computer-heads-to-auction/intro-1788367978.jpg",
+            "source": "Engadget",
+            "category_within_source": "General",
+            "source_domain": "Engadget",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "1.000000"
+                }
+            ],
+            "overall_sentiment_score": 0.140479,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.814029",
+                    "ticker_sentiment_score": "0.105724",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Comparing Global ETFs: Vanguard's VXUS vs. State Street's Climate-Focused NZAC",
+            "url": "https://finance.yahoo.com/markets/stocks/articles/comparing-global-etfs-vanguards-vxus-172409840.html",
+            "time_published": "20260902T171449",
+            "authors": [
+                "Robert Izquierdo",
+                "The Motley Fool"
+            ],
+            "summary": "This article compares two global ETFs: Vanguard's VXUS and State Street's climate-focused NZAC. VXUS offers broad exposure to non-U.S. markets with a low expense ratio, while NZAC invests in companies aligned with net-zero climate goals, including U.S. stocks. The choice between them depends on an investor's goals, with VXUS providing broader international diversification and NZAC focusing on climate-conscious investments.",
+            "banner_image": "https://media.zenfs.com/en/motleyfool.com/1cc89126b931ec8a7ec53da16b4b0719.png",
+            "source": "Yahoo Finance",
+            "category_within_source": "General",
+            "source_domain": "Yahoo Finance",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.947256"
+                },
+                {
+                    "topic": "finance",
+                    "relevance_score": "0.811011"
+                },
+                {
+                    "topic": "economy_macro",
+                    "relevance_score": "0.647818"
+                }
+            ],
+            "overall_sentiment_score": 0.212068,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "STT",
+                    "relevance_score": "0.707205",
+                    "ticker_sentiment_score": "0.020016",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.627667",
+                    "ticker_sentiment_score": "0.342937",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.608076",
+                    "ticker_sentiment_score": "0.314697",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Jim Cramer has a strong message for Nvidia stock investors",
+            "url": "https://au.finance.yahoo.com/news/jim-cramer-strong-message-nvidia-163300483.html",
+            "time_published": "20260902T163300",
+            "authors": [
+                "Hillary Remy"
+            ],
+            "summary": "Jim Cramer is urging Nvidia to implement a massive $500 billion share buyback, arguing that the company's stock is not being adequately rewarded for its growth. He points to Apple's successful history of large buybacks as a model. Cramer believes such a move would signal management's confidence, reduce share count, and provide consistent demand for the stock.",
+            "banner_image": "https://s.yimg.com/lo/mysterio/api/9f898ca0c9093fef68e7351d389498bd383f3b1a6f72f9aec7720ddfbb2e8ef7/lightyear_networkapi/resizefill_h48%3Bquality_100%3Bformat_webp/https%3A%2F%2Fs.yimg.com%2Fos%2Fcreatr-uploaded-images%2F2024-01%2F843fa1d0-c429-11ee-9ffc-fcd336cb7829",
+            "source": "Yahoo Finance Australia",
+            "category_within_source": "General",
+            "source_domain": "Yahoo Finance Australia",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.924258"
+                },
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.817291"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.702410"
+                }
+            ],
+            "overall_sentiment_score": 0.176958,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.252750",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.713381",
+                    "ticker_sentiment_score": "0.110613",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Apple to Mac developers: It’s time to let go of Intel",
+            "url": "https://www.macworld.com/article/3225932/apple-to-mac-developers-its-time-to-let-go-of-intel.html",
+            "time_published": "20260902T162553",
+            "authors": [
+                "Roman Loyola"
+            ],
+            "summary": "Apple has informed developers that they can now discontinue support for Intel-based Macs for universal macOS apps requiring macOS 13 or later. This move follows Apple's introduction of M-series chips nearly six years ago and its announcement that macOS 26 Tahoe would be the last version to support Intel Macs. Developers will need to assess their user base to determine when to fully transition away from Intel code, especially since macOS 27 will no longer run Intel-only apps on Apple silicon.",
+            "banner_image": "https://www.macworld.com/wp-content/uploads/2026/09/3225932-0-84988800-1788367834-final-intel-macos-release.jpg?quality=50&strip=all&w=1024",
+            "source": "Macworld",
+            "category_within_source": "General",
+            "source_domain": "Macworld",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.903554"
+                }
+            ],
+            "overall_sentiment_score": 0.039337,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "INTC",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "-0.413206",
+                    "ticker_sentiment_label": "Bearish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.933087",
+                    "ticker_sentiment_score": "0.447366",
+                    "ticker_sentiment_label": "Bullish"
+                }
+            ]
+        },
+        {
+            "title": "A look inside Apple’s relationships with Intel and TSMC",
+            "url": "https://www.computerworld.com/article/4217583/a-look-inside-apples-relationships-with-intel-and-tsmc.html",
+            "time_published": "20260902T161856",
+            "authors": [
+                "Jonny Evans"
+            ],
+            "summary": "This article examines Apple's complex relationships with chip manufacturers Intel and TSMC, highlighting how a lack of trust led Apple to move away from Intel and embrace TSMC. It discusses Intel's struggles to regain Apple's business due to issues like a perceived lack of commitment to manufacturing capacity and prematurely discussing potential deals. In contrast, TSMC's strong emphasis on trust, continuous investment in advanced technology, and discretion have solidified its position as Apple's preferred supplier.",
+            "banner_image": "https://www.computerworld.com/wp-content/uploads/2026/09/4217583-0-16936000-1788367472-apple-silicon-wafer.jpg?quality=50&strip=all&w=1024",
+            "source": "Computerworld",
+            "category_within_source": "General",
+            "source_domain": "Computerworld",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "1.000000"
+                },
+                {
+                    "topic": "manufacturing",
+                    "relevance_score": "0.735258"
+                }
+            ],
+            "overall_sentiment_score": 0.062736,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.145721",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "INTC",
+                    "relevance_score": "0.947442",
+                    "ticker_sentiment_score": "-0.304735",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.613461",
+                    "ticker_sentiment_score": "0.345245",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Apple’s New CEO Pay Package Is Worth $58 Million, Putting Him Just Outside the Top 20",
+            "url": "https://www.inc.com/brian-contreras/apple-new-ceo-john-ternus-tim-cook-pay-package-58-million/91399945",
+            "time_published": "20260902T151846",
+            "authors": [
+                "BRIAN CONTRERAS"
+            ],
+            "summary": "John Ternus, Apple's new CEO, is set to receive a compensation package worth $58 million in his first full year, including a $3 million annual salary and $55 million in equity. This package places him outside the top 20 highest-paid S&P 500 CEOs, specifically at 22nd, behind his predecessor Tim Cook, who had a $74 million package in 2025. The article highlights a general trend of increasing executive compensation, with more CEOs earning over $100 million recently.",
+            "banner_image": "https://img-cdn.inc.com/image/upload/f_webp,c_fit,w_1920,q_auto/vip/2026/09/john-ternus-tim-cook-apple-ceo-inc-2287315497.jpg",
+            "source": "Inc.com",
+            "category_within_source": "General",
+            "source_domain": "Inc.com",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.949541"
+                },
+                {
+                    "topic": "finance",
+                    "relevance_score": "0.808756"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.746567"
+                }
+            ],
+            "overall_sentiment_score": 0.00625,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.107336",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "TSLA",
+                    "relevance_score": "0.603828",
+                    "ticker_sentiment_score": "-0.100734",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Wolfe Research Begins Coverage on Hilton Worldwide (NYSE:HLT)",
+            "url": "https://www.marketbeat.com/instant-alerts/analyst-wolfe-research-begins-coverage-on-hilton-worldwide-nyse-hlt-2026-09-02/",
+            "time_published": "20260902T124818",
+            "authors": [
+                "MarketBeat"
+            ],
+            "summary": "Wolfe Research initiated coverage on Hilton Worldwide (NYSE:HLT) with a \"peer perform\" rating, while the broader analyst consensus remains a \"Moderate Buy\" with a target price of $353.82. Hilton recently reported strong quarterly EPS of $2.29, surpassing expectations, and revenue growth of 6.5% year-over-year. The company provided optimistic guidance for both the third quarter and full-year 2026 EPS.",
+            "banner_image": "https://www.marketbeat.com/logos/hilton-worldwide-holdings-inc-logo-1200x675.png?v=20240105110759",
+            "source": "MarketBeat",
+            "category_within_source": "General",
+            "source_domain": "MarketBeat",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "1.000000"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.911071"
+                },
+                {
+                    "topic": "finance",
+                    "relevance_score": "0.820218"
+                },
+                {
+                    "topic": "economy_macro",
+                    "relevance_score": "0.621580"
+                }
+            ],
+            "overall_sentiment_score": 0.171851,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "HLT",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.269283",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "MAR",
+                    "relevance_score": "0.608388",
+                    "ticker_sentiment_score": "0.123692",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AMD",
+                    "relevance_score": "0.587385",
+                    "ticker_sentiment_score": "0.107678",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.559944",
+                    "ticker_sentiment_score": "0.135932",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Tim Cook Steps Down After Fueling a 2,200 Percent Rally for Apple",
+            "url": "https://www.inc.com/phil-rosen/stock-market-apple-tim-cook-outlook-investing/91398543",
+            "time_published": "20260902T113952",
+            "authors": [
+                "PHIL ROSEN"
+            ],
+            "summary": "Tim Cook is stepping down as CEO of Apple after overseeing a period of significant growth where the company's stock rallied by 2,200 percent. Under Cook's leadership, Apple's revenue compounded at 7.8 percent annually, and strategic share buybacks reduced the share count by over 40 percent, leading to a substantial increase in the stock's valuation multiple. His successor, John Ternus, will now face the challenge of finding new avenues for business expansion.",
+            "banner_image": "https://img-cdn.inc.com/image/upload/f_webp,c_fit,w_1920,q_auto/vip/2026/09/46534681-ce6c-43d4-9d32-c8b1271106b2.jpg",
+            "source": "Inc.com",
+            "category_within_source": "General",
+            "source_domain": "Inc.com",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.929447"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.932888"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.843799"
+                }
+            ],
+            "overall_sentiment_score": 0.455303,
+            "overall_sentiment_label": "Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.459036",
+                    "ticker_sentiment_label": "Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Apple, SLB And A Financial Stock: CNBC’s ‘Final Trades’",
+            "url": "https://www.benzinga.com/trading-ideas/long-ideas/26/09/61570867/apple-slb-and-a-financial-stock-cnbcs-final-trades",
+            "time_published": "20260902T113556",
+            "authors": [],
+            "summary": "On CNBC’s \"Halftime Report Final Trades,\" experts recommended Apple (AAPL), The Goldman Sachs Group (GS), and SLB N.V. (SLB). Joshua Brown picked Apple following John Ternus's succession as CEO, with Rosenblatt maintaining a Neutral rating and raising its price target. Jason Snipe chose Goldman Sachs, which was upgraded by HSBC, while Stephanie Link recommended SLB due to its acquisition of Kelvion to strengthen its Data Center Solutions business.",
+            "banner_image": "https://cdn.benzinga.com/cdn-cgi/image/width=3840,format=auto,quality=85/files/images/story/2026/09/02/Apple-Challenges-Retroactive-Rule.jpg",
+            "source": "Benzinga",
+            "category_within_source": "General",
+            "source_domain": "Benzinga",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.926129"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.803023"
+                },
+                {
+                    "topic": "mergers_and_acquisitions",
+                    "relevance_score": "0.714501"
+                },
+                {
+                    "topic": "finance",
+                    "relevance_score": "0.634463"
+                }
+            ],
+            "overall_sentiment_score": 0.214117,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "SLB",
+                    "relevance_score": "0.969998",
+                    "ticker_sentiment_score": "0.293723",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.888099",
+                    "ticker_sentiment_score": "0.317798",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "GS",
+                    "relevance_score": "0.787174",
+                    "ticker_sentiment_score": "0.230473",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "APO",
+                    "relevance_score": "0.590017",
+                    "ticker_sentiment_score": "0.145233",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Should Tesla Be Kicked Out Of Magnificent 7?",
+            "url": "https://247wallst.com/investing/2026/09/02/should-tesla-be-kicked-out-of-magnificent-7/",
+            "time_published": "20260902T111336",
+            "authors": [
+                "Douglas A. McIntyre"
+            ],
+            "summary": "The article argues that Tesla should be removed from the \"Magnificent 7\" group of tech stocks because it is primarily an automaker, not a tech company, and its performance has lagged significantly behind its peers. While other Magnificent 7 companies are heavily investing in AI infrastructure, Tesla's core business remains car manufacturing, with its AI ventures like Full Self-Driving and Optimus robots still in early stages and facing skepticism. The author suggests the group should be called the \"Mag6\" to reflect the true tech focus of the remaining companies.",
+            "banner_image": "https://247wallst.com/wp-content/uploads/2025/02/GettyImages-1243437717-400x267.jpg",
+            "source": "24/7 Wall St.",
+            "category_within_source": "General",
+            "source_domain": "24/7 Wall St.",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.909652"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.844758"
+                },
+                {
+                    "topic": "energy_transportation",
+                    "relevance_score": "0.709754"
+                }
+            ],
+            "overall_sentiment_score": 0.074936,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "TSLA",
+                    "relevance_score": "0.992514",
+                    "ticker_sentiment_score": "-0.494077",
+                    "ticker_sentiment_label": "Bearish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.720212",
+                    "ticker_sentiment_score": "0.244175",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.706562",
+                    "ticker_sentiment_score": "0.217051",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "AMZN",
+                    "relevance_score": "0.713074",
+                    "ticker_sentiment_score": "0.234709",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Jim Cramer: Hyperscalers 'Wrecked Their Balance Sheets', But Apple Carries Twice Alphabet's Debt",
+            "url": "https://247wallst.com/investing/2026/09/02/jim-cramer-hyperscalers-wrecked-their-balance-sheets-but-apple-carries-twice-alphabets-debt/",
+            "time_published": "20260902T104751",
+            "authors": [
+                "Rich Duprey"
+            ],
+            "summary": "Jim Cramer praised Apple's \"pristine\" balance sheet while criticizing hyperscalers for excessive AI data center spending, but financial filings reveal Apple carries significantly more debt than Alphabet. Despite Apple's higher debt load and negative retained earnings due to extensive stock buybacks, the market rewards it with a higher P/E ratio due to its substantial liquidity. The article questions whether Apple's balance sheet will remain pristine if it significantly increases AI infrastructure spending under its new leadership.",
+            "banner_image": "https://247wallst.com/wp-content/uploads/2026/09/jim-cramer-hyperscalers-wrecked-their-balance-shee-featured-1788345235073-400x223.webp",
+            "source": "24/7 Wall St.",
+            "category_within_source": "General",
+            "source_domain": "24/7 Wall St.",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.946916"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.803651"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.804952"
+                },
+                {
+                    "topic": "economy_macro",
+                    "relevance_score": "0.603143"
+                },
+                {
+                    "topic": "finance",
+                    "relevance_score": "0.621603"
+                }
+            ],
+            "overall_sentiment_score": -0.21285,
+            "overall_sentiment_label": "Somewhat-Bearish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "GOOGL",
+                    "relevance_score": "0.955462",
+                    "ticker_sentiment_score": "-0.328046",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.918924",
+                    "ticker_sentiment_score": "0.053497",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "GOOG",
+                    "relevance_score": "0.895346",
+                    "ticker_sentiment_score": "-0.302681",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "MSFT",
+                    "relevance_score": "0.642814",
+                    "ticker_sentiment_score": "-0.213306",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "AMZN",
+                    "relevance_score": "0.580661",
+                    "ticker_sentiment_score": "-0.255707",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                }
+            ]
+        },
+        {
+            "title": "Apple’s loaded month kicks off with ‘huge launch’ next week",
+            "url": "https://www.macworld.com/article/3223918/apples-loaded-month-set-to-kick-off-with-huge-launch-september-9.html",
+            "time_published": "20260902T104055",
+            "authors": [
+                "Jason Cross"
+            ],
+            "summary": "September is set to be a monumental month for Apple, featuring the first major event under new CEO John Ternus on September 9th. The company is expected to unveil its first folding iPhone (iPhone Ultra), evolutionary iPhone 18 Pro/Max models, and new Apple Watch Series 12 and Ultra 4 devices. Additionally, significant software updates like iOS 27 with an all-new Siri AI will be released, alongside new Apple TV+ content and Apple Arcade games.",
+            "banner_image": "https://www.macworld.com/wp-content/uploads/2026/09/3223918-0-21485800-1788347725-apple-september-releases-hero.jpg?quality=50&strip=all&w=1024",
+            "source": "Macworld",
+            "category_within_source": "General",
+            "source_domain": "Macworld",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "1.000000"
+                }
+            ],
+            "overall_sentiment_score": 0.454135,
+            "overall_sentiment_label": "Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.498955",
+                    "ticker_sentiment_label": "Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Gene Munster Says Apple Has the ‘Upper Hand’ in OpenAI Lawsuit - Apple (NASDAQ:AAPL)",
+            "url": "https://www.benzinga.com/markets/tech/26/09/61568045/gene-munster-apple-upper-hand-openai-trade-secrets-fight-new-evidence",
+            "time_published": "20260902T094028",
+            "authors": [
+                "Ananya Gairola"
+            ],
+            "summary": "Gene Munster of Deepwater Asset Management believes Apple has the \"upper hand\" in its trade secrets lawsuit against OpenAI, citing newly presented evidence. Apple alleges a former employee, now at OpenAI, downloaded confidential schematics and retained unauthorized access to Apple data. OpenAI, however, denies the allegations, blaming Apple's offboarding process for any continued access and calling the dispute \"a mess of Apple’s own making.\"",
+            "banner_image": "https://cdn.benzinga.com/cdn-cgi/image/width=3840,format=auto,quality=85/files/images/story/2025/07/24/article-header-background-image.png",
+            "source": "Benzinga",
+            "category_within_source": "General",
+            "source_domain": "Benzinga",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "1.000000"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.832492"
+                },
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.638589"
+                }
+            ],
+            "overall_sentiment_score": 0.316001,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.333759",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Apple shares are doing something they haven't done in 20 years. Here’s what’s happening",
+            "url": "https://www.cnbc.com/2026/09/02/apple-shares-are-doing-something-they-havent-done-in-20-years-heres-whats-happening.html",
+            "time_published": "20260902T081000",
+            "authors": [
+                "Oliver Renick"
+            ],
+            "summary": "Apple shares are currently acting as a safety trade for investors, demonstrating an inverse correlation with its tech peers not seen since 2005. Amid concerns about AI and rate sell-offs, Apple's stock rose 2.6% on Tuesday, continuing to outperform the broader market. This strong performance and investor confidence are also reflected in options trading, with a significant imbalance towards bullish positioning.",
+            "banner_image": "https://image.cnbcfm.com/api/v1/image/108284914-1774894684852-OPTIONS_ACTION_2026_CNBC_COM_SPECIAL_REPORT_HEADER_BKGD_1497x160_v02.jpg?v=1774894766",
+            "source": "CNBC",
+            "category_within_source": "General",
+            "source_domain": "CNBC",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.905251"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.817298"
+                }
+            ],
+            "overall_sentiment_score": 0.295648,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.434511",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "CBOE",
+                    "relevance_score": "0.626744",
+                    "ticker_sentiment_score": "0.110681",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Apple sets pay targets at $58 Million for new CEO John Ternus, $47 million for Tim Cook",
+            "url": "https://www.siliconvalley.com/2026/09/02/apple-sets-pay-targets-at-58-million-for-ternus-47-million-for-cook/",
+            "time_published": "20260902T074500",
+            "authors": [
+                "Bloomberg",
+                "Mark Gurman"
+            ],
+            "summary": "Apple has announced compensation packages for its new CEO John Ternus and executive chairman Tim Cook. Ternus is set to receive a package worth $58 million for fiscal year 2027, including a $3 million base salary and $55 million in stock. Cook, transitioning to executive chairman, will have a compensation package of $47 million, with his salary reduced to $2 million.",
+            "banner_image": null,
+            "source": "SiliconValley.com",
+            "category_within_source": "General",
+            "source_domain": "SiliconValley.com",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.938061"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.828024"
+                },
+                {
+                    "topic": "finance",
+                    "relevance_score": "0.638312"
+                }
+            ],
+            "overall_sentiment_score": 0.118035,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.102594",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Q&A: Tanger CEO talks back-to-school traffic, value of in-demand tenants",
+            "url": "https://chainstoreage.com/qa-tanger-ceo-talks-back-school-traffic-value-demand-tenants",
+            "time_published": "20260902T062741",
+            "authors": [
+                "Zachary Russell"
+            ],
+            "summary": "Stephen Yalof, CEO of Tanger Inc., discusses the strong performance of Tanger properties during the back-to-school season, attributing success to intentional value-conscious shoppers and effective promotional strategies. He highlights the importance of in-demand tenants like Apple and Sephora as traffic drivers and explains how Tanger collaborates with brands on marketing. Yalof also shares insights into how lessons from the extended back-to-school season will inform strategies for the upcoming holiday shopping period, expressing optimism for continued strong performance.",
+            "banner_image": "https://assets1.chainstoreage.com/images/v/max_width_1440/2026-09/tanger_outlets.jpg",
+            "source": "Chain Store Age",
+            "category_within_source": "General",
+            "source_domain": "Chain Store Age",
+            "topics": [
+                {
+                    "topic": "retail_wholesale",
+                    "relevance_score": "1.000000"
+                },
+                {
+                    "topic": "real_estate",
+                    "relevance_score": "0.829539"
+                },
+                {
+                    "topic": "economy_macro",
+                    "relevance_score": "0.642402"
+                }
+            ],
+            "overall_sentiment_score": 0.384879,
+            "overall_sentiment_label": "Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "SKT",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.607133",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.720725",
+                    "ticker_sentiment_score": "0.429150",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "MSFT",
+                    "relevance_score": "0.628207",
+                    "ticker_sentiment_score": "0.227263",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "NKE",
+                    "relevance_score": "0.607400",
+                    "ticker_sentiment_score": "0.300044",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "John Ternus Takes Over Apple with Just Eight Days Until His First Big Test",
+            "url": "https://au.finance.yahoo.com/news/john-ternus-takes-over-apple-223105669.html",
+            "time_published": "20260901T223201",
+            "authors": [
+                "Ghazal Ahmed"
+            ],
+            "summary": "John Ternus has officially succeeded Tim Cook as CEO of Apple Inc., facing his first major test with the upcoming iPhone launch on September 9. Analysts are watching how Ternus navigates supply chain issues and drives innovation, especially in AI, to sustain Apple's premium valuation. While the company recorded strong revenue and EPS in the June quarter, its high P/E ratio means a successful launch alone might not be enough to satisfy the market, which has already priced in a positive transition.",
+            "banner_image": "https://s.yimg.com/lo/mysterio/api/fde014164016c5a574b833ee436c0b4e0c886e1dc807f6fb1a9fe3779d9a2248/lightyear_networkapi/resizefill_h48%3Bquality_100%3Bformat_webp/https%3A%2F%2Fs.yimg.com%2Fos%2Fcreatr-uploaded-images%2F2020-12%2Fd7df1000-34e4-11eb-b6ae-ac87660fe5ee",
+            "source": "Yahoo Finance Australia",
+            "category_within_source": "General",
+            "source_domain": "Yahoo Finance Australia",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.910844"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.837239"
+                },
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.712004"
+                }
+            ],
+            "overall_sentiment_score": 0.017615,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.046831",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Arista Networks Inc Stock (ANET) Closed Down by 3.29% on Sep 1: Drivers Behind the Movement",
+            "url": "https://www.tradingkey.com/news/market-movers/262144849-market-movers-anet-20260901",
+            "time_published": "20260901T201500",
+            "authors": [
+                "TradingKey"
+            ],
+            "summary": "Arista Networks Inc (ANET) stock fell by 3.29% on September 1st due to profit-taking after a prolonged rally and insider share sales. Despite strong operational fundamentals and analyst Buy ratings with an average price target of $237.35, the stock faced consolidation pressure amid high valuation scrutiny and broader tech sector adjustments. Technical indicators show neutral to sell signals, while media coverage is moderate.",
+            "banner_image": "https://resource.tradingkey.com/ai/wkrepot/c8d2bf0d-c511-4bf0-982b-457953175045_1788293717.png",
+            "source": "TradingKey",
+            "category_within_source": "General",
+            "source_domain": "TradingKey",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.942980"
+                },
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.818825"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.724692"
+                },
+                {
+                    "topic": "economy_macro",
+                    "relevance_score": "0.614767"
+                }
+            ],
+            "overall_sentiment_score": -0.17368,
+            "overall_sentiment_label": "Somewhat-Bearish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "ANET",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "-0.402896",
+                    "ticker_sentiment_label": "Bearish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.639964",
+                    "ticker_sentiment_score": "0.208430",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                },
+                {
+                    "ticker": "MU",
+                    "relevance_score": "0.622109",
+                    "ticker_sentiment_score": "-0.229544",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.645527",
+                    "ticker_sentiment_score": "-0.240917",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                }
+            ]
+        },
+        {
+            "title": "John Ternus is the perfect CEO for this Apple era",
+            "url": "https://www.macworld.com/article/3120377/john-ternus-is-the-perfect-ceo-for-this-apple-era.html",
+            "time_published": "20260901T190829",
+            "authors": [
+                "Alex Blake"
+            ],
+            "summary": "Tim Cook has stepped down as Apple CEO, with John Ternus, Apple's former head of hardware engineering, taking over. Ternus, known for his deep understanding of hardware and passion for smart design, is seen as the ideal leader to guide Apple through its current challenges, particularly in areas like Vision Pro and augmented reality. His experience and product-focused approach are expected to bring a fresh perspective to the company's direction.",
+            "banner_image": "https://b2c-contenthub.com/wp-content/uploads/2026/04/john-ternus2.jpg?quality=50&strip=all&w=1200",
+            "source": "Macworld",
+            "category_within_source": "General",
+            "source_domain": "Macworld",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "1.000000"
+                }
+            ],
+            "overall_sentiment_score": 0.43944,
+            "overall_sentiment_label": "Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.433195",
+                    "ticker_sentiment_label": "Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Solventum Corp stock hits 52-week high at 93.6 USD By Investing.com",
+            "url": "https://ca.investing.com/news/stock-market-news/solventum-corp-stock-hits-52week-high-at-936-usd-93CH-4824175",
+            "time_published": "20260901T181028",
+            "authors": [],
+            "summary": "Solventum Corp's stock has reached a 52-week high of $93.60, with a current trading price of $93.99. This represents a 26.79% increase over the past year, driven by strong market conditions and strategic initiatives, despite InvestingPro analysis suggesting it might be overvalued. The company recently reported second-quarter earnings that surpassed Wall Street expectations, with adjusted earnings of $2.55 per share and revenue of $2.2 billion, leading to a raised outlook.",
+            "banner_image": "https://content-media.investing.com/news/LYNXMPEM310T5_1200_L.jpg",
+            "source": "Investing.com Canada",
+            "category_within_source": "General",
+            "source_domain": "Investing.com Canada",
+            "topics": [
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.910593"
+                },
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.803270"
+                }
+            ],
+            "overall_sentiment_score": 0.124221,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "SOLV",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.497372",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "AVGO",
+                    "relevance_score": "0.523419",
+                    "ticker_sentiment_score": "0.025013",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.522304",
+                    "ticker_sentiment_score": "0.012128",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "TSLA",
+                    "relevance_score": "0.553330",
+                    "ticker_sentiment_score": "0.042084",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Apple shares 'shocking evidence' against former employee accused of stealing company data for OpenAI",
+            "url": "https://techcrunch.com/2026/08/31/apple-shares-shocking-evidence-against-former-employee-accused-of-stealing-company-data-for-openai/",
+            "time_published": "20260901T172023",
+            "authors": [
+                "Amanda Silberling"
+            ],
+            "summary": "Apple has filed \"shocking evidence\" in its lawsuit against OpenAI, alleging that former employee Chang Liu stole trade secrets and used them for OpenAI's benefit. The evidence, which includes Liu's old Apple work laptop, suggests he used a confidential Apple circuit schematic and an internal Apple engineering application. Apple claims OpenAI was aware of Liu's access to this data and that Liu attempted to destroy evidence.",
+            "banner_image": "https://techcrunch.com/wp-content/uploads/2026/04/GettyImages-2255009714.jpg?w=1024",
+            "source": "TechCrunch",
+            "category_within_source": "General",
+            "source_domain": "TechCrunch",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "1.000000"
+                }
+            ],
+            "overall_sentiment_score": -0.264728,
+            "overall_sentiment_label": "Somewhat-Bearish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "-0.259873",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                }
+            ]
+        },
+        {
+            "title": "Stocks Fall on Rising Yields and Oil, With Apple the Lone Bright Spot",
+            "url": "https://finance.yahoo.com/markets/stocks/articles/stocks-fall-rising-yields-oil-170338212.html",
+            "time_published": "20260901T170408",
+            "authors": [
+                "Anders Bylund"
+            ],
+            "summary": "On September 1, 2026, major stock indexes, including the Nasdaq Composite, Dow Jones Industrial Average, and S&P 500, experienced declines despite a 3% jump in Apple's stock. The market's downturn was primarily influenced by macroeconomic factors such as rising oil prices, intensifying conflict in Iran, and increasing 10-year Treasury yields, which hit 4.8%. Federal Reserve officials' hawkish remarks about potential rate hikes further fueled investor concerns, shifting focus to Friday's upcoming jobs report for market direction.",
+            "banner_image": "https://s.yimg.com/lo/mysterio/api/ecf053599bde0389a9fdbd6366aeb28634f34079b3cbef04cc2f7a3f97418f1e/lightyear_networkapi/resizefill_h48%3Bquality_100%3Bformat_webp/https%3A%2F%2Fs.yimg.com%2Fos%2Fcreatr-uploaded-images%2F2020-10%2F515f50a0-0f30-11eb-9ebf-0273aacc9ef0",
+            "source": "Yahoo Finance",
+            "category_within_source": "General",
+            "source_domain": "Yahoo Finance",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "0.922982"
+                },
+                {
+                    "topic": "economy_monetary",
+                    "relevance_score": "0.845360"
+                },
+                {
+                    "topic": "economy_macro",
+                    "relevance_score": "0.724374"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.629563"
+                },
+                {
+                    "topic": "energy_transportation",
+                    "relevance_score": "0.603354"
+                }
+            ],
+            "overall_sentiment_score": -0.086285,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.429650",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.601634",
+                    "ticker_sentiment_score": "-0.111888",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "MSFT",
+                    "relevance_score": "0.632169",
+                    "ticker_sentiment_score": "-0.219950",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "GOOG",
+                    "relevance_score": "0.603680",
+                    "ticker_sentiment_score": "-0.203018",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "GOOGL",
+                    "relevance_score": "0.634526",
+                    "ticker_sentiment_score": "-0.218514",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                }
+            ]
+        },
+        {
+            "title": "Texas Instruments Inc Stock (TXN) Moved Down by 3.00% on Sep 1: Facts Behind the Movement",
+            "url": "https://www.tradingkey.com/news/market-movers/262144393-market-movers-txn-20260901",
+            "time_published": "20260901T161500",
+            "authors": [
+                "TradingKey"
+            ],
+            "summary": "Texas Instruments Inc (TXN) stock declined by 3.00% on September 1st, attributed to a broader tech market pullback driven by rising Treasury yields and sector-specific dynamics in semiconductors. Company-specific factors such as scrutiny over capital expenditures and executive share sales also contributed to investor caution. Despite long-term demand drivers and positive analyst ratings, short-term risk aversion impacted the stock's performance.",
+            "banner_image": "https://resource.tradingkey.com/ai/wkrepot/e2e46f42-995b-4c3d-baa9-fe7c2146dccc_1788279311.png",
+            "source": "TradingKey",
+            "category_within_source": "General",
+            "source_domain": "TradingKey",
+            "topics": [
+                {
+                    "topic": "financial_markets",
+                    "relevance_score": "1.000000"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.900271"
+                },
+                {
+                    "topic": "earnings",
+                    "relevance_score": "0.818172"
+                },
+                {
+                    "topic": "economy_monetary",
+                    "relevance_score": "0.717037"
+                },
+                {
+                    "topic": "economy_macro",
+                    "relevance_score": "0.624906"
+                }
+            ],
+            "overall_sentiment_score": -0.130451,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "TXN",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "-0.286251",
+                    "ticker_sentiment_label": "Somewhat-Bearish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.618587",
+                    "ticker_sentiment_score": "0.137857",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "MU",
+                    "relevance_score": "0.620482",
+                    "ticker_sentiment_score": "-0.105125",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "NVDA",
+                    "relevance_score": "0.603946",
+                    "ticker_sentiment_score": "-0.147826",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Stryker introduces first of its kind FDA-authorized surgical application for Apple Vision Pro with hip arthroscopy case at nationally recognized academic medical center",
+            "url": "https://investingnews.com/stryker-introduces-first-of-its-kind-fda-authorized-surgical-application-for-apple-vision-pro-with-hip-arthroscopy-case-at-nationally-recognized-academic-medical-center/",
+            "time_published": "20260901T160500",
+            "authors": [
+                "Investing News Network"
+            ],
+            "summary": "Stryker announced the successful completion of the first hip arthroscopy using its FDA-authorized SportSuite Vision on Apple Vision Pro at Duke Health. This marks the first surgical application authorized by the FDA for intraoperative use with Apple Vision Pro, integrating critical clinical information directly into the surgeon's field of view through spatial computing. The technology aims to streamline operating room workflows and enhance ergonomic efficiency during complex procedures.",
+            "banner_image": "https://investingnews.com/media-library/image.gif?id=30847331&width=1200&height=462",
+            "source": "Investing News Network",
+            "category_within_source": "General",
+            "source_domain": "Investing News Network",
+            "topics": [
+                {
+                    "topic": "life_sciences",
+                    "relevance_score": "1.000000"
+                },
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.934851"
+                }
+            ],
+            "overall_sentiment_score": 0.395269,
+            "overall_sentiment_label": "Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "SYK",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.454139",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "0.717526",
+                    "ticker_sentiment_score": "0.309775",
+                    "ticker_sentiment_label": "Somewhat-Bullish"
+                }
+            ]
+        },
+        {
+            "title": "Apple Broke Its Own Rules for 2 New Macs—And AI Buyers Are Snapping Them Up",
+            "url": "https://www.inc.com/kit-eaton/apple-broke-its-own-rules-for-2-new-macs-and-ai-buyers-are-snapping-them-up/91399280",
+            "time_published": "20260901T154755",
+            "authors": [
+                "KIT EATON"
+            ],
+            "summary": "Apple surprisingly released new Mac mini and Mac Studio models with updated chips ahead of its traditional iPhone event, breaking its usual release schedule. This early launch was driven by unexpected high demand from AI buyers, who are utilizing these machines to host local AI models due to benefits in data control, intellectual property protection, and cost management. The Cupertino-based company was reportedly caught off guard by this surge in popularity, even lacking dedicated enterprise support.",
+            "banner_image": "https://img-cdn.inc.com/image/upload/f_webp,c_fit,w_1920,q_auto/vip/2026/09/apple-mac-mini-annoucement-inc.jpg",
+            "source": "Inc.com",
+            "category_within_source": "General",
+            "source_domain": "Inc.com",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.919065"
+                }
+            ],
+            "overall_sentiment_score": 0.210035,
+            "overall_sentiment_label": "Somewhat-Bullish",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.420494",
+                    "ticker_sentiment_label": "Bullish"
+                },
+                {
+                    "ticker": "GOOG",
+                    "relevance_score": "0.618970",
+                    "ticker_sentiment_score": "0.120052",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "MSFT",
+                    "relevance_score": "0.600603",
+                    "ticker_sentiment_score": "0.149947",
+                    "ticker_sentiment_label": "Neutral"
+                },
+                {
+                    "ticker": "AMZN",
+                    "relevance_score": "0.615488",
+                    "ticker_sentiment_score": "0.103274",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        },
+        {
+            "title": "Longtime exec Phil Schiller is downgrading his role at Apple again",
+            "url": "https://www.macworld.com/article/3223800/longtime-exec-phil-schiller-is-downgraing-his-role-at-apple-again.html",
+            "time_published": "20260901T145357",
+            "authors": [
+                "Roman Loyola"
+            ],
+            "summary": "Apple executive Phil Schiller is once again stepping back from some of his key roles, specifically leadership of the App Store and product event management. This move coincides with Tim Cook's departure as CEO and is part of a broader trend of executive retirements at Apple. Schiller will remain an Apple Fellow, working on unspecified initiatives, signaling a gradual move towards full retirement as new leadership takes the helm.",
+            "banner_image": "https://www.macworld.com/wp-content/uploads/2026/08/3223800-0-78647100-1788205714-Phil-Schiller.jpg?quality=50&strip=all&w=1024",
+            "source": "Macworld",
+            "category_within_source": "General",
+            "source_domain": "Macworld",
+            "topics": [
+                {
+                    "topic": "technology",
+                    "relevance_score": "0.928075"
+                }
+            ],
+            "overall_sentiment_score": 0.098868,
+            "overall_sentiment_label": "Neutral",
+            "ticker_sentiment": [
+                {
+                    "ticker": "AAPL",
+                    "relevance_score": "1.000000",
+                    "ticker_sentiment_score": "0.095095",
+                    "ticker_sentiment_label": "Neutral"
+                }
+            ]
+        }
+    ]
+}
