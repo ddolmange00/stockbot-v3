@@ -446,3 +446,37 @@ def test_us_direction_grade_slot_gates_on_et_date_and_writes_only_under_injected
     else:
         raise AssertionError("예외를 삼키면 안 된다")
     assert not stamp.exists()                                # 실패 회차는 스탬프 없음 = 재시도
+
+
+def test_alpha_vantage_slot_gates_on_kst_date_and_records_a_stamp_under_injected_roots(monkeypatch, tmp_path):
+    """W11-B 워커 슬롯: KST 날짜 1회 · provider 호출에 완료 세션 날짜와 settings 키를 주입 · 스탬프는 주입 observe 루트."""
+    import sys
+    from datetime import UTC, datetime
+    from types import ModuleType
+
+    worker = _worker_module()
+    observe, us_state, _us_observe = _wire(worker, monkeypatch, tmp_path, settings={"ALPHA_VANTAGE_API_KEY": "SECRETKEY123XYZ"})
+    fake = ModuleType("us_trade.observe.providers.alpha_vantage")
+    fake.ALPHA_VANTAGE_KEY_ENV = "ALPHA_VANTAGE_API_KEY"
+    calls: list[dict] = []
+
+    class _Cfg:
+        def __init__(self, **kw):
+            self.kw = kw
+
+    def _refresh(state_dir, *, now, config):
+        calls.append({"state_dir": state_dir, "cfg": config.kw})
+        return {"news_sentiment": {"status": "OK", "article_count": 3, "symbol_count": 5},
+                "put_call_ratio": {"status": "OK"}, "budget": {"used": 2, "cap": 5}}
+
+    fake.AlphaVantageConfig = _Cfg
+    fake.refresh_alpha_vantage_daily = _refresh
+    monkeypatch.setitem(sys.modules, "us_trade.observe.providers.alpha_vantage", fake)
+    now = datetime(2026, 9, 5, 12, 0, tzinfo=UTC)          # 토요일 → 완료 세션 = 9/4(금)
+    assert worker._run_alpha_vantage_daily_once(now=now) is True
+    assert worker._run_alpha_vantage_daily_once(now=now) is False
+    assert calls[0]["state_dir"] == us_state
+    assert calls[0]["cfg"]["api_key"] == "SECRETKEY123XYZ" and calls[0]["cfg"]["put_call_session_date"] == "2026-09-04"
+    stamp = observe / "alpha_vantage_refresh.json"
+    assert stamp.exists() and '"budget_used": 2' in stamp.read_text(encoding="utf-8")
+    assert "SECRETKEY123XYZ" not in stamp.read_text(encoding="utf-8")   # 키 값 비노출

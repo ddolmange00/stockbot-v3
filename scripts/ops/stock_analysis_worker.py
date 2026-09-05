@@ -4116,6 +4116,50 @@ def _run_aaii_sentiment_once(now: datetime | None = None) -> bool:
     return True
 
 
+def _run_alpha_vantage_daily_once(now: datetime | None = None) -> bool:
+    """Alpha Vantage 2축(시장 전체 뉴스 감성·SPY put/call)을 KST 날짜당 1회 관측한다(W11-B · 콜 2 · 주문 0).
+
+    발행처 무료 상한 25/일은 provider 의 예산 원장이 하드캡으로 강제하고(reserve-then-call), 키는
+    settings 주입뿐이다(로그·스탬프에 키 0). ``put_call_session_date`` 를 넘기는 것이 핵심 — 안 넘기면
+    발행처 echo 가 문자열 "latest" 라 관측 as-of 가 영원히 미확정이다. 표시 전용(가중 0·재배포 금지).
+    """
+    moment = now or utc_now()
+    refresh_date = moment.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "alpha_vantage_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from us_trade.observe.providers.alpha_vantage import (
+        ALPHA_VANTAGE_KEY_ENV,
+        AlphaVantageConfig,
+        refresh_alpha_vantage_daily,
+    )
+
+    us_state, _us_observe, _us_learning = _worker_us_roots()
+    session = latest_completed_us_session(moment, _US_DISPLAY_CALENDAR)
+    result = refresh_alpha_vantage_daily(us_state, now=moment, config=AlphaVantageConfig(
+        api_key=_surface_settings().get(ALPHA_VANTAGE_KEY_ENV, "") or "",
+        put_call_session_date=session.isoformat() if session else None,
+    ))
+    news, put_call, budget = result["news_sentiment"], result["put_call_ratio"], result["budget"]
+    print(
+        f"alpha vantage: news {news.get('status')}({news.get('article_count', 0)}건·"
+        f"{news.get('symbol_count', 0)}종목) · put/call {put_call.get('status')} · "
+        f"budget {budget['used']}/{budget['cap']}"
+    )
+    write_json(stamp_path, {
+        "schema_version": "alpha_vantage_refresh.v1", "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "news_status": news.get("status"), "article_count": news.get("article_count"),
+        "symbol_count": news.get("symbol_count"), "put_call_status": put_call.get("status"),
+        "session_date": session.isoformat() if session else None,
+        "budget_used": budget["used"], "budget_cap": budget["cap"],
+        "blank_reason": news.get("blank_reason") or put_call.get("blank_reason"),
+    })
+    return True
+
+
 def _us_core_screen_loop() -> None:
     """느린 공개 벌크(SEC 재무 6천 콜 · EDGAR FTS · SPDR · AAII)는 저지연 축(시세·분석)과 분리된
     단일 데몬에서만 돈다. **슬롯마다 try 를 분리**한다 — 한 소스의 실패가 나머지 수집을 그날
@@ -4138,6 +4182,10 @@ def _us_core_screen_loop() -> None:
             _run_aaii_sentiment_once()
         except Exception as exc:
             print(f"aaii sentiment slot failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_alpha_vantage_daily_once()
+        except Exception as exc:
+            print(f"alpha vantage slot failed: {exc!r}", file=sys.stderr)
         time.sleep(_US_BULK_REFRESH_CHECK_SEC)
 
 
