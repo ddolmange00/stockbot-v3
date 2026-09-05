@@ -3370,7 +3370,7 @@ function economicInterpretationCard(s){
     return cardT('t1','지표 발표 해석 · 발표 숫자를 판단까지 번역','최근 실제값 '+fmtNum(interpreted.length)+'건',
       hero+table+
       '<p class="note" style="margin-top:4px">실제 = BLS 현재 공식 시계열(개정 반영 — 첫 발표치와 다를 수 있음) · 직전 대비 = 같은 시계열의 직전 발표 실제값 기준 · 예상 = 설문 컨센서스(발표 주간 수집), 없으면 Cleveland Fed 나우캐스트(모델 — 서프라이즈 판정에는 쓰지 않음). 반응 분포·전체 이력은 지표 클릭 팝업에 있습니다.</p>'+
-      callout+insight+reactBlock+fold);
+      callout+insight+reactBlock+fold+macroForeignScheduleHtml(analysis));
   }
   var history=recentMacroInterpretationCard(s);
   if(history) return history;
@@ -3384,7 +3384,28 @@ function economicInterpretationCard(s){
       '<div class="strip" style="margin:8px 0 6px;padding:0;border:0"><div class="c"><div class="k">실제</div><div class="v">'+(has?fmtDec(x.actual,2)+esc(unit):'—')+'</div></div><div class="c"><div class="k">예상</div><div class="v">'+(hasEst?fmtDec(x.estimate,2)+esc(unit):'—')+'</div></div><div class="c"><div class="k">이전</div><div class="v">'+(x.previous!=null?fmtDec(x.previous,2)+esc(unit):'—')+'</div></div></div>'+
       '<details style="margin-top:6px"><summary class="note" style="cursor:pointer;margin:0">읽는 법 · 영향 자산 · 함정</summary><div style="display:grid;gap:4px;margin-top:8px;font-size:var(--fs-sm)"><div><b>왜 보나</b> · '+esc(g.what)+'</div><div><b>우호/부담</b> · '+esc(g.good)+' / '+esc(g.bad)+'</div><div><b>영향 자산</b> · '+esc(g.assets)+'</div><div><b>확인할 것</b> · '+esc(g.confirm)+'</div><div class="note" style="margin:0"><b>함정</b> · '+esc(g.trap)+'</div></div></details></div>';
   }).join('');
-  return cardT('t1','지표 발표 해석','공식 일정 · 값은 공급된 경우만',body+'<p class="note">서프라이즈만으로 방향을 확정하지 않습니다. 발표 직후 미국 2년물·달러·지수선물의 동행과 30분 확인 반응을 함께 봅니다.</p>');
+  return cardT('t1','지표 발표 해석','공식 일정 · 값은 공급된 경우만',body+'<p class="note">서프라이즈만으로 방향을 확정하지 않습니다. 발표 직후 미국 2년물·달러·지수선물의 동행과 30분 확인 반응을 함께 봅니다.</p>'+macroForeignScheduleHtml(analysis));
+}
+// W11-A 비-US 발표 일정(보조 캘린더 다통화 보존분) — 생산자가 **별 축**으로 실어 보낸
+// macro_release_analysis.foreign_upcoming 을 그대로 투영한다. 미국 축(rows·upcoming)과 절대 섞지
+// 않는다: kind 는 제목 슬러그이고 예상 숫자가 없어 서프라이즈로 읽으면 안 된다(생산자 계약).
+function macroForeignScheduleHtml(analysis){
+  var rows=((analysis||{}).foreign_upcoming)||[];
+  if(!rows.length) return '';
+  var counts=(analysis||{}).foreign_countries||{};
+  var head=Object.keys(counts).sort().map(function(c){return esc(c)+' '+fmtNum(counts[c]);}).join(' · ');
+  var body=rows.map(function(r){
+    return '<tr><td class="l"><b>'+esc(r.country||'—')+'</b></td>'+
+      '<td class="l"><span class="num">'+esc(String(r.scheduled_at_utc||'').slice(0,16).replace('T',' '))+'</span></td>'+
+      '<td class="l">'+esc(r.title_raw||r.kind||'—')+'</td>'+
+      '<td class="l">'+esc(r.importance_raw||'—')+'</td>'+
+      '<td class="l"><span class="note" style="margin:0">'+esc(r.previous_raw||'—')+'</span></td></tr>';
+  }).join('');
+  return '<details style="margin-top:10px"><summary class="note" style="cursor:pointer;margin:0">해외(비-US) 발표 일정 '+
+    fmtNum(rows.length)+'건'+(head?' · '+head:'')+'</summary>'+
+    '<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l">국가</th><th class="l">일시(UTC)</th><th class="l">항목(원문)</th><th class="l">중요도(원문)</th><th class="l">직전값(원문)</th></tr></thead><tbody>'+
+    body+'</tbody></table></div>'+
+    '<p class="note">'+esc((analysis||{}).foreign_note||'')+'</p></details>';
 }
 function radarCategoryKo(value){
   return {MONETARY_POLICY:'통화정책 직접',OFFICIAL_FED_UPDATE:'연준 일반 공지',VERIFIED_OFFICIAL_UPDATE:'공식 발신',BANK_SUPERVISION_CASE:'개별 은행 감독'}[value]||prettyToken(value||'공식 발신');
@@ -7088,7 +7109,30 @@ function scanTabsHtml(kr, us){
     btn('US','미장 스캔',us&&us.count,(us&&((us.data_quality||{}).status))||'')+'</div>';
 }
 function openUsCandidate(code){ _mkts[code]='US'; openAnalysis(code); }
-function usScanRowsHtml(items){
+// W11-A 8-K 사건유형 — 생산자가 파일 레벨 provenance 에 각인한 축(us_observe_reader 통과분)을
+// 심볼별로 되찾는다. 표시하는 것은 데이터뿐이다: 항목 코드·라벨·수리시각·시각의 성질(basis).
+// basis 가 BOUND 면 실제 수리시각이 아니라 **제출일 22:00 ET 보수 상한**이라 경과시간이 실제보다
+// 짧게 보인다 — 그 사실을 툴팁으로 같이 낸다(신선도 날조 금지).
+function us8kBySymbol(d){
+  var axis=(d||{}).sec_8k_event, map={};
+  if(!axis||!axis.rows) return map;
+  axis.rows.forEach(function(r){ if(r&&r.symbol) map[String(r.symbol).toUpperCase()]=r; });
+  return map;
+}
+var US_8K_BASIS_KO={SEC_ACCEPTANCE_EXACT:'SEC 수리시각 정본',
+  FILE_DATE_DISSEMINATION_CLOSE_BOUND:'제출일 22:00 ET 상한(경과시간 과소평가)'};
+function us8kCellHtml(row){
+  if(!row) return '<td class="l">—</td>';
+  var codes=(row.event_types||[]).join(' · ');
+  var labels=(row.event_labels||[]).join(' · ');
+  var basis=US_8K_BASIS_KO[row.filed_at_basis]||row.filed_at_basis||'basis 미각인';
+  var stamp=String(row.filed_at_utc||'').slice(0,16).replace('T',' ');
+  return '<td class="l"><span class="tag" title="'+esc(labels+' · '+basis)+'">'+esc(codes||'항목 미각인')+'</span>'+
+    '<span class="note" style="margin:0 0 0 4px">'+esc(stamp||'—')+
+    (row.age_hours!=null?' · '+fmtDec(row.age_hours,1)+'h':'')+'</span></td>';
+}
+function usScanRowsHtml(items, eventsBySymbol){
+  var events=eventsBySymbol||{};
   return items.map(function(it){
     var code=String(it.symbol||'').toUpperCase(); _mkts[code]='US';
     var watched=findWatch(code,'US');
@@ -7105,6 +7149,7 @@ function usScanRowsHtml(items){
       '<td class="num">'+fmtScore(it.intraday_potential_score)+'</td>'+
       '<td class="num">'+fmtScore(it.swing_context_score)+'</td>'+
       '<td class="num">'+fmtPrice(it.capture_price,'US')+'</td>'+
+      us8kCellHtml(events[code])+
       '<td class="l">'+(watched?'<span class="hbadge '+(watched.registration_source==='auto'?'LIVE':'PRESENT')+'">'+(watched.registration_source==='auto'?'자동 선별':'직접 등록')+'</span>':'—')+'</td></tr>';
   }).join('');
 }
@@ -7172,7 +7217,7 @@ function renderScan(s){
     // KR 스트립 함수를 그대로 재사용한다(구 파일 = evidence 부재 → 스트립 미생성, 위장 0).
     $('v-scan').innerHTML=shell(esc(usScanSessionLabel(us))+' · '+esc(us.scan_mode||'')+' · '+esc(fmtAgo(us.created_at_utc)),
       '<div class="atlas-top">'+tabs+scanFunnelHtml(us)+'</div>'+
-      tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single"><div class="atlas-table"><div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th>#</th><th class="l">종목</th><th class="l">후보 유형</th><th class="l">태그</th><th class="l">등급 <span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th><th>종합</th><th>단타</th><th>스윙</th><th>포착가</th><th class="l">관심 상태</th></tr></thead><tbody>'+usScanRowsHtml(us.items||[])+'</tbody></table></div></div></div>'+
+      tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single"><div class="atlas-table"><div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th>#</th><th class="l">종목</th><th class="l">후보 유형</th><th class="l">태그</th><th class="l">등급 <span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th><th>종합</th><th>단타</th><th>스윙</th><th>포착가</th><th class="l">8-K <span class="note" style="margin:0">항목 · 수리시각 · 가중 0</span></th><th class="l">관심 상태</th></tr></thead><tbody>'+usScanRowsHtml(us.items||[],us8kBySymbol(us))+'</tbody></table></div></div></div>'+us8kAxisNoteHtml(us)+
       '<div class="atlas-fold-note">'+esc(us.latest_file||'')+' · '+
       '스캔 후보는 곧 관심종목이 아닙니다. 시나리오까지 통과했지만 장중 좋은 진입가가 오지 않아 미체결 종료된 종목만 자동으로 “좋은 자리 대기”에 승격됩니다.</div>'));
     return;
@@ -8597,13 +8642,14 @@ function _restartPoll(started, oldPid){
 // 뒤 세 축은 생산자가 아직 안 돌았거나 러너가 없어 비어 있을 수 있다 — 그때도 카드를 지우지 않고
 // payload 의 실제 사유(blank_reason)를 그대로 낸다.
 //   /api/market/vix_term      VIX 기간구조 일 관측 직독(러너 스냅샷과 독립 — 봇-off 에서도 같은 파일)
-var _US_SCAN=null, _US_PERF=null, _US_SCREEN=null, _VIX_TERM=null, _usBusy=false;
+var _US_SCAN=null, _US_PERF=null, _US_SCREEN=null, _VIX_TERM=null, _US_SECTOR_ETF=null, _usBusy=false;
 function loadUs(){
   if(_usBusy) return Promise.resolve();
   _usBusy=true;
   return Promise.all([_pfFetch('/api/us/scan'), _pfFetch('/api/us/shadow_perf'),
-                      _pfFetch('/api/us/screen'), _pfFetch('/api/market/vix_term')]).then(function(rs){
-    _US_SCAN=rs[0]; _US_PERF=rs[1]; _US_SCREEN=rs[2]; _VIX_TERM=rs[3]; _usBusy=false;
+                      _pfFetch('/api/us/screen'), _pfFetch('/api/market/vix_term'),
+                      _pfFetch('/api/us/sector_etf_holdings')]).then(function(rs){
+    _US_SCAN=rs[0]; _US_PERF=rs[1]; _US_SCREEN=rs[2]; _VIX_TERM=rs[3]; _US_SECTOR_ETF=rs[4]; _usBusy=false;
     if(curView==='us' && SNAP) renderUs(SNAP);
     if(curView==='scan' && SNAP) renderScan(SNAP);
     if(curView==='auto' && _autoMarket==='US' && SNAP) renderAuto(SNAP);
@@ -8740,6 +8786,36 @@ function usBreadthCard(){
     (mc.blank_reason?'<p class="note" style="color:var(--warn)">'+esc(mc.blank_reason)+'</p>':'')+
     (reasons?'<p class="note" style="color:var(--warn)">'+esc(reasons)+'</p>':'')+meta);
 }
+// ── W11-A 섹터 소속 2차 관측(SPDR 섹터 ETF 보유종목) ──────────────────────────
+// **소속 판정을 바꾸지 않는다** — 현행 SSOT 는 NASDAQ 스크리너이고 이 카드는 두 소스가 같은
+// 묶음을 만드는지의 **불일치 계량만** 보여준다(가중 0). 표시하는 것은 데이터와 그 이름뿐이며
+// 어느 쪽이 옳은지의 판단은 화면이 하지 않는다(잣대 = owner).
+function usSectorEtfCard(){
+  var d=_US_SECTOR_ETF;
+  var title='섹터 소속 2차 관측 — SPDR ETF 보유 vs NASDAQ 라벨';
+  if(d===null) return cardT('',title,'/api/us/sector_etf_holdings','<p class="note">조회 중…</p>');
+  var rows=d.disagreements||[];
+  if(!rows.length) return cardT('',title, esc(String(d.utc_date||'')), blankBlock({
+    blank_reason:d.blank_reason||'보유종목 관측은 있으나 라벨 비교가 계산되지 않았습니다(스크리너 당일 캐시 없음).',
+    health:d.status, as_of:d.as_of}, '섹터 대조 없음'));
+  var body=rows.map(function(r){
+    return '<tr><td class="l"><b>'+esc(r.fund_ticker||'—')+'</b></td>'+
+      '<td class="num">'+fmtNum(r.holdings)+'</td>'+
+      '<td class="l">'+esc(r.modal_sector||'—')+'</td>'+
+      '<td class="num">'+fmtNum(r.disagree)+'</td>'+
+      '<td class="num">'+fmtNum(r.unlabeled)+'</td></tr>';
+  }).join('');
+  var multi=(d.multi_fund_symbols||[]).slice(0,12).join(', ');
+  return cardT('t1',title, esc(String(d.utc_date||'')),
+    '<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l">펀드</th><th>보유</th><th class="l">최빈 NASDAQ 라벨</th><th>불일치</th><th>라벨 없음</th></tr></thead><tbody>'+
+    body+'</tbody></table></div>'+
+    '<p class="note">불일치 합계 '+fmtNum(d.disagree_total)+' / 라벨 '+fmtNum(d.labeled_total)+
+    ' · 라벨 없음 '+fmtNum(d.unlabeled_total)+
+    (multi?' · 2개 이상 펀드 동시 편입: '+esc(multi):'')+'</p>'+
+    '<p class="note">'+esc(d.comparison_basis||'')+' · 역할 '+esc(d.role||'—')+
+    ' · 가중 '+fmtDec(d.decision_weight,1)+' — 섹터 RS·섹터 캡의 소속 판정은 NASDAQ 스크리너가 그대로 소유합니다.</p>'+
+    ((d.license||{}).note?'<p class="note" style="color:var(--warn)">'+esc((d.license||{}).note)+'</p>':''));
+}
 function usScanCard(){
   var d=_US_SCAN;
   if(d===null) return cardT('','미장 스캔 후보','/api/us/scan','<p class="note">조회 중…</p>');
@@ -8751,10 +8827,21 @@ function usScanCard(){
   var items=d.items||[];
   return cardT('t1','미장 스캔 후보',
     esc(usScanSessionLabel(d))+' · '+esc(d.scan_mode||'')+' · '+fmtNum(d.count)+'건',
-    '<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th>#</th><th class="l">종목</th><th class="l">유형</th><th class="l">태그</th><th class="l">등급 <span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th><th>종합</th><th>단타</th><th>스윙</th><th>포착가</th><th class="l">관심 상태</th></tr></thead><tbody>'+
-    usScanRowsHtml(items.slice(0,25))+'</tbody></table></div>'+
+    '<div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th>#</th><th class="l">종목</th><th class="l">유형</th><th class="l">태그</th><th class="l">등급 <span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th><th>종합</th><th>단타</th><th>스윙</th><th>포착가</th><th class="l">8-K <span class="note" style="margin:0">항목 · 수리시각 · 가중 0</span></th><th class="l">관심 상태</th></tr></thead><tbody>'+
+    usScanRowsHtml(items.slice(0,25), us8kBySymbol(d))+'</tbody></table></div>'+
     '<p class="note">출처 '+esc(d.latest_file||'—')+' · 품질 '+esc((d.data_quality||{}).status||'—')+
-    ' · 관측 '+fmtAgo(d.created_at_utc)+'. 행=분석, 하트=US 관심종목 직접 등록. 스캔 후보 자체는 자동 편입되지 않으며 시나리오 미체결 종목만 별도 승격됩니다.</p>');
+    ' · 관측 '+fmtAgo(d.created_at_utc)+'. 행=분석, 하트=US 관심종목 직접 등록. 스캔 후보 자체는 자동 편입되지 않으며 시나리오 미체결 종목만 별도 승격됩니다.</p>'+
+    us8kAxisNoteHtml(d));
+}
+// 8-K 축의 상태 한 줄 — 미주입(슬롯 미가동)·전원 무사건·투영 실패를 각각 그대로 말한다.
+function us8kAxisNoteHtml(d){
+  var axis=(d||{}).sec_8k_event;
+  if(!axis) return '<p class="note">8-K 사건 축 없음 — 수집 슬롯(us_8k_event_index) 미가동이거나 이 축이 생기기 전의 후보 파일입니다.</p>';
+  var rows=axis.rows||[];
+  return '<p class="note">8-K 사건 '+fmtNum(rows.length)+'건 / 후보 '+fmtNum(axis.candidates_checked)+
+    ' · 색인 '+esc(String(axis.index_generated_at_utc||'—').slice(0,16).replace('T',' '))+
+    ' · 색인 상태 '+esc(axis.index_health||'—')+
+    (axis.blank_reason?' · '+esc(axis.blank_reason):'')+' · '+esc(axis.note||'')+'</p>';
 }
 function usWatchlistCard(s){
   var section=(s||{}).watchlist||{};
@@ -9143,7 +9230,7 @@ function renderUs(s){
       '<div><span class="k">shadow 보유</span><b>'+fmtNum(open.length)+'</b></div>'+
     '</div></div>'+
     '<div class="atlas-grid-2"><div class="atlas-pane">'+usMarketCard(s)+usContextCard(s)+usVixTermCard()+usWatchlistCard(s)+'</div>'+
-    '<div class="atlas-pane">'+usScanCard()+usBreadthCard()+pfUsTargetsCard(_PF||{})+usPerfCard()+'</div></div>'+
+    '<div class="atlas-pane">'+usScanCard()+usBreadthCard()+usSectorEtfCard()+pfUsTargetsCard(_PF||{})+usPerfCard()+'</div></div>'+
     // 스크린 표는 9열 dense 라 레일에 넣으면 열이 찌그러진다 — 전체 폭 한 장으로 둔다.
     '<div class="atlas-single">'+usScreenCard()+'</div>'+
     // W5-b: 등급 forward 정산·시드축 성과도 밀집 표라 같은 전체 폭 자리에 둔다.

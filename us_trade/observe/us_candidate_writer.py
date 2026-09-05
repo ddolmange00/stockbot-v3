@@ -253,6 +253,7 @@ def write_us_candidate_file(
     pit_cutoff: str | None = None,
     scan_run_evidence: ScanRunEvidence | None = None,
     market_context: dict[str, Any] | None = None,
+    sec_8k_event: dict[str, Any] | None = None,
 ) -> tuple[Path, str]:
     """Assemble + self-validate + atomically write the US candidate file.
 
@@ -268,6 +269,12 @@ def write_us_candidate_file(
     KR's RG-M1 uses. It is NOT projected onto candidate rows: a market-wide value repeated per row
     would read as a per-stock edge (``signal_unit_registry`` red line). Omitted/None → ``Provenance.
     to_dict`` drops the key, so the file stays byte-identical to before.
+
+    ``sec_8k_event`` (optional, W11-A) is the 8-K event projection for THIS pass's selected
+    candidates (``us_edgar_fts.project_events_for_facts`` + symbol/rank). It rides on the same
+    file-level provenance seat as ``market_context`` because it is an observation axis with
+    ``decision_weight = 0.0``: it never enters rank, score, or sizing. Omitted/None → the key is
+    dropped by ``Provenance.to_dict`` and the file stays byte-identical to before.
 
     ``trading_date`` is the OBSERVED date (when this pass ran). The stamped
     ``CandidateFile.trading_date`` is the **target session** (:func:`us_target_session_date`) and
@@ -304,6 +311,7 @@ def write_us_candidate_file(
             git_sha=current_git_sha(),
             host=hostname(),
             market_context=market_context,
+            sec_8k_event=sec_8k_event,
         ),
         scan_profile=scan_profile,
         scan_run_evidence=scan_run_evidence,

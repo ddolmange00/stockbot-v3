@@ -756,6 +756,12 @@ class Provenance:
     # 않는다(surface=코어 투영 red line). 항목 = {symbol, rank, title, published_at, tags}.
     # None/부재 = 뉴스 provider 미배선/무참조(구파일 byte-identity 보존 — to_dict 가 None 생략).
     news_digest: list[dict[str, Any]] | None = None
+    # W11-A(2026-09-06): 이 스캔의 **선별 후보**에 붙은 발행처 자기분류 사건유형(SEC Form 8-K Item
+    # 코드 · US 전용). ``news_digest`` 와 같은 자리·같은 성격이다 — 후보별 사실이지만 랭킹·점수에
+    # 들어가지 않는 관측 축이라 행이 아니라 파일 레벨에 산다(가중 0 · 방향 정보 없음: Item 2.02 는
+    # "실적을 냈다"이지 "좋았다"가 아니다). 값 = {rows, note, analysis_unit, decision_weight,
+    # index_generated_at_utc, blank_reason}. None/부재 = 색인 미주입(구파일 byte-identity 보존).
+    sec_8k_event: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -920,6 +926,7 @@ def _parse_provenance(raw: Any) -> Provenance | None:
     market_regime = raw.get("market_regime")
     market_context = raw.get("market_context")
     news_digest = raw.get("news_digest")
+    sec_8k_event = raw.get("sec_8k_event")
     return Provenance(
         run_id=run_id,
         generator=generator,
@@ -928,6 +935,7 @@ def _parse_provenance(raw: Any) -> Provenance | None:
         market_regime=market_regime if isinstance(market_regime, str) else None,
         market_context=market_context if isinstance(market_context, dict) else None,
         news_digest=news_digest if isinstance(news_digest, list) else None,
+        sec_8k_event=sec_8k_event if isinstance(sec_8k_event, dict) else None,
     )
 
 

@@ -1639,3 +1639,157 @@ class TestMarketBreadthWiring:
         payload = json.loads((tmp_path / "US_CLOSE_2026-07-10.json").read_text("utf-8"))
         assert payload["provenance"]["market_context"]["breadth"] is None
         assert summary.breadth_counts == {"sessions": 253, "members": 0}
+
+
+class TestSec8kEventAxis:
+    """W11-A 8-K 사건유형 축 — 생산자(EDGAR FTS 색인) → 스캔 seam → 후보 파일 provenance.
+
+    잠그는 계약 4개:
+      ① 읽는 키를 생산자가 실제로 쓴다(색인 파일을 provider 로 만들어 end-to-end 로 통과)
+      ② look-ahead 락 — 아직 관측 불가한 제출(보수 상한 basis 미도래)은 스캔에 보이지 않는다
+      ③ 가중 0 — 축을 끄고 켠 두 파일의 **후보 행이 바이트 동일**하다(rank/score 무접촉)
+      ④ 사건 0건도 빈 배열이 아니라 **사유 문자열**로 말한다
+    """
+
+    _SESSIONS = 300
+
+    def _universe_rows(self):
+        return _universe(("U0", "NASDAQ", False), ("U1", "NASDAQ", False),
+                         ("D0", "NYSE", False), ("D1", "NYSE", False))
+
+    def _bulk_rows(self):
+        bars = {
+            "U0": _uptrend(self._SESSIONS, start=10.0, step=1.01),
+            "U1": _uptrend(self._SESSIONS, start=11.0, step=1.01),
+            "D0": _uptrend(self._SESSIONS, start=500.0, step=0.995),
+            "D1": _uptrend(self._SESSIONS, start=501.0, step=0.995),
+        }
+        return _bulk(bars)
+
+    @staticmethod
+    def _page(rows):
+        """efts 응답 형상(실 fixture 와 같은 키) — 페이지 1장."""
+        return {
+            "hits": {
+                "total": {"value": len(rows), "relation": "eq"},
+                "hits": [
+                    {"_source": {
+                        "adsh": row["adsh"],
+                        "ciks": [row["cik"]],
+                        "file_date": row["file_date"],
+                        "form": "8-K",
+                        "root_forms": ["8-K"],
+                        "display_names": [f"{row['name']} ({row['ticker']}) (CIK {row['cik']})"],
+                        "items": row["items"],
+                    }}
+                    for row in rows
+                ],
+            }
+        }
+
+    def _build_index(self, state_dir, rows):
+        """provider 로 durable 색인을 실제로 만든다(네트워크 0 · fetch_json 주입)."""
+        from us_trade.observe.providers.us_edgar_fts import (
+            EdgarFtsConfig,
+            load_us_8k_event_index,
+            refresh_us_8k_event_index,
+        )
+
+        by_date: dict[str, list] = {}
+        for row in rows:
+            by_date.setdefault(row["file_date"], []).append(row)
+
+        def fetch(url: str):
+            date_token = url.split("startdt=")[1].split("&")[0]
+            return self._page(by_date.get(date_token, []))
+
+        result = refresh_us_8k_event_index(
+            state_dir, now=_NOW, lookback_days=2,
+            config=EdgarFtsConfig(fetch_json=fetch),
+        )
+        assert result["status"] in {"OK", "PARTIAL"}
+        return load_us_8k_event_index(state_dir)
+
+    def _run(self, tmp_path, *, event_index=None, out="candidates"):
+        return run_us_scan(
+            _config(), now=_NOW, output_dir=tmp_path / out,
+            load_universe=self._universe_rows,
+            fetch_bars=lambda _syms: self._bulk_rows(),
+            calendar=_CAL,
+            load_benchmark=_benchmark(),
+            event_index=event_index,
+        )
+
+    @staticmethod
+    def _payload(tmp_path, out="candidates"):
+        return json.loads(
+            (tmp_path / out / "candidates" / "US_CLOSE_2026-07-10.json").read_text("utf-8")
+            if (tmp_path / out / "candidates").exists()
+            else (tmp_path / out / "US_CLOSE_2026-07-10.json").read_text("utf-8")
+        )
+
+    def test_axis_lands_on_file_level_provenance_end_to_end(self, tmp_path):
+        index = self._build_index(tmp_path / "state", [{
+            "adsh": "0000000123-26-000001", "cik": 123, "file_date": "2026-07-09",
+            "ticker": "U0", "name": "Acme Corp", "items": ["2.02"],
+        }])
+        self._run(tmp_path, event_index=index)
+
+        axis = self._payload(tmp_path)["provenance"]["sec_8k_event"]
+        row = next(r for r in axis["rows"] if r["symbol"] == "U0")
+        assert row["event_types"] == ["2.02"]
+        assert row["event_labels"] and row["risk_levels"]
+        # basis = 보수 상한(제출일 22:00 ET) — 경과시간이 실제보다 짧게 보인다는 사실을 함께 싣는다.
+        assert row["filed_at_basis"] == "FILE_DATE_DISSEMINATION_CLOSE_BOUND"
+        assert row["filed_at_utc"] == "2026-07-10T02:00:00Z"
+        assert axis["decision_weight"] == 0.0 and axis["analysis_unit"] == "SYMBOL_EVENT"
+        assert axis["blank_reason"] is None
+        assert axis["candidates_checked"] > 0
+
+    def test_a_filing_that_is_not_observable_yet_never_reaches_the_scan(self, tmp_path):
+        """오늘(ET) 제출은 보수 상한(오늘 22:00 ET)이 아직 안 지났다 = 관측 불가."""
+        index = self._build_index(tmp_path / "state", [{
+            "adsh": "0000000123-26-000002", "cik": 123, "file_date": "2026-07-10",
+            "ticker": "U0", "name": "Acme Corp", "items": ["1.01"],
+        }])
+        self._run(tmp_path, event_index=index)
+
+        axis = self._payload(tmp_path)["provenance"]["sec_8k_event"]
+        assert axis["rows"] == []
+        assert "관측가능한 8-K 제출이 없다" in axis["blank_reason"]
+
+    def test_candidate_rows_are_byte_identical_with_and_without_the_axis(self, tmp_path):
+        """가중 0 락 — 축이 rank·score·등급·사이징 입력을 한 바이트도 바꾸지 않는다."""
+        index = self._build_index(tmp_path / "state", [{
+            "adsh": "0000000123-26-000001", "cik": 123, "file_date": "2026-07-09",
+            "ticker": "U0", "name": "Acme Corp", "items": ["2.02"],
+        }])
+        wired = self._run(tmp_path, event_index=index, out="wired")
+        plain = self._run(tmp_path, event_index=None, out="plain")
+        assert wired.written == plain.written > 0
+
+        wired_doc = self._payload(tmp_path, "wired")
+        plain_doc = self._payload(tmp_path, "plain")
+        # run_id 는 패스마다 새로 나는 신원값이라 정규화하고 나머지 전량을 바이트 비교한다.
+        def _rows(doc):
+            text = json.dumps(doc["candidates"], ensure_ascii=False, sort_keys=True)
+            return text.replace(doc["provenance"]["run_id"], "RUN")
+
+        assert _rows(wired_doc) == _rows(plain_doc)
+        # 미주입 = 키 자체가 없다(None 을 실어 구 파일과 달라지지 않는다).
+        assert "sec_8k_event" not in plain_doc["provenance"]
+        assert wired_doc["provenance"]["sec_8k_event"]["rows"]
+
+    def test_a_broken_index_leaves_a_reason_and_never_eats_the_candidate_file(self, tmp_path):
+        # 색인 행이 계약 형상을 벗어난 경우(판독기가 int 로 읽는 CIK 가 문자열) — 관측 축의
+        # 사고가 후보 생산을 죽이지 않는다는 fail-soft red line.
+        summary = self._run(tmp_path, event_index={"days": {"2026-07-09": {"rows": [{
+            "symbols": ["U0"], "pit_observable_at_utc": "2026-07-09T00:00:00Z",
+            "cik": "not-an-int", "accession": "x", "event_types": ["2.02"],
+        }]}}})
+
+        payload = self._payload(tmp_path)
+        assert summary.written > 0 and payload["candidates"]
+        axis = payload["provenance"]["sec_8k_event"]
+        assert axis["rows"] == [] and "실패" in axis["blank_reason"]
+        assert summary.drop_reasons["sec_8k_event_unavailable"] == 1

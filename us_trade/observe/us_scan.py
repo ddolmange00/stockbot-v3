@@ -53,10 +53,11 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from trade.shared.contracts.candidate_schema import DataQuality
 from trade.shared.contracts.daily_bar import DailyBar
@@ -657,6 +658,51 @@ def _build_scan_run_evidence(
     )
 
 
+def _build_sec_8k_event_axis(
+    selected: list, event_index: Mapping[str, Any], *, now: datetime,
+) -> dict[str, Any]:
+    """선별 후보 × 8-K 사건 색인 → 파일 레벨 관측 축(가중 0 · 신규 콜 0).
+
+    한 행 = 한 후보의 **가장 최근 관측가능한** 제출이며, ``filed_at_basis`` 가 그 시각의 성질을
+    말한다(``SEC_ACCEPTANCE_EXACT`` = submissions 정본 · ``FILE_DATE_DISSEMINATION_CLOSE_BOUND``
+    = 제출일 22:00 ET 보수 상한 → ``age_hours`` 과소평가). 사건이 없는 후보는 행을 만들지 않고,
+    전원 무사건이면 **사유 문자열**을 남긴다(조용한 빈 배열 금지).
+    """
+    from us_trade.observe.providers.us_edgar_fts import (
+        project_events_for_facts,
+        read_8k_events,
+    )
+
+    rows: list[dict[str, Any]] = []
+    for rank, result in enumerate(selected, start=1):
+        events = read_8k_events("", result.symbol, now=now, payload=event_index)
+        if not events:
+            continue
+        projection = project_events_for_facts(events)
+        projection.pop("note", None)   # 계약 문구는 축 레벨에 한 번만 싣는다(행 반복 금지)
+        projection.pop("analysis_unit", None)
+        projection.pop("decision_weight", None)
+        rows.append({"symbol": result.symbol, "rank": rank, **projection})
+    generated_at = event_index.get("generated_at_utc") if isinstance(event_index, Mapping) else None
+    health = event_index.get("health") if isinstance(event_index, Mapping) else None
+    return {
+        "rows": rows,
+        "candidates_checked": len(selected),
+        "index_generated_at_utc": generated_at if isinstance(generated_at, str) else None,
+        "index_health": health.get("status") if isinstance(health, Mapping) else None,
+        "blank_reason": (
+            None if rows
+            else "선별 후보 중 관측가능한 8-K 제출이 없다(색인 창 밖이거나 발행 자체가 없음)."
+        ),
+        "note": (
+            "발행처 자기분류 사건유형이며 방향 정보가 없다(Item 2.02 = 실적을 냈다이지 "
+            "좋았다가 아니다). 가중 0 — 랭킹·진입·사이징에 들어가지 않는다."
+        ),
+        "analysis_unit": "SYMBOL_EVENT",
+        "decision_weight": 0.0,
+    }
+
+
 def run_us_scan(
     config: UsScanConfig,
     *,
@@ -673,6 +719,7 @@ def run_us_scan(
     breadth_ledger: UsBreadthDailyLedger | None = None,
     load_benchmark: BenchmarkFetch | None = None,
     shortlist_receipt_out: dict[str, dict] | None = None,
+    event_index: Mapping[str, Any] | None = None,
 ) -> UsScanSummary:
     """One full-universe scan pass. Returns the funnel summary; the candidate file is the artifact.
 
@@ -702,7 +749,15 @@ def run_us_scan(
     ``shortlist_receipt_out`` (optional, S11-g) is filled with ``{symbol: shortlist receipt}``
     BEFORE ``load_intraday`` is called, so the caller's minute-fetch closure can stamp WHY each
     symbol got the budget into its own observation ledger (the summary only exists after the pass
-    returns — too late for the per-symbol rows)."""
+    returns — too late for the per-symbol rows).
+
+    ``event_index`` (optional, W11-A) is the already-collected ``us_8k_event_index.v1`` payload
+    (``us_edgar_fts.refresh_us_8k_event_index`` writes it from the worker slot). Passing the
+    PAYLOAD, not a fetcher, is the contract: this pass makes ZERO network calls for it, and the
+    reader drops rows whose ``pit_observable_at_utc`` is still in the future (look-ahead lock).
+    The projection lands on file-level ``provenance.sec_8k_event`` with ``decision_weight = 0.0`` —
+    ranking, scores, sleeve selection and sizing are byte-identical with or without it. Omitted →
+    the key is absent and the candidate file is byte-identical to before."""
     calendar = calendar or UsTradingCalendar()
     summary = UsScanSummary()
     phase = us_phase(now, calendar)
@@ -1133,6 +1188,26 @@ def run_us_scan(
         )
         for r in selected
     ]
+    # ── 8-K 사건유형 축(W11-A) — **선별 후 · 랭킹 무접촉 · 신규 콜 0** ────────────────────
+    # 재료는 워커 슬롯이 이미 모아 둔 durable 색인 payload 다. 판독기가 look-ahead 를 잠그므로
+    # (``pit_observable_at_utc > now`` 행 폐기) 이 자리에서 미래 정보가 새어 들어올 수 없다.
+    # 값은 후보 **행**이 아니라 파일 레벨 provenance 로 간다: 행에 실으면 rank/score 계산 입력과
+    # 시각적으로 같은 층이 되고, 사건유형에는 방향 정보가 없어(Item 2.02 = 실적을 냈다) 그 자체가
+    # edge 로 오독된다. FAIL-SOFT: 색인 손상·형식 이탈이 후보 생산을 막지 않는다.
+    sec_8k_event: dict[str, Any] | None = None
+    if event_index is not None:
+        try:
+            sec_8k_event = _build_sec_8k_event_axis(selected, event_index, now=now)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            summary.drop_reasons["sec_8k_event_unavailable"] += 1
+            logger.warning("us_scan 8-K event axis unavailable (fail-soft): %s", exc)
+            sec_8k_event = {
+                "rows": [],
+                "blank_reason": f"8-K 사건 색인 투영 실패: {type(exc).__name__}",
+                "analysis_unit": "SYMBOL_EVENT",
+                "decision_weight": 0.0,
+            }
+
     pit_cutoff = now.astimezone(UTC).isoformat()
     run_id = new_run_id()
     scan_run_evidence = _build_scan_run_evidence(
@@ -1158,6 +1233,7 @@ def run_us_scan(
         pit_cutoff=pit_cutoff,
         scan_run_evidence=scan_run_evidence,
         market_context=market_context,
+        sec_8k_event=sec_8k_event,
     )
     summary.scan_run_evidence = scan_run_evidence
     summary.written = len(inputs)

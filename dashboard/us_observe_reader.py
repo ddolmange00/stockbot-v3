@@ -49,6 +49,8 @@ def _offline(reason: str | None, error: str | None) -> dict[str, Any]:
         # W4-P0c 시장 내부지표(파일 레벨 ``provenance.market_context``). 파일을 못 읽으면 관측
         # 자체가 없다 — 0 이 아니라 None 으로 남기고 사유는 위 blank_reason/error 가 말한다.
         "market_context": None,
+        # W11-A 8-K 사건유형 축(파일 레벨 ``provenance.sec_8k_event``). 같은 규약 — 부재는 None.
+        "sec_8k_event": None,
         "blank_reason": reason,
         "error": error,
         "expired": False,
@@ -177,6 +179,14 @@ class UsObserveReader:
             # 키가 없는 파일(생산자 미배선·구 파일) = None 이고, 화면은 그 사실을 그대로 말한다.
             "market_context": (
                 prov.get("market_context") if isinstance(prov.get("market_context"), dict) else None
+            ),
+            # W11-A 8-K 사건유형 — 생산자(us_scan → us_candidate_writer)가 **파일 레벨**
+            # provenance 에 각인한 블록을 재계산 없이 통과시킨다. 후보 행 축이 아닌 이유는
+            # market_context 와 같다: 관측 전용(가중 0)이고 방향 정보가 없어 rank/score 층에
+            # 섞이면 안 된다. 키가 없는 파일(슬롯 미가동·구 파일) = None 이고 화면이 그 사실을
+            # 그대로 말한다(빈 배열로 위장하지 않는다).
+            "sec_8k_event": (
+                prov.get("sec_8k_event") if isinstance(prov.get("sec_8k_event"), dict) else None
             ),
             "blank_reason": (
                 f"최신 US 후보가 {parsed.expires_at}에 만료됨 — 자동 스캔 갱신 대기."

@@ -704,3 +704,267 @@ def test_runner_watchdog_badge_says_the_server_is_old_when_the_section_is_absent
 
     loading = _render(tmp_path, decls, case, prelude="var _OPS=null;\n")
     assert loading.split("|", 1)[1] == "운영 상태를 불러오는 중입니다."
+
+
+# --------------------------------------------------------------------------- #
+# ⑩ 미장 8-K 사건유형 축 (W11-A · /api/us/scan → provenance.sec_8k_event)
+#    생산자 = us_scan._build_sec_8k_event_axis(us_edgar_fts 판독기 투영)
+# --------------------------------------------------------------------------- #
+_US_8K_INDEX_ROW = {
+    "adsh": "0000320193-26-000041", "cik": 320193, "file_date": "2026-09-03",
+    "ticker": "AAPL", "items": ["2.02"],
+}
+
+
+def _us_8k_axis(tmp_path: Path) -> dict:
+    """색인 생산자(EDGAR FTS) → 판독기 → 스캔 투영까지 **실제 코드**로 만든 축."""
+    from us_trade.observe.providers.us_edgar_fts import (
+        EdgarFtsConfig,
+        load_us_8k_event_index,
+        refresh_us_8k_event_index,
+    )
+    from us_trade.observe.us_scan import _build_sec_8k_event_axis
+
+    now = datetime(2026, 9, 4, 21, 0, tzinfo=UTC)
+
+    def fetch(url: str):
+        rows = [_US_8K_INDEX_ROW] if "startdt=2026-09-03" in url else []
+        return {"hits": {"total": {"value": len(rows), "relation": "eq"}, "hits": [
+            {"_source": {
+                "adsh": row["adsh"], "ciks": [row["cik"]], "file_date": row["file_date"],
+                "form": "8-K", "root_forms": ["8-K"], "items": row["items"],
+                "display_names": [f"Apple Inc. ({row['ticker']}) (CIK {row['cik']})"],
+            }} for row in rows
+        ]}}
+
+    refresh_us_8k_event_index(
+        tmp_path / "us_state", now=now, lookback_days=2,
+        config=EdgarFtsConfig(fetch_json=fetch),
+    )
+    selected = [type("_R", (), {"symbol": "AAPL"})(), type("_R", (), {"symbol": "MSFT"})()]
+    return _build_sec_8k_event_axis(
+        selected, load_us_8k_event_index(tmp_path / "us_state"), now=now
+    )
+
+
+def _us_scan_state_with_8k(tmp_path: Path, axis: dict | None) -> dict:
+    from trade.shared.contracts.candidate_schema import DataQuality
+
+    from dashboard.us_observe_reader import UsObserveReader
+    from us_trade.observe.us_candidate_writer import write_us_candidate_file
+
+    out = tmp_path / "candidates"
+    out.mkdir(parents=True, exist_ok=True)
+    write_us_candidate_file(
+        [], output_dir=out, trading_date="2026-09-04", scan_mode="CLOSE",
+        data_quality=DataQuality(status="OK", provider="yfinance", stale_symbols=()),
+        sec_8k_event=axis,
+    )
+    return UsObserveReader(out).state(now=datetime(2026, 9, 4, 21, 0, tzinfo=UTC))
+
+
+def test_us_8k_axis_payload_reaches_the_scan_route_shape(tmp_path) -> None:
+    """위젯이 읽는 키(rows[].event_types·filed_at_utc·filed_at_basis)를 생산자가 실제로 쓴다."""
+    axis = _us_8k_axis(tmp_path)
+    state = _us_scan_state_with_8k(tmp_path, axis)
+
+    row = state["sec_8k_event"]["rows"][0]
+    assert row["symbol"] == "AAPL" and row["event_types"] == ["2.02"]
+    assert row["filed_at_basis"] == "FILE_DATE_DISSEMINATION_CLOSE_BOUND"
+    assert row["filed_at_utc"] == "2026-09-04T02:00:00Z"
+    assert state["sec_8k_event"]["decision_weight"] == 0.0
+    assert state["sec_8k_event"]["candidates_checked"] == 2
+
+
+def test_us_8k_cell_renders_items_and_stamp_in_node_vm(tmp_path) -> None:
+    state = _us_scan_state_with_8k(tmp_path, _us_8k_axis(tmp_path))
+    html = _render(
+        tmp_path,
+        [_fn("us8kBySymbol"), _var("US_8K_BASIS_KO"), _fn("us8kCellHtml"),
+         _fn("us8kAxisNoteHtml")],
+        "var m=us8kBySymbol(_US_SCAN);"
+        "process.stdout.write(us8kCellHtml(m['AAPL'])+us8kCellHtml(m['MSFT'])+"
+        "us8kAxisNoteHtml(_US_SCAN));",
+        prelude=f"var _US_SCAN={json.dumps(state, ensure_ascii=False)};\n",
+    )
+
+    assert "2.02" in html and "2026-09-04 02:00" in html
+    assert "제출일 22:00 ET 상한" in html          # basis 성질을 화면이 말한다
+    assert "8-K 사건 1건 / 후보 2" in html
+    assert "가중 0" in html
+    assert html.count("<td class=\"l\">—</td>") == 1   # 사건 없는 후보는 빈 칸이 정직한 표기
+
+
+def test_us_8k_cell_reads_the_producer_keys_not_a_fallback(tmp_path) -> None:
+    """뮤테이션 — 생산자 키 이름을 바꾸면 값이 화면에서 **사라진다**(다른 키 주워오기 0)."""
+    state = _us_scan_state_with_8k(tmp_path, _us_8k_axis(tmp_path))
+    mutated = _renamed(state, ("sec_8k_event", "rows", 0), "event_types", "event_codes")
+    html = _render(
+        tmp_path,
+        [_fn("us8kBySymbol"), _var("US_8K_BASIS_KO"), _fn("us8kCellHtml")],
+        "process.stdout.write(us8kCellHtml(us8kBySymbol(_US_SCAN)['AAPL']));",
+        prelude=f"var _US_SCAN={json.dumps(mutated, ensure_ascii=False)};\n",
+    )
+
+    assert "2.02" not in html and "항목 미각인" in html
+
+
+def test_us_8k_note_distinguishes_a_missing_slot_from_zero_events(tmp_path) -> None:
+    """"수집 슬롯 미가동"과 "사건 0건"은 다른 문장이다(빈 배열로 위장 금지)."""
+    absent = _us_scan_state_with_8k(tmp_path, None)
+    html_absent = _render(
+        tmp_path, [_fn("us8kAxisNoteHtml")],
+        "process.stdout.write(us8kAxisNoteHtml(_US_SCAN));",
+        prelude=f"var _US_SCAN={json.dumps(absent, ensure_ascii=False)};\n",
+    )
+    assert "수집 슬롯(us_8k_event_index) 미가동" in html_absent
+
+    empty = {"sec_8k_event": {
+        "rows": [], "candidates_checked": 21, "index_generated_at_utc": "2026-09-04T13:00:00Z",
+        "index_health": "OK", "decision_weight": 0.0,
+        "blank_reason": "선별 후보 중 관측가능한 8-K 제출이 없다(색인 창 밖이거나 발행 자체가 없음).",
+        "note": "가중 0",
+    }}
+    html_empty = _render(
+        tmp_path, [_fn("us8kAxisNoteHtml")],
+        "process.stdout.write(us8kAxisNoteHtml(_US_SCAN));",
+        prelude=f"var _US_SCAN={json.dumps(empty, ensure_ascii=False)};\n",
+    )
+    assert "관측가능한 8-K 제출이 없다" in html_empty and "8-K 사건 0건 / 후보 21" in html_empty
+
+
+# --------------------------------------------------------------------------- #
+# ⑪ 해외(비-US) 발표 일정 (W11-A · surface macro_release_analysis.foreign_upcoming)
+# --------------------------------------------------------------------------- #
+def test_foreign_macro_schedule_renders_country_rows_and_the_no_number_note(tmp_path) -> None:
+    analysis = {
+        "foreign_upcoming": [
+            {"country": "EUR", "title_raw": "German Prelim CPI m/m",
+             "scheduled_at_utc": "2026-09-11T06:00:00+00:00", "importance_raw": "High",
+             "previous_raw": "0.1%"},
+            {"country": "JPY", "title_raw": "BOJ Policy Rate",
+             "scheduled_at_utc": "2026-09-12T03:00:00+00:00", "importance_raw": "High"},
+        ],
+        "foreign_countries": {"EUR": 1, "JPY": 1},
+        "foreign_note": "비-US 일정은 제목 원문·중요도만 보존합니다(추적 kind·예상 숫자 없음).",
+    }
+    html = _render(
+        tmp_path, [_fn("macroForeignScheduleHtml")],
+        f"process.stdout.write(macroForeignScheduleHtml({json.dumps(analysis, ensure_ascii=False)}));",
+    )
+
+    assert "German Prelim CPI m/m" in html and "BOJ Policy Rate" in html
+    assert "EUR 1" in html and "JPY 1" in html
+    assert "2026-09-11 06:00" in html
+    assert "예상 숫자 없음" in html
+
+    # 축이 비면 아무 것도 그리지 않는다(빈 표 껍데기로 "해외 일정 없음"을 위장하지 않는다).
+    empty = _render(
+        tmp_path, [_fn("macroForeignScheduleHtml")],
+        "process.stdout.write(macroForeignScheduleHtml({foreign_upcoming:[]}));",
+    )
+    assert empty == ""
+
+
+# --------------------------------------------------------------------------- #
+# ⑫ 섹터 소속 2차 관측 (W11-A · /api/us/sector_etf_holdings → usSectorEtfCard)
+# --------------------------------------------------------------------------- #
+def _sector_etf_route_state(tmp_path: Path, payload: dict | None) -> dict:
+    """생산자(SPDR provider 계약 payload) → 라우트 투영 실경로."""
+    from fastapi.testclient import TestClient
+    from trade.shared.utils.atomic_json import write_json
+
+    from dashboard.app import create_app
+
+    us_state = tmp_path / "us_state"
+    us_state.mkdir(parents=True, exist_ok=True)
+    if payload is not None:
+        write_json(us_state / "us_sector_etf_holdings.json", payload)
+    state_dir = tmp_path / "state"
+    log_dir = tmp_path / "logs"
+    for path in (state_dir, log_dir):
+        path.mkdir(parents=True, exist_ok=True)
+    client = TestClient(create_app(
+        state_dir, log_dir,
+        surface_snapshot_path=tmp_path / "observe" / "surface_snapshot.json",
+        us_state_dir=us_state,
+    ))
+    return client.get("/api/us/sector_etf_holdings").json()
+
+
+def _spdr_payload() -> dict:
+    """provider ``refresh_us_sector_etf_holdings`` 가 쓰는 형상 그대로(키 이름이 계약)."""
+    return {
+        "schema": "us_sector_etf_holdings.v1",
+        "utc_date": "2026-09-05",
+        "generated_at_utc": "2026-09-05T13:00:00Z",
+        "license": {"status": "PUBLISHER_TERMS_UNVERIFIED", "note": "발행처 약관 미확인"},
+        "analysis_unit": "DAY_LEVEL",
+        "decision_weight": 0.0,
+        "role": "OBSERVATION_ONLY_NOT_SECTOR_SSOT",
+        "funds": [{"fund_ticker": "XLK", "fund_name": "Technology Select Sector SPDR",
+                   "as_of": "2026-09-04", "holding_count": 73, "holdings": []}],
+        "comparison": {
+            "per_fund": [{
+                "fund_ticker": "XLK", "fund_name": "Technology Select Sector SPDR",
+                "as_of": "2026-09-04", "holdings": 73, "labeled": 73, "unlabeled": 0,
+                "modal_sector": "Technology", "modal_count": 56, "disagree": 17,
+                "label_counts": {"Technology": 56, "Consumer Discretionary": 17},
+            }],
+            "fund_count": 1, "symbol_count": 73, "labeled_total": 73, "unlabeled_total": 0,
+            "disagree_total": 17, "multi_fund_symbols": [],
+            "basis": "NASDAQ 라벨의 펀드별 최빈값 대비 이탈 수. 손수 만든 분류 대응표를 쓰지 않는다.",
+        },
+        "health": {"status": "OK", "source_errors": [], "empty_sources": [], "fund_count": 1},
+    }
+
+
+def test_sector_etf_card_renders_the_disagreement_count_in_node_vm(tmp_path) -> None:
+    state = _sector_etf_route_state(tmp_path, _spdr_payload())
+    html = _render(
+        tmp_path, [_fn("usSectorEtfCard")],
+        "process.stdout.write(usSectorEtfCard());",
+        prelude=f"var _US_SECTOR_ETF={json.dumps(state, ensure_ascii=False)};\n",
+    )
+
+    assert "XLK" in html and "Technology" in html
+    assert "불일치 합계 17" in html and "라벨 73" in html
+    assert "OBSERVATION_ONLY_NOT_SECTOR_SSOT" in html   # 소속 SSOT 가 아니라는 사실을 화면이 말한다
+    assert "가중 0.0" in html
+    assert "약관 미확인" in html
+
+
+def test_sector_etf_card_reads_the_producer_key_not_a_fallback(tmp_path) -> None:
+    state = _sector_etf_route_state(tmp_path, _spdr_payload())
+    mutated = _renamed(state, ("disagreements", 0), "disagree", "mismatch_count")
+    html = _render(
+        tmp_path, [_fn("usSectorEtfCard")],
+        "process.stdout.write(usSectorEtfCard());",
+        prelude=f"var _US_SECTOR_ETF={json.dumps(mutated, ensure_ascii=False)};\n",
+    )
+
+    # 표의 불일치 칸이 '—' 로 비어야 한다(다른 키에서 조용히 주워 오지 않는다).
+    assert "<td class=\"num\">—</td>" in html
+
+
+def test_sector_etf_card_says_why_when_the_comparison_is_absent(tmp_path) -> None:
+    payload = _spdr_payload()
+    payload["comparison"] = {
+        "status": "NOT_COMPUTED",
+        "blank_reason": "비교 대상 섹터 맵이 주어지지 않았다(호출자 미주입).",
+    }
+    state = _sector_etf_route_state(tmp_path, payload)
+    html = _render(
+        tmp_path, [_fn("usSectorEtfCard")],
+        "process.stdout.write(usSectorEtfCard());",
+        prelude=f"var _US_SECTOR_ETF={json.dumps(state, ensure_ascii=False)};\n",
+    )
+    assert "비교 대상 섹터 맵" in html
+
+    missing = _sector_etf_route_state(tmp_path / "empty", None)
+    html_missing = _render(
+        tmp_path, [_fn("usSectorEtfCard")],
+        "process.stdout.write(usSectorEtfCard());",
+        prelude=f"var _US_SECTOR_ETF={json.dumps(missing, ensure_ascii=False)};\n",
+    )
+    assert "us_sector_etf_holdings" in html_missing

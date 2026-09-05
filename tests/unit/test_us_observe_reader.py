@@ -260,3 +260,53 @@ def test_offline_state_still_carries_the_market_context_slot(tmp_path) -> None:
 
     assert state["available"] is False
     assert "market_context" in state and state["market_context"] is None
+
+
+# ── W11-A 8-K 사건유형 축 통과 ──────────────────────────────────────────────
+# market_context 와 같은 자리·같은 규약(파일 레벨 provenance · 관측 전용 · 가중 0).
+
+_US_8K_EVENT = {
+    "rows": [{
+        "symbol": "AAPL", "rank": 3, "status": "OK",
+        "event_types": ["2.02"], "event_labels": ["실적·재무 결과 발표"],
+        "risk_levels": ["HIGH"], "age_hours": 14.5,
+        "filed_at_utc": "2026-09-04T02:00:00Z",
+        "filed_at_basis": "FILE_DATE_DISSEMINATION_CLOSE_BOUND",
+        "event_count": 1,
+    }],
+    "candidates_checked": 21,
+    "index_generated_at_utc": "2026-09-04T13:00:00Z",
+    "index_health": "OK",
+    "blank_reason": None,
+    "note": "가중 0 — 랭킹·진입·사이징에 들어가지 않는다.",
+    "analysis_unit": "SYMBOL_EVENT",
+    "decision_weight": 0.0,
+}
+
+
+def test_reader_passes_the_file_level_8k_event_axis_through_untouched(tmp_path) -> None:
+    write_us_candidate_file(
+        [], output_dir=tmp_path, trading_date="2026-09-04", scan_mode="PREMARKET",
+        data_quality=_OK, sec_8k_event=_US_8K_EVENT,
+    )
+    state = UsObserveReader(tmp_path).state(now=datetime(2026, 9, 4, 13, 0, tzinfo=UTC))
+
+    assert state["sec_8k_event"] == _US_8K_EVENT
+    assert state["sec_8k_event"]["rows"][0]["filed_at_basis"] == (
+        "FILE_DATE_DISSEMINATION_CLOSE_BOUND"
+    )
+
+
+def test_reader_reports_a_missing_8k_axis_as_none_not_an_empty_list(tmp_path) -> None:
+    """"수집 슬롯이 안 돌았다"와 "사건이 0건이다"는 화면에서 다른 문장이어야 한다."""
+    write_us_candidate_file(
+        [], output_dir=tmp_path, trading_date="2026-09-04", scan_mode="PREMARKET", data_quality=_OK,
+    )
+    state = UsObserveReader(tmp_path).state(now=datetime(2026, 9, 4, 13, 0, tzinfo=UTC))
+
+    assert "sec_8k_event" in state and state["sec_8k_event"] is None
+
+    offline = UsObserveReader(tmp_path / "nope").state(
+        now=datetime(2026, 9, 4, 13, 0, tzinfo=UTC)
+    )
+    assert "sec_8k_event" in offline and offline["sec_8k_event"] is None

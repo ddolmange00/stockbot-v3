@@ -548,19 +548,38 @@ class TestFactsProjection:
         assert "방향 정보가 없다" in projection["note"]
 
 
-class TestNoConsumerWiring:
-    """이번 슬라이스는 생산자·판독기까지다 — 후보 파일 rank/score 경로를 건드리지 않는다."""
+class TestConsumerWiringBoundary:
+    """W11-A 로 소비자가 배선됐다(스캔 seam + 워커 슬롯). 남는 경계는 **누가 이 축을 만지느냐**다.
 
-    @pytest.mark.parametrize(
-        "module_path",
-        [
-            "us_trade/observe/us_scan.py",
-            "us_trade/observe/us_candidate_writer.py",
-            "us_trade/infra/us_scan_runner.py",
-        ],
-    )
-    def test_scan_and_candidate_path_do_not_import_the_provider(
-        self, module_path: str
-    ) -> None:
-        source = Path(module_path).read_text(encoding="utf-8")
-        assert "us_edgar_fts" not in source
+    후보 writer 는 provider 를 몰라야 한다 — 값을 계약 dict 로 받아 그대로 스탬프할 뿐이고,
+    사건유형 어휘·PIT 판정은 provider 가 단독 소유한다(계산 이원화 0).
+    랭킹 무접촉(가중 0)의 실증은 ``tests/unit/test_us_scan.py::TestSec8kEventAxis::
+    test_candidate_rows_are_byte_identical_with_and_without_the_axis`` 가 잠근다.
+    """
+
+    def test_candidate_writer_does_not_import_the_provider(self) -> None:
+        source = Path("us_trade/observe/us_candidate_writer.py").read_text(encoding="utf-8")
+        assert "from us_trade.observe.providers.us_edgar_fts" not in source
+        assert "import us_edgar_fts" not in source
+
+    def test_scan_reads_the_index_as_an_injected_payload_not_a_fetcher(self) -> None:
+        """스캔은 색인을 **주입받은 payload** 로만 읽는다 = 스캔 패스의 신규 네트워크 콜 0."""
+        source = Path("us_trade/observe/us_scan.py").read_text(encoding="utf-8")
+        assert "event_index: Mapping[str, Any] | None = None" in source
+        assert "refresh_us_8k_event_index(" not in source   # 수집 호출은 워커 슬롯 소관
+
+    def test_scan_runner_injects_the_durable_index_without_collecting(self) -> None:
+        """러너는 색인을 **디스크에서 읽어 주입만** 한다(스캔 패스의 신규 8-K 콜 0).
+
+        구성 확인은 소스 수준이다 — ``main()`` 은 env·락·유니버스가 필요해 이 단위에서 못 돈다.
+        실행 경로의 값 계약은 ``TestSec8kEventAxis``(스캔) + ``test_free_source_worker_slots``
+        (수집 슬롯) 가 각각 실 파일로 잠근다.
+        """
+        source = Path("us_trade/infra/us_scan_runner.py").read_text(encoding="utf-8")
+        assert "event_index=load_us_8k_event_index(state_root)" in source
+        assert "refresh_us_8k_event_index" not in source
+
+    def test_worker_slot_owns_the_collection(self) -> None:
+        source = Path("scripts/ops/stock_analysis_worker.py").read_text(encoding="utf-8")
+        assert "refresh_us_8k_event_index(" in source
+        assert "def _run_us_8k_event_index_once(" in source

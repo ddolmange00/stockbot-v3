@@ -4591,6 +4591,9 @@ def _benchmark_race_live(
 # ⚠️ 키가 없을 때의 NOT_CONFIGURED 섹션은 **TTL 캐시에 넣지 않는다**: env 에 키가 영속된 뒤
 # 6시간 동안 "미설정"이 굳어버리면 대표님이 키를 넣고도 빈 화면을 보게 된다(네트워크 0이라 재판정
 # 비용도 없다).
+#: 비-US 발표 일정 투영 상한(45일 창).  실측 주간 export 는 9통화 114행이라 창 전체로도
+#: 수백 행 규모다 — 스냅샷 크기(S13 다이어트)와 화면 가독을 위해 시간순 앞에서 자른다.
+_MACRO_FOREIGN_UPCOMING_LIMIT = 40
 _MACRO_KR_TTL_SEC = 21600.0     # 6h
 _macro_kr_cache: dict[str, Any] = {"at_mono": None, "section": None}
 _macro_kr_provider: Any = None
@@ -5215,15 +5218,20 @@ def _read_macro_release_analysis(
     # ── 다음 발표(upcoming) — 같은 원장의 미래 일정 행을 예상(설문/모델)과 함께 투영한다.
     # 과거 해석과 분리된 별도 목록이다(발표 해석 rows 에 미래 일정을 섞으면 UNOBSERVED 로 오염).
     upcoming: list[dict[str, Any]] = []
+    foreign_upcoming: list[dict[str, Any]] = []
     try:
-        future_events = [
-            event for event in MacroReleaseStore(path).latest(
-                cutoff.isoformat(), (cutoff + timedelta(days=45)).isoformat()
-            )
-            if str(event.get("country") or "US").upper() == "US"
-        ]
+        all_future = list(MacroReleaseStore(path).latest(
+            cutoff.isoformat(), (cutoff + timedelta(days=45)).isoformat()
+        ))
     except (OSError, ValueError, TypeError):
-        future_events = []
+        all_future = []
+    # country 없는 구 행은 US(폴백 = 현행 동작 보존).  W11-A 로 원장에 비-US 보조 행(EUR/JPY/CNY)
+    # 이 들어오므로 **버리지 않고 국가별로 갈라서** 낸다 — 미장 카드에 국가 표기 없이 섞이면
+    # 화면이 거짓말을 하고, 조용히 버리면 owner 가 수집한 사실이 사라진다(§3-O⑤).
+    future_events = [
+        event for event in all_future
+        if str(event.get("country") or "US").upper() == "US"
+    ]
     for event in future_events:
         if not isinstance(event, dict) or event.get("actual") is not None:
             continue
@@ -5252,6 +5260,36 @@ def _read_macro_release_analysis(
             "source_url": event.get("source_url"),
         })
     upcoming.sort(key=lambda row: str(row.get("scheduled_at_utc") or ""))
+    for event in all_future:
+        if not isinstance(event, dict):
+            continue
+        country = str(event.get("country") or "US").upper()
+        # 제외 2종: US/USD 는 위 upcoming 축이, ``KR``(W4-P0b mods.go.kr 발표 캘린더)은 전용 카드
+        # (kr_macro_calendar)가 이미 소유한다 — 실으면 같은 일정이 두 카드에 두 번 뜬다.
+        # ``KRW``(보조 캘린더의 원화 행 · 실측 0건)는 그 전용 카드의 소스가 아니므로 **여기 남긴다**
+        # (버리면 수집한 사실이 화면에서 사라진다 — country 칸이 KRW 라고 말한다).
+        if country in {"US", "USD", "KR"} or event.get("actual") is not None:
+            continue
+        scheduled = str(event.get("scheduled_at_utc") or "")
+        if not scheduled:
+            continue
+        # 비-US 행은 숫자 컨센서스를 갖지 않는다(생산자가 승격을 막는다) — 원문 문자열만 낸다.
+        foreign_upcoming.append({
+            "event_id": event.get("event_id"),
+            "country": country,
+            "kind": event.get("kind"),
+            "title_raw": event.get("title_raw"),
+            "scheduled_at_utc": scheduled,
+            "importance_raw": event.get("importance_raw"),
+            "previous_raw": event.get("previous_raw"),
+            "schedule_source": event.get("schedule_source"),
+        })
+    foreign_upcoming.sort(key=lambda row: str(row.get("scheduled_at_utc") or ""))
+    foreign_upcoming = foreign_upcoming[:_MACRO_FOREIGN_UPCOMING_LIMIT]
+    foreign_countries: dict[str, int] = {}
+    for row in foreign_upcoming:
+        code = str(row.get("country") or "")
+        foreign_countries[code] = foreign_countries.get(code, 0) + 1
     # ── 반응 이력 요약(시장변동예측 재료) — **자기 PIT 관측**(+30분 확인창)의 kind별 축 분포.
     # 예측 수치를 만들지 않는다: 관측된 표본의 중앙값·범위·n 만 낸다(소표본은 n 이 말한다).
     reaction_history: dict[str, dict[str, Any]] = {}
@@ -5290,6 +5328,14 @@ def _read_macro_release_analysis(
         ) or None,
         "rows": rows,
         "upcoming": upcoming,
+        # 비-US 일정(보조 캘린더 다통화 보존분) — **별 축**이다.  해석 rows·US upcoming 과 절대
+        # 섞지 않는다: kind 는 제목 슬러그이고 예상 숫자가 없어 서프라이즈 축으로 읽으면 안 된다.
+        "foreign_upcoming": foreign_upcoming,
+        "foreign_countries": foreign_countries,
+        "foreign_note": (
+            "비-US 일정은 제목 원문·중요도만 보존합니다(추적 kind·예상 숫자 없음). 미국 "
+            "서프라이즈·이벤트 게이트 계산에는 들어가지 않습니다."
+        ),
         "reaction_history": reaction_history,
         "reaction_history_basis": "관측된 발표의 +30분 확인창 % 변화 — 예측이 아니라 표본 분포",
         "observed_count": observed_count,

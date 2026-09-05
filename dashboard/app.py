@@ -1248,6 +1248,89 @@ def create_app(
             for key, value in payload.items()
         })
 
+    @app.get("/api/us/sector_etf_holdings")
+    def us_sector_etf_holdings_state() -> JSONResponse:
+        """W11-A 섹터 ETF 보유종목 관측 — ``data/us/state/us_sector_etf_holdings.json`` 직독.
+
+        생산자 = 분석 워커의 ``_run_us_sector_etf_holdings_once`` 슬롯(SPDR 11펀드 · 하루 1회).
+        이 라우트는 **관측치와 불일치 계량만** 투영한다(재계산 0 · 네트워크 0). 섹터 소속 판정의
+        SSOT 는 여전히 NASDAQ 스크리너이며, 여기 값으로 소속을 바꾸지 않는다(``decision_weight``
+        0 · ``role`` 이 그 사실을 싣는다). 보유종목 전량은 원장 파일이 계속 소유하고 화면에는
+        펀드별 요약·불일치 목록만 낸다(스냅샷 비대화 방지). 파일 부재(슬롯 미가동·약관 OFF)와
+        손상은 각각 다른 ``status``·사유로 나간다(빈 카드 위장 금지)."""
+        from trade.shared.paths import us_sector_etf_holdings_path
+
+        path = us_sector_etf_holdings_path(resolved_us_state_dir)
+        if not path.exists():
+            return JSONResponse({
+                "status": "MISSING",
+                "blank_reason": (
+                    "섹터 ETF 보유종목 관측이 없습니다 — 수집 슬롯(us_sector_etf_holdings) "
+                    "미가동이거나 발행처 약관 확인 전(기본 OFF)입니다."
+                ),
+                "funds": [], "disagreements": [], "as_of": None,
+            })
+        try:
+            payload = read_json_or_none(path)
+        except (OSError, ValueError):
+            payload = None
+        if not isinstance(payload, dict) or payload.get("schema") != "us_sector_etf_holdings.v1":
+            return JSONResponse({
+                "status": "BROKEN",
+                "blank_reason": "섹터 ETF 보유종목 관측 파일을 계약으로 읽을 수 없습니다.",
+                "funds": [], "disagreements": [], "as_of": None,
+            })
+        comparison = payload.get("comparison")
+        comparison = comparison if isinstance(comparison, dict) else {}
+        per_fund = comparison.get("per_fund")
+        per_fund = per_fund if isinstance(per_fund, list) else []
+        funds = [
+            {
+                "fund_ticker": fund.get("fund_ticker"),
+                "fund_name": fund.get("fund_name"),
+                "as_of": fund.get("as_of"),
+                # 보유 **목록**은 원장이 소유한다 — 화면에는 건수만(스냅샷·응답 비대화 방지).
+                "holding_count": fund.get("holding_count"),
+            }
+            for fund in (payload.get("funds") or [])
+            if isinstance(fund, dict)
+        ]
+        return JSONResponse({
+            "status": str((payload.get("health") or {}).get("status") or "OK"),
+            "as_of": payload.get("generated_at_utc"),
+            "utc_date": payload.get("utc_date"),
+            "source": payload.get("source"),
+            "attribution": payload.get("attribution"),
+            "license": payload.get("license"),
+            "role": payload.get("role"),
+            "decision_weight": payload.get("decision_weight"),
+            "funds": funds,
+            # 불일치 계량 = 펀드별 최빈 NASDAQ 라벨 대비 이탈 수(손수 만든 대응표 없음).
+            "disagreements": [
+                {
+                    "fund_ticker": row.get("fund_ticker"),
+                    "modal_sector": row.get("modal_sector"),
+                    "holdings": row.get("holdings"),
+                    "labeled": row.get("labeled"),
+                    "unlabeled": row.get("unlabeled"),
+                    "disagree": row.get("disagree"),
+                    "label_counts": row.get("label_counts"),
+                }
+                for row in per_fund
+            ],
+            "disagree_total": comparison.get("disagree_total"),
+            "labeled_total": comparison.get("labeled_total"),
+            "unlabeled_total": comparison.get("unlabeled_total"),
+            "multi_fund_symbols": comparison.get("multi_fund_symbols"),
+            "comparison_basis": comparison.get("basis"),
+            "comparison_status": comparison.get("status"),
+            "blank_reason": (
+                comparison.get("blank_reason")
+                if not per_fund else None
+            ),
+            "health": payload.get("health"),
+        })
+
     @app.get("/api/us/screen")
     def us_screen_state() -> JSONResponse:
         """US-1 미장 횡단면 펀더멘털 스크린 — 최신 등재일 상위 N + 축별 분해 + forward 등록 상태.

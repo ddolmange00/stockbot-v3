@@ -585,6 +585,79 @@ def test_macro_rows_for_brief_separates_unknown_from_verified_empty(tmp_path) ->
     assert subject._brief_macro_rows(None, tmp_path) is None
 
 
+def _macro_config(monkeypatch, subject, settings: Settings, state_dir):
+    """``refresh_official_macro`` 가 provider 에 실제로 넘긴 ``MacroSourceConfig`` 를 잡아낸다.
+
+    ``state_dir`` 은 반드시 tmp_path 다 — PIT 원장(sqlite)이 저장소 루트에 생기면 안 된다.
+    """
+    seen: list = []
+
+    def _collect(now, config):
+        seen.append(config)
+        return [], []
+
+    monkeypatch.setattr(subject, "collect_macro_releases", _collect)
+    subject.refresh_official_macro(
+        settings, state_dir, now=datetime(2026, 9, 6, tzinfo=UTC)
+    )
+    assert len(seen) == 1
+    return seen[0]
+
+
+def test_official_macro_turns_on_bea_release_times_and_multi_currency(
+    monkeypatch, tmp_path,
+) -> None:
+    """W11-A: BEA 발표 시각 ON(owner 승인 · 보수화) + 보조 캘린더 다통화 보존.
+
+    BEA 행은 ``quality=OFFICIAL_SCHEDULE`` 이라 ``read_us_event_soon`` 이 GDP/PCE 날을 이벤트일로
+    판정한다 = US 신규 진입 보류·KR 피라미딩 ADD 거부(보수 방향의 **거래 동작 변경**).
+    """
+    subject = _subject()
+    monkeypatch.setattr(subject.MacroReleaseStore, "capture", lambda self, rows, receipts: None)
+
+    config = _macro_config(monkeypatch, subject, Settings({}, "test"), tmp_path)
+    assert config.include_bea_schedule is True
+    assert {"EUR", "JPY", "CNY", "KRW"} <= set(config.supplemental_countries)
+    assert {"US", "USD"} <= set(config.supplemental_countries)
+
+    # 비상 스위치: env 로 되돌릴 수 있다(플래그가 실제로 읽히는지 = 뮤테이션 확인).
+    off = _macro_config(
+        monkeypatch, subject,
+        Settings({"PUBLIC_MACRO_BEA_SCHEDULE_ENABLED": "false"}, "test"),
+        tmp_path,
+    )
+    assert off.include_bea_schedule is False
+
+
+def test_brief_rows_drop_foreign_calendar_before_the_us_event_gate(tmp_path) -> None:
+    """원장은 다통화를 보존하지만 미장 브리핑 캘린더는 US 축만 받는다(같은 커밋의 짝 가드).
+
+    필터가 없으면 유로존·일본 행이 국가 표기 없이 미장 캘린더 카드에 섞인다.
+    """
+    subject = _subject()
+    rows = [
+        {"event_id": "US:BLS:CPI:2026-09-10", "kind": "CPI", "country": "US"},
+        {"event_id": "USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-09-11",
+         "kind": "PPI", "country": "USD"},
+        {"event_id": "EUR:FAIRECONOMY_WEEKLY_EXPORT:GERMAN_PRELIM_CPI_M_M:2026-09-11",
+         "kind": "GERMAN_PRELIM_CPI_M_M", "country": "EUR"},
+        {"event_id": "JPY:FAIRECONOMY_WEEKLY_EXPORT:BOJ:2026-09-12",
+         "kind": "BOJ_POLICY_RATE", "country": "JPY"},
+        # country 키가 없는 구 행(US 축 생산자)은 계속 US 로 본다 — 게이트가 조용히 꺼지지 않는다.
+        {"event_id": "US:POLYMARKET:CPI:2026-09-10", "kind": "CPI"},
+    ]
+
+    kept = subject._brief_macro_rows({"status": "OK", "rows": rows}, tmp_path)
+
+    assert [row["event_id"] for row in kept] == [
+        "US:BLS:CPI:2026-09-10",
+        "USD:FAIRECONOMY_WEEKLY_EXPORT:PPI:2026-09-11",
+        "US:POLYMARKET:CPI:2026-09-10",
+    ]
+    # 원본 dict 그대로 내려간다(투영 계약 무변경 — country 키를 새로 붙이지 않는다).
+    assert kept[2] is rows[4]
+
+
 def test_redacted_error_masks_every_credential_query_parameter() -> None:
     """httpx 예외 메시지는 요청 URL 을 그대로 싣는다 — 쿼리 파라미터 이름 전부를 덮어야 한다."""
     subject = _subject()

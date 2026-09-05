@@ -3188,6 +3188,112 @@ class TestSectorRsRoute:
         assert sec["sectors"][0]["sector"] == "반도체" and sec["sectors"][0]["is_leading"]
 
 
+class TestUsSectorEtfHoldingsRoute:
+    """W11-A ``/api/us/sector_etf_holdings`` — 워커 슬롯 산출물의 read-only 투영.
+
+    이 라우트는 **소속 판정이 아니라 2차 관측**이다: 섹터 RS·섹터 캡은 계속 NASDAQ 스크리너를
+    쓰고, 여기서 나오는 것은 불일치 계량뿐이다(가중 0). 부재·손상·비교 미계산이 각각 다른
+    문장으로 나가는지도 함께 잠근다(빈 카드 위장 금지).
+    """
+
+    def _client(self, dirs, snapshot_path, us_state):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path, us_state_dir=us_state,
+        ))
+
+    @staticmethod
+    def _payload(**over):
+        doc = {
+            "schema": "us_sector_etf_holdings.v1",
+            "utc_date": "2026-09-05",
+            "generated_at_utc": "2026-09-05T13:00:00Z",
+            "source": "SPDR Select Sector ETF daily holdings (ssga.com)",
+            "attribution": "State Street Investment Management — SPDR fund daily holdings",
+            "license": {"status": "PUBLISHER_TERMS_UNVERIFIED", "note": "약관 미확인"},
+            "analysis_unit": "DAY_LEVEL",
+            "decision_weight": 0.0,
+            "role": "OBSERVATION_ONLY_NOT_SECTOR_SSOT",
+            "funds": [{
+                "fund_ticker": "XLK", "fund_name": "Technology Select Sector SPDR",
+                "as_of": "2026-09-04", "holding_count": 73,
+                "holdings": [{"symbol": "NVDA", "weight_pct": 14.9}],
+            }],
+            "comparison": {
+                "per_fund": [{
+                    "fund_ticker": "XLK", "fund_name": "Technology Select Sector SPDR",
+                    "as_of": "2026-09-04", "holdings": 73, "labeled": 73, "unlabeled": 0,
+                    "modal_sector": "Technology", "modal_count": 56, "disagree": 17,
+                    "label_counts": {"Technology": 56, "Consumer Discretionary": 17},
+                }],
+                "fund_count": 1, "symbol_count": 73, "labeled_total": 73,
+                "unlabeled_total": 0, "disagree_total": 17, "multi_fund_symbols": [],
+                "basis": "NASDAQ 라벨의 펀드별 최빈값 대비 이탈 수.",
+            },
+            "health": {"status": "OK", "source_errors": [], "empty_sources": [],
+                       "fund_count": 1},
+        }
+        doc.update(over)
+        return doc
+
+    def test_missing_observation_says_which_slot_is_idle(self, dirs, snapshot_path, tmp_path):
+        client = self._client(dirs, snapshot_path, tmp_path / "us_state_empty")
+        body = client.get("/api/us/sector_etf_holdings").json()
+        assert body["status"] == "MISSING" and body["disagreements"] == []
+        assert "us_sector_etf_holdings" in body["blank_reason"]
+
+    def test_projects_the_disagreement_report_without_recomputing(
+        self, dirs, snapshot_path, tmp_path,
+    ):
+        us_state = tmp_path / "us_state"
+        us_state.mkdir()
+        write_json(us_state / "us_sector_etf_holdings.json", self._payload())
+
+        body = self._client(dirs, snapshot_path, us_state).get(
+            "/api/us/sector_etf_holdings"
+        ).json()
+
+        assert body["status"] == "OK" and body["decision_weight"] == 0.0
+        assert body["role"] == "OBSERVATION_ONLY_NOT_SECTOR_SSOT"
+        row = body["disagreements"][0]
+        assert row["fund_ticker"] == "XLK" and row["disagree"] == 17
+        assert row["modal_sector"] == "Technology"
+        assert body["disagree_total"] == 17 and body["labeled_total"] == 73
+        # 보유 **목록**은 화면 응답에 싣지 않는다(원장이 소유 — 응답 비대화 방지).
+        assert body["funds"][0]["holding_count"] == 73
+        assert "holdings" not in body["funds"][0]
+        assert body["license"]["status"] == "PUBLISHER_TERMS_UNVERIFIED"
+
+    def test_a_corrupt_file_is_broken_not_an_empty_card(self, dirs, snapshot_path, tmp_path):
+        us_state = tmp_path / "us_state"
+        us_state.mkdir()
+        (us_state / "us_sector_etf_holdings.json").write_text("{not json", encoding="utf-8")
+
+        body = self._client(dirs, snapshot_path, us_state).get(
+            "/api/us/sector_etf_holdings"
+        ).json()
+
+        assert body["status"] == "BROKEN" and body["disagreements"] == []
+        assert "계약" in body["blank_reason"]
+
+    def test_holdings_without_a_comparison_state_the_reason(self, dirs, snapshot_path, tmp_path):
+        """스크리너 당일 캐시가 없던 회차 — 보유는 있고 계량만 없다(그 사실을 말한다)."""
+        us_state = tmp_path / "us_state"
+        us_state.mkdir()
+        write_json(us_state / "us_sector_etf_holdings.json", self._payload(comparison={
+            "status": "NOT_COMPUTED",
+            "blank_reason": "비교 대상 섹터 맵이 주어지지 않았다(호출자 미주입).",
+        }))
+
+        body = self._client(dirs, snapshot_path, us_state).get(
+            "/api/us/sector_etf_holdings"
+        ).json()
+
+        assert body["disagreements"] == []
+        assert body["comparison_status"] == "NOT_COMPUTED"
+        assert "비교 대상 섹터 맵" in body["blank_reason"]
+
+
 class TestUsScanRoute:
     def test_offline_when_no_us_candidates(self, dirs, snapshot_path, tmp_path):
         # 기본 us_candidates_dir 은 리포 상대경로(실파일 존재 가능) — 반드시 격리 dir 주입

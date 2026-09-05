@@ -365,18 +365,87 @@ class TestFactsProjection:
         assert projection["bull_bear_spread"] is None
 
 
-class TestNoConsumerWiring:
-    """이번 슬라이스는 생산자·판독기까지다 — 사실 시트 배선은 diff 제안으로만 낸다."""
+class TestFactSheetWiring:
+    """W11-A 소비자 배선 — 데스크 트레이더 **사실 시트**의 시장 소축(가중 0).
 
-    @pytest.mark.parametrize(
-        "module_path",
-        [
-            "trade/application/desk_trader_advisor.py",
-            "trade/infra/surface_export.py",
-        ],
-    )
-    def test_fact_sheet_and_surface_do_not_import_the_provider(
-        self, module_path: str
+    W4-P1 의 "무배선 락"은 여기서 해제된다(owner 포괄 승인 2026-09-06). 대신 잠그는 것:
+    ①읽는 키를 생산자가 실제로 쓰는가(end-to-end 파일 판독) ②루트 미각인·미수집·손상이 **사유
+    문자열**로 나오는가 ③최대 조임 rung 에서도 상태·사유가 살아남는가(키 순서 계약).
+    표면 export 는 여전히 이 축을 싣지 않는다 — 사실 시트가 durable 파일을 직접 읽는다(사본 0).
+    """
+
+    @staticmethod
+    def _snapshot(observe_dir: Path | None = None) -> dict:
+        snapshot = {
+            "schema_version": "surface_snapshot.v1",
+            "generated_at_utc": "2026-09-05T02:00:00+00:00",
+            "system": {"status": "LIVE"},
+            "candidates": {"status": "VALID", "items": []},
+            "scenarios": {"watching": [], "entered": []},
+            "trading_scenario_views": {"status": "VALID", "items": []},
+        }
+        if observe_dir is not None:
+            snapshot["producer_roots"] = {"observe_dir_resolved": str(observe_dir)}
+        return snapshot
+
+    def test_fact_sheet_carries_the_axis_from_the_durable_file(self, tmp_path: Path) -> None:
+        from trade.application.desk_trader_advisor import build_trader_fact_sheet
+
+        config = aaii.AaiiSentimentConfig(fetch_text=lambda url: _page_html())
+        aaii.refresh_aaii_sentiment(tmp_path, now=_NOW, enabled=True, config=config)
+
+        axis = build_trader_fact_sheet(self._snapshot(tmp_path)).facts["market"][
+            "aaii_sentiment"
+        ]
+
+        assert axis["as_of"] == "2026-09-02"
+        assert axis["bull_bear_spread"] == pytest.approx(2.1)
+        assert axis["analysis_unit"] == "DAY_LEVEL" and axis["decision_weight"] == 0.0
+        assert "UNMEASURED_PRIOR" in axis["note"]
+
+    def test_fact_sheet_states_the_reason_when_the_axis_cannot_be_read(
+        self, tmp_path: Path
     ) -> None:
-        source = Path(module_path).read_text(encoding="utf-8")
+        from trade.application.desk_trader_advisor import build_trader_fact_sheet
+
+        # ① 루트 각인이 없으면 기본 경로로 물러서지 않는다(SC-0 오염 재발 방지).
+        without_root = build_trader_fact_sheet(self._snapshot()).facts["market"][
+            "aaii_sentiment"
+        ]
+        assert without_root["status"] == "UNAVAILABLE"
+        assert "producer_roots" in without_root["blank_reason"]
+
+        # ② 루트는 있으나 수집이 아직 안 돌았으면(약관 OFF 포함) 그 사실을 사유로 낸다.
+        not_collected = build_trader_fact_sheet(self._snapshot(tmp_path)).facts["market"][
+            "aaii_sentiment"
+        ]
+        assert not_collected["status"] == "UNAVAILABLE"
+        assert "수집 슬롯" in not_collected["blank_reason"]
+
+        # ③ 손상된 파일은 빈 값이 아니라 판독 실패로 보고한다.
+        aaii_sentiment_path(tmp_path).write_text("{not json", encoding="utf-8")
+        broken = build_trader_fact_sheet(self._snapshot(tmp_path)).facts["market"][
+            "aaii_sentiment"
+        ]
+        assert broken["status"] == "BROKEN" and "판독 실패" in broken["blank_reason"]
+
+    def test_axis_keeps_its_state_and_reason_at_the_tightest_prompt_rung(
+        self, tmp_path: Path
+    ) -> None:
+        from trade.application.desk_trader_advisor import (
+            _MAX_FIXED_LEVEL,
+            _FixedContextCache,
+        )
+
+        config = aaii.AaiiSentimentConfig(fetch_text=lambda url: _page_html())
+        aaii.refresh_aaii_sentiment(tmp_path, now=_NOW, enabled=True, config=config)
+
+        facts = _FixedContextCache(self._snapshot(tmp_path)).facts(_MAX_FIXED_LEVEL)
+
+        axis = facts["market"]["aaii_sentiment"]
+        assert list(axis) == ["status", "blank_reason", "bull_bear_spread"]
+        assert axis["status"] == "OK"
+
+    def test_surface_export_still_does_not_own_a_second_copy(self) -> None:
+        source = Path("trade/infra/surface_export.py").read_text(encoding="utf-8")
         assert "aaii_sentiment" not in source

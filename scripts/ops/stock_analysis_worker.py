@@ -3797,14 +3797,255 @@ def _run_us_core_screen_once(now: datetime | None = None) -> bool:
     return True
 
 
+# ══════════════════════════════════════════════════════════════════════════════════════
+# W11-A 무료 공개 소스 수집 슬롯 — EDGAR FTS 8-K 색인 · SPDR 섹터 ETF 보유 · AAII 심리 설문
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 셋 다 생산자·판독기는 이미 있는데 **부르는 곳이 0** 이었다(W4-P1). 슬롯 규약은 형제와 같다:
+# KST 날짜당 1회 스탬프 · 자기 try · 실패는 사유를 남기고 다음 날 재시도 · 주문 0.
+#
+# 8-K 콜 예산(하드 상한 8콜/일): efts = 날짜 ≤2 × 페이지 ≤3 = 6(실측 하루 165문서 = 2페이지) +
+# submissions 수리시각 정확화 = 상위 후보 ≤2 심볼. 나머지 후보 행은 보수 상한 basis 로 남고
+# 화면이 그 사실(basis)을 함께 띄운다 — 신선도를 지어내지 않는다.
+_US_8K_LOOKBACK_DAYS = 2
+_US_8K_MAX_PAGES_PER_DATE = 3
+_US_8K_ACCEPTANCE_SYMBOLS = 2
+#: AAII 설문 발행 = 미 동부 목요일(금요일 갱신분 존재) → KST 목·금·토에만 시도한다.
+_AAII_PUBLISH_WEEKDAYS = frozenset({3, 4, 5})
+
+
+def _latest_us_candidate_symbols(us_observe: Path, limit: int) -> list[str]:
+    """최신 US 후보 파일의 상위 심볼(rank 순). 부재·손상 = 빈 목록(호출자가 사유를 낸다).
+
+    후보 파일을 읽는 이유: 수리시각 정확화(submissions 콜)를 **오늘 실제로 볼 종목**에만 쓰기
+    위해서다. 하루 8-K 발행인 전원을 훑는 것은 SEC 의 "download only what you need" 와 어긋난다.
+    """
+    try:
+        files = sorted(
+            (p for p in (us_observe / "candidates").glob("US_*.json") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return []
+    if not files:
+        return []
+    doc = read_json_or_none(files[0])
+    if not isinstance(doc, dict):
+        return []
+    rows = doc.get("candidates")
+    symbols = [
+        str(row.get("symbol") or "").strip().upper()
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and str(row.get("symbol") or "").strip()
+    ]
+    return symbols[:limit]
+
+
+def _run_us_8k_event_index_once(now: datetime | None = None) -> bool:
+    """미장 8-K 사건유형 색인을 KST 날짜당 1회 갱신한다(공개 EDGAR · 무키 · 주문 0).
+
+    이 슬롯이 없으면 US 후보의 ``provenance.sec_8k_event`` 축은 영원히 비고, 미장 EVENT 코호트는
+    "가격·거래량 그림자"만 보고 이벤트라 부르던 상태로 남는다. 색인 자체는 관측 전용(가중 0)이며
+    랭킹·진입·사이징에 들어가지 않는다.
+    """
+    moment = now or utc_now()
+    refresh_date = moment.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "us_8k_event_index_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from us_trade.observe.providers.sec_submissions import SecSubmissionsClient
+    from us_trade.observe.providers.us_edgar_fts import (
+        AcceptanceResolver,
+        EdgarFtsConfig,
+        refresh_us_8k_event_index,
+    )
+
+    settings = _surface_settings()
+    us_state, us_observe, _us_learning = _worker_us_roots()
+    symbols = _latest_us_candidate_symbols(us_observe, _US_8K_ACCEPTANCE_SYMBOLS)
+    # CIK 맵은 **캐시 판독만** 한다 — 없으면 티커 부착이 안 되고 그 사실을 스탬프에 남긴다
+    # (여기서 맵을 새로 받으면 이 슬롯의 콜 예산 밖 호출이 생긴다).
+    cik_map = read_json_or_none(us_cik_map_cache_path(us_state))
+    result = refresh_us_8k_event_index(
+        us_state,
+        now=moment,
+        enabled=settings.get_bool("US_8K_EVENT_INDEX_ENABLED", True),
+        lookback_days=_US_8K_LOOKBACK_DAYS,
+        resolve_symbols=symbols,
+        cik_map=cik_map if isinstance(cik_map, dict) else None,
+        acceptance_resolver=(
+            AcceptanceResolver(submissions_client=SecSubmissionsClient()) if symbols else None
+        ),
+        config=EdgarFtsConfig(max_pages_per_date=_US_8K_MAX_PAGES_PER_DATE),
+    )
+    reason = result.get("blank_reason") or ""
+    print(
+        f"us 8-K event index: {result.get('status')} · 제출 {result.get('filing_count')}건 · "
+        f"신규일자 {result.get('fetched_dates') or []} · 수리시각 정확화 "
+        f"{result.get('acceptance_resolved') or 0}건"
+        + (f" · {reason}" if reason else "")
+    )
+    write_json(stamp_path, {
+        "schema_version": "us_8k_event_index_refresh.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "status": result.get("status"),
+        "filing_count": result.get("filing_count"),
+        "fetched_dates": result.get("fetched_dates"),
+        "error_dates": result.get("error_dates"),
+        "truncated_dates": result.get("truncated_dates"),
+        "acceptance_resolved": result.get("acceptance_resolved"),
+        "acceptance_symbols": symbols,
+        "cik_map_present": isinstance(cik_map, dict),
+        "blank_reason": result.get("blank_reason"),
+    })
+    return True
+
+
+def _no_new_screener_call(url: str) -> str:
+    """스크리너 **신규 호출 금지** 훅 — 당일 캐시가 없으면 여기서 멈춘다(콜 예산 보호)."""
+    from us_trade.observe.providers.us_sector_provider import UsSectorScreenerError
+
+    raise UsSectorScreenerError(
+        "SPDR 대조 슬롯은 스크리너를 새로 부르지 않는다(당일 캐시만 사용)"
+    )
+
+
+def _run_us_sector_etf_holdings_once(now: datetime | None = None) -> bool:
+    """SPDR 섹터 ETF 일간 보유종목을 KST 날짜당 1회 관측한다(11펀드 · 관측 전용 · 주문 0).
+
+    **섹터 소속 판정은 바꾸지 않는다** — 현행 SSOT 는 NASDAQ 스크리너이고, 이 슬롯의 산출은
+    보유종목 원장과 **불일치 계량**(펀드별 최빈 라벨 대비 이탈 수)뿐이다. 어느 쪽을 정본으로
+    삼을지는 owner 잣대 결정이라 여기서 소속을 갈아끼우지 않는다(가중 0).
+
+    비교 대상 라벨은 **당일 스크리너 캐시가 있을 때만** 쓴다(신규 콜 0 규율) — 없으면 보유종목만
+    남기고 계량은 사유와 함께 비운다.
+    """
+    moment = now or utc_now()
+    refresh_date = moment.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "us_sector_etf_holdings_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from us_trade.observe.providers.spdr_sector_holdings import (
+        refresh_us_sector_etf_holdings,
+    )
+    from us_trade.observe.providers.us_sector_provider import (
+        UsSectorParseError,
+        UsSectorScreenerError,
+        load_us_sectors,
+    )
+
+    settings = _surface_settings()
+    us_state, us_observe, _us_learning = _worker_us_roots()
+    sector_by_symbol: dict[str, str] | None = None
+    sector_reason: str | None = None
+    try:
+        sector_map = load_us_sectors(
+            cache_dir=us_observe / "universe",
+            http_get=_no_new_screener_call,
+            today_yyyymmdd=moment.astimezone(UTC).date().strftime("%Y%m%d"),
+        )
+        sector_by_symbol = {
+            symbol: row.sector for symbol, row in sector_map.rows.items() if row.sector
+        }
+    except (UsSectorScreenerError, UsSectorParseError, OSError, ValueError) as exc:
+        sector_reason = f"NASDAQ 스크리너 당일 캐시 없음 — 불일치 계량 생략({type(exc).__name__})"
+    result = refresh_us_sector_etf_holdings(
+        us_state,
+        now=moment,
+        enabled=settings.get_bool("SPDR_SECTOR_HOLDINGS_ENABLED", False),
+        sector_by_symbol=sector_by_symbol,
+    )
+    reason = result.get("blank_reason") or sector_reason or ""
+    print(
+        f"us sector etf holdings: {result.get('status')} · 펀드 {result.get('fund_count')} · "
+        f"보유 {result.get('holding_count') or 0} · 라벨 불일치 {result.get('disagree_total')}"
+        + (f" · {reason}" if reason else "")
+    )
+    write_json(stamp_path, {
+        "schema_version": "us_sector_etf_holdings_refresh.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "status": result.get("status"),
+        "fund_count": result.get("fund_count"),
+        "holding_count": result.get("holding_count"),
+        "disagree_total": result.get("disagree_total"),
+        "source_errors": result.get("source_errors"),
+        "comparison_reason": sector_reason,
+        "blank_reason": result.get("blank_reason"),
+    })
+    return True
+
+
+def _run_aaii_sentiment_once(now: datetime | None = None) -> bool:
+    """AAII 개인투자자 심리 설문을 **발행 요일(KST 목·금·토)** 에 하루 1회 관측한다(주문 0).
+
+    설문은 주간이라 매일 부를 이유가 없고, provider 자체도 6시간 재조회 간격을 지킨다. 봇 벽
+    (Imperva 403)에 막히면 직전 관측을 **사유와 함께** 유지한다 — as-of 를 현재로 갱신하지 않으므로
+    사실 시트의 신선도 판정(8일)이 낡음을 그대로 드러낸다.
+    """
+    moment = now or utc_now()
+    kst = moment.astimezone(ZoneInfo("Asia/Seoul"))
+    if kst.weekday() not in _AAII_PUBLISH_WEEKDAYS:
+        return False
+    refresh_date = kst.date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "aaii_sentiment_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from trade.observe.providers.aaii_sentiment import refresh_aaii_sentiment
+
+    settings = _surface_settings()
+    result = refresh_aaii_sentiment(
+        observe_dir,
+        now=moment,
+        enabled=settings.get_bool("AAII_SENTIMENT_ENABLED", False),
+    )
+    reason = result.get("blank_reason") or result.get("reason") or ""
+    print(
+        f"aaii sentiment: {result.get('status')} · 주 {result.get('week_count')} · "
+        f"as-of {result.get('as_of') or '—'}" + (f" · {reason}" if reason else "")
+    )
+    write_json(stamp_path, {
+        "schema_version": "aaii_sentiment_refresh.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "status": result.get("status"),
+        "week_count": result.get("week_count"),
+        "as_of": result.get("as_of"),
+        "kept_cache": result.get("kept_cache"),
+        "blank_reason": result.get("blank_reason") or result.get("reason"),
+    })
+    return True
+
+
 def _us_core_screen_loop() -> None:
-    """느린 공개 벌크(SEC 6천 콜)는 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다."""
+    """느린 공개 벌크(SEC 재무 6천 콜 · EDGAR FTS · SPDR · AAII)는 저지연 축(시세·분석)과 분리된
+    단일 데몬에서만 돈다. **슬롯마다 try 를 분리**한다 — 한 소스의 실패가 나머지 수집을 그날
+    통째로 건너뛰게 하면 안 된다(형제 정산 데몬과 같은 규약)."""
     while True:
         try:
             _run_us_sec_facts_bulk_once()
             _run_us_core_screen_once()
         except Exception as exc:
             print(f"US core screen slot failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_us_8k_event_index_once()
+        except Exception as exc:
+            print(f"us 8-K event index slot failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_us_sector_etf_holdings_once()
+        except Exception as exc:
+            print(f"us sector etf holdings slot failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_aaii_sentiment_once()
+        except Exception as exc:
+            print(f"aaii sentiment slot failed: {exc!r}", file=sys.stderr)
         time.sleep(_US_BULK_REFRESH_CHECK_SEC)
 
 

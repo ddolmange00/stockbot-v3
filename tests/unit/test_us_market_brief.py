@@ -382,6 +382,60 @@ def test_event_gate_counts_only_official_schedule_rows(tmp_path):
     assert read_us_event_soon(tmp_path, now=_NOW) is True
 
 
+def test_bea_release_row_arms_the_event_gate(tmp_path, monkeypatch):
+    """W11-A: BEA 발표일정 행(``quality=OFFICIAL_SCHEDULE``)이 이벤트 임박을 **발화**한다.
+
+    이것이 owner 가 승인한 동작 변경이다 — GDP/PCE 날의 US 신규 진입 보류·KR 피라미딩 ADD 거부
+    (보수 방향). 이 락이 없으면 BEA 축을 켜도 게이트가 그 행을 못 보는 배선 결손이 조용히 남는다.
+    """
+    from us_trade.observe.us_market_brief import read_us_event_soon
+
+    calls: list = []
+    _patched_client(monkeypatch, calls)
+    _fred_stub(monkeypatch, [])
+    refresh_us_market_brief(
+        "k", tmp_path, now=_NOW, fred_api_key="fk",
+        official_macro_rows=[{
+            "event_id": "US:BEA:GDP:2026-07-20",
+            "kind": "GDP",
+            "country": "US",
+            "scheduled_at_utc": "2026-07-20T12:30:00Z",
+            "schedule_source": "BEA",
+            "quality": "OFFICIAL_SCHEDULE",
+        }],
+    )
+
+    brief = json.loads((tmp_path / US_MARKET_BRIEF_FILENAME).read_text(encoding="utf-8"))
+    assert [row["name"] for row in brief["econ_calendar"]] == ["GDP"]
+    assert read_us_event_soon(tmp_path, now=_NOW) is True
+
+
+def test_foreign_supplemental_rows_do_not_arm_the_event_gate(tmp_path, monkeypatch):
+    """무회귀: 다통화 보존 뒤에도 비-US 보조 행은 게이트를 만들지 못한다(감사 A7 규칙 유지).
+
+    1차 방어선은 소비 측 국가 필터(``refresh_desk_market_data._us_only``)이고, 여기서 잠그는 것은
+    **그 필터가 뚫려도** SUPPLEMENTAL quality 행은 게이트 일수를 못 만든다는 두 번째 벽이다.
+    """
+    from us_trade.observe.us_market_brief import read_us_event_soon
+
+    calls: list = []
+    _patched_client(monkeypatch, calls)
+    _fred_stub(monkeypatch, [])
+    refresh_us_market_brief(
+        "k", tmp_path, now=_NOW, fred_api_key="fk",
+        official_macro_rows=[{
+            "event_id": "EUR:FAIRECONOMY_WEEKLY_EXPORT:GERMAN_PRELIM_CPI_M_M:2026-07-20",
+            "kind": "GERMAN_PRELIM_CPI_M_M",
+            "country": "EUR",
+            "scheduled_at_utc": "2026-07-20T06:00:00Z",
+            "schedule_source": "FAIRECONOMY_WEEKLY_EXPORT",
+            "quality": "SUPPLEMENTAL_CONSENSUS_ONLY",
+        }],
+    )
+
+    assert read_us_event_soon(tmp_path, now=_NOW) is False
+
+
 def test_export_projects_econ_calendar(tmp_path):
     from trade.infra import surface_export
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({

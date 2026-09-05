@@ -16,7 +16,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -75,6 +75,7 @@ from us_trade.observe.providers.macro_reaction_collector import (
 from us_trade.observe.providers.official_macro_releases import (
     MacroSourceConfig,
     collect_macro_releases,
+    filter_rows_by_country,
 )
 from us_trade.observe.providers.polymarket_macro import (
     DEFAULT_POLYGON_RPC_URL,
@@ -135,6 +136,12 @@ _SOURCE_CADENCE_SECONDS = {
     "open_gap_forecast": 5 * 60,
     "linked_ideas": 5 * 60,
 }
+#: 보조 캘린더(ForexFactory weekly export)에서 **원장에 보존할** 국가.  US 외 통화는 국장·미장
+#: 브리핑의 배경 사실(무슨 나라가 무슨 지표를 언제 내나)로만 쓰이며, 추적 kind 승격·숫자 컨센서스·
+#: 서프라이즈 산식에는 구조적으로 들어가지 못한다(``official_macro_releases._foreign_kind``).
+#: KRW 는 실측 0행이지만(2026-08-30 주 114행/9통화) 원천이 내주면 받도록 넣는다 — 없는 것을
+#: 만들지 않고, 생기면 버리지 않는다.
+_SUPPLEMENTAL_COUNTRIES = frozenset({"USD", "US", "EUR", "JPY", "CNY", "KRW"})
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _PUBLIC_FIGURE_STORE_FILENAME = PUBLIC_FIGURE_STORE_FILENAME  # SSOT = trade.infra.public_figure_store
 _OPEN_GAP_FORECAST_FILENAME = "open_gap_forecast.json"
@@ -217,6 +224,17 @@ def refresh_official_macro(
         # 모델 나우캐스트(Cleveland Fed · 무키 공개 · 일 1회) — 다음 CPI 계열 발표의 "예상(모델)"
         # 칸을 설문 수집 주간 전에도 채운다.  설문 컨센서스와 별도 필드이며 서프라이즈 미사용.
         include_model_nowcast=settings.get_bool("PUBLIC_MACRO_NOWCAST_ENABLED", True),
+        # W11-A: BEA 공식 발표 **시각**(GDP·PCE) — owner 승인으로 기본 ON.  FRED releases 는 날짜만
+        # 주므로 이 축이 없으면 GDP/PCE 발표일이 이벤트 임박 게이트에 잡히지 않는다.  켜면
+        # ``us_market_brief.read_us_event_soon`` 이 그 날을 이벤트일로 판정해 US 신규 진입이
+        # 보류되고 KR 피라미딩 ADD 가 거부된다 — **보수화 방향의 거래 동작 변경**이며 그것이
+        # 승인된 내용이다(취소 스위치 = env ``PUBLIC_MACRO_BEA_SCHEDULE_ENABLED=false``).
+        include_bea_schedule=settings.get_bool("PUBLIC_MACRO_BEA_SCHEDULE_ENABLED", True),
+        # W11-A: 보조 캘린더의 **다통화 보존**.  비-US 행은 제목 슬러그만 갖고 추적 kind·숫자
+        # 컨센서스로 승격되지 않으므로(``_foreign_kind``) 미국 서프라이즈 산식에 섞이지 않고,
+        # US 전용 소비자(브리핑 econ_calendar → 이벤트 게이트)는 :func:`_brief_macro_rows` 의
+        # ``filter_rows_by_country`` 를 반드시 통과한다.  이 두 가드가 같은 커밋에 있어야 한다.
+        supplemental_countries=_SUPPLEMENTAL_COUNTRIES,
     )
     rows, receipts = collect_macro_releases(now, config)
     MacroReleaseStore(Path(state_dir) / _MACRO_STORE_FILENAME).capture(rows, receipts)
@@ -1083,10 +1101,24 @@ def _macro_rows(state_dir: Path) -> list[dict[str, object]]:
     path = state_dir / _MACRO_STORE_FILENAME
     if not path.exists():
         return []
-    return [
-        row for row in MacroReleaseStore(path).latest(None, None)
-        if str(row.get("country") or "US").upper() == "US"
+    return _us_only(list(MacroReleaseStore(path).latest(None, None)))
+
+
+def _us_only(rows: list) -> list[dict[str, object]]:
+    """국가 판정 SSOT(:func:`filter_rows_by_country`)로 **US 행만** 남긴다(원본 dict 보존).
+
+    ``country`` 키가 없는 구 행(Polymarket 등 US 축 생산자)은 US 로 본다 — 그 폴백이 없으면
+    구 원장 행이 통째로 사라져 이벤트 게이트가 조용히 꺼진다.  "US"/"USD" 두 표기의 동치 판정은
+    provider 가 소유하므로 여기서 문자열 비교를 다시 쓰지 않는다(W11-A: 원장이 다통화가 된 뒤로는
+    이 필터가 미장 캘린더의 유일한 방어선이다).
+    """
+    normalized = [
+        {**row, "country": str(row.get("country") or "US"), "__row_index": index}
+        for index, row in enumerate(rows)
+        if isinstance(row, Mapping)
     ]
+    kept = {int(row["__row_index"]) for row in filter_rows_by_country(normalized)}
+    return [row for index, row in enumerate(rows) if index in kept]
 
 
 def _brief_macro_rows(
@@ -1100,7 +1132,12 @@ def _brief_macro_rows(
     event-day gate that reads it.
     """
     if isinstance(official_result, dict) and isinstance(official_result.get("rows"), list):
-        rows = list(official_result["rows"])
+        # W11-A: 원장은 다통화를 보존하지만 이 소비자는 **US 축 전용**이다(econ_calendar →
+        # ``read_us_event_soon`` 이벤트 게이트).  국가 판정은 provider 의 SSOT 한 곳에서만 한다 —
+        # 여기서 문자열 비교를 다시 쓰면 "USD" 와 "US" 두 표기가 곧 갈라진다.  필터가 없으면
+        # 유로존·일본 지표가 미장 캘린더 카드에 국가 표기 없이 섞인다(게이트는 SUPPLEMENTAL
+        # quality 제외 규칙 덕에 안전하지만 화면은 거짓말을 한다).
+        rows = _us_only(official_result["rows"])
         if rows or str(official_result.get("status") or "").upper() == "OK":
             return rows
     return _macro_rows(state_dir) or None

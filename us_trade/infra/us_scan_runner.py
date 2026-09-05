@@ -54,6 +54,7 @@ from us_trade.observe.providers.nasdaq_universe import (
     load_nasdaq_universe,
 )
 from us_trade.observe.providers.us_breadth_provider import UsBreadthDailyLedger
+from us_trade.observe.providers.us_edgar_fts import load_us_8k_event_index
 from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.providers.us_sector_provider import load_us_sectors
 from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
@@ -274,6 +275,10 @@ def main(argv: list[str] | None = None) -> int:
         breadth_ledger=UsBreadthDailyLedger(us_breadth_daily_path(state_root)),
         # 분봉 예산 영수증 sink(위 load_intraday 클로저가 읽는다).
         shortlist_receipt_out=shortlist_receipt,
+        # 8-K 사건유형 색인(W11-A) — **디스크 판독만**(신규 콜 0). 수집은 워커 슬롯
+        # ``_run_us_8k_event_index_once`` 소관이고, 여기서는 이미 모인 색인을 후보 파일 관측
+        # 축으로 실어 보낸다. 색인이 없으면(슬롯 미가동·첫날) None → 후보 파일은 종전과 동일.
+        event_index=load_us_8k_event_index(state_root),
     )
     print(
         f"[us-scan] {summary.trading_date} phase={summary.phase} mode={summary.scan_mode} "

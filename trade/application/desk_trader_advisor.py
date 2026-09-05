@@ -979,6 +979,50 @@ def _vix_term_facts(observe_dir: str | None, *, now: datetime | None = None) -> 
     return project_for_facts(payload, now=now)
 
 
+#: 시장 심리 설문(AAII 주간) — VIX 기간구조와 같은 자리·같은 규약(durable 관측 파일이 SSOT).
+_AAII_FACT_KEY = "aaii_sentiment"
+
+
+def _aaii_facts(observe_dir: str | None, *, now: datetime | None = None) -> dict[str, Any]:
+    """개인투자자 심리 소축(가중 0 · DAY_LEVEL). 실패·부재는 **사유 문자열**로 낸다.
+
+    :func:`_vix_term_facts` 와 동형이다 — 루트 각인이 없으면 기본 경로로 물러서지 않고(SC-0 재발
+    유형), 판독 실패도 사실 시트를 죽이지 않고 사유만 싣는다. 설문 자체가 주간이라 최신 관측이
+    낡았는지(8일 기준)는 provider 의 투영이 판정한다.
+    """
+    from trade.observe.providers.aaii_sentiment import load_aaii_sentiment, project_for_facts
+    from trade.shared.paths import aaii_sentiment_path
+
+    # 키 순서 = 조임 사다리 계약(앞에서부터 ``max_fields`` 개만 남는다 — 최대 조임 3개).
+    if observe_dir is None:
+        return {
+            "status": "UNAVAILABLE",
+            "blank_reason": (
+                "표면 스냅샷에 producer_roots.observe_dir_resolved 각인이 없어 심리 설문 관측 "
+                "루트를 알 수 없습니다."
+            ),
+            "analysis_unit": "DAY_LEVEL", "decision_weight": 0.0,
+        }
+    try:
+        payload = load_aaii_sentiment(observe_dir)
+        # 판독기는 손상을 **부재로 접어** 돌려준다(생산자 계약). 이 축은 그 둘을 갈라야 한다 —
+        # "아직 안 걷혔다"와 "걷었는데 못 읽는다"가 같은 문장으로 뜨면 손상이 영원히 안 보인다.
+        exists = payload is None and aaii_sentiment_path(observe_dir).exists()
+    except (OSError, ValueError) as exc:
+        return {
+            "status": "BROKEN",
+            "blank_reason": f"심리 설문 관측 판독 실패: {type(exc).__name__}"[:200],
+            "analysis_unit": "DAY_LEVEL", "decision_weight": 0.0,
+        }
+    if exists:
+        return {
+            "status": "BROKEN",
+            "blank_reason": "심리 설문 관측 파일이 있으나 판독 실패했습니다(손상·쓰기 경합).",
+            "analysis_unit": "DAY_LEVEL", "decision_weight": 0.0,
+        }
+    return project_for_facts(payload, now=now)
+
+
 @dataclass(frozen=True)
 class _SectionRung:
     max_depth: int = 5
@@ -1110,6 +1154,13 @@ class _FixedContextCache:
                 # 읽는다. 사다리 rung 을 그대로 받아 예산 조임에 함께 참여한다.
                 _VIX_TERM_FACT_KEY: _compact(
                     _vix_term_facts(_snapshot_observe_dir(snapshot)), max_depth=market.max_depth,
+                    max_rows=market.max_rows, max_fields=market.max_fields,
+                    string_limit=market.string_limit,
+                ),
+                # 개인투자자 심리 설문(DAY_LEVEL·가중 0·역발상 임계 UNMEASURED_PRIOR) — 위와 같은
+                # durable 관측 파일 축이며 사다리 rung 을 그대로 받는다.
+                _AAII_FACT_KEY: _compact(
+                    _aaii_facts(_snapshot_observe_dir(snapshot)), max_depth=market.max_depth,
                     max_rows=market.max_rows, max_fields=market.max_fields,
                     string_limit=market.string_limit,
                 ),

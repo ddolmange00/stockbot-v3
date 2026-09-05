@@ -6491,6 +6491,102 @@ def test_macro_release_projection_carries_the_collection_time(tmp_path):
     assert section["rows"][0]["what_changed"] == "BELOW_CONSENSUS"
 
 
+def test_macro_projection_splits_foreign_schedule_from_the_us_axis(tmp_path):
+    """W11-A: 원장의 비-US 보조 행을 **버리지도 섞지도 않는다** — 별 축(foreign_upcoming)으로 낸다.
+
+    섞으면 미장 카드가 국가 표기 없이 유로존 항목을 미국 일정처럼 보여주고, 버리면 owner 가
+    수집한 사실이 화면에서 사라진다(§3-O⑤ 숨김 금지).
+    """
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    state = tmp_path / "state"
+    store = MacroReleaseStore(state / "macro_releases.sqlite3")
+    rows = [
+        {
+            "schema": "macro_release.v1", "event_id": "US:BLS:CPI:2026-09-10",
+            "kind": "CPI", "country": "US",
+            "scheduled_at_utc": "2026-09-10T12:30:00+00:00",
+            "quality": "OFFICIAL_SCHEDULE",
+        },
+        {
+            "schema": "macro_release.v1",
+            "event_id": "EUR:FAIRECONOMY_WEEKLY_EXPORT:GERMAN_PRELIM_CPI_M_M:2026-09-11",
+            "kind": "GERMAN_PRELIM_CPI_M_M", "country": "EUR",
+            "scheduled_at_utc": "2026-09-11T06:00:00+00:00",
+            "title_raw": "German Prelim CPI m/m", "importance_raw": "High",
+            "previous_raw": "0.1%",
+            "schedule_source": "FAIRECONOMY_WEEKLY_EXPORT",
+        },
+        {
+            "schema": "macro_release.v1",
+            "event_id": "JPY:FAIRECONOMY_WEEKLY_EXPORT:BOJ_POLICY_RATE:2026-09-12",
+            "kind": "BOJ_POLICY_RATE", "country": "JPY",
+            "scheduled_at_utc": "2026-09-12T03:00:00+00:00",
+            "title_raw": "BOJ Policy Rate", "importance_raw": "High",
+            "schedule_source": "FAIRECONOMY_WEEKLY_EXPORT",
+        },
+    ]
+    store.capture(rows, [
+        {
+            "event_id": row["event_id"],
+            "captured_at_utc": "2026-09-06T00:00:00+00:00",
+            "source_type": "FACT", "raw_sha256": "e" * 64,
+        }
+        for row in rows
+    ])
+
+    section = surface_export._read_macro_release_analysis(
+        state, datetime(2026, 9, 6, tzinfo=UTC)
+    )
+
+    assert [row["event_id"] for row in section["upcoming"]] == ["US:BLS:CPI:2026-09-10"]
+    foreign = section["foreign_upcoming"]
+    assert [row["country"] for row in foreign] == ["EUR", "JPY"]
+    assert foreign[0]["title_raw"] == "German Prelim CPI m/m"
+    assert foreign[0]["importance_raw"] == "High"
+    # 비-US 행은 숫자 컨센서스 축을 갖지 않는다(생산자가 승격을 막는다 — 화면도 만들지 않는다).
+    assert "survey_consensus" not in foreign[0]
+    assert section["foreign_countries"] == {"EUR": 1, "JPY": 1}
+    assert "서프라이즈" in section["foreign_note"]
+
+
+def test_kr_calendar_rows_stay_with_their_own_card_not_the_foreign_axis(tmp_path):
+    """KR 발표(W4-P0b mods.go.kr)는 전용 카드가 소유한다 — 해외 축에 겹쳐 실으면 두 번 뜬다."""
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    state = tmp_path / "state"
+    rows = [
+        {
+            "schema": "macro_release.v1", "event_id": "KR:MODS:CPI:2026-09-10",
+            "kind": "CPI", "country": "KR",
+            "scheduled_at_utc": "2026-09-10T00:00:00+00:00",
+            "schedule_source": "MODS",
+        },
+        {
+            "schema": "macro_release.v1",
+            "event_id": "EUR:FAIRECONOMY_WEEKLY_EXPORT:ECB_RATE:2026-09-11",
+            "kind": "ECB_RATE", "country": "EUR",
+            "scheduled_at_utc": "2026-09-11T12:15:00+00:00",
+            "title_raw": "Main Refinancing Rate",
+            "schedule_source": "FAIRECONOMY_WEEKLY_EXPORT",
+        },
+    ]
+    MacroReleaseStore(state / "macro_releases.sqlite3").capture(rows, [
+        {
+            "event_id": row["event_id"], "captured_at_utc": "2026-09-06T00:00:00+00:00",
+            "source_type": "FACT", "raw_sha256": "f" * 64,
+        }
+        for row in rows
+    ])
+
+    section = surface_export._read_macro_release_analysis(
+        state, datetime(2026, 9, 6, tzinfo=UTC)
+    )
+
+    assert [row["country"] for row in section["foreign_upcoming"]] == ["EUR"]
+    assert section["upcoming"] == []          # KR 행이 US 축으로 새지도 않는다
+
+
 def test_macro_release_projection_carries_reaction_and_consensus_provenance(tmp_path):
     """반응 수집기(DERIVED 스냅샷)가 접힌 이벤트의 타임라인·근거·PIT 증빙이 화면 계약까지 온다."""
     from trade.infra.macro_release_store import MacroReleaseStore
