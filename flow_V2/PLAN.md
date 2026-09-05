@@ -2104,11 +2104,13 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   (소속 교체 없음 = owner 잣대)·AAII 사실시트+주간 슬롯·**BEA 발표시각 ON**(GDP/PCE 당일 US 신규 진입 보류·KR ADD 거부 = 유일한 거래 동작
   변경, `PUBLIC_MACRO_BEA_SCHEDULE_ENABLED=false` 로 취소)·ForexFactory 다통화(브리핑 US 필터 SSOT·표면 foreign 분리) · 1,366 passed ·
   뮤테이션 6/6. 실물 = 워커 재기동 후 durable 3파일(`us_8k_event_index`·`us_sector_etf_holdings`·`aaii_sentiment`).
-- [~] **W6-f 도구 완료(0f9574ae) · 실적용 진행(lead — fetch 완료: 요청 6,170·수집 5,913·seam 제외 252·미확인 55·결측 5·행 10.9M·spool 1.1GB · merge dry 커버리지 0.9583·신규 2,003날짜·얇음 0 → `--apply` 실행 중)**: plan = 거래일 2,514(보유 511+결측 2,003)·HTTP 6,170·신규 ≤1.07GB · 리허설 50심볼(2,501날짜
-  5.5s·63세션 월말 관측 24→117·seam 1 제외) · NYSE 임시휴장 2018-12-05/2025-01-09 등재 · **diff A 적용(d5415543)**: `ohlcv_issue_values` 상대
-  허용오차 1e-9(1 ULP 이탈 봉 폐기 = 영구 결번 0.47% 차단) → 첫 fetch(구 코드 로드) 중단 후 새 spool 로 재fetch(C:/tmp/w6f_spool_v2) →
-  merge dry → `--apply`(러너 US 스캔 락 비차단·백업 C:/tmp/us_ohlcv_backup). 잔여 = 생존편향 라벨(BACKFILLED_SNAPSHOT)·드리프트 2% prior·
-  US 방향 등급 자매 seam 3종(벌크 판독·CA 가드 소비자 측·USD 비용 함수화)·일별 스캔 write-through 봉합 탐지(별도 SH).
+- [x] **W6-f 완료·실적용 완료(lead, 2026-09-06 03:5x KST)** — 도구(0f9574ae) + diff A(`ohlcv_issue_values` 상대 허용오차, d5415543) 를 **fetch 전에**
+  적용(첫 fetch 는 구 코드 로드라 중단·새 spool 재fetch) → fetch 요청 6,170·수집 5,913·seam 제외 252(역분할 최대 log 5.3)·미확인 55·결측 5·행
+  10.9M → merge 커버리지 0.9583(게이트 0.90)·신규 2,003날짜 → **실원장 2,514파일(20160906~20260904, 1.03GB) 캘린더 결측 0·초과 0·
+  price_basis adjusted 2,514/2,514·기존 501 불변**. 프로덕션 판독기 실측: AAPL/MSFT 10년 COMPLETE(임시휴장 등재 효과)·ACCO GAPPED 3(구 16 —
+  ULP 수리 효과). ⚠️ `C:/tmp/us_ohlcv_backup` 은 **v1 envelope 스냅샷**(봉 동일·price_basis 없음) — 롤백 시 `migrate_envelope_price_basis`
+  재실행 필수. 잔여 = 1~2% 드리프트 253심볼 잔여 봉합면(2% prior)·seam 252심볼 2024-08-22 이전 결측(정직)·생존편향(2016 커버리지 51.5%)·
+  US 방향 등급 자매 seam B(심볼당 판독 16.7~22.9s 실측 → 벌크 판독 필수·CA 가드 소비자 측·USD 비용 함수화).
 - [x] **W2-6/7 완료(3c23b5e8)** — 상세는 아래 코더 각인(C1 격자 이탈 450→0·C2 entry2 8→0·커널 byte diff 0·뮤테이션 9/9). 미수리 등재 = 무효화
   기준선 경로 분열 124/427(29%) — 게이트 변경이라 safety 감사 동반 별도 슬라이스.
 - [x] **W10-A/B 소비자 배선 묶음 완료(819fd79d·4c107e13, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
