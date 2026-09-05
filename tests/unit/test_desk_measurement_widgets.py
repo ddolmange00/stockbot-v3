@@ -1,4 +1,4 @@
-"""DK-18 W5-b — 생산자만 있고 화면 소비자가 0 이던 측정·학습 축 5개의 데스크 위젯 회귀 락.
+"""DK-18 W5-b(+W6-b/g ⑥) — 생산자만 있고 화면 소비자가 0 이던 측정·학습 축의 데스크 위젯 회귀 락.
 
 두 층을 함께 잠근다(둘 중 하나만 있으면 거짓 통과다):
 
@@ -15,6 +15,8 @@
   ③ 장마감 회고          /api/eod_review
   ④ 개선 루프            /api/improvement (+ /api/cohort 는 기존 소비자 pfCohortCard 의 live 형상)
   ⑤ 미장 등급 정산·시드축 /api/us/candidate_grade_forward · /api/us/shadow_perf.by_strategy
+  ⑥ 종목 방향 등급 2팔 정산 /api/direction_grade (KR·US 한 카드 — 판정별 표시 계약을 잠근다:
+     UNDETECTABLE = 진행도만 · PASS/FAIL = 두 팔 실측치·꼬리·규모별 IC·비용 모델 · 확률 어휘 0)
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from trade.learn.measurement import stock_direction_grade as kr_grade
 from trade.learn.measurement.candidate_grade_forward import (
     CONTROL_SAME_SCAN_PEERS,
     VERDICT_MEASURED,
@@ -43,15 +46,22 @@ from trade.shared.contracts.candidate_schema import (
     DataQuality,
     GradeMeasurementContract,
 )
+from trade.shared.paths import (
+    stock_direction_grade_report_path,
+    us_stock_direction_grade_report_path,
+)
+from trade.shared.quant import direction_grade as dg
 from trade.shared.utils.atomic_json import write_json
 
 from dashboard.candidate_grade_forward_reader import CandidateGradeForwardReader
 from dashboard.cohort_reader import CohortReader
+from dashboard.direction_grade_reader import DirectionGradeReader
 from dashboard.eod_review_reader import EodReviewReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.shadow_reader import ShadowReader
 from dashboard.us_observe_reader import UsObserveReader
 from dashboard.us_shadow_perf_reader import UsShadowPerfReader
+from us_trade.learn.measurement import us_stock_direction_grade as us_grade
 from us_trade.observe.us_candidate_writer import UsCandidateInput, write_us_candidate_file
 from us_trade.observe.us_scout import UsScoutResult
 
@@ -599,6 +609,180 @@ def test_us_strategy_axis_card_is_honestly_blank_without_the_axis(tmp_path) -> N
 
 
 # --------------------------------------------------------------------------- #
+# ⑥ 종목 방향 등급 2팔 정산 (/api/direction_grade · KR+US)
+#     판정별 표시 계약을 잠근다: UNDETECTABLE = 진행도만(수치 0) · PASS/FAIL = 두 팔 실측치 +
+#     꼬리 + 규모별 IC + 비용 모델. 확률 어휘는 어느 경우에도 나오지 않는다(산출 자체가 없다).
+# --------------------------------------------------------------------------- #
+_DG_FNS = ["w5bBadge", "w5bKeyVals", "w5bDirectionGradePending", "w5bDirectionGradeMarket",
+           "w5bDirectionGradeCard"]
+
+
+def _dg_settlement(index: int, date: str, ic: float, net: float) -> dg.ObservationSettlement:
+    """정산 1행(커널 dataclass 그대로 — 손으로 쓴 JSON 이 아니다)."""
+    return dg.ObservationSettlement(
+        observation_date=date,
+        status=dg.STATUS_MEASURED,
+        membership_basis=dg.MEMBERSHIP_BACKFILLED,
+        entry_open_date=date, exit_date=date,
+        measured_n=800, listed_n=820,
+        rank_ic=ic,
+        rank_ic_by_size={label: ic + 0.001 * position
+                         for position, label in enumerate(dg.SIZE_LABELS)},
+        grade_mean_return={label: 0.001 * position
+                           for position, label in enumerate(dg.GRADE_LABELS)},
+        top_bucket_gross=net + 0.012,
+        top_bucket_net=net + 0.006,
+        universe_equal_weight=0.010,
+        net_excess=net,
+        turnover_fraction=0.65 + 0.001 * index,
+    )
+
+
+def _dg_kr_report(learning_dir: Path, *, months: int) -> None:
+    """KR 리포트를 **생산자 커널**(팔 축적·종합 판정)로 만들어 실제 경로에 쓴다."""
+    # 앞 3개월을 연속 손실로 두어 **최대 낙폭 ≠ 최악 관측**이 되게 한다(두 꼬리 값이 같은 숫자면
+    # 뮤테이션 테스트가 어느 키를 읽는지 구분하지 못한다).
+    settlements = [
+        _dg_settlement(i, f"2026{(i % 12) + 1:02d}{28 - (i % 3)}",
+                       0.012 * (-1 if i % 2 else 1) + 0.004,
+                       -0.050 if i < 3 else -0.030 * (-1 if i % 2 else 1) - 0.004)
+        for i in range(months)
+    ]
+    pending = dg.ObservationSettlement(
+        observation_date="20260831", status=dg.STATUS_PENDING,
+        membership_basis=dg.MEMBERSHIP_BACKFILLED,
+        pending_reason="horizon_not_arrived: +21거래일 미도래",
+    )
+    arms = (
+        dg.rank_ic_arm(settlements, contract=kr_grade.CONTRACT),
+        dg.net_excess_arm(settlements, contract=kr_grade.CONTRACT,
+                       cost_detail={"round_trip_cost_pct": kr_grade.CONTRACT.round_trip_cost_pct}),
+    )
+    report = kr_grade.StockDirectionGradeReport(
+        generated_at_utc="2026-09-06T00:00:00+00:00", market="KR",
+        contract=kr_grade.CONTRACT, settlements=(*settlements, pending), arms=arms,
+        verdict=dg.grade_verdict(arms, settlements=(*settlements, pending),
+                              contract=kr_grade.CONTRACT),
+        ledger_rows=months + 1,
+    )
+    write_json(stock_direction_grade_report_path(learning_dir), report.to_dict())
+
+
+def _dg_us_report(us_learning_dir: Path, *, months: int) -> None:
+    """US 리포트(같은 커널·같은 계약 뼈대, 비용만 요율 모델)."""
+    settlements = [
+        _dg_settlement(i, f"2025{(i % 12) + 1:02d}{27 - (i % 2)}",
+                       0.008 * (-1 if i % 2 else 1) + 0.002,
+                       -0.020 * (-1 if i % 2 else 1) - 0.003)
+        for i in range(months)
+    ]
+    cost_detail = dict(us_grade.CONTRACT.cost_terms())
+    cost_detail["mean_realized_round_trip_cost_pct"] = 0.602648
+    arms = (
+        dg.rank_ic_arm(settlements, contract=us_grade.CONTRACT),
+        dg.net_excess_arm(settlements, contract=us_grade.CONTRACT, cost_detail=cost_detail),
+    )
+    report = us_grade.UsStockDirectionGradeReport(
+        generated_at_utc="2026-09-06T00:00:00+00:00", market="US",
+        contract=us_grade.CONTRACT, settlements=tuple(settlements), arms=arms,
+        verdict=dg.grade_verdict(arms, settlements=settlements, contract=us_grade.CONTRACT),
+        ledger_rows=months,
+    )
+    write_json(us_stock_direction_grade_report_path(us_learning_dir), report.to_dict())
+
+
+def _dg_payload(tmp_path: Path, *, kr_months: int, us_months: int) -> dict:
+    learning = tmp_path / "learning"
+    us_learning = tmp_path / "us_learning"
+    _dg_kr_report(learning, months=kr_months)
+    _dg_us_report(us_learning, months=us_months)
+    return DirectionGradeReader(learning, us_learning).state()
+
+
+def test_direction_grade_payload_and_card_show_the_verdict_arms_tail_and_size_ic(tmp_path) -> None:
+    """PASS/FAIL 구간 — 두 팔 실측치·꼬리·규모별 IC·비용 모델이 화면 문자열까지 간다."""
+    payload = _dg_payload(tmp_path, kr_months=24, us_months=30)
+    kr = payload["markets"][0]
+    us = payload["markets"][1]
+    assert kr["market"] == "KR" and us["market"] == "US"
+    assert kr["verdict"]["status"] == "FAIL" and kr["undetectable"] is False
+    assert {"rank_ic", "net_excess", "tail", "rank_ic_by_size", "cost_model",
+            "net_excess_basis", "backfilled_observations"} <= set(kr)
+    assert [row["bucket"] for row in kr["rank_ic_by_size"]] == list(dg.SIZE_LABELS)
+    assert kr["cost_model"] == {"round_trip_cost_pct": kr_grade.CONTRACT.round_trip_cost_pct}
+    assert "commission_rate_pct" in us["cost_model"]     # 시장별 비용 축이 그대로 실린다
+    assert kr["weight"] == 0.0 and us["weight"] == 0.0
+
+    html = _render(tmp_path, _DG_FNS, _case("w5bDirectionGradeCard", payload))
+    assert "FAIL" in html and "24 / 24" in html
+    assert f"{kr['rank_ic']['mean']:+.4f}" in html                    # 팔 ① 평균 IC
+    assert f"{kr['rank_ic']['t_newey_west']:+.2f}" in html            # 팔 ① NW t
+    assert f"{kr['net_excess']['mean'] * 100:+.2f}%" in html          # 팔 ② 월 평균 초과
+    assert f"{kr['tail']['net_max_drawdown_pct']:.1f}%" in html       # 꼬리 MDD
+    assert f"{kr['tail']['net_worst_observation_pct']:.1f}%" in html  # 최악 관측
+    assert f"{kr['tail']['net_skew']:+.2f}" in html                   # 왜도
+    assert "최대 연속 손실" in html
+    assert "S5" in html and f"{kr['rank_ic_by_size'][4]['mean']:+.4f}" in html
+    assert "round_trip_cost_pct" in html and "commission_rate_pct" in html
+    assert "BACKFILLED_SNAPSHOT" in html and "생존편향" in html
+    assert "가중은 0" in html
+    assert "확률" in html and "상승 확률을 내지 않습니다" in html
+    assert "미도래 20260831" in html
+    # 확률 어휘·0~1 예보는 카드 어디에도 없다(있으면 이 축의 계약이 깨진 것이다).
+    assert "오를 확률" not in html and "상승확률" not in html
+
+
+def test_direction_grade_card_reads_the_tail_keys_not_a_fallback(tmp_path) -> None:
+    """뮤테이션: 꼬리 키 이름을 바꾸면 그 수가 화면에서 사라진다(다른 키에서 줍지 않는다)."""
+    payload = _dg_payload(tmp_path, kr_months=24, us_months=30)
+    mdd = payload["markets"][0]["tail"]["net_max_drawdown_pct"]
+    mutated = _renamed(payload["markets"][0], ("tail",),
+                       "net_max_drawdown_pct", "net_max_drawdown_pct_v2")
+    payload["markets"][0] = mutated
+    html = _render(tmp_path, _DG_FNS, _case("w5bDirectionGradeCard", payload))
+    assert f"{mdd:.1f}%" not in html
+    assert "최대 낙폭" in html                       # 행은 남고 값만 사라진다(조용한 폴백 0)
+
+
+def test_direction_grade_card_shows_progress_only_when_undetectable(tmp_path) -> None:
+    """표본 미달 — 진행도·계약·소급 표본만. 부분 표본의 IC·수익 수치는 payload 에도 없다."""
+    payload = _dg_payload(tmp_path, kr_months=6, us_months=30)
+    kr = payload["markets"][0]
+    assert kr["verdict"]["status"] == "UNDETECTABLE_AT_THIS_N" and kr["undetectable"] is True
+    assert not {"rank_ic", "net_excess", "tail", "rank_ic_by_size", "cost_model"} & set(kr)
+    assert kr["measured_observations"] == 6 and kr["backfilled_observations"] == 6
+
+    html = _render(tmp_path, _DG_FNS,
+                   _case("w5bDirectionGradeCard", {**payload, "markets": [kr]}))
+    assert "UNDETECTABLE_AT_THIS_N" in html and "6 / 24" in html
+    assert "어느 방향도 판정하지 않는다" in html
+    assert "팔 ①" not in html and "규모 버킷별" not in html
+    assert "<table" not in html                     # 수치 표를 만들지 않는다
+    assert "BACKFILLED_SNAPSHOT" in html            # 생존편향은 판정과 무관하게 남는다
+
+
+def test_direction_grade_card_is_honestly_blank_before_the_first_worker_run(tmp_path) -> None:
+    payload = DirectionGradeReader(tmp_path / "none", tmp_path / "us_none").state()
+    assert [m["available"] for m in payload["markets"]] == [False, False]
+    html = _render(tmp_path, _DG_FNS, _case("w5bDirectionGradeCard", payload))
+    assert "KR 정산 없음" in html and "US 정산 없음" in html
+    assert "워커 슬롯 첫 실행 전" in html
+    assert "<table" not in html
+
+
+def test_direction_grade_card_separates_corrupt_from_missing(tmp_path) -> None:
+    """손상 파일을 '아직 안 만들어졌다'로 강등하지 않는다(다른 사실 = 다른 사유)."""
+    learning = tmp_path / "learning"
+    learning.mkdir()
+    stock_direction_grade_report_path(learning).write_text("{oops", encoding="utf-8")
+    payload = DirectionGradeReader(learning, tmp_path / "us_none").state("KR")
+    assert payload["markets"][0]["available"] is False
+    html = _render(tmp_path, _DG_FNS, _case("w5bDirectionGradeCard", payload))
+    assert "손상 또는 다른 schema" in html
+    assert "워커 슬롯 첫 실행 전" not in html
+
+
+# --------------------------------------------------------------------------- #
 # 배선 — 위젯이 실제 화면 조립에 걸려 있는가(§3-O①: 소비자까지가 완결)
 # --------------------------------------------------------------------------- #
 def test_widgets_are_wired_into_the_screens_that_own_them() -> None:
@@ -607,13 +791,14 @@ def test_widgets_are_wired_into_the_screens_that_own_them() -> None:
     us = _fn("renderUs")
     assert "w5bUsMeasurementCards()" in us
     learn = _fn("w5bLearnCards")
-    for call in ("w5bTagEdgeCard(", "w5bEodReviewCard(", "w5bImprovementCard("):
+    for call in ("w5bTagEdgeCard(", "w5bEodReviewCard(", "w5bImprovementCard(",
+                 "w5bDirectionGradeCard("):
         assert call in learn
     measure = _fn("w5bUsMeasurementCards")
     assert "w5bUsGradeForwardCard(" in measure and "w5bUsStrategyPerfCard(_US_PERF)" in measure
     loader = _fn("w5bLoadMeasurement")
     for route in ("/api/tag_edge", "/api/eod_review", "/api/improvement",
-                  "/api/us/candidate_grade_forward"):
+                  "/api/us/candidate_grade_forward", "/api/direction_grade"):
         assert route in loader
 
 

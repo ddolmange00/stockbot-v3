@@ -194,6 +194,7 @@ from dashboard.broker_report_reader import BrokerReportReader
 from dashboard.candidate_grade_forward_reader import CandidateGradeForwardReader
 from dashboard.cohort_reader import CohortReader
 from dashboard.core_screen_reader import CoreScreenReader
+from dashboard.direction_grade_reader import DirectionGradeReader
 from dashboard.eod_review_reader import EodReviewReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
@@ -848,6 +849,9 @@ def create_app(
     # S9(d): 후보 등급 A/B/C·역행 강도 태그의 forward 정산 직독(producer = 분석 워커 정산 슬롯).
     # 등급은 랭킹·사이징에 들어가지 않는다 — 이 화면은 "그 등급이 실제로 맞았나"의 측정 표면이다.
     candidate_grade_forward = CandidateGradeForwardReader(learning_dir)
+    # W6-b/W6-g: 종목 상대방향 등급 2팔 정산 직독(KR+US 한 reader — 계산 커널이 하나라 투영도 하나).
+    # 표본 미달이면 진행도만 내고 수치를 올리지 않는다. 가중은 0 이라 어떤 판정 축도 이 값을 읽지 않는다.
+    direction_grade = DirectionGradeReader(learning_dir, resolved_us_learning_dir)
     # DK-17: 국면 배치 플랜 직독(producer = 분석 워커 desk-regime-plan 슬롯 · ADVISORY_ONLY).
     regime_plan = RegimePlanReader(regime_plan_dir(learning_dir))
     # 증권사 리포트(2026-08-05): owner 가 직접 받은 PDF 를 워커가 파싱해 둔 기록을 직독한다.
@@ -1430,6 +1434,24 @@ def create_app(
         그대로 낸다 — 부분 표본으로 방향을 말하지 않고, 등급 가중은 계속 0이다.
         부재·손상은 ``available=false`` + 사유로 정직 반환한다(빈 표 위장 금지)."""
         return JSONResponse(candidate_grade_forward.state())
+
+    @app.get("/api/direction_grade")
+    def direction_grade_state(market: str | None = None) -> JSONResponse:
+        """W6-b/W6-g 종목 상대방향 등급의 2팔 정산(KR·US) — 판정과 그 판정의 근거만.
+
+        소스 = ``data/learning/stock_direction_grade_forward.json`` ·
+        ``data/us/learning/us_stock_direction_grade_forward.json`` (생산자 = 분석 워커의 등급
+        정산 슬롯이 하루 1회 재생). 파일 직독·재계산 0·네트워크 0·GET 전용이다.
+
+        표시 계약: 이 축은 **확률을 산출하지 않는다**(횡단면 상대 순위와 그 사후 정산뿐).
+        ``UNDETECTABLE_AT_THIS_N`` 이면 진행도만 내고 부분 표본의 IC·수익 수치는 싣지 않으며,
+        ``PASS``/``FAIL`` 일 때만 두 팔의 실측치·꼬리·규모별 IC·비용 모델이 실린다. 소급 표본
+        건수(생존편향)와 가중 0 은 판정과 무관하게 항상 낸다. 부재·손상은 ``available=false`` +
+        사유로 정직 반환한다(빈 표 위장 금지)."""
+        wanted = (market or "").strip().upper()
+        if wanted and wanted not in {"KR", "US"}:
+            return JSONResponse({"ok": False, "error": "market must be KR or US"}, status_code=400)
+        return JSONResponse(direction_grade.state(wanted or None))
 
     @app.get("/api/stock/chart")
     def stock_chart_data(

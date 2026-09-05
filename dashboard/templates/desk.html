@@ -264,12 +264,14 @@
   .hbadge{display:inline-block; font-size:10px; font-weight:700; padding:2px 8px; border-radius:5px;
     letter-spacing:.03em; background:var(--bg-surface-2); color:var(--text-2);
     border:1px solid var(--hairline);}
-  .hbadge.LIVE,.hbadge.VALID,.hbadge.OK,.hbadge.PRODUCED,.hbadge.SUPPORTED,.hbadge.MATCH,.hbadge.PRESENT,.hbadge.SUCCEEDED,.hbadge.MEASURED{background:var(--ok-soft); color:var(--ok); border-color:transparent;}
-  /* NON_TRADING = "그 날짜는 확정 휴장" 이라는 상태 사실(캘린더). 오류도 판정도 아니라 warn 줄. */
-  .hbadge.STALE,.hbadge.PARTIAL,.hbadge.RECENT,.hbadge.NOT_REQUESTED,.hbadge.UNKNOWN,.hbadge.MISSING,.hbadge.UNAVAILABLE,.hbadge.FALLBACK,.hbadge.PENDING,.hbadge.NON_TRADING,.hbadge.WARN,.hbadge.WARNING,.hbadge.INSUFFICIENT_SAMPLE{background:var(--warn-soft); color:var(--warn); border-color:transparent;}
+  .hbadge.LIVE,.hbadge.VALID,.hbadge.OK,.hbadge.PRODUCED,.hbadge.SUPPORTED,.hbadge.MATCH,.hbadge.PRESENT,.hbadge.SUCCEEDED,.hbadge.MEASURED,.hbadge.PASS,.hbadge.SIGNIFICANT_POSITIVE{background:var(--ok-soft); color:var(--ok); border-color:transparent;}
+  /* NON_TRADING = "그 날짜는 확정 휴장" 이라는 상태 사실(캘린더). 오류도 판정도 아니라 warn 줄.
+     UNDETECTABLE_AT_THIS_N / NOT_SIGNIFICANT 도 같은 줄이다 — "표본이 모자라 판정 안 함"·"유의하지
+     않음"은 통과도 실패도 아닌 **판정 유보**이고, ok/err 로 칠하면 없는 결론이 생긴다. */
+  .hbadge.STALE,.hbadge.PARTIAL,.hbadge.RECENT,.hbadge.NOT_REQUESTED,.hbadge.UNKNOWN,.hbadge.MISSING,.hbadge.UNAVAILABLE,.hbadge.FALLBACK,.hbadge.PENDING,.hbadge.NON_TRADING,.hbadge.WARN,.hbadge.WARNING,.hbadge.INSUFFICIENT_SAMPLE,.hbadge.UNDETECTABLE_AT_THIS_N,.hbadge.NOT_SIGNIFICANT{background:var(--warn-soft); color:var(--warn); border-color:transparent;}
   /* 판정축(--ok/--err) — 시나리오 평가의 REJECTED/FAILED 는 "근거 부족"이라는 판정이지 가격 방향이
      아니다(색 3축 분리). 지지=SUPPORTED/SUCCEEDED 는 위 ok 줄. */
-  .hbadge.BROKEN,.hbadge.UNSUPPORTED,.hbadge.NOT_WIRED,.hbadge.OFFLINE,.hbadge.NOT_PRODUCED,.hbadge.GAP,.hbadge.UNREADABLE,.hbadge.DEGRADED,.hbadge.REJECTED,.hbadge.FAILED{background:var(--err-soft); color:var(--err); border-color:transparent;}
+  .hbadge.BROKEN,.hbadge.UNSUPPORTED,.hbadge.NOT_WIRED,.hbadge.OFFLINE,.hbadge.NOT_PRODUCED,.hbadge.GAP,.hbadge.UNREADABLE,.hbadge.DEGRADED,.hbadge.REJECTED,.hbadge.FAILED,.hbadge.FAIL,.hbadge.SIGNIFICANT_NEGATIVE{background:var(--err-soft); color:var(--err); border-color:transparent;}
   .brief-lenses{display:flex;gap:8px;overflow-x:auto;padding:2px 0 10px;margin-bottom:8px;scrollbar-width:none}
   .brief-lenses::-webkit-scrollbar{display:none}
   .brief-lens{white-space:nowrap;border:1px solid var(--hairline);background:var(--bg-surface-2);color:var(--text-2);border-radius:999px;padding:8px 12px;font-size:var(--fs-sm);font-weight:650}
@@ -12947,6 +12949,7 @@ boot();
 //   ③ /api/eod_review   장마감 회고·자가비판·owner 보완요청
 //   ④ /api/improvement  forward 측정 promotion **후보** 기록(가중이 켜진 것이 아님)
 //   ⑤ /api/us/candidate_grade_forward · /api/us/shadow_perf.by_strategy → 미장 등급 정산·시드 성과
+//   ⑥ /api/direction_grade  종목 상대방향 등급 2팔 정산(KR·US 한 카드 — 확률 숫자 0·가중 0)
 // 빈 값은 접거나 0 으로 강등하지 않고 사유를 쓴다(§3-O⑤ — 숨김은 처리가 아니다).
 // 전용 script 블록인 이유: 뒤따르는 팔레트 블록은 "fetch·/api 를 직접 부르지 않는다"가 계약
 // (tests/unit/test_dashboard_routes.py::TestDeskCommandPalette)이라 적재기를 그 안에 두면 계약이
@@ -13253,6 +13256,112 @@ function w5bCaveatNotes(list){
   return out;
 }
 
+// ── ⑥ 종목 방향 등급 2팔 정산 (/api/direction_grade · KR+US 한 카드) ───────────
+// 이 축은 **확률을 내지 않는다** — 산출은 같은 날 횡단면의 상대 순위(Q1~Q5)와 그 순위가 앞으로
+// 값을 했는지의 사후 정산뿐이다(모듈 어휘 락). 그래서 카드도 확률 어휘·0~1 예보를 쓰지 않는다.
+// 판정별 표시 계약(quant 검수 결론 — 판독기가 payload 로 이미 강제하고 여기서는 그대로 읽는다):
+//   · UNDETECTABLE_AT_THIS_N → 진행도(n/최소관측)만. 부분 표본의 IC·수익 평균을 띄우면 결론처럼
+//     읽히므로 payload 에도 그 키가 없다(카드가 숨기는 것이 아니라 산출이 없다).
+//   · PASS / FAIL → 두 팔의 실측치 + 꼬리(MDD·최대 연속손실·최악 관측·왜도) + 규모 버킷별 IC +
+//     비용 모델. 평균 하나만 보고 판단하지 않게 항상 같이 낸다.
+//   · 소급 표본(BACKFILLED_SNAPSHOT = 생존편향)과 가중 0 은 판정과 무관하게 항상 낸다.
+function w5bKeyVals(obj){
+  var keys=Object.keys(obj||{});
+  if(!keys.length) return '';
+  return keys.map(function(k){ return esc(k)+' '+esc(String(obj[k])); }).join(' · ');
+}
+function w5bDirectionGradePending(m){
+  var rows=m.pending||[];
+  if(!rows.length) return '';
+  // 미도래는 "측정 없음"이 아니라 **언제 판정되는지**다 — 사유를 그대로 읽는다(수치 0건).
+  return rows.map(function(p){
+    return '<p class="note">미도래 '+esc(p.observation_date||'—')+' — '+esc(p.pending_reason||'사유 미기재')+'</p>';
+  }).join('');
+}
+function w5bDirectionGradeMarket(m){
+  var head='<div class="eyebrow" style="margin:16px 0 4px">'+esc(m.market||'—')+' · 계약 '+
+    esc(m.revision||'—')+'</div>';
+  if(!m.available)
+    return head+blankBlock({blank_reason:m.blank_reason, health:'OFFLINE', as_of:m.source_file},
+      esc(m.market||'')+' 정산 없음');
+  var v=m.verdict||{}, c=m.contract||{};
+  var out=head+'<dl class="kv">'+
+    '<dt>판정</dt><dd>'+w5bBadge(v.status,'UNKNOWN')+'</dd>'+
+    '<dt>월 독립관측</dt><dd class="num">'+fmtNum(v.observed_observations)+' / '+
+      fmtNum(v.required_observations)+'</dd>'+
+    '<dt>정산 / 미도래</dt><dd class="num">'+fmtNum(m.measured_observations)+' / '+
+      fmtNum(m.pending_observations)+'</dd>'+
+    '<dt>표본 구간</dt><dd>'+esc(m.first_measured_date||'—')+' ~ '+esc(m.last_measured_date||'—')+'</dd>'+
+    '<dt>소급 표본</dt><dd class="num">'+fmtNum(m.backfilled_observations)+'건</dd>'+
+    '<dt>가중</dt><dd class="num">'+fmtDec(m.weight,2)+'</dd>'+
+    '<dt>생성</dt><dd>'+fmtAgo(m.generated_at_utc)+'</dd></dl>';
+  if(v.reason) out+='<p class="note" style="color:var(--warn)">'+esc(v.reason)+'</p>';
+  out+='<p class="note">동결 계약 — 지표 '+esc(c.metric||'—')+' · 지평 '+fmtNum(c.horizon_days)+
+    '거래일 · 기준 '+esc(c.basis||'—')+' · 관측 단위 '+esc(c.observation_unit||'—')+
+    ' · 최소 관측 '+fmtNum(c.min_observations)+' · 최소 |t| '+fmtDec(c.min_abs_t,1)+
+    ' · 추정량 '+esc(c.significance_estimator||'—')+'(lag '+fmtNum(c.newey_west_lag)+')</p>';
+  out+='<p class="note" style="color:var(--warn)">'+esc(m.membership_basis_note||'')+'</p>';
+  if(m.undetectable)
+    return out+'<p class="note" style="color:var(--warn)">'+esc(m.undetectable_note||'')+'</p>'+
+      w5bDirectionGradePending(m);
+  var ic=m.rank_ic||{}, ne=m.net_excess||{}, nb=m.net_excess_basis||{}, t=m.tail||{};
+  out+='<div class="eyebrow" style="margin:12px 0 4px">팔 ① 순위상관(rank-IC)</div>'+
+    '<dl class="kv"><dt>결론</dt><dd>'+w5bBadge(ic.conclusion,'UNKNOWN')+'</dd>'+
+    '<dt>평균 IC</dt><dd class="num">'+fmtDec(ic.mean,4,{signed:true})+'</dd>'+
+    '<dt>NW t</dt><dd class="num">'+fmtDec(ic.t_newey_west,2,{signed:true})+'</dd>'+
+    '<dt>양(+) 관측 비율</dt><dd class="num">'+fmtRate(ic.positive_pct)+'</dd></dl>';
+  out+='<div class="eyebrow" style="margin:12px 0 4px">팔 ② 비용 후 초과 단순수익('+
+      esc(nb.bucket||'—')+' − '+esc(nb.control||'—')+')</div>'+
+    '<dl class="kv"><dt>결론</dt><dd>'+w5bBadge(ne.conclusion,'UNKNOWN')+'</dd>'+
+    '<dt>월 평균 초과</dt><dd class="num">'+fmtFracPct(ne.mean,{digits:2, signed:true})+'</dd>'+
+    '<dt>NW t</dt><dd class="num">'+fmtDec(ne.t_newey_west,2,{signed:true})+'</dd>'+
+    '<dt>양(+) 관측 비율</dt><dd class="num">'+fmtRate(ne.positive_pct)+'</dd>'+
+    '<dt>월 평균(총 / 비용 후 / 대조군)</dt><dd class="num">'+
+      fmtPct(nb.mean_gross_pct,{digits:2, signed:true})+' / '+
+      fmtPct(nb.mean_net_pct,{digits:2, signed:true})+' / '+
+      fmtPct(nb.mean_control_pct,{digits:2, signed:true})+'</dd>'+
+    '<dt>월 회전율</dt><dd class="num">'+fmtRate(nb.mean_turnover_fraction)+'</dd></dl>';
+  out+='<div class="eyebrow" style="margin:12px 0 4px">꼬리</div>'+
+    '<dl class="kv"><dt>최대 낙폭</dt><dd class="num">'+fmtPct(t.net_max_drawdown_pct,{digits:1})+'</dd>'+
+    '<dt>최대 연속 손실</dt><dd class="num">'+fmtNum(t.net_max_consecutive_negative)+'개월</dd>'+
+    '<dt>최악 관측</dt><dd class="num">'+fmtPct(t.net_worst_observation_pct,{digits:1})+'</dd>'+
+    '<dt>왜도</dt><dd class="num">'+fmtDec(t.net_skew,2,{signed:true})+'</dd></dl>'+
+    '<p class="note">평균 하나로 읽지 않도록 꼬리를 같이 냅니다 — 위 네 값은 비용 후 Q5 월수익 시계열에서 나옵니다.</p>';
+  var sizes=m.rank_ic_by_size||[];
+  out+='<div class="eyebrow" style="margin:12px 0 4px">규모 버킷별 rank-IC</div>';
+  out+= sizes.length
+    ? '<div class="tbl-wrap"><table><thead><tr><th class="l">버킷</th><th>관측</th><th>평균 IC</th>'+
+      '<th>NW t</th></tr></thead><tbody>'+sizes.map(function(r){
+        return '<tr><td class="l">'+esc(r.bucket||'—')+'</td>'+
+          '<td class="num">'+fmtNum(r.n_observations)+'</td>'+
+          '<td class="num">'+fmtDec(r.mean,4,{signed:true})+'</td>'+
+          '<td class="num">'+fmtDec(r.t_newey_west,2,{signed:true})+'</td></tr>';
+      }).join('')+'</tbody></table></div>'+
+      '<p class="note">S1 = 시총 하위 · S5 = 상위(같은 날 횡단면 5분위).</p>'
+    : '<p class="note">규모 버킷별 IC 가 리포트에 없습니다 — 0 이 아니라 산출되지 않았습니다.</p>';
+  var cost=w5bKeyVals(m.cost_model);
+  if(cost) out+='<p class="note">비용 모델(동결) — '+cost+'</p>';
+  return out+w5bDirectionGradePending(m);
+}
+function w5bDirectionGradeCard(d){
+  var title='종목 방향 등급 2팔 정산 — KR · US';
+  if(d===null||d===undefined)
+    return cardT('',title,'/api/direction_grade','<p class="note" style="margin:0">조회 중…</p>');
+  if(d.available===false)  // _pfFetch 의 HTTP/네트워크 실패 봉투 — 빈 카드가 아니라 사유를 낸다.
+    return cardT('',title,'/api/direction_grade', blankBlock({blank_reason:d.blank_reason,
+      error:d.error, health:String(d.status||'OFFLINE').toUpperCase()}, '방향 등급 정산 없음'));
+  var markets=d.markets||[];
+  if(!markets.length)
+    return cardT('',title,'/api/direction_grade', blankBlock({blank_reason:
+      '판독기가 시장 투영을 0건 냈습니다(markets 비어 있음) — 계약 드리프트로 봅니다.'}, '시장 투영 없음'));
+  var body=markets.map(w5bDirectionGradeMarket).join('');
+  var seen=[];
+  body+=noteOnce(seen, d.no_probability_note, 'color:var(--warn)');
+  body+=noteOnce(seen, d.comparable_axis);
+  body+=noteOnce(seen, d.weight_note, 'color:var(--warn)');
+  return cardT('',title,'/api/direction_grade', body);
+}
+
 // ── ⑤-b 미장 시드축 성과 (/api/us/shadow_perf.by_strategy) ────────────────────
 // 슬리브축(by_sleeve)과 **같은 청산 집합을 다른 축으로 자른 결과**다 — 두 축을 더하거나 한 축으로
 // 다른 축을 대체하지 않는다(생산자 cross_axis_note 그대로). 표본 미달은 행 라벨로 정직 표기한다.
@@ -13302,16 +13411,18 @@ function w5bUsStrategyPerfCard(perf){
 }
 
 // ── 적재·재렌더 ──────────────────────────────────────────────────────────────
-// 이 네 라우트는 포트폴리오 묶음(loadPortfolio)과 갱신 주기가 다르다(EOD 산출물 = 하루 1회)라
+// 이 다섯 라우트는 포트폴리오 묶음(loadPortfolio)과 갱신 주기가 다르다(EOD·일 1회 산출물)라
 // 별 캐시로 1회 적재한다. 실패는 _pfFetch 가 available:false + 사유로 낮춘다(조용한 폴백 0).
 var _W5B=null, _w5bBusy=false;
 function w5bLoadMeasurement(){
   if(_w5bBusy) return Promise.resolve();
   _w5bBusy=true;
   return Promise.all([_pfFetch('/api/tag_edge'), _pfFetch('/api/eod_review'),
-                      _pfFetch('/api/improvement'), _pfFetch('/api/us/candidate_grade_forward')])
+                      _pfFetch('/api/improvement'), _pfFetch('/api/us/candidate_grade_forward'),
+                      _pfFetch('/api/direction_grade')])
     .then(function(rs){
-      _W5B={tagEdge:rs[0], eodReview:rs[1], improvement:rs[2], usGradeForward:rs[3]};
+      _W5B={tagEdge:rs[0], eodReview:rs[1], improvement:rs[2], usGradeForward:rs[3],
+            directionGrade:rs[4]};
       _w5bBusy=false;
       w5bRepaint();
     }).catch(function(){ _w5bBusy=false; });
@@ -13321,12 +13432,13 @@ function w5bRepaint(){
   if(curView==='portfolio') renderPortfolio(SNAP);
   else if(curView==='us') renderUs(SNAP);
 }
-// 성과(포트폴리오) 화면이 부르는 학습 축 3장.
+// 성과(포트폴리오) 화면이 부르는 학습 축 4장. 방향 등급은 KR·US 를 한 카드에 담는다(계산 커널이
+// 하나라 투영도 하나 — 시장별로 카드를 쪼개면 같은 계약이 두 어휘로 읽힌다).
 function w5bLearnCards(){
   if(_W5B===null && !_w5bBusy) w5bLoadMeasurement();
   var m=_W5B;
   return w5bTagEdgeCard(m?m.tagEdge:null)+w5bEodReviewCard(m?m.eodReview:null)+
-    w5bImprovementCard(m?m.improvement:null);
+    w5bImprovementCard(m?m.improvement:null)+w5bDirectionGradeCard(m?m.directionGrade:null);
 }
 // 미장 화면이 부르는 측정 축 2장.
 function w5bUsMeasurementCards(){

@@ -8775,6 +8775,49 @@ class TestEodReviewAndUsGradeForwardRoutes:
         assert client.post("/api/us/candidate_grade_forward").status_code == 405
 
 
+class TestDirectionGradeRoute:
+    """W6-b/W6-g `/api/direction_grade` — 종목 상대방향 등급 2팔 정산(KR·US) 직독 표면.
+
+    GET 전용·파일 직독·네트워크 0. 정산 리포트가 없으면 시장별 사유를 내고 빈 객체로 위장하지
+    않으며, 어휘 밖 market 은 400 이다. 판독 루트는 **주입된 learning 루트**여야 한다(실 데이터
+    파티션을 읽으면 테스트가 운영 산출물에 물린다).
+    """
+
+    def _client(self, dirs, snapshot_path, tmp_path) -> TestClient:
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            learning_dir=tmp_path / "learning", us_learning_dir=tmp_path / "us_learning",
+        ))
+
+    def test_blank_reason_per_market_before_the_first_worker_run(
+        self, dirs, snapshot_path, tmp_path
+    ):
+        resp = self._client(dirs, snapshot_path, tmp_path).get("/api/direction_grade")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert [m["market"] for m in body["markets"]] == ["KR", "US"]
+        for market in body["markets"]:
+            assert market["available"] is False
+            assert "워커 슬롯 첫 실행 전" in market["blank_reason"]
+            # 판독 루트가 주입된 tmp 파티션인지(운영 data/learning 을 읽지 않는다).
+            assert str(tmp_path) in market["source_file"]
+        assert body["weight_note"] and body["no_probability_note"] and body["comparable_axis"]
+
+    def test_market_filter_and_unknown_market(self, dirs, snapshot_path, tmp_path):
+        client = self._client(dirs, snapshot_path, tmp_path)
+        for wanted in ("KR", "us"):
+            body = client.get(f"/api/direction_grade?market={wanted}").json()
+            assert [m["market"] for m in body["markets"]] == [wanted.upper()]
+            assert body["requested_market"] == wanted.upper()
+        bad = client.get("/api/direction_grade?market=JP")
+        assert bad.status_code == 400 and bad.json()["error"] == "market must be KR or US"
+
+    def test_route_is_read_only(self, dirs, snapshot_path, tmp_path):
+        assert self._client(dirs, snapshot_path, tmp_path).post(
+            "/api/direction_grade").status_code == 405
+
+
 class TestVixTermRoute:
     """W4-P0a — 변동성 기간구조 durable 관측 직독 라우트(재계산 0·네트워크 0·러너 독립)."""
 
