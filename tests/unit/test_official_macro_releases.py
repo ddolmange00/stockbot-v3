@@ -550,3 +550,213 @@ def test_malformed_bls_actual_payload_degrades_without_erasing_schedule() -> Non
     assert len(rows) == 1 and rows[0].get("actual") is None
     receipt = next(r for r in receipts if r.get("source") == "BLS_PUBLIC_DATA_API")
     assert receipt["status"] == "ERROR"
+
+
+# ── W4-P0a: 무료 소스 3건 배선(ForexFactory 다통화 보존 · BEA 발표시각 · ADP 오조인 차단) ────
+# fixture 는 전부 실응답에서 잘라온 것이다:
+#   · ForexFactory 주간 export 실측(2026-08-30 주 · 114행 9통화 · KRW 0행)
+#   · BEA ``release_dates.json`` 실호출(2026-09-05 · 200 · 9,053 B · 지표 31종)
+
+_FF_MULTI_CURRENCY = json.dumps([
+    {"title": "Non-Farm Employment Change", "country": "USD",
+     "date": "2026-09-04T12:30:00+00:00", "forecast": "22K", "previous": "-23K",
+     "impact": "High"},
+    {"title": "ADP Non-Farm Employment Change", "country": "USD",
+     "date": "2026-09-02T12:15:00+00:00", "forecast": "65K", "previous": "104K",
+     "impact": "Medium"},
+    {"title": "German Prelim CPI m/m", "country": "EUR",
+     "date": "2026-08-31T06:29:00+00:00", "forecast": "0.3%", "previous": "0.8%",
+     "impact": "Medium"},
+    {"title": "Manufacturing PMI", "country": "CNY",
+     "date": "2026-08-31T01:30:00+00:00", "forecast": "49.5", "previous": "49.2",
+     "impact": "Low"},
+    {"title": "Retail Sales y/y", "country": "JPY",
+     "date": "2026-08-30T23:50:00+00:00", "forecast": "3.2%", "previous": "0.5%",
+     "impact": "Low"},
+])
+_FF_ICS = "\r\n".join((
+    "BEGIN:VCALENDAR", "BEGIN:VEVENT", "DTSTART:20260904T123000Z",
+    "SUMMARY:Employment Situation for August 2026", "END:VEVENT", "END:VCALENDAR",
+))
+_WIDE_COUNTRIES = frozenset({"USD", "US", "EUR", "JPY", "CNY"})
+
+
+def _ff_collect(*, countries=None, now=datetime(2026, 8, 30, tzinfo=UTC)):
+    config = MacroSourceConfig(
+        fetch_text=lambda url: _FF_ICS if url.endswith("bls.ics") else _FF_MULTI_CURRENCY,
+        include_supplemental_consensus=True,
+        **({"supplemental_countries": countries} if countries is not None else {}),
+    )
+    return collect_macro_releases(now, config)
+
+
+def test_adp_private_estimate_never_becomes_an_nfp_event() -> None:
+    """부분문자열 매칭 누수 회귀 락 — ADP 는 BLS 고용상황이 아니다.
+
+    "adp non-farm employment change" 가 "non-farm employment change" 조각에 걸려
+    ``US:FAIRECONOMY_WEEKLY_EXPORT:NFP:<ADP 날짜>`` 유령 이벤트를 만들던 결함(민간 추정치가
+    공식 지표 kind 를 참칭)의 락이다.  실제 NFP 행은 그대로 살아야 한다.
+    """
+    rows, _receipts = _ff_collect()
+
+    by_id = {row["event_id"]: row for row in rows}
+    assert by_id["US:BLS:NFP:2026-09-04"]["survey_consensus"] == 22.0
+    assert not any("2026-09-02" in event_id for event_id in by_id)
+    assert not any(
+        row["kind"] == "NFP" and row["schedule_source"] == "FAIRECONOMY_WEEKLY_EXPORT"
+        for row in rows
+    )
+
+
+def test_supplemental_defaults_to_us_only_and_preserves_countries_when_widened() -> None:
+    """생산자 다통화 보존은 **config 한 값**이고, 기본값은 기존 동작(US 전용) 그대로다."""
+    default_rows, _ = _ff_collect()
+    assert {row["country"] for row in default_rows} == {"US"}
+
+    widened, receipts = _ff_collect(countries=_WIDE_COUNTRIES)
+    by_id = {row["event_id"]: row for row in widened}
+
+    # 1. 나라별 이름공간 — 같은 kind 가 다른 나라에서 충돌하지 않는다.
+    german = by_id["EUR:FAIRECONOMY_WEEKLY_EXPORT:GERMAN_PRELIM_CPI_M_M:2026-08-31"]
+    assert german["country"] == "EUR" and german["title_raw"] == "German Prelim CPI m/m"
+    # 2. 비-US 행은 추적 kind(CPI)로 승격되지 않는다 — 독일 CPI 는 유로존 CPI 가 아니다.
+    assert not any(row["kind"] == "CPI" for row in widened)
+    # 3. 숫자 컨센서스를 만들지 않는다(단위 미검증) — 원문 문자열만 싣는다.
+    assert german["survey_consensus"] is None and german["survey_consensus_raw"] == "0.3%"
+    assert german["previous_raw"] == "0.8%" and german["importance_raw"] == "Medium"
+    # 4. 지수 단위(PMI)도 숫자로 파싱하지 않는다.
+    pmi = by_id["CNY:FAIRECONOMY_WEEKLY_EXPORT:MANUFACTURING_PMI:2026-08-31"]
+    assert pmi["survey_consensus"] is None and pmi["survey_consensus_raw"] == "49.5"
+    # 5. 미국 행은 넓혀도 그대로다.
+    assert by_id["US:BLS:NFP:2026-09-04"] == {
+        row["event_id"]: row for row in default_rows
+    }["US:BLS:NFP:2026-09-04"]
+    assert any(r.get("source") == "FAIRECONOMY_WEEKLY_EXPORT" for r in receipts)
+
+
+def test_widened_rows_never_change_the_us_event_gate_verdict(tmp_path) -> None:
+    """소비 측 필터 이동의 무회귀 락 — 이벤트 게이트 US 판정은 두 겹으로 보호된다.
+
+    1. ``filter_rows_by_country`` 를 거친 투영은 US 전용 수집과 **완전히 같다**.
+    2. 필터를 안 거쳐도 비-US 행은 quality 가 SUPPLEMENTAL* 이라 게이트 계산에서 빠진다
+       (``read_us_event_soon`` 의 공식-일정-only 규칙).
+    """
+    from us_trade.observe.providers.official_macro_releases import filter_rows_by_country
+    from us_trade.observe.us_market_brief import (
+        US_MARKET_BRIEF_FILENAME,
+        _project_official_macro_rows,
+        read_us_event_soon,
+    )
+
+    us_only, _ = _ff_collect()
+    widened, _ = _ff_collect(countries=_WIDE_COUNTRIES)
+
+    assert _project_official_macro_rows(filter_rows_by_country(widened)) == (
+        _project_official_macro_rows(us_only)
+    )
+
+    def _verdict(rows: list[dict]) -> bool | None:
+        (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(
+            json.dumps({"econ_calendar": _project_official_macro_rows(rows)}), encoding="utf-8"
+        )
+        return read_us_event_soon(tmp_path, now=datetime(2026, 8, 31, 1, 0, tzinfo=UTC))
+
+    # 8/31(KST 9/1) 창에는 공식 미국 일정이 없다 — 유럽·중국 행이 그날을 이벤트일로 만들면 안 된다.
+    assert _verdict(us_only) is False
+    assert _verdict(widened) is False
+    assert all(
+        str(row.get("quality") or "").startswith("SUPPLEMENTAL")
+        for row in widened if row["country"] != "US"
+    )
+
+
+_BEA_PAYLOAD = {
+    "U.S. International Trade in Goods and Services": {
+        "release_dates": ["2026-09-03T12:30:00+00:00", "2026-10-06T12:30:00+00:00"],
+    },
+    "Gross Domestic Product": {
+        "release_dates": [
+            "2025-01-30T13:30:00+00:00",          # 창 밖(과거)
+            "2026-09-30T12:30:00+00:00",
+            "2026-10-29T12:30:00+00:00",
+            "2026-10-29T12:30:00+00:00",          # 실측 중복 — 접힌다
+        ],
+    },
+    "Personal Income and Outlays": {
+        "release_dates": ["2026-09-30T12:30:00+00:00", "not-a-timestamp"],
+    },
+    "file_last_updated": "2026-07-13T08:00:42.402013",
+}
+
+
+def test_bea_parser_keeps_release_times_and_counts_what_it_did_not_track() -> None:
+    from us_trade.observe.providers.official_macro_releases import parse_bea_release_dates
+
+    rows, stats = parse_bea_release_dates(_BEA_PAYLOAD)
+
+    by_id = {row["event_id"]: row for row in rows}
+    gdp = by_id["US:BEA:GDP:2026-09-30"]
+    # FRED releases 는 날짜만 준다 — 이 소스의 증분은 **시각**이다(UTC 오프셋 포함 원문).
+    assert gdp["scheduled_at_utc"] == "2026-09-30T12:30:00Z"
+    assert gdp["schedule_source"] == "BEA" and gdp["quality"] == "OFFICIAL_SCHEDULE"
+    assert gdp["country"] == "US" and gdp["source_type"] == "FACT"
+    assert "US:BEA:PCE:2026-09-30" in by_id
+    # 중복 날짜는 event_id 로 접히고, 추적하지 않는 지표는 버리되 **개수로 남는다**.
+    assert len(rows) == 4
+    assert stats["untracked_indicators"] == ["U.S. International Trade in Goods and Services"]
+    assert stats["malformed_date_count"] == 1
+    assert stats["file_last_updated"] == "2026-07-13T08:00:42.402013"
+
+
+def test_bea_schedule_is_off_by_default_and_windowed_when_enabled() -> None:
+    ics = _calendar(
+        "BEGIN:VEVENT", "DTSTART:20260910T123000Z",
+        "SUMMARY:Consumer Price Index", "END:VEVENT",
+    )
+    fetched: list[str] = []
+
+    def fetch(url: str) -> str:
+        fetched.append(url)
+        return json.dumps(_BEA_PAYLOAD) if "bea.gov" in url else ics
+
+    now = datetime(2026, 9, 5, tzinfo=UTC)
+    off_rows, _ = collect_macro_releases(now, MacroSourceConfig(fetch_text=fetch))
+    assert not any("bea.gov" in url for url in fetched)
+    assert not any(row["event_id"].startswith("US:BEA:") for row in off_rows)
+
+    on_rows, receipts = collect_macro_releases(
+        now, MacroSourceConfig(fetch_text=fetch, include_bea_schedule=True)
+    )
+    ids = {row["event_id"] for row in on_rows}
+    assert {"US:BEA:GDP:2026-09-30", "US:BEA:PCE:2026-09-30"} <= ids
+    assert "US:BEA:GDP:2025-01-30" not in ids          # 창 밖 과거 일정은 적재하지 않는다
+    receipt = next(r for r in receipts if r.get("source") == "BEA")
+    assert receipt["status"] == "OK" and receipt["row_count"] == 3
+    assert receipt["parse_stats"]["outside_window_count"] == 1
+    # 파일 자체의 신선도는 receipt 로 노출한다(미래 일정이 있어도 파일은 낡을 수 있다).
+    assert receipt["parse_stats"]["file_last_updated"].startswith("2026-07-13")
+    # 원장 행의 source_status 는 소스별 상태에서 나온다(BEA 행이 SOURCE_UNKNOWN 이 되지 않는다).
+    assert {row["source_status"] for row in on_rows if row["schedule_source"] == "BEA"} == {
+        "LIVE_OK"
+    }
+
+
+def test_bea_failure_is_isolated_from_the_bls_schedule() -> None:
+    ics = _calendar(
+        "BEGIN:VEVENT", "DTSTART:20260910T123000Z",
+        "SUMMARY:Consumer Price Index", "END:VEVENT",
+    )
+
+    def fetch(url: str) -> str:
+        if "bea.gov" in url:
+            raise TimeoutError("no route")
+        return ics
+
+    rows, receipts = collect_macro_releases(
+        datetime(2026, 9, 5, tzinfo=UTC),
+        MacroSourceConfig(fetch_text=fetch, include_bea_schedule=True),
+    )
+
+    assert [row["event_id"] for row in rows] == ["US:BLS:CPI:2026-09-10"]
+    receipt = next(r for r in receipts if r.get("source") == "BEA")
+    assert receipt["status"] == "ERROR" and receipt["error_type"] == "TimeoutError"

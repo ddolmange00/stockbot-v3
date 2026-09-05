@@ -158,6 +158,9 @@ GDR_INSTRUMENTS: tuple[GdrInstrument, ...] = (
 
 # 환율·변동성 축(Yahoo). 라벨은 호출자 주입 fetch 계약(``(심볼, 라벨)`` 튜플)에 맞춘다.
 USDKRW_YAHOO_SYMBOL = "KRW=X"
+# VIX **수준** 1개는 이 축(공포탐욕 재료)의 소유다. 만기 사다리(^VIX9D/3M/6M·^VVIX·^SKEW)와 그
+# 파생 비율은 다른 축이라 ``trade/observe/providers/vix_term_structure.py`` 가 소유하고 이 상수를
+# 재사용한다(심볼 리터럴 SSOT 1곳). 그쪽은 DAY_LEVEL 일 관측 파일이고 여기 스냅샷과 무관하다.
 VIX_YAHOO_SYMBOL = "^VIX"
 
 # 상태 어휘 — 소비자가 "값 없음"의 종류를 구분할 수 있어야 한다(honest-blank 규율).

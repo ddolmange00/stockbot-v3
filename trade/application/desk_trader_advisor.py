@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -336,6 +337,17 @@ _ANALYSIS_BODY_FROM_SUMMARY = "SURFACE_SUMMARY_ROW"
 _COMPANY_ANALYSIS_BODY_DELIVERY = "STOCK_ANALYSIS_API"
 
 
+def _snapshot_observe_dir(snapshot: Mapping[str, Any]) -> str | None:
+    """스냅샷이 스스로 각인한 durable 루트(``producer_roots.observe_dir_resolved``).
+
+    각인이 없으면 **None** 이다 — 기본 경로로 물러서지 않는다. 격리 실행(테스트·대체 루트)에서
+    저장소 기본 ``data/observe`` 를 조용히 읽는 것이 SC-0 오염의 재발 유형이다.
+    """
+    roots = snapshot.get("producer_roots")
+    raw = roots.get("observe_dir_resolved") if isinstance(roots, Mapping) else None
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
 class _AnalysisBodyIndex:
     """표면 요약행 → **CompanyAnalysis 정본 본문** 복원(심볼당 1회 판독·메모).
 
@@ -355,9 +367,7 @@ class _AnalysisBodyIndex:
     """
 
     def __init__(self, snapshot: Mapping[str, Any]) -> None:
-        roots = snapshot.get("producer_roots")
-        raw = roots.get("observe_dir_resolved") if isinstance(roots, Mapping) else None
-        self._observe_dir = raw.strip() if isinstance(raw, str) and raw.strip() else None
+        self._observe_dir = _snapshot_observe_dir(snapshot)
         self._bodies: dict[tuple[str, str], dict[str, Any] | None] = {}
         self._reasons: dict[tuple[str, str], str] = {}
         self._store: Any = None
@@ -603,26 +613,97 @@ def build_external_context_facts(
         "rows": selected,
         "blank_reason": source.get("blank_reason"),
         "error": source.get("error"),
-        "scorecard": _external_context_scorecard(snapshot),
+        # 사다리가 external_context 행을 조이면 스코어카드 코호트도 같이 조인다(같은 손잡이).
+        "scorecard": _external_context_scorecard(
+            snapshot, max_cohorts=min(_SCORECARD_MAX_COHORTS, max(1, int(max_rows))),
+        ),
     }
 
 
-def _external_context_scorecard(snapshot: Mapping[str, Any]) -> dict[str, Any]:
-    """발행 신호의 정산 요약(적중률·표본). 표본 0 은 0% 가 아니라 '아직 없음'이다."""
+# 적중률을 **혼자** 실으면 모델이 그 숫자를 스킬로 읽는다(2026-08 실측: 41.3% 적중은 그 3 일의
+# 시장 상승비율 36~72% 를 반영한 값이고 코호트별 스킬 부호가 뒤집혔다). 그래서 기준선·독립 관측
+# 수·표본 판정을 **같은 블록에서** 싣고, 읽는 규칙을 사실로 못박는다.
+_SCORECARD_SUMMARY_KEYS = (
+    "n", "pending_n", "wins", "losses", "flat_n", "decided_n", "hit_rate",
+    "wilson95_low", "wilson95_high", "wilson95_basis", "hit_rate_basis",
+    "mean_signed_return_gross",
+)
+# 산문(``note``/``brier_reason``)은 싣지 않는다 — 읽는 규칙은 ``reading_rule`` 한 줄이 말하고,
+# 계보(universe/source/price_basis)는 사람이 보는 표면·API 가 소유한다(고정부 예산 S10-d).
+_SCORECARD_BASELINE_KEYS = (
+    "status", "revision", "observation_unit", "independent_sessions",
+    "min_independent_sessions", "cohorts_missing_baseline", "baselined_decided_n",
+    "baselined_hit_rate", "baseline_up_rate", "expected_hit_rate", "skill_pp",
+    "skill_pp_mean_cohort", "cohorts_with_positive_skill", "skill_sign_mixed",
+    "skill_wilson95_low", "skill_wilson95_high", "brier", "brier_status",
+)
+# 코호트 상세는 사실시트 예산이 있으므로 최근 것만 싣는다(전량 수치는 baseline 집계가 말한다).
+_SCORECARD_MAX_COHORTS = 4
+_SCORECARD_COHORT_KEYS = (
+    "market", "issued_session", "outcome_session", "decided_n", "hit_rate",
+    "baseline_up_rate", "skill_pp",
+)
+# LLM 가산 레인은 **결정적 레인과의 차이**만 보면 되므로 집계 5 개로 줄인다(같은 세션쌍·같은
+# 기준선이라 나머지 필드는 위 레인과 값이 같다 — 고정부 예산 S10-d).
+_SCORECARD_LLM_BASELINE_KEYS = (
+    "status", "independent_sessions", "baselined_hit_rate", "skill_pp",
+    "skill_pp_mean_cohort",
+)
+
+
+def _scorecard_lane(
+    summary: Mapping[str, Any] | None, *, max_cohorts: int = _SCORECARD_MAX_COHORTS,
+) -> dict[str, Any] | None:
+    """한 레인의 정산 요약 + 기준선 팔 투영(서술 0 · 데이터만).
+
+    ``max_cohorts=0`` = 집계만(LLM 가산 레인). 두 레인의 코호트는 **같은 세션쌍·같은 기준선**이라
+    한 번만 실으면 되고, 고정부 프롬프트 예산(S10-d)을 두 배로 쓰지 않는다.
+    """
+    if not summary:
+        return None
+    baseline = summary.get("baseline") if isinstance(summary.get("baseline"), Mapping) else {}
+    cohorts = [row for row in (baseline.get("cohorts") or []) if isinstance(row, Mapping)]
+    projected = {key: summary.get(key) for key in _SCORECARD_SUMMARY_KEYS}
+    keys = _SCORECARD_BASELINE_KEYS if max_cohorts > 0 else _SCORECARD_LLM_BASELINE_KEYS
+    projected["baseline"] = {
+        **{key: baseline.get(key) for key in keys},
+        "cohort_count": baseline.get("cohort_count"),
+        "included_cohorts": min(len(cohorts), max(0, max_cohorts)),
+        "cohorts": [
+            {key: row.get(key) for key in _SCORECARD_COHORT_KEYS}
+            for row in (cohorts[-max_cohorts:] if max_cohorts > 0 else [])
+        ],
+    } if baseline else None
+    return projected
+
+
+def _external_context_scorecard(
+    snapshot: Mapping[str, Any], *, max_cohorts: int = _SCORECARD_MAX_COHORTS,
+) -> dict[str, Any]:
+    """발행 신호의 정산 요약(적중률·기준선·표본). 표본 0 은 0% 가 아니라 '아직 없음'이다.
+
+    ``max_cohorts`` 는 고정부 사다리가 조인다(external_context 행 상한과 같은 손잡이) — 집계와
+    읽는 규칙은 어느 단계에서도 남는다.
+    """
     source = snapshot.get("signal_scorecard")
     source = source if isinstance(source, Mapping) else {}
     summary = source.get("summary") if isinstance(source.get("summary"), Mapping) else None
+    llm_summary = (
+        source.get("llm_summary") if isinstance(source.get("llm_summary"), Mapping) else None
+    )
     return {
         "status": source.get("status"),
         "horizon_sessions": source.get("horizon_sessions"),
         "returns_basis": source.get("returns_basis"),
-        "summary": {
-            key: summary.get(key)
-            for key in (
-                "n", "pending_n", "wins", "losses", "flat_n", "decided_n", "hit_rate",
-                "wilson95_low", "wilson95_high", "mean_signed_return_gross",
-            )
-        } if summary else None,
+        "baseline_status": source.get("baseline_status"),
+        "independent_sessions": source.get("independent_sessions"),
+        "reading_rule": (
+            "hit_rate 는 스킬이 아니다 — 같은 세션쌍의 원장 기대치(expected_hit_rate)를 뺀 "
+            "skill_pp 만 스킬이다. 독립 관측은 신호 건수가 아니라 세션쌍(independent_sessions)이고 "
+            "min_independent_sessions 미만이면 부호를 판정하지 않는다."
+        ),
+        "summary": _scorecard_lane(summary, max_cohorts=max_cohorts),
+        "llm_summary": _scorecard_lane(llm_summary, max_cohorts=0),
         "blank_reason": source.get("blank_reason"),
     }
 
@@ -859,6 +940,43 @@ _OPERATIONAL_SECTION_KEYS = (
     "watchlist", "auto", "market_flows", "analysis_jobs",
     "scenario_evaluation_jobs", "instrument_workspaces",
 )
+#: 시장 소축 중 **스냅샷 섹션이 아닌** 것(durable 관측 파일이 SSOT). 표면 export 를 거치지 않고
+#: 같은 파일을 읽으므로 화면과 사실 시트가 한 소스를 본다(사본·이원화 0).
+_VIX_TERM_FACT_KEY = "vix_term_structure"
+
+
+def _vix_term_facts(observe_dir: str | None, *, now: datetime | None = None) -> dict[str, Any]:
+    """변동성 기간구조 소축(가중 0 · DAY_LEVEL). 실패·부재는 **사유 문자열**로 낸다.
+
+    루트 각인이 없으면 기본 경로로 물러서지 않고 그 사실을 낸다(:func:`_snapshot_observe_dir`).
+    판독 실패(손상·경합)도 사실 시트를 죽이지 않고 사유만 싣는다 — 이 축은 배경 사실이라
+    한 축의 결손이 전체 프롬프트를 못 만들게 하면 안 된다.
+    """
+    from trade.observe.providers.vix_term_structure import (
+        load_term_structure,
+        project_for_facts,
+    )
+
+    # 키 순서 = 조임 사다리 계약(앞에서부터 ``max_fields`` 개만 남는다 — 최대 조임 3개).
+    # 상태와 사유가 맨 앞이어야 조여도 "왜 없는지"가 살아남는다.
+    if observe_dir is None:
+        return {
+            "status": "UNAVAILABLE",
+            "blank_reason": (
+                "표면 스냅샷에 producer_roots.observe_dir_resolved 각인이 없어 변동성 관측 "
+                "루트를 알 수 없습니다."
+            ),
+            "analysis_unit": "DAY_LEVEL", "decision_weight": 0.0,
+        }
+    try:
+        payload = load_term_structure(observe_dir)
+    except (OSError, ValueError) as exc:
+        return {
+            "status": "BROKEN",
+            "blank_reason": f"변동성 기간구조 관측 판독 실패: {type(exc).__name__}"[:200],
+            "analysis_unit": "DAY_LEVEL", "decision_weight": 0.0,
+        }
+    return project_for_facts(payload, now=now)
 
 
 @dataclass(frozen=True)
@@ -982,10 +1100,19 @@ class _FixedContextCache:
                 string_limit=300,
             ),
             "market": {
-                key: _compact(
-                    snapshot.get(key), max_depth=market.max_depth, max_rows=market.max_rows,
-                    max_fields=market.max_fields, string_limit=market.string_limit,
-                ) for key in _MARKET_SECTION_KEYS
+                **{
+                    key: _compact(
+                        snapshot.get(key), max_depth=market.max_depth, max_rows=market.max_rows,
+                        max_fields=market.max_fields, string_limit=market.string_limit,
+                    ) for key in _MARKET_SECTION_KEYS
+                },
+                # 변동성 기간구조(DAY_LEVEL·가중 0) — 스냅샷 섹션이 아니라 durable 관측 파일에서
+                # 읽는다. 사다리 rung 을 그대로 받아 예산 조임에 함께 참여한다.
+                _VIX_TERM_FACT_KEY: _compact(
+                    _vix_term_facts(_snapshot_observe_dir(snapshot)), max_depth=market.max_depth,
+                    max_rows=market.max_rows, max_fields=market.max_fields,
+                    string_limit=market.string_limit,
+                ),
             },
             "portfolio": {
                 "performance": _compact(
