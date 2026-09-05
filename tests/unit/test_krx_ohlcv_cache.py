@@ -758,7 +758,9 @@ def test_relineage_apply_promotes_seals_and_leaves_unconfirmed_refetchable(
     _v1_file(tmp_path / "KR_20260408.json", agree)
     _v1_file(tmp_path / "KR_20260410.json", disagree)
     _v1_file(tmp_path / "KR_20260411.json", {})   # 토요일 = 캘린더 근거 있음
-    _v1_file(tmp_path / "KR_20260603.json", {})   # 평일 · 근거 없음(실측 잔존 사고)
+    # 평일 · 캘린더 근거 없음(실측 잔존 사고 클래스). 20260603/20260717 은 KR_AD_HOC_CLOSURES 로
+    # 봉인 대상이 됐으므로 여기서는 근거 없는 다른 평일을 쓴다.
+    _v1_file(tmp_path / "KR_20260409.json", {})
     _patch_confirmed_source(
         monkeypatch,
         {"20260408": _rows_from_bars(agree), "20260410": _rows_from_bars(agree)},
@@ -770,14 +772,14 @@ def test_relineage_apply_promotes_seals_and_leaves_unconfirmed_refetchable(
     assert verdicts["20260408"].verdict == RELINEAGE_PROMOTED
     assert verdicts["20260410"].verdict == RELINEAGE_REFUSED
     assert verdicts["20260411"].verdict == RELINEAGE_SEALED
-    assert verdicts["20260603"].verdict == RELINEAGE_EMPTY_UNCONFIRMED
+    assert verdicts["20260409"].verdict == RELINEAGE_EMPTY_UNCONFIRMED
     fresh = MarketOhlcvCache(tmp_path, ["KOSPI"])
     assert fresh.envelope("20260408").price_basis == PRICE_BASIS_RAW
     assert fresh.envelope("20260410").price_basis == PRICE_BASIS_UNKNOWN
     assert fresh.envelope("20260410").basis_upgrade_refusal == "BASIS_UPGRADE_MISMATCH:1"
     assert fresh.envelope("20260411").non_trading_reason == NON_TRADING_WEEKEND
     assert fresh._needs_fetch("20260411") is False   # 봉인된 휴일은 재fetch 대상이 아니다
-    assert fresh._needs_fetch("20260603") is True    # 근거 없는 빈 파일은 계속 재fetch 대상
+    assert fresh._needs_fetch("20260409") is True    # 근거 없는 빈 파일은 계속 재fetch 대상
 
 
 def test_relineage_rebuild_replaces_a_proven_mismatched_date(tmp_path, monkeypatch):

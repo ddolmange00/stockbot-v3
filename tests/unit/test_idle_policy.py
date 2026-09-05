@@ -262,6 +262,9 @@ class TestXkrxHolidayCalendar:
         assert cal.is_open_day("20260802") is False   # 일요일
         assert cal.is_open_day("20260525") is False   # 석탄일 대체휴일(요일 폴백은 True 라 할 판정)
         assert cal.is_open_day("20261005") is False   # 추석 연휴
+        # 실측 3소스 0행 휴장(패키지 4.13.2 미반영) — KR_AD_HOC_CLOSURES 가 먼저 본다.
+        assert cal.is_open_day("20260603") is False   # 지방선거
+        assert cal.is_open_day("20260717") is False   # 거래 부재 실측(사유 미확인)
 
     def test_load_idle_policy_auto_backfills_kr_calendar(self, monkeypatch):
         from datetime import UTC, datetime

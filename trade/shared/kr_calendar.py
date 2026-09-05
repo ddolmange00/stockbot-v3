@@ -20,6 +20,14 @@ from trade.shared.market_session import TradingDayCalendar
 log = logging.getLogger(__name__)
 
 
+# 패키지 캘린더가 개장일로 보지만 **실측 3소스가 전부 0행**인 KR 휴장일(W3-T1/T2 2026-09-05 실측 —
+# KIS 전종목 일봉 부재 · KRX Open API 0행 · KRX 벌크 아카이브 `krx_days` 명시 0종목, 양옆 거래일은
+# 2,7xx 종목 정상). 20260603 = 제9회 지방선거(공휴일·4.13.2 미반영). 20260717 은 사유 **미확인**
+# (임시휴장 추정 — 추정 표기)이나 거래 부재는 확정 사실이다. 여기 두면 봉 무결성 기대 세션(W3)이
+# 이 날을 결번으로 세지 않고, 일봉 캐시 warm 이 네트워크 0 으로 봉인한다. 패키지가 반영하면 제거.
+KR_AD_HOC_CLOSURES: frozenset[str] = frozenset({"20260603", "20260717"})
+
+
 class XkrxHolidayCalendar:
     """exchange_calendars XKRX 기반 KR 휴장 판정 — 런타임 KRX 호출 0(패키지 내장 데이터+음력 규칙).
 
@@ -34,6 +42,8 @@ class XkrxHolidayCalendar:
         self._cal = cal
 
     def is_open_day(self, yyyymmdd: str) -> bool:
+        if yyyymmdd in KR_AD_HOC_CLOSURES:
+            return False
         iso = f"{yyyymmdd[:4]}-{yyyymmdd[4:6]}-{yyyymmdd[6:]}"
         return bool(self._cal.is_session(iso))  # type: ignore[attr-defined]
 
