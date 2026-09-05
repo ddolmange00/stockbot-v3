@@ -2541,13 +2541,18 @@ def _eod_review_summary(date_str: str) -> tuple[dict[str, object], str]:
 
 
 def _daily_digest_env_file() -> str:
-    """텔레그램 발송 env 경로(미지정=stdout 만).
+    """텔레그램 발송 env 경로.
 
-    launchd 잡은 트레이더 env 파일을 그대로 넘겼지만, 이 워커는 지금까지 외부 발송 채널이 없는
-    keyless 연구 프로세스였다 — 발송 재개는 owner 결정이라 **명시 env 로만** 켠다. 요약 본문은
-    켜짐 여부와 무관하게 워커 로그에 그대로 나온다(숨김 없음).
+    launchd 잡이 넘기던 트레이더 env(``env/`` 아래 trade env)를 기본값으로 쓴다 — owner 승인
+    2026-09-05("텔레그램 재개 승인"). ``DAILY_DIGEST_ENV_FILE`` 를 **빈 문자열**로 두면 명시 OFF
+    (stdout 만), 다른 경로를 주면 그 파일. 요약 본문은 켜짐 여부와 무관하게 워커 로그에 그대로
+    나온다(숨김 없음).
     """
-    return str(_settings().get("DAILY_DIGEST_ENV_FILE", "") or "").strip()
+    raw = _settings().get("DAILY_DIGEST_ENV_FILE", None)
+    if raw is None:
+        default = _REPO / "env" / "trade.env"
+        return str(default) if default.is_file() else ""
+    return str(raw).strip()
 
 
 def _daily_digest_argv(date_str: str) -> list[str]:

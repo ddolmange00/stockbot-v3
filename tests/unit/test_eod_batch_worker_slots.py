@@ -267,10 +267,14 @@ def test_review_summary_passes_through_the_brief(monkeypatch, tmp_path):
 # --- daily digest ------------------------------------------------------------
 
 def test_digest_is_stdout_only_until_an_env_file_is_configured(monkeypatch, tmp_path):
-    """외부 발송(텔레그램)은 owner 결정 — 명시 env 없이는 켜지지 않고, 요약 본문은 늘 로그에 남는다."""
+    """외부 발송(텔레그램)은 owner 결정 — 기본 = 트레이더 env(승인 2026-09-05), 빈 문자열이면 명시 OFF,
+    요약 본문은 늘 로그에 남는다."""
     worker = _worker_module()
     _state, observe, ledger = _wire(worker, monkeypatch, tmp_path)
     calls = _fake_wrapper(worker, monkeypatch, "_daily_digest_module")
+    monkeypatch.setattr(
+        worker, "_settings", lambda: Settings({"DAILY_DIGEST_ENV_FILE": ""}, source="<test>"),
+    )
 
     assert worker._run_eod_batch_once(worker._DAILY_DIGEST_BATCH, now=_AFTER_1640) is True
     assert calls == [[
@@ -461,3 +465,14 @@ def test_daemon_thread_is_started_once_and_named(monkeypatch, tmp_path):
     first.join(timeout=5)
     second = worker._start_eod_batches()
     assert second is not first or not first.is_alive()  # 죽은 스레드만 재기동
+
+
+def test_digest_env_defaults_to_the_trader_env_when_present(monkeypatch, tmp_path):
+    """owner 승인(2026-09-05) — env 키가 없으면 트레이더 env 파일이 있을 때만 그 경로, 없으면 stdout."""
+    worker = _worker_module()
+    monkeypatch.setattr(worker, "_settings", lambda: Settings({}, source="<test>"))
+    monkeypatch.setattr(worker, "_REPO", tmp_path)
+    assert worker._daily_digest_env_file() == ""
+    (tmp_path / "env").mkdir()
+    (tmp_path / "env" / "trade.env").write_text("# fixture\n", encoding="utf-8")
+    assert worker._daily_digest_env_file() == str(tmp_path / "env" / "trade.env")
