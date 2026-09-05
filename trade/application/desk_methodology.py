@@ -250,20 +250,6 @@ def _cap_vocabulary(tree: ast.Module, module: ModuleType) -> list[dict[str, Any]
     return [seen[key] for key in sorted(seen)]
 
 
-def _local_const(tree: ast.Module, func_name: str, var_name: str) -> Any:
-    """함수 안 ``<var> = <리터럴>`` 값(대입이 하나일 때만 — 갈리면 ``None``)."""
-    values = {
-        _const(node.value)
-        for node in ast.walk(_function(tree, func_name))
-        if isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-        and node.targets[0].id == var_name
-        and isinstance(node.value, ast.Constant)
-    }
-    return next(iter(values)) if len(values) == 1 else None
-
-
 def _dict_literal_fields(tree: ast.Module, func_name: str, keys: tuple[str, ...]) -> dict[str, Any]:
     """함수 안 dict 리터럴에서 지정 키의 상수값(권한 문구처럼 상수화 안 된 계약 문자열용)."""
     out: dict[str, Any] = {}
@@ -750,9 +736,6 @@ def _us_scan() -> dict[str, Any]:
     from us_trade.strategy.us_catalog import US_STRATEGY_SEEDS
 
     seeds = [_jsonable(seed) for seed in US_STRATEGY_SEEDS]
-    # 완료 일봉 단계의 base intraday 점수. REGULAR에서는 U7-a bounded KIS enrichment가 실제
-    # 횡단면 순위로 교체한다 — 이 스칼라 자체를 최종 장중 점수로 오해하지 않게 두 층을 함께 낸다.
-    intraday_fixed = _local_const(_tree(us_scout), "score_cross_section", "intraday")
     return {
         "thresholds": _params("us_trade.observe.us_scout:UsScoutThresholds", UsScoutThresholds()),
         "family_weights": {
@@ -773,15 +756,29 @@ def _us_scan() -> dict[str, Any]:
                 "rvol_baseline": "us_trade.observe.us_scout:_RVOL_BASELINE",
             },
         },
-        # 중립 고정값(측정된 점수가 아니다) — 값은 스칼라로, 좌표·사유는 형제 키로 낸다.
-        "intraday_quality_fixed": intraday_fixed,
-        "intraday_quality_fixed_source":
-            "us_trade.observe.us_scout:score_cross_section (intraday=)",
-        "intraday_quality_fixed_source_kind": "function_local_literal_ast_extracted",
-        "intraday_quality_fixed_note": (
-            "완료 일봉 base는 장중 엣지를 주장하지 않아 중립이다. REGULAR 스캔에서는 상위 "
-            "shortlist의 완성 KIS 1분봉 actual-open/time-adjusted-RVOL 횡단면 점수로 교체한다."
-        ),
+        # U-A(2026-09-05): 완료 일봉 단계의 장중 점수는 더 이상 고정 50.0 이 아니라 **일중
+        # 잠재력 prior** 다. 고정값이던 시절 분봉 예산이 context_score(저변동 가중 포함) 순으로
+        # 배분돼 저변동 상위만 1분봉을 받았고 S01/S04 임계 도달이 0 이었다.
+        "intraday_prior": {
+            "source": "us_trade.observe.us_scout:score_cross_section (intraday=)",
+            "kind": "cross_sectional_percentile_mean",
+            "components": [
+                "volume: rvol_20 percentile",
+                "range: atr_pct_14 percentile (완료봉 Wilder ATR14 / 종가)",
+                "impulse: |completed_return_pct| percentile "
+                "(corporate-action 의심은 제외)",
+            ],
+            "component_weighting": "equal — UNMEASURED_PRIOR(세 축 상대 기여 표본 없음)",
+            "absent_component": "중립 생략 + coverage shrink(관측 축 수/3)",
+            "ranking_weight": _jsonable(FAMILY_WEIGHTS["intraday"]),
+            "consumer": "us_trade.observe.us_scan:_intraday_shortlist",
+            "note": (
+                "이 값은 장중 엣지의 주장이 아니라 **누구에게 분봉 예산을 줄지**의 사전순위다. "
+                "랭킹 가중은 0이라 context/swing/event 점수와 최종 후보 순위를 바꾸지 않고, "
+                "REGULAR 스캔에서 완성 KIS 1분봉이 도착하면 actual-open/time-adjusted-RVOL "
+                "횡단면 점수로 교체된다."
+            ),
+        },
         "intraday_enrichment": {
             "source": "us_trade.observe.us_intraday",
             "phase": "REGULAR",

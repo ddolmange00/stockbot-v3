@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 
+import pytest
 from trade.shared.contracts.daily_bar import DailyBar
 
 from us_trade.observe.us_scout import (
@@ -218,3 +219,114 @@ class TestSectorRsFamily:
         assert len(srs_votes) == 1 and srs_votes[0]["pctile"] == 73.5
         b = next(r for r in results if r.symbol == "B")
         assert all(v["engine"] != "US_SECTOR_RS" for v in b.votes)  # absent → no vote
+
+
+class TestIntradayPrior:
+    """U-A: ``intraday_score`` 는 완료봉 일중 잠재력 prior 다 — 분봉 예산 배분 전용, 랭킹 가중 0.
+
+    구 코드는 고정 50.0 이었고, 그래서 분봉 대상이 ``context_score``(risk=저변동 가중 2.0 포함)
+    순으로 뽑혀 **저변동 상위**가 1분봉을 받았다(2026-09-05 실측 저변동 percentile 중앙 94.5 ·
+    S01/S04 임계 도달 0/36). 아래가 그 사전순위 축이다.
+    """
+
+    def _pair(self, *, calm_atr, wild_atr):
+        """closes/volumes/수익률이 동일하고 ATR% 만 다른 두 종목 — 랭킹 격리 검증용."""
+        return [
+            UsSignalSet("CALM", momentum_12_1=0.1, rvol_20=1.0, high_52w_prox=0.9,
+                        vol_126=0.02, completed_return_pct=0.5, atr_pct_14=calm_atr),
+            UsSignalSet("WILD", momentum_12_1=0.1, rvol_20=1.0, high_52w_prox=0.9,
+                        vol_126=0.02, completed_return_pct=0.5, atr_pct_14=wild_atr),
+        ]
+
+    def test_compute_signals_passes_the_injected_range(self):
+        s = compute_signals(
+            "X", _bars([10.0] * 30), completed_return_pct=1.0, atr_pct_14=4.25
+        )
+        assert s.atr_pct_14 == 4.25
+
+    def test_missing_range_stays_absent_never_zero(self):
+        s = compute_signals("X", _bars([10.0] * 30), completed_return_pct=1.0)
+        assert s.atr_pct_14 is None
+
+    def test_wide_range_outranks_narrow_range_on_the_prior(self):
+        results = {r.symbol: r for r in score_cross_section(
+            self._pair(calm_atr=0.8, wild_atr=9.0), {}, thresholds=UsScoutThresholds()
+        )}
+        assert results["WILD"].intraday_score > results["CALM"].intraday_score
+
+    def test_the_prior_never_moves_context_swing_or_event(self):
+        """ATR% 만 다른 두 종목의 랭킹 점수는 완전히 동일하다(뮤테이션 락)."""
+        results = {r.symbol: r for r in score_cross_section(
+            self._pair(calm_atr=0.8, wild_atr=9.0), {}, thresholds=UsScoutThresholds()
+        )}
+        calm, wild = results["CALM"], results["WILD"]
+        assert (calm.context_score, calm.swing_score, calm.event_score) == (
+            wild.context_score, wild.swing_score, wild.event_score
+        )
+        # prior 는 family 가 아니다 — fams 에 들어가면 coverage 분모가 바뀌어 랭킹이 흔들린다.
+        assert "intraday" not in calm.family_pctiles
+        assert calm.candidate_types == wild.candidate_types
+
+    def test_family_weight_is_pinned_to_zero(self):
+        from us_trade.observe.us_scout import FAMILY_WEIGHTS
+
+        assert FAMILY_WEIGHTS["intraday"] == 0.0
+        # 누가 fams 에 접어 넣더라도 가중평균이 움직이지 않는다.
+        assert _weighted_mean({"trend": 80.0}, FAMILY_WEIGHTS) == _weighted_mean(
+            {"trend": 80.0, "intraday": 0.0}, FAMILY_WEIGHTS
+        )
+
+    def test_no_intraday_evidence_is_neutral_50_not_zero(self):
+        [result] = score_cross_section(
+            [UsSignalSet("BARE", momentum_12_1=None, rvol_20=None, high_52w_prox=None,
+                         vol_126=None, completed_return_pct=None)],
+            {}, thresholds=UsScoutThresholds(),
+        )
+        assert result.intraday_score == 50.0
+
+    def test_partial_coverage_cannot_claim_an_extreme(self):
+        """1/3 축만 관측된 종목은 그 축을 1위 해도 100 을 주장하지 못한다(coverage shrink)."""
+        results = {r.symbol: r for r in score_cross_section(
+            [
+                UsSignalSet("ONE", momentum_12_1=None, rvol_20=9.0, high_52w_prox=None,
+                            vol_126=None, completed_return_pct=None),
+                UsSignalSet("LOW", momentum_12_1=None, rvol_20=1.0, high_52w_prox=None,
+                            vol_126=None, completed_return_pct=None),
+            ],
+            {}, thresholds=UsScoutThresholds(),
+        )}
+        # rvol percentile 100 · coverage 1/3 → 50 + 50*(1/3)
+        assert results["ONE"].intraday_score == pytest.approx(66.6667, abs=1e-3)
+        assert results["LOW"].intraday_score == pytest.approx(33.3333, abs=1e-3)
+
+    def test_split_suspect_return_is_not_intraday_energy(self):
+        """분할 의심 종목의 ±50% 는 일중 에너지가 아니다 — impulse 축에서 뺀다."""
+        sets = [
+            UsSignalSet("SPLT", momentum_12_1=None, rvol_20=1.0, high_52w_prox=None,
+                        vol_126=None, completed_return_pct=50.0, atr_pct_14=2.0,
+                        corporate_action_suspected=True),
+            UsSignalSet("REAL", momentum_12_1=None, rvol_20=1.0, high_52w_prox=None,
+                        vol_126=None, completed_return_pct=6.0, atr_pct_14=2.0),
+            UsSignalSet("QUIET", momentum_12_1=None, rvol_20=1.0, high_52w_prox=None,
+                        vol_126=None, completed_return_pct=0.1, atr_pct_14=2.0),
+        ]
+        results = {r.symbol: r for r in score_cross_section(
+            sets, {}, thresholds=UsScoutThresholds()
+        )}
+        # impulse 축에서 빠지므로 SPLT 은 그 축이 결측(=중립)이다. 만약 50% 가 계상됐다면
+        # SPLT 이 impulse 1위(100)가 되어 REAL 을 앞질렀을 것이다.
+        assert results["SPLT"].intraday_score == pytest.approx(50.0)
+        assert results["REAL"].intraday_score > results["SPLT"].intraday_score
+
+    def test_downside_impulse_counts_as_energy(self):
+        """방향이 아니라 |수익률| — 하락 갭도 당일 분봉을 볼 이유다."""
+        results = {r.symbol: r for r in score_cross_section(
+            [
+                UsSignalSet("DOWN", momentum_12_1=None, rvol_20=1.0, high_52w_prox=None,
+                            vol_126=None, completed_return_pct=-7.0, atr_pct_14=3.0),
+                UsSignalSet("QUIET", momentum_12_1=None, rvol_20=1.0, high_52w_prox=None,
+                            vol_126=None, completed_return_pct=0.1, atr_pct_14=3.0),
+            ],
+            {}, thresholds=UsScoutThresholds(),
+        )}
+        assert results["DOWN"].intraday_score > results["QUIET"].intraday_score

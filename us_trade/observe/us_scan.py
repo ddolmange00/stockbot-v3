@@ -20,6 +20,15 @@ Look-ahead discipline: bars are fetched with ~2y history; the quality gate cuts 
 the latest COMPLETED US session and requires the newest remaining bar to BE that session, so a
 partial/lagging bar can never feed momentum/RVOL math.
 
+Minute budget (U-A, 2026-09-05): the REGULAR-session KIS minute enrichment is bounded to
+``intraday_probe_top_n`` symbols, and WHO gets that budget is now decided by the completed-daily
+**일중 잠재력 prior** (``UsScoutResult.intraday_score``), not by ``context_score``. The old key
+handed the budget to the low-volatility leaders (context_score carries risk=low-vol weight 2.0 of
+8.0) — measured 2026-08-27~09-03: 36 probed symbol-days with a median low-volatility percentile of
+94.5 and ZERO threshold hits, i.e. the empty US DAY sleeve was a *selection* defect, not a data or
+threshold defect. Only the shortlist ordering changed: ``context_score``, sleeve selection, final
+ranking and sizing are untouched (the prior carries ranking weight 0 — see us_scout).
+
 Durable history (write-through): the SAME bulk this pass already received is persisted per completed
 session by ``UsMarketOhlcvStore`` (``data/us/state/us_market_ohlcv_history/US_YYYYMMDD.json``, the KR
 ``market_ohlcv_history`` analogue) when a store is injected. Zero extra network — without it every
@@ -111,7 +120,7 @@ class UsScanConfig:
     top_n: int = 25          # candidate pass width (wide net — research §1)
     swing_top_n: int = 20    # EOD trend/52w/sector sleeve cap
     event_top_n: int = 5     # completed-session continuation observation cap
-    intraday_probe_top_n: int = 10  # KIS minute calls are bounded to this daily-ranked shortlist
+    intraday_probe_top_n: int = 10  # KIS minute budget — 일중 잠재력 prior 상위 N (U-A)
     intraday_top_n: int = 5         # actual-open / time-adjusted-volume cohort cap
     intraday_thresholds: UsIntradayThresholds = field(default_factory=UsIntradayThresholds)
     min_adv_usd: float = 10e6
@@ -161,6 +170,11 @@ class UsScanSummary:
     intraday_requested: int = 0
     intraday_loaded: int = 0
     intraday_typed: int = 0
+    # 분봉 예산을 받은 종목과 그 선택 근거(심볼·prior·저변동/RVOL percentile) — "왜 이 10 개였나"
+    intraday_shortlist: list = field(default_factory=list)
+    # 최종 선별 코호트의 섹터 분포(U-E 관측 카운터 — **차단 아님**). 섹터 라벨 자체는 후보 파일의
+    # 행마다 이미 durable 하므로 여기서는 그 집계를 운영 카운터로 노출만 한다.
+    selected_sector_counts: dict = field(default_factory=dict)
     drop_reasons: Counter = field(default_factory=Counter)
     # The funnel receipt stamped into the candidate file (None on the abort paths, which write
     # no file). Same shared contract as KR — see _build_scan_run_evidence.
@@ -228,11 +242,43 @@ def _select_strategy_top_k(results, config: UsScanConfig) -> UsSleeveSelection:
 
 
 def _intraday_shortlist(results, config: UsScanConfig):
-    """Daily-ranked shortlist for the expensive KIS minute provider."""
+    """분봉 예산(``intraday_probe_top_n``)을 받을 종목 — **일중 잠재력 prior 순**(U-A).
+
+    구 코드는 완료일봉 ``context_score`` 순으로 골랐는데 그 점수의 8.0 가중 중 4.0 이
+    ``risk``(저변동 역순, us_scout ``FAMILY_WEIGHTS``)+``trend`` 라서 **저변동 상위**가 분봉을
+    받았다 — 2026-08-27~09-03 실측 36 심볼-일의 저변동 percentile 중앙 94.5(JNJ·RY·TD·PAA 류),
+    gap 최대 1.77% · projected_rvol 최대 1.67 · from-open 최대 1.38% 로 S01/S04 임계
+    (gap 2% · rvol 2 · from-open 2%) 도달 0/36. 즉 US DAY 슬리브 공백의 근본은 임계값도
+    데이터 소스도 아니라 **누구에게 분봉을 받는가**였다.
+
+    정렬 키만 바꾼다: ``context_score``·슬리브 선별·최종 랭킹·사이징은 손대지 않는다
+    (``intraday_score`` 는 랭킹 가중 0이고 슬리브 정렬에는 분봉 증거가 있는 종목만 들어간다).
+    """
     return sorted(
         results,
-        key=lambda r: (-r.context_score, -r.swing_score, r.symbol),
+        key=lambda r: (-r.intraday_score, -r.context_score, r.symbol),
     )[: config.intraday_probe_top_n]
+
+
+def _shortlist_receipt(shortlist) -> list[dict]:
+    """왜 이 10 종목인지 사후 확인 가능한 근거 — 심볼·prior·저변동 percentile."""
+    return [
+        {
+            "symbol": result.symbol,
+            "rank": index,
+            "intraday_prior": round(result.intraday_score, 2),
+            "context_score": round(result.context_score, 2),
+            "low_vol_pctile": (
+                round(result.family_pctiles["risk"], 2)
+                if "risk" in result.family_pctiles else None
+            ),
+            "rvol_pctile": (
+                round(result.family_pctiles["volume"], 2)
+                if "volume" in result.family_pctiles else None
+            ),
+        }
+        for index, result in enumerate(shortlist, start=1)
+    ]
 
 
 def _enrich_intraday_results(
@@ -400,6 +446,12 @@ _REJECT_ROUTES: dict[str, tuple[str, str]] = {
     "sleeve_cap_cut": ("RANKING", "SLEEVE_CAP_CUT"),
     "no_sleeve_type": ("RANKING", "NO_SLEEVE_TYPE"),
     "intraday_evidence_missing": ("INTRADAY_ENRICHMENT", "SOURCE_UNAVAILABLE"),
+    # 분봉 예산(intraday_probe_top_n)에 밀려 1분봉을 아예 못 받은 종목 수. 예산을 올릴지
+    # 판단하려면 "몇 개가 후보였는데 예산에 잘렸나"가 보여야 한다.
+    "intraday_not_shortlisted": ("INTRADAY_SHORTLIST", "MINUTE_BUDGET_CUT"),
+    # 분봉은 받았지만 S01/S04 임계(gap·projected_rvol·from-open)에 못 미쳐 타입이 안 붙은 수.
+    # 이 값이 없어서 "임계에 몇 개가 걸렸나"가 사후 확인 불가였다(2026-09-05 U-A 관측 구멍).
+    "intraday_below_thresholds": ("INTRADAY_ENRICHMENT", "BELOW_THRESHOLDS"),
 }
 # us_gates reason heads → the desk's shared reason vocabulary (unknown codes render verbatim).
 _REJECT_REASON_ALIASES = {"stale_tail": "STALE", "short_history": "INSUFFICIENT_HISTORY"}
@@ -564,8 +616,8 @@ def run_us_scan(
     or if the fetch/parse raises, the scan proceeds with no sector RS (byte-identical ranking to
     before) — sector context must never be able to block a scan (KR scan_runner discipline).
 
-    ``load_intraday`` is invoked only in REGULAR phase and only with the daily-ranked bounded
-    shortlist. It is fail-soft: an unavailable KIS quote source leaves the daily scan intact.
+    ``load_intraday`` is invoked only in REGULAR phase and only with the bounded shortlist
+    ranked by the completed-daily 일중 잠재력 prior (U-A — see ``_intraday_shortlist``). It is fail-soft: an unavailable KIS quote source leaves the daily scan intact.
 
     ``history_store`` (optional) persists THIS pass's already-fetched bulk into the per-date OHLCV
     ledger (no extra network, completed sessions only). Also FAIL-SOFT for the same reason: a disk
@@ -632,6 +684,9 @@ def run_us_scan(
         summary.liquidity_passed += 1
         adv_map[sym.symbol] = liquidity.adv20_usd or 0.0
         completed_return = _completed_return_pct(quality.bars)
+        # ATR14 는 후보 계약(atr_at_scan)과 일중 잠재력 prior 둘 다 쓴다 — 한 번만 계산해 나눠 쓴다.
+        atr_at_scan = wilder_atr(quality.bars, 14)
+        last_close = quality.bars[-1].close
         signal_sets.append(compute_signals(
             sym.symbol,
             quality.bars,
@@ -640,6 +695,11 @@ def run_us_scan(
                 completed_return is not None
                 and abs(completed_return)
                 >= config.thresholds.corporate_action_abs_return_pct
+            ),
+            atr_pct_14=(
+                atr_at_scan / last_close * 100.0
+                if atr_at_scan is not None and last_close > 0
+                else None
             ),
         ))
         ret_n = _return_pct_nday(quality.bars, config.sector_rs_horizon_days)
@@ -661,7 +721,7 @@ def run_us_scan(
             ),
             "excd": _KIS_EXCD_BY_LISTING_EXCHANGE.get(sym.exchange.upper()),
             "swing_support": swing_support,
-            "atr_at_scan": wilder_atr(quality.bars, 14),
+            "atr_at_scan": atr_at_scan,
             "resistance_52w": (
                 max(b.high for b in quality.bars[-_MOMENTUM_BARS:])
                 if len(quality.bars) >= _MOMENTUM_BARS
@@ -749,6 +809,25 @@ def run_us_scan(
     intraday_requested = phase is UsSessionPhase.REGULAR and load_intraday is not None
     if intraday_requested:
         shortlist = _intraday_shortlist(results, config)
+        summary.intraday_shortlist = _shortlist_receipt(shortlist)
+        if len(results) > len(shortlist):
+            summary.drop_reasons["intraday_not_shortlisted"] += len(results) - len(shortlist)
+        # 선택 근거를 후보 파일까지 durable 하게 — 요약(summary)은 프로세스와 함께 사라지므로
+        # 파일에 남지 않으면 "왜 이 종목이 분봉을 받았나"는 사후 확인이 불가능하다. 이 vote 는
+        # provider 성공 여부와 무관하게 찍힌다(실패해도 선택 사실은 남는다).
+        receipt_by_symbol = {row["symbol"]: row for row in summary.intraday_shortlist}
+        results = [
+            replace(result, votes=(*result.votes, {
+                "engine": "US_INTRADAY_SHORTLIST",
+                "family": "intraday",
+                "pctile": receipt_by_symbol[result.symbol]["intraday_prior"],
+                "raw": None,
+                "shortlist_rank": receipt_by_symbol[result.symbol]["rank"],
+                "low_vol_pctile": receipt_by_symbol[result.symbol]["low_vol_pctile"],
+            }))
+            if result.symbol in receipt_by_symbol else result
+            for result in results
+        ]
         requests = [
             UsIntradayRequest(
                 symbol=result.symbol,
@@ -785,6 +864,10 @@ def run_us_scan(
             meta=meta,
             thresholds=config.intraday_thresholds,
         )
+        if summary.intraday_loaded > summary.intraday_typed:
+            summary.drop_reasons["intraday_below_thresholds"] += (
+                summary.intraday_loaded - summary.intraday_typed
+            )
     typed = [r for r in results if r.candidate_types]
     summary.typed = len(typed)
     summary.drop_reasons["untyped_no_setup"] += len(results) - len(typed)
@@ -821,6 +904,23 @@ def run_us_scan(
         if row is None or not row.sector.strip():
             return None
         return row.sector.strip()
+
+    # U-E 섹터 편중 관측(차단 아님) — 선별 코호트가 한 섹터로 쏠렸는지 운영 카운터로 남긴다.
+    # 라벨 자체는 후보 행마다 이미 durable 하므로 여기서는 집계만 하고 선별을 바꾸지 않는다.
+    selected_sectors = Counter(
+        label for label in (_sector(r.symbol) for r in selected) if label is not None
+    )
+    summary.selected_sector_counts = {
+        "selected": len(selected),
+        "labeled": sum(selected_sectors.values()),
+        "unlabeled": len(selected) - sum(selected_sectors.values()),
+        "distinct_sectors": len(selected_sectors),
+        "top_sector": selected_sectors.most_common(1)[0][0] if selected_sectors else None,
+        "top_sector_count": (
+            selected_sectors.most_common(1)[0][1] if selected_sectors else 0
+        ),
+        "by_sector": dict(sorted(selected_sectors.items())),
+    }
 
     inputs = [
         UsCandidateInput(
@@ -879,4 +979,10 @@ def run_us_scan(
         summary.universe_size, summary.bars_fetched, summary.quality_passed,
         summary.liquidity_passed, summary.typed, summary.written, dest.name,
     )
+    if summary.intraday_shortlist:
+        logger.info(
+            "us_scan intraday shortlist (일중잠재력 prior 순, loaded=%d typed=%d): %s",
+            summary.intraday_loaded, summary.intraday_typed, summary.intraday_shortlist,
+        )
+    logger.info("us_scan selected sector mix: %s", summary.selected_sector_counts)
     return summary

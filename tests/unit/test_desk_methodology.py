@@ -417,12 +417,15 @@ class TestManageAndUs:
         assert momentum["skip"] == us_scout_module._MOMENTUM_SKIP == 21
         assert momentum["lowvol_window"] == us_scout_module._LOWVOL_WINDOW == 126
 
-        # EOD base는 중립 스칼라, REGULAR은 별도 실제 분봉 enrichment 계약을 낸다.
-        assert doc["us_scan"]["intraday_quality_fixed"] == 50.0
-        assert doc["us_scan"]["intraday_quality_fixed_source_kind"] == (
-            "function_local_literal_ast_extracted"
-        )
-        assert "score_cross_section" in doc["us_scan"]["intraday_quality_fixed_source"]
+        # U-A: EOD base 는 고정 중립이 아니라 **일중 잠재력 prior**(분봉 예산 배분 전용)이고,
+        # REGULAR 은 별도 실제 분봉 enrichment 계약을 낸다. 두 층을 함께 낸다는 계약은 그대로다.
+        prior = doc["us_scan"]["intraday_prior"]
+        assert prior["ranking_weight"] == FAMILY_WEIGHTS["intraday"] == 0.0
+        assert prior["consumer"] == "us_trade.observe.us_scan:_intraday_shortlist"
+        assert "score_cross_section" in prior["source"]
+        assert len(prior["components"]) == 3
+        assert "UNMEASURED_PRIOR" in prior["component_weighting"]
+        assert "intraday_quality_fixed" not in doc["us_scan"]
         intraday = doc["us_scan"]["intraday_enrichment"]
         assert intraday["phase"] == "REGULAR"
         assert intraday["thresholds"]["gap_up_pct"] == UsIntradayThresholds().gap_up_pct
@@ -430,10 +433,10 @@ class TestManageAndUs:
         assert intraday["opening_bar_required"] is True
 
         seeds = doc["us_scan"]["strategy_seeds"]
-        assert seeds["total"] == len(US_STRATEGY_SEEDS) == 3
+        assert seeds["total"] == len(US_STRATEGY_SEEDS) == 4  # DK-18 S11 U-C: US-S05_EVENT_CONTINUATION
         assert seeds["active_count"] == sum(
             1 for seed in US_STRATEGY_SEEDS if seed.authority == "SHADOW_ELIGIBLE"
-        ) == 3
+        ) == 4
         first = seeds["seeds"][0]
         assert {"strategy_id", "playbook", "authority", "target_r", "time_stop_sessions"} <= set(first)
         assert sorted(first["match_types"]) == first["match_types"]  # 집합은 결정론적으로 편다

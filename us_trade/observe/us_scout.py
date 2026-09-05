@@ -11,6 +11,9 @@ sessions by us_gates before this module sees them):
   vol_126         126-day daily-return std (LOWER is better — low-volatility anomaly,
                   Ang 2006 · Baker-Bradley-Wurgler 2011). Rank is inverted.
   completed_return_pct  last completed session close-to-close return (EOD continuation only).
+  atr_pct_14      completed-session Wilder ATR14 as a % of the last close (typical daily RANGE).
+                  Injected by the caller (us_scan already computes ATR14 for the candidate
+                  contract) so the value is computed once. Feeds the intraday PRIOR only.
 
 Combine = per-signal cross-sectional percentile (0-100) → weighted mean over AVAILABLE
 signals only. ABSENT signal = neutral omission (excluded from numerator AND denominator)
@@ -19,6 +22,16 @@ signals only. ABSENT signal = neutral omission (excluded from numerator AND deno
 
 Weights are ORDINAL literature priors mapped 강=2.0 / 중=1.0 / 보조=0.5 (research §4 표 —
 정밀 수치 날조 금지). Shadow cohort net-R가 사후 보정한다 (prior-first).
+
+Intraday PRIOR (U-A, 2026-09-05): ``intraday_score`` is a completed-daily **일중 잠재력 proxy**
+(rvol_20 · atr_pct_14 · |completed_return_pct| 의 횡단면 percentile 단순평균, 결측은
+neutral omission + coverage shrink). 그 유일한 소비처는 **분봉 예산 배분**
+(``us_scan._intraday_shortlist``) 이며, 랭킹에는 들어가지 않는다 — ``FAMILY_WEIGHTS["intraday"]
+= 0.0`` 이고 애초에 ``family_pctiles`` 에도 넣지 않는다(coverage 분모 불변 = context/swing/event
+byte-identical). 실제 분봉 증거가 도착하면 ``us_scan._enrich_intraday_results`` 가 이 값을
+당일 실측 랭크로 **덮어쓴다** — prior 는 사실 주장이 아니라 "누구에게 분봉을 받을지"의 사전순위다.
+가중이 균등한 이유는 세 축의 상대 기여를 측정한 표본이 아직 없기 때문이다(UNMEASURED_PRIOR);
+추정 가중을 env 로 노출하면 측정 없는 숫자에 운영 권위를 주게 되므로 노출하지 않는다.
 """
 from __future__ import annotations
 
@@ -40,6 +53,10 @@ FAMILY_WEIGHTS: dict[str, float] = {
     #                     shadow cohort net-R가 사후 보정 (day/swing 공통 context).
     "eod_continuation": 0.5,  # 완료봉 수익률 — EOD 보조축(당일 gap으로 해석 금지)
     "liquidity": 0.5,   # ADV — 보조 (질서 유지·알파 주장 아님)
+    # 일중 잠재력 prior 는 **랭킹 가중 0**(U-A). 여기 0.0 으로 등재해 두는 이유는, 누군가 이
+    # family 를 fams 에 접어 넣더라도 _weighted_mean 이 분자·분모 양쪽에 0 을 더해 context/
+    # swing/event 점수를 바꿀 수 없게 못박기 위함이다. 소비처는 분봉 예산 배분 하나뿐이다.
+    "intraday": 0.0,
 }
 
 _MOMENTUM_WINDOW = 252   # 12 months of sessions
@@ -71,6 +88,9 @@ class UsSignalSet:
     vol_126: float | None
     completed_return_pct: float | None
     corporate_action_suspected: bool = False
+    # 완료봉 Wilder ATR14 / 마지막 종가 × 100 (일중 RANGE 능력). completed_return_pct 와 같이
+    # 호출자가 주입한다 — us_scan 이 후보 계약용으로 이미 ATR14 를 계산하므로 중복 계산 0.
+    atr_pct_14: float | None = None
 
 
 def compute_signals(
@@ -79,6 +99,7 @@ def compute_signals(
     *,
     completed_return_pct: float | None,
     corporate_action_suspected: bool = False,
+    atr_pct_14: float | None = None,
 ) -> UsSignalSet:
     """Pure signal math over COMPLETED bars (ascending). Honest-None on short history."""
     closes = [b.close for b in bars]
@@ -114,6 +135,7 @@ def compute_signals(
         vol_126=vol126,
         completed_return_pct=completed_return_pct,
         corporate_action_suspected=corporate_action_suspected,
+        atr_pct_14=atr_pct_14,
     )
 
 
@@ -171,6 +193,7 @@ class UsScoutResult:
 
     symbol: str
     context_score: float
+    # 완료봉 일중 잠재력 prior(분봉 예산 배분 전용, 랭킹 가중 0) → 분봉 증거 도착 시 실측 랭크로 대체
     intraday_score: float
     swing_score: float
     event_score: float
@@ -212,6 +235,17 @@ def score_cross_section(
         ),
         "liquidity": percentile_ranks([adv_usd.get(sym) for sym in syms]),
     }
+    # ── 일중 잠재력 prior 축(U-A) — fams 에는 넣지 않는다(coverage 분모 불변 = 랭킹 무변경) ──
+    # range = 완료봉 ATR14/종가. impulse = 완료봉 수익률의 **절대값**(방향이 아니라 에너지 —
+    # 하락 갭도 당일 분봉을 볼 이유다). corporate-action 의심 종목의 수익률은 분할 아티팩트일
+    # 수 있으므로 impulse 에서 뺀다(_derive_types 의 EVENT_DRIVEN 컷과 같은 판정).
+    range_ranks = percentile_ranks([s.atr_pct_14 for s in signal_sets])
+    impulse_ranks = percentile_ranks([
+        None
+        if (s.completed_return_pct is None or s.corporate_action_suspected)
+        else abs(s.completed_return_pct)
+        for s in signal_sets
+    ])
     results: list[UsScoutResult] = []
     for i, sset in enumerate(signal_sets):
         fams = {
@@ -227,8 +261,20 @@ def score_cross_section(
         context = _shrink_toward_neutral(
             _weighted_mean(fams, FAMILY_WEIGHTS), context_coverage
         )
-        # 완료봉만으로는 intraday edge를 주장할 수 없다. 별도 당일 provider가 생길 때까지 neutral.
-        intraday = 50.0
+        # 완료봉으로 당일 intraday edge를 **주장**할 수는 없다. 하지만 "누구에게 분봉을 받을지"는
+        # 완료봉만으로도 사전순위를 매길 수 있고, 그것이 없던 것이 US DAY 슬리브 공백의 근본이었다
+        # (2026-09-05 실측: 고정 50.0 → 분봉 대상이 context_score 순 = risk/trend 가중 8 중 4 →
+        # **저변동 상위**가 분봉을 받아 gap≥2%·rvol≥2 임계 도달 0/36). 아래는 그 사전순위이며,
+        # 실제 분봉 증거가 오면 us_scan 이 당일 실측 랭크로 덮어쓴다.
+        intraday_parts = [
+            value
+            for value in (fams.get("volume"), range_ranks[i], impulse_ranks[i])
+            if value is not None
+        ]
+        intraday = _shrink_toward_neutral(
+            sum(intraday_parts) / len(intraday_parts) if intraday_parts else 50.0,
+            len(intraday_parts) / 3.0,
+        )
         swing_fams = {
             f: v for f, v in fams.items() if f in ("trend", "level", "risk", "sector_rs")
         }

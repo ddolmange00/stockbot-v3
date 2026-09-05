@@ -8,6 +8,7 @@ not a mock's opinion of it.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
@@ -250,6 +251,9 @@ class TestRunUsScanE2E:
         assert item.candidate_types == ("EVENT_DRIVEN",)
         assert "GAP_FOLLOW" not in item.candidate_types
         assert "INTRADAY_MOMENTUM" not in item.candidate_types
+        # 완료봉 점프는 당일 gap/intraday 타입을 만들지 못한다. intraday_potential_score 는
+        # U-A 이후 **완료봉 일중 잠재력 prior** 이며 여기서는 1-member 횡단면이라 중립 50.0 이다
+        # (percentile_ranks 의 단일 멤버 규약) — 타입 부여와는 무관한 축이다.
         assert item.intraday_potential_score == 50.0
 
     def test_strategy_specific_top_k_keeps_one_swing_and_one_eod_event(self, tmp_path):
@@ -940,3 +944,267 @@ class TestScanWidthEnvKnobs:
         mixed = [*results[:5], _R("X", ("UNKNOWN_TYPE",), 99)]
         no_sleeve = _select_strategy_top_k(mixed, UsScanConfig(top_n=25, swing_top_n=30))
         assert no_sleeve.no_sleeve_type == 1 and no_sleeve.sleeve_cap_cut == 0
+
+
+# ── U-A: 분봉 예산은 "저변동 상위"가 아니라 "일중 잠재력 상위"에게 간다 ────────────────
+
+
+def _narrow_uptrend_bars() -> tuple[DailyBar, ...]:
+    """모멘텀·52주 근접이 최상위인 **저변동** 종목 — 구 정렬키(context_score)의 승자."""
+    return _bars(_uptrend())
+
+
+def _wide_range_bars(level: float = 50.0, range_pct: float = 0.12) -> tuple[DailyBar, ...]:
+    """일중 레인지(ATR%)와 마지막 세션 RVOL 이 최상위인 종목 — 새 정렬키의 승자.
+
+    종가는 잔잔히 진동시켜 모멘텀·52주 근접(=context_score)을 일부러 낮게 둔다: 구 정렬키라면
+    절대 분봉을 못 받는 종목이 새 정렬키로는 1순위여야 한다.
+    """
+    dates = _trading_dates(300)
+    rows = []
+    for index, day in enumerate(dates):
+        close = level * (1.0 + 0.002 * (index % 3 - 1))
+        rows.append(DailyBar(
+            date=day,
+            open=close,
+            high=close * (1.0 + range_pct / 2),
+            low=close * (1.0 - range_pct / 2),
+            close=close,
+            # REGULAR 패스의 품질 게이트는 **직전 완료세션**까지 자른다(오늘 봉은 미완료). 그래서
+            # 거래량 급증은 마지막 두 봉에 둬야 잘린 뒤에도 RVOL 로 남는다.
+            volume=1_000_000.0 if index < len(dates) - 2 else 5_000_000.0,
+        ))
+    return tuple(rows)
+
+
+def _low_only_bars(base: tuple[DailyBar, ...], *, low_factor: float) -> tuple[DailyBar, ...]:
+    """저가만 낮춘 사본 — 종가·고가·거래량이 같아 랭킹 계열(모멘텀·52주·저변동·ADV)은 불변이고
+    ATR14 만 커진다. 일중 prior 가 랭킹을 못 건드린다는 뮤테이션 락의 입력."""
+    return tuple(replace(bar, low=bar.close * low_factor) for bar in base)
+
+
+class TestIntradayShortlistSelection:
+    def _regular_scan(
+        self, universe, bulk, *, probe_top_n, output_dir, load_intraday, trend_pctile=70.0,
+    ):
+        return run_us_scan(
+            UsScanConfig(
+                thresholds=UsScoutThresholds(trend_pctile=trend_pctile),
+                top_n=25,
+                intraday_probe_top_n=probe_top_n,
+                intraday_top_n=5,
+                min_adv_usd=1.0,
+                min_price_usd=1.0,
+            ),
+            now=_INTRADAY_NOW,
+            output_dir=output_dir,
+            load_universe=lambda: universe,
+            fetch_bars=lambda _symbols: bulk,
+            load_intraday=load_intraday,
+            calendar=_CAL,
+        )
+
+    def test_minute_budget_goes_to_the_range_leader_not_the_low_vol_leader(self, tmp_path):
+        """근본 수리 지점: 구 코드는 context_score 순이라 CALM(저변동)이 유일한 분봉 대상이었다."""
+        universe = _universe(("CALM", "NASDAQ", False), ("RANGY", "NASDAQ", False))
+        bulk = BulkBarsResult(
+            bars={"CALM": _narrow_uptrend_bars(), "RANGY": _wide_range_bars()},
+            requested=2, returned=2, empty_symbols=(), failed_batches=0,
+        )
+        seen = []
+
+        def load_intraday(requests):
+            seen.extend(requests)
+            return {}
+
+        summary = self._regular_scan(
+            universe, bulk, probe_top_n=1, output_dir=tmp_path,
+            load_intraday=load_intraday,
+        )
+        assert [request.symbol for request in seen] == ["RANGY"]
+        # 구 정렬키였다면 CALM 이 갔다 — context_score 우열은 그대로 CALM 이 위다(랭킹 무변경).
+        [shortlisted] = summary.intraday_shortlist
+        assert shortlisted["symbol"] == "RANGY"
+        assert shortlisted["rank"] == 1
+        assert shortlisted["intraday_prior"] > 50.0
+        assert shortlisted["low_vol_pctile"] is not None
+
+    def test_budget_cut_and_shortlist_receipt_are_durable(self, tmp_path):
+        universe = _universe(("CALM", "NASDAQ", False), ("RANGY", "NASDAQ", False))
+        bulk = BulkBarsResult(
+            bars={"CALM": _narrow_uptrend_bars(), "RANGY": _wide_range_bars()},
+            requested=2, returned=2, empty_symbols=(), failed_batches=0,
+        )
+        summary = self._regular_scan(
+            universe, bulk, probe_top_n=1, output_dir=tmp_path,
+            load_intraday=lambda _requests: {}, trend_pctile=0.0,
+        )
+        # 예산에 잘려 분봉을 못 받은 종목 수가 영수증으로 남는다(예산 knob 판단의 근거).
+        assert summary.drop_reasons["intraday_not_shortlisted"] == 1
+        receipts = {
+            (r.stage, r.reason_code): r.count for r in summary.scan_run_evidence.rejects
+        }
+        assert receipts[("INTRADAY_SHORTLIST", "MINUTE_BUDGET_CUT")] == 1
+        # 선택 근거는 후보 파일까지 durable — 요약은 프로세스와 함께 사라진다.
+        candidates = parse_candidate_file(json.loads(
+            (tmp_path / "US_INTRADAY_2026-07-10.json").read_text(encoding="utf-8")
+        )).candidates
+        rangy = next(c for c in candidates if c.symbol == "RANGY")
+        [vote] = [v for v in rangy.engine_votes if v["engine"] == "US_INTRADAY_SHORTLIST"]
+        assert vote["shortlist_rank"] == 1 and vote["family"] == "intraday"
+        # vote pctile 은 기존 vote 들과 같은 소수 2자리 규약, 후보 필드는 4자리 clamp.
+        assert vote["pctile"] == pytest.approx(rangy.intraday_potential_score, abs=0.01)
+        calm = next(c for c in candidates if c.symbol == "CALM")
+        assert all(v["engine"] != "US_INTRADAY_SHORTLIST" for v in calm.engine_votes)
+
+    def test_shortlisted_non_candidate_leaves_only_the_aggregate_receipt(self, tmp_path):
+        """알려진 경계: 후보 파일은 **선별된 후보만** 담는다는 계약이라, 분봉을 받았지만 어떤
+        셋업 타입도 못 얻은 종목의 per-symbol 선택 근거는 파일에 남지 않는다. 집계 영수증
+        (MINUTE_BUDGET_CUT / SOURCE_UNAVAILABLE / BELOW_THRESHOLDS)만 남으며, per-symbol 기록의
+        소유자는 U-D 의 ``us_intraday_evidence-<date>.jsonl`` 관측 원장이다. 이 락은 그 경계를
+        숨기지 않고 고정한다."""
+        universe = _universe(("CALM", "NASDAQ", False), ("RANGY", "NASDAQ", False))
+        bulk = BulkBarsResult(
+            bars={"CALM": _narrow_uptrend_bars(), "RANGY": _wide_range_bars()},
+            requested=2, returned=2, empty_symbols=(), failed_batches=0,
+        )
+        summary = self._regular_scan(
+            universe, bulk, probe_top_n=1, output_dir=tmp_path,
+            load_intraday=lambda _requests: {},
+        )
+        assert [row["symbol"] for row in summary.intraday_shortlist] == ["RANGY"]
+        candidates = parse_candidate_file(json.loads(
+            (tmp_path / "US_INTRADAY_2026-07-10.json").read_text(encoding="utf-8")
+        )).candidates
+        assert [c.symbol for c in candidates] == ["CALM"]  # RANGY 는 untyped → 파일 밖
+        receipts = {
+            (r.stage, r.reason_code): r.count for r in summary.scan_run_evidence.rejects
+        }
+        assert receipts[("INTRADAY_ENRICHMENT", "SOURCE_UNAVAILABLE")] == 1
+
+    def test_minute_bars_that_miss_the_thresholds_are_counted_not_silent(self, tmp_path):
+        """"분봉은 받았는데 임계에 몇 개가 걸렸나"가 사후 확인 가능해야 한다(U-A 관측 구멍)."""
+        universe = _universe(("RANGY", "NASDAQ", False))
+        bulk = BulkBarsResult(
+            bars={"RANGY": _wide_range_bars()}, requested=1, returned=1,
+            empty_symbols=(), failed_batches=0,
+        )
+        quiet = UsIntradayEvidence(
+            symbol="RANGY", as_of="2026-07-10T10:59:00-04:00",
+            open=50.0, last=50.1, session_high=50.4, session_low=49.8, volume=100_000.0,
+            vwap=50.0, orb_high=50.2, orb_low=49.9, orb_high_15m=50.3, orb_low_15m=49.8,
+            gap_pct=0.1, return_from_open_pct=0.2, projected_rvol=0.4,
+            near_session_high_pct=0.6, completed_bars=90, bar_revision="us-intraday-quiet",
+        )
+        summary = self._regular_scan(
+            universe, bulk, probe_top_n=1, output_dir=tmp_path,
+            load_intraday=lambda _requests: {"RANGY": quiet},
+        )
+        assert summary.intraday_loaded == 1 and summary.intraday_typed == 0
+        receipts = {
+            (r.stage, r.reason_code): r.count for r in summary.scan_run_evidence.rejects
+        }
+        assert receipts[("INTRADAY_ENRICHMENT", "BELOW_THRESHOLDS")] == 1
+        assert ("INTRADAY_ENRICHMENT", "SOURCE_UNAVAILABLE") not in receipts
+
+    def test_provider_gap_and_threshold_miss_are_separate_receipts(self, tmp_path):
+        universe = _universe(("CALM", "NASDAQ", False), ("RANGY", "NASDAQ", False))
+        bulk = BulkBarsResult(
+            bars={"CALM": _narrow_uptrend_bars(), "RANGY": _wide_range_bars()},
+            requested=2, returned=2, empty_symbols=(), failed_batches=0,
+        )
+        summary = self._regular_scan(
+            universe, bulk, probe_top_n=2, output_dir=tmp_path,
+            load_intraday=lambda _requests: {},
+        )
+        receipts = {
+            (r.stage, r.reason_code): r.count for r in summary.scan_run_evidence.rejects
+        }
+        assert receipts[("INTRADAY_ENRICHMENT", "SOURCE_UNAVAILABLE")] == 2
+        assert ("INTRADAY_ENRICHMENT", "BELOW_THRESHOLDS") not in receipts
+        assert ("INTRADAY_SHORTLIST", "MINUTE_BUDGET_CUT") not in receipts
+
+
+class TestIntradayPriorDoesNotMoveTheRanking:
+    """뮤테이션 락: ATR14 만 바꿔도 최종 후보·순위·랭킹 점수는 byte-identical 이다."""
+
+    def _run_close(self, low_factor, output_dir):
+        base_a = _bars(_uptrend())
+        base_b = _bars(_confirmed_swing_breakout())
+        base_c = _eod_event_bars()
+        universe = _universe(
+            ("AAA", "NASDAQ", False), ("BBB", "NASDAQ", False), ("CCC", "NYSE", False),
+        )
+        bulk = BulkBarsResult(
+            bars={
+                "AAA": _low_only_bars(base_a, low_factor=low_factor),
+                "BBB": _low_only_bars(base_b, low_factor=low_factor),
+                "CCC": base_c,
+            },
+            requested=3, returned=3, empty_symbols=(), failed_batches=0,
+        )
+        summary = _run(universe, bulk, output_dir=output_dir)
+        rows = parse_candidate_file(json.loads(
+            (output_dir / "US_CLOSE_2026-07-10.json").read_text(encoding="utf-8")
+        )).candidates
+        return summary, rows
+
+    def test_ranking_is_byte_identical_while_the_prior_moves(self, tmp_path):
+        _tight, tight_rows = self._run_close(0.995, tmp_path / "tight")
+        _wide, wide_rows = self._run_close(0.80, tmp_path / "wide")
+
+        def ranking_view(rows):
+            return [
+                (
+                    r.symbol, r.rank, r.context_score, r.swing_context_score,
+                    r.candidate_types,
+                    r.engine_family_scores.trend, r.engine_family_scores.risk,
+                    r.engine_family_scores.volume, r.engine_family_scores.level,
+                    r.engine_family_scores.event, r.engine_family_scores.liquidity,
+                )
+                for r in rows
+            ]
+
+        assert ranking_view(tight_rows) == ranking_view(wide_rows)
+        # 그런데 prior 는 실제로 움직였다 — 락이 "아무 것도 안 바뀌어서" 통과한 게 아니다.
+        tight_prior = {r.symbol: r.intraday_potential_score for r in tight_rows}
+        wide_prior = {r.symbol: r.intraday_potential_score for r in wide_rows}
+        assert tight_prior != wide_prior
+
+
+class TestSelectedSectorMix:
+    """U-E: 선별 코호트의 섹터 편중은 **관측**한다 — 선별을 바꾸지 않는다."""
+
+    def test_sector_mix_is_counted_and_selection_is_unchanged(self, tmp_path):
+        universe = _universe(
+            ("SW1", "NASDAQ", False), ("SW2", "NASDAQ", False), ("EV1", "NYSE", False),
+        )
+        bulk = BulkBarsResult(
+            bars={
+                "SW1": _bars(_uptrend()),
+                "SW2": _bars(_confirmed_swing_breakout()),
+                "EV1": _eod_event_bars(),
+            },
+            requested=3, returned=3, empty_symbols=(), failed_batches=0,
+        )
+        smap = _sector_map([
+            ("SW1", "Energy", 1e10), ("SW2", "Energy", 2e10), ("EV1", "", 3e10),
+        ])
+        config = UsScanConfig(
+            thresholds=UsScoutThresholds(trend_pctile=0.0),
+            top_n=25, min_adv_usd=1.0, min_price_usd=1.0,
+        )
+        without = _run(universe, bulk, config=config, output_dir=tmp_path / "a")
+        with_sectors = _run(
+            universe, bulk, config=config, output_dir=tmp_path / "b",
+            load_sectors=lambda: smap,
+        )
+        assert with_sectors.selected_sector_counts["top_sector"] == "Energy"
+        assert with_sectors.selected_sector_counts["top_sector_count"] == 2
+        assert with_sectors.selected_sector_counts["distinct_sectors"] == 1
+        assert with_sectors.selected_sector_counts["unlabeled"] == 1
+        assert with_sectors.selected_sector_counts["by_sector"] == {"Energy": 2}
+        # 카운터는 선별을 바꾸지 않는다(차단 아님).
+        assert without.written == with_sectors.written
+        assert without.selected_sector_counts["labeled"] == 0
+        assert without.selected_sector_counts["unlabeled"] == without.written
