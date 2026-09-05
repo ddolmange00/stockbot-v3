@@ -39,6 +39,15 @@ DK-8(2026-08-23): **외부 컨텍스트 LLM 판단**도 이 워커의 데몬 슬
 (번들 파일만 읽음) · 사이클당 3심볼 · 인용 가능한 근거는 **그 심볼 번들의 evidence_ids** 뿐이고,
 산출은 표시·측정용이다(정책 authority=SHADOW_DECISION — 진입 경로 비소비).
 
+S12-a(2026-09-05): **EOD forward verdict + 태그 edge 측정**도 이 워커의 데몬 슬롯이 만든다 —
+평일·비휴장 ∧ 슬롯 시각(KST, env ``EOD_VERDICT_SLOT_KST`` · prior 16:00) 경과 시 하루 1회
+``scripts/run_eod_verdict.py`` 의 ``main()`` 을 in-process 로 불러 그날 코호트의 over-filter 리포트와
+태그 edge(일자 층화 CMH + BHY FDR)를 ``data/learning/verdict_reports/`` 에 남긴다. 그 산출자는
+그동안 macOS launchd plist 에만 걸려 있어서 Windows 운영에서는 한 번도 돌지 않았고, "측정 후 가중"
+사다리의 **측정 계단이 통째로 비어 있었다**(등록 태그 전부 0 관측 = 가중 0). 소스는 이미 영속된
+reject 원장·후보 파일·로컬 봉 아카이브뿐이라 네트워크는 아카이브 as-of 이후 구간의 KIS quote-only
+폴백 하나이고, 주문·계좌 무접촉이다. 소비 표면 = 대시보드 ``/api/shadow``·``/api/tag_edge``.
+
 🔴 안전: 이 워커는 **read-only 연구 기능**이다 — analyze_stock 은 계정없는 quote 클라이언트
 (KisQuoteOnlyConfig, 주문/잔고 구조적 불가) + DART 공시만 쓴다. 주문·봇·러너·kill 경로 무접촉.
 포트폴리오 목표 기록도 "무엇을 얼마 비중으로 들고 갈지"의 계획일 뿐 주문이 아니다(집행 = KP-3d).
@@ -53,6 +62,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 import sys
@@ -178,6 +188,7 @@ from trade.shared.contracts.portfolio_ledger import load_target_set  # noqa: E40
 from trade.shared.contracts.shadow_comparison import (  # noqa: E402
     ShadowComparisonArm,
 )
+from trade.shared.market_session import KR_SESSION_COMPLETE  # noqa: E402
 from trade.shared.paths import (  # noqa: E402
     DATA_LEDGER_DIR,
     DATA_STATE_DIR,
@@ -198,6 +209,7 @@ from trade.shared.paths import (  # noqa: E402
     shadow_comparison_book_dir,
     us_cik_map_cache_path,
     us_universe_master_cache_path,
+    verdict_reports_dir,
     watchlist_disclosures_path,
     watchlist_path,
 )
@@ -341,6 +353,14 @@ _EVALUATE_SCENARIOS_CHECK_SEC = 300.0
 # 루트의 candidate 파일을 전수 훑으므로 큐가 밀려도 한 사이클이 길어지지 않게 묶어 둔다.
 _EVALUATE_SCENARIOS_PER_CYCLE = 5
 _RETENTION_CHECK_SEC = 3600.0  # 하루 1회 게이트는 날짜 스탬프가 소유 — 이 주기는 재시도 간격일 뿐
+# S12-a EOD forward verdict(태그 edge 측정) 슬롯. 하루 1회 게이트는 날짜 스탬프가 소유하고
+# 이 주기는 "슬롯 시각이 지났나"를 보는 간격일 뿐이다(15분 = 16:00 슬롯의 최대 지연).
+_EOD_VERDICT_CHECK_SEC = 900.0
+# 슬롯 시각(KST) prior = macOS launchd 잡(``scripts/launchd/com.stockbot.v3.discord.verdict.plist``)의
+# 평일 16:00 을 그대로 승계했다 — KRX 정규장 15:30 마감 + 30분 버퍼라 그날 일봉 high/low(forward)가
+# 완성돼 있다. env ``EOD_VERDICT_SLOT_KST``(``HH:MM``)로 조정하되, 마감 전 값은 거부한다(아래 floor).
+_EOD_VERDICT_SLOT_PRIOR = (16, 0)
+_EOD_VERDICT_SLOT_WARNED: set[str] = set()
 
 _T = TypeVar("_T")
 
@@ -2101,6 +2121,206 @@ def _start_kr_ohlcv_backfill() -> threading.Thread:
     return thread
 
 
+_eod_verdict_module_cache: object | None = None
+_eod_verdict_thread: threading.Thread | None = None
+
+
+def _eod_verdict_module():
+    """``scripts/run_eod_verdict.py`` 를 모듈로 적재해 그 ``main()`` 을 그대로 부른다(프로세스당 1회).
+
+    subprocess 재실행이나 인자 재조립(reject 파일명 규칙 · 후보 룩백 30파일 · tag/edge 산출 경로)을
+    여기서 다시 쓰면 래퍼와 워커가 **두 벌의 배치 계약**을 갖는다 — 한쪽만 고쳐지는 순간 측정이
+    조용히 갈라진다. ``scripts/`` 는 패키지가 아니라 경로 적재가 유일한 import 경로다
+    (``tests/unit/test_eod_verdict_runner.py`` 와 같은 관례). 적재 실패는 삼키지 않는다 — 호출부의
+    try 가 stderr 로 드러내고 스탬프를 남기지 않아 다음 주기가 재시도한다.
+    """
+    global _eod_verdict_module_cache
+    if _eod_verdict_module_cache is None:
+        script = _REPO / "scripts" / "run_eod_verdict.py"
+        spec = importlib.util.spec_from_file_location("run_eod_verdict", script)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {script}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _eod_verdict_module_cache = module
+    return _eod_verdict_module_cache
+
+
+def _parse_eod_verdict_slot(raw: str) -> tuple[int, int]:
+    """``"HH:MM"`` → (hour, minute). 형식 위반·마감 전 시각은 ``ValueError``.
+
+    floor 가 규율이다: KRX 정규장 마감(:data:`KR_SESSION_COMPLETE` 15:30) 전에 슬롯을 두면 그날
+    forward 가 아직 없어(아카이브 as-of 미도래) **측정 0 건인 실행이 그날의 스탬프를 먹고**, 진짜
+    EOD 측정은 그날 영영 돌지 않는다. 코어는 미완성 세션을 PENDING 으로 정직 제외하므로 오염은
+    없지만, 하루치 측정이 통째로 사라지는 것은 같은 손실이다.
+    """
+    text = str(raw).strip()
+    hh, sep, mm = text.partition(":")
+    if not sep:
+        raise ValueError(f"slot must be HH:MM, got {raw!r}")
+    hour, minute = int(hh), int(mm)
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        raise ValueError(f"slot out of clock range: {raw!r}")
+    if (hour, minute) < (KR_SESSION_COMPLETE.hour, KR_SESSION_COMPLETE.minute):
+        raise ValueError(
+            f"slot {raw!r} is before the KRX close "
+            f"{KR_SESSION_COMPLETE.hour:02d}:{KR_SESSION_COMPLETE.minute:02d} KST "
+            "(that day's forward bar is not final yet)"
+        )
+    return hour, minute
+
+
+def _eod_verdict_slot(settings: Settings) -> tuple[int, int]:
+    """env ``EOD_VERDICT_SLOT_KST`` 해석. 잘못된 값은 **stderr 로 크게 알리고** prior 로 측정을 잇는다.
+
+    (``US_SCAN_INTRADAY_SLOTS`` 와 같은 관례 — 오타 하나로 측정 슬롯이 침묵 정지하면 안 된다.
+    경고는 값당 1회만 내되, 실제로 쓴 시각은 슬롯 요약 로그·스탬프에 그대로 남는다.)
+    """
+    raw = settings.get("EOD_VERDICT_SLOT_KST")
+    if not raw:
+        return _EOD_VERDICT_SLOT_PRIOR
+    try:
+        return _parse_eod_verdict_slot(raw)
+    except ValueError as exc:
+        if str(raw) not in _EOD_VERDICT_SLOT_WARNED:
+            _EOD_VERDICT_SLOT_WARNED.add(str(raw))
+            print(
+                f"EOD_VERDICT_SLOT_KST invalid ({exc}) — using prior "
+                f"{_EOD_VERDICT_SLOT_PRIOR[0]:02d}:{_EOD_VERDICT_SLOT_PRIOR[1]:02d} KST",
+                file=sys.stderr,
+            )
+        return _EOD_VERDICT_SLOT_PRIOR
+
+
+def _eod_verdict_due(now: datetime | None = None, settings: Settings | None = None) -> str | None:
+    """지금 EOD verdict 를 돌려야 하면 대상 거래일(KST ``YYYY-MM-DD``), 아니면 ``None``.
+
+    게이트 = 평일 ∧ 확정 휴장 아님 ∧ 슬롯 시각 경과. 휴장 판정은 :func:`_kr_research_scan_slot` 과
+    같은 관례로 ``is False``(확정 휴장)만 닫는다 — ``None``(XKRX 미가용 = 모름)이면 요일 폴백을
+    유지하고, 그날 reject 파일이 없으면 래퍼가 no-op exit 0 으로 정직하게 끝낸다.
+    """
+    moment = now or utc_now()
+    kst = moment.astimezone(ZoneInfo("Asia/Seoul"))
+    if kst.weekday() >= 5:
+        return None
+    calendar = _kr_holiday_calendar_or_none()
+    if calendar is not None:
+        try:
+            if calendar.is_open_day(kst.strftime("%Y%m%d")) is False:
+                return None
+        except Exception as exc:
+            print(f"KR holiday calendar lookup failed: {exc!r}", file=sys.stderr)
+    hour, minute = _eod_verdict_slot(settings if settings is not None else _settings())
+    if (kst.hour, kst.minute) < (hour, minute):
+        return None
+    return kst.date().isoformat()
+
+
+def _eod_verdict_summary(module, date_str: str) -> dict[str, object]:
+    """방금 산출한 리포트에서 **측정 태그 수 · 유의 태그 수 · 표본일수**를 읽어 요약한다.
+
+    재계산 0(리포트 필드 passthrough)이고, 파일 부재·손상·섹션 실패는 ``None``/사유로 남긴다 —
+    없는 값을 0 으로 강등하면 "태그 0 개 측정"과 "리포트를 못 읽음"이 같은 얼굴이 된다(원칙 D).
+    """
+    out_dir = _REPO / verdict_reports_dir()
+    market = module._MARKET
+    tag_report = read_json_or_none(out_dir / f"{market}_tag_verdict_{date_str}.json")
+    edge_report = read_json_or_none(out_dir / f"{market}_edge_{date_str}.json")
+    summary: dict[str, object] = {
+        "sample_days": None,
+        "known_candidates": None,
+        "measured_tags": None,
+        "fdr_family_tags": None,
+        "significant_tags": None,
+        "edge_error": None,
+    }
+    if isinstance(tag_report, dict):
+        summary["sample_days"] = tag_report.get("candidate_dates")
+        summary["known_candidates"] = tag_report.get("known")
+    edges = edge_report.get("tag_edges") if isinstance(edge_report, dict) else None
+    if isinstance(edges, dict):
+        if edges.get("error"):
+            summary["edge_error"] = edges["error"]
+        else:
+            summary["measured_tags"] = edges.get("n_tags")
+            summary["fdr_family_tags"] = edges.get("n_tags_in_fdr_family")
+            summary["significant_tags"] = edges.get("n_significant")
+    return summary
+
+
+def _run_eod_verdict_once(now: datetime | None = None) -> bool:
+    """KR 장마감 후 하루 1회, 그날 코호트의 forward verdict + 태그 edge(FDR)를 산출한다.
+
+    이 슬롯이 없으면 "측정 후 가중" 사다리의 **측정 계단이 아예 돌지 않는다** — 태그 edge 산출자는
+    macOS launchd 잡(``scripts/launchd/com.stockbot.v3.discord.verdict.plist``)에만 걸려 있어서
+    Windows 운영에서는 ``data/learning/verdict_reports/`` 가 영원히 비고, 등록된 태그 전부가
+    0 관측 = 가중 0 에 묶인다(생산자 미가동).
+
+    실행은 래퍼 ``scripts/run_eod_verdict.py`` 의 ``main()`` **한 벌**이다(:func:`_eod_verdict_module`).
+    래퍼가 그날 reject 파일 부재(휴장·주말·러너 부재)를 no-op exit 0 으로 처리하므로, 그런 날도
+    "오늘 시도했다"는 스탬프만 남고 다음 날 다시 돈다. 실패(rc≠0·예외)한 날은 **스탬프를 남기지
+    않아** 다음 주기가 재개한다(retention·스코어카드 슬롯과 같은 관례).
+
+    ``--kis-env-file`` 은 launchd 잡과 같은 폴백 계약이다 — 아카이브 as-of 이후 구간에서만
+    계정없는 quote 클라이언트(주문·잔고 구조적 불가)로 forward 를 잇는다. env 파일이 없으면
+    아카이브 단독으로 돈다.
+    """
+    date_str = _eod_verdict_due(now)
+    if date_str is None:
+        return False
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "eod_verdict_refresh.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == date_str:
+        return False
+    module = _eod_verdict_module()
+    argv = ["--date", date_str]
+    if _ANALYZE_ENV.exists():
+        argv += ["--kis-env-file", str(_ANALYZE_ENV)]
+    rc = module.main(argv)
+    if rc != 0:
+        print(f"eod verdict rc={rc} for {date_str} — 스탬프 없이 다음 주기 재시도", file=sys.stderr)
+        return False
+    summary = _eod_verdict_summary(module, date_str)
+    tail = f" · edge 섹션 실패: {summary['edge_error']}" if summary["edge_error"] else ""
+    print(
+        f"eod verdict {date_str}: 태그 {summary['measured_tags']} 측정 · "
+        f"FDR family {summary['fdr_family_tags']} · 유의 {summary['significant_tags']} · "
+        f"표본 {summary['sample_days']}일(known {summary['known_candidates']}건){tail}"
+    )
+    write_json(stamp_path, {
+        "schema_version": "eod_verdict_refresh.v1",
+        "refresh_date": date_str,
+        "completed_at": utc_now().isoformat(),
+        **summary,
+    })
+    return True
+
+
+def _eod_verdict_loop() -> None:
+    """EOD 측정은 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다(아카이브 전수 판독 = 수십 초)."""
+    while True:
+        try:
+            _run_eod_verdict_once()
+        except Exception as exc:
+            print(f"eod verdict failed: {exc!r}", file=sys.stderr)
+        time.sleep(_EOD_VERDICT_CHECK_SEC)
+
+
+def _start_eod_verdict() -> threading.Thread:
+    global _eod_verdict_thread
+    if _eod_verdict_thread is not None and _eod_verdict_thread.is_alive():
+        return _eod_verdict_thread
+    thread = threading.Thread(
+        target=_eod_verdict_loop,
+        name="desk-eod-verdict",
+        daemon=True,
+    )
+    thread.start()
+    _eod_verdict_thread = thread
+    return thread
+
+
 _retention_thread: threading.Thread | None = None
 
 
@@ -2895,6 +3115,7 @@ def main() -> int:
     _start_retention()  # 디스크 retention --apply KST 하루 1회(owner 승인 2026-08-18 · 3중 안전)
     _start_kr_ohlcv_backfill()  # KR 전시장 OHLCV 결측 백필 — KRX 복구 시 자동 완주(세션 감시 대체)
     _start_signal_scorecard_settle()  # DK-8 발행 신호 5세션 정산 + S9(d) 후보 등급 forward 정산(네트워크 0 · 주문 0)
+    _start_eod_verdict()  # S12-a EOD forward verdict + 태그 edge(FDR) 측정 — 평일 마감 후 하루 1회
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     _start_us_core_screen()  # US-1 SEC 재무 전량 스윕 → 미장 횡단면 스크린(하루 1회 · 주문 0)

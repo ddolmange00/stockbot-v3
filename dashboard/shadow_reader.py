@@ -3,6 +3,10 @@
 reject_tracker forward 측정 리포트(``<verdict_dir>/*eod*.json`` over-filter + ``*tag_verdict*.json``
 tag lift)를 **읽기만** 해 `/api/shadow` 로 노출한다(대시보드 재계산 금지 = look-ahead 오염·중복 방지).
 
+S12-a(2026-09-05): 같은 디렉토리의 edge 스위트(``*edge*.json`` — 일자 층화 CMH + BHY q)도
+``/api/tag_edge`` 로 노출한다. 그 리포트는 "측정 후 가중" 사다리에서 **가중을 줄 자격**(q<=level)을
+판정하는 유일한 산출인데 2026-09-05 까지 소비자가 0 이었다(생산자만 있고 표면이 없던 축).
+
 O-4(2026-07-19): Gen1 페이퍼 원장 축(``paper_order_log.jsonl`` FIFO 페어링·entry action 조인 —
 V2 shadow_analysis 이식분)은 **절제**했다 — 그 로그를 쓰는 생산자가 D6(Gen1 EventLogWriter 폐기)
 이후 0 이라 영원히 빈 표를 읽는 死 경로였고, 실손익 표시는 Gen2 ``ShadowPerfReader``
@@ -239,6 +243,77 @@ def shape_tag_verdict(report: dict[str, Any], source_file: str | None) -> dict[s
     }
 
 
+TAG_EDGE_SCHEMA = "tag_edge.v1"
+_MAX_EDGE_ROWS = 120  # 등록 PER_STOCK 태그 전수(실측 89) + 여유 — 잘라내면 "측정했는데 안 보임"
+
+
+def shape_tag_edge(report: dict[str, Any], source_file: str | None) -> dict[str, Any]:
+    """edge 스위트 리포트 → ``tag_edges`` 섹션 passthrough(재계산 0).
+
+    입력 = ``run_eod_verdict`` 이 낸 ``<market>_edge_<date>.json``. 그 안의 ``tag_edges`` 는
+    ``tag_edge_report.measure_tag_edges`` 산출(일자 층화 CMH + BHY q)이라 화면이 다시 계산할 것이
+    없다 — 순위·유의 판정은 생산자가 소유한다.
+
+    honest-blank 규약: 섹션이 없으면 ``rows=[]`` 이 아니라 ``tag_edges=None`` + ``blank_reason``.
+    edge 스위트는 섹션별 fail-soft(``{"error": ...}``)라 그 실패도 그대로 올린다 — 분석이 터진 것을
+    "측정 결과 태그 0 개"로 위장하지 않는다(원칙 D).
+    """
+    edges = report.get("tag_edges")
+    base: dict[str, Any] = {
+        "label": report.get("label"),
+        "source_file": source_file,
+        "report_date": _eod_date_from_name(source_file or ""),
+        "generated_from": report.get("generated_from")
+        if isinstance(report.get("generated_from"), dict) else None,
+        "bars_provenance": report.get("bars_provenance")
+        if isinstance(report.get("bars_provenance"), dict) else None,
+    }
+    if not isinstance(edges, dict):
+        return {**base, "tag_edges": None, "blank_reason": "no tag_edges section in edge report"}
+    if edges.get("error"):
+        return {**base, "tag_edges": None, "blank_reason": f"section failed: {edges['error']}"}
+    rows_raw = edges.get("rows")
+    rows: list[dict[str, Any]] = []
+    if isinstance(rows_raw, list):
+        for r in rows_raw:
+            if not isinstance(r, dict):
+                continue
+            rows.append({
+                "tag": r.get("tag"),
+                "family": r.get("family"),
+                "n_days": _int_or_none(r.get("n_days")),
+                "n_informative": _int_or_none(r.get("n_informative")),
+                "treat_n": _int_or_none(r.get("treat_n")),
+                "treat_hits": _int_or_none(r.get("treat_hits")),
+                "control_n": _int_or_none(r.get("control_n")),
+                "control_hits": _int_or_none(r.get("control_hits")),
+                "edge": _float_or_none(r.get("edge")),
+                "odds_ratio_mh": _float_or_none(r.get("odds_ratio_mh")),
+                "p_value": _float_or_none(r.get("p_value")),
+                "q_value": _float_or_none(r.get("q_value")),
+                "significant": bool(r.get("significant")),
+                # 태그가 한 번도 발화하지 않은 날들 = "edge 없음"이 아니라 "생산자 점검" 신호다.
+                "all_days_zero_treatment": bool(r.get("all_days_zero_treatment")),
+            })
+    return {
+        **base,
+        "tag_edges": {
+            "label": edges.get("label"),
+            "fdr_method": edges.get("fdr_method"),
+            "fdr_level": _float_or_none(edges.get("fdr_level")),
+            "n_tags": _int_or_none(edges.get("n_tags")),
+            "n_tags_in_fdr_family": _int_or_none(edges.get("n_tags_in_fdr_family")),
+            "n_significant": _int_or_none(edges.get("n_significant")),
+            "git_shas": edges.get("git_shas") if isinstance(edges.get("git_shas"), list) else [],
+            # caveats = 생산자가 쓴 해석 경고(within-accepted 차분·one-sided·screening only).
+            # 화면이 요약 없이 그대로 들고 가야 "유의 = 증명된 edge"로 읽히지 않는다.
+            "caveats": edges.get("caveats") if isinstance(edges.get("caveats"), list) else [],
+            "rows": rows[:_MAX_EDGE_ROWS],
+        },
+        "blank_reason": None,
+    }
+
+
 # --------------------------------------------------------------------------- #
 # Reader
 # --------------------------------------------------------------------------- #
@@ -260,6 +335,32 @@ class ShadowReader:
     def tag_verdict(self) -> dict[str, Any] | None:
         report, name, _status = _latest_report(self._verdict_dir, "tag_verdict")
         return shape_tag_verdict(report, name) if report is not None else None
+
+    def tag_edge(self) -> dict[str, Any]:
+        """S12-a 태그 edge(일자 층화 CMH + BHY FDR) 봉투 — ``/api/tag_edge``.
+
+        소스 = EOD verdict 슬롯이 낸 ``<verdict_dir>/*edge*.json`` 최신본(mtime). "측정 후 가중"
+        사다리에서 **가중을 줄 자격**을 판정하는 표면이라, 부재(슬롯 미가동)와 손상(점검 필요)을
+        축약하지 않는다 — ``over_filter``/``tag_verdict`` 와 같은 3상 ``data_status``.
+        """
+        report, name, status = _latest_report(self._verdict_dir, "edge")
+        if status == "offline":
+            blank = f"no edge report in {self._verdict_dir} — EOD verdict 슬롯 산출 전"
+        elif status == "unreadable":
+            blank = f"latest edge report unreadable: {name}"
+        else:
+            blank = None
+        shaped = shape_tag_edge(report, name) if report is not None else None
+        if shaped is not None and shaped["blank_reason"]:
+            blank = shaped["blank_reason"]
+        return {
+            "schema_version": TAG_EDGE_SCHEMA,
+            "data_status": status,
+            "source_file": name,
+            "unreadable_file": name if status == "unreadable" else None,
+            "blank_reason": blank,
+            "report": shaped,
+        }
 
     def performance_series(self) -> list[dict[str, Any]]:
         """일별 스캐너 성과 시계열(채택 적중률 vs universe 기회율) — 성과 그래프 소스."""

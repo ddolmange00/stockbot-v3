@@ -115,3 +115,92 @@ def test_shape_over_filter_missing_fields_are_none_not_zero():
     assert shaped["total_rejects"] is None and shaped["per_gate"] == []
     assert shaped["rejected_missed_rate"] is None
     assert shaped["baseline"] is None  # baseline 부재 → None(0 날조 금지)
+
+
+# --------------------------------------------------------------------------- #
+# S12-a tag edge (일자 층화 CMH + BHY FDR) — /api/tag_edge 소스
+# --------------------------------------------------------------------------- #
+def _edge_report(**over):
+    body = {
+        "label": "KR_tag_verdict_edge_suite",
+        "generated_from": {"pairs": 478, "days": 8},
+        "bars_provenance": {"archive_as_of": "20260901"},
+        "tag_edges": {
+            "label": "per-stock tag edge (day-stratified, FDR-controlled)",
+            "fdr_method": "bhy", "fdr_level": 0.1,
+            "n_tags": 89, "n_tags_in_fdr_family": 57, "n_significant": 1,
+            "git_shas": ["2dc05263"],
+            "caveats": ["screening only: significant != proven edge"],
+            "rows": [
+                {"tag": "VOLUME_MONEY_SURGE_DETECTED", "family": "volume", "n_days": 8,
+                 "n_informative": 8, "treat_n": 53, "treat_hits": 28, "control_n": 425,
+                 "control_hits": 113, "edge": 0.2594, "odds_ratio_mh": 2.6,
+                 "p_value": 0.00012, "q_value": 0.0317, "significant": True,
+                 "all_days_zero_treatment": False},
+                {"tag": "FOREIGN_BROKER_NET_BUY", "family": "flow", "n_days": 8,
+                 "n_informative": 0, "treat_n": 0, "treat_hits": 0, "control_n": 478,
+                 "control_hits": 141, "edge": None, "odds_ratio_mh": None,
+                 "p_value": None, "q_value": None, "significant": False,
+                 "all_days_zero_treatment": True},
+            ],
+        },
+    }
+    body.update(over)
+    return body
+
+
+def test_tag_edge_offline_is_honest_not_empty_table(tmp_path):
+    body = ShadowReader(tmp_path, tmp_path).tag_edge()
+    assert body["schema_version"] == "tag_edge.v1"
+    assert body["data_status"] == "offline"
+    assert body["report"] is None
+    assert "EOD verdict" in body["blank_reason"]  # 부재 사유를 이름으로 지목
+
+
+def test_tag_edge_live_passthrough(tmp_path):
+    (tmp_path / "KR_edge_2026-09-04.json").write_text(
+        json.dumps(_edge_report()), encoding="utf-8"
+    )
+    body = ShadowReader(tmp_path, tmp_path).tag_edge()
+    assert body["data_status"] == "live" and body["blank_reason"] is None
+    assert body["source_file"] == "KR_edge_2026-09-04.json"
+    report = body["report"]
+    assert report["report_date"] == "2026-09-04"
+    assert report["generated_from"] == {"pairs": 478, "days": 8}
+    edges = report["tag_edges"]
+    assert (edges["n_tags"], edges["n_tags_in_fdr_family"], edges["n_significant"]) == (89, 57, 1)
+    assert edges["fdr_method"] == "bhy" and edges["fdr_level"] == 0.1
+    assert edges["caveats"]  # 해석 경고를 요약하지 않고 그대로 싣는다
+    first, second = edges["rows"]
+    assert first["tag"] == "VOLUME_MONEY_SURGE_DETECTED" and first["significant"] is True
+    assert first["q_value"] == 0.0317 and first["edge"] == 0.2594
+    # 미발화 태그: edge/p/q 를 0 으로 강등하지 않고 None + 생산자 점검 플래그로 남긴다.
+    assert second["edge"] is None and second["q_value"] is None
+    assert second["all_days_zero_treatment"] is True
+
+
+def test_tag_edge_reports_a_failed_section_instead_of_an_empty_table(tmp_path):
+    (tmp_path / "KR_edge_2026-09-04.json").write_text(
+        json.dumps(_edge_report(tag_edges={"error": "ValueError('bad fdr')"})), encoding="utf-8"
+    )
+    body = ShadowReader(tmp_path, tmp_path).tag_edge()
+    assert body["data_status"] == "live"          # 파일은 읽혔다
+    assert body["report"]["tag_edges"] is None    # 그러나 섹션은 실패
+    assert "ValueError" in body["blank_reason"]
+
+
+def test_tag_edge_corrupt_file_is_unreadable(tmp_path):
+    (tmp_path / "KR_edge_2026-09-04.json").write_text("{not json", encoding="utf-8")
+    body = ShadowReader(tmp_path, tmp_path).tag_edge()
+    assert body["data_status"] == "unreadable"
+    assert body["unreadable_file"] == "KR_edge_2026-09-04.json"
+    assert body["report"] is None
+
+
+def test_tag_edge_needle_does_not_collide_with_the_other_reports(tmp_path):
+    """``eod``/``tag_verdict`` 리포트를 edge 로 오독하면 화면이 엉뚱한 표를 낸다."""
+    (tmp_path / "KR_eod_2026-09-04.json").write_text(json.dumps({"label": "eod"}), encoding="utf-8")
+    (tmp_path / "KR_tag_verdict_2026-09-04.json").write_text(
+        json.dumps({"label": "tag"}), encoding="utf-8"
+    )
+    assert ShadowReader(tmp_path, tmp_path).tag_edge()["data_status"] == "offline"

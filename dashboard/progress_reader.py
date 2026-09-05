@@ -106,8 +106,8 @@ _LAYER_ARTIFACTS: dict[str, ArtifactSpec | None] = {
     ),
     "learn": ArtifactSpec(
         ("data/learning/verdict_reports",), "*.json",
-        "scripts/run_eod_verdict.py -> trade.learn.measurement.reject_tracker.{tag_verdict,verdict_runner} "
-        "-> verdict_reports_dir()",
+        "scripts/ops/stock_analysis_worker.py:_run_eod_verdict_once -> scripts/run_eod_verdict.py "
+        "-> trade.learn.measurement.reject_tracker.{tag_verdict,verdict_runner} -> verdict_reports_dir()",
     ),
     "levels": None,  # trade/levels 는 build_level_map() 계산 결과를 후보 payload 에 embed만 한다
     # (trade/observe/orchestration/candidate_writer.py 소비) — 자기 소유 영속 파일이 없다.

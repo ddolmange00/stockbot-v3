@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""Track2 EOD forward verdict — 장마감 후 오늘 premarket 코호트 자동 실행(launchd 래퍼).
+"""Track2 EOD forward verdict — 장마감 후 오늘 premarket 코호트 자동 실행(배치 래퍼).
 
 오늘(KST) reject 파일의 premarket 코호트에 forward verdict를 매겨 over-filter 리포트를 생산한다.
 verdict_runner는 순수 분석기(명시 파일 입력)라, "오늘 → 파일 경로 + 휴장 가드"만 이 래퍼가 맡는다.
 
-- forward(오늘 일봉 high/low)는 15:30 KST 마감 후 완성 → launchd 16:00 KST 실행.
+호출자(DK-18 S12-a 현행):
+- **분석 워커 슬롯**(`scripts/ops/stock_analysis_worker.py` `_run_eod_verdict_once`) — 현행 Windows
+  운영 경로. 이 `main()` 을 **in-process 로 그대로 호출**한다(subprocess·인자 재조립 없음 =
+  배치 계약 1벌). 평일·비휴장 ∧ 슬롯 시각(env `EOD_VERDICT_SLOT_KST`, prior 16:00 KST) 경과 시
+  KST 날짜당 1회, 실패한 날은 스탬프 없이 다음 주기 재시도.
+- macOS launchd 잡(`scripts/launchd/com.stockbot.v3.discord.verdict.plist`) — 구 배포 환경 전용.
+
+- forward(오늘 일봉 high/low)는 15:30 KST 마감 후 완성 → 두 호출자 모두 16:00 KST 슬롯.
 - git_sha는 `--infer-git-sha`로 파일의 premarket 코호트에서 추론(아침 스캔 후 커밋해도 정확).
 - reject 파일 부재(휴장/주말) → no-op exit 0(에러 아님).
 - read-only: 로컬 봉 아카이브(SQLite) 읽기 + 리포트 파일 쓰기. ``--kis-env-file`` 지정 시
@@ -53,7 +60,7 @@ from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Track2 EOD verdict launchd 래퍼")
+    p = argparse.ArgumentParser(description="Track2 EOD verdict 배치 래퍼")
     p.add_argument(
         "--date", default=None,
         help="대상 거래일 YYYY-MM-DD(미지정=오늘 KST). reject 파일=KR_<date>.jsonl",
@@ -61,8 +68,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--bars-archive", default=str(DEFAULT_ARCHIVE_DB),
         help="로컬 봉 아카이브(SQLite) 경로 — verdict/tag 코어의 forward 단일 소스. launchd 는 "
-             "인자를 주지 않으므로 경로 SSOT(archive_daily_source.DEFAULT_ARCHIVE_DB)를 기본값으로 "
-             "쓴다. 부재 시 코어가 FileNotFoundError 로 즉시 실패한다(빈 결과 위장 없음).",
+             "인자를 주지 않으므로(워커 슬롯도 --date/--kis-env-file 만 넘긴다) 경로 SSOT"
+             "(archive_daily_source.DEFAULT_ARCHIVE_DB)를 기본값으로 쓴다. 부재 시 코어가 "
+             "FileNotFoundError 로 즉시 실패한다(빈 결과 위장 없음).",
     )
     p.add_argument(
         "--kis-env-file",
@@ -101,8 +109,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # O-9(2026-07-19): 분석층 일일 자동화 — tag_verdict(per-tag lift) + edge 스위트(tag/flow/sector/
     # breadth cohort + 가설 그리드)를 같은 EOD 슬롯에서 산출. 산출물 = 대시보드 tag_verdict 패널 +
-    # KR_edge_<date>.json(O-10 prior 환류의 입력). 실패 = verdict rc 무오염(fail-soft·정직 로그 —
-    # 분석층은 측정/표시 전용이라 trade-inert).
+    # KR_edge_<date>.json(S12-a 대시보드 `/api/tag_edge` + O-10 prior 환류의 입력). 실패 =
+    # verdict rc 무오염(fail-soft·정직 로그 — 분석층은 측정/표시 전용이라 trade-inert).
     try:
         cand_files = sorted((_REPO / candidates_dir()).glob(f"{_MARKET}_*.json"))
         cand_files = cand_files[-_TAG_LOOKBACK_FILES:]
