@@ -47,7 +47,11 @@ from trade.shared.contracts.trade_journal import (
 )
 from trade.shared.utils.log_partition import dated_log_partition_paths
 
-from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION, seed_sleeve
+from us_trade.strategy.us_catalog import (
+    US_SLEEVE_DECLARATION_REVISION,
+    US_STRATEGY_SEEDS,
+    seed_sleeve,
+)
 
 # us_trade/paths.py US_DATA_LEDGER_DIR / US_DATA_STATE_DIR 와 동일 리터럴(경로는 실행 계층에서
 # 끌어오지 않고 값만 미러 — env US_DASHBOARD_LEDGER_DIR / US_DASHBOARD_STATE_DIR 오버라이드).
@@ -89,10 +93,13 @@ _SLEEVE_MIN_CLOSED = 30
 _SLEEVE_MIN_OBSERVATION_MONTHS = 3
 
 # 진입 스냅샷(EntrySnapshot.feature_snapshot)에서 찾는 귀속 계보 키.
-# ⚠️ 실측(2026-09-03): 현재 생산자(us_trade/infra/us_shadow_runner.py)는 두 키를 **적지 않는다**
-# (실원장 grep 0건 — feature_snapshot 은 plan_id/leg_index/llm_selection/entry_meta 만 담는다).
-# 그래서 현재 표본은 전부 ``LEGACY_UNSTAMPED`` 로 집계되고, 그 사실은 coverage.revision_check 에
-# 숫자로 실린다(0 으로 감추지 않는다). 생산자가 스탬프를 시작하면 아래 판정이 그대로 발화한다.
+# 실측 재확인(2026-09-05 — 구 주석은 생산자를 us_shadow_runner 로 적고 "둘 다 안 찍는다"고 했으나
+# 코드 사실이 갈렸다): 생산자는 ``us_trade/manage/us_shadow_book.py`` 의 ENTRY_SNAPSHOT 발행부이고
+# ``sleeve_revision`` 은 **찍는다**(feature_snapshot = plan_id·leg_index·sleeve_revision·
+# llm_selection·entry_meta). ``strategy_revision`` 은 여전히 안 찍는다 → 아래 revision_check 의
+# strategy_revision_stamped_n 은 구조적으로 0 이고, 그 결과가 시드축의 geometry 게이트 부재다
+# (:data:`_SEED_GEOMETRY_REVISION_NOTE`). 스탬프 없는 표본은 스탬프 도입 이전 원장뿐이며 그 수는
+# coverage.revision_check 에 숫자로 실린다(0 으로 감추지 않는다).
 _SLEEVE_REVISION_KEY = "sleeve_revision"
 _STRATEGY_REVISION_KEY = "strategy_revision"
 
@@ -152,6 +159,40 @@ _SLEEVE_MDD_LABEL = (
 _SLEEVE_REALIZED_BLANK_REASON = (
     "book 의 running realized(realized_net_usd_total)는 전 세션 누적 **단일 값**이라 슬리브로 분해되지 "
     "않는다 — 슬리브별 실현손익은 같은 행의 total_net_usd(청산 원장 합)로 읽는다."
+)
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# U-C — 시드(strategy_id) 축 net-R 분리 측정
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 왜 슬리브축으로 충분하지 않나: 지평 슬리브는 한 칸에 여러 시드를 담는다. SWING 행 하나에
+# US-S02(52주 고점 눌림)와 US-S05(이벤트 지속)가 섞이면 **어느 시드를 살리고 죽일지**를 그 행으로
+# 판정할 수 없다 — 두 시드는 셋업 전제·geometry·time-stop 이 다르고 (U-C 오프라인 재계산 실측)
+# 계획 cost/R 중앙값도 0.2756 vs 0.0769 로 자릿수가 다르다. 시드 신설·폐기 판정의 모수는 시드다.
+# by_sleeve 와 **분리된 키**로 낸다(합산·대체 금지 — 같은 청산을 두 축으로 각각 자른 것이다).
+_SEED_UNKNOWN = "UNKNOWN"
+
+_SEED_ATTRIBUTION_NOTE = (
+    "시드 귀속 = EntrySnapshot.strategy_id(진입 시점 동결) 그대로다. 슬리브축(by_sleeve)이 그 값을 "
+    "us_catalog.seed_sleeve 로 한 번 접어 DAY/SWING 으로 만든다면 이 축은 접지 않은 원본이다 — 두 축의 "
+    "n 합은 같은 청산 집합이므로 서로 더하지 않는다. 미등록 strategy_id 는 어느 시드로도 추정하지 않고 "
+    "UNKNOWN 행에 남긴다(구 KR 형식 id 'S01' 등이 US 격리 원장에 실존)."
+)
+
+_SEED_GEOMETRY_REVISION_NOTE = (
+    "⚠️ 이 축에는 geometry revision 게이트가 없다. 시드 성과는 좌표 규칙(1차 오프셋·사다리 깊이·스톱 "
+    "버퍼·target·time-stop)의 함수인데, 그 지문(us_shadow_approval.strategy_revision)은 현재 진입 "
+    "스냅샷에 실리지 않는다(생산자 us_trade/manage/us_shadow_book.py 의 feature_snapshot = plan_id·"
+    "leg_index·sleeve_revision·llm_selection·entry_meta — 2026-09-05 코드 확인). 따라서 geometry 를 "
+    "조정하면 조정 전후 표본이 한 행에 섞이고 이 reader 는 그것을 감지하지 못한다. 감지되지 않는 "
+    "한계를 0 으로 감추지 않고 여기 명시한다 — 판정 전에 생산자가 strategy_revision 을 찍어야 한다."
+)
+
+_SEED_INSUFFICIENT_STATUS = "INSUFFICIENT_SAMPLE"
+_SEED_INSUFFICIENT_NOTE = (
+    "시드 행의 status 는 슬리브 행과 달리 표본 미달을 **행 자체의 라벨**로 낸다. 이 축은 '이 시드를 "
+    "계속 쓸 것인가'를 판정하는 자리라, n=3 짜리 avg_net_r 이 'MEASURED' 로 읽히면 그 숫자 위에서 "
+    "시드가 죽거나 살아난다. 문턱은 슬리브축과 같은 값(사전 등록 계약 — 축이 다르다고 낮추지 않는다)."
 )
 
 
@@ -307,6 +348,8 @@ class UsShadowPerfReader:
             "closed_feed": closed_rows,
             # A7: 지평 슬리브축(DAY/SWING/CORE) — 기존 키는 무변경(additive).
             "by_sleeve": self._by_sleeve(closed, net_by_tid),
+            # U-C: 시드축(strategy_id) — 슬리브축과 **분리**(같은 청산을 다른 자로 자른 것).
+            "by_strategy": self._by_strategy(closed, net_by_tid),
             "entries": self._entries(trades, closed, open_rows),
             "entry_denies": self._entry_denies(),
             # 비교군(관측 전용) 보유 — 본장부 open_positions 와 절대 합산하지 않는다(봇 성과 아님).
@@ -590,6 +633,115 @@ class UsShadowPerfReader:
                 "cross_sleeve_note": (
                     "CORE 는 R 축이 없어 DAY/SWING 과 같은 자로 크기 비교하지 않는다 — 세 슬리브를 한 "
                     "순위표에 세우지 말고 CORE 는 기간수익률·회전율 축으로만 읽는다."
+                ),
+            },
+        }
+
+    # ---- U-C: 시드(strategy_id) 축 분리 측정 -------------------------------------
+    def _strategy_row(
+        self,
+        strategy_id: str,
+        subset: list[ClosedTrade],
+        net_by_tid: dict[str, float],
+        *,
+        sleeve: str | None,
+        registered: bool,
+    ) -> dict[str, Any]:
+        """한 시드 행 — 통계 산식은 슬리브축과 **같은** ``_kpis``/``_sleeve_max_drawdown_r`` 재사용.
+
+        새 산식을 만들지 않는 이유 = 두 축이 다른 자를 쓰면 "SWING 행 합"과 "S02+S05 행 합"이
+        어긋나 어느 쪽이 맞는지 판정 불가가 된다(축은 절단면만 다르고 자는 하나여야 한다).
+        """
+        months = sorted({d[:7] for t in subset if (d := _exit_date(t)) is not None})
+        meets_closed = len(subset) >= _SLEEVE_MIN_CLOSED
+        meets_months = len(months) >= _SLEEVE_MIN_OBSERVATION_MONTHS
+        row: dict[str, Any] = {
+            "strategy_id": strategy_id,
+            "sleeve": sleeve,
+            "registered": registered,
+            "status": "MEASURED" if (meets_closed and meets_months) else _SEED_INSUFFICIENT_STATUS,
+        }
+        row.update(self._kpis(subset, net_by_tid, None))
+        row["realized_blank_reason"] = _SLEEVE_REALIZED_BLANK_REASON
+        row["max_drawdown_r"] = self._sleeve_max_drawdown_r(subset, net_by_tid)
+        row["max_drawdown_label"] = _SLEEVE_MDD_LABEL
+        row["observation_months"] = len(months)
+        row["first_exit_month"] = months[0] if months else None
+        row["last_exit_month"] = months[-1] if months else None
+        row["decision_gate"] = {
+            "min_closed": _SLEEVE_MIN_CLOSED,
+            "min_observation_months": _SLEEVE_MIN_OBSERVATION_MONTHS,
+            "meets_min_closed": meets_closed,
+            "meets_min_observation_months": meets_months,
+            "verdict": "EVALUABLE" if (meets_closed and meets_months) else "INSUFFICIENT",
+        }
+        return row
+
+    def _by_strategy(
+        self, closed: list[ClosedTrade], net_by_tid: dict[str, float],
+    ) -> dict[str, Any]:
+        """시드별 분리 성과 — 등록 시드는 청산 0건이어도 **행을 낸다**(빈 행 = 아직 표본 없음).
+
+        행을 표본이 있는 시드만 내면 신설 시드(예: US-S05)가 화면에서 통째로 사라져 "아직 한 번도
+        체결되지 않았다"와 "그런 시드가 없다"가 구분되지 않는다. 순서 = 레지스트리 순서(= match_seed
+        우선순위)라 표시 순서가 곧 매칭 우선순위다.
+        """
+        groups: dict[str, list[ClosedTrade]] = defaultdict(list)
+        unknown_reasons: dict[str, int] = defaultdict(int)
+        for t in closed:
+            strategy_id = t.entry.strategy_id
+            if not strategy_id:
+                groups[_SEED_UNKNOWN].append(t)
+                unknown_reasons["MISSING_STRATEGY_ID"] += 1
+                continue
+            if seed_sleeve(strategy_id) is None:
+                groups[_SEED_UNKNOWN].append(t)
+                unknown_reasons["UNREGISTERED_STRATEGY_ID"] += 1
+                continue
+            groups[strategy_id].append(t)
+        rows: list[dict[str, Any]] = []
+        attributed = 0
+        for seed in US_STRATEGY_SEEDS:
+            subset = groups.get(seed.strategy_id, [])
+            attributed += len(subset)
+            rows.append(self._strategy_row(
+                seed.strategy_id, subset, net_by_tid, sleeve=seed.sleeve, registered=True,
+            ))
+        unknown_subset = groups.get(_SEED_UNKNOWN, [])
+        attributed += len(unknown_subset)
+        unknown_row = self._strategy_row(
+            _SEED_UNKNOWN, unknown_subset, net_by_tid, sleeve=None, registered=False,
+        )
+        unknown_row["unknown_reasons"] = dict(sorted(unknown_reasons.items()))
+        rows.append(unknown_row)
+        return {
+            "market": "US",
+            "attribution_basis": "ENTRY_FROZEN_STRATEGY_ID",
+            "attribution_note": _SEED_ATTRIBUTION_NOTE,
+            "net_available": True,  # 미장 원장은 net(net_usd) 전용 — 국장 gross 게이트와 다름
+            "currency": "USD",
+            "coverage": {
+                "n_closed_total": len(closed),
+                "n_attributed_total": attributed,
+                "registered_strategy_ids": [s.strategy_id for s in US_STRATEGY_SEEDS],
+                "geometry_revision_check": {
+                    "basis": "NONE",
+                    "stamped_n": 0,
+                    "note": _SEED_GEOMETRY_REVISION_NOTE,
+                },
+            },
+            "rows": rows,
+            # 결과를 보기 전에 고정한 판정 계약(원칙 E) — 슬리브축과 같은 값.
+            "decision_contract": {
+                "min_closed_per_strategy": _SLEEVE_MIN_CLOSED,
+                "min_observation_months": _SLEEVE_MIN_OBSERVATION_MONTHS,
+                "primary_metric": "avg_net_r",
+                "secondary_metric": "profit_factor",
+                "risk_metric": "max_drawdown_r",
+                "insufficient_status_note": _SEED_INSUFFICIENT_NOTE,
+                "cross_axis_note": (
+                    "by_sleeve 와 같은 청산 집합을 다른 축으로 자른 결과다 — 두 축의 행을 더하거나 "
+                    "한 축으로 다른 축을 대체하지 않는다."
                 ),
             },
         }

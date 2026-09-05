@@ -1,7 +1,9 @@
 """US shadow strategy seeds v1 (U4) — 독립 레지스트리, playbook 어휘는 shared 재사용.
 
-시드 3종(us_flow/entry/research.md §4 — 데이터 가용 기준 honest gate; ORB/PEAD 는 별도 슬라이스):
+시드 4종(us_flow/entry/research.md §4 — 데이터 가용 기준 honest gate; ORB/PEAD 는 별도 슬라이스):
 U7-a에서 S01/S04는 실제 시가·완료 1분봉·시간보정 거래량 producer가 생긴 뒤 shadow 자격을 얻었다.
+DK-18 U-C 에서 S05(EVENT_DRIVEN)를 신설했다 — 스캔이 매일 5슬롯을 배정하면서도 받는 시드가 없어
+계획으로 전환되지 못하던 레인을 닫는다(같은 honest gate: 생성 조건이 완료 일봉 사실이라 SWING).
 전역 us_flow/research.md §4 팩터 prior(US 모멘텀/추세 1급)와 §1 철학(널널한 1차 +
 계획된 2차 사다리 + 구조 손절)을 U3 후보의 실측 필드(candidate_types·key_levels·capture_price)에
 바인딩한다.
@@ -243,6 +245,81 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         # 평가 불가 — 날조 대신 미지원으로 각인한다.
         invalidation_unsupported=("trend_structure_break",),
     ),
+    # ── DK-18 U-C: EVENT_DRIVEN 사장 레인 해소 ────────────────────────────────────────
+    # 문제(실측): ``us_scout._derive_types`` 는 완료봉 RVOL>=2 ∧ 완료 종가수익률>=2% 인 종목에
+    # ``EVENT_DRIVEN`` 을 붙이고 ``us_scan._select_strategy_top_k`` 가 그 코호트에 매일 5슬롯
+    # (``US_SCAN_EVENT_TOP_N``, 후보 25 중 20%)을 배정하는데, 위 시드 어느 것도 그 타입을 받지
+    # 않아 전량이 ``us_scenario.build_us_scenarios`` 의 ``no_seed_match`` gap 으로 죽었다
+    # (2026-09-01~04 실후보 41건 · 전 이력 138건 — 다른 타입과 겹치지 않는 순수 EVENT_DRIVEN 만).
+    # 즉 스캔 폭의 20%가 "관측은 하되 계획으로는 절대 전환되지 않는" 레인이었다.
+    #
+    # 지평 = **SWING**(DAY 아님). 근거는 생성 조건이 전부 **완료 일봉 사실**이라는 것이다 —
+    # RVOL_20 과 종가수익률은 어제 봉이 닫힌 뒤에만 확정되므로 이 시드가 사는 이벤트는 이미
+    # 지나간 세션의 사건이고, 계획은 그 다음 세션 이후의 **지속(드리프트)** 을 산다. 당일
+    # 장중 사실(시가 갭·시간보정 거래량)을 쓰는 S01/S04 와 데이터 성격이 다르므로 DAY 를
+    # 선언하지 않는다(선언은 파생이 아니라 사실 진술 — sleeve 필드 주석 참조).
+    #
+    # ⚠️ 레지스트리 **위치가 계약**이다: ``match_seed`` 는 첫 매칭을 채택하므로 이 시드는 반드시
+    # S02 **뒤**에 온다. EVENT_DRIVEN 과 SWING_TREND/SWING_BREAKOUT 을 동시에 단 후보
+    # (2026-09-01~04 실측 15건)는 앞서던 S02 를 그대로 유지해야 기존 계획 좌표가 보존된다 —
+    # 앞에 끼우면 그 15건의 계획이 통째로 다른 시드로 갈아타 과거 표본과 비교 불가가 된다.
+    # 잠금 = tests/unit/test_us_catalog.py::TestEventDrivenSeedPriority.
+    UsStrategySeed(
+        strategy_id="US-S05_EVENT_CONTINUATION",
+        # 어휘 재사용(신조어 0). S01 과 같은 playbook 을 쓰지만 귀속 키는 ``strategy_id`` 라
+        # 성과 축이 섞이지 않는다 — playbook 은 "무엇을 사는 이야기인가"의 라벨이고, 두 시드는
+        # 같은 이야기(이벤트 지속)를 **다른 데이터 지평**(당일 갭 vs 완료봉)에서 산다.
+        playbook="EVENT_CONTINUATION",
+        match_types=frozenset({"EVENT_DRIVEN"}),
+        # ── geometry: 전부 UNMEASURED_PRIOR(측정 표본 0 — 아래 근거는 파생 규칙이지 최적값 주장이
+        #    아니다). 자의 상수를 만들지 않고 **이미 선언된 값에서만** 파생한다.
+        # leg1 0.15 = 기존 선언 어휘 재사용(S04 와 동일 값)이며 S02(0.25)보다 **얕다**.
+        #   왜 얕은가: 이벤트 봉은 그 세션에 이미 재평가가 끝난 자리라 되돌림 창이 짧다(깊은 눌림을
+        #   기다리면 미체결로 레인이 다시 죽는다 — 사장 레인 해소가 이 시드의 목적이다).
+        #   부수 효과(항등식): 스톱 앵커가 prior_low 로 고정이라 1차가 얕을수록 스톱거리가 넓어져
+        #   cost/R 이 **낮아진다**(us_scenario.plan_cost_r 상수 주석의 항등식).
+        leg1_offset_range=0.15,
+        # leg2/stop 버퍼 = S02 값 그대로. 사다리 깊이와 구조 버퍼는 **지평(오버나이트 보유가
+        # 흡수해야 할 노이즈 폭)** 의 함수지 이벤트 유무의 함수가 아니다 — 같은 SWING 슬리브에서
+        # 두 시드가 다른 폭을 쓸 근거가 아직 없다(있다고 주장하려면 측정이 먼저다).
+        leg2_depth_range=0.5,
+        stop_buffer_range=0.3,
+        # target 2.0 = 이벤트 계열 선언값(S01/S04) 재사용. S02 의 2.5 를 쓰지 않는 이유 = 아래
+        # time_stop 이 S02 의 절반이라, 같은 배수를 요구하면 도달 전에 시간청산되는 구조가 된다
+        # (목표 배수와 보유 지평은 같이 움직여야 한다). cost/R 상한 0.35 의 손익분기 승률 여유는
+        # 2.0R 기준으로도 이미 계산돼 있다(us_scenario DEFAULT_US_MAX_COST_R 주석 = 45.0%).
+        target_r=2.0,
+        # time_stop 4 = 기존 선언 두 값의 **기하 중간**(sqrt(2 x 8) = 4). 이벤트 계열(S01/S04 = 2)
+        # 보다 길고 추세추종(S02 = 8)보다 짧다 — 이 시드는 당일 사건이 아니라 완료된 사건의
+        # 드리프트를 사지만, 그 드리프트는 추세추종처럼 무한정 이어지는 축이 아니다.
+        time_stop_sessions=4,
+        sleeve="SWING",
+        # 구조 하단(전일 저가) 앵커 = S02 와 동일. 이벤트 봉의 저가를 잃는 것 = 그 세션의 상승분
+        # **전량 되돌림** = 이벤트 되돌림 무효화 그 자체다(그래서 별도 무효화 토큰이 필요 없다).
+        stop_anchor="prior_low",
+        # False = 노이즈 버퍼(ATR 스톱 하한·단일 leg 강등 허용). S02 와 같은 판단이다 — 버퍼
+        # (0.3*R1)를 단 스톱은 정의상 "구조 하단 + 노이즈 여유"이지 S01 의 갭 하단 같은 전제 사망
+        # 좌표(버퍼 없는 경계)가 아니다. 명시 선언으로 남긴다(기본값에 기대지 않는다).
+        stop_is_thesis_invalidation=False,
+        # 하방 터치: leg1 = capture - 0.15*R1 < capture.
+        entry_archetype="pullback",
+        # 대기 금지 — S01/S04 와 같은 뿌리다. 이벤트 지속 전제에서 "더 깊은 눌림"은 유리한 자리가
+        # 아니라 이벤트가 소멸하는 방향이라, 기다릴수록 사려던 것이 사라진다. S02 가 대기를 켠 것은
+        # 그 셋업의 전제 자체가 "눌림을 산다"이기 때문이고 여기엔 해당하지 않는다.
+        wait_policy=US_WAIT_POLICY_OFF,
+        # 무효화 토큰 없음(None) — 날조 금지. 등재 토큰은 ``gap_fill``(앵커 = prior_high) 하나인데
+        # 이 시드엔 두 이유로 쓸 수 없다: ①의미 — 완료 이벤트 봉의 고가를 밑도는 것은 우리가
+        # **사려는 눌림 그 자체**지 전제 사망이 아니다 ②기하 — 이 시드의 capture 는 완료 종가라
+        # 항상 prior_high >= capture > leg1 이고, us_scenario 는 ``stop < level < leg1`` 인 앵커만
+        # 싣는다 = 선언해도 전건이 미지원으로 강등된다(2026-09-01~04 실후보 41건 전수 확인).
+        # 새 토큰을 만들지 않은 이유 = 이벤트 되돌림 축은 이미 계획 스톱이 담당하고(위 stop_anchor
+        # 주석), 그 밖의 축은 아래처럼 센서가 없다.
+        invalidation_token=None,
+        # 진짜 남는 무효화 축 = **거래량 급증의 소멸**(RVOL 정상화)인데 shadow 폴은 ``last`` 한 축만
+        # 본다(us_shadow_book.on_quote — 가격 1축). S04 와 동일한 센서 부재라 **같은 이름**을 쓴다
+        # (같은 결손에 두 어휘를 만들면 집계가 갈린다).
+        invalidation_unsupported=("volume_surge_collapse",),
+    ),
 )
 
 
@@ -264,7 +341,16 @@ US_SLEEVE_BY_STRATEGY_ID: dict[str, str] = {
 # 슬리브 귀속 게이트로 쓰면 지평과 무관한 튜닝마다 과거 표본이 통째로 UNKNOWN 이 되어 축이 죽는다.
 # 이 값은 **지평이 재선언될 때만** 바뀌므로 "과거 표본이 현재 선언으로 재귀속되는" 사건만 정확히 잡는다.
 def sleeve_declaration_revision(seeds: tuple[UsStrategySeed, ...]) -> str:
-    """``{strategy_id: sleeve}`` 만으로 만든 지평 선언 revision(geometry 변경에 불변)."""
+    """``{strategy_id: sleeve}`` 만으로 만든 지평 선언 revision(geometry 변경에 불변).
+
+    ⚠️ 알려진 과잉 발화(DK-18 U-C 각인): 맵 **전체**의 해시라 기존 시드의 지평을 하나도 바꾸지
+    않고 **새 시드를 추가**하기만 해도 값이 회전한다 → 성과 리더가 과거 표본을 전부
+    ``SLEEVE_REVISION_MISMATCH`` 로 격리한다(dashboard/us_shadow_perf_reader.py::_sleeve_attribution).
+    S05 추가 시점의 실피해 = 0(``data/us/ledger/counterfactual/trade_events-*.jsonl`` 0건 = 청산
+    표본 0). 표본이 쌓인 뒤 시드를 더 늘리려면 이 게이트를 **전략별 비교**로 좁혀야 한다 —
+    지금 고치지 않은 이유는 스탬프 생산자(us_trade/manage/us_shadow_book.py)와 리더의 판정을
+    함께 바꿔야 하는 별건이기 때문이다(현 슬라이스 쓰기 경계 밖).
+    """
     declaration = {seed.strategy_id: seed.sleeve for seed in seeds}
     encoded = json.dumps(declaration, sort_keys=True, separators=(",", ":"))
     return "us-sleeve-" + hashlib.sha256(encoded.encode()).hexdigest()[:24]

@@ -100,7 +100,7 @@ def _scenario(
 class TestCatalog:
     def test_all_seed_playbooks_in_shared_vocab(self):
         # __post_init__ 이 이미 강제 — 레지스트리가 임포트만으로 유효함을 재확인
-        assert len(US_STRATEGY_SEEDS) == 3
+        assert len(US_STRATEGY_SEEDS) == 4  # DK-18 S11 U-C: US-S05_EVENT_CONTINUATION
 
     def test_match_priority_first_wins(self):
         # U7-a actual-open provider가 GAP_FOLLOW를 생산하므로 S01이 기본 우선순위를 갖는다.
@@ -114,7 +114,7 @@ class TestCatalog:
         assert seed.authority == "SHADOW_ELIGIBLE"
 
     def test_no_match_is_none(self):
-        assert match_seed(["EVENT_DRIVEN"]) is None
+        assert match_seed(["EVENT_DRIVEN"]).strategy_id == "US-S05_EVENT_CONTINUATION"
         assert match_seed([]) is None
 
 
@@ -178,7 +178,7 @@ class TestScenario:
         )
         assert len(scenarios) == 2
         # 정확 판정: S2 는 cut(시드 매칭됐으나 상한), X 는 무매칭(cap 소비 안 함)
-        assert {g.symbol: g.reason for g in gaps} == {"S2": "max_scenarios_cut", "X": "no_seed_match"}
+        assert {g.symbol: g.reason for g in gaps} == {"S2": "max_scenarios_cut", "X": "max_scenarios_cut"}
 
 
 # ── DK-18 S4: 계획 생성 수익성 게이트(비용/스톱거리/사이징 예산/단일 leg 강등) ────────

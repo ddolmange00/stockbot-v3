@@ -18,6 +18,7 @@ from us_trade.strategy.us_catalog import (
     US_SLEEVE_DECLARATION_REVISION,
     US_STRATEGY_SEEDS,
     UsStrategySeed,
+    match_seed,
     seed_sleeve,
     sleeve_declaration_revision,
 )
@@ -40,17 +41,21 @@ def _seed(strategy_id: str = "US-TEST", **overrides) -> UsStrategySeed:
 
 
 def test_every_registered_seed_declares_a_horizon_sleeve():
-    """시드 3종이 실제로 선언한 지평. 값이 바뀌면(또는 시드가 늘면) 여기서 red 가 난다."""
+    """시드 4종이 실제로 선언한 지평. 값이 바뀌면(또는 시드가 늘면) 여기서 red 가 난다."""
     assert US_SLEEVE_BY_STRATEGY_ID == {
         "US-S01_GAP_CONTINUATION": "DAY",     # time_stop_sessions=2 · intraday(GAP_FOLLOW) 코호트
         "US-S04_VOLUME_SURGE": "DAY",         # time_stop_sessions=2 · intraday(INTRADAY_MOMENTUM)
         "US-S02_52W_HIGH_PULLBACK": "SWING",  # time_stop_sessions=8 · swing 코호트
+        # U-C: 생성 조건이 전부 **완료 일봉 사실**(RVOL_20·완료 종가수익률)이라 당일 사건이 아니다
+        # → DAY 선언 금지. time_stop_sessions=4 = S01/S04(2)와 S02(8)의 기하 중간.
+        "US-S05_EVENT_CONTINUATION": "SWING",
     }
     # 선언과 실제 지평 필드가 어긋나지 않는지 교차 확인(단타가 8세션을 들고 있으면 red).
     by_id = {seed.strategy_id: seed for seed in US_STRATEGY_SEEDS}
     assert by_id["US-S01_GAP_CONTINUATION"].time_stop_sessions == 2
     assert by_id["US-S04_VOLUME_SURGE"].time_stop_sessions == 2
     assert by_id["US-S02_52W_HIGH_PULLBACK"].time_stop_sessions == 8
+    assert by_id["US-S05_EVENT_CONTINUATION"].time_stop_sessions == 4
 
 
 def test_seed_without_sleeve_declaration_fails_loud():
@@ -146,6 +151,8 @@ class TestEntryBranchDeclarations:
             "US-S04_VOLUME_SURGE": ("pullback", "OFF"),
             # 52주 고점 눌림: 하방 터치 · 더 깊은 눌림이 곧 셋업 = 대기 O(유일)
             "US-S02_52W_HIGH_PULLBACK": ("pullback", "LEVEL_GAP_V1"),
+            # 이벤트 지속: 하방 터치 · 더 깊은 눌림 = 이벤트 소멸 방향 = 대기 X(S01/S04 와 같은 뿌리)
+            "US-S05_EVENT_CONTINUATION": ("pullback", "OFF"),
         }
 
     def test_no_current_seed_is_an_upward_trigger_setup(self):
@@ -191,3 +198,101 @@ class TestEntryBranchDeclarations:
         assert by_id["US-S02_52W_HIGH_PULLBACK"].invalidation_unsupported == (
             "trend_structure_break",
         )
+        # U-C: 이벤트 지속의 진짜 무효화 = 거래량 급증 소멸인데 shadow 폴은 가격 1축이라 평가 불가.
+        # S04 와 **같은 결손**이므로 같은 이름을 쓴다(같은 gap 에 두 어휘 = 집계 분열).
+        assert by_id["US-S05_EVENT_CONTINUATION"].invalidation_unsupported == (
+            "volume_surge_collapse",
+        )
+        # 등재 토큰(gap_fill)을 선언하지 않았다 — 의미(완료 이벤트봉 고가 하회 = 사려는 눌림 그 자체)와
+        # 기하(prior_high >= capture > leg1 이라 us_scenario 의 stop < level < leg1 조건 전건 불충족)
+        # 양쪽에서 쓸 수 없는 토큰이라 날조 대신 미선언으로 둔다.
+        assert by_id["US-S05_EVENT_CONTINUATION"].invalidation_token is None
+
+
+# ── DK-18 U-C: EVENT_DRIVEN 시드 신설 ────────────────────────────────────────────────
+
+
+class TestEventDrivenSeedPriority:
+    """S05 는 사장돼 있던 EVENT_DRIVEN 레인을 받되, S02 의 매칭을 **한 건도** 빼앗지 않는다."""
+
+    def test_event_driven_now_matches_a_shadow_eligible_seed(self):
+        """신설 전에는 이 타입이 어느 시드에도 걸리지 않아 계획 전환이 구조적으로 0 이었다."""
+        seed = match_seed(["EVENT_DRIVEN"])
+        assert seed is not None
+        assert seed.strategy_id == "US-S05_EVENT_CONTINUATION"
+        assert seed.authority == "SHADOW_ELIGIBLE"
+        assert seed.match_types == frozenset({"EVENT_DRIVEN"})
+
+    def test_overlapping_candidates_keep_their_incumbent_seed(self):
+        """겹치는 후보의 우선순위 = 레지스트리 순서(첫 매칭). S05 는 **마지막**이라 전건 무변경.
+
+        1차 출처 = ``match_seed`` 의 첫-매칭 규칙 + ``US_STRATEGY_SEEDS`` 나열 순서. 이 순서가
+        곧 계약이라, S05 를 앞으로 옮기면 EVENT_DRIVEN 을 겸한 스윙/갭 후보(2026-09-01~04 실후보
+        15건)의 계획이 통째로 다른 시드로 갈아타 과거 표본과 비교 불가가 된다.
+        """
+        assert match_seed(["EVENT_DRIVEN", "SWING_TREND"]).strategy_id == (
+            "US-S02_52W_HIGH_PULLBACK"
+        )
+        assert match_seed(["EVENT_DRIVEN", "SWING_BREAKOUT"]).strategy_id == (
+            "US-S02_52W_HIGH_PULLBACK"
+        )
+        assert match_seed(["EVENT_DRIVEN", "GAP_FOLLOW"]).strategy_id == (
+            "US-S01_GAP_CONTINUATION"
+        )
+        assert match_seed(["EVENT_DRIVEN", "INTRADAY_MOMENTUM"]).strategy_id == (
+            "US-S04_VOLUME_SURGE"
+        )
+
+    def test_s05_is_registered_after_s02(self):
+        """순서 자체를 박제한다 — 위 우선순위 단언이 통과하는 *이유*가 이 배치다."""
+        order = [seed.strategy_id for seed in US_STRATEGY_SEEDS]
+        assert order == [
+            "US-S01_GAP_CONTINUATION",
+            "US-S04_VOLUME_SURGE",
+            "US-S02_52W_HIGH_PULLBACK",
+            "US-S05_EVENT_CONTINUATION",
+        ]
+
+    def test_geometry_is_derived_from_the_incumbent_swing_seed(self):
+        """모든 수치가 기존 선언에서 파생됐는지 — 자의 상수가 끼어들면 red."""
+        by_id = {seed.strategy_id: seed for seed in US_STRATEGY_SEEDS}
+        s05 = by_id["US-S05_EVENT_CONTINUATION"]
+        s02 = by_id["US-S02_52W_HIGH_PULLBACK"]
+        s04 = by_id["US-S04_VOLUME_SURGE"]
+        s01 = by_id["US-S01_GAP_CONTINUATION"]
+        # 1차는 S02 보다 얕고, 값 자체는 기존 선언 어휘(S04)에서 가져온 것이다.
+        assert s05.leg1_offset_range == s04.leg1_offset_range == 0.15
+        assert s05.leg1_offset_range < s02.leg1_offset_range
+        # 사다리 깊이·스톱 버퍼는 지평의 함수 = 같은 SWING 슬리브인 S02 값 그대로.
+        assert s05.leg2_depth_range == s02.leg2_depth_range
+        assert s05.stop_buffer_range == s02.stop_buffer_range
+        assert s05.stop_anchor == s02.stop_anchor == "prior_low"
+        # 목표 배수는 이벤트 계열 선언값, 보유 지평은 기존 두 값의 기하 중간(sqrt(2*8)=4).
+        assert s05.target_r == s01.target_r == s04.target_r == 2.0
+        assert s05.time_stop_sessions == 4 == round((s01.time_stop_sessions * s02.time_stop_sessions) ** 0.5)
+        assert s01.time_stop_sessions < s05.time_stop_sessions < s02.time_stop_sessions
+        # 스톱은 노이즈 버퍼(S02 동형) — thesis 무효화가 아니라서 ATR 하한·단일 leg 강등이 살아 있다.
+        assert s05.stop_is_thesis_invalidation is s02.stop_is_thesis_invalidation is False
+
+    def test_playbook_reuses_the_shared_vocabulary(self):
+        """신조어 0 — S01 과 같은 playbook 을 쓰되 귀속 키는 strategy_id 라 축이 섞이지 않는다."""
+        from trade.shared.contracts.candidate_schema import PLAYBOOKS
+
+        by_id = {seed.strategy_id: seed for seed in US_STRATEGY_SEEDS}
+        assert by_id["US-S05_EVENT_CONTINUATION"].playbook == "EVENT_CONTINUATION"
+        assert by_id["US-S05_EVENT_CONTINUATION"].playbook in PLAYBOOKS
+        assert US_SLEEVE_BY_STRATEGY_ID["US-S05_EVENT_CONTINUATION"] == "SWING"
+
+    def test_every_scanner_emitted_candidate_type_now_reaches_a_seed(self):
+        """사장 레인 재발 방지: 스캐너가 실제로 붙이는 타입 전부가 시드에 도달하는가.
+
+        ``us_scout._derive_types`` 가 emit 하는 타입 집합(SWING_TREND·SWING_BREAKOUT·EVENT_DRIVEN)
+        과 ``us_intraday`` 의 두 타입이 대상이다. 하나라도 어느 시드에도 안 걸리면 그 코호트는
+        스캔 슬롯만 먹고 계획으로 전환되지 않는다(= S05 신설 전 EVENT_DRIVEN 이 겪던 상태).
+        """
+        emitted = {
+            "SWING_TREND", "SWING_BREAKOUT", "EVENT_DRIVEN",
+            "GAP_FOLLOW", "INTRADAY_MOMENTUM",
+        }
+        unmatched = {t for t in emitted if match_seed([t]) is None}
+        assert unmatched == set(), unmatched

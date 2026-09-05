@@ -545,3 +545,122 @@ def test_reader_imports_only_the_pure_us_strategy_registry():
             imported.append(node.module)
     us_imports = sorted({m for m in imported if m == "us_trade" or m.startswith("us_trade.")})
     assert us_imports == ["us_trade.strategy.us_catalog"], us_imports
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# U-C: 시드(strategy_id) 축 — 슬리브축과 분리된 net-R 절단면
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _seeds(state) -> dict:
+    return {row["strategy_id"]: row for row in state["by_strategy"]["rows"]}
+
+
+def test_seed_axis_lists_every_registered_seed_even_with_zero_samples(tmp_path):
+    """신설 시드가 표본 0 이라고 화면에서 사라지면 "아직 없음"과 "그런 시드 없음"이 구분되지 않는다."""
+    from us_trade.strategy.us_catalog import US_STRATEGY_SEEDS
+
+    st = _reader(tmp_path).state()
+    block = st["by_strategy"]
+    assert [r["strategy_id"] for r in block["rows"]] == (
+        [seed.strategy_id for seed in US_STRATEGY_SEEDS] + ["UNKNOWN"]
+    )
+    assert "US-S05_EVENT_CONTINUATION" in _seeds(st)
+    assert block["coverage"]["n_closed_total"] == 0
+    for row in block["rows"]:
+        assert row["status"] == "INSUFFICIENT_SAMPLE"
+        assert row["n_closed"] == 0
+        assert row["decision_gate"]["verdict"] == "INSUFFICIENT"
+
+
+def test_seed_axis_separates_two_seeds_inside_the_same_sleeve(tmp_path):
+    """슬리브축으로는 못 하는 일 — SWING 한 칸 안의 S02 와 S05 를 갈라 본다."""
+    events = [
+        _entry_event("t1", "AAA", strategy="US-S02_52W_HIGH_PULLBACK"),
+        _closed_event("t1", net_usd=200.0, exit_price=12.0),                # +1.0R
+        _entry_event("t2", "BBB", strategy="US-S05_EVENT_CONTINUATION"),
+        _closed_event("t2", net_usd=-200.0, exit_price=8.0,
+                      reason="PROTECTIVE_STOP_HIT"),                        # -1.0R
+    ]
+    _write_ledger(tmp_path, events)
+
+    st = _reader(tmp_path).state()
+    seeds, sleeves = _seeds(st), _sleeves(st)
+    # 슬리브축은 둘을 한 칸에 넣어 상쇄시킨다(= 시드 판정 불가).
+    assert sleeves["SWING"]["n_closed"] == 2
+    assert sleeves["SWING"]["avg_net_r"] == pytest.approx(0.0)
+    # 시드축은 갈라 낸다.
+    assert seeds["US-S02_52W_HIGH_PULLBACK"]["avg_net_r"] == pytest.approx(1.0)
+    assert seeds["US-S05_EVENT_CONTINUATION"]["avg_net_r"] == pytest.approx(-1.0)
+    assert seeds["US-S02_52W_HIGH_PULLBACK"]["sleeve"] == "SWING"
+    assert seeds["US-S05_EVENT_CONTINUATION"]["sleeve"] == "SWING"
+    # 보존식: 시드 행 n 합 = 집계 대상 청산 수(두 축은 같은 집합의 다른 절단면).
+    cov = st["by_strategy"]["coverage"]
+    assert cov["n_attributed_total"] == cov["n_closed_total"] == st["kpis"]["n_closed"] == 2
+
+
+def test_seed_axis_marks_small_samples_insufficient_not_measured(tmp_path):
+    """이 축은 시드 생사를 판정하는 자리라 n=1 짜리 평균이 MEASURED 로 읽히면 안 된다."""
+    events = [
+        _entry_event("t1", "AAA", strategy="US-S05_EVENT_CONTINUATION"),
+        _closed_event("t1", net_usd=500.0, exit_price=15.0),
+    ]
+    _write_ledger(tmp_path, events)
+
+    row = _seeds(_reader(tmp_path).state())["US-S05_EVENT_CONTINUATION"]
+    assert row["n_closed"] == 1
+    assert row["status"] == "INSUFFICIENT_SAMPLE"
+    assert row["decision_gate"] == {
+        "min_closed": 30,
+        "min_observation_months": 3,
+        "meets_min_closed": False,
+        "meets_min_observation_months": False,
+        "verdict": "INSUFFICIENT",
+    }
+    # 그래도 숫자 자체는 낸다(감추지 않는다) — 라벨이 해석을 막을 뿐이다.
+    assert row["avg_net_r"] == pytest.approx(2.5)
+
+
+def test_seed_axis_never_guesses_an_unregistered_strategy_id(tmp_path):
+    """구 KR 형식 id("S01")를 US-S01 로 붙이지 않는다 — UNKNOWN 행 + 사유코드."""
+    events = [
+        _entry_event("t1", "AAA", strategy="S01"),
+        _closed_event("t1", net_usd=50.0),
+    ]
+    _write_ledger(tmp_path, events)
+
+    seeds = _seeds(_reader(tmp_path).state())
+    assert seeds["UNKNOWN"]["n_closed"] == 1
+    assert seeds["UNKNOWN"]["registered"] is False
+    assert seeds["UNKNOWN"]["sleeve"] is None
+    assert seeds["UNKNOWN"]["unknown_reasons"] == {"UNREGISTERED_STRATEGY_ID": 1}
+    assert seeds["US-S01_GAP_CONTINUATION"]["n_closed"] == 0
+
+
+def test_seed_axis_declares_the_missing_geometry_revision_gate(tmp_path):
+    """정직 계약: 좌표 규칙 변경을 감지할 지문이 원장에 없다는 사실을 0 으로 감추지 않는다."""
+    block = _reader(tmp_path).state()["by_strategy"]
+    check = block["coverage"]["geometry_revision_check"]
+    assert check["basis"] == "NONE" and check["stamped_n"] == 0
+    assert "strategy_revision" in check["note"]
+    assert block["decision_contract"]["min_closed_per_strategy"] == 30
+    assert block["decision_contract"]["primary_metric"] == "avg_net_r"
+    assert block["attribution_basis"] == "ENTRY_FROZEN_STRATEGY_ID"
+
+
+def test_seed_and_sleeve_axes_are_not_summed(tmp_path):
+    """두 축은 같은 청산을 다르게 자른 것 — 키가 분리돼 있고 n 합이 각각 보존된다."""
+    events = [
+        _entry_event("t1", "AAA", strategy="US-S01_GAP_CONTINUATION"),
+        _closed_event("t1", net_usd=100.0),
+        _entry_event("t2", "BBB", strategy="US-S05_EVENT_CONTINUATION"),
+        _closed_event("t2", net_usd=-100.0, exit_price=9.0, reason="PROTECTIVE_STOP_HIT"),
+    ]
+    _write_ledger(tmp_path, events)
+
+    st = _reader(tmp_path).state()
+    assert st["by_sleeve"] is not st["by_strategy"]
+    sleeve_n = sum(r["n_closed"] for r in st["by_sleeve"]["rows"] if r["status"] != "UNSUPPORTED")
+    seed_n = sum(r["n_closed"] for r in st["by_strategy"]["rows"])
+    assert sleeve_n == seed_n == 2
+    assert "cross_axis_note" in st["by_strategy"]["decision_contract"]
