@@ -1959,7 +1959,14 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   통과·ruff 클린. 잔여 = ①`ladder_leg1/2` 는 **후보 파일 표시 필드**로는 여전히 raw(정렬은 시나리오 좌표 경계에서만 — 데스크
   사다리 표시가 격자 밖일 수 있음, 소유 = candidate_writer) ②`breakout_base_max_atr()` 가 호출 시점 env 를 읽어 스캐너/러너
   프로세스의 env 가 다르면 구조 stop floor 가 갈릴 수 있음(현 배선은 in-process 라 미발현·지문이 사후 검출) ③본 수리는
-  **오프라인 실측만**(실가동 원장에서 `coord_drifted` 실발화 확인은 러너 재기동 후).
+  **오프라인 실측만**(실가동 원장에서 `coord_drifted` 실발화 확인은 러너 재기동 후). **미수리 적발 1건(정직·
+  소유 판정 필요)**: 무효화 기준선의 **경로 분열** — 밴드 패스는 `evaluate_scenario_invalidation`(레코드가 부착한
+  셋업 = W2-4 규칙)로, 진입 veto·observe·shadow 는 `evaluate_candidate_invalidation`(투영 후보의 `allowed_playbooks`
+  에서 **primary 재유도**)로 각각 해소한다. 공존 형제 셋업 레코드에서 두 값이 다르다 — 9/4 실측 **124/427건
+  (29.0%)**, 예: 067290 SWING_TREND_FOLLOW 레코드의 기준선이 레코드 경로 1,246 vs 후보 경로 2,951.6. W2-4 가
+  레코드 경로만 고쳤고 후보 경로가 남은 형상이다. 수리 = 호출부가 레코드 셋업(`primary_override` 축)을 넘기게
+  하는 1인자 확장이지만, **무효화 발화 시점이 29%에서 바뀌는 게이트 변경**이라 W2-6 의 "기하 변경 금지" 밖 —
+  safety 감사 동반한 별도 슬라이스로 등재.
 - [x] **W9 러너 워치독 완료(6ddd5323·40bb947b)** — 판정기(`runtime_watchdog.run_watchdog_once`: desired_state·heartbeat 분류·durable
   breaker)는 이미 있었고 호출자가 macOS plist 뿐이라 Windows 에서 0회 실행 = 9/4 자동 재기동 부재의 근본. 워커 5분 슬롯으로 배선: 가동
   요구 창(KR 평일 06:00~16:30 KST·그 외는 ET 날짜가 US 개장일일 때만)·죽음 = heartbeat stale(900s prior) ∧ 프로세스 부재(cmdline 신원 —
@@ -2091,8 +2098,13 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
 - [ ] **W11-B(진행)**: Alpha Vantage 무료 키 provider(NEWS_SENTIMENT·EARNINGS_CALENDAR 후보 — 예산 원장·키 마스킹 락).
 - [ ] **W11-A(진행)**: W4-P1/P0a 소비자 배선 — EDGAR 8-K provenance(us_scan seam·EOD 슬롯·데스크)·SPDR 관측 슬롯+불일치 리포트·AAII
   사실시트·BEA 발표시각 ON(GDP/PCE 게이트 편입 = 보수화)·ForexFactory 다통화 ①②③.
-- [ ] **W6-f(진행)**: US 전유니버스 일봉 10년 백필 설계·리허설(콜 예산·basis 정합·PIT fetched_at) — 실적용은 lead 판정 후.
-- [ ] **W2-6/7(진행)**: 시나리오 좌표 안정(재유도 byte 동일·plan_fingerprint)·기하 커널 `trade/shared/quant` 승격(KR/US 이원화 제거·값 byte 락).
+- [~] **W6-f 도구 완료(0f9574ae) · 실적용 진행(lead)**: plan = 거래일 2,514(보유 511+결측 2,003)·HTTP 6,170·신규 ≤1.07GB · 리허설 50심볼(2,501날짜
+  5.5s·63세션 월말 관측 24→117·seam 1 제외) · NYSE 임시휴장 2018-12-05/2025-01-09 등재 · **diff A 적용(d5415543)**: `ohlcv_issue_values` 상대
+  허용오차 1e-9(1 ULP 이탈 봉 폐기 = 영구 결번 0.47% 차단) → 첫 fetch(구 코드 로드) 중단 후 새 spool 로 재fetch(C:/tmp/w6f_spool_v2) →
+  merge dry → `--apply`(러너 US 스캔 락 비차단·백업 C:/tmp/us_ohlcv_backup). 잔여 = 생존편향 라벨(BACKFILLED_SNAPSHOT)·드리프트 2% prior·
+  US 방향 등급 자매 seam 3종(벌크 판독·CA 가드 소비자 측·USD 비용 함수화)·일별 스캔 write-through 봉합 탐지(별도 SH).
+- [x] **W2-6/7 완료(3c23b5e8)** — 상세는 아래 코더 각인(C1 격자 이탈 450→0·C2 entry2 8→0·커널 byte diff 0·뮤테이션 9/9). 미수리 등재 = 무효화
+  기준선 경로 분열 124/427(29%) — 게이트 변경이라 safety 감사 동반 별도 슬라이스.
 - [x] **W10-A/B 소비자 배선 묶음 완료(819fd79d·4c107e13, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
   배지·scorecardSkill·CORE 필드·observed_trading_date 라벨·/api/ops watchdog·KR 캘린더 카드·VIX 소축) · B = 워커 슬롯(market_direction_
   forward·bar_integrity census/D+5)·스캔 경로(scan_orchestrator breadth·us_scan/writer market_context·us_scan_runner 원장 주입).
