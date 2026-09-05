@@ -1879,8 +1879,18 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   W2-5(돌파 base_low 구조 stop)·W2-6(좌표 안정)·W2-7(커널 승격)** 순서 고정(W2-1/2 뒤). 관습해(전 셋업 동일 ATR 배수) 기각 근거 3.
 - [~] **W2 스캔별 시나리오 알고리즘 감사·재설계(researcher→coder)** — KR `scenario_template`/US `us_scenario` 의 구간·사다리·스톱·
   목표·무효화·time-stop 을 검색식/셋업별로 설계 감사(멀티TF 구조 기반), 관습해(단일 ATR 배수) 기각 근거.
-- [~] **W3 실시간 데이터 TF 정합성 층(researcher→coder)** — 1m/5m/15m/일봉 완결성·시각·분할·stale·교차 TF 일치 판정을 진입 입력
-  게이트로(무효면 사유 있는 차단).
+- [x] **W3 TF 정합성 조사 완료(researcher, `C:/tmp/w3_tf_validity/`)** — 봉 정합성 판정의 **단일 소유자 부재**(세 파이프라인이 서로에게
+  위임 — `intraday_signals.py:174-178` 원문). 실측: `ChartSeries.gap_count` 1,036/1,036 null(생산 5지점 전부 None 하드코딩) · 일봉 세션
+  결번을 `_aligned_series` 가 압축해 ATR14/RVOL20 비연속 창(KR 2.72%·US 24.9% 심볼, 플래그 0) · 같은 심볼 1m(adjusted=false)↔1d
+  (adjusted=true)가 상수 ×1.0998 공존(052710, CA 봉합면 — 시계열 내부 가드 2종이 못 보는 사각) · 분봉 as_of 최대 501h 묵어도 게이트
+  0(`keep_sessions` 가 캘린더 아닌 병합집합 날짜) · US 1m 확장장 혼입(1m↔1d 41/46 불일치) · US envelope `price_basis` 필드 자체 없음·
+  `fetched_at` 소비자 0 · 1m→5m/15m 일치는 동어반복(같은 fetch 파생) · **KR 일봉 캐시 계보 자기잠금**(9/4 WARNING 976 중 784 =
+  `basis_conflict`: v1 unknown vs 스윕 raw 를 영원히 거부 → v2 실데이터 1/640·official 부재 425/426·혼합 omit 발화 불가·빈 파일 재fetch
+  잔존 7건 포함 20260603/20260717) · 조용한 폴백 10건(분봉 절단 무플래그 → 주문 경로 근사 폴백 등). 관습해("stale 초 임계 하나") 기각 —
+  실측 오차 47심볼 중 나이로 잡히는 건 4건. 채택 = **5축 판정 커널 `bar_integrity`**(COMPLETE/GAPPED/STALE/MISALIGNED/SUSPECT_CA/
+  LOOKAHEAD/UNKNOWN, 기존 슬롯 `gap_count`·`coverage`·`EvidenceHealth` 재사용) + 측정 계약(SUSPECT_CA ↔ DART 공시 D+5 precision ≥0.80,
+  차단률 ≤5% 사전 측정). 착수 = **T1**(계보 자기잠금 해소·재계보화 CLI)·**T2/T3/T6**(커널·결번 계량·gap_count 5지점·SUSPECT_CA·US
+  envelope v2)·**T5**(분봉 절단 정직화) 코더 3팀 · **T4**(진입 hard block + safety 감사)는 T2/T3 후.
 - [~] **W4 외부 무료 소스 갭 채움(general-purpose 조사→coder)** — 공매도 잔고·지수 선물/야간·VIX·AAII/NAAIM·Fear&Greed·EDGAR full-text·
   Finviz/StockAnalysis 등 무료·이용약관 허용 소스만, 결손 축 우선.
 - [~] **W5 데스크 UI/UX 개편(impeccable · coder 2)** — 레이아웃 정렬·위계·신규 위젯(US 태그/등급·tag_edge·EOD 회고·cohort·방향성)·
