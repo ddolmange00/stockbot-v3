@@ -50,6 +50,18 @@ def _session_minute_labels() -> list[str]:
     return labels
 
 
+def _fake_session_open(day: datetime) -> bool:
+    """가짜 피드의 세션 집합 = 프로덕션 캘린더 SSOT(``kr_is_open_day``). 캘린더가 모르는 구간만 평일 폴백.
+
+    구판은 '평일 = 세션' 이라 실측 휴장(예: 2026-07-17 — KR_AD_HOC_CLOSURES)을 세션으로 지어냈고, 생산자의
+    캘린더 기반 보관 창(W3-T3 ``_merge_intraday_bars(is_open_day=)``)과 어긋나 심도 누적이 갈렸다.
+    """
+    from trade.shared.kr_calendar import kr_is_open_day
+
+    verdict = kr_is_open_day(day.strftime("%Y%m%d"))
+    return day.weekday() < 5 if verdict is None else bool(verdict)
+
+
 class _FakeQuoteClient:
     """KIS-faithful quote stub.
 
@@ -91,7 +103,7 @@ class _FakeQuoteClient:
         filler = datetime.strptime(date, "%Y%m%d")
         while len(page) < self.MINUTE_PAGE_ROWS:
             filler -= timedelta(days=1)
-            while filler.weekday() >= 5:
+            while not _fake_session_open(filler):
                 filler -= timedelta(days=1)
             room = self.MINUTE_PAGE_ROWS - len(page)
             page = [
@@ -119,7 +131,7 @@ class _FakeQuoteClient:
             datetime.strptime(start, "%Y%m%d"), datetime.strptime(self.LISTED_FROM, "%Y%m%d")
         )
         while len(rows) < self.DAILY_PAGE_ROWS and day >= floor:
-            if day.weekday() < 5:
+            if _fake_session_open(day):
                 offset = (datetime(2026, 7, 30) - day).days
                 close = 70100 - offset
                 rows.append({
