@@ -6587,6 +6587,14 @@ function pfScannerMeasureCard(shm){
 // W7: R 축이 없는 슬리브(CORE = 월 1회 등가중 버킷)의 **사전 등록 1차 축**은 기간수익률·회전율이다.
 // 그 값이 payload 에 실려도 표에는 R 열만 있어 화면에 도달하지 못했다 — 값이 있는 행에만 한 줄을
 // 더 낸다(분모 라벨 병기: 취득원가 대비 / 반사실 자본 대비는 다른 수다).
+function sleeveReasonText(r){
+  var out=[];
+  [r&&r.unsupported_reason, r&&r.r_blank_reason, r&&r.blank_reason,
+   (r&&r.period_return||{}).blank_reason].forEach(function(t){
+    if(t&&out.indexOf(t)<0) out.push(t);
+  });
+  return out.join(' · ');
+}
 function sleeveAltAxisRow(r){
   var pr=r&&r.period_return, h=r&&r.holdings, t=r&&r.turnover;
   if(!pr&&!h) return '';
@@ -6604,14 +6612,6 @@ function sleeveAltAxisRow(r){
   return '<tr class="rowsub"><td colspan="9" class="reason">'+esc(parts.join(' · '))+'</td></tr>';
 }
 // 한 행이 낼 수 있는 사유 3종을 중복 없이 이어 붙인다(같은 문장이 두 번 오지 않게).
-function sleeveReasonText(r){
-  var out=[];
-  [r&&r.unsupported_reason, r&&r.r_blank_reason, r&&r.blank_reason,
-   (r&&r.period_return||{}).blank_reason].forEach(function(t){
-    if(t&&out.indexOf(t)<0) out.push(t);
-  });
-  return out.join(' · ');
-}
 function sleevePerfTable(bs){
   var rows=(bs&&bs.rows)||[];
   if(!rows.length){
