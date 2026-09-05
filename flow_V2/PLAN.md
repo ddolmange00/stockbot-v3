@@ -2103,6 +2103,25 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   크기 예산 락(70MB prior) · **S-3**(company_analysis 요약행 + `GET /api/stock/analysis` 신설)은 별도. 계약 충돌 = snapshot_id 값 변경
   (정상)·brief digest 변경으로 컷오버 직후 kind 당 1건 중복 발행 가능·미러 하위키 락 동기. 관습해 gzip 기각(4축 중 3축 무효·export
   CPU 역효과). 시계열 미확인(`.gitignore data/`·단일 압축 커밋 87d2017c).
+  **진행 커서(2026-09-05 정오)**: S11 = **U-A 완료(f8dfe0dd)** — shortlist 정렬 키 교체로 분봉 대상 저변동 pctile 중앙 90~93→4~7(ATR% 중앙
+  1.9→8.8~9.7%), 최종 25종/순위 3세션 byte-identical, `intraday` family 가중 0 락, shortlist/임계 미달/섹터 분포 영수증, 방법론 표면
+  (`desk_methodology`·atlas) 현행화 — 잔여 = 발화 건수는 분봉 재수신 후에만·고변동 꼬리(GPRO·BTBT 류) 선택 시 계획층 cost/R·ATR 하한이
+  거르는지 미실측·신규 상장주 쏠림·섹터 편중 관측만(Energy 11/25·Finance 14/25) · **U-B 완료(09da8289)** — US 어댑터(순수 함수
+  주입·probe 500심볼 LEADER 97/LAGGARD 101·전체 창 리더와 겹침 43 = 별 축)이나 `us_trade` 계층 경계로 us_scan 배선 불가 →
+  **S11-f 커널 승격 진행**(`trade/shared/quant/factor_momentum.py`·태그 커널·`_date_align` 단일화) 후 lead 가 us_scan 3 hunk 적용 ·
+  후속 = US 후보 `candidate_grade` 부재라 US 정산기 0관측 + US `engine_votes` dict/str 혼합(`us_observe_reader:106` 문자열 드롭·
+  `candidate_grade_forward:422` frozenset TypeError) · **U-C 완료(7064ee1f)** — S05 시드(SWING·pullback·prior_low·S02 파생 prior),
+  S02 좌표 59/59 byte-identical(집합은 TYRA 1건 섹터 캡 경쟁 탈락), EVENT_DRIVEN 41→계획 32(cost/R 중앙 0.077), 총 계획 60→91 로
+  `max_scenarios=10` 최초 바인딩, 시드축 `by_strategy` 신설 — 잠재 결함 = `US_SLEEVE_DECLARATION_REVISION` 이 시드 추가만으로 회전
+  (현 실피해 0) · **U-D 완료(524dd4b3)** — 슬롯 3회(진짜 차단점은 마커가 아니라 산출 `expires_at`=20:00 ET)·lock 경합 시 마커 보류·
+  `us_intraday_evidence-<date>.jsonl`(거절 사유 6종·threshold_hits SSOT) — 비용 = 슬롯마다 전체 퍼널 재실행(yfinance 6,164 종목
+  ~348s ×3/일) → 경량 분봉 패스 후속·US 마커 retention 부재. **S12 = S12-b 완료(5ab738e9)** — flow 그룹 OBSERVED 3→210(스캐너
+  수급 캐시 `krx_supply_short/supply/` 레인·더 최신 PIT 승리·도착시각 cutoff)·US book v1→{v1,v2}(보유 5건 복원)·coverage 최대 0.65<
+  0.75 라 entry eligibility 여전히 전건 False(행동 변화 0) · 정책 version v1→v2 로 스코어카드 302표본 분리(워킹트리, 커밋은 S13 후
+  `test_surface_export` 단언 동기) · **S12-e 완료(28bc6873)** — 거버넌스 태그 6종(소각은 typed endpoint 부재라 미발명·자사주 취득은
+  DISCLOSURE_BUYBACK 과 공선이라 제외·CB/BW 분리), 표제 0콜 사전선별로 1,351→100콜/스캔, 9/4 193 중 태그 63(5%·내부자 81/86),
+  DART 500 이 `()` 로 강등되던 결함 수리, `DISCLOSURE_WARN_RISK` 189/193 무정보 가설 등재 · 잔여 3건 87a37fec(워커 v1 핀·corp 맵
+  공개 접근자·조회창 상수 SSOT) · **S12-a 착수**(tag_edge/verdict 워커 슬롯 — launchd 전용이라 Windows 운영에서 측정 계단 0).
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
