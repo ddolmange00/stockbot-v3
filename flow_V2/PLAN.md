@@ -2047,6 +2047,15 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   실데이터 17/24 관측(전건 BACKFILLED_SNAPSHOT 생존편향) = **UNDETECTABLE_AT_THIS_N**: IC +0.040(NW t 1.8)·net 초과 −0.92%p/월(NW t
   −1.6)·MDD −51.7%·Q1 평균 +0.56% vs 중앙값 −4.09%(rank 축과 돈 축이 반대 부호 — 2팔 계약이 잡는 함정). 데스크 카드 의도적 미제안
   (표시할 사실 = "17/24 축적 중"뿐). PIT 관측은 워커 슬롯으로 월 1건.
+- [x] **safety 감사 수리 완료(1475fb3f — 코더 429 종료 후 lead 가 회귀 2,277건 통과 확인·커밋)** — A1 `file_lock` seed-write 경합 처리
+  (Windows sharing/lock violation 5/32/33 = 계약 반환, bounded 재시도, 그 외 OSError 는 raise) · A2 deny 원장 `would_trigger` = "근사
+  폴백이었다면 이 틱에 확증됐을까" 를 `_retest_hold_verdict(bars_degraded=False)` 로 재판정(규칙 재구현 0)+심볼×사유×거래일 dedup ·
+  A3 `entry_deny.v1` `features.stage` 1급 좌표(entry_gate 기본/rescue_stop)+`filter_deny_stage` 판독·`full_chain_replay` 합산 분리 ·
+  A5 관리 경로 `live_swing_low` 무결성 seam(degraded 면 None = 트레일 미갱신·raise-only 불변·사유 로그) · U4 CORE 저널 UNTRUSTWORTHY
+  alert(영수증 alert 블록·CRITICAL·러너 stdout 최우선 조각) · R4 US 본전 라벨 `isclose` 톨러런스. **A1 후속(lead, 27c2e436)**: 시나리오
+  큐 프로세스-내 락을 인스턴스별 → lock 경로별 공유 RLock(`_process_lock_for`) — 두 인스턴스 동시 enqueue 테스트 10/10 통과(종전 간헐 red).
+- [x] **W2-3/4/5 완료(27c2e436 — 코더 세션 종료 후 lead 가 592/2,277건 회귀 확인·커밋)** + lead 잔여 = `manage_resim_replay` 를 W2-5 floor
+  SSOT(`resolve_structure_stop_floor`, 계획 앵커·일봉 ATR 동일 입력)로 정렬(돌파 코호트 재현이 실행 경로와 갈라지던 1줄).
 - [x] **W10-A/B 소비자 배선 묶음 완료(819fd79d·4c107e13, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
   배지·scorecardSkill·CORE 필드·observed_trading_date 라벨·/api/ops watchdog·KR 캘린더 카드·VIX 소축) · B = 워커 슬롯(market_direction_
   forward·bar_integrity census/D+5)·스캔 경로(scan_orchestrator breadth·us_scan/writer market_context·us_scan_runner 원장 주입).
