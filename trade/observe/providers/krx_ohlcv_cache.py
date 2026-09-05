@@ -23,6 +23,16 @@
 추정하지 않는다). 서로 다른 **확정** basis 가 한 series 에 섞이면 `history_fetch` 가 그 종목을
 omit 한다(조용한 혼합 금지 — CA 갭 omit 과 같은 처리).
 
+**계보 승격(W3-T1 · 2026-09-05)**: `unknown` 은 "다른 기준"이 아니라 "미상"이다. 구 write-through 는
+둘을 같게 봐서 미상 파일에 확정 계보 writer 가 다가오면 `basis_conflict` 로 거부했고, 그래서
+*계보를 채울 유일한 경로가 계보 없음을 이유로 영구 차단*됐다(9/4 러너 로그 실측 784건/98날짜 ·
+실데이터 v2 파일 1건). 이제 기존이 미상이면 **겹치는 심볼의 봉을 대조**해 전건 일치일 때만 확정
+기준으로 승격하고(봉은 덮지 않고 결손만 보충), 어긋나면 승격을 거부하며 사유
+(`BASIS_UPGRADE_MISMATCH:<n>`)를 파일 envelope 에 각인한다 — 대조 없이 라벨만 붙이면 그것이야말로
+계보 날조다(실측 20260410: 구 KIS 스윕이 수정주가를 이 원주가 계약 파일에 써서 아카이브 원주가와
+259종목이 분할 배수만큼 어긋난다). 미상 파일의 일괄 재계보화·빈 파일 수리는 warmup CLI 의
+`--relineage`(기본 dry-run) 가 한다.
+
 `official` = 소스가 준 **공식 거래대금(ACC_TRDVAL)·시총(MKTCAP)** 이다. 5필드 bars 만 남기던 구
 포맷은 이 둘을 폐기했고, 그래서 universe 의 거래대금이 `close x volume` 재계산(상향 편향
 중앙 +0.29%·임계 flip 5~8종목)으로만 존재했다. 공식값이 있는 소스면 파일에 보존하고
@@ -107,6 +117,22 @@ _SOURCE_PRICE_BASIS: dict[str, str] = {
 # 비거래일 판정 **근거**(봉인 사유). 근거가 없으면 빈 파일을 만들지 않는다.
 NON_TRADING_WEEKEND = "WEEKEND"
 NON_TRADING_XKRX_HOLIDAY = "XKRX_HOLIDAY"
+
+# ── 계보 승격(unknown → 확정) 판정 상수 (W3-T1) ────────────────────────────────
+#
+# ``unknown`` 은 "다른 기준"이 아니라 "**미상**"이다. 구 구현은 둘을 같게 봐서, 계보 없는 v1
+# 파일에 확정 계보 writer 가 다가오면 `basis_conflict` 로 거부했다 — 계보를 채울 유일한 경로가
+# "계보가 없다"는 이유로 영구 차단됐다(9/4 러너 로그 실측: 784건/98날짜, v2 실데이터 1건).
+# 그렇다고 미상 파일의 봉을 incoming 기준으로 **단정**할 수는 없다(실측 20260410: 구 KIS 스윕이
+# 수정주가를 원주가 계약 파일에 써서, 같은 날짜 아카이브 원주가와 259종목이 분할 배수 0.1·50·80
+# 로 어긋난다). 그래서 승격은 **겹치는 심볼의 봉 대조**를 증거로만 한다.
+_BASIS_MATCH_REL_TOL = 1e-6      # O/H/L/C 상대 허용오차(정수 가격 → 실측 일치 시 편차 0)
+_BASIS_UPGRADE_MIN_OVERLAP = 20  # 대조 표본 하한(건수)
+_BASIS_UPGRADE_MIN_OVERLAP_RATIO = 0.5  # 기존 심볼 대비 겹침 하한 — 소표본 승격 금지
+
+# 승격 거부 사유(파일 envelope 에 각인 — 조용한 거부·조용한 승격 둘 다 금지).
+BASIS_UPGRADE_MISMATCH = "BASIS_UPGRADE_MISMATCH"
+BASIS_UPGRADE_INSUFFICIENT_OVERLAP = "BASIS_UPGRADE_INSUFFICIENT_OVERLAP"
 
 # (date, submarket) -> {ticker: OhlcvSnapshotRow}. 기본 = KRX Open API → 로컬 아카이브 체인
 # (`krx_ohlcv.fetch_ohlcv_by_ticker_with_source`), 테스트는 주입으로 우회.
@@ -214,6 +240,65 @@ def _basis_for_source(source: str) -> str:
 
 
 @dataclass(frozen=True)
+class BasisUpgradeVerdict:
+    """미상(unknown) 기준 파일을 확정 기준으로 올려도 되는지에 대한 **증거 기반** 판정."""
+
+    promote: bool
+    reason: str | None   # 거부 사유(``<CODE>:<n>``) — 승격이면 None
+    overlap: int         # 대조에 쓴 공통 심볼 수
+    mismatched: int      # 그중 봉이 어긋난 심볼 수
+
+
+def _bars_disagree(existing: Sequence[float], incoming: Sequence[float]) -> bool:
+    """O/H/L/C 가 상대 허용오차를 넘게 다르면 True(거래량은 대조하지 않는다).
+
+    조정기준 차이는 **가격 축에만** 나타난다. 거래량은 기준과 무관하고 소스별 집계 규약
+    (시간외·블록)이 달라 대조에 넣으면 기준이 같은 날짜도 거짓 불일치가 된다.
+    """
+    for left, right in zip(existing[:4], incoming[:4], strict=False):
+        scale = max(abs(left), abs(right))
+        if scale <= 0.0:
+            return True  # 0 가격은 유효성 게이트가 이미 걸렀어야 한다 — 대조 불가는 불일치
+        if abs(left - right) > _BASIS_MATCH_REL_TOL * scale:
+            return True
+    return False
+
+
+def _evaluate_basis_upgrade(
+    existing: dict[str, list[float]], incoming: dict[str, list[float]]
+) -> BasisUpgradeVerdict:
+    """기존(미상 기준) 봉과 확정 기준 incoming 봉을 대조해 승격 가부를 판정한다.
+
+    승격 조건 = ①대조 표본이 충분하고(``_BASIS_UPGRADE_MIN_OVERLAP`` 건 ∧ 기존 심볼의
+    ``_BASIS_UPGRADE_MIN_OVERLAP_RATIO`` 이상) ②겹치는 전 심볼의 봉이 일치. 하나라도 어긋나면
+    그 파일의 봉은 incoming 과 **다른 기준**이라는 뜻이므로 승격하지 않는다(거부 사유를 남긴다).
+    """
+    overlap = [ticker for ticker in incoming if ticker in existing]
+    floor = max(
+        _BASIS_UPGRADE_MIN_OVERLAP,
+        int(len(existing) * _BASIS_UPGRADE_MIN_OVERLAP_RATIO),
+    )
+    if len(overlap) < floor:
+        return BasisUpgradeVerdict(
+            promote=False,
+            reason=f"{BASIS_UPGRADE_INSUFFICIENT_OVERLAP}:{len(overlap)}",
+            overlap=len(overlap),
+            mismatched=0,
+        )
+    mismatched = sum(
+        1 for ticker in overlap if _bars_disagree(existing[ticker], incoming[ticker])
+    )
+    if mismatched:
+        return BasisUpgradeVerdict(
+            promote=False,
+            reason=f"{BASIS_UPGRADE_MISMATCH}:{mismatched}",
+            overlap=len(overlap),
+            mismatched=mismatched,
+        )
+    return BasisUpgradeVerdict(promote=True, reason=None, overlap=len(overlap), mismatched=0)
+
+
+@dataclass(frozen=True)
 class CacheEnvelope:
     """per-date 캐시 파일의 계보 — 값과 '무엇으로 쓰인 날짜인지'는 항상 함께 나간다.
 
@@ -233,6 +318,9 @@ class CacheEnvelope:
     non_trading_reason: str | None = None
     turnover_source: str = TURNOVER_SOURCE_ABSENT
     supplemented_symbols: int = 0
+    # 계보 승격이 **거부된 사유**(``BASIS_UPGRADE_MISMATCH:<n>`` 등). 거부를 로그에만 남기면
+    # 그 사실이 로테이션과 함께 사라지고, 다음 세션은 "왜 아직 unknown 인가"를 다시 조사한다.
+    basis_upgrade_refusal: str | None = None
 
     @property
     def sealed_non_trading(self) -> bool:
@@ -252,6 +340,7 @@ class CacheEnvelope:
             "non_trading_reason": self.non_trading_reason,
             "turnover_source": self.turnover_source,
             "supplemented_symbols": self.supplemented_symbols,
+            "basis_upgrade_refusal": self.basis_upgrade_refusal,
         }
 
 
@@ -262,6 +351,36 @@ class _CachedDate:
     bars: dict[str, list[float]]
     official: dict[str, list[float | None]]
     envelope: CacheEnvelope
+
+
+# 재계보화(relineage) 한 날짜의 판정. dry-run 과 실행이 **같은 어휘**를 쓴다(리포트와 결과가
+# 다른 언어면 실행 전에 무엇이 일어날지 알 수 없다).
+RELINEAGE_UNCACHED = "UNCACHED"                    # 파일 없음 — warm 소관
+RELINEAGE_SEALED = "SEALED"                        # 이미 근거 있는 비거래일 봉인
+RELINEAGE_SEALABLE = "SEALABLE"                    # 캘린더 근거 있는 빈 파일(네트워크 0 봉인 가능)
+RELINEAGE_EMPTY_UNCONFIRMED = "EMPTY_UNCONFIRMED"  # 근거 없는 빈 파일 — 봉인 금지(재fetch 대상)
+RELINEAGE_ALREADY_TYPED = "ALREADY_TYPED"          # 이미 확정 기준
+RELINEAGE_SOURCE_UNAVAILABLE = "SOURCE_UNAVAILABLE"
+RELINEAGE_SOURCE_EMPTY = "SOURCE_EMPTY"            # 소스가 그 날짜를 안 준다(대조 불가)
+RELINEAGE_SOURCE_BASIS_UNKNOWN = "SOURCE_BASIS_UNKNOWN"  # 소스 계보도 미상 — 승격 근거 없음
+RELINEAGE_PROMOTABLE = "PROMOTABLE"
+RELINEAGE_PROMOTED = "PROMOTED"
+RELINEAGE_REFUSED = "REFUSED"
+RELINEAGE_REBUILT = "REBUILT"                      # 불일치 파일을 확정 소스로 재수집(덮어쓰기)
+
+
+@dataclass(frozen=True)
+class RelineageOutcome:
+    """재계보화 한 날짜의 결과 — 판정·사유·대조 실측이 함께 나간다."""
+
+    date: str
+    verdict: str
+    reason: str | None = None
+    existing_symbols: int = 0
+    incoming_symbols: int = 0
+    overlap: int = 0
+    mismatched: int = 0
+    source: str | None = None
 
 
 def _parse_official(raw: object, date: str) -> dict[str, list[float | None]]:
@@ -313,6 +432,7 @@ def _parse_envelope(payload: dict, version: int, symbol_count: int) -> CacheEnve
     reason = payload.get("non_trading_reason")
     turnover_source = payload.get("turnover_source")
     supplemented = payload.get("supplemented_symbols")
+    refusal = payload.get("basis_upgrade_refusal")
     return CacheEnvelope(
         version=version,
         source=source if isinstance(source, str) and source else SOURCE_UNKNOWN,
@@ -340,6 +460,7 @@ def _parse_envelope(payload: dict, version: int, symbol_count: int) -> CacheEnve
             if isinstance(supplemented, int) and not isinstance(supplemented, bool)
             else 0
         ),
+        basis_upgrade_refusal=refusal if isinstance(refusal, str) and refusal else None,
     )
 
 
@@ -374,6 +495,11 @@ class MarketOhlcvCache:
         # 같은 날짜의 계보·공식값(메모리 조립분과 항상 짝을 이룬다).
         self._meta: dict[str, CacheEnvelope] = {}
         self._official: dict[str, dict[str, list[float | None]]] = {}
+
+    @property
+    def cache_dir(self) -> Path:
+        """이 인스턴스가 읽고 쓰는 캐시 디렉터리(운영 리포트가 대상을 명시하기 위한 공개 축)."""
+        return self._dir
 
     def _date_file(self, date: str) -> Path:
         return self._dir / f"{self._prefix}_{date}.json"
@@ -488,12 +614,16 @@ class MarketOhlcvCache:
             return DailySnapshot(self._fetch(date, submarket), SOURCE_INJECTED)
         return fetch_ohlcv_by_ticker_with_source(date, submarket)
 
-    def _fetch_and_store(
-        self, date: str, *, overwrite: bool = False
-    ) -> dict[str, list[float]] | None:
-        """한 날짜 전 submarket 벌크 fetch·병합·검증 → 저장. 실패/부분유니버스 → None(미캐시 유지)."""
-        merged: dict[str, list[float]] = {}
-        official: dict[str, list[float | None]] = {}
+    def _fetch_merged_rows(
+        self, date: str
+    ) -> tuple[dict[str, OhlcvSnapshotRow], str, bool] | None:
+        """한 날짜 전 submarket 벌크 fetch·병합 → ``(유효행, 소스라벨, 전부빔)``.
+
+        실패(예외)·부분 유니버스는 None 이다(미캐시 유지 = 다음 warm 재시도). 행 유효성 게이트는
+        여기서 한 번만 건다 — 저장 경로(:meth:`_fetch_and_store`)와 재계보화 경로
+        (:meth:`relineage`)가 **같은 모집단**을 봐야 대조 결과와 저장 결과가 어긋나지 않는다.
+        """
+        rows: dict[str, OhlcvSnapshotRow] = {}
         sources: list[str] = []
         sub_empty: list[bool] = []
         for sub in self._submarkets:
@@ -511,13 +641,9 @@ class MarketOhlcvCache:
             sources.append(snapshot.source)
             sub_empty.append(not snapshot.rows)
             for ticker, row in snapshot.rows.items():
-                ohlcv = _row_to_ohlcv(row)
-                if ohlcv is None:
-                    continue
-                merged[ticker] = ohlcv
-                pair = _official_pair(row)
-                if pair is not None:
-                    official[ticker] = pair
+                if _row_to_ohlcv(row) is None:
+                    continue  # 깨진/결손 행은 모집단에 넣지 않는다(날조 금지)
+                rows[ticker] = row
         # F-C: submarket 일부만 빈 응답(raise 아님)이면 = 부분 유니버스 → 캐시 금지(다음 warm 재시도).
         # sector_rs/universe 의 "한쪽 empty → 전체 omit" 가드(live_providers·krx_rs_provider)와 대칭.
         if any(sub_empty) and not all(sub_empty):
@@ -526,7 +652,27 @@ class MarketOhlcvCache:
                 extra={"date": date, "submarkets": list(self._submarkets), "empty": sub_empty},
             )
             return None
-        if all(sub_empty):
+        return rows, "+".join(sorted(set(sources))), all(sub_empty)
+
+    def _fetch_and_store(
+        self, date: str, *, overwrite: bool = False
+    ) -> dict[str, list[float]] | None:
+        """한 날짜 전 submarket 벌크 fetch·병합·검증 → 저장. 실패/부분유니버스 → None(미캐시 유지)."""
+        fetched = self._fetch_merged_rows(date)
+        if fetched is None:
+            return None
+        rows, source, all_empty = fetched
+        merged: dict[str, list[float]] = {}
+        official: dict[str, list[float | None]] = {}
+        for ticker, row in rows.items():
+            ohlcv = _row_to_ohlcv(row)
+            if ohlcv is None:  # pragma: no cover - _fetch_merged_rows 가 이미 걸렀다
+                continue
+            merged[ticker] = ohlcv
+            pair = _official_pair(row)
+            if pair is not None:
+                official[ticker] = pair
+        if all_empty:
             # 전부 빔 = 비거래일 **후보**일 뿐이다. 캘린더 근거가 있을 때만 봉인한다(S8-e) —
             # 근거 없이 굳히면 그 세션은 absent-check 때문에 영원히 복구되지 않는다(실측:
             # 20260603·20260717 이 그렇게 빈 파일로 굳어 있었다).
@@ -536,7 +682,7 @@ class MarketOhlcvCache:
                     "market_ohlcv_cache_empty_unconfirmed",
                     extra={
                         "date": date,
-                        "sources": sorted(set(sources)),
+                        "sources": source,
                         "detail": (
                             "empty snapshot without a calendar reason — not sealed as a "
                             "non-trading day (the date stays refetchable)"
@@ -553,7 +699,6 @@ class MarketOhlcvCache:
             )
             self._store_entry(date, {}, {}, envelope, overwrite=overwrite)
             return {}
-        source = "+".join(sorted(set(sources)))
         envelope = CacheEnvelope(
             version=_CACHE_VERSION,
             source=source,
@@ -612,13 +757,18 @@ class MarketOhlcvCache:
         **덮지 않는다**. 대신 같은 ``price_basis`` 일 때 **결손 심볼만 보충**하고 계보에 자기 라벨을
         더한다. 이유: KIS 스윕의 멤버십은 6자리 숫자 코드뿐이라 Open API 가 이미 넣어 둔 REIT(46)·
         비숫자 코드(79) 종목이 스윕 산출에는 통째로 없다 — 덮으면 그 모집단이 그 날짜에서 소멸한다.
-        조정기준이 다르면 **보충도 하지 않는다**(한 파일 안에서 기준이 섞이면 그 날짜의 횡단면이
-        조용히 두 축이 된다). 근거 있는 비거래일 봉인 파일도 건드리지 않는다.
+        조정기준이 **확정끼리** 다르면 보충도 하지 않는다(한 파일 안에서 기준이 섞이면 그 날짜의
+        횡단면이 조용히 두 축이 된다). 기존이 **미상**(v1·``unknown``)이면 겹치는 봉을 대조해
+        일치할 때만 확정 기준으로 **승격**한다(:meth:`_supplement` 분기표). 근거 있는 비거래일
+        봉인 파일은 건드리지 않는다.
+
+        반환값은 **봉·계보를 실제로 갱신했는지** 여부다. 승격이 거부된 날짜는 False 를 내지만
+        거부 사유는 그 파일 envelope 에 각인된다(로그 로테이션과 함께 사라지지 않게).
 
         ``source``/``price_basis`` 는 **필수**다 — 기본값을 주면 호출자가 자기 계보를 생각하지 않고
         쓰게 되고, 그 순간 파일의 계보가 날조된다(이 결함의 근본이 정확히 그것이었다).
 
-        반환값은 실제로 파일을 썼는지 여부다. 행 검증과 envelope 는 라이브 fetch 경로와 동일하다.
+        행 검증과 envelope 는 라이브 fetch 경로와 동일하다.
         """
         bars: dict[str, list[float]] = {}
         official: dict[str, list[float | None]] = {}
@@ -662,29 +812,74 @@ class MarketOhlcvCache:
         official: dict[str, list[float | None]],
         envelope: CacheEnvelope,
     ) -> tuple[dict[str, list[float]], dict[str, list[float | None]], CacheEnvelope] | None:
-        """이미 있는 날짜에 대한 보충 결과. 보충할 것이 없거나 금지면 None(쓰기 없음)."""
+        """이미 있는 날짜에 대한 보충 결과. 보충할 것이 없거나 금지면 None(쓰기 없음).
+
+        조정기준 분기(W3-T1 — ``unknown`` 은 '다른 기준'이 아니라 '미상'이다):
+
+        =================  =================  ==============================================
+        기존 basis          incoming basis     처리
+        =================  =================  ==============================================
+        같음                같음               결손 심볼 보충(기존 봉 보존)
+        unknown            확정               봉 대조 → 일치면 **승격**(기준·소스 각인) ·
+                                              불일치/소표본이면 거부 + 사유 각인
+        확정                다른 확정/unknown  거부(``basis_conflict``) — 강등도 혼합도 없다
+        =================  =================  ==============================================
+
+        승격은 기존 봉을 **덮지 않는다**: 결손 심볼만 더하고, 미상이던 계보를 대조로 확정한다.
+        """
         if existing.envelope.sealed_non_trading:
             return None
+        upgraded: BasisUpgradeVerdict | None = None
         if existing.bars and existing.envelope.price_basis != envelope.price_basis:
-            log.warning(
-                "market_ohlcv_cache_basis_conflict",
-                extra={
-                    "date": date,
-                    "existing_basis": existing.envelope.price_basis,
-                    "existing_source": existing.envelope.source,
-                    "incoming_basis": envelope.price_basis,
-                    "incoming_source": envelope.source,
-                    "detail": "write-through refused — 한 날짜 파일에 두 조정기준을 섞지 않는다",
-                },
+            promotable = (
+                existing.envelope.price_basis == PRICE_BASIS_UNKNOWN
+                and envelope.price_basis != PRICE_BASIS_UNKNOWN
             )
-            return None
+            if not promotable:
+                log.warning(
+                    "market_ohlcv_cache_basis_conflict",
+                    extra={
+                        "date": date,
+                        "existing_basis": existing.envelope.price_basis,
+                        "existing_source": existing.envelope.source,
+                        "incoming_basis": envelope.price_basis,
+                        "incoming_source": envelope.source,
+                        "detail": "write-through refused — 한 날짜 파일에 두 조정기준을 섞지 않는다",
+                    },
+                )
+                return None
+            verdict = _evaluate_basis_upgrade(existing.bars, bars)
+            if not verdict.promote:
+                first = self._record_basis_refusal(date, existing, verdict.reason)
+                # 첫 각인만 WARNING — 조건이 유지되는 동안 매 pass 경고하면 로그가 그것으로
+                # 덮인다(9/4 실측 784건). 사실 자체는 파일 envelope 에 durable 하게 남는다.
+                (log.warning if first else log.info)(
+                    "market_ohlcv_cache_basis_upgrade_refused",
+                    extra={
+                        "date": date,
+                        "existing_source": existing.envelope.source,
+                        "incoming_basis": envelope.price_basis,
+                        "incoming_source": envelope.source,
+                        "overlap": verdict.overlap,
+                        "mismatched": verdict.mismatched,
+                        "reason": verdict.reason,
+                        "detail": (
+                            "basis upgrade refused — 기존 봉이 incoming 기준과 다르다"
+                            "(미상 파일의 기준을 단정하지 않는다)"
+                        ),
+                    },
+                )
+                return None
+            upgraded = verdict
         added = {ticker: row for ticker, row in bars.items() if ticker not in existing.bars}
-        if not added:
+        if not added and upgraded is None:
             return None
         merged_bars = {**existing.bars, **added}
+        # 공식값은 **결손만** 채운다(상위 소스 값 보존). v1 파일은 official 자체가 없어서,
+        # 계보 승격과 함께 그 날짜의 공식 거래대금·시총이 처음으로 들어온다.
         merged_official = {
+            **{ticker: pair for ticker, pair in official.items() if ticker in merged_bars},
             **existing.official,
-            **{ticker: pair for ticker, pair in official.items() if ticker in added},
         }
         merged_envelope = replace(
             existing.envelope,
@@ -694,18 +889,52 @@ class MarketOhlcvCache:
             symbol_count=len(merged_bars),
             supplemented_symbols=existing.envelope.supplemented_symbols + len(added),
             turnover_source=_turnover_source(merged_official),
+            basis_upgrade_refusal=None if upgraded else existing.envelope.basis_upgrade_refusal,
         )
-        log.info(
-            "market_ohlcv_cache_supplemented",
-            extra={
-                "date": date,
-                "existing_source": existing.envelope.source,
-                "incoming_source": envelope.source,
-                "existing_symbols": len(existing.bars),
-                "added_symbols": len(added),
-            },
-        )
+        if upgraded is not None:
+            log.info(
+                "market_ohlcv_cache_basis_upgraded",
+                extra={
+                    "date": date,
+                    "existing_source": existing.envelope.source,
+                    "incoming_source": envelope.source,
+                    "price_basis": envelope.price_basis,
+                    "overlap": upgraded.overlap,
+                    "existing_symbols": len(existing.bars),
+                    "added_symbols": len(added),
+                    "detail": "unknown → 확정 기준 승격(겹치는 봉 전건 일치)",
+                },
+            )
+        else:
+            log.info(
+                "market_ohlcv_cache_supplemented",
+                extra={
+                    "date": date,
+                    "existing_source": existing.envelope.source,
+                    "incoming_source": envelope.source,
+                    "existing_symbols": len(existing.bars),
+                    "added_symbols": len(added),
+                },
+            )
         return merged_bars, merged_official, merged_envelope
+
+    def _record_basis_refusal(
+        self, date: str, existing: _CachedDate, reason: str | None
+    ) -> bool:
+        """승격 거부 사유를 그 날짜 파일 envelope 에 각인한다(봉·기준·소스는 그대로).
+
+        이미 같은 사유가 각인돼 있으면 쓰지 않는다(스캔마다 같은 파일을 다시 쓰지 않는다).
+        반환값 = 이번에 실제로 각인했는지. 호출자는 **날짜 파일 lock 안**에서 부른다.
+        """
+        if reason is None or existing.envelope.basis_upgrade_refusal == reason:
+            return False
+        stamped = replace(
+            existing.envelope, version=_CACHE_VERSION, basis_upgrade_refusal=reason
+        )
+        self._write_payload(self._date_file(date), existing.bars, existing.official, stamped)
+        if date in self._meta:
+            self._meta[date] = replace(stamped, symbol_count=len(existing.bars))
+        return True
 
     def _needs_fetch(self, date: str) -> bool:
         """이 날짜를 (재)fetch 해야 하나 — 미캐시·손상·**근거 없는 빈 파일**만 True.
@@ -731,14 +960,24 @@ class MarketOhlcvCache:
         non-blocking — 콜드 캐시면 history 부족 → provider 가 honest empty(§14 런타임/warmup 분리 동형).
         ``throttle_s`` = 연속 fetch 사이 sleep(초). warmup CLI 의 다콜 백필이 rate-limit/reset 을
         피하도록 완충(런타임 기본 0 = 무완충 — 증분 1~5콜은 throttle 불요).
+
+        캘린더가 **확정한** 비거래일 봉인은 ``max_fetch`` 예산 밖에서 처리한다(W3-T1): 그 경로는
+        소스를 부르지 않으므로(``fetch_ohlcv_by_ticker_with_source`` 가 캘린더에서 단락) 예산을
+        먹으면 실제로 받아야 할 거래일만 밀린다. 주입 fetch(테스트·replay)는 비용을 알 수 없어
+        예외 없이 예산 안에 둔다.
         """
         with self._lock:
             # Presence is not a cache hit: a corrupt/wrong-version file, or an empty file with no
             # calendar reason, must be refetched rather than permanently blocking repair merely
             # because its pathname exists.
             missing = [d for d in dates if self._needs_fetch(d)]
+            free: list[str] = []
+            if self._fetch is None:
+                free = [d for d in missing if _non_trading_reason(d) is not None]
+                missing = [d for d in missing if _non_trading_reason(d) is None]
             if max_fetch is not None:
                 missing = missing[-max_fetch:]  # dates=오래된→최신 → 최신 결측 우선
+            missing = free + missing
             fetched = 0
             for i, d in enumerate(missing):
                 if self._fetch_and_store(d, overwrite=self._date_file(d).exists()) is not None:
@@ -803,6 +1042,135 @@ class MarketOhlcvCache:
                     break
         return sorted(available)
 
+    def cached_dates(self) -> list[str]:
+        """디스크에 파일이 있는 **전 날짜**(빈 파일·봉인일 포함, 오름차순).
+
+        :meth:`load_cached_trading_days` 는 거래일만 세고 메모리로 올리지만, 재계보화·수리는
+        빈 파일과 캘린더 창 밖 날짜까지 봐야 한다(창 밖 날짜는 :meth:`warm` 이 영원히 안 본다 —
+        실측: 2024-12 주말 5건이 그 이유로 v1 빈 파일로 남아 있었다).
+        """
+        if not self._dir.exists():
+            return []
+        dates = []
+        for path in self._dir.glob(f"{self._prefix}_*.json"):
+            date = path.stem.split("_")[-1]
+            if len(date) == 8 and date.isdigit():
+                dates.append(date)
+        return sorted(dates)
+
+    def relineage(
+        self,
+        dates: Sequence[str] | None = None,
+        *,
+        apply: bool = False,
+        rebuild_mismatched: bool = False,
+        throttle_s: float = 0.0,
+    ) -> list[RelineageOutcome]:
+        """계보 미상(v1·``unknown``) 날짜를 확정 소스와 대조해 승격/거부하고, 빈 파일을 수리한다.
+
+        ``apply=False``(기본) = **읽기+대조만** 하는 dry-run(디스크 쓰기 0). ``apply=True`` 면
+        같은 판정을 그대로 집행한다 — 승격·보충은 :meth:`store_snapshots`(라이브 write-through 와
+        동일 경로), 봉인은 :meth:`_fetch_and_store`(캘린더 근거·네트워크 0)를 쓴다. 판정 로직을
+        CLI 가 따로 구현하면 dry-run 과 실행이 갈라지므로 여기(SSOT)에 둔다.
+
+        ``rebuild_mismatched=True`` = 대조 불일치(다른 기준으로 쓰인 것이 증명된) 날짜를 확정
+        소스 스냅샷으로 **덮어쓴다**. 파괴적이라 ``apply`` 와 함께일 때만 동작한다.
+        """
+        targets = list(dates) if dates is not None else self.cached_dates()
+        outcomes: list[RelineageOutcome] = []
+        for index, date in enumerate(targets):
+            outcomes.append(
+                self._relineage_date(
+                    date, apply=apply, rebuild_mismatched=rebuild_mismatched
+                )
+            )
+            if throttle_s > 0 and index < len(targets) - 1:
+                time.sleep(throttle_s)
+        return outcomes
+
+    def _relineage_date(
+        self, date: str, *, apply: bool, rebuild_mismatched: bool
+    ) -> RelineageOutcome:
+        """한 날짜의 재계보화 판정(+``apply`` 면 집행). 소스 조회는 미상 날짜에서만 한다."""
+        entry = self._load_entry(date)
+        if entry is None:
+            return RelineageOutcome(date, RELINEAGE_UNCACHED)
+        if entry.envelope.sealed_non_trading:
+            return RelineageOutcome(date, RELINEAGE_SEALED, reason=entry.envelope.non_trading_reason)
+        if not entry.bars:
+            reason = _non_trading_reason(date)
+            if reason is None:
+                # 근거 없는 빈 파일은 여기서 봉인하지 않는다(모름을 휴장으로 승격 금지 — S8-e).
+                return RelineageOutcome(date, RELINEAGE_EMPTY_UNCONFIRMED)
+            if not apply:
+                return RelineageOutcome(date, RELINEAGE_SEALABLE, reason=reason)
+            self._fetch_and_store(date, overwrite=True)  # 캘린더 단락 = 네트워크 0
+            sealed = self.envelope(date)
+            return RelineageOutcome(
+                date,
+                RELINEAGE_SEALED if sealed is not None and sealed.sealed_non_trading
+                else RELINEAGE_SEALABLE,
+                reason=reason,
+            )
+        if entry.envelope.price_basis != PRICE_BASIS_UNKNOWN:
+            return RelineageOutcome(
+                date,
+                RELINEAGE_ALREADY_TYPED,
+                existing_symbols=len(entry.bars),
+                reason=entry.envelope.price_basis,
+                source=entry.envelope.source,
+            )
+        fetched = self._fetch_merged_rows(date)
+        if fetched is None:
+            return RelineageOutcome(
+                date, RELINEAGE_SOURCE_UNAVAILABLE, existing_symbols=len(entry.bars)
+            )
+        rows, source, _all_empty = fetched
+        if not rows:
+            return RelineageOutcome(
+                date,
+                RELINEAGE_SOURCE_EMPTY,
+                existing_symbols=len(entry.bars),
+                source=source,
+            )
+        basis = _basis_for_source(source)
+        if basis == PRICE_BASIS_UNKNOWN:
+            return RelineageOutcome(
+                date,
+                RELINEAGE_SOURCE_BASIS_UNKNOWN,
+                existing_symbols=len(entry.bars),
+                incoming_symbols=len(rows),
+                source=source,
+            )
+        incoming_bars = {
+            ticker: values
+            for ticker, row in rows.items()
+            if (values := _row_to_ohlcv(row)) is not None
+        }
+        verdict = _evaluate_basis_upgrade(entry.bars, incoming_bars)
+        outcome = RelineageOutcome(
+            date,
+            RELINEAGE_PROMOTABLE if verdict.promote else RELINEAGE_REFUSED,
+            reason=verdict.reason,
+            existing_symbols=len(entry.bars),
+            incoming_symbols=len(incoming_bars),
+            overlap=verdict.overlap,
+            mismatched=verdict.mismatched,
+            source=source,
+        )
+        if not apply:
+            return outcome
+        if verdict.promote:
+            self.store_snapshots(date, rows, source=source, price_basis=basis)
+            return replace(outcome, verdict=RELINEAGE_PROMOTED)
+        if rebuild_mismatched and verdict.mismatched:
+            # 이미 받아 둔 확정 기준 스냅샷으로 그 날짜를 다시 쓴다(같은 날짜를 두 번 받지 않는다).
+            self.store_snapshots(date, rows, source=source, price_basis=basis, overwrite=True)
+            return replace(outcome, verdict=RELINEAGE_REBUILT)
+        # 거부 사유를 파일에 각인한다(store_snapshots 가 같은 판정으로 다시 걸러 각인 경로를 탄다).
+        self.store_snapshots(date, rows, source=source, price_basis=basis)
+        return outcome
+
     def history_fetch(self, start: str, end: str, ticker: str) -> tuple[DailyBar, ...]:
         """캐시-백드 per-symbol history — [start,end] 완료 거래일의 ticker 일봉(오래된→최신).
 
@@ -852,6 +1220,56 @@ class MarketOhlcvCache:
         return tuple(bars)
 
 
+def _run_relineage(
+    cache: MarketOhlcvCache,
+    *,
+    apply: bool,
+    rebuild_mismatched: bool,
+    throttle_s: float,
+) -> int:
+    """``--relineage`` 실행부 — 판정 집계 리포트를 stdout 과 로그에 낸다(판정 SSOT 는 캐시 클래스).
+
+    dry-run 이 기본이라 아무것도 쓰지 않고 "무엇이 승격 가능한가/왜 거부되나"만 낸다. 거부·수리
+    필요 날짜는 **전량** 나열한다(대표 몇 건만 보이면 남은 것을 모르는 채 실행하게 된다).
+    """
+    dates = cache.cached_dates()
+    log.info(
+        "market_ohlcv_relineage_start",
+        extra={"cache_dir": str(cache.cache_dir), "dates": len(dates), "apply": apply,
+               "rebuild_mismatched": rebuild_mismatched},
+    )
+    outcomes = cache.relineage(
+        dates,
+        apply=apply,
+        rebuild_mismatched=rebuild_mismatched,
+        throttle_s=throttle_s,
+    )
+    counts: dict[str, int] = {}
+    for outcome in outcomes:
+        counts[outcome.verdict] = counts.get(outcome.verdict, 0) + 1
+    print(f"# relineage {'APPLY' if apply else 'DRY-RUN'} — {cache.cache_dir} ({len(dates)} dates)")
+    for verdict, count in sorted(counts.items()):
+        print(f"{verdict:24s} {count:5d}")
+    detailed = [
+        o for o in outcomes
+        if o.verdict in (
+            RELINEAGE_REFUSED, RELINEAGE_REBUILT, RELINEAGE_EMPTY_UNCONFIRMED,
+            RELINEAGE_SOURCE_UNAVAILABLE, RELINEAGE_SOURCE_EMPTY,
+            RELINEAGE_SOURCE_BASIS_UNKNOWN,
+        )
+    ]
+    if detailed:
+        print("# date      verdict                  reason                         "
+              "existing incoming overlap mismatched")
+        for o in detailed:
+            print(
+                f"{o.date}  {o.verdict:24s} {o.reason or '-':30s} "
+                f"{o.existing_symbols:8d} {o.incoming_symbols:8d} {o.overlap:7d} {o.mismatched:10d}"
+            )
+    log.info("market_ohlcv_relineage_done", extra={"apply": apply, "counts": counts})
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """out-of-band 벌크 백필 CLI — 콜드 캐시를 full lookback 만큼 채운다(스캔 hot-path 밖·throttled).
 
@@ -862,6 +1280,12 @@ def main(argv: list[str] | None = None) -> int:
     실행:
       ``python -m trade.observe.providers.krx_ohlcv_cache --env-file env/trade.env``
     (기본 lookback 620 cal·throttle 0.4s·market KR — 장외/주말에 1회 돌려 캐시를 데운다.)
+
+    **재계보화 모드(W3-T1 · ``--relineage``)**: 계보 미상(v1) 날짜를 확정 소스와 대조해 승격하고,
+    캘린더 근거가 있는 빈 파일을 봉인한다. 기본은 **dry-run**(디스크 쓰기 0)이고 ``--apply`` 가
+    있어야 집행한다. 대상은 캘린더 창이 아니라 **디스크에 있는 전 날짜**다(창 밖 날짜는 warm 이
+    영원히 보지 않는다). ``--rebuild-mismatched`` 는 대조 불일치로 '다른 기준'이 증명된 날짜를
+    확정 소스 스냅샷으로 덮어쓴다(파괴적 — ``--apply`` 와 함께일 때만).
     """
     import argparse
 
@@ -884,8 +1308,30 @@ def main(argv: list[str] | None = None) -> int:
         "--archive-db", default=None,
         help="로컬 봉 아카이브 SQLite 경로(기본 = orca/data/bars/kr.sqlite3, 읽기 전용 2차 소스)",
     )
+    p.add_argument(
+        "--cache-dir", default=None,
+        help="캐시 디렉터리 직접 지정(기본 = DATA_STATE_DIR 파생 — 복제본 리허설용)",
+    )
+    p.add_argument(
+        "--relineage", action="store_true",
+        help="계보 미상(v1) 날짜 재계보화 모드(기본 dry-run — 백필 warm 은 건너뛴다)",
+    )
+    p.add_argument(
+        "--apply", action="store_true",
+        help="--relineage 판정을 실제로 집행(없으면 리포트만)",
+    )
+    p.add_argument(
+        "--rebuild-mismatched", action="store_true",
+        help="--apply 와 함께 — 대조 불일치 날짜를 확정 소스로 재수집(덮어쓰기, 파괴적)",
+    )
     p.add_argument("--log-json", action="store_true")
     args = p.parse_args(argv)
+    if args.apply and not args.relineage:
+        log.error("--apply 는 --relineage 모드에서만 쓴다")
+        return 2
+    if args.rebuild_mismatched and not args.apply:
+        log.error("--rebuild-mismatched 는 --apply 와 함께여야 한다(파괴적 쓰기)")
+        return 2
 
     configure_logging(level="INFO", json_output=args.log_json)
     settings = load_env(args.env_file)
@@ -920,10 +1366,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     cache = MarketOhlcvCache(
-        market_ohlcv_cache_dir(settings.get("DATA_STATE_DIR", None) or None),
+        args.cache_dir
+        or market_ohlcv_cache_dir(settings.get("DATA_STATE_DIR", None) or None),
         submarkets,
         prefix=args.market,
     )
+    if args.relineage:
+        return _run_relineage(
+            cache,
+            apply=args.apply,
+            rebuild_mismatched=args.rebuild_mismatched,
+            throttle_s=args.throttle_ms / 1000.0,
+        )
     dates = calendar_dates(end, args.lookback_days)
     log.info(
         "market_ohlcv_backfill_start",
@@ -944,6 +1398,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = [
+    "BASIS_UPGRADE_INSUFFICIENT_OVERLAP",
+    "BASIS_UPGRADE_MISMATCH",
     "NON_TRADING_WEEKEND",
     "NON_TRADING_XKRX_HOLIDAY",
     "PRICE_BASIS_ADJUSTED",
@@ -955,8 +1411,10 @@ __all__ = [
     "SOURCE_LOCAL_ARCHIVE",
     "SOURCE_NON_TRADING_DAY",
     "SOURCE_UNKNOWN",
+    "BasisUpgradeVerdict",
     "CacheEnvelope",
     "MarketOhlcvCache",
+    "RelineageOutcome",
     "calendar_dates",
     "main",
 ]

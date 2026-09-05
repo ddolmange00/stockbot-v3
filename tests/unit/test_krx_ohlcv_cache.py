@@ -468,3 +468,411 @@ def test_series_with_two_known_bases_is_omitted(tmp_path):
     # 같은 기준만 담긴 구간은 그대로 살아 있다(과잉 omit 금지).
     assert len(cache.history_fetch("20260101", "20260103", "005930")) == 1
     assert cache.price_basis_counts(["20260102", "20260105"]) == {"raw": 1, "adjusted": 1}
+
+
+# --------------------------------------------------------------------------- #
+# W3-T1: 계보 자기잠금 해소 — unknown(미상) → 확정 기준 **대조 승격** · 거부 사유 각인 ·
+# 재계보화 CLI · 빈 파일 수리. 실측 근거 = 9/4 러너 로그 basis_conflict 784건/98날짜.
+# --------------------------------------------------------------------------- #
+
+def _v1_file(path, bars: dict[str, list[float]]) -> None:
+    """계보 없는 구 v1 파일(실제 잔존 포맷 그대로)."""
+    path.write_text(json.dumps({"version": 1, "bars": bars}), encoding="utf-8")
+
+
+def _wide_bars(count: int, *, base: float = 100.0) -> dict[str, list[float]]:
+    """대조 표본 하한(_BASIS_UPGRADE_MIN_OVERLAP)을 넘는 심볼 맵."""
+    return {
+        f"{index:06d}": [base + index, base + index + 1, base + index - 1, base + index, 1000.0]
+        for index in range(count)
+    }
+
+
+def _rows_from_bars(bars: dict[str, list[float]], *, turnover=None) -> dict:
+    return {
+        ticker: OhlcvSnapshotRow(
+            ticker=ticker,
+            open=values[0], high=values[1], low=values[2], close=values[3], volume=values[4],
+            market_cap_krw=values[3] * 1e6,
+            turnover_krw=float("nan") if turnover is None else turnover,
+        )
+        for ticker, values in bars.items()
+    }
+
+
+def test_unknown_basis_is_promoted_when_overlapping_bars_agree(tmp_path):
+    """미상(v1) 파일 + 확정 기준 write-through = **대조 후 승격**(계보 자기잠금 해소).
+
+    구 구현은 unknown 을 '다른 기준'으로 봐서 거부했고, 그 결과 계보를 채울 유일한 경로가 계보
+    없음을 이유로 영구 차단됐다(실측 784건/98날짜 · 실데이터 v2 1건).
+    """
+    from trade.observe.providers.krx_ohlcv_cache import (
+        PRICE_BASIS_RAW,
+        SOURCE_KRX_OPENAPI,
+    )
+
+    existing = _wide_bars(25)
+    _v1_file(tmp_path / "KR_20260410.json", existing)
+    incoming = dict(existing)
+    incoming["900001"] = [7.0, 7.0, 7.0, 7.0, 3.0]  # 기존에 없던 결손 심볼
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+
+    assert cache.store_snapshots(
+        "20260410",
+        _rows_from_bars(incoming, turnover=555.0),
+        source=SOURCE_KRX_OPENAPI,
+        price_basis=PRICE_BASIS_RAW,
+    )
+
+    env = cache.envelope("20260410")
+    assert env is not None
+    assert env.price_basis == PRICE_BASIS_RAW             # 계보 확정
+    assert env.source == f"UNKNOWN+{SOURCE_KRX_OPENAPI}"  # 기여자 둘 다 남는다
+    assert env.basis_upgrade_refusal is None
+    assert env.supplemented_symbols == 1
+    payload = json.loads((tmp_path / "KR_20260410.json").read_text(encoding="utf-8"))
+    assert payload["bars"]["000000"] == existing["000000"]         # 기존 봉은 덮지 않는다
+    assert payload["bars"]["900001"] == [7.0, 7.0, 7.0, 7.0, 3.0]  # 결손만 보충
+    # v1 은 official 자체가 없었다 — 승격과 함께 그 날짜 공식값이 처음 들어온다.
+    assert cache.official_values("20260410", "000000")[0] == 555.0
+
+
+def test_basis_upgrade_is_refused_and_stamped_when_bars_disagree(tmp_path):
+    """겹치는 봉이 어긋나면 승격하지 않고 **사유를 파일에 각인**한다(조용한 승격 금지).
+
+    실측 20260410: 구 KIS 스윕이 수정주가를 원주가 계약 파일에 써서 아카이브 원주가와 259종목이
+    분할 배수(0.1·50·80)만큼 어긋난다 — 라벨만 붙였으면 그 오염이 raw 로 세탁됐다.
+    """
+    from trade.observe.providers.krx_ohlcv_cache import (
+        PRICE_BASIS_RAW,
+        PRICE_BASIS_UNKNOWN,
+        SOURCE_KIS_SWEEP,
+    )
+
+    existing = _wide_bars(25)
+    existing["000003"] = [10.0, 10.0, 10.0, 10.0, 1000.0]  # 다른 기준(1/10)으로 쓰인 종목
+    _v1_file(tmp_path / "KR_20260410.json", existing)
+    incoming = _wide_bars(25)
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+
+    assert not cache.store_snapshots(
+        "20260410",
+        _rows_from_bars(incoming),
+        source=SOURCE_KIS_SWEEP,
+        price_basis=PRICE_BASIS_RAW,
+    )
+
+    env = cache.envelope("20260410")
+    assert env is not None
+    assert env.price_basis == PRICE_BASIS_UNKNOWN            # 미상 그대로(단정 금지)
+    assert env.basis_upgrade_refusal == "BASIS_UPGRADE_MISMATCH:1"
+    payload = json.loads((tmp_path / "KR_20260410.json").read_text(encoding="utf-8"))
+    assert payload["bars"]["000003"] == [10.0, 10.0, 10.0, 10.0, 1000.0]  # 봉 무변경
+    assert payload["source"] == "UNKNOWN"                    # 계보도 날조하지 않는다
+
+
+def test_basis_upgrade_is_refused_on_a_thin_comparison_sample(tmp_path):
+    """겹치는 심볼이 적으면 일치해도 승격하지 않는다(소표본으로 파일 전체 기준을 단정 금지)."""
+    from trade.observe.providers.krx_ohlcv_cache import (
+        PRICE_BASIS_RAW,
+        PRICE_BASIS_UNKNOWN,
+        SOURCE_KIS_SWEEP,
+    )
+
+    existing = _wide_bars(25)
+    _v1_file(tmp_path / "KR_20260410.json", existing)
+    incoming = {"000001": existing["000001"], "000002": existing["000002"]}
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+
+    assert not cache.store_snapshots(
+        "20260410",
+        _rows_from_bars(incoming),
+        source=SOURCE_KIS_SWEEP,
+        price_basis=PRICE_BASIS_RAW,
+    )
+
+    env = cache.envelope("20260410")
+    assert env is not None
+    assert env.price_basis == PRICE_BASIS_UNKNOWN
+    assert env.basis_upgrade_refusal == "BASIS_UPGRADE_INSUFFICIENT_OVERLAP:2"
+
+
+def test_two_confirmed_bases_still_refuse_each_other(tmp_path):
+    """확정↔확정 불일치는 승격 경로와 무관하게 계속 거부다(불변식 — 한 파일 두 기준 금지)."""
+    from trade.observe.providers.krx_ohlcv_cache import (
+        PRICE_BASIS_ADJUSTED,
+        PRICE_BASIS_RAW,
+        SOURCE_KIS_SWEEP,
+    )
+
+    bars = _wide_bars(25)
+    (tmp_path / "KR_20260410.json").write_text(
+        json.dumps({
+            "version": 2, "source": "KRX_OPENAPI", "price_basis": PRICE_BASIS_ADJUSTED,
+            "symbol_count": len(bars), "bars": bars,
+        }),
+        encoding="utf-8",
+    )
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+
+    assert not cache.store_snapshots(
+        "20260410",
+        _rows_from_bars(dict(bars, **{"900001": [7.0, 7.0, 7.0, 7.0, 3.0]})),
+        source=SOURCE_KIS_SWEEP,
+        price_basis=PRICE_BASIS_RAW,
+    )
+
+    env = cache.envelope("20260410")
+    assert env is not None
+    assert env.price_basis == PRICE_BASIS_ADJUSTED
+    assert env.basis_upgrade_refusal is None  # 승격 판정 자체를 하지 않았다
+    payload = json.loads((tmp_path / "KR_20260410.json").read_text(encoding="utf-8"))
+    assert "900001" not in payload["bars"]  # 보충도 없다
+
+
+def test_confirmed_basis_is_never_downgraded_by_an_unknown_writer(tmp_path):
+    """확정 기준 파일에 계보 미상 writer(주입 소스 등)가 오면 거부한다 — 강등 금지."""
+    from trade.observe.providers.krx_ohlcv_cache import (
+        PRICE_BASIS_RAW,
+        PRICE_BASIS_UNKNOWN,
+        SOURCE_INJECTED,
+    )
+
+    bars = _wide_bars(25)
+    (tmp_path / "KR_20260410.json").write_text(
+        json.dumps({
+            "version": 2, "source": "KRX_OPENAPI", "price_basis": PRICE_BASIS_RAW,
+            "symbol_count": len(bars), "bars": bars,
+        }),
+        encoding="utf-8",
+    )
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+
+    assert not cache.store_snapshots(
+        "20260410",
+        _rows_from_bars(dict(bars, **{"900001": [7.0, 7.0, 7.0, 7.0, 3.0]})),
+        source=SOURCE_INJECTED,
+        price_basis=PRICE_BASIS_UNKNOWN,
+    )
+
+    env = cache.envelope("20260410")
+    assert env is not None and env.price_basis == PRICE_BASIS_RAW
+
+
+def test_same_basis_supplement_is_unchanged_by_the_upgrade_path(tmp_path):
+    """같은 확정 기준끼리는 기존대로 결손 심볼만 보충한다(승격 분기 무간섭)."""
+    from trade.observe.providers.krx_ohlcv_cache import PRICE_BASIS_RAW, SOURCE_KIS_SWEEP
+
+    bars = _wide_bars(25)
+    (tmp_path / "KR_20260410.json").write_text(
+        json.dumps({
+            "version": 2, "source": "KRX_OPENAPI", "price_basis": PRICE_BASIS_RAW,
+            "symbol_count": len(bars), "bars": bars,
+        }),
+        encoding="utf-8",
+    )
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch({}))
+
+    assert cache.store_snapshots(
+        "20260410",
+        _rows_from_bars({"900001": [7.0, 7.0, 7.0, 7.0, 3.0]}),
+        source=SOURCE_KIS_SWEEP,
+        price_basis=PRICE_BASIS_RAW,
+    )
+
+    payload = json.loads((tmp_path / "KR_20260410.json").read_text(encoding="utf-8"))
+    assert payload["source"] == "KRX_OPENAPI+KIS_SWEEP"
+    assert payload["supplemented_symbols"] == 1
+    assert len(payload["bars"]) == 26
+
+
+# --------------------------------------------------------------------------- #
+# 재계보화(relineage) — dry-run 리포트 · 집행 · 창 밖 날짜 · 예산
+# --------------------------------------------------------------------------- #
+
+def _patch_confirmed_source(monkeypatch, snapshots: dict, *, source="KRX_OPENAPI"):
+    """확정 계보 소스를 무네트워크로 흉내낸다(캘린더 단락 포함 — 실 함수와 같은 계약)."""
+    from trade.observe.providers import krx_ohlcv, krx_ohlcv_cache
+    from trade.observe.providers.krx_ohlcv import DailySnapshot
+
+    calls: list[tuple[str, str]] = []
+
+    def fake(date: str, market: str = "KOSPI", fetch_fn=None):
+        calls.append((date, market))
+        if krx_ohlcv.is_confirmed_non_trading_day(date):
+            return DailySnapshot({}, "NON_TRADING_DAY")
+        rows = snapshots.get(date)
+        if rows is None:
+            raise RuntimeError(f"SOURCE_STALE: no snapshot for {date}")
+        return DailySnapshot(rows, source)
+
+    monkeypatch.setattr(krx_ohlcv_cache, "fetch_ohlcv_by_ticker_with_source", fake)
+    return calls
+
+
+def test_relineage_dry_run_reports_without_writing(tmp_path, monkeypatch):
+    """dry-run 은 판정만 낸다 — 디스크 바이트가 변하지 않는다(실 데이터 리허설의 전제)."""
+    from trade.observe.providers.krx_ohlcv_cache import (
+        RELINEAGE_PROMOTABLE,
+        RELINEAGE_REFUSED,
+        RELINEAGE_SEALABLE,
+    )
+
+    agree = _wide_bars(25)
+    disagree = dict(agree, **{"000003": [10.0, 10.0, 10.0, 10.0, 1000.0]})
+    _v1_file(tmp_path / "KR_20260408.json", agree)
+    _v1_file(tmp_path / "KR_20260410.json", disagree)
+    _v1_file(tmp_path / "KR_20260411.json", {})  # 토요일 · 근거 있는 빈 파일
+    before = {p.name: p.read_bytes() for p in tmp_path.glob("KR_*.json")}
+    _patch_confirmed_source(
+        monkeypatch,
+        {"20260408": _rows_from_bars(agree), "20260410": _rows_from_bars(agree)},
+    )
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"])
+
+    verdicts = {o.date: o for o in cache.relineage()}
+
+    assert verdicts["20260408"].verdict == RELINEAGE_PROMOTABLE
+    assert verdicts["20260410"].verdict == RELINEAGE_REFUSED
+    assert verdicts["20260410"].reason == "BASIS_UPGRADE_MISMATCH:1"
+    assert verdicts["20260411"].verdict == RELINEAGE_SEALABLE
+    assert {p.name: p.read_bytes() for p in tmp_path.glob("KR_*.json")} == before
+
+
+def test_relineage_apply_promotes_seals_and_leaves_unconfirmed_refetchable(
+    tmp_path, monkeypatch
+):
+    """집행은 승격·봉인만 하고, 근거 없는 빈 파일은 봉인하지 않는다(모름을 휴장으로 승격 금지)."""
+    from trade.observe.providers.krx_ohlcv_cache import (
+        NON_TRADING_WEEKEND,
+        PRICE_BASIS_RAW,
+        PRICE_BASIS_UNKNOWN,
+        RELINEAGE_EMPTY_UNCONFIRMED,
+        RELINEAGE_PROMOTED,
+        RELINEAGE_REFUSED,
+        RELINEAGE_SEALED,
+    )
+
+    agree = _wide_bars(25)
+    disagree = dict(agree, **{"000003": [10.0, 10.0, 10.0, 10.0, 1000.0]})
+    _v1_file(tmp_path / "KR_20260408.json", agree)
+    _v1_file(tmp_path / "KR_20260410.json", disagree)
+    _v1_file(tmp_path / "KR_20260411.json", {})   # 토요일 = 캘린더 근거 있음
+    _v1_file(tmp_path / "KR_20260603.json", {})   # 평일 · 근거 없음(실측 잔존 사고)
+    _patch_confirmed_source(
+        monkeypatch,
+        {"20260408": _rows_from_bars(agree), "20260410": _rows_from_bars(agree)},
+    )
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"])
+
+    verdicts = {o.date: o for o in cache.relineage(apply=True)}
+
+    assert verdicts["20260408"].verdict == RELINEAGE_PROMOTED
+    assert verdicts["20260410"].verdict == RELINEAGE_REFUSED
+    assert verdicts["20260411"].verdict == RELINEAGE_SEALED
+    assert verdicts["20260603"].verdict == RELINEAGE_EMPTY_UNCONFIRMED
+    fresh = MarketOhlcvCache(tmp_path, ["KOSPI"])
+    assert fresh.envelope("20260408").price_basis == PRICE_BASIS_RAW
+    assert fresh.envelope("20260410").price_basis == PRICE_BASIS_UNKNOWN
+    assert fresh.envelope("20260410").basis_upgrade_refusal == "BASIS_UPGRADE_MISMATCH:1"
+    assert fresh.envelope("20260411").non_trading_reason == NON_TRADING_WEEKEND
+    assert fresh._needs_fetch("20260411") is False   # 봉인된 휴일은 재fetch 대상이 아니다
+    assert fresh._needs_fetch("20260603") is True    # 근거 없는 빈 파일은 계속 재fetch 대상
+
+
+def test_relineage_rebuild_replaces_a_proven_mismatched_date(tmp_path, monkeypatch):
+    """rebuild_mismatched 는 '다른 기준'이 증명된 날짜만 확정 소스로 갈아끼운다."""
+    from trade.observe.providers.krx_ohlcv_cache import PRICE_BASIS_RAW, RELINEAGE_REBUILT
+
+    agree = _wide_bars(25)
+    disagree = dict(agree, **{"000003": [10.0, 10.0, 10.0, 10.0, 1000.0]})
+    _v1_file(tmp_path / "KR_20260410.json", disagree)
+    _patch_confirmed_source(monkeypatch, {"20260410": _rows_from_bars(agree)})
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"])
+
+    outcomes = cache.relineage(apply=True, rebuild_mismatched=True)
+
+    assert [o.verdict for o in outcomes] == [RELINEAGE_REBUILT]
+    fresh = MarketOhlcvCache(tmp_path, ["KOSPI"])
+    env = fresh.envelope("20260410")
+    assert env is not None and env.price_basis == PRICE_BASIS_RAW
+    payload = json.loads((tmp_path / "KR_20260410.json").read_text(encoding="utf-8"))
+    assert payload["bars"]["000003"] == agree["000003"]  # 오염 봉이 확정 소스 값으로 교체
+
+
+def test_relineage_covers_dates_outside_the_warm_window(tmp_path, monkeypatch):
+    """재계보화 대상은 캘린더 창이 아니라 **디스크의 전 날짜**다.
+
+    실측: 2024-12 주말 5건이 620일 창 밖이라 warm 이 영원히 보지 않아 v1 빈 파일로 남아 있었다.
+    """
+    from trade.observe.providers.krx_ohlcv_cache import NON_TRADING_WEEKEND
+
+    for date in ("20241207", "20241208", "20241214", "20241215", "20241221"):
+        _v1_file(tmp_path / f"KR_{date}.json", {})
+    _patch_confirmed_source(monkeypatch, {})
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"])
+
+    outcomes = cache.relineage(apply=True)
+
+    assert len(outcomes) == 5
+    fresh = MarketOhlcvCache(tmp_path, ["KOSPI"])
+    for outcome in outcomes:
+        env = fresh.envelope(outcome.date)
+        assert env is not None and env.non_trading_reason == NON_TRADING_WEEKEND
+        assert fresh._needs_fetch(outcome.date) is False
+
+
+def test_confirmed_holiday_sealing_does_not_consume_the_fetch_budget(tmp_path, monkeypatch):
+    """캘린더 확정 휴장일 봉인(네트워크 0)이 max_fetch 예산을 먹지 않는다.
+
+    구 구현에서는 그런 날짜가 예산을 차지해 실제로 받아야 할 거래일이 밀렸다(9/4 실측: 영구
+    실패하는 2날짜가 매 스캔 5칸 중 2칸을 소모).
+    """
+    rows = _rows_from_bars({"005930": [100.0, 101.0, 99.0, 100.0, 5.0]})
+    calls = _patch_confirmed_source(monkeypatch, {"20260106": rows, "20260107": rows})
+    cache = MarketOhlcvCache(tmp_path, ["KOSPI"])
+
+    # 20260101 = 신정(휴장 확정) · 20260103 = 토요일 · 나머지는 개장일
+    fetched = cache.warm(["20260101", "20260103", "20260106", "20260107"], max_fetch=1)
+
+    assert fetched == 3  # 휴장 2건 봉인 + 최신 개장일 1건
+    assert ("20260106", "KOSPI") not in calls          # 예산은 최신 결측 1건에만 쓴다
+    assert ("20260107", "KOSPI") in calls
+    assert cache.envelope("20260101").sealed_non_trading
+    assert cache.envelope("20260103").sealed_non_trading
+
+
+def test_relineage_cli_dry_run_reports_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    """CLI(--relineage) 진입점이 같은 판정을 내고 dry-run 에서는 아무것도 쓰지 않는다."""
+    from trade.observe.providers.krx_ohlcv_cache import main
+
+    agree = _wide_bars(25)
+    cache_dir = tmp_path / "market_ohlcv_history"
+    cache_dir.mkdir()
+    _v1_file(cache_dir / "KR_20260408.json", agree)
+    before = (cache_dir / "KR_20260408.json").read_bytes()
+    env_file = tmp_path / "probe.env"
+    env_file.write_text(f"DATA_STATE_DIR={tmp_path}\n", encoding="utf-8")
+    _patch_confirmed_source(monkeypatch, {"20260408": _rows_from_bars(agree)})
+
+    code = main([
+        "--env-file", str(env_file), "--cache-dir", str(cache_dir),
+        "--relineage", "--throttle-ms", "0",
+    ])
+
+    assert code == 0
+    assert "PROMOTABLE" in capsys.readouterr().out
+    assert (cache_dir / "KR_20260408.json").read_bytes() == before
+
+
+def test_relineage_cli_rejects_destructive_flags_without_apply(tmp_path):
+    """--rebuild-mismatched 는 --apply 없이 동작하지 않는다(파괴적 쓰기 오발 방지)."""
+    from trade.observe.providers.krx_ohlcv_cache import main
+
+    env_file = tmp_path / "probe.env"
+    env_file.write_text(f"DATA_STATE_DIR={tmp_path}\n", encoding="utf-8")
+
+    assert main([
+        "--env-file", str(env_file), "--relineage", "--rebuild-mismatched",
+    ]) == 2
+    assert main(["--env-file", str(env_file), "--apply"]) == 2

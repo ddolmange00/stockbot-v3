@@ -243,6 +243,8 @@ def test_sweep_write_through_is_market_cache_compatible(tmp_path: Path) -> None:
         # 파일에 남는다.
         "turnover_source": "unavailable",
         "supplemented_symbols": 0,
+        # 계보 승격이 거부된 적이 없으면 None(W3-T1 — 거부 사유는 로그가 아니라 파일에 남는다).
+        "basis_upgrade_refusal": None,
         "official": {"000660": [None, 250000000000.0], "005930": [None, 250000000000.0]},
         "bars": {
             "000660": [101.0, 106.0, 99.0, 103.0, 1000000.0],
