@@ -2005,6 +2005,12 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   uncertain = deny sink 락 중첩·CORE 동기 폴 예산·`entry_size_mult` 미전달·crash-tail 영구 정지 무알림(U4). **수리 코더 착수**(A1 file_lock
   +scenario_queue diff 제안·A2 정직화+dedup·A3 계약 현행화+stage 필터·A5 seam·U4 알림·R4 톨러런스). 감사자의 "러너 미가동" 관측은
   오류(pythonw 35108 ALIVE·heartbeat 10s — `/api/ops` 실측).
+- [x] **W4-P1 완료(3820f771)** — EDGAR FTS 8-K 사건유형 색인(SEC 정책 원문 "10 requests/second·declare your user agent" 인용 → 기본 ON·
+  기존 10 req/s 파일락·PIT = `sec_submissions` 수리시각 exact 또는 제출일 22:00 ET 상한 basis 동봉·look-ahead 락) · SPDR 섹터 ETF
+  holdings(robots 허용·약관 미확인 → 기본 OFF; XLK 74종목 vs NASDAQ 라벨 **불일치 17/73 = 23.3%** 실측 — 분류 체계 차이 가능, 잣대
+  owner) · AAII 설문(13:27 robots 허용 → 21:40 Imperva 403 봇 벽 = 기본 OFF·우회 0). 가중 0·소비자 무배선 락·diff 제안 3건(us_scan S05
+  provenance·섹터 SSOT 교체·사실시트 소축). owner = SPDR/AAII 약관 확인·섹터 잣대. ⚠️ 전수 pytest 는 W2-4 WIP(`strategy_spec`
+  invalidation non-empty) 로 일시 collection error — 코더 진행 중.
 - [ ] **W10-A/B 소비자 배선 묶음(진행 중, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
   배지·scorecardSkill·CORE 필드·observed_trading_date 라벨·/api/ops watchdog·KR 캘린더 카드·VIX 소축) · B = 워커 슬롯(market_direction_
   forward·bar_integrity census/D+5)·스캔 경로(scan_orchestrator breadth·us_scan/writer market_context·us_scan_runner 원장 주입).
