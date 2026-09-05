@@ -437,3 +437,57 @@ def test_computation_ssot_is_the_kernel_not_an_injected_seam():
         "20260904", apply_env_overrides=False,
     )._params
     assert default_params == kernel.ResidualMomentumParams()
+
+
+# --------------------------------------------------------------------------- #
+# S11-g: 조정기준 봉합면 컷(원장 날짜 파일 stitching → 분할 배수 점프)
+# --------------------------------------------------------------------------- #
+def test_a_split_sized_jump_omits_that_symbol_with_a_stated_reason():
+    """분할 배수 점프가 남은 심볼은 창을 통째로 버린다 — 잔차는 일별 수익의 누적이라
+    하루가 12개월 합을 뒤집는다. 다른 심볼의 판정은 그대로다(격리)."""
+    dates = _dates(_NEED + 40)
+    panel = dict(_panel_for(dates, n_symbols=24, seed=0.0004))
+    clean = ufp.UsFactorMomentumProvider(
+        max(dates), residual_params=_PARAMS, bars_by_symbol=panel,
+        history_calendar_days=len(dates) + 10,
+        benchmark_fetch=lambda: ("S&P500(SPY)", _fake_market(dates)),
+        apply_env_overrides=False,
+    )
+    clean_counts = clean.counts()
+
+    victim = "SYM000"
+    rows = list(panel[victim])
+    half = len(rows) // 2
+    # 2:1 분할이 봉합면에 남은 모습(log 0.69 >= 컷 0.4).
+    panel[victim] = tuple(
+        r if index < half else DailyBar(
+            date=r.date, open=r.open / 2, high=r.high / 2, low=r.low / 2,
+            close=r.close / 2, volume=r.volume,
+        )
+        for index, r in enumerate(rows)
+    )
+    dirty = ufp.UsFactorMomentumProvider(
+        max(dates), residual_params=_PARAMS, bars_by_symbol=panel,
+        history_calendar_days=len(dates) + 10,
+        benchmark_fetch=lambda: ("S&P500(SPY)", _fake_market(dates)),
+        apply_env_overrides=False,
+    )
+    counts = dirty.counts()
+    assert counts["corporate_action_dropped"] == 1
+    assert counts["rated"] == clean_counts["rated"] - 1
+    assert dirty.get_residual_momentum(victim) is None
+    assert dirty.tags(victim) == ()
+    evidence = dirty.source_evidence()
+    assert "adjusted-basis jump" in (evidence.blank_reason or "")
+    assert f"cadrop1@{ufp.CORPORATE_ACTION_LOG_RETURN_LIMIT}" in (evidence.revision or "")
+
+
+def test_the_jump_guard_is_the_us_ssot_not_a_local_copy():
+    """임계·판정을 이 모듈이 다시 짜지 않는다(사본 = 이원화)."""
+    from us_trade.strategy import us_core_screen
+
+    assert ufp.has_corporate_action_jump is us_core_screen.has_corporate_action_jump
+    assert (
+        ufp.CORPORATE_ACTION_LOG_RETURN_LIMIT
+        is us_core_screen.CORPORATE_ACTION_LOG_RETURN_LIMIT
+    )

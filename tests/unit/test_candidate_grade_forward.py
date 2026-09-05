@@ -565,3 +565,168 @@ class TestPersistence:
         path.write_text(json.dumps({"schema": "something_else.v1"}), encoding="utf-8")
         assert gf.read_grade_forward_report(path) is None
         assert gf.read_grade_forward_report(tmp_path / "missing.json") is None
+
+
+# --------------------------------------------------------------------------- #
+# S11-g: engine_votes 혼합 타입 · 시장 축(US)
+# --------------------------------------------------------------------------- #
+US_CALENDAR = [f"202606{day:02d}" for day in range(1, 31)]
+
+
+def _us_file(
+    rows: list[dict],
+    *,
+    trading_date: str = "2026-06-02",
+    created_at: str = "2026-06-02T12:00:00+00:00",
+) -> dict:
+    """US 후보 파일 원문 — 계약 파서를 그대로 통과한다(테스트 전용 우회 없음)."""
+    document = _file(rows, trading_date=trading_date, created_at=created_at)
+    document["market"] = "US"
+    return document
+
+
+class TestMixedEngineVotes:
+    """``engine_votes`` 에 provenance dict 가 섞여도 정산은 죽지 않고, dict 는 태그가 아니다."""
+
+    def test_dict_votes_do_not_crash_and_are_not_counted_as_tags(self):
+        row = _candidate(
+            "AAPL", 1, grade="B",
+            votes=(gf.TAG_COUNTER_TREND_LEADER,),
+        )
+        row["engine_votes"] = [
+            {"engine": "US_RESIDUAL_MOMENTUM", "family": "residual_momentum", "pctile": 91.0},
+            gf.TAG_COUNTER_TREND_LEADER,
+        ]
+        document = parse_candidate_file(_us_file([row]))
+        rows, dropped = gf.graded_rows(document)     # 구 코드: TypeError(unhashable dict)
+        assert dropped == {}
+        assert rows[0].tags == frozenset({gf.TAG_COUNTER_TREND_LEADER})
+
+    def test_tag_counts_see_the_string_tag_inside_a_mixed_vote_list(self):
+        row = _candidate("AAPL", 1, grade="B")
+        row["engine_votes"] = [
+            {"engine": "US_SECTOR_RS", "pctile": 50.0},
+            gf.TAG_COUNTER_TREND_LEADER,
+        ]
+        evaluation = gf.evaluate_scan_file(
+            parse_candidate_file(_us_file([row])),
+            source_file="US_CLOSE_2026-06-02.json",
+            calendar=US_CALENDAR,
+            price_lookup=_Prices({}).lookup,
+        )
+        assert evaluation.tag_counts[gf.TAG_COUNTER_TREND_LEADER] == 1
+
+
+class TestMarketSessionOpen:
+    """진입 시가일은 **그 시장의 개장시각**으로 고른다(KR 규약을 미장에 쓰지 않는다)."""
+
+    def test_us_premarket_decision_enters_the_same_session_open(self):
+        # 2026-06-02 12:00Z = 08:00 ET(개장 전) → 그날 09:30 ET 시가로 진입 가능.
+        document = parse_candidate_file(_us_file([_candidate("AAPL", 1, grade="A")]))
+        evaluation = gf.evaluate_scan_file(
+            document,
+            source_file="US_CLOSE_2026-06-02.json",
+            calendar=US_CALENDAR,
+            price_lookup=_Prices({}).lookup,
+        )
+        assert evaluation.entry_open_date == "20260602"
+        # 같은 시각을 KR 규약(09:00 KST = 2026-06-02 00:00Z)으로 재면 그날 개장이 이미 지나
+        # 다음 거래일이 된다 — 두 시장을 한 규약으로 재면 진입가가 통째로 바뀐다는 증명.
+        kr_open, kr_tz = gf.MARKET_SESSION_OPEN["KR"]
+        assert gf.first_open_after(
+            document.created_at_utc, US_CALENDAR, session_open=kr_open, tz=kr_tz,
+        ) == "20260603"
+
+    def test_us_decision_after_the_open_rolls_to_the_next_session(self):
+        # 2026-06-02 14:00Z = 10:00 ET(개장 후) → 그날 시가는 이미 지나갔다.
+        document = parse_candidate_file(
+            _us_file([_candidate("AAPL", 1, grade="A")], created_at="2026-06-02T14:00:00+00:00")
+        )
+        evaluation = gf.evaluate_scan_file(
+            document,
+            source_file="US_CLOSE_2026-06-02.json",
+            calendar=US_CALENDAR,
+            price_lookup=_Prices({}).lookup,
+        )
+        assert evaluation.entry_open_date == "20260603"
+
+    def test_an_unknown_market_fails_loud_instead_of_borrowing_a_calendar(self):
+        document = parse_candidate_file(_file([_candidate("000001", 1, grade="A")]))
+        object.__setattr__(document, "market", "XX")
+        with pytest.raises(gf.CandidateGradeForwardError):
+            gf.evaluate_scan_file(
+                document,
+                source_file="XX.json",
+                calendar=CALENDAR,
+                price_lookup=_Prices({}).lookup,
+            )
+
+
+class TestMarketSweep:
+    """운영 슬롯 1회가 KR 과 US 를 각자의 원장·캘린더로 정산한다(시장당 리포트 1개)."""
+
+    def _write(self, root, document: dict, name: str) -> None:
+        candidates = root / "candidates"
+        candidates.mkdir(parents=True, exist_ok=True)
+        (candidates / name).write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+    def test_us_candidates_are_settled_into_the_us_learning_ledger(self, tmp_path, monkeypatch):
+        contract = GradeMeasurementContract(horizon_days=3)
+        kr_observe = tmp_path / "data" / "observe"
+        us_observe = tmp_path / "data" / "us" / "observe"
+        self._write(
+            kr_observe, _file([_candidate("000001", 1, grade="A", contract=contract)]),
+            "KR_CLOSE_2026-06-02.json",
+        )
+        self._write(
+            us_observe, _us_file([_candidate("AAPL", 1, grade="B", contract=contract)]),
+            "US_CLOSE_2026-06-02.json",
+        )
+        caches = {
+            "KR": _Cache(CALENDAR, _Prices(_flat_table({"000001": 0.02}, CALENDAR))),
+            "US": _Cache(US_CALENDAR, _Prices(_flat_table({"AAPL": 0.03}, US_CALENDAR))),
+        }
+        seen: list[tuple[str, object]] = []
+
+        def fake_cache(market, state_dir):
+            seen.append((market, state_dir))
+            return caches[market]
+
+        monkeypatch.setattr(gf, "_price_cache", fake_cache)
+        rebuild = gf.settle_candidate_grade_forward(
+            generated_at_utc="2026-07-01T00:00:00+00:00",
+            state_dir=tmp_path / "data" / "state",
+            observe_dir=kr_observe,
+            learning_dir=tmp_path / "data" / "learning",
+        )
+        assert [market for market, _dir in seen] == ["KR", "US"]
+        # US 루트는 KR 루트 **옆**에서 파생된다(워커 규약과 같은 파생).
+        assert seen[1][1] == tmp_path / "data" / "us" / "state"
+        assert rebuild.report.market == "KR"
+        assert rebuild.other_markets and rebuild.other_markets[0].report.market == "US"
+        us = rebuild.other_markets[0]
+        assert us.path == candidate_grade_forward_path(tmp_path / "data" / "us" / "learning")
+        assert us.report.price_source == gf.US_PRICE_SOURCE
+        assert us.report.evaluations[0].graded_count == 1
+        assert us.measured_horizons >= 1
+        saved = gf.read_grade_forward_report(us.path)
+        assert saved is not None and saved["market"] == "US"
+
+    def test_missing_us_root_is_a_stated_skip_not_a_fake_empty_report(self, tmp_path, monkeypatch):
+        kr_observe = tmp_path / "data" / "observe"
+        self._write(kr_observe, _file([_candidate("000001", 1)]), "KR_CLOSE_2026-06-02.json")
+        monkeypatch.setattr(
+            gf, "_price_cache",
+            lambda market, state_dir: _Cache(CALENDAR, _Prices({})),
+        )
+        rebuild = gf.settle_candidate_grade_forward(
+            generated_at_utc="2026-07-01T00:00:00+00:00",
+            state_dir=tmp_path / "data" / "state",
+            observe_dir=kr_observe,
+            learning_dir=tmp_path / "data" / "learning",
+        )
+        assert rebuild.other_markets == ()
+        assert rebuild.skipped_markets and rebuild.skipped_markets[0][0] == "US"
+        assert not candidate_grade_forward_path(
+            tmp_path / "data" / "us" / "learning"
+        ).exists()

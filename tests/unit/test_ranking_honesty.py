@@ -1151,20 +1151,21 @@ def test_momentum_family_sector_pctile_passthrough():
 # --------------------------------------------------------------------------- #
 # 5. 후보 결정론 등급 A/B/C (DK-18 S7(b)) — 표시·측정 전용, 랭킹 무영향
 # --------------------------------------------------------------------------- #
+import trade.shared.quant.candidate_grade as kernel_grade  # noqa: E402
 import trade.strategy.ranking.candidate_ranker as cr  # noqa: E402
 from trade.shared.contracts.candidate_schema import (  # noqa: E402
     GRADE_BASIS_UNMEASURED_PRIOR,
     CandidateGrade,
     GradeMeasurementContract,
 )
-from trade.strategy.ranking.candidate_ranker import (  # noqa: E402
+from trade.shared.quant.candidate_grade import (  # noqa: E402
     GRADE_AXES,
     GRADE_AXIS_CANDIDATE_TYPES,
     GRADE_AXIS_LEADERSHIP,
     GRADE_AXIS_SCREENER_HIT,
     GRADE_AXIS_SUPPORT_CONFLUENCE,
-    compute_candidate_grade,
 )
+from trade.strategy.ranking.candidate_ranker import compute_candidate_grade  # noqa: E402
 from trade.strategy.ranking.screeners import SCREENER_SEPA_STAGE2  # noqa: E402
 from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER  # noqa: E402
 
@@ -1241,10 +1242,10 @@ def test_grade_cutoffs_are_env_tunable_and_cannot_invert(monkeypatch):
     assert g.grade == "A"                       # 컷 완화 → 2축이 A
     monkeypatch.setenv("CANDIDATE_GRADE_A_MIN_AXES", "3")
     monkeypatch.setenv("CANDIDATE_GRADE_B_MIN_AXES", "9")   # B 컷 > A 컷 = 등급 역전 시도
-    assert cr._grade_cutoffs() == (3, 3)        # 구조적으로 봉쇄
+    assert kernel_grade.grade_cutoffs() == (3, 3)        # 구조적으로 봉쇄
     for bad in ("0", "-1", "x", ""):
         monkeypatch.setenv("CANDIDATE_GRADE_A_MIN_AXES", bad)
-        assert cr._grade_cutoffs()[0] == 3      # 무효 → prior
+        assert kernel_grade.grade_cutoffs()[0] == 3      # 무효 → prior
 
 
 def test_measurement_contract_is_frozen_into_the_candidate():

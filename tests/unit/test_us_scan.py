@@ -113,6 +113,13 @@ def _bulk(bars_by_symbol: dict, *, empty=(), failed_batches=0, requested=None) -
     )
 
 
+def _benchmark(n: int = 300):
+    """결정론 SPY 대용 시계열 seam — 실 디스크 캐시(``data/state/us_spy_index_history.json``)를
+    읽지 않게 해 이 모듈을 hermetic 하게 유지한다(S11-g 잔차 모멘텀 축 배선)."""
+    closes = {d: 400.0 * (1.0005 ** i) for i, d in enumerate(_trading_dates(n))}
+    return lambda: ("SPY", closes)
+
+
 def _run(universe, bulk, config=None, output_dir=None, load_sectors=None):
     return run_us_scan(
         config or _config(),
@@ -122,6 +129,7 @@ def _run(universe, bulk, config=None, output_dir=None, load_sectors=None):
         fetch_bars=lambda _syms: bulk,
         load_sectors=load_sectors,
         calendar=_CAL,
+        load_benchmark=_benchmark(),
     )
 
 
@@ -193,6 +201,7 @@ class TestRunUsScanE2E:
             fetch_bars=lambda _symbols: bulk,
             load_intraday=load_intraday,
             calendar=_CAL,
+            load_benchmark=_benchmark(),
         )
 
         assert len(seen) == 1 and seen[0].symbol == "LIVE"
@@ -226,6 +235,7 @@ class TestRunUsScanE2E:
             fetch_bars=lambda _symbols: _bulk({"MOMO": _uptrend()}),
             load_intraday=lambda _requests: (_ for _ in ()).throw(RuntimeError("offline")),
             calendar=_CAL,
+            load_benchmark=_benchmark(),
         )
         assert summary.written == 1
         assert summary.drop_reasons["intraday_provider_unavailable"] == 1
@@ -298,6 +308,7 @@ class TestRunUsScanE2E:
             load_universe=lambda: _universe(("MOMO", "NASDAQ", False)),
             fetch_bars=lambda _symbols: _bulk({"MOMO": _uptrend()}),
             calendar=_CAL,
+            load_benchmark=_benchmark(),
         )
         assert summary.trading_date == "2026-07-10"
         assert (tmp_path / "US_CLOSE_2026-07-10.json").exists()
@@ -624,7 +635,10 @@ class TestScanRunEvidence:
         )
         yf = summary.scan_run_evidence.providers[0]
         assert yf.health.value == "LIVE" and yf.coverage == 1.0 and yf.blank_reason is None
-        assert len(summary.scan_run_evidence.providers) == 1  # sector 미주입 = 미주장
+        # sector 미주입 = 미주장. 역행 강도 축(S11-g)은 **항상** 영수증을 남긴다 — 축이 죽어도
+        # "오늘 리더가 없었다"와 "못 쟀다"가 구분돼야 하기 때문이다(여기선 이력 부족 = EMPTY).
+        sources = [p.source for p in summary.scan_run_evidence.providers]
+        assert sources == ["yfinance", "us_factor_momentum"]
 
     def test_sector_provider_health_is_live_or_broken_not_silent(self, tmp_path):
         rows = [(f"S{i}", "NASDAQ", False) for i in range(9)]
@@ -715,6 +729,7 @@ class TestHistoryWriteThrough:
             load_universe=lambda: _universe(("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False)),
             fetch_bars=lambda _syms: _bulk({"MOMO": _uptrend(), "FLAT": _flat()}),
             calendar=_CAL, history_store=store,
+            load_benchmark=_benchmark(),
         )
         assert summary.written == 1                    # 후보 산출은 그대로
         assert summary.history_counts["dates_written"] == 300
@@ -734,6 +749,7 @@ class TestHistoryWriteThrough:
             "fetch_bars": lambda _syms: _bulk({"MOMO": _uptrend()}),
             "calendar": _CAL,
             "history_store": store,
+            "load_benchmark": _benchmark(),
         }
         run_us_scan(_config(), **run_kwargs)
         again = run_us_scan(_config(), **run_kwargs)
@@ -756,6 +772,7 @@ class TestHistoryWriteThrough:
             load_universe=lambda: universe,
             fetch_bars=lambda _syms: _bulk({"BRK-A": _uptrend()}),
             calendar=_CAL, history_store=store,
+            load_benchmark=_benchmark(),
         )
         assert len(store.close_series(["BRK.A"])["BRK.A"]) == 300
         assert store.close_series(["BRK-A"])["BRK-A"] == ()
@@ -770,6 +787,7 @@ class TestHistoryWriteThrough:
             load_universe=lambda: _universe(("MOMO", "NASDAQ", False)),
             fetch_bars=lambda _syms: _bulk({"MOMO": _uptrend()}),
             calendar=_CAL, history_store=_Broken(),
+            load_benchmark=_benchmark(),
         )
         assert summary.written == 1
         assert (tmp_path / "US_CLOSE_2026-07-10.json").exists()
@@ -803,6 +821,7 @@ class TestHistoryWriteThrough:
             load_universe=lambda: universe,
             fetch_bars=lambda _syms: bulk,
             calendar=_CAL, history_store=store,
+            load_benchmark=_benchmark(),
         )
 
         assert summary.drop_reasons.get("yf_failed_batches", 0) == 0   # 구 트리거는 침묵
@@ -824,6 +843,7 @@ class TestHistoryWriteThrough:
             load_universe=lambda: universe,
             fetch_bars=lambda _syms: _bulk({"MOMO": _uptrend(), "FLAT": _flat()}),
             calendar=_CAL, history_store=store,
+            load_benchmark=_benchmark(),
         )
         assert summary.history_counts["dates_written"] == 300
         assert summary.history_counts["dates_deferred"] == 0
@@ -837,6 +857,7 @@ class TestHistoryWriteThrough:
             load_universe=lambda: _universe(("S1", "NASDAQ", False)),
             fetch_bars=lambda _syms: _bulk({"S1": stale}),
             calendar=_CAL, history_store=store,
+            load_benchmark=_benchmark(),
         )
         assert summary.drop_reasons["no_quality_bars_abort"] == 1
         assert summary.history_counts == {}
@@ -1002,6 +1023,7 @@ class TestIntradayShortlistSelection:
             fetch_bars=lambda _symbols: bulk,
             load_intraday=load_intraday,
             calendar=_CAL,
+            load_benchmark=_benchmark(),
         )
 
     def test_minute_budget_goes_to_the_range_leader_not_the_low_vol_leader(self, tmp_path):
@@ -1208,3 +1230,203 @@ class TestSelectedSectorMix:
         assert without.written == with_sectors.written
         assert without.selected_sector_counts["labeled"] == 0
         assert without.selected_sector_counts["unlabeled"] == without.written
+
+
+# --------------------------------------------------------------------------- #
+# S11-g: 역행 강도(잔차 모멘텀) 배선 + US 후보 등급
+# --------------------------------------------------------------------------- #
+_FACTOR_SESSIONS = 450   # 잔차 창 need = 252+21+126+2 = 401 세션 + 여유
+
+
+def _factor_dates(n: int = _FACTOR_SESSIONS) -> list[str]:
+    """잔차 창(401 세션)을 덮는 달력 — 모듈 기본 창(381 세션)으로는 축이 구조적으로 무랭크다."""
+    days = _CAL.trading_days_between(date(2024, 1, 2), _LATEST)
+    return [d.strftime("%Y%m%d") for d in days[-n:]]
+
+
+def _factor_market(dates: list[str]) -> dict[str, float]:
+    """상승·하락일이 번갈아 오는 시장 시계열 — 하락일 파티션 표본이 실제로 쌓인다."""
+    closes, level = {}, 400.0
+    for index, day in enumerate(dates):
+        level *= 1.004 if index % 2 == 0 else 0.9965
+        closes[day] = level
+    return closes
+
+
+def _factor_panel(dates: list[str], count: int = 22) -> dict[str, tuple[DailyBar, ...]]:
+    """시장을 따라가되 종목마다 다른 idio drift — 횡단면에 분산이 생겨 리더/래거드가 갈린다."""
+    panel: dict[str, tuple[DailyBar, ...]] = {}
+    for k in range(count):
+        rows, level = [], 20.0 + k
+        for index, day in enumerate(dates):
+            level *= (1.004 if index % 2 == 0 else 0.9965) * (
+                1.0 + (k - count // 2) * 0.0002
+                + (0.0005 if (index + k) % 5 == 0 else -0.0004)
+            )
+            rows.append(DailyBar(
+                date=day, open=level * 0.99, high=level * 1.01, low=level * 0.98,
+                close=level, volume=1_000_000.0,
+            ))
+        panel[f"F{k:02d}"] = tuple(rows)
+    return panel
+
+
+def _factor_scan(tmp_path, *, benchmark=None, count=22, top_n=30):
+    dates = _factor_dates()
+    panel = _factor_panel(dates, count)
+    universe = _universe(*[(sym, "NASDAQ", False) for sym in panel])
+    bulk = BulkBarsResult(
+        bars=panel, requested=len(panel), returned=len(panel),
+        empty_symbols=(), failed_batches=0,
+    )
+    config = UsScanConfig(
+        thresholds=UsScoutThresholds(trend_pctile=0.0),
+        top_n=top_n, swing_top_n=top_n, event_top_n=top_n,
+        min_adv_usd=1.0, min_price_usd=1.0,
+    )
+    summary = run_us_scan(
+        config,
+        now=_NOW,
+        output_dir=tmp_path,
+        load_universe=lambda: universe,
+        fetch_bars=lambda _syms: bulk,
+        calendar=_CAL,
+        load_benchmark=(
+            benchmark if benchmark is not None else (lambda: ("SPY", _factor_market(dates)))
+        ),
+    )
+    written = parse_candidate_file(json.loads(
+        (tmp_path / f"US_CLOSE_{summary.trading_date}.json").read_text(encoding="utf-8")
+    ))
+    return summary, written
+
+
+def _string_tags(candidate) -> list[str]:
+    return [v for v in candidate.engine_votes if isinstance(v, str)]
+
+
+class TestResidualMomentumWiring:
+    """역행 강도 축이 후보 파일까지 관통하되 **랭킹은 손대지 않는다**(가중 0)."""
+
+    def test_tags_and_provenance_land_in_engine_votes(self, tmp_path):
+        summary, written = _factor_scan(tmp_path)
+        assert summary.factor_counts["rated"] == 22
+        assert summary.factor_counts["down_rated"] == 22
+        assert summary.factor_counts["COUNTER_TREND_LEADER"] > 0
+        tagged = [c for c in written.candidates if "COUNTER_TREND_LEADER" in _string_tags(c)]
+        assert tagged, "역행 리더 태그가 후보 파일에 하나도 실리지 않았다"
+        row = next(
+            v for v in tagged[0].engine_votes
+            if isinstance(v, dict) and v.get("engine") == "US_RESIDUAL_MOMENTUM"
+        )
+        # provenance 는 "리더가 아님"과 "표본이 없어 못 쟀음"을 구분할 값을 함께 싣는다.
+        assert row["family"] == "residual_momentum"      # FAMILY_WEIGHTS 에 없는 키 = 가중 0
+        assert row["down_days_n"] > 0 and row["down_pctile"] is not None
+
+    def test_factor_source_evidence_is_stamped_into_the_funnel_receipt(self, tmp_path):
+        _summary, written = _factor_scan(tmp_path)
+        evidence = {p.source: p for p in written.scan_run_evidence.providers}
+        factor = evidence["us_factor_momentum"]
+        assert factor.health.value == "LIVE" and factor.coverage == 1.0
+        assert "residual22:down22" in factor.revision
+        assert "contractrank_ic_spearman/21/NEXT_OPEN_TO_CLOSE" in factor.revision
+
+    def test_a_dead_benchmark_is_broken_evidence_not_a_silent_absence(self, tmp_path):
+        summary, written = _factor_scan(tmp_path, benchmark=lambda: (None, None))
+        factor = {
+            p.source: p for p in written.scan_run_evidence.providers
+        }["us_factor_momentum"]
+        assert factor.health.value == "BROKEN"
+        assert factor.error_code == "US_FACTOR_BENCHMARK_UNAVAILABLE"
+        assert summary.factor_counts["rated"] == 0     # 카운터는 남는다(관측 자체가 사실)
+        assert not any(_string_tags(c) for c in written.candidates)
+
+    def test_tag_attachment_does_not_move_ranking_or_plan_coordinates(self, tmp_path):
+        """뮤테이션 락: 축이 살아 있든(태그 부착) 죽어 있든 선별·순위·좌표는 byte-identical."""
+        def _spine(document):
+            return [
+                {
+                    "symbol": c.symbol, "rank": c.rank,
+                    "context_score": c.context_score,
+                    "intraday_potential_score": c.intraday_potential_score,
+                    "swing_context_score": c.swing_context_score,
+                    "candidate_types": c.candidate_types,
+                    "engine_family_scores": c.engine_family_scores.to_dict(),
+                    "key_levels": c.key_levels.to_dict(),
+                    "risk_flags": c.risk_flags,
+                    "atr_at_scan": c.atr_at_scan,
+                    "capture_price": c.capture_price,
+                }
+                for c in document.candidates
+            ]
+
+        _live, with_axis = _factor_scan(tmp_path / "live")
+        _dead, without_axis = _factor_scan(tmp_path / "dead", benchmark=lambda: (None, None))
+        assert _spine(with_axis) == _spine(without_axis)
+        # 그런데 태그는 실제로 달라야 한다(대조군이 공허하지 않다는 증명).
+        assert any(_string_tags(c) for c in with_axis.candidates)
+        assert not any(_string_tags(c) for c in without_axis.candidates)
+
+
+class TestUsCandidateGrade:
+    """US 후보 등급 — 못 잰 축은 ``axes_missing`` 이고 0 점이 아니다(원칙 D)."""
+
+    def test_grade_is_stamped_with_honest_axis_coverage(self, tmp_path):
+        _summary, written = _factor_scan(tmp_path)
+        grades = [c.candidate_grade for c in written.candidates]
+        assert all(g is not None for g in grades)
+        for grade in grades:
+            # 검색식 층·지지 confluence cohort 는 미장에 생산자가 없다 → 결측(0 점 아님).
+            assert set(grade.axes_missing) >= {"SCREENER_HIT", "SUPPORT_CONFLUENCE"}
+            assert "SCREENER_HIT" not in grade.axes_hit
+            assert grade.basis == "UNMEASURED_PRIOR"
+            assert grade.measurement_contract.horizon_days == 21
+            assert grade.measurement_contract.basis == "NEXT_OPEN_TO_CLOSE"
+        # 잔차 rating 이 있으면 리더십 축은 **결측이 아니다**(적중 또는 미적중).
+        assert all("LEADERSHIP" not in g.axes_missing for g in grades)
+        leaders = [
+            c for c in written.candidates
+            if {"RESIDUAL_MOMENTUM_LEADER", "COUNTER_TREND_LEADER"} & set(_string_tags(c))
+        ]
+        assert leaders and all(
+            "LEADERSHIP" in c.candidate_grade.axes_hit for c in leaders
+        )
+
+    def test_a_dead_factor_axis_leaves_leadership_missing_not_failed(self, tmp_path):
+        _summary, written = _factor_scan(tmp_path, benchmark=lambda: (None, None))
+        for candidate in written.candidates:
+            assert "LEADERSHIP" in candidate.candidate_grade.axes_missing
+            assert "LEADERSHIP" not in candidate.candidate_grade.axes_hit
+
+
+class TestIntradayShortlistReceiptSink:
+    """분봉 예산 영수증이 fetch **전에** 호출자에게 넘어간다(원장 행 각인용)."""
+
+    def test_receipt_is_available_to_the_minute_fetch_closure(self, tmp_path):
+        universe = _universe(("LIVE", "NASDAQ", False), ("OTHER", "NYSE", False))
+        bulk = _bulk({"LIVE": _flat(level=100.0), "OTHER": _flat(level=50.0)})
+        sink: dict[str, dict] = {}
+        seen_at_fetch: list[dict] = []
+
+        def load_intraday(requests):
+            seen_at_fetch.append({s: dict(row) for s, row in sink.items()})
+            return {}
+
+        run_us_scan(
+            UsScanConfig(
+                top_n=5, intraday_probe_top_n=1, intraday_top_n=5,
+                min_adv_usd=1.0, min_price_usd=1.0,
+            ),
+            now=_INTRADAY_NOW,
+            output_dir=tmp_path,
+            load_universe=lambda: universe,
+            fetch_bars=lambda _symbols: bulk,
+            load_intraday=load_intraday,
+            calendar=_CAL,
+            load_benchmark=_benchmark(),
+            shortlist_receipt_out=sink,
+        )
+        assert len(seen_at_fetch) == 1
+        row = next(iter(seen_at_fetch[0].values()))
+        assert row["rank"] == 1
+        assert "intraday_prior" in row and "low_vol_pctile" in row

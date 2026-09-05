@@ -29,6 +29,19 @@ handed the budget to the low-volatility leaders (context_score carries risk=low-
 threshold defect. Only the shortlist ordering changed: ``context_score``, sleeve selection, final
 ranking and sizing are untouched (the prior carries ranking weight 0 — see us_scout).
 
+역행 강도 축 (S11-g, 2026-09-05): after the sleeve selection is final, the written candidates get
+the residual-momentum tags (``RESIDUAL_MOMENTUM_*`` / ``COUNTER_TREND_*``) plus one provenance vote
+from ``UsFactorMomentumProvider`` — the SAME kernel math KR uses. Ranking weight is ZERO (the vote's
+family key is absent from ``us_scout.FAMILY_WEIGHTS``, and the block runs after every score is
+final), so deleting it leaves the file byte-identical except for those votes, the A/B/C grade and
+the funnel receipt. The cross-section is the liquid pass ranked by ADV, cut to ``factor_top_n`` and
+UNIONED with this pass's selected candidates (measured 2026-09-04: only 4 of 24 candidates sat
+inside the ADV top 500, so without that union the axis was structurally missing for 83% of them).
+
+Candidate grade (S11-g): each written row also carries the deterministic A/B/C grade with its axis
+coverage. US can only measure 2 of the 4 axes (no screener layer, no support-confluence cohort), so
+those two stay in ``axes_missing`` — never scored 0 (원칙 D).
+
 Durable history (write-through): the SAME bulk this pass already received is persisted per completed
 session by ``UsMarketOhlcvStore`` (``data/us/state/us_market_ohlcv_history/US_YYYYMMDD.json``, the KR
 ``market_ohlcv_history`` analogue) when a store is injected. Zero extra network — without it every
@@ -54,6 +67,7 @@ from trade.shared.contracts.instrument_evidence import (
     SourceEvidence,
 )
 from trade.shared.indicators.daily_indicators import wilder_atr
+from trade.shared.quant.candidate_grade import compute_candidate_grade
 from trade.shared.quant.sector_rs import SectorRsLookup, SectorRsParams
 from trade.shared.quant.swings import nearest_swing_levels
 from trade.shared.us_calendar import UsTradingCalendar
@@ -62,6 +76,11 @@ from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import market_trading_date
 
 from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsUniverseParams
+from us_trade.observe.providers.us_factor_provider import (
+    US_FACTOR_LEADER_TAGS,
+    BenchmarkFetch,
+    UsFactorMomentumProvider,
+)
 from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.providers.us_sector_provider import (
     UsSectorMap,
@@ -129,6 +148,16 @@ class UsScanConfig:
     # sector's cap-weighted RS. 21 sessions (~1 month) = the standard sector-rotation momentum
     # window (Asness-Moskowitz-Pedersen 2013) — a 1-day return is too noisy to rank sectors.
     sector_rs_horizon_days: int = 21
+    # 역행 강도(잔차 모멘텀) 횡단면 폭 — 유동성(ADV) 상위 N. KR ``KrxFactorMomentumProvider``
+    # 승계값 500 이며 근거 등급은 UNMEASURED_PRIOR 다: 500 심볼 회귀가 probe 로 11.1s 였고(U-B)
+    # 그 비용이 스캔 예산 안이라는 것만 실측됐지, "500 이 최적 폭"은 재지 않았다. 폭이 넓어지면
+    # percentile 분모가 커져 리더 판정이 더 촘촘해지고 비용은 선형 이상으로 는다.
+    factor_top_n: int = 500
+    # 잔차 창(252+21+126+2 = 401 거래일)을 덮는 달력일수. yfinance 벌크가 ``2y``(≈730 달력일 ·
+    # ~504 세션)라 700 은 **받은 봉 안**이면서 창을 ≈481 세션까지 넓힌다(여유 ≈80 세션). 어댑터
+    # 기본 620 은 실측 426 세션이라 여유가 25 세션뿐이었고, 휴장·결측이 몰린 심볼이 need 401 을
+    # 못 채워 조용히 무랭크로 빠졌다(0 이 아니라 결측이지만 그 결측이 회피 가능했다).
+    factor_history_calendar_days: int = 700
 
     def __post_init__(self) -> None:
         for name in (
@@ -138,6 +167,8 @@ class UsScanConfig:
             "intraday_probe_top_n",
             "intraday_top_n",
             "sector_rs_horizon_days",
+            "factor_top_n",
+            "factor_history_calendar_days",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -172,6 +203,8 @@ class UsScanSummary:
     intraday_typed: int = 0
     # 분봉 예산을 받은 종목과 그 선택 근거(심볼·prior·저변동/RVOL percentile) — "왜 이 10 개였나"
     intraday_shortlist: list = field(default_factory=list)
+    # 역행 강도(잔차 모멘텀) 축 카운트 — 횡단면 규모·rated·태그 건수(관측만·랭킹 무영향).
+    factor_counts: dict = field(default_factory=dict)
     # 최종 선별 코호트의 섹터 분포(U-E 관측 카운터 — **차단 아님**). 섹터 라벨 자체는 후보 파일의
     # 행마다 이미 durable 하므로 여기서는 그 집계를 운영 카운터로 노출만 한다.
     selected_sector_counts: dict = field(default_factory=dict)
@@ -459,9 +492,13 @@ _REJECT_REASON_ALIASES = {"stale_tail": "STALE", "short_history": "INSUFFICIENT_
 #   yf_failed_batches    = batches, not symbols (their symbols already land in bars_missing)
 #   sector_rs_unavailable = a provider flag → surfaced as the sector SourceEvidence health
 #   history_store_unavailable = a durable-write side effect failing; no symbol left the funnel
+#   factor_momentum_unavailable = the residual-momentum observation axis failed to assemble; the
+#                                 symbols stayed in the funnel (only the tags are absent, and the
+#                                 factor SourceEvidence carries the reason)
 #   *_abort / empty_*     = paths that return before any file is written
 _NON_SYMBOL_DROP_KEYS = frozenset({
     "yf_failed_batches",
+    "factor_momentum_unavailable",
     "sector_rs_unavailable",
     "history_store_unavailable",
     "intraday_provider_unavailable",
@@ -509,6 +546,7 @@ def _build_scan_run_evidence(
     sector_requested: bool,
     sector_map: UsSectorMap | None,
     intraday_requested: bool,
+    factor_evidence: SourceEvidence | None = None,
 ) -> ScanRunEvidence:
     """Assemble the funnel receipt for one written scan pass.
 
@@ -553,6 +591,12 @@ def _build_scan_run_evidence(
             ),
             error_code=None if sector_map is not None else "US_SECTOR_PROVIDER_UNAVAILABLE",
         ))
+    # 역행 강도 축(S11-g) — 이 패스에서 잔차 모멘텀 횡단면이 실제로 살아 있었는지. 생산자가
+    # 만든 evidence 를 **그대로** 싣는다(재판정 0): BROKEN=못 잼 · EMPTY=표본 미달 · STALE=벤치마크
+    # spine 지연 · LIVE. 축이 죽어도 스캔은 계속되므로 이 사실이 파일에 남지 않으면 "오늘 리더가
+    # 없었다"와 "오늘 못 쟀다"가 구분되지 않는다.
+    if factor_evidence is not None:
+        providers.append(factor_evidence)
     if intraday_requested:
         requested = summary.intraday_requested
         loaded = summary.intraday_loaded
@@ -608,6 +652,8 @@ def run_us_scan(
     ] | None = None,
     calendar: UsTradingCalendar | None = None,
     history_store: UsMarketOhlcvStore | None = None,
+    load_benchmark: BenchmarkFetch | None = None,
+    shortlist_receipt_out: dict[str, dict] | None = None,
 ) -> UsScanSummary:
     """One full-universe scan pass. Returns the funnel summary; the candidate file is the artifact.
 
@@ -622,7 +668,16 @@ def run_us_scan(
     ``history_store`` (optional) persists THIS pass's already-fetched bulk into the per-date OHLCV
     ledger (no extra network, completed sessions only). Also FAIL-SOFT for the same reason: a disk
     problem in a durable side effect must never destroy the candidate output. Omitted → nothing is
-    persisted and the scan is byte-identical to before."""
+    persisted and the scan is byte-identical to before.
+
+    ``load_benchmark`` (optional, S11-g) is the residual-momentum market series seam. Omitted → the
+    factor adapter reads the SPY daily cache from disk (network 0). Tests inject a stub so the pass
+    stays hermetic.
+
+    ``shortlist_receipt_out`` (optional, S11-g) is filled with ``{symbol: shortlist receipt}``
+    BEFORE ``load_intraday`` is called, so the caller's minute-fetch closure can stamp WHY each
+    symbol got the budget into its own observation ledger (the summary only exists after the pass
+    returns — too late for the per-symbol rows)."""
     calendar = calendar or UsTradingCalendar()
     summary = UsScanSummary()
     phase = us_phase(now, calendar)
@@ -659,6 +714,10 @@ def run_us_scan(
 
     signal_sets = []
     adv_map: dict[str, float] = {}
+    # 역행 강도 축(S11-g)의 횡단면 재료 = 이 패스가 **이미 들고 있는** 완료 일봉(신규 콜 0).
+    # 값은 ``quality.bars`` tuple 을 그대로 참조한다(복사 0 — 6천 심볼 × 2y 를 두 벌 들면 메모리가
+    # 배로 뛴다). 모집단은 유동성까지 통과한 종목이며 ADV 상위 ``factor_top_n`` 으로 다시 잘린다.
+    factor_panel: dict[str, tuple[DailyBar, ...]] = {}
     meta: dict[str, dict] = {}
     ret_by_symbol: dict[str, float] = {}   # sector-RS horizon return per liquid symbol (U3c)
     stale_symbols: list[str] = []
@@ -683,6 +742,7 @@ def run_us_scan(
             continue
         summary.liquidity_passed += 1
         adv_map[sym.symbol] = liquidity.adv20_usd or 0.0
+        factor_panel[sym.symbol] = quality.bars
         completed_return = _completed_return_pct(quality.bars)
         # ATR14 는 후보 계약(atr_at_scan)과 일중 잠재력 prior 둘 다 쓴다 — 한 번만 계산해 나눠 쓴다.
         atr_at_scan = wilder_atr(quality.bars, 14)
@@ -816,6 +876,11 @@ def run_us_scan(
         # 파일에 남지 않으면 "왜 이 종목이 분봉을 받았나"는 사후 확인이 불가능하다. 이 vote 는
         # provider 성공 여부와 무관하게 찍힌다(실패해도 선택 사실은 남는다).
         receipt_by_symbol = {row["symbol"]: row for row in summary.intraday_shortlist}
+        if shortlist_receipt_out is not None:
+            # 호출자(러너)의 분봉 fetch 클로저가 자기 관측 원장 행에 선택 근거를 각인할 수 있도록
+            # **load_intraday 호출 전에** 넘긴다.
+            shortlist_receipt_out.clear()
+            shortlist_receipt_out.update(receipt_by_symbol)
         results = [
             replace(result, votes=(*result.votes, {
                 "engine": "US_INTRADAY_SHORTLIST",
@@ -881,6 +946,50 @@ def run_us_scan(
     if selection.top_n_cut:
         summary.drop_reasons["top_n_cut"] += selection.top_n_cut
 
+    # ── 역행 강도(잔차 모멘텀 + 하락일 파티션) 배선 — S11-g ────────────────────────────────
+    # **선별이 끝난 뒤**에 붙는다. 두 가지를 동시에 만족해야 하기 때문이다:
+    #   ① 랭킹 무접촉 — family_pctiles·context_score·슬리브 선별·최종 top_n·사이징은 이 블록을
+    #      지워도 byte-identical 이다(가중 0 · 아직 forward 미검증 · 원칙 E/G).
+    #   ② 후보 커버리지 — 횡단면 모집단은 ADV 상위 ``factor_top_n`` 인데 **후보 대부분이 그 밖에
+    #      있다**(2026-09-04 실측: 후보 24 중 ADV 상위 500 안은 4). 선별 후에 붙이면 그 25 종목을
+    #      ``must_include`` 로 모집단에 넣어 "리더 아님"과 "못 쟀다"를 실제로 가를 수 있다.
+    # 비선별 행은 파일에 쓰이지 않으므로 여기서 태그를 붙여도 durable 산출은 동일하다.
+    # 어댑터는 fail-soft 지만(빌드 실패 = 빈 맵 + 사유) 조립도 한 번 더 감싼다 — 관측 축 하나가
+    # 스캔을 죽이면 안 된다.
+    factor_evidence: SourceEvidence | None = None
+    rated_symbols: frozenset[str] = frozenset()
+    try:
+        factor_provider = UsFactorMomentumProvider(
+            latest_completed.strftime("%Y%m%d"),
+            bars_by_symbol=factor_panel,
+            rank_by=adv_map,
+            must_include=[r.symbol for r in selected],
+            top_n=config.factor_top_n,
+            history_calendar_days=config.factor_history_calendar_days,
+            benchmark_fetch=load_benchmark,
+        )
+        selected = [
+            replace(result, votes=(
+                *result.votes,
+                *factor_provider.tags(result.symbol),
+                *(
+                    (vote,)
+                    if (vote := factor_provider.provenance_vote(result.symbol)) is not None
+                    else ()
+                ),
+            ))
+            for result in selected
+        ]
+        rated_symbols = frozenset(
+            r.symbol for r in selected
+            if factor_provider.get_residual_momentum(r.symbol) is not None
+        )
+        factor_evidence = factor_provider.source_evidence()
+        summary.factor_counts = factor_provider.counts()
+    except (OSError, ValueError) as exc:   # 조립 경계: 관측 축이 스캔을 막지 않는다
+        summary.drop_reasons["factor_momentum_unavailable"] += 1
+        logger.warning("us_scan residual momentum unavailable (fail-soft): %s", exc)
+
     status = "WARN" if (bulk.failed_batches or bulk.empty_symbols or stale_symbols) else "OK"
     data_quality = DataQuality(
         status=status, provider="yfinance", stale_symbols=tuple(stale_symbols)
@@ -922,9 +1031,28 @@ def run_us_scan(
         "by_sector": dict(sorted(selected_sectors.items())),
     }
 
+    def _grade(result):
+        """US 후보 등급(A/B/C) — 커널 산출기에 **US 어휘**를 먹인다(계산 이원화 0).
+
+        4축 중 미장에서 잴 수 있는 것은 2축뿐이다: ①검색식 층이 US 엔 없다(``screener_tags=None``)
+        ②지지 confluence cohort 산출기도 없다(``support_zone_count=None``). 둘 다 0 점이 아니라
+        ``axes_missing`` 이며(원칙 D), 그 결과 US 후보는 절대 컷(A>=3축)에 구조적으로 닿지 않는다
+        — 커버리지 정규화를 하지 않는 이유는 커널 도크스트링이 소유한다(측정 안 된 축이 프리미엄이
+        되는 것을 막는다). 리더십 축은 이 패스의 잔차 rating 유무로 "못 쟀다/미적중"을 가른다.
+        """
+        return compute_candidate_grade(
+            [v for v in result.votes if isinstance(v, str)],
+            result.candidate_types,
+            support_zone_count=None,
+            leadership_measured=result.symbol in rated_symbols,
+            screener_tags=None,
+            leader_tags=US_FACTOR_LEADER_TAGS,
+        )
+
     inputs = [
         UsCandidateInput(
             result=r,
+            candidate_grade=_grade(r),
             capture_price=meta[r.symbol]["capture_price"],
             capture_volume=meta[r.symbol]["capture_volume"],
             bar_revision=meta[r.symbol]["bar_revision"],
@@ -959,6 +1087,7 @@ def run_us_scan(
         sector_requested=load_sectors is not None,
         sector_map=sector_map,
         intraday_requested=intraday_requested,
+        factor_evidence=factor_evidence,
     )
     dest, run_id = write_us_candidate_file(
         inputs,
@@ -985,4 +1114,6 @@ def run_us_scan(
             summary.intraday_loaded, summary.intraday_typed, summary.intraday_shortlist,
         )
     logger.info("us_scan selected sector mix: %s", summary.selected_sector_counts)
+    if summary.factor_counts:
+        logger.info("us_scan residual momentum: %s", summary.factor_counts)
     return summary

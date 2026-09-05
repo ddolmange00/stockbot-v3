@@ -457,7 +457,9 @@ class CandidateGrade:
     랭킹·사이징·진입 게이트에 일절 들어가지 않는다(측정 없는 가중 금지) — 표시와 forward 측정
     등재 전용이다. ``axes_missing`` 은 "못 잰 축"이며 0 점 축이 아니다: 결측을 0 으로 강등하면
     데이터 결손 종목이 조용히 C 로 밀려 측정 실패가 후보 품질로 둔갑한다(원칙 D). 등급 산출
-    SSOT = ``trade.strategy.ranking.candidate_ranker.compute_candidate_grade``.
+    등급 산출 SSOT = 커널 ``trade.shared.quant.candidate_grade.compute_candidate_grade``
+    (KR 어휘 주입 어댑터 = ``trade.strategy.ranking.candidate_ranker.compute_candidate_grade`` ·
+    US = ``us_trade.observe.us_scan``).
     """
 
     grade: str

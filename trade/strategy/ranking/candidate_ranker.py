@@ -17,7 +17,6 @@ scout_score의 0.5/0.5·RVOL cap 10x·level 2ATR은 v0 상수(config화·shadow 
 from __future__ import annotations
 
 import math
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -25,15 +24,16 @@ from trade.learn.measurement.reject_tracker.models import resolve_turnover_krw
 from trade.levels.producers.level_confluence import compute_level_confluence
 from trade.observe.market_context.theme_cluster import THEME_LEADER_CANDIDATE
 from trade.shared.contracts.candidate_schema import (
-    GRADE_BASIS_UNMEASURED_PRIOR,
     PLAYBOOK_ORDER,
     CandidateGrade,
-    GradeMeasurementContract,
 )
 from trade.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from trade.shared.contracts.strategy_catalog import (
     derive_grant_trigger_map,
     derive_ranker_granted_playbooks,
+)
+from trade.shared.quant.candidate_grade import (
+    compute_candidate_grade as kernel_compute_candidate_grade,
 )
 from trade.shared.utils.logging import get_logger
 from trade.strategy.labels import EntryStrategyLabel, derive_scan_strategy
@@ -787,46 +787,19 @@ def _merge_specialist_votes(
 
 
 # ── 후보 결정론 등급 A/B/C (DK-18 S7(b) — "꿀종목 선별층") ──────────────────────
+# 계산 SSOT 는 **커널** ``trade.shared.quant.candidate_grade`` 다(S11-g 승격 — 미장이 계층 경계상
+# ``trade.strategy`` 를 import 할 수 없어 같은 등급을 매기려면 복제뿐이었다). 여기 남는 것은 KR
+# **어휘 주입** 어댑터 하나뿐이다: 검색식 15종·리더 태그·리더십 rating 키가 KR SSOT 에 그대로
+# 붙어 있으므로 어휘가 바뀌어도 사본이 생기지 않는다.
+#
 # 재료는 **이미 산출된 사실 4축**이고 새 계산·새 fetch 는 0 이다. 등급은 랭킹·사이징·진입에
 # 일절 들어가지 않는다(측정 없는 가중 금지·원칙 E/G) — 표시 + forward 측정 등재 전용이며,
 # 그 사실은 ``test_candidate_grade_does_not_affect_ranking`` 뮤테이션 테스트가 잠근다.
-#
-# 결측 처리(원칙 D): 축이 "못 쟀다"면 0 점이 아니라 **분모에서 빠지고** axes_missing 에 남는다.
-# 결측을 0 으로 강등하면 데이터가 없는 종목이 조용히 C 로 밀려 "측정 실패"가 "나쁜 후보"로
-# 둔갑한다 — 그래서 커버리지를 후보 파일에 그대로 각인한다.
-GRADE_AXIS_SCREENER_HIT = "SCREENER_HIT"            # 명명 검색식 1개 이상 매칭
-GRADE_AXIS_CANDIDATE_TYPES = "CANDIDATE_TYPES"      # 분류 유형 다중 성립(셋업 중첩)
-GRADE_AXIS_SUPPORT_CONFLUENCE = "SUPPORT_CONFLUENCE"  # 지지 confluence zone 밀집
-GRADE_AXIS_LEADERSHIP = "LEADERSHIP"                # 횡단면 상대강도/역행 강도 리더
-GRADE_AXES: tuple[str, ...] = (
-    GRADE_AXIS_SCREENER_HIT,
-    GRADE_AXIS_CANDIDATE_TYPES,
-    GRADE_AXIS_SUPPORT_CONFLUENCE,
-    GRADE_AXIS_LEADERSHIP,
-)
-# 축 임계 prior — 2026-09-03 실측 교차표(오늘 173 후보: hit>=1 34건·types>=3 52건·szc>=2 113건)에서
-# 각 축이 대략 상위 20~65% 를 가르도록 잡은 값이다. UNMEASURED_PRIOR(forward edge 미검증).
-_GRADE_TYPES_MIN = 3
-_GRADE_SUPPORT_ZONE_MIN = 2
+# 결측(축을 못 쟀다) 처리·컷오프 env·절대 컷의 근거는 커널 모듈 도크스트링이 소유한다.
 
-
-def _env_grade_cut(name: str, default: int) -> int:
-    """등급 컷오프 env(양수 int·부재/무효 → prior). approach_router._env_int 동형(fail-soft)."""
-    raw = os.getenv(name)
-    if raw is None or str(raw).strip() == "":
-        return default
-    try:
-        v = int(str(raw).strip())
-    except (TypeError, ValueError):
-        return default
-    return v if v > 0 else default
-
-
-def _grade_cutoffs() -> tuple[int, int]:
-    """(A 컷, B 컷) — 적중 축 수 기준. A>=3 / B>=2 / 나머지 C 가 prior(env 로 재교정)."""
-    a = _env_grade_cut("CANDIDATE_GRADE_A_MIN_AXES", 3)
-    b = _env_grade_cut("CANDIDATE_GRADE_B_MIN_AXES", 2)
-    return a, min(b, a)   # B 컷이 A 컷을 넘으면 등급이 뒤집힌다 → 구조적으로 봉쇄
+# KR 리더십 축이 읽는 횡단면 rating 키(하나라도 실려 있으면 "쟀다"). raw_factor 이름 SSOT =
+# 각 factor 생산자(rs_rating · residual momentum enrich)이며 여기서 문자열을 새로 만들지 않는다.
+_KR_LEADERSHIP_RATING_KEYS = frozenset({"rs_rating", "residual_mom_rating"})
 
 
 def compute_candidate_grade(
@@ -836,38 +809,18 @@ def compute_candidate_grade(
     support_zone_count: int | None,
     raw_factor_keys: frozenset[str],
 ) -> CandidateGrade:
-    """4축 confluence → A/B/C 등급. 순수·결정론·부수효과 없음(랭킹 무영향).
+    """KR 어휘를 커널 등급 산출기에 먹이는 얇은 어댑터(계산은 커널이 소유).
 
-    ``support_zone_count`` None = 지지 zone 자체가 산출되지 않음(= 못 쟀다) → 축 제외.
     ``raw_factor_keys`` 는 이 후보에 실제로 실린 raw_factor 이름 집합이다 — 상대강도 rating 이
     하나도 없으면(오늘처럼 RS 맵이 비면) 리더십 축은 "리더 아님"이 아니라 **결측**이다.
     """
-    vote_set = frozenset(votes)
-    hit: list[str] = []
-    missing: list[str] = []
-
-    if any(t in vote_set for t in SCREENER_TAGS):
-        hit.append(GRADE_AXIS_SCREENER_HIT)
-    if len(candidate_types) >= _GRADE_TYPES_MIN:
-        hit.append(GRADE_AXIS_CANDIDATE_TYPES)
-    if support_zone_count is None:
-        missing.append(GRADE_AXIS_SUPPORT_CONFLUENCE)
-    elif support_zone_count >= _GRADE_SUPPORT_ZONE_MIN:
-        hit.append(GRADE_AXIS_SUPPORT_CONFLUENCE)
-    if not raw_factor_keys & {"rs_rating", "residual_mom_rating"}:
-        missing.append(GRADE_AXIS_LEADERSHIP)   # 횡단면 rating 부재 = 측정 불가
-    elif TAG_RS_LEADER in vote_set or TAG_COUNTER_TREND_LEADER in vote_set:
-        hit.append(GRADE_AXIS_LEADERSHIP)
-
-    a_cut, b_cut = _grade_cutoffs()
-    n = len(hit)
-    grade = "A" if n >= a_cut else ("B" if n >= b_cut else "C")
-    return CandidateGrade(
-        grade=grade,
-        axes_hit=tuple(hit),
-        axes_missing=tuple(missing),
-        basis=GRADE_BASIS_UNMEASURED_PRIOR,
-        measurement_contract=GradeMeasurementContract(),
+    return kernel_compute_candidate_grade(
+        votes,
+        candidate_types,
+        support_zone_count=support_zone_count,
+        leadership_measured=bool(raw_factor_keys & _KR_LEADERSHIP_RATING_KEYS),
+        screener_tags=SCREENER_TAGS,
+        leader_tags=(TAG_RS_LEADER, TAG_COUNTER_TREND_LEADER),
     )
 
 

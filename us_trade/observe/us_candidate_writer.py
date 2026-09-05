@@ -16,6 +16,12 @@ silent semantic corruption — research §5-E). The USD cap goes in the currency
 byte-identical). ``allowed_playbooks``/``activation_required`` stay empty — U3 makes watch
 candidates only; the US entry-strategy seeds are U4's contract.
 
+Candidate grade (S11-g): the deterministic A/B/C grade + axis coverage + the FROZEN measurement
+contract is stamped per row when the caller supplies one. Same shared contract as KR
+(``CandidateGrade``), so ONE forward settler measures both markets — without it the US settler had
+zero observations forever. Grade computation lives in the kernel (``trade.shared.quant.
+candidate_grade``); this writer only carries the value.
+
 Funnel evidence (DK-4 2b): an optional ``scan_run_evidence`` block is stamped with the SAME shared
 contract the KR writer uses (``ScanRunEvidence``) — same keys, same validation, so one desk strip
 renders both markets. The KR writer's two evidence disciplines are inherited verbatim: the
@@ -32,6 +38,7 @@ from pathlib import Path
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
+    CandidateGrade,
     CandidateItem,
     CandidateSchemaError,
     DataQuality,
@@ -91,6 +98,12 @@ class UsCandidateInput:
     #                                       the sector provider is absent/blank for this symbol
     sector: str | None = None             # NASDAQ-screener sector label verbatim — None when the
     #                                       provider is absent or the cell is blank (never "UNKNOWN")
+    # 결정론 등급 A/B/C + 축 커버리지 + 동결 판정 계약(S11-g). 산출 SSOT = 커널
+    # ``trade.shared.quant.candidate_grade``(us_scan 이 US 어휘를 주입해 부른다) — 이 writer 는
+    # 재계산하지 않고 그대로 스탬프한다. None = 등급 미산출(구 호출자) → to_dict 가 키를 생략해
+    # 구파일과 byte-동일. **trade-inert**: 랭킹·사이징·진입 무영향이고 소비처는 표시와
+    # ``trade.learn.measurement.candidate_grade_forward`` forward 정산뿐이다.
+    candidate_grade: CandidateGrade | None = None
 
 
 def us_expires_at(trading_date: str, *, scan_mode: str = "PREMARKET") -> str:
@@ -173,6 +186,7 @@ def _to_item(
         # 섹터는 사실 스탬프 그대로 — 공란/미제공은 None(호출자가 이미 정규화). 계획 계층의
         # 섹터 집중도 캡이 유일한 소비처이며 스캔 랭킹에는 영향이 없다.
         sector=(inp.sector.strip() or None) if inp.sector is not None else None,
+        candidate_grade=inp.candidate_grade,
         candidate_evidence=CandidateEvidence(
             candidate_id=f"{run_id}:{r.symbol}",
             scan_run_id=run_id,

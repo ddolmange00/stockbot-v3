@@ -21,6 +21,8 @@ Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
   US_SCAN_YF_BATCH       default 200    (yfinance tickers per download call — probe-measured ~8s/200)
   US_SCAN_INTRADAY_PROBE_TOP_N default 10 (KIS minute enrichment call budget PER SLOT)
   US_SCAN_INTRADAY_TOP_N default 5        (intraday cohort output cap)
+  US_SCAN_FACTOR_TOP_N   default 500    (역행 강도 잔차 모멘텀 횡단면 폭 — ADV 상위 N)
+  US_SCAN_FACTOR_HISTORY_DAYS default 700 (그 축의 창 달력일수 — 필요 401 세션 + 여유)
 앱 워커가 PRE/REGULAR/AFTER 슬롯에서 이 one-shot을 호출한다. CLI 수동 실행도 같은 잠금을 공유한다.
 
 U-D: REGULAR 슬롯은 하루 N회(워커 ``_us_auto_scan_slot`` · env ``US_SCAN_INTRADAY_SLOTS``)라
@@ -104,6 +106,11 @@ def build_config(settings: Settings) -> UsScanConfig:
         intraday_top_n=env_int(settings, "US_SCAN_INTRADAY_TOP_N", 5),
         min_adv_usd=env_float(settings, "US_SCAN_MIN_ADV_USD", 10e6),
         min_price_usd=env_float(settings, "US_SCAN_MIN_PRICE_USD", 1.0),
+        # 역행 강도 축(S11-g) — 횡단면 폭과 창 길이. 둘 다 UNMEASURED_PRIOR(근거는 UsScanConfig).
+        factor_top_n=env_int(settings, "US_SCAN_FACTOR_TOP_N", 500),
+        factor_history_calendar_days=env_int(
+            settings, "US_SCAN_FACTOR_HISTORY_DAYS", 700
+        ),
     )
 
 
@@ -179,12 +186,20 @@ def main(argv: list[str] | None = None) -> int:
     def load_sectors():
         return load_us_sectors(cache_dir=sector_cache, today_yyyymmdd=today_yyyymmdd)
 
+    # 분봉 예산 선택 근거({symbol: shortlist receipt}) — ``run_us_scan`` 이 load_intraday 호출
+    # **전에** 채운다(S11-g). 원장 행이 "왜 이 종목이 분봉을 받았나"를 들고 있어야 임계 판정과
+    # 선택 규칙을 따로 검증할 수 있다(요약은 프로세스와 함께 사라진다).
+    shortlist_receipt: dict[str, dict] = {}
+
     def load_intraday(requests):
         """Fetch full current regular-session minute history for the bounded shortlist only.
 
         U-D: every probed symbol also lands in the observation ledger -- observed or not. The
         scan keeps only what cleared the thresholds, so a silent drop here would erase exactly
         the sample needed to judge whether the thresholds are right.
+
+        S11-g: each row also carries the shortlist receipt (``shortlist_rank``/``intraday_prior``/
+        ``low_vol_pctile``) -- additive optional keys, absent -> None (never invented).
         """
         client = build_us_quote_client(settings)
         pit_cutoff = now.isoformat()
@@ -206,20 +221,24 @@ def main(argv: list[str] | None = None) -> int:
                 logger.warning("US intraday minute fetch failed for %s: %s", request.symbol, exc)
                 build = UsIntradayBuild(None, "PROVIDER_ERROR")
                 provider_error = f"PROVIDER_ERROR: {type(exc).__name__}"
+            record = build_us_intraday_evidence_record(
+                request,
+                build,
+                thresholds=config.intraday_thresholds,
+                trading_date=trading_date,
+                slot=slot,
+                at_utc=datetime.now(tz=UTC).isoformat(),
+                pit_cutoff=pit_cutoff,
+                provider_error=provider_error,
+            )
+            receipt = shortlist_receipt.get(request.symbol) or {}
+            record.update({
+                "shortlist_rank": receipt.get("rank"),
+                "intraday_prior": receipt.get("intraday_prior"),
+                "low_vol_pctile": receipt.get("low_vol_pctile"),
+            })
             try:
-                append_us_intraday_evidence(
-                    evidence_root,
-                    build_us_intraday_evidence_record(
-                        request,
-                        build,
-                        thresholds=config.intraday_thresholds,
-                        trading_date=trading_date,
-                        slot=slot,
-                        at_utc=datetime.now(tz=UTC).isoformat(),
-                        pit_cutoff=pit_cutoff,
-                        provider_error=provider_error,
-                    ),
-                )
+                append_us_intraday_evidence(evidence_root, record)
             except OSError as exc:  # 관측 원장 실패가 스캔을 죽이지 않는다(사유는 크게 남긴다)
                 logger.warning(
                     "US intraday evidence append failed for %s: %s", request.symbol, exc,
@@ -249,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
         history_store=UsMarketOhlcvStore(
             us_market_ohlcv_cache_dir(state_root), calendar=calendar
         ),
+        # 분봉 예산 영수증 sink(위 load_intraday 클로저가 읽는다).
+        shortlist_receipt_out=shortlist_receipt,
     )
     print(
         f"[us-scan] {summary.trading_date} phase={summary.phase} mode={summary.scan_mode} "
@@ -260,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  universe {summary.universe_counts}")
     if summary.sector_counts:
         print(f"  sector {summary.sector_counts}")
+    if summary.factor_counts:
+        print(f"  residual_momentum {summary.factor_counts}")
     if summary.drop_reasons:
         for reason, count in summary.drop_reasons.most_common():
             print(f"  drop {reason}: {count}")

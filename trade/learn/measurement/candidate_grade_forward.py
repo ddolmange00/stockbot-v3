@@ -18,8 +18,9 @@ S7(b)(커밋 53e4c05b)는 후보 파일에 등급(``candidate_grade``)과 역행
 
 후보 파일은 ``created_at_utc`` 로 **결정 시각**을 정확히 들고 있다. 그래서 SC-2 스크린 forward
 (``core_screen_forward``)가 "등재일 다음 거래일 시가"로 근사할 수밖에 없었던 자리를 여기서는
-정확히 잠근다: :func:`first_open_after` 가 **결정 시각보다 개장(09:00 KST)이 늦은 첫 거래일**을
-고른다. 09:13 KST 에 쓰인 프리마켓 파일은 그날 시가를 이미 지나쳤으므로 다음 거래일 시가가
+정확히 잠근다: :func:`first_open_after` 가 **결정 시각보다 그 시장의 정규장 개장이 늦은 첫
+거래일**을 고른다(개장시각 SSOT = :data:`MARKET_SESSION_OPEN` — KR 09:00 KST · US 09:30 ET).
+09:13 KST 에 쓰인 KR 프리마켓 파일은 그날 시가를 이미 지나쳤으므로 다음 거래일 시가가
 진입가다(그날 시가로 재면 낼 수 없었던 주문을 낸 셈이 된다). 캐시에 아직 없는 날짜는
 ``PENDING`` 이다 — 미도래 지평·미완료봉을 부분 표본으로 결론내지 않는다.
 
@@ -34,6 +35,19 @@ S7(b)(커밋 53e4c05b)는 후보 파일에 등급(``candidate_grade``)과 역행
 ``reject_tracker.tag_edge_report`` 의 within-accepted 대조와 같은 계열이며, 대조군이 "스캔을
 통과한 또래"이지 "안 뽑힌 유니버스"가 아니라는 한계도 그대로 물려받는다.
 
+## 시장 축 — KR/US 를 **같은 계약**으로 잰다 (S11-g)
+
+한 슬롯 실행이 시장마다 한 패스를 돈다. 시장이 바꾸는 것은 세 가지뿐이다: ①후보 파일 접두사
+(``KR_*`` / ``US_*``) ②종가 원장(``market_ohlcv_history`` / ``us_market_ohlcv_history``) ③정규장
+개장시각(:data:`MARKET_SESSION_OPEN` — 09:00 KST / 09:30 ET). 지표·지평·기준가·대조군은 **같은
+동결 계약**이라 두 시장의 rank-IC 를 나란히 읽을 수 있다. 리포트 파일은 시장당 1개다
+(``<data>/learning/candidate_grade_forward.json`` · ``<data>/us/learning/...``) — 캘린더가 다른
+두 시장을 한 파일에 섞으면 월 단위 관측 축이 무너진다.
+
+⚠️ US 후보는 4축 중 2축(검색식·지지 confluence)이 **미측정**이라 절대 컷(A>=3축)에 닿지 않는다
+(커널 ``trade.shared.quant.candidate_grade`` 도크스트링). 등급 분포가 KR 과 다른 것은 결함이
+아니라 커버리지 사실이며, rank-IC 는 파일 안(= 같은 시장) 순위 상관이라 이 차이에 오염되지 않는다.
+
 ## 재계산 파생물
 
 리포트는 후보 파일 + 일봉 캐시에서 **전량 재생**된다(원장이 아니다) — 매 실행에서 통째로 다시
@@ -44,7 +58,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time
 from pathlib import Path
 from typing import Any
@@ -68,6 +82,8 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.market_session import KR_CONTINUOUS_OPEN
 from trade.shared.paths import candidate_grade_forward_path, candidates_dir
+from trade.shared.us_session import ET as _ET
+from trade.shared.us_session import US_REGULAR_OPEN
 from trade.shared.utils.atomic_json import (
     JSON_STATE_READ_ERRORS,
     JsonStateRead,
@@ -83,6 +99,15 @@ from trade.strategy.signals.enrich.momentum import (
 CANDIDATE_GRADE_FORWARD_SCHEMA = "candidate_grade_forward.v1"
 
 _KST = ZoneInfo("Asia/Seoul")
+
+# 시장 → (정규장 개장시각, 시장 로컬 타임존). look-ahead 잠금(:func:`first_open_after`)이 "결정
+# 시각 **이후에** 개장하는 첫 거래일"을 고를 때 쓴다 — KR 규약(09:00 KST)을 미장에 그대로 쓰면
+# 09:30 ET 개장 전에 쓰인 프리마켓 파일의 진입일이 하루씩 밀리거나 당겨진다(정확히 이 축이
+# 진입가를 정하므로 값이 통째로 바뀐다). DST 는 ZoneInfo 가 흡수한다(고정 offset 금지).
+MARKET_SESSION_OPEN: dict[str, tuple[time, ZoneInfo]] = {
+    "KR": (KR_CONTINUOUS_OPEN, _KST),
+    "US": (US_REGULAR_OPEN, _ET),
+}
 
 # 등급 → 순위 점수(높을수록 좋은 prior). rank-IC 는 **순위** 상관이라 값의 간격은 무의미하고
 # 순서만 쓰인다 — 그래도 리포트에 실어 둬야 "어느 부호가 등급 순방향인지"가 사후에 흔들리지 않는다.
@@ -141,8 +166,9 @@ def first_open_after(
     """결정 시각 **이후에 개장하는** 첫 거래일(YYYYMMDD). 없으면 ``""``.
 
     look-ahead 잠금의 심장이다: 진입가로 쓰는 시가는 결정 시각에 **아직 찍히지 않은** 값이어야
-    한다. 개장 동시호가는 09:00 에 체결되므로 판정은 ``개장시각 > 결정시각`` 하나로 족하다
-    (08:50 결정 → 그날 시가 진입 가능 · 09:13 결정 → 다음 거래일 시가).
+    한다. 개장 체결은 ``session_open`` 에 일어나므로 판정은 ``개장시각 > 결정시각`` 하나로 족하다
+    (KR 08:50 결정 → 그날 시가 진입 가능 · 09:13 결정 → 다음 거래일 시가). 기본값은 KR 규약이고,
+    시장별 값은 호출자(:func:`evaluate_scan_file`)가 :data:`MARKET_SESSION_OPEN` 에서 주입한다.
     """
     moment = datetime.fromisoformat(decision_at_utc)
     if moment.tzinfo is None:
@@ -421,7 +447,11 @@ def graded_rows(document: CandidateFile) -> tuple[tuple[GradedCandidate, ...], d
                 symbol=item.symbol,
                 rank=item.rank,
                 grade=grade,
-                tags=frozenset(item.engine_votes),
+                # ``engine_votes`` 는 시장마다 형이 다르다: KR 은 문자열 태그, US 는 provenance
+                # dict(+S11-g 부터 문자열 태그가 **섞인다**). 태그 축은 문자열만이고 dict 는
+                # 근거(provenance)라 태그가 아니다 — 예전에는 통째로 ``frozenset`` 에 넣어 US
+                # 파일이 ``TypeError: unhashable type: 'dict'`` 로 정산 자체를 죽였다.
+                tags=frozenset(v for v in item.engine_votes if isinstance(v, str)),
             )
         )
     return tuple(rows), dropped
@@ -590,8 +620,22 @@ def evaluate_scan_file(
     calendar: Sequence[str],
     price_lookup: PriceLookup,
     reference_horizons: Sequence[int] = REFERENCE_HORIZONS,
+    session_open: time | None = None,
+    tz: ZoneInfo | None = None,
 ) -> ScanEvaluation:
-    """한 스캔 파일의 전 지평 판정. 계약은 **파일에서** 읽고 미도래 지평은 ``PENDING``."""
+    """한 스캔 파일의 전 지평 판정. 계약은 **파일에서** 읽고 미도래 지평은 ``PENDING``.
+
+    ``session_open``/``tz`` 미지정 → **문서의 market** 으로 :data:`MARKET_SESSION_OPEN` 에서 고른다
+    (미등록 시장은 KR 규약 폴백이 아니라 fail-loud — 잘못된 개장시각은 진입일을 조용히 하루
+    옮겨 값 전체를 바꾼다)."""
+    if session_open is None or tz is None:
+        resolved = MARKET_SESSION_OPEN.get(str(document.market).strip().upper())
+        if resolved is None:
+            raise CandidateGradeForwardError(
+                f"no session-open rule for market {document.market!r} — "
+                "refusing to date the entry open with another market's calendar"
+            )
+        session_open, tz = resolved
     contract = file_contract(document)
     rows, base_dropped = graded_rows(document)
     grade_counts: dict[str, int] = {}
@@ -627,7 +671,9 @@ def evaluate_scan_file(
     entry_index = dates.index(entry_date)
     # 진입 시가는 **결정 시각 이후**의 첫 개장에서만 고른다(look-ahead 잠금). 탐색 시작을
     # 스캔 거래일로 두어 그 이전 세션이 후보로 들어올 여지 자체를 없앤다.
-    open_date = first_open_after(document.created_at_utc, dates[entry_index:])
+    open_date = first_open_after(
+        document.created_at_utc, dates[entry_index:], session_open=session_open, tz=tz,
+    )
     if not open_date:
         return _blank(
             base,
@@ -878,10 +924,17 @@ def load_candidate_documents(
 
 @dataclass(frozen=True)
 class GradeForwardRebuild:
-    """전량 재생 결과 — 리포트 + 기록 경로."""
+    """전량 재생 결과 — 리포트 + 기록 경로 (+ 같은 실행에서 함께 정산된 다른 시장).
+
+    ``other_markets`` 는 한 슬롯 실행이 시장마다 낸 결과다(시장별로 캘린더·종가 원장·개장시각이
+    다르므로 리포트 파일도 시장당 1개다). ``skipped_markets`` 는 (시장, 사유) — 루트가 아직 없어
+    정산하지 못한 시장을 **조용히 없애지 않는다**(원칙 D).
+    """
 
     report: GradeForwardReport
     path: Path
+    other_markets: tuple[GradeForwardRebuild, ...] = ()
+    skipped_markets: tuple[tuple[str, str], ...] = ()
 
     @property
     def measured_horizons(self) -> int:
@@ -937,6 +990,54 @@ def rebuild_grade_forward_report(
     return GradeForwardRebuild(report=report, path=path)
 
 
+KR_PRICE_SOURCE = "market_ohlcv_history"
+US_PRICE_SOURCE = "us_market_ohlcv_history"
+
+
+def _price_cache(market: str, state_dir: str | Path | None) -> TradingCalendarSource:
+    """시장별 per-date 종가 원장 판독기. 네트워크 0(이미 축적된 파일만).
+
+    두 판독기는 :class:`TradingCalendarSource` 프로토콜(거래일 목록 + ``history_fetch``)을 이미
+    만족하므로 정산 코드는 시장을 몰라도 된다 — 갈리는 것은 **이 한 줄의 소스 선택**뿐이다.
+    US 원장은 US 스캔의 write-through 산출물이고(``UsMarketOhlcvStore``), 조정기준 봉합면 경고는
+    그 store 도크스트링이 소유한다.
+    """
+    if market == "US":
+        from trade.shared.paths import us_market_ohlcv_cache_dir
+        from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
+
+        return UsMarketOhlcvStore(us_market_ohlcv_cache_dir(state_dir))
+    from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
+    from trade.observe.providers.krx_rs_provider import _submarkets
+    from trade.shared.paths import market_ohlcv_cache_dir
+
+    return MarketOhlcvCache(market_ohlcv_cache_dir(state_dir), _submarkets(market), prefix=market)
+
+
+def _us_roots(
+    state_dir: str | Path | None,
+    observe_dir: str | Path | None,
+    learning_dir: str | Path | None,
+) -> tuple[Path, Path, Path]:
+    """KR 4계층 루트 **옆**의 US 루트(``<data>/us/{state,observe,learning}``).
+
+    저장소 규약상 US 4계층은 KR 4계층과 같은 data 루트 아래 ``us/`` 에 있고
+    (``us_trade/paths.py``), 워커의 ``worker_us_dirs`` · ``external_context_features.
+    us_context_roots`` 도 정확히 이 파생을 쓴다 — 같은 규약을 세 번째로 적는 대신 그 규약을 따른다.
+    tmp 루트(테스트)에서는 파생 경로가 없어 US 가 정직 skip 되므로 hermetic 하다.
+    """
+    from trade.shared.paths import DATA_LEARNING_DIR, DATA_OBSERVE_DIR, DATA_STATE_DIR
+
+    base_state = Path(state_dir if state_dir is not None else DATA_STATE_DIR)
+    base_observe = Path(observe_dir if observe_dir is not None else DATA_OBSERVE_DIR)
+    base_learning = Path(learning_dir if learning_dir is not None else DATA_LEARNING_DIR)
+    return (
+        base_state.parent / "us" / "state",
+        base_observe.parent / "us" / "observe",
+        base_learning.parent / "us" / "learning",
+    )
+
+
 def settle_candidate_grade_forward(
     *,
     generated_at_utc: str,
@@ -945,30 +1046,79 @@ def settle_candidate_grade_forward(
     learning_dir: str | Path | None = None,
     market: str = "KR",
     calendar_limit: int = 150,
+    us_state_dir: str | Path | None = None,
+    us_observe_dir: str | Path | None = None,
+    us_learning_dir: str | Path | None = None,
 ) -> GradeForwardRebuild:
     """운영 조립 지점(워커 슬롯) — 일봉 캐시를 붙여 :func:`rebuild_grade_forward_report` 실행.
 
-    네트워크 0·자격증명 0: 소스는 이미 축적된 per-date 일봉 캐시(``market_ohlcv_history``)와
-    후보 파일뿐이다. 캐시 파일 포맷 판독은 :class:`MarketOhlcvCache` 가 소유한다(재구현 금지).
-    """
-    from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
-    from trade.observe.providers.krx_rs_provider import _submarkets
-    from trade.shared.paths import market_ohlcv_cache_dir
+    네트워크 0·자격증명 0: 소스는 이미 축적된 per-date 일봉 캐시(KR ``market_ohlcv_history`` ·
+    US ``us_market_ohlcv_history``)와 후보 파일뿐이다. 캐시 파일 포맷 판독은 각 시장의 store 가
+    소유한다(재구현 금지).
 
-    cache = MarketOhlcvCache(
-        market_ohlcv_cache_dir(state_dir), _submarkets(market), prefix=market
+    **시장 순회(S11-g)**: primary(``market``, 기본 KR)를 정산하고, KR 호출이면 US 도 같은 계약으로
+    이어서 정산한다(US 후보 파일에 등급이 실리기 시작했으므로 — 그 전에는 관측이 구조적으로 0
+    이었다). 시장마다 캘린더·종가 원장·개장시각이 다르므로 리포트 파일은 시장당 1개
+    (``<data>/learning/candidate_grade_forward.json`` · ``<data>/us/learning/...``)다. US 루트가
+    아직 없으면 **skip 사유를 남긴다** — 빈 리포트를 써서 "관측 0"으로 위장하지 않는다.
+    """
+    primary = _settle_one_market(
+        market=market,
+        generated_at_utc=generated_at_utc,
+        state_dir=state_dir,
+        observe_dir=observe_dir,
+        learning_dir=learning_dir,
+        calendar_limit=calendar_limit,
     )
-    # 캘린더 폭은 메모리와 직결된다(날짜 파일 1개 ≈ 1MB 규모의 전시장 봉). 후보 파일은 retention
-    # 창 안에만 있으므로 최근 150거래일이면 최장 지평(+63)까지 덮고, 그보다 오래된 스캔이 남아
-    # 있으면 :func:`rebuild_grade_forward_report` 가 그 날짜까지 캘린더를 넓힌다.
-    calendar = cache.load_cached_trading_days(limit=calendar_limit)
+    if market != "KR":
+        return primary
+    derived_state, derived_observe, derived_learning = _us_roots(
+        state_dir, observe_dir, learning_dir
+    )
+    us_state = Path(us_state_dir) if us_state_dir is not None else derived_state
+    us_observe = Path(us_observe_dir) if us_observe_dir is not None else derived_observe
+    us_learning = Path(us_learning_dir) if us_learning_dir is not None else derived_learning
+    if not candidates_dir(us_observe).exists():
+        return replace(
+            primary,
+            skipped_markets=(("US", "US 후보 디렉토리가 아직 없다 — 첫 US 스캔 전"),),
+        )
+    us = _settle_one_market(
+        market="US",
+        generated_at_utc=generated_at_utc,
+        state_dir=us_state,
+        observe_dir=us_observe,
+        learning_dir=us_learning,
+        calendar_limit=calendar_limit,
+    )
+    return replace(primary, other_markets=(us,))
+
+
+def _settle_one_market(
+    *,
+    market: str,
+    generated_at_utc: str,
+    state_dir: str | Path | None,
+    observe_dir: str | Path | None,
+    learning_dir: str | Path | None,
+    calendar_limit: int,
+) -> GradeForwardRebuild:
+    """한 시장의 정산 1패스. 캘린더 폭은 메모리와 직결된다(날짜 파일 1개 ≈ 전시장 봉).
+
+    후보 파일은 retention 창 안에만 있으므로 최근 ``calendar_limit`` 거래일이면 최장 지평(+63)까지
+    덮고, 그보다 오래된 스캔이 남아 있으면 :func:`rebuild_grade_forward_report` 가 그 날짜까지
+    캘린더를 넓힌다. 원장이 비어 있어도 리포트는 **쓴다** — 그 사실은 ``calendar_last_date=""``
+    와 파일별 blank_reason 이 그대로 말하고, 안 쓰면 낡은 리포트가 최신처럼 남는다.
+    """
+    cache = _price_cache(market, state_dir)
     return rebuild_grade_forward_report(
         cache=cache,
-        calendar=calendar,
+        calendar=cache.load_cached_trading_days(limit=calendar_limit),
         generated_at_utc=generated_at_utc,
         observe_dir=observe_dir,
         learning_dir=learning_dir,
         market=market,
+        price_source=US_PRICE_SOURCE if market == "US" else KR_PRICE_SOURCE,
     )
 
 
@@ -984,9 +1134,12 @@ __all__ = [
     "COUNTER_TREND_TAGS",
     "DROP_DUPLICATE_SYMBOL",
     "GRADE_SCORES",
+    "KR_PRICE_SOURCE",
+    "MARKET_SESSION_OPEN",
     "PENDING_ENTRY_OPEN_AFTER_EXIT",
     "PENDING_HORIZON_NOT_ARRIVED",
     "REFERENCE_HORIZONS",
+    "US_PRICE_SOURCE",
     "VERDICT_INSUFFICIENT_SAMPLE",
     "VERDICT_MEASURED",
     "CandidateGradeForwardError",

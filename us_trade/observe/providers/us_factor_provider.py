@@ -24,7 +24,19 @@ OLS·하락일 파티션·횡단면 percentile·날짜 정렬은 국장과 **같
 
 즉 KR/US 가 같은 객체를 부르므로 드리프트가 **구조적으로 불가능**하다(테스트 가드로 대신 잠글
 필요가 없다). 승격은 ``sector_rs`` 선례를 따른다 — KR 엔진 기원이지만 커널에 있어 ``us_scan`` 이
-그대로 재사용하는 그 구조다. 조립 경계(``us_scan``/``us_scan_runner``) 배선은 별도 슬라이스 소유다.
+그대로 재사용하는 그 구조다. **조립 배선은 S11-g 에서 완료**했다: ``us_scan`` 이 그 패스의 완료
+일봉 패널(유동성 통과분)과 ADV 랭크를 주입해 이 어댑터를 만들고, 태그·provenance vote 를
+후보 행의 ``engine_votes`` 에 실은 뒤 :meth:`source_evidence` 를 후보 파일의 퍼널 영수증에 붙인다.
+
+## 조정기준 봉합면 컷 (S11-g)
+
+패널이 서로 다른 시점에 쓰인 원장 날짜 파일에서 오면(``UsMarketOhlcvStore``) 파일마다 조정기준이
+굳어 있어 이어 붙인 창에 분할 배수만큼의 점프가 남는다(그 store 도크스트링 ⚠️ 절). 잔차는 일별
+수익률의 **누적**이라 그 하루가 12개월 합을 통째로 뒤집는다. 그래서 창 안에 조정 불연속 의심
+점프가 있는 심볼은 창을 통째로 버리고(부분 구간 재사용 금지) 그 수를
+``counts()['corporate_action_dropped']`` 와 evidence 사유에 남긴다 — 가드는 US SSOT
+(``us_trade.strategy.us_core_screen.has_corporate_action_jump``)를 그대로 부른다(사본 0).
+KR 어댑터에는 아직 같은 컷이 없다(정직 등재 — KR 캐시는 제도적 제한폭 가드가 앞단에 있다).
 
 ## 재료 (신규 네트워크 콜 0)
 
@@ -95,6 +107,11 @@ from trade.shared.quant.factor_momentum import (
 )
 from trade.shared.utils.logging import get_logger
 
+from us_trade.strategy.us_core_screen import (
+    CORPORATE_ACTION_LOG_RETURN_LIMIT,
+    has_corporate_action_jump,
+)
+
 log = get_logger(__name__)
 
 # ── 태그 어휘 ────────────────────────────────────────────────────────────────────────────────
@@ -109,6 +126,15 @@ US_FACTOR_TAGS: tuple[str, ...] = (
     TAG_RESIDUAL_MOMENTUM_LAGGARD,
     TAG_COUNTER_TREND_LEADER,
     TAG_COUNTER_TREND_LAGGARD,
+)
+
+# 등급 LEADERSHIP 축(``trade.shared.quant.candidate_grade``)이 US 에서 읽는 리더 태그.
+# KR 은 ``RS_LEADER``(rs_rating 생산자)를 함께 읽지만 미장엔 그 생산자가 없고, 잔차 모멘텀
+# 횡단면이 그 자리를 대신한다 — 그래서 전체 창 리더 + 역행 리더 둘을 읽는다(래거드는 리더십
+# 적중이 아니므로 제외).
+US_FACTOR_LEADER_TAGS: tuple[str, ...] = (
+    TAG_RESIDUAL_MOMENTUM_LEADER,
+    TAG_COUNTER_TREND_LEADER,
 )
 
 # ── 측정 계약(사전 등록·동결) ────────────────────────────────────────────────────────────────
@@ -217,6 +243,7 @@ class UsFactorMomentumProvider:
         residual_params: ResidualMomentumParams | None = None,
         bars_by_symbol: Mapping[str, Sequence[DailyBar]] | None = None,
         rank_by: Mapping[str, float] | None = None,
+        must_include: Sequence[str] | None = None,
         top_n: int = _DEFAULT_TOP_N,
         history_calendar_days: int = _DEFAULT_HISTORY_CALENDAR_DAYS,
         benchmark_fetch: BenchmarkFetch | None = None,
@@ -231,6 +258,13 @@ class UsFactorMomentumProvider:
         오프라인 = ``UsMarketOhlcvStore.bar_series``). ``rank_by`` = 횡단면 상위 N 선별 기준(거래대금
         USD 내림차순 — KR 의 turnover 상위 N 과 같은 의도). 미주입이면 패널 순서를 그대로 쓰되
         ``top_n`` 컷은 유지하고 그 사실을 evidence 에 남긴다.
+
+        ``must_include`` = 랭크 밖이어도 **반드시** 횡단면에 넣을 심볼(그 패스의 후보). 없으면
+        후보 대부분이 ADV 상위 N 밖이라 축이 통째로 결측이 된다 — 2026-09-04 실측: 9/4 후보 24 개
+        중 ADV 상위 500 안은 **4 개뿐**이었다(나머지 20 개는 "리더 아님"이 아니라 못 잰 것). 대신
+        모집단 정의가 "ADV 상위 N + 그날 후보"(합집합)가 되므로(하루 ≤ 수십 개 추가) 그 사실을 evidence
+        (``:must<n>``)에 각인한다. 두 부분집합 모두 같은 유동성 통과분이며, 추가분이 모집단의 5%
+        내외라 percentile 이동은 미미하지만 **측정된 값은 아니다**(UNMEASURED_PRIOR).
 
         ``residual_params`` 미지정 → 커널 기본값(``ResidualMomentumParams()`` = KR prior 승계).
         계산 SSOT 는 이 모듈이 소유하지 않는다 — 커널
@@ -261,6 +295,8 @@ class UsFactorMomentumProvider:
         )
         self._panel: Mapping[str, Sequence[DailyBar]] = bars_by_symbol or {}
         self._rank_by = rank_by
+        self._must_include = tuple(dict.fromkeys(must_include or ()))
+        self._must_added = 0
         self._top_n = top_n
         self._benchmark_fetch: BenchmarkFetch = (
             benchmark_fetch
@@ -277,6 +313,8 @@ class UsFactorMomentumProvider:
         self._spine_end: str | None = None
         self._spine_lag_sessions: int | None = None
         self._down_rated = 0
+        # 조정기준 봉합면으로 창을 통째로 버린 심볼 수(관측 — evidence·counts 로 노출).
+        self._corporate_action_dropped = 0
 
     # ---- public seams ------------------------------------------------------ #
 
@@ -342,8 +380,12 @@ class UsFactorMomentumProvider:
         signals = list(self._residual_map.values())
         return {
             "universe": self._universe_size,
+            # 랭크 컷 밖에서 강제 편입된 수(모집단 정의가 "ADV 상위 N + 후보 합집합"임을 드러낸다).
+            "must_included": self._must_added,
             "rated": len(signals),
             "down_rated": self._down_rated,
+            # 조정기준 점프로 창을 버린 수(결측 사유가 "이력 없음"과 구분되어야 한다).
+            "corporate_action_dropped": self._corporate_action_dropped,
             TAG_RESIDUAL_MOMENTUM_LEADER: sum(1 for s in signals if s.is_leader),
             TAG_RESIDUAL_MOMENTUM_LAGGARD: sum(1 for s in signals if s.is_laggard),
             TAG_COUNTER_TREND_LEADER: sum(1 for s in signals if s.is_counter_trend_leader),
@@ -395,12 +437,19 @@ class UsFactorMomentumProvider:
                 "down-day partition unranked (sub-population below min_symbols) — "
                 "COUNTER_TREND tags omitted, not negative"
             )
+        if self._corporate_action_dropped:
+            reasons.append(
+                f"{self._corporate_action_dropped} symbol(s) omitted: adjusted-basis jump "
+                f">= {CORPORATE_ACTION_LOG_RETURN_LIMIT} log-return inside the window"
+            )
         contract = US_COUNTER_TREND_MEASUREMENT_CONTRACT
         return SourceEvidence(
             source=US_FACTOR_SOURCE,
             revision=(
-                f"universe:{self._universe_size}:top{self._top_n}@{self._latest}"
+                f"universe:{self._universe_size}:top{self._top_n}"
+                f":must{self._must_added}@{self._latest}"
                 f":residual{rated}:down{self._down_rated}"
+                f":cadrop{self._corporate_action_dropped}@{CORPORATE_ACTION_LOG_RETURN_LIMIT}"
                 f":spine{self._spine_end or 'none'}:bench{self._benchmark_label}"
                 f":basis{US_FACTOR_PRIOR_BASIS}"
                 f":contract{contract.metric}/{contract.horizon_days}/{contract.basis}"
@@ -433,11 +482,21 @@ class UsFactorMomentumProvider:
         if not benchmark_dated:
             return
 
-        symbol_to_dated = {
-            symbol: dated
-            for symbol in symbols
-            if (dated := self._completed_closes_by_date(symbol))
-        }
+        symbol_to_dated: dict[str, dict[str, float]] = {}
+        for symbol in symbols:
+            dated = self._completed_closes_by_date(symbol)
+            if not dated:
+                continue
+            # 조정기준 봉합면 컷(2026-08-23 감사 A1 계열 · S11-g 배선): 창 안에 조정 불연속으로
+            # 의심되는 인접 세션 점프가 있으면 그 심볼의 창을 **통째로** 버린다. 잔차는 일별
+            # 수익률의 누적이라 분할 하루가 12개월 합을 통째로 뒤집는다(2:1 = -69% 로그). 가드는
+            # 새로 짜지 않고 이미 있는 US SSOT(``us_core_screen.has_corporate_action_jump`` —
+            # 원장 판독기 도크스트링이 "값 소비자가 각자 통과시킨다"고 지정한 그 함수)를 부른다.
+            # 부분 구간만 살리지 않는 이유도 그 함수와 같다(같은 횡단면에 다른 기간이 섞인다).
+            if has_corporate_action_jump(sorted(dated.items())):
+                self._corporate_action_dropped += 1
+                continue
+            symbol_to_dated[symbol] = dated
         if not symbol_to_dated:
             self._error = "US_FACTOR_PANEL_EMPTY_IN_WINDOW"
             log.warning(
@@ -460,6 +519,7 @@ class UsFactorMomentumProvider:
                 "universe": self._universe_size,
                 "with_history": len(symbol_to_dated),
                 "aligned": len(aligned_stock),
+                "corporate_action_dropped": self._corporate_action_dropped,
                 "residual_rated": len(self._residual_map),
                 "down_rated": self._down_rated,
                 "spine_end": self._spine_end,
@@ -479,6 +539,7 @@ class UsFactorMomentumProvider:
             log.warning("us_factor_momentum: no bar panel injected — map empty (honest)")
             return []
         symbols = list(self._panel)
+        forced = [s for s in self._must_include if s in self._panel]
         if self._rank_by is not None:
             def _key(symbol: str) -> tuple[float, str]:
                 value = self._rank_by.get(symbol) if self._rank_by else None
@@ -491,6 +552,11 @@ class UsFactorMomentumProvider:
 
             symbols.sort(key=_key)
         selected = symbols[: self._top_n]
+        # 랭크 컷 밖의 강제 편입분을 뒤에 붙인다(순서는 결정론 — 위 정렬 결과 + 요청 순서).
+        in_cut = set(selected)
+        extra = [s for s in forced if s not in in_cut]
+        self._must_added = len(extra)
+        selected = [*selected, *extra]
         self._universe_size = len(selected)
         return selected
 
@@ -573,6 +639,7 @@ __all__ = [
     "US_COUNTER_TREND_CONTROL",
     "US_COUNTER_TREND_MEASUREMENT_CONTRACT",
     "US_FACTOR_DOWN_DAYS_MIN_ENV",
+    "US_FACTOR_LEADER_TAGS",
     "US_FACTOR_MIN_SYMBOLS_ENV",
     "US_FACTOR_PRIOR_BASIS",
     "US_FACTOR_SOURCE",

@@ -6,6 +6,10 @@
 동형으로 스냅샷 직독으로 갈아탄다(라우트 계약은 유지).
 
 원칙: read-only·재계산 0(화이트리스트 투영만)·부재=offline·손상=broken(무raise·무날조).
+
+``engine_votes`` 혼합 축(S11-g): 미장 후보의 vote 원장에는 provenance **dict** 와 태그 **문자열**이
+같이 실린다. 이 리더는 둘을 각각 ``votes``(engine/pctile)와 ``tags``(문자열)로 투영한다 — 한쪽을
+조용히 버리면 화면이 "태그 없음"으로 보이지만 실제로는 파일에 있는 사실을 못 읽은 것이다.
 """
 from __future__ import annotations
 
@@ -95,6 +99,7 @@ class UsObserveReader:
             types = c.get("candidate_types")
             votes = c.get("engine_votes")
             levels = c.get("key_levels") if isinstance(c.get("key_levels"), dict) else {}
+            vote_rows = votes if isinstance(votes, list) else []
             item: dict[str, Any] = {
                 "rank": c.get("rank"),
                 "symbol": str(c.get("symbol") or ""),
@@ -103,15 +108,24 @@ class UsObserveReader:
                 "capture_price": c.get("capture_price"),
                 "prior_high": levels.get("prior_high"),
                 "resistance": levels.get("resistance"),
-                # US scout 는 vote 를 {engine, family, pctile, raw} dict 로 싣는다 — 표시용 투영만.
+                # ``engine_votes`` 는 **혼합 축**이다: US scout·섹터 RS·잔차 모멘텀은 {engine,
+                # family, pctile, raw} dict(근거)로 싣고, 태그 층(S11-g 역행 강도 등)은 KR 과 같은
+                # **문자열**로 싣는다. 구 투영은 dict 만 통과시켜 문자열 태그를 조용히 버렸다 —
+                # 화면에서 "리더 태그가 안 붙었다"와 "리더 태그를 못 봤다"가 구분되지 않았다.
                 "votes": [
                     {"engine": v.get("engine"), "pctile": v.get("pctile")}
-                    for v in (votes if isinstance(votes, list) else [])
+                    for v in vote_rows
                     if isinstance(v, dict)
                 ],
+                # 문자열 태그는 별 축으로(중복 제거·원 순서 보존, 재계산·재해석 0).
+                "tags": list(dict.fromkeys(v for v in vote_rows if isinstance(v, str))),
             }
             for f in _ITEM_FIELDS_NUMERIC:
                 item[f] = c.get(f)
+            # 결정론 등급(S11-g) — 생산자가 각인한 블록을 그대로 통과시킨다(재판정 0).
+            # 부재(구 파일) = None 이며 C 로 강등하지 않는다(측정 실패 ≠ 나쁜 후보 — 원칙 D).
+            grade = c.get("candidate_grade")
+            item["candidate_grade"] = grade if isinstance(grade, dict) else None
             items.append(item)
 
         dq = doc.get("data_quality") if isinstance(doc.get("data_quality"), dict) else {}

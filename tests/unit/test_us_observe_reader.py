@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from trade.shared.contracts.candidate_schema import DataQuality
+from trade.shared.contracts.candidate_schema import CandidateGrade, DataQuality
 from trade.shared.contracts.instrument_evidence import (
     EvidenceHealth,
     RejectEvidence,
@@ -11,7 +11,8 @@ from trade.shared.contracts.instrument_evidence import (
 )
 
 from dashboard.us_observe_reader import UsObserveReader
-from us_trade.observe.us_candidate_writer import write_us_candidate_file
+from us_trade.observe.us_candidate_writer import UsCandidateInput, write_us_candidate_file
+from us_trade.observe.us_scout import UsScoutResult
 
 _OK = DataQuality(status="OK", provider="yfinance", stale_symbols=())
 
@@ -104,3 +105,66 @@ def test_offline_state_declares_evidence_unsupported(tmp_path) -> None:
     assert state["available"] is False
     assert state["scan_run_evidence"] is None
     assert state["scan_evidence_status"] == "UNSUPPORTED"
+
+
+# --------------------------------------------------------------------------- #
+# S11-g: engine_votes 혼합 축(dict provenance + 문자열 태그) · 후보 등급 통과
+# --------------------------------------------------------------------------- #
+def _scored(symbol: str, votes: tuple) -> UsScoutResult:
+    return UsScoutResult(
+        symbol=symbol,
+        context_score=70.0,
+        intraday_score=50.0,
+        swing_score=60.0,
+        event_score=40.0,
+        candidate_types=("SWING_TREND",),
+        family_pctiles={"trend": 70.0},
+        votes=votes,
+    )
+
+
+def test_reader_projects_string_tags_instead_of_dropping_them(tmp_path) -> None:
+    """구 투영은 dict 만 통과시켜 태그를 조용히 버렸다 — 그러면 화면에서 사실이 사라진다."""
+    write_us_candidate_file(
+        [UsCandidateInput(
+            result=_scored("AAPL", (
+                {"engine": "US_MOMENTUM_12_1", "family": "trend", "pctile": 93.4},
+                "COUNTER_TREND_LEADER",
+                {"engine": "US_RESIDUAL_MOMENTUM", "family": "residual_momentum",
+                 "pctile": 88.0, "tags": ["COUNTER_TREND_LEADER"]},
+                "COUNTER_TREND_LEADER",   # 중복은 한 번만 투영한다
+            )),
+            capture_price=100.0, capture_volume=1000, bar_revision="rev",
+            candidate_grade=CandidateGrade(
+                grade="B",
+                axes_hit=("CANDIDATE_TYPES", "LEADERSHIP"),
+                axes_missing=("SCREENER_HIT", "SUPPORT_CONFLUENCE"),
+            ),
+        )],
+        output_dir=tmp_path, trading_date="2026-08-05", scan_mode="CLOSE", data_quality=_OK,
+    )
+    item = UsObserveReader(tmp_path).state(
+        now=datetime(2026, 8, 6, 12, 0, tzinfo=UTC)
+    )["items"][0]
+
+    assert item["tags"] == ["COUNTER_TREND_LEADER"]
+    assert [v["engine"] for v in item["votes"]] == [
+        "US_MOMENTUM_12_1", "US_RESIDUAL_MOMENTUM",
+    ]
+    assert item["candidate_grade"]["grade"] == "B"
+    assert item["candidate_grade"]["axes_missing"] == ["SCREENER_HIT", "SUPPORT_CONFLUENCE"]
+
+
+def test_reader_leaves_a_gradeless_old_row_as_none_not_c(tmp_path) -> None:
+    write_us_candidate_file(
+        [UsCandidateInput(
+            result=_scored("MSFT", ()), capture_price=10.0, capture_volume=10,
+            bar_revision="rev",
+        )],
+        output_dir=tmp_path, trading_date="2026-08-05", scan_mode="CLOSE", data_quality=_OK,
+    )
+    item = UsObserveReader(tmp_path).state(
+        now=datetime(2026, 8, 6, 12, 0, tzinfo=UTC)
+    )["items"][0]
+    assert item["candidate_grade"] is None
+    assert item["tags"] == []
