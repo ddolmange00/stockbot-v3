@@ -1996,6 +1996,15 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   forward` 정산기(DAY·60일 하한·Brier 확률 있을 때만·t/p 미산출) · GBM 재계산: 워밍업 0채움 268행 교정해도 헤드라인 불변(KOSDAQ 소엣지
   BSS 0.008~0.011·KOSPI CI 0.5 걸침 = 판정 불가). 소비자(워커 슬롯·스캔 경로·표면 화이트리스트) = **W10-A/B**. 계약 인스턴스 2벌
   (KR/US `*_BREADTH_MEASUREMENT_CONTRACT`) 공용 승격 = lead 잔여.
+- [x] **safety-auditor 감사 완료(T4a·W2-2·W7, opus read-only)** — accepted: **A1 S2(선재)** `file_lock.try_lock_exclusive` seed-write/flush 가
+  경합 처리 밖 → PermissionError 를 `scenario_queue._guard` 가 삼켜 **인스턴스별** RLock 로 degrade(같은 프로세스 3 writer 미직렬화) —
+  probe 40회 중 8회 enqueue 유실·저장소 테스트 간헐 red · A2 S3 T4a deny 원장 매 틱 과기록+`would_trigger=True` 거짓(되돌림 미발생 틱
+  포함) · A3 S3 rescue 행이 `entry_deny.v1` 계약(armed·would_trigger True)과 어긋남+주석 미갱신 · A4 S3 "주문 경로 배선" 표현 과장(실효
+  = IMMEDIATE→QUEUE 라우팅 강등; 발주 권위는 would_trigger/fire_gate 불변) · A5 S3 관리 경로 `live_swing_low` 무가드 비대칭(raise-only
+  라 SL 하향 0·조기 상향 가능). rejected 6(leg2 자기거부·영속 유실·ABORT 뒤집기·본전 라벨·CORE 이중 편입·주문 능력) 전부 근거 확인.
+  uncertain = deny sink 락 중첩·CORE 동기 폴 예산·`entry_size_mult` 미전달·crash-tail 영구 정지 무알림(U4). **수리 코더 착수**(A1 file_lock
+  +scenario_queue diff 제안·A2 정직화+dedup·A3 계약 현행화+stage 필터·A5 seam·U4 알림·R4 톨러런스). 감사자의 "러너 미가동" 관측은
+  오류(pythonw 35108 ALIVE·heartbeat 10s — `/api/ops` 실측).
 - [ ] **W10-A/B 소비자 배선 묶음(진행 중, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
   배지·scorecardSkill·CORE 필드·observed_trading_date 라벨·/api/ops watchdog·KR 캘린더 카드·VIX 소축) · B = 워커 슬롯(market_direction_
   forward·bar_integrity census/D+5)·스캔 경로(scan_orchestrator breadth·us_scan/writer market_context·us_scan_runner 원장 주입).
