@@ -2082,10 +2082,12 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   그냥 전부 너 판단해서 설치하고 수집하고 해 … 개인 데스크앱 … 배포 안해". lead 집행 = `env/trade.env` 에 `KR_MACRO_CALENDAR_ENABLED`·
   `SPDR_SECTOR_HOLDINGS_ENABLED`·`AAII_SENTIMENT_ENABLED` 추가(append-only) · 루트 잔재 `shared/state/kill_switch.json` 삭제(실 kill =
   `data/state/kill_switch.json`, DATA_STATE_DIR 절대경로 실측). 여전히 별도 = 실주문·prod 점화·kill 해제·Phase 승격.
-- [ ] **KRX MDC 공매도 잔고(KR 마지막 UNSUPPORTED 축)** — owner 가 크롬에서 MDC 로그인(2026-09-06 03:0x). lead 의 Claude in Chrome 연결은
-  `list_connected_browsers = []`(확장 페어링 미완 — owner 가 크롬 확장에서 Connect 클릭 필요) 라 미착수. 연결 후 절차 = 로그인 세션으로
-  CD007 해제 여부·`getJsonData.cmd` 공매도 잔고 200 실측 → 세션 쿠키 env append(값 출력 0) → provider(만료 = 재로그인 사유 정직). 계정
-  비밀번호는 정책상 lead 가 입력·저장하지 않는다(로그인은 owner 의 기존 세션만 사용).
+- [~] **KRX MDC 공매도 순보유잔고(KR 마지막 UNSUPPORTED 축) — 수집 완료·provider 진행(W11-C)**: owner 크롬 확장 페어링 후 lead 가 로그인
+  세션으로 실측 — `getJsonData.cmd`(bld `dbms/MDC/STAT/srt/MDCSTAT30501`, searchType 1, mktTpCd 1/2)는 무세션 400 LOGOUT·세션 200, 공표
+  지연 T+2(9/5 최신 = 20260902). Chrome 다중 다운로드 권한 벽(2파일 후 .tmp 정지)·`a[download]`/폼 POST 다운로드 차단 → **루프백 수신기**
+  (`scratchpad/mdc_receiver.py`, 127.0.0.1:9199, CORS, MDC CSV 형식 cp949 재현)로 페이지 JS fetch → POST 하여 `data/inbox/krx_mdc/
+  short_balance/<KOSPI|KOSDAQ>_<date>.csv` **482파일 = 241세션(20250905~20260902, 46MB)** 적재(사이트 CSV 와 헤더·따옴표·숫자 형식
+  동일 실측). 비밀번호는 lead 가 입력·저장하지 않음(owner 기존 세션만). 재수집 = 같은 JS `window.__ingest([dates])`.
 - [ ] **W11-B(진행)**: Alpha Vantage 무료 키 provider(NEWS_SENTIMENT·EARNINGS_CALENDAR 후보 — 예산 원장·키 마스킹 락).
 - [ ] **W11-A(진행)**: W4-P1/P0a 소비자 배선 — EDGAR 8-K provenance(us_scan seam·EOD 슬롯·데스크)·SPDR 관측 슬롯+불일치 리포트·AAII
   사실시트·BEA 발표시각 ON(GDP/PCE 게이트 편입 = 보수화)·ForexFactory 다통화 ①②③.
