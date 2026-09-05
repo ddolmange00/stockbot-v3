@@ -2130,6 +2130,15 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   워커 재기동 후 첫 사이클 실측(11:35 KST): 디스크 62.6MB · `/api/surface` 89.3MB/5.06s → **37.7MB/0.45s**. 정책 v2 커밋 c836413d.
   잔여 = **S-3**(company_analysis 45MB → 요약행 + `GET /api/stock/analysis` 신설)·판독기 2개 상주 ≈93MB·`_read_snapshot_sections`
   indent=2 형상 전제(폴백 안전)·러너 export 실가동 소요 미실측.
+  **S12-a 완료(69273c61 + 라우트는 3f8ec5eb 동반)**: 원장은 있었고(reject_records 16일·PREMARKET 12파일·아카이브) 출력만 없었다 —
+  워커 슬롯(평일 16:00 KST prior·마감 15:30 전 값 거부·`main()` in-process·스탬프 멱등·전용 스레드 격리)·`/api/tag_edge`(offline 정직·
+  caveats) · probe = 8일 표본 n_tags 89·FDR family 57·유의 1(`VOLUME_MONEY_SURGE_DETECTED` q 0.032 — 스크리닝 플래그, 가중 근거
+  아님). **별건 결함(S10-e 등재)**: PREMARKET 후보 파일 9/3 09:39·9/4 09:13 KST 생성 = 개장 후 → `tag_verdict` look-ahead 게이트가
+  정당하게 제외 → 표본 미축적. 원인 = 러너 늦은 부팅(9/4 07:35)으로 06:30 슬롯 만료 후 08:30 슬롯이 ~40분 걸려 개장을 넘김(`_SCAN_SLOTS`
+  premarket expiry 1520). 수리안 = premarket 슬롯 expiry 0900(개장 후엔 orb0906 이 대체) 또는 파일 PIT 을 마지막 완료 세션으로 각인
+  — `runner.py` 타 세션 편집 중이라 보류. 같은 클래스 잔여 = `run_eod_cohort`(cohort_report 0 → `/api/cohort` 영구 offline)·
+  `run_eod_review`·`run_daily_digest`·`run_eod_improvement`(⚠️ `interrupt_main`+SIGALRM 이라 in-process 금지 — subprocess 슬롯)
+  워커 슬롯 부재. `/api/tag_edge` 데스크 카드 미배선(후속).
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
