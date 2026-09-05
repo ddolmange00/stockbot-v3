@@ -333,6 +333,7 @@ from trade.strategy.strategy_spec import (
     parse_disabled_strategies,
     resolve_strategy,
     select_primary_playbook,
+    setup_playbook_for_strategy,
     strategy_disabled,
 )
 from trade.strategy.trade_plan import (
@@ -4003,8 +4004,11 @@ def _evaluate_and_submit_entry(
     # 표본). 진입 veto는 아래 제출 게이트에서 집행. raw_rvol_opt(get_rvol RAW Optional, None=생산자 없음 —
     # _finite_or_zero 거친 값 아님, footgun F2)와 watcher trigger_ref를 넘긴다. fail-soft(예외→빈 report=
     # invalidated False=진입 허용=fail-open).
+    # W2-8: 기준선 소유자 = 이 틱이 평가 중인 셋업(``_setup_playbook`` — 투영·watcher·structure_stop 과
+    # 같은 축). 재유도하면 공존 setup 에서 형제 셋업의 구조 레벨로 판정된다(이원화).
     inval = evaluate_candidate_invalidation(
-        candidate, snapshot, raw_rvol=raw_rvol_opt, trigger_ref=watch.trigger_ref,
+        candidate, snapshot, raw_rvol=raw_rvol_opt, setup_playbook=_setup_playbook,
+        trigger_ref=watch.trigger_ref,
     )
     # 사다리 라우팅 신호(observe_loop._dry_run_entry 미러): breakout-family 후보가 X-2 chase-강등으로 QUEUE
     # (리테스트 대기)에 들어간 틱인가. would_trigger=False 여도(QUEUE ∉ triggering) 리테스트 하방 사다리
@@ -6404,9 +6408,14 @@ def _tick_ladder(
             candidates_by_key.get(make_position_key(symbol, trig.strategy_id))
             if candidates_by_key else None
         )
+        # W2-8: 기준선 소유자 = **이 트리거가 무장된 셋업**(trig.strategy_id → 복합키를 만든 그
+        # playbook). 미투영 후보 뷰에서 primary 를 재유도하면 형제 셋업의 구조 레벨로 armed leg2 를
+        # 판정한다(9/4 실측 152/427 불일치 — 067290 2,951.6 vs 레코드 1,246). 미해소 = None =
+        # structure_break_intraday 만 honest-skip(다른 토큰은 그대로 평가).
         _inval = (
             evaluate_candidate_invalidation(
                 _cand, snap, raw_rvol=raw_rvol,
+                setup_playbook=setup_playbook_for_strategy(_cand, trig.strategy_id),
                 trigger_ref=trig.leg1_price if candidate_is_breakout(_cand) else None,
             )
             if _cand is not None else None

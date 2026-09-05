@@ -155,6 +155,7 @@ from trade.strategy.strategy_spec import (
     eod_flatten_enabled,
     resolve_strategy,
     select_primary_playbook,
+    setup_playbook_for_strategy,
 )
 from trade.strategy.trade_plan import (
     LadderPlacement,
@@ -201,19 +202,6 @@ def setup_candidate_map(candidates) -> dict[str, CandidateItem]:
             if spec is not None:
                 out.setdefault(make_position_key(c.symbol, spec.strategy_id), c)
     return out
-
-
-def _candidate_matches_setup(candidate: CandidateItem | None, strategy_id: str) -> bool:
-    """W1-C2 F2 방어심층: candidate 가 이 setup(strategy_id)의 후보인가 — allowed_playbooks 의 등록
-    strategy_id 중 일치가 있어야 True(setup_candidate_map 과 같은 resolve_strategy SSOT). observe
-    배선은 복합키로 이미 선별하지만, 직접 호출부(consider_plan/테스트)의 오주입도 fail-open 으로 막는다."""
-    if candidate is None or not strategy_id:
-        return False
-    for pb in candidate.allowed_playbooks:
-        spec = resolve_strategy(pb)
-        if spec is not None and spec.strategy_id == strategy_id:
-            return True
-    return False
 
 
 def _restore_composite_key(symbol: str, provenance: dict[str, object]) -> str | None:
@@ -2645,7 +2633,7 @@ class ShadowBook:
              이 reap 은 체결 평가가 시작되지 않은 터치 전 대기 상태의 철회다(체결 삭제 아님).
              candidate None(구 호출부/스캔 드랍)·SKIPPED/uncertain = 통과(fail-open·기존 거동).
              F2(grok/codex S2): 이 plan setup(strategy) 불일치 후보도 fail-open(오주입 차단 —
-             ``_candidate_matches_setup``·배선 선별은 ``setup_candidate_map`` 복합키).
+             ``setup_playbook_for_strategy``·배선 선별은 ``setup_candidate_map`` 복합키).
 
         앞당김(전부 AND·C4a 일반화): leg1 filled ∧ 다음 pending leg 존재 ∧ INITIAL_RISK ∧ p∈(다음 pending,
         최저 FILLED 계획가) ∧ zone 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=early_rvol_min → p 체결(qty 재계산·
@@ -2825,15 +2813,18 @@ class ShadowBook:
         # W1-C2 F2(grok/codex S2): candidate 는 **이 plan setup(strategy)의 후보**일 때만 게이트/스탬프
         # 입력으로 인정 — 같은 심볼 공존 setup 의 타 후보(무효화 토큰·기하) 오주입 차단. observe 배선은
         # setup_candidate_map 복합키로 이미 선별하나, 직접 호출부도 여기서 방어(불일치 = None = fail-open).
-        _setup_cand = (
-            candidate
-            if _candidate_matches_setup(candidate, split_position_key(key)[1]) else None
+        # W2-8: 같은 순회에서 "이 setup 의 후보인가"와 "그 setup 의 playbook" 을 함께 얻는다 —
+        # 무효화 기준선의 소유자가 **plan 이 무장된 셋업**이 되도록(primary 재유도 금지·이원화 0).
+        _setup_pb = (
+            setup_playbook_for_strategy(candidate, split_position_key(key)[1])
+            if candidate is not None else None
         )
+        _setup_cand = candidate if _setup_pb is not None else None
         if price <= plan.plan_stop:
             _fired: list[str] = []
             if _setup_cand is not None:
                 _fired = list(evaluate_candidate_invalidation(
-                    _setup_cand, snapshot, raw_rvol=raw_rvol,
+                    _setup_cand, snapshot, raw_rvol=raw_rvol, setup_playbook=_setup_pb,
                     trigger_ref=(
                         plan.legs[0].trigger_price
                         if candidate_is_breakout(_setup_cand) else None
@@ -2865,7 +2856,7 @@ class ShadowBook:
             and price > _pending_now[0].trigger_price
         ):
             _inval = evaluate_candidate_invalidation(
-                _setup_cand, snapshot, raw_rvol=raw_rvol,
+                _setup_cand, snapshot, raw_rvol=raw_rvol, setup_playbook=_setup_pb,
                 trigger_ref=(
                     plan.legs[0].trigger_price if candidate_is_breakout(_setup_cand) else None
                 ),

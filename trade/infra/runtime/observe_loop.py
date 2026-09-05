@@ -2481,10 +2481,12 @@ def _dry_run_entry(
     # tri-state 평가해 EntryEvalRow에 기록 + _observe_decision이 INVALIDATED 라벨로 표면화한다. raw_rvol_opt
     # (RAW Optional·None=생산자 없음 — order_loop과 동일하게 rvol_collapse veto 입력. 0.0-normalised 값을
     # 넘기면 "생산자 없음"을 "거래량 붕괴"로 오독 F2 → RAW Optional 전달).
+    # W2-8: 기준선 소유자 = 이 패스가 평가 중인 셋업(``_setup_playbook``) — order_loop 과 같은 축.
     inval = evaluate_candidate_invalidation(
         candidate,
         snapshot,
         raw_rvol=raw_rvol_opt,
+        setup_playbook=_setup_playbook,
         trigger_ref=watch.trigger_ref,
     )
     # P2(flow/13 S00): graded conviction — order_loop 과 같은 순수 함수·같은 입력(단일 소스 parity).

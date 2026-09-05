@@ -354,6 +354,7 @@ def test_candidate_wrapper_normal_path():
         _cand(("support_break_intraday",), KeyLevels(support=100.0)),
         _snap(99.0),
         raw_rvol=None,
+        setup_playbook=None,
     )
     assert rep.invalidated is True
     assert rep.fired == ("support_break_intraday",)
@@ -368,6 +369,7 @@ def test_candidate_wrapper_failsoft_on_bad_input(caplog):
             _cand(None, KeyLevels(support=100.0)),
             _snap(99.0),
             raw_rvol=None,
+            setup_playbook=None,
         )
     assert rep.verdicts == ()
     assert rep.invalidated is False
@@ -380,6 +382,7 @@ def test_candidate_wrapper_rvol_none_honest_skip():
         _cand(("rvol_collapse",), KeyLevels()),
         _snap(100.0),
         raw_rvol=None,
+        setup_playbook=None,
     )
     assert "rvol_collapse" in rep.skipped
     assert rep.invalidated is False
@@ -390,6 +393,7 @@ def test_candidate_wrapper_trigger_ref_threaded():
         _cand(("trigger_level_break_intraday",), KeyLevels()),
         _snap(129.0),
         raw_rvol=None,
+        setup_playbook=None,
         trigger_ref=130.0,
     )
     assert rep.invalidated is True  # price 129 < 130*(1-0.5%)=129.35

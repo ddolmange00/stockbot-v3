@@ -851,6 +851,24 @@ def eligible_setup_playbooks(candidate: CandidateItem) -> list[str]:
     return setups
 
 
+def setup_playbook_for_strategy(candidate: CandidateItem, strategy_id: str) -> str | None:
+    """W2-8: 이 후보에서 ``strategy_id`` 셋업을 대표하는 playbook(없으면 None).
+
+    사다리/plan 경로는 후보를 **(symbol, strategy_id) 복합키**로 집어오는데(``setup_candidate_map``),
+    집어온 후보는 여러 playbook 을 든 미투영 뷰다 — 그 뷰에서 primary 를 재유도하면 armed 셋업이 아닌
+    형제 셋업의 구조 기준선으로 무효화를 판정한다(9/4 실측 152/427). 키를 만든 규칙과 **같은 순회
+    (``allowed_playbooks`` 순·first-wins)·같은 ``resolve_strategy`` SSOT** 로 되돌려, 복합키가 가리키던
+    바로 그 셋업을 돌려준다. 미등록 playbook·불일치 = None(호출부 honest-skip / fail-open).
+    """
+    if not strategy_id:
+        return None
+    for pb in getattr(candidate, "allowed_playbooks", ()) or ():
+        spec = resolve_strategy(pb)
+        if spec is not None and spec.strategy_id == strategy_id:
+            return pb
+    return None
+
+
 def strategy_disabled(
     candidate_playbooks: tuple[str, ...], disabled: frozenset[str], *, style: str | None
 ) -> str | None:

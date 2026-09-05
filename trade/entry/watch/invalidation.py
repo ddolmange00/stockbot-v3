@@ -33,7 +33,6 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from trade.shared.contracts.candidate_schema import KeyLevels
-from trade.strategy.strategy_spec import select_primary_playbook
 
 if TYPE_CHECKING:
     from trade.shared.contracts.candidate_schema import CandidateItem
@@ -237,6 +236,7 @@ def evaluate_candidate_invalidation(
     snapshot: PriceSnapshot,
     *,
     raw_rvol: float | None,
+    setup_playbook: str | None,
     trigger_ref: float | None = None,
     params: InvalidationParams = _DEFAULT_PARAMS,
 ) -> InvalidationReport:
@@ -245,6 +245,13 @@ def evaluate_candidate_invalidation(
     order_loop 틱과 observe dry-run이 **동일 코드**로 무효화를 계산하도록 하는 단일 진입점
     (shadow==live 정직성). 예외 시 빈 report(무효화 0)로 fail-soft — 무효화는 관찰/기록 레이어라
     어떤 결함도 order_tick을 죽이면 안 된다(W3 _update_thesis·thesis 전달과 동형, 침묵 아님·로그).
+
+    ``setup_playbook`` (W2-8·**키워드 필수**) = 이 판정을 소유한 셋업. 구 코드는 이 값을 후보에서
+    ``select_primary_playbook`` 으로 **재유도**해, 같은 시나리오가 후보 경로와 시나리오 경로에서 서로
+    다른 구조 기준선을 갖는 이원화를 만들었다(9/4 사다리 경로 실측 152/427 = 35.6% 불일치 —
+    067290 SWING_TREND_FOLLOW 2,951.6 vs 레코드 1,246). 기준선의 주인은 **레코드가 부착한 셋업**
+    이므로 호출부가 그 셋업을 명시하고 여기서는 재유도하지 않는다. None(해소 불가) =
+    ``structure_break_intraday`` 만 honest-skip(``no_structure_ref``) — 조용한 primary 폴백 금지.
 
     ⚠️ raw_rvol = ``get_rvol``의 RAW Optional(생산자 없으면 None). order_loop의
     ``_finite_or_zero(...)``로 0.0 변환된 값을 넘기지 말 것(footgun). observe는 라이브 rvol
@@ -258,15 +265,14 @@ def evaluate_candidate_invalidation(
             vwap=snapshot.vwap,
             raw_rvol=raw_rvol,
             trigger_ref=trigger_ref,
-            # duck-typed 호출부(테스트 fake·부분 뷰)도 죽지 않게 getattr — 부재 필드는 None →
-            # structure_ref 미해소 → 해당 토큰만 honest-skip(전체 평가를 fail-soft 로 날리지 않는다).
+            # W2-8: 시나리오 경로(:func:`evaluate_scenario_invalidation`)와 **같은 함수·같은 축**
+            # (셋업 + 그 셋업의 계획 앵커)로 기준선을 낸다 — 재유도 0.
             structure_ref=setup_structure_ref(
-                select_primary_playbook(
-                    getattr(candidate, "allowed_playbooks", ()) or (),
-                    style=getattr(candidate, "style", None),
-                ),
+                setup_playbook,
                 candidate.key_levels,
-                entry_anchor=getattr(candidate, "scenario_entry", None),
+                entry_anchor=setup_entry_anchor(candidate, setup_playbook),
+                # duck-typed 호출부(테스트 fake·부분 뷰)도 죽지 않게 getattr — 부재 필드는 None →
+                # structure_ref 미해소 → 해당 토큰만 honest-skip(전체 평가를 날리지 않는다).
                 daily_atr=getattr(candidate, "atr_at_scan", None),
             ),
             params=params,
@@ -278,6 +284,29 @@ def evaluate_candidate_invalidation(
             exc_info=True,
         )
         return InvalidationReport(verdicts=())
+
+
+def setup_entry_anchor(candidate: object, playbook: str | None) -> float | None:
+    """이 셋업의 **계획 진입 앵커**(W2-8) — 시나리오 경로의 ``rec.entry1`` 과 같은 좌표.
+
+    match-set 후보는 셋업마다 자기 hypothesis 좌표를 갖고(``ScenarioHypothesis.entry``), 런타임
+    투영(:func:`~trade.entry.scenario_queue.project_candidate_from_scenario_records`)이 그 좌표를
+    **레코드 ``entry1`` 로 덮어**둔다 — 따라서 이 값이 곧 그 셋업 레코드의 진입 앵커다. 스칼라
+    ``candidate.scenario_entry`` 는 *primary* 셋업의 앵커라, 공존 setup 의 사다리/무효화 판정이
+    그것을 쓰면 형제 셋업의 앵커로 자기 구조 기준선을 계산하게 된다(= W2-8 이 고친 병).
+
+    match-set 부재(구 후보·테스트 fake)면 스칼라 ``scenario_entry``(그 후보의 유일한 앵커).
+    셋업 미지정/미SUPPORTED = None → 호출부에서 ``base_low_no_input`` 선언값 폴백(honest).
+    """
+    match_set = getattr(candidate, "scenario_match_set", None)
+    if match_set is None:
+        return _finite_pos(getattr(candidate, "scenario_entry", None))
+    if not playbook:
+        return None
+    for outcome in getattr(match_set, "outcomes", ()) or ():
+        if outcome.playbook == playbook and outcome.status.value == "SUPPORTED":
+            return _finite_pos(outcome.entry)
+    return None
 
 
 def setup_structure_ref(
