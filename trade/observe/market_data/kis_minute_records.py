@@ -66,6 +66,53 @@ class MinuteBar:
     volume: float        # cntg_vol (per-minute)
 
 
+# Truncation reasons carried by :class:`MinuteSeries` (plain strings, no enum: the shared
+# bar-integrity kernel owns the vocabulary and maps these — a local enum would fork it).
+#   EMPTY_PAGE     — an empty/absent output2 page arrived BEFORE the requested stop_at floor.
+#   PARSE_FAILED   — a page whose rows carry no parseable timestamp (no safe next anchor).
+#   MAX_PAGES      — the page-count budget ran out before the floor (coverage below is unknown).
+#   ANCHOR_STALLED — the endpoint ignored the anchor (next anchor repeated) — stop, not loop.
+TRUNCATION_EMPTY_PAGE = "EMPTY_PAGE"
+TRUNCATION_PARSE_FAILED = "PARSE_FAILED"
+TRUNCATION_MAX_PAGES = "MAX_PAGES"
+TRUNCATION_ANCHOR_STALLED = "ANCHOR_STALLED"
+
+
+@dataclass(frozen=True)
+class MinuteSeries:
+    """A paginated minute series PLUS whether it covers what the caller asked for.
+
+    Why this exists (W3-T5): the paginator stops on an empty page / an unparseable page /
+    the page budget, and used to return the SHORT list with no marker. A truncated intraday
+    series is then indistinguishable from a complete one at the call site, so the order path
+    (retest confirmation, rescue stop/price) consumed partial coverage as if it were whole.
+    The stop condition is now part of the RETURN VALUE, not just a log line.
+
+    ``truncated_at`` = HHMMSS where coverage ends when truncated: the oldest bar actually
+    returned, or — when no bar parsed at all — the anchor at which pagination stopped.
+    Data OLDER than this is missing. ``None`` when the series is not truncated.
+
+    ``truncation_reason`` = one of the ``TRUNCATION_*`` strings above (``None`` = complete:
+    the stop_at floor was reached, or no floor was requested and history ran out).
+
+    Honesty limit (measured, not assumed): a KIS page can be empty because the symbol has no
+    prints there OR because the endpoint stopped serving. Those are indistinguishable here, so
+    ``EMPTY_PAGE`` means "coverage ends, cause unknown" — with ``bars=()`` it usually means the
+    symbol simply has no intraday prints. Consumers that gate on integrity should require
+    ``bars`` to be non-empty before treating a truncation as data loss.
+    """
+
+    bars: tuple[MinuteBar, ...]
+    truncated_at: str | None = None
+    truncation_reason: str | None = None
+    pages_fetched: int = 0
+    requested_stop_at: str | None = None
+
+    @property
+    def truncated(self) -> bool:
+        return self.truncation_reason is not None
+
+
 def confirmed_minute_bars(
     bars: Sequence[MinuteBar],
     *,
@@ -257,36 +304,41 @@ def _oldest_row_timestamp(rows: list, *, market: str) -> datetime | None:
     return oldest
 
 
-def fetch_minute_bars(
+def fetch_minute_series(
     fetch_page: Callable[[str], dict],
     *,
     anchor_hhmmss: str,
     stop_at_hhmmss: str | None = None,
     max_pages: int = _FULL_SESSION_PAGES,
     market: str = "KR",
-) -> list[MinuteBar]:
-    """Paginate the KIS time-chart back from ``anchor_hhmmss`` into chronological MinuteBars.
+) -> MinuteSeries:
+    """Paginate the KIS time-chart back from ``anchor_hhmmss`` into a :class:`MinuteSeries`.
 
     ``fetch_page(anchor_hhmmss) -> raw envelope`` is injected (network lives in the caller's
-    binding; this stays pure and unit-testable). The endpoint returns ≤30 bars/page NEWEST-FIRST;
+    binding; this stays pure and unit-testable). The endpoint returns <=30 bars/page NEWEST-FIRST;
     we step the anchor to (oldest bar minus 1 minute) and refetch until one of:
 
       * ``stop_at_hhmmss`` reached  — the oldest bar of a page is at-or-below this HHMMSS floor
         (e.g. "090000" to stop at the session open). Both bounds are 6-digit zero-padded HHMMSS,
-        so the lexicographic compare equals the numeric one.
-      * an empty/absent ``output2`` page — no more history to page into.
-      * a page whose rows are all malformed — we cannot derive a safe next anchor, so we stop
-        rather than loop blindly.
-      * ``max_pages`` calls made (hard bound on the call count / rate-limit budget).
+        so the lexicographic compare equals the numeric one. **This is the only COMPLETE stop
+        when a floor was requested.**
+      * an empty/absent ``output2`` page — no more history to page into. Complete when no floor
+        was requested; ``EMPTY_PAGE`` truncation when a floor was requested and never reached.
+      * a page whose rows are all malformed — no safe next anchor -> ``PARSE_FAILED``.
+      * ``max_pages`` calls made (hard bound on the call count / rate-limit budget)
+        -> ``MAX_PAGES``.
+      * the endpoint ignoring the anchor (computed next anchor repeats) -> ``ANCHOR_STALLED``.
+
+    Every early stop is reported in the returned ``truncation_reason``/``truncated_at`` — the
+    caller can no longer mistake a short series for a complete one (W3-T5). A log line alone was
+    not enough: the order path reads the return value, not the log.
 
     All pages' raw ``output2`` rows are concatenated and parsed ONCE at the end, so the parser's
     chronological sort + timestamp-dedup (which exists precisely for concatenated pages) is the
     single source of truth for the result — no dedup/sort logic is duplicated here.
 
     A ``fetch_page`` exception (a hard KIS error after the transport's own retries) propagates:
-    a silently-truncated series with a gap at the recent end would corrupt downstream window
-    maxima, so the caller decides whether/how to retry rather than receiving a short series that
-    looks complete.
+    the caller decides whether/how to retry rather than receiving a partial series.
     """
     if max_pages < 1:
         raise ValueError(f"max_pages must be >= 1, got {max_pages}")
@@ -300,16 +352,34 @@ def fetch_minute_bars(
     all_rows: list = []
     anchor = anchor_hhmmss
     seen_anchors: set[str] = set()
+    pages_fetched = 0
+    stopped_anchor = anchor_hhmmss
+    reason: str | None = None
 
     for _ in range(max_pages):
         if anchor in seen_anchors:
-            break  # anchor did not advance — stop (defensive; stepping always decrements)
+            # anchor did not advance — the endpoint is ignoring it. Stop (defensive; stepping
+            # always decrements) and say so: coverage below this anchor was never served.
+            stopped_anchor = anchor
+            reason = TRUNCATION_ANCHOR_STALLED
+            logger.warning(
+                "kis minute pagination stalled at anchor %s (endpoint ignored the anchor); "
+                "series truncated before stop_at=%s", anchor, stop_at_hhmmss,
+            )
+            break
         seen_anchors.add(anchor)
+        stopped_anchor = anchor
 
         payload = fetch_page(anchor)
+        pages_fetched += 1
         rows = payload.get("output2") if isinstance(payload, dict) else None
         if not isinstance(rows, list) or not rows:
-            break  # empty/absent page — nothing older to fetch
+            # Empty/absent page. With no requested floor this is simply end-of-history (complete);
+            # with a floor it means the floor was never reached -> truncated (cause unknown: no
+            # prints vs endpoint stopped serving — see MinuteSeries docstring).
+            if stop_at_hhmmss is not None:
+                reason = TRUNCATION_EMPTY_PAGE
+            break
 
         all_rows.extend(rows)
 
@@ -327,21 +397,72 @@ def fetch_minute_bars(
                 "stopping pagination early (series truncated before stop_at=%s)",
                 anchor, len(rows), stop_at_hhmmss,
             )
+            reason = TRUNCATION_PARSE_FAILED
             break
 
         oldest_hhmmss = oldest.strftime("%H%M%S")
         if stop_at_hhmmss is not None and oldest_hhmmss <= stop_at_hhmmss:
-            break  # covered down to the requested floor
+            break  # covered down to the requested floor — the one COMPLETE stop
 
         anchor = (oldest - timedelta(minutes=1)).strftime("%H%M%S")
+    else:
+        # Ran out of pages without reaching a floor / end of history — coverage below is unknown.
+        reason = TRUNCATION_MAX_PAGES
+        logger.warning(
+            "kis minute pagination hit the %d-page budget at anchor %s; series truncated "
+            "before stop_at=%s", max_pages, anchor, stop_at_hhmmss,
+        )
 
-    return parse_minute_bars({"output2": all_rows}, market=market)
+    bars = tuple(parse_minute_bars({"output2": all_rows}, market=market))
+    truncated_at: str | None = None
+    if reason is not None:
+        # Coverage floor = oldest bar we actually got; with no parsed bar the anchor we stopped
+        # at is the only honest boundary we can name.
+        truncated_at = bars[0].timestamp.strftime("%H%M%S") if bars else stopped_anchor
+    return MinuteSeries(
+        bars=bars,
+        truncated_at=truncated_at,
+        truncation_reason=reason,
+        pages_fetched=pages_fetched,
+        requested_stop_at=stop_at_hhmmss,
+    )
+
+
+def fetch_minute_bars(
+    fetch_page: Callable[[str], dict],
+    *,
+    anchor_hhmmss: str,
+    stop_at_hhmmss: str | None = None,
+    max_pages: int = _FULL_SESSION_PAGES,
+    market: str = "KR",
+) -> list[MinuteBar]:
+    """Bars-only adapter over :func:`fetch_minute_series` (same pagination, one implementation).
+
+    **Drops the truncation metadata.** Only for callers that cannot act on integrity (operator
+    probes, ad-hoc tooling). Anything feeding a trading decision must call ``fetch_minute_series``
+    and read ``truncation_reason``/``truncated_at`` — that is the whole point of W3-T5.
+    """
+    return list(
+        fetch_minute_series(
+            fetch_page,
+            anchor_hhmmss=anchor_hhmmss,
+            stop_at_hhmmss=stop_at_hhmmss,
+            max_pages=max_pages,
+            market=market,
+        ).bars
+    )
 
 
 __all__ = [
     "MINUTE_CHART_PATH",
+    "TRUNCATION_ANCHOR_STALLED",
+    "TRUNCATION_EMPTY_PAGE",
+    "TRUNCATION_MAX_PAGES",
+    "TRUNCATION_PARSE_FAILED",
     "MinuteBar",
+    "MinuteSeries",
     "build_minute_chart_params",
     "fetch_minute_bars",
+    "fetch_minute_series",
     "parse_minute_bars",
 ]

@@ -12,6 +12,12 @@ Design:
     yields None — intraday tags are SOFT enrichment (family_scores={}), so one bad
     symbol must not abort the whole scan (news_velocity fail-soft 동형). A None just omits
     that symbol's intraday tag. Non-KIS exceptions propagate (wiring bugs surface).
+  - **truncated series produce NO tag** (W3-T5): ORB anchors on the opening range and VWAP/
+    turnover sum the whole session, so a series that stopped short of 09:00 would fabricate an
+    opening range out of whatever the coverage floor happens to be. intraday_signals defers
+    input completeness to this provider ("input completeness = provider's responsibility"), so
+    the check lives here: `INTRADAY_SERIES_TRUNCATED` is logged with the coverage floor and the
+    symbol is omitted — never a silent None.
   - `now_fn` injected for deterministic anchors under test (no hidden clock).
   - capabilities advertise CAP_MINUTE_BARS for the ScanProfile gate.
 
@@ -25,7 +31,7 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from trade.observe.market_data.kis_minute_records import MinuteBar, confirmed_minute_bars
-from trade.observe.providers.kis_quote_feed import fetch_intraday_minute_bars
+from trade.observe.providers.kis_quote_feed import fetch_intraday_minute_series
 from trade.observe.scan_profile import CAP_MINUTE_BARS
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
@@ -65,6 +71,10 @@ class KisIntradayBarsProvider:
         # can tell "all symbols genuinely empty" (no errors) from "all symbols errored" (systemic).
         self._attempts = 0
         self._error_count = 0
+        # W3-T5: series that came back short of the session open. Counted apart from
+        # ``_error_count`` because a truncation is NOT a dead capability — the call succeeded and
+        # the endpoint simply stopped serving history, so it must not trip had_systemic_failure.
+        self._truncated_count = 0
 
     @property
     def client(self) -> KisReadOnlyClient:
@@ -91,18 +101,35 @@ class KisIntradayBarsProvider:
         """Concise '<errors>/<attempts>' for a loud operator alert (no secrets)."""
         return f"{self._error_count}/{self._attempts}"
 
+    @property
+    def had_truncated_series(self) -> bool:
+        """True iff >=1 symbol's minute series stopped before the requested session-open floor.
+
+        Distinct from :attr:`had_systemic_failure`: the fetch SUCCEEDED, the coverage was short.
+        Those symbols carry no intraday tag, so a scan with a high truncation count is 'looked,
+        could not judge' rather than 'looked, found nothing'.
+        """
+        return self._truncated_count > 0
+
+    @property
+    def truncation_summary(self) -> str:
+        """Concise '<truncated>/<attempts>' companion to :attr:`failure_summary`."""
+        return f"{self._truncated_count}/{self._attempts}"
+
     def get_intraday_bars(self, symbol: str) -> Sequence[MinuteBar] | None:
         """Today's 1-minute bars for ``symbol`` (chronological), or None on a soft failure.
 
-        Anchors at the current KST time and pages back to 09:00. Returns None when the KIS
-        call fails (logged) or when no bars come back — both leave the symbol's intraday tag
-        omitted rather than aborting the scan.
+        Anchors at the current KST time and pages back to 09:00. Returns None when the KIS call
+        fails, when the series stopped before the session open (INTRADAY_SERIES_TRUNCATED — a
+        partial session cannot carry an honest ORB/VWAP tag), or when no bars come back. All
+        three are logged with a reason and leave the symbol's intraday tag omitted rather than
+        aborting the scan.
         """
         fetched_at = self._now_fn()
         anchor = fetched_at.astimezone(_KST).strftime("%H%M%S")
         self._attempts += 1
         try:
-            bars = fetch_intraday_minute_bars(
+            series = fetch_intraday_minute_series(
                 self._client,
                 symbol,
                 anchor_hhmmss=anchor,
@@ -120,7 +147,29 @@ class KisIntradayBarsProvider:
             # (each logged); non-KIS exceptions still propagate (wiring bugs surface). news_velocity 동형.
             log.warning("intraday bars fetch failed for %s: %s", symbol, exc)
             return None
-        bars = confirmed_minute_bars(bars, fetched_at=fetched_at, market=self._market)
+        if series.truncation_reason is not None and series.bars:
+            # Coverage stopped above the session open: the ORB opening range and the VWAP/turnover
+            # sums would be computed off a partial session and look like real tags. Omit the symbol
+            # with an attributable reason instead (조용한 None 금지) — an empty series (no bars at
+            # all) is a different, benign case handled below.
+            self._truncated_count += 1
+            log.warning(
+                "INTRADAY_SERIES_TRUNCATED",
+                extra={
+                    "symbol": symbol,
+                    "reason": series.truncation_reason,
+                    "truncated_at": series.truncated_at,
+                    "requested_stop_at": series.requested_stop_at,
+                    "pages_fetched": series.pages_fetched,
+                    "bars": len(series.bars),
+                    "detail": (
+                        "intraday series stopped above the session open — ORB/VWAP tags omitted "
+                        "(a partial session would fabricate the opening range)"
+                    ),
+                },
+            )
+            return None
+        bars = confirmed_minute_bars(series.bars, fetched_at=fetched_at, market=self._market)
         if not bars:
             # Empty after pagination: either the symbol genuinely had no intraday prints, or the
             # series was truncated/dropped. Log (attributable, DEBUG — common and low-stakes since

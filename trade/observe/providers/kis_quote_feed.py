@@ -5,8 +5,8 @@ from the shared `engine/shared/kis` primitives + an account-less `KisQuoteOnlyCo
 (the account-less `KisQuoteOnlyConfig` has no account field → balance/order is
 structurally impossible here; only `query()` is exercised, never the balance methods).
 
-`fetch_intraday_minute_bars` binds the SAME common paginator the trader uses
-(`trade.observe.market_data.kis_minute_records.fetch_minute_bars`) to this quote client,
+`fetch_intraday_minute_series` binds the SAME common paginator the trader uses
+(`trade.observe.market_data.kis_minute_records.fetch_minute_series`) to this quote client,
 defaulting to **market_div='UN'** — the unified KRX+NXT quote confirmed live on
 2026-06-04 (docs/kis_nxt_probe_20260604.md): UN acml_vol == KRX + NXT, all three
 TRs accept UN, existing parsers unchanged. The trader order path stays on 'J'.
@@ -23,8 +23,9 @@ import httpx
 from trade.observe.market_data.kis_minute_records import (
     MINUTE_CHART_PATH,
     MinuteBar,
+    MinuteSeries,
     build_minute_chart_params,
-    fetch_minute_bars,
+    fetch_minute_series,
 )
 from trade.shared.kis.auth import KisTokenManager, token_cache_path
 from trade.shared.kis.client import KisReadOnlyClient
@@ -91,7 +92,7 @@ def build_quote_client(
     return KisReadOnlyClient(config, token_manager, client, rate_limiter=rate_limiter)
 
 
-def fetch_intraday_minute_bars(
+def fetch_intraday_minute_series(
     client: KisReadOnlyClient,
     symbol: str,
     *,
@@ -100,14 +101,19 @@ def fetch_intraday_minute_bars(
     max_pages: int = 14,
     market_div: str = _DEFAULT_MARKET_DIV,
     market: str = "KR",
-) -> list[MinuteBar]:
-    """Fetch chronological, deduped 1-minute bars for ``symbol`` (default UN = KRX+NXT).
+) -> MinuteSeries:
+    """Fetch ``symbol``'s chronological, deduped 1-minute series (default UN = KRX+NXT).
 
-    Pages FID_INPUT_HOUR_1 back 30 bars/call from ``anchor_hhmmss`` until
-    ``stop_at_hhmmss`` (HHMMSS floor), an empty page, or ``max_pages``. A hard KIS
-    error propagates (no silently-truncated series — a recent-end gap would corrupt
-    intraday window maxima). ``market`` selects the parse calendar/tz (KR=KST);
-    ``market_div`` is the KIS venue code (UN unified / J KRX / NX NXT), orthogonal.
+    Pages FID_INPUT_HOUR_1 back 30 bars/call from ``anchor_hhmmss`` until ``stop_at_hhmmss``
+    (HHMMSS floor), an empty page, an unparseable page, or ``max_pages``. Whichever stop fired
+    is carried in the returned :class:`MinuteSeries` (``truncation_reason``/``truncated_at``)
+    — a series that stopped short is NOT silently short (W3-T5).
+
+    A hard KIS error (KisApiError/KisAuthError after the transport's own retries) propagates:
+    that is a failure, not a short series, and the caller decides how to degrade.
+
+    ``market`` selects the parse calendar/tz (KR=KST); ``market_div`` is the KIS venue code
+    (UN unified / J KRX / NX NXT), orthogonal.
     """
     tr_id = client.config.tr_ids.minute_chart
 
@@ -118,7 +124,7 @@ def fetch_intraday_minute_bars(
             params=build_minute_chart_params(symbol, anchor, market_div=market_div),
         )
 
-    return fetch_minute_bars(
+    return fetch_minute_series(
         _fetch_page,
         anchor_hhmmss=anchor_hhmmss,
         stop_at_hhmmss=stop_at_hhmmss,
@@ -127,4 +133,39 @@ def fetch_intraday_minute_bars(
     )
 
 
-__all__ = ["build_quote_client", "fetch_intraday_minute_bars"]
+def fetch_intraday_minute_bars(
+    client: KisReadOnlyClient,
+    symbol: str,
+    *,
+    anchor_hhmmss: str,
+    stop_at_hhmmss: str | None = None,
+    max_pages: int = 14,
+    market_div: str = _DEFAULT_MARKET_DIV,
+    market: str = "KR",
+) -> list[MinuteBar]:
+    """Bars-only adapter over :func:`fetch_intraday_minute_series` (one implementation).
+
+    **Drops the truncation metadata**, so a series that stopped before the requested floor
+    looks identical to a complete one here. Only for callers that cannot act on integrity
+    (operator probes such as ``scripts/probe_kis_auction_firstbar.py``). Anything feeding a
+    trading decision — retest confirmation, rescue stop/price, scan enrichment — must call
+    ``fetch_intraday_minute_series`` and read ``truncation_reason``/``truncated_at``.
+    """
+    return list(
+        fetch_intraday_minute_series(
+            client,
+            symbol,
+            anchor_hhmmss=anchor_hhmmss,
+            stop_at_hhmmss=stop_at_hhmmss,
+            max_pages=max_pages,
+            market_div=market_div,
+            market=market,
+        ).bars
+    )
+
+
+__all__ = [
+    "build_quote_client",
+    "fetch_intraday_minute_bars",
+    "fetch_intraday_minute_series",
+]

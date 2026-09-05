@@ -1,10 +1,12 @@
-"""KIS minute-bar pagination core tests (fetch_minute_bars, common — fake fetch_page).
+"""KIS minute-bar pagination core tests (fetch_minute_series/_bars, common — fake fetch_page).
 
 분기 테이블(원칙 H): 단일 페이지(stop_at 즉시) · 다중 페이지 concat+chronological ·
 anchor 스테핑(oldest-1min) 정확성 · stop_at floor 정지 · empty 페이지 정지 ·
 무-timestamp 페이지만 정지(무거래 0가 엣지 페이지는 통과해 older 실봉 복구) ·
 max_pages cap · no-progress(seen-anchor) guard ·
-경계 중복 dedup(safety net) · param builder 키셋(probe 확정) · max_pages<1 raise.
+경계 중복 dedup(safety net) · param builder 키셋(probe 확정) · max_pages<1 raise ·
+**W3-T5 절단 반환 계약**(EMPTY_PAGE/PARSE_FAILED/MAX_PAGES/ANCHOR_STALLED × truncated_at ·
+floor 도달=완결 · floor 미요청 빈 페이지=완결 · 어댑터 동일성 · 완결봉 규율 불변).
 
 네트워크 없음: fetch_page는 주입된 fake. 코어는 순수.
 """
@@ -13,8 +15,13 @@ from __future__ import annotations
 import pytest
 from trade.observe.market_data.kis_minute_records import (
     MINUTE_CHART_PATH,
+    TRUNCATION_ANCHOR_STALLED,
+    TRUNCATION_EMPTY_PAGE,
+    TRUNCATION_MAX_PAGES,
+    TRUNCATION_PARSE_FAILED,
     build_minute_chart_params,
     fetch_minute_bars,
+    fetch_minute_series,
 )
 
 
@@ -229,3 +236,136 @@ def test_all_malformed_page_logs_truncation_warning(caplog):
         bars = fetch_minute_bars(ep, anchor_hhmmss="100000", stop_at_hhmmss="090000")
     assert [b.timestamp.strftime("%H%M%S") for b in bars] == ["095900", "100000"]
     assert any("stopping pagination early" in r.message for r in caplog.records)
+
+
+# ════════════ W3-T5: 절단 사실이 반환 계약에 실린다(fetch_minute_series) ════════════
+#
+# 구 거동: 빈 페이지·전행 파싱 실패·max_pages 소진에 break 한 뒤 **짧은 리스트를 플래그 없이 반환** →
+# 호출부에서 완결 시리즈와 구분 불가 → 주문 경로(리테스트 확증·rescue 스톱)가 부분 커버리지를 완결처럼
+# 소비. 이제 정지 사유와 커버리지 하한(truncated_at)이 반환값에 실린다.
+
+
+def test_series_complete_when_floor_reached():
+    ep = _RealisticEndpoint(_minutes("0900", "1000"))
+    series = fetch_minute_series(ep, anchor_hhmmss="100000", stop_at_hhmmss="090000")
+    assert series.truncation_reason is None and series.truncated is False
+    assert series.truncated_at is None
+    assert series.pages_fetched == 3
+    assert series.requested_stop_at == "090000"
+    assert len(series.bars) == 61
+
+
+def test_series_empty_page_before_floor_is_truncated():
+    # 09:40-10:00 만 서빙되고 그 아래는 빈 페이지 → floor(090000) 미도달 = 커버리지 하한 094000.
+    ep = _RealisticEndpoint(_minutes("0940", "1000"))
+    series = fetch_minute_series(ep, anchor_hhmmss="100000", stop_at_hhmmss="090000")
+    assert series.truncation_reason == TRUNCATION_EMPTY_PAGE
+    assert series.truncated_at == "094000"          # 이 아래가 결손
+    assert series.bars[0].timestamp.strftime("%H%M%S") == "094000"
+    assert series.pages_fetched == 2                # 실 페이지 1 + 빈 페이지 1
+
+
+def test_series_empty_page_without_floor_is_complete():
+    # floor 를 요청하지 않았으면 빈 페이지 = 역사 끝(정상 종료) — 거짓 절단 라벨 금지.
+    page = {"output2": [_row("20260601", "100000"), _row("20260601", "095900")]}
+    ep = _ScriptedEndpoint([page])
+    series = fetch_minute_series(ep, anchor_hhmmss="100000", stop_at_hhmmss=None)
+    assert series.truncation_reason is None
+    assert len(series.bars) == 2
+
+
+def test_series_empty_first_page_reports_anchor_as_floor():
+    ep = _ScriptedEndpoint([])                       # 첫 페이지부터 빈손
+    series = fetch_minute_series(ep, anchor_hhmmss="100000", stop_at_hhmmss="090000")
+    assert series.bars == ()
+    assert series.truncation_reason == TRUNCATION_EMPTY_PAGE
+    assert series.truncated_at == "100000"          # 봉이 없으면 정지 anchor 가 유일한 정직 경계
+
+
+def test_series_parse_failed_page_is_truncated():
+    good = {"output2": [_row("20260601", "100000"), _row("20260601", "095900")]}
+    junk = {"output2": ["nope", {"stck_bsop_date": "bad", "stck_cntg_hour": "xx"}]}
+    ep = _ScriptedEndpoint([good, junk])
+    series = fetch_minute_series(ep, anchor_hhmmss="100000", stop_at_hhmmss="090000")
+    assert series.truncation_reason == TRUNCATION_PARSE_FAILED
+    assert series.truncated_at == "095900"
+    assert series.pages_fetched == 2
+
+
+def test_series_max_pages_is_truncated():
+    ep = _RealisticEndpoint(_minutes("0900", "1000"))
+    series = fetch_minute_series(
+        ep, anchor_hhmmss="100000", stop_at_hhmmss="090000", max_pages=2
+    )
+    assert series.truncation_reason == TRUNCATION_MAX_PAGES
+    assert series.pages_fetched == 2
+    assert series.truncated_at == series.bars[0].timestamp.strftime("%H%M%S")
+
+
+def test_series_anchor_stalled_is_truncated():
+    fixed = {"output2": [_row("20260601", "095900"), _row("20260601", "095800")]}
+    series = fetch_minute_series(
+        lambda _a: fixed, anchor_hhmmss="100000", stop_at_hhmmss="090000", max_pages=14
+    )
+    assert series.truncation_reason == TRUNCATION_ANCHOR_STALLED
+    assert series.truncated_at == "095800"
+    assert series.pages_fetched == 2
+
+
+def test_bars_adapter_matches_series_bars():
+    # 얇은 어댑터 = 같은 페이지네이션 1구현(기존 호출부 호환). 다만 무결성은 버린다.
+    ep1 = _RealisticEndpoint(_minutes("0940", "1000"))
+    ep2 = _RealisticEndpoint(_minutes("0940", "1000"))
+    series = fetch_minute_series(ep1, anchor_hhmmss="100000", stop_at_hhmmss="090000")
+    bars = fetch_minute_bars(ep2, anchor_hhmmss="100000", stop_at_hhmmss="090000")
+    assert bars == list(series.bars)
+    assert series.truncation_reason == TRUNCATION_EMPTY_PAGE   # 어댑터 쪽에는 남지 않는 사실
+
+
+def test_truncated_series_still_obeys_confirmed_bar_discipline():
+    # 절단은 완결봉 규율과 직교 — 잘린 시리즈여도 fetch 시점 forming 봉은 여전히 제외된다.
+    from datetime import datetime
+
+    from trade.observe.market_data.kis_minute_records import confirmed_minute_bars
+    from trade.shared.market_session import KST
+
+    ep = _RealisticEndpoint(_minutes("0940", "1000"))
+    series = fetch_minute_series(ep, anchor_hhmmss="100000", stop_at_hhmmss="090000")
+    fetched_at = datetime(2026, 6, 1, 10, 0, 30, tzinfo=KST)
+    confirmed = confirmed_minute_bars(series.bars, fetched_at=fetched_at, market="KR")
+    assert series.truncation_reason == TRUNCATION_EMPTY_PAGE
+    assert [b.timestamp.strftime("%H%M%S") for b in confirmed][-1] == "095900"  # 10:00 = forming
+
+
+# -- 실측 형상 재현: 커버리지가 세션 도중(14:02)에서 끝난 KR 1분 시리즈 -------------------
+#
+# 실측(2026-09-05 read-only 감사, minute_gap_census): KR chart_series 1m 355개 중 8개가 15:20 이전에
+# 끝난다 — 007340@2026-08-21 은 09:00~14:02(303봉). 저장 파일의 as_of(05:03:09Z = 14:03 KST)를 보면
+# 그 파일 자체는 "14:03 에 fetch 해서 14:02 까지 받은" 정상 스냅샷이며 페이지네이터 절단의 증거가
+# 아니다(정직 표기). 아래는 **같은 형상**(세션은 15:30 까지인데 커버리지는 14:02 에서 끝남)을
+# 페이지네이터가 만들어냈을 때 그것이 플래그 없이 완결처럼 반환되지 않음을 잠근다.
+# 봉 값은 위 실파일에서 그대로 가져왔다.
+
+_REAL_007340_TAIL = [
+    ("135900", 45000.0, 45200.0, 45000.0, 45050.0, 401.0),
+    ("140000", 45050.0, 45150.0, 44850.0, 44850.0, 1331.0),
+    ("140100", 44850.0, 44900.0, 44800.0, 44800.0, 456.0),
+    ("140200", 44800.0, 45100.0, 44800.0, 44850.0, 466.0),
+]
+
+
+def test_real_shape_coverage_ends_midsession_is_flagged():
+    rows = [
+        _row("20260821", t, o=str(o), h=str(h), low=str(low), prpr=str(c), vol=str(v))
+        for t, o, h, low, c, v in _REAL_007340_TAIL
+    ]
+    # 15:30 앵커에서 페이지백 → 14:02 아래로는 엔드포인트가 빈손(=커버리지가 세션 도중 끝남).
+    ep = _ScriptedEndpoint([{"output2": list(reversed(rows))}])
+    series = fetch_minute_series(ep, anchor_hhmmss="153000", stop_at_hhmmss="090000")
+    assert [b.timestamp.strftime("%H%M%S") for b in series.bars] == [
+        "135900", "140000", "140100", "140200",
+    ]
+    # 핵심: 09:00 을 요청했는데 13:59 까지밖에 못 받았다는 사실이 반환값에 남는다.
+    assert series.truncation_reason == TRUNCATION_EMPTY_PAGE
+    assert series.truncated_at == "135900"
+    assert series.requested_stop_at == "090000"

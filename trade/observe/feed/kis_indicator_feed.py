@@ -95,6 +95,69 @@ _GLOBAL_FAIL_GATE_S = 20.0
 _FAIL_ALERT_THRESHOLD = 3     # consecutive failures before the one-shot per-key escalation
 
 
+# W3-T5: 당일 분봉 버퍼의 무결성 사유(문자열 — 자체 enum 금지·공용 bar-integrity 커널이 어휘 소유).
+#   FETCH_FAILED     — KIS 예외로 이번 fetch 가 실패(버퍼는 직전 캐시이거나 None).
+#   SERIES_TRUNCATED — 페이지네이터가 요청한 floor 에 못 닿고 멈춤(그 아래 구간 결손).
+#   MERGE_GAP        — 증분 병합 이음매(캐시 마지막 봉 ↔ 새 fetch 첫 봉) 사이에 빠진 분이 있음.
+#   EMPTY_SERIES     — 봉이 하나도 없음(무거래 종목과 구분 불가).
+INTEGRITY_FETCH_FAILED = "FETCH_FAILED"
+INTEGRITY_SERIES_TRUNCATED = "SERIES_TRUNCATED"
+INTEGRITY_MERGE_GAP = "MERGE_GAP"
+INTEGRITY_EMPTY_SERIES = "EMPTY_SERIES"
+
+# 확증(진입) 을 막아야 하는 사유 = **결손이 확정된 것만**. MERGE_GAP·EMPTY_SERIES 는 막지 않는다:
+# 실측(2026-08~09 chart_series 1m 355 시리즈)에서 KR 세션의 119/125 가 내부 결손을 갖고 중앙값이
+# 10분(종가 단일가 구간)이라, 빠진 분을 데이터 손실로 취급하면 정상 종목 대부분을 차단한다. 반면
+# 예외(FETCH_FAILED)와 floor 미도달(SERIES_TRUNCATED)은 "우리가 못 받은 것"이 확정된 사건이다.
+_BLOCKING_INTEGRITY_REASONS = frozenset({INTEGRITY_FETCH_FAILED, INTEGRITY_SERIES_TRUNCATED})
+
+
+@dataclass(frozen=True)
+class IntradayBarIntegrity:
+    """당일 분봉 버퍼가 **무엇을 못 받았는지**(조용한 None 대체물).
+
+    구 거동: fetch 예외 → ``bars=None`` → 소비자가 다시 ``except: return None`` → 주문 경로(C1c 리테스트
+    확증·rescue 스톱/가격)가 "세션 스칼라 근사 폴백"으로 조용히 강등. 실패와 "분봉 미지원 feed" 가 호출부에서
+    **구분 불가**했다. 이제 실패·절단·구멍은 이 레코드로 실려 나가고, 소비자는 근사 폴백을 쓸지 판단할 수 있다.
+
+    ``ok`` = 확정된 결손이 없음(``_BLOCKING_INTEGRITY_REASONS`` 부재). ``reasons`` 는 관측된 전부를 담으므로
+    ``MERGE_GAP``/``EMPTY_SERIES`` 만 있으면 ``ok`` 는 True 다 — 정직하게 기록하되 과차단하지 않는다.
+    ``stale_minutes`` = fetch 시도 벽시계와 버퍼 최신 봉 사이의 분 수(무거래로도 커질 수 있어 자체로는
+    차단 사유가 아니다 — 소비자가 판정 창(hold_n)과 비교해 쓴다).
+    """
+
+    fetched_at: datetime
+    reasons: tuple[str, ...] = ()
+    truncated_at: str | None = None
+    truncation_reason: str | None = None
+    pages_fetched: int = 0
+    merge_gap_bars: int = 0
+    gap_from: str | None = None
+    gap_to: str | None = None
+    last_bar_at: str | None = None
+    stale_minutes: int | None = None
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return not any(r in _BLOCKING_INTEGRITY_REASONS for r in self.reasons)
+
+    def as_dict(self) -> dict[str, object]:
+        """원장/로그용 평면 dict(소비자가 사유를 그대로 실어 나른다)."""
+        return {
+            "reasons": list(self.reasons),
+            "truncated_at": self.truncated_at,
+            "truncation_reason": self.truncation_reason,
+            "pages_fetched": self.pages_fetched,
+            "merge_gap_bars": self.merge_gap_bars,
+            "gap_from": self.gap_from,
+            "gap_to": self.gap_to,
+            "last_bar_at": self.last_bar_at,
+            "stale_minutes": self.stale_minutes,
+            "error": self.error,
+        }
+
+
 @dataclass(frozen=True)
 class _Baseline:
     """A symbol's once-per-day indicator baseline (cached per trading date)."""
@@ -159,6 +222,9 @@ class KisIndicatorFeed:
         # P-RS-day-b / W1-C6: 당일 분봉 원시 버퍼 캐시 — symbol → (fetched_at, bars). TTL 로 rate 절약.
         # swing_low(manage) 와 confirmed-bars(C1c 리테스트 확증)가 **동일 fetch 공유**(추가 KIS 콜 0).
         self._bars_cache: dict[str, tuple[datetime, tuple[MinuteBar, ...] | None]] = {}
+        # W3-T5: 같은 fetch 의 무결성 사유(symbol → IntradayBarIntegrity). 버퍼와 수명 동일(TTL 재사용 시
+        # 그 버퍼를 설명하는 레코드가 그대로 유효). 소비자는 ``get_intraday_bar_integrity`` 로 읽는다.
+        self._bars_integrity: dict[str, IntradayBarIntegrity] = {}
         # F-4: TTL 만료 = 풀 재페이지가 아니라 **증분 fetch**(마지막 캐시 봉 이후만·_intraday_bars).
         # 따라서 이 값은 "몇 초마다 13콜을 다시 내나"가 아니라 "분봉 신선도 갱신 주기"이며, 틱 길이가
         # 이를 초과해도 비용은 틱당 ~1콜/포지션에 머문다(자기무력화 루프 해소·PLAN §6-1 F-4).
@@ -188,13 +254,17 @@ class KisIndicatorFeed:
         확정으로 "승격"돼 stale-partial close 를 확정봉으로 소비한다 — 확정 필터는 fetch 시점에 고정.
         fail-soft: KIS/빈봉 → ``(fetched_at, None)``(캐시에도 None 기록해 TTL 창 내 재fetch 억제). 원시
         버퍼는 forming 봉을 포함할 수 있다 — 확정봉 필터는 소비자(``get_intraday_confirmed_bars``)가 적용.
+
+        W3-T5: fail-soft 는 유지하되 **왜 실패/부족했는지는 버리지 않는다** — 예외·절단·증분 이음매 구멍을
+        :class:`IntradayBarIntegrity` 로 각인하고(``get_intraday_bar_integrity``), 소비자가 근사 폴백을
+        조용히 쓰지 않도록 한다. 버퍼 자체의 반환 계약은 바꾸지 않는다(주문 루프 배선 무변경).
         """
         now = self._now_fn()
         hit = self._bars_cache.get(symbol)
         if hit is not None:
             ts, val = hit
             if (now - ts).total_seconds() < self._swing_ttl_s:
-                return ts, val
+                return ts, val  # 무결성 레코드도 이 버퍼를 설명하는 그대로 유효(재계산 없음)
         now_kst = now.astimezone(_KST)
         # F-4(PLAN §6-1): TTL 만료여도 **당일 캐시가 있으면 증분 fetch** — 마지막 캐시 봉 시각을
         # stop_at 으로 주면 그 이후 페이지만 받는다(대개 1콜=30봉). 구 코드는 만료마다 09:00 소급
@@ -208,8 +278,16 @@ class KisIndicatorFeed:
             else None
         )
         bars: tuple[MinuteBar, ...] | None
+        reasons: list[str] = []
+        gap_bars = 0
+        gap_from: str | None = None
+        gap_to: str | None = None
+        truncated_at: str | None = None
+        truncation_reason: str | None = None
+        pages_fetched = 0
+        error: str | None = None
         try:
-            from trade.observe.providers.kis_quote_feed import fetch_intraday_minute_bars
+            from trade.observe.providers.kis_quote_feed import fetch_intraday_minute_series
 
             anchor = now_kst.strftime("%H%M%S")
             stop_at = (
@@ -217,18 +295,43 @@ class KisIndicatorFeed:
                 if incremental_from is not None
                 else "090000"
             )
-            fetched = fetch_intraday_minute_bars(
+            series = fetch_intraday_minute_series(
                 self._client,
                 symbol,
                 anchor_hhmmss=anchor,
                 stop_at_hhmmss=stop_at,
             )
+            fetched = series.bars
+            pages_fetched = series.pages_fetched
+            truncation_reason = series.truncation_reason
+            truncated_at = series.truncated_at
+            if truncation_reason is not None and fetched:
+                # 봉을 받긴 했는데 요청 floor 에 못 닿음 = 그 아래 결손 확정. 봉이 아예 없는 경우
+                # (fetched 빈손)는 무거래와 구분 불가라 EMPTY_SERIES 로만 남긴다(과차단 금지).
+                reasons.append(INTEGRITY_SERIES_TRUNCATED)
             if incremental_from is not None:
                 # 병합: timestamp 키 dedup — **신규 우선**(마지막 캐시 봉이 fetch 당시 forming 이었으면
                 # 새 fetch 가 완성본·구 stale-partial close 정정).
                 merged = {b.timestamp: b for b in incremental_from}
                 merged.update({b.timestamp: b for b in fetched})
                 bars = tuple(sorted(merged.values(), key=lambda b: b.timestamp)) or None
+                # 이음매 구멍: 캐시 마지막 봉과 새 fetch 첫 봉 사이에 빠진 분. 정상 증분은 stop_at floor
+                # 규칙상 마지막 캐시 봉을 재전송하므로 0 이다. 표시 없이 이어붙이면 "연속 N봉" 판정이
+                # 실제로는 벽시계 몇 십 분을 건너뛴 봉들 위에서 내려진다.
+                if fetched:
+                    _oldest_new = min(b.timestamp for b in fetched)
+                    _gap = int(
+                        (_oldest_new - incremental_from[-1].timestamp).total_seconds() // 60
+                    ) - 1
+                    if _gap > 0:
+                        gap_bars = _gap
+                        gap_from = (
+                            incremental_from[-1].timestamp + timedelta(minutes=1)
+                        ).astimezone(_KST).strftime("%H%M%S")
+                        gap_to = (_oldest_new - timedelta(minutes=1)).astimezone(
+                            _KST
+                        ).strftime("%H%M%S")
+                        reasons.append(INTEGRITY_MERGE_GAP)
                 # 확정 기준 시각(fetched_at)은 **마지막 캐시 봉이 재전송·정정됐을 때만** now 로 전진
                 # (검수 MAJOR #4). 정상 증분은 stop_at floor 규칙상 그 봉을 반드시 재전송하지만,
                 # transient 빈 응답(예외 아닌 `[]`)은 재전송이 없다 — 그때 fetched_at 을 전진시키면
@@ -246,14 +349,50 @@ class KisIndicatorFeed:
             logger.warning("intraday_bars_fetch_failed for %s: %s", symbol, exc)
             bars = None
             fetched_at = now
+            reasons.append(INTEGRITY_FETCH_FAILED)
+            error = repr(exc)
+        if not bars:
+            reasons.append(INTEGRITY_EMPTY_SERIES)
+        last_bar_at: str | None = None
+        stale_minutes: int | None = None
+        if bars:
+            _last = bars[-1].timestamp
+            last_bar_at = _last.astimezone(_KST).strftime("%H%M%S")
+            # 최신 봉이 얼마나 오래됐나 = fetch **시도 시각**(now) 기준(캐시 유지로 fetched_at 이 과거에
+            # 고정된 경우까지 정직하게 잰다). 무거래로도 커지므로 자체 차단 사유는 아니다.
+            stale_minutes = max(0, int((now - _last).total_seconds() // 60) - 1)
         self._bars_cache[symbol] = (fetched_at, bars)
+        self._bars_integrity[symbol] = IntradayBarIntegrity(
+            fetched_at=fetched_at,
+            reasons=tuple(reasons),
+            truncated_at=truncated_at,
+            truncation_reason=truncation_reason,
+            pages_fetched=pages_fetched,
+            merge_gap_bars=gap_bars,
+            gap_from=gap_from,
+            gap_to=gap_to,
+            last_bar_at=last_bar_at,
+            stale_minutes=stale_minutes,
+            error=error,
+        )
         return fetched_at, bars
+
+    def get_intraday_bar_integrity(self, symbol: str) -> IntradayBarIntegrity | None:
+        """마지막 분봉 fetch 의 무결성 사유(``None`` = 이 심볼을 아직 한 번도 fetch 하지 않음).
+
+        ``get_intraday_swing_low``/``get_intraday_confirmed_bars`` 와 **같은 fetch** 를 설명한다(추가 콜 0).
+        주문 경로 소비자는 버퍼를 쓰기 전에 이것을 읽어 ``ok`` 가 False 면 근사 폴백으로 조용히 내려가지 말고
+        사유를 원장에 남기고 보류해야 한다(W3-T5). 값 자체는 판정하지 않는다 — 정책은 소비자 소유.
+        """
+        return self._bars_integrity.get(symbol)
 
     def get_intraday_swing_low(self, symbol: str) -> float | None:
         """P-RS 단타축: 당일 분봉 확인 스윙 저(``compute_intraday_swing_low``).
 
         보유 종목 manage 틱용. **TTL 캐시**(기본 90s)로 분봉 페이지네이션 비용 절약(``_intraday_bars`` 공유).
-        fail-soft: KIS/빈봉/스윙 부재 → None(당일 축은 day/vwap/ORB 로 degrade).
+        fail-soft: KIS/빈봉/스윙 부재 → None(당일 축은 day/vwap/ORB 로 degrade). **None 의 사유**는
+        ``get_intraday_bar_integrity`` 가 소유한다 — rescue 스톱 재산출처럼 None 을 근사로 대체하는 소비자는
+        그것을 읽고 실패/절단이면 재산출 자체를 보류해야 한다(W3-T5).
         """
         _fetched_at, bars = self._intraday_bars(symbol)
         if not bars:
@@ -278,7 +417,9 @@ class KisIndicatorFeed:
         rate-limit 예산 존중). 미완성(forming) 분봉은 lookahead 방지로 제거 — 확정 판정 기준은 **fetch 시점**
         (``bar_minute < fetch_시점_분``·S3): 호출 시점(now) 기준이면 TTL 캐시 재사용 중 forming 봉이 분 경계를
         넘어 확정으로 승격돼 stale-partial close 를 소비한다. 상한(``_bars_buffer_cap``)으로 메모리 bound.
-        fail-soft: KIS/빈봉/확정봉 부재 → None(C1c 는 세션 스칼라 근사로 degrade)."""
+        fail-soft: KIS/빈봉/확정봉 부재 → None. **주의**: None 은 "분봉 미지원/무거래"와 "fetch 실패·절단"을
+        구분하지 못한다 — 후자에서 세션 스칼라 근사로 내려가면 확증 못 한 리테스트가 확증처럼 소비된다.
+        소비자는 ``get_intraday_bar_integrity(symbol).ok`` 를 함께 읽어 판단한다(W3-T5)."""
         fetched_at, bars = self._intraday_bars(symbol)
         if not bars:
             return None

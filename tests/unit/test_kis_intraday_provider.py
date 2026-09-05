@@ -170,3 +170,59 @@ def test_had_systemic_failure_false_when_mixed_success_and_error():
     assert prov.get_intraday_bars("005930") is not None  # success
     assert prov.get_intraday_bars("000660") is None  # error
     assert prov.had_systemic_failure is False
+
+
+# ── W3-T5: 절단 시리즈는 태그를 만들지 않고 사유를 남긴다(조용한 None 금지) ──────────────
+#
+# ORB 는 개장 구간(09:00-09:15)에 앵커하고 VWAP/거래대금은 세션 전체를 합산한다. 커버리지가
+# 09:00 에 못 닿은 시리즈로 태그를 만들면 "그 시리즈의 첫 봉"이 개장 구간으로 둔갑한다
+# (intraday_signals 가 완결성을 provider 책임으로 명시적으로 이연한 지점).
+
+
+class _FloorMissEndpoint:
+    """09:40 아래로는 빈 페이지 — floor(090000) 미도달 = EMPTY_PAGE 절단."""
+
+    def __init__(self):
+        self.config = SimpleNamespace(tr_ids=SimpleNamespace(minute_chart="FAKE_TR"))
+        self.calls = []
+
+    def query(self, *, tr_id, path, params):
+        self.calls.append(params)
+        anchor = params["FID_INPUT_HOUR_1"]
+        times = [f"09{m:02d}00" for m in range(40, 60)]
+        page = sorted((t for t in times if t <= anchor), reverse=True)[:30]
+        return _payload([_row(t, 100.0) for t in page])
+
+
+def test_provider_truncated_series_omits_tag_and_reports_reason(caplog):
+    client = _FloorMissEndpoint()
+    prov = KisIntradayBarsProvider(client, now_fn=_now_kst_1030)
+    with caplog.at_level("WARNING"):
+        assert prov.get_intraday_bars("005930") is None      # 태그 생성 금지
+    rec = next(r for r in caplog.records if r.message == "INTRADAY_SERIES_TRUNCATED")
+    assert rec.symbol == "005930"
+    assert rec.reason == "EMPTY_PAGE"
+    assert rec.truncated_at == "094000"                       # 이 아래가 결손
+    assert rec.requested_stop_at == "090000"
+    assert prov.had_truncated_series is True
+    assert prov.truncation_summary == "1/1"
+    # 절단은 능력 死가 아니다 — systemic 실패 판정을 오염시키지 않는다.
+    assert prov.had_systemic_failure is False
+    assert prov.failure_summary == "0/1"
+
+
+def test_provider_complete_series_reports_no_truncation():
+    rows = [_row("090200", 102.0), _row("090100", 101.0), _row("090000", 100.0)]
+    prov = KisIntradayBarsProvider(_FakeClient(_payload(rows)), now_fn=_now_kst_1030)
+    assert prov.get_intraday_bars("005930") is not None
+    assert prov.had_truncated_series is False
+    assert prov.truncation_summary == "0/1"
+
+
+def test_provider_empty_series_is_not_reported_as_truncation(caplog):
+    # 봉 0 = 무거래와 구분 불가 → 기존 '빈 시리즈' 경로 유지(거짓 절단 경보 금지).
+    prov = KisIntradayBarsProvider(_FakeClient(_payload([])), now_fn=_now_kst_1030)
+    with caplog.at_level("WARNING"):
+        assert prov.get_intraday_bars("005930") is None
+    assert not any(r.message == "INTRADAY_SERIES_TRUNCATED" for r in caplog.records)
+    assert prov.had_truncated_series is False
