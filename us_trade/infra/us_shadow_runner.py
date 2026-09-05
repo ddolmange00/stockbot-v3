@@ -745,6 +745,9 @@ def run_tick(
     # plan_gates None(env 오설정)은 위 hold 로 이미 new_entries_allowed=False 지만, 등록 블록이
     # 게이트를 직접 쓰므로 조건에 명시해 둔다(암묵 의존 금지).
     if cf is not None and new_entries_allowed and plan_gates is not None:  # noqa: SIM102 — 게이트 조건과 거래일 조건을 분리해 읽는다
+        # W1-fix(0d23d1ce): 후보 파일의 ``trading_date`` 는 **대상 세션**이다 — CLOSE 스캔(관측일 D)은
+        # 다음 NYSE 거래일을 적고(``observed_trading_date`` 가 관측일), PRE 스캔은 당일. 그래서 이
+        # 등식 하나로 "오늘 세션용 계획만 등록" 이 되고 CLOSE 파일이 익일 정규장에 정상 등록된다.
         if cf.trading_date == trading_date:
             equity = env_float(settings, "US_SHADOW_EQUITY_USD", 100_000.0)
             # 승인 identity 는 **계약 원본 sizing** 으로 대조한다 — scenario_revision 이 sizing 을

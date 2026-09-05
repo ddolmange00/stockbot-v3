@@ -119,7 +119,12 @@ from us_trade.entry.us_entry_band import (
     score_level_gap,
     wait_policy_by_name,
 )
-from us_trade.entry.us_scenario import UsScenario, realized_cost_r
+from us_trade.entry.us_scenario import (
+    UsScenario,
+    fill_breaches_stop_atr_floor,
+    realized_cost_r,
+    realized_stop_atr,
+)
 from us_trade.strategy.us_catalog import seed_sleeve, strategy_sleeve_revision
 
 log = get_logger(__name__)
@@ -227,6 +232,11 @@ class UsPendingLeg:
     # 없고 from_dict 가 기본값(빈 tuple·None)으로 복원한다.
     plan_provenance: tuple[str, ...] = ()
     plan_cost_r: float | None = None
+    # 계획이 커밋한 ATR 스톱 하한 배수(0.0 = 미적용 — ATR 결손·게이트 해제·thesis 무효화 시드).
+    # 체결 계층이 env 현재값이 아니라 이 **동결값**을 재적용해야 ①계획·체결 게이트가 이원화되지
+    # 않고 ②S01 갭 시드의 하한 면제(F5)가 체결 계층에서 조용히 되살아나지 않는다. 영속 왕복
+    # 대상 — 구 book 파일엔 키가 없고 from_dict 가 기본 0.0(=미적용)으로 복원한다.
+    plan_stop_atr_floor: float = 0.0
     # ── DK-18 S6-① 진입 밴드(즉시/대기/밴드/무효) ──────────────────────────────────
     # 계획 좌표(``UsScenario.band_*``)와 시드 선언을 leg 에 실어 재기동 왕복시킨다. 계획 전 leg 가
     # 같은 값을 들고 가므로(plan 단위 축) 어느 leg 이 먼저 평가돼도 판정이 같다. 구 book 파일은
@@ -633,6 +643,7 @@ class UsShadowBook:
                         # 같은 값을 들고 가므로 어느 leg 이 먼저 체결돼도 포지션 각인이 동일하다.
                         plan_provenance=tuple(sc.provenance),
                         plan_cost_r=sc.cost_r,
+                        plan_stop_atr_floor=sc.stop_atr_floor,
                         # DK-18 S6-①: 밴드 좌표·시드 선언은 **계획 단위**라 leg 전수에 같은 값을
                         # 싣는다(leg 별 파생 0 — 어느 leg 이 먼저 평가돼도 판정이 동일).
                         band_best=sc.band_best,
@@ -986,6 +997,38 @@ class UsShadowBook:
                             f"cost_r={fill_cost_r:.3f} cap={max_fill_cost_r:.3f}"
                         )
                         continue   # pending 유지 — 계획 소비도 아니고 날조 체결도 아니다
+                    # 체결 시점 **ATR** 하한 재적용(W2-2). 위 비용 게이트는 *가격 %* 바닥이라
+                    # (cost/R 0.35 ⇔ 스톱거리 >= 1.578%) ATR/가격이 3.16% 를 넘는 종목에서는
+                    # ATR 하한이 더 엄격하고, 그 구간의 갭다운 marketable 체결은 비용 게이트를
+                    # 그대로 통과한다. 실측(2026-09-02~03 US_PREMARKET 실계획 18건): 8건이 이
+                    # 창이 열려 있었고 최악은 스톱 위 0.056 ATR 체결까지 통과했다(JLHL).
+                    # 판정 기준은 이 체결 **이후의 평단**이다 — 사다리 2차는 평단을 스톱 쪽으로
+                    # 끌어내려 실제 R 을 줄이므로 leg 체결가 단독으로는 참이 아니다
+                    # (``UsShadowPosition.per_share_risk`` = 평단 - 최초 스톱 규약 동형).
+                    blended_entry = (
+                        (open_pos.avg_price * open_pos.qty + fill_price * p.qty)
+                        / (open_pos.qty + p.qty)
+                        if open_pos is not None
+                        else fill_price
+                    )
+                    if fill_breaches_stop_atr_floor(
+                        entry_price=blended_entry, stop=p.plan_stop,
+                        atr=p.atr_at_entry, stop_atr_floor=p.plan_stop_atr_floor,
+                    ):
+                        fill_stop_atr = realized_stop_atr(
+                            entry_price=blended_entry, stop=p.plan_stop, atr=p.atr_at_entry,
+                        )
+                        log.info(
+                            "us_shadow fill_rejected_stop_atr_floor %s leg%d entry=%.4f "
+                            "stop=%.4f stop_atr=%.3f floor=%.3f",
+                            symbol, p.leg_index, blended_entry, p.plan_stop,
+                            fill_stop_atr, p.plan_stop_atr_floor,
+                        )
+                        report.rejects.append(
+                            f"{symbol} leg{p.leg_index} fill_rejected_stop_atr_floor "
+                            f"stop_atr={fill_stop_atr:.3f} floor={p.plan_stop_atr_floor:.3f}"
+                        )
+                        continue   # pending 유지 — 계획 사망이 아니라 "지금 이 가격이 아니다"
                     self._fill_leg(
                         p, fill_price=fill_price, observed_last=last, now_iso=now_iso,
                         trading_date=trading_date, excd=excd, realized_cost_r=fill_cost_r,
@@ -1502,12 +1545,14 @@ class UsShadowBook:
     def _stop_exit_reason(pos: UsShadowPosition) -> ExitReason:
         """스톱 관통 사유 분류 — KR ``map_exit_reason``(exit_reason_map.py:74-85) 사본.
 
-        스톱을 한 번도 올리지 않았으면 보호 스톱, 올렸는데 아직 INITIAL_RISK 면 그 상향의 유일한
-        출처가 pre-TP1 본전 arm 이므로 BREAKEVEN, 그 외(TP1_LOCKED/RUNNER)는 TRAILING.
+        스톱을 한 번도 올리지 않았으면 보호 스톱. INITIAL_RISK 에서 올린 스톱이 **평단 이상**이면
+        pre-TP1 본전 arm(= 진짜 본전 청산) 이라 BREAKEVEN, 평단 아래로 올린 스톱(구조 트레일 등)이
+        맞은 것은 손실이므로 TRAILING — KR W2-1 정직화(``exit_reason_map._at_or_above_breakeven``)
+        와 같은 규율이다. 그 외(TP1_LOCKED/RUNNER)는 TRAILING.
         """
         if math.isclose(pos.stop, pos.initial_stop, rel_tol=1e-9, abs_tol=1e-9):
             return ExitReason.PROTECTIVE_STOP_HIT
-        if pos.state == US_STATE_INITIAL_RISK:
+        if pos.state == US_STATE_INITIAL_RISK and pos.stop >= pos.avg_price:
             return ExitReason.BREAKEVEN_STOP_HIT
         return ExitReason.TRAILING_STOP_HIT
 

@@ -3861,3 +3861,56 @@ class TestEntryBandStateMachine:
                 else sc.plan.legs[0].trigger_price
             )
             assert sc.trigger_intent == "LIMIT_TOUCH"   # 지정가는 항상 capture 아래
+
+
+class TestBookAppliesTheFrozenAtrFloorAtFillTime:
+    """책(book) 계층 게이트 — 계획이 동결한 ``stop_atr_floor`` 를 체결 시점 평단에 재적용한다.
+
+    비용 게이트(``max_fill_cost_r``)와 독립이라 호출자 opt-in 이 없다: 계획이 0.0 을 동결했으면
+    predicate 가 no-op 이고, 양수를 동결했으면 env 현재값과 무관하게 그 값이 적용된다.
+    """
+
+    def _registered(self, tmp_path, events, *, atr=4.0, floor=0.5):
+        from dataclasses import replace
+
+        book = _book(tmp_path, events)
+        sc = replace(_scenario(), atr_at_entry=atr, stop_atr_floor=floor)   # plan_stop 96.8
+        book.register_scenarios([sc])
+        return book, sc
+
+    def test_gap_fill_inside_the_atr_floor_is_rejected_and_the_plan_survives(self, tmp_path):
+        events: list = []
+        book, sc = self._registered(tmp_path, events)
+        assert all(p.plan_stop_atr_floor == 0.5 for p in book.pending)
+        inside = sc.plan.plan_stop + 1.0         # 스톱까지 0.25 ATR — 하한 0.5 ATR 아래
+
+        report = book.on_quote("NVDA", inside, now_iso=_NOW_ISO, trading_date=_DATE)
+
+        assert not report.fills and not book.positions and events == []
+        assert len(book.pending) == 2 and not book.consumed_plan_ids
+        assert report.rejects and all(
+            r.startswith("NVDA leg") and "fill_rejected_stop_atr_floor" in r
+            and "stop_atr=0.25" in r and "floor=0.500" in r
+            for r in report.rejects
+        )
+
+    def test_fill_outside_the_floor_passes_and_a_zero_floor_is_a_no_op(self, tmp_path):
+        events: list = []
+        book, sc = self._registered(tmp_path, events)
+        report = book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                               now_iso=_NOW_ISO, trading_date=_DATE)
+        assert report.fills and not report.rejects and "NVDA" in book.positions
+        # 하한 0.0(ATR 결손·게이트 해제·thesis 무효화 시드) = 구 거동 그대로.
+        events2: list = []
+        book2, sc2 = self._registered(tmp_path / "b", events2, floor=0.0)
+        report2 = book2.on_quote("NVDA", sc2.plan.plan_stop + 1.0,
+                                 now_iso=_NOW_ISO, trading_date=_DATE)
+        assert report2.fills and not report2.rejects
+
+    def test_pending_leg_round_trips_the_floor_and_old_books_restore_zero(self, tmp_path):
+        events: list = []
+        book, _sc = self._registered(tmp_path, events)
+        leg = book.pending[0]
+        assert UsPendingLeg.from_dict(leg.to_dict()).plan_stop_atr_floor == 0.5
+        legacy = {k: v for k, v in leg.to_dict().items() if k != "plan_stop_atr_floor"}
+        assert UsPendingLeg.from_dict(legacy).plan_stop_atr_floor == 0.0
