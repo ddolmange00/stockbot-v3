@@ -590,6 +590,53 @@ class TestLocalPriceResolution:
         assert price["source"] == "chart_series.last_close"
         assert price["stale"] is True and price["age_seconds"] == 86400.0
 
+    def test_index_only_chart_row_resolves_the_close_from_the_durable_store(self, tmp_path):
+        """S13-2: 스냅샷 행에 봉이 없으면 **그 판본을 store 에서 직독**해 같은 값을 낸다.
+
+        본문 이관 뒤에도 가격 폴백의 값·출처·as-of 가 종전과 같아야 한다(형상만 바뀌고 사실은
+        그대로). store 가 없으면 이 폴백만 조용히 건너뛰고 다음 순위가 사유와 함께 답한다.
+        """
+        from trade.application.build_chart_series import build_chart_series
+        from trade.application.chart_series_store import ChartSeriesStore
+        from trade.shared.contracts.daily_bar import DailyBar
+
+        series = build_chart_series(
+            symbol="005930", market="KR", interval="1d", adjusted=False,
+            timezone="Asia/Seoul", session="KRX_REGULAR", source="kis_daily_history",
+            as_of="2026-07-31T06:00:00+00:00", gap_count=0,
+            bars=(
+                DailyBar(
+                    date="20260730", open=69000.0, high=70500.0, low=68500.0,
+                    close=70000.0, volume=1000.0,
+                ),
+                DailyBar(
+                    date="20260731", open=70000.0, high=72000.0, low=69800.0,
+                    close=71500.0, volume=1200.0,
+                ),
+            ),
+        )
+        store = ChartSeriesStore(tmp_path)
+        store.save(series)
+        now = datetime(2026, 8, 1, 6, 0, tzinfo=UTC)
+        snapshot = _snapshot(
+            company_analysis={"items": []},
+            chart_series={"items": [{
+                "symbol": "005930", "market": "KR", "interval": "1d",
+                "as_of": "2026-07-31T06:00:00+00:00",
+                "bar_set_id": series.bar_set_id, "bar_count": 2,
+            }]},
+        )
+
+        price = resolve_local_price(snapshot, "005930", now=now, chart_store=store)
+
+        assert price["value"] == "71500.0"
+        assert price["source"] == "chart_series.last_close"
+        assert price["stale"] is True and price["age_seconds"] == 86400.0
+
+        # store 없이 = 인덱스만으로는 값을 지어내지 않는다(사유 있는 blank).
+        blind = resolve_local_price(snapshot, "005930", now=now)
+        assert blind["value"] is None and blind["blank_reason"]
+
     def test_unknown_as_of_is_treated_as_stale_not_fresh(self):
         snapshot = _snapshot(company_analysis={"items": [{
             "symbol": "005930", "quick": {"market_snapshot": {"price": 100.0}},

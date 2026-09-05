@@ -8,6 +8,7 @@ Isolation rules:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -44,6 +45,69 @@ def _guard_real_state_token_cache():
     )
 
 
+#: 실 스냅샷 (크기, mtime_ns) → 그 세대의 sha256. 세대가 안 바뀌면 해시를 다시 계산하지 않는다.
+#: 전수 pytest 는 17,000+ 테스트라, 테스트마다 파일을 통째로 읽던 구 구현은 176MB 를 **2회** 읽고
+#: 비교 순간 두 바이트열(332MB)을 동시에 상주시켰다(S13 실측). 세대는 실행 중 producer 가 쓸 때만
+#: 바뀌므로 해시는 사실상 몇 번만 계산된다.
+_REAL_SNAPSHOT_DIGESTS: dict[tuple[int, int], str] = {}
+
+
+def _real_snapshot_fingerprint(path: Path) -> tuple[tuple[int, int] | None, str | None]:
+    """실 스냅샷의 ``((크기, mtime_ns), sha256)``. 부재 = ``(None, None)``.
+
+    신원과 내용이 **서로 맞는 쌍**만 돌려준다: 해시 도중 producer 가 파일을 갈아치웠으면(신원이
+    달라졌으면) 다시 읽는다. 원자적 replace 중인 Windows 는 잠깐 읽기를 거부할 수 있는데, 그것은
+    테스트의 잘못이 아니므로 짧게 재시도한다(구 구현과 같은 예산).
+    """
+    identity: tuple[int, int] | None = None
+    digest: str | None = None
+    for _ in range(3):
+        identity = _real_snapshot_identity(path)
+        if identity is None:
+            return (None, None)
+        cached = _REAL_SNAPSHOT_DIGESTS.get(identity)
+        digest = cached if cached is not None else _real_snapshot_digest(path)
+        if digest is None:
+            return (None, None)
+        if _real_snapshot_identity(path) == identity:
+            _REAL_SNAPSHOT_DIGESTS[identity] = digest
+            return (identity, digest)
+    return (identity, digest)  # 경합이 계속됨 = 파일이 실제로 바뀌는 중(비교가 그 사실을 본다)
+
+
+def _real_snapshot_identity(path: Path) -> tuple[int, int] | None:
+    for attempt in range(10):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.01)
+            continue
+        return (stat.st_size, stat.st_mtime_ns)
+    return None  # pragma: no cover - loop always returns or raises
+
+
+def _real_snapshot_digest(path: Path) -> str | None:
+    for attempt in range(10):
+        digest = hashlib.sha256()
+        try:
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.01)
+            continue
+        return digest.hexdigest()
+    return None  # pragma: no cover - loop always returns or raises
+
+
 @pytest.fixture(autouse=True)
 def _guard_real_surface_snapshot():
     """Fail loudly if a test rewrites the REAL surface snapshot (SC-5 실사고 2026-08-04).
@@ -52,41 +116,29 @@ def _guard_real_surface_snapshot():
     ``runner.main(--dry-dispatch)`` 경유로 리포의 실제 ``data/observe/surface_snapshot.json``
     을 pytest-tmp state 루트 기준으로 덮어썼다(데스크 관심종목 19건이 0건으로 표시 —
     SC-0 producer_roots 각인이 범인을 특정). 이 tripwire 는 그 클래스 전체를 잠근다:
-    어떤 테스트든 실 스냅샷의 바이트를 바꾸면 그 테스트 이름으로 즉시 실패한다.
-    (mtime 이 아니라 내용 비교 — 동일 내용 재기록은 무해하므로 통과.)
+    어떤 테스트든 실 스냅샷의 **내용**을 바꾸면 그 테스트 이름으로 즉시 실패한다.
+    (mtime 이 아니라 내용 비교 — 동일 내용 재기록은 무해하므로 통과. 판정은 sha256 으로 하고
+    같은 세대는 캐시가 재계산을 막는다 — 비교 의미는 구 바이트 비교와 동일하다.)
     """
     snap = Path("data/observe/surface_snapshot.json")
 
-    def _read_bytes() -> bytes | None:
-        """Atomic-replace writers can briefly deny a Windows reader; never blame the test for it."""
-        for attempt in range(10):
-            try:
-                return snap.read_bytes() if snap.exists() else None
-            except PermissionError:
-                if attempt == 9:
-                    raise
-                time.sleep(0.01)
-        return None  # pragma: no cover - loop always returns or raises
-
-    before = _read_bytes()
+    _, before_digest = _real_snapshot_fingerprint(snap)
     yield
-    after = _read_bytes()
-    if before == after:
+    after_identity, after_digest = _real_snapshot_fingerprint(snap)
+    if before_digest == after_digest:
         return
 
     # A real Desk/analysis worker may legitimately replace the snapshot while a long pytest run is
     # in progress.  The snapshot self-identifies its writer.  Only this pytest process writing the
     # canonical destination is a test-isolation violation; an external producer update is not.
-    try:
-        after_doc = json.loads(after) if after is not None else None
-        writer_pid = (
-            after_doc.get("producer_roots", {}).get("pid")
-            if isinstance(after_doc, dict)
-            and isinstance(after_doc.get("producer_roots"), dict)
-            else None
-        )
-    except (TypeError, ValueError):
-        writer_pid = None
+    writer_pid = None
+    if after_identity is not None:
+        try:
+            after_doc = json.loads(snap.read_bytes())
+        except (OSError, TypeError, ValueError):
+            after_doc = None
+        if isinstance(after_doc, dict) and isinstance(after_doc.get("producer_roots"), dict):
+            writer_pid = after_doc["producer_roots"].get("pid")
     assert isinstance(writer_pid, int) and writer_pid != os.getpid(), (
         "test rewrote the REAL data/observe/surface_snapshot.json — point "
         "DATA_OBSERVE_DIR (and DATA_STATE_DIR/DATA_LEARNING_DIR) at tmp_path; "

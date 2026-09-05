@@ -504,6 +504,44 @@ _TOSS_LIVE_BROKER_SNAPSHOT = {
 class TestTossLaneOverlay:
     """Desk holds the surface lock; GET /api/surface re-reads the isolated broker file."""
 
+    def test_live_overlay_does_not_leak_into_the_cached_surface_projection(
+        self, client, dirs, snapshot_path
+    ):
+        """S13 ④ 락: 오버레이는 판독기가 캐시한 문서를 **제자리 변형하지 않는다**.
+
+        ``SurfaceReader.state()`` 가 같은 파일이면 같은 섹션 객체를 재사용하므로, 오버레이가
+        입력을 in-place 로 고치면 GET 한 번이 이후 모든 소비자(주석 경로·조언 사실시트)의 lane 을
+        바꿔버린다. 여기서는 오버레이를 태운 뒤, **export 된 lane 을 읽는** 주석 경로가 여전히
+        NOT_WIRED 를 본다는 것으로 무누출을 증명한다(누출되면 LIVE 사유가 대신 나온다).
+        """
+        from trade.shared.paths import external_broker_snapshot_path
+
+        write_json(snapshot_path, _surface_doc(positions={
+            "rows": [], "book_source": "shadow_book", "blank_reason": None, "error": None,
+            "lanes": {
+                "BOT_SHADOW": {"status": "SUPPORTED", "items": []},
+                "MANUAL_EXTERNAL": {
+                    "status": "NOT_WIRED", "items": [],
+                    "blank_reason": "토스 수동포지션 snapshot이 아직 발행되지 않았습니다.",
+                    "error": None,
+                },
+            },
+        }))
+        live = dict(_TOSS_LIVE_BROKER_SNAPSHOT)
+        live["observed_at"] = datetime.now(UTC).isoformat()
+        write_json(external_broker_snapshot_path(dirs[0]), live)
+
+        assert client.get("/api/surface").json()[
+            "positions"]["lanes"]["MANUAL_EXTERNAL"]["status"] == "LIVE"
+
+        response = client.post(
+            "/api/position/annotation",
+            json={"position_id": "toss_x", "symbol": "005930", "thesis": "t"},
+        )
+
+        assert response.status_code == 404
+        assert response.json()["error"].startswith("NOT_WIRED")
+
     def test_live_broker_file_replaces_not_wired_lane(self, client, dirs, snapshot_path):
         from trade.shared.paths import external_broker_snapshot_path
 
@@ -787,6 +825,62 @@ class TestShadowMeasurement:
         assert body["over_filter"]["per_gate"][0]["gate"] == "liquidity"
         assert body["tag_verdict"]["per_tag"][0]["tag"] == "VCP_DETECTED"
         assert body["performance_series"] and body["performance_series"][0]["date"] == "2026-08-29"
+
+
+class TestTagEdge:
+    """S12-a: /api/tag_edge — 태그 forward edge(일자 층화 CMH + BHY q) 측정 표면.
+
+    edge 스위트는 2026-09-05 까지 **소비자 0** 이었다(생산자만 있고 표면이 없던 축). 여기서
+    라우트 계약을 잠근다: 슬롯 미산출 = offline-honest(빈 표 위장 금지) · 산출 시 passthrough
+    (재계산 0) · 라우트는 읽기 전용(POST 405).
+    """
+
+    def _client(self, dirs, snapshot_path, verdict_dir):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, verdict_dir=verdict_dir, surface_snapshot_path=snapshot_path,
+        ))
+
+    def test_offline_honest_when_the_slot_has_not_produced(self, dirs, snapshot_path, tmp_path):
+        vdir = tmp_path / "verdict"
+        vdir.mkdir()
+        body = self._client(dirs, snapshot_path, vdir).get("/api/tag_edge").json()
+        assert body["schema_version"] == "tag_edge.v1"
+        assert body["data_status"] == "offline"
+        assert body["report"] is None and body["blank_reason"]
+
+    def test_live_edge_report_surfaced(self, dirs, snapshot_path, tmp_path):
+        vdir = tmp_path / "verdict"
+        vdir.mkdir()
+        write_json(vdir / "KR_edge_2026-09-04.json", {
+            "label": "KR_tag_verdict_edge_suite",
+            "generated_from": {"pairs": 478, "days": 8},
+            "tag_edges": {
+                "label": "per-stock tag edge", "fdr_method": "bhy", "fdr_level": 0.1,
+                "n_tags": 89, "n_tags_in_fdr_family": 57, "n_significant": 1,
+                "git_shas": ["2dc05263"], "caveats": ["screening only"],
+                "rows": [{
+                    "tag": "VOLUME_MONEY_SURGE_DETECTED", "family": "volume", "n_days": 8,
+                    "n_informative": 8, "treat_n": 53, "treat_hits": 28, "control_n": 425,
+                    "control_hits": 113, "edge": 0.2594, "odds_ratio_mh": 2.6,
+                    "p_value": 0.00012, "q_value": 0.0317, "significant": True,
+                    "all_days_zero_treatment": False,
+                }],
+            },
+        })
+        body = self._client(dirs, snapshot_path, vdir).get("/api/tag_edge").json()
+        assert body["data_status"] == "live" and body["blank_reason"] is None
+        assert body["report"]["report_date"] == "2026-09-04"
+        edges = body["report"]["tag_edges"]
+        assert edges["n_significant"] == 1 and edges["n_tags"] == 89
+        assert edges["rows"][0]["tag"] == "VOLUME_MONEY_SURGE_DETECTED"
+        assert edges["rows"][0]["q_value"] == 0.0317
+
+    def test_post_rejected(self, dirs, snapshot_path, tmp_path):
+        vdir = tmp_path / "verdict"
+        vdir.mkdir()
+        client = self._client(dirs, snapshot_path, vdir)
+        assert client.post("/api/tag_edge").status_code == 405
 
 
 class TestImprovement:
@@ -3518,23 +3612,38 @@ class TestDeskSurface:
         r = client.get("/desk")
         assert r.status_code == 200
         assert "STOCK DESK" in r.text
-        assert "/api/desk/surface" in r.text  # 차트·이력 제외 경량 부팅 투영
+        assert "/api/desk/surface" in r.text  # 부팅 투영(봉·이력 본문은 전용 판독기 소관)
         assert "/api/desk/briefing" in r.text  # 첫 화면은 브리핑 전용 초경량 투영
         assert 'href="/atlas"' in r.text
         assert "function requestTossRefresh(" in r.text
         assert "/api/account/toss_refresh" in r.text
 
-    def test_desk_surface_omits_dense_chart_and_brief_history_only(self, client, snapshot_path):
-        chart = {"bar_set_id": "bars-1", "symbol": "005930", "candles": [{"close": 1}]}
+    def test_desk_surface_carries_the_same_light_sections_as_the_canonical(
+        self, client, snapshot_path
+    ):
+        """S13: 정본이 이미 신원만 싣는다 — 사이드카는 같은 사실을 같은 형상으로 받는다.
+
+        구 계약(사이드카가 차트 봉·브리핑 이력을 비워 보냄)은 정본에 dense body 가 있을 때의
+        보호막이었다. 이제 그 본문 자체가 정본에 없으므로 두 문서가 같아야 하고, 특히
+        ``chart_series.items``(신원 인덱스)가 **사이드카에서도 살아 있어야** 데스크
+        ``findChartId`` 가 심볼만으로 차트 API 를 부를 수 있다(구 계약에서는 항상 null 이었다).
+        """
+        chart = {
+            "bar_set_id": "bars_000000000000000000000001", "symbol": "005930",
+            "market": "KR", "interval": "1d", "as_of": "2026-06-15T06:30:00+00:00",
+            "bar_count": 750,
+        }
         current = {"brief_id": "brief-current", "session_date": "2026-06-15"}
-        historical = {"brief_id": "brief-old", "session_date": "2026-06-14"}
         write_json(snapshot_path, _surface_doc(
-            chart_series={"status": "VALID", "count": 1, "items": [chart]},
+            chart_series={
+                "status": "VALID", "count": 1, "items": [chart],
+                "bars_delivery": "STOCK_CHART_API",
+            },
             market_briefs={
                 "status": "VALID",
                 "kinds": {"PREMARKET": {"status": "PRODUCED", "items": [current]}},
                 "available_dates": ["2026-06-14", "2026-06-15"],
-                "history": {"2026-06-14": {"PREMARKET": [historical]}},
+                "history_delivery": "DURABLE_STORE_ONLY",
             },
         ))
 
@@ -3542,13 +3651,12 @@ class TestDeskSurface:
         desk = client.get("/api/desk/surface").json()
 
         assert full["chart_series"]["items"] == [chart]
-        assert full["market_briefs"]["history"]
-        assert desk["chart_series"]["items"] == []
-        assert desk["chart_series"]["omitted_item_count"] == 1
-        assert desk["chart_series"]["delivery"] == "LAZY_STOCK_CHART_API"
+        assert desk["chart_series"]["items"] == [chart]
+        assert desk["chart_series"]["bars_delivery"] == "STOCK_CHART_API"
         assert desk["market_briefs"]["kinds"]["PREMARKET"]["items"] == [current]
-        assert desk["market_briefs"]["history"] == {}
-        assert desk["market_briefs"]["omitted_history_date_count"] == 1
+        assert desk["market_briefs"]["available_dates"] == ["2026-06-14", "2026-06-15"]
+        assert desk["market_briefs"]["history_delivery"] == "DURABLE_STORE_ONLY"
+        assert "history" not in desk["market_briefs"]
 
     def test_desk_rejects_valid_but_older_sidecar(self, client, snapshot_path):
         from trade.infra.surface_export import build_desk_surface_projection

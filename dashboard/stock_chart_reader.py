@@ -3,6 +3,9 @@
 The dashboard never fetches market data.  It returns a chart only when the caller supplies the
 exact ``bar_set_id`` already pinned by the selected candidate/scenario/position context.
 
+S13-2(2026-09-05): 표면 스냅샷의 ``chart_series`` 섹션은 봉 본문을 싣지 않는 **신원 인덱스**가
+되었다.  exact 판독은 그 인덱스로 신원만 대조하고 봉은 항상 ``ChartSeriesStore`` 에서 읽는다.
+
 ``interval`` selects which pinned series of that symbol is meant (``1d`` daily, ``1/5/15m``
 intraday).  It is a *disambiguator*, not a second identity: the ``bar_set_id`` still has to
 match, so asking for ``15m`` with a daily revision is an explicit mismatch error rather than a
@@ -320,9 +323,13 @@ class StockChartReader:
             if isinstance(items, list)
             else []
         )
-        matching = next(
+        # S13-2: 스냅샷의 ``chart_series`` 는 봉 없는 **신원 인덱스**다. 신원이 그 인덱스에 있어도
+        # 봉 본문은 항상 정본 store 에서 읽는다. ``bars`` 가 실린 행(구 스냅샷·fixture)은 그대로
+        # 쓴다 — 그때는 store 없이도 같은 답이 나온다.
+        indexed = next(
             (item for item in symbol_items if item.get("bar_set_id") == bar_set_id), None
         )
+        matching = indexed if isinstance((indexed or {}).get("bars"), list) else None
         loaded_from_store = None
         if matching is None and self._chart_store is not None:
             try:
@@ -337,6 +344,11 @@ class StockChartReader:
             ):
                 matching = loaded_from_store.to_dict()
         if matching is None:
+            if indexed is not None and self._chart_store is None:
+                # 신원은 스냅샷에 있는데 본문을 읽을 store 가 없다 — "차트 없음"이 아니라
+                # "판독 경로가 없음"이다(사유를 바꿔 말하지 않는다).
+                base["error"] = "CHART_STORE_UNAVAILABLE"
+                return base
             base["error"] = (
                 "BAR_IDENTITY_MISMATCH"
                 if symbol_items or loaded_from_store is not None

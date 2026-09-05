@@ -1323,7 +1323,10 @@ function translateReason(reason){
 // ---- 스냅샷 조회 유틸 ----
 function findCandidate(code){ var c=(SNAP&&SNAP.candidates)||{}; var it=(c.items||c.top||[]); for(var i=0;i<it.length;i++){ if(it[i].symbol===code) return it[i]; } return null; }
 function findAnalysis(code){ var a=(SNAP&&SNAP.company_analysis)||{}; var it=(a.items||[]); for(var i=0;i<it.length;i++){ var x=it[i]; if((x.symbol||(x.identity&&x.identity.symbol))===code) return x; } return null; }
-// 저장된 ChartSeries 를 심볼로 직조회(분석 전에도 차트 — 스냅샷 chart_series.items 에 있으면 즉시).
+// 저장된 ChartSeries 를 심볼로 직조회(분석 전에도 차트). 스냅샷 chart_series.items 는 S13-2 이후
+// **신원 인덱스**(bar_set_id·symbol·market·interval·as_of·bar_count)라 봉은 여기 없다 — 여기서
+// 고른 bar_set_id 로 /api/stock/chart 를 부른다. 구 사이드카는 이 배열을 통째로 비워 보내서
+// 이 함수가 항상 null 이었다(= 분석 전 차트 없음). 인덱스는 사이드카에도 그대로 실린다.
 function findChartId(code){
   var cs=(SNAP&&SNAP.chart_series)||{}; var items=cs.items||[]; var best=null;
   for(var i=0;i<items.length;i++){ var it=items[i];

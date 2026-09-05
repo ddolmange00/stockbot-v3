@@ -136,6 +136,7 @@ from trade.infra.surface_export import (
 from trade.infra.surface_requests import (
     write_request,  # 파일 경계 프리미티브(경계 허용 — discord 동형)
 )
+from trade.shared.contracts.chart_series import ChartSeriesContractError
 from trade.shared.contracts.company_analysis import CompanyAnalysisContractError
 from trade.shared.contracts.portfolio_ledger import (
     ExitThesis,  # KP-5a 편입 계획 계약(목표가·도달 행동·무효화 조건·논지) — 검증은 계약이 소유
@@ -295,6 +296,23 @@ def _decimal_or_none(value: object) -> Decimal | None:
     return parsed if parsed.is_finite() and parsed > 0 else None
 
 
+def _chart_revision_bars(store: ChartSeriesStore, bar_set_id: object) -> list[dict] | None:
+    """pin 된 revision 의 봉 목록(스냅샷 인덱스 행 → 정본 직독). 판독 실패/부재 = ``None``.
+
+    표시 폴백 한 축이라 실패를 전파하지 않는다 — 여기서 raise 하면 가격 한 줄 때문에 보유 화면
+    전체가 죽는다. 대신 값을 지어내지도 않는다(``None`` → 다음 순위 폴백이 사유와 함께 답한다).
+    """
+    if not isinstance(bar_set_id, str) or not bar_set_id:
+        return None
+    try:
+        series = store.load_by_id(bar_set_id)
+    except (ChartSeriesContractError, OSError, ValueError):
+        return None
+    if series is None:
+        return None
+    return [bar.to_dict() for bar in series.bars]
+
+
 def resolve_local_price(
     snapshot: dict,
     symbol: str,
@@ -303,6 +321,7 @@ def resolve_local_price(
     quote_snapshot: dict | None = None,
     now: datetime | None = None,
     stale_after_seconds: int = MANUAL_PRICE_STALE_AFTER_SECONDS,
+    chart_store: ChartSeriesStore | None = None,
 ) -> dict:
     """Last locally known price for *symbol* — snapshot files only (the dashboard has no KIS key).
 
@@ -310,6 +329,11 @@ def resolve_local_price(
     ``NXT_REFERENCE`` receipt that says no NXT trade; then the analysis ``market_snapshot`` and
     pinned ``ChartSeries`` last close.  Other stale quotes remain the final fallback instead of
     hiding the last known value.  Every source carries its own as-of receipt.
+
+    S13-2(2026-09-05): ``chart_series`` 섹션은 이제 봉 본문 없는 **신원 인덱스**다. 봉이 실린 행
+    (구 스냅샷·테스트 fixture)은 그대로 쓰고, 인덱스 행이면 ``chart_store`` 로 그 **정확히 같은
+    revision**(``bar_set_id``)을 직독한다 — 값의 출처와 as-of 가 종전과 동일하다. store 가 없거나
+    그 revision 이 사라졌으면 이 폴백만 건너뛴다(다음 순위 = 낡은 quote·honest blank).
     """
     now = now or datetime.now(UTC)
     normalized_market = market.strip().upper()
@@ -368,6 +392,8 @@ def resolve_local_price(
         if not _symbol_matches(item, symbol, market):
             continue
         bars = item.get("bars")
+        if not isinstance(bars, list) and chart_store is not None:
+            bars = _chart_revision_bars(chart_store, item.get("bar_set_id"))
         last = bars[-1] if isinstance(bars, list) and bars and isinstance(bars[-1], dict) else None
         price = _decimal_or_none(last.get("close")) if last else None
         if price is not None:
@@ -767,13 +793,16 @@ def create_app(
         name_resolver=name_resolver,
         us_watchlist_path=resolved_us_state_dir / "watchlist.json",
     )
-    # Phase 2 RD-4.4: 독립 pykrx 조회를 제거했다. 웹 차트도 surface snapshot의 ChartSeries를 읽고
-    # 선택 context가 pin한 exact bar_set_id가 일치할 때만 캔들을 반환한다.
-    # Surface keeps the compact daily/legacy chart set; dense 1m/5m revisions stay in the
-    # immutable chart store and are loaded only for an exact requested bar_set_id.
+    # Phase 2 RD-4.4: 독립 pykrx 조회를 제거했다. 웹 차트는 선택 context 가 pin 한 exact
+    # bar_set_id 가 일치할 때만 캔들을 반환한다.
+    # S13-2(2026-09-05): 표면 스냅샷은 그 신원(인덱스)만 싣고 **봉 본문은 전부** 아래 정본 store 가
+    # 소유한다(일봉·1/5/15분 구분 없이) — 스냅샷 형상이 판독 경로를 바꾸지 않는다.
+    # 차트 판독기와 가격 폴백은 **같은 store 인스턴스**를 쓴다(두 화면이 서로 다른 revision 을
+    # 읽는 분기를 구조적으로 없앤다).
+    chart_store = ChartSeriesStore(observe_dir)
     stock_chart = StockChartReader(
         snapshot_fn=surface.state,
-        chart_store=ChartSeriesStore(observe_dir),
+        chart_store=chart_store,
     )
     # KP-4.2/KP-3a 운용 계기판: KP-2a 자본곡선 원장(일별 시가평가) + KP-2b 목표 원장 + 표면 보유행
     # → NAV·성분분해·드리프트 4열·저널↔스냅샷 정합·집중도. 스냅샷은 주입(SurfaceReader 소유자 =
@@ -1016,6 +1045,10 @@ def create_app(
         Re-read the isolated broker file on every surface GET.  No Toss credentials.
         Missing file leaves the exported lane unchanged so tests and offline
         snapshots are not forced to NOT_WIRED.
+
+        S13 ④: ``SurfaceReader.state()`` 가 같은 파일이면 **같은 섹션 객체**를 재사용하므로 여기서
+        입력을 제자리 변형하면 그 레인이 다음 요청·다른 라우트(조언 사실시트 포함)로 새어 나간다.
+        읽은 것은 그대로 두고 바꾸는 두 층(``positions``·``lanes``)만 복사해 새 문서를 만든다.
         """
         snapshot_path = external_broker_snapshot_path(state_dir)
         if not snapshot_path.is_file():
@@ -1023,10 +1056,11 @@ def create_app(
         positions = payload.get("positions")
         if not isinstance(positions, dict):
             return payload
+        positions = dict(positions)
         lanes = positions.get("lanes")
-        if not isinstance(lanes, dict):
-            lanes = {}
-            positions["lanes"] = lanes
+        lanes = dict(lanes) if isinstance(lanes, dict) else {}
+        positions["lanes"] = lanes
+        payload = {**payload, "positions": positions}
         lane = build_external_positions_lane(snapshot_path, now=datetime.now(UTC))
         apply_live_quotes_to_lane(lane, quotes_snapshot(state_dir))
         attach_external_position_reviews(
@@ -1071,7 +1105,12 @@ def create_app(
 
     @app.get("/api/desk/surface")
     def desk_surface_state() -> JSONResponse:
-        """Desk boot projection; dense charts/history remain available through dedicated readers."""
+        """Desk boot projection.
+
+        S13-1/2 이후 **정본 스냅샷 자체가** 봉·브리핑 이력 본문을 싣지 않아 사이드카는 정본과 같은
+        형상이다(사이드카는 여전히 별도 파일이라 producer 교체 중에도 데스크가 완결 문서를 본다).
+        본문은 전용 판독기가 소유한다: 봉 = ``/api/stock/chart``·``/latest`` · 이력 = MarketBriefStore.
+        """
         payload = desk_surface.state()
         sidecar_path = desk_surface_snapshot_path(Path(surface_snapshot_path).parent)
         try:
@@ -1179,6 +1218,19 @@ def create_app(
     def shadow_state() -> JSONResponse:
         """주식봇 섀도우/성과: 페이퍼 원장 집계 + reject_tracker forward 측정(read-only)."""
         return JSONResponse(shadow.state())
+
+    @app.get("/api/tag_edge")
+    def tag_edge_state() -> JSONResponse:
+        """S12-a 태그 forward edge — 일자 층화 CMH + BHY FDR q 로 **가중 자격**을 가르는 측정 표면.
+
+        소스 = EOD verdict 슬롯(분석 워커 ``_run_eod_verdict_once`` → ``scripts/run_eod_verdict.py``)
+        이 낸 ``data/learning/verdict_reports/<market>_edge_<date>.json`` 의 ``tag_edges`` 섹션.
+        읽기 전용 passthrough(재계산 0) — 유의 판정·정렬은 생산자가 소유한다.
+
+        ``significant`` 는 **스크리닝 플래그**이지 증명된 edge 가 아니다(리포트의 ``caveats`` 를 그대로
+        싣는 이유). 슬롯 미산출은 ``offline``·손상은 ``unreadable``·섹션 실패는 ``blank_reason`` 으로
+        정직 반환한다(빈 표 위장 금지). 이 라우트는 태그 가중을 바꾸지 않는다(주문·쓰기 능력 0)."""
+        return JSONResponse(shadow.tag_edge())
 
     @app.get("/api/shadow_perf")
     def shadow_perf_state() -> JSONResponse:
@@ -1951,6 +2003,7 @@ def create_app(
             holding.symbol,
             market=holding.market,
             quote_snapshot=quotes_snapshot(state_dir),
+            chart_store=chart_store,
         )
         scenario_reference = _manual_scenario_reference(holding.symbol)
         key_levels = _candidate_key_levels(snapshot, holding.symbol, holding.market)

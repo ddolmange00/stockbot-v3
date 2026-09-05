@@ -34,6 +34,37 @@ def test_reads_canonical_chart_from_surface_snapshot_by_exact_bar_set_id():
     assert out["candles"][-1]["time"] == "2026-07-29"
 
 
+def test_index_only_snapshot_row_still_serves_the_exact_pinned_bars(tmp_path):
+    """S13-2: 스냅샷 ``chart_series`` 가 봉 없는 신원 인덱스여도 exact 판독은 그대로 산다.
+
+    인덱스로 신원을 확인하고 봉은 정본 store 에서 읽는다 — 판단 revision 과 표시 봉의 identity 가
+    갈리지 않는다. store 가 없으면 "차트 없음"이 아니라 **판독 경로 없음**이라고 말한다
+    (사유를 다른 사유로 바꿔 말하면 화면이 원인을 못 찾는다).
+    """
+    series = _series()
+    ChartSeriesStore(tmp_path).save(series)
+    index_row = {
+        "bar_set_id": series.bar_set_id, "symbol": series.symbol, "market": series.market,
+        "interval": series.interval, "as_of": series.as_of, "bar_count": len(series.bars),
+    }
+    snapshot = {"chart_series": {"status": "VALID", "count": 1, "items": [index_row]}}
+
+    out = StockChartReader(
+        snapshot_fn=lambda: snapshot, chart_store=ChartSeriesStore(tmp_path)
+    ).candles("005930", bar_set_id=series.bar_set_id)
+
+    assert out["available"] is True
+    assert out["bar_set_id"] == series.bar_set_id
+    assert out["candles"][-1]["time"] == "2026-07-29"
+    assert out["error"] is None
+
+    blind = StockChartReader(snapshot_fn=lambda: snapshot).candles(
+        "005930", bar_set_id=series.bar_set_id
+    )
+    assert blind["available"] is False
+    assert blind["error"] == "CHART_STORE_UNAVAILABLE"
+
+
 def test_latest_chart_uses_atomic_store_pointer_without_changing_decision_revision(tmp_path):
     pinned = _series()
     latest = build_chart_series(

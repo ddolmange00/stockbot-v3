@@ -205,6 +205,57 @@ def test_load_board_flow_state(tmp_path):
     assert load_board_flow_state(p) is None  # 파손 = None
 
 
+def test_load_board_flow_state_keeps_only_the_strings_it_needs(tmp_path, monkeypatch):
+    """S13 동반①: 캐시에 **파싱 dict 전체**가 아니라 보드별 상태 문자열만 남는다.
+
+    이 함수는 문자열 하나를 쓰려고 표면 스냅샷(실측 170MB)을 읽는다. 구 구현은 파싱 결과를 통째로
+    상주시켜 observe/order 두 루프가 각자 수백 MB 를 붙들었다. 판정 결과는 그대로 두고 보유물만
+    줄인 것이라, 값 동등성과 재판독 0(같은 파일)을 함께 잠근다.
+    """
+    import json as _json
+
+    from trade.observe.market_context import market_context_builder as module
+    from trade.shared.utils import atomic_json
+
+    snapshot = tmp_path / "surface_snapshot.json"
+    snapshot.write_text(_json.dumps({
+        "candidates": {
+            "market_context": {
+                "kospi": {"kr_flow_state": "foreign_distrib"},
+                "kosdaq": {"kr_flow_state": "neutral"},
+            },
+            "items": [{"symbol": f"{index:06d}", "payload": "x" * 64} for index in range(200)],
+        },
+        "chart_series": {"items": [{"bar_set_id": "bars_" + "0" * 24}]},
+    }), encoding="utf-8")
+    module._FLOW_CACHE.clear()
+
+    assert module.load_board_flow_state(snapshot, "kospi") == "foreign_distrib"
+
+    cached = module._FLOW_CACHE[str(snapshot)][1]
+    assert cached == {"kospi": "foreign_distrib", "kosdaq": "neutral"}
+
+    reads = {"count": 0}
+    original = atomic_json.read_json_or_none
+
+    def _counted(path, *args, **kwargs):
+        reads["count"] += 1
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_json, "read_json_or_none", _counted)
+    assert module.load_board_flow_state(snapshot, "kosdaq") == "neutral"
+    assert module.load_board_flow_state(snapshot, "kospi") == "foreign_distrib"
+    assert module.load_board_flow_state(snapshot, "unknown_board") is None
+    assert reads["count"] == 0  # 같은 파일 = 재판독 0
+
+    snapshot.write_text(_json.dumps({"candidates": {"market_context": {
+        "kospi": {"kr_flow_state": "foreign_accum"},
+    }}}), encoding="utf-8")
+    assert module.load_board_flow_state(snapshot, "kospi") == "foreign_accum"
+    assert reads["count"] == 1
+    module._FLOW_CACHE.clear()
+
+
 # ── SH-8.9: 스캔-비의존 시장 레짐 폴백 ────────────────────────────────────────────────────
 def _write_index_cache(
     tmp_path, market: str, *, n: int = 270, start: float = 2000.0, step: float = 2.0

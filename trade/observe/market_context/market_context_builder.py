@@ -56,7 +56,29 @@ _BREADTH_STATE = {
 _N_SUB_STATES = 7
 
 
-_FLOW_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
+#: 스냅샷 파일 신원 → **보드별 kr_flow_state 문자열만**. 파싱 dict 전체를 들고 있지 않는다
+#: (S13: 표면 스냅샷은 실측 170MB 라 파싱 dict 를 상주시키면 이 한 문자열을 위해 프로세스가
+#: 수백 MB 를 붙들었다 — observe/order 두 루프가 각자 하나씩). 파싱 자체는 파일이 바뀔 때만
+#: 하고, 파싱 결과는 아래 추출 뒤 즉시 버린다.
+_FLOW_CACHE: dict[str, tuple[tuple[int, int], dict[str, str]]] = {}
+
+
+def _board_flow_states(raw: object) -> dict[str, str]:
+    """스냅샷 문서 → ``{board: kr_flow_state}``. 모양이 다르면 빈 dict(모름 = 결측·날조 0)."""
+    if not isinstance(raw, dict):
+        return {}
+    candidates = raw.get("candidates")
+    context = candidates.get("market_context") if isinstance(candidates, dict) else None
+    if not isinstance(context, dict):
+        return {}
+    states: dict[str, str] = {}
+    for name, block in context.items():
+        if not isinstance(block, dict):
+            continue
+        value = block.get("kr_flow_state")
+        if isinstance(value, str) and value:
+            states[str(name)] = value
+    return states
 
 
 def load_board_flow_state(snapshot_path, board: str = "kospi") -> str | None:
@@ -64,6 +86,9 @@ def load_board_flow_state(snapshot_path, board: str = "kospi") -> str | None:
 
     manage 유효 레짐(effective_manage_regime 3번째 입력) 소비 전용 — flow 는 일 단위 EOD 데이터라
     스캔이 갱신한 스냅샷 투영을 읽는 것이 정직(거울 정합·재계산 0). fail-open: None = trend 그대로.
+
+    캐시는 **필요한 문자열만** 담는다(:data:`_FLOW_CACHE`) — 파일이 안 바뀌면 재판독 0, 바뀌면
+    한 번 파싱해 보드별 상태만 남기고 문서는 버린다.
     """
     if snapshot_path is None:
         return None
@@ -81,12 +106,8 @@ def load_board_flow_state(snapshot_path, board: str = "kospi") -> str | None:
         key = str(pth)
         hit = _FLOW_CACHE.get(key)
         if hit is None or hit[0] != identity:
-            raw = read_json_or_none(pth)
-            _FLOW_CACHE[key] = (identity, raw if isinstance(raw, dict) else {})
-        snap = _FLOW_CACHE[key][1]
-        mc = (snap.get("candidates") or {}).get("market_context") or {}
-        fs = (mc.get(board) or {}).get("kr_flow_state")
-        return fs if isinstance(fs, str) and fs else None
+            _FLOW_CACHE[key] = (identity, _board_flow_states(read_json_or_none(pth)))
+        return _FLOW_CACHE[key][1].get(board)
     except (OSError, ValueError, AttributeError, TypeError):
         # 감사 R2~R5 S2: 중첩 wrong-type(valid-JSON 이나 dict 아님)도 fail-open — 이 함수는
         # 관리 레짐의 보조 관측만 공급하므로 손상 스냅샷은 결측(None)으로 두고 평가 루프를 막지 않는다.

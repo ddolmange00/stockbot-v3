@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import mmap
 import os
 import re
 import sys
@@ -168,6 +169,7 @@ from trade.shared.market_session import (
 from trade.shared.paths import (
     DATA_LEDGER_DIR,
     candidates_dir,
+    chart_series_revision_path,
     desk_surface_snapshot_path,
     external_broker_snapshot_path,
     external_position_annotations_path,
@@ -231,6 +233,22 @@ log = get_logger(__name__)
 SURFACE_SNAPSHOT_SCHEMA = "surface_snapshot.v1"
 SURFACE_PRODUCER = "trade.infra.surface_export"
 EXTERNAL_BROKER_STALE_AFTER_SECONDS = 300.0
+
+# ── S13 스냅샷 본문 예산(2026-09-05) ───────────────────────────────────────────────────────
+# 표면 스냅샷은 "지금 화면이 읽어야 하는 사실"의 read-model 이지 durable 원장의 사본이 아니다.
+# 실측(2026-09-05 read-only 계측)에서 세 섹션이 파일의 92.9% 를 차지했고(chart_series 71.9MB ·
+# company_analysis 45.4MB · market_briefs 38.9MB) 나머지 53섹션 합은 12.0MB 였다. 세 섹션의
+# 원본 store 는 전부 별도로 실재하고 전용 판독 경로가 있으므로, 스냅샷은 **신원(index)** 만 싣고
+# 본문은 store 가 소유한다. 아래 두 문자열이 그 계약을 소비자에게 말한다(빈 값으로 침묵 금지).
+MARKET_BRIEF_HISTORY_DELIVERY = "DURABLE_STORE_ONLY"   # data/state/market_briefs/<date>/<KIND>/
+CHART_SERIES_BARS_DELIVERY = "STOCK_CHART_API"         # /api/stock/chart · /api/stock/chart/latest
+
+#: 스냅샷 파일 크기 예산(바이트). 초과는 export 를 막지 않고 **경고 로그**로만 드러낸다 —
+#: 스냅샷을 잃는 것이 큰 파일보다 나쁘다. 값의 근거: S13-1/2 직후 예상 상한 = 잔여 53섹션 12.5MB
+#: + company_analysis 45MB ≈ 58MB. 여유를 얹어 70MB 로 둔다. **UNMEASURED_PRIOR** — 이 숫자는
+#: 실가동 분포로 검증된 임계가 아니라 위 1회 실측에서 고른 prior 다. company_analysis 를 요약행 +
+#: per-symbol API 로 옮기는 S13-3 이 끝나면 30MB 대로 낮춘다.
+SURFACE_SNAPSHOT_BYTE_BUDGET = 70 * 1024 * 1024
 
 _SURFACE_SECTION_KEYS = (
     "system", "performance", "positions", "scenarios", "auto", "watchlist",
@@ -5856,14 +5874,85 @@ def _carryable_axis(axis: Any) -> bool:
     return isinstance(axis, dict) and axis.get("status") != "NOT_REQUESTED"
 
 
+#: 직전 스냅샷에서 승계 대상 축이 사는 **최상위 키**(부분 판독 대상). ``us_market`` 은 그 안의
+#: 세 하위 축만 쓰지만 최상위 단위로만 잘라낼 수 있어 통째로 읽는다(실측 <0.5MB).
+_CARRY_AXIS_SECTION_KEYS = (
+    "us_market", "kr_index_live", "kr_night_live", "tokenized_markets",
+    "external_position_consensus", "benchmark_race", "macro_kr", "customs_trade",
+)
+
+
+def _read_snapshot_sections(path: Path, keys: tuple[str, ...]) -> dict[str, Any] | None:
+    """스냅샷에서 **요청한 최상위 키만** 부분 판독. 형식이 조금이라도 다르면 ``None``(폴백 신호).
+
+    왜 필요한가: 승계 축 8개(합 <1MB)를 얻으려고 스냅샷 전량을 파싱하면 실측 3.3s·heap 270MB 가
+    export 마다 든다(S13 read-only 계측). 여기서는 파일을 mmap 으로 훑어 **최상위 키의 바이트
+    구간**만 잘라 그 조각만 :func:`json.loads` 한다.
+
+    성립 근거: 스냅샷은 :func:`trade.shared.utils.atomic_json.write_json` 이 ``indent=2`` 로
+    쓴다. JSON 문자열 안의 개행은 항상 역슬래시+n 두 글자로 이스케이프되므로 **리터럴 개행 바이트
+    다음에 공백 2칸 + 따옴표**가 오는 자리는 최상위 키뿐이다(중첩 키는 4칸 이상). 이 전제가
+    깨지면(다른 indent·손상·비-객체) 마커를 못 찾거나 조각 파싱이 실패하고, 그때는 ``None`` 을
+    돌려 호출부가 **기존 전량 판독으로 폴백**한다 — 최악이라도 오늘의 비용이지 오답이 아니다.
+    """
+    try:
+        with path.open("rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            if size < 4:
+                return None
+            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
+                if view[:1] != b"{":
+                    return None
+                spans: list[tuple[str, int, int]] = []  # (key, value_start, key_marker_start)
+                marker = b'\n  "'
+                pos = view.find(marker)
+                while pos != -1:
+                    key_start = pos + len(marker)
+                    key_end = view.find(b'"', key_start)
+                    if key_end == -1:
+                        return None
+                    raw_key = view[key_start:key_end]
+                    if b"\\" in raw_key:
+                        return None  # 이스케이프가 든 키 = 이 스캐너의 전제 밖
+                    if view[key_end + 1 : key_end + 3] != b": ":
+                        return None
+                    spans.append((raw_key.decode("utf-8"), key_end + 3, pos))
+                    pos = view.find(marker, key_end)
+                if not spans:
+                    return None
+                document_end = view.rfind(b"}")
+                if document_end == -1:
+                    return None
+                wanted = set(keys)
+                out: dict[str, Any] = {}
+                for index, (key, value_start, _) in enumerate(spans):
+                    if key not in wanted:
+                        continue
+                    value_end = spans[index + 1][2] if index + 1 < len(spans) else document_end
+                    chunk = view[value_start:value_end].rstrip()
+                    if chunk.endswith(b","):
+                        chunk = chunk[:-1]
+                    out[key] = json.loads(chunk)
+                return out
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
 def _prior_network_axes(settings: Any) -> dict[str, Any]:
     """직전 surface 스냅샷에서 network-enrichment 소유 축을 읽는다(DK-1 승계용).
 
     비-enrich writer 가 워커/러너의 최신 관측을 blank 로 되돌리지 않도록, 관측된 축만
     원본 그대로 돌려준다. read-only·fail-soft: 파일 부재/손상/스키마 상이 → {} —
     호출부는 기존과 동일한 honest NOT_REQUESTED blank 로 진행한다.
+
+    S13(2026-09-05): 8개 축을 위해 스냅샷 전량을 파싱하던 자리다(실측 3.3s·heap 270MB/export).
+    :func:`_read_snapshot_sections` 로 해당 최상위 키의 바이트 구간만 판독하고, 그 부분 판독이
+    성립하지 않으면 종전과 동일한 전량 판독으로 폴백한다(판정 결과는 두 경로에서 같다).
     """
-    raw = read_json_state(surface_snapshot_path(resolve_observe_dir(settings)))
+    snapshot_path = surface_snapshot_path(resolve_observe_dir(settings))
+    raw: Any = _read_snapshot_sections(snapshot_path, _CARRY_AXIS_SECTION_KEYS)
+    if raw is None:
+        raw = read_json_state(snapshot_path)
     if raw is JsonStateRead.MISSING or raw is JsonStateRead.UNREADABLE or not isinstance(raw, dict):
         return {}
     out: dict[str, Any] = {}
@@ -6358,26 +6447,18 @@ def build_surface_snapshot(
 
 
 def build_desk_surface_projection(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Keep Desk facts but omit bodies already served by dedicated read APIs."""
-    projected = dict(snapshot)
-    charts = snapshot.get("chart_series")
-    if isinstance(charts, dict):
-        chart_projection = dict(charts)
-        chart_projection["omitted_item_count"] = len(charts.get("items") or [])
-        chart_projection["items"] = []
-        chart_projection["delivery"] = "LAZY_STOCK_CHART_API"
-        projected["chart_series"] = chart_projection
-    briefs = snapshot.get("market_briefs")
-    if isinstance(briefs, dict):
-        brief_projection = dict(briefs)
-        history = briefs.get("history")
-        brief_projection["omitted_history_date_count"] = (
-            len(history) if isinstance(history, dict) else 0
-        )
-        brief_projection["history"] = {}
-        brief_projection["history_delivery"] = "DURABLE_STORE_ONLY"
-        projected["market_briefs"] = brief_projection
-    return projected
+    """Desk sidecar projection over the canonical snapshot.
+
+    S13(2026-09-05) 이후 **정본 스냅샷 자체가** 차트 봉과 브리핑 이력 본문을 싣지 않는다
+    (``chart_series`` = 경량 인덱스 · ``market_briefs`` = ``available_dates``). 그래서 여기서
+    덜어낼 dense body 가 남아 있지 않고, 사이드카는 정본과 같은 사실을 같은 형상으로 받는다.
+
+    이 자리를 지우지 않는 이유: ①사이드카 쓰기 경로와 ``/api/desk/surface`` 폴백이 부르는 **단일
+    seam** 이라 형상이 갈릴 때 고칠 지점이 하나여야 한다 ②아직 ``company_analysis`` 45MB 가
+    정본에 남아 있어(S13-3 소관) 데스크 전용 축약이 다시 필요해질 자리다. 얕은 복사만 하고
+    입력을 변형하지 않는다 — 호출부가 같은 dict 를 계속 쓴다.
+    """
+    return dict(snapshot)
 
 
 _BRIEFING_SURFACE_KEYS = frozenset({
@@ -6551,23 +6632,77 @@ def _referenced_chart_ids(
     return tuple(refs)
 
 
+#: 이미 판독한 revision 의 **인덱스 행** 메모(키 = (파일경로, 크기, mtime_ns)).
+#: ``by_id/bars_<24hex>.json`` 은 내용 주소 지정(:func:`trade.application.build_chart_series._assemble`
+#: 가 봉 전량+메타의 sha256 로 id 를 만든다) + append-only 라 한 번 읽은 내용은 변하지 않는다.
+#: 그래도 값이 아니라 **stat 신원**을 키로 쓴다 — 손으로 만든 fixture 나 다른 observe 루트가 같은
+#: id 를 다른 내용으로 쓰더라도 캐시가 그것을 가리지 못하게(테스트 간 오염 0). stat 이 실패하면
+#: 히트가 성립하지 않으므로 "파일은 사라졌는데 인덱스는 살아 있다"는 거짓 정상도 만들지 않는다.
+_CHART_INDEX_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_CHART_INDEX_CACHE_MAX = 8192
+
+
+def _chart_index_row(series: Any) -> dict[str, Any]:
+    """ChartSeries → 스냅샷 인덱스 행(봉 본문 없음).
+
+    필드 선정 근거(실소비자):
+      - ``bar_set_id``          : ``/api/stock/chart`` exact 판독 · workspace ``chart_ref`` 대조 ·
+                                  ``run_retention`` 의 pin 참조 수집(값-모양 regex)
+      - ``symbol``/``market``   : ``build_instrument_workspace`` exact 대조 · 데스크 ``findChartId``
+      - ``interval``/``as_of``  : 데스크가 같은 심볼의 여러 축·판본 중 최신 일봉을 고르는 축
+      - ``bar_count``           : 봉 수(본문 없이도 "얼마나 있는지"를 말한다 — 0 을 빈칸으로 위장 금지)
+    """
+    return {
+        "bar_set_id": series.bar_set_id,
+        "symbol": series.symbol,
+        "market": series.market,
+        "interval": series.interval,
+        "as_of": series.as_of,
+        "bar_count": len(series.bars),
+    }
+
+
+def _chart_index_identity(observe_dir: str | Path, bar_set_id: str) -> tuple[str, int, int] | None:
+    """revision 파일의 stat 신원(경로·크기·mtime_ns). 부재/규약밖 id/stat 실패 = None."""
+    try:
+        path = chart_series_revision_path(observe_dir, bar_set_id)
+        stat = path.stat()
+    except (OSError, ValueError):
+        return None
+    return (str(path), stat.st_size, stat.st_mtime_ns)
+
+
 def build_chart_series_section(
     observe_dir: str | Path,
     *,
     bar_set_ids: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """Project latest charts or an exact set of pinned immutable revisions."""
+    """Project a light identity index of the latest charts or of pinned immutable revisions.
+
+    S13-2(2026-09-05): 여기 실렸던 봉 전량(실측 71.9MB = 파일의 42.7%)을 걷어내고 **신원 인덱스**
+    만 남긴다. 봉 본문의 실소비 경로는 이미 전용 판독기다 — ``/api/stock/chart``(exact) ·
+    ``/api/stock/chart/latest``(:class:`dashboard.stock_chart_reader.StockChartReader` →
+    ``ChartSeriesStore``). 인덱스가 유지하는 4필드로 데스크 ``findChartId`` 가 심볼만으로 최신
+    일봉 revision 을 찾아 그 API 를 부른다(사이드카에서 ``items`` 가 통째로 비워지던 탓에 그 함수는
+    지금까지 항상 null 을 냈다 — 인덱스가 그 경로를 되살린다).
+
+    ``count``/``status``/``errors`` 계약은 그대로다. ``count`` 는 observe 계층 관측 지문
+    (:func:`_layer_population` — SC-0 재발 가드)이 읽으므로 행 수 의미가 바뀌지 않게 유지한다.
+    """
     try:
         store = ChartSeriesStore(observe_dir)
-        catalog = store.load_all() if bar_set_ids is None else store.load_ids(bar_set_ids)
+        if bar_set_ids is None:
+            catalog = store.load_all()
+            items = [_chart_index_row(item) for item in catalog.series]
+            errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
+        else:
+            items, errors = _pinned_chart_index(store, observe_dir, bar_set_ids)
     except OSError as exc:
         return {
             "status": "BROKEN", "count": 0, "items": [],
             "errors": [{"file": "<catalog>", "error": str(exc)[:300]}],
             "blank_reason": None,
         }
-    items = [item.to_dict() for item in catalog.series]
-    errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
     if items and errors:
         status = "PARTIAL"
     elif errors:
@@ -6580,9 +6715,50 @@ def build_chart_series_section(
         "status": status,
         "count": len(items),
         "items": items,
+        # 봉 본문이 어디 사는지를 소비자에게 말한다(빈 배열로 침묵하지 않는다 — 인덱스 행은 있고
+        # bars 키가 없는 것이 "차트 없음"으로 읽히면 안 된다).
+        "bars_delivery": CHART_SERIES_BARS_DELIVERY,
         "errors": errors,
         "blank_reason": "저장된 차트 정본 없음." if status == "EMPTY" else None,
     }
+
+
+def _pinned_chart_index(
+    store: ChartSeriesStore,
+    observe_dir: str | Path,
+    bar_set_ids: tuple[str, ...],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """pin 된 revision 들의 인덱스 행 + 오류. 이미 판독한 파일은 memo 히트로 재파싱 0.
+
+    오류 계약은 :meth:`ChartSeriesStore.load_ids` 그대로다(부재 = ``missing revision`` ·
+    계약위반/규약밖 id = 그 사유). memo 는 **성공 행만** 담는다 — 실패는 매번 다시 확인한다.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    identities: dict[str, tuple[str, int, int]] = {}
+    pending: list[str] = []
+    for bar_set_id in dict.fromkeys(bar_set_ids):
+        identity = _chart_index_identity(observe_dir, bar_set_id)
+        cached = _CHART_INDEX_CACHE.get(identity) if identity is not None else None
+        if cached is not None:
+            rows[bar_set_id] = cached
+            continue
+        if identity is not None:
+            identities[bar_set_id] = identity
+        pending.append(bar_set_id)
+    errors: list[dict[str, Any]] = []
+    if pending:
+        catalog = store.load_ids(tuple(pending))
+        for series in catalog.series:
+            row = _chart_index_row(series)
+            rows[series.bar_set_id] = row
+            identity = identities.get(series.bar_set_id)
+            if identity is not None:
+                if len(_CHART_INDEX_CACHE) >= _CHART_INDEX_CACHE_MAX:
+                    _CHART_INDEX_CACHE.clear()  # 무한 성장 방지(다음 export 가 다시 채운다)
+                _CHART_INDEX_CACHE[identity] = row
+        errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
+    ordered = [rows[bar_set_id] for bar_set_id in dict.fromkeys(bar_set_ids) if bar_set_id in rows]
+    return ordered, errors
 
 
 def build_surface_command_receipts_section(
@@ -6640,6 +6816,14 @@ def build_market_briefs_section(
 ) -> dict[str, Any]:
     """Project only requested-date briefs while exposing last-success metadata separately.
 
+    S13-1(2026-09-05): 지난 날짜 브리핑 **본문**(``history``)은 더 이상 스냅샷에 싣지 않는다.
+    실측 38.9MB(파일의 23.1%)였고 저장소 전 grep 소비자 0건이었다 — 데스크 투영은 그 자리를 비워
+    보냈고(``build_desk_surface_projection``), 정본 API 도 ``kinds`` 만 읽었다. 이력은 원장
+    (:class:`~trade.application.market_brief_store.MarketBriefStore`)이 소유하고 스냅샷은
+    ``available_dates`` + :data:`MARKET_BRIEF_HISTORY_DELIVERY` 로 "어디에 있는지"만 말한다.
+    ``run_retention`` 의 차트 revision 참조 수집은 ``data/state`` 원장을 직접 훑으므로(이 사본이
+    아니라) pin 참조 무결성에는 영향이 없다.
+
     ``non_trading_session`` / ``non_trading_dates`` (2026-08-17 추가·additive): 그 날짜가 **확정
     휴장일**인지 표시한다. 발행 게이트(:func:`_export_surface_snapshot_unlocked`)는 앞으로의 오발행을
     막지만, 게이트 이전에 이미 영속된 브리핑(광복절 대체공휴일 실물 4건 — PREMARKET 1·POSTMARKET 3)은
@@ -6673,16 +6857,6 @@ def build_market_briefs_section(
         }
     errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
     available_dates = sorted({brief.session_date for brief in catalog.briefs})[-30:]
-    brief_history = {
-        date: {
-            kind.value: [
-                brief.to_dict() for brief in catalog.briefs
-                if brief.session_date == date and brief.kind is kind
-            ]
-            for kind in BriefKind
-        }
-        for date in available_dates
-    }
     if current_count and errors:
         status = "PARTIAL"
     elif errors:
@@ -6702,7 +6876,10 @@ def build_market_briefs_section(
         "non_trading_dates": [
             day for day in available_dates if _kr_confirmed_non_trading_session(day)
         ],
-        "history": brief_history,
+        # 지난 날짜 브리핑 **본문**은 여기 싣지 않는다(S13-1). 날짜 목록만 주고 본문은 정본
+        # 원장(``data/state/market_briefs/<date>/<KIND>/``)이 소유한다 — 소비자는 아래 문자열로
+        # "왜 본문이 없는지"를 읽는다(빈 dict 로 침묵하지 않는다).
+        "history_delivery": MARKET_BRIEF_HISTORY_DELIVERY,
         "errors": errors,
         "blank_reason": "선택 거래일 브리핑 미생성." if status == "EMPTY" else None,
     }
@@ -7072,10 +7249,34 @@ def _export_surface_snapshot_unlocked(
                 extra={"kind": brief_kind.value, "error": repr(exc)[:300]},
             )
     write_json(out, snapshot)
-    # Same snapshot identity, browser-sized payload.  Full charts remain available through
-    # /api/stock/chart/latest and brief history remains in MarketBriefStore.
+    _warn_if_over_byte_budget(out)
+    # Same snapshot identity, same shape.  Bars live behind /api/stock/chart and brief history
+    # lives in MarketBriefStore; the canonical snapshot already carries only their identities.
     write_json(desk_surface_snapshot_path(out.parent), build_desk_surface_projection(snapshot))
     return out
+
+
+def _warn_if_over_byte_budget(path: Path) -> None:
+    """스냅샷이 :data:`SURFACE_SNAPSHOT_BYTE_BUDGET` 를 넘으면 경고만 남긴다(export 는 계속).
+
+    막지 않는 이유: 스냅샷을 잃으면 봇-off 화면 전체가 죽는다 — 큰 파일보다 나쁘다. 대신 초과
+    사실이 로그에 남아야 다음 세션이 "언제부터 다시 부풀었나"를 표본 없이 추측하지 않는다.
+    stat 1회라 export 비용에 실질 0(직렬화·재판독 없음).
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return  # 방금 쓴 파일을 못 읽는 것은 이 경고의 문제가 아니다(호출부가 이미 fail-loud)
+    if size > SURFACE_SNAPSHOT_BYTE_BUDGET:
+        log.warning(
+            "surface_snapshot_over_byte_budget",
+            extra={
+                "path": str(path),
+                "bytes": size,
+                "budget_bytes": SURFACE_SNAPSHOT_BYTE_BUDGET,
+                "budget_basis": "UNMEASURED_PRIOR",
+            },
+        )
 
 
 def export_surface_snapshot(
@@ -7107,7 +7308,10 @@ def export_surface_snapshot(
 
 
 __all__ = [
+    "CHART_SERIES_BARS_DELIVERY",
+    "MARKET_BRIEF_HISTORY_DELIVERY",
     "SHADOW_BOOK_FILENAME",
+    "SURFACE_SNAPSHOT_BYTE_BUDGET",
     "SURFACE_SNAPSHOT_SCHEMA",
     "SurfaceWriterActiveError",
     "annotate_position_plan_stops",

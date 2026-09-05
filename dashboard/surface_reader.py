@@ -117,6 +117,14 @@ FRESHNESS_OFFLINE = "OFFLINE"
 FRESHNESS_BROKEN = "BROKEN"
 
 
+#: 생산자 계약 문자열의 **로컬 사본**(S13). ``trade.infra.surface_export`` 를 import 하면 이 판독기가
+#: 스캔·shadow 그래프 전체를 끌어와 표면의 무주문 능력 floor 전이 가드가 red 가 된다
+#: (test_process_boundary._KNOWN_TRANSITIVE_ORDER_REACH). 그래서 값만 복제하고, 두 값이 갈리는
+#: 드리프트는 테스트가 잡는다(test_surface_reader 의 delivery 계약 락).
+_CHART_SERIES_BARS_DELIVERY = "STOCK_CHART_API"
+_MARKET_BRIEF_HISTORY_DELIVERY = "DURABLE_STORE_ONLY"
+
+
 def _offline_section(reason: str) -> dict[str, Any]:
     return {"blank_reason": reason, "error": None}
 
@@ -254,9 +262,20 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
         "trading_scenario_views": {
             "status": "EMPTY", "count": 0, "items": [], "errors": [], **section,
         },
-        "chart_series": {"status": "EMPTY", "count": 0, "items": [], **section},
+        # S13-2: producer 의 ``items`` 는 봉 없는 신원 인덱스이고, 봉이 어디 사는지는
+        # ``bars_delivery`` 가 말한다. 미러도 그 키를 세운다 — 없으면 봇-off 화면은 "차트 축이
+        # 없는 옛 스냅샷"과 "봇 off"를 구분하지 못한다(§6 mirror drift).
+        "chart_series": {
+            "status": "EMPTY", "count": 0, "items": [],
+            "bars_delivery": _CHART_SERIES_BARS_DELIVERY, **section,
+        },
         "command_receipts": {"rows": [], **section},
-        "market_briefs": {"available_dates": [], "history": {}, **section},
+        # S13-1: 브리핑 이력 본문은 스냅샷에 없다(정본 원장 소유) — 미러도 날짜 목록만 세우고
+        # 어디서 오는지를 같이 말한다.
+        "market_briefs": {
+            "available_dates": [],
+            "history_delivery": _MARKET_BRIEF_HISTORY_DELIVERY, **section,
+        },
         "experiments": {"status": "NOT_OBSERVED", "items": [], **section},
         "explanations": {"status": "NOT_OBSERVED", "items": [], **section},
         # 해석 브리핑(owner 2026-07-19): producer _read_interpretation blank 형상 미러.
@@ -679,9 +698,56 @@ class SurfaceReader:
         self._us_watchlist_path = (
             Path(us_watchlist_path) if us_watchlist_path is not None else None
         )
+        # (소스 파일 신원, 완성된 투영) — 같은 파일이면 재판독·재파싱 0(S13 ④). 아래 참조.
+        self._cache: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+
+    def _source_identity(self) -> tuple[Any, ...]:
+        """이 투영이 읽는 **모든 파일**의 (크기, mtime_ns). 부재/stat 실패 = None 슬롯.
+
+        스냅샷만 보면 안 된다 — :meth:`_merge_us_watchlist` 가 별도 US 원장을 합치므로, 그 파일만
+        바뀐 경우(봇 off 여서 스냅샷은 영원히 그대로인 상태에서 US 관심종목을 추가한 순간)를
+        놓치면 화면이 영구히 옛 목록을 말한다.
+
+        한계(정직): Windows 의 파일시각 갱신 단위는 약 15ms 라, **같은 틱 안에서 크기까지 같은**
+        내용으로 교체되면 이 신원이 그대로다(같은 전제를 쓰는 자리 =
+        ``trade.observe.market_context.market_context_builder._FLOW_CACHE``). producer 의 export
+        주기는 10초 이상이라 실가동에서는 닿지 않는 창이고, 판독기는 표시 전용이라 그 창에 걸려도
+        다음 호출이 바로 따라잡는다.
+        """
+        identities: list[Any] = []
+        for path in (self._path, self._us_watchlist_path):
+            if path is None:
+                identities.append(None)
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                identities.append(None)
+                continue
+            identities.append((stat.st_size, stat.st_mtime_ns))
+        return tuple(identities)
 
     def state(self) -> dict[str, Any]:
-        """표면 스냅샷 전체(섹션별 name 조인). 부재=offline·손상/구스키마=broken."""
+        """표면 스냅샷 전체(섹션별 name 조인). 부재=offline·손상/구스키마=broken.
+
+        같은 소스 신원이면 직전 투영을 그대로 돌려준다(S13 ④). 데스크 한 화면이 부팅하며 여러
+        라우트를 동시에 때리는데, 스냅샷은 실측 수십~170MB 라 매 요청 재파싱이 초 단위였다.
+        신원은 **읽기 전에** 찍는다 — 읽는 도중 producer 가 교체하면 새 내용이 옛 신원으로 남아
+        다음 호출이 miss 되고 다시 읽는다(낡은 내용을 새 신원으로 붙드는 반대 방향이 아니다).
+
+        반환은 최상위 얕은 복사다. 호출부가 최상위 키를 덮어써도 캐시가 오염되지 않는다. **섹션
+        안(중첩)을 바꾸는 소비자는 없어야 한다** — dashboard 의 유일한 변형자였던 Toss 레인 오버레이는
+        복사 후 쓰기로 바꿨고(``dashboard/app.py::_overlay_live_toss_lane``) 그 불변을 테스트가 잠근다.
+        """
+        identity = self._source_identity()
+        cached = self._cache
+        if cached is not None and cached[0] == identity:
+            return dict(cached[1])
+        built = self._build_state()
+        self._cache = (identity, built)
+        return dict(built)
+
+    def _build_state(self) -> dict[str, Any]:
         try:
             raw = read_json_or_none(self._path)
         except (ValueError, OSError) as exc:

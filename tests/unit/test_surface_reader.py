@@ -296,3 +296,95 @@ def test_name_join(tmp_path):
     assert snap["candidates"]["top"][0]["name"] == "삼성전자"
     assert snap["scenarios"]["watching"][0]["name"] == "SK하이닉스"
     assert snap["stock_ownership_radar"]["rows"][0]["name"] == "삼성전자"
+
+
+# ── S13 ④: 같은 소스면 재파싱 0(캐시) ─────────────────────────────────────────────────────
+def _count_snapshot_reads(monkeypatch, path):
+    """``read_json_or_none`` 중 *path* 판독 횟수를 세는 카운터를 심고 돌려준다."""
+    from dashboard import surface_reader as module
+
+    original = module.read_json_or_none
+    counter = {"reads": 0}
+
+    def _counted(target, *args, **kwargs):
+        if str(target) == str(path):
+            counter["reads"] += 1
+        return original(target, *args, **kwargs)
+
+    monkeypatch.setattr(module, "read_json_or_none", _counted)
+    return counter
+
+
+def test_state_reuses_the_projection_until_a_source_file_changes(tmp_path, monkeypatch):
+    """같은 파일이면 재판독·재파싱 0, 내용이 바뀌면 즉시 다시 읽는다.
+
+    스냅샷은 실측 수십~170MB 라 요청마다 파싱하면 데스크 한 화면 부팅이 초 단위로 늘어난다.
+    캐시는 **소스 신원**(크기·mtime_ns)에 묶여 있어야 하고, US 관심종목 원장처럼 같은 투영이
+    합치는 **다른 파일**이 바뀐 경우도 놓치면 안 된다(봇 off 여서 스냅샷이 영원히 안 바뀌는
+    상태에서 US 등록이 화면에 영영 안 뜨는 사고).
+    """
+    snapshot = tmp_path / "s.json"
+    us_watchlist = tmp_path / "us_watchlist.json"
+    write_json(snapshot, _doc())
+    write_json(us_watchlist, {"version": 1, "records": {}})
+    reader = SurfaceReader(snapshot, us_watchlist_path=us_watchlist)
+    counter = _count_snapshot_reads(monkeypatch, snapshot)
+
+    first = reader.state()
+    second = reader.state()
+    assert counter["reads"] == 1
+    assert first["candidates"]["count"] == second["candidates"]["count"] == 1
+
+    write_json(snapshot, _doc(candidates={"top": [], "count": 7, "error": None}))
+    assert reader.state()["candidates"]["count"] == 7
+    assert counter["reads"] == 2
+
+    write_json(us_watchlist, {"version": 1, "records": {
+        "AAPL": {"active": True, "registered_at": "2026-06-15T05:00:00+00:00"},
+    }})
+    rows = reader.state()["watchlist"]["rows"]
+    assert [row["symbol"] for row in rows if row.get("market") == "US"] == ["AAPL"]
+    assert counter["reads"] == 3
+
+    # 재판독 뒤에도 US 행이 **누적되지 않는다**(캐시 재사용이 병합을 반복하면 중복이 쌓인다).
+    again = reader.state()
+    assert len([row for row in again["watchlist"]["rows"] if row.get("market") == "US"]) == 1
+    assert counter["reads"] == 3
+
+
+def test_state_hands_out_a_document_whose_top_level_the_caller_may_own(tmp_path, monkeypatch):
+    """호출부가 최상위 키를 덮어써도 캐시가 오염되지 않는다."""
+    snapshot = tmp_path / "s.json"
+    write_json(snapshot, _doc())
+    reader = SurfaceReader(snapshot)
+    counter = _count_snapshot_reads(monkeypatch, snapshot)
+
+    first = reader.state()
+    first["candidates"] = {"count": 999}
+    first["data_status"] = "tampered"
+
+    second = reader.state()
+    assert counter["reads"] == 1              # 여전히 캐시 히트
+    assert second["candidates"]["count"] == 1
+    assert second["data_status"] == "live"
+
+
+def test_offline_mirror_delivery_strings_match_the_producer_contract(tmp_path):
+    """미러의 delivery 문자열 **사본**이 생산자 상수와 같은 값이어야 한다(S13 드리프트 락).
+
+    판독기는 ``trade.infra.surface_export`` 를 import 하지 않는다(표면 무주문 능력 floor 의 전이
+    가드가 red 가 된다) — 그래서 값이 복제돼 있고, 그 복제가 갈리는 것을 여기서 잡는다.
+    """
+    from trade.infra import surface_export
+
+    from dashboard import surface_reader as module
+
+    assert module._CHART_SERIES_BARS_DELIVERY == surface_export.CHART_SERIES_BARS_DELIVERY
+    assert module._MARKET_BRIEF_HISTORY_DELIVERY == surface_export.MARKET_BRIEF_HISTORY_DELIVERY
+
+    offline = SurfaceReader(tmp_path / "nope.json").state()
+    assert offline["chart_series"]["bars_delivery"] == surface_export.CHART_SERIES_BARS_DELIVERY
+    assert (
+        offline["market_briefs"]["history_delivery"]
+        == surface_export.MARKET_BRIEF_HISTORY_DELIVERY
+    )
