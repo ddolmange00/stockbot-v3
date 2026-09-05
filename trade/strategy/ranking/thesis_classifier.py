@@ -29,7 +29,11 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.strategy.ranking.approach_router import classify_approach, route_allowed_playbooks
-from trade.strategy.strategy_spec import derive_playbook_thesis, select_primary_playbook
+from trade.strategy.strategy_spec import (
+    derive_playbook_thesis,
+    derive_setup_invalidation,
+    select_primary_playbook,
+)
 from trade.strategy.trade_plan import (
     _SCENARIO_GEOMETRY,  # noqa: F401 — 드리프트 가드 테스트가 이 모듈 경로로 import(re-export)
     build_trade_plan,
@@ -40,6 +44,8 @@ from trade.strategy.trade_plan import (
 # 전량 커버는 레지스트리 import 가드(_BY_PLAYBOOK == PLAYBOOKS)에 편승(신규 playbook 침묵 None 폴백
 # 근본 해소). votes-override(_derive_thesis_type)가 base 를 최종 thesis 로 바꿀 수 있다(의도 §10.4).
 _PLAYBOOK_THESIS: dict[str, str] = derive_playbook_thesis()
+# W2-4(2026-09-05): playbook(셋업) → 무효화 조건. 레지스트리 파생 = 손편집 리터럴 0·전량 커버.
+_SETUP_INVALIDATION: dict[str, tuple[str, ...]] = derive_setup_invalidation()
 
 # 더 구체적 신호가 있으면 primary playbook 도출을 override(우선순위 높은 것부터). votes는 실 태그
 # 문자열(signal_enrichment/specialists, verbatim 확인). 빈 dominant 판정은 안 한다(태그 존재로만).
@@ -70,6 +76,17 @@ _THESIS_PATH: dict[str, str] = {
 # 어휘 제외(소프트게이트 정책 보존, b1bbb73) → 매핑에서 제거(트레이더는 어차피 SKIP, 종목별 아닌
 # 시장 신호라 종목 무효화에 부적합). sector_rs_break·rvol_collapse는 데이터/상태 조건이라 유지
 # (트레이더가 sector_rs는 honest-skip·rvol은 라이브 평가).
+# ⚠️ **W2-4(2026-09-05) 이후 이 표는 무효화 스탬프의 권위가 아니다.** 후보/시나리오에 실제로 실리는
+# 무효화 조건은 **셋업(전략) 선언**(``StrategySpec.invalidation`` → :data:`_SETUP_INVALIDATION`)에서
+# 온다. 이 thesis-키 표는 ①어휘 전량 커버 가드(``_validate_thesis_tables``)의 입력 ②종전 스탬프
+# 어휘의 역사 기록으로만 남는다.
+#
+# 왜 바뀌었나(9/4 KR 큐 479 시나리오 실측): 축이 thesis 키였기 때문에 **셋업이 달라도 어휘가 같았다** —
+# 361건이 동일한 ``(trigger_level_break_intraday, rvol_collapse)`` 였고, VWAP 리클레임 셋업은 정작
+# VWAP 을 보지 않고 flat ``key_levels.support`` 를 봤으며(thesis=oversold_reversion_long), 눌림 셋업은
+# 자기가 선언한 지지존 하단이 아니라 그 위의 flat support 를 봤다. "어느 레벨을 보나"는 thesis(왜
+# 사는가)가 아니라 셋업(어디서 어떻게 사는가)이 정한다. 값 편집은 위 두 용도만 바꾼다 — 실제 스탬프를
+# 바꾸려면 ``strategy_spec`` 의 전략 행을 고쳐야 한다.
 _THESIS_INVALIDATION: dict[str, tuple[str, ...]] = {
     "pullback_to_support_long": ("support_break_intraday", "sector_rs_break"),
     "breakout_momentum_long": ("trigger_level_break_intraday", "rvol_collapse"),
@@ -168,11 +185,16 @@ def _derive_thesis_type(primary: str | None, votes: frozenset[str]) -> str | Non
 def derive_playbook_invalidation(
     playbook: str, engine_votes: Sequence[str] = ()
 ) -> tuple[str, tuple[str, ...]]:
-    """Public scenario-contract projection of the existing thesis/invalidation SSOT."""
+    """(thesis_type, 무효화 조건) — W2-4 이후 무효화는 **셋업 선언**에서 나온다.
+
+    thesis 는 여전히 votes-override 를 거친 "왜 사는가" 라벨이지만, 무효화 조건은 그 라벨이 아니라
+    ``playbook`` 이 부착한 셋업(:func:`~trade.strategy.strategy_spec.derive_setup_invalidation`)이
+    소유한다. 미등록 playbook = 빈 tuple — 조건을 지어내지 않는다."""
     thesis_type = _derive_thesis_type(playbook, frozenset(engine_votes))
+    invalidation = _SETUP_INVALIDATION.get(playbook, ())
     if thesis_type is None:
-        return "unknown", ()
-    return thesis_type, _THESIS_INVALIDATION[thesis_type]
+        return "unknown", invalidation
+    return thesis_type, invalidation
 
 
 # S09 CRR(2026-07-08): SWING 성향이나 ``SWING_`` prefix 를 안 쓰는 playbook — 오버나이트 스윙 저점매수
@@ -310,7 +332,9 @@ def classify_thesis(
     thesis_type = _derive_thesis_type(primary, votes)
     eligible_sleeves = _derive_eligible_sleeves(candidate_types, routed_playbooks)
     expected_path = _THESIS_PATH.get(thesis_type or "")
-    invalidation = _THESIS_INVALIDATION.get(thesis_type or "", ())
+    # W2-4: 무효화는 **부착된 셋업**이 소유한다(thesis 키 아님). primary 미해석/미등록 = ()
+    # (조건 날조 금지 — 그 후보는 무효화 평가 대상이 아니라 좌표만 갖는다).
+    invalidation = _SETUP_INVALIDATION.get(primary or "", ())
     do_not_chase_above = _derive_do_not_chase(thesis_type, key_levels)
     # 시나리오는 진입 geometry(primary playbook → watcher archetype·paired 우선)에서 도출(thesis_type
     # 아님 — Codex MAJOR-1: thesis 의미축 ≠ 진입 실행축). honest-None(레벨/ATR 부재).

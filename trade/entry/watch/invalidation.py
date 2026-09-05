@@ -33,6 +33,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from trade.shared.contracts.candidate_schema import KeyLevels
+from trade.strategy.strategy_spec import select_primary_playbook
 
 if TYPE_CHECKING:
     from trade.shared.contracts.candidate_schema import CandidateItem
@@ -53,6 +54,7 @@ class InvalidationStatus(StrEnum):
 # 구분하도록 표면화한다. INVALIDATED는 reason에 근거 문자열을 담는다.
 REASON_NO_LEVEL = "no_level"                          # support 레벨이 후보 계약에 없음
 REASON_NO_TRIGGER_REF = "no_trigger_ref"             # watcher가 해소한 trigger 레벨 미전달
+REASON_NO_STRUCTURE_REF = "no_structure_ref"         # 셋업 구조 레벨 미해소(spec/레벨/앵커 부재)
 REASON_NO_VWAP = "no_vwap"                            # snapshot.vwap None(라이브 미수신)
 REASON_NO_PRICE = "no_price"                          # snapshot.price 비유한(평가 불가)
 REASON_RVOL_NO_PRODUCER = "rvol_no_producer"          # raw get_rvol None — footgun 차단(아래 참조)
@@ -78,6 +80,10 @@ _SUPPORT_BREAK = frozenset({"support_break_intraday", "support_break_close", "zo
 _ZONE_BREAK = frozenset({"zone_break_close"})
 _TRIGGER_BREAK = frozenset({"trigger_level_break_intraday", "trigger_level_break_close"})
 _VWAP_LOSS = frozenset({"vwap_loss_intraday", "vwap_loss_close"})
+# W2-4(2026-09-05): 셋업 자신의 구조 레벨 이탈. 기준선은 flat key_levels 가 아니라 그 셋업이 선언한
+# 구조 스톱 레벨(``trade_plan.resolve_structure_stop_floor``)이다 — trigger_ref 가 playbook 별 트리거를
+# 요구하는 것과 **같은 이유**(Codex F3: flat merge 레벨로 잘못 무효화하면 셋업 논지를 어긴다).
+_STRUCTURE_BREAK = frozenset({"structure_break_intraday"})
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,11 @@ class InvalidationParams:
     """
 
     support_break_buffer_pct: float = 0.5   # 지지 아래 이 %까지는 노이즈
+    # W2-4: 셋업 구조 레벨 아래 이 %까지는 노이즈. support 버퍼와 **같은 값에서 출발**한다 —
+    # UNMEASURED_PRIOR(구 support_break 와 값이 다르면 그 차이가 곧 미측정 변경이므로 0.5 로 고정).
+    # env ``INVALIDATION_STRUCTURE_BREAK_BUFFER_PCT``(load_invalidation_params) · 측정 계약 = 셋업당
+    # 청산 20건 이상 축적 후 mae p10 대비 재고(2-arm policy_version 코호트).
+    structure_break_buffer_pct: float = 0.5
     trigger_break_buffer_pct: float = 0.5   # 돌파레벨 아래 이 % 복귀 = failed breakout
     vwap_loss_buffer_pct: float = 0.3       # vwap 아래 이 % = 이탈
     rvol_collapse_ratio: float = 0.5        # rvol이 이 배수 미만 = 거래량 붕괴
@@ -97,6 +108,7 @@ class InvalidationParams:
         # (무효화를 조용히 비활성화 = 원칙 D 위반, Codex F5).
         for name in (
             "support_break_buffer_pct",
+            "structure_break_buffer_pct",
             "trigger_break_buffer_pct",
             "vwap_loss_buffer_pct",
         ):
@@ -182,6 +194,7 @@ def evaluate_invalidation(
     vwap: float | None = None,
     raw_rvol: float | None = None,
     trigger_ref: float | None = None,
+    structure_ref: float | None = None,
     params: InvalidationParams = _DEFAULT_PARAMS,
     suppressed_conditions: frozenset[str] | None = None,
 ) -> InvalidationReport:
@@ -211,7 +224,9 @@ def evaluate_invalidation(
     verdicts = tuple(
         ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_SETUP_PHASE, SEM_SETUP_PHASE)
         if cond in suppressed
-        else _evaluate_one(cond, p, key_levels, vwap, raw_rvol, trigger_ref, params)
+        else _evaluate_one(
+            cond, p, key_levels, vwap, raw_rvol, trigger_ref, structure_ref, params,
+        )
         for cond in invalidation
     )
     return InvalidationReport(verdicts=verdicts)
@@ -243,6 +258,17 @@ def evaluate_candidate_invalidation(
             vwap=snapshot.vwap,
             raw_rvol=raw_rvol,
             trigger_ref=trigger_ref,
+            # duck-typed 호출부(테스트 fake·부분 뷰)도 죽지 않게 getattr — 부재 필드는 None →
+            # structure_ref 미해소 → 해당 토큰만 honest-skip(전체 평가를 fail-soft 로 날리지 않는다).
+            structure_ref=setup_structure_ref(
+                select_primary_playbook(
+                    getattr(candidate, "allowed_playbooks", ()) or (),
+                    style=getattr(candidate, "style", None),
+                ),
+                candidate.key_levels,
+                entry_anchor=getattr(candidate, "scenario_entry", None),
+                daily_atr=getattr(candidate, "atr_at_scan", None),
+            ),
             params=params,
         )
     except Exception:  # fail-soft: 무효화 결함이 order_tick/observe를 죽이면 안 됨(로그·빈 report)
@@ -252,6 +278,39 @@ def evaluate_candidate_invalidation(
             exc_info=True,
         )
         return InvalidationReport(verdicts=())
+
+
+def setup_structure_ref(
+    playbook: str | None,
+    key_levels: KeyLevels,
+    *,
+    entry_anchor: float | None,
+    daily_atr: float | None,
+) -> float | None:
+    """``structure_break_intraday`` 의 **유일한** 기준선 = 이 셋업의 구조 스톱 레벨(W2-4).
+
+    값은 ``trade_plan.resolve_structure_stop_floor`` 단일 SSOT — 계획 stop 을 놓는 그 레벨과
+    **같은 함수·같은 입력**이라, "무효화가 보는 자리" 와 "스톱이 놓이는 자리" 가 구조적으로 하나다.
+    앵커/ATR 은 **계획 좌표**(scenario_entry·atr_at_scan)를 쓴다 — 라이브 체결가를 쓰면 같은
+    시나리오가 틱마다 다른 기준선을 갖는다.
+
+    미해소(미등록 playbook·레벨 부재·앵커/ATR 부재) → None → 호출부에서 honest-skip
+    (``no_structure_ref``). 조용히 flat support 로 되돌리지 않는다 — 그것이 W2-4 가 고친 병이다.
+    """
+    if not playbook:
+        return None
+    # 지역 import: trade.strategy.trade_plan 은 trade.levels 를 끌어오므로 모듈 로드 비용을
+    # 무효화 평가가 실제로 필요할 때로 미룬다(entry→strategy 방향 의존 자체는 기존과 동일).
+    from trade.strategy.strategy_spec import resolve_strategy
+    from trade.strategy.trade_plan import resolve_structure_stop_floor
+
+    spec = resolve_strategy(playbook)
+    if spec is None:
+        return None
+    level, _source = resolve_structure_stop_floor(
+        spec, key_levels, entry_anchor=entry_anchor, daily_atr=daily_atr,
+    )
+    return _finite_pos(level)
 
 
 def scenario_trigger_ref(rec: object) -> float | None:
@@ -307,6 +366,14 @@ def evaluate_scenario_invalidation(
             vwap=vwap,
             raw_rvol=raw_rvol,
             trigger_ref=tr,
+            # W2-4: 구조 기준선은 **레코드가 부착한 셋업**(rec.playbook)이 소유한다. 앵커/ATR 도
+            # 계획 좌표(record entry1 = scenario_entry · candidate_view.atr_at_scan).
+            structure_ref=setup_structure_ref(
+                getattr(rec, "playbook", None),
+                kl,
+                entry_anchor=getattr(rec, "entry1", None),
+                daily_atr=getattr(cv, "atr_at_scan", None),
+            ),
             params=params,
             suppressed_conditions=suppressed_conditions,
         )
@@ -326,8 +393,16 @@ def _evaluate_one(
     vwap: float | None,
     raw_rvol: float | None,
     trigger_ref: float | None,
+    structure_ref: float | None,
     params: InvalidationParams,
 ) -> ConditionVerdict:
+    if cond in _STRUCTURE_BREAK:
+        # W2-4: 셋업이 선언한 구조 레벨만 본다(flat key_levels 폴백 금지 — 셋업마다 죽는 자리가 다르다).
+        # 미해소 = honest-skip(구 support 레벨로 되돌리면 그것이 곧 재발이다).
+        return _eval_level_break(
+            cond, p, _finite_pos(structure_ref), params.structure_break_buffer_pct,
+            no_level_reason=REASON_NO_STRUCTURE_REF,
+        )
     if cond in _SUPPORT_BREAK:
         level = _support_level(cond, kl)
         return _eval_level_break(cond, p, level, params.support_break_buffer_pct)

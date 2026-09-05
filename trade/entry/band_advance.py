@@ -96,6 +96,18 @@ TRIGGER_DIRECTION_TOKENS: frozenset[str] = frozenset(
 #: reclaim 의 트리거 레벨은 vwap 이라 ``vwap_loss_*`` 는 그 archetype 에서 트리거 이탈과 **같은 토큰**이다
 #: (vwap 아래에 있는 것이 reclaim 대기의 정의). breakout/pullback 에서는 독립 구조 축이라 억제하지 않는다.
 RECLAIM_TRIGGER_TOKENS: frozenset[str] = frozenset({"vwap_loss_intraday", "vwap_loss_close"})
+#: W2-4(2026-09-05) 셋업 구조 레벨 이탈 어휘(**KR 전용**). 상방 트리거 셋업의 pre-touch 에서는 억제
+#: 대상이다 — 돌파·되찾기를 기다리는 동안 가격이 베이스/레인지 하단 아래에 있는 것은 "구조가 깨졌다"가
+#: 아니라 아직 트리거에 닿지도 않은 정상 대기다. 경유(``first_touch_at``) 후에는 유효(그 자리를 지켜야
+#: 셋업이 산다). 하방 터치(눌림)는 억제하지 않는다 — 사려던 지지존 하단이 무너지면 pre-entry 라도 그
+#: 논지는 이미 죽었고, 이 토큰의 기준선은 진입 앵커보다 **아래**임이 구조로 보증된다
+#: (``strategy_spec._validate_structure_break_declarations``).
+#:
+#: ⚠️ 이 집합을 :func:`evaluate_setup_phase_guard` 안에 넣지 **않는다**: 그 함수는 US 이식본
+#: (``us_trade.entry.us_entry_band``)과 전 격자 byte-parity 가 회귀 락으로 강제돼 있고
+#: (``tests/unit/test_us_entry_band.py::TestKrBandParity``), US 시드 어휘에는 이 토큰이 없다.
+#: 적용 지점 = KR 어댑터 ``scenario_queue.scenario_phase_guard`` 하나(호출부 전수가 그것만 부른다).
+STRUCTURE_BREAK_TOKENS: frozenset[str] = frozenset({"structure_break_intraday"})
 
 
 @dataclass(frozen=True)
@@ -410,6 +422,7 @@ __all__ = [
     "DOWNWARD_TOUCH_STATES",
     "POST_TOUCH_STATES",
     "RECLAIM_TRIGGER_TOKENS",
+    "STRUCTURE_BREAK_TOKENS",
     "TRIGGER_DIRECTION_TOKENS",
     "UPWARD_TOUCH_STATES",
     "UPWARD_TRIGGER_ARCHETYPES",

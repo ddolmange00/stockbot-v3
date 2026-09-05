@@ -46,10 +46,10 @@ from trade.shared.quant.cost_model import DEFAULT_KR_COST, KrCostModel
 from trade.shared.quant.risk_sizer import DEFAULT_STOP_BUFFER_ATR, DEFAULT_STOP_MIN_ATR
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.strategy.strategy_spec import (
-    resolve_stop_source_level,
     resolve_strategy,
     select_primary_playbook,
 )
+from trade.strategy.trade_plan import resolve_structure_stop_floor
 
 _KL_FIELDS = frozenset(f.name for f in _dc_fields(KeyLevels))
 
@@ -74,8 +74,12 @@ def _execution_stop(c: dict, scenario_stop: float) -> float:
     spec = resolve_strategy(primary) if primary else None
     if spec is None:
         return scenario_stop
-    floor = resolve_stop_source_level(spec, KeyLevels(**{k: v for k, v in kl.items()
-                                                         if k in _KL_FIELDS}))
+    # W2-5: 실행 경로(order/observe_loop·trade_plan)와 같은 floor SSOT — 돌파 셋업의 base_low 대체 구조
+    # 를 여기서도 해석해야 돌파 코호트 재현이 실행 경로와 갈라지지 않는다(계획 진입 앵커·일봉 ATR 동일 입력).
+    floor, _floor_source = resolve_structure_stop_floor(
+        spec, KeyLevels(**{k: v for k, v in kl.items() if k in _KL_FIELDS}),
+        entry_anchor=float(entry), daily_atr=float(atr),
+    )
     if floor is None:
         return scenario_stop  # tier-ATR 폴백 경로 = structure 재현 범위 밖 → 표시값 유지(정직)
     stop = floor - DEFAULT_STOP_BUFFER_ATR * atr

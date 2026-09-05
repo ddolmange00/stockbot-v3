@@ -22,7 +22,11 @@ def test_pullback_playbook_maps_full_thesis():
     assert m.thesis_type == "pullback_to_support_long"
     assert m.style == "SWING"
     assert m.expected_path == "pullback_to_support_rebound"
-    assert "support_break_intraday" in m.invalidation  # S2-a: 정직화된 정본 토큰
+    # W2-4(2026-09-05): 무효화는 thesis 가 아니라 **셋업**이 소유한다. 이 셋업(S03s)의 선언 레벨은
+    # ``support_zone_lo`` 이므로 flat support 를 보는 ``support_break_intraday`` 가 아니라 셋업
+    # 구조 레벨을 보는 ``structure_break_intraday`` 가 실린다.
+    assert "structure_break_intraday" in m.invalidation
+    assert "support_break_intraday" not in m.invalidation
     # 눌림형 추격상한 = support_zone_hi x 1.02
     assert m.do_not_chase_above == pytest.approx(72800.0 * 1.02, rel=1e-6)
 
@@ -140,8 +144,13 @@ def test_regime_excluded_and_intraday_vocab_stamped():
         seen_inv.update(_classify(playbooks=("EVENT_CONTINUATION",), votes=(v,)).invalidation)
     assert "regime_flip_bearish" not in seen_inv
     assert not any(t.endswith("_break_close") or t == "vwap_loss_close" for t in seen_inv)
-    # 정직화된 정본 3종이 모두 실제로 발행되는지(_close→_intraday 전수 전환 회귀)
-    assert {"support_break_intraday", "trigger_level_break_intraday", "vwap_loss_intraday"} <= seen_inv
+    # 정직화된 정본 토큰이 실제로 발행되는지(_close→_intraday 전수 전환 회귀). W2-4 이후
+    # ``support_break_intraday`` 는 어느 셋업도 선언하지 않는다(셋업 구조 레벨을 보는
+    # ``structure_break_intraday`` 로 대체) — 어휘엔 남아 있고(하위호환 판독) 스탬프만 0 이다.
+    assert {
+        "structure_break_intraday", "trigger_level_break_intraday", "vwap_loss_intraday",
+    } <= seen_inv
+    assert "support_break_intraday" not in seen_inv
 
 
 def test_f2_swing_multi_playbook_primary_is_swing_not_intraday():

@@ -23,8 +23,11 @@ from itertools import pairwise
 # trade.manage.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
 from trade.manage.models import ManageParams
 from trade.shared.contracts.candidate_schema import (
+    INVALIDATION_CONDITIONS,
     PLAYBOOK_ORDER,
     PLAYBOOKS,
+    SLEEVES,
+    STYLES,
     THESIS_TYPES,
     CandidateItem,
 )
@@ -56,6 +59,23 @@ SITUATIONS = frozenset({
     SITUATION_TREND_CONTINUATION, SITUATION_GAP_FILL,
 })
 
+# ── 지평(horizon) 1축 — W2-3(2026-09-05) ────────────────────────────────────────────────────────
+# 시나리오 1건의 지평은 **셋업(전략)** 이 정한다. 그 1차 출처는 ``StrategySpec.eod_flatten``(15:19
+# 하드컷 = 이 코드베이스의 canonical intraday 마커)이고, TTL·쿨다운·목표 정책·슬리브가 전부 이 축에서
+# 파생된다(:func:`resolve_horizon` · :func:`resolve_sleeve`).
+# 어휘는 **기존 것을 재사용**한다(새 enum 0): 값 도메인 = ``candidate_schema.STYLES`` = {DAY, SWING}
+# 이고 슬리브 도메인 = ``candidate_schema.SLEEVES`` ⊇ {DAY, SWING}(CORE 는 원장 편입 경로 전용).
+HORIZON_DAY = "DAY"
+HORIZON_SWING = "SWING"
+HORIZONS = frozenset({HORIZON_DAY, HORIZON_SWING})
+# 지평 → 슬리브(항등). dict 로 두는 이유 = "지평과 슬리브가 항등"이 **우연이 아니라 선언**임을 남기고
+# CORE 가 이 경로로 새지 않음을 구조로 못박기 위함(아래 import-time 가드가 ⊆ SLEEVES 를 강제).
+_HORIZON_SLEEVE: dict[str, str] = {HORIZON_DAY: "DAY", HORIZON_SWING: "SWING"}
+if HORIZONS - STYLES:
+    raise ValueError(f"HORIZONS must be a subset of STYLES: extra={sorted(HORIZONS - STYLES)}")
+if set(_HORIZON_SLEEVE) != HORIZONS or set(_HORIZON_SLEEVE.values()) - SLEEVES:
+    raise ValueError("horizon->sleeve map must cover HORIZONS and stay within SLEEVES")
+
 # S0D-D0(flow/13, 2026-07-03): 손절을 구조 레벨 기반으로 배치할 때 참조할 KeyLevels 필드 화이트리스트
 # (대표님 지시 [[feedback-dynamic-entry-exit-20260703]] — 하드코딩 ATR 단독 금지·구조가 1차 기준).
 # 어휘 강제로 오타/미배선 필드를 boot fail-loud 로 차단.
@@ -63,12 +83,23 @@ SITUATIONS = frozenset({
 # stop_source=None → tier-ATR fallback → 손절폭 22~44% 과대). breakout 계열은 돌파레벨 재이탈(resistance)
 # 이 논지 무효화, pullback 계열은 지지 하단(support_zone_lo/support) 이탈이 무효화 → 화이트리스트에
 # ``resistance`` 추가(나머지는 기존재). 근거 = research/03 E2 §1 진입유형별 무효화 레벨 표.
+# ⚠️ W2-5(2026-09-05) 정정: breakout 계열에서 그 "무효화 레벨" 은 **진입 앵커와 같은 좌표**라 스톱
+# floor 로 쓰면 구조가 ATR 배수로 대체된다. 그래서 그 셋업들은 아래 ``stop_structure`` 로 대체 구조
+# (베이스 저점)를 선언하고, floor 해석은 ``trade_plan.resolve_structure_stop_floor`` 가 담당한다.
 # S-U2(2026-07-14): intraday_swing_low = 진입 TF 구조 스탑(resolve_stop_source_level 이 단타 전략에
 # 우선 소비). 화이트리스트에 등재해 향후 spec 이 stop_source 로 명시 선언해도 boot 검증 통과.
 _STOP_SOURCES = frozenset(
     {"orb_low", "support_zone_lo", "support", "vwap", "prior_high", "resistance",
      "intraday_swing_low"}
 )
+
+# ── W2-5(2026-09-05) 구조 스톱 어휘: stop_source 가 **진입 앵커와 같은 레벨**일 때의 대체 구조 ──
+# 돌파 셋업의 ``stop_source`` 는 돌파레벨(resistance/prior_high) = 트리거 그 자체라 floor==entry 가
+# 되고, 그러면 ``_finish_plan``/``risk_sizer`` 의 min-floor 가 항상 구속해 **ATR 배수 1개가 구조를
+# 완전히 대체**한다(9/4 KR 실측: 돌파 265건 전량이 이 경로). 그 셋업이 실제로 죽는 자리는 돌파 전
+# 눌러앉아 있던 **베이스의 저점**이므로 그것을 별도 어휘로 선언한다.
+STOP_STRUCTURE_BASE_LOW = "base_low"   # 돌파 전 베이스 저점(멀티TF 완료봉 confluence 존 하단)
+_STOP_STRUCTURES = frozenset({STOP_STRUCTURE_BASE_LOW})
 
 # S-U2: intraday_swing_low 우선 대상 = **daily-scale** 구조 스탑(진입은 장중인데 스탑이 일봉 = -16~-37%
 # 근본). orb_low·vwap 은 이미 진입 TF-native 무효화 레벨이라 제외(각 전략 고유 논지 보존·§3-K 과적용 방지).
@@ -100,6 +131,10 @@ class StrategySpec:
     # ATR 배수 스톱(byte-identical). 예: S01_orb="orb_low"(레인지 하단). 사이저가 구조-버퍼로 배치
     # (risk_sizer.size_long·버퍼가 곧 최소거리 보장자).
     stop_source: str | None = None
+    # W2-5(2026-09-05): ``stop_source`` 가 이 전략의 트리거 레벨 그 자체여서 스톱 floor 가 진입
+    # 앵커와 겹칠 때(=구조 소거) 쓸 **대체 구조**(∈ _STOP_STRUCTURES). None = 대체 없음(선언한
+    # stop_source 만 사용·기존 거동). 해석은 ``trade_plan.resolve_structure_stop_floor`` 단일 지점.
+    stop_structure: str | None = None
     # S01-Q2(flow/13, 2026-07-03): 단타 전략은 장마감 연속체결 종료(15:20) 직전 강제청산
     # (research S01-01 Q3: 15:19 하드컷·동시호가 반전 회피). 스윙/이벤트는 False(오버나이트 허용).
     eod_flatten: bool = False
@@ -111,6 +146,11 @@ class StrategySpec:
     # 소스 체인·activation 조건만 싣는다(값은 R2 이전 3테이블에서 verbatim 이식 — 행동 byte-identical).
     trigger_chain: tuple[str, ...] = ()
     activation_required: tuple[str, ...] = ()
+    # W2-4(2026-09-05) **셋업별 무효화 분기표**(⊆ INVALIDATION_CONDITIONS). 이 셋업의 논지가 죽는
+    # 조건을 셋업 자신이 선언한다 — 종전에는 thesis_type 키 테이블
+    # (``thesis_classifier._THESIS_INVALIDATION``)이 이 축을 소유해 셋업이 달라도 어휘가 같았다
+    # (9/4 KR 큐 479건 중 361건이 동일 2토큰). 빈 tuple = 미선언(레지스트리 가드가 금지).
+    invalidation: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.strategy_id.strip():
@@ -141,6 +181,22 @@ class StrategySpec:
             raise ValueError(
                 f"StrategySpec {self.strategy_id}: stop_source {self.stop_source!r} "
                 f"not in {sorted(_STOP_SOURCES)}"
+            )
+        if self.stop_structure is not None and self.stop_structure not in _STOP_STRUCTURES:
+            raise ValueError(
+                f"StrategySpec {self.strategy_id}: stop_structure {self.stop_structure!r} "
+                f"not in {sorted(_STOP_STRUCTURES)}"
+            )
+        unknown_inval = set(self.invalidation) - INVALIDATION_CONDITIONS
+        if unknown_inval:
+            raise ValueError(
+                f"StrategySpec {self.strategy_id}: unknown invalidation "
+                f"{sorted(unknown_inval)}"
+            )
+        if len(set(self.invalidation)) != len(self.invalidation):
+            raise ValueError(
+                f"StrategySpec {self.strategy_id}: duplicate invalidation tokens "
+                f"{self.invalidation}"
             )
         # S04 슬라이스(2026-07-05): 오버라이드 값도 boot fail-loud — conviction 의 공통 prior 는
         # A>=B>=C 단조를 강제(ConvictionParams)하는데 spec override 는 검증이 없어 역전 dict 가
@@ -184,6 +240,9 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", thesis_type="breakout_momentum_long",
                  situation=SITUATION_BREAKOUT_RETEST,  # ORB 돌파 = 러너(open upside)
                  stop_source="orb_low", eod_flatten=True,
+                 # W2-4 무효화: ①트리거(OR 상단) 재이탈 ②레인지 하단(orb_low) 상실 ③오프닝 거래량 소멸.
+                 invalidation=("trigger_level_break_intraday", "structure_break_intraday",
+                               "rvol_collapse"),
                  trigger_chain=("orb_high",), activation_required=("orb_hold", "rvol_confirm")),
     # S02 prior(2026-07-05·근거 = S02_vwap_reclaim/research/01_manage_priors.md): 관리 = 지속형
     # (Zarattini&Aziz — VWAP 위 보유 유지 우위)·유일 차등 = tp1_fraction 0.5("절반 익절·잔량 트레일"
@@ -197,6 +256,11 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="vwap",
+                 # W2-4: 리클레임 논지 = VWAP 위 재확보 유지 → VWAP 상실이 곧 사망. 구 어휘는 이 셋업에
+                 # ``support_break_intraday``(flat key_levels.support)를 물려 **VWAP 을 아예 보지 않았다**
+                 # (thesis 키잉의 대표 오배선). ``structure_break_intraday`` 는 안 쓴다 — 이 셋업의 구조
+                 # 레벨이 vwap 이라 같은 레벨 중복 판정이 된다.
+                 invalidation=("vwap_loss_intraday", "rvol_collapse"),
                  trigger_chain=("snapshot.vwap", "key_levels.vwap"), activation_required=("vwap_control",)),
     # S0D Phase0 P0-1: stop_source="support_zone_lo"(지지존 하단 = 눌림 무효화 레벨). None→tier-ATR
     # fallback(22~44% 과대)이던 것을 구조 스톱으로 배선. 레벨 부재 시 resolve_stop_source_level→None→
@@ -206,6 +270,9 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  situation=SITUATION_PULLBACK_LADDER,  # 추세 눌림 = 다음 저항 목표
                  eod_flatten=True,
                  stop_source="support_zone_lo",
+                 # W2-4: 눌림 논지 = 지지존이 받친다 → **이 셋업이 선언한 존 하단** 이탈이 사망.
+                 # 구 ``support_break_intraday`` 는 flat ``support``(존 하단보다 위)를 봐서 축이 어긋났다.
+                 invalidation=("structure_break_intraday", "sector_rs_break"),
                  trigger_chain=("support",), activation_required=("level_respect",)),
     # S03s prior(2026-07-05·근거 = S03_pullback/research/01_manage_priors.md): 눌림 = 고승률·저RR
     # 평균회귀 프로파일(QS 82%/RR0.83·이익 첫 며칠 집중·6bar 후 손실 전환) → 빠른 다량 익절
@@ -217,6 +284,8 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # S0D Phase0 P0-1: stop_source="support_zone_lo"(지지존 하단·S03d 동형 눌림 무효화 레벨).
     StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK",
                  thesis_type="pullback_to_support_long",
+                 # W2-4: S03d 동형(같은 논지·같은 선언 레벨, 지평만 다름).
+                 invalidation=("structure_break_intraday", "sector_rs_break"),
                  situation=SITUATION_PULLBACK_LADDER,  # 스윙 눌림 = 다음 저항 목표
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
                                      tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0),
@@ -232,6 +301,8 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 반전 무효화 레벨·S03s/S03d 동형 눌림 무효화). trigger_chain=("support",)(리클레임 support 재접근 진입).
     StrategySpec("S09_crr_dip_buy", ("VALUE_PULLBACK_BUY",), "PULLBACK",
                  thesis_type="oversold_reversion_long",
+                 # W2-4: 저점매수 논지 = 리클레임한 구조 저점(존 하단)이 버틴다 → 그 이탈 + 거래량 소멸.
+                 invalidation=("structure_break_intraday", "rvol_collapse"),
                  situation=SITUATION_MEAN_REVERT,  # CRR 하락추세 저점매수 = 반대 밴드 반등 목표
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
                                      tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0,
@@ -246,6 +317,8 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # trigger_chain=("support",) = 리클레임 지지 재접근 진입(S09 동형). eod_flatten=False(스윙·다일 지평).
     StrategySpec("S10_wyckoff_spring", ("WYCKOFF_SPRING",), "PULLBACK",
                  thesis_type="oversold_reversion_long",
+                 # W2-4: spring = 거짓이탈 뒤 리클레임 트랩 → 지지존 하단 **재**이탈이면 트랩 실패 확정.
+                 invalidation=("structure_break_intraday", "rvol_collapse"),
                  situation=SITUATION_SWEEP_RECLAIM,  # spring = 지지 거짓이탈+리클레임 트랩
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
                                      tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0,
@@ -265,6 +338,11 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=3.0, tp2_fraction=0.33, trail_r=2.0),
                  stop_source="resistance",
+                 # W2-5: resistance == 이 전략의 트리거 레벨이라 floor==entry(구조 소거) → 베이스 저점 대체.
+                 stop_structure=STOP_STRUCTURE_BASE_LOW,
+                 # W2-4: 돌파 실패 = ①트리거 재이탈 ②베이스 저점(W2-5 구조) 상실 ③돌파 거래량 소멸.
+                 invalidation=("trigger_level_break_intraday", "structure_break_intraday",
+                               "rvol_collapse"),
                  trigger_chain=("resistance", "prior_high"), activation_required=("level_respect", "rvol_confirm")),
     # S05 prior(2026-07-05·근거 = S05_momentum_chase/research/01_manage_priors.md): 관리 = TP1 1.5R
     # 절반 익절·잔량 트레일(실무 "1.5~2R 절반" 수렴 하단)·tp2 2.0R·trail 1.0R(차등 근거 없음 = 글로벌).
@@ -278,6 +356,11 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  manage=ManageParams(tp1_r=1.5, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="prior_high",
+                 # W2-5: prior_high == 트리거 레벨(구조 소거) → 베이스 저점 대체.
+                 stop_structure=STOP_STRUCTURE_BASE_LOW,
+                 # W2-4: 임펄스 추격 = 전고 재이탈·추격 거래량 소멸. ``structure_break_intraday`` 는 넣지
+                 # 않는다 — 단타 임펄스는 베이스까지 밀리기 전에 이미 스톱 영역이라 중복 차단이 된다.
+                 invalidation=("trigger_level_break_intraday", "rvol_collapse"),
                  trigger_chain=("prior_high",), activation_required=("vwap_control", "rvol_confirm")),
     # S06 prior(2026-07-05·근거 = S06_trend_follow/research/01_manage_priors.md): 폭증 지속형(thesis=
     # trend_follow·기대경로=breakout_extension — S03s 평균회귀와 전 축 상이) → 러너 보존(Wilcox: 승자
@@ -294,6 +377,11 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 보장한다(자가반증의 '~0.4ATR 초근접' 우려를 floor 가 해소) → support 배선 채택.
     StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK",
                  thesis_type="trend_follow_long",
+                 # W2-4: 현행 어휘 유지(vwap 이탈) + 섹터 RS 이탈. ``structure_break_intraday`` 미선언 =
+                 # 이 셋업의 stop_source("support")가 자기 트리거 레벨과 같아 구조 기준선이 진입 앵커와
+                 # 겹치기 때문(_validate_structure_break_declarations 가 기계 강제). 그 잔여는 아래
+                 # 가드 docstring 에 명시된 미해결 클래스다 — 조용히 빠뜨린 것이 아니다.
+                 invalidation=("vwap_loss_intraday", "sector_rs_break"),
                  situation=SITUATION_TREND_CONTINUATION,  # 추세 지속 러너 = open upside 트레일
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=2.5, tp2_fraction=0.4, trail_r=1.5),
@@ -315,6 +403,11 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # (provider fetch 를 08:00 까지 확장·평일 UN NXT 프리 반환 실측) → 그때 chain 선두로 복원.
     StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK",
                  thesis_type="gap_continuation_long",
+                 # W2-4: 구 어휘의 ``trigger_level_break_intraday`` 를 **제거**한다 — 이 셋업은 PULLBACK
+                 # (하방 터치) archetype 이고 ``scenario_trigger_ref`` 는 entry1(사려는 지지 레벨)이라
+                 # "가격이 진입가 0.5% 아래" = 정상적인 눌림 대기인데 무효화로 읽혔다(계획 손절보다 훨씬
+                 # 위에서 감시 행을 지우는 형상). S06 과 같은 이유로 structure_break 는 미선언.
+                 invalidation=("vwap_loss_intraday", "sector_rs_break"),
                  situation=SITUATION_GAP_FILL,  # 갭 채움/지속
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
@@ -331,6 +424,11 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  thesis_type="event_catalyst_long",
                  situation=SITUATION_BREAKOUT_RETEST,  # 이벤트 지속 = 돌파 러너(현행 성격 유지·보수)
                  stop_source="resistance",
+                 # W2-5: resistance == 트리거 레벨(구조 소거) → 베이스 저점 대체.
+                 stop_structure=STOP_STRUCTURE_BASE_LOW,
+                 # W2-4: 이벤트 지속 = 돌파 유지 + 베이스 사수. ``rvol_collapse`` 는 넣지 않는다 —
+                 # 촉매 당일 거래량은 스파이크 뒤 자연 감소라 "붕괴"로 오판된다.
+                 invalidation=("trigger_level_break_intraday", "structure_break_intraday"),
                  trigger_chain=("resistance", "prior_high"), activation_required=("catalyst_confirm", "rvol_confirm")),
 )
 
@@ -367,6 +465,86 @@ if _REGISTRY_IDENTITY != _CATALOG_IDENTITY:
     )
 
 
+def _trigger_level_names(spec: StrategySpec) -> frozenset[str]:
+    """trigger_chain 의 **레벨 이름**(``key_levels.``/``snapshot.`` 접두 제거·소스 어휘 정규화)."""
+    return frozenset(s.rsplit(".", 1)[-1] for s in spec.trigger_chain)
+
+
+def _validate_trigger_anchored_stops() -> None:
+    """W2-5 import-time 가드: 돌파 셋업의 stop 이 트리거 레벨 그 자체면 대체 구조를 **반드시 선언**한다.
+
+    ``stop_source`` 가 자기 ``trigger_chain`` 에 들어 있으면 스톱 floor 가 진입 앵커와 같은 레벨이
+    되어 하류 min-floor(1.0/0.5xATR)가 항상 구속한다 = **구조가 ATR 배수 1개로 완전 대체**(9/4 KR
+    실측: 돌파 265건 전량). 새 돌파 전략이 같은 형상으로 들어오면 여기서 boot fail-loud 로 잡는다.
+
+    스코프가 BREAKOUT 인 이유(§3-K 경계 명시): RECLAIM(S02_vwap_reclaim)도 ``stop_source="vwap"`` ↔
+    ``trigger_chain=("snapshot.vwap","key_levels.vwap")`` 로 **같은 기하**를 갖지만, 그 셋업의 대체
+    구조(리클레임을 만든 스윙 저점)는 아직 forward 로 재본 적이 없어 W2-5 범위에 넣지 않았다 —
+    조용히 빠뜨린 것이 아니라 미측정이라 유보한 것이며, 측정 후 이 가드의 스코프를 넓힌다.
+    """
+    for spec in STRATEGY_REGISTRY:
+        if spec.archetype != "BREAKOUT" or spec.stop_source is None:
+            continue
+        if spec.stop_source in _trigger_level_names(spec) and spec.stop_structure is None:
+            raise ValueError(
+                f"StrategySpec {spec.strategy_id}: stop_source {spec.stop_source!r} is its own "
+                f"trigger level (trigger_chain={spec.trigger_chain}) — stop floor collapses onto the "
+                f"entry anchor, so a stop_structure (e.g. {STOP_STRUCTURE_BASE_LOW!r}) is required"
+            )
+
+
+_validate_trigger_anchored_stops()
+
+
+def _validate_registry_invalidation() -> None:
+    """W2-4: **출하 레지스트리**의 전 전략이 무효화 조건을 선언했는가(비면 그 셋업은 죽지 않는다).
+
+    비어-있음 금지는 ``__post_init__`` 이 아니라 여기서 강제한다 — dataclass 단위 검증은 어휘 정합만
+    보고(ad-hoc 구성 허용), "전 셋업 전수 선언" 은 레지스트리 불변식이기 때문이다(``_BY_PLAYBOOK ==
+    PLAYBOOKS`` 커버 가드와 같은 계급)."""
+    missing = [s.strategy_id for s in STRATEGY_REGISTRY if not s.invalidation]
+    if missing:
+        raise ValueError(
+            f"strategy registry has setups without invalidation conditions: {sorted(missing)}"
+        )
+
+
+_validate_registry_invalidation()
+
+
+def _validate_structure_break_declarations() -> None:
+    """W2-4 import-time 가드: ``structure_break_intraday`` 는 **구조 기준선이 진입 앵커보다 아래인
+    셋업만** 선언할 수 있다.
+
+    이 토큰의 기준선은 그 셋업의 구조 스톱 레벨이다. 그런데 ``stop_source`` 가 자기 트리거 레벨과
+    같으면(= 대체 구조 ``stop_structure`` 도 없으면) 그 기준선이 곧 진입 앵커라, 토큰이 "가격이 사려던
+    자리 0.5% 아래" 에서 발화한다 — 계획 손절보다 한참 위에서 감시 행을 지우는 과차단이 된다
+    (pre-position ABORT 의 오차 비용 비대칭 = ``band_advance.is_post_touch`` 판단과 같은 축).
+
+    **미해결 잔여 클래스(조용히 빠뜨린 것 아님)**: ``S02_vwap_reclaim``·``S06_trend_follow``·
+    ``S07_gap_fill`` 은 stop_source 가 자기 트리거 레벨이라 이 토큰을 못 쓴다. S02 는 ``vwap_loss``
+    가 같은 레벨을 정확히 표현해 실질 손실이 없지만, S06/S07 은 "구조 지지 이탈" 을 표현할 레벨이
+    없다 — 그 둘에 W2-5 형 대체 구조를 줄지는 forward 측정 뒤에 정한다(지금 값을 지어내지 않는다).
+    """
+    for spec in STRATEGY_REGISTRY:
+        if "structure_break_intraday" not in spec.invalidation:
+            continue
+        if spec.stop_source is None:
+            raise ValueError(
+                f"StrategySpec {spec.strategy_id}: structure_break_intraday requires a stop_source"
+            )
+        anchored = spec.stop_source in _trigger_level_names(spec)
+        if anchored and spec.stop_structure is None:
+            raise ValueError(
+                f"StrategySpec {spec.strategy_id}: structure_break_intraday is not admissible — "
+                f"stop_source {spec.stop_source!r} is its own trigger level and no stop_structure "
+                f"is declared (the token would fire at the entry anchor)"
+            )
+
+
+_validate_structure_break_declarations()
+
+
 _BY_ID: dict[str, StrategySpec] = {s.strategy_id: s for s in STRATEGY_REGISTRY}
 
 
@@ -378,16 +556,12 @@ def resolve_strategy_id(strategy_id: str) -> StrategySpec | None:
 def entry_style_label(strategy_id: str | None) -> str | None:
     """#20: 진입 시 Position.style_at_entry 스탬프용 라벨.
 
-    strategy.eod_flatten=True → ``"DAY"`` (단타 EOD 대상).
-    eod_flatten=False → ``"SWING"``.
-    strategy_id None/미등록 → None (승격 게이트 fail-closed·eod 는 strategy 정책).
-    """
+    W2-3(2026-09-05): 값 산식은 :func:`resolve_horizon` 단일 SSOT 위임(구 로컬 삼항식 제거 —
+    같은 축이 두 곳에서 계산되던 이원화). strategy_id None/미등록 → None
+    (승격 게이트 fail-closed·eod 는 strategy 정책)."""
     if strategy_id is None:
         return None
-    spec = _BY_ID.get(strategy_id)
-    if spec is None:
-        return None
-    return "DAY" if spec.eod_flatten else "SWING"
+    return resolve_horizon(spec=_BY_ID.get(strategy_id))
 
 
 # #20 승격: 단타 strategy → 동족 스윙 strategy (manage TP/trail/time_stop 프로파일 전환).
@@ -451,6 +625,41 @@ def resolve_strategy(playbook: str) -> StrategySpec | None:
     return _BY_PLAYBOOK.get(playbook)
 
 
+def resolve_horizon(
+    playbook: str | None = None, *, spec: StrategySpec | None = None
+) -> str | None:
+    """**지평 1축 SSOT** (W2-3, 2026-09-05) — 이 셋업이 하루짜리인가 며칠짜리인가.
+
+    값 = ``HORIZON_DAY`` if ``spec.eod_flatten`` else ``HORIZON_SWING``. 미등록/미해석 = None
+    (honest — 호출부가 보수 폴백을 고르며, 이 함수는 지평을 날조하지 않는다).
+
+    **왜 후보 ``style`` 이 아니라 이 함수인가**(9/4 실측 근거): 후보의 ``style`` 은
+    :func:`~trade.strategy.ranking.thesis_classifier._derive_style` 의 **union**(candidate_types +
+    allowed_playbooks 어디에든 SWING 성향이 있으면 SWING)이라 *스캐너의 sleeve 라우팅 축*이지 이
+    시나리오가 실제로 타는 셋업의 지평이 아니다. 9/4 KR 큐 479건 전부 ``style="SWING"`` 이었고 그중
+    **107건(22.3%)의 primary playbook 은 단타 셋업**(INTRADAY_*)이었다 — 그 107건이 단타 목표·단타
+    스톱하한(0.5ATR)을 쓰면서 스윙 TTL(120h)·스윙 쿨다운으로 관리됐다. 시나리오 1건의 지평은
+    **실제로 부착된 셋업(primary playbook → StrategySpec)** 이 정한다.
+
+    ``eod_flatten`` 이 축의 1차 출처인 이유 = 이 코드베이스의 canonical intraday 마커(15:19 하드컷·
+    :func:`eod_flatten_enabled`)이며, 그것이 참이면 그 포지션은 정의상 당일에 끝난다.
+    """
+    s = spec if spec is not None else (_BY_PLAYBOOK.get(playbook) if playbook else None)
+    if s is None:
+        return None
+    return HORIZON_DAY if s.eod_flatten else HORIZON_SWING
+
+
+def resolve_sleeve(horizon: str | None) -> str | None:
+    """지평 → 슬리브(W2-3). DAY→"DAY" · SWING→"SWING" · 미상→None.
+
+    새 enum 0 — S12 3-슬리브 어휘(:data:`~trade.shared.contracts.candidate_schema.SLEEVES`)를 그대로
+    쓴다. **CORE 는 이 함수가 절대 내지 않는다**: CORE 편입 경로는 포트폴리오 원장(목표비중 + 편입
+    provenance)이지 셋업 지평 파생이 아니다(candidate_schema SLEEVES 주석 SSOT).
+    """
+    return horizon if horizon in _HORIZON_SLEEVE else None
+
+
 def derive_watcher_spec() -> dict[str, tuple[str, tuple[str, ...]]]:
     """R2: playbook → (archetype str, trigger_chain). watcher._PLAYBOOK_SPEC 의 파생 소스.
 
@@ -486,6 +695,19 @@ def derive_playbook_thesis() -> dict[str, str]:
     thesis_classifier 의 votes-override 가 바꿀 수 있다(의도된 설계 §10.4)."""
     return {
         pb: spec.thesis_type
+        for spec in STRATEGY_REGISTRY
+        for pb in spec.playbooks
+    }
+
+
+def derive_setup_invalidation() -> dict[str, tuple[str, ...]]:
+    """W2-4: playbook → 이 셋업의 무효화 조건(레지스트리 파생·손편집 리터럴 0).
+
+    ``thesis_classifier`` 가 이 값을 후보 계약의 ``invalidation`` 으로 스탬프하고, 큐 레코드도 같은
+    값을 승계한다 — 후보 경로(``evaluate_candidate_invalidation``)와 시나리오 경로
+    (``evaluate_scenario_invalidation``)가 **하나의 표**를 본다(이원화 0)."""
+    return {
+        pb: spec.invalidation
         for spec in STRATEGY_REGISTRY
         for pb in spec.playbooks
     }
@@ -529,6 +751,10 @@ def intraday_stop_override(spec: StrategySpec | None, key_levels: object) -> flo
 
 def resolve_stop_source_level(spec: StrategySpec | None, key_levels: object) -> float | None:
     """S0D-D0: ``spec.stop_source`` 필드명으로 후보 ``key_levels`` 의 구조 스톱 레벨 값을 뽑는다.
+
+    ⚠️ W2-5(2026-09-05): 계획/실행이 실제로 쓰는 stop **floor** 는 이 함수가 아니라
+    ``trade_plan.resolve_structure_stop_floor`` 다(대체 구조 ``stop_structure`` 해석 포함). 이 함수는
+    그 해석기의 1단계이자 KeyLevels 필드 해석 전용이며, 여기만 부르면 대체 구조를 놓친다.
 
     spec/stop_source 부재·레벨 부재·비유한·<=0 → **None**(honest — 호출부는 기존 tier ATR 경로로
     fallback). 순수 함수 — order/observe/shadow 가 같은 candidate.key_levels 로 같은 값을 얻어 parity.

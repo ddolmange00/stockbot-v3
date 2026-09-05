@@ -40,7 +40,6 @@ from trade.entry.scenario_rescue import (
 )
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import (
-    STYLES,
     CandidateFile,
     CandidateItem,
     CandidateSchemaError,
@@ -53,8 +52,15 @@ from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now_iso
 from trade.strategy.labels import derive_entry_strategy_v0
+from trade.strategy.matrix import classify_scan_playbook
 from trade.strategy.scenario_template import LEG2_OFF, resolve_scenario_template
-from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
+from trade.strategy.strategy_spec import (
+    derive_setup_invalidation,
+    derive_watcher_spec,
+    resolve_horizon,
+    resolve_sleeve,
+    select_primary_playbook,
+)
 from trade.strategy.trade_plan import resolve_leg2
 from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 
@@ -92,11 +98,28 @@ def _finite_pos(v: Any) -> bool:
     return f == f and f not in (float("inf"), float("-inf")) and f > 0.0
 
 
+def _horizon_style(primary_playbook: str | None) -> str | None:
+    """W2-3 지평 1축 — 이 시나리오가 하루짜리인가 며칠짜리인가(레코드 ``style`` 의 **유일한** 산식).
+
+    값 = 실제 부착된 셋업(``primary_playbook`` -> ``StrategySpec.eod_flatten``)뿐이다. 후보의
+    ``style`` 로 폴백하지 **않는다**: 그 값은 candidate_types + allowed_playbooks 의 union(SWING
+    우선)이라 스캐너의 sleeve 라우팅·primary 선택 축이지 보유 지평이 아니며, 폴백으로 두면 축이
+    다시 둘이 된다(9/4 실측 근거 = :func:`~trade.strategy.strategy_spec.resolve_horizon` docstring).
+
+    두 호출부(``_to_record``·``_record_from_hypothesis``)는 직전에 ``_PLAYBOOK_ARCHETYPE``
+    (레지스트리 파생)으로 미등록 playbook 을 이미 skip 하므로 여기서 None 은 나오지 않는다. 그래도
+    None 이 되는 경로가 생기면 지평 **미상**으로 전파돼 큐가 기본 TTL 을 쓴다(SWING 날조 금지)."""
+    return resolve_horizon(primary_playbook)
+
+
 # 2차 진입 배치 프랙션(휩쏘 방지·동적): 구조적 leg2 가 유효 range (stop, entry1) 밖일 때, 그 range 를
 # 이 비율만큼 아래로 내려 2차를 놓는다 — 전략별 [entry1, stop] 폭에 **비례**(정적 ATR 박기 아님).
 # 상단(1차)↔손절(전략 무효화) 사이 안쪽 = 얕은 되돌림엔 안 걸리고(휩쏘 방지) 손절 위(구조 안).
 # 이론 prior — shadow 로 보정(§G, 하드코딩 단정 아님).
 _LEG2_RANGE_FRAC = 0.5
+
+# W2-4: playbook(셋업) → 무효화 조건. 레지스트리 파생 단일 표(thesis_classifier 와 같은 소스).
+SETUP_INVALIDATION: dict[str, tuple[str, ...]] = derive_setup_invalidation()
 
 
 def _resolve_entry2(
@@ -206,7 +229,15 @@ def _convert(
         else:
             entry2 = None
     target = item.scenario_target if _finite_pos(item.scenario_target) else None
-    style = item.style if item.style in STYLES else None
+    # W2-3(2026-09-05) **지평 1축 단일 스탬프 지점**. 시나리오의 지평은 실제로 부착된 셋업
+    # (primary playbook → StrategySpec.eod_flatten)이 정한다 — 후보의 ``style`` 은 candidate_types +
+    # allowed_playbooks 의 **union**(SWING 우선)이라 스캐너 sleeve 라우팅·primary 선택 축이지 이
+    # 시나리오의 보유 지평이 아니다. 9/4 KR 큐 479건 전부 style="SWING" 이었고 그중 107건(22.3%)의
+    # primary 는 단타 셋업이었다 → 그 107건이 스윙 TTL(120h)·스윙 쿨다운으로 관리됐다.
+    # 미등록 playbook(지평 미상)만 후보 style 로 폴백한다(honest — 없는 축을 날조하지 않는다).
+    style = _horizon_style(primary)
+    sleeve = resolve_sleeve(style)
+    scan_playbook_match = classify_scan_playbook(item.scan_strategy, primary)
     # EB-1 v1: 점 구간(best=worst). 넓은 band = EB-2 템플릿 band_atr_frac 후속.
     e1 = float(entry1)
     e2 = None if entry2 is None else float(entry2)
@@ -249,11 +280,18 @@ def _convert(
             scan_strategy=item.scan_strategy,
             entry_strategy=item.entry_strategy,
             style=style,
+            sleeve=sleeve,
+            scan_playbook_match=scan_playbook_match,
             scenario_gap_reason=item.scenario_gap_reason,
             scan_profile=scan_profile,
             trading_date=trading_date,
             origin=_origin_for(item),  # W7-1a lane 축(scan|watchlist) — 레코드 생성 단일 지점 스탬프
-            invalidation=tuple(str(x) for x in item.invalidation),
+            # W2-4(2026-09-05): 무효화는 **부착된 셋업**의 선언에서 직접 온다(후보 필드 복사 아님).
+            # 값은 신선한 후보 파일과 byte-identical 이다(``classify_thesis`` 도 같은 표를 쓴다) —
+            # 이렇게 두는 이유는 ①두 경로가 미래에 갈라질 수 없게 하고 ②구 어휘가 박힌 **어제 파일**을
+            # 오늘 적재해도 그 셋업의 현재 조건으로 재키잉되기 때문이다(stale 토큰이 flat support 를
+            # 다시 보게 되는 회귀 차단).
+            invalidation=SETUP_INVALIDATION.get(primary, ()),
         )
     except ScenarioRecordError as exc:
         # degenerate geometry(stop>=entry1 등) — 스캔 abort 금지, 그 후보만 skip.
@@ -346,7 +384,10 @@ def _record_from_hypothesis(
             plan_risk_krw=plan_risk_krw,
             scan_strategy=item.scan_strategy,
             entry_strategy=derive_entry_strategy_v0((hypothesis.playbook,)),
-            style=item.style,
+            # W2-3: 지평 1축 — match-set 경로도 같은 규칙(부착 셋업 = hypothesis.playbook).
+            style=_horizon_style(hypothesis.playbook),
+            sleeve=resolve_sleeve(_horizon_style(hypothesis.playbook)),
+            scan_playbook_match=classify_scan_playbook(item.scan_strategy, hypothesis.playbook),
             scan_profile=scan_profile,
             trading_date=trading_date,
             origin=_origin_for(item),

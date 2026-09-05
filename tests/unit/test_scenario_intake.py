@@ -455,9 +455,18 @@ def test_leg2_outside_band_falls_back_to_dynamic_within_range():
     assert candidate_to_scenario(_cand(ladder_leg2=None)).entry2 == 95.0
 
 
-def test_invalidation_labels_carried():
+def test_invalidation_comes_from_the_setup_not_the_candidate_field():
+    """W2-4(2026-09-05): 무효화 조건은 **부착된 셋업**의 선언이다.
+
+    구 계약은 후보 필드를 그대로 복사했다 — 그래서 어제 파일의 낡은 어휘가 오늘 큐로 그대로
+    들어왔고(그 토큰들은 이제 어느 셋업도 선언하지 않아 flat 레벨을 다시 보게 된다), 후보 경로와
+    시나리오 경로가 각자 다른 표를 볼 여지가 있었다. 이제 둘 다 레지스트리 한 표를 본다.
+    """
+    from trade.strategy.strategy_spec import derive_setup_invalidation
+
     rec = candidate_to_scenario(_cand(invalidation=("gap_down", "vwap_lost")))
-    assert rec.invalidation == ("gap_down", "vwap_lost")
+    assert rec.invalidation == derive_setup_invalidation()[_PULLBACK_PB]
+    assert "gap_down" not in rec.invalidation
 
 
 # ── 변환: honest-skip 분기 ──────────────────────────────────────────────────────
@@ -514,10 +523,25 @@ def test_other_gap_reasons_do_not_skip():
     assert rec.scenario_gap_reason == "trail_mode"
 
 
-def test_invalid_style_dropped_to_none():
-    rec = candidate_to_scenario(_cand(style="WEEKLY"))  # STYLES 밖
+def test_record_style_is_setup_horizon_not_candidate_style():
+    """W2-3(2026-09-05): 레코드 ``style`` = **셋업 지평**(primary playbook 의 eod_flatten)이다.
+
+    구 계약은 후보 ``style`` 을 그대로 복사하고 STYLES 밖이면 None 으로 떨궜다 — 그래서 9/4 큐
+    479건이 전량 SWING(후보 union 값)이었고 그중 107건의 실제 셋업은 단타였다(TTL 120h 오배정).
+    이제 후보가 어떤 style 을 들고 오든(어휘 밖 값 포함) 레코드 지평은 셋업이 정한다.
+    """
+    rec = candidate_to_scenario(_cand(style="WEEKLY"))  # STYLES 밖 — 무시된다
     assert rec is not None
-    assert rec.style is None
+    assert rec.playbook == _PULLBACK_PB == "INTRADAY_PULLBACK_RETEST"
+    assert rec.style == "DAY"          # 단타 셋업 = 하루 지평
+    assert rec.sleeve == "DAY"         # 슬리브도 같은 축에서 파생
+    # 후보 union style(SWING)이 지평을 흔들지 못한다 — 같은 셋업이면 값이 같다.
+    assert candidate_to_scenario(_cand(style="SWING")).style == "DAY"
+
+
+def test_record_style_swing_setup_stays_swing():
+    rec = candidate_to_scenario(_cand(playbooks=("SWING_PULLBACK_BUY",), style="DAY"))
+    assert rec is not None and rec.style == "SWING" and rec.sleeve == "SWING"
 
 
 def test_target_none_when_absent():

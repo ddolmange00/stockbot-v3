@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from trade.entry.band_advance import (
+    STRUCTURE_BREAK_TOKENS,
     UPWARD_TRIGGER_ARCHETYPES,
     ZONE_POINT_FALLBACK,
     BandAction,
@@ -80,6 +81,7 @@ from trade.entry.retest import (
 from trade.entry.watch.models import Archetype
 from trade.shared.contracts.candidate_schema import (
     DATA_STATUSES,
+    SLEEVES,
     STYLES,
     CandidateItem,
     parse_candidate_item,
@@ -95,6 +97,22 @@ from trade.shared.utils.time_utils import parse_iso_or_none as _parse_iso
 log = get_logger(__name__)
 
 _SCHEMA_VERSION = 1
+
+# A1(safety 감사 2026-09-05): 프로세스-내 직렬화 락은 **인스턴스별이 아니라 lock 경로별**이다. 같은 프로세스
+# 안의 세 writer(runner reintake·observe reloader·scan_orchestration)는 각자 ScenarioQueueStore 를 만들므로
+# 인스턴스 RLock 은 서로를 직렬화하지 못했고, 파일락이 degrade 되는 순간 enqueue 가 유실됐다(probe 40회 중 8).
+_PROCESS_LOCKS: dict[str, threading.RLock] = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
+
+
+def _process_lock_for(lock_path: Path) -> threading.RLock:
+    """같은 lock 파일을 쓰는 모든 스토어 인스턴스가 공유하는 프로세스-내 RLock(경로 정규화 키)."""
+    key = str(Path(lock_path).resolve()) if Path(lock_path).parent.exists() else str(Path(lock_path).absolute())
+    with _PROCESS_LOCKS_GUARD:
+        lock = _PROCESS_LOCKS.get(key)
+        if lock is None:
+            lock = _PROCESS_LOCKS[key] = threading.RLock()
+        return lock
 
 # 유효한 leg 이름(2-leg 사다리). leg1 = 얕은/1차, leg2 = 깊은/2차(pullback).
 LEG1 = "leg1"
@@ -298,7 +316,15 @@ class ScenarioRecord:
     # ── 2단 라벨·provenance ────────────────────────────────────────────────────
     scan_strategy: str | None = None     # 1차 라벨(어떤 검색식/엔진이 뽑았나)
     entry_strategy: str | None = None    # 2차 라벨(진입 대기 상태)
-    style: str | None = None             # DAY | SWING (TTL 라우팅)
+    # W2-3(2026-09-05) **지평 1축**: 이 값은 셋업(primary playbook)의 ``resolve_horizon`` 파생이지
+    # 후보 union style 의 복사가 아니다(scenario_intake 단일 스탬프 지점). TTL·쿨다운·슬리브·목표
+    # 정책이 전부 이 한 축에서 나온다.
+    style: str | None = None             # DAY | SWING (지평 1축 — TTL·쿨다운 라우팅)
+    # 지평 파생 슬리브(``strategy_spec.resolve_sleeve``·∈ SLEEVES). CORE 는 원장 편입 경로 전용이라
+    # 여기 절대 오지 않는다. 구 레코드(필드 부재) = None(미상 — 소비자가 style 로 폴백).
+    sleeve: str | None = None
+    # 1차 스캔 라벨 ↔ 부착 playbook 정합 provenance(``matrix.classify_scan_playbook``·판정 전용·게이트 아님).
+    scan_playbook_match: str | None = None
     scenario_gap_reason: str | None = None
     # ScenarioMatchSet provenance. Legacy/single-plan records legitimately omit these fields.
     scenario_revision: str | None = None
@@ -389,6 +415,10 @@ class ScenarioRecord:
             )
         if self.style is not None and self.style not in STYLES:
             raise ScenarioRecordError(f"style must be one of {sorted(STYLES)}, got {self.style!r}")
+        if self.sleeve is not None and self.sleeve not in SLEEVES:
+            raise ScenarioRecordError(
+                f"sleeve must be one of {sorted(SLEEVES)}, got {self.sleeve!r}"
+            )
         if self.origin not in _ORIGIN_DOMAIN:
             raise ScenarioRecordError(
                 f"origin must be one of {sorted(_ORIGIN_DOMAIN)}, got {self.origin!r}"
@@ -463,6 +493,8 @@ class ScenarioRecord:
             "scan_strategy": self.scan_strategy,
             "entry_strategy": self.entry_strategy,
             "style": self.style,
+            "sleeve": self.sleeve,
+            "scan_playbook_match": self.scan_playbook_match,
             "scenario_gap_reason": self.scenario_gap_reason,
             "scenario_revision": self.scenario_revision,
             "match_set_id": self.match_set_id,
@@ -503,6 +535,9 @@ class ScenarioRecord:
                 scan_strategy=_opt_str(d.get("scan_strategy")),
                 entry_strategy=_opt_str(d.get("entry_strategy")),
                 style=_opt_str(d.get("style")),
+                # W2-3 하위호환: 필드 없는 구 레코드 → None(미상). 소비자는 style 로 폴백한다.
+                sleeve=_opt_str(d.get("sleeve")),
+                scan_playbook_match=_opt_str(d.get("scan_playbook_match")),
                 scenario_gap_reason=_opt_str(d.get("scenario_gap_reason")),
                 scenario_revision=_opt_str(d.get("scenario_revision")),
                 match_set_id=_opt_str(d.get("match_set_id")),
@@ -600,7 +635,12 @@ def project_candidate_from_scenario_records(
         ladder_leg1=primary.entry1,
         ladder_leg2=primary.entry2,
         entry_strategy=primary.entry_strategy,
-        style=primary.style,
+        # W2-3(2026-09-05): ``style`` 을 **덮지 않는다**. 레코드의 ``style`` 은 이제 셋업 지평
+        # (``resolve_horizon``)이고 후보의 ``style`` 은 스캐너 union(= ``select_primary_playbook`` 의
+        # 선택 키)이라 서로 다른 축이다. 여기서 지평을 후보에 덮으면 런타임이 재유도하는 primary 가
+        # ``record.playbook`` 과 갈라져 (symbol, primary_playbook) side_map 조회가 빗나간다
+        # (observe_loop ``_side_map`` 주석이 명시하는 계약 — 진입 라우팅 상실). 지평 축 값이 필요한
+        # 소비자는 레코드(``style``/``sleeve``)를 직접 읽는다.
         invalidation=primary.invalidation,
         expires_at=primary.expires_at or base.expires_at,
     )
@@ -1004,7 +1044,7 @@ class ScenarioQueueStore:
             approach_pct if approach_pct is not None
             else _env_float("SCENARIO_APPROACH_PCT", _DEFAULT_APPROACH_PCT)
         )
-        self._lock = threading.RLock()
+        self._lock = _process_lock_for(self.lock_path)
         # F6-2: warn ONCE when the cross-process flock cannot be acquired (silent degrade to the
         # in-process RLock hides a real cross-process lost-update risk from the operator).
         self._lock_degraded_warned = False
@@ -1019,8 +1059,8 @@ class ScenarioQueueStore:
     def _guard(self):
         """cross-platform process lock — 러너(enqueue)·워처(advance) 동시 실행 lost-update 차단.
 
-        os.open fd 방식(trade/shared/kis/auth.py 동형) — 잠금 불가 경로면 uncoordinated 로 degrade
-        (전역 RLock 은 항상 프로세스-내 직렬화 보장)."""
+        os.open fd 방식(trade/shared/kis/auth.py 동형) — 잠금 불가 경로면 프로세스-간 조정만 잃고,
+        프로세스-내 직렬화는 lock 경로별 공유 RLock(``_process_lock_for``)이 인스턴스 수와 무관하게 보장한다."""
         with self._lock:
             lock_file = None
             try:
@@ -2398,11 +2438,22 @@ def scenario_phase_guard(rec: ScenarioRecord) -> SetupPhaseGuard:
 
     레코드가 가진 3개 축(archetype·현재 상태·첫 경유 시각)을 순수 판정기에 넘기는 얇은 어댑터다.
     이원화 방지: 국면 판정을 하는 코드는 이 함수 하나만 부른다.
+
+    **W2-4(2026-09-05) KR 전용 억제 1건**: 상방 트리거 셋업의 pre-touch 에서 ``structure_break_
+    intraday`` 를 추가 억제한다(:data:`~trade.entry.band_advance.STRUCTURE_BREAK_TOKENS` — 사유는
+    그 상수 주석). 공유 판정기가 아니라 **이 어댑터**에서 얹는 이유도 같은 곳에 적혀 있다(US 이식본
+    파리티 락). 억제는 언제나 **추가만** 한다 — 기존 억제를 걷어내지 않으므로 단조다.
     """
-    return evaluate_setup_phase_guard(
+    guard = evaluate_setup_phase_guard(
         archetype=rec.archetype.value,
         current_state=rec.state.value,
         first_touch_at=rec.first_touch_at,
+    )
+    if guard.post_touch or rec.archetype.value not in UPWARD_TRIGGER_ARCHETYPES:
+        return guard
+    return replace(
+        guard,
+        suppressed_conditions=guard.suppressed_conditions | STRUCTURE_BREAK_TOKENS,
     )
 
 

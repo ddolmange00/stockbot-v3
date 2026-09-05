@@ -26,7 +26,7 @@ stamp 승계·reconstruction byte-identical).
 
 **W2-S6(2026-07-17·via-negativa 삭제·§3-J): 죽은 provenance 사본 3필드 ``stop_source``·
 ``fallback_archetype``·``level_tf`` 를 MatrixRow 에서 제거**했다. 이 값들은 런타임 소비자 0(표시-only)
-이었고 거동 SSOT 는 별도다 — ①진입-TF 구조 스탑 = ``strategy_spec.eod_flatten`` + ``resolve_stop_source_level``
+이었고 거동 SSOT 는 별도다 — ①진입-TF 구조 스탑 = ``strategy_spec.eod_flatten`` + ``trade_plan.resolve_structure_stop_floor``
 (``intraday_swing_low`` 우선·S-U2) ②실 스탑/archetype = ``StrategySpec.stop_source``·``StrategySpec.archetype``
 (strategy_spec 직독) ③SCREENER-언더레이 archetype 정합 = candidate_writer 의 entry_strategy 재유도
 (S5·select_primary_playbook). 사본을 남겨두면 미래에 이 값을 읽어 거동을 바꿀 때 SSOT 와 이원화될 위험이
@@ -83,8 +83,13 @@ from trade.strategy.signals.enrich.momentum import (
 __all__ = [
     "LEADERSHIP_EVIDENCE",
     "SCAN_ENTRY_MATRIX",
+    "SCAN_PLAYBOOK_GRANTED",
+    "SCAN_PLAYBOOK_MISMATCH",
+    "SCAN_PLAYBOOK_PROVENANCE",
+    "SCAN_PLAYBOOK_UNKNOWN",
     "LeadershipEvidence",
     "MatrixRow",
+    "classify_scan_playbook",
     "granted_playbooks",
     "leadership_evidence",
     "resolve_entry_strategy",
@@ -380,6 +385,44 @@ def resolve_entry_strategy(scan_strategy: str | None) -> str | None:
     라벨 부재만·조용한 차단 아님). derive_entry_strategy_v0 를 대체(scan-strategy 조건부·D3-2)."""
     row = resolve_row(scan_strategy)
     return row.entry_strategy if row is not None else None
+
+
+# ── 스캔 라벨 ↔ 부착 playbook 정합 판정(W2-3, 2026-09-05 · 매트릭스 SSOT 단독) ────────────────────
+# 9/4 KR 큐 실측: ``scan_strategy="INTRADAY_ORB"`` 인데 primary playbook 이 ``SWING_BREAKOUT`` 인
+# 시나리오가 19건 있었다(그 반대 조합도 존재). 이런 어긋남을 **새 테이블로 재판정하지 않는다** —
+# 어느 스캔 라벨이 어느 진입권한을 부여하는지의 SSOT 는 이미 ``SCAN_ENTRY_MATRIX`` 이므로 여기서
+# 그 행만 읽어 4분류한다(원칙 H 분기표 · 이원화 0).
+#: playbook 행이 그 playbook 을 실제로 부여함 = 1차 라벨과 부착 셋업이 같은 축.
+SCAN_PLAYBOOK_GRANTED = "granted"
+#: SCREENER/candidate_type 행 = 부여 0(provenance) — 밑에 깔린 엔진 태그가 실 부여. 어긋남 아님.
+SCAN_PLAYBOOK_PROVENANCE = "provenance"
+#: playbook 행인데 **다른** playbook 이 primary = 1차 라벨과 부착 셋업의 축이 다름(관측 대상).
+SCAN_PLAYBOOK_MISMATCH = "mismatch"
+#: 스캔 라벨 미상/미등록 또는 playbook 미상 = 판정 불능(honest — 정합/불일치 어느 쪽도 주장 안 함).
+SCAN_PLAYBOOK_UNKNOWN = "unknown"
+
+
+def classify_scan_playbook(
+    scan_strategy: str | None, playbook: str | None
+) -> str:
+    """1차 스캔 라벨과 실제 부착된 primary playbook 의 정합을 매트릭스 행으로만 판정(순수·결정론).
+
+    **판정일 뿐 차단이 아니다**(trade-inert): SCREENER 언더레이 조합에서 스캔 라벨과 부착 셋업이
+    다른 것은 설계상 정상(``resolve_scenario_template`` docstring: "템플릿 가족은 SCREENER, 좌표
+    앵커는 playbook")이라 mismatch 를 게이트로 쓰면 정상 조합을 죽인다. 이 값은 시나리오 레코드에
+    provenance 로 각인돼 "왜 ORB 라벨 후보가 스윙 좌표를 갖는가"를 사후에 읽게 한다.
+    """
+    if not scan_strategy or not playbook:
+        return SCAN_PLAYBOOK_UNKNOWN
+    row = resolve_row(scan_strategy)
+    if row is None:
+        return SCAN_PLAYBOOK_UNKNOWN
+    if not row.granted_playbooks:
+        return SCAN_PLAYBOOK_PROVENANCE
+    return (
+        SCAN_PLAYBOOK_GRANTED if playbook in row.granted_playbooks
+        else SCAN_PLAYBOOK_MISMATCH
+    )
 
 
 def granted_playbooks(scan_strategy: str) -> tuple[str, ...]:

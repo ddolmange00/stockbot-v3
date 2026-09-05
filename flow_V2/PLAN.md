@@ -1917,6 +1917,27 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   W7 후)·ATR 값 자체 정합(스탬프로 다음 세션 판정)·`stop_below_frac` vs RUNNER 0.3×ATR 파리티. **W2-2 완료(c587e9ac)** — 전제 3건
   정정 후 실재 구멍(체결 게이트가 비용 바닥뿐) 확정, 계획이 `stop_atr_floor` 동결·체결 predicate 생산 · book 체결 게이트 hunk 는 W7 후
   lead 적용(`scratchpad/W7_diff_proposal.patch`).
+- [x] **W2-3·W2-4·W2-5 완료(미커밋)** — 좌표 6축이 4키에 분산된 구조 결함을 셋업 1축으로 접었다.
+  **W2-3 지평 1축**: 시나리오의 style 은 이제 후보 union style 의 복사가 아니라 **부착된 셋업**의
+  `resolve_horizon`(= `StrategySpec.eod_flatten`) 파생이고 sleeve·TTL·쿨다운·목표 정책이 전부 그 축에서
+  나온다(9/4 큐 479건 전량 SWING → 107건[22.3%]이 DAY 로 정정, TTL 합계 57,480h→47,208h). 검색식이 스윙
+  셋업 위에 씌우던 단타 목표(`session_close`)는 지평 게이트로 강등(9/4 3건). 스캔 라벨↔playbook 불일치는
+  매트릭스 SSOT 단독 판정(`classify_scan_playbook` — provenance 스탬프이지 차단 아님, 9/4 mismatch 19건).
+  `project_candidate_from_scenario_records` 는 지평을 후보 style 로 되쓰지 않는다(런타임 primary 재유도
+  키 보존 = side_map 조회 불일치 차단). **W2-4 무효화 재키잉**: 어휘 소유권을 thesis → **셋업**으로 옮기고
+  (`StrategySpec.invalidation` 11행 분기표·레지스트리 파생) 신규 토큰 `structure_break_intraday` 의 기준선을
+  그 셋업의 구조 레벨로 해소(ORB=orb_low·눌림=support_zone_lo·돌파=base_low). 고친 오배선 = VWAP 리클레임이
+  VWAP 을 안 보던 것 · 눌림이 자기 존 하단 아닌 flat support 를 보던 것 · 갭필(PULLBACK)이 trigger_ref=entry1
+  로 "진입가 아래=정상 대기"를 무효화로 읽던 것. pre-touch 억제는 KR 어댑터(`scenario_phase_guard`)에만
+  얹어 US 파리티 락 무접촉. **W2-5 돌파 base_low**: `stop_structure="base_low"`(S04/S05/S08) + 멀티TF
+  최근접 지지존 하단 + ATR 하한 widen-only, floor provenance 5종. 부수 근본 1건 = min-floor 가 `floor > entry`
+  (호가 라운딩의 정상 산물)를 면제하던 분기 제거 — 9/4 264건 중 **76건(28.8%)**이 계획 스톱 0.32~0.99 ATR
+  이었다. 계획 스톱 거리(ATR) p10 0.40→1.00 · p50 1.00→1.25 · p90 1.02→1.80. 새 수치는 전부
+  UNMEASURED_PRIOR + env 노브(`BREAKOUT_BASE_MAX_ATR`) + 측정 계약(셋업당 청산 20건·mae p10·2-arm
+  policy_version 코호트) 사전 등록. 검증 = 신규 계약 53건 + 뮤테이션 9종 전건 red. 잔여 =
+  `trade/learn/measurement/manage_resim_replay.py` 가 구 `resolve_stop_source_level` 직호출이라 돌파 코호트
+  재현이 실행 경로와 갈라짐(그 파일 타 세션 소유 — 1줄 hunk 필요) · S02/S06/S07 은 stop_source 가 자기 트리거
+  레벨이라 `structure_break` 미선언(대체 구조 미측정·가드 docstring 에 명시).
 - [x] **W9 러너 워치독 완료(6ddd5323·40bb947b)** — 판정기(`runtime_watchdog.run_watchdog_once`: desired_state·heartbeat 분류·durable
   breaker)는 이미 있었고 호출자가 macOS plist 뿐이라 Windows 에서 0회 실행 = 9/4 자동 재기동 부재의 근본. 워커 5분 슬롯으로 배선: 가동
   요구 창(KR 평일 06:00~16:30 KST·그 외는 ET 날짜가 US 개장일일 때만)·죽음 = heartbeat stale(900s prior) ∧ 프로세스 부재(cmdline 신원 —

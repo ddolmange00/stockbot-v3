@@ -3,7 +3,8 @@
 현재 설계 계약 = ``flow_V2/strategy/plan.md``.
 - 스캔 전략은 늘릴 수 있음 → 새 검색식은 **기존 템플릿에 매핑**.
 - 템플릿 12 = 고정 골격(1·2·3차 정책 · 익절 정책 · 게이트 성격).
-- 손절 레벨 자체는 StrategySpec.stop_source / resolve_stop_source_level (Claude e3a2e5a).
+- 손절 레벨 자체는 StrategySpec.stop_source(+W2-5 stop_structure) / trade_plan.
+  resolve_structure_stop_floor (Claude e3a2e5a · W2-5 2026-09-05).
 - EntryGateProfile(RR hard) 과 정합: open_upside 가족 = trail 목표 · fixed = nearest.
 
 소비(ST2/ST3):
@@ -53,6 +54,33 @@ TARGET_OPPOSITE_BAND = "opposite_band"               # mean_revert: 반대 밴�
 GATE_OPEN = "open_upside"
 GATE_FIXED = "fixed_target"
 
+# W2-3(2026-09-05) 지평-구속 목표 정책: **그 지평에서만 의미가 성립하는** target_policy.
+# ``session_close`` = "오늘 장 끝에 정리한다"는 단타 전용 청산 의도라 오버나이트(SWING) 셋업에
+# 얹히면 *단타 목표 + 스윙 관리* 라는 모순 좌표가 된다(9/4 KR 실측 3건 — SCREENER_DAY_SCALP_VOLATILITY
+# 검색식이 SWING_BREAKOUT 셋업 위에 T08 을 씌운 조합). 나머지 정책(trail/nearest/measured_move/
+# opposite_band)은 지평 중립이라 이 집합에 넣지 않는다 — 과적용 금지(§3-K 경계).
+HORIZON_BOUND_TARGET_POLICIES: dict[str, str] = {TARGET_SESSION: "DAY"}
+# 지평 위반 시 강등 대상(보수 = 고정 최근접 저항). 정책을 지우지 않고 **가장 보수적인 이웃**으로 옮긴다.
+HORIZON_COERCED_TARGET_POLICY = TARGET_NEAREST
+
+
+def coerce_target_policy_to_horizon(
+    target_policy: str, horizon: str | None
+) -> tuple[str, str | None]:
+    """지평-구속 목표 정책을 셋업 지평에 맞춘다 (W2-3 · 순수·결정론).
+
+    반환 = ``(effective_policy, coerced_reason|None)``. ``horizon`` 미상(None)이면 **무변경**
+    (지평을 모른다는 이유로 정책을 흔들지 않는다 — honest). 구속 정책이 아니거나 지평이 맞으면 무변경.
+    """
+    required = HORIZON_BOUND_TARGET_POLICIES.get(target_policy)
+    if required is None or horizon is None or horizon == required:
+        return target_policy, None
+    return (
+        HORIZON_COERCED_TARGET_POLICY,
+        f"target_policy_{target_policy}_requires_{required}_horizon",
+    )
+
+
 FAMILY_OPEN = "OPEN_UPSIDE"
 FAMILY_ORB = "ORB"
 FAMILY_CHASE = "CHASE"
@@ -86,6 +114,11 @@ class ScenarioTemplate:
     leg3_policy: str
     target_policy: str
     entry_gate_policy: str
+    # ⚠️ **권위 아님**(W2-3, 2026-09-05): 지평의 SSOT 는 ``strategy_spec.resolve_horizon``(셋업의
+    # ``eod_flatten``)이다. 이 힌트는 "이 가족이 통상 어느 지평에서 쓰인다"는 문서 값이며, SCREENER
+    # 오버라이드가 걸리면 실제 셋업 지평과 어긋날 수 있다(9/4 실측 39/479). 어긋남의 처리 규칙 =
+    # :func:`coerce_target_policy_to_horizon`(지평-구속 정책만 셋업 지평으로 강제) — playbook 행의
+    # 힌트↔셋업 지평 일치는 ``trade_plan`` import-time 가드가 기계 강제한다.
     style_hint: str | None = None  # DAY | SWING | None
     # range_mid 일 때 entry1 아래 깊이 비율(0~1). 클수록 깊은 2차. prior — shadow 보정.
     leg2_range_frac: float = 0.5

@@ -164,6 +164,12 @@ INVALIDATION_CONDITIONS = frozenset({
     "support_break_intraday",
     "trigger_level_break_intraday",
     "vwap_loss_intraday",
+    # W2-4(2026-09-05) **셋업 자신의 무효화 레벨** 이탈. support_break_intraday 가 flat ``key_levels.
+    # support`` 를 보는 것과 달리, 이 토큰의 기준선은 그 셋업이 선언한 구조 스톱 레벨
+    # (``strategy_spec.stop_source`` / W2-5 ``stop_structure``)이다 — ORB 는 레인지 하단, 눌림은
+    # 지지존 하단, 돌파는 베이스 저점. "어느 레벨을 보나"가 셋업마다 달라야 한다는 것이 W2-4 의 요지고,
+    # 종전에는 그 축이 thesis 키라 셋업과 무관한 한 레벨을 전 셋업이 공유했다.
+    "structure_break_intraday",
     # deprecated(하위호환, 옛 '종가' 의미였으나 트레이더는 장중 근사로 평가) — *_break_close
     "zone_break_close",
     "support_break_close",
