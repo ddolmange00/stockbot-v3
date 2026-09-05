@@ -2055,6 +2055,12 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   미분리. **S10-b 잔여 적용(커밋 704bfb39)**: SAME_REVISION/SAME_BAR_SET 이면 PRICE_AS_OF_BEFORE_CANDIDATE 면제(같은
   거래일 검사 유지) → 9/4 INTRADAY 같은 봉 155건 통과. 전수 게이트 = HEAD 704bfb39 재실행 중(타 세션 미커밋발 red 2건 예상:
   test_process_boundary `--stop`·test_position_advisor 기본 모델 gemma4:12b).
+  **S10-d 완료(커밋 54ddce31·47b0375f)**: HEAD 재현 `TraderAdviceUnavailable (210386 > 48000)` → 고정부 축소 사다리 19단계
+  (83,881→21,943 B, 목표 예산 40% UNMEASURED_PRIOR)·심볼당 분석 투영 12.9~20.0KB→2.5~2.7KB(상수 2,800 실측 근거)·바이트 기준
+  배치(12→[8,4]·40→[8,8,8,8]+미판단 8)·pass 당 배치 상한 4·`LLM_BUDGET_TRUNCATED:<n>/<total>` 사유(플랜·매니페스트·데스크
+  카드)·사다리 소진 시만 정직 실패(뮤테이션 락)·PROMPT_REVISION v5→v6·facts_fingerprint/자기검증 계약 불변·매니페스트/결정론
+  baseline byte-identical 락. 잔여 = runner `_PremarketPlanPublisher` alert 주입·env 노브 배선(diff 제안 각인, `runner.py`
+  타 세션 편집 중)·고정부 축소 강도의 판단 품질 효과 미측정. 대시보드·워커 --ensure 재기동(09:2x KST, API 200·issue 0).
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
