@@ -2145,6 +2145,12 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   타 세션 편집 중이라 보류) · 9/4 태그 보유 1.9%→54.5% · 랭킹 지문 byte-identical(대조군 비공허) · 공매도 축은 첫 세션 캐시 부재라
   둘째 세션부터 발화 · 콜 = 공매도 1콜×상위 N(일 캐시). registry = FLOW 8→14·FUNDAMENTAL 7→13·PER_STOCK 89→101(가중 0·방향 무등록),
   데스크 렌즈는 측정 전 방향 주장이라 보류. 잔여 = 임계 80/20 UNMEASURED_PRIOR(실측 23.1/22.4%)·`KIS_CALLS_PER_SEC` 첫 실가동 실측.
+  **S11-f 완료(efa64e22)**: 순수 수학·태그 6종·`date_align`·대조군 상수 → `trade/shared/quant/factor_momentum.py`·`candidate_schema`
+  (신규 파일 0), 구 경로 re-export 셔틀, 프로덕션 구 경로 import 0, 승격 전 blob 대조 4축 byte-identical(rated 56/60), 선언 단일
+  지점 락·경계 밖 락, US 어댑터 주입 seam/리터럴/사본 삭제. ⚠️ 공유 인덱스 사고: 코더의 `git mv` 스테이징이 lead 의 5ab738e9 에
+  삼켜져 HEAD 가 한때 셔틀 없이 rename 만 반영(efa64e22 로 복원) — 코더 프롬프트에 인덱스 조작 금지 명시로 재발 방지. 형제 이원화
+  잔존 = `test_desk_methodology.py:391` US 관리 사다리 값 복사(`US_TP1_R` ↔ `ManageParams`) → 후속. **S11-g 착수**(us_scan 3 hunk
+  배선·engine_votes dict/str 혼합 수리·US candidate_grade·US 정산·intraday evidence prior 필드).
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
