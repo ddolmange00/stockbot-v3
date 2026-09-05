@@ -77,7 +77,7 @@ from trade.entry.retest import (
 from trade.entry.retest import (
     _WICK_BODY_RATIO_DEFAULT as _RETEST_WICK_BODY_RATIO_DEFAULT,
 )
-from trade.entry.retest import load_retest_knobs
+from trade.entry.retest import SEM_BAR_INTEGRITY_DEGRADED, load_retest_knobs
 from trade.entry.scenario_intake import rescue_scenarioless_candidates
 from trade.entry.scenario_queue import (
     LEG1,
@@ -164,6 +164,7 @@ from trade.infra.runtime.shadow_lifecycle import (
 )
 from trade.infra.runtime.transitions import detect_transitions, state_label
 from trade.infra.surface_requests import consume_requests
+from trade.learn.deny_ledger import DenyLedger, build_deny_record
 from trade.learn.measurement.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
@@ -1304,7 +1305,8 @@ def observe_once(
 
         def _retest_bars(sym: str):
             # W1-C6(A-3): 확정 분봉 버퍼(swing_low 와 fetch 공유·TTL 캐시). 지원 안 하는 feed/실패 = None
-            # (세션 스칼라 근사 폴백). advance_retest 가 RETEST_ARMED 심볼만 호출(rate-limit 예산).
+            # (세션 스칼라 근사 폴백 — 단 그 부재가 확정 결손이면 _retest_bars_degraded 가 보류시킨다).
+            # advance_retest 가 RETEST_ARMED 심볼만 호출(rate-limit 예산).
             ind = obs.indicators
             if ind is None or not hasattr(ind, "get_intraday_confirmed_bars"):
                 return None
@@ -1312,6 +1314,59 @@ def observe_once(
                 return ind.get_intraday_confirmed_bars(sym)
             except Exception:
                 return None
+
+        # W3-T4a: 분봉 버퍼 부재의 **사유**(IntradayBarIntegrity). 위 버퍼 조회와 **같은 fetch** 를 설명하는
+        # 레코드를 읽을 뿐이라 추가 KIS 콜 0. 무결성 seam 이 없는 feed(NullIndicatorFeed·테스트 stub)면 None
+        # = 판정 근거 없음 = 기존 거동 byte-identical(과차단 금지).
+        def _bar_integrity(sym: str):
+            ind = obs.indicators
+            if ind is None or not hasattr(ind, "get_intraday_bar_integrity"):
+                return None
+            try:
+                return ind.get_intraday_bar_integrity(sym)
+            except Exception:
+                return None
+
+        # 원장은 **실제 거절이 생긴 틱에만** 만든다(무사건 틱 I/O 0 — 대부분의 틱이 여기다).
+        _deny_sink: list[DenyLedger | None] = [None]
+
+        def _deny_bar_integrity(sym: str, integ, *, stage: str, would_trigger: bool) -> None:
+            """분봉 무결성 결손으로 보류한 사실을 entry_deny.v1 원장에 남긴다(fail-soft·주문 무접촉).
+
+            원장 선택 근거: 이 사건은 "armed 후보를 결정 시점에 거절했다"는 **결정 축**이라
+            ``entry_deny.v1`` 가 자리다. band_transitions 는 상태 **전이** 원장이라 전이가 없는 이 보류를
+            담을 자리가 없다(전이 0건인 것이 이 수정의 요지다)."""
+            if _deny_sink[0] is None:
+                try:
+                    _deny_sink[0] = DenyLedger(runtime.partition.log_dir)
+                except Exception:
+                    log.warning("bar_integrity_deny_ledger_unavailable", exc_info=True)
+                    return
+            sink = _deny_sink[0]
+            if sink is None:
+                return
+            feats = dict(integ.as_dict()) if integ is not None else {}
+            feats["stage"] = stage
+            sink.record(
+                build_deny_record(
+                    symbol=sym,
+                    trading_date=market_trading_date("KR", _now_s),
+                    source="shadow",
+                    action="REJECT",
+                    reason=SEM_BAR_INTEGRITY_DEGRADED,
+                    would_trigger=would_trigger,
+                    features=feats,
+                )
+            )
+
+        def _retest_bars_degraded(sym: str) -> bool:
+            # advance_retest 는 **버퍼가 비었고 RETEST_ARMED 일 때만** 이걸 부른다 = 근사 폴백 직전.
+            # 확정 결손이면 근사 확증을 보류하고(전이 0) 사유를 원장에 남긴다.
+            integ = _bar_integrity(sym)
+            if integ is None or integ.ok:
+                return False
+            _deny_bar_integrity(sym, integ, stage="retest_confirm", would_trigger=True)
+            return True
 
         entry_ledger.advance(
             _queue_mark,
@@ -1324,6 +1379,7 @@ def observe_once(
             retest_buffer_pct=retest_buffer_pct,
             retest_tol_pct=retest_tol_pct,
             retest_bars_fn=_retest_bars,
+            retest_bars_degraded_fn=_retest_bars_degraded,
             retest_hold_n=retest_hold_n,
             retest_wick_body_ratio=retest_wick_body_ratio,
         )
@@ -1338,9 +1394,21 @@ def observe_once(
                 if not hasattr(_rescue_ind, "get_intraday_swing_low"):
                     return None
                 try:
-                    return _rescue_ind.get_intraday_swing_low(sym)
+                    lo = _rescue_ind.get_intraday_swing_low(sym)
                 except Exception:
                     return None
+                # W3-T4a: **그 fetch 의** 무결성을 뒤에 묻는다(추가 콜 0). 확정 결손(예외·절단)이면 값을
+                # 버린다 — 절단된 시리즈의 스윙 저는 진짜 저점보다 높게 나와 스톱을 실제 구조 위로 당기고,
+                # 그 좌표가 rescue 로 큐에 재적재된다. 값을 안 내면 rescue_scenarioless_candidate 가
+                # rescue_failed 로 정직하게 건너뛴다(기존 스톱 무접촉·SL 하향 0).
+                # rescue 는 심볼당 swing→price 순서라 원장 기록은 여기 한 곳만(중복 행 방지).
+                integ = _bar_integrity(sym)
+                if integ is not None and not integ.ok:
+                    _deny_bar_integrity(
+                        sym, integ, stage="rescue_stop", would_trigger=False,
+                    )
+                    return None
+                return lo
 
             def _rescue_price(sym: str) -> float | None:
                 # 확정 분봉 버퍼의 최신 close = look-ahead-safe fresh 현재가(forming 봉 제외·swing_low 와
@@ -1348,6 +1416,10 @@ def observe_once(
                 try:
                     bars = _rescue_ind.get_intraday_confirmed_bars(sym)
                 except Exception:
+                    return None
+                # W3-T4a: 같은 fetch 의 확정 결손이면 가격도 버린다(_rescue_swing 이 이미 원장에 남김).
+                integ = _bar_integrity(sym)
+                if integ is not None and not integ.ok:
                     return None
                 if not bars:
                     return None
@@ -3676,6 +3748,7 @@ class ScenarioQueueReloader:
         retest_buffer_pct: float = 0.5,
         retest_tol_pct: float = 0.5,
         retest_bars_fn: Callable[[str], object | None] | None = None,
+        retest_bars_degraded_fn: Callable[[str], bool] | None = None,
         retest_hold_n: int = _RETEST_HOLD_N_DEFAULT,
         retest_wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
         rvol_decay_k: float = 0.7,
@@ -3691,6 +3764,8 @@ class ScenarioQueueReloader:
           끄려면 env ``RETEST_LATCH_ENABLED=false`` 만(opt-out). swing 돌파만.
         ``retest_bars_fn(symbol)`` → 확정 분봉 버퍼(W1-C6/A-3): 주면 RETEST_ARMED 홀드 판정을 확정봉 기반으로
           강화(``minute_confirmed``), None(배선 미주입)이면 세션 스칼라 근사 폴백 = byte-identical.
+        ``retest_bars_degraded_fn(symbol)`` → 그 버퍼 부재가 **확정 결손**(fetch 실패·절단)인가(W3-T4a):
+          True 면 근사 폴백 대신 미확증 보류(전이 0). 미주입/False = byte-identical.
         corrupt/IO = fail-soft(로그·스킵).
         """
         # SA-2: 틱 freshness 앵커 — advance 가 상태를 전진시키므로 이전 틱의 state_for 캐시를 무효화한다
@@ -3785,6 +3860,7 @@ class ScenarioQueueReloader:
                         tol_pct=retest_tol_pct,
                         now=now,
                         bars_fn=retest_bars_fn,
+                        bars_degraded_fn=retest_bars_degraded_fn,
                         hold_n=retest_hold_n,
                         wick_body_ratio=retest_wick_body_ratio,
                     )

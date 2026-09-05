@@ -666,6 +666,101 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     assert any(r.getMessage() == "intraday_systemic_failure" for r in caplog.records)
 
 
+def test_execute_live_scan_intraday_truncation_logged_separately_from_failure(
+    tmp_path: Path, monkeypatch, caplog
+):
+    """W3-T4a: fetch 는 **성공**했는데 요청 floor 에 못 닿은 절단은 systemic 게이트에 안 걸린다 —
+    그 심볼은 ORB/VWAP 태그 없이 파일에 실려 '봤는데 없었다'로 읽히므로, 별도 집계 로그
+    ``intraday_truncated_series``(warning)로 '판정할 구간을 못 받았다'를 남긴다.
+
+    실패(error)와 절단(coverage)은 다른 사건이라 systemic error 로그는 **뜨지 않아야** 한다."""
+    import logging
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    import trade.infra.scan_orchestration as sr
+    from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
+    from trade.observe.providers.kis_order_book_provider import KisOrderBookProvider
+    from trade.observe.scan_profile import CAP_DAILY_BARS
+    from trade.shared.market_session import ScanProfile
+
+    out = tmp_path / "c"
+    settings = Settings(
+        {"DATA_OBSERVE_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
+    )
+
+    class _FakeKrx:
+        name = "fake_krx"
+        capabilities = frozenset({CAP_DAILY_BARS})
+        latest_completed_date = TDATE
+
+        def get_universe_bars(self, market: str, trading_date: str):
+            return {"BIG": _bar("BIG")}
+
+        def get_daily_history(self, symbol: str, trading_date: str):
+            return None
+
+    class _FloorMissClient:
+        """09:40~09:59 만 서빙하고 그 아래는 빈 페이지 — floor(090000) 미도달 = EMPTY_PAGE 절단."""
+
+        config = SimpleNamespace(tr_ids=SimpleNamespace(minute_chart="FAKE_TR"))
+
+        def query(self, *, tr_id, path, params):
+            anchor = params.get("FID_INPUT_HOUR_1")
+            if anchor is None:  # 이 client 는 다른 provider(상태·랭킹)도 공유한다 — 무해한 빈 응답.
+                return {}
+            times = sorted(
+                (t for t in (f"09{m:02d}00" for m in range(40, 60)) if t <= anchor),
+                reverse=True,
+            )[:30]
+            return {
+                "output2": [
+                    {
+                        "stck_bsop_date": "20260604", "stck_cntg_hour": t,
+                        "stck_oprc": "100", "stck_hgpr": "101", "stck_lwpr": "99",
+                        "stck_prpr": "100", "cntg_vol": "1000",
+                    }
+                    for t in times
+                ]
+            }
+
+    class _OkBookClient:
+        config = SimpleNamespace(tr_ids=SimpleNamespace(orderbook="FAKE_BOOK_TR"))
+
+        def query(self, *, tr_id, path, params):
+            return {"output1": []}
+
+    monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _FakeKrx())
+    monkeypatch.setattr(
+        sr, "build_live_intraday_provider",
+        lambda s, m="KR", *, http=None: KisIntradayBarsProvider(
+            _FloorMissClient(), market=m,
+            now_fn=lambda: datetime(2026, 6, 4, 1, 30, tzinfo=UTC),  # 10:30 KST 결정론 anchor
+        ),
+    )
+    monkeypatch.setattr(
+        sr, "build_order_book_provider",
+        lambda s, m="KR", *, client=None: KisOrderBookProvider(_OkBookClient()),
+    )
+    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR", **_kw: None)
+    monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
+
+    caplog.set_level(logging.WARNING, logger="trade.infra.scan_orchestration")
+    report = sr.execute_live_scan(
+        settings, profile=ScanProfile.INTRADAY_HOT, capture_rejects=False
+    )
+    assert report.path is not None and Path(report.path).exists()
+    rec = next(
+        r for r in caplog.records if r.getMessage() == "intraday_truncated_series"
+    )
+    assert rec.intraday_truncations.endswith("/1")   # 시도 1건 중 절단 n건
+    assert not rec.intraday_truncations.startswith("0/")
+    # 절단은 능력 死가 아니다 — systemic 실패 로그는 뜨지 않는다(사건 클래스 분리).
+    assert not any(
+        r.getMessage() == "intraday_systemic_failure" for r in caplog.records
+    )
+
+
 # --- DART disclosure provider (T6d) ---------------------------------------
 from trade.infra.scan_runner import build_disclosure_provider  # noqa: E402
 from trade.strategy.signals.fundamentals.dart_disclosure import (  # noqa: E402

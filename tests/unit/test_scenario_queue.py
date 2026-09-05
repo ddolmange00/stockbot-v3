@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from trade.entry.retest import SEM_BAR_INTEGRITY_DEGRADED, SEM_INTRADAY_APPROX
 from trade.entry.scenario_queue import (
     LEG1,
     LEG2,
@@ -23,6 +24,7 @@ from trade.entry.scenario_queue import (
     ScenarioStoreError,
     ScenarioStoreUnavailableError,
     _retest_advance,
+    _retest_hold_verdict,
     is_legal_transition,
 )
 from trade.shared.contracts.candidate_schema import (
@@ -1052,6 +1054,96 @@ def test_advance_retest_empty_buffer_falls_back_to_approx(tmp_path):
     )
     assert len(t) == 1 and t[0].to_state is ScenarioState.TRIGGERED
     assert t[0].reason == "c1c_retest"  # 빈 버퍼 = 폴백 provenance
+
+
+# ── W3-T4a: 버퍼 부재가 **확정 결손**일 때는 근사 폴백 금지(조용한 폴백 = 거짓 정상) ──────────
+
+
+def test_advance_retest_degraded_empty_buffer_withholds_approx_confirmation(tmp_path):
+    """FETCH_FAILED/SERIES_TRUNCATED 로 버퍼가 빈 것이면 세션 스칼라 근사로 확증하지 않는다.
+
+    같은 스칼라((201.0, 200.5) = touched AND held)로 degraded=False 면 TRIGGERED 라는 것을 짝으로
+    확인해, 이 억제가 '원래 확증되던 것'을 보류시킨 것임을 증명한다(뮤테이션 대조군)."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    _arm(store)
+    t = store.advance_retest(
+        lambda s: (201.0, 200.5), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: None, bars_degraded_fn=lambda s: True,
+    )
+    assert t == []                                                    # 전이 0(보류)
+    assert store.active_records()[0].state is ScenarioState.RETEST_ARMED  # 래치는 살아 있음
+    # 대조군: 같은 입력 + degraded False → 종전 근사 확증(byte-identical 경로).
+    t2 = store.advance_retest(
+        lambda s: (201.0, 200.5), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: None, bars_degraded_fn=lambda s: False,
+    )
+    assert len(t2) == 1 and t2[0].to_state is ScenarioState.TRIGGERED
+    assert t2[0].reason == "c1c_retest"
+
+
+def test_advance_retest_degraded_fn_queried_only_when_armed_and_buffer_empty(tmp_path):
+    """조회 예산·경계: 무결성은 **RETEST_ARMED ∧ 버퍼 부재**(= 근사 폴백 직전)에서만 묻는다.
+
+    WATCH 돌파 관측(스칼라)·확정봉 보유 판정은 물을 이유가 없다(버퍼가 있으면 확정봉이 이긴다)."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    asked: list[str] = []
+
+    def _degraded(sym: str) -> bool:
+        asked.append(sym)
+        return True
+
+    # WATCH → 돌파 래치만(무결성 조회 0)
+    store.advance_retest(
+        lambda s: (202.0, 201.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: None, bars_degraded_fn=_degraded,
+    )
+    assert asked == []
+    assert store.active_records()[0].state is ScenarioState.RETEST_ARMED
+    # RETEST_ARMED + 확정봉 버퍼 보유 → 확정봉 판정(무결성 조회 0)
+    bars = [_MBar(201, 203, 199.6, 201.5), _MBar(201.5, 202, 200.1, 200.4)]
+    t = store.advance_retest(
+        lambda s: (201.0, 205.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: bars, bars_degraded_fn=_degraded, hold_n=2, wick_body_ratio=1.0,
+    )
+    assert asked == []
+    assert len(t) == 1 and t[0].reason == "c1c_retest_minute"
+
+
+def test_advance_retest_degraded_still_allows_break_latch_and_abort(tmp_path):
+    """과차단 금지: 돌파 래치(WATCH→ARMED)와 하방 무효화(→ABORTED)는 스칼라 close 판정이라
+    분봉 무결성과 무관하다 — degraded 를 항상 True 로 줘도 둘 다 그대로 동작해야 한다."""
+    store = _store(tmp_path)
+    store.enqueue(_breakout_record(style="SWING"), data_quality="OK", now=_NOW)
+    def always(_sym: str) -> bool:
+        return True
+
+    store.advance_retest(
+        lambda s: (202.0, 201.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: None, bars_degraded_fn=always,
+    )
+    assert store.active_records()[0].state is ScenarioState.RETEST_ARMED
+    t = store.advance_retest(
+        lambda s: (198.0, 197.0), buffer_pct=_BUF, tol_pct=_TOL, now=_NOW,
+        bars_fn=lambda s: None, bars_degraded_fn=always,
+    )
+    assert len(t) == 1 and t[0].to_state is ScenarioState.ABORTED
+
+
+def test_retest_hold_verdict_degraded_provenance_is_honest():
+    """provenance 락: 확정 결손 보류는 ``bar_integrity_degraded`` 로 표기된다 —
+    ``intraday_approx``(근사로 판정했다)로 실리면 원장이 거짓말을 한다."""
+    args = {"tol_pct": _TOL, "hold_n": 2, "wick_body_ratio": 1.0}
+    assert _retest_hold_verdict(200.0, 201.0, 200.5, None, bars_degraded=True, **args) == (
+        False, SEM_BAR_INTEGRITY_DEGRADED,
+    )
+    # 결손이 아니면(분봉 미지원 feed·무거래) 종전 근사 판정 그대로.
+    assert _retest_hold_verdict(200.0, 201.0, 200.5, None, bars_degraded=False, **args) == (
+        True, SEM_INTRADAY_APPROX,
+    )
+    # 기본값 미주입 = 기존 호출부 byte-identical.
+    assert _retest_hold_verdict(200.0, 201.0, 200.5, None, **args) == (True, SEM_INTRADAY_APPROX)
 
 
 def test_advance_retest_bars_fn_only_called_for_armed(tmp_path):

@@ -29,6 +29,14 @@ from trade.shared.quant.limit_reaper import decide_support_lost
 # invalidation.SEM_INTRADAY_APPROX 와 같은 어휘(값 동일)를 공유하되 cross-layer import 없이 로컬 상수로 둔다.
 SEM_MINUTE_CONFIRMED = "minute_confirmed"  # 확정 분봉(hold_above_n_bars/rejection_wick) 기반 판정
 SEM_INTRADAY_APPROX = "intraday_approx"    # close≈mark·low≈day_low 세션 스칼라 근사(분봉 버퍼 부재 폴백)
+# W3-T4a: 분봉 버퍼가 **없는데 그 부재가 확정된 결손**(fetch 실패·요청 floor 미도달 절단)일 때의 판정.
+# 이때는 세션 스칼라 근사로 내려가지 않는다 — 근사 폴백은 "분봉 미지원 feed/무거래"를 위한 것이지
+# "우리가 못 받은 것"을 덮으라는 계약이 아니다(확증 못 한 리테스트가 확증처럼 소비되던 경로). 판정은
+# 항상 **미확증(False)** = 억제 방향이며, 사유는 소비자가 원장에 남긴다.
+# 어휘 통합 지점: 결손 사유 자체의 어휘는 feed 층(kis_indicator_feed.INTEGRITY_*)이 임시 소유하고,
+# 공용 커널(trade/shared/contracts/bar_integrity.py · W3-T2)로 승격될 때 그쪽 code 로 접는다 —
+# 여기서 자체 enum 을 만들지 않는다(이원화 금지).
+SEM_BAR_INTEGRITY_DEGRADED = "bar_integrity_degraded"
 
 # A-3 prior(문헌/이론·env 조정 대상, prior-first): 확정 N봉 종가 유지 = 리테스트 홀드 확증(n=2).
 # lower-wick pin-bar rejection = 하단 윅이 몸통 이상(ratio 1.0) 이면 지지 거부(강한 반전). shadow 로 보정.

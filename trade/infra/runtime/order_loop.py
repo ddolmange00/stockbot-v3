@@ -108,7 +108,7 @@ from trade.entry.retest import (
 from trade.entry.retest import (
     _WICK_BODY_RATIO_DEFAULT as _RETEST_WICK_BODY_RATIO_DEFAULT,
 )
-from trade.entry.retest import load_retest_knobs
+from trade.entry.retest import SEM_BAR_INTEGRITY_DEGRADED, load_retest_knobs
 from trade.entry.scenario_queue import LEG1, LEG2, ScenarioState
 from trade.entry.watch.entry_confirm import (
     EntryConfirmParams,
@@ -6858,7 +6858,8 @@ def order_tick(
 
         def _retest_bars(sym: str):
             # W1-C6(A-3): 확정 분봉 버퍼(swing_low 와 fetch 공유·TTL 캐시). 미지원 feed/실패 = None(세션
-            # 스칼라 근사 폴백). advance_retest 가 RETEST_ARMED 심볼만 호출(rate-limit 예산). observe 파리티.
+            # 스칼라 근사 폴백 — 확정 결손이면 아래 _retest_bars_degraded 가 보류시킨다).
+            # advance_retest 가 RETEST_ARMED 심볼만 호출(rate-limit 예산). observe 파리티.
             ind = rt.indicators
             if ind is None or not hasattr(ind, "get_intraday_confirmed_bars"):
                 return None
@@ -6866,6 +6867,33 @@ def order_tick(
                 return ind.get_intraday_confirmed_bars(sym)
             except Exception:
                 return None
+
+        def _retest_bars_degraded(sym: str) -> bool:
+            # W3-T4a(observe 파리티): 버퍼 부재가 **확정 결손**(fetch 예외·요청 floor 미도달 절단)이면
+            # 세션 스칼라 근사로 리테스트를 확증하지 않는다. 위 _retest_bars 와 **같은 fetch** 의 사유
+            # 레코드를 읽을 뿐이라 추가 KIS 콜 0. 무결성 seam 없는 feed = None = 기존 거동 byte-identical.
+            ind = rt.indicators
+            if ind is None or not hasattr(ind, "get_intraday_bar_integrity"):
+                return False
+            try:
+                integ = ind.get_intraday_bar_integrity(sym)
+            except Exception:
+                return False
+            if integ is None or integ.ok:
+                return False
+            # 결정 축 원장(entry_deny.v1) — armed 후보를 이 틱에 거절했다는 사실. band_transitions 는 전이
+            # 원장이라 "전이가 없었던 보류"를 담을 자리가 없다. fail-soft(record 가 예외 삼킴).
+            if rt.deny_ledger is not None:
+                feats = dict(integ.as_dict())
+                feats["stage"] = "retest_confirm"
+                rt.deny_ledger.record(
+                    build_deny_record(
+                        symbol=sym, trading_date=trading_date, source="order",
+                        action="REJECT", reason=SEM_BAR_INTEGRITY_DEGRADED,
+                        would_trigger=True, features=feats,
+                    )
+                )
+            return True
 
         entry_ledger.advance(
             _queue_mark,
@@ -6878,6 +6906,7 @@ def order_tick(
             retest_buffer_pct=retest_buffer_pct,
             retest_tol_pct=retest_tol_pct,
             retest_bars_fn=_retest_bars,
+            retest_bars_degraded_fn=_retest_bars_degraded,
             retest_hold_n=retest_hold_n,
             retest_wick_body_ratio=retest_wick_body_ratio,
         )

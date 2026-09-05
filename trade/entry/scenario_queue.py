@@ -66,6 +66,7 @@ from trade.entry.entry_band import leg_worst_case_risk_krw
 from trade.entry.retest import (
     _HOLD_N_DEFAULT,
     _WICK_BODY_RATIO_DEFAULT,
+    SEM_BAR_INTEGRITY_DEGRADED,
     SEM_INTRADAY_APPROX,
     SEM_MINUTE_CONFIRMED,
     RetestBar,
@@ -1490,6 +1491,7 @@ class ScenarioQueueStore:
         tol_pct: float,
         now: datetime,
         bars_fn: Callable[[str], Sequence[RetestBar] | None] | None = None,
+        bars_degraded_fn: Callable[[str], bool] | None = None,
         hold_n: int = _HOLD_N_DEFAULT,
         wick_body_ratio: float = _WICK_BODY_RATIO_DEFAULT,
     ) -> list[ScenarioTransition]:
@@ -1503,7 +1505,12 @@ class ScenarioQueueStore:
         W1-C6(A-3): ``bars_fn(symbol)`` → 확정 분봉 버퍼(forming 봉 drop·feed 소싱)를 주면 RETEST_ARMED→
         TRIGGERED 홀드 판정을 **확정봉 기반**(``hold_above_n_bars``/``rejection_wick``)으로 강화하고 전이
         reason 을 ``c1c_retest_minute`` 로 스탬프(측정). 버퍼 부재/부족 = 세션 스칼라 폴백 = reason
-        ``c1c_retest``(byte-identical). ``bars_fn`` None(기존 호출부·테스트) = 완전 폴백."""
+        ``c1c_retest``(byte-identical). ``bars_fn`` None(기존 호출부·테스트) = 완전 폴백.
+
+        W3-T4a: ``bars_degraded_fn(symbol)`` → 그 심볼의 **마지막 분봉 fetch 가 확정 결손**(예외·요청 floor
+        미도달 절단)인가. 버퍼가 비어 근사 폴백으로 내려가려는 순간에만 조회하며(RETEST_ARMED ∧ 버퍼 부재),
+        True 면 근사로 확증하지 않고 **미확증**으로 둔다(억제 방향·전이 0). 실패 사유의 원장 기록은 호출부
+        소유다 — 큐는 판정만 한다. 미주입(None) = 기존 거동 byte-identical."""
         transitions: list[ScenarioTransition] = []
         with self._guard():
             data = self._read()
@@ -1534,10 +1541,23 @@ class ScenarioQueueStore:
                         bars = bars_fn(rec.symbol)
                     except Exception:  # 분봉 조회 실패 = 세션 스칼라 폴백(fail-soft·날조 금지)
                         bars = None
+                # W3-T4a: 버퍼가 비어 근사 폴백으로 내려가려는 그 순간에만 무결성을 묻는다(같은 fetch 의
+                # 사유 조회 = 추가 KIS 콜 0). 버퍼가 있으면 확정봉 판정이라 물을 필요가 없다.
+                bars_degraded = False
+                if (
+                    bars_degraded_fn is not None
+                    and rec.state is ScenarioState.RETEST_ARMED
+                    and not bars
+                ):
+                    try:
+                        bars_degraded = bool(bars_degraded_fn(rec.symbol))
+                    except Exception:  # 무결성 조회 실패 = 판정 근거 없음 → 기존 거동(과차단 금지)
+                        bars_degraded = False
                 new_state, provenance = _retest_advance(
                     rec, close, low, bars,
                     buffer_pct=buffer_pct, tol_pct=tol_pct,
                     hold_n=hold_n, wick_body_ratio=wick_body_ratio,
+                    bars_degraded=bars_degraded,
                 )
                 if new_state is None or new_state == rec.state:
                     survivors.append(rec)
@@ -2523,16 +2543,24 @@ def _retest_hold_verdict(
     level: float | None, close: float | None, low: float | None,
     bars: Sequence[RetestBar] | None,
     *, tol_pct: float, hold_n: int, wick_body_ratio: float,
+    bars_degraded: bool = False,
 ) -> tuple[bool, str]:
-    """리테스트 홀드 확증 + provenance. **분봉 버퍼 우선**(W1-C6/A-3), 부재/부족 시 세션 스칼라 폴백.
+    """리테스트 홀드 확증 + provenance. **분봉 버퍼 우선**(W1-C6/A-3), 부재/부족 시 세션 스칼라 폴백
+    (단 그 부재가 **확정 결손**이면 폴백 대신 보류 — ``bars_degraded``·W3-T4a).
 
     확정 분봉 버퍼(``bars``)가 있으면 확증 = **(구간 내 되돌림 터치 ``touched_level``) AND (N봉 종가 유지
     ``hold_above_n_bars``)** — 폴백 ``retest_confirmed``(touched AND held)와 semantics 정합(S2: 터치 없는
     "돌파 후 고공 유지"만으로 확증 = 추격 재도입 금지). ``rejection_wick``(지지 거부 pin-bar·자체가 터치
     조건 내장)은 **가점 OR**(필수 AND 아님 — AND 스택 = 발화 0 함정). 두 predicate 가 모두 None(버퍼 빈손/
-    부족)이면 세션 스칼라 근사(``retest_confirmed``·기존 거동)로 폴백한다 → provenance 로 ``minute_confirmed``
+    부족)이고 그 부재가 결손으로 확정되지 않았으면 세션 스칼라 근사(``retest_confirmed``·기존 거동)로
+    폴백한다(분봉 미지원 feed·무거래 종목) → provenance 로 ``minute_confirmed``
     vs ``intraday_approx`` 를 정직 표기(측정). touch 톨러런스는 retest ``tol_pct`` 재사용(같은 '레벨 근처'
-    의미·새 매직넘버 회피). ``bars`` None(배선 미주입) = 폴백만 = byte-identical."""
+    의미·새 매직넘버 회피). ``bars`` None(배선 미주입) = 폴백만 = byte-identical.
+
+    W3-T4a: ``bars_degraded=True`` = 버퍼 부재가 **확정된 결손**(fetch 예외·요청 floor 미도달 절단)이라는
+    뜻이다. 이때 근사 폴백은 "못 받은 것"을 확증으로 둔갑시키므로 쓰지 않고 **미확증**(False)을 낸다 —
+    provenance 는 ``bar_integrity_degraded``(정직 표기·원장 사유). 버퍼가 있으면 이 플래그와 무관하게
+    확정봉 판정이 이긴다(절단은 오래된 구간을 깎아 터치를 지울 뿐이라 억제 방향)."""
     if bars:
         mc_hold = hold_above_n_bars(bars, level, hold_n)
         mc_wick = rejection_wick(
@@ -2545,6 +2573,10 @@ def _retest_hold_verdict(
             touched = touched_level(bars, level, tol_pct=tol_pct)
             confirmed = (touched and bool(mc_hold)) or bool(mc_wick)
             return confirmed, SEM_MINUTE_CONFIRMED
+    if bars_degraded:
+        # 확정 결손: 근사 폴백 금지(§3-O② 조용한 폴백 = 거짓 정상). 미확증으로 두면 래치는 RETEST_ARMED
+        # 로 살아 있으므로 다음 틱에 온전한 버퍼를 받으면 그대로 확증된다(기회 소멸 아님·보류).
+        return False, SEM_BAR_INTEGRITY_DEGRADED
     # 폴백: 세션 스칼라 근사(bar_low≈day_low·close≈mark). bars None/빈손 시 기존 거동 그대로(byte-identical).
     confirmed = retest_confirmed(
         broken_level=level, bar_low=low, reference_close=close, tol_pct=tol_pct
@@ -2557,6 +2589,7 @@ def _retest_advance(
     bars: Sequence[RetestBar] | None = None,
     *, buffer_pct: float, tol_pct: float,
     hold_n: int = _HOLD_N_DEFAULT, wick_body_ratio: float = _WICK_BODY_RATIO_DEFAULT,
+    bars_degraded: bool = False,
 ) -> tuple[ScenarioState | None, str | None]:
     """C1c 리테스트 래치 1-pass(순수) — 전진할 (상태, provenance) 반환(전진 없으면 (None, None)).
 
@@ -2565,7 +2598,11 @@ def _retest_advance(
     APPROACH) ∧ 종가 돌파 → RETEST_ARMED · RETEST_ARMED ∧ 되돌림 홀드 → TRIGGERED · RETEST_ARMED ∧ **종가확정
     하방 무효화 → ABORTED**(A-4). TRIGGERED provenance = 분봉 확정(``minute_confirmed``) vs 세션 근사
     (``intraday_approx``·W1-C6). ``bars`` None(배선 미주입) = 세션 스칼라만 = 기존 거동 byte-identical.
-    그 외/데이터 부재 → (None, None)."""
+    그 외/데이터 부재 → (None, None).
+
+    W3-T4a: ``bars_degraded=True``(버퍼 부재가 확정 결손) 면 상방 확증만 보류한다 — **하방 무효화(A-4)와
+    (WATCH|APPROACH) 돌파 래치는 무변경**이다. 둘 다 세션 스칼라 close 만 쓰고 억제-단조(발화 감소)라
+    분봉 무결성과 무관하며, 여기까지 막으면 죽은 래치가 영구 잔류한다(과차단)."""
     if rec.archetype is not Archetype.BREAKOUT or rec.style != "SWING":
         return None, None
     if rec.state in (ScenarioState.WATCH, ScenarioState.APPROACH):
@@ -2579,6 +2616,7 @@ def _retest_advance(
         confirmed, provenance = _retest_hold_verdict(
             rec.entry1, close, low, bars,
             tol_pct=tol_pct, hold_n=hold_n, wick_body_ratio=wick_body_ratio,
+            bars_degraded=bars_degraded,
         )
         if confirmed:
             return ScenarioState.TRIGGERED, provenance

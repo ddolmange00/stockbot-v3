@@ -1339,6 +1339,26 @@ def execute_live_scan(
                 ),
             },
         )
+    # W3-T4a: 절단은 실패가 아니라 **커버리지 부족**이라 위 systemic 게이트에 안 걸린다(fetch 는 성공).
+    # 그런데 절단된 심볼은 ORB/VWAP 태그가 생략된 채 파일에 실려 "봤는데 없었다"로 읽힌다 — 실제로는
+    # "보긴 봤는데 판정할 구간을 못 받았다"다. 건수를 한 줄로 집계해 그 차이를 운영자에게 남긴다
+    # (관측 전용·스캔 무차단). 절단 0 이면 로그도 0.
+    if intraday_provider is not None and getattr(
+        intraday_provider, "had_truncated_series", False
+    ):
+        log.warning(
+            "intraday_truncated_series",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": scan_profile,
+                "intraday_truncations": intraday_provider.truncation_summary,
+                "detail": (
+                    "minute series stopped before the requested session-open floor — "
+                    "those symbols carry NO intraday tag ('could not judge', not 'found nothing')"
+                ),
+            },
+        )
     # Same honesty back-stop for the order book: every OBI fetch erroring post-probe means the
     # 호가 endpoint permission/outage killed the capability, not "all neutral" — surface loudly so
     # a no-OBI-tag intraday_hot file isn't read as "looked, found no imbalance".
