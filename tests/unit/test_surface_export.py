@@ -2825,9 +2825,12 @@ def test_chart_series_section_projects_bar_identity_and_isolates_damage(tmp_path
     assert section["count"] == 1
     assert len(section["errors"]) == 1
     item = section["items"][0]
+    # S13-2: 행은 봉 본문이 아니라 **신원 인덱스**다(봉은 store·차트 API 소관).
+    assert set(item) == {"bar_set_id", "symbol", "market", "interval", "as_of", "bar_count"}
     assert item["symbol"] == "005930"
     assert item["bar_set_id"].startswith("bars_")
-    assert item["bars"][-1]["close"] == 71800.0
+    assert item["bar_count"] == len(_series().bars)
+    assert section["bars_delivery"] == surface_export.CHART_SERIES_BARS_DELIVERY
 
 
 def test_chart_series_section_can_project_only_pinned_revisions(tmp_path):
@@ -2855,7 +2858,220 @@ def test_chart_series_section_can_project_only_pinned_revisions(tmp_path):
 
     assert section["status"] == "VALID"
     assert [item["bar_set_id"] for item in section["items"]] == [original.bar_set_id]
-    assert section["items"][0]["bars"][-1]["close"] == 71800.0
+    # pin 된 판본의 신원만 실린다 — 같은 심볼의 더 새로운 latest 로 미끄러지지 않는다.
+    assert section["items"][0]["as_of"] == original.as_of
+    assert section["items"][0]["bar_count"] == len(original.bars)
+    assert "bars" not in section["items"][0]
+    # 그 신원으로 정본 store 를 직독하면 원래 봉 전량이 그대로 나온다(본문 이관의 왕복 증명).
+    loaded = store.load_by_id(section["items"][0]["bar_set_id"])
+    assert loaded is not None
+    assert [bar.to_dict() for bar in loaded.bars][-1]["close"] == 71800.0
+
+
+def test_chart_series_index_only_names_revisions_that_really_exist(tmp_path):
+    """S13-2 참조 무결 락: 인덱스가 가리키는 ``bar_set_id`` 는 ``by_id`` 에 **실재**해야 한다.
+
+    본문을 store 로 옮긴 뒤부터 인덱스 행 하나가 곧 "저 파일을 열면 봉이 있다"는 약속이다.
+    뮤테이션(정본 revision 삭제)으로 그 약속이 지켜지는지 증명한다 — 파일이 없으면 행이 사라지고
+    ``errors`` 에 사유가 남아야 한다(유령 행으로 남으면 화면이 빈 차트를 정상으로 오인한다).
+    """
+    from trade.application.chart_series_store import ChartSeriesStore
+    from trade.shared.paths import chart_series_revision_path
+
+    from tests.unit.test_chart_series import _series
+
+    series = _series()
+    store = ChartSeriesStore(tmp_path)
+    store.save(series)
+
+    section = surface_export.build_chart_series_section(
+        tmp_path, bar_set_ids=(series.bar_set_id,)
+    )
+    assert [row["bar_set_id"] for row in section["items"]] == [series.bar_set_id]
+    for row in section["items"]:
+        assert chart_series_revision_path(tmp_path, row["bar_set_id"]).is_file()
+
+    chart_series_revision_path(tmp_path, series.bar_set_id).unlink()
+    surface_export._CHART_INDEX_CACHE.clear()
+
+    after = surface_export.build_chart_series_section(
+        tmp_path, bar_set_ids=(series.bar_set_id,)
+    )
+    assert after["items"] == []
+    assert after["status"] == "BROKEN"
+    assert after["errors"] == [{"file": series.bar_set_id, "error": "missing revision"}]
+
+
+def test_chart_series_index_memo_never_serves_a_different_file(tmp_path):
+    """memo 는 **stat 신원**(경로·크기·mtime_ns)에 묶인다 — 내용이 갈리면 히트가 성립하지 않는다.
+
+    같은 ``bar_set_id`` 를 서로 다른 내용으로 손수 쓴 두 루트를 연달아 투영해, 두 번째 투영이
+    첫 번째의 캐시 행을 재사용하지 않는지 본다(테스트 간 오염·fixture 위조 방어).
+    """
+    from dataclasses import replace as _replace
+
+    from trade.application.chart_series_store import ChartSeriesStore
+
+    from tests.unit.test_chart_series import _series
+
+    original = _series()
+    first = tmp_path / "one"
+    second = tmp_path / "two"
+    ChartSeriesStore(first).save(original)
+    # 같은 id 를 유지한 채 심볼만 다른 위조 revision(내용 주소 지정 규약을 어긴 문서).
+    forged = _replace(original, symbol="000660")
+    ChartSeriesStore(second).save(forged)
+
+    first_rows = surface_export.build_chart_series_section(
+        first, bar_set_ids=(original.bar_set_id,)
+    )["items"]
+    second_rows = surface_export.build_chart_series_section(
+        second, bar_set_ids=(original.bar_set_id,)
+    )["items"]
+
+    assert first_rows[0]["symbol"] == "005930"
+    assert second_rows[0]["symbol"] == "000660"
+
+
+def test_market_briefs_section_delivers_dates_and_names_the_history_owner(tmp_path):
+    """S13-1 락: 스냅샷은 브리핑 **이력 본문**을 싣지 않고 날짜 + 소유자만 말한다."""
+    from trade.application.market_brief_store import MarketBriefStore
+    from trade.shared.contracts.market_brief import BriefKind
+
+    from tests.unit.test_market_brief import _snapshot
+
+    store = MarketBriefStore(tmp_path)
+    store.append(_snapshot(), BriefKind.PREMARKET, session_date="2026-07-29")
+    store.append(_snapshot(), BriefKind.PREMARKET, session_date="2026-07-30")
+
+    section = surface_export.build_market_briefs_section(tmp_path, session_date="2026-07-30")
+
+    assert "history" not in section
+    assert section["available_dates"] == ["2026-07-29", "2026-07-30"]
+    assert section["history_delivery"] == surface_export.MARKET_BRIEF_HISTORY_DELIVERY
+    # 선택 거래일 본문은 그대로 실린다(이력만 뺀 것이지 오늘 것을 뺀 게 아니다).
+    assert [item["session_date"] for item in section["kinds"]["PREMARKET"]["items"]] == [
+        "2026-07-30"
+    ]
+    # 지난 날짜 본문은 정본 원장에 그대로 있다 — "없어진" 것이 아니라 "옮긴" 것이다.
+    assert len(store.catalog("2026-07-29").briefs) == 1
+
+
+def test_prior_network_axes_partial_read_matches_a_full_parse(tmp_path):
+    """부분 판독이 전량 판독과 **같은 값**을 준다 + 형식이 다르면 폴백한다(S13 동반②)."""
+    from trade.shared.utils.atomic_json import write_json
+
+    document = {
+        "schema_version": "surface_snapshot.v1",
+        "us_market": {"index_live": {"status": "OK", "rows": [{"note": chr(34) + chr(92) + chr(10) + " quote-backslash-newline"}]}},
+        "kr_index_live": {"status": "OK"},
+        "candidates": {"count": 2, "items": [{"symbol": "005930"}, {"symbol": "000660"}]},
+        "trailing": {"nested": {"deep": [1, 2, 3]}},
+    }
+    path = tmp_path / "surface_snapshot.json"
+    write_json(path, document)
+
+    keys = ("us_market", "kr_index_live", "candidates", "trailing", "absent_section")
+    partial = surface_export._read_snapshot_sections(path, keys)
+
+    assert partial is not None
+    assert "absent_section" not in partial          # 없는 키를 지어내지 않는다
+    for key in ("us_market", "kr_index_live", "candidates", "trailing"):
+        assert partial[key] == document[key]        # 마지막 최상위 키까지 정확히 잘린다
+
+    compact = tmp_path / "compact.json"
+    compact.write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
+    assert surface_export._read_snapshot_sections(compact, keys) is None  # 전제 밖 = 폴백 신호
+    assert surface_export._read_snapshot_sections(tmp_path / "missing.json", keys) is None
+
+
+def test_prior_network_axes_reads_the_carry_axes_without_a_full_parse(tmp_path, monkeypatch):
+    """승계 축 판독이 부분 경로를 쓰고, 그 경로가 죽어도 전량 판독으로 **같은 답**을 낸다."""
+    from trade.shared.utils.atomic_json import write_json
+
+    axis = {"status": "OK", "rows": [{"symbol": "SPY"}]}
+    write_json(
+        surface_export.surface_snapshot_path(tmp_path / "observe"),
+        {
+            "schema_version": "surface_snapshot.v1",
+            "us_market": {"index_live": axis, "futures_live": {"status": "NOT_REQUESTED"}},
+            "macro_kr": axis,
+            "candidates": {"count": 0},
+        },
+    )
+    settings = _settings(tmp_path)
+
+    partial = surface_export._prior_network_axes(settings)
+
+    monkeypatch.setattr(surface_export, "_read_snapshot_sections", lambda path, keys: None)
+    fallback = surface_export._prior_network_axes(settings)
+
+    assert partial == fallback
+    assert partial == {"us:index_live": axis, "macro_kr": axis}  # NOT_REQUESTED 는 승계 대상 아님
+
+
+def test_surface_export_warns_when_the_snapshot_exceeds_its_byte_budget(tmp_path, monkeypatch, caplog):
+    """크기 예산 초과는 **경고로 드러내고** export 는 계속한다(스냅샷 상실이 더 나쁘다)."""
+    import logging
+
+    settings = _settings(tmp_path)
+    dest = tmp_path / "observe" / "surface_snapshot.json"
+
+    monkeypatch.setattr(surface_export, "SURFACE_SNAPSHOT_BYTE_BUDGET", 10**9)
+    with caplog.at_level(logging.WARNING, logger=surface_export.log.name):
+        surface_export.export_surface_snapshot(settings, dest=dest)
+    assert not [r for r in caplog.records if r.message == "surface_snapshot_over_byte_budget"]
+
+    caplog.clear()
+    monkeypatch.setattr(surface_export, "SURFACE_SNAPSHOT_BYTE_BUDGET", 16)
+    with caplog.at_level(logging.WARNING, logger=surface_export.log.name):
+        output = surface_export.export_surface_snapshot(settings, dest=dest)
+
+    over = [r for r in caplog.records if r.message == "surface_snapshot_over_byte_budget"]
+    assert len(over) == 1
+    assert over[0].bytes == output.stat().st_size
+    assert over[0].budget_basis == "UNMEASURED_PRIOR"
+    assert output.is_file()  # 경고는 export 를 막지 않는다
+
+
+def test_real_surface_snapshot_tripwire_compares_content_not_mtime(tmp_path, monkeypatch):
+    """conftest tripwire 자체 검증(S13 동반③): 판정 의미는 **내용 비교** 그대로다.
+
+    구 구현은 테스트마다 실 스냅샷(실측 176MB)을 두 번 읽어 두 바이트열을 동시에 들고 비교했다
+    (전수 17,000+ 테스트 × 2회). 지금은 (크기, mtime_ns) 신원 + 스트리밍 sha256 이고 세대별 캐시가
+    재계산을 막는다 — 같은 내용을 다시 쓴 경우는 여전히 **통과**해야 하고(무해), 내용이 바뀌면
+    반드시 **다르게** 보여야 한다. 가드가 조용히 무력화되면 실 스냅샷 오염이 다시 초록으로 지나간다.
+    """
+    from tests import conftest as guard
+
+    probe = tmp_path / "surface_snapshot.json"
+    probe.write_bytes(b'{"a": 1}')
+    first_identity, first_digest = guard._real_snapshot_fingerprint(probe)
+    assert first_identity is not None and first_digest
+
+    hashed = {"count": 0}
+    original_digest = guard._real_snapshot_digest
+
+    def _counted(path):
+        hashed["count"] += 1
+        return original_digest(path)
+
+    monkeypatch.setattr(guard, "_real_snapshot_digest", _counted)
+    assert guard._real_snapshot_fingerprint(probe)[1] == first_digest
+    assert hashed["count"] == 0  # 같은 세대 = 재해시 0(캐시)
+
+    # 같은 내용을 다시 써서 mtime 만 바꾼다 → 신원은 달라도 digest 는 같아야 한다(통과 의미 보존).
+    os.utime(probe, (1_600_000_000, 1_600_000_000))
+    rewritten_identity, rewritten_digest = guard._real_snapshot_fingerprint(probe)
+    assert rewritten_identity != first_identity
+    assert rewritten_digest == first_digest
+    assert hashed["count"] == 1
+
+    probe.write_bytes(b'{"a": 2}')
+    assert guard._real_snapshot_fingerprint(probe)[1] != first_digest
+
+    probe.unlink()
+    assert guard._real_snapshot_fingerprint(probe) == (None, None)
 
 
 def test_referenced_chart_ids_collects_only_explicit_pins_without_symbol_guessing():
@@ -5798,7 +6014,7 @@ def test_build_surface_snapshot_includes_external_context_features(tmp_path):
     assert section["status"] == "EMPTY" and section["rows"] == []
     assert section["blank_reason"] and section["error"] is None
     # 정책은 config 의 커밋된 계약에서 온다(런타임 유일 로드 지점).
-    assert section["policy_version"] == "external-context-policy.v1"
+    assert section["policy_version"] == "external-context-policy.v2"  # S12-b: 스캐너 수급 레인·US book v2 로 피처 구성 변경 → 스코어카드 코호트 분리
     assert section["authority"] == "SHADOW_DECISION"
     assert "external_context_features" in surface_export._SURFACE_SECTION_KEYS
     assert snap["section_health"]["external_context_features"] == "EMPTY"

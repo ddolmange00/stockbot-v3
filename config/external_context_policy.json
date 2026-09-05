@@ -1,6 +1,6 @@
 {
   "schema": "external_context_policy.v1",
-  "version": "external-context-policy.v1",
+  "version": "external-context-policy.v2",
   "authority": "SHADOW_DECISION",
   "groups": {
     "macro": {"weight": 0.15, "mandatory_for_entry": true},
@@ -14,5 +14,5 @@
   "min_entry_coverage": 0.75,
   "llm_max_abs_delta": 10.0,
   "calibration": null,
-  "note": "Initial shadow-only observation policy; not approved for paper or live entry."
+  "note": "Shadow-only observation policy; not approved for paper or live entry. v2 (2026-09-05, DK-18 S12-b): flow group now also reads the scanner supply cache and the US shadow book pin accepts v2 - feature composition changed, so scorecard samples are namespaced apart from the v1 cohort (302 settled rows). Weights/authority/coverage unchanged."
 }
