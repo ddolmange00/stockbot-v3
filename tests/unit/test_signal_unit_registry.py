@@ -173,3 +173,38 @@ def test_detector_tags_are_per_stock_not_diagnostic():
     detector = set(reg.CHART_PATTERN_TAGS) | set(reg.BREAKOUT_VOLUME_TAGS) | set(reg.REVERSION_TAGS)
     assert all(t.endswith("_DETECTED") for t in detector)
     assert not any("NOT_EVALUATED" in t or "EVALUATED_FALSE" in t or "_NEAR" in t for t in detector)
+
+
+def test_us_producer_tags_are_registered_in_the_same_momentum_family():
+    """미장 생산자(U-B)가 내는 태그 전량이 **같은 등록부·같은 family** 에 있다(어휘 이원화 0).
+
+    미장 어댑터는 계층 경계(``test_us_layer_boundary``) 때문에 KR 태그 상수를 import 하지 못하고
+    리터럴을 들고 있다 — 그 리터럴이 등록부와 갈리는 순간 US 태그는 ``measure_tag_edges`` 기본
+    집합에서 조용히 빠져 **영원히 측정되지 않는다**. 여기서 그 경로를 잠근다.
+    """
+    from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
+
+    from us_trade.observe.providers.us_factor_provider import US_FACTOR_TAGS
+
+    assert US_FACTOR_TAGS, "US 생산자 태그 목록이 비었다"
+    for tag in US_FACTOR_TAGS:
+        assert tag in reg.PER_STOCK_TAGS
+        assert reg.TAG_FAMILY[tag] == reg.TAG_FAMILY[TAG_RS_LEADER] == "momentum"
+
+
+def test_us_producer_measurement_contract_equals_the_kr_frozen_contract():
+    """US 등록 계약 = KR 이 데이터와 함께 동결한 계약 그대로(사후 지표 갈아타기 차단).
+
+    primary = +21 거래일 · NEXT_OPEN_TO_CLOSE · rank-IC(Spearman) · 월 12관측 · |t| >= 2 ·
+    대조군 = 같은 스캔의 태그 없는 후보. 두 시장이 다른 지표를 쓰면 비교 근거가 사라진다.
+    """
+    from trade.learn.measurement.candidate_grade_forward import CONTROL_SAME_SCAN_PEERS
+    from trade.shared.contracts.candidate_schema import GradeMeasurementContract
+
+    from us_trade.observe.providers.us_factor_provider import (
+        US_COUNTER_TREND_CONTROL,
+        US_COUNTER_TREND_MEASUREMENT_CONTRACT,
+    )
+
+    assert GradeMeasurementContract() == US_COUNTER_TREND_MEASUREMENT_CONTRACT
+    assert US_COUNTER_TREND_CONTROL == CONTROL_SAME_SCAN_PEERS

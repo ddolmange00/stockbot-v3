@@ -1,0 +1,419 @@
+"""US 잔차 모멘텀 + 하락일 파티션(역행 강도) 어댑터 — 계약·정렬·정직성·가중 0 락.
+
+테스트는 ``us_trade/`` 밖이라 KR SSOT(``trade.strategy...``)를 자유롭게 import 할 수 있다. 그래서
+어댑터가 경계 때문에 import 하지 못하는 두 가지(순수 계산 함수 · 태그 문자열)를 **여기서** KR 실물과
+대조해 잠근다 — 이것이 ``us_factor_provider`` 의 리터럴이 드리프트하지 못하게 하는 가드다.
+"""
+from __future__ import annotations
+
+import pytest
+from trade.shared.contracts.candidate_schema import GradeMeasurementContract
+from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.contracts.instrument_evidence import EvidenceHealth
+from trade.strategy.signals.factors.factor_momentum import (
+    ResidualMomentumParams,
+    compute_residual_momentum_map,
+)
+
+from us_trade.observe.providers import us_factor_provider as ufp
+
+# 잔차 창 최소 요구 = lookback(252) + skip(21) + beta_window(126) + 2 = 401 세션.
+_PARAMS = ResidualMomentumParams()
+_NEED = _PARAMS.lookback_days + _PARAMS.skip_days + _PARAMS.beta_window + 2
+
+
+def _dates(n: int, start: str = "20240102") -> list[str]:
+    """연속 YYYYMMDD 날짜 n개(달력 규칙 무관 — spine 은 문자열 정렬만 쓴다)."""
+    from datetime import datetime, timedelta
+
+    base = datetime.strptime(start, "%Y%m%d")
+    return [(base + timedelta(days=i)).strftime("%Y%m%d") for i in range(n)]
+
+
+def _bars(dates: list[str], closes: list[float]) -> tuple[DailyBar, ...]:
+    return tuple(
+        DailyBar(date=d, open=c, high=c * 1.01, low=c * 0.99, close=c, volume=1_000.0)
+        for d, c in zip(dates, closes, strict=True)
+    )
+
+
+def _fake_market(dates: list[str]) -> dict[str, float]:
+    """지수: 3세션마다 -1%, 나머지 +0.4% (하락일이 창의 1/3 = 파티션 표본 확보)."""
+    closes: dict[str, float] = {}
+    level = 100.0
+    for i, d in enumerate(dates):
+        level *= 0.99 if i % 3 == 0 else 1.004
+        closes[d] = level
+    return closes
+
+
+def _panel_for(dates: list[str], *, n_symbols: int, seed: float) -> dict[str, tuple[DailyBar, ...]]:
+    """β≈1 종목 n개. 심볼마다 다른 상수 잔차 drift 를 넣어 횡단면 분산을 만든다."""
+    market = _fake_market(dates)
+    ordered = sorted(market)
+    panel: dict[str, tuple[DailyBar, ...]] = {}
+    for k in range(n_symbols):
+        drift = (k - n_symbols / 2) * seed
+        level = 50.0
+        closes: list[float] = []
+        prev_m: float | None = None
+        for d in ordered:
+            m = market[d]
+            r_m = 0.0 if prev_m is None else (m / prev_m - 1.0)
+            prev_m = m
+            level *= 1.0 + r_m + drift
+            closes.append(level)
+        panel[f"SYM{k:03d}"] = _bars(ordered, closes)
+    return panel
+
+
+def _provider(panel, dates, **kwargs):
+    return ufp.UsFactorMomentumProvider(
+        max(dates),
+        compute_residual_map=compute_residual_momentum_map,
+        residual_params=_PARAMS,
+        bars_by_symbol=panel,
+        history_calendar_days=len(dates) + 10,
+        benchmark_fetch=lambda: ("S&P500(SPY)", _fake_market(dates)),
+        apply_env_overrides=False,
+        **kwargs,
+    )
+
+
+# ── 1. 태그·계약 어휘 drift-guard (import 불가 SSOT 를 테스트로 잠근다) ──────────────────────
+
+
+def test_tag_literals_equal_the_kr_ssot_constants():
+    """어댑터의 태그 리터럴 == KR ``enrich.momentum`` 상수. KR 이 이름을 바꾸면 여기서 먼저 깨진다."""
+    from trade.strategy.signals.enrich.momentum import (
+        TAG_COUNTER_TREND_LAGGARD,
+        TAG_COUNTER_TREND_LEADER,
+        TAG_RESIDUAL_MOMENTUM_LAGGARD,
+        TAG_RESIDUAL_MOMENTUM_LEADER,
+    )
+
+    assert ufp.TAG_RESIDUAL_MOMENTUM_LEADER == TAG_RESIDUAL_MOMENTUM_LEADER
+    assert ufp.TAG_RESIDUAL_MOMENTUM_LAGGARD == TAG_RESIDUAL_MOMENTUM_LAGGARD
+    assert ufp.TAG_COUNTER_TREND_LEADER == TAG_COUNTER_TREND_LEADER
+    assert ufp.TAG_COUNTER_TREND_LAGGARD == TAG_COUNTER_TREND_LAGGARD
+    assert set(ufp.US_FACTOR_TAGS) == {
+        TAG_RESIDUAL_MOMENTUM_LEADER, TAG_RESIDUAL_MOMENTUM_LAGGARD,
+        TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD,
+    }
+
+
+def test_measurement_contract_is_the_frozen_kr_contract():
+    """측정 계약 = KR 이 후보 파일에 동결한 것 그대로(+21d NEXT_OPEN_TO_CLOSE rank-IC·월 12관측·|t|>=2)."""
+    from trade.learn.measurement.candidate_grade_forward import CONTROL_SAME_SCAN_PEERS
+
+    contract = ufp.US_COUNTER_TREND_MEASUREMENT_CONTRACT
+    assert contract == GradeMeasurementContract()
+    assert contract.metric == "rank_ic_spearman"
+    assert contract.horizon_days == 21
+    assert contract.basis == "NEXT_OPEN_TO_CLOSE"
+    assert contract.observation_unit == "MONTH"
+    assert contract.min_observations == 12
+    assert contract.min_abs_t == 2.0
+    # 대조군 = 같은 스캔의 태그 없는 또래(시장 지수 대비가 아니다).
+    assert ufp.US_COUNTER_TREND_CONTROL == CONTROL_SAME_SCAN_PEERS
+    assert ufp.US_FACTOR_PRIOR_BASIS == "UNMEASURED_PRIOR"
+
+
+# ── 2. 정렬 규약: 위치가 아니라 날짜 (KR 구현과 동치) ─────────────────────────────────────────
+
+
+def test_date_align_matches_the_kr_implementation():
+    """같은 입력 → KR ``_date_align`` 과 **같은 출력**(사본 드리프트 차단)."""
+    from trade.observe.providers.krx_factor_provider import KrxFactorMomentumProvider
+
+    index = {"20240102": 10.0, "20240103": 11.0, "20240104": 12.0, "20240105": 13.0}
+    symbols = {
+        "FULL": {"20240102": 1.0, "20240103": 2.0, "20240104": 3.0, "20240105": 4.0},
+        "HALTED": {"20240102": 1.0, "20240104": 3.0, "20240105": 4.0},   # 20240103 결번
+        "LATE": {"20240104": 3.0, "20240105": 4.0},                       # 앞부분 없음
+    }
+    mine = ufp.date_align(symbols, index)
+    theirs = KrxFactorMomentumProvider._date_align(
+        {s: dict(d) for s, d in symbols.items()}, dict(index)
+    )
+    assert mine == theirs
+    aligned, market = mine
+    assert market == [10.0, 11.0, 12.0, 13.0]
+    assert aligned["HALTED"] == [1.0, 1.0, 3.0, 4.0]   # 거래정지일 = 직전 종가 이월(수익률 0)
+    assert "LATE" not in aligned                        # 앞선 가격 날조 금지 → 드롭
+
+
+def test_symbol_extra_session_outside_the_spine_is_ignored_not_shifted():
+    """spine 에 없는 종목 세션은 **버려진다**(뒤 값들을 한 칸 밀어 β 를 오염시키지 않는다)."""
+    index = {"20240102": 10.0, "20240103": 11.0}
+    symbols = {"S": {"20240102": 1.0, "20240102X": 9.9, "20240103": 2.0}}
+    aligned, _ = ufp.date_align(symbols, index)
+    assert aligned["S"] == [1.0, 2.0]
+
+
+# ── 3. 태그 산출 (KR 순수 함수 실물 호출) ────────────────────────────────────────────────────
+
+
+def test_counter_trend_and_residual_tags_are_produced_from_the_kr_math():
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    provider = _provider(panel, dates)
+    counts = provider.counts()
+    assert counts["rated"] == 40
+    assert counts["down_rated"] == 40            # 하락일 표본 충족 → 파티션 랭크 산출
+    assert counts[ufp.TAG_COUNTER_TREND_LEADER] > 0
+    assert counts[ufp.TAG_COUNTER_TREND_LAGGARD] > 0
+    # 전체 창 축과 하락일 축은 **별 축**이라 한 후보에 동시 부착될 수 있다.
+    top = max(panel, key=lambda s: provider.get_residual_momentum(s).down_rating)
+    assert ufp.TAG_COUNTER_TREND_LEADER in provider.tags(top)
+    # 등급 라벨은 분포상 위치일 뿐 — 모든 종목이 리더가 되지는 않는다.
+    tagged = [s for s in panel if ufp.TAG_COUNTER_TREND_LEADER in provider.tags(s)]
+    assert 0 < len(tagged) < len(panel)
+
+
+def test_down_day_sample_shortfall_omits_counter_trend_but_keeps_full_window_axis():
+    """하락일 표본 미달 = "못 쟀다"(원칙 D) — COUNTER_TREND 미부착, 전체 창 축은 그대로."""
+    import dataclasses
+
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    strict = dataclasses.replace(_PARAMS, min_down_days=10_000)
+    provider = ufp.UsFactorMomentumProvider(
+        max(dates),
+        compute_residual_map=compute_residual_momentum_map,
+        residual_params=strict,
+        bars_by_symbol=panel,
+        history_calendar_days=len(dates) + 10,
+        benchmark_fetch=lambda: ("S&P500(SPY)", _fake_market(dates)),
+        apply_env_overrides=False,
+    )
+    counts = provider.counts()
+    assert counts["rated"] == 40 and counts["down_rated"] == 0
+    assert counts[ufp.TAG_COUNTER_TREND_LEADER] == 0
+    assert counts[ufp.TAG_COUNTER_TREND_LAGGARD] == 0
+    any_symbol = next(iter(panel))
+    signal = provider.get_residual_momentum(any_symbol)
+    assert signal.down_rating is None and signal.down_residual_mom is None
+    assert signal.down_days_n > 0                       # 사유가 표본임이 읽힌다(0 강등 아님)
+    assert signal.rating >= 1                           # 전체 창 축은 살아 있다
+    evidence = provider.source_evidence()
+    assert evidence.health is EvidenceHealth.LIVE
+    assert "down-day partition unranked" in (evidence.blank_reason or "")
+
+
+def test_unknown_symbol_and_short_history_are_none_not_fabricated():
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    panel["SHORT"] = _bars(dates[-30:], [10.0 + i for i in range(30)])
+    provider = _provider(panel, dates)
+    assert provider.get_residual_momentum("NOT_IN_PANEL") is None
+    assert provider.tags("NOT_IN_PANEL") == ()
+    assert provider.provenance_vote("NOT_IN_PANEL") is None
+    assert provider.get_residual_momentum("SHORT") is None   # 이력 부족 → 무랭크(omit)
+
+
+# ── 4. 가중 0 락 ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_vote_family_carries_zero_weight_in_the_us_scout_mix():
+    """provenance vote 의 family 는 ``FAMILY_WEIGHTS`` 에 없어 점수 혼합에 0 을 더한다."""
+    from us_trade.observe.us_scout import FAMILY_WEIGHTS
+
+    assert ufp.US_FACTOR_VOTE_FAMILY not in FAMILY_WEIGHTS
+    assert FAMILY_WEIGHTS.get(ufp.US_FACTOR_VOTE_FAMILY, 0.0) == 0.0
+
+
+def test_provider_emits_no_family_scores_channel():
+    """어댑터 산출물에 랭킹 채널(family score/weight)이 **존재하지 않는 것**이 불변식."""
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    provider = _provider(panel, dates)
+    vote = provider.provenance_vote(next(iter(panel)))
+    assert set(vote) == {
+        "engine", "family", "pctile", "raw", "down_pctile", "down_raw", "down_days_n", "tags",
+    }
+    for banned in ("family_scores", "score", "weight", "swing_score", "context_score"):
+        assert banned not in vote
+    assert not hasattr(provider, "family_scores")
+
+
+def test_scout_scores_are_byte_identical_when_the_votes_are_appended():
+    """태그 주입은 후보 점수를 바꾸지 않는다(랭킹 무영향 뮤테이션 락)."""
+    import dataclasses
+
+    from us_trade.observe.us_scout import UsScoutThresholds, compute_signals, score_cross_section
+
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    provider = _provider(panel, dates)
+    signal_sets = [
+        compute_signals(sym, bars, completed_return_pct=0.5) for sym, bars in panel.items()
+    ]
+    adv = dict.fromkeys(panel, 10000000.0)
+    before = score_cross_section(signal_sets, adv, thresholds=UsScoutThresholds())
+    after = [
+        dataclasses.replace(
+            r,
+            votes=(*r.votes, *provider.tags(r.symbol), provider.provenance_vote(r.symbol)),
+        )
+        for r in before
+    ]
+    for b, a in zip(before, after, strict=True):
+        assert (b.context_score, b.swing_score, b.event_score, b.intraday_score) == (
+            a.context_score, a.swing_score, a.event_score, a.intraday_score
+        )
+        assert b.family_pctiles == a.family_pctiles
+        assert b.candidate_types == a.candidate_types
+
+
+# ── 5. 정직성 (결손을 0·정상으로 강등하지 않는다) ────────────────────────────────────────────
+
+
+def test_missing_benchmark_is_broken_with_a_reason():
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    provider = ufp.UsFactorMomentumProvider(
+        max(dates),
+        compute_residual_map=compute_residual_momentum_map,
+        residual_params=_PARAMS,
+        bars_by_symbol=panel,
+        benchmark_fetch=lambda: (None, None),
+        apply_env_overrides=False,
+    )
+    assert provider.get_residual_momentum("SYM000") is None
+    evidence = provider.source_evidence()
+    assert evidence.health is EvidenceHealth.BROKEN
+    assert evidence.error_code == "US_FACTOR_BENCHMARK_UNAVAILABLE"
+    assert evidence.coverage == 0.0
+
+
+def test_benchmark_fetch_raising_does_not_escape_the_build():
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+
+    def _boom():
+        raise OSError("disk gone")
+
+    provider = ufp.UsFactorMomentumProvider(
+        max(dates),
+        compute_residual_map=compute_residual_momentum_map,
+        residual_params=_PARAMS,
+        bars_by_symbol=panel,
+        benchmark_fetch=_boom,
+        apply_env_overrides=False,
+    )
+    assert provider.tags("SYM000") == ()
+    assert provider.source_evidence().error_code == "US_FACTOR_BENCHMARK_UNAVAILABLE"
+
+
+def test_panel_not_injected_is_broken_not_empty():
+    provider = ufp.UsFactorMomentumProvider(
+        "20260904",
+        compute_residual_map=compute_residual_momentum_map,
+        residual_params=_PARAMS,
+        benchmark_fetch=lambda: ("S&P500(SPY)", {"20260903": 1.0}),
+        apply_env_overrides=False,
+    )
+    evidence = provider.source_evidence()
+    assert evidence.health is EvidenceHealth.BROKEN
+    assert evidence.error_code == "US_FACTOR_PANEL_NOT_INJECTED"
+
+
+def test_stale_benchmark_spine_degrades_evidence():
+    """패널이 spine 끝보다 2세션 앞서면 잔차는 그 구간을 못 본 값 → STALE 강등."""
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    market = _fake_market(dates)
+    for day in sorted(market)[-2:]:                      # 지수만 2세션 뒤처지게 만든다
+        market.pop(day)
+    provider = ufp.UsFactorMomentumProvider(
+        max(dates),
+        compute_residual_map=compute_residual_momentum_map,
+        residual_params=_PARAMS,
+        bars_by_symbol=panel,
+        history_calendar_days=len(dates) + 10,
+        benchmark_fetch=lambda: ("S&P500(SPY)", market),
+        apply_env_overrides=False,
+    )
+    evidence = provider.source_evidence()
+    assert evidence.health is EvidenceHealth.STALE
+    assert evidence.error_code == "US_FACTOR_BENCHMARK_SPINE_STALE"
+    assert "2 session(s) behind anchor" in (evidence.blank_reason or "")
+
+
+def test_look_ahead_cut_drops_bars_after_the_anchor():
+    """anchor 이후 봉은 창에 들어가지 못한다(미완료 봉 오염 차단)."""
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    anchor = dates[-3]
+    provider = ufp.UsFactorMomentumProvider(
+        anchor,
+        compute_residual_map=compute_residual_momentum_map,
+        residual_params=_PARAMS,
+        bars_by_symbol=panel,
+        history_calendar_days=len(dates) + 10,
+        benchmark_fetch=lambda: ("S&P500(SPY)", _fake_market(dates)),
+        apply_env_overrides=False,
+    )
+    windowed = provider._completed_closes_by_date("SYM000")
+    assert max(windowed) == anchor
+    assert all(day <= anchor for day in windowed)
+
+
+# ── 6. 모집단 선별·evidence 각인·env prior ───────────────────────────────────────────────────
+
+
+def test_top_n_selection_uses_the_liquidity_rank_deterministically():
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    ordered = sorted(panel)
+    adv = {sym: float(idx) for idx, sym in enumerate(ordered)}   # 심볼 오름차순 = ADV 오름차순
+    provider = _provider(panel, dates, rank_by=adv, top_n=25)
+    counts = provider.counts()
+    assert counts["universe"] == 25 and counts["rated"] == 25
+    # 모집단 = ADV 내림차순 상위 25 = 심볼 역순 상위 25 (하위 15 는 횡단면에 없다).
+    assert all(provider.get_residual_momentum(s) is not None for s in ordered[-25:])
+    assert all(provider.get_residual_momentum(s) is None for s in ordered[:15])
+
+
+def test_source_evidence_stamps_contract_control_and_priors():
+    dates = _dates(_NEED + 5)
+    panel = _panel_for(dates, n_symbols=40, seed=0.00015)
+    provider = _provider(panel, dates)
+    evidence = provider.source_evidence()
+    assert evidence.source == "us_factor_momentum"
+    assert evidence.health is EvidenceHealth.LIVE
+    revision = evidence.revision or ""
+    for token in (
+        "rank_ic_spearman", "NEXT_OPEN_TO_CLOSE", "MONTH12", "t2.0",
+        ufp.US_COUNTER_TREND_CONTROL, "UNMEASURED_PRIOR",
+        f"mindown{_PARAMS.min_down_days}", f"minsym{_PARAMS.min_symbols}",
+        "S&P500(SPY)",
+    ):
+        assert token in revision, token
+    assert evidence.as_of == f"{max(dates)[:4]}-{max(dates)[4:6]}-{max(dates)[6:]}T00:00:00+00:00"
+    assert 0.0 < (evidence.coverage or 0.0) <= 1.0
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected_uses_prior"), [("", True), ("abc", True), ("0", True), ("7", False)]
+)
+def test_env_overrides_fall_back_to_the_kr_prior(monkeypatch, env_value, expected_uses_prior):
+    monkeypatch.setenv(ufp.US_FACTOR_DOWN_DAYS_MIN_ENV, env_value)
+    resolved = ufp.resolve_us_residual_params(_PARAMS)
+    if expected_uses_prior:
+        assert resolved.min_down_days == _PARAMS.min_down_days
+    else:
+        assert resolved.min_down_days == 7
+    assert resolved.min_symbols == _PARAMS.min_symbols       # 미설정 축은 prior 그대로
+    # 전체 창 파라미터는 절대 건드리지 않는다(승계 = 사본, 재정의 아님).
+    assert (resolved.lookback_days, resolved.skip_days, resolved.beta_window) == (
+        _PARAMS.lookback_days, _PARAMS.skip_days, _PARAMS.beta_window
+    )
+
+
+def test_compute_injection_is_mandatory():
+    with pytest.raises((ValueError, TypeError)):
+        ufp.UsFactorMomentumProvider(
+            "20260904", compute_residual_map=None, residual_params=_PARAMS,
+        )

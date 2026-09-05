@@ -100,6 +100,14 @@ MOMENTUM_TAGS: tuple[str, ...] = (
     # 되는 것뿐이고 랭킹/진입/사이징에는 닿지 않는다(measure-then-weight·원칙 G).
     # 전체 창 RESIDUAL_MOMENTUM_* 과 **별 축**이며 한 후보에 동시 부착될 수 있다(같은 잔차의 다른
     # 구간 합이라 포함관계가 아니다) — 두 태그가 함께 걸린 날은 stratified 2x2 가 각각 독립 측정한다.
+    #
+    # ⚠️ **생산자가 두 시장이다**(2026-09-05·U-B): 위 momentum 4태그(RESIDUAL_MOMENTUM_*/
+    # COUNTER_TREND_*)는 국장 ``enrich.momentum.residual_momentum_vote`` 뿐 아니라 미장
+    # ``us_trade.observe.providers.us_factor_provider.UsFactorMomentumProvider`` 도 낸다(같은 순수
+    # 함수·같은 태그 어휘 — 어휘 이원화 0). 이 등록부는 태그의 **분석 단위**(PER_STOCK)만 정의하므로
+    # 시장 중립이고 재등록이 필요 없다. 다만 측정 시 **시장을 섞어 한 stratum 에 넣지 말 것**:
+    # day-stratified 2x2 의 stratum 은 "같은 날 같은 모집단"이어야 하는데 KR/US 는 후보 파일도
+    # 거래일 캘린더도 다르다 — 시장별로 따로 돌리고 결과를 나란히 읽는다.
     TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD,
 )
 FLOW_TAGS: tuple[str, ...] = (
