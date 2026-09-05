@@ -2111,6 +2111,10 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ULP 수리 효과). ⚠️ `C:/tmp/us_ohlcv_backup` 은 **v1 envelope 스냅샷**(봉 동일·price_basis 없음) — 롤백 시 `migrate_envelope_price_basis`
   재실행 필수. 잔여 = 1~2% 드리프트 253심볼 잔여 봉합면(2% prior)·seam 252심볼 2024-08-22 이전 결측(정직)·생존편향(2016 커버리지 51.5%)·
   US 방향 등급 자매 seam B(심볼당 판독 16.7~22.9s 실측 → 벌크 판독 필수·CA 가드 소비자 측·USD 비용 함수화).
+- [ ] **데스크 헤더 DEGRADED 사유(실브라우저 실측 05:5x)** — `instrument_workspaces` PARTIAL(SCENARIO_CANDIDATE_MISMATCH 47·SCENARIO_EVIDENCE_MISMATCH 6·
+  CANDIDATE_NOT_PINNED 41) · `trading_scenario_views` PARTIAL(ANALYSIS_IDENTITY_MISSING 53 — `auto-evaluation-*` 요청의 exact analysis
+  revision 부재) · `sector_rs` 낡음(8/28, 주말). 오늘 스캔 0 이라 9/4 이전 산출의 identity 드리프트로 추정(**미확인** — 월요일 첫 스캔·평가 후
+  재측정하고 지속되면 identity 재키잉 슬라이스). `kr_macro_calendar` 소스헬스는 24h cadence 라 익일까지 DISABLED_BY_CONFIG 표기 잔존(캐시는 36행 실존).
 - [x] **W6-d 완료(직전 HEAD)** — `dashboard/direction_grade_reader.py`(KR/US 공용·판독 SSOT 재사용)·`/api/direction_grade`·성과 화면 카드. 실 payload
   node 렌더: KR UNDETECTABLE 17/24(수치 0) · US FAIL 116/24(IC +0.002 t 0.22 · 월 초과 −0.32% t −1.59 · MDD −43.3%). 봇-off 미러 불필요
   (learning 리포트 직독).
