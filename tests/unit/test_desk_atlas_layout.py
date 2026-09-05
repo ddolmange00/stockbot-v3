@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -1582,8 +1583,12 @@ def test_sleeve_performance_tables_render_for_both_markets_in_node_vm(tmp_path) 
         assert "단타" in html and "스윙" in html and "장투(코어)" in html
         assert "평균 net R" in html and "최대낙폭(R)" in html
         assert "INSUFFICIENT" in html          # 사전 등록 판정(표본 0 → 평가 불가)
-        assert "UNSUPPORTED" in html           # CORE 행은 0 이 아니라 측정 불가
         assert "회전율 UNKNOWN" in html         # 값 없음을 0 으로 채우지 않는다
+    # CORE 행의 라벨은 시장마다 다르다 — **장부가 있느냐**가 갈랐다(W7 2026-09-05):
+    #   KR = UNSUPPORTED(코어 회계의 소유자가 portfolio_reader 라 이 표에서 집계하지 않는다)
+    #   US = 실집계(us_core_book 신설) → 표본 0 은 0 이 아니라 INSUFFICIENT_SAMPLE
+    assert "UNSUPPORTED" in kr_html
+    assert "INSUFFICIENT_SAMPLE" in us_html and "UNSUPPORTED" not in us_html
         assert "크기 비교하지 말고" in html or "순위표에 세우지 말고" in html
         assert '<div class="tbl-wrap">' in html
     # 미장만: 슬리브 선언 계보 스탬프 관측(생산자 미스탬프 사실을 숫자로 남긴다).
@@ -1600,3 +1605,136 @@ def test_holdings_card_offers_the_narrative_drilldown_for_both_books() -> None:
     assert "/api/position_narrative" in card
     assert "pfRegimePlanCard(_RPL, pf)" in _HTML  # 슬리브 갭은 portfolio payload 를 받는다
     assert "pfSleevePerfCard(_PERF)" in _HTML
+
+
+# ══ W5-a 데스크 시각 SSOT 회귀 잠금 ═════════════════════════════════════════
+# owner 지적("삐쭉삐쭉하고 위치 안 맞는 것들")의 근본은 데스크가 간격·소제목·상태색을 **두 어휘로**
+# 말한 것이다: CSS 토큰 층과 렌더러의 인라인 style 이 서로 다른 픽셀 격자를 쓰고, 카드 안 소제목은
+# 각주 클래스(.note)에 인라인 font-weight 를 얹어 만들었으며, 상태 배지는 팔레트에 없는 키를
+# 무채색으로 지웠다. 아래 네 개가 그 세 어휘를 각각 한 축으로 잠근다.
+
+_SPACING_GRID = {0, 2, 4, 6, 8, 10, 12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96}
+_SPACING_DECL = re.compile(
+    r"\b(?:margin|padding|gap|row-gap|column-gap)(?:-top|-bottom|-left|-right)?\s*:\s*[^;{}\"']*"
+)
+
+
+def _css_text() -> str:
+    return _HTML[_HTML.index("<style>") : _HTML.index("</style>")]
+
+
+def _offgrid(fragment: str) -> list[str]:
+    out = []
+    for decl in _SPACING_DECL.finditer(fragment):
+        for raw in re.findall(r"(\d+(?:\.\d+)?)px", decl.group(0)):
+            value = float(raw)
+            if value != int(value) or int(value) not in _SPACING_GRID:
+                out.append(decl.group(0).strip())
+                break
+    return out
+
+
+def test_desk_css_spacing_uses_one_grid() -> None:
+    """간격은 CSS 층과 인라인 style 층이 **같은 격자**를 쓴다(격자 밖 픽셀 0).
+
+    홀수 간격이 섞이면 같은 역할의 카드끼리 줄 높이가 1~2px 어긋나 화면이 삐쭉해진다. CSS 만
+    잠그면 렌더러의 인라인 style 이 두 번째 격자를 만들어 같은 병이 재발하므로 두 층을 함께 본다."""
+    css_bad = _offgrid(_css_text())
+    assert not css_bad, f"CSS 간격 격자 밖: {css_bad[:8]}"
+
+    inline_bad: list[str] = []
+    for attr in re.finditer(r'style="([^"]*)"', _HTML[_HTML.index("</style>") :]):
+        inline_bad += _offgrid(attr.group(1))
+    assert not inline_bad, f"인라인 간격 격자 밖: {inline_bad[:12]}"
+
+
+def _cell_classes(tag: str, row: str) -> list[str]:
+    out: list[str] = []
+    for cell in re.finditer(rf"<{tag}([^>]*?)>", row):
+        attrs = cell.group(1)
+        found = re.search(r'class="([^"]*)"', attrs)
+        span = re.search(r"colspan=.?(\d+)", attrs)
+        out += [found.group(1) if found else ""] * (int(span.group(1)) if span else 1)
+    return out
+
+
+def test_desk_tables_align_header_and_cell_by_column() -> None:
+    """표의 열 정렬은 헤더와 셀이 같아야 한다(.l 좌측 · 그 외 우측).
+
+    헤더만 우측이고 셀은 좌측이면 열 축이 둘로 갈려 표가 어긋나 보인다. 렌더된 화면으로만 보면
+    데이터가 없는 표(빈 원장)는 검사에서 빠지므로, 템플릿 문자열 자체에서 thead 와 바로 뒤따르는
+    행 템플릿을 짝지어 본다."""
+    mismatches: list[str] = []
+    for head in re.finditer(r"<thead>(.*?)</thead>", _HTML, re.S):
+        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", head.group(1), re.S) or [head.group(1)]
+        th = _cell_classes("th", rows[-1])
+        rest = _HTML[head.end() :]
+        stop = re.search(r"\n(function |</script>|<thead>)", rest)
+        window = rest[: stop.start()] if stop else rest[:3000]
+        body = re.search(r"<tr[^>]*>((?:(?!</tr>).)*?<td.*?)</tr>", window, re.S)
+        if body is None or len(re.findall(r"<td", body.group(1))) < 2:
+            continue  # 그룹 머리행(td 1개 + colspan 전열)은 열 정렬 대상이 아니다
+        td = _cell_classes("td", body.group(1))
+        if len(td) != len(th):
+            continue
+        labels = [
+            re.sub(r"<[^>]+>", "", x).strip()[:14]
+            for x in re.findall(r"<th[^>]*>(.*?)</th>", rows[-1], re.S)
+        ]
+        for i, (h, d) in enumerate(zip(th, td, strict=True)):
+            if ("l" in h.split()) != ("l" in d.split()):
+                line = _HTML[: head.start()].count("\n") + 1
+                label = labels[i] if i < len(labels) else "?"
+                mismatches.append(f"desk.html:{line} col{i}({label!r}) th={h!r} td={d!r}")
+    assert not mismatches, "표 열 정렬 불일치: " + " · ".join(mismatches)
+
+
+def test_desk_status_badges_stay_visible_even_for_unknown_states() -> None:
+    """생산자가 새 상태 키를 내놔도 배지는 사라지지 않는다(무색 = 상태 소멸).
+
+    실사고: MEASURED·WARN·WARNING·INSUFFICIENT_SAMPLE·소문자 offline 이 팔레트에 없어 배경도
+    글자색도 못 받고 화면에서 지워졌다. 잠그는 것은 키 목록이 아니라 ①기본형이 보이는 칩이라는
+    것과 ②소문자 어휘를 클래스에 그대로 넣지 않는다는 규칙이다."""
+    css = _css_text()
+    base = re.search(r"\n  \.hbadge\{([^}]*)\}", css)
+    assert base is not None, ".hbadge 기본형 규칙이 사라졌다"
+    for required in ("background:", "color:", "border:"):
+        assert required in base.group(1), f".hbadge 기본형에 {required} 가 없다(미지 상태가 투명해진다)"
+
+    # 팔레트 키는 대문자 한 축 — 소문자 키가 다시 생기면 렌더 지점 정규화와 어긋난다.
+    lowercase = [k for k in re.findall(r"\.hbadge\.([A-Za-z_]+)", css) if k != k.upper()]
+    assert not lowercase, f"소문자 hbadge 팔레트 키: {lowercase}"
+
+    # 렌더 지점 정규화(생산자 어휘는 대소문자가 섞여 온다)
+    assert ".toUpperCase()" in _fn("blankBlock")
+    assert "esc(String(status||'').toUpperCase())" in _fn("scanTabsHtml")
+
+    # 정의 없는 CSS 변수는 색을 못 주고 조용히 사라진다(폴백 없는 사용만 본다).
+    # 실사고로 걷어낸 것: --text-1/--bg(선택 렌즈) · --muted(스크린 4번째 막대) · --bg-2(주차 머리행).
+    # 남은 --danger 2건은 traderAdviceCard 안에 있고 그 함수는 다른 세션이 편집 중이라 손대지
+    # 않았다 — 실패 문구가 빨강이 아니라 각주 회색으로 나온다(열린 결함, 소유 = 그 함수 작업자).
+    # 새 미정의 변수가 생기거나 --danger 가 이 함수 밖으로 번지면 red 가 된다.
+    defined = set(re.findall(r"(--[a-z0-9-]+)\s*:", _HTML))
+    used = {m.group(1) for m in re.finditer(r"var\((--[a-z0-9-]+)\)", _HTML)}
+    undefined = sorted(used - defined - {"--danger"})
+    assert not undefined, f"새 미정의 CSS 변수: {undefined}"
+    assert _HTML.count("var(--danger)") == _fn("traderAdviceCard").count("var(--danger)")
+
+
+def test_desk_card_subheadings_use_one_class() -> None:
+    """카드 안 소제목은 .sec-h 한 클래스가 소유한다(각주 클래스 + 인라인 굵기 승격 금지).
+
+    구 방식은 각주(.note 11px/--text-3)나 .eyebrow(10px 대문자·자간 .11em — 한글에서는 자간만
+    벌어진다)에 인라인 font-weight:700 과 제각각의 위 여백(0·8·9·10·12·13·14px)을 얹어 소제목을
+    흉내냈다. 제목이 본문보다 흐리고 카드마다 줄이 어긋나던 원인이다."""
+    css = _css_text()
+    assert re.search(r"\n  \.sec-h\{[^}]*font-weight:700[^}]*\}", css)
+    assert ".sec-h:first-child{margin-top:0;}" in css
+    assert _HTML.count('class="sec-h"') + _HTML.count('class="sec-h tight"') >= 50
+
+    # 블록 소제목을 인라인 굵기로 다시 만들면 red — 인라인 라벨(span)은 이 역할이 아니다.
+    revived = [
+        m.group(0)
+        for m in re.finditer(r'<(?:div|p) class="(?:note|eyebrow)" style="[^"]*font-weight:7', _HTML)
+    ]
+    assert not revived, f"소제목을 인라인 굵기로 되살린 자리: {revived[:5]}"
