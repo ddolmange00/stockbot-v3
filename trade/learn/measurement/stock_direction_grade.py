@@ -75,30 +75,26 @@ krx_universe.KR_MEASUREMENT_MIN_MARKET_CAP_KRW` / ``..._TURNOVER_KRW``)를 그�
 도래한 관측만 계산하고 나머지는 ``PENDING`` 으로 남긴다.
 
 가중 0 · 주문 무접촉 · 네트워크 0(캐시 판독 전용).
+
+## 계산은 커널이 소유한다 (W6-g — KR/US 자매 단일 SSOT)
+
+관측 격자·look-ahead 잠금·winsorized z·분위 경계·정산·2팔 통계·종합 판정은 이 파일이 아니라
+:mod:`trade.shared.quant.direction_grade` 가 소유한다. 미장 자매(``us_trade.learn.measurement.
+us_stock_direction_grade``)는 계층 경계상 ``trade.learn`` 을 import 할 수 없어서, 커널로 올리지
+않으면 같은 계약을 **두 벌 구현**하게 되고 그 순간 "두 시장을 같은 계약으로 잰다"가 거짓이 된다.
+이 파일에 남은 것은 **KR 축**뿐이다: 보통주 코드 규약 · KIS 밸류 마스터 멤버십 · 원화 임계와
+공식 체결대금 계보 · KST 15:30 결정 시각 · 상수 왕복 비용 · 원장/리포트 I/O.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import math
-import statistics
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from trade.learn.measurement.candidate_grade_forward import first_open_after
-from trade.learn.measurement.core_screen_forward import (
-    BASIS_NEXT_OPEN_TO_CLOSE,
-    DROP_BAD_PRICE,
-    DROP_CORPORATE_ACTION,
-    STATUS_MEASURED,
-    STATUS_PENDING,
-    PriceLookup,
-    measure_symbol_forward,
-)
+from trade.learn.measurement.core_screen_forward import measure_symbol_forward
 from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
@@ -106,14 +102,68 @@ from trade.observe.providers.krx_universe import (
     TURNOVER_SOURCE_OFFICIAL,
     passes_kr_universe,
 )
-from trade.shared.market_session import KR_SESSION_COMPLETE
+from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.market_session import KR_CONTINUOUS_OPEN, KR_SESSION_COMPLETE
 from trade.shared.paths import (
     stock_direction_grade_ledger_path,
     stock_direction_grade_report_path,
 )
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
-from trade.shared.quant.information_coefficient import spearman_ic
-from trade.shared.quant.risk_metrics import max_drawdown, returns_to_equity
+from trade.shared.quant.direction_grade import (
+    ARM_NET_EXCESS,
+    ARM_NOT_SIGNIFICANT,
+    ARM_RANK_IC,
+    ARM_SIGNIFICANT_NEGATIVE,
+    ARM_SIGNIFICANT_POSITIVE,
+    ARM_UNDETECTABLE,
+    BASIS_NEXT_OPEN_TO_CLOSE,
+    BLANK_SHORT_CALENDAR,
+    BLANK_TOO_FEW_ELIGIBLE,
+    CONTROL_SAME_DATE_UNIVERSE_EQUAL_WEIGHT,
+    DROP_BAD_PRICE,
+    DROP_CORPORATE_ACTION,
+    DROP_MALFORMED_LEDGER_ROW,
+    EXCLUDE_BELOW_UNIVERSE_FLOOR,
+    EXCLUDE_NO_LOOKBACK_BAR,
+    EXCLUDE_NO_MARKET_CAP,
+    EXCLUDE_NO_OBSERVATION_BAR,
+    EXCLUDE_NOT_COMMON_STOCK,
+    GRADE_LABELS,
+    MEMBERSHIP_BACKFILLED,
+    MEMBERSHIP_PIT,
+    PENDING_ENTRY_OPEN_AFTER_EXIT,
+    PENDING_HORIZON_NOT_ARRIVED,
+    PENDING_NO_ENTRY_OPEN,
+    PENDING_OBSERVATION_OFF_CALENDAR,
+    SIZE_LABELS,
+    STATUS_MEASURED,
+    STATUS_PENDING,
+    VERDICT_FAIL,
+    VERDICT_PASS,
+    VERDICT_UNDETECTABLE,
+    ArmResult,
+    DirectionGradeContract,
+    DirectionGradeError,
+    GradeLedgerRow,
+    GradeVerdict,
+    ObservationSettlement,
+    PriceLookup,
+    bucket_labels,
+    build_cross_section,
+    cross_section_fingerprint,
+    grade_verdict,
+    iid_t,
+    membership_basis,
+    month_end_observation_dates,
+    net_excess_arm,
+    newey_west_t,
+    rank_ic_arm,
+    settle_cross_section,
+    winsorized_zscores,
+)
+from trade.shared.quant.direction_grade import (
+    decision_moment_utc as _decision_moment_utc,
+)
 from trade.shared.utils.atomic_json import append_jsonl, read_jsonl, write_json
 
 STOCK_DIRECTION_GRADE_SCHEMA = "stock_direction_grade.v1"
@@ -121,70 +171,28 @@ STOCK_DIRECTION_GRADE_REPORT_SCHEMA = "stock_direction_grade_forward.v1"
 
 _KST = ZoneInfo("Asia/Seoul")
 
-#: 등급 라벨(같은 날 횡단면 분위 · Q5 = 점수 상위 20%). 순서가 곧 계약이다.
-GRADE_LABELS: tuple[str, ...] = ("Q1", "Q2", "Q3", "Q4", "Q5")
-#: 규모 구간(같은 날 시가총액 분위 · S5 = 대형). 등급과 **별 축**이다(병기용).
-SIZE_LABELS: tuple[str, ...] = ("S1", "S2", "S3", "S4", "S5")
+#: 계약 위반 예외 — 커널과 **같은 클래스**다(별도 계층을 만들면 호출자가 둘 다 잡아야 한다).
+StockDirectionGradeError = DirectionGradeError
 
-#: 2팔 중 2번째의 대조군. ``candidate_schema.CONTROL_SAME_SCAN_PEERS``(같은 스캔의 태그 없는
-#: 후보)를 쓰지 않는 이유: 이 축에는 스캔 파일이 없고 모집단이 **그 날 자격을 만족한 유니버스
-#: 전체**다. 라벨을 빌려 쓰면 계산과 이름이 어긋난다(라벨 = 계산 규율).
-CONTROL_SAME_DATE_UNIVERSE_EQUAL_WEIGHT = "SAME_DATE_UNIVERSE_EQUAL_WEIGHT"
-
-#: 멤버십 계보 — 관측일 당일 마스터(PIT) vs 오늘자 마스터로 소급 등록(생존편향 의심).
-MEMBERSHIP_PIT = "PIT_AT_OBSERVATION"
-MEMBERSHIP_BACKFILLED = "BACKFILLED_SNAPSHOT"
-
-# ── 관측 제외 사유(조용한 소멸 금지) ────────────────────────────────────────────────
-EXCLUDE_NOT_COMMON_STOCK = "not_common_stock_code"
-EXCLUDE_NO_OBSERVATION_BAR = "no_observation_bar"
-EXCLUDE_NO_LOOKBACK_BAR = "no_lookback_bar"
-EXCLUDE_NO_MARKET_CAP = "no_market_cap"
-EXCLUDE_BELOW_UNIVERSE_FLOOR = "below_measurement_universe_floor"
-
-#: 관측 자체를 등록하지 못한 사유.
-BLANK_SHORT_CALENDAR = "관측일 이전 거래일이 캐시에 부족하다 — 피처 창 미충족"
-BLANK_TOO_FEW_ELIGIBLE = "자격 종목이 최소 횡단면 크기 미만 — 분위를 만들지 않는다"
-
-#: 정산 미도래·불가 사유.
-PENDING_HORIZON_NOT_ARRIVED = "horizon_not_arrived"
-PENDING_ENTRY_OPEN_AFTER_EXIT = "entry_open_not_before_exit"
-PENDING_NO_ENTRY_OPEN = "entry_open_not_arrived"
-PENDING_OBSERVATION_OFF_CALENDAR = "observation_date_not_in_calendar"
-
-#: 원장 행 자체가 계약을 못 지킨 경우(구 스키마·손상) — 값을 지어내지 않고 탈락시킨다.
-DROP_MALFORMED_LEDGER_ROW = "malformed_ledger_row"
-
-#: 팔 판정.
-ARM_UNDETECTABLE = "UNDETECTABLE_AT_THIS_N"
-ARM_NOT_SIGNIFICANT = "NOT_SIGNIFICANT"
-ARM_SIGNIFICANT_POSITIVE = "SIGNIFICANT_POSITIVE"
-ARM_SIGNIFICANT_NEGATIVE = "SIGNIFICANT_NEGATIVE"
-
-#: 종합 판정.
-VERDICT_UNDETECTABLE = ARM_UNDETECTABLE
-VERDICT_PASS = "PASS"
-VERDICT_FAIL = "FAIL"
-
-ARM_RANK_IC = "rank_ic"
-ARM_NET_EXCESS = "net_excess_simple_return"
-
-
-class StockDirectionGradeError(ValueError):
-    """등급 축 계약 위반. 조용한 강등 대신 fail-loud."""
+#: 원장·리포트에 실리는 어휘는 전부 커널 소유다. 여기서는 re-export 만 한다(리터럴 사본 금지) —
+#: 위 import 목록이 곧 "이 축이 쓰는 어휘 전량"이고, ``__all__`` 이 표면 계약을 고정한다.
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
-# 1. 사전 등록 계약
+# 1. 사전 등록 계약(KR 축)
 # ══════════════════════════════════════════════════════════════════════════════════════
 
 
 @dataclass(frozen=True)
-class StockDirectionGradeContract:
-    """결과를 보기 전에 고정하는 계약. 이 dict 가 관측 원장의 매 행에 같이 실린다.
+class StockDirectionGradeContract(DirectionGradeContract):
+    """결과를 보기 전에 고정하는 KR 계약. 시장중립 뼈대 = :class:`DirectionGradeContract`.
 
     ``features`` = ``(이름, 되돌아보는 거래일 수, 가중)``. 값은 ``log(종가_t / 종가_{t-n})`` 이고
     가중이 음(-)인 것은 검수 단일 피처 IC 표의 부호를 그대로 옮긴 것이다(추세 추종 아님).
+
+    KR 이 더하는 축 3개: 원화 유니버스 임계 2종(측정 유니버스 SSOT 재사용)과 **상수** 왕복 비용
+    (저장소 SSOT :data:`trade.shared.quant.cost_model.DEFAULT_ROUND_TRIP_PCT`). 미장은 주당 정액
+    수수료 때문에 이 자리가 상수가 아니라 가격의 함수다 — 그래서 통화 축은 커널에 없다.
     """
 
     revision: str = "sdg.r1"
@@ -193,118 +201,35 @@ class StockDirectionGradeContract:
         ("mom_21", 21, -1.0),
         ("rev_5", 5, -1.0),
     )
-    winsor_z_limit: float = 3.0
-    grade_buckets: int = 5
-    size_buckets: int = 5
-    min_cross_section: int = 50
     min_market_cap_krw: float = KR_MEASUREMENT_MIN_MARKET_CAP_KRW
     min_turnover_krw: float = KR_MEASUREMENT_MIN_TURNOVER_KRW
-    metric: str = "rank_ic_spearman"
-    horizon_days: int = 21
-    basis: str = BASIS_NEXT_OPEN_TO_CLOSE
-    observation_unit: str = "MONTH"
-    min_observations: int = 24
-    min_abs_t: float = 2.0
-    significance_estimator: str = "newey_west_bartlett"
-    newey_west_lag: int = 3
-    net_excess_bucket: str = "Q5"
-    net_excess_control: str = CONTROL_SAME_DATE_UNIVERSE_EQUAL_WEIGHT
     round_trip_cost_pct: float = DEFAULT_ROUND_TRIP_PCT
-    #: 랭킹·사이징·진입에 들어가는 몫. 두 팔을 통과해도 자동으로 올라가지 않는다(owner 판정).
-    weight: float = 0.0
 
-    def __post_init__(self) -> None:
-        if not self.features:
-            raise StockDirectionGradeError("features must not be empty")
-        names = [name for name, _lookback, _weight in self.features]
-        if len(set(names)) != len(names):
-            raise StockDirectionGradeError(f"duplicate feature name in {names}")
-        for name, lookback, weight in self.features:
-            if lookback < 1:
-                raise StockDirectionGradeError(f"{name}: lookback must be >= 1")
-            if not (math.isfinite(weight) and weight != 0.0):
-                raise StockDirectionGradeError(f"{name}: weight must be finite and non-zero")
-        if self.grade_buckets != len(GRADE_LABELS) or self.size_buckets != len(SIZE_LABELS):
-            raise StockDirectionGradeError("bucket count must match the label vocabulary")
-        if self.min_cross_section < self.grade_buckets:
-            raise StockDirectionGradeError("min_cross_section must cover every bucket")
-        if self.basis != BASIS_NEXT_OPEN_TO_CLOSE:
-            raise StockDirectionGradeError(f"basis must stay {BASIS_NEXT_OPEN_TO_CLOSE} (동결 계약)")
-        if self.net_excess_bucket not in GRADE_LABELS:
-            raise StockDirectionGradeError(f"unknown bucket {self.net_excess_bucket!r}")
-        if self.weight != 0.0:
-            raise StockDirectionGradeError(
-                "weight must stay 0 — 측정 전 가중 부여 금지(가중은 owner 판정으로만 움직인다)"
-            )
-
-    @property
-    def max_lookback(self) -> int:
-        return max(lookback for _name, lookback, _weight in self.features)
-
-    @property
-    def feature_names(self) -> tuple[str, ...]:
-        return tuple(name for name, _lookback, _weight in self.features)
-
-    def to_dict(self) -> dict[str, Any]:
+    def universe_terms(self) -> dict[str, Any]:
         return {
-            "revision": self.revision,
-            "features": [
-                {"name": name, "lookback_sessions": lookback, "weight": weight}
-                for name, lookback, weight in self.features
-            ],
-            "winsor_z_limit": self.winsor_z_limit,
-            "grade_buckets": self.grade_buckets,
-            "size_buckets": self.size_buckets,
-            "min_cross_section": self.min_cross_section,
             "min_market_cap_krw": self.min_market_cap_krw,
             "min_turnover_krw": self.min_turnover_krw,
-            "metric": self.metric,
-            "horizon_days": self.horizon_days,
-            "basis": self.basis,
-            "observation_unit": self.observation_unit,
-            "min_observations": self.min_observations,
-            "min_abs_t": self.min_abs_t,
-            "significance_estimator": self.significance_estimator,
-            "newey_west_lag": self.newey_west_lag,
-            "net_excess_bucket": self.net_excess_bucket,
-            "net_excess_control": self.net_excess_control,
-            "round_trip_cost_pct": self.round_trip_cost_pct,
-            "weight": self.weight,
         }
+
+    def cost_terms(self) -> dict[str, Any]:
+        return {"round_trip_cost_pct": self.round_trip_cost_pct}
 
 
 CONTRACT = StockDirectionGradeContract()
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
-# 2. 관측 격자 · 순수 통계
+# 2. KR 축 프리미티브
 # ══════════════════════════════════════════════════════════════════════════════════════
-
-
-def month_end_observation_dates(calendar: Sequence[str]) -> tuple[str, ...]:
-    """캐시된 거래일 목록 → **닫힌 달의 마지막 거래일**(KST 월말 거래일) 목록.
-
-    거래일 문자열은 이미 거래소 로컬(KST) 날짜라 UTC 라벨링 오류가 개입할 자리가 없다(조사
-    스크립트가 UTC epoch 로 달을 라벨링해 격자가 어긋났던 지점). 마지막 달은 **아직 닫히지
-    않았으므로 제외**한다 — 진행 중인 달의 중간 거래일을 월말로 등록하면 격자가 오염된다.
-    """
-    last_of_month: dict[str, str] = {}
-    for date in sorted(calendar):
-        if len(date) != 8 or not date.isdigit():
-            raise StockDirectionGradeError(f"calendar date must be YYYYMMDD, got {date!r}")
-        last_of_month[date[:6]] = date
-    months = sorted(last_of_month)
-    return tuple(last_of_month[month] for month in months[:-1])
 
 
 def decision_moment_utc(observation_date: str) -> str:
     """관측일의 **결정 시각**(그 날 일봉이 확정되는 15:30 KST)을 UTC ISO 로.
 
-    이 시각이 look-ahead 잠금의 입력이다(:func:`candidate_grade_forward.first_open_after` 재사용):
-    그날 시가는 이미 지나갔으므로 진입가는 **다음 거래일 시가**가 된다.
+    이 시각이 look-ahead 잠금의 입력이다(커널 ``first_open_after``): 그날 시가는 이미 지나갔으므로
+    진입가는 **다음 거래일 시가**가 된다.
     """
-    day = datetime.strptime(observation_date, "%Y%m%d").date()
-    return datetime.combine(day, KR_SESSION_COMPLETE, tzinfo=_KST).astimezone(UTC).isoformat()
+    return _decision_moment_utc(observation_date, session_complete=KR_SESSION_COMPLETE, tz=_KST)
 
 
 def is_kr_common_stock(symbol: str) -> bool:
@@ -315,116 +240,6 @@ def is_kr_common_stock(symbol: str) -> bool:
     다른 주식**(우선주)만 걸러낸다.
     """
     return len(symbol) == 6 and symbol.isdigit() and symbol.endswith("0")
-
-
-def winsorized_zscores(values: Sequence[float], *, limit: float) -> list[float]:
-    """횡단면 z(평균/표준편차)를 ±``limit`` 로 자른 값. 분산 0 이면 전부 0.0(사실).
-
-    자르는 이유: KR 월간 수익 분포는 꼬리가 두꺼워 한두 종목이 z 를 통째로 끌고 간다. 자르지
-    않으면 그 종목이 등급 경계를 혼자 정한다.
-    """
-    if not values:
-        return []
-    if len(values) == 1:
-        return [0.0]
-    mean = statistics.fmean(values)
-    sd = statistics.stdev(values)
-    if not (math.isfinite(sd) and sd > 0.0):
-        return [0.0] * len(values)
-    return [max(-limit, min(limit, (value - mean) / sd)) for value in values]
-
-
-def bucket_labels(
-    values: Sequence[float], symbols: Sequence[str], labels: Sequence[str]
-) -> dict[str, str]:
-    """값 오름차순 등개수 분위 → ``{symbol: label}``. 마지막 라벨이 최상위 분위다.
-
-    동률은 ``(값, 심볼)`` 로 결정론적으로 갈린다 — 같은 입력이 항상 같은 등급을 낸다(재현성).
-    경계는 ``round(k * n / buckets)`` 로 **그 날 안에서만** 정한다(pooled 임계 금지 — 전 기간
-    분포로 임계를 잡으면 오늘의 등급이 미래 분포를 안 셈이 된다).
-    """
-    if len(values) != len(symbols):
-        raise StockDirectionGradeError("values/symbols length mismatch")
-    n = len(values)
-    buckets = len(labels)
-    if n < buckets:
-        raise StockDirectionGradeError(f"need >= {buckets} rows to bucket, got {n}")
-    order = sorted(range(n), key=lambda i: (values[i], symbols[i]))
-    edges = [round(k * n / buckets) for k in range(buckets + 1)]
-    out: dict[str, str] = {}
-    for k in range(buckets):
-        for position in order[edges[k]: edges[k + 1]]:
-            out[symbols[position]] = labels[k]
-    return out
-
-
-def newey_west_t(values: Sequence[float], *, lag: int) -> float | None:
-    """평균의 Newey-West(Bartlett) t 통계. 표본<2 또는 분산<=0 이면 None(0 으로 위장 금지).
-
-    월말 관측 + 21거래일 지평이라 창이 사실상 겹치지 않지만, 겹침이 조금이라도 있으면 iid t 가
-    부풀려지므로 유의성 판정은 이 추정량으로 한다(iid t 는 참고로 함께 낸다).
-    """
-    xs = [float(value) for value in values]
-    n = len(xs)
-    if n < 2 or lag < 0:
-        return None
-    mean = statistics.fmean(xs)
-    errors = [x - mean for x in xs]
-    variance = sum(e * e for e in errors) / n
-    for k in range(1, min(lag, n - 1) + 1):
-        gamma = sum(errors[i + k] * errors[i] for i in range(n - k)) / n
-        variance += 2.0 * (1.0 - k / (lag + 1.0)) * gamma
-    if not (math.isfinite(variance) and variance > 0.0):
-        return None
-    return mean / math.sqrt(variance / n)
-
-
-def iid_t(values: Sequence[float]) -> float | None:
-    """평균의 iid t 통계(참고축). 표본<2 또는 표준편차 0 이면 None."""
-    xs = [float(value) for value in values]
-    if len(xs) < 2:
-        return None
-    sd = statistics.stdev(xs)
-    if not (math.isfinite(sd) and sd > 0.0):
-        return None
-    return statistics.fmean(xs) / (sd / math.sqrt(len(xs)))
-
-
-def _round_or_none(value: float | None, digits: int) -> float | None:
-    return None if value is None else round(value, digits)
-
-
-def _sample_skew(values: Sequence[float]) -> float | None:
-    """분포 비대칭(모집단 3차 적률/표준편차^3). 표본<3 또는 분산 0 이면 None."""
-    xs = [float(value) for value in values]
-    n = len(xs)
-    if n < 3:
-        return None
-    mean = statistics.fmean(xs)
-    variance = sum((x - mean) ** 2 for x in xs) / n
-    if not (math.isfinite(variance) and variance > 0.0):
-        return None
-    third = sum((x - mean) ** 3 for x in xs) / n
-    return third / variance ** 1.5
-
-
-def _max_consecutive_negative(values: Sequence[float]) -> int:
-    worst = 0
-    run = 0
-    for value in values:
-        run = run + 1 if value < 0 else 0
-        worst = max(worst, run)
-    return worst
-
-
-def _max_drawdown_pct(returns: Sequence[float]) -> float | None:
-    """단순수익 시계열의 최대 낙폭(%). -100% 이하 구간이 있으면 None(곡선 정의 불가)."""
-    if not returns:
-        return None
-    if any(value <= -1.0 for value in returns):
-        return None
-    curve = returns_to_equity(returns, include_start=True)
-    return -100.0 * max_drawdown(curve)
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -442,7 +257,7 @@ class UniverseMember:
 
 @dataclass(frozen=True)
 class GradeRow:
-    """한 종목·한 관측일의 등급 행. 원장에 그대로 실린다."""
+    """한 종목·한 관측일의 등급 행. 원장에 그대로 실린다(통화 라벨은 KR 원화)."""
 
     symbol: str
     score: float
@@ -496,12 +311,7 @@ class Observation:
     @property
     def fingerprint(self) -> str:
         """등급 배정의 지문 — 같은 revision·같은 관측일이 같은 결과였는지 사후 대조용."""
-        payload = json.dumps(
-            [[row.symbol, row.grade, row.size_bucket, round(row.score, 6)] for row in self.rows],
-            ensure_ascii=False,
-            sort_keys=True,
-        )
-        return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        return cross_section_fingerprint(self.rows)
 
     def grade_counts(self) -> dict[str, int]:
         return {label: sum(1 for row in self.rows if row.grade == label) for label in GRADE_LABELS}
@@ -529,10 +339,6 @@ class Observation:
         }
 
 
-def _membership_basis(membership_as_of: str, observation_date: str) -> str:
-    return MEMBERSHIP_PIT if membership_as_of == observation_date else MEMBERSHIP_BACKFILLED
-
-
 def build_observation(
     observation_date: str,
     *,
@@ -544,165 +350,72 @@ def build_observation(
     cache_symbol_count: int = 0,
     contract: StockDirectionGradeContract = CONTRACT,
 ) -> Observation:
-    """한 월말 거래일의 등급 횡단면(순수 — I/O 는 주입된 두 콜러블뿐).
+    """한 월말 거래일의 등급 횡단면(KR 축을 커널에 주입한다 — 계산은 커널 소유).
 
-    look-ahead 잠금: 피처 창은 ``[calendar[i - max_lookback], observation_date]`` 이고 그 구간 밖의
-    봉은 **요청조차 하지 않는다**. 되돌아보는 지점은 심볼의 자체 배열 인덱스가 아니라 **거래일
-    캘린더 날짜**로 잡는다 — 거래정지로 봉이 빠진 종목이 자기 배열로 63칸 되돌아가면 남들보다 더
-    먼 과거를 보게 되고, 그 창 차이가 곧 점수 차이가 된다.
+    KR 이 주입하는 것: 보통주 코드 규약 · 공식 체결대금(없으면 종가x거래량 근사 + 계보 각인) ·
+    원화 유니버스 임계. look-ahead 잠금과 분위 경계는 커널이 잠근다.
     """
-    dates = list(calendar)
-    if observation_date not in dates:
-        raise StockDirectionGradeError(
-            f"observation date {observation_date} not in calendar — 캐시 밖 날짜로 등급을 만들지 않는다"
-        )
-    base = {
-        "observation_date": observation_date,
-        "decision_at_utc": decision_moment_utc(observation_date),
-        "contract": contract,
-        "membership_as_of": membership_as_of,
-        "membership_basis": _membership_basis(membership_as_of, observation_date),
-        "universe_master_rows": len(universe),
-        "cache_symbol_count": cache_symbol_count,
-    }
-    index = dates.index(observation_date)
-    if index < contract.max_lookback:
-        return Observation(**base, blank_reason=BLANK_SHORT_CALENDAR)
 
-    window_start = dates[index - contract.max_lookback]
-    lookback_dates = {name: dates[index - lookback] for name, lookback, _w in contract.features}
-    excluded: dict[str, int] = {}
-
-    def drop(reason: str) -> None:
-        excluded[reason] = excluded.get(reason, 0) + 1
-
-    symbols: list[str] = []
-    raw_features: dict[str, list[float]] = {name: [] for name in contract.feature_names}
-    caps: list[float] = []
-    turnovers: list[float] = []
-    sources: list[str] = []
-    for member in sorted(universe, key=lambda m: m.symbol):
-        symbol = member.symbol
-        if not is_kr_common_stock(symbol):
-            drop(EXCLUDE_NOT_COMMON_STOCK)
-            continue
-        bars = price_lookup(window_start, observation_date, symbol)
-        if not bars:
-            # 빈 시퀀스 = 이력 없음 또는 조정기준 혼합/CA 갭(판독기가 통째로 비운다).
-            drop(DROP_CORPORATE_ACTION)
-            continue
-        by_date = {bar.date: bar for bar in bars}
-        observation_bar = by_date.get(observation_date)
-        if observation_bar is None:
-            drop(EXCLUDE_NO_OBSERVATION_BAR)
-            continue
-        if observation_bar.close <= 0:
-            drop(DROP_BAD_PRICE)
-            continue
-        values: dict[str, float] = {}
-        rejected = False
-        for name, _lookback, _weight in contract.features:
-            past = by_date.get(lookback_dates[name])
-            if past is None:
-                drop(EXCLUDE_NO_LOOKBACK_BAR)
-                rejected = True
-                break
-            if past.close <= 0:
-                drop(DROP_BAD_PRICE)
-                rejected = True
-                break
-            values[name] = math.log(observation_bar.close / past.close)
-        if rejected:
-            continue
-        turnover, cap = official_values(observation_date, symbol)
+    def values(_date: str, symbol: str, observation_bar: DailyBar) -> tuple[float, float, str]:
+        turnover, cap = official_values(_date, symbol)
         source = TURNOVER_SOURCE_OFFICIAL
         if not (math.isfinite(turnover) and turnover > 0.0):
             # 공식 체결대금이 없는 날짜(구 소스)는 종가x거래량 근사로 채우되 계보를 각인한다
             # (krx_universe 정직성 ① 과 같은 규약 — 근사는 상향 편향이 있다).
             turnover = observation_bar.close * observation_bar.volume
             source = TURNOVER_SOURCE_BAR
-        if not (math.isfinite(cap) and cap > 0.0):
-            drop(EXCLUDE_NO_MARKET_CAP)
-            continue
-        if not passes_kr_universe(
+        return turnover, cap, source
+
+    def eligible(cap: float, turnover: float) -> bool:
+        return passes_kr_universe(
             market_cap_krw=cap,
             turnover_krw=turnover,
             min_market_cap=contract.min_market_cap_krw,
             min_turnover=contract.min_turnover_krw,
-        ):
-            drop(EXCLUDE_BELOW_UNIVERSE_FLOOR)
-            continue
-        symbols.append(symbol)
-        for name in contract.feature_names:
-            raw_features[name].append(values[name])
-        caps.append(float(cap))
-        turnovers.append(float(turnover))
-        sources.append(source)
-
-    if len(symbols) < contract.min_cross_section:
-        return Observation(
-            **base,
-            excluded=excluded,
-            blank_reason=(
-                f"{BLANK_TOO_FEW_ELIGIBLE} (자격 {len(symbols)} < {contract.min_cross_section})"
-            ),
         )
 
-    zscores = {
-        name: winsorized_zscores(raw_features[name], limit=contract.winsor_z_limit)
-        for name in contract.feature_names
-    }
-    weight_sum = sum(abs(weight) for _name, _lookback, weight in contract.features)
-    scores = [
-        sum(weight * zscores[name][i] for name, _lookback, weight in contract.features) / weight_sum
-        for i in range(len(symbols))
-    ]
-    grades = bucket_labels(scores, symbols, GRADE_LABELS)
-    sizes = bucket_labels(caps, symbols, SIZE_LABELS)
-    rows = tuple(
-        GradeRow(
-            symbol=symbol,
-            score=scores[i],
-            grade=grades[symbol],
-            size_bucket=sizes[symbol],
-            market_cap_krw=caps[i],
-            turnover_krw=turnovers[i],
-            turnover_source=sources[i],
-            features={name: raw_features[name][i] for name in contract.feature_names},
-        )
-        for i, symbol in enumerate(symbols)
+    section = build_cross_section(
+        observation_date,
+        calendar=calendar,
+        symbols=[member.symbol for member in universe],
+        price_lookup=price_lookup,
+        values=values,
+        eligible=eligible,
+        is_common_stock=is_kr_common_stock,
+        contract=contract,
     )
-    return Observation(**base, rows=rows, excluded=excluded)
+    return Observation(
+        observation_date=observation_date,
+        decision_at_utc=decision_moment_utc(observation_date),
+        contract=contract,
+        membership_as_of=membership_as_of,
+        membership_basis=membership_basis(membership_as_of, observation_date),
+        universe_master_rows=len(universe),
+        cache_symbol_count=cache_symbol_count,
+        rows=tuple(
+            GradeRow(
+                symbol=row.symbol,
+                score=row.score,
+                grade=row.grade,
+                size_bucket=row.size_bucket,
+                market_cap_krw=row.market_cap,
+                turnover_krw=row.turnover,
+                turnover_source=row.turnover_source,
+                features=row.features,
+            )
+            for row in section.rows
+        ),
+        excluded=section.excluded,
+        blank_reason=section.blank_reason,
+    )
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
 # 4. 등록 원장(append-only)
 # ══════════════════════════════════════════════════════════════════════════════════════
 
-
-@dataclass(frozen=True)
-class LedgerRow:
-    """원장에서 되읽은 관측 1건(정산 입력). 계약은 **행이 들고 있는 것**을 쓴다."""
-
-    observation_date: str
-    decision_at_utc: str
-    revision: str
-    membership_basis: str
-    contract: Mapping[str, Any]
-    rows: tuple[Mapping[str, Any], ...]
-    blank_reason: str = ""
-
-    @property
-    def horizon_days(self) -> int:
-        return int(self.contract["horizon_days"])
-
-    @property
-    def basis(self) -> str:
-        return str(self.contract["basis"])
-
-    @property
-    def top_bucket(self) -> str:
-        return str(self.contract["net_excess_bucket"])
+#: 원장에서 되읽은 관측 1건(정산 입력) — 커널 계약 그대로다.
+LedgerRow = GradeLedgerRow
 
 
 def registered_observation_dates(ledger_path: str | Path, *, revision: str) -> set[str]:
@@ -761,66 +474,8 @@ def load_ledger(ledger_path: str | Path, *, revision: str | None = None) -> tupl
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
-# 5. 정산(2팔)
+# 5. 정산(2팔) — 계산은 커널, 주입은 KR
 # ══════════════════════════════════════════════════════════════════════════════════════
-
-
-@dataclass(frozen=True)
-class ObservationSettlement:
-    """한 관측일의 정산. ``PENDING`` 이면 수치 대신 사유만 남는다."""
-
-    observation_date: str
-    status: str
-    membership_basis: str
-    entry_open_date: str = ""
-    exit_date: str = ""
-    pending_reason: str = ""
-    measured_n: int = 0
-    listed_n: int = 0
-    dropped: Mapping[str, int] = field(default_factory=dict)
-    dropped_by_grade: Mapping[str, int] = field(default_factory=dict)
-    rank_ic: float | None = None
-    rank_ic_by_size: Mapping[str, float | None] = field(default_factory=dict)
-    grade_mean_return: Mapping[str, float | None] = field(default_factory=dict)
-    top_bucket_gross: float | None = None
-    top_bucket_net: float | None = None
-    universe_equal_weight: float | None = None
-    net_excess: float | None = None
-    turnover_fraction: float | None = None
-
-    def __post_init__(self) -> None:
-        if self.status not in (STATUS_MEASURED, STATUS_PENDING):
-            raise StockDirectionGradeError(f"unknown status {self.status!r}")
-        if self.status == STATUS_PENDING and not self.pending_reason:
-            raise StockDirectionGradeError("PENDING must carry a reason")
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "observation_date": self.observation_date,
-            "status": self.status,
-            "membership_basis": self.membership_basis,
-            "entry_open_date": self.entry_open_date,
-            "exit_date": self.exit_date,
-            "pending_reason": self.pending_reason,
-            "measured_n": self.measured_n,
-            "listed_n": self.listed_n,
-            "dropped": dict(sorted(self.dropped.items())),
-            "dropped_by_grade": dict(sorted(self.dropped_by_grade.items())),
-            "rank_ic": _round_or_none(self.rank_ic, 6),
-            "rank_ic_by_size": {
-                bucket: _round_or_none(value, 6)
-                for bucket, value in sorted(self.rank_ic_by_size.items())
-            },
-            "grade_mean_return": {
-                grade: _round_or_none(value, 6)
-                for grade, value in sorted(self.grade_mean_return.items())
-            },
-            "top_bucket_gross": _round_or_none(self.top_bucket_gross, 6),
-            "top_bucket_net": _round_or_none(self.top_bucket_net, 6),
-            "universe_equal_weight": _round_or_none(self.universe_equal_weight, 6),
-            "net_excess": _round_or_none(self.net_excess, 6),
-            "turnover_fraction": _round_or_none(self.turnover_fraction, 4),
-        }
 
 
 def settle_observation(
@@ -833,383 +488,34 @@ def settle_observation(
 ) -> tuple[ObservationSettlement, frozenset[str] | None]:
     """관측 1건 정산 + 다음 관측이 쓸 상위 분위 명단(회전율 계산용).
 
-    진입가는 **결정 시각 이후 처음 열리는 세션의 시가**다(:func:`first_open_after` 재사용 —
-    look-ahead 잠금 SSOT). 종료일은 ``관측일 + horizon`` 거래일의 종가다.
+    KR 이 주입하는 것: 일봉 캐시 판독 기반 측정기(``measure_symbol_forward`` — 측정 계산기
+    이원화 금지) · **상수** 왕복 비용 · 09:00 KST 개장 규약. 나머지는 커널이 한다.
     """
-    date = ledger_row.observation_date
-    dates = list(calendar)
-    if date not in dates:
-        return (
-            ObservationSettlement(
-                observation_date=date,
-                status=STATUS_PENDING,
-                membership_basis=ledger_row.membership_basis,
-                pending_reason=(
-                    f"{PENDING_OBSERVATION_OFF_CALENDAR}: 관측일 {date} 가 현재 일봉 캐시 창에 없다"
-                ),
-                listed_n=len(ledger_row.rows),
-            ),
-            previous_top_bucket,
-        )
-    index = dates.index(date)
-    open_date = first_open_after(ledger_row.decision_at_utc, dates[index:])
-    if not open_date:
-        return (
-            ObservationSettlement(
-                observation_date=date,
-                status=STATUS_PENDING,
-                membership_basis=ledger_row.membership_basis,
-                pending_reason=f"{PENDING_NO_ENTRY_OPEN}: 결정 시각 이후 개장한 거래일이 캐시에 없다",
-                listed_n=len(ledger_row.rows),
-            ),
-            previous_top_bucket,
-        )
-    exit_index = index + ledger_row.horizon_days
-    if exit_index >= len(dates):
-        missing = exit_index - (len(dates) - 1)
-        return (
-            ObservationSettlement(
-                observation_date=date,
-                status=STATUS_PENDING,
-                membership_basis=ledger_row.membership_basis,
-                entry_open_date=open_date,
-                pending_reason=(
-                    f"{PENDING_HORIZON_NOT_ARRIVED}: +{ledger_row.horizon_days}거래일 미도래 — "
-                    f"캐시 마지막 거래일 {dates[-1]} 이후 {missing}거래일 더 필요"
-                ),
-                listed_n=len(ledger_row.rows),
-            ),
-            previous_top_bucket,
-        )
-    exit_date = dates[exit_index]
-    if open_date >= exit_date:
-        return (
-            ObservationSettlement(
-                observation_date=date,
-                status=STATUS_PENDING,
-                membership_basis=ledger_row.membership_basis,
-                entry_open_date=open_date,
-                exit_date=exit_date,
-                pending_reason=(
-                    f"{PENDING_ENTRY_OPEN_AFTER_EXIT}: 진입 시가일 {open_date} 이 종료일 "
-                    f"{exit_date} 보다 앞서지 않는다"
-                ),
-                listed_n=len(ledger_row.rows),
-            ),
-            previous_top_bucket,
-        )
-
     basis = ledger_row.basis
-    returns: dict[str, float] = {}
-    dropped: dict[str, int] = {}
-    dropped_by_grade: dict[str, int] = {}
-    grade_of: dict[str, str] = {}
-    size_of: dict[str, str] = {}
-    score_of: dict[str, float] = {}
-    for row in ledger_row.rows:
-        symbol = str(row.get("symbol") or "")
-        grade = str(row.get("grade") or "")
-        score = row.get("score")
-        # 점수 결손을 0 으로 대체하지 않는다 — 0 은 "중립 점수"라는 없는 사실이 되고 그대로
-        # rank-IC 에 들어간다(원장 손상은 탈락 사유로 남긴다).
-        if (
-            not symbol
-            or grade not in GRADE_LABELS
-            or not isinstance(score, (int, float))
-            or isinstance(score, bool)
-            or not math.isfinite(float(score))
-        ):
-            dropped[DROP_MALFORMED_LEDGER_ROW] = dropped.get(DROP_MALFORMED_LEDGER_ROW, 0) + 1
-            continue
-        grade_of[symbol] = grade
-        size_of[symbol] = str(row.get("size_bucket") or "")
-        score_of[symbol] = float(score)
-        measure = measure_symbol_forward(
+
+    def measure(
+        symbol: str, entry_date: str, next_date: str, exit_date: str
+    ) -> tuple[float | None, tuple[str, ...]]:
+        result = measure_symbol_forward(
             symbol,
-            entry_date=date,
-            next_date=open_date,
+            entry_date=entry_date,
+            next_date=next_date,
             exit_date=exit_date,
             price_lookup=price_lookup,
         )
-        value = measure.returns.get(basis)
+        value = result.returns.get(basis)
         if value is None:
-            for reason in measure.reasons or ("unmeasured",):
-                dropped[reason] = dropped.get(reason, 0) + 1
-            dropped_by_grade[grade] = dropped_by_grade.get(grade, 0) + 1
-            continue
-        returns[symbol] = value
+            return None, tuple(result.reasons)
+        return value, ()
 
-    if len(returns) < 2:
-        return (
-            ObservationSettlement(
-                observation_date=date,
-                status=STATUS_PENDING,
-                membership_basis=ledger_row.membership_basis,
-                entry_open_date=open_date,
-                exit_date=exit_date,
-                pending_reason=(
-                    f"측정된 종목이 {len(returns)}개뿐이다 — 이 관측일은 횡단면을 이루지 못한다"
-                ),
-                listed_n=len(ledger_row.rows),
-                dropped=dropped,
-                dropped_by_grade=dropped_by_grade,
-            ),
-            previous_top_bucket,
-        )
-
-    measured = sorted(returns)
-    rank_ic = spearman_ic([score_of[s] for s in measured], [returns[s] for s in measured])
-    rank_ic_by_size: dict[str, float | None] = {}
-    for bucket in SIZE_LABELS:
-        members = [s for s in measured if size_of.get(s) == bucket]
-        rank_ic_by_size[bucket] = (
-            spearman_ic([score_of[s] for s in members], [returns[s] for s in members])
-            if len(members) >= 3
-            else None
-        )
-    grade_mean: dict[str, float | None] = {}
-    for label in GRADE_LABELS:
-        members = [returns[s] for s in measured if grade_of[s] == label]
-        grade_mean[label] = statistics.fmean(members) if members else None
-
-    top_bucket = ledger_row.top_bucket
-    top_names = frozenset(s for s in measured if grade_of[s] == top_bucket)
-    top_gross = statistics.fmean([returns[s] for s in top_names]) if top_names else None
-    universe_ew = statistics.fmean([returns[s] for s in measured])
-    turnover_fraction: float | None = None
-    top_net: float | None = None
-    net_excess: float | None = None
-    if top_gross is not None and top_names:
-        if previous_top_bucket is None:
-            turnover_fraction = 1.0  # 첫 관측은 전량 신규 매수다(회전율을 0 으로 깎지 않는다)
-        else:
-            turnover_fraction = 1.0 - len(top_names & previous_top_bucket) / len(top_names)
-        top_net = top_gross - turnover_fraction * (cost_round_trip_pct / 100.0)
-        net_excess = top_net - universe_ew
-
-    settlement = ObservationSettlement(
-        observation_date=date,
-        status=STATUS_MEASURED,
-        membership_basis=ledger_row.membership_basis,
-        entry_open_date=open_date,
-        exit_date=exit_date,
-        measured_n=len(measured),
-        listed_n=len(ledger_row.rows),
-        dropped=dropped,
-        dropped_by_grade=dropped_by_grade,
-        rank_ic=rank_ic,
-        rank_ic_by_size=rank_ic_by_size,
-        grade_mean_return=grade_mean,
-        top_bucket_gross=top_gross,
-        top_bucket_net=top_net,
-        universe_equal_weight=universe_ew,
-        net_excess=net_excess,
-        turnover_fraction=turnover_fraction,
-    )
-    return settlement, (top_names or previous_top_bucket)
-
-
-@dataclass(frozen=True)
-class ArmResult:
-    """한 팔의 축적 판정. ``conclusion`` 은 표본이 계약 하한을 넘은 뒤에만 유의성을 말한다."""
-
-    arm: str
-    n_observations: int
-    required_observations: int
-    mean: float | None
-    t_iid: float | None
-    t_newey_west: float | None
-    positive_pct: float | None
-    conclusion: str
-    detail: Mapping[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "arm": self.arm,
-            "n_observations": self.n_observations,
-            "required_observations": self.required_observations,
-            "mean": _round_or_none(self.mean, 6),
-            "t_iid": _round_or_none(self.t_iid, 3),
-            "t_newey_west": _round_or_none(self.t_newey_west, 3),
-            "positive_pct": _round_or_none(self.positive_pct, 4),
-            "conclusion": self.conclusion,
-            "detail": dict(sorted(self.detail.items())),
-        }
-
-
-def _conclude(
-    values: Sequence[float], *, contract: StockDirectionGradeContract
-) -> tuple[float | None, float | None, float | None, float | None, str]:
-    """(mean, t_iid, t_nw, positive_pct, conclusion) — 판정은 NW t 로만 한다."""
-    if not values:
-        return None, None, None, None, ARM_UNDETECTABLE
-    mean = statistics.fmean(values)
-    t_iid = iid_t(values)
-    t_nw = newey_west_t(values, lag=contract.newey_west_lag)
-    positive = sum(1 for value in values if value > 0) / len(values)
-    if len(values) < contract.min_observations:
-        return mean, t_iid, t_nw, positive, ARM_UNDETECTABLE
-    if t_nw is None or abs(t_nw) < contract.min_abs_t:
-        return mean, t_iid, t_nw, positive, ARM_NOT_SIGNIFICANT
-    conclusion = ARM_SIGNIFICANT_POSITIVE if t_nw > 0 else ARM_SIGNIFICANT_NEGATIVE
-    return mean, t_iid, t_nw, positive, conclusion
-
-
-def _rank_ic_arm(
-    settlements: Sequence[ObservationSettlement], *, contract: StockDirectionGradeContract
-) -> ArmResult:
-    values = [s.rank_ic for s in settlements if s.rank_ic is not None]
-    mean, t_iid_value, t_nw, positive, conclusion = _conclude(values, contract=contract)
-    by_size: dict[str, Any] = {}
-    for bucket in SIZE_LABELS:
-        bucket_values = [
-            s.rank_ic_by_size.get(bucket)
-            for s in settlements
-            if s.rank_ic_by_size.get(bucket) is not None
-        ]
-        clean = [value for value in bucket_values if value is not None]
-        by_size[bucket] = {
-            "n_observations": len(clean),
-            "mean": _round_or_none(statistics.fmean(clean) if clean else None, 6),
-            "t_newey_west": _round_or_none(
-                newey_west_t(clean, lag=contract.newey_west_lag) if clean else None, 3
-            ),
-        }
-    return ArmResult(
-        arm=ARM_RANK_IC,
-        n_observations=len(values),
-        required_observations=contract.min_observations,
-        mean=mean,
-        t_iid=t_iid_value,
-        t_newey_west=t_nw,
-        positive_pct=positive,
-        conclusion=conclusion,
-        detail={
-            "metric": contract.metric,
-            "basis": contract.basis,
-            "horizon_days": contract.horizon_days,
-            "by_size_bucket": by_size,
-            "grade_mean_return": {
-                label: _round_or_none(
-                    statistics.fmean(
-                        [
-                            s.grade_mean_return[label]
-                            for s in settlements
-                            if s.grade_mean_return.get(label) is not None
-                        ]
-                    )
-                    if any(s.grade_mean_return.get(label) is not None for s in settlements)
-                    else None,
-                    6,
-                )
-                for label in GRADE_LABELS
-            },
-        },
-    )
-
-
-def _net_excess_arm(
-    settlements: Sequence[ObservationSettlement], *, contract: StockDirectionGradeContract
-) -> ArmResult:
-    rows = [s for s in settlements if s.net_excess is not None and s.top_bucket_net is not None]
-    values = [s.net_excess for s in rows if s.net_excess is not None]
-    net_series = [s.top_bucket_net for s in rows if s.top_bucket_net is not None]
-    mean, t_iid_value, t_nw, positive, conclusion = _conclude(values, contract=contract)
-    turnovers = [s.turnover_fraction for s in rows if s.turnover_fraction is not None]
-    universe = [s.universe_equal_weight for s in rows if s.universe_equal_weight is not None]
-    gross = [s.top_bucket_gross for s in rows if s.top_bucket_gross is not None]
-    # 표본이 얼마든 항상 동봉한다(평균만 보고 판단하지 않게 — 검수 지적 ⑦).
-    detail: dict[str, Any] = {
-        "bucket": contract.net_excess_bucket,
-        "control": contract.net_excess_control,
-        "round_trip_cost_pct": contract.round_trip_cost_pct,
-        "mean_turnover_fraction": _round_or_none(
-            statistics.fmean(turnovers) if turnovers else None, 4
-        ),
-        "mean_gross_pct": _round_or_none(
-            100.0 * statistics.fmean(gross) if gross else None, 4
-        ),
-        "mean_net_pct": _round_or_none(
-            100.0 * statistics.fmean(net_series) if net_series else None, 4
-        ),
-        "mean_control_pct": _round_or_none(
-            100.0 * statistics.fmean(universe) if universe else None, 4
-        ),
-        "net_max_drawdown_pct": _round_or_none(_max_drawdown_pct(net_series), 3),
-        "net_max_consecutive_negative": _max_consecutive_negative(net_series),
-        "net_worst_observation_pct": _round_or_none(
-            100.0 * min(net_series) if net_series else None, 4
-        ),
-        "net_skew": _round_or_none(_sample_skew(net_series), 3),
-    }
-    return ArmResult(
-        arm=ARM_NET_EXCESS,
-        n_observations=len(values),
-        required_observations=contract.min_observations,
-        mean=mean,
-        t_iid=t_iid_value,
-        t_newey_west=t_nw,
-        positive_pct=positive,
-        conclusion=conclusion,
-        detail=detail,
-    )
-
-
-@dataclass(frozen=True)
-class GradeVerdict:
-    """두 팔의 종합. ``PASS`` 여도 가중은 0 이다(승격은 owner 판정)."""
-
-    status: str
-    reason: str
-    observed_observations: int
-    required_observations: int
-    backfilled_observations: int
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "status": self.status,
-            "reason": self.reason,
-            "observed_observations": self.observed_observations,
-            "required_observations": self.required_observations,
-            "backfilled_observations": self.backfilled_observations,
-        }
-
-
-def _verdict(
-    arms: Sequence[ArmResult],
-    *,
-    settlements: Sequence[ObservationSettlement],
-    contract: StockDirectionGradeContract,
-) -> GradeVerdict:
-    measured = [s for s in settlements if s.status == STATUS_MEASURED]
-    backfilled = sum(1 for s in measured if s.membership_basis == MEMBERSHIP_BACKFILLED)
-    observed = min((arm.n_observations for arm in arms), default=0)
-    if any(arm.conclusion == ARM_UNDETECTABLE for arm in arms):
-        return GradeVerdict(
-            status=VERDICT_UNDETECTABLE,
-            reason=(
-                f"관측 {observed}/{contract.min_observations} — 이 표본 크기에서는 어느 방향도 "
-                "판정하지 않는다"
-            ),
-            observed_observations=observed,
-            required_observations=contract.min_observations,
-            backfilled_observations=backfilled,
-        )
-    failing = [arm.arm for arm in arms if arm.conclusion != ARM_SIGNIFICANT_POSITIVE]
-    if failing:
-        return GradeVerdict(
-            status=VERDICT_FAIL,
-            reason=f"두 팔 동시 통과 실패 — 미통과 팔: {', '.join(sorted(failing))}",
-            observed_observations=observed,
-            required_observations=contract.min_observations,
-            backfilled_observations=backfilled,
-        )
-    return GradeVerdict(
-        status=VERDICT_PASS,
-        reason="두 팔 동시 통과 — 가중 승격은 별도 owner 판정",
-        observed_observations=observed,
-        required_observations=contract.min_observations,
-        backfilled_observations=backfilled,
+    return settle_cross_section(
+        ledger_row,
+        calendar=calendar,
+        measure=measure,
+        previous_top_bucket=previous_top_bucket,
+        cost_pct_fn=lambda _symbols, _open_date: cost_round_trip_pct,
+        session_open=KR_CONTINUOUS_OPEN,
+        tz=_KST,
     )
 
 
@@ -1269,8 +575,12 @@ def build_report(
         settlements.append(settlement)
     measured = [s for s in settlements if s.status == STATUS_MEASURED]
     arms = (
-        _rank_ic_arm(measured, contract=contract),
-        _net_excess_arm(measured, contract=contract),
+        rank_ic_arm(measured, contract=contract),
+        net_excess_arm(
+            measured,
+            contract=contract,
+            cost_detail={"round_trip_cost_pct": contract.round_trip_cost_pct},
+        ),
     )
     return StockDirectionGradeReport(
         generated_at_utc=generated_at_utc,
@@ -1278,7 +588,7 @@ def build_report(
         contract=contract,
         settlements=tuple(settlements),
         arms=arms,
-        verdict=_verdict(arms, settlements=settlements, contract=contract),
+        verdict=grade_verdict(arms, settlements=settlements, contract=contract),
         ledger_rows=len(ledger_rows),
     )
 
@@ -1398,12 +708,29 @@ __all__ = [
     "ARM_SIGNIFICANT_NEGATIVE",
     "ARM_SIGNIFICANT_POSITIVE",
     "ARM_UNDETECTABLE",
+    "BASIS_NEXT_OPEN_TO_CLOSE",
+    "BLANK_SHORT_CALENDAR",
+    "BLANK_TOO_FEW_ELIGIBLE",
     "CONTRACT",
     "CONTROL_SAME_DATE_UNIVERSE_EQUAL_WEIGHT",
+    "DROP_BAD_PRICE",
+    "DROP_CORPORATE_ACTION",
+    "DROP_MALFORMED_LEDGER_ROW",
+    "EXCLUDE_BELOW_UNIVERSE_FLOOR",
+    "EXCLUDE_NOT_COMMON_STOCK",
+    "EXCLUDE_NO_LOOKBACK_BAR",
+    "EXCLUDE_NO_MARKET_CAP",
+    "EXCLUDE_NO_OBSERVATION_BAR",
     "GRADE_LABELS",
     "MEMBERSHIP_BACKFILLED",
     "MEMBERSHIP_PIT",
+    "PENDING_ENTRY_OPEN_AFTER_EXIT",
+    "PENDING_HORIZON_NOT_ARRIVED",
+    "PENDING_NO_ENTRY_OPEN",
+    "PENDING_OBSERVATION_OFF_CALENDAR",
     "SIZE_LABELS",
+    "STATUS_MEASURED",
+    "STATUS_PENDING",
     "STOCK_DIRECTION_GRADE_REPORT_SCHEMA",
     "STOCK_DIRECTION_GRADE_SCHEMA",
     "VERDICT_FAIL",
@@ -1424,6 +751,7 @@ __all__ = [
     "build_observation",
     "build_report",
     "decision_moment_utc",
+    "iid_t",
     "is_kr_common_stock",
     "load_ledger",
     "month_end_observation_dates",

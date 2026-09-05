@@ -242,6 +242,8 @@ __all__ = [
     "us_sec_facts_dir",
     "us_sec_facts_path",
     "us_sector_etf_holdings_path",
+    "us_stock_direction_grade_ledger_path",
+    "us_stock_direction_grade_report_path",
     "us_universe_master_cache_path",
     "verdict_reports_dir",
     "watch_marks_path",
@@ -454,6 +456,10 @@ EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장�
 EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별 시가평가 자본곡선 원장(모드별 1파일)
 CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크린 forward 측정(전 등재일 1파일)
 US_CORE_SCREEN_FORWARD_FILENAME = "us_core_screen_forward.json"    # US-1 미장 스크린 forward 예측 등록부
+# W6-g 미장 월말 횡단면 등급(KR W6-b 자매). 원장 = append-only, 리포트 = 원장에서 전량 재생되는
+# 파생물. 계약·판독 SSOT = us_trade/learn/measurement/us_stock_direction_grade.py.
+US_STOCK_DIRECTION_GRADE_LEDGER_FILENAME = "us_stock_direction_grade_observations.jsonl"
+US_STOCK_DIRECTION_GRADE_REPORT_FILENAME = "us_stock_direction_grade_forward.json"
 CANDIDATE_GRADE_FORWARD_FILENAME = "candidate_grade_forward.json"   # S9(d) 후보 등급/역행 태그 forward 정산
 # W6-b 종목 상대방향 등급(월말 횡단면 관측) — 등록 원장 + 2팔 정산 리포트. 등록은 관측일마다
 # append-only 로 쌓고(일봉 캐시가 보존 창을 넘겨 지워져도 관측이 남아야 한다) 리포트는 그 원장에서
@@ -1159,6 +1165,24 @@ def us_core_screen_forward_path(learning_dir: str | Path) -> Path:
     미장 측정물이 국장 learning 계층에 섞이면 두 시장의 판정 계약이 한 파일에서 뒤엉킨다.
     """
     return Path(learning_dir) / US_CORE_SCREEN_FORWARD_FILENAME
+
+
+def us_stock_direction_grade_ledger_path(learning_dir: str | Path) -> Path:
+    """W6-g 미장 월말 횡단면 등급 **등록 원장**(``<us learning>/us_stock_direction_grade_observations.jsonl``).
+
+    KR :func:`stock_direction_grade_ledger_path` 의 미장 자매다. ``learning_dir`` 이 **필수**인
+    이유는 :func:`us_core_screen_forward_path` 와 같다 — 기본값으로 폴백하면 미장 관측이 국장
+    원장에 섞이고, 캘린더가 다른 두 시장을 한 파일에 섞으면 월 단위 관측 축이 무너진다.
+    """
+    return Path(learning_dir) / US_STOCK_DIRECTION_GRADE_LEDGER_FILENAME
+
+
+def us_stock_direction_grade_report_path(learning_dir: str | Path) -> Path:
+    """W6-g 미장 등급 2팔 정산 리포트(``<us learning>/us_stock_direction_grade_forward.json``).
+
+    원장에서 **전량 재생되는 파생물**이라 매 실행에서 통째로 다시 쓴다(부분 상태 없음).
+    """
+    return Path(learning_dir) / US_STOCK_DIRECTION_GRADE_REPORT_FILENAME
 
 
 def watchlist_thesis_dir(learning_dir: str | Path | None = None) -> Path:

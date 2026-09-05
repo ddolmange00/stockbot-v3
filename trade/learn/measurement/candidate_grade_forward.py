@@ -59,7 +59,7 @@ import math
 import statistics
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, time
+from datetime import time
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -82,6 +82,8 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.market_session import KR_CONTINUOUS_OPEN
 from trade.shared.paths import candidate_grade_forward_path, candidates_dir
+from trade.shared.quant.direction_grade import DirectionGradeError
+from trade.shared.quant.direction_grade import first_open_after as kernel_first_open_after
 from trade.shared.us_session import ET as _ET
 from trade.shared.us_session import US_REGULAR_OPEN
 from trade.shared.utils.atomic_json import (
@@ -169,20 +171,19 @@ def first_open_after(
     한다. 개장 체결은 ``session_open`` 에 일어나므로 판정은 ``개장시각 > 결정시각`` 하나로 족하다
     (KR 08:50 결정 → 그날 시가 진입 가능 · 09:13 결정 → 다음 거래일 시가). 기본값은 KR 규약이고,
     시장별 값은 호출자(:func:`evaluate_scan_file`)가 :data:`MARKET_SESSION_OPEN` 에서 주입한다.
+
+    구현 SSOT 는 커널(:func:`trade.shared.quant.direction_grade.first_open_after`)이다 — 미장
+    실행 계층이 계층 경계상 이 모듈을 import 할 수 없어 W6-g 에서 커널로 올렸다. 여기서는 예외
+    타입만 이 모듈 계약(:class:`CandidateGradeForwardError`)으로 옮긴다(호출자 계약 보존).
     """
-    moment = datetime.fromisoformat(decision_at_utc)
-    if moment.tzinfo is None:
+    try:
+        return kernel_first_open_after(
+            decision_at_utc, calendar, session_open=session_open, tz=tz
+        )
+    except DirectionGradeError as exc:
         raise CandidateGradeForwardError(
             f"created_at_utc must be tz-aware, got naive {decision_at_utc!r}"
-        )
-    local = moment.astimezone(tz)
-    for date in calendar:
-        opened = datetime.combine(
-            datetime.strptime(date, "%Y%m%d").date(), session_open, tzinfo=tz
-        )
-        if opened > local:
-            return date
-    return ""
+        ) from exc
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════

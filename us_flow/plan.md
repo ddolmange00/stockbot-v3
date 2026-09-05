@@ -331,7 +331,67 @@ Mourning — NYSE 휴장)이 개장일로 계산됐다. 그 날짜를 지나는 
    그 봉을 통째로 버린다 — 실측 ACCO 10년 중 14봉·평균 내부 결번 0.47%. 원장이 **불변**이라 이 수리는
    백필 **전에** 해야 그 봉들이 들어간다. 기저 계약(KR 공용) 변경이라 별도 판정 대상.
 2. 백필 깊이 10년 vs `max`(생존편향은 어느 쪽이든 동일 — 유니버스가 오늘 기준).
-3. US 방향 등급 자매 착수 여부(아래 seam 3종 선결: 가격 판독 벌크화·CA 가드 래퍼·USD 비용/멤버십 축).
+3. ~~US 방향 등급 자매 착수 여부~~ → **§W6-g 로 종결**(2026-09-06). seam 3종(가격 판독 벌크화·
+   CA 가드 래퍼·USD 비용/멤버십 축) 전부 해소하고 실데이터 116관측 판정까지 냈다.
+
+## §W6-g. US 종목 **방향 등급** 자매 `usdg.r1` (2026-09-06 — 구현·실데이터 판정 완료 / 배선 lead 판정 대기)
+
+**전제 갱신**: §W6-f 백필은 **실적용됐다**(HEAD a766e102 — 원장 2,514 파일 `20160906~20260904` ·
+`price_basis=adjusted` 2,514/2,514 · seam 252 심볼은 2024-08-22 이전 결측). 그래서 §W6-f 열린 결정 ③
+"US 방향 등급 자매 착수 여부"는 이 절로 종결된다(seam 3종 전부 해소 — 아래).
+
+**계산 이원화 원천 차단(커널 승격)**: US 실행 계층은 `trade.learn` 을 import 할 수 없어서
+(`tests/unit/test_us_layer_boundary.py`) 그대로 두면 look-ahead 잠금·분위 경계·정산·2팔 통계가 시장마다
+따로 구현된다. KR W6-b 모듈의 **순수 계산부 전량**을 `trade/shared/quant/direction_grade.py` 로 올리고
+KR/US 가 같은 함수 객체를 돌게 했다. **KR 산출 byte 동일 락**: W6-b 실데이터 원장 18행을 리팩터 전/후로
+재정산해 리포트 digest `sha256:4db6393d…5a5e` 가 동일함을 확인했고, 그 값은 W6-b 코더가 남긴
+`C:\tmp\w6b\stock_direction_grade_forward.json` 과도 일치한다.
+
+**계약 `usdg.r1`(결과 확인 전 동결)** — 피처 3축(`mom_63`/`mom_21`/`rev_5`, 가중 −1 = 역행 prior)·
+±3 winsorized z·날짜별 Q1~Q5 + 시총 S1~S5·+21거래일 `NEXT_OPEN_TO_CLOSE`·대조군 = 같은 날 유니버스
+등가중·최소 24관측·NW(lag 3) |t| ≥ 2·**가중 0(≠0 이면 생성 거부)** 은 KR `sdg.r1` 과 **같은 값**이다
+(미장 데이터를 보고 고른 것이 아니라 KR 축을 옮긴 prior — 그래서 비교 가능하다). 시장이 바꾼 것 5개:
+
+| 축 | US 값 | 근거 |
+|---|---|---|
+| 멤버십 | `us_universe_master.json` − dot 형 클래스 주식 26종 | KR 우선주 규약의 자매(같은 기업 이중 관측 차단) |
+| 가격 판독 | `store.bar_series` 벌크 패널 | 심볼별 `history_fetch` 실측 16.7~22.9s/심볼(W6-f) → 관측 1회 30시간+ |
+| CA 가드 | 소비자 측 `has_corporate_action_jump`(|Δlog| ≥ 0.4), 창 전체 무효 | US 원장 판독기에 가드 없음(`us_ohlcv_history_store.py:498-508` 명시) |
+| 유니버스 임계 | 거래대금 ≥ **1e7 USD**(스캔 SSOT `US_SCAN_MIN_ADV_USD` 기본값 동결) · **시총 하한 없음** | 미장 시총 임계 SSOT 부재 — 없는 임계를 지어내지 않는다(KR 과의 비대칭·명시) |
+| 왕복 비용 | **상수 아님** — `UsCostModel.round_trip_pct(price=상위분위 진입 시가 중앙값)` | TAF 가 주당 정액이라 가격의 함수(§3-b ①의 latent 가 여기서 실체화) |
+
+**실데이터 판정(read-only probe · 산출 `C:\tmp\w6g\`)**: 월말 격자 120 중 **117 등록**(앞 3개는 63세션
+창 미충족) · **116 측정 / 1 미도래** · 소요 **270.8s / 337.0s**(연속 2회 실측 · 관측당 2.3~2.9s) ·
+전건 `BACKFILLED_SNAPSHOT` · 두 실행의 팔 수치·판정 동일(재현성).
+
+| 팔 | n | 평균 | NW t(lag3) | iid t | 양(+) 비율 | 결론 |
+|---|---|---|---|---|---|---|
+| rank-IC | 116 | **+0.0020** | **0.22** | 0.17 | 49.1% | `NOT_SIGNIFICANT` |
+| 비용 후 초과(Q5 vs 유니버스 등가중) | 116 | **−0.32%p/월** | **−1.59** | −1.29 | 37.9% | `NOT_SIGNIFICANT` |
+
+→ **종합 `FAIL`**(두 팔 동시 통과 실패). 꼬리: Q5 net MDD **−43.3%** · 최대 연속손실 4 · 최악월
+−27.2% · skew +0.34 · 평균 회전 0.678 · **실현 왕복 비용 평균 0.6026%**(계약 요율이 아니라
+관측마다 실제로 뺀 값의 평균 — 팔 detail 에 항상 동봉). 등급별 평균 수익은 Q1 +1.00% ~
+Q5 +1.13% 로 **사실상 평탄**하다(KR 에서 관측된 역행 정렬이 미장에서는 나타나지 않는다).
+규모별 rank-IC 도 전부 |t| < 1.3(S1 +0.012/t 1.24 … S5 −0.006/t −0.45). **가중은 0 이고, 이 판정은
+그 가중을 올릴 근거가 없다는 뜻이다.**
+
+정직 유보: ①전건 소급 표본이라 **생존편향**이 있다(유니버스·시총 모두 오늘의 스냅샷) — 상장폐지 종목이
+과거 날짜에도 없으므로 이 `FAIL` 은 "생존자만 남은 표본에서도 신호가 없다"는 진술이다. ②seam 252 심볼은
+2024-08-22 이전 구간 결측이라 그 기간 관측에서 사유 있는 탈락으로 빠진다. ③`corporate_action_gap_or_
+no_history` 는 두 사건을 한 이름으로 센다 — 실측 분해(`C:\tmp\w6g\ca_split_diagnostic.txt`): 2016-12
+창에서는 이력 없음 2,941 / CA 점프 85(2.65%), 2026-07 창에서는 이력 없음 54 / CA 점프 439(**7.21%**).
+초기 연도의 큰 숫자는 CA 오염이 아니라 **미상장**이다.
+
+**산출 파일**: `trade/shared/quant/direction_grade.py`(신규 커널) ·
+`us_trade/learn/measurement/us_stock_direction_grade.py`(신규) · `trade/shared/paths.py`(US 원장·리포트
+경로 2종) · `trade/learn/measurement/stock_direction_grade.py`(커널 위임 리팩터 — 값 불변) ·
+`tests/unit/test_us_stock_direction_grade.py`(47건).
+
+**미배선(lead 판정 — diff 제안만, 적용 안 함)**: 분석 워커 슬롯 `_run_us_stock_direction_grade_once`
+(`C:\tmp\w6g\diff_proposal_worker_slot.md`) · 데스크 카드(`C:\tmp\w6g\diff_proposal_desk_card.md` —
+KR 형제도 카드가 없어 **두 시장 공용 카드 신설** 제안, 표시는 PASS/FAIL 일 때만 수치·확률 숫자 금지).
+두 파일 모두 타 코더 편집 중이라 읽기만 했다.
 
 ## §3-b. U1 잔여 (검수 latent 귀속 — 2026-07-12 quant-reviewer MERGE-OK·S0~S2 0)
 
