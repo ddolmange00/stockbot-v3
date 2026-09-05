@@ -1938,6 +1938,28 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   `trade/learn/measurement/manage_resim_replay.py` 가 구 `resolve_stop_source_level` 직호출이라 돌파 코호트
   재현이 실행 경로와 갈라짐(그 파일 타 세션 소유 — 1줄 hunk 필요) · S02/S06/S07 은 stop_source 가 자기 트리거
   레벨이라 `structure_break` 미선언(대체 구조 미측정·가드 docstring 에 명시).
+- [x] **W2-6·W2-7 완료(미커밋)** — **W2-6 좌표 안정**: "같은 후보·같은 완료봉이면 좌표 byte 동일"을 깨는 갈림 2계급을
+  9/4 실 원장·실 후보로 특정·수리했다. **C1 격자 이탈 재유도** = pre-entry 재작성(`decide_preentry_rescenario`)이 당일 구조
+  스칼라(VWAP 등)를 호가 정렬 없이 각인 → 시나리오 stop 이 시장에 없는 가격(전이 원장 1,168행 중 **450행** · 479 시나리오 중
+  **218건 45.5%**)이 되고 raise-only 병합이 그 좌표를 영구 고정 → 채택 판정은 raw 로 두고(새 케이스 유입 0) 채택분만
+  `round_to_kr_tick(down)` 정렬·재검 → 격자 이탈 450→0행·218→0건, stop 변경 251→142건(1틱 미만 잡음 133건[53.0%] 중
+  109건[43.4%]이 no-op 화). **C2 격자 정렬 소유권 공백** = `place_dynamic_ladder` 는 "조립 함수가 정렬"을 계약으로 raw leg2 를
+  내는데 스캔 경로는 조립 함수를 안 거쳐 후보 파일에 그대로 각인 → 시나리오 `entry2` 격자 밖(큐 적재 286건 중 8건) → intake
+  `_resolve_entry2` 가 range_frac 형제와 같은 규약으로 정렬(정렬로 range 이탈 시 range_frac 폴백 = 2차 유실 0, 나머지 278건
+  byte-identical). `resolve_leg2` 자체는 무접촉(place 경로 `has_minimum_leg_gap` 입력이 바뀌면 사다리 성립 여부가 달라짐 = 기하 변경).
+  **좌표 지문** `ScenarioRecord.plan_fingerprint`(적재 시 각인·좌표를 바꾸는 경로는 재계산 안 함) + `current_plan_fingerprint`/
+  `plan_coords_drifted` + 전이 원장·rewrite 로그 3필드(`plan_fingerprint`/`coord_fingerprint`/`coord_drifted`, 구 레코드 = `""`/`None`
+  = 판정 불가이지 "안 갈렸다" 아님). 실측 재확인(무변경 축) = 생산자 결정성·intake 재키잉·재기동 왕복·무효화 기준선 후보/레코드
+  경로 일치 전부 **drift 0**(9/4 후보 412). **W2-7 커널 승격**: `trade/shared/quant/setup_geometry.py` 신설 —
+  ATR 스톱 하한(widen-only)이 KR `trade_plan._finish_plan`·`risk_sizer.size_long`·US `build_us_scenario` 세 곳에 따로 있던 것을
+  한 구현으로(`apply_stop_atr_floor`·`stop_atr_floor_distance`) + 좌표 지문 SSOT. **값 byte-identical 실증** = 승격 전 표현식
+  monkeypatch 대조로 KR 스캔 플랜 412건·US 시나리오 274행(11파일)·사이저 54조합 **전건 diff 0**. 나머지 KR/US 기하(레벨 선택·
+  사다리 배치·목표)는 같은 규칙의 두 구현이 아니라 서로 다른 알고리즘(KR=멀티TF confluence · US=전일 레인지x시드 오프셋)이라
+  합치는 것이 재설계 = 승격 대상 아님으로 판정·커널 docstring 에 각인. 검증 = 신규 락 71건 + 뮤테이션 9/9 red + 영향 2,801/3,957
+  통과·ruff 클린. 잔여 = ①`ladder_leg1/2` 는 **후보 파일 표시 필드**로는 여전히 raw(정렬은 시나리오 좌표 경계에서만 — 데스크
+  사다리 표시가 격자 밖일 수 있음, 소유 = candidate_writer) ②`breakout_base_max_atr()` 가 호출 시점 env 를 읽어 스캐너/러너
+  프로세스의 env 가 다르면 구조 stop floor 가 갈릴 수 있음(현 배선은 in-process 라 미발현·지문이 사후 검출) ③본 수리는
+  **오프라인 실측만**(실가동 원장에서 `coord_drifted` 실발화 확인은 러너 재기동 후).
 - [x] **W9 러너 워치독 완료(6ddd5323·40bb947b)** — 판정기(`runtime_watchdog.run_watchdog_once`: desired_state·heartbeat 분류·durable
   breaker)는 이미 있었고 호출자가 macOS plist 뿐이라 Windows 에서 0회 실행 = 9/4 자동 재기동 부재의 근본. 워커 5분 슬롯으로 배선: 가동
   요구 창(KR 평일 06:00~16:30 KST·그 외는 ET 날짜가 US 개장일일 때만)·죽음 = heartbeat stale(900s prior) ∧ 프로세스 부재(cmdline 신원 —
