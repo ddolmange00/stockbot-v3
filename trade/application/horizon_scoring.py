@@ -803,8 +803,8 @@ def summarize_horizon_decision_scores(value: object) -> dict[str, Any]:
 
     The full score receipt remains persisted in the company facts.  This projection keeps the
     decision and eligibility fields while leaving reproducible axes, warnings and missing-evidence
-    detail in the full receipt, allowing twelve-candidate LLM batches to retain their configured
-    width.
+    detail in the full receipt so the byte-budgeted LLM batches (DK-18 S10-d — batch width is
+    decided by bytes, ``_MAX_SCENARIOS`` is only the ceiling) fit more scenarios per sheet.
     """
     horizon = value if isinstance(value, Mapping) else {}
     raw_scores = horizon.get("scores")

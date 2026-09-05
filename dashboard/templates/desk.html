@@ -10472,7 +10472,11 @@ function traderAdviceCard(){
       }).join('')+'</tbody></table></div>' : '<p class="note">선택된 기회 없음 — '+
         esc((a.data_gaps||[]).join(' · ')||a.reason_code||'WAIT')+'</p>')+
     '<p class="note">'+(result.cached?'같은 입력 캐시 · ':'새 판단 · ')+
-      esc(a.generated_at_utc||result.generated_at||'')+' · 권한 '+esc(a.execution_authority||'ADVISORY_ONLY')+'</p>';
+      esc(a.generated_at_utc||result.generated_at||'')+' · 권한 '+esc(a.execution_authority||'ADVISORY_ONLY')+'</p>'+
+    // DK-18 S10-d: 프롬프트 예산으로 LLM 이 못 본 시나리오는 "기회 없음"이 아니라 미판단이다 — 숨기지 않는다.
+    (a.llm_budget_truncation? '<p class="note" style="color:var(--danger)">LLM 미판단 '+
+      esc(a.llm_budget_truncation.reason||'LLM_BUDGET_TRUNCATED')+' — 결정론 baseline 이 선택을 소유하고 LLM 가산 판단은 '+
+      '이 시트 범위 밖 시나리오에 적용되지 않았습니다.</p>' : '');
   return cardT('','AI 트레이더','카탈로그·시나리오 식별자 검증',body);
 }
 function atlasIntroCard(){
