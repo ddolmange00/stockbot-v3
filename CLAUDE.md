@@ -79,8 +79,12 @@ position_narrative)·꿀종목 선별층(역행 강도 = 잔차 모멘텀 하락
 동일성 판정, 드라이런 공천 29→170·INTRADAY 0→155) · S10-c Windows 파일 경합 corrupt 오판(supervisor 크래시) → bounded 재시도 ·
 S10-d LLM 플랜 사실시트 고정부 51KB>예산 48KB(연속 150회 조용한 실패) → 투영 축소·바이트 배치. US 진입 0 병목 = cap 0.35 아닌
 러너 정규장 노출 0(quant 분석). 러너 부재(9/4 18:22 KST 마지막 로그, 외부 종료 추정) — 재기동 owner 승인 대기.
-잔여 등재 = us_order_runner gates 미주입(LIVE·보수)·approval revision v4·S9/S10 잔여(PLAN)·surface snapshot 193MB 다이어트·
-US 시드 monoculture·runner alert/env 노브(타 세션 `runner.py` 편집 중). ⚠️ 워킹트리에 **타 세션 미커밋 11파일**
+**S11~S13(2026-09-05 오전~정오, 커밋 ~30건)**: S11 US 스캔 다양화(shortlist 저변동→일중 잠재력 prior·S05 EVENT 시드·INTRADAY 슬롯
+3회·역행 강도 US 이식+커널 승격+실배선·US 등급/정산) · S12 데이터 소스 결정 경로 배선(external_context KR flow 3→210·US book v2·
+수급 연속 강도/공매도/거버넌스 태그 18종 registry 89→101 가중 0·EOD 배치 5종 워커 슬롯로 측정 계단 복원·정책 v2) · S13 surface
+snapshot 다이어트(193MB→22MB 실측·`/api/surface` 5.06→2.3s 첫 파싱/0.30s·per-symbol 분석 API). 러너 부재 지속(owner 승인).
+잔여 등재 = us_order_runner gates 미주입(LIVE·보수)·approval revision v4·S10-e PREMARKET 개장 후 생성(runner 슬롯 expiry, 타 세션
+`runner.py` 편집 중)·CORE 슬리브 US 체결 장부(owner 자본 정책)·digest 텔레그램 재개(owner)·데스크 US 태그/등급·tag_edge 카드. ⚠️ 워킹트리에 **타 세션 미커밋 11파일**
 (9/4~9/5: us_trader_advisor 축약·us_shadow_runner/approval·watchlist·stock_desk `--stop`) 보존 중 — 그 파일이 원인인
 test_process_boundary 1건 red·ruff 7건은 해당 세션 소관. owner 액션 = `data/state/krx_auth_lockout.json` 삭제·`.venv` pykrx
 제거·루트 리플레이 잔재 로그 9개. 상세 = `flow_V2/PLAN.md` **DK-18**.

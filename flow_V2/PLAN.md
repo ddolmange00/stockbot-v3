@@ -2163,6 +2163,20 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   삼켜져 HEAD 가 한때 셔틀 없이 rename 만 반영(efa64e22 로 복원) — 코더 프롬프트에 인덱스 조작 금지 명시로 재발 방지. 형제 이원화
   잔존 = `test_desk_methodology.py:391` US 관리 사다리 값 복사(`US_TP1_R` ↔ `ManageParams`) → 후속. **S11-g 착수**(us_scan 3 hunk
   배선·engine_votes dict/str 혼합 수리·US candidate_grade·US 정산·intraday evidence prior 필드).
+  **S11-g 완료(1da8d3b8 + lead 배선 cd78b43f·fdfd9aef)**: us_scan 3 hunk 배선(선별 25종 must_include — U-B 제안 위치(score 직후)면 후보
+  24 중 20 이 ADV 500 밖이라 영구 결측 → 선별 직후로 이동, rated 22/24·태그 10종·ADV 상위 500·700일 창·조정기준 점프 가드
+  `has_corporate_action_jump` 재사용 28 드롭·evidence `:must<n>:cadrop<n>@0.4`)·최종 25종/순위/좌표 byte-identical(실원장 2회 스캔
+  대조군 비공허) · engine_votes dict/str 혼합 잠재 결함 수리(reader `tags` 축·정산기 문자열만) · 후보 등급 커널 승격
+  (`trade/shared/quant/candidate_grade.py`, KR 어댑터 동작 불변) → US `candidate_grade` 생산(US 는 screener/support 축 부재 =
+  axes_missing → A 도달 구조적 불가, 9/4 = B 1/C 23) · 정산기 시장 축(US 09:30 ET 개장·US 원장·`data/us/learning/` 시장당 리포트·
+  미등록 시장 fail-loud, KR 리포트 byte 동일) · 워커 슬롯 US 루트 관통 · `/api/us/candidate_grade_forward`. 잔여 = US LLM 사실시트
+  `_MAX_ROWS=3` 이 태그를 자름(`us_trader_advisor` 타 세션)·데스크 US 태그/등급 렌더 미배선·US 정산 첫 판정은 등급 실린 파일 +21
+  거래일 후. **S12-a2 완료(256c813e + 라우트 cd78b43f)**: EOD 배치 5종 공용 러너(03:00 cohort·16:00 verdict·16:10 review·16:20
+  digest·16:40 improvement — 선행 의존은 코드 기준 verdict→review 뿐, cohort 는 trade_events 만 읽음)·improvement 는
+  `interrupt_main`+프로세스 전역 timeout 오염이라 subprocess·`/api/cohort`·`/api/improvement` offline→live 실증·`/api/eod_review`
+  신설 · digest 텔레그램은 env 미지정 시 OFF(**owner 결정**: 상주 워커에서 외부 발송 재개 여부) · 첫 실사격 = 9/7(월). 실측(12:5x
+  KST, 워커·대시보드 재기동): 스냅샷 디스크 **193MB→22.0MB**, `/api/surface` 13.9MB/2.3s(첫 파싱)·`/api/desk/surface` 0.30s·
+  `/api/stock/analysis` 150KB/16ms, 신규 라우트 4종 200. **전수 게이트 HEAD fdfd9aef 실행 중.**
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
