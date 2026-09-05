@@ -504,6 +504,15 @@ def record_market_internals_history(state_dir, build: CachedBreadthBuild) -> dic
         return None
 
 
+def iter_breadth_builds():
+    """세션당 1회 조립된 breadth build 의 스냅샷 목록(스캔 경로 공용 seam — private memo 직접 순회 금지).
+
+    ``list()`` 로 떠서 폴백 스레드의 동시 갱신과 경합하지 않는다(GIL 하 단일 C 호출). 조립은 하지 않는다 —
+    warm 되기 전 첫 스캔 패스는 빈 목록을 받고 3축을 None 으로 둔다(다음 패스가 채움).
+    """
+    return [build for _session, build in list(_BREADTH_BUILD_CACHE.values())]
+
+
 def _cached_breadth_build(state_dir, anchor: str, session: str):
     """같은 캐시 세션이면 직전 build 를 재사용(폴마다 전 종목 재조립 금지). 실패 = None + 로그."""
     from trade.observe.providers.krx_breadth_provider import build_breadth_from_cache

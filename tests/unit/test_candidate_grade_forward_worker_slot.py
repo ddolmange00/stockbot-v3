@@ -129,6 +129,7 @@ def test_settlement_daemon_calls_the_slot_in_its_own_try():
         "_run_signal_scorecard_settle_once",
         "_run_candidate_grade_forward_once",
         "_run_market_direction_forward_once",
+        "_run_stock_direction_grade_once",   # W6-b 종목 등급 2팔 정산
     }
     tries = [node for node in ast.walk(loop) if isinstance(node, ast.Try)]
     called_in = [

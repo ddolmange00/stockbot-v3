@@ -2113,6 +2113,53 @@ def _run_market_direction_forward_once(now: datetime | None = None) -> bool:
     return True
 
 
+def _run_stock_direction_grade_once(now: datetime | None = None) -> bool:
+    """W6-b 종목 상대방향 등급의 **월말 관측 등록 + 2팔 정산**을 KST 날짜당 1회 수행한다.
+
+    입력은 이미 축적된 봇 산출물뿐이다 — per-date 일봉 캐시 + KIS 밸류 마스터(둘 다 판독만).
+    이 슬롯이 안 돌면 월말 관측이 쌓이지 않아 등급 축은 영원히 미측정이고, 캐시 보존 창을 넘긴
+    과거 월말은 되살릴 수 없다(등록 원장이 append-only 인 이유). 관측 24개월 미만이면 리포트가
+    ``UNDETECTABLE_AT_THIS_N`` 으로 나온다 — 그것도 정직한 산출이라 스탬프를 남기고, 예외로
+    끝난 실행만 다음 주기가 재시도한다. 네트워크 0 · 주문 0 · 가중 0.
+    """
+    refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
+    state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "stock_direction_grade_settle.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from trade.learn.measurement.stock_direction_grade import settle_stock_direction_grade
+
+    rebuild = settle_stock_direction_grade(
+        generated_at_utc=(now or utc_now()).isoformat(),
+        state_dir=state_dir,
+        learning_dir=resolve_learning_dir(_surface_settings()),
+    )
+    verdict = rebuild.report.verdict
+    arms = {arm.arm: arm.conclusion for arm in rebuild.report.arms}
+    print(
+        f"stock direction grade: 신규 관측 {len(rebuild.registered)} · 정산 "
+        f"{rebuild.measured_observations} · 미도래 {rebuild.pending_observations} · "
+        f"{verdict.status}({verdict.observed_observations}/{verdict.required_observations}관측) "
+        f"· 팔 {arms} → {rebuild.report_path}"
+    )
+    for observation_date, reason in sorted(rebuild.skipped.items()):
+        # 등록되지 않은 월말은 사유를 남긴다(조용한 결손 금지).
+        print(f"stock direction grade: {observation_date} 미등록 — {reason}", file=sys.stderr)
+    write_json(stamp_path, {
+        "schema_version": "stock_direction_grade_settle.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "registered": list(rebuild.registered),
+        "measured_observations": rebuild.measured_observations,
+        "pending_observations": rebuild.pending_observations,
+        "verdict_status": verdict.status,
+        "observed_observations": verdict.observed_observations,
+        "arms": arms,
+    })
+    return True
+
+
 def _signal_scorecard_settle_loop() -> None:
     """정산은 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다(sqlite 쓰기 1일 1회).
 
@@ -2132,6 +2179,10 @@ def _signal_scorecard_settle_loop() -> None:
             _run_market_direction_forward_once()
         except Exception as exc:
             print(f"market direction forward settle failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_stock_direction_grade_once()
+        except Exception as exc:
+            print(f"stock direction grade settle failed: {exc!r}", file=sys.stderr)
         time.sleep(_RETENTION_CHECK_SEC)
 
 

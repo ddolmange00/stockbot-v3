@@ -272,11 +272,10 @@ def _warm_breadth_build(anchor_session: str):
     선택 규칙 = ``effective_anchor <= anchor_session`` 중 최신 — 판정 세션보다 뒤의 캐시를
     쓰지 않는다(look-ahead 금지).
     """
-    from trade.observe.market_context import market_context_builder as mcb
+    from trade.observe.market_context.market_context_builder import iter_breadth_builds
 
     best = None
-    # list() 로 스냅샷을 떠 폴백 스레드의 동시 갱신과 경합하지 않는다(GIL 하 단일 C 호출).
-    for _session, build in list(mcb._BREADTH_BUILD_CACHE.values()):
+    for build in iter_breadth_builds():
         effective = getattr(build, "effective_anchor", None)
         if not isinstance(effective, str) or effective > anchor_session:
             continue
