@@ -199,6 +199,9 @@ from trade.observe.providers.kis_sector_master import (  # noqa: E402
 from trade.observe.providers.kr_earnings_calendar import (  # noqa: E402
     symbols_from_latest_candidates,
 )
+from trade.observe.providers.krx_short_balance_inbox import (  # noqa: E402
+    drain_short_balance_inbox,
+)
 from trade.observe.providers.public_figure_feed import (  # noqa: E402
     interpret_public_figure_post,
 )
@@ -1045,6 +1048,32 @@ def _sector_axis(state_dir) -> tuple[dict[str, str], tuple[str, ...]]:
         if row.sector_mid and names.get(row.sector_mid)
     }
     return by_symbol, tuple(sorted(set(names.values())))
+
+
+def _drain_short_balance() -> int:
+    """공매도 순보유잔고 인박스(``data/inbox/krx_mdc/short_balance/``) 드레인 — keyless·네트워크 0·로컬
+    파일만(W11-C · 실측 파일당 ~25ms). 임포트된 파일 수를 돌려준다.
+
+    소스가 KRX MDC 로그인 세션이라 봇이 직접 받지 못하고, owner/lead 가 CSV 를 인박스에 떨어뜨리면
+    여기서 공표일 원장(``krx_short_balance_ledger_dir``)으로 옮긴다. LLM 을 부르지 않으므로 리포트
+    드레인과 달리 틱당 상한을 두지 않는다. 실패는 파일 사유로 남고 워커는 계속 돈다.
+    """
+    settings = _settings()
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    inbox_dir = resolve_inbox_dir(settings)
+    try:
+        outcomes = drain_short_balance_inbox(state_dir=state_dir, inbox_dir=inbox_dir)
+    except Exception as exc:  # 데몬 무중단 계약 — 사유만 남긴다
+        print(f"short balance drain error: {exc!r}", file=sys.stderr)
+        return 0
+    imported = 0
+    for outcome in outcomes:
+        if outcome.status == "IMPORTED":
+            imported += 1
+            print(f"short balance imported {outcome.filename} → {outcome.rows_written}행")
+        elif outcome.status != "DUPLICATE":
+            print(f"short balance {outcome.status} {outcome.filename}: {outcome.reason}", file=sys.stderr)
+    return imported
 
 
 def _drain_broker_reports() -> int:
@@ -4634,6 +4663,7 @@ def main() -> int:
             # 드레인은 문서 1건에 로컬 LLM 3턴(실측 32~244초)이라 뒤에 두면 그동안 시세가 멈춰
             # 사용자가 보는 화면이 수 분간 얼어붙는다. 시세 폴은 실측 2.5초라 리포트를 굶기지 않는다.
             _drain_quote_poll()            # QL 데스크 시세 폴(시세 TR 전용 · 주문 0 · 빠름)
+            _drain_short_balance()         # 공매도 잔고 CSV 인박스(keyless · 빠름 · W11-C)
             _drain_broker_reports()        # owner 리포트 PDF 인박스(keyless · 틱당 1건 · 느림)
             rc, processed = _run_next()
         except KeyboardInterrupt:

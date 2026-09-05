@@ -372,3 +372,27 @@ def test_the_bulk_daemon_calls_every_slot_with_an_isolated_try(monkeypatch, tmp_
     assert "us 8-K event index slot failed" in err
     assert "us sector etf holdings slot failed" in err
     assert "aaii sentiment slot failed" in err
+
+
+def test_short_balance_drain_imports_inbox_csv_into_the_ledger_and_moves_it(monkeypatch, tmp_path):
+    """W11-C 워커 슬롯: 인박스 CSV 1개 → 공표일 원장 1개 + processed 이동. 네트워크 0·틱당 상한 없음."""
+    from trade.shared.paths import inbox_krx_short_balance_dir, krx_short_balance_ledger_dir
+
+    worker = _worker_module()
+    _wire(worker, monkeypatch, tmp_path)
+    state = tmp_path / "state"                                # _wire 의 worker_dirs 가 가리키는 state
+    inbox_root = tmp_path / "inbox"
+    monkeypatch.setattr(worker, "resolve_inbox_dir", lambda _settings: inbox_root)
+    src = inbox_krx_short_balance_dir(inbox_root)
+    src.mkdir(parents=True)
+    header = "종목코드,종목명,수량_공매도순보유잔고수량,수량_상장주식수,금액_공매도순보유잔고금액,금액_시가총액,비중"
+    row = '"005930","삼성전자","7521987","5919637922","1","2","0.13"'
+    body = header + chr(10) + row + chr(10)
+    (src / "KOSPI_20260902.csv").write_bytes(body.encode("cp949"))
+
+    assert worker._drain_short_balance() == 1
+    ledger = krx_short_balance_ledger_dir(state)
+    assert sorted(p.name for p in ledger.glob("*.json")) == ["KR_short_balance_20260902.json"]
+    assert not list(src.glob("*.csv"))                          # 원본은 processed 로 이동(삭제 0)
+    assert len(list((src / "processed").glob("*.csv"))) == 1
+    assert worker._drain_short_balance() == 0                   # 빈 인박스 = 0 · 원장 불변
