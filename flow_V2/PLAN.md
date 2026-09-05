@@ -2087,7 +2087,7 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   SSOT(`resolve_structure_stop_floor`, 계획 앵커·일봉 ATR 동일 입력)로 정렬(돌파 코호트 재현이 실행 경로와 갈라지던 1줄).
 - [x] **owner 포괄 승인(2026-09-06 02:40 KST, 원문)**: "필요하면 전부 승인할께 … 수익·데스크·데이터 수집·전략 시나리오 생성판단에 도움되는것들은
   그냥 전부 너 판단해서 설치하고 수집하고 해 … 개인 데스크앱 … 배포 안해". lead 집행 = `env/trade.env` 에 `KR_MACRO_CALENDAR_ENABLED`·
-  `SPDR_SECTOR_HOLDINGS_ENABLED`·`AAII_SENTIMENT_ENABLED` 추가(append-only) · 루트 잔재 `shared/state/kill_switch.json` 삭제(실 kill =
+  `SPDR_SECTOR_HOLDINGS_ENABLED`·`AAII_SENTIMENT_ENABLED` 추가(append-only) · 루트 잔재(구 shared 디렉터리의 kill_switch 사본) 삭제(실 kill =
   `data/state/kill_switch.json`, DATA_STATE_DIR 절대경로 실측). 여전히 별도 = 실주문·prod 점화·kill 해제·Phase 승격.
 - [~] **KRX MDC 공매도 순보유잔고(KR 마지막 UNSUPPORTED 축) — 수집 완료·provider 진행(W11-C)**: owner 크롬 확장 페어링 후 lead 가 로그인
   세션으로 실측 — `getJsonData.cmd`(bld `dbms/MDC/STAT/srt/MDCSTAT30501`, searchType 1, mktTpCd 1/2)는 무세션 400 LOGOUT·세션 200, 공표
@@ -2096,8 +2096,10 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   short_balance/<KOSPI|KOSDAQ>_<date>.csv` **482파일 = 241세션(20250905~20260902, 46MB)** 적재(사이트 CSV 와 헤더·따옴표·숫자 형식
   동일 실측). 비밀번호는 lead 가 입력·저장하지 않음(owner 기존 세션만). 재수집 = 같은 JS `window.__ingest([dates])`.
 - [ ] **W11-B(진행)**: Alpha Vantage 무료 키 provider(NEWS_SENTIMENT·EARNINGS_CALENDAR 후보 — 예산 원장·키 마스킹 락).
-- [ ] **W11-A(진행)**: W4-P1/P0a 소비자 배선 — EDGAR 8-K provenance(us_scan seam·EOD 슬롯·데스크)·SPDR 관측 슬롯+불일치 리포트·AAII
-  사실시트·BEA 발표시각 ON(GDP/PCE 게이트 편입 = 보수화)·ForexFactory 다통화 ①②③.
+- [x] **W11-A 완료(2c4ee612)** — EDGAR 8-K 사건축(스캔 seam·provenance byte 락·EOD ≤8콜·데스크 열)·SPDR 관측 슬롯+불일치 리포트
+  (소속 교체 없음 = owner 잣대)·AAII 사실시트+주간 슬롯·**BEA 발표시각 ON**(GDP/PCE 당일 US 신규 진입 보류·KR ADD 거부 = 유일한 거래 동작
+  변경, `PUBLIC_MACRO_BEA_SCHEDULE_ENABLED=false` 로 취소)·ForexFactory 다통화(브리핑 US 필터 SSOT·표면 foreign 분리) · 1,366 passed ·
+  뮤테이션 6/6. 실물 = 워커 재기동 후 durable 3파일(`us_8k_event_index`·`us_sector_etf_holdings`·`aaii_sentiment`).
 - [~] **W6-f 도구 완료(0f9574ae) · 실적용 진행(lead)**: plan = 거래일 2,514(보유 511+결측 2,003)·HTTP 6,170·신규 ≤1.07GB · 리허설 50심볼(2,501날짜
   5.5s·63세션 월말 관측 24→117·seam 1 제외) · NYSE 임시휴장 2018-12-05/2025-01-09 등재 · **diff A 적용(d5415543)**: `ohlcv_issue_values` 상대
   허용오차 1e-9(1 ULP 이탈 봉 폐기 = 영구 결번 0.47% 차단) → 첫 fetch(구 코드 로드) 중단 후 새 spool 로 재fetch(C:/tmp/w6f_spool_v2) →
