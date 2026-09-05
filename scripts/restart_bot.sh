@@ -176,7 +176,7 @@ start_all() {
     start_one "$spec"
   done
   echo
-  echo "  ▶ 스캔은 러너 in-process 스케줄러가 KST 08:30 장전·09:06/10:00/11:30 장중·16:10 측정으로 자동."
+  echo "  ▶ 스캔은 러너 in-process 스케줄러가 KST 06:30/08:00 장전(개장−50분 예산)·09:06/10:00/11:30 장중·16:10 측정으로 자동."
   echo "  상태: bash $0 --status"
   echo "  로그: tail -f $LOG_DIR/trade_runner.log"
   echo "  ⏰ 진입은 KST 09:00–15:20 연속세션(내부 게이트)·라이브는 env 3-게이트 필요. 장외엔 관리만."
@@ -254,7 +254,7 @@ run_scan() {  # on-demand 수동 스캔 — one-shot(foreground). 스케줄 스�
 usage() {
   cat <<EOF
 STOCKBOT V3 봇 런처 (S4-6c2 단일 러너)
-  실행 하나로: discord 봇 + trade 러너(스캔 in-process·자동 08:30 장전→09:00 매매).
+  실행 하나로: discord 봇 + trade 러너(스캔 in-process·자동 06:30/08:00 장전→09:00 매매).
 
   bash scripts/restart_bot.sh [start]     데몬 시작(기본)
   bash scripts/restart_bot.sh --force     기존 종료 후 재시작

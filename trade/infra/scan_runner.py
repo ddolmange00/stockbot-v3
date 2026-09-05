@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         "scan_runner booting",
         extra={"market": args.market, "profile": str(profile), "net_timeout_s": _SCAN_NET_TIMEOUT_S},
     )
-    # 스케줄은 명시 profile 사용(시각 auto-resolve 금지). 08:30 launchd가 NXT_PRE(08:00-08:50)로
+    # 스케줄은 명시 profile 사용(시각 auto-resolve 금지). 구 08:30 launchd(현행 러너 슬롯 06:30/08:00)가 NXT_PRE(08:00-08:50)로
     # 잘못 떨어져 runnable=False fail-loud 되는 것을 방지(GPT structure 지적). premarket_daily는
     # daily_bars만 요구 → KRX provider로 통과.
     execute_live_scan(

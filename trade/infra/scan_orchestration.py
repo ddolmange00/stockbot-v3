@@ -1081,7 +1081,7 @@ def execute_live_scan(
     )
 
     # residual/dynamic 모멘텀(V2 factor port): RS rating과 동일하게 top-N 유동 종목 수정주가
-    # per-symbol fetch(by_date) + KOSPI 지수 1회 fetch라 비싸 — **PREMARKET_DAILY 전용**(08:30 배치).
+    # per-symbol fetch(by_date) + KOSPI 지수 1회 fetch라 비싸 — **PREMARKET_DAILY 전용**(장전 06:30/08:00 슬롯, W8).
     # 종목→자기 factor RS soft 태그(family 비움 = 가중 배선은 prior-first로 예정). legacy profile=None은 보수적 omit.
     factor_momentum_provider = (
         build_factor_momentum_provider(
