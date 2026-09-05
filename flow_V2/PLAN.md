@@ -2076,6 +2076,33 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   US-S05_EVENT_CONTINUATION 시드(lead 판정 ① — SWING·prior-first·S02 byte-identical, owner 확인 가능) · **U-D** INTRADAY 슬롯
   하루 N회(10:00/11:30/14:00 ET prior)+관측값 dated jsonl(임계 재교정 근거, 임계 불변). 완료 = 영향 pytest+ruff+lead 재검증,
   커밋 해시 각인. 미확인 = U-A 효과 크기(분봉 재수신 후에만)·US 역행 강도 발화 분포·`min_symbols/min_down_days` US 적정성.
+- [~] **S12 데이터 소스 결정 경로 배선(2026-09-05 오전 — researcher 소스×소비 전수 지도 `C:/tmp/datasource_map/source_consumption_matrix.md`)**
+  — 지도 요약: KR 결정 소비 = KIS 일/분봉·호가·회원사/외국계·신용·재무·상태·밸류/업종 마스터·Open API 벌크·RS/잔차/동적 모멘텀·
+  breadth·DART 공시(3축)·Naver 종목뉴스·ECOS/관세/실적캘린더/야간/flow 분석/시황 해석/지식·리포트/토스(승인 LLM 시트). **표시만/미소비**
+  = KIS 공매도 거래량·대차잔고(의도적 미배선)·공매도 잔고(소스 부재)·DART 거버넌스·시장/관심종목 뉴스·공인인물/포지션조언/기업리서치·
+  지분 레이더·Polymarket·연계 아이디어·시가 갭 예보(8/20 동결). **투자자 수급은 결정 소비이나 `min_streak=3` 동반매수 이진 임계로 193 중
+  2건 발화**. US 랭킹은 가격/거래량 7축뿐(SEC·FINRA·Finnhub·13F 는 승인 시트 텍스트만) · KR 승인 시트는 US 보다 얇음(supply/short/
+  governance 축 omit). 구조 사실 3건: `family_scores` 8패밀리는 랭킹 전면 제외(emit·calibration 용) · 승인 매니페스트 = shadow 진입
+  allow-list(시트 적재 = 결정 소비) · external_context 는 authority=SHADOW_DECISION 라 행동 변화 0. **조용한 폴백 표**: ①섹터 RS
+  5세션 무발화(수리 639e901b 미실행) ②`external_context_features.py:708` us_shadow_book v1 핀 vs 실물 v2 → US 보유 전건 제외
+  ③external_context 368심볼 전부 INSUFFICIENT_COVERAGE ④KR flow 그룹(가중 0.30·mandatory) 341 중 2건 — 어댑터가 CompanyAnalysis
+  경유로만 읽어 스캐너 수급과 단절 ⑤factor_momentum STALE 인데 랭킹 소비 ⑥공매도 축 전면 공백(available-mean 벌점 0) ⑦open_gap
+  8/20 동결 ⑧KR CLOSE 후보 9/3·9/4 부재(러너 정지) ⑨운영 잔재(worker.log 3.99GB·tmp 9개·lockout 파일). **측정 계단 결손**:
+  `run_eod_verdict`(tag_edge 산출자)가 macOS launchd 에만 있고 워커 슬롯 0 → `verdict_reports/`·`improvement/` 부재 = "측정 후 가중"
+  사다리의 측정 계단이 안 돈다(모든 알파 배선의 선행 조건). 슬라이스: **S12-b** external_context KR flow 단절(스캐너 수급 소비·PIT)+US
+  book v2 핀 · **S12-c** 수급 연속 강도(5일 순매수/ADV 횡단면 percentile·단측 streak)+공매도 거래량 비중 태그(잔고 seam 분리·가중 0·
+  방향 사전 단정 금지) · **S12-e** DART 거버넌스 이벤트 태그(같은 provider·가중 0·PIT) · **S12-a**(U-D 후 착수 — 워커 파일 공유)
+  tag_edge/verdict 워커 슬롯 신설 · 후순위 = 거시 국면 DAY_LEVEL 계약·13F/Form4 US 가중 0 family·FINRA/FTD·뉴스 스탠스 필드(타 세션
+  `public_figure_digest.py` 편집 중)·KR 승인 시트 supply/short/governance 축(S10-d 예산 안에서). 가중 부여는 전부 forward 유의 후.
+- [~] **S13 surface snapshot 193MB 다이어트(2026-09-05 오전 — researcher `C:/tmp/surface_diet/measurements.txt`)** — 3섹션이 92.9%
+  (chart_series 71.9·company_analysis 45.4·market_briefs 38.9MB), 나머지 53섹션 12.0MB · 원본 store 전부 실재(중복 사본) · 진입
+  판단은 이미 store 직독 · `indent=2` 공백 48.5% · `market_briefs.history` 소비자 0건 · chart 전용 read API·store 폴백 실재 ·
+  company_analysis 는 per-symbol GET API 부재(최난도) · 1회 export 추정 11~13s > 장중 10s(부분 실측·미확인) · `_FLOW_CACHE` 가
+  문자열 1개 위해 전량 상주 · conftest 트립와이어 테스트마다 176MB×2(MemoryError 가설). 착수 = **S-1**(history 제거)+**S-2**(chart
+  items → 인덱스, `app.py:367` 재배선)+동반 4건(`_FLOW_CACHE`·`_prior_network_axes`·트립와이어 스트리밍 해시·reader mtime 캐시)+
+  크기 예산 락(70MB prior) · **S-3**(company_analysis 요약행 + `GET /api/stock/analysis` 신설)은 별도. 계약 충돌 = snapshot_id 값 변경
+  (정상)·brief digest 변경으로 컷오버 직후 kind 당 1건 중복 발행 가능·미러 하위키 락 동기. 관습해 gzip 기각(4축 중 3축 무효·export
+  CPU 역효과). 시계열 미확인(`.gitignore data/`·단일 압축 커밋 87d2017c).
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
