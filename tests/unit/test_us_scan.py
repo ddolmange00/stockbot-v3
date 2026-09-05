@@ -24,7 +24,9 @@ from us_trade.observe.providers.us_sector_provider import UsSectorMap, UsSectorR
 from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
 from us_trade.observe.us_candidate_writer import (
     UsCandidateWriterError,
+    read_observed_trading_date,
     us_expires_at,
+    us_target_session_date,
     write_us_candidate_file,
 )
 from us_trade.observe.us_intraday import UsIntradayEvidence
@@ -894,6 +896,60 @@ class TestUsExpiresAt:
         assert us_expires_at("2026-07-02", scan_mode="CLOSE") == (
             "2026-07-06T20:00:00-04:00"
         )
+
+
+class TestUsTargetSessionStamp:
+    """W1-fix: CLOSE 관측은 **다음 세션용**이다 — 파일명=관측일 · payload trading_date=대상 세션.
+
+    수리 전: writer 가 관측일을 ``trading_date`` 로 찍어 러너 등록 게이트
+    (``cf.trading_date == today``)가 관측 당일 AFTER 에만 열렸고, 그 pending 은 ET 자정
+    reap 으로 사라져 다음 정규장 pending 이 구조적으로 0 이었다(2026-09-05 실측).
+    """
+
+    def test_target_session_is_the_next_trading_day_only_for_close(self):
+        # 2026-09-04 = Friday, 2026-09-07 = Labor Day (first Monday of September).
+        assert us_target_session_date("2026-09-04", scan_mode="CLOSE") == "2026-09-08"
+        assert us_target_session_date("2026-07-10", scan_mode="CLOSE") == "2026-07-13"
+        assert us_target_session_date("2026-09-04", scan_mode="PREMARKET") == "2026-09-04"
+        assert us_target_session_date("2026-09-04", scan_mode="INTRADAY") == "2026-09-04"
+
+    def test_expiry_and_stamp_share_one_source(self):
+        """만료일과 대상 세션이 갈라지면 "유효한데 등록될 수 없는" 사각이 다시 생긴다."""
+        for mode in ("PREMARKET", "INTRADAY", "CLOSE"):
+            expires = us_expires_at("2026-09-04", scan_mode=mode)
+            assert expires.startswith(us_target_session_date("2026-09-04", scan_mode=mode))
+
+    def test_close_file_is_named_by_observation_and_stamped_for_the_next_session(
+        self, tmp_path,
+    ):
+        dest, _ = write_us_candidate_file(
+            [], output_dir=tmp_path, trading_date="2026-09-04", scan_mode="CLOSE",
+            data_quality=DataQuality(status="OK", provider="yfinance", stale_symbols=()),
+        )
+        assert dest.name == "US_CLOSE_2026-09-04.json"   # 파일명 = 관측일(소비자 관례 불변)
+        doc = json.loads(dest.read_text(encoding="utf-8"))
+        assert doc["trading_date"] == "2026-09-08"       # 러너·모듈 게이트가 읽는 대상 세션
+        assert doc["observed_trading_date"] == "2026-09-04"
+        assert doc["expires_at"] == "2026-09-08T20:00:00-04:00"
+        assert read_observed_trading_date(doc) == "2026-09-04"
+        # 계약 파서는 미지 루트 키를 무시한다 — 구 소비자 무영향.
+        assert parse_candidate_file(doc).trading_date == "2026-09-08"
+
+    @pytest.mark.parametrize("mode", ["PREMARKET", "INTRADAY"])
+    def test_same_day_modes_are_unchanged(self, mode, tmp_path):
+        dest, _ = write_us_candidate_file(
+            [], output_dir=tmp_path, trading_date="2026-09-04", scan_mode=mode,
+            data_quality=DataQuality(status="OK", provider="yfinance", stale_symbols=()),
+        )
+        doc = json.loads(dest.read_text(encoding="utf-8"))
+        assert dest.name == f"US_{mode}_2026-09-04.json"
+        assert doc["trading_date"] == "2026-09-04"
+        assert doc["observed_trading_date"] == "2026-09-04"
+
+    def test_old_files_without_the_key_fall_back_to_trading_date(self):
+        """구 산출(2026-09-05 이전)은 ``trading_date`` 가 곧 관측일이다."""
+        assert read_observed_trading_date({"trading_date": "2026-08-01"}) == "2026-08-01"
+        assert read_observed_trading_date({}) is None
 
 
 # ── DK-18 S4: 스캔 폭 knob 의 env 승격(기본값 불변) ─────────────────────────────

@@ -168,3 +168,44 @@ def test_reader_leaves_a_gradeless_old_row_as_none_not_c(tmp_path) -> None:
     )["items"][0]
     assert item["candidate_grade"] is None
     assert item["tags"] == []
+
+
+def test_reader_keys_identity_on_the_observation_day_not_the_target_session(tmp_path) -> None:
+    """W1-fix: CLOSE 파일은 이름=관측일 · payload trading_date=대상 세션이라 둘을 그대로 비교하면
+    identity 불일치로 미장 카드 전체가 offline 된다. 관측일 축으로 대조하고 둘 다 투영한다."""
+    write_us_candidate_file(
+        [], output_dir=tmp_path, trading_date="2026-09-04", scan_mode="CLOSE",
+        data_quality=DataQuality(status="OK", provider="test", stale_symbols=()),
+    )
+    state = UsObserveReader(tmp_path).state(now=datetime(2026, 9, 8, 12, 0, tzinfo=UTC))
+    assert state["error"] is None
+    assert state["available"] is True
+    assert state["latest_file"] == "US_CLOSE_2026-09-04.json"
+    assert state["trading_date"] == "2026-09-08"          # 이 후보를 쓸 세션
+    assert state["observed_trading_date"] == "2026-09-04"  # 실제 스캔일
+
+
+def test_reader_still_accepts_pre_fix_files_without_the_observed_key(tmp_path) -> None:
+    """구 산출(관측일 == trading_date · 키 부재)도 identity 를 통과해야 한다."""
+    from trade.shared.contracts.candidate_schema import (
+        SCHEMA_VERSION,
+        CandidateFile,
+        Provenance,
+    )
+    from trade.shared.utils.atomic_json import write_json
+
+    write_json(tmp_path / "US_CLOSE_2026-08-05.json", CandidateFile(
+        schema_version=SCHEMA_VERSION,
+        trading_date="2026-08-05",
+        market="US",
+        scan_mode="CLOSE",
+        created_at_utc="2026-08-05T20:30:00+00:00",
+        expires_at="2026-08-06T20:00:00-04:00",
+        data_quality=_OK,
+        candidates=(),
+        provenance=Provenance(run_id="old-run", generator="us_trade.observe.us_scan"),
+    ).to_dict())
+    state = UsObserveReader(tmp_path).state(now=datetime(2026, 8, 6, 12, 0, tzinfo=UTC))
+    assert state["error"] is None
+    assert state["trading_date"] == "2026-08-05"
+    assert state["observed_trading_date"] == "2026-08-05"

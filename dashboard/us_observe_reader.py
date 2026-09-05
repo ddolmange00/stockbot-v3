@@ -33,6 +33,7 @@ def _offline(reason: str | None, error: str | None) -> dict[str, Any]:
         "available": False,
         "latest_file": None,
         "trading_date": None,
+        "observed_trading_date": None,
         "scan_mode": None,
         "created_at_utc": None,
         "age_minutes": None,
@@ -83,7 +84,14 @@ class UsObserveReader:
             return _offline(None, f"US 후보 파일 계약 위반: {exc}"[:300])
         if parsed.market != "US":
             return _offline(None, f"US 후보 파일 market 계약 위반: {parsed.market!r}")
-        expected_name = f"US_{parsed.scan_mode}_{parsed.trading_date}.json"
+        # 파일명은 **관측일**(스캔이 돈 날)이고 payload ``trading_date`` 는 **대상 세션**이다 —
+        # CLOSE 는 정규장 뒤 다음 세션용으로 만들어져 둘이 다르다(us_candidate_writer.
+        # ``us_target_session_date``). 구 파일은 ``observed_trading_date`` 가 없고 그때는
+        # ``trading_date`` 가 곧 관측일이라 폴백한다.
+        observed_date = doc.get("observed_trading_date")
+        if not isinstance(observed_date, str) or not observed_date.strip():
+            observed_date = parsed.trading_date
+        expected_name = f"US_{parsed.scan_mode}_{observed_date}.json"
         if latest.name != expected_name:
             return _offline(
                 None,
@@ -141,7 +149,11 @@ class UsObserveReader:
         return {
             "available": not expired,
             "latest_file": latest.name,
+            # ``trading_date`` = 이 후보가 행동 대상으로 삼는 세션 · ``observed_trading_date`` =
+            # 실제 스캔일. CLOSE 는 둘이 다르므로 화면이 "언제 봤나"와 "언제 쓰나"를 구분할 수 있게
+            # 둘 다 낸다(둘을 한 칸으로 합치면 금요일 관측이 화요일 스캔으로 읽힌다).
             "trading_date": doc.get("trading_date"),
+            "observed_trading_date": observed_date,
             "scan_mode": doc.get("scan_mode"),
             "created_at_utc": doc.get("created_at_utc"),
             "age_minutes": _age_minutes(doc.get("created_at_utc"), now=moment),

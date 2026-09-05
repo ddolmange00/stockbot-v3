@@ -916,10 +916,26 @@ def load_candidate_documents(
             skipped.append((path.name, SKIP_UNREADABLE))
             continue
         try:
-            documents.append((path.name, parse_candidate_file(raw)))
+            documents.append((path.name, _anchored_on_observation(parse_candidate_file(raw), raw)))
         except ValueError as exc:
             skipped.append((path.name, f"{SKIP_UNREADABLE}: {type(exc).__name__}"))
     return documents, skipped
+
+
+def _anchored_on_observation(document: CandidateFile, raw: Mapping[str, Any]) -> CandidateFile:
+    """이 정산기의 시간축을 **관측일**(스캔이 실제로 돈 날)로 고정한다.
+
+    US CLOSE 후보 파일의 ``trading_date`` 는 2026-09-05 부터 **대상 세션**(다음 개장일)이다
+    (``us_trade.observe.us_candidate_writer.us_target_session_date`` — 러너 등록 창을 맞추기
+    위한 생산자 수리). 그런데 이 정산기의 ``trading_date`` 는 시간축 세 자리를 동시에 쥔다:
+    ①CLOSE_TO_CLOSE 기준봉(결정 시점 종가) ②지평 계산 기점(``entry_index + horizon``)
+    ③월 버킷. 대상 세션으로 바꾸면 **동결 판정 계약이 조용히 이동**한다(기준가가 하루 뒤 종가로
+    바뀌고 지평이 한 세션 길어진다) — 측정 계약은 생산자 스탬프가 바뀐다고 따라 움직여선 안 되므로
+    관측일로 되돌려 고정한다. 구 파일(키 부재)·KR 파일은 둘이 같아 무변경이다."""
+    observed = raw.get("observed_trading_date")
+    if isinstance(observed, str) and observed.strip() and observed != document.trading_date:
+        return replace(document, trading_date=observed)
+    return document
 
 
 @dataclass(frozen=True)

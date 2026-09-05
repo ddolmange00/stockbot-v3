@@ -186,12 +186,19 @@ def _compact(
     value: Any, *, depth: int = 0, max_rows: int = _MAX_ROWS,
     string_limit: int = _STRING_LIMIT,
 ) -> Any:
-    """Bound the prompt projection at the KR company-research advisor's row/string budget.
+    """사실시트 투영의 행·문자열 상한(사이즈 가드). 판정 자체는 이 함수가 바꾸지 않는다.
 
-    The former defaults (1 row, 250 characters) collapsed multi-row evidence to a single row and
-    cut narrative facts — a four-item 10-K Item 1 excerpt arrived as one truncated sentence.  The
-    per-batch byte contract in :func:`_fact_batches` is unchanged and still fails closed, so the
-    wider projection costs batch density, not the budget guarantee.
+    선별에서 LLM 을 떼어낸 뒤(owner 2026-09-04 — ``produce_us_shadow_plan`` 주석) 이 투영의
+    소비자는 프롬프트가 아니라 둘이다:
+
+      1. ``facts_fingerprint`` (:func:`_digest` 의 입력) — 계획 재사용 키이자 승인 계보의
+         ``source_fact_fingerprint``. 길이 제한이 없으면 서술형 사실(공시 발췌·뉴스)의 꼬리가
+         바뀌는 것만으로 지문이 흔들려 같은 판정을 매 패스 재발행한다.
+      2. :func:`_deterministic_gate` 가 읽는 ``filing_intelligence.deterministic_gate`` — 하드블록
+         불리언은 손대지 않고 ``reasons``/``receipts``/``unknown_items`` 의 **표시 개수**만 자른다.
+
+    기본값(3행·520자)은 KR company-research advisor 와 같은 예산이다. 옛 값(1행·250자)은
+    10-K Item 1 발췌 네 항목을 한 문장으로 줄여 사유 표시가 사실을 잃었다.
     """
     if value is None or isinstance(value, (bool, int, float)):
         return value

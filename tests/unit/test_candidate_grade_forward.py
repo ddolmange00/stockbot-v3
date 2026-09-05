@@ -730,3 +730,40 @@ class TestMarketSweep:
         assert not candidate_grade_forward_path(
             tmp_path / "data" / "us" / "learning"
         ).exists()
+
+
+# --------------------------------------------------------------------------- #
+# W1-fix: 정산기의 시간축 = **관측일**(생산자가 대상 세션을 스탬프해도 동결 계약은 안 움직인다)
+# --------------------------------------------------------------------------- #
+
+
+def test_loader_anchors_the_scan_date_on_the_observation_not_the_target_session(tmp_path):
+    """US CLOSE 파일의 ``trading_date`` 는 다음 세션이다(2026-09-05 생산자 수리).
+
+    정산기의 ``trading_date`` 는 ①CLOSE_TO_CLOSE 기준봉 ②지평 기점 ③월 버킷 세 자리를 동시에
+    쥐므로 대상 세션으로 따라가면 동결 판정 계약이 조용히 이동한다. 판독 시점에 관측일로 되돌린다.
+    """
+    root = tmp_path / "observe" / "candidates"
+    root.mkdir(parents=True)
+    document = _file([_candidate("AAPL", 1, grade="A")], trading_date="2026-06-02")
+    document["market"] = "US"
+    document["trading_date"] = "2026-06-03"           # 대상 세션(다음 개장일)
+    document["observed_trading_date"] = "2026-06-02"  # 관측일
+    (root / "US_CLOSE_2026-06-02.json").write_text(
+        json.dumps(document, ensure_ascii=False), encoding="utf-8",
+    )
+    documents, skipped = gf.load_candidate_documents(tmp_path / "observe", market="US")
+    assert skipped == []
+    assert [d.trading_date for _n, d in documents] == ["2026-06-02"]
+
+
+def test_loader_leaves_files_without_the_observed_key_untouched(tmp_path):
+    """구 파일·KR 파일은 두 날짜가 같아 판독이 아무것도 바꾸지 않는다(회귀 0)."""
+    root = tmp_path / "observe" / "candidates"
+    root.mkdir(parents=True)
+    (root / "KR_CLOSE_2026-06-02.json").write_text(
+        json.dumps(_file([_candidate("005930", 1, grade="A")], trading_date="2026-06-02")),
+        encoding="utf-8",
+    )
+    documents, _skipped = gf.load_candidate_documents(tmp_path / "observe")
+    assert [d.trading_date for _n, d in documents] == ["2026-06-02"]

@@ -2145,3 +2145,51 @@ def test_a_slot_that_produced_no_new_artifact_is_not_marked_done(
     assert len(calls) == 1  # 시도는 했고
     assert not (marker_dir / "us_scan.INTRADAY.2026-08-05.1000.done").exists()
     assert "slot marker withheld" in capsys.readouterr().err
+
+
+def test_us_close_artifact_is_validated_on_the_observation_day_not_its_target_session(
+    tmp_path,
+) -> None:
+    """W1-fix 회귀: CLOSE 산출의 payload ``trading_date`` 는 다음 세션이다.
+
+    슬롯 게이트가 그 값을 관측일과 비교하면 방금 만든 산출이 매 사이클 "무효"로 읽혀
+    ``us_scan_runner`` 가 무한 재실행된다(6천 심볼 벌크 재조회). 대조 축은 관측일이다.
+    """
+    from us_trade.observe.us_candidate_writer import write_us_candidate_file
+
+    worker = _worker_module()
+    observe = tmp_path / "candidates"
+    dest, _run_id = write_us_candidate_file(
+        [], output_dir=observe, trading_date="2026-09-04", scan_mode="CLOSE",
+        data_quality=DataQuality(status="OK", provider="test", stale_symbols=()),
+    )
+    now = datetime(2026, 9, 4, 22, 0, tzinfo=UTC)  # 18:00 ET, 관측 당일 AFTER
+    assert worker._valid_us_candidate(
+        dest, mode="CLOSE", trading_date="2026-09-04", now=now,
+    ) is True
+    # 대상 세션 날짜로는 잡히지 않는다(슬롯 축 = 관측일 하나).
+    assert worker._valid_us_candidate(
+        dest, mode="CLOSE", trading_date="2026-09-08", now=now,
+    ) is False
+
+
+def test_us_watchlist_lifecycle_dates_use_the_observation_day(tmp_path) -> None:
+    """stale 일수·제거 기록 날짜는 '마지막으로 본 날' 축이라 관측일이어야 한다(미래일 금지)."""
+    from us_trade.observe.us_candidate_writer import write_us_candidate_file
+
+    worker = _worker_module()
+    state = tmp_path / "us-state"
+    store = WatchlistCurationStore(watchlist_path(state))
+    store.save(add_registration(
+        {}, "AMD", "auto", "scenario_unfilled:US-S02_52W_HIGH_PULLBACK",
+        on_date="2026-08-01", action_state=WATCHLIST_ACTION_SETUP_WAIT,
+    ))
+    dest, _run_id = write_us_candidate_file(
+        [], output_dir=tmp_path / "candidates", trading_date="2026-09-04", scan_mode="CLOSE",
+        data_quality=DataQuality(status="OK", provider="test", stale_symbols=()),
+    )
+    assert worker._update_us_watchlist_from_scan(dest, state) is True
+    removed = store.load()["AMD"]
+    assert removed.active is False
+    # 관측일(09-04) 기준 34일 경과 — 대상 세션(09-08)으로 재면 38일로 날짜가 미래로 밀린다.
+    assert removed.removed_at == "2026-09-04"

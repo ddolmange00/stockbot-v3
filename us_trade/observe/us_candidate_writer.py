@@ -5,7 +5,10 @@ us_trade (layer boundary) and is coupled to KR-only stages (thesis store, level 
 module re-assembles only the shared pieces: ``candidate_schema`` + ``atomic_json`` +
 ``provenance``, and inherits the KR writer's two hard disciplines verbatim:
 
-  1. filename ``{market}_{scan_mode}_{trading_date}.json`` (consumer convention), and
+  1. filename ``{market}_{scan_mode}_{observed_date}.json`` (consumer convention — the name
+     always carries the date the pass RAN, which is what the worker's per-day scan marker and
+     every "when did we look" consumer keys on; the payload's ``trading_date`` is the TARGET
+     session and for CLOSE they differ — see :func:`us_target_session_date`), and
   2. WRITE-TIME SELF-VALIDATION: the payload round-trips through ``parse_candidate_file``
      before touching disk — a schema-invalid file is a writer/engine bug and must fail
      loud, never be written quietly.
@@ -31,9 +34,11 @@ item count is the authority for ``candidate_count`` (the file content, not the c
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
@@ -106,25 +111,54 @@ class UsCandidateInput:
     candidate_grade: CandidateGrade | None = None
 
 
+def us_target_session_date(observed_date: str, *, scan_mode: str = "PREMARKET") -> str:
+    """관측일 → 그 관측이 **행동 대상으로 삼는 세션일**(SSOT).
+
+    PREMARKET/INTRADAY 은 그날 장중에 쓰는 관측이라 대상 세션 = 관측일이다. CLOSE 는 정규장이
+    끝난 뒤 **다음 세션을 위해** 만드는 관측이므로 대상 세션 = 다음 NYSE 거래일(주말·휴장·
+    ad-hoc 폐장 건너뜀)이다.
+
+    이 함수가 만료 시각(:func:`us_expires_at`)과 파일 ``trading_date`` 스탬프의 **단일 출처**다 —
+    둘이 서로 다른 날을 가리키면 "다음 세션까지 유효한 파일인데 다음 세션에는 등록될 수 없는"
+    구조적 사각이 생긴다(2026-09-05 실측: 러너 등록 게이트가 ``cf.trading_date == today`` 라
+    금요일 CLOSE 파일은 당일 AFTER 에 1건 등록됐다가 ET 자정 reap 으로 사라지고 다음 정규장
+    pending 이 0 이었다)."""
+    target = datetime.strptime(observed_date, "%Y-%m-%d").date()
+    if str(scan_mode).strip().upper() == "CLOSE":
+        calendar = UsTradingCalendar()
+        target += timedelta(days=1)
+        while not calendar.is_trading_day(target):
+            target += timedelta(days=1)
+    return target.isoformat()
+
+
 def us_expires_at(trading_date: str, *, scan_mode: str = "PREMARKET") -> str:
     """Return the market-calendar validity boundary for one US scan.
 
-    PREMARKET/INTRADAY observations expire at 20:00 ET that day. CLOSE observations are made
-    after the regular close for the *next* trading session, so they expire at 20:00 ET of that
-    next NYSE trading day (weekends, holidays and declared ad-hoc closures skipped). ET anchoring
-    is deliberate: the shared
-    ``candidate_expires_at`` counts hours from UTC midnight (a KR-friendly anchor whose
-    docstring says callers override per market) and would drift ±1h across DST."""
-    observed_date = datetime.strptime(trading_date, "%Y-%m-%d").date()
-    if str(scan_mode).strip().upper() == "CLOSE":
-        calendar = UsTradingCalendar()
-        observed_date += timedelta(days=1)
-        while not calendar.is_trading_day(observed_date):
-            observed_date += timedelta(days=1)
-    base = datetime(
-        observed_date.year, observed_date.month, observed_date.day, tzinfo=ET,
-    )
+    The boundary is 20:00 ET of the scan's TARGET session (:func:`us_target_session_date`) —
+    same day for PREMARKET/INTRADAY, the next NYSE trading day for CLOSE. ET anchoring is
+    deliberate: the shared ``candidate_expires_at`` counts hours from UTC midnight (a KR-friendly
+    anchor whose docstring says callers override per market) and would drift ±1h across DST."""
+    target = datetime.strptime(
+        us_target_session_date(trading_date, scan_mode=scan_mode), "%Y-%m-%d",
+    ).date()
+    base = datetime(target.year, target.month, target.day, tzinfo=ET)
     return base.replace(hour=20, minute=0, second=0, microsecond=0).isoformat()
+
+
+def read_observed_trading_date(doc: Mapping[str, Any]) -> str | None:
+    """후보 파일 원본 dict → **관측일**(스캔이 실제로 돈 날).
+
+    구 파일(2026-09-05 이전)은 ``observed_trading_date`` 가 없고 ``trading_date`` 가 곧 관측일이라
+    그때만 폴백한다. 계약 파서(:func:`parse_candidate_file`)는 미지 루트 키를 버리므로 관측일이
+    필요한 소비자는 **원본 dict** 를 봐야 한다 — 그 규칙을 여기 한 곳에만 둔다."""
+    if not isinstance(doc, Mapping):
+        return None
+    for key in ("observed_trading_date", "trading_date"):
+        value = doc.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
 
 
 def _clamp_score(value: float) -> float:
@@ -223,6 +257,12 @@ def write_us_candidate_file(
 
     ``scan_run_evidence`` (optional, DK-4 2b) is the funnel receipt for this pass. Omitted →
     the file is byte-identical to before (old consumers unaffected, the key simply stays absent).
+
+    ``trading_date`` is the OBSERVED date (when this pass ran). The stamped
+    ``CandidateFile.trading_date`` is the **target session** (:func:`us_target_session_date`) and
+    the observed date rides along in ``observed_trading_date`` — the file NAME keeps the observed
+    date (consumer convention + the worker's per-day scan marker). See
+    :func:`us_target_session_date` for why the two must not be conflated.
     """
     if run_id is None:
         run_id = new_run_id()
@@ -237,9 +277,10 @@ def write_us_candidate_file(
         # The file's actual content is the authority (KR writer discipline) — a caller estimate
         # never outranks what was written.
         scan_run_evidence = replace(scan_run_evidence, candidate_count=len(items))
+    session_date = us_target_session_date(trading_date, scan_mode=scan_mode)
     candidate_file = CandidateFile(
         schema_version=SCHEMA_VERSION,
-        trading_date=trading_date,
+        trading_date=session_date,
         market="US",
         scan_mode=scan_mode,
         created_at_utc=utc_now_iso(),
@@ -256,6 +297,10 @@ def write_us_candidate_file(
         scan_run_evidence=scan_run_evidence,
     )
     payload = candidate_file.to_dict()
+    # 관측일은 별 키로 보존한다(``trading_date`` 는 대상 세션). 등급 forward · 스캔 마커 · 관심종목
+    # 수명주기처럼 "언제 봤나"가 축인 소비자는 이 키를 읽고, 없으면(구 파일) ``trading_date`` 로
+    # 폴백한다. 계약 파서는 미지 루트 키를 무시하므로 구 소비자는 무영향.
+    payload["observed_trading_date"] = trading_date
     try:
         parse_candidate_file(payload)  # KR writer discipline: never write an invalid file
     except CandidateSchemaError as exc:
