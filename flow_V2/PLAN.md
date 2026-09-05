@@ -1936,7 +1936,69 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   시각 스냅샷(정상) · **W3-T4a 착수**(리테스트 확증 미확증·rescue 보류·entry_deny 원장·order_loop 파리티·집계 로그 — T5 diff 5 hunk).
   ⚠️ **공유 파일 커밋 사고 2회**(lead): 6ddd5323 이 W1-fix 워커 3줄을 삼켜 HEAD import 파손(0d23d1ce 로 복원)·5ab738e9 가 S11-f
   `git mv` 삼킴 — 재발 방지 = 공유 파일(worker·paths·desk.html·us_shadow_book·공용 테스트)은 커밋 전 `git diff` 에서 타 코더 마커 확인
-  후 hunk/blob 단위 스테이징.
+  후 hunk/blob 단위 스테이징. (3회째 = e7358ba3 blob 조립이 P0c hunk 를 중복 삽입 → HEAD F811, 7337c5a8 로 제거. 교훈: blob 은
+  **HEAD 가 아니라 직전 blob** 위에 쌓는다.)
+- [x] **W3-T1 완료(a002ebca) + 실데이터 재계보화 집행(lead)** — 근본 = `_supplement` 가 `unknown` 을 "다른 확정 기준"으로 취급해 v1↔KIS
+  스윕이 영원히 `basis_conflict`(784건/98날짜) → 분기표(미상∧확정 = 겹치는 봉 대조 승격·불일치 거부+`basis_upgrade_refusal` 각인)·
+  창 밖 날짜 캘린더 봉인·휴장 봉인 예산 면제·`--relineage` CLI(dry-run 기본, 뮤테이션 4/4 red). 실 캐시(백업 `C:/tmp/w3t1_live_backup`)
+  dry-run = 리허설 byte 일치 → apply: **승격 339·봉인 212·거부 85** → `--rebuild-mismatched`: 수정주가로 판명된 85날짜(20260323~0724,
+  구 스윕 `FID_ORG_ADJ_PRC=0` 잔재·분할 배수 0.1/50/80 어긋남)를 아카이브 원주가로 재구축 → 재실행 **ALREADY_TYPED 425·REFUSED 0**.
+  계보 unknown 425→1(20260902 아카이브 미커버) · official 1→425날짜. 잔여 빈 파일 20260603·20260717 은 **KR 휴장 실측 3소스**
+  (KIS 전종목 일봉 부재·Open API 0행·아카이브 `krx_days` 명시 0종목, 그날 `bars` 497행은 전부 US 종목) → `KR_AD_HOC_CLOSURES`
+  (edf849c4) 로 캘린더 선판정·봉인 214. W3-T2 가 잰 후보 193/193 GAPPED 오탐의 원인이 이 2일이었다.
+- [x] **W4-P0b 완료(bbe603d5·2e193d26)** — mods.go.kr 월간 HTML+연간 XLSX(실호출 fixture sha 고정·엑셀 시각 일련값 numFmt 판정·요일
+  교차검증·supersede 분리)·`macro_release.v1` country=KR·**KOGL 유형 미확인 → 기본 OFF(fail-closed)+출처표시** · lead 배선: 워커 슬롯
+  (24h)·공용 macro 원장 **country 필터 3곳**(KR 일정이 US 진입 보수화 게이트를 발화시키는 경로 차단·회귀 락)·surface `kr_macro_calendar`
+  섹션+봇-off 미러·캐시 부재 = OFF 사유 정직. 결손 = **금통위 일정(BOK 미probe)**. owner = KOGL 유형 확인 후 `KR_MACRO_CALENDAR_ENABLED`.
+- [x] **W4-P0c 완료(b6be3b33)** — `trade/shared/quant/breadth_internals`(KR/US 공용·A/D 직전종가 대비·%>MA20/50/200 분모 동봉·52주 NH/NL·
+  CA 가드 주입·청크==일괄) + `us_breadth_provider`(원장 파생 콜 0·LIVE/STALE/EMPTY/BROKEN·일 원장 세션 키 불변·동결 계약 250관측/|t|≥2·
+  **health 라벨 미생성 락**·가중 0). 9/4 실측 A/D 1.038·%>MA200 58.8(분모 4,420)·NH 81/NL 52 · 6~8월 NH 379→69 협소화 관측(신호 아님).
+  정직 결손 = 8/26 이후 세션간 심볼 churn 300~380(원장/벌크 소관)·252세션 CA 점프 18% 제외. 소비자 배선 = **W10-A/B**.
+- [x] **W7 완료(e7358ba3, owner 승인 장부)** — `trade/shared/contracts/us_core_book`(KR 자매 필드 기계 락·`screen_asof<trade_date`
+  look-ahead 계약) + `us_trade/manage/us_core_rebalance`(월 1회 등가중·counterfactual·실주문 0 AST 락·보통주 자격 게이트 = 9/4 스크린 상위
+  10 중 GOOG 의무전환 우선주 2슬롯·PBI $0.00 종가 미상 편입 차단·재시도/backoff) · 러너 레인 배선 · 성과 리더 CORE UNSUPPORTED→실집계
+  (표본 0 = INSUFFICIENT_SAMPLE) · 슬리브 스탬프 전략 1건 지문(U-C 회전 결함) · 뮤테이션 8/8 red · 자기 결함 4건 자가 적발. 판정: CORE 는
+  `US_SEED_SLEEVES` 에 넣지 않음(시드 경로 비경유·성과 행 이중 소스 차단 — `US_LEDGER_SLEEVES` 신설). 잔여 = 실가동 표본 0·동일 발행사
+  이중 클래스(CIK 필요)·`preferred` 휴리스틱·데스크 CORE 필드(W10-A).
+- [x] **W2-2 book 게이트 적용(e1f4593b, lead)** — `plan_stop_atr_floor` pending leg 동결·체결 후 평단 기준 ATR 하한 재판정·거부 영수증
+  (계획 생존)·book 테스트 3건 + US 본전 라벨 쌍둥이 가드(스톱≥평단) + 러너 등록 등식 주석(W1-fix).
+- [x] **W3-T2/T3/T6 완료(c4e0c185)** — `bar_integrity` 커널(값객체 불변식 2: COMPLETE=코드 0·비COMPLETE=코드 필수, UNKNOWN>COMPLETE) ·
+  `gap_count=None` 5지점 전수 계량·coverage 실값·`BarData.bar_integrity`·US envelope v2(`price_basis=adjusted` yfinance auto_adjust 근거,
+  경계 교차 MISALIGNED) · 052710 교차 TF 상수 편차 −9.08%(spread 0.005%p) = SUSPECT_CA 회귀 · D+5 precision 계약 0.80(표본 1 — 미측정)
+  · 원안 정정: DART governance 에 무상증자/분할 endpoint 없음 → 공시 표제축 대조(액면분할 표제 사각 정직). dry-run: 일봉 KR 2.72%/US
+  24.94% GAPPED · 분봉 213 중 42 GAPPED(흩어진 무거래 분) · US 정규장 태그로 MISALIGNED 29→5. **실데이터 envelope v2 적용(lead)**:
+  511/511 migrated·재실행 0(백업 `C:/tmp/us_ohlcv_backup`). 원장 생산자(census 슬롯) = **W10-B**.
+- [x] **W3-T4a 완료(5d576215)** — RETEST_ARMED ∧ 확정봉 부재 ∧ FETCH_FAILED/SERIES_TRUNCATED → 근사 폴백 확증 보류(`bar_integrity_
+  degraded`·entry_deny.v1·sink 지연 생성·무사건 틱 I/O 0)·rescue 스톱 값 폐기(SL 하향 0)·observe/order 파리티·절단 집계 로그 · seam
+  없는 feed byte-identical · 뮤테이션 4/4 red · 영향 1,245 통과. 판단(미실측) = SERIES_TRUNCATED ∧ 버퍼 존재는 비차단. **safety-auditor
+  감사 착수**(T4a+W2-2 게이트+W7 레인).
+- [x] **W6 quant 적대검수 완료(opus, `C:/tmp/w6_review/`)** — 원 파이프라인 byte 재현(IC 0.12844·t 8.189) 후 판정: 월 rank-IC 는 실재
+  (정직축 V3 = KR 보통주·수정주가·CA 제외: IC 0.0955·NW t 9.2)하나 **①5분위 단조는 로그-상대 지표 아티팩트**(단순수익은 Q5<Q3, 원인 =
+  `vol_20` 역변동성 정렬) **②롱온리 net 초과수익 = −0.016%p(t −0.08)** — 동결 계약(rank-IC t≥2)을 12배 통과하면서 실현 알파 0 →
+  **F19: 계약에 비용 후 초과수익 팔 부재** ③가격축 원주가(주석 "수정주가" 거짓) ④유니버스에 US 500·ETF 1,249 혼입(제거해도 IC 유지)
+  ⑤10피처 증분 0.004(vol_20 단독 0.0915) ⑥시총 Q5 IC 0.041 ⑦MDD −45.7%·9개월 연속손실 미보고 ⑧"중앙값 초과" 허들 아님(중앙값 −1.68%/월)
+  ⑨KST 격자 오류 ⑩자기상관 t 팽창 = **기각**(ρ₁≈0) ⑭US "15개월 t 0.39" 는 basis UNKNOWN·CA 가드 부재라 미측정. **W6-b/c/d 착수 조건
+  (lead 판정)**: 2차 팔(비용 후 초과 단순수익 vs 같은 스캔 또래 등가중 — `CONTROL_SAME_SCAN_PEERS` 재사용) 사전 등록·min 24관측 또는
+  `UNDETECTABLE_AT_THIS_N`·adj_close/KR ST/|Δlog|>0.27 omit/KST 월말·vol_20 직접 투입 금지·2~3축 축소·**"확률" 숫자 노출 금지(등급/분위
+  + 단순수익 축 reliability + MDD/연속손실 병기)**·규모 구간별 IC 병기·US 는 W6-f 백필 전 판정 금지.
+- [x] **W6-a 완료(b1051e84)** — 41.3% 의 정직한 번역 = 레인별 41.9/41.1%·**세션쌍 기준선 대비 가중 +2.4pp·코호트 평균 −5.4pp·독립 관측
+  6 세션쌍(하한 12)·부호 혼재 = 판정 불가**. `session_baselines` 보조 테이블(user_version 2 유지)·정산 패스 안 기준선(같은 reader·look-
+  ahead 0 뮤테이션 락)·방향 구성 반영 expected_hit_rate·Brier `NOT_A_PROBABILITY`(calibration null 실측). 선택 효과 미분리(발행 모집단 ≠
+  원장 유니버스 — 각인). 가동 중 원장에 빈 테이블 생성됨(무해·가역). 데스크 `scorecardSkill` = W10-A.
+- [x] **W4-P0a 완료(9ad5e7a3·2f73b6c3)** — VIX 기간구조(caret 8종 전부 200: VIX 14.53/VIX3M 17.61 콘탱고·`^VXN` 미배선·6회/일 예의·일
+  원장·사실시트 소축 순서 락) + BEA 발표시각 파서(**기본 OFF** — GDP/PCE 를 이벤트 게이트에 넣는 것은 거래 동작 변경 = owner 판정) +
+  ForexFactory 다통화(비-US 는 슬러그만·kind 승격 0 — "German Prelim CPI"→CPI 오승격 실측 차단·기본 US) + **ADP 유령 NFP 차단**(부분
+  문자열 매칭 누수) · lead 배선: refresh 슬롯 1h. 잔여 = Yahoo/BEA robots 원문 미열람(owner 노출 등급)·W6-e 정산 필드명 정합 미확인.
+- [x] **W6-e 완료(af66d1b2)** — 폴백 market_context 가 breadth 를 통째 버리던 결함(재료는 디스크에 있었음) → 캐시-백드 build(네트워크 0·
+  세션당 1회·fingerprint) · `above_ma200_pct`(27.0/17.8)·`concentration_hhi`(0.1295/0.0056)·`index_up_breadth_down`(같은 세션 봉만 —
+  세션 혼합 결함 자가 적발) · 두 writer 강등 경합 차단 · 수급 미조회 사유 각인(수급 캐시는 스캔 코호트 5.7% 라 시장 수급으로 날조 기각)
+  · vkospi UNSUPPORTED · confidence 2/7→3/7(분자 부풀림 없음) · 중복 커널 자진 폐기 후 P0c 공용 커널 위 재구현 · `market_direction_
+  forward` 정산기(DAY·60일 하한·Brier 확률 있을 때만·t/p 미산출) · GBM 재계산: 워밍업 0채움 268행 교정해도 헤드라인 불변(KOSDAQ 소엣지
+  BSS 0.008~0.011·KOSPI CI 0.5 걸침 = 판정 불가). 소비자(워커 슬롯·스캔 경로·표면 화이트리스트) = **W10-A/B**. 계약 인스턴스 2벌
+  (KR/US `*_BREADTH_MEASUREMENT_CONTRACT`) 공용 승격 = lead 잔여.
+- [ ] **W10-A/B 소비자 배선 묶음(진행 중, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
+  배지·scorecardSkill·CORE 필드·observed_trading_date 라벨·/api/ops watchdog·KR 캘린더 카드·VIX 소축) · B = 워커 슬롯(market_direction_
+  forward·bar_integrity census/D+5)·스캔 경로(scan_orchestrator breadth·us_scan/writer market_context·us_scan_runner 원장 주입).
 - [x] **W6 방향성 예측 조사 완료(researcher, `C:/tmp/w6_direction/`)** — 현황: 국면/방향 생산자 8종 중 **측정 있는 것 = 스코어카드 1종뿐**
   이고 그마저 기준선 팔 없음(41.3% 적중 = 그 3세션의 시장 상승비율 72/38/36% 대비 스킬 −10.9/+6.1/+0.9%p, 독립 관측 3) ·
   `open_gap_forecast` 는 학습기 부재+야간 피처 영속 0(KR 내생 대안 BSS −0.0017 → honest blank 유지) · `market_context` 7축 중 라이브
