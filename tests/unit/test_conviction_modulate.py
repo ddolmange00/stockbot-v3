@@ -79,14 +79,33 @@ def _tick(price: float, **axes) -> ManageContext:
 
 
 def test_manage_structure_lo_raise():
-    pos = _pos(structure_lo=95.0, high_water_price=100.0)
+    """W2-1 계약: 소스 = 확정 스윙 저(마크 아래) · arm = MFE >= structure_lo_raise_arm_r(0.5R).
+
+    entry 100 / R 10 → high_water 105 = MFE 0.5R. price 100 위에서 스윙 저 95 를 지키는 중.
+    """
+    pos = _pos(structure_lo=95.0, high_water_price=105.0)
     res = PositionManager(ManageParams(
         winner_conviction_modulated=False, pyramid_conviction_gated=False,
         structure_lo_raise_enabled=True, pyramid_max_adds=0,
-    )).manage(pos, _tick(100.0))
+    )).manage(pos, _tick(100.0, live_swing_low=95.0))
     assert res.action is PositionAction.TRAIL
     assert res.reason == "structure_lo_raise"
     assert 90.0 < res.new_stop_loss < 95.0
+
+
+def test_w2_ladder_leg_source_reproduces_9_4_ledger_stops():
+    """순수 함수는 정상이었다 — 결함은 **무엇을 구조로 넘겼나**(호출부 position_manager 3.43)였다.
+
+    9/4 실원장 STOP_MOVED 두 값이, '진입 동결 좌표(사다리 leg/계획 구조)를 소스로 준' 계산과
+    byte-일치한다(62,037.9 = 62,100 x 0.999 · 156,663.18 = 156,820 x 0.999). 지금 그 배선은 제거됐고
+    (position_manager 는 ctx.live_swing_low 만 넘긴다) 이 테스트는 기하 자체를 고정한다.
+    """
+    assert structure_lo_raise_candidate(
+        current_stop=51_463.96748404835, structure_lo=62_100.0, price=63_000.0,
+    ) == 62_037.9
+    assert structure_lo_raise_candidate(
+        current_stop=151_196.40905842383, structure_lo=156_820.0, price=160_700.0,
+    ) == 156_663.18
 
 
 def test_manage_exit_lean_arms_earlier_than_add():

@@ -12,7 +12,7 @@ the higher class wins:
   P0 청산안전 (protective stop hit)          — always first on a live tick
   P1 무효화/이익보호 EXIT (giveback · reverse_signal · time-stop) — a due exit preempts any tighten
   P2 PARTIAL   (TP1 · TP2 · risk-cut)
-  P3 TIGHTEN   (structure_lo raise · arm breakeven · RUNNER trail — stop-raise only, no SELL)
+  P3 TIGHTEN   (구조 트레일 raise · arm breakeven · RUNNER trail — stop-raise only, no SELL)
   P4 HOLD
   P5 ADD       (pyramiding — lowest; a stop/giveback/TP/trail always preempts it)
 
@@ -30,7 +30,7 @@ Branch precedence (architecture rule H -- enumerate before computing). R = per_s
   3. last_price <= current_stop              -> FULL_EXIT (P0 protective; highest live priority)
   3.4 MFE>=giveback_arm_r & 반납률>=giveback_frac -> FULL_EXIT giveback (P1 M-3 이익보호; 상태 무관)
   3.42 EXIT lean & structure_broken & 패자 & 다축 -> FULL_EXIT reverse_signal (P1 #6)
-  3.43 INITIAL_RISK & price<tp1 & structure_lo raises -> TRAIL structure_lo_raise (P3 M-U8; ★M-L1 이동)
+  3.43 INITIAL_RISK & price<tp1 & MFE>=structure_arm_r & 확정 스윙저(마크 아래) raises -> TRAIL structure_lo_raise (P3 M-U8; ★M-L1 이동·★W2-1 소스/arm)
   3.45 risk_cut_enabled & INITIAL_RISK & !done & price<entry & 침투>=trigger_frac -> PARTIAL_EXIT risk-cut (P2 M-9; 기본 off)
   3.5 INITIAL_RISK & price < tp1 & MFE>=arm_r-> TRAIL (P3 arm breakeven, pre-TP1 giveback guard, R2-c)
   4. INITIAL_RISK & price >= entry+tp1_r*R   -> PARTIAL_EXIT tp1 + raise stop to breakeven (P2)
@@ -324,20 +324,39 @@ class PositionManager:
             enabled=p.reverse_signal_enabled,
         )
 
-        # 3.43 M-U8 structure_lo raise-only — 지지 위 홀드 시 stop 을 structure **아래**로 상향.
+        # 3.43 M-U8 구조 트레일(raise-only) — 확정 스윙 저 위 홀드 시 stop 을 그 구조 **아래**로 상향.
         # INITIAL_RISK ∧ price < tp1 만(TP1/부분익절 선점 금지·사다리 관리 구간).
         # ★M-L1 우선순위 정정(2026-07-17 §W4): 이 TIGHTEN(SELL 없음·P3)을 giveback(3.4)·reverse_signal(3.42)
         # EXIT(P1) **뒤**로 이동. 동일 틱에 이익보호/무효화 청산과 stop 상향이 둘 다 참이면, 청산(EXIT)이
         # 선점해야 한다(우선순위 lattice P0 청산안전 > P1 EXIT > P2 PARTIAL > P3 TIGHTEN). risk_cut(3.45)·
         # arm(3.5) 과의 상대순서는 불변(전 위치도 그 앞) = 그 분기들은 byte-identical.
+        #
+        # ★W2-1(2026-09-05 9/4 실체결 환류) — 이 분기가 진입 직후 계획 스톱을 무력화하던 두 결함 수리:
+        #   ①소스: 구 코드는 ``position.structure_lo``(진입 동결 좌표)를 구조로 썼다. 그 값은
+        #     **가격이 지켜낸 구조가 아니다** — 사다리 진입에서는 우리가 사려고 걸어둔 leg 가격이고
+        #     (order_loop.py:4293/3395/3436 · shadow_lifecycle.py:1828/2362/2456 = legs[-1].trigger_price),
+        #     단일 진입에서도 사이저 min-floor(risk_sizer.py:305-322)가 물리면 실 스톱보다 ~1ATR 위에 뜬
+        #     계획 좌표다. 그래서 진입 첫 틱에 stop 이 그 레벨 0.1% 아래로 붙어 계획 리스크가 소멸했다
+        #     (9/4 189300: 계획 -1.7%·집행 -18.3% → +87초에 -0.84% · 010950: -2.4%/-5.9% → +98초에 -2.51%).
+        #     구조 트레일 소스는 이제 **확정 스윙 저**(``ctx.live_swing_low`` = 완료 분봉
+        #     ``compute_intraday_swing_low``)뿐이고, "마크 아래" 판정은 RUNNER 트레일(6)과 같은 SSOT
+        #     (``structure_trail_lo``)를 쓴다. 소스 부재 = 후보 없음(None·분기 미발화 = 계획 스톱 유지).
+        #     ``position.structure_lo``는 여기서 빠질 뿐 **선제 손절(anticipatory)·SUPPORT_LOST·종가확정
+        #     이탈**의 무효화 기준으로는 그대로 살아있다 — 구조 붕괴 보호는 잃지 않는다.
+        #   ②arm: MFE(고점 기준)가 ``structure_lo_raise_arm_r``(prior 0.5R·env STRUCTURE_LO_RAISE_ARM_R)
+        #     에 도달하기 전에는 raise 금지. 본전 잠금(3.5 arm_breakeven)은 기존 계약 그대로다.
+        # 두 수리 모두 stop 을 **덜 올리는** 방향이므로 raise-only 불변식(SL 은 올릴 수만)과 무충돌이고,
+        # 손실 회피 목적의 stop 확대도 아니다(스톱을 내리는 코드는 없다).
+        _structure_source = structure_trail_lo(ctx.live_swing_low, mark_price=price)
         if (
             p.structure_lo_raise_enabled
             and position.state == PositionState.INITIAL_RISK
             and price < tp1_price
+            and mfe_r_now >= p.structure_lo_raise_arm_r
         ):
             slo_cand = structure_lo_raise_candidate(
                 current_stop=position.current_stop,
-                structure_lo=position.structure_lo,
+                structure_lo=_structure_source,
                 price=price,
             )
             if slo_cand is not None and slo_cand > position.current_stop:
@@ -350,7 +369,12 @@ class PositionManager:
         self._reject(
             "structure_protection", PositionAction.TRAIL, "structure_raise_gate_not_met",
             enabled=p.structure_lo_raise_enabled, state=position.state.value,
-            structure_lo=position.structure_lo, last_price=price, tp1_price=tp1_price,
+            # 소비한 소스(확정 스윙 저·마크 아래) + 원 관측치 + 진입 동결 좌표를 함께 남긴다 —
+            # "왜 안 올렸나"가 소스 부재인지 arm 미달인지 원장에서 갈린다(무성 보류 금지).
+            structure_lo=_structure_source, live_swing_low=ctx.live_swing_low,
+            position_structure_lo=position.structure_lo,
+            mfe_r=round(mfe_r_now, 6), arm_r=p.structure_lo_raise_arm_r,
+            last_price=price, tp1_price=tp1_price,
         )
 
         # 3.45 M-9 부분 손절(리스크 축소) — giveback(3.4)와 arm(3.5) 사이. 미실현 손실 상태(price < entry)에서

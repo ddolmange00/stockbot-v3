@@ -410,6 +410,36 @@ def test_entry_snapshot_orb_geometry_degenerate_none(tmp_path):
     assert fs["vs_orb15"] is None
 
 
+def test_entry_snapshot_stamps_stop_geometry(tmp_path):
+    """W2-1: feature_snapshot 에 daily_atr·structure_lo·stop_basis 스탬프(측정 전용).
+
+    9/4 실체결 감사에서 "집행 스톱이 계획 스톱과 왜 다른가"(사이저 min-floor = 진입가 - 1.0xATR)와
+    "구조 트레일이 무엇을 향해 올라갔나"를 원장만으로 판정할 수 없었다 — 두 값 다 provenance 에는
+    있었는데 스냅샷에 미투영이었다."""
+    book = _book(tmp_path)
+    book.consider_entry(
+        _cand(), _snap(price=72000.0), would_trigger=True, now=_NOW,
+        atr=1500.0, structure_stop=70500.0,
+    )
+    fs = next(
+        e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )["payload"]["feature_snapshot"]
+    assert fs["daily_atr"] == 1500.0
+    assert fs["structure_lo"] == 70500.0  # 진입 동결 구조 좌표(사다리면 마지막 leg 매수가)
+    assert fs["stop_basis"] is not None
+
+
+def test_entry_snapshot_stop_geometry_honest_none(tmp_path):
+    """ATR·구조 미주입이면 날조 없이 None(honest — 0 으로 강등 금지)."""
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    fs = next(
+        e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )["payload"]["feature_snapshot"]
+    assert fs["daily_atr"] is None
+    assert fs["structure_lo"] is None
+
+
 def test_entry_snapshot_gap_tag_reuse(tmp_path):
     """S01-Q3: gap = 기존 candidate_type 'GAP_FOLLOW' 재사용(신규 태그 발명 금지)."""
     from dataclasses import replace

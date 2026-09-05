@@ -416,16 +416,137 @@ def test_giveback_preempts_structure_lo_raise_same_tick():
 
 
 def test_structure_lo_raise_still_fires_when_no_exit_due():
-    """정정이 정상 structure_lo_raise 를 깨지 않음: 청산 미발동(MFE<arm) 틱은 여전히 TRAIL 상향."""
-    # high_water 70,300(MFE +0.3R < giveback_arm 1.0R → giveback 미발동), price 70,300<tp1,
-    # structure_lo 70,000 → slo_cand 69,930>current 69,000, price≥slo.
-    pos = _pos(structure_lo=70_000.0, current_stop=69_000.0, high_water_price=70_300.0,
+    """정정이 정상 구조 트레일을 깨지 않음: 청산 미발동 틱은 여전히 TRAIL 상향.
+
+    W2-1(2026-09-05) 이후 계약: 소스 = 확정 스윙 저(ctx.live_swing_low·마크 아래) · arm = MFE >=
+    structure_lo_raise_arm_r. high_water 70,600(MFE +0.6R >= arm 0.5R, giveback_arm 1.0R 미만이라
+    giveback 미발동) · price 70,300 < tp1 71,000 · live_swing_low 70,000 → 후보 69,930 > current 69,000.
+    """
+    pos = _pos(structure_lo=70_000.0, current_stop=69_000.0, high_water_price=70_600.0,
                state=PositionState.INITIAL_RISK)
     r = PositionManager(ManageParams(
         winner_conviction_modulated=False, pyramid_conviction_gated=False,
-    )).manage(pos, _tick(70_300.0))
+    )).manage(pos, ManageContext(last_price=70_300.0, data_ok=True, live_swing_low=70_000.0))
     assert r.action == PositionAction.TRAIL
     assert r.reason == "structure_lo_raise"
+
+
+# --------------------------------------------------------------------------- #
+# W2-1 (2026-09-05 실측 환류): 진입 직후 구조 트레일이 계획 스톱을 무력화하던 결함.
+# 좌표 = 9/4 KR 반사실 실체결 2건(realized_trades_evidence.json).
+#   189300 사다리: entry 63,000 · 집행 stop 51,463.967(= 진입가 - 1.0xATR min-floor) ·
+#           structure_lo 62,100(= 사다리 leg3 매수가) → +87초에 stop 62,037.9 로 raise → 20분 뒤 -0.082R
+#   010950 단일: entry 160,700 · 집행 stop 151,196.409 · structure_lo 156,820 → +98초 raise → -0.480R
+# 수리 前이면 아래 두 테스트의 첫 틱이 즉시 TRAIL(각각 62,037.9 / 156,663.18)을 냈다.
+# --------------------------------------------------------------------------- #
+
+_W2_189300 = {
+    "symbol": "189300", "entry_price": 63_000.0, "initial_stop": 51_463.96748404835,
+    "per_share_risk": 11_536.03251595165, "current_stop": 51_463.96748404835,
+    "qty_initial": 3, "qty_open": 3, "state": PositionState.INITIAL_RISK,
+    "structure_lo": 62_100.0,  # 사다리 마지막 leg 매수가(우리가 사려고 걸어둔 가격)
+}
+
+
+def _w2_params(**over) -> ManageParams:
+    # 변조 격리(고정 임계로 arm 게이트 자체를 검증) — 나머지는 프로덕션 기본값.
+    base = {"winner_conviction_modulated": False, "pyramid_conviction_gated": False}
+    base.update(over)
+    return ManageParams(**base)
+
+
+def test_w2_structure_trail_blocked_right_after_entry_9_4_coordinates():
+    """9/4 189300 재현: 진입 +87초(MFE 0.69% = 0.038R) 틱에 stop 이 절대 올라가지 않는다.
+
+    수리 前: structure_lo(=사다리 leg 62,100) x 0.999 = 62,037.9 로 즉시 raise → 계획 -18.3% 리스크가
+    -0.84% 로 붕괴(실리스크:사이징R = 1:21) → 20분 뒤 그 스톱에 맞음.
+    """
+    pos = _pos(**_W2_189300, high_water_price=63_436.4)  # MFE +0.69% = 0.0378R
+    r = PositionManager(_w2_params()).manage(
+        pos, ManageContext(last_price=63_000.0, data_ok=True)
+    )
+    assert r.action != PositionAction.TRAIL
+    assert r.reason != "structure_lo_raise"
+    assert r.new_stop_loss == _W2_189300["initial_stop"]  # 계획 스톱 그대로
+    gate = next(
+        a for a in r.reviewed_alternatives if a.decision_key == "structure_protection"
+    )
+    assert gate.rejection_reason == "structure_raise_gate_not_met"
+    assert gate.facts["structure_lo"] is None  # 사다리 leg 는 구조 후보가 아니다
+    assert gate.facts["position_structure_lo"] == 62_100.0  # 진입 동결 좌표는 원장에 남는다
+    assert gate.facts["mfe_r"] < gate.facts["arm_r"]
+
+
+def test_w2_structure_trail_blocked_for_non_ladder_entry_9_4_coordinates():
+    """9/4 010950 재현(단일 진입·같은 병): MFE 0.368R < arm 0.5R 이면 raise 없음.
+
+    수리 前: structure_lo(=진입 동결 구조 156,820) x 0.999 = 156,663.18 로 raise → 4.4h 뒤 -0.480R.
+    """
+    pos = _pos(
+        symbol="010950", entry_price=160_700.0, initial_stop=151_196.40905842383,
+        per_share_risk=9_503.59094157617, current_stop=151_196.40905842383,
+        qty_initial=6, qty_open=6, state=PositionState.INITIAL_RISK,
+        structure_lo=156_820.0, high_water_price=164_200.0,  # MFE +2.178% = 0.368R
+    )
+    r = PositionManager(_w2_params()).manage(
+        pos, ManageContext(last_price=160_700.0, data_ok=True, live_swing_low=156_820.0)
+    )
+    assert r.action != PositionAction.TRAIL
+    assert r.new_stop_loss == 151_196.40905842383
+
+
+def test_w2_structure_trail_needs_confirmed_swing_low_even_after_arm():
+    """arm 충족(MFE 0.5R)이어도 확정 스윙 저가 없으면 raise 없음 — 진입 동결 좌표는 소스가 아니다."""
+    pos = _pos(**_W2_189300, high_water_price=68_768.02)  # MFE = +0.5R
+    r = PositionManager(_w2_params()).manage(
+        pos, ManageContext(last_price=62_500.0, data_ok=True)  # live_swing_low 미배선
+    )
+    assert r.action != PositionAction.TRAIL
+    assert r.new_stop_loss == _W2_189300["initial_stop"]
+
+
+def test_w2_structure_trail_arms_on_confirmed_swing_low():
+    """arm 충족 + 확정 스윙 저(마크 아래)면 그때는 구조 아래로 올린다(기능 사망 아님)."""
+    pos = _pos(**_W2_189300, high_water_price=68_768.02)  # MFE = +0.5R
+    r = PositionManager(_w2_params()).manage(
+        pos, ManageContext(last_price=62_500.0, data_ok=True, live_swing_low=62_100.0)
+    )
+    assert r.action == PositionAction.TRAIL
+    assert r.reason == "structure_lo_raise"
+    assert r.new_stop_loss == pytest.approx(62_100.0 * 0.999)
+
+
+def test_w2_structure_trail_never_lowers_an_already_raised_stop():
+    """불변식 락: 스윙 저가 현 스톱보다 낮으면 후보는 버려진다(스톱 인하 경로 0)."""
+    pos = _pos(**{**_W2_189300, "current_stop": 62_500.0}, high_water_price=68_768.02)
+    r = PositionManager(_w2_params()).manage(
+        pos, ManageContext(last_price=62_800.0, data_ok=True, live_swing_low=62_100.0)
+    )
+    assert r.action != PositionAction.TRAIL
+    assert r.new_stop_loss == 62_500.0
+
+
+def test_w2_structure_trail_refuses_swing_low_at_or_above_mark():
+    """마크 이상 스윙 저는 소비 금지(structure_trail_lo SSOT) — 시장가 위 스톱 = 다음 틱 강제청산."""
+    pos = _pos(**_W2_189300, high_water_price=68_768.02)
+    r = PositionManager(_w2_params()).manage(
+        pos, ManageContext(last_price=62_800.0, data_ok=True, live_swing_low=63_500.0)
+    )
+    assert r.action != PositionAction.TRAIL
+    gate = next(
+        a for a in r.reviewed_alternatives if a.decision_key == "structure_protection"
+    )
+    assert gate.facts["structure_lo"] is None and gate.facts["live_swing_low"] == 63_500.0
+
+
+def test_w2_structure_arm_threshold_zero_restores_legacy_gate():
+    """arm 0.0(env STRUCTURE_LO_RAISE_ARM_R=0) = 구 문턱 없음 — 소스 계약(확정 스윙 저)은 그대로."""
+    pos = _pos(**_W2_189300, high_water_price=63_436.4)  # MFE 0.038R
+    r = PositionManager(_w2_params(structure_lo_raise_arm_r=0.0)).manage(
+        pos, ManageContext(last_price=63_000.0, data_ok=True, live_swing_low=62_100.0)
+    )
+    assert r.action == PositionAction.TRAIL
+    assert r.new_stop_loss == pytest.approx(62_100.0 * 0.999)
 
 
 # --------------------------------------------------------------------------- #

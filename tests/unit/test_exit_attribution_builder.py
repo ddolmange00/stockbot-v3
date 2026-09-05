@@ -37,8 +37,9 @@ def test_stop_hit_trailing_when_stop_raised():
 
 
 def test_stop_hit_breakeven_when_armed_in_initial_risk():
-    """F8: a raised stop hit while still INITIAL_RISK could only have been raised by the pre-TP1
-    breakeven-arm (arm_breakeven_stop is the sole stop-raiser in INITIAL_RISK) -> BREAKEVEN, additive."""
+    """F8 + W2-1: INITIAL_RISK 에서 올라간 스톱은 **평단 이상일 때만** BREAKEVEN.
+
+    entry_price 미전달 = 구 호출부/구 레코드 하위호환(종전 판정 유지)."""
     from trade.manage.models import PositionState
 
     c = map_exit_reason(
@@ -48,6 +49,45 @@ def test_stop_hit_breakeven_when_armed_in_initial_risk():
     assert c is not None
     assert c.exit_reason is ExitReason.BREAKEVEN_STOP_HIT
     assert c.exit_tier is ExitTier.FINAL
+
+
+def test_stop_hit_below_entry_is_not_breakeven_w2_1():
+    """W2-1 정직화: 9/4 189300 좌표 — 평단 63,000 아래(62,037.9) 스톱아웃을 BREAKEVEN 이라 부르지 않는다.
+
+    실원장은 이 청산을 BREAKEVEN_STOP_HIT(-0.082R)로 기록해 "본전에서 나왔다"고 거짓말했다. 스톱을
+    올린 주체가 구조 트레일(structure_lo_raise)이었기 때문 — INITIAL_RISK 의 유일 stop-raiser 가
+    breakeven-arm 이라는 F8 전제가 거짓이었다."""
+    from trade.manage.models import PositionState
+
+    c = map_exit_reason(
+        "stop_hit", current_stop=62_037.9, initial_stop=51_463.96748404835,
+        position_state=PositionState.INITIAL_RISK, entry_price=63_000.0,
+    )
+    assert c is not None
+    assert c.exit_reason is ExitReason.TRAILING_STOP_HIT  # 올려둔 스톱에 맞은 손실(사실)
+    assert c.exit_tier is ExitTier.FINAL
+
+
+def test_stop_hit_at_entry_stays_breakeven_w2_1():
+    """lock_r=0 arm(스톱 == 평단)은 그대로 BREAKEVEN — 정직화가 진짜 본전 청산을 지우지 않는다."""
+    from trade.manage.models import PositionState
+
+    c = map_exit_reason(
+        "stop_hit", current_stop=63_000.0, initial_stop=51_463.96748404835,
+        position_state=PositionState.INITIAL_RISK, entry_price=63_000.0,
+    )
+    assert c is not None and c.exit_reason is ExitReason.BREAKEVEN_STOP_HIT
+
+
+def test_stop_hit_above_entry_is_breakeven_w2_1():
+    """lock_r>0 arm(평단 위 잠금)도 BREAKEVEN(계약: 청산 주문을 만든 **레벨** 기준)."""
+    from trade.manage.models import PositionState
+
+    c = map_exit_reason(
+        "stop_hit", current_stop=63_100.0, initial_stop=51_463.96748404835,
+        position_state=PositionState.INITIAL_RISK, entry_price=63_000.0,
+    )
+    assert c is not None and c.exit_reason is ExitReason.BREAKEVEN_STOP_HIT
 
 
 def test_stop_hit_trailing_in_runner_state():

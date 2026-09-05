@@ -127,13 +127,18 @@ def structure_lo_raise_candidate(
     hold_buffer_frac: float = 0.0,
     stop_below_frac: float = 0.001,
 ) -> float | None:
-    """M-U8: 가격이 structure_lo 위 홀드 중이면 stop 을 structure **아래**로 raise-only.
+    """M-U8: 가격이 구조 레벨 위 홀드 중이면 stop 을 그 구조 **아래**로 raise-only.
 
     반환 = 후보 stop(current 보다 높을 때만) · 아니면 None.
+    ``structure_lo``: **가격이 지켜낸 구조**(호출부 계약 — position_manager 3.43 은 확정
+    분봉 스윙 저 ``ManageContext.live_swing_low`` 를 ``stop_manager.structure_trail_lo``
+    로 마크 아래 판정해 넘긴다). W2-1(2026-09-05): 진입 동결 ``Position.structure_lo``
+    (사다리 leg 가격·계획 좌표)를 여기 넘기면 **우리가 사려고 걸어둔 가격 0.1% 아래**에
+    스톱이 서서 진입 직후 계획 리스크가 소멸한다 — 그 배선은 제거됐다.
     ``hold_buffer_frac``: price >= structure_lo * (1+buf) 요구(0=터치 허용).
-    ``stop_below_frac``: 후보 = structure_lo * (1 - frac) — **structure_lo 자체까지
-    올리면 사다리 leg2(=structure_lo) 와 stop 이 충돌**해 stop_ratchet 로 leg2 가
-    즉시 해체된다(P-DYN-1 x ladder 상호작용). prior 0.1% 아래 고정.
+    ``stop_below_frac``: 후보 = structure_lo * (1 - frac) — 구조 레벨 자체에 스톱을 붙이면
+    레벨 터치만으로 청산되고, 사다리가 살아있는 구간에서는 남은 leg 매수가와 stop 이
+    충돌해 stop_ratchet 로 leg 가 즉시 해체된다. prior 0.1% 아래 고정.
     """
     slo = _finite_pos(structure_lo)
     px = _finite_pos(price)

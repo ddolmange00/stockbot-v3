@@ -212,7 +212,8 @@ class TradeJournalSink:
             if pos is None or trade_id is None:
                 continue
             cls = map_exit_reason(
-                ev.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+                ev.reason, pos.current_stop, pos.initial_stop, position_state=pos.state,
+                entry_price=pos.entry_price,  # W2-1: 평단 아래 스톱은 BREAKEVEN 라벨 자격 없음
             )
             if cls is None:
                 continue
@@ -352,6 +353,11 @@ class TradeJournalSink:
                 "activation_state": getattr(dec, "activation_state", None),
                 "risk_score": getattr(dec, "risk_score", None),
                 "soft_penalty_codes": list(getattr(dec, "soft_penalty_codes", ()) or ()),
+                # W2-1(2026-09-05): 스톱 기하 재구성 좌표(shadow feature_snapshot 파리티·측정 전용).
+                # 값은 이미 Position 에 동결돼 있다(진입 시점·look-ahead-safe). stop_basis 는 live
+                # EntryDecision 계약에 없어 미기입(honest — 날조 금지·shadow 만 보유).
+                "daily_atr": pos.atr_at_entry,
+                "structure_lo": pos.structure_lo,
             }
             # P2(flow/13 S00·S3-5): live 저널에도 등급 스탬프 — grade_cohorts by_grade 축이 shadow
             # 표본만 보는 측정 비대칭 해소(라이브 전환 시 등급 캘리브레이션 연속성).
@@ -432,6 +438,7 @@ class TradeJournalSink:
                 pos.initial_stop,
                 governor_exit_reason=reason_info.get("governor"),  # type: ignore[arg-type]
                 position_state=pos.state,
+                entry_price=pos.entry_price,  # W2-1: 평단 아래 스톱은 BREAKEVEN 라벨 자격 없음
             )
             if cls is not None:
                 exit_reason, exit_tier = cls.exit_reason, cls.exit_tier

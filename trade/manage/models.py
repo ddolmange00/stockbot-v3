@@ -165,8 +165,14 @@ class ManageParams:
     # P-DYN-1(2026-07-15 prior-first): exit_forecast lean 으로 **승자측 임계 변조**(trail/arm/giveback/
     # time-stop). 소프트 청산 금지(-0.062R prior). True=기본 ON. False=구 정적 임계(byte-identical).
     winner_conviction_modulated: bool = True
-    # M-U8: structure_lo 위 홀드 시 stop 을 structure_lo 까지 raise-only. True=기본 ON.
+    # M-U8: 확정 구조(스윙 저) 위 홀드 시 stop 을 그 구조 아래로 raise-only. True=기본 ON.
     structure_lo_raise_enabled: bool = True
+    # W2-1(2026-09-05 실측 환류): 구조 트레일 **arm 문턱**. INITIAL_RISK 구간의 structure raise 는
+    # MFE(고점 기준)가 이 R 배수에 도달한 뒤에만 발화한다. 진입 직후 무제한 발화가 계획 스톱을 즉시
+    # 무력화하던 실사고(9/4 KR 실체결 2/2 — 진입 +87s/+98s 에 raise → 실리스크:사이징R = 1:21·1:2.4)
+    # 의 근본 게이트다. prior 0.5 = UNMEASURED_PRIOR(time_stop_min_mfe_r·reverse_signal_min_mfe_r 동형
+    # prior — 실측 표본 없음). env STRUCTURE_LO_RAISE_ARM_R. 0.0 = 구거동(즉시 raise 허용).
+    structure_lo_raise_arm_r: float = 0.5
     # #6 역신호 청산(prior-first): EXIT lean ∧ structure 붕괴 ∧ 패자(MFE < thr) 만 FULL_EXIT.
     # 승자 soft-exit 금지. True=기본 ON.
     reverse_signal_enabled: bool = True
@@ -376,6 +382,14 @@ class ManageParams:
             raise ValueError(
                 "ManageParams.runner_structure_buffer_atr_mult must be a finite number >= 0, got "
                 f"{self.runner_structure_buffer_atr_mult!r}"
+            )
+        # W2-1 구조 트레일 arm: finite >= 0(0 = 문턱 없음 = 구거동·음수 = 의미 없음). enabled=True(기본)
+        # 여도 값 검증(오설정 조기 표면화·fail-loud).
+        if not (math.isfinite(self.structure_lo_raise_arm_r)
+                and self.structure_lo_raise_arm_r >= 0):
+            raise ValueError(
+                "ManageParams.structure_lo_raise_arm_r must be a finite number >= 0, got "
+                f"{self.structure_lo_raise_arm_r!r}"
             )
         # T-2 tp1_anchor: 허용값 {"r_multiple","structure_target"} 만(P3-1 env fail-loud 동형). 오타 env 를
         # 조용히 기본으로 흡수하면 owner 의도(구조-앵커 켜기)가 무음 무효화되므로 fail-closed.
@@ -743,6 +757,10 @@ def load_manage_params(settings) -> ManageParams:
         giveback_frac=settings.get_float("GIVEBACK_FRAC", d.giveback_frac),
         time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", d.time_stop_stall_bars),
         time_stop_min_mfe_r=settings.get_float("TIME_STOP_MIN_MFE_R", d.time_stop_min_mfe_r),
+        # W2-1: 구조 트레일 arm 문턱(ON/OFF 실험 축 — 이 키가 바뀌면 public_config_hash 가 바뀌어
+        # policy_version/policy_trial_id 로 코호트가 갈린다 = 저널 원장에 arm 신원이 자동 각인).
+        structure_lo_raise_arm_r=settings.get_float(
+            "STRUCTURE_LO_RAISE_ARM_R", d.structure_lo_raise_arm_r),
         pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", d.pyramid_max_adds),
         pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", d.pyramid_size_ratio),
         pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", d.pyramid_arm_r),

@@ -14,18 +14,25 @@
   - ``close_confirm_break``         -> FULL_EXIT  → CLOSE_CONFIRM_BREAK(M-8·FINAL)
   - ``trail_raise`` / ``hold`` / ``data_unreliable_hold`` / ``already_exited`` -> 청산 아님(None)
 
-stop 분기(추가 데이터 없이, Position 두 필드로): ``stop_hit`` 시 ``current_stop`` 이 ``initial_stop`` 과
+stop 분기(추가 데이터 없이, Position 필드로 — W2-1 이후 stop 2 + entry 1): ``stop_hit`` 시
+``current_stop`` 이 ``initial_stop`` 과
 같으면(=한 번도 raise 안 됨) PROTECTIVE_STOP_HIT, 크면 TRAILING_STOP_HIT.  Position invariant 상
 ``current_stop >= initial_stop`` 보장(raise-only).
 
 F8(2026-07-06) breakeven 축 분리: ``current_stop > initial_stop`` 인 stop_hit 은 stop 을 *올린 주체*가
 ①INITIAL_RISK 의 pre-TP1 breakeven-arm(``arm_breakeven_stop``·reason "breakeven_armed") 인지 ②RUNNER 의
-trail(``trail_stop``) 인지로 갈린다. 이 provenance 는 청산 틱의 ``position.state`` 로 이미 구분 가능하다 —
-INITIAL_RISK 에서 stop 을 올리는 유일 경로가 arm_breakeven 이기 때문(branch 3.5; TP1 은 상태를 벗어남). 따라서
-``position_state == INITIAL_RISK`` 이면 BREAKEVEN_STOP_HIT, 그 외(TP1_LOCKED/RUNNER)는 종전대로
-TRAILING_STOP_HIT.  ``position_state`` 미전달(None)이면 종전 이분법(TRAILING) 유지 = 하위호환(신 라벨 additive·
-구 레코드 재해석 없음). governor(flow/09 배선 시)는 typed ``ExitReason`` 을 ``governor_exit_reason`` 으로 직접
-전달(string 미발명, 원칙 A).
+trail(``trail_stop``) 인지로 갈린다.  ``position_state`` 미전달(None)이면 종전 이분법(TRAILING) 유지 =
+하위호환(신 라벨 additive·구 레코드 재해석 없음). governor(flow/09 배선 시)는 typed ``ExitReason`` 을
+``governor_exit_reason`` 으로 직접 전달(string 미발명, 원칙 A).
+
+W2-1(2026-09-05 정직화): F8 은 "INITIAL_RISK 에서 stop 을 올리는 유일 경로가 arm_breakeven"이라는
+전제로 ``position_state`` 만 봤는데 그 전제는 **거짓**이다 — 같은 상태에서 구조 트레일(branch 3.43
+``structure_lo_raise``)도 stop 을 올린다. 그 결과 9/4 KR 실체결 2건이 **평단보다 낮은 가격**에 스톱아웃
+되고도 ``BREAKEVEN_STOP_HIT``(-0.082R·-0.480R) 으로 기록돼 원장이 "본전에서 나왔다"고 거짓말했다.
+이제 breakeven 라벨은 **스톱 레벨이 평단 이상**일 때만 붙인다(``entry_price`` 전달 시). 판정 축은 체결
+가격 모양이 아니라 이 모듈의 계약대로 "청산 주문을 만든 레벨"이다 — arm 은 entry+lock_r*R(>=entry)에
+서므로 진짜 본전 청산은 그대로 BREAKEVEN 이고, 평단 아래로 올린 스톱은 사실대로 TRAILING_STOP_HIT
+(= 올려둔 스톱이 맞았으나 손실)로 남는다. ``entry_price`` 미전달(None) = 종전 판정(하위호환).
 """
 
 from __future__ import annotations
@@ -50,6 +57,20 @@ class ExitClassification:
     exit_tier: ExitTier
 
 
+def _at_or_above_breakeven(current_stop: float, entry_price: float | None) -> bool:
+    """올려둔 스톱이 평단 이상인가(= 본전 라벨 자격). 평단 미전달/비유한 = 종전 판정 유지(True).
+
+    미전달을 True 로 두는 것은 하위호환(구 호출부·구 레코드 재해석 금지)이며, 새 호출부는 전부
+    ``entry_price`` 를 넘긴다(shadow_lifecycle·trade_journal_sink). rel_tol 은 protective 판정과 같은
+    부동소수 여유(1e-9) — 정확히 평단에 선 arm(lock_r=0)이 반올림으로 탈락하지 않게.
+    """
+    if entry_price is None or not math.isfinite(entry_price):
+        return True
+    return current_stop >= entry_price or math.isclose(
+        current_stop, entry_price, rel_tol=1e-9, abs_tol=1e-9
+    )
+
+
 def map_exit_reason(
     position_manager_reason: str,
     current_stop: float,
@@ -57,6 +78,7 @@ def map_exit_reason(
     *,
     governor_exit_reason: ExitReason | None = None,
     position_state: PositionState | None = None,
+    entry_price: float | None = None,
 ) -> ExitClassification | None:
     """reason → ExitClassification. 청산 아니면 ``None`` (caller 는 EXIT_SIGNAL/TRADE_CLOSED emit 안 함).
 
@@ -76,11 +98,14 @@ def map_exit_reason(
         protective = math.isclose(current_stop, initial_stop, rel_tol=1e-9, abs_tol=1e-9)
         if protective:
             reason = ExitReason.PROTECTIVE_STOP_HIT
-        elif position_state is PositionState.INITIAL_RISK:
-            # stop 을 올렸는데 아직 INITIAL_RISK = pre-TP1 breakeven-arm 이 유일 원인(F8).
+        elif position_state is PositionState.INITIAL_RISK and _at_or_above_breakeven(
+            current_stop, entry_price
+        ):
+            # stop 을 평단 이상으로 올린 뒤 맞은 pre-TP1 stop = 진짜 본전(이상) 청산(F8·W2-1).
             reason = ExitReason.BREAKEVEN_STOP_HIT
         else:
-            # TP1_LOCKED/RUNNER, 또는 state 미전달(하위호환) = 종전 TRAILING 분류.
+            # TP1_LOCKED/RUNNER, state 미전달(하위호환), 또는 INITIAL_RISK 인데 올린 스톱이 평단
+            # **아래**(구조 트레일 등) = 본전이 아니라 조여둔 스톱에 맞은 손실 = TRAILING.
             reason = ExitReason.TRAILING_STOP_HIT
         return ExitClassification(reason, ExitTier.FINAL)
 

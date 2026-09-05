@@ -4544,7 +4544,8 @@ class ShadowBook:
                 ),
             )
             pending_cls = map_exit_reason(
-                result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+                result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state,
+                entry_price=pos.entry_price,  # W2-1: 평단 아래 스톱은 BREAKEVEN 라벨 자격 없음
             )
             sp.position = pos
             sp.pending_exit = PendingExit(
@@ -4573,7 +4574,8 @@ class ShadowBook:
             )
             if actual_exit_qty < result.exit_qty:
                 pending_cls = map_exit_reason(
-                    result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+                    result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state,
+                    entry_price=pos.entry_price,  # W2-1: 평단 아래 스톱은 BREAKEVEN 라벨 자격 없음
                 )
                 sp.pending_exit = PendingExit(
                     reason=result.reason,
@@ -4639,7 +4641,8 @@ class ShadowBook:
             sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
             leg = sp.exit_leg_seq
             cls = map_exit_reason(
-                result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+                result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state,
+                entry_price=pos.entry_price,  # W2-1: 평단 아래 스톱은 BREAKEVEN 라벨 자격 없음
             )
             if cls is not None:
                 self._emit(
@@ -4673,7 +4676,8 @@ class ShadowBook:
         # 3) 포지션 적용. 완전청산이면 TRADE_CLOSED + book 제거, 아니면 new_* 로 재구성(계속 관리).
         if effective_new_qty_open <= 0:
             cls = map_exit_reason(
-                result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+                result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state,
+                entry_price=pos.entry_price,  # W2-1: 평단 아래 스톱은 BREAKEVEN 라벨 자격 없음
             )
             outcome = self._build_closed_outcome(
                 pos, sp, now,
@@ -4780,7 +4784,8 @@ class ShadowBook:
         sp.exit_leg_seq += 1
         leg = sp.exit_leg_seq
         mapped_cls = map_exit_reason(
-            pending.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+            pending.reason, pos.current_stop, pos.initial_stop, position_state=pos.state,
+            entry_price=pos.entry_price,  # W2-1: 평단 아래 스톱은 BREAKEVEN 라벨 자격 없음
         )
         exit_reason = (
             pending.classified_exit_reason
@@ -5694,6 +5699,13 @@ class ShadowBook:
             "strategy_id": pos.strategy_id,  # P1(flow/13 S00): 전략 provenance(레지스트리 조인)
             "conviction": prov.get("conviction"),  # P2: 등급·점수·배수·축 분해(등급별 net-R cohort 입력)
             "stop_basis": prov.get("stop_basis"),  # S0D-D0: 구조 vs ATR 스톱 측정축
+            # W2-1(2026-09-05): 스톱 기하를 사후에 재구성 가능하게 하는 두 좌표. 9/4 실체결 감사에서
+            # "집행 스톱이 계획 스톱과 왜 다른가"(min-floor = 진입가 - 1.0xATR 인가)와 "구조 트레일이
+            # 무엇을 향해 올라갔나"를 원장만으로 판정할 수 없었다(둘 다 prov 에는 있었는데 미투영).
+            # daily_atr = 진입 시점 동결 일봉 ATR(사이저 min-floor·Chandelier 앵커와 SAME 값),
+            # structure_lo = 진입 동결 구조 좌표(사다리 진입이면 마지막 leg 매수가). 측정 전용.
+            "daily_atr": prov.get("daily_atr"),
+            "structure_lo": prov.get("structure_lo"),
             "market_cap_krw": prov.get("market_cap_krw"),
             "scenario_entry": prov.get("scenario_entry"),
             "scenario_stop": prov.get("scenario_stop"),
