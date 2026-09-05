@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""R7-D5 — 일일 반사실(shadow) 매매 다이제스트 (launchd/수동 래퍼·봇-off·읽기 전용).
+"""R7-D5 — 일일 반사실(shadow) 매매 다이제스트 (배치/수동 래퍼·봇-off·읽기 전용).
 
 장 마감 후 RunMode 파티션(기본 counterfactual=shadow)의 ``trade_events`` 원장에서 **당일 청산분**을
 집계해 건수·전략별 net-R(+gross 병기)·종목별 복기·거버너 상태 스냅샷을 만든다. 텔레그램이 설정돼
@@ -14,6 +14,13 @@ fallback(라벨 명시). 거버너 스냅샷은 dashboard.json(SystemStatus)에�
 
 READ-ONLY(봇-off): 로컬 jsonl + dashboard.json 읽기만. 프로덕션 상태·주문·계좌 무접촉(KIS/env guard 불요).
 trade_events 부재(휴장/무체결) → 빈 요약 exit 0.
+
+호출자(DK-18 S12-a2 현행):
+- **분석 워커 슬롯**(`scripts/ops/stock_analysis_worker.py` `_DAILY_DIGEST_BATCH`) — 현행 실행 경로.
+  평일·비휴장 ∧ 16:20 KST(env `DAILY_DIGEST_SLOT_KST`) 시 KST 날짜당 1회 이 `main()` 을
+  **in-process 로** 호출한다. 텔레그램 발송은 워커 env `DAILY_DIGEST_ENV_FILE` 이 지정된 경우에만
+  켜지고(미지정=stdout 만), 요약 본문은 어느 쪽이든 워커 로그에 그대로 남는다.
+- macOS launchd 잡(`scripts/launchd/com.stockbot.v3.digest.plist`) — 구 배포 환경 전용.
 
 수동 1회:
   .venv/bin/python scripts/run_daily_digest.py                       # stdout 만
@@ -30,7 +37,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
-# 파일 경로 실행(launchd)은 repo root 가 sys.path 에 없어 engine import 실패 → 선삽입(run_calibration_report 선례).
+# 파일 경로 실행(워커의 경로 적재)은 repo root 가 sys.path 에 없어 trade import 실패 → 선삽입.
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
@@ -252,7 +259,7 @@ def _split_telegram_text(text: str, *, max_chars: int = 3900) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="R7-D5 일일 반사실 매매 다이제스트 래퍼")
+    p = argparse.ArgumentParser(description="R7-D5 일일 반사실 매매 다이제스트 배치 래퍼")
     p.add_argument(
         "--mode", default="counterfactual",
         help="RunMode 파티션(counterfactual=shadow 기본·또는 paper). 기본 counterfactual",
@@ -330,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             delivered = part_delivered and delivered
         if not delivered:
-            print("(텔레그램 전달 실패 — durable receipt 기록·launchd non-zero)")
+            print("(텔레그램 전달 실패 — durable receipt 기록·rc 1 로 다음 주기 재시도)")
             return 1
     return 0
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""flow/10 D3 — EOD cohort 측정 리포트 (launchd 래퍼·봇-off·측정 전용).
+"""flow/10 D3 — EOD cohort 측정 리포트 (배치 래퍼·봇-off·측정 전용).
 
 장-오프타임에 RunMode 파티션의 ``trade_events.jsonl`` 을 읽어 setup_archetype별 net-R 코호트 스냅샷
 (``cohort_report_<date>.json``)을 같은 파티션에 생산한다. prior-first 루프의 측정 절반 —
@@ -9,6 +9,13 @@ READ-ONLY(봇-off): 로컬 jsonl 읽기 + 리포트 파일 쓰기만. 네트워�
 trade_events 부재(휴장/무체결) → no-op exit 0. D4 날짜파티션 후: legacy 단일 + ``trade_events-<date>.jsonl``
 파티션 전체를 span-glob 해 *전체 누적*을 집계하고(swing CLOSE 가 다른 날 ENTRY 와 cross-file 페어링), ``--date``
 는 asof 스냅샷 스탬프(파일명/메타)일 뿐.
+
+호출자(DK-18 S12-a2 현행):
+- **분석 워커 슬롯**(`scripts/ops/stock_analysis_worker.py` `_EOD_COHORT_BATCH`) — 현행 실행 경로.
+  평일·비휴장 ∧ 03:00 KST(env `EOD_COHORT_SLOT_KST`) ∧ trade_events 원장 존재 시 KST 날짜당 1회
+  이 `main()` 을 **in-process 로** 호출하고, 데스크와 같은 파티션 해석(`--state-root`/`--log-root`)을
+  넘겨 `/api/cohort` 리더가 읽는 자리에 리포트를 남긴다.
+- macOS launchd 잡(`scripts/launchd/com.stockbot.v3.trader.cohort.plist`) — 구 배포 환경 전용.
 
 수동 1회:
   .venv/bin/python scripts/run_eod_cohort.py
@@ -22,8 +29,8 @@ from datetime import datetime
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parent.parent
-# 파일 경로 실행(launchd 가 `python scripts/run_eod_cohort.py`)은 repo root 가 sys.path 에 없어
-# engine import 가 실패 → repo root 선삽입(run_eod_verdict.py 선례).
+# 파일 경로 실행(`python scripts/run_eod_cohort.py` · 워커의 경로 적재)은 repo root 가 sys.path 에
+# 없어 trade import 가 실패 → repo root 선삽입(run_eod_verdict.py 선례).
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
@@ -44,7 +51,7 @@ from trade.shared.utils.provenance import current_git_sha, new_run_id  # noqa: E
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="flow/10 D3 EOD cohort 리포트 launchd 래퍼")
+    p = argparse.ArgumentParser(description="flow/10 D3 EOD cohort 리포트 배치 래퍼")
     p.add_argument(
         "--mode", default="counterfactual",
         help="RunMode 파티션(counterfactual=shadow 기본·또는 paper). 기본 counterfactual",

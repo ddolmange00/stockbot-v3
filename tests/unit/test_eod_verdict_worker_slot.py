@@ -13,6 +13,11 @@
   ⑤ 본체 호출은 subprocess 가 아니라 래퍼 ``main()`` **한 벌**(배치 계약 이원화 금지).
   ⑥ env 슬롯 시각은 KRX 마감(15:30 KST) 이전을 거부한다 — 마감 전 실행이 그날 스탬프를 먹으면
      하루치 측정이 통째로 사라진다.
+
+S12-a2 이후 이 슬롯은 EOD 배치 5종 공용 러너(``_run_eod_batch_once``)와 단일 데몬
+(``_eod_batches_loop``) 위에서 돈다 — 위 계약은 그대로이고 verdict 진입점 이름
+(``_run_eod_verdict_once``)도 유지된다(대시보드가 생산자 근거로 각인). 나머지 4배치의 계약은
+``tests/unit/test_eod_batch_worker_slots.py``.
 """
 from __future__ import annotations
 
@@ -109,7 +114,7 @@ def test_confirmed_holiday_closes_the_slot(monkeypatch, tmp_path):
             return False
 
     monkeypatch.setattr(worker, "_kr_holiday_calendar_or_none", lambda: _Closed())
-    assert worker._eod_verdict_due(now=_AFTER_SLOT) is None
+    assert worker._eod_batch_due(worker._EOD_VERDICT_BATCH, now=_AFTER_SLOT) is None
     assert worker._run_eod_verdict_once(now=_AFTER_SLOT) is False
     assert calls == []
 
@@ -119,7 +124,7 @@ def test_confirmed_holiday_closes_the_slot(monkeypatch, tmp_path):
             return None
 
     monkeypatch.setattr(worker, "_kr_holiday_calendar_or_none", lambda: _Unknown())
-    assert worker._eod_verdict_due(now=_AFTER_SLOT) == _REFRESH_DATE
+    assert worker._eod_batch_due(worker._EOD_VERDICT_BATCH, now=_AFTER_SLOT) == _REFRESH_DATE
 
 
 def test_next_kst_day_runs_again(monkeypatch, tmp_path):
@@ -200,9 +205,13 @@ def test_env_slot_override_and_close_floor(monkeypatch, tmp_path):
     _wire(worker, monkeypatch, tmp_path)
 
     def _with(value):
-        return worker._eod_verdict_slot(Settings({"EOD_VERDICT_SLOT_KST": value}, source="<test>"))
+        return worker._eod_batch_slot(
+            worker._EOD_VERDICT_BATCH, Settings({"EOD_VERDICT_SLOT_KST": value}, source="<test>")
+        )
 
-    assert worker._eod_verdict_slot(Settings({}, source="<test>")) == (16, 0)  # launchd prior 승계
+    assert worker._eod_batch_slot(
+        worker._EOD_VERDICT_BATCH, Settings({}, source="<test>")
+    ) == (16, 0)  # launchd prior 승계
     assert _with("18:30") == (18, 30)
     # ⑥ 마감(15:30 KST) 전 · 형식 위반 · 시계 범위 밖은 전부 prior 로 되돌린다(침묵 정지 금지).
     assert _with("10:00") == (16, 0)
@@ -211,15 +220,19 @@ def test_env_slot_override_and_close_floor(monkeypatch, tmp_path):
     assert _with("15:30") == (15, 30)  # 마감 정각은 허용(경계 포함)
 
     with pytest.raises(ValueError):
-        worker._parse_eod_verdict_slot("09:00")
+        worker._parse_eod_slot("09:00", close_floor=True)
 
 
 def test_daemon_loop_isolates_failures_and_main_starts_the_slot():
-    """배선 감사 — 전용 데몬 try 가 예외를 격리하고, main() 이 실제로 슬롯을 띄운다."""
+    """배선 감사 — 전용 데몬 try 가 예외를 격리하고, main() 이 실제로 슬롯을 띄운다.
+
+    S12-a2 이후 이 슬롯은 EOD 배치 5종을 슬롯 시각 순서로 도는 공용 데몬(``_eod_batches_loop``)
+    안에서 실행된다 — 격리 계약은 그 루프가 소유한다.
+    """
     tree = ast.parse(_WORKER.read_text(encoding="utf-8"))
     loop = next(
         node for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_eod_verdict_loop"
+        if isinstance(node, ast.FunctionDef) and node.name == "_eod_batches_loop"
     )
     guarded = [
         call.func.id
@@ -227,7 +240,7 @@ def test_daemon_loop_isolates_failures_and_main_starts_the_slot():
         for call in ast.walk(block)
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
     ]
-    assert "_run_eod_verdict_once" in guarded
+    assert "_run_eod_batch_once" in guarded
 
     main_fn = next(
         node for node in ast.walk(tree)
@@ -238,23 +251,26 @@ def test_daemon_loop_isolates_failures_and_main_starts_the_slot():
         for call in ast.walk(main_fn)
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
     }
-    assert "_start_eod_verdict" in started
+    assert "_start_eod_batches" in started
 
 
-def test_slot_calls_the_wrapper_main_not_a_subprocess():
-    """⑤ 배치 계약 1벌 — 슬롯 본문에 subprocess 스폰이 없다."""
-    tree = ast.parse(_WORKER.read_text(encoding="utf-8"))
-    fn = next(
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_run_eod_verdict_once"
+def test_slot_calls_the_wrapper_main_not_a_subprocess(monkeypatch, tmp_path):
+    """⑤ 배치 계약 1벌 — verdict 배치는 래퍼 ``main()`` in-process 이고 subprocess 를 쓰지 않는다."""
+    worker = _worker_module()
+    _observe, calls = _wire(worker, monkeypatch, tmp_path)
+
+    batch = worker._EOD_VERDICT_BATCH
+    assert batch.script is None and batch.timeout_sec == 0.0   # subprocess 경로 미사용
+    assert batch.module_fn is not None
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(
+        worker, "run_without_console",
+        lambda argv, **kw: spawned.append(list(argv)),
     )
-    names = {
-        call.func.id
-        for call in ast.walk(fn)
-        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-    }
-    assert "run_without_console" not in names
-    assert "_eod_verdict_module" in names
+
+    assert worker._run_eod_verdict_once(now=_AFTER_SLOT) is True
+    assert spawned == []                                       # 자식 프로세스 0
+    assert calls == [["--date", _REFRESH_DATE]]                # 래퍼 main() 한 벌
 
 
 def test_slot_produces_real_reports_from_a_fake_ledger(monkeypatch, tmp_path):

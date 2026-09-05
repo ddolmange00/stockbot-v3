@@ -3,6 +3,14 @@
 
 봉 소스 = ``--bars-archive`` 하나(DK-18 S8-c 이후 ``improvement_loop`` 의 required 인자).
 구 KRX MDC 로그인용 ``--env-file``(KRX_ID/PW)은 코어에서 삭제돼 이 래퍼에서도 사라졌다.
+
+호출자(DK-18 S12-a2 현행):
+- **분석 워커 슬롯**(``scripts/ops/stock_analysis_worker.py`` ``_EOD_IMPROVEMENT_BATCH``) — 현행 실행
+  경로. 평일·비휴장 ∧ 16:40 KST(env ``EOD_IMPROVEMENT_SLOT_KST``) ∧ 그날 PREMARKET 후보 파일 존재
+  시 KST 날짜당 1회, **자식 프로세스로** 부른다(다른 EOD 배치처럼 in-process 로 부르지 않는다 —
+  아래 실행 상한이 프로세스 전역 수단이라 워커 메인 스레드를 끊고 다른 슬롯의 HTTP 상한까지
+  갈아끼운다).
+- macOS launchd 잡(``scripts/launchd/com.stockbot.v3.trader.improvement.plist``) — 구 배포 환경 전용.
 """
 from __future__ import annotations
 
@@ -36,7 +44,12 @@ _LOOKBACK_FILES = 30
 
 
 class _RuntimeDeadlineExceeded(BaseException):
-    """Hard wall-clock deadline that nested ``except Exception`` blocks cannot swallow."""
+    """Hard wall-clock deadline that nested ``except Exception`` blocks cannot swallow.
+
+    프로세스 전역 수단(POSIX=SIGALRM · 그 외=``_thread.interrupt_main``)이라 이 래퍼는 **자기
+    프로세스를 소유할 때만** 안전하다. 상주 워커가 이 ``main()`` 을 in-process 로 부르면 상한
+    만료가 워커 메인 스레드를 끊는다 — 그래서 워커 슬롯은 자식 프로세스로만 부른다.
+    """
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -50,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         "--bars-archive",
         default=str(DEFAULT_ARCHIVE_DB),
         help="로컬 봉 아카이브(SQLite) 경로 — improvement_loop 의 스냅샷·일봉·캘린더 단일 소스. "
-             "launchd 는 인자를 주지 않으므로 경로 SSOT"
+             "워커 슬롯도 launchd 잡도 이 인자를 주지 않으므로 경로 SSOT"
              "(archive_daily_source.DEFAULT_ARCHIVE_DB)를 기본값으로 쓴다.",
     )
     p.add_argument(
