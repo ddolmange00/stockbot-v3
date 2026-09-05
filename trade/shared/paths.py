@@ -173,6 +173,7 @@ __all__ = [
     "manual_positions_path",
     "market_briefs_dir",
     "market_context_fallback_path",
+    "market_internals_history_path",
     "market_ohlcv_cache_dir",
     "marks_path",
     "measurement_candidates_dir",
@@ -1336,6 +1337,18 @@ def market_context_fallback_path(state_dir: str | Path | None = None) -> Path:
     동형 규약 — 같은 캐시 계열이라 같은 루트에 둔다)."""
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / MARKET_CONTEXT_FALLBACK_FILENAME
+
+
+# W6-e: 시장 내부지표 일 단위 관측 원장(세션 → 20/50/200일선 위 비율·52주 신고/신저·세션간 A/D·
+# 쏠림 HHI). market_context_fallback 은 **당일 1건**만 들고 덮어쓰므로 방향 측정의 시계열이 되지
+# 못한다 — forward 정산기(learn/measurement/market_direction_forward)가 읽는 축적 원장이 이 파일이다.
+MARKET_INTERNALS_HISTORY_FILENAME = "market_internals_history.json"
+
+
+def market_internals_history_path(state_dir: str | Path | None = None) -> Path:
+    """시장 내부지표 일 원장 경로(:func:`market_context_fallback_path` 동형 규약·같은 루트)."""
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / MARKET_INTERNALS_HISTORY_FILENAME
 
 
 def market_ohlcv_cache_dir(state_dir: str | Path | None = None) -> Path:
