@@ -7,9 +7,11 @@ DK-18 S8(2026-09-03, owner "krx 완전히 빼고"): KRX MDC 로그인 세션은 
 (계정 CD007 잠금). 이 모듈이 조립하는 KR 소스는 셋뿐이다 —
 ①KIS(일봉·유니버스 멤버십·캘린더·수급·분봉·호가·상태) ②KRX Open API 키 방식(전시장 일봉 벌크 —
 ``krx_ohlcv.configure_daily_source`` 가 이 모듈에서 1회 설치된다) ③로컬 봉 아카이브(2차).
-소스가 없어진 축은 **대체하지 않고 사유를 남긴 채 omit** 한다 — 남은 것은 공매도 **잔고** 하나다
-(KIS ``daily-short-sale`` 은 거래량이라 대체재가 아니다. provider 자체가 없고 사유는
-``scan_orchestration`` 의 ``SHORT_INTEREST_SOURCE_UNAVAILABLE``).
+소스가 없어진 축은 **대체하지 않고 사유를 남긴 채 omit** 한다. 공매도 **잔고**는 W11-C(2026-09-06)
+에서 이 모듈 밖의 경로로 돌아왔다 — 사람이 MDC 세션으로 받아 인박스에 넣은 CSV 를 읽는
+``krx_short_balance_inbox`` 이고, 네트워크를 타지 않으므로 라이브 provider 조립기인 여기가 아니라
+``scan_orchestration._build_short_balance_provider_or_none`` 이 소유한다(KIS ``daily-short-sale`` 은
+여전히 거래량이라 대체재가 아니다).
 섹터 RS **수치축**(등락률·시총)은 S9-a 에서 ③per-date 전시장 OHLCV 캐시로 복원했다(추가 콜 0 —
 ``build_sector_rs_provider``). 캐시가 콜드해 창을 못 만드는 경우만
 ``krx_sector.SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE`` 사유로 omit 한다.

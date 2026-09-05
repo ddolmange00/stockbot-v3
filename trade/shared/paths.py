@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Protocol
 
 __all__ = [
+    "ALPHA_VANTAGE_ARTIFACTS",
     "ANALYSIS_JOBS_DIRNAME",
     "BAND_TRANSITION_LOG_FILENAME",
     "BAR_INTEGRITY_VERDICT_LOG_FILENAME",
@@ -160,6 +161,8 @@ __all__ = [
     "factor_snapshots_dir",
     "first5m_volume_dir",
     "improvement_dir",
+    "inbox_krx_short_balance_dir",
+    "inbox_krx_short_balance_processed_dir",
     "inbox_reports_dir",
     "inbox_reports_processed_dir",
     "index_history_cache_path",
@@ -170,6 +173,7 @@ __all__ = [
     "knowledge_dir",
     "knowledge_item_path",
     "knowledge_kind_dir",
+    "krx_short_balance_ledger_dir",
     "krx_supply_short_cache_dir",
     "live_chart_bars_path",
     "manual_positions_path",
@@ -409,6 +413,10 @@ MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 
 US_MARKET_OHLCV_CACHE_DIRNAME = "us_market_ohlcv_history"  # per-date 전유니버스 US OHLCV 원장(미장)
 US_BREADTH_DAILY_FILENAME = "us_breadth_daily.json"  # 미장 시장 내부지표 일 원장(원장 파생·콜 0)
 KRX_SUPPLY_SHORT_CACHE_DIRNAME = "krx_supply_short"  # per-date·per-symbol KRX 일별 수급 캐시
+# 공매도 **순보유잔고** 원장(W11-C). 같은 루트의 형제 `short/`(구 KRX MDC 자동수집 일 캐시)·
+# `short_sale/`(KIS 공매도 거래량)와 **다른 축**이라 디렉토리를 분리한다 — 특히 `short/` 와
+# 섞으면 인박스 임포터와 구 캐시 write-back 이 같은 파일의 두 writer 가 된다.
+KRX_SHORT_BALANCE_LEDGER_DIRNAME = "short_balance"
 # 증권사 리포트 처리 결과(2026-08-05). ``broker_reports/<종목코드|UNMATCHED>/<파일sha256>.json`` —
 # 계약 SSOT = trade/shared/contracts/broker_report.py. 스캔 산출과 같은 관측 계층에 두는 이유:
 # 사람이 넣은 **원본**은 인박스(data/inbox/)에 남고, 여기 있는 것은 봇이 뽑아낸 파생 관측물이다.
@@ -427,6 +435,12 @@ US_CIK_MAP_FILENAME = "us_cik_map.json"  # SU-3 미장 티커→SEC CIK(company_
 # ── data/inbox/ 서브디렉토리 (owner 가 직접 넣는 원본 자산) ────────────────────
 INBOX_REPORTS_DIRNAME = "reports"        # 증권사 리포트 PDF 를 드롭하는 자리(데스크 업로드도 여기)
 INBOX_PROCESSED_DIRNAME = "processed"    # 처리 끝난 원본. **삭제하지 않는다** — owner 자산이다.
+# W11-C 공매도 순보유잔고 CSV 드롭 자리. KRX MDC `[33001]` 화면은 로그인 세션이 있어야 열리므로
+# 자동 수집이 불가하다(S8 에서 provider 삭제 사유). owner/lead 가 세션으로 내려받은 CSV 를 여기에
+# 떨어뜨리면 인박스 임포터가 원장으로 옮긴다 — 수집 절차 SSOT =
+# trade/observe/providers/krx_short_balance_inbox.py 모듈 docstring.
+INBOX_KRX_MDC_DIRNAME = "krx_mdc"
+INBOX_KRX_SHORT_BALANCE_DIRNAME = "short_balance"
 
 # ── data/learning/ 서브디렉토리 (thesis·측정·forward 학습) ─────────────────────
 WATCHLIST_THESIS_DIRNAME = "watchlist_thesis"                        # durable 워치리스트 thesis 층(스캐너-private)
@@ -1423,6 +1437,28 @@ def krx_supply_short_cache_dir(state_dir: str | Path | None = None) -> Path:
     return root / KRX_SUPPLY_SHORT_CACHE_DIRNAME
 
 
+def krx_short_balance_ledger_dir(state_dir: str | Path | None = None) -> Path:
+    """공매도 순보유잔고 원장 루트(``data/state/krx_supply_short/short_balance``).
+
+    파일 1개 = 공표일 1개(``KR_short_balance_<YYYYMMDD>.json``). 유일 writer 는 인박스 임포터
+    (:mod:`trade.observe.providers.krx_short_balance_inbox`)이고 provider 는 판독만 한다.
+    """
+    return krx_supply_short_cache_dir(state_dir) / KRX_SHORT_BALANCE_LEDGER_DIRNAME
+
+
+def inbox_krx_short_balance_dir(inbox_dir: str | Path | None = None) -> Path:
+    """공매도 순보유잔고 CSV 드롭 디렉토리(``data/inbox/krx_mdc/short_balance``)."""
+    return (
+        _under(inbox_dir, DATA_INBOX_DIR, INBOX_KRX_MDC_DIRNAME)
+        / INBOX_KRX_SHORT_BALANCE_DIRNAME
+    )
+
+
+def inbox_krx_short_balance_processed_dir(inbox_dir: str | Path | None = None) -> Path:
+    """처리 끝난 원 CSV 보관 디렉토리. 드레인은 비재귀라 여기 파일은 재처리되지 않는다."""
+    return inbox_krx_short_balance_dir(inbox_dir) / INBOX_PROCESSED_DIRNAME
+
+
 def kis_sector_master_cache_path(state_dir: str | Path | None = None) -> Path:
     """SH-8.15 종목→업종코드 마스터 캐시 경로(KIS ``*_code.mst`` 파싱 결과·일 단위 갱신).
 
@@ -1501,6 +1537,13 @@ def us_8k_event_index_path(state_dir: str | Path) -> Path:
     ``us_trade/observe/providers/us_edgar_fts.py`` 가 소유한다.
     """
     return Path(state_dir) / "us_8k_event_index.json"
+
+
+ALPHA_VANTAGE_ARTIFACTS: frozenset[str] = frozenset({
+    "budget",           # 일 콜 예산 원장(무료 25 req/day 상한 아래 자체 상한)
+    "news_sentiment",   # NEWS_SENTIMENT 시장 전체 피드 파생 관측
+    "put_call_ratio",   # HISTORICAL_PUT_CALL_RATIO 지수 대용(SPY) 관측
+})
 
 
 def alpha_vantage_state_path(state_dir: str | Path, artifact: str) -> Path:

@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import scripts.analyze_stock as analyze_stock
 from scripts.analyze_stock import (
     _isolated_settings,
     analyze_once,
@@ -318,10 +319,11 @@ def test_analyze_once_wires_kr_short_provider_into_company_producer(
 
 
 def test_kr_short_axis_defaults_to_unsupported_with_an_honest_reason(tmp_path, monkeypatch) -> None:
-    """DK-18 S8-c: 공매도 **잔고** 축은 KRX MDC 계정 폐기로 소스가 사라졌다.
+    """공매도 **잔고** 축은 수집 원장이 없으면 UNSUPPORTED + 사유로 영속된다.
 
-    KRX 로그인을 시도하지 않고(자격증명 경로 자체가 없다), 축을 조용히 비우지도 않는다 —
-    ``short`` 섹션은 UNSUPPORTED + 사유 문자열로 영속돼야 한다(§D: 결손을 정상으로 강등 금지).
+    KRX 로그인을 시도하지 않고(자격증명 경로 자체가 없다 — MDC 세션 자동화 금지), 축을 조용히
+    비우지도 않는다(§D: 결손을 정상으로 강등 금지). W11-C 이후 사유는 "소스가 없다"가 아니라
+    "**수집된 원장이 없다**"이며, 인박스에 CSV 를 넣는 것이 해소 경로다.
     """
     settings = Settings({
         "DART_API_KEY": "secret", "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
@@ -361,8 +363,8 @@ def test_kr_short_axis_defaults_to_unsupported_with_an_honest_reason(tmp_path, m
     assert provider is not None  # None 이면 계약이 "설정 누락"으로 기록돼 사실과 다르다
     with pytest.raises(SectionUnavailable) as exc:
         provider.get_short_balances("005930", "20260903")
-    assert "KRX MDC 계정 폐기" in str(exc.value)
-    assert "KIS/Open API 미제공" in str(exc.value)
+    assert "원장 없음" in str(exc.value)
+    assert "data/inbox/krx_mdc/short_balance/" in str(exc.value)  # 해소 경로를 사유가 직접 말한다
 
     # 계약 대조: 이 예외가 실제로 UNSUPPORTED + blank_reason 으로 영속되는가(생산자 경로 실행).
     analysis = produce_company_analysis(
@@ -377,8 +379,42 @@ def test_kr_short_axis_defaults_to_unsupported_with_an_honest_reason(tmp_path, m
     section = analysis.evidence.section("short")
     assert analysis.short_interest is None
     assert section.health is EvidenceHealth.UNSUPPORTED
-    assert "KRX MDC 계정 폐기" in (section.blank_reason or "")
+    assert "원장 없음" in (section.blank_reason or "")
     assert "short" in analysis.missing_capabilities
+
+
+def test_kr_short_axis_uses_the_inbox_ledger_when_it_exists(tmp_path) -> None:
+    """원장이 있으면 sentinel 이 아니라 실 provider 가 나온다(수집 → 종목분석 폐회로).
+
+    STALE 원장도 표시 경로에는 그대로 넘긴다 — 스캔은 판단 소비를 끊지만(신호 발화 금지) 사람이
+    읽는 화면에서는 "마지막 공표일이 언제인 값"을 사유와 함께 보는 편이 비우는 것보다 정직하다.
+    """
+    from trade.observe.providers.krx_short_balance_inbox import (
+        KrxShortBalanceProvider,
+        import_short_balance_file,
+    )
+
+    state = tmp_path / "state"
+    settings = Settings({"DATA_STATE_DIR": str(state)}, "test")
+    assert type(analyze_stock._kr_short_provider(settings, "20260904")).__name__ == (
+        "_KrShortInterestUnavailable"
+    )
+
+    csv_path = tmp_path / "KOSPI_20260902.csv"
+    csv_path.write_bytes(
+        (
+            "종목코드,종목명,수량_공매도순보유잔고수량,수량_상장주식수,"
+            "금액_공매도순보유잔고금액,금액_시가총액,비중\n"
+            '"005930","삼성전자","7521987","5846278608","0","0","0.13"\n'
+        ).encode("cp949")
+    )
+    assert import_short_balance_file(
+        csv_path, state_dir=state, inbox_dir=tmp_path / "inbox"
+    ).status == "IMPORTED"
+
+    provider = analyze_stock._kr_short_provider(settings, "20260904")
+    assert isinstance(provider, KrxShortBalanceProvider)
+    assert provider.get_short_balances("005930", "20260904")[0].short_ratio_pct == 0.13
 
 
 def test_analyze_stock_never_attempts_a_krx_login() -> None:

@@ -1592,10 +1592,12 @@ def test_krx_login_module_is_gone_from_the_scan_path(tmp_path: Path, monkeypatch
         importlib.import_module("trade.observe.providers.krx_session")
 
 
-def test_short_interest_is_omitted_with_an_explicit_reason(caplog):
-    """공매도 **잔고**는 소스가 없어 omit 되지만 **사유가 반드시 로그로 남는다**(조용한 None 금지).
+def test_short_interest_is_omitted_with_an_explicit_reason(caplog, tmp_path):
+    """공매도 **잔고** 축이 빠질 때는 **사유가 반드시 로그로 남는다**(조용한 None 금지).
 
-    KIS ``daily-short-sale`` 은 공매도 *거래량*이라 잔고의 대체재가 아니므로 끼워 넣지 않는다.
+    W11-C 로 소스는 되살아났지만(사람이 KRX MDC 세션으로 받아 인박스에 넣는 CSV) 원장이 아직
+    없거나 수집이 정체되면 여전히 omit 이고, 그 사실이 ``SHORT_INTEREST_<state>`` 로 남아야 한다.
+    조립 경계도 분리돼 있다 — 잔고는 KIS 소스가 아니므로 수급 빌더의 소관이 아니다.
     """
     import logging
 
@@ -1605,14 +1607,24 @@ def test_short_interest_is_omitted_with_an_explicit_reason(caplog):
         supply = scan_orchestration._build_supply_flow_provider_or_none(
             Settings({}, "test"), client=None
         )
-
     assert supply is None
-    assert any(
-        getattr(rec, "reason", None) == "SHORT_INTEREST_SOURCE_UNAVAILABLE"
-        for rec in caplog.records
+    # 수급 빌더는 더 이상 잔고 사유를 말하지 않는다(소관 분리 — 사유의 소유자가 둘이면 어긋난다).
+    assert not any(
+        str(getattr(rec, "reason", "")).startswith("SHORT_INTEREST_") for rec in caplog.records
     )
-    # 공매도 잔고 provider 는 **조립 대상 자체가 없다** — seam 을 살려 두면 다음 배선이 KIS
-    # 공매도 *거래량*을 잔고 자리에 끼워 넣는다(등가 아님).
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        short = scan_orchestration._build_short_balance_provider_or_none(
+            Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test"),
+            market="KR",
+            trading_date="2026-09-04",
+        )
+    assert short is None
+    assert any(
+        getattr(rec, "reason", None) == "SHORT_INTEREST_UNSUPPORTED" for rec in caplog.records
+    )
+    # KIS 공매도 *거래량*을 잔고 자리에 끼워 넣는 구 seam 은 여전히 부재여야 한다(등가 아님).
     assert not hasattr(scan_orchestration, "_build_krx_flow_providers")
 
 

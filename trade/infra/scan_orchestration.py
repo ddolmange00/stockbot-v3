@@ -69,6 +69,7 @@ from trade.observe.providers.kis_supply_short_providers import (
     KisShortSaleVolumeProvider,
     KisSupplyFlowProvider,
 )
+from trade.observe.providers.krx_short_balance_inbox import build_short_balance_provider
 from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
@@ -213,31 +214,20 @@ def _build_supply_flow_provider_or_none(
 
     - 수급(``SupplyFlowProvider``): KIS ``inquire-investor`` 단일 소스. ``client`` 부재면
       ``None``(정직 실패 — 대체 소스 없음, RD-8.9 에서 KRX 폴백 삭제).
-    - 공매도 **잔고**: provider 자체가 **존재하지 않는다**(DK-18 S8 최종 purge, 2026-09-03).
-      유일 소스였던 KRX MDC 를 owner 결정으로 폐기했고(계정 CD007 잠금), KIS ``daily-short-sale``
-      은 공매도 *거래량*이라 **잔고의 대체재가 아니다** — 끼워 넣으면 ``compute_short_signal`` 의
-      "급감 = 커버 = 스퀴즈" 해석이 조용히 거짓이 된다(``kis_supply_short_providers`` §②).
-      그래서 대체하지 않고 **매번 사유를 로그로 남긴 채** omit 한다
-      (``SHORT_INTEREST_SOURCE_UNAVAILABLE``). 구 구현은 인증 실패 시 아무 말 없이 ``None`` 을
-      돌려줘서 축이 통째로 빠진 사실이 어디에도 안 남았다(조용한 폴백 = 거짓 정상).
-      같은 사유를 ``scripts/analyze_stock.py`` 는 ``EvidenceHealth.UNSUPPORTED`` 로 표면화한다.
+    - 공매도 **잔고**: 이 빌더 소관이 아니다(W11-C, 2026-09-06). 소스가 KIS 가 아니라 사람이 KRX
+      MDC 세션으로 받아 인박스에 넣는 CSV 라서 조립 경계가 다르다 —
+      :func:`_build_short_balance_provider_or_none` 이 원장을 읽어 만든다. KIS
+      ``daily-short-sale`` 은 여전히 공매도 *거래량*이라 잔고의 대체재가 아니다
+      (``kis_supply_short_providers`` §②).
     - 공매도 **거래량**(DK-18 S12-c): 위 잔고와 **다른 축**으로 새로 배선한다. KIS
       ``daily-short-sale`` 의 체결 비중을 ``KisShortSaleVolumeProvider`` 로 받아 수급 provider 에
       동반 능력으로 실어 보낸다(``attach_short_sale``) — ENRICH 는 ``SHORT_SALE_RATIO_HIGH/LOW``
       라는 **별 태그**로만 소비하고 ``compute_short_signal``(잔고 소비자)에는 절대 닿지 않는다.
-      ⚠️ 이 배선은 잔고 축의 부활이 **아니다** — 위 ``SHORT_INTEREST_SOURCE_UNAVAILABLE`` 사유는
-      그대로 유효하고, 잔고 provider 는 여전히 존재하지 않는다.
+      ⚠️ 이 배선은 잔고 축이 **아니다**. 잔고는 W11-C 에서 인박스 수집으로 따로 되살아났고
+      (``_build_short_balance_provider_or_none``) 두 축은 태그·계산식·소스가 전부 다르다.
       콜 예산: 상위 N(``INTRADAY_FETCH_TOP_N``) 후보에 한해 심볼당 1콜(같은 거래일 재스캔은 일
       캐시로 0콜) — 수급이 이미 쓰는 예산과 같은 cap 안에서만 늘어난다.
     """
-    log.warning(
-        "short_interest_omitted",
-        extra={
-            "reason": "SHORT_INTEREST_SOURCE_UNAVAILABLE",
-            "detail": "KRX MDC removed (no session); KIS daily-short-sale is TRADE volume, "
-                      "not outstanding balance — not an equivalent substitute",
-        },
-    )
     if client is None:
         return None
     try:
@@ -255,6 +245,53 @@ def _build_supply_flow_provider_or_none(
             # 공매도 거래량은 부가 측정축이다 — 조립 실패가 수급 축까지 죽이면 안 된다(fail-soft).
             log.warning("short sale volume axis skipped (supply unaffected): %s", exc)
     return supply
+
+
+def _build_short_balance_provider_or_none(
+    settings: Settings, *, market: str, trading_date: str
+) -> ShortInterestProvider | None:
+    """공매도 **순보유잔고** provider 조립 — 인박스 원장 판독(네트워크 0·API 콜 0).
+
+    소스는 KRX MDC ``[33001]`` CSV 이고 그 화면은 로그인 세션이 있어야 열려 자동 수집이 불가하다.
+    그래서 사람이 받아 ``data/inbox/krx_mdc/short_balance/`` 에 넣고 임포터가 원장으로 옮긴 것을
+    여기서 읽기만 한다(수집 절차 SSOT = ``krx_short_balance_inbox`` 모듈 docstring).
+
+    **신선도가 이 조립의 게이트다.** 원장이 있어도 마지막 공표일이 3 거래일보다 오래면 provider 를
+    주입하지 않는다 — 잔고 축의 의미는 "최근 잔고가 늘었나/줄었나"라서, 수집이 멈춘 원장으로
+    ``SHORT_COVER``/``SHORT_SURGE`` 를 발화하면 과거 변화를 오늘 신호로 파는 셈이 된다. STALE 원장은
+    **표시 경로**(``scripts/analyze_stock.py`` 종목분석 short 섹션)에서 사유와 함께 계속 보인다 —
+    숨기는 것이 아니라 판단 소비만 끊는다.
+
+    omit 은 언제나 사유를 남긴다(``SHORT_INTEREST_<state>``) — 축이 통째로 빠진 사실이 어디에도
+    안 남는 조용한 폴백은 거짓 정상이다.
+    """
+    if market != "KR":
+        return None
+    try:
+        provider = build_short_balance_provider(resolve_state_dir(settings))
+        freshness = provider.freshness(trading_date.replace("-", ""))
+    except Exception as exc:
+        log.warning("short balance provider assembly skipped (scan unaffected): %s", exc)
+        return None
+    if freshness.is_live:
+        log.info(
+            "short_interest_wired",
+            extra={
+                "published_for": freshness.last_published_for,
+                "session_gap": freshness.session_gap,
+                "symbols": provider.coverage(trading_date.replace("-", "")),
+            },
+        )
+        return provider
+    log.warning(
+        "short_interest_omitted",
+        extra={
+            "reason": f"SHORT_INTEREST_{freshness.state}",
+            "detail": freshness.reason,
+            "published_for": freshness.last_published_for,
+        },
+    )
+    return None
 
 
 def _build_realtime_seed_symbols(
@@ -1164,12 +1201,20 @@ def execute_live_scan(
 
     # 수급: **KIS 단일 소스**(SH-8.12 배선 · RD-8.9 폴백 삭제)라 위에서 만든 공유 quote client
     # (P2-5 limiter 공유 — 새 클라이언트를 만들면 앱키 전역 rate-limit 이 프로세스 안에서 단편화
-    # 된다)를 그대로 주입한다. 공매도 **잔고**는 소스 자체가 없어 provider 를 만들지 않고 사유만
-    # 남긴다(``SHORT_INTEREST_SOURCE_UNAVAILABLE`` — 위 빌더 docstring).
+    # 된다)를 그대로 주입한다. 공매도 **잔고**는 KIS 가 아니라 인박스 원장이 소스라 바로 아래에서
+    # 따로 조립한다(W11-C · 콜 0).
     supply_provider = (
         _build_supply_flow_provider_or_none(settings, client=shared_quote)
         if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW) and market == "KR"
         else None
+    )
+
+    # 공매도 **순보유잔고**(W11-C): 수급과 달리 profile 로 좁히지 않는다. 소스가 로컬 원장이라
+    # API 콜이 0 이고 잔고는 하루 한 번 공표라 장중에 값이 바뀌지도 않는다 — 수급의 daily 제한은
+    # KIS 콜 예산 때문이었지 cadence 때문이 아니었다. 진입 판단이 실제로 일어나는 INTRADAY_HOT 에서
+    # 이 축만 빠질 이유가 없다. 신선도 게이트는 빌더 안에 있다(STALE 원장 = 미주입 + 사유 로그).
+    short_provider = _build_short_balance_provider_or_none(
+        settings, market=market, trading_date=trading_date
     )
 
     # SH-8.12 그룹 B: 장중 실시간 순위 seed(거래량·등락률 상위 30). 공유 quote client 재사용
@@ -1196,9 +1241,10 @@ def execute_live_scan(
     # U1: the enrichment providers assembled above, threaded as ONE bundle into both the capture
     # (run_scan_once) and on-demand (run_scan) calls below — instead of repeating the provider list
     # in each. as_run_scan_kwargs() expands to the exact *_provider kwargs they already accept (unset
-    # = None, identical to the prior explicit passing). 수급 provider 도 같은 번들로 주입한다(공매도 잔고는 소스 부재로 미주입).
+    # = None, identical to the prior explicit passing). 수급·공매도 잔고 provider 도 같은 번들로 주입한다(잔고는 원장이 STALE/부재면 None).
     provider_kwargs = ScannerProviderBundle(
         supply=supply_provider,
+        short=short_provider,
         daily_history=provider,
         status=status_provider,
         news=news_provider,

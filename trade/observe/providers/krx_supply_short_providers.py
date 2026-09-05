@@ -5,13 +5,17 @@
 금지했으므로 폴백은 "켜지는 순간이 위반"이다. 수급 provider = ``kis_supply_short_providers.
 KisSupplyFlowProvider`` 단일.
 
-**DK-18 S8 최종 purge(2026-09-03)**: 공매도 **잔고** provider(``KrxShortInterestProvider``)도
+**DK-18 S8 최종 purge(2026-09-03)**: 공매도 **잔고** provider(``KrxShortInterestProvider``)를
 삭제했다. 유일 소스였던 KRX MDC 로그인 세션을 owner 결정으로 폐기했고(계정 CD007 잠금), KIS
 ``daily-short-sale`` 은 공매도 *거래량*이라 잔고의 대체재가 아니다(``kis_supply_short_providers``
-모듈 docstring §②). 그래서 이 축은 **대체하지 않고 사유를 남긴 채 omit** 한다 —
-``scan_orchestration._build_krx_flow_providers`` 의 ``SHORT_INTEREST_SOURCE_UNAVAILABLE`` 경고와
-``scripts/analyze_stock.py`` 의 ``EvidenceHealth.UNSUPPORTED`` 가 그 사유의 소비자다.
-대체 소스가 확인되면 그때 ``DailySeriesProvider`` 서브클래스로 되살린다.
+모듈 docstring §②).
+
+**W11-C 복원(2026-09-06)**: 그 축은 ``krx_short_balance_inbox`` 로 돌아왔다 — 사람이 MDC 세션으로
+받아 인박스에 넣은 CSV 를 원장으로 옮기고 그 원장만 읽는다. **이 기반 클래스를 상속하지 않는다**:
+여기 있는 심볼별 네트워크 fetch·일 캐시 write-back·연속 실패 breaker 는 전부 *네트워크* 소스를 위한
+장치이고, 로컬 원장에 쓰면 임포터와 두 writer 가 되며 "빈 응답 = 실패" 규칙이 **커버리지 밖 종목**
+(ETF·신규상장)을 소스 장애로 오판한다. 판독 계약(``ShortInterestProvider``)과 정직성 규율은 그쪽이
+자기 안에서 지킨다(원장 부재 = UNSUPPORTED · 수집 정체 = STALE, 둘 다 사유 동반).
 
 ⚠️ 파일명은 ``krx_`` 접두를 유지한다 — 여기 남은 것은 소스 중립 기반 클래스뿐이고, 이름 변경은
 ``kis_supply_short_providers`` 를 포함한 import 경로 이동이라 별도 슬라이스 소관이다.

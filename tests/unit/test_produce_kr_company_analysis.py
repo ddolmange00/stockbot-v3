@@ -870,7 +870,7 @@ def test_kr_producer_wires_krx_short_interest_when_provider_injected(tmp_path) -
 
     # 커버 진행(잔고 급감): 오래된 5.0% → 최신 3.0% (역순 입력으로 정렬 의존 제거 검증).
     days = [
-        ShortBalanceDay(date="20260724", short_ratio_pct=3.0, balance_qty=1_500_000.0),
+        ShortBalanceDay(date="20260727", short_ratio_pct=3.0, balance_qty=1_500_000.0),
         ShortBalanceDay(date="20260717", short_ratio_pct=5.0, balance_qty=2_500_000.0),
     ]
     analysis = produce_kr_company_analysis(
@@ -893,8 +893,8 @@ def test_kr_producer_wires_krx_short_interest_when_provider_injected(tmp_path) -
     assert analysis.short_interest.short_ratio_pct == 3.0  # 최신(정렬 후 마지막)
     assert analysis.short_interest.rel_change_pct == pytest.approx((3.0 - 5.0) / 5.0 * 100)
     assert analysis.short_interest.cover_signal is True  # 40% 급감 > 30% 임계
-    assert analysis.short_interest.data_date == "2026-07-24"
-    # data_date(07-24)가 cutoff(07-30) 대비 6일 → 정상 T+6 → LIVE(STALE 아님)
+    assert analysis.short_interest.data_date == "2026-07-27"
+    # data_date(07-27)가 cutoff(07-30) 대비 3일 → 정상 공표 지연(T+2 + 수집) → LIVE
     assert analysis.evidence.section("short").health.value == "LIVE"
     assert analysis.short_interest.source_revision in {
         analysis.evidence.section("short").revision,

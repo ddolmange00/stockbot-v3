@@ -143,6 +143,11 @@ _CONSENSUS_LOOKBACK_DAYS = 365
 # 공매도·대차: 120 거래일 ≈ 6개월. 대차잔고 추세와 공매도 급증/커버 구간을 함께 보는 창이고,
 # 두 TR 모두 1콜 100행 상한이라 달력 180일이 상한 근처에서 멈춘다(추가 페이징 없이 1콜).
 _SHORT_FLOW_LOOKBACK_DAYS = 180
+# 공매도 **순보유잔고** 섹션의 신선도 한계(캘린더일). 정상 지연 = T+2 공표 + 사람 손 수집 하루,
+# 즉 최대 3 거래일이고 주말을 끼면 5 캘린더일이다. 스캔 게이트
+# (`scan_orchestration._build_short_balance_provider_or_none`, 3 거래일)와 같은 선을 캘린더일로
+# 옮긴 값이다 — 단위가 달라 상수를 공유하지 않고 여기서 사유와 함께 소유한다.
+_SHORT_BALANCE_MAX_FRESH_DAYS = 5
 # 지배구조·자본거래 결정공시 창(자사주·CB·BW·유증). 3년 = 리픽싱 조항이 붙은 CB 의 통상 만기
 # (3~5년) 안쪽 발행을 잡는 최소 창이다 — 미상환 CB 는 지금도 희석 압력이라 최근 1년만 보면
 # 놓친다. 내부자·5% 축은 API 가 기간 파라미터를 받지 않아 이 창과 무관하게 최신 N건이다.
@@ -712,10 +717,14 @@ def produce_kr_company_analysis(
                 f"{signal.latest_balance_qty}"
             ).encode()
         ).hexdigest()[:24]
-        # 공매도는 T+6 공시지연이 정상이다. 최신 잔고일이 그보다 크게 오래됐으면(>10일) 소스 정체로
-        # 보고 STALE 로 정직 표기한다(정상 지연을 STALE 로 오판하지 않는다 — §D).
+        # 공매도 순보유잔고는 **T+2 공표**이고(KRX MDC `[33001]` 실측 2026-09-05: 9/5 기준 최신 =
+        # 9/2) 소스가 사람 손 수집이라(W11-C `krx_short_balance_inbox`) 정상 지연은 최대 3 거래일 =
+        # 주말을 끼면 5 캘린더일이다. 그보다 오래면 수집이 멈춘 것이므로 STALE 로 정직 표기한다.
+        # 스캔 쪽 게이트(`_build_short_balance_provider_or_none`, 3 거래일)와 같은 선이다 — 화면은
+        # LIVE 인데 스캐너는 축을 끊는 라벨 어긋남을 만들지 않는다. 구 임계 10일은 폐기된 pykrx
+        # `get_shorting_balance_by_date`(T+6 공시)의 값이었다.
         gap_days = (cutoff_kst.date() - datetime.strptime(d, "%Y%m%d").date()).days
-        health = EvidenceHealth.STALE if gap_days > 10 else EvidenceHealth.LIVE
+        health = EvidenceHealth.STALE if gap_days > _SHORT_BALANCE_MAX_FRESH_DAYS else EvidenceHealth.LIVE
         return SectionLoad(
             evidence=SourceEvidence(
                 source="krx_short_interest",

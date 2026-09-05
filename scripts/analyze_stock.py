@@ -72,6 +72,10 @@ from trade.observe.providers.kis_sector_master import (  # noqa: E402
     load_cached_taxonomy,
     load_value_master_cache,
 )
+from trade.observe.providers.krx_short_balance_inbox import (  # noqa: E402
+    UNSUPPORTED_REASON,
+    build_short_balance_provider,
+)
 from trade.shared.contracts.company_analysis import MarketSnapshot  # noqa: E402
 from trade.shared.contracts.instrument_evidence import (  # noqa: E402
     EvidenceHealth,
@@ -311,26 +315,44 @@ def _require_accountless_quote_client(client: Any) -> None:
         raise RuntimeError("stock analysis requires an account-less quote-only client")
 
 
-# 공매도 **잔고**(short interest)의 유일한 정본이던 KRX MDC 는 DK-18 S8-c 에서 계정을 폐기했다.
-# 대체 소스는 실측으로 부재를 확인했다: KIS 는 공매도 **거래량**(FHPST04830000)만 주고 잔고 TR 이
-# 없으며(전수 부재), KRX Open API 도 잔고를 제공하지 않는다. 거래량·대차잔고는 잔고의 **대용재가
-# 아니므로** 이름만 바꿔 채우지 않는다 — 축을 UNSUPPORTED 로 비우고 사유를 남긴다(§D 강등 금지).
-_KR_SHORT_UNSUPPORTED_REASON = (
-    "공매도 잔고는 KIS/Open API 미제공 · KRX MDC 계정 폐기 — 대체 정본 없음(거래량·대차잔고는 대용재 아님)"
-)
+# 공매도 **잔고**(short interest)의 유일한 정본은 KRX MDC ``[33001]`` 이고 그 화면은 로그인 세션이
+# 있어야 열려 자동 수집이 불가하다(DK-18 S8-c 에서 계정 폐기 → provider 삭제). 대체 소스 부재도
+# 실측이다: KIS 는 공매도 **거래량**(FHPST04830000)만 주고 잔고 TR 이 없으며 KRX Open API 도 잔고를
+# 주지 않는다. 거래량·대차잔고는 대용재가 아니므로 이름만 바꿔 채우지 않는다.
+# W11-C(2026-09-06)로 그 축을 **사람 손 수집**으로 되살렸다 — owner/lead 가 MDC 세션으로 받은 CSV 를
+# 인박스에 넣으면 원장이 되고(``krx_short_balance_inbox``), 종목분석은 그 원장을 읽는다. 원장이
+# 아직 없을 때만 아래 sentinel 로 UNSUPPORTED + 사유를 남긴다(§D 강등 금지).
+_KR_SHORT_UNSUPPORTED_REASON = UNSUPPORTED_REASON
 
 
 class _KrShortInterestUnavailable:
-    """공매도 잔고 축을 **사유와 함께** 비우는 sentinel provider.
+    """공매도 잔고 축을 **사유와 함께** 비우는 sentinel provider(원장 부재 전용).
 
     ``short_provider=None`` 로 넘기면 계약이 "provider not configured"(설정 누락)로 기록돼 사실과
-    다르다 — 설정 문제가 아니라 **소스가 존재하지 않는다**. ``SectionUnavailable`` 를 던지면
+    다르다 — 설정 문제가 아니라 **수집된 원장이 없다**. ``SectionUnavailable`` 를 던지면
     ``produce_company_analysis`` 가 그 문자열을 그대로 담아 ``short`` 섹션을 UNSUPPORTED 로
     영속한다(``EvidenceHealth.UNSUPPORTED`` + ``blank_reason``).
     """
 
     def get_short_balances(self, symbol: str, trading_date: str):
         raise SectionUnavailable(_KR_SHORT_UNSUPPORTED_REASON)
+
+
+def _kr_short_provider(settings: Any, trading_date: str) -> Any:
+    """종목분석용 공매도 잔고 provider — 원장이 있으면 실 provider, 없으면 사유 sentinel.
+
+    **STALE 원장도 그대로 넘긴다**(스캔과 다른 점). 스캔은 오래된 잔고로 신호를 발화하면 과거
+    변화를 오늘 판단으로 파는 셈이라 STALE 에서 축을 끊지만, 종목분석은 사람이 읽는 표면이라
+    "마지막 공표일이 언제인 값"을 보여 주는 편이 비우는 것보다 정직하다 — 섹션 health 가
+    ``STALE`` 로 그 사실을 말한다(``produce_kr_company_analysis.short_loader``).
+    """
+    try:
+        provider = build_short_balance_provider(resolve_state_dir(settings))
+        if provider.latest_published_for(trading_date) is None:
+            return _KrShortInterestUnavailable()
+        return provider
+    except Exception:  # 원장 판독 실패도 축 부재로 정직하게 강등(분석 전체를 죽이지 않는다)
+        return _KrShortInterestUnavailable()
 
 
 def _candidate_market_loader(
@@ -439,7 +461,7 @@ def analyze_once(
         settings, sector_taxonomy, normalized_symbol
     )
     effective_short_provider = (
-        _KrShortInterestUnavailable()
+        _kr_short_provider(settings, current.astimezone(_KST).strftime("%Y%m%d"))
         if short_provider is _AUTO_SHORT_PROVIDER
         else short_provider
     )

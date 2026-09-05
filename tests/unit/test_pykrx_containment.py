@@ -13,8 +13,10 @@ CD007 로 잠겨 되살릴 수도 없고, KRX 공지(2026-06-01)가 비공식 �
   · 측정·리플레이 = 로컬 봉 아카이브 단일(``ArchiveBarSource``)
   · 종목명·업종 분류 = KIS 종목 마스터 캐시(무인증 정적 zip)
   · 수급(투자자 순매수) = KIS ``FHKST01010900``/``FHPTJ04040000`` 단일
-소스가 사라진 축은 대체하지 않고 사유를 남긴다(공매도 잔고 ``SHORT_INTEREST_SOURCE_UNAVAILABLE``,
-섹터 RS 수치축 ``SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE``).
+소스가 사라진 축은 대체하지 않고 사유를 남긴다(섹터 RS 수치축
+``SECTOR_RS_NUMERIC_SOURCE_UNAVAILABLE``). 공매도 잔고는 W11-C 에서 **pykrx 가 아닌 경로**로
+돌아왔다 — 사람이 MDC 세션으로 받은 CSV 를 읽는 ``krx_short_balance_inbox``(네트워크 0)이므로
+이 봉쇄 계약과 무관하다(원장 부재 시 사유 = ``SHORT_INTEREST_UNSUPPORTED``).
 
 **주석/이력 서술은 위반이 아니다.** "구 경로는 pykrx 였다" 같은 문장은 남아야 다음 세션이 같은
 조사를 반복하지 않는다. 그래서 두 축으로 나눠 본다: import 는 정규식(0), 호출 토큰은 tokenize 로

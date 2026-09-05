@@ -88,7 +88,8 @@
 > KRX MDC 엔드포인트는 익명 접근 차단 → 로그인 세션 선행 필수. OHLCV 만 naver 백엔드라 익명 동작.
 > ⚠️ **RD-8.9(2026-08-02)**: KRX 공지(2026-06-01) 비공식 라이브러리 금지 → 대체 가능한 축은 전부 KIS 로
 > 이관했다. 삭제 = `krx_investor_flow`(종목·시장 수급 폴백 · 소비처 0 → 모듈 제거)·`KrxSupplyFlowProvider`.
-> 잔존 = 이 표의 나머지(공매도 **잔고**·일봉/유니버스/RS/팩터/breadth/섹터 수치축 = KIS 대체 미발견).
+> 잔존 = 이 표의 나머지(일봉/유니버스/RS/팩터/breadth/섹터 수치축 = KIS 대체 미발견). 공매도 **잔고**는
+> pykrx 를 떠나 **인박스 수집**으로 갈아탔다(W11-C — 아래 `krx_short_balance_inbox` 행·§2-2b 절차).
 > 봉쇄 가드 = [tests/unit/test_pykrx_containment.py](../../tests/unit/test_pykrx_containment.py) 허용목록 동결.
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거(probe·함정) | file:line |
@@ -97,7 +98,7 @@
 | **krx_universe** | 시총 universe 진입점 — 시총·거래대금·가격으로 "자격"만 판정 | get_market_cap_by_ticker·2026-05-31 authed probe | [krx_universe.py:94](../../trade/observe/providers/krx_universe.py) |
 | **krx_ohlcv** | 전 종목 일봉 OHLCV+시총 1콜 + per-ticker history 파서 | get_market_ohlcv_by_ticker·2026-06-02 authed probe(시총 포함) | [krx_ohlcv.py:68](../../trade/observe/providers/krx_ohlcv.py) |
 | **krx_bar_provider** | 라이브 BarProvider(get_universe_bars)+DailyHistoryProvider — KRX-first premarket | 비거래일 함정(주말 close=0 948행 → 레퍼런스 ticker 캘린더 확인) | [krx_bar_provider.py:85](../../trade/observe/providers/krx_bar_provider.py) |
-| **krx_short_interest** | 공매도 잔고/비중 시계열 → ShortBalanceDay | get_shorting_balance_by_date·2026-05-31 authed probe | [krx_short_interest.py:46](../../trade/observe/providers/krx_short_interest.py) |
+| **krx_short_balance_inbox** (W11-C 2026-09-06) | 공매도 **순보유잔고** — owner/lead 가 MDC 세션으로 받은 CSV 를 인박스에서 원장으로 옮기고(임포터) 그 원장만 읽어 ShortBalanceDay 시계열을 만든다(**네트워크 0**). 구 `krx_short_interest`(pykrx `get_shorting_balance_by_date`)는 S8 에서 삭제됐다 — 이 provider 는 pykrx 를 쓰지 않는다 | MDC `[33001]`(bld `dbms/MDC/STAT/srt/MDCSTAT30501`) T+2 공표·실 CSV 2본 실측(KOSPI 943행·KOSDAQ 1,822행·cp949) | [krx_short_balance_inbox.py](../../trade/observe/providers/krx_short_balance_inbox.py) |
 | **krx_sector** | 등락률·시총(sector RS 수치 축) + KIS 분류 오버레이 → SectorMemberReturn | get_market_sector_classifications. ⚠️SH-8.15 이후 **업종명은 KIS 1차·이 프레임은 폴백**(`apply_kis_sector_taxonomy`); 수치 축은 여전히 KRX 유일 | [krx_sector.py:154](../../trade/observe/providers/krx_sector.py) |
 | **kis_sector_master** | 종목→업종 분류 **1차 소스**(SH-8.15) — 마스터 zip(무인증·콜0) + 업종명 스윕(일1회 10콜) → KisSectorTaxonomy | `{kospi,kosdaq}_code.mst.zip` 바이트 파싱 + `FHPUP02140000`. 실측 2472종목·한글명 2444/2472(98.9%·미해석 `1010` 28종목은 코드 노출) | [kis_sector_master.py](../../trade/observe/providers/kis_sector_master.py) |
 | **kis_sector_master (밸류 벌크)** | 같은 마스터 레코드에서 **전 유니버스 밸류**(SC-1②) — 시총·E/P·S/P·OP/P·B/P·ROE → `kis_value_master.json`. 같은 zip 1회 다운로드가 업종+밸류 동시 갱신(2회 다운로드 금지) | 오프셋 2026-08-04 실측 확정(앞 블록 KOSDAQ −5·뒤 블록 레코드 끝 기준 동일). 자가검증 = `기준가 x 상장주수/1e5 = 시총`(2,712/2,716). 손익은 기준년월까지 **누적** → `12/누적개월` 연환산 후 비율. ⚠️당기순이익 5바이트 절단(005930·000660) → 복원 없이 폐기+사유 · ROE sentinel `-36100000` 17건 폐기. 커버리지 2,716행 중 E/P 2,404·S/P 2,394·B/P 1,887(B/P = ROE 역산 추정) | [kis_sector_master.py](../../trade/observe/providers/kis_sector_master.py) |
@@ -105,6 +106,25 @@
 | **krx_factor_provider** | residual + dynamic 팩터 모멘텀 맵(시장·섹터 제거) | 순수 factor_momentum 수식(strategy)에 KOSPI 인덱스+종목 종가 배선 | [krx_factor_provider.py:109](../../trade/observe/providers/krx_factor_provider.py) |
 | **krx_breadth_provider** | 전-시장 완료세션 스냅샷 → MarketBreadthSnapshot 1/scan(scan-level context) | 순수 compute_market_breadth 에 라이브 KRX 배선 | [krx_breadth_provider.py:66](../../trade/observe/providers/krx_breadth_provider.py) |
 | **krx_board_context** | KOSPI/KOSDAQ 인덱스 봉(KIS 캐시 read) + 시장 투자자 flow(**KIS `FHPTJ04040000` 단일**) → build_market_context board 서브상태 배선 | soft cohort·zero weight. RD-8.9: pykrx board 폴백 삭제 → 빈 결과 = `blank_reasons` 사유 + 축 omit | [krx_board_context.py:71](../../trade/observe/providers/krx_board_context.py) |
+
+### 2-2b. 공매도 순보유잔고 수집 절차 (W11-C · 사람 손 수집 + 기계 처리)
+
+KR 에서 마지막까지 `UNSUPPORTED` 로 비어 있던 축이다. 정본은 KRX MDC `[33001] 개별종목 공매도
+순보유잔고` 하나뿐이고 그 화면은 **로그인 세션**이 있어야 열려 자동 수집이 불가하다(S8 purge 사유).
+세션 자동화는 하지 않는다 — 사람이 받아 넣고 봇이 처리한다.
+
+| 단계 | 하는 일 | 비고 |
+|---|---|---|
+| ① 다운로드 | MDC `[33001]` 에서 시장(KOSPI/KOSDAQ)·조회일자 선택 → 다운로드 팝업 → CSV | **T+2 공표**가 정상(2026-09-05 시점 최신 = 20260902). lead 실측: 무세션 `getJsonData.cmd` = HTTP 400 `LOGOUT` · 세션 fetch = 200 · OTP 경로 `/comm/fileDn/GenerateOTP/generate.cmd` → `/comm/fileDn/download_csv/download.cmd`(Chrome 다중 다운로드 권한 필요) |
+| ② 드롭 | `data/inbox/krx_mdc/short_balance/<KOSPI\|KOSDAQ>_<YYYYMMDD>.csv` | 날짜 = **공표 기준일**. 인박스 = owner 자산이라 봇이 지우지 않는다(처리 후 `processed/` 이동만) |
+| ③ 임포트 | `drain_short_balance_inbox()` → `data/state/krx_supply_short/short_balance/KR_short_balance_<공표일>.json` | 같은 sha256 재임포트 = `DUPLICATE`(바이트 무변경) · 같은 날 다른 값 = `CONFLICT`(기존 유지 + 양쪽 기록, **덮어쓰기 0**) · 헤더/파일명 위반 = `SKIPPED`(사유 + 인박스 잔류) |
+| ④ 소비 | 스캔 = `_build_short_balance_provider_or_none`(**LIVE 일 때만 주입**) · 종목분석 = `scripts/analyze_stock.py`(STALE 도 표시, 섹션 health 가 사실을 말함) | LIVE = 마지막 공표일이 3 거래일 이내. 그 이상 = `SHORT_INTEREST_STALE` 사유 로그 + 신호 무발화(과거 변화를 오늘 신호로 팔지 않는다) |
+
+원장 형상은 구 MDC 일 캐시와 같은 골격(`{"version":1,"bars":{"<종목코드>":[{date,short_ratio_pct,
+balance_qty,...}]}}`)이라 `ShortBalanceDay` 로 그대로 복원된다. 다른 점 = 파일 1개가 **공표일 1개**이고
+행에 분모(`listed_shares`)·시장을 병기하며 파일 머리에 원본 sha256 영수증이 남는다. `비중`은 정본 값을
+그대로 싣고(재계산 금지) 적재 시 `잔고/상장주식수` 와 대조해 컬럼 오정렬을 잡는다. 종목코드는 숫자
+6자리가 아니라 **영문 섞인 6자리**가 섞인다(신형우선주 — 실측 KOSPI 27건·KOSDAQ 53건).
 
 ### 2-3. 뉴스·공시
 | 파일 | 뭘 하나 (원리) | 자료조사 근거(probe) | file:line |
