@@ -1820,3 +1820,160 @@ def test_the_publish_journal_window_survives_the_widened_symbol_pool():
 
     assert len(trimmed) == subject._JOURNAL_MAX_ROWS
     assert trimmed[-1]["signal_id"] == rows[-1]["signal_id"]  # 최신 세션이 남는다
+
+
+# ── 기준선 팔(W6-a): 세션쌍 유니버스 상승비율 ───────────────────────────────────────────
+# 적중률만 있는 스코어카드는 "그 날 시장이 올랐다"를 "신호가 맞았다"로 읽게 한다. 정산기는 같은
+# 원장으로 그 세션쌍의 무정보 기준선을 함께 확정한다.
+def _write_universe(state_dir, session, closes):
+    write_json(
+        state_dir / "market_ohlcv_history" / f"KR_{session}.json",
+        {
+            "version": 1,
+            "bars": {
+                symbol: [close, close, close, close, 1000.0]
+                for symbol, close in closes.items()
+            },
+        },
+    )
+
+
+def _universe_sessions(state_dir, *, last_close_by_symbol):
+    """05930 포함 유니버스를 5 세션 창에 쓴다(마지막 세션만 종목별로 갈린다)."""
+    opening = dict.fromkeys(last_close_by_symbol, 100.0)
+    opening["005930"] = 70_000.0
+    for session in ("20260615", "20260616", "20260617", "20260618", "20260619"):
+        _write_universe(state_dir, session, opening)
+    closing = dict(last_close_by_symbol)
+    closing["005930"] = 77_000.0
+    _write_universe(state_dir, "20260622", closing)
+
+
+def test_settlement_records_the_session_pair_baseline_from_the_same_ledger(tmp_path):
+    _record(tmp_path, _observed_sections())
+    state = tmp_path / "state"
+    _universe_sessions(state, last_close_by_symbol={
+        "000660": 110.0, "035420": 105.0, "051910": 90.0, "005380": 100.0,
+    })
+
+    report = subject.settle_external_context_signals(
+        state_dir=state, learning_dir=tmp_path / "learning",
+        now=datetime(2026, 6, 23, 1, 0, tzinfo=UTC), calendar=_StubCalendar(),
+    )
+
+    assert report["settled"] == 1 and report["baseline_recorded"] == 1
+    baseline = report["markets"]["KR"]["baseline"]
+    assert baseline["status"] == "OK" and baseline["unavailable"] == {}
+    store = SignalScorecardStore(signal_scorecard_path(tmp_path / "learning"))
+    row = store.session_baselines()[("KR", "20260615", "20260622")]
+    # 005930(+10%)·000660·035420 상승 · 051910 하락 · 005380 보합 = 원장 전 종목이 분모다.
+    assert (row["up_count"], row["down_count"], row["flat_count"]) == (3, 1, 1)
+    assert row["universe"] == "LEDGER_ALL_SYMBOLS_BOTH_CLOSES"
+    assert row["source"] == "market_ohlcv_history"
+
+
+def test_the_baseline_ignores_sessions_after_the_outcome(tmp_path):
+    """look-ahead 0 — 결과 세션 **뒤**의 종가는 기준선에 들어가지 않는다."""
+    _record(tmp_path, _observed_sections())
+    state = tmp_path / "state"
+    _universe_sessions(state, last_close_by_symbol={"000660": 110.0, "051910": 90.0})
+    # 결과 세션 **다음** 거래일에 흐름이 뒤집혀도 이 세션쌍의 기준선은 그것을 모른다.
+    # (0623 을 결과로 잘못 쓰면 상승 1, 하락 2 가 되어 아래 단정이 깨진다.)
+    _write_universe(state, "20260623", {"005930": 75_000.0, "000660": 95.0, "051910": 95.0})
+
+    subject.settle_external_context_signals(
+        state_dir=state, learning_dir=tmp_path / "learning",
+        now=datetime(2026, 6, 24, 1, 0, tzinfo=UTC), calendar=_StubCalendar(),
+    )
+
+    store = SignalScorecardStore(signal_scorecard_path(tmp_path / "learning"))
+    row = store.session_baselines()[("KR", "20260615", "20260622")]
+    assert (row["up_count"], row["down_count"], row["flat_count"]) == (2, 1, 0)
+
+
+def test_a_settled_cohort_without_a_readable_universe_reports_it_instead_of_guessing(tmp_path):
+    _record(tmp_path, _observed_sections())
+    state = tmp_path / "state"
+    _write_closes(state, {
+        "20260615": 70_000.0, "20260616": 70_000.0, "20260617": 70_000.0,
+        "20260618": 70_000.0, "20260619": 70_000.0, "20260622": 77_000.0,
+    })
+    (state / "market_ohlcv_history" / "KR_20260622.json").unlink()
+    write_json(state / "market_ohlcv_history" / "KR_20260622.json", {"version": 1, "bars": {}})
+
+    report = subject.settle_external_context_signals(
+        state_dir=state, learning_dir=tmp_path / "learning",
+        now=datetime(2026, 6, 23, 1, 0, tzinfo=UTC), calendar=_StubCalendar(),
+    )
+
+    # 결과 세션 파일이 비면 정산도 기준선도 서지 않는다 — 빈 유니버스를 상승비율 0 으로 쓰지 않는다.
+    assert report["settled"] == 0
+    assert report["markets"]["KR"]["baseline"]["recorded"] == 0
+    assert SignalScorecardStore(
+        signal_scorecard_path(tmp_path / "learning")
+    ).session_baselines() == {}
+
+
+def test_summary_shows_the_skill_against_the_baseline_and_the_independent_count(tmp_path):
+    _record(tmp_path, _observed_sections())
+    state = tmp_path / "state"
+    _universe_sessions(state, last_close_by_symbol={
+        "000660": 110.0, "035420": 105.0, "051910": 90.0,
+    })
+    subject.settle_external_context_signals(
+        state_dir=state, learning_dir=tmp_path / "learning",
+        now=datetime(2026, 6, 23, 1, 0, tzinfo=UTC), calendar=_StubCalendar(),
+    )
+
+    section = subject.build_signal_scorecard_section(
+        learning_dir=tmp_path / "learning", policy_version="test-policy.v1",
+    )
+
+    baseline = section["summary"]["baseline"]
+    assert section["independent_sessions"] == 1
+    # 세션쌍 1 개 = 부호를 판정할 표본이 아니다.
+    assert section["baseline_status"] == "INSUFFICIENT_SAMPLE"
+    assert baseline["revision"] == subject.BASELINE_REVISION
+    assert baseline["cohorts"][0]["baseline_up_rate"] == pytest.approx(3 / 4)
+    assert baseline["cohorts"][0]["skill_pp"] == pytest.approx(25.0)  # 적중 1.0 빼기 기대 0.75
+    assert baseline["brier"] is None and baseline["brier_status"] == "NOT_A_PROBABILITY"
+
+
+def test_the_issued_payload_freezes_the_baseline_contract(tmp_path):
+    _record(tmp_path, _observed_sections())
+
+    store = SignalScorecardStore(signal_scorecard_path(tmp_path / "learning"))
+    payload = json.loads(store.get("ectx:test-policy.v1:005930:20260615")["payload_json"])
+
+    # 결과를 보기 전에 "무엇과 비교할지"가 못박힌다(사후 기준 교체 차단).
+    assert payload["baseline_source"] == {
+        "revision": subject.BASELINE_REVISION,
+        "ledger": "market_ohlcv_history",
+        "universe": "LEDGER_ALL_SYMBOLS_BOTH_CLOSES",
+        "basis": "CLOSE_TO_CLOSE",
+        "denominator": "UP_PLUS_DOWN",
+        "note": (
+            "발행 모집단(관심종목·후보·보유 심볼 풀)은 이 유니버스의 부분집합이라 종목 선택 "
+            "효과가 skill 에 포함된다"
+        ),
+    }
+    # 현행 정책의 calibration 이 비어 있으므로 확률은 없다 — 그 사실을 payload 가 들고 있는다.
+    assert payload["calibrated_probability"] is None
+
+
+def test_re_running_settlement_does_not_rewrite_a_recorded_baseline(tmp_path):
+    _record(tmp_path, _observed_sections())
+    state = tmp_path / "state"
+    _universe_sessions(state, last_close_by_symbol={"000660": 110.0, "051910": 90.0})
+    settle = {
+        "state_dir": state, "learning_dir": tmp_path / "learning",
+        "now": datetime(2026, 6, 23, 1, 0, tzinfo=UTC), "calendar": _StubCalendar(),
+    }
+    first = subject.settle_external_context_signals(**settle)
+
+    second = subject.settle_external_context_signals(**settle)
+
+    assert first["baseline_recorded"] == 1
+    # 이미 기준선이 있는 코호트는 다시 계산 대상이 아니다(원장 재판독 0).
+    assert second["baseline_recorded"] == 0
+    assert second["markets"]["KR"]["baseline"]["cohorts_pending"] == 0

@@ -8,6 +8,7 @@ from trade.application import desk_trader_advisor
 from trade.application.desk_trader_advisor import (
     PromptProjectionBudget,
     TraderAdviceUnavailable,
+    build_external_context_facts,
     build_premarket_trader_plan,
     build_trader_fact_sheet,
     build_trader_fact_sheet_plan,
@@ -954,6 +955,64 @@ def test_fact_sheet_carries_external_context_with_its_authority() -> None:
     # 표본 0 은 적중률 0% 가 아니라 '아직 없음'으로 전달된다.
     assert block["scorecard"]["summary"]["hit_rate"] is None
     assert block["scorecard"]["summary"]["pending_n"] == 4
+
+
+def test_fact_sheet_scorecard_carries_the_baseline_so_hit_rate_is_not_read_as_skill() -> None:
+    """적중률만 실으면 모델이 그 숫자를 스킬로 읽는다 — 기준선·독립 관측 수를 같이 싣는다."""
+    snapshot = _snapshot(_scenario())
+    snapshot["external_context_features"] = _external_context_section()
+    snapshot["signal_scorecard"] = {
+        "schema": "signal_scorecard.v1", "status": "OBSERVED", "horizon_sessions": 5,
+        "returns_basis": "GROSS_PRICE_RETURN_NO_FEES_TAX_SLIPPAGE",
+        "baseline_status": "INSUFFICIENT_SAMPLE", "independent_sessions": 3,
+        "summary": {
+            "n": 302, "pending_n": 0, "decided_n": 301, "wins": 126, "losses": 175,
+            "hit_rate": 0.4186, "hit_rate_basis": "PER_SIGNAL_CLUSTERED_BY_SESSION",
+            "wilson95_basis": "PER_SIGNAL_CLUSTERED_BY_SESSION",
+            "baseline": {
+                "status": "INSUFFICIENT_SAMPLE", "independent_sessions": 3,
+                "min_independent_sessions": 12, "skill_pp": 2.73,
+                "skill_sign_mixed": True, "brier": None,
+                "brier_status": "NOT_A_PROBABILITY", "cohort_count": 6,
+                "cohorts": [
+                    {
+                        "market": "KR", "issued_session": f"2026082{index}",
+                        "outcome_session": f"2026083{index}", "decided_n": 10,
+                        "wins": 5, "hit_rate": 0.5, "long_decided": 10, "short_decided": 0,
+                        "baseline_status": "OK", "baseline_up_rate": 0.4,
+                        "expected_hit_rate": 0.4, "skill_pp": 10.0,
+                    }
+                    for index in range(8)
+                ],
+            },
+        },
+        "llm_summary": {
+            "n": 288, "decided_n": 287, "hit_rate": 0.4111,
+            "baseline": {"status": "INSUFFICIENT_SAMPLE", "independent_sessions": 3,
+                         "skill_pp": 1.89, "cohorts": [{"market": "KR"}]},
+        },
+        "blank_reason": None,
+    }
+
+    card = build_trader_fact_sheet(snapshot).facts["external_context"]["scorecard"]
+
+    assert card["independent_sessions"] == 3
+    assert card["baseline_status"] == "INSUFFICIENT_SAMPLE"
+    assert "skill_pp" in card["reading_rule"]
+    assert card["summary"]["baseline"]["skill_pp"] == 2.73
+    assert card["summary"]["baseline"]["skill_sign_mixed"] is True
+    assert card["summary"]["baseline"]["brier_status"] == "NOT_A_PROBABILITY"
+    # 코호트 상세는 예산 안에서 최근 것만, 전량은 cohort_count 가 말한다.
+    assert card["summary"]["baseline"]["cohort_count"] == 6
+    assert len(card["summary"]["baseline"]["cohorts"]) == 4
+    assert card["summary"]["baseline"]["included_cohorts"] == 4
+    # 고정부 사다리가 external_context 행을 조이면 코호트도 같이 줄어든다(같은 손잡이).
+    squeezed = build_external_context_facts(snapshot, set(), max_rows=1)["scorecard"]
+    assert len(squeezed["summary"]["baseline"]["cohorts"]) == 1
+    assert squeezed["summary"]["baseline"]["skill_pp"] == 2.73  # 집계는 어느 단계에서도 남는다
+    # 두 레인이 같은 세션쌍·같은 기준선을 쓰므로 코호트는 한 번만 싣는다(프롬프트 예산).
+    assert card["llm_summary"]["baseline"]["cohorts"] == []
+    assert card["llm_summary"]["baseline"]["skill_pp"] == 1.89
 
 
 def test_fact_sheet_external_context_is_honest_when_the_section_is_missing() -> None:

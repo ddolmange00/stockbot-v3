@@ -87,7 +87,7 @@ _SECTION_KEYS = (
     "macro_release_analysis", "public_figure_posts",
     "source_health", "open_gap_forecast", "linked_ideas", "watchlist_disclosures",
     "external_context_features", "signal_scorecard",
-    "kr_earnings", "interpretation", "kr_index_live",
+    "kr_earnings", "kr_macro_calendar", "interpretation", "kr_index_live",
     "kr_night_live", "tokenized_markets", "external_position_consensus",
     "market_flow_analysis",
     "stock_ownership_radar", "benchmark_race", "macro_kr", "customs_trade",
@@ -311,6 +311,14 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "kst_date": None,
             **section,
         },
+        # W4-P0b(2026-09-05): producer _read_kr_macro_calendar(load_kr_macro_upcoming) blank 형상 미러.
+        # status/attribution 은 producer 가 캐시 부재·OFF 사유와 함께 싣는 키다(§6 drift 가드).
+        "kr_macro_calendar": {
+            "status": "EMPTY",
+            "rows": [],
+            "attribution": None,
+            **section,
+        },
         # KR 실시간 지수(2026-07-22 SH-8.12): producer _kr_index_live blank 형상 미러(§6 drift 가드).
         # 세 하위 블록 각각이 자기 rows/fetched_at_utc/blank_reason 을 갖는다 — 값과 관측시각은
         # 항상 같이 간다(하나만 있으면 화면이 나이를 모른다).
@@ -436,6 +444,11 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "llm_policy_version": None,
             "horizon_sessions": None,
             "returns_basis": "GROSS_PRICE_RETURN_NO_FEES_TAX_SLIPPAGE",
+            # 적중률을 읽는 규칙(W6-a) — 기준선 없는 적중률은 그 날 시장 상승비율과 구분되지
+            # 않는다. 독립 관측 단위는 신호 건수가 아니라 세션쌍이다.
+            "baseline_revision": None,
+            "baseline_status": "NOT_COMPUTED",
+            "independent_sessions": 0,
             "summary": None,
             "llm_summary": None,
             **section,

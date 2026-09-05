@@ -84,6 +84,8 @@ from trade.application.filing_digest import (
     _default_chat as _ollama_chat,
 )
 from trade.infra.signal_scorecard_store import (
+    BASELINE_REVISION,
+    BASELINE_UNIVERSE_LEDGER,
     SignalScorecardSchemaError,
     SignalScorecardStore,
 )
@@ -166,6 +168,14 @@ _MACRO_CONFIDENCE = 0.35
 MARKET_KR = "KR"
 MARKET_US = "US"
 MARKET_UNKNOWN = "UNKNOWN"
+
+# 기준선 원장(W6-a) — 적중률을 무엇과 비교하는지의 사전 고정 계약. 발행 시 payload 에 동결해
+# **그 신호가 어떤 기준선으로 채점될지**를 결과를 보기 전에 못박는다(사후에 유리한 기준으로
+# 갈아끼우는 것을 구조적으로 막는다). 실제 수치는 정산 시점에 같은 원장으로 계산한다.
+BASELINE_SOURCE_BY_MARKET = {
+    MARKET_KR: "market_ohlcv_history",
+    MARKET_US: "us_market_ohlcv_history",
+}
 
 # 시장별로 **원천이 다른** 그룹의 사유(시장 무관 사유 = GROUP_UNAVAILABLE_NOTES).
 US_GROUP_UNAVAILABLE_NOTES = {
@@ -1314,6 +1324,26 @@ def _mark_session_key(as_of: str, market: str) -> str | None:
     return _session_key(parsed, market)
 
 
+def _baseline_source(market: str) -> dict[str, Any]:
+    """발행 payload 에 동결하는 **기준선 계약**(원장·모집단·기준·revision).
+
+    수치가 아니라 정의만 동결한다: 값을 발행 시점에 계산하면 결과 세션이 아직 오지 않았으므로
+    look-ahead 가 되고, 정의를 안 남기면 나중에 유리한 기준을 골라 끼울 수 있다. 실제 상승비율은
+    :func:`settle_external_context_signals` 가 결과 세션 종가 확정 뒤 같은 원장으로 계산한다.
+    """
+    return {
+        "revision": BASELINE_REVISION,
+        "ledger": BASELINE_SOURCE_BY_MARKET.get(market, "UNKNOWN"),
+        "universe": BASELINE_UNIVERSE_LEDGER,
+        "basis": "CLOSE_TO_CLOSE",
+        "denominator": "UP_PLUS_DOWN",
+        "note": (
+            "발행 모집단(관심종목·후보·보유 심볼 풀)은 이 유니버스의 부분집합이라 종목 선택 "
+            "효과가 skill 에 포함된다"
+        ),
+    }
+
+
 def _is_issuable_session(session: str, market: str = MARKET_KR) -> bool:
     """발행 가능한 **그 시장의** 거래일인가.
 
@@ -1539,6 +1569,12 @@ def record_scorecard_signals(
                     coverage=bundle.get("coverage"),
                     quality_status=bundle.get("quality_status"),
                     reference_price_as_of=price_as_of,
+                    # 채점 기준선 동결(W6-a) — 결과를 보기 전에 "무엇과 비교할지"를 못박는다.
+                    baseline_source=_baseline_source(market),
+                    # 확률 축의 정직한 현재값. 정책 calibration 이 비어 있으면 None 이고, 그때
+                    # 스코어카드는 Brier 를 NOT_A_PROBABILITY 로 미산출한다 —
+                    # aggregate_score/100 을 확률로 위장하지 않는다.
+                    calibrated_probability=_finite(bundle.get("calibrated_probability")),
                     **extra,
                 )
             except (ValueError, OSError, sqlite3.Error) as exc:
@@ -2183,6 +2219,10 @@ def build_signal_scorecard_section(
         "llm_policy_version": llm_policy_version(policy_version) if policy_version else None,
         "horizon_sessions": horizon_sessions,
         "returns_basis": "GROSS_PRICE_RETURN_NO_FEES_TAX_SLIPPAGE",
+        # 적중률을 읽는 규칙을 섹션 자체가 들고 다닌다(소비자가 다시 정의하지 않게).
+        "baseline_revision": BASELINE_REVISION,
+        "baseline_status": "NOT_COMPUTED",
+        "independent_sessions": 0,
         "error": None,
     }
     path = signal_scorecard_path(learning_dir)
@@ -2214,8 +2254,12 @@ def build_signal_scorecard_section(
         }
     decided = int(summary.get("n") or 0) + int(llm_summary.get("n") or 0)
     pending = int(summary.get("pending_n") or 0) + int(llm_summary.get("pending_n") or 0)
+    # 표본 판정은 **독립 관측(세션쌍)** 축으로 낸다 — 신호 건수는 같은 하루를 공유해 독립이 아니다.
+    baseline = summary.get("baseline") if isinstance(summary.get("baseline"), Mapping) else {}
     return {
         **base,
+        "baseline_status": str(baseline.get("status") or "NOT_COMPUTED"),
+        "independent_sessions": int(baseline.get("independent_sessions") or 0),
         "status": "OBSERVED" if decided else ("PENDING" if pending else "EMPTY"),
         "as_of": None,
         "summary": summary,
@@ -2325,6 +2369,203 @@ def _us_closes(
 _US_CORPORATE_ACTION_ABS_RETURN = 0.5
 
 
+# ── 기준선 팔: 세션쌍 유니버스 상승비율(W6-a) ──────────────────────────────────────────
+# 스코어카드의 적중률은 "그 날 시장이 올랐나"와 "신호가 맞았나"를 구분하지 못한다. 여기서 같은
+# 발행→정산 세션쌍의 **원장 전 종목** 상승/하락/보합을 세어 무정보 기준선을 만든다. 결과 세션이
+# 완료된 뒤(정산 시점)에만 계산하므로 look-ahead 가 0 이고, 종가 판독은 신호 정산과 **같은 reader**
+# (KR ``history_fetch`` · US ``close_series``)를 쓴다 — 신호에 걸리는 조정기준·분할 가드가 기준선
+# 모집단에도 똑같이 걸린다.
+#
+# ⚠️ 유니버스 심볼 열거만 각 store 의 per-date 판독기(``_load_file``/``_load_bars``)를 직접 부른다:
+# 두 store 모두 "그 날짜의 전 종목" 공개 API 가 없고, 파일 포맷을 여기서 재구현하는 것은 저장소
+# 규약이 금지한다(``candidate_grade_forward``: "캐시 파일 포맷 판독은 각 시장의 store 가 소유한다").
+# 판독기가 사라지면 지어내지 않고 ``LEDGER_UNIVERSE_UNREADABLE`` 로 보고한다. 공개
+# ``bars_on(date)`` 승격은 그 store 소유자의 몫이다.
+_BASELINE_READERS = {MARKET_KR: "_load_file", MARKET_US: "_load_bars"}
+# 한 정산 패스가 소급 계산하는 세션쌍 상한. 첫 실행에서 원장 전체를 훑지 않게 묶고, 남은 코호트는
+# 다음 패스가 이어받는다(요약의 ``cohorts_missing_baseline`` 이 남은 수를 말한다).
+_BASELINE_MAX_COHORTS_PER_PASS = 10
+
+
+def _ledger_session_symbols(store: Any, session: str, *, market: str) -> frozenset[str] | None:
+    """그 세션 원장 파일의 종목 집합. 판독기 부재·빈 파일 → None(빈 유니버스로 위장 금지)."""
+    loader = getattr(store, _BASELINE_READERS[market], None)
+    if not callable(loader):
+        return None
+    try:
+        bars = loader(session)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(bars, Mapping) or not bars:
+        return None
+    return frozenset(str(key) for key in bars)
+
+
+def _count_pair_moves(
+    closes_by_symbol: Mapping[str, Mapping[str, Any]], *, issued: str, outcome: str
+) -> dict[str, int]:
+    """세션쌍 종가 → 상승·하락·보합 수. 두 종가가 다 있는 종목만 센다."""
+    counts = {"up": 0, "down": 0, "flat": 0}
+    for closes in closes_by_symbol.values():
+        start = _finite(closes.get(issued))
+        end = _finite(closes.get(outcome))
+        if start is None or end is None or start <= 0 or end <= 0:
+            continue
+        if end > start:
+            counts["up"] += 1
+        elif end < start:
+            counts["down"] += 1
+        else:
+            counts["flat"] += 1
+    return counts
+
+
+def _pair_price_basis(first: str | None, second: str | None) -> str:
+    """세션쌍의 조정기준 계보. 다르면 섞였다는 사실을 그대로 남긴다(수치를 고치지 않는다)."""
+    left = first or "unknown"
+    right = second or "unknown"
+    return left if left == right else f"MIXED:{left}+{right}"
+
+
+def _kr_session_pair_baseline(
+    state_dir: str | Path | None, *, issued: str, outcome: str
+) -> tuple[dict[str, Any] | None, str]:
+    """KR 세션쌍 기준선 — ``market_ohlcv_history`` 원장 전 종목 종가 대비 종가."""
+    from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
+
+    cache = MarketOhlcvCache(
+        market_ohlcv_cache_dir(state_dir), submarkets=("KOSPI", "KOSDAQ"), prefix="KR"
+    )
+    loaded = set(cache.load_cached_trading_days(since=issued, end_date=outcome))
+    if issued not in loaded or outcome not in loaded:
+        return None, "LEDGER_SESSION_MISSING"
+    start_symbols = _ledger_session_symbols(cache, issued, market=MARKET_KR)
+    end_symbols = _ledger_session_symbols(cache, outcome, market=MARKET_KR)
+    if start_symbols is None or end_symbols is None:
+        return None, "LEDGER_UNIVERSE_UNREADABLE"
+    common = start_symbols & end_symbols
+    if not common:
+        return None, "LEDGER_UNIVERSE_EMPTY"
+    closes = {
+        symbol: {bar.date: bar.close for bar in cache.history_fetch(issued, outcome, symbol)}
+        for symbol in sorted(common)
+    }
+    counts = _count_pair_moves(closes, issued=issued, outcome=outcome)
+    if counts["up"] + counts["down"] <= 0:
+        return None, "LEDGER_NO_DECIDED_MEMBERS"
+    start_envelope = cache.envelope(issued)
+    end_envelope = cache.envelope(outcome)
+    return {
+        **counts,
+        "price_basis": _pair_price_basis(
+            start_envelope.price_basis if start_envelope else None,
+            end_envelope.price_basis if end_envelope else None,
+        ),
+        "source": BASELINE_SOURCE_BY_MARKET[MARKET_KR],
+    }, "OK"
+
+
+def _us_session_pair_baseline(
+    us_state_dir: str | Path | None, *, issued: str, outcome: str
+) -> tuple[dict[str, Any] | None, str]:
+    """US 세션쌍 기준선 — ``us_market_ohlcv_history`` 원장 전 종목 종가 대비 종가."""
+    from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
+
+    store = UsMarketOhlcvStore(us_market_ohlcv_cache_dir(us_state_dir))
+    loaded = set(store.load_cached_trading_days(since=issued, end_date=outcome))
+    if issued not in loaded or outcome not in loaded:
+        return None, "LEDGER_SESSION_MISSING"
+    start_symbols = _ledger_session_symbols(store, issued, market=MARKET_US)
+    end_symbols = _ledger_session_symbols(store, outcome, market=MARKET_US)
+    if start_symbols is None or end_symbols is None:
+        return None, "LEDGER_UNIVERSE_UNREADABLE"
+    common = start_symbols & end_symbols
+    if not common:
+        return None, "LEDGER_UNIVERSE_EMPTY"
+    series = store.close_series(sorted(common), start=issued, end=outcome)
+    counts = _count_pair_moves(
+        {symbol: dict(rows) for symbol, rows in series.items()},
+        issued=issued, outcome=outcome,
+    )
+    if counts["up"] + counts["down"] <= 0:
+        return None, "LEDGER_NO_DECIDED_MEMBERS"
+    return {
+        **counts,
+        "price_basis": _pair_price_basis(
+            store.price_basis(issued), store.price_basis(outcome)
+        ),
+        "source": BASELINE_SOURCE_BY_MARKET[MARKET_US],
+    }, "OK"
+
+
+def _record_session_baselines(
+    store: SignalScorecardStore,
+    *,
+    market: str,
+    sessions: Sequence[str],
+    baseline_fn: Any,
+    now: datetime,
+) -> dict[str, Any]:
+    """이 시장의 **기준선 없는 정산 코호트**를 계산해 원장에 기록한다(정산 패스 뒤).
+
+    이 패스의 캘린더 안에 두 세션이 모두 있는 코호트만 다룬다 — 창 밖 세션쌍은 그 패스가 종가를
+    확인한 범위가 아니므로 다음 패스(캘린더가 그 날짜를 덮을 때)로 넘긴다.
+    """
+    known = set(sessions)
+    computed_at = now.astimezone(UTC).isoformat()
+    try:
+        cohorts = store.unbaselined_cohorts(market=market)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        return {"status": "STORE_ERROR", "reason": type(exc).__name__}
+    eligible = [
+        row for row in cohorts
+        if str(row.get("issued_session") or "") in known
+        and str(row.get("outcome_session") or "") in known
+    ]
+    unavailable: dict[str, int] = {}
+    report: dict[str, Any] = {
+        "status": "OK",
+        "revision": BASELINE_REVISION,
+        "cohorts_pending": len(cohorts),
+        "cohorts_out_of_window": len(cohorts) - len(eligible),
+        "recorded": 0,
+        "unchanged": 0,
+        "conflict": 0,
+    }
+    for row in eligible[:_BASELINE_MAX_COHORTS_PER_PASS]:
+        issued = str(row["issued_session"])
+        outcome = str(row["outcome_session"])
+        try:
+            counts, reason = baseline_fn(issued=issued, outcome=outcome)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            # 기준선 계산 실패가 **정산을 죽이지 않는다** — 사유를 세고 다음 코호트로 간다
+            # (정산은 이미 끝났고, 기준선 없는 코호트는 요약에서 MISSING 으로 보인다).
+            counts, reason = None, f"LEDGER_READ_FAILED:{type(exc).__name__}"
+        if counts is None:
+            unavailable[reason] = unavailable.get(reason, 0) + 1
+            continue
+        try:
+            status = store.record_session_baseline(
+                market=market,
+                issued_session=issued,
+                outcome_session=outcome,
+                up_count=counts["up"],
+                down_count=counts["down"],
+                flat_count=counts["flat"],
+                universe=BASELINE_UNIVERSE_LEDGER,
+                source=str(counts["source"]),
+                price_basis=str(counts["price_basis"]),
+                computed_at_utc=computed_at,
+            )
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            key = f"RECORD_FAILED:{type(exc).__name__}"
+            unavailable[key] = unavailable.get(key, 0) + 1
+            continue
+        report[{"RECORDED": "recorded", "UNCHANGED": "unchanged", "CONFLICT": "conflict"}[status]] += 1
+    report["unavailable"] = dict(sorted(unavailable.items()))
+    return report
+
+
 def _corporate_action_suspects(
     store: SignalScorecardStore,
     *,
@@ -2384,6 +2625,7 @@ def _settle_one_market(
     now: datetime,
     closes_fn: Any,
     corporate_action_abs_return: float | None = None,
+    baseline_fn: Any = None,
 ) -> dict[str, Any]:
     """한 시장의 정산 1패스. 다른 시장 행은 리포트에서 제외한다(사유 카운트 오염 방지).
 
@@ -2454,6 +2696,15 @@ def _settle_one_market(
         "sessions": len(sessions),
         "symbols_with_closes": len(closes),
         "signals": len(rows),
+        # 기준선 팔(W6-a) — 방금 확정된 세션쌍의 무정보 기준선을 **같은 패스에서** 계산한다.
+        # 정산과 분리하면 "적중률은 있는데 비교 대상이 없는" 상태가 다시 생긴다.
+        "baseline": (
+            _record_session_baselines(
+                store, market=market, sessions=sessions, baseline_fn=baseline_fn, now=now,
+            )
+            if baseline_fn is not None
+            else {"status": "NOT_WIRED", "reason": f"{market} 기준선 원장 판독기 미주입"}
+        ),
     }
 
 
@@ -2478,6 +2729,10 @@ def settle_external_context_signals(
     종가만 넘기므로 다른 시장 행이 잘못 정산될 수 없고(심볼 축이 분리), 리포트도 자기 행만 센다.
 
     ``us_state_dir`` 미지정 시 :func:`us_context_roots` 파생(KR state 루트 옆의 ``us/state``)을 쓴다.
+
+    정산과 **같은 패스에서** 세션쌍 기준선(그 발행→정산 쌍의 원장 유니버스 상승비율)을 계산해
+    기록한다(W6-a). 결과 세션 종가가 확정된 뒤에만 계산하므로 look-ahead 가 0 이고, 기준선이 없는
+    적중률은 그 날 시장이 오른 것과 구분되지 않는다 — 그래서 선택 사양이 아니라 정산의 일부다.
     """
     path = signal_scorecard_path(learning_dir)
     if not path.exists():
@@ -2505,6 +2760,7 @@ def settle_external_context_signals(
             markets[market] = _settle_one_market(
                 store, market=market, rows=rows, calendar=calendar, now=now,
                 closes_fn=lambda **kw: (_kr_closes(state_dir, **kw), True),
+                baseline_fn=lambda **kw: _kr_session_pair_baseline(state_dir, **kw),
             )
         elif market == MARKET_US:
             markets[market] = _settle_one_market(
@@ -2513,6 +2769,7 @@ def settle_external_context_signals(
                 now=now,
                 closes_fn=lambda **kw: _us_closes(us_state_dir, **kw),
                 corporate_action_abs_return=_US_CORPORATE_ACTION_ABS_RETURN,
+                baseline_fn=lambda **kw: _us_session_pair_baseline(us_state_dir, **kw),
             )
         else:
             # 시장을 모르는 행은 캘린더를 고를 수 없다(KR 로 위장 금지 — 발행측이 이미 막지만
@@ -2529,11 +2786,20 @@ def settle_external_context_signals(
     else:
         status = "NO_SETTLEMENT"
     merged_reasons: dict[str, int] = {}
+    baseline_recorded = 0
+    baseline_pending = 0
     for report in markets.values():
         for reason, count in (report.get("unsettled_reasons") or {}).items():
             merged_reasons[reason] = merged_reasons.get(reason, 0) + int(count)
+        baseline = report.get("baseline")
+        if isinstance(baseline, Mapping):
+            baseline_recorded += int(baseline.get("recorded") or 0)
+            baseline_pending += int(baseline.get("cohorts_pending") or 0)
     return {
         "status": status,
+        # 기준선 팔의 진행 — 정산만 되고 비교 대상이 없는 코호트가 남았는지 한 눈에 보인다.
+        "baseline_recorded": baseline_recorded,
+        "baseline_cohorts_pending": baseline_pending,
         "settled": sum(int(report.get("settled") or 0) for report in markets.values()),
         "pending": sum(int(report.get("pending") or 0) for report in markets.values()),
         "corrupt_closes": sum(

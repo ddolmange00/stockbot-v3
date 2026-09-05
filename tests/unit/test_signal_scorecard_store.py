@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from itertools import pairwise
 
 import pytest
 from trade.infra.signal_scorecard_store import (
+    BASELINE_MIN_INDEPENDENT_SESSIONS,
+    BASELINE_UNIVERSE_LEDGER,
     SCHEMA_VERSION,
     SignalScorecardSchemaError,
     SignalScorecardStore,
@@ -402,3 +405,238 @@ def test_concurrent_conflicting_writers_raise_valueerror_not_integrityerror(tmp_
     stored = store.get("s1")["reference_price"]
     assert accepted == [stored, stored]
     assert len(errors) == 2
+
+
+# ── 기준선 팔(W6-a) ────────────────────────────────────────────────────────────────────
+# 적중률 단독으로는 "그 날 시장이 올랐다"와 "신호가 맞았다"를 구분할 수 없다. 아래 테스트는 그
+# 구분(기준선)과 독립 관측 단위(세션쌍)를 잠근다.
+BASELINE_CALENDAR = ["20260821", "20260824"]
+
+
+def _baseline(store: SignalScorecardStore, **overrides: object) -> str:
+    base: dict[str, object] = {
+        "market": "KR",
+        "issued_session": "20260821",
+        "outcome_session": "20260824",
+        "up_count": 700,
+        "down_count": 300,
+        "flat_count": 10,
+        "universe": BASELINE_UNIVERSE_LEDGER,
+        "source": "market_ohlcv_history",
+        "price_basis": "raw",
+        "computed_at_utc": "2026-08-25T00:00:00+00:00",
+    }
+    base.update(overrides)
+    return store.record_session_baseline(**base)  # type: ignore[arg-type]
+
+
+def _settled_cohort(
+    store: SignalScorecardStore,
+    *,
+    issued: str = "20260821",
+    outcome: str = "20260824",
+    wins: int = 0,
+    losses: int = 0,
+    direction: str = "LONG",
+    calendar: list[str] | None = None,
+    policy_version: str = "p1",
+    prefix: str = "s",
+    **extra: object,
+) -> None:
+    """한 세션쌍에 WIN/LOSS 를 정확히 그 수만큼 만든다(종가로 결과를 정한다)."""
+    closes: dict[str, dict[str, float]] = {}
+    for index in range(wins + losses):
+        symbol = f"{prefix}{issued}{index:03d}"
+        won = index < wins
+        moved_up = won if direction == "LONG" else not won
+        store.record_signal(
+            signal_id=f"{policy_version}:{symbol}",
+            symbol=symbol,
+            market="KR",
+            issued_session=issued,
+            direction=direction,
+            reference_price=100.0,
+            horizon_sessions=1,
+            policy_version=policy_version,
+            **extra,
+        )
+        closes[symbol.upper()] = {outcome: 110.0 if moved_up else 90.0}
+    store.settle_due_signals(closes, expected_sessions=calendar or BASELINE_CALENDAR)
+
+
+def test_baseline_arm_scores_the_hit_rate_against_the_same_session_pair(tmp_path) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+    _settled_cohort(store, wins=6, losses=4)
+    assert _baseline(store) == "RECORDED"
+
+    summary = store.summarize("p1", 1)
+    baseline = summary["baseline"]
+    cohort = baseline["cohorts"][0]
+
+    assert summary["hit_rate"] == pytest.approx(0.6)
+    # 기준선 = 그 세션쌍 원장 유니버스의 상승비율(분모는 적중률과 같은 '결정된 것'만).
+    assert cohort["baseline_up_rate"] == pytest.approx(700 / 1000)
+    assert cohort["expected_hit_rate"] == pytest.approx(0.7)
+    assert cohort["skill_pp"] == pytest.approx(-10.0)
+    assert baseline["skill_pp"] == pytest.approx(-10.0)
+    assert cohort["baseline_universe_n"] == 1010
+
+
+def test_short_signals_are_scored_against_the_down_rate_not_the_up_rate(tmp_path) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+    _settled_cohort(store, wins=3, losses=7, direction="SHORT")
+    _baseline(store)
+
+    cohort = store.summarize("p1", 1)["baseline"]["cohorts"][0]
+
+    # SHORT 의 무정보 기대치는 하락비율(0.3)이다 — 상승비율을 쓰면 스킬 부호가 통째로 뒤집힌다.
+    assert cohort["short_decided"] == 10 and cohort["long_decided"] == 0
+    assert cohort["expected_hit_rate"] == pytest.approx(0.3)
+    assert cohort["skill_pp"] == pytest.approx(0.0)
+
+
+def test_a_hit_rate_without_a_baseline_is_never_reported_as_skill(tmp_path) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+    _settled_cohort(store, wins=9, losses=1)
+
+    summary = store.summarize("p1", 1)
+    baseline = summary["baseline"]
+
+    assert summary["hit_rate"] == pytest.approx(0.9)  # 적중률 자체는 그대로 남는다
+    assert baseline["status"] == "NOT_COMPUTED"
+    assert baseline["skill_pp"] is None and baseline["skill_pp_mean_cohort"] is None
+    assert baseline["independent_sessions"] == 0
+    assert baseline["cohorts_missing_baseline"] == 1
+    assert baseline["cohorts"][0]["baseline_status"] == "MISSING"
+
+
+def test_the_independent_observation_is_the_session_pair_not_the_signal(tmp_path) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+    calendar = [f"202609{day:02d}" for day in range(1, 27)]
+    pairs = list(pairwise(calendar))[:12]
+    for issued, outcome in pairs:
+        _settled_cohort(
+            store, issued=issued, outcome=outcome, wins=5, losses=5, calendar=calendar,
+        )
+        _baseline(store, issued_session=issued, outcome_session=outcome)
+
+    summary = store.summarize("p1", 1)
+    baseline = summary["baseline"]
+
+    assert summary["decided_n"] == 120  # 신호 분모
+    assert baseline["independent_sessions"] == 12  # 독립 관측 분모
+    assert baseline["status"] == "OBSERVED"
+    # 스킬 구간의 분모는 세션쌍 수이지 신호 수가 아니다(같은 하루의 신호는 독립이 아니다).
+    assert (baseline["skill_wilson95_low"], baseline["skill_wilson95_high"]) == wilson95(
+        baseline["cohorts_with_positive_skill"], 12
+    )
+    assert baseline["skill_wilson95_basis"] == "SESSION_PAIR_SIGN_TEST"
+    assert summary["wilson95_basis"] == "PER_SIGNAL_CLUSTERED_BY_SESSION"
+
+
+def test_too_few_session_pairs_stay_insufficient_and_show_mixed_signs(tmp_path) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+    calendar = ["20260821", "20260824", "20260825"]
+    _settled_cohort(store, wins=9, losses=1, calendar=calendar)
+    _settled_cohort(
+        store, issued="20260824", outcome="20260825", wins=1, losses=9, calendar=calendar,
+        prefix="t",
+    )
+    _baseline(store)
+    _baseline(store, issued_session="20260824", outcome_session="20260825")
+
+    baseline = store.summarize("p1", 1)["baseline"]
+
+    assert baseline["independent_sessions"] == 2
+    assert baseline["status"] == "INSUFFICIENT_SAMPLE"
+    assert baseline["min_independent_sessions"] == BASELINE_MIN_INDEPENDENT_SESSIONS
+    assert baseline["skill_sign_mixed"] is True
+    assert baseline["cohorts_with_positive_skill"] == 1
+
+
+def test_recording_the_same_baseline_twice_is_a_no_op_and_a_different_one_conflicts(
+    tmp_path,
+) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+
+    assert _baseline(store) == "RECORDED"
+    assert _baseline(store) == "UNCHANGED"
+    # 이미 확정된 스킬의 분모를 조용히 바꾸지 않는다 — 덮어쓰지 않고 사실만 알린다.
+    assert _baseline(store, up_count=701) == "CONFLICT"
+    stored = store.session_baselines()[("KR", "20260821", "20260824")]
+    assert stored["up_count"] == 700
+
+
+def test_a_baseline_without_a_denominator_or_with_a_backwards_pair_is_refused(tmp_path) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+
+    with pytest.raises(ValueError):
+        _baseline(store, up_count=0, down_count=0, flat_count=5)
+    with pytest.raises(ValueError):
+        _baseline(store, issued_session="20260824", outcome_session="20260821")
+    with pytest.raises(ValueError):
+        _baseline(store, up_count=-1)
+    assert store.session_baselines() == {}
+
+
+def test_brier_is_withheld_because_the_aggregate_score_is_not_a_probability(tmp_path) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+    _settled_cohort(store, wins=6, losses=4, aggregate_score=72.0)
+    _baseline(store)
+
+    baseline = store.summarize("p1", 1)["baseline"]
+
+    assert baseline["brier"] is None
+    assert baseline["brier_status"] == "NOT_A_PROBABILITY"
+    assert baseline["rows_with_calibrated_probability"] == 0
+    assert "확률" in baseline["brier_reason"]
+
+
+def test_a_calibrated_probability_without_a_declared_target_still_withholds_brier(
+    tmp_path,
+) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+    _settled_cohort(store, wins=6, losses=4, calibrated_probability=0.62)
+    _baseline(store)
+
+    baseline = store.summarize("p1", 1)["baseline"]
+
+    assert baseline["rows_with_calibrated_probability"] == 10
+    assert baseline["brier_status"] == "CALIBRATION_TARGET_UNDECLARED"
+    assert baseline["brier"] is None
+
+
+def test_unbaselined_cohorts_lists_only_settled_pairs_that_still_need_one(tmp_path) -> None:
+    store = SignalScorecardStore(tmp_path / "scorecard.sqlite3")
+    _settled_cohort(store, wins=1, losses=1)
+    store.record_signal(**_signal(signal_id="pending", symbol="000660"))
+
+    pending = store.unbaselined_cohorts()
+    assert [(row["market"], row["issued_session"], row["outcome_session"]) for row in pending] == [
+        ("KR", "20260821", "20260824")
+    ]
+    assert pending[0]["decided_n"] == 2
+
+    _baseline(store)
+    assert store.unbaselined_cohorts() == []
+    assert store.unbaselined_cohorts(market="US") == []
+
+
+def test_a_v2_ledger_written_before_the_baseline_table_still_opens(tmp_path) -> None:
+    """가동 중인 v2 원장은 보조 테이블이 없어도 열려야 한다(스키마 버전은 올리지 않는다)."""
+    path = tmp_path / "scorecard.sqlite3"
+    store = SignalScorecardStore(path)
+    store.record_signal(**_signal())
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("DROP TABLE session_baselines")
+        connection.commit()
+        assert int(connection.execute("PRAGMA user_version").fetchone()[0]) == SCHEMA_VERSION
+    finally:
+        connection.close()
+
+    reopened = SignalScorecardStore(path)
+
+    assert reopened.get("s1")["outcome_status"] == "PENDING"
+    assert reopened.session_baselines() == {}
+    assert reopened.summarize("p1", 1)["baseline"]["status"] == "NOT_COMPUTED"
