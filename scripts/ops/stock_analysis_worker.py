@@ -2189,6 +2189,65 @@ def _run_stock_direction_grade_once(now: datetime | None = None) -> bool:
     return True
 
 
+def _run_us_stock_direction_grade_once(now: datetime | None = None) -> bool:
+    """W6-g 미장 종목 상대방향 등급의 **월말 관측 등록 + 2팔 정산**을 ET 날짜당 1회 수행한다.
+
+    KR 형제(:func:`_run_stock_direction_grade_once`)와 같은 계약·같은 커널을 돌고 시장 축만 다르다.
+    입력은 이미 축적된 봇 산출물뿐이다 — US 전유니버스 일봉 원장(W6-f) + 유니버스 마스터 + NASDAQ
+    screener 시총 스냅샷(전부 판독만, 네트워크 0 · 주문 0 · 가중 0). 첫 실행(소급 117관측)은 실측
+    270.8초이고 이후는 수십 초라 3600초 루프 주기 안에서 형제 슬롯을 밀지 않는다(try 분리).
+
+    날짜 게이트가 **ET** 인 이유: 관측 격자가 ET 월말 거래일이고 결정 시각이 16:00 ET 라 KST 날짜로
+    게이트하면 월말 하루가 시장 캘린더와 어긋난 날에 등록된다. 유니버스 마스터는 KR state 루트에
+    사는 검색용 마스터라 US 루트와 따로 넘긴다.
+    """
+    refresh_date = (
+        (now or utc_now()).astimezone(ZoneInfo("America/New_York")).date().isoformat()
+    )
+    kr_state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    us_state_dir, us_observe_dir, us_learning_dir = _worker_us_roots()
+    stamp_path = us_observe_dir / "us_stock_direction_grade_settle.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from us_trade.learn.measurement.us_stock_direction_grade import (
+        settle_us_stock_direction_grade,
+    )
+
+    rebuild = settle_us_stock_direction_grade(
+        generated_at_utc=(now or utc_now()).isoformat(),
+        state_dir=us_state_dir,
+        learning_dir=us_learning_dir,
+        observe_dir=us_observe_dir,
+        kr_state_dir=kr_state_dir,
+    )
+    verdict = rebuild.report.verdict
+    arms = {arm.arm: arm.conclusion for arm in rebuild.report.arms}
+    print(
+        f"us stock direction grade: 신규 관측 {len(rebuild.registered)} · 정산 "
+        f"{rebuild.measured_observations} · 미도래 {rebuild.pending_observations} · "
+        f"{verdict.status}({verdict.observed_observations}/{verdict.required_observations}관측) "
+        f"· 소급 {verdict.backfilled_observations} · 팔 {arms} → {rebuild.report_path}"
+    )
+    for observation_date, reason in sorted(rebuild.skipped.items()):
+        # 등록되지 않은 월말은 사유를 남긴다(조용한 결손 금지).
+        print(f"us stock direction grade: {observation_date} 미등록 — {reason}", file=sys.stderr)
+    write_json(stamp_path, {
+        "schema_version": "us_stock_direction_grade_settle.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "registered": list(rebuild.registered),
+        "measured_observations": rebuild.measured_observations,
+        "pending_observations": rebuild.pending_observations,
+        "verdict_status": verdict.status,
+        "observed_observations": verdict.observed_observations,
+        # 전건 소급 스냅샷 = 생존편향 — 스탬프가 그 수를 들고 있어야 사후에 표본을 물을 수 있다.
+        "backfilled_observations": verdict.backfilled_observations,
+        "arms": arms,
+    })
+    return True
+
+
 def _signal_scorecard_settle_loop() -> None:
     """정산은 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다(sqlite 쓰기 1일 1회).
 
@@ -2212,6 +2271,10 @@ def _signal_scorecard_settle_loop() -> None:
             _run_stock_direction_grade_once()
         except Exception as exc:
             print(f"stock direction grade settle failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_us_stock_direction_grade_once()
+        except Exception as exc:
+            print(f"us stock direction grade settle failed: {exc!r}", file=sys.stderr)
         time.sleep(_RETENTION_CHECK_SEC)
 
 

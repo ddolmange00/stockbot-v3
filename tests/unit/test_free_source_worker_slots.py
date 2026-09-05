@@ -396,3 +396,53 @@ def test_short_balance_drain_imports_inbox_csv_into_the_ledger_and_moves_it(monk
     assert not list(src.glob("*.csv"))                          # 원본은 processed 로 이동(삭제 0)
     assert len(list((src / "processed").glob("*.csv"))) == 1
     assert worker._drain_short_balance() == 0                   # 빈 인박스 = 0 · 원장 불변
+
+
+def _us_grade_rebuild_stub():
+    from types import SimpleNamespace
+
+    verdict = SimpleNamespace(status="UNDETECTABLE_AT_THIS_N", observed_observations=1,
+                              required_observations=24, backfilled_observations=1)
+    arm = SimpleNamespace(arm="rank_ic", conclusion="UNDETECTABLE_AT_THIS_N")
+    report = SimpleNamespace(verdict=verdict, arms=[arm])
+    return SimpleNamespace(report=report, registered=("2026-08-31",), measured_observations=0,
+                           pending_observations=1, skipped={}, report_path="x")
+
+
+def test_us_direction_grade_slot_gates_on_et_date_and_writes_only_under_injected_roots(monkeypatch, tmp_path):
+    """W6-g 워커 슬롯: 같은 ET 날짜 재실행 False · 스탬프는 주입 US observe 루트 아래 · 예외는 삼키지 않고
+    스탬프도 남기지 않는다(다음 주기 재시도)."""
+    import sys
+    from datetime import UTC, datetime
+    from types import ModuleType
+
+    worker = _worker_module()
+    _observe, _us_state, us_observe = _wire(worker, monkeypatch, tmp_path)
+    fake = ModuleType("us_trade.learn.measurement.us_stock_direction_grade")
+    calls: list[dict] = []
+
+    def _settle(**kw):
+        calls.append(kw)
+        return _us_grade_rebuild_stub()
+
+    fake.settle_us_stock_direction_grade = _settle
+    monkeypatch.setitem(sys.modules, "us_trade.learn.measurement.us_stock_direction_grade", fake)
+    now = datetime(2026, 9, 1, 2, 0, tzinfo=UTC)          # = 8/31 22:00 ET → ET 날짜 2026-08-31
+    assert worker._run_us_stock_direction_grade_once(now=now) is True
+    assert worker._run_us_stock_direction_grade_once(now=now) is False   # 같은 ET 날짜 = 스탬프 게이트
+    stamp = us_observe / "us_stock_direction_grade_settle.json"
+    assert stamp.exists() and calls and calls[0]["state_dir"] == _us_state
+    assert stamp.read_text(encoding="utf-8").count("2026-08-31") >= 1
+    stamp.unlink()
+
+    def _boom(**kw):
+        raise RuntimeError("ledger locked")
+
+    fake.settle_us_stock_direction_grade = _boom
+    try:
+        worker._run_us_stock_direction_grade_once(now=datetime(2026, 9, 2, 2, 0, tzinfo=UTC))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("예외를 삼키면 안 된다")
+    assert not stamp.exists()                                # 실패 회차는 스탬프 없음 = 재시도
