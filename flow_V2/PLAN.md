@@ -2056,6 +2056,14 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   큐 프로세스-내 락을 인스턴스별 → lock 경로별 공유 RLock(`_process_lock_for`) — 두 인스턴스 동시 enqueue 테스트 10/10 통과(종전 간헐 red).
 - [x] **W2-3/4/5 완료(27c2e436 — 코더 세션 종료 후 lead 가 592/2,277건 회귀 확인·커밋)** + lead 잔여 = `manage_resim_replay` 를 W2-5 floor
   SSOT(`resolve_structure_stop_floor`, 계획 앵커·일봉 ATR 동일 입력)로 정렬(돌파 코호트 재현이 실행 경로와 갈라지던 1줄).
+- [x] **owner 포괄 승인(2026-09-06 02:40 KST, 원문)**: "필요하면 전부 승인할께 … 수익·데스크·데이터 수집·전략 시나리오 생성판단에 도움되는것들은
+  그냥 전부 너 판단해서 설치하고 수집하고 해 … 개인 데스크앱 … 배포 안해". lead 집행 = `env/trade.env` 에 `KR_MACRO_CALENDAR_ENABLED`·
+  `SPDR_SECTOR_HOLDINGS_ENABLED`·`AAII_SENTIMENT_ENABLED` 추가(append-only) · 루트 잔재 `shared/state/kill_switch.json` 삭제(실 kill =
+  `data/state/kill_switch.json`, DATA_STATE_DIR 절대경로 실측). 여전히 별도 = 실주문·prod 점화·kill 해제·Phase 승격.
+- [ ] **W11-A(진행)**: W4-P1/P0a 소비자 배선 — EDGAR 8-K provenance(us_scan seam·EOD 슬롯·데스크)·SPDR 관측 슬롯+불일치 리포트·AAII
+  사실시트·BEA 발표시각 ON(GDP/PCE 게이트 편입 = 보수화)·ForexFactory 다통화 ①②③.
+- [ ] **W6-f(진행)**: US 전유니버스 일봉 10년 백필 설계·리허설(콜 예산·basis 정합·PIT fetched_at) — 실적용은 lead 판정 후.
+- [ ] **W2-6/7(진행)**: 시나리오 좌표 안정(재유도 byte 동일·plan_fingerprint)·기하 커널 `trade/shared/quant` 승격(KR/US 이원화 제거·값 byte 락).
 - [x] **W10-A/B 소비자 배선 묶음 완료(819fd79d·4c107e13, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
   배지·scorecardSkill·CORE 필드·observed_trading_date 라벨·/api/ops watchdog·KR 캘린더 카드·VIX 소축) · B = 워커 슬롯(market_direction_
   forward·bar_integrity census/D+5)·스캔 경로(scan_orchestrator breadth·us_scan/writer market_context·us_scan_runner 원장 주입).
