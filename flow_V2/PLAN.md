@@ -1857,7 +1857,26 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   승인 제거→결정론 전량 선택 v5·후보 전건 관심종목 등록·`--stop`) · 텔레그램 재개(19b6a4d1) · 러너 공식 런처로 재가동(13:15:21 KST,
   PID 35108, counterfactual 부팅·quote split active·issue 0). 주말 가동 사유 = 부팅 순서·환경 결함(S10-c 계열)은 실가동에서만 드러나고,
   월요일 06:30 premarket_early 슬롯 전에 떠 있어야 S10-e(개장 후 파일) 를 피한다.
-- [~] **W1 US 월요일 진입 리허설(researcher)** — 9/4 원장으로 US 정규장 진입 폐회로 오프라인 재현 → 블로커 전수.
+- [x] **W1 US 진입 리허설 완료(researcher, `C:/tmp/w1_us_rehearsal/`)** — 전제 정정 3건: **9/7(월) = Labor Day NYSE 휴장**(`us_calendar.py:87`,
+  진입 0 확정·수리 대상 아님) · 정규장 KST 22:30~05:00(EDT) · 다음 US 세션 = 9/8(화). 폐회로 오프라인 관통(실후보·fake 시세): 9/4 PRE 24→
+  적격 19→계획 6(cost_r_above_cap 10·sector_cap 4)→등록 5/6 leg→체결 5 · 9/4 CLOSE(화 프록시) 25→계획 5(cost 18)→등록 4(거버너
+  aggregate_risk 1)→체결 6. **실제 동시계획 천장 = `max_position_pct` 20% × `US_SHADOW_MAX_OPEN_RISK_PCT` 2% 조합(4~5개)** —
+  `US_SHADOW_MAX_SCENARIOS=10` 은 미바인딩. 9/1~9/4 정규장 노출 0 의 기전 = REGULAR 틱 44회 전부 pending 0(9/3 v4 매니페스트
+  무효·9/4 개장 4h 전 러너 사망) — **cap 0.35 는 원인 아님(재확인)**. 블로커 표 16건 중 실질 = ①러너 프로세스 사망·자동 재기동 없음
+  (**W9 워치독 착수**) ②CLOSE 후보 파일이 다음 세션에 구조적 체결 불가(writer 는 다음 세션용 만료·러너 게이트는 당일만·ET 자정 reap —
+  **W1-fix 착수**: 생산자 `trading_date`=대상 세션일+`observed_trading_date`) ③tick 요약 정직성(오늘 파일 없음·거버너 skip 무흔적 —
+  W7 후 러너/북 hunk) ④docstring env 목록 드리프트 ⑤advisor `_MAX_ROWS` 는 moot 아님(지문·게이트 사유 표시 상한 — 판정 무해, 서술
+  현행화). 화요일 진입은 게이트가 아니라 **러너 생존 + 17:00 KST PREMARKET 산출**에 달림 — 둘 다 현재 가동(components 8/8).
+- [x] **W2 시나리오 알고리즘 감사 완료(researcher, `C:/tmp/w2_scenario_audit/`)** — 경로 정정(SSOT = `trade/strategy/scenario_template.py`·
+  `trade_plan.py`·`strategy_spec.py`). 구조 결함: 좌표 6축이 4키(playbook/scan_strategy/thesis/strategy_id)에 분산 → 단타 목표+스윙 관리
+  공존(9/4 3건) · 479 시나리오 전부 style=SWING(단타 playbook 107건이 TTL 120h) · 스캔 라벨↔playbook 불일치 상시(ORB→SWING_BREAKOUT
+  19 등) · 무효화 어휘 2개가 발화 전량(rvol_collapse 232·trigger_break 230) · leg2 86% 부재(미조사) · stop 재유도 퇴화 36%(68건
+  0.5% 미만). **구조 소비**: target·사다리는 25소스 confluence 소비, **stop 은 floor==entry 라 ATR 배수 1개가 구조를 완전 대체**.
+  **실현 손실 직결(H1, KR 2/2)**: `structure_lo_raise` 가 진입 +87/+98초에 stop 을 −0.84%/−2.51% 로 이동(structure_lo = 사다리 마지막
+  leg 가격, 사이징 분모 −18.3% 와 1:21) → 둘 다 그 스톱에 맞고 "BREAKEVEN_STOP_HIT" 로 각인 → **W2-1 착수**. **(H3, US 2/3)**: ATR 하한
+  0.5× 미구속(PAA 0.288×·PBA 0.459× → −8.95R) → **W2-2 착수**. 재설계 = `SetupSpec` 1행(US `UsStrategySeed` 패턴 이식·
+  `stop_is_thesis_invalidation`)·셋업별 분기 테이블·측정 계약(셋업당 20청산·mae p10·2-arm) → **W2-3(지평 1축)·W2-4(무효화 재키잉)·
+  W2-5(돌파 base_low 구조 stop)·W2-6(좌표 안정)·W2-7(커널 승격)** 순서 고정(W2-1/2 뒤). 관습해(전 셋업 동일 ATR 배수) 기각 근거 3.
 - [~] **W2 스캔별 시나리오 알고리즘 감사·재설계(researcher→coder)** — KR `scenario_template`/US `us_scenario` 의 구간·사다리·스톱·
   목표·무효화·time-stop 을 검색식/셋업별로 설계 감사(멀티TF 구조 기반), 관습해(단일 ATR 배수) 기각 근거.
 - [~] **W3 실시간 데이터 TF 정합성 층(researcher→coder)** — 1m/5m/15m/일봉 완결성·시각·분할·stale·교차 TF 일치 판정을 진입 입력
