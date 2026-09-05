@@ -3,6 +3,15 @@
 > 사람이 읽는 현재 실행 커서다. 계획 본문과 완료 로그를 복제하지 않는다.
 > backlog 표는 SSOT가 아니라 `scripts/aibrain/validate_state.py --fix-status`가 생성하는 view다.
 
+현재: **[2026-09-06 02:30 KST — DK-19 100점 트레이딩 데스크 + 국장/미장 완성형 자동매매 캠페인(owner 2026-09-05 13시 위임 · lead 지휘 · 코더 ~20팀 · 커밋 97건[13f01e13 이후]) — 오프라인 완료·실가동 실측 개시]**
+전수 unit+integration **18,470 collected · fail/error 0 · 2분할 게이트 exit 0 ×2**(a–k HEAD 2e91e4b7 / l–z+integration HEAD 625b32f3 — 사이 diff 는 l–z 쪽 테스트 파일 1개뿐).
+**재기동 완료(02:30 KST, owner 승인)**: 대시보드(PID 39704)·분석 워커(55356)·러너(25316, counterfactual·observe heartbeat 3s·`idle_mode all_closed`)·discord 표면(51844 — 공식 런처 start_all 이 함께 기동, 무키). `/api/ops` diagnosis OK·code stale 0·러너 워치독 `skip_no_window`(정답).
+**DK-19 완료 슬라이스(상세 = `flow_V2/PLAN.md` DK-19)**: W1 US 리허설(9/7 Labor Day·cap 아님 = 러너 사망)·W1-fix CLOSE 후보 다음 세션 등록 · W2 감사 + W2-1(구조 트레일 소스·MFE arm)·W2-2(ATR 하한 계획 동결+체결 재판정)·W2-3/4/5(셋업 1축: 지평 파생 107건 SWING→DAY·무효화 셋업 소유 11행 분기표·돌파 base_low 구조 stop 76/264건 해소) · W3 봉 무결성(T5 MinuteSeries·T2/3/6 커널 단일 소유·gap_count 5지점·US envelope v2 실적용 511·T4a 주문 경로 보류·T1 KR 일봉 계보 재계보화 실집행 425/426·KR 휴장 2일 실측) · W4 무료 소스(P0a VIX 기간구조·BEA·ForexFactory·P0b KR 지표 캘린더[KOGL OFF]·P0c US breadth 커널·P1 EDGAR FTS 8-K/SPDR/AAII) · W5 데스크 UI/UX + W10-A/B 소비자 배선 18종 · W6 방향성(조사→quant 적대검수: 롱온리 net 알파 0 → 확률 표시 금지·W6-a 스코어카드 기준선[41.3% = 세션쌍 6개·판정 불가]·W6-b/c 종목 등급 2팔 계약 sdg.r1[17/24 UNDETECTABLE]·W6-e KR breadth 생산자) · W7 CORE US 장부(owner 승인) · W8 PREMARKET 슬롯 개장 파생 · W9 러너 워치독(Windows 0회 실행 근본) · safety-auditor 감사 → A1 큐 lost-update(선재)·A2/A3 deny 정직화·A5 관리 seam·U4 CORE alert 수리 · 텔레그램 다이제스트 재개·gemma4:12b·타 세션 WIP 수용.
+**실가동 실측 대기(정직)**: 월 06:30 KST premarket_early → 09:00 개장 = KR 셋업 1축·구조 stop·무결성 보류의 첫 실물(`band_transitions`·`entry_deny-<date>.jsonl` stage 축·`bar_integrity_verdicts-<date>.jsonl`·`market_context.breadth_internals`) · 화 22:30 KST US 정규장 = CLOSE→REGULAR 등록·ATR 체결 게이트·CORE 레인 첫 리밸런스·US breadth provenance. 표본 의존 판정(스코어카드 12 세션쌍·등급 24관측·breadth 250관측)은 축적 후.
+**owner 결정 항목**(각 "내가 못 하는 이유" = 법적/약관/노출 등급 판단): mods.go.kr KOGL 유형 → `KR_MACRO_CALENDAR_ENABLED` · BEA GDP/PCE 이벤트 게이트 편입 · SPDR/AAII 약관 → `SPDR_SECTOR_HOLDINGS_ENABLED`/`AAII_SENTIMENT_ENABLED` · US 섹터 소속 잣대(NASDAQ vs SPDR 불일치 23.3%) · Yahoo/BEA robots 노출 등급 · CORE 자본 정책 · discord 표면 상시 가동 여부 · 루트 `shared/state/kill_switch.json` 잔재({"active": false}, 테스트/프로브 누출 추정) 삭제.
+
+## 과거 누적 상태
+
 현재: **[2026-09-03 — DK-18 정밀 자동매매 완성 캠페인 1일차(owner /goal 위임 · lead 지휘 · 코더 20여 팀 병렬 · 커밋 46건)]**
 전체 unit+integration **17,315 collected · 17,296 passed · 19 skipped · fail/error 0 · exit 0**(2분할 게이트, HEAD 13f01e13; 이후 S8-e 커밋 921c9039·a76bab59 는 영향 테스트 501건 exit 0).
 **KRX 완전 제거**(owner 결정 — MDC 계정 CD007 잠금·해제 불가): pykrx import 0·실행 토큰 0(tokenize 가드), 라이브 = KIS 1차 ·
@@ -41,8 +50,6 @@ snapshot 다이어트(193MB→22MB 실측·`/api/surface` 5.06→2.3s 첫 파싱
 (9/4~9/5: us_trader_advisor 축약·us_shadow_runner/approval·watchlist·stock_desk `--stop`) 보존 중 — 그 파일이 원인인
 test_process_boundary 1건 red·ruff 7건은 해당 세션 소관. owner 액션 = `data/state/krx_auth_lockout.json` 삭제·`.venv` pykrx
 제거·루트 리플레이 잔재 로그 9개. 상세 = `flow_V2/PLAN.md` **DK-18**.
-
-## 과거 누적 상태
 
 현재: **[2026-08-27 — 중단 WIP 47경로 회수·DK-12~15 통합 + DK-13/14 후속 종결 + US U7
 재감사·안전 잔여 3건 종결. stash·env·실주문 상태는 보존했고 Dashboard·분석 워커만 복구했다.]**
@@ -129,46 +136,6 @@ stalled 섹션 PARTIAL 승격. 포폴 구성 제안도 근거·섹터 캡·보�
 **잔여(정직)**: 스코어카드 표본 n=0(지평 5세션 뒤부터)·실가동 실측 전체(다음 데스크·observe
 기동에서 번들/판단/스탬프/정산/뉴스 실물 확인)·open_gap 모델·macro actual 생산자 계속 부재·
 shadow deny 스탬프 파리티 갭·PARTIAL→전역 배지 미전파(판정 사유 있음). 커밋 = 0d25067b(feat)·234e1cec(docs). **실가동 실측 완료(owner 승인 --ensure 재기동)**: 번들 178심볼·LLM 판단 3건 실발화·관심종목 뉴스 라운드로빈 10/사이클 실증·BLS TZID 0행→71행·소스헬스/신호층 카드 실렌더·콘솔 에러 0·일요일 발행 게이트 NON_TRADING_SESSION 178 정직. 미실측 = shadow 스탬프(러너 별도 승인)·정산 표본(개장 5세션 후). 상세 = PLAN DK-8 실측 절.
-
-현재: **[2026-08-04 — ✅ KP-3 관리 루프 완주 + RETARGET 경로 + ✅ 모델-독립 교차검수(대표님 지시 — codex+grok 양 채널, 자체 5회 포함 총 7검수·S0 0건·세 채널이 서로 다른 결함 적중으로 독립성 실증): 합동 수리 22항목 전원 반영(집행 flock+fill_id·심볼 단위 저널 가드·거버너 전축 UNKNOWN fail-closed·단타 gross 게이트 core 합산[보수화 전용 증명]·1주 트림 overshoot 차단·곡선 로드 항등식·XKRX 캘린더·버킷 실보유 스트립). 전수 13,962 통과·데스크 재시작 스모크 OK. 폐회로 = 편입 클릭→목표 원장→드리프트→제안→봇 ON 장중 core shadow 체결→equity→익일 수렴. ✅ sell-down 기각 종결·운용 철학 재정의(공격적 회전) + **SC 선별력 트랙 진행(owner 우선순위 1)**: SC-0 표면 state 결손 수리(관심종목 19건 화면 복구·producer_roots 각인) · SC-1 데이터 기반 완료(일봉 620일 백필 621파일·KIS 마스터 벌크 밸류 provider — 콜 0·2,716종목·오프셋 항등식 확정·NI절단 정직 결측) · SC-2 횡단면 1층 완료+quant 감사 수리 13항목(F1 CA가드 비대칭[-30% 하한가를 분할 오판·패자 소멸 편향] 교정·B/P≡E/P÷ROE 무정보 각인·판정 계약 사전 등록[primary=+21d NEXT_OPEN rank-IC·월 12관측 t≥2]·추정량 rank-IC/5분위 교체·vintage 관통·forward 증발 차단 — 상위 20 중 19개 의심 태그[연환산 외삽·연결매출]로 정직 가시화) · ✅ SC-3 DART 2층 완료(TTM·지배주주 B/P·GP/A 정본 — 상위 100 중 97 등재·콜 117·아티팩트 실해소[다우데이타 E/P 2.70→0.354·B/P 16.9→2.36]·§KP② 정본 가중 1.00·분석 자동 트리거 10건 관통·L2 정본 1위 일동홀딩스·데스크 재기동 반영 확인) · ✅ SC-4 분석 심화(z분해 1층+2층 병기·동종 시총순위·분기 8기 시계열[basis 수리+분기 YoY 전건 None 근본수리]·섹터/테마 흐름) · ✅ SC-5 선별 화면(classification 부활·스크린→분석→편입 2클릭 동선·forward 진행 표시 — 14,176 통과) · ✅ **SC-0 미제 종결**: 스냅샷 오염 범인 = `test_runner._env_file`의 DATA_OBSERVE_DIR 미격리(pytest 전수가 실 스냅샷 덮어씀 — producer_roots 각인이 특정) → env 격리 수리+conftest tripwire(실 스냅샷 바이트 변경 시 해당 테스트 즉시 실패)+스냅샷 복구(관심종목 19건 정상). **SC 선별력 트랙 완주** + ✅ 일일 스크린 launchd(`core.screen` 평일 16:25 one-shot 스모크 관통) + ✅ **KP-5 회전 루프 완주(2026-08-05)**: 5a exit thesis 의무화(편입 폼 목표가·행동·논지·무효화 필수·저널 사건 동봉·rebuild 보존) · 5b 도달 익절 집행(러너 장중 — 절반/전량·**계획 1회 실행+갱신 재무장**[승자 녹임 자가 적발]·상한가 밴드 미적용 증명·회전율 분자 계상·같은 틱 되사기 차단·crash 센서 관통 15케이스) · 5c 성과 리뷰 카드(편입 근거 대비 현재·z-score 재순위 화살표·기한 경과 경고·수익률 표시=사람용[집행 미소비 판정 등재]) · 5d 시드 충전 조언(목표 부족분 산출 3경로). 14,247 통과·데스크 재기동 반영. 잔여 = KP-5⑥ 적립 가속(측정 후)·2-writer TOCTOU(이연 ② 지속) · ✅ **KP-4 잔여 마감(2026-08-05)**: 미장 레일 신설(단축키 9 — 시황 공유카드·US 색 관례 교정·봇 축은 사유 있는 빈 카드)·관측 이력("왜 못 샀나" 한글 통역)·알림 확장(실발화 5건)·**신선도 4단**(276분 stale이 "live"로 뜨던 거짓 정상 수리 — LIVE/FALLBACK/DEGRADED/STALE)·분석 결손 사유 투영·TR지수 서술 정정(막힌 건 TR_ID 아니라 ISCD)·이벤트 캘린더는 소스 부재 실측→3단계 소요 등재. 14,263 통과·데스크 재기동 반영(STALE 4.7h+알림 5건 실표시) · ✅ **SU-1 미장 종목분석 경로 개방(2026-08-05)**: 유니버스 9,688종목 검색(KR/US 배지)·AAPL 실분석 관통(일봉 750봉 BYMD 페이징·15분봉 KEYB·시총 $4.5T USD 슬롯·기술지표·PIT 미완료봉 실증)·미배선 11축 = SU-2/3/4 소유 사유 정직 표시·계정없는 quote 클라이언트 가드 잠금·KR 무회귀(33건 재파싱 OK)·14,344 통과·데스크 재기동 검색 확인 · 잔여 = SU-2 Finnhub(밸류·뉴스)·SU-3 SEC 정본 재무·SU-4 수급·통화 분기 · ✅ **KN AI 지식·두뇌 트랙 완주(2026-08-05)**: KN-0 리포트 인박스(PDF→종목매칭·목표가·Ollama 요약·실물 스모크 KB증권 삼성전자 92,000원)·KN-1 전략 추출+카탈로그 대조(돌파→SWING_BREAKOUT 지목·야간반전→NOVEL·제안 카드)·KN-2 지식베이스+advisor 주입(권한 불변 AST 잠금)·KN-3 두뇌 시각화(SVG 구조도 실배선만·성장곡선·자료실 재배치)·**KN-4 codex+grok 교차검수(S0 0건=주문권한 돌파 없음·오염방어 S1 4건 근본수리: 유니코드 정규화+한글 패러프레이즈+전경로 대칭·우회 10종 검출 과탐 0)** · ✅ QL 시세 2단 폴(관심 60s+활성조회 7s·실가동 20종목)·QP 편입 프리필(목표가 칩·AI 초안) · 실가동이 결함 다수 자가 적발(중국어 자기지시문 오염·백테스트→테스 오매칭·포지션id 폴 거절) · 14,515 통과·데스크 재기동 반영 · 잔여 = 자료실 US·조언 집계원·틱 예산 · ✅ **SU-2 Finnhub + SU-3 SEC 정본 재무 완주(2026-08-05·병렬)**: AAPL 미장 7탭 국장급 — SEC companyfacts 정본(FY2025 매출 $416.2B·순이익 $112B·EPS $7.46·PER 28.6·분기 8기+연간 3기·현금흐름 누적→3개월 차분·F-Score 7·무키 1콜/종목)·Finnhub 무료(PER/PBR/뉴스 12건/투자의견 집계 — probe로 목표가 403 프리미엄 확정·UNSUPPORTED 정직)·producer 소스 우선순위 통합(SEC 정본>Finnhub 폴백)·durable US_AAPL 재무 11기 실적재. 전수 통과·데스크 재기동. 잔여 = SU-4(PBR 정본화[SEC 자기자본]·통화 게이트 일반화·데스크 USD 분기·수급 FINRA/13F/Form4)·SU-3b(공시·사업) · 다음 = SU-4 또는 owner 우선순위 · **회전 루프 실가동 = 대표님 첫 편입(계획 폼) + 봇 ON** · 🔴 owner: 디스크 정리 시급(테스트 중 0바이트 실도달·현 1.6Gi/89%)·data.go.kr 키 재발급·DART 키 교체 → KP-5 회전 루프 → KP-4 잔여 · 🔴 live 게이트: 현금 예약·kill 연동 · 편입 개시는 데스크 클릭 · 🔴 owner 액션: data.go.kr 키 재발급·DART 키 교체·디스크 정리 — Phase 승격은 계속 승인 대기]**
-
-검증 정정(2026-08-06): **SU-5 데스크 시장 데이터 운영 폐쇄** — 러너·데스크 워커의 pre-refresh를
-`refresh_desk_market_data` 한 진입점으로 통합하고, 신선한 `quote_poll` mark를 surface에 overlay했다.
-KR 시장 투자자 flow·2,470종목/43업종 EOD 수급·종목 공매도, US PRE/CLOSE 자동 스캔, SEC 13F 전체
-인덱스(CUSIP 24,790·holding 2,565,189행·submission 9,716건), KR/US 1·5·15분 exact ChartSeries를
-실제 생산자→API→화면 경로로 확인했다. CLOSE 후보 당일 20:00 즉시만료 결함은 다음 NYSE 거래일
-20:00 만료로 분리하고, 만료된 done marker도 복구 스캔하게 수리했다. 실스캔은 6,164→봉 6,160→
-quality 5,933→liquidity 2,570→typed 1,175→후보 25, yfinance stale 196·누락 4로 WARN이다.
-005930 `analysis_25e8dd9512cb9c102ecfb6be`는 PER 36.1847085541·BPS 74,632.1491·PBR
-3.2023732768·이자보상배율 92.8215166159와 기존 section health를 보존했고, AAPL
-`analysis_704abc009d92c1b1ad7fe15c`는 13F/FINRA 등 실축 LIVE·주문 호출 0이다. 분봉은 005930
-1,550/313/109, AAPL 1,920/385/129이며 exact API 모두 200·revision 일치다. 세션 표시는 현재 phase
-가격 하나와 최근 완료 정규장 종가만 내고 확장장 변화율은 종가 대비다. 2026-08-06 10:25 KST 실측
-AAPL은 DAY $312.61, 정규장 종가 $310.99, +0.5209%였다. 전수 pytest는 **14,677 passed·2 skipped·
-fail/error 0**, Ruff·compile·JS parse·diff green. 테스트가 실제 워커 daemon 네 개를 띄워 surface와 US
-캐시를 오염하던 근본도 daemon starter 격리로 수리해 동일 수집순서와 전수에서 실제 surface 무변경을
-증명했다. 데스크 PID 2998·분석 워커 PID 35738, `/desk`·`/api/ops`·`/api/surface`·`/api/us/scan`·
-`/api/quotes` 200, 자동매매 runner off다.
-
-검증 정정(2026-08-05): **SU-4/SU-4b 코드·실데이터 폐쇄** — KRW/USD 통화 게이트와 SEC PBR,
-FINRA short-interest/RegSHO, raw Form 4 P/S, structured Schedule 13D/G, SEC 실제 자사주·EPS 분모 희석
-proxy, 공식 13F bulk CUSIP 집계를 provider→producer→CLI→화면까지 배선했다. 005930/005380 경제값
-무회귀 gate와 영향 테스트 605건 통과. AAPL `analysis_3f4aaa3ae60061aa4b2c3998` 실산출은 governance/
-short/short_flow/institutional_ownership LIVE, 주문 호출 0이다. 미국 종목별 신용잔고와 KR식 일별
-투자자 순매수는 공개 정본 부재로 UNSUPPORTED가 완료 상태이며, 13F를 flow로 가장하지 않는다.
-**SU-3b도 폐쇄**: 공용 submissions PIT 정본, SEC 공시 20건, 10-K Item 1 원문 발췌 4건, NASDAQ 동일
-산업 USD 시총 `CAP_ONLY` 1/11을 배선했다. 최신 AAPL `analysis_9ac6d105e684864fec35c33d`, 주문 호출 0.
-잔여 심화축은 actual/proxy와 등가가 아닌 filing-native 이사회 승인 이벤트와 CB·워런트·RSU 전량
-잠재희석이며, 확인 없는 값은 산출하지 않는다.
-검증: 14,587 tests collected 중 14,585 passed·2 skipped, ruff/diff/aibrain green. 데스크 PID
-72491→5824 재기동, `/desk`·`/api/ops`·`/api/surface` 200, code stale=false, runner off.
-
-- 제품 전체 순서·승격 조건: `PHASES.md`
-- Phase 1 열린 작업·검증 게이트: `flow_V2/PLAN.md`
-- 상세 근거·작업계약·구현 사실: `flow_V2/<layer>/{plan,README}.md`
-- 미장·토스 조회·외부 표면과 자동매매는 별도 후속 트랙이며 현재 Phase를 앞당기지 않는다.
-- 구현 전용 상세계획은 `docs/superpowers/plans/2026-07-30-stock-desk-complete-workstation.md`지만,
-  상태와 실행 순서의 권위는 계속 `PHASES.md`와 `flow_V2/PLAN.md`다.
 
 ## backlog 요약
 > generated by `scripts/aibrain/validate_state.py --fix-status`
