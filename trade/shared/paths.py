@@ -100,6 +100,7 @@ __all__ = [
     "TOSS_ORDERS_DIRNAME",
     "TOSS_PNL_SAMPLES_DIRNAME",
     "TOSS_REFRESH_REQUESTS_DIRNAME",
+    "US_BREADTH_DAILY_FILENAME",
     "US_MARKET_OHLCV_CACHE_DIRNAME",
     "US_UNIVERSE_MASTER_FILENAME",
     "VERDICT_REPORTS_DIRNAME",
@@ -217,6 +218,7 @@ __all__ = [
     "toss_orders_dir",
     "toss_pnl_samples_dir",
     "toss_refresh_requests_dir",
+    "us_breadth_daily_path",
     "us_cik_map_cache_path",
     "us_core_screen_forward_path",
     "us_index_history_cache_path",
@@ -387,6 +389,7 @@ CORE_SCREEN_DEEP_DIRNAME = "core_screen_deep"    # SC-3 2층 DART 정본 재무 
 US_SEC_FACTS_DIRNAME = "sec_facts"               # US-1 SEC companyfacts 정규화 compact 캐시(심볼당 1파일)
 MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 캐시(RS/factor 백엔드)
 US_MARKET_OHLCV_CACHE_DIRNAME = "us_market_ohlcv_history"  # per-date 전유니버스 US OHLCV 원장(미장)
+US_BREADTH_DAILY_FILENAME = "us_breadth_daily.json"  # 미장 시장 내부지표 일 원장(원장 파생·콜 0)
 KRX_SUPPLY_SHORT_CACHE_DIRNAME = "krx_supply_short"  # per-date·per-symbol KRX 일별 수급 캐시
 # 증권사 리포트 처리 결과(2026-08-05). ``broker_reports/<종목코드|UNMATCHED>/<파일sha256>.json`` —
 # 계약 SSOT = trade/shared/contracts/broker_report.py. 스캔 산출과 같은 관측 계층에 두는 이유:
@@ -1289,6 +1292,18 @@ def us_market_ohlcv_cache_dir(state_dir: str | Path) -> Path:
     ``us_trade/observe/providers/us_ohlcv_history_store.py`` 가 소유한다.
     """
     return Path(state_dir) / US_MARKET_OHLCV_CACHE_DIRNAME
+
+
+def us_breadth_daily_path(state_dir: str | Path) -> Path:
+    """미장 **시장 내부지표 일 원장** 경로(A/D·이평 상회 비율·52주 신고가저가 — 세션당 1행).
+
+    :func:`us_market_ohlcv_cache_dir` 와 같은 규약이다(``state_dir`` 필수 — US 루트 SSOT 는
+    ``us_trade/paths.py``, KR 기본값으로 폴백하면 미장 관측이 국장 트리에 섞인다). 내용은 그
+    OHLCV 원장에서 **계산된 파생 관측물**이라 신규 네트워크 콜이 없고, 세션 키는 한 번 쓰이면
+    덮이지 않는다(불변 — 측정의 전제). 생산·판독 계약은
+    ``us_trade/observe/providers/us_breadth_provider.py`` 가 소유한다.
+    """
+    return Path(state_dir) / US_BREADTH_DAILY_FILENAME
 
 
 def krx_supply_short_cache_dir(state_dir: str | Path | None = None) -> Path:
