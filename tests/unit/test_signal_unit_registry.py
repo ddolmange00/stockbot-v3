@@ -101,8 +101,8 @@ def test_day_level_signals_excluded_invariant():
 def test_expected_family_counts():
     # locks the current curated family sizes. A change here is intentional curation, not silent drift.
     assert len(reg.MOMENTUM_TAGS) == 10       # 8 + 역행 강도 COUNTER_TREND_LEADER/LAGGARD(S9-b)
-    assert len(reg.FLOW_TAGS) == 8
-    assert len(reg.FUNDAMENTAL_TAGS) == 7
+    assert len(reg.FLOW_TAGS) == 14  # S12-c +6
+    assert len(reg.FUNDAMENTAL_TAGS) == 13  # S12-e +6
     assert len(reg.NEWS_TAGS) == 1
     assert len(reg.INTRADAY_MICRO_TAGS) == 7
     assert len(reg.CHART_PATTERN_TAGS) == 16          # the owner's "차트패턴 16종"
@@ -114,7 +114,7 @@ def test_expected_family_counts():
     assert len(reg.MPL_TAGS) == 3               # 급등일-되돌림 눌림 T1/T2/T3
     assert len(reg.THEME_TAGS) == 2             # 뉴스 테마 멤버/대장주(THEME_CLUSTER_MEMBER·THEME_LEADER_CANDIDATE)
     assert len(reg.SCREENER_TAGS) == 15         # 6 + A1~A3·B3 (4) + 배치2 (5: SUPPLY·SQUEEZE·PEAD·52W·SECTOR_ROT)
-    assert len(reg.PER_STOCK_TAGS) == 89        # 87 + 역행 강도 2(S9-b)
+    assert len(reg.PER_STOCK_TAGS) == 101       # 87 + 역행 강도 2(S9-b) + 수급/공매도 6(S12-c) + 거버넌스 6(S12-e)
 
 
 # ── drift guard for the detector tags (no adapter constant → verified against parsed source) ──────────

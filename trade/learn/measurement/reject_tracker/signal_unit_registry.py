@@ -46,11 +46,18 @@ from trade.strategy.signals.enrich.flow import (
     TAG_FOREIGN_MEMBER_ACCUM,
     TAG_FOREIGN_MEMBER_DISTRIB,
     TAG_SHORT_COVER,
+    TAG_SHORT_SALE_RATIO_HIGH,
+    TAG_SHORT_SALE_RATIO_LOW,
     TAG_SHORT_SURGE,
     TAG_SUPPLY_ACCEL,
+    TAG_SUPPLY_FOREIGN_ONLY_STREAK,
+    TAG_SUPPLY_INST_ONLY_STREAK,
     TAG_SUPPLY_STREAK,
+    TAG_SUPPLY_STRENGTH_BOTTOM,
+    TAG_SUPPLY_STRENGTH_TOP,
 )
 from trade.strategy.signals.enrich.fundamentals import (
+    GOVERNANCE_TAGS,
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
     TAG_DISCLOSURE_WARN_RISK,
@@ -114,11 +121,28 @@ FLOW_TAGS: tuple[str, ...] = (
     TAG_FOREIGN_BROKER_NET_BUY, TAG_FOREIGN_MEMBER_ACCUM, TAG_FOREIGN_MEMBER_DISTRIB,
     TAG_SUPPLY_STREAK, TAG_SUPPLY_ACCEL,
     TAG_SHORT_COVER, TAG_SHORT_SURGE, TAG_CREDIT_BALANCE_DROP,
+    # ── DK-18 S12-c: 이진 임계가 버리던 수급 상태를 회수한 6 태그(전부 가중 0) ──────────
+    # 등록 계약은 위 flow 태그와 동일: ①PER_STOCK ②import 가능 상수(drift-guard 는 import 로)
+    # ③등록의 효과는 tag_edge_report forward edge 측정 대상이 되는 것뿐(랭킹·진입·사이징 무접촉 —
+    # test_flow_strength_tags 뮤테이션 락). 방향은 등록하지 않는다 — 측정된 treat-vs-control 에서 읽는다.
+    # 단측 streak: 동반 게이트는 9/4 실측 156 중 2건(1.3%)만 통과, 단측은 16·17건. COMBINED/FOREIGN_ONLY/
+    # INST_ONLY 는 상호배타 3분할(combined == min(f, i))이라 2x2 대비가 깨끗하다.
+    TAG_SUPPLY_FOREIGN_ONLY_STREAK, TAG_SUPPLY_INST_ONLY_STREAK,
+    # 연속 강도: 최근 5일 (외인+기관) 순매수 ÷ 평소 흐름 크기의 횡단면 percentile 상/하위 20%(참조 = 직전
+    # 세션 코호트). streak 축과 별 축이라 한 후보에 함께 붙을 수 있다(포함관계 아님).
+    TAG_SUPPLY_STRENGTH_TOP, TAG_SUPPLY_STRENGTH_BOTTOM,
+    # 공매도 거래 비중(체결량/거래량) 횡단면 percentile. ⚠️ 위 SHORT_COVER/SHORT_SURGE(공매도 잔고, 소스 부재라
+    # 상시 absent)와 다른 지표다 — 대체재가 아니며 측정 해석 시 두 축을 합산하지 말 것.
+    TAG_SHORT_SALE_RATIO_HIGH, TAG_SHORT_SALE_RATIO_LOW,
 )
 FUNDAMENTAL_TAGS: tuple[str, ...] = (
     TAG_FUND_QUALITY_STRONG, TAG_FUND_QUALITY_WEAK,
     TAG_SUE_PREMIUM, TAG_SUE_DRIFT,
     TAG_DISCLOSURE_BLOCK_RISK, TAG_DISCLOSURE_WARN_RISK, TAG_DISCLOSURE_CLEAR,
+    # DK-18 S12-e: DART 거버넌스 6종(자사주 처분·유증·CB·BW·5% 변동·임원 소유변동 — typed endpoint 1:1, 가중 0).
+    # PER_STOCK 충족(같은 날 종목마다 값이 다르다). 방향은 등록하지 않는다 — 측정에서 읽는다. 희석·처분 축은
+    # 하루 1~2건이라 당분간 all_days_zero_treatment 로 뜬다(그 자체가 정직한 표시).
+    *GOVERNANCE_TAGS,
 )
 NEWS_TAGS: tuple[str, ...] = (TAG_NEWS_VELOCITY,)
 # microstructure tags: present in INTRADAY scans, mostly ABSENT from look-ahead-safe premarket candidate
