@@ -29,6 +29,7 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.paths import band_transition_log_path
+from trade.shared.quant.setup_geometry import plan_coordinate_fingerprint
 from trade.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 9, 3, 4, 0, 0, tzinfo=UTC)
@@ -64,6 +65,10 @@ _EXPECTED_KEYS = {
     "entry_strategy",
     "origin",
     "coord_source",
+    # W2-6(2026-09-06) 좌표 지문 축 — 적재 시점 계획 좌표 vs 이 전이가 본 좌표, 그리고 판정.
+    "plan_fingerprint",
+    "coord_fingerprint",
+    "coord_drifted",
 }
 
 
@@ -134,6 +139,13 @@ def test_record_contract_carries_reason_mark_coords_and_cooldown(tmp_path: Path)
     assert (d["target"], d["zone_lo"], d["zone_hi"]) == (120.0, 94.0, 101.0)
     assert d["symbol"] == "005930" and d["playbook"] == "INTRADAY_PULLBACK_RETEST"
     assert d["style"] == "DAY" and d["archetype"] == Archetype.PULLBACK.value
+    # W2-6: 이 전이가 본 좌표의 지문은 항상 실린다. 계획 지문이 없는(구) 레코드는 갈림 판정이
+    # 불가하므로 ``None`` — "안 갈렸다(False)"로 낙하시키면 원장이 거짓 정상을 보고한다.
+    assert d["coord_fingerprint"] == plan_coordinate_fingerprint(
+        setup=d["playbook"], entry1=d["entry1"], entry2=d["entry2"],
+        stop=d["stop"], target=d["target"], invalidation=d["invalidation_tokens"],
+    )
+    assert (d["plan_fingerprint"], d["coord_drifted"]) == ("", None)
     assert d["trading_date"] == "2026-09-03"
     assert d["scenario_id"] and d["at_utc"] == _NOW.isoformat()
     assert d["scan_strategy"] == "RVOL_SPIKE" and d["entry_strategy"] == "PULLBACK"

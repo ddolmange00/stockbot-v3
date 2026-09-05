@@ -30,6 +30,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from trade.shared.quant.setup_geometry import apply_stop_atr_floor
 from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -305,9 +306,14 @@ class RiskSizer:
             # 과도하게 타이트(whipsaw) → 최소거리 보장(구조 경로에만·tier 는 불요). W2-S5: 하한을 style
             # 로 분기 — 단타(eod_flatten) 0.5ATR / 스윙 1.0ATR(타이트 단타 빈도억제 완화·SWING whipsaw 방어).
             min_stop_atr = self._p.stop_min_atr_day if eod_flatten else self._p.stop_min_atr
-            min_floor_stop = entry_price - min_stop_atr * atr
-            if stop_loss > min_floor_stop:
-                stop_loss = min_floor_stop
+            # W2-7(2026-09-06): 하한 규칙은 공용 커널이 소유한다(setup_geometry.apply_stop_atr_floor —
+            # 스캐너 표시 stop[trade_plan._finish_plan]·US 계획과 **한 구현**). 연산 순서까지 동일해
+            # 값은 byte-identical 이며, 세 곳이 따로 진화하던 창(표시-실행 파리티 붕괴)이 닫힌다.
+            floored = apply_stop_atr_floor(
+                entry=entry_price, stop=stop_loss, atr=atr, min_stop_atr=min_stop_atr,
+            )
+            if floored.widened:
+                stop_loss = floored.stop
                 stop_basis = "structure+floor"
         # 지지 zone stop floor(L2): support_floor(zone_lo)이 유효하면 stop을 zone 하단 - 버퍼까지
         # 내릴 수 있다(LOWERING-ONLY: ATR stop보다 깊을 때만 채택, 절대 위로 안 올림 = 진입 시점 초기

@@ -1,7 +1,9 @@
 """P-RS-3 pre-entry: 시나리오 큐 좌표 재작성 / 패턴 붕괴 ABORT (재진입 0 · pure).
 
 포지션 없는 pre-position 레코드만 대상. stop **상향만** · target **상향만** · entry1 불변(추격 금지).
-발주 0.
+발주 0. 재작성 좌표는 **항상 KRX 호가 격자 위**다(W2-6 — ``_snap``): 이 경로의 입력은 틱마다 움직이는
+당일 구조 스칼라(VWAP 등)라, 정렬이 없으면 시나리오 좌표가 시장에 존재하지 않는 가격으로 흘러가
+"같은 후보·같은 완료봉이면 같은 좌표"가 구조적으로 성립하지 않는다.
 
 현재 설계 계약 = ``flow_V2/manage/plan.md``의 Rescenario 절.
 """
@@ -13,6 +15,7 @@ from enum import StrEnum
 
 from trade.entry.band_advance import evaluate_setup_phase_guard
 from trade.manage.pattern_reeval import PatternReevalSnapshot
+from trade.shared.utils.kr_tick import round_to_kr_tick
 
 __all__ = [
     "PreEntryAction",
@@ -42,6 +45,27 @@ def _pos(v: float | None) -> float | None:
     if math.isfinite(v) and v > 0:
         return float(v)
     return None
+
+
+def _snap(v: float) -> float | None:
+    """재작성 좌표를 KRX 호가 격자에 내림 정렬(W2-6 좌표 안정 · honest-None).
+
+    **왜 필요한가**: 이 경로의 support/target 후보는 당일 구조 스칼라이고 그중 VWAP 은 틱마다
+    움직이는 **격자 밖** 값이다. 정렬 없이 그대로 각인하면 시나리오 stop 이 시장에 존재하지 않는
+    가격이 되고(9/4 실측: 479 시나리오 중 **218건(45.5%)** 의 stop 이 격자 밖 · 전이 원장 1,168행 중
+    450행), raise-only 병합(``_merged_raise_stop``) 때문에 그 좌표는 재스캔으로도 되돌아오지
+    않는다 — "같은 후보·같은 완료봉이면 같은 좌표"가 구조적으로 성립 불가해진다.
+
+    내림(``down``)인 이유 = 계획 좌표 생산자 전원이 쓰는 규약 그대로다(``trade_plan._finish_plan``
+    의 stop·target 정렬). stop 은 내림이 곧 보수(더 넓은 손절), target 은 내림이 곧 보수(더 가까운
+    목표)라 정렬 방향이 안전 쪽으로 일치한다. 정렬 결과가 1틱 미만 변경을 no-op 으로 만드는 것은
+    부작용이 아니라 목적이다 — 9/4 stop 변경 251건 중 **133건(53.0%)이 1틱 미만**이었다.
+
+    격자 정렬 불가(비양수·비유한)는 ``round_to_kr_tick`` 계약상 ValueError 라 호출 전에 ``_pos``
+    로 걸러 들어온다. 방어적으로 한 번 더 확인한다(조용한 0 금지)."""
+    if not (math.isfinite(v) and v > 0.0):
+        return None
+    return float(round_to_kr_tick(v, "down"))
 
 
 def decide_preentry_rescenario(
@@ -98,16 +122,24 @@ def decide_preentry_rescenario(
             reason="pattern_or_structure_failed",
         )
 
+    # W2-6: 채택 판정은 **raw 후보**로 먼저 한다(격자 정렬이 새 케이스를 들이지 못하게 —
+    # 정렬은 후보를 기각하거나 아래로 내릴 수만 있다). 통과한 후보만 격자에 정렬하고 재검한다.
     new_stop = stop
     support = _pos(snapshot.primary_support)
     if support is not None and stop < support < entry1 - 1e-9:
-        new_stop = support
+        snapped = _snap(support)
+        if snapped is not None and stop < snapped < entry1:
+            new_stop = snapped
 
     new_tgt = target
     pt = _pos(snapshot.primary_target)
     old_t = _pos(target)
     if pt is not None and pt > entry1 and (old_t is None or pt > old_t + 1e-9):
-        new_tgt = pt
+        snapped_t = _snap(pt)
+        if snapped_t is not None and snapped_t > entry1 and (
+            old_t is None or snapped_t > old_t + 1e-9
+        ):
+            new_tgt = snapped_t
 
     stop_up = new_stop > stop + 1e-9
     tgt_up = (

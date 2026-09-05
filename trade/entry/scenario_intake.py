@@ -19,6 +19,7 @@ archetype 매핑은 watcher 와 **단일 SSOT**(``derive_watcher_spec`` — stra
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
@@ -47,6 +48,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.scenario_match import ScenarioHypothesis, ScenarioMatchStatus
 from trade.shared.paths import DATA_OBSERVE_DIR, candidates_dir, intake_summary_path
+from trade.shared.quant.setup_geometry import plan_coordinate_fingerprint
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.logging import get_logger
@@ -136,8 +138,10 @@ def _resolve_entry2(
     (구조적 ``ladder_leg2``)와 ``range_frac`` 두 소스만 공급(atr_floor/retrace_band 부재) — 따라서
     실효 precedence 는 **구조-in-range > range_frac-in-range** 로 종전과 byte-identical:
 
-    ① 구조적 ``ladder_leg2`` 가 (stop, entry1) 안 → 그대로 채택(source=``structure``; 돌파 등 종전 정상
-       경로 byte-identical).
+    ① 구조적 ``ladder_leg2`` 를 호가 격자에 내림 정렬한 값이 (stop, entry1) 안 → 채택(source=
+       ``structure``). **W2-6(2026-09-06)**: 정렬이 여기 붙기 전에는 raw 구조 레벨이 그대로 좌표가 돼
+       시나리오 ``entry2`` 가 시장에 없는 가격이었다(9/4 큐 적재 286건 중 8건). 이미 격자 위인 값은
+       무변경 = 종전 byte-identical.
     ② 밖(너무 깊어 stop 아래 / 얕아 entry1 위)이거나 부재 → range 를 ``range_frac`` 으로 동적 분할해
        상단↔손절 **사이**에 배치(source=``range_frac``). 눌림/리버설처럼 구조 2차가 손절 아래로 밀려
        종전 드롭되던 셋업도 유효 구간 내 2차를 갖는다(대표님 2026-07-15: 1차=상단·손절=전략 무효화·
@@ -149,8 +153,23 @@ def _resolve_entry2(
         return None
     frac = range_frac if 0.0 < range_frac < 1.0 else _LEG2_RANGE_FRAC
     range_frac_px = float(round_to_kr_tick(entry1 - frac * span, "down"))
+    # W2-6(2026-09-06) **격자 정렬 소유권**: 구조 후보(``ladder_leg2``)도 range_frac 형제와 같은
+    # 규약으로 KRX 호가 격자에 내림 정렬한다. ``place_dynamic_ladder`` 는 "조립 함수가 정렬한다"는
+    # 계약으로 raw 를 내는데(docstring), 스캔 경로는 조립 함수를 거치지 않고 후보 파일에 그대로
+    # 각인한다 — 그 공백 때문에 시나리오 ``entry2`` 가 시장에 없는 가격이 됐다(9/4 실측: 큐 적재
+    # 286건 중 **8건**). 정렬은 여기 한 곳에서만 한다(``resolve_leg2`` 를 건드리면 place 경로의
+    # ``has_minimum_leg_gap`` 판정 입력이 바뀌어 사다리 성립 여부가 달라진다 = 기하 변경).
+    # 내림이라 후보는 아래로만 움직이고, range 이탈은 아래 ``lower``/``upper`` 가 그대로 기각한다.
+    structure_px = (
+        float(round_to_kr_tick(float(ladder_leg2), "down"))
+        if isinstance(ladder_leg2, (int, float))
+        and not isinstance(ladder_leg2, bool)
+        and math.isfinite(float(ladder_leg2))
+        and float(ladder_leg2) > 0.0
+        else ladder_leg2
+    )
     return resolve_leg2(
-        structure=ladder_leg2,
+        structure=structure_px,
         range_frac_px=range_frac_px,
         lower=stop,
         upper=entry1,
@@ -292,6 +311,17 @@ def _convert(
             # 오늘 적재해도 그 셋업의 현재 조건으로 재키잉되기 때문이다(stale 토큰이 flat support 를
             # 다시 보게 되는 회귀 차단).
             invalidation=SETUP_INVALIDATION.get(primary, ()),
+            # W2-6(2026-09-06) 좌표 지문 각인 — 이 좌표 1벌의 동일성 해시. 같은 후보·같은 완료봉이면
+            # 재스캔·재기동·재키잉 후에도 같은 값이다(회귀 락 = tests/unit/test_w2_plan_stability.py).
+            # 좌표를 바꾸는 경로는 이 값을 갱신하지 않으므로 갈림이 레코드에 남는다.
+            plan_fingerprint=plan_coordinate_fingerprint(
+                setup=primary,
+                entry1=e1,
+                entry2=e2,
+                stop=float(stop),
+                target=None if target is None else float(target),
+                invalidation=SETUP_INVALIDATION.get(primary, ()),
+            ),
         )
     except ScenarioRecordError as exc:
         # degenerate geometry(stop>=entry1 등) — 스캔 abort 금지, 그 후보만 skip.
@@ -399,6 +429,15 @@ def _record_from_hypothesis(
                 if item.scenario_match_set is not None else None
             ),
             expires_at=hypothesis.valid_until,
+            # W2-6: match-set 경로도 같은 축·같은 SSOT 로 각인(경로별 지문 이원화 0).
+            plan_fingerprint=plan_coordinate_fingerprint(
+                setup=hypothesis.playbook,
+                entry1=entry1,
+                entry2=entry2,
+                stop=float(hypothesis.stop),
+                target=None if hypothesis.target is None else float(hypothesis.target),
+                invalidation=tuple(ref.predicate_id for ref in hypothesis.invalidation),
+            ),
         )
     except ScenarioRecordError:
         return None, SKIP_DEGENERATE_GEOMETRY, None

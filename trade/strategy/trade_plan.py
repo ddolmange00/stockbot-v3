@@ -24,6 +24,7 @@ from trade.levels.level_map import (
     zone_entry_price,
 )
 from trade.shared.contracts.candidate_schema import PLAYBOOKS, KeyLevels
+from trade.shared.quant.setup_geometry import apply_stop_atr_floor
 from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.strategy.scenario_template import (
@@ -501,9 +502,12 @@ def _finish_plan(
         # KR_{PREMARKET,INTRADAY}_2026-09-04.json`` · 대체구조 선언 셋업 264건): **76건(28.8%)이 이
         # 형상**이었고 그 계획 스톱 거리는 0.32~0.99 ATR(p10 0.40)로 하한 미만이었다. 하한은 **넓히기만**
         # 하므로 정상 입력(floor <= entry)의 값은 byte-identical 이다.
-        min_floor_stop = entry - min_stop_atr * daily_atr
-        if raw_stop > min_floor_stop:
-            raw_stop = min_floor_stop
+        # W2-7(2026-09-06): 하한 규칙 자체는 시장·셋업 무관이라 공용 커널이 소유한다
+        # (``trade.shared.quant.setup_geometry.apply_stop_atr_floor`` — US ``build_us_scenario``·
+        # 사이저와 **한 구현**). 연산 순서까지 동일해 값은 byte-identical 이다.
+        raw_stop = apply_stop_atr_floor(
+            entry=entry, stop=raw_stop, atr=daily_atr, min_stop_atr=min_stop_atr,
+        ).stop
         # 저가주+큰 ATR 이면 후보가 <=0 — round_to_kr_tick 는 양수만 받으므로 사전 가드(honest None,
         # 한 후보의 degenerate 가 파일 전체 write 를 죽이지 않게 — S01 Q0 에서 노출된 잠재 결함).
         if raw_stop > 0.0:
@@ -1014,8 +1018,12 @@ def place_dynamic_ladder(
     전무) → None. 순서(leg1 > leg2 > invalidation) 불성립 → None(사다리 불성립·불변식은 build_tranche_plan
     이 최종 게이트). ``min_gap_atr``(owner 2026-07-21 설계⑤) 미달(leg1-leg2 < min_gap_atr x ATR)도 None
     — 간격이 이 정도로 좁으면 2차는 1차의 복제일 뿐이라 사다리를 불성립시켜 호출부가 단일 진입(전체
-    리스크 예산)으로 폴백하게 한다. tick 정렬은 하지 않는다 — 조립 함수(build_ladder_plan 계열)가
-    round_to_kr_tick(down) 으로 정렬하므로 여기서 이중 정렬 안 함(정렬 소유권 단일화).
+    리스크 예산)으로 폴백하게 한다. tick 정렬은 하지 않는다 — 정렬은 **좌표를 확정하는 호출부**가
+    소유한다(``build_ladder_plan`` 계열 · 시나리오 좌표 = ``scenario_intake._resolve_entry2`` ·
+    match-set = ``scenario_matcher._legs``). ⚠️ 여기서 정렬하면 위 ``has_minimum_leg_gap`` 판정 입력이
+    바뀌어 사다리 성립 여부가 달라진다(= 기하 변경)이라 정렬을 이 층으로 올리지 않는다. W2-6
+    (2026-09-06): 스캔 경로는 조립 함수를 거치지 않고 이 raw 좌표를 후보 파일에 그대로 각인하므로
+    (``candidate_writer``), 그 좌표를 **시나리오 좌표로 확정하는** intake 가 정렬 소유자다.
 
     rvol 은 시그니처에서 제외한다(2026-07-07 결정): 이번 순수 기하 슬라이스에서 rvol→leg 좌표 조정의
     이론적 근거(어떤 rvol 이면 leg 를 얼마나)가 조사에서 확정되지 않았다 — dead 파라미터를 남기지 않는다

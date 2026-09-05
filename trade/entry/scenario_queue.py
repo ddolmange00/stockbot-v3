@@ -88,6 +88,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.scenario_match import ScenarioLeg
 from trade.shared.paths import scenario_queue_path
+from trade.shared.quant.setup_geometry import plan_coordinate_fingerprint
 from trade.shared.utils.atomic_json import TransientAccessError, read_json, write_json
 from trade.shared.utils.file_lock import try_lock_exclusive, unlock
 from trade.shared.utils.logging import get_logger
@@ -347,6 +348,32 @@ class ScenarioRecord:
     # (:func:`trade.entry.band_advance.evaluate_setup_phase_guard`). None = 아직 경유 없음.
     # 구 레코드(필드 부재)는 상태 폴백(POST_TOUCH_STATES)이 보수적으로 경유로 판정한다.
     first_touch_at: str | None = None
+    # W2-6(2026-09-06) **좌표 지문**: 이 레코드가 적재될 때의 계획 좌표(setup·entry1·entry2·stop·
+    # target·무효화 토큰) 동일성 해시. 같은 후보·같은 완료봉이면 재스캔·재기동·재키잉을 거쳐도
+    # 같은 값이어야 한다. 좌표를 **바꾸는** 경로(rewrite_preentry·enqueue raise-only 병합)는 이 값을
+    # 다시 계산하지 않는다 — 그래야 :attr:`plan_coords_drifted` 가 "계획과 현재 좌표가 갈렸다"를
+    # 원장에 남긴다(갈림을 지우는 게 아니라 보이게 하는 것이 목적). 구 레코드(필드 부재) = ""
+    # (미상 — 갈림 판정 불가이지 "안 갈렸다"가 아니다).
+    plan_fingerprint: str = ""
+
+    @property
+    def current_plan_fingerprint(self) -> str:
+        """**현재** 좌표의 지문(``plan_fingerprint`` 와 같은 SSOT·같은 축)."""
+        return plan_coordinate_fingerprint(
+            setup=self.playbook,
+            entry1=self.entry1,
+            entry2=self.entry2,
+            stop=self.stop,
+            target=self.target,
+            invalidation=self.invalidation,
+        )
+
+    @property
+    def plan_coords_drifted(self) -> bool | None:
+        """현재 좌표가 각인된 계획 좌표와 갈렸는가. ``None`` = 판정 불가(구 레코드·지문 부재)."""
+        if not self.plan_fingerprint:
+            return None
+        return self.plan_fingerprint != self.current_plan_fingerprint
 
     def __post_init__(self) -> None:
         if not self.symbol.strip():
@@ -511,6 +538,7 @@ class ScenarioRecord:
             "fired_legs": list(self.fired_legs),
             "abort_reason": self.abort_reason,
             "first_touch_at": self.first_touch_at,
+            "plan_fingerprint": self.plan_fingerprint,
         }
 
     @classmethod
@@ -557,6 +585,8 @@ class ScenarioRecord:
                 abort_reason=_opt_str(d.get("abort_reason")),
                 # DK-18 S3 하위호환: 필드 없는 구 레코드 → None(상태 폴백이 보수 판정).
                 first_touch_at=_opt_str(d.get("first_touch_at")),
+                # W2-6 하위호환: 지문 없는 구 레코드 → ""(갈림 판정 불가 — 재기동 왕복은 무손실).
+                plan_fingerprint=str(d.get("plan_fingerprint", "") or ""),
             )
         except (KeyError, TypeError, ValueError) as exc:
             # ScenarioRecordError 는 ValueError 서브클래스 → 여기서 잡혀 corrupt 로 재라벨(격리는 상위에서).
@@ -705,6 +735,13 @@ class BandTransitionRecord:
     entry_strategy: str | None               # 2단 라벨 ②
     origin: str                              # scan | watchlist
     coord_source: str                        # scan | intraday_rescue
+    # W2-6(2026-09-06) 좌표 지문 2벌. ``plan_fingerprint`` = 적재 시점 계획 좌표(구 레코드 = "")
+    # · ``coord_fingerprint`` = 이 전이가 실제로 보고 판정한 좌표. 둘이 다르면 그 사이에 좌표가
+    # 재유도됐다는 뜻이고, 원장만 읽어도 "언제 어떤 사유의 전이에서 갈렸나"가 분해된다
+    # (``coord_drifted`` = 판정 결과 · None = 지문 없는 구 레코드라 판정 불가).
+    plan_fingerprint: str = ""
+    coord_fingerprint: str = ""
+    coord_drifted: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -738,6 +775,9 @@ class BandTransitionRecord:
             "entry_strategy": self.entry_strategy,
             "origin": self.origin,
             "coord_source": self.coord_source,
+            "plan_fingerprint": self.plan_fingerprint,
+            "coord_fingerprint": self.coord_fingerprint,
+            "coord_drifted": self.coord_drifted,
         }
 
 
@@ -2076,6 +2116,11 @@ class ScenarioQueueStore:
                     "prev_stop": rec.stop,
                     "target": new_tgt,
                     "prev_target": rec.target,
+                    # W2-6: 이 재작성이 계획 좌표를 떠났는지(원장 자기설명). 지문은 갱신하지
+                    # 않는다 — 갱신하면 갈림이 그 자리에서 지워진다.
+                    "plan_fingerprint": rec.plan_fingerprint,
+                    "coord_fingerprint": updated.current_plan_fingerprint,
+                    "coord_drifted": updated.plan_coords_drifted,
                 },
             )
             return updated
@@ -2587,6 +2632,9 @@ def _build_band_transition_record(
         entry_strategy=rec.entry_strategy,
         origin=rec.origin,
         coord_source=rec.coord_source,
+        plan_fingerprint=rec.plan_fingerprint,
+        coord_fingerprint=rec.current_plan_fingerprint,
+        coord_drifted=rec.plan_coords_drifted,
     )
 
 

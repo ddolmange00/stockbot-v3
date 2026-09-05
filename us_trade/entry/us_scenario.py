@@ -28,6 +28,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from trade.shared.contracts.candidate_schema import CandidateItem
+from trade.shared.quant.setup_geometry import apply_stop_atr_floor
 from trade.shared.quant.tranche_plan import (
     SizingBinding,
     TranchePlan,
@@ -370,14 +371,16 @@ def build_us_scenario(
         and not seed.stop_is_thesis_invalidation  # 갭 시드는 ATR 축을 아예 쓰지 않는다(위 주석)
         else 0.0
     )
-    floor_distance = stop_atr_floor * atr_at_entry if atr_at_entry is not None else 0.0
-
-    stop_widened = False
-    if floor_distance > 0.0:
-        atr_floor_stop = raw_leg1 - floor_distance
-        if atr_floor_stop < raw_stop:
-            raw_stop = atr_floor_stop
-            stop_widened = True
+    # W2-7(2026-09-06): 하한 규칙 자체는 시장 무관이라 공용 커널이 소유한다
+    # (``trade.shared.quant.setup_geometry`` — KR ``trade_plan._finish_plan``·사이저와 **한 구현**).
+    # 연산 순서까지 같아 좌표는 byte-identical 이다. rung 판정(``leg2 - stop < floor_distance``)도
+    # 같은 거리 값을 재사용한다(두 번 곱하면 두 값이 갈릴 수 있다).
+    floored = apply_stop_atr_floor(
+        entry=raw_leg1, stop=raw_stop, atr=atr_at_entry, min_stop_atr=stop_atr_floor,
+    )
+    floor_distance = floored.floor_distance
+    raw_stop = floored.stop
+    stop_widened = floored.widened
     if not (raw_leg1 > raw_stop > 0):
         # 하한 적용이 스톱을 0 이하로 밀면(초저가 x 고 ATR) 계획이 성립하지 않는다 — 구조 스톱을
         # 되살리는 조용한 폴백 대신 사유를 남긴다.
