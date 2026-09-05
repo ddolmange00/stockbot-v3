@@ -248,18 +248,40 @@ def _sessions_held_factory(calendar: UsTradingCalendar):
     return _held
 
 
+def _sleeve_reason(candidate_types: Sequence[str]) -> str:
+    """후보의 sleeve 를 관심종목 등록 사유로 옮긴다(스캔이 이미 매긴 지평을 그대로 쓴다).
+
+    ``us_scan._select_strategy_top_k`` 가 swing/event/intraday 세 코호트를 **독립 점수**로 뽑아
+    ``candidate_types`` 에 스탬프해 둔다. 여기서 지평을 새로 판정하지 않고 그 스탬프를 읽기만 한다.
+    """
+    types = set(candidate_types or ())
+    sleeves = [
+        name
+        for name, tags in (
+            ("swing", {"SWING_TREND", "SWING_BREAKOUT"}),
+            ("event", {"EVENT_DRIVEN"}),
+            ("intraday", {"GAP_FOLLOW", "INTRADAY_MOMENTUM"}),
+        )
+        if tags & types
+    ]
+    return "us_scan:" + (",".join(sleeves) if sleeves else "ranked")
+
+
 def _curate_scenario_watchlist(
     book: UsShadowBook,
     *,
     expired_unfilled: list[UsPendingLeg],
     invalidated_symbols: set[str],
     trading_date: str,
+    scan_candidates: Sequence[object] = (),
 ) -> dict[str, int]:
-    """시나리오 결과를 US 관심종목 수명주기에 반영한다(주문 경로 영향 0).
+    """스캔 후보와 시나리오 결과를 US 관심종목 수명주기에 반영한다(주문 경로 영향 0).
 
-    * 스캔 후보라는 이유만으로는 등록하지 않는다.
-    * 실제 시나리오가 등록됐지만 한 leg도 체결되지 않은 채 D-day가 끝난 종목만 좋은 자리 대기로
-      승격한다.
+    * **오늘 스캔 후보 전건을 등록한다**(owner 2026-09-04: "후보는 스캔 결과로 나온 전부").
+      사유에는 스캔이 매긴 sleeve(swing/event/intraday)를 실어 지평을 구분한다.
+      이 경로는 한때 전량 편입이었다가 빠졌는데, 그 결과 미장 관심종목이 26건에 머물러(국장 472건)
+      "지켜보다 좋은 자리에서 진입"할 후보 자체가 없었다. owner 지시로 되돌린다.
+    * 시나리오가 등록됐지만 한 leg도 체결되지 않은 채 D-day가 끝난 종목은 좋은 자리 대기로 승격한다.
     * 다음 시나리오가 살아 있으면 자격 확인일을 갱신하고, 구조 손절 관통으로 무효화되면 자동
       전술 감시만 제거한다. 수동/코어 분류는 보존한다.
     """
@@ -270,6 +292,27 @@ def _curate_scenario_watchlist(
         with CURATION_WRITE_LOCK:
             records = store.load()
             initial_records = records
+
+            # 1) 스캔 후보 전건 등록. 이미 active 면 add_registration 이 last_seen 을 갱신해
+            #    자격 재확인 touch 가 된다(국장 scan_orchestrator 와 같은 규율).
+            for candidate in scan_candidates:
+                symbol = getattr(candidate, "symbol", None)
+                if not symbol:
+                    continue
+                before = records.get(symbol)
+                records = add_registration(
+                    records,
+                    symbol,
+                    "auto",
+                    _sleeve_reason(getattr(candidate, "candidate_types", ())),
+                    on_date=trading_date,
+                    capture_price=getattr(candidate, "capture_price", None),
+                    scan_strategy=getattr(candidate, "scan_strategy", None),
+                    action_state=WATCHLIST_ACTION_SETUP_WAIT,
+                )
+                if before is None or not before.active:
+                    promoted += 1
+
             first_leg_by_symbol: dict[str, UsPendingLeg] = {}
             for leg in expired_unfilled:
                 current = first_leg_by_symbol.get(leg.symbol)
@@ -292,8 +335,8 @@ def _curate_scenario_watchlist(
                 if before is None or not before.active:
                     promoted += 1
 
-            # 이미 선별된 전술 감시만 새 유효 시나리오로 touch한다. 신규 스캔 후보를 이 경로에서
-            # 등록하면 다시 전량 편입으로 회귀하므로 records에 없는 심볼은 건너뛴다.
+            # 이미 선별된 전술 감시만 새 유효 시나리오로 touch한다(records 에 없는 심볼은 건너뛴다).
+            # 스캔 후보 편입은 위 1)이 담당하므로 이 경로는 touch 전용으로 남는다.
             active_scenario_symbols = {
                 leg.symbol for leg in book.pending if leg.symbol not in book.positions
             }
@@ -672,16 +715,21 @@ def run_tick(
         settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR) or DATA_OBSERVE_DIR
     )
     latest = _latest_candidate_file(observe_root / "candidates")
-    # plan_gates None(env 오설정)은 위 hold 로 이미 new_entries_allowed=False 지만, 등록 블록이
-    # 게이트를 직접 쓰므로 조건에 명시해 둔다(암묵 의존 금지).
-    if latest is not None and new_entries_allowed and plan_gates is not None:
+    # 후보 파싱을 진입 게이트 **밖으로** 뺀다. 관심종목 등록은 진입이 막힌 날에도 이뤄져야
+    # "지켜보다 나중에 좋은 자리에서 진입"이 가능하다(등록 자체는 주문 경로 영향 0). 진입 게이트는
+    # 아래 시나리오 등록 블록에만 건다.
+    cf = None
+    if latest is not None:
         try:
             doc = read_json_or_none(latest)
             cf = parse_candidate_file(doc) if isinstance(doc, dict) else None
         except (OSError, ValueError) as exc:
             logger.warning("us_shadow: 후보 파일 파싱 실패 — 등록 skip: %s", exc)
             cf = None
-        if cf is not None and cf.trading_date == trading_date:
+    # plan_gates None(env 오설정)은 위 hold 로 이미 new_entries_allowed=False 지만, 등록 블록이
+    # 게이트를 직접 쓰므로 조건에 명시해 둔다(암묵 의존 금지).
+    if cf is not None and new_entries_allowed and plan_gates is not None:  # noqa: SIM102 — 게이트 조건과 거래일 조건을 분리해 읽는다
+        if cf.trading_date == trading_date:
             equity = env_float(settings, "US_SHADOW_EQUITY_USD", 100_000.0)
             # 승인 identity 는 **계약 원본 sizing** 으로 대조한다 — scenario_revision 이 sizing 을
             # 지문에 포함하므로(from_facts), 다이얼을 여기 섞으면 이벤트일마다 전 승인 매니페스트가
@@ -980,6 +1028,13 @@ def run_tick(
         expired_unfilled=expired_unfilled,
         invalidated_symbols=invalidated_symbols,
         trading_date=trading_date,
+        # 오늘자 후보 파일 전건. 시나리오까지 못 간 후보도 관심종목에는 남아야
+        # "지켜보다 좋은 자리에서 진입"이 가능하다. 날짜가 어긋난 파일은 오늘 후보가 아니다.
+        scan_candidates=(
+            cf.candidates
+            if cf is not None and cf.trading_date == trading_date
+            else ()
+        ),
     )
     book.persist()
     for runtime in comparison_runtimes:

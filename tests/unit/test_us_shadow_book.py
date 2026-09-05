@@ -1290,6 +1290,97 @@ class TestRunTick:
         assert llm["fact_fingerprint"] == "us-facts-1"
         assert (tmp_path / "book.json").exists()  # persist 됨
 
+    def test_watchlist_only_symbol_never_becomes_a_scenario_or_order(self, tmp_path):
+        """관심종목에만 있는 심볼은 주문 경로에 **진입하지 못한다**(owner 2026-09-04).
+
+        스캔 후보 전건을 관심종목에 등록하게 되면서 이 원장은 노이즈를 포함한다. 그 노이즈가
+        시나리오·주문으로 새면 등록 정책이 곧 매매 정책이 되어버리므로, 두 경로를 계약으로 분리한다.
+
+        불변식: **시나리오의 유일한 출처는 오늘자 후보 파일이다.** 관심종목은 관측 계층(시세 폴·
+        외부 컨텍스트)에만 쓰이고, 외부 컨텍스트는 ``entry_decider`` 계약상 축소 전용이라
+        진입을 만들지 못한다. 이 테스트는 그 분리가 코드 변경으로 깨지는 것을 막는다.
+        """
+        from datetime import UTC, datetime
+
+        from trade.shared.contracts.candidate_schema import parse_candidate_file
+        from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
+        from trade.shared.paths import watchlist_path
+        from trade.shared.us_calendar import UsTradingCalendar
+        from trade.shared.utils.atomic_json import write_json
+        from trade.shared.utils.env_loader import Settings
+        from trade.strategy.watchlist import WatchlistCurationStore, add_registration
+
+        from us_trade.infra.us_shadow_approval import (
+            UsAnalysisIdentity,
+            UsShadowApprovalIdentity,
+            publish_us_shadow_approval,
+        )
+        from us_trade.infra.us_shadow_runner import run_tick
+
+        now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
+        obs = tmp_path / "observe" / "candidates"
+        obs.mkdir(parents=True)
+        doc = self._candidate_doc("2026-07-10")   # 후보 = NVDA 뿐
+        write_json(obs / "US_CLOSE_2026-07-10.json", doc)
+
+        # 관심종목에만 존재하는 노이즈 심볼(후보 파일에도, 승인 매니페스트에도 없다).
+        store = WatchlistCurationStore(watchlist_path(tmp_path))
+        store.save(add_registration(
+            {}, "GHOST", "auto", "us_scan:swing",
+            on_date="2026-07-09", action_state=WATCHLIST_ACTION_SETUP_WAIT,
+        ))
+        # 전제 확인 — GHOST 가 active 가 아니면 이 테스트는 공허하다.
+        assert store.active_symbols(store.load()) == ("GHOST",)
+
+        class _QuoteStub:
+            def query(self, *, tr_id, path, params):
+                return {"rt_cd": "0", "output": {
+                    "rsym": "DNASNVDA", "zdiv": "4", "base": "100", "pvol": "1",
+                    "last": "97.90", "sign": "2", "diff": "0", "rate": "0",
+                    "tvol": "1", "tamt": "1", "ordy": "",
+                }}
+
+        settings = Settings({
+            "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "DATA_STATE_DIR": str(tmp_path / "kr-state"),
+        }, source="<test>")
+        events = []
+        book = UsShadowBook(tmp_path / "book.json", emit=events.append)
+        analysis = UsAnalysisIdentity(
+            symbol="NVDA", revision="us-analysis-1", bar_revision="us-analysis-bars-1",
+            pit_cutoff="2026-07-10T18:40:00+00:00",
+        )
+        candidate = parse_candidate_file(doc).candidates[0]
+        seed = match_seed(candidate.candidate_types)
+        assert seed is not None
+        publish_us_shadow_approval(
+            [UsShadowApprovalIdentity.from_facts(
+                candidate, seed, analysis, UsShadowSizing(),
+                trading_date="2026-07-10", valid_until=doc["expires_at"],
+            )],
+            state_dir=tmp_path,
+            generated_at=now,
+            source_plan_id="us-deterministic-plan",
+            source_model=None,
+            source_prompt_revision=None,
+            source_fact_fingerprint=None,
+        )
+        run_tick(
+            _QuoteStub(), UsTradingCalendar(), book, settings, now=now,
+            analysis_identity_loader=lambda _root, _symbol: analysis,
+        )
+
+        touched = (
+            {leg.symbol for leg in book.pending}
+            | set(book.positions)
+            | {e.payload.get("symbol") for e in events}
+        )
+        assert "GHOST" not in touched, "관심종목 전용 심볼이 주문 경로에 샜다"
+        # 후보 출처가 있는 심볼은 정상 동작한다 — 분리가 기능을 죽인 것이 아님을 같이 못박는다.
+        assert "NVDA" in touched
+        # 분리는 '삭제'가 아니다 — GHOST 는 관심종목에 그대로 남아 관측 대상이 된다.
+        assert "GHOST" in WatchlistCurationStore(watchlist_path(tmp_path)).load()
+
     def test_run_tick_without_exact_us_approval_is_observation_only(self, tmp_path):
         from datetime import UTC, datetime
 
@@ -1390,6 +1481,58 @@ class TestRunTick:
         assert record.registration_reason == "scenario_unfilled:US-S02_52W_HIGH_PULLBACK"
         assert record.classification is None
         assert record.action_state == WATCHLIST_ACTION_SETUP_WAIT
+
+    def test_scan_candidates_are_watchlisted_even_outside_the_entry_window(self, tmp_path):
+        """스캔 후보 전건이 관심종목에 오른다 — 시나리오가 만들어지지 않아도(owner 2026-09-04).
+
+        이전 정책은 "스캔 후보라는 이유만으로는 등록하지 않는다"였고, 그 결과 미장 관심종목이
+        26건에 머물러(국장 472건) "지켜보다 좋은 자리에서 진입"할 후보 자체가 없었다. 등록은
+        주문 경로에 영향이 없으므로 진입 창 밖에서도 이뤄져야 한다.
+        """
+        from datetime import UTC, datetime
+
+        from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
+        from trade.shared.paths import watchlist_path
+        from trade.shared.us_calendar import UsTradingCalendar
+        from trade.shared.utils.atomic_json import write_json
+        from trade.shared.utils.env_loader import Settings
+        from trade.strategy.watchlist import WatchlistCurationStore
+
+        from us_trade.infra.us_shadow_runner import run_tick
+
+        state = tmp_path / "state"
+        book = UsShadowBook(state / "book.json")
+        obs = tmp_path / "observe" / "candidates"
+        obs.mkdir(parents=True)
+        doc = self._candidate_doc("2026-07-14")
+        write_json(obs / "US_CLOSE_2026-07-14.json", doc)
+
+        class _NeverCalled:
+            def query(self, **_kwargs):
+                raise AssertionError("장 마감 후에는 시세를 폴링하지 않는다")
+
+        settings = Settings({
+            "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "DATA_STATE_DIR": str(tmp_path / "kr-state"),
+        }, source="<test>")
+        summary = run_tick(
+            _NeverCalled(),
+            UsTradingCalendar(),
+            book,
+            settings,
+            # 22:30 UTC = 18:30 ET — 정규장 종료 후.
+            now=datetime(2026, 7, 14, 22, 30, tzinfo=UTC),
+        )
+
+        records = WatchlistCurationStore(watchlist_path(state)).load()
+        record = records["NVDA"]
+        assert summary["watchlist"]["promoted"] == 1
+        assert record.registration_source == "auto"
+        # 사유에 스캔이 매긴 sleeve 가 실린다 — 시나리오 미체결 승격과 구분된다.
+        assert record.registration_reason == "us_scan:swing"
+        assert record.action_state == WATCHLIST_ACTION_SETUP_WAIT
+        # 등록은 관측 계층이다 — 주문/시나리오는 만들지 않는다.
+        assert book.pending == [] and book.positions == {}
 
     def test_plan_invalidation_removes_only_auto_setup_watch(self, tmp_path):
         from datetime import UTC, datetime

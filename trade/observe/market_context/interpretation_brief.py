@@ -705,6 +705,9 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
         ],
         "format": output_schema_for(facts),
         "stream": False,
+        # 사고형 모델(gemma4·qwen3.5)은 think 를 끄지 않으면 사고 토큰이 출력 예산을 먹어 스키마
+        # JSON 이 잘린다(실측 2026-09-05 A/B: gemma4:12b 총점 94.6→28.3). 스키마 강제 경로는 전부 OFF.
+        "think": False,
         "options": {"temperature": 0.2, "num_ctx": DEFAULT_LOCAL_LLM_CONTEXT_TOKENS},
     }, timeout=_TIMEOUT_SEC)
     resp.raise_for_status()

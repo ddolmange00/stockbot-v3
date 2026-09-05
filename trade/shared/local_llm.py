@@ -7,7 +7,11 @@ their callers.
 
 from __future__ import annotations
 
-DEFAULT_LOCAL_LLM_MODEL = "qwen2.5:14b"
+# 2026-09-05 실측 교체(orca/control/ops/llm_bench 20260905-0556 · 3회 반복 재확인): gemma4:12b 가 사실
+# 기반 한국어 JSON 해석·원장 집계에서 qwen2.5:14b(집계 0점·없는 ID 인용)를 앞서고 7.5GB 로 VRAM 에
+# 온전히 적재된다. think 파라미터 없이도 본문이 정상(사고 ~300자만 추가) — 호출부 수정 불필요.
+# 이 PC 는 OLLAMA_MAX_LOADED_MODELS=1 이라 crypto·control·quant·쿠팡과 같은 모델을 쓴다.
+DEFAULT_LOCAL_LLM_MODEL = "gemma4:12b"
 DEFAULT_LOCAL_EMBEDDING_MODEL = "qwen3-embedding:0.6b"
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
 OLLAMA_EMBED_URL = "http://localhost:11434/api/embed"

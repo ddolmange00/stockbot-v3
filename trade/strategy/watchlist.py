@@ -31,12 +31,14 @@ from trade.learn.thesis_tracker import (
 )
 from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
 from trade.shared.watchlist import (
+    BULK_REGISTRATION_PREFIXES,
     CURATION_WRITE_LOCK,
     REGISTRATION_SOURCES,
     WatchlistCurationStore,
     WatchlistRecord,
     WatchlistStoreError,
     add_registration,
+    is_bulk_registration,
     is_persistent_watchlist_record,
     prune,
     remove_registration,
@@ -48,6 +50,7 @@ from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.scenario_template import GAP_ENTRY_UNREACHABLE
 
 __all__ = [
+    "BULK_REGISTRATION_PREFIXES",
     "CURATION_WRITE_LOCK",
     "REALTIME_RANK_OBSERVED_TAG",
     "REALTIME_SEED_TAG",
@@ -62,6 +65,7 @@ __all__ = [
     "auto_action_state_for_reason",
     "evaluate_auto_registration",
     "evaluate_removal",
+    "is_bulk_registration",
     "is_persistent_watchlist_record",
     "prune",
     "removal_reason_for_scenario_abort",

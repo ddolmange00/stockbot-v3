@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,7 +7,6 @@ from pathlib import Path
 import pytest
 from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.llm_prompt_budget import PromptBudgetExceeded
 from trade.shared.contracts.company_analysis import DisclosureFact
 from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
@@ -22,9 +20,8 @@ from us_trade.application.us_trader_advisor import (
     produce_us_shadow_plan,
 )
 from us_trade.infra.us_shadow_approval import (
+    DEFAULT_BASELINE_MAX_SELECT,
     US_APPROVAL_FILENAME,
-    UsShadowApprovalGate,
-    UsShadowApprovalIdentity,
 )
 
 _NOW = datetime(2026, 7, 30, 19, 0, tzinfo=UTC)
@@ -128,8 +125,6 @@ def test_missing_us_analysis_submits_shared_worker_job_without_calling_llm(tmp_p
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=lambda *_: calls.append(True),
     )
 
     assert calls == []
@@ -140,29 +135,22 @@ def test_missing_us_analysis_submits_shared_worker_job_without_calling_llm(tmp_p
     assert report.manifest["active"] is False
 
 
-def test_us_plan_reviews_every_eligible_candidate_in_twelve_item_batches_and_caches(
+def test_us_plan_selects_every_eligible_candidate_without_a_model_and_caches(
     tmp_path,
 ) -> None:
+    """적격 후보 전건이 선택된다 — 모델 판정이 사이에 끼지 않는다.
+
+    이전에는 로컬 LLM 이 후보를 SELECT/AVOID 로 거르고 ``desk_stance`` 로 전체를 껐다 켰다 했다.
+    그 팔이 실패하면(2026-09-03 프롬프트 예산 초과 245회 연속) 미장이 하루 넘게 아무것도 등록하지
+    못했고, 성공해도 stance=RISK_OFF 한 마디로 선택이 0 이 됐다. 이제 판정 축은 exact
+    CompanyAnalysis 정합 + hard_block 둘뿐이고, 통과분이 곧 선택이다.
+    """
     shared_observe = tmp_path / "shared-observe"
     us_observe = tmp_path / "us-observe"
     doc = _candidate_doc(25)
     write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
     for index, row in enumerate(doc["candidates"]):
         _save_analysis(shared_observe, row["symbol"], index)
-    calls: list[int] = []
-
-    def generate(_model, facts):
-        calls.append(len(facts["review_scenarios"]))
-        assert all(
-            "filing_intelligence" in row["company_analysis"]
-            for row in facts["review_scenarios"]
-        )
-        assert all(
-            row["company_analysis"]["horizon_decision_scores"]["aggregation_rule"]
-            == "NO_CROSS_HORIZON_OVERALL_SCORE"
-            for row in facts["review_scenarios"]
-        )
-        return _batch_output(facts)
 
     first = produce_us_shadow_plan(
         shared_state_dir=tmp_path / "shared-state",
@@ -170,8 +158,6 @@ def test_us_plan_reviews_every_eligible_candidate_in_twelve_item_batches_and_cac
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=generate,
     )
     second = produce_us_shadow_plan(
         shared_state_dir=tmp_path / "shared-state",
@@ -179,15 +165,20 @@ def test_us_plan_reviews_every_eligible_candidate_in_twelve_item_batches_and_cac
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=generate,
     )
 
-    assert len(calls) == 3 and sum(calls) == 25 and max(calls) <= 12
     assert first.cached is False and second.cached is True
-    assert first.plan["batch_count"] == 3
+    # 계보에 모델이 없다 — 없는 출처를 지어내지 않는다.
+    assert first.plan["model"] is None
+    assert first.manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
+    # 적격 전건이 검토되고, 하드블록이 없으므로 전건이 선택된다.
     assert first.plan["evaluated_scenario_count"] == 25
-    assert len(first.manifest["scenarios"]) == 25
+    assert {row["action"] for row in first.plan["decisions"]} == {"SELECT"}
+    assert first.plan["desk_stance"] == "SELECTIVE"
+    # 적격 전건이 매니페스트에 실린다 — 승인 계층은 공급을 자르지 않는다(owner: "후보는 스캔
+    # 결과로 나온 전부"). 리스크는 book 등록 계층이 막는다(US_SHADOW_MAX_SCENARIOS·gross·
+    # aggregate risk·섹터 집중). ``DEFAULT_BASELINE_MAX_SELECT``(=5)보다 많다는 것이 요점이다.
+    assert len(first.manifest["scenarios"]) == 25 > DEFAULT_BASELINE_MAX_SELECT
     baseline = first.manifest["comparison"]["arms"][
         ShadowComparisonArm.DETERMINISTIC_BASELINE.value
     ]
@@ -196,113 +187,6 @@ def test_us_plan_reviews_every_eligible_candidate_in_twelve_item_batches_and_cac
     ]
     assert len(baseline["scenarios"]) == 25
     assert not_selected["active"] is False and not_selected["scenarios"] == []
-
-
-def test_us_full_abstention_falls_back_to_the_deterministic_baseline(tmp_path) -> None:
-    """LLM 이 전건 AVOID 여도 운영 book 은 결정론 baseline 선택을 집행한다(US-6).
-
-    ELIGIBLE_NOT_SELECTED 는 baseline 과 항등이므로 발행하지 않는다(US-5 — n=1 을 n=2 로
-    보이게 하지 않는다)."""
-    shared_observe = tmp_path / "shared-observe"
-    us_observe = tmp_path / "us-observe"
-    doc = _candidate_doc(2)
-    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
-    for index, row in enumerate(doc["candidates"]):
-        _save_analysis(shared_observe, row["symbol"], index)
-
-    def avoid_all(_model, facts):
-        result = _batch_output(facts)
-        for decision in result["decisions"]:
-            decision["action"] = "AVOID"
-        return result
-
-    report = produce_us_shadow_plan(
-        shared_state_dir=tmp_path / "shared-state",
-        shared_observe_dir=shared_observe,
-        us_state_dir=tmp_path / "us-state",
-        us_observe_dir=us_observe,
-        now=_NOW,
-        model="test-model",
-        generate_fn=avoid_all,
-    )
-
-    baseline = report.manifest["comparison"]["arms"][
-        ShadowComparisonArm.DETERMINISTIC_BASELINE.value
-    ]
-    not_selected = report.manifest["comparison"]["arms"][
-        ShadowComparisonArm.ELIGIBLE_NOT_SELECTED.value
-    ]
-    assert report.manifest["active"] is True
-    assert report.manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
-    assert report.manifest["decision_source"] == "DETERMINISTIC_FALLBACK"
-    assert report.manifest["llm_status"] == "WAIT"
-    assert [row["symbol"] for row in report.manifest["scenarios"]] == [
-        row["symbol"] for row in baseline["scenarios"]
-    ]
-    assert baseline["active"] is True and len(baseline["scenarios"]) == 2
-    assert report.manifest["comparison"]["arm_identity_collapsed"] is True
-    assert not_selected["active"] is False and not_selected["scenarios"] == []
-    assert not_selected["identity_collapsed"] is True
-    # 진입 권한 불변식은 fallback 경로에서도 동일하다.
-    assert report.manifest["execution_authority"] == "SHADOW_ONLY"
-    assert report.manifest["eligible_for_live"] is False
-    assert report.manifest["order_calls"] == 0
-    # 운영 게이트가 fallback 선택을 실제로 승인하고 계보에 출처를 각인한다.
-    identity = UsShadowApprovalIdentity(**report.manifest["scenarios"][0])
-    gate = UsShadowApprovalGate(tmp_path / "us-state")
-    assert gate.authorize(identity, now=_NOW) is None
-    lineage = gate.selection_lineage(identity, now=_NOW)
-    assert lineage is not None
-    assert lineage["cohort"] == "DETERMINISTIC_FALLBACK"
-    assert lineage["llm_status"] == "WAIT"
-    assert lineage["selection_rule"] == "candidate_rank_asc_then_symbol_scenario.v1"
-
-
-def test_us_llm_failure_keeps_the_deterministic_baseline_and_its_reason(tmp_path) -> None:
-    """LLM 실패(deactivate 경로)는 LLM 팔만 끈다. baseline 은 살아 있고 사유는 원문으로 남는다."""
-    shared_observe = tmp_path / "shared-observe"
-    us_observe = tmp_path / "us-observe"
-    doc = _candidate_doc(2)
-    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
-    for index, row in enumerate(doc["candidates"]):
-        _save_analysis(shared_observe, row["symbol"], index)
-
-    def explode(_model, _facts):
-        raise RuntimeError("PromptBudgetExceeded(required=22725 > max_num_ctx=22528)")
-
-    with pytest.raises(UsTraderAdviceUnavailable):
-        produce_us_shadow_plan(
-            shared_state_dir=tmp_path / "shared-state",
-            shared_observe_dir=shared_observe,
-            us_state_dir=tmp_path / "us-state",
-            us_observe_dir=us_observe,
-            now=_NOW,
-            model="test-model",
-            generate_fn=explode,
-        )
-
-    manifest = read_json_or_none(tmp_path / "us-state" / US_APPROVAL_FILENAME)
-    assert isinstance(manifest, dict)
-    assert manifest["active"] is True
-    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
-    assert manifest["llm_status"] == "FAILED"
-    # S5-⑥ #5/#7: LLM 계열 실패 사유는 llm_failure_reason 이고, 계보는 지어내지 않는다.
-    assert "PromptBudgetExceeded" in manifest["llm_failure_reason"]
-    assert manifest["deactivation_reason"] is None
-    assert manifest["source_model"] is None
-    assert manifest["source_prompt_revision"] is None
-    assert manifest["source_fact_fingerprint"] is None
-    assert manifest["source_plan_id"] is None
-    assert len(manifest["scenarios"]) == 2
-    assert manifest["expires_at"] != manifest["generated_at_utc"]
-    assert manifest["execution_authority"] == "SHADOW_ONLY"
-    assert manifest["eligible_for_live"] is False and manifest["order_calls"] == 0
-    baseline = manifest["comparison"]["arms"][
-        ShadowComparisonArm.DETERMINISTIC_BASELINE.value
-    ]
-    assert baseline["active"] is True and len(baseline["scenarios"]) == 2
-    identity = UsShadowApprovalIdentity(**manifest["scenarios"][0])
-    assert UsShadowApprovalGate(tmp_path / "us-state").authorize(identity, now=_NOW) is None
 
 
 def _plan_inputs(tmp_path) -> tuple[Path, Path]:
@@ -315,36 +199,14 @@ def _plan_inputs(tmp_path) -> tuple[Path, Path]:
     return shared_observe, us_observe
 
 
-def _produce(tmp_path, shared_observe, us_observe, generate_fn):
+def _produce(tmp_path, shared_observe, us_observe):
     return produce_us_shadow_plan(
         shared_state_dir=tmp_path / "shared-state",
         shared_observe_dir=shared_observe,
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=generate_fn,
     )
-
-
-def test_prompt_budget_failure_keeps_the_deterministic_baseline(tmp_path) -> None:
-    """S5-⑥ #7: 예산 초과는 LLM 계열이다 → baseline 은 계속 발행된다(표본이 죽지 않는다)."""
-    shared_observe, us_observe = _plan_inputs(tmp_path)
-
-    def over_budget(_model, _facts):
-        raise PromptBudgetExceeded("required=22725 > max_num_ctx=22528")
-
-    with pytest.raises(UsTraderAdviceUnavailable):
-        _produce(tmp_path, shared_observe, us_observe, over_budget)
-
-    manifest = read_json_or_none(tmp_path / "us-state" / US_APPROVAL_FILENAME)
-    assert isinstance(manifest, dict)
-    assert manifest["active"] is True
-    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
-    assert manifest["llm_status"] == "FAILED"
-    assert "PromptBudgetExceeded" in manifest["llm_failure_reason"]
-    assert manifest["deactivation_reason"] is None
-    assert len(manifest["scenarios"]) == 2
 
 
 def test_plan_integrity_failure_is_fail_closed_not_a_baseline_publish(tmp_path) -> None:
@@ -356,7 +218,7 @@ def test_plan_integrity_failure_is_fail_closed_not_a_baseline_publish(tmp_path) 
 
     with pytest.raises(UsTraderAdviceUnavailable), pytest.MonkeyPatch.context() as patch:
         patch.setattr(us_trader_advisor, "_publish_plan", _integrity_failure)
-        _produce(tmp_path, shared_observe, us_observe, lambda model, facts: _batch_output(facts))
+        _produce(tmp_path, shared_observe, us_observe)
 
     manifest = read_json_or_none(tmp_path / "us-state" / US_APPROVAL_FILENAME)
     assert isinstance(manifest, dict)
@@ -379,7 +241,7 @@ def test_unclassified_failure_is_fail_closed(tmp_path) -> None:
 
     with pytest.raises(OSError), pytest.MonkeyPatch.context() as patch:
         patch.setattr(us_trader_advisor, "_publish_plan", _ledger_failure)
-        _produce(tmp_path, shared_observe, us_observe, lambda model, facts: _batch_output(facts))
+        _produce(tmp_path, shared_observe, us_observe)
 
     manifest = read_json_or_none(tmp_path / "us-state" / US_APPROVAL_FILENAME)
     assert isinstance(manifest, dict)
@@ -395,13 +257,6 @@ def test_deterministic_filing_block_is_reviewed_but_excluded_from_every_book(tmp
     write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
     _save_analysis(shared_observe, doc["candidates"][0]["symbol"], 0, filing_items=("3.01",))
     _save_analysis(shared_observe, doc["candidates"][1]["symbol"], 1)
-    reviewed: list[tuple[str, bool]] = []
-
-    def select_all(_model, facts):
-        for row in facts["review_scenarios"]:
-            gate = row["company_analysis"]["filing_intelligence"]["deterministic_gate"]
-            reviewed.append((row["identity"]["symbol"], bool(gate["hard_block"])))
-        return _batch_output(facts)
 
     report = produce_us_shadow_plan(
         shared_state_dir=tmp_path / "shared-state",
@@ -409,85 +264,23 @@ def test_deterministic_filing_block_is_reviewed_but_excluded_from_every_book(tmp
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=select_all,
     )
 
-    assert reviewed == [("AAAAA", True), ("AAAAB", False)]
+    # 두 후보 모두 심사되지만(=계획에 기록) 하드블록은 어느 book 에도 들어가지 않는다.
+    assert [row["symbol"] for row in report.plan["decisions"]] == ["AAAAA", "AAAAB"]
     assert report.plan["evaluated_scenario_count"] == 2
     assert report.plan["deterministic_blocked_scenario_count"] == 1
     blocked = report.plan["deterministic_blocked_identities"]
     assert [row["symbol"] for row in blocked] == ["AAAAA"]
     decision = next(row for row in report.plan["decisions"] if row["symbol"] == "AAAAA")
-    assert decision["llm_action"] == "SELECT" and decision["action"] == "AVOID"
+    assert decision["action"] == "AVOID"
     assert decision["deterministic_override"]["outcome"] == "BLOCKED"
+    assert decision["deterministic_override"]["reasons"]
     assert [row["symbol"] for row in report.manifest["scenarios"]] == ["AAAAB"]
     baseline = report.manifest["comparison"]["arms"][
         ShadowComparisonArm.DETERMINISTIC_BASELINE.value
     ]
     assert [row["symbol"] for row in baseline["scenarios"]] == ["AAAAB"]
-
-
-def test_ollama_call_binds_a_batch_exact_json_schema_not_syntax_only_json(
-    tmp_path, monkeypatch,
-) -> None:
-    shared_observe = tmp_path / "shared-observe"
-    us_observe = tmp_path / "us-observe"
-    doc = _candidate_doc(2)
-    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
-    for index, row in enumerate(doc["candidates"]):
-        _save_analysis(shared_observe, row["symbol"], index)
-    seen: dict = {}
-
-    class Response:
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return {
-                "message": {
-                    "content": json.dumps(
-                        _batch_output(seen["facts"]), ensure_ascii=False,
-                    ),
-                },
-                "prompt_eval_count": 4000,
-            }
-
-    def fake_post(url, json=None, timeout=None):
-        seen.update(json)
-        return Response()
-
-    def transport(model, facts):
-        seen["facts"] = facts
-        return us_trader_advisor._default_generate(model, facts)
-
-    monkeypatch.setattr(us_trader_advisor.httpx, "post", fake_post)
-    report = produce_us_shadow_plan(
-        shared_state_dir=tmp_path / "shared-state",
-        shared_observe_dir=shared_observe,
-        us_state_dir=tmp_path / "us-state",
-        us_observe_dir=us_observe,
-        now=_NOW,
-        model="test-model",
-        generate_fn=transport,
-    )
-
-    schema = seen["format"]
-    revisions = sorted(
-        row["identity"]["scenario_revision"] for row in seen["facts"]["review_scenarios"]
-    )
-    assert schema["type"] == "object"
-    assert set(schema["required"]) == {
-        "desk_stance", "headline", "market_context", "decisions", "risks", "data_gaps",
-    }
-    decisions = schema["properties"]["decisions"]
-    assert decisions["minItems"] == decisions["maxItems"] == 2
-    assert decisions["items"]["properties"]["scenario_revision"]["enum"] == revisions
-    assert decisions["items"]["properties"]["symbol"]["enum"] == ["AAAAA", "AAAAB"]
-    assert decisions["items"]["properties"]["action"]["enum"] == ["AVOID", "SELECT"]
-    assert report.plan["prompt_revision"].startswith("us_trader_advisor.v4.")
-    assert report.plan["evaluated_scenario_count"] == 2
-    assert report.manifest["source_prompt_revision"] == report.plan["prompt_revision"]
 
 
 def test_prompt_projection_keeps_multiple_rows_and_long_narrative_facts() -> None:
@@ -524,8 +317,6 @@ def test_warn_source_file_still_produces_a_plan_and_records_its_degradation(tmp_
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=lambda _model, facts: _batch_output(facts),
     )
 
     assert report.candidates_considered == 2
@@ -559,8 +350,6 @@ def test_stale_listed_candidate_symbol_is_dropped_but_the_file_is_kept(tmp_path)
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=lambda _model, facts: _batch_output(facts),
     )
 
     assert report.candidates_considered == 1
@@ -597,8 +386,6 @@ def test_corrupt_and_expired_source_files_are_rejected_with_counted_reasons(tmp_
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=lambda *_: calls.append(True),
     )
 
     assert calls == []
@@ -660,8 +447,6 @@ def test_scan_run_evidence_provider_health_is_imprinted_on_the_plan(tmp_path) ->
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=lambda _model, facts: _batch_output(facts),
     )
 
     assert report.plan["candidate_source"]["degraded_reasons"] == [
@@ -716,8 +501,6 @@ def _plan_from(tmp_path, doc: dict):
         us_state_dir=tmp_path / "us-state",
         us_observe_dir=us_observe,
         now=_NOW,
-        model="test-model",
-        generate_fn=lambda _model, facts: _batch_output(facts),
     )
 
 
@@ -765,12 +548,6 @@ def test_tampered_cached_plan_is_regenerated_before_publish(tmp_path) -> None:
     us_observe = tmp_path / "us-observe"
     write_json(us_observe / "candidates" / "US_CLOSE.json", _candidate_doc())
     _save_analysis(shared_observe, "AAAAA")
-    calls = 0
-
-    def generate(_model, facts):
-        nonlocal calls
-        calls += 1
-        return _batch_output(facts)
 
     kwargs = {
         "shared_state_dir": tmp_path / "shared-state",
@@ -778,8 +555,6 @@ def test_tampered_cached_plan_is_regenerated_before_publish(tmp_path) -> None:
         "us_state_dir": tmp_path / "us-state",
         "us_observe_dir": us_observe,
         "now": _NOW,
-        "model": "test-model",
-        "generate_fn": generate,
     }
     produce_us_shadow_plan(**kwargs)
     path = tmp_path / "us-state" / US_PLAN_FILENAME
@@ -790,6 +565,8 @@ def test_tampered_cached_plan_is_regenerated_before_publish(tmp_path) -> None:
 
     regenerated = produce_us_shadow_plan(**kwargs)
 
-    assert calls == 2
+    # 변조된 캐시는 서빙되지 않고 다시 만들어진다. 예전에는 LLM 호출 횟수로 이것을 봤는데,
+    # 선별에 모델이 없으므로 계약 자체(cached=False + 복원된 적격 모수)로 본다.
     assert regenerated.cached is False
+    assert regenerated.plan["eligible_identities"]
     assert len(regenerated.plan["eligible_identities"]) == 1

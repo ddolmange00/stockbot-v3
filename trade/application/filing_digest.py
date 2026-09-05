@@ -163,6 +163,7 @@ def _default_chat(
             "messages": messages,
             "format": output_schema,
             "stream": False,
+            "think": False,  # 스키마 JSON 경로 — 사고 토큰이 예산을 먹어 본문이 잘림(실측 2026-09-05)
             "options": {"temperature": 0.2, "num_ctx": _NUM_CTX},
         },
         timeout=_LLM_TIMEOUT_SEC,

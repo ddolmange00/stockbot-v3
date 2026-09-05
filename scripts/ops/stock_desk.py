@@ -570,9 +570,15 @@ def _toss_poller_runtime_status() -> TossPollerRuntimeStatus:
     return TossPollerRuntimeStatus(True, owned, stale, True, reason)
 
 
-def _stop_stale_toss_poller(status: TossPollerRuntimeStatus) -> bool:
-    """Stop only a stale poller chain proven to belong to this checkout."""
-    if not status.running or status.stale is not True or not status.owned_root or not status.pids:
+def _stop_stale_toss_poller(status: TossPollerRuntimeStatus, *, force: bool = False) -> bool:
+    """Stop only a stale poller chain proven to belong to this checkout.
+
+    ``force=True``(``--stop``): staleness 게이트만 우회 — 신원 검사(스크립트 토큰·cwd)는 불변.
+    """
+    if (
+        not status.running or not status.owned_root or not status.pids
+        or (status.stale is not True and not force)
+    ):
         return False
     script_token = _TOSS_POLLER_SCRIPT.replace("\\", "/")
     targets: list[int] = []
@@ -891,6 +897,54 @@ def ensure(port: int, *, with_runner: bool = False, force_restart: bool = False)
     return 0
 
 
+def stop(port: int) -> int:
+    """데스크 백엔드(대시보드 서버·분석 워커·토스 폴러)를 내린다 — ``--ensure`` 가 띄우는 것의 역.
+
+    커맨드 센터 '대시보드 끄기' 위임 경로(2026-09-05). 종료 대상은 ``--restart`` 와 같은 안전
+    신원 식별(저장소 소유·cmdline·cwd)을 통과한 프로세스뿐이고, **러너(자동매매)는 어떤 경우에도
+    건드리지 않는다**(계약 4 — 러너 수명 = ``/api/control/bot`` 토글 소유). 신원을 확정하지 못한
+    프로세스는 사유를 내고 그대로 둔다(남의 프로세스에 신호를 보내지 않는다).
+    """
+    rc = 0
+    if _is_listening(port):
+        runtime = _dashboard_runtime_status(port)
+        if not runtime.owned_root or runtime.pid is None:
+            print(f"stock desk server on :{port} 신원 미확정 — 건드리지 않음 ({runtime.reason})",
+                  file=sys.stderr)
+            rc = 1
+        elif _stop_stale_dashboard(runtime, port, force=True):
+            print("stock desk server stopped")
+        else:
+            print("stock desk server did not stop in time", file=sys.stderr)
+            rc = 1
+    else:
+        print(f"stock desk server not running on :{port}")
+    if _worker_running():
+        worker = _worker_runtime_status()
+        if not worker.running:
+            print("analysis worker already gone")
+        elif _stop_stale_worker(worker, force=True):
+            print("analysis worker stopped")
+        else:
+            print(f"analysis worker 신원 미확정 — 건드리지 않음 ({worker.reason})", file=sys.stderr)
+            rc = 1
+    else:
+        print("analysis worker not running")
+    if _toss_poller_running():
+        poller = _toss_poller_runtime_status()
+        if not poller.running:
+            print("toss poller already gone")
+        elif _stop_stale_toss_poller(poller, force=True):
+            print("toss poller stopped")
+        else:
+            print(f"toss poller 신원 미확정 — 건드리지 않음 ({poller.reason})", file=sys.stderr)
+            rc = 1
+    else:
+        print("toss poller not running")
+    print("runner untouched — 자동매매 수명은 /api/control/bot 토글이 소유합니다")
+    return rc
+
+
 def foreground(port: int) -> int:
     env = dict(os.environ)
     env.setdefault("DASHBOARD_PORT", str(port))
@@ -910,8 +964,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--restart", action="store_true",
                    help="살아 있는 대시보드·분석 워커를 staleness 무관 안전 교체(env/설정 반영용 — "
                         "러너는 건드리지 않음). --ensure 를 함의한다")
+    p.add_argument("--stop", action="store_true",
+                   help="대시보드 서버·분석 워커·토스 폴러를 안전 신원 식별로 내린다(러너 무접촉 — "
+                        "커맨드 센터 '대시보드 끄기' 위임 경로)")
     args = p.parse_args(argv)
     port = _port()
+    if args.stop:
+        return stop(port)
     # 하위호환: 구 호출부의 `--no-runner` 는 기본값과 같은 뜻이라 무시한다. 두 플래그가 함께
     # 오면 안전 방향(미기동)이 이긴다 — 의도가 상충할 때 봇을 켜지 않는 쪽이 보수적이다.
     with_runner = args.with_runner and not args.no_runner

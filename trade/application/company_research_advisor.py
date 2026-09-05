@@ -1407,11 +1407,11 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
             "num_predict": _RESERVED_OUTPUT_TOKENS,
         },
     }
-    # Qwen 3.5 may spend the entire structured-output budget in ``message.thinking`` and return an
-    # empty ``message.content``.  This endpoint needs the schema-constrained final JSON, not a hidden
-    # chain of thought; disabling thinking keeps the response auditable and parseable.
-    if model.strip().lower().startswith("qwen3.5"):
-        request_body["think"] = False
+    # Thinking models (Qwen 3.5, Gemma 4) spend the structured-output budget in ``message.thinking``
+    # and return an empty or truncated ``message.content`` (measured 2026-09-05: gemma4:12b bench
+    # 94.6 → 28.3 without ``think: false``).  This endpoint needs the schema-constrained final JSON,
+    # not a hidden chain of thought; disabling thinking keeps the response auditable and parseable.
+    request_body["think"] = False
     response = httpx.post(
         OLLAMA_CHAT_URL,
         json=request_body,

@@ -325,6 +325,7 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
         ],
         "format": _OUTPUT_SCHEMA,
         "stream": False,
+        "think": False,  # 스키마 JSON 경로 — 사고 토큰이 예산을 먹어 본문이 잘림(실측 2026-09-05)
         "options": {"temperature": 0.2, "num_ctx": DEFAULT_LOCAL_LLM_CONTEXT_TOKENS},
     }, timeout=_TIMEOUT_SEC)
     resp.raise_for_status()

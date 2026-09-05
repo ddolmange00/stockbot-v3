@@ -25,12 +25,14 @@ from trade.shared.contracts.watchlist import (
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
 __all__ = [
+    "BULK_REGISTRATION_PREFIXES",
     "CURATION_WRITE_LOCK",
     "REGISTRATION_SOURCES",
     "WatchlistCurationStore",
     "WatchlistRecord",
     "WatchlistStoreError",
     "add_registration",
+    "is_bulk_registration",
     "is_persistent_watchlist_record",
     "prune",
     "remove_registration",
@@ -269,6 +271,42 @@ class WatchlistCurationStore:
 
     def active_symbols(self, records: dict[str, WatchlistRecord]) -> tuple[str, ...]:
         return tuple(symbol for symbol, record in records.items() if record.active)
+
+    def seed_eligible_symbols(
+        self, records: dict[str, WatchlistRecord]
+    ) -> tuple[str, ...]:
+        """스캔 seed 로 **올려도 되는** active 심볼(= 매매 후보가 될 수 있는 것).
+
+        :meth:`active_symbols` 와 분리하는 이유(owner 2026-09-04 "매매 주문이 관심종목 노이즈에서
+        발생 안 하게끔 근본 철저하게 분리"): 관심종목 원장은 두 성격이 섞인 곳이다.
+
+        * **선별 등록** — screener/maturation/deep_entry 자격을 통과했거나, 시나리오가 실제로
+          등록됐다 미체결로 끝났거나, 사람이 직접 넣은 것. "이 종목을 노린다"는 판단이 들어 있다.
+        * **일괄 등록** — 그날 스캔에 잡힌 것을 전량 담아 둔 관측 풀(:data:`BULK_REGISTRATION_PREFIXES`).
+          판단이 아니라 **관측 대상**이며, 여기엔 노이즈가 섞여 있는 것이 정상이다.
+
+        스캔 seed 는 "universe 필터에서 탈락했지만 우리가 노리는 종목을 구제한다"는 장치다
+        (``scan_orchestrator._prepare_seed_scouts``). 일괄 등록분까지 seed 로 올리면 **등록 정책이
+        곧 매매 정책이 되어**, 관심종목을 넓히는 순간 매매 후보가 같이 넓어지고 후보→등록→seed→후보
+        피드백까지 생긴다. 그래서 seed 자격은 선별 등록분으로 제한한다.
+
+        관측 용도(시세 폴·외부 컨텍스트·화면)는 :meth:`active_symbols` 를 그대로 쓴다 — 일괄 등록분을
+        빼지 않는다. 넓게 지켜보는 것이 애초에 일괄 등록의 목적이기 때문이다.
+        """
+        return tuple(
+            symbol
+            for symbol, record in records.items()
+            if record.active and not is_bulk_registration(record.registration_reason)
+        )
+
+
+# 일괄(관측 풀) 등록 사유 접두사. 이 사유로 들어온 기록은 관측 대상일 뿐 매매 후보가 아니다.
+BULK_REGISTRATION_PREFIXES: tuple[str, ...] = ("us_scan:",)
+
+
+def is_bulk_registration(reason: object) -> bool:
+    """등록 사유가 일괄(관측 풀) 계열인가."""
+    return isinstance(reason, str) and reason.startswith(BULK_REGISTRATION_PREFIXES)
 
 
 def add_registration(

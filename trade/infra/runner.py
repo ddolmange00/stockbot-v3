@@ -1215,10 +1215,6 @@ class _UsShadowPlanScheduler:
                             "US_SHADOW_MAX_POSITION_PCT", 20.0
                         ),
                     ),
-                    model=(
-                        self._settings.get("US_DESK_TRADER_MODEL")
-                        or self._settings.get("INTERPRETATION_MODEL")
-                    ),
                 )
                 failure_count = 0
                 log.info(

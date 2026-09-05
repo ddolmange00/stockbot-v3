@@ -345,9 +345,14 @@ def test_llm_failure_fallback_invents_no_model_provenance(tmp_path) -> None:
     assert lineage["universe_fingerprint"] == manifest["comparison"]["universe_fingerprint"]
 
 
-def test_llm_selection_still_requires_its_full_provenance(tmp_path) -> None:
-    """계보 완화는 결정론 fallback 전용이다. LLM 선택은 모델 신원 없이 발행되지 않는다."""
-    for missing in ("source_model", "source_prompt_revision", "source_fact_fingerprint"):
+def test_a_claimed_model_must_bring_its_whole_lineage(tmp_path) -> None:
+    """모델을 주장하면 계보 전체를 내야 한다 — 반쪽 계보로는 발행되지 않는다.
+
+    2026-09-04 이전 계약은 "선택이 있으면 곧 LLM 선택"이라 ``source_model=None`` 도 오류였다.
+    미장 선별이 결정론으로 바뀐 뒤 그 조합(선택 있음 + 모델 없음)은 **정상 경로**이므로, 강제는
+    모델을 주장한 호출자에게만 건다. 지어낸 계보를 막는다는 목적은 그대로다.
+    """
+    for missing in ("source_prompt_revision", "source_fact_fingerprint"):
         lineage = {**_LINEAGE, missing: None}
         with pytest.raises(UsShadowApprovalError):
             publish_us_shadow_approval(
@@ -357,6 +362,28 @@ def test_llm_selection_still_requires_its_full_provenance(tmp_path) -> None:
                 source_plan_id="llm-us-plan-1",
                 **lineage,
             )
+
+
+def test_a_selection_without_a_model_publishes_as_deterministic(tmp_path) -> None:
+    """모델 없는 선택은 오류가 아니라 결정론 선별이다(미장 정상 경로)."""
+    manifest = publish_us_shadow_approval(
+        [_identity()],
+        state_dir=tmp_path,
+        generated_at=_NOW,
+        source_plan_id="us-deterministic-plan-1",
+        source_model=None,
+        source_prompt_revision=None,
+        source_fact_fingerprint=None,
+    )
+
+    assert manifest["active"] is True
+    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
+    assert manifest["llm_status"] == "NOT_CALLED"
+    assert manifest["source_model"] is None
+    assert len(manifest["scenarios"]) == 1
+    # 권한 불변식은 경로와 무관하게 유지된다.
+    assert manifest["execution_authority"] == "SHADOW_ONLY"
+    assert manifest["eligible_for_live"] is False
 
 
 def test_llm_selected_manifest_without_model_is_fail_closed_at_the_gate(tmp_path) -> None:

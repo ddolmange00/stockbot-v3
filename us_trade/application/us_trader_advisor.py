@@ -1,19 +1,21 @@
-"""US candidate -> exact CompanyAnalysis -> batched LLM plan -> Shadow approval producer."""
+"""US candidate -> exact CompanyAnalysis -> deterministic selection -> Shadow approval producer.
+
+선별에 로컬 LLM 은 관여하지 않는다(owner 2026-09-04). 판정 축은 exact CompanyAnalysis 정합과
+``_deterministic_gate`` hard_block 둘뿐이고, 그 둘을 통과한 시나리오가 곧 선택이다.
+"""
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
 from trade.application.analyze_symbol_jobs import (
     AnalyzeSymbolJobStatus,
     AnalyzeSymbolJobStore,
@@ -25,19 +27,11 @@ from trade.application.horizon_scoring import (
     build_horizon_decision_scores,
     summarize_horizon_decision_scores,
 )
-from trade.application.llm_prompt_budget import (
-    TABULAR_JSON_READER_INSTRUCTION,
-    PromptBudgetExceeded,
-    compact_llm_json,
-    plan_prompt_budget,
-    require_complete_prompt_evaluation,
-)
 from trade.shared.contracts.candidate_schema import (
     CandidateFile,
     CandidateItem,
     parse_candidate_file,
 )
-from trade.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL, OLLAMA_CHAT_URL
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.text_hygiene import injection_reason
 
@@ -45,7 +39,6 @@ from us_trade.entry.us_scenario import UsShadowSizing
 from us_trade.infra.us_shadow_approval import (
     UsShadowApprovalIdentity,
     deactivate_us_shadow_approval,
-    fallback_us_shadow_approval,
     load_us_analysis_identity,
     publish_us_shadow_approval,
 )
@@ -57,35 +50,17 @@ from us_trade.strategy.us_catalog import match_seed
 # v3 -> v4 (2026-08-23 quant audit A11): ``cohort_tags`` — a plan built on a collapsed scan cross
 # section (bar coverage below ``_MIN_BAR_COVERAGE``) is accepted but tagged, so measurement can
 # separate that day's sample.  Same bump reason: a cached v3 document would silently omit the tag.
-US_PLAN_SCHEMA = "us_premarket_trader_plan.v4"
+# v4 -> v5 (2026-09-04, owner: "미장도 llm 승인체계는 빼자"): 선별이 로컬 LLM 판정에서 결정론으로
+# 바뀌었다. ``model``/``prompt_revision`` 이 사라지고 ``selection_revision`` 이 들어오며, v4 문서와는
+# 같은 후보에서 다른 선택이 나온다 — 캐시된 v4 를 계속 서빙하면 낡은 모델 판정으로 진입하게 되므로
+# 스키마를 올려 무효화한다.
+US_PLAN_SCHEMA = "us_premarket_trader_plan.v5"
 US_PLAN_FILENAME = "us_premarket_trader_plan.json"
 US_ADVICE_FILENAME = "us_trader_advice.json"
-US_PROMPT = """당신은 미국주식 Shadow 데스크의 시니어 트레이더다. 입력은 검증된 후보, exact
-CompanyAnalysis, 전략/시나리오 revision의 읽기 전용 사실이다. 각 review_scenarios를 정확히 한 번
-SELECT 또는 AVOID로 판정하라. 식별자를 바꾸거나 새 전략·가격·수량을 만들지 말고, 분석 결손은 추정하지
-마라. filing_intelligence를 공시 근거로 쓰면 rationale에 [finding_id]를 반드시 적고,
-METADATA 근거는 Item 존재만 증명하며 BODY/STRUCTURED 근거만 finding text 내용을 증명한다.
- horizon_decision_scores는 단타·스윙·중장기 독립 연구 점수이므로 합산·평균하거나
- INSUFFICIENT_DATA를 중립 점수로 바꾸지 마라.
-deterministic_gate.hard_block=true면 반드시 AVOID하라. FETCH_FAILED/NOT_REQUESTED 공시는 본문을
-읽은 것으로 간주하지 마라. 주문 권한은 없으며 실주문·RiskGate
-우회는 금지다. 출력은 JSON 객체 하나다:
-{"desk_stance":"SELECTIVE|WAIT|RISK_OFF","headline":"한 문장","market_context":["사실"],
-"decisions":[{"scenario_revision":"...","symbol":"...","action":"SELECT|AVOID",
-"conviction":1,"rationale":["근거"],"counter_evidence":["반대근거"]}],
-"risks":["위험"],"data_gaps":["결손"]}"""
-# v3 -> v4 (DK-3): the prompt text is unchanged but the request contract is not.  ``format`` is now
-# a per-batch JSON Schema instead of ``"json"``, and the candidate/analysis projection below keeps
-# more rows and longer strings.  The US shadow approval manifest freezes ``source_prompt_revision``,
-# so this change has to be visible in the lineage rather than hidden behind an unchanged hash.
-US_PROMPT_REVISION = "us_trader_advisor.v4." + hashlib.sha1(
-    US_PROMPT.encode()
-).hexdigest()[:8]
+# 선별 규칙의 신원. 모델이 없으므로 프롬프트 해시가 아니라 규칙 자체의 revision 이다 —
+# 판정 축(exact CompanyAnalysis 정합 + ``_deterministic_gate`` hard_block)이 바뀌면 여기를 올린다.
+US_SELECTION_REVISION = "us_trader_advisor.v5.deterministic"
 
-_BATCH_SIZE = 12
-_MAX_FACT_BYTES = 48_000
-_TIMEOUT_SEC = 600.0
-_RESERVED_OUTPUT_TOKENS = 3_000
 _IDENTITY_FIELDS = {field.name for field in fields(UsShadowApprovalIdentity)}
 _FINDING_REF_RE = re.compile(r"\[(F-[A-Za-z0-9-]+)\]")
 
@@ -123,24 +98,12 @@ DEGRADED_COHORT_TAG = "degraded_cohort"
 
 
 class UsTraderAdviceUnavailable(RuntimeError):
-    """Base failure of the US shadow plan producer (fail-closed unless a subclass says otherwise)."""
+    """US shadow plan 생산 실패 — 예외 없이 fail-closed 다.
 
-
-class UsLlmSelectionUnavailable(UsTraderAdviceUnavailable):
-    """LLM 팔만 실패했다(호출·예산·전송·출력계약).
-
-    DK-18 S5-⑥: 이 계열은 결정론 모수의 진실성과 무관하므로 승인 계층은 baseline 을 계속 발행한다
-    (``llm_status=FAILED`` · ``llm_failure_reason`` 원문). 무결성·원장 손상 계열과 섞으면 손상된
-    입력 위에서 진입이 계속되므로, 분류되지 않은 예외는 항상 fail-closed 로 떨어진다.
+    2026-09-04 이전에는 ``UsLlmSelectionUnavailable`` 하위 계열이 있어서 "모델 팔만 죽고 결정론
+    baseline 은 계속 발행"하는 분기가 있었다. 선별에서 LLM 을 제거하면서 그 구분이 사라졌다 —
+    이제 실패는 전부 입력·원장·무결성 계열이고, 그 위에서는 어떤 권한도 주지 않는다.
     """
-
-
-# 결정론 baseline 을 살릴 수 있는 실패 계열. 여기에 없는 예외는 보수적으로 fail-closed 다.
-_LLM_FAILURE_CLASSES: tuple[type[BaseException], ...] = (
-    UsLlmSelectionUnavailable,
-    PromptBudgetExceeded,
-    httpx.HTTPError,
-)
 
 
 @dataclass(frozen=True)
@@ -476,42 +439,6 @@ def _facts_for(
     }
 
 
-def _fact_batches(rows: Sequence[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
-    authority = {
-        "mode": "ADVISORY_ONLY", "may_place_order": False,
-        "may_create_scenario": False, "may_bypass_risk_gate": False,
-    }
-
-    def document(batch_rows: list[dict[str, Any]], index: int) -> dict[str, Any]:
-        return {
-            "schema": "us_trader_fact_sheet.v2", "batch_index": index,
-            "review_scenarios": batch_rows, "authority": authority,
-        }
-
-    batches: list[dict[str, Any]] = []
-    current: list[dict[str, Any]] = []
-    for row in rows:
-        proposed = [*current, row]
-        candidate = document(proposed, len(batches) + 1)
-        size = len(json.dumps(candidate, ensure_ascii=False, separators=(",", ":")).encode())
-        if current and (len(proposed) > _BATCH_SIZE or size > _MAX_FACT_BYTES):
-            batches.append(document(current, len(batches) + 1))
-            current = [row]
-            single = document(current, len(batches) + 1)
-            single_size = len(
-                json.dumps(single, ensure_ascii=False, separators=(",", ":")).encode()
-            )
-            if single_size > _MAX_FACT_BYTES:
-                raise UsTraderAdviceUnavailable(
-                    f"US candidate fact exceeds prompt budget ({single_size} > {_MAX_FACT_BYTES})"
-                )
-        else:
-            current = proposed
-    if current:
-        batches.append(document(current, len(batches) + 1))
-    return tuple(batches)
-
-
 def _text(value: object, *, limit: int = 500) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -556,155 +483,6 @@ def _deterministic_gate(fact_row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validate(raw: Any, facts: Mapping[str, Any]) -> dict[str, Any] | None:
-    if not isinstance(raw, Mapping):
-        return None
-    stance = str(raw.get("desk_stance") or "").upper()
-    headline = _text(raw.get("headline"))
-    if stance not in {"SELECTIVE", "WAIT", "RISK_OFF"} or headline is None:
-        return None
-    eligible_rows = {
-        row["identity"]["scenario_revision"]: row
-        for row in facts["review_scenarios"]
-    }
-    eligible = {revision: row["identity"] for revision, row in eligible_rows.items()}
-    decisions = raw.get("decisions")
-    if not isinstance(decisions, list) or len(decisions) != len(eligible):
-        return None
-    validated: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for decision in decisions:
-        if not isinstance(decision, Mapping):
-            return None
-        revision = str(decision.get("scenario_revision") or "")
-        identity = eligible.get(revision)
-        conviction = decision.get("conviction")
-        rationale = _texts(decision.get("rationale"))
-        cited = {
-            match for text in rationale for match in _FINDING_REF_RE.findall(text)
-        }
-        known_findings = _finding_ids(eligible_rows.get(revision, {}))
-        if (
-            identity is None or revision in seen
-            or decision.get("symbol") != identity["symbol"]
-            or decision.get("action") not in {"SELECT", "AVOID"}
-            or not isinstance(conviction, int) or isinstance(conviction, bool)
-            or not 1 <= conviction <= 5 or not rationale
-            or not cited.issubset(known_findings)
-        ):
-            return None
-        seen.add(revision)
-        validated.append({
-            "scenario_revision": revision,
-            "symbol": identity["symbol"],
-            "action": decision["action"],
-            "conviction": conviction,
-            "rationale": rationale,
-            "counter_evidence": _texts(decision.get("counter_evidence")),
-        })
-    if seen != set(eligible):
-        return None
-    return {
-        "desk_stance": stance, "headline": headline, "decisions": validated,
-        "market_context": _texts(raw.get("market_context"), limit=5),
-        "risks": _texts(raw.get("risks")), "data_gaps": _texts(raw.get("data_gaps")),
-    }
-
-
-# ``format: "json"`` only guarantees syntactically valid JSON, not this contract.  The schema is
-# rebuilt per batch so ``scenario_revision``/``symbol`` are enum-bound to the exact identities being
-# reviewed; :func:`_validate` still owns the semantics the schema cannot express (one decision per
-# eligible identity, finding-ID membership, injection hygiene).
-_SCHEMA_STRING = {"type": "string", "minLength": 1}
-_SCHEMA_STRINGS = {"type": "array", "items": _SCHEMA_STRING}
-
-
-def output_schema_for(facts: Mapping[str, Any]) -> dict[str, Any]:
-    rows = [
-        row for row in (facts.get("review_scenarios") or []) if isinstance(row, Mapping)
-    ]
-    identities = [
-        row["identity"] for row in rows if isinstance(row.get("identity"), Mapping)
-    ]
-    revisions = sorted({
-        value for identity in identities
-        if isinstance(value := identity.get("scenario_revision"), str) and value
-    })
-    symbols = sorted({
-        value for identity in identities
-        if isinstance(value := identity.get("symbol"), str) and value
-    })
-    decision = {
-        "type": "object",
-        "required": [
-            "scenario_revision", "symbol", "action", "conviction",
-            "rationale", "counter_evidence",
-        ],
-        "properties": {
-            "scenario_revision": {"type": "string", "enum": revisions},
-            "symbol": {"type": "string", "enum": symbols},
-            "action": {"type": "string", "enum": ["AVOID", "SELECT"]},
-            "conviction": {"type": "integer", "minimum": 1, "maximum": 5},
-            "rationale": {**_SCHEMA_STRINGS, "minItems": 1, "maxItems": 8},
-            "counter_evidence": {**_SCHEMA_STRINGS, "maxItems": 8},
-        },
-        "additionalProperties": False,
-    }
-    return {
-        "type": "object",
-        "required": [
-            "desk_stance", "headline", "market_context", "decisions", "risks", "data_gaps",
-        ],
-        "properties": {
-            "desk_stance": {"type": "string", "enum": ["RISK_OFF", "SELECTIVE", "WAIT"]},
-            "headline": _SCHEMA_STRING,
-            "market_context": {**_SCHEMA_STRINGS, "maxItems": 5},
-            # ``_validate`` rejects any batch that is not judged exactly once per identity, so the
-            # array length is pinned instead of being left to instruction following.
-            "decisions": (
-                {
-                    "type": "array", "items": decision,
-                    "minItems": len(revisions), "maxItems": len(revisions),
-                }
-                if revisions
-                else {"type": "array", "items": _SCHEMA_STRING, "maxItems": 0}
-            ),
-            "risks": {**_SCHEMA_STRINGS, "maxItems": 8},
-            "data_gaps": {**_SCHEMA_STRINGS, "maxItems": 8},
-        },
-        "additionalProperties": False,
-    }
-
-
-def _default_generate(model: str, facts: dict[str, Any]) -> Any:
-    output_schema = output_schema_for(facts)
-    messages = [
-        {"role": "system", "content": US_PROMPT},
-        {
-            "role": "user",
-            "content": compact_llm_json(facts) + TABULAR_JSON_READER_INSTRUCTION,
-        },
-    ]
-    budget = plan_prompt_budget(
-        messages, reserved_output_tokens=_RESERVED_OUTPUT_TOKENS,
-        output_schema=output_schema,
-    )
-    num_ctx = int(budget["num_ctx"])
-    response = httpx.post(OLLAMA_CHAT_URL, json={
-        "model": model,
-        "messages": messages,
-        "format": output_schema, "stream": False,
-        "options": {
-            "temperature": 0.15, "num_ctx": num_ctx,
-            "num_predict": _RESERVED_OUTPUT_TOKENS,
-        },
-    }, timeout=_TIMEOUT_SEC)
-    response.raise_for_status()
-    body = response.json()
-    require_complete_prompt_evaluation(budget, body.get("prompt_eval_count"))
-    return json.loads(body["message"]["content"])
-
-
 def _identity(raw: Mapping[str, Any]) -> UsShadowApprovalIdentity:
     return UsShadowApprovalIdentity(**{name: raw[name] for name in _IDENTITY_FIELDS})
 
@@ -738,10 +516,11 @@ def _publish_plan(
         state_dir=us_state_dir,
         generated_at=generated,
         source_plan_id=plan["source_fingerprint"],
-        # 모델이 없으면 없는 것이다("NO_MODEL" 같은 대체 문자열을 계보에 심지 않는다 — S5-⑥ #5).
-        # LLM 선택이 실제로 있으면 publish 가 모델 신원을 필수로 강제한다.
-        source_model=plan["model"],
-        source_prompt_revision=US_PROMPT_REVISION,
+        # 선별에 모델이 없으므로 계보의 LLM 칸은 비운다("NO_MODEL" 같은 대체 문자열을 심지 않는다
+        # — S5-⑥ #5). ``publish_us_shadow_approval`` 은 model 이 None 이면 selection_source 를
+        # DETERMINISTIC 으로 판정한다.
+        source_model=None,
+        source_prompt_revision=None,
         source_fact_fingerprint=plan["facts_fingerprint"],
         cohort_tags=plan["cohort_tags"],
     )
@@ -755,9 +534,7 @@ def produce_us_shadow_plan(
     us_observe_dir: str | Path,
     now: datetime,
     sizing: UsShadowSizing | None = None,
-    model: str | None = None,
     force: bool = False,
-    generate_fn: Callable[[str, dict[str, Any]], Any] | None = None,
 ) -> UsPlanProductionReport:
     """Produce or reuse one US plan; all paths are explicit to prevent KR/US root drift.
 
@@ -787,9 +564,6 @@ def produce_us_shadow_plan(
     eligible: list[tuple[CandidateItem, UsShadowApprovalIdentity, Any]] = []
     pending = submitted = 0
     company_store = CompanyAnalysisStore(shared_observe)
-    # US-6: LLM 이 실패해도 살아남아야 하는 결정론 모수. 결정론 게이트까지 통과한 exact identity 는
-    # 모델과 무관하게 증명되므로, 실패 경로가 이 모수를 들고 baseline 을 재발행한다.
-    deterministic_universe: list[tuple[int, UsShadowApprovalIdentity]] = []
     try:
         for candidate in candidates:
             seed = match_seed(candidate.candidate_types)
@@ -832,19 +606,8 @@ def produce_us_shadow_plan(
         execution_eligible = [
             row for row in eligible if row[1].scenario_revision not in blocked_revisions
         ]
-        deterministic_universe = [
-            (candidate.rank, identity) for candidate, identity, _analysis in execution_eligible
-        ]
-        batches = _fact_batches(fact_rows) if fact_rows else ()
-        resolved_model = (
-            model or os.environ.get("US_DESK_TRADER_MODEL", "").strip()
-            or os.environ.get("INTERPRETATION_MODEL", "").strip()
-            or DEFAULT_LOCAL_LLM_MODEL
-        )
-        facts_fingerprint = _digest(list(batches))
-        source_fingerprint = (
-            f"{US_PROMPT_REVISION}|{resolved_model}|{facts_fingerprint}"
-        )
+        facts_fingerprint = _digest(fact_rows)
+        source_fingerprint = f"{US_SELECTION_REVISION}|{facts_fingerprint}"
         advice_path = us_state / US_ADVICE_FILENAME
         plan_path = us_state / US_PLAN_FILENAME
         if not force:
@@ -862,55 +625,42 @@ def produce_us_shadow_plan(
                 )
 
         started = time.monotonic()
-        batch_advice: list[dict[str, Any]] = []
-        generate = generate_fn or _default_generate
-        for index, batch in enumerate(batches, 1):
-            validated = None
-            errors: list[str] = []
-            for attempt in (1, 2):
-                try:
-                    validated = _validate(generate(resolved_model, batch), batch)
-                except Exception as exc:
-                    errors.append(f"{attempt}:{type(exc).__name__}:{exc}"[:300])
-                    if isinstance(exc, PromptBudgetExceeded):
-                        break
-                if validated is not None:
-                    break
-                errors.append(f"{attempt}:contract_mismatch")
-            if validated is None:
-                # LLM 호출·예산·출력계약 실패 = LLM 팔만 죽는다(결정론 모수는 그대로 증명돼 있다).
-                raise UsLlmSelectionUnavailable(
-                    f"US LLM batch {index}/{len(batches)} failed: {' / '.join(errors)}"
-                )
-            batch_advice.append(validated)
-
-        stance_priority = {"SELECTIVE": 0, "WAIT": 1, "RISK_OFF": 2}
-        stance = (
-            max((row["desk_stance"] for row in batch_advice), key=stance_priority.get)
-            if batch_advice else "WAIT"
-        )
+        # 선별 = 결정론(owner 2026-09-04 지시: "미장도 llm 승인체계는 빼자").
+        #
+        # 이전에는 로컬 LLM 이 배치마다 후보를 SELECT/AVOID 로 판정하고 그 위에 ``desk_stance`` 를
+        # 하나 얹었는데, ``stance != "SELECTIVE"`` 면 SELECT 가 몇 건이든 선택이 **전부 0** 이 됐다
+        # (2026-09-03 계획 실측: stance=RISK_OFF → selected 0). 모델의 한 마디가 장부 전체를 끄는
+        # 구조였고, 그 팔이 죽으면(프롬프트 예산 초과 245회 연속) 미장은 하루 넘게 아무것도 등록하지
+        # 못했다. 국장은 이미 이 형태가 아니다 — 진입은 결정론 코드가 정하고 LLM 은 해석·조절만 한다
+        # (``desk_trader_advisor``: "이 모듈은 주문·시나리오 생성기가 아니다"). 미장을 같은 규율로
+        # 맞춘다.
+        #
+        # 판정 축은 이미 증명돼 있던 것을 그대로 쓴다: exact CompanyAnalysis 정합 + ``_deterministic_gate``
+        # hard_block. 그 둘을 통과한 것이 ``execution_eligible`` 이고, 그것이 곧 선택이다. 이 모수는
+        # 원래도 LLM 실패 시 baseline 으로 발행되던 바로 그 집합이라 새로 만든 판정이 아니다.
         decisions: list[dict[str, Any]] = []
-        for decision in (
-            decision for row in batch_advice for decision in row["decisions"]
-        ):
-            revision = decision["scenario_revision"]
+        for candidate, identity, _analysis in eligible:
+            revision = identity.scenario_revision
             gate = gates.get(revision, {})
-            projected = dict(decision)
-            if revision in blocked_revisions:
-                projected["llm_action"] = projected["action"]
-                projected["action"] = "AVOID"
-                projected["deterministic_override"] = {
-                    "outcome": "BLOCKED",
+            blocked = revision in blocked_revisions
+            decisions.append({
+                "scenario_revision": revision,
+                "symbol": identity.symbol,
+                "action": "AVOID" if blocked else "SELECT",
+                "candidate_rank": candidate.rank,
+                "deterministic_override": {
+                    "outcome": "BLOCKED" if blocked else "PASS",
                     "reasons": list(gate.get("reasons") or ()),
                     "receipts": list(gate.get("receipts") or ()),
-                }
-            else:
-                projected["deterministic_override"] = {"outcome": "PASS"}
-            decisions.append(projected)
+                },
+            })
         selected_revisions = {
-            row["scenario_revision"] for row in decisions
-            if row["action"] == "SELECT" and stance == "SELECTIVE"
+            row["scenario_revision"] for row in decisions if row["action"] == "SELECT"
         }
+        # stance 는 모델 의견이 아니라 결과의 요약이다 — 뽑힌 게 있으면 SELECTIVE, 없으면 WAIT.
+        # RISK_OFF 는 더 이상 생성하지 않는다(전면 차단은 kill switch·리스크 캡의 몫이지
+        # 선별기의 몫이 아니다).
+        stance = "SELECTIVE" if selected_revisions else "WAIT"
         selected = [identity.to_dict() for _candidate, identity, _analysis in execution_eligible
                     if identity.scenario_revision in selected_revisions]
         eligible_rows = [
@@ -941,20 +691,20 @@ def produce_us_shadow_plan(
             "generated_at_utc": requested_at,
             "source_fingerprint": source_fingerprint,
             "facts_fingerprint": facts_fingerprint,
-            "prompt_revision": US_PROMPT_REVISION,
-            "model": resolved_model if batches else None,
+            # 선별에 모델이 없다 — 없는 출처를 지어내지 않는다(fallback 매니페스트와 같은 규율).
+            "selection_revision": US_SELECTION_REVISION,
+            "model": None,
             "desk_stance": stance,
             "headline": (
-                " / ".join(dict.fromkeys(row["headline"] for row in batch_advice))
-                if batch_advice else "exact US CompanyAnalysis를 기다립니다."
+                f"결정론 선별 {len(selected_revisions)}건"
+                f" / 적격 {len(eligible_rows)}건 중 하드블록 {len(blocked_rows)}건"
+                if eligible_rows else "exact US CompanyAnalysis를 기다립니다."
             )[:500],
-            "market_context": [item for row in batch_advice for item in row["market_context"]][:8],
             "decisions": decisions,
             "selected_identities": selected,
             "eligible_identities": eligible_rows,
             "reviewed_identities": reviewed_rows,
             "deterministic_blocked_identities": blocked_rows,
-            "risks": [item for row in batch_advice for item in row["risks"]][:8],
             "data_gaps": (["EXACT_US_ANALYSIS_PENDING"] if pending else [])
             + ([
                 "NO_USABLE_US_CANDIDATE_FILE:" + (
@@ -965,8 +715,7 @@ def produce_us_shadow_plan(
                 )
             ] if candidate_file is None else [])
             + ([f"UNKNOWN_SEC_8K_ITEMS:{','.join(unknown_items)}"] if unknown_items else [])
-            + [f"DEGRADED_COHORT:{tag}" for tag in selection.cohort_tags]
-            + [item for row in batch_advice for item in row["data_gaps"]][:8],
+            + [f"DEGRADED_COHORT:{tag}" for tag in selection.cohort_tags],
             # Why this candidate set: file-selection receipts (including the honest degradation
             # reasons of the accepted file) and per-candidate drop counts.
             "candidate_source": selection.to_dict(),
@@ -975,7 +724,6 @@ def produce_us_shadow_plan(
             "cohort_tags": list(selection.cohort_tags),
             "candidate_reject_reasons": dict(sorted(candidate_reasons.items())),
             "candidates_considered": len(candidates),
-            "batch_count": len(batches),
             "evaluated_scenario_count": len(decisions),
             "execution_eligible_scenario_count": len(eligible_rows),
             "deterministic_blocked_scenario_count": len(blocked_rows),
@@ -995,30 +743,20 @@ def produce_us_shadow_plan(
             selection, dict(sorted(candidate_reasons.items())),
         )
     except Exception as exc:
-        # DK-18 S5-⑥ 정책 분기 — 실패 계열이 결과를 정한다.
-        #  · LLM 호출·예산·전송·출력계약 실패 → LLM 팔만 철회하고 같은 적격 모수의 결정론
-        #    baseline 을 계속 발행한다(llm_status=FAILED · llm_failure_reason 원문).
-        #  · 무결성·원장 손상(계획 무결성 불일치·집행 모수 발산·판독 불가) 또는 **미분류 예외**
-        #    → fail-closed. 손상된 입력 위에서 결정론 모수도 증명되지 않으므로 아무 권한도 주지
-        #    않고 사유를 원문으로 남긴다(deactivation_reason).
-        reason = f"{type(exc).__name__}: {exc}"
-        if isinstance(exc, _LLM_FAILURE_CLASSES):
-            fallback_us_shadow_approval(
-                us_state,
-                now=now,
-                reason=reason,
-                comparison_universe=tuple(deterministic_universe),
-                cohort_tags=selection.cohort_tags,
-            )
-        else:
-            deactivate_us_shadow_approval(us_state, now=now, reason=reason)
+        # 선별에서 LLM 이 빠진 뒤로는 "모델 팔만 죽는" 실패 계열이 존재하지 않는다. 남은 실패는
+        # 전부 입력·원장·무결성 계열(후보 파일 판독 불가·계획 무결성 불일치·집행 모수 발산)이고,
+        # 그 위에서는 결정론 모수도 증명되지 않으므로 예외 없이 fail-closed 다 — 아무 권한도 주지
+        # 않고 사유를 원문으로 각인한다.
+        deactivate_us_shadow_approval(
+            us_state, now=now, reason=f"{type(exc).__name__}: {exc}",
+        )
         raise
 
 
 __all__ = [
     "DEGRADED_COHORT_TAG",
-    "US_ADVICE_FILENAME", "US_PLAN_FILENAME", "US_PLAN_SCHEMA", "US_PROMPT_REVISION",
-    "UsCandidateSourceSelection", "UsLlmSelectionUnavailable", "UsPlanProductionReport",
+    "US_ADVICE_FILENAME", "US_PLAN_FILENAME", "US_PLAN_SCHEMA", "US_SELECTION_REVISION",
+    "UsCandidateSourceSelection", "UsPlanProductionReport",
     "UsTraderAdviceUnavailable",
-    "output_schema_for", "produce_us_shadow_plan",
+    "produce_us_shadow_plan",
 ]

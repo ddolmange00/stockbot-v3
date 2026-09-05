@@ -1688,7 +1688,14 @@ def _prepare_seed_scouts(
     watchlist_wanted: frozenset[str] = frozenset()
     if store is not None:
         # 같은 store 인스턴스에서 로드(러너가 주입·파일 이중 읽기 최소화).
-        watchlist_wanted = frozenset(store.active_symbols(store.load()))
+        #
+        # ``active_symbols`` 가 아니라 ``seed_eligible_symbols`` 를 쓴다(owner 2026-09-04
+        # "매매 주문이 관심종목 노이즈에서 발생 안 하게끔 근본 철저하게 분리"). 관심종목 원장에는
+        # **선별 등록**(screener·maturation·deep_entry·수동·시나리오 미체결)과 **일괄 등록**(그날
+        # 스캔 전량을 담아 둔 관측 풀)이 섞여 있고, seed 는 "노리는 종목을 universe 탈락에서 구제"하는
+        # 장치다. 일괄 등록분까지 seed 로 올리면 등록 정책이 곧 매매 정책이 되고, 후보→등록→seed→후보
+        # 피드백까지 생긴다. 관측 용도(시세 폴·외부 컨텍스트·화면)는 여전히 active 전체를 본다.
+        watchlist_wanted = frozenset(store.seed_eligible_symbols(store.load()))
     seed_extra: dict[str, BarData] = {}
     for sym in sorted(watchlist_wanted | realtime_symbols):
         if sym in existing_scout_symbols:

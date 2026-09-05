@@ -375,7 +375,11 @@ def test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher():
         and node.func.attr in {"kill", "killpg", "terminate", "send_signal", "system"}
     ]
     assert not kill_calls, f"web desk launcher must not stop processes: {kill_calls}"
-    stop_words = [text for text in code_literals if text in {"--stop", "stop", "sweep", "--force"}]
+    # ④ 의 대상은 **런처(restart_bot)에 보내는 argv** 다 — 데스크 자체 CLI 의 ``--stop``(대시보드·워커·
+    # 폴러만 내리고 러너 무접촉, 2026-09-05)은 러너 종료 명령이 아니다. 스폰 argv 안의 정지 어휘만 잡는다.
+    stop_words = [
+        text for argv in spawns for text in argv if text in {"--stop", "stop", "sweep", "--force"}
+    ]
     assert not stop_words, f"web desk launcher must not command the launcher to stop: {stop_words}"
 
     # ⑤ read-only 표면 기동 유지.

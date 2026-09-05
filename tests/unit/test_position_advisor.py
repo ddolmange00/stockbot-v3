@@ -786,10 +786,14 @@ class TestGenerationAndCache:
         assert cached_same is True and cached_after is False and len(calls) == 2
         assert advice["source_fingerprint"].startswith("position_advisor.v9.0badcafe|")
 
-    def test_model_comes_from_env_with_a_14b_default(self, monkeypatch):
+    def test_model_comes_from_env_with_shared_default(self, monkeypatch):
+        # 기본값은 리터럴이 아니라 local_llm SSOT 상수 — 모델 교체(2026-09-05 gemma4:12b) 때 테스트가
+        # 옛 이름을 고정하고 있으면 SSOT 한 곳만 바꾸는 계약이 깨진다.
+        from trade.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL
+
         monkeypatch.delenv("POSITION_ADVISOR_MODEL", raising=False)
         monkeypatch.delenv("INTERPRETATION_MODEL", raising=False)
-        assert resolve_model() == "qwen2.5:14b"
+        assert resolve_model() == DEFAULT_LOCAL_LLM_MODEL == "gemma4:12b"
 
         monkeypatch.setenv("INTERPRETATION_MODEL", "qwen2.5:7b")
         assert resolve_model() == "qwen2.5:7b"

@@ -303,10 +303,14 @@ def publish_us_shadow_approval(
     """
     if generated_at.tzinfo is None:
         raise UsShadowApprovalError("generated_at must be timezone-aware")
-    llm_selected = bool(identities)
+    # 모델이 선별에 관여했는지는 **모델 신원의 유무**로 정한다. 예전 계약은 ``bool(identities)``,
+    # 즉 "선택이 있으면 곧 LLM 선택"이었는데, 미장 선별이 결정론으로 바뀐 뒤(2026-09-04)로는 선택이
+    # 있어도 모델이 없다 — 그 상태에서 옛 계약은 존재하지 않는 모델 계보를 필수로 요구해 발행을
+    # 막았다. 계보는 여전히 지어내지 않는다: 모델을 주장한 호출자에게만 전 필드를 강제한다.
+    model_claimed = source_model is not None
 
     def _provenance(value: object, field: str) -> str | None:
-        if llm_selected:
+        if model_claimed:
             return _text(value, field)
         return None if value is None else _text(value, field)
 
@@ -373,21 +377,34 @@ def publish_us_shadow_approval(
             ShadowComparisonArm.ELIGIBLE_NOT_SELECTED.value: not_selected_arm,
         },
     }
-    # US-6: LLM 선택이 없으면 결정론 baseline(arm 규칙 그대로, 상한만 적용)이 운영 선택이 된다.
-    if llm_selected:
-        selection_source = SELECTION_SOURCE_LLM
-        selected_rows = [identity.to_dict() for identity in identities]
-        resolved_llm_status = llm_status or LLM_STATUS_SELECTED
-        expiries = [_aware(identity.valid_until, "valid_until") for identity in identities]
-    else:
-        selection_source = SELECTION_SOURCE_DETERMINISTIC
-        fallback = [identity for _rank, identity in universe][: _baseline_limit()]
-        selected_rows = [identity.to_dict() for identity in fallback]
-        resolved_llm_status = llm_status or (
-            # 모델 신원이 아예 없으면 호출된 적이 없는 것이고, 있는데 선택이 0이면 관망이다.
-            LLM_STATUS_NOT_CALLED if model_id in (None, "NO_MODEL") else LLM_STATUS_WAIT
-        )
-        expiries = [_aware(identity.valid_until, "valid_until") for identity in fallback]
+    # 운영 선택 = 호출자가 준 선택 전부(owner 2026-09-04: "후보는 스캔 결과로 나온 전부").
+    #
+    # ``_baseline_limit()``(prior=5)은 **호출자가 아무것도 고르지 못했을 때** 적격 모수에서 몇 개를
+    # 대신 집어줄지의 상한이지, 리스크 캡이 아니다. 리스크는 book 등록 계층이 막는다 —
+    # ``US_SHADOW_MAX_SCENARIOS``(동시 계획 10) · ``max_gross_notional_usd`` ·
+    # ``max_aggregate_risk_usd`` · 섹터 집중 상한. 선별이 결정론으로 바뀐 뒤 이 상한을 선택 경로에도
+    # 걸면, 실제 리스크 가드보다 **더 위에서 더 좁게** 공급만 조여 적격 25건이 5건으로 잘린다
+    # (2026-09-04 실측). 그래서 명시 선택은 자르지 않고, 상한은 fallback 에만 남긴다.
+    chosen = (
+        list(identities)
+        if identities
+        else [identity for _rank, identity in universe][: _baseline_limit()]
+    )
+    selected_rows = [identity.to_dict() for identity in chosen]
+    expiries = [_aware(identity.valid_until, "valid_until") for identity in chosen]
+    # 운영 선택이 모델에서 나온 경우에만 LLM 계열이다 — 모델을 주장했어도 그 모델이 아무것도 고르지
+    # 않았다면 실제로 집행되는 것은 결정론 baseline 이므로 출처를 그렇게 적는다(US-6).
+    model_selected = bool(identities) and model_id not in (None, "NO_MODEL")
+    selection_source = (
+        SELECTION_SOURCE_LLM if model_selected else SELECTION_SOURCE_DETERMINISTIC
+    )
+    resolved_llm_status = llm_status or (
+        LLM_STATUS_SELECTED if model_selected
+        # 모델 신원이 아예 없으면 호출된 적이 없는 것이다(선별이 결정론이면 늘 이 경우).
+        else LLM_STATUS_NOT_CALLED if model_id in (None, "NO_MODEL")
+        # 모델은 있는데 선택이 0이면 관망이다.
+        else LLM_STATUS_WAIT
+    )
     if resolved_llm_status not in {
         LLM_STATUS_SELECTED, LLM_STATUS_WAIT, LLM_STATUS_NOT_CALLED, LLM_STATUS_FAILED,
     }:
