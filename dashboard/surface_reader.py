@@ -123,6 +123,7 @@ FRESHNESS_BROKEN = "BROKEN"
 #: 드리프트는 테스트가 잡는다(test_surface_reader 의 delivery 계약 락).
 _CHART_SERIES_BARS_DELIVERY = "STOCK_CHART_API"
 _MARKET_BRIEF_HISTORY_DELIVERY = "DURABLE_STORE_ONLY"
+_COMPANY_ANALYSIS_BODY_DELIVERY = "STOCK_ANALYSIS_API"
 
 
 def _offline_section(reason: str) -> dict[str, Any]:
@@ -255,7 +256,13 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
         "scenario_evaluation_jobs": {
             "status": "EMPTY", "count": 0, "items": [], "errors": [], **section,
         },
-        "company_analysis": {"status": "EMPTY", "count": 0, "items": [], **section},
+        # S13-3: 스냅샷 항목은 요약행이고 리포트 본문은 ``/api/stock/analysis`` 가 정본에서 읽는다 —
+        # 미러도 그 계약을 세운다(없으면 봇-off 화면이 "본문 축이 없는 옛 스냅샷"과 "봇 off"를
+        # 구분하지 못한다 · §6 mirror drift).
+        "company_analysis": {
+            "status": "EMPTY", "count": 0, "items": [],
+            "body_delivery": _COMPANY_ANALYSIS_BODY_DELIVERY, **section,
+        },
         "instrument_workspaces": {
             "status": "EMPTY", "count": 0, "items": [], "errors": [], **section,
         },

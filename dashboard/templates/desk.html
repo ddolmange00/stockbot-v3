@@ -9727,12 +9727,12 @@ function requestAdvice(code, force, retryCount){
   }
   _advice=null;
   setAdviceStatus({symbol:code,phase:'llm',startedAt:Date.now()});
-  var an=findAnalysis(code);
   fetch('/api/position/manual/advice',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({
       symbol:code, force:!!force,
       analysis_request_id:_analysisRequestIds[code]||null,
-      expected_analysis_id:_analysisExpectedIds[code]||(an&&an.analysis_id)||null
+      // 서버는 분석 정본 store 를 읽는다 — 화면도 같은 소스의 id 를 보낸다(S13-3).
+      expected_analysis_id:_analysisExpectedIds[code]||analysisIdFor(code)
     })})
    .then(function(r){ return r.json().then(function(d){ return {st:r.status,d:d}; }); })
    .then(function(x){
@@ -10605,7 +10605,8 @@ function levelSummaryCard(code, cand, an){
 </script>
 <script>
 "use strict";
-// ═══ 종목 리포트 (company_analysis Full view — 아래 ANL_TABS 가 탭 구성 SSOT) ══
+// ═══ 종목 리포트 (CompanyAnalysis full view — 아래 ANL_TABS 가 탭 구성 SSOT) ══
+// S13-3: 본문 소스는 표면 스냅샷 섹션이 아니라 GET /api/stock/analysis 다(요약행 + 지연 판독).
 var ANL_TABS=[['research','카이브로스 리서치'],['sum','요약'],['cons','컨센서스'],['biz','사업'],['fin','재무'],['deep','심층 데이터'],['disc','공시'],['px','가격·수급'],['ev','근거·품질']];
 var _anlTab='sum';
 var _discPageBySymbol={};
@@ -10862,19 +10863,21 @@ function disclosureDetailHtml(d,mkt,opts){
 }
 function selectDisclosure(key){
   if(!_curAnalysisCode)return; _discSelectedBySymbol[_curAnalysisCode]=key;
-  var an=findAnalysis(_curAnalysisCode), f=an?(an.full||an.quick||an):{};
+  var an=analysisDetailRow(_curAnalysisCode)||findAnalysis(_curAnalysisCode), f=an?(an.full||an.quick||an):{};
   var rows=analysisDisclosureRows(_curAnalysisCode,f), idx=rows.findIndex(function(d){return disclosureKey(d)===key;});
   if(idx>=0)_discPageBySymbol[_curAnalysisCode]=Math.floor(idx/10)+1;
   anlTab('disc',null);
 }
 function discGoPage(page){
   if(!_curAnalysisCode)return; _discPageBySymbol[_curAnalysisCode]=page;
-  var an=findAnalysis(_curAnalysisCode), f=an?(an.full||an.quick||an):{}, rows=analysisDisclosureRows(_curAnalysisCode,f);
+  var an=analysisDetailRow(_curAnalysisCode)||findAnalysis(_curAnalysisCode), f=an?(an.full||an.quick||an):{}, rows=analysisDisclosureRows(_curAnalysisCode,f);
   var first=rows[(page-1)*10]; if(first)_discSelectedBySymbol[_curAnalysisCode]=disclosureKey(first);
   anlTab('disc',null);
 }
 function openDisclosureModal(key,code){
-  var an=findAnalysis(code), f=an?(an.full||an.quick||an):{}, rows=analysisDisclosureRows(code,f), d=null;
+  if(!_anlDetail[code]){ ensureAnalysisDetail(code, function(){ openDisclosureModal(key,code); }); return; }
+  if(_anlDetail[code].state==='LOADING') return;   // 위 대기열 콜백이 다시 연다
+  var an=analysisDetailRow(code)||findAnalysis(code), f=an?(an.full||an.quick||an):{}, rows=analysisDisclosureRows(code,f), d=null;
   for(var i=0;i<rows.length;i++)if(disclosureKey(rows[i])===key){d=rows[i];break;}
   if(!d){toast('공시 데이터를 찾지 못했습니다.');return;}
   var title=$('discModalTitle'), body=$('discModalBody'), modal=$('discModal');
@@ -10885,6 +10888,54 @@ function openDisclosureModal(key,code){
 function closeDisclosureModal(){var modal=$('discModal');if(modal)modal.hidden=true;}
 function openAnalysisDisclosure(code,key){
   closeDisclosureModal(); _discSelectedBySymbol[code]=key; _anlTab='disc'; openAnalysis(code);
+}
+// ── 리포트 본문 지연 판독(S13-3) ──────────────────────────────────────────────
+// 표면 스냅샷의 company_analysis 항목은 **요약행**이다(목록·가격·레벨·뉴스 = 여러 종목을 한 번에
+// 보는 화면이 읽는 축). 6탭 리포트가 읽는 본문(공시·재무 시계열·지분·수급 심화·us_research·
+// 기간 점수)은 한 번에 한 종목만 쓰므로 그 종목 것만 GET /api/stock/analysis 로 읽는다 —
+// 실측(2026-09-05) 스냅샷 company_analysis 46.1MB 중 41.7MB 가 이 본문이었다.
+// 상태를 숨기지 않는다: 판독 중·부재·손상을 각각 사유로 말하고 재시도 버튼을 남긴다(§3-O⑤).
+var _anlDetail={};          // code -> {state:'LOADING'|'READY'|'ERROR', row:…, error:…}
+var _anlDetailWaiters={};   // code -> [cb] (같은 종목 중복 요청 0)
+function analysisDetailRow(code){ var d=_anlDetail[code]; return (d&&d.state==='READY')?d.row:null; }
+function analysisIdFor(code){
+  // 서버(라우트)는 분석 정본 store 를 읽으므로 expected_analysis_id 도 그 값이어야 한다.
+  // 본문을 아직 안 읽었으면 요약행 값으로 물러선다(둘 다 없으면 null).
+  var det=analysisDetailRow(code); if(det&&det.analysis_id) return det.analysis_id;
+  var an=findAnalysis(code); return (an&&an.analysis_id)||null;
+}
+function _anlDetailSettle(code, state){
+  _anlDetail[code]=state;
+  var waiters=_anlDetailWaiters[code]||[]; delete _anlDetailWaiters[code];
+  waiters.forEach(function(cb){ try{ cb(state); }catch(e){} });
+}
+function ensureAnalysisDetail(code, done){
+  var cur=_anlDetail[code];
+  if(cur&&cur.state!=='LOADING'){ if(done) done(cur); return; }
+  if(done) (_anlDetailWaiters[code]=_anlDetailWaiters[code]||[]).push(done);
+  if(cur&&cur.state==='LOADING') return;   // 진행 중 — 위 대기열이 결과를 받는다
+  _anlDetail[code]={state:'LOADING'};
+  fetch('/api/stock/analysis?symbol='+encodeURIComponent(code)+'&market='+encodeURIComponent(marketOf(code)))
+   .then(function(r){ return r.json().then(function(d){ return {st:r.status,d:d}; }); })
+   .then(function(x){
+      if(x.d&&x.d.ok){
+        var base=findAnalysis(code)||{};   // context(SC-4 횡단면 맥락)는 요약행이 계속 소유한다
+        _anlDetailSettle(code,{state:'READY', rowId:base.analysis_id||null,
+          row:Object.assign({},base,{
+          symbol:x.d.symbol, market:x.d.market, analysis_id:x.d.analysis_id,
+          revision:x.d.revision, evidence_set_id:x.d.evidence_set_id,
+          quick:x.d.quick, full:x.d.full})});
+      } else {
+        _anlDetailSettle(code,{state:'ERROR', error:((x.d&&x.d.error_code)||('HTTP '+x.st))+
+          ((x.d&&x.d.error)?' · '+x.d.error:'')});
+      }
+   })
+   .catch(function(e){ _anlDetailSettle(code,{state:'ERROR', error:'본문 조회 실패 · '+String(e)}); });
+}
+function invalidateAnalysisDetail(code){ delete _anlDetail[code]; delete _anlDetailWaiters[code]; }
+function retryAnalysisDetail(code){
+  invalidateAnalysisDetail(code);
+  if(_curAnalysisCode===code) anlTab(_anlTab,null);
 }
 function anlTabsHtml(){
   var an=_curAnalysisCode?findAnalysis(_curAnalysisCode):null;
@@ -10901,14 +10952,29 @@ function anlTab(k, btn){
   _anlTab=k;
   var el=$('anlTabBody'); if(!el||!_curAnalysisCode) return;
   activateTabButton('analysis',k,'anlTabBody',btn);
-  var an=findAnalysis(_curAnalysisCode);
+  var code=_curAnalysisCode;
+  var an=findAnalysis(code);
   if(!an){
-    if(k==='disc'&&fastDisclosuresFor(_curAnalysisCode).length){el.innerHTML=discTabBody({},marketOf(_curAnalysisCode));return;}
+    if(k==='disc'&&fastDisclosuresFor(code).length){el.innerHTML=discTabBody({},marketOf(code));return;}
     el.innerHTML='<p class="note">분석 데이터 없음</p>'; return;
   }
-  el.innerHTML=renderAnlTab(k, an, findCandidate(_curAnalysisCode));
+  // S13-3: 요약행은 있으나 본문은 정본 API 소유다. 준비 전에는 **빈 탭을 그리지 않고** 상태를 말한다.
+  var det=_anlDetail[code];
+  if(!det||det.state==='LOADING'){
+    el.innerHTML='<p class="note"><span class="ai-spinner"></span> 종목분석 정본 본문을 읽는 중…</p>';
+    ensureAnalysisDetail(code, function(){ if(_curAnalysisCode===code&&_anlTab===k) anlTab(k,null); });
+    return;
+  }
+  if(det.state==='ERROR'){
+    el.innerHTML='<p class="note" style="color:var(--err);margin:0 0 6px">종목 리포트 본문을 읽지 못했습니다 — '+
+      esc(det.error||'사유 미상')+'</p>'+
+      '<p class="note">가격·레벨·뉴스 요약은 표면 스냅샷 값으로 위에 그대로 표시됩니다. '+
+      '<button class="btn ghost sm" type="button" onclick="retryAnalysisDetail(\''+esc(code)+'\')">다시 시도</button></p>';
+    return;
+  }
+  el.innerHTML=renderAnlTab(k, det.row, findCandidate(code));
   // innerHTML 주입 뒤에야 canvas 가 DOM 에 존재한다 — 그리기는 여기 한 곳에서만 한다.
-  if(k==='fin') drawQuarterSeries(an);
+  if(k==='fin') drawQuarterSeries(det.row);
 }
 function kvRow(dt, dd){ return '<dt>'+dt+'</dt><dd>'+dd+'</dd>'; }
 // 백만원 단위 순매수 셀 — 부호·색(순매수=빨강/순매도=파랑) 포함
@@ -12026,11 +12092,11 @@ function requestCompanyResearch(code, force, retryCount){
   var prior=_companyResearch[key];
   if(slot) slot.innerHTML=(prior&&prior.advice?'<div class="note" style="margin-bottom:8px"><span class="ai-spinner"></span> 최신 분석으로 AI 요약 갱신 중 · 아래는 이전 분석 기준</div>'+researchAdviceHtml(prior.advice,true):'<p class="note">기업 리서치 작성 중… 재무·공시 finding·수급·횡단면·축적 지식을 읽습니다. 로컬 모델 첫 생성은 수 분 걸릴 수 있습니다.</p>');
   if(btn){btn.disabled=true;btn.textContent='작성 중…';}
-  var an=findAnalysis(code);
   var postResearch=function(){return fetch('/api/stock/research',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
       symbol:code,market:market,force:!!force,
       analysis_request_id:_analysisRequestIds[code]||null,
-      expected_analysis_id:_analysisExpectedIds[code]||(an&&an.analysis_id)||null
+      // 서버는 분석 정본 store 를 읽는다 — 화면도 같은 소스의 id 를 보낸다(S13-3).
+      expected_analysis_id:_analysisExpectedIds[code]||analysisIdFor(code)
     })}).then(function(r){return r.json().then(function(d){return {st:r.status,d:d};});});};
   var task=force?postResearch():fetch('/api/stock/research/cached?symbol='+encodeURIComponent(code)+'&market='+encodeURIComponent(market))
     .then(function(r){return r.json().then(function(d){return {st:r.status,d:d};});})
@@ -12076,6 +12142,13 @@ function openAnalysis(code, skipAutoRefresh){
   var cur=document.querySelector('.view.active'); if(cur&&cur.id!=='v-analysis') lastList=cur.id.replace('v-','');
   _curAnalysisCode=code; _manualReview=null;
   var cand=findCandidate(code); var an=findAnalysis(code);
+  // S13-3: 리포트 본문(정본 API)은 차트·시세와 병렬로 받는다 — 탭을 누른 뒤에야 시작하지 않는다.
+  // 캐시가 **그때 본 요약행**과 다른 분석을 가리키면(스냅샷이 새 revision 을 실어옴) 버리고 다시
+  // 읽는다 — 헤더는 새 rev 인데 리포트는 옛 본문인 상태를 만들지 않는다.
+  var _cachedDetail=_anlDetail[code];
+  if(_cachedDetail&&_cachedDetail.state==='READY'&&_cachedDetail.rowId!==((an&&an.analysis_id)||null))
+    invalidateAnalysisDetail(code);
+  if(an) ensureAnalysisDetail(code);
   var anIdt=an&&((an.full||an.quick||{}).identity)||{};
   var name=(anIdt.name)||_names[code]||(cand&&candName(cand))||nm(code)||code;
   _names[code]=name;
@@ -12169,6 +12242,8 @@ function pollAnalysis(code, requestId, tries){
       if(latest&&job.analysis_id&&latest.analysis_id===job.analysis_id){
         _analysisExpectedIds[code]=job.analysis_id;
         _analyzing[code]=false;
+        // 캐시된 본문은 옛 revision 이다(S13-3) — 버려야 새 리포트가 뜬다.
+        invalidateAnalysisDetail(code);
         if(_curAnalysisCode===code){ openAnalysis(code, true); requestCompanyResearch(code, false); }
         return;
       }

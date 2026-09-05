@@ -245,14 +245,23 @@ def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_netw
     surface = json.loads(Path(receipt["surface_snapshot"]).read_text(encoding="utf-8"))
     assert surface["company_analysis"]["items"][0]["symbol"] == "005930"
     assert surface["company_analysis"]["items"][0]["full"]["identity"]["sector"] == "전기·전자"
-    supply = surface["company_analysis"]["items"][0]["full"]["supply_snapshot"]
+    # S13-3: 표면 스냅샷 항목은 요약행이고 본문(수급·사업·공시)은 정본 store 소유다
+    # (``/api/stock/analysis`` 가 읽는 바로 그 파일). producer 가 실제로 무엇을 영속했는지는
+    # 그 정본에서 확인한다 — 스냅샷은 여기서 "요약행이 신원을 맞게 실었나"만 증명한다.
+    from trade.application.analyze_symbol import build_full_analysis_view
+
+    durable = build_full_analysis_view(
+        CompanyAnalysisStore(tmp_path / "observe").load("KR", "005930")
+    ).to_dict()
+    assert surface["company_analysis"]["body_delivery"] == "STOCK_ANALYSIS_API"
+    supply = durable["supply_snapshot"]
     assert supply["source_unit"] == "KIS_TR_PBMN"
     assert supply["foreign_net_buy"] == 500751.0
-    business_facts = surface["company_analysis"]["items"][0]["full"]["business_facts"]
+    business_facts = durable["business_facts"]
     assert [item["receipt_no"] for item in business_facts] == [
         "20260331000123", "20260331000123",
     ]
-    disclosures = surface["company_analysis"]["items"][0]["full"]["disclosures"]
+    disclosures = durable["disclosures"]
     assert disclosures[0]["receipt_no"] == "20260729000123"
     assert disclosures[0]["document_status"] == "PARSED"
     (workspace,) = surface["instrument_workspaces"]["items"]

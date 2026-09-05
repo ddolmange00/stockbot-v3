@@ -325,6 +325,98 @@ def _analysis_omitted_axes(rung: _AnalysisRung) -> list[str]:
     return sorted(omitted)
 
 
+#: 분석 본문의 출처 라벨(사실 시트에 그대로 실린다 — 어느 소스로 판단했는지 모델도 안다).
+_ANALYSIS_BODY_FROM_STORE = "COMPANY_ANALYSIS_STORE"
+_ANALYSIS_BODY_FROM_SUMMARY = "SURFACE_SUMMARY_ROW"
+
+#: 생산자 계약 문자열의 **로컬 사본**(S13-3). ``trade.infra.surface_export`` 를 import 하면 이
+#: 조언기가 표면 export 그래프 전체를 끌어온다 — 값만 복제하고 드리프트는 테스트가 잡는다
+#: (``dashboard/surface_reader._CHART_SERIES_BARS_DELIVERY`` 와 같은 관례).
+#: 이 값이 섹션에 실려 있으면 항목은 **요약행**이고 본문은 정본 store 가 소유한다.
+_COMPANY_ANALYSIS_BODY_DELIVERY = "STOCK_ANALYSIS_API"
+
+
+class _AnalysisBodyIndex:
+    """표면 요약행 → **CompanyAnalysis 정본 본문** 복원(심볼당 1회 판독·메모).
+
+    S13-3(2026-09-05): 표면 스냅샷의 ``company_analysis`` 항목은 요약행이 됐다(목록·가격·레벨·
+    뉴스). 이 사실 시트가 쓰는 축(``derived_metrics``·``piotroski``·``horizon_decision_scores``·
+    ``disclosures``)은 거기 없으므로 정본 store 에서 직접 읽는다. 대상은 **지원 시나리오 심볼**
+    뿐이고(보통 한 자릿수) 실측 최대 종목 9.4ms 라, 배치 크기 이분 탐색이 같은 심볼을 여러 번
+    투영해도 판독은 심볼당 1회다.
+
+    루트는 스냅샷이 스스로 각인한 ``producer_roots.observe_dir_resolved`` 를 쓴다 — 이 모듈은
+    설정을 모르고, 기본 경로로 물러서면 격리 실행(테스트·대체 루트)이 저장소 기본 ``data/observe``
+    를 조용히 읽는다(SC-0 재발 유형).
+
+    실패(루트 미각인·부재·판독 불가)는 **요약행 그대로 진행 + 사유 기록**이다. 사유는
+    ``body_source``/``body_unavailable_reason`` 으로 항목마다 실려 모델과 사람이 "축이 없다"와
+    "본문을 못 읽었다"를 구분한다(§3-O② 조용한 폴백 금지).
+    """
+
+    def __init__(self, snapshot: Mapping[str, Any]) -> None:
+        roots = snapshot.get("producer_roots")
+        raw = roots.get("observe_dir_resolved") if isinstance(roots, Mapping) else None
+        self._observe_dir = raw.strip() if isinstance(raw, str) and raw.strip() else None
+        self._bodies: dict[tuple[str, str], dict[str, Any] | None] = {}
+        self._reasons: dict[tuple[str, str], str] = {}
+        self._store: Any = None
+
+    def _load(self, market: str, symbol: str) -> dict[str, Any] | None:
+        key = (market, symbol)
+        if key in self._bodies:
+            return self._bodies[key]
+        body: dict[str, Any] | None = None
+        if self._observe_dir is None:
+            self._reasons[key] = (
+                "표면 스냅샷에 producer_roots.observe_dir_resolved 각인이 없어 분석 정본 루트를 "
+                "알 수 없습니다."
+            )
+        else:
+            from trade.application.analyze_symbol import (
+                build_full_analysis_view,
+                build_quick_analysis_view,
+            )
+            from trade.application.company_analysis_store import CompanyAnalysisStore
+
+            if self._store is None:
+                self._store = CompanyAnalysisStore(self._observe_dir)
+            try:
+                analysis = self._store.load(market, symbol)
+            except (OSError, ValueError) as exc:
+                analysis = None
+                self._reasons[key] = f"분석 정본 판독 실패: {type(exc).__name__}: {exc}"[:200]
+            else:
+                if analysis is None:
+                    self._reasons[key] = "분석 정본 파일 없음(요약행만 사용)."
+                else:
+                    body = {
+                        "analysis_id": analysis.analysis_id,
+                        "revision": analysis.revision,
+                        "evidence_set_id": analysis.evidence.evidence_set_id,
+                        "quick": build_quick_analysis_view(analysis).to_dict(),
+                        "full": build_full_analysis_view(analysis).to_dict(),
+                    }
+        self._bodies[key] = body
+        return body
+
+    def hydrate(self, item: Mapping[str, Any]) -> dict[str, Any]:
+        """요약행 1건 → 본문이 복원된 항목(``context`` 는 요약행 소유 그대로)."""
+        row = dict(item)
+        symbol = str(row.get("symbol") or "").strip()
+        market = str(row.get("market") or "").strip().upper() or "KR"
+        body = self._load(market, symbol) if symbol else None
+        if body is None:
+            row["body_source"] = _ANALYSIS_BODY_FROM_SUMMARY
+            reason = self._reasons.get((market, symbol))
+            if reason:
+                row["body_unavailable_reason"] = reason
+            return row
+        row.update(body)
+        row["body_source"] = _ANALYSIS_BODY_FROM_STORE
+        return row
+
+
 def _project_one_analysis(item: Mapping[str, Any], rung: _AnalysisRung) -> dict[str, Any]:
     """분석 1건 → 한 조임 단계의 bounded 투영(순수 함수)."""
     quick = item.get("quick") if isinstance(item.get("quick"), Mapping) else {}
@@ -369,6 +461,11 @@ def _project_one_analysis(item: Mapping[str, Any], rung: _AnalysisRung) -> dict[
         "omitted_axes": _analysis_omitted_axes(rung),
         "projection_rung": _ANALYSIS_RUNGS.index(rung),
     }
+    # 본문 출처(S13-3) — 요약행 체제에서만 실린다. "축이 없다"와 "본문을 못 읽었다"는 다른 사실이라
+    # 못 읽었으면 사유까지 남긴다(전량 섹션이 오는 구 스냅샷에서는 이 키 자체가 없다 = 형상 불변).
+    for key in ("body_source", "body_unavailable_reason"):
+        if item.get(key):
+            projected[key] = item[key]
     if rung.include_context_flow:
         projected["context"] = _compact(
             {"flow": context.get("flow")}, max_depth=rung.max_depth, max_rows=rung.max_rows,
@@ -378,23 +475,41 @@ def _project_one_analysis(item: Mapping[str, Any], rung: _AnalysisRung) -> dict[
 
 
 def _project_company_analysis(
-    section: Any, *, supported_symbols: set[str], max_bytes: int,
+    section: Any,
+    *,
+    supported_symbols: set[str],
+    max_bytes: int,
+    bodies: _AnalysisBodyIndex | None = None,
 ) -> dict[str, Any]:
     """Project only analyses that can inform an exact supported scenario.
 
-    The surface section contains every durable analysis and can exceed hundreds of kilobytes per
-    company.  The advisor instead gets an explicit, revision-pinned allowlist bounded by a
-    per-symbol byte target: each analysis is tightened down :data:`_ANALYSIS_RUNGS` until it fits.
-    Missing analyses remain visible as coverage facts and dropped axes stay visible per item.
+    The advisor gets an explicit, revision-pinned allowlist bounded by a per-symbol byte target:
+    each analysis is tightened down :data:`_ANALYSIS_RUNGS` until it fits.  Missing analyses remain
+    visible as coverage facts and dropped axes stay visible per item.
+
+    S13-3(2026-09-05): 입력 섹션은 이제 요약행이라 여기 필요한 축(공시·파생지표·F-Score·기간
+    점수)이 그 안에 없다. ``bodies`` 가 **허용된 심볼만** 정본 store 에서 본문을 복원하고, 복원
+    실패는 항목의 ``body_source``/``body_unavailable_reason`` 으로 남는다(전량 섹션이 들어오는
+    구 스냅샷·테스트 fixture 도 그대로 통과한다 — 그때는 요약행이 곧 전량이다).
     """
     source = section if isinstance(section, Mapping) else {}
+    # 요약행 체제는 섹션이 스스로 선언한다(생산자 계약). 전량 섹션(구 스냅샷·fixture)이면 복원
+    # 자체를 하지 않아 투영이 종전과 byte 단위로 같다.
+    lazy_bodies = (
+        bodies is not None
+        and str(source.get("body_delivery") or "") == _COMPANY_ANALYSIS_BODY_DELIVERY
+    )
     selected: list[dict[str, Any]] = []
     found: set[str] = set()
     over_target: list[str] = []
-    for item in _rows(source, "items"):
-        symbol = str(item.get("symbol") or "").strip()
+    summary_only: list[str] = []
+    for row in _rows(source, "items"):
+        symbol = str(row.get("symbol") or "").strip()
         if not symbol or symbol not in supported_symbols or symbol in found:
             continue
+        item = bodies.hydrate(row) if lazy_bodies else row
+        if item.get("body_source") == _ANALYSIS_BODY_FROM_SUMMARY:
+            summary_only.append(symbol)
         projected: dict[str, Any] = {}
         for rung in _ANALYSIS_RUNGS:
             projected = _project_one_analysis(item, rung)
@@ -417,9 +532,13 @@ def _project_company_analysis(
             "per_symbol_target_bytes": max_bytes,
             "rung_count": len(_ANALYSIS_RUNGS),
             "symbols_over_target": sorted(over_target),
+            # 본문을 정본에서 못 읽어 요약행만으로 투영한 심볼(0 이 정상 — 비면 숨기지 않는다).
+            "symbols_without_durable_body": sorted(summary_only),
+            "body_delivery": source.get("body_delivery"),
             "note": (
                 "각 분석은 진입 판단 필수 축만 실은 bounded 투영이다. omitted_axes 는 "
-                "'사실 없음'이 아니라 '이 프롬프트에 싣지 않음'이다."
+                "'사실 없음'이 아니라 '이 프롬프트에 싣지 않음'이다. 본문 출처는 항목별 "
+                "body_source 가 말한다(COMPANY_ANALYSIS_STORE = 정본 직독)."
             ),
         },
     }
@@ -813,6 +932,8 @@ class _FixedContextCache:
         self._snapshot = snapshot
         self._facts: dict[int, dict[str, Any]] = {}
         self._bytes: dict[int, int] = {}
+        # 분석 본문(정본 store)도 배치·조임 단계와 무관하므로 여기서 한 번만 판독한다(S13-3).
+        self.analysis_bodies = _AnalysisBodyIndex(snapshot)
 
     def facts(self, level: int) -> dict[str, Any]:
         cached = self._facts.get(level)
@@ -946,6 +1067,7 @@ def _build_trader_fact_sheet(
         "company_analysis": _project_company_analysis(
             snapshot.get("company_analysis"), supported_symbols=supported_symbols,
             max_bytes=resolved.analysis_bytes_per_symbol,
+            bodies=fixed_cache.analysis_bodies,
         ),
         "scenario_queue_context": fixed["scenario_queue_context"],
         "supported_scenarios": scenarios,

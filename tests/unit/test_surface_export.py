@@ -2673,6 +2673,194 @@ def test_company_analysis_section_projects_same_quick_and_full_revision_and_isol
     assert context["screen"]["available"] is False and context["screen"]["blank_reason"]
 
 
+# ── S13-3: company_analysis 요약행 계약 ─────────────────────────────────────────────
+# 실측(2026-09-05) 표면 스냅샷 59.69MB 중 이 섹션이 46.06MB(77.2%)였고, 그 90.5%가 항목별
+# ``full`` 전량이었다. 요약행은 **여러 종목을 한 번에 보는 화면**이 읽는 축만 남기고 본문은
+# ``/api/stock/analysis`` 가 정본에서 읽는다. 아래 락은 그 경계가 흔들리면 red 가 된다.
+_SUMMARY_ROW_KEYS = {
+    "symbol", "market", "analysis_id", "revision", "evidence_set_id", "quick", "full", "context",
+}
+
+
+def _analysis_summary_snapshot(tmp_path):
+    """정본 1건을 저장하고 실제 export 스냅샷의 company_analysis 섹션을 돌려준다."""
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+
+    from tests.unit.test_company_analysis import _analysis
+
+    CompanyAnalysisStore(tmp_path / "observe").save(_analysis())
+    snapshot = surface_export.build_surface_snapshot(
+        _settings(tmp_path), now=_NOW, allow_network_enrichment=False,
+    )
+    return snapshot, snapshot["company_analysis"]
+
+
+def test_company_analysis_snapshot_rows_are_summaries_with_a_stated_body_delivery(tmp_path):
+    """스냅샷 행 = 요약행. 본문 축은 빠지고 **어디 사는지**를 섹션이 말한다(§3-O⑤)."""
+    _snap, section = _analysis_summary_snapshot(tmp_path)
+
+    assert section["status"] == "VALID" and section["count"] == 1 and section["errors"] == []
+    assert section["body_delivery"] == surface_export.COMPANY_ANALYSIS_BODY_DELIVERY
+    item = section["items"][0]
+    assert set(item) == _SUMMARY_ROW_KEYS
+    # 소비자가 실제로 읽는 4축 + 신원은 남는다.
+    assert set(item["full"]) <= set(surface_export._COMPANY_ANALYSIS_SUMMARY_FULL_KEYS)
+    assert {"identity", "market_snapshot", "technicals", "news"} <= set(item["full"])
+    assert item["quick"]["identity"]["sector"] == "전기전자"          # portfolio_ledger 소비
+    assert item["full"]["market_snapshot"]["price"] == 70100.0        # resolve_local_price 소비
+    assert isinstance(item["context"], dict) and {"peers", "screen", "flow"} <= set(item["context"])
+    # 본문 축(공시·재무 시계열·지분·수급 심화)은 스냅샷에 없다 — 그것이 이 슬라이스의 목적이다.
+    for dropped in (
+        "disclosures", "financial_periods", "governance", "us_research", "credit_balance",
+        "investor_flow", "short_flow", "piotroski", "consensus", "business_facts",
+        "institutional_ownership", "investment_sleeves", "horizon_decision_scores",
+        "derived_metrics", "supply_snapshot", "short_interest", "section_blank_reasons",
+    ):
+        assert dropped not in item["full"], f"요약행에 본문 축이 남았다: {dropped}"
+
+
+def test_company_analysis_summary_row_is_much_smaller_than_the_full_section(tmp_path):
+    """축소가 실제로 일어났는지 바이트로 확인한다(라벨만 바뀌고 크기가 그대로면 red)."""
+    import json
+
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+
+    from tests.unit.test_company_analysis import _analysis
+
+    observe = tmp_path / "observe"
+    CompanyAnalysisStore(observe).save(_analysis())
+    full_section = surface_export.build_company_analysis_section(observe)
+    slim_section = surface_export.slim_company_analysis_section(full_section)
+
+    def size(section):
+        return len(json.dumps(section, ensure_ascii=False).encode("utf-8"))
+
+    assert size(slim_section) < size(full_section)
+    # 전량 섹션은 변형되지 않는다(같은 export 안에서 다른 소비자가 계속 읽는다).
+    assert "disclosures" in full_section["items"][0]["full"]
+
+
+def test_slim_company_analysis_section_keeps_the_health_envelope(tmp_path):
+    """손상 섹션의 status/count/errors/blank_reason 계약은 축소로 바뀌지 않는다."""
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+    from trade.shared.paths import company_analysis_dir
+
+    from tests.unit.test_company_analysis import _analysis
+
+    observe = tmp_path / "observe"
+    CompanyAnalysisStore(observe).save(_analysis())
+    (company_analysis_dir(observe) / "KR_000660.json").write_text("{broken", encoding="utf-8")
+
+    full_section = surface_export.build_company_analysis_section(observe)
+    slim_section = surface_export.slim_company_analysis_section(full_section)
+
+    for key in ("status", "count", "errors", "blank_reason"):
+        assert slim_section[key] == full_section[key]
+    assert slim_section["status"] == "PARTIAL" and len(slim_section["errors"]) == 1
+
+
+def test_summary_row_still_feeds_the_briefing_projection_news_lane(tmp_path):
+    """브리핑 투영(``BRIEFING_NEWS_ONLY``)이 읽는 ``full.news``/``full.identity.market`` 보존 락."""
+    snapshot, _section = _analysis_summary_snapshot(tmp_path)
+
+    projected = surface_export.build_briefing_surface_projection(snapshot)["company_analysis"]
+
+    assert projected["delivery"] == "BRIEFING_NEWS_ONLY"
+    row = projected["items"][0]
+    assert row["symbol"] == "005930"
+    assert row["full"]["identity"]["market"] == "KR"
+    assert row["full"]["news"][0]["title"] == "삼성전자 실적 발표"
+
+
+def test_summary_row_keeps_the_keys_the_unmodifiable_interpretation_brief_reads(tmp_path):
+    """**수정 불가 소비자** 호환 락 — ``interpretation_brief`` 를 그대로 import 해 실행한다.
+
+    그 모듈(:mod:`trade.observe.market_context.interpretation_brief`)은 스냅샷 파일을 직접 읽어
+    종목 뉴스 노트(``full.news`` 의 ``title``/``published_at``)와 구조 지문을 만든다. 이 슬라이스는
+    그 파일을 고칠 수 없으므로, 요약행이 그 두 키를 계속 실어야 한다는 사실을 **실행으로** 증명한다.
+    """
+    from trade.observe.market_context import interpretation_brief as brief
+
+    snapshot, _section = _analysis_summary_snapshot(tmp_path)
+    # 사실 축약기는 시장 컨텍스트가 있어야 동작한다(없으면 해석 자체를 생략) — 최소값만 채운다.
+    snapshot["candidates"] = {
+        **(snapshot.get("candidates") or {}),
+        "market_context": {"kospi": {"close": 3100.0, "change_pct": 0.4}},
+    }
+
+    facts = brief._facts_from_snapshot(snapshot)
+
+    assert facts is not None
+    notes = facts["국장_뉴스"]
+    analysis_notes = [row for row in notes if row["basis"] == "COMPANY_ANALYSIS"]
+    assert analysis_notes, "요약행에서 종목 분석 뉴스 노트가 사라졌다(수정 불가 소비자 파손)"
+    assert analysis_notes[0]["symbol"] == "005930"
+    assert analysis_notes[0]["title"] == "삼성전자 실적 발표"
+    assert analysis_notes[0]["published_at"] == "2026-07-29T23:00:00+00:00"
+    # 구조 지문도 같은 두 키를 읽는다 — 비면 재분석이 브리핑을 갱신하지 못한다.
+    fingerprint = brief._structural_fingerprint(snapshot, "2026-07-30", "")
+    assert "005930:2026-07-29T23:00:00+00:00" in fingerprint
+
+
+def test_summary_row_mutation_breaks_the_unmodifiable_consumer(tmp_path):
+    """뮤테이션 락(자기검증): 요약행에서 ``full.news`` 를 빼면 위 소비자 락이 red 가 된다."""
+    import pytest
+    from trade.observe.market_context import interpretation_brief as brief
+
+    original = surface_export._COMPANY_ANALYSIS_SUMMARY_FULL_KEYS
+    try:
+        surface_export._COMPANY_ANALYSIS_SUMMARY_FULL_KEYS = tuple(
+            key for key in original if key != "news"
+        )
+        snapshot, _section = _analysis_summary_snapshot(tmp_path)
+        snapshot["candidates"] = {
+            **(snapshot.get("candidates") or {}),
+            "market_context": {"kospi": {"close": 3100.0, "change_pct": 0.4}},
+        }
+        facts = brief._facts_from_snapshot(snapshot)
+        assert not [row for row in facts["국장_뉴스"] if row["basis"] == "COMPANY_ANALYSIS"]
+        # 같은 뮤테이션 아래에서 위 호환 락이 실제로 red 가 되어야 가드가 공허하지 않다.
+        with pytest.raises(AssertionError, match="수정 불가 소비자 파손"):
+            test_summary_row_keeps_the_keys_the_unmodifiable_interpretation_brief_reads(
+                tmp_path / "mutation"
+            )
+    finally:
+        surface_export._COMPANY_ANALYSIS_SUMMARY_FULL_KEYS = original
+
+
+def test_us_trader_advisor_reads_the_store_not_the_summary_section(tmp_path):
+    """**수정 불가 소비자 2** — ``us_trader_advisor`` 는 표면 섹션이 아니라 정본 store 를 읽는다.
+
+    그 모듈의 ``analysis_projection``(``_compact`` 입력)은 ``CompanyAnalysis.to_dict()`` 형상이고
+    소스는 ``CompanyAnalysisStore.load('US', symbol)`` 이다(us_trader_advisor.py:566,577,599).
+    따라서 이 슬라이스의 요약행 축소와 **무관**하다 — 그 사실을 실행으로 고정한다.
+    """
+    from tests.unit.test_company_analysis import _analysis
+    from us_trade.application import us_trader_advisor
+
+    analysis = _analysis()
+    facts = us_trader_advisor._facts_for(_CandidateStub(), _IdentityStub(), analysis)
+    company = facts["company_analysis"]
+    # 요약행에는 없는 축이 그대로 실린다(= 표면 섹션을 읽지 않는다는 증거).
+    assert company["analysis_id"] == analysis.analysis_id
+    assert {"business_facts", "financial_periods", "valuation", "filing_intelligence"} <= set(company)
+    assert company["projection_receipt"]["full_analysis_id"] == analysis.analysis_id
+
+
+class _CandidateStub:
+    """``_facts_for`` 가 후보에서 읽는 표면(``rank``·``to_dict``)만 가진 최소 스텁."""
+
+    rank = 1
+
+    def to_dict(self):
+        return {"symbol": "005930", "rank": 1, "candidate_evidence": {"symbol": "005930"}}
+
+
+class _IdentityStub:
+    def to_dict(self):
+        return {"scenario_revision": "scenario-rev-1", "symbol": "005930"}
+
+
 def test_us_company_analysis_gets_cap_only_nasdaq_peer_context(tmp_path) -> None:
     from tests.unit.test_produce_us_company_analysis import _FakeUsQuoteClient, _produce
 
@@ -2781,8 +2969,13 @@ def test_company_analysis_context_reaches_the_desk_from_todays_files_without_rea
     item = snapshot["company_analysis"]["items"][0]
     assert item["symbol"] == "005930"
     # 분석 정본은 순위를 갖고 있지 않은 구 revision인데도 화면에는 오늘 순위가 붙는다.
-    assert item["full"]["derived_metrics"] is None or (
-        (item["full"]["derived_metrics"].get("market_cap") or {}).get("sector_rank") is None
+    # S13-3: 스냅샷 행은 요약행이라 ``derived_metrics`` 를 싣지 않는다 — 그 사실은 전량 섹션
+    # (같은 producer 의 pre-slim 산출)에서 확인한다.
+    full_item = surface_export.build_company_analysis_section(
+        observe_dir, state_dir=state_dir, market="KR",
+    )["items"][0]
+    assert full_item["full"]["derived_metrics"] is None or (
+        (full_item["full"]["derived_metrics"].get("market_cap") or {}).get("sector_rank") is None
     )
     peers = item["context"]["peers"]
     assert peers["available"] is True

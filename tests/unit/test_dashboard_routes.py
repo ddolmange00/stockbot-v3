@@ -4557,6 +4557,197 @@ class TestDeskSurface:
         assert "NASDAQ 동일 산업" in peers
 
 
+class TestStockAnalysisReadRoute:
+    """GET /api/stock/analysis — 리포트 본문의 **유일한** 판독 경로(S13-3).
+
+    표면 스냅샷의 ``company_analysis`` 항목이 요약행이 되면서 6탭 리포트 본문은 이 라우트가
+    정본에서 읽는다. 부재·손상을 빈 객체로 위장하지 않는 것이 이 라우트 계약의 핵심이다.
+    """
+
+    @pytest.fixture
+    def observe_dir(self, tmp_path):
+        path = tmp_path / "analysis_observe"
+        path.mkdir()
+        return path
+
+    @pytest.fixture
+    def client(self, dirs, snapshot_path, observe_dir):
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path, observe_dir=observe_dir,
+        ))
+
+    def _save(self, observe_dir):
+        from trade.application.company_analysis_store import CompanyAnalysisStore
+
+        from tests.unit.test_company_analysis import _analysis
+
+        analysis = _analysis()
+        CompanyAnalysisStore(observe_dir).save(analysis)
+        return analysis
+
+    def test_returns_the_exact_durable_quick_and_full_views(self, client, observe_dir):
+        analysis = self._save(observe_dir)
+
+        body = client.get("/api/stock/analysis?symbol=005930&market=KR").json()
+
+        assert body["ok"] is True
+        assert body["source"] == "COMPANY_ANALYSIS_STORE"
+        assert body["execution_authority"] == "RESEARCH_ONLY"
+        assert (body["symbol"], body["market"]) == ("005930", "KR")
+        assert body["analysis_id"] == analysis.analysis_id
+        assert body["revision"] == analysis.revision
+        assert body["evidence_set_id"] == analysis.evidence.evidence_set_id
+        # 요약행에 없는 본문 축이 여기서 나온다 — 그것이 이 라우트의 존재 이유다.
+        assert body["full"]["financial_periods"][0]["eps"] == 5500.0
+        assert body["full"]["disclosures"][0]["receipt_no"] == "20260730000123"
+        assert body["quick"]["identity"]["sector"] == "전기전자"
+        # producer 와 같은 투영 SSOT 를 쓴다(형상 드리프트 0).
+        from trade.infra.surface_export import build_company_analysis_section
+
+        produced = json.loads(json.dumps(
+            build_company_analysis_section(observe_dir)["items"][0], ensure_ascii=False,
+        ))
+        assert body["full"] == produced["full"] and body["quick"] == produced["quick"]
+
+    def test_lowercase_market_is_normalised(self, client, observe_dir):
+        self._save(observe_dir)
+        assert client.get("/api/stock/analysis?symbol=005930&market=kr").json()["ok"] is True
+
+    def test_missing_analysis_is_a_typed_404_not_an_empty_object(self, client, observe_dir):
+        response = client.get("/api/stock/analysis?symbol=000660&market=KR")
+
+        assert response.status_code == 404
+        body = response.json()
+        assert body["ok"] is False and body["error_code"] == "ANALYSIS_NOT_FOUND"
+        assert body["error"] and body["symbol"] == "000660"
+        assert "quick" not in body and "full" not in body
+
+    def test_corrupt_analysis_is_a_typed_500_with_the_reason(self, client, observe_dir):
+        from trade.shared.paths import company_analysis_dir
+
+        target = company_analysis_dir(observe_dir)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "KR_005930.json").write_text("{broken", encoding="utf-8")
+
+        response = client.get("/api/stock/analysis?symbol=005930&market=KR")
+
+        assert response.status_code == 500
+        body = response.json()
+        assert body["error_code"] == "ANALYSIS_UNREADABLE" and body["error"]
+
+    def test_unsupported_market_and_blank_symbol_are_rejected(self, client):
+        blank = client.get("/api/stock/analysis?symbol=&market=KR")
+        assert blank.status_code == 400 and blank.json()["error_code"] == "SYMBOL_REQUIRED"
+        bad = client.get("/api/stock/analysis?symbol=005930&market=JP")
+        assert bad.status_code == 400 and bad.json()["error_code"] == "MARKET_UNSUPPORTED"
+
+    def test_route_is_read_only(self, client, observe_dir):
+        self._save(observe_dir)
+        assert client.post("/api/stock/analysis", json={"symbol": "005930"}).status_code == 405
+
+
+class TestDeskLazyAnalysisBody:
+    """데스크가 요약행 위에서 본문을 **지연 판독**하고 상태를 숨기지 않는지(§3-O⑤)."""
+
+    def test_report_tabs_render_from_the_lazily_fetched_detail(self, client):
+        body = _js_function_body(client.get("/desk").text, "anlTab")
+
+        assert "ensureAnalysisDetail(code" in body, "탭이 본문 판독을 걸지 않는다"
+        assert "renderAnlTab(k, det.row" in body, "탭이 요약행으로 리포트를 그린다"
+        assert "drawQuarterSeries(det.row)" in body
+        assert "정본 본문을 읽는 중" in body, "판독 중 상태가 없다(빈 탭 위장)"
+        assert "읽지 못했습니다" in body and "retryAnalysisDetail" in body, "실패 사유·재시도가 없다"
+
+    def test_detail_fetcher_targets_the_read_route_and_keeps_the_summary_context(self, client):
+        body = _js_function_body(client.get("/desk").text, "ensureAnalysisDetail")
+
+        assert "'/api/stock/analysis?symbol='" in body
+        assert "marketOf(code)" in body
+        assert "findAnalysis(code)||{}" in body, "요약행의 context(SC-4)를 버린다"
+        assert "state:'ERROR'" in body, "실패를 상태로 남기지 않는다"
+
+    def test_reanalysis_invalidates_the_cached_body(self, client):
+        html = client.get("/desk").text
+
+        assert "invalidateAnalysisDetail(code)" in _js_function_body(html, "pollAnalysis")
+        # 스냅샷이 새 분석을 실어오면(잡 폴링을 안 거친 경로) 캐시된 옛 본문을 버린다 —
+        # 헤더는 새 revision 인데 리포트는 옛 본문인 상태를 만들지 않는다.
+        opened = _js_function_body(html, "openAnalysis")
+        assert "_cachedDetail.rowId!==((an&&an.analysis_id)||null)" in opened
+        assert "invalidateAnalysisDetail(code)" in opened
+
+    def test_expected_analysis_id_comes_from_the_same_source_the_server_reads(self, client):
+        html = client.get("/desk").text
+
+        helper = _js_function_body(html, "analysisIdFor")
+        assert "analysisDetailRow(code)" in helper and "findAnalysis(code)" in helper
+        # 헬퍼 자신은 제외한다(도크 주석에 같은 어휘가 든다) — 실제 **전송자**만 검사 대상.
+        senders = [
+            name for name in re.findall(r"\nfunction (\w+)\(", html)
+            if name != "analysisIdFor"
+            and "expected_analysis_id:" in _js_function_body(html, name)
+        ]
+        assert senders, "expected_analysis_id 를 보내는 함수를 못 찾았다 — 셀렉터 확인"
+        for name in senders:
+            assert "analysisIdFor(code)" in _js_function_body(html, name), (
+                f"{name} 이 서버가 읽지 않는 소스의 analysis_id 를 보낸다"
+            )
+
+    def test_lazy_detail_state_machine_runs_in_node_vm(self, tmp_path, client):
+        """스텁 fetch 위에서 실제로 실행한다 — 문자열 검사로는 상태 전이를 알 수 없다.
+
+        node 부재면 skip(없는 검증을 통과로 적지 않는다 — 원칙 G)."""
+        import shutil
+
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node 부재 — 지연 판독 런타임 검증 미실행(거짓 통과 방지 skip)")
+
+        html = client.get("/desk").text
+        impl = "\n;\n".join([
+            _js_var_src(html, "_anlDetail"),
+            _js_var_src(html, "_anlDetailWaiters"),
+            _js_function_src(html, "analysisDetailRow"),
+            _js_function_src(html, "analysisIdFor"),
+            _js_function_src(html, "_anlDetailSettle"),
+            _js_function_src(html, "ensureAnalysisDetail"),
+            _js_function_src(html, "invalidateAnalysisDetail"),
+        ])
+        src = tmp_path / "desk_lazy_case.js"
+        src.write_text(
+            _LAZY_ANALYSIS_VM_STUBS + "\n;\n" + impl + "\n;\n" + _LAZY_ANALYSIS_VM_CASE,
+            encoding="utf-8",
+        )
+        driver = tmp_path / "run_lazy_vm.js"
+        driver.write_text(
+            "const vm=require('vm'), fs=require('fs');\n"
+            "const res=vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'),"
+            " vm.createContext({console}), {filename:'desk_lazy.js'});\n"
+            "process.stdout.write(String(res));\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [node, str(driver), str(src)], capture_output=True, text=True, encoding="utf-8",
+        )
+        assert proc.returncode == 0, f"지연 판독 런타임 실패:\n{proc.stderr}"
+        out = json.loads(proc.stdout)
+
+        assert out["fetchCount"] == 1, "같은 종목에 요청이 두 번 나갔다"
+        assert out["url"].startswith("/api/stock/analysis?symbol=005930")
+        assert out["loading"] == "LOADING"
+        assert out["idWhileLoading"] == "summary-id", "판독 전에는 요약행 id 로 물러서야 한다"
+        assert out["state"] == "READY" and out["cbCount"] == 2, "대기 콜백이 전부 깨어나지 않았다"
+        assert out["keptContext"] == 3, "요약행의 SC-4 맥락이 사라졌다"
+        assert out["bodyRows"] == 1 and out["eps"] == 5500.0, "정본 본문이 실리지 않았다"
+        assert out["analysisId"] == "durable-id", "서버가 읽는 정본 id 를 쓰지 않는다"
+        assert out["afterInvalidate"] is True
+        assert out["idFallback"] == "summary-id"
+        # 실패는 상태로 남는다(빈 리포트로 위장하지 않는다).
+        assert out["errState"] == "ERROR" and "ANALYSIS_NOT_FOUND" in out["errText"]
+        assert out["errCached"] == "ERROR" and out["fetchTotal"] == 2
+
+
 def test_desk_inline_js_parses():
     """desk.html 인라인 JS 파싱 게이트(JS 깨지면 데스크 전체 백지인데 라우트 테스트는 green).
     node 있으면 실검사, 없으면 skip(없는 검증 표기 금지 — 원칙 G)."""
@@ -6692,6 +6883,71 @@ def _js_var_src(html: str, name: str) -> str:
     end = _js_block_at(html, open_brace)
     assert end > 0, f"var {name} 의 중괄호가 닫히지 않는다"
     return html[start + 1 : end + 1] + ";"
+
+
+# 지연 분석 본문 판독 런타임 검증용 스텁(S13-3). 브라우저 없이 상태기계만 실행한다 —
+# fetch 는 **동기 thenable** 로 흉내내 '요청 중(LOADING)'과 '도착 후(READY)'를 한 프로세스에서
+# 관찰한다. 데스크의 다른 블록(렌더·차트)은 넣지 않는다.
+_LAZY_ANALYSIS_VM_STUBS = """
+var _fetchCalls=[], _resolveFetch=null;
+function SyncP(){ this.settled=false; this.value=undefined; this.cbs=[]; }
+SyncP.prototype.then=function(cb){
+  var next=new SyncP(), self=this;
+  var run=function(v){ next.settle(cb(v)); };
+  if(self.settled) run(self.value); else self.cbs.push(run);
+  return next;
+};
+SyncP.prototype.catch=function(){ return this; };
+SyncP.prototype.settle=function(v){
+  var self=this;
+  if(v && typeof v.then==='function'){ v.then(function(x){ self.settle(x); }); return; }
+  self.settled=true; self.value=v;
+  var cbs=self.cbs; self.cbs=[]; cbs.forEach(function(f){ f(v); });
+};
+function fetch(url){
+  _fetchCalls.push(url);
+  var p=new SyncP();
+  _resolveFetch=function(response){ p.settle(response); };
+  return p;
+}
+function jsonResponse(status, payload){
+  return {status:status, json:function(){ var q=new SyncP(); q.settle(payload); return q; }};
+}
+function marketOf(){ return 'KR'; }
+function findAnalysis(code){
+  return {symbol:code, market:'KR', analysis_id:'summary-id',
+          context:{screen:{deep:{rank:3}}}, full:{news:[{title:'n'}]}};
+}
+"""
+
+_LAZY_ANALYSIS_VM_CASE = """
+var out={};
+ensureAnalysisDetail('005930', function(s){ out.cb1=s.state; });
+ensureAnalysisDetail('005930', function(s){ out.cb2=s.state; });
+out.fetchCount=_fetchCalls.length;
+out.url=_fetchCalls[0];
+out.loading=_anlDetail['005930'].state;
+out.idWhileLoading=analysisIdFor('005930');
+_resolveFetch(jsonResponse(200, {ok:true, symbol:'005930', market:'KR',
+  analysis_id:'durable-id', revision:'r1', evidence_set_id:'e1',
+  quick:{identity:{sector:'전기전자'}},
+  full:{disclosures:[{receipt_no:'1'}], financial_periods:[{eps:5500.0}]}}));
+out.state=_anlDetail['005930'].state;
+out.cbCount=[out.cb1,out.cb2].filter(function(v){return v==='READY';}).length;
+var row=analysisDetailRow('005930');
+out.keptContext=row.context.screen.deep.rank;
+out.bodyRows=row.full.disclosures.length;
+out.eps=row.full.financial_periods[0].eps;
+out.analysisId=analysisIdFor('005930');
+invalidateAnalysisDetail('005930');
+out.afterInvalidate=(_anlDetail['005930']===undefined);
+out.idFallback=analysisIdFor('005930');
+ensureAnalysisDetail('000660', function(s){ out.errState=s.state; out.errText=s.error; });
+_resolveFetch(jsonResponse(404, {ok:false, error_code:'ANALYSIS_NOT_FOUND', error:'없음'}));
+out.errCached=_anlDetail['000660'].state;
+out.fetchTotal=_fetchCalls.length;
+JSON.stringify(out);
+"""
 
 
 # 팔레트 런타임 검증용 스텁 — 브라우저 없이 node vm 안에서 이 블록만 실제로 실행한다.

@@ -188,6 +188,94 @@ def test_fact_sheet_projects_only_supported_symbols_company_analysis_without_dep
     assert filing["filings"][0]["findings"][0]["finding_id"] == "F-000123-acde123456"
 
 
+def test_summary_row_snapshot_hydrates_the_analysis_body_from_the_durable_store(tmp_path):
+    """S13-3: 표면 섹션이 요약행이면 사실 시트는 **정본 store** 에서 본문을 복원한다.
+
+    수리 전에는 이 스냅샷에서 ``research.piotroski``·``filing_intelligence`` 가 조용히 비었을
+    것이다(요약행에 그 축이 없다). 본문 출처는 항목마다 ``body_source`` 로 실린다.
+    """
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+    from trade.infra import surface_export
+
+    from tests.unit.test_company_analysis import _analysis
+
+    observe = tmp_path / "observe"
+    CompanyAnalysisStore(observe).save(_analysis())
+    section = surface_export.slim_company_analysis_section(
+        surface_export.build_company_analysis_section(observe)
+    )
+    snapshot = _snapshot(_scenario())
+    snapshot["company_analysis"] = section
+    snapshot["producer_roots"] = {"observe_dir_resolved": str(observe.resolve())}
+
+    projected = build_trader_fact_sheet(snapshot).facts["company_analysis"]
+
+    assert projected["projection"]["body_delivery"] == (
+        surface_export.COMPANY_ANALYSIS_BODY_DELIVERY
+    )
+    assert projected["projection"]["symbols_without_durable_body"] == []
+    item = projected["items"][0]
+    assert item["symbol"] == "005930"
+    assert item["body_source"] == "COMPANY_ANALYSIS_STORE"
+    assert "body_unavailable_reason" not in item
+    # 요약행에 없는 판단 축이 실제로 실린다(조용한 결손 0).
+    assert {"technicals", "derived_metrics", "news", "piotroski"} <= set(item["research"])
+    # ``disclosures`` 는 요약행에 없다 — 공시 캡슐이 서면 본문이 정본에서 왔다는 뜻이다.
+    assert item["filing_intelligence"]["coverage"]["total_filings"] == 1
+    assert item["quick"]["identity"]["sector"] == "전기전자"
+
+
+def test_unreadable_durable_body_is_a_stated_reason_not_a_silent_gap(tmp_path):
+    """정본 루트를 모르면 요약행으로 진행하되 **왜** 그런지가 사실 시트에 남는다(§3-O②)."""
+    from trade.application.company_analysis_store import CompanyAnalysisStore
+    from trade.infra import surface_export
+
+    from tests.unit.test_company_analysis import _analysis
+
+    observe = tmp_path / "observe"
+    CompanyAnalysisStore(observe).save(_analysis())
+    snapshot = _snapshot(_scenario())
+    snapshot["company_analysis"] = surface_export.slim_company_analysis_section(
+        surface_export.build_company_analysis_section(observe)
+    )
+    # producer_roots 각인 없음 = 루트 미상(기본 경로로 조용히 물러서지 않는다).
+
+    projected = build_trader_fact_sheet(snapshot).facts["company_analysis"]
+
+    item = projected["items"][0]
+    assert item["body_source"] == "SURFACE_SUMMARY_ROW"
+    assert "producer_roots" in item["body_unavailable_reason"]
+    assert projected["projection"]["symbols_without_durable_body"] == ["005930"]
+
+
+def test_full_section_snapshots_are_projected_without_any_store_read(tmp_path):
+    """구 스냅샷·fixture(전량 섹션)는 종전 경로 그대로 — 복원 라벨조차 붙지 않는다."""
+    snapshot = _snapshot(_scenario())
+    snapshot["company_analysis"] = {
+        "status": "VALID", "count": 1, "errors": [], "items": [{
+            "symbol": "005930", "market": "KR", "analysis_id": "a1", "revision": "r1",
+            "quick": {"identity": {"symbol": "005930"}, "pit_cutoff": "2026-08-09T00:00:00+00:00"},
+            "full": {"technicals": {"rsi14": 55.0}, "disclosures": []},
+            "context": {"flow": {"sector_rs": 70.0}},
+        }],
+    }
+
+    projected = build_trader_fact_sheet(snapshot).facts["company_analysis"]
+
+    assert projected["projection"]["body_delivery"] is None
+    assert projected["projection"]["symbols_without_durable_body"] == []
+    assert "body_source" not in projected["items"][0]
+
+
+def test_body_delivery_literal_mirrors_the_producer_contract():
+    """생산자 계약 문자열의 로컬 사본 드리프트 락(surface_reader 와 같은 관례)."""
+    from trade.infra import surface_export
+
+    assert desk_trader_advisor._COMPANY_ANALYSIS_BODY_DELIVERY == (
+        surface_export.COMPANY_ANALYSIS_BODY_DELIVERY
+    )
+
+
 def _bloated_snapshot(*scenarios: dict) -> dict:
     """2026-09-04 실가동 재현 픽스처: 배치-불변 고정부만으로 48KB 예산을 넘는 스냅샷.
 

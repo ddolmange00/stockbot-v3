@@ -381,10 +381,19 @@ def test_offline_mirror_delivery_strings_match_the_producer_contract(tmp_path):
 
     assert module._CHART_SERIES_BARS_DELIVERY == surface_export.CHART_SERIES_BARS_DELIVERY
     assert module._MARKET_BRIEF_HISTORY_DELIVERY == surface_export.MARKET_BRIEF_HISTORY_DELIVERY
+    assert (
+        module._COMPANY_ANALYSIS_BODY_DELIVERY
+        == surface_export.COMPANY_ANALYSIS_BODY_DELIVERY
+    )
 
     offline = SurfaceReader(tmp_path / "nope.json").state()
     assert offline["chart_series"]["bars_delivery"] == surface_export.CHART_SERIES_BARS_DELIVERY
     assert (
         offline["market_briefs"]["history_delivery"]
         == surface_export.MARKET_BRIEF_HISTORY_DELIVERY
+    )
+    # S13-3: 봇-off 미러도 "리포트 본문은 판독 API 소유"를 말한다(§6 mirror drift).
+    assert (
+        offline["company_analysis"]["body_delivery"]
+        == surface_export.COMPANY_ANALYSIS_BODY_DELIVERY
     )

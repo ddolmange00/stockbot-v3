@@ -2128,8 +2128,20 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   인덱스 행이 matching 에 잡혀 전 pin 차트 CHART_EMPTY → store 직독으로 수리) · brief digest 는 `candidate:` 신원 동일이라 현 실데이터
   컷오버 중복 0(후보 0 세션만 kind 당 1건 가능) · run_retention 미참조 오판 삭제 위험 0(전수 sweep) · 예산 70MB 경고 = UNMEASURED_PRIOR.
   워커 재기동 후 첫 사이클 실측(11:35 KST): 디스크 62.6MB · `/api/surface` 89.3MB/5.06s → **37.7MB/0.45s**. 정책 v2 커밋 c836413d.
-  잔여 = **S-3**(company_analysis 45MB → 요약행 + `GET /api/stock/analysis` 신설)·판독기 2개 상주 ≈93MB·`_read_snapshot_sections`
-  indent=2 형상 전제(폴백 안전)·러너 export 실가동 소요 미실측.
+  **S13 S-3 완료(2026-09-05 정오)**: `company_analysis` 요약행 + `GET /api/stock/analysis` 신설 — 실 스냅샷 계측(read-only)
+  섹션 **42.98MB→6.80MB(-84.2%)** · 파일 59.70→**23.52MB 투영(-60.6%)** · 예산 70→**30MB**(UNMEASURED_PRIOR) · 요약행 =
+  `symbol/market/analysis_id/revision/evidence_set_id + quick 전량 + full{identity,market_snapshot,technicals,news,pit_cutoff,ids}
+  + context 전량 + body_delivery`(축 선정 = 소비자 전수 grep) · 축소는 **스냅샷 조립 시점**에만 적용해 in-export 소비자 5종
+  (`_referenced_chart_ids`·`trading_scenario_views`·`instrument_workspaces`·`_ownership_events_from_analysis`·
+  `external_context_features`)은 전량 섹션을 그대로 받는다(판정 무변경 — `external_context_features` 재배선은 불필요로 판정) ·
+  판독 API 실측 최대 종목(US DELL 462KB) median 12.4ms · 데스크는 6탭·공시 모달만 지연 판독(요약행의 SC-4 `context` 는 유지)이고
+  판독중/부재/손상을 사유+재시도로 표시(빈 탭 금지) · `desk_trader_advisor._project_company_analysis` 는
+  `producer_roots.observe_dir_resolved` 로 **허용 심볼만** 정본 본문 복원(항목별 `body_source`·복원 실패 사유 영수증, 전량 섹션이
+  오는 구 스냅샷은 종전 경로 그대로) · `dashboard/app.py::_analysis_full_view` 는 `body_delivery` 선언이 있을 때만 store 직독
+  (position_advisor 입력 형상 불변) · 수정 불가 소비자 2곳 호환 = `interpretation_brief`(요약행 `full.news`/`published_at` 실행 락 +
+  뮤테이션 red)·`us_trader_advisor`(원래 store 직독이라 무영향 — 실행으로 고정) · 봇-off 미러·S9-e 하위키 락 동반 갱신.
+  잔여 = 판독기 2개 상주 메모리(축소 후 재실측)·`_read_snapshot_sections` indent=2 형상 전제(폴백 안전)·러너 export 실가동 소요
+  미실측·**S-3 실가동 미실측**(워커 재기동 후 `/api/desk/surface` 실바이트·`/api/stock/analysis` 실지연·리포트 탭 실렌더 = owner 승인 대기).
   **S12-a 완료(69273c61 + 라우트는 3f8ec5eb 동반)**: 원장은 있었고(reject_records 16일·PREMARKET 12파일·아카이브) 출력만 없었다 —
   워커 슬롯(평일 16:00 KST prior·마감 15:30 전 값 거부·`main()` in-process·스탬프 멱등·전용 스레드 격리)·`/api/tag_edge`(offline 정직·
   caveats) · probe = 8일 표본 n_tags 89·FDR family 57·유의 1(`VOLUME_MONEY_SURGE_DETECTED` q 0.032 — 스크리닝 플래그, 가중 근거

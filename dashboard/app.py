@@ -48,6 +48,10 @@ from pathlib import Path
 from fastapi import FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from trade.application.analyze_symbol import (
+    build_full_analysis_view,
+    build_quick_analysis_view,
+)
 from trade.application.analyze_symbol_jobs import (
     AnalyzeSymbolJobError,
     AnalyzeSymbolJobStatus,
@@ -128,6 +132,7 @@ from trade.application.trade_plan_review import (
 )
 from trade.infra.manual_positions import ManualPosition, ManualPositionStore
 from trade.infra.surface_export import (
+    COMPANY_ANALYSIS_BODY_DELIVERY,
     attach_external_position_reviews,
     build_briefing_surface_projection,
     build_desk_surface_projection,
@@ -425,19 +430,33 @@ def _analysis_technicals(snapshot: dict, symbol: str, market: str = "KR") -> dic
     return None
 
 
-def _analysis_full_view(snapshot: dict, symbol: str, market: str = "KR") -> dict | None:
+def _analysis_full_view(
+    snapshot: dict, store: CompanyAnalysisStore, symbol: str, market: str = "KR",
+) -> dict | None:
     """저장된 종목 분석의 **full 탭 전체**(재무·수급·공매도·컨센서스·뉴스·파생지표).
 
-    ``_analysis_technicals`` 가 제안 엔진용 한 섹션만 뽑는 것과 달리, LLM 조언의 사실 시트는 화면이
-    보는 리포트 전량을 그대로 입력으로 받는다(같은 스냅샷 = 화면과 조언이 같은 사실을 본다).
-    ``full`` 이 없는 부분 스냅샷이면 ``None`` — 없는 섹션을 만들어 채우지 않는다."""
-    for item in _snapshot_items(snapshot, "company_analysis"):
-        if not _symbol_matches(item, symbol, market):
-            continue
-        view = item.get("full")
-        if isinstance(view, dict):
-            return view
-    return None
+    ``_analysis_technicals`` 가 제안 엔진용 한 섹션만 뽑는 것과 달리, LLM 조언의 사실 시트는
+    리포트 전량을 그대로 입력으로 받는다.
+
+    S13-3(2026-09-05): 표면 스냅샷의 ``company_analysis`` 항목이 **요약행**이 됐다(목록·가격·
+    레벨·뉴스). 그 체제는 섹션이 스스로 :data:`COMPANY_ANALYSIS_BODY_DELIVERY` 로 선언하고, 그때만
+    본문을 CompanyAnalysis 정본 store 에서 읽는다 — 투영 함수(:func:`build_full_analysis_view`)가
+    producer 와 **같은 SSOT** 라 반환 형상은 종전과 동일하고 나이만 export 주기만큼 더 최신이다.
+    전량 섹션이 오는 구 스냅샷은 종전 경로 그대로다(형상·나이 무변경).
+
+    미보유 = ``None``(없는 섹션을 만들어 채우지 않는다) · 판독 실패는 호출부로 raise 한다."""
+    section = snapshot.get("company_analysis") if isinstance(snapshot, dict) else None
+    section = section if isinstance(section, dict) else {}
+    if str(section.get("body_delivery") or "") != COMPANY_ANALYSIS_BODY_DELIVERY:
+        for item in _snapshot_items(snapshot, "company_analysis"):
+            if not _symbol_matches(item, symbol, market):
+                continue
+            view = item.get("full")
+            if isinstance(view, dict):
+                return view
+        return None
+    analysis = store.load(market, symbol)
+    return build_full_analysis_view(analysis).to_dict() if analysis is not None else None
 
 
 def _company_research_context(
@@ -2018,7 +2037,13 @@ def create_app(
             technicals=technicals,
             scenarios=scenario_reference["rows"],
         )
-        analysis = _analysis_full_view(snapshot, holding.symbol, holding.market)
+        # S13-3: 리포트 본문은 표면 스냅샷이 아니라 CompanyAnalysis 정본에서 읽는다. 판독 실패는
+        # ``CompanyAnalysisContractError``/``OSError``/``ValueError`` 로 올라가고 두 라우트가
+        # 이미 ``(OSError, ValueError)`` 로 잡아 사유 그대로 500 을 낸다
+        # (``CompanyAnalysisContractError`` 는 ``ValueError`` 하위 — 조용한 None 강등 금지 §3-O②).
+        analysis = _analysis_full_view(
+            snapshot, company_analyses, holding.symbol, holding.market,
+        )
         advice_context = _company_research_context(
             snapshot, holding.symbol, holding.market, price_receipt=price,
         )
@@ -2350,6 +2375,60 @@ def create_app(
             "annotation": event["annotation"],
             # 표면 반영은 재투영 producer 소관 — "저장됐지만 화면은 아직"을 숨기지 않는다.
             "snapshot_refresh": "PENDING_PRODUCER",
+        })
+
+    @app.get("/api/stock/analysis")
+    def stock_analysis_detail(symbol: str, market: str = "KR") -> JSONResponse:
+        """한 종목의 **저장 분석 정본 전량**(quick + full 6탭 본문) — 판독 전용.
+
+        S13-3(2026-09-05): 표면 스냅샷의 ``company_analysis`` 항목은 요약행(목록·가격·레벨·뉴스)
+        이고, 리포트 본문은 여기서 읽는다. 소스는 ``data/observe/company_analysis/<MKT>_<SYM>.json``
+        정본 하나이고 투영은 producer 와 같은 SSOT(:func:`build_quick_analysis_view` /
+        :func:`build_full_analysis_view`)라 **화면이 보던 형상 그대로**다. 네트워크·자격증명·주문
+        경로 무접촉이고 새 계산도 하지 않는다(``ANALYZE_SYMBOL`` 생산기는 POST 쪽).
+
+        ``context``(SC-4 횡단면 맥락)는 여기 없다 — 그것은 정본이 아니라 **오늘의 파일들**에서
+        export 시점에 조립되므로 표면 요약행이 계속 소유한다.
+
+        부재/손상을 빈 객체로 위장하지 않는다(§3-O②): 미보유 = 404 ``ANALYSIS_NOT_FOUND`` ·
+        판독/계약 실패 = 500 ``ANALYSIS_UNREADABLE``(사유 원문 동봉).
+        """
+        code = str(symbol or "").strip().upper()
+        board = str(market or "KR").strip().upper()
+        if not code:
+            return JSONResponse({
+                "ok": False, "error_code": "SYMBOL_REQUIRED", "error": "symbol required",
+            }, status_code=400)
+        if board not in {"KR", "US"}:
+            return JSONResponse({
+                "ok": False, "error_code": "MARKET_UNSUPPORTED",
+                "error": "market must be KR or US", "symbol": code, "market": board,
+            }, status_code=400)
+        try:
+            analysis = company_analyses.load(board, code)
+        except (CompanyAnalysisContractError, OSError, ValueError) as exc:
+            return JSONResponse({
+                "ok": False, "error_code": "ANALYSIS_UNREADABLE",
+                "error": f"종목분석 정본 판독 실패: {exc}"[:400],
+                "symbol": code, "market": board,
+            }, status_code=500)
+        if analysis is None:
+            return JSONResponse({
+                "ok": False, "error_code": "ANALYSIS_NOT_FOUND",
+                "error": "저장된 종목분석 정본이 없습니다 — 먼저 분석을 실행하십시오.",
+                "symbol": code, "market": board,
+            }, status_code=404)
+        return JSONResponse({
+            "ok": True,
+            "symbol": analysis.identity.symbol,
+            "market": analysis.identity.market,
+            "analysis_id": analysis.analysis_id,
+            "revision": analysis.revision,
+            "evidence_set_id": analysis.evidence.evidence_set_id,
+            "quick": build_quick_analysis_view(analysis).to_dict(),
+            "full": build_full_analysis_view(analysis).to_dict(),
+            "source": "COMPANY_ANALYSIS_STORE",
+            "execution_authority": "RESEARCH_ONLY",
         })
 
     @app.post("/api/stock/analyze")

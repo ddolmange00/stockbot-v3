@@ -239,16 +239,18 @@ EXTERNAL_BROKER_STALE_AFTER_SECONDS = 300.0
 # 실측(2026-09-05 read-only 계측)에서 세 섹션이 파일의 92.9% 를 차지했고(chart_series 71.9MB ·
 # company_analysis 45.4MB · market_briefs 38.9MB) 나머지 53섹션 합은 12.0MB 였다. 세 섹션의
 # 원본 store 는 전부 별도로 실재하고 전용 판독 경로가 있으므로, 스냅샷은 **신원(index)** 만 싣고
-# 본문은 store 가 소유한다. 아래 두 문자열이 그 계약을 소비자에게 말한다(빈 값으로 침묵 금지).
+# 본문은 store 가 소유한다. 아래 세 문자열이 그 계약을 소비자에게 말한다(빈 값으로 침묵 금지).
 MARKET_BRIEF_HISTORY_DELIVERY = "DURABLE_STORE_ONLY"   # data/state/market_briefs/<date>/<KIND>/
 CHART_SERIES_BARS_DELIVERY = "STOCK_CHART_API"         # /api/stock/chart · /api/stock/chart/latest
+COMPANY_ANALYSIS_BODY_DELIVERY = "STOCK_ANALYSIS_API"  # /api/stock/analysis?symbol=&market=
 
 #: 스냅샷 파일 크기 예산(바이트). 초과는 export 를 막지 않고 **경고 로그**로만 드러낸다 —
-#: 스냅샷을 잃는 것이 큰 파일보다 나쁘다. 값의 근거: S13-1/2 직후 예상 상한 = 잔여 53섹션 12.5MB
-#: + company_analysis 45MB ≈ 58MB. 여유를 얹어 70MB 로 둔다. **UNMEASURED_PRIOR** — 이 숫자는
-#: 실가동 분포로 검증된 임계가 아니라 위 1회 실측에서 고른 prior 다. company_analysis 를 요약행 +
-#: per-symbol API 로 옮기는 S13-3 이 끝나면 30MB 대로 낮춘다.
-SURFACE_SNAPSHOT_BYTE_BUDGET = 70 * 1024 * 1024
+#: 스냅샷을 잃는 것이 큰 파일보다 나쁘다. 값의 근거(2026-09-05 S13-3 직전 실측): 파일 59.69MB 중
+#: ``company_analysis`` 46.06MB(77.2%)였고 그 안에서 ``full`` 이 41.66MB(90.5%)였다. 요약행은
+#: ``full`` 을 소비자가 실제로 읽는 4축(identity·market_snapshot·technicals·news)으로 줄이므로
+#: 섹션은 7MB 대, 파일은 20MB 대가 된다. 여유를 얹어 30MB 로 둔다. **UNMEASURED_PRIOR** — 이
+#: 숫자는 실가동 분포로 검증된 임계가 아니라 위 1회 실측에서 고른 prior 다.
+SURFACE_SNAPSHOT_BYTE_BUDGET = 30 * 1024 * 1024
 
 _SURFACE_SECTION_KEYS = (
     "system", "performance", "positions", "scenarios", "auto", "watchlist",
@@ -6351,7 +6353,11 @@ def build_surface_snapshot(
         "market_flows": market_flows_section,
         "analysis_jobs": build_analysis_jobs_section(state_dir),
         "scenario_evaluation_jobs": build_scenario_evaluation_jobs_section(state_dir),
-        "company_analysis": company_analysis_section,
+        # 요약행만 싣는다(S13-3) — 리포트 본문은 ``/api/stock/analysis`` 가 정본에서 직독한다.
+        # 이 자리보다 **앞**에서 도는 in-export 소비자(_referenced_chart_ids · trading_scenario_views ·
+        # instrument_workspaces · _ownership_events_from_analysis · external_context_features)는
+        # 전량 섹션(``company_analysis_section``)을 그대로 받으므로 판정이 바뀌지 않는다.
+        "company_analysis": slim_company_analysis_section(company_analysis_section),
         "instrument_workspaces": instrument_workspaces,
         "trading_scenario_views": trading_scenario_views,
         "experiments": experiments_section,
@@ -6449,14 +6455,14 @@ def build_surface_snapshot(
 def build_desk_surface_projection(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Desk sidecar projection over the canonical snapshot.
 
-    S13(2026-09-05) 이후 **정본 스냅샷 자체가** 차트 봉과 브리핑 이력 본문을 싣지 않는다
-    (``chart_series`` = 경량 인덱스 · ``market_briefs`` = ``available_dates``). 그래서 여기서
-    덜어낼 dense body 가 남아 있지 않고, 사이드카는 정본과 같은 사실을 같은 형상으로 받는다.
+    S13(2026-09-05) 이후 **정본 스냅샷 자체가** dense body 를 싣지 않는다 — ``chart_series`` =
+    경량 인덱스 · ``market_briefs`` = ``available_dates`` · ``company_analysis`` = 요약행
+    (S13-3). 그래서 여기서 덜어낼 것이 남아 있지 않고, 사이드카는 정본과 같은 사실을 같은
+    형상으로 받는다.
 
-    이 자리를 지우지 않는 이유: ①사이드카 쓰기 경로와 ``/api/desk/surface`` 폴백이 부르는 **단일
-    seam** 이라 형상이 갈릴 때 고칠 지점이 하나여야 한다 ②아직 ``company_analysis`` 45MB 가
-    정본에 남아 있어(S13-3 소관) 데스크 전용 축약이 다시 필요해질 자리다. 얕은 복사만 하고
-    입력을 변형하지 않는다 — 호출부가 같은 dict 를 계속 쓴다.
+    이 자리를 지우지 않는 이유: 사이드카 쓰기 경로와 ``/api/desk/surface`` 폴백이 부르는 **단일
+    seam** 이라 형상이 갈릴 때 고칠 지점이 하나여야 한다. 얕은 복사만 하고 입력을 변형하지
+    않는다 — 호출부가 같은 dict 를 계속 쓴다.
     """
     return dict(snapshot)
 
@@ -7063,6 +7069,66 @@ def build_company_analysis_section(
     }
 
 
+#: 요약행이 보존하는 ``full`` 하위 키. 선정 근거 = **실소비자 전수**(2026-09-05 grep):
+#:   · ``identity``        : 브리핑 투영 ``full.identity.market``(:func:`build_briefing_surface_projection`) ·
+#:                           데스크 거래소 배지/종목명(desk.html ``openAnalysis``·TradingView 게이트) ·
+#:                           ``_company_research_context`` 의 identity 폴백(dashboard/app.py)
+#:   · ``market_snapshot`` : ``resolve_local_price``(dashboard/app.py) · 데스크 차트 revision pin
+#:                           (``bar_revision``/``intraday_bar_revision(s)``) · 헤더 가격 표시
+#:   · ``technicals``      : ``_analysis_technicals``(수동 보유 판정 입력) · 데스크 ``assembleLevels``·매물대 서술
+#:   · ``news``            : ``interpretation_brief`` 의 종목 뉴스 노트·구조 지문(수정 불가 소비자) ·
+#:                           데스크 뉴스 집계 · 브리핑 투영 ``BRIEFING_NEWS_ONLY``
+#: 나머지 ``full`` 축(공시·재무 시계열·지분·수급 심화·us_research·horizon 등 실측 38.8MB)은
+#: 리포트 탭을 **열 때** :data:`COMPANY_ANALYSIS_BODY_DELIVERY` 로 판독한다.
+_COMPANY_ANALYSIS_SUMMARY_FULL_KEYS = (
+    "analysis_id", "revision", "evidence_set_id", "pit_cutoff",
+    "identity", "market_snapshot", "technicals", "news",
+)
+
+
+def slim_company_analysis_section(section: dict[str, Any]) -> dict[str, Any]:
+    """전량 섹션 → **요약행** 섹션(본문은 store 소유). 입력을 변형하지 않는다.
+
+    S13-3(2026-09-05): 이 섹션이 파일의 77.2%(46.06MB)였고 그 90.5%가 항목별 ``full`` 전량이었다.
+    실소비자를 전수로 확인한 결과 스냅샷을 읽어 **목록·집계·가격·레벨**을 만드는 경로는
+    :data:`_COMPANY_ANALYSIS_SUMMARY_FULL_KEYS` 네 축만 쓰고, 나머지 축은 한 번에 한 종목만 보는
+    리포트 탭 소비다 — 그 본문은 ``data/observe/company_analysis/<MKT>_<SYM>.json`` 정본에서
+    직접 읽는다(실측 최대 종목 9.4ms).
+
+    ``quick``(실측 1.95MB)과 ``context``(2.37MB)는 그대로 남긴다. ``quick`` 은 설계상 목록 투영이고,
+    ``context``(SC-4 횡단면 맥락)는 store 가 아니라 **export 시점의 오늘 파일들**에서 조립되므로
+    판독 API 로 옮기면 재조립 비용과 나이 불일치가 생긴다(``portfolio_reader._deep_evidence_index``
+    가 읽는 ``context.screen.deep`` 도 여기 있다).
+
+    ``status``/``count``/``errors``/``blank_reason`` 계약은 불변이다 — ``count`` 는 observe 계층
+    관측 지문(:func:`_layer_population` · SC-0 재발 가드)이 읽는다. ``body_delivery`` 는 "왜 본문이
+    없는지"를 소비자에게 말한다(빈 축을 사실 부재로 오독시키지 않는다 — §3-O⑤).
+    """
+    if not isinstance(section, dict):
+        return section
+    items: list[dict[str, Any]] = []
+    for item in section.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        full = item.get("full")
+        row = {
+            key: item.get(key)
+            for key in ("symbol", "market", "analysis_id", "revision", "evidence_set_id")
+        }
+        row["quick"] = item.get("quick")
+        row["full"] = (
+            {
+                key: full[key]
+                for key in _COMPANY_ANALYSIS_SUMMARY_FULL_KEYS
+                if key in full
+            }
+            if isinstance(full, dict) else full
+        )
+        row["context"] = item.get("context")
+        items.append(row)
+    return {**section, "items": items, "body_delivery": COMPANY_ANALYSIS_BODY_DELIVERY}
+
+
 class SurfaceWriterActiveError(RuntimeError):
     """A current writer owns or is live for the canonical Surface snapshot."""
 
@@ -7309,6 +7375,7 @@ def export_surface_snapshot(
 
 __all__ = [
     "CHART_SERIES_BARS_DELIVERY",
+    "COMPANY_ANALYSIS_BODY_DELIVERY",
     "MARKET_BRIEF_HISTORY_DELIVERY",
     "SHADOW_BOOK_FILENAME",
     "SURFACE_SNAPSHOT_BYTE_BUDGET",
@@ -7339,5 +7406,6 @@ __all__ = [
     "build_watchlist_section",
     "export_surface_snapshot",
     "scan_freshness",
+    "slim_company_analysis_section",
     "surface_snapshot_lock_path",
 ]
