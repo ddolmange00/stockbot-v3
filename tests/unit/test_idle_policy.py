@@ -34,7 +34,7 @@ SUN = (2026, 8, 2)
 MON = (2026, 7, 27)
 
 # 스캔 슬롯 시작(runner._SCAN_SLOTS 와 같은 KST HHMM 표기)
-SLOTS = (630, 830, 906, 1000, 1130, 1610)
+SLOTS = (630, 800, 906, 1000, 1130, 1610)
 
 
 def _kst(day: tuple[int, int, int], hh: int, mm: int, ss: int = 0) -> datetime:

@@ -36,12 +36,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import re
 import sys
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
 from pathlib import Path
 
 from trade.infra.runtime.idle_policy import (
@@ -51,6 +53,7 @@ from trade.infra.runtime.idle_policy import (
     xkrx_calendar_or_none,
 )
 from trade.infra.runtime.shadow_lifecycle import load_shadow_sizing_context
+from trade.shared.market_session import KR_CONTINUOUS_OPEN  # 09:00 정규장 — 슬롯 계약의 SSOT
 from trade.shared.market_session import KST as _KST  # O-6: 리터럴 재선언 금지(SSOT)
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import (
@@ -80,31 +83,118 @@ def _log_failsoft_failure(
     else:
         log.debug(debug_key, extra=extra)
 
-# KST auto-scan slots (byte-parity with restart_bot.sh SCAN_SLOTS): (key, mode, start_HHMM, expiry_HHMM).
-# Window = [start, expiry]. premarket stays valid all session (catch-up); intraday windows are short
-# (skip if late); measurement is EOD (trade-irrelevant). mode is the legacy scan-mode label consumed
-# by resolve_runnable_scan_profile (PREMARKET->PREMARKET_DAILY, INTRADAY->INTRADAY_HOT); MEASUREMENT
-# routes to execute_measurement_scan.
+# KST auto-scan slots — 이 표가 스케줄 스캔의 유일 SSOT 다(구 restart_bot.sh 의 bash 스케줄러는
+# in-process 로 흡수돼 슬롯 표를 더 이상 갖고 있지 않다 — restart_bot.sh 는 안내 문구만 출력한다).
+# (key, mode, start_HHMM, expiry_HHMM).
+# Window = [start, expiry]; expiry is the LATEST START (a scan triggered inside the window runs to
+# completion). intraday windows are short (skip if late); measurement is EOD (trade-irrelevant). mode
+# is the legacy scan-mode label consumed by resolve_runnable_scan_profile (PREMARKET->PREMARKET_DAILY,
+# INTRADAY->INTRADAY_HOT); MEASUREMENT routes to execute_measurement_scan.
 # 스캔 뒤 Shadow 승인 매니페스트를 다시 발행해야 하는 모드(큐에 새 시나리오가 적재되는 모드).
 _MANIFEST_REPUBLISH_SCAN_MODES: frozenset[str] = frozenset({"PREMARKET", "INTRADAY"})
+
+
+def _hhmm(clock: dt_time) -> int:
+    """KST ``time`` → 슬롯 표기 HHMM 정수(리터럴 시각 재선언 금지 — market_session SSOT 결합용)."""
+    return clock.hour * 100 + clock.minute
+
+
+def _hhmm_minus_minutes(hhmm: int, minutes: int) -> int:
+    """HHMM 에서 ``minutes`` 를 뺀 HHMM. 자정을 넘기면 계약 위반이라 raise(조용한 wrap 금지)."""
+    total = (hhmm // 100) * 60 + (hhmm % 100) - minutes
+    if total < 0:
+        raise ValueError(f"{hhmm} - {minutes}min underflows midnight")
+    return (total // 60) * 100 + total % 60
+
+
+# ── PREMARKET 슬롯의 "개장 전 완료" 계약 (S10-e, 2026-09-05) ────────────────────────────────
+# 결함: PREMARKET 후보 파일의 ``created_at_utc`` 는 스캔이 **끝난** 시각이다. 08:30 시작 슬롯이
+# 개장(09:00)을 넘겨 끝나면 그 파일은 측정에서 정당하게 제외된다(tag_verdict.load_candidate_tags
+# → verdict_runner._is_premarket_eod_eligible: created < 09:00 KST 인 파일만 same-day forward 가
+# look-ahead-clean). 실측: 9/3 09:39 · 9/4 09:13 에 생성된 두 PREMARKET 파일(후보 193건 포함)이
+# 그래서 통째로 표본 밖이었다 — 러너는 매일 돌았는데 장전 측정 표본만 축적되지 않았다(S10-e 근본).
+# 게이트 완화·PIT 재각인(전일 종가로 소급)은 **기각**한다: 가격 축은 완료봉 계약이라 시각과 무관
+# 하지만(kis_krx_fallback.py:269 — 오늘 봉 상시 제외), 선정 입력 중 스캔 **시계**로 도는 축이 있다
+# — 뉴스 provider 는 전 라이브 profile 에서 ``news_now = now_iso`` 로 조회하고(scan_orchestration.py
+# :989-990), 거래정지/관리종목 status 는 scout 통과분에 KIS inquire-price 를 그 시각에 건다
+# (scan_orchestration.py:1183-1186). 스캔이 09:00 을 넘기면 09:00~09:14 의 뉴스·정지 사실이 후보
+# 선정에 들어간다 → "개장 후 정보 0"을 증명할 수 없으므로 라벨·PIT 만 고치는 것은 날조다.
+# 실측 소요(9/4 러너 로그 scan_slot_trigger→scan_slot_done, KST): premarket_early 06:30:07→
+# 07:02:30(32m23s) · premarket 08:30:01→09:14:18(44m17s) · orb0906 41m57s · intraday1 43m11s ·
+# intraday2 50m51s.
+# 수리: PREMARKET 라벨 산출은 **개장 전에 끝날 수 있을 때만 시작한다** — 두 premarket 슬롯의 최종
+# 시작 시각(=expiry)을 09:00 빼기 예산으로 묶는다. 늦은 부팅(08:10 이후)은 PREMARKET 을 만들지
+# 않고 orb0906/intraday 슬롯이 그날 스캔을 소유한다(사실과 어긋난 라벨 파일을 만드는 것보다
+# 정직하고, 큐 재적재는 INTRADAY 도 같은 경로다 — _MANIFEST_REPUBLISH_SCAN_MODES).
+# 비용은 정직하게 적는다: 08:10~09:06 사이에 부팅하면 그날 첫 후보가 orb0906 완료(≈09:48)까지
+# 밀린다(구 거동은 09:14 이었다). 상시 가동 러너의 정상 경로(06:30·08:00 트리거)는 영향 없다.
+_KR_OPEN_HHMM = _hhmm(KR_CONTINUOUS_OPEN)          # 900 — market_session SSOT(리터럴 금지)
+# 예산 = 9/4 장전 profile 최장 소요 44m17s + 약 13% 마진. 더 키우면(>60분) 두 번째 장전 슬롯의
+# 08:00 시작 자체가 성립하지 않고, 줄이면 개장을 넘긴 파일이 다시 생긴다(양방향 실패 비대칭:
+# 넘긴 파일 = 측정 표본 손실 + 개장 후 정보 혼입, 슬롯 스킵 = 그날 장전 라벨 1건 손실).
+_PREMARKET_SCAN_BUDGET_MIN = 50
+_PREMARKET_LATEST_START_HHMM = _hhmm_minus_minutes(_KR_OPEN_HHMM, _PREMARKET_SCAN_BUDGET_MIN)
 
 _SCAN_SLOTS: tuple[tuple[str, str, int, int], ...] = (
     # owner 2026-07-22: "스캔을 좀 더 일찍 시작해보자. 어차피 장전이니까 상관없잖아. 그래서 스캔을
     # 일찍하고 llm한테 분석시켜서 시나리오 구체화하고 장 들어가고".
-    # **교체가 아니라 추가**다 — 06:30 이 실패해도 08:30 이 그대로 돌아 회귀 위험 0.
+    # **교체가 아니라 추가**다 — 06:30 이 실패해도 두 번째 장전 슬롯이 그대로 돌아 회귀 위험 0.
     # 06:30 근거: 미국 현물 마감 05:00 KST(EDT 기준)를 지나 전일 미장이 확정되고, 전일 국장 종가는
-    # 이미 확정(15:30)이라 스캔 입력이 갖춰진다. 08:30 대비 잃는 것 = NXT 프리마켓 호가(08:00~)·
-    # KRX 콜옥션 예상체결가(08:30~)·07시 이후 장전 공시 — 그래서 08:30 슬롯을 남긴다.
-    # expiry=830: 06:30~08:30 안에 못 돌면 포기하고 정규 08:30 슬롯에 맡긴다(중복 스캔 방지).
+    # 이미 확정(15:30)이라 스캔 입력이 갖춰진다. 두 번째 장전 슬롯이 더 보는 것 = 07시 이후 장전
+    # 공시·뉴스와 그날자 마스터/일봉 신선화, 그리고 06:30 이 실패했을 때의 catch-up.
     # ⚠️ 새벽 KRX/pykrx 응답 가용성은 **미검증**(오프라인 리플레이로 확인 불가한 계열) —
     # 첫 실행 결과를 보고 유지/조정한다.
-    ("premarket_early", "PREMARKET", 630, 830),
-    ("premarket", "PREMARKET", 830, 1520),
+    ("premarket_early", "PREMARKET", 630, _PREMARKET_LATEST_START_HHMM),
+    # 08:00 시작(구 08:30) — 구 시작 시각은 실측상 구조적으로 개장을 넘겼다(위 S10-e 절).
+    # 08:00~08:30 으로 앞당겨 잃는 것이 **없음**을 두 축으로 확인했다(2026-09-05):
+    #  · 장전 콜옥션(08:30~) 예상체결가를 읽는 provider 가 이 코어에 없다
+    #    (``rg -i 예상체결|call_auction`` → trade/ 히트 전부 VI·종가단일가 서술).
+    #  · NXT 프리마켓(08:00~) 호가/봉도 이 스캔의 입력이 아니다 — NXT profile 은 runnable=False 고
+    #    intraday_signals 는 정규장 [09:00,15:30) 봉만 쓴다(observe/scan_profile.py:10-13).
+    # 즉 이 슬롯의 증분은 시각이 아니라 07시 이후 공시·뉴스와 catch-up 이며, 50분 예산으로도
+    # 개장 전에 끝난다.
+    ("premarket", "PREMARKET", 800, _PREMARKET_LATEST_START_HHMM),
     ("orb0906", "INTRADAY", 906, 1000),
     ("intraday1", "INTRADAY", 1000, 1130),
     ("intraday2", "INTRADAY", 1130, 1520),
     ("measurement", "MEASUREMENT", 1610, 2359),
 )
+# 날짜 붙은 영수증/마커의 보존 일수(U-D). 마커의 유일한 역할은 "그 날짜에 이미 돌았다"는 멱등
+# 판정이라 지난 날짜는 무용하지만, US 마커의 날짜는 **ET 거래일**이라 KST 오늘보다 뒤처진다
+# (금요일 세션을 월요일 새벽 KST 에 참조 = 3일, 연휴면 5일) — 그 최대 skew 에 마진을 얹은 값.
+_DATED_MARKER_RETENTION_DAYS = 14
+# ``...<YYYY-MM-DD>...`` / ``...<YYYYMMDD>...`` 토큰(슬롯 라벨 ``.1000.`` 같은 4자리와 구분).
+_DATED_MARKER_RE = re.compile(r"(?<!\d)(\d{4})-?(\d{2})-?(\d{2})(?!\d)")
+
+
+def _prune_dated_files(
+    directory: Path, patterns: tuple[str, ...], *, cutoff: date
+) -> int:
+    """``directory`` 의 ``patterns`` 중 파일명 날짜가 ``cutoff`` 보다 오래된 것을 지운다(삭제 수 반환).
+
+    날짜를 못 읽는 파일은 **건드리지 않는다**(모르는 파일을 지우지 않는다). 디렉토리 부재·권한
+    실패는 no-op — 청소는 관측 위생이지 매매 경로가 아니다.
+    """
+    removed = 0
+    try:
+        for pattern in patterns:
+            for path in directory.glob(pattern):
+                match = _DATED_MARKER_RE.search(path.name)
+                if match is None:
+                    continue
+                try:
+                    stamp = date(int(match[1]), int(match[2]), int(match[3]))
+                except ValueError:
+                    continue
+                if stamp < cutoff:
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+                        removed += 1
+    except OSError:
+        return removed
+    return removed
+
+
 _MAX_SCAN_TRIES = 3
 _MAX_SCANNER_THREAD_RESTARTS = 5
 _SCANNER_THREAD_RESTART_WINDOW_SEC = 300.0
@@ -769,6 +859,32 @@ class _ScanScheduler:
                 extra={"slot": key, "error": type(exc).__name__},
             )
 
+    def _us_marker_dir(self) -> Path:
+        """분석 워커가 US 스캔 마커를 쓰는 디렉토리 — 워커와 **같은 해석**을 복제한다.
+
+        우선순위·파생 규칙 = ``scripts/ops/stock_analysis_worker.py`` 의
+        ``_refresh_us_scan_once``(marker_dir 조립부) 와 그것이 폴백으로 부르는 ``worker_us_dirs``
+        (함수명 기준 — 그 파일은 다른 트랙이 자주 고쳐 줄번호가 흔들린다): env 오버라이드 2종 → 없으면 US 기본 루트,
+        단 **KR state 루트가 오버라이드된 프로세스**에서는 그 형제(``<kr state>/../us/state``)로
+        따라간다. 마지막 규칙을 빼먹으면 KR 루트만 임시 경로로 돌린 프로세스(테스트·리플레이)가
+        기본 상대경로를 cwd 기준으로 풀어 **실 운영 마커를 지운다** — 청소기가 남의 원장을
+        건드리는 사고라 여기서 구조적으로 막는다.
+        """
+        from trade.shared.paths import DATA_STATE_DIR
+        from us_trade.paths import US_DATA_STATE_DIR
+
+        override = (
+            self._settings.get("US_DASHBOARD_STATE_DIR")
+            or self._settings.get("US_DATA_STATE_DIR")
+        )
+        if override:
+            root = Path(override)
+        elif self._state_root != Path(DATA_STATE_DIR):
+            root = self._state_root.parent / "us" / "state"
+        else:
+            root = Path(US_DATA_STATE_DIR)
+        return root / "scan_markers"
+
     def _cleanup_old_markers(self, today: str) -> None:
         # KP-3d: core 리밸런스 마커도 같은 디렉토리에 살고 같은 ``<...>.<YYYYMMDD>.done`` 형태다 —
         # 여기서 쓸지 않으면 그 파일만 무한히 쌓인다(마커 계약은 같은데 청소만 빠지는 비대칭).
@@ -779,6 +895,36 @@ class _ScanScheduler:
                 if len(parts) >= 3 and parts[-2] != today:
                     with contextlib.suppress(OSError):
                         f.unlink()
+        try:
+            cutoff = datetime.strptime(today, "%Y%m%d").date() - timedelta(
+                days=_DATED_MARKER_RETENTION_DAYS
+            )
+        except ValueError:
+            return  # 호출부가 항상 %Y%m%d 를 준다. 깨진 값으로는 아무것도 지우지 않는다.
+        # U-D 잔여(2026-09-05): 날짜 붙은 영수증 중 청소기가 **없던** 계열 두 종.
+        # ①KR 슬롯 status(``scan.<key>.<date>.status.json``) — surface_export:2544 가 전량을 읽어
+        #   마지막 1건과 완료 시각 목록만 쓰므로 오래된 날짜는 읽히지 않는다(현재 3일치뿐인 이유는
+        #   영수증 자체가 최근 도입이라서지 청소되고 있어서가 아니다 = 예방적 청소).
+        # ②US 스캔/관심종목 마커(분석 워커 산출) — 청소기가 0건이라 2026-08-11 이후 74개가 그대로
+        #   쌓여 있었다(2026-09-05 실측).
+        # KR ``.done`` 과 달리 "오늘 아닌 것 전부"가 아니라 **일수 보존**인 이유: ⓐ표면이 부팅
+        # 직후에도 마지막 관측 슬롯을 계속 보여야 하고 ⓑUS 마커의 날짜는 ET 거래일이라 KST 오늘보다
+        # 며칠 뒤처진다(주말·연휴) — "오늘 아닌 것"으로 지우면 워커가 이미 끝낸 슬롯을 다시 돌린다
+        # (중복 스캔). 남의 프로세스 산출을 지우는 유일한 자리라 경로 해석은 워커와 동일 규칙이다
+        # (:meth:`_us_marker_dir`).
+        removed = _prune_dated_files(
+            self._marker_dir, ("scan.*.status.json",), cutoff=cutoff,
+        ) + _prune_dated_files(
+            self._us_marker_dir(),
+            ("us_scan.*.done", "us_watchlist.*.done", "us_watchlist_policy.*.done"),
+            cutoff=cutoff,
+        )
+        if removed:
+            # 조용히 지우지 않는다 — 다른 프로세스 산출을 지운 사실은 영수증으로 남아야 한다.
+            log.info(
+                "dated_marker_pruned",
+                extra={"removed": removed, "cutoff": cutoff.isoformat()},
+            )
 
     # -- one slot ---------------------------------------------------------------
     def _maybe_scan(self, key: str, mode: str, start: int, expiry: int, now: datetime) -> bool:
@@ -992,6 +1138,57 @@ def _run_live(env_file: str) -> None:
     order_loop.main(["--env-file", env_file, "--log-json"])
 
 
+def _prompt_projection_budget(settings: Settings):
+    """S10-d 예산 노브(3종)를 이 프로세스의 설정에서 읽어 :class:`PromptProjectionBudget` 로.
+
+    ``load_env`` 는 ``os.environ`` 을 채우지 않으므로(env_loader), advisor 의 env 폴백
+    (``PromptProjectionBudget.resolve``)은 **러너에서 영원히 prior 만 본다** — 값 주입은 호출부인
+    여기가 소유한다. 셋 다 미설정이면 ``None`` 을 돌려 advisor 의 기존 해석(prior/env)을 유지한다.
+    """
+    from trade.application.desk_trader_advisor import (
+        _FIXED_CONTEXT_BUDGET_FRAC,
+        _FIXED_CONTEXT_BUDGET_FRAC_ENV,
+        _MAX_ANALYSIS_BYTES_PER_SYMBOL,
+        _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV,
+        _MAX_BATCHES_PER_PASS,
+        _MAX_BATCHES_PER_PASS_ENV,
+        PromptProjectionBudget,
+    )
+
+    def _is_set(key: str) -> bool:
+        # 빈 값(``KEY=``)은 미설정으로 본다 — advisor 의 ``_env_number`` 와 같은 해석이라
+        # 두 경로가 같은 노브를 다르게 읽지 않는다(빈 값에 get_int 를 태우면 EnvLoadError).
+        raw = settings.get(key)
+        return raw is not None and raw.strip() != ""
+
+    keys = (
+        _FIXED_CONTEXT_BUDGET_FRAC_ENV,
+        _MAX_BATCHES_PER_PASS_ENV,
+        _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV,
+    )
+    if not any(_is_set(key) for key in keys):
+        return None
+    # 값이 범위를 벗어나면 ``PromptProjectionBudget.__post_init__`` 이 여기서 raise 한다 —
+    # 호출부(_publish_premarket_trader_plan)의 실패로 잡혀 로그·연속 실패 알림에 실린다
+    # (잘못된 노브를 prior 로 조용히 되돌려 "왜 안 먹지"를 만들지 않는다).
+    return PromptProjectionBudget(
+        fixed_context_frac=(
+            settings.get_float(_FIXED_CONTEXT_BUDGET_FRAC_ENV, _FIXED_CONTEXT_BUDGET_FRAC)
+            if _is_set(_FIXED_CONTEXT_BUDGET_FRAC_ENV) else _FIXED_CONTEXT_BUDGET_FRAC
+        ),
+        max_batches=(
+            settings.get_int(_MAX_BATCHES_PER_PASS_ENV, _MAX_BATCHES_PER_PASS)
+            if _is_set(_MAX_BATCHES_PER_PASS_ENV) else _MAX_BATCHES_PER_PASS
+        ),
+        analysis_bytes_per_symbol=(
+            settings.get_int(
+                _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV, _MAX_ANALYSIS_BYTES_PER_SYMBOL,
+            )
+            if _is_set(_MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV) else _MAX_ANALYSIS_BYTES_PER_SYMBOL
+        ),
+    )
+
+
 def _publish_premarket_trader_plan(
     settings: Settings, *, force_model: bool = True,
 ) -> object:
@@ -1045,6 +1242,7 @@ def _publish_premarket_trader_plan(
             snapshot,
             state_dir=state_dir,
             force=force_model,
+            budget=_prompt_projection_budget(settings),
         )
         manifest = publish_approved_shadow_manifest(
             plan,
@@ -1088,6 +1286,9 @@ def _publish_premarket_trader_plan(
             "execution_authority": plan.get("execution_authority"),
             "shadow_manifest_id": manifest.get("manifest_id"),
             "shadow_approved": len(manifest.get("scenarios") or []),
+            # S10-d: 예산 때문에 LLM 이 못 본 시나리오 영수증(없으면 None) — 발행 로그만 보고도
+            # "미판단이 있었나"를 알 수 있어야 한다(조용한 탈락 금지·advisor 경고와 같은 사실).
+            "llm_budget_truncation": plan.get("llm_budget_truncation"),
             "watchlist_proposals": len(watch_receipts),
             "preparation": preparation.to_dict() if preparation is not None else None,
         },
@@ -1102,6 +1303,11 @@ class _PremarketPlanPublisher:
     CompanyAnalysis worker can never hold the scan scheduler.  Retry calls use ``force_model=False``:
     an unchanged fact-sheet hits the advisor cache, while newly arrived exact analysis changes the
     fingerprint and naturally triggers a fresh model review.
+
+    지속 실패는 **운영자 알림까지** 올라간다(S10-d 잔여, 2026-09-05): 9/4 에 고정부 예산 초과로
+    150회 연속 실패가 로그의 5회당 1 WARNING 으로만 남아 하루 종일 조용했다 — 그날 LLM 판단은 0
+    이었는데 관제 표면 어디에도 사건이 없었다. ``SHADOW_LLM_PLAN_ALERT_AFTER_FAILURES`` 회
+    연속 실패면 알림 1회, 성공하면 재무장한다(스팸 아님·영구 침묵 아님).
     """
 
     def __init__(
@@ -1112,11 +1318,15 @@ class _PremarketPlanPublisher:
         publish: Callable[..., object] = _publish_premarket_trader_plan,
         retry_seconds: float | None = None,
         max_wait_seconds: float | None = None,
+        alert: Callable[[str], object] | None = None,
+        alert_after_failures: int | None = None,
     ) -> None:
         self._settings = settings
         self._stop = stop
         self._publish = publish
+        self._alert = alert
         self._requested = threading.Event()
+        self._alerted = False
         self._retry_seconds = (
             settings.get_float("SHADOW_LLM_PLAN_RETRY_SEC", 30.0)
             if retry_seconds is None else float(retry_seconds)
@@ -1125,11 +1335,51 @@ class _PremarketPlanPublisher:
             settings.get_float("SHADOW_LLM_PLAN_MAX_WAIT_SEC", 21_600.0)
             if max_wait_seconds is None else float(max_wait_seconds)
         )
+        # prior 10 = 재시도 30s 기준 약 5분 연속 실패. 일시적 provider 흔들림(1~2회)은 알리지
+        # 않고, "그 세션 계획이 안 나온다"가 확정된 국면만 올린다.
+        self._alert_after_failures = (
+            settings.get_int("SHADOW_LLM_PLAN_ALERT_AFTER_FAILURES", 10)
+            if alert_after_failures is None else int(alert_after_failures)
+        )
         if self._retry_seconds <= 0 or self._max_wait_seconds <= 0:
             raise ValueError("Shadow LLM plan retry and max-wait seconds must be positive")
+        if self._alert_after_failures < 1:
+            raise ValueError("SHADOW_LLM_PLAN_ALERT_AFTER_FAILURES must be >= 1")
 
     def request(self) -> None:
         self._requested.set()
+
+    def _notify_streak(self, failure_count: int, error: BaseException) -> None:
+        """연속 실패가 임계에 닿으면 운영자 알림 1회. 알림 실패가 데몬을 죽이지 않는다.
+
+        사유는 **타입만이 아니라 메시지까지** 싣는다: 9/4 의 실제 원인은
+        ``TraderAdviceUnavailable('LLM 사실 시트가 프롬프트 예산을 초과했습니다 (78105 > 48000
+        bytes)')`` 였고, 타입 이름만으로는 "모델이 죽었나 / 예산이 터졌나"를 구분할 수 없어
+        운영자가 로그를 다시 파야 한다.
+        """
+        if self._alert is None or self._alerted or failure_count < self._alert_after_failures:
+            return
+        self._alerted = True
+        try:
+            self._alert(
+                f"장전 LLM 계획 생성이 {failure_count}회 연속 실패했습니다"
+                f"(원인={type(error).__name__}: {str(error)[:200]}). "
+                "결정론 baseline 은 계속 발행되지만 이 세션의 LLM 판단은 0 입니다."
+            )
+        except Exception as alert_exc:
+            log.error(
+                "premarket_plan_alert_failed", extra={"error": type(alert_exc).__name__},
+            )
+
+    def _notify_recovered(self, previously_alerted: bool) -> None:
+        """알림을 올린 뒤 성공하면 재무장 + 복구 사실을 남긴다(다음 실패 국면도 알린다)."""
+        if not previously_alerted:
+            return
+        self._alerted = False
+        log.warning("premarket_plan_recovered")
+        if self._alert is not None:
+            with contextlib.suppress(Exception):
+                self._alert("장전 LLM 계획 생성이 복구됐습니다.")
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -1147,6 +1397,7 @@ class _PremarketPlanPublisher:
                         force_model=force_model,
                     )
                     failure_count = 0
+                    self._notify_recovered(self._alerted)
                 except Exception as exc:
                     failure_count += 1
                     _log_failsoft_failure(
@@ -1155,6 +1406,7 @@ class _PremarketPlanPublisher:
                         debug_key="premarket_plan_retry_still_failed",
                         error=exc,
                     )
+                    self._notify_streak(failure_count, exc)
                 force_model = False
                 retryable = getattr(report, "retryable_candidates", None)
                 if report is not None and retryable == 0:
@@ -1445,10 +1697,10 @@ def main(argv: list[str] | None = None) -> None:
             daemon=True,
         ).start()
 
-    # 스캔러는 3회 give-up을 운영자 알림으로 올려야 한다. 알림 sink 조립 전에
-    # 스레드를 먼저 띄우면 부팅 직후 실패가 로그에만 남는 race가 생긴다.
+    # 스캔러는 3회 give-up을, 장전 계획 데몬은 연속 실패 임계를 운영자 알림으로 올려야 한다.
+    # 알림 sink 조립 전에 스레드를 먼저 띄우면 부팅 직후 실패가 로그에만 남는 race가 생긴다.
     if not args.no_scan:
-        premarket_publisher = _PremarketPlanPublisher(settings, stop=stop)
+        premarket_publisher = _PremarketPlanPublisher(settings, stop=stop, alert=alert)
         threading.Thread(
             target=premarket_publisher.run,
             name="premarket-plan",

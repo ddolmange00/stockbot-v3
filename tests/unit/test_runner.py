@@ -212,7 +212,7 @@ def _at(h, m):
 
 def test_slot_triggers_in_window_and_marks_done(tmp_path):
     sched, calls = _scheduler(tmp_path)
-    # premarket window 0830-1520; 09:00 is inside.
+    # 명시 윈도우(슬롯 기구 검증 — 운영 표는 _SCAN_SLOTS 전용 테스트가 본다); 09:00 is inside.
     assert sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 0)) is True
     assert calls == ["PREMARKET"]
     # second call same day -> done marker present -> no re-run
@@ -634,9 +634,9 @@ def test_slot_window_elapsed_marks_done_no_backlog(tmp_path):
 
 def test_catch_up_fires_when_late_but_still_in_window(tmp_path):
     sched, calls = _scheduler(tmp_path)
-    # premarket 0830-1520: booting late at 14:00 (still in window, not done) -> catch-up fires once
-    assert sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(14, 0)) is True
-    assert calls == ["PREMARKET"]
+    # intraday2 1130-1520: booting late at 14:00 (still in window, not done) -> catch-up fires once
+    assert sched._maybe_scan("intraday2", "INTRADAY", 1130, 1520, _at(14, 0)) is True
+    assert calls == ["INTRADAY"]
 
 
 def test_three_failures_gives_up_this_run_no_marker(tmp_path):
@@ -1056,3 +1056,319 @@ def test_daemons_fall_back_to_active_period_when_idle_plan_raises(tmp_path, capl
     assert calls == [1, 1]                       # 재생성 보류 없음(판정 불가 = 기존 거동)
     assert stop.waits == [60.0, 60.0]
     assert [r.msg for r in caplog.records].count("idle_plan_failed") == 3
+
+# ---------- S10-e: PREMARKET 슬롯의 "개장 전 완료" 계약 (2026-09-05) ----------
+
+def _premarket_slots():
+    return [slot for slot in runner._SCAN_SLOTS if slot[1] == "PREMARKET"]
+
+
+def test_premarket_latest_start_is_derived_from_session_open_minus_budget():
+    """계약 상수는 리터럴이 아니라 market_session 개장(09:00)에서 실측 예산을 뺀 값이다."""
+    from trade.shared.market_session import KR_CONTINUOUS_OPEN
+
+    open_hhmm = KR_CONTINUOUS_OPEN.hour * 100 + KR_CONTINUOUS_OPEN.minute
+    assert open_hhmm == runner._KR_OPEN_HHMM
+    assert runner._hhmm_minus_minutes(900, 45) == 815
+    assert runner._hhmm_minus_minutes(1000, 90) == 830
+    derived = runner._hhmm_minus_minutes(
+        runner._KR_OPEN_HHMM, runner._PREMARKET_SCAN_BUDGET_MIN
+    )
+    assert derived == runner._PREMARKET_LATEST_START_HHMM
+    with pytest.raises(ValueError):
+        runner._hhmm_minus_minutes(30, 45)
+
+
+def test_every_premarket_slot_can_finish_before_the_open():
+    """PREMARKET 라벨 슬롯은 최종 시작 + 소요 예산이 개장을 넘지 않아야 한다(look-ahead 근본).
+
+    9/4 실측 소요(early 32m23s · premarket 44m17s)가 예산 안이라는 것도 함께 잠근다.
+    """
+    slots = _premarket_slots()
+    assert [key for key, *_ in slots] == ["premarket_early", "premarket"]
+    for _key, _mode, start, expiry in slots:
+        assert start < expiry
+        assert expiry <= runner._hhmm_minus_minutes(
+            runner._KR_OPEN_HHMM, runner._PREMARKET_SCAN_BUDGET_MIN
+        )
+    assert runner._PREMARKET_SCAN_BUDGET_MIN >= 45   # 9/4 실측 최장 장전 스캔 44m17s + 마진
+    # 예산이 60분을 넘으면 두 번째 장전 슬롯의 08:00 시작 자체가 불가능해진다(계약 붕괴).
+    assert runner._PREMARKET_LATEST_START_HHMM >= 800
+
+
+def test_premarket_slots_do_not_trigger_after_the_latest_start(tmp_path):
+    """늦은 부팅(08:20)은 PREMARKET 을 만들지 않고 done-마커만 남긴다 — 개장을 넘길 스캔 차단."""
+    sched, calls = _scheduler(tmp_path)
+    late = _at(8, 20)
+    for key, mode, start, expiry in _premarket_slots():
+        assert sched._maybe_scan(key, mode, start, expiry, late) is False
+        assert sched._done_marker(key, "20260601").exists()
+    assert calls == []
+    status = read_json_or_none(sched._slot_status_path("premarket", "20260601"))
+    assert status["marker_status"] == "window_elapsed_without_scan"
+
+
+def test_premarket_slot_still_catches_up_inside_the_pre_open_window(tmp_path):
+    """08:05 부팅은 여전히 장전 스캔을 잡는다(계약이 정상 경로를 막지 않는다)."""
+    sched, calls = _scheduler(tmp_path)
+    key, mode, start, expiry = _premarket_slots()[0]
+    assert sched._maybe_scan(key, mode, start, expiry, _at(8, 5)) is True
+    assert calls == ["PREMARKET"]
+
+
+def test_after_open_boot_runs_intraday_only(tmp_path):
+    """개장 후 부팅: 슬롯 표를 순서대로 훑어도 PREMARKET 은 안 돌고 INTRADAY 가 그날을 소유한다."""
+    sched, calls = _scheduler(tmp_path)
+    now = _at(9, 30)
+    for key, mode, start, expiry in runner._SCAN_SLOTS:
+        if sched._maybe_scan(key, mode, start, expiry, now):
+            break
+    assert calls == ["INTRADAY"]
+    assert sched._done_marker("premarket", "20260601").exists()  # 장전 슬롯은 스캔 없이 소진
+
+
+# ---------- S10-d 잔여: 장전 LLM 계획 연속 실패 알림 + 예산 노브 (2026-09-05) ----------
+
+def test_publisher_alerts_once_after_the_failure_threshold_and_rearms_on_success():
+    stop = threading.Event()
+    alerts: list[str] = []
+    calls: list[int] = []
+
+    class Report:
+        retryable_candidates = 0
+
+    def publish(_settings, *, force_model):
+        calls.append(1)
+        if len(calls) <= 4:
+            raise RuntimeError("ollama down")
+        stop.set()
+        return Report()
+
+    publisher = runner._PremarketPlanPublisher(
+        Settings({}, "test"),
+        stop=stop,
+        publish=publish,
+        retry_seconds=0.001,
+        max_wait_seconds=60.0,
+        alert=alerts.append,
+        alert_after_failures=3,
+    )
+    publisher.request()
+    publisher.run()
+
+    assert len(calls) == 5
+    # 3회차에 딱 1건(4회차는 재알림 없음), 성공 후 복구 통지로 재무장
+    assert len(alerts) == 2
+    assert "3회 연속 실패" in alerts[0] and "RuntimeError" in alerts[0]
+    assert "ollama down" in alerts[0]        # 타입만이 아니라 사유 메시지까지 실린다
+    assert "복구" in alerts[1]
+    assert publisher._alerted is False
+
+
+def test_publisher_alert_failure_never_kills_the_daemon():
+    stop = threading.Event()
+    calls: list[int] = []
+
+    def publish(_settings, *, force_model):
+        calls.append(1)
+        if len(calls) >= 2:
+            stop.set()
+        raise RuntimeError("ollama down")
+
+    def _bad_alert(_message):
+        raise RuntimeError("telegram down")
+
+    publisher = runner._PremarketPlanPublisher(
+        Settings({}, "test"), stop=stop, publish=publish,
+        retry_seconds=0.001, max_wait_seconds=60.0,
+        alert=_bad_alert, alert_after_failures=2,
+    )
+    publisher.request()
+    publisher.run()  # 알림 sink 가 터져도 데몬은 살아서 정상 종료한다
+
+    assert len(calls) == 2
+    assert publisher._alerted is True  # 알림 시도는 1회로 끝나고 재시도로 스팸하지 않는다
+
+
+def test_publisher_alert_threshold_reads_settings_and_rejects_zero():
+    publisher = runner._PremarketPlanPublisher(
+        Settings({"SHADOW_LLM_PLAN_ALERT_AFTER_FAILURES": "3"}, "test"),
+        stop=threading.Event(),
+    )
+    assert publisher._alert_after_failures == 3
+    assert runner._PremarketPlanPublisher(
+        Settings({}, "test"), stop=threading.Event()
+    )._alert_after_failures == 10
+    with pytest.raises(ValueError, match="ALERT_AFTER_FAILURES"):
+        runner._PremarketPlanPublisher(
+            Settings({"SHADOW_LLM_PLAN_ALERT_AFTER_FAILURES": "0"}, "test"),
+            stop=threading.Event(),
+        )
+
+
+def test_prompt_projection_budget_reads_settings_not_process_env(monkeypatch):
+    """load_env 는 os.environ 을 안 채운다 — 러너가 settings 로 읽어 budget 을 만들어야 유효하다."""
+    from trade.application.desk_trader_advisor import PromptProjectionBudget
+
+    monkeypatch.delenv("DESK_TRADER_FIXED_CONTEXT_FRAC", raising=False)
+    monkeypatch.delenv("DESK_TRADER_MAX_BATCHES_PER_PASS", raising=False)
+    monkeypatch.delenv("DESK_TRADER_ANALYSIS_BYTES_PER_SYMBOL", raising=False)
+
+    assert runner._prompt_projection_budget(Settings({}, "test")) is None
+
+    budget = runner._prompt_projection_budget(Settings({
+        "DESK_TRADER_FIXED_CONTEXT_FRAC": "0.25",
+        "DESK_TRADER_MAX_BATCHES_PER_PASS": "6",
+        "DESK_TRADER_ANALYSIS_BYTES_PER_SYMBOL": "1800",
+    }, "test"))
+    assert budget == PromptProjectionBudget(
+        fixed_context_frac=0.25, max_batches=6, analysis_bytes_per_symbol=1800,
+    )
+    # 일부만 설정해도 나머지는 prior 로 채워진다(부분 설정이 조용히 무시되지 않는다)
+    partial = runner._prompt_projection_budget(
+        Settings({"DESK_TRADER_MAX_BATCHES_PER_PASS": "2"}, "test")
+    )
+    assert partial.max_batches == 2
+    assert partial.fixed_context_frac == PromptProjectionBudget().fixed_context_frac
+    # 빈 값(``KEY=``)은 미설정 — advisor 의 _env_number 와 같은 해석(EnvLoadError 로 계획을 죽이지 않는다)
+    assert runner._prompt_projection_budget(
+        Settings({"DESK_TRADER_MAX_BATCHES_PER_PASS": "  "}, "test")
+    ) is None
+    # 범위 밖 값은 조용히 prior 로 되돌리지 않고 실패한다(노브가 안 먹는 침묵 금지)
+    with pytest.raises(ValueError, match="max_batches"):
+        runner._prompt_projection_budget(
+            Settings({"DESK_TRADER_MAX_BATCHES_PER_PASS": "0"}, "test")
+        )
+
+
+def test_publish_passes_budget_and_logs_truncation(tmp_path, monkeypatch, caplog):
+    import logging
+
+    from trade.application import (
+        desk_trader_advisor,
+        operator_commands,
+        prepare_shadow_evaluations,
+    )
+    from trade.infra import surface_export
+    from trade.infra.runtime import shadow_approval
+    from trade.shared.utils.atomic_json import write_json
+
+    snapshot_path = tmp_path / "surface.json"
+    write_json(snapshot_path, {"schema_version": "surface_snapshot.v1"})
+    truncation = {"reason": desk_trader_advisor.BUDGET_TRUNCATION_REASON, "dropped": 3}
+    plan = {
+        "schema": "premarket_trader_plan.v1", "desk_stance": "SELECTIVE",
+        "selected_exact_scenarios": [], "execution_authority": "PROPOSAL_ONLY",
+        "llm_budget_truncation": truncation, "order_calls": 0,
+    }
+    captured: dict = {}
+    monkeypatch.setattr(
+        prepare_shadow_evaluations, "prepare_shadow_evaluations",
+        lambda *_a, **_k: type("Report", (), {
+            "retryable_candidates": 0, "to_dict": lambda self: {},
+        })(),
+    )
+    monkeypatch.setattr(
+        operator_commands, "submit_llm_watchlist_proposals", lambda *_a, **_k: (),
+    )
+    monkeypatch.setattr(surface_export, "export_surface_snapshot", lambda *_a, **_k: snapshot_path)
+
+    def _generate(_snapshot, **kwargs):
+        captured.update(kwargs)
+        return plan, False
+
+    monkeypatch.setattr(desk_trader_advisor, "generate_premarket_trader_plan", _generate)
+    monkeypatch.setattr(
+        shadow_approval, "publish_approved_shadow_manifest",
+        lambda *_a, **_k: {"manifest_id": "m1", "scenarios": []},
+    )
+
+    with caplog.at_level(logging.INFO, logger="trade.infra.runner"):
+        runner._publish_premarket_trader_plan(Settings({
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "DESK_TRADER_ANALYSIS_BYTES_PER_SYMBOL": "1500",
+        }, "test"))
+
+    assert captured["budget"].analysis_bytes_per_symbol == 1500
+    published = next(r for r in caplog.records if r.msg == "premarket_trader_plan_published")
+    assert published.llm_budget_truncation == truncation
+
+
+# ---------- U-D: 날짜 붙은 마커/영수증 보존 (US 마커 청소기 부재 수리, 2026-09-05) ----------
+
+def test_us_scan_markers_older_than_retention_are_pruned(tmp_path, caplog):
+    import logging
+
+    settings = Settings({
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "US_DATA_STATE_DIR": str(tmp_path / "us_state"),
+    }, "test")
+    sched = runner._ScanScheduler(settings, stop=threading.Event())
+    us_dir = tmp_path / "us_state" / "scan_markers"
+    us_dir.mkdir(parents=True)
+    keep = [
+        "us_scan.CLOSE.2026-05-30.done",              # ET 거래일은 KST 오늘보다 뒤처진다
+        "us_scan.INTRADAY.2026-06-01.1000.done",      # 슬롯 라벨 HHMM 을 날짜로 오독하면 안 된다
+        "us_watchlist_policy.v2.CLOSE.2026-05-29.done",
+    ]
+    drop = [
+        "us_scan.CLOSE.2026-04-01.done",
+        "us_scan.INTRADAY.2026-04-01.1130.done",
+        "us_watchlist_policy.v2.PREMARKET.2026-03-31.done",
+    ]
+    untouched = "us_scan.CLOSE.no-date.done"          # 날짜를 못 읽으면 건드리지 않는다
+    for name in [*keep, *drop, untouched]:
+        (us_dir / name).touch()
+
+    with caplog.at_level(logging.INFO, logger="trade.infra.runner"):
+        sched._cleanup_old_markers("20260601")
+
+    assert sorted(p.name for p in us_dir.iterdir()) == sorted([*keep, untouched])
+    # 남의 프로세스 산출을 지운 사실은 영수증으로 남는다(조용한 삭제 금지)
+    pruned = next(r for r in caplog.records if r.msg == "dated_marker_pruned")
+    assert pruned.removed == len(drop) and pruned.cutoff == "2026-05-18"
+
+
+def test_kr_slot_status_receipts_are_pruned_but_recent_days_survive(tmp_path):
+    sched, _ = _scheduler(tmp_path)
+    old = sched._marker_dir / "scan.premarket.20260401.status.json"
+    recent = sched._marker_dir / "scan.premarket.20260530.status.json"
+    today = sched._marker_dir / "scan.premarket.20260601.status.json"
+    for path in (old, recent, today):
+        path.touch()
+
+    sched._cleanup_old_markers("20260601")
+
+    assert not old.exists()
+    # 부팅 직후 표면이 "마지막 관측 슬롯"을 계속 보여야 해서 최근 며칠은 남긴다
+    assert recent.exists() and today.exists()
+
+
+def test_us_marker_dir_follows_an_overridden_kr_state_root(tmp_path):
+    """KR 루트만 임시로 돌린 프로세스가 실 운영 US 마커를 지우지 않는다(워커 파생 규칙 복제)."""
+    from pathlib import Path
+
+    from trade.shared.paths import DATA_STATE_DIR
+
+    from us_trade.paths import US_DATA_STATE_DIR
+
+    sched, _ = _scheduler(tmp_path)                  # DATA_STATE_DIR 만 오버라이드
+    assert sched._us_marker_dir() == tmp_path / "us" / "state" / "scan_markers"
+
+    default = runner._ScanScheduler(
+        Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test"),
+        stop=threading.Event(),
+    )
+    default._state_root = Path(DATA_STATE_DIR)       # 오버라이드 없는 운영 프로세스와 동일
+    assert default._us_marker_dir() == Path(US_DATA_STATE_DIR) / "scan_markers"
+
+
+def test_marker_cleanup_is_noop_when_us_marker_dir_is_absent(tmp_path):
+    settings = Settings({
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "US_DATA_STATE_DIR": str(tmp_path / "missing_us"),
+    }, "test")
+    sched = runner._ScanScheduler(settings, stop=threading.Event())
+    sched._cleanup_old_markers("20260601")  # 디렉토리 부재는 조용한 no-op(청소는 매매 경로 아님)
+    assert not (tmp_path / "missing_us").exists()
