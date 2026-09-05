@@ -25,9 +25,17 @@ the full-window value (같은 percentile 규약) → COUNTER_TREND leader/laggar
 
 Both are pure (stdlib only, no I/O; the single ``os.getenv`` is a construction-time prior lookup —
 :func:`_env_min_down_days`, approach_router 선례). They take a stock close series + the MARKET
-(KOSPI index) close series — the live KRX-authed fetch of those series lives in
-``krx_factor_provider.py``; this module only does the OLS / vol-scaling / cumulation math and the
-cross-sectional ranking.
+(benchmark index) close series — the live authed fetch of those series lives in the market
+adapters (KR ``krx_factor_provider.py`` · US ``us_factor_provider.py``); this module only does the
+date alignment (:func:`date_align`), the OLS / vol-scaling / cumulation math, the cross-sectional
+ranking, and the **tag vocabulary** those flags emit under.
+
+KERNEL (DK-18 S11-f, 2026-09-05): 이 모듈은 원래 ``trade/strategy/signals/factors/factor_momentum.py``
+에 있었고, ``us_trade/`` 는 계층 경계(``tests/unit/test_us_layer_boundary.py`` — ``trade.strategy``
+import 금지)로 그것을 부르지 못해 계산 함수를 주입받고 태그 문자열을 리터럴로 복제했다. 순수 수학이
+전략 계층에 얹혀 있던 것이 원인이라 커널(``trade.shared.quant``)로 승격했다 — ``sector_rs`` 선례와
+같은 구조다(KR 엔진 기원이지만 커널에 있어 US 가 그대로 재사용). 구 경로는 re-export 셔틀로 남아
+기존 import 가 전부 그대로 동작하고, KR/US 어댑터는 이제 **같은 객체**를 부른다(이원화 0).
 
 Look-ahead discipline (원칙 A): every window is TRAILING. The caller supplies COMPLETED bars
 only (≤ latest_completed_date); the skip-month and vol windows look only backward; the rolling
@@ -40,7 +48,8 @@ cross-sectional leader/laggard flags. The funnel vote (``signal_enrichment``) se
 percentile within the day's cross-section (self-normalizing), every cut in the params dataclass.
 
 Tag routing (DK-18 S9-b, 2026-09-05) — where the COUNTER_TREND flags go once they become
-``engine_votes`` tags (``enrich.momentum.residual_momentum_vote``), all at weight 0:
+``engine_votes`` tags (KR ``enrich.momentum.residual_momentum_vote`` · US
+``us_factor_provider.UsFactorMomentumProvider.tags``), all at weight 0:
   · measurement — ``signal_unit_registry.MOMENTUM_TAGS`` (RS_LEADER 와 동일 import 계약) → the
     day-stratified / FDR-controlled forward edge table (``tag_edge_report.measure_tag_edges``).
     This is the ONLY place the axis can earn weight later, and only after a significant q.
@@ -62,6 +71,35 @@ from dataclasses import dataclass, field
 # ``ResidualMomentumParams()`` 기본 생성만으로 운영에 도달하도록 default_factory 로 해석한다.
 FACTOR_DOWN_DAYS_MIN_ENV = "FACTOR_DOWN_DAYS_MIN"
 _DOWN_DAYS_MIN_PRIOR = 20
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 태그 어휘 (engine_votes 문자열 SSOT — 시장 중립)
+# ─────────────────────────────────────────────────────────────────────────────
+# 아래 신호 dataclass 의 boolean flag 들이 vote 로 나갈 때 쓰는 이름이다. 값을 여기 두는 이유:
+# 태그를 내는 생산자가 **두 시장**(KR ``enrich.momentum.residual_momentum_vote`` · US
+# ``us_factor_provider.UsFactorMomentumProvider.tags``)인데 어휘가 갈리면 측정 등록부
+# (``signal_unit_registry.MOMENTUM_TAGS``)·근거 렌즈(``matrix.LEADERSHIP_EVIDENCE``)·데스크 투영이
+# 시장별로 이원화된다. 구 SSOT 였던 ``enrich.momentum`` 은 이제 여기서 re-export 한다.
+
+TAG_RESIDUAL_MOMENTUM_LEADER = "RESIDUAL_MOMENTUM_LEADER"
+
+
+TAG_RESIDUAL_MOMENTUM_LAGGARD = "RESIDUAL_MOMENTUM_LAGGARD"
+
+
+TAG_DYNAMIC_MOMENTUM_LEADER = "DYNAMIC_MOMENTUM_LEADER"
+
+
+TAG_DYNAMIC_MOMENTUM_LAGGARD = "DYNAMIC_MOMENTUM_LAGGARD"
+
+
+# 역행 강도(DK-18 S7(b)) — 잔차 모멘텀의 **하락일 파티션** 횡단면 리더/열위. "지수가 빠진 날에도
+# 자기 힘으로 오른 종목". 전체 창 RESIDUAL_MOMENTUM_* 과 별 축이며 동시 부착될 수 있다(같은 잔차의
+# 다른 구간 합이라 포함관계가 아니다). 파티션 표본 미달/무랭크면 둘 다 미부착(측정 불가 ≠ 열위).
+TAG_COUNTER_TREND_LEADER = "COUNTER_TREND_LEADER"
+
+
+TAG_COUNTER_TREND_LAGGARD = "COUNTER_TREND_LAGGARD"
 
 
 def _env_min_down_days() -> int:
@@ -239,6 +277,49 @@ def _percentile_rank(value: float, distribution: Sequence[float]) -> int:
     below = sum(1 for v in distribution if v <= value)
     rating = round(below / n * 99)
     return max(1, min(99, rating))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# calendar alignment (residual regression prerequisite — market-neutral)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def date_align(
+    symbol_to_dated: Mapping[str, Mapping[str, float]],
+    benchmark_dated: Mapping[str, float],
+) -> tuple[dict[str, list[float]], list[float]]:
+    """종목들을 벤치마크 **날짜 spine** 에 투영 → (정렬된 종목 종가, 시장 종가), 오래된→최신.
+
+    Residual momentum REGRESSES stock returns on MARKET returns, so the two series MUST share the
+    SAME calendar. :func:`compute_residual_momentum_map` takes ONE market series, so the
+    benchmark's own trading dates are the common spine. On a date the symbol traded, its close is
+    used; on a halted/missing date its last known close is carried forward (a 0-return that day,
+    paired with the market's return on the SAME calendar date). A symbol with a LEADING gap (no
+    close before the spine starts) cannot be aligned and is DROPPED — never fabricate a leading
+    price. Dates the symbol has but the spine does not are ignored (they must not shift later
+    values by one slot). 표본 하한·분산 가드는 하류 compute 함수가 자기 계약으로 건다.
+
+    이력(원칙 B): 과거 KR 어댑터가 후행 **위치** 정렬(positional trailing)을 썼다가 결번(거래정지·
+    결측 세션) 하루가 베타를 통째로 오염시키는 조용한 버그를 냈고(Codex MAJOR), 날짜 spine 투영으로
+    고쳤다. 그 규약이 이 함수이며, KR/US 어댑터가 **같은 객체**를 부른다(S11-f 승격 — 사본 0).
+    """
+    spine = sorted(benchmark_dated)
+    market_closes = [benchmark_dated[d] for d in spine]
+    aligned: dict[str, list[float]] = {}
+    for symbol, dated in symbol_to_dated.items():
+        closes: list[float] = []
+        last: float | None = None
+        leading_gap = False
+        for day in spine:
+            if day in dated:
+                last = dated[day]
+            if last is None:
+                leading_gap = True  # spine date precedes this symbol's first trade
+                break
+            closes.append(last)     # carry-forward on a halted date (0-return vs the market)
+        if not leading_gap and len(closes) == len(spine):
+            aligned[symbol] = closes
+    return aligned, market_closes
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -608,6 +689,12 @@ __all__ = [
     "FACTOR_DOWN_DAYS_MIN_ENV",
     "MARKET_RISK_MIN_OBS",
     "MARKET_RISK_WINDOW_DAYS",
+    "TAG_COUNTER_TREND_LAGGARD",
+    "TAG_COUNTER_TREND_LEADER",
+    "TAG_DYNAMIC_MOMENTUM_LAGGARD",
+    "TAG_DYNAMIC_MOMENTUM_LEADER",
+    "TAG_RESIDUAL_MOMENTUM_LAGGARD",
+    "TAG_RESIDUAL_MOMENTUM_LEADER",
     "DynamicMomentumParams",
     "DynamicMomentumSignal",
     "MarketRiskSignal",
@@ -619,4 +706,5 @@ __all__ = [
     "compute_market_risk",
     "compute_residual_momentum_map",
     "compute_residual_momentum_value",
+    "date_align",
 ]

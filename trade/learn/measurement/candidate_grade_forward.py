@@ -60,6 +60,7 @@ from trade.learn.measurement.core_screen_forward import (
     spearman_rank_ic,
 )
 from trade.shared.contracts.candidate_schema import (
+    CONTROL_SAME_SCAN_PEERS,
     GRADES,
     CandidateFile,
     GradeMeasurementContract,
@@ -89,8 +90,9 @@ GRADE_SCORES: dict[str, float] = {"A": 3.0, "B": 2.0, "C": 1.0}
 
 # 역행 강도 축(S7(b)) — 리더/래거드를 같은 방식으로 재고 방향은 부호로 읽는다.
 COUNTER_TREND_TAGS: tuple[str, ...] = (TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD)
-# 대조군 정의(라벨 = 실제 계산과 일치). 지수 대비가 아니다.
-CONTROL_SAME_SCAN_PEERS = "SAME_SCAN_NON_TAGGED_PEERS"
+# 대조군 정의(라벨 = 실제 계산과 일치). 지수 대비가 아니다. SSOT = 계약과 같은 자리인
+# ``candidate_schema.CONTROL_SAME_SCAN_PEERS``(S11-f 승격 — 미장 생산자가 계층 경계로 learn 을
+# import 하지 못해 리터럴 사본이 생기던 것을 원천 제거). 여기서는 re-export 만 한다(``__all__``).
 
 # 참고 지평(secondary). primary 는 **파일에 동결된 계약**이 정한다 — 여기 값은 primary 가 될 수 없다.
 REFERENCE_HORIZONS: tuple[int, ...] = (5, 63)

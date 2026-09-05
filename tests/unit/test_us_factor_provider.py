@@ -1,19 +1,20 @@
 """US 잔차 모멘텀 + 하락일 파티션(역행 강도) 어댑터 — 계약·정렬·정직성·가중 0 락.
 
-테스트는 ``us_trade/`` 밖이라 KR SSOT(``trade.strategy...``)를 자유롭게 import 할 수 있다. 그래서
-어댑터가 경계 때문에 import 하지 못하는 두 가지(순수 계산 함수 · 태그 문자열)를 **여기서** KR 실물과
-대조해 잠근다 — 이것이 ``us_factor_provider`` 의 리터럴이 드리프트하지 못하게 하는 가드다.
+S11-f 이후 이 어댑터는 계산·정렬·태그·대조군을 **커널**(``trade.shared.quant.factor_momentum`` ·
+``trade.shared.contracts.candidate_schema``)에서 직접 import 한다. 그래서 예전의 "리터럴 사본이
+드리프트하지 않는가" 가드는 **객체 동일성**(``is``) 단언으로 단순해졌다 — 사본이 존재하지 않으므로
+드리프트가 구조적으로 불가능하다. 나머지 테스트는 어댑터 고유 책임(데이터 소싱·정직성·가중 0)이다.
 """
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.candidate_schema import GradeMeasurementContract
+from trade.shared.contracts.candidate_schema import (
+    CONTROL_SAME_SCAN_PEERS,
+    GradeMeasurementContract,
+)
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.instrument_evidence import EvidenceHealth
-from trade.strategy.signals.factors.factor_momentum import (
-    ResidualMomentumParams,
-    compute_residual_momentum_map,
-)
+from trade.shared.quant.factor_momentum import ResidualMomentumParams
 
 from us_trade.observe.providers import us_factor_provider as ufp
 
@@ -70,7 +71,6 @@ def _panel_for(dates: list[str], *, n_symbols: int, seed: float) -> dict[str, tu
 def _provider(panel, dates, **kwargs):
     return ufp.UsFactorMomentumProvider(
         max(dates),
-        compute_residual_map=compute_residual_momentum_map,
         residual_params=_PARAMS,
         bars_by_symbol=panel,
         history_calendar_days=len(dates) + 10,
@@ -80,22 +80,30 @@ def _provider(panel, dates, **kwargs):
     )
 
 
-# ── 1. 태그·계약 어휘 drift-guard (import 불가 SSOT 를 테스트로 잠근다) ──────────────────────
+# ── 1. 태그·계약 어휘 = 커널 객체 그 자체 (사본 0 락) ────────────────────────────────────────
 
 
-def test_tag_literals_equal_the_kr_ssot_constants():
-    """어댑터의 태그 리터럴 == KR ``enrich.momentum`` 상수. KR 이 이름을 바꾸면 여기서 먼저 깨진다."""
-    from trade.strategy.signals.enrich.momentum import (
+def test_tags_are_the_kernel_objects_not_copies():
+    """어댑터의 태그 == 커널 상수 **같은 객체**. 사본이 없으니 드리프트가 구조적으로 불가능하다.
+
+    구 KR SSOT 경로(``enrich.momentum``)도 같은 객체를 re-export 하므로 국장/미장 어휘 이원화 0 이
+    한 단언으로 증명된다.
+    """
+    from trade.shared.quant.factor_momentum import (
         TAG_COUNTER_TREND_LAGGARD,
         TAG_COUNTER_TREND_LEADER,
         TAG_RESIDUAL_MOMENTUM_LAGGARD,
         TAG_RESIDUAL_MOMENTUM_LEADER,
     )
+    from trade.strategy.signals.enrich import momentum as kr_enrich
 
-    assert ufp.TAG_RESIDUAL_MOMENTUM_LEADER == TAG_RESIDUAL_MOMENTUM_LEADER
-    assert ufp.TAG_RESIDUAL_MOMENTUM_LAGGARD == TAG_RESIDUAL_MOMENTUM_LAGGARD
-    assert ufp.TAG_COUNTER_TREND_LEADER == TAG_COUNTER_TREND_LEADER
-    assert ufp.TAG_COUNTER_TREND_LAGGARD == TAG_COUNTER_TREND_LAGGARD
+    assert ufp.TAG_RESIDUAL_MOMENTUM_LEADER is TAG_RESIDUAL_MOMENTUM_LEADER
+    assert ufp.TAG_RESIDUAL_MOMENTUM_LAGGARD is TAG_RESIDUAL_MOMENTUM_LAGGARD
+    assert ufp.TAG_COUNTER_TREND_LEADER is TAG_COUNTER_TREND_LEADER
+    assert ufp.TAG_COUNTER_TREND_LAGGARD is TAG_COUNTER_TREND_LAGGARD
+    # KR 소비 경로(구 SSOT)도 같은 객체를 본다.
+    assert kr_enrich.TAG_COUNTER_TREND_LEADER is ufp.TAG_COUNTER_TREND_LEADER
+    assert kr_enrich.TAG_RESIDUAL_MOMENTUM_LAGGARD is ufp.TAG_RESIDUAL_MOMENTUM_LAGGARD
     assert set(ufp.US_FACTOR_TAGS) == {
         TAG_RESIDUAL_MOMENTUM_LEADER, TAG_RESIDUAL_MOMENTUM_LAGGARD,
         TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD,
@@ -104,8 +112,6 @@ def test_tag_literals_equal_the_kr_ssot_constants():
 
 def test_measurement_contract_is_the_frozen_kr_contract():
     """측정 계약 = KR 이 후보 파일에 동결한 것 그대로(+21d NEXT_OPEN_TO_CLOSE rank-IC·월 12관측·|t|>=2)."""
-    from trade.learn.measurement.candidate_grade_forward import CONTROL_SAME_SCAN_PEERS
-
     contract = ufp.US_COUNTER_TREND_MEASUREMENT_CONTRACT
     assert contract == GradeMeasurementContract()
     assert contract.metric == "rank_ic_spearman"
@@ -114,17 +120,32 @@ def test_measurement_contract_is_the_frozen_kr_contract():
     assert contract.observation_unit == "MONTH"
     assert contract.min_observations == 12
     assert contract.min_abs_t == 2.0
-    # 대조군 = 같은 스캔의 태그 없는 또래(시장 지수 대비가 아니다).
-    assert ufp.US_COUNTER_TREND_CONTROL == CONTROL_SAME_SCAN_PEERS
+    # 대조군 = 같은 스캔의 태그 없는 또래(시장 지수 대비가 아니다). 커널 상수 **같은 객체**이고,
+    # KR 정산기(``candidate_grade_forward``)도 그것을 re-export 한다 = 라벨 이원화 0.
+    from trade.learn.measurement.candidate_grade_forward import (
+        CONTROL_SAME_SCAN_PEERS as kr_control,
+    )
+
+    assert ufp.US_COUNTER_TREND_CONTROL is CONTROL_SAME_SCAN_PEERS
+    assert kr_control is CONTROL_SAME_SCAN_PEERS
     assert ufp.US_FACTOR_PRIOR_BASIS == "UNMEASURED_PRIOR"
 
 
 # ── 2. 정렬 규약: 위치가 아니라 날짜 (KR 구현과 동치) ─────────────────────────────────────────
 
 
-def test_date_align_matches_the_kr_implementation():
-    """같은 입력 → KR ``_date_align`` 과 **같은 출력**(사본 드리프트 차단)."""
-    from trade.observe.providers.krx_factor_provider import KrxFactorMomentumProvider
+def test_date_align_is_the_single_kernel_function():
+    """US 경로의 ``date_align`` == 커널 함수 **같은 객체**(KR 어댑터가 부르는 그것) + 규약 확인.
+
+    S11-f 이전에는 KR ``KrxFactorMomentumProvider._date_align`` 과 US 사본 두 벌이 있어 같은
+    입력·같은 출력을 대조해야 했다. 이제 사본이 없다 — 정렬 규약은 커널 함수 하나다.
+    """
+    from trade.observe.providers import krx_factor_provider as krx
+    from trade.shared.quant.factor_momentum import date_align as kernel_date_align
+
+    assert ufp.date_align is kernel_date_align
+    assert krx.date_align is kernel_date_align
+    assert not hasattr(krx.KrxFactorMomentumProvider, "_date_align")  # 사본 삭제 락
 
     index = {"20240102": 10.0, "20240103": 11.0, "20240104": 12.0, "20240105": 13.0}
     symbols = {
@@ -132,12 +153,7 @@ def test_date_align_matches_the_kr_implementation():
         "HALTED": {"20240102": 1.0, "20240104": 3.0, "20240105": 4.0},   # 20240103 결번
         "LATE": {"20240104": 3.0, "20240105": 4.0},                       # 앞부분 없음
     }
-    mine = ufp.date_align(symbols, index)
-    theirs = KrxFactorMomentumProvider._date_align(
-        {s: dict(d) for s, d in symbols.items()}, dict(index)
-    )
-    assert mine == theirs
-    aligned, market = mine
+    aligned, market = ufp.date_align(symbols, index)
     assert market == [10.0, 11.0, 12.0, 13.0]
     assert aligned["HALTED"] == [1.0, 1.0, 3.0, 4.0]   # 거래정지일 = 직전 종가 이월(수익률 0)
     assert "LATE" not in aligned                        # 앞선 가격 날조 금지 → 드롭
@@ -180,7 +196,6 @@ def test_down_day_sample_shortfall_omits_counter_trend_but_keeps_full_window_axi
     strict = dataclasses.replace(_PARAMS, min_down_days=10_000)
     provider = ufp.UsFactorMomentumProvider(
         max(dates),
-        compute_residual_map=compute_residual_momentum_map,
         residual_params=strict,
         bars_by_symbol=panel,
         history_calendar_days=len(dates) + 10,
@@ -274,7 +289,6 @@ def test_missing_benchmark_is_broken_with_a_reason():
     panel = _panel_for(dates, n_symbols=40, seed=0.00015)
     provider = ufp.UsFactorMomentumProvider(
         max(dates),
-        compute_residual_map=compute_residual_momentum_map,
         residual_params=_PARAMS,
         bars_by_symbol=panel,
         benchmark_fetch=lambda: (None, None),
@@ -296,7 +310,6 @@ def test_benchmark_fetch_raising_does_not_escape_the_build():
 
     provider = ufp.UsFactorMomentumProvider(
         max(dates),
-        compute_residual_map=compute_residual_momentum_map,
         residual_params=_PARAMS,
         bars_by_symbol=panel,
         benchmark_fetch=_boom,
@@ -309,7 +322,6 @@ def test_benchmark_fetch_raising_does_not_escape_the_build():
 def test_panel_not_injected_is_broken_not_empty():
     provider = ufp.UsFactorMomentumProvider(
         "20260904",
-        compute_residual_map=compute_residual_momentum_map,
         residual_params=_PARAMS,
         benchmark_fetch=lambda: ("S&P500(SPY)", {"20260903": 1.0}),
         apply_env_overrides=False,
@@ -328,7 +340,6 @@ def test_stale_benchmark_spine_degrades_evidence():
         market.pop(day)
     provider = ufp.UsFactorMomentumProvider(
         max(dates),
-        compute_residual_map=compute_residual_momentum_map,
         residual_params=_PARAMS,
         bars_by_symbol=panel,
         history_calendar_days=len(dates) + 10,
@@ -348,7 +359,6 @@ def test_look_ahead_cut_drops_bars_after_the_anchor():
     anchor = dates[-3]
     provider = ufp.UsFactorMomentumProvider(
         anchor,
-        compute_residual_map=compute_residual_momentum_map,
         residual_params=_PARAMS,
         bars_by_symbol=panel,
         history_calendar_days=len(dates) + 10,
@@ -412,8 +422,18 @@ def test_env_overrides_fall_back_to_the_kr_prior(monkeypatch, env_value, expecte
     )
 
 
-def test_compute_injection_is_mandatory():
-    with pytest.raises((ValueError, TypeError)):
-        ufp.UsFactorMomentumProvider(
-            "20260904", compute_residual_map=None, residual_params=_PARAMS,
-        )
+def test_computation_ssot_is_the_kernel_not_an_injected_seam():
+    """계산 SSOT = 커널 함수 직접 호출. 주입 seam(``compute_residual_map``)은 제거됐다.
+
+    seam 이 남아 있으면 "다른 함수를 먹여 국장과 다른 수학을 돌리는" 이원화 경로가 열린다.
+    ``residual_params`` 미지정도 커널 기본값(KR prior)으로 떨어져야 한다 — 미장 전용 숫자 0.
+    """
+    from trade.shared.quant import factor_momentum as kernel
+
+    assert ufp.compute_residual_momentum_map is kernel.compute_residual_momentum_map
+    with pytest.raises(TypeError):
+        ufp.UsFactorMomentumProvider("20260904", compute_residual_map=object())
+    default_params = ufp.UsFactorMomentumProvider(
+        "20260904", apply_env_overrides=False,
+    )._params
+    assert default_params == kernel.ResidualMomentumParams()

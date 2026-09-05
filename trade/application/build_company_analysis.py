@@ -45,13 +45,13 @@ from trade.shared.contracts.company_analysis import (
 )
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, InstrumentEvidence
 from trade.shared.contracts.us_research import UsResearchSnapshot
+from trade.shared.quant.factor_momentum import (
+    MARKET_RISK_MIN_OBS,
+    compute_market_risk,
+)
 from trade.strategy.signals.enrich.fundamentals import (
     dart_piotroski_gate,
     piotroski_snapshot_from_period,
-)
-from trade.strategy.signals.factors.factor_momentum import (
-    MARKET_RISK_MIN_OBS,
-    compute_market_risk,
 )
 from trade.strategy.signals.fundamentals.piotroski import compute_piotroski_f_score
 

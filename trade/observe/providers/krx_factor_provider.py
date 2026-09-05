@@ -1,7 +1,8 @@
 """KrxFactorMomentumProvider — live data source for residual + dynamic momentum (V2 port).
 
-Wires the PURE cross-sectional factor math in :mod:`trade.strategy.signals.factors.factor_momentum`
-(``compute_residual_momentum_map`` / ``compute_dynamic_momentum_map``) to a live KRX data source.
+Wires the PURE cross-sectional factor math in :mod:`trade.shared.quant.factor_momentum`
+(``date_align`` / ``compute_residual_momentum_map`` / ``compute_dynamic_momentum_map``) to a live
+KRX data source. 그 커널 모듈은 미장 어댑터(``us_factor_provider``)도 **같은 객체**로 부른다.
 The math modules are dangling without this adapter; this builds the per-symbol completed-close map
 + the market (KOSPI) index close series ONCE per scan, computes BOTH factor maps, and exposes
 ``get_residual_momentum(symbol)`` / ``get_dynamic_momentum(symbol)`` lookups (the
@@ -58,15 +59,16 @@ from trade.observe.providers.krx_universe import (
 )
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
-from trade.shared.utils.logging import get_logger
-from trade.strategy.signals.factors.factor_momentum import (
+from trade.shared.quant.factor_momentum import (
     DynamicMomentumParams,
     DynamicMomentumSignal,
     ResidualMomentumParams,
     ResidualMomentumSignal,
     compute_dynamic_momentum_map,
     compute_residual_momentum_map,
+    date_align,
 )
+from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 
@@ -333,14 +335,13 @@ class KrxFactorMomentumProvider:
         self._dynamic_map = compute_dynamic_momentum_map(symbol_to_closes, self._dynamic_params)
 
         # residual momentum REGRESSES stock returns on MARKET returns, so the two series MUST be
-        # DATE-aligned (V2 uses an index intersection — residual_momentum.py:216). A halt / missing
-        # session in one stock would otherwise shift its returns one day vs the index and corrupt
-        # beta. We intersect each stock's dates with the index's dates and feed the math closes that
-        # share the SAME calendar (Codex MAJOR: positional trailing alignment was a silent bug).
+        # DATE-aligned (positional trailing alignment was a silent beta-corrupting bug — Codex
+        # MAJOR). 그 규약은 커널 ``factor_momentum.date_align`` 이 소유하며 US 어댑터도 같은
+        # 객체를 부른다(S11-f 승격 — 사본 0).
         index_dated = self._index_closes_by_date()
         if index_dated is not None and symbol_to_dated:
             self._record_spine_lag(index_dated, symbol_to_dated)
-            aligned_stock, aligned_market = self._date_align(symbol_to_dated, index_dated)
+            aligned_stock, aligned_market = date_align(symbol_to_dated, index_dated)
             self._residual_map = compute_residual_momentum_map(
                 aligned_stock, aligned_market, self._residual_params
             )
@@ -388,41 +389,6 @@ class KrxFactorMomentumProvider:
                     ),
                 },
             )
-
-    @staticmethod
-    def _date_align(
-        symbol_to_dated: dict[str, dict[str, float]], index_dated: dict[str, float]
-    ) -> tuple[dict[str, list[float]], list[float]]:
-        """Calendar-align every symbol to the KOSPI index date spine → (aligned stock closes,
-        market closes), oldest-first over the SAME dates (V2 calendar-intersection, residual
-        beta hedge correctness).
-
-        The map math takes ONE market series, so the index's own trading dates are the common
-        spine. Each symbol is projected onto that spine: on a date the symbol traded, its close is
-        used; on a date it was halted/missing, its last known close is carried forward (a 0-return
-        that day, aligned to the index's return) — this keeps stock_return[i] paired with
-        market_return[i] on the SAME calendar date (positional trailing alignment did not). A symbol
-        with a LEADING gap (no close before the spine starts) cannot be aligned and is dropped
-        (honest — never fabricate a leading price). The math's own min-bar/skip/dispersion guards
-        then apply to the aligned series.
-        """
-        index_dates = sorted(index_dated)
-        market_closes = [index_dated[d] for d in index_dates]
-        aligned: dict[str, list[float]] = {}
-        for sym, dated in symbol_to_dated.items():
-            closes: list[float] = []
-            last: float | None = None
-            leading_gap = False
-            for d in index_dates:
-                if d in dated:
-                    last = dated[d]
-                if last is None:
-                    leading_gap = True  # spine date precedes this symbol's first trade
-                    break
-                closes.append(last)  # carry-forward on a halted date (0-return vs the index)
-            if not leading_gap and len(closes) == len(index_dates):
-                aligned[sym] = closes
-        return aligned, market_closes
 
     def _select_top_n_liquid(self) -> list[str]:
         """Fetch universe (KOSPI+KOSDAQ for KR), apply the tradeable-universe filter, sort by

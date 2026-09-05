@@ -4,28 +4,27 @@
 어댑터는 ``trade.observe.providers.krx_factor_provider.KrxFactorMomentumProvider`` 이며, 이 모듈은
 그 **데이터 소싱 결정**(수정주가·유동성 상위 N 횡단면·시장 시계열 회귀·look-ahead 컷·per-symbol
 fail-soft·lazy build-once)을 같은 순서로 옮긴 것이다. 계산 자체는 한 줄도 옮기지 않는다 — 잔차
-OLS·하락일 파티션·횡단면 percentile 은 국장과 **같은 순수 함수**
-(``trade.strategy.signals.factors.factor_momentum.compute_residual_momentum_map``)가 하고, 이
-모듈은 그 함수에 US 재료를 먹이는 어댑터일 뿐이다(이원화 0).
+OLS·하락일 파티션·횡단면 percentile·날짜 정렬은 국장과 **같은 커널 함수**
+(``trade.shared.quant.factor_momentum``)가 하고, 이 모듈은 그 함수에 US 재료를 먹이는 어댑터일
+뿐이다(이원화 0).
 
-## ⚠️ 계층 경계 때문에 그 순수 함수를 **import 하지 못한다** — 그래서 주입받는다
+## 커널 직접 import (DK-18 S11-f, 2026-09-05 — 주입 seam·리터럴 사본 제거)
 
 ``tests/unit/test_us_layer_boundary.py`` 는 ``us_trade/**`` 가 ``trade.strategy`` /
-``trade.observe`` / ``trade.learn`` 을 import 하는 것을 AST 스캔으로 **금지**한다(us_trade 는
-``trade.shared`` 커널만 소비하는 격리 실행 계층). 잔차 모멘텀 수학은 순수 stdlib 인데도 커널이
-아니라 KR 전략 계층(``trade/strategy/signals/factors/``)에 있으므로, 이 어댑터는:
+``trade.observe`` / ``trade.learn`` 을 import 하는 것을 AST 스캔으로 금지한다(us_trade 는
+``trade.shared`` 커널만 소비하는 격리 실행 계층). 예전에는 잔차 모멘텀 수학·태그 어휘·대조군
+라벨이 전부 그 금지 계층에 있어서 이 어댑터가 ①계산 함수를 생성자로 주입받고 ②태그 문자열을
+리터럴로 복제하고 ③``date_align`` 사본을 두는 **3중 이원화**를 안고 있었다. 원인은 위치였으므로
+위치를 고쳤다 — 셋 다 커널로 승격했고 이 모듈은 그것들을 **직접 import** 한다:
 
-* 계산 함수 ``compute_residual_map`` 을 **생성자 인자로 필수 주입**받는다(기본값 없음 = 조용한
-  빈 맵 금지). 주입되는 것은 언제나 위 KR 순수 함수여야 한다 — 재구현 사본은 만들지 않는다.
-* 태그 문자열은 SSOT 가 ``trade.strategy.signals.enrich.momentum`` 인데 같은 이유로 import 가
-  불가하므로 **리터럴 + drift-guard 테스트**로 잠근다(``signal_unit_registry`` 의 detector 태그가
-  쓰는 그 규약과 동일). ``test_us_factor_provider.py`` 가 KR 상수를 import 해 문자열 동일성을
-  단언하므로, KR 이 이름을 바꾸면 그 테스트가 먼저 깨진다(원칙 A 를 import 아닌 가드로 충족).
+* 계산·정렬 = ``trade.shared.quant.factor_momentum`` (``compute_residual_momentum_map`` ·
+  ``date_align`` · ``ResidualMomentumParams`` · ``ResidualMomentumSignal``)
+* 태그 어휘 = 같은 모듈의 ``TAG_RESIDUAL_MOMENTUM_*`` / ``TAG_COUNTER_TREND_*``
+* 대조군 라벨 = ``trade.shared.contracts.candidate_schema.CONTROL_SAME_SCAN_PEERS``
 
-**영구 해결(이 슬라이스 범위 밖·lead 소유)** = 순수 수학과 태그 어휘를 커널로 승격
-(``trade/shared/quant/`` — ``sector_rs`` 가 이미 그 선례다: KR 엔진이지만 커널에 있어 ``us_scan``
-이 그대로 재사용한다). 승격 전에는 **조립 경계(us_scan/us_scan_runner)가 그 함수를 import 할 수
-없으므로 이 축은 스캔에 배선될 수 없다** — 그 사실을 숨기지 않고 여기 적어 둔다.
+즉 KR/US 가 같은 객체를 부르므로 드리프트가 **구조적으로 불가능**하다(테스트 가드로 대신 잠글
+필요가 없다). 승격은 ``sector_rs`` 선례를 따른다 — KR 엔진 기원이지만 커널에 있어 ``us_scan`` 이
+그대로 재사용하는 그 구조다. 조립 경계(``us_scan``/``us_scan_runner``) 배선은 별도 슬라이스 소유다.
 
 ## 재료 (신규 네트워크 콜 0)
 
@@ -41,8 +40,8 @@ OLS·하락일 파티션·횡단면 percentile 은 국장과 **같은 순수 함
 잔차 모멘텀은 종목 수익률을 시장 수익률에 회귀하므로 두 시계열이 **같은 달력**을 공유해야 한다.
 KR 어댑터는 과거에 후행 위치 정렬(trailing positional)을 썼다가 결번(거래정지·결측 세션) 하루가
 베타를 통째로 오염시키는 조용한 버그를 냈고, 지수 날짜 spine 에 종목을 투영하는 방식으로 고쳤다.
-:func:`date_align` 은 그 규약의 US 사본이며(경계 때문에 import 불가), 동치성은
-``test_us_factor_provider.py`` 가 KR 구현과 **같은 입력·같은 출력**으로 단언해 잠근다.
+그 규약은 이제 커널 :func:`trade.shared.quant.factor_momentum.date_align` 하나이며 KR/US 어댑터가
+**같은 객체**를 부른다(S11-f — 사본 0).
 
 ## 가중 0 (measure-then-weight)
 
@@ -58,7 +57,7 @@ primary = **+21 거래일 · ``NEXT_OPEN_TO_CLOSE`` · rank-IC(Spearman) · 월 
 |t| >= 2**. 대조군 = **같은 스캔 파일의 태그 없는 후보**(시장 지수 대비가 아니다). 이 값들은 이
 모듈이 새로 정한 것이 아니라 KR 이 이미 데이터와 함께 동결한 계약
 (:class:`trade.shared.contracts.candidate_schema.GradeMeasurementContract` ·
-``trade.learn.measurement.candidate_grade_forward.CONTROL_SAME_SCAN_PEERS``)을 **그대로** 쓴 것이다
+``trade.shared.contracts.candidate_schema.CONTROL_SAME_SCAN_PEERS``)을 **그대로** 쓴 것이다
 — 두 시장이 다른 지표를 쓰면 "미장이 국장보다 낫다"를 비교할 근거가 사라진다. 판정 전 방향
 언급 금지: LEADER/LAGGARD 는 분포상 위치 라벨이지 수익 주장이 아니다.
 
@@ -73,29 +72,36 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from trade.application.us_index_history import US_BENCHMARK_LABEL, load_us_benchmark
 from trade.shared.contracts.candidate_schema import (
+    CONTROL_SAME_SCAN_PEERS,
     GRADE_BASIS_UNMEASURED_PRIOR,
     GradeMeasurementContract,
 )
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from trade.shared.paths import DATA_STATE_DIR
+from trade.shared.quant.factor_momentum import (
+    TAG_COUNTER_TREND_LAGGARD,
+    TAG_COUNTER_TREND_LEADER,
+    TAG_RESIDUAL_MOMENTUM_LAGGARD,
+    TAG_RESIDUAL_MOMENTUM_LEADER,
+    ResidualMomentumParams,
+    ResidualMomentumSignal,
+    compute_residual_momentum_map,
+    date_align,
+)
 from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 
 # ── 태그 어휘 ────────────────────────────────────────────────────────────────────────────────
-# SSOT = ``trade.strategy.signals.enrich.momentum`` 의 동명 상수. 계층 경계(모듈 docstring)로
-# import 가 불가해 리터럴로 두고 ``test_us_factor_provider.py`` 가 KR 상수와의 동일성을 단언한다
-# (signal_unit_registry 의 detector 태그와 같은 drift-guard 규약). 이름을 여기서 새로 지어서는
-# 안 된다 — 태그 어휘가 갈리면 측정 등록부·근거 렌즈·데스크 투영이 시장별로 이원화된다.
-TAG_RESIDUAL_MOMENTUM_LEADER = "RESIDUAL_MOMENTUM_LEADER"
-TAG_RESIDUAL_MOMENTUM_LAGGARD = "RESIDUAL_MOMENTUM_LAGGARD"
-TAG_COUNTER_TREND_LEADER = "COUNTER_TREND_LEADER"
-TAG_COUNTER_TREND_LAGGARD = "COUNTER_TREND_LAGGARD"
+# SSOT = 커널 ``trade.shared.quant.factor_momentum`` 의 동명 상수를 **직접 import** 한다(S11-f).
+# 예전엔 계층 경계 때문에 리터럴 사본 + drift-guard 테스트였는데, 어휘를 커널로 올려 KR/US 가 같은
+# 객체를 보게 만들면서 드리프트가 구조적으로 불가능해졌다. 아래 re-export 는 소비자(테스트·향후
+# ``us_scan`` 배선)가 ``ufp.TAG_*`` 로 계속 읽을 수 있게 하는 경로 호환용이다.
 
 # 이 생산자가 낼 수 있는 태그 전량(등록부 대조용 — 측정 family 는 momentum).
 US_FACTOR_TAGS: tuple[str, ...] = (
@@ -108,9 +114,9 @@ US_FACTOR_TAGS: tuple[str, ...] = (
 # ── 측정 계약(사전 등록·동결) ────────────────────────────────────────────────────────────────
 # KR 이 후보 파일에 동결한 계약을 그대로 쓴다(커널 dataclass 라 import 가능 = 리터럴 0).
 US_COUNTER_TREND_MEASUREMENT_CONTRACT = GradeMeasurementContract()
-# 대조군 라벨. SSOT = ``candidate_grade_forward.CONTROL_SAME_SCAN_PEERS`` (trade.learn 이라 경계상
-# import 불가 → 리터럴 + drift-guard 테스트, 태그와 같은 규약).
-US_COUNTER_TREND_CONTROL = "SAME_SCAN_NON_TAGGED_PEERS"
+# 대조군 라벨. SSOT = 계약과 같은 자리인 커널 ``candidate_schema.CONTROL_SAME_SCAN_PEERS``
+# (S11-f 승격 — 리터럴 사본 0).
+US_COUNTER_TREND_CONTROL = CONTROL_SAME_SCAN_PEERS
 # 임계·prior 의 근거 등급. 아직 forward 표본이 0 이므로 어떤 컷도 "측정된 값"이 아니다.
 US_FACTOR_PRIOR_BASIS = GRADE_BASIS_UNMEASURED_PRIOR
 
@@ -121,7 +127,7 @@ US_FACTOR_VOTE_ENGINE = "US_RESIDUAL_MOMENTUM"
 US_FACTOR_VOTE_FAMILY = "residual_momentum"
 
 # ── env 노출(둘 다 KR prior 승계·UNMEASURED_PRIOR) ────────────────────────────────────────────
-# 미달 시 축이 통째로 죽는 두 하한만 노출한다. 미설정/무효 → **주입된 KR params 의 값 그대로**
+# 미달 시 축이 통째로 죽는 두 하한만 노출한다. 미설정/무효 → **커널 params 의 값 그대로**
 # (여기에 숫자를 다시 적지 않는다 = prior 이원화 0).
 US_FACTOR_DOWN_DAYS_MIN_ENV = "US_FACTOR_DOWN_DAYS_MIN"
 US_FACTOR_MIN_SYMBOLS_ENV = "US_FACTOR_MIN_SYMBOLS"
@@ -135,32 +141,6 @@ _DEFAULT_TOP_N = 500
 _DEFAULT_HISTORY_CALENDAR_DAYS = 620
 
 
-class ResidualMomentumLike(Protocol):
-    """주입된 순수 함수가 돌려주는 신호의 구조적 계약(KR ``ResidualMomentumSignal``).
-
-    nominal import 를 못 하므로 structural typing 으로 잡는다 — 필드 이름이 갈리면 테스트가
-    KR 실객체로 즉시 깨진다.
-    """
-
-    symbol: str
-    residual_mom: float
-    avg_beta: float
-    n_days: int
-    rating: int
-    is_leader: bool
-    is_laggard: bool
-    down_residual_mom: float | None
-    down_days_n: int
-    down_rating: int | None
-    is_counter_trend_leader: bool
-    is_counter_trend_laggard: bool
-
-
-# (stock_closes_by_symbol, market_closes, params) -> {symbol: signal}
-ComputeResidualMap = Callable[
-    [Mapping[str, Sequence[float]], Sequence[float], Any],
-    Mapping[str, ResidualMomentumLike],
-]
 # () -> (label, {YYYYMMDD: close}) — 기본 구현은 SPY 디스크 캐시(네트워크 0).
 BenchmarkFetch = Callable[[], tuple[str | None, Mapping[str, float] | None]]
 
@@ -177,55 +157,20 @@ def _env_int(name: str, fallback: int) -> int:
     return value if value > 0 else fallback
 
 
-def resolve_us_residual_params(base: Any) -> Any:
-    """KR ``ResidualMomentumParams`` → US env 오버라이드가 적용된 사본.
+def resolve_us_residual_params(base: ResidualMomentumParams) -> ResidualMomentumParams:
+    """커널 ``ResidualMomentumParams`` → US env 오버라이드가 적용된 사본.
 
     ``min_down_days``(하락일 파티션 최소 표본)·``min_symbols``(횡단면 최소 표본) **둘만** 노출한다.
-    두 값 모두 기본은 **주입된 KR params 의 값 그대로**이며(prior 승계 — 미장 전용 숫자를 새로
-    지어내지 않는다) 근거 등급은 :data:`US_FACTOR_PRIOR_BASIS` = ``UNMEASURED_PRIOR`` 다: 미장
-    forward 표본이 아직 0 이라 어떤 값도 측정으로 뒷받침되지 않는다(원칙 E). ``dataclasses.replace``
-    를 쓰므로 KR dataclass 를 import 하지 않고도 검증(``__post_init__``)이 그대로 걸린다.
+    두 값 모두 기본은 **base 의 값 그대로**이며(KR prior 승계 — 미장 전용 숫자를 새로 지어내지
+    않는다) 근거 등급은 :data:`US_FACTOR_PRIOR_BASIS` = ``UNMEASURED_PRIOR`` 다: 미장 forward
+    표본이 아직 0 이라 어떤 값도 측정으로 뒷받침되지 않는다(원칙 E). ``dataclasses.replace`` 를
+    쓰므로 dataclass 의 검증(``__post_init__``)이 그대로 걸린다.
     """
     return replace(
         base,
         min_down_days=_env_int(US_FACTOR_DOWN_DAYS_MIN_ENV, base.min_down_days),
         min_symbols=_env_int(US_FACTOR_MIN_SYMBOLS_ENV, base.min_symbols),
     )
-
-
-def date_align(
-    symbol_to_dated: Mapping[str, Mapping[str, float]],
-    benchmark_dated: Mapping[str, float],
-) -> tuple[dict[str, list[float]], list[float]]:
-    """종목들을 벤치마크 **날짜 spine** 에 투영 → (정렬된 종목 종가, 시장 종가), 오래된→최신.
-
-    KR ``KrxFactorMomentumProvider._date_align`` 의 규약 사본이다(계층 경계로 import 불가 —
-    모듈 docstring). 동치성은 ``test_us_factor_provider.py`` 가 KR 구현과 같은 입력·같은 출력으로
-    단언해 잠근다.
-
-    규약: 수학은 시장 시계열을 **하나만** 받으므로 벤치마크의 거래일이 공통 spine 이다. spine 의
-    각 날짜에 대해 그 종목이 거래한 날은 그 종가를, 거래정지·결측인 날은 **직전 종가를 이월**한다
-    (그 날 수익률 0 = 시장 수익률과 같은 날짜에 짝지어짐). spine 시작보다 **늦게 상장**해 앞부분
-    종가가 아예 없는 종목은 정렬 불가로 **드롭**한다(앞선 가격을 날조하지 않는다). 표본 하한·
-    분산 가드는 하류의 순수 함수가 자기 계약으로 건다.
-    """
-    spine = sorted(benchmark_dated)
-    market_closes = [benchmark_dated[d] for d in spine]
-    aligned: dict[str, list[float]] = {}
-    for symbol, dated in symbol_to_dated.items():
-        closes: list[float] = []
-        last: float | None = None
-        leading_gap = False
-        for day in spine:
-            if day in dated:
-                last = dated[day]
-            if last is None:
-                leading_gap = True  # spine 날짜가 이 종목의 첫 거래일보다 앞선다
-                break
-            closes.append(last)
-        if not leading_gap and len(closes) == len(spine):
-            aligned[symbol] = closes
-    return aligned, market_closes
 
 
 def _default_benchmark_fetch(
@@ -269,8 +214,7 @@ class UsFactorMomentumProvider:
         self,
         latest_completed_date: str,
         *,
-        compute_residual_map: ComputeResidualMap,
-        residual_params: Any,
+        residual_params: ResidualMomentumParams | None = None,
         bars_by_symbol: Mapping[str, Sequence[DailyBar]] | None = None,
         rank_by: Mapping[str, float] | None = None,
         top_n: int = _DEFAULT_TOP_N,
@@ -288,8 +232,10 @@ class UsFactorMomentumProvider:
         USD 내림차순 — KR 의 turnover 상위 N 과 같은 의도). 미주입이면 패널 순서를 그대로 쓰되
         ``top_n`` 컷은 유지하고 그 사실을 evidence 에 남긴다.
 
-        ``compute_residual_map`` 은 **필수**다(기본값 없음): 계산 SSOT 를 이 모듈이 소유하지 않으며,
-        주입이 없으면 조용한 빈 맵 대신 생성 자체가 실패해야 한다.
+        ``residual_params`` 미지정 → 커널 기본값(``ResidualMomentumParams()`` = KR prior 승계).
+        계산 SSOT 는 이 모듈이 소유하지 않는다 — 커널
+        ``factor_momentum.compute_residual_momentum_map`` 을 직접 부른다(S11-f 이전의 주입 seam 은
+        계층 경계 우회였고, 승격으로 불필요해져 제거했다).
         """
         if not (
             isinstance(latest_completed_date, str)
@@ -299,8 +245,6 @@ class UsFactorMomentumProvider:
             raise ValueError(
                 f"latest_completed_date must be YYYYMMDD, got {latest_completed_date!r}"
             )
-        if compute_residual_map is None:
-            raise ValueError("compute_residual_map is required (계산 SSOT 주입 — 조용한 빈 맵 금지)")
         if top_n < 1:
             raise ValueError("top_n must be >= 1")
         if history_calendar_days < 1:
@@ -309,10 +253,11 @@ class UsFactorMomentumProvider:
             raise ValueError("spine_max_lag_sessions must be >= 0")
         self._latest = latest_completed_date
         self._start = _shifted_date(latest_completed_date, history_calendar_days)
-        self._compute = compute_residual_map
+        base_params = (
+            residual_params if residual_params is not None else ResidualMomentumParams()
+        )
         self._params = (
-            resolve_us_residual_params(residual_params)
-            if apply_env_overrides else residual_params
+            resolve_us_residual_params(base_params) if apply_env_overrides else base_params
         )
         self._panel: Mapping[str, Sequence[DailyBar]] = bars_by_symbol or {}
         self._rank_by = rank_by
@@ -324,7 +269,7 @@ class UsFactorMomentumProvider:
         )
         self._benchmark_label = benchmark_label
         self._spine_max_lag_sessions = spine_max_lag_sessions
-        self._residual_map: dict[str, ResidualMomentumLike] | None = None
+        self._residual_map: dict[str, ResidualMomentumSignal] | None = None
         self._built = False
         # 결손 사유(조용한 빈 맵 금지 — evidence 로 후보 파일까지 전파).
         self._error: str | None = None
@@ -335,7 +280,7 @@ class UsFactorMomentumProvider:
 
     # ---- public seams ------------------------------------------------------ #
 
-    def get_residual_momentum(self, symbol: str) -> ResidualMomentumLike | None:
+    def get_residual_momentum(self, symbol: str) -> ResidualMomentumSignal | None:
         """KR ``ResidualMomentumProvider`` seam 과 같은 이름·같은 의미(미랭크 → None)."""
         if not self._built:
             self._build()
@@ -473,7 +418,7 @@ class UsFactorMomentumProvider:
     # ---- lazy build -------------------------------------------------------- #
 
     def _build(self) -> None:
-        """패널 + 벤치마크 → 날짜 정렬 → KR 순수 함수 1회 호출 → 횡단면 캐시.
+        """패널 + 벤치마크 → 커널 ``date_align`` → 커널 잔차 맵 1회 호출 → 횡단면 캐시.
 
         빌드 밖으로 예외를 내보내지 않는다(실패 = 빈 맵 + 사유 각인). 어떤 실패도 스캔을 막아서는
         안 된다 — 이 축은 가중 0 관측 축이다.
@@ -502,8 +447,9 @@ class UsFactorMomentumProvider:
             return
         self._record_spine_lag(benchmark_dated, symbol_to_dated)
         aligned_stock, market_closes = date_align(symbol_to_dated, benchmark_dated)
-        computed = self._compute(aligned_stock, market_closes, self._params)
-        self._residual_map = dict(computed)
+        self._residual_map = dict(
+            compute_residual_momentum_map(aligned_stock, market_closes, self._params)
+        )
         self._down_rated = sum(
             1 for s in self._residual_map.values() if s.down_rating is not None
         )

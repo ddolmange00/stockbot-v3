@@ -441,6 +441,15 @@ class GradeMeasurementContract:
         return dict(self.__dict__)
 
 
+# 위 계약의 **대조군 팔**(라벨 = 실제 계산과 일치). 지수 대비가 아니라 **같은 스캔 파일의 태그 없는
+# 또래**다 — 시장 지수를 대조로 쓰면 그날 시장 전체의 방향이 태그의 edge 로 둔갑한다.
+# 계약과 같은 자리에 두는 이유(DK-18 S11-f): 이 라벨을 쓰는 정산기(KR
+# ``trade.learn.measurement.candidate_grade_forward``)와 생산자(US
+# ``us_trade.observe.providers.us_factor_provider``)가 **다른 계층**이라, learn 계층에 두면 US 는
+# 계층 경계상 import 하지 못해 리터럴 사본이 생긴다. 구 경로는 re-export 로 계속 동작한다.
+CONTROL_SAME_SCAN_PEERS = "SAME_SCAN_NON_TAGGED_PEERS"
+
+
 @dataclass(frozen=True)
 class CandidateGrade:
     """후보 4축 confluence 등급(A/B/C) + 커버리지 + 판정 계약. **trade-inert**.

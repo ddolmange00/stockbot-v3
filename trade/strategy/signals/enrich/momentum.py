@@ -7,11 +7,17 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from trade.shared.contracts.scanner_models import SpecialistVote
-from trade.shared.quant.sector_rs import SectorRsSignal
-from trade.strategy.signals.factors.factor_momentum import (
+from trade.shared.quant.factor_momentum import (
+    TAG_COUNTER_TREND_LAGGARD,
+    TAG_COUNTER_TREND_LEADER,
+    TAG_DYNAMIC_MOMENTUM_LAGGARD,
+    TAG_DYNAMIC_MOMENTUM_LEADER,
+    TAG_RESIDUAL_MOMENTUM_LAGGARD,
+    TAG_RESIDUAL_MOMENTUM_LEADER,
     DynamicMomentumSignal,
     ResidualMomentumSignal,
 )
+from trade.shared.quant.sector_rs import SectorRsSignal
 from trade.strategy.signals.factors.rs_rating import RsRatingSignal
 
 TAG_SECTOR_LEADING = "SECTOR_LEADING"
@@ -26,25 +32,11 @@ TAG_RS_LEADER = "RS_LEADER"
 TAG_RS_LAGGARD = "RS_LAGGARD"
 
 
-TAG_RESIDUAL_MOMENTUM_LEADER = "RESIDUAL_MOMENTUM_LEADER"
-
-
-TAG_RESIDUAL_MOMENTUM_LAGGARD = "RESIDUAL_MOMENTUM_LAGGARD"
-
-
-TAG_DYNAMIC_MOMENTUM_LEADER = "DYNAMIC_MOMENTUM_LEADER"
-
-
-TAG_DYNAMIC_MOMENTUM_LAGGARD = "DYNAMIC_MOMENTUM_LAGGARD"
-
-
-# 역행 강도(DK-18 S7(b)) — 잔차 모멘텀의 **하락일 파티션** 횡단면 리더/열위. "지수가 빠진 날에도
-# 자기 힘으로 오른 종목". 전체 창 RESIDUAL_MOMENTUM_* 과 별 축이며 동시 부착될 수 있다(같은 잔차의
-# 다른 구간 합이라 포함관계가 아니다). 파티션 표본 미달/무랭크면 둘 다 미부착(측정 불가 ≠ 열위).
-TAG_COUNTER_TREND_LEADER = "COUNTER_TREND_LEADER"
-
-
-TAG_COUNTER_TREND_LAGGARD = "COUNTER_TREND_LAGGARD"
+# 팩터 모멘텀 6태그(RESIDUAL_MOMENTUM_*·DYNAMIC_MOMENTUM_*·COUNTER_TREND_*)의 SSOT 는
+# ``trade.shared.quant.factor_momentum`` 으로 승격했다(DK-18 S11-f) — 같은 태그를 미장
+# ``us_factor_provider`` 도 내는데 어휘가 커널에 없으면 계층 경계 때문에 리터럴 사본이 생긴다.
+# 여기서는 소비(아래 vote 함수)와 경로 호환 re-export 를 겸한다 — ``enrich/__init__.py`` 와
+# ``signal_unit_registry`` 등 기존 import 부가 이 경로를 그대로 계속 쓴다.
 
 
 @runtime_checkable

@@ -2229,7 +2229,7 @@ class TechnicalSnapshot:
     swing_support: float | None = None
     swing_resistance: float | None = None
     # 시장 리스크 블록(additive) — 종목 일봉 x 소속 보드 지수 일봉. 정본 계산은
-    # trade.strategy.signals.factors.factor_momentum(rolling_beta·annualized_std)이 소유하고,
+    # trade.shared.quant.factor_momentum(rolling_beta·annualized_std)이 소유하고,
     # 부착은 조립부(trade/application/build_company_analysis.py)가 한다(기저 계약 → CORE import 금지).
     # 창을 다 채우지 못하면(상장 직후 등) 전부 None — 짧은 표본으로 베타를 지어내지 않는다.
     beta: float | None = None
