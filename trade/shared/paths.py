@@ -111,6 +111,7 @@ __all__ = [
     "WATCHLIST_STATE_FILENAME",
     "WATCHLIST_THESIS_DIRNAME",
     "WATCH_MARKS_FILENAME",
+    "aaii_sentiment_path",
     "analysis_job_path",
     "analysis_jobs_dir",
     "band_transition_log_path",
@@ -221,6 +222,7 @@ __all__ = [
     "toss_orders_dir",
     "toss_pnl_samples_dir",
     "toss_refresh_requests_dir",
+    "us_8k_event_index_path",
     "us_breadth_daily_path",
     "us_cik_map_cache_path",
     "us_core_book_path",
@@ -232,6 +234,7 @@ __all__ = [
     "us_market_ohlcv_cache_dir",
     "us_sec_facts_dir",
     "us_sec_facts_path",
+    "us_sector_etf_holdings_path",
     "us_universe_master_cache_path",
     "verdict_reports_dir",
     "watch_marks_path",
@@ -1461,6 +1464,28 @@ def us_cik_map_cache_path(state_dir: str | Path | None = None) -> Path:
     return root / US_CIK_MAP_FILENAME
 
 
+def us_8k_event_index_path(state_dir: str | Path) -> Path:
+    """미장 **8-K 사건 일 색인** 경로(``us_8k_event_index.v1`` — EDGAR 전문검색 파생).
+
+    :func:`us_breadth_daily_path` 와 같은 규약이다(``state_dir`` 필수 — US 데이터 루트 SSOT 는
+    ``us_trade/paths.py`` 이고 KR 기본값으로 폴백하면 미장 관측이 국장 트리에 섞인다).
+    내용은 거래일별 8-K 제출 목록(항목 코드·CIK·티커·수리시각)이며 생산·판독 계약은
+    ``us_trade/observe/providers/us_edgar_fts.py`` 가 소유한다.
+    """
+    return Path(state_dir) / "us_8k_event_index.json"
+
+
+def us_sector_etf_holdings_path(state_dir: str | Path) -> Path:
+    """미장 **섹터 ETF 보유종목** 관측 경로(``us_sector_etf_holdings.v1`` — SPDR 일간 공시 파생).
+
+    :func:`us_8k_event_index_path` 와 같은 규약(``state_dir`` 필수)이다. 관측 전용 축이라 섹터
+    소속 판정의 현행 SSOT(``us_sector_provider`` NASDAQ 스크리너)를 대체하지 않는다 — 두 소스의
+    불일치 계량이 용도이며 생산·판독 계약은
+    ``us_trade/observe/providers/spdr_sector_holdings.py`` 가 소유한다.
+    """
+    return Path(state_dir) / "us_sector_etf_holdings.json"
+
+
 def watchlist_path(state_dir: str | Path | None = None) -> Path:
     """워치리스트 큐레이션 영속 파일 경로.
 
@@ -1598,6 +1623,18 @@ def sector_flow_snapshot_path(
     """섹터 자금흐름 스냅샷 경로(sector_flow.v1 — EOD 배치 산출, sector_rs 동형 market 분리)."""
     root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
     return root / SECTOR_FLOW_SNAPSHOT_FILENAME_TMPL.format(market=market)
+
+
+def aaii_sentiment_path(observe_dir: str | Path | None = None) -> Path:
+    """AAII 개인투자자 심리 설문 주간 관측 파일 경로(``aaii_sentiment.v1``).
+
+    :func:`vix_term_structure_path` 와 같은 자리·같은 규약이다 — 시장 전체(DAY_LEVEL) 관측이라
+    후보 파일이 아니라 이 단일 파일이 SSOT 이고, 생산자 =
+    ``trade/observe/providers/aaii_sentiment.py``, 소비자 = 데스크 사실 시트의 시장 소축이다.
+    ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본.
+    """
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / "aaii_sentiment.json"
 
 
 def vix_term_structure_path(observe_dir: str | Path | None = None) -> Path:
