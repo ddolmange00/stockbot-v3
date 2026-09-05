@@ -2122,6 +2122,14 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   DISCLOSURE_BUYBACK 과 공선이라 제외·CB/BW 분리), 표제 0콜 사전선별로 1,351→100콜/스캔, 9/4 193 중 태그 63(5%·내부자 81/86),
   DART 500 이 `()` 로 강등되던 결함 수리, `DISCLOSURE_WARN_RISK` 189/193 무정보 가설 등재 · 잔여 3건 87a37fec(워커 v1 핀·corp 맵
   공개 접근자·조회창 상수 SSOT) · **S12-a 착수**(tag_edge/verdict 워커 슬롯 — launchd 전용이라 Windows 운영에서 측정 계단 0).
+  **S13 S-1/S-2 완료(3f8ec5eb)**: 스냅샷 171.6→62.6MB(−63.5%) · chart_series 62.1MB→105KB 인덱스(497행) · market_briefs 38.5→1.5MB ·
+  finalize canonical 0.92→0.31s · 차트 store 판독 매 export 4~5s→memo 0.05s · `json.dump` 5.2→1.7s · 판독 peak 620→210MB · conftest
+  트립와이어 122ms→0.18ms/테스트 · export ≈17.6→7.8s(구성요소 합·추정) · lead 지목 외 회귀 1건 자가 적발(`stock_chart_reader:332`
+  인덱스 행이 matching 에 잡혀 전 pin 차트 CHART_EMPTY → store 직독으로 수리) · brief digest 는 `candidate:` 신원 동일이라 현 실데이터
+  컷오버 중복 0(후보 0 세션만 kind 당 1건 가능) · run_retention 미참조 오판 삭제 위험 0(전수 sweep) · 예산 70MB 경고 = UNMEASURED_PRIOR.
+  워커 재기동 후 첫 사이클 실측(11:35 KST): 디스크 62.6MB · `/api/surface` 89.3MB/5.06s → **37.7MB/0.45s**. 정책 v2 커밋 c836413d.
+  잔여 = **S-3**(company_analysis 45MB → 요약행 + `GET /api/stock/analysis` 신설)·판독기 2개 상주 ≈93MB·`_read_snapshot_sections`
+  indent=2 형상 전제(폴백 안전)·러너 export 실가동 소요 미실측.
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
