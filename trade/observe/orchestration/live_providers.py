@@ -31,7 +31,16 @@ from trade.observe.market_context.krx_index_history import (
 from trade.observe.orchestration.scan_orchestrator import (
     StockStatusProvider,
 )
-from trade.observe.providers.dart_client import DartDisclosureProvider
+from trade.observe.providers.dart_client import (
+    DartDisclosureProvider,
+    load_disclosure_list_cached,
+)
+from trade.observe.providers.dart_governance_events import (
+    DEFAULT_EVENT_WINDOW_TRADING_DAYS,
+    DEFAULT_SCAN_CALL_BUDGET,
+    GovernanceScanTagLoader,
+    event_window_begin,
+)
 from trade.observe.providers.dart_piotroski_provider import DartPiotroskiProvider
 from trade.observe.providers.kis_broker_provider import KisBrokerFlowProvider
 from trade.observe.providers.kis_credit_provider import KisCreditBalanceProvider
@@ -73,6 +82,7 @@ from trade.observe.providers.naver_news import NaverNewsProvider
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.config import KisConfigError
+from trade.shared.kr_calendar import xkrx_calendar_or_none
 from trade.shared.quant.sector_rs import SectorRsLookup
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.logging import get_logger
@@ -1068,14 +1078,26 @@ class _WindowedDisclosure:
     """DartDisclosureProvider를 (bgn,end) 윈도우 baked-in DisclosureProvider로 어댑트.
 
     DisclosureProvider Protocol은 get_disclosure_risk(symbol)만 받으므로(uniform enrich seam),
-    공시검색 날짜윈도우는 스캔 as_of 기준으로 여기서 고정한다(per-symbol 1콜)."""
+    공시검색 날짜윈도우는 스캔 as_of 기준으로 여기서 고정한다(per-symbol 1콜).
+
+    S12-e: 같은 어댑터가 거버넌스 이벤트 종류(``get_governance_tags``)도 낸다 — enrich 층이
+    ``getattr`` 선택 seam 으로 소비한다. provider 를 하나 더 만들지 않는 이유는 corp_code 매핑과
+    list.json 캐시를 **한 벌만** 두기 위해서다(두 벌이면 서로 다른 날의 매핑이 섞여 캐시가 빗나가고
+    같은 DART 를 두 번 부른다)."""
 
     inner: DartDisclosureProvider
     bgn_de: str
     end_de: str
+    governance: GovernanceScanTagLoader | None = None
 
     def get_disclosure_risk(self, symbol: str) -> DisclosureAssessment | None:
         return self.inner.get_assessment(symbol, bgn_de=self.bgn_de, end_de=self.end_de)
+
+    def get_governance_tags(self, symbol: str) -> tuple[str, ...] | None:
+        """창 내 거버넌스 이벤트 종류 코드. None=미평가(매핑/조회 실패·예산 소진)."""
+        if self.governance is None:
+            return None
+        return self.governance.get_event_kinds(symbol)
 
 
 def build_disclosure_provider(
@@ -1112,18 +1134,91 @@ def build_disclosure_provider(
 
     from trade.shared.paths import resolve_observe_dir
 
+    # 조회창 산식은 provider 와 governance 조회기가 **같은 변수**를 봐야 캐시 파일이 겹친다.
+    history_lookback_days = max(450, lookback_days)
     inner = DartDisclosureProvider(
         key,
         get_bytes=_get_bytes,
         get_json=_get_json,
         cache_dir=resolve_observe_dir(settings) / "dart_analysis_cache",
-        history_lookback_days=max(450, lookback_days),
+        history_lookback_days=history_lookback_days,
     )
     end_de = scan_yyyymmdd if scan_yyyymmdd is not None else as_of_yyyymmdd
     bgn_de = (
         datetime.strptime(end_de, "%Y%m%d").date() - timedelta(days=lookback_days)
     ).strftime("%Y%m%d")
-    return _WindowedDisclosure(inner, bgn_de, end_de)
+    return _WindowedDisclosure(
+        inner, bgn_de, end_de,
+        governance=_build_governance_scan_loader(
+            settings,
+            inner=inner,
+            api_key=key,
+            get_json=_get_json,
+            cache_dir=resolve_observe_dir(settings) / "dart_analysis_cache",
+            bgn_de=bgn_de,
+            end_de=end_de,
+            history_lookback_days=history_lookback_days,
+        ),
+    )
+
+
+def _build_governance_scan_loader(
+    settings: Settings,
+    *,
+    inner: DartDisclosureProvider,
+    api_key: str,
+    get_json: Callable[[str, dict[str, str]], dict],
+    cache_dir,
+    bgn_de: str,
+    end_de: str,
+    history_lookback_days: int,
+) -> GovernanceScanTagLoader | None:
+    """S12-e 거버넌스 스캔 태그 조회기(가중 0 관측축). env 로 끌 수 있다.
+
+    ``DART_GOVERNANCE_SCAN_TAGS=false`` -> None(태그 0·콜 0, 종전 동작). 창·예산도 env 노브다:
+    ``DART_GOVERNANCE_EVENT_WINDOW_TRADING_DAYS``(기본 20 · UNMEASURED_PRIOR) ·
+    ``DART_GOVERNANCE_SCAN_CALL_BUDGET``(기본 400 · 스캔 1회 상한, 실측 소요 113).
+
+    두 seam 을 **disclosure provider 것 그대로** 넘긴다(이원화 금지):
+    ①corp_code 매핑 = ``inner`` 가 이미 받아 둔 그 맵. ``DartDisclosureProvider`` 에 공개
+      접근자가 없어 내부 ``_ensure_map`` 을 쓴다 — 별도 맵을 만들면 두 축이 다른 날의 매핑을
+      보고 같은 종목에 다른 corp_code 를 써 캐시가 통째로 빗나간다(공개 접근자 추가는 별건 제안).
+    ②list.json = ``get_assessment`` 이 쓴 것과 **같은 캐시 파일**. 조회창 산식(``min(bgn_de,
+      end-history_lookback)``)을 그대로 복제하고, 어긋나면 list.json 이 두 번 불린다 —
+      ``test_live_providers`` 가 "두 메서드 합쳐 list.json 1콜"로 그 어긋남을 잡는다.
+    """
+    if not settings.get_bool("DART_GOVERNANCE_SCAN_TAGS", True):
+        return None
+    trading_days = settings.get_int(
+        "DART_GOVERNANCE_EVENT_WINDOW_TRADING_DAYS", DEFAULT_EVENT_WINDOW_TRADING_DAYS
+    )
+    if trading_days < 1:
+        log.warning(
+            "dart_governance_scan_window_invalid",
+            extra={"value": trading_days, "note": "governance scan tags disabled"},
+        )
+        return None
+    history_begin = (
+        datetime.strptime(end_de, "%Y%m%d").date() - timedelta(days=history_lookback_days)
+    ).strftime("%Y%m%d")
+    query_begin = min(bgn_de, history_begin)
+    return GovernanceScanTagLoader(
+        get_json,
+        api_key,
+        corp_codes=inner._ensure_map,
+        records_for=lambda corp: load_disclosure_list_cached(
+            get_json, api_key, corp, query_begin, end_de,
+            cache_dir / f"disclosures_{corp}_{query_begin}_{end_de}.json",
+        ),
+        cache_dir=cache_dir,
+        as_of_yyyymmdd=end_de,
+        event_begin_yyyymmdd=event_window_begin(
+            end_de, trading_days=trading_days, calendar=xkrx_calendar_or_none()
+        ),
+        call_budget=settings.get_int(
+            "DART_GOVERNANCE_SCAN_CALL_BUDGET", DEFAULT_SCAN_CALL_BUDGET
+        ),
+    )
 
 
 def build_krx_regime_bar_source(

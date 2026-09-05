@@ -7,6 +7,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
+from trade.observe.providers.dart_governance_events import (
+    KIND_DILUTION_CONVERTIBLE_BOND,
+    KIND_DILUTION_RIGHTS_OFFERING,
+    KIND_DILUTION_WARRANT_BOND,
+    KIND_INSIDER_TRADE,
+    KIND_MAJOR_HOLDER_CHANGE,
+    KIND_TREASURY_DISPOSAL,
+)
 from trade.observe.providers.kis_fundamentals import eps_series_annual, piotroski_inputs
 from trade.shared.contracts.company_analysis import FinancialPeriod
 from trade.shared.contracts.scanner_models import SpecialistVote
@@ -48,6 +56,32 @@ _POSITIVE_CATEGORY_TAGS: dict[str, str] = {
     "major_contract": TAG_DISCLOSURE_CONTRACT,
     "free_share": TAG_DISCLOSURE_BONUS,
 }
+
+# S12-e(2026-09-05) DART 지배구조·자본거래 이벤트 태그 — 같은 DART 소스의 미사용 잔여를 스캔 태그로.
+# family_scores={} = 가중 0(랭킹·진입·사이징 무접촉). **방향은 사전 단정하지 않는다**: 자사주 처분이
+# 악재고 유증이 악재라는 통념은 여기 넣지 않고, day-stratified forward edge 측정이 읽는다
+# (signal_unit_registry 의 "direction is NOT pre-judged" 계약과 동일).
+# 태그는 provider 가 낸 **이벤트 종류 코드에 1:1** 로만 대응한다(없는 종류를 만들지 않는다):
+#   - 자사주 **취득**은 이미 DISCLOSURE_BUYBACK 이 태깅해 중복 태그를 만들지 않는다.
+#   - 자사주 **소각**(주식소각결정)은 dart_governance_events 에 typed endpoint 자체가 없어 태그도
+#     없다(표제축에만 존재 — 배선하려면 별도 소스가 필요하다).
+TAG_GOVERNANCE_TREASURY_DISPOSAL = "GOVERNANCE_TREASURY_DISPOSAL"
+TAG_GOVERNANCE_EQUITY_ISSUE = "GOVERNANCE_EQUITY_ISSUE"
+TAG_GOVERNANCE_CONVERTIBLE_ISSUE = "GOVERNANCE_CONVERTIBLE_ISSUE"
+TAG_GOVERNANCE_WARRANT_ISSUE = "GOVERNANCE_WARRANT_ISSUE"
+TAG_GOVERNANCE_MAJOR_HOLDER_CHANGE = "GOVERNANCE_MAJOR_HOLDER_CHANGE"
+TAG_GOVERNANCE_INSIDER_FILING = "GOVERNANCE_INSIDER_FILING"
+
+# 이벤트 종류 코드(1차 출처 = dart_governance_events) -> 태그. 순서는 vote 결정론 출력 순서다.
+_GOVERNANCE_KIND_TAGS: tuple[tuple[str, str], ...] = (
+    (KIND_TREASURY_DISPOSAL, TAG_GOVERNANCE_TREASURY_DISPOSAL),
+    (KIND_DILUTION_RIGHTS_OFFERING, TAG_GOVERNANCE_EQUITY_ISSUE),
+    (KIND_DILUTION_CONVERTIBLE_BOND, TAG_GOVERNANCE_CONVERTIBLE_ISSUE),
+    (KIND_DILUTION_WARRANT_BOND, TAG_GOVERNANCE_WARRANT_ISSUE),
+    (KIND_MAJOR_HOLDER_CHANGE, TAG_GOVERNANCE_MAJOR_HOLDER_CHANGE),
+    (KIND_INSIDER_TRADE, TAG_GOVERNANCE_INSIDER_FILING),
+)
+GOVERNANCE_TAGS: tuple[str, ...] = tuple(tag for _kind, tag in _GOVERNANCE_KIND_TAGS)
 
 
 @runtime_checkable
@@ -216,6 +250,33 @@ class DisclosureProvider(Protocol):
         ...
 
 
+def governance_vote(event_kinds: Sequence[str] | None) -> SpecialistVote | None:
+    """DART 거버넌스·자본거래 이벤트 종류 -> 가중 0 관측 태그(S12-e).
+
+    ``None``(미평가: corp 매핑 실패/조회 실패/콜 예산 소진)과 ``()``(평가됨·창 안 이벤트 없음)는
+    둘 다 태그 0 이라 vote 를 만들지 않는다 — 부정공시 축의 DISCLOSURE_CLEAR 같은 '평가됨' 태그는
+    아직 두지 않는다(cohort 가 그 축을 요구할 때 추가한다).
+    ``dart_disclosure`` vote 와 **분리된 vote** 로 낸다: 부정공시 판정(risk_flags 를 실어 진입
+    hard block 까지 가는 축)과 거버넌스 관측(가중 0)이 한 vote 에 섞이면 소비자가 둘을 구분할 수
+    없다. family_scores/risk_flags/allowed_playbooks 전부 비움 = 랭킹·진입 무영향.
+    """
+    if not event_kinds:
+        return None
+    present = set(event_kinds)
+    votes = [tag for kind, tag in _GOVERNANCE_KIND_TAGS if kind in present]
+    if not votes:
+        return None
+    return SpecialistVote(
+        engine_name="dart_governance",
+        family_scores={},
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
 def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote | None:
     """DART 최근공시 판정 → 부정공시 risk soft 태그(가중 배선은 prior-first로 예정).
 
@@ -272,8 +333,21 @@ def enrich_disclosure(
 
     provider 미주입 → omit(data-honest). 공시는 daily-cadence라 daily profile(PREMARKET/CLOSE)에서만 주입
     권장(intraday 매회 재조회 무의미). per-symbol 1콜(scout 통과분만 = rate-limit). family 비움 = 랭킹 무영향.
+
+    S12-e: 같은 provider 가 ``get_governance_tags`` 를 노출하면 거버넌스 이벤트 vote 도 함께 낸다
+    (별도 provider·별도 enricher 를 만들지 않는다 = 이원화 금지). 없는 provider(테스트 fake·구
+    호출부)는 그 메서드가 없어 종전과 byte-identical 하게 disclosure vote 하나만 낸다 —
+    ``enrich_fundamentals`` 의 ``get_dart_financial_periods`` 선택 seam 과 같은 규약이다.
     """
     if disclosure_provider is None:
         return []
-    v = disclosure_vote(disclosure_provider.get_disclosure_risk(symbol))
-    return [v] if v is not None else []
+    votes: list[SpecialistVote] = []
+    disclosure = disclosure_vote(disclosure_provider.get_disclosure_risk(symbol))
+    if disclosure is not None:
+        votes.append(disclosure)
+    get_governance = getattr(disclosure_provider, "get_governance_tags", None)
+    if callable(get_governance):
+        governance = governance_vote(get_governance(symbol))
+        if governance is not None:
+            votes.append(governance)
+    return votes

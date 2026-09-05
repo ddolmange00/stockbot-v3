@@ -9,6 +9,21 @@ from __future__ import annotations
 import pytest
 from trade.observe.providers.dart_client import DartApiError
 from trade.observe.providers.dart_governance_events import (
+    CONVERTIBLE_BOND_ENDPOINT,
+    DEFAULT_GOVERNANCE_LOOKBACK_DAYS,
+    GOVERNANCE_ENDPOINTS,
+    INSIDER_ENDPOINT,
+    KIND_DILUTION_CONVERTIBLE_BOND,
+    KIND_INSIDER_TRADE,
+    KIND_MAJOR_HOLDER_CHANGE,
+    KIND_TREASURY_DISPOSAL,
+    MAJOR_HOLDER_ENDPOINT,
+    RIGHTS_OFFERING_ENDPOINT,
+    TREASURY_ACQUIRE_ENDPOINT,
+    TREASURY_DISPOSE_ENDPOINT,
+    GovernanceScanTagLoader,
+    event_window_begin,
+    governance_event_kinds,
     load_governance_events,
     parse_convertible_bonds,
     parse_insider_trades,
@@ -17,7 +32,9 @@ from trade.observe.providers.dart_governance_events import (
     parse_treasury_acquisitions,
     parse_treasury_disposals,
     parse_warrant_bonds,
+    select_governance_endpoints,
 )
+from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureRecord
 
 _INSIDER = {"status": "000", "list": [
     {
@@ -263,4 +280,253 @@ def test_load_governance_events_validates_its_window(tmp_path):
         load_governance_events(
             _fixture_get_json, "secret", "00126380",
             bgn_de="20260802", end_de="20230801", cache_dir=tmp_path,
+        )
+
+
+# ---------------------------------------------------------------------------
+# 스캔 태그 레인(S12-e) — 표제 사전선별 -> 부분 구조화 조회 -> PIT 종류 코드
+#
+# fixture 접수일(위 rcept_no/rcept_dt 에서 그대로): 내부자 2024-08-07·2026-07-31 · 5% 2026-07-31 ·
+# 자사주 취득 2026-01-29 · 처분 2025-07-25 · CB 2024-05-02 · BW 2021-07-26 · 유증 2025-02-25.
+# ---------------------------------------------------------------------------
+
+_INSIDER_TITLE = "임원\u318d주요주주특정증권등소유상황보고서"
+
+
+def _record(report_nm: str, rcept_dt: str) -> DisclosureRecord:
+    return DisclosureRecord(report_nm=report_nm, rcept_dt=rcept_dt, rcept_no=f"{rcept_dt}000001")
+
+
+def test_scan_query_window_matches_the_analysis_producer_lookback():
+    """조회창이 어긋나면 캐시 파일이 갈라져 같은 DART 를 두 번 부른다(SSOT 드리프트 락)."""
+    from trade.application.produce_kr_company_analysis import _GOVERNANCE_LOOKBACK_DAYS
+
+    assert DEFAULT_GOVERNANCE_LOOKBACK_DAYS == _GOVERNANCE_LOOKBACK_DAYS
+
+
+def test_title_prefilter_picks_only_the_endpoints_the_titles_indicate():
+    """표제 문자열은 2026-09-05 캐시 실측(4,213 파일·표제 1,444종)에서 그대로 가져온 것이다."""
+    records = [
+        _record("주요사항보고서(자기주식처분결정)", "20260901"),
+        _record("[기재정정]주요사항보고서(전환사채권발행결정)", "20260828"),
+        _record(_INSIDER_TITLE, "20260902"),
+        _record("주식등의대량보유상황보고서(약식)", "20260903"),
+        _record("주요사항보고서(자기주식취득결정)", "20260902"),      # DISCLOSURE_BUYBACK 소관
+        _record("유상증자결정(종속회사의주요경영사항)", "20260902"),   # 자회사 결정 -> 제외
+        _record("주요사항보고서(유상증자결정)", "20260101"),           # 창 밖
+    ]
+
+    selected = select_governance_endpoints(records, begin="20260807", as_of="20260904")
+
+    assert selected == frozenset({
+        TREASURY_DISPOSE_ENDPOINT, CONVERTIBLE_BOND_ENDPOINT,
+        INSIDER_ENDPOINT, MAJOR_HOLDER_ENDPOINT,
+    })
+    assert TREASURY_ACQUIRE_ENDPOINT not in selected
+    assert RIGHTS_OFFERING_ENDPOINT not in selected
+
+
+def test_title_prefilter_ignores_the_insider_trade_plan_filing():
+    """거래**계획**보고서는 elestock(소유상황) 소관이 아니다 — 콜을 쓰지 않는다."""
+    records = [_record("임원\u318d주요주주특정증권등거래계획보고서", "20260902")]
+    assert select_governance_endpoints(records, begin="20260807", as_of="20260904") == frozenset()
+
+
+def test_endpoint_selector_limits_the_calls_and_names_the_unqueried_axes(tmp_path):
+    urls: list[str] = []
+
+    def get_json(url: str, params: dict[str, str]) -> dict:
+        urls.append(url.rsplit("/", 1)[-1])
+        return _fixture_get_json(url, params)
+
+    load = load_governance_events(
+        get_json, "secret", "00126380",
+        bgn_de="20230801", end_de="20260802", cache_dir=tmp_path,
+        endpoints={TREASURY_DISPOSE_ENDPOINT},
+    )
+
+    assert urls == ["tsstkDpDecsn.json"] and load.call_count == 1
+    assert len(load.treasury_events) == 1 and load.treasury_events[0].kind == "DISPOSAL"
+    # 조회하지 않은 축을 "해당 공시 없음"으로 적으면 거짓이다.
+    reasons = dict(load.blank_reasons)
+    assert reasons["insider_trades"] == "미조회(endpoint 선택자에서 제외)"
+    assert reasons["dilution_events"] == "미조회(endpoint 선택자에서 제외)"
+
+
+def test_endpoint_selector_rejects_an_unknown_endpoint(tmp_path):
+    with pytest.raises(ValueError):
+        load_governance_events(
+            _fixture_get_json, "secret", "00126380",
+            bgn_de="20230801", end_de="20260802", cache_dir=tmp_path,
+            endpoints={"nosuchDecsn"},
+        )
+
+
+def test_explicit_full_endpoint_set_equals_the_legacy_seven_call_contract(tmp_path):
+    """선택자 도입이 기존 호출부(분석 producer)의 산출을 바꾸지 않았음을 락."""
+    default = load_governance_events(
+        _fixture_get_json, "secret", "00126380",
+        bgn_de="20230801", end_de="20260802", cache_dir=tmp_path / "a",
+    )
+    explicit = load_governance_events(
+        _fixture_get_json, "secret", "00126380",
+        bgn_de="20230801", end_de="20260802", cache_dir=tmp_path / "b",
+        endpoints=GOVERNANCE_ENDPOINTS,
+    )
+    assert default == explicit and default.call_count == 7
+
+
+def test_event_kinds_are_windowed_by_the_receipt_date(tmp_path):
+    load = load_governance_events(
+        _fixture_get_json, "secret", "00126380",
+        bgn_de="20230801", end_de="20260802", cache_dir=tmp_path,
+    )
+
+    assert governance_event_kinds(load, begin="20260701", as_of="20260802") == (
+        KIND_INSIDER_TRADE, KIND_MAJOR_HOLDER_CHANGE,
+    )
+    # 컷오프(7/29) 이후 접수분(7/31)은 부착되지 않는다 — PIT.
+    assert governance_event_kinds(load, begin="20260701", as_of="20260729") == ()
+    # 창을 넓히면 옛 사건이 들어온다 = 창이 실제로 자르고 있다는 뮤테이션.
+    wide = governance_event_kinds(load, begin="20200101", as_of="20260802")
+    assert KIND_TREASURY_DISPOSAL in wide and KIND_DILUTION_CONVERTIBLE_BOND in wide
+
+
+def test_event_window_begin_counts_open_days_and_falls_back_when_unknown():
+    class _Cal:
+        def __init__(self, closed: set[str]) -> None:
+            self.closed = closed
+
+        def is_open_day(self, yyyymmdd: str) -> bool:
+            return yyyymmdd not in self.closed
+
+    # 2026-09-04 에서 개장일 3개 = 9/4·9/3·9/2.
+    assert event_window_begin("20260904", trading_days=3, calendar=_Cal(set())) == "20260902"
+    # 9/3 휴장이면 하루 더 거슬러 간다.
+    assert event_window_begin(
+        "20260904", trading_days=3, calendar=_Cal({"20260903"})
+    ) == "20260901"
+    # 캘린더 없음 -> 달력일 근사(창을 0으로 만들지 않는다).
+    assert event_window_begin("20260904", trading_days=20) == "20260807"
+
+    class _Unknown:
+        def is_open_day(self, yyyymmdd: str):
+            return None
+
+    assert event_window_begin("20260904", trading_days=20, calendar=_Unknown()) == "20260807"
+
+
+def test_event_window_begin_validates_its_inputs():
+    with pytest.raises(ValueError):
+        event_window_begin("2026-09-04")
+    with pytest.raises(ValueError):
+        event_window_begin("20260904", trading_days=0)
+
+
+def _scan_loader(tmp_path, records, *, get_json=None, budget=400):
+    return GovernanceScanTagLoader(
+        get_json or _fixture_get_json,
+        "secret",
+        corp_codes=lambda: {"005930": "00126380"},
+        records_for=lambda corp: records,
+        cache_dir=tmp_path,
+        as_of_yyyymmdd="20260802",
+        event_begin_yyyymmdd="20260701",
+        call_budget=budget,
+    )
+
+
+def test_scan_loader_only_queries_the_prefiltered_endpoints(tmp_path):
+    urls: list[str] = []
+
+    def get_json(url: str, params: dict[str, str]) -> dict:
+        urls.append(url.rsplit("/", 1)[-1])
+        return _fixture_get_json(url, params)
+
+    loader = _scan_loader(tmp_path, [_record(_INSIDER_TITLE, "20260731")], get_json=get_json)
+
+    assert loader.get_event_kinds("005930") == (KIND_INSIDER_TRADE,)
+    assert urls == ["elestock.json"] and loader.calls_spent == 1
+    # 조회창은 분석 producer 와 같은 1095일 -> 같은 요청키 캐시 파일 공유.
+    assert loader.query_window == ("20230803", "20260802")   # 1095일 = 분석 producer 동일
+
+
+def test_scan_loader_lets_the_structured_rows_decide_not_the_title(tmp_path):
+    """표제는 recall 사전선별일 뿐 — 구조화 행이 창 밖이면 태그는 없다."""
+    urls: list[str] = []
+
+    def get_json(url: str, params: dict[str, str]) -> dict:
+        urls.append(url.rsplit("/", 1)[-1])
+        return _fixture_get_json(url, params)
+
+    # 표제는 창 안(2026-07-30)이지만 fixture 의 CB 결정 접수일은 2024-05-02 다.
+    loader = _scan_loader(
+        tmp_path, [_record("주요사항보고서(전환사채권발행결정)", "20260730")], get_json=get_json
+    )
+
+    assert loader.get_event_kinds("005930") == ()
+    assert urls == ["cvbdIsDecsn.json"]
+
+
+def test_scan_loader_separates_no_event_from_not_evaluated(tmp_path):
+    loader = _scan_loader(tmp_path, [_record("현금\u318d현물배당 결정", "20260730")])
+    assert loader.get_event_kinds("005930") == ()          # 평가됨 + 창 안 거버넌스 공시 없음
+    assert loader.get_event_kinds("000660") is None        # corp 매핑 부재 -> 미평가
+
+
+def test_scan_loader_omits_instead_of_reporting_empty_when_dart_fails(tmp_path):
+    def boom(url: str, params: dict[str, str]) -> dict:
+        raise RuntimeError("DART 500")
+
+    records = [_record(_INSIDER_TITLE, "20260731")]
+    assert _scan_loader(tmp_path, records, get_json=boom).get_event_kinds("005930") is None
+
+    def broken_records(corp: str):
+        raise RuntimeError("list.json 조회 실패")
+
+    loader = GovernanceScanTagLoader(
+        _fixture_get_json, "secret",
+        corp_codes=lambda: {"005930": "00126380"},
+        records_for=broken_records,
+        cache_dir=tmp_path,
+        as_of_yyyymmdd="20260802", event_begin_yyyymmdd="20260701",
+    )
+    assert loader.get_event_kinds("005930") is None
+
+
+def test_scan_loader_keeps_the_axis_that_survived_a_partial_failure(tmp_path):
+    """부분 실패에서 **얻은 태그는 참**이므로 살린다 — 전부 잃는 것이 정직인 것은 아니다."""
+    def get_json(url: str, params: dict[str, str]) -> dict:
+        if url.endswith("majorstock.json"):
+            raise RuntimeError("DART 500")
+        return _fixture_get_json(url, params)
+
+    records = [
+        _record(_INSIDER_TITLE, "20260731"),
+        _record("주식등의대량보유상황보고서(일반)", "20260731"),
+    ]
+    loader = _scan_loader(tmp_path, records, get_json=get_json)
+    assert loader.get_event_kinds("005930") == (KIND_INSIDER_TRADE,)
+
+
+def test_scan_loader_stops_at_the_call_budget_rather_than_lying(tmp_path, caplog):
+    records = [
+        _record(_INSIDER_TITLE, "20260731"),
+        _record("주식등의대량보유상황보고서(일반)", "20260731"),
+    ]
+    loader = _scan_loader(tmp_path, records, budget=1)
+
+    with caplog.at_level("WARNING"):
+        assert loader.get_event_kinds("005930") is None    # 2콜 필요 > 예산 1 -> omit
+    assert "dart_governance_scan_budget_exhausted" in caplog.text
+    assert loader.calls_spent == 0
+
+
+def test_scan_loader_validates_its_window(tmp_path):
+    with pytest.raises(ValueError):
+        GovernanceScanTagLoader(
+            _fixture_get_json, "secret",
+            corp_codes=dict, records_for=lambda corp: [],
+            cache_dir=tmp_path,
+            as_of_yyyymmdd="20260701", event_begin_yyyymmdd="20260802",
         )

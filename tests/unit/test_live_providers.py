@@ -612,3 +612,148 @@ def test_live_provider_without_kis_credentials_fails_loud(tmp_path, monkeypatch)
     monkeypatch.setattr(lp, "_shared_quote_client_or_none", lambda _s: None)
     with pytest.raises(KisConfigError):
         lp.build_live_provider(Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"), "KR")
+
+
+# ---------------------------------------------------------------------------
+# S12-e 거버넌스 스캔 태그 레인 — disclosure provider 와 **한 벌**을 쓴다는 배선 락
+# ---------------------------------------------------------------------------
+
+_GOV_SCAN_DATE = "20260904"
+_GOV_CORP = "00126380"
+_INSIDER_FILING = "임원\u318d주요주주특정증권등소유상황보고서"
+
+
+def _corp_code_zip() -> bytes:
+    import io
+    import zipfile
+
+    xml = (
+        "<result>"
+        f"<list><corp_code>{_GOV_CORP}</corp_code>"
+        "<corp_name>삼성전자</corp_name><stock_code>005930</stock_code></list>"
+        "</result>"
+    ).encode()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("CORPCODE.xml", xml)
+    return buf.getvalue()
+
+
+class _FakeResponse:
+    def __init__(self, content: bytes = b"", payload: dict | None = None) -> None:
+        self.content = content
+        self._payload = payload if payload is not None else {}
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class _FakeHttpx:
+    """DART 전송을 대신한다 — 이 테스트가 세는 것은 **엔드포인트별 실호출 수**다."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def get(self, url: str, params=None, timeout=None) -> _FakeResponse:
+        name = url.rsplit("/", 1)[-1]
+        self.calls.append(name)
+        if name == "corpCode.xml":
+            return _FakeResponse(content=_corp_code_zip())
+        if name == "list.json":
+            return _FakeResponse(payload={"status": "000", "list": [{
+                "report_nm": _INSIDER_FILING,
+                "rcept_dt": _GOV_SCAN_DATE,
+                "rcept_no": f"{_GOV_SCAN_DATE}000101",
+            }]})
+        if name == "elestock.json":
+            return _FakeResponse(payload={"status": "000", "list": [{
+                "rcept_no": f"{_GOV_SCAN_DATE}000101",
+                "rcept_dt": "2026-09-04", "repror": "노태문",
+                "isu_exctv_rgist_at": "등기임원", "isu_exctv_ofcps": "대표사장",
+                "isu_main_shrholdr": "-", "sp_stock_lmp_cnt": "124,280",
+                "sp_stock_lmp_irds_cnt": "3,045", "sp_stock_lmp_rate": "0.00",
+                "sp_stock_lmp_irds_rate": "0.00",
+            }]})
+        return _FakeResponse(payload={"status": "013", "message": "조회된 데이타가 없습니다."})
+
+
+def _gov_settings(tmp_path, **extra):
+    return Settings(
+        {"DATA_OBSERVE_DIR": str(tmp_path), "DART_API_KEY": "K", **extra}, "test"
+    )
+
+
+def _gov_provider(monkeypatch, tmp_path, **extra):
+    http = _FakeHttpx()
+    monkeypatch.setattr(lp, "httpx", http)
+    provider = lp.build_disclosure_provider(
+        _gov_settings(tmp_path, **extra),
+        as_of_yyyymmdd=_GOV_SCAN_DATE,
+        scan_yyyymmdd=_GOV_SCAN_DATE,
+    )
+    return provider, http
+
+
+def test_governance_lane_shares_one_list_json_fetch_with_the_disclosure_lane(
+    monkeypatch, tmp_path
+):
+    """두 축이 같은 캐시 파일을 봐야 한다 — 조회창 산식이 어긋나면 list.json 이 두 번 불린다."""
+    provider, http = _gov_provider(monkeypatch, tmp_path)
+
+    assert provider.get_disclosure_risk("005930") is not None
+    kinds = provider.get_governance_tags("005930")
+
+    assert kinds == ("INSIDER_TRADE",)
+    assert http.calls.count("list.json") == 1        # 재조회 0(캐시 공유)
+    assert http.calls.count("corpCode.xml") == 1     # corp 맵도 한 벌
+    assert http.calls.count("elestock.json") == 1
+    # 표제가 가리키지 않은 6개 endpoint 는 아예 부르지 않는다(콜 예산의 근거).
+    assert not {"majorstock.json", "tsstkDpDecsn.json", "piicDecsn.json"} & set(http.calls)
+    # 구조화 캐시는 분석 producer 와 같은 요청키 파일명이다.
+    assert list(tmp_path.glob(f"dart_analysis_cache/governance_{_GOV_CORP}_elestock_*.json"))
+
+
+def test_governance_lane_reuses_the_disclosure_corp_map(monkeypatch, tmp_path):
+    """corp_code 를 별도로 받지 않는다 — 맵이 두 벌이면 캐시가 통째로 빗나간다."""
+    provider, http = _gov_provider(monkeypatch, tmp_path)
+
+    assert provider.get_governance_tags("005930") == ("INSIDER_TRADE",)
+    assert http.calls.count("corpCode.xml") == 1
+    assert provider.get_governance_tags("000660") is None   # 맵에 없음 -> 미평가
+    assert http.calls.count("corpCode.xml") == 1
+
+
+def test_governance_lane_can_be_switched_off_without_touching_the_disclosure_axis(
+    monkeypatch, tmp_path
+):
+    provider, http = _gov_provider(
+        monkeypatch, tmp_path, DART_GOVERNANCE_SCAN_TAGS="false"
+    )
+
+    assert provider.governance is None
+    assert provider.get_governance_tags("005930") is None
+    assert provider.get_disclosure_risk("005930") is not None   # 공시 축은 그대로
+    assert "elestock.json" not in http.calls
+
+
+def test_governance_event_window_is_env_tunable_and_fails_closed_on_nonsense(
+    monkeypatch, tmp_path
+):
+    provider, _http = _gov_provider(
+        monkeypatch, tmp_path, DART_GOVERNANCE_EVENT_WINDOW_TRADING_DAYS="5"
+    )
+    begin, end = provider.governance.query_window
+    assert end == _GOV_SCAN_DATE and begin < end
+
+    broken, _http2 = _gov_provider(
+        monkeypatch, tmp_path, DART_GOVERNANCE_EVENT_WINDOW_TRADING_DAYS="0"
+    )
+    assert broken.governance is None      # 창 0 = 태그 상시 부재 -> 축을 끄고 사유를 남긴다
+
+
+def test_governance_lane_is_absent_without_a_dart_key(monkeypatch, tmp_path):
+    monkeypatch.setattr(lp, "httpx", _FakeHttpx())
+    assert lp.build_disclosure_provider(
+        Settings({"DATA_OBSERVE_DIR": str(tmp_path)}, "test"),
+        as_of_yyyymmdd=_GOV_SCAN_DATE, scan_yyyymmdd=_GOV_SCAN_DATE,
+    ) is None
