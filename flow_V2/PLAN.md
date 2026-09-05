@@ -2061,6 +2061,21 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   카드)·사다리 소진 시만 정직 실패(뮤테이션 락)·PROMPT_REVISION v5→v6·facts_fingerprint/자기검증 계약 불변·매니페스트/결정론
   baseline byte-identical 락. 잔여 = runner `_PremarketPlanPublisher` alert 주입·env 노브 배선(diff 제안 각인, `runner.py`
   타 세션 편집 중)·고정부 축소 강도의 판단 품질 효과 미측정. 대시보드·워커 --ensure 재기동(09:2x KST, API 200·issue 0).
+- [~] **S11 US 스캔 다양화·역행 리더 이식(2026-09-05 오전 — researcher 조사 `C:/tmp/us_seed_probe/` 후 코더 4팀 병렬)** — 조사 확정: 전
+  이력 903 후보 중 시드 매칭 = S02 765 / 무시드(EVENT_DRIVEN) 138 / **S01·S04 탄생 이래 0**, 승인 매니페스트·ENTRY 24건·pending 6
+  전건 S02. **F2 정정**: 원인은 cost/R 게이트가 아니라(통과군 stop_dist 중앙 1.92% > 탈락군 1.04% — 방향 반대) ①`us_scout._derive_types`
+  가 5타입 중 3종만 생산 ②`us_scan._intraday_shortlist` 가 저변동 상위(`risk`·`trend` 가중 = context_score 절반)를 분봉 대상으로
+  선택(분봉 받은 36 심볼-일 저변동 percentile 중앙 94.5) + `intraday=50.0` 고정 → 임계(gap 2%·rvol 2·from-open 2%) 도달 0/36
+  (실관측 최대 1.77/1.67/1.38) ③관측 창 하루 1회 10:00 ET 31분 ④EVENT_DRIVEN 무시드 = 매일 후보 25 중 5칸(20%) 계획 불가 점유.
+  **F3 정정**: 코드층은 897a5a29 로 종결(9/3 이후 파일 라벨 전건) — 잔여는 역사 파일 150/274 None·provider 1.3% · 라벨이 드러낸
+  Finance 47.6% 편중. KR↔US 축 대조: 잔차 모멘텀/역행 리더·RS_LEADER 태그·검색식·등급·리더십 근거·tag edge 측정이 US 전무이나
+  **재료는 디스크에 전부 실존**(2y 조정 벌크+원장 511일×5,547·SPY 601봉·섹터 RS 수치축 이식 완료) → 신규 API 0(관습해 기각).
+  CORE 슬리브 = `US_SEED_SLEEVES={"DAY","SWING"}` 선언 차단 + 편입·체결 장부 부재(발굴층·forward 등록부는 실존) — **owner 결정
+  항목(자본 버킷 정책)**. 슬라이스: **U-A** 분봉 shortlist 정렬 키 교체(일중 잠재력 proxy·랭킹 byte-identical·+U-E 섹터 편중 관측
+  카운터) · **U-B** 역행 강도 US 어댑터(`factor_momentum` 순수 함수 재사용·가중 0·측정 계약 등록·us_scan 배선은 lead) · **U-C**
+  US-S05_EVENT_CONTINUATION 시드(lead 판정 ① — SWING·prior-first·S02 byte-identical, owner 확인 가능) · **U-D** INTRADAY 슬롯
+  하루 N회(10:00/11:30/14:00 ET prior)+관측값 dated jsonl(임계 재교정 근거, 임계 불변). 완료 = 영향 pytest+ruff+lead 재검증,
+  커밋 해시 각인. 미확인 = U-A 효과 크기(분봉 재수신 후에만)·US 역행 강도 발화 분포·`min_symbols/min_down_days` US 적정성.
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
