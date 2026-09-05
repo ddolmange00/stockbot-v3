@@ -54,8 +54,7 @@ def _wire(worker, monkeypatch, tmp_path, *, boom: bool = False):
         report = SimpleNamespace(evaluations=(), verdict=verdict)
         return SimpleNamespace(
             report=report, path=learning / "candidate_grade_forward.json",
-            measured_horizons=0, pending_horizons=3,
-        )
+            measured_horizons=0, pending_horizons=3, other_markets=(), skipped_markets=())
 
     monkeypatch.setattr(
         "trade.learn.measurement.candidate_grade_forward.settle_candidate_grade_forward",
