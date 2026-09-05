@@ -1895,8 +1895,18 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   Finviz/StockAnalysis 등 무료·이용약관 허용 소스만, 결손 축 우선.
 - [~] **W5 데스크 UI/UX 개편(impeccable · coder 2)** — 레이아웃 정렬·위계·신규 위젯(US 태그/등급·tag_edge·EOD 회고·cohort·방향성)·
   브리핑 화면. 실브라우저 검증.
-- [~] **W6 방향성 예측(researcher→quant→coder)** — 시장/종목 방향 확률 모델(breadth·flow·vol·macro 합성, 아카이브로 학습·검증),
-  brier/hit 캘리브레이션 표시 필수, 주장 아닌 측정.
+- [x] **W6 방향성 예측 조사 완료(researcher, `C:/tmp/w6_direction/`)** — 현황: 국면/방향 생산자 8종 중 **측정 있는 것 = 스코어카드 1종뿐**
+  이고 그마저 기준선 팔 없음(41.3% 적중 = 그 3세션의 시장 상승비율 72/38/36% 대비 스킬 −10.9/+6.1/+0.9%p, 독립 관측 3) ·
+  `open_gap_forecast` 는 학습기 부재+야간 피처 영속 0(KR 내생 대안 BSS −0.0017 → honest blank 유지) · `market_context` 7축 중 라이브
+  5축 null(confidence 2/7) · LLM 시황 해석은 확률·지평·정산 대상이 없어 캘리브레이션 불가(관습해 기각). **walk-forward(아카이브
+  3,354일)**: KOSPI/KOSDAQ 지수 방향 h1/5/21 × 로지스틱/GBM 전부 기저율 대비 BSS ≤ 0(선행 산출은 breadth 내부지표로 KOSDAQ 만 BSS
+  ≈+0.01 소엣지, 워밍업 0 채움 결함 있음) → **시장 방향 확률 카드는 v1 배송 제외**. **종목 횡단면 상대방향**(21세션 수익 > 유니버스
+  중앙값, 릿지 로지스틱 피처 10, 2016~2026 127개월): 월 rank-IC 0.128·t 8.19·IC>0 75.6%·Q5−Q1 3.34%p gross·NEXT_OPEN 기준이 CLOSE
+  보다 우수(룩어헤드 무) = 저장소 동결 계약(`candidate_schema.py:433-438`) 통과 → **W6 배송 단위를 시장 방향에서 종목 상대방향 확률로
+  이동**. US 횡단면 15개월 t 0.39 = INSUFFICIENT_HISTORY. 표시 계약 = p·기준선 p₀·brier/skill·독립 관측 n(신호 건수 아님)·5분위
+  reliability·금지 표현("오를 것"). 착수 = **W6-a**(스코어카드 기준선 팔·brier·독립 관측) · **W6-e**(breadth 내부지표로 null 축 채움 +
+  일 단위 정산 계약) · **quant-reviewer 적대검수**(IC 0.128 의 look-ahead·NW t·섹터/규모 중립·비용·연도별) → 통과 시 **W6-b/c/d**
+  (생산자·정산 축 확장·표시). W6-f(US 아카이브 백필)는 W4 종속.
 - [~] **W7 CORE 슬리브 US 체결 장부(coder, owner 승인)** — us_core_screen 발굴층 → CORE 편입·체결·정산 장부(KR core_book 대응).
 - [~] **W8 잔여 위험 해소(coder)** — PREMARKET 슬롯 expiry 0900·플랜 연속 실패 alert·env 노브(runner.py 이제 free)·US 시트 `_MAX_ROWS`
   (LLM 제거로 moot 여부 확인)·데스크 US 태그/등급·tag_edge 카드(W5 와 조율).
