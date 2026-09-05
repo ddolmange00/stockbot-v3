@@ -12,9 +12,14 @@ import trade.learn.deny_ledger as deny_ledger_module
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.deny_ledger import (
     DENY_ACTIONS,
+    DENY_STAGE_ENTRY_GATE,
+    DENY_STAGE_RESCUE_STOP,
+    DENY_STAGE_RETEST_CONFIRM,
     DenyLedger,
     EntryDenyRecord,
     build_deny_record,
+    deny_stage,
+    filter_deny_stage,
     parse_deny_record,
 )
 from trade.shared.contracts.candidate_schema import (
@@ -377,3 +382,75 @@ def test_shadow_ladder_dedup_is_not_a_deny(tmp_path) -> None:
         _cand(), _snap(), now=_NOW, breakout_trigger=72500.0, atr=1000.0,
     ) is False
     assert _read_deny(tmp_path) == []
+
+
+# ══════════════ A2: (거래일, 심볼, 사유, source) 1회 dedup — 원장 sink 앞단 ═══════════════
+
+
+def _degraded(symbol: str = "000660", *, reason: str = "bar_integrity_degraded",
+              date: str = "2026-06-26", source: str = "shadow") -> EntryDenyRecord:
+    return build_deny_record(
+        symbol=symbol, trading_date=date, source=source, action="REJECT", reason=reason,
+        would_trigger=False, features={"stage": DENY_STAGE_RETEST_CONFIRM}, at_utc=_TS,
+    )
+
+
+def test_record_once_per_day_writes_first_and_suppresses_repeats(tmp_path) -> None:
+    ledger = DenyLedger(tmp_path)
+    assert ledger.record_once_per_day(_degraded()) is True
+    for _ in range(50):
+        assert ledger.record_once_per_day(_degraded()) is False
+    assert len(_read_deny(tmp_path)) == 1
+
+
+def test_record_once_per_day_separates_symbol_reason_date_and_source(tmp_path) -> None:
+    """dedup 키는 4축 전부 — 다른 심볼/사유/거래일/소스는 각자 1행씩 남아야 한다(정보 유실 0)."""
+    ledger = DenyLedger(tmp_path)
+    assert ledger.record_once_per_day(_degraded()) is True
+    assert ledger.record_once_per_day(_degraded(symbol="005930")) is True
+    assert ledger.record_once_per_day(_degraded(reason="other_reason")) is True
+    assert ledger.record_once_per_day(_degraded(date="2026-06-25")) is True
+    assert ledger.record_once_per_day(_degraded(source="order")) is True
+    assert len(_read_deny(tmp_path)) == 5
+
+
+def test_record_once_per_day_survives_new_instance_and_restart(tmp_path) -> None:
+    """스탬프 = 원장 파일 자신. 프로세스 메모리를 비워도(재시작) 그 날짜 행이 다시 쌓이지 않는다."""
+    assert DenyLedger(tmp_path).record_once_per_day(_degraded()) is True
+    # 같은 프로세스의 새 인스턴스(호출부가 pass 마다 sink 를 만든다)
+    assert DenyLedger(tmp_path).record_once_per_day(_degraded()) is False
+    # 재시작 재현: 모듈 스코프 메모리를 비운다 → 파일에서 승계해야 한다
+    deny_ledger_module._ONCE_KEYS.clear()
+    assert DenyLedger(tmp_path).record_once_per_day(_degraded()) is False
+    assert len(_read_deny(tmp_path)) == 1
+
+
+def test_plain_record_is_never_deduped(tmp_path) -> None:
+    """진입 게이트 결정(record)은 틱마다 새로 내려진 판단이라 dedup 대상이 아니다(기존 계약 보존)."""
+    ledger = DenyLedger(tmp_path)
+    for _ in range(3):
+        ledger.record(_degraded())
+    assert len(_read_deny(tmp_path)) == 3
+
+
+# ══════════════ A3: stage 판독 — 성격이 다른 갈래를 한 수로 합산하지 않는다 ═══════════════
+
+
+def test_deny_stage_defaults_to_entry_gate_for_legacy_rows() -> None:
+    """stage 키가 없는 구 행 = 진입 게이트 결정(하위호환 기본값)."""
+    assert deny_stage({"features": {}}) == DENY_STAGE_ENTRY_GATE
+    assert deny_stage({}) == DENY_STAGE_ENTRY_GATE
+    assert deny_stage(_degraded()) == DENY_STAGE_RETEST_CONFIRM
+
+
+def test_filter_deny_stage_defaults_to_entry_gate_only() -> None:
+    rows = [
+        {"reason": "gate", "features": {}},
+        {"reason": "hold", "features": {"stage": DENY_STAGE_RETEST_CONFIRM}},
+        {"reason": "rescue", "features": {"stage": DENY_STAGE_RESCUE_STOP}},
+    ]
+    assert [r["reason"] for r in filter_deny_stage(rows)] == ["gate"]
+    assert [r["reason"] for r in filter_deny_stage(rows, stage=DENY_STAGE_RESCUE_STOP)] == [
+        "rescue"
+    ]
+    assert len(filter_deny_stage(rows, stage=None)) == 3

@@ -79,6 +79,9 @@ from trade.entry.retest import (
 )
 from trade.entry.retest import SEM_BAR_INTEGRITY_DEGRADED, load_retest_knobs
 from trade.entry.scenario_intake import rescue_scenarioless_candidates
+
+# A2: 원장에 실을 반사실("근사였다면 확증됐을까")은 큐의 판정 술어(_retest_hold_verdict)를
+# 그대로 호출한다 — 같은 규칙을 호출부에서 재구현하면 원장과 실제 전진이 어긋난다(호출만·큐 무변경).
 from trade.entry.scenario_queue import (
     LEG1,
     BandTransitionRecord,
@@ -88,6 +91,7 @@ from trade.entry.scenario_queue import (
     ScenarioStateError,
     ScenarioStoreError,
     ScenarioTransition,
+    _retest_hold_verdict,
     project_candidate_from_scenario_records,
 )
 from trade.entry.watch.engine_lens import lens_labels
@@ -164,7 +168,12 @@ from trade.infra.runtime.shadow_lifecycle import (
 )
 from trade.infra.runtime.transitions import detect_transitions, state_label
 from trade.infra.surface_requests import consume_requests
-from trade.learn.deny_ledger import DenyLedger, build_deny_record
+from trade.learn.deny_ledger import (
+    DENY_STAGE_RESCUE_STOP,
+    DENY_STAGE_RETEST_CONFIRM,
+    DenyLedger,
+    build_deny_record,
+)
 from trade.learn.measurement.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
@@ -268,11 +277,11 @@ from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssess
 from trade.strategy.strategy_spec import (
     eligible_setup_playbooks,
     parse_disabled_strategies,
-    resolve_stop_source_level,
     resolve_strategy,
     select_primary_playbook,
     strategy_disabled,
 )
+from trade.strategy.trade_plan import FLOOR_SOURCE_DECLARED, resolve_structure_stop_floor
 from trade.strategy.watchlist import (
     CURATION_WRITE_LOCK,
     WatchlistCurationStore,
@@ -1319,13 +1328,7 @@ def observe_once(
         # 레코드를 읽을 뿐이라 추가 KIS 콜 0. 무결성 seam 이 없는 feed(NullIndicatorFeed·테스트 stub)면 None
         # = 판정 근거 없음 = 기존 거동 byte-identical(과차단 금지).
         def _bar_integrity(sym: str):
-            ind = obs.indicators
-            if ind is None or not hasattr(ind, "get_intraday_bar_integrity"):
-                return None
-            try:
-                return ind.get_intraday_bar_integrity(sym)
-            except Exception:
-                return None
+            return intraday_bar_integrity(obs.indicators, sym)
 
         # 원장은 **실제 거절이 생긴 틱에만** 만든다(무사건 틱 I/O 0 — 대부분의 틱이 여기다).
         _deny_sink: list[DenyLedger | None] = [None]
@@ -1347,7 +1350,10 @@ def observe_once(
                 return
             feats = dict(integ.as_dict()) if integ is not None else {}
             feats["stage"] = stage
-            sink.record(
+            # A2: 심볼x사유x거래일 1회만. 이 보류는 결손이 이어지는 **매 틱** 재평가되므로 그대로
+            # append 하면 5초 틱 기준 심볼당 하루 최대 ~4.7k 행이 쌓이고, 사유별 집계가 사건 수가
+            # 아니라 결손 지속시간을 세게 된다(중복 억제는 sink 앞단 = deny_ledger 소유).
+            sink.record_once_per_day(
                 build_deny_record(
                     symbol=sym,
                     trading_date=market_trading_date("KR", _now_s),
@@ -1365,7 +1371,19 @@ def observe_once(
             integ = _bar_integrity(sym)
             if integ is None or integ.ok:
                 return False
-            _deny_bar_integrity(sym, integ, stage="retest_confirm", would_trigger=True)
+            # A2: would_trigger 는 "근사 폴백이었다면 이 틱에 확증됐을까"를 실제로 판정해 싣는다
+            # (구판 = 무조건 True → 되돌림이 오지도 않은 틱까지 격발 후보로 계상).
+            _deny_bar_integrity(
+                sym, integ, stage=DENY_STAGE_RETEST_CONFIRM,
+                would_trigger=entry_ledger.retest_approx_would_confirm(
+                    sym,
+                    mark_fn=_queue_mark,
+                    wait_ctx_fn=_wait_ctx,
+                    tol_pct=retest_tol_pct,
+                    hold_n=retest_hold_n,
+                    wick_body_ratio=retest_wick_body_ratio,
+                ),
+            )
             return True
 
         entry_ledger.advance(
@@ -1405,7 +1423,7 @@ def observe_once(
                 integ = _bar_integrity(sym)
                 if integ is not None and not integ.ok:
                     _deny_bar_integrity(
-                        sym, integ, stage="rescue_stop", would_trigger=False,
+                        sym, integ, stage=DENY_STAGE_RESCUE_STOP, would_trigger=False,
                     )
                     return None
                 return lo
@@ -1981,9 +1999,20 @@ def _run_shadow_step(
 
                 _pat_snap = reeval_patterns(_bars)
         # P-RS-day-b: 분봉 스윙 저(TTL 캐시·fail-soft). 미구현 feed → None.
+        # A5: 진입 경로(W3-T4a)와 **같은 seam** 을 관리 경로에도 건다. 확정 결손(FETCH_FAILED·
+        # SERIES_TRUNCATED)이면 값을 버린다 — 절단된 시리즈의 스윙 저는 진짜 저점보다 **높게** 나오고,
+        # 구조 트레일은 raise-only 라 그 값이 스톱을 실제 구조 위로 조기 상향시킨다(SL 하향은 원래
+        # 불가하니 위험은 이 한 방향뿐). 값을 안 내면 구조 트레일만 이번 틱 미갱신 = 기존 스톱 유지.
+        # MERGE_GAP·EMPTY_SERIES 는 기록 전용(과차단 금지·T5 계약 동일).
         _swing_lo = None
         if indicators is not None and hasattr(indicators, "get_intraday_swing_low"):
             _swing_lo = indicators.get_intraday_swing_low(sym)
+            if _swing_lo is not None and intraday_bars_degraded(indicators, sym):
+                log.warning(
+                    "manage_live_swing_low_withheld_bars_degraded",
+                    extra={"symbol": sym, "source": "shadow"},
+                )
+                _swing_lo = None
         # A2: DART 호재 severity 를 forecast catalyst 로 주입. _check_news_once 패스-캐시라 아래 M-6
         # news_invalidation(1309)과 **동일 assessment**·추가 DART 콜 0(monitor 는 심볼당 interval-gate).
         # 폴 순서상 manage 前 캐시를 채워도 폴 횟수 불변(캐시 hit) — 이 심볼은 지금 관리 중인 보유분이라
@@ -2559,9 +2588,27 @@ def _dry_run_entry(
     triggering = watch.intent in _TRIGGERING_INTENTS
     # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
     # ③-b: primary_override 지정 시 그 setup 의 전략으로 stop_source 해석(2차 setup 은 자기 전략 stop).
-    _structure_stop = resolve_stop_source_level(
-        resolve_strategy(_primary_pb) if _primary_pb else None, candidate.key_levels
+    # W2-5(2026-09-05): floor SSOT = ``resolve_structure_stop_floor``. 돌파 셋업은 stop_source 가
+    # 트리거 레벨 그 자체라 구조가 ATR 배수로 소거되던 것을 베이스 저점으로 대체한다. 입력은 **계획
+    # 좌표**(scenario_entry·atr_at_scan)여야 스캐너 표시 stop 과 실행 stop 이 같은 값이 된다(라이브
+    # 체결가를 넘기면 같은 시나리오가 두 값을 갖는다 = W2 감사가 지목한 괴리 형상).
+    _structure_stop, _structure_stop_source = resolve_structure_stop_floor(
+        resolve_strategy(_primary_pb) if _primary_pb else None,
+        candidate.key_levels,
+        entry_anchor=candidate.scenario_entry,
+        daily_atr=candidate.atr_at_scan,
     )
+    if _structure_stop_source != FLOOR_SOURCE_DECLARED:
+        # 대체 구조가 관여한 경우만 남긴다(채택/폴백 사유 전부) — 조용한 폴백 금지(§3-O②).
+        log.debug(
+            "structure_stop_floor_source",
+            extra={
+                "symbol": candidate.symbol,
+                "playbook": _primary_pb,
+                "floor": _structure_stop,
+                "source": _structure_stop_source,
+            },
+        )
     # 안 B(board별 레짐): 후보의 소속 보드로 kospi/kosdaq 레짐을 선택(순수 선택자·conviction 은 board 무지).
     # board=KOSDAQ AND kosdaq feed 값 존재 → kosdaq, 그 외(KOSPI·None·미상·kosdaq 미가용) → kospi 폴백
     # (byte-identical). 이 라우팅 값이 사이징이 실제 쓰는 레짐 축이자 측정 스탬프(regime_state_used).
@@ -3242,6 +3289,71 @@ def make_band_transition_sink(
     return _sink
 
 
+def intraday_bar_integrity(indicators: object | None, symbol: str):
+    """feed 의 **마지막 분봉 fetch** 무결성 레코드(``IntradayBarIntegrity``) 또는 None.
+
+    seam 이 없는 feed(NullIndicatorFeed·구 stub)·조회 실패 = None = **판정 근거 없음**(기존 거동 유지·
+    과차단 금지). 추가 KIS 콜 0 — 이미 끝난 fetch 를 설명하는 레코드를 읽을 뿐이다."""
+    if indicators is None or not hasattr(indicators, "get_intraday_bar_integrity"):
+        return None
+    try:
+        return indicators.get_intraday_bar_integrity(symbol)
+    except Exception:
+        return None
+
+
+def intraday_bars_degraded(indicators: object | None, symbol: str) -> bool:
+    """분봉 버퍼가 **확정 결손**인가(FETCH_FAILED·SERIES_TRUNCATED = ``integrity.ok`` False).
+
+    MERGE_GAP·EMPTY_SERIES 는 기록 전용이라 여기서 True 가 되지 않는다(W3-T4a·T5 계약 동일) — KR 세션
+    내부 결번은 정상 종목에도 흔해 차단하면 과차단이다."""
+    integ = intraday_bar_integrity(indicators, symbol)
+    return integ is not None and not integ.ok
+
+
+def retest_scalar_bar(
+    symbol: str,
+    *,
+    mark_fn: Callable[[str], float | None],
+    wait_ctx_fn: Callable[[str], object | None] | None,
+) -> tuple[float, float] | None:
+    """C1c 리테스트의 **세션 스칼라 근사 bar** ``(close, low)`` — M-8 close-window 미러.
+
+    close≈mark, low≈day_low(세션 저). low 결측 = 0.0 → ``retest_confirmed`` 가 honest-False(날조 금지·
+    ``_finite_pos`` 거부). close 를 못 구하면 None(전진 없음).
+
+    ``advance``(실제 판정)와 ``retest_approx_would_confirm``(원장에 실을 반사실)이 **같은 함수**를 쓴다 —
+    두 자리가 각자 근사를 재구현하면 원장의 ``would_trigger`` 가 실제 판정과 어긋난다."""
+    close: float | None = None
+    try:
+        close = mark_fn(symbol)
+    except Exception:
+        close = None
+    low: float | None = None
+    if wait_ctx_fn is not None:
+        try:
+            ctx_raw = wait_ctx_fn(symbol)
+        except Exception:
+            ctx_raw = None
+        if ctx_raw is not None:
+            raw_lo = getattr(ctx_raw, "day_low", None)
+            if raw_lo is not None:
+                try:
+                    low = float(raw_lo)
+                except (TypeError, ValueError):
+                    low = None
+            if close is None:
+                raw_mk = getattr(ctx_raw, "mark", None)
+                if raw_mk is not None:
+                    try:
+                        close = float(raw_mk)
+                    except (TypeError, ValueError):
+                        close = None
+    if close is None:
+        return None
+    return (float(close), float(low) if low is not None else 0.0)
+
+
 class ScenarioQueueReloader:
     """Source the live candidate set from the SCENARIO QUEUE (S4-6c1 cutover — replaces the
     shared/candidates file boundary + ``CandidateReloader``).
@@ -3350,6 +3462,10 @@ class ScenarioQueueReloader:
         # void_orphan_entry)가 이 캐시를 무효화(None)한다 → 다음 state_for 가 최신 store 를 1회 재로드.
         # None = 미로드(첫 state_for 가 lazy 로드). read 오류 시 state_for 가 fail-open(None) 유지.
         self._state_map_cache: dict[tuple[str, str], ScenarioState] | None = None
+        # A2: RETEST_ARMED 레코드의 symbol→역할반전 레벨(entry1) 틱-스코프 memoize. 분봉 무결성 결손
+        # 원장이 실을 반사실(``retest_approx_would_confirm``)에서만 쓰므로 **결손 틱에만** lazy 로드된다
+        # (건강한 틱 I/O 0). 무효화는 state_map 캐시와 같은 지점 = 같은 freshness 계약.
+        self._retest_level_cache: dict[str, float] | None = None
 
     @property
     def state_dir(self) -> Path:
@@ -3545,6 +3661,65 @@ class ScenarioQueueReloader:
         """SA-2: 큐 write 후 틱-스코프 ``state_for`` 캐시 무효화 — 다음 조회가 최신 store 를 1회 재로드해
         freshness(advance/handoff/fire 후 스냅샷) 계약을 보존한다(write 하는 모든 리더 메서드가 호출)."""
         self._state_map_cache = None
+        self._retest_level_cache = None
+
+    def _retest_armed_level(self, symbol: str) -> float | None:
+        """RETEST_ARMED 레코드의 역할반전 레벨(``entry1``). 미매핑/read 오류 = None(반사실 미판정).
+
+        read-only — 큐를 쓰지 않는다. ``advance_retest`` 가 큐 guard 를 쥔 채 호출하는 콜백에서 불리므로
+        **guard 를 잡는 store 메서드를 쓰면 안 된다**(같은 프로세스 두 번째 핸들 = Windows byte-range
+        경합). ``active_records`` 는 guard 없는 순수 read 라 안전하고, 디스크 스냅샷은 이 시점에 아직
+        pre-advance 상태라 RETEST_ARMED 가 그대로 있다."""
+        if self._retest_level_cache is None:
+            levels: dict[str, float] = {}
+            try:
+                for rec in self._store.active_records():
+                    if rec.state is not ScenarioState.RETEST_ARMED or rec.entry1 is None:
+                        continue
+                    try:
+                        levels[rec.symbol] = float(rec.entry1)
+                    except (TypeError, ValueError):
+                        continue
+            except (ScenarioStoreError, OSError):
+                log.debug("scenario_retest_level_read_failed", exc_info=True)
+            self._retest_level_cache = levels
+        return self._retest_level_cache.get(symbol)
+
+    def retest_approx_would_confirm(
+        self,
+        symbol: str,
+        *,
+        mark_fn: Callable[[str], float | None],
+        wait_ctx_fn: Callable[[str], object | None] | None,
+        tol_pct: float,
+        hold_n: int = _RETEST_HOLD_N_DEFAULT,
+        wick_body_ratio: float = _RETEST_WICK_BODY_RATIO_DEFAULT,
+    ) -> bool:
+        """A2 정직화: **이 틱에 근사 폴백을 썼다면 리테스트가 확증(TRIGGERED)됐을까** — 반사실 판정.
+
+        분봉 무결성 결손으로 확증을 보류할 때 원장의 ``would_trigger`` 에 실을 값이다. 구판은 이 자리에
+        무조건 True 를 실어, 되돌림 자체가 없던 틱(근사였어도 확증 불가)까지 "격발할 뻔했다"로 세게 만들었다.
+
+        판정은 큐의 SSOT 술어(``_retest_hold_verdict``)를 **그대로 호출**한다 — bars=None·
+        bars_degraded=False 로 부르면 정확히 "근사 폴백 갈래"의 답이 나온다(같은 규칙 재구현 금지).
+        레벨/가격을 못 구하면 False(모르는 것을 격발로 날조하지 않는다)."""
+        level = self._retest_armed_level(symbol)
+        if level is None:
+            return False
+        bar = retest_scalar_bar(symbol, mark_fn=mark_fn, wait_ctx_fn=wait_ctx_fn)
+        if bar is None:
+            return False
+        close, low = bar
+        try:
+            confirmed, _ = _retest_hold_verdict(
+                level, close, low, None,
+                tol_pct=tol_pct, hold_n=hold_n, wick_body_ratio=wick_body_ratio,
+                bars_degraded=False,
+            )
+        except Exception:  # 반사실 판정 실패가 보류/원장 경로를 절대 막지 않는다
+            log.debug("retest_approx_verdict_failed", extra={"symbol": symbol}, exc_info=True)
+            return False
+        return bool(confirmed)
 
     def fire_entry(self, symbol: str, playbook: str | None, leg: str, *, now: datetime) -> bool:
         """S5-4 entry-ledger gate — 큐가 진입을 *결정*하지 않고 *기록·재발주 차단*만 하는 층.
@@ -3822,36 +3997,7 @@ class ScenarioQueueReloader:
             if retest_latch_enabled:
 
                 def _retest_bar(sym: str) -> tuple[float, float] | None:
-                    # M-8 close-window 미러 근사: close≈mark, low≈day_low(세션 저).
-                    # low 결측 = 0.0 → retest_confirmed 가 honest-False(날조 금지·_finite_pos 거부).
-                    close: float | None = None
-                    try:
-                        close = mark_fn(sym)
-                    except Exception:
-                        close = None
-                    low: float | None = None
-                    if wait_ctx_fn is not None:
-                        try:
-                            ctx_raw = wait_ctx_fn(sym)
-                        except Exception:
-                            ctx_raw = None
-                        if ctx_raw is not None:
-                            raw_lo = getattr(ctx_raw, "day_low", None)
-                            if raw_lo is not None:
-                                try:
-                                    low = float(raw_lo)
-                                except (TypeError, ValueError):
-                                    low = None
-                            if close is None:
-                                raw_mk = getattr(ctx_raw, "mark", None)
-                                if raw_mk is not None:
-                                    try:
-                                        close = float(raw_mk)
-                                    except (TypeError, ValueError):
-                                        close = None
-                    if close is None:
-                        return None
-                    return (float(close), float(low) if low is not None else 0.0)
+                    return retest_scalar_bar(sym, mark_fn=mark_fn, wait_ctx_fn=wait_ctx_fn)
 
                 try:
                     trans = self._store.advance_retest(

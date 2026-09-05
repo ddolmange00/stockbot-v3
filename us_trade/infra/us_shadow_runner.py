@@ -1258,7 +1258,16 @@ def run_loop(
         # 한 조각 붙인다: 체결이 났거나, 결손으로 못 한 것이 있거나, 예상 못 한 실패일 때.
         _core = summary.get("core") or {}
         _core_note = ""
-        if _core.get("fills"):
+        _core_alert = _core.get("alert") or {}
+        if _core_alert:
+            # U4: 사람 개입 전까지 재개되지 않는 정지(저널 손상 등)는 **가장 먼저·가장 크게** 뜬다.
+            # 이전에는 status=SKIPPED·skipped=[] 라 아래 어느 갈래에도 안 걸려, CORE 레인이 영구
+            # 정지한 채 요약 줄에 흔적이 0 이었다(사람이 알아챌 표면 부재).
+            _core_note = (
+                f"core={_core_alert.get('kind')}:{_core_alert.get('reason')} "
+                f"last_trusted_fill={_core_alert.get('last_trusted_fill_id')} "
+            )
+        elif _core.get("fills"):
             _core_note = f"core={_core['fills']} "
         elif _core.get("skipped") or _core.get("status") == "FAILED":
             _core_note = f"core={_core.get('status')}:{_core.get('reason')} "

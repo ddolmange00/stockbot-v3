@@ -812,6 +812,36 @@ class TestManageLadder:
         assert payload["exit_reason"] == ExitReason.TRAILING_STOP_HIT.value
         assert payload["closed_qty"] == 102                 # 부분 leg 포함 전량 회수
 
+    # ── R4: 본전 라벨 경계 톨러런스(KR SSOT 파리티) ──────────────────────────────────
+    # KR ``exit_reason_map._at_or_above_breakeven`` 는 ``>=`` OR ``isclose(1e-9)`` 로 판정하는데
+    # US 는 맨 ``>=`` 였다. 정확히 평단에 선 arm(lock_r=0)이 평단 재계산의 마지막 자리 오차로
+    # 탈락하면 **같은 사건이 KR 에선 BREAKEVEN, US 에선 TRAILING** 으로 갈린다(라벨 이원화 →
+    # 청산 사유별 집계가 시장마다 다른 뜻이 된다).
+    def test_breakeven_label_tolerates_a_float_epsilon_below_the_average(self, tmp_path):
+        from dataclasses import replace as _replace
+
+        book, _events, _ = self._opened(tmp_path)
+        book.on_quote("NVDA", 99.8, now_iso=_NOW_ISO, trading_date=_DATE)   # 본전 arm
+        pos = book.positions["NVDA"]
+        assert pos.state == "initial_risk"
+        # 평단 바로 아래 1 ULP(= 부동소수 마지막 자리) — 사람 눈에는 같은 값, 맨 >= 로는 탈락.
+        epsilon_below = math.nextafter(pos.avg_price, 0.0)
+        assert epsilon_below < pos.avg_price
+        assert UsShadowBook._stop_exit_reason(
+            _replace(pos, stop=epsilon_below)
+        ) == ExitReason.BREAKEVEN_STOP_HIT
+
+    def test_breakeven_label_still_excludes_a_stop_genuinely_below_the_average(self, tmp_path):
+        """톨러런스가 라벨을 헐겁게 만들지 않는다: 진짜 평단 아래 스톱(구조 트레일)은 손실이다."""
+        from dataclasses import replace as _replace
+
+        book, _events, _ = self._opened(tmp_path)
+        book.on_quote("NVDA", 99.8, now_iso=_NOW_ISO, trading_date=_DATE)
+        pos = book.positions["NVDA"]
+        assert UsShadowBook._stop_exit_reason(
+            _replace(pos, stop=pos.avg_price - 0.01)
+        ) == ExitReason.TRAILING_STOP_HIT
+
     def test_stop_never_moves_down_on_any_path(self, tmp_path):
         """스톱 하향 금지(불변식) — 직접 호출·되돌림 트레일 양쪽."""
         book, _events, _ = self._opened(tmp_path)

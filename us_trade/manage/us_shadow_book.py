@@ -1543,16 +1543,23 @@ class UsShadowBook:
 
     @staticmethod
     def _stop_exit_reason(pos: UsShadowPosition) -> ExitReason:
-        """스톱 관통 사유 분류 — KR ``map_exit_reason``(exit_reason_map.py:74-85) 사본.
+        """스톱 관통 사유 분류 — KR ``map_exit_reason`` 사본(``exit_reason_map.map_exit_reason``).
 
         스톱을 한 번도 올리지 않았으면 보호 스톱. INITIAL_RISK 에서 올린 스톱이 **평단 이상**이면
         pre-TP1 본전 arm(= 진짜 본전 청산) 이라 BREAKEVEN, 평단 아래로 올린 스톱(구조 트레일 등)이
         맞은 것은 손실이므로 TRAILING — KR W2-1 정직화(``exit_reason_map._at_or_above_breakeven``)
         와 같은 규율이다. 그 외(TP1_LOCKED/RUNNER)는 TRAILING.
+
+        R4: 평단 비교는 KR SSOT 와 **같은 부동소수 여유**(``>=`` OR ``isclose`` 1e-9)를 쓴다. 맨
+        ``>=`` 만 쓰면 정확히 평단에 선 arm(lock_r=0)이 평단 재계산의 마지막 자리 오차로 탈락해
+        같은 청산이 KR 에선 BREAKEVEN, US 에선 TRAILING 으로 갈린다(같은 사건의 두 라벨).
         """
         if math.isclose(pos.stop, pos.initial_stop, rel_tol=1e-9, abs_tol=1e-9):
             return ExitReason.PROTECTIVE_STOP_HIT
-        if pos.state == US_STATE_INITIAL_RISK and pos.stop >= pos.avg_price:
+        at_or_above_breakeven = pos.stop >= pos.avg_price or math.isclose(
+            pos.stop, pos.avg_price, rel_tol=1e-9, abs_tol=1e-9
+        )
+        if pos.state == US_STATE_INITIAL_RISK and at_or_above_breakeven:
             return ExitReason.BREAKEVEN_STOP_HIT
         return ExitReason.TRAILING_STOP_HIT
 

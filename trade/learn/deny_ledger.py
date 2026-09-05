@@ -22,7 +22,8 @@ forward 연계(reject_tracker.forward 처럼 거절 후보의 사후 outcome 을
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -31,7 +32,7 @@ from typing import Any
 from trade.shared.paths import entry_deny_log_path
 from trade.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
 from trade.shared.utils.file_lock import try_lock_exclusive
-from trade.shared.utils.log_partition import append_dated_jsonl
+from trade.shared.utils.log_partition import append_dated_jsonl, dated_partition_path
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now_iso
 
@@ -46,6 +47,21 @@ _RECENT_FAILURE_LIMIT = 200
 # 은 deny 가 아니다(전자=진입·후자=대기 상태) → 이 원장은 BLOCK/REJECT 만 소비한다.
 DENY_ACTIONS = ("BLOCK", "REJECT")
 
+# ── stage 축(``features["stage"]``·W3-T4a 이후) ────────────────────────────────────────────
+# 이 원장에는 성격이 다른 세 갈래가 섞여 들어온다. 이름 없이 섞으면 소비자가 "진입 게이트 거절 N건"
+# 으로 합산해 버리므로(실제로 그랬다 — ``full_chain_replay`` 의 reason 합산) stage 를 스키마의 1급
+# 좌표로 못박고, 판독은 :func:`deny_stage` / :func:`filter_deny_stage` 로만 한다.
+#   · ``entry_gate``     = 진입 게이트(EntryDecision BLOCK/REJECT)가 armed 후보를 거절 — 원장의 원래 축.
+#                          stage 키가 없는 **구 행**도 전부 이것이다(하위호환 기본값).
+#   · ``retest_confirm`` = C1c 리테스트 홀드 확증 보류(분봉 무결성 결손). armed(RETEST_ARMED) 이지만
+#                          "거절"이 아니라 **확증 보류**다 — 전이 0.
+#   · ``rescue_stop``    = scenario-less 후보의 장중 스톱 재산출 rescue 를 결손으로 건너뜀. 이 행은
+#                          **armed 가 아니다**(진입 좌표 자체가 없어 rescue 중이던 후보).
+DENY_STAGE_ENTRY_GATE = "entry_gate"
+DENY_STAGE_RETEST_CONFIRM = "retest_confirm"
+DENY_STAGE_RESCUE_STOP = "rescue_stop"
+DENY_STAGES = (DENY_STAGE_ENTRY_GATE, DENY_STAGE_RETEST_CONFIRM, DENY_STAGE_RESCUE_STOP)
+
 
 @dataclass(frozen=True)
 class EntryDenyRecord:
@@ -53,10 +69,18 @@ class EntryDenyRecord:
 
     ``source`` = "order"(라이브 EntryDecision) | "shadow"(반사실 ShadowBook). ``action`` ∈ DENY_ACTIONS.
     ``hard_block`` = BLOCK 의 HardBlockCode value(REJECT 는 None). ``playbook``/``situation`` = 결정 시점
-    primary playbook + 그 전략 성격축(resolve_strategy SSOT·미등록=None honest). ``would_trigger`` = 이
-    거절이 armed(진입조건 정렬) 후보에 대한 것인가(원장 취지 = armed-but-denied → 항상 True 로 실림).
+    primary playbook + 그 전략 성격축(resolve_strategy SSOT·미등록=None honest).
     ``features`` = 최소 스냅샷(risk_score·activation_state·conviction_grade·regime_state 등 — 결정 시점
-    가용값만·honest blank)."""
+    가용값만·honest blank). ``features["stage"]`` ∈ :data:`DENY_STAGES` 로 갈래를 구분한다(미기입 = 구 행
+    = ``entry_gate``) — 판독은 :func:`deny_stage`/:func:`filter_deny_stage` 경유.
+
+    ``would_trigger`` = **이 틱에 실제로 격발(진입 조건 정렬)됐을 후보인가**. 갈래별 계약:
+      · ``entry_gate``     — armed 후보만 원장에 오르므로 항상 True(원장 취지 = armed-but-denied).
+      · ``retest_confirm`` — armed(RETEST_ARMED) 이지만 격발 여부는 **판정해서** 싣는다. 근사 폴백을
+        썼다면 확증됐을 틱만 True 다(W3-T4a·A2). 구판은 이 자리에 무조건 True 를 실어, 되돌림이 오지도
+        않은 틱까지 "격발할 뻔했다"로 기록했다(5초 틱 기준 심볼당 하루 최대 ~4.7k 행).
+      · ``rescue_stop``    — armed 가 아니므로 **항상 False**(격발 판정 자체가 성립하지 않는다).
+    즉 이 필드를 "항상 True"로 읽어도 되는 것은 ``entry_gate`` stage 뿐이다."""
 
     at_utc: str
     trading_date: str
@@ -112,6 +136,53 @@ class DenyLedgerHealth:
         return {"deny_write_failure_total": self.write_failure_total}
 
 
+# ── A2 dedup 상태: 파티션 파일 → 그 날짜에 이미 기록된 (trading_date, symbol, reason, source) ──
+# 프로세스 스코프인 이유: 호출부(observe pass)가 pass 마다 ``DenyLedger`` 를 새로 만든다. 인스턴스에
+# 두면 pass 마다 파일 전량 재스캔이 필요해 5초 틱에서 하루 수천 번 read 가 된다. 파티션 2개(오늘·전일)
+# 만 유지해 장기 상주에서도 무한 성장하지 않는다.
+_ONCE_KEYS: dict[Path, set[tuple[str, str, str, str]]] = {}
+_ONCE_LOCK = RLock()
+_ONCE_PARTITION_LIMIT = 2
+
+
+def _once_keys_for(path: Path) -> set[tuple[str, str, str, str]]:
+    """파티션의 dedup 키 집합(최초 1회만 디스크에서 승계·이후 메모리). ``_ONCE_LOCK`` 안에서 호출."""
+    cached = _ONCE_KEYS.get(path)
+    if cached is not None:
+        return cached
+    seen: set[tuple[str, str, str, str]] = set()
+    try:
+        with path.open(encoding="utf-8") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue  # 부분 write 한 줄이 승계 전체를 막지 않는다
+                if not isinstance(row, dict):
+                    continue
+                seen.add((
+                    str(row.get("trading_date", "")),
+                    str(row.get("symbol", "")),
+                    str(row.get("reason", "")),
+                    str(row.get("source", "")),
+                ))
+    except FileNotFoundError:
+        pass
+    except OSError as exc:  # 승계 불가 = 중복 억제만 약해진다(기록은 계속·fail-soft)
+        log.warning(
+            "entry_deny_once_seed_failed",
+            extra={"path": str(path), "error_type": type(exc).__name__},
+        )
+    _ONCE_KEYS[path] = seen
+    if len(_ONCE_KEYS) > _ONCE_PARTITION_LIMIT:
+        for stale in sorted(_ONCE_KEYS)[:-_ONCE_PARTITION_LIMIT]:
+            _ONCE_KEYS.pop(stale, None)
+    return seen
+
+
 def _health_path(base_dir: str | Path) -> Path:
     return Path(base_dir) / _HEALTH_FILENAME
 
@@ -163,6 +234,30 @@ def parse_deny_record(d: Mapping[str, Any]) -> EntryDenyRecord:
         would_trigger=bool(d.get("would_trigger", False)),
         features=dict(d.get("features") or {}),
     )
+
+
+def deny_stage(row: Mapping[str, Any] | EntryDenyRecord) -> str:
+    """행/레코드의 stage 좌표. ``features["stage"]`` 미기입(구 행) = ``entry_gate``(하위호환).
+
+    dict(원장 jsonl 한 줄)와 :class:`EntryDenyRecord` 를 모두 받는다 — 소비자가 파싱 전/후 어느 쪽이든
+    같은 축으로 세도록."""
+    feats = row.features if isinstance(row, EntryDenyRecord) else (row.get("features") or {})
+    stage = feats.get("stage") if isinstance(feats, Mapping) else None
+    return str(stage) if stage else DENY_STAGE_ENTRY_GATE
+
+
+def filter_deny_stage(
+    rows: Iterable[Mapping[str, Any] | EntryDenyRecord],
+    *,
+    stage: str | None = DENY_STAGE_ENTRY_GATE,
+) -> list[Any]:
+    """stage 로 원장 행을 거른다. **기본 = ``entry_gate`` 만**(성격이 다른 갈래의 한 수 합산 금지).
+
+    ``stage=None`` = 전부(갈래별로 따로 셀 때). 소비자가 자기 자리에서 문자열 리터럴로 거르지 않도록
+    이 함수 하나만 쓴다 — 새 stage 가 생겨도 기본 집계가 조용히 오염되지 않는다."""
+    if stage is None:
+        return list(rows)
+    return [row for row in rows if deny_stage(row) == stage]
 
 
 class DenyLedger:
@@ -260,6 +355,31 @@ class DenyLedger:
         with self._mutex:
             self._record_locked(rec)
 
+    def record_once_per_day(self, rec: EntryDenyRecord) -> bool:
+        """``(trading_date, symbol, reason, source)`` 당 **1행만** 남긴다 — 기록 True / 억제 False.
+
+        왜 필요한가(A2): 매 틱 재평가되는 보류 사유(분봉 무결성 결손 등)를 그대로 append 하면 상태가
+        하나도 안 바뀐 채 같은 행이 5초마다 쌓인다(정규장 6.5h = 심볼당 최대 ~4.7k 행). 원장이 커지는
+        것보다 나쁜 것은 **집계 왜곡**이다 — "사유별 거절 건수"가 실제 사건 수가 아니라 결손 지속시간을
+        세게 된다. 진입 게이트 결정(:meth:`record`)은 틱마다 실제로 새로 내려진 판단이라 dedup 대상이
+        아니다(그래서 기본 경로는 그대로 두고 이 메서드를 opt-in 으로 둔다).
+
+        중복 판정 스코프 = **프로세스 메모리 + 그 날짜 파티션 파일**. 파일을 스탬프로 쓰기 때문에
+        ①같은 프로세스에서 sink 인스턴스가 새로 생겨도(호출부가 pass 마다 만든다) ②재시작 뒤에도
+        승계된다. 별도 스탬프 매체를 만들지 않는 이유 = 원장 자신이 그 사실의 1차 출처다. seeding
+        실패(손상 줄·IO)는 fail-soft — 중복 억제를 포기하고 기록하는 쪽(정보 보존)으로 간다.
+        """
+        path = dated_partition_path(self._base_log, rec.at_utc)
+        key = (rec.trading_date, rec.symbol, rec.reason, rec.source)
+        with self._mutex:
+            with _ONCE_LOCK:
+                seen = _once_keys_for(path)
+                if key in seen:
+                    return False
+                seen.add(key)
+            self._record_locked(rec)
+        return True
+
     def _record_locked(self, rec: EntryDenyRecord) -> None:
         try:
             append_dated_jsonl(self._base_log, rec.to_dict())
@@ -322,12 +442,18 @@ def build_deny_record(
 
 __all__ = [
     "DENY_ACTIONS",
+    "DENY_STAGES",
+    "DENY_STAGE_ENTRY_GATE",
+    "DENY_STAGE_RESCUE_STOP",
+    "DENY_STAGE_RETEST_CONFIRM",
     "HEALTH_SCHEMA_VERSION",
     "SCHEMA_VERSION",
     "DenyLedger",
     "DenyLedgerHealth",
     "EntryDenyRecord",
     "build_deny_record",
+    "deny_stage",
+    "filter_deny_stage",
     "parse_deny_record",
     "read_deny_ledger_health",
 ]

@@ -47,6 +47,7 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.paths import candidates_dir
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings
@@ -175,29 +176,31 @@ def _settings(tmp_path: Path, **over) -> Settings:
 # ------------------------------- scenario fixtures -------------------------------
 
 
-def _view() -> CandidateItem:
+def _view(level: float = _LEVEL) -> CandidateItem:
     return CandidateItem(
         symbol=SYM, rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=("SWING_BREAKOUT",),
-        key_levels=KeyLevels(resistance=_LEVEL, support=70_000.0),
+        key_levels=KeyLevels(resistance=level, support=70_000.0),
         activation_required=(), risk_flags=(), engine_votes=(),
-        style="SWING", scenario_entry=_LEVEL, scenario_stop=70_000.0,
+        style="SWING", scenario_entry=level, scenario_stop=70_000.0,
     )
 
 
-def _breakout_rec() -> ScenarioRecord:
+def _breakout_rec(level: float = _LEVEL) -> ScenarioRecord:
     return ScenarioRecord(
         symbol=SYM, playbook="SWING_BREAKOUT", archetype=Archetype.BREAKOUT,
-        entry1=_LEVEL, stop=70_000.0, candidate_view=_view(), target=80_000.0,
+        entry1=level, stop=70_000.0, candidate_view=_view(level), target=80_000.0,
         zone_lo=71_000.0, zone_hi=72_500.0, style="SWING",
     )
 
 
-def _ledger(tmp_path: Path) -> tuple[ScenarioQueueReloader, ScenarioQueueStore]:
+def _ledger(
+    tmp_path: Path, level: float = _LEVEL
+) -> tuple[ScenarioQueueReloader, ScenarioQueueStore]:
     store = ScenarioQueueStore(tmp_path / "state" / "scenario_queue.json")
-    store.enqueue(_breakout_rec(), data_quality="OK", now=_NOW)
+    store.enqueue(_breakout_rec(level), data_quality="OK", now=_NOW)
     return ScenarioQueueReloader(_settings(tmp_path), store=store), store
 
 
@@ -215,18 +218,27 @@ def _state(store: ScenarioQueueStore) -> ScenarioState | None:
     return recs[0].state if recs else None
 
 
-def _observe_two_passes(tmp_path: Path, feed, *, store=None, ledger=None):
-    """pass1 = 돌파 래치(WATCH→RETEST_ARMED) · pass2 = 홀드 판정(여기가 검증 지점)."""
+def _observe_passes(
+    tmp_path: Path, feed, *, level: float = _LEVEL, passes: int = 2, store=None, ledger=None
+):
+    """pass1 = 돌파 래치(WATCH→RETEST_ARMED) · pass2.. = 홀드 판정(여기가 검증 지점)."""
     if ledger is None:
-        ledger, store = _ledger(tmp_path)
+        ledger, store = _ledger(tmp_path, level)
     http = httpx.Client(transport=_router())
     rt = build_live_runtime(_settings(tmp_path), now_iso=NOW_ISO, nonce="ab12", http=http)
+    view = _view(level)
+    armed = None
     with http:
         obs = build_observe_runtime(rt, indicators=feed)
-        observe_once(rt, obs, candidates=[_view()], entry_ledger=ledger, now=_NOW)
-        armed = _state(store)
-        observe_once(rt, obs, candidates=[_view()], entry_ledger=ledger, now=_NOW)
+        for i in range(passes):
+            observe_once(rt, obs, candidates=[view], entry_ledger=ledger, now=_NOW)
+            if i == 0:
+                armed = _state(store)
     return armed, _state(store), store
+
+
+def _observe_two_passes(tmp_path: Path, feed, *, store=None, ledger=None):
+    return _observe_passes(tmp_path, feed, store=store, ledger=ledger)
 
 
 # ============================ observe_loop (shadow) ============================
@@ -481,3 +493,192 @@ def test_order_loop_parity_feed_without_seam_is_byte_identical(tmp_path):
     assert armed is ScenarioState.RETEST_ARMED
     assert final is ScenarioState.TRIGGERED
     assert [r for r in _deny_rows(tmp_path) if r["reason"] == "bar_integrity_degraded"] == []
+
+
+# ══════════════════ A2: deny 원장 과기록 + would_trigger 거짓 (safety-auditor S3) ══════════
+# 결함: ``_retest_bars_degraded`` 가 RETEST_ARMED ∧ 버퍼 부재인 **매 틱** 불리는데 원장 행을
+# 무조건 ``would_trigger=True`` 로 새로 append 했다. ①되돌림이 오지도 않은 틱(근사였어도 확증
+# 불가)까지 "격발할 뻔했다"로 계상 ②5초 틱이면 심볼당 하루 최대 ~4.7k 행 → 사유별 집계가 사건
+# 수가 아니라 결손 지속시간을 센다. 아래 둘이 그 두 축을 각각 못박는다.
+
+# 근사 폴백으로도 확증되지 않는 좌표: 레벨 71,000 → 돌파는 성립(72,600 > 71,355)하지만 되돌림
+# 터치가 없다(저가 72,000 > 71,000*1.005 = 71,355). 즉 "결손이 아니었어도 이 틱엔 격발 안 했다".
+_LEVEL_NO_PULLBACK = 71_000.0
+
+
+def test_deny_would_trigger_false_when_approximation_would_not_have_confirmed(tmp_path):
+    """되돌림 없는 틱의 deny 행은 would_trigger=False — 원장이 격발 후보 수를 부풀리지 않는다."""
+    feed = _Feed(integrity=_integrity(INTEGRITY_FETCH_FAILED, INTEGRITY_EMPTY_SERIES))
+    armed, final, _store = _observe_passes(tmp_path, feed, level=_LEVEL_NO_PULLBACK)
+    assert armed is ScenarioState.RETEST_ARMED
+    assert final is ScenarioState.RETEST_ARMED
+    rows = _deny_rows(tmp_path)
+    assert [r["reason"] for r in rows] == ["bar_integrity_degraded"]
+    assert rows[0]["would_trigger"] is False, "되돌림 없는 틱을 격발 후보로 계상(구판 무조건 True)"
+
+
+def test_deny_would_trigger_true_only_when_pullback_actually_held(tmp_path):
+    """대조군: 같은 결손이라도 근사가 확증했을 좌표(_LEVEL)면 would_trigger=True 로 남는다.
+
+    위 테스트와 쌍 — 필드가 '항상 False'로 뒤집힌 게 아니라 **판정**되고 있음을 증명한다."""
+    feed = _Feed(integrity=_integrity(INTEGRITY_FETCH_FAILED, INTEGRITY_EMPTY_SERIES))
+    _armed, final, _store = _observe_passes(tmp_path, feed)
+    assert final is ScenarioState.RETEST_ARMED
+    rows = _deny_rows(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["would_trigger"] is True
+
+
+def test_deny_row_written_once_per_symbol_reason_and_trading_date(tmp_path):
+    """결손이 이어져도 원장 행은 심볼x사유x거래일 1건 — 구판은 armed 틱마다 1건씩(여기선 4건)."""
+    feed = _Feed(integrity=_integrity(INTEGRITY_FETCH_FAILED, INTEGRITY_EMPTY_SERIES))
+    _armed, final, _store = _observe_passes(tmp_path, feed, passes=5)
+    assert final is ScenarioState.RETEST_ARMED, "보류 계약은 그대로(전이 0)"
+    rows = _deny_rows(tmp_path)
+    assert len(rows) == 1, f"틱마다 중복 append(과기록): {len(rows)}행"
+
+
+def test_repeated_degraded_ticks_still_withhold_confirmation(tmp_path):
+    """dedup 은 **원장만** 줄인다 — 보류(전이 0) 자체는 매 틱 유지되어야 한다(과차단/과통과 0)."""
+    feed = _Feed(integrity=_integrity(INTEGRITY_SERIES_TRUNCATED, INTEGRITY_EMPTY_SERIES))
+    _armed, final, store = _observe_passes(tmp_path, feed, passes=4)
+    assert final is ScenarioState.RETEST_ARMED
+    assert store.active_records()[0].state is ScenarioState.RETEST_ARMED
+
+
+# ══════════ A5: 관리 경로 live_swing_low 무가드 비대칭 (safety-auditor S3) ══════════════════
+# 결함: 진입 경로(C1c 확증·rescue 스톱)는 W3-T4a 로 무결성 seam 을 걸었는데, **관리 경로**는
+# ``get_intraday_swing_low()`` 반환값을 그대로 ``ManageContext.live_swing_low`` 로 넣었다.
+# 스톱은 raise-only 라 하향은 없지만, 절단된 시리즈의 스윙 저는 진짜 저점보다 **높게** 나오므로
+# 손상 버퍼가 스톱을 실제 구조 위로 **조기 상향**시킨다(= 정상 흔들림에 조기 손절).
+# 계약: FETCH_FAILED·SERIES_TRUNCATED → live_swing_low=None(구조 트레일 미갱신·기존 스톱 유지) +
+#       사유 로그 · MERGE_GAP·EMPTY_SERIES 는 기록 전용(통과) · healthy 는 byte-identical.
+_MANAGE_SYM = "005930"
+
+
+class _ManageFeed(_Feed):
+    """구조 트레일을 실제로 발화시키는 스윙 저(70,200)를 내는 feed.
+
+    70,200 을 고른 이유: 구조 후보 = 70,200x0.999 = 70,129.8 로 **본전 래칫(70,000)보다 위**다.
+    값이 더 낮으면 억제해도 본전 래칫이 같은 자리를 채워 억제 효과가 관측되지 않는다."""
+
+    def __init__(self, integrity: IntradayBarIntegrity | None) -> None:
+        super().__init__(integrity=integrity, bars=(), swing_low=70_200.0)
+
+    def get_completed_bars(self, symbol):
+        return None
+
+
+def _managed_position():
+    from trade.manage.models import Position, PositionState
+
+    # test_position_manager::test_structure_lo_raise_still_fires_when_no_exit_due 좌표 변형:
+    # high_water 70,600(MFE +0.6R ≥ arm 0.5R) · price 70,300 < tp1 71,000 · live_swing_low 70,200
+    # → 구조 트레일 후보 70,129.8 > 본전 래칫 70,000 > current 69,000 → TRAIL(structure_lo_raise).
+    return Position(
+        run_id="prod-20260626T0100Z-ab12", symbol=_MANAGE_SYM, entry_price=70_000.0,
+        initial_stop=69_000.0, per_share_risk=1_000.0, qty_initial=100, qty_open=100,
+        current_stop=69_000.0, high_water_price=70_600.0, state=PositionState.INITIAL_RISK,
+    )
+
+
+def _manage_once(tmp_path: Path, feed):
+    """order 루프 관리 틱 1회 — (row, 사용된 live_swing_low 없음: 결과 stop 으로 관측)."""
+    from dataclasses import replace as _replace
+
+    from trade.infra.runtime.order_loop import _manage_position
+    from trade.manage.models import ManageParams
+
+    http = httpx.Client(transport=_router())
+    runtime = build_live_runtime(
+        _order_settings(tmp_path), now_iso=NOW_ISO, nonce="ab12", http=http
+    )
+    with http:
+        rt = build_order_runtime(
+            runtime,
+            manage_params=ManageParams(
+                winner_conviction_modulated=False, pyramid_conviction_gated=False
+            ),
+        )
+        rt = _replace(rt, indicators=feed, kospi_regime_feed=None)
+        pos = _managed_position()
+        snap = PriceSnapshot(
+            symbol=_MANAGE_SYM, ts_iso="2026-06-26T04:59:58+00:00", price=70_300.0,
+            bid=70_250.0, ask=70_350.0, vwap=70_200.0, day_high=70_800.0, day_low=68_900.0,
+            volume=1_000_000.0,
+        )
+        row, _ = _manage_position(
+            runtime, rt, {_MANAGE_SYM: pos}, pos, snap,
+            sell_qty_at_submit=100, has_working_sell=False, has_working_buy=False,
+            now=_NOW, age_now_fn=lambda: _NOW, max_snapshot_age_sec=1_000_000.0,
+        )
+    return row
+
+
+def test_manage_structure_trail_uses_swing_low_when_bars_are_intact(tmp_path):
+    """기준선(대조군): 무결성 OK 면 종전대로 구조 트레일이 스톱을 올린다 — 아래 억제가
+    '원래 일어나던 상향'을 막는다는 증거."""
+    row = _manage_once(tmp_path, _ManageFeed(_integrity()))
+    assert row.reason == "structure_lo_raise"
+    assert row.new_stop_loss is not None and row.new_stop_loss > 70_000.0
+
+
+def test_manage_withholds_swing_low_when_bars_truncated(tmp_path):
+    """SERIES_TRUNCATED = 그 아래 구간 결손 확정 → 스윙 저를 버린다(스톱 조기 상향 0)."""
+    row = _manage_once(
+        tmp_path,
+        _ManageFeed(_integrity(INTEGRITY_SERIES_TRUNCATED, truncation_reason="MAX_PAGES")),
+    )
+    assert row.reason != "structure_lo_raise", "손상 버퍼의 스윙 저로 스톱이 상향됨"
+    # 본전 래칫(70,000)은 별개 규칙이라 살아 있다 — 억제된 것은 **구조 트레일 상향분**뿐이다.
+    assert row.new_stop_loss is None or row.new_stop_loss <= 70_000.0
+
+
+def test_manage_withholds_swing_low_when_fetch_failed(tmp_path):
+    """FETCH_FAILED = 예외로 못 받은 것 → 동일하게 버린다(같은 갈래·같은 처리)."""
+    row = _manage_once(tmp_path, _ManageFeed(_integrity(INTEGRITY_FETCH_FAILED)))
+    assert row.reason != "structure_lo_raise"
+    assert row.new_stop_loss is None or row.new_stop_loss <= 70_000.0
+
+
+def test_manage_merge_gap_is_recorded_only_and_still_trails(tmp_path):
+    """MERGE_GAP·EMPTY_SERIES 는 기록 전용(T5 계약 동일) — 차단하면 정상 종목 몰살(과차단)."""
+    row = _manage_once(
+        tmp_path,
+        _ManageFeed(_integrity(INTEGRITY_MERGE_GAP, INTEGRITY_EMPTY_SERIES, merge_gap_bars=7)),
+    )
+    assert row.reason == "structure_lo_raise"
+
+
+def test_manage_feed_without_integrity_seam_is_byte_identical(tmp_path):
+    """무결성 seam 없는 feed(구 배선·NullIndicatorFeed) = 판정 근거 없음 = 종전 거동."""
+
+    class _SeamlessManageFeed(_LegacyFeed):
+        def get_intraday_swing_low(self, symbol):
+            return 70_200.0
+
+    row = _manage_once(tmp_path, _SeamlessManageFeed())
+    assert row.reason == "structure_lo_raise"
+
+
+def test_manage_withholding_never_lowers_the_existing_stop(tmp_path):
+    """억제는 **단조**여야 한다: 값을 버려도 기존 스톱은 그대로(EXIT 안전 경로 무접촉)."""
+    row = _manage_once(tmp_path, _ManageFeed(_integrity(INTEGRITY_FETCH_FAILED)))
+    assert row.new_stop_loss is None or row.new_stop_loss >= 69_000.0
+
+
+def test_intraday_bars_degraded_predicate_matches_t5_contract():
+    """A5 가 진입/관리 양쪽에서 쓰는 술어 자체를 못박는다(두 호출부가 같은 seam 을 공유).
+
+    observe(shadow) 관리 경로도 같은 함수를 부르므로 이 계약이 양 루프의 파리티다."""
+    from trade.infra.runtime.observe_loop import intraday_bars_degraded
+
+    assert intraday_bars_degraded(_Feed(integrity=_integrity(INTEGRITY_FETCH_FAILED)), SYM)
+    assert intraday_bars_degraded(_Feed(integrity=_integrity(INTEGRITY_SERIES_TRUNCATED)), SYM)
+    # 기록 전용 사유·무결성 OK·seam 없는 feed·None feed = 판정 근거 없음(과차단 금지)
+    assert not intraday_bars_degraded(_Feed(integrity=_integrity(INTEGRITY_MERGE_GAP)), SYM)
+    assert not intraday_bars_degraded(_Feed(integrity=_integrity(INTEGRITY_EMPTY_SERIES)), SYM)
+    assert not intraday_bars_degraded(_Feed(integrity=_integrity()), SYM)
+    assert not intraday_bars_degraded(_Feed(integrity=None), SYM)
+    assert not intraday_bars_degraded(_LegacyFeed(), SYM)
+    assert not intraday_bars_degraded(None, SYM)

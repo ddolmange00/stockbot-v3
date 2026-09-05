@@ -151,6 +151,7 @@ from trade.infra.runtime.observe_loop import (
     ObserveRuntime,
     ScenarioQueueReloader,
     build_observe_runtime,
+    intraday_bars_degraded,
     load_activation_params,
     load_entry_confirm_params,
     load_watcher_params,
@@ -181,7 +182,11 @@ from trade.infra.runtime.supervisor import SupervisorParams, SupervisorReport, s
 from trade.infra.runtime.trade_journal_sink import TradeJournalSink
 from trade.infra.runtime.transitions import detect_transitions as _detect_transitions
 from trade.infra.runtime.transitions import state_label as _state_label
-from trade.learn.deny_ledger import DenyLedger, build_deny_record
+from trade.learn.deny_ledger import (
+    DENY_STAGE_RETEST_CONFIRM,
+    DenyLedger,
+    build_deny_record,
+)
 from trade.levels.level_map import build_structures_below
 from trade.manage.anticipatory_exit import (
     AnticipatoryParams,
@@ -326,15 +331,16 @@ from trade.strategy.strategy_spec import (
     eligible_setup_playbooks,
     eod_flatten_enabled,
     parse_disabled_strategies,
-    resolve_stop_source_level,
     resolve_strategy,
     select_primary_playbook,
     strategy_disabled,
 )
 from trade.strategy.trade_plan import (
+    FLOOR_SOURCE_DECLARED,
     build_ladder_plan,
     build_retest_ladder_plan,
     place_dynamic_ladder,
+    resolve_structure_stop_floor,
 )
 from us_trade.observe.us_market_brief import load_us_event_soon
 
@@ -1788,6 +1794,24 @@ def _manage_position(
             if _bars:
                 from trade.manage.pattern_reeval import reeval_patterns
                 _pat_snap = reeval_patterns(_bars)
+        # A5: 관리 경로 구조 트레일 입력에도 진입 경로(W3-T4a)와 **같은 무결성 seam** 을 건다.
+        # 확정 결손(FETCH_FAILED·SERIES_TRUNCATED)이면 값을 버린다 — 절단된 시리즈의 스윙 저는 진짜
+        # 저점보다 **높게** 나오고, 구조 트레일은 raise-only 라 그 값이 스톱을 실제 구조 위로 조기
+        # 상향시킨다. 값을 안 내면 이번 틱 구조 트레일만 미갱신 = 기존 스톱 유지(EXIT 경로 무접촉).
+        # MERGE_GAP·EMPTY_SERIES 는 기록 전용(과차단 금지·T5 계약 동일). observe 파리티.
+        _live_swing_low = (
+            rt.indicators.get_intraday_swing_low(position.symbol)
+            if hasattr(rt.indicators, "get_intraday_swing_low")
+            else None
+        )
+        if _live_swing_low is not None and intraday_bars_degraded(
+            rt.indicators, position.symbol
+        ):
+            log.warning(
+                "manage_live_swing_low_withheld_bars_degraded",
+                extra={"symbol": position.symbol, "source": "order"},
+            )
+            _live_swing_low = None
         _ctx = ManageContext(
             last_price=snapshot.price, data_ok=not _stale, bars_held=bars_held,
             rvol=_fc_rvol, rsi=_fc_rsi, regime_state=_fc_regime,
@@ -1799,11 +1823,7 @@ def _manage_position(
             pattern_snapshot=_pat_snap,
             orb_low=position.orb_low,
             orb_high=position.orb_high,
-            live_swing_low=(
-                rt.indicators.get_intraday_swing_low(position.symbol)
-                if hasattr(rt.indicators, "get_intraday_swing_low")
-                else None
-            ),
+            live_swing_low=_live_swing_low,
             # A2: 이미 폴링된 DART 호재 severity(caller 재사용·decider fetch 0). None=무기여·byte-inert.
             positive_catalyst_severity=catalyst_severity,
             # 슬라이스 A: 섹터 상대 RS 강도(caller 재사용·조회 0콜). None=무기여·byte-inert.
@@ -4159,9 +4179,27 @@ def _evaluate_and_submit_entry(
     )
     # S0D-D0(flow/13, 2026-07-03): 전략 stop_source(예: S01=orb_low)가 있으면 구조 스톱 배치.
     # structure 와 support_floor 는 상호배타(사이저 계약) — 구조 경로면 support_floor 미전달.
-    _structure_stop = resolve_stop_source_level(
-        resolve_strategy(_primary_pb) if _primary_pb else None, candidate.key_levels
+    # W2-5(2026-09-05): floor SSOT = ``resolve_structure_stop_floor``. 돌파 셋업은 stop_source 가
+    # 트리거 레벨 그 자체라 구조가 ATR 배수로 소거되던 것을 베이스 저점으로 대체한다. 입력은 **계획
+    # 좌표**(scenario_entry·atr_at_scan)여야 스캐너 표시 stop 과 실행 stop 이 같은 값이 된다(라이브
+    # 체결가를 넘기면 같은 시나리오가 두 값을 갖는다 = W2 감사가 지목한 괴리 형상).
+    _structure_stop, _structure_stop_source = resolve_structure_stop_floor(
+        resolve_strategy(_primary_pb) if _primary_pb else None,
+        candidate.key_levels,
+        entry_anchor=candidate.scenario_entry,
+        daily_atr=candidate.atr_at_scan,
     )
+    if _structure_stop_source != FLOOR_SOURCE_DECLARED:
+        # 대체 구조가 관여한 경우만 남긴다(채택/폴백 사유 전부) — 조용한 폴백 금지(§3-O②).
+        log.debug(
+            "structure_stop_floor_source",
+            extra={
+                "symbol": symbol,
+                "playbook": _primary_pb,
+                "floor": _structure_stop,
+                "source": _structure_stop_source,
+            },
+        )
     # M-2/T-2 (alpha C2 · shadow-live 파리티): 진입 시점 일봉 ATR — 사이저 stop 도출과 EntryDecision 스탬프의
     # 단일 소스(shadow ev.atr = obs.indicators.get_atr 와 SAME producer). 한 번 조회해 둘 다에 재사용(발산 0).
     _daily_atr = rt.indicators.get_atr(symbol)
@@ -6885,12 +6923,24 @@ def order_tick(
             # 원장이라 "전이가 없었던 보류"를 담을 자리가 없다. fail-soft(record 가 예외 삼킴).
             if rt.deny_ledger is not None:
                 feats = dict(integ.as_dict())
-                feats["stage"] = "retest_confirm"
-                rt.deny_ledger.record(
+                feats["stage"] = DENY_STAGE_RETEST_CONFIRM
+                # A2(observe 파리티): ①would_trigger 는 "근사 폴백이었다면 이 틱에 확증됐을까"를 실제로
+                # 판정해 싣는다(구판 = 무조건 True → 되돌림이 오지도 않은 틱까지 격발 후보로 계상)
+                # ②심볼x사유x거래일 1회만 기록한다 — 결손이 이어지는 매 틱 append 하면 5초 틱 기준
+                # 심볼당 하루 최대 ~4.7k 행이 쌓여 사유별 집계가 결손 지속시간을 세게 된다.
+                rt.deny_ledger.record_once_per_day(
                     build_deny_record(
                         symbol=sym, trading_date=trading_date, source="order",
                         action="REJECT", reason=SEM_BAR_INTEGRITY_DEGRADED,
-                        would_trigger=True, features=feats,
+                        would_trigger=entry_ledger.retest_approx_would_confirm(
+                            sym,
+                            mark_fn=_queue_mark,
+                            wait_ctx_fn=_wait_ctx,
+                            tol_pct=retest_tol_pct,
+                            hold_n=retest_hold_n,
+                            wick_body_ratio=retest_wick_body_ratio,
+                        ),
+                        features=feats,
                     )
                 )
             return True

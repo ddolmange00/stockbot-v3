@@ -76,7 +76,7 @@ from trade.shared.contracts.us_core_book import (
     us_core_holdings_value_usd,
     us_leg_cost_usd,
 )
-from trade.shared.paths import us_core_status_path
+from trade.shared.paths import us_core_fills_path, us_core_status_path
 from trade.shared.quant.us_cost_model import DEFAULT_US_COST, UsCostModel
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.logging import get_logger
@@ -125,6 +125,20 @@ SKIP_ENTRY_HOLD = "entry_hold"                      # 진입 게이트(kill 등)
 SKIP_RETRY_BACKOFF = "retry_backoff"                # 결손 재시도 간격 미도달(폴 예산 보호)
 SKIP_APPEND_FAILED = "append_failed"                # 저널 append 실패(행동이 일어나지 않았다)
 SKIP_PARAMS_ENV_INVALID = "core_params_env_invalid"  # env 오설정 — 호출자(러너)가 붙이는 사유
+
+# ── U4: 운영자 주의(alert) 축 ─────────────────────────────────────────────────────────────
+# 저널 손상(``UsCoreFillLog.trustworthy`` False)은 fail-closed 로 옳지만, 그 정지가 **영구**라는 것이
+# 문제였다: 레인이 매 틱 SKIPPED 로 돌아 나오고 사유는 tick 요약 dict 안에만 있어 아무 표면에도
+# 뜨지 않았다(러너 stdout 조각은 체결/심볼 skip/FAILED 만 각인). 사람이 알아채기 전까지 CORE 는
+# 조용히 죽어 있다. 자가 복구는 하지 않는다(잘린 저널을 봇이 고치면 그게 곧 원장 날조다) —
+# **사람이 고치도록 크게 알린다**가 이 축의 계약이다.
+CORE_ALERT_LEDGER_UNTRUSTWORTHY = "CORE_LEDGER_UNTRUSTWORTHY"
+CORE_ALERT_RECOVERY = (
+    "CORE 레인이 정지했다(자가 복구 없음). ①저널 마지막 줄이 절단됐는지 확인: "
+    "`tail -c 400 <journal>` ②마지막 신뢰 fill_id 이후의 손상 줄만 사람이 판단해 제거하거나 "
+    "완결된 JSON 으로 복원 ③보유 스냅샷(us_core_book)은 손대지 않는다(저널에서 재생된다) "
+    "④다음 틱에 레인이 자동 재개된다(최소 재시도 간격 15분)."
+)
 
 # 결손(retryable) 재시도 최소 간격(초). 러너 틱은 10초 주기라 이 하한이 없으면 스크린이 없는 날
 # 보유 N 종목을 하루 종일 매 틱 폴한다(레인 1회의 시세 예산이 세션 전체로 번진다). 리밸런스는 월 1회
@@ -435,6 +449,9 @@ class UsCoreLaneResult:
     cost_basis_usd: float | None = None
     realized_net_usd: float | None = None
     error: str | None = None
+    # U4: 운영자 주의 블록(정상 실행에서는 None). 영수증·tick 요약·러너 stdout 이 **같은 객체**에서
+    # 나오므로 세 표면의 사실이 갈라지지 않는다.
+    alert: dict[str, Any] | None = None
 
     def to_summary(self) -> dict[str, Any]:
         """러너 tick 요약용 압축 dict(빈 값도 키를 유지 — 소비자가 부재/0 을 구분하려고 방어하지 않게)."""
@@ -453,6 +470,7 @@ class UsCoreLaneResult:
             "holdings_value_usd": self.holdings_value_usd,
             "realized_net_usd": self.realized_net_usd,
             "error": self.error,
+            "alert": dict(self.alert) if self.alert else None,
         }
 
 
@@ -551,9 +569,31 @@ def _run_once(
         detail = fill_log.error or (
             f"malformed={fill_log.malformed} mode_mismatch={fill_log.mode_mismatch}"
         )
+        # U4: 이 정지는 영구다(자가 복구 없음) — 그래서 사유를 tick 요약 안에 묻어두지 않고
+        # ①영수증의 alert 블록 ②CRITICAL 로그 ③러너 stdout 조각 세 곳에 올린다. 마지막 신뢰
+        # fill_id 를 함께 실어야 사람이 "어디까지가 온전한가"를 파일을 뒤지지 않고 판단한다.
+        last_trusted = fill_log.fills[-1].fill_id if fill_log.fills else None
+        alert = {
+            "kind": CORE_ALERT_LEDGER_UNTRUSTWORTHY,
+            "reason": SKIP_LEDGER_UNTRUSTWORTHY,
+            "detail": detail[:300],
+            "journal_path": str(us_core_fills_path(ledger_dir, mode=mode)),
+            "last_trusted_fill_id": last_trusted,
+            "trusted_fill_count": len(fill_log.fills),
+            "malformed": fill_log.malformed,
+            "mode_mismatch": fill_log.mode_mismatch,
+            "self_healing": False,
+            "recovery": CORE_ALERT_RECOVERY,
+        }
+        log.critical(
+            "us_core_lane_halted_ledger_untrustworthy date=%s detail=%s "
+            "last_trusted_fill_id=%s trusted_fills=%d — %s",
+            trading_date, alert["detail"], last_trusted, len(fill_log.fills),
+            CORE_ALERT_RECOVERY,
+        )
         result = UsCoreLaneResult(
             status=STATUS_SKIPPED, trading_date=trading_date,
-            reason=SKIP_LEDGER_UNTRUSTWORTHY, error=detail[:300],
+            reason=SKIP_LEDGER_UNTRUSTWORTHY, error=detail[:300], alert=alert,
         )
         _write_status(ledger_dir=ledger_dir, mode=mode, now_iso=now_iso,
                       result=result, status_read=status_read, marks={}, params=params)
@@ -842,6 +882,9 @@ def _write_status(
         "cost_basis_usd": result.cost_basis_usd,
         "realized_net_usd": result.realized_net_usd,
         "unmarked": result.unmarked,
+        # U4: 운영자 주의 블록(정상 = None). 레인이 사람 개입 전까지 재개될 수 없는 상태일 때만
+        # 채워지며, 사유·마지막 신뢰 체결·복구 절차를 한 자리에 담는다(자가 복구는 하지 않는다).
+        "alert": dict(result.alert) if result.alert else None,
         "marks": {
             symbol: {"price_usd": price, "at_utc": now_iso}
             for symbol, price in sorted(marks.items())
@@ -887,6 +930,8 @@ def _elapsed_seconds(earlier_iso: str | None, later_iso: str) -> float | None:
 
 
 __all__ = [
+    "CORE_ALERT_LEDGER_UNTRUSTWORTHY",
+    "CORE_ALERT_RECOVERY",
     "DEFAULT_US_CORE_EQUITY_USD",
     "DEFAULT_US_CORE_MAX_PER_SECTOR",
     "DEFAULT_US_CORE_MIN_DOLLAR_VOLUME_USD",

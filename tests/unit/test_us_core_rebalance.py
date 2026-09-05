@@ -583,3 +583,95 @@ def test_runner_tick_holds_the_core_lane_on_an_env_typo(tmp_path):
     assert "US_CORE_TOP_N" in summary["core"]["error"]
     assert not (tmp_path / "ledger").exists()          # 보류는 원장을 만들지 않는다
     assert summary["entry_gate"]["new_entries_allowed"] is True   # 틱의 나머지는 정상
+
+
+# ══════════ U4: 저널 손상 영구 정지가 어떤 표면에도 안 뜨던 결함 (safety-auditor) ══════════
+# ``trustworthy=False`` → SKIP_LEDGER_UNTRUSTWORTHY 는 fail-closed 로 옳지만, 그 정지는 **사람이
+# 저널을 고치기 전까지 영구**다. 그런데 status=SKIPPED·skipped=[] 라 러너 stdout 조각의 어느
+# 갈래에도 안 걸려 요약 줄에 흔적이 0 이었다 — CORE 레인이 조용히 죽은 채로 남는다.
+# 계약: 영수증에 alert 블록(사유·마지막 신뢰 fill_id·복구 절차) + CRITICAL 로그 + 러너 조각 승격.
+# 자가 복구는 하지 않는다(잘린 저널을 봇이 고치면 그게 원장 날조다).
+
+
+def _crash_tail_journal(tmp_path) -> Path:
+    """append 중 프로세스 사망 재현: 온전한 체결 1건 뒤 개행 없이 잘린 마지막 줄."""
+    _write_screen(tmp_path / "observe", [_screen_input(i) for i in range(10)])
+    path = tmp_path / "ledger" / _MODE / "us_core_fills.jsonl"
+    path.parent.mkdir(parents=True)
+    good = {
+        "schema": "us_core_fill.v1",
+        "symbol": "S000", "side": "BUY", "qty": 10, "price_usd": 100.0,
+        "cost_usd": 0.0, "asof_utc": "2026-08-03T13:31:00+00:00",
+        "trade_date": "2026-08-03", "reason": "rebalance_buy", "mode": _MODE,
+        "screen_asof": "2026-07-31", "screen_rank": 1, "fill_id": "2026-08-03-S000-0",
+    }
+    path.write_text(json.dumps(good) + "\n" + '{"symbol": "S001", "side": "B',
+                    encoding="utf-8")
+    return path
+
+
+def test_untrustworthy_journal_raises_an_operator_alert_in_the_receipt(tmp_path):
+    """정지가 영수증의 alert 블록으로 뜬다 — 사유·마지막 신뢰 체결·복구 절차가 한 자리에."""
+    journal = _crash_tail_journal(tmp_path)
+    result = _run(tmp_path, prices={"S000": 100.0})
+
+    assert result.status == STATUS_SKIPPED and result.reason == SKIP_LEDGER_UNTRUSTWORTHY
+    alert = result.alert
+    assert alert is not None, "영구 정지인데 어떤 알림 축도 없다(조용한 죽음)"
+    assert alert["kind"] == lane.CORE_ALERT_LEDGER_UNTRUSTWORTHY
+    assert alert["reason"] == SKIP_LEDGER_UNTRUSTWORTHY
+    assert alert["last_trusted_fill_id"] == "2026-08-03-S000-0"
+    assert alert["trusted_fill_count"] == 1
+    assert alert["malformed"] == 1
+    assert alert["self_healing"] is False
+    assert alert["recovery"] == lane.CORE_ALERT_RECOVERY
+    assert alert["journal_path"] == str(journal)
+
+    receipt = json.loads(
+        (tmp_path / "ledger" / _MODE / "us_core_status.json").read_text(encoding="utf-8")
+    )
+    assert receipt["alert"] == alert, "영수증과 레인 결과의 사실이 갈라졌다"
+
+
+def test_untrustworthy_journal_alert_reaches_the_runner_summary(tmp_path):
+    """러너 tick 요약(=stdout 조각의 소스)에도 같은 alert 가 실린다."""
+    _crash_tail_journal(tmp_path)
+    summary = _run(tmp_path, prices={"S000": 100.0}).to_summary()
+    assert summary["alert"]["kind"] == lane.CORE_ALERT_LEDGER_UNTRUSTWORTHY
+    # 구판이 이 정지를 놓친 이유를 그대로 못박는다: 아래 두 갈래로는 절대 안 걸린다.
+    assert summary["skipped"] == [] and summary["status"] != "FAILED"
+
+
+def test_untrustworthy_journal_logs_critical(tmp_path, caplog):
+    """로그 축에도 CRITICAL 로 뜬다(표면이 하나 죽어도 다른 하나가 남는다)."""
+    import logging
+
+    _crash_tail_journal(tmp_path)
+    with caplog.at_level(logging.CRITICAL, logger="us_trade.manage.us_core_rebalance"):
+        _run(tmp_path, prices={"S000": 100.0})
+    assert any(
+        "us_core_lane_halted_ledger_untrustworthy" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_a_healthy_lane_carries_no_alert(tmp_path):
+    """대조군: 정상 실행은 alert=None(빈 알림을 만들지 않는다 — 경보 피로 금지)."""
+    _write_screen(tmp_path / "observe", [_screen_input(i) for i in range(10)])
+    result = _run(tmp_path, prices={f"S00{i}": 100.0 for i in range(3)})
+    assert result.alert is None
+    assert result.to_summary()["alert"] is None
+    receipt = json.loads(
+        (tmp_path / "ledger" / _MODE / "us_core_status.json").read_text(encoding="utf-8")
+    )
+    assert receipt["alert"] is None
+
+
+def test_the_lane_does_not_self_heal_the_broken_journal(tmp_path):
+    """잘린 저널을 봇이 고치지 않는다(원장 날조 금지) — 파일 바이트 불변 + 정지 유지."""
+    journal = _crash_tail_journal(tmp_path)
+    before = journal.read_bytes()
+    _run(tmp_path, prices={"S000": 100.0})
+    assert journal.read_bytes() == before
+    again = _run(tmp_path, prices={"S000": 100.0}, now="2026-09-01T15:31:00+00:00")
+    assert again.reason == SKIP_LEDGER_UNTRUSTWORTHY

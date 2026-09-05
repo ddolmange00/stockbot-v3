@@ -52,6 +52,7 @@ from trade.infra.runtime.observe_loop import (
     make_band_transition_sink,
 )
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
+from trade.learn.deny_ledger import deny_stage, filter_deny_stage
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.market_session import KST
 from trade.shared.utils.logging import configure_logging, get_logger
@@ -298,12 +299,20 @@ def summarize(out_dir: Path, *, days, ticks, transitions, intake) -> dict:
         json.dumps(trades, ensure_ascii=False, indent=1), encoding="utf-8")
 
     # 진입 거부(사이징·게이트)도 원장이다 — "진입이 왜 안 됐나"가 성과만큼 정보다(§3-O⑤)
-    deny_counts: dict[str, int] = defaultdict(int)
+    # A3: 이 원장에는 stage 가 다른 갈래(entry_gate 진입 게이트 거절 / retest_confirm 확증 보류 /
+    # rescue_stop 스톱 재산출 스킵)가 섞여 들어온다. 사유별 집계는 **진입 게이트 축만** 세고
+    # (filter_deny_stage 기본), 나머지 갈래는 숨기지 않고 stage 별 총계로 따로 낸다.
+    deny_rows: list[dict] = []
     for f in out_dir.glob("entry_deny-*.jsonl"):
         for line in f.read_text(encoding="utf-8").splitlines():
             if line.strip():
-                d = json.loads(line)
-                deny_counts[d.get("reason") or "?"] += 1
+                deny_rows.append(json.loads(line))
+    deny_counts: dict[str, int] = defaultdict(int)
+    for d in filter_deny_stage(deny_rows):
+        deny_counts[d.get("reason") or "?"] += 1
+    deny_stage_counts: dict[str, int] = defaultdict(int)
+    for d in deny_rows:
+        deny_stage_counts[deny_stage(d)] += 1
 
     by_pb: dict[str, list] = defaultdict(list)
     for t in trades:
@@ -333,7 +342,9 @@ def summarize(out_dir: Path, *, days, ticks, transitions, intake) -> dict:
         "transition_counts": dict(state_counts),
         "trades_closed": len(trades),
         "entries_opened": len(entries),
+        # entry_gate stage 만(진입 게이트가 실제로 거절한 건). 다른 갈래는 아래 by_stage 로.
         "entry_deny_by_reason": dict(deny_counts),
+        "entry_deny_by_stage": dict(deny_stage_counts),
         "overall": _agg(trades),
         "by_strategy": {pb: _agg(rows) for pb, rows in sorted(by_pb.items())},
         "limitations": [
