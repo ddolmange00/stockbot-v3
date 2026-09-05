@@ -2139,6 +2139,12 @@ safety-auditor+quant-reviewer(opus) + codex 모델독립 REFUTE → lead 실코�
   — `runner.py` 타 세션 편집 중이라 보류. 같은 클래스 잔여 = `run_eod_cohort`(cohort_report 0 → `/api/cohort` 영구 offline)·
   `run_eod_review`·`run_daily_digest`·`run_eod_improvement`(⚠️ `interrupt_main`+SIGALRM 이라 in-process 금지 — subprocess 슬롯)
   워커 슬롯 부재. `/api/tag_edge` 데스크 카드 미배선(후속).
+  **S12-c 완료(46e2ccee) + registry 등록(6d913c29)**: 단측 streak(동반 게이트 1.3%→FOREIGN_ONLY 10.3%·INST_ONLY 10.9%, 배타 3분할)·
+  연속 강도 percentile p80/p20(참조 = **직전 세션** 코호트 — 같은 날 코호트는 캐시가 점진 충전이라 처리 순서가 태그를 바꾸는 비결정론,
+  분위수 하루 사이 안정 실측)·공매도 체결 비중(잔고 seam 분리, 수급 provider 동반 능력으로 배선 — 번들 슬롯 신설은 `scan_orchestrator`
+  타 세션 편집 중이라 보류) · 9/4 태그 보유 1.9%→54.5% · 랭킹 지문 byte-identical(대조군 비공허) · 공매도 축은 첫 세션 캐시 부재라
+  둘째 세션부터 발화 · 콜 = 공매도 1콜×상위 N(일 캐시). registry = FLOW 8→14·FUNDAMENTAL 7→13·PER_STOCK 89→101(가중 0·방향 무등록),
+  데스크 렌즈는 측정 전 방향 주장이라 보류. 잔여 = 임계 80/20 UNMEASURED_PRIOR(실측 23.1/22.4%)·`KIS_CALLS_PER_SEC` 첫 실가동 실측.
 - [x] **S9 소비자 배선 완결(§3-O — 생산자만 있던 4축을 매매·화면·측정까지)** — 착수 2026-09-03 22:40 KST(1차 코더 4팀 API 500
   으로 전멸 → 2026-09-05 새벽 동일 계약으로 재투입), opus 코더 4팀 병렬·쓰기 범위 서로소. **완료 커밋** = (a) 639e901b+8684ca1f
   (b) 9dfbdd18 (c) b6f20b60 (d) 9ac4c543 — 각 슬라이스 영향 pytest exit 0·ruff 클린·lead 재검증. 실측(a): 20260903 앵커
