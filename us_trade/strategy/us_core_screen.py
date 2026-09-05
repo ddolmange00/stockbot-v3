@@ -37,11 +37,18 @@
 전량 결측) 스냅샷은 ``realized_axis_exposure``(등재 행들의 실제 기여 가중)와 ``family_row_counts``
 를 **함께** 싣는다 — 설계값만 실으면 모멘텀 0% 인 단면을 화면이 22% 로 읽는다(감사 A4).
 
-## 🔴 경계 — 이 점수는 어디에도 주입되지 않는다 (§G)
+## 🔴 경계 — 단타/스윙 진입 경로에는 주입되지 않는다 (§G)
 
-**관측·발굴 전용.** ``us_scout``/``us_scan`` 의 랭킹·family_pctiles·candidate 파일 어디에도 이
-점수를 넣지 않는다(forward edge 측정 전 주입 금지 — KR §SC-2 경계와 동일). 스냅샷의 ``notes`` 에
-그 권한 경계를 각인하고, 기계 강제는 ``tests/unit/test_us_core_screen.py`` 의 주입-금지 잠금이다.
+``us_scout``/``us_scan`` 의 랭킹·family_pctiles·candidate 파일 어디에도 이 점수를 넣지 않는다
+(forward edge 측정 전 주입 금지 — KR §SC-2 경계와 동일). 기계 강제 =
+``tests/unit/test_us_core_screen.py`` 의 주입-금지 잠금(스캔 4모듈의 import 그래프).
+
+**소비자 1곳 신설(W7 · owner 승인 2026-09-05 "장부 신설 승인")**: 미장 CORE 슬리브의 월 1회
+리밸런스(``us_trade/manage/us_core_rebalance.py``)가 이 스냅샷의 상위 N 을 등가중으로 담는다.
+그것은 위 금지의 예외가 아니라 **다른 축**이다 — CORE 는 스캔·시나리오·1R 사다리를 거치지 않는
+별도 장부(``us_core_book.json``·스탑 없음)이고, 이 모듈은 여전히 그 레인에 아무것도 주입하지
+않는다(레인이 스냅샷을 **읽어 간다**). 이 모듈은 계속 순수·무네트워크·무쓰기이며 CORE 레인을
+import 하지 않는다(방향 = manage → strategy 단방향).
 
 ## 상수의 출처 (미측정 출발점 명시)
 
@@ -106,7 +113,12 @@ from us_trade.observe.us_scout import percentile_ranks
 MISSING_DESIGN_AXES: tuple[str, ...] = ("investment_asset_growth_0.10",)
 
 SNAPSHOT_NOTES: tuple[str, ...] = (
-    "관측·발굴 전용 — us_scout/us_scan 랭킹·candidate 주입 0(forward 측정 전).",
+    "us_scout/us_scan 랭킹·family_pctiles·candidate 주입 0(forward 측정 전 — 단타/스윙 진입 경로는 "
+    "이 점수를 모른다).",
+    "소비자 1곳(W7·2026-09-05~) = 미장 CORE 슬리브 월 1회 리밸런스(us_trade/manage/"
+    "us_core_rebalance.py → us_core_book.json · shadow 반사실 체결 · 실주문 0). 그 레인은 이 "
+    "스냅샷의 상위 N 을 등가중으로 담고, 등재 거래일이 체결일보다 **앞선** 스냅샷만 쓴다"
+    "(look-ahead 차단 = us_core_book.UsCoreFill.screen_asof 계약).",
     "재무 = SEC companyfacts 정본 TTM(직전 FY + 당기 누적 - 전년 동기 누적). 분기 ×4 외삽 없음.",
     "퀄리티 = GP/A·OCF/A 정본(분모 = 총자산 → 가격과 무관). KR 1층의 ROE·OP/P 프록시와 다르다.",
     "모멘텀 = 12-1 skip-month(t-252~t-21) — us_scout 와 같은 창. 미장은 가격 제한폭이 없으므로 "

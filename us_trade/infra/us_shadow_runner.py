@@ -111,6 +111,16 @@ from us_trade.infra.us_shadow_approval import (
     UsShadowComparisonGate,
     load_us_analysis_identity,
 )
+from us_trade.manage.us_core_rebalance import (
+    SKIP_OFF_SESSION as CORE_SKIP_OFF_SESSION,
+)
+from us_trade.manage.us_core_rebalance import (
+    SKIP_PARAMS_ENV_INVALID as CORE_SKIP_PARAMS_ENV_INVALID,
+)
+from us_trade.manage.us_core_rebalance import (
+    STATUS_SKIPPED as CORE_STATUS_SKIPPED,
+)
+from us_trade.manage.us_core_rebalance import UsCoreParams, run_us_core_lane
 from us_trade.manage.us_entry_deny import UsEntryDenyLedger, UsEntryDenyRecord
 from us_trade.manage.us_shadow_book import (
     ExternalContextStampFn,
@@ -122,12 +132,15 @@ from us_trade.observe.providers.kis_us_quote_feed import build_us_quote_client, 
 from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.us_market_brief import EVENT_GATE_UNREADABLE, read_us_event_soon
 from us_trade.observe.us_market_clock import us_phase
-from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
+from us_trade.paths import US_DATA_LEDGER_DIR, US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
 from us_trade.strategy.us_catalog import match_seed
 
 logger = logging.getLogger(__name__)
 
 US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"
+# CORE 레인 원장 파티션. ``us_counterfactual_dir`` 이 만드는 디렉토리 이름과 **같은 값**이어야
+# 단타/스윙 원장과 CORE 원장이 같은 파티션 아래 나란히 놓인다(백업·격리 경계 일치).
+US_CORE_LEDGER_MODE = "counterfactual"
 US_WATCHLIST_STALE_DAYS = 5
 US_WATCHLIST_RETENTION_DAYS = 30
 # G9: US kill 상태 파일명 — us_order_runner.US_KILL_SWITCH_FILENAME 과 **같은 파일**(같은 US state
@@ -624,7 +637,10 @@ def run_tick(
                      "approval_gaps": {}, "approval_gaps_detail": {},
                      "scenario_gaps": {}, "scenario_gaps_detail": {},
                      "comparison": {},
-                     "watchlist": {"promoted": 0, "removed": 0, "failed": 0}}
+                     "watchlist": {"promoted": 0, "removed": 0, "failed": 0},
+                     # W7 CORE 슬리브 레인 1회 결과(항상 존재하는 키 — 부재와 "돌았는데 할 일 0"을
+                     # 소비자가 구분하려고 방어하지 않게 한다). 실주문 0·별도 원장.
+                     "core": {}}
 
     # ── 신규 진입 게이트(G9 kill = 보류 · G10 이벤트 임박 = 사이징 다이얼) ─────────────
     # 모든 채널은 **보수화 방향 전용**이다: 보유 관리·청산(stop/target/time-stop/stale 강제청산)과
@@ -1043,7 +1059,85 @@ def run_tick(
         except Exception as exc:
             summary["comparison"][runtime.arm.value]["failed"] += 1
             logger.warning("us_shadow comparison persist failed arm=%s: %s", runtime.arm, exc)
+
+    # ── W7: CORE 슬리브 레인(장기 모아가기 · 월 1회 리밸런스 · 반사실 체결 · 실주문 0) ────────
+    # 단타/스윙 book 과 **완전히 분리된 원장**이라 위 블록의 어떤 상태도 공유하지 않는다. 여기 붙는
+    # 이유는 이 틱이 이미 (세션 판정 · 진입 게이트 · 시세 클라이언트)를 쥐고 있어서다 — 그 셋을
+    # 레인이 다시 만들면 세션·게이트·폴 예산이 이원화된다.
+    #   · ``entry_holds`` 는 **매수만** 막는다(청산은 계속 — EXIT-always 와 같은 방향).
+    #   · 레인은 never-raise 계약이라 어떤 실패도 이 틱의 나머지를 죽이지 않는다.
+    #   · quote_fn 은 이 틱의 클라이언트를 그대로 쓴다(레인 자체가 하루 1회 + 결손 재시도 backoff
+    #     로 제한되므로 폴 예산은 한 세션에 (보유+목표) 1회 수준이다).
+    summary["core"] = _run_core_lane(
+        settings,
+        client=client,
+        observe_root=observe_root,
+        trading_date=trading_date,
+        now_iso=now_iso,
+        session_open=session_open,
+        entry_holds=entry_holds,
+    )
     return summary
+
+
+def _run_core_lane(
+    settings: Settings,
+    *,
+    client,
+    observe_root: Path,
+    trading_date: str,
+    now_iso: str,
+    session_open: bool,
+    entry_holds: Sequence[str],
+) -> dict:
+    """CORE 레인 1회 → tick 요약 dict. **never raises**(레인 실패가 shadow 틱을 죽이지 않는다).
+
+    env 오설정(``US_CORE_*`` 비수치)은 계획 게이트와 **같은 fail-safe 방향**이다: 예외를 올려 틱을
+    죽이지 않고 CORE 레인만 보류하며 사유를 요약에 남긴다(조용한 prior 폴백 금지 — 오타가 "설정한
+    줄 알았는데 기본값" 레인을 만든다).
+    """
+    try:
+        params = UsCoreParams.from_settings(settings)
+    except ValueError as exc:
+        logger.error("us_core: env 오설정 — CORE 레인 보류: %s", exc)
+        return {
+            "status": CORE_STATUS_SKIPPED,
+            "reason": CORE_SKIP_PARAMS_ENV_INVALID,
+            "error": str(exc)[:300],
+        }
+    ledger_root = Path(
+        settings.get("US_DATA_LEDGER_DIR", US_DATA_LEDGER_DIR) or US_DATA_LEDGER_DIR
+    )
+    result = run_us_core_lane(
+        ledger_dir=ledger_root,
+        observe_dir=observe_root,
+        mode=US_CORE_LEDGER_MODE,
+        trading_date=trading_date,
+        now_iso=now_iso,
+        quote_fn=lambda symbol: _core_quote(client, symbol),
+        params=params,
+        session_open=session_open,
+        entry_holds=tuple(entry_holds),
+    )
+    if result.fills:
+        logger.info(
+            "us_core_rebalance date=%s screen=%s fills=%s targets=%s",
+            trading_date, result.screen_trading_date, list(result.fills), list(result.targets),
+        )
+    elif result.reason not in (None, CORE_SKIP_OFF_SESSION):
+        logger.info("us_core_lane date=%s status=%s reason=%s",
+                    trading_date, result.status, result.reason)
+    return result.to_summary()
+
+
+def _core_quote(client, symbol: str) -> float | None:
+    """CORE 레인용 심볼 → 정규장 관측가. 시세 실패는 None(가격을 지어내지 않는다)."""
+    try:
+        quote = fetch_us_quote(client, symbol)
+    except Exception as exc:      # 시세 실패가 레인 전체를 죽이지 않는다(그 종목만 skip)
+        logger.warning("us_core quote failed symbol=%s: %s", symbol, exc)
+        return None
+    return None if quote is None else quote.last
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1157,6 +1251,14 @@ def run_loop(
         _approval_gaps = _gap_headline(
             summary["approval_gaps"], summary["approval_gaps_detail"],
         )
+        # CORE 레인은 정규장 밖·이미 돈 날에는 아무것도 하지 않으므로(잡음) **사건이 있을 때만**
+        # 한 조각 붙인다: 체결이 났거나, 결손으로 못 한 것이 있거나, 예상 못 한 실패일 때.
+        _core = summary.get("core") or {}
+        _core_note = ""
+        if _core.get("fills"):
+            _core_note = f"core={_core['fills']} "
+        elif _core.get("skipped") or _core.get("status") == "FAILED":
+            _core_note = f"core={_core.get('status')}:{_core.get('reason')} "
         print(
             f"[us-shadow] {summary['trading_date']} phase={summary['phase']} "
             f"{'entry_hold=' + ','.join(holds) + ' ' if holds else ''}"
@@ -1173,6 +1275,7 @@ def run_loop(
             f"{'failed=' + str(summary['failed_symbols']) + ' ' if summary['failed'] else ''}"
             f"{'scenario_gaps=' + _scenario_gaps + ' ' if _scenario_gaps else ''}"
             f"{'approval_gaps=' + _approval_gaps + ' ' if _approval_gaps else ''}"
+            f"{_core_note}"
             f"net_total=${book.realized_net_usd_total:,.2f}"
         )
         if once:

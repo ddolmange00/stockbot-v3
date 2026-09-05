@@ -15,6 +15,7 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.trade_journal import ExitReason, TradeEventType
 from trade.shared.quant.us_cost_model import UsCostModel, realized_net_usd
 from trade.shared.us_calendar import UsTradingCalendar
+from trade.shared.utils.us_tick import us_tick_size
 
 from us_trade.entry.us_scenario import (
     PROV_SECTOR_UNKNOWN_CAP_NOT_APPLIED,
@@ -26,8 +27,10 @@ from us_trade.entry.us_scenario import (
     UsShadowSizing,
     build_us_scenario,
     build_us_scenarios,
+    fill_breaches_stop_atr_floor,
     plan_cost_r,
     realized_cost_r,
+    realized_stop_atr,
 )
 from us_trade.manage import us_shadow_book as usb
 from us_trade.manage.us_shadow_book import UsPendingLeg, UsShadowBook, market_from_excd
@@ -3181,6 +3184,293 @@ class TestAtrFloorTickResidual:
         assert checked >= 20, f"ATR 하한이 바인딩한 표본이 너무 적다: {checked}"
 
 
+# -- W2-2: ATR 스톱 하한을 **체결 시점**에 재적용 (계획 통과 != 체결 통과, ATR 축) --
+
+
+class TestPlanFreezesTheAtrFloorItCommittedTo:
+    """계획이 커밋한 하한 배수를 계획 자신이 들고 다녀야 체결 계층이 같은 하한을 쓴다.
+
+    ``gates.min_stop_atr`` 을 체결 시점에 다시 읽으면 두 사고가 난다: ①등록과 체결 사이에 env 가
+    바뀌면 계획·체결 게이트가 이원화된다 ②시드 예외(S01 갭 = stop 이 thesis 무효화라 ATR 축을 아예
+    쓰지 않음, F5)가 체결 계층에서 조용히 되살아난다. 그래서 **적용 여부까지 포함한 실효 배수**를
+    계획 확정 tick 에 동결한다.
+    """
+
+    def _build(self, gates, types=("SWING_TREND",), **item_kw):
+        seed = match_seed(list(types), shadow_eligible_only=False)
+        assert seed is not None
+        return build_us_scenario(
+            _item(types=types, **item_kw), seed=seed, sizing=_sizing(),
+            trading_date=_DATE, now_iso=_NOW_ISO, gates=gates,
+        )
+
+    def test_an_applied_floor_is_frozen_on_the_plan(self):
+        sc = self._build(UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5), atr=6.0)
+        assert isinstance(sc, UsScenario)
+        assert sc.stop_atr_floor == pytest.approx(0.5)
+        assert PROV_STOP_WIDENED_TO_ATR_FLOOR in sc.provenance
+
+    @pytest.mark.parametrize(
+        ("label", "gates", "kw"),
+        [
+            # ATR 결손(구 후보·생산 실패) — 하한을 평가할 축 자체가 없다.
+            ("atr_absent", UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5), {"atr": None}),
+            # env 로 하한 해제.
+            ("gate_off", UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.0), {"atr": 6.0}),
+        ],
+    )
+    def test_a_floor_that_never_applied_is_frozen_as_zero(self, label, gates, kw):
+        sc = self._build(gates, **kw)
+        assert isinstance(sc, UsScenario), label
+        assert sc.stop_atr_floor == 0.0, label
+
+    def test_the_thesis_invalidation_seed_freezes_zero_even_with_the_gate_on(self):
+        """S01 갭 시드 — 스톱이 "전제 사망" 좌표라 계획도 체결도 ATR 로 넓히지 않는다(F5)."""
+        seed = match_seed(["GAP_FOLLOW"], shadow_eligible_only=False)
+        assert seed is not None and seed.stop_is_thesis_invalidation
+        sc = self._build(
+            UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5),
+            types=("GAP_FOLLOW",), capture=110.0, atr=20.0,
+        )
+        assert isinstance(sc, UsScenario)
+        assert sc.stop_atr_floor == 0.0
+        assert PROV_STOP_WIDENED_TO_ATR_FLOOR not in sc.provenance
+
+    def test_the_frozen_floor_is_what_the_fill_gate_actually_reapplies(self):
+        """동결값이 체결 판정에 실제로 걸린다 — 필드가 장식이 아니라는 증명."""
+        sc = self._build(UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5), atr=6.0)
+        assert isinstance(sc, UsScenario)
+        stop = sc.plan.plan_stop
+        just_above_stop = stop + 0.01
+        assert fill_breaches_stop_atr_floor(
+            entry_price=just_above_stop, stop=stop,
+            atr=sc.atr_at_entry, stop_atr_floor=sc.stop_atr_floor,
+        )
+        # 같은 좌표라도 하한 0 인 계획(면제)에서는 같은 체결이 통과한다.
+        assert not fill_breaches_stop_atr_floor(
+            entry_price=just_above_stop, stop=stop,
+            atr=sc.atr_at_entry, stop_atr_floor=0.0,
+        )
+
+
+class TestFillTimeStopAtrFloor:
+    """계획 게이트는 **계획가** 기준이라 갭다운 marketable 체결을 판정하지 못한다.
+
+    체결 시점 게이트는 지금까지 ``realized_cost_r`` 하나뿐인데 그것은 *비용* 바닥이라 결국
+    "거리 >= 왕복%/cap x 가격" 이라는 **가격 %** 조건이다(기본값 0.5523/0.35 = 1.578%). ATR
+    하한은 *변동성* 바닥이라 축이 다르고 ``ATR/가격 > 3.16%`` 인 종목에서는 ATR 쪽이 더 엄격하다
+    — 그 구간에서 비용 게이트는 비어 있다. 실측(2026-09-02~03 US_PREMARKET 실계획 18건):
+    8건(MMED·EIX·FRVO·CRK·DELL·GTLB·JLHL·GPRO — ATR/가격 4.2~25%)이 이 창이 열려 있었다.
+    """
+
+    def test_a_cost_passing_gap_fill_can_still_break_the_atr_floor(self):
+        """실좌표 재현(2026-09-03 GPRO 계획): stop 0.9969 · ATR 0.14887.
+
+        스톱 위 0.0544 체결은 왕복비용 대비로는 멀쩡하지만(cost/R 0.110 << 0.35) 스톱까지
+        0.366 ATR 뿐이라 통상 일중 노이즈 안이다 — 비용 게이트 단독으로는 못 잡는 자리.
+        """
+        stop, atr = 0.9969, 0.14887
+        fill = stop + 0.5 * atr - 0.02        # 하한 아래(격자 잔차 1틱보다 확실히 아래)
+        assert realized_cost_r(fill_price=fill, stop=stop) < 0.35   # 비용 게이트는 통과
+        assert fill_breaches_stop_atr_floor(
+            entry_price=fill, stop=stop, atr=atr, stop_atr_floor=0.5,
+        )
+        ratio = realized_stop_atr(entry_price=fill, stop=stop, atr=atr)
+        assert ratio is not None and ratio == pytest.approx(0.3657, abs=1e-4)
+
+    def test_a_fill_at_the_plan_limit_price_is_never_rejected(self):
+        """비공허 + 격자 잔차 계약: 계획 자신의 지정가 체결은 통과해야 한다.
+
+        계획은 하한을 raw 좌표에 걸고 leg 가격·스톱을 각각 독립 내림하므로, 정직한 resting
+        touch 체결도 거리가 최대 1틱 짧게 측정된다(quant 감사 U-4). 잔차를 빼지 않으면 이
+        게이트는 자기 계획을 거부한다 — 실좌표(2026-09-02 PAA)로 잠근다.
+        """
+        seed = match_seed(["SWING_TREND"], shadow_eligible_only=False)
+        assert seed is not None
+        sc = build_us_scenario(
+            _item(symbol="PAA", capture=25.860000610351562,
+                  hi=25.889999389648438, lo=25.68000030517578,
+                  atr=0.48584862174206467),
+            seed=seed, sizing=_sizing(), trading_date=_DATE, now_iso=_NOW_ISO,
+            gates=UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5, max_per_sector=0),
+        )
+        assert isinstance(sc, UsScenario)
+        leg1 = sc.plan.legs[0].trigger_price
+        assert (leg1, sc.plan.plan_stop) == (pytest.approx(25.80), pytest.approx(25.56))
+        observed = realized_stop_atr(
+            entry_price=leg1, stop=sc.plan.plan_stop, atr=sc.atr_at_entry,
+        )
+        # 잔차가 실재한다는 증명(0.4940 < 0.5) — 여기서 거부하면 계획 자신을 거부하는 것이다.
+        assert observed == pytest.approx(0.4940, abs=1e-4)
+        assert observed < sc.stop_atr_floor
+        assert not fill_breaches_stop_atr_floor(
+            entry_price=leg1, stop=sc.plan.plan_stop,
+            atr=sc.atr_at_entry, stop_atr_floor=sc.stop_atr_floor,
+        )
+        # 허용폭이 정확히 1틱이라는 잠금(뮤테이션: 0 이면 위 assert 가 뒤집힌다).
+        distance = leg1 - sc.plan.plan_stop
+        floor_abs = sc.stop_atr_floor * sc.atr_at_entry
+        assert distance < floor_abs
+        assert distance >= floor_abs - us_tick_size(leg1)
+
+    @pytest.mark.parametrize(
+        ("label", "kw"),
+        [
+            ("floor_zero", {"stop_atr_floor": 0.0}),
+            ("floor_negative", {"stop_atr_floor": -1.0}),
+            ("floor_nan", {"stop_atr_floor": math.nan}),
+            ("atr_missing", {"atr": None}),
+            ("atr_zero", {"atr": 0.0}),
+            ("atr_nan", {"atr": math.nan}),
+            ("entry_price_corrupt", {"entry_price": 0.0}),
+        ],
+    )
+    def test_unjudgeable_inputs_are_not_applied_instead_of_fabricated(self, label, kw):
+        """판정 축이 없으면 **미적용**이다 — 0 을 하한으로 날조하거나 전량 거부하지 않는다."""
+        base = {"entry_price": 10.0, "stop": 9.99, "atr": 1.0, "stop_atr_floor": 0.5}
+        assert not fill_breaches_stop_atr_floor(**{**base, **kw}), label
+
+    def test_a_fill_at_or_below_the_stop_has_zero_room_left(self):
+        """스톱 이하 체결 = 남은 여유 0(``realized_cost_r`` 의 inf 와 같은 사실의 반대 표현)."""
+        assert realized_stop_atr(entry_price=9.0, stop=10.0, atr=1.0) == 0.0
+        assert realized_stop_atr(entry_price=10.0, stop=10.0, atr=1.0) == 0.0
+        assert realized_cost_r(fill_price=10.0, stop=10.0) == math.inf
+        assert fill_breaches_stop_atr_floor(
+            entry_price=10.0, stop=10.0, atr=1.0, stop_atr_floor=0.5,
+        )
+
+    def test_realized_stop_atr_reports_none_when_the_axis_is_missing(self):
+        """판정 불가는 ``None`` — 0.0(스톱 이하 체결)과 구분된다."""
+        assert realized_stop_atr(entry_price=10.0, stop=9.0, atr=None) is None
+        assert realized_stop_atr(entry_price=10.0, stop=9.0, atr=0.0) is None
+        assert realized_stop_atr(entry_price=10.0, stop=9.0, atr=math.nan) is None
+        assert realized_stop_atr(entry_price=10.0, stop=9.0, atr=1.0) == pytest.approx(1.0)
+
+    def test_the_floor_is_not_applied_when_one_tick_already_swallows_it(self):
+        """하한(절대거리)이 한 틱보다 좁으면 격자가 이미 상한 — 판정이 무의미하다."""
+        assert us_tick_size(0.5) > 0.5 * 0.0001
+        assert not fill_breaches_stop_atr_floor(
+            entry_price=0.5, stop=0.49999, atr=0.0001, stop_atr_floor=0.5,
+        )
+
+    def test_the_two_fill_gates_cover_different_axes(self):
+        """축 분리의 증명 — 서로가 서로를 대체하지 못한다(둘 다 필요한 이유).
+
+        · 저변동(ATR/가격 0.5%): 비용 게이트가 잡고 ATR 하한은 통과시킨다.
+        · 고변동(ATR/가격 10%) : ATR 하한이 잡고 비용 게이트는 통과시킨다.
+        """
+        assert realized_cost_r(fill_price=100.0, stop=99.6) > 0.35
+        assert not fill_breaches_stop_atr_floor(
+            entry_price=100.0, stop=99.6, atr=0.5, stop_atr_floor=0.5,
+        )
+        assert realized_cost_r(fill_price=50.0, stop=49.0) < 0.35
+        assert fill_breaches_stop_atr_floor(
+            entry_price=50.0, stop=49.0, atr=5.0, stop_atr_floor=0.5,
+        )
+
+    def test_real_2026_09_02_pba_marketable_fill_reproduces_the_breach(self):
+        """실좌표(PBA 2026-09-02): 계획 leg1 48.80 은 0.717 ATR 로 하한 위였는데,
+        gap_through marketable 체결 48.59 는 0.482 ATR 로 무너졌다(원장 ``4903327c3716`` 계열
+        ``a6ff0d8cfb76``: trigger 48.80 · 체결 48.59 · gap_through true).
+
+        그날 -8.95R 의 실제 손실 경로는 장외 스톱아웃이고 그것은 DK-18 S1 이 이미 수리했다. 이
+        테스트가 잠그는 것은 별개의 사실 하나 — **체결가가 계획의 ATR 여유를 깎는다**.
+        """
+        stop, atr = 48.16, 0.8928618225535824
+        assert realized_stop_atr(entry_price=48.80, stop=stop, atr=atr) == pytest.approx(
+            0.7168, abs=1e-4,
+        )
+        assert realized_stop_atr(entry_price=48.59, stop=stop, atr=atr) == pytest.approx(
+            0.4816, abs=1e-4,
+        )
+        assert not fill_breaches_stop_atr_floor(
+            entry_price=48.80, stop=stop, atr=atr, stop_atr_floor=0.5,
+        )
+        assert fill_breaches_stop_atr_floor(
+            entry_price=48.59, stop=stop, atr=atr, stop_atr_floor=0.5,
+        )
+        # 비용 게이트는 이 체결을 이미 잡는다(축 중복 확인 — 저ATR/가격 종목이라 둘 다 걸린다).
+        assert realized_cost_r(fill_price=48.59, stop=stop) > 0.35
+
+
+class TestPaaPbaPlansUnderTheCurrentGates:
+    """2026-09-02 실후보 좌표 재현 — 게이트 전/후(그날의 계획은 게이트 도입 **이전** 코드 산물).
+
+    ``us_scenario`` 의 ATR 하한·cost/R 상한은 2026-09-03 12:10 KST(daf56403)에 들어왔고 PAA/PBA
+    체결은 2026-09-02 17:48/19:29 UTC 다 — 즉 그 원장은 "하한이 무력했다"의 증거가 아니라
+    "하한이 없었다"의 증거다. 이 테스트는 같은 후보 좌표가 **현재 게이트에서는 계획 자체가 만들어
+    지지 않는다**를 잠근다(회귀 시 -8.95R 형상이 다시 등록 가능해진다).
+    """
+
+    _REAL: ClassVar[dict] = {
+        # symbol: (capture, prior_high, prior_low, atr_at_scan) — US_PREMARKET_2026-09-02.json
+        "PAA": (25.860000610351562, 25.889999389648438, 25.68000030517578,
+                0.48584862174206467),
+        "PBA": (49.029998779296875, 49.349998474121094, 48.439998626708984,
+                0.8928618225535824),
+    }
+
+    def _build(self, symbol, gates):
+        capture, hi, lo, atr = self._REAL[symbol]
+        seed = match_seed(["SWING_TREND"], shadow_eligible_only=False)
+        assert seed is not None
+        return build_us_scenario(
+            _item(symbol=symbol, capture=capture, hi=hi, lo=lo, atr=atr),
+            seed=seed, sizing=_sizing(), trading_date="2026-09-02", now_iso=_NOW_ISO,
+            gates=gates,
+        )
+
+    @pytest.mark.parametrize(
+        ("symbol", "legs", "stop", "stop_atr"),
+        [
+            ("PAA", [25.80, 25.70], 25.61, 0.2882),
+            ("PBA", [48.80, 48.34], 48.16, 0.4592),
+        ],
+    )
+    def test_before_the_gates_the_ledger_geometry_is_reproduced(
+        self, symbol, legs, stop, stop_atr,
+    ):
+        """게이트 OFF = 2026-09-02 당시 코드. 원장 trigger_price 와 plan_stop 이 일치한다."""
+        sc = self._build(symbol, US_PLAN_GATES_OFF)
+        assert isinstance(sc, UsScenario)
+        assert [leg.trigger_price for leg in sc.plan.legs] == [
+            pytest.approx(price) for price in legs
+        ]
+        assert sc.plan.plan_stop == pytest.approx(stop)
+        assert sc.stop_atr_floor == 0.0          # 하한을 아예 걸지 않은 계획
+        observed = realized_stop_atr(
+            entry_price=sc.plan.weighted_entry(), stop=sc.plan.plan_stop,
+            atr=sc.atr_at_entry,
+        )
+        assert observed == pytest.approx(stop_atr, abs=1e-4)
+        assert observed < 0.5                    # 계획 평단 기준으로 하한 미달
+
+    @pytest.mark.parametrize(
+        ("symbol", "cost_r"), [("PAA", 0.594), ("PBA", 0.421)],
+    )
+    def test_after_the_gates_the_plan_is_not_created_at_all(self, symbol, cost_r):
+        """현재 기본 게이트: ATR 하한이 먼저 스톱을 넓히거나 rung 을 접고, 남은 cost/R 이 거부."""
+        out = self._build(symbol, UsPlanGates(max_per_sector=0))
+        assert isinstance(out, UsScenarioGap)
+        assert out.reason == "cost_r_above_cap"
+        assert f"cost_r={cost_r:.3f}" in out.detail and "cap=0.350" in out.detail
+
+    def test_the_atr_floor_alone_already_lifts_both_above_the_noise_band(self):
+        """비용 게이트를 꺼도 하한 자체가 실효였다는 증명(하한 무력 주장의 반증)."""
+        gates = UsPlanGates(max_cost_r=math.inf, min_stop_atr=0.5, max_per_sector=0)
+        for symbol, expected in (("PAA", 0.4940), ("PBA", 0.7168)):
+            sc = self._build(symbol, gates)
+            assert isinstance(sc, UsScenario), symbol
+            observed = realized_stop_atr(
+                entry_price=sc.plan.weighted_entry(), stop=sc.plan.plan_stop,
+                atr=sc.atr_at_entry,
+            )
+            assert observed == pytest.approx(expected, abs=1e-4), symbol
+            # 단일 leg 강등 = 계획 평단이 leg1 이라 rung 희석이 사라진다.
+            assert len(sc.plan.legs) == 1, symbol
+            assert sc.stop_atr_floor == pytest.approx(0.5), symbol
+
+
 # -- safety-auditor S5-3 #4 / A7 계보 갭: 코호트·지평 revision 을 원장에 정직하게 각인 --
 
 
@@ -3238,14 +3528,19 @@ class TestOperationalCohortLabel:
 
 
 class TestSleeveRevisionStamp:
-    """지평(sleeve) 선언 revision 을 진입 표본에 동결한다.
+    """지평(sleeve) revision 을 진입 표본에 동결한다.
 
     찍어 두지 않으면 지평을 재선언한 뒤 과거 표본이 조용히 새 선언으로 재귀속돼, 성과 비교의
-    모수가 사후에 바뀐다(측정 오염). geometry 변경에는 불변인 지문이라 잡음도 없다.
+    모수가 사후에 바뀐다(측정 오염). W7(2026-09-05)부터 찍는 값은 **그 전략 1건**의 지문이다 —
+    맵 전체 지문은 시드를 하나 추가하기만 해도 회전해 과거 표본을 통째로 UNKNOWN 으로 만든다
+    (DK-18 U-C 결함). geometry 변경·타 시드 추가 어느 것에도 반응하지 않는다.
     """
 
-    def test_entry_snapshot_carries_the_declaration_revision(self, tmp_path):
-        from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION
+    def test_entry_snapshot_carries_this_strategys_sleeve_revision(self, tmp_path):
+        from us_trade.strategy.us_catalog import (
+            US_SLEEVE_DECLARATION_REVISION,
+            strategy_sleeve_revision,
+        )
 
         events: list = []
         book = _book(tmp_path, events)
@@ -3253,9 +3548,14 @@ class TestSleeveRevisionStamp:
         book.register_scenarios([sc])
         book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
                       now_iso=_NOW_ISO, trading_date=_DATE)
-        snapshot = _entry_snapshot(events).payload["feature_snapshot"]
-        assert snapshot["sleeve_revision"] == US_SLEEVE_DECLARATION_REVISION
-        assert snapshot["sleeve_revision"].startswith("us-sleeve-")
+        entry = _entry_snapshot(events)
+        snapshot = entry.payload["feature_snapshot"]
+        assert snapshot["sleeve_revision"] == strategy_sleeve_revision(
+            entry.payload["strategy_id"]
+        )
+        assert snapshot["sleeve_revision"].startswith("us-sleeve1-")
+        # 맵 전체 지문은 더 이상 스탬프가 아니다(그것으로 게이트하면 시드 추가마다 축이 죽는다).
+        assert snapshot["sleeve_revision"] != US_SLEEVE_DECLARATION_REVISION
 
 
 # ── DK-18 S6-① 진입 밴드 상태기계(즉시 / 대기 / 밴드활성 / 무효) ─────────────────────────

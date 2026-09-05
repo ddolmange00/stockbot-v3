@@ -45,12 +45,26 @@ from trade.shared.contracts.trade_journal import (
     TradeEventType,
     TradeStatus,
 )
+from trade.shared.contracts.us_core_book import (
+    US_CORE_BOOK_UNREADABLE,
+    UsCoreBookError,
+    UsCoreStatus,
+    load_us_core_book,
+    load_us_core_fills,
+    load_us_core_status,
+    monthly_traded_notional_usd,
+    rebuild_us_core_book_from_fills,
+    us_core_holdings_value_usd,
+    us_core_realized_legs,
+)
 from trade.shared.utils.log_partition import dated_log_partition_paths
 
 from us_trade.strategy.us_catalog import (
+    US_LEDGER_SLEEVES,
     US_SLEEVE_DECLARATION_REVISION,
     US_STRATEGY_SEEDS,
     seed_sleeve,
+    strategy_sleeve_revision,
 )
 
 # us_trade/paths.py US_DATA_LEDGER_DIR / US_DATA_STATE_DIR 와 동일 리터럴(경로는 실행 계층에서
@@ -93,12 +107,11 @@ _SLEEVE_MIN_CLOSED = 30
 _SLEEVE_MIN_OBSERVATION_MONTHS = 3
 
 # 진입 스냅샷(EntrySnapshot.feature_snapshot)에서 찾는 귀속 계보 키.
-# 실측 재확인(2026-09-05 — 구 주석은 생산자를 us_shadow_runner 로 적고 "둘 다 안 찍는다"고 했으나
-# 코드 사실이 갈렸다): 생산자는 ``us_trade/manage/us_shadow_book.py`` 의 ENTRY_SNAPSHOT 발행부이고
-# ``sleeve_revision`` 은 **찍는다**(feature_snapshot = plan_id·leg_index·sleeve_revision·
-# llm_selection·entry_meta). ``strategy_revision`` 은 여전히 안 찍는다 → 아래 revision_check 의
-# strategy_revision_stamped_n 은 구조적으로 0 이고, 그 결과가 시드축의 geometry 게이트 부재다
-# (:data:`_SEED_GEOMETRY_REVISION_NOTE`). 스탬프 없는 표본은 스탬프 도입 이전 원장뿐이며 그 수는
+# 생산자 = ``us_trade/manage/us_shadow_book.py`` 의 ENTRY_SNAPSHOT 발행부(feature_snapshot =
+# plan_id·leg_index·sleeve_revision·llm_selection·entry_meta). ``sleeve_revision`` 은 **찍고**
+# (W7 2026-09-05~ 값 = 그 전략 1건의 지평 지문 us-sleeve1-*), ``strategy_revision`` 은 안 찍는다 →
+# 아래 revision_check 의 strategy_revision_stamped_n 은 구조적으로 0 이고, 그 결과가 시드축의
+# geometry 게이트 부재다(:data:`_SEED_GEOMETRY_REVISION_NOTE`). 스탬프 없는 표본 수는
 # coverage.revision_check 에 숫자로 실린다(0 으로 감추지 않는다).
 _SLEEVE_REVISION_KEY = "sleeve_revision"
 _STRATEGY_REVISION_KEY = "strategy_revision"
@@ -111,25 +124,74 @@ _SLEEVE_ATTRIBUTION_NOTE = (
 )
 
 _SLEEVE_REVISION_GATE_NOTE = (
-    "재귀속 감지 기준 = 슬리브 **선언** revision(us_catalog.US_SLEEVE_DECLARATION_REVISION = "
-    "{strategy_id: sleeve} 해시)이지 시드 전 필드 해시(us_shadow_approval.strategy_revision)가 아니다. "
-    "후자는 geometry 를 한 번만 조정해도 바뀌므로(DK-18 S4 에서 3종 전부 변경 — S02 c003f333→현행) "
-    "그것으로 게이트하면 지평과 무관한 튜닝마다 과거 표본이 통째로 UNKNOWN 이 되어 축이 죽는다. "
-    "선언 revision 이 달라진 표본만 UNKNOWN(SLEEVE_REVISION_MISMATCH)으로 격리한다."
+    "재귀속 감지 기준 = **그 전략 1건**의 지평 지문(us_catalog.strategy_sleeve_revision = "
+    "{strategy_id: sleeve} 단일 항목 해시)이다. 두 가지가 아니다: ①시드 전 필드 해시"
+    "(us_shadow_approval.strategy_revision)가 아니다 — 그것은 geometry 를 한 번만 조정해도 바뀌므로"
+    "(DK-18 S4 에서 3종 전부 변경) 지평과 무관한 튜닝마다 과거 표본이 통째로 UNKNOWN 이 된다 "
+    "②맵 **전체** 해시(US_SLEEVE_DECLARATION_REVISION)도 아니다 — 기존 시드의 지평을 하나도 바꾸지 "
+    "않고 새 시드를 추가하기만 해도 회전해 같은 몰살이 난다(W7 2026-09-05 수리 전 실제 거동, S05 "
+    "추가가 그 회전을 일으켰다). 아래 current 는 표시용 선언 좌표이고 게이트 값이 아니다. 구 형식"
+    "(맵 전체) 스탬프는 현행 선언 전체와 일치할 때만 통과한다 — 그때만 그 사이 선언이 안 바뀌었음이 "
+    "증명된다."
 )
 
 _SLEEVE_REVISION_UNSTAMPED_REASON = (
-    "진입 스냅샷에 슬리브 선언 revision 이 없다(생산자 us_trade/infra/us_shadow_runner.py 가 아직 "
-    "feature_snapshot 에 적지 않는다 — 2026-09-03 실원장 확인). 이 표본은 **현재** 선언으로 귀속되며, "
-    "그 사이 지평이 재선언됐다면 조용히 재귀속된다. 검증 불가를 검증됨으로 올리지 않고 여기 센다."
+    "진입 스냅샷에 슬리브 revision 이 없다. 생산자(us_trade/manage/us_shadow_book.py 의 "
+    "ENTRY_SNAPSHOT 발행부)는 **찍는다** — 스탬프가 없는 표본은 ①스탬프 도입 이전 원장이거나 "
+    "②strategy_id 가 시드 레지스트리에 없어 지평 지문 자체가 성립하지 않는 표본(그 경우 이 행은 "
+    "어차피 UNREGISTERED_STRATEGY_ID 로 UNKNOWN 이다). 전자는 **현재** 선언으로 귀속되며 그 사이 "
+    "지평이 재선언됐다면 조용히 재귀속된다 — 검증 불가를 검증됨으로 올리지 않고 여기 센다."
 )
 
-_CORE_UNSUPPORTED_REASON = (
-    "미장에는 코어(장기 모아가기) 체결 장부가 존재하지 않는다 — 국장의 core_fills.jsonl → "
-    "core_book.json 에 대응하는 US 원장·편입 경로가 없고, 미장 코어는 현재 발굴 스크린"
-    "(us_trade/learn/us_core_screen_forward.py → dashboard/us_core_screen_reader.py)까지만 있다. "
-    "그래서 이 행은 0 이 아니라 UNSUPPORTED 다. 시드가 CORE 를 선언하는 것도 us_catalog 가 막는다."
+# W7(2026-09-05) — CORE 행은 UNSUPPORTED 를 벗었다. 구 사유("미장에 코어 체결 장부가 없다")는
+# 장부 신설로 소멸했고, 그 자리에 **실집계 + 표본 부족의 정직한 라벨**이 들어간다.
+_CORE_STATUS_INSUFFICIENT = "INSUFFICIENT_SAMPLE"
+_CORE_STATUS_UNREADABLE = "UNREADABLE"
+
+_CORE_SOURCE_LABEL = (
+    "us_core_fills.jsonl(저널 = SSOT) → us_core_book.json(파생 투영) · 마크·자본은 레인 영수증 "
+    "us_core_status.json. 단타/스윙 원장(trade_events*.jsonl)과 **완전히 분리**된 장부이므로 이 "
+    "행의 어떤 값도 DAY/SWING 행과 더하지 않는다(두 버킷은 자본도 회계도 분리)."
 )
+
+_CORE_N_CLOSED_LABEL = (
+    "CORE 의 n_closed = **청산 leg 수**(스크린 탈락 = 전량 매도 1건)이지 DAY/SWING 의 왕복 트레이드 "
+    "수와 같은 자가 아니다. 월 1회 리밸런스 버킷이라 표본이 자연히 희소하다 — 두 축의 n 을 나란히 "
+    "놓고 크기를 비교하지 않는다."
+)
+
+_CORE_NO_FILLS_REASON = (
+    "CORE 체결이 아직 0 건이다(장부는 있고 표본이 없다). 원인은 둘 중 하나이며 영수증"
+    "(us_core_status.json)의 status·reason 이 어느 쪽인지 말한다: 레인 미가동(러너 정지·정규장 "
+    "밖) 또는 첫 리밸런스 전(스크린 스냅샷·마크 결손으로 보류). 0 건을 '성과 0' 으로 읽지 않는다."
+)
+
+_CORE_SHORT_HISTORY_REASON = (
+    "관측 개월수가 사전 등록 문턱(min_observation_months)에 못 미친다 — 값은 실제 원장 집계이지만 "
+    "그 위에서 슬리브 존폐를 판정하지 않는다(문턱은 결과를 보기 전에 고정한 값이다)."
+)
+
+_CORE_PERIOD_RETURN_BASIS = (
+    "REALIZED_PLUS_UNREALIZED — 실현(청산 leg 합) + 미실현(마크 평가 - 취득원가). 마크 없는 보유는 "
+    "취득원가로 평가되므로 그 종목의 미실현은 0 이고(가격 날조 금지) 그 수는 unmarked_n 이 센다. "
+    "비용(수수료·SEC fee·TAF)은 매수분이 취득원가에, 매도분이 실현손익에 이미 반영돼 있다(net)."
+)
+
+_CORE_TURNOVER_BLANK_REASON = (
+    "회전율 분모(레인의 반사실 자본)를 영수증에서 읽지 못했다 — us_core_status.json 부재/손상이거나 "
+    "params.equity_usd 결손이다. 분자(그 달 매수·매도 명목)는 원장에 있으나 분모를 화면에서 "
+    "발명하면 자본의 SSOT 가 둘이 되므로 UNKNOWN 으로 둔다."
+)
+
+_CORE_N_GATE_NOT_APPLICABLE = (
+    "min_closed(30 청산)는 R 축 슬리브의 문턱이다. CORE 는 월 1회 리밸런스라 이 문턱을 적용하면 "
+    "구조적으로 영구 INSUFFICIENT 이고 판정 정보가 0 이다 — 사전 등록 계약이 CORE 축을 "
+    "period_return·turnover 로 지정했으므로 이 행은 관측 개월수로만 게이트한다."
+)
+
+# 화면이 읽는 재생 스냅샷의 관측 스탬프. reader 는 원장을 **쓰지 않으므로**(read-only) 이 값은
+# 저장되지 않고, 고정 문자열이라 같은 원장에 대해 payload 가 매 poll 마다 흔들리지 않는다.
+_CORE_REPLAY_STAMP = "1970-01-01T00:00:00+00:00"
 
 _CORE_R_BLANK_REASON = (
     "코어는 종목별 하드 스탑을 두지 않는 자본 버킷이라 1R 분모가 정의되지 않는다 — R 축 지표"
@@ -205,6 +267,47 @@ def _finite(v: Any) -> float | None:
     return None
 
 
+def _core_equity_usd(status: UsCoreStatus) -> float | None:
+    """레인 영수증이 각인한 CORE 반사실 자본. 부재·비수치는 None(화면이 분모를 발명하지 않는다)."""
+    payload = status.payload if isinstance(status.payload, dict) else {}
+    params = payload.get("params")
+    if not isinstance(params, dict):
+        return None
+    equity = _finite(params.get("equity_usd"))
+    return equity if equity and equity > 0.0 else None
+
+
+def _core_price_basis(n_holdings: int, unmarked: int) -> str | None:
+    """보유 평가에 쓴 가격의 출처 라벨 — 국장 집중도 카드와 **같은 어휘**(MARK/COST/MIXED).
+
+    화면이 "현재가 기준"이라 말할 수 있는지를 이 한 값이 판정한다: 마크가 하나도 없으면 COST,
+    전부 있으면 MARK, 섞이면 MIXED 다. 보유가 없으면 라벨 자체가 성립하지 않아 None.
+    """
+    if n_holdings <= 0:
+        return None
+    if unmarked == 0:
+        return "MARK"
+    if unmarked >= n_holdings:
+        return "COST"
+    return "MIXED"
+
+
+def _core_marks(status: UsCoreStatus) -> dict[str, float]:
+    """영수증의 관측 마크 → ``{symbol: price_usd}``. 형식이 어긋난 행은 조용히 버리지 않고 **뺀다**.
+
+    뺀 종목은 평가에서 취득원가 폴백을 타고 ``unmarked_n`` 에 잡히므로, 마크 결손이 "미실현 0"으로
+    보이되 그 사실이 숫자로 남는다(없는 가격을 지어내지 않는다).
+    """
+    out: dict[str, float] = {}
+    for symbol, entry in (status.marks or {}).items():
+        if not isinstance(symbol, str) or not isinstance(entry, dict):
+            continue
+        price = _finite(entry.get("price_usd"))
+        if price is not None and price > 0.0:
+            out[symbol] = price
+    return out
+
+
 class UsShadowPerfReader:
     """US counterfactual trade_events + us_shadow_book → 미장 shadow 성과(오픈/청산/KPI·net USD)."""
 
@@ -218,6 +321,9 @@ class UsShadowPerfReader:
         self._mode = mode
         # 파티션 디렉토리(<ledger_dir>/<mode>) — 국장 ShadowPerfReader 와 동형(counterfactual=shadow).
         self._dir = Path(ledger_dir) / mode
+        # CORE 원장(``<ledger_dir>/<mode>/us_core_*``)은 경로 계약이 루트+mode 를 따로 받으므로
+        # 파티션이 아니라 **루트**를 보관한다(경로 조립 SSOT = trade.shared.paths).
+        self._ledger_root = Path(ledger_dir)
         self._book_path = Path(state_dir) / _US_SHADOW_BOOK_FILENAME
         self._comparison_root = Path(state_dir) / _COMPARISON_ARMS_DIRNAME
 
@@ -436,20 +542,32 @@ class UsShadowPerfReader:
     def _sleeve_attribution(self, t: ClosedTrade) -> tuple[str, str | None]:
         """청산 1건 → (슬리브, UNKNOWN 사유코드). 귀속에 성공하면 사유코드는 None.
 
-        판정 순서: ①진입 스냅샷에 슬리브 선언 revision 이 **찍혀 있고 현행과 다르면** 그 표본은
-        지금 선언으로 귀속할 수 없다(SLEEVE_REVISION_MISMATCH — 날조 대신 UNKNOWN) ②strategy_id
-        부재 ③시드 미등록. 어느 경우도 DAY/SWING 으로 추정하지 않는다.
+        판정 순서: ①strategy_id 부재 ②시드 미등록 ③스탬프가 있는데 **이 전략의 현행 지평 지문과
+        다르면** 그 표본은 지금 선언으로 귀속할 수 없다(SLEEVE_REVISION_MISMATCH — 날조 대신
+        UNKNOWN). 어느 경우도 DAY/SWING 으로 추정하지 않는다.
+
+        W7(2026-09-05) 게이트 정정 — 구 코드는 **맵 전체** 지문(US_SLEEVE_DECLARATION_REVISION)과
+        비교해서, 기존 시드의 지평을 하나도 바꾸지 않고 *새 시드를 추가*하기만 해도 과거 표본 전부가
+        UNKNOWN 으로 격리됐다(축이 통째로 죽는 과잉 발화 — S05 추가가 실제로 그 회전을 일으켰다).
+        비교 대상을 :func:`us_catalog.strategy_sleeve_revision`(그 전략 1건의 지문)으로 좁혀 게이트가
+        "이 전략의 지평이 재선언됐나" 정확히 그 사건에만 반응한다.
+
+        구 형식(맵 전체) 스탬프는 **현행 선언 전체와 일치할 때만** 통과시킨다: 그때는 선언 맵이 그
+        표본 이후 한 번도 바뀌지 않았다는 뜻이라 귀속이 성립한다. 일치하지 않으면 그 표본만으로는
+        "지평이 바뀐 것"과 "시드가 늘어난 것"을 구분할 수 없으므로 정직하게 UNKNOWN 이다.
         """
-        snapshot = t.entry.feature_snapshot
-        stamped = snapshot.get(_SLEEVE_REVISION_KEY) if isinstance(snapshot, dict) else None
-        if isinstance(stamped, str) and stamped and stamped != US_SLEEVE_DECLARATION_REVISION:
-            return _UNKNOWN_SLEEVE, "SLEEVE_REVISION_MISMATCH"
         strategy_id = t.entry.strategy_id
         if not strategy_id:
             return _UNKNOWN_SLEEVE, "MISSING_STRATEGY_ID"
         sleeve = seed_sleeve(strategy_id)
         if sleeve is None:
             return _UNKNOWN_SLEEVE, "UNREGISTERED_STRATEGY_ID"
+        snapshot = t.entry.feature_snapshot
+        stamped = snapshot.get(_SLEEVE_REVISION_KEY) if isinstance(snapshot, dict) else None
+        if isinstance(stamped, str) and stamped and stamped not in (
+            strategy_sleeve_revision(strategy_id), US_SLEEVE_DECLARATION_REVISION,
+        ):
+            return _UNKNOWN_SLEEVE, "SLEEVE_REVISION_MISMATCH"
         return sleeve, None
 
     def _sleeve_max_drawdown_r(
@@ -526,36 +644,213 @@ class UsShadowPerfReader:
         return row
 
     def _core_sleeve_row(self) -> dict[str, Any]:
-        """CORE 행 — 미장에는 코어 체결 장부가 없다(사유 명시). 지표를 0 으로 채우지 않는다."""
-        row: dict[str, Any] = {"sleeve": "CORE", "status": "UNSUPPORTED"}
-        # 키 뼈대는 MEASURED 행과 같게 두되 값은 전부 None — _kpis 의 빈-집합 0.0(="거래 0건")은
-        # 코어에서 "측정 안 됨"과 뜻이 달라 쓰지 않는다.
+        """CORE 행 — **실집계**(W7). 소스 = 형제 원장 ``us_core_fills.jsonl`` -> ``us_core_book.json``.
+
+        W7(2026-09-05) 이전에는 UNSUPPORTED 였고 사유는 "미장에 코어 체결 장부가 없다"였다. 장부가
+        생겼으므로 그 사유는 소멸했다 — 대신 **표본이 아직 없다**는 사실을 0 이 아니라
+        ``INSUFFICIENT_SAMPLE`` 로 낸다(레인 미가동과 첫 리밸런스 전이 같은 라벨로 읽히지 않게
+        ``blank_reason`` 이 어느 쪽인지 말한다).
+
+        국장은 같은 자리를 UNSUPPORTED 로 두는데 그 사유는 "장부가 없다"가 아니라 **소유자가 다르다**
+        는 것이다(KR core 회계는 dashboard/portfolio_reader.py 가 이미 소유 → 여기서 또 집계하면 같은
+        값의 출처가 둘). 미장에는 그 소유자가 없어(US portfolio reader 부재 — 2026-09-05 확인) 이
+        reader 가 유일한 소비 표면이므로, 여기서 집계하는 것이 이원화가 아니라 그 반대다.
+
+        R 축(avg_net_r·profit_factor·max_drawdown_r)은 계속 None 이다 — CORE 에 스톱이 없어 1R 분모가
+        **존재하지 않는** 값이지 미측정이 아니다(:data:`_CORE_R_BLANK_REASON`).
+        """
+        row: dict[str, Any] = {"sleeve": "CORE"}
         row.update(dict.fromkeys(self._kpis([], {}, None)))
-        row["realized_blank_reason"] = _CORE_UNSUPPORTED_REASON
         row["max_drawdown_r"] = None
         row["max_drawdown_label"] = _SLEEVE_MDD_LABEL
+        row["promoted_n"] = None
+        row["promoted_blank_reason"] = _US_PROMOTED_AXIS_ABSENT_REASON
+        row["r_blank_reason"] = _CORE_R_BLANK_REASON
+        row["unsupported_reason"] = None       # 키 뼈대 유지(형상 drift 금지) · 사유는 소멸했다
+        row["source"] = _CORE_SOURCE_LABEL
+
+        journal = load_us_core_fills(mode=self._mode, ledger_dir=self._ledger_root)
+        book_read = load_us_core_book(mode=self._mode, ledger_dir=self._ledger_root)
+        status = load_us_core_status(mode=self._mode, ledger_dir=self._ledger_root)
+
+        # (1) 원장 손상은 "표본 0"과 절대 같은 라벨을 쓰지 않는다(fail-loud 표시).
+        error = journal.error or (
+            book_read.error if book_read.status == US_CORE_BOOK_UNREADABLE else None
+        )
+        if error is None and (journal.malformed or journal.mode_mismatch):
+            error = (
+                f"체결 저널에 판독 불가 줄이 있다(malformed={journal.malformed} "
+                f"mode_mismatch={journal.mode_mismatch}) — 부분 집계로 성과를 말하지 않는다."
+            )
+        if error is not None:
+            return self._core_unreadable_row(row, error)
+
+        # (2) 재생의 권위는 저널이다. 스냅샷은 파생 투영이라 뒤처질 수 있다(append 직후 크래시).
+        # 재생은 원장이 자기모순이면(보유 없는 매도 등) **fail-loud** 로 raise 한다 — 그 계약은 쓰기
+        # 경로에 필요한 것이고, read-only 화면에서는 예외가 나가면 대시보드 전체가 500 이 된다.
+        # 여기서만 잡아 그 행을 UNREADABLE 로 낸다(사유 보존 · 다른 카드는 계속 뜬다).
+        fills = journal.fills
+        try:
+            book = (
+                rebuild_us_core_book_from_fills(
+                    fills, mode=self._mode, asof_utc=_CORE_REPLAY_STAMP,
+                ) if fills else None
+            )
+            legs = us_core_realized_legs(fills, mode=self._mode)
+        except UsCoreBookError as exc:
+            return self._core_unreadable_row(row, f"CORE 원장 재생 실패: {exc}")
+        marks = _core_marks(status)
+        values, cost_basis, unmarked = us_core_holdings_value_usd(book, marks)
+        holdings_value = round(math.fsum(values.values()), 2) if values else 0.0
+        realized = book.realized_net_usd if book is not None else 0.0
+        nets = [leg.realized_net_usd for leg in legs]
+        wins = [x for x in nets if x > 0]
+        losses = [x for x in nets if x < 0]
+        win_loss = len(wins) + len(losses)
+        months = sorted({leg.sell_trade_date[:7] for leg in legs})
+        n_holdings = len(book.holdings) if book is not None else 0
+
+        row["n_closed"] = len(legs)
+        row["n_closed_label"] = _CORE_N_CLOSED_LABEL
+        row["win_rate"] = round(len(wins) / win_loss, 4) if win_loss else None
+        row["total_net_usd"] = round(math.fsum(nets), 2) if nets else 0.0
+        row["realized_net_usd_total"] = round(realized, 2)
+        row["realized_blank_reason"] = None      # CORE 원장은 이 슬리브 전용이라 분해가 성립한다
+        row["avg_holding_min"] = None            # 분 단위는 월 단위 버킷에 의미 없는 자다
+        row["avg_holding_days"] = (
+            round(sum(leg.holding_days for leg in legs) / len(legs), 1) if legs else None
+        )
+        row["observation_months"] = len(months)
+        row["first_exit_month"] = months[0] if months else None
+        row["last_exit_month"] = months[-1] if months else None
+        row["holdings"] = {
+            "n": n_holdings,
+            "symbols": [h.symbol for h in book.holdings] if book is not None else [],
+            "market_value_usd": holdings_value,
+            "cost_basis_usd": round(cost_basis, 2),
+            "unmarked_n": unmarked,
+            "marks_asof_utc": status.last_run_at_utc,
+            "price_basis": _core_price_basis(n_holdings, unmarked),
+        }
+        row["period_return"] = self._core_period_return(
+            realized=realized, holdings_value=holdings_value, cost_basis=cost_basis,
+            unmarked=unmarked, status=status,
+        )
+        row["turnover"] = self._core_turnover(fills, months, status)
+        row["decision_gate"] = self._core_decision_gate(len(months))
+        if not fills:
+            row["status"] = _CORE_STATUS_INSUFFICIENT
+            row["blank_reason"] = _CORE_NO_FILLS_REASON
+        elif len(months) < _SLEEVE_MIN_OBSERVATION_MONTHS:
+            row["status"] = _CORE_STATUS_INSUFFICIENT
+            row["blank_reason"] = _CORE_SHORT_HISTORY_REASON
+        else:
+            row["status"] = "MEASURED"
+            row["blank_reason"] = None
+        return row
+
+    def _core_unreadable_row(self, row: dict[str, Any], error: str) -> dict[str, Any]:
+        """CORE 행 UNREADABLE 형상 — 값 전건 None + 사유. "표본 0"과 절대 같은 라벨을 쓰지 않는다."""
+        detail = error[:400]
+        row["status"] = _CORE_STATUS_UNREADABLE
+        row["blank_reason"] = detail
         row["observation_months"] = None
         row["first_exit_month"] = None
         row["last_exit_month"] = None
-        row["promoted_n"] = None
-        row["promoted_blank_reason"] = _CORE_UNSUPPORTED_REASON
-        row["r_blank_reason"] = _CORE_R_BLANK_REASON
-        row["unsupported_reason"] = _CORE_UNSUPPORTED_REASON
-        row["turnover"] = {
-            "status": "UNSUPPORTED",
-            "bought_frac": None,
-            "sold_frac": None,
-            "year_month": None,
-            "blank_reason": _CORE_UNSUPPORTED_REASON,
+        row["holdings"] = None
+        row["period_return"] = {
+            "basis": _CORE_PERIOD_RETURN_BASIS, "realized_net_usd": None,
+            "unrealized_net_usd": None, "total_net_usd": None, "cost_basis_usd": None,
+            "on_cost_pct": None, "equity_usd": None, "on_equity_pct": None,
+            "unmarked_n": None, "blank_reason": detail,
         }
-        row["decision_gate"] = {
+        row["turnover"] = {
+            "status": _CORE_STATUS_UNREADABLE, "bought_frac": None, "sold_frac": None,
+            "year_month": None, "blank_reason": detail,
+        }
+        row["decision_gate"] = self._core_decision_gate(None)
+        return row
+
+    def _core_period_return(
+        self, *, realized: float, holdings_value: float, cost_basis: float,
+        unmarked: int, status: UsCoreStatus,
+    ) -> dict[str, Any]:
+        """CORE 의 1차 축 — 기간수익률(사전 등록 ``core_axis``). R 축이 없는 슬리브의 크기 자다.
+
+        분모를 두 개 싣고 라벨로 구분한다: ``on_cost_pct`` 는 **실제로 투입된 취득원가** 대비이고,
+        ``on_equity_pct`` 는 레인의 반사실 자본 대비다(미투입분 포함 = 희석된 수익률). 자본 값은
+        레인 영수증이 각인한 것을 그대로 읽는다 — 영수증이 없으면 None 이다(자본을 화면에서
+        발명하면 그 순간 분모의 SSOT 가 둘이 된다).
+        """
+        unrealized = holdings_value - cost_basis
+        total = realized + unrealized
+        equity = _core_equity_usd(status)
+        return {
+            "basis": _CORE_PERIOD_RETURN_BASIS,
+            "realized_net_usd": round(realized, 2),
+            "unrealized_net_usd": round(unrealized, 2),
+            "total_net_usd": round(total, 2),
+            "cost_basis_usd": round(cost_basis, 2),
+            "on_cost_pct": round(total / cost_basis * 100.0, 4) if cost_basis > 0 else None,
+            "equity_usd": equity,
+            "on_equity_pct": round(total / equity * 100.0, 4) if equity else None,
+            "unmarked_n": unmarked,
+            "blank_reason": (
+                None if (cost_basis > 0 or realized) else _CORE_NO_FILLS_REASON
+            ),
+        }
+
+    def _core_turnover(
+        self, fills: tuple[Any, ...], months: list[str], status: UsCoreStatus,
+    ) -> dict[str, Any]:
+        """CORE 회전율 — DAY/SWING 과 달리 **산출 가능**하다(전용 원장이 fill 을 분해해 갖는다).
+
+        분자 = 그 달의 매수·매도 명목(``monthly_traded_notional_usd`` — 원장 SSOT), 분모 = 레인
+        영수증이 각인한 반사실 자본. 자본을 못 읽으면 UNKNOWN 이다(0 이나 임의 분모로 채우지 않는다).
+        """
+        year_month = (
+            status.last_run_date[:7] if status.last_run_date
+            else (months[-1] if months else None)
+        )
+        equity = _core_equity_usd(status)
+        if year_month is None or not equity:
+            return {
+                "status": "UNKNOWN", "bought_frac": None, "sold_frac": None,
+                "year_month": year_month, "blank_reason": _CORE_TURNOVER_BLANK_REASON,
+            }
+        bought, sold = monthly_traded_notional_usd(fills, year_month=year_month)
+        return {
+            "status": "MEASURED",
+            "bought_frac": round(bought / equity, 4),
+            "sold_frac": round(sold / equity, 4),
+            "year_month": year_month,
+            "equity_usd": equity,
+            "blank_reason": None,
+        }
+
+    def _core_decision_gate(self, observation_months: int | None) -> dict[str, Any]:
+        """CORE 판정 게이트 — 문턱은 **사전 등록값 그대로**이고 적용 축만 다르다.
+
+        ``min_closed``(30 청산)는 R 축 슬리브의 문턱이라 월 1회 리밸런스 버킷에는 적용되지 않는다:
+        적용하면 CORE 는 구조적으로 영구 INSUFFICIENT 이고 그 판정은 정보가 0 이다. 사전 등록 계약이
+        CORE 축을 ``period_return``·``turnover`` 로 지정했으므로(``decision_contract.core_axis``)
+        여기서는 **관측 개월수**만 게이트하고, n 축은 적용 불가를 None + 사유로 정직하게 남긴다.
+        """
+        return {
             "min_closed": _SLEEVE_MIN_CLOSED,
             "min_observation_months": _SLEEVE_MIN_OBSERVATION_MONTHS,
             "meets_min_closed": None,
-            "meets_min_observation_months": None,
-            "verdict": "UNSUPPORTED",
+            "min_closed_blank_reason": _CORE_N_GATE_NOT_APPLICABLE,
+            "meets_min_observation_months": (
+                None if observation_months is None
+                else observation_months >= _SLEEVE_MIN_OBSERVATION_MONTHS
+            ),
+            "verdict": (
+                _CORE_STATUS_UNREADABLE if observation_months is None
+                else "EVALUABLE" if observation_months >= _SLEEVE_MIN_OBSERVATION_MONTHS
+                else "INSUFFICIENT"
+            ),
         }
-        return row
 
     def _by_sleeve(
         self, closed: list[ClosedTrade], net_by_tid: dict[str, float],
@@ -604,8 +899,14 @@ class UsShadowPerfReader:
             "coverage": {
                 "n_closed_total": len(closed),
                 "n_attributed_total": attributed,
-                "measured_sleeves": [s for s in _SLEEVE_ROW_ORDER if s != "CORE"],
-                "unsupported_sleeves": ["CORE"],
+                # W7: 집계 가능 슬리브는 **원장 선언**(us_catalog.US_LEDGER_SLEEVES)에서 파생한다 —
+                # 여기서 따로 나열하면 장부 신설·폐기가 화면 라벨에 반영되지 않는다(2026-09-05
+                # 이전 하드코딩이 CORE 를 영구 unsupported 로 적고 있었다).
+                "measured_sleeves": [s for s in _SLEEVE_ROW_ORDER if s in US_LEDGER_SLEEVES],
+                "unsupported_sleeves": [
+                    s for s in _SLEEVE_ROW_ORDER
+                    if s != _UNKNOWN_SLEEVE and s not in US_LEDGER_SLEEVES
+                ],
                 "revision_check": {
                     "basis": "SLEEVE_DECLARATION_REVISION",
                     "current": US_SLEEVE_DECLARATION_REVISION,

@@ -388,6 +388,32 @@ def test_unregistered_strategy_id_falls_to_unknown_sleeve(tmp_path):
     assert rows["UNKNOWN"]["unknown_reasons"] == {"UNREGISTERED_STRATEGY_ID": 1}
 
 
+def test_per_strategy_stamp_survives_a_seed_addition(tmp_path):
+    """W7: 새 시드가 늘어도 과거 표본이 UNKNOWN 으로 몰살되지 않는다(DK-18 U-C 결함의 수리).
+
+    리더가 대조하는 값은 **그 전략 1건**의 지평 지문이다. 맵 전체 지문과 값이 다르다는 것 자체가
+    "게이트가 맵 전체에 반응하지 않는다"는 증거이며, 시드 추가로 회전하는 것은 맵 지문뿐이다
+    (그 회전 특성은 tests/unit/test_us_catalog.py 가 직접 잠근다).
+    """
+    from us_trade.strategy.us_catalog import (
+        US_SLEEVE_DECLARATION_REVISION,
+        strategy_sleeve_revision,
+    )
+
+    narrow = strategy_sleeve_revision("US-S01_GAP_CONTINUATION")
+    assert narrow != US_SLEEVE_DECLARATION_REVISION
+    _write_ledger(tmp_path, [
+        _entry_event("t1", "AAA", strategy="US-S01_GAP_CONTINUATION",
+                     feature_extra={"sleeve_revision": narrow}),
+        _closed_event("t1", net_usd=100.0),
+    ])
+
+    st = _reader(tmp_path).state()
+    rows = _sleeves(st)
+    assert rows["DAY"]["n_closed"] == 1 and rows["UNKNOWN"]["n_closed"] == 0
+    assert st["by_sleeve"]["coverage"]["revision_check"]["mismatched_n"] == 0
+
+
 def test_stale_sleeve_declaration_revision_is_quarantined_as_unknown(tmp_path):
     """계약 ②: 진입 시 찍힌 슬리브 선언 revision 이 현행과 다르면 현재 선언으로 재귀속하지 않는다."""
     from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION
@@ -423,7 +449,9 @@ def test_unstamped_entries_are_counted_not_hidden(tmp_path):
     assert check["stamped_n"] == 0 and check["unstamped_n"] == 1
     assert check["mismatched_n"] == 0                       # 미상은 불일치가 아니다
     assert check["strategy_revision_stamped_n"] == 0
-    assert "us_shadow_runner" in check["unstamped_reason"]
+    # 생산자 사실: 스탬프는 us_shadow_book 의 ENTRY_SNAPSHOT 발행부가 찍는다(구 주석의
+    # "us_shadow_runner 가 아직 안 찍는다"는 2026-09-05 시점 거짓 — W7 에서 정정).
+    assert "us_shadow_book" in check["unstamped_reason"]
     assert "strategy_revision" in check["gate_note"]
 
 
@@ -446,19 +474,168 @@ def test_comparison_arm_trades_never_enter_the_sleeve_axis(tmp_path):
     assert st["kpis"]["total_net_usd"] == pytest.approx(100.0)
 
 
-def test_core_row_is_unsupported_with_us_specific_reason(tmp_path):
-    """계약 ④: 미장 CORE 는 0 이 아니라 UNSUPPORTED + 사유 2종(장부 부재·R 축 부재)."""
+def test_core_row_without_fills_is_insufficient_sample_not_unsupported(tmp_path):
+    """계약 ④(W7 재작성): CORE 장부가 생겼으므로 UNSUPPORTED 가 아니다.
+
+    체결 0 건은 "측정 불가"가 아니라 **표본 없음**이다 — 0 으로 채우지도, UNSUPPORTED 로 되돌리지도
+    않고 INSUFFICIENT_SAMPLE + 어느 쪽(레인 미가동 / 첫 리밸런스 전)인지 읽을 사유를 낸다.
+    R 축만 구조적 부재로 남는다(스톱 없는 버킷).
+    """
     _write_ledger(tmp_path, [_entry_event("t1", "AAA"), _closed_event("t1", net_usd=10.0)])
 
     core = _sleeves(_reader(tmp_path).state())["CORE"]
-    assert core["status"] == "UNSUPPORTED"
-    assert core["n_closed"] is None and core["total_net_usd"] is None
+    assert core["status"] == "INSUFFICIENT_SAMPLE"
+    assert core["unsupported_reason"] is None            # 구 사유(장부 부재)는 소멸했다
+    assert core["n_closed"] == 0 and core["observation_months"] == 0
+    assert "체결이 아직 0 건" in core["blank_reason"]
+    assert "레인 미가동" in core["blank_reason"]
+    # R 축은 여전히 존재하지 않는 값(0 금지)
     assert core["avg_net_r"] is None and core["profit_factor"] is None
-    assert core["max_drawdown_r"] is None and core["win_rate"] is None
-    assert "코어(장기 모아가기) 체결 장부가 존재하지 않는다" in core["unsupported_reason"]
+    assert core["max_drawdown_r"] is None
     assert "1R 분모가 정의되지 않는다" in core["r_blank_reason"]
-    assert core["turnover"]["status"] == "UNSUPPORTED"
-    assert core["decision_gate"]["verdict"] == "UNSUPPORTED"
+    # 분모(자본)를 못 읽으면 회전율은 UNKNOWN — 화면이 분모를 발명하지 않는다.
+    assert core["turnover"]["status"] == "UNKNOWN"
+    assert core["decision_gate"]["meets_min_closed"] is None
+    assert "period_return" in core["decision_gate"]["min_closed_blank_reason"]
+
+
+def test_core_row_aggregates_the_core_ledger(tmp_path):
+    """CORE 행이 형제 원장(us_core_fills.jsonl)을 실제로 집계한다 — 편입·청산·비용·마크."""
+    from trade.shared.contracts.us_core_book import (
+        UsCoreFill,
+        append_us_core_fill,
+        us_leg_cost_usd,
+    )
+
+    ledger = tmp_path / "ledger"
+    buy = UsCoreFill(
+        symbol="AAA", side="BUY", qty=10, price_usd=100.0,
+        cost_usd=us_leg_cost_usd("BUY", 100.0, 10),
+        asof_utc="2026-07-01T14:31:00+00:00", trade_date="2026-07-01",
+        reason="core_screen_entry", mode="counterfactual", screen_asof="2026-06-30",
+    )
+    sell = UsCoreFill(
+        symbol="AAA", side="SELL", qty=10, price_usd=120.0,
+        cost_usd=us_leg_cost_usd("SELL", 120.0, 10),
+        asof_utc="2026-08-03T14:31:00+00:00", trade_date="2026-08-03",
+        reason="core_screen_dropout", mode="counterfactual", screen_asof="2026-07-31",
+    )
+    hold = UsCoreFill(
+        symbol="BBB", side="BUY", qty=5, price_usd=50.0,
+        cost_usd=us_leg_cost_usd("BUY", 50.0, 5),
+        asof_utc="2026-08-03T14:31:00+00:00", trade_date="2026-08-03",
+        reason="core_screen_entry", mode="counterfactual", screen_asof="2026-07-31",
+    )
+    for fill in (buy, sell, hold):
+        append_us_core_fill(fill, ledger_dir=ledger)
+    (ledger / "counterfactual" / "us_core_status.json").write_text(json.dumps({
+        "schema": "us_core_status.v1", "mode": "counterfactual",
+        "asof_utc": "2026-08-03T20:00:00+00:00", "trading_date": "2026-08-03",
+        "status": "EXECUTED", "last_rebalance_month": "2026-08",
+        "marks": {"BBB": {"price_usd": 60.0, "at_utc": "2026-08-03T20:00:00+00:00"}},
+        "params": {"equity_usd": 100000.0, "top_n": 10},
+    }), encoding="utf-8")
+
+    core = _sleeves(_reader(tmp_path).state())["CORE"]
+    assert core["n_closed"] == 1                       # 청산 leg 1건(AAA 전량 매도)
+    assert core["win_rate"] == 1.0
+    # 실현 = 1200 - (1000 + 매수비용) - 매도비용  · 화면 값과 원장 재생이 같은 수여야 한다
+    expected_realized = round(
+        1200.0 - (1000.0 + buy.cost_usd) - sell.cost_usd, 2
+    )
+    assert core["total_net_usd"] == pytest.approx(expected_realized, abs=0.01)
+    assert core["realized_net_usd_total"] == pytest.approx(expected_realized, abs=0.01)
+    # 보유(BBB) 는 마크가 있으므로 시가평가 · 취득원가는 비용 포함
+    assert core["holdings"]["n"] == 1
+    assert core["holdings"]["symbols"] == ["BBB"]
+    assert core["holdings"]["market_value_usd"] == pytest.approx(300.0)
+    assert core["holdings"]["price_basis"] == "MARK"
+    assert core["holdings"]["unmarked_n"] == 0
+    pr = core["period_return"]
+    assert pr["unrealized_net_usd"] == pytest.approx(300.0 - (250.0 + hold.cost_usd), abs=0.01)
+    assert pr["equity_usd"] == 100000.0 and pr["on_equity_pct"] is not None
+    # 회전율 = 그 달(영수증 기준 2026-08) 매수/매도 명목 ÷ 자본
+    assert core["turnover"]["status"] == "MEASURED"
+    assert core["turnover"]["year_month"] == "2026-08"
+    assert core["turnover"]["sold_frac"] == pytest.approx(1200.0 / 100000.0, abs=1e-6)
+    assert core["turnover"]["bought_frac"] == pytest.approx(250.0 / 100000.0, abs=1e-6)
+    # 표본 개월수 1 < 사전 등록 3 → 값은 내되 판정은 INSUFFICIENT
+    assert core["observation_months"] == 1
+    assert core["status"] == "INSUFFICIENT_SAMPLE"
+    assert core["decision_gate"]["verdict"] == "INSUFFICIENT"
+    assert core["avg_holding_days"] == 33.0            # 2026-07-01 → 2026-08-03
+
+
+def test_core_row_never_folds_a_broken_ledger_into_zero(tmp_path):
+    """저널 손상은 '표본 0'과 다른 라벨이어야 한다 — 조용한 0 은 성과를 날조한다."""
+    part = tmp_path / "ledger" / "counterfactual"
+    part.mkdir(parents=True)
+    (part / "us_core_fills.jsonl").write_text(
+        '{"schema": "us_core_fill.v1"} broken\n{"schema": "us_core_fill.v1"}\n', encoding="utf-8",
+    )
+
+    core = _sleeves(_reader(tmp_path).state())["CORE"]
+    assert core["status"] == "UNREADABLE"
+    assert core["n_closed"] is None and core["total_net_usd"] is None
+    assert core["holdings"] is None
+    assert core["turnover"]["status"] == "UNREADABLE"
+    assert core["decision_gate"]["verdict"] == "UNREADABLE"
+
+
+def test_a_self_contradicting_core_journal_never_500s_the_dashboard(tmp_path):
+    """재생의 fail-loud(쓰기 계약)가 read-only 화면을 죽이면 안 된다 — 그 행만 UNREADABLE.
+
+    저널 줄은 전부 스키마 유효하지만 회계가 자기모순이다(보유 없는 매도). 쓰기 경로는 여기서
+    raise 해야 맞고, 화면은 그 예외를 잡아 사유를 보여준 뒤 나머지 카드를 계속 렌더해야 한다.
+    """
+    from trade.shared.contracts.us_core_book import (
+        UsCoreFill,
+        append_us_core_fill,
+        us_leg_cost_usd,
+    )
+
+    append_us_core_fill(UsCoreFill(
+        symbol="ZZZ", side="SELL", qty=3, price_usd=10.0,
+        cost_usd=us_leg_cost_usd("SELL", 10.0, 3),
+        asof_utc="2026-08-03T14:31:00+00:00", trade_date="2026-08-03",
+        reason="core_screen_dropout", mode="counterfactual", screen_asof="2026-07-31",
+    ), ledger_dir=tmp_path / "ledger")
+
+    st = _reader(tmp_path).state()          # 예외가 나가면 이 줄에서 터진다
+    core = _sleeves(st)["CORE"]
+    assert core["status"] == "UNREADABLE"
+    assert "보유가 없는데" in core["blank_reason"]
+    assert core["holdings"] is None and core["n_closed"] is None
+    assert st["by_sleeve"]["rows"]          # 나머지 행은 계속 렌더된다
+
+
+def test_core_and_shadow_ledgers_never_cross(tmp_path):
+    """CORE 체결은 DAY/SWING 행에, shadow 청산은 CORE 행에 절대 섞이지 않는다(자본·회계 분리)."""
+    from trade.shared.contracts.us_core_book import (
+        UsCoreFill,
+        append_us_core_fill,
+        us_leg_cost_usd,
+    )
+
+    _write_ledger(tmp_path, [
+        _entry_event("t1", "AAA", strategy="US-S01_GAP_CONTINUATION"),
+        _closed_event("t1", net_usd=100.0),
+    ])
+    append_us_core_fill(UsCoreFill(
+        symbol="ZZZ", side="BUY", qty=1, price_usd=10.0,
+        cost_usd=us_leg_cost_usd("BUY", 10.0, 1),
+        asof_utc="2026-07-01T14:31:00+00:00", trade_date="2026-07-01",
+        reason="core_screen_entry", mode="counterfactual", screen_asof="2026-06-30",
+    ), ledger_dir=tmp_path / "ledger")
+
+    st = _reader(tmp_path).state()
+    rows = _sleeves(st)
+    assert rows["DAY"]["n_closed"] == 1                 # CORE 매수가 단타 행에 들어오지 않는다
+    assert rows["CORE"]["n_closed"] == 0                # shadow 청산이 CORE 행에 들어오지 않는다
+    assert rows["CORE"]["holdings"]["symbols"] == ["ZZZ"]
+    assert st["kpis"]["total_net_usd"] == pytest.approx(100.0)
+    # 청산 보존식은 여전히 shadow 원장만 센다(CORE 는 다른 자).
+    assert st["by_sleeve"]["coverage"]["n_closed_total"] == 1
 
 
 def test_sleeve_turnover_and_promotion_are_unknown_not_zero(tmp_path):

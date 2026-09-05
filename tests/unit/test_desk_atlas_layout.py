@@ -1584,13 +1584,13 @@ def test_sleeve_performance_tables_render_for_both_markets_in_node_vm(tmp_path) 
         assert "평균 net R" in html and "최대낙폭(R)" in html
         assert "INSUFFICIENT" in html          # 사전 등록 판정(표본 0 → 평가 불가)
         assert "회전율 UNKNOWN" in html         # 값 없음을 0 으로 채우지 않는다
+        assert "크기 비교하지 말고" in html or "순위표에 세우지 말고" in html
+        assert '<div class="tbl-wrap">' in html
     # CORE 행의 라벨은 시장마다 다르다 — **장부가 있느냐**가 갈랐다(W7 2026-09-05):
     #   KR = UNSUPPORTED(코어 회계의 소유자가 portfolio_reader 라 이 표에서 집계하지 않는다)
     #   US = 실집계(us_core_book 신설) → 표본 0 은 0 이 아니라 INSUFFICIENT_SAMPLE
     assert "UNSUPPORTED" in kr_html
     assert "INSUFFICIENT_SAMPLE" in us_html and "UNSUPPORTED" not in us_html
-        assert "크기 비교하지 말고" in html or "순위표에 세우지 말고" in html
-        assert '<div class="tbl-wrap">' in html
     # 미장만: 슬리브 선언 계보 스탬프 관측(생산자 미스탬프 사실을 숫자로 남긴다).
     assert "슬리브 선언 계보" in us_html and "미스탬프" in us_html
 

@@ -120,7 +120,7 @@ from us_trade.entry.us_entry_band import (
     wait_policy_by_name,
 )
 from us_trade.entry.us_scenario import UsScenario, realized_cost_r
-from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION, seed_sleeve
+from us_trade.strategy.us_catalog import seed_sleeve, strategy_sleeve_revision
 
 log = get_logger(__name__)
 
@@ -1667,11 +1667,17 @@ class UsShadowBook:
                 feature_snapshot={
                     "plan_id": leg.plan_id,
                     "leg_index": leg.leg_index,
-                    # 지평(sleeve) 선언 revision — {strategy_id: sleeve} 만의 지문이라 geometry
-                    # 변경에는 불변이고 **지평이 재선언될 때만** 바뀐다. 표본에 찍어 두지 않으면
-                    # 나중에 지평을 다시 선언했을 때 과거 표본이 조용히 새 선언으로 재귀속된다
-                    # (성과 비교의 모수가 사후에 바뀌는 것 = 측정 오염).
-                    "sleeve_revision": US_SLEEVE_DECLARATION_REVISION,
+                    # 지평(sleeve) revision — **이 전략 1건**의 {strategy_id: sleeve} 지문이라
+                    # geometry 변경에도, 다른 시드의 추가·삭제에도 불변이고 **이 전략의 지평이
+                    # 재선언될 때만** 바뀐다. 표본에 찍어 두지 않으면 나중에 지평을 다시 선언했을 때
+                    # 과거 표본이 조용히 새 선언으로 재귀속된다(성과 비교의 모수가 사후에 바뀌는 것
+                    # = 측정 오염). W7(2026-09-05) 이전에는 맵 **전체** 지문
+                    # (US_SLEEVE_DECLARATION_REVISION)을 찍었는데, 그러면 시드를 하나 추가하기만
+                    # 해도 값이 회전해 성과 리더가 과거 표본 전부를 UNKNOWN 으로 격리했다
+                    # (us_catalog.strategy_sleeve_revision docstring — 그 결함의 수리).
+                    # 미등록 strategy_id 는 지평 자체가 없으므로 None 을 그대로 싣는다(추정 금지 —
+                    # 리더는 strategy_id 미등록을 UNREGISTERED_STRATEGY_ID 로 따로 센다).
+                    "sleeve_revision": strategy_sleeve_revision(leg.strategy_id),
                     "llm_selection": dict(leg.approval_lineage),
                     # G7: KR 과 **같은 좌표**로 싣는다 — feature_snapshot["entry_meta"]
                     # ["external_context"](trade/infra/runtime/shadow_lifecycle.py:1462·5493).

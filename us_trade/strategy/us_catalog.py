@@ -41,17 +41,34 @@ US_INVALIDATION_ANCHORS: dict[str, str] = {
     "gap_fill": "prior_high",
 }
 
-# ── 지평 슬리브 축(DK-18 S7 A7) ────────────────────────────────────────────────────────
-# 어휘 SSOT = ``candidate_schema.SLEEVES`` {DAY, SWING, CORE}. US 시드는 그중 **DAY/SWING 만**
-# 선언할 수 있다: CORE 는 장기 모아가기 자본 버킷인데 US 에는 그 버킷의 체결 장부(국장
-# ``core_fills.jsonl`` → ``core_book.json`` 대응물)가 존재하지 않는다 — 미장 코어는 현재 발굴
-# 스크린(``us_trade/learn/us_core_screen_forward.py``)까지만 있고 편입·체결 경로가 없다. 시드가
-# CORE 를 선언하면 그 성과가 측정 불가 행으로 흘러가므로 선언 자체를 여기서 막는다.
+# ── 지평 슬리브 축(DK-18 S7 A7 · W7 2026-09-05 재기준) ─────────────────────────────────
+# 어휘 SSOT = ``candidate_schema.SLEEVES`` {DAY, SWING, CORE}. **시드**가 선언할 수 있는 것은 그중
+# DAY/SWING 뿐이다 — 구 사유("CORE 체결 장부가 없다")는 W7 로 소멸했지만(장부 =
+# ``trade/shared/contracts/us_core_book.py``) 금지는 **더 강한 사유로 유지**된다:
+#
+#   CORE 는 시드가 만드는 슬리브가 아니다. 시드는 후보 → 시나리오 → 사다리 → 스톱 → 1R 로 도는
+#   진입 규칙이고 그 체결은 전부 ``us_shadow_book``(스톱 필수 장부)에 들어간다. CORE 편입은 그
+#   경로를 하나도 타지 않는다 — 스크린 상위 N 을 월 1회 등가중으로 담는 별도 원장
+#   (``us_core_fills.jsonl`` → ``us_core_book.json``)이고 종목별 하드 스탑이 없다.
+#   시드가 CORE 를 선언하면 스톱 기반 시나리오 청산이 성과 리더의 CORE 행으로 흘러들어, 같은 행이
+#   두 원장에서 값을 받는다(대시보드 CORE 행의 소스 = us_core_book 단일 — dashboard/
+#   us_shadow_perf_reader.py::_core_sleeve_row). 그래서 선언 자체를 여기서 막는다.
 US_SEED_SLEEVES: frozenset[str] = frozenset({"DAY", "SWING"})
 if not US_SEED_SLEEVES <= SLEEVES:
     raise RuntimeError(
         "US_SEED_SLEEVES must be a subset of candidate_schema.SLEEVES — 어휘가 갈리면 미장 성과가 "
         f"국장과 다른 축으로 집계된다: extra={sorted(US_SEED_SLEEVES - SLEEVES)}"
+    )
+
+# **원장이 존재하는** 슬리브(≠ 시드가 선언 가능한 슬리브). 성과 리더가 "이 슬리브를 집계할 수 있나"를
+# 이 상수로 읽는다 — 행 목록을 리더가 따로 하드코딩하면 장부 신설·폐기가 화면에 반영되지 않는다.
+#   · DAY/SWING → ``us_shadow_book``(스톱·1R 장부, 시드 경로)
+#   · CORE      → ``us_core_book``(스톱 없는 자본 버킷, 스크린 경로 — W7)
+US_LEDGER_SLEEVES: frozenset[str] = frozenset({"DAY", "SWING", "CORE"})
+if not US_LEDGER_SLEEVES <= SLEEVES or not US_SEED_SLEEVES <= US_LEDGER_SLEEVES:
+    raise RuntimeError(
+        "US_LEDGER_SLEEVES must be a subset of candidate_schema.SLEEVES and a superset of "
+        f"US_SEED_SLEEVES: ledger={sorted(US_LEDGER_SLEEVES)} seed={sorted(US_SEED_SLEEVES)}"
     )
 
 
@@ -343,13 +360,11 @@ US_SLEEVE_BY_STRATEGY_ID: dict[str, str] = {
 def sleeve_declaration_revision(seeds: tuple[UsStrategySeed, ...]) -> str:
     """``{strategy_id: sleeve}`` 만으로 만든 지평 선언 revision(geometry 변경에 불변).
 
-    ⚠️ 알려진 과잉 발화(DK-18 U-C 각인): 맵 **전체**의 해시라 기존 시드의 지평을 하나도 바꾸지
-    않고 **새 시드를 추가**하기만 해도 값이 회전한다 → 성과 리더가 과거 표본을 전부
-    ``SLEEVE_REVISION_MISMATCH`` 로 격리한다(dashboard/us_shadow_perf_reader.py::_sleeve_attribution).
-    S05 추가 시점의 실피해 = 0(``data/us/ledger/counterfactual/trade_events-*.jsonl`` 0건 = 청산
-    표본 0). 표본이 쌓인 뒤 시드를 더 늘리려면 이 게이트를 **전략별 비교**로 좁혀야 한다 —
-    지금 고치지 않은 이유는 스탬프 생산자(us_trade/manage/us_shadow_book.py)와 리더의 판정을
-    함께 바꿔야 하는 별건이기 때문이다(현 슬라이스 쓰기 경계 밖).
+    ⚠️ 이 값은 맵 **전체**의 지문이라 기존 시드의 지평을 하나도 바꾸지 않고 **새 시드를 추가**하기만
+    해도 회전한다. 그래서 이 값은 **귀속 게이트로 쓰지 않는다** — 그 자리는 W7(2026-09-05)에서
+    :func:`strategy_sleeve_revision`(전략 1건 지문)으로 좁혔다. 여기 남는 용도는 "지금 선언 전체가
+    무엇인가"의 표시·비교 좌표 하나뿐이다(dashboard/us_shadow_perf_reader.py 의
+    ``coverage.revision_check.current``).
     """
     declaration = {seed.strategy_id: seed.sleeve for seed in seeds}
     encoded = json.dumps(declaration, sort_keys=True, separators=(",", ":"))
@@ -357,6 +372,34 @@ def sleeve_declaration_revision(seeds: tuple[UsStrategySeed, ...]) -> str:
 
 
 US_SLEEVE_DECLARATION_REVISION: str = sleeve_declaration_revision(US_STRATEGY_SEEDS)
+
+# 진입 스냅샷에 찍는 **전략 1건**의 지평 지문 접두어. 맵 전체 지문(``us-sleeve-``)과 접두어를
+# 나눠 둬서, 원장에 남은 문자열만 보고 "어느 판정 규약으로 찍힌 스탬프인가"를 알 수 있다.
+_STRATEGY_SLEEVE_REVISION_PREFIX = "us-sleeve1-"
+
+
+def strategy_sleeve_revision(strategy_id: str | None) -> str | None:
+    """전략 1건의 지평 지문(``{strategy_id: sleeve}`` 단일 항목 해시). 미등록은 ``None``.
+
+    **왜 맵 전체가 아니라 전략 1건인가(W7 수리 · DK-18 U-C 결함)**: 귀속 게이트가 맵 전체 지문을
+    쓰면 *기존 시드의 지평을 하나도 바꾸지 않고 새 시드를 추가하기만 해도* 값이 회전해, 성과 리더가
+    과거 표본 전부를 ``SLEEVE_REVISION_MISMATCH`` 로 격리한다(축이 통째로 죽는다). 실제로 S05 추가가
+    그 회전을 일으켰고, 그 시점 실피해가 0 이었던 것은 청산 표본이 0 이었기 때문일 뿐이다.
+
+    전략 1건 지문은 **그 전략의 지평이 재선언될 때만** 바뀐다 — 게이트가 잡아야 하는 사건
+    ("이 표본을 지금 선언으로 귀속해도 되나")과 정확히 같은 집합이다. 시드 추가·삭제·geometry 튜닝
+    어느 것에도 반응하지 않는다.
+
+    생산자 = ``us_trade/manage/us_shadow_book.py`` 의 ENTRY_SNAPSHOT 발행부(``feature_snapshot
+    ["sleeve_revision"]``) · 소비자 = ``dashboard/us_shadow_perf_reader.py::_sleeve_attribution``.
+    """
+    if strategy_id is None:
+        return None
+    sleeve = US_SLEEVE_BY_STRATEGY_ID.get(strategy_id)
+    if sleeve is None:
+        return None
+    encoded = json.dumps({strategy_id: sleeve}, sort_keys=True, separators=(",", ":"))
+    return _STRATEGY_SLEEVE_REVISION_PREFIX + hashlib.sha256(encoded.encode()).hexdigest()[:24]
 
 
 def seed_sleeve(strategy_id: str | None) -> str | None:

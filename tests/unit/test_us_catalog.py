@@ -13,6 +13,7 @@ from trade.shared.contracts.candidate_schema import SLEEVES
 
 from us_trade.strategy.us_catalog import (
     US_INVALIDATION_ANCHORS,
+    US_LEDGER_SLEEVES,
     US_SEED_SLEEVES,
     US_SLEEVE_BY_STRATEGY_ID,
     US_SLEEVE_DECLARATION_REVISION,
@@ -21,6 +22,7 @@ from us_trade.strategy.us_catalog import (
     match_seed,
     seed_sleeve,
     sleeve_declaration_revision,
+    strategy_sleeve_revision,
 )
 
 
@@ -92,10 +94,53 @@ def test_seed_sleeve_lookup_never_guesses():
 
 
 def test_sleeve_vocabulary_is_a_subset_of_the_shared_contract():
-    """어휘 SSOT = candidate_schema.SLEEVES. US 는 그중 DAY/SWING 만 선언 가능."""
+    """어휘 SSOT = candidate_schema.SLEEVES. **시드**가 선언할 수 있는 것은 DAY/SWING 뿐이다."""
     assert US_SEED_SLEEVES <= SLEEVES
     assert {"DAY", "SWING"} == US_SEED_SLEEVES
     assert "CORE" in SLEEVES and "CORE" not in US_SEED_SLEEVES
+
+
+def test_core_is_a_ledger_sleeve_but_never_a_seed_sleeve():
+    """W7: CORE 장부는 생겼지만(원장 축) **시드**는 여전히 CORE 를 선언할 수 없다.
+
+    구 금지 사유("US 에 코어 체결 장부가 없다")는 소멸했다. 금지는 더 강한 사유로 남는다: CORE 는
+    시드 경로(후보→시나리오→사다리→스톱→1R)를 하나도 타지 않는 별도 원장이라, 시드가 CORE 를
+    선언하면 스톱 기반 시나리오 청산이 성과 리더의 CORE 행으로 흘러들어 그 행이 두 원장에서 값을
+    받는다(같은 사실의 출처가 둘).
+    """
+    assert US_LEDGER_SLEEVES == {"DAY", "SWING", "CORE"} <= SLEEVES
+    assert US_SEED_SLEEVES < US_LEDGER_SLEEVES
+    with pytest.raises(ValueError, match="sleeve 'CORE'"):
+        _seed(sleeve="CORE")
+
+
+def test_strategy_sleeve_revision_does_not_rotate_when_a_seed_is_added():
+    """DK-18 U-C 결함의 재현 → 수리 잠금.
+
+    (결함) 맵 **전체** 지문은 기존 시드의 지평을 하나도 바꾸지 않고 새 시드를 추가하기만 해도
+    회전한다 → 성과 리더가 과거 표본 전부를 SLEEVE_REVISION_MISMATCH 로 격리한다(축이 죽는다).
+    (수리) 귀속 게이트가 쓰는 값은 **전략 1건**의 지문이라 그 전략의 지평 재선언에만 반응한다.
+    """
+    added = (*US_STRATEGY_SEEDS, _seed("US-S99_NEW", sleeve="DAY"))
+
+    # 결함의 재현: 맵 전체 지문은 시드 추가만으로 회전한다(그래서 게이트로 쓰지 않는다).
+    assert sleeve_declaration_revision(added) != US_SLEEVE_DECLARATION_REVISION
+
+    # 수리: 기존 전략들의 지문은 시드가 늘어도 한 글자도 바뀌지 않는다.
+    before = {s.strategy_id: strategy_sleeve_revision(s.strategy_id) for s in US_STRATEGY_SEEDS}
+    assert all(v is not None and v.startswith("us-sleeve1-") for v in before.values())
+    assert before == {
+        s.strategy_id: strategy_sleeve_revision(s.strategy_id) for s in US_STRATEGY_SEEDS
+    }
+    # 지평이 다른 두 전략은 서로 다른 지문을 갖는다(전략별 격리가 실효한다).
+    day = next(s for s in US_STRATEGY_SEEDS if s.sleeve == "DAY")
+    swing = next(s for s in US_STRATEGY_SEEDS if s.sleeve == "SWING")
+    assert strategy_sleeve_revision(day.strategy_id) != strategy_sleeve_revision(
+        swing.strategy_id
+    )
+    # 미등록·None 은 지문이 없다(추정 금지).
+    assert strategy_sleeve_revision("no_such_strategy") is None
+    assert strategy_sleeve_revision(None) is None
 
 
 def test_declaration_revision_is_blind_to_geometry_but_tracks_horizon():
