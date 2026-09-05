@@ -3231,7 +3231,7 @@ def test_real_surface_snapshot_tripwire_compares_content_not_mtime(tmp_path, mon
     """conftest tripwire 자체 검증(S13 동반③): 판정 의미는 **내용 비교** 그대로다.
 
     구 구현은 테스트마다 실 스냅샷(실측 176MB)을 두 번 읽어 두 바이트열을 동시에 들고 비교했다
-    (전수 17,000+ 테스트 × 2회). 지금은 (크기, mtime_ns) 신원 + 스트리밍 sha256 이고 세대별 캐시가
+    (전수 17,000+ 테스트 × 2회). 지금은 (크기, mtime_ns, 파일 ID) 신원 + 스트리밍 sha256 이고 세대별 캐시가
     재계산을 막는다 — 같은 내용을 다시 쓴 경우는 여전히 **통과**해야 하고(무해), 내용이 바뀌면
     반드시 **다르게** 보여야 한다. 가드가 조용히 무력화되면 실 스냅샷 오염이 다시 초록으로 지나간다.
     """
@@ -3260,7 +3260,13 @@ def test_real_surface_snapshot_tripwire_compares_content_not_mtime(tmp_path, mon
     assert rewritten_digest == first_digest
     assert hashed["count"] == 1
 
-    probe.write_bytes(b'{"a": 2}')
+    # 내용이 바뀐 세대 = producer 계약대로 **atomic replace**(새 파일 ID). 같은 크기를 제자리에 다시
+    # 쓰면 한 시계 tick 안에서 (크기, mtime_ns) 가 첫 세대와 충돌해 캐시된 옛 digest 가 나올 수
+    # 있다(W10-A probe 200회 중 116) — 실 스냅샷은 write_json 이 atomic replace 로만 쓰므로 그
+    # 경로가 계약이고, 신원의 파일 ID 축이 세대를 가른다.
+    changed = tmp_path / "surface_snapshot.json.tmp"
+    changed.write_bytes(b'{"a": 2}')
+    os.replace(changed, probe)
     assert guard._real_snapshot_fingerprint(probe)[1] != first_digest
 
     probe.unlink()

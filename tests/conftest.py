@@ -45,21 +45,24 @@ def _guard_real_state_token_cache():
     )
 
 
-#: 실 스냅샷 (크기, mtime_ns) → 그 세대의 sha256. 세대가 안 바뀌면 해시를 다시 계산하지 않는다.
+#: 실 스냅샷 (크기, mtime_ns, 파일 ID) → 그 세대의 sha256. 세대가 안 바뀌면 해시를 다시 계산하지 않는다.
+#: 파일 ID(``st_ino`` — Windows 는 NTFS file index)를 신원에 넣는 이유(W10-A 실측 2026-09-05): 같은 크기의
+#: 파일을 한 시계 tick 안에 두 번 쓰면 (크기, mtime_ns) 가 충돌해 **옛 digest 를 돌려줬다**(probe 200회 중
+#: 116). producer 는 atomic replace 라 세대마다 새 파일 ID 를 받으므로 ID 가 세대를 가른다.
 #: 전수 pytest 는 17,000+ 테스트라, 테스트마다 파일을 통째로 읽던 구 구현은 176MB 를 **2회** 읽고
 #: 비교 순간 두 바이트열(332MB)을 동시에 상주시켰다(S13 실측). 세대는 실행 중 producer 가 쓸 때만
 #: 바뀌므로 해시는 사실상 몇 번만 계산된다.
-_REAL_SNAPSHOT_DIGESTS: dict[tuple[int, int], str] = {}
+_REAL_SNAPSHOT_DIGESTS: dict[tuple[int, int, int], str] = {}
 
 
-def _real_snapshot_fingerprint(path: Path) -> tuple[tuple[int, int] | None, str | None]:
-    """실 스냅샷의 ``((크기, mtime_ns), sha256)``. 부재 = ``(None, None)``.
+def _real_snapshot_fingerprint(path: Path) -> tuple[tuple[int, int, int] | None, str | None]:
+    """실 스냅샷의 ``((크기, mtime_ns, 파일 ID), sha256)``. 부재 = ``(None, None)``.
 
     신원과 내용이 **서로 맞는 쌍**만 돌려준다: 해시 도중 producer 가 파일을 갈아치웠으면(신원이
     달라졌으면) 다시 읽는다. 원자적 replace 중인 Windows 는 잠깐 읽기를 거부할 수 있는데, 그것은
     테스트의 잘못이 아니므로 짧게 재시도한다(구 구현과 같은 예산).
     """
-    identity: tuple[int, int] | None = None
+    identity: tuple[int, int, int] | None = None
     digest: str | None = None
     for _ in range(3):
         identity = _real_snapshot_identity(path)
@@ -75,7 +78,7 @@ def _real_snapshot_fingerprint(path: Path) -> tuple[tuple[int, int] | None, str 
     return (identity, digest)  # 경합이 계속됨 = 파일이 실제로 바뀌는 중(비교가 그 사실을 본다)
 
 
-def _real_snapshot_identity(path: Path) -> tuple[int, int] | None:
+def _real_snapshot_identity(path: Path) -> tuple[int, int, int] | None:
     for attempt in range(10):
         try:
             stat = path.stat()
@@ -86,7 +89,7 @@ def _real_snapshot_identity(path: Path) -> tuple[int, int] | None:
                 raise
             time.sleep(0.01)
             continue
-        return (stat.st_size, stat.st_mtime_ns)
+        return (stat.st_size, stat.st_mtime_ns, stat.st_ino)
     return None  # pragma: no cover - loop always returns or raises
 
 
