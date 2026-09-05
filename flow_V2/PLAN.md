@@ -1891,8 +1891,16 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   LOOKAHEAD/UNKNOWN, 기존 슬롯 `gap_count`·`coverage`·`EvidenceHealth` 재사용) + 측정 계약(SUSPECT_CA ↔ DART 공시 D+5 precision ≥0.80,
   차단률 ≤5% 사전 측정). 착수 = **T1**(계보 자기잠금 해소·재계보화 CLI)·**T2/T3/T6**(커널·결번 계량·gap_count 5지점·SUSPECT_CA·US
   envelope v2)·**T5**(분봉 절단 정직화) 코더 3팀 · **T4**(진입 hard block + safety 감사)는 T2/T3 후.
-- [~] **W4 외부 무료 소스 갭 채움(general-purpose 조사→coder)** — 공매도 잔고·지수 선물/야간·VIX·AAII/NAAIM·Fear&Greed·EDGAR full-text·
-  Finviz/StockAnalysis 등 무료·이용약관 허용 소스만, 결손 축 우선.
+- [x] **W4 무료 소스 조사 완료(general-purpose, `C:/tmp/w4_free_sources/FINAL_REPORT.md`)** — 10축 중 3축은 기보유(야간선물·ETF/13F·KR
+  투자자 동향), Finnhub 한도는 병목 아님(60콜/분). 실결손 6축 채택: ⑤US breadth = **내부 계산**(원장 511파일, 외부 콜 0) · ③VIX
+  기간구조 = Yahoo caret 5종(기존 `^VIX` 와 같은 API, 각 200) · ⑥US 캘린더 시각 = BEA `release_dates.json`(200·31지표·UTC 오프셋) ·
+  ⑥KR 캘린더 = 국가데이터처 `mods.go.kr` + BOK(200·실파싱·robots 허용) · ⑧EDGAR FTS(SEC 무료 재사용) · ForexFactory 필터가 EUR/JPY/CNY
+  를 드롭 중(114행 9통화). **①KR 공매도 잔고 = 무료 원천 부재(6각도)** → UNSUPPORTED 유지, KRX MDC 잠금 해제는 owner. 기각 = CNN
+  F&G(418+robots Disallow)·Cboe put/call(2019 종료·API 금지)·Nasdaq 옵션체인·FRED breadth. **정합성 결함(lead 판정 필요)**: 저장소가
+  이미 `api.nasdaq.com`(robots Disallow) 을 US 섹터/시총 소스로 쓰고 있어 신규만 기각하면 잣대가 둘 — owner/lead 회의 항목. 착수 =
+  **W4-P0a**(VIX 기간구조·BEA·ForexFactory 다통화) · **W4-P0b**(KR 경제지표 캘린더 provider·KOGL 유형 각인) · **W4-P0c**(US breadth
+  내부 계산 커널·provider). P1 = EDGAR FTS(8-K 사건유형 축·SEC 10 req/s 파일락 재사용)·SPDR holdings·AAII(23주 창). owner 결정 = KRX
+  MDC 본인 인증·KOGL 제2유형 해석·Alpha Vantage 키 probe·네이버 테마 robots/약관 상충·Cboe 서면 동의·nasdaq.com 잣대 통일.
 - [~] **W5 데스크 UI/UX 개편(impeccable · coder 2)** — 레이아웃 정렬·위계·신규 위젯(US 태그/등급·tag_edge·EOD 회고·cohort·방향성)·
   브리핑 화면. 실브라우저 검증.
 - [x] **W6 방향성 예측 조사 완료(researcher, `C:/tmp/w6_direction/`)** — 현황: 국면/방향 생산자 8종 중 **측정 있는 것 = 스코어카드 1종뿐**
