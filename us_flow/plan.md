@@ -281,6 +281,58 @@ class UsShadowComparisonRuntime:
 **문서 드리프트 정정**: `flow_V2/PLAN.md` "6,970종목" → 실물 6,175(필터 v3) · 본 문서 헤드
 "보류 트랙" → 활성 선언(상단).
 
+## §W6-f. US 전유니버스 일봉 **다년 백필** (2026-09-06 — 구현·리허설 완료 / 실적용 lead 판정 대기)
+
+**문제(실측)**: `data/us/state/us_market_ohlcv_history/` = 511 파일(2024-08-22~2026-09-04)이고 그중
+**501 파일이 단일 백필**(`fetched_at` 2026-08-24T08:03:09Z, `price_basis=adjusted` 511/511·불일치 0).
+15 개월 깊이로는 US 종목 방향 등급(KR `sdg.r1` 자매 — 월 관측 24개 계약)·breadth 250 관측·KR/US 교차
+국면 측정이 **판정 불가**다.
+
+**구현**: `us_trade/observe/providers/us_ohlcv_backfill.py`(계획·spool·재시작·조정기준 대조·병합) +
+`scripts/backfill_us_ohlcv_history.py`(CLI 3모드) + `tests/unit/test_us_ohlcv_backfill.py`(24건).
+쓰기는 기존 `UsMarketOhlcvStore.write_through` 한 지점만 지난다(스키마·불변성·PIT·atomic 재사용).
+
+- **콜 예산**: yfinance 1.5.2 는 **티커당 HTTP 1회**(`multi.py::_download_one`) → 10년을 한 번에 받는
+  것이 1년씩 10회보다 10배 싸다. 전 유니버스 1패스 = **6,170 요청**(배치는 스레드 묶음일 뿐).
+- **spool**: 6,170×10년 ≈ 1,500만 봉이라 메모리 불가 → 월 샤드로 흩뿌리고 한 달씩 병합. 배치 단위
+  진행 스탬프로 재시작 복구.
+- **조정기준 봉합 방어**: `history_fetch_with_integrity` 는 `price_basis` **문자열**만 비교해 서로 다른
+  `fetched_at` 의 봉합면을 탐지하지 못한다. 10년 fetch 는 기존 원장 날짜도 함께 돌려주므로 겹치는
+  날짜의 종가를 대조해 |log 드리프트| ≥ 2% 인 심볼(그 사이 분할·대형배당)은 **spool 단계에서 제외**한다.
+- **정직성**: 유니버스 = 오늘 상장 목록 → 구조적 **생존편향**(계획·스탬프에 각인). 수집 실패 심볼 전수
+  열거. 샤드 손상·수집 미완료·심볼 커버리지 미달이면 **병합을 거부**한다(불변 원장에 열화 동결 금지).
+
+**리허설(50 심볼 × 10년, 복제본 `C:/tmp/w6f_replica`)**: fetch 11.5s · 수집 49/50(seam 1: AACG
+드리프트 3.35%) · 미확인 2 · 드리프트 밴드 <0.1% 37 / <0.5% 6 / <1% 2 / <2% 2 / ≥2% 1 · 병합 5.5s ·
+날짜 2,501 신규 + 13 기보유 + **2 empty**. 그 2 = 2018-12-05·2025-01-09(아래 캘린더 결함).
+63세션 월말 격자에서 **관측 117개**(현 원장 대비 최대 24 → 117) · CA 점프 제외 4.99% · 63세션 전
+봉 결측 1.60%.
+
+**부수 수리(같은 커밋)**: `US_AD_HOC_CLOSURES` 가 빈 셋이라 2018-12-05·2025-01-09(National Day of
+Mourning — NYSE 휴장)이 개장일로 계산됐다. 그 날짜를 지나는 모든 창이 `daily_series_integrity` 에서
+영구 결번으로 잡힌다. 근거 3중(10년 probe 4종목 전부 결번 · 운영 원장에 `US_20250109.json` 부재 ·
+`us_flow/observe/research.md §1` 이 예로 명시) → 두 날짜 등재 + 회귀 락.
+
+**실적용 절차(lead 실행 — 러너 정지 구간 필요, 단일 writer)**:
+
+```bash
+.venv/Scripts/python.exe scripts/backfill_us_ohlcv_history.py --mode plan --offline-universe
+.venv/Scripts/python.exe scripts/backfill_us_ohlcv_history.py --mode fetch --offline-universe     --spool-dir C:/tmp/w6f_spool_full --batch-size 100 --batch-sleep 2 --timeout 60
+.venv/Scripts/python.exe scripts/backfill_us_ohlcv_history.py --mode merge --offline-universe     --spool-dir C:/tmp/w6f_spool_full --min-rows-per-date 500        # 먼저 미적용 표
+.venv/Scripts/python.exe scripts/backfill_us_ohlcv_history.py --mode merge --offline-universe     --spool-dir C:/tmp/w6f_spool_full --min-rows-per-date 500 --apply
+```
+
+예산 = 요청 6,170 · fetch 약 15~25분 · spool 약 1.2GB · 신규 날짜 2,005개 약 0.8~1.07GB
+(현 여유 90GB). 백업 = `C:/tmp/us_ohlcv_backup`(511 파일·263MB).
+
+**열린 결정(owner/lead)**:
+
+1. `ohlcv_issue_values` 의 OHLC 범위 검사가 **ULP 오차**(소급조정 부동소수 1e-16)를 위반으로 보고
+   그 봉을 통째로 버린다 — 실측 ACCO 10년 중 14봉·평균 내부 결번 0.47%. 원장이 **불변**이라 이 수리는
+   백필 **전에** 해야 그 봉들이 들어간다. 기저 계약(KR 공용) 변경이라 별도 판정 대상.
+2. 백필 깊이 10년 vs `max`(생존편향은 어느 쪽이든 동일 — 유니버스가 오늘 기준).
+3. US 방향 등급 자매 착수 여부(아래 seam 3종 선결: 가격 판독 벌크화·CA 가드 래퍼·USD 비용/멤버십 축).
+
 ## §3-b. U1 잔여 (검수 latent 귀속 — 2026-07-12 quant-reviewer MERGE-OK·S0~S2 0)
 
 | # | latent | 해소 메커니즘 | 귀속 |

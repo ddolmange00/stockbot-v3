@@ -28,7 +28,21 @@ from functools import cache
 
 # Unannounced/announced ad-hoc full-day closures the rules cannot derive (P-U2-3).
 # Append announced dates here; keep entries sorted and commented with the reason.
-US_AD_HOC_CLOSURES: frozenset[date] = frozenset()
+#
+# W6-f(2026-09-06) 실측으로 확정: 아래 두 날짜는 규칙 캘린더가 개장일이라 말하지만 **NYSE 는
+# 닫혀 있었다**. 근거 3중 — ①10년 일봉 probe 에서 AAPL/MSFT/JNJ/KO 넷 다 그 날짜 봉이 없다
+# ②운영 원장 ``data/us/state/us_market_ohlcv_history/`` 에 ``US_20250109.json`` 이 없다(전
+# 유니버스 벌크가 그날 0행) ③``us_flow/observe/research.md §1`` 이 2025-01-09 을 임시 휴장 예로
+# 명시한다. 비워 두면 그 날짜를 지나는 모든 창이 :func:`daily_series_integrity` 에서 영구히
+# 결번(GAPPED)으로 잡혀 측정이 오염된다.
+# ⚠️ 2016-09 이전 임시 휴장(예: 2012 허리케인 샌디)은 **열거하지 않았다** — 그 구간을 백필할
+# 때 같은 방법(전 유니버스 0행 날짜 대조)으로 확인해 추가한다.
+US_AD_HOC_CLOSURES: frozenset[date] = frozenset(
+    {
+        date(2018, 12, 5),  # National Day of Mourning — George H. W. Bush
+        date(2025, 1, 9),   # National Day of Mourning — Jimmy Carter
+    }
+)
 
 _MON, _THU, _SAT, _SUN = 0, 3, 5, 6
 _JUNETEENTH_FIRST_NYSE_YEAR = 2022

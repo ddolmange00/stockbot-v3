@@ -143,7 +143,14 @@ def test_ad_hoc_closure_override():
     cal = UsTradingCalendar(ad_hoc_closures=frozenset({mourning}))
     assert cal.is_trading_day(mourning) is False
     assert UsTradingCalendar().is_trading_day(mourning) is True
-    assert frozenset() == US_AD_HOC_CLOSURES  # none announced as of 2026-07
+    # 실측으로 확정된 임시 휴장(W6-f 2026-09-06) — 규칙으로는 개장일로 계산되는 날짜다.
+    assert frozenset({date(2018, 12, 5), date(2025, 1, 9)}) == US_AD_HOC_CLOSURES
+    default = UsTradingCalendar()
+    assert default.is_trading_day(date(2025, 1, 9)) is False
+    assert default.is_trading_day(date(2018, 12, 5)) is False
+    # 바로 앞뒤 세션은 그대로 개장일이다(과잉 차단 방지).
+    assert default.is_trading_day(date(2025, 1, 8)) is True
+    assert default.is_trading_day(date(2025, 1, 10)) is True
 
 
 def test_satisfies_trading_day_calendar_protocol():

@@ -22,7 +22,9 @@
   월요일-계열(MLK·Washington·Memorial·Labor)·목요일(Thanksgiving)·Good Friday는 관측 불필요.
 - `us_early_close_days(year) -> frozenset[date]`: ①Black Friday(항상) ②7/3(월~목일 때만)
   ③12/24(월~목일 때만) — research §1 3조건 그대로.
-- `US_AD_HOC_CLOSURES: frozenset[date]` = 현재 빈 셋(임시 휴장 override — 공표 시 추가·P-U2-3).
+- `US_AD_HOC_CLOSURES: frozenset[date]` = 2018-12-05·2025-01-09 (National Day of Mourning —
+  W6-f 2026-09-06 실측 확정: 10년 일봉 probe 4종목 전부 결번 + 운영 원장에 `US_20250109.json`
+  부재). 임시 휴장 override — 공표 시 추가·P-U2-3. 2016-09 이전 구간은 미열거(백필 시 확인).
 - `class UsTradingCalendar`:
   - `is_open_day(self, yyyymmdd: str) -> bool | None` — `TradingDayCalendar` Protocol 만족(구조적).
     주중 ∧ ¬휴일 ∧ ¬ad-hoc → True. 형식 오류 입력만 None(날조 금지 규약 준수 — 규칙 계산은 항상 답함).
