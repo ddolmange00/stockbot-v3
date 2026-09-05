@@ -220,6 +220,7 @@ __all__ = [
     "us_core_screen_forward_path",
     "us_index_history_cache_path",
     "us_intraday_evidence_log_path",
+    "runner_watchdog_log_path",
     "us_market_ohlcv_cache_dir",
     "us_sec_facts_dir",
     "us_sec_facts_path",
@@ -339,6 +340,12 @@ BAND_TRANSITION_LOG_FILENAME = "band_transitions.jsonl"
 # 슬롯마다 덮어써지므로 그날의 관측 이력은 이 원장에만 남는다. 임계 재교정의 유일한 1차 근거이며
 # trade-inert(측정 substrate — 주문·시나리오 소비자 0).
 US_INTRADAY_EVIDENCE_LOG_FILENAME = "us_intraday_evidence.jsonl"
+
+# W9 러너 워치독 관측 원장(runner_watchdog.jsonl · data/observe 루트). 워커 슬롯이 "가동 요구 창에서
+# 러너가 죽었나"를 판정한 사건(재기동 위임·검증 결과·breaker·hung 경보)을 append 한다. 러너가 죽어
+# 있을 때도 읽혀야 하므로 **러너가 쓰는 surface 스냅샷이 아니라** 워커가 직접 쓰는 파일이다
+# (`data/state/runtime_watchdog.json` 은 breaker 회계 = trade/infra/runtime/runtime_watchdog.py 소유).
+RUNNER_WATCHDOG_LOG_FILENAME = "runner_watchdog.jsonl"
 
 # S6-B2 표면→코어 요청 마커 디렉토리(파일 경계). keyless 운영표면(discord)은 KIS 키가 없어 스캔/워치
 # 큐레이션을 직접 실행할 수 없다 → 요청을 이 디렉토리에 JSON 마커로 write 하고, 트레이드 러너가
@@ -951,6 +958,17 @@ def us_intraday_evidence_log_path(base_dir: str | Path) -> Path:
     KST 익일이라 KST 파티션을 쓰면 한 세션이 두 파일로 쪼개진다.
     """
     return Path(base_dir) / US_INTRADAY_EVIDENCE_LOG_FILENAME
+
+
+def runner_watchdog_log_path(observe_dir: str | Path | None = None) -> Path:
+    """W9 러너 워치독 관측 원장(``data/observe/runner_watchdog.jsonl``).
+
+    ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본(:func:`surface_snapshot_path` 동형 규약).
+    일자 파티션을 두지 않는 이유 = 사건이 드물고(정상 가동이면 0행) "언제부터 러너가 없었나"를
+    한 파일에서 이어 읽어야 하기 때문이다.
+    """
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / RUNNER_WATCHDOG_LOG_FILENAME
 
 
 def factor_snapshots_dir(observe_dir: str | Path | None = None) -> Path:

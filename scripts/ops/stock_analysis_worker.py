@@ -55,8 +55,20 @@ plist 를 승계하고 env 로만 조정한다:
 reject 원장·후보 파일·trade_events·로컬 봉 아카이브뿐이라 네트워크는 아카이브 as-of 이후 구간의
 KIS quote-only 폴백 하나이고, 주문·계좌 무접촉이다.
 
+W9(2026-09-05): **러너 워치독**도 이 워커의 데몬 슬롯(``desk-runner-watchdog``)이 돌린다 — 9/4
+러너가 개장 4시간 전 외부 종료된 뒤 되살리는 스케줄러가 없어 그날 진입이 0이었다(판정기
+``trade/infra/runtime/runtime_watchdog.py`` 는 이미 있었고, 구 스케줄이 macOS LaunchAgent 라
+Windows 에서 안 돌았다). 5분 주기로 **가동 요구 창**(KR 평일 06:00~16:30 KST · US 개장일
+16:30~익일 06:00 KST) 안에서만 heartbeat stale ∧ 프로세스 부재를 확인해 공식 런처
+(``scripts/restart_bot.py start``, 데스크 런처 ``delegate_runner_start`` 위임 1곳)에 기동을 맡긴다.
+kill 활성·운영자 자동매매 OFF(진입 스위치 잠금/부재)·창 밖이면 기동하지 않고, 30분 안 시도 3회면
+breaker 가 열려 경보만 낸다. 관측은 ``data/observe/runner_watchdog.jsonl`` + 스탬프.
+
 🔴 안전: 이 워커는 **read-only 연구 기능**이다 — analyze_stock 은 계정없는 quote 클라이언트
-(KisQuoteOnlyConfig, 주문/잔고 구조적 불가) + DART 공시만 쓴다. 주문·봇·러너·kill 경로 무접촉.
+(KisQuoteOnlyConfig, 주문/잔고 구조적 불가) + DART 공시만 쓴다. 주문 경로 무접촉이며, 러너에
+대해서는 **기동 위임만** 있고 종료 능력이 없다(kill·진입 스위치는 fail-safe 리더로 읽기만 —
+운영자 상태 파일을 쓰지 않는다. 기계 검증 = tests/unit/test_process_boundary.py::
+test_analysis_worker_watchdog_starts_the_runner_only_via_the_official_launcher).
 포트폴리오 목표 기록도 "무엇을 얼마 비중으로 들고 갈지"의 계획일 뿐 주문이 아니다(집행 = KP-3d).
 "자동매매와 무관한 기능"이라 앱 실행 시 함께 기동한다(대표님 2026-08-01 지시).
 
@@ -271,6 +283,9 @@ from us_trade.observe.providers.nasdaq_universe import (  # noqa: E402
 )
 from us_trade.observe.providers.sec_edgar_client import SecEdgarClient  # noqa: E402
 from us_trade.observe.providers.sec_submissions import SecSubmissionsClient  # noqa: E402
+from us_trade.observe.us_candidate_writer import (  # noqa: E402
+    read_observed_trading_date,
+)
 from us_trade.observe.us_market_clock import (  # noqa: E402
     latest_completed_session as latest_completed_us_session,
 )
@@ -3049,6 +3064,12 @@ def _valid_us_candidate(
     trading_date: str,
     now=None,
 ) -> bool:
+    """이 슬롯(모드 × **관측일**)의 산출이 이미 디스크에 있고 아직 유효한가.
+
+    대조 축은 payload ``trading_date`` 가 아니라 **관측일**이다: CLOSE 파일의 ``trading_date`` 는
+    다음 세션(us_candidate_writer.``us_target_session_date``)이라 관측일과 다르고, 그것과 비교하면
+    오늘 만든 CLOSE 산출이 매 사이클 "무효"로 읽혀 스캔이 무한 재실행된다.
+    """
     try:
         raw = read_json_or_none(path)
         parsed = parse_candidate_file(raw)
@@ -3057,7 +3078,7 @@ def _valid_us_candidate(
     return (
         parsed.market == "US"
         and parsed.scan_mode == mode
-        and parsed.trading_date == trading_date
+        and read_observed_trading_date(raw) == trading_date
         and not is_expired(parsed.expires_at, now or utc_now())
     )
 
@@ -3071,11 +3092,14 @@ def _update_us_watchlist_from_scan(candidate_path: Path, state_root: Path) -> bo
     이미 선별된 자동 레코드의 stale/prune만 수행한다. 수동 등록은 그대로 보존한다.
     """
     try:
-        parsed = parse_candidate_file(read_json_or_none(candidate_path))
+        raw_document = read_json_or_none(candidate_path)
+        parsed = parse_candidate_file(raw_document)
         if parsed.market != "US":
             return False
         policy = WatchlistPolicy()
-        trading_date = parsed.trading_date
+        # 수명주기 축은 **관측일**이다(마지막으로 본 날 대비 경과). CLOSE 파일의 ``trading_date``
+        # 는 다음 세션이라 그것으로 재면 stale 일수와 제거 기록 날짜가 미래로 밀린다.
+        trading_date = read_observed_trading_date(raw_document) or parsed.trading_date
         base_date = date.fromisoformat(trading_date)
         store = WatchlistCurationStore(watchlist_path(state_root))
         with CURATION_WRITE_LOCK:
@@ -3408,6 +3432,407 @@ def _start_regime_plan() -> threading.Thread:
     return thread
 
 
+# ══════════════════════════════════════════════════════════════════════════════════════
+# W9 러너 워치독 — 가동 요구 창에서 **죽은** 러너를 공식 런처로 되살린다(기동 위임만·종료 능력 0)
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 근본 사실(2026-09-04): 러너가 개장 4시간 전 외부 종료된 뒤 아무도 되살리지 않아 그날 진입이 0
+# 이었다. 재기동 판정기 자체는 이미 있었다 — ``trade/infra/runtime/runtime_watchdog.py``(manifest·
+# heartbeat 대조 · proven-dead 만 재기동 · durable breaker). 없던 것은 **스케줄러**뿐이다(구 스케줄은
+# macOS LaunchAgent ``scripts/launchd/com.stockbot.v3.heartbeat.plist`` 라 Windows 에서 영원히 안
+# 돈다). 그래서 이 슬롯은 판정기를 새로 만들지 않고 **그 판정기를 워커 주기에 태운다**(OS 스케줄러
+# 등록 금지 — 워커 슬롯이 이 저장소의 상주 스케줄러다).
+#
+# 이 슬롯이 그 위에 더하는 것은 셋뿐이다:
+#   ① **가동 요구 창**: 러너가 24/7 떠 있어야 하는 것이 아니다. KR 평일 06:00~16:30 KST(장전
+#      스캔~마감 정리)와 US 개장일 16:30~익일 06:00 KST(프리마켓~애프터) 안에서만 재기동을
+#      요구한다. 둘 다 휴장이면 요구가 없다(꺼져 있는 것이 정상 — 경보도 내지 않는다).
+#   ② **운영자 의도 존중**: 데스크 자동매매 OFF(``POST /api/control/bot`` → entry_pause active)는
+#      "봇을 끈 것"이다. 그 상태를 5분 뒤 워치독이 되돌리면 owner 2026-08-03 지시("내가 on 누르면
+#      그제서야 자동매매 시작")를 깨뜨린다. 그래서 **진입 스위치가 열려 있을 때만** 되살린다.
+#      ⚠️ Windows 에서 런처 stop 은 TerminateProcess 라 러너가 clean-exit 각인을 남기지 못한다 —
+#      즉 manifest ``desired_state`` 는 운영자 정지 뒤에도 running 으로 남는다. 운영자 의도의 1차
+#      출처가 manifest 가 아니라 **진입 스위치 파일**인 이유다.
+#   ③ **kill 존중**: 비상 정지가 걸려 있으면 기동하지 않는다(손상 = 활성 = 미기동, fail-safe).
+# 진입 스위치·kill 파일은 **읽기만** 한다(운영자의 마지막 선택 보존 — 이 슬롯은 어떤 운영자 상태도
+# 쓰지 않는다). 주문 개방 env(ENABLE_TRADING 계열)는 읽지도 쓰지도 않는다(경로 자체가 없다).
+_RUNNER_WATCHDOG_CHECK_SEC = 300.0
+# heartbeat stale 임계 = 주기 3배(UNMEASURED_PRIOR — 실측 표본 없음). 러너 심장은 진행 pulse 로
+# 최소 30초마다 뛰므로(trade/infra/runtime/heartbeat.make_progress_pulse) 900초는 넉넉히 보수적이다.
+# 이 값은 "죽었다"의 판정이 아니라 **재기동 전 대기**다(진짜 판정 = 프로세스 부재).
+_RUNNER_WATCHDOG_STALE_PRIOR_SEC = 3 * _RUNNER_WATCHDOG_CHECK_SEC
+_RUNNER_WATCHDOG_STALE_ENV = "RUNNER_WATCHDOG_STALE_SEC"
+_RUNNER_WATCHDOG_ENABLED_ENV = "RUNNER_WATCHDOG_ENABLED"
+# 무한 재기동 금지 = durable breaker(회계는 ``runtime_watchdog.json`` 이 소유). 30분 안 시도 3회면
+# 정지하고 경보만 낸다 — 성공했다가 곧 다시 죽는 크래시 루프도 같은 회계에 들어간다.
+_RUNNER_WATCHDOG_MAX_RESTARTS = 3
+_RUNNER_WATCHDOG_RESTART_WINDOW_SEC = 6 * _RUNNER_WATCHDOG_CHECK_SEC
+# 위임 후 "정말 떴나"를 확인하는 창(실측 근거: 프로세스 시작 → manifest 각인 약 4초).
+_RUNNER_WATCHDOG_VERIFY_SEC = 90.0
+_RUNNER_WATCHDOG_VERIFY_INTERVAL_SEC = 3.0
+_RUNNER_WATCHDOG_STAMP = "runner_watchdog_refresh.json"
+# 가동 요구 창(KST hhmm). KR 은 장전 스캔 슬롯(06:30)보다 30분 앞서 열어 부팅 여유를 둔다.
+_KR_RUNNER_WINDOW_OPEN = 600
+_KR_RUNNER_WINDOW_CLOSE = 1630
+# US 창은 KR 창의 여집합(16:30~24:00 + 00:00~06:00) — 그 순간의 **ET 날짜**가 개장일일 때만 요구다.
+# KST 16:30 → ET 당일 02:30~03:30, KST 익일 06:00 → 같은 ET 날짜 16:00~17:00 이라 창 전체가 하나의
+# ET 거래일에 대응한다(썸머타임 이동은 ET 날짜 판정이 흡수한다).
+
+_WATCHDOG_SKIP_DISABLED = "skip_disabled"
+_WATCHDOG_SKIP_NO_WINDOW = "skip_no_window"
+_WATCHDOG_SKIP_LIVENESS_UNKNOWN = "skip_liveness_unknown"
+_WATCHDOG_HEALTHY = "healthy"
+_WATCHDOG_HUNG = "alive_heartbeat_stale"
+_WATCHDOG_SKIP_HEARTBEAT_FRESH = "skip_heartbeat_fresh"
+_WATCHDOG_SKIP_KILL_ACTIVE = "skip_kill_active"
+_WATCHDOG_SKIP_OPERATOR_OFF = "skip_operator_off"
+_WATCHDOG_SKIP_NO_TRADE_ENV = "skip_no_trade_env"
+_WATCHDOG_START = "start"
+# 재기동 경로를 실제로 탄 사이클의 결과 라벨(SSOT = trade/infra/runtime/runtime_watchdog.py 반환값).
+# "stopped"(manifest 가 clean-exit 을 각인) 도 경보다 — **가동 요구 창 안에서** 재기동을 포기한
+# 것이므로 조용히 넘기면 "왜 안 떴나"가 어디에도 안 남는다(Windows 런처 stop 은 강제 종료라 이
+# 상태를 만들지 않는다 — 즉 이 값은 진짜 clean exit 일 때만 나온다).
+_WATCHDOG_RESULT_ALERTS = frozenset(
+    {"halted", "restart_failed", "component_halted", "manifest_unknown", "stale_alive", "stopped"}
+)
+
+_DESK_LAUNCHER_SCRIPT = _REPO / "scripts" / "ops" / "stock_desk.py"
+_desk_launcher_module: Any | None = None
+_runner_watchdog_last_action: str | None = None
+_runner_watchdog_thread: threading.Thread | None = None
+
+
+def _desk_launcher():
+    """``scripts/ops/stock_desk.py`` 로드 — 러너 생사 판정·기동 위임의 기존 SSOT.
+
+    ``scripts/ops`` 는 패키지가 아니라 파일 경로로 연다(``scripts/ops/repair_shadow_book_realized.py``
+    가 같은 방식으로 이 모듈의 생사 판정을 재사용한다 — 복제 금지).
+    """
+    global _desk_launcher_module
+    if _desk_launcher_module is None:
+        spec = importlib.util.spec_from_file_location(
+            "stockbot_desk_launcher_for_watchdog", _DESK_LAUNCHER_SCRIPT
+        )
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"러너 기동 위임 모듈을 열 수 없다: {_DESK_LAUNCHER_SCRIPT}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        _desk_launcher_module = module
+    return _desk_launcher_module
+
+
+def _runner_alive_now() -> bool | None:
+    """러너 생사 — 공식 런처와 **같은 2단 신원**(PID 원장+cmdline, 원장 유실 시 module+env pgrep).
+
+    ``None`` = 판정 불가(모름). 호출부는 모름을 "살아있다" 쪽으로 다룬다 — 이중 기동은 되돌릴 수
+    없고 미기동은 다음 주기에 만회되므로, 모를 때는 띄우지 않는 쪽이 안전 방향이다.
+    """
+    try:
+        desk = _desk_launcher()
+        return bool(desk.runner_alive(desk._RUNNER_PIDFILE, desk._trade_env()))
+    except (OSError, RuntimeError, ImportError, SyntaxError) as exc:
+        print(f"runner watchdog: 러너 생사 판정 실패 {exc!r}", file=sys.stderr)
+        return None
+
+
+def _read_runner_heartbeat(state_root: Path, loop: str) -> dict | None:
+    """러너 심장 판독(부재·손상 = None) — 판정기(run_watchdog_once)에 주입하는 reader."""
+    from trade.infra.runtime.heartbeat import read_heartbeat
+
+    return read_heartbeat(state_root, loop)
+
+
+def _runner_heartbeat_age_sec(state_root: Path, now: datetime) -> float | None:
+    """러너 심장의 최신 나이(초). 기록이 없거나 시각을 못 읽으면 ``None``(= 신선 아님)."""
+    from trade.infra.runtime.heartbeat import HEARTBEAT_LOOPS, heartbeat_age_seconds
+
+    ages: list[float] = []
+    for loop in HEARTBEAT_LOOPS:
+        beat = _read_runner_heartbeat(state_root, loop)
+        if not isinstance(beat, dict):
+            continue
+        age = heartbeat_age_seconds(beat, now=now)
+        if age is not None:
+            ages.append(age)
+    return min(ages) if ages else None
+
+
+def _runner_required_window(now: datetime | None = None) -> str | None:
+    """지금 러너가 떠 있어야 하는가 — ``"KR"`` · ``"US"`` · ``None``(요구 없음).
+
+    KR 은 :func:`_kr_research_scan_slot` 과 같은 관례로 **확정 휴장(``is False``)만** 닫는다(XKRX
+    미가용 = 모름이면 요일 폴백 유지 — 패키지 없는 환경에서 KR 요구가 통째로 사라지지 않게).
+    US 는 규칙 계산 캘린더라 항상 답이 있으므로 ``is True`` 일 때만 요구한다(:func:`_us_auto_scan_slot`
+    과 같은 엄격도).
+    """
+    moment = now or utc_now()
+    kst = moment.astimezone(ZoneInfo("Asia/Seoul"))
+    hhmm = kst.hour * 100 + kst.minute
+    if _KR_RUNNER_WINDOW_OPEN <= hhmm < _KR_RUNNER_WINDOW_CLOSE:
+        if kst.weekday() >= 5:
+            return None
+        calendar = _kr_holiday_calendar_or_none()
+        if calendar is not None:
+            try:
+                if calendar.is_open_day(kst.strftime("%Y%m%d")) is False:
+                    return None
+            except Exception as exc:
+                print(f"KR holiday calendar lookup failed: {exc!r}", file=sys.stderr)
+        return "KR"
+    et_date = moment.astimezone(ET).strftime("%Y%m%d")
+    return "US" if _US_DISPLAY_CALENDAR.is_open_day(et_date) is True else None
+
+
+def decide_runner_watchdog_action(
+    *,
+    enabled: bool,
+    window: str | None,
+    alive: bool | None,
+    heartbeat_age_sec: float | None,
+    stale_after_sec: float,
+    kill_active: bool,
+    entry_open: bool,
+    trade_env_exists: bool,
+) -> tuple[str, str]:
+    """순수 판정(부작용 0 — 프로세스·파일 접근 없음). 반환 = (action, 사유). 순서에 의미가 있다.
+
+    ①워치독 자체가 꺼져 있으면 아무것도 안 한다 ②가동 요구 창 밖이면 러너 부재가 정상이다(경보
+    금지) ③살아 있으면 절대 띄우지 않는다(이중 기동 금지가 최우선) — 다만 살아 있는데 심장이
+    멈췄으면(hung) **경보만** 낸다: 이 슬롯에는 종료 능력이 없어 스스로 교체할 수 없고, 조용히
+    넘기면 "떠 있는데 아무것도 안 하는 봇"이 그대로 방치된다 ④프로세스가 없어도 심장이 신선하면
+    막 죽었거나 기동 중이므로 한 주기 기다린다 ⑤kill·운영자 스위치·자격증명은 **미기동 사유**다.
+    """
+    if not enabled:
+        return _WATCHDOG_SKIP_DISABLED, f"{_RUNNER_WATCHDOG_ENABLED_ENV}=false"
+    if window is None:
+        return _WATCHDOG_SKIP_NO_WINDOW, "가동 요구 창 밖(KR/US 둘 다 휴장이거나 장 시간 아님)"
+    if alive is None:
+        return _WATCHDOG_SKIP_LIVENESS_UNKNOWN, "러너 생사 판정 불가 — 모르면 띄우지 않는다"
+    if alive:
+        if heartbeat_age_sec is None:
+            return _WATCHDOG_HUNG, "러너 프로세스는 있는데 heartbeat 기록이 없다"
+        if heartbeat_age_sec > stale_after_sec:
+            return _WATCHDOG_HUNG, (
+                f"러너 프로세스는 살아 있는데 heartbeat 가 {heartbeat_age_sec:.0f}s 정지"
+                f"(임계 {stale_after_sec:.0f}s) — 이 슬롯은 종료 능력이 없어 경보만 낸다"
+            )
+        return _WATCHDOG_HEALTHY, f"러너 정상(heartbeat {heartbeat_age_sec:.0f}s)"
+    if heartbeat_age_sec is not None and heartbeat_age_sec <= stale_after_sec:
+        return _WATCHDOG_SKIP_HEARTBEAT_FRESH, (
+            f"프로세스는 안 보이지만 heartbeat 가 {heartbeat_age_sec:.0f}s 로 신선 — "
+            "막 죽었거나 기동 중일 수 있어 한 주기 기다린다"
+        )
+    if kill_active:
+        return _WATCHDOG_SKIP_KILL_ACTIVE, "비상 정지(kill switch) 활성 — 기동하지 않는다"
+    if not entry_open:
+        return _WATCHDOG_SKIP_OPERATOR_OFF, (
+            "운영자 자동매매 OFF(진입 스위치 잠금 또는 스위치 파일 부재) — 운영자가 끈 봇을 "
+            "되살리지 않는다"
+        )
+    if not trade_env_exists:
+        return _WATCHDOG_SKIP_NO_TRADE_ENV, "트레이드 env(자격증명) 없음 — 기동 불가"
+    return _WATCHDOG_START, f"{window} 가동 요구 창에서 러너 부재 — 공식 런처에 기동 위임"
+
+
+def _delegate_runner_restart(state_root: Path, detail: dict[str, object]) -> bool:
+    """공식 런처에 기동을 위임하고 **새 러너가 실제로 떴는지** 검증한다(성공 True).
+
+    위임 지점은 데스크 런처의 :func:`stock_desk.delegate_runner_start` 하나다 — 이 파일은 러너
+    모듈을 직접 spawn 하지 않는다(PID 원장·중복 spawn 거부·즉사 감지·로그 로테이션은 전부 공식
+    런처 소유). 검증 축은 둘이다: ①러너 생사 ②``active_runtime.json`` 의 **새 boot_id**. 프로세스는
+    살아 있는데 새 부팅 각인을 못 본 경우도 성공으로 보고하되(더 띄우면 이중 기동이다) 사유를
+    원장에 남긴다.
+    """
+    from trade.infra.runtime.runtime_manifest import read_runtime_manifest
+
+    desk = _desk_launcher()
+    before = read_runtime_manifest(state_root)
+    before_boot = before.boot_id if before is not None else None
+    desk.delegate_runner_start(desk._trade_env())
+    detail["launcher_log"] = str(desk._RUNNER_ENSURE_LOG)
+    deadline = time.monotonic() + _RUNNER_WATCHDOG_VERIFY_SEC
+    alive: bool | None = None
+    while time.monotonic() < deadline:
+        time.sleep(_RUNNER_WATCHDOG_VERIFY_INTERVAL_SEC)
+        alive = _runner_alive_now()
+        if alive is not True:
+            continue
+        current = read_runtime_manifest(state_root)
+        if current is not None and current.boot_id != before_boot:
+            detail["verified"] = "new_boot_id"
+            detail["boot_id"] = current.boot_id
+            return True
+    if alive is True:
+        detail["verified"] = "alive_without_new_boot_id"
+        return True
+    detail["verified"] = "not_observed"
+    return False
+
+
+def _run_runner_watchdog_once(now: datetime | None = None) -> dict[str, object]:
+    """워치독 1회 — 판정 → (필요 시)재기동 위임 → 스탬프 → 원장. 반환 = 그 사이클의 사건 payload."""
+    from trade.infra.runtime.runtime_watchdog import run_watchdog_once
+    from trade.risk.kill_switch import read_active as read_kill_active
+    from trade.risk.kill_switch import read_pause_active
+    from trade.shared.paths import entry_pause_path, resolve_state_dir
+
+    moment = now or utc_now()
+    settings = _surface_settings()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    state_root = resolve_state_dir(settings)  # 러너(manifest·heartbeat writer)와 같은 해석
+    pause_file = entry_pause_path(state_root)
+    kill_file = Path(state_root) / "kill_switch.json"
+    stale_after = settings.get_float(
+        _RUNNER_WATCHDOG_STALE_ENV, _RUNNER_WATCHDOG_STALE_PRIOR_SEC
+    )
+    alive = _runner_alive_now()
+    heartbeat_age = _runner_heartbeat_age_sec(state_root, moment)
+    try:
+        desk = _desk_launcher()
+        trade_env_exists = desk._trade_env().is_file()
+    except (OSError, RuntimeError, ImportError, SyntaxError):
+        trade_env_exists = False
+    pause_present = pause_file.exists()
+    event: dict[str, object] = {
+        "schema_version": "runner_watchdog.v1",
+        "at_utc": moment.isoformat(),
+        "window": _runner_required_window(moment),
+        "runner_alive": alive,
+        "heartbeat_age_sec": heartbeat_age,
+        "stale_after_sec": stale_after,
+        "kill_active": read_kill_active(kill_file),      # 손상 = 활성(fail-safe)
+        "entry_pause_present": pause_present,
+        "entry_paused": read_pause_active(pause_file),   # 손상 = 잠김(fail-safe)
+        "trade_env_present": trade_env_exists,
+    }
+    action, reason = decide_runner_watchdog_action(
+        enabled=settings.get_bool(_RUNNER_WATCHDOG_ENABLED_ENV, True),
+        window=event["window"],
+        alive=alive,
+        heartbeat_age_sec=heartbeat_age,
+        stale_after_sec=stale_after,
+        kill_active=bool(event["kill_active"]),
+        entry_open=pause_present and not event["entry_paused"],
+        trade_env_exists=trade_env_exists,
+    )
+    event["action"], event["reason"] = action, reason
+    if action == _WATCHDOG_START:
+        detail: dict[str, object] = {}
+        desk = _desk_launcher()
+        # 위임 전 마지막 관문 = 데스크 런처와 **같은 결정 규칙**(살아있음·자격증명·진입 잠금 계약이
+        # 두 경로에서 갈라지지 않게 한 함수를 공유한다).
+        gate = desk.decide_runner_action(
+            runner_enabled=True,
+            runner_alive=False,
+            trade_env_exists=trade_env_exists,
+            pause_default_locked=pause_present,
+        )
+        if gate.action != desk._RUNNER_START:
+            event["action"], event["reason"] = f"skip_{gate.action}", gate.message
+        else:
+            result = run_watchdog_once(
+                state_root,
+                now=moment,
+                identity_alive=lambda _manifest: _runner_alive_now() is not False,
+                heartbeat_reader=lambda loop: _read_runner_heartbeat(state_root, loop),
+                restart=lambda: _delegate_runner_restart(state_root, detail),
+                stale_after_sec=stale_after,
+                max_restarts=_RUNNER_WATCHDOG_MAX_RESTARTS,
+                restart_window_sec=_RUNNER_WATCHDOG_RESTART_WINDOW_SEC,
+            )
+            event["action"], event["reason"] = result.status, result.detail
+            event["attempts_in_window"] = result.attempts_in_window
+            event.update(detail)
+    _write_runner_watchdog_stamp(event, observe_dir=observe_dir)
+    if _runner_watchdog_should_log(str(event["action"])):
+        _runner_watchdog_event(event, observe_dir=observe_dir)
+        stream = sys.stderr if _runner_watchdog_is_alert(str(event["action"])) else sys.stdout
+        print(f"runner watchdog: {event['action']} — {event['reason']}", file=stream)
+    return event
+
+
+def _runner_watchdog_is_alert(action: str) -> bool:
+    """운영자가 봐야 하는 사건인가(stderr 로 크게). 정상·요구 없음은 조용히 지나간다."""
+    return action in _WATCHDOG_RESULT_ALERTS or action in {
+        _WATCHDOG_HUNG, _WATCHDOG_SKIP_LIVENESS_UNKNOWN, _WATCHDOG_SKIP_KILL_ACTIVE,
+        _WATCHDOG_SKIP_NO_TRADE_ENV,
+    }
+
+
+def _runner_watchdog_should_log(action: str) -> bool:
+    """원장 append 정책 — 사건(재기동·경보)은 전건, 상태 유지(정상·요구 없음)는 **변화할 때만**.
+
+    5분 주기라 전건 append 는 하루 288행의 잡음이 되고, 반대로 변화만 남기면 "언제부터 이 상태
+    였나"를 잃는다. 그래서 사건성 action 은 항상 남기고 나머지는 전이 시각만 남긴다(마지막 점검
+    시각은 별도 스탬프가 매 주기 보존한다).
+    """
+    global _runner_watchdog_last_action
+    changed = action != _runner_watchdog_last_action
+    _runner_watchdog_last_action = action
+    if action in {
+        _WATCHDOG_SKIP_DISABLED, _WATCHDOG_SKIP_NO_WINDOW, _WATCHDOG_HEALTHY,
+        _WATCHDOG_SKIP_HEARTBEAT_FRESH, _WATCHDOG_SKIP_OPERATOR_OFF,
+    }:
+        return changed
+    return True
+
+
+def _runner_watchdog_event(payload: dict[str, object], *, observe_dir: Path) -> None:
+    """관측 원장 append(fail-soft) — 원장 실패가 워치독을 죽이지 않는다."""
+    from trade.shared.paths import runner_watchdog_log_path
+    from trade.shared.utils.atomic_json import append_jsonl
+
+    try:
+        append_jsonl(runner_watchdog_log_path(observe_dir), payload)
+    except (OSError, ValueError) as exc:
+        print(f"runner watchdog ledger append failed: {exc!r}", file=sys.stderr)
+
+
+def _write_runner_watchdog_stamp(event: dict[str, object], *, observe_dir: Path) -> None:
+    """마지막 점검 스탬프(매 주기 덮어쓰기) — "워치독이 살아서 보고 있나"의 1차 출처.
+
+    ``data/state/runtime_watchdog.json``(breaker 회계)과 별도 파일인 이유: 그쪽은 재기동 경로를
+    실제로 탄 사이클에만 갱신되므로, 워치독 자체의 생존을 그 파일의 신선도로 판단하면 워치독의
+    조용한 정지를 놓친다.
+    """
+    from trade.shared.utils.atomic_json import write_json
+
+    try:
+        write_json(observe_dir / _RUNNER_WATCHDOG_STAMP, {
+            **event,  # 사건 payload 전체 + 아래 스탬프 고유 키(schema 는 스탬프 것이 이긴다)
+            "schema_version": "runner_watchdog_refresh.v1",
+            "checked_at_utc": event.get("at_utc"),
+            "check_interval_sec": _RUNNER_WATCHDOG_CHECK_SEC,
+            "max_restarts": _RUNNER_WATCHDOG_MAX_RESTARTS,
+            "restart_window_sec": _RUNNER_WATCHDOG_RESTART_WINDOW_SEC,
+        })
+    except (OSError, ValueError) as exc:
+        print(f"runner watchdog stamp write failed: {exc!r}", file=sys.stderr)
+
+
+def _runner_watchdog_loop() -> None:
+    while True:
+        try:
+            _run_runner_watchdog_once()
+        except Exception as exc:  # 워치독 실패가 워커를 죽이지 않는다
+            print(f"runner watchdog slot failed: {exc!r}", file=sys.stderr)
+        time.sleep(_RUNNER_WATCHDOG_CHECK_SEC)
+
+
+def _start_runner_watchdog() -> threading.Thread:
+    global _runner_watchdog_thread
+    if _runner_watchdog_thread is not None and _runner_watchdog_thread.is_alive():
+        return _runner_watchdog_thread
+    thread = threading.Thread(
+        target=_runner_watchdog_loop,
+        name="desk-runner-watchdog",
+        daemon=True,
+    )
+    thread.start()
+    _runner_watchdog_thread = thread
+    return thread
+
+
 def _refresh_us_universe() -> None:
     """미장 검색 유니버스 마스터 일 1회 갱신(SU-1) — keyless(NASDAQ 공개 파일 · KIS/DART 무관).
 
@@ -3517,6 +3942,7 @@ def main() -> int:
     _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
     _start_us_core_screen()  # US-1 SEC 재무 전량 스윕 → 미장 횡단면 스크린(하루 1회 · 주문 0)
     _start_regime_plan()  # DK-17 국면 배치 플랜(기영속 파일만 조립 · ADVISORY_ONLY · 주문 0)
+    _start_runner_watchdog()  # W9 러너 워치독(가동 요구 창에서 죽은 러너만 공식 런처로 재기동 · 종료 능력 0)
     _start_watchlist_disclosures()  # 관심종목 OpenDART/SEC 최신 접수 5분 감시 + 중요 원문 캐시
     _start_filing_digest()  # 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(DART 콜 0 · 주문 0)
     _start_public_figure_digest()  # 레이더 공식 원문 실독 → 로컬 LLM 핵심 추출(피드 host 만 · 주문 0)

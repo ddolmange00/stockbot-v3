@@ -211,7 +211,7 @@ def runner_harness(monkeypatch, desk, tmp_path):
     trade_env = tmp_path / "env" / "trade.env"
     monkeypatch.setattr(desk, "_trade_env", lambda: trade_env)
     delegated: list[Path] = []
-    monkeypatch.setattr(desk, "_delegate_runner_start", lambda env: delegated.append(env))
+    monkeypatch.setattr(desk, "delegate_runner_start", lambda env: delegated.append(env))
     state = {"alive": False}
     monkeypatch.setattr(desk, "runner_alive", lambda pidfile, env, **kw: state["alive"])
     return {
@@ -296,7 +296,7 @@ def test_delegation_calls_the_official_launcher_without_touching_order_env(
         return object()
 
     monkeypatch.setattr(desk, "spawn_detached", _fake_spawn)
-    desk._delegate_runner_start(tmp_path / "env" / "trade.env")
+    desk.delegate_runner_start(tmp_path / "env" / "trade.env")
 
     # cross-platform: python + scripts/restart_bot.py start (venv interpreter resolved at runtime)
     assert len(captured["argv"]) == 3

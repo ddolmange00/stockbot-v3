@@ -37,6 +37,9 @@ boundary is now core ↛ (separate) discord surface. Static scans — no import 
     ``--with-runner`` 경로)의 기동 형태 + 종료 능력 없음.
   - ``test_dashboard_controls_the_runner_only_through_the_official_launcher`` — 데스크 토글
     (``POST /api/control/bot``)의 기동/정지 형태. 러너 모듈 직접 spawn·전체 정지·sweep 금지.
+  - ``test_analysis_worker_watchdog_starts_the_runner_only_via_the_official_launcher`` (W9,
+    2026-09-05) — 분석 워커 러너 워치독 슬롯의 기동 형태. 죽은 러너 재기동 권한은 갖되 종료
+    능력은 0이고, 운영자 상태(kill·진입 스위치)는 읽기 전용이다.
 """
 from __future__ import annotations
 
@@ -51,6 +54,9 @@ _TELEGRAM_SINK_ROOT = _REPO_ROOT / "surface" / "telegram"
 # 2026-08-01: curses Desk(surface/desk/) 은퇴 — Desk 표면 = 웹(dashboard/). 구 desk 전용 가드는
 # 스캔 대상이 사라져 vacuous 해지므로 아래에서 dashboard 기준으로 재조준했다(삭제 아님).
 _WEB_DESK_LAUNCHER = _REPO_ROOT / "scripts" / "ops" / "stock_desk.py"
+# W9(2026-09-05): 러너를 되살릴 수 있는 세 번째 경로 = 분석 워커의 워치독 슬롯. 데스크 런처·
+# 대시보드 토글과 같은 불변식으로 잠근다(기동 위임 1곳·종료 능력 0·운영자 상태 읽기 전용).
+_ANALYSIS_WORKER = _REPO_ROOT / "scripts" / "ops" / "stock_analysis_worker.py"
 
 # order-path package prefixes the keyless surface must never import (execution + risk, incl.
 # ``trade.risk.kill_switch``). A surface import of any of these would breach the no-order-capability floor.
@@ -467,6 +473,137 @@ def test_dashboard_controls_the_runner_only_through_the_official_launcher():
     assert sorted(map(tuple, delegations)) == sorted(map(tuple, allowed_launcher_argvs)), (
         f"both launcher argvs (start · stop trade_runner) must stay wired: {delegations}"
     )
+
+
+def test_analysis_worker_watchdog_starts_the_runner_only_via_the_official_launcher():
+    """W9 러너 워치독 슬롯(``scripts/ops/stock_analysis_worker.py``)의 프로세스 조작 형태.
+
+    2026-09-05 신설. 워커는 이제 **죽은 러너를 되살릴 수 있다**(가동 요구 창 안에서만). 그 능력이
+    안전하려면 데스크 런처·대시보드 토글과 **같은 형태**여야 한다 — 이 파일은 그 세 번째 기동
+    경로를 같은 불변식으로 잠근다(구 두 가드 = ``test_web_desk_launcher_starts_the_runner_only_via_
+    the_official_launcher`` · ``test_dashboard_controls_the_runner_only_through_the_official_launcher``).
+
+      ① **러너 직접 spawn 금지**: 어떤 argv 리터럴도 ``trade.infra.runner`` 를 실행하지 않는다.
+         (워커는 ``trade.infra.scan_runner``·``us_trade.infra.us_scan_runner`` 같은 read-only 산출
+         프로세스를 정상적으로 띄우므로 이 스캔은 vacuous 하지 않다 — 러너 모듈만 금지다.)
+      ② **위임 1곳**: 워커는 런처 argv 를 직접 조립하지도 않는다. 기동은 데스크 런처의
+         ``delegate_runner_start`` 호출 하나뿐이고, PID 원장·중복 spawn 거부·즉사 감지는 그 아래
+         공식 런처가 소유한다.
+      ③ **종료 능력 0**: ``signal`` 미import · kill/terminate/send_signal/system 호출 0 · argv 정지
+         어휘(stop/sweep/--force/taskkill) 0. 워커는 러너를 죽일 수단이 아예 없다(hung 러너는
+         경보만 낸다).
+      ④ **운영자 상태 무쓰기**: kill/진입 스위치는 **읽기 전용**(fail-safe 리더 2개만 import ·
+         그 파일 핸들로 write/unlink 0 · 진입 기본값 생성기 ``ensure_entry_pause_default`` 미호출).
+         운영자가 끈 봇을 워치독이 켜지 않으려면 그 판단 근거 파일을 워치독이 만들면 안 된다.
+      ⑤ **주문 개방·OS 스케줄러 무접촉**: ENABLE_TRADING 계열·launchctl/launchd·schtasks·crontab
+         문자열 0(도크스트링 설명 제외 — 능력이 아니다).
+      ⑥ **배선 유지**: ``main()`` 이 워치독 슬롯을 실제로 띄운다(생산자만 만들고 안 부르는 drift 차단).
+    """
+    source = _ANALYSIS_WORKER.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(_ANALYSIS_WORKER))
+    doc_ids = _docstrings(tree)
+    code_literals = [
+        node.value for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids
+    ]
+    argv_literals = _string_list_literals(tree)
+
+    # ① 러너 모듈 직접 spawn 금지(스캔 러너는 허용 — 정확 일치로 구분).
+    direct_runner = [
+        argv for argv in argv_literals
+        if any(text == "trade.infra.runner" or "launchctl" in text for text in argv)
+    ]
+    assert not direct_runner, (
+        f"worker must never spawn the runner directly — delegate to the launcher: {direct_runner}"
+    )
+    assert any("trade.infra.scan_runner" in text for argv in argv_literals for text in argv), (
+        "guard drift: 워커가 자식 프로세스를 하나도 안 띄운다면 이 argv 스캔은 vacuous 하다"
+    )
+
+    # ② 런처 argv 조립 금지 + 위임 호출 1곳.
+    launcher_argv = [argv for argv in argv_literals if any("restart_bot" in text for text in argv)]
+    assert not launcher_argv, (
+        f"worker must not build launcher argv — call stock_desk.delegate_runner_start: {launcher_argv}"
+    )
+    delegations = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Attribute) and node.func.attr == "delegate_runner_start")
+            or (isinstance(node.func, ast.Name) and node.func.id == "delegate_runner_start")
+        )
+    ]
+    assert len(delegations) == 1, (
+        f"runner startup must have exactly one delegation site in the worker: {len(delegations)}"
+    )
+
+    # ③ 종료 능력 0.
+    assert "signal" not in _imported_modules(_ANALYSIS_WORKER), "worker must not import signal"
+    kill_calls = [
+        (node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute | ast.Name)
+        and (node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id)
+        in {"kill", "killpg", "terminate", "send_signal", "system", "terminate_pid",
+            "stop_one", "stop_all", "sweep_orphans"}
+    ]
+    assert not kill_calls, f"worker must not stop processes: {kill_calls}"
+    stop_words = [
+        text for argv in argv_literals for text in argv
+        if text in {"--stop", "stop", "sweep", "--force", "taskkill", "--kill"}
+    ]
+    assert not stop_words, f"worker must not command a stop: {stop_words}"
+
+    # ④ 운영자 상태(kill·진입 스위치)는 읽기 전용.
+    kill_imports = sorted(
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "trade.risk.kill_switch"
+        for alias in node.names
+    )
+    assert kill_imports and set(kill_imports) <= {"read_active", "read_pause_active"}, (
+        f"worker may only import the fail-safe READERS of kill/entry-pause: {kill_imports}"
+    )
+    operator_state_writes = [
+        f"{getattr(node.func, 'attr', getattr(node.func, 'id', '?'))}({node.args[0].id})"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Name)
+        and node.args[0].id in {"kill_file", "pause_file"}
+        and getattr(node.func, "attr", getattr(node.func, "id", ""))
+        in {"write_json", "write_text", "write_bytes", "append_jsonl", "unlink", "link", "open"}
+    ]
+    assert not operator_state_writes, (
+        f"worker must never write the operator's kill / entry-pause files: {operator_state_writes}"
+    )
+    pause_default_writes = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "attr", getattr(node.func, "id", "")) == "ensure_entry_pause_default"
+    ]
+    assert not pause_default_writes, (
+        "worker must not create the entry-pause default — operator intent is read, never authored"
+    )
+
+    # ⑤ 주문 개방 env·OS 스케줄러 무접촉.
+    forbidden_tokens = (
+        "ENABLE_TRADING", "CONFIRM_LIVE_TRADING", "KIS_APP", "KIS_ACCOUNT",
+        "launchctl", "launchd", "schtasks", "crontab", "Register-ScheduledTask",
+    )
+    touched = [text for text in code_literals if any(tok in text for tok in forbidden_tokens)]
+    assert not touched, f"worker must not touch order/OS-scheduler surfaces: {touched}"
+
+    # ⑥ 배선 유지 — main() 이 슬롯을 실제로 띄운다.
+    main_fn = next(
+        (node for node in tree.body
+         if isinstance(node, ast.FunctionDef) and node.name == "main"), None,
+    )
+    assert main_fn is not None, "guard drift: worker main() not found"
+    assert any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "_start_runner_watchdog"
+        for node in ast.walk(main_fn)
+    ), "guard drift: worker main() no longer starts the runner watchdog slot"
 
 
 def test_trade_core_imports_no_operator_surface_except_the_telegram_sink():

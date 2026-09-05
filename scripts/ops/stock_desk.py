@@ -803,12 +803,17 @@ def _append_ensure_log(text: str) -> None:
         print(f"runner ensure log write failed: {exc!r}", file=sys.stderr)
 
 
-def _delegate_runner_start(trade_env: Path) -> None:
+def delegate_runner_start(trade_env: Path) -> None:
     """공식 런처에 기동을 위임(분리 세션·비대기 — 앱 로딩을 막지 않는다).
 
     ``DISCORD_ENV`` 를 파일이 아닌 경로로 주면 그 런처는 discord 표면을 건너뛴다(문서화된 동작:
     "env 파일 없음 → 건너뜀"). 이 경로가 보장하는 것은 **데이터 봇**이고, 외부 표면(discord
     게이트웨이 접속·브리핑 발송)은 대표님이 별도로 켜는 채널이라 여기서 띄우지 않는다.
+
+    호출자 2곳(둘 다 이 함수를 부를 뿐 러너 모듈을 직접 spawn 하지 않는다 — 위임 1곳 계약):
+      ① :func:`_ensure_runner` — 앱 기동 ``--with-runner`` opt-in.
+      ② W9 러너 워치독 슬롯(``scripts/ops/stock_analysis_worker.py``) — 가동 요구 창에서 러너가
+         죽어 있을 때의 자동 재기동. 그 슬롯도 종료 능력은 없다(기동 위임뿐).
     """
     _RUNNER_ENSURE_LOG.parent.mkdir(parents=True, exist_ok=True)
     log = open(_RUNNER_ENSURE_LOG, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
@@ -855,7 +860,7 @@ def _ensure_runner(*, enabled: bool) -> RunnerDecision:
     print(decision.message, file=sys.stderr if decision.problem else sys.stdout)
     _append_ensure_log(f"pause={pause_state} decision={decision.action} — {decision.message}")
     if decision.action == _RUNNER_START:
-        _delegate_runner_start(trade_env)
+        delegate_runner_start(trade_env)
         print(f"runner start delegated — 결과 로그: {_RUNNER_ENSURE_LOG}")
     return decision
 
