@@ -1925,6 +1925,18 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ·원장 `runner_watchdog.jsonl`+스탬프 · 워커 AST 경계 락 신설(뮤테이션 9종 red) · `/api/ops` 배선 diff 제안(W5 후 lead). 9/5(토) probe
   = `skip_no_window` 정답. 잔여 = 워커 재기동 후 실발화 확인·`runtime_watchdog.lock` 미취득(구 CLI 수동 실행 시 writer 2)·`--with-runner`
   데이터 봇은 대상 밖(설계)·`desk_bot_control.log` 에 토글 감사 라인 0(미확인).
+- [x] **W1-fix 완료(0d23d1ce)** — CLOSE 후보 `trading_date` 가 관측일·대상 세션 두 의미를 겸하던 결함 → writer SSOT `us_target_session_date`
+  (CLOSE 만 다음 NYSE 거래일·Labor Day 건너뜀)·`observed_trading_date` 신설·파일명/마커 관측일 유지 · 소비자 14곳 전수(reader identity·
+  워커 슬롯 유효성/관심종목 수명주기 = 관측일 축, 정산기 관측일 고정으로 동결 계약 byte 불변, desk 표시 diff 제안) · 오프라인 재현
+  AFTER 등록→화요일 REGULAR pending 1(승인 identity 세션 경계 일치 실증). 잔여 = 9/4 CLOSE 실파일은 구 스키마라 재스캔 전까지 미등록
+  (백필 안 함)·`us_shadow_runner:731` 게이트 계약 테스트(W7 후)·CLOSE 관측 지평 H−1 비대칭(측정 소유자 결정).
+- [x] **W3-T5 완료(df27bd1b)** — `fetch_minute_series`(MinuteSeries: truncated_at·reason 4종·pages)·구 API 얇은 어댑터(메타 버림 명시)·
+  `IntradayBarIntegrity`(차단 = FETCH_FAILED/SERIES_TRUNCATED, 기록 = MERGE_GAP/EMPTY_SERIES — KR 1m 119/125 세션 내부 결손(15:20~
+  15:29 단일가) 실측 근거)·이음매 구멍 계량·스캔 enrich 절단 시 ORB/VWAP 태그 미생성+경고 · 전제 정정: 9/4 6심볼 "중도 절단"은 fetch
+  시각 스냅샷(정상) · **W3-T4a 착수**(리테스트 확증 미확증·rescue 보류·entry_deny 원장·order_loop 파리티·집계 로그 — T5 diff 5 hunk).
+  ⚠️ **공유 파일 커밋 사고 2회**(lead): 6ddd5323 이 W1-fix 워커 3줄을 삼켜 HEAD import 파손(0d23d1ce 로 복원)·5ab738e9 가 S11-f
+  `git mv` 삼킴 — 재발 방지 = 공유 파일(worker·paths·desk.html·us_shadow_book·공용 테스트)은 커밋 전 `git diff` 에서 타 코더 마커 확인
+  후 hunk/blob 단위 스테이징.
 - [x] **W6 방향성 예측 조사 완료(researcher, `C:/tmp/w6_direction/`)** — 현황: 국면/방향 생산자 8종 중 **측정 있는 것 = 스코어카드 1종뿐**
   이고 그마저 기준선 팔 없음(41.3% 적중 = 그 3세션의 시장 상승비율 72/38/36% 대비 스킬 −10.9/+6.1/+0.9%p, 독립 관측 3) ·
   `open_gap_forecast` 는 학습기 부재+야간 피처 영속 0(KR 내생 대안 BSS −0.0017 → honest blank 유지) · `market_context` 7축 중 라이브
