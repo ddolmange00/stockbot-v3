@@ -2111,6 +2111,11 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ULP 수리 효과). ⚠️ `C:/tmp/us_ohlcv_backup` 은 **v1 envelope 스냅샷**(봉 동일·price_basis 없음) — 롤백 시 `migrate_envelope_price_basis`
   재실행 필수. 잔여 = 1~2% 드리프트 253심볼 잔여 봉합면(2% prior)·seam 252심볼 2024-08-22 이전 결측(정직)·생존편향(2016 커버리지 51.5%)·
   US 방향 등급 자매 seam B(심볼당 판독 16.7~22.9s 실측 → 벌크 판독 필수·CA 가드 소비자 측·USD 비용 함수화).
+- [x] **W6-g 완료(US 방향 등급 자매)** — 커널 `trade/shared/quant/direction_grade`(KR digest 3회 byte 동일) + `us_trade/learn/measurement/
+  us_stock_direction_grade`(`usdg.r1` — KR 축 그대로 옮긴 prior·USD 비용 함수·시총 하한 0 = 미장 임계 SSOT 부재 정직·벌크 판독 관측당 2.3s).
+  **10년 116관측 2팔 판정 = FAIL**: rank-IC +0.0020(NW t 0.22)·비용 후 초과 −0.32%p/월(t −1.59)·등급별 수익 평탄(Q1 +1.00 ~ Q5 +1.13%)·규모별
+  |t|<1.3·연도별 부호 반전·Q5 MDD −43%. 즉 **KR 에서 본 역행 모멘텀 정렬은 미장에 없다**(생존자 표본에서도 신호 0 — 보수적 방향). 잔여 =
+  워커 슬롯(ET 게이트)·두 시장 공용 DirectionGradeReader 데스크 카드(UNDETECTABLE 는 진행도만·PASS/FAIL 만 수치)·미장 시총 임계 owner.
 - [x] **W2-8 완료(커밋 직전 HEAD)** — 무효화 기준선 경로 분열 근본 = 후보 경로가 union `allowed_playbooks` 에서 primary 를 재유도 → 호출부 4곳 전부
   셋업 식별자를 이미 보유 → 재유도 삭제·`setup_playbook` 필수. 런타임 실경로 재현 시 사다리/plan 경로 불일치 **152/427(35.6%)→0**(W2-6 의
   124 는 raw 아이템 기준). 진입 veto 경로는 before/after 동일(진입 결정 변화 0). 9/4 실발화 변화 0(당일 토큰이 구 registry) — 현행 registry
