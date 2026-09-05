@@ -1917,6 +1917,14 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   W7 후)·ATR 값 자체 정합(스탬프로 다음 세션 판정)·`stop_below_frac` vs RUNNER 0.3×ATR 파리티. **W2-2 완료(c587e9ac)** — 전제 3건
   정정 후 실재 구멍(체결 게이트가 비용 바닥뿐) 확정, 계획이 `stop_atr_floor` 동결·체결 predicate 생산 · book 체결 게이트 hunk 는 W7 후
   lead 적용(`scratchpad/W7_diff_proposal.patch`).
+- [x] **W9 러너 워치독 완료(6ddd5323·40bb947b)** — 판정기(`runtime_watchdog.run_watchdog_once`: desired_state·heartbeat 분류·durable
+  breaker)는 이미 있었고 호출자가 macOS plist 뿐이라 Windows 에서 0회 실행 = 9/4 자동 재기동 부재의 근본. 워커 5분 슬롯으로 배선: 가동
+  요구 창(KR 평일 06:00~16:30 KST·그 외는 ET 날짜가 US 개장일일 때만)·죽음 = heartbeat stale(900s prior) ∧ 프로세스 부재(cmdline 신원 —
+  Windows 는 pidfile PID ≠ heartbeat PID 가 정상)·운영자 진입 스위치 ON 일 때만 재기동(pause 파일 부재 = 의도 미상 = 미기동, 생성도
+  안 함)·kill 활성/손상 미기동·공식 런처 `restart_bot.py start` 위임 1곳·breaker 30분 3회 halted+경보·hung(살아있는데 심장 정지)은 경보만
+  ·원장 `runner_watchdog.jsonl`+스탬프 · 워커 AST 경계 락 신설(뮤테이션 9종 red) · `/api/ops` 배선 diff 제안(W5 후 lead). 9/5(토) probe
+  = `skip_no_window` 정답. 잔여 = 워커 재기동 후 실발화 확인·`runtime_watchdog.lock` 미취득(구 CLI 수동 실행 시 writer 2)·`--with-runner`
+  데이터 봇은 대상 밖(설계)·`desk_bot_control.log` 에 토글 감사 라인 0(미확인).
 - [x] **W6 방향성 예측 조사 완료(researcher, `C:/tmp/w6_direction/`)** — 현황: 국면/방향 생산자 8종 중 **측정 있는 것 = 스코어카드 1종뿐**
   이고 그마저 기준선 팔 없음(41.3% 적중 = 그 3세션의 시장 상승비율 72/38/36% 대비 스킬 −10.9/+6.1/+0.9%p, 독립 관측 3) ·
   `open_gap_forecast` 는 학습기 부재+야간 피처 영속 0(KR 내생 대안 BSS −0.0017 → honest blank 유지) · `market_context` 7축 중 라이브
