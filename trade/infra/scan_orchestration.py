@@ -65,6 +65,10 @@ from trade.observe.providers.kis_ranking import (
     fetch_volume_rank,
     realtime_seed_symbols,
 )
+from trade.observe.providers.kis_supply_short_providers import (
+    KisShortSaleVolumeProvider,
+    KisSupplyFlowProvider,
+)
 from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
@@ -87,6 +91,7 @@ from trade.shared.paths import (
     candidates_dir,
     factor_snapshots_dir,
     first5m_volume_dir,
+    krx_supply_short_cache_dir,
     measurement_candidates_dir,
     measurement_factor_snapshots_dir,
     measurement_reject_records_dir,
@@ -216,6 +221,14 @@ def _build_supply_flow_provider_or_none(
       (``SHORT_INTEREST_SOURCE_UNAVAILABLE``). 구 구현은 인증 실패 시 아무 말 없이 ``None`` 을
       돌려줘서 축이 통째로 빠진 사실이 어디에도 안 남았다(조용한 폴백 = 거짓 정상).
       같은 사유를 ``scripts/analyze_stock.py`` 는 ``EvidenceHealth.UNSUPPORTED`` 로 표면화한다.
+    - 공매도 **거래량**(DK-18 S12-c): 위 잔고와 **다른 축**으로 새로 배선한다. KIS
+      ``daily-short-sale`` 의 체결 비중을 ``KisShortSaleVolumeProvider`` 로 받아 수급 provider 에
+      동반 능력으로 실어 보낸다(``attach_short_sale``) — ENRICH 는 ``SHORT_SALE_RATIO_HIGH/LOW``
+      라는 **별 태그**로만 소비하고 ``compute_short_signal``(잔고 소비자)에는 절대 닿지 않는다.
+      ⚠️ 이 배선은 잔고 축의 부활이 **아니다** — 위 ``SHORT_INTEREST_SOURCE_UNAVAILABLE`` 사유는
+      그대로 유효하고, 잔고 provider 는 여전히 존재하지 않는다.
+      콜 예산: 상위 N(``INTRADAY_FETCH_TOP_N``) 후보에 한해 심볼당 1콜(같은 거래일 재스캔은 일
+      캐시로 0콜) — 수급이 이미 쓰는 예산과 같은 cap 안에서만 늘어난다.
     """
     log.warning(
         "short_interest_omitted",
@@ -228,10 +241,20 @@ def _build_supply_flow_provider_or_none(
     if client is None:
         return None
     try:
-        return build_supply_flow_provider(settings, client=client)
+        supply = build_supply_flow_provider(settings, client=client)
     except Exception as exc:
         log.warning("supply provider assembly skipped (scan unaffected): %s", exc)
         return None
+    if isinstance(supply, KisSupplyFlowProvider):
+        try:
+            root = krx_supply_short_cache_dir(resolve_state_dir(settings))
+            supply.attach_short_sale(
+                KisShortSaleVolumeProvider(root / "short_sale", client)
+            )
+        except Exception as exc:
+            # 공매도 거래량은 부가 측정축이다 — 조립 실패가 수급 축까지 죽이면 안 된다(fail-soft).
+            log.warning("short sale volume axis skipped (supply unaffected): %s", exc)
+    return supply
 
 
 def _build_realtime_seed_symbols(

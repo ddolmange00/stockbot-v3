@@ -5,6 +5,7 @@ fixture payload 는 2026-07-22 라이브 probe 실응답(005930)에서 필드명
 """
 from __future__ import annotations
 
+import json
 import math
 
 import pytest
@@ -285,3 +286,128 @@ def test_kis_supply_peek_reports_kis_source_after_enrichment(tmp_path):
     rows, source = peeked
     assert source == "kis"
     assert {row.date for row in rows} == {"20260716", "20260720", "20260721"}
+
+
+# --- 횡단면 percentile (DK-18 S12-c) -----------------------------------------
+#
+# 참조 분포 = **직전 세션 일 캐시 파일**. 같은 날 파일을 쓰지 않는 것이 핵심 계약이다 — 같은 날
+# 캐시는 스캔이 돌면서 채워지므로 참조로 삼으면 심볼 처리 순서가 태그를 바꾼다(비결정론).
+
+
+def _write_reference_cache(directory, prefix: str, date: str, series: dict[str, list[dict]]):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{prefix}_{date}.json").write_text(
+        json.dumps({"version": 1, "bars": series}), encoding="utf-8"
+    )
+
+
+def _flow_rows(pattern: list[tuple[float, float]]) -> list[dict]:
+    return [
+        {"date": f"202608{20 + i:02d}", "foreign_net": f, "inst_net": n}
+        for i, (f, n) in enumerate(pattern)
+    ]
+
+
+def _reference_population(n: int = 40) -> dict[str, list[dict]]:
+    """강도가 심볼마다 **단조 증가**하는 참조 코호트 n 개.
+
+    앞 5일은 공통 흐름 크기(분모), 뒤 5일만 심볼별로 다르게 두어 정규화 강도가 -n/2..+n/2 순으로
+    퍼지게 한다(모든 날이 같은 값이면 정규화 결과가 ±10 두 점으로 붕괴해 참조가 못 된다).
+    """
+    return {
+        f"{i:06d}": _flow_rows([(10.0, 0.0)] * 5 + [(float(i - n // 2), 0.0)] * 5)
+        for i in range(n)
+    }
+
+
+def test_supply_strength_percentile_ranks_against_the_prior_session_cohort(tmp_path):
+    cache = tmp_path / "supply"
+    _write_reference_cache(cache, "KR_supply_flow_kis", "20260903", _reference_population())
+    # 조회 창(14 캘린더일) 안의 10 거래행 — 창 밖 행은 fetch 가 잘라내므로 날짜를 실제 창에 맞춘다.
+    # 조회 창(14 캘린더일) 안의 10 행 — 마지막 5일에 순매수가 몰린 최상위 강도 심볼.
+    strong = _investor_payload(
+        [_investor_row(d, "1", "0") for d in
+         ("20260825", "20260826", "20260827", "20260828", "20260831")]
+        + [_investor_row(d, "100", "0") for d in
+           ("20260901", "20260902", "20260903", "20260904")]
+    )
+    provider = KisSupplyFlowProvider(cache, _FakeClient(strong))
+    provider.get_investor_flows("005930", "20260904")   # enrich 가 먼저 받아 오는 그 시계열
+
+    pct = provider.supply_strength_percentile("005930", "20260904")
+
+    assert pct is not None and pct > 80.0                # 순매수 최상위 → 상위 꼬리
+    assert len(_FakeClient(strong).calls) == 0           # percentile 계산은 추가 콜 0
+    assert provider.supply_strength_percentile("005930", "20260904") == pct  # 결정론
+
+
+def test_supply_strength_percentile_is_none_without_a_prior_session_reference(tmp_path):
+    provider = KisSupplyFlowProvider(tmp_path / "supply", _FakeClient(_investor_payload()))
+    provider.get_investor_flows("005930", "20260904")
+
+    assert provider.supply_strength_percentile("005930", "20260904") is None
+
+
+def test_supply_strength_percentile_needs_a_minimum_reference_sample(tmp_path):
+    """표본 미달(<30) 이면 순위를 만들지 않는다 — 억지 percentile 금지(원칙 D)."""
+    cache = tmp_path / "supply"
+    _write_reference_cache(
+        cache, "KR_supply_flow_kis", "20260903", _reference_population(n=10)
+    )
+    provider = KisSupplyFlowProvider(cache, _FakeClient(_investor_payload()))
+    provider.get_investor_flows("005930", "20260904")
+
+    assert provider.supply_strength_percentile("005930", "20260904") is None
+
+
+def test_supply_strength_percentile_rejects_a_stale_reference_file(tmp_path):
+    """참조가 10일보다 낡으면 무순위 — 옛 레짐의 분위수로 오늘을 재지 않는다."""
+    cache = tmp_path / "supply"
+    _write_reference_cache(cache, "KR_supply_flow_kis", "20260801", _reference_population())
+    provider = KisSupplyFlowProvider(cache, _FakeClient(_investor_payload()))
+    provider.get_investor_flows("005930", "20260904")
+
+    assert provider.supply_strength_percentile("005930", "20260904") is None
+
+
+def test_supply_strength_percentile_never_uses_the_same_day_cache_as_reference(tmp_path):
+    """결정론 락: 오늘 캐시가 아무리 커도 참조로 쓰지 않는다(심볼 순서 의존 차단)."""
+    cache = tmp_path / "supply"
+    _write_reference_cache(cache, "KR_supply_flow_kis", "20260904", _reference_population())
+    provider = KisSupplyFlowProvider(cache, _FakeClient(_investor_payload()))
+    provider.get_investor_flows("005930", "20260904")
+
+    assert provider.supply_strength_percentile("005930", "20260904") is None
+
+
+def test_short_sale_ratio_percentile_returns_rank_and_provenance(tmp_path):
+    cache = tmp_path / "short"
+    _write_reference_cache(cache, "KR_short_sale_kis", "20260903", {
+        f"{i:06d}": [
+            {"date": f"202608{20 + d:02d}", "short_volume_ratio_pct": float(i),
+             "short_volume_qty": 1.0}
+            for d in range(5)
+        ]
+        for i in range(40)
+    })
+    payload = {"output2": [
+        {"stck_bsop_date": d, "ssts_cntg_qty": "1", "ssts_vol_rlim": "99.0"}
+        for d in ("20260831", "20260901", "20260902", "20260903", "20260904")
+    ]}
+    provider = KisShortSaleVolumeProvider(cache, _FakeClient(payload))
+
+    ranked = provider.short_sale_ratio_percentile("005930", "20260904")
+
+    assert ranked is not None
+    pct, as_of = ranked
+    assert pct == 100.0            # 참조 코호트 전부보다 높은 비중
+    assert as_of == "20260904"     # data_as_of = 시계열 최신 행(신선도 판정은 호출자 몫)
+    assert provider.short_sale_ratio_percentile("005930", "20260904")[0] == pct
+
+
+def test_short_sale_ratio_percentile_is_none_when_the_symbol_has_no_data(tmp_path):
+    provider = KisShortSaleVolumeProvider(
+        tmp_path / "short", _FakeClient({"output2": []}), max_consecutive_failures=1
+    )
+
+    assert provider.short_sale_ratio_percentile("005930", "20260904") is None
