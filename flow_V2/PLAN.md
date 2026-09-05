@@ -2111,6 +2111,8 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ULP 수리 효과). ⚠️ `C:/tmp/us_ohlcv_backup` 은 **v1 envelope 스냅샷**(봉 동일·price_basis 없음) — 롤백 시 `migrate_envelope_price_basis`
   재실행 필수. 잔여 = 1~2% 드리프트 253심볼 잔여 봉합면(2% prior)·seam 252심볼 2024-08-22 이전 결측(정직)·생존편향(2016 커버리지 51.5%)·
   US 방향 등급 자매 seam B(심볼당 판독 16.7~22.9s 실측 → 벌크 판독 필수·CA 가드 소비자 측·USD 비용 함수화).
+- [x] **W6-g 워커 슬롯(815cc1f9) + 워커/대시보드 재기동(04:5x KST, diagnosis OK)** — ET 게이트 슬롯·실패 회차 스탬프 없음. **W6-d 착수**(KR/US 공용
+  DirectionGradeReader·/api/direction_grade·데스크 카드 — UNDETECTABLE 진행도만·PASS/FAIL 만 수치·확률 숫자 금지·생존편향 배지).
 - [x] **W6-g 완료(US 방향 등급 자매)** — 커널 `trade/shared/quant/direction_grade`(KR digest 3회 byte 동일) + `us_trade/learn/measurement/
   us_stock_direction_grade`(`usdg.r1` — KR 축 그대로 옮긴 prior·USD 비용 함수·시총 하한 0 = 미장 임계 SSOT 부재 정직·벌크 판독 관측당 2.3s).
   **10년 116관측 2팔 판정 = FAIL**: rank-IC +0.0020(NW t 0.22)·비용 후 초과 −0.32%p/월(t −1.59)·등급별 수익 평탄(Q1 +1.00 ~ Q5 +1.13%)·규모별
