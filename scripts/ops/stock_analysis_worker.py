@@ -2016,13 +2016,26 @@ def _run_candidate_grade_forward_once(now: datetime | None = None) -> bool:
         return False
     from trade.learn.measurement.candidate_grade_forward import settle_candidate_grade_forward
 
+    # S11-g: US 후보 파일도 같은 동결 계약으로 정산(시장당 리포트 1개). 루트는 워커 US 규약과 동일.
+    us_state_dir, us_observe_dir, us_learning_dir = _worker_us_roots()
     rebuild = settle_candidate_grade_forward(
         generated_at_utc=(now or utc_now()).isoformat(),
         state_dir=state_dir,
         observe_dir=observe_dir,
         learning_dir=resolve_learning_dir(_surface_settings()),
+        us_state_dir=us_state_dir,
+        us_observe_dir=us_observe_dir,
+        us_learning_dir=us_learning_dir,
     )
     verdict = rebuild.report.verdict
+    for other in rebuild.other_markets:
+        other_verdict = other.report.verdict
+        print(
+            f"candidate grade forward[{other.report.market}]: 스캔 {len(other.report.evaluations)} · 판정 "
+            f"{other.measured_horizons} · 미도래 {other.pending_horizons} · {other_verdict.status} → {other.path}"
+        )
+    for market, reason in rebuild.skipped_markets:
+        print(f"candidate grade forward[{market}]: 건너뜀 — {reason}", file=sys.stderr)
     print(
         f"candidate grade forward: 스캔 {len(rebuild.report.evaluations)} · 판정 "
         f"{rebuild.measured_horizons} · 미도래 {rebuild.pending_horizons} · "

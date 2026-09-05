@@ -8629,3 +8629,38 @@ class TestCandidateGradeForward:
         src = _route_src("candidate_grade_forward_state")
         for forbidden in ("write_json", "open(", "subprocess", "requests", "httpx"):
             assert forbidden not in src, f"판독 전용 라우트에 {forbidden} 이 있다"
+
+
+class TestEodReviewAndUsGradeForwardRoutes:
+    """S12-a2 `/api/eod_review` · S11-g `/api/us/candidate_grade_forward` — 둘 다 read-only 표면.
+
+    생산자(워커 EOD 배치 / US 정산)가 아직 산출을 안 냈으면 offline/unavailable 을 **사유와 함께** 내고
+    빈 객체로 위장하지 않는다. 라우트는 GET 전용(POST 405).
+    """
+
+    def _client(self, dirs, snapshot_path, tmp_path):
+        state_dir, log_dir = dirs
+        review_dir = tmp_path / "eod_review"
+        review_dir.mkdir()
+        return TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path, eod_review_dir=review_dir,
+        ))
+
+    def test_eod_review_offline_honest_before_the_batch_runs(self, dirs, snapshot_path, tmp_path):
+        resp = self._client(dirs, snapshot_path, tmp_path).get("/api/eod_review")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body.get("data_status") in {"offline", "unavailable"} or body.get("available") is False
+        assert body.get("blank_reason") or body.get("reason") or body.get("error")
+
+    def test_us_candidate_grade_forward_blank_before_us_settlement(self, dirs, snapshot_path, tmp_path):
+        resp = self._client(dirs, snapshot_path, tmp_path).get("/api/us/candidate_grade_forward")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body.get("available") is False
+        assert body.get("blank_reason") or body.get("reason")
+
+    def test_both_routes_are_read_only(self, dirs, snapshot_path, tmp_path):
+        client = self._client(dirs, snapshot_path, tmp_path)
+        assert client.post("/api/eod_review").status_code == 405
+        assert client.post("/api/us/candidate_grade_forward").status_code == 405

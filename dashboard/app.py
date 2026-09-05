@@ -164,6 +164,7 @@ from trade.shared.paths import (
     desk_surface_snapshot_path,
     display_extended_chart_path,
     entry_pause_path,
+    eod_review_dir,
     equity_curve_path,
     external_broker_snapshot_path,
     improvement_dir,
@@ -192,6 +193,7 @@ from dashboard.broker_report_reader import BrokerReportReader
 from dashboard.candidate_grade_forward_reader import CandidateGradeForwardReader
 from dashboard.cohort_reader import CohortReader
 from dashboard.core_screen_reader import CoreScreenReader
+from dashboard.eod_review_reader import EodReviewReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
 from dashboard.ops_reader import OpsReader
@@ -239,6 +241,8 @@ DEFAULT_VERDICT_DIR = str(verdict_reports_dir())
 DEFAULT_CANDIDATES_DIR = str(candidates_dir())
 # improvement_loop writes promotion records here (calibration evidence).
 DEFAULT_IMPROVEMENT_DIR = str(improvement_dir())
+# S12-a2: 워커 EOD 배치가 쓰는 장마감 회고 브리핑(로컬 LLM · 표시 전용).
+DEFAULT_EOD_REVIEW_DIR = str(eod_review_dir())
 # KP-4.2: 러너(_record_equity_once)가 쌓는 일별 시가평가 자본곡선 원장. 개별 env 키는 만들지 않는다
 # (경로 SSOT = trade.shared.paths — 계층 루트 DATA_LEARNING_DIR 만 override 대상). 주입 인자는
 # 테스트 격리용이다(리포 실파일을 읽지 않게).
@@ -737,6 +741,7 @@ def create_app(
     verdict_dir: str | Path = DEFAULT_VERDICT_DIR,
     candidates_dir: str | Path = DEFAULT_CANDIDATES_DIR,
     improvement_dir: str | Path = DEFAULT_IMPROVEMENT_DIR,
+    eod_review_dir: str | Path = DEFAULT_EOD_REVIEW_DIR,
     surface_snapshot_path: str | Path = DEFAULT_SURFACE_SNAPSHOT,
     equity_curve_path: str | Path = DEFAULT_EQUITY_CURVE_PATH,
     us_candidates_dir: str | Path = DEFAULT_US_CANDIDATES_DIR,
@@ -875,6 +880,10 @@ def create_app(
     # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
     # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
     improvement = ImprovementReader(improvement_dir)
+    # S12-a2: 장마감 회고(생산자 = 워커 EOD 배치). 미실행 = offline 정직.
+    eod_review = EodReviewReader(eod_review_dir)
+    # S11-g: US 후보 등급 forward 정산(시장당 리포트 1개, reader 는 market 중립).
+    us_candidate_grade_forward = CandidateGradeForwardReader(resolved_us_learning_dir)
     improvement_decision_token = secrets.token_urlsafe(32)
     # 프로젝트 루트 = dashboard/ 상위(restart_bot.sh 의 .run/·logs/ 실물과 동일 기준). ops_root 는
     # 테스트 격리용 주입점이며, 루트를 소비하는 넷(dev·ops·progress·자동매매 토글 위임)이 같은
@@ -1428,6 +1437,18 @@ def create_app(
     def observation_history(date: str | None = None) -> JSONResponse:
         """관찰 이력(DASH-4): 후보별 일별 미진입 사유 누적(read-only). date 미지정=오늘 KR 거래일."""
         return JSONResponse(observation.state(date))
+
+    @app.get("/api/eod_review")
+    def eod_review_state() -> JSONResponse:
+        """S12-a2 장마감 회고: 당일 매매 복기·자가비판·owner 보완요청(read-only·표시 전용).
+        생산자 미실행 = offline, 청산 0건 = live+사유. 어떤 판정 축도 이 값을 읽지 않는다."""
+        return JSONResponse(eod_review.state())
+
+    @app.get("/api/us/candidate_grade_forward")
+    def us_candidate_grade_forward_state() -> JSONResponse:
+        """S11-g US 후보 등급·역행 강도 태그 forward 정산(KR 과 같은 동결 계약, US 원장·09:30 ET 개장).
+        소스 = ``data/us/learning/candidate_grade_forward.json``. 등급 실린 US 파일 축적 전엔 blank 사유."""
+        return JSONResponse(us_candidate_grade_forward.state())
 
     @app.get("/api/improvement")
     def improvement_state() -> JSONResponse:
@@ -3121,6 +3142,7 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     verdict_dir = settings.get("DASHBOARD_VERDICT_DIR", DEFAULT_VERDICT_DIR) or DEFAULT_VERDICT_DIR
     candidates_dir = settings.get("DASHBOARD_CANDIDATES_DIR", DEFAULT_CANDIDATES_DIR) or DEFAULT_CANDIDATES_DIR
     improvement_dir = settings.get("DASHBOARD_IMPROVEMENT_DIR", DEFAULT_IMPROVEMENT_DIR) or DEFAULT_IMPROVEMENT_DIR
+    eod_review_dir_setting = settings.get("DASHBOARD_EOD_REVIEW_DIR", DEFAULT_EOD_REVIEW_DIR) or DEFAULT_EOD_REVIEW_DIR
     surface_snapshot = (
         settings.get("DASHBOARD_SURFACE_SNAPSHOT", DEFAULT_SURFACE_SNAPSHOT) or DEFAULT_SURFACE_SNAPSHOT
     )
@@ -3163,6 +3185,7 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
         verdict_dir=verdict_dir,
         candidates_dir=candidates_dir,
         improvement_dir=improvement_dir,
+        eod_review_dir=eod_review_dir_setting,
         surface_snapshot_path=surface_snapshot,
         equity_curve_path=equity_curve,
         us_candidates_dir=us_candidates,
