@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -42,9 +43,16 @@ from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.text_hygiene import injection_reason
 from trade.shared.utils.time_utils import utc_now_iso
 
+log = logging.getLogger(__name__)
+
 _TIMEOUT_SEC = 600.0
 _RESERVED_OUTPUT_TOKENS = 3_000
+# 12GB GPU 의 20,480-token 창에서 역산한 사실 시트 상한(:mod:`trade.application.llm_prompt_budget`
+# 의 DEFAULT_MAX_CONTEXT_TOKENS · TOKEN_ESTIMATE_CALIBRATION). **상향 금지** — 넘치면 예산이 아니라
+# 투영을 줄인다(아래 ``_FIXED_LADDER`` · ``_ANALYSIS_RUNGS``).
 _MAX_FACT_SHEET_BYTES = 48_000
+# 배치당 시나리오 **상한**(안전 경계). 실제 배치 크기는 아래에서 바이트 기준으로 이 값 이하에서
+# 정해진다 — 12 는 더 이상 "항상 12개"가 아니라 천장이다.
 _MAX_SCENARIOS = 12
 _MAX_ROWS = 8
 _ACTIONS = frozenset({"WATCH", "AVOID", "MANAGE"})
@@ -101,6 +109,91 @@ class TraderFactSheet:
     allowed: dict[str, tuple[str, str, str]]  # scenario_id -> symbol, strategy_id, playbook
 
 
+# ── S10-d 프롬프트 투영 예산 사다리 ─────────────────────────────────────────────────────
+# 2026-09-04 실가동에서 장전 LLM 계획이 세션 내내(00:15Z~06:50Z, 150회 연속) 발행 불가였다. 원인은
+# 모델도 큐도 아니라 **투영 크기**다: 배치는 ``supported_scenarios`` 만 12개 단위로 쪼갰고 배치-불변
+# 고정부(market · operational_context · candidate_context · scenario_queue_context · data_coverage ·
+# external_context)는 배치마다 전량 중복돼, 최대 압축 상태의 고정부만 50,959 B > 48,000 B 였다 —
+# 시나리오가 1건이라도 있으면 구조적으로 발행 불가(실측 n=1 에서 104,131 B). 예산은 GPU 창 역산값이라
+# 올릴 수 없으므로 **투영을 줄인다**:
+#   ① 고정부는 진입 판단과 먼 축부터 순서대로 조인다(``_FIXED_SECTION_ORDER``).
+#   ② 심볼당 CompanyAnalysis 는 진입 필수 축만 싣고 바이트 상한을 지킨다(``_ANALYSIS_RUNGS``).
+#   ③ 배치 크기는 "12개"가 아니라 **바이트 기준 최대 개수**(반감 탐색, 하한 1)다.
+#   ④ pass 당 배치 수 상한을 넘는 시나리오는 LLM 미판단으로 남기고 그 사실을 사유와 함께 남긴다
+#      (결정론 baseline 이 계속 그 시나리오의 운영 선택을 소유한다 — 조용한 탈락 아님).
+_FIXED_CONTEXT_BUDGET_FRAC = 0.40        # UNMEASURED_PRIOR — 고정부 목표 상한(예산 대비 비율)
+_MAX_BATCHES_PER_PASS = 4                # UNMEASURED_PRIOR — 초과분은 LLM 미판단
+# 심볼당 분석 투영 목표 상한. 진입 필수 축만 실은 최종 단계(rung 4)의 **실측 상한**에서 잡았다 —
+# 2026-09-05 surface_snapshot 의 분석 30건에서 2,513~2,748 B(구 투영은 12,941~19,982 B).
+# 목표이지 하드 캡이 아니다: 넘긴 심볼은 버리지 않고 company_analysis.projection.
+# symbols_over_target 으로 보인다.
+_MAX_ANALYSIS_BYTES_PER_SYMBOL = 2_800
+BUDGET_TRUNCATION_REASON = "LLM_BUDGET_TRUNCATED"
+
+_FIXED_CONTEXT_BUDGET_FRAC_ENV = "DESK_TRADER_FIXED_CONTEXT_FRAC"
+_MAX_BATCHES_PER_PASS_ENV = "DESK_TRADER_MAX_BATCHES_PER_PASS"
+_MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV = "DESK_TRADER_ANALYSIS_BYTES_PER_SYMBOL"
+
+
+def _json_bytes(value: Any) -> int:
+    """투영 1개의 전송 바이트(예산 판정의 단일 계량자)."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _env_number(name: str, default: float, *, cast) -> float:
+    """프로세스 env 노브(값이 있으면 파싱하고, 깨졌으면 조용히 되돌리지 않고 실패시킨다).
+
+    ⚠️ 러너는 ``load_env(explicit_path)`` 로 설정을 읽고 **os.environ 을 채우지 않는다**
+    (:func:`trade.shared.utils.env_loader.load_env`) — 러너 프로세스에서는 위 prior 가 유효값이고,
+    설정 주입은 호출부가 :class:`PromptProjectionBudget` 를 넘겨야 한다. 프로세스 env 로 조정되는
+    경로는 대시보드·CLI·테스트다(``resolve_model`` 과 같은 관례).
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return cast(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+
+
+@dataclass(frozen=True)
+class PromptProjectionBudget:
+    """투영 축소 노브. 사실 시트 상한(``_MAX_FACT_SHEET_BYTES``)은 **포함하지 않는다**(상향 금지)."""
+
+    fixed_context_frac: float = _FIXED_CONTEXT_BUDGET_FRAC
+    max_batches: int = _MAX_BATCHES_PER_PASS
+    analysis_bytes_per_symbol: int = _MAX_ANALYSIS_BYTES_PER_SYMBOL
+
+    def __post_init__(self) -> None:
+        if not 0.05 <= float(self.fixed_context_frac) <= 0.90:
+            raise ValueError("fixed_context_frac must be within [0.05, 0.90]")
+        if int(self.max_batches) < 1:
+            raise ValueError("max_batches must be >= 1")
+        if int(self.analysis_bytes_per_symbol) < 256:
+            raise ValueError("analysis_bytes_per_symbol must be >= 256")
+
+    @property
+    def fixed_context_target_bytes(self) -> int:
+        return int(_MAX_FACT_SHEET_BYTES * float(self.fixed_context_frac))
+
+    @classmethod
+    def resolve(cls, budget: PromptProjectionBudget | None = None) -> PromptProjectionBudget:
+        if budget is not None:
+            return budget
+        return cls(
+            fixed_context_frac=_env_number(
+                _FIXED_CONTEXT_BUDGET_FRAC_ENV, _FIXED_CONTEXT_BUDGET_FRAC, cast=float,
+            ),
+            max_batches=int(_env_number(
+                _MAX_BATCHES_PER_PASS_ENV, _MAX_BATCHES_PER_PASS, cast=int,
+            )),
+            analysis_bytes_per_symbol=int(_env_number(
+                _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV, _MAX_ANALYSIS_BYTES_PER_SYMBOL, cast=int,
+            )),
+        )
+
+
 def _rows(section: Any, *keys: str) -> list[dict[str, Any]]:
     if not isinstance(section, Mapping):
         return []
@@ -142,83 +235,174 @@ def _compact(
     return value
 
 
-_ANALYSIS_RESEARCH_KEYS = (
+# 스냅샷의 durable CompanyAnalysis 가 들고 있는 축 어휘(투영 여부와 무관한 **전량 목록**).
+# 사실 시트에 싣지 않은 축은 항목마다 ``omitted_axes`` 로 명시한다 — 모델이 "없는 사실"과
+# "이번 프롬프트에 안 실은 사실"을 구분할 수 있어야 한다(조용한 누락 금지).
+_ANALYSIS_QUICK_AXES = (
+    "identity", "business_summary", "latest_financial", "market_snapshot", "valuation",
+    "section_health", "missing_capabilities",
+)
+_ANALYSIS_RESEARCH_AXES = (
     "business_facts", "financial_periods", "supply_snapshot",
     "short_interest", "news", "technicals", "consensus", "investor_flow",
     "short_flow", "derived_metrics", "piotroski", "governance", "credit_balance",
     "institutional_ownership", "section_health", "section_blank_reasons",
     "investment_sleeves", "horizon_decision_scores", "missing_capabilities",
 )
+_ANALYSIS_CONTEXT_AXES = (
+    "context.flow", "context.screen", "context.peers", "context.external_context",
+)
+
+
+@dataclass(frozen=True)
+class _AnalysisRung:
+    """심볼 1개 분석 투영의 조임 단계.
+
+    S10-d 이전에는 심볼 수(``dense``/``crowded``)로만 키 집합을 바꿔서 실측 심볼당 13~20KB 가
+    그대로 실렸다(12심볼 = 155,303 B). 이제는 **진입 판단 필수 축**(가격·추세·밸류 요약 · 최근
+    이벤트 · 리스크 플래그)만 싣고, 그래도 상한을 넘으면 아래 순서로 축을 더 뺀다. 빠진 축은
+    ``omitted_axes`` 에 남는다.
+    """
+
+    quick_keys: tuple[str, ...]
+    research_keys: tuple[str, ...]
+    include_context_flow: bool
+    max_filings: int
+    max_findings: int
+    news_rows: int
+    max_depth: int
+    max_rows: int
+    max_fields: int
+    string_limit: int
+
+
+# 진입 판단 필수 축(1차 출처 = 실측 per-key 바이트, 2026-09-05 surface_snapshot):
+#   가격/추세 = quick.market_snapshot · full.technicals · full.derived_metrics
+#   밸류 요약 = quick.valuation · quick.latest_financial · quick.identity(섹터·시총)
+#   최근 이벤트 = full.news · filing_intelligence(공시 finding + 결정론 게이트)
+#   리스크 플래그 = full.piotroski · full.horizon_decision_scores · section_health/blank_reasons
+# 빠진 축(장기 재무 시계열·지분·수급 심화)은 진입 트리거가 아니고 durable 분석에 그대로 남는다.
+_ANALYSIS_QUICK_FULL = (
+    "identity", "market_snapshot", "valuation", "latest_financial",
+    "section_health", "missing_capabilities",
+)
+_ANALYSIS_QUICK_CORE = (
+    "identity", "market_snapshot", "valuation", "section_health", "missing_capabilities",
+)
+_ANALYSIS_RESEARCH_FULL = (
+    "technicals", "derived_metrics", "news", "piotroski", "horizon_decision_scores",
+    "investment_sleeves", "section_blank_reasons",
+)
+_ANALYSIS_RESEARCH_TIGHT = (
+    "technicals", "derived_metrics", "news", "piotroski", "horizon_decision_scores",
+    "section_blank_reasons",
+)
+_ANALYSIS_RESEARCH_CORE = (
+    "technicals", "derived_metrics", "news", "piotroski", "section_blank_reasons",
+)
+_ANALYSIS_RESEARCH_MIN = ("technicals", "derived_metrics", "section_blank_reasons")
+
+_ANALYSIS_RUNGS: tuple[_AnalysisRung, ...] = (
+    _AnalysisRung(_ANALYSIS_QUICK_FULL, _ANALYSIS_RESEARCH_FULL, True, 2, 2, 3, 5, 2, 14, 300),
+    _AnalysisRung(_ANALYSIS_QUICK_FULL, _ANALYSIS_RESEARCH_FULL, True, 1, 1, 2, 4, 1, 12, 180),
+    _AnalysisRung(_ANALYSIS_QUICK_CORE, _ANALYSIS_RESEARCH_TIGHT, False, 1, 1, 2, 4, 1, 10, 140),
+    _AnalysisRung(_ANALYSIS_QUICK_CORE, _ANALYSIS_RESEARCH_CORE, False, 1, 1, 1, 3, 1, 8, 110),
+    _AnalysisRung(_ANALYSIS_QUICK_CORE, _ANALYSIS_RESEARCH_MIN, False, 0, 0, 1, 3, 1, 6, 80),
+)
+
+
+def _analysis_omitted_axes(rung: _AnalysisRung) -> list[str]:
+    """이 단계가 싣지 않은 축(사실 부재가 아니라 프롬프트 미적재)."""
+    omitted = set(_ANALYSIS_QUICK_AXES) - set(rung.quick_keys)
+    omitted |= set(_ANALYSIS_RESEARCH_AXES) - set(rung.research_keys)
+    omitted |= set(_ANALYSIS_CONTEXT_AXES) - (
+        {"context.flow"} if rung.include_context_flow else set()
+    )
+    if rung.max_filings <= 0:
+        omitted.add("filing_intelligence.findings")
+    # quick/full 동명 축(section_health·missing_capabilities)은 quick 에 실리면 결손이 아니다.
+    omitted -= set(rung.quick_keys)
+    return sorted(omitted)
+
+
+def _project_one_analysis(item: Mapping[str, Any], rung: _AnalysisRung) -> dict[str, Any]:
+    """분석 1건 → 한 조임 단계의 bounded 투영(순수 함수)."""
+    quick = item.get("quick") if isinstance(item.get("quick"), Mapping) else {}
+    full = item.get("full") if isinstance(item.get("full"), Mapping) else {}
+    context = item.get("context") if isinstance(item.get("context"), Mapping) else {}
+    projected: dict[str, Any] = {
+        "symbol": str(item.get("symbol") or "").strip(),
+        "market": item.get("market"),
+        "analysis_id": item.get("analysis_id") or quick.get("analysis_id"),
+        "revision": item.get("revision") or quick.get("revision"),
+        "evidence_set_id": item.get("evidence_set_id") or quick.get("evidence_set_id"),
+        "pit_cutoff": quick.get("pit_cutoff"),
+        "quick": {
+            key: _compact(
+                quick.get(key), max_depth=rung.max_depth, max_rows=rung.max_rows,
+                max_fields=rung.max_fields, string_limit=rung.string_limit,
+            )
+            for key in rung.quick_keys
+        },
+        "research": {
+            key: _compact(
+                (
+                    summarize_horizon_decision_scores(full.get(key))
+                    if key == "horizon_decision_scores" else full.get(key)
+                ),
+                max_depth=rung.max_depth,
+                max_rows=(rung.news_rows if key == "news" else rung.max_rows),
+                max_fields=rung.max_fields, string_limit=rung.string_limit,
+            )
+            for key in rung.research_keys
+        },
+        "filing_intelligence": _compact(
+            build_filing_capsule(
+                full.get("disclosures") if isinstance(full.get("disclosures"), list) else (),
+                max_filings=rung.max_filings,
+                max_findings_per_filing=rung.max_findings,
+                as_of=quick.get("pit_cutoff"),
+            ),
+            max_depth=rung.max_depth + 2, max_rows=max(1, rung.max_filings),
+            max_fields=rung.max_fields + 4, string_limit=rung.string_limit,
+        ),
+        "omitted_axes": _analysis_omitted_axes(rung),
+        "projection_rung": _ANALYSIS_RUNGS.index(rung),
+    }
+    if rung.include_context_flow:
+        projected["context"] = _compact(
+            {"flow": context.get("flow")}, max_depth=rung.max_depth, max_rows=rung.max_rows,
+            max_fields=rung.max_fields, string_limit=rung.string_limit,
+        )
+    return projected
 
 
 def _project_company_analysis(
-    section: Any, *, supported_symbols: set[str],
+    section: Any, *, supported_symbols: set[str], max_bytes: int,
 ) -> dict[str, Any]:
     """Project only analyses that can inform an exact supported scenario.
 
     The surface section contains every durable analysis and can exceed hundreds of kilobytes per
-    company.  The advisor instead gets an explicit, revision-pinned allowlist and bounded samples
-    of high-volume series.  Missing analyses remain visible as coverage facts.
+    company.  The advisor instead gets an explicit, revision-pinned allowlist bounded by a
+    per-symbol byte target: each analysis is tightened down :data:`_ANALYSIS_RUNGS` until it fits.
+    Missing analyses remain visible as coverage facts and dropped axes stay visible per item.
     """
     source = section if isinstance(section, Mapping) else {}
-    dense = len(supported_symbols) > 1
-    crowded = len(supported_symbols) > 2
-    research_keys = (
-        (
-            *(() if crowded else ("supply_snapshot", "short_interest")),
-            "news", "technicals", "consensus", "derived_metrics", "piotroski",
-            "investment_sleeves", "horizon_decision_scores",
-            "section_health", "section_blank_reasons", "missing_capabilities",
-        )
-        if dense else _ANALYSIS_RESEARCH_KEYS
-    )
     selected: list[dict[str, Any]] = []
     found: set[str] = set()
+    over_target: list[str] = []
     for item in _rows(source, "items"):
         symbol = str(item.get("symbol") or "").strip()
         if not symbol or symbol not in supported_symbols or symbol in found:
             continue
-        quick = item.get("quick") if isinstance(item.get("quick"), Mapping) else {}
-        full = item.get("full") if isinstance(item.get("full"), Mapping) else {}
-        context = item.get("context") if isinstance(item.get("context"), Mapping) else {}
-        selected.append({
-            "symbol": symbol,
-            "market": item.get("market"),
-            "analysis_id": item.get("analysis_id") or quick.get("analysis_id"),
-            "revision": item.get("revision") or quick.get("revision"),
-            "evidence_set_id": item.get("evidence_set_id") or quick.get("evidence_set_id"),
-            "pit_cutoff": quick.get("pit_cutoff"),
-            "quick": {
-                key: _compact(quick.get(key), max_depth=7, max_rows=3, max_fields=24)
-                for key in (
-                    "identity", "business_summary", "latest_financial", "market_snapshot",
-                    "valuation", "section_health", "missing_capabilities",
-                )
-            },
-            "research": {
-                key: _compact(
-                    (
-                        summarize_horizon_decision_scores(full.get(key))
-                        if key == "horizon_decision_scores" else full.get(key)
-                    ), max_depth=6, max_rows=(3 if key == "news" else 1),
-                    max_fields=18,
-                    string_limit=300,
-                )
-                for key in research_keys
-            },
-            "filing_intelligence": build_filing_capsule(
-                full.get("disclosures") if isinstance(full.get("disclosures"), list) else (),
-                max_filings=3, max_findings_per_filing=2,
-                as_of=quick.get("pit_cutoff"),
-            ),
-            "context": _compact(
-                (
-                    {"flow": context.get("flow")} if crowded
-                    else ({key: context.get(key) for key in ("screen", "flow")} if dense else context)
-                ),
-                max_depth=7, max_rows=3, max_fields=24, string_limit=300,
-            ),
-        })
+        projected: dict[str, Any] = {}
+        for rung in _ANALYSIS_RUNGS:
+            projected = _project_one_analysis(item, rung)
+            if _json_bytes(projected) <= max_bytes:
+                break
+        if _json_bytes(projected) > max_bytes:
+            over_target.append(symbol)
+        selected.append(projected)
         found.add(symbol)
     return {
         "status": source.get("status"),
@@ -228,6 +412,16 @@ def _project_company_analysis(
         "missing_symbols": sorted(supported_symbols - found),
         "errors": _compact(source.get("errors"), max_rows=3),
         "blank_reason": source.get("blank_reason"),
+        # 투영 계약을 사실로 싣는다: 각 항목은 아래 상한 안에서 조여졌고, 넘긴 심볼은 숨기지 않는다.
+        "projection": {
+            "per_symbol_target_bytes": max_bytes,
+            "rung_count": len(_ANALYSIS_RUNGS),
+            "symbols_over_target": sorted(over_target),
+            "note": (
+                "각 분석은 진입 판단 필수 축만 실은 bounded 투영이다. omitted_axes 는 "
+                "'사실 없음'이 아니라 '이 프롬프트에 싣지 않음'이다."
+            ),
+        },
     }
 
 
@@ -240,8 +434,13 @@ _EXTERNAL_CONTEXT_MAX_ROWS = 8
 
 def build_external_context_facts(
     snapshot: Mapping[str, Any], supported_symbols: set[str],
+    *, max_rows: int = _EXTERNAL_CONTEXT_MAX_ROWS,
 ) -> dict[str, Any]:
-    """외부 컨텍스트 섹션 → 판단 대상 우선 bounded 투영(서술 0 · 데이터만)."""
+    """외부 컨텍스트 섹션 → 판단 대상 우선 bounded 투영(서술 0 · 데이터만).
+
+    ``max_rows`` 는 고정부 사다리(S10-d)가 조이는 행 상한이다. 행을 잘라도 ``row_count`` 는 전량을
+    싣고 ``included_count`` 가 실제 적재분을 말한다 — 잘린 사실을 숨기지 않는다.
+    """
     source = snapshot.get("external_context_features")
     source = source if isinstance(source, Mapping) else {}
     rows = [row for row in (source.get("rows") or []) if isinstance(row, Mapping)]
@@ -253,7 +452,7 @@ def build_external_context_facts(
         ),
     )
     selected = []
-    for row in ordered[:_EXTERNAL_CONTEXT_MAX_ROWS]:
+    for row in ordered[:max(1, int(max_rows))]:
         groups = row.get("groups") if isinstance(row.get("groups"), Mapping) else {}
         selected.append({
             "symbol": row.get("symbol"),
@@ -309,16 +508,15 @@ def _external_context_scorecard(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _enforce_prompt_budget(facts: Mapping[str, Any]) -> None:
-    payload = json.dumps(facts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(payload) > _MAX_FACT_SHEET_BYTES:
-        raise TraderAdviceUnavailable(
-            "LLM 사실 시트가 프롬프트 예산을 초과했습니다 "
-            f"({len(payload)} > {_MAX_FACT_SHEET_BYTES} bytes)"
-        )
+def _section_inventory(
+    snapshot: Mapping[str, Any], *, string_limit: int = 300,
+) -> list[dict[str, Any]]:
+    """섹션 인벤토리(행은 항상 전량 — 사다리는 사유 문자열 길이만 조인다)."""
+    limit = max(40, int(string_limit))
 
+    def _clip(value: Any) -> Any:
+        return value[:limit] if isinstance(value, str) else value
 
-def _section_inventory(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for name, value in snapshot.items():
         if name in {"schema_version", "generated_at_utc"}:
@@ -332,7 +530,8 @@ def _section_inventory(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
                     count = (count or 0) + len(child)
         rows.append({
             "section": str(name), "status": section.get("status"), "count": count,
-            "blank_reason": section.get("blank_reason"), "error": section.get("error"),
+            "blank_reason": _clip(section.get("blank_reason")),
+            "error": _clip(section.get("error")),
         })
     return rows
 
@@ -525,9 +724,191 @@ def _supported_scenario_rows(snapshot: Mapping[str, Any]) -> list[dict[str, Any]
     return scenarios
 
 
+# ── S10-d 고정부 사다리 ─────────────────────────────────────────────────────────────────
+# 배치-불변 고정부를 **진입 판단과 먼 축부터** 조인다. 한 단계(level)는 "섹션 하나를 한 칸 더 조인다"
+# 이고, 목표(예산의 ``fixed_context_frac``)를 만족하는 첫 단계에서 멈춘다. 구 구현의
+# ``dense``/``crowded`` 분기(심볼 수로 행·필드를 바꾸던 두 번째 조임 기제)는 이 사다리로 통합했다 —
+# 같은 축을 두 규칙이 따로 조이면 어느 쪽이 실제 크기를 정하는지 알 수 없다.
+# ``system``·``portfolio`` 는 사다리에 넣지 않는다: 실측 1.7KB/3.1KB 로 작고 보유·집중도는 진입
+# 판단의 직접 입력이다(§ 프롬프트가 "보유와 집중도를 함께 비교하라"고 지시한다).
+_MARKET_SECTION_KEYS = (
+    "interpretation", "market_briefs", "kr_index_live", "kr_night_live",
+    "us_market", "sector_rs", "sector_flow", "benchmark_race", "macro_kr",
+    "customs_trade", "kr_earnings",
+)
+_OPERATIONAL_SECTION_KEYS = (
+    "watchlist", "auto", "market_flows", "analysis_jobs",
+    "scenario_evaluation_jobs", "instrument_workspaces",
+)
+
+
+@dataclass(frozen=True)
+class _SectionRung:
+    max_depth: int = 5
+    max_rows: int = 2
+    max_fields: int = 12
+    string_limit: int = 300
+
+
+# 섹션별 rung 0 = S10-d 이전 동작(회귀 기준선), rung 1~3 = 점증 조임.
+_FIXED_SECTION_RUNGS: dict[str, tuple[_SectionRung, ...]] = {
+    "operational_context": (
+        _SectionRung(5, 2, 12, 300), _SectionRung(4, 1, 8, 180),
+        _SectionRung(3, 1, 5, 100), _SectionRung(2, 1, 3, 60),
+    ),
+    "market": (
+        _SectionRung(5, 2, 12, 300), _SectionRung(4, 1, 8, 180),
+        _SectionRung(3, 1, 5, 100), _SectionRung(2, 1, 3, 60),
+    ),
+    "candidate_context": (
+        _SectionRung(5, 4, 14, 300), _SectionRung(4, 2, 10, 180),
+        _SectionRung(3, 1, 6, 100), _SectionRung(2, 1, 4, 60),
+    ),
+    "scenario_queue_context": (
+        _SectionRung(5, 4, 14, 300), _SectionRung(4, 2, 10, 180),
+        _SectionRung(3, 1, 6, 100), _SectionRung(2, 1, 4, 60),
+    ),
+    # data_coverage 는 행을 자르지 않는다(섹션 목록 자체가 커버리지 사실) — 사유 문자열만 조인다.
+    "data_coverage": (
+        _SectionRung(string_limit=300), _SectionRung(string_limit=160),
+        _SectionRung(string_limit=80), _SectionRung(string_limit=40),
+    ),
+    # external_context 는 행 상한만 조인다(그룹 status 는 행 안에서 전량 유지).
+    "external_context": (
+        _SectionRung(max_rows=_EXTERNAL_CONTEXT_MAX_ROWS), _SectionRung(max_rows=4),
+        _SectionRung(max_rows=2), _SectionRung(max_rows=1),
+    ),
+}
+# 조임 순서 = 진입 판단과 먼 축부터, 한 섹션을 끝까지 조인 뒤 다음 섹션으로.
+_FIXED_SECTION_ORDER = (
+    "operational_context", "market", "candidate_context",
+    "scenario_queue_context", "data_coverage", "external_context",
+)
+_FIXED_LADDER: tuple[tuple[str, int], ...] = tuple(
+    (section, rung)
+    for section in _FIXED_SECTION_ORDER
+    for rung in range(1, len(_FIXED_SECTION_RUNGS[section]))
+)
+_MAX_FIXED_LEVEL = len(_FIXED_LADDER)
+
+
+def _fixed_rungs_at(level: int) -> dict[str, _SectionRung]:
+    """level 까지 적용된 섹션별 rung(level 0 = S10-d 이전 동작)."""
+    indexes = dict.fromkeys(_FIXED_SECTION_ORDER, 0)
+    for section, rung in _FIXED_LADDER[:max(0, min(level, _MAX_FIXED_LEVEL))]:
+        indexes[section] = max(indexes[section], rung)
+    return {
+        section: _FIXED_SECTION_RUNGS[section][index] for section, index in indexes.items()
+    }
+
+
+class _FixedContextCache:
+    """스냅샷 1개에 대한 고정부 투영 캐시(level 별 1회 계산).
+
+    배치마다 같은 고정부를 다시 만들면 193MB 스냅샷을 반복 순회한다. 배치 크기 탐색은 배치당
+    여러 번 시트를 만들므로, 심볼에 의존하지 않는 부분은 여기서 한 번만 만든다.
+    """
+
+    def __init__(self, snapshot: Mapping[str, Any]) -> None:
+        self._snapshot = snapshot
+        self._facts: dict[int, dict[str, Any]] = {}
+        self._bytes: dict[int, int] = {}
+
+    def facts(self, level: int) -> dict[str, Any]:
+        cached = self._facts.get(level)
+        if cached is None:
+            cached = self._build(level)
+            self._facts[level] = cached
+        return cached
+
+    def external_rows(self, level: int) -> int:
+        return _fixed_rungs_at(level)["external_context"].max_rows
+
+    def bytes_at(self, level: int) -> int:
+        """고정부 바이트(심볼 무관 프록시 — external_context 는 빈 심볼 집합으로 계량)."""
+        cached = self._bytes.get(level)
+        if cached is None:
+            probe = build_external_context_facts(
+                self._snapshot, set(), max_rows=self.external_rows(level),
+            )
+            cached = _json_bytes(self.facts(level)) + _json_bytes(probe)
+            self._bytes[level] = cached
+        return cached
+
+    def select_level(self, target_bytes: int) -> int:
+        for level in range(_MAX_FIXED_LEVEL + 1):
+            if self.bytes_at(level) <= target_bytes:
+                return level
+        return _MAX_FIXED_LEVEL
+
+    def _build(self, level: int) -> dict[str, Any]:
+        snapshot = self._snapshot
+        rungs = _fixed_rungs_at(level)
+        market = rungs["market"]
+        operational = rungs["operational_context"]
+        candidate = rungs["candidate_context"]
+        queue = rungs["scenario_queue_context"]
+        return {
+            "snapshot": {
+                "schema_version": snapshot.get("schema_version"),
+                "generated_at_utc": snapshot.get("generated_at_utc"),
+            },
+            "data_coverage": _section_inventory(
+                snapshot, string_limit=rungs["data_coverage"].string_limit,
+            ),
+            "system": _compact(
+                snapshot.get("system"), max_depth=5, max_rows=3, max_fields=14,
+                string_limit=300,
+            ),
+            "market": {
+                key: _compact(
+                    snapshot.get(key), max_depth=market.max_depth, max_rows=market.max_rows,
+                    max_fields=market.max_fields, string_limit=market.string_limit,
+                ) for key in _MARKET_SECTION_KEYS
+            },
+            "portfolio": {
+                "performance": _compact(
+                    snapshot.get("performance"), max_depth=5, max_rows=3, max_fields=14,
+                    string_limit=300,
+                ),
+                "positions": _compact(
+                    snapshot.get("positions"), max_depth=5, max_rows=8, max_fields=14,
+                    string_limit=300,
+                ),
+                # 보유 **행**만으로는 "집중도를 비교하라"는 지시를 이행할 수 없다(모델이 눈대중 합산을
+                # 하거나 그 축을 버린다) — 서버가 확정한 비중·HHI·섹터 노출을 함께 준다.
+                "concentration": build_portfolio_concentration(snapshot),
+            },
+            "operational_context": {
+                key: _compact(
+                    snapshot.get(key), max_depth=operational.max_depth,
+                    max_rows=operational.max_rows, max_fields=operational.max_fields,
+                    string_limit=operational.string_limit,
+                ) for key in _OPERATIONAL_SECTION_KEYS
+            },
+            "candidate_context": _compact(
+                snapshot.get("candidates"), max_depth=candidate.max_depth,
+                max_rows=candidate.max_rows, max_fields=candidate.max_fields,
+                string_limit=candidate.string_limit,
+            ),
+            "scenario_queue_context": _compact(
+                snapshot.get("scenarios"), max_depth=queue.max_depth, max_rows=queue.max_rows,
+                max_fields=queue.max_fields, string_limit=queue.string_limit,
+            ),
+        }
+
+
 def _build_trader_fact_sheet(
     snapshot: Mapping[str, Any], scenario_rows: Sequence[Mapping[str, Any]],
+    *,
+    cache: _FixedContextCache | None = None,
+    level: int = 0,
+    budget: PromptProjectionBudget | None = None,
 ) -> TraderFactSheet:
+    """한 배치의 사실 시트(예산 판정은 하지 않는다 — 판정·조임은 planner 소유)."""
+    resolved = PromptProjectionBudget.resolve(budget)
+    fixed_cache = cache if cache is not None else _FixedContextCache(snapshot)
+    fixed = fixed_cache.facts(level)
     allowed: dict[str, tuple[str, str, str]] = {}
     scenarios: list[dict[str, Any]] = []
     for row in scenario_rows:
@@ -545,99 +926,187 @@ def _build_trader_fact_sheet(
         )})
 
     supported_symbols = {identity[0] for identity in allowed.values()}
-    dense = len(supported_symbols) > 1
-    crowded = len(supported_symbols) > 2
-    context_rows, context_fields = ((1, 8 if crowded else 10) if dense else (2, 12))
     strategy_catalog = [
         {"strategy_id": row.strategy_id, "playbooks": list(row.playbooks), "producer": row.producer}
         for row in STRATEGY_CATALOG
     ]
     facts = {
-        "snapshot": {
-            "schema_version": snapshot.get("schema_version"),
-            "generated_at_utc": snapshot.get("generated_at_utc"),
-        },
-        "data_coverage": _section_inventory(snapshot),
-        "system": _compact(
-            snapshot.get("system"), max_depth=5, max_rows=3, max_fields=14,
-            string_limit=300,
-        ),
-        "market": {
-            key: _compact(
-                snapshot.get(key), max_depth=5, max_rows=context_rows,
-                max_fields=context_fields,
-                string_limit=300,
-            ) for key in (
-                "interpretation", "market_briefs", "kr_index_live", "kr_night_live",
-                "us_market", "sector_rs", "sector_flow", "benchmark_race", "macro_kr",
-                "customs_trade", "kr_earnings",
-            )
-        },
-        "portfolio": {
-            "performance": _compact(
-                snapshot.get("performance"), max_depth=5, max_rows=3, max_fields=14,
-                string_limit=300,
-            ),
-            "positions": _compact(
-                snapshot.get("positions"), max_depth=5, max_rows=8, max_fields=14,
-                string_limit=300,
-            ),
-            # 보유 **행**만으로는 "집중도를 비교하라"는 지시를 이행할 수 없다(모델이 눈대중 합산을
-            # 하거나 그 축을 버린다) — 서버가 확정한 비중·HHI·섹터 노출을 함께 준다.
-            "concentration": build_portfolio_concentration(snapshot),
-        },
+        "snapshot": fixed["snapshot"],
+        "data_coverage": fixed["data_coverage"],
+        "system": fixed["system"],
+        "market": fixed["market"],
+        "portfolio": fixed["portfolio"],
         # 차트 밖 맥락(수급 streak·지분 공시·파생 포지셔닝·거시 확인)의 서버 확정 피처.
         # SHADOW_DECISION 권한이라 진입 근거가 아니라 배경 사실이다(authority 필드 동봉).
-        "external_context": build_external_context_facts(snapshot, supported_symbols),
-        "operational_context": {
-            key: _compact(
-                snapshot.get(key), max_depth=5, max_rows=context_rows,
-                max_fields=context_fields,
-                string_limit=300,
-            ) for key in (
-                "watchlist", "auto", "market_flows", "analysis_jobs",
-                "scenario_evaluation_jobs", "instrument_workspaces",
-            )
-        },
-        "candidate_context": _compact(
-            snapshot.get("candidates"), max_depth=5, max_rows=4, max_fields=14,
-            string_limit=300,
+        "external_context": build_external_context_facts(
+            snapshot, supported_symbols, max_rows=fixed_cache.external_rows(level),
         ),
+        "operational_context": fixed["operational_context"],
+        "candidate_context": fixed["candidate_context"],
         "company_analysis": _project_company_analysis(
             snapshot.get("company_analysis"), supported_symbols=supported_symbols,
+            max_bytes=resolved.analysis_bytes_per_symbol,
         ),
-        "scenario_queue_context": _compact(
-            snapshot.get("scenarios"), max_depth=5, max_rows=4, max_fields=14,
-            string_limit=300,
-        ),
+        "scenario_queue_context": fixed["scenario_queue_context"],
         "supported_scenarios": scenarios,
         "strategy_catalog": strategy_catalog,
         "strategy_research_capabilities": list(_STRATEGY_RESEARCH_CAPABILITIES),
+        # 투영 계약을 모델에게도 사실로 준다: 이 시트는 축소된 투영이고, 축소는 은폐가 아니다.
+        "projection": {
+            "contract": "desk_trader_fact_sheet_projection.v1",
+            "fact_sheet_budget_bytes": _MAX_FACT_SHEET_BYTES,
+            "fixed_context_level": level,
+            "fixed_context_max_level": _MAX_FIXED_LEVEL,
+            "analysis_bytes_per_symbol": resolved.analysis_bytes_per_symbol,
+            "batch_scenario_count": len(scenarios),
+            "note": (
+                "맥락 섹션은 예산 안에서 조여진 bounded 투영이다. 잘린 행·필드는 결손이 아니므로 "
+                "'데이터 없음'으로 판단하지 말고, 결손은 각 섹션의 status/blank_reason 으로만 읽어라."
+            ),
+        },
         "authority": {
             "mode": "ADVISORY_ONLY", "may_create_scenario": False,
             "may_place_order": False, "may_bypass_risk_gate": False,
         },
     }
-    if allowed:
-        _enforce_prompt_budget(facts)
     return TraderFactSheet(facts=facts, allowed=allowed)
 
 
-def build_trader_fact_sheets(snapshot: Mapping[str, Any]) -> tuple[TraderFactSheet, ...]:
-    """Build exhaustive LLM batches while keeping the 12-scenario per-call safety bound."""
+@dataclass(frozen=True)
+class TraderFactSheetPlan:
+    """한 pass 의 배치 편성 결과(배치 시트 + 예산으로 잘린 사실).
+
+    fixed_context_level/fixed_context_bytes 는 편성이 **마지막으로 사용한** 단계다.
+    한 배치가 1건도 안 들어가면 그 지점부터 단계를 더 내리므로, 앞선 배치는 더 느슨한 단계로
+    만들어졌을 수 있다. 배치별 실제 단계는 각 시트의 facts["projection"] 에 있다.
+    """
+
+    sheets: tuple[TraderFactSheet, ...]
+    supported_scenario_count: int
+    unevaluated_scenario_ids: tuple[str, ...]
+    fixed_context_level: int
+    fixed_context_bytes: int
+    max_batches: int
+
+    @property
+    def evaluated_scenario_count(self) -> int:
+        return sum(len(sheet.allowed) for sheet in self.sheets)
+
+    @property
+    def truncation(self) -> dict[str, Any] | None:
+        """LLM 미판단분의 사유 영수증(없으면 None). 결정론 baseline 이 그 시나리오를 계속 소유한다."""
+        if not self.unevaluated_scenario_ids:
+            return None
+        evaluated = self.evaluated_scenario_count
+        return {
+            "reason": (
+                f"{BUDGET_TRUNCATION_REASON}:{evaluated}/{self.supported_scenario_count}"
+            ),
+            "evaluated_scenario_count": evaluated,
+            "supported_scenario_count": self.supported_scenario_count,
+            "unevaluated_scenario_count": len(self.unevaluated_scenario_ids),
+            "unevaluated_scenario_ids": list(self.unevaluated_scenario_ids[:50]),
+            "batch_count": len(self.sheets),
+            "max_batches_per_pass": self.max_batches,
+            "fixed_context_level": self.fixed_context_level,
+            "fixed_context_bytes": self.fixed_context_bytes,
+            "fact_sheet_budget_bytes": _MAX_FACT_SHEET_BYTES,
+            "authority_note": (
+                "LLM 미판단 = 선택 후보에서 사라진 것이 아니라 결정론 baseline 규칙이 그대로 "
+                "판단한다(승인 모수 무변경)."
+            ),
+        }
+
+
+def _fit_batch(
+    snapshot: Mapping[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    index: int,
+    *,
+    cache: _FixedContextCache,
+    level: int,
+    budget: PromptProjectionBudget,
+) -> tuple[TraderFactSheet, int, int]:
+    """예산에 맞는 **최대** 배치 크기를 반감 탐색(하한 1)으로 찾는다.
+
+    시나리오를 더 넣을수록 시트는 단조 증가하므로 이분 탐색이 성립한다. 1건도 안 들어가면 고정부를
+    한 단계 더 조이고, 사다리를 다 써도 안 되면 그때만 정직하게 실패한다(예산 상향 금지).
+    """
+    ceiling = min(_MAX_SCENARIOS, len(rows) - index)
+    while True:
+        best: tuple[TraderFactSheet, int] | None = None
+        low, high = 1, ceiling
+        while low <= high:
+            mid = (low + high) // 2
+            sheet = _build_trader_fact_sheet(
+                snapshot, rows[index:index + mid], cache=cache, level=level, budget=budget,
+            )
+            if _json_bytes(sheet.facts) <= _MAX_FACT_SHEET_BYTES:
+                best = (sheet, mid)
+                low = mid + 1
+            else:
+                high = mid - 1
+        if best is not None:
+            return best[0], best[1], level
+        if level >= _MAX_FIXED_LEVEL:
+            single = _build_trader_fact_sheet(
+                snapshot, rows[index:index + 1], cache=cache, level=level, budget=budget,
+            )
+            raise TraderAdviceUnavailable(
+                "LLM 사실 시트가 프롬프트 예산을 초과했습니다 — 최대 압축"
+                f"(고정부 level={level}, {cache.bytes_at(level)} bytes · 심볼당 분석 "
+                f"{budget.analysis_bytes_per_symbol} bytes)에서도 시나리오 1건 배치가 "
+                f"{_json_bytes(single.facts)} > {_MAX_FACT_SHEET_BYTES} bytes 입니다"
+            )
+        level += 1
+
+
+def build_trader_fact_sheet_plan(
+    snapshot: Mapping[str, Any], *, budget: PromptProjectionBudget | None = None,
+) -> TraderFactSheetPlan:
+    """바이트 예산 안에서 배치를 편성한다(고정부 사다리 → 배치 크기 → 배치 수 상한)."""
     if not isinstance(snapshot, Mapping):
         raise ValueError("surface snapshot must be an object")
+    resolved = PromptProjectionBudget.resolve(budget)
     rows = _supported_scenario_rows(snapshot)
+    cache = _FixedContextCache(snapshot)
+    level = cache.select_level(resolved.fixed_context_target_bytes)
     if not rows:
-        return (_build_trader_fact_sheet(snapshot, ()),)
-    return tuple(
-        _build_trader_fact_sheet(snapshot, rows[index:index + _MAX_SCENARIOS])
-        for index in range(0, len(rows), _MAX_SCENARIOS)
+        sheet = _build_trader_fact_sheet(
+            snapshot, (), cache=cache, level=level, budget=resolved,
+        )
+        return TraderFactSheetPlan(
+            sheets=(sheet,), supported_scenario_count=0, unevaluated_scenario_ids=(),
+            fixed_context_level=level, fixed_context_bytes=cache.bytes_at(level),
+            max_batches=resolved.max_batches,
+        )
+    sheets: list[TraderFactSheet] = []
+    index = 0
+    while index < len(rows) and len(sheets) < resolved.max_batches:
+        sheet, size, level = _fit_batch(
+            snapshot, rows, index, cache=cache, level=level, budget=resolved,
+        )
+        sheets.append(sheet)
+        index += size
+    return TraderFactSheetPlan(
+        sheets=tuple(sheets),
+        supported_scenario_count=len(rows),
+        unevaluated_scenario_ids=tuple(
+            str(row.get("scenario_id") or "") for row in rows[index:]
+        ),
+        fixed_context_level=level,
+        fixed_context_bytes=cache.bytes_at(level),
+        max_batches=resolved.max_batches,
     )
 
 
+def build_trader_fact_sheets(snapshot: Mapping[str, Any]) -> tuple[TraderFactSheet, ...]:
+    """Byte-budgeted LLM batches; the 12-scenario per-call bound remains the ceiling."""
+    return build_trader_fact_sheet_plan(snapshot).sheets
+
+
 def build_trader_fact_sheet(snapshot: Mapping[str, Any]) -> TraderFactSheet:
-    """Backward-compatible first batch; exhaustive callers use ``build_trader_fact_sheets``."""
+    """Backward-compatible first batch; exhaustive callers use ``build_trader_fact_sheet_plan``."""
     return build_trader_fact_sheets(snapshot)[0]
 
 
@@ -649,9 +1118,12 @@ SYSTEM_PROMPT = """당신은 공격적 단타·스윙을 담당하는 자동매�
 supported_scenarios의 모든 항목을 정확히 한 번씩 WATCH/AVOID/MANAGE로 판정하고,
 scenario_id/symbol/strategy_id/playbook 조합을 그대로 인용하라. 새 전략이나
 시나리오를 만들지 마라. 주문·수량·시장가 지시를 쓰지 말고 RiskGate 우회도 제안하지 마라. 데이터가 약하거나
-시나리오 좌표가 불완전하면 WAIT를 택한다. investment_sleeves는 WATCH_ONLY 연구 분류이며 진입 근거로
-단독 사용하지 마라. horizon_decision_scores는 단타·스윙·중장기 독립 연구 점수이며 합산·평균하거나
-INSUFFICIENT_DATA를 중립 점수로 바꾸지 마라. strategy_research_capabilities가
+시나리오 좌표가 불완전하면 WAIT를 택한다. investment_sleeves가 실려 있으면 그것은 WATCH_ONLY 연구
+분류이며 진입 근거로 단독 사용하지 마라. horizon_decision_scores가 실려 있으면 단타·스윙·중장기 독립
+연구 점수이며 합산·평균하거나 INSUFFICIENT_DATA를 중립 점수로 바꾸지 마라. 사실 시트는 프롬프트 예산
+안에서 축소된 투영이다 — company_analysis 항목의 omitted_axes와 projection 블록은 "사실이 없다"가
+아니라 "이번 입력에 싣지 않았다"는 뜻이니 결손으로 단정하지 말고, 진짜 결손은 각 섹션의 status·
+blank_reason으로만 읽어라. strategy_research_capabilities가
 PARTIAL/UNSUPPORTED인 축은 존재하는 하위 사실만
 논평하고 결손을 추정으로 채우지 마라. portfolio.concentration은 투자분(현금 제외) 기준이라 자본 기준
 비중의 상한이다 — 캡 초과를 위반으로 단정하지 말고 관측으로만 인용하고, 목표비중·수량·금액 배분을
@@ -677,7 +1149,11 @@ filing_intelligence의 공시를 근거로 쓰면 rationale에
 # v4 -> v5 (DK-8): the fact sheet now carries ``external_context`` (per-symbol decision-feature
 # bundle groups + the issued-signal scorecard) and the prompt states its SHADOW_DECISION authority
 # and the "UNAVAILABLE is not neutral" rule.  Input contract changed → lineage moves.
-PROMPT_REVISION = "desk_trader_advisor.v5." + hashlib.sha1(
+# v5 -> v6 (S10-d): the fact sheet is now an explicitly budgeted projection.  Context sections are
+# tightened down a ladder, company analyses are entry-essential and byte-capped with per-item
+# ``omitted_axes``, batches are byte-sized, and a ``projection`` receipt is part of the facts.  The
+# input contract changed materially, so the approval lineage must move with it.
+PROMPT_REVISION = "desk_trader_advisor.v6." + hashlib.sha1(
     SYSTEM_PROMPT.encode("utf-8")
 ).hexdigest()[:8]
 
@@ -973,9 +1449,15 @@ def _merge_batch_advice(
 def generate_trader_advice(
     snapshot: Mapping[str, Any], *, state_dir: str | Path | None = None,
     model: str | None = None, force: bool = False, generate_fn=None,
+    budget: PromptProjectionBudget | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """전체 표면 조언을 생성한다. 지원 시나리오가 없으면 LLM 호출 없이 정직한 WAIT."""
-    sheets = build_trader_fact_sheets(snapshot)
+    plan = build_trader_fact_sheet_plan(snapshot, budget=budget)
+    sheets = plan.sheets
+    truncation = plan.truncation
+    if truncation is not None:
+        # 조용한 탈락 금지: 예산 때문에 LLM 이 못 본 시나리오는 로그·조언·플랜·매니페스트에 남는다.
+        log.warning("desk_trader_llm_budget_truncated", extra=dict(truncation))
     resolved_model = resolve_model(model)
     if not sheets[0].allowed:
         return ({
@@ -985,6 +1467,8 @@ def generate_trader_advice(
             "execution_authority": "ADVISORY_ONLY", "model": None,
             "order_calls": 0,
             "batch_count": 0, "evaluated_scenario_count": 0,
+            "supported_scenario_count": plan.supported_scenario_count,
+            "llm_budget_truncation": truncation,
             "source_batch_fingerprints": [],
             "generated_at_utc": utc_now_iso(), "source_snapshot_id": snapshot.get("generated_at_utc"),
         }, False)
@@ -1027,7 +1511,9 @@ def generate_trader_advice(
         "source_fingerprint": fingerprint,
         "source_batch_fingerprints": batch_fingerprints,
         "batch_count": len(sheets),
-        "evaluated_scenario_count": sum(len(sheet.allowed) for sheet in sheets),
+        "evaluated_scenario_count": plan.evaluated_scenario_count,
+        "supported_scenario_count": plan.supported_scenario_count,
+        "llm_budget_truncation": truncation,
         "source_snapshot_id": snapshot.get("generated_at_utc"),
         "data_coverage": sheets[0].facts["data_coverage"],
     })
@@ -1036,10 +1522,18 @@ def generate_trader_advice(
 
 
 def build_premarket_trader_plan(
-    snapshot: Mapping[str, Any], advice: Mapping[str, Any]
+    snapshot: Mapping[str, Any], advice: Mapping[str, Any],
+    *, fact_sheet_plan: TraderFactSheetPlan | None = None,
 ) -> dict[str, Any]:
-    """Pin an LLM opinion to existing exact scenarios without granting execution authority."""
-    sheets = build_trader_fact_sheets(snapshot)
+    """Pin an LLM opinion to existing exact scenarios without granting execution authority.
+
+    ``fact_sheet_plan`` lets the producer reuse the batches it already built; rebuilding them is
+    deterministic but re-walks the whole surface snapshot.
+    """
+    plan_source = fact_sheet_plan if fact_sheet_plan is not None else (
+        build_trader_fact_sheet_plan(snapshot)
+    )
+    sheets = plan_source.sheets
     supported = {
         str(row.get("scenario_id")): row
         for sheet in sheets
@@ -1094,6 +1588,14 @@ def build_premarket_trader_plan(
         "evaluated_scenario_count": advice.get(
             "evaluated_scenario_count", len(supported),
         ),
+        "supported_scenario_count": advice.get(
+            "supported_scenario_count", plan_source.supported_scenario_count,
+        ),
+        # 예산으로 LLM 이 못 본 시나리오의 영수증(없으면 None). 승인 매니페스트가 이 값을 각인한다.
+        "llm_budget_truncation": (
+            advice.get("llm_budget_truncation")
+            if "llm_budget_truncation" in advice else plan_source.truncation
+        ),
         # 모델/프롬프트와 분리된 사실 입력 해시. source_fingerprint는
         # ``prompt_revision|model|facts_sha256`` 전체 계보이고, 이 필드는 동일 사실셋을
         # 모델/프롬프트 cohort와 독립 비교하기 위한 명시 축이다.
@@ -1117,10 +1619,12 @@ def build_premarket_trader_plan(
 def generate_premarket_trader_plan(
     snapshot: Mapping[str, Any], *, state_dir: str | Path | None = None,
     model: str | None = None, force: bool = False, generate_fn=None,
+    budget: PromptProjectionBudget | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Generate advice and durably publish its exact-scenario, proposal-only plan."""
     advice, cached = generate_trader_advice(
         snapshot, state_dir=state_dir, model=model, force=force, generate_fn=generate_fn,
+        budget=budget,
     )
     plan = build_premarket_trader_plan(snapshot, advice)
     write_json(premarket_trader_plan_path(state_dir), plan)
@@ -1128,10 +1632,22 @@ def generate_premarket_trader_plan(
 
 
 __all__ = [
-    "PROMPT_REVISION", "SYSTEM_PROMPT", "TraderAdviceUnavailable", "TraderFactSheet",
+    "BUDGET_TRUNCATION_REASON",
+    "PROMPT_REVISION",
+    "SYSTEM_PROMPT",
+    "PromptProjectionBudget",
+    "TraderAdviceUnavailable",
+    "TraderFactSheet",
+    "TraderFactSheetPlan",
     "build_portfolio_concentration",
-    "build_premarket_trader_plan", "build_trader_fact_sheet", "build_trader_fact_sheets",
+    "build_premarket_trader_plan",
+    "build_trader_fact_sheet",
+    "build_trader_fact_sheet_plan",
+    "build_trader_fact_sheets",
     "generate_premarket_trader_plan",
-    "generate_trader_advice", "output_schema_for", "prompt_ordered_facts", "resolve_model",
+    "generate_trader_advice",
+    "output_schema_for",
+    "prompt_ordered_facts",
+    "resolve_model",
     "validate_trader_advice",
 ]

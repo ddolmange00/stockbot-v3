@@ -69,6 +69,11 @@ MAX_BASELINE_MAX_SELECT = 20
 BASELINE_MAX_SELECT_ENV = "SHADOW_BASELINE_MAX_SELECT"
 
 
+def _budget_truncation(value: Any) -> dict[str, Any] | None:
+    """플랜의 예산 절단 영수증을 그대로(얕게 복사해) 각인한다. 형식이 아니면 싣지 않는다."""
+    return dict(value) if isinstance(value, Mapping) and value else None
+
+
 class ShadowApprovalError(ValueError):
     """An LLM proposal cannot be proven against exact current scenario facts."""
 
@@ -702,6 +707,13 @@ def build_approved_shadow_manifest(
         ),
         "source_snapshot_id": _text(plan.get("source_snapshot_id"), "source_snapshot_id"),
         "source_prompt_revision": _text(plan.get("prompt_revision"), "prompt_revision"),
+        # S10-d: 프롬프트 예산 때문에 LLM 이 심사하지 못한 시나리오의 사유 영수증(없으면 None).
+        # **선택 로직에는 관여하지 않는다** — 해당 시나리오는 적격 모수에 그대로 남고 결정론
+        # baseline 규칙이 계속 판단한다. 각인 목적은 "조용한 탈락 금지"(측정층이 LLM 미판단분을
+        # 미선택과 구분할 수 있어야 한다). manifest_id digest 에는 포함된다(변조 탐지 유지) —
+        # 같은 스냅샷이면 값이 불변이고, id 는 이미 source_fact_fingerprint 로 스냅샷마다 회전하므로
+        # 재발행 루프의 claim 보존 불변식(_MANIFEST_ID_EXCLUDED_FIELDS 주석)에 새 변동을 더하지 않는다.
+        "llm_budget_truncation": _budget_truncation(plan.get("llm_budget_truncation")),
         # 모델 신원은 LLM 이 실제로 선택한 manifest 에서만 필수다. 결정론 fallback 은 모델과
         # 무관하게 성립하므로 model 결손이 baseline 발행을 막지 않는다(단일 실패점 제거의 핵심).
         "source_model": (
@@ -839,6 +851,7 @@ def deactivate_shadow_manifest(
         "source_fact_fingerprint": None,
         "source_snapshot_id": None,
         "source_prompt_revision": None,
+        "llm_budget_truncation": None,
         "source_model": None,
         # 결정론 fallback 문서에는 데스크 stance 가 없다(모델 견해가 아니라 원장 규칙의 산출).
         "desk_stance": None if scenarios else "WAIT",

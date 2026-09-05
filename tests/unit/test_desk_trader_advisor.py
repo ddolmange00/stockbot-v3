@@ -6,9 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 from trade.application import desk_trader_advisor
 from trade.application.desk_trader_advisor import (
+    PromptProjectionBudget,
     TraderAdviceUnavailable,
     build_premarket_trader_plan,
     build_trader_fact_sheet,
+    build_trader_fact_sheet_plan,
     build_trader_fact_sheets,
     generate_premarket_trader_plan,
     generate_trader_advice,
@@ -174,20 +176,79 @@ def test_fact_sheet_projects_only_supported_symbols_company_analysis_without_dep
     assert analyses[0]["research"]["horizon_decision_scores"]["aggregation_rule"] == (
         "NO_CROSS_HORIZON_OVERALL_SCORE"
     )
-    assert analyses[0]["context"]["peers"]["rows"][0]["symbol"] == "000660"
+    # S10-d: 진입 필수 축만 싣는다 — context 는 수급(flow) 하나이고 peers/screen 은 미적재다.
+    assert analyses[0]["context"] == {"flow": {"sector_rs": 72.0}}
+    # 싣지 않은 축은 "사실 없음"이 아니라 명시된 미적재로 남는다(조용한 누락 금지).
+    assert {"context.peers", "context.screen", "consensus", "business_summary"} <= set(
+        analyses[0]["omitted_axes"]
+    )
+    assert analyses[0]["projection_rung"] == 0
     filing = analyses[0]["filing_intelligence"]
     assert filing["coverage"]["total_filings"] == 1
     assert filing["filings"][0]["findings"][0]["finding_id"] == "F-000123-acde123456"
 
 
-def test_prompt_budget_fails_closed_before_calling_llm(tmp_path) -> None:
-    snapshot = _snapshot(_scenario())
+def _bloated_snapshot(*scenarios: dict) -> dict:
+    """2026-09-04 실가동 재현 픽스처: 배치-불변 고정부만으로 48KB 예산을 넘는 스냅샷.
+
+    수리 전 ``_build_trader_fact_sheet`` 는 이 입력에서 무조건
+    ``TraderAdviceUnavailable('LLM 사실 시트가 프롬프트 예산을 초과했습니다 ...')`` 를 던졌고, 그것이
+    장전 계획 150회 연속 실패의 근본이었다.
+    """
+    snapshot = _snapshot(*scenarios)
     huge = "가" * 500
-    snapshot["system"] = {f"field_{index}": huge for index in range(20)}
     for section in ("interpretation", "market_briefs", "kr_index_live", "kr_night_live",
                     "us_market", "sector_rs", "sector_flow", "benchmark_race", "macro_kr",
-                    "customs_trade", "kr_earnings"):
+                    "customs_trade", "kr_earnings", "watchlist", "auto", "market_flows",
+                    "analysis_jobs", "scenario_evaluation_jobs", "instrument_workspaces"):
         snapshot[section] = {f"field_{index}": huge for index in range(20)}
+    snapshot["candidates"] = {
+        "status": "VALID",
+        "items": [{f"field_{index}": huge for index in range(20)} for _ in range(8)],
+    }
+    return snapshot
+
+
+def test_oversized_fixed_context_is_compacted_instead_of_failing_the_whole_plan(
+    tmp_path,
+) -> None:
+    """고정부가 예산을 넘겨도 발행이 죽지 않는다 — 먼 축부터 조여서 실제로 호출된다(S10-d)."""
+    snapshot = _bloated_snapshot(_scenario())
+    # 수리 전 계약(고정부 무압축)에서는 이 입력이 예산을 넘긴다는 사실부터 고정한다.
+    unshrunk = desk_trader_advisor._FixedContextCache(snapshot)
+    assert unshrunk.bytes_at(0) > desk_trader_advisor._MAX_FACT_SHEET_BYTES
+    calls: list[int] = []
+
+    def generate(_model, facts):
+        calls.append(len(json.dumps(facts, ensure_ascii=False).encode("utf-8")))
+        return _batch_output(facts)
+
+    plan = build_trader_fact_sheet_plan(snapshot)
+    advice, cached = generate_trader_advice(
+        snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate,
+    )
+
+    assert cached is False and len(calls) == 1
+    assert advice["desk_stance"] == "SELECTIVE"
+    assert advice["evaluated_scenario_count"] == 1
+    assert advice["llm_budget_truncation"] is None
+    assert plan.fixed_context_level > 0                     # 사다리가 실제로 내려갔다
+    assert plan.fixed_context_bytes <= int(
+        desk_trader_advisor._MAX_FACT_SHEET_BYTES
+        * desk_trader_advisor._FIXED_CONTEXT_BUDGET_FRAC
+    )
+    sheet_bytes = len(json.dumps(
+        plan.sheets[0].facts, ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8"))
+    assert sheet_bytes <= desk_trader_advisor._MAX_FACT_SHEET_BYTES
+
+
+def test_prompt_budget_still_fails_closed_when_the_ladder_is_exhausted(
+    tmp_path, monkeypatch,
+) -> None:
+    """뮤테이션: 예산을 더 줄이면 사다리를 다 써도 못 맞추고 **정직하게** 실패한다(무음 통과 금지)."""
+    monkeypatch.setattr(desk_trader_advisor, "_MAX_FACT_SHEET_BYTES", 3_000)
+    snapshot = _bloated_snapshot(_scenario())
     calls = []
 
     with pytest.raises(TraderAdviceUnavailable, match="프롬프트 예산"):
@@ -196,6 +257,7 @@ def test_prompt_budget_fails_closed_before_calling_llm(tmp_path) -> None:
         )
 
     assert calls == []
+    assert not (tmp_path / "desk_trader_advice.json").exists()
 
 
 def test_validator_rejects_a_hallucinated_or_identity_swapped_scenario() -> None:
@@ -272,6 +334,109 @@ def test_all_scenarios_are_reviewed_in_twelve_item_llm_batches(tmp_path) -> None
     assert len(advice["opportunities"]) == 25
     assert len(plan["selected_exact_scenarios"]) == 25
     assert plan["batch_count"] == 3 and plan["evaluated_scenario_count"] == 25
+
+
+def _analysis_items(symbols: list[str]) -> dict:
+    """심볼당 수 KB 짜리 실물형 분석 섹션(바이트 기준 배치를 실제로 강제하는 크기)."""
+    text = "가" * 400
+    return {
+        "status": "VALID",
+        "count": len(symbols),
+        "items": [
+            {
+                "symbol": symbol, "market": "KR",
+                "analysis_id": f"analysis-{symbol}", "revision": f"analysis.{symbol}",
+                "quick": {
+                    "identity": {"symbol": symbol, "name": text, "sector": text},
+                    "market_snapshot": {"price": 70_000, "note": text},
+                    "valuation": {"per": 12.0, "note": text},
+                    "latest_financial": {"period": "2025", "note": text},
+                    "section_health": [["fundamentals", "LIVE"]],
+                    "missing_capabilities": [],
+                },
+                "full": {
+                    "technicals": {"rsi14": 55.0, "note": text},
+                    "derived_metrics": {"drawdown": 0.1, "note": text},
+                    "news": [{"title": text, "published_at": "2026-08-09T00:00:00+09:00"}],
+                    "piotroski": {"score": 8, "note": text},
+                    "horizon_decision_scores": {
+                        "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
+                        "scores": {"INTRADAY": {"status": "INSUFFICIENT_DATA"}},
+                    },
+                    "section_blank_reasons": [],
+                },
+                "context": {"flow": {"sector_rs": 72.0, "note": text}},
+            }
+            for symbol in symbols
+        ],
+    }
+
+
+def test_batch_size_is_decided_by_bytes_not_by_a_fixed_twelve(tmp_path) -> None:
+    """배치는 "12개"가 아니라 예산 바이트가 정한다 — 각 배치는 예산 안이고 누락은 없다(S10-d)."""
+    symbols = [f"{index:06d}" for index in range(12)]
+    scenarios = tuple(
+        _scenario(scenario_id=f"sc-{index:02d}", symbol=symbol,
+                  candidate_id=f"candidate-{index:02d}")
+        for index, symbol in enumerate(symbols)
+    )
+    snapshot = _bloated_snapshot(*scenarios)
+    snapshot["company_analysis"] = _analysis_items(symbols)
+
+    plan = build_trader_fact_sheet_plan(snapshot)
+    sizes = [len(sheet.allowed) for sheet in plan.sheets]
+
+    assert len(plan.sheets) > 1                       # 12개 한 배치로는 예산을 넘는다
+    assert max(sizes) < 12 and min(sizes) >= 1
+    assert sum(sizes) == 12 and plan.truncation is None
+    for sheet in plan.sheets:
+        payload = json.dumps(
+            sheet.facts, ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")
+        assert len(payload) <= desk_trader_advisor._MAX_FACT_SHEET_BYTES, len(payload)
+    # 배치가 달라도 전 시나리오가 정확히 한 번씩 심사 대상이다(중복·누락 0).
+    seen = [scenario_id for sheet in plan.sheets for scenario_id in sheet.allowed]
+    assert sorted(seen) == sorted(row["scenario_id"] for row in scenarios)
+
+
+def test_scenarios_beyond_the_batch_limit_are_recorded_as_llm_unjudged(tmp_path) -> None:
+    """배치 상한 초과분은 조용히 사라지지 않는다 — 사유·건수·ID 가 조언과 플랜에 남는다."""
+    symbols = [f"{index:06d}" for index in range(12)]
+    scenarios = tuple(
+        _scenario(scenario_id=f"sc-{index:02d}", symbol=symbol,
+                  candidate_id=f"candidate-{index:02d}")
+        for index, symbol in enumerate(symbols)
+    )
+    snapshot = _bloated_snapshot(*scenarios)
+    snapshot["company_analysis"] = _analysis_items(symbols)
+    budget = PromptProjectionBudget(max_batches=1)
+    calls: list[int] = []
+
+    def generate(_model, facts):
+        calls.append(len(facts["supported_scenarios"]))
+        return _batch_output(facts)
+
+    plan = build_trader_fact_sheet_plan(snapshot, budget=budget)
+    advice, _cached = generate_trader_advice(
+        snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate, budget=budget,
+    )
+    premarket = build_premarket_trader_plan(snapshot, advice)
+
+    assert len(calls) == 1 and calls[0] == plan.evaluated_scenario_count < 12
+    truncation = advice["llm_budget_truncation"]
+    assert truncation["reason"] == (
+        f"LLM_BUDGET_TRUNCATED:{plan.evaluated_scenario_count}/12"
+    )
+    assert truncation["unevaluated_scenario_count"] == 12 - plan.evaluated_scenario_count
+    assert set(truncation["unevaluated_scenario_ids"]) == {
+        row["scenario_id"] for row in scenarios
+    } - set(plan.sheets[0].allowed)
+    assert advice["supported_scenario_count"] == 12
+    assert premarket["llm_budget_truncation"] == truncation
+    # 미판단 시나리오는 플랜의 선택/회피 어디에도 실리지 않는다(모델 의견이 없으므로).
+    pinned = {row["scenario_id"] for row in premarket["selected_exact_scenarios"]}
+    pinned |= {row["scenario_id"] for row in premarket["avoided_exact_scenarios"]}
+    assert pinned == set(plan.sheets[0].allowed)
 
 
 def test_one_invalid_batch_aborts_the_whole_plan_without_partial_cache(tmp_path) -> None:
@@ -400,11 +565,69 @@ def test_prompt_orders_decision_coordinates_first_without_moving_the_fingerprint
     )
 
 
+def test_budgeted_projection_keeps_fingerprint_and_citation_contracts(tmp_path) -> None:
+    """축소된 사실 시트여도 S5 계보(facts_fingerprint)와 인용 계약(cited ⊆ 실제 적재 finding)은 그대로."""
+    snapshot = _snapshot(_scenario())
+    snapshot["company_analysis"] = {
+        "status": "VALID", "count": 1,
+        "items": [{
+            "symbol": "005930", "market": "KR", "analysis_id": "analysis-1",
+            "revision": "analysis.rev1", "evidence_set_id": "evidence-set-1",
+            "quick": {"identity": {"symbol": "005930"}, "market_snapshot": {"price": 70_000}},
+            "full": {"disclosures": [{
+                "receipt_no": "20260730000123", "form_type": "주요사항",
+                "filed_at": "2026-07-30T00:00:00+09:00", "risk_level": "CAUTION",
+                "document_status": "PARSED", "title": "공급계약 체결",
+                "findings": [{
+                    "finding_id": "F-000123-acde123456", "category": "contract",
+                    "importance": "HIGH", "evidence_basis": "BODY",
+                    "text": "계약금액은 50억원입니다.",
+                }],
+            }]},
+            "context": {},
+        }],
+    }
+    advice = {
+        **_valid_output(),
+        "generated_at_utc": "2026-08-09T01:01:00+00:00",
+        "source_fingerprint": "rev|model|abcdef",
+        "model": "test-model",
+    }
+
+    plan = build_premarket_trader_plan(snapshot, advice)
+    sheet = build_trader_fact_sheet(snapshot)
+
+    # 계보 계약: facts_fingerprint 는 여전히 source_fingerprint 의 마지막 구획이다.
+    assert plan["facts_fingerprint"] == "abcdef"
+    assert plan["prompt_revision"] == desk_trader_advisor.PROMPT_REVISION
+    # 계보는 정렬된(canonical) 사실 해시이지 전송 순서에 의존하지 않는다 — 축소 후에도 동일.
+    assert desk_trader_advisor._facts_digest(
+        desk_trader_advisor.prompt_ordered_facts(sheet.facts)
+    ) == desk_trader_advisor._facts_digest(sheet.facts)
+
+    # 인용 계약: 실제로 실린 finding 만 인용 가능하다.
+    cited = _valid_output()
+    cited["opportunities"][0]["rationale"] = ["[F-000123-acde123456] 계약 공시 근거"]
+    assert validate_trader_advice(cited, sheet) is not None
+
+    # 예산이 공시 축을 떨어뜨리면(가장 조인 단계) 같은 인용은 더 이상 통과하지 못한다 —
+    # 모델이 못 본 근거를 인용하는 경로가 열리지 않는다.
+    starved = build_trader_fact_sheet_plan(
+        snapshot, budget=PromptProjectionBudget(analysis_bytes_per_symbol=256),
+    ).sheets[0]
+    item = starved.facts["company_analysis"]["items"][0]
+    assert item["projection_rung"] == len(desk_trader_advisor._ANALYSIS_RUNGS) - 1
+    assert "filing_intelligence.findings" in item["omitted_axes"]
+    assert starved.facts["company_analysis"]["projection"]["symbols_over_target"] == ["005930"]
+    assert validate_trader_advice(cited, starved) is None
+
+
 def test_prompt_revision_declares_the_schema_bound_request_contract() -> None:
-    # v5 = 사실 시트 입력 계약 변경(DK-8 external_context 신설 · v4 는 portfolio.concentration).
+    # v6 = 사실 시트가 명시적으로 예산화된 투영이 됐다(S10-d: 고정부 사다리 · 심볼당 바이트 상한 ·
+    # 바이트 기준 배치 · facts["projection"] 영수증). v5 는 DK-8 external_context 신설.
     # 승인 manifest 가 이 revision 을 동결하므로 입력이 바뀌면 계보가 움직여야 한다
     # (같은 해시 뒤에 숨지 않는다).
-    assert desk_trader_advisor.PROMPT_REVISION.startswith("desk_trader_advisor.v5.")
+    assert desk_trader_advisor.PROMPT_REVISION.startswith("desk_trader_advisor.v6.")
 
 
 # ── DK-5: 집중도·섹터 사실 공급(프롬프트 지시-입력 불일치 수리) ─────────────────────────

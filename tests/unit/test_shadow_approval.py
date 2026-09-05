@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -142,6 +143,40 @@ def test_manifest_pins_exact_queue_and_evaluation_identity() -> None:
     assert manifest["comparison"]["excluded_count"] == 0
     assert manifest["comparison"]["arms"]["DETERMINISTIC_BASELINE"]["active"] is True
     assert manifest["comparison"]["arms"]["ELIGIBLE_NOT_SELECTED"]["scenarios"] == []
+
+
+def test_llm_budget_truncation_is_stamped_without_touching_the_selection() -> None:
+    """S10-d: 예산으로 LLM 이 못 본 시나리오의 사유는 각인되지만 선택 로직은 바이트 동일하다."""
+    truncation = {
+        "reason": "LLM_BUDGET_TRUNCATED:8/25",
+        "evaluated_scenario_count": 8,
+        "supported_scenario_count": 25,
+        "unevaluated_scenario_count": 17,
+    }
+    plain = build_approved_shadow_manifest(
+        _plan(_row()), records=[_record()], evaluations=[_evaluation()], now=NOW,
+    )
+    stamped = build_approved_shadow_manifest(
+        {**_plan(_row()), "llm_budget_truncation": truncation},
+        records=[_record()], evaluations=[_evaluation()], now=NOW,
+    )
+
+    assert plain["llm_budget_truncation"] is None
+    assert stamped["llm_budget_truncation"] == truncation
+    # 선택·비교 모수는 각인 여부와 무관하게 완전히 동일해야 한다(관측 필드가 집행을 못 바꾼다).
+    for key in ("scenarios", "comparison", "active", "selection_source", "llm_status",
+                "expires_at", "desk_stance"):
+        assert json.dumps(stamped[key], sort_keys=True) == json.dumps(
+            plain[key], sort_keys=True
+        ), key
+
+
+def test_deterministic_fallback_manifest_keeps_the_truncation_field_explicit(tmp_path) -> None:
+    """결정론 fallback 문서도 같은 키를 명시적으로 들고 나온다(키 부재 = 의미 불명 방지)."""
+    manifest = deactivate_shadow_manifest(tmp_path, now=NOW, reason="LLM down")
+
+    assert manifest["llm_budget_truncation"] is None
+    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
 
 
 @pytest.mark.parametrize(
