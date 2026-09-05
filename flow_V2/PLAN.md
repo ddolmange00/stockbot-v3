@@ -2111,6 +2111,11 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ULP 수리 효과). ⚠️ `C:/tmp/us_ohlcv_backup` 은 **v1 envelope 스냅샷**(봉 동일·price_basis 없음) — 롤백 시 `migrate_envelope_price_basis`
   재실행 필수. 잔여 = 1~2% 드리프트 253심볼 잔여 봉합면(2% prior)·seam 252심볼 2024-08-22 이전 결측(정직)·생존편향(2016 커버리지 51.5%)·
   US 방향 등급 자매 seam B(심볼당 판독 16.7~22.9s 실측 → 벌크 판독 필수·CA 가드 소비자 측·USD 비용 함수화).
+- [x] **W2-8 완료(커밋 직전 HEAD)** — 무효화 기준선 경로 분열 근본 = 후보 경로가 union `allowed_playbooks` 에서 primary 를 재유도 → 호출부 4곳 전부
+  셋업 식별자를 이미 보유 → 재유도 삭제·`setup_playbook` 필수. 런타임 실경로 재현 시 사다리/plan 경로 불일치 **152/427(35.6%)→0**(W2-6 의
+  124 는 raw 아이템 기준). 진입 veto 경로는 before/after 동일(진입 결정 변화 0). 9/4 실발화 변화 0(당일 토큰이 구 registry) — 현행 registry
+  counterfactual 20건. 잔여 = 토큰 축 primary 소유 83/427(어휘 게이트 변경 → 별도 슬라이스+safety) · `_setup_playbook` vs `record.playbook`
+  선택 규칙 잠재 불일치(9/4 무증상).
 - [x] **W2-6/7 완료(3c23b5e8)** — 상세는 아래 코더 각인(C1 격자 이탈 450→0·C2 entry2 8→0·커널 byte diff 0·뮤테이션 9/9). 미수리 등재 = 무효화
   기준선 경로 분열 124/427(29%) — 게이트 변경이라 safety 감사 동반 별도 슬라이스.
 - [x] **W10-A/B 소비자 배선 묶음 완료(819fd79d·4c107e13, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
