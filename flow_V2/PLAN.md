@@ -2011,7 +2011,22 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   owner) · AAII 설문(13:27 robots 허용 → 21:40 Imperva 403 봇 벽 = 기본 OFF·우회 0). 가중 0·소비자 무배선 락·diff 제안 3건(us_scan S05
   provenance·섹터 SSOT 교체·사실시트 소축). owner = SPDR/AAII 약관 확인·섹터 잣대. ⚠️ 전수 pytest 는 W2-4 WIP(`strategy_spec`
   invalidation non-empty) 로 일시 collection error — 코더 진행 중.
-- [ ] **W10-A/B 소비자 배선 묶음(진행 중, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
+- [x] **W10-A 완료(819fd79d)** — 9종 표면 배선(KR breadth 3축+내부지표 분모·US breadth 카드·봉 무결성 배지·스코어카드 스킬 줄·CORE 축·
+  대상세션/관측일 라벨·/api/ops 러너 워치독[정정: 원장은 일자 파티션 아님 — 스탬프 1차·사건 원장 폴백]·KR 지표 캘린더 카드·/api/market/
+  vix_term) + `briefFactLeaf` [object Object] 수리 · 915 passed · 인라인 스크립트 10블록 node --check. 잔여 = `tests/conftest.py:55`
+  실 스냅샷 트립와이어 신원 `(size, mtime_ns)` 가 Windows 시계 tick 안 재쓰기에서 충돌(probe 200회 중 116) — 가드 자체의 잠재 결함
+  (소유자 판정) · 실브라우저 레이아웃 미확인.
+- [x] **W10-B 완료(4c107e13)** — US 스캔 breadth(콜 0·fail-soft·evidence·일 원장)·후보 `provenance.market_context`(None=키 부재 byte 락)·
+  KR 스캔 breadth_internals/hhi(warm memo 재사용 — 첫 패스는 None, 다음 패스 채움)·워커 슬롯 3종(market_direction_forward·bar_integrity
+  census·SUSPECT_CA D+5 대조 = 관심종목 공시 피드만 대조 상대라 표본 협소, 미장 미대조) · 461 passed. lead 후속(0c-후 커밋) = W6-b 워커
+  슬롯 + `iter_breadth_builds` 공개 seam.
+- [x] **W6-b/c 완료(b6a79ff3)** — `sdg.r1` 계약 동결(피처 3축 역행 prior·vol_20 배제·날짜별 5분위+시총 5분위·KR 보통주·SSOT 가격 경로·
+  PIT 진입가·**2팔 = rank-IC NW t≥2 ∧ 비용 후 Q5 초과 단순수익 NW t≥2·min 24**·확률 어휘 AST 락·weight≠0 생성 거부). 검수 컷 |Δlog|>0.27
+  은 **기각**(log(0.70)=−0.357 라 합법 하한가 전량 오판 = 2026-08-04 패자 소멸 편향 재발) → 저장소 ±31% 가드 위임 + 등급별 탈락 수 동봉.
+  실데이터 17/24 관측(전건 BACKFILLED_SNAPSHOT 생존편향) = **UNDETECTABLE_AT_THIS_N**: IC +0.040(NW t 1.8)·net 초과 −0.92%p/월(NW t
+  −1.6)·MDD −51.7%·Q1 평균 +0.56% vs 중앙값 −4.09%(rank 축과 돈 축이 반대 부호 — 2팔 계약이 잡는 함정). 데스크 카드 의도적 미제안
+  (표시할 사실 = "17/24 축적 중"뿐). PIT 관측은 워커 슬롯으로 월 1건.
+- [x] **W10-A/B 소비자 배선 묶음 완료(819fd79d·4c107e13, coder 2팀 — 파일 disjoint)**: A = 데스크·표면(breadth 내부지표·US breadth 카드·bar_integrity
   배지·scorecardSkill·CORE 필드·observed_trading_date 라벨·/api/ops watchdog·KR 캘린더 카드·VIX 소축) · B = 워커 슬롯(market_direction_
   forward·bar_integrity census/D+5)·스캔 경로(scan_orchestrator breadth·us_scan/writer market_context·us_scan_runner 원장 주입).
 - [x] **W6 방향성 예측 조사 완료(researcher, `C:/tmp/w6_direction/`)** — 현황: 국면/방향 생산자 8종 중 **측정 있는 것 = 스코어카드 1종뿐**
