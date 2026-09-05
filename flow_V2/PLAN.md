@@ -2111,6 +2111,9 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ULP 수리 효과). ⚠️ `C:/tmp/us_ohlcv_backup` 은 **v1 envelope 스냅샷**(봉 동일·price_basis 없음) — 롤백 시 `migrate_envelope_price_basis`
   재실행 필수. 잔여 = 1~2% 드리프트 253심볼 잔여 봉합면(2% prior)·seam 252심볼 2024-08-22 이전 결측(정직)·생존편향(2016 커버리지 51.5%)·
   US 방향 등급 자매 seam B(심볼당 판독 16.7~22.9s 실측 → 벌크 판독 필수·CA 가드 소비자 측·USD 비용 함수화).
+- [x] **W6-d 완료(직전 HEAD)** — `dashboard/direction_grade_reader.py`(KR/US 공용·판독 SSOT 재사용)·`/api/direction_grade`·성과 화면 카드. 실 payload
+  node 렌더: KR UNDETECTABLE 17/24(수치 0) · US FAIL 116/24(IC +0.002 t 0.22 · 월 초과 −0.32% t −1.59 · MDD −43.3%). 봇-off 미러 불필요
+  (learning 리포트 직독).
 - [x] **W11-B 워커 슬롯(e6f866ba) + KR 지표 캘린더 1회 강제 수집(lead: 36행 CAPTURED — 워커 cadence 24h 라 플래그 반영이 익일이던 것)** ·
   첫 실물: VIX 기간구조 7종 CONTANGO·8-K 색인·SPDR 11펀드·KR 등급 원장 17/24 UNDETECTABLE·US 등급 원장 생성. ⚠️ `--ensure` 가 워커 stale
   판정에서 "PID 49644 identity mismatch — no signal" 로 1회 실패(죽은 PID 를 가리키는 워커 pidfile 잔재 추정) → `--restart` 로 강제 교체.
