@@ -2089,18 +2089,22 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   그냥 전부 너 판단해서 설치하고 수집하고 해 … 개인 데스크앱 … 배포 안해". lead 집행 = `env/trade.env` 에 `KR_MACRO_CALENDAR_ENABLED`·
   `SPDR_SECTOR_HOLDINGS_ENABLED`·`AAII_SENTIMENT_ENABLED` 추가(append-only) · 루트 잔재(구 shared 디렉터리의 kill_switch 사본) 삭제(실 kill =
   `data/state/kill_switch.json`, DATA_STATE_DIR 절대경로 실측). 여전히 별도 = 실주문·prod 점화·kill 해제·Phase 승격.
-- [~] **KRX MDC 공매도 순보유잔고(KR 마지막 UNSUPPORTED 축) — 수집 완료·provider 진행(W11-C)**: owner 크롬 확장 페어링 후 lead 가 로그인
+- [x] **KRX MDC 공매도 순보유잔고(KR 마지막 UNSUPPORTED 축) — 수집·임포트·provider 완료(W11-C 16179d1e)**: owner 크롬 확장 페어링 후 lead 가 로그인
   세션으로 실측 — `getJsonData.cmd`(bld `dbms/MDC/STAT/srt/MDCSTAT30501`, searchType 1, mktTpCd 1/2)는 무세션 400 LOGOUT·세션 200, 공표
   지연 T+2(9/5 최신 = 20260902). Chrome 다중 다운로드 권한 벽(2파일 후 .tmp 정지)·`a[download]`/폼 POST 다운로드 차단 → **루프백 수신기**
   (`scratchpad/mdc_receiver.py`, 127.0.0.1:9199, CORS, MDC CSV 형식 cp949 재현)로 페이지 JS fetch → POST 하여 `data/inbox/krx_mdc/
   short_balance/<KOSPI|KOSDAQ>_<date>.csv` **482파일 = 241세션(20250905~20260902, 46MB)** 적재(사이트 CSV 와 헤더·따옴표·숫자 형식
   동일 실측). 비밀번호는 lead 가 입력·저장하지 않음(owner 기존 세션만). 재수집 = 같은 JS `window.__ingest([dates])`.
+  **W11-C**: 인박스 임포터(cp949·영숫자 종목코드 `00104K` 실측 교정·멱등·CONFLICT 보존)·공표일 원장 `short_balance/`(구 `short/` 와 분리 = 두 writer 회피)·
+  판독 provider(네트워크 0·LIVE≤3세션)·스캔 번들 `short` 주입·종목분석 실 provider. **실 임포트(lead)**: 482파일 → `IMPORTED 482`·11.8s·원장 241파일
+  (20250905~20260902)·processed 482·인박스 0. 잔여 = 워커 인박스 드레인 슬롯(diff)·near-zero base SURGE floor(가중 전 필수)·원장 보존 정책·
+  `short_interest.py:20` 낡은 서술.
 - [ ] **W11-B(진행)**: Alpha Vantage 무료 키 provider(NEWS_SENTIMENT·EARNINGS_CALENDAR 후보 — 예산 원장·키 마스킹 락).
 - [x] **W11-A 완료(2c4ee612)** — EDGAR 8-K 사건축(스캔 seam·provenance byte 락·EOD ≤8콜·데스크 열)·SPDR 관측 슬롯+불일치 리포트
   (소속 교체 없음 = owner 잣대)·AAII 사실시트+주간 슬롯·**BEA 발표시각 ON**(GDP/PCE 당일 US 신규 진입 보류·KR ADD 거부 = 유일한 거래 동작
   변경, `PUBLIC_MACRO_BEA_SCHEDULE_ENABLED=false` 로 취소)·ForexFactory 다통화(브리핑 US 필터 SSOT·표면 foreign 분리) · 1,366 passed ·
   뮤테이션 6/6. 실물 = 워커 재기동 후 durable 3파일(`us_8k_event_index`·`us_sector_etf_holdings`·`aaii_sentiment`).
-- [~] **W6-f 도구 완료(0f9574ae) · 실적용 진행(lead)**: plan = 거래일 2,514(보유 511+결측 2,003)·HTTP 6,170·신규 ≤1.07GB · 리허설 50심볼(2,501날짜
+- [~] **W6-f 도구 완료(0f9574ae) · 실적용 진행(lead — fetch 완료: 요청 6,170·수집 5,913·seam 제외 252·미확인 55·결측 5·행 10.9M·spool 1.1GB · merge dry 커버리지 0.9583·신규 2,003날짜·얇음 0 → `--apply` 실행 중)**: plan = 거래일 2,514(보유 511+결측 2,003)·HTTP 6,170·신규 ≤1.07GB · 리허설 50심볼(2,501날짜
   5.5s·63세션 월말 관측 24→117·seam 1 제외) · NYSE 임시휴장 2018-12-05/2025-01-09 등재 · **diff A 적용(d5415543)**: `ohlcv_issue_values` 상대
   허용오차 1e-9(1 ULP 이탈 봉 폐기 = 영구 결번 0.47% 차단) → 첫 fetch(구 코드 로드) 중단 후 새 spool 로 재fetch(C:/tmp/w6f_spool_v2) →
   merge dry → `--apply`(러너 US 스캔 락 비차단·백업 C:/tmp/us_ohlcv_backup). 잔여 = 생존편향 라벨(BACKFILLED_SNAPSHOT)·드리프트 2% prior·
