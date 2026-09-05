@@ -57,10 +57,16 @@ def ohlcv_issue_values(
         return "VOLUME_NON_FINITE"
     if float(volume) < 0.0:
         return "VOLUME_NEGATIVE"
+    # 소급조정(yfinance auto_adjust 등)은 부동소수 곱이라 open/close 가 [low, high] 를 1 ULP 벗어나는
+    # 행이 실재한다(W6-f 실측 2026-09-06: ACCO 10년 내부결번 16 중 14 · 백필 평균 0.47% 결번). 그 봉을
+    # 통째로 버리면 **불변 원장**에 영구 결번이 된다. 상대 허용오차(절대 epsilon 은 고가주에서 무력)를
+    # 두고, 그 이상 어긋난 진짜 모순은 계속 거부한다. KR 은 정수 호가라 실질 무영향.
+    hi, lo = float(high), float(low)
+    tol = 1e-9 * max(abs(hi), abs(lo), 1.0)
     if (
-        float(high) < max(float(open_), float(close))
-        or float(low) > min(float(open_), float(close))
-        or float(high) < float(low)
+        hi < max(float(open_), float(close)) - tol
+        or lo > min(float(open_), float(close)) + tol
+        or hi < lo - tol
     ):
         return "OHLC_RANGE_IMPOSSIBLE"
     return None
