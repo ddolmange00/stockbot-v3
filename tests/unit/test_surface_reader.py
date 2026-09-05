@@ -168,6 +168,23 @@ def test_offline_mirror_carries_the_candidate_grade_and_receipt_subkeys(tmp_path
     assert candidates["market_context"]["blank_reason"] and candidates["news_digest"] == []
 
 
+def test_offline_mirror_carries_the_market_context_breadth_subkeys(tmp_path):
+    """W6-e 신설 축이 봇-off 미러에도 선다(§6 mirror drift).
+
+    상위 가드는 **섹션 1단계** 하위키만 본다 — ``candidates.market_context`` 안쪽은 그 그물에
+    걸리지 않으므로 여기서 직접 잠근다. 키가 아예 없으면 화면이 "내부지표 축이 없는 옛 스냅샷"과
+    "봇 off"를 구분하지 못하고 ``undefined`` 를 본다.
+    """
+    from trade.infra import surface_export
+
+    produced = _produced_snapshot(tmp_path)["candidates"]["market_context"]
+    mirror = SurfaceReader(tmp_path / "nope.json").state()["candidates"]["market_context"]
+
+    assert set(produced) - set(mirror) == set(), "봇-off 미러가 market_context 하위키를 놓쳤다"
+    assert mirror["breadth_internals"] is None and mirror["unsupported_axes"] is None
+    assert "breadth_internals" in surface_export._read_market_context(None)
+
+
 def test_offline_mirror_subkey_guard_is_not_vacuous(tmp_path, monkeypatch):
     """가드 자기검증(뮤테이션): 생산자가 후보 섹션에 키를 하나 더 실으면 위 락이 red 가 된다."""
     import pytest

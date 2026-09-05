@@ -7221,7 +7221,10 @@ class TestDeskMarketFlowHonesty:
 
     def test_board_card_and_brief_share_one_flow_renderer(self):
         html = _desk_html()
-        assert "body+krFlowBlock(s)" in _js_function_body(html, "krBoardCard")
+        # W6-e(2026-09-05): 상황판 본문과 수급 블록 사이에 내부지표 블록이 들어왔다. 이 락의 뜻은
+        # "상황판이 **같은** 수급 렌더러를 쓴다"이지 "본문 바로 뒤"가 아니므로 호출만 대조한다.
+        board = _js_function_body(html, "krBoardCard")
+        assert "krFlowBlock(s)" in board and "krBreadthInternalsBlock(mc)" in board
         brief = _js_function_body(html, "briefFactValue")
         assert "krFlowRowsHtml(v)" in brief and "KR_FLOW_BASIS_NOTE" in brief
         assert "market_flows:'시장 수급 (일별·확정)'" in html
@@ -8664,3 +8667,107 @@ class TestEodReviewAndUsGradeForwardRoutes:
         client = self._client(dirs, snapshot_path, tmp_path)
         assert client.post("/api/eod_review").status_code == 405
         assert client.post("/api/us/candidate_grade_forward").status_code == 405
+
+
+class TestVixTermRoute:
+    """W4-P0a — 변동성 기간구조 durable 관측 직독 라우트(재계산 0·네트워크 0·러너 독립)."""
+
+    def _client(self, dirs, snapshot_path, tmp_path) -> TestClient:
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            observe_dir=tmp_path / "observe",
+        ))
+
+    def test_missing_observation_is_a_reason_not_an_empty_card(self, dirs, snapshot_path, tmp_path):
+        resp = self._client(dirs, snapshot_path, tmp_path).get("/api/market/vix_term")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "UNAVAILABLE"
+        assert "수집 슬롯 미가동" in body["blank_reason"]
+        assert body["decision_weight"] == 0.0
+
+    def test_route_projects_the_durable_observation(self, dirs, snapshot_path, tmp_path):
+        from trade.shared.paths import vix_term_structure_path
+
+        path = vix_term_structure_path(tmp_path / "observe")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {
+            "schema": "vix_term_structure.v1", "status": "OK",
+            "levels": [{"key": "vix", "value": 18.4}, {"key": "vix3m", "value": 21.2}],
+            "ratios": {"vix_vix3m": {"value": 0.8679}},
+            "term_state": "CONTANGO", "as_of": "2026-09-04T20:15:00+00:00",
+            "blank_reason": None,
+        })
+
+        body = self._client(dirs, snapshot_path, tmp_path).get("/api/market/vix_term").json()
+
+        assert body["term_state"] == "CONTANGO"
+        assert body["vix_vix3m"] == 0.8679 and body["vix"] == 18.4
+        assert body["as_of"] == "2026-09-04T20:15:00+00:00"
+
+    def test_non_finite_values_do_not_500_the_route(self, dirs, snapshot_path, tmp_path):
+        """손상 파일의 리터럴 NaN 은 read_json_or_none 을 통과하지만 JSONResponse 를 깨뜨린다."""
+        from trade.shared.paths import vix_term_structure_path
+
+        path = vix_term_structure_path(tmp_path / "observe")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            '{"schema":"vix_term_structure.v1","status":"OK",'
+            '"levels":[{"key":"vix","value":NaN}],"ratios":{"vix_vix3m":{"value":NaN}},'
+            '"term_state":"UNKNOWN","as_of":"2026-09-04T20:15:00+00:00"}',
+            encoding="utf-8",
+        )
+
+        resp = self._client(dirs, snapshot_path, tmp_path).get("/api/market/vix_term")
+
+        assert resp.status_code == 200
+        assert resp.json()["vix"] is None
+
+    def test_route_is_read_only(self, dirs, snapshot_path, tmp_path):
+        assert self._client(dirs, snapshot_path, tmp_path).post(
+            "/api/market/vix_term"
+        ).status_code == 405
+
+
+class TestOpsRunnerWatchdogRoute:
+    """W9 — 러너가 죽어 있을 때도 읽히는 워치독 구획이 /api/ops 로 나간다."""
+
+    def _client(self, dirs, snapshot_path, tmp_path) -> TestClient:
+        state_dir, log_dir = dirs
+        return TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            observe_dir=tmp_path / "observe", ops_root=tmp_path,
+        ))
+
+    def test_ops_exposes_the_watchdog_section_with_a_reason_when_the_slot_never_ran(
+        self, dirs, snapshot_path, tmp_path
+    ):
+        (tmp_path / "observe").mkdir(parents=True, exist_ok=True)
+        body = self._client(dirs, snapshot_path, tmp_path).get("/api/ops").json()
+
+        watchdog = body["runner_watchdog"]
+        assert watchdog["available"] is False
+        assert watchdog["blank_reason"] == "워커 watchdog 슬롯 미가동 또는 첫 검사 전"
+        assert set(watchdog["breaker"]) == {
+            "halted", "attempts_in_window", "last_result", "updated_at_utc", "blank_reason",
+        }
+
+    def test_ops_reads_the_workers_stamp_from_the_observe_root(
+        self, dirs, snapshot_path, tmp_path
+    ):
+        observe = tmp_path / "observe"
+        observe.mkdir(parents=True, exist_ok=True)
+        write_json(observe / "runner_watchdog_refresh.json", {
+            "schema_version": "runner_watchdog_refresh.v1",
+            "checked_at_utc": "2026-09-05T02:00:00+00:00", "action": "skip_no_window",
+            "reason": "outside required window", "check_interval_sec": 300.0,
+        })
+
+        watchdog = self._client(dirs, snapshot_path, tmp_path).get(
+            "/api/ops"
+        ).json()["runner_watchdog"]
+
+        assert watchdog["available"] is True and watchdog["source"] == "refresh_stamp"
+        assert watchdog["verdict"] == "skip_no_window"
+        assert watchdog["last_check_at"] == "2026-09-05T02:00:00+00:00"

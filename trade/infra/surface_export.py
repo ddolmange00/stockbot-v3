@@ -2129,6 +2129,26 @@ def _market_context_is_empty(mc: dict[str, Any] | None) -> bool:
     return True
 
 
+#: W6-e ``breadth_internals.boards[*]`` 투영 화이트리스트 — 비율·평활 축(전부 _finite 경유).
+#: SSOT = ``trade.shared.quant.breadth_internals.BreadthInternalsSnapshot.to_dict`` +
+#: ``market_context_builder.breadth_internals_payload`` 의 ``concentration_hhi``.
+_BREADTH_INTERNALS_FLOAT_KEYS: tuple[str, ...] = (
+    "advance_decline_ratio", "net_advance_pct", "net_advance_pct_ma",
+    "above_ma20_pct", "above_ma50_pct", "above_ma200_pct",
+    "new_high_pct", "new_low_pct", "net_new_high_pct", "nh_nl_ratio",
+    "concentration_hhi",
+)
+#: 같은 블록의 **분모·카운터**(정수). 비율만 내보내면 화면이 모집단을 말할 수 없다.
+_BREADTH_INTERNALS_COUNT_KEYS: tuple[str, ...] = (
+    "member_count", "advances", "declines", "unchanged",
+    "smoothing_sessions", "smoothing_sessions_used",
+    "above_ma20_counted", "above_ma50_counted", "above_ma200_counted",
+    "high_low_window", "new_high_count", "new_low_count", "new_high_low_counted",
+    "symbols_seen", "absent_at_session", "ad_missing_prior",
+    "ad_corporate_action_suspect", "corporate_action_suspect",
+)
+
+
 def _read_market_context(
     doc: dict[str, Any] | None, state_dir: Path | None = None
 ) -> dict[str, Any]:
@@ -2209,6 +2229,15 @@ def _read_market_context(
             ),
             "breadth_state": b.get("breadth_state"),
             "advance_decline_ratio": _finite(b.get("advance_decline_ratio")),
+            # W6-e(2026-09-05): 생산자가 채우기 시작한 breadth 수치 3축. 화이트리스트가 명시라
+            # 여기 없으면 파일에 값이 있어도 화면까지 못 간다(§3-O 소비자 배선).
+            # ``index_up_breadth_down`` 은 bool 이라 _finite 를 태우지 않는다(True→1.0 왜곡 금지).
+            "above_ma200_pct": _finite(b.get("above_ma200_pct")),
+            "concentration_hhi": _finite(b.get("concentration_hhi")),
+            "index_up_breadth_down": (
+                b.get("index_up_breadth_down")
+                if isinstance(b.get("index_up_breadth_down"), bool) else None
+            ),
             "confidence": _finite(b.get("confidence")),
             "trend": {
                 "ma200_dist_pct": _finite(tm.get("ma200_dist_pct")),
@@ -2234,6 +2263,61 @@ def _read_market_context(
                 "foreign_cum5_krw": _finite(fm.get("foreign_cum5_krw")),
                 "foreign_cum20_krw": _finite(fm.get("foreign_cum20_krw")),
             },
+        }
+
+    def _internals() -> dict[str, Any] | None:
+        """W6-e 시장 내부지표(``breadth_internals``) 화이트리스트 투영.
+
+        ``BoardContext`` 3필드로는 담기지 않는 20/50일선 비율·52주 신고저·평활 A/D 와 **각 축의
+        분모**가 여기 산다(생산자 = ``market_context_builder.breadth_internals_payload``). 분모를
+        빼고 비율만 내보내면 화면이 "43%"가 5,000종목 중인지 40종목 중인지 말할 수 없다.
+        """
+        raw = mc.get("breadth_internals")
+        if not isinstance(raw, dict):
+            return None
+        contract = raw.get("measurement_contract")
+        boards: dict[str, Any] = {}
+        for name, node in (raw.get("boards") or {}).items():
+            if not isinstance(node, dict) or not isinstance(name, str):
+                continue
+            board: dict[str, Any] = {
+                key: _finite(node.get(key)) for key in _BREADTH_INTERNALS_FLOAT_KEYS
+            }
+            board.update({key: node.get(key) for key in _BREADTH_INTERNALS_COUNT_KEYS})
+            board["session"] = node.get("session") if isinstance(node.get("session"), str) else None
+            board["blank_reasons"] = [
+                str(reason) for reason in (node.get("blank_reasons") or [])
+            ]
+            boards[name] = board
+        return {
+            "requested_anchor": raw.get("requested_anchor"),
+            "effective_anchor": raw.get("effective_anchor"),
+            "window_sessions": raw.get("window_sessions"),
+            "symbols_scanned": raw.get("symbols_scanned"),
+            "symbols_with_anchor_bar": raw.get("symbols_with_anchor_bar"),
+            "source": raw.get("source") if isinstance(raw.get("source"), str) else None,
+            "stale": raw.get("stale") if isinstance(raw.get("stale"), bool) else None,
+            "blank_reason": (
+                raw.get("blank_reason") if isinstance(raw.get("blank_reason"), str) else None
+            ),
+            "measurement_contract": {
+                "metric": contract.get("metric"),
+                "horizon_days": contract.get("horizon_days"),
+                "basis": contract.get("basis"),
+                "observation_unit": contract.get("observation_unit"),
+                "min_observations": contract.get("min_observations"),
+                "min_abs_t": _finite(contract.get("min_abs_t")),
+            } if isinstance(contract, dict) else None,
+            "boards": boards,
+        }
+
+    def _unsupported() -> dict[str, str] | None:
+        """산출할 수 없다고 **생산자가 각인한** 축(예: vkospi). 빈칸을 사유 없이 두지 않는다."""
+        raw = mc.get("unsupported_axes")
+        if not isinstance(raw, dict):
+            return None
+        return {
+            str(axis): str(reason) for axis, reason in raw.items() if isinstance(reason, str)
         }
 
     if mc:
@@ -2264,6 +2348,10 @@ def _read_market_context(
         ) else {},
         "kospi": _board("kospi"),
         "kosdaq": _board("kosdaq"),
+        # W6-e: 보드 3필드 밖의 내부지표(분모 포함)와 UNSUPPORTED 각인. 부재 = None(구 스냅샷과
+        # "산출됐는데 비었다"를 화면이 구분할 수 있게 키 자체는 항상 낸다).
+        "breadth_internals": _internals(),
+        "unsupported_axes": _unsupported(),
         # 같은 거래일 daily 스캔(PREMARKET/CLOSE)에서 이식된 경우 또는 SH-8.9 지수 캐시 폴백의
         # 출처(파일/kind·scan_mode·시각) — "스캔 시점 산출인지 캐시 재계산인지" 정직 표기용.
         # 직접 산출(daily 파일이 최신)이면 None.

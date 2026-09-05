@@ -1575,6 +1575,9 @@ def test_sleeve_performance_tables_render_for_both_markets_in_node_vm(tmp_path) 
     )
     out = _node_run(tmp_path, "desk_sleeve_perf_case", _STUBS
         + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
+        # W7(2026-09-05): CORE 행의 기간수익률·보유·회전율 축(R 축이 없는 슬리브의 사전 등록 1차
+        # 축)을 내는 두 헬퍼와 그 USD 포매터가 표의 일부가 됐다 — 빠지면 ReferenceError 다.
+        + _js_fn("usdText") + _js_fn("sleeveAltAxisRow") + _js_fn("sleeveReasonText")
         + _js_fn("sleevePerfTable") + _js_fn("pfSleevePerfCard") + _js_fn("usSleevePerfBlock") + case)
     kr_html, us_html = out.split("\n@@@\n")
 

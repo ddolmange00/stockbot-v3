@@ -47,6 +47,24 @@ _CODE_TREES: dict[str, tuple[str, ...]] = {
     "analysis_worker": ("scripts/ops", "trade/application", "trade/shared"),
 }
 _CODE_SUFFIXES = (".py", ".html")
+# W9 워치독이 **매 주기** 덮어쓰는 생존 스탬프. 생산자 = ``scripts/ops/stock_analysis_worker.py``
+# 의 ``_RUNNER_WATCHDOG_STAMP``(그 파일은 패키지가 아니라 스크립트라 import 하면 모듈 초기화가
+# 함께 돌아간다 — read-only 표면에서 실행 부작용을 만들지 않으려 값만 미러한다).
+_RUNNER_WATCHDOG_STAMP_FILENAME = "runner_watchdog_refresh.json"
+# 재기동 breaker 회계. 소유자 = ``trade/infra/runtime/runtime_watchdog.py``(order-path 라
+# 대시보드는 import 금지 — test_process_boundary). 파일명만 미러하고 판정은 하지 않는다.
+_RUNTIME_WATCHDOG_BREAKER_FILENAME = "runtime_watchdog.json"
+
+
+def _finite_number(value: Any) -> float | None:
+    """유한 수치면 float, 아니면 None(NaN/inf/비수치가 JSON 응답을 깨지 않게)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
 _SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
 # ``ps -o etime`` 형식 = ``[[dd-]hh:]mm:ss``.
 _ETIME_RE = re.compile(r"^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$")
@@ -272,11 +290,15 @@ class OpsReader:
         root: str | Path,
         *,
         state_dir: str | Path,
+        observe_dir: str | Path | None = None,
         now_fn: Callable[[], datetime] | None = None,
         self_pid: int | None = None,
     ) -> None:
         self._root = Path(root).resolve()
         self._state_dir = Path(state_dir)
+        # W9 워치독 원장·스탬프가 사는 곳. None 이면 경로 SSOT 의 기본(``DATA_OBSERVE_DIR``)을
+        # 그대로 쓴다 — 여기서 state_dir 옆으로 추측하지 않는다(경로 날조 금지).
+        self._observe_dir = Path(observe_dir) if observe_dir is not None else None
         self._run_dir = self._root / ".run"
         self._now = now_fn or (lambda: datetime.now(UTC))
         self._self_pid = os.getpid() if self_pid is None else int(self_pid)
@@ -690,6 +712,128 @@ class OpsReader:
             })
         return {"available": True, "reason": "; ".join(errors) or None, "rows": rows}
 
+    # ── W9 러너 워치독(관측 전용) ───────────────────────────────────────────────
+    def _read_json_file(self, path: Path) -> tuple[dict[str, Any] | None, str | None]:
+        """JSON object 직독 — 부재는 (None, None), 손상은 (None, 사유)로 구분해 돌려준다."""
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None, None
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return None, f"{path.name}: {exc}"
+        return (raw, None) if isinstance(raw, dict) else (None, f"{path.name}: JSON object 아님")
+
+    def _watchdog_last_event(self) -> tuple[dict[str, Any] | None, str | None]:
+        """워치독 원장의 **마지막 행**. 일자 파티션이 아니라 단일 append 파일이다 —
+        경로 SSOT(``trade.shared.paths.runner_watchdog_log_path``) docstring 이 "언제부터 러너가
+        없었나를 한 파일에서 이어 읽어야 해서" 파티션을 두지 않는다고 못박는다.
+
+        원장은 **사건과 상태 전이만** 담는다(생산자 ``_runner_watchdog_should_log``) — 매 주기의
+        생존 증거는 아래 스탬프가 갖는다. 그래서 둘을 따로 읽고 화면에 따로 말한다.
+        """
+        from trade.shared.paths import runner_watchdog_log_path
+
+        path = runner_watchdog_log_path(self._observe_dir)
+        try:
+            lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except FileNotFoundError:
+            return None, None
+        except OSError as exc:
+            return None, f"{path.name}: {exc}"
+        if not lines:
+            return None, None
+        try:
+            row = json.loads(lines[-1])
+        except (ValueError, json.JSONDecodeError) as exc:
+            return None, f"{path.name}: 마지막 행 판독 불가({exc})"
+        return (row, None) if isinstance(row, dict) else (None, f"{path.name}: 마지막 행이 object 아님")
+
+    def _runner_watchdog(self) -> dict[str, Any]:
+        """워커 ``desk-runner-watchdog`` 슬롯의 마지막 판정 — 러너가 죽었을 때도 읽히는 축.
+
+        읽는 것 3개(전부 read-only): ①매 주기 스탬프(``runner_watchdog_refresh.json``) = "워치독이
+        살아서 보고 있나" ②사건 원장 마지막 행 = "마지막으로 무슨 판정이 났나" ③breaker 회계
+        (``<state>/runtime_watchdog.json``) = "재기동을 몇 번 시도하고 멈췄나".
+
+        원장·스탬프가 없는 것은 사고가 아니라 **슬롯 미가동 또는 첫 검사 전**이다 — 그 사실을
+        ``blank_reason`` 으로 말하고 정상으로 강등하지 않는다.
+        """
+        from trade.shared.paths import DATA_OBSERVE_DIR
+
+        observe = Path(self._observe_dir) if self._observe_dir is not None else Path(DATA_OBSERVE_DIR)
+        stamp, stamp_error = self._read_json_file(observe / _RUNNER_WATCHDOG_STAMP_FILENAME)
+        event, ledger_error = self._watchdog_last_event()
+        breaker_raw, breaker_error = self._read_json_file(
+            self._state_dir / _RUNTIME_WATCHDOG_BREAKER_FILENAME
+        )
+        # 마지막 점검 시각은 **스탬프가 1차 출처**다(매 주기 갱신). 스탬프가 없을 때만 원장의
+        # 사건 시각으로 내려가고, 그때는 그 값이 "마지막 점검"이 아니라 "마지막 사건"임을
+        # source 로 밝힌다(같은 칸에 다른 뜻을 조용히 넣지 않는다).
+        latest = stamp if isinstance(stamp, dict) else event
+        source = "refresh_stamp" if isinstance(stamp, dict) else ("event_ledger" if event else None)
+        last_check_at = None
+        if isinstance(stamp, dict):
+            last_check_at = stamp.get("checked_at_utc") or stamp.get("at_utc")
+        elif isinstance(event, dict):
+            last_check_at = event.get("at_utc")
+        errors = [msg for msg in (stamp_error, ledger_error, breaker_error) if msg]
+        breaker = {
+            "halted": breaker_raw.get("halted") if isinstance(breaker_raw, dict) else None,
+            "attempts_in_window": (
+                len(breaker_raw.get("attempts") or []) if isinstance(breaker_raw, dict) else None
+            ),
+            "last_result": breaker_raw.get("last_result") if isinstance(breaker_raw, dict) else None,
+            "updated_at_utc": (
+                breaker_raw.get("updated_at_utc") if isinstance(breaker_raw, dict) else None
+            ),
+            "blank_reason": (
+                None if isinstance(breaker_raw, dict)
+                else (breaker_error or "재기동 breaker 회계 파일 없음 — 재기동을 시도한 적이 없음")
+            ),
+        }
+        if latest is None:
+            return {
+                "available": False,
+                "source": None,
+                "last_check_at": None,
+                "verdict": None,
+                "reason": None,
+                "window": None,
+                "runner_alive": None,
+                "heartbeat_age_sec": None,
+                "check_interval_sec": None,
+                "last_event_at": None,
+                "breaker": breaker,
+                "errors": errors,
+                "blank_reason": (
+                    "; ".join(errors) if errors
+                    else "워커 watchdog 슬롯 미가동 또는 첫 검사 전"
+                ),
+            }
+        return {
+            "available": True,
+            "source": source,
+            "last_check_at": last_check_at if isinstance(last_check_at, str) else None,
+            "verdict": latest.get("action") if isinstance(latest.get("action"), str) else None,
+            "reason": latest.get("reason") if isinstance(latest.get("reason"), str) else None,
+            "window": latest.get("window") if isinstance(latest.get("window"), str) else None,
+            "runner_alive": (
+                latest.get("runner_alive") if isinstance(latest.get("runner_alive"), bool) else None
+            ),
+            "heartbeat_age_sec": _finite_number(latest.get("heartbeat_age_sec")),
+            "check_interval_sec": _finite_number(
+                stamp.get("check_interval_sec") if isinstance(stamp, dict) else None
+            ),
+            # 사건 원장의 마지막 행 시각 — 스탬프(매 주기)와 달리 "상태가 마지막으로 바뀐 때"다.
+            "last_event_at": (
+                event.get("at_utc") if isinstance(event, dict)
+                and isinstance(event.get("at_utc"), str) else None
+            ),
+            "breaker": breaker,
+            "errors": errors,
+            "blank_reason": "; ".join(errors) or None,
+        }
+
     def _runner_boot(self, processes: dict[str, Any], heartbeats: dict[str, Any]) -> dict[str, Any]:
         if not processes["available"]:
             return {"available": False, "reason": "프로세스 구획 미확인", "rows": []}
@@ -918,6 +1062,8 @@ class OpsReader:
             "runtime": runtime,
             "diagnosis": self._diagnosis(processes, runtime),
             "runner_boot": self._runner_boot(processes, heartbeats),
+            # W9: 러너가 죽었을 때도 읽히는 축 — 워커가 직접 쓴 파일이라 러너 스냅샷과 독립이다.
+            "runner_watchdog": self._runner_watchdog(),
             "launchd": {
                 "available": False,
                 "reason": "현재 운영 정책에서 launchctl 조회가 금지되어 미확인",

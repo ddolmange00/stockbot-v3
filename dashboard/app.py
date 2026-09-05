@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 from datetime import UTC, datetime
@@ -892,7 +893,9 @@ def create_app(
     # 운영/개발 페이지(owner 2026-07-19): PID 생사 + 로그 테일(read-only·제어 0).
     from dashboard.dev_reader import DevStatusReader
     dev = DevStatusReader(_repo_root)
-    ops = OpsReader(_repo_root, state_dir=state_dir)
+    # W9: 러너 워치독 원장·스탬프는 **워커가 observe 루트에 직접** 쓴다(러너 스냅샷과 독립) —
+    # 러너가 죽어 있을 때도 읽혀야 하므로 ops reader 에 그 루트를 그대로 넘긴다.
+    ops = OpsReader(_repo_root, state_dir=state_dir, observe_dir=observe_dir)
     # SH-8.2(2026-07-21): 계층별 실증 진행 페이지 — 코드/git/실제 산출 파일에서만 도출(read-only·
     # plan.md/PHASES.md 손기록 비참조).
     progress = ProgressReader(_repo_root)
@@ -1222,6 +1225,28 @@ def create_app(
     def us_scan_state() -> JSONResponse:
         """미장 후보 패널 — 최신 US candidate.v1 직독(앱 워커 PRE/AFTER 자동 스캔)."""
         return JSONResponse(us_observe.state())
+
+    @app.get("/api/market/vix_term")
+    def vix_term_state() -> JSONResponse:
+        """W4-P0a 변동성 기간구조 소축 — ``data/observe/vix_term_structure.json`` 직독.
+
+        생산자 = 데스크 시장 데이터 refresh 의 ``vix_term_structure`` isolate(1h cadence).  이
+        라우트는 그 durable 관측을 **재계산 0·네트워크 0** 으로 투영만 한다 — 러너 스냅샷을 거치지
+        않으므로 봇-off 에서도 같은 파일을 같은 방식으로 읽는다.  투영 규칙(소축 키 순서·낡음
+        판정 36h)의 SSOT 는 생산자 모듈의 ``project_for_facts`` 이고 여기서 재구현하지 않는다.
+        파일 부재·낡음은 ``status``/``blank_reason`` 으로 그대로 나간다(빈 카드 위장 금지)."""
+        from trade.observe.providers.vix_term_structure import (
+            load_term_structure,
+            project_for_facts,
+        )
+
+        payload = project_for_facts(load_term_structure(observe_dir))
+        # 손상 파일의 리터럴 NaN 토큰은 read_json_or_none 을 통과하는데 JSONResponse(allow_nan=
+        # False)가 그때 500 을 낸다 — 카드 하나의 결손이 라우트 전체를 죽이지 않게 걸러 낸다.
+        return JSONResponse({
+            key: (None if isinstance(value, float) and not math.isfinite(value) else value)
+            for key, value in payload.items()
+        })
 
     @app.get("/api/us/screen")
     def us_screen_state() -> JSONResponse:

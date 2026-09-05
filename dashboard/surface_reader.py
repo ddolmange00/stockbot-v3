@@ -238,6 +238,11 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
                 "data_sources": {},
                 "kospi": None,
                 "kosdaq": None,
+                # W6-e(2026-09-05): 생산자가 board 3필드 밖으로 내는 내부지표(분모 포함)와
+                # UNSUPPORTED 각인. 미러에 키가 없으면 봇-off 화면이 "축이 없는 옛 스냅샷"과
+                # "봇 off"를 구분하지 못한다(§6 mirror drift).
+                "breadth_internals": None,
+                "unsupported_axes": None,
                 "source": None,
                 "blank_reason": subsection_reason,
             },

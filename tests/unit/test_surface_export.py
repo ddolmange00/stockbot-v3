@@ -3928,6 +3928,113 @@ def test_candidates_section_market_context_absent_is_honest_blank():
     assert sec["market_context"]["blank_reason"]
 
 
+# ── W6-e 시장 내부지표 투영(생산자 → 표면) ───────────────────────────────────
+# 화이트리스트가 **명시**라 새 축은 여기 등재되기 전까지 파일에 값이 있어도 화면까지 못 간다
+# (§3-O 생산자만 만들고 끝내지 않기). 세 board 필드 + 형제 블록 2종을 함께 잠근다.
+
+_W6E_BOARD_INTERNALS = {
+    "session": "20260903", "member_count": 900, "advances": 400, "declines": 460,
+    "unchanged": 40, "advance_decline_ratio": 0.87, "net_advance_pct": -6.98,
+    "net_advance_pct_ma": -2.5, "smoothing_sessions": 10, "smoothing_sessions_used": 10,
+    "above_ma20_pct": 41.2, "above_ma20_counted": 890,
+    "above_ma50_pct": 35.0, "above_ma50_counted": 888,
+    "above_ma200_pct": 27.006, "above_ma200_counted": 870,
+    "high_low_window": 252, "new_high_count": 5, "new_low_count": 31,
+    "new_high_low_counted": 860, "new_high_pct": 0.581, "new_low_pct": 3.605,
+    "net_new_high_pct": -3.023, "nh_nl_ratio": 0.161,
+    "symbols_seen": 960, "absent_at_session": 60, "ad_missing_prior": 4,
+    "ad_corporate_action_suspect": 1, "corporate_action_suspect": 3,
+    "concentration_hhi": 0.129512, "blank_reasons": ["ma200:SHORT_WINDOW"],
+}
+
+
+def _w6e_doc():
+    return {
+        "created_at_utc": "2026-06-15T00:00:00+00:00", "candidates": [],
+        "provenance": {"market_context": {
+            "asof_session": "20260903",
+            "kospi": {
+                "trend_state": "bull", "volatility_state": "normal",
+                "composite_regime": "bull", "above_ma200_pct": 27.006,
+                "concentration_hhi": 0.129512, "index_up_breadth_down": False,
+            },
+            "kosdaq": None,
+            "breadth_internals": {
+                "requested_anchor": "20260904", "effective_anchor": "20260903",
+                "window_sessions": 253, "symbols_scanned": 2716,
+                "symbols_with_anchor_bar": 900, "source": "market_ohlcv_cache",
+                "stale": True, "blank_reason": None,
+                "measurement_contract": {
+                    "metric": "rank_ic_spearman", "horizon_days": 21,
+                    "basis": "NEXT_OPEN_TO_CLOSE", "observation_unit": "MONTH",
+                    "min_observations": 12, "min_abs_t": 2.0,
+                },
+                "boards": {"KOSPI": dict(_W6E_BOARD_INTERNALS)},
+            },
+            "unsupported_axes": {"vkospi": "KIS 변동성지수 TR 미배선"},
+        }},
+    }
+
+
+def test_market_context_projects_the_three_breadth_board_fields():
+    """생산자가 채우기 시작한 3축이 board 투영에 실린다. bool 축은 숫자로 변환되지 않는다."""
+    k = surface_export.build_candidates_section(
+        _w6e_doc(), "f.json", now=_NOW)["market_context"]["kospi"]
+
+    assert k["above_ma200_pct"] == 27.006
+    assert k["concentration_hhi"] == 0.129512
+    assert k["index_up_breadth_down"] is False   # False 이지 0.0/None 이 아니다
+
+
+def test_market_context_projects_breadth_internals_with_denominators():
+    """비율만 옮기면 화면이 모집단을 말할 수 없다 — 각 비율의 분모가 같이 나가는지 잠근다."""
+    mc = surface_export.build_candidates_section(
+        _w6e_doc(), "f.json", now=_NOW)["market_context"]
+    bi = mc["breadth_internals"]
+
+    assert bi["effective_anchor"] == "20260903" and bi["requested_anchor"] == "20260904"
+    assert bi["stale"] is True and bi["window_sessions"] == 253
+    assert bi["measurement_contract"]["min_abs_t"] == 2.0
+    board = bi["boards"]["KOSPI"]
+    for pct_key, counted_key in (
+        ("above_ma20_pct", "above_ma20_counted"),
+        ("above_ma50_pct", "above_ma50_counted"),
+        ("above_ma200_pct", "above_ma200_counted"),
+    ):
+        assert board[pct_key] is not None and board[counted_key] is not None
+    assert board["new_high_low_counted"] == 860 and board["advances"] == 400
+    assert board["concentration_hhi"] == 0.129512
+    assert board["blank_reasons"] == ["ma200:SHORT_WINDOW"]
+    assert mc["unsupported_axes"] == {"vkospi": "KIS 변동성지수 TR 미배선"}
+
+
+def test_market_context_breadth_internals_absent_stays_none_not_empty():
+    """구 스냅샷(축 부재)과 "산출됐는데 비었다"를 화면이 구분할 수 있게 키는 늘 있고 값은 None."""
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00", "candidates": [],
+        "provenance": {"market_context": {"kospi": {"composite_regime": "bull"}, "kosdaq": None}},
+    }
+    mc = surface_export.build_candidates_section(doc, "f.json", now=_NOW)["market_context"]
+
+    assert mc["breadth_internals"] is None and mc["unsupported_axes"] is None
+    assert mc["kospi"]["above_ma200_pct"] is None
+    assert mc["kospi"]["index_up_breadth_down"] is None
+
+
+def test_market_context_breadth_internals_nan_does_not_crash_json():
+    """손상 파일의 리터럴 NaN 이 새 블록으로 새어 /api/surface 전 패널을 500 으로 만들지 않는다."""
+    import json as _json
+
+    doc = _w6e_doc()
+    board = doc["provenance"]["market_context"]["breadth_internals"]["boards"]["KOSPI"]
+    board["above_ma200_pct"] = float("nan")
+    board["concentration_hhi"] = float("inf")
+    sec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)
+
+    _json.dumps(sec, allow_nan=False)
+    assert sec["market_context"]["breadth_internals"]["boards"]["KOSPI"]["above_ma200_pct"] is None
+
+
 def test_candidates_items_carry_board():
     """후보의 board(KOSPI/KOSDAQ)가 드롭되지 않는다 — 보드별 레짐 귀속 표시 축."""
     doc = {
@@ -3977,6 +4084,9 @@ def test_market_context_blank_shapes_match():
     """
     normal_keys = {
         "market_regime", "asof_session", "computed_at_utc", "data_sources", "kospi", "kosdaq",
+        # W6-e(2026-09-05): board 3필드 밖의 내부지표(분모 포함)와 UNSUPPORTED 각인도 같은 계약이다 —
+        # blank 경로에서 키 자체가 빠지면 화면이 "축 없는 옛 스냅샷"과 "값이 없음"을 구분하지 못한다.
+        "breadth_internals", "unsupported_axes",
         "source", "blank_reason",
     }
     none_doc = surface_export.build_candidates_section(None, None, now=_NOW)

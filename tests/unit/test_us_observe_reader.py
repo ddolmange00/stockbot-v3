@@ -209,3 +209,54 @@ def test_reader_still_accepts_pre_fix_files_without_the_observed_key(tmp_path) -
     assert state["error"] is None
     assert state["trading_date"] == "2026-08-05"
     assert state["observed_trading_date"] == "2026-08-05"
+
+
+# ── W4-P0c 시장 내부지표 통과 ────────────────────────────────────────────────
+# 생산자가 후보 파일 **파일 레벨** provenance 에 각인한 블록을 리더가 재계산 없이 통과시킨다.
+# 후보 행 축이 아니다(시장 전체 값이라 모든 행이 같아진다 — signal_unit_registry red line).
+
+_US_MARKET_CONTEXT = {
+    "market": "US",
+    "asof_session": "2026-09-04",
+    "computed_at_utc": "2026-09-05T00:10:00+00:00",
+    "data_sources": {"breadth_internals": "us_market_ohlcv_history"},
+    "breadth": {
+        "session": "20260904", "member_count": 5203, "advances": 2576, "declines": 2481,
+        "unchanged": 152, "advance_decline_ratio": 1.038, "net_advance_pct": 1.88,
+        "above_ma200_pct": 58.76, "above_ma200_counted": 4420,
+        "new_high_count": 81, "new_low_count": 52, "new_high_low_counted": 4234,
+        "blank_reasons": [],
+    },
+    "measurement_contract": {"metric": "spearman_ic_vs_forward_market_return",
+                             "min_observations": 250, "min_abs_t": 2.0},
+    "blank_reason": None,
+}
+
+
+def test_reader_passes_the_file_level_market_context_through_untouched(tmp_path) -> None:
+    write_us_candidate_file(
+        [], output_dir=tmp_path, trading_date="2026-09-04", scan_mode="PREMARKET",
+        data_quality=_OK, market_context=_US_MARKET_CONTEXT,
+    )
+    state = UsObserveReader(tmp_path).state(now=datetime(2026, 9, 4, 13, 0, tzinfo=UTC))
+
+    # 통째 동등 — 리더가 어떤 축도 요약·재계산하지 않는다(생산자가 계약의 주인).
+    assert state["market_context"] == _US_MARKET_CONTEXT
+    assert state["market_context"]["breadth"]["above_ma200_counted"] == 4420
+
+
+def test_reader_reports_a_missing_market_context_as_none_not_an_empty_dict(tmp_path) -> None:
+    """구 파일(축이 생기기 전)과 "값이 비었다"를 화면이 구분할 수 있어야 한다 — 키는 늘 있고 값은 None."""
+    write_us_candidate_file(
+        [], output_dir=tmp_path, trading_date="2026-09-04", scan_mode="PREMARKET", data_quality=_OK,
+    )
+    state = UsObserveReader(tmp_path).state(now=datetime(2026, 9, 4, 13, 0, tzinfo=UTC))
+
+    assert "market_context" in state and state["market_context"] is None
+
+
+def test_offline_state_still_carries_the_market_context_slot(tmp_path) -> None:
+    state = UsObserveReader(tmp_path / "nope").state(now=datetime(2026, 9, 4, 13, 0, tzinfo=UTC))
+
+    assert state["available"] is False
+    assert "market_context" in state and state["market_context"] is None

@@ -530,3 +530,118 @@ def test_api_ops_serves_runtime_pid_and_freshness(tmp_path):
     assert dash["code"]["stale"] is False      # 방금 만든 소스 < 프로세스 기동
     for row in rows.values():                  # 모든 행이 신선도 계약을 갖는다
         assert {"stale", "stale_reason", "newest_file", "newest_mtime_utc"} <= set(row["code"])
+
+
+# ── W9 러너 워치독 구획(관측 전용) ────────────────────────────────────────────
+# 러너가 죽어 있을 때도 읽혀야 하는 축이라 러너 스냅샷이 아니라 **워커가 observe 루트에 직접 쓴**
+# 파일 3개를 읽는다: 매 주기 스탬프 · 사건 원장 마지막 행 · breaker 회계.
+
+
+def _watchdog_reader(tmp_path: Path, monkeypatch):
+    from dashboard.ops_reader import OpsReader
+
+    _fake_ps(monkeypatch, [])
+    state, observe = tmp_path / "state", tmp_path / "observe"
+    state.mkdir()
+    observe.mkdir()
+    return OpsReader(
+        tmp_path, state_dir=state, observe_dir=observe, now_fn=lambda: NOW
+    ), state, observe
+
+
+def test_runner_watchdog_reads_the_refresh_stamp_ledger_and_breaker(tmp_path, monkeypatch):
+    """세 파일이 각각 다른 질문에 답한다 — 점검 시각(스탬프)·마지막 사건(원장)·재기동 회계(breaker)."""
+    reader, state, observe = _watchdog_reader(tmp_path, monkeypatch)
+    (observe / "runner_watchdog_refresh.json").write_text(json.dumps({
+        "schema_version": "runner_watchdog_refresh.v1",
+        "checked_at_utc": "2026-07-21T00:00:00+00:00", "at_utc": "2026-07-21T00:00:00+00:00",
+        "action": "healthy", "reason": "runner alive", "window": "KR",
+        "runner_alive": True, "heartbeat_age_sec": 12.5, "check_interval_sec": 300.0,
+    }), encoding="utf-8")
+    (observe / "runner_watchdog.jsonl").write_text(
+        json.dumps({"at_utc": "2026-07-20T10:00:00+00:00", "action": "start",
+                    "reason": "dead runtime restart attempted"}) + "\n"
+        + json.dumps({"at_utc": "2026-07-20T23:00:00+00:00", "action": "healthy",
+                      "reason": "runner alive"}) + "\n",
+        encoding="utf-8",
+    )
+    (state / "runtime_watchdog.json").write_text(json.dumps({
+        "schema": "runtime_watchdog.v1",
+        "attempts": ["2026-07-20T10:00:00+00:00", "2026-07-20T10:20:00+00:00"],
+        "halted": False, "last_result": "restarted",
+        "updated_at_utc": "2026-07-20T10:20:00+00:00",
+    }), encoding="utf-8")
+
+    w = reader.snapshot()["runner_watchdog"]
+
+    assert w["available"] is True and w["source"] == "refresh_stamp"
+    assert w["last_check_at"] == "2026-07-21T00:00:00+00:00"
+    assert w["verdict"] == "healthy" and w["reason"] == "runner alive"
+    assert w["window"] == "KR" and w["runner_alive"] is True
+    assert w["heartbeat_age_sec"] == 12.5 and w["check_interval_sec"] == 300.0
+    # 원장은 **마지막 행**만 읽는다(사건 시각은 점검 시각과 다른 축이라 따로 낸다).
+    assert w["last_event_at"] == "2026-07-20T23:00:00+00:00"
+    assert w["breaker"] == {
+        "halted": False, "attempts_in_window": 2, "last_result": "restarted",
+        "updated_at_utc": "2026-07-20T10:20:00+00:00", "blank_reason": None,
+    }
+    assert w["blank_reason"] is None and w["errors"] == []
+
+
+def test_runner_watchdog_absent_files_are_a_reason_not_a_healthy_zero(tmp_path, monkeypatch):
+    """슬롯 미가동은 "정상"이 아니다 — available=False + 사유. breaker 부재도 사유를 갖는다."""
+    reader, _state, _observe = _watchdog_reader(tmp_path, monkeypatch)
+
+    w = reader.snapshot()["runner_watchdog"]
+
+    assert w["available"] is False and w["verdict"] is None and w["last_check_at"] is None
+    assert w["blank_reason"] == "워커 watchdog 슬롯 미가동 또는 첫 검사 전"
+    assert w["breaker"]["halted"] is None and w["breaker"]["blank_reason"]
+
+
+def test_runner_watchdog_falls_back_to_the_event_ledger_and_says_so(tmp_path, monkeypatch):
+    """스탬프가 없으면 원장 마지막 행으로 내려가되 그 값이 '마지막 사건'임을 source 로 밝힌다."""
+    reader, _state, observe = _watchdog_reader(tmp_path, monkeypatch)
+    (observe / "runner_watchdog.jsonl").write_text(
+        json.dumps({"at_utc": "2026-07-20T23:00:00+00:00", "action": "halted",
+                    "reason": "restart breaker open (3/3 in window)"}) + "\n",
+        encoding="utf-8",
+    )
+
+    w = reader.snapshot()["runner_watchdog"]
+
+    assert w["source"] == "event_ledger" and w["verdict"] == "halted"
+    assert w["last_check_at"] == "2026-07-20T23:00:00+00:00"
+    assert w["check_interval_sec"] is None      # 스탬프가 없으면 주기를 지어내지 않는다
+
+
+def test_runner_watchdog_corrupt_files_surface_as_errors(tmp_path, monkeypatch):
+    """손상은 부재와 다르다 — 조용히 빈 값으로 강등하지 않고 파일별 사유를 낸다."""
+    reader, state, observe = _watchdog_reader(tmp_path, monkeypatch)
+    (observe / "runner_watchdog_refresh.json").write_text("{oops", encoding="utf-8")
+    (observe / "runner_watchdog.jsonl").write_text("{not json\n", encoding="utf-8")
+    (state / "runtime_watchdog.json").write_text("[]", encoding="utf-8")
+
+    w = reader.snapshot()["runner_watchdog"]
+
+    assert w["available"] is False
+    assert len(w["errors"]) == 3
+    assert any("runner_watchdog_refresh.json" in e for e in w["errors"])
+    assert any("runner_watchdog.jsonl" in e for e in w["errors"])
+    assert any("runtime_watchdog.json" in e for e in w["errors"])
+    assert w["blank_reason"] and "미가동" not in w["blank_reason"]
+
+
+def test_runner_watchdog_non_finite_heartbeat_age_never_reaches_json(tmp_path, monkeypatch):
+    """NaN 이 그대로 나가면 JSONResponse(allow_nan=False)가 /api/ops 전체를 500 으로 만든다."""
+    reader, _state, observe = _watchdog_reader(tmp_path, monkeypatch)
+    (observe / "runner_watchdog_refresh.json").write_text(
+        '{"checked_at_utc": "2026-07-21T00:00:00+00:00", "action": "healthy",'
+        ' "reason": "ok", "heartbeat_age_sec": NaN}',
+        encoding="utf-8",
+    )
+
+    w = reader.snapshot()["runner_watchdog"]
+
+    assert w["heartbeat_age_sec"] is None
+    json.dumps(w, allow_nan=False)

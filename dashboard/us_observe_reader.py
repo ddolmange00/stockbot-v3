@@ -46,6 +46,9 @@ def _offline(reason: str | None, error: str | None) -> dict[str, Any]:
         "scan_run_evidence": None,
         "scan_evidence_status": "UNSUPPORTED",
         "scan_evidence_error": None,
+        # W4-P0c 시장 내부지표(파일 레벨 ``provenance.market_context``). 파일을 못 읽으면 관측
+        # 자체가 없다 — 0 이 아니라 None 으로 남기고 사유는 위 blank_reason/error 가 말한다.
+        "market_context": None,
         "blank_reason": reason,
         "error": error,
         "expired": False,
@@ -168,6 +171,13 @@ class UsObserveReader:
             "scan_run_evidence": scan_evidence,
             "scan_evidence_status": "VALID" if scan_evidence is not None else "UNSUPPORTED",
             "scan_evidence_error": None,
+            # W4-P0c 시장 내부지표 — 생산자(us_scan → us_candidate_writer)가 **파일 레벨**
+            # provenance 에 각인한 블록을 재계산 없이 통과시킨다(후보 행 축이 아니다: 시장 전체
+            # 값이라 모든 행이 같아지고 signal_unit_registry 가 그 태그화를 금지한다).
+            # 키가 없는 파일(생산자 미배선·구 파일) = None 이고, 화면은 그 사실을 그대로 말한다.
+            "market_context": (
+                prov.get("market_context") if isinstance(prov.get("market_context"), dict) else None
+            ),
             "blank_reason": (
                 f"최신 US 후보가 {parsed.expires_at}에 만료됨 — 자동 스캔 갱신 대기."
                 if expired
