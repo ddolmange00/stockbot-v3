@@ -38,10 +38,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from trade.shared.contracts.candidate_schema import GradeMeasurementContract
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from trade.shared.quant.breadth_internals import (
+    BREADTH_MEASUREMENT_CONTRACT,
     BreadthInternalsAccumulator,
     BreadthInternalsParams,
     BreadthInternalsSnapshot,
@@ -79,14 +79,8 @@ _DEFAULT_CHUNK_SYMBOLS = 1500
 # ``DAY`` 이고, 지평 1세션이면 관측이 서로 겹치지 않는다(겹치는 창으로 t 를 부풀리지 않는다).
 # 250 = 약 1 거래년. 이 계약을 통과하기 전까지 이 축의 가중은 0 이며, 통과 후에도 가중 결정은
 # 별 슬라이스다. 시장축 정산기(W6-e)는 **이 객체를 import** 해서 쓴다 — 계약 사본 금지.
-US_BREADTH_MEASUREMENT_CONTRACT = GradeMeasurementContract(
-    metric="spearman_ic_vs_forward_market_return",
-    horizon_days=1,
-    basis="NEXT_OPEN_TO_CLOSE",
-    observation_unit="DAY",
-    min_observations=250,
-    min_abs_t=2.0,
-)
+# 공용 커널이 소유하는 단일 계약 객체의 별칭(사본 아님 — KR 과 같은 객체).
+US_BREADTH_MEASUREMENT_CONTRACT = BREADTH_MEASUREMENT_CONTRACT
 
 
 class _PanelStore(Protocol):

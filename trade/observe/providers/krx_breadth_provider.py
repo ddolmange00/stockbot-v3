@@ -54,9 +54,9 @@ from trade.observe.providers.krx_ohlcv import (
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_by_ticker_with_source,
 )
-from trade.shared.contracts.candidate_schema import GradeMeasurementContract
 from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from trade.shared.quant.breadth_internals import (
+    BREADTH_MEASUREMENT_CONTRACT,
     BreadthInternalsAccumulator,
     BreadthInternalsParams,
     BreadthInternalsSnapshot,
@@ -303,19 +303,10 @@ BREADTH_CACHE_MEMBERSHIP_UNAVAILABLE = "MEMBERSHIP_UNAVAILABLE"
 BREADTH_CACHE_NO_ANCHOR_BARS = "NO_ANCHOR_BARS"
 BREADTH_CACHE_SOURCE = "LOCAL_CACHE"
 
-# 결과를 보기 전에 고정한 DAY_LEVEL 판정 계약 — 미장 자매
-# (``us_breadth_provider.US_BREADTH_MEASUREMENT_CONTRACT``)와 **필드값이 같다**. 한 객체를 공유하지
-# 않는 이유는 계층 경계다: ``trade.observe`` 는 ``us_trade`` 를 import 하지 않는다(단방향). 두 시장이
-# 각자 자기 계약 인스턴스를 소유하는 것은 ``candidate_grade_forward`` 가 시장별로 동결 계약을 읽는
-# 규약과 같다. 값이 갈리면 ``tests/unit/test_krx_breadth_provider.py`` 의 파리티 락이 잡는다.
-KR_BREADTH_MEASUREMENT_CONTRACT = GradeMeasurementContract(
-    metric="spearman_ic_vs_forward_market_return",
-    horizon_days=1,
-    basis="NEXT_OPEN_TO_CLOSE",
-    observation_unit="DAY",
-    min_observations=250,
-    min_abs_t=2.0,
-)
+# 결과를 보기 전에 고정한 DAY_LEVEL 판정 계약 — 미장 자매(``us_breadth_provider``)와 **같은 객체**를
+# 공용 커널(``trade.shared.quant.breadth_internals``)에서 import 한다. 계층 경계(``trade.observe`` ↛
+# ``us_trade``)상 서로를 import 할 수 없어 사본 2벌이 있었고, 그것을 커널 소유 1벌로 접었다.
+KR_BREADTH_MEASUREMENT_CONTRACT = BREADTH_MEASUREMENT_CONTRACT
 
 
 def kr_corporate_action_jump(series) -> bool:

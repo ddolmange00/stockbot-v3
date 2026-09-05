@@ -35,8 +35,22 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from trade.shared.contracts.candidate_schema import GradeMeasurementContract
 from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.quant._numeric import _finite
+
+# 시장 내부지표(DAY_LEVEL) 판정 계약 — 결과를 보기 전에 고정. KR(`krx_breadth_provider`)·US
+# (`us_breadth_provider`) 가 **같은 객체**를 import 한다(사본 금지 — 계층 경계상 두 provider 는 서로를
+# import 할 수 없어 공용 커널이 소유). W6-e/P0c 정산기는 이 객체를 읽는다. UNMEASURED_PRIOR:
+# 250관측·|t|≥2 는 관측 표본이 없는 상태에서 정한 사전 기준이다.
+BREADTH_MEASUREMENT_CONTRACT = GradeMeasurementContract(
+    metric="spearman_ic_vs_forward_market_return",
+    horizon_days=1,
+    basis="NEXT_OPEN_TO_CLOSE",
+    observation_unit="DAY",
+    min_observations=250,
+    min_abs_t=2.0,
+)
 
 # 창 안에 조정기준 불연속이 있는지 판정하는 주입 함수. 입력 = (YYYYMMDD, 종가) 오름차순 —
 # ``us_core_screen.has_corporate_action_jump`` 와 **같은 시그니처**라 US provider 는 그 함수를
@@ -533,6 +547,7 @@ def compute_breadth_internals(
 
 
 __all__ = [
+    "BREADTH_MEASUREMENT_CONTRACT",
     "REASON_AD_CORPORATE_ACTION",
     "REASON_AD_NO_PRIOR_SESSION",
     "REASON_NO_CA_GUARD",
