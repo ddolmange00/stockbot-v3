@@ -46,6 +46,10 @@ from trade.observe.orchestration.live_providers import (
     build_shared_quote_client_or_none,
 )
 from trade.observe.providers.kr_earnings_calendar import refresh_kr_earnings_calendar
+from trade.observe.providers.kr_macro_calendar import (
+    KR_MACRO_CALENDAR_ENABLED_ENV,
+    refresh_kr_macro_calendar,
+)
 from trade.observe.providers.linked_ideas import build_linked_ideas
 from trade.observe.providers.naver_news import fetch_naver_news
 from trade.observe.providers.public_figure_feed import (
@@ -118,6 +122,8 @@ _SOURCE_CADENCE_SECONDS = {
     # 관심종목 뉴스는 종목당 기사 회전이라 시장 피드보다 느려도 된다(콜 예산 보호).
     "watchlist_news": 15 * 60,
     "kr_earnings": 5 * 60,
+    # 사전 공표 일정이라 장중 변화 없음(월간 HTML 1콜 + 연간 XLSX 주 1회 = 하루 최대 2콜).
+    "kr_macro_calendar": 24 * 60 * 60,
     "kr_market_context": 60,
     "stock_ownership": 15 * 60,
     "public_figures": 10 * 60,
@@ -1046,10 +1052,19 @@ def refresh_linked_ideas(
 
 
 def _macro_rows(state_dir: Path) -> list[dict[str, object]]:
+    """US 브리핑(econ_calendar → ``read_us_event_soon``)에 먹이는 행 — **US 행만**.
+
+    공용 ``macro_releases.sqlite3`` 에는 KR 발표 일정(``country="KR"``, W4-P0b)도 적재된다.
+    country 필터 없이 넘기면 KR CPI 발표일이 US shadow 진입 보수화 게이트를 발화시킨다.
+    Polymarket 등 구 행은 ``country`` 키가 없고 같은 event_id 로 US 행에 fold 되므로 기본값 US.
+    """
     path = state_dir / _MACRO_STORE_FILENAME
     if not path.exists():
         return []
-    return MacroReleaseStore(path).latest(None, None)
+    return [
+        row for row in MacroReleaseStore(path).latest(None, None)
+        if str(row.get("country") or "US").upper() == "US"
+    ]
 
 
 def _brief_macro_rows(
@@ -1287,6 +1302,17 @@ def refresh_desk_market_data(
             symbols,
             root,
             now=cutoff,
+        ),
+    )
+    # W4-P0b: KR 경제지표 발표 캘린더(mods.go.kr) — KOGL 유형 owner 확인 전 기본 OFF(fail-closed).
+    # PIT 원장 적재는 `_macro_rows`/surface 의 country 필터가 선행돼 있어 US 게이트를 오염하지 않는다.
+    isolate(
+        "kr_macro_calendar",
+        lambda: refresh_kr_macro_calendar(
+            root,
+            now=cutoff,
+            enabled=settings.get_bool(KR_MACRO_CALENDAR_ENABLED_ENV, False),
+            store=MacroReleaseStore(root / _MACRO_STORE_FILENAME),
         ),
     )
     context_call = market_context_refresh or (

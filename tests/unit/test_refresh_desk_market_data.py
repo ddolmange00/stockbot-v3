@@ -97,7 +97,7 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     assert receipt.attempted == (
         "official_macro", "macro_predictions", "macro_reactions", "us_market_brief",
         "kr_market_news", "watchlist_news",
-        "kr_earnings", "kr_market_context",
+        "kr_earnings", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
         "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
     )
@@ -195,7 +195,7 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
     assert receipt.attempted == (
         "official_macro", "macro_predictions", "macro_reactions", "us_market_brief",
         "kr_market_news", "watchlist_news",
-        "kr_earnings", "kr_market_context",
+        "kr_earnings", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
         "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
     )
@@ -526,7 +526,7 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
     assert first.attempted == (
         "official_macro", "macro_predictions", "macro_reactions", "us_market_brief",
         "kr_market_news", "watchlist_news",
-        "kr_earnings", "kr_market_context",
+        "kr_earnings", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
         "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
     )
@@ -1352,3 +1352,28 @@ def test_watchlist_news_without_resolved_name_is_honest_and_spends_no_call(
     assert calls == []
     assert result["status"] == "PARTIAL"
     assert row["status"] == "NAME_UNRESOLVED" and row["error"]
+
+
+def test_macro_rows_feed_only_us_rows_to_the_us_brief(tmp_path) -> None:
+    """W4-P0b 선행조건: 공용 원장의 KR 발표 일정이 US 진입 보수화 게이트(econ_calendar)로 새지 않는다.
+    country 없는 구 행(Polymarket fold)은 US 로 본다."""
+    from trade.infra.macro_release_store import MacroReleaseStore
+
+    subject = _subject()
+    store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
+    receipt = {"captured_at_utc": "2026-09-01T00:00:00Z", "source_type": "FACT", "raw_sha256": "a" * 64}
+    store.capture(
+        [
+            {"event_id": "US:BLS:CPI:2026-09-11", "kind": "CPI", "country": "US",
+             "scheduled_at_utc": "2026-09-11T12:30:00Z", "actual": None},
+            {"event_id": "KR:MODS:CPI:2026-09-02", "kind": "CPI", "country": "KR",
+             "scheduled_at_utc": "2026-09-01T23:00:00Z", "actual": None},
+            {"event_id": "US:LEGACY:NFP:2026-09-04", "kind": "EMPLOYMENT",
+             "scheduled_at_utc": "2026-09-04T12:30:00Z", "actual": None},
+        ],
+        [{"event_id": eid, **receipt} for eid in (
+            "US:BLS:CPI:2026-09-11", "KR:MODS:CPI:2026-09-02", "US:LEGACY:NFP:2026-09-04"
+        )],
+    )
+    ids = sorted(str(row["event_id"]) for row in subject._macro_rows(tmp_path))
+    assert ids == ["US:BLS:CPI:2026-09-11", "US:LEGACY:NFP:2026-09-04"]

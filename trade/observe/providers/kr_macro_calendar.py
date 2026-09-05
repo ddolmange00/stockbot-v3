@@ -989,6 +989,15 @@ def load_kr_macro_upcoming(
 
     표시 전용이다(판단·사이징 소비 금지).  출처표시는 :data:`SOURCE_ATTRIBUTION` 로 함께 나간다.
     """
+    if _read_cache(state_dir) is JsonStateRead.MISSING:
+        # 수집 기본 OFF(KOGL 유형 미확인) 또는 첫 배치 전 — "예정 발표 없음"으로 위장하지 않는다.
+        return {
+            "status": "EMPTY", "rows": [], "attribution": SOURCE_ATTRIBUTION,
+            "blank_reason": (
+                f"KR 경제지표 캘린더 캐시 없음 — 수집 기본 OFF({LICENSE_STATUS}: "
+                f"{KR_MACRO_CALENDAR_ENABLED_ENV} 로 개방) 또는 첫 배치 전"
+            ),
+        }
     rows = _cache_rows(state_dir)
     if rows is None:
         return {

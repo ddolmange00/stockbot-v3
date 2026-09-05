@@ -267,6 +267,7 @@ _SURFACE_SECTION_KEYS = (
     "tokenized_markets", "external_position_consensus", "stock_ownership_radar",
     "benchmark_race", "macro_kr", "customs_trade",
     "kr_earnings",
+    "kr_macro_calendar",
     "interpretation",
 )
 
@@ -3297,6 +3298,14 @@ def _read_intake_summary(observe_dir: str | Path | None, now: datetime) -> dict[
 # ── 오케스트레이터(durable 소스 → 스냅샷 1개 atomic export) ──────────────────────────
 
 
+def _read_kr_macro_calendar(state_dir: Path) -> dict[str, Any]:
+    """W4-P0b KR 경제지표 발표 캘린더(mods.go.kr 일 캐시) 소축 투영 — 표시 전용·출처표시 동봉.
+    캐시 부재 = 수집 OFF(KOGL 유형 미확인) 사유가 그대로 나간다(발표 없음으로 위장 금지)."""
+    from trade.observe.providers.kr_macro_calendar import load_kr_macro_upcoming
+
+    return load_kr_macro_upcoming(state_dir, days=45, limit=12)
+
+
 def _read_kr_earnings(state_dir: Path) -> dict[str, Any]:
     """KR-EC 국장 실적 캘린더(kr_earnings_calendar.json 일 캐시) 화이트리스트 투영 — 표시 전용·
     추정 라벨(estimated/basis) 관통(날조 금지 — 확정일 아님을 화면이 그대로 안다). 부재 = honest blank."""
@@ -5057,9 +5066,14 @@ def _read_macro_release_analysis(
         # Upcoming schedules belong to the calendar card, not to "발표 해석".  The old unbounded
         # read fed the oldest schedule-only rows to a UI ``slice(0, 12)`` and made current releases
         # look permanently UNOBSERVED.
-        events = MacroReleaseStore(path).latest(
-            (cutoff - timedelta(days=90)).isoformat(), cutoff.isoformat()
-        )
+        # 이 카드는 US 축(2년물·달러·지수선물 서술)이다 — 공용 원장의 KR 행(W4-P0b)은
+        # `kr_macro_calendar` 카드가 받는다. country 없는 구 행은 US(폴백 = 현행 동작 보존).
+        events = [
+            event for event in MacroReleaseStore(path).latest(
+                (cutoff - timedelta(days=90)).isoformat(), cutoff.isoformat()
+            )
+            if str(event.get("country") or "US").upper() == "US"
+        ]
         rows = [
             {
                 **interpret_macro_release(event, event.get("reactions") or {}),
@@ -5114,9 +5128,12 @@ def _read_macro_release_analysis(
     # 과거 해석과 분리된 별도 목록이다(발표 해석 rows 에 미래 일정을 섞으면 UNOBSERVED 로 오염).
     upcoming: list[dict[str, Any]] = []
     try:
-        future_events = MacroReleaseStore(path).latest(
-            cutoff.isoformat(), (cutoff + timedelta(days=45)).isoformat()
-        )
+        future_events = [
+            event for event in MacroReleaseStore(path).latest(
+                cutoff.isoformat(), (cutoff + timedelta(days=45)).isoformat()
+            )
+            if str(event.get("country") or "US").upper() == "US"
+        ]
     except (OSError, ValueError, TypeError):
         future_events = []
     for event in future_events:
@@ -6438,6 +6455,8 @@ def build_surface_snapshot(
         "customs_trade": customs_trade_network,
         # KR-EC(owner 2026-07-19): 국장 실적 캘린더(추정 — DART 패턴 역산 L3 + 법정기한 L4).
         "kr_earnings": _read_kr_earnings(state_dir),
+        # W4-P0b: KR 경제지표 발표 캘린더(국가데이터처 보도계획 — 기본 OFF·출처표시).
+        "kr_macro_calendar": _read_kr_macro_calendar(state_dir),
         # 해석 브리핑(로컬 LLM Advisor — 입력 = 이 스냅샷 자신·표시 전용·집행 게이트 아님).
         "interpretation": _read_interpretation(state_dir),
     }
@@ -6471,7 +6490,8 @@ _BRIEFING_SURFACE_KEYS = frozenset({
     "schema_version", "generated_at_utc", "source_as_of", "data_status",
     "data_freshness", "system", "benchmark_race", "briefing_session", "candidates",
     "company_analysis", "customs_trade", "external_context_features", "intake_funnel",
-    "interpretation", "kr_earnings", "kr_index_live", "kr_market_news", "kr_night_live",
+    "interpretation", "kr_earnings", "kr_index_live", "kr_macro_calendar", "kr_market_news",
+    "kr_night_live",
     "linked_ideas", "macro_kr", "macro_release_analysis", "market_briefs",
     "market_flow_analysis", "market_flows", "open_gap_forecast", "public_figure_posts",
     "sector_flow", "sector_rs", "signal_scorecard", "stock_ownership_radar",

@@ -634,3 +634,13 @@ def test_failed_annual_fetch_retries_next_day_instead_of_waiting_a_week(tmp_path
     )
     assert calls == [ANNUAL_PLAN_URL_TEMPLATE.format(year=2026)]
     assert second["row_count"] == 36
+
+
+def test_upcoming_projection_names_the_off_state_when_no_cache_exists(tmp_path):
+    """캐시 부재(기본 OFF·첫 배치 전)를 "예정 발표 없음"으로 위장하지 않는다."""
+    from trade.observe.providers.kr_macro_calendar import load_kr_macro_upcoming
+
+    out = load_kr_macro_upcoming(tmp_path, now=_NOW)
+    assert out["status"] == "EMPTY" and out["rows"] == []
+    assert "KOGL_TYPE_UNCONFIRMED" in out["blank_reason"]
+    assert "KR_MACRO_CALENDAR_ENABLED" in out["blank_reason"]
