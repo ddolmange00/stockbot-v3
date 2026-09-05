@@ -213,6 +213,8 @@ __all__ = [
     "shadow_book_path",
     "shadow_comparison_book_dir",
     "signal_scorecard_path",
+    "stock_direction_grade_ledger_path",
+    "stock_direction_grade_report_path",
     "strategy_proposal_path",
     "strategy_proposals_dir",
     "surface_command_receipt_path",
@@ -438,6 +440,11 @@ EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별
 CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크린 forward 측정(전 등재일 1파일)
 US_CORE_SCREEN_FORWARD_FILENAME = "us_core_screen_forward.json"    # US-1 미장 스크린 forward 예측 등록부
 CANDIDATE_GRADE_FORWARD_FILENAME = "candidate_grade_forward.json"   # S9(d) 후보 등급/역행 태그 forward 정산
+# W6-b 종목 상대방향 등급(월말 횡단면 관측) — 등록 원장 + 2팔 정산 리포트. 등록은 관측일마다
+# append-only 로 쌓고(일봉 캐시가 보존 창을 넘겨 지워져도 관측이 남아야 한다) 리포트는 그 원장에서
+# 재생되는 파생물이다. 계약·판독 SSOT = trade/learn/measurement/stock_direction_grade.py.
+STOCK_DIRECTION_GRADE_LEDGER_FILENAME = "stock_direction_grade_observations.jsonl"
+STOCK_DIRECTION_GRADE_REPORT_FILENAME = "stock_direction_grade_forward.json"
 # DK-17 국면 포트폴리오 플랜 — 판정+배치 플랜(당일 1파일·장중 갱신) + 판정 이력(append-only·측정용).
 REGIME_PLAN_DIRNAME = "regime_plan"
 REGIME_PLAN_JUDGMENT_LOG_FILENAME = "judgment_log.jsonl"
@@ -1086,6 +1093,26 @@ def candidate_grade_forward_path(learning_dir: str | Path | None = None) -> Path
     실행에서 통째로 다시 쓴다(원장이 아니므로 부분 상태가 없다).
     """
     return _under(learning_dir, DATA_LEARNING_DIR, CANDIDATE_GRADE_FORWARD_FILENAME)
+
+
+def stock_direction_grade_ledger_path(learning_dir: str | Path | None = None) -> Path:
+    """W6-b 월말 횡단면 등급 **등록 원장**(``data/learning/stock_direction_grade_observations.jsonl``).
+
+    append-only 인 이유: 등급은 그 관측일의 일봉으로 산출되는데 per-date 일봉 캐시는 보존 창이
+    있어(:func:`market_ohlcv_cache_dir`) 오래된 날짜가 사라질 수 있다. 리포트만 두면 그때 이미
+    측정된 관측이 조용히 증발한다(``core_screen_forward`` F17 과 같은 계열의 사고). 한 줄 = 한
+    관측일 전체(부분 관측이 생기지 않는다).
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, STOCK_DIRECTION_GRADE_LEDGER_FILENAME)
+
+
+def stock_direction_grade_report_path(learning_dir: str | Path | None = None) -> Path:
+    """W6-b 등급 2팔 정산 리포트(``data/learning/stock_direction_grade_forward.json``).
+
+    :func:`candidate_grade_forward_path` 형제 — 원장에서 **전량 재생되는 파생물**이라 매 실행에서
+    통째로 다시 쓴다(부분 상태 없음).
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, STOCK_DIRECTION_GRADE_REPORT_FILENAME)
 
 
 def us_sec_facts_dir(observe_dir: str | Path) -> Path:
