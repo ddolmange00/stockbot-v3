@@ -15,8 +15,10 @@ Why this module exists
 발명 금지 계약
 --------------
 * **표면 경로의 새 네트워크 콜 0.** export 경로(:func:`refresh_external_context_features`)의 입력은
-  표면 export 가 이미 만든 섹션(=이미 수집된 로컬 파일)뿐이고 LLM 도 부르지 않는다. 판단은 워커
-  슬롯이 **로컬 Ollama 1콜/심볼**로 따로 만들어 durable 에 남기고, export 는 그것을 승계만 한다.
+  **이미 수집돼 로컬에 있는 산출물**뿐이다 — 표면 export 가 만든 섹션 + 다른 생산자가 이미 영속한
+  파일(US 원장 · quote_poll 마크 · 스캐너 수급 일 캐시 :func:`load_scanner_supply_flows`). 어느
+  쪽도 이 층이 수집하지 않고 판독만 하며 LLM 도 부르지 않는다. 판단은 워커 슬롯이 **로컬 Ollama
+  1콜/심볼**로 따로 만들어 durable 에 남기고, export 는 그것을 승계만 한다.
 * **방향은 읽을 수 있을 때만.** 그룹에 방향(부호)을 정직하게 읽을 수 있는 1차 필드가 없으면 그
   그룹은 증거 0(``UNAVAILABLE``)이고 사유를 :data:`GROUP_UNAVAILABLE_NOTES` 로 남긴다 — 점수를
   지어내지 않는다.
@@ -67,6 +69,7 @@ from trade.application.decision_feature_bundle import (
     build_decision_feature_bundle,
     bundle_from_dict,
     evaluate_eligibility,
+    pit_instant,
 )
 from trade.application.external_context_judgment import (
     ExternalContextJudgment,
@@ -89,6 +92,7 @@ from trade.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL
 from trade.shared.paths import (
     external_context_bundles_path,
     external_context_policy_path,
+    krx_supply_short_cache_dir,
     market_ohlcv_cache_dir,
     signal_scorecard_path,
     us_market_ohlcv_cache_dir,
@@ -246,6 +250,9 @@ class ExternalEvidenceIndex:
     proxy_by_symbol: dict[str, Mapping[str, Any]]
     macro_rows: tuple[Mapping[str, Any], ...]
     price_by_symbol: dict[str, tuple[float, str]]
+    # 표면 섹션 밖 소스(스캐너가 이미 영속한 수급 원본). 섹션만으로 만든 색인은 비어 있고
+    # :func:`_with_supply_flows` 가 덧입힌다 — :func:`_with_us_prices` 와 같은 관례.
+    supply_flows: Mapping[str, ScannerSupplyFlow] = field(default_factory=dict)
 
 
 def build_evidence_index(sections: Mapping[str, Any]) -> ExternalEvidenceIndex:
@@ -300,6 +307,183 @@ def build_evidence_index(sections: Mapping[str, Any]) -> ExternalEvidenceIndex:
     )
 
 
+# ── 스캐너 수급 원본(스캔이 이미 영속한 일 캐시) ─────────────────────────────────────
+# 왜 이 레인이 있는가(S12-b): flow 그룹은 정책 가중 0.30 · ``mandatory_for_entry`` 인데 어댑터가
+# ``CompanyAnalysis.full.investor_flow`` **하나만** 읽었다. 종목분석은 사람이 연 종목에만 있어
+# (실측 2026-09-05: KR 분석 294건 중 수급 절 보유 15건) 번들 368 심볼이 전부
+# ``INSUFFICIENT_COVERAGE`` 였다 — 그런데 **같은 KIS 투자자 수급을 스캐너가 매 스캔 받아 이미
+# 디스크에 영속**한다. 소비자가 종목분석 경유로만 읽던 구조적 단절이었고, 이 레인이 그 단절을
+# 닫는다(새 수집·새 영속 0 — 이미 있는 원본을 읽는다).
+#
+# 생산자 경로(1차 출처 · 이 층은 판독만 한다):
+#   trade/observe/orchestration/live_providers.py:111  build_supply_flow_provider
+#     → KisSupplyFlowProvider(krx_supply_short_cache_dir(state)/"supply", client)
+#   trade/observe/providers/kis_supply_short_providers.py:302  _cache_prefix = "KR_supply_flow_kis"
+#   trade/observe/providers/krx_supply_short_providers.py:89·122·140  _date_file/_store_symbol
+#     → "<prefix>_<YYYYMMDD>.json" = {"version": 1, "bars": {심볼: [InvestorFlowDay, ...]}}
+# 아래 상수가 그 계약과 어긋나면 tests/unit/test_external_context_features.py 의 계약 락이 red 다.
+SUPPLY_FLOW_CACHE_SUBDIR = "supply"
+SUPPLY_FLOW_CACHE_PREFIX = "KR_supply_flow_kis"
+SUPPLY_FLOW_CACHE_VERSION = 1
+# 캐시 행의 축 = KIS ``frgn/orgn_ntby_tr_pbmn``(순매수 **대금**, 백만원). 종목분석 레인의
+# ``*_net_value``(``InvestorFlowSeries.value_unit = "KIS_TR_PBMN"``)와 같은 축·같은 단위라 두
+# 소스가 같은 basis 로 채점된다(축이 섞이면 streak 이 스케일 점프로 오염된다 — supply_flow 계약).
+SUPPLY_FLOW_CACHE_BASIS = "value"
+SUPPLY_FLOW_CACHE_TR_ID = "FHKST01010900"
+# 신선도 창(캘린더일) = 생산자가 시계열 1개를 만들 때 쓰는 창과 같은 값
+# (krx_supply_short_providers._SUPPLY_LOOKBACK_CALENDAR_DAYS = 14 · 테스트가 두 값을 잠근다).
+# 마지막 관측일이 이 창보다 오래된 캐시는 "지금의 수급"이 아니므로 증거로 승격하지 않는다.
+# 창 경계는 cutoff 의 **UTC 날짜**로 자른다(행의 거래일 라벨은 KST) — 14일 창에서 경계 ±1일은
+# 신선도 판정을 뒤집지 않고, PIT(도착시각) 판정은 별개로 UTC 인스턴트끼리 비교한다.
+SUPPLY_FLOW_RECENCY_CALENDAR_DAYS = 14
+
+FLOW_SOURCE_ANALYSIS = "COMPANY_ANALYSIS"
+FLOW_SOURCE_SCANNER_CACHE = "SCANNER_SUPPLY_CACHE"
+
+
+@dataclass(frozen=True)
+class ScannerSupplyFlow:
+    """한 심볼의 스캐너 수급 시계열(오름차순) + 그 캐시 파일의 도착시각(PIT) + 출처 파일명."""
+
+    days: tuple[InvestorFlowDay, ...]
+    received_at_utc: str
+    origin: str
+
+
+def supply_flow_cache_dir(state_dir: str | Path | None) -> Path | None:
+    """스캐너 수급 일 캐시 디렉터리. ``state_dir`` 이 없으면 ``None``(판독 생략)."""
+    if state_dir is None:
+        return None
+    return krx_supply_short_cache_dir(state_dir) / SUPPLY_FLOW_CACHE_SUBDIR
+
+
+def _cache_days(raw_rows: object) -> list[InvestorFlowDay]:
+    """캐시의 직렬화 행 → 오름차순 ``InvestorFlowDay``. 형이 어긋나면 빈 목록(날조 0).
+
+    결측(``null``)은 ``NaN`` 으로 복원한다 — 생산자는 두 net 이 모두 NaN 인 행만 버리고 한쪽
+    결측은 NaN 으로 들고 있으며(``parse_kis_investor_flow``), 원자적 쓰기가 NaN 을 ``null`` 로
+    정규화한다(``atomic_json`` O-2). ``compute_supply_flow_signal`` 은 비유한 net 을 0 으로 읽어
+    streak 을 잇지 않으므로, 0.0 으로 복원하면 "순매수 0 관측"이라는 다른 사실이 된다.
+    """
+    if not isinstance(raw_rows, list):
+        return []
+    days: list[InvestorFlowDay] = []
+    for row in raw_rows:
+        if not isinstance(row, Mapping):
+            return []
+        date = str(row.get("date") or "").strip().replace("-", "")
+        if len(date) != 8 or not date.isdigit():
+            return []
+        foreign = _finite(row.get("foreign_net"))
+        inst = _finite(row.get("inst_net"))
+        if foreign is None and inst is None:
+            return []
+        days.append(
+            InvestorFlowDay(
+                date=date,
+                foreign_net=foreign if foreign is not None else float("nan"),
+                inst_net=inst if inst is not None else float("nan"),
+            )
+        )
+    days.sort(key=lambda day: day.date)
+    return days
+
+
+def load_scanner_supply_flows(
+    state_dir: str | Path | None, *, now: datetime
+) -> tuple[dict[str, ScannerSupplyFlow], dict[str, Any]]:
+    """스캐너 수급 일 캐시 → (심볼별 최신 시계열, 소스 상태 보고). 판독 전용 · 네트워크 0 · 쓰기 0.
+
+    선택 규칙 = **도착시각(파일 mtime)이 cutoff 이하**인 캐시 파일만 보고, 최신 도착부터 훑어
+    심볼을 처음 만나는 파일의 시계열을 그 심볼의 증거로 삼는다. 도착이 cutoff 뒤인 파일은
+    통째로 제외한다(lookahead) — 번들 게이트의 ``EVIDENCE_AFTER_CUTOFF`` 와 같은 규칙을 파일
+    단위로 한 번 더 적용하는 것이라 두 판정이 어긋날 수 없다.
+
+    왜 mtime 이 도착시각인가: 이 캐시 payload 에는 수집시각 필드가 없다(생산자 소유 스키마이고
+    이 층은 판독자다). 파일 mtime = 그 날짜 캐시에 **마지막으로 쓴** 시각이라 개별 심볼의 실제
+    도착은 항상 그 이전이다 — 즉 mtime 은 도착시각의 상한이고, PIT 판정에서 보수적이다(늦게
+    도착했다고 보면 cutoff 를 못 넘어 제외될 뿐 미래 정보를 과거로 끌어오지 않는다).
+    """
+    report: dict[str, Any] = {
+        "status": "SKIPPED",
+        "files_read": 0,
+        "files_after_cutoff": 0,
+        "files_stale": 0,
+        "files_unreadable": 0,
+        "symbols": 0,
+        "newest_received_at_utc": None,
+        "reason": None,
+    }
+    directory = supply_flow_cache_dir(state_dir)
+    if directory is None:
+        report["reason"] = "NO_STATE_DIR: state 루트가 주입되지 않았다"
+        return {}, report
+    if not directory.is_dir():
+        report["reason"] = f"NOT_PRESENT: 수급 캐시 디렉터리가 없다({directory.name})"
+        return {}, report
+    cutoff = now.astimezone(UTC)
+    oldest_observed = (cutoff - timedelta(days=SUPPLY_FLOW_RECENCY_CALENDAR_DAYS)).strftime(
+        "%Y%m%d"
+    )
+    dated: list[tuple[datetime, Path]] = []
+    try:
+        candidates = sorted(directory.glob(f"{SUPPLY_FLOW_CACHE_PREFIX}_*.json"))
+    except OSError as exc:
+        report["reason"] = f"UNREADABLE: 캐시 디렉터리 접근 실패({type(exc).__name__})"
+        return {}, report
+    for path in candidates:
+        try:
+            arrival = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        except OSError:
+            report["files_unreadable"] += 1
+            continue
+        if arrival > cutoff:
+            report["files_after_cutoff"] += 1
+            continue
+        if arrival.strftime("%Y%m%d") < oldest_observed:
+            # 도착이 신선도 창보다 오래된 파일은 마지막 관측일도 그 창 밖이다(관측일 <= 도착일).
+            report["files_stale"] += 1
+            continue
+        dated.append((arrival, path))
+    flows: dict[str, ScannerSupplyFlow] = {}
+    for arrival, path in sorted(dated, key=lambda item: item[0], reverse=True):
+        try:
+            payload = read_json_or_none(path)
+        except (OSError, ValueError):
+            report["files_unreadable"] += 1
+            continue
+        if not isinstance(payload, Mapping) or payload.get("version") != SUPPLY_FLOW_CACHE_VERSION:
+            report["files_unreadable"] += 1
+            continue
+        bars = payload.get("bars")
+        if not isinstance(bars, Mapping):
+            report["files_unreadable"] += 1
+            continue
+        report["files_read"] += 1
+        received = arrival.isoformat()
+        if report["newest_received_at_utc"] is None:
+            report["newest_received_at_utc"] = received
+        for raw_symbol, raw_rows in bars.items():
+            symbol = str(raw_symbol).strip().upper()
+            if not symbol or symbol in flows:
+                continue
+            days = _cache_days(raw_rows)
+            if not days or days[-1].date < oldest_observed:
+                continue  # 형 위반 또는 창 밖 관측 — 조용히 채우지 않는다
+            flows[symbol] = ScannerSupplyFlow(
+                days=tuple(days), received_at_utc=received, origin=path.name
+            )
+    report["symbols"] = len(flows)
+    report["status"] = "OBSERVED" if flows else "SKIPPED"
+    if not flows and report["reason"] is None:
+        report["reason"] = (
+            "NO_FRESH_ROWS: cutoff 이하·신선도 창 안의 수급 캐시 행이 없다"
+            f"(after_cutoff={report['files_after_cutoff']} · stale={report['files_stale']} · "
+            f"unreadable={report['files_unreadable']})"
+        )
+    return flows, report
+
+
 def _flow_days(flow: Mapping[str, Any]) -> tuple[list[InvestorFlowDay], str] | None:
     """``investor_flow.rows`` → (오름차순 InvestorFlowDay, basis). 단위 혼합이면 ``None``.
 
@@ -328,17 +512,22 @@ def _flow_days(flow: Mapping[str, Any]) -> tuple[list[InvestorFlowDay], str] | N
     return None
 
 
-def _flow_evidence(full: Mapping[str, Any], symbol: str) -> tuple[list[dict[str, Any]], str | None]:
-    flow = full.get("investor_flow")
-    if not isinstance(flow, Mapping):
-        return [], "NO_INVESTOR_FLOW_SECTION: 저장된 분석에 일별 수급 시계열이 없다"
-    received = _iso_or_none(flow.get("as_of"))
-    if received is None:
-        return [], "RECEIVED_AT_MISSING: investor_flow.as_of(수집 PIT)가 없다"
-    built = _flow_days(flow)
-    if built is None:
-        return [], "FLOW_ROWS_UNUSABLE: 전 행이 같은 축(대금 또는 수량)을 갖지 않는다"
-    days, basis = built
+def _flow_evidence_row(
+    days: Sequence[InvestorFlowDay],
+    *,
+    symbol: str,
+    received: str,
+    basis: str,
+    source: str,
+    source_kind: str,
+    evidence_id: str,
+) -> dict[str, Any] | None:
+    """수급 시계열 → 증거 행 1개. **점수·신뢰도 규칙의 유일 지점**(관측일 0 이면 ``None``).
+
+    두 소스(저장된 종목분석 · 스캐너 수급 일 캐시)가 같은 ``InvestorFlowDay`` 시퀀스를 만들어
+    이 함수 하나로 채점한다 — 소스별 채점 규칙이 두 벌 생기면 같은 종목의 점수가 "어느 파일을
+    읽었나"로 달라진다(이원화 금지).
+    """
     buy = compute_supply_flow_signal(days, _FLOW_PARAMS)
     # 매도 streak 는 부호를 뒤집은 같은 순수 함수로 구한다(판정 규칙 1벌 — SSOT 재사용).
     sell = compute_supply_flow_signal(
@@ -350,25 +539,109 @@ def _flow_evidence(full: Mapping[str, Any], symbol: str) -> tuple[list[dict[str,
     )
     # 두 streak 은 상호배타다(같은 날 외인·기관이 동시에 순매수이면서 순매도일 수 없다).
     signed_streak = buy.combined_streak - sell.combined_streak
-    score = _clamp(signed_streak / _FLOW_PARAMS.streak_cap)
     confidence = round(
         min(len(days) / _FLOW_CONFIDENCE_FULL_DAYS, 1.0) * _FLOW_CONFIDENCE_CEILING, 10
     )
     if confidence <= 0:
-        return [], "FLOW_CONFIDENCE_ZERO: 관측일 0"
-    return [{
-        "evidence_id": f"flow:{symbol}:{days[-1].date}:{basis}",
+        return None
+    return {
+        "evidence_id": evidence_id,
         "symbol": symbol,
         "received_at_utc": received,
         "as_of_utc": received,
         "status": "OBSERVED",
-        "score": score,
+        "score": _clamp(signed_streak / _FLOW_PARAMS.streak_cap),
         "confidence": confidence,
         "combined_streak_signed": signed_streak,
         "observed_days": len(days),
+        # 마지막 관측 거래일 — 도착시각(PIT)과 다른 사실이라 따로 싣는다(사람·감사가 읽는다).
+        "observed_through": days[-1].date,
         "basis": basis,
-        "source": str(flow.get("source") or ""),
-    }], None
+        "source": source,
+        "source_kind": source_kind,
+    }
+
+
+def _flow_evidence(full: Mapping[str, Any], symbol: str) -> tuple[list[dict[str, Any]], str | None]:
+    """저장된 종목분석 레인(``CompanyAnalysis.full.investor_flow``)."""
+    flow = full.get("investor_flow")
+    if not isinstance(flow, Mapping):
+        return [], "NO_INVESTOR_FLOW_SECTION: 저장된 분석에 일별 수급 시계열이 없다"
+    received = _iso_or_none(flow.get("as_of"))
+    if received is None:
+        return [], "RECEIVED_AT_MISSING: investor_flow.as_of(수집 PIT)가 없다"
+    built = _flow_days(flow)
+    if built is None:
+        return [], "FLOW_ROWS_UNUSABLE: 전 행이 같은 축(대금 또는 수량)을 갖지 않는다"
+    days, basis = built
+    row = _flow_evidence_row(
+        days,
+        symbol=symbol,
+        received=received,
+        basis=basis,
+        source=str(flow.get("source") or ""),
+        source_kind=FLOW_SOURCE_ANALYSIS,
+        evidence_id=f"flow:{symbol}:{days[-1].date}:{basis}",
+    )
+    if row is None:
+        return [], "FLOW_CONFIDENCE_ZERO: 관측일 0"
+    return [row], None
+
+
+def _scanner_flow_evidence(
+    snapshot: ScannerSupplyFlow | None, symbol: str
+) -> tuple[list[dict[str, Any]], str | None]:
+    """스캐너 수급 일 캐시 레인(:func:`load_scanner_supply_flows` 산출 직독)."""
+    if snapshot is None:
+        return [], (
+            "NO_SCANNER_SUPPLY_CACHE: 스캐너 수급 일 캐시에 이 심볼의 최근 시계열이 없다"
+        )
+    days = list(snapshot.days)
+    row = _flow_evidence_row(
+        days,
+        symbol=symbol,
+        received=snapshot.received_at_utc,
+        basis=SUPPLY_FLOW_CACHE_BASIS,
+        source=f"{SUPPLY_FLOW_CACHE_TR_ID}:{snapshot.origin}",
+        source_kind=FLOW_SOURCE_SCANNER_CACHE,
+        # 접미사로 레인을 구분한다 — 같은 종목·같은 마지막 관측일이라도 두 소스의 증거는 다른
+        # 사실이고, 판단 승계(:func:`carry_forward_judgments`)가 지문으로 그 차이를 봐야 한다.
+        evidence_id=f"flow:{symbol}:{days[-1].date}:{SUPPLY_FLOW_CACHE_BASIS}:scan",
+    )
+    if row is None:
+        return [], "FLOW_CONFIDENCE_ZERO: 관측일 0"
+    return [row], None
+
+
+def _flow_group_evidence(
+    full: Mapping[str, Any] | None, snapshot: ScannerSupplyFlow | None, symbol: str
+) -> tuple[list[dict[str, Any]], str | None]:
+    """flow 그룹 = 두 소스 중 **더 최신 PIT** 하나. 둘 다 없으면 두 사유를 함께 남긴다.
+
+    우선순위를 소스 이름이 아니라 도착시각으로 정하는 이유: 두 소스는 같은 KIS TR 의 같은 축을
+    담고(모듈 상수 :data:`SUPPLY_FLOW_CACHE_BASIS` 주석) 차이는 "언제 받았나"뿐이다. 더 오래된
+    쪽을 이유 없이 우대하면 오늘 스캔이 받은 수급을 지난달 분석이 덮는다.
+    """
+    analysis_rows, analysis_note = (
+        _flow_evidence(full, symbol) if full is not None
+        else ([], "NO_COMPANY_ANALYSIS: 저장된 종목분석이 없다")
+    )
+    scanner_rows, scanner_note = _scanner_flow_evidence(snapshot, symbol)
+    if analysis_rows and scanner_rows:
+        analysis_at = pit_instant(analysis_rows[0]["received_at_utc"])
+        scanner_at = pit_instant(scanner_rows[0]["received_at_utc"])
+        # 동률·판독불가면 종목분석을 남긴다(같은 도착시각이면 기관 분해까지 실린 쪽이 사실이 더 많다).
+        newer = (
+            scanner_rows
+            if analysis_at is None or (scanner_at is not None and scanner_at > analysis_at)
+            else analysis_rows
+        )
+        return newer, None
+    if analysis_rows:
+        return analysis_rows, None
+    if scanner_rows:
+        return scanner_rows, None
+    return [], " · ".join(note for note in (analysis_note, scanner_note) if note)
 
 
 def _ownership_evidence(
@@ -574,9 +847,8 @@ def build_symbol_evidence_sources(
             notes[group] = market_notes[group]
             continue
         if group == "flow":
-            rows, note = (
-                _flow_evidence(full, normalized) if full is not None
-                else ([], "NO_COMPANY_ANALYSIS: 저장된 종목분석이 없다")
+            rows, note = _flow_group_evidence(
+                full, index.supply_flows.get(normalized), normalized,
             )
         elif group == "ownership":
             rows, note = (
@@ -628,6 +900,9 @@ def us_context_roots(state_dir: str | Path | None) -> UsContextRoots | None:
 
 
 US_SYMBOL_SOURCES = ("US_WATCHLIST", "US_CANDIDATES", "US_SHADOW_BOOK")
+# US shadow book 문서의 허용 스키마(생산자 = us_trade/manage/us_shadow_book.py::persist).
+# v2 가 현행이고 v1 은 구 원장 파일 호환 — 그 밖은 CONTRACT_VIOLATION 이다.
+US_SHADOW_BOOK_SCHEMAS = frozenset({"us_shadow_book.v1", "us_shadow_book.v2"})
 
 
 def read_us_watchlist_symbols(roots: UsContextRoots) -> tuple[list[str], str | None]:
@@ -694,9 +969,16 @@ def _us_shadow_book_symbols(roots: UsContextRoots) -> tuple[list[str], str | Non
     """US shadow book 의 보유·대기 심볼(문서 직독 · 계층 import 0).
 
     ``us_trade.manage.us_shadow_book`` 을 import 하지 않는 이유: 그 모듈은 US 집행 그래프에 속해
-    있고 이 층은 표시·측정용 판독자다. 스키마는 문서가 자기 이름
-    (``schema_version = "us_shadow_book.v1"``)을 들고 있어 형태 검증이 가능하므로, 계약 위반은
-    조용히 빈 목록이 아니라 사유로 남긴다.
+    있고 이 층은 표시·측정용 판독자다. 스키마는 문서가 자기 이름(``schema_version``)을 들고 있어
+    형태 검증이 가능하므로, 계약 위반은 조용히 빈 목록이 아니라 사유로 남긴다.
+
+    허용 집합이 v1·v2 인 이유(2026-09-05 수리): 생산자는 커밋 995d42c4 에서 ``us_shadow_book.v2``
+    로 올라갔는데(``us_trade/manage/us_shadow_book.py``: ``persist``) 이 판독기의 핀은 v1 에
+    남아 있어 **실물 원장이 CONTRACT_VIOLATION 으로 통째로 버려졌다** — US 보유·대기 심볼이 번들
+    대상에서 전건 빠졌다. v2 는 v1 에 필드를 더한 것이고(leg ``external_context`` · 관리 사다리
+    상태 8종) 이 판독기가 읽는 두 컨테이너(``positions``·``pending``)의 형태는 그대로다.
+    생산자 자신의 판독도 키 교집합만 취해 v1 문서를 복원하므로, 두 버전을 함께 허용하는 것이
+    같은 관대함이다. 목록 밖 버전은 계속 사유 있는 거부다(모르는 스키마를 추측 판독하지 않는다).
     """
     path = roots.state_dir / "us_shadow_book.json"
     if not path.exists():
@@ -705,8 +987,11 @@ def _us_shadow_book_symbols(roots: UsContextRoots) -> tuple[list[str], str | Non
         raw = read_json_or_none(path)
     except (OSError, ValueError) as exc:
         return [], f"UNREADABLE: {type(exc).__name__}"
-    if not isinstance(raw, Mapping) or raw.get("schema_version") != "us_shadow_book.v1":
-        return [], "CONTRACT_VIOLATION: us_shadow_book.v1 스키마가 아니다"
+    if not isinstance(raw, Mapping) or raw.get("schema_version") not in US_SHADOW_BOOK_SCHEMAS:
+        return [], (
+            "CONTRACT_VIOLATION: schema_version 이 허용 집합"
+            f"({'·'.join(sorted(US_SHADOW_BOOK_SCHEMAS))})이 아니다"
+        )
     symbols: list[str] = []
     positions = raw.get("positions")
     if isinstance(positions, Mapping):
@@ -1789,6 +2074,23 @@ def _with_us_prices(
         proxy_by_symbol=index.proxy_by_symbol,
         macro_rows=index.macro_rows,
         price_by_symbol=merged,
+        supply_flows=index.supply_flows,
+    )
+
+
+def _with_supply_flows(
+    index: ExternalEvidenceIndex, flows: Mapping[str, ScannerSupplyFlow]
+) -> ExternalEvidenceIndex:
+    """스캐너 수급 시계열을 색인에 덧입힌다(섹션 색인은 이 소스를 모른다)."""
+    if not flows:
+        return index
+    return ExternalEvidenceIndex(
+        analysis_by_symbol=index.analysis_by_symbol,
+        market_by_symbol=index.market_by_symbol,
+        proxy_by_symbol=index.proxy_by_symbol,
+        macro_rows=index.macro_rows,
+        price_by_symbol=index.price_by_symbol,
+        supply_flows=dict(flows),
     )
 
 
@@ -1816,12 +2118,18 @@ def refresh_external_context_features(
         )
     roots = us_roots if us_roots is not None else us_context_roots(state_dir)
     try:
-        index = _with_us_prices(
-            build_evidence_index(sections), us_quote_marks(state_dir, now=now),
+        supply_flows, supply_report = load_scanner_supply_flows(state_dir, now=now)
+        index = _with_supply_flows(
+            _with_us_prices(
+                build_evidence_index(sections), us_quote_marks(state_dir, now=now),
+            ),
+            supply_flows,
         )
         doc = build_external_context_bundles(
             sections, now=now, policy=policy, index=index, us_roots=roots,
         )
+        # 증거 소스의 상태를 문서 자체가 말한다(심볼 풀의 ``symbol_sources`` 와 같은 규율).
+        doc["evidence_sources"] = {FLOW_SOURCE_SCANNER_CACHE: supply_report}
         prior = load_external_context_bundles(state_dir)
         # 워커 슬롯이 만든 LLM 판단을 **증거가 그대로인 심볼만** 승계한다(재빌드가 판단을 지우지
         # 않게 · 옛 증거의 판단이 새 번들에 붙지 않게). 판단 생산은 워커 소유이고 여기선 보존만 한다.

@@ -82,6 +82,11 @@ def _instant(value: object) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+# PIT(도착시각) 파싱은 이 모듈이 소유한다 — 증거 어댑터 층이 같은 규칙을 다시 쓰면 cutoff 해석이
+# 두 벌이 되고(naive → UTC 가정·``Z`` 처리), 그 순간 lookahead 판정이 소스마다 달라진다.
+pit_instant = _instant
+
+
 def _finite(value: object) -> float | None:
     try:
         result = float(value)
@@ -352,4 +357,5 @@ __all__ = [
     "build_decision_feature_bundle",
     "bundle_from_dict",
     "evaluate_eligibility",
+    "pit_instant",
 ]

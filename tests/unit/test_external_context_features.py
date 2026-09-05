@@ -10,7 +10,8 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -157,6 +158,235 @@ def test_flow_falls_back_to_a_pure_quantity_series():
     evidence = subject.build_symbol_evidence_sources(index, symbol="005930", policy=_policy())
 
     assert evidence.sources["flow"][0]["basis"] == "qty"
+
+
+# ── 스캐너 수급 캐시 레인(S12-b — producer→consumer 단절 수리) ─────────────────────────
+def _cache_rows(pattern, *, end_day: int = 12):
+    """(외인, 기관) 부호 패턴 → 스캐너 캐시 직렬화 행(오름차순 · 생산자 필드명 그대로)."""
+    return [
+        {
+            "date": f"202606{end_day - len(pattern) + 1 + index:02d}",
+            "foreign_net": foreign * 1000.0,
+            "inst_net": inst * 1000.0,
+        }
+        for index, (foreign, inst) in enumerate(pattern)
+    ]
+
+
+def _write_supply_cache(state, bars, *, trading_date="20260612", arrival=None):
+    """스캐너 수급 일 캐시 1개를 생산자와 같은 경로·형태로 쓰고 도착시각(mtime)을 고정한다."""
+    directory = subject.supply_flow_cache_dir(state)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{subject.SUPPLY_FLOW_CACHE_PREFIX}_{trading_date}.json"
+    write_json(path, {"version": subject.SUPPLY_FLOW_CACHE_VERSION, "bars": bars})
+    stamp = (arrival if arrival is not None else _NOW - timedelta(hours=2)).timestamp()
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def _flow_group(state, sections, *, symbol="005930", now=_NOW):
+    flows, report = subject.load_scanner_supply_flows(state, now=now)
+    index = subject._with_supply_flows(subject.build_evidence_index(sections), flows)
+    evidence = subject.build_symbol_evidence_sources(index, symbol=symbol, policy=_policy())
+    return evidence, report
+
+
+def test_flow_reads_the_scanner_supply_cache_when_the_analysis_has_no_flow_section(tmp_path):
+    """단절 재현·수리: 종목분석에 수급 절이 없어도 스캔이 이미 받은 수급 원본이 증거가 된다."""
+    state = tmp_path / "state"
+    sections = _sections(items=[_analysis_item(flow=None)])
+
+    before, before_report = _flow_group(state, sections)   # 캐시 부재 = 수리 전과 같은 상태
+    _write_supply_cache(state, {"005930": _cache_rows([(-1, 1), (1, 1), (1, 1), (1, 1)])})
+    after, after_report = _flow_group(state, sections)
+
+    assert before.sources["flow"] == []
+    assert "NO_INVESTOR_FLOW_SECTION" in before.notes["flow"]
+    assert "NO_SCANNER_SUPPLY_CACHE" in before.notes["flow"]  # 두 사유를 다 말한다
+    assert before_report["status"] == "SKIPPED"
+
+    row = after.sources["flow"][0]
+    assert row["source_kind"] == subject.FLOW_SOURCE_SCANNER_CACHE
+    assert row["basis"] == subject.SUPPLY_FLOW_CACHE_BASIS == "value"
+    assert row["combined_streak_signed"] == 3 and row["score"] == pytest.approx(0.6)
+    assert row["observed_days"] == 4 and row["observed_through"] == "20260612"
+    assert row["received_at_utc"] == (_NOW - timedelta(hours=2)).isoformat()
+    assert "flow" not in after.notes
+    assert after_report["status"] == "OBSERVED" and after_report["symbols"] == 1
+
+
+def test_the_flow_group_takes_the_more_recent_pit_of_the_two_sources(tmp_path):
+    """소스 우선순위는 이름이 아니라 도착시각이다 — 오늘 스캔을 지난달 분석이 덮지 않는다."""
+    state = tmp_path / "state"
+    stale_analysis = _sections(items=[_analysis_item(
+        flow={"as_of": "2026-06-01T00:00:00+00:00", "rows": _flow_rows([(1, 1), (1, 1)])}
+    )])
+    fresh_analysis = _sections(items=[_analysis_item(
+        flow={"as_of": "2026-06-15T04:59:00+00:00", "rows": _flow_rows([(1, 1), (1, 1)])}
+    )])
+    _write_supply_cache(state, {"005930": _cache_rows([(1, 1), (1, 1), (1, 1)])})
+
+    scanner_wins, _ = _flow_group(state, stale_analysis)
+    analysis_wins, _ = _flow_group(state, fresh_analysis)
+
+    assert scanner_wins.sources["flow"][0]["source_kind"] == subject.FLOW_SOURCE_SCANNER_CACHE
+    assert analysis_wins.sources["flow"][0]["source_kind"] == subject.FLOW_SOURCE_ANALYSIS
+
+
+def test_a_supply_cache_that_arrived_after_the_cutoff_is_never_evidence(tmp_path):
+    """lookahead 뮤테이션: 도착이 cutoff 뒤인 캐시는 파일 단위로 제외되고, 뚫려도 번들이 막는다."""
+    state = tmp_path / "state"
+    sections = _sections(items=[_analysis_item(flow=None)])
+    _write_supply_cache(
+        state, {"005930": _cache_rows([(1, 1), (1, 1), (1, 1)])},
+        arrival=_NOW + timedelta(minutes=1),
+    )
+
+    evidence, report = _flow_group(state, sections)
+
+    assert evidence.sources["flow"] == [] and report["files_after_cutoff"] == 1
+    assert "NO_SCANNER_SUPPLY_CACHE" in evidence.notes["flow"]
+    # 두 번째 방어선: 로더를 우회해 미래 도착 행을 직접 넣어도 번들이 증거로 받지 않는다.
+    forced = subject._scanner_flow_evidence(
+        subject.ScannerSupplyFlow(
+            days=tuple(
+                subject.InvestorFlowDay(date=row["date"], foreign_net=1.0, inst_net=1.0)
+                for row in _cache_rows([(1, 1), (1, 1)])
+            ),
+            received_at_utc=(_NOW + timedelta(minutes=1)).isoformat(),
+            origin="forced.json",
+        ),
+        "005930",
+    )[0]
+    bundle = subject.build_decision_feature_bundle(
+        symbol="005930", market="KR", pit_cutoff=_NOW.isoformat(),
+        sources={"flow": forced}, policy=_policy(),
+    )
+    assert bundle.features["flow"].status == "UNAVAILABLE"
+    assert "EVIDENCE_AFTER_CUTOFF" in bundle.features["flow"].reason_codes
+
+
+def test_supply_cache_beyond_the_recency_window_is_not_promoted_to_evidence(tmp_path):
+    """오래된 캐시로 커버리지를 조용히 채우지 않는다(창 = 생산자 시계열 창과 같은 값)."""
+    state = tmp_path / "state"
+    sections = _sections(items=[_analysis_item(flow=None)])
+    window = timedelta(days=subject.SUPPLY_FLOW_RECENCY_CALENDAR_DAYS + 3)
+    _write_supply_cache(
+        state, {"005930": _cache_rows([(1, 1), (1, 1)])},
+        trading_date="20260520", arrival=_NOW - window,
+    )
+
+    evidence, report = _flow_group(state, sections)
+
+    assert evidence.sources["flow"] == [] and report["files_stale"] == 1
+    assert report["reason"].startswith("NO_FRESH_ROWS:")
+
+
+def test_a_fresh_cache_file_with_only_old_rows_is_skipped_per_symbol(tmp_path):
+    """파일은 어제 도착했어도 그 심볼의 마지막 관측일이 창 밖이면 증거가 아니다."""
+    state = tmp_path / "state"
+    sections = _sections(items=[_analysis_item(flow=None)])
+    _write_supply_cache(state, {"005930": [
+        {"date": "20260501", "foreign_net": 1.0, "inst_net": 1.0},
+        {"date": "20260502", "foreign_net": 1.0, "inst_net": 1.0},
+    ]})
+
+    evidence, report = _flow_group(state, sections)
+
+    assert evidence.sources["flow"] == [] and report["symbols"] == 0
+    assert report["files_read"] == 1  # 파일은 읽었고, 버린 것은 창 밖 심볼이다
+
+
+def test_a_missing_net_is_a_gap_not_a_zero_observation(tmp_path):
+    """``null``(원본 NaN)은 0 순매수가 아니다 — streak 을 잇지 않고 끊는다."""
+    state = tmp_path / "state"
+    sections = _sections(items=[_analysis_item(flow=None)])
+    rows = _cache_rows([(1, 1), (1, 1), (1, 1)])
+    rows[-1] = {"date": rows[-1]["date"], "foreign_net": None, "inst_net": 1000.0}
+    _write_supply_cache(state, {"005930": rows})
+
+    evidence, _report = _flow_group(state, sections)
+
+    assert evidence.sources["flow"][0]["combined_streak_signed"] == 0
+    assert evidence.sources["flow"][0]["observed_days"] == 3
+
+
+def test_a_broken_supply_cache_is_reported_not_silently_empty(tmp_path):
+    state = tmp_path / "state"
+    directory = subject.supply_flow_cache_dir(state)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{subject.SUPPLY_FLOW_CACHE_PREFIX}_20260612.json"
+    write_json(path, {"version": 999, "bars": {"005930": _cache_rows([(1, 1)])}})
+    stamp = (_NOW - timedelta(hours=2)).timestamp()
+    os.utime(path, (stamp, stamp))
+
+    flows, report = subject.load_scanner_supply_flows(state, now=_NOW)
+
+    assert flows == {} and report["files_unreadable"] == 1
+    assert report["status"] == "SKIPPED" and "unreadable=1" in report["reason"]
+    # state 루트를 안 주면 판독 자체를 하지 않는다(미배선을 빈 관측으로 위장하지 않는다).
+    assert subject.load_scanner_supply_flows(None, now=_NOW)[1]["reason"].startswith("NO_STATE_DIR")
+
+
+def test_the_supply_cache_contract_is_pinned_to_the_live_producer(tmp_path, monkeypatch):
+    """계약 락: 이 판독기의 경로·접두·버전·TR·축·창이 스캔 생산자와 어긋나면 red."""
+    from trade.observe.orchestration.live_providers import build_supply_flow_provider
+    from trade.observe.providers import kis_supply_short_providers as producer
+    from trade.observe.providers import krx_supply_short_providers as base
+
+    state = tmp_path / "state"
+    provider = build_supply_flow_provider({"DATA_STATE_DIR": str(state)}, client=object())
+
+    assert Path(provider.cache_dir) == subject.supply_flow_cache_dir(state)
+    assert provider._cache_prefix == subject.SUPPLY_FLOW_CACHE_PREFIX
+    assert base._CACHE_VERSION == subject.SUPPLY_FLOW_CACHE_VERSION
+    assert producer.INVESTOR_TR_ID == subject.SUPPLY_FLOW_CACHE_TR_ID
+    # 축(basis) 락 — 생산자가 순매수 **대금** 필드를 쓰는 동안에만 "value" 가 사실이다.
+    assert producer._KEY_FOREIGN_NET == "frgn_ntby_tr_pbmn"
+    assert producer._KEY_INST_NET == "orgn_ntby_tr_pbmn"
+    assert base._SUPPLY_LOOKBACK_CALENDAR_DAYS == subject.SUPPLY_FLOW_RECENCY_CALENDAR_DAYS
+
+    # 왕복 락: 생산자가 실제로 쓴 파일을 이 판독기가 그대로 읽는다(파일명·형태 추측 0).
+    days = [
+        subject.InvestorFlowDay(date=row["date"], foreign_net=row["foreign_net"],
+                                inst_net=row["inst_net"])
+        for row in _cache_rows([(1, 1), (1, 1), (1, 1)])
+    ]
+    monkeypatch.setattr(provider, "_fetch", lambda *_a, **_k: days)
+    provider.get_investor_flows("005930", "20260612")
+    written = (
+        subject.supply_flow_cache_dir(state)
+        / f"{subject.SUPPLY_FLOW_CACHE_PREFIX}_20260612.json"
+    )
+    stamp = (_NOW - timedelta(hours=2)).timestamp()
+    os.utime(written, (stamp, stamp))
+
+    flows, report = subject.load_scanner_supply_flows(state, now=_NOW)
+
+    assert report["status"] == "OBSERVED"
+    assert flows["005930"].days == tuple(days)
+    assert flows["005930"].origin == written.name
+
+
+def test_refresh_reports_the_scanner_supply_source_in_the_durable_document(tmp_path):
+    """소비자 배선 완결: 표면 refresh 경로가 이 소스를 실제로 읽고 문서가 상태를 말한다."""
+    state = tmp_path / "state"
+    state.mkdir()
+    _write_supply_cache(state, {"000660": _cache_rows([(1, 1), (1, 1), (1, 1)])})
+    sections = _sections(items=[_analysis_item(symbol="000660", flow=None)])
+    sections["watchlist"]["rows"] = [{"symbol": "000660"}]
+
+    subject.refresh_external_context_features(
+        sections, state_dir=state, learning_dir=tmp_path / "learning", now=_NOW,
+        policy=_policy(),
+    )
+
+    doc = read_json_or_none(external_context_bundles_path(state))
+    report = doc["evidence_sources"][subject.FLOW_SOURCE_SCANNER_CACHE]
+    assert report["status"] == "OBSERVED" and report["symbols"] == 1
+    flow = doc["symbols"]["000660"]["bundle"]["features"]["flow"]
+    assert flow["status"] == "OBSERVED" and flow["score"] == pytest.approx(0.6)
+    assert doc["symbols"]["000660"]["evidence_ids"] == ["flow:000660:20260612:value:scan"]
 
 
 # ── ownership 어댑터 ───────────────────────────────────────────────────────────────────
@@ -1077,14 +1307,47 @@ def _write_us_candidates(roots, symbols, *, expires_at="2026-06-16T20:00:00+00:0
     })
 
 
-def _write_us_shadow_book(roots, *, positions=(), pending=()):
+def _write_us_shadow_book(roots, *, positions=(), pending=(), schema="us_shadow_book.v2"):
+    """기본값 = 현행 생산자 스키마(v2 · us_trade/manage/us_shadow_book.py::persist)."""
     roots.state_dir.mkdir(parents=True, exist_ok=True)
     write_json(roots.state_dir / "us_shadow_book.json", {
-        "schema_version": "us_shadow_book.v1",
+        "schema_version": schema,
         "pending": [{"symbol": symbol} for symbol in pending],
         "positions": {symbol: {"symbol": symbol} for symbol in positions},
         "realized_net_usd_total": 0.0,
     })
+
+
+def test_the_us_shadow_book_pin_accepts_both_shipped_schema_versions(tmp_path):
+    """v2 승격(커밋 995d42c4) 뒤 판독 핀이 v1 에 남아 US 원장이 통째로 버려지던 결함의 회귀 락."""
+    roots = _us_roots(tmp_path)
+
+    _write_us_shadow_book(roots, positions=["AAPL"], pending=["MSFT"])  # 현행 v2
+    v2_symbols, v2_note = subject._us_shadow_book_symbols(roots)
+    _write_us_shadow_book(roots, pending=["TSLA"], schema="us_shadow_book.v1")
+    v1_symbols, v1_note = subject._us_shadow_book_symbols(roots)
+    _write_us_shadow_book(roots, pending=["TSLA"], schema="us_shadow_book.v9")
+    unknown_symbols, unknown_note = subject._us_shadow_book_symbols(roots)
+
+    assert sorted(v2_symbols) == ["AAPL", "MSFT"] and v2_note is None
+    assert v1_symbols == ["TSLA"] and v1_note is None  # 구 원장 파일도 계속 읽는다
+    # 모르는 스키마는 추측 판독하지 않고 사유 있는 거부다(조용한 빈 목록 금지).
+    assert unknown_symbols == [] and unknown_note.startswith("CONTRACT_VIOLATION:")
+    assert sorted(subject.US_SHADOW_BOOK_SCHEMAS) == ["us_shadow_book.v1", "us_shadow_book.v2"]
+
+
+def test_the_us_shadow_book_pin_matches_the_producer_schema(tmp_path):
+    """계약 락: 생산자가 실제로 쓰는 ``schema_version`` 이 허용 집합 안에 있어야 한다."""
+    import inspect
+
+    from us_trade.manage import us_shadow_book as producer
+
+    source = inspect.getsource(producer.UsShadowBook.persist)
+    written = [
+        version for version in subject.US_SHADOW_BOOK_SCHEMAS if f'"{version}"' in source
+    ]
+
+    assert written == ["us_shadow_book.v2"]
 
 
 def test_us_roots_are_the_repository_us_data_layers(tmp_path):
