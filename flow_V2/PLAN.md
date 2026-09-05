@@ -1842,6 +1842,36 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   **ⓑ 수리(2026-09-03 커밋 d7ca7666)**: 러너가 최상위 `market_context` 를 읽어 영구 DEGRADED 였다(실제 키 =
   `candidates.market_context`). 픽스처를 프로덕션 중첩으로 교체·경로 부재 사유 각인. probe OK·판정 1행.
 
+### DK-19 — 100점 트레이딩 데스크 + 국장/미장 완성형 자동매매 캠페인 (owner 2026-09-05 13시 위임 · lead 지휘)
+
+> owner 발화(원문): "US도 자동매매. 스캔별 시나리오세우는데 그 시나리오 알고리즘 제대로 세우고, 진입할 수 있게 하고 … 실시간 종목
+> 데이터들 TF별 정합성 타당성 판단해서 진짜 정확하게 매매에 참고할 수 있게 업그레이드 … 필요한 외부 무료소스들 수집하거나 크롤링해서
+> 부족한 데이터 수집 채워넣고, llm모델도 gemma 로 바꿔놓고 … 대시보드 화면 UIUX 제대로 깔끔하게 … 더 정확하게 보여줄 위젯 … 50점→100점
+> … 월요일부터 결과 보면서 검사 … 모든 권한 줄테니까 싹 개편할건 개편하고 보완할거 보완해봐 … 방향성 예측도 정확하게".
+> owner 승인(같은 발화): 러너 재가동 · CORE 슬리브 US 체결 장부 신설 · 일일 다이제스트 텔레그램 재개 · 타 세션 미커밋 20파일 lead 처리.
+> lead 해석(분리 표기): "고수익 보장"은 측정 없이 주장하지 않는다 — 완성형의 정의는 ①국장/미장 전 슬리브(DAY/SWING/CORE)가 시나리오→
+> 진입→관리→정산 폐회로로 실가동 ②모든 판단 입력이 TF 정합성 검증을 통과 ③데이터 결손이 무료 소스로 채워짐 ④데스크가 그 전부를
+> 정확·고급하게 표현 ⑤방향성 예측은 **캘리브레이션 측정(brier/hit)과 함께** 표시. 수익률은 표본 축적 후 측정으로만 말한다(§3-N).
+
+- [x] **DK19-0 착수 정리(13:1x KST)**: 타 세션 WIP 20파일 lead 검토 후 수용(1e2f6bff — gemma4:12b·think:false·seed/관측 분리·미장 LLM
+  승인 제거→결정론 전량 선택 v5·후보 전건 관심종목 등록·`--stop`) · 텔레그램 재개(19b6a4d1) · 러너 공식 런처로 재가동(13:15:21 KST,
+  PID 35108, counterfactual 부팅·quote split active·issue 0). 주말 가동 사유 = 부팅 순서·환경 결함(S10-c 계열)은 실가동에서만 드러나고,
+  월요일 06:30 premarket_early 슬롯 전에 떠 있어야 S10-e(개장 후 파일) 를 피한다.
+- [~] **W1 US 월요일 진입 리허설(researcher)** — 9/4 원장으로 US 정규장 진입 폐회로 오프라인 재현 → 블로커 전수.
+- [~] **W2 스캔별 시나리오 알고리즘 감사·재설계(researcher→coder)** — KR `scenario_template`/US `us_scenario` 의 구간·사다리·스톱·
+  목표·무효화·time-stop 을 검색식/셋업별로 설계 감사(멀티TF 구조 기반), 관습해(단일 ATR 배수) 기각 근거.
+- [~] **W3 실시간 데이터 TF 정합성 층(researcher→coder)** — 1m/5m/15m/일봉 완결성·시각·분할·stale·교차 TF 일치 판정을 진입 입력
+  게이트로(무효면 사유 있는 차단).
+- [~] **W4 외부 무료 소스 갭 채움(general-purpose 조사→coder)** — 공매도 잔고·지수 선물/야간·VIX·AAII/NAAIM·Fear&Greed·EDGAR full-text·
+  Finviz/StockAnalysis 등 무료·이용약관 허용 소스만, 결손 축 우선.
+- [~] **W5 데스크 UI/UX 개편(impeccable · coder 2)** — 레이아웃 정렬·위계·신규 위젯(US 태그/등급·tag_edge·EOD 회고·cohort·방향성)·
+  브리핑 화면. 실브라우저 검증.
+- [~] **W6 방향성 예측(researcher→quant→coder)** — 시장/종목 방향 확률 모델(breadth·flow·vol·macro 합성, 아카이브로 학습·검증),
+  brier/hit 캘리브레이션 표시 필수, 주장 아닌 측정.
+- [~] **W7 CORE 슬리브 US 체결 장부(coder, owner 승인)** — us_core_screen 발굴층 → CORE 편입·체결·정산 장부(KR core_book 대응).
+- [~] **W8 잔여 위험 해소(coder)** — PREMARKET 슬롯 expiry 0900·플랜 연속 실패 alert·env 노브(runner.py 이제 free)·US 시트 `_MAX_ROWS`
+  (LLM 제거로 moot 여부 확인)·데스크 US 태그/등급·tag_edge 카드(W5 와 조율).
+
 ### DK-18 — 정밀 자동매매 완성 캠페인 (owner /goal 2026-09-03 · 지휘관 = lead Fable · 일꾼 opus/sonnet/codex)
 
 owner 발화(원문): *"권고 수리순서대로 가는데 지금 하는김에 진짜 한번 제대로 하면서 개선할거 있나 파악해서
