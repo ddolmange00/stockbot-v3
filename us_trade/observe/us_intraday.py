@@ -6,17 +6,29 @@ signal math have no network side effects.
 
 KIS labels overseas minute bars on the exchange-local ET axis.  The newest row can still be
 forming, therefore every calculation below first removes rows whose minute has not completed at
-``now``.  Missing opening bars or insufficient history produce ``None`` rather than a guessed
-opening price or time-adjusted volume.
+``now``.  Missing opening bars or insufficient history produce a refusal (``UsIntradayBuild``
+with a ``reason``) rather than a guessed opening price or time-adjusted volume.
+
+U-D adds the observation ledger at the bottom of this module.  The scan only keeps the symbols
+that cleared the thresholds, and the candidate file is overwritten by every REGULAR slot, so the
+raw measurements behind the DAY lane used to vanish.  ``append_us_intraday_evidence`` persists one
+row per probed symbol per slot -- including the ones that produced no evidence at all -- which is
+the only first-party basis for recalibrating the thresholds later.  The signal kernel above stays
+pure; the append is deliberately isolated in its own section and never called from it.
 """
 from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
 
+from trade.shared.paths import us_intraday_evidence_log_path
 from trade.shared.us_session import ET, US_REGULAR_OPEN
+from trade.shared.utils.atomic_json import append_jsonl
+from trade.shared.utils.log_partition import dated_log_filename
 
 from us_trade.observe.providers.kis_us_quote_feed import UsMinuteBar
 
@@ -116,18 +128,35 @@ def _completed_regular_bars(
     return out
 
 
+@dataclass(frozen=True)
+class UsIntradayBuild:
+    """Evidence or the exact reason it could not be built (never both, never neither).
+
+    The reason is what makes a dropped symbol auditable: a bare ``None`` collapses six distinct
+    refusals into one verdict, which is fine for the scan (it just skips the symbol) but useless
+    for recalibration -- "no evidence" and "the provider only returned 12 bars" are different
+    facts.  ``reason`` is ``None`` exactly when ``evidence`` is present.
+    """
+
+    evidence: UsIntradayEvidence | None
+    reason: str | None
+
+
 def build_us_intraday_evidence(
     request: UsIntradayRequest,
     bars: list[UsMinuteBar] | tuple[UsMinuteBar, ...],
     *,
     now: datetime,
-) -> UsIntradayEvidence | None:
+) -> UsIntradayBuild:
     """Derive actual-open and time-adjusted-volume facts from completed regular bars.
 
     The 09:30 bar is mandatory: without it ``open`` and opening gap are unsupported.  At least
     15 complete rows are required so the 5m/15m opening ranges and a non-trivial elapsed-volume
     denominator exist.  Sparse later rows are allowed, but elapsed time rather than row count is
     used in the RVOL denominator so a halt cannot inflate projected volume.
+
+    Returns a :class:`UsIntradayBuild` -- callers that only want the evidence read ``.evidence``,
+    and the observation ledger reads ``.reason`` so a refusal is auditable instead of silent.
     """
     for value in (
         request.prior_close,
@@ -136,12 +165,12 @@ def build_us_intraday_evidence(
         request.average_daily_volume20,
     ):
         if not math.isfinite(value) or value <= 0:
-            return None
+            return UsIntradayBuild(None, "INVALID_PRIOR_SESSION_INPUT")
     completed = _completed_regular_bars(bars, now=now)
     if len(completed) < _MIN_COMPLETED_BARS:
-        return None
+        return UsIntradayBuild(None, "INSUFFICIENT_COMPLETED_BARS")
     if completed[0][0].strftime("%H%M%S") != "093000":
-        return None
+        return UsIntradayBuild(None, "MISSING_OPENING_BAR")
 
     first_start = completed[0][0]
     latest_start = completed[-1][0]
@@ -150,7 +179,7 @@ def build_us_intraday_evidence(
     # ORB fields are exact wall-clock ranges, not "first N rows". A missing opening minute makes
     # the opening-range evidence incomplete, so the symbol is omitted from this enrichment pass.
     if len(first5) != 5 or len(first15) != 15:
-        return None
+        return UsIntradayBuild(None, "INCOMPLETE_OPENING_RANGE")
     rows = [bar for _, bar in completed]
     elapsed_minutes = min(
         _REGULAR_SESSION_MINUTES,
@@ -161,12 +190,12 @@ def build_us_intraday_evidence(
         request.average_daily_volume20 * elapsed_minutes / _REGULAR_SESSION_MINUTES
     )
     if session_volume <= 0 or expected_volume <= 0:
-        return None
+        return UsIntradayBuild(None, "NON_POSITIVE_VOLUME")
 
     opening = rows[0].open
     last = rows[-1].close
     if opening <= 0 or last <= 0:
-        return None
+        return UsIntradayBuild(None, "NON_POSITIVE_PRICE")
     session_high = max(bar.high for bar in rows)
     session_low = min(bar.low for bar in rows)
     amounts = [
@@ -190,7 +219,7 @@ def build_us_intraday_evidence(
         f"{bar.date}{bar.time}:{bar.open}:{bar.high}:{bar.low}:{bar.close}:{bar.volume}"
         for bar in rows
     )
-    return UsIntradayEvidence(
+    return UsIntradayBuild(UsIntradayEvidence(
         symbol=request.symbol,
         as_of=latest_start.isoformat(),
         open=opening,
@@ -211,7 +240,34 @@ def build_us_intraday_evidence(
         bar_revision="us-intraday-kis-" + hashlib.sha256(
             revision_payload.encode()
         ).hexdigest()[:24],
-    )
+    ), None)
+
+
+def intraday_threshold_hits(
+    evidence: UsIntradayEvidence,
+    *,
+    prior_high: float,
+    thresholds: UsIntradayThresholds,
+) -> dict[str, bool]:
+    """Per-condition verdicts behind the two intraday candidate types (single SSOT).
+
+    :func:`intraday_candidate_types` and the observation ledger both read these booleans, so a
+    row can never disagree with the typing that actually happened.  NaN inputs compare False on
+    every branch -- an unknown level is not a met condition.
+    """
+    return {
+        "gap_up": evidence.gap_pct >= thresholds.gap_up_pct,
+        "above_prior_high": evidence.last >= prior_high,
+        "gap_hold": evidence.last
+        >= evidence.open * (1.0 - thresholds.gap_hold_buffer_pct / 100.0),
+        "momentum_from_open": (
+            evidence.return_from_open_pct >= thresholds.momentum_from_open_pct
+        ),
+        "projected_rvol": evidence.projected_rvol >= thresholds.projected_rvol,
+        "near_session_high": (
+            evidence.near_session_high_pct <= thresholds.near_session_high_pct
+        ),
+    }
 
 
 def intraday_candidate_types(
@@ -222,28 +278,123 @@ def intraday_candidate_types(
     thresholds: UsIntradayThresholds,
 ) -> tuple[str, ...]:
     """Map complete-minute facts to the shared candidate-type vocabulary."""
+    hits = intraday_threshold_hits(
+        evidence, prior_high=prior_high, thresholds=thresholds,
+    )
     types: list[str] = []
-    if (
-        not corporate_action_suspected
-        and evidence.gap_pct >= thresholds.gap_up_pct
-        and evidence.last >= prior_high
-        and evidence.last >= evidence.open * (1.0 - thresholds.gap_hold_buffer_pct / 100.0)
-    ):
+    if corporate_action_suspected:
+        return ()
+    if hits["gap_up"] and hits["above_prior_high"] and hits["gap_hold"]:
         types.append("GAP_FOLLOW")
     if (
-        not corporate_action_suspected
-        and evidence.return_from_open_pct >= thresholds.momentum_from_open_pct
-        and evidence.projected_rvol >= thresholds.projected_rvol
-        and evidence.near_session_high_pct <= thresholds.near_session_high_pct
+        hits["momentum_from_open"]
+        and hits["projected_rvol"]
+        and hits["near_session_high"]
     ):
         types.append("INTRADAY_MOMENTUM")
     return tuple(types)
 
 
+# ══════════════════════════════════════════════════════════════════════════════════════
+# U-D observation ledger — one durable row per probed symbol per REGULAR slot
+# ══════════════════════════════════════════════════════════════════════════════════════
+#
+# The candidate file keeps only what survived (and is overwritten by the next slot), so without
+# this ledger the DAY lane has no measured history: nobody can tell whether 2026-09-02 produced
+# zero intraday types because nothing gapped or because ``projected_rvol >= 2.0`` is the wrong
+# cut.  Rows are append-only, one US-trading-date partition per file, and trade-inert.
+
+US_INTRADAY_EVIDENCE_SCHEMA = "us_intraday_evidence.v1"
+
+
+def build_us_intraday_evidence_record(
+    request: UsIntradayRequest,
+    build: UsIntradayBuild,
+    *,
+    thresholds: UsIntradayThresholds,
+    trading_date: str,
+    slot: str | None,
+    at_utc: str,
+    pit_cutoff: str,
+    provider_error: str | None = None,
+) -> dict[str, Any]:
+    """One observation row (pure).  Threshold misses are rows too -- silent drops are the defect.
+
+    ``candidate_types`` is the **pre-veto** typing: the corporate-action veto lives in the scan
+    layer (``us_scan._enrich_intraday_results`` feeds ``signals.corporate_action_suspected``),
+    which this producer does not see, so ``corporate_action_veto_applied`` is stamped ``False``
+    and a row may list a type the candidate file legitimately withheld.  Stating that beats
+    guessing the veto or dropping the row.
+    """
+    evidence = build.evidence
+    row: dict[str, Any] = {
+        "schema_version": US_INTRADAY_EVIDENCE_SCHEMA,
+        "at_utc": at_utc,          # 이 행을 쓴 시각
+        "pit_cutoff": pit_cutoff,  # 완료봉을 자른 시각(look-ahead 경계 — 이 이후 봉은 미사용)
+        "trading_date": trading_date,
+        "slot": slot,
+        "symbol": request.symbol,
+        "excd": request.excd,
+        "outcome": "OBSERVED" if evidence is not None else "NO_EVIDENCE",
+        "reason": provider_error or build.reason,
+        "prior_close": request.prior_close,
+        "prior_high": request.prior_high,
+        "prior_low": request.prior_low,
+        "average_daily_volume20": request.average_daily_volume20,
+        "thresholds": asdict(thresholds),
+    }
+    if evidence is None:
+        return row
+    hits = intraday_threshold_hits(
+        evidence, prior_high=request.prior_high, thresholds=thresholds,
+    )
+    row.update({
+        "as_of": evidence.as_of,
+        "completed_bars": evidence.completed_bars,
+        "bar_revision": evidence.bar_revision,
+        "open": evidence.open,
+        "last": evidence.last,
+        "session_high": evidence.session_high,
+        "session_low": evidence.session_low,
+        "volume": evidence.volume,
+        "vwap": evidence.vwap,
+        "gap_pct": evidence.gap_pct,
+        "return_from_open_pct": evidence.return_from_open_pct,
+        "projected_rvol": evidence.projected_rvol,
+        "near_session_high_pct": evidence.near_session_high_pct,
+        "threshold_hits": hits,
+        "candidate_types": list(intraday_candidate_types(
+            evidence,
+            prior_high=request.prior_high,
+            corporate_action_suspected=False,
+            thresholds=thresholds,
+        )),
+        "corporate_action_veto_applied": False,
+    })
+    return row
+
+
+def append_us_intraday_evidence(base_dir: str | Path, record: dict[str, Any]) -> None:
+    """Append one row to ``<base_dir>/us_intraday_evidence-<US trading date>.jsonl``.
+
+    Partitioned by the row's own ``trading_date`` rather than by wall-clock KST
+    (``append_dated_jsonl``): a 14:00 ET slot is already the next KST day, and a session split
+    across two files would silently halve every later slot count.
+    """
+    base = us_intraday_evidence_log_path(base_dir)
+    filename = dated_log_filename(base.stem, str(record["trading_date"]))
+    append_jsonl(base.parent / filename, record)
+
+
 __all__ = [
+    "US_INTRADAY_EVIDENCE_SCHEMA",
+    "UsIntradayBuild",
     "UsIntradayEvidence",
     "UsIntradayRequest",
     "UsIntradayThresholds",
+    "append_us_intraday_evidence",
     "build_us_intraday_evidence",
+    "build_us_intraday_evidence_record",
     "intraday_candidate_types",
+    "intraday_threshold_hits",
 ]

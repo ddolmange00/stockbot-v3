@@ -219,6 +219,7 @@ __all__ = [
     "us_cik_map_cache_path",
     "us_core_screen_forward_path",
     "us_index_history_cache_path",
+    "us_intraday_evidence_log_path",
     "us_market_ohlcv_cache_dir",
     "us_sec_facts_dir",
     "us_sec_facts_path",
@@ -331,6 +332,13 @@ ENTRY_DENY_LOG_FILENAME = "entry_deny.jsonl"
 # entry_deny 동형 관례). 취지: ABORT 가 어디에도 남지 않아 쿨다운 skip 이라는 간접 증상으로만 보이던
 # 관측 공백(2026-09-03 프리마켓 104건 일괄 ABORT)을 1차 증거로 만든다. trade-inert(측정 substrate).
 BAND_TRANSITION_LOG_FILENAME = "band_transitions.jsonl"
+
+# U-D 미장 DAY 레인 장중 관측 원장(us_intraday_evidence.jsonl). REGULAR 슬롯마다 KIS 완료 1분봉으로
+# 계산한 gap/projected_rvol/return_from_open/near_high 와 임계 도달 여부를 **탈락분까지 전건** 남긴다
+# (entry_deny·band_transitions 형제 — base_dir 는 이미 해소된 파티션을 호출자가 전달). 후보 파일은
+# 슬롯마다 덮어써지므로 그날의 관측 이력은 이 원장에만 남는다. 임계 재교정의 유일한 1차 근거이며
+# trade-inert(측정 substrate — 주문·시나리오 소비자 0).
+US_INTRADAY_EVIDENCE_LOG_FILENAME = "us_intraday_evidence.jsonl"
 
 # S6-B2 표면→코어 요청 마커 디렉토리(파일 경계). keyless 운영표면(discord)은 KIS 키가 없어 스캔/워치
 # 큐레이션을 직접 실행할 수 없다 → 요청을 이 디렉토리에 JSON 마커로 write 하고, 트레이드 러너가
@@ -932,6 +940,17 @@ def band_transition_log_path(base_dir: str | Path) -> Path:
     동형 규약). ``append_dated_jsonl`` 이 이 base 를 일자 파티션(band_transitions-<date>.jsonl)으로
     라우팅한다."""
     return Path(base_dir) / BAND_TRANSITION_LOG_FILENAME
+
+
+def us_intraday_evidence_log_path(base_dir: str | Path) -> Path:
+    """U-D 미장 장중 관측 원장 base 경로(``<base_dir>/us_intraday_evidence.jsonl``).
+
+    ``base_dir`` = 이미 해소된 US 원장 파티션(``<US ledger>/observe``) — 계층 루트를 이 함수가
+    다시 풀지 않는다(:func:`entry_deny_log_path` 동형 규약). 일자 파티션은
+    ``append_dated_jsonl``(KST 기준)이 아니라 **US 거래일**로 라우팅한다 — 14:00 ET 슬롯은 이미
+    KST 익일이라 KST 파티션을 쓰면 한 세션이 두 파일로 쪼개진다.
+    """
+    return Path(base_dir) / US_INTRADAY_EVIDENCE_LOG_FILENAME
 
 
 def factor_snapshots_dir(observe_dir: str | Path | None = None) -> Path:

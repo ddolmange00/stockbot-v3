@@ -4,8 +4,10 @@ Usage:
     .venv/bin/python -m us_trade.infra.us_scan_runner [--dry-run]
 
 전면교체 (U3b): the universe is the NASDAQ Symbol Directory files and daily bars come from
-yfinance in bulk. U7-a adds a bounded REGULAR-session enrichment: only the daily-ranked shortlist
-uses the existing account-less KIS minute quotation client. It remains read-only and fail-soft.
+yfinance in bulk. U7-a adds a bounded REGULAR-session enrichment: only the shortlist ranked by the
+completed-daily 일중 잠재력 prior (U-A, ``us_scan._intraday_shortlist`` — 구 context_score 순은
+저변동 상위에게 분봉 예산을 줘 S01/S04 임계 도달이 0 이었다) uses the account-less KIS minute
+quotation client. It remains read-only and fail-soft.
 env is loaded (US_SCAN_* knobs + data root) and TraderEnvGuard asserts an order-disabled posture.
 
 Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
@@ -17,9 +19,15 @@ Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
   US_SCAN_EXCLUDE_ETF    default true   (개별주 셋업 시스템 — hard ETF flag from the listing files)
   US_SCAN_YF_PERIOD      default 2y     (history depth — >=252 sessions for 12-1 momentum)
   US_SCAN_YF_BATCH       default 200    (yfinance tickers per download call — probe-measured ~8s/200)
-  US_SCAN_INTRADAY_PROBE_TOP_N default 10 (KIS minute enrichment call budget)
+  US_SCAN_INTRADAY_PROBE_TOP_N default 10 (KIS minute enrichment call budget PER SLOT)
   US_SCAN_INTRADAY_TOP_N default 5        (intraday cohort output cap)
 앱 워커가 PRE/REGULAR/AFTER 슬롯에서 이 one-shot을 호출한다. CLI 수동 실행도 같은 잠금을 공유한다.
+
+U-D: REGULAR 슬롯은 하루 N회(워커 ``_us_auto_scan_slot`` · env ``US_SCAN_INTRADAY_SLOTS``)라
+``--slot HHMM`` 으로 어느 슬롯인지 받아 관측 원장(``<US ledger>/observe/us_intraday_evidence-
+<date>.jsonl``)의 행에 각인한다. 인자가 없으면(수동 실행) 슬롯은 ``null`` 로 남는다 — 지어내지
+않는다. 후보 파일은 종전대로 덮어쓰므로 러너의 ``_latest_candidate_file`` 은 무영향이고, 슬롯마다
+사라지는 관측값은 이 원장에만 남는다. KIS 분봉 예산은 슬롯당 shortlist(기본 10종목)이다.
 """
 from __future__ import annotations
 
@@ -46,10 +54,15 @@ from us_trade.observe.providers.nasdaq_universe import (
 from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
 from us_trade.observe.providers.us_sector_provider import load_us_sectors
 from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
-from us_trade.observe.us_intraday import build_us_intraday_evidence
+from us_trade.observe.us_intraday import (
+    UsIntradayBuild,
+    append_us_intraday_evidence,
+    build_us_intraday_evidence,
+    build_us_intraday_evidence_record,
+)
 from us_trade.observe.us_scan import UsScanConfig, run_us_scan
 from us_trade.observe.us_scout import UsScoutThresholds
-from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
+from us_trade.paths import US_DATA_LEDGER_DIR, US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -101,9 +114,29 @@ def resolve_env_file() -> str:
     return "env/trade.env"  # absent — load_env fails loud
 
 
+def parse_slot_arg(args: list[str]) -> str | None:
+    """``--slot HHMM`` → 슬롯 라벨. 인자 부재 → None. 값 부재/오형식은 fail-loud.
+
+    라벨은 워커 마커(``us_scan.INTRADAY.<date>.<HHMM>.done``)와 **같은 토큰**이라 원장 행과
+    마커를 사람이 눈으로 짝지을 수 있다.
+    """
+    if "--slot" not in args:
+        return None
+    index = args.index("--slot")
+    if index + 1 >= len(args):
+        raise SystemExit("--slot requires an HHMM value")
+    raw = args[index + 1].strip()
+    if len(raw) != 4 or not raw.isdigit() or not (0 <= int(raw[:2]) <= 23) or not (
+        0 <= int(raw[2:]) <= 59
+    ):
+        raise SystemExit(f"--slot must be HHMM ET, got {args[index + 1]!r}")
+    return raw
+
+
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     dry_run = "--dry-run" in args
+    slot = parse_slot_arg(args)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     settings = load_env(resolve_env_file())
@@ -115,6 +148,11 @@ def main(argv: list[str] | None = None) -> int:
     observe_root = Path(settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR)
     state_root = Path(settings.get("US_DATA_STATE_DIR", US_DATA_STATE_DIR) or US_DATA_STATE_DIR)
     state_root.mkdir(parents=True, exist_ok=True)
+    # 관측 원장 자리 = US 원장 계층의 observe 파티션(entry_deny 형제 규약 — 경로 SSOT 는
+    # trade.shared.paths.us_intraday_evidence_log_path, 계층 루트만 여기서 해소).
+    evidence_root = Path(
+        settings.get("US_DATA_LEDGER_DIR", US_DATA_LEDGER_DIR) or US_DATA_LEDGER_DIR
+    ) / "observe"
     lock_handle = (state_root / ".us_scan.lock").open("a+")
     if not try_lock_exclusive(lock_handle, nonblocking=True):
         lock_handle.close()
@@ -122,7 +160,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     output_dir = observe_root / "candidates"
     universe_cache = observe_root / "universe"
-    today_yyyymmdd = market_trading_date("US", now).replace("-", "")
+    trading_date = market_trading_date("US", now)
+    today_yyyymmdd = trading_date.replace("-", "")
 
     yf_period = str(settings.get("US_SCAN_YF_PERIOD") or "2y").strip()
     yf_batch = env_int(settings, "US_SCAN_YF_BATCH", 200)
@@ -141,10 +180,17 @@ def main(argv: list[str] | None = None) -> int:
         return load_us_sectors(cache_dir=sector_cache, today_yyyymmdd=today_yyyymmdd)
 
     def load_intraday(requests):
-        """Fetch full current regular-session minute history for the bounded shortlist only."""
+        """Fetch full current regular-session minute history for the bounded shortlist only.
+
+        U-D: every probed symbol also lands in the observation ledger -- observed or not. The
+        scan keeps only what cleared the thresholds, so a silent drop here would erase exactly
+        the sample needed to judge whether the thresholds are right.
+        """
         client = build_us_quote_client(settings)
+        pit_cutoff = now.isoformat()
         evidence = {}
         for request in requests:
+            provider_error = None
             try:
                 bars = fetch_us_minute_history(
                     client,
@@ -155,16 +201,38 @@ def main(argv: list[str] | None = None) -> int:
                     include_prev_day=False,
                     max_pages=4,
                 )
-                item = build_us_intraday_evidence(request, bars, now=now)
+                build = build_us_intraday_evidence(request, bars, now=now)
             except Exception as exc:  # one bad venue/symbol must not erase the remaining shortlist
                 logger.warning("US intraday minute fetch failed for %s: %s", request.symbol, exc)
-                continue
-            if item is not None:
-                evidence[request.symbol] = item
+                build = UsIntradayBuild(None, "PROVIDER_ERROR")
+                provider_error = f"PROVIDER_ERROR: {type(exc).__name__}"
+            try:
+                append_us_intraday_evidence(
+                    evidence_root,
+                    build_us_intraday_evidence_record(
+                        request,
+                        build,
+                        thresholds=config.intraday_thresholds,
+                        trading_date=trading_date,
+                        slot=slot,
+                        at_utc=datetime.now(tz=UTC).isoformat(),
+                        pit_cutoff=pit_cutoff,
+                        provider_error=provider_error,
+                    ),
+                )
+            except OSError as exc:  # 관측 원장 실패가 스캔을 죽이지 않는다(사유는 크게 남긴다)
+                logger.warning(
+                    "US intraday evidence append failed for %s: %s", request.symbol, exc,
+                )
+            if build.evidence is not None:
+                evidence[request.symbol] = build.evidence
         return evidence
 
     if dry_run:
-        print(f"[us-scan] dry-run: config={config} period={yf_period} batch={yf_batch} output_dir={output_dir}")
+        print(
+            f"[us-scan] dry-run: config={config} period={yf_period} batch={yf_batch} "
+            f"slot={slot} output_dir={output_dir} evidence_root={evidence_root}"
+        )
         return 0
 
     summary = run_us_scan(

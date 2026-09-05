@@ -1143,7 +1143,9 @@ def test_us_auto_scan_marks_done_only_after_valid_candidate_artifact(monkeypatch
     valid = {"value": False}
 
     monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
-    monkeypatch.setattr(worker, "_us_auto_scan_slot", lambda *_args, **_kwargs: ("CLOSE", "2026-08-05"))
+    monkeypatch.setattr(
+        worker, "_us_auto_scan_slot", lambda *_args, **_kwargs: ("CLOSE", "2026-08-05", None),
+    )
     monkeypatch.setattr(
         worker, "_valid_us_candidate", lambda *_args, **_kwargs: valid["value"],
     )
@@ -1169,7 +1171,7 @@ def test_us_auto_scan_regular_slot_waits_for_complete_opening_window() -> None:
     ready = datetime(2026, 8, 5, 14, 0, tzinfo=UTC)     # 10:00 ET
 
     assert worker._us_auto_scan_slot(now=before) is None
-    assert worker._us_auto_scan_slot(now=ready) == ("INTRADAY", "2026-08-05")
+    assert worker._us_auto_scan_slot(now=ready) == ("INTRADAY", "2026-08-05", "1000")
 
 
 def test_us_auto_scan_repairs_an_expired_artifact_even_when_a_done_marker_exists(
@@ -1190,7 +1192,7 @@ def test_us_auto_scan_repairs_an_expired_artifact_even_when_a_done_marker_exists
 
     monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
     monkeypatch.setattr(
-        worker, "_us_auto_scan_slot", lambda *_args, **_kwargs: ("CLOSE", "2026-08-05"),
+        worker, "_us_auto_scan_slot", lambda *_args, **_kwargs: ("CLOSE", "2026-08-05", None),
     )
     monkeypatch.setattr(worker, "_valid_us_candidate", lambda *_args, **_kwargs: next(validity))
     monkeypatch.setattr(
@@ -1957,3 +1959,189 @@ def test_worker_starts_one_daemon_external_judgment_thread(monkeypatch) -> None:
     assert len(created) == 1
     assert created[0].kwargs["daemon"] is True
     assert created[0].kwargs["name"] == "desk-external-judgment"
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# U-D DAY 레인 관측 창 — INTRADAY 스캔 슬롯 하루 1회 → 하루 N회
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+
+def test_us_intraday_slots_open_at_each_configured_time_not_once_a_day() -> None:
+    """옛 규칙은 10:00 ET 이후 아무 때나 1회였다 — 이제 슬롯마다 열린다."""
+    worker = _worker_module()
+
+    def slot_at(hour: int, minute: int):
+        # 2026-08-05(수) 정규장. ET = UTC-4 (DST).
+        return worker._us_auto_scan_slot(
+            now=datetime(2026, 8, 5, hour + 4, minute, tzinfo=UTC)
+        )
+
+    assert slot_at(9, 59) is None            # 첫 슬롯 전에는 열지 않는다
+    assert slot_at(10, 0) == ("INTRADAY", "2026-08-05", "1000")
+    assert slot_at(11, 29) == ("INTRADAY", "2026-08-05", "1000")   # 아직 같은 슬롯
+    assert slot_at(11, 30) == ("INTRADAY", "2026-08-05", "1130")
+    assert slot_at(13, 59) == ("INTRADAY", "2026-08-05", "1130")
+    assert slot_at(14, 0) == ("INTRADAY", "2026-08-05", "1400")
+    assert slot_at(15, 59) == ("INTRADAY", "2026-08-05", "1400")
+
+
+def test_a_late_start_takes_only_the_newest_slot_instead_of_backfilling() -> None:
+    """분봉은 늘 '지금까지'라 지난 슬롯을 뒤늦게 돌리면 같은 단면을 두 번 적는 셈이 된다."""
+    worker = _worker_module()
+    assert worker._us_auto_scan_slot(
+        now=datetime(2026, 8, 5, 19, 30, tzinfo=UTC),  # 15:30 ET — 세 슬롯 모두 지남
+    ) == ("INTRADAY", "2026-08-05", "1400")
+
+
+def test_non_regular_slots_keep_their_single_daily_shape() -> None:
+    worker = _worker_module()
+    assert worker._us_auto_scan_slot(
+        now=datetime(2026, 8, 5, 12, 0, tzinfo=UTC),  # 08:00 ET
+    ) == ("PREMARKET", "2026-08-05", None)
+    assert worker._us_auto_scan_slot(
+        now=datetime(2026, 8, 5, 21, 0, tzinfo=UTC),  # 17:00 ET
+    ) == ("CLOSE", "2026-08-05", None)
+    assert worker._us_auto_scan_slot(
+        now=datetime(2026, 9, 5, 15, 0, tzinfo=UTC),  # 휴장일(토요일)
+    ) is None
+
+
+def test_an_early_close_day_never_opens_the_afternoon_slot() -> None:
+    """2026-11-27 은 13:00 ET 폐장 — 14:00 슬롯은 국면 자체가 AFTER 라 자동 배제된다."""
+    worker = _worker_module()
+    assert worker._us_auto_scan_slot(
+        now=datetime(2026, 11, 27, 15, 30, tzinfo=UTC),  # 10:30 ET
+    ) == ("INTRADAY", "2026-11-27", "1000")
+    assert worker._us_auto_scan_slot(
+        now=datetime(2026, 11, 27, 19, 0, tzinfo=UTC),  # 14:00 ET — 이미 폐장
+    ) == ("CLOSE", "2026-11-27", None)
+
+
+class TestUsIntradaySlotKnob:
+    """``US_SCAN_INTRADAY_SLOTS`` 파싱. 기본값은 UNMEASURED_PRIOR 이며 표본 전 변경 금지."""
+
+    def test_the_prior_is_three_slots_and_survives_an_absent_knob(self) -> None:
+        worker = _worker_module()
+        assert worker._US_INTRADAY_SLOT_PRIOR == ((10, 0), (11, 30), (14, 0))
+        assert worker._parse_us_intraday_slots(None) == worker._US_INTRADAY_SLOT_PRIOR
+        assert worker._parse_us_intraday_slots("  ") == worker._US_INTRADAY_SLOT_PRIOR
+
+    def test_slots_are_deduped_and_ordered(self) -> None:
+        worker = _worker_module()
+        assert worker._parse_us_intraday_slots(
+            "15:30, 10:00 ,10:00,09:45",
+        ) == ((9, 45), (10, 0), (15, 30))
+
+    def test_a_slot_outside_the_observation_window_fails_loud(self) -> None:
+        worker = _worker_module()
+        # 09:44 → 완료봉 15개(커널 최소)를 만들 수 없는 자리
+        with pytest.raises(ValueError, match="observation window"):
+            worker._parse_us_intraday_slots("09:44")
+        with pytest.raises(ValueError, match="observation window"):
+            worker._parse_us_intraday_slots("16:00")
+        with pytest.raises(ValueError, match="HH:MM"):
+            worker._parse_us_intraday_slots("1000")
+
+    def test_a_broken_knob_is_announced_and_does_not_take_the_other_lanes_down(
+        self, capsys,
+    ) -> None:
+        worker = _worker_module()
+        settings = worker.Settings({"US_SCAN_INTRADAY_SLOTS": "nonsense"}, "test")
+        assert worker._us_intraday_slots(settings) == worker._US_INTRADAY_SLOT_PRIOR
+        assert "US_SCAN_INTRADAY_SLOTS invalid" in capsys.readouterr().err
+
+    def test_the_knob_actually_moves_the_slot_boundary(self) -> None:
+        worker = _worker_module()
+        slots = worker._parse_us_intraday_slots("10:00,15:30")
+        assert worker._us_auto_scan_slot(
+            now=datetime(2026, 8, 5, 18, 0, tzinfo=UTC), slots=slots,  # 14:00 ET
+        ) == ("INTRADAY", "2026-08-05", "1000")
+        assert worker._us_auto_scan_slot(
+            now=datetime(2026, 8, 5, 19, 30, tzinfo=UTC), slots=slots,  # 15:30 ET
+        ) == ("INTRADAY", "2026-08-05", "1530")
+
+
+def _us_scan_fixture(worker, monkeypatch, tmp_path, *, slot):
+    """INTRADAY 슬롯 1회 실행 환경. 반환 = (설정, 마커 디렉토리, 산출 파일, 호출 로그)."""
+    us_observe = tmp_path / "us-observe"
+    us_state = tmp_path / "us-state"
+    settings = worker.Settings({
+        "US_DATA_OBSERVE_DIR": str(us_observe),
+        "US_DATA_STATE_DIR": str(us_state),
+    }, "test")
+    artifact = us_observe / "candidates" / "US_INTRADAY_2026-08-05.json"
+    calls: list[list[str]] = []
+    written = {"count": 0}
+
+    def _run(command, **_kwargs):
+        calls.append(command)
+        written["count"] += 1
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        # 새 스캔은 run_id/created_at 이 달라 내용이 반드시 바뀐다.
+        artifact.write_text(f'{{"run": {written["count"]}}}', encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
+    monkeypatch.setattr(worker, "_valid_us_candidate", lambda *_a, **_k: artifact.is_file())
+    monkeypatch.setattr(worker, "run_without_console", _run)
+    monkeypatch.setattr(worker, "_update_us_watchlist_from_scan", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        worker, "_us_auto_scan_slot",
+        lambda *_a, **_k: ("INTRADAY", "2026-08-05", slot["value"]),
+    )
+    return settings, us_state / "scan_markers", artifact, calls
+
+
+def test_each_intraday_slot_rescans_even_though_the_candidate_file_is_still_valid(
+    monkeypatch, tmp_path,
+) -> None:
+    """산출 파일은 20:00 ET 까지 유효해서 옛 게이트로는 10:00 하나가 하루를 다 막았다."""
+    worker = _worker_module()
+    slot = {"value": "1000"}
+    _settings, marker_dir, artifact, calls = _us_scan_fixture(
+        worker, monkeypatch, tmp_path, slot=slot,
+    )
+
+    assert worker._refresh_us_scan_once() is True
+    assert calls == [[
+        worker._python(), "-m", "us_trade.infra.us_scan_runner", "--slot", "1000",
+    ]]
+    # 레거시 하루-1회 마커는 이름 그대로 남고(옛 판독자 무영향), 슬롯 마커가 옆에 추가된다.
+    assert (marker_dir / "us_scan.INTRADAY.2026-08-05.done").is_file()
+    assert (marker_dir / "us_scan.INTRADAY.2026-08-05.1000.done").is_file()
+
+    # 같은 슬롯 재호출(워커 5분 주기·재시작 포함) = 멱등, 재스캔 없음.
+    assert worker._refresh_us_scan_once() is False
+    assert len(calls) == 1
+
+    # 다음 슬롯이 열리면 산출 파일이 유효해도 새 단면을 뜬다.
+    slot["value"] = "1130"
+    assert worker._refresh_us_scan_once() is True
+    assert calls[-1][-2:] == ["--slot", "1130"]
+    assert (marker_dir / "us_scan.INTRADAY.2026-08-05.1130.done").is_file()
+    assert artifact.read_text(encoding="utf-8") == '{"run": 2}'  # 덮어쓰기 유지
+
+
+def test_a_slot_that_produced_no_new_artifact_is_not_marked_done(
+    monkeypatch, tmp_path, capsys,
+) -> None:
+    """다른 스캔이 ``.us_scan.lock`` 을 쥐면 러너는 아무것도 안 쓰고 exit 0 을 낸다."""
+    worker = _worker_module()
+    slot = {"value": "1000"}
+    _settings, marker_dir, artifact, calls = _us_scan_fixture(
+        worker, monkeypatch, tmp_path, slot=slot,
+    )
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text('{"run": 0}', encoding="utf-8")  # 유효한 옛 산출
+    monkeypatch.setattr(
+        worker, "run_without_console",
+        lambda command, **_k: (
+            calls.append(command)
+            or SimpleNamespace(returncode=0, stdout="skip duplicate\n", stderr="")
+        ),
+    )
+
+    assert worker._refresh_us_scan_once() is False
+    assert len(calls) == 1  # 시도는 했고
+    assert not (marker_dir / "us_scan.INTRADAY.2026-08-05.1000.done").exists()
+    assert "slot marker withheld" in capsys.readouterr().err

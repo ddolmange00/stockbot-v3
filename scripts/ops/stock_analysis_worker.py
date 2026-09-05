@@ -52,6 +52,7 @@ DK-8(2026-08-23): **외부 컨텍스트 LLM 판단**도 이 워커의 데몬 슬
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -201,7 +202,12 @@ from trade.shared.paths import (  # noqa: E402
     watchlist_path,
 )
 from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
-from trade.shared.us_session import ET, UsSessionPhase  # noqa: E402
+from trade.shared.us_session import (  # noqa: E402
+    ET,
+    US_REGULAR_CLOSE,
+    US_REGULAR_OPEN,
+    UsSessionPhase,
+)
 from trade.shared.utils.atomic_json import read_json_or_none, write_json  # noqa: E402
 from trade.shared.utils.env_loader import Settings, load_env  # noqa: E402
 from trade.shared.utils.process_probe import (  # noqa: E402
@@ -2284,11 +2290,104 @@ def _start_kr_research_scan() -> threading.Thread:
     return thread
 
 
-def _us_auto_scan_slot(now=None, *, calendar=None) -> tuple[str, str] | None:
-    """현재 ET 국면에 필요한 자동 스캔 슬롯(mode, YYYY-MM-DD).
+# U-D DAY 레인 관측 창 — REGULAR 국면 INTRADAY 스캔 슬롯(ET 벽시계 (hour, minute)).
+# **UNMEASURED_PRIOR**: 10:00 은 옛 단일 슬롯(첫 30분 완결)을 그대로 승계했고 11:30/14:00 은 장중
+# 재발화 관측점을 만들기 위한 사전값이지 측정 결과가 아니다. 재교정 근거는 슬롯마다 영속되는
+# ``<US ledger>/observe/us_intraday_evidence-<date>.jsonl``(us_trade/observe/us_intraday.py) 이며,
+# 표본이 쌓이기 전에는 슬롯도 임계도 바꾸지 않는다.
+_US_INTRADAY_SLOT_PRIOR: tuple[tuple[int, int], ...] = ((10, 0), (11, 30), (14, 0))
+# 슬롯 하한 09:45 = 관측 커널의 최소 완료봉 15개(us_trade/observe/us_intraday.py:24 · 09:30 시가봉
+# 필수)를 만족할 수 있는 가장 이른 시각. 그 전 슬롯은 구조적으로 evidence 0 이라 허용하지 않는다.
+_US_INTRADAY_SLOT_FLOOR = (US_REGULAR_OPEN.hour, US_REGULAR_OPEN.minute + 15)
 
-    REGULAR은 첫 30분이 완결된 10:00 ET 이후 하루 1회 INTRADAY 산출을 허용한다. 러너의
-    paginated minute fetch가 09:30 opening bar까지 회수하므로 늦게 기동해도 시가를 추정하지 않는다.
+
+def _parse_us_intraday_slots(raw: str | None) -> tuple[tuple[int, int], ...]:
+    """``"10:00,11:30,14:00"`` → 정렬·중복제거된 ET 슬롯 튜플. 빈 값/None → prior.
+
+    형식·범위 위반은 ``ValueError``(fail-loud) — 허용 범위는 [09:45, 16:00) ET 다(하한 = 완료봉
+    15개 커널 최소, 상한 = 정규장 종료. 조기폐장일은 그 자리에서 국면이 AFTER 라 자동 배제된다).
+    """
+    if raw is None or str(raw).strip() == "":
+        return _US_INTRADAY_SLOT_PRIOR
+    slots: set[tuple[int, int]] = set()
+    for token in str(raw).split(","):
+        text = token.strip()
+        if not text:
+            continue
+        parts = text.split(":")
+        if len(parts) != 2 or not all(part.isdigit() for part in parts):
+            raise ValueError(f"slot must be HH:MM, got {text!r}")
+        hour, minute = int(parts[0]), int(parts[1])
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ValueError(f"slot out of clock range: {text!r}")
+        if not (
+            _US_INTRADAY_SLOT_FLOOR
+            <= (hour, minute)
+            < (US_REGULAR_CLOSE.hour, US_REGULAR_CLOSE.minute)
+        ):
+            raise ValueError(
+                f"slot {text!r} outside [09:45, 16:00) ET intraday observation window"
+            )
+        slots.add((hour, minute))
+    if not slots:
+        raise ValueError("US_SCAN_INTRADAY_SLOTS has no usable slot")
+    return tuple(sorted(slots))
+
+
+_US_INTRADAY_SLOT_WARNED: set[str] = set()
+
+
+def _us_intraday_slots(settings: Settings) -> tuple[tuple[int, int], ...]:
+    """env ``US_SCAN_INTRADAY_SLOTS`` 해석. 잘못된 값은 **stderr 로 크게 알리고** prior 로 관측을 잇는다.
+
+    이 knob 하나의 오타로 PREMARKET/CLOSE 레인까지 함께 멈추는 것이 관측 공백보다 나쁘다 —
+    조용한 폴백이 아니라 사유를 사람이 읽을 수 있게 찍고(값이 바뀔 때마다 다시 찍는다 — 5분 주기
+    스팸만 억제), 실제로 사용한 슬롯은 evidence 행의 ``slot`` 에 그대로 남는다.
+    """
+    raw = settings.get("US_SCAN_INTRADAY_SLOTS")
+    try:
+        return _parse_us_intraday_slots(raw)
+    except ValueError as exc:
+        if str(raw) not in _US_INTRADAY_SLOT_WARNED:
+            _US_INTRADAY_SLOT_WARNED.add(str(raw))
+            print(
+                f"US_SCAN_INTRADAY_SLOTS invalid ({exc}) — using prior "
+                f"{_US_INTRADAY_SLOT_PRIOR}",
+                file=sys.stderr,
+            )
+        return _US_INTRADAY_SLOT_PRIOR
+
+
+def _latest_passed_us_intraday_slot(
+    et_now: datetime, slots: tuple[tuple[int, int], ...],
+) -> str | None:
+    """이미 지난 슬롯 중 **가장 늦은 것**의 키(``"HHMM"``). 첫 슬롯 전이면 None.
+
+    ``:`` 는 Windows 파일명에 못 들어가므로 마커 파일명에 그대로 쓸 수 있는 ``HHMM`` 으로 낸다.
+    """
+    passed = [slot for slot in slots if (et_now.hour, et_now.minute) >= slot]
+    if not passed:
+        return None
+    hour, minute = max(passed)
+    return f"{hour:02d}{minute:02d}"
+
+
+def _us_auto_scan_slot(now=None, *, calendar=None, slots=None) -> tuple[str, str, str | None] | None:
+    """현재 ET 국면에 필요한 자동 스캔 슬롯(mode, YYYY-MM-DD, slot_key).
+
+    ``slot_key`` 는 INTRADAY 만 값을 갖는다(``"HHMM"`` — 그날 **이미 지난 가장 늦은 슬롯**).
+    PREMARKET/CLOSE 는 국면 자체가 하루 1회라 ``None`` 이다.
+
+    U-D: REGULAR 은 옛 "10:00 ET 이후 하루 1회"에서 **하루 N회**(prior 10:00/11:30/14:00 ET ·
+    env ``US_SCAN_INTRADAY_SLOTS``)로 넓혔다. 갭 지속(S01)·모멘텀(S04)은 장중에 성립/소멸하는
+    셋업인데 관측점이 개장 31분 스냅샷 1장뿐이라 재발화 경로가 구조적으로 0이었다.
+    **슬롯 시각은 UNMEASURED_PRIOR** — 표본(``us_intraday_evidence-<date>.jsonl``)이 쌓이기 전에는
+    최적 시각을 모른다(임계값과 마찬가지로 측정 전 재교정 금지).
+
+    지난 슬롯을 소급해 몰아 돌리지 않고 **가장 늦은 것 하나만** 고른다: 분봉은 항상 "지금까지"라
+    11:30 에 10:00 슬롯을 뒤늦게 돌려도 10:00 의 단면이 아니라 11:30 의 단면이 나온다(같은 관측을
+    두 번 적는 것 = 표본 위조). 러너의 paginated minute fetch 가 09:30 opening bar 까지 회수하므로
+    늦게 기동해도 시가를 추정하지 않는다.
     """
     moment = now or utc_now()
     cal = calendar or UsTradingCalendar()
@@ -2298,18 +2397,28 @@ def _us_auto_scan_slot(now=None, *, calendar=None) -> tuple[str, str] | None:
     if cal.is_open_day(yyyymmdd) is not True:
         return None
     if phase is UsSessionPhase.PRE:
-        return ("PREMARKET", trading_date)
+        return ("PREMARKET", trading_date, None)
     if phase is UsSessionPhase.REGULAR:
-        et_now = moment.astimezone(ET)
-        if (et_now.hour, et_now.minute) >= (10, 0):
-            return ("INTRADAY", trading_date)
+        slot_key = _latest_passed_us_intraday_slot(
+            moment.astimezone(ET), slots if slots is not None else _US_INTRADAY_SLOT_PRIOR,
+        )
+        if slot_key is not None:
+            return ("INTRADAY", trading_date, slot_key)
     if phase is UsSessionPhase.AFTER:
-        return ("CLOSE", trading_date)
+        return ("CLOSE", trading_date, None)
     if phase is UsSessionPhase.CLOSED:
         latest = latest_completed_us_session(moment, cal)
         if latest is not None and latest.isoformat() == trading_date:
-            return ("CLOSE", trading_date)  # 20:00 ET 이후 같은 거래일 catch-up
+            return ("CLOSE", trading_date, None)  # 20:00 ET 이후 같은 거래일 catch-up
     return None
+
+
+def _artifact_digest(path: Path) -> str | None:
+    """산출 파일 바이트 다이제스트(부재/판독불가 → None). 슬롯이 새 단면을 얻었는지 판정용."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def _valid_us_candidate(
@@ -2383,12 +2492,18 @@ def _update_us_watchlist_from_scan(candidate_path: Path, state_root: Path) -> bo
 
 
 def _refresh_us_scan_once() -> bool:
-    """PRE/REGULAR/AFTER 스캔 + US 관심종목 정책 정리를 슬롯별 1회 수행한다."""
-    slot = _us_auto_scan_slot()
+    """PRE/REGULAR/AFTER 스캔 + US 관심종목 정책 정리를 슬롯별 1회 수행한다.
+
+    U-D 이후 INTRADAY 는 하루 N슬롯이라 **산출 파일 유효성만으로는 게이트가 될 수 없다**:
+    ``US_INTRADAY_<date>.json`` 은 20:00 ET 까지 유효해서(us_candidate_writer.us_expires_at)
+    10:00 산출 하나가 그날 남은 슬롯을 전부 막는다. 그래서 INTRADAY 만 **슬롯 마커**를 추가로
+    보고, PRE/CLOSE 는 하루 1회 국면이라 옛 게이트(산출 유효성)를 그대로 둔다.
+    """
+    settings = _surface_settings()
+    slot = _us_auto_scan_slot(slots=_us_intraday_slots(settings))
     if slot is None:
         return False
-    mode, trading_date = slot
-    settings = _surface_settings()
+    mode, trading_date, slot_key = slot
     observe_root = Path(
         settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR
     )
@@ -2401,13 +2516,22 @@ def _refresh_us_scan_once() -> bool:
     )
     marker_dir = state_root / "scan_markers"
     marker_dir.mkdir(parents=True, exist_ok=True)
+    # 레거시 하루-1회 브레드크럼(``us_scan.<mode>.<date>.done``)은 그대로 남긴다 — 슬롯 마커는
+    # 그 옆에 ``us_scan.INTRADAY.<date>.<HHMM>.done`` 으로 **추가**되며, 옛 이름을 읽는 판독자는
+    # "오늘 그 모드가 돌았다"를 계속 같은 파일로 본다(이름 변경 0).
     marker = marker_dir / f"us_scan.{mode}.{trading_date}.done"
+    slot_marker = (
+        marker_dir / f"us_scan.{mode}.{trading_date}.{slot_key}.done"
+        if slot_key is not None
+        else marker
+    )
     curation_marker = marker_dir / f"us_watchlist_policy.v2.{mode}.{trading_date}.done"
     artifact = observe_root / "candidates" / f"US_{mode}_{trading_date}.json"
     artifact_valid = _valid_us_candidate(
         artifact, mode=mode, trading_date=trading_date, now=utc_now(),
     )
-    if artifact_valid:
+    slot_done = slot_key is None or slot_marker.is_file()
+    if artifact_valid and slot_done:
         if not curation_marker.is_file() and _update_us_watchlist_from_scan(
             artifact, state_root,
         ):
@@ -2415,9 +2539,17 @@ def _refresh_us_scan_once() -> bool:
         if not marker.is_file():
             marker.touch()
         return False
+    # 슬롯이 실제로 새 단면을 얻었는지 판정하기 위한 사전 상태. ``.us_scan.lock`` 을 다른 스캔이
+    # 잡고 있으면 러너는 아무것도 쓰지 않고 exit 0 을 내는데(us_scan_runner:119-122), 그때
+    # "유효한 옛 파일 + returncode 0" 을 성공으로 읽으면 슬롯이 조용히 소진된다. mtime 이 아니라
+    # 바이트 다이제스트로 보는 이유: 새 스캔은 run_id·created_at_utc 가 반드시 달라 내용이 바뀌고,
+    # 반대로 lock skip 은 파일을 건드리지 않는다 — 시계 해상도에 의존하지 않는 판정이다.
+    before_digest = _artifact_digest(artifact)
+    command = [_python(), "-m", "us_trade.infra.us_scan_runner"]
+    if slot_key is not None:
+        command += ["--slot", slot_key]  # evidence 원장 행에 각인될 슬롯 라벨
     proc = run_without_console(
-        [_python(), "-m", "us_trade.infra.us_scan_runner"],
-        cwd=str(_REPO), capture_output=True, text=True,
+        command, cwd=str(_REPO), capture_output=True, text=True,
     )
     if proc.stdout:
         print(proc.stdout, end="")
@@ -2427,11 +2559,22 @@ def _refresh_us_scan_once() -> bool:
         artifact, mode=mode, trading_date=trading_date, now=utc_now(),
     ):
         return False
+    if slot_key is not None:
+        after_digest = _artifact_digest(artifact)
+        if after_digest is None or after_digest == before_digest:
+            print(
+                f"us auto scan slot {mode}.{slot_key} produced no new artifact "
+                f"(lock contention or unchanged write) — slot marker withheld",
+                file=sys.stderr,
+            )
+            return False
     # 같은 날짜의 만료/손상 산출을 재생성한 경우 구 정책 marker를 버리고 새 파일을 반영한다.
     curation_marker.unlink(missing_ok=True)
     if _update_us_watchlist_from_scan(artifact, state_root):
         curation_marker.touch()
     marker.touch()
+    if slot_key is not None:
+        slot_marker.touch()
     return True
 
 
