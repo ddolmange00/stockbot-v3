@@ -96,7 +96,7 @@ def test_selecting_a_stock_requests_analysis_unless_fresh() -> None:
     # 계약: 선택 시 분석이 없거나(pit_cutoff 미상 포함) 15분보다 낡았으면 재분석을 요청한다.
     # 신선(<15분) 분석은 재요청하지 않는다 — 무조건 재요청하던 구 계약은 폐기.
     html = _HTML.read_text(encoding="utf-8")
-    assert "function openAnalysis(code, skipAutoRefresh)" in html
+    assert "function openAnalysis(code, skipAutoRefresh, loaded)" in html
     assert "function analysisNeedsRefresh(an)" in html
     assert "if(!an) return true" in html
     assert ">15*60*1000" in html
@@ -128,7 +128,7 @@ def test_quote_header_renders_only_active_session_and_latest_regular_close() -> 
     assert "PREVIOUS_REGULAR" in html
     assert "정규장 종가" in html
     assert "regular.changePct" in html
-    head = html[html.index("function openAnalysis(code, skipAutoRefresh)"):]
+    head = html[html.index("function openAnalysis(code, skipAutoRefresh, loaded)"):]
     head = head[:head.index("var actions=")]
     assert "분석 시점" not in head
     assert "ms.price" not in head

@@ -792,7 +792,8 @@ def test_us_8k_cell_renders_items_and_stamp_in_node_vm(tmp_path) -> None:
     assert "제출일 22:00 ET 상한" in html          # basis 성질을 화면이 말한다
     assert "8-K 사건 1건 / 후보 2" in html
     assert "가중 0" in html
-    assert html.count("<td class=\"l\">—</td>") == 1   # 사건 없는 후보는 빈 칸이 정직한 표기
+    # W13 C2: 모바일 표 카드화(data-label)로 칸 이름이 붙었다 — 사건 없는 후보는 여전히 빈 칸이다.
+    assert html.count('<td class="l" data-label="8-K">—</td>') == 1
 
 
 def test_us_8k_cell_reads_the_producer_keys_not_a_fallback(tmp_path) -> None:

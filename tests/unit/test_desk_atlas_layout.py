@@ -318,7 +318,7 @@ process.stdout.write(JSON.stringify(out));
                 # S9-e: 등급 칸은 브리핑 요약 카드와 같은 helper 를 쓴다(문구 이원화 제거).
                 "candGrade", "candGradeReason", "candGradeIndex", "candGradeSource",
                 "candGradeTitle", "candGradeCell", "candMatchesScanFilter",
-                "scanChip", "scanChipVocab", "scanChipGroup", "screenerReceiptsHtml",
+                "scanChip", "scanChipVocab", "scanChipGroup", "screenerReceiptsLink",
                 "scanFilterChips", "candRowsHtml", "funnelCard",
             )
         )
@@ -354,8 +354,12 @@ process.stdout.write(JSON.stringify(out));
     # ⑥ 표 = 스캔 전략 전량 태그 + 단타·스윙 2축(결손은 0 이 아니라 —).
     first = rows[: rows.index("035720")]
     assert first.count('class="tag') >= 4, first          # 전략 2 + 후보 유형 2
-    assert "<td class=\"num\">67.3</td><td class=\"num\">100.0</td>" in first
-    assert "<td class=\"num\">70.0</td><td class=\"num\">—</td><td class=\"num\">—</td>" in rows
+    # W13 C2: 모바일 표 카드화(data-label)로 칸 이름이 붙었다 — 값·순서 계약은 그대로다.
+    assert ('<td class="num" data-label="단타">67.3</td>'
+            '<td class="num" data-label="스윙">100.0</td>') in first
+    assert ('<td class="num" data-label="적합도">70.0</td>'
+            '<td class="num" data-label="단타">—</td>'
+            '<td class="num" data-label="스윙">—</td>') in rows
     assert "SCREENER THEME LEADER" in first and "SWING BREAKOUT" in first
 
     # ⑦ 퍼널이 플레이북별 전환·제외와 제외 사유를 낸다(총계 4셀만 있던 자리).
@@ -440,6 +444,7 @@ function fmtPx(v){ return v==null?'—':String(v); }
         "const out={};\n"
         "out.chips=scanFilterChips(ITEMS,{candidates:CAND});\n"
         "out.rows=candRowsHtml(ITEMS);\n"
+        "out.receipts=screenerReceiptsCard(CAND,'KR');\n"
         "_scanFilter='gr:A';\n"
         "out.gradeA=ITEMS.filter(candMatchesScanFilter).map(function(i){return i.symbol;});\n"
         "_scanFilter='gr:__none__';\n"
@@ -457,7 +462,8 @@ function fmtPx(v){ return v==null?'—':String(v); }
                 # S9-e: 등급 칸은 브리핑 요약 카드와 같은 helper 를 쓴다(문구 이원화 제거).
                 "candGrade", "candGradeReason", "candGradeIndex", "candGradeSource",
                 "candGradeTitle", "candGradeCell", "candMatchesScanFilter",
-                "scanChip", "scanChipVocab", "scanChipGroup", "screenerReceiptsHtml",
+                "scanChip", "scanChipVocab", "scanChipGroup", "screenerReceiptsLink",
+                "emptyCard", "blankBlock", "screenerReceiptsCard",
                 "scanFilterChips", "candRowsHtml",
             )
         )
@@ -484,11 +490,15 @@ function fmtPx(v){ return v==null?'—':String(v); }
     # ⑤ 표의 등급 칸: A 는 강조 태그 + 못 잰 축 개수, 구 스키마는 사유 문자열.
     assert "등급 없음" in rows and "구 스키마" in rows
     assert 'class="tag lead"' in rows and "못 잰 축 1" in rows
-    # ⑥ 영수증: 어느 검색식이 어디서 몇 건 죽었나(전문 아님 — 상위 사유).
-    assert "검색식 부정 영수증" in chips
+    # ⑥ 영수증 **표**의 소유자는 검색식·태그 화면 하나다(W13 C2 — 구 구현은 후보 칩 아래에도
+    #    같은 표를 그려 같은 사실이 2벌이었다). 후보 화면에는 입구 한 줄만 남는다.
+    receipts = out["receipts"]
+    assert "검색식 부정 영수증" in chips and "검색식·태그에서 보기" in chips
+    assert "0발화 검색식 14종" in chips   # hit_count 0 인 검색식 수(생산자 행 그대로)
+    assert "<table" not in chips.split("검색식 부정 영수증")[1], "후보 칩이 영수증 표를 다시 그린다"
     # 두 후보가 같은 게이트에서 죽었다 → 사유 상위에 건수 2 로 합산된다.
-    assert prettyish(death_gate) + " 2" in chips and prettyish(dead_tag) in chips
-    assert "후보 3건에서 영수증 2건" in chips
+    assert prettyish(death_gate) + " 2" in receipts and prettyish(dead_tag) in receipts
+    assert "후보 3건에서 영수증 2건" in receipts
 
 
 def prettyish(token: str) -> str:
@@ -1191,7 +1201,8 @@ def test_us_cross_section_screen_card_consumes_its_own_api_and_stays_honest() ->
     미장 카드이므로 색 관례는 서양식(usPct)이고, 결측(모멘텀 미적재·재무 부재)·제외 건수·
     정산 미구현은 숨기지 않고 payload 의 사유 문자열 그대로 낸다."""
     assert "_pfFetch('/api/us/screen')" in _fn("loadUs")
-    assert "usScreenCard()" in _fn("renderUs")
+    # W13 C2: 구 'us' 전용 화면 폐기 — 장기 스크린은 포트폴리오 **미장 탭**이 소비한다.
+    assert "usScreenCard()" in _fn("renderPortfolio")
 
     card = _fn("usScreenCard")
     # 부재/손상은 payload 사유 우선 — 화면이 "데이터 없음"으로 뭉개지 않는다.
@@ -1826,14 +1837,22 @@ function renderPortfolio(){ renderCalls.push('portfolio'); }
 function renderSearch(){ renderCalls.push('search'); }
 function renderScan(){ renderCalls.push('scan'); }
 function renderWatch(){ renderCalls.push('watch'); }
+function renderScreener(){ renderCalls.push('screener'); }
 function renderAuto(){ renderCalls.push('auto'); }
 function renderAccount(){ renderCalls.push('account'); }
 function renderSystem(){ renderCalls.push('system'); }
 function renderBrain(){ renderCalls.push('brain'); }
 function renderLibrary(){ renderCalls.push('library'); }
-function renderUs(){ renderCalls.push('us'); }
 function toast(){} function startAccountQuoteWatch(){} function stopQuoteWatch(){}
-function loadFullSurface(){ return {then:function(f){ f(SNAP); return {catch:function(){}}; }}; }
+// C2: nav 는 화면별 섹션만 받는다(전체 문서 요청은 계약이 없을 때만). 두 적재기를 다 스텁한다.
+var surfaceCalls=[];
+function loadFullSurface(){ surfaceCalls.push('full'); _surfaceScope='full'; _surfaceHave=null;
+  return {then:function(f){ f(SNAP); return {catch:function(){}}; }}; }
+function loadViewSurface(sections){ surfaceCalls.push(sections.join(','));
+  _surfaceScope='sections'; _surfaceHave={};
+  sections.forEach(function(k){ _surfaceHave[k]=1; });
+  return {then:function(f){ f(SNAP); return {catch:function(){}}; }}; }
+function renderStatus(){}
 function esc(s){ return String(s==null?'':s); }
 function fmtNum(v){ return String(v==null?'':v); }
 function tabAttrs(g,k,sel,c){ return ' role="tab" id="tab-'+g+'-'+k+'" aria-selected="'+(sel?'true':'false')+'"'; }
@@ -1854,7 +1873,7 @@ function _el(id, attrs){
 }
 var _els={main:_el('main'), subnav:_el('subnav'), navSheet:_el('navSheet'),
           navSheetList:_el('navSheetList'), navMoreBtn:_el('navMoreBtn')};
-var VIEWS=['brief','portfolio','search','scan','watch','auto','account','system','brain','library','us','analysis'];
+var VIEWS=['brief','portfolio','search','scan','watch','screener','auto','account','system','brain','library','analysis'];
 VIEWS.forEach(function(v){ _els['v-'+v]=_el('v-'+v); });
 var RAIL=['brief','auto','scan','portfolio','search','account','system','brain'].map(function(v){
   return _el('nav-'+v,{'data-nav':v}); });
@@ -1880,13 +1899,15 @@ var out={};
 // (1) 폐기 화면 us -> 자동매매 US 탭(기존 링크·해시가 죽지 않는다)
 nav('us');
 out.usRedirect={view:curView, market:viewMarket('auto'), rail:railActive(), hash:location.hash};
-// (2) 서브 화면 탭은 폐기 화면 자체를 연다(카드가 사라지지 않는다)
+// (2) 흡수 완료 — 'us' 는 화면이 아니라 리다이렉트 토큰이다(direct 로도 그 화면이 열리지 않는다).
 nav('us',{direct:true});
-out.usDirect={view:curView, rail:railActive(), subnavHidden:$('subnav').hidden,
-              subnav:$('subnav').innerHTML};
-// (3) 관심종목 = 시장 후보 화면의 서브 화면
+out.usDirect={view:curView, rail:railActive(), subnav:$('subnav').innerHTML,
+              renderable:!!RENDER_FNS['us'], owned:!!SCREEN_OF['us']};
+// (3) 관심종목·검색식 = 시장 후보 화면의 서브 화면
 nav('watch');
 out.watch={view:curView, rail:railActive(), subnav:$('subnav').innerHTML};
+nav('screener');
+out.screener={view:curView, rail:railActive(), subnav:$('subnav').innerHTML};
 // (4) 자료실 = 지도·자료실 화면의 서브 화면
 nav('library');
 out.library={view:curView, rail:railActive()};
@@ -1897,10 +1918,27 @@ out.single={view:curView, subnavHidden:$('subnav').hidden};
 nav('scan');
 marketTab('scan','US');
 out.market={stored:_store['desk_market_scan'], hash:location.hash, rendered:renderCalls.slice(-1)[0]};
+// (6-b) 서브 화면에서 시장을 바꾸면 **보고 있는 화면**이 다시 그려진다(소속 칸 기본 화면 아님).
+nav('watch');
+marketTab('scan','KR');
+out.subMarket={rendered:renderCalls.slice(-1)[0], hash:location.hash,
+               shared:viewMarket('scan')};
+// (6-c) 매크로는 KR|US 밖 키다 — 화면별 어휘 표가 없으면 조용히 KR 로 되돌아간다.
+nav('brief');
+marketTab('brief','MACRO');
+out.macro={market:viewMarket('brief'), hash:location.hash};
+// (6-d) 그 화면 어휘에 없는 키는 첫 항목으로 떨어진다(모르는 값을 그대로 저장하지 않는다).
+setViewMarket('auto','MACRO');
+out.unknownKey=viewMarket('auto');
 // (7) 해시 복원(#auto/kr)
 location.hash='#auto/kr';
 applyHash();
 out.fromHash={view:curView, market:viewMarket('auto')};
+// (7-b) 섹션 계약이 있으면 화면 전환은 **그 화면 섹션만** 요청한다(전체 문서 0).
+VIEW_SECTIONS={auto:['auto','positions'], scan:['candidates'], brief:['kr_index_live']};
+SNAP={}; _surfaceScope='brief'; _surfaceHave=null; surfaceCalls=[];
+nav('scan');
+out.sectionRequest=surfaceCalls.slice();
 // (8) 시장 탭 마크업 — 데이터 0 인 시장도 탭이 남고 사유를 말한다
 out.tabs=marketTabs('scan', {KR:{count:0,status:'stale',reason:'국장 후보 0건'}, US:{count:25,status:'OK'}});
 // (9) 더보기 시트 = 레일에서 밀린 화면 4개
@@ -1920,11 +1958,17 @@ def test_shell_navigation_redirects_and_market_tabs_run_in_node_vm(tmp_path) -> 
     source = (
         _js_src("// ══ 화면 SSOT (W13 §1", "function navKeyHint")
         + _js_fn("navKeyHint")
+        + _js_fn("viewMarketKey")
+        + _js_fn("marketKeysOf")
         + _js_fn("marketDefault")
         + _js_fn("viewMarket")
         + _js_fn("setViewMarket")
         + _js_fn("marketTabs")
         + _js_fn("marketTab")
+        # C2: 화면 전환이 그 화면 섹션만 요청하는지 보려면 seam 도 실제 코드로 실행한다.
+        + _js_src("var VIEW_SECTIONS = {};", "function loadScreenSections")
+        + _js_fn("viewSections")
+        + _js_fn("surfaceCovers")
         + _js_fn("navTo")
         + _js_fn("renderRailActive")
         + _js_fn("renderSubnav")
@@ -1943,21 +1987,31 @@ def test_shell_navigation_redirects_and_market_tabs_run_in_node_vm(tmp_path) -> 
     assert out["usRedirect"] == {
         "view": "auto", "market": "US", "rail": ["auto"], "hash": "#auto/us",
     }
-    # (2) 미장 종합 화면 자체는 자동매매 화면의 서브 화면으로 남는다(카드 도달 경로 0 아님)
-    assert out["usDirect"]["view"] == "us" and out["usDirect"]["rail"] == ["auto"]
-    assert out["usDirect"]["subnavHidden"] is False
-    assert 'data-subnav="us"' in out["usDirect"]["subnav"]
-    assert "미장 종합(이관 예정)" in out["usDirect"]["subnav"]
-    # (3)(4) 관심종목·자료실도 소속 화면의 서브 화면
+    # (2) 흡수 완료 — 'us' 는 렌더 함수도 소유 화면도 없는 **리다이렉트 토큰**이다.
+    #     카드는 브리핑 US 탭·시장 후보 US 탭·포트폴리오 US 탭이 나눠 가졌다(도달 경로 0 아님).
+    assert out["usDirect"]["renderable"] is False and out["usDirect"]["owned"] is False
+    assert 'data-subnav="us"' not in out["usDirect"]["subnav"]
+    # (3)(4) 관심종목·검색식·자료실은 소속 화면의 서브 화면
     assert out["watch"]["view"] == "watch" and out["watch"]["rail"] == ["scan"]
     assert 'data-subnav="watch"' in out["watch"]["subnav"] and "관심종목" in out["watch"]["subnav"]
+    assert out["screener"]["view"] == "screener" and out["screener"]["rail"] == ["scan"]
+    assert "검색식·태그" in out["screener"]["subnav"]
     assert out["library"]["view"] == "library" and out["library"]["rail"] == ["brain"]
     # (5) 서브 화면이 없는 레일 칸에서는 띠가 뜨지 않는다
     assert out["single"] == {"view": "portfolio", "subnavHidden": True}
     # (6) 선택 보존(localStorage) + 공유(해시) + 그 화면만 다시 그림
     assert out["market"] == {"stored": "US", "hash": "#scan/us", "rendered": "scan"}
+    # (6-b) 시장 상태 키는 **레일 칸** 하나다 — 후보/관심종목/검색식이 같은 시장을 본다.
+    assert out["subMarket"] == {"rendered": "watch", "hash": "#watch/kr", "shared": "KR"}
+    # (6-c) 브리핑은 KR|US|MACRO 3키 화면이다(매크로 선택이 KR 로 되돌아가지 않는다).
+    assert out["macro"] == {"market": "MACRO", "hash": "#brief/macro"}
+    # (6-d) 그 화면 어휘에 없는 키는 첫 항목으로 정규화된다(모르는 값 저장 0).
+    assert out["unknownKey"] == "KR"
     # (7) 해시로 들어오면 그 화면·그 시장으로 복원된다
     assert out["fromHash"] == {"view": "auto", "market": "KR"}
+    # (7-b) 화면 전환은 그 화면 섹션만 요청한다 — 전체 문서(13.7MB) 요청이 다시 생기면 실패한다.
+    assert out["sectionRequest"] == ["candidates"], "화면 전환이 전체 surface 를 끌어온다"
+    assert "full" not in out["sectionRequest"]
     # (8) 값 0 인 시장 탭도 사라지지 않고 사유를 말한다(상태 어휘는 대문자 정규화)
     assert 'aria-label="시장 탭"' in out["tabs"]
     assert out["tabs"].count("<button") == 2

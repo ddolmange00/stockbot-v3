@@ -249,9 +249,12 @@ def test_us_grade_view_refuses_out_of_vocabulary_values_instead_of_downgrading(t
 
 
 def test_us_scan_tables_carry_the_tag_and_grade_columns() -> None:
-    """두 미장 스캔 표(스캔 화면 탭 · 미장 화면 카드)가 같은 열 계약을 쓴다."""
+    """미장 스캔 표는 **하나**이고(시장 후보 화면 US 탭) 태그·등급 열 계약을 그대로 쓴다.
+
+    W13 C2 이전에는 같은 표가 미장 전용 화면 카드(usScanCard)에 25행 사본으로 또 있었다 —
+    두 자리가 각자 열을 바꾸면 같은 후보가 화면마다 다른 등급 설명을 달았다(인벤토리 §2)."""
     assert _HTML.count('<th class="l">태그</th><th class="l">등급 '
-                       '<span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th>') == 2
+                       '<span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th>') == 1
     rows = _fn("usScanRowsHtml")
     assert "usScanTagGradeCells(it)" in rows
 
@@ -786,14 +789,22 @@ def test_direction_grade_card_separates_corrupt_from_missing(tmp_path) -> None:
 # 배선 — 위젯이 실제 화면 조립에 걸려 있는가(§3-O①: 소비자까지가 완결)
 # --------------------------------------------------------------------------- #
 def test_widgets_are_wired_into_the_screens_that_own_them() -> None:
+    """W13 C2 정정: 구 'us' 전용 화면이 폐기되면서 소유 화면이 바뀌었다.
+
+    · 학습 3장(회고·개선·방향 등급) = 포트폴리오 국장 탭
+    · 미장 측정 2장(등급 forward·시드 성과) = 포트폴리오 **미장 탭**
+    · 태그 edge 1장 = 시장 후보 화면의 **검색식·태그** 서브 화면(태그 발화의 원인과 사후 edge 를
+      한 화면에서 나란히 읽는 자리). 카드가 두 화면에 동시에 있으면 같은 판정이 2벌이 된다.
+    """
     portfolio = _fn("renderPortfolio")
     assert "w5bLearnCards()" in portfolio
-    us = _fn("renderUs")
-    assert "w5bUsMeasurementCards()" in us
+    assert "w5bUsMeasurementCards()" in portfolio
+    assert "w5bTagEdgeCards()" in _fn("renderScreener")
     learn = _fn("w5bLearnCards")
-    for call in ("w5bTagEdgeCard(", "w5bEodReviewCard(", "w5bImprovementCard(",
-                 "w5bDirectionGradeCard("):
+    for call in ("w5bEodReviewCard(", "w5bImprovementCard(", "w5bDirectionGradeCard("):
         assert call in learn
+    assert "w5bTagEdgeCard(" not in learn, "태그 edge 가 두 화면에 2벌로 남았다"
+    assert "w5bTagEdgeCard(" in _fn("w5bTagEdgeCards")
     measure = _fn("w5bUsMeasurementCards")
     assert "w5bUsGradeForwardCard(" in measure and "w5bUsStrategyPerfCard(_US_PERF)" in measure
     loader = _fn("w5bLoadMeasurement")

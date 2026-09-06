@@ -4336,7 +4336,13 @@ class TestDeskSurface:
         assert "_autoArm=false" in toggle           # ON 2단 확인 유지
         assert "runner_alive" in _js_function_body(html, "botAlive")
         assert "botAlive(" in _js_function_body(html, "renderStatus")
-        assert "botAlive(" in _js_function_body(html, "renderAuto")
+        # W13 C2: 자동매매 화면의 봇 생사는 서버 조립기(/api/auto status 블록)가 판정한 값을
+        # 그대로 놓는다 — 그 판정의 소스는 renderStatus 와 같은 ``/api/control.runner_alive`` 다
+        # (dashboard/auto_desk_reader.py::_status_block). 토글은 여전히 이 화면이 소유한다.
+        status_block = _js_function_body(html, "autoStatusBody")
+        assert "b.runner_alive" in status_block
+        assert "autoToggleHtml()" in status_block
+        assert "'/api/auto?market='" in _js_function_body(html, "loadAuto")
         # 낡은 서술 회귀 금지 — 이제 앱 토글이 봇을 끈다(앱 기동이 봇을 띄우지도 않는다).
         assert "앱을 꺼도" not in html
         assert "앱과 독립" not in html
@@ -4416,17 +4422,26 @@ class TestDeskSurface:
         assert "alertsCard()" in _js_function_body(html, "renderSystem")
 
     def test_desk_consumes_the_observation_history_route(self, client):
-        """KP-4.4: '왜 못 샀나' 원장이 화면에 없던 상태를 닫는다(진입 0 인 날의 유일한 설명 축)."""
+        """KP-4.4 + W13 C2: '왜 못 샀나' 원장이 화면에 없던 상태를 닫는다(진입 0 인 날의 유일한
+        설명 축).
+
+        C2 정정: 화면이 ``/api/observation_history`` 를 직접 부르던 자리는 서버 조립기
+        (``GET /api/auto`` → ``why_not`` 블록, dashboard/auto_desk_reader.py::_why_not_block)로
+        옮겼다. 국장(관찰 이력)과 미장(거부 원장)이 **같은 열**로 정규화돼 한 렌더러가 두 시장을
+        그린다 — 구 구현은 국장 전용 카드 하나뿐이라 미장은 이 축이 아예 없었다(인벤토리 §2).
+        """
         html = client.get("/desk").text
-        assert "/api/observation_history" in _js_function_body(html, "loadObservation")
-        card = _js_function_body(html, "obsCard")
-        for key in ("rows", "reason", "last_decision", "passes", "ever_ready", "available_dates"):
-            assert key in card, f"관찰 이력 카드가 {key} 를 읽지 않는다"
-        assert "blankBlock(" in card and "return '';" not in _js_own_body(html, "obsCard")
-        assert "obsCard()" in _js_function_body(html, "renderAuto")
-        # 오늘 0행이면 누적본 최신일로 1회 재조회하되, **오늘이 아니라는 사실을 말한다**(날짜 은폐 금지).
-        loader = _js_function_body(html, "loadObservation")
-        assert "?date=" in loader and "_obsFallbackTried" in loader
+        card = _js_function_body(html, "autoWhyNotBody")
+        for key in ("rows", "reason", "would_trigger", "available_dates",
+                    "counts_by_reason", "passes", "last_decision"):
+            assert key in card, f"왜 못 샀나 블록이 {key} 를 읽지 않는다"
+        assert "obsReasonKo(" in card, "사유 토큰 한글 통역이 빠졌다"
+        assert "return '';" not in _js_own_body(html, "autoWhyNotBody")
+        # 8블록 디스패치에 걸려 있고, 0건이어도 카드가 사라지지 않는다(emptyCard + 서버 사유).
+        dispatch = _js_function_body(html, "autoBlockHtml")
+        assert "autoWhyNotBody(" in dispatch
+        assert "emptyCard(title, blk, asOf)" in _js_function_body(html, "autoBlockCard")
+        # 보고 있는 거래일이 오늘이 아니면 **그 사실을 말한다**(날짜 은폐 금지).
         assert "오늘 아님" in card and "오늘 값이 아닙니다" in card
         # 사유 토큰 통역표는 계약 어휘와 같은 값이어야 한다(화면이 새 토큰을 발명하지 않는다).
         from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
@@ -4442,63 +4457,79 @@ class TestDeskSurface:
     def test_desk_has_a_us_market_rail_wired_to_its_routes(self, client):
         """KP-4.4: 북극성이 US +200% 인데 데스크에 미장 축이 0 이던 갭(라우트는 있고 소비자가 없었다).
 
-        W13 C1 정정: 미장은 이제 **레일 화면이 아니라 화면 안 시장 탭**이다(같은 카드가 us 화면·
-        auto US 탭·scan US 탭에 3벌로 있었다 — 인벤토리 §2). 지켜야 할 사실은 "미장 축이 도달
-        가능하고 라우트를 소비한다"이지 "레일에 미장 칸이 있다"가 아니다: ①구 링크·해시 nav('us')
-        는 자동매매 US 탭으로 리다이렉트되고 ②미장 종합 화면 자체는 자동매매 화면의 서브 화면으로
-        남아 카드가 사라지지 않는다(C2 가 브리핑·포트폴리오로 흡수할 때까지)."""
+        W13 C2 정정(흡수 완료): 미장 **전용 화면은 폐기**됐고 카드는 시장 탭으로 흩어졌다 —
+        시장 맥락 5장 = 브리핑 US 탭 · 스캔/관심 = 시장 후보 US 탭 · 목표·장기 스크린·등급 정산 =
+        포트폴리오 US 탭 · 봇 8블록 = 자동매매 US 탭. 구 구현은 같은 카드가 us 화면·auto US 탭·
+        scan US 탭에 최대 3벌이었다(인벤토리 §2). 지켜야 할 사실은 "미장 축이 도달 가능하고
+        라우트를 소비한다"이지 "미장 전용 화면이 있다"가 아니다."""
         html = client.get("/desk").text
 
-        assert '<section class="view" id="v-us">' in html
-        assert "us:renderUs" in html
+        # 화면·렌더러 자체가 없다(도달 경로는 리다이렉트 + 시장 탭).
+        assert 'id="v-us"' not in html
+        assert "renderUs" not in html
+        assert "us:'미장 종합(이관 예정)'" not in html
         nav_list = re.search(r"var NAV = \[([^\]]+)\]", html)
         assert nav_list is not None and "'us'" not in nav_list.group(1), "미장이 다시 레일 화면이 됐다"
         assert 'data-nav="us"' not in html
-        # 리다이렉트 + 서브 화면 소속(도달 경로 0 이 되지 않는다).
+        # 구 링크·북마크(#us)는 죽지 않는다 — 자동매매 US 탭으로 간다.
         assert "var NAV_REDIRECT = {us:{view:'auto', market:'US'}};" in html
-        assert "auto:['auto','us']" in html
-        assert "us:'미장 종합(이관 예정)'" in html
+        assert "auto:['auto']" in html
         for route in ("/api/us/scan", "/api/us/shadow_perf"):
-            assert route in _js_function_body(html, "loadUs"), f"미장 화면이 {route} 를 안 부른다"
-        view = _js_function_body(html, "renderUs")
-        for fn in ("usMarketCard(s)", "usContextCard(s)", "usScanCard()", "usPerfCard()"):
-            assert fn in view, f"미장 화면에 {fn} 가 없다"
+            assert route in _js_function_body(html, "loadUs"), f"미장 축이 {route} 를 안 부른다"
+        # 흡수처 3곳이 실제로 그 카드를 그린다(카드가 어디에도 없는 상태가 되지 않는다).
+        brief = _js_function_body(html, "renderBrief")
+        for fn in ("usMarketCard(s)", "usContextCard(s)", "usVixTermCard()",
+                   "usBreadthCard()", "usSectorEtfCard()"):
+            assert fn in brief, f"브리핑 미장 탭에 {fn} 가 없다"
+        portfolio = _js_function_body(html, "renderPortfolio")
+        for fn in ("usScreenCard()", "pfUsTargetsCard(pf)", "w5bUsMeasurementCards()"):
+            assert fn in portfolio, f"포트폴리오 미장 탭에 {fn} 가 없다"
+        # 미장 스캔 표·관심종목 표의 소유자는 시장 후보 화면 하나다 — 구 usScanCard(같은 표 25행
+        # 사본)·usWatchlistCard(같은 원장 5열 사본)는 흡수와 함께 폐기했다(호출부 0 = dead code).
+        assert "usScanRowsHtml(" in _js_function_body(html, "renderScan")
+        for gone in ("function usScanCard(", "function usWatchlistCard("):
+            assert gone not in html, f"중복 미장 카드 {gone} 가 되살아났다"
+        assert "usPerfCard()" in portfolio, "미장 shadow 성과 카드가 어느 화면에도 없다"
         # 표시 전용 — 미장 주문·시나리오 생성 경로가 화면에 생기지 않는다(us_flow 별도 트랙).
-        assert "표시 전용" in view
-        for fn in ("usScanCard", "usPerfCard", "usContextCard", "usMarketCard"):
+        assert "실행 권한 NONE" in html
+        for fn in ("usPerfCard", "usContextCard", "usMarketCard"):
             assert "return '';" not in _js_own_body(html, fn), f"{fn} 이 사유 없이 카드를 지운다"
             assert "blankBlock(" in _js_function_body(html, fn), f"{fn} 에 정직 blank 경로가 없다"
         # 미국 시장 카드는 브리핑과 **같은 함수 하나**여야 한다(사본이 생기면 두 화면이 갈린다).
         assert html.count("\nfunction usMarketCard(") == 1
 
     def test_us_desk_consumes_watchlist_portfolio_and_auto_surface(self, client):
+        """W13 C2: 미장 소비 경로가 시장 탭으로 옮겨진 뒤에도 각 축의 소비자가 살아 있는가."""
         html = client.get("/desk").text
-        us_view = _js_function_body(html, "renderUs")
-        assert "usWatchlistCard(s)" in us_view
-        assert "pfUsTargetsCard(_PF||{})" in us_view
-        assert "loadPortfolio()" in us_view
 
+        # 관심종목: 시장 칩 폐기 → 화면 시장 탭 하나가 시장을 소유한다(선택기 2개 금지).
         watch = _js_function_body(html, "renderWatch")
-        assert "wlScopeChips(all)" in watch
+        assert "marketTabs('scan'" in watch, "관심종목이 화면 시장 탭을 쓰지 않는다"
+        assert "wlOriginChips(" in watch
         assert "watchOriginHtml(r)" in watch
-        scopes = _js_function_body(html, "wlScopeChips")
-        for label in ("국장", "미장", "자동 선별", "직접 등록"):
-            assert label in scopes
+        assert "wlScopeChips" not in html, "구 시장 칩이 남아 시장 선택기가 둘이 됐다"
+        origins = _js_function_body(html, "wlOriginChips")
+        for label in ("자동 선별", "직접 등록"):
+            assert label in origins
+        for label in ("국장", "미장"):
+            assert label not in origins, "출처 칩이 다시 시장을 판정한다"
 
+        # 자동매매: KR/US 가 **같은 8블록**을 서버 계약 순서로 그린다.
         auto = _js_function_body(html, "renderAuto")
-        assert "autoTabsHtml()" in auto and "viewMarket('auto')==='US'" in auto
-        assert "marketTabs('auto'" in _js_function_body(html, "autoTabsHtml")
-        us_auto = _js_function_body(html, "usAutoBody")
-        for component in ("usScanCard()", "usWatchlistCard(s)", "usPerfCard()",
-                          "pfUsTargetsCard(_PF||{})"):
-            assert component in us_auto
-        assert "autoToggleHtml" not in us_auto, "US research surface must not gain KR bot controls"
-        assert "실행 권한" in us_auto and "NONE" in us_auto
+        assert "marketTabs('auto'" in auto
+        assert "autoBlocksHtml(d, m)" in auto
+        blocks = _js_function_body(html, "autoBlocksHtml")
+        assert "d.block_order" in blocks, "화면이 블록 순서를 서버 대신 적어 두었다"
+        # US 탭은 러너 기동·주문 버튼을 얻지 않는다(권한 NONE 을 화면이 말한다).
+        status_block = _js_function_body(html, "autoStatusBody")
+        assert "market==='KR'" in status_block and "autoToggleHtml()" in status_block
+        assert "toggle_unsupported_reason" in status_block
+        assert "실행 권한 NONE" in auto
 
     def test_us_axis_uses_the_western_color_convention(self, client):
         """미장 = 서양식(상승 초록·하락 빨강). 국장용 pct()/clsOf() 를 쓰면 색이 정반대 뜻이 된다."""
         html = client.get("/desk").text
-        for fn in ("usMarketCard", "usContextCard", "usScanCard", "usPerfCard"):
+        for fn in ("usMarketCard", "usContextCard", "usPerfCard"):
             body = _js_function_body(html, fn)
             assert "pct(" not in body.replace("usPct(", ""), f"{fn} 이 국장 색 함수 pct() 를 쓴다"
             assert "clsOf(" not in body, f"{fn} 이 국장 색 함수 clsOf() 를 쓴다"
