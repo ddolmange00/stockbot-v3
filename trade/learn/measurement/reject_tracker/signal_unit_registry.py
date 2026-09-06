@@ -13,6 +13,10 @@ RG-M1 market_regime lives on file-level ``provenance``, also not an engine_vote.
 that reaches ``CandidateTagRecord.tags`` is per-stock. This registry makes that EXPLICIT (the curated
 measurement family — no blind "measure every string from the data") and is drift-guarded by a test.
 
+DAY_LEVEL 구획(2026-09-06 추가): 어휘를 아예 등록 안 하면 다음 사람이 그것을 PER_STOCK 에 넣는다.
+그래서 이벤트 창 태그(:data:`DAY_LEVEL_TAGS`)는 여기에 **등록하되 PER_STOCK_TAGS 밖**에 둔다 —
+아래 ``_FAMILY_GROUPS`` 바로 위 절 참조.
+
 DETECTOR FAMILY (specialists/adapters ``*_DETECTED`` signal-present tags — added 2026-06-14): the 16
 geometric chart patterns + 10 breakout/volume + 1 reversion detector tags. The adapters emit these as
 INLINE f-strings (``_breakout_vote`` → ``{prefix}_DETECTED``) / list literals — there is NO importable
@@ -39,6 +43,7 @@ from __future__ import annotations
 
 from trade.levels.producers.overhead_supply import OVERHEAD_SUPPLY_TAGS
 from trade.observe.market_context.theme_cluster import THEME_TAGS
+from trade.shared.quant.event_windows import EVENT_WINDOW_TAGS
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.signals.enrich.flow import (
     TAG_CREDIT_BALANCE_DROP,
@@ -204,6 +209,19 @@ _FAMILY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # (naive 이항 over-count 금지 — theme_cluster CAUTION·A1-5). import 가능 상수로 등록(원칙 A).
     ("theme", THEME_TAGS),
 )
+
+# ── DAY_LEVEL 구획(PER_STOCK 측정 family 에서 구조적으로 제외) ─────────────────────────────
+# 이 모듈은 서두 선언대로 "각 태그의 ANALYSIS UNIT"의 SSOT 인데, 지금까지 PER_STOCK 만 열거하고
+# DAY_LEVEL 은 문장으로만 금지했다.  이벤트 창(SH-9.2 ⑥ — FOMC/CPI·KR 옵션만기·MSCI 리밸·실적시즌)
+# 태그는 그 날 시장 전체에 대해 하나라 within-day 대조가 없다(breadth·regime 과 같은 부류).  그래서
+# **어휘는 여기 등록하되 :data:`PER_STOCK_TAGS` 에는 넣지 않는다** — 등록을 안 하면 다음 사람이
+# "미등록이니 PER_STOCK 에 넣자"로 가고, 넣으면 day-stratified 2x2 가 무효인 채로 측정된다.
+# 어휘 출처 = 생산 커널 상수 import(리터럴 재작성 0 · 원칙 A).
+#
+# 소비자: ①진입 1건 단위 기록 = ``trade.infra.runtime.event_window_stamp``(같은 커널 상수를 읽는다)
+# ②측정 = **미배선**.  창 안/밖 진입의 net R 비교는 ``breadth_cohort`` 처럼 DAY(또는 진입) 단위
+# 방법이어야 하며 ``tag_edge_report`` 의 within-day 경로로는 성립하지 않는다(표본 축적 후 별 슬라이스).
+DAY_LEVEL_TAGS: tuple[str, ...] = EVENT_WINDOW_TAGS
 
 # tag -> producing family (deterministic; the first group that lists the tag wins — groups are disjoint).
 TAG_FAMILY: dict[str, str] = {

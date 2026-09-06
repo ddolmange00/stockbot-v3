@@ -125,6 +125,7 @@ from trade.infra.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,
 )
+from trade.infra.runtime.event_window_stamp import event_window_entry_stamp
 from trade.infra.runtime.external_context_stamp import (
     MARKET_KR,
     external_context_entry_stamp,
@@ -209,6 +210,7 @@ from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.market_context.market_context_builder import load_board_flow_state
 from trade.observe.providers.dart_client import DartDisclosureProvider
 from trade.observe.providers.kr_earnings_calendar import load_kr_earnings_soon
+from trade.observe.providers.krx_universe import load_kr_liquidity_floor
 from trade.risk.kill_switch import read_active, read_pause_active
 from trade.risk.risk_engine import RiskParams
 from trade.shared.contracts.candidate_schema import CandidateItem
@@ -254,6 +256,7 @@ from trade.shared.paths import (
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.market_regime import effective_manage_regime
 from trade.shared.quant.risk_sizer import (
+    average_daily_turnover_krw,
     classify_market_cap_tier,
 )
 from trade.shared.quant.sector_rs import SectorRsLookup, normalize_sector_strength
@@ -479,6 +482,10 @@ class EntryEvalRow:
     # = 하위호환(직접 생성 caller/test 무변경; sizer 미주입 ShadowBook 은 무시). OBSERVE_ONLY 텔레메트리.
     atr: float | None = None
     support_floor: float | None = None
+    # 2026-09-06 참여율 상한의 분모: 그 종목 20일 평균 거래대금(ADV). ShadowBook 이 사이저에 넘겨
+    # order_loop 과 **같은 수량 clip** 을 받는다(여기만 비면 저유동 종목의 shadow 수량이 실거래보다
+    # 커져 cohort R 이 낙관 편향). None/NaN = 생산자 부재·바 부족(clip 미적용·구 동작). OBSERVE 스탬프.
+    avg_daily_turnover_krw: float | None = None
     # S0D-D0(flow/13, 2026-07-03): 전략 stop_source 로 해석한 구조 스톱 기준 레벨(예 orb_low). ShadowBook
     # 이 이걸로 구조 스톱을 도출(order_loop 과 parity — 같은 순수 함수·같은 candidate). None=미적용
     # (기존 tier ATR / support_floor 경로). Optional·하위호환.
@@ -769,13 +776,22 @@ def load_watcher_params(settings: Settings) -> WatcherParams:
 
 def load_entry_confirm_params(settings: Settings) -> EntryConfirmParams:
     """env(``ENTRY_CONFIRM_*``)에서 발화 틱 확인 게이트 임계를 로드한다(S0D X-A, prior-first). env
-    미설정 = 이론 prior 기본값(rvol_min 2.0·turnover_min 50억·vi_resume_hold 60s). __post_init__ 가
-    finite>0 검증 → boot fail-loud. observe(shadow dry-run)와 order_loop(라이브 진입) 양쪽이 호출해
-    같은 임계를 공유(P0 동형)."""
+    미설정 = 이론 prior 기본값(rvol_min 2.0·vi_resume_hold 60s). __post_init__ 가 finite>0 검증 →
+    boot fail-loud. observe(shadow dry-run)와 order_loop(라이브 진입) 양쪽이 호출해 같은 임계를
+    공유(P0 동형).
+
+    ``turnover_min``(X-1 장중 거래대금 하한)의 기본값은 **유니버스 유동성 하한과 같은 값**이다 —
+    prior 자체가 "KR universe 일거래대금 하한 재사용"이므로(entry_confirm 모듈 X-1 절), 그 하한이
+    월별로 재교정되는데 여기만 50억으로 굳으면 두 게이트가 서로 다른 유동성 잣대를 갖는다(이원화).
+    판독은 유니버스 로더와 **같은 원장**(``load_kr_liquidity_floor``)이고, env
+    ``ENTRY_CONFIRM_TURNOVER_MIN`` 을 주면 그 값이 이긴다."""
     d = EntryConfirmParams()
+    _liquidity_floor = load_kr_liquidity_floor(settings)
     return EntryConfirmParams(
         rvol_min=settings.get_float("ENTRY_CONFIRM_RVOL_MIN", d.rvol_min),
-        turnover_min=settings.get_float("ENTRY_CONFIRM_TURNOVER_MIN", d.turnover_min),
+        turnover_min=settings.get_float(
+            "ENTRY_CONFIRM_TURNOVER_MIN", _liquidity_floor.value_krw
+        ),
         vi_resume_hold_sec=settings.get_float(
             "ENTRY_CONFIRM_VI_RESUME_HOLD_SEC", d.vi_resume_hold_sec
         ),
@@ -2300,6 +2316,7 @@ def _shadow_enter_or_plan(
                         now=now,
                         tranche_fraction=float(_loose_meta.get("tranche_fraction", 1.0)),
                         atr=ev.atr,
+                        avg_daily_turnover_krw=ev.avg_daily_turnover_krw,
                         risk_multiplier=(
                             ev.conviction_mult if ev.conviction_mult is not None else 1.0
                         ),
@@ -2328,6 +2345,7 @@ def _shadow_enter_or_plan(
                                 intent=TriggerIntent.PULLBACK_LIMIT,
                                 limit_price=float(_original_limit),
                                 atr=ev.atr,
+                                avg_daily_turnover_krw=ev.avg_daily_turnover_krw,
                                 support_floor=ev.support_floor,
                                 structure_stop=ev.structure_stop,
                                 risk_multiplier=(
@@ -2348,6 +2366,7 @@ def _shadow_enter_or_plan(
                         intent=TriggerIntent(ev.trigger_intent),
                         limit_price=ev.limit_price,
                         atr=ev.atr,
+                        avg_daily_turnover_krw=ev.avg_daily_turnover_krw,
                         support_floor=ev.support_floor,
                         structure_stop=ev.structure_stop,
                         risk_multiplier=(
@@ -2722,12 +2741,27 @@ def _dry_run_entry(
         # 2.6-④: ATR(order_loop sizer 와 동일 producer obs.indicators) + 지지 zone 하단(watcher). ShadowBook
         # (sizer 주입 시)이 scenario_stop 대신 order_loop 과 동일한 ATR sizer stop 도출 → cohort R 분모 일치.
         atr=obs.indicators.get_atr(candidate.symbol),
+        # 참여율 상한 분모 — ATR 과 **같은 완료봉 baseline**(추가 조회 0). seam 없는 feed·바 부족은 NaN.
+        avg_daily_turnover_krw=_shadow_avg_turnover(obs.indicators, candidate.symbol),
         support_floor=watch.support_floor,
         structure_stop=_structure_stop,  # S0D-D0: ShadowBook 이 구조 스톱 도출(order_loop parity)
         regime_state_used=_regime_used,  # 안 B: board-routed 레짐 측정축(단일 kospi 와 병기)
         intent_demoted_by=_intent_demoted_by,  # C1b: conviction 강등 provenance(측정 무결)
         entry_meta=_entry_meta,
     )
+
+
+def _shadow_avg_turnover(indicators: object, symbol: str) -> float:
+    """참여율 상한 분모(N일 평균 거래대금) — 완료봉 seam 이 있는 feed 에서만. 없으면 NaN(정직).
+
+    order_loop 의 같은 산출(``average_daily_turnover_krw(get_completed_bars(...))``)과 **한 함수**를
+    공유해 shadow/live 수량 clip 이 같은 값을 쓴다. NullIndicatorFeed 처럼 seam 이 없으면 NaN 이고
+    사이저는 clip 을 적용하지 않는다(값을 지어내지 않는다).
+    """
+    getter = getattr(indicators, "get_completed_bars", None)
+    if not callable(getter):
+        return math.nan
+    return average_daily_turnover_krw(getter(symbol) or ())
 
 
 def _observe_spread_pct(snap: PriceSnapshot | None) -> float | None:
@@ -4626,6 +4660,13 @@ def main(argv: list[str] | None = None) -> None:
             state_root, mode=runtime.mode.value, symbol=symbol, market=MARKET_KR,
         )
 
+    # SH-9.2⑥: 이벤트 창 would-block 기록(관측 전용·order 진입 경로와 **같은 헬퍼**). 심볼 인자가
+    # 없는 이유 = DAY_LEVEL 축이라 그 시각 시장 전체에 하나다. 시각은 스탬프 생산자가 호출 시점
+    # 벽시계를 읽는다(book 의 provenance 조립에는 tick now 가 안 내려온다) — 창은 시간 단위라
+    # 틱 내 밀리초 오차는 판정을 바꾸지 않는다. 원장 부재/판독 실패도 사유를 실은 스탬프로 남는다.
+    def _shadow_event_window_stamp() -> dict[str, object] | None:
+        return event_window_entry_stamp(state_root, market=MARKET_KR)
+
     def _new_shadow_book(log_dir: Path, run_id: str) -> ShadowBook:
         """Build every experimental book from the same risk/manage/fill policy contract."""
         return ShadowBook(
@@ -4741,6 +4782,7 @@ def main(argv: list[str] | None = None) -> None:
             policy_lineage=policy_lineage,
             # DK-8: 관측 전용 스탬프 생산자(위 closure). book 은 이 값을 판정에 쓰지 않는다.
             external_context_stamp=_shadow_external_context_stamp,
+            event_window_stamp=_shadow_event_window_stamp,
         )
 
     shadow_book = _new_shadow_book(runtime.partition.log_dir, runtime.run_id)

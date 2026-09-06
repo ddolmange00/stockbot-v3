@@ -139,6 +139,7 @@ from trade.execute.position_ownership import OwnershipReport, classify_holdings
 from trade.execute.shadow_broker import OrderType, PaperFill, Side
 from trade.infra.notify import make_alert_sink
 from trade.infra.runtime import external_context_stamp as ectx
+from trade.infra.runtime.event_window_stamp import event_window_entry_stamp
 from trade.infra.runtime.heartbeat import make_heartbeat_writer, make_progress_pulse, safe_fire
 from trade.infra.runtime.live_boot import (
     LiveRuntime,
@@ -303,6 +304,7 @@ from trade.shared.quant.risk_sizer import (
     RiskSizer,
     SizingParams,
     SizingResult,
+    average_daily_turnover_krw,
     classify_market_cap_tier,
     load_sizing_params,
 )
@@ -3715,6 +3717,19 @@ def _external_context_entry_stamp(
     )
 
 
+def _event_window_entry_stamp(runtime: LiveRuntime, *, now: datetime) -> dict[str, object] | None:
+    """SH-9.2⑥ 이벤트 창 would-block 기록(관측 전용). 계약·판독 SSOT =
+    :mod:`trade.infra.runtime.event_window_stamp`(shadow 진입 경로와 공유).
+
+    심볼 인자가 없는 이유 = 이 축은 **DAY_LEVEL** 이다(그 시각 시장 전체에 하나). ``now`` 는 이 틱의
+    논리 시각(``_confirm_now`` — 주입 now 우선)을 그대로 넘긴다: 창은 시각 함수라 여기서 벽시계를
+    다시 읽으면 같은 틱의 다른 판정들과 딴 시계를 보게 된다.
+    """
+    return event_window_entry_stamp(
+        runtime.partition.state_dir.parent, market=ectx.MARKET_KR, now=now,
+    )
+
+
 # --------------------------- S5: entry submission ---------------------------
 
 
@@ -4207,6 +4222,13 @@ def _evaluate_and_submit_entry(
     # M-2/T-2 (alpha C2 · shadow-live 파리티): 진입 시점 일봉 ATR — 사이저 stop 도출과 EntryDecision 스탬프의
     # 단일 소스(shadow ev.atr = obs.indicators.get_atr 와 SAME producer). 한 번 조회해 둘 다에 재사용(발산 0).
     _daily_atr = rt.indicators.get_atr(symbol)
+    # 유동성 참여율 상한의 분모 = 그 종목 20일 평균 거래대금. **같은 baseline 캐시**(ATR 과 한 fetch)
+    # 라 추가 KIS 콜 0 이고, feed 가 완료봉 seam 을 안 갖거나 바가 부족하면 NaN → 사이저가 clip 을
+    # 적용하지 못했다는 사실을 participation_pct=NaN 으로 남긴다(조용한 강등 금지).
+    _get_bars = getattr(rt.indicators, "get_completed_bars", None)
+    _adv_krw = (
+        average_daily_turnover_krw(_get_bars(symbol) or ()) if callable(_get_bars) else math.nan
+    )
     sizing = rt.sizer.size_long(
         entry_price=entry_px,
         atr=_finite_or_zero(_daily_atr),
@@ -4221,6 +4243,8 @@ def _evaluate_and_submit_entry(
         # (DAY)로, 스윙은 1.0ATR 로 적용 — 스캐너 표시(trade_plan._finish_plan) 와 실행(사이저) 파리티.
         # spec 부재(미등록 playbook)=False=SWING 하한(byte-identical). structure 경로에만 영향.
         eod_flatten=bool(_entry_spec is not None and _entry_spec.eod_flatten),
+        # 참여율 clip(수량 축소 · 차단 아님). NaN = ADV 미가용 → 구 동작 그대로.
+        avg_daily_turnover_krw=_adv_krw,
     )
     # EB-5/6: 시나리오 band_worst(scenario_entry) 대비 유리 체결 1R 리스케일 파리티(shadow 동일 함수).
     # 상향=유리 fill only · 1R/notional 캡 · heat/naked 경로 무변경(사이징 후 risk_engine 동일).
@@ -4236,6 +4260,10 @@ def _evaluate_and_submit_entry(
             risk_per_trade_pct=rt.sizer.params.risk_per_trade_pct,
             risk_multiplier=ctx_mults.final_multiplier,
             max_position_pct=rt.sizer.params.max_position_pct,
+            # 사이저와 **같은 참여율 상한**을 리스케일 상한에도 건다(유리 체결 상향이 상한을
+            # 넘어서지 못하게 — 두 경로가 한 숫자를 공유).
+            avg_daily_turnover_krw=_adv_krw,
+            max_participation_pct=rt.sizer.params.max_participation_pct,
         )
         if _new_q != sizing.qty and _new_q >= 1:
             sizing = replace(
@@ -4450,15 +4478,29 @@ def _evaluate_and_submit_entry(
     # sink(저널 entry_meta·아래 deny 원장 features)로만 흐른다 — 액션·수량·가격·리스크 무영향.
     # 영속 대상 결정만 스탬프한다: ENTER 계열(저널 ENTRY_SNAPSHOT) + BLOCK/REJECT(deny 원장).
     # WATCH_TRIGGER/QUEUE_PULLBACK 은 대기 상태(영속 대상 아님) → 스탬프 생략.
-    _ectx_stamp = (
-        _external_context_entry_stamp(runtime, symbol=symbol)
-        if decision.is_entering or decision.action in (EntryAction.BLOCK, EntryAction.REJECT)
-        else None
+    _persisted = decision.is_entering or decision.action in (
+        EntryAction.BLOCK, EntryAction.REJECT,
     )
-    if _ectx_stamp is not None and decision.is_entering:
+    _ectx_stamp = (
+        _external_context_entry_stamp(runtime, symbol=symbol) if _persisted else None
+    )
+    # SH-9.2⑥ 이벤트 창 would-block(관측 전용·행동 변화 0). 외부 컨텍스트 스탬프와 **별 키**다:
+    # 번들이 없어도(=external_context 스탬프 None) 창 사실은 남아야 측정의 대조군이 성립한다.
+    _event_window_stamp = (
+        _event_window_entry_stamp(runtime, now=_confirm_now) if _persisted else None
+    )
+    _observation_meta = {
+        key: value
+        for key, value in (
+            ("external_context", _ectx_stamp),
+            ("event_window", _event_window_stamp),
+        )
+        if value is not None
+    }
+    if _observation_meta and decision.is_entering:
         decision = replace(
             decision,
-            entry_meta={**(decision.entry_meta or {}), "external_context": _ectx_stamp},
+            entry_meta={**(decision.entry_meta or {}), **_observation_meta},
         )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
@@ -4483,6 +4525,8 @@ def _evaluate_and_submit_entry(
                     # DK-8: 거절 결정에도 같은 counterfactual 스탬프(None 이면 build_deny_record 가 드롭
                     # — 없는 사실을 빈 dict 로 채우지 않는다).
                     "external_context": _ectx_stamp,
+                    # SH-9.2⑥ 이벤트 창 would-block — 같은 드롭 규약(관측 전용).
+                    "event_window": _event_window_stamp,
                 },
             )
         )

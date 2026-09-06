@@ -32,6 +32,11 @@ from trade.observe.providers.dart_client import (
     fetch_corp_code_map,
     fetch_disclosure_list,
 )
+from trade.shared.quant.event_windows import (
+    STATUTORY_ANNUAL_DAYS,
+    quarter_end_on_or_before,
+    statutory_filing_days,
+)
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.time_utils import market_trading_date
 
@@ -45,25 +50,13 @@ _EARNINGS_TITLE_RX = re.compile(r"영업\s*\(?잠정\)?\s*실적|분기보고서
 _LOOKBACK_DAYS = 730          # 패턴 표본 = 직전 2년(≈8분기)
 _MIN_PATTERN_SAMPLES = 2      # 표본 < 2 = 패턴 부정직 → L4 statutory 폴백
 _MAX_SYMBOLS = 60             # 일 배치 상한(DART 일 한도 대비 미미·후보+보유 커버)
-_STATUTORY_QUARTER_DAYS = 45  # 분기·반기보고서 법정 제출기한
-_STATUTORY_ANNUAL_DAYS = 90   # 사업보고서(4Q) 법정 제출기한
-
-
-def _quarter_end_on_or_before(d: date) -> date:
-    """d 이전(포함) 가장 최근 분기말."""
-    for m, day in ((12, 31), (9, 30), (6, 30), (3, 31)):
-        q = date(d.year, m, day)
-        if q <= d:
-            return q
-    return date(d.year - 1, 12, 31)
+# 법정 제출기한(분기·반기 45일 / 사업보고서 90일)의 소유는 실적시즌 창 커널
+# (:mod:`trade.shared.quant.event_windows`) 한 곳이다 — 같은 법정 수치를 두 벌 들고 있으면
+# 한쪽만 고쳐질 때 종목별 마감일과 시장 국면 창이 갈린다(원칙 3).
 
 
 def _next_quarter_end(q: date) -> date:
-    return _quarter_end_on_or_before(q + timedelta(days=93))
-
-
-def _statutory_days(qend: date) -> int:
-    return _STATUTORY_ANNUAL_DAYS if qend.month == 12 else _STATUTORY_QUARTER_DAYS
+    return quarter_end_on_or_before(q + timedelta(days=93))
 
 
 def estimate_next_earnings(past_filings: list[date], today: date) -> dict[str, Any]:
@@ -74,20 +67,20 @@ def estimate_next_earnings(past_filings: list[date], today: date) -> dict[str, A
     법정기한을 넘지 않게 클램프(기한 후 발표 = 규정 위반이라 prior 로 부정직). 대상 분기 =
     직전 분기말(이미 그 분기 공시가 관측됐으면 다음 분기말).
     """
-    latest_q = _quarter_end_on_or_before(today)
+    latest_q = quarter_end_on_or_before(today)
     target_q = latest_q
     if any(f > latest_q for f in past_filings):
         target_q = _next_quarter_end(latest_q)
-    deadline = target_q + timedelta(days=_statutory_days(target_q))
+    deadline = target_q + timedelta(days=statutory_filing_days(target_q))
 
     offsets: list[int] = []
     for f in past_filings:
-        anchor = _quarter_end_on_or_before(f - timedelta(days=1))
+        anchor = quarter_end_on_or_before(f - timedelta(days=1))
         is_annual_anchor = anchor.month == 12
         if is_annual_anchor != (target_q.month == 12):
             continue  # 버킷 불일치(연차↔분기) 표본 제외
         off = (f - anchor).days
-        if 1 <= off <= _STATUTORY_ANNUAL_DAYS + 30:  # 비정상(지연 공시 등) 아웃라이어 컷
+        if 1 <= off <= STATUTORY_ANNUAL_DAYS + 30:  # 비정상(지연 공시 등) 아웃라이어 컷
             offsets.append(off)
 
     if len(offsets) >= _MIN_PATTERN_SAMPLES:

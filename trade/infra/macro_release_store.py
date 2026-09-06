@@ -8,6 +8,9 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+#: 이 원장의 파일명(state 계층).  구 호출부들이 리터럴을 각자 들고 있었다 — 소유는 store 자신이다.
+MACRO_RELEASE_STORE_FILENAME = "macro_releases.sqlite3"
+
 
 class MacroReleaseStore:
     """Persist immutable source snapshots and project one accumulated row per event.
@@ -170,4 +173,4 @@ class MacroReleaseStore:
         )
 
 
-__all__ = ["MacroReleaseStore"]
+__all__ = ["MACRO_RELEASE_STORE_FILENAME", "MacroReleaseStore"]

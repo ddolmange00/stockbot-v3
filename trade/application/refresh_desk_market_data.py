@@ -31,7 +31,10 @@ from trade.application.public_figure_digest import (
     watch_axis_plan,
 )
 from trade.infra.desk_source_health_store import DeskSourceHealthStore
-from trade.infra.macro_release_store import MacroReleaseStore
+from trade.infra.macro_release_store import (
+    MACRO_RELEASE_STORE_FILENAME,
+    MacroReleaseStore,
+)
 from trade.infra.public_figure_store import (
     PUBLIC_FIGURE_STORE_FILENAME,
     PublicFigureStore,
@@ -105,7 +108,7 @@ _context_dates: dict[str, str] = {}
 _context_clients: dict[str, object | None] = {}
 _SOURCE_HEALTH_FILENAME = "desk_source_health.json"
 _SOURCE_HEALTH_STORE_FILENAME = "desk_source_health.sqlite3"
-_MACRO_STORE_FILENAME = "macro_releases.sqlite3"
+_MACRO_STORE_FILENAME = MACRO_RELEASE_STORE_FILENAME
 _MACRO_REACTION_ATTEMPTS_FILENAME = "macro_reaction_attempts.json"
 _POLYMARKET_MACRO_REGISTRY_FILENAME = "polymarket_macro_markets.json"
 _POLYMARKET_ONCHAIN_CURSOR_FILENAME = "polymarket_onchain_cursor.json"

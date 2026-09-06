@@ -690,6 +690,7 @@ class ShadowBook:
         policy_lineage: PolicyLineage | None = None,
         trading_calendar: TradingDayCalendar | None = None,
         external_context_stamp: Callable[[str], dict[str, object] | None] | None = None,
+        event_window_stamp: Callable[[], dict[str, object] | None] | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -709,6 +710,11 @@ class ShadowBook:
         # 게이트 판정 어디에도 개입하지 않는다(order_loop 스탬프와 같은 14키 SSOT =
         # trade.infra.runtime.external_context_stamp). None(기본) = 완전 inert.
         self._external_context_stamp = external_context_stamp
+        # SH-9.2⑥: 이벤트 창 would-block 기록(관측 전용·observe main 이 주입). 심볼 인자가 없는
+        # 이유 = DAY_LEVEL 축이라 그 시각 시장 전체에 하나다. 위 스탬프와 **독립 키**로 실려
+        # (provenance entry_meta["event_window"]) 번들이 없는 날에도 창 사실이 남는다. 이 book 은
+        # 값을 읽지 않는다 — 진입 여부·수량·가격·게이트 어디에도 개입하지 않는다. None = 완전 inert.
+        self._event_window_stamp = event_window_stamp
         # SH-10: 관리·청산 세션 게이트용 휴장 달력(observe main 이 KrTradingCalendar 주입·None=요일-only).
         self._trading_calendar = trading_calendar
         self._risk_budget_krw = float(risk_budget_krw)
@@ -1433,6 +1439,17 @@ class ShadowBook:
             )
             return None
 
+    def _event_window_stamp_or_none(self) -> dict[str, object] | None:
+        """주입된 이벤트 창 스탬프 생산자 호출(미주입 = ``None``). fail-soft 계약은 위와 동일 —
+        관측물 산출 실패가 반사실 진입을 취소하면 그 자체가 거동 변경이다."""
+        if self._event_window_stamp is None:
+            return None
+        try:
+            return self._event_window_stamp()
+        except Exception as exc:  # 관측물 1건이 반사실 진입을 죽이지 않는다
+            log.warning("shadow_event_window_stamp_failed", extra={"error": repr(exc)[:200]})
+            return None
+
     def _provenance(
         self,
         candidate: CandidateItem,
@@ -1505,9 +1522,17 @@ class ShadowBook:
         }
         # DK-8: 스탬프 부재(생산자 미주입·번들 없음·판독 실패) = 키 자체를 만들지 않는다 — 빈 dict·
         # 중립값을 날조하면 "외부 컨텍스트를 봤는데 무의미했다"와 "볼 문서가 없었다"가 구분 불가해진다.
-        stamp = self._external_context_stamp_or_none(candidate.symbol)
-        if stamp is not None:
-            prov["entry_meta"] = {"external_context": stamp}
+        # SH-9.2⑥ 이벤트 창 would-block 도 같은 규약(부재 = 키 없음)으로 **나란히** 싣는다.
+        entry_meta = {
+            key: value
+            for key, value in (
+                ("external_context", self._external_context_stamp_or_none(candidate.symbol)),
+                ("event_window", self._event_window_stamp_or_none()),
+            )
+            if value is not None
+        }
+        if entry_meta:
+            prov["entry_meta"] = entry_meta
         return prov
 
     def _setup_strategy_id(
@@ -1572,6 +1597,7 @@ class ShadowBook:
         eod_flatten: bool = False,
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
+        avg_daily_turnover_krw: float | None = None,
     ) -> bool:
         """would_trigger 한 후보를 반사실 진입. 진입(또는 resting-limit ARM) 성공 시 True.
 
@@ -1598,6 +1624,7 @@ class ShadowBook:
         if would_trigger and intent is TriggerIntent.PULLBACK_LIMIT:
             return self.consider_arm_limit(
                 candidate, snapshot, limit_price=limit_price, now=now, atr=atr, support_floor=support_floor,
+                avg_daily_turnover_krw=avg_daily_turnover_krw,
                 risk_multiplier=risk_multiplier, conviction=conviction, structure_stop=structure_stop,
                 setup_playbook=setup_playbook, eod_flatten=eod_flatten, regime_state=regime_state,
             )
@@ -1653,6 +1680,7 @@ class ShadowBook:
                 eod_flatten=eod_flatten,
                 regime_state=regime_state,
                 approval_lineage=approval_lineage,
+                avg_daily_turnover_krw=avg_daily_turnover_krw,
             )
         # IMMEDIATE: support_floor=None(순수 ATR stop·order_loop.py:2024). 사이징/stop 은 ARRIVAL(결정가) 기준
         # (order_loop: 결정가에 사이징, 체결은 deferred). MARKET 매수라 관측가↑ 체결 → Position 은 slipped fill 로
@@ -1664,6 +1692,7 @@ class ShadowBook:
             risk_multiplier=risk_multiplier,  # P2: graded conviction 배수(order_loop parity)
             structure_stop=structure_stop,    # S0D-D0: 전략 구조 스톱(order_loop parity)
             eod_flatten=eod_flatten,          # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
+            avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
             # W5-L2: 사이징 실패(qty<1·stop 산출 불가·allocator 예산 소진) = 진입 거부(order path not_sizable 동형).
@@ -1754,6 +1783,7 @@ class ShadowBook:
         regime_state: str | None = None,
         entry_meta: dict[str, object] | None = None,
         approval_lineage: Mapping[str, object] | None = None,
+        avg_daily_turnover_krw: float | None = None,
     ) -> bool:
         """Loose IMMEDIATE 1차와 남은 수량을 기존 ShadowPlan에 함께 등록한다."""
         self._rotate_partition(now)
@@ -1786,6 +1816,7 @@ class ShadowBook:
             risk_multiplier=risk_multiplier,
             structure_stop=structure_stop,
             eod_flatten=eod_flatten,
+            avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
             self._emit_deny(candidate, setup_playbook, action="REJECT", reason="not_sizable")
@@ -1835,6 +1866,7 @@ class ShadowBook:
         risk_multiplier: float = 1.0,
         structure_stop: float | None = None,
         eod_flatten: bool = False,
+        avg_daily_turnover_krw: float | None = None,
     ) -> tuple[float, int, str] | None:
         """진입 (stop, qty, stop_basis) 산출. sizer 주입 시 order_loop 과 동일 ATR sizer(``size_long``:
         atr_mult x ATR·구조/support_floor·notional cap) → cohort R 분모(per_share_risk=decision-stop)가
@@ -1843,7 +1875,11 @@ class ShadowBook:
         상호배타이므로 structure 있으면 support_floor 미전달·order_loop 동형). sizer 미주입(기본):
         scenario_stop(fallback) + nominal R 사이징(byte-identical·basis="scenario_stop"). None=진입 불가.
         C3(2026-07-12): 산출 qty 에 allocator 예산 cap 적용(order_loop 동형 미러 — 같은 어댑터·같은
-        6% heat SSOT·drawdown throttle). 예산 소진 = None(무진입)."""
+        6% heat SSOT·drawdown throttle). 예산 소진 = None(무진입).
+
+        ``avg_daily_turnover_krw`` (2026-09-06): 참여율 상한의 분모(N일 평균 거래대금). order_loop 과
+        **같은 사이저 인자**라 shadow 수량도 같은 clip 을 받는다 — 여기만 빠지면 저유동 종목의 shadow
+        R 분모가 실거래보다 커져 cohort 성과가 낙관 편향된다. None = ADV 미가용(clip 미적용·구 동작)."""
         if self._sizer is not None:
             atr_val = atr if (atr is not None and math.isfinite(atr)) else 0.0
             sizing = self._sizer.size_long(
@@ -1853,6 +1889,8 @@ class ShadowBook:
                 risk_multiplier=risk_multiplier,
                 structure_stop=structure_stop,
                 eod_flatten=eod_flatten,  # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
+                # 참여율 상한(order_loop parity): ADV 미가용(None/NaN)이면 clip 미적용 = 구 동작.
+                avg_daily_turnover_krw=avg_daily_turnover_krw,
             )
             if not sizing.sizable:
                 return None
@@ -1930,6 +1968,7 @@ class ShadowBook:
         eod_flatten: bool = False,
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
+        avg_daily_turnover_krw: float | None = None,
     ) -> bool:
         """PULLBACK_LIMIT would_trigger → 앵커(``limit_price``)에 반사실 resting limit ARM(즉시 진입 아님). True=무장.
 
@@ -1994,6 +2033,7 @@ class ShadowBook:
             risk_multiplier=risk_multiplier,  # P2: ARM 시점 등급 배수(체결 시 그대로 사용)
             structure_stop=structure_stop,    # S0D-D0: 전략 구조 스톱(order_loop parity)
             eod_flatten=eod_flatten,          # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
+            avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
             # W5-L2b: 사이징 실패(qty<1·stop 산출 불가·예산 소진) = 무장 거부(consider_entry not_sizable 동형).
