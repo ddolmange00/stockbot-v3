@@ -221,6 +221,12 @@ def write_json(path: str | Path, data: dict[str, Any], *, indent: int = 2) -> No
                 json.dump(_drop_non_finite(data), fh, ensure_ascii=False, indent=indent,
                           allow_nan=False)
                 fh.write("\n")
+                # Durability (2026-09-06 실사고): rename 은 원자적이지만 데이터 블록이 디스크에 닿기
+                # 전에 전원이 끊기면 NTFS 는 크기·이름만 남기고 내용을 0x00 으로 채운다 — 22MB 스냅샷
+                # 2개·US shadow book 3개·heartbeat 가 그렇게 전량 NUL 이 됐다. temp 파일을 fsync 한
+                # 뒤에 replace 해야 "옛 파일 또는 완전한 새 파일" 계약이 정전에도 성립한다.
+                fh.flush()
+                os.fsync(fh.fileno())
         except Exception:
             os.unlink(tmp_path)
             raise

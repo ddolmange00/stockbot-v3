@@ -521,3 +521,27 @@ class TestReadJsonState:
         # gates), never crashing the order-loop tick (Codex /codex-safety 2026-06-13).
         assert read_json_state(None) is JsonStateRead.UNREADABLE
         assert read_json_state(123) is JsonStateRead.UNREADABLE
+
+
+def test_write_json_fsyncs_the_temp_file_before_replacing(tmp_path, monkeypatch):
+    """2026-09-06 정전 실사고: fsync 없이 rename 만 하면 NTFS 가 내용을 0x00 으로 남긴다.
+    temp 파일 fd 에 대한 os.fsync 가 os.replace **이전**에 호출되어야 한다."""
+    import os as _os
+
+    from trade.shared.utils import atomic_json as aj
+
+    calls: list[str] = []
+    real_fsync, real_replace = _os.fsync, _os.replace
+
+    def _fsync(fd):
+        calls.append("fsync")
+        return real_fsync(fd)
+
+    def _replace(src, dst):
+        calls.append("replace")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(aj.os, "fsync", _fsync)
+    monkeypatch.setattr(aj.os, "replace", _replace)
+    aj.write_json(tmp_path / "x.json", {"a": 1})
+    assert calls == ["fsync", "replace"], calls
