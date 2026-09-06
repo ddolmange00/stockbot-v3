@@ -201,6 +201,26 @@ def test_retest_plan_created_for_breakout_queue(tmp_path):
     assert sp.provenance["structure_lo"] == _ZONE_LO
 
 
+def test_retest_plan_provenance_carries_the_liquidity_stamp(tmp_path):
+    """L1-3: 계획 레코드에만 있던 상한 스탬프가 진입 provenance(→ 저널)까지 흐른다.
+
+    사다리는 참여율 상한이 실제로 무는 대표 경로(여러 leg 합)라, 여기서 끊기면 세션 감사가
+    "상한이 몇 번 물었나"를 사다리 진입에 대해 영영 셀 수 없다.
+    """
+    book = _book(tmp_path)
+    assert book.consider_breakout_retest_plan(
+        _cand(), _snap(), now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR,
+        avg_daily_turnover_krw=1.0e8,   # x1% = 100만 → 계획 총액 clip
+        liquidity_meta={"avg_daily_turnover_krw": 1.0e8, "adv_basis": "official",
+                        "adv_official_days": 20, "adv_proxy_days": 0},
+    ) is True
+    plan = _plan(book, "005930")
+    liquidity = plan.provenance["entry_meta"]["liquidity"]
+    assert liquidity["adv_basis"] == "official"
+    assert liquidity["capped_by"] == plan.plan.capped_by == "participation"
+    assert liquidity["participation_pct"] == plan.plan.participation_pct
+
+
 def test_retest_plan_deactivates_single_paths(tmp_path):
     book = _book(tmp_path)
     assert book.consider_breakout_retest_plan(

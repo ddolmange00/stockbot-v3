@@ -338,6 +338,61 @@ def test_shadow_not_sizable_deny_carries_the_sizer_reason(tmp_path) -> None:
     assert rows[0]["reason"] == "not_sizable: participation_cap_below_one_share"
 
 
+def test_shadow_not_sizable_deny_carries_the_liquidity_denominator(tmp_path) -> None:
+    """L1-3: "참여율 때문에 못 샀다"의 **분모와 그 출처**가 거부 행에 남는다.
+
+    사유 문자열만 있으면 그 판정이 어떤 하루 거래대금(그리고 공식값인지 근사인지)을 분모로
+    했는지 사후에 알 수 없다 — 같은 사유가 분모 오류 때문일 수도 있기 때문이다.
+    """
+    book = _book(tmp_path)
+    assert book.consider_entry(
+        _cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0,
+        avg_daily_turnover_krw=1_000_000.0,
+        liquidity_meta={
+            "avg_daily_turnover_krw": 1_000_000.0,
+            "adv_basis": "official",
+            "adv_official_days": 20,
+            "adv_proxy_days": 0,
+        },
+    ) is False
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    liquidity = rows[0]["features"]["liquidity"]
+    assert liquidity["avg_daily_turnover_krw"] == 1_000_000.0
+    assert liquidity["adv_basis"] == "official"
+
+
+def test_shadow_entry_journal_carries_the_applied_participation_cap(tmp_path) -> None:
+    """L1-3: 실제 적용된 상한(비율·어느 상한이 물었나)이 진입 저널에 영속된다.
+
+    구 코드는 사이저 로그에만 남아 세션 감사가 원장만으로 셀 수 없었다.
+    """
+    import json
+
+    from trade.learn.exit_attribution import trade_event_partition_paths
+
+    book = _book(tmp_path)
+    # ADV 1억 x 1% = 100만 → 72,000원짜리 40주(288만)가 13주(93.6만)로 clip.
+    assert book.consider_entry(
+        _cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0,
+        avg_daily_turnover_krw=1.0e8,
+        liquidity_meta={"avg_daily_turnover_krw": 1.0e8, "adv_basis": "mixed",
+                        "adv_official_days": 12, "adv_proxy_days": 8},
+    ) is True
+    events = [
+        json.loads(line)
+        for path in trade_event_partition_paths(tmp_path)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    snap = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
+    liquidity = snap["payload"]["feature_snapshot"]["entry_meta"]["liquidity"]
+    assert liquidity["adv_basis"] == "mixed"
+    assert liquidity["capped_by"] == "participation"
+    assert liquidity["participation_pct"] <= 1.0
+    assert liquidity["max_participation_pct"] == 1.0
+
+
 def test_shadow_arm_limit_not_sizable_deny_carries_the_sizer_reason(tmp_path) -> None:
     """ARM(PULLBACK_LIMIT) 경로도 같은 승계 — 한 경로만 고치면 원장이 두 어휘로 갈린다."""
     book = _book(tmp_path)

@@ -200,7 +200,8 @@ def allocator_cap_for_entry(
     ``liquidity_stats`` 는 이 어댑터에서 계속 미전달이다. ADV 참여율 상한의 적용 지점은 **사이저**
     (``RiskSizer.size_long(avg_daily_turnover_krw=...)`` — 단일 진입)와 **사다리 플래너**
     (``build_tranche_plan(avg_daily_turnover_krw=...)`` — 계획 총 notional, 2026-09-07 배선)이고,
-    분모는 양쪽 다 완료 일봉에서 산출한다(``average_daily_turnover_krw`` — order_loop/shadow 배선).
+    분모는 양쪽 다 완료 일봉에서 산출한다(``average_daily_turnover`` — order_loop/shadow 배선 ·
+    2026-09-07 부터 세션 값은 **공식 체결대금 우선**이고 계보가 official|mixed|proxy 로 각인된다).
     같은 cap 을 여기서 또 걸면 한 주문이 두 번 축소되므로(이중 적용) 배분층은 R/노출 예산만 본다.
     """
     if not (_finite(drawdown_pct_magnitude) and drawdown_pct_magnitude > 0.0):

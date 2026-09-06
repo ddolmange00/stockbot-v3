@@ -8,7 +8,7 @@ from trade.shared.quant.risk_sizer import (
     RiskSizer,
     SizingParams,
     TierBoundaries,
-    average_daily_turnover_krw,
+    average_daily_turnover,
     classify_market_cap_tier,
     load_sizing_params,
 )
@@ -377,28 +377,29 @@ def test_structure_params_validation():
 # --------------------------------------------------------------------------- #
 
 class _Bar:
-    """DailyBarLike 최소 구현(close/volume) — 완료 일봉 seam 대역."""
+    """DailyBarLike 최소 구현(date/close/volume) — 완료 일봉 seam 대역."""
 
-    def __init__(self, close: float, volume: float) -> None:
+    def __init__(self, close: float, volume: float, date: str = "") -> None:
         self.close = close
         self.volume = volume
+        self.date = date
 
 
 def test_average_daily_turnover_needs_a_full_window():
     bars = [_Bar(1_000.0, 10_000.0) for _ in range(20)]
-    assert average_daily_turnover_krw(bars) == 10_000_000.0
+    assert average_daily_turnover(bars).value_krw == 10_000_000.0
     # 창보다 표본이 적으면 '있는 만큼의 평균'을 지어내지 않는다.
-    assert math.isnan(average_daily_turnover_krw(bars[:19]))
-    assert math.isnan(average_daily_turnover_krw([]))
+    assert math.isnan(average_daily_turnover(bars[:19]).value_krw)
+    assert math.isnan(average_daily_turnover([]).value_krw)
 
 
 def test_average_daily_turnover_rejects_malformed_bars():
     good = [_Bar(1_000.0, 10_000.0) for _ in range(19)]
-    assert math.isnan(average_daily_turnover_krw([*good, _Bar(float("nan"), 10_000.0)]))
-    assert math.isnan(average_daily_turnover_krw([*good, _Bar(1_000.0, float("inf"))]))
-    assert math.isnan(average_daily_turnover_krw([*good, _Bar(-1.0, 10_000.0)]))
+    assert math.isnan(average_daily_turnover([*good, _Bar(float("nan"), 10_000.0)]).value_krw)
+    assert math.isnan(average_daily_turnover([*good, _Bar(1_000.0, float("inf"))]).value_krw)
+    assert math.isnan(average_daily_turnover([*good, _Bar(-1.0, 10_000.0)]).value_krw)
     # 전 종목 거래정지처럼 거래대금이 0 이면 참여율의 분모가 될 수 없다 → NaN(0 나눗셈 금지).
-    assert math.isnan(average_daily_turnover_krw([_Bar(1_000.0, 0.0) for _ in range(20)]))
+    assert math.isnan(average_daily_turnover([_Bar(1_000.0, 0.0) for _ in range(20)]).value_krw)
 
 
 def test_participation_cap_shrinks_qty_and_stamps_the_reason():
@@ -476,3 +477,99 @@ def test_sizing_params_loader_reads_the_participation_env():
     )
     loaded = load_sizing_params(Settings({"KR_MAX_PARTICIPATION_PCT": "2.5"}, "test"))
     assert loaded.max_participation_pct == 2.5
+
+
+# --------------------------------------------------------------------------- #
+# L1-2 ADV 분모 조정기준 — 공식 체결대금 우선 + 계보 스탬프
+# --------------------------------------------------------------------------- #
+def _dated_bars(n: int = 20, *, close: float = 1_000.0, volume: float = 10_000.0):
+    return [_Bar(close, volume, f"202608{i + 1:02d}") for i in range(n)]
+
+
+def test_adv_prefers_official_turnover_and_stamps_the_basis():
+    from trade.shared.quant.risk_sizer import (
+        ADV_BASIS_OFFICIAL,
+        ADV_BASIS_PROXY,
+        average_daily_turnover,
+    )
+
+    bars = _dated_bars()
+    proxy = average_daily_turnover(bars)
+    assert proxy.value_krw == 10_000_000.0 and proxy.basis == ADV_BASIS_PROXY
+
+    official = average_daily_turnover(bars, official_lookup=lambda _date: 8_000_000.0)
+    assert official.value_krw == 8_000_000.0
+    assert official.basis == ADV_BASIS_OFFICIAL
+    assert (official.official_days, official.proxy_days) == (20, 0)
+
+
+def test_adv_marks_a_partially_official_window_as_mixed():
+    from trade.shared.quant.risk_sizer import ADV_BASIS_MIXED, average_daily_turnover
+
+    bars = _dated_bars()
+    seen = {b.date for b in bars[:5]}
+    est = average_daily_turnover(
+        bars, official_lookup=lambda date: 8_000_000.0 if date in seen else float("nan")
+    )
+    assert est.basis == ADV_BASIS_MIXED
+    assert (est.official_days, est.proxy_days) == (5, 15)
+    # 5일은 공식값, 15일은 근사 → 그 사이 값(둘 다 아님)
+    assert 8_000_000.0 < est.value_krw < 10_000_000.0
+
+
+def test_official_turnover_survives_a_split_that_breaks_the_close_x_volume_proxy():
+    """액면분할 창: 수정주가 close 와 원시 volume 이 섞이면 근사 분모가 배수만큼 틀어진다.
+
+    공식 체결대금은 그 세션에 실제로 오간 금액이라 조정기준과 무관하다 — 상한의 분모가
+    5배로 부풀어(=상한이 5배 느슨해져) 과점 주문이 통과하던 경로가 여기서 닫힌다.
+    """
+    from trade.shared.quant.risk_sizer import (
+        ADV_BASIS_OFFICIAL,
+        ADV_BASIS_PROXY,
+        average_daily_turnover,
+    )
+
+    # 분할 후 10일은 close 가 1/5 인데 volume 은 원시(5배 아님) → 근사가 실제의 1/5.
+    bars = [_Bar(5_000.0, 2_000.0, f"202608{i + 1:02d}") for i in range(10)]
+    bars += [_Bar(1_000.0, 2_000.0, f"202608{i + 11:02d}") for i in range(10)]
+    proxy = average_daily_turnover(bars)
+    assert proxy.basis == ADV_BASIS_PROXY
+    assert proxy.value_krw == 6_000_000.0  # 왜곡된 분모(실제 1천만 대비 60%)
+
+    official = average_daily_turnover(bars, official_lookup=lambda _d: 10_000_000.0)
+    assert official.basis == ADV_BASIS_OFFICIAL and official.value_krw == 10_000_000.0
+
+
+def test_adv_only_reads_dates_present_in_the_completed_bars():
+    """look-ahead 0: 조회 대상은 입력 완료봉의 날짜뿐이다(창 밖 세션 조회 0건)."""
+    from trade.shared.quant.risk_sizer import average_daily_turnover
+
+    bars = _dated_bars(25)
+    asked: list[str] = []
+
+    def _lookup(date: str) -> float:
+        asked.append(date)
+        return 9_000_000.0
+
+    est = average_daily_turnover(bars, window=20, official_lookup=_lookup)
+    window_dates = [b.date for b in bars[-20:]]
+    assert asked == window_dates                       # 창 안 20세션만
+    assert bars[0].date not in asked                   # 창 밖 과거도 안 읽는다
+    assert est.value_krw == 9_000_000.0
+
+
+def test_adv_without_a_usable_window_is_unavailable_not_zero():
+    from trade.shared.quant.risk_sizer import ADV_BASIS_UNAVAILABLE, average_daily_turnover
+
+    est = average_daily_turnover(_dated_bars(19))
+    assert math.isnan(est.value_krw) and est.basis == ADV_BASIS_UNAVAILABLE
+
+
+def test_adv_lookup_junk_is_treated_as_missing_not_a_value():
+    """조회기가 None·문자열·음수·비유한을 주면 그 세션은 결손(근사 폴백)으로 본다."""
+    from trade.shared.quant.risk_sizer import ADV_BASIS_PROXY, average_daily_turnover
+
+    for junk in (None, "8000000", float("inf"), 0.0, -1.0, True):
+        est = average_daily_turnover(_dated_bars(), official_lookup=lambda _d, j=junk: j)
+        assert est.basis == ADV_BASIS_PROXY, junk
+        assert est.value_krw == 10_000_000.0, junk

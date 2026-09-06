@@ -67,6 +67,15 @@ HEARTBEAT_MAX_GAP_SEC = 300.0
 #: ``trade.observe.providers.krx_short_balance_inbox`` — 여기서는 판독만 한다).
 _SHORT_BALANCE_LIVE = "LIVE"
 
+#: 참여율 분모의 출처 어휘 → 사람 문장(생산자 SSOT = ``trade.shared.quant.risk_sizer`` 의
+#: ADV_BASIS_* — 여기서는 판독·번역만 한다. 운영 식별자를 화면 문장에 넣지 않는다).
+_ADV_BASIS_LABELS = {
+    "official": "공식 체결대금",
+    "mixed": "공식+근사 혼합",
+    "proxy": "종가x거래량 근사",
+    "unavailable": "분모 없음",
+}
+
 #: 미장 세션 요약 줄의 접두(생산자 = ``us_trade.infra.us_shadow_runner`` 의 tick print).
 _US_TICK_PREFIX = "[us-shadow] "
 #: 미장 체결 게이트 거부 토큰(생산자 SSOT = ``us_trade.manage.us_shadow_book``).
@@ -675,6 +684,81 @@ def _runner_liveness(
     )
 
 
+def _kr_participation_cap(ledger_partition_dir: Path, session_date: str) -> AuditItem:
+    """진입 수량이 그 종목 하루 거래대금을 과점하지 않게 깎였는가 — 그리고 그 근거가 남았는가.
+
+    읽는 것은 그 세션 진입 기록의 유동성 구획(분모·분모의 출처·참여 비율·수량을 줄인 상한)이다.
+    구획이 비어 있으면 상한이 계산되지 않았다는 뜻이고(분모를 못 구했거나 스탬프가 끊겼거나),
+    비율이 숫자로 남지 않은 진입은 사후에 "얼마나 과점했나"를 확인할 수 없다 — 그래서 '기록
+    없음'을 통과로 세지 않는다.
+    """
+    path = _dated(ledger_partition_dir, "trade_events", session_date)
+    read = _read_jsonl(path)
+    threshold = "진입마다 참여 비율과 분모 출처가 함께 남는다"
+    if read.missing or not read.rows:
+        return AuditItem(
+            "participation_cap_applied", "주문 크기 유동성 상한",
+            STATUS_INSUFFICIENT, "진입 0건", threshold,
+            read.reason or "그 세션에 진입이 한 건도 없었습니다.", read.source,
+        )
+    entries = 0
+    stamped = 0
+    capped = 0
+    unmeasured = 0
+    bases: dict[str, int] = {}
+    for row in read.rows:
+        if str(row.get("event_type") or "") != "ENTRY_SNAPSHOT":
+            continue
+        entries += 1
+        payload = row.get("payload")
+        snapshot = payload.get("feature_snapshot") if isinstance(payload, dict) else None
+        meta = snapshot.get("entry_meta") if isinstance(snapshot, dict) else None
+        liquidity = meta.get("liquidity") if isinstance(meta, dict) else None
+        if not isinstance(liquidity, dict):
+            continue
+        stamped += 1
+        basis = str(liquidity.get("adv_basis") or "미기록")
+        bases[_ADV_BASIS_LABELS.get(basis, basis)] = (
+            bases.get(_ADV_BASIS_LABELS.get(basis, basis), 0) + 1
+        )
+        pct = liquidity.get("participation_pct")
+        if not isinstance(pct, (int, float)) or isinstance(pct, bool) or pct != pct:
+            unmeasured += 1  # NaN 은 JSON 왕복에서 null 로도 온다 — 둘 다 "재지 못함"
+        if "participation" in str(liquidity.get("capped_by") or ""):
+            capped += 1
+    if entries == 0:
+        return AuditItem(
+            "participation_cap_applied", "주문 크기 유동성 상한",
+            STATUS_INSUFFICIENT, "진입 0건", threshold,
+            "그 세션에 진입이 한 건도 없었습니다.", read.source,
+        )
+    value = (
+        f"진입 {entries}건 · 근거 기록 {stamped}건 · 상한 적용 {capped}건 · "
+        f"비율 미측정 {unmeasured}건"
+        + (f" · 분모 출처 {_fmt_counts(bases)}" if bases else "")
+    )
+    if stamped < entries:
+        return AuditItem(
+            "participation_cap_applied", "주문 크기 유동성 상한",
+            STATUS_FAIL, value, threshold,
+            "유동성 근거 없이 들어간 진입이 있습니다 — 그 주문이 하루 거래대금을 얼마나 "
+            "차지했는지 사후에 확인할 수 없습니다.",
+            read.source,
+        )
+    if unmeasured == entries:
+        return AuditItem(
+            "participation_cap_applied", "주문 크기 유동성 상한",
+            STATUS_FAIL, value, threshold,
+            "모든 진입에서 하루 거래대금을 구하지 못해 상한 자체가 적용되지 않았습니다.",
+            read.source,
+        )
+    return AuditItem(
+        "participation_cap_applied", "주문 크기 유동성 상한",
+        STATUS_PASS, value, threshold,
+        "진입마다 하루 거래대금 대비 비율과 그 분모의 출처가 함께 남았습니다.", read.source,
+    )
+
+
 def _kr_fill_events(ledger_partition_dir: Path, session_date: str) -> AuditItem:
     path = _dated(ledger_partition_dir, "trade_events", session_date)
     read = _read_jsonl(path)
@@ -787,7 +871,12 @@ def _us_plan_registration(
 
 
 def _us_session_lines(runner_log_path: Path | None, session_date: str) -> list[str]:
-    """그 세션의 미장 러너 요약 줄. 로그 부재·판독 실패는 빈 목록(사유는 호출부가 만든다)."""
+    """그 세션의 미장 러너 요약 줄. 로그 부재·판독 실패는 빈 목록(사유는 호출부가 만든다).
+
+    **레거시 폴백 전용**(DK-19): 체결 게이트 거절은 이제 durable ``entry_deny.v1``
+    (stage=``FILL_GATE``)에 남으므로 현행 세션은 원장을 센다. 이 함수는 그 배선 **이전** 세션을
+    나중에 감사할 때만 쓰인다 — 그때는 원장 파티션 자체가 없고 증거가 러너 stdout 뿐이다.
+    """
     if runner_log_path is None:
         return []
     prefix = f"{_US_TICK_PREFIX}{session_date} "
@@ -798,21 +887,57 @@ def _us_session_lines(runner_log_path: Path | None, session_date: str) -> list[s
         return []
 
 
+def _us_fill_gate_counts(
+    us_ledger_partition_dir: Path, runner_log_path: Path | None, session_date: str
+) -> tuple[int, int, str]:
+    """그 세션 체결 게이트 발동 수 ``(ATR 하한, 실현 cost/R, 출처)``.
+
+    **권위 = durable 원장**(``entry_deny-<date>.jsonl`` · ``features.stage == "FILL_GATE"``).
+    구 구현은 러너 stdout 줄의 토큰을 셌는데, 그 로그는 회전·삭제되면 사라져 "그 세션에 몇 번
+    막았나"의 증거가 통째로 없어졌다(관측물이 durable 하지 않았던 결함).
+
+    원장 파티션이 **부재**할 때만 러너 로그로 폴백한다 — 그 배선 이전 세션을 뒤늦게 감사하는
+    경우이고, 이후 세션은 게이트가 발동했으면 파티션이 반드시 존재한다. 두 출처를 합산하지
+    않는다(같은 사건을 두 번 세는 이원화 금지).
+    """
+    deny_path = _dated(us_ledger_partition_dir, "entry_deny", session_date)
+    read = _read_jsonl(deny_path)
+    if not read.missing:
+        atr = cost = 0
+        for row in read.rows:
+            features = row.get("features")
+            if not isinstance(features, dict) or features.get("stage") != "FILL_GATE":
+                continue
+            reason = str(row.get("reason") or "")
+            if reason == _US_ATR_GATE_TOKEN:
+                atr += 1
+            elif reason == _US_COST_GATE_TOKEN:
+                cost += 1
+        return atr, cost, str(deny_path)
+    lines = _us_session_lines(runner_log_path, session_date)
+    atr = sum(line.count(_US_ATR_GATE_TOKEN) for line in lines)
+    cost = sum(line.count(_US_COST_GATE_TOKEN) for line in lines)
+    return atr, cost, (f"{runner_log_path}" if runner_log_path else str(deny_path))
+
+
 def _us_atr_fill_gate(
-    us_state_dir: Path, runner_log_path: Path | None, session_date: str
+    us_state_dir: Path,
+    us_ledger_partition_dir: Path,
+    runner_log_path: Path | None,
+    session_date: str,
 ) -> AuditItem:
     """체결 시점 변동성 하한이 계획에 실제로 걸려 있는가 + 그 세션에 몇 번 막았는가(W2-2)."""
     book_path = us_state_dir / "us_shadow_book.json"
     threshold = "대기 계획에 변동성 손절 하한이 실려 있다"
     doc, missing, read_reason = _read_json(book_path)
-    lines = _us_session_lines(runner_log_path, session_date)
-    fired = sum(line.count(_US_ATR_GATE_TOKEN) for line in lines)
-    cost_fired = sum(line.count(_US_COST_GATE_TOKEN) for line in lines)
-    source = f"{book_path}" + (f" · {runner_log_path}" if runner_log_path else "")
+    fired, cost_fired, gate_source = _us_fill_gate_counts(
+        us_ledger_partition_dir, runner_log_path, session_date,
+    )
+    source = f"{book_path} · {gate_source}"
     if not isinstance(doc, dict):
         return AuditItem(
             "us_fill_atr_gate", "미장 체결 변동성 게이트",
-            STATUS_INSUFFICIENT, f"세션 요약 {len(lines)}줄 · 게이트 발동 {fired}건", threshold,
+            STATUS_INSUFFICIENT, f"게이트 발동 {fired}건 · 비용 기준 거절 {cost_fired}건", threshold,
             read_reason or ("미장 장부가 아직 없습니다." if missing else "미장 장부를 문서로 읽지 못했습니다."),
             source,
         )
@@ -984,6 +1109,7 @@ def audit_kr_session(
             window_start=window_start, window_end=window_end,
         ),
         _kr_fill_events(ledger_partition_dir, session_date),
+        _kr_participation_cap(ledger_partition_dir, session_date),
     )
     return SessionAuditReport("KR", session_date, generated_at_utc, SESSION_TRADING, items)
 
@@ -1019,7 +1145,9 @@ def audit_us_session(
     window_end = datetime.combine(day, close_time, tzinfo=ET).astimezone(UTC)
     items = (
         _us_plan_registration(us_state_dir, us_observe_dir, session_date),
-        _us_atr_fill_gate(us_state_dir, runner_log_path, session_date),
+        _us_atr_fill_gate(
+            us_state_dir, us_ledger_partition_dir, runner_log_path, session_date,
+        ),
         _us_core_rebalance(us_ledger_partition_dir, session_date),
         _us_breadth(us_state_dir, session_date),
         _deny_mix(

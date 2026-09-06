@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -85,9 +85,25 @@ class EntryConfirmOutcome(StrEnum):
     HOLD_VI_RESUME = "hold_vi_resume_hold"  # X-3: VI 재개 후 hold 창 내
 
 
+# W1-C1 리테스트 강등 bypass 거래대금 = **적용 유동성 하한의 배수**(고정 100억이 아니다). 하한이
+# 월별로 재교정되는데 bypass 만 절대값으로 굳으면 두 임계의 관계(= "발화 floor 의 2배 = 저유동
+# 단일체결 배제")가 시장 유동성 변화에 따라 조용히 어긋난다 — 관계를 값이 아니라 **식**으로 둔다.
+RETEST_BYPASS_TURNOVER_MULT = 2.0
+# 재교정 하한에서 파생될 수 있는 필드(오타 = boot fail-loud · 조용한 무배선 금지).
+_FLOOR_DERIVABLE_FIELDS = frozenset({"turnover_min", "retest_bypass_turnover_krw"})
+
+
 @dataclass(frozen=True)
 class EntryConfirmParams:
-    """발화 확인 게이트 파라미터(prior-first — env 노출, shadow 조정). 전부 finite>0 검증."""
+    """발화 확인 게이트 파라미터(prior-first — env 노출, shadow 조정). 전부 finite>0 검증.
+
+    ``liquidity_floor_state_dir``/``liquidity_floor_derived`` (2026-09-07 L1-1): 이 인스턴스의
+    거래대금 임계 중 **재교정 원장에서 파생된 필드**와 그 원장의 state 루트다. 부팅 1회 로드만
+    하면 월이 바뀐 첫 스캔이 하한을 재산출한 뒤에도 같은 프로세스는 옛 잣대로 발화를 확인한다
+    (유니버스는 새 값·발화 게이트는 옛 값 = 이원화 창). 판독 갱신은
+    ``observe_loop.current_entry_confirm_params`` 가 원장 mtime 을 보고 수행한다 — env 로 고정한
+    필드는 파생 목록에 들어가지 않으므로 운영자 지정값이 계속 이긴다.
+    """
 
     # X-1: E3 최다 합의 = RVOL ≥ 2.0 유효 돌파 확인. shadow forward 로 조정.
     rvol_min: float = 2.0
@@ -105,11 +121,16 @@ class EntryConfirmParams:
     # W1-C1 (리테스트 강등 bypass 강도 임계, prior-first): SWINGxBREAKOUT IMMEDIATE 가 C1c 리테스트
     # 확증 전이라도 **강한 돌파**면 강등 없이 추격을 허용한다(강도 게이트 bypass). rvol_min·turnover_min
     # (발화 확인 floor)과 별개 상위 임계 — bypass 는 floor 보다 강한 돌파만 통과시켜야 하므로 더 높다.
-    # prior: rvol 3.0(E3 강돌파 배수)·거래대금 100억(turnover_min 50억의 2배 = 저유동 단일체결 배제).
+    # prior: rvol 3.0(E3 강돌파 배수)·거래대금 = **적용 하한 x RETEST_BYPASS_TURNOVER_MULT**
+    # (저유동 단일체결 배제). 아래 기본값은 폴백 하한(50억)에 그 배수를 적용한 값이고, 라이브
+    # 로더는 재교정된 하한에 같은 배수를 적용한다(고정 100억 상수 폐기 — 2026-09-07 L1-5).
     # env RETEST_BYPASS_RVOL·RETEST_BYPASS_TURNOVER_KRW 로 노출·shadow forward 조정. rvol 생산자 부재
     # (raw None)면 bypass 불가(fail-CLOSED → 강등 적용) — QUEUE 는 체결 경로가 있어 안전(무근거 추격 금지).
     retest_bypass_rvol: float = 3.0
-    retest_bypass_turnover_krw: float = 10_000_000_000.0
+    retest_bypass_turnover_krw: float = 5_000_000_000.0 * RETEST_BYPASS_TURNOVER_MULT
+    # 재교정 원장 재판독용(위 클래스 docstring). 기본 = 재판독 없음(순수 prior·테스트 무영향).
+    liquidity_floor_state_dir: str | None = None
+    liquidity_floor_derived: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         for name in (
@@ -119,6 +140,29 @@ class EntryConfirmParams:
             v = getattr(self, name)
             if not (math.isfinite(v) and v > 0.0):
                 raise ValueError(f"{name} must be finite > 0, got {v!r}")
+        unknown = self.liquidity_floor_derived - _FLOOR_DERIVABLE_FIELDS
+        if unknown:
+            raise ValueError(
+                f"liquidity_floor_derived must be a subset of {sorted(_FLOOR_DERIVABLE_FIELDS)}, "
+                f"got extra {sorted(unknown)}"
+            )
+
+    def with_liquidity_floor(self, floor_krw: float) -> EntryConfirmParams:
+        """적용 하한이 바뀌었을 때 **파생 필드만** 갈아끼운 사본(env 고정 필드는 보존).
+
+        값이 그대로면 같은 객체를 돌려준다(틱마다 새 dataclass 를 만들지 않는다)."""
+        if not (math.isfinite(floor_krw) and floor_krw > 0.0) or not self.liquidity_floor_derived:
+            return self
+        updates: dict[str, float] = {}
+        if "turnover_min" in self.liquidity_floor_derived and self.turnover_min != floor_krw:
+            updates["turnover_min"] = floor_krw
+        bypass = floor_krw * RETEST_BYPASS_TURNOVER_MULT
+        if (
+            "retest_bypass_turnover_krw" in self.liquidity_floor_derived
+            and self.retest_bypass_turnover_krw != bypass
+        ):
+            updates["retest_bypass_turnover_krw"] = bypass
+        return replace(self, **updates) if updates else self
 
 
 @dataclass(frozen=True)

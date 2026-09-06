@@ -50,6 +50,7 @@ def _paths_digest(root: Path, paths: tuple[Path, ...], *, label: str) -> str:
 
 def build_runtime_identity(settings, root: str | Path | None = None) -> RuntimeIdentity:
     """Build secret-free runtime identity from the exact boot inputs."""
+    from trade.observe.providers.krx_universe import applied_liquidity_policy
     from trade.shared.utils.policy_lineage import current_code_fingerprint, public_config_hash
     from trade.strategy.strategy_spec import STRATEGY_REGISTRY
 
@@ -68,7 +69,9 @@ def build_runtime_identity(settings, root: str | Path | None = None) -> RuntimeI
     )
     return RuntimeIdentity(
         code_digest=current_code_fingerprint(repo_root),
-        config_digest=public_config_hash(settings),
+        # L1-4: env + **적용 임계**(재교정 유동성 하한·참여율 상한). 임계가 바뀐 러너를 같은
+        # identity 로 보면 "같은 정책으로 돌고 있다"는 매니페스트의 주장이 거짓이 된다.
+        config_digest=public_config_hash(settings, applied_liquidity_policy(settings)),
         schema_digest=_paths_digest(repo_root, contracts, label="schema"),
         dependency_digest=_paths_digest(repo_root, dependency_files, label="dependency"),
         strategy_roster_digest=f"roster-v1-{hashlib.sha256(roster_payload.encode()).hexdigest()}",

@@ -164,7 +164,19 @@ def test_load_entry_confirm_params_roundtrip():
 
 def test_load_entry_confirm_params_empty_is_defaults():
     # 미설정 = 이론 prior 기본값(rvol 2.0·turnover 50억·vi_resume 60s).
-    assert load_entry_confirm_params(Settings({}, "test")) == EntryConfirmParams()
+    loaded = load_entry_confirm_params(Settings({}, "test"))
+    default = EntryConfirmParams()
+    # 임계값은 이론 prior 그대로다. 다만 로더는 "이 필드는 재교정 원장을 따라간다"는 계보를
+    # 함께 각인한다(L1-1 — 월 경계에서 부팅값으로 굳지 않게).
+    for field in (
+        "rvol_min", "turnover_min", "vi_resume_hold_sec",
+        "retest_bypass_rvol", "retest_bypass_turnover_krw",
+    ):
+        assert getattr(loaded, field) == getattr(default, field), field
+    assert loaded.liquidity_floor_derived == frozenset(
+        {"turnover_min", "retest_bypass_turnover_krw"}
+    )
+    assert loaded.liquidity_floor_state_dir is not None
 
 
 def test_load_watcher_params_roundtrip():

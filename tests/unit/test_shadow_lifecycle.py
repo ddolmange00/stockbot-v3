@@ -316,7 +316,10 @@ def test_loose_shadow_uses_existing_plan_for_remaining_tranches_and_persists_met
     assert plan.total_risk_krw() <= 40 * (72_600.0 - 70_100.0)
     snapshots = [e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"]
     assert snapshots[0]["payload"]["target_qty"] == 40
-    assert snapshots[0]["payload"]["feature_snapshot"]["entry_meta"] == entry_meta
+    _snapshot_meta = snapshots[0]["payload"]["feature_snapshot"]["entry_meta"]
+    # caller 가 준 meta 는 그대로 보존되고, 사이징이 받은 유동성 상한 구획이 덧붙는다(L1-3).
+    assert {k: v for k, v in _snapshot_meta.items() if k != "liquidity"} == entry_meta
+    assert "participation_pct" in _snapshot_meta["liquidity"]
 
 
 def test_entry_stamps_atr_at_entry_when_provided(tmp_path):

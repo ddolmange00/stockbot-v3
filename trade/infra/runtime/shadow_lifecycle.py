@@ -647,6 +647,33 @@ _PERSIST_DEGRADED_THRESHOLD = 3
 _PERSIST_RECHECK_MIN_INTERVAL_SEC = 30.0
 
 
+def merge_liquidity_stamp(
+    prov: dict[str, object],
+    liquidity_meta: Mapping[str, object] | None,
+    sizing_stamp: Mapping[str, object] | None,
+) -> None:
+    """진입 provenance 의 ``entry_meta["liquidity"]`` 구획을 채운다(관측 전용·L1-3).
+
+    두 조각을 합친다: ①결정 시점 분모 계보(``liquidity_meta`` = ADV 값·official/mixed/proxy —
+    observe 가 산출) ②사이징 결과(``sizing_stamp`` = participation_pct·capped_by). 둘 다 없으면
+    아무것도 쓰지 않는다(빈 dict 로 "측정했는데 값이 없다"고 위장하지 않는다). 이 구획은
+    ENTRY_SNAPSHOT ``feature_snapshot["entry_meta"]["liquidity"]`` 로만 흐르고 수량·가격·판정에는
+    닿지 않는다(order_loop 단일 진입 스탬프와 **같은 키 이름** — 사후 집계가 한 축).
+    """
+    merged: dict[str, object] = {}
+    if liquidity_meta:
+        merged.update(dict(liquidity_meta))
+    if sizing_stamp:
+        merged.update(dict(sizing_stamp))
+    if not merged:
+        return
+    existing = prov.get("entry_meta")
+    meta = dict(existing) if isinstance(existing, dict) else {}
+    prior = meta.get("liquidity")
+    meta["liquidity"] = {**(prior if isinstance(prior, dict) else {}), **merged}
+    prov["entry_meta"] = meta
+
+
 class ShadowBook:
     """would_trigger 후보 → 반사실 포지션 진입 + TradeEvent emit. in-memory 페어링 보유·전 emit fail-soft.
 
@@ -1564,11 +1591,16 @@ class ShadowBook:
         action: str,
         reason: str,
         hard_block: str | None = None,
+        liquidity_meta: Mapping[str, object] | None = None,
     ) -> None:
         """W5-L2: armed-but-denied 반사실 진입(would_trigger 후보의 거절)을 원장에 영속(order path 동형).
 
         playbook/situation = 이 setup 의 primary + 전략 성격축(resolve_strategy SSOT — _setup_strategy_id 와
-        같은 축·이원화 0). fail-soft(DenyLedger.record 가 예외 삼킴). trade-inert(측정 substrate)."""
+        같은 축·이원화 0). fail-soft(DenyLedger.record 가 예외 삼킴). trade-inert(측정 substrate).
+
+        ``liquidity_meta`` (L1-3): 사이징 실패 거부에 유동성 분모 계보(ADV 값·official/mixed/proxy)를
+        함께 남긴다 — ``not_sizable: participation_cap_below_one_share`` 가 **어떤 분모** 때문이었는지
+        원장만으로 읽히게(order path deny features 의 ``liquidity`` 구획과 같은 이름)."""
         primary = (
             setup_playbook if setup_playbook is not None
             else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
@@ -1585,6 +1617,9 @@ class ShadowBook:
                 playbook=primary,
                 situation=(spec.situation if spec is not None else None),
                 would_trigger=True,
+                features=(
+                    {"liquidity": dict(liquidity_meta)} if liquidity_meta else None
+                ),
             )
         )
 
@@ -1607,6 +1642,7 @@ class ShadowBook:
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
         avg_daily_turnover_krw: float | None = None,
+        liquidity_meta: Mapping[str, object] | None = None,
     ) -> bool:
         """would_trigger 한 후보를 반사실 진입. 진입(또는 resting-limit ARM) 성공 시 True.
 
@@ -1634,6 +1670,7 @@ class ShadowBook:
             return self.consider_arm_limit(
                 candidate, snapshot, limit_price=limit_price, now=now, atr=atr, support_floor=support_floor,
                 avg_daily_turnover_krw=avg_daily_turnover_krw,
+                liquidity_meta=liquidity_meta,  # L1-3: 분모 계보 승계(경로별 스탬프 누락 방지)
                 risk_multiplier=risk_multiplier, conviction=conviction, structure_stop=structure_stop,
                 setup_playbook=setup_playbook, eod_flatten=eod_flatten, regime_state=regime_state,
             )
@@ -1690,6 +1727,7 @@ class ShadowBook:
                 regime_state=regime_state,
                 approval_lineage=approval_lineage,
                 avg_daily_turnover_krw=avg_daily_turnover_krw,
+                liquidity_meta=liquidity_meta,  # L1-3: 분모 계보 승계
             )
         # IMMEDIATE: support_floor=None(순수 ATR stop·order_loop.py:2024). 사이징/stop 은 ARRIVAL(결정가) 기준
         # (order_loop: 결정가에 사이징, 체결은 deferred). MARKET 매수라 관측가↑ 체결 → Position 은 slipped fill 로
@@ -1706,9 +1744,10 @@ class ShadowBook:
         if resolved is None:
             # W5-L2: 사이징 실패(qty<1·stop 산출 불가·allocator 예산 소진) = 진입 거부(order path
             # not_sizable 동형). 사유는 사이저가 준 것을 그대로 승계한다(entry_decider 와 같은 형식).
-            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=_size_deny)
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=_size_deny,
+                            liquidity_meta=liquidity_meta)
             return False
-        stop, qty, stop_basis = resolved
+        stop, qty, stop_basis, _liq_stamp = resolved
         # EB-0: stop-width hard REJECT 제거(시나리오 백드). 넓은 stop 은 위 1R 사이징으로 qty↓;
         # qty=0 은 _resolve_stop_qty 가 이미 None. 측정 로그만 잔존.
         sw_note = self._stop_width_note(arrival, stop, candidate.style)
@@ -1761,6 +1800,7 @@ class ShadowBook:
         # M-2 트레일 Chandelier 앵커(flow/13 S0D §4 M-2): 진입 시점 일봉 ATR 동결(_open 이 Position.
         # atr_at_entry 로 스탬프). None/비유한 = 미스탬프 → chandelier 미평가(순수 fixed-R 트레일).
         prov["daily_atr"] = atr
+        merge_liquidity_stamp(prov, liquidity_meta, _liq_stamp)  # L1-3
         if conviction is not None:
             prov["conviction"] = dict(conviction)  # P2: 등급 provenance(ENTRY_SNAPSHOT feature 스탬프)
         if isinstance(regime_state, str) and regime_state:
@@ -1794,6 +1834,7 @@ class ShadowBook:
         entry_meta: dict[str, object] | None = None,
         approval_lineage: Mapping[str, object] | None = None,
         avg_daily_turnover_krw: float | None = None,
+        liquidity_meta: Mapping[str, object] | None = None,
     ) -> bool:
         """Loose IMMEDIATE 1차와 남은 수량을 기존 ShadowPlan에 함께 등록한다."""
         self._rotate_partition(now)
@@ -1829,9 +1870,10 @@ class ShadowBook:
             avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
-            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=_size_deny)
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=_size_deny,
+                            liquidity_meta=liquidity_meta)
             return False
-        stop, planned_qty, _stop_basis = resolved
+        stop, planned_qty, _stop_basis, _liq_stamp = resolved
         self._plan_seq_next()
         tranche = build_loose_tranche_plan(
             plan_id=f"{self._run_id}:{sym}:plan{self._plan_seq}",
@@ -1862,6 +1904,9 @@ class ShadowBook:
             entry_meta=entry_meta,
             first_is_immediate=True,
             approval_lineage=approval_lineage,
+            # L1-3: 계획 총량이 아니라 **1차 사이징**이 받은 상한 스탬프(loose 1차 = 단일 진입).
+            liquidity_meta=liquidity_meta,
+            sizing_stamp=_liq_stamp,
         )
 
     def _resolve_stop_qty(
@@ -1877,7 +1922,7 @@ class ShadowBook:
         structure_stop: float | None = None,
         eod_flatten: bool = False,
         avg_daily_turnover_krw: float | None = None,
-    ) -> tuple[tuple[float, int, str] | None, str]:
+    ) -> tuple[tuple[float, int, str, dict[str, object]] | None, str]:
         """진입 ``((stop, qty, stop_basis), deny_reason)`` 산출 — 실패 시 첫 원소 None + **사유**. sizer 주입 시 order_loop 과 동일 ATR sizer(``size_long``:
         atr_mult x ATR·구조/support_floor·notional cap) → cohort R 분모(per_share_risk=decision-stop)가
         실거래와 일치. ATR 부재/비유한이면 0 → size_long invalid_inputs → None(no entry·order_loop 동형).
@@ -1911,6 +1956,13 @@ class ShadowBook:
             if not sizing.sizable:
                 return None, f"not_sizable: {sizing.reason}"
             stop, qty, basis = sizing.stop_loss, sizing.qty, sizing.stop_basis
+            # L1-3: 어떤 상한이 얼마나 물었는지를 결과와 함께 올린다(구 코드는 사이저 로그에만 남아
+            # 원장에서 셀 수 없었다). ADV 미가용이면 participation_pct 는 NaN 그대로(0 강등 금지).
+            liq_stamp: dict[str, object] = {
+                "participation_pct": sizing.participation_pct,
+                "capped_by": sizing.capped_by,
+                "max_participation_pct": self._sizer.params.max_participation_pct,
+            }
         else:
             # legacy(sizer 미주입): scenario_stop + nominal R 사이징.
             stop = fallback_stop
@@ -1925,6 +1977,8 @@ class ShadowBook:
             if qty < 1:
                 return None, "not_sizable: risk_budget_below_one_share"
             basis = "scenario_stop"
+            # legacy(사이저 미주입) = 참여율 상한 자체가 없는 경로 → 적용값 없음(날조 금지).
+            liq_stamp = {}
         # C3(owner 승인 2026-07-12): allocator 배분층 미러 — order_loop 단일 진입과 같은 어댑터/수식.
         # equity 기반 없음(_allocator_inputs None) = inert(게이트 inert 동형·구 caller byte-identical).
         _ai = self._allocator_inputs()
@@ -1957,7 +2011,8 @@ class ShadowBook:
                         # 예산 소진 = 무진입(live allocator_budget_exhausted 동형·사유 승계)
                         return None, "not_sizable: allocator_budget_exhausted"
                     qty = new_qty
-        return (stop, qty, basis), ""
+                    liq_stamp = {**liq_stamp, "capped_by": "allocator_budget"}
+        return (stop, qty, basis, liq_stamp), ""
 
     def _spread_bps(self, snapshot: PriceSnapshot | None) -> float | None:
         """라이브 bid/ask → 스프레드(bps). 양측·비교차(ask>=bid)·양의 mid 일 때만(signals_assembler 동형). 없으면 None."""
@@ -1986,6 +2041,7 @@ class ShadowBook:
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
         avg_daily_turnover_krw: float | None = None,
+        liquidity_meta: Mapping[str, object] | None = None,
     ) -> bool:
         """PULLBACK_LIMIT would_trigger → 앵커(``limit_price``)에 반사실 resting limit ARM(즉시 진입 아님). True=무장.
 
@@ -2054,9 +2110,10 @@ class ShadowBook:
         )
         if resolved is None:
             # W5-L2b: 사이징 실패(qty<1·stop 산출 불가·예산 소진) = 무장 거부(consider_entry 동형·사유 승계).
-            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=_size_deny)
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=_size_deny,
+                            liquidity_meta=liquidity_meta)
             return False
-        stop, qty, stop_basis = resolved
+        stop, qty, stop_basis, _liq_stamp = resolved
         # EB-0: stop-width hard REJECT 제거(시나리오 백드). 측정 로그만.
         sw_note = self._stop_width_note(anchor, stop, candidate.style)
         if sw_note is not None:
@@ -2096,6 +2153,7 @@ class ShadowBook:
                  # F1①: ARM 결정시점 관측가 = arrival(체결 anchor 와 별개 — LIMIT 은 anchor<arrival 로 유리 체결 가능
                  # → 잔차 = fill(anchor) - arrival 이 adverse selection 부호 측정). 비유한 관측 = None(honest·날조 금지).
                  "arrival_price": (snapshot.price if snapshot.has_finite_price() else None)}
+        merge_liquidity_stamp(_prov, liquidity_meta, _liq_stamp)  # L1-3(ARM 시점 동결)
         if conviction is not None:
             _prov["conviction"] = dict(conviction)
         if isinstance(regime_state, str) and regime_state:
@@ -2330,6 +2388,7 @@ class ShadowBook:
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
         avg_daily_turnover_krw: float | None = None,
+        liquidity_meta: Mapping[str, object] | None = None,
     ) -> bool:
         """눌림(S03d/S03s) 후보에 2-leg 사다리 계획을 생성(leg1=zone_hi·leg2=zone_lo — 둘 다 resting
         PULLBACK_LIMIT·first_is_immediate=False). True=계획 생성(∧ 이 패스 즉시 풀백 체결 평가). 대상
@@ -2418,6 +2477,7 @@ class ShadowBook:
             candidate, snapshot, tranche, primary=primary, now=now, atr=atr,
             structure_lo=structure_lo, track_hi=track_hi, track_lo=track_lo,
             conviction=conviction, placement=placement, regime_state=regime_state,
+            liquidity_meta=liquidity_meta,  # L1-3: 분모 계보(사이징 스탬프는 계획이 들고 있다)
             approval_lineage=approval_lineage,
         )
 
@@ -2434,6 +2494,7 @@ class ShadowBook:
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
         avg_daily_turnover_krw: float | None = None,
+        liquidity_meta: Mapping[str, object] | None = None,
     ) -> bool:
         """M-5: breakout-family 후보가 X-2 chase-강등으로 QUEUE 됐을 때 2-leg 리테스트 하방 사다리 생성.
         leg1=breakout_trigger(돌파선 리테스트가)·leg2=support_zone_hi(지지 존 상단)·plan_stop=support_zone_lo
@@ -2519,6 +2580,7 @@ class ShadowBook:
             candidate, snapshot, tranche, primary=primary, now=now, atr=atr,
             structure_lo=structure_lo, track_hi=track_hi, track_lo=track_lo,
             conviction=conviction, placement=placement, regime_state=regime_state,
+            liquidity_meta=liquidity_meta,  # L1-3: 분모 계보(사이징 스탬프는 계획이 들고 있다)
             approval_lineage=approval_lineage,
         )
 
@@ -2540,6 +2602,8 @@ class ShadowBook:
         entry_meta: dict[str, object] | None = None,
         first_is_immediate: bool = False,
         approval_lineage: Mapping[str, object] | None = None,
+        liquidity_meta: Mapping[str, object] | None = None,
+        sizing_stamp: Mapping[str, object] | None = None,
     ) -> bool:
         """사다리 계획 공통 마감(눌림·리테스트 공유): stop-width·min-RR·entry-risk 게이트 → provenance →
         ShadowPlan 등록 → 즉시 1틱 평가. 두 사다리는 legs/plan_stop/추적좌표만 다르고 게이트·등록은 동일
@@ -2592,6 +2656,19 @@ class ShadowBook:
         prov["limit_fill"] = not first_is_immediate
         prov["arrival_price"] = (snapshot.price if snapshot.has_finite_price() else None)
         prov["plan_total_risk_krw"] = tranche.total_risk_krw()
+        # L1-3: 계획이 실제로 받은 상한(사다리는 build_tranche_plan 이 계획 레코드에 스탬프한 값 —
+        # 그 값이 저널 ENTRY_SNAPSHOT 까지 흐르지 않던 구멍을 여기서 잇는다). loose 1차처럼 호출부가
+        # 단일 사이징 스탬프를 주면 그것이 이긴다(그 경로의 실제 적용값).
+        merge_liquidity_stamp(
+            prov,
+            liquidity_meta,
+            sizing_stamp
+            or {
+                "participation_pct": tranche.participation_pct,
+                "capped_by": tranche.capped_by,
+                "max_participation_pct": self._max_participation_pct,
+            },
+        )
         if entry_meta is not None:
             # DK-8: caller 의 entry_meta(loose_entry 등)와 _provenance 가 실은 external_context 스탬프를
             # 합친다 — 덮어쓰면 사다리 진입만 스탬프를 잃는다(경로별 누락). 키는 서로 disjoint 하지만

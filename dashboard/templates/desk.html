@@ -9511,7 +9511,7 @@ function liveSessionAuditCard(){
     marketTabs('system', meta)+tabPanel('system', m, 'system-audit-panel', body));
 }
 // ── 연구 계보 경고(instrument_workspaces.warnings · trading_scenario_views.expired_lineage) ──
-// 생산자(trade/application/build_instrument_workspace.py · build_trading_scenario_view.py)는 "끊긴
+// 생산자(워크스페이스·시나리오 뷰 빌더)는 "끊긴
 // 계보"(errors)와 "시간이 지나며 생긴 정상적 공존"(warnings·expired_lineage)을 **분리해** 싣는다.
 // 화면이 뒤쪽을 안 그리면 사용자는 후보·시나리오 링크가 왜 비었는지 영영 못 읽는다(§3-O 소비자 0).
 // 어휘 = 생산자 코드 문자열 그대로이고, 모르는 코드는 지어내지 않고 원문을 낸다.

@@ -488,6 +488,60 @@ def test_observe_once_boots_counterfactual_and_enters(tmp_path):
     assert {"ENTRY_SNAPSHOT", "FILL"} <= types
     snap_ev = next(e for e in evs if e["event_type"] == "ENTRY_SNAPSHOT")
     assert snap_ev["payload"]["setup_archetype"] == "INTRADAY_ORB"  # D1 native stamp
+    # L1-3: 유동성 상한 스탬프가 저널까지 흐른다(생산자 observe → ShadowBook → ENTRY_SNAPSHOT).
+    # 이 하네스의 지표 feed 는 완료봉 seam 이 없어 분모가 없다 — 그 사실이 계보로 남는 것이 계약이다
+    # (스탬프 자체가 빠지면 세션 감사의 '주문 크기 유동성 상한' 항목이 근거 없이 통과한다).
+    liq = snap_ev["payload"]["feature_snapshot"]["entry_meta"]["liquidity"]
+    assert liq["adv_basis"] == "unavailable"
+    assert liq["avg_daily_turnover_krw"] is None      # NaN → JSON null(0 으로 강등 금지)
+    # 이 하네스는 사이저 미주입(legacy 사이징)이라 참여율 상한 경로 자체가 없다 →
+    # 적용값을 지어내지 않는다(키 부재 = 미적용, "0% 참여" 라는 거짓이 아니다).
+    assert "participation_pct" not in liq
+
+
+def test_observe_once_stamps_the_official_adv_basis_when_the_ledger_has_it(tmp_path):
+    """L1-2/L1-3: 완료봉 + 공식 거래대금 seam 이 있으면 분모와 계보가 진입 저널에 각인된다."""
+    from dataclasses import replace as _replace
+
+    from trade.observe.feed.replay_feed import NullIndicatorFeed
+    from trade.shared.contracts.daily_bar import DailyBar
+
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    bars = tuple(
+        DailyBar(date=f"202608{i + 1:02d}", open=100.0, high=110.0, low=90.0,
+                 close=100.0, volume=1_000_000.0)
+        for i in range(20)
+    )
+
+    class _Feed(NullIndicatorFeed):
+        """완료봉 seam 만 채운 지표 feed(나머지는 honest None — 진입 경로 무변경)."""
+
+        def get_atr(self, _symbol):
+            return 500.0
+
+        def get_completed_bars(self, _symbol):
+            return bars
+
+    with http:
+        obs = build_observe_runtime(rt)
+        obs = _replace(
+            obs,
+            indicators=_Feed(),
+            # per-date 원장이 그 세션 공식 체결대금을 갖고 있는 상태.
+            official_turnover_lookup=lambda _symbol, _date: 2.0e8,
+        )
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id,
+                          max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)
+
+    snap_ev = next(
+        e for e in _events(rt.partition.log_dir) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )
+    liq = snap_ev["payload"]["feature_snapshot"]["entry_meta"]["liquidity"]
+    assert liq["adv_basis"] == "official"           # 종가x거래량 근사(1억)가 아니라 공식값(2억)
+    assert liq["avg_daily_turnover_krw"] == 2.0e8
+    assert liq["adv_official_days"] == 20 and liq["adv_proxy_days"] == 0
 
 
 def test_observe_once_e2e_entry_then_exit_round_trip(tmp_path):

@@ -312,3 +312,149 @@ def test_operator_env_override_still_wins_over_the_recalibrated_default(tmp_path
     universe.refresh_kr_liquidity_floor(settings, now_iso=_NOW)
     assert _load_universe_params(settings).min_turnover == 3_000_000_000.0
     assert load_entry_confirm_params(settings).turnover_min == 4_000_000_000.0
+
+
+# ── ⑧ L1-1 잣대 공존 창: 재교정 직후 같은 프로세스가 새 값을 본다 ────────────────────
+def _floor_cache_reset() -> None:
+    universe.reset_liquidity_floor_cache()
+
+
+def _observe_runtime_with(params) -> object:
+    """``current_entry_confirm_params`` 가 읽는 최소 런타임 스텁(필드 1개만 본다)."""
+
+    class _Obs:
+        entry_confirm_params = params
+
+    return _Obs()
+
+
+def test_entry_confirm_floor_follows_a_mid_process_recalibration(tmp_path: Path):
+    """부팅 1회 로드로 굳으면 월 경계에서 유니버스(새 값)와 발화 게이트(옛 값)가 갈린다.
+
+    뮤테이션 잠금: ``current_entry_confirm_params`` 가 원장을 다시 읽지 않고 부팅값을 그대로
+    돌려주면 이 단언이 red 다(구 동작 = 옛 하한 유지).
+    """
+    from trade.infra.runtime.observe_loop import (
+        current_entry_confirm_params,
+        load_entry_confirm_params,
+    )
+
+    _floor_cache_reset()
+    settings = _isolated(tmp_path)
+    cache_dir = market_ohlcv_cache_dir(tmp_path / "state")
+    for day in range(1, 21):
+        _write_cache_day(
+            cache_dir, f"202608{day:02d}",
+            {f"{i:06d}": (1.0e9 + i * 1.0e7, _BIG_CAP) for i in range(600)},
+        )
+    first = universe.refresh_kr_liquidity_floor(settings, now_iso=_NOW)
+    booted = load_entry_confirm_params(settings)
+    assert booted.turnover_min == first.value_krw
+    assert current_entry_confirm_params(_observe_runtime_with(booted)).turnover_min == (
+        first.value_krw
+    )
+
+    # 다음 달 세션이 들어와 하한이 재산출된다(다른 값이어야 검증이 유효).
+    for day in range(1, 21):
+        _write_cache_day(
+            cache_dir, f"202609{day:02d}",
+            {f"{i:06d}": (2.0e9 + i * 1.0e7, _BIG_CAP) for i in range(600)},
+        )
+    second = universe.refresh_kr_liquidity_floor(settings, now_iso="2026-10-01T00:00:00+00:00")
+    assert second.value_krw != first.value_krw
+
+    live = current_entry_confirm_params(_observe_runtime_with(booted))
+    assert live.turnover_min == second.value_krw
+    # 부팅 인스턴스 자체는 불변(순수 dataclass — 사본만 갈아끼운다).
+    assert booted.turnover_min == first.value_krw
+
+
+def test_operator_pinned_threshold_is_not_overwritten_by_the_ledger(tmp_path: Path):
+    from trade.infra.runtime.observe_loop import (
+        current_entry_confirm_params,
+        load_entry_confirm_params,
+    )
+
+    _floor_cache_reset()
+    settings = _isolated(tmp_path, ENTRY_CONFIRM_TURNOVER_MIN="4000000000")
+    cache_dir = market_ohlcv_cache_dir(tmp_path / "state")
+    for day in range(1, 21):
+        _write_cache_day(
+            cache_dir, f"202608{day:02d}",
+            {f"{i:06d}": (1.0e9 + i * 1.0e7, _BIG_CAP) for i in range(600)},
+        )
+    produced = universe.refresh_kr_liquidity_floor(settings, now_iso=_NOW)
+    booted = load_entry_confirm_params(settings)
+    live = current_entry_confirm_params(_observe_runtime_with(booted))
+    assert live.turnover_min == 4_000_000_000.0 != produced.value_krw
+    # env 로 고정하지 않은 bypass 임계는 계속 원장을 따라간다.
+    assert live.retest_bypass_turnover_krw == produced.value_krw * 2.0
+
+
+def test_missing_ledger_falls_back_to_the_fixed_floor_not_a_stale_value(tmp_path: Path):
+    from trade.entry.watch.entry_confirm import EntryConfirmParams
+    from trade.infra.runtime.observe_loop import current_entry_confirm_params
+
+    _floor_cache_reset()
+    booted = EntryConfirmParams(
+        turnover_min=2_800_000_000.0,
+        retest_bypass_turnover_krw=5_600_000_000.0,
+        liquidity_floor_state_dir=str(tmp_path / "state"),
+        liquidity_floor_derived=frozenset({"turnover_min", "retest_bypass_turnover_krw"}),
+    )
+    live = current_entry_confirm_params(_observe_runtime_with(booted))
+    assert live.turnover_min == universe.KR_MIN_TURNOVER_KRW      # 조용한 완화 없음
+    assert live.retest_bypass_turnover_krw == universe.KR_MIN_TURNOVER_KRW * 2.0
+
+
+# ── ⑨ L1-5 리테스트 bypass = 적용 하한의 배수(고정 100억 폐기) ───────────────────────
+def test_retest_bypass_turnover_is_derived_from_the_applied_floor(tmp_path: Path):
+    from trade.entry.watch.entry_confirm import RETEST_BYPASS_TURNOVER_MULT
+    from trade.infra.runtime.observe_loop import load_entry_confirm_params
+
+    _floor_cache_reset()
+    settings = _isolated(tmp_path)
+    cache_dir = market_ohlcv_cache_dir(tmp_path / "state")
+    for day in range(1, 21):
+        _write_cache_day(
+            cache_dir, f"202608{day:02d}",
+            {f"{i:06d}": (1.0e9 + i * 1.0e7, _BIG_CAP) for i in range(600)},
+        )
+    produced = universe.refresh_kr_liquidity_floor(settings, now_iso=_NOW)
+    params = load_entry_confirm_params(settings)
+    assert params.retest_bypass_turnover_krw == (
+        produced.value_krw * RETEST_BYPASS_TURNOVER_MULT
+    )
+    # 고정 100억이 남아 있으면 red(재교정값의 2배와 다르다).
+    assert params.retest_bypass_turnover_krw != 10_000_000_000.0
+
+
+# ── ⑩ L1-4 정책 계보: 적용 임계가 지문에 편입된다 ─────────────────────────────────
+def test_applied_liquidity_policy_splits_the_config_fingerprint(tmp_path: Path):
+    from trade.shared.utils.policy_lineage import public_config_hash
+
+    _floor_cache_reset()
+    settings = _isolated(tmp_path)
+    cache_dir = market_ohlcv_cache_dir(tmp_path / "state")
+    for day in range(1, 21):
+        _write_cache_day(
+            cache_dir, f"202608{day:02d}",
+            {f"{i:06d}": (1.0e9 + i * 1.0e7, _BIG_CAP) for i in range(600)},
+        )
+    universe.refresh_kr_liquidity_floor(settings, now_iso=_NOW)
+    applied = universe.applied_liquidity_policy(settings)
+    assert applied["liquidity_floor_basis"] == universe.FLOOR_BASIS_QUANTILE
+    assert applied["max_participation_pct"] == 1.0
+
+    env_only = public_config_hash(settings)
+    with_policy = public_config_hash(settings, applied)
+    assert env_only != with_policy  # 원장값이 지문에 실제로 들어간다
+
+    # 하한만 달라져도 코호트가 갈린다(같은 env·다른 잣대 = 다른 코호트).
+    shifted = dict(applied)
+    shifted["liquidity_floor_krw"] = float(applied["liquidity_floor_krw"]) + 1.0
+    assert public_config_hash(settings, shifted) != with_policy
+    # 참여율 상한도 같은 축.
+    tighter = dict(applied)
+    tighter["max_participation_pct"] = 0.5
+    assert public_config_hash(settings, tighter) != with_policy

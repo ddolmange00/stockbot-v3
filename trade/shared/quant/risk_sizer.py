@@ -282,10 +282,14 @@ class RiskSizer:
         적용한다. structure 경로에만 영향(support_floor·tier-ATR 경로 무영향). 기본 False(=SWING 하한)이라
         미지정 호출부는 byte-identical. trade_plan._finish_plan(스캐너 표시) 미러 — 드리프트 가드 강제.
 
-        ``avg_daily_turnover_krw`` (2026-09-06 유동성 참여율 상한): 그 종목의 N일 평균 거래대금.
+        ``avg_daily_turnover_krw`` (2026-09-06 유동성 참여율 상한): 그 종목의 N일 평균 거래대금
+        (:func:`average_daily_turnover` 산출 — 세션 값은 공식 체결대금 우선·근사 폴백).
         주어지면 최종 수량을 ``max_participation_pct``% x ADV 로 **줄인다**(차단이 아니라 clip —
         기회는 살리고 체결 충격만 깎는다). None/비유한/<=0 = ADV 생산자 부재 → **기존 동작 그대로**
-        이고 ``participation_pct`` 가 NaN 으로 남아 "적용 못 했다"가 결과에 보인다(조용한 강등 금지)."""
+        이고 ``participation_pct`` 가 NaN 으로 남아 "적용 못 했다"가 결과에 보인다(조용한 강등 금지).
+        결과의 ``participation_pct``·``capped_by`` 는 로그로만 끝나지 않고 진입 저널
+        (``ENTRY_SNAPSHOT.feature_snapshot.entry_meta.liquidity``)과 deny 원장 ``features`` 로
+        영속된다(L1-3 — 세션 감사 ``participation_cap_applied`` 의 입력)."""
         if structure_stop is not None and support_floor is not None:
             raise ValueError(
                 "size_long: structure_stop and support_floor are mutually exclusive "
@@ -462,34 +466,92 @@ class RiskSizer:
         )
 
 
-def average_daily_turnover_krw(bars, window: int = 20) -> float:
-    """완료 일봉 → **N일 평균 거래대금(KRW)**. 표본 부족·비유한이면 NaN(0 으로 강등 금지).
+# ADV(참여율 상한 분모)의 계보 어휘 — 세션마다 어느 축을 썼는지가 값과 함께 남는다.
+ADV_BASIS_OFFICIAL = "official"       # 전 세션 공식 체결대금(KRX ACC_TRDVAL)
+ADV_BASIS_MIXED = "mixed"             # 일부 세션만 공식, 나머지는 종가x거래량 근사
+ADV_BASIS_PROXY = "proxy"             # 전 세션 근사(공식 원장 부재)
+ADV_BASIS_UNAVAILABLE = "unavailable"  # 값 자체가 NaN(표본 부족·비유한) — 상한 미적용
 
-    ``bars`` = ``.close``/``.volume`` 을 가진 완료 일봉 시퀀스(오름차순 · 예:
+
+@dataclass(frozen=True)
+class AdvEstimate:
+    """N일 평균 거래대금 + 그 계보. ``value_krw`` NaN = 미가용(0 으로 강등 금지)."""
+
+    value_krw: float
+    basis: str
+    official_days: int = 0
+    proxy_days: int = 0
+
+    def __post_init__(self) -> None:
+        if self.basis not in (
+            ADV_BASIS_OFFICIAL, ADV_BASIS_MIXED, ADV_BASIS_PROXY, ADV_BASIS_UNAVAILABLE
+        ):
+            raise ValueError(f"unknown adv basis: {self.basis!r}")
+
+
+def average_daily_turnover(
+    bars, window: int = 20, *, official_lookup=None
+) -> AdvEstimate:
+    """완료 일봉 → **N일 평균 거래대금 + 계보**. 표본 부족·비유한이면 NaN(0 으로 강등 금지).
+
+    ``bars`` = ``.date``/``.close``/``.volume`` 을 가진 완료 일봉 시퀀스(오름차순 · 예:
     ``IndicatorFeed.get_completed_bars`` — ATR 과 **같은 캐시 baseline** 이라 추가 조회 0).
-    값은 종가x거래량 근사다: 공식 체결대금(Σ 체결가x수량)보다 중앙 +0.29% 높게 나온다(2026-09-03
-    실측 · krx_ohlcv_cache 모듈 docstring). 참여율 상한의 **분모**라 과대평가는 덜 보수적인
-    방향이지만 그 편향은 상한 1% 대비 무시 가능하고, 대안(공식 원장 판독)은 주문 틱에 파일 IO 를
-    들인다 — 근사를 쓰되 그 사실을 여기 적어 둔다(계보 은폐 금지).
+
+    **분모의 조정기준(2026-09-07 L1-2)**: 세션 값은 ①있으면 그 세션의 **공식 체결대금**
+    (KRX ``ACC_TRDVAL`` · ``official_lookup(date) -> float``, per-date 캐시 원장 판독)
+    ②없으면 종가x거래량 근사다. 근사만 쓰면 액면분할·병합 창에서 **수정주가 close x 원시 volume**
+    이 곱해져 분모가 배수만큼 왜곡된다(일봉 캐시의 bars 는 원주가 계약이나 feed 경로에 따라
+    수정주가가 섞일 수 있고, 그 혼합이 바로 이 곱을 깨뜨린다). 공식값은 그 세션에 실제로 오간
+    금액이라 조정기준과 무관하다. 계보는 :class:`AdvEstimate` 에 남는다(공식/혼합/근사).
+
+    look-ahead 0: 조회 날짜는 **입력 봉의 date 뿐**이다 — 완료봉 시퀀스 밖의 세션(결정 시점
+    이후·미완료 당일)은 어떤 경로로도 읽지 않는다.
 
     창(window)보다 봉이 적으면 있는 만큼 쓰지 않고 **NaN** 이다 — 표본이 3일뿐인 신규 상장의
     '평균'은 평균이 아니고, 그 값으로 참여율을 계산하면 상한이 근거 없는 숫자가 된다.
     """
     if window < 1:
-        return math.nan
+        return AdvEstimate(math.nan, ADV_BASIS_UNAVAILABLE)
     recent = list(bars)[-window:]
     if len(recent) < window:
-        return math.nan
+        return AdvEstimate(math.nan, ADV_BASIS_UNAVAILABLE)
     total = 0.0
+    official_days = 0
+    proxy_days = 0
     for bar in recent:
         close, volume = getattr(bar, "close", math.nan), getattr(bar, "volume", math.nan)
         if not (isinstance(close, (int, float)) and math.isfinite(close) and close > 0):
-            return math.nan
+            return AdvEstimate(math.nan, ADV_BASIS_UNAVAILABLE)
         if not (isinstance(volume, (int, float)) and math.isfinite(volume) and volume >= 0):
-            return math.nan
-        total += float(close) * float(volume)
+            return AdvEstimate(math.nan, ADV_BASIS_UNAVAILABLE)
+        official = math.nan
+        if official_lookup is not None:
+            date = getattr(bar, "date", None)
+            if isinstance(date, str) and date:
+                official = _to_float_or_nan(official_lookup(date))
+        if math.isfinite(official) and official > 0.0:
+            total += official
+            official_days += 1
+        else:
+            total += float(close) * float(volume)
+            proxy_days += 1
     avg = total / len(recent)
-    return avg if math.isfinite(avg) and avg > 0.0 else math.nan
+    if not (math.isfinite(avg) and avg > 0.0):
+        return AdvEstimate(math.nan, ADV_BASIS_UNAVAILABLE)
+    if official_days and not proxy_days:
+        basis = ADV_BASIS_OFFICIAL
+    elif official_days:
+        basis = ADV_BASIS_MIXED
+    else:
+        basis = ADV_BASIS_PROXY
+    return AdvEstimate(avg, basis, official_days=official_days, proxy_days=proxy_days)
+
+
+def _to_float_or_nan(value) -> float:
+    """조회 결과 → float(비수치·None·비유한은 NaN — 결손을 0 으로 강등하지 않는다)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return math.nan
+    return float(value) if math.isfinite(value) else math.nan
 
 
 def load_sizing_params(settings) -> SizingParams:

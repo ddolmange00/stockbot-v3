@@ -322,7 +322,7 @@ def _shadow_plan_legs(book, cand, *, atr, adv=None):
 
 
 class _AdvBar:
-    """완료 일봉 최소 계약(close·volume) — ``average_daily_turnover_krw`` 가 읽는 두 필드."""
+    """완료 일봉 최소 계약(close·volume) — ``average_daily_turnover`` 가 읽는 두 필드."""
 
     def __init__(self, close: float, volume: float) -> None:
         self.close, self.volume = close, volume
@@ -359,6 +359,12 @@ class _RtStub:
     @property
     def indicators(self):
         return self._I(self._atr, self._bars)
+
+    class _Obs:
+        # L1-2: 공식 거래대금 조회 seam(미배선 = None → 분모는 종가x거래량 근사·구 동작).
+        official_turnover_lookup = None
+
+    observe = _Obs()
 
 
 def test_ladder_build_leg_coords_match_shadow_fixed(tmp_path):

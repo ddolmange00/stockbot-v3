@@ -691,6 +691,64 @@ def read_liquidity_floor_ledger(state_dir: str | Path | None = None) -> Liquidit
     return floor
 
 
+# 원장 판독 mtime 캐시(프로세스-로컬): {경로: (stat 지문, 판독 결과)}. 지문 = (mtime_ns, size)
+# — 파일이 원자적으로 교체되면(atomic write) 둘 중 하나는 반드시 바뀐다.
+_FLOOR_LEDGER_CACHE: dict[str, tuple[tuple[int, int] | None, LiquidityFloor | None]] = {}
+
+
+def read_liquidity_floor_ledger_cached(
+    state_dir: str | Path | None = None,
+) -> LiquidityFloor | None:
+    """:func:`read_liquidity_floor_ledger` + **mtime 캐시** — 틱 경로용 판독 진입점.
+
+    왜 있나(2026-09-07 L1-1): 발화 확인 게이트는 부팅 1회 로드한 임계로 하루를 돈다. 월이 바뀐
+    첫 스캔이 하한을 재산출하면 유니버스는 새 값, 발화 게이트는 옛 값이 되어 **같은 프로세스
+    안에서 두 유동성 잣대가 공존**한다. 여기서 파일 stat 1회로 갱신을 감지해 그 창을 닫는다 —
+    JSON 판독은 지문(mtime_ns·size)이 바뀐 순간에만 한다(틱마다 파싱하지 않는다).
+
+    stat 실패(파일 부재 포함)는 지문 ``None`` 으로 캐시한다 — 원장이 생기면 지문이 바뀌므로
+    그때 판독한다(부재를 영구 고착시키지 않는다).
+    """
+    from trade.shared.paths import kr_liquidity_floor_path
+
+    path = kr_liquidity_floor_path(state_dir)
+    key = str(path)
+    try:
+        st = path.stat()
+        fingerprint: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        fingerprint = None
+    hit = _FLOOR_LEDGER_CACHE.get(key)
+    if hit is not None and hit[0] == fingerprint:
+        return hit[1]
+    floor = None if fingerprint is None else read_liquidity_floor_ledger(state_dir)
+    _FLOOR_LEDGER_CACHE[key] = (fingerprint, floor)
+    return floor
+
+
+def reset_liquidity_floor_cache() -> None:
+    """mtime 캐시 비우기(테스트 격리 훅 — 같은 경로를 다른 내용으로 재사용하는 tmp 픽스처용)."""
+    _FLOOR_LEDGER_CACHE.clear()
+
+
+def applied_liquidity_policy(settings: Any) -> dict[str, Any]:
+    """정책 계보 지문에 편입되는 **적용값**(env 문자열이 아니라 실제로 작용한 숫자).
+
+    왜(2026-09-07 L1-4): ``public_config_hash`` 는 env 만 해싱한다. 유동성 하한은 이제 **원장**
+    (데이터)에서 오고 참여율 상한은 env 미지정이면 코드 기본값이라, 임계가 바뀌어도 코호트가
+    갈리지 않았다 — 다른 잣대로 만든 거래가 한 코호트에 섞이면 성과 비교가 무의미해진다.
+    여기서 적용값을 계보 입력으로 노출한다(값 + 그 값의 근거 basis).
+    """
+    from trade.shared.quant.risk_sizer import load_sizing_params
+
+    floor = load_kr_liquidity_floor(settings)
+    return {
+        "liquidity_floor_krw": floor.value_krw,
+        "liquidity_floor_basis": floor.basis,
+        "max_participation_pct": load_sizing_params(settings).max_participation_pct,
+    }
+
+
 def load_kr_liquidity_floor(settings: Any, *, now_iso: str | None = None) -> LiquidityFloor:
     """**소비자 진입점**(판독 전용) — 유니버스 하한·발화 확인 게이트·데스크가 같이 부른다.
 

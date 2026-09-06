@@ -325,7 +325,20 @@ def _kr_playbooks() -> dict[str, Any]:
             "range_end_measurement_15m": _jsonable(orb.orb_range_end),
             "volume_lookback_bars": orb.orb_vol_lookback,
             "volume_surge_mult": orb.orb_vol_surge_mult,
+            # ⚠️ 이름이 같은 두 "거래대금 임계"가 이 계약 안에 공존한다(L1-6 라벨 분리):
+            #   ①여기 = ORB **장중** 거래대금 임계(고정) — 개장 직후 레인지 돌파가 실체 있는
+            #     거래로 뒷받침되는지 보는 신호층 문턱이고, V2 orb_breakout 이 쓰던 값 그대로다
+            #     (계보가 유니버스 하한과 다르므로 월별 재교정 대상이 아니다).
+            #   ②kr_scan.universe.min_turnover_krw = 유니버스·발화 **일** 거래대금 하한(월별 재교정).
+            # 두 값이 우연히 같은 50억에서 출발했을 뿐이라 한 이름으로 읽으면 "재교정했는데 왜
+            # 50억이지?"라는 오독이 생긴다 — 라벨과 근거를 값 옆에 붙여 둔다.
             "min_turnover_krw": orb.orb_min_turnover_krw,
+            "min_turnover_label": "ORB 장중 거래대금 임계(고정)",
+            "min_turnover_reason": (
+                "개장 직후 레인지 돌파가 실제 거래로 뒷받침되는지 보는 장중 문턱이다. "
+                "구 시스템에서 그대로 이어받은 고정 임계이고, 유니버스 유동성 하한과는 계보가 "
+                "달라 월별 재교정 대상이 아니다."
+            ),
             "qualify_above_pct": enrich_intraday._ORB_QUALIFY_ABOVE_PCT,
             "private_sources": {
                 "range_end_trigger_5m":
@@ -427,6 +440,12 @@ def _kr_scan() -> dict[str, Any]:
             # 실제로 적용 중인 거래대금 하한 = 재교정 원장의 값(원장 부재 시 고정 상수). 해설이
             # 상수만 보여주면 "50억"이라 적어 놓고 스캔은 28억으로 도는 거짓말이 된다.
             "min_turnover_krw": _liquidity_floor["value_krw"],
+            "min_turnover_label": "유니버스·발화 하한(월별 재교정)",
+            "min_turnover_reason": (
+                "시총 조건을 통과한 종목들의 하루 거래대금 분포에서 월별로 다시 산출하는 "
+                "하루 단위 유동성 하한이다. 스캔 유니버스와 발화 확인이 같은 값을 쓰며, "
+                "개장 직후 장중 거래대금 임계와는 다른 축이다."
+            ),
             "fixed_min_turnover_krw": universe.KR_MIN_TURNOVER_KRW,
             "liquidity_floor": _liquidity_floor,
             "measurement_min_market_cap_krw": universe.KR_MEASUREMENT_MIN_MARKET_CAP_KRW,

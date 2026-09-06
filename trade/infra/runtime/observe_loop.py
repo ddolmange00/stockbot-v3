@@ -96,6 +96,7 @@ from trade.entry.scenario_queue import (
 )
 from trade.entry.watch.engine_lens import lens_labels
 from trade.entry.watch.entry_confirm import (
+    RETEST_BYPASS_TURNOVER_MULT,
     EntryConfirmParams,
     ViResumeTracker,
     breakout_strength_ok,
@@ -210,7 +211,12 @@ from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.market_context.market_context_builder import load_board_flow_state
 from trade.observe.providers.dart_client import DartDisclosureProvider
 from trade.observe.providers.kr_earnings_calendar import load_kr_earnings_soon
-from trade.observe.providers.krx_universe import load_kr_liquidity_floor
+from trade.observe.providers.krx_universe import (
+    KR_MIN_TURNOVER_KRW,
+    applied_liquidity_policy,
+    load_kr_liquidity_floor,
+    read_liquidity_floor_ledger_cached,
+)
 from trade.risk.kill_switch import read_active, read_pause_active
 from trade.risk.risk_engine import RiskParams
 from trade.shared.contracts.candidate_schema import CandidateItem
@@ -256,7 +262,9 @@ from trade.shared.paths import (
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.market_regime import effective_manage_regime
 from trade.shared.quant.risk_sizer import (
-    average_daily_turnover_krw,
+    ADV_BASIS_UNAVAILABLE,
+    AdvEstimate,
+    average_daily_turnover,
     classify_market_cap_tier,
 )
 from trade.shared.quant.sector_rs import SectorRsLookup, normalize_sector_strength
@@ -420,6 +428,10 @@ class ObserveRuntime:
     # 소프트 게이트 — held 면 이번 틱 진입 발화만 보류(WATCH 유지), reject/청산 무접촉.
     entry_confirm_params: EntryConfirmParams = field(default_factory=EntryConfirmParams)
     vi_tracker: ViResumeTracker = field(default_factory=ViResumeTracker)
+    # L1-2(2026-09-07): 참여율 상한 분모의 **공식 거래대금** 조회 seam — ``(symbol, YYYYMMDD) ->
+    # ACC_TRDVAL(KRW)``. per-date 캐시 원장 판독(네트워크 0·KIS 콜 0). None = 미배선 → 분모는
+    # 종가x거래량 근사(구 동작·계보 proxy 로 각인). order_loop 도 같은 seam 을 쓴다(파리티).
+    official_turnover_lookup: Callable[[str, str], float] | None = None
     # S0D X-2(flow/13 §5): watcher 트리거-존 파라미터(env WATCHER_*·prior). 이 인스턴스는 위 ``watcher``
     # 를 build 한 것과 **동일**해야 한다(proximity tier 가 watcher 트리거 밴드와 발산 불가) → observe·
     # order_loop 의 proximity 산출이 module 상수가 아닌 이 필드를 SSOT 로 읽는다. 기본 = module 기본 prior.
@@ -785,8 +797,19 @@ def load_entry_confirm_params(settings: Settings) -> EntryConfirmParams:
     월별로 재교정되는데 여기만 50억으로 굳으면 두 게이트가 서로 다른 유동성 잣대를 갖는다(이원화).
     판독은 유니버스 로더와 **같은 원장**(``load_kr_liquidity_floor``)이고, env
     ``ENTRY_CONFIRM_TURNOVER_MIN`` 을 주면 그 값이 이긴다."""
+    from trade.shared.paths import resolve_state_dir
+
     d = EntryConfirmParams()
     _liquidity_floor = load_kr_liquidity_floor(settings)
+    _bypass_default = _liquidity_floor.value_krw * RETEST_BYPASS_TURNOVER_MULT
+    _derived = {
+        name
+        for name, env_key in (
+            ("turnover_min", "ENTRY_CONFIRM_TURNOVER_MIN"),
+            ("retest_bypass_turnover_krw", "RETEST_BYPASS_TURNOVER_KRW"),
+        )
+        if not (settings.get(env_key, "") or "").strip()
+    }
     return EntryConfirmParams(
         rvol_min=settings.get_float("ENTRY_CONFIRM_RVOL_MIN", d.rvol_min),
         turnover_min=settings.get_float(
@@ -797,9 +820,53 @@ def load_entry_confirm_params(settings: Settings) -> EntryConfirmParams:
         ),
         # W1-C1: 리테스트 강등 bypass 강도 임계(prior-first — shadow forward 조정).
         retest_bypass_rvol=settings.get_float("RETEST_BYPASS_RVOL", d.retest_bypass_rvol),
+        # 2026-09-07 L1-5: 고정 100억이 아니라 **적용 하한 x 배수**(관계를 식으로 고정).
         retest_bypass_turnover_krw=settings.get_float(
-            "RETEST_BYPASS_TURNOVER_KRW", d.retest_bypass_turnover_krw
+            "RETEST_BYPASS_TURNOVER_KRW", _bypass_default
         ),
+        # L1-1: env 로 고정하지 않은 임계만 원장 갱신을 따라간다(운영자 지정값은 계속 이긴다).
+        liquidity_floor_state_dir=str(resolve_state_dir(settings)),
+        liquidity_floor_derived=frozenset(_derived),
+    )
+
+
+def build_official_turnover_lookup(settings: Settings) -> Callable[[str, str], float]:
+    """``(symbol, YYYYMMDD) -> 공식 거래대금(ACC_TRDVAL, KRW)`` — per-date 캐시 원장 판독 seam.
+
+    참여율 상한의 분모(ADV)를 **공식 체결대금**으로 세우기 위한 조회기다(L1-2). 종가x거래량
+    재계산은 액면분할·병합 창에서 조정기준이 뒤섞이면 배수만큼 틀어지는데, 공식값은 그 세션에
+    실제로 오간 금액이라 조정기준과 무관하다. 판독 전용(fetch 0·네트워크 0)이고 날짜별 맵은
+    캐시 인스턴스가 프로세스 메모리에 1회만 적재한다. 결손(구 v1 파일·미캐시 날짜·미수록 종목)
+    은 NaN → 그 세션만 근사 폴백(계보 ``mixed``).
+    """
+    from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
+    from trade.shared.paths import market_ohlcv_cache_dir, resolve_state_dir
+
+    cache = MarketOhlcvCache(
+        market_ohlcv_cache_dir(resolve_state_dir(settings)), ("KR",), prefix="KR"
+    )
+
+    def _lookup(symbol: str, date: str) -> float:
+        turnover, _cap = cache.official_values(date, symbol)
+        return turnover
+
+    return _lookup
+
+
+def current_entry_confirm_params(obs: ObserveRuntime) -> EntryConfirmParams:
+    """이 틱에 적용할 발화 확인 임계 — 재교정 원장을 **mtime 캐시**로 재판독한 사본.
+
+    부팅 1회 로드만 하면 월 경계에서 유니버스(새 값)와 발화 게이트(옛 값)가 서로 다른 유동성
+    잣대를 갖는 창이 생긴다(L1-1 감사). 원장이 바뀌지 않았으면 파일 stat 1회로 끝나고 같은
+    객체를 돌려준다 — 판정 함수는 그대로 순수하고, order_loop 도 이 **한 헬퍼**를 쓴다(이원화 0).
+    원장 부재/손상이면 로더와 같은 규약으로 고정 하한을 쓴다(조용한 완화 없음).
+    """
+    params = obs.entry_confirm_params
+    if params.liquidity_floor_state_dir is None or not params.liquidity_floor_derived:
+        return params
+    floor = read_liquidity_floor_ledger_cached(params.liquidity_floor_state_dir)
+    return params.with_liquidity_floor(
+        floor.value_krw if floor is not None else KR_MIN_TURNOVER_KRW
     )
 
 
@@ -823,6 +890,7 @@ def build_observe_runtime(
     news_monitor: NewsDisclosureMonitor | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
+    official_turnover_lookup: Callable[[str, str], float] | None = None,
     kospi_regime_feed: KospiRegimeFeed | None = None,
     kosdaq_regime_feed: KospiRegimeFeed | None = None,
     sector_rs_lookup: SectorRsLookup | None = None,
@@ -962,6 +1030,7 @@ def build_observe_runtime(
         trading_calendar=trading_calendar,
         news_monitor=news_monitor,  # M-6: 보유 심볼 악재 공시 폴 게이트(None=비활성)
         entry_confirm_params=entry_confirm_params or EntryConfirmParams(),  # S0D X-A
+        official_turnover_lookup=official_turnover_lookup,  # L1-2: ADV 분모 공식 거래대금 seam
         watcher_params=watcher_params,  # S0D X-2: proximity SSOT(= watcher build 인스턴스)
     )
 
@@ -2282,6 +2351,11 @@ def _shadow_enter_or_plan(
             )
 
     established = False
+    # L1-3: 결정 시점 유동성 분모 계보(ev.entry_meta 에 observe 가 스탬프) → 진입 provenance 로
+    # 승계. ShadowBook 이 사이징 결과(participation_pct·capped_by)를 같은 구획에 덧쓴다.
+    _liquidity_meta = (ev.entry_meta or {}).get("liquidity")
+    if not isinstance(_liquidity_meta, dict):
+        _liquidity_meta = None
     try:
         if str(_route_pb) in _LADDER_PLAYBOOKS:
             established = shadow_book.consider_plan_entry(
@@ -2295,6 +2369,7 @@ def _shadow_enter_or_plan(
                 approval_lineage=approval_lineage,
                 # 참여율 상한 분모(order_loop 사다리와 같은 산출) — 사다리 총 수량 clip.
                 avg_daily_turnover_krw=ev.avg_daily_turnover_krw,
+                liquidity_meta=_liquidity_meta,  # L1-3: 분모 계보 스탬프
             )
         if not established:
             if ev.breakout_retest_queue and ev.breakout_trigger is not None:
@@ -2310,6 +2385,7 @@ def _shadow_enter_or_plan(
                     approval_lineage=approval_lineage,
                     # 참여율 상한 분모(눌림 사다리와 동일 축).
                     avg_daily_turnover_krw=ev.avg_daily_turnover_krw,
+                    liquidity_meta=_liquidity_meta,  # L1-3: 분모 계보 스탬프
                 )
             else:
                 _loose_meta = (ev.entry_meta or {}).get("loose_entry") or {}
@@ -2331,6 +2407,7 @@ def _shadow_enter_or_plan(
                         regime_state=ev.regime_state_used,
                         entry_meta=ev.entry_meta,
                         approval_lineage=approval_lineage,
+                        liquidity_meta=_liquidity_meta,  # L1-3: 분모 계보 스탬프
                     )
                     if not established:
                         _original_raw = _loose_meta.get("original_trigger_intent")
@@ -2360,6 +2437,7 @@ def _shadow_enter_or_plan(
                                 eod_flatten=_route_eod_flatten,
                                 regime_state=ev.regime_state_used,
                                 approval_lineage=approval_lineage,
+                                liquidity_meta=_liquidity_meta,  # L1-3
                             )
                 else:
                     established = shadow_book.consider_entry(
@@ -2381,6 +2459,7 @@ def _shadow_enter_or_plan(
                         eod_flatten=_route_eod_flatten,
                         regime_state=ev.regime_state_used,
                         approval_lineage=approval_lineage,
+                        liquidity_meta=_liquidity_meta,  # L1-3
                     )
         if established:
             _commit_fire_after_fill()
@@ -2566,11 +2645,13 @@ def _dry_run_entry(
     _scn_state = (
         scenario_state_fn(candidate.symbol, _primary_pb) if scenario_state_fn is not None else None
     )
+    # L1-1: 재교정 원장 갱신을 따라가는 임계(mtime 캐시 · 아래 발화 확인과 **같은 인스턴스**).
+    _confirm_params = current_entry_confirm_params(obs)
     _strength_ok = breakout_strength_ok(
         raw_rvol_opt,
         snapshot,
-        rvol_strong=obs.entry_confirm_params.retest_bypass_rvol,
-        turnover_strong=obs.entry_confirm_params.retest_bypass_turnover_krw,
+        rvol_strong=_confirm_params.retest_bypass_rvol,
+        turnover_strong=_confirm_params.retest_bypass_turnover_krw,
     )
     _pre_retest_watch = watch
     watch = demote_immediate_for_retest(
@@ -2603,7 +2684,19 @@ def _dry_run_entry(
         band_pct_by_archetype=band_pct_map(obs.watcher_params),
         params=obs.loose_entry_params,
     )
-    _entry_meta = {"loose_entry": _loose_decision.to_meta()}
+    _entry_meta: dict[str, object] = {"loose_entry": _loose_decision.to_meta()}
+    # L1-2/L1-3(2026-09-07): 참여율 상한의 분모와 그 **조정기준 계보**를 결정 시점에 한 번 산출해
+    # ①사이징(ShadowBook) ②진입 스탬프(ENTRY_SNAPSHOT feature_snapshot.entry_meta.liquidity)가
+    # 같은 값을 쓴다. 사이징 결과(participation_pct·capped_by)는 ShadowBook 이 이 자리에 덧쓴다.
+    _adv = _shadow_avg_turnover(
+        obs.indicators, candidate.symbol, obs.official_turnover_lookup
+    )
+    _entry_meta["liquidity"] = {
+        "avg_daily_turnover_krw": _adv.value_krw,
+        "adv_basis": _adv.basis,
+        "adv_official_days": _adv.official_days,
+        "adv_proxy_days": _adv.proxy_days,
+    }
     if _loose_decision.loose:
         # Preserve the exact watcher route that loose promoted.  Shadow may be unable to assemble
         # the multi-leg plan after sizing/tick rounding; in that case it must restore only this
@@ -2677,7 +2770,7 @@ def _dry_run_entry(
         snapshot,
         rvol=raw_rvol_opt,
         vi_cleared_recently=_vi_cleared_recently,
-        params=obs.entry_confirm_params,
+        params=_confirm_params,
     )
     # Adaptive cadence (observe-only): proximity to the entry zone + tier (hot/warm/cold) from the SAME
     # watcher verdict the activation used. Recorded (fetch_ok=True) so the scheduler re-prioritises.
@@ -2746,7 +2839,8 @@ def _dry_run_entry(
         # (sizer 주입 시)이 scenario_stop 대신 order_loop 과 동일한 ATR sizer stop 도출 → cohort R 분모 일치.
         atr=obs.indicators.get_atr(candidate.symbol),
         # 참여율 상한 분모 — ATR 과 **같은 완료봉 baseline**(추가 조회 0). seam 없는 feed·바 부족은 NaN.
-        avg_daily_turnover_krw=_shadow_avg_turnover(obs.indicators, candidate.symbol),
+        # 값·계보는 위 _adv 단일 산출(entry_meta.liquidity 스탬프와 같은 숫자).
+        avg_daily_turnover_krw=_adv.value_krw,
         support_floor=watch.support_floor,
         structure_stop=_structure_stop,  # S0D-D0: ShadowBook 이 구조 스톱 도출(order_loop parity)
         regime_state_used=_regime_used,  # 안 B: board-routed 레짐 측정축(단일 kospi 와 병기)
@@ -2755,17 +2849,27 @@ def _dry_run_entry(
     )
 
 
-def _shadow_avg_turnover(indicators: object, symbol: str) -> float:
-    """참여율 상한 분모(N일 평균 거래대금) — 완료봉 seam 이 있는 feed 에서만. 없으면 NaN(정직).
+def _shadow_avg_turnover(
+    indicators: object,
+    symbol: str,
+    official_lookup: Callable[[str, str], float] | None = None,
+) -> AdvEstimate:
+    """참여율 상한 분모(N일 평균 거래대금 + 계보) — 완료봉 seam 이 있는 feed 에서만. 없으면 NaN(정직).
 
-    order_loop 의 같은 산출(``average_daily_turnover_krw(get_completed_bars(...))``)과 **한 함수**를
+    order_loop 의 같은 산출(``average_daily_turnover(get_completed_bars(...))``)과 **한 함수**를
     공유해 shadow/live 수량 clip 이 같은 값을 쓴다. NullIndicatorFeed 처럼 seam 이 없으면 NaN 이고
-    사이저는 clip 을 적용하지 않는다(값을 지어내지 않는다).
+    사이저는 clip 을 적용하지 않는다(값을 지어내지 않는다). ``official_lookup`` 주어지면 각 세션
+    값은 공식 체결대금 우선(L1-2 · 결손 세션만 종가x거래량 근사).
     """
     getter = getattr(indicators, "get_completed_bars", None)
     if not callable(getter):
-        return math.nan
-    return average_daily_turnover_krw(getter(symbol) or ())
+        return AdvEstimate(math.nan, ADV_BASIS_UNAVAILABLE)
+    return average_daily_turnover(
+        getter(symbol) or (),
+        official_lookup=(
+            None if official_lookup is None else (lambda date: official_lookup(symbol, date))
+        ),
+    )
 
 
 def _observe_spread_pct(snap: PriceSnapshot | None) -> float | None:
@@ -4447,6 +4551,8 @@ def main(argv: list[str] | None = None) -> None:
         entry_confirm_params=load_entry_confirm_params(settings),
         # S0D X-2: watcher chase R:R·상한가 NEAR env(order_loop 과 SAME env·단일 소스).
         watcher_params=load_watcher_params(settings),
+        # L1-2: 참여율 상한 분모의 공식 거래대금 seam(order_loop 과 SAME 팩토리·판독 전용).
+        official_turnover_lookup=build_official_turnover_lookup(settings),
     )
 
     # AC-4 adaptive poll scheduler (held across passes). The budget is max CANDIDATE *snapshots* per
@@ -4648,6 +4754,8 @@ def main(argv: list[str] | None = None) -> None:
         state_root,
         code_fingerprint=current_code_fingerprint(),
         now_iso=utc_now_iso(),
+        # L1-4: env 뿐 아니라 **적용 임계**(재교정 하한·참여율 상한)로 코호트를 가른다.
+        applied_policy=applied_liquidity_policy(settings),
     )
 
     # DK-8: 외부 컨텍스트 counterfactual 스탬프 생산자(관측 전용). order_loop 진입 결정과 **같은 헬퍼**

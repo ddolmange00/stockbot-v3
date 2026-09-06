@@ -158,6 +158,25 @@ def _availability(observe_ledger: Path, *, start_utc: datetime, count: int, step
         _jsonl(observe_ledger / f"availability-{key}.jsonl", day_rows)
 
 
+def _entry_snapshot_row(**liquidity) -> dict:
+    """진입 저널 1행 — 유동성 구획(분모·출처·참여 비율·적용 상한)을 포함한다(L1-3 생산자 계약)."""
+    stamp = {
+        "avg_daily_turnover_krw": 5.0e9,
+        "adv_basis": "official",
+        "adv_official_days": 20,
+        "adv_proxy_days": 0,
+        "participation_pct": 0.06,
+        "capped_by": None,
+        "max_participation_pct": 1.0,
+    }
+    stamp.update(liquidity)
+    return {
+        "event_id": "e0", "event_type": "ENTRY_SNAPSHOT", "trade_id": "t1",
+        "ts": f"{_DATE}T00:59:00+00:00",
+        "payload": {"feature_snapshot": {"entry_meta": {"liquidity": stamp}}},
+    }
+
+
 def _kr_full_pass(roots: dict[str, Path]) -> None:
     """전 항목이 정상으로 판정되는 세션 원장 한 벌."""
     from trade.shared.utils.atomic_json import write_json
@@ -207,6 +226,7 @@ def _kr_full_pass(roots: dict[str, Path]) -> None:
     _jsonl(
         ledger / f"trade_events-{_DATE}.jsonl",
         [
+            _entry_snapshot_row(),
             {"event_id": "e1", "event_type": "FILL", "trade_id": "t1",
              "ts": f"{_DATE}T01:00:00+00:00",
              "payload": {"fill_model_revision": "kr_l1_counterfactual.v3"}},
@@ -423,6 +443,30 @@ def test_corrupt_ledger_is_reported_not_swallowed(tmp_path) -> None:
 # --------------------------------------------------------------------------- #
 # ③ US
 # --------------------------------------------------------------------------- #
+def _us_fill_gate_deny_row(reason: str) -> dict[str, Any]:
+    """미장 체결 게이트 거절 1건(생산자 SSOT = ``us_trade.manage.us_entry_deny``)."""
+    return {
+        "schema_version": "entry_deny.v1",
+        "event_id": f"us-entry-deny:{reason}",
+        "at_utc": f"{_US_DATE}T14:00:00+00:00",
+        "trading_date": _US_DATE,
+        "symbol": "AAPL",
+        "source": "shadow",
+        "action": "BLOCK",
+        "reason": reason,
+        "hard_block": None,
+        "playbook": "SWING_PULLBACK_BUY",
+        "situation": None,
+        "would_trigger": True,
+        "features": {
+            "market": "US", "stage": "FILL_GATE", "plan_id": "p1",
+            "strategy_id": "US-S02_52W_HIGH_PULLBACK", "leg_index": 1,
+            "limit_price": 100.0, "observed_price": 99.5, "gate_holds": [],
+            "comparison_arm": "LLM_SELECTED", "metric": 0.1, "cap": 0.5,
+        },
+    }
+
+
 def _us_pass(roots: dict[str, Path], tmp_path: Path) -> Path:
     from trade.shared.utils.atomic_json import write_json
 
@@ -448,7 +492,15 @@ def _us_pass(roots: dict[str, Path], tmp_path: Path) -> Path:
         {"version": 1, "market": "US",
          "sessions": {_US_DATE.replace("-", ""): {"session": _US_DATE, "panel_source": "ledger"}}},
     )
-    _jsonl(roots["us_ledger"] / f"entry_deny-{_US_DATE}.jsonl", [_deny_row("entry_hold")])
+    # 체결 게이트 발동은 이제 **durable 원장**에 남는다(구 구현은 러너 stdout 줄을 셌다 —
+    # 그 로그는 회전하면 사라져 증거가 없어졌다). stage 가 갈래를 가른다.
+    _jsonl(
+        roots["us_ledger"] / f"entry_deny-{_US_DATE}.jsonl",
+        [
+            _deny_row("entry_hold"),
+            _us_fill_gate_deny_row("fill_rejected_stop_atr_floor"),
+        ],
+    )
     _availability(
         roots["ledger"], start_utc=datetime(2026, 9, 8, 13, 0, tzinfo=UTC), count=100, step_sec=300
     )
@@ -478,6 +530,29 @@ def test_us_full_session_passes_every_item(tmp_path) -> None:
     failed = [(i.id, i.status, i.reason) for i in report.items if i.status != STATUS_PASS]
     assert failed == [], failed
     assert "세션 발동 1건" in _item(report, "us_fill_atr_gate").value
+
+
+def test_us_fill_gate_count_comes_from_the_durable_ledger_not_the_runner_log(tmp_path) -> None:
+    """로그 줄이 몇 개든 원장이 있으면 원장이 권위다(같은 사건을 두 출처로 합산하지 않는다)."""
+    roots = _roots(tmp_path)
+    log = _us_pass(roots, tmp_path)
+    log.write_text(
+        log.read_text(encoding="utf-8") * 4, encoding="utf-8",   # 로그만 4배로 부풀린다
+    )
+    item = _item(_run_us(roots, log), "us_fill_atr_gate")
+    assert "세션 발동 1건" in item.value
+    assert str(roots["us_ledger"]) in item.source_path
+
+
+def test_us_fill_gate_falls_back_to_the_runner_log_only_for_pre_wiring_sessions(
+    tmp_path,
+) -> None:
+    """원장 파티션 자체가 없는 옛 세션은 러너 로그가 유일한 증거다 — 그때만 폴백한다."""
+    roots = _roots(tmp_path)
+    log = _us_pass(roots, tmp_path)
+    (roots["us_ledger"] / f"entry_deny-{_US_DATE}.jsonl").unlink()
+    item = _item(_run_us(roots, log), "us_fill_atr_gate")
+    assert "세션 발동 1건" in item.value and str(log) in item.source_path
 
 
 def test_us_plan_registration_fails_when_candidates_never_became_plans(tmp_path) -> None:
@@ -827,3 +902,79 @@ def test_previous_us_session_walks_back_over_the_weekend() -> None:
     from trade.shared.us_calendar import UsTradingCalendar
 
     assert previous_us_session(date(2026, 9, 7), calendar=UsTradingCalendar()) == date(2026, 9, 4)
+
+
+# --------------------------------------------------------------------------- #
+# 주문 크기 유동성 상한(L1-3 소비자)
+# --------------------------------------------------------------------------- #
+def test_participation_cap_item_reads_the_entry_liquidity_stamp(tmp_path) -> None:
+    roots = _roots(tmp_path)
+    _kr_full_pass(roots)
+    item = _item(_run_kr(roots), "participation_cap_applied")
+    assert item.status == STATUS_PASS
+    assert "진입 1건" in item.value and "근거 기록 1건" in item.value
+    assert "공식 체결대금" in item.value          # 분모 출처가 사람 문장으로 보인다
+
+
+def test_participation_cap_item_fails_when_the_stamp_is_missing(tmp_path) -> None:
+    """뮤테이션 잠금: 진입 경로가 스탬프를 끊으면 이 항목이 red 여야 한다(조용한 통과 금지)."""
+    roots = _roots(tmp_path)
+    _kr_full_pass(roots)
+    _jsonl(
+        roots["ledger"] / f"trade_events-{_DATE}.jsonl",
+        [
+            {"event_id": "e0", "event_type": "ENTRY_SNAPSHOT", "trade_id": "t1",
+             "ts": f"{_DATE}T00:59:00+00:00", "payload": {"feature_snapshot": {}}},
+            {"event_id": "e1", "event_type": "FILL", "trade_id": "t1",
+             "ts": f"{_DATE}T01:00:00+00:00",
+             "payload": {"fill_model_revision": "kr_l1_counterfactual.v3"}},
+        ],
+    )
+    item = _item(_run_kr(roots), "participation_cap_applied")
+    assert item.status == STATUS_FAIL
+    assert "근거 기록 0건" in item.value
+
+
+def test_participation_cap_item_fails_when_no_entry_could_measure_the_denominator(tmp_path) -> None:
+    roots = _roots(tmp_path)
+    _kr_full_pass(roots)
+    _jsonl(
+        roots["ledger"] / f"trade_events-{_DATE}.jsonl",
+        [_entry_snapshot_row(
+            avg_daily_turnover_krw=None, adv_basis="unavailable", participation_pct=None,
+        )],
+    )
+    item = _item(_run_kr(roots), "participation_cap_applied")
+    assert item.status == STATUS_FAIL
+    assert "비율 미측정 1건" in item.value and "분모 없음" in item.value
+
+
+def test_participation_cap_item_counts_the_sessions_where_the_cap_bound(tmp_path) -> None:
+    roots = _roots(tmp_path)
+    _kr_full_pass(roots)
+    _jsonl(
+        roots["ledger"] / f"trade_events-{_DATE}.jsonl",
+        [
+            _entry_snapshot_row(capped_by="participation", participation_pct=1.0),
+            _entry_snapshot_row(capped_by="max_position+participation", participation_pct=0.9,
+                                adv_basis="mixed"),
+            _entry_snapshot_row(capped_by="max_position", participation_pct=0.2),
+        ],
+    )
+    item = _item(_run_kr(roots), "participation_cap_applied")
+    assert item.status == STATUS_PASS
+    assert "진입 3건" in item.value and "상한 적용 2건" in item.value
+    assert "공식+근사 혼합" in item.value
+
+
+def test_participation_cap_item_is_insufficient_without_entries(tmp_path) -> None:
+    roots = _roots(tmp_path)
+    _kr_full_pass(roots)
+    _jsonl(
+        roots["ledger"] / f"trade_events-{_DATE}.jsonl",
+        [{"event_id": "e1", "event_type": "FILL", "trade_id": "t1",
+          "ts": f"{_DATE}T01:00:00+00:00",
+          "payload": {"fill_model_revision": "kr_l1_counterfactual.v3"}}],
+    )
+    item = _item(_run_kr(roots), "participation_cap_applied")
+    assert item.status == STATUS_INSUFFICIENT and "진입 0건" in item.value

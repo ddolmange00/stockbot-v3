@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -111,16 +112,33 @@ class PolicyLineage:
         return lineage
 
 
-def public_config_hash(settings: Settings) -> str:
-    # Persist only the digest, never raw settings.  Excluding secret-bearing keys avoids turning a
-    # low-entropy token/account value into an offline comparison oracle.  All other env values are
-    # deliberately included: an unknown new trading knob must split cohorts by default rather than
-    # be silently omitted from an allowlist.
-    public = {
+def public_config_hash(
+    settings: Settings, applied_policy: Mapping[str, object] | None = None
+) -> str:
+    """설정 지문 — env(비밀 제외) + **적용 정책값**(``applied_policy``).
+
+    Persist only the digest, never raw settings.  Excluding secret-bearing keys avoids turning a
+    low-entropy token/account value into an offline comparison oracle.  All other env values are
+    deliberately included: an unknown new trading knob must split cohorts by default rather than
+    be silently omitted from an allowlist.
+
+    ``applied_policy`` (2026-09-07 L1-4): env 문자열이 아니라 **실제로 작용한 임계**다. 유동성
+    하한은 이제 월별 재교정 원장(데이터)에서 오고 참여율 상한은 env 미지정 시 코드 기본값이라,
+    env 만 해싱하면 잣대가 바뀌어도 같은 코호트로 묶여 성과 비교가 오염된다. 이 값이 바뀌면
+    지문이 갈리는 것은 **의도된 코호트 분리**다. None/빈 매핑 = 구 지문과 동일(하위호환).
+    호출부가 만든다(계층 규칙 — 이 base 모듈은 코어 provider 를 import 하지 않는다:
+    ``trade.observe.providers.krx_universe.applied_liquidity_policy``).
+    """
+    public: dict[str, object] = {
         key: settings.get(key, "") or ""
         for key in sorted(settings.keys())
         if not any(part in key.upper() for part in _SENSITIVE_KEY_PARTS)
     }
+    if applied_policy:
+        # 예약 키 하나로 감싸 env 키와 절대 충돌하지 않게 한다(env 이름은 대문자·이 키는 소문자).
+        public["__applied_policy__"] = {
+            str(k): applied_policy[k] for k in sorted(applied_policy)
+        }
     canonical = json.dumps(public, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -132,7 +150,9 @@ def resolve_policy_lineage(
     code_fingerprint: str,
     now_iso: str,
     trial_id: str | None = None,
+    applied_policy: Mapping[str, object] | None = None,
 ) -> PolicyLineage:
+    """활성 정책 계보 확정/승계. ``applied_policy`` = :func:`public_config_hash` 참조(L1-4)."""
     if not code_fingerprint:
         raise PolicyLineageError("code_fingerprint must not be empty")
     try:
@@ -146,7 +166,7 @@ def resolve_policy_lineage(
 
     root = Path(state_root)
     path = root / _FILENAME
-    config_hash = public_config_hash(settings)
+    config_hash = public_config_hash(settings, applied_policy)
     if path.exists():
         try:
             prior_raw = read_json_or_none(path)

@@ -408,14 +408,19 @@ def test_loose_watch_becomes_immediate_with_one_third_qty_and_one_r_cap(tmp_path
     loose_decision = loose_rt.sidecar.get(loose_rt.observe.osm.all_orders()[0].order_id).decision
     assert full_decision is not None and loose_decision is not None
     assert loose.entry_evals[TARGET].trigger_intent == "immediate"
-    assert loose.entry_evals[TARGET].entry_meta == {
-        "loose_entry": {
-            "loose": True,
-            "tranche_fraction": 1.0 / 3.0,
-            "reason": "loose_immediate",
-            "original_trigger_intent": "watch",
-            "original_limit_price": None,
-        }
+    _loose_meta = loose.entry_evals[TARGET].entry_meta
+    assert _loose_meta["loose_entry"] == {
+        "loose": True,
+        "tranche_fraction": 1.0 / 3.0,
+        "reason": "loose_immediate",
+        "original_trigger_intent": "watch",
+        "original_limit_price": None,
+    }
+    # L1-3: 평가행에는 결정 시점 유동성 분모·계보만 실린다(사이징 결과는 저널·deny 원장 소관 —
+    # 평가행에 섞으면 shadow 평가행과 파리티가 깨진다).
+    assert set(_loose_meta) == {"loose_entry", "liquidity"}
+    assert set(_loose_meta["liquidity"]) == {
+        "avg_daily_turnover_krw", "adv_basis", "adv_official_days", "adv_proxy_days",
     }
     assert loose_decision.qty == int(full_decision.qty * (1.0 / 3.0))
     assert loose_decision.risk_amount_krw == loose_decision.per_share_risk * loose_decision.qty
@@ -460,7 +465,11 @@ def test_loose_entry_order_observe_parity_and_risk_engine_traversal(tmp_path):
     )
 
     assert order_row.trigger_intent == observe_row.trigger_intent == "immediate"
+    # shadow==live 평가행 파리티(유동성 구획 포함 — 두 경로가 같은 분모·같은 계보를 본다).
     assert order_row.entry_meta == observe_row.entry_meta
+    assert order_row.entry_meta["liquidity"]["adv_basis"] == (
+        observe_row.entry_meta["liquidity"]["adv_basis"]
+    )
     assert len(calls) == 1
     assert submission is not None and submission.submitted is True
     assert calls[0][0].proposed_qty == submission.qty

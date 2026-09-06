@@ -152,6 +152,8 @@ from trade.infra.runtime.observe_loop import (
     ObserveRuntime,
     ScenarioQueueReloader,
     build_observe_runtime,
+    build_official_turnover_lookup,
+    current_entry_confirm_params,
     intraday_bars_degraded,
     load_activation_params,
     load_entry_confirm_params,
@@ -250,6 +252,7 @@ from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.market_context.market_context_builder import load_board_flow_state
 from trade.observe.providers.dart_client import DartDisclosureProvider
 from trade.observe.providers.kr_earnings_calendar import load_kr_earnings_soon
+from trade.observe.providers.krx_universe import applied_liquidity_policy
 from trade.risk.capital_accounting import GrossExposure, compute_gross_exposure
 from trade.risk.kill_switch import KillSwitch, read_active, read_pause_active
 from trade.risk.models import PortfolioState, RiskContext, RiskResult
@@ -301,10 +304,12 @@ from trade.shared.quant.cost_model import DEFAULT_KR_COST, realized_net_krw
 from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.quant.market_regime import effective_manage_regime
 from trade.shared.quant.risk_sizer import (
+    ADV_BASIS_UNAVAILABLE,
+    AdvEstimate,
     RiskSizer,
     SizingParams,
     SizingResult,
-    average_daily_turnover_krw,
+    average_daily_turnover,
     classify_market_cap_tier,
     load_sizing_params,
 )
@@ -634,6 +639,7 @@ def build_order_runtime(
     context_mult_params: ContextMultParams | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
+    official_turnover_lookup: Callable[[str, str], float] | None = None,
     sector_rs_lookup: SectorRsLookup | None = None,
     interpretation_path: Path | None = None,
     surface_snapshot_path: Path | None = None,
@@ -666,6 +672,7 @@ def build_order_runtime(
         context_mult_params=context_mult_params,  # P3: 컨텍스트 소프트 배수 env
         entry_confirm_params=entry_confirm_params,  # S0D X-A: 발화 틱 확인 게이트 env
         watcher_params=watcher_params,  # S0D X-2: watcher chase R:R·상한가 NEAR env
+        official_turnover_lookup=official_turnover_lookup,  # L1-2: ADV 분모 공식 거래대금 seam
     )
     # P2-6: the live indicator feed (daily-bar baselines) is quote-type traffic too -> route it
     # through the SAME client the snapshot feed uses (quote client when split, main otherwise).
@@ -3281,18 +3288,24 @@ def _compute_mtm(
 
 
 
-def _avg_turnover_krw(rt: OrderRuntime, symbol: str) -> float:
-    """참여율 상한의 분모 = 그 종목 N일 평균 거래대금(KRW). 없으면 NaN(정직).
+def _avg_turnover_krw(rt: OrderRuntime, symbol: str) -> AdvEstimate:
+    """참여율 상한의 분모 = 그 종목 N일 평균 거래대금(KRW) **+ 그 값의 계보**. 없으면 NaN(정직).
 
     ATR 과 **같은 완료봉 baseline 캐시**라 추가 KIS 콜 0 이다. feed 가 완료봉 seam 을 안 갖거나
     바가 부족하면 NaN → 사이저/사다리가 clip 을 적용하지 못했다는 사실이 participation_pct=NaN 으로
     남는다(조용한 강등 금지). shadow 의 ``observe_loop._shadow_avg_turnover`` 와 **같은 산출**
-    (``average_daily_turnover_krw(get_completed_bars(...))``) — 두 경로 수량 clip 이 같은 값을 쓴다.
+    (``average_daily_turnover(get_completed_bars(...))``) — 두 경로 수량 clip 이 같은 값을 쓴다.
+    L1-2(2026-09-07): 세션 값은 **공식 체결대금 우선**(runtime seam ``official_turnover_lookup``),
+    결손 세션만 종가x거래량 근사 → 계보 official|mixed|proxy 가 값과 함께 스탬프된다.
     """
     get_bars = getattr(rt.indicators, "get_completed_bars", None)
     if not callable(get_bars):
-        return math.nan
-    return average_daily_turnover_krw(get_bars(symbol) or ())
+        return AdvEstimate(math.nan, ADV_BASIS_UNAVAILABLE)
+    lookup = rt.observe.official_turnover_lookup
+    return average_daily_turnover(
+        get_bars(symbol) or (),
+        official_lookup=(None if lookup is None else (lambda date: lookup(symbol, date))),
+    )
 
 
 # --------------------------- 사다리(2-leg) live 배선 ---------------------------
@@ -3395,7 +3408,8 @@ def _build_ladder_for_candidate(
     max_position_pct = rt.sizer.params.max_position_pct
     # 참여율 상한(2026-09-07): 사다리 총 notional 도 단일 진입과 **같은 분모/같은 %** 로 clip.
     # 이 인자가 없던 동안 사다리 경로만 상한을 우회했다(S2 감사). NaN = ADV 미가용 → 미적용.
-    adv_krw = _avg_turnover_krw(rt, candidate.symbol)
+    adv = _avg_turnover_krw(rt, candidate.symbol)
+    adv_krw = adv.value_krw
     max_participation_pct = rt.sizer.params.max_participation_pct
     plan_id = f"{run_id}:{candidate.symbol}:ladder"
     created_at = utc_now_iso()
@@ -3950,10 +3964,13 @@ def _evaluate_and_submit_entry(
     _scn_state = (
         scenario_state_fn(symbol, _primary_route) if scenario_state_fn is not None else None
     )
+    # L1-1: 재교정 원장 갱신을 따라가는 임계(mtime 캐시 · 아래 발화 확인과 **같은 인스턴스**·
+    # observe 와 같은 헬퍼). 부팅값으로 굳으면 월 경계에서 유니버스와 잣대가 갈린다.
+    _confirm_params = current_entry_confirm_params(rt.observe)
     _strength_ok = breakout_strength_ok(
         raw_rvol_opt, snapshot,
-        rvol_strong=rt.observe.entry_confirm_params.retest_bypass_rvol,
-        turnover_strong=rt.observe.entry_confirm_params.retest_bypass_turnover_krw,
+        rvol_strong=_confirm_params.retest_bypass_rvol,
+        turnover_strong=_confirm_params.retest_bypass_turnover_krw,
     )
     _pre_retest_watch = watch
     watch = demote_immediate_for_retest(
@@ -3989,7 +4006,17 @@ def _evaluate_and_submit_entry(
         band_pct_by_archetype=band_pct_map(rt.observe.watcher_params),
         params=rt.observe.loose_entry_params,
     )
-    _entry_meta = {"loose_entry": _loose_decision.to_meta()}
+    _entry_meta: dict[str, object] = {"loose_entry": _loose_decision.to_meta()}
+    # L1-2/L1-3: 참여율 상한 분모와 그 조정기준 계보(결정 시점 사실) — shadow ``_dry_run_entry`` 와
+    # **같은 키·같은 산출**이라 평가행 entry_meta 파리티(shadow==live)가 유지된다. 사이징 결과
+    # (participation_pct·capped_by)는 평가행이 아니라 진입 저널·deny 원장에만 실린다(아래).
+    _adv = _avg_turnover_krw(rt, symbol)
+    _entry_meta["liquidity"] = {
+        "avg_daily_turnover_krw": _adv.value_krw,
+        "adv_basis": _adv.basis,
+        "adv_official_days": _adv.official_days,
+        "adv_proxy_days": _adv.proxy_days,
+    }
     if _loose_decision.loose:
         _entry_meta["loose_entry"]["original_trigger_intent"] = _pre_loose_watch.intent.value
         _entry_meta["loose_entry"]["original_limit_price"] = _pre_loose_watch.limit_price
@@ -4032,7 +4059,7 @@ def _evaluate_and_submit_entry(
         candidate, snapshot,
         rvol=raw_rvol_opt,
         vi_cleared_recently=_vi_cleared_recently,
-        params=rt.observe.entry_confirm_params,
+        params=_confirm_params,
     )
     would_trigger = (
         activation.activated and triggering and gate_open and _disabled_id is None
@@ -4247,7 +4274,7 @@ def _evaluate_and_submit_entry(
     # 단일 소스(shadow ev.atr = obs.indicators.get_atr 와 SAME producer). 한 번 조회해 둘 다에 재사용(발산 0).
     _daily_atr = rt.indicators.get_atr(symbol)
     # 유동성 참여율 상한의 분모(단일 진입·사다리 공용 helper — 두 경로가 같은 값을 쓴다).
-    _adv_krw = _avg_turnover_krw(rt, symbol)
+    _adv_krw = _adv.value_krw
     sizing = rt.sizer.size_long(
         entry_price=entry_px,
         atr=_finite_or_zero(_daily_atr),
@@ -4403,6 +4430,18 @@ def _evaluate_and_submit_entry(
                 notional_krw=entry_px * leg1.qty,
                 capped_by="loose_first_tranche",
             )
+    # L1-3(2026-09-07): 유동성 상한 스탬프를 **원장까지** 흘린다. 구 코드는 participation_pct·
+    # capped_by 를 로그로만 남겨(risk_sizer_sized) 사후에 "그 세션에 참여율 상한이 몇 번 물었나"를
+    # 원장만으로 셀 수 없었다 — 감사 항목(participation_cap_applied)의 입력이 여기서 생긴다.
+    # 관측 전용: entry_meta(→ ENTRY_SNAPSHOT.feature_snapshot)·deny features 두 sink 로만 흐르고
+    # 액션·수량·가격·리스크 판정에는 들어가지 않는다. 사이징 조정(유리체결 리스케일·allocator·
+    # loose 1차)이 모두 끝난 **최종 수량** 기준이다.
+    _liquidity_meta: dict[str, object] = {
+        **_entry_meta["liquidity"],
+        "participation_pct": sizing.participation_pct,
+        "capped_by": sizing.capped_by,
+        "max_participation_pct": rt.sizer.params.max_participation_pct,
+    }
     if sizing.sizable:
         risk = rt.risk_engine.evaluate(
             RiskContext(
@@ -4513,6 +4552,8 @@ def _evaluate_and_submit_entry(
         for key, value in (
             ("external_context", _ectx_stamp),
             ("event_window", _event_window_stamp),
+            # L1-3: 실제 적용된 유동성 상한(관측 전용) → ENTRY_SNAPSHOT feature_snapshot.
+            ("liquidity", _liquidity_meta if _persisted else None),
         )
         if value is not None
     }
@@ -4546,6 +4587,9 @@ def _evaluate_and_submit_entry(
                     "external_context": _ectx_stamp,
                     # SH-9.2⑥ 이벤트 창 would-block — 같은 드롭 규약(관측 전용).
                     "event_window": _event_window_stamp,
+                    # L1-3: 유동성 분모 계보 + 실제 적용된 상한(거부 행에도 남겨야 "참여율 때문에
+                    # 못 샀다"가 원장에서 읽힌다 — 진입 저널과 같은 구획 이름).
+                    "liquidity": _liquidity_meta,
                 },
             )
         )
@@ -7743,6 +7787,7 @@ def run_supervised_order_loop(
     kosdaq_index_iscd: str | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
+    official_turnover_lookup: Callable[[str, str], float] | None = None,  # L1-2: ADV 분모 seam
     interpretation_path: Path | None = None,   # O-1: main 이 env-resolved 경로 주입(미주입 = 팩토리 자가 유도)
     surface_snapshot_path: Path | None = None,  # O-1: SAME env(DATA_OBSERVE_DIR) — writer/shadow 와 단일 해석
     policy_lineage: PolicyLineage | None = None,
@@ -7790,6 +7835,7 @@ def run_supervised_order_loop(
             kosdaq_index_iscd=kosdaq_index_iscd,  # 안 B: KOSDAQ 레짐 지수코드(재기동에도 유지)
             entry_confirm_params=entry_confirm_params,  # S0D X-A(재기동에도 유지)
             watcher_params=watcher_params,  # S0D X-2(재기동에도 유지)
+            official_turnover_lookup=official_turnover_lookup,  # L1-2(재기동에도 유지)
             interpretation_path=interpretation_path,  # O-1: env-resolved(재기동에도 유지)
             surface_snapshot_path=surface_snapshot_path,  # O-1: env-resolved(재기동에도 유지)
         )
@@ -8165,6 +8211,8 @@ def main(argv: list[str] | None = None) -> None:
         state_root,
         code_fingerprint=current_code_fingerprint(),
         now_iso=utc_now_iso(),
+        # L1-4: env 뿐 아니라 **적용 임계**(재교정 하한·참여율 상한)로 코호트를 가른다.
+        applied_policy=applied_liquidity_policy(settings),
     )
 
     # P1-3: calm STATE-TRANSITION pushes (진입/청산/부분청산/상태변화) — INFORMATIONAL, distinct from the
@@ -8317,6 +8365,8 @@ def main(argv: list[str] | None = None) -> None:
         entry_confirm_params=load_entry_confirm_params(settings),
         # S0D X-2: watcher chase R:R·상한가 NEAR env(observe 와 SAME env·단일 소스).
         watcher_params=load_watcher_params(settings),
+        # L1-2: 참여율 상한 분모의 공식 거래대금 seam(observe 와 SAME 팩토리·판독 전용).
+        official_turnover_lookup=build_official_turnover_lookup(settings),
         # O-1: LLM 해석·표면 스냅샷 경로 = env-resolved 명시 주입(writer·shadow observe main 과
         # resolve_* 단일 해석 지점 공유 — 구 "live 만 상수 경로" 파리티 드리프트 봉합).
         interpretation_path=resolve_state_dir(settings) / INTERPRETATION_FILENAME,

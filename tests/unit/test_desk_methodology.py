@@ -191,6 +191,24 @@ class TestKrPlaybookParams:
         assert vwap["chase_near_high_pct"] == enrich_intraday._CHASE_NEAR_HIGH_PCT == 1.0
         assert vwap["pullback_near_vwap_pct"] == enrich_intraday._PULLBACK_NEAR_VWAP_PCT == 2.0
 
+    def test_the_two_turnover_thresholds_are_labelled_apart(self, doc):
+        """L1-6: 같은 이름의 두 "거래대금 임계"를 라벨·사유로 분리한다.
+
+        하나는 월별 재교정되는 **일** 유동성 하한(유니버스·발화), 다른 하나는 고정된 ORB **장중**
+        임계다. 라벨이 없으면 재교정 후 "50억이라 적혀 있는데 스캔은 28억"으로 읽혀 해설이
+        거짓말처럼 보인다.
+        """
+        universe_block = doc["kr_scan"]["universe"]
+        orb = doc["kr_scan"]["playbooks"]["orb"]
+        assert universe_block["min_turnover_label"] == "유니버스·발화 하한(월별 재교정)"
+        assert orb["min_turnover_label"] == "ORB 장중 거래대금 임계(고정)"
+        assert universe_block["min_turnover_label"] != orb["min_turnover_label"]
+        # 각 값에 근거 한 줄(사람 문장)이 붙는다 — 값만 있으면 왜 다른지 알 수 없다.
+        assert "월별" in universe_block["min_turnover_reason"]
+        assert "장중" in orb["min_turnover_reason"]
+        for text in (universe_block["min_turnover_reason"], orb["min_turnover_reason"]):
+            assert "()" not in text  # 운영 식별자(함수 호출 표기) 금지
+
     def test_momentum_pullback_tiers_render_the_real_bucket_bounds(self, doc):
         from trade.strategy.signals.specialists.momentum_pullback import MomentumPullbackParams
 
