@@ -1539,6 +1539,8 @@ function freshBadgeHtml(s){
   var f=freshOf(s);
   var tone=FRESH_TONE[f.level]||'warn';
   var ko=FRESH_KO[f.level]||f.level;
+  // DEGRADED 의 두 원인(손상 구획 / 낡은 구획)을 한 낱말로 뭉개지 않는다 — 낡음만 있으면 "손상"이라 하지 않는다.
+  if(f.level==='DEGRADED'&&!(f.broken_sections||[]).length&&(f.stale_sections||[]).length) ko='일부 낡음';
   return '<span class="badge '+tone+'" title="'+esc(f.reason||'')+'"><span class="dot"></span>데이터 '+
     esc(f.level)+' · '+esc(ko)+'</span>';
 }
