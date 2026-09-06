@@ -921,6 +921,11 @@ def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
     )
     view["ownership"] = "BOT_SHADOW"
     view["execution_authority"] = "SHADOW_ONLY"
+    # W13-S1 후속(2026-09-06): 관리 축 2종 — 원장(shadow_lifecycle._serialize_position)에는 진입 시점부터
+    # 있었고 이 화이트리스트에서만 끊겨 자동매매 화면이 "ATR·구조 저점을 모른다"고 정직 표기하던 것.
+    # 값을 재계산하지 않는다(부재 = None honest-blank).
+    view["atr_at_entry"] = _finite(pos.get("atr_at_entry"))
+    view["structure_lo"] = _finite(pos.get("structure_lo"))
     # DK-18 S7 A3: 슬리브(단타/스윙) 축. 원장에는 진입 시점부터 있었고(``shadow_lifecycle``
     # ``_serialize_position`` 의 ``style_at_entry``) 이 화이트리스트에서만 끊겨 표면 소비자
     # (``position_narrative._sleeve``)가 전건 ``UNKNOWN`` 을 봤다. 값은 원장 그대로 싣고 파생

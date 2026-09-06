@@ -6846,3 +6846,16 @@ def test_stalled_or_failed_source_degrades_the_section_to_partial(tmp_path):
     assert section["problem_sources"] == ["linked_ideas", "stock_ownership"]
     assert "linked_ideas" in section["partial_reason"]
     assert section["error"] is None  # 섹션 판독 자체는 성공했다(BROKEN 으로 부풀리지 않는다)
+
+
+def test_shadow_position_view_carries_management_axes_from_the_ledger():
+    """W13 후속: 원장에 있던 atr_at_entry·structure_lo 가 화이트리스트를 통과한다(부재 = None, 재계산 0)."""
+    rec = _shadow_pos_record("005930", last_seen=106.0)
+    rec["position"]["atr_at_entry"] = 2.5
+    rec["position"]["structure_lo"] = 97.4
+    view = surface_export._shadow_position_view(rec)
+    assert view["atr_at_entry"] == 2.5 and view["structure_lo"] == 97.4
+    rec["position"].pop("atr_at_entry")
+    rec["position"].pop("structure_lo")
+    view = surface_export._shadow_position_view(rec)
+    assert view["atr_at_entry"] is None and view["structure_lo"] is None

@@ -70,17 +70,9 @@ _LAST_EVENT_SCAN_PARTITIONS = 20
 #: KR 표면 ``positions.rows`` 화이트리스트에 실리지 **않는** 관리 축과 그 사유. 값을 지어내지 않고
 #: 무엇이 왜 없는지 화면이 말하게 한다(생산자 = ``trade/infra/surface_export._shadow_position_view``).
 _KR_POSITION_UNSUPPORTED_AXES = {
-    "daily_atr": (
-        "표면 positions 투영에 진입 시점 ATR(atr_at_entry)이 실리지 않는다 — 원장(shadow_book)에는 "
-        "있고 화이트리스트에서 끊긴다."
-    ),
     "trail_source": (
-        "트레일 기준 레벨(structure_lo)이 같은 화이트리스트에서 끊겨 스톱이 어느 근거로 올라갔는지 "
-        "표면만으로는 말할 수 없다."
-    ),
-    "breakeven_armed": (
-        "본전 래칫 arm 여부는 별도 플래그가 아니라 상태값(position_state)과 스톱 위치로만 관측된다 — "
-        "``stop_above_entry`` 가 그 관측이다."
+        "스톱이 구조 저점(structure_lo)·본전 arm·트레일 중 어느 근거로 올라갔는지는 원장에 별도 스탬프가 "
+        "없다 — structure_lo·daily_atr·breakeven_armed 관측값으로 사후 추정만 가능하다."
     ),
 }
 
@@ -686,6 +678,14 @@ class AutoDeskReader:
                 "tp1_done": row.get("tp1_done"),
                 # 본전 위 잠금은 플래그가 아니라 스톱·진입가 **관측**이다(날조 금지).
                 "stop_above_entry": self._stop_above_entry(row),
+                # W13 후속: 표면 화이트리스트에 실린 관리 축(surface_export._shadow_position_view).
+                "daily_atr": _finite(row.get("atr_at_entry")),
+                "structure_lo": _finite(row.get("structure_lo")),
+                # 본전 arm = INITIAL_RISK 상태에서 스톱이 평단 이상(exit_reason_map 규율과 같은 관측).
+                "breakeven_armed": (
+                    str(row.get("position_state") or "").lower() == "initial_risk"
+                    and self._stop_above_entry(row) is True
+                ),
                 "r_now": _finite(row.get("r_now")),
                 "mfe_r": _finite(row.get("mfe_r")),
                 "mae_r": _finite(row.get("mae_r")),

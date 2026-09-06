@@ -448,8 +448,8 @@ def test_positions_projects_management_axes_and_names_the_missing_ones(tmp_path)
     assert row["mfe_r"] == 2.1 and row["r_now"] == 1.5
     assert row["sleeve"] == "SWING"
     # 표면 화이트리스트에 없는 축은 **없다고 이름을 대고** 말한다(0 으로 위장 금지).
-    assert set(block["unsupported_axes"]) == {"daily_atr", "trail_source", "breakeven_armed"}
-    assert "atr_at_entry" in block["unsupported_axes"]["daily_atr"]
+    assert set(block["unsupported_axes"]) == {"trail_source"}
+    assert "structure_lo" in block["unsupported_axes"]["trail_source"]
 
 
 # ── ⑥ why_not ───────────────────────────────────────────────────────────────────────
