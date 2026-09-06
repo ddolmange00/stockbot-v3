@@ -25,6 +25,12 @@ class TradingScenarioViewError(ValueError):
     pass
 
 
+#: 근거 분석의 출처 축(행에 각인 — 저장소 현 레코드 vs 요청이 얼려 둔 투영).
+ANALYSIS_SOURCE_STORE = "STORE"
+ANALYSIS_SOURCE_PINNED = "PINNED_AT_REQUEST"
+_ANALYSIS_SOURCES = frozenset({ANALYSIS_SOURCE_STORE, ANALYSIS_SOURCE_PINNED})
+
+
 @dataclass(frozen=True)
 class TradingScenarioView:
     view_id: str
@@ -53,6 +59,10 @@ class TradingScenarioView:
     unmet_confirmation_predicates: tuple[str, ...]
     invalidation_predicates: tuple[str, ...]
     evidence_revisions: dict[str, str]
+    #: 이 행의 근거 분석을 **어디서** 읽었나. ``STORE`` = 분석 저장소의 현 레코드,
+    #: ``PINNED_AT_REQUEST`` = 요청이 그 순간 얼려 둔 투영(재분석으로 저장소 레코드가 교체된 경우).
+    #: 화면이 두 출처를 같은 것으로 보이게 하지 않도록 행에 각인한다.
+    analysis_source: str = "STORE"
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -82,6 +92,7 @@ class TradingScenarioView:
             "unmet_confirmation_predicates": list(self.unmet_confirmation_predicates),
             "invalidation_predicates": list(self.invalidation_predicates),
             "evidence_revisions": dict(self.evidence_revisions),
+            "analysis_source": self.analysis_source,
         }
 
 
@@ -114,9 +125,12 @@ def build_trading_scenario_view(
     analysis: dict[str, Any],
     satisfied_confirmation_predicates: Iterable[str] = (),
     automation_status: str = "NOT_ARMED",
+    analysis_source: str = "STORE",
 ) -> TradingScenarioView:
     if not isinstance(request, ScenarioEvaluationRequest):
         raise TradingScenarioViewError("request must be ScenarioEvaluationRequest")
+    if analysis_source not in _ANALYSIS_SOURCES:
+        raise TradingScenarioViewError("analysis_source must be STORE or PINNED_AT_REQUEST")
     if (
         analysis.get("symbol") != request.symbol
         or analysis.get("analysis_id") != request.analysis_id
@@ -177,6 +191,7 @@ def build_trading_scenario_view(
         unmet_confirmation_predicates=unmet,
         invalidation_predicates=request.invalidation_predicates,
         evidence_revisions=evidence_revisions,
+        analysis_source=analysis_source,
     )
 
 
@@ -217,6 +232,8 @@ def build_trading_scenario_views_section(
     # 이미 만료·종결된 요청이 그 옛 신원을 pin 하고 있는 것은 계보 손상이 아니라 **지난 기록**이며,
     # 살아있는 요청(WATCHING 등)의 신원 부재만 실제 결함이다.  둘을 한 errors 배열에 섞으면 지난
     # 기록만으로 섹션이 BROKEN 이 되어 헤더가 "손상"이라 거짓말한다.  숨기지 않고 분류한다.
+    # R3 이후: 요청이 ``pinned_analysis``(v2)를 들고 있으면 저장소 조회가 빗나가도 그 동결 투영으로
+    # 렌더한다 — 아래 분류(errors/expired_lineage)에 남는 것은 그 투영조차 없는 **구 v1 기록**뿐이다.
     expired_lineage: list[dict[str, str]] = []
     for request in requests:
         analysis = analyses.get((
@@ -224,6 +241,12 @@ def build_trading_scenario_views_section(
             request.analysis_revision,
             request.evidence_set_id,
         ))
+        analysis_source = ANALYSIS_SOURCE_STORE
+        if analysis is None and request.pinned_analysis is not None:
+            # R3: 저장소 레코드는 재분석으로 교체됐지만 **그 순간의 근거는 요청에 얼려져 있다**.
+            # 화면에서 행을 지우는 대신 얼린 투영으로 렌더하고 출처를 각인한다(숨김 아닌 해결).
+            analysis = request.pinned_analysis
+            analysis_source = ANALYSIS_SOURCE_PINNED
         if analysis is None:
             reason = (
                 "ANALYSIS_ID_SUPERSEDED" if request.symbol in symbols_on_file
@@ -243,7 +266,11 @@ def build_trading_scenario_views_section(
                 })
             continue
         try:
-            items.append(build_trading_scenario_view(request, analysis=analysis).to_dict())
+            items.append(
+                build_trading_scenario_view(
+                    request, analysis=analysis, analysis_source=analysis_source,
+                ).to_dict()
+            )
         except TradingScenarioViewError as exc:
             errors.append({
                 "request_id": request.request_id,
@@ -270,6 +297,8 @@ def build_trading_scenario_views_section(
 
 
 __all__ = [
+    "ANALYSIS_SOURCE_PINNED",
+    "ANALYSIS_SOURCE_STORE",
     "TradingScenarioView",
     "TradingScenarioViewError",
     "build_trading_scenario_view",

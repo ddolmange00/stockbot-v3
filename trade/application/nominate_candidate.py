@@ -20,8 +20,18 @@ from trade.shared.paths import scenario_evaluation_path, scenario_evaluations_di
 from trade.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
 from trade.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date
 
-SCHEMA_VERSION = "scenario_evaluation.v1"
+SCHEMA_VERSION = "scenario_evaluation.v2"
+#: 판독 호환 스키마.  ``v2`` 는 ``pinned_analysis``(요청 시점 분석 투영)를 추가했을 뿐이라 ``v1``
+#: 기록은 그대로 읽힌다(``pinned_analysis=None`` → 소비자는 지난 기록으로 분류).  구 기록을 거부하면
+#: 이미 영속된 평가 요청이 통째로 판독 불가가 되므로 버전 상수는 **쓰기**만 올린다.
+SUPPORTED_SCHEMA_VERSIONS = frozenset({"scenario_evaluation.v1", SCHEMA_VERSION})
 ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT = "analysis_candidate_consistency.v1"
+
+#: ``pinned_analysis`` 의 신원 키(요청 필드와 1:1 대조 대상).
+PINNED_ANALYSIS_IDENTITY_KEYS = ("symbol", "analysis_id", "revision", "evidence_set_id")
+#: 동결하는 구획 건강 행 상한.  분석 1건의 구획 수는 십수 개지만 손상 문서가 요청 파일을 부풀리지
+#: 못하게 상한을 둔다(초과분은 잘리고, 잘렸다는 사실은 ``section_health_truncated`` 로 남는다).
+PINNED_ANALYSIS_MAX_SECTION_ROWS = 64
 
 
 class EvaluationRequestError(ValueError):
@@ -64,6 +74,52 @@ def _text(value: object, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise EvaluationRequestError(f"{name} is required")
     return value
+
+
+def project_pinned_analysis(analysis: Mapping[str, Any]) -> dict[str, Any]:
+    """요청 시점 분석 문서 → 평가 요청에 **동결**할 최소 투영(신원 4키 + 구획 건강).
+
+    ``CompanyAnalysisStore`` 는 종목당 1파일을 덮어쓰므로 재분석이 돌면 요청이 pin 한
+    ``analysis_id``/``revision``/``evidence_set_id`` 조합은 저장소에서 사라진다.  그 순간 화면의
+    시나리오 행은 근거를 잃고 사라졌다(``ANALYSIS_IDENTITY_MISSING``/지난 기록) — 화면이 비는
+    이유가 "분석이 교체됐다"인데도 **그때 본 사실 자체는 이미 있었다**.  요청 파일에 그 순간의
+    투영을 함께 얼려 두면 저장소 조회가 빗나가도 같은 행을 같은 근거로 렌더할 수 있다.
+
+    전문(수십 KB)이 아니라 소비자 계약만 싣는다 — :func:`build_trading_scenario_view` 가 읽는 것은
+    신원 4키와 ``quick.section_health`` 뿐이다(행당 ~0.5KB).  전문을 복사하면 요청 파일이 분석
+    저장소의 두 번째 사본이 되어 재분석 때 두 사본이 갈라진다.
+    """
+    rows: list[list[str]] = []
+    truncated = False
+    for view_name in ("quick", "full"):
+        view = analysis.get(view_name)
+        if not isinstance(view, dict) or not isinstance(view.get("section_health"), list):
+            continue
+        for item in view["section_health"]:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                continue  # 손상 행은 지어내지 않고 버린다(등급 없는 구획 = 판정 불가)
+            if len(rows) >= PINNED_ANALYSIS_MAX_SECTION_ROWS:
+                truncated = True
+                break
+            rows.append([str(item[0]), str(item[1])])
+        break
+    projection: dict[str, Any] = {
+        key: _text(analysis.get(key), f"pinned analysis {key}")
+        for key in PINNED_ANALYSIS_IDENTITY_KEYS
+    }
+    projection["quick"] = {"section_health": rows}
+    if truncated:
+        projection["section_health_truncated"] = True
+    return projection
+
+
+def _parse_pinned_analysis(raw: object) -> dict[str, Any] | None:
+    """영속 기록의 ``pinned_analysis`` 판독.  부재 = ``None``(구 기록), 비-객체 = 계약 위반."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise EvaluationRequestError("pinned_analysis must be an object")
+    return dict(raw)
 
 
 def _iso(value: object, name: str) -> str:
@@ -303,10 +359,14 @@ class ScenarioEvaluationRequest:
     # Additive and never a gate: consistency is bar identity (check_analysis_candidate_consistency).
     # Records written before this field exist read back as None.
     analysis_price_bars_health: str | None = None
+    # 요청이 만들어진 순간의 분석 투영(:func:`project_pinned_analysis`).  저장소의 분석이 재분석으로
+    # 교체돼도 이 행이 근거를 잃지 않게 하는 **동결 사본**이며, 신원 4키는 요청 필드와 일치해야 한다.
+    # v1 기록은 None 으로 읽히고 소비자는 그 경우 지난 기록(expired_lineage)으로 계속 분류한다.
+    pinned_analysis: dict[str, Any] | None = None
     schema_version: str = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if self.schema_version != SCHEMA_VERSION:
+        if self.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise EvaluationRequestError("unsupported scenario evaluation schema")
         for name in (
             "request_id", "actor", "symbol", "candidate_id", "scan_run_id", "analysis_id",
@@ -338,6 +398,19 @@ class ScenarioEvaluationRequest:
             raise EvaluationRequestError("unsupported confirmation contract version")
         if self.analysis_price_bars_health is not None:
             _text(self.analysis_price_bars_health, "analysis_price_bars_health")
+        if self.pinned_analysis is not None:
+            # 동결 사본이 다른 분석을 가리키면 화면이 남의 근거로 이 행을 렌더한다 — fail-loud.
+            expected = {
+                "symbol": self.symbol,
+                "analysis_id": self.analysis_id,
+                "revision": self.analysis_revision,
+                "evidence_set_id": self.evidence_set_id,
+            }
+            for key in PINNED_ANALYSIS_IDENTITY_KEYS:
+                if self.pinned_analysis.get(key) != expected[key]:
+                    raise EvaluationRequestError(
+                        "pinned analysis identity does not match the request"
+                    )
         if self.supported_scenario_count < 1 or self.rejected_scenario_count < 0:
             raise EvaluationRequestError("scenario counts are invalid")
         if not self.legs or not all(isinstance(item, ScenarioLeg) for item in self.legs):
@@ -363,6 +436,7 @@ class ScenarioEvaluationRequest:
             "confirmation_predicates": list(self.confirmation_predicates),
             "confirmation_contract_version": self.confirmation_contract_version,
             "analysis_price_bars_health": self.analysis_price_bars_health,
+            "pinned_analysis": None if self.pinned_analysis is None else dict(self.pinned_analysis),
             "data_quality_status": self.data_quality_status, "bar_revision": self.bar_revision,
             "price": self.price, "price_asof": self.price_asof,
             "distance_to_entry_pct": self.distance_to_entry_pct,
@@ -406,6 +480,7 @@ class ScenarioEvaluationRequest:
                     if raw.get("analysis_price_bars_health") is None
                     else str(raw["analysis_price_bars_health"])
                 ),
+                pinned_analysis=_parse_pinned_analysis(raw.get("pinned_analysis")),
                 data_quality_status=str(raw["data_quality_status"]), bar_revision=str(raw["bar_revision"]),
                 price=float(raw["price"]), price_asof=str(raw["price_asof"]),
                 distance_to_entry_pct=float(raw["distance_to_entry_pct"]),
@@ -681,6 +756,8 @@ def nominate_candidate(
         confirmation_contract_version="predicate_refs.v1",
         invalidation_predicates=tuple(ref.predicate_id for ref in selected.invalidation),
         analysis_price_bars_health=consistency.price_bars_health,
+        # 그 순간의 분석을 함께 얼린다 — 재분석이 저장소 레코드를 덮어써도 이 행의 근거는 남는다.
+        pinned_analysis=project_pinned_analysis(analysis),
         data_quality_status="VALID", bar_revision=bar_revision, price=float(price),
         price_asof=price_asof, distance_to_entry_pct=(float(price) - entry) / entry * 100.0,
         state=initial_state, created_at=created, timeline=(initial,),
@@ -689,10 +766,12 @@ def nominate_candidate(
 
 
 __all__ = [
-    "ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT", "TERMINAL_EVALUATION_STATES",
+    "ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT", "PINNED_ANALYSIS_IDENTITY_KEYS",
+    "PINNED_ANALYSIS_MAX_SECTION_ROWS", "SCHEMA_VERSION", "SUPPORTED_SCHEMA_VERSIONS",
+    "TERMINAL_EVALUATION_STATES",
     "AnalysisCandidateConsistency",
     "EvaluationEvent", "EvaluationRequestError", "EvaluationRequestState",
     "ScenarioEvaluationCatalog", "ScenarioEvaluationRequest", "ScenarioEvaluationStore",
     "apply_scenario_queue_transitions", "check_analysis_candidate_consistency",
-    "mark_evaluation_entered", "nominate_candidate",
+    "mark_evaluation_entered", "nominate_candidate", "project_pinned_analysis",
 ]

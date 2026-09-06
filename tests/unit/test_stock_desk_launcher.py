@@ -457,10 +457,12 @@ def test_unknown_or_foreign_dashboard_is_never_signalled(desk, monkeypatch):
 
 
 def test_worker_immediate_death_is_reported_as_ensure_failure(desk, monkeypatch, tmp_path, capsys):
-    worker_log = tmp_path / "worker.log"
-    worker_log.write_text("Traceback: startup failed — probe\n", encoding="utf-8")
+    # 로그 소유가 워커로 넘어간 뒤(회전 핸들러), 기동 직후 죽은 흔적이 남는 자리는 spawn 로그다.
+    spawn_log = tmp_path / "worker.spawn.log"
+    spawn_log.write_text("Traceback: startup failed — probe\n", encoding="utf-8")
     monkeypatch.setattr(desk, "_worker_running", lambda: False)
-    monkeypatch.setattr(desk, "_WORKER_LOG", worker_log)
+    monkeypatch.setattr(desk, "_WORKER_SPAWN_LOG", spawn_log)
+    monkeypatch.setattr(desk, "_WORKER_LOG", tmp_path / "worker.log")
     monkeypatch.setattr(desk, "_TRADE_ENV", tmp_path / "missing.env")
     monkeypatch.setattr(desk, "_WORKER_HEALTH_WAIT_S", 0.0)
     monkeypatch.setattr(desk.time, "sleep", lambda _seconds: None)
@@ -629,3 +631,49 @@ def test_cli_flags_map_to_the_runner_switch(desk, monkeypatch):
     assert desk.main(["--ensure", "--with-runner", "--no-runner"]) == 0
     assert desk.main(["--restart"]) == 0   # --ensure 없이도 ensure 경로(함의)
     assert seen == [(False, False), (True, False), (False, False), (False, False), (False, True)]
+
+
+# ── 런처 소유 로그의 기동 시 크기 회전(3.99GB 무한 성장 재발 방지) ──────────────
+
+def test_oversize_launcher_log_is_rotated_not_deleted(desk, tmp_path):
+    log = tmp_path / "stock_desk_server.log"
+    log.write_bytes(b"x" * 2048)
+
+    desk._rotate_oversize_log(log, max_bytes=1024)
+
+    assert not log.exists()                       # 새 세대는 다음 open 이 만든다
+    assert (tmp_path / "stock_desk_server.log.1").read_bytes() == b"x" * 2048
+
+
+def test_small_launcher_log_is_left_alone(desk, tmp_path):
+    """뮤테이션: 임계 이하이면 회전하지 않는다(기동마다 로그가 끊기면 흔적이 사라진다)."""
+    log = tmp_path / "toss_position_poller.log"
+    log.write_bytes(b"y" * 512)
+
+    desk._rotate_oversize_log(log, max_bytes=1024)
+
+    assert log.read_bytes() == b"y" * 512
+    assert not (tmp_path / "toss_position_poller.log.1").exists()
+
+
+def test_rotation_failure_does_not_block_startup(desk, tmp_path, monkeypatch, capsys):
+    log = tmp_path / "worker.spawn.log"
+    log.write_bytes(b"z" * 2048)
+
+    def _boom(*_args, **_kwargs):
+        raise PermissionError("held by another handle")
+
+    monkeypatch.setattr(desk.os, "replace", _boom)
+    desk._rotate_oversize_log(log, max_bytes=1024)
+
+    assert log.exists()
+    assert "log rotate skipped" in capsys.readouterr().err
+
+
+def test_launcher_does_not_attach_stdout_to_the_worker_owned_log(desk):
+    """워커 로그의 회전 소유자는 워커다 — 런처가 같은 파일에 fd 를 붙이면 rename 이 막힌다."""
+    source = _LAUNCHER.read_text(encoding="utf-8")
+
+    assert 'open(_WORKER_SPAWN_LOG, "ab"' in source
+    assert 'open(_WORKER_LOG, "ab"' not in source
+    assert desk._WORKER_SPAWN_LOG != desk._WORKER_LOG

@@ -82,7 +82,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
+import io
 import json
+import logging
+import logging.handlers
 import os
 import subprocess
 import sys
@@ -316,6 +319,15 @@ from us_trade.strategy.us_portfolio import (  # noqa: E402
     load_us_portfolio,
 )
 
+# ── 워커 로그 소유(회전) ────────────────────────────────────────────────────────
+# 이 프로세스의 stdout/stderr 는 곧 운영 로그다(사이클마다 analyze_stock 자식의 전체 출력을
+# 되찍는다 — 5040행). 런처가 그 스트림을 파일에 그냥 붙이던 동안 회전이 **아무 데도** 없어서
+# ``data/observe/stock_analysis_worker.log`` 가 3.99GB 까지 자랐다(2026-09-06 실측). 회전은
+# 파일 핸들을 닫았다 여는 쪽만 할 수 있고(Windows 는 열린 핸들을 가진 파일을 rename 하지
+# 못한다) 그 핸들의 주인은 이 프로세스다 — 그래서 로그 소유를 여기로 가져온다.
+_WORKER_LOG_NAME = "stock_analysis_worker.log"
+_WORKER_LOG_MAX_BYTES = 50 * 1024 * 1024   # 회전 1개 = 50MB
+_WORKER_LOG_BACKUP_COUNT = 5               # 총 상한 ≈ 300MB(현행 + .1~.5)
 _IDLE_SLEEP_S = 1.5      # PENDING 없을 때 폴링 간격
 _ERROR_BACKOFF_S = 10.0  # analyze_stock 하드 실패 시 크래시 루프 방지
 _ANALYZE = "scripts/analyze_stock.py"
@@ -1093,6 +1105,9 @@ def _drain_short_balance() -> int:
 #: "사라졌나"를 몇 시간 뒤에나 확인하게 된다.
 _OWNER_REQUEST_MIN_INTERVAL_S = 60.0
 _owner_request_last_run: float = 0.0
+# 텔레그램 전송 콜러블. **``main()`` 이 부팅 때 1회 조립**하고 슬롯은 소비만 한다 —
+# None 이면 알림 채널 없이 원장·데스크 카드로만 전달된다(요청이 사라지지는 않는다).
+_owner_request_notifier: Callable[[str], object] | None = None
 
 _OWNER_REQUEST_MDC_SHORT_BALANCE = "KRX_MDC_SHORT_BALANCE_RECOLLECT"
 _OWNER_REQUEST_AAII_TERMS = "AAII_SENTIMENT_TERMS"
@@ -1243,6 +1258,61 @@ _OWNER_REQUEST_PRODUCERS = (
 )
 
 
+def build_owner_request_notifier(env_file: str | None = None) -> Callable[[str], object] | None:
+    """새 ACTION/URGENT owner 요청 → 텔레그램 1회 전송 콜러블. 자격증명이 없으면 ``None``.
+
+    W12-A 는 원장에 ``notify`` seam 만 뚫어 두고 전송 구현을 붙이지 않았다 — 그래서 "사람만 할 수
+    있는 일"이 생겨도 owner 가 데스크를 열어 봐야만 알았다(휴대폰으로 오는 길이 없었다).
+
+    자격증명 경로는 **다이제스트 슬롯이 쓰는 그 파일 하나**(``DAILY_DIGEST_ENV_FILE``,
+    :func:`_daily_digest_env_file`)다 — 워커에 텔레그램 자격증명 출처를 두 벌 두면 한쪽만 켜진
+    상태가 생겨 owner 가 "무엇이 켜져 있나"를 파일 두 개로 추론해야 한다. 값은 읽기만 하고 어떤
+    env 파일도 쓰지 않는다.
+
+    **조립은 ``main()`` 만 한다**(``_owner_request_notifier`` 전역). 슬롯이 스스로 자격증명을
+    만들면 이 함수를 부르는 모든 호출(테스트 포함)이 실제 전송 능력을 갖게 된다 — 부팅하지 않은
+    프로세스는 알림 능력이 없어야 한다.
+
+    부재·placeholder·판독 실패는 **정직한 미가동**이다: 사유만 남기고 ``None`` 을 돌려주며 요청
+    자체는 원장·데스크 카드로 계속 전달된다(알림 부재가 요청을 숨기지 않는다). 사유 문장에는
+    토큰도 경로도 싣지 않는다.
+    """
+    env_file = _daily_digest_env_file() if env_file is None else env_file
+    if not env_file:
+        print(
+            "owner request notify: 텔레그램 채널 미설정 — 요청은 원장·데스크 카드로만 전달합니다",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        # import 는 여기서 — 자격증명이 없는 환경에서 표면 모듈을 끌어오지 않는다(다이제스트 관례).
+        from surface.telegram.notifier import TelegramNotifier
+
+        notifier = TelegramNotifier.from_settings(load_env(env_file), timeout=4.0)
+    except Exception as exc:  # env 판독 실패·표면 import 실패 — 워커는 계속 돈다
+        print(
+            f"owner request notify unavailable ({type(exc).__name__}) — "
+            "요청은 원장·데스크 카드로만 전달합니다",
+            file=sys.stderr,
+        )
+        return None
+    if not notifier.enabled:
+        print(
+            "owner request notify: 텔레그램 자격증명 부재/placeholder — "
+            "요청은 원장·데스크 카드로만 전달합니다",
+            file=sys.stderr,
+        )
+        return None
+
+    def _send(text: str) -> None:
+        if not notifier.send(text):
+            # 실패를 **예외로** 올린다 — record_owner_requests 는 예외일 때만 notified 각인을
+            # 건너뛰므로(다음 회차 재시도), 조용히 False 를 삼키면 "보냈다"고 거짓 각인된다.
+            raise RuntimeError("telegram send failed")
+
+    return _send
+
+
 def _refresh_owner_requests(now: datetime | None = None, *, force: bool = False) -> bool:
     """owner 요청 원장 정산 — 틱당 1회 호출, 실제 판정은 최소 간격마다(네트워크 0 · 주문 0).
 
@@ -1274,6 +1344,8 @@ def _refresh_owner_requests(now: datetime | None = None, *, force: bool = False)
         summary = record_owner_requests(
             active, evaluated_kinds=evaluated, observe_dir=observe_dir,
             now=moment.isoformat(),
+            # W12-A 잔여: 신규 ACTION/URGENT 1건 = 텔레그램 1회(재발화 재전송 0 — 각인은 원장이 소유).
+            notify=_owner_request_notifier,
         )
     except Exception as exc:  # 원장 쓰기 실패도 워커를 죽이지 않는다
         print(f"owner request ledger write failed: {exc!r}", file=sys.stderr)
@@ -1282,6 +1354,8 @@ def _refresh_owner_requests(now: datetime | None = None, *, force: bool = False)
         print(f"owner request open: {request_id}")
     for request_id in summary["resolved"]:
         print(f"owner request resolved: {request_id}")
+    for request_id in summary["notified"]:
+        print(f"owner request notified: {request_id}")
     return True
 
 
@@ -2457,11 +2531,51 @@ def _run_us_stock_direction_grade_once(now: datetime | None = None) -> bool:
     return True
 
 
+def _run_event_window_cohort_once(now: datetime | None = None) -> bool:
+    """이벤트 창 안/밖 진입의 net R 비교를 KST 날짜당 1회 정산한다(네트워크 0 · 주문 0).
+
+    L4 는 진입마다 ``entry_meta["event_window"]``(would_block 목록)를 남기면서 "나중에 창 안/밖
+    net R 을 비교할 수 있게 한다"고 계약했지만 그 비교기가 없었다 — 기록만 쌓이고 창 게이트를
+    켤지 말지는 판정 불가였다. 이 슬롯이 그 소비자다. 입력은 이미 쌓인 ``trade_events`` 파티션
+    하나뿐이라 재수집이 없고 반복 실행이 멱등이다. 표본이 하한 미만이면 리포트가
+    ``UNDETECTABLE_AT_THIS_N`` 으로 나온다 — 그것도 정직한 산출이라 스탬프를 남기고, 예외로 끝난
+    실행만 다음 주기가 재시도한다.
+    """
+    refresh_date = ((now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))).date().isoformat()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    stamp_path = observe_dir / "event_window_cohort_settle.json"
+    stamp = read_json_or_none(stamp_path)
+    if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
+        return False
+    from trade.learn.measurement.event_window_cohort import settle_event_window_cohort
+
+    report = settle_event_window_cohort(
+        generated_at_utc=(now or utc_now()).isoformat(),
+        log_dir=_eod_ledger_partition(),
+        observe_dir=observe_dir,
+    )
+    arms = {arm.arm: arm.n_trades for arm in report.arms}
+    print(
+        f"event window cohort: 청산 {report.population['eligible_trades']} · 스탬프 "
+        f"{report.population['stamped_trades']}(미스탬프 {report.population['unstamped_trades']}) "
+        f"· 팔 {arms} · {report.verdict}"
+    )
+    write_json(stamp_path, {
+        "schema_version": "event_window_cohort_settle.v1",
+        "refresh_date": refresh_date,
+        "completed_at": utc_now().isoformat(),
+        "verdict": report.verdict,
+        "arms": arms,
+        "unstamped_trades": report.population["unstamped_trades"],
+    })
+    return True
+
+
 def _signal_scorecard_settle_loop() -> None:
     """정산은 저지연 축(시세·분석)과 분리된 단일 데몬에서만 돈다(sqlite 쓰기 1일 1회).
 
-    같은 데몬에 후보 등급 forward·시장 방향 forward 정산도 얹되 **슬롯마다 try 를 분리**한다 —
-    한쪽이 실패해도 다른 쪽의 그날 정산이 통째로 건너뛰어지면 안 된다.
+    같은 데몬에 후보 등급 forward·시장 방향 forward·종목 등급·이벤트 창 코호트 정산도 얹되
+    **슬롯마다 try 를 분리**한다 — 한쪽이 실패해도 다른 쪽의 그날 정산이 통째로 건너뛰어지면 안 된다.
     """
     while True:
         try:
@@ -2484,6 +2598,10 @@ def _signal_scorecard_settle_loop() -> None:
             _run_us_stock_direction_grade_once()
         except Exception as exc:
             print(f"us stock direction grade settle failed: {exc!r}", file=sys.stderr)
+        try:
+            _run_event_window_cohort_once()
+        except Exception as exc:
+            print(f"event window cohort settle failed: {exc!r}", file=sys.stderr)
         time.sleep(_RETENTION_CHECK_SEC)
 
 
@@ -5045,8 +5163,115 @@ def _run_next() -> tuple[int, bool]:
     return proc.returncode, did_process
 
 
+class _RotatingLogWriter(io.TextIOBase):
+    """``print`` 한 줄 = 로그 레코드 1건. 회전 파일 핸들러로 흘려보내는 stdout/stderr 대역.
+
+    포맷은 ``%(message)s`` 그대로다 — 기존 로그 내용과 **바이트 동형**이고 바뀐 것은 파일이
+    무한히 자라지 않는다는 것뿐이다(운영자가 읽던 형식을 회전 도입이 바꾸지 않는다).
+    """
+
+    def __init__(self, logger: logging.Logger, level: int) -> None:
+        self._logger = logger
+        self._level = level
+        self._buffer = ""
+
+    def writable(self) -> bool:
+        return True
+
+    def isatty(self) -> bool:
+        return False
+
+    def write(self, text: str) -> int:
+        if not isinstance(text, str):
+            text = str(text)
+        self._buffer += text
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", 1)
+            self._logger.log(self._level, line)
+        return len(text)
+
+    def flush(self) -> None:
+        if self._buffer:
+            line, self._buffer = self._buffer, ""
+            self._logger.log(self._level, line)
+
+
+class _WorkerLogHandler(logging.handlers.RotatingFileHandler):
+    """회전 실패를 **원래 stderr** 로만 알린다.
+
+    기본 ``handleError`` 는 ``sys.stderr`` 로 쓰는데, 그 stderr 가 이 핸들러로 가는 대역이면
+    실패가 자기 자신을 다시 부른다(무한 재귀). 실패 보고 경로는 프로세스 시작 시의 진짜 fd 로
+    고정한다 — 로그가 못 돌아도 워커는 계속 산다.
+    """
+
+    def __init__(self, *args: Any, fallback: IO[str] | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._fallback = fallback
+
+    def handleError(self, record: logging.LogRecord) -> None:   # logging API 이름(camelCase)
+        if self._fallback is None:
+            return
+        try:
+            self._fallback.write(f"worker log rotation failed: {sys.exc_info()[1]!r}\n")
+            self._fallback.flush()
+        except OSError:  # 보고 경로(원래 stderr)까지 막힌 경우 — 워커는 계속 산다
+            pass
+
+
+def install_rotating_worker_log(observe_dir: Path) -> Path | None:
+    """이 프로세스의 stdout/stderr 를 회전 파일 로그로 소유한다. 실패해도 워커는 뜬다.
+
+    런처(``scripts/ops/stock_desk.py``)는 더 이상 이 파일에 stdout 을 붙이지 않는다 — 두 핸들이
+    같은 파일을 열고 있으면 Windows 가 회전(rename)을 거부하기 때문이다. 런처가 붙이는 것은
+    기동 실패 흔적용 ``*.spawn.log`` 뿐이고(그쪽도 기동 때 크기 회전), 이 함수가 열리는 순간
+    기존 대용량 파일은 첫 회전에서 ``.log.1`` 로 밀린다(삭제 아님).
+    """
+    path = Path(observe_dir) / _WORKER_LOG_NAME
+    original_stdout, original_stderr = sys.stdout, sys.stderr
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = _WorkerLogHandler(
+            path,
+            maxBytes=_WORKER_LOG_MAX_BYTES,
+            backupCount=_WORKER_LOG_BACKUP_COUNT,
+            encoding="utf-8",
+            errors="backslashreplace",
+            fallback=original_stderr,
+        )
+    except OSError as exc:
+        print(f"worker log rotation unavailable ({exc!r}) — 런처 로그로 계속합니다", file=sys.stderr)
+        return None
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger = logging.getLogger("stock_analysis_worker.stdio")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False          # root 의 StreamHandler(=이 대역) 로 되돌아가지 않게
+    logger.handlers = [handler]
+    sys.stdout = _RotatingLogWriter(logger, logging.INFO)
+    sys.stderr = _RotatingLogWriter(logger, logging.ERROR)
+    # trade.shared.utils.logging.configure_logging 은 **import 시점**에 root StreamHandler 를
+    # 만들며 그때의 sys.stdout 을 붙든다. 그 핸들러를 새 대역으로 옮기지 않으면 라이브러리
+    # 로그만 회전 밖(런처 spawn 로그)으로 계속 흘러 상한이 새 나간다.
+    for existing in logging.root.handlers:
+        if isinstance(existing, logging.StreamHandler) and getattr(
+            existing, "stream", None
+        ) in (original_stdout, original_stderr):
+            existing.setStream(sys.stdout)
+    return path
+
+
 def main() -> int:
     configure_utf8_stdio()
+    # 로그 소유를 먼저 세운다 — 이 아래의 모든 print/라이브러리 로그가 회전 파일로 간다.
+    log_path = install_rotating_worker_log(worker_dirs()[1])
+    if log_path is not None:
+        print(
+            f"=== analysis worker start {datetime.now(UTC).isoformat()} === "
+            f"(log {log_path.name} · {_WORKER_LOG_MAX_BYTES // (1024 * 1024)}MB x "
+            f"{_WORKER_LOG_BACKUP_COUNT} 회전)"
+        )
+    global _owner_request_notifier
+    # owner 요청 알림 채널은 부팅 때 1회 조립한다(자격증명 판독 1회 · 슬롯은 소비만).
+    _owner_request_notifier = build_owner_request_notifier()
     lock = acquire_single_writer_lock()
     if lock is None:
         print(

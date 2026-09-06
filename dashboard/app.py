@@ -1416,6 +1416,23 @@ def create_app(
 
         return JSONResponse(project_owner_requests(load_owner_requests(observe_dir)))
 
+    @app.get("/api/event_window_cohort")
+    def event_window_cohort_state() -> JSONResponse:
+        """이벤트 창 코호트 — ``data/observe/event_window_cohort.json`` 직독(재계산 0 · 네트워크 0).
+
+        생산자 = 분석 워커의 ``_run_event_window_cohort_once`` 슬롯(하루 1회). L4 가 진입마다
+        남긴 창 스탬프(``entry_meta.event_window``)를 청산 원장과 맞춰 **창 안/밖 진입의 net R**
+        을 비교한 결과다. 표본이 하한 미만이면 리포트 자체가 ``UNDETECTABLE_AT_THIS_N`` 이고 이
+        라우트는 그것을 그대로 싣는다 — 부분 표본의 평균을 결론처럼 보이게 하지 않는다.
+        파일 부재(``MISSING``)·손상(``UNREADABLE``)·구스키마(``UNSUPPORTED``)는 서로 다른 사유로
+        나간다(빈 카드 위장 금지). 이 축의 가중은 0 이며 이 화면도 그것을 바꾸지 않는다."""
+        from trade.learn.measurement.event_window_cohort import (
+            load_event_window_cohort,
+            project_event_window_cohort,
+        )
+
+        return JSONResponse(project_event_window_cohort(load_event_window_cohort(observe_dir)))
+
     @app.get("/api/live_session_audit")
     def live_session_audit_state(market: str = "KR", limit: int = 5) -> JSONResponse:
         """실가동 세션 감사 — 세션·시장별 감사 파일 직독(재계산 0 · 네트워크 0).

@@ -149,6 +149,46 @@ def _guard_real_surface_snapshot():
     )
 
 
+#: 저장소 루트에 **정상적으로** 생기는 디렉터리(도구 캐시·러너 PID 자리). 이것들은 테스트 오염이
+#: 아니라 실행 부산물이라 아래 tripwire 에서 제외한다.
+_ROOT_DIR_ALLOWLIST = frozenset({
+    ".pytest_cache", ".ruff_cache", ".mypy_cache", "__pycache__", ".run", "htmlcov",
+})
+
+
+def _repo_root_dirs() -> set[str]:
+    root = Path(__file__).resolve().parents[1]
+    try:
+        return {
+            entry.name for entry in root.iterdir()
+            if entry.is_dir() and entry.name not in _ROOT_DIR_ALLOWLIST
+        }
+    except OSError:
+        return set()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _guard_repo_root_pollution():
+    """전수 pytest 뒤 저장소 루트에 **새 디렉터리**가 생겨 있으면 세션을 실패시킨다.
+
+    실사고(2026-09-06): 전수 실행 뒤 루트에 ``shared/state/kill_switch.json``(구 경로 레이아웃)이
+    생겨 lead 가 두 번 지웠다. 어떤 테스트가 CWD 상대 기본 경로로 상태 파일을 쓰면 그 순간에는
+    아무도 실패하지 않고, 며칠 뒤 "왜 이 디렉터리가 있지"만 남는다 — 삭제된 구 경로(``shared/``·
+    ``engine/``)가 되살아난 것처럼 보여 다음 사람이 그것을 현행 경로로 오해할 수도 있다.
+
+    파일이 아니라 **디렉터리**만 본다: 실 러너·워커가 같은 저장소에서 도는 개인 데스크라 루트
+    파일(로그·probe 산출)은 테스트와 무관하게도 생긴다. 새 루트 디렉터리는 그런 부산물이 아니다.
+    범인을 특정하려면 감사 훅으로 생성 시점 스택을 잡는다(``sys.addaudithook`` on ``os.mkdir``).
+    """
+    before = _repo_root_dirs()
+    yield
+    new = sorted(_repo_root_dirs() - before)
+    assert not new, (
+        f"test session created repo-root directories {new} — 상태 경로를 tmp_path 로 주입하라"
+        "(CWD 상대 기본값이 저장소 루트에 구 경로 레이아웃을 되살린다)"
+    )
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _guard_real_data_file_locks():
     """Fail loudly if a test takes a file lock inside the REAL ``data/`` tree (실사고 2026-08-17).

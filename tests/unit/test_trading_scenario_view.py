@@ -196,3 +196,62 @@ def test_legacy_request_does_not_claim_confirmation_was_observed() -> None:
 
     assert view["confirmation_status"] == "LEGACY_MISSING"
     assert view["confirmation_predicates"] == []
+
+
+# ── R3: 요청 시점 분석 동결(pinned_analysis) — 재분석이 저장소를 덮어써도 행이 사라지지 않는다 ──
+
+def _pinned_analysis(**changes) -> dict:
+    """``project_pinned_analysis`` 가 만드는 것과 같은 형상의 동결 투영."""
+    return {**_analysis(), **changes}
+
+
+def test_live_request_renders_from_pinned_analysis_when_the_store_record_was_replaced() -> None:
+    """저장소 조회 실패(재분석 교체)여도 얼려 둔 근거로 렌더하고 출처를 각인한다."""
+    live = replace(_request(), pinned_analysis=_pinned_analysis())
+
+    section = build_trading_scenario_views_section(
+        (live,), analysis_items=[], now=_SECTION_NOW,   # 저장소에 이 신원 없음
+    )
+
+    assert section["status"] == "VALID"
+    assert section["errors"] == []
+    assert section["expired_lineage"] == []
+    row = section["items"][0]
+    assert row["analysis_source"] == "PINNED_AT_REQUEST"
+    assert row["research_status"] == "PARTIAL"          # 얼린 section_health 로 판정
+    assert row["request_id"] == "evaluation-1"
+
+
+def test_store_record_wins_over_the_pinned_projection() -> None:
+    """뮤테이션: 저장소에 신원이 있으면 동결 사본이 아니라 현 레코드를 읽는다."""
+    live = replace(_request(), pinned_analysis=_pinned_analysis())
+
+    section = build_trading_scenario_views_section(
+        (live,), analysis_items=[_analysis()], now=_SECTION_NOW,
+    )
+
+    assert section["items"][0]["analysis_source"] == "STORE"
+
+
+def test_v1_request_without_a_pinned_projection_keeps_its_old_classification() -> None:
+    """구 기록(pinned_analysis 부재)은 승격되지 않는다 — 지난 기록/결함 분류가 그대로다."""
+    closed = _closed(
+        EvaluationRequestState.EXPIRED,
+        request_id="evaluation-2",
+        analysis_revision="analysis.other",
+    )
+    assert closed.pinned_analysis is None
+
+    section = build_trading_scenario_views_section(
+        (closed,), analysis_items=[_analysis()], now=_SECTION_NOW,
+    )
+
+    assert section["items"] == []
+    assert section["expired_lineage"][0]["request_id"] == "evaluation-2"
+
+
+def test_scenario_view_rejects_an_unknown_analysis_source() -> None:
+    with pytest.raises(TradingScenarioViewError, match="analysis_source"):
+        build_trading_scenario_view(
+            _request(), analysis=_analysis(), analysis_source="GUESSED",
+        )

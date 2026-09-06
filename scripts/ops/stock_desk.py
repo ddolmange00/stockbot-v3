@@ -79,7 +79,16 @@ _READY_TIMEOUT_S = 20.0
 _LOCAL_STATUS_TIMEOUT_S = 2.0
 _DASHBOARD_STOP_TIMEOUT_S = 5.0
 _LOG_PATH = _REPO / "data" / "observe" / "stock_desk_server.log"
+# 워커의 **운영 로그**. 이 파일의 소유자는 워커 프로세스다(회전 = RotatingFileHandler,
+# ``stock_analysis_worker.install_rotating_worker_log``). 런처가 여기에 stdout 을 붙이면 두 핸들이
+# 한 파일을 열어 Windows 가 회전(rename)을 거부한다 — 그래서 런처는 아래 spawn 로그만 붙인다.
 _WORKER_LOG = _REPO / "data" / "observe" / "stock_analysis_worker.log"
+# 워커가 로그를 소유하기 **전**(import 실패·즉시 크래시)의 흔적만 받는 자리. 정상 가동에서는
+# 기동 배너 몇 줄로 끝나고, 그래도 무한히 자라지 않게 기동 때 크기 회전한다.
+_WORKER_SPAWN_LOG = _REPO / "data" / "observe" / "stock_analysis_worker.spawn.log"
+# 런처가 소유하는 로그(서버·워커 spawn·토스 폴러)의 회전 임계. 넘으면 ``<name>.1`` 로 밀고
+# 새 파일로 시작한다 — 지우지 않는다(직전 세대는 항상 남는다).
+_LAUNCHER_LOG_MAX_BYTES = 50 * 1024 * 1024
 _WORKER_SCRIPT = "scripts/ops/stock_analysis_worker.py"
 _TOSS_POLLER_SCRIPT = "scripts/ops/toss_position_poller.py"
 _TOSS_POLLER_LOG = _REPO / "data" / "observe" / "toss_position_poller.log"
@@ -245,9 +254,25 @@ def _python() -> str:
     return repo_python(_REPO, fallback=sys.executable)
 
 
+def _rotate_oversize_log(path: Path, max_bytes: int = _LAUNCHER_LOG_MAX_BYTES) -> None:
+    """기동 때 크기 회전 — ``<name>`` 이 임계를 넘었으면 ``<name>.1`` 로 밀고 새로 시작한다.
+
+    런처가 여는 로그는 분리 프로세스의 stdout 에 **직접 붙는 fd** 라 실행 중에는 회전할 수
+    없다(Windows 는 열린 핸들을 가진 파일을 rename 하지 못한다). 회전할 수 있는 유일한 시점이
+    기동 직전이라 여기서 한다. 실패해도 기동은 계속한다 — 로그 정리가 데스크를 막으면 안 된다.
+    """
+    try:
+        if not path.exists() or path.stat().st_size <= max_bytes:
+            return
+        os.replace(path, path.with_name(path.name + ".1"))
+    except OSError as exc:
+        print(f"log rotate skipped ({path.name}): {exc!r}", file=sys.stderr)
+
+
 def _start_detached(port: int) -> None:
     """dashboard.app 을 분리 프로세스로 기동(앱 셸이 죽어도 서버 유지). 표면 = 주문 능력 0."""
     _LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _rotate_oversize_log(_LOG_PATH)
     env = dict(os.environ)
     env.setdefault("DASHBOARD_PORT", str(port))
     log = open(_LOG_PATH, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
@@ -480,9 +505,12 @@ def _ensure_worker(*, force: bool = False) -> bool:
     if not _TRADE_ENV.exists():
         print("analysis worker: trade env(자격증명) 없음 → 라이브 종목분석은 불가하지만 "
               "편입/제거·워치리스트 드레인을 위해 기동합니다", file=sys.stderr)
-    _WORKER_LOG.parent.mkdir(parents=True, exist_ok=True)
-    log = open(_WORKER_LOG, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
-    log.write(f"\n=== analysis worker start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
+    _WORKER_SPAWN_LOG.parent.mkdir(parents=True, exist_ok=True)
+    _rotate_oversize_log(_WORKER_SPAWN_LOG)
+    # 워커는 기동 직후 자기 로그(_WORKER_LOG)를 회전 핸들러로 소유한다 — 이 fd 가 받는 것은
+    # 그 전에 죽은 경우의 traceback 뿐이다(아래 실패 경로가 그것을 되읽는다).
+    log = open(_WORKER_SPAWN_LOG, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
+    log.write(f"\n=== analysis worker spawn {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
     proc = spawn_detached(
         [_python(), str((_REPO / _WORKER_SCRIPT).resolve())],
         cwd=_REPO, stdout=log, stderr=log,
@@ -490,11 +518,14 @@ def _ensure_worker(*, force: bool = False) -> bool:
     time.sleep(_WORKER_HEALTH_WAIT_S)
     if proc.poll() is not None:
         print(
-            f"analysis worker exited during startup (exit={proc.returncode}) — see {_WORKER_LOG}",
+            f"analysis worker exited during startup (exit={proc.returncode}) — "
+            f"see {_WORKER_SPAWN_LOG} / {_WORKER_LOG}",
             file=sys.stderr,
         )
         try:
-            for line in _WORKER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]:
+            for line in _WORKER_SPAWN_LOG.read_text(
+                encoding="utf-8", errors="replace",
+            ).splitlines()[-20:]:
                 print(f"  {line}", file=sys.stderr)
         except OSError:
             pass
@@ -632,6 +663,7 @@ def _ensure_toss_poller() -> bool:
             print(f"toss poller already running{suffix}")
             return True
     _TOSS_POLLER_LOG.parent.mkdir(parents=True, exist_ok=True)
+    _rotate_oversize_log(_TOSS_POLLER_LOG)
     log = _TOSS_POLLER_LOG.open("ab")
     log.write(f"\n=== toss poller start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
     proc = spawn_detached(
@@ -905,7 +937,7 @@ def ensure(port: int, *, with_runner: bool = False, force_restart: bool = False)
 def stop(port: int) -> int:
     """데스크 백엔드(대시보드 서버·분석 워커·토스 폴러)를 내린다 — ``--ensure`` 가 띄우는 것의 역.
 
-    커맨드 센터 '대시보드 끄기' 위임 경로(2026-09-05). 종료 대상은 ``--restart`` 와 같은 안전
+    커맨더센터 '대시보드 끄기' 위임 경로(2026-09-05). 종료 대상은 ``--restart`` 와 같은 안전
     신원 식별(저장소 소유·cmdline·cwd)을 통과한 프로세스뿐이고, **러너(자동매매)는 어떤 경우에도
     건드리지 않는다**(계약 4 — 러너 수명 = ``/api/control/bot`` 토글 소유). 신원을 확정하지 못한
     프로세스는 사유를 내고 그대로 둔다(남의 프로세스에 신호를 보내지 않는다).
@@ -971,7 +1003,7 @@ def main(argv: list[str] | None = None) -> int:
                         "러너는 건드리지 않음). --ensure 를 함의한다")
     p.add_argument("--stop", action="store_true",
                    help="대시보드 서버·분석 워커·토스 폴러를 안전 신원 식별로 내린다(러너 무접촉 — "
-                        "커맨드 센터 '대시보드 끄기' 위임 경로)")
+                        "커맨더센터 '대시보드 끄기' 위임 경로)")
     args = p.parse_args(argv)
     port = _port()
     if args.stop:

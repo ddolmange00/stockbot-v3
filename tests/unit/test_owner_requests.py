@@ -466,3 +466,107 @@ def test_desk_boots_and_polls_the_owner_request_channel() -> None:
     assert "ownerRequestCard(_OWNREQ)" in _HTML              # 시스템 화면이 실제로 카드를 붙인다
     fetch_body = _HTML[_HTML.index("function loadOwnerRequests("):]
     assert "if(!r.ok) throw" in fetch_body[: fetch_body.index(chr(10) + "function ")]
+
+
+# --------------------------------------------------------------------------- #
+# ⑨ 텔레그램 sink(W12-A 잔여) — seam 에 실제 전송 구현을 붙인다
+# --------------------------------------------------------------------------- #
+def test_no_notifier_is_built_without_a_credential_file(monkeypatch, tmp_path, capsys) -> None:
+    """채널 미설정은 **정직한 미가동**이다 — 요청은 원장·데스크로 계속 간다."""
+    worker = _worker_module()
+
+    assert worker.build_owner_request_notifier("") is None
+    assert "원장·데스크 카드로만" in capsys.readouterr().err
+
+
+def test_placeholder_credentials_do_not_produce_a_sender(tmp_path, capsys) -> None:
+    worker = _worker_module()
+    env = tmp_path / "t.env"
+    env.write_text(
+        "TELEGRAM_BOT_TOKEN=your-token\nTELEGRAM_CHAT_ID=your-chat\n", encoding="utf-8",
+    )
+
+    assert worker.build_owner_request_notifier(str(env)) is None
+    assert "placeholder" in capsys.readouterr().err
+
+
+def test_an_unreadable_credential_file_is_reported_without_leaking_the_path(tmp_path, capsys) -> None:
+    worker = _worker_module()
+
+    assert worker.build_owner_request_notifier(str(tmp_path / "absent.env")) is None
+    error = capsys.readouterr().err
+    assert "unavailable" in error
+    assert "absent.env" not in error       # 경로·토큰 노출 0
+
+
+def _stub_notifier(worker, monkeypatch, *, sent: list[str], ok: bool):
+    import surface.telegram.notifier as telegram
+
+    class _Stub:
+        enabled = True
+
+        @classmethod
+        def from_settings(cls, _settings, **_kw):
+            return cls()
+
+        def send(self, text: str) -> bool:
+            sent.append(text)
+            return ok
+
+    monkeypatch.setattr(telegram, "TelegramNotifier", _Stub)
+
+
+def _env(tmp_path) -> str:
+    env = tmp_path / "t.env"
+    env.write_text("TELEGRAM_BOT_TOKEN=real-token\nTELEGRAM_CHAT_ID=42\n", encoding="utf-8")
+    return str(env)
+
+
+def test_a_new_attention_request_is_sent_once_and_never_resent(monkeypatch, tmp_path) -> None:
+    worker = _worker_module()
+    _state, observe = _wire(worker, monkeypatch, tmp_path)
+    sent: list[str] = []
+    _stub_notifier(worker, monkeypatch, sent=sent, ok=True)
+    monkeypatch.setattr(
+        worker, "_owner_request_notifier", worker.build_owner_request_notifier(_env(tmp_path)),
+    )
+
+    assert worker._refresh_owner_requests(now=_NOW, force=True) is True
+    first = list(sent)
+    assert worker._refresh_owner_requests(now=_NOW, force=True) is True
+
+    assert sent == first                      # 재발화 재전송 0
+    assert first and all(text.startswith("[owner 요청 · ") for text in first)
+    assert all("INFO" not in text for text in first)   # 배지 등급만 전송
+    assert all("token" not in text.lower() for text in first)
+    rows = {row["request_id"]: row for row in _rows(observe)}
+    assert rows["KRX_MDC_SHORT_BALANCE_RECOLLECT"]["notified_utc"] == _NOW.isoformat()
+
+
+def test_a_rejected_send_leaves_the_request_unnotified_for_the_next_pass(
+    monkeypatch, tmp_path,
+) -> None:
+    """뮤테이션: 전송 실패를 삼키면 '보냈다'고 거짓 각인된다 — 실패는 예외로 올라야 한다."""
+    worker = _worker_module()
+    _state, observe = _wire(worker, monkeypatch, tmp_path)
+    sent: list[str] = []
+    _stub_notifier(worker, monkeypatch, sent=sent, ok=False)
+    monkeypatch.setattr(
+        worker, "_owner_request_notifier", worker.build_owner_request_notifier(_env(tmp_path)),
+    )
+
+    assert worker._refresh_owner_requests(now=_NOW, force=True) is True
+
+    assert sent                               # 시도는 했다
+    rows = {row["request_id"]: row for row in _rows(observe)}
+    assert rows["KRX_MDC_SHORT_BALANCE_RECOLLECT"]["notified_utc"] is None
+
+
+def test_the_slot_has_no_send_capability_unless_main_assembled_one() -> None:
+    """부팅하지 않은 프로세스(테스트 포함)는 알림 능력이 없다 — 조립은 main() 소유."""
+    worker = _worker_module()
+    source = _WORKER.read_text(encoding="utf-8")
+
+    assert worker._owner_request_notifier is None
+    assert "notify=_owner_request_notifier," in source
+    assert "_owner_request_notifier = build_owner_request_notifier()" in source

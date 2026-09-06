@@ -7,6 +7,7 @@ import pytest
 from trade.application.nominate_candidate import (
     EvaluationRequestError,
     EvaluationRequestState,
+    ScenarioEvaluationRequest,
     ScenarioEvaluationStore,
     apply_scenario_queue_transitions,
     mark_evaluation_entered,
@@ -425,3 +426,85 @@ def test_exact_position_lineage_advances_evaluation_to_entered(tmp_path):
         EvaluationRequestState.ENTERED,
     ]
     assert entered.timeline[-1].evidence_revision == "position:trade-1:bars.rev1"
+
+
+# ── R3: pinned_analysis 동결 계약 ──
+
+def test_nomination_freezes_the_consumer_contract_of_the_analysis_not_the_whole_document(tmp_path):
+    request = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(),
+        scenario_id="scenario-1", expected_analysis_revision="analysis.rev1",
+        actor="desk", now=NOW, request_id="evaluation-1",
+    )
+
+    assert request.schema_version == "scenario_evaluation.v2"
+    assert request.pinned_analysis == {
+        "symbol": "005930",
+        "analysis_id": "analysis-1",
+        "revision": "analysis.rev1",
+        "evidence_set_id": "evidence-1",
+        "quick": {"section_health": [["price_bars", "LIVE"]]},
+    }
+    # 전문 사본 금지 — 소비자가 읽지 않는 축은 싣지 않는다(두 번째 사본 = 계보 분기).
+    assert "market_snapshot" not in request.pinned_analysis["quick"]
+    assert "market" not in request.pinned_analysis
+    reloaded = ScenarioEvaluationStore(tmp_path).load("evaluation-1")
+    assert reloaded.pinned_analysis == request.pinned_analysis
+
+
+def test_pinned_analysis_identity_must_match_the_request(tmp_path):
+    request = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(),
+        scenario_id="scenario-1", expected_analysis_revision="analysis.rev1",
+        actor="desk", now=NOW, request_id="evaluation-1",
+    )
+
+    with pytest.raises(EvaluationRequestError, match="pinned analysis identity"):
+        replace(
+            request,
+            pinned_analysis={**request.pinned_analysis, "revision": "analysis.other"},
+        )
+
+
+def test_v1_records_written_before_the_projection_still_load(tmp_path):
+    """구 기록 판독 호환: v1 파일은 pinned_analysis 없이 그대로 읽힌다(거부 아님)."""
+    request = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(),
+        scenario_id="scenario-1", expected_analysis_revision="analysis.rev1",
+        actor="desk", now=NOW, request_id="evaluation-1",
+    )
+    legacy = request.to_dict()
+    legacy["schema_version"] = "scenario_evaluation.v1"
+    legacy.pop("pinned_analysis")
+
+    restored = ScenarioEvaluationRequest.from_dict(legacy)
+
+    assert restored.schema_version == "scenario_evaluation.v1"
+    assert restored.pinned_analysis is None
+
+
+def test_unknown_schema_version_is_still_rejected(tmp_path):
+    """뮤테이션: 호환 집합은 v1/v2 뿐 — 아무 문자열이나 통과하지 않는다."""
+    request = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(),
+        scenario_id="scenario-1", expected_analysis_revision="analysis.rev1",
+        actor="desk", now=NOW, request_id="evaluation-1",
+    )
+    raw = request.to_dict()
+    raw["schema_version"] = "scenario_evaluation.v3"
+
+    with pytest.raises(EvaluationRequestError, match="unsupported scenario evaluation schema"):
+        ScenarioEvaluationRequest.from_dict(raw)
+
+
+def test_pinned_projection_rejects_a_malformed_persisted_value(tmp_path):
+    request = nominate_candidate(
+        tmp_path, candidate=_candidate(), analysis=_analysis(),
+        scenario_id="scenario-1", expected_analysis_revision="analysis.rev1",
+        actor="desk", now=NOW, request_id="evaluation-1",
+    )
+    raw = request.to_dict()
+    raw["pinned_analysis"] = ["not", "an", "object"]
+
+    with pytest.raises(EvaluationRequestError, match="pinned_analysis must be an object"):
+        ScenarioEvaluationRequest.from_dict(raw)
