@@ -9303,6 +9303,89 @@ function alertsCard(){
       }).join('')+'</tbody></table></div>';
   return cardT('t1','운영 알림','/api/alerts', body);
 }
+// 실가동 세션 감사(/api/live_session_audit) — 장이 닫힌 뒤 봇이 그 세션의 원장을 스스로 읽고 낸
+// 항목별 판정. 여기서 다시 판정하지 않는다(수치·사유 문장은 생산자가 완성해 보낸다) — 화면이
+// 재계산하면 원장과 화면이 다른 말을 하게 된다. 시장 탭은 전 화면 공통 machinery 를 쓴다.
+var _LSAUDIT={}, _lsaBusy={};
+function loadLiveSessionAudit(market){
+  var m=String(market||'KR').toUpperCase();
+  if(_lsaBusy[m]) return Promise.resolve();
+  _lsaBusy[m]=true;
+  return fetch('/api/live_session_audit?market='+encodeURIComponent(m)+'&limit=5')
+    .then(function(r){ return r.json(); }).then(function(d){
+      _LSAUDIT[m]=d; _lsaBusy[m]=false;
+      if(curView==='system' && SNAP) renderSystem(SNAP);
+    }).catch(function(e){
+      _LSAUDIT[m]={error:String(e)}; _lsaBusy[m]=false;
+      if(curView==='system' && SNAP) renderSystem(SNAP);
+    });
+}
+//: 판정 어휘 → 사용자 문장(운영 식별자 노출 0). 생산자 어휘 SSOT = 세션 감사 산출의 status.
+var LSA_STATUS_KO={PASS:'정상', FAIL:'문제', INSUFFICIENT:'판정 보류'};
+//: 판정 → 색 팔레트 키(.hbadge). 판정 보류는 경고색(정상으로도 문제로도 읽히면 안 된다).
+var LSA_STATUS_TONE={PASS:'PASS', FAIL:'FAIL', INSUFFICIENT:'PARTIAL'};
+function lsaBadge(status){
+  var key=String(status||'').toUpperCase();
+  return '<span class="hbadge '+esc(LSA_STATUS_TONE[key]||'UNKNOWN')+'">'+
+    esc(LSA_STATUS_KO[key]||'미상')+'</span>';
+}
+function lsaSessionNote(sess){
+  var st=String(sess&&sess.session_status||'');
+  if(st==='NON_TRADING_SESSION') return '이 날은 장이 열리지 않아 감사할 세션이 없습니다.';
+  if(st==='CALENDAR_UNKNOWN') return '이 날이 거래일인지 판정하지 못해 감사를 만들지 않았습니다.';
+  return '';
+}
+function liveSessionAuditCard(){
+  var m=viewMarket('system');
+  if(_LSAUDIT[m]===undefined && !_lsaBusy[m]) loadLiveSessionAudit(m);
+  var d=_LSAUDIT[m], asof='', body='';
+  var meta={};
+  ['KR','US'].forEach(function(k){
+    var g=_LSAUDIT[k], rows=(g&&Array.isArray(g.sessions))?g.sessions:null;
+    if(rows==null){ meta[k]={status:'', count:null}; return; }
+    var top=rows[0]||{}, sum=top.summary||{};
+    meta[k]={count:(sum.FAIL||0), status:(sum.FAIL?'FAIL':(rows.length?'PASS':'MISSING'))};
+  });
+  if(d===undefined) body='<p class="note">세션 감사 조회 중…</p>';
+  else if(!d || d.error || !Array.isArray(d.sessions))
+    body=blankBlock({error:'세션 감사 조회 실패 — '+((d&&d.error)||'응답 형상 미상')}, '세션 감사 조회 실패');
+  else if(!d.sessions.length)
+    body=blankBlock({blank_reason:d.blank_reason||'아직 감사한 세션이 없습니다.', health:'MISSING'}, '세션 감사 없음');
+  else {
+    var s0=d.sessions[0]||{}, note=lsaSessionNote(s0);
+    asof=String(s0.session_date||'');
+    var sum=s0.summary||{};
+    if(note) body='<p class="note">'+esc(asof)+' — '+esc(note)+'</p>';
+    else {
+      var items=Array.isArray(s0.items)?s0.items:[];
+      body='<p class="note" style="margin:0 0 8px">'+esc(asof)+' 세션 · 정상 '+fmtNum(sum.PASS||0)+
+        ' · 문제 '+fmtNum(sum.FAIL||0)+' · 판정 보류 '+fmtNum(sum.INSUFFICIENT||0)+
+        '. 장이 닫힌 뒤 봇이 그날 기록을 직접 읽어 내린 판정입니다.</p>'+
+        '<div class="tbl-wrap"><table><thead><tr><th class="l">항목</th><th class="l">판정</th>'+
+        '<th class="l">수치</th><th class="l">기준</th><th class="l">사유</th></tr></thead><tbody>'+
+        (items.length? items.map(function(it){
+          return '<tr><td class="l">'+esc(it.title||it.id||'—')+'</td>'+
+            '<td class="l">'+lsaBadge(it.status)+'</td>'+
+            '<td class="l">'+esc(it.value||'—')+'</td>'+
+            '<td class="l">'+esc(it.threshold||'—')+'</td>'+
+            '<td class="l">'+esc(it.reason||'—')+'</td></tr>';
+        }).join('') : '<tr><td class="l" colspan="5">감사 항목이 없습니다.</td></tr>')+
+        '</tbody></table></div>';
+    }
+    if(d.sessions.length>1){
+      body+='<details class="atlas-fold"><summary>이전 세션 '+fmtNum(d.sessions.length-1)+'건</summary>'+
+        '<div class="atlas-pane">'+d.sessions.slice(1).map(function(sx){
+          var sm=sx.summary||{}, nx=lsaSessionNote(sx);
+          return '<div class="note" style="margin:4px 0">'+esc(String(sx.session_date||'—'))+' — '+
+            (nx? esc(nx) : '정상 '+fmtNum(sm.PASS||0)+' · 문제 '+fmtNum(sm.FAIL||0)+
+                 ' · 판정 보류 '+fmtNum(sm.INSUFFICIENT||0))+'</div>';
+        }).join('')+'</div></details>';
+    }
+    if(d.blank_reason) body+='<p class="note">'+esc(d.blank_reason)+'</p>';
+  }
+  return cardT('t1','실가동 세션 감사', asof||'—',
+    marketTabs('system', meta)+tabPanel('system', m, 'system-audit-panel', body));
+}
 // 신선도 전문 — 배지 하나로 못 담는 것(무엇이 낡았나·무엇이 대체 소스인가)을 여기서 전부 편다.
 function freshnessCard(s){
   var f=freshOf(s);
@@ -9581,10 +9664,11 @@ function renderSystem(s){
       '<span>신선도 <b style="font-family:var(--font-ui)">'+esc(fresh.level)+'</b> <span class="note" style="margin:0">판독 '+esc(s.data_status||'—')+' · as-of '+esc(s.source_as_of||'—')+'</span></span>'+
       '<span>시장 수급 <b style="font-family:var(--font-ui)">'+esc((s.market_flows||{}).status||'—')+'</b>'+((s.market_flows||{}).blank_reason?' <span class="note" style="margin:0">'+esc((s.market_flows||{}).blank_reason)+'</span>':'')+'</span>'+
     '</div></div>'+
-    // 화면 순서(W13 §2-7) = ①요청사항 ②알림 ③프로세스·워치독 ④신선도·소스헬스 ⑤접힘.
+    // 화면 순서(W13 §2-7) = ①요청사항 ②알림 ③세션 감사 ④프로세스·워치독 ⑤신선도·소스헬스 ⑥접힘.
     // 맨 위는 **사람만 할 수 있는 일**이다 — 봇이 사람을 기다리는 동안 그 축은 멈춰 있다.
     '<div class="atlas-single">'+ownerRequestCard(_OWNREQ)+'</div>'+
     '<div class="atlas-single">'+alertsCard()+'</div>'+
+    '<div class="atlas-single">'+liveSessionAuditCard()+'</div>'+
     '<div class="atlas-grid-2"><div class="atlas-pane">'+opsProcessCard()+'</div>'+
     '<div class="atlas-pane"><div class="card">'+
       row('원장 경로', prDetail, pr.state_layer_anomaly?'BROKEN':(pr.state_dir_resolved?'LIVE':'UNKNOWN'))+

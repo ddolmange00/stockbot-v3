@@ -65,6 +65,8 @@ __all__ = [
     "INTAKE_SUMMARY_FILENAME",
     "KIS_SECTOR_MASTER_FILENAME",
     "KIS_SECTOR_NAMES_FILENAME",
+    "KR_LIQUIDITY_FLOOR_FILENAME",
+    "LIVE_SESSION_AUDIT_DIRNAME",
     "MANUAL_POSITIONS_FILENAME",
     "MARKET_BRIEFS_DIRNAME",
     "MARKET_CONTEXT_FALLBACK_FILENAME",
@@ -173,9 +175,12 @@ __all__ = [
     "knowledge_dir",
     "knowledge_item_path",
     "knowledge_kind_dir",
+    "kr_liquidity_floor_path",
     "krx_short_balance_ledger_dir",
     "krx_supply_short_cache_dir",
     "live_chart_bars_path",
+    "live_session_audit_dir",
+    "live_session_audit_path",
     "manual_positions_path",
     "market_briefs_dir",
     "market_context_fallback_path",
@@ -408,11 +413,19 @@ COMPANY_DECISION_PACKET_DIRNAME = "company_decision_packets"  # 분석 정본+li
 REJECT_RECORDS_DIRNAME = "reject_records"        # 거래 코호트 reject jsonl(forward-IC substrate)
 FACTOR_SNAPSHOTS_DIRNAME = "factor_snapshots"    # 거래 코호트 per-factor 스냅샷 jsonl
 FIRST5M_VOLUME_DIRNAME = "first5m_volume"        # 첫5분 거래량 원장(RVOL warm-up)
+# 실가동 세션 감사 원장(장 마감 후 워커 슬롯이 시장·세션당 1파일). 그날의 1차 원장
+# (band_transitions·entry_deny·bar_integrity_verdicts·availability·trade_events 등)을 읽어
+# 항목별 PASS/FAIL/INSUFFICIENT 판정을 남긴다 — 사람이 파일을 하나씩 열어 보던 실측을
+# 봇이 대신한다. 파일 1개 = 시장 1개 x 세션 1개(``<market>_<YYYY-MM-DD>.json``, 불변).
+LIVE_SESSION_AUDIT_DIRNAME = "live_session_audit"
 DASHBOARD_CACHE_DIRNAME = "dashboard_cache"      # 대시보드 런타임 캐시(ticker 한글명 등)
 CORE_SCREEN_DIRNAME = "core_screen"              # SC-2 횡단면 core 편입 후보 스크린(per-date 스냅샷)
 CORE_SCREEN_DEEP_DIRNAME = "core_screen_deep"    # SC-3 2층 DART 정본 재무 심화(per-date 스냅샷)
 US_SEC_FACTS_DIRNAME = "sec_facts"               # US-1 SEC companyfacts 정규화 compact 캐시(심볼당 1파일)
 MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 캐시(RS/factor 백엔드)
+# L1 유동성 하한 재교정 원장(SH-2.7 델타). per-date OHLCV 캐시(위)의 거래대금 분포에서 산출한
+# **적용 하한 1건**과 그 계보(표본일·분위·원값·클램프·사유)를 담는다 — 스캔이 쓰고 데스크가 읽는다.
+KR_LIQUIDITY_FLOOR_FILENAME = "kr_liquidity_floor.json"
 US_MARKET_OHLCV_CACHE_DIRNAME = "us_market_ohlcv_history"  # per-date 전유니버스 US OHLCV 원장(미장)
 US_BREADTH_DAILY_FILENAME = "us_breadth_daily.json"  # 미장 시장 내부지표 일 원장(원장 파생·콜 0)
 KRX_SUPPLY_SHORT_CACHE_DIRNAME = "krx_supply_short"  # per-date·per-symbol KRX 일별 수급 캐시
@@ -1050,6 +1063,34 @@ def first5m_volume_dir(observe_dir: str | Path | None = None) -> Path:
     return _under(observe_dir, DATA_OBSERVE_DIR, FIRST5M_VOLUME_DIRNAME)
 
 
+def live_session_audit_dir(observe_dir: str | Path | None = None) -> Path:
+    """실가동 세션 감사 원장 디렉토리(``data/observe/live_session_audit``). 미지정 시 계층 기본.
+
+    ``first5m_volume_dir`` 동형 규약(관측 계층 산출물). 생산자 = 분석 워커의 세션 감사 슬롯,
+    소비자 = 데스크 시스템 화면 카드. 파일은 세션이 닫힌 뒤 한 번만 쓰이므로 닫힌 날짜는
+    불변이다 — 사후에 "그날 무엇이 어긋났나"를 되물을 수 있는 유일한 근거다.
+    """
+    return _under(observe_dir, DATA_OBSERVE_DIR, LIVE_SESSION_AUDIT_DIRNAME)
+
+
+def live_session_audit_path(
+    observe_dir: str | Path | None, market: str, session_date: str
+) -> Path:
+    """한 시장·한 세션의 감사 파일(``live_session_audit/<market>_<YYYY-MM-DD>.json``).
+
+    시장·날짜는 파일명 1컴포넌트가 되므로 여기서 fail-loud 검증한다(:func:`chart_series_path`
+    동형 — 경로 조립으로 위험 문자를 흘리지 않는다). 시장 축을 파일명에 두는 이유 = KR/US 는
+    캘린더가 달라 같은 날짜여도 다른 세션이고, 한 파일에 섞으면 판정이 뒤엉킨다.
+    """
+    normalized_market = str(market).upper()
+    if normalized_market not in {"KR", "US"}:
+        raise ValueError(f"unsupported live session audit market: {market!r}")
+    normalized_date = str(session_date).strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", normalized_date) is None:
+        raise ValueError(f"unsafe live session audit date: {session_date!r}")
+    return live_session_audit_dir(observe_dir) / f"{normalized_market}_{normalized_date}.json"
+
+
 def dashboard_cache_dir(observe_dir: str | Path | None = None) -> Path:
     """대시보드 런타임 캐시 디렉토리(``data/observe/dashboard_cache``). observe_dir 미지정 시 기본."""
     return _under(observe_dir, DATA_OBSERVE_DIR, DASHBOARD_CACHE_DIRNAME)
@@ -1430,6 +1471,17 @@ def market_ohlcv_cache_dir(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / MARKET_OHLCV_CACHE_DIRNAME
+
+
+def kr_liquidity_floor_path(state_dir: str | Path | None = None) -> Path:
+    """KR 유동성 하한 재교정 원장 경로(:data:`KR_LIQUIDITY_FLOOR_FILENAME`).
+
+    writer = 라이브 스캔 조립(``scan_orchestration.execute_live_scan``) · reader = 유니버스 하한
+    로더·발화 확인 게이트·데스크 방법론. 세 소비자가 같은 파일을 읽어야 하나의 하한이 적용되므로
+    경로 해석은 이 함수가 유일 지점이다(리터럴 산재 금지 — 모듈 docstring 규약).
+    """
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / KR_LIQUIDITY_FLOOR_FILENAME
 
 
 def us_market_ohlcv_cache_dir(state_dir: str | Path) -> Path:

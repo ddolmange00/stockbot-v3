@@ -90,6 +90,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from datetime import time as dtime
 from pathlib import Path
 from typing import IO, Any, NamedTuple, TypeVar
 from urllib.parse import urlparse
@@ -3434,6 +3435,109 @@ def _run_eod_verdict_once(now: datetime | None = None) -> bool:
     return _run_eod_batch_once(_EOD_VERDICT_BATCH, now=now)
 
 
+#: 국장 세션 감사 슬롯 시각(KST). 15:40 = NXT after-market 개시선 = KRX 종가 확정(15:30) 이후라
+#: 그 세션의 원장이 전부 닫혀 있다. 이보다 이르면 체결·전이 원장이 아직 자라는 중이다.
+_LIVE_AUDIT_KR_AFTER_KST = dtime(15, 40)
+#: 미장 세션 감사 슬롯 시각(ET). 16:10 = 정규장 종료(16:00) + 마지막 폴 여유. KST 로는 다음날
+#: 05:10 부근이며, 조기 폐장일(13:00 ET)은 이 선보다 훨씬 전에 닫히므로 함께 커버된다.
+_LIVE_AUDIT_US_AFTER_ET = dtime(16, 10)
+
+
+def _live_audit_kr_target(now: datetime) -> str:
+    """감사 대상 국장 세션 날짜(KST). 슬롯 시각 전이면 **전날**이 마지막 닫힌 세션이다."""
+    kst = now.astimezone(ZoneInfo("Asia/Seoul"))
+    day = kst.date()
+    if kst.time() < _LIVE_AUDIT_KR_AFTER_KST:
+        day -= timedelta(days=1)
+    return day.isoformat()
+
+
+def _live_audit_us_target(now: datetime) -> str:
+    """감사 대상 미장 세션 날짜(ET). 슬롯 시각 전이면 **전날**이 마지막 닫힌 세션이다."""
+    et = now.astimezone(ZoneInfo("America/New_York"))
+    day = et.date()
+    if et.time() < _LIVE_AUDIT_US_AFTER_ET:
+        day -= timedelta(days=1)
+    return day.isoformat()
+
+
+def _run_live_session_audit_once(now: datetime | None = None) -> bool:
+    """장이 닫힌 뒤 그 세션의 1차 원장을 읽어 **시장별 감사 파일 1개**를 남긴다(KR+US).
+
+    이 슬롯이 없으면 DK-18/19 수리의 실가동 검증은 사람이 원장 파일을 하나씩 열어야만 가능하다
+    — "세션 데이터 → 결함 판정"의 지연이 곧 수익 루프의 지연이다. 네트워크 0 · 주문 0 · 읽기만.
+
+    **날짜당 1회 게이트 = 산출 파일 자체**다(별도 스탬프 파일을 두지 않는다). 파일은 세션당
+    하나이고 닫힌 세션은 불변이라, 스탬프를 따로 두면 같은 사실의 두 번째 출처가 생긴다.
+    예외로 끝난 실행은 파일을 남기지 않으므로 다음 주기가 그대로 재시도한다.
+
+    **한계(정직)**: 대상은 *마지막으로 닫힌* 세션 하나뿐이다. 워커가 하루 넘게 죽어 있었으면 그
+    사이 세션의 감사는 만들지 않는다 — 소급 생성은 그 시점의 대기 계획·큐 같은 **현재 상태
+    파일**을 지금 값으로 읽어 사실이 아닌 판정을 만든다.
+    """
+    from trade.learn.measurement.live_session_audit import (
+        audit_kr_session,
+        audit_us_session,
+    )
+    from trade.shared.kr_calendar import kr_is_open_day
+    from trade.shared.paths import live_session_audit_path
+    from trade.shared.us_calendar import UsTradingCalendar
+
+    stamp_now = now or utc_now()
+    generated_at_utc = stamp_now.isoformat()
+    state_dir, observe_dir, ledger_dir = worker_dirs()
+    us_state_dir, us_observe_dir, _us_learning_dir = _worker_us_roots()
+    _us_book_state, _shared_observe, us_ledger_dir = worker_us_dirs()
+    # 러너가 쓰는 모드 파티션. 섀도우 러너는 counterfactual 하나만 쓴다(주문 파티션 live 는
+    # 실주문 승인 전까지 생성되지 않는다) — 원장 헬퍼들이 요구하는 "이미 해소된 파티션"이다.
+    kr_partition = Path(ledger_dir) / _LEDGER_MODE
+    us_partition = Path(us_ledger_dir) / _LEDGER_MODE
+
+    wrote = False
+    kr_date = _live_audit_kr_target(stamp_now)
+    kr_path = live_session_audit_path(observe_dir, "KR", kr_date)
+    if not kr_path.exists():
+        report = audit_kr_session(
+            session_date=kr_date,
+            generated_at_utc=generated_at_utc,
+            state_dir=Path(state_dir),
+            observe_dir=Path(observe_dir),
+            ledger_partition_dir=kr_partition,
+            is_trading_day=kr_is_open_day(kr_date.replace("-", "")),
+        )
+        write_json(kr_path, report.to_dict())
+        wrote = True
+        print(
+            f"live session audit[KR] {kr_date}: {report.session_status} "
+            f"· {report.summary} → {kr_path}"
+        )
+
+    us_date = _live_audit_us_target(stamp_now)
+    us_path = live_session_audit_path(observe_dir, "US", us_date)
+    if not us_path.exists():
+        calendar = UsTradingCalendar()
+        us_day = date.fromisoformat(us_date)
+        report = audit_us_session(
+            session_date=us_date,
+            generated_at_utc=generated_at_utc,
+            us_state_dir=Path(us_state_dir),
+            us_observe_dir=Path(us_observe_dir),
+            us_ledger_partition_dir=us_partition,
+            kr_ledger_partition_dir=kr_partition,
+            kr_observe_dir=Path(observe_dir),
+            runner_log_path=_REPO / "logs" / "trade_runner.log",
+            is_trading_day=calendar.is_open_day(us_date.replace("-", "")),
+            early_close=calendar.is_early_close_day(us_day),
+        )
+        write_json(us_path, report.to_dict())
+        wrote = True
+        print(
+            f"live session audit[US] {us_date}: {report.session_status} "
+            f"· {report.summary} → {us_path}"
+        )
+    return wrote
+
+
 def _eod_batches_loop() -> None:
     """EOD 배치는 저지연 축(시세·분석)과 분리된 **단일** 데몬에서 슬롯 시각 순서로만 돈다.
 
@@ -3447,6 +3551,12 @@ def _eod_batches_loop() -> None:
                 _run_eod_batch_once(batch)
             except Exception as exc:
                 print(f"{batch.label} failed: {exc!r}", file=sys.stderr)
+        # 세션 감사는 배치가 아니라 in-process 판독이라 위 프레임을 쓰지 않는다. try 를 분리해
+        # 한 배치의 실패가 그날 감사를 통째로 건너뛰게 두지 않는다(형제 데몬과 같은 규율).
+        try:
+            _run_live_session_audit_once()
+        except Exception as exc:
+            print(f"live session audit failed: {exc!r}", file=sys.stderr)
         time.sleep(_EOD_BATCH_CHECK_SEC)
 
 

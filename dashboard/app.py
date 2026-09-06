@@ -1416,6 +1416,58 @@ def create_app(
 
         return JSONResponse(project_owner_requests(load_owner_requests(observe_dir)))
 
+    @app.get("/api/live_session_audit")
+    def live_session_audit_state(market: str = "KR", limit: int = 5) -> JSONResponse:
+        """실가동 세션 감사 — 세션·시장별 감사 파일 직독(재계산 0 · 네트워크 0).
+
+        생산자 = 분석 워커의 세션 감사 슬롯(국장 15:40 KST · 미장 16:10 ET 이후 각 1회). 이
+        라우트는 판정을 다시 내리지 않고 **그 세션에 이미 내려진 판정**을 최신 순으로 싣는다 —
+        판정이 두 곳에서 계산되면 화면과 원장이 다른 말을 한다. 파일 부재와 손상은 서로 다른
+        사유로 나간다(빈 카드 위장 금지).
+        """
+        from trade.shared.paths import live_session_audit_dir
+
+        normalized = str(market).upper()
+        if normalized not in {"KR", "US"}:
+            return JSONResponse(
+                {"market": normalized, "sessions": [],
+                 "blank_reason": "지원하지 않는 시장입니다."},
+                status_code=400,
+            )
+        capped = max(1, min(int(limit) if str(limit).lstrip("-").isdigit() else 5, 30))
+        root = live_session_audit_dir(observe_dir)
+        try:
+            files = sorted(root.glob(f"{normalized}_*.json"), reverse=True)[:capped]
+        except OSError as exc:
+            return JSONResponse({
+                "market": normalized, "sessions": [],
+                "blank_reason": f"감사 기록 폴더를 읽지 못했습니다 — {type(exc).__name__}.",
+            })
+        sessions: list[dict] = []
+        unreadable: list[str] = []
+        for path in files:
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError):
+                unreadable.append(path.name)
+                continue
+            if isinstance(payload, dict):
+                sessions.append(payload)
+            else:
+                unreadable.append(path.name)
+        blank_reason = None
+        if not sessions:
+            blank_reason = (
+                "감사 기록이 손상돼 읽지 못했습니다 — " + ", ".join(unreadable)
+                if unreadable else
+                "아직 감사한 세션이 없습니다 — 장이 닫힌 뒤(국장 15:40·미장 다음날 새벽) 처음 생성됩니다."
+            )
+        elif unreadable:
+            blank_reason = "일부 감사 기록이 손상됐습니다 — " + ", ".join(unreadable)
+        return JSONResponse(
+            {"market": normalized, "sessions": sessions, "blank_reason": blank_reason}
+        )
+
     @app.get("/api/us/scan")
     def us_scan_state() -> JSONResponse:
         """미장 후보 패널 — 최신 US candidate.v1 직독(앱 워커 PRE/AFTER 자동 스캔)."""
