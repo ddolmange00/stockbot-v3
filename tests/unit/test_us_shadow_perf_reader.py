@@ -841,3 +841,112 @@ def test_seed_and_sleeve_axes_are_not_summed(tmp_path):
     seed_n = sum(r["n_closed"] for r in st["by_strategy"]["rows"])
     assert sleeve_n == seed_n == 2
     assert "cross_axis_note" in st["by_strategy"]["decision_contract"]
+
+
+
+# ----------------------------------------------------- 상태 원장 사고(LOST_TO_CRASH)
+def _incident_receipt(state_dir, *, lost: str) -> None:
+    from trade.shared.utils.atomic_json import write_json
+
+    write_json(state_dir / "us_shadow_book.incident-20260906.json", {
+        "schema_version": "state_incident.v1",
+        "incident": "POWER_LOSS_NUL_FILL",
+        "detected_at_utc": "2026-09-06T14:49:46+00:00",
+        "restored_as_empty": ["data/us/state/us_shadow_book.json"],
+        "lost_state": {"comparison_arms": lost},
+    })
+
+
+def test_lost_to_crash_trades_are_named_not_silently_zero(tmp_path):
+    """정전 유실은 "보유 0"이 아니라 **유실**이다 — 영수증을 읽어 이름 붙여 보인다."""
+    from trade.shared.utils.atomic_json import write_json
+
+    from dashboard.us_shadow_perf_reader import LOST_TO_CRASH
+
+    write_json(tmp_path / "state" / "us_shadow_book.json", _book([]))
+    arm = tmp_path / "state" / "comparison_arms" / "deterministic_baseline"
+    write_json(arm / "us_shadow_book.json", _book([]))     # 정전 복구 = 빈 v2 북
+    _incident_receipt(
+        tmp_path / "state",
+        lost="RPRX remaining leg was OPEN (trade_id deterministic_baseline=275da7396e70).",
+    )
+
+    st = _reader(tmp_path).state()
+
+    receipts = st["state_incidents"]["receipts"]
+    assert len(receipts) == 1 and receipts[0]["incident"] == "POWER_LOSS_NUL_FILL"
+    assert receipts[0]["lost_trade_ids"] == ["275da7396e70"]
+    assert receipts[0]["unparsed"] is None
+    lost = st["state_incidents"]["lost_to_crash"]["275da7396e70"]
+    assert lost["status"] == LOST_TO_CRASH and lost["label"] == "deterministic_baseline"
+    # 그 arm 의 빈 보유에 사유가 붙는다(빈 값 + 사유 = §3-O② 규율).
+    arm_state = st["comparison"]["DETERMINISTIC_BASELINE"]
+    assert arm_state["open_positions"] == []
+    assert [row["trade_id"] for row in arm_state["lost_to_crash"]] == ["275da7396e70"]
+
+
+def test_lost_to_crash_trade_is_excluded_from_the_closed_sample(tmp_path):
+    """유실 거래의 부분 청산만 남으면 그 거래는 "부분 익절만 한 승자"로 집계된다 — 표본에서 뺀다."""
+    from trade.shared.utils.atomic_json import write_json
+
+    events = [
+        _entry_event("t1", "AAA"),
+        _closed_event("t1", net_usd=50.0),
+        _entry_event("f90004b154f8", "RPRX"),
+        _closed_event("f90004b154f8", net_usd=43.25),
+    ]
+    _write_ledger(tmp_path, events)
+    write_json(tmp_path / "state" / "us_shadow_book.json", _book([]))
+
+    before = _reader(tmp_path).state()
+    assert before["kpis"]["n_closed"] == 2
+
+    _incident_receipt(tmp_path / "state", lost="lost leg (trade_id arm_a=f90004b154f8).")
+    after = _reader(tmp_path).state()
+    assert after["kpis"]["n_closed"] == 1
+    assert [row["symbol"] for row in after["closed_feed"]] == ["AAA"]
+
+
+def test_unparsable_lost_state_keeps_the_original_text_instead_of_reporting_zero(tmp_path):
+    _incident_receipt(tmp_path / "state", lost="장부 두 개가 사라졌습니다(식별자 미기재).")
+    st = _reader(tmp_path).state()
+    receipt = st["state_incidents"]["receipts"][0]
+    assert receipt["lost_trade_ids"] == [] and receipt["unparsed"] is not None
+    assert receipt["lost_state"]["comparison_arms"].startswith("장부 두 개가")
+    assert st["state_incidents"]["lost_to_crash"] == {}
+
+
+def test_no_incident_receipt_is_an_empty_block_not_an_error(tmp_path):
+    st = _reader(tmp_path).state()
+    assert st["state_incidents"] == {"receipts": [], "lost_to_crash": {}, "error": None}
+
+
+def test_fill_gate_denies_are_counted_not_dropped_as_malformed(tmp_path):
+    """새 갈래(체결 게이트)를 구 reader 는 손상 행으로 셌다 — stage 별 분포까지 싣는다."""
+    from us_trade.manage.us_entry_deny import (
+        DENY_STAGE_FILL_GATE,
+        UsEntryDenyLedger,
+        UsEntryDenyRecord,
+    )
+
+    ledger = UsEntryDenyLedger(tmp_path / "ledger" / "counterfactual")
+    base = {
+        "at_utc": _TS, "trading_date": "2026-07-13", "symbol": "NVDA",
+        "playbook": "52W_HIGH_PULLBACK", "plan_id": "p1",
+        "strategy_id": "US-S02_52W_HIGH_PULLBACK", "leg_index": 1, "limit_price": 99.0,
+        "observed_price": 98.9, "comparison_arm": "LLM_SELECTED",
+    }
+    assert ledger.record(UsEntryDenyRecord(
+        **base, reason="kill_switch_active", gate_holds=("kill_switch_active",),
+    )) is True
+    assert ledger.record(UsEntryDenyRecord(
+        **base, reason="fill_rejected_stop_atr_floor", gate_holds=(),
+        stage=DENY_STAGE_FILL_GATE, metric=0.1, cap=0.5,
+    )) is True
+
+    deny = _reader(tmp_path).state()["entry_denies"]
+    assert deny["total"] == 2 and deny["malformed"] == 0
+    assert deny["by_stage"] == {"FILL_GATE": 1, "TOUCH_FILL": 1}
+    assert deny["by_reason"] == {
+        "fill_rejected_stop_atr_floor": 1, "kill_switch_active": 1,
+    }

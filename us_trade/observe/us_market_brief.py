@@ -18,14 +18,27 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from trade.shared.quant.event_windows import (
+    LEDGER_KINDS_US,
+    MARKET_US,
+    active_event_windows,
+)
 from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
+from trade.shared.utils.time_utils import market_trading_date, utc_now, utc_now_iso
 
 logger = logging.getLogger(__name__)
 
 # 캐시 파일명(SSOT — surface_export 가 같은 이름을 읽는다).
 US_MARKET_BRIEF_FILENAME = "us_market_brief.json"
 US_MARKET_BRIEF_SCHEMA_VERSION = "us_market_brief.v2"
+# 이벤트 창 스탬프 계약 — KR ``trade.infra.runtime.event_window_stamp`` 와 **같은 문자열**을 쓴다
+# (같은 커널·같은 키·같은 스키마라 두 시장의 기록이 한 자로 읽힌다. 그 모듈은 KR 코어라 여기서
+# import 할 수 없으므로[tests/unit/test_us_layer_boundary.py] 값을 미러하고 출처를 각인한다).
+EVENT_WINDOW_STAMP_SCHEMA = "event_window_stamp.v1"
+MAX_EVENT_WINDOW_ROWS = 8
+_EVENT_WINDOW_LEDGER_LIVE = "LIVE"
+_EVENT_WINDOW_LEDGER_MISSING = "MISSING"
+_EVENT_WINDOW_LEDGER_UNREADABLE = "UNREADABLE"
 _NEWS_LIMIT = 8  # 브리핑 헤드라인 수(표시용 — 과다 나열 방지)
 # 화면이 쓰는 예정 실적 상한과 동일. 전 종목 과거 실적을 추가 호출하지 않고 실제 표시 후보만
 # exact 회계분기 join한다. 기본 일 갱신 16콜 + 최대 12 unique-symbol 콜 = 무료 60콜/분 내 bounded burst.
@@ -383,6 +396,107 @@ def read_us_event_soon(state_dir: str | Path, *, now=None) -> bool | None:
     )
 
 
+#: 브리핑 ``econ_calendar`` 행의 ``name`` → 이벤트 창 커널의 ``kind``. 커널이 아는 어휘
+#: (``trade.shared.quant.event_windows.LEDGER_KINDS_US``) 밖의 이름은 창을 만들지 않는다 —
+#: 여기서 새 kind 를 발명하면 커널의 ``WINDOW_SPECS`` 에 없는 창을 요구하게 되고, 그건 폭이
+#: 근거 없는 창이다. 이름이 이미 kind 와 같은 어휘라 매핑은 항등이고, 이 상수는 "무엇을 통과
+#: 시키는지"를 코드에 남기는 역할이다.
+_EVENT_WINDOW_KINDS: frozenset[str] = frozenset(LEDGER_KINDS_US)
+
+#: 파일 경로 → (mtime, 정규화된 행). 진입 계획 등록마다 72KB JSON 을 다시 파싱하지 않는다.
+#: KR 형제 = ``trade.infra.runtime.event_window_stamp.MACRO_LEDGER_CACHE`` 의 같은 관례이며,
+#: **창 판정은 캐시하지 않는다**(창은 시각 함수라 매 호출 다시 계산한다 — 행만 캐시한다).
+EVENT_WINDOW_ROW_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def us_event_window_rows(state_dir: str | Path) -> tuple[list[dict[str, Any]], str, str | None]:
+    """이벤트 창 커널 입력 행 + 판독 상태(``LIVE``/``MISSING``/``UNREADABLE``).
+
+    출처는 :func:`read_us_event_soon` 과 **같은 파일·같은 배열**(``us_market_brief.json`` 의
+    ``econ_calendar``)이다 — 미 발표 일정의 두 번째 사본을 만들지 않는다. 다른 것은 해상도뿐:
+    게이트는 날짜(오늘/내일)로 읽고, 창은 ``scheduled_at_utc`` 시각으로 읽는다.
+
+    보조(비문서화 export) 행은 게이트와 **같은 기준**으로 뺀다(``quality`` 가 ``SUPPLEMENTAL``
+    로 시작) — 비공식 시각으로 창을 만들면 관측 표본에 근거 없는 처치군이 생긴다.
+    """
+    path = Path(state_dir) / US_MARKET_BRIEF_FILENAME
+    key = str(path)
+    try:
+        mtime = path.stat().st_mtime
+    except FileNotFoundError:
+        return [], _EVENT_WINDOW_LEDGER_MISSING, "미장 이벤트 캘린더 캐시가 아직 없습니다(생산자 미가동)."
+    except OSError as exc:
+        return [], _EVENT_WINDOW_LEDGER_UNREADABLE, f"이벤트 캘린더 판독 실패(io): {type(exc).__name__}"
+    hit = EVENT_WINDOW_ROW_CACHE.get(key)
+    if hit is not None and hit[0] == mtime:
+        return hit[1], _EVENT_WINDOW_LEDGER_LIVE, None
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return [], _EVENT_WINDOW_LEDGER_MISSING, "미장 이벤트 캘린더 캐시가 아직 없습니다(생산자 미가동)."
+    except OSError as exc:
+        return [], _EVENT_WINDOW_LEDGER_UNREADABLE, f"이벤트 캘린더 판독 실패(io): {type(exc).__name__}"
+    try:
+        cached = json.loads(raw)
+    except ValueError as exc:
+        return [], _EVENT_WINDOW_LEDGER_UNREADABLE, f"이벤트 캘린더 파손: {type(exc).__name__}"
+    if not isinstance(cached, dict) or not isinstance(cached.get("econ_calendar"), list):
+        return [], _EVENT_WINDOW_LEDGER_UNREADABLE, "이벤트 캘린더 스키마 결손 — econ_calendar 부재"
+    rows: list[dict[str, Any]] = []
+    for row in cached["econ_calendar"]:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip().upper()
+        if name not in _EVENT_WINDOW_KINDS:
+            continue
+        if str(row.get("quality") or "").startswith("SUPPLEMENTAL"):
+            continue
+        rows.append({
+            "kind": name,
+            "country": "US",          # 이 배열은 US 행만 담는다(생산자 계약).
+            "scheduled_at_utc": row.get("scheduled_at_utc"),
+            "event_id": row.get("event_id"),
+        })
+    EVENT_WINDOW_ROW_CACHE[key] = (mtime, rows)
+    return rows, _EVENT_WINDOW_LEDGER_LIVE, None
+
+
+def us_event_window_stamp(state_dir: str | Path, *, now=None) -> dict[str, Any] | None:
+    """진입 계획 확정 시각의 이벤트 창 기록(관측 전용·가중 0 — KR 스탬프의 US 대칭).
+
+    KR 형제 = ``trade.infra.runtime.event_window_stamp.event_window_entry_stamp``. us_trade 는 그
+    모듈(KR 코어)을 import 할 수 없으므로 **같은 커널**(``trade.shared.quant.event_windows``)을
+    직접 부르고, 같은 스키마 문자열·같은 키를 낸다 — 두 시장의 창 기록을 같은 자로 읽기 위해서다.
+    미장 축은 KR 규칙 창(만기·MSCI·실적시즌)을 보지 않으므로 휴장 캘린더 주입도 필요 없다.
+
+    ⛔ 행동 변화 0: 반환값은 ENTRY_SNAPSHOT ``entry_meta["event_window"]`` 로만 흐른다. 이미
+    가동 중인 :func:`read_us_event_soon` 진입 보류 게이트는 건드리지 않는다(날짜 단위 게이트 ≠
+    시각 단위 창). 예기치 못한 실패만 None(fail-soft·honest 결측).
+    """
+    try:
+        instant = now or utc_now()
+        rows, ledger_status, blank_reason = us_event_window_rows(state_dir)
+        scan = active_event_windows(now=instant, market=MARKET_US, macro_rows=rows)
+        return {
+            "schema": EVENT_WINDOW_STAMP_SCHEMA,
+            "market": MARKET_US,
+            "as_of_utc": instant.isoformat(),
+            "would_block": list(scan.event_kinds),
+            "tags": list(scan.tags),
+            "windows": [window.to_dict() for window in scan.windows[:MAX_EVENT_WINDOW_ROWS]],
+            "window_count": len(scan.windows),
+            "unresolved": list(scan.unresolved),
+            "macro_ledger_status": ledger_status,
+            "blank_reason": blank_reason,
+            "analysis_unit": "DAY_LEVEL",
+            "decision_weight": 0.0,
+            "applied_to_entry": False,
+        }
+    except Exception as exc:  # 관측물 1건 때문에 계획 등록을 죽이지 않는다
+        logger.warning("us_event_window_stamp 실패 — %s", repr(exc)[:200])
+        return None
+
+
 def load_us_event_soon(state_dir: str | Path, *, now=None) -> bool:
     """KR 불타기 보류 채널용 **불리언 뷰**(오늘/내일 미 지표 발표 임박 여부).
 
@@ -399,9 +513,14 @@ def load_us_event_soon(state_dir: str | Path, *, now=None) -> bool:
 
 __all__ = [
     "EVENT_GATE_UNREADABLE",
+    "EVENT_WINDOW_ROW_CACHE",
+    "EVENT_WINDOW_STAMP_SCHEMA",
+    "MAX_EVENT_WINDOW_ROWS",
     "US_MARKET_BRIEF_FILENAME",
     "US_MARKET_BRIEF_SCHEMA_VERSION",
     "load_us_event_soon",
     "read_us_event_soon",
     "refresh_us_market_brief",
+    "us_event_window_rows",
+    "us_event_window_stamp",
 ]

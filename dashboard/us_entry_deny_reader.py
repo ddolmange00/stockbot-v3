@@ -4,8 +4,11 @@
 그 자리에 **아무 소비자도 없었다**(인벤토리 §2 "관찰 이력 US 미배선"·§3-3 ⑤). 생산자는 이미 셋 다
 실재한다:
 
-  - ``<us ledger>/<mode>/entry_deny-<date>.jsonl`` — armed limit 이 실제로 touch 됐는데 게이트가
-    막은 건(``us_trade/manage/us_entry_deny.py`` · ``entry_deny.v1`` · stage ``TOUCH_FILL``).
+  - ``<us ledger>/<mode>/entry_deny-<date>.jsonl`` — armed limit 이 실제로 touch 됐는데 막힌 건
+    (``us_trade/manage/us_entry_deny.py`` · ``entry_deny.v1``). 두 갈래가 산다: ``TOUCH_FILL``
+    (kill/이벤트 **보류 게이트**)과 ``FILL_GATE``(사다리 rung 불변식·실현 cost/R·ATR 스톱 하한 =
+    **체결 게이트**). 사용자에게 둘은 다른 이야기라(하나는 "지금 사면 안 되는 국면", 하나는
+    "이 가격에 사면 계획이 깨진다") 한 라벨로 접지 않는다.
   - ``<us ledger>/<mode>/us_band_transitions-<date>.jsonl`` — 밴드 판정 전이. ``intent`` 가
     ``ABORT``(계획 사망)·``WAIT``(더 좋은 자리 대기)면 그 자체가 "왜 안 샀나"의 1차 증거다
     (``us_trade/entry/us_entry_band.py``).
@@ -46,8 +49,17 @@ US_BAND_STATES = ("WATCH", "IN_BAND", "TRIGGERED", "ABORTED")
 
 #: 왜 못 샀나 1행의 단계(stage) 어휘 — 국장 ``observe_pass`` 와 같은 자리의 US 값.
 STAGE_TOUCH_FILL = "touch_fill_denied"
+STAGE_FILL_GATE = "fill_gate_denied"
 STAGE_BAND_ABORT = "band_abort"
 STAGE_BAND_WAIT = "band_wait"
+
+#: 원장 ``features.stage`` → 화면 단계 어휘. 구 코드는 화면 단계를 ``STAGE_TOUCH_FILL`` 로
+#: **하드코딩**해, 체결 게이트가 막은 건도 "보류 게이트가 막음"으로 잘못 라벨했다(생산자가 갈래를
+#: 나눈 뒤의 소비자 갭). 모르는 갈래는 지어내지 않고 보류 갈래로 접지도 않는다 — 원문을 그대로 낸다.
+_DENY_STAGE_LABELS = {
+    "TOUCH_FILL": STAGE_TOUCH_FILL,
+    "FILL_GATE": STAGE_FILL_GATE,
+}
 
 #: 한 요청이 투영하는 최대 행(초과분은 ``truncated_count`` 로 정직 표기).
 _ROW_LIMIT = 300
@@ -191,11 +203,12 @@ class UsEntryDenyReader:
         features = raw.get("features") if isinstance(raw.get("features"), dict) else {}
         if raw.get("schema_version") != _DENY_SCHEMA or features.get("market") != "US":
             return None
+        ledger_stage = str(features.get("stage") or "TOUCH_FILL")
         return {
             "at_utc": raw.get("at_utc"),
             "symbol": raw.get("symbol"),
             "name": raw.get("symbol"),
-            "stage": STAGE_TOUCH_FILL,
+            "stage": _DENY_STAGE_LABELS.get(ledger_stage, ledger_stage),
             "reason": raw.get("reason"),
             # 이 원장은 정의상 "지정가가 실제로 touch 됐다" = 진입 기회가 있었다는 뜻이다.
             "would_trigger": raw.get("would_trigger"),
@@ -210,6 +223,9 @@ class UsEntryDenyReader:
                 "gate_holds": features.get("gate_holds"),
                 "comparison_arm": features.get("comparison_arm"),
                 "stage": features.get("stage"),
+                # 체결 게이트 갈래의 판정 축·문턱(보류 갈래엔 없다 — 키 부재 = 그 축이 없었다).
+                "metric": _finite(features.get("metric")),
+                "cap": _finite(features.get("cap")),
             },
         }
 
@@ -374,6 +390,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "STAGE_BAND_ABORT",
     "STAGE_BAND_WAIT",
+    "STAGE_FILL_GATE",
     "STAGE_TOUCH_FILL",
     "US_BAND_STATES",
     "UsEntryDenyReader",

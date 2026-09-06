@@ -121,16 +121,25 @@ from us_trade.manage.us_core_rebalance import (
     STATUS_SKIPPED as CORE_STATUS_SKIPPED,
 )
 from us_trade.manage.us_core_rebalance import UsCoreParams, run_us_core_lane
-from us_trade.manage.us_entry_deny import UsEntryDenyLedger, UsEntryDenyRecord
+from us_trade.manage.us_entry_deny import (
+    DENY_STAGE_FILL_GATE,
+    UsEntryDenyLedger,
+    UsEntryDenyRecord,
+)
 from us_trade.manage.us_shadow_book import (
     ExternalContextStampFn,
+    UsFillGateReject,
     UsPendingLeg,
     UsShadowBook,
 )
 from us_trade.manage.us_trade_journal import UsTradeJournalWriter, us_counterfactual_dir
 from us_trade.observe.providers.kis_us_quote_feed import build_us_quote_client, fetch_us_quote
 from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
-from us_trade.observe.us_market_brief import EVENT_GATE_UNREADABLE, read_us_event_soon
+from us_trade.observe.us_market_brief import (
+    EVENT_GATE_UNREADABLE,
+    read_us_event_soon,
+    us_event_window_stamp,
+)
 from us_trade.observe.us_market_clock import us_phase
 from us_trade.paths import US_DATA_LEDGER_DIR, US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
 from us_trade.strategy.us_catalog import match_seed
@@ -520,6 +529,60 @@ def _record_held_entries(
                     else "NOT_CONFIGURED"
                 ),
             })
+    return rows
+
+
+def _record_fill_gate_rejects(
+    rejects: list[UsFillGateReject],
+    *,
+    ledger: UsEntryDenyLedger | None,
+    now_iso: str,
+    trading_date: str,
+    comparison_arm: str | None,
+) -> list[dict[str, object]]:
+    """체결 게이트가 거절한 실제 limit touch 를 durable 원장(stage=``FILL_GATE``)으로 옮긴다.
+
+    구 코드는 이 사실이 ``UsTickReport.rejects`` 문자열 + 러너 stdout 에만 있었다 — 로그가 회전
+    하면 "그 세션에 ATR 하한이 몇 번 막았나"의 증거가 사라지고, 세션 감사가 로그 줄을 세야 했다.
+    ``_record_held_entries`` 와 **같은 원장·같은 스키마**를 쓰고 갈래만 stage 로 가른다(새 원장을
+    만들면 "막힌 진입"이 두 파일로 갈라진다). 식별자는 (거래일·arm·plan·leg·사유·stage) 라
+    폴 반복·재기동에 idempotent 하다.
+    """
+    rows: list[dict[str, object]] = []
+    for item in rejects:
+        leg = item.leg
+        cohort = comparison_arm if comparison_arm is not None else _leg_selection_source(leg)
+        record = UsEntryDenyRecord(
+            at_utc=now_iso,
+            trading_date=trading_date,
+            symbol=leg.symbol,
+            reason=item.reason,
+            playbook=leg.playbook,
+            plan_id=leg.plan_id,
+            strategy_id=leg.strategy_id,
+            leg_index=leg.leg_index,
+            limit_price=leg.price,
+            observed_price=item.observed_price,
+            gate_holds=(),          # 게이트 보류가 아니라 체결 판정이다(빈 tuple = 사실).
+            comparison_arm=cohort,
+            stage=DENY_STAGE_FILL_GATE,
+            metric=item.metric,
+            cap=item.cap,
+        )
+        outcome = ledger.record(record) if ledger is not None else None
+        rows.append({
+            "symbol": leg.symbol,
+            "plan_id": leg.plan_id,
+            "leg_index": leg.leg_index,
+            "reason": item.reason,
+            "stage": DENY_STAGE_FILL_GATE,
+            "ledger_status": (
+                "RECORDED" if outcome is True
+                else "DUPLICATE" if outcome is False
+                else "FAILED" if ledger is not None
+                else "NOT_CONFIGURED"
+            ),
+        })
     return rows
 
 
@@ -962,6 +1025,13 @@ def run_tick(
                     trading_date=trading_date,
                     comparison_arm=None,   # 운영 book = 계획별 계보에서 코호트 파생
                 ))
+                summary["entry_denies"].extend(_record_fill_gate_rejects(
+                    report.fill_gate_rejects,
+                    ledger=deny_ledger,
+                    now_iso=now_iso,
+                    trading_date=trading_date,
+                    comparison_arm=None,
+                ))
                 invalidated_symbols.update(report.invalidated_symbols)
                 manage_deferred = manage_deferred or bool(report.manage_deferred)
         for runtime in comparison_runtimes:
@@ -991,6 +1061,13 @@ def run_tick(
                     ledger=runtime.deny_ledger,
                     holds=entry_holds,
                     observed_price=quote.last,
+                    now_iso=now_iso,
+                    trading_date=trading_date,
+                    comparison_arm=runtime.arm.value,
+                ))
+                arm_summary["entry_denies"].extend(_record_fill_gate_rejects(
+                    report.fill_gate_rejects,
+                    ledger=runtime.deny_ledger,
                     now_iso=now_iso,
                     trading_date=trading_date,
                     comparison_arm=runtime.arm.value,
@@ -1189,6 +1266,13 @@ def run_loop(
         us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
         session_date=market_trading_date("US", now),
     )
+    # SH-9.2⑥ US 대칭: 이벤트 창 would-block 스탬프(관측 전용·가중 0). 외부 컨텍스트와 달리
+    # **주입을 기다리지 않는다** — 출처가 us_trade 안(``us_market_brief`` 의 econ_calendar)이라
+    # 합성 루트를 거칠 이유가 없다. 창은 시각 함수라 심볼 인자가 없다.
+    brief_state_root = resolve_state_dir(settings)
+    def _event_window_stamp() -> dict[str, object] | None:
+        return us_event_window_stamp(brief_state_root)
+
     book = UsShadowBook(
         state_root / US_SHADOW_BOOK_FILENAME,
         emit=journal.emit,
@@ -1196,6 +1280,7 @@ def run_loop(
         band_transition_sink=UsBandTransitionLedger(
             us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR"))
         ),
+        event_window_stamp=_event_window_stamp,
     )
     deny_ledger = UsEntryDenyLedger(us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")))
     comparison_runtimes = tuple(
@@ -1205,6 +1290,7 @@ def run_loop(
                 shadow_comparison_book_dir(state_root, arm.value)
                 / US_SHADOW_BOOK_FILENAME,
                 external_context_stamp=external_context_stamp,
+                event_window_stamp=_event_window_stamp,
                 band_transition_sink=UsBandTransitionLedger(
                     shadow_comparison_book_dir(
                         us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),

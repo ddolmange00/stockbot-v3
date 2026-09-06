@@ -646,3 +646,49 @@ def test_us_positions_merge_book_management_axes_into_the_perf_rows(tmp_path):
     assert row["unrealized_r"] == 1.5          # 성과 판독기 값 보존
     assert row["stop_state"] == "TP1_LOCKED"   # 장부 관리 축 병합
     assert row["atr_at_entry"] == 4.0
+
+
+def test_us_deny_rows_separate_the_hold_gate_from_the_fill_gate(tmp_path) -> None:
+    """생산자가 갈래를 나눈 뒤의 소비자 배선 — 체결 게이트 거절을 "보류 게이트"로 라벨하지 않는다.
+
+    구 코드는 화면 단계를 ``STAGE_TOUCH_FILL`` 로 하드코딩해, 계획을 깨는 가격이라 막힌 건도
+    "지금 사면 안 되는 국면이라 막힘"으로 읽혔다(사용자에게 다른 이야기다).
+    """
+    from dashboard.us_entry_deny_reader import (
+        STAGE_FILL_GATE,
+        STAGE_TOUCH_FILL,
+        UsEntryDenyReader,
+    )
+    from us_trade.manage.us_entry_deny import (
+        DENY_STAGE_FILL_GATE,
+        UsEntryDenyLedger,
+        UsEntryDenyRecord,
+    )
+
+    ledger_dir = tmp_path / "us-ledger" / "counterfactual"
+    ledger = UsEntryDenyLedger(ledger_dir)
+    base = {
+        "at_utc": "2026-09-08T14:00:00+00:00", "trading_date": "2026-09-08",
+        "symbol": "AAPL", "playbook": "52W_HIGH_PULLBACK", "plan_id": "p1",
+        "strategy_id": "US-S02_52W_HIGH_PULLBACK", "leg_index": 1, "limit_price": 100.0,
+        "observed_price": 99.5, "comparison_arm": "LLM_SELECTED",
+    }
+    assert ledger.record(UsEntryDenyRecord(
+        **base, reason="kill_switch_active", gate_holds=("kill_switch_active",),
+    )) is True
+    assert ledger.record(UsEntryDenyRecord(
+        **base, reason="fill_rejected_stop_atr_floor", gate_holds=(),
+        stage=DENY_STAGE_FILL_GATE, metric=0.1, cap=0.5,
+    )) is True
+
+    state = UsEntryDenyReader(
+        tmp_path / "us-ledger", tmp_path / "us-state", mode="counterfactual",
+    ).state("2026-09-08")
+
+    by_stage = {row["stage"]: row for row in state["rows"]}
+    assert set(by_stage) == {STAGE_TOUCH_FILL, STAGE_FILL_GATE}
+    gate = by_stage[STAGE_FILL_GATE]
+    assert gate["reason"] == "fill_rejected_stop_atr_floor"
+    assert gate["detail"]["metric"] == 0.1 and gate["detail"]["cap"] == 0.5
+    # 보류 갈래엔 그 축이 없다 — 0 으로 채우지 않는다.
+    assert by_stage[STAGE_TOUCH_FILL]["detail"]["metric"] is None

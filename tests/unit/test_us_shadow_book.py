@@ -3944,3 +3944,296 @@ class TestBookAppliesTheFrozenAtrFloorAtFillTime:
         assert UsPendingLeg.from_dict(leg.to_dict()).plan_stop_atr_floor == 0.5
         legacy = {k: v for k, v in leg.to_dict().items() if k != "plan_stop_atr_floor"}
         assert UsPendingLeg.from_dict(legacy).plan_stop_atr_floor == 0.0
+
+
+
+# ── DK-19: 저널 리플레이 재구성(2026-09-06 정전 실사고 — 북 3개 전량 NUL) ─────────────
+#
+# 계약: 원장이 결정하는 것은 **전부** 되감기고, 결정하지 못하는 것은 이름으로 보고한다.
+# 아래 왕복 테스트가 "결정한다"의 정의다 — 실제 book API 로 만든 상태와 그 저널을 되감은
+# 결과가 **필드 단위로 같아야** 하고, 다른 것은 선언된 틱-관측 필드뿐이어야 한다.
+
+
+class TestJournalReplay:
+    def _drive(self, tmp_path):
+        """진입 2레그 → 본전 arm → TP1 → TP2 → (열린 채) + 별 심볼 전량 스톱아웃 + 미체결 pending."""
+        events: list = []
+        book = _book(tmp_path, events)
+        held = _scenario(symbol="NVDA")
+        stopped = _scenario(symbol="AMD")
+        idle = _scenario(symbol="INTC")
+        assert book.register_scenarios([held, stopped, idle]) == 3
+
+        leg1, leg2 = held.plan.legs[0], held.plan.legs[1]
+        # ① leg1 체결(관측가가 지정가 위에서 온 적 없으므로 marketable → 관측가 체결)
+        book.on_quote("NVDA", leg1.trigger_price, now_iso=_NOW_ISO, trading_date=_DATE,
+                      excd="NAS")
+        # ② leg2 체결 — 평단을 낮추는 rung 만 체결된다(사다리 불변식)
+        book.on_quote("NVDA", leg2.trigger_price, now_iso=_NOW_ISO, trading_date=_DATE,
+                      excd="NAS")
+        assert book.positions["NVDA"].entry_filled_qty == leg1.qty + leg2.qty
+        pos = book.positions["NVDA"]
+        r = pos.per_share_risk()
+        # ③ pre-TP1 본전 arm(STOP_MOVED 1건)
+        book.on_quote("NVDA", pos.avg_price + 0.5 * r, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert pos.stop_move_seq >= 1
+        # ④ TP1 → ⑤ TP2(각각 부분청산 leg + 스톱 상향)
+        book.on_quote("NVDA", pos.avg_price + 1.05 * r, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert pos.state == "tp1_locked"
+        book.on_quote("NVDA", pos.avg_price + 2.05 * r, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert pos.state == "runner" and pos.qty > 0
+
+        # ⑥ 다른 심볼: 진입 후 스톱아웃 전량 청산(TRADE_CLOSED 경로)
+        book.on_quote("AMD", stopped.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        book.on_quote("AMD", stopped.plan.plan_stop, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert "AMD" not in book.positions
+
+        # ⑦ INTC 는 한 번도 체결되지 않아 pending 으로 남는다(원장에 사건 0 = 복원 불가 축)
+        assert any(p.symbol == "INTC" for p in book.pending)
+        book.persist()
+        return book, events
+
+    def test_unjournaled_ticks_make_the_excursion_a_lower_bound_not_a_guess(self, tmp_path):
+        """폴 사이 관측은 **사건이 아니라** 저널에 없다 — 되감기는 참값의 하한을 내고 그렇다고 말한다.
+
+        하한이 보수인 근거: 낮은 MFE 는 트레일 후보를 낮추므로 스톱이 **느슨해지지 않는다**
+        (스톱 자체는 STOP_MOVED 로 정확히 복원된다).
+        """
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        pos = book.positions["NVDA"]
+        r = pos.per_share_risk()
+        # 사건을 만들지 않는 틱(본전 arm 문턱 0.35R 아래·TP1 아래) — 원장에 흔적이 없다.
+        before = len(events)
+        book.on_quote("NVDA", pos.avg_price + 0.2 * r, now_iso=_NOW_ISO, trading_date=_DATE)
+        assert len(events) == before
+        assert pos.mfe_price == pytest.approx(pos.avg_price + 0.2 * r)
+        book.persist()
+
+        replayed = usb.replay_journal(events)
+        restored = replayed.positions["NVDA"]
+        assert restored.mfe_price < pos.mfe_price          # 하한이지 추정이 아니다
+        assert restored.stop == pos.stop                   # 스톱은 정확히 복원된다
+        assert "mfe_price" in replayed.unrecoverable[pos.trade_id]
+
+    def test_roundtrip_persisted_book_equals_journal_replay_field_by_field(self, tmp_path):
+        _live, events = self._drive(tmp_path)
+        persisted = json.loads((tmp_path / "book.json").read_text(encoding="utf-8"))
+        # 양쪽 다 **북 문서**로 비교한다(tuple/list 같은 직렬화 표현 차이는 비교 축이 아니다 —
+        # 실제로 파일에 남는 모양이 같은지가 계약이다).
+        replayed = json.loads(json.dumps(usb.replay_journal(events).to_book_doc()))
+
+        assert replayed["schema_version"] == persisted["schema_version"]
+        assert replayed["realized_net_usd_total"] == persisted["realized_net_usd_total"]
+        assert set(replayed["positions"]) == set(persisted["positions"])
+        skip = set(usb.UNRECOVERABLE_POSITION_FIELDS)
+        for symbol, want in persisted["positions"].items():
+            got = replayed["positions"][symbol]
+            assert set(got) == set(want), symbol
+            for name in sorted(set(want) - skip):
+                assert got[name] == want[name], f"{symbol}.{name}"
+
+    def test_only_the_declared_tick_observations_differ(self, tmp_path):
+        """선언 밖 필드가 조용히 어긋나지 않는가(목록이 낡으면 이 테스트가 먼저 깨진다)."""
+        _live, events = self._drive(tmp_path)
+        persisted = json.loads((tmp_path / "book.json").read_text(encoding="utf-8"))
+        replayed = json.loads(json.dumps(usb.replay_journal(events).to_book_doc()))
+        differing = {
+            name
+            for symbol, want in persisted["positions"].items()
+            for name, value in want.items()
+            if replayed["positions"][symbol][name] != value
+        }
+        assert differing <= set(usb.UNRECOVERABLE_POSITION_FIELDS)
+        # 그리고 그 차이는 실제로 존재한다(목록이 과장이 아니라 사실이라는 확인).
+        assert "last_price_phase" in differing
+
+    def test_book_level_unrecoverable_fields_default_conservatively(self, tmp_path):
+        book, events = self._drive(tmp_path)
+        result = usb.replay_journal(events)
+        doc = result.to_book_doc()
+        # ① pending 은 복원되지 않는다 → 복원 직후 신규 체결 0(재진입 차단 쪽)
+        assert doc["pending"] == [] and any(p.symbol == "INTC" for p in book.pending)
+        # ② 체결로 소비된 계획은 복원된다(청산 직후 같은 계획 되사기 차단 유지)
+        assert set(result.consumed_plan_ids) == set(book.consumed_plan_ids) - {
+            "2026-07-13_INTC_US-S03_PULLBACK_TO_SUPPORT"
+        }
+        # ③ 마지막 mark 의 세션은 미확인 → 무시세 강제청산이 유예된다(없는 체결 금지)
+        restored = usb.UsShadowPosition.from_dict(doc["positions"]["NVDA"])
+        assert restored.last_price_phase is None and restored.last_price > 0
+
+    def test_restored_book_defers_stale_force_close_instead_of_inventing_a_fill(self, tmp_path):
+        """보수 기본값이 말이 아니라 거동으로 성립하는가(뮤테이션 축)."""
+        from trade.shared.utils.atomic_json import write_json
+
+        _book_a, events = self._drive(tmp_path)
+        doc = usb.replay_journal(events).to_book_doc()
+        restored_path = tmp_path / "restored.json"
+        write_json(restored_path, doc)
+        emitted: list = []
+        restored = UsShadowBook(restored_path, emit=emitted.append)
+        report = restored.force_close_stale(
+            current_trading_date="2026-08-13",
+            sessions_since_fn=lambda _a, _b: 99,
+            max_stale_sessions=3,
+            now_iso=_NOW_ISO,
+        )
+        assert report.closed == [] and report.deferred == [
+            f"NVDA {usb.STALE_CLOSE_DEFERRED_NO_REGULAR_MARK}"
+        ]
+        assert not _closed(emitted)
+
+    def test_legacy_journal_without_plan_coordinates_is_blocked_not_invented(self, tmp_path):
+        """구 원장(청산 좌표 미기록)은 **열린 포지션을 복원하지 않는다** — 2026-09-06 비교군 실물 모양."""
+        _book_a, events = self._drive(tmp_path)
+        legacy = []
+        for event in events:
+            if event.event_type is not TradeEventType.ENTRY_SNAPSHOT:
+                legacy.append(event)
+                continue
+            payload = json.loads(json.dumps(event.payload))
+            meta = payload["feature_snapshot"]["entry_meta"]
+            meta.pop("plan_target")
+            meta.pop("plan_time_stop_sessions")
+            legacy.append(
+                type(event)(
+                    event_id=event.event_id, event_type=event.event_type,
+                    trade_id=event.trade_id, ts=event.ts, payload=payload,
+                )
+            )
+        result = usb.replay_journal(legacy)
+        assert result.positions == {} and not result.complete
+        blocked_symbols = {p.symbol for p in result.blocked_positions.values()}
+        assert blocked_symbols == {"NVDA"}          # 청산된 AMD 는 좌표 없이도 완전히 되감긴다
+        assert len(result.closed_trade_ids) == 1
+        for missing in result.blocked.values():
+            assert missing == usb.REQUIRED_PLAN_COORDINATE_KEYS
+        # 부분 재구성은 **진단 전용**이라 북 문서에 새지 않는다.
+        assert result.to_book_doc()["positions"] == {}
+
+    def test_entry_snapshot_carries_the_plan_exit_coordinates(self, tmp_path):
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        entry = next(e for e in events if e.event_type == TradeEventType.ENTRY_SNAPSHOT)
+        meta = entry.payload["feature_snapshot"]["entry_meta"]
+        assert meta["plan_target"] == sc.target
+        assert meta["plan_time_stop_sessions"] == sc.time_stop_sessions
+
+
+class TestEventWindowStamp:
+    """SH-9.2⑥ US 대칭 — 관측 전용·가중 0(KR ``entry_meta["event_window"]`` 파리티)."""
+
+    def test_stamp_is_frozen_on_registration_and_journaled(self, tmp_path):
+        events: list = []
+        stamp = {"schema": "event_window_stamp.v1", "market": "US",
+                 "would_block": ["US_CPI"], "decision_weight": 0.0}
+        book = UsShadowBook(
+            tmp_path / "book.json", emit=events.append,
+            event_window_stamp=lambda: dict(stamp),
+        )
+        sc = _scenario()
+        book.register_scenarios([sc])
+        assert all(leg.event_window == stamp for leg in book.pending)
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        entry = next(e for e in events if e.event_type == TradeEventType.ENTRY_SNAPSHOT)
+        assert entry.payload["feature_snapshot"]["entry_meta"]["event_window"] == stamp
+
+    def test_absent_or_failing_producer_leaves_no_key_and_does_not_change_behavior(
+        self, tmp_path,
+    ):
+        """부재·예외 = 키 없음(빈 dict 날조 금지) + 체결·수량·좌표 **완전 동일**(행동 변화 0 락)."""
+        def _blank(tmp, producer):
+            events: list = []
+            book = UsShadowBook(
+                tmp / "book.json", emit=events.append, event_window_stamp=producer,
+            )
+            sc = _scenario()
+            book.register_scenarios([sc])
+            book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                          now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+            return book, events
+
+        def _boom():
+            raise RuntimeError("producer down")
+
+        base, base_events = _blank(tmp_path / "a", None)
+        raised, raised_events = _blank(tmp_path / "b", _boom)
+        empty, _ = _blank(tmp_path / "c", lambda: {})
+        for events in (base_events, raised_events):
+            entry = next(e for e in events if e.event_type == TradeEventType.ENTRY_SNAPSHOT)
+            assert "event_window" not in entry.payload["feature_snapshot"]["entry_meta"]
+        assert all(leg.event_window is None for leg in empty.pending)
+        # 뮤테이션 락: 스탬프 유무가 포지션 상태를 1비트도 바꾸지 않는다(``trade_id`` 는 uuid4 라
+        # 실행마다 다른 값이고 관측물과 무관하다 — 그것만 뺀 전 필드를 비교한다).
+        def _shape(book):
+            row = book.positions["NVDA"].to_dict()
+            del row["trade_id"]
+            return row
+
+        assert _shape(base) == _shape(raised) == _shape(empty)
+
+    def test_pending_leg_round_trips_the_stamp_and_old_books_restore_none(self, tmp_path):
+        events: list = []
+        book = UsShadowBook(
+            tmp_path / "book.json", emit=events.append,
+            event_window_stamp=lambda: {"schema": "event_window_stamp.v1"},
+        )
+        book.register_scenarios([_scenario()])
+        leg = book.pending[0]
+        assert UsPendingLeg.from_dict(leg.to_dict()).event_window == leg.event_window
+        legacy = {k: v for k, v in leg.to_dict().items() if k != "event_window"}
+        assert UsPendingLeg.from_dict(legacy).event_window is None
+
+
+class TestFillGateRejectReceipts:
+    """체결 게이트 거절이 typed 로 돌아오는가(러너가 durable 원장으로 옮기는 입력)."""
+
+    def test_cost_r_gate_returns_a_typed_reject_with_metric_and_cap(self, tmp_path):
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        report = book.on_quote(
+            "NVDA", sc.plan.legs[0].trigger_price,
+            now_iso=_NOW_ISO, trading_date=_DATE, max_fill_cost_r=0.0001,
+        )
+        assert not report.fills and report.rejects
+        assert [r.reason for r in report.fill_gate_rejects] == [
+            usb.FILL_GATE_REALIZED_COST_R
+        ] * len(report.fill_gate_rejects)
+        first = report.fill_gate_rejects[0]
+        assert first.cap == 0.0001 and first.metric > 0.0001
+        assert first.leg.plan_id == sc.plan.plan_id
+        assert "NVDA" not in book.positions      # pending 유지 · 계획 소비 아님
+
+    def test_atr_floor_gate_returns_a_typed_reject(self, tmp_path):
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario(atr=1.25)
+        book.register_scenarios([sc])
+        for leg in book.pending:
+            leg.plan_stop_atr_floor = 5.0        # 계획이 동결한 하한(체결가 재판정 축)
+        report = book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                               now_iso=_NOW_ISO, trading_date=_DATE)
+        assert not report.fills
+        assert {r.reason for r in report.fill_gate_rejects} == {usb.FILL_GATE_STOP_ATR_FLOOR}
+        assert all(r.cap == 5.0 for r in report.fill_gate_rejects)
+
+    def test_clean_fill_leaves_no_receipt(self, tmp_path):
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        report = book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                               now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        assert report.fills and report.fill_gate_rejects == []

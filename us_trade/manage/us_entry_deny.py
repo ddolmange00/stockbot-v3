@@ -29,9 +29,19 @@ _HEALTH_FILENAME = "entry_deny_health.json"
 _RECENT_FAILURE_LIMIT = 200
 
 
+#: ``features.stage`` 어휘 — 같은 원장에 두 갈래가 산다(세션 감사 ``_deny_mix`` 가 갈래별로 센다).
+#: ``TOUCH_FILL``  = kill/이벤트 보류로 막힌 실제 limit touch(구 유일 갈래).
+#: ``FILL_GATE``   = 체결 게이트(사다리 rung 불변식·실현 cost/R·ATR 스톱 하한)가 거절한 touch.
+#:   구 코드는 이 갈래를 ``UsTickReport.rejects`` 문자열과 러너 stdout 으로만 남겨 로그가 회전하면
+#:   증거가 사라졌다(세션 감사가 로그 줄을 세던 이유). 같은 스키마·같은 원장에 stage 로 넣는다 —
+#:   새 원장을 만들면 "막힌 진입"이 두 파일로 갈라진다.
+DENY_STAGE_TOUCH_FILL = "TOUCH_FILL"
+DENY_STAGE_FILL_GATE = "FILL_GATE"
+
+
 @dataclass(frozen=True)
 class UsEntryDenyRecord:
-    """One US pending limit that touched while an entry hold was active."""
+    """One US pending limit that touched but did not fill (hold gate or fill gate)."""
 
     at_utc: str
     trading_date: str
@@ -45,6 +55,11 @@ class UsEntryDenyRecord:
     observed_price: float
     gate_holds: tuple[str, ...]
     comparison_arm: str
+    stage: str = DENY_STAGE_TOUCH_FILL
+    #: 체결 게이트 갈래의 판정 축·문턱(``FILL_GATE`` 전용). 없는 축은 None — 0 으로 강등하면
+    #: "문턱이 0 이었다"와 "문턱을 못 읽었다"가 한 값이 된다.
+    metric: float | None = None
+    cap: float | None = None
 
     @property
     def event_id(self) -> str:
@@ -54,6 +69,7 @@ class UsEntryDenyRecord:
             self.plan_id,
             str(self.leg_index),
             self.reason,
+            self.stage,
         ))
         return f"us-entry-deny:{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:24]}"
 
@@ -73,7 +89,7 @@ class UsEntryDenyRecord:
             "would_trigger": True,
             "features": {
                 "market": "US",
-                "stage": "TOUCH_FILL",
+                "stage": self.stage,
                 "plan_id": self.plan_id,
                 "strategy_id": self.strategy_id,
                 "leg_index": self.leg_index,
@@ -81,6 +97,8 @@ class UsEntryDenyRecord:
                 "observed_price": self.observed_price,
                 "gate_holds": list(self.gate_holds),
                 "comparison_arm": self.comparison_arm,
+                **({"metric": self.metric} if self.metric is not None else {}),
+                **({"cap": self.cap} if self.cap is not None else {}),
             },
         }
 
@@ -221,6 +239,8 @@ class UsEntryDenyLedger:
 
 
 __all__ = [
+    "DENY_STAGE_FILL_GATE",
+    "DENY_STAGE_TOUCH_FILL",
     "ENTRY_DENY_HEALTH_SCHEMA",
     "ENTRY_DENY_SCHEMA",
     "ENTRY_DENY_STEM",

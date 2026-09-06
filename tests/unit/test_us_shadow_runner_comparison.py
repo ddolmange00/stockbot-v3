@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 from trade.shared.contracts.candidate_schema import parse_candidate_file
@@ -111,3 +112,85 @@ def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolate
     # ③tick 말 persist. 셋 다 격리돼 권위 book 의 등록·체결은 그대로다.
     assert arm["failed"] == 3
     assert summary["failed"] == 0 and summary["failed_symbols"] == []
+
+
+
+def test_fill_gate_rejection_lands_in_the_durable_deny_ledger(tmp_path) -> None:
+    """체결 게이트가 실제 limit touch 를 막으면 그 사실이 **원장 파일**에 남는다(로그 아님).
+
+    구 구현은 ``UsTickReport.rejects`` 문자열과 러너 stdout 뿐이라 로그가 회전하면 "그 세션에
+    몇 번 막았나"의 증거가 사라졌다(세션 감사가 로그 줄을 세던 이유). 이 테스트는 러너가 그
+    거절을 ``entry_deny.v1``(stage=FILL_GATE)로 옮기는 배선을 잠근다.
+    """
+    from us_trade.manage.us_entry_deny import UsEntryDenyLedger
+
+    now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
+    doc = TestRunTick()._candidate_doc("2026-07-10")
+    us_observe = tmp_path / "us-observe"
+    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
+    candidate = parse_candidate_file(doc).candidates[0]
+    seed = match_seed(candidate.candidate_types)
+    assert seed is not None
+    analysis = UsAnalysisIdentity(
+        symbol="NVDA", revision="analysis-1", bar_revision="analysis-bars-1",
+        pit_cutoff="2026-07-10T18:40:00+00:00",
+    )
+    state = tmp_path / "us-state"
+    publish_us_shadow_approval(
+        [UsShadowApprovalIdentity.from_facts(
+            candidate, seed, analysis, UsShadowSizing(),
+            trading_date="2026-07-10", valid_until=doc["expires_at"],
+        )],
+        state_dir=state, generated_at=now, source_plan_id="plan-1",
+        source_model="model-1", source_prompt_revision="prompt-1",
+        source_fact_fingerprint="facts-1",
+    )
+
+    class _QuoteStub:
+        """계획 스톱 **바로 위** 프린트 — 갭다운 marketable 체결이라 실현 cost/R 이 폭발한다."""
+
+        def query(self, *, tr_id, path, params):
+            return {"rt_cd": "0", "output": {
+                "rsym": "DNASNVDA", "zdiv": "4", "base": "100", "pvol": "1",
+                # 실측 좌표: leg1 98.0 · leg2 94.0 · plan_stop 91.6 → 92.60 체결 시
+                # 실현 cost/R 0.51 > 상한 0.35(계획 cost/R 은 0.12 라 등록은 통과했다).
+                "last": "92.60", "sign": "2", "diff": "0", "rate": "0",
+                "tvol": "1", "tamt": "1", "ordy": "",
+            }}
+
+    ledger_dir = tmp_path / "us-ledger" / "counterfactual"
+    deny_ledger = UsEntryDenyLedger(ledger_dir)
+    book = UsShadowBook(state / "book.json")
+    settings = Settings({
+        "US_DATA_OBSERVE_DIR": str(us_observe),
+        "DATA_OBSERVE_DIR": str(tmp_path / "shared-observe"),
+        "DATA_STATE_DIR": str(tmp_path / "kr-state"),
+    }, "test")
+    summary = run_tick(
+        _QuoteStub(), UsTradingCalendar(), book, settings, now=now,
+        approval_gate=UsShadowApprovalGate(state),
+        analysis_identity_loader=lambda root, symbol: analysis,
+        deny_ledger=deny_ledger,
+    )
+
+    assert summary["registered"] == 1
+    assert not summary["fills"] and "NVDA" not in book.positions   # 계획은 살아 있다
+    assert book.pending, "게이트 거절은 계획 사망이 아니다(pending 유지)"
+    stages = [row["stage"] for row in summary["entry_denies"] if "stage" in row]
+    assert stages and set(stages) == {"FILL_GATE"}
+    assert {row["ledger_status"] for row in summary["entry_denies"]} == {"RECORDED"}
+
+    # 파티션 파일명은 원장 writer 소관(날짜 규약 SSOT) — 여기서는 그 규약을 다시 적지 않고
+    # 파티션 전량을 읽는다.
+    partitions = sorted(ledger_dir.glob("entry_deny-*.jsonl"))
+    assert len(partitions) == 1
+    rows = [
+        json.loads(line)
+        for line in partitions[0].read_text(encoding="utf-8").splitlines()
+    ]
+    assert rows and {row["features"]["stage"] for row in rows} == {"FILL_GATE"}
+    assert {row["reason"] for row in rows} == {"fill_rejected_realized_cost_r"}
+    first = rows[0]
+    assert first["would_trigger"] is True and first["action"] == "BLOCK"
+    assert first["features"]["market"] == "US" and first["features"]["cap"] > 0
+    assert first["features"]["metric"] > first["features"]["cap"]

@@ -73,6 +73,7 @@ import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +94,7 @@ from trade.shared.quant.us_cost_model import UsCostModel, realized_costs_usd, re
 from trade.shared.us_session import UsSessionPhase
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import market_trading_date
 
 from us_trade.entry.us_entry_band import (
     DEFAULT_US_BAND_WAIT_GAP_ATR,
@@ -185,11 +187,39 @@ def _scale_out_qty(qty_open: int, fraction: float) -> int:
     """
     return max(0, min(math.floor(qty_open * fraction), qty_open))
 
+@dataclass(frozen=True)
+class UsFillGateReject:
+    """체결 게이트가 **실제 limit touch** 를 거절한 1건(진입 거부 원장의 typed 입력).
+
+    구 코드는 이 사실을 ``UsTickReport.rejects`` 문자열과 러너 stdout 으로만 남겼다 — 로그가
+    회전하면 "그날 몇 번 막았나"의 증거가 사라지고, 세션 감사는 문자열을 세는 수밖에 없었다
+    (``live_session_audit._us_atr_fill_gate`` 의 구 구현). 사유·수치를 typed 로 돌려주면
+    러너가 그대로 ``entry_deny.v1`` 원장(stage=``fill_gate``)에 옮긴다 — 문자열 파싱 0.
+
+    ``metric``/``cap`` = 그 사유의 판정 축과 문턱(rung 불변식은 체결가·평단). 값이 없는 축은
+    None 이고 0 으로 강등하지 않는다.
+    """
+
+    leg: UsPendingLeg
+    reason: str
+    fill_price: float
+    observed_price: float
+    metric: float | None = None
+    cap: float | None = None
+
+
+#: 체결 게이트 거절 사유 어휘(원장 ``reason`` — 로그 토큰과 **같은 문자열**이라 사후 대조가 된다).
+FILL_GATE_RUNG_NOT_BELOW_AVERAGE = "fill_rejected_rung_not_below_average"
+FILL_GATE_REALIZED_COST_R = "fill_rejected_realized_cost_r"
+FILL_GATE_STOP_ATR_FLOOR = "fill_rejected_stop_atr_floor"
+
 EmitFn = Callable[[TradeEvent], Any]
 # symbol -> 외부 컨텍스트 counterfactual 스탬프(dict) 또는 None(honest 결측). G7 주입 계약.
 ExternalContextStampFn = Callable[[str], dict[str, Any] | None]
 # DK-18 S6-①: 밴드 전이 관측 배출 계약(KR ``transition_sink`` 동형 — 배치 1회 호출·trade-inert).
 BandTransitionSink = Callable[[Sequence[UsBandTransitionRecord]], Any]
+# SH-9.2⑥ US 대칭: 이벤트 창 would-block 스탬프 생산자(무인자 — 창은 심볼이 아니라 **시각** 함수다).
+EventWindowStampFn = Callable[[], dict[str, Any] | None]
 
 
 def market_from_excd(excd: str | None) -> Market:
@@ -218,6 +248,13 @@ class UsPendingLeg:
     # 번들 없음·판독 실패) = None — 빈 dict 를 날조하면 "봤는데 무의미"와 "볼 문서가 없었다"가
     # 구분 불가해진다. 영속 왕복 대상(구 book 파일엔 키가 없고 from_dict 가 기본 None 으로 복원).
     external_context: dict[str, object] | None = None
+    # SH-9.2⑥ US 대칭(DK-19): 등록 tick 에 동결한 이벤트 창 would-block 스탬프(관측 전용·가중 0).
+    # KR 형제 = ``trade.infra.runtime.shadow_lifecycle.ShadowBook._event_window_stamp_or_none``
+    # → provenance ``entry_meta["event_window"]``. 부재(생산자 미주입·브리핑 캐시 없음·판독 실패)
+    # = None 이며 그 경우 ENTRY_SNAPSHOT 에 키 자체가 생기지 않는다(빈 dict 날조 금지 — 위
+    # ``external_context`` 와 같은 규약). 영속 왕복 대상(구 book 파일엔 키가 없고 from_dict 가
+    # 기본 None 으로 복원). **행동 변화 0**: 이 값은 체결·관리·청산 어느 분기도 읽지 않는다.
+    event_window: dict[str, object] | None = None
     atr_at_entry: float | None = None
     swing_low_at_entry: float | None = None
     # SB-4 churn 수리(2026-09-03): 등록 후 관측가가 이 limit **위**에서 프린트된 적이 있는가.
@@ -368,6 +405,10 @@ class UsTickReport:
     # cost_r=… cap=…" · quant 감사 U-1). 조용한 무발화는 "기회가 없었다"와 구분되지 않는다 —
     # 러너 tick 요약이 카운트해 로그에 각인한다.
     rejects: list[str] = field(default_factory=list)
+    # 위 ``rejects`` 중 **진입 체결 게이트** 축의 typed 사본(관리 축 영수증은 포함하지 않는다).
+    # 러너가 durable ``entry_deny.v1``(stage=``fill_gate``)로 옮긴다 — 문자열은 사람이 읽는
+    # tick 요약용이고, 측정·감사가 세는 것은 원장이다(로그 회전에 증거가 사라지던 결함의 수리).
+    fill_gate_rejects: list[UsFillGateReject] = field(default_factory=list)
     # 정규장 limit touch가 kill/event hold 때문에 체결되지 않은 실제 armed 기회. 러너가 durable
     # entry_deny 원장으로 옮기며, 시간외 fills_disabled는 이 목록에 넣지 않는다.
     held_entries: list[UsPendingLeg] = field(default_factory=list)
@@ -411,6 +452,7 @@ class UsShadowBook:
         emit: EmitFn | None = None,
         external_context_stamp: ExternalContextStampFn | None = None,
         band_transition_sink: BandTransitionSink | None = None,
+        event_window_stamp: EventWindowStampFn | None = None,
     ) -> None:
         self._path = Path(path)
         self._cost = cost_model or UsCostModel()
@@ -427,6 +469,11 @@ class UsShadowBook:
         # 스케줄러)가 소유한다. 미주입(기본) = 완전 inert(스탬프 키 자체가 생기지 않음).
         self._external_context_stamp = external_context_stamp
         self._band_transition_sink = band_transition_sink
+        # SH-9.2⑥ US 대칭: 이벤트 창 스탬프 생산자(관측 전용·주입점). KR 은 ``observe_loop`` 가
+        # ``event_window_entry_stamp(state_root, market=MARKET_KR)`` 를 주입한다 — US 는 러너가
+        # ``us_trade.observe.us_market_brief.us_event_window_stamp`` 를 주입한다(같은 커널
+        # ``trade.shared.quant.event_windows`` · market="US"). 미주입 = 완전 inert(키 자체 없음).
+        self._event_window_stamp = event_window_stamp
         self.pending: list[UsPendingLeg] = []
         self.positions: dict[str, UsShadowPosition] = {}   # symbol -> position (v1 단일 sleeve)
         self.realized_net_usd_total: float = 0.0
@@ -570,6 +617,18 @@ class UsShadowBook:
             )
             return None
 
+    def _event_window_stamp_or_none(self) -> dict[str, Any] | None:
+        """주입된 이벤트 창 스탬프 생산자 호출(미주입 = ``None``). fail-soft 계약은 외부 컨텍스트와
+        동일 — 관측물 1건의 산출 실패가 계획 등록을 취소하면 그 자체가 거동 변경이다.
+        KR 형제 = ``shadow_lifecycle.ShadowBook._event_window_stamp_or_none``."""
+        if self._event_window_stamp is None:
+            return None
+        try:
+            return self._event_window_stamp()
+        except Exception as exc:  # 관측물 1건이 shadow 계획을 죽이지 않는다
+            log.warning("us_shadow_event_window_stamp_failed error=%s", repr(exc)[:200])
+            return None
+
     # ── 시나리오 등록(중복 방지 + 포트폴리오 거버너) ─────────────────────────────────
     def register_scenarios(
         self,
@@ -585,6 +644,8 @@ class UsShadowBook:
         과베팅 경로이고 shadow 장부도 fundable 하지 않은 노출을 기록하게 된다. cap None = 무제한
         (호출자가 명시해야 거버너가 산다 — 러너는 env 로 항상 주입)."""
         added = 0
+        event_window: dict[str, Any] | None = None
+        window_resolved = False
         busy = {p.symbol for p in self.pending} | set(self.positions)
         for sc in scenarios:
             if sc.symbol in busy:
@@ -615,6 +676,14 @@ class UsShadowBook:
             # 사다리 leg 전수가 같은 계획의 같은 결정 tick 값을 들고 가므로 경로별 누락이 구조적으로
             # 불가능하고, 체결 tick 마다 문서를 다시 읽지 않는다(look-ahead-safe · 폴링 비용 0).
             stamp = self._external_context_stamp_or_none(sc.symbol)
+            # 이벤트 창도 **같은 동결 지점**을 쓴다(계획 확정 tick 1회 — 창은 시각 함수라 체결
+            # tick 에 다시 읽으면 "결정 시각의 창"이 아니라 "체결 시각의 창"이 된다). 외부
+            # 컨텍스트와 달리 심볼 인자가 없으므로 이 호출 1회분을 재사용한다: 같은 등록 배치의
+            # 계획들은 **같은 결정 시각**을 공유해야 하고(심볼마다 다른 창이 붙으면 그건 판정
+            # 시각이 흩어진 것이다), 등록이 0 건인 틱에서는 판독조차 하지 않는다(lazy).
+            if not window_resolved:
+                event_window = self._event_window_stamp_or_none()
+                window_resolved = True
             for leg in sc.plan.legs:
                 self.pending.append(
                     UsPendingLeg(
@@ -637,6 +706,8 @@ class UsShadowBook:
                         # 빈 dict(rogue 생산자)도 None 으로 정규화 — 영속·emit 양쪽에서
                         # "스탬프 없음" 표현을 하나로 유지한다.
                         external_context=dict(stamp) if stamp else None,
+                        # 빈 dict(rogue 생산자) → None 정규화(external_context 와 같은 규약).
+                        event_window=dict(event_window) if event_window else None,
                         atr_at_entry=sc.atr_at_entry,
                         swing_low_at_entry=sc.swing_low_at_entry,
                         # 계획 계층 스탬프 전달(계산 후 폐기 금지) — 사다리 전 leg 가 같은 계획의
@@ -979,9 +1050,14 @@ class UsShadowBook:
                             symbol, p.leg_index, fill_price, open_pos.avg_price,
                         )
                         report.rejects.append(
-                            f"{symbol} leg{p.leg_index} fill_rejected_rung_not_below_average "
+                            f"{symbol} leg{p.leg_index} {FILL_GATE_RUNG_NOT_BELOW_AVERAGE} "
                             f"fill={fill_price:.4f} avg={open_pos.avg_price:.4f}"
                         )
+                        report.fill_gate_rejects.append(UsFillGateReject(
+                            leg=p, reason=FILL_GATE_RUNG_NOT_BELOW_AVERAGE,
+                            fill_price=fill_price, observed_price=last,
+                            metric=fill_price, cap=open_pos.avg_price,
+                        ))
                         continue
                     # 체결 시점 수익성 재평가(quant 감사 U-1) — 계획가가 아니라 이 체결가로.
                     fill_cost_r = realized_cost_r(fill_price=fill_price, stop=p.plan_stop)
@@ -993,9 +1069,14 @@ class UsShadowBook:
                             fill_cost_r, max_fill_cost_r,
                         )
                         report.rejects.append(
-                            f"{symbol} leg{p.leg_index} fill_rejected_realized_cost_r "
+                            f"{symbol} leg{p.leg_index} {FILL_GATE_REALIZED_COST_R} "
                             f"cost_r={fill_cost_r:.3f} cap={max_fill_cost_r:.3f}"
                         )
+                        report.fill_gate_rejects.append(UsFillGateReject(
+                            leg=p, reason=FILL_GATE_REALIZED_COST_R,
+                            fill_price=fill_price, observed_price=last,
+                            metric=fill_cost_r, cap=max_fill_cost_r,
+                        ))
                         continue   # pending 유지 — 계획 소비도 아니고 날조 체결도 아니다
                     # 체결 시점 **ATR** 하한 재적용(W2-2). 위 비용 게이트는 *가격 %* 바닥이라
                     # (cost/R 0.35 ⇔ 스톱거리 >= 1.578%) ATR/가격이 3.16% 를 넘는 종목에서는
@@ -1025,9 +1106,14 @@ class UsShadowBook:
                             fill_stop_atr, p.plan_stop_atr_floor,
                         )
                         report.rejects.append(
-                            f"{symbol} leg{p.leg_index} fill_rejected_stop_atr_floor "
+                            f"{symbol} leg{p.leg_index} {FILL_GATE_STOP_ATR_FLOOR} "
                             f"stop_atr={fill_stop_atr:.3f} floor={p.plan_stop_atr_floor:.3f}"
                         )
+                        report.fill_gate_rejects.append(UsFillGateReject(
+                            leg=p, reason=FILL_GATE_STOP_ATR_FLOOR,
+                            fill_price=blended_entry, observed_price=last,
+                            metric=fill_stop_atr, cap=p.plan_stop_atr_floor,
+                        ))
                         continue   # pending 유지 — 계획 사망이 아니라 "지금 이 가격이 아니다"
                     self._fill_leg(
                         p, fill_price=fill_price, observed_last=last, now_iso=now_iso,
@@ -1742,6 +1828,19 @@ class UsShadowBook:
                                     if leg.external_context
                                     else {}
                                 ),
+                                # SH-9.2⑥ US 대칭 — KR 과 **같은 좌표**(entry_meta["event_window"]·
+                                # shadow_lifecycle.py:1539). 부재 = 키 없음(honest 결측).
+                                **(
+                                    {"event_window": dict(leg.event_window)}
+                                    if leg.event_window
+                                    else {}
+                                ),
+                                # 계획이 소유한 청산 좌표. 이 둘이 없으면 저널만으로는 북을
+                                # 재구성할 수 없다(2026-09-06 정전 복구에서 실증 — 잔여 레그의
+                                # target/보유상한을 어디서도 못 읽어 재구성이 불완전했다).
+                                # 진입 시점에 이미 확정된 값이라 look-ahead 가 아니다.
+                                "plan_target": leg.target,
+                                "plan_time_stop_sessions": leg.time_stop_sessions,
                                 **(
                                     {"atr_at_entry": leg.atr_at_entry}
                                     if leg.atr_at_entry is not None
@@ -1766,14 +1865,9 @@ class UsShadowBook:
                                 ),
                             }
                         }
-                        if (
-                            leg.external_context
-                            or leg.atr_at_entry is not None
-                            or leg.swing_low_at_entry is not None
-                            or leg.plan_provenance
-                            or leg.plan_cost_r is not None
-                        )
-                        else {}
+                        # 계획 좌표(plan_target·plan_time_stop_sessions)는 항상 있으므로
+                        # entry_meta 도 항상 생긴다 — 구 조건부는 제거했다(저널이 북을 결정하려면
+                        # 이 두 키가 빠질 수 없다). 나머지 키는 계속 부재 = 키 없음이다.
                     ),
                 },
             )
@@ -2113,3 +2207,310 @@ class UsShadowBook:
             reason=reason,
             tier=ExitTier.FINAL,
         )
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 저널 리플레이 재구성(2026-09-06 정전 실사고 — 북 3개가 전량 0x00 이 됐는데 되감을 도구가 0)
+# ══════════════════════════════════════════════════════════════════════════════════════
+#
+# 왜 여기(책 안)인가: 되감기는 **체결·비용·상태 규칙의 역함수**다. 도구(scripts/)에 두면 같은
+# 산술이 두 곳에 생기고(평단 누적·leg 비용·상태 전이) 규칙이 바뀔 때 한쪽만 낡는다. 그래서
+# 계산 본체는 순수 함수로 여기 두고 도구는 파일 입출력만 한다.
+#
+# **결정성의 경계(정직)**: 원장은 *사건*을 남기고 북은 *틱 관측 상태*도 들고 있다. 아래
+# :data:`UNRECOVERABLE_POSITION_FIELDS` 는 저널이 결정하지 못하는 필드와 그 보수 기본값의
+# 근거다 — 값을 지어내지 않고, 지어낼 수 없는 것은 이름으로 보고한다.
+
+#: 저널이 결정하지 못하는 포지션 필드 → 보수 기본값의 근거. 전부 **틱 관측**(폴 사이 값)이라
+#: 사건이 아니고, 따라서 원장에 있을 수가 없다. 보수 방향의 정의 = ①없는 체결을 만들지 않는다
+#: ②차단된 것을 풀지 않는다 ③스톱을 느슨하게 만들지 않는다.
+UNRECOVERABLE_POSITION_FIELDS: dict[str, str] = {
+    "mfe_price": (
+        "최고 관측가는 틱 상태다 — 저널에 남은 관측가의 최대(=참값의 하한)로 복원한다. "
+        "낮게 잡히면 트레일 후보가 낮아져 스톱이 늦게 올라갈 뿐, 저널이 확정한 현재 스톱은 "
+        "그대로다(느슨해지지 않는다)."
+    ),
+    "mae_price": (
+        "최저 관측가도 틱 상태다 — 저널 관측가의 최소(=참값의 상한)로 복원한다. 정산 excursion "
+        "보고에만 쓰이고 어떤 판정도 읽지 않는다."
+    ),
+    "last_price": "마지막 폴 관측가는 사건이 아니다 — 저널의 마지막 관측가로 복원한다.",
+    "last_quote_trading_date": (
+        "무시세 stale 판정의 anchor. 저널 마지막 사건의 거래일로 복원한다(실제보다 새로우므로 "
+        "강제청산이 늦춰질 뿐 앞당겨지지 않는다)."
+    ),
+    "last_price_phase": (
+        "그 mark 를 어느 세션에서 봤는지는 사건이 아니다 — **None(미확인)** 으로 복원한다. "
+        "그러면 ``force_close_stale`` 이 청산하지 않고 유예한다(정규장에 존재한 적 없는 가격으로 "
+        "청산하지 않는다 = 보수)."
+    ),
+    "runner_swing_low": (
+        "장중 승격된 구조 스윙은 틱 상태다 — 진입 시 확정 스윙(``swing_low_at_entry``)으로 "
+        "되돌린다. 구조 트레일 후보가 낮아질 뿐이고 현재 스톱은 저널값 그대로다."
+    ),
+}
+
+#: 저널이 결정하지 못하는 **북 수준** 필드 → 보수 기본값의 근거.
+UNRECOVERABLE_BOOK_FIELDS: dict[str, str] = {
+    "pending": (
+        "미체결 사다리 leg 의 등록은 원장 사건이 아니다(체결돼야 FILL 이 남는다) — 빈 목록으로 "
+        "복원한다. 그러면 복원 직후 체결이 구조적으로 0 이고, 러너가 그날 후보 파일로 다시 "
+        "등록할 때만 계획이 산다(재진입 차단 쪽)."
+    ),
+    "consumed_plan_ids": (
+        "체결로 소비된 plan_id 는 FILL payload 에서 복원된다. **무효화 reap 로 소비된** 계획은 "
+        "원장 사건이 없어 복원 불가다 — 그 계획은 복원 후 같은 거래일에 재등록될 수 있다"
+        "(유일한 비보수 잔여. 다른 거래일이면 D-day 계약상 무해)."
+    ),
+}
+
+#: 저널이 이 키들을 싣기 시작한 뒤(DK-19)에만 청산 좌표가 복원된다. 구 레코드는 이 좌표가 없어
+#: **포지션을 복원하지 않는다** — target/보유상한을 지어내면 없는 익절이나 없는 time-stop 이
+#: 원장에 생긴다(그게 정확히 이 도구가 막으려는 것이다).
+REQUIRED_PLAN_COORDINATE_KEYS: tuple[str, ...] = ("plan_target", "plan_time_stop_sessions")
+
+
+@dataclass
+class UsShadowReplayResult:
+    """저널 리플레이 1회의 결과(순수 — 파일을 모른다).
+
+    ``positions`` = 복원된 열린 포지션 · ``blocked`` = 복원을 **거부한** trade_id 와 그 사유
+    (청산 좌표 결손) · ``unrecoverable`` = 복원은 했으나 보수 기본값으로 채운 필드 목록.
+    """
+
+    positions: dict[str, UsShadowPosition] = field(default_factory=dict)
+    realized_net_usd_total: float = 0.0
+    consumed_plan_ids: dict[str, str] = field(default_factory=dict)
+    closed_trade_ids: tuple[str, ...] = ()
+    open_trade_ids: tuple[str, ...] = ()
+    blocked: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: 좌표 결손으로 **복원하지 않은** 포지션의 부분 재구성(진단 전용). 사람이 "그때 무엇을 얼마에
+    #: 들고 있었나"를 볼 수 있어야 유실 분류가 근거 있는 판정이 된다. ``to_book_doc()`` 은 이것을
+    #: 절대 싣지 않는다 — placeholder 좌표(target=0)가 관리 격자에 들어가면 안 된다.
+    blocked_positions: dict[str, UsShadowPosition] = field(default_factory=dict)
+    unrecoverable: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    notes: tuple[str, ...] = ()
+
+    @property
+    def complete(self) -> bool:
+        """청산 좌표 결손으로 버린 포지션이 없는가(= 이 재구성을 적용해도 되는가)."""
+        return not self.blocked
+
+    def to_book_doc(self) -> dict[str, Any]:
+        """``UsShadowBook.persist()`` 와 **같은 문서**(v2). pending 은 항상 빈 목록이다."""
+        return {
+            "schema_version": "us_shadow_book.v2",
+            "pending": [],
+            "positions": {sym: p.to_dict() for sym, p in self.positions.items()},
+            "realized_net_usd_total": self.realized_net_usd_total,
+            "consumed_plan_ids": dict(self.consumed_plan_ids),
+        }
+
+
+def _replay_sort_key(indexed: tuple[int, TradeEvent]) -> tuple[str, int]:
+    """(ts, 원본 순서) — 같은 tick 의 ENTRY_SNAPSHOT→FILL 순서를 저널이 쓴 그대로 보존한다."""
+    index, event = indexed
+    return (str(event.ts), index)
+
+
+def _replay_trading_date(ts: str) -> str:
+    """사건 시각 → 미 거래일. 러너가 쓰는 것과 **같은 함수**(``market_trading_date("US", now)``)라
+    파생이 아니라 동일 계산이다 — 진입 체결은 구조적으로 정규장에서만 나므로 이 값은 그 tick 의
+    ``trading_date`` 와 같다. 파싱 실패는 빈 문자열(추정 금지)."""
+    try:
+        return market_trading_date("US", datetime.fromisoformat(str(ts).replace("Z", "+00:00")))
+    except (TypeError, ValueError):
+        return ""
+
+
+def _stop_seq_from_event_id(event_id: str, fallback: int) -> int:
+    """``<trade_id>:stop:<n>`` 의 n. 형식이 다르면 fallback(러닝 카운터)."""
+    tail = str(event_id).rsplit(":", 1)[-1]
+    try:
+        return int(tail)
+    except ValueError:
+        return fallback
+
+
+def _replay_float_or_none(raw: object) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    value = float(raw)
+    return value if math.isfinite(value) else None
+
+
+def replay_journal(
+    events: Sequence[TradeEvent],
+    *,
+    cost_model: UsCostModel | None = None,
+) -> UsShadowReplayResult:
+    """``trade_events-*.jsonl`` 의 TradeEvent 열 → 그 시점 :class:`UsShadowBook` 상태(순수·무IO).
+
+    비용·평단·상태 전이는 **책의 변이 경로와 같은 산술을 같은 순서로** 다시 적용한다
+    (``realized_net_usd``/``realized_costs_usd`` · 증분 평단 갱신) — 근사가 아니라 재적용이라
+    ``to_book_doc()`` 가 ``persist()`` 문서와 필드 단위로 일치한다(잠금 = 왕복 테스트
+    ``tests/unit/test_us_shadow_book.py::TestJournalReplay``). 일치하지 않는 것은
+    :data:`UNRECOVERABLE_POSITION_FIELDS`/:data:`UNRECOVERABLE_BOOK_FIELDS` 에 열거된
+    **틱 관측**뿐이고, 그 목록은 결과 객체가 그대로 돌려준다.
+    """
+    cost = cost_model or UsCostModel()
+    result = UsShadowReplayResult()
+    notes: list[str] = []
+    observed: dict[str, list[float]] = {}          # trade_id -> 관측가(하한/상한 산출)
+    last_event_ts: dict[str, str] = {}
+    closed: list[str] = []
+    missing_coords: dict[str, tuple[str, ...]] = {}
+    by_trade: dict[str, UsShadowPosition] = {}     # trade_id -> position(심볼 키는 마지막에)
+
+    for _index, event in sorted(enumerate(events), key=_replay_sort_key):
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        trade_id = str(event.trade_id)
+        last_event_ts[trade_id] = str(event.ts)
+
+        if event.event_type is TradeEventType.ENTRY_SNAPSHOT:
+            feature = payload.get("feature_snapshot")
+            feature = feature if isinstance(feature, dict) else {}
+            meta = feature.get("entry_meta")
+            meta = meta if isinstance(meta, dict) else {}
+            # 청산 좌표 결손은 **여기서 버리지 않는다**: 이미 종결된 거래는 좌표 없이도 완전히
+            # 되감기고(청산 사건이 전부 원장에 있다) 그 net 은 북 총계에 들어가야 한다. 좌표가
+            # 필요한 것은 "계속 열려 있을 포지션"뿐이라, 판정은 마지막에 한다(아래 blocked).
+            missing = tuple(k for k in REQUIRED_PLAN_COORDINATE_KEYS if meta.get(k) is None)
+            if missing:
+                missing_coords[trade_id] = missing
+            lineage = feature.get("llm_selection")
+            by_trade[trade_id] = UsShadowPosition(
+                trade_id=trade_id,
+                symbol=str(payload.get("symbol") or ""),
+                strategy_id=str(payload.get("strategy_id") or ""),
+                playbook=str(payload.get("setup_archetype") or ""),
+                qty=0,
+                avg_price=0.0,
+                stop=float(payload.get("initial_stop_price_krw") or 0.0),
+                initial_stop=float(payload.get("initial_stop_price_krw") or 0.0),
+                # 결손이면 placeholder 를 넣되 그 포지션은 아래에서 **버려진다**(열린 채로
+                # 내보내면 지어낸 좌표가 관리 격자에 들어간다).
+                target=_replay_float_or_none(meta.get("plan_target")) or 0.0,
+                time_stop_sessions=(
+                    int(meta["plan_time_stop_sessions"])
+                    if isinstance(meta.get("plan_time_stop_sessions"), int)
+                    and not isinstance(meta.get("plan_time_stop_sessions"), bool)
+                    else 0
+                ),
+                entry_trading_date=_replay_trading_date(payload.get("entry_decision_ts") or ""),
+                entry_ts=str(payload.get("entry_decision_ts") or event.ts),
+                market=str(payload.get("market") or Market.UNKNOWN.value),
+                initial_risk_per_share=_replay_float_or_none(
+                    payload.get("initial_risk_per_share_krw")
+                ),
+                target_qty=(
+                    int(payload["target_qty"])
+                    if isinstance(payload.get("target_qty"), int)
+                    and not isinstance(payload.get("target_qty"), bool)
+                    else None
+                ),
+                approval_lineage=dict(lineage) if isinstance(lineage, dict) else {},
+                atr_at_entry=_replay_float_or_none(meta.get("atr_at_entry")),
+                swing_low_at_entry=_replay_float_or_none(meta.get("swing_low_at_entry")),
+                runner_swing_low=_replay_float_or_none(meta.get("swing_low_at_entry")),
+                plan_provenance=tuple(meta.get("plan_provenance") or ()),
+                plan_cost_r=_replay_float_or_none(meta.get("plan_cost_r")),
+            )
+            result.unrecoverable[trade_id] = tuple(UNRECOVERABLE_POSITION_FIELDS)
+            continue
+
+        pos = by_trade.get(trade_id)
+        if pos is None:
+            if trade_id not in closed:
+                notes.append(f"ORPHAN_EVENT: {event.event_type.value} trade_id={trade_id}")
+            continue
+
+        if event.event_type is TradeEventType.FILL and payload.get("exit_tier") is None:
+            qty = int(payload.get("qty") or 0)
+            price = float(payload.get("price_krw") or 0.0)
+            arrival = float(payload.get("observed_price_usd") or price)
+            if qty <= 0:
+                notes.append(f"ENTRY_FILL_QTY_INVALID: {trade_id}")
+                continue
+            if pos.entry_filled_qty == 0:
+                pos.avg_price = price
+                pos.qty = qty
+                pos.entry_arrival_notional = arrival * qty
+                pos.entry_filled_qty = qty
+                pos.entry_arrival_price = arrival
+            else:
+                new_qty = pos.qty + qty
+                pos.avg_price = (pos.avg_price * pos.qty + price * qty) / new_qty
+                pos.qty = new_qty
+                pos.entry_arrival_notional += arrival * qty
+                pos.entry_filled_qty += qty
+                pos.entry_arrival_price = pos.entry_arrival_notional / pos.entry_filled_qty
+            plan_id = payload.get("plan_id")
+            if isinstance(plan_id, str) and plan_id:
+                result.consumed_plan_ids.setdefault(plan_id, _replay_trading_date(event.ts))
+            observed.setdefault(trade_id, []).append(arrival)
+            continue
+
+        if event.event_type is TradeEventType.FILL:   # 청산 leg
+            qty = int(payload.get("qty") or 0)
+            exit_price = float(payload.get("price_krw") or 0.0)
+            arrival = float(payload.get("observed_price_usd") or exit_price)
+            if qty <= 0:
+                notes.append(f"EXIT_FILL_QTY_INVALID: {trade_id}")
+                continue
+            net = realized_net_usd(pos.avg_price, exit_price, qty, cost)
+            commission, sec_fee, taf = realized_costs_usd(pos.avg_price, exit_price, qty, cost)
+            result.realized_net_usd_total += net
+            pos.realized_net_usd_sum += net
+            pos.realized_commission_usd_sum += commission
+            pos.realized_sell_fee_usd_sum += sec_fee + taf
+            pos.closed_qty_sum += qty
+            pos.exit_notional_sum += exit_price * qty
+            pos.exit_arrival_notional_sum += arrival * qty
+            pos.qty -= qty
+            tier = str(payload.get("exit_tier") or "")
+            if pos.qty > 0 and tier == ExitTier.TP1.value:
+                pos.state = US_STATE_TP1_LOCKED
+            elif pos.qty > 0 and tier == ExitTier.TP2.value:
+                pos.state = US_STATE_RUNNER
+            observed.setdefault(trade_id, []).append(arrival)
+            continue
+
+        if event.event_type is TradeEventType.STOP_MOVED:
+            new_stop = payload.get("new_stop")
+            if isinstance(new_stop, (int, float)) and math.isfinite(float(new_stop)):
+                pos.stop = float(new_stop)
+            pos.stop_move_seq = _stop_seq_from_event_id(event.event_id, pos.stop_move_seq + 1)
+            continue
+
+        if event.event_type is TradeEventType.TRADE_CLOSED:
+            closed.append(trade_id)
+            by_trade.pop(trade_id, None)
+            result.unrecoverable.pop(trade_id, None)
+            continue
+
+    for trade_id, pos in by_trade.items():
+        marks = observed.get(trade_id) or [pos.avg_price]
+        pos.mfe_price = max([*marks, pos.avg_price])
+        pos.mae_price = min([*marks, pos.avg_price])
+        pos.last_price = marks[-1]
+        pos.last_quote_trading_date = _replay_trading_date(last_event_ts.get(trade_id, ""))
+        pos.last_price_phase = None    # 미확인 — 강제청산 유예(보수)
+        if trade_id in missing_coords:
+            # 열린 채 남았는데 계획 청산 좌표가 원장에 없다 — 지어내면 없는 익절이나 없는
+            # time-stop 이 생긴다. 복원하지 않고 이름으로 보고한다(LOST_TO_CRASH 판정 입력).
+            result.blocked[trade_id] = missing_coords[trade_id]
+            result.blocked_positions[trade_id] = pos
+            result.unrecoverable.pop(trade_id, None)
+            continue
+        if pos.qty <= 0:
+            # 청산 leg 합이 진입 합과 같은데 TRADE_CLOSED 가 없는 모양(크래시 중간 상태) —
+            # 열린 포지션으로 되살리면 수량 0 짜리 유령이 생긴다.
+            notes.append(f"ZERO_QTY_OPEN_TRADE_DROPPED: {trade_id}")
+            result.unrecoverable.pop(trade_id, None)
+            continue
+        result.positions[pos.symbol] = pos
+    result.open_trade_ids = tuple(sorted(p.trade_id for p in result.positions.values()))
+    result.closed_trade_ids = tuple(closed)
+    result.notes = tuple(notes)
+    return result

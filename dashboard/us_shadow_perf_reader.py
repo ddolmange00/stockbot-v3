@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,24 @@ _FEED_LIMIT = 50  # 청산 피드 최근 N건
 _FILL_EVENT_TYPES = frozenset({TradeEventType.FILL, TradeEventType.PARTIAL_FILL})
 _ENTRY_DENY_STEM = "entry_deny"
 _ENTRY_DENY_SCHEMA = "entry_deny.v1"
+# 진입 거부 원장의 갈래(생산자 SSOT = ``us_trade.manage.us_entry_deny`` — 값 미러).
+# TOUCH_FILL = kill/이벤트 보류가 막은 touch · FILL_GATE = 체결 게이트(rung/cost-R/ATR 하한)가
+# 거절한 touch. 구 reader 는 TOUCH_FILL 하나만 통과시켜 새 갈래를 **손상 행으로 세었다**.
+_ENTRY_DENY_STAGES = frozenset({"TOUCH_FILL", "FILL_GATE"})
+
+# ── 상태 원장 사고 영수증(``state_incident.v1``) ─────────────────────────────────────
+# 2026-09-06 정전으로 book 3개가 전량 NUL 이 됐고 비교군 2팔의 잔여 레그가 유실됐다. 그 레그는
+# TRADE_CLOSED 가 **영원히 없다** — 그냥 사라지게 두면 화면엔 "없는 포지션"이 되고, 저널만 보는
+# 소비자에겐 "영구 미종결 오픈"이 된다. 둘 다 거짓이다. 영수증을 읽어 그 trade_id 를
+# ``LOST_TO_CRASH`` 로 **이름 붙여** 보이고, 성과 표본에서는 뺀다(생존편향과 반대 방향의 오염
+# 방지 — 유실은 결과가 아니다).
+_STATE_INCIDENT_SCHEMA = "state_incident.v1"
+_STATE_INCIDENT_GLOB = "us_shadow_book.incident-*.json"
+LOST_TO_CRASH = "LOST_TO_CRASH"
+#: 영수증의 ``lost_state`` 서술에서 유실 trade_id 를 뽑는 형태 — ``<arm>=<12자리 hex>``.
+#: 사람이 쓴 문장이라 자유 서술이지만 식별자 표기는 이 한 형태이고, 매칭 실패는 "없음"이 아니라
+#: ``lost_state`` 원문을 그대로 실어 사람이 읽게 한다(파싱 실패를 0 으로 강등하지 않는다).
+_LOST_TRADE_ID_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([0-9a-f]{12})(?![0-9a-f])")
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -324,6 +343,7 @@ class UsShadowPerfReader:
         # CORE 원장(``<ledger_dir>/<mode>/us_core_*``)은 경로 계약이 루트+mode 를 따로 받으므로
         # 파티션이 아니라 **루트**를 보관한다(경로 조립 SSOT = trade.shared.paths).
         self._ledger_root = Path(ledger_dir)
+        self._state_dir = Path(state_dir)
         self._book_path = Path(state_dir) / _US_SHADOW_BOOK_FILENAME
         self._comparison_root = Path(state_dir) / _COMPARISON_ARMS_DIRNAME
 
@@ -392,7 +412,7 @@ class UsShadowPerfReader:
                     and raw.get("would_trigger") is True
                     and isinstance(features, dict)
                     and features.get("market") == "US"
-                    and features.get("stage") == "TOUCH_FILL"
+                    and features.get("stage") in _ENTRY_DENY_STAGES
                 ):
                     malformed += 1
                     continue
@@ -409,25 +429,30 @@ class UsShadowPerfReader:
                     "limit_price": _finite(features.get("limit_price")),
                     "observed_price": _finite(features.get("observed_price")),
                     "comparison_arm": features.get("comparison_arm"),
+                    "stage": features.get("stage"),
                 })
         rows.sort(key=lambda row: str(row.get("at_utc") or ""))
         by_reason: dict[str, int] = {}
+        by_stage: dict[str, int] = {}
         for row in rows:
             reason = str(row.get("reason") or "unknown")
             by_reason[reason] = by_reason.get(reason, 0) + 1
+            stage = str(row.get("stage") or "unknown")
+            by_stage[stage] = by_stage.get(stage, 0) + 1
         status = "BROKEN" if errors else health.tracking_status
         return {
             "schema": _ENTRY_DENY_SCHEMA,
             "tracking_status": status,
             "total": len(rows),
             "by_reason": dict(sorted(by_reason.items())),
+            "by_stage": dict(sorted(by_stage.items())),
             "recent": rows[-20:],
             "latest_at_utc": rows[-1].get("at_utc") if rows else None,
             "malformed": malformed,
             "write_failure_total": health.write_failure_total,
             "error": ", ".join(errors) if errors else None,
             "blank_reason": (
-                "실제 limit touch가 entry hold로 차단된 기록이 없습니다."
+                "실제 limit touch가 보류 게이트나 체결 게이트로 막힌 기록이 없습니다."
                 if not rows and not errors else None
             ),
         }
@@ -436,9 +461,15 @@ class UsShadowPerfReader:
     def state(self) -> dict[str, Any]:
         trades, net_by_tid = self._load()
         book, book_loaded = self._load_book()
+        incidents = self._state_incidents()
+        lost_to_crash = incidents["lost_to_crash"]
+        # 유실 trade 는 표본에서 뺀다 — 크래시로 상태가 사라진 거래의 부분 청산만 남으면 그 거래는
+        # "부분 익절만 하고 끝난 승자"로 집계된다(생존편향과 같은 방향의 오염).
         closed = [
             t for t in trades
-            if t.status == TradeStatus.CLOSED and net_by_tid.get(t.entry.trade_id) is not None
+            if t.status == TradeStatus.CLOSED
+            and net_by_tid.get(t.entry.trade_id) is not None
+            and t.entry.trade_id not in lost_to_crash
         ]
         open_rows = self._open_rows(book)
         closed_rows = [self._closed_row(t, net_by_tid) for t in closed[-_FEED_LIMIT:]]
@@ -459,11 +490,72 @@ class UsShadowPerfReader:
             "entries": self._entries(trades, closed, open_rows),
             "entry_denies": self._entry_denies(),
             # 비교군(관측 전용) 보유 — 본장부 open_positions 와 절대 합산하지 않는다(봇 성과 아님).
-            "comparison": self._comparison_state(),
+            "comparison": self._comparison_state(lost_to_crash),
+            # 상태 원장 사고(정전 NUL 등) — 빈 book 을 "보유 없음"으로 읽지 않게 하는 사유 축.
+            "state_incidents": incidents,
         }
 
-    def _comparison_state(self) -> dict[str, Any]:
-        """비교군 arm 별 book 오픈 포지션(관측 전용). arm 디렉토리 부재 = 빈 dict(비교 미가동 정상)."""
+    def _state_incidents(self) -> dict[str, Any]:
+        """상태 원장 사고 영수증(``state_incident.v1``) 판독 — 유실을 **이름으로** 보인다.
+
+        영수증이 없으면 빈 목록이 정상이다(사고가 없었다). 있으면 그 사고에서 유실된 trade_id 를
+        :data:`LOST_TO_CRASH` 로 분류해 돌려준다 — 소비자는 그 trade 를 "영구 미종결 오픈"이나
+        "없었던 거래"로 보지 않고 **유실**로 읽고, 성과 표본에서 뺀다(유실은 결과가 아니다).
+
+        ``lost_state`` 는 사람이 쓴 서술이라 원문을 그대로 싣고, 식별자만 정규식으로 뽑는다.
+        식별자를 하나도 못 뽑으면 그 사실을 ``unparsed`` 로 남긴다(0 으로 강등 금지).
+        """
+        receipts: list[dict[str, Any]] = []
+        lost: dict[str, dict[str, Any]] = {}
+        try:
+            paths = sorted(self._state_dir.glob(_STATE_INCIDENT_GLOB))
+        except OSError:
+            return {"receipts": [], "lost_to_crash": {}, "error": "영수증 디렉토리를 읽지 못했습니다."}
+        for path in paths:
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                receipts.append({"file": path.name, "error": "영수증을 문서로 읽지 못했습니다."})
+                continue
+            if not isinstance(raw, dict) or raw.get("schema_version") != _STATE_INCIDENT_SCHEMA:
+                receipts.append({"file": path.name, "error": "영수증 스키마가 아닙니다."})
+                continue
+            lost_state = raw.get("lost_state")
+            lost_state = lost_state if isinstance(lost_state, dict) else {}
+            found: list[str] = []
+            for scope, described in lost_state.items():
+                for label, trade_id in _LOST_TRADE_ID_RE.findall(str(described)):
+                    lost[trade_id] = {
+                        "trade_id": trade_id,
+                        "status": LOST_TO_CRASH,
+                        "scope": str(scope),
+                        "label": label,
+                        "incident": raw.get("incident"),
+                        "detected_at_utc": raw.get("detected_at_utc"),
+                    }
+                    found.append(trade_id)
+            receipts.append({
+                "file": path.name,
+                "incident": raw.get("incident"),
+                "detected_at_utc": raw.get("detected_at_utc"),
+                "restored_as_empty": list(raw.get("restored_as_empty") or []),
+                # 원문 보존 — 사람이 읽어야 하는 사실이고 요약하면 사유가 사라진다.
+                "lost_state": {str(k): str(v) for k, v in lost_state.items()},
+                "lost_trade_ids": found,
+                "unparsed": (
+                    "유실 서술에서 거래 식별자를 찾지 못했습니다(원문을 확인하십시오)."
+                    if lost_state and not found else None
+                ),
+            })
+        return {"receipts": receipts, "lost_to_crash": lost, "error": None}
+
+    def _comparison_state(self, lost_to_crash: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        """비교군 arm 별 book 오픈 포지션(관측 전용). arm 디렉토리 부재 = 빈 dict(비교 미가동 정상).
+
+        정전으로 유실된 arm 은 book 이 비어 있어 구 코드에서는 "보유 0" 으로만 보였다 — 그건
+        "들고 있던 것이 없었다"와 구분되지 않는다. 영수증이 그 arm 의 유실을 말하면 그 사실을
+        ``lost_to_crash`` 로 나란히 싣는다(빈 값에 사유를 붙이는 §3-O② 규율).
+        """
         out: dict[str, Any] = {}
         try:
             arm_dirs = sorted(p for p in self._comparison_root.iterdir() if p.is_dir())
@@ -477,10 +569,15 @@ class UsShadowPerfReader:
                 continue  # book 없는 arm 디렉토리/손상 — honest-skip(비교군은 표시 보조축)
             if not isinstance(raw, dict):
                 continue
+            arm_lost = [
+                row for row in lost_to_crash.values()
+                if str(row.get("label") or "").lower() == arm_dir.name.lower()
+            ]
             out[arm_dir.name.upper()] = {
                 "execution_authority": "OBSERVATION_ONLY",
                 "open_positions": self._open_rows(raw),
                 "realized_net_usd_total": _finite(raw.get("realized_net_usd_total")),
+                "lost_to_crash": arm_lost,
             }
         return out
 
@@ -1130,4 +1227,4 @@ class UsShadowPerfReader:
         }
 
 
-__all__ = ["UsShadowPerfReader"]
+__all__ = ["LOST_TO_CRASH", "UsShadowPerfReader"]
