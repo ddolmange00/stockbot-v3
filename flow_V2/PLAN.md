@@ -2125,7 +2125,23 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   시트(실브라우저 375px 확인: 레일 소멸·콘솔 에러 0)·레일 @media 상충 정리·구조도 링크 부활·pf-row 고정 높이 폐기·`emptyCard`·폴링 15/30s·
   `loadSurface(sections)` seam(VIEW_SECTIONS 비활성 — C2 가 nav 와 함께 활성). 잔여 = 상태줄 375px 가로 잘림(C2)·부팅 splash 연출 유지·단축키 9/0/- 무동작.
 - [x] **lead 후속(f6bde993)** — KR 보유 관리 축 2종(`atr_at_entry`·`structure_lo`) 표면 화이트리스트 통과 → 자동매매 reader 실값(러너 재기동 후 반영).
-- [ ] **W13-C2(진행)** — 자동매매 8블록(`/api/auto`)·브리핑/포트폴리오 US 탭 흡수(`us` 화면 폐기)·시장 후보 서브탭·섹션 폴링 활성·상태줄 모바일.
+- [x] **W13-C2 완료(4374c8e3)** — 자동매매 8블록(`/api/auto` 단일 소스·`block_order` SSOT·빈 블록 사유 유지)·`us` 화면 폐기→브리핑/포트폴리오 US 탭
+  흡수(`renderUs`·`usAutoBody`·`obsCard` 삭제, `NAV_REDIRECT` 만 생존)·시장 후보 서브탭(후보/관심/검색식·태그 — 시장 칩 폐기)·섹션 폴링 활성
+  (`VIEW_SECTIONS`·`NOT_REQUESTED` 사유 분리 · 실측 자동매매 14.3MB→413KB·시스템 11.5KB)·상태줄 flex-shrink 수리·`table.cardify` 카드화. lead 후속 =
+  하단 탭바 불투명·단축키 숫자 숨김·cardify `min-width:0`(dense 980px 잔존이 원인) — 실브라우저 390px overflow 0·콘솔 에러 0·1440px 정상.
+  잔여 = `SCREEN_SECTIONS["auto"]`→`()`·`screener` 키·AAII/put-call 표면 섹션(→ S2/C3)·포트폴리오 US 성과 축 중복(→ C3).
+- [x] **W13-C3 완료(6dcdf926)** — 포트폴리오 3탭 그룹 5(목표·성과·CORE·복기 접힘·학습)+드리프트 경고·US 성과 축 중복 제거(`usEntryDenyBlock`·
+  `usSleevePerfBlock` → 자동매매 미장 탭 링크, 슬리브 계보는 `autoSleeveRevisionNote` 이식)·종목분석 입구 4장·계좌 시장별 3칸+합산(서버 `by_market` SSOT·
+  통화 혼합 합산 거부)·시스템 순서(요청사항→알림→프로세스→소스헬스→접힘, 지도의 요청 카드 이관)·지도 서브탭 3(지식 회로·학습·자료실 — `renderLearn` 신설)·
+  심리 카드 `market_sentiment` 소비(값/결측/섹션 부재 3경로)·운영 명령·경로·enum 라벨 사용자 문장화(grep 가드)·`SCREEN_SECTIONS` auto→()·us 제거·screener 추가·
+  계약 대조 분모를 `_SURFACE_SECTION_KEYS` 로(어느 화면도 안 읽는 섹션이 분모에서 빠지던 구멍 — 뮤테이션으로 적발). lead 후속 = 폰 KPI 스트립 2열 격자
+  (NAV "19,9…" 말줄임 실측 → 해소·델타 줄바꿈). 실브라우저 390px: 7화면 overflow 0·콘솔 에러 0 · 1440px 계좌 정상. 잔여(정직) = 방향 등급 카드가
+  포트폴리오 학습 그룹과 지도>학습 양쪽(같은 로더라 값 불일치 불가·표시 중복) · 계좌 UNKNOWN 버킷 실계좌 발생 여부 미확인(토스 보유 0) · 종목분석 입구 매 폴링
+  재렌더(깜빡임은 실사용 관찰) · `SCREEN_SECTIONS["auto"]=()` 실가동 확인은 재기동 후.
+- [x] **W13-S2 완료(c196399d)** — 표면 섹션 `market_sentiment.v1`(AAII 주간 + SPY put/call 만기별 — 생산자 실존·소비자 0 이던 §3-O 갭) surface_export/
+  reader/briefing 투영 배선 · health 어휘 DEGRADED→PARTIAL·MISSING→UNSUPPORTED(없으면 LIVE 로 낙하하던 거짓 정상) · lead 후속 = AAII 신선도 임계를
+  생산자 `FACTS_STALE_AFTER_DAYS`(8일) 단일 소유로(코더가 둔 10일 사본 제거 — 사실 시트/화면 판정 이원화 방지). 실물 = put/call LIVE(9/4 세션 1.21·33만기)·
+  AAII 파일 부재(첫 슬롯 = KST 목) → 섹션 DEGRADED 정직. 계약 주의(C3) = 하위 블록은 null 아닌 객체(`status`로 분기)·`regime` 항상 null(라벨 임계 미측정).
 - [x] **W13-S1 완료(f7fcec9b)** — surface `?sections=`(auto 13.7MB→408KB·system 11KB)·`/screens` 계약·ops 5초 캐시(0.9s→3ms)·`/api/auto`
   8블록(KR/US 동일 순서·blank_reason 강제·US 왜 못 샀나 reader 신설)·계좌 `by_market`. 잔여 = KR 보유 관리 축 3종(`daily_atr`·`trail_source`·
   `breakeven_armed`)이 표면 화이트리스트(`surface_export._shadow_position_view`) 결손 → `unsupported_axes` 정직 표기(생산자 수정 = lead).
