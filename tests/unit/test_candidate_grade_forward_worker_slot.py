@@ -131,6 +131,7 @@ def test_settlement_daemon_calls_the_slot_in_its_own_try():
         "_run_market_direction_forward_once",
         "_run_stock_direction_grade_once",   # W6-b 종목 등급 2팔 정산
         "_run_us_stock_direction_grade_once",   # W6-g 미장 자매(ET 게이트)
+        "_run_event_window_cohort_once",   # 이벤트 창 코호트(창 안/밖 net R, 가중 0)
     }
     tries = [node for node in ast.walk(loop) if isinstance(node, ast.Try)]
     called_in = [
