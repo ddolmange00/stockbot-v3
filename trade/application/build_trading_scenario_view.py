@@ -5,9 +5,13 @@ import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from trade.application.nominate_candidate import ScenarioEvaluationRequest
+from trade.application.nominate_candidate import (
+    TERMINAL_EVALUATION_STATES,
+    ScenarioEvaluationRequest,
+)
 from trade.shared.contracts.strategy_catalog import STRATEGY_CATALOG
 
 _STRATEGY_ID_BY_PLAYBOOK = {
@@ -176,22 +180,44 @@ def build_trading_scenario_view(
     )
 
 
+def _closed_and_expired(request: ScenarioEvaluationRequest, now: datetime) -> bool:
+    """True when the request can no longer act: terminal state **and** past its own validity.
+
+    Anything the clock cannot prove (naive ``now``, unparseable ``valid_until``) stays False so the
+    row keeps its error grade — the honest direction is "still a defect", never "quietly excused".
+    """
+    if request.state not in TERMINAL_EVALUATION_STATES or now.tzinfo is None:
+        return False
+    try:
+        valid_until = datetime.fromisoformat(request.valid_until)
+    except ValueError:
+        return False
+    return valid_until.tzinfo is not None and valid_until < now
+
+
 def build_trading_scenario_views_section(
     requests: Iterable[ScenarioEvaluationRequest],
     *,
     analysis_items: Iterable[dict[str, Any]],
+    now: datetime,
 ) -> dict[str, object]:
+    analysis_rows = [item for item in analysis_items if isinstance(item, dict)]
     analyses = {
         (
             item.get("analysis_id"),
             item.get("revision"),
             item.get("evidence_set_id"),
         ): item
-        for item in analysis_items
-        if isinstance(item, dict)
+        for item in analysis_rows
     }
+    symbols_on_file = {item.get("symbol") for item in analysis_rows}
     items: list[dict[str, object]] = []
     errors: list[dict[str, str]] = []
+    # CompanyAnalysisStore 는 종목당 1파일을 덮어쓴다 — 재분석이 돌면 옛 analysis_id 는 사라진다.
+    # 이미 만료·종결된 요청이 그 옛 신원을 pin 하고 있는 것은 계보 손상이 아니라 **지난 기록**이며,
+    # 살아있는 요청(WATCHING 등)의 신원 부재만 실제 결함이다.  둘을 한 errors 배열에 섞으면 지난
+    # 기록만으로 섹션이 BROKEN 이 되어 헤더가 "손상"이라 거짓말한다.  숨기지 않고 분류한다.
+    expired_lineage: list[dict[str, str]] = []
     for request in requests:
         analysis = analyses.get((
             request.analysis_id,
@@ -199,11 +225,22 @@ def build_trading_scenario_views_section(
             request.evidence_set_id,
         ))
         if analysis is None:
-            errors.append({
-                "request_id": request.request_id,
-                "code": "ANALYSIS_IDENTITY_MISSING",
-                "detail": "exact analysis revision/evidence_set_id not present",
-            })
+            reason = (
+                "ANALYSIS_ID_SUPERSEDED" if request.symbol in symbols_on_file
+                else "ANALYSIS_ABSENT_FOR_SYMBOL"
+            )
+            if _closed_and_expired(request, now):
+                expired_lineage.append({
+                    "request_id": request.request_id,
+                    "symbol": request.symbol,
+                    "reason": reason,
+                })
+            else:
+                errors.append({
+                    "request_id": request.request_id,
+                    "code": "ANALYSIS_IDENTITY_MISSING",
+                    "detail": "exact analysis revision/evidence_set_id not present",
+                })
             continue
         try:
             items.append(build_trading_scenario_view(request, analysis=analysis).to_dict())
@@ -214,12 +251,21 @@ def build_trading_scenario_views_section(
                 "detail": str(exc)[:300],
             })
     status = "PARTIAL" if items and errors else "BROKEN" if errors else "VALID" if items else "EMPTY"
+    if items or errors:
+        blank_reason = None
+    elif expired_lineage:
+        blank_reason = (
+            "저장된 평가 시나리오가 모두 만료·종결됐고, 그 근거 분석은 재분석으로 교체됐습니다."
+        )
+    else:
+        blank_reason = "자동매매 평가 시나리오 없음."
     return {
         "status": status,
         "count": len(items),
         "items": items,
         "errors": errors,
-        "blank_reason": "자동매매 평가 시나리오 없음." if not items and not errors else None,
+        "expired_lineage": expired_lineage,
+        "blank_reason": blank_reason,
     }
 
 

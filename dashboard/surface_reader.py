@@ -271,8 +271,11 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
         "instrument_workspaces": {
             "status": "EMPTY", "count": 0, "items": [], "errors": [], **section,
         },
+        # producer 는 만료·종결된 지난 계보를 errors 와 분리해 싣는다 — 미러가 이 키를 세우지
+        # 않으면 봇-off 화면은 "지난 기록 때문에 비었다"와 "봇 off"를 구분하지 못한다.
         "trading_scenario_views": {
-            "status": "EMPTY", "count": 0, "items": [], "errors": [], **section,
+            "status": "EMPTY", "count": 0, "items": [], "errors": [],
+            "expired_lineage": [], **section,
         },
         # S13-2: producer 의 ``items`` 는 봉 없는 신원 인덱스이고, 봉이 어디 사는지는
         # ``bars_delivery`` 가 말한다. 미러도 그 키를 세운다 — 없으면 봇-off 화면은 "차트 축이

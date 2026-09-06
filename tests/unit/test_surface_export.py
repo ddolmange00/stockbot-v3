@@ -6859,3 +6859,85 @@ def test_shadow_position_view_carries_management_axes_from_the_ledger():
     rec["position"].pop("structure_lo")
     view = surface_export._shadow_position_view(rec)
     assert view["atr_at_entry"] is None and view["structure_lo"] is None
+
+
+def test_superseded_research_lineage_does_not_flip_sections_to_broken(tmp_path):
+    """계약 회귀: 재스캔·재분석 뒤 남은 **지난** 평가행만으로 두 연구 구획이 BROKEN 이 되면
+    데스크 헤더가 통째로 DEGRADED 로 떨어진다.  실제 원장 형상(스캔 2회차·재분석 1회·평가행
+    만료)을 그대로 태워 생산자→소비자→health 경로를 확인한다."""
+    from dataclasses import replace
+
+    from trade.application.build_instrument_workspace import build_instrument_workspace_section
+    from trade.application.build_trading_scenario_view import (
+        build_trading_scenario_views_section,
+    )
+    from trade.application.nominate_candidate import (
+        EvaluationRequestState,
+        ScenarioEvaluationStore,
+    )
+
+    from tests.unit.test_auto_detail import _request
+
+    old_bar = "bars_aaaaaaaaaaaaaaaaaaaaaaaa"
+    new_bar = "bars_bbbbbbbbbbbbbbbbbbbbbbbb"
+    store = ScenarioEvaluationStore(tmp_path)
+    store.create(replace(
+        _request(), request_id="auto-evaluation-old", candidate_id="scan-1:005930",
+        scan_run_id="scan-1", analysis_id="analysis-old", analysis_revision="analysis.rev0",
+        evidence_set_id="evidence-old", bar_revision=old_bar,
+    ))
+    store.transition(
+        "auto-evaluation-old", EvaluationRequestState.EXPIRED,
+        at="2026-07-30T06:00:01+00:00", reason="valid_until passed",
+        evidence_revision="scenario.rev1",
+    )
+    store.create(replace(
+        _request(), request_id="auto-evaluation-live", candidate_id="scan-2:005930",
+        scan_run_id="scan-2", analysis_id="analysis-new", analysis_revision="analysis.rev1",
+        evidence_set_id="evidence-new", bar_revision=new_bar,
+    ))
+    requests = store.load_all().requests
+    assert len(requests) == 2
+
+    analysis_items = [{
+        "symbol": "005930", "market": "KR", "analysis_id": "analysis-new",
+        "revision": "analysis.rev1", "evidence_set_id": "evidence-new",
+        "quick": {
+            "pit_cutoff": "2026-07-30T23:00:00+00:00",
+            "market_snapshot": {"bar_revision": new_bar},
+        },
+    }]
+    candidate_rows = [{  # export 는 최신 스캔 파일 1개만 싣는다 — 1회차 후보는 이미 없다
+        "symbol": "005930", "candidate_id": "scan-2:005930", "scan_run_id": "scan-2",
+        "scan_price_as_of": "2026-07-30T22:59:00+00:00", "bar_revision": new_bar,
+    }]
+
+    views = build_trading_scenario_views_section(
+        requests, analysis_items=analysis_items, now=datetime(2026, 7, 31, tzinfo=UTC),
+    )
+    view_ids = {
+        str(item["request_id"]): item["view_id"] for item in views["items"]
+    }
+    workspaces = build_instrument_workspace_section(
+        analysis_items=analysis_items,
+        chart_items=[{"symbol": "005930", "market": "KR", "bar_set_id": new_bar}],
+        candidate_rows=candidate_rows,
+        watchlist_rows=[],
+        scenario_rows=[
+            {**request.to_dict(), "trading_scenario_view_id": view_ids.get(request.request_id)}
+            for request in requests
+        ],
+        position_rows=[],
+    )
+
+    assert surface_export._section_health(views) == ("LIVE", None)
+    assert surface_export._section_health(workspaces) == ("LIVE", None)
+    assert views["errors"] == [] and workspaces["errors"] == []
+    assert views["expired_lineage"] == [{
+        "request_id": "auto-evaluation-old", "symbol": "005930",
+        "reason": "ANALYSIS_ID_SUPERSEDED",
+    }]
+    assert [row["code"] for row in workspaces["warnings"]] == ["SCENARIO_FROM_EARLIER_SCAN"]
+    # 살아있는 계보는 그대로 링크된다(등급만 분류했지 데이터를 숨기지 않았다).
+    (workspace,) = workspaces["items"]
+    assert [ref["request_id"] for ref in workspace["scenario_refs"]] == ["auto-evaluation-live"]

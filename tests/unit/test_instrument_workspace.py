@@ -31,8 +31,9 @@ def _scenario(
     *,
     evidence_set_id: str = "evidence-1",
     scenario_revision: str = "scenario.rev1",
+    created_at: str | None = None,
 ) -> dict:
-    return {
+    row = {
         "request_id": "evaluation-1",
         "symbol": "005930",
         "candidate_id": "scan-1:005930",
@@ -46,6 +47,9 @@ def _scenario(
         "bar_revision": "bars_111111111111111111111111",
         "state": "WATCHING",
     }
+    if created_at is not None:
+        row["created_at"] = created_at
+    return row
 
 
 def _position(*, scenario_revision: str = "scenario.rev1") -> dict:
@@ -218,9 +222,30 @@ def test_workspace_keeps_research_when_market_snapshot_is_unsupported() -> None:
     assert workspace["chart_ref"] is None
 
 
-def test_workspace_rejects_scenario_from_another_candidate_cohort() -> None:
+def test_scenario_from_an_earlier_scan_of_the_same_symbol_is_temporal_not_broken() -> None:
+    """스캔은 회차마다 새 candidate_id 를 발급한다 — 어제 스캔을 pin 한 시나리오는 정상 공존이다."""
     scenario = _scenario()
     scenario["candidate_id"] = "scan-other:005930"
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[{
+            "symbol": "005930", "market": "KR",
+            "bar_set_id": "bars_111111111111111111111111",
+        }],
+        candidate_rows=[_candidate()],
+        watchlist_rows=[], scenario_rows=[scenario], position_rows=[],
+    )
+
+    (workspace,) = section["items"]
+    assert section["errors"] == []
+    assert section["status"] == "VALID"
+    assert workspace["scenario_refs"] == []  # no-fallback 계약 불변 — 등급만 바뀐다
+    assert [item["code"] for item in section["warnings"]] == ["SCENARIO_FROM_EARLIER_SCAN"]
+
+
+def test_workspace_rejects_scenario_pinning_another_symbols_candidate() -> None:
+    scenario = _scenario()
+    scenario["candidate_id"] = "scan-1:000660"
     section = build_instrument_workspace_section(
         analysis_items=[_analysis()], chart_items=[], candidate_rows=[_candidate()],
         watchlist_rows=[], scenario_rows=[scenario], position_rows=[],
@@ -228,6 +253,88 @@ def test_workspace_rejects_scenario_from_another_candidate_cohort() -> None:
 
     (workspace,) = section["items"]
     assert workspace["scenario_refs"] == []
-    assert "SCENARIO_CANDIDATE_MISMATCH" in {
-        item["code"] for item in section["errors"]
-    }
+    assert "SCENARIO_CANDIDATE_MISMATCH" in {item["code"] for item in section["errors"]}
+    assert section["warnings"] == []
+
+
+def test_workspace_rejects_scenario_whose_candidate_id_has_no_scan_lineage() -> None:
+    scenario = _scenario()
+    scenario["candidate_id"] = "candidate-1"
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()], chart_items=[], candidate_rows=[_candidate()],
+        watchlist_rows=[], scenario_rows=[scenario], position_rows=[],
+    )
+
+    assert "SCENARIO_CANDIDATE_MISMATCH" in {item["code"] for item in section["errors"]}
+    assert section["warnings"] == []
+
+
+def test_scenario_written_before_a_reanalysis_is_temporal_not_broken() -> None:
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[{
+            "symbol": "005930", "market": "KR",
+            "bar_set_id": "bars_111111111111111111111111",
+        }],
+        candidate_rows=[_candidate()],
+        watchlist_rows=[],
+        scenario_rows=[_scenario(
+            evidence_set_id="evidence-older", created_at="2026-07-29T04:00:00+00:00",
+        )],
+        position_rows=[],
+    )
+
+    assert section["errors"] == []
+    assert section["status"] == "VALID"
+    assert section["items"][0]["scenario_refs"] == []
+    assert [item["code"] for item in section["warnings"]] == ["SCENARIO_FROM_EARLIER_ANALYSIS"]
+
+
+def test_scenario_pinning_evidence_newer_than_the_analysis_stays_an_error() -> None:
+    """분석보다 **뒤에** 만들어졌는데 신원이 다르면 시간 공존이 아니라 실제 계보 손상이다."""
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[{
+            "symbol": "005930", "market": "KR",
+            "bar_set_id": "bars_111111111111111111111111",
+        }],
+        candidate_rows=[_candidate()],
+        watchlist_rows=[],
+        scenario_rows=[_scenario(
+            evidence_set_id="evidence-newer", created_at="2026-07-30T02:00:00+00:00",
+        )],
+        position_rows=[],
+    )
+
+    assert [item["code"] for item in section["errors"]] == ["SCENARIO_EVIDENCE_MISMATCH"]
+    assert section["warnings"] == []
+
+
+def test_scenario_analysis_revision_drift_follows_the_same_temporal_rule() -> None:
+    earlier = _scenario(created_at="2026-07-29T04:00:00+00:00")
+    earlier["analysis_id"] = "analysis-0"
+    later = _scenario(created_at="2026-07-30T02:00:00+00:00")
+    later["analysis_id"] = "analysis-2"
+
+    warned = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[{
+            "symbol": "005930", "market": "KR",
+            "bar_set_id": "bars_111111111111111111111111",
+        }],
+        candidate_rows=[_candidate()], watchlist_rows=[],
+        scenario_rows=[earlier], position_rows=[],
+    )
+    errored = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[{
+            "symbol": "005930", "market": "KR",
+            "bar_set_id": "bars_111111111111111111111111",
+        }],
+        candidate_rows=[_candidate()], watchlist_rows=[],
+        scenario_rows=[later], position_rows=[],
+    )
+
+    assert warned["errors"] == []
+    assert [item["code"] for item in warned["warnings"]] == ["SCENARIO_FROM_EARLIER_ANALYSIS"]
+    assert [item["code"] for item in errored["errors"]] == ["SCENARIO_ANALYSIS_MISMATCH"]

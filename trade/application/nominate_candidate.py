@@ -38,7 +38,7 @@ class EvaluationRequestState(StrEnum):
     INVALIDATED = "INVALIDATED"
 
 
-_TERMINAL = frozenset({
+TERMINAL_EVALUATION_STATES = frozenset({
     EvaluationRequestState.ENTERED,
     EvaluationRequestState.REJECTED,
     EvaluationRequestState.EXPIRED,
@@ -458,7 +458,10 @@ class ScenarioEvaluationStore:
         _text(evidence_revision, "evidence_revision")
         if current.state is state:
             return current
-        if current.state in _TERMINAL or state not in _LEGAL.get(current.state, frozenset()):
+        if (
+            current.state in TERMINAL_EVALUATION_STATES
+            or state not in _LEGAL.get(current.state, frozenset())
+        ):
             raise EvaluationRequestError(f"illegal evaluation transition {current.state} -> {state}")
         event = EvaluationEvent(current.state, state, at, reason, evidence_revision)
         updated = replace(current, state=state, timeline=(*current.timeline, event))
@@ -546,7 +549,7 @@ def apply_scenario_queue_transitions(
         if target is None:
             continue
         for request in by_scenario.get(str(getattr(transition, "scenario_id", "")), []):
-            if request.state in _TERMINAL:
+            if request.state in TERMINAL_EVALUATION_STATES:
                 continue
             _transition_toward(
                 store, request, target, at=str(transition.at),
@@ -569,7 +572,7 @@ def mark_evaluation_entered(
     for request in store.load_all().requests:
         if request.scenario_id != scenario_id or request.scenario_revision != scenario_revision:
             continue
-        if request.bar_revision != bar_revision or request.state in _TERMINAL:
+        if request.bar_revision != bar_revision or request.state in TERMINAL_EVALUATION_STATES:
             continue
         _transition_toward(
             store, request, EvaluationRequestState.ENTERED, at=at,
@@ -686,7 +689,8 @@ def nominate_candidate(
 
 
 __all__ = [
-    "ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT", "AnalysisCandidateConsistency",
+    "ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT", "TERMINAL_EVALUATION_STATES",
+    "AnalysisCandidateConsistency",
     "EvaluationEvent", "EvaluationRequestError", "EvaluationRequestState",
     "ScenarioEvaluationCatalog", "ScenarioEvaluationRequest", "ScenarioEvaluationStore",
     "apply_scenario_queue_transitions", "check_analysis_candidate_consistency",

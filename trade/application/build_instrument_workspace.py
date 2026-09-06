@@ -10,6 +10,7 @@ import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 
@@ -81,6 +82,38 @@ def _error(errors: list[dict[str, str]], symbol: str, code: str, detail: str) ->
 
 def _warning(warnings: list[dict[str, str]], symbol: str, code: str, detail: str) -> None:
     warnings.append({"symbol": symbol, "code": code, "detail": detail[:300]})
+
+
+def _parsed_utc(value: str | None) -> datetime | None:
+    """Parse a stored ISO timestamp.  Naive/unparseable values stay unknown (never assumed UTC)."""
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _scan_origin(candidate_id: str | None) -> tuple[str, str] | None:
+    """Split the single candidate_id shape both markets emit: ``<scan_run_id>:<symbol>``.
+
+    Producers = trade/observe/orchestration/scan_orchestrator.py and
+    us_trade/observe/us_candidate_writer.py.  Anything that does not parse is treated as unknown
+    lineage by the caller, not as temporal coexistence.
+    """
+    if candidate_id is None:
+        return None
+    scan_run_id, separator, candidate_symbol = candidate_id.rpartition(":")
+    if not separator or not scan_run_id or not candidate_symbol:
+        return None
+    return scan_run_id, candidate_symbol
+
+
+def _created_before(row: dict[str, Any], analysis_cutoff: datetime | None) -> bool:
+    """True only when the scenario provably predates the analysis anchor now on file."""
+    created_at = _parsed_utc(_text(row, "created_at"))
+    return analysis_cutoff is not None and created_at is not None and created_at <= analysis_cutoff
 
 
 def _workspace_id(payload: dict[str, object]) -> str:
@@ -200,26 +233,64 @@ def build_instrument_workspace_section(
             _error(errors, symbol, "WATCHLIST_MEMBERSHIP_AMBIGUOUS", "multiple active memberships")
 
         scenario_refs: list[dict[str, object]] = []
+        # 시나리오 링크도 후보 링크와 같은 잣대를 쓴다: 같은 종목의 **더 이른** 스캔·분석을 pin 한
+        # 것은 정상적 시간 공존이지 끊긴 계보가 아니다.  스캔은 매 회차 새 candidate_id 를 발급하고
+        # (``f"{run_id}:{symbol}"``) 분석은 종목당 1파일을 덮어쓰므로, 어제 만든 시나리오가 오늘의
+        # 신원과 다른 것은 구조상 정상이다.  no-fallback 계약은 그대로다 — 링크는 여전히 만들지
+        # 않고(scenario_refs 미편입) 등급만 warning 이라 섹션이 "연구 데이터가 손상됐다"고
+        # 거짓말하지 않는다.
+        analysis_cutoff = _parsed_utc(pit_cutoff)
         for row in scenarios:
             if _text(row, "symbol") != symbol:
                 continue
+            row_candidate_id = _text(row, "candidate_id")
             if (
                 candidate_ref is not None
-                and _text(row, "candidate_id") != candidate_ref["candidate_id"]
+                and row_candidate_id != candidate_ref["candidate_id"]
             ):
-                _error(
-                    errors, symbol, "SCENARIO_CANDIDATE_MISMATCH",
-                    "scenario candidate_id differs from exact workspace candidate",
-                )
+                origin = _scan_origin(row_candidate_id)
+                if (
+                    origin is not None
+                    and origin[1] == symbol
+                    and origin[0] != candidate_ref["scan_run_id"]
+                ):
+                    _warning(
+                        warnings, symbol, "SCENARIO_FROM_EARLIER_SCAN",
+                        f"scenario pins scan {origin[0]}; workspace candidate is from scan "
+                        f"{candidate_ref['scan_run_id']}",
+                    )
+                else:
+                    _error(
+                        errors, symbol, "SCENARIO_CANDIDATE_MISMATCH",
+                        "scenario candidate_id differs from exact workspace candidate",
+                    )
                 continue
             if _text(row, "evidence_set_id") != evidence_set_id:
-                _error(errors, symbol, "SCENARIO_EVIDENCE_MISMATCH", "scenario evidence_set_id differs")
+                if _created_before(row, analysis_cutoff):
+                    _warning(
+                        warnings, symbol, "SCENARIO_FROM_EARLIER_ANALYSIS",
+                        "scenario evidence_set_id predates the stored analysis revision",
+                    )
+                else:
+                    _error(
+                        errors, symbol, "SCENARIO_EVIDENCE_MISMATCH",
+                        "scenario evidence_set_id differs",
+                    )
                 continue
             if (
                 _text(row, "analysis_id") != analysis_id
                 or _text(row, "analysis_revision") != analysis_revision
             ):
-                _error(errors, symbol, "SCENARIO_ANALYSIS_MISMATCH", "scenario analysis revision differs")
+                if _created_before(row, analysis_cutoff):
+                    _warning(
+                        warnings, symbol, "SCENARIO_FROM_EARLIER_ANALYSIS",
+                        "scenario analysis revision predates the stored analysis revision",
+                    )
+                else:
+                    _error(
+                        errors, symbol, "SCENARIO_ANALYSIS_MISMATCH",
+                        "scenario analysis revision differs",
+                    )
                 continue
             if bar_revision is None or _text(row, "bar_revision") != bar_revision:
                 _error(errors, symbol, "SCENARIO_BAR_MISMATCH", "scenario bar revision differs")

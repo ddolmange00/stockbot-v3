@@ -6613,6 +6613,7 @@ def build_surface_snapshot(
     trading_scenario_views = build_trading_scenario_views_section(
         evaluation_requests,
         analysis_items=company_analysis_section.get("items") or [],
+        now=now,
     )
     scenario_view_ids = {
         str(item.get("request_id")): item.get("view_id")
