@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from trade.shared.quant.slippage import DEFAULT_MAX_PARTICIPATION_PCT, compute_liquidity_cap
 from trade.shared.quant.tranche_plan import (
     TrancheLeg,
     TranchePlan,
@@ -301,11 +302,18 @@ def apply_favorable_fill_to_sizing(
     max_position_pct: float = 20.0,
     already_committed_risk_krw: float = 0.0,
     planned_qty_cap: int | None = None,
+    avg_daily_turnover_krw: float | None = None,
+    max_participation_pct: float = DEFAULT_MAX_PARTICIPATION_PCT,
 ) -> tuple[int, str | None]:
     """EB-6 live/shadow 사이징 파리티: sizer 결과 qty 를 유리 체결 리스케일로 재검증.
 
     Returns ``(new_qty, capped_by|None)``. band_worst 부재·비유리·리스케일 불능이면
     입력 qty 유지(단 1R 상한 재클램프는 rescale 내부). new_qty 가 0이면 호출부가 no-entry 처리.
+
+    ``avg_daily_turnover_krw`` (2026-09-06): 주어지면 notional 상한에 **ADV 참여율 상한**을 min 으로
+    함께 건다. 사이저가 이미 clip 한 수량이라도 유리 체결 리스케일은 1R 예산 안에서 수량을 **올릴 수**
+    있어, 여기서 같은 상한을 다시 걸지 않으면 상한이 이 경로로 새어 나간다(§3-J latent). None/비유한
+    = ADV 부재 → 기존 notional 상한만(구 호출부 byte-identical).
     """
     if band_worst is None or not (math.isfinite(band_worst) and band_worst > 0):
         return qty, None
@@ -322,6 +330,15 @@ def apply_favorable_fill_to_sizing(
         return qty, None
     budget = account_equity * risk_per_trade_pct / 100.0 * risk_multiplier
     notional_cap = account_equity * max_position_pct / 100.0
+    participation_bound = False
+    if avg_daily_turnover_krw is not None and (
+        math.isfinite(avg_daily_turnover_krw) and avg_daily_turnover_krw > 0.0
+    ):
+        liq = compute_liquidity_cap(
+            notional_cap, avg_daily_turnover_krw, max_participation_pct=max_participation_pct
+        )
+        participation_bound = liq.capped_notional_krw < notional_cap
+        notional_cap = liq.capped_notional_krw
     res = rescale_qty_favorable_fill(
         fill_price=entry_price,
         plan_stop=stop_loss,
@@ -338,7 +355,11 @@ def apply_favorable_fill_to_sizing(
     # 비유리도 축소 허용(상향 금지 계약은 rescale_qty_favorable_fill 이 planned_qty 로 이미 집행).
     # 구 구현 버그(Grok HIGH): 유리일 때 입력 qty 유지 → 과대 qty 의 1R 초과 가능.
     if res.qty != qty:
-        return res.qty, res.capped_by or "favorable_fill_rescale"
+        # notional 상한이 참여율에서 왔으면 라벨도 그렇게 낸다 — 왜 줄었는지가 사유로 남아야 한다.
+        cap = res.capped_by or "favorable_fill_rescale"
+        if participation_bound and cap == "notional":
+            cap = "participation"
+        return res.qty, cap
     return qty, None
 
 

@@ -94,6 +94,52 @@ def test_apply_favorable_fill_to_sizing_upsizes():
     assert qty * 5.0 <= 50_000.0 + 1e-6
 
 
+def test_favorable_fill_upsize_stays_inside_the_participation_cap():
+    """2026-09-06: 사이저가 clip 한 수량을 유리 체결 리스케일이 상한 위로 되돌리지 못한다(§3-J).
+
+    ADV 1000만 x 1% = 10만원이 notional 상한 → 95원짜리 1052주. 같은 호출을 ADV 없이 하면 상향폭이
+    훨씬 크므로(아래 대조) 상한이 실제로 구속력을 갖는지가 이 단정으로 확인된다.
+    """
+    capped_qty, cap = apply_favorable_fill_to_sizing(
+        qty=100,
+        entry_price=95.0,
+        stop_loss=90.0,
+        band_worst=100.0,
+        account_equity=10_000_000.0,
+        risk_per_trade_pct=0.5,
+        max_position_pct=20.0,
+        avg_daily_turnover_krw=10_000_000.0,  # 1% = 10만원
+        max_participation_pct=1.0,
+    )
+    free_qty, _free_cap = apply_favorable_fill_to_sizing(
+        qty=100,
+        entry_price=95.0,
+        stop_loss=90.0,
+        band_worst=100.0,
+        account_equity=10_000_000.0,
+        risk_per_trade_pct=0.5,
+        max_position_pct=20.0,
+    )
+    assert capped_qty * 95.0 <= 100_000.0 + 1e-6
+    assert capped_qty < free_qty          # 상한이 실제로 물렸다
+    assert cap == "participation"         # 왜 줄었는지가 사유로 남는다
+
+
+def test_favorable_fill_without_adv_is_byte_identical():
+    """ADV 부재(None/NaN)는 구 호출부와 같은 결과 — 참여율 상한을 지어내지 않는다."""
+    base, base_cap = apply_favorable_fill_to_sizing(
+        qty=100, entry_price=95.0, stop_loss=90.0, band_worst=100.0,
+        account_equity=10_000_000.0, risk_per_trade_pct=0.5, max_position_pct=20.0,
+    )
+    for absent in (None, float("nan"), 0.0):
+        same, same_cap = apply_favorable_fill_to_sizing(
+            qty=100, entry_price=95.0, stop_loss=90.0, band_worst=100.0,
+            account_equity=10_000_000.0, risk_per_trade_pct=0.5, max_position_pct=20.0,
+            avg_daily_turnover_krw=absent,
+        )
+        assert (same, same_cap) == (base, base_cap)
+
+
 def test_apply_favorable_fill_no_band_unchanged():
     qty, cap = apply_favorable_fill_to_sizing(
         qty=50,

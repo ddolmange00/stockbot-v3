@@ -238,8 +238,11 @@ def test_load_universe_params_roundtrip():
     assert not hasattr(p, "max_price")
 
 
-def test_load_universe_params_empty_is_defaults():
-    p = _load_universe_params(Settings({}, "test"))
+def test_load_universe_params_empty_is_defaults(tmp_path):
+    # 유동성 하한 재교정(2026-09-06) 이후 거래대금 하한의 **기본값**은 재교정 원장의 적용값이다.
+    # 원장이 없는 상태(=첫 스캔 전)에서는 고정 상수로 정직 폴백해야 한다 — state 루트를 tmp 로
+    # 격리해야 이 단정이 실 저장소 원장 유무에 흔들리지 않는다(원장이 생기면 값이 바뀌는 것이 정상).
+    p = _load_universe_params(Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"))
     assert p.min_market_cap == UniverseParams().min_market_cap
     assert p.min_turnover == UniverseParams().min_turnover
 

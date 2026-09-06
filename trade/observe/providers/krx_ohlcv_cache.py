@@ -598,6 +598,30 @@ class MarketOhlcvCache:
             math.nan if cap is None else float(cap),
         )
 
+    def official_cross_section(self, date: str) -> dict[str, tuple[float, float]]:
+        """그 날짜의 **공식** ``{ticker: (거래대금, 시총)}`` 전 종목 맵. 미캐시/공식값 부재 → ``{}``.
+
+        :meth:`official_values` 의 횡단면 형제다 — 한 날짜의 분포(유동성 하한 재교정·breadth 류)를
+        보려면 티커를 하나씩 묻는 대신 그 날짜 파일의 ``official`` 맵을 통째로 읽어야 하는데, 파일
+        포맷 해석은 이 클래스가 소유하므로(모듈 docstring SSOT) 호출자가 JSON 을 다시 파싱하지
+        않게 여기에 둔다. 값은 ``official_values`` 와 **같은 판독**이라 결손은 NaN 이고 재계산
+        (close x volume)은 하지 않는다 — 근사와 공식값을 섞지 않는 것이 이 축의 계약이다.
+        """
+        official = self._official.get(date)
+        if official is None:
+            entry = self._load_entry(date)
+            if entry is None:
+                return {}
+            official = entry.official
+            self._official[date] = official
+        return {
+            ticker: (
+                math.nan if pair[0] is None else float(pair[0]),
+                math.nan if pair[1] is None else float(pair[1]),
+            )
+            for ticker, pair in official.items()
+        }
+
     def price_basis_counts(self, dates: Sequence[str]) -> dict[str, int]:
         """창 안에서 실제로 캐시된 날짜들의 조정기준 분포(계보 감사·evidence 용)."""
         counts: dict[str, int] = {}

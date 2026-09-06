@@ -381,6 +381,7 @@ def _kr_scan() -> dict[str, Any]:
         RISK_FLAGS,
         SCAN_MODES,
     )
+    from trade.shared.paths import kr_liquidity_floor_path
     from trade.strategy.engine_registry import ENGINE_REGISTRY
     from trade.strategy.labels import EntryStrategyLabel
     from trade.strategy.ranking.screeners import SCREENER_TAGS
@@ -394,6 +395,25 @@ def _kr_scan() -> dict[str, Any]:
         | set(_measurement_top_n(_tree(scan_runner_mod)))
     )
 
+    # 적용 유동성 하한(재교정 원장 판독 — 계산·쓰기 0). 원장이 없으면 고정 하한을 사유와 함께
+    # 낸다(빈 값 금지). ⚠️ 계층 기본 state 루트를 읽는다: 러너가 ``DATA_STATE_DIR`` 로 루트를
+    # 옮겼는데 데스크가 그대로면 두 프로세스가 다른 원장을 보게 되므로, 어느 파일을 읽었는지
+    # (``ledger_path``)를 값과 함께 낸다 — 불일치는 숨기지 않고 보이게 한다.
+    _floor = universe.read_liquidity_floor_ledger()
+    _liquidity_floor: dict[str, Any] = (
+        _floor.to_dict()
+        if _floor is not None
+        else {
+            "value_krw": universe.KR_MIN_TURNOVER_KRW,
+            "basis": universe.FLOOR_BASIS_LEDGER_ABSENT,
+            "reason": "재교정 원장 부재/손상 — 고정 하한(다음 라이브 스캔이 산출)",
+        }
+    )
+    _liquidity_floor["ledger_path"] = str(kr_liquidity_floor_path())
+    _liquidity_floor["source"] = (
+        "trade.observe.providers.krx_universe:refresh_kr_liquidity_floor"
+    )
+
     by_category: dict[str, int] = {}
     by_role: dict[str, int] = {}
     for spec in ENGINE_REGISTRY:
@@ -404,7 +424,11 @@ def _kr_scan() -> dict[str, Any]:
         "universe": {
             "source": "trade.observe.providers.krx_universe",
             "min_market_cap_krw": universe.KR_MIN_MARKET_CAP_KRW,
-            "min_turnover_krw": universe.KR_MIN_TURNOVER_KRW,
+            # 실제로 적용 중인 거래대금 하한 = 재교정 원장의 값(원장 부재 시 고정 상수). 해설이
+            # 상수만 보여주면 "50억"이라 적어 놓고 스캔은 28억으로 도는 거짓말이 된다.
+            "min_turnover_krw": _liquidity_floor["value_krw"],
+            "fixed_min_turnover_krw": universe.KR_MIN_TURNOVER_KRW,
+            "liquidity_floor": _liquidity_floor,
             "measurement_min_market_cap_krw": universe.KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
             "measurement_min_turnover_krw": universe.KR_MEASUREMENT_MIN_TURNOVER_KRW,
         },

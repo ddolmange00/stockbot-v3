@@ -1,12 +1,16 @@
 """Tests for RiskSizer -- ATR stop + risk-budget-fixed sizing."""
 from __future__ import annotations
 
+import math
+
 import pytest
 from trade.shared.quant.risk_sizer import (
     RiskSizer,
     SizingParams,
     TierBoundaries,
+    average_daily_turnover_krw,
     classify_market_cap_tier,
+    load_sizing_params,
 )
 
 
@@ -366,3 +370,107 @@ def test_structure_params_validation():
         SizingParams(structure_buffer_atr=-0.1)
     with pytest.raises(ValueError):
         SizingParams(structure_buffer_atr=float("nan"))
+
+
+# --------------------------------------------------------------------------- #
+# ADV 참여율 상한 (2026-09-06 — 유동성 하한 재교정의 짝)
+# --------------------------------------------------------------------------- #
+
+class _Bar:
+    """DailyBarLike 최소 구현(close/volume) — 완료 일봉 seam 대역."""
+
+    def __init__(self, close: float, volume: float) -> None:
+        self.close = close
+        self.volume = volume
+
+
+def test_average_daily_turnover_needs_a_full_window():
+    bars = [_Bar(1_000.0, 10_000.0) for _ in range(20)]
+    assert average_daily_turnover_krw(bars) == 10_000_000.0
+    # 창보다 표본이 적으면 '있는 만큼의 평균'을 지어내지 않는다.
+    assert math.isnan(average_daily_turnover_krw(bars[:19]))
+    assert math.isnan(average_daily_turnover_krw([]))
+
+
+def test_average_daily_turnover_rejects_malformed_bars():
+    good = [_Bar(1_000.0, 10_000.0) for _ in range(19)]
+    assert math.isnan(average_daily_turnover_krw([*good, _Bar(float("nan"), 10_000.0)]))
+    assert math.isnan(average_daily_turnover_krw([*good, _Bar(1_000.0, float("inf"))]))
+    assert math.isnan(average_daily_turnover_krw([*good, _Bar(-1.0, 10_000.0)]))
+    # 전 종목 거래정지처럼 거래대금이 0 이면 참여율의 분모가 될 수 없다 → NaN(0 나눗셈 금지).
+    assert math.isnan(average_daily_turnover_krw([_Bar(1_000.0, 0.0) for _ in range(20)]))
+
+
+def test_participation_cap_shrinks_qty_and_stamps_the_reason():
+    # notional = 2000주 x 10,000원 = 2천만. ADV 10억 x 1% = 1천만 → 1000주로 축소.
+    s = _sizer().size_long(
+        entry_price=10_000, atr=200, account_equity=100_000_000, tier="large",
+        avg_daily_turnover_krw=1_000_000_000.0,
+    )
+    assert s.qty == 1_000
+    assert s.capped_by == "participation"
+    assert s.participation_pct == pytest.approx(1.0)
+    assert s.sizable is True
+
+
+def test_participation_cap_is_a_clip_not_a_block():
+    """차단이 아니라 축소다 — 기회는 살리고 체결 충격만 깎는다(owner 목표: 기회 폭)."""
+    s = _sizer().size_long(
+        entry_price=10_000, atr=200, account_equity=100_000_000, tier="large",
+        avg_daily_turnover_krw=5_000_000_000.0,  # 1% = 5천만 > 요구 2천만 → 무영향
+    )
+    assert s.qty == 2_000 and s.capped_by == "max_position"
+    assert s.participation_pct == pytest.approx(0.4)
+
+
+def test_missing_adv_leaves_sizing_unchanged_and_says_so():
+    base = _sizer().size_long(
+        entry_price=10_000, atr=200, account_equity=100_000_000, tier="large")
+    for absent in (None, float("nan"), 0.0, -1.0):
+        s = _sizer().size_long(
+            entry_price=10_000, atr=200, account_equity=100_000_000, tier="large",
+            avg_daily_turnover_krw=absent,
+        )
+        assert s.qty == base.qty  # 구 동작 그대로
+        assert math.isnan(s.participation_pct)  # "적용 못 했다"가 결과에 남는다(조용한 강등 금지)
+
+
+def test_participation_cap_below_one_share_is_no_entry_not_a_silent_breach():
+    # 1주(10만원)조차 ADV 100만 x 1% = 1만원을 넘는다 → 상한을 몰래 넘기지 않고 무진입.
+    s = _sizer().size_long(
+        entry_price=100_000, atr=1_000, account_equity=100_000_000, tier="large",
+        avg_daily_turnover_krw=1_000_000.0,
+    )
+    assert s.sizable is False
+    assert s.reason == "participation_cap_below_one_share"
+
+
+def test_participation_pct_is_measured_on_the_final_quantity():
+    s = _sizer(max_position_pct=5.0).size_long(  # notional cap 500만 = 500주
+        entry_price=10_000, atr=200, account_equity=100_000_000, tier="large",
+        avg_daily_turnover_krw=1_000_000_000.0,  # 1% = 1천만 → 참여율 상한은 미발동
+    )
+    assert s.qty == 500 and s.capped_by == "max_position"
+    assert s.participation_pct == pytest.approx(0.5)  # 5,000,000 / 1,000,000,000
+
+
+def test_participation_pct_env_and_validation():
+    tight = _sizer(max_participation_pct=0.5).size_long(
+        entry_price=10_000, atr=200, account_equity=100_000_000, tier="large",
+        avg_daily_turnover_krw=1_000_000_000.0,
+    )
+    assert tight.qty == 500 and tight.capped_by == "participation"
+    # 0/음수/비유한 참여율은 침묵 무력화(NaN 비교는 항상 False)이므로 boot fail-loud.
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="max_participation_pct"):
+            SizingParams(max_participation_pct=bad)
+
+
+def test_sizing_params_loader_reads_the_participation_env():
+    from trade.shared.utils.env_loader import Settings
+
+    assert load_sizing_params(Settings({}, "test")).max_participation_pct == (
+        SizingParams().max_participation_pct
+    )
+    loaded = load_sizing_params(Settings({"KR_MAX_PARTICIPATION_PCT": "2.5"}, "test"))
+    assert loaded.max_participation_pct == 2.5

@@ -55,7 +55,7 @@
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
-| **universe_filter** | 지표 산출 후 BarData 를 시총·거래대금·가격으로 좁힘 — 판정 술어(`passes_kr_universe`)는 krx_universe 단일 소스 재사용(정의 이원화 방지) | krx_universe SSOT 공유 | [universe_filter.py:35](../../trade/observe/gates/universe_filter.py) |
+| **universe_filter** | 지표 산출 후 BarData 를 시총·거래대금으로 좁힘 — 판정 술어(`passes_kr_universe`)는 krx_universe 단일 소스 재사용(정의 이원화 방지). 적용 하한은 조립부(`_load_universe_params`)가 재교정 원장에서 읽어 주입 | krx_universe SSOT 공유 | [universe_filter.py:35](../../trade/observe/gates/universe_filter.py) |
 | **data_quality_gate** | STALE·CORRUPT 를 **병렬 수집**해 둘 다 보고(구 단일-status 반환이 corrupt 존재 시 stale 을 가리던 결함 해소·P11) — 스캔 status 우선순위 CORRUPT>STALE>OK | S1-W2b P11 계약 | [data_quality_gate.py:51](../../trade/observe/gates/data_quality_gate.py) |
 | **cheap_scout_runner** | RVOL + 레벨 근접 경량 scout — specialist 분석 가치 있는 종목만 통과 | Phase1 prior(min_rvol 1.5·min_scout 40 — "Quant Researcher review pending" 미검증 잔존) | [cheap_scout_runner.py:18](../../trade/observe/gates/cheap_scout_runner.py) |
 | **stock_status** | 거래정지/관리종목/투자위험·경고/정리매매 = 거래불가 객관사실 hard 차단(매력도 아님) — quote 와 동일 inquire-price 응답 1콜에 상태 필드 포함 | 2026-06-01 paper probe(005930 등 4종·temp_stop_yn/mang_issu_cls_code) | [stock_status.py:93](../../trade/observe/gates/stock_status.py) |
@@ -95,7 +95,7 @@
 | 파일 | 뭘 하나 (원리) | 자료조사 근거(probe·함정) | file:line |
 |---|---|---|---|
 | **krx_session** | pykrx MDC 데이터용 인증 세션 명시 주입(import-시 자동 로그인 회피) | 2026-05-31 probe(익명 POST → HTTP 400 'LOGOUT') | [krx_session.py:34](../../trade/observe/providers/krx_session.py) |
-| **krx_universe** | 시총 universe 진입점 — 시총·거래대금·가격으로 "자격"만 판정 | get_market_cap_by_ticker·2026-05-31 authed probe | [krx_universe.py:94](../../trade/observe/providers/krx_universe.py) |
+| **krx_universe** | 시총 universe 진입점 — 시총·거래대금으로 "자격"만 판정(가격필터 폐지) + **유동성 하한 재교정**: 거래대금 하한을 절대 50억이 아니라 최근 20세션 시총적격 코호트의 하위 0.6513 분위(= 2026-01 에 50억이 놓이던 분위)로 월별 산출해 `data/state/kr_liquidity_floor.json` 에 영속. 값은 [10억, 50억] 클램프(넓히기만)·표본 부족 시 고정 50억 정직 폴백. 쓰기 = 라이브 스캔 1지점, 읽기 = 유니버스 하한·발화 확인 게이트·데스크 해설 | 2026-01→08 실측: 같은 50억이 하위 0.651→0.736 분위로 이동(시총적격 통과 549→359종목) — `scripts/measure_kr_liquidity_floor.py` 재현 | [krx_universe.py:94](../../trade/observe/providers/krx_universe.py) |
 | **krx_ohlcv** | 전 종목 일봉 OHLCV+시총 1콜 + per-ticker history 파서 | get_market_ohlcv_by_ticker·2026-06-02 authed probe(시총 포함) | [krx_ohlcv.py:68](../../trade/observe/providers/krx_ohlcv.py) |
 | **krx_bar_provider** | 라이브 BarProvider(get_universe_bars)+DailyHistoryProvider — KRX-first premarket | 비거래일 함정(주말 close=0 948행 → 레퍼런스 ticker 캘린더 확인) | [krx_bar_provider.py:85](../../trade/observe/providers/krx_bar_provider.py) |
 | **krx_short_balance_inbox** (W11-C 2026-09-06) | 공매도 **순보유잔고** — owner/lead 가 MDC 세션으로 받은 CSV 를 인박스에서 원장으로 옮기고(임포터) 그 원장만 읽어 ShortBalanceDay 시계열을 만든다(**네트워크 0**). 구 `krx_short_interest`(pykrx `get_shorting_balance_by_date`)는 S8 에서 삭제됐다 — 이 provider 는 pykrx 를 쓰지 않는다 | MDC `[33001]`(bld `dbms/MDC/STAT/srt/MDCSTAT30501`) T+2 공표·실 CSV 2본 실측(KOSPI 943행·KOSDAQ 1,822행·cp949) | [krx_short_balance_inbox.py](../../trade/observe/providers/krx_short_balance_inbox.py) |
@@ -270,3 +270,14 @@ provider **전수가 아니라 대표**다 — 실측 2026-08-04 기준 `trade/o
 005930 실분석에서 동일 1분 원천으로 1m 1,550봉·5m 313봉·15m 109봉을 영속했고, 각 exact revision을
 실데스크 `/api/stock/chart`가 200으로 반환했다. WebSocket 실수신은 별도 bounded probe의 46필드 계약으로
 검증하며 과거봉 생성 성공을 실시간 수신 성공으로 바꿔 말하지 않는다.
+
+## 부록 — 유동성 축 env 키(2026-09-06 추가 · `env/*.env` 는 미수정, 기본값이 곧 운영값)
+
+| 키 | 기본값 | 뜻 |
+|---|---|---|
+| `KR_LIQUIDITY_FLOOR_MODE` | `quantile` | `fixed` 로 두면 재교정을 끄고 고정 50억(구 동작). |
+| `KR_LIQUIDITY_FLOOR_QUANTILE` | `0.6513` | 시총적격 코호트에서 하한이 놓일 분위(2026-01 실측 anchor). |
+| `KR_LIQUIDITY_LOOKBACK_DAYS` | `20` | 표본 창(완료 거래일). 10세션 미만이면 고정 폴백. |
+| `KR_MIN_TURNOVER_KRW` | (미설정) | 설정하면 재교정을 무시하고 그 값을 쓴다(운영자 오버라이드). |
+| `ENTRY_CONFIRM_TURNOVER_MIN` | (미설정) | 발화 확인 게이트 X-1 하한 오버라이드. 미설정 = 재교정 하한과 동일. |
+| `KR_MAX_PARTICIPATION_PCT` | `1.0` | 주문 notional 의 ADV 참여율 상한(%). 초과분은 **수량 축소**(차단 아님). |

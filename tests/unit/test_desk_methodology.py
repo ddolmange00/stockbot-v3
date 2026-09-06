@@ -82,7 +82,12 @@ class TestKrScan:
 
         block = doc["kr_scan"]["universe"]
         assert block["min_market_cap_krw"] == universe.KR_MIN_MARKET_CAP_KRW == 100_000_000_000
-        assert block["min_turnover_krw"] == universe.KR_MIN_TURNOVER_KRW == 5_000_000_000
+        # 거래대금 하한은 **적용값**(재교정 원장) — 상수는 폴백/기준으로 따로 낸다. 해설이 상수만
+        # 보여주면 스캔이 실제로 쓰는 값과 어긋난다(2026-09-06 유동성 하한 재교정).
+        assert block["fixed_min_turnover_krw"] == universe.KR_MIN_TURNOVER_KRW == 5_000_000_000
+        assert block["min_turnover_krw"] == block["liquidity_floor"]["value_krw"]
+        assert block["liquidity_floor"]["reason"]  # 값에는 언제나 사람이 읽는 사유가 붙는다
+        assert block["liquidity_floor"]["ledger_path"].endswith("kr_liquidity_floor.json")
         assert block["measurement_min_market_cap_krw"] == universe.KR_MEASUREMENT_MIN_MARKET_CAP_KRW
         assert block["measurement_min_turnover_krw"] == universe.KR_MEASUREMENT_MIN_TURNOVER_KRW
 

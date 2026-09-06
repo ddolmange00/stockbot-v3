@@ -302,17 +302,549 @@ def build_universe_fetch(
     return _fetch
 
 
+
+# ── L1 유동성 하한 재교정(2026-09-06) ─────────────────────────────────────────────────────
+# 문제: :data:`KR_MIN_TURNOVER_KRW`(50억)는 **절대값**이라 시장 유동성이 반토막 나면 같은 상대
+# 유동성의 종목이 유니버스에서 조용히 빠진다. 실측(``scripts/measure_kr_liquidity_floor.py`` ·
+# per-date 공식 ACC_TRDVAL 원장 163세션, 2026-01~09):
+#
+#     월       시총적격 종목수   50억 통과   50억이 놓인 분위
+#     2026-01      1,490          549          0.651
+#     2026-07      1,290          344          0.733
+#     2026-08      1,320          359          0.728
+#
+# 임계는 그대로인데 **잣대가 저 혼자 엄해졌다**(하위 65% 컷 → 하위 73% 컷 = 같은 상대 유동성의
+# 종목 ~190개가 유니버스 밖으로). 재교정 = 분위를 1월 값으로 고정하고 임계값을 매달 다시 산출한다.
+#
+# 규약 3가지(조용한 완화 금지 · 원칙 D):
+#   1. 표본은 **공식 체결대금(ACC_TRDVAL)만** 쓴다 — close x volume 재계산(상향 편향 중앙 +0.29%)을
+#      섞으면 하한이 그 편향을 물려받는다. 공식값이 없는 세션은 표본에서 빼고 그 수를 남긴다.
+#   2. 산출값은 [:data:`KR_MEASUREMENT_MIN_TURNOVER_KRW`(10억), :data:`KR_MIN_TURNOVER_KRW`(50억)]
+#      로 **클램프**한다. 하한 10억 = 이미 문서화된 체결가능 경계(equity 1억 x max_position 20% =
+#      2천만 주문이 ADV 2% — scan_orchestration.WATCH_UNIVERSE 주석). 상한 50억 = 오늘의 고정 임계
+#      이므로 재교정은 **넓히기만** 한다(2~5월처럼 시장이 뜨거워 원값이 71억까지 올라도 기존 대비
+#      기회를 줄이지 않는다 — 개별 주문의 체결 안전은 참여율 상한[RiskSizer]이 따로 맡는다).
+#   3. 표본일이 부족하거나 캐시가 없으면 **고정 50억으로 정직 폴백**하고 사유를 원장에 각인한다.
+KR_LIQUIDITY_FLOOR_MODE_QUANTILE = "quantile"
+KR_LIQUIDITY_FLOOR_MODE_FIXED = "fixed"
+# 2026-01(21세션) 중앙값으로 역산한 "50억이 놓이던 분위" — 시총적격 코호트 기준. 직관값이 아니라
+# 실측 anchor 다(위 표 · 측정 스크립트로 재현 가능).
+KR_LIQUIDITY_FLOOR_QUANTILE = 0.6513
+KR_LIQUIDITY_LOOKBACK_DAYS = 20          # 최근 완료 거래일 표본 창(≈1개월)
+KR_LIQUIDITY_MIN_SAMPLE_DAYS = 10        # 이보다 적으면 분위 산출 거부 → 고정 폴백
+# 한 세션 횡단면이 이보다 작으면 부분 결손 파일로 보고 표본에서 제외한다(형제 규약 =
+# krx_bar_provider._MIN_LATEST_SESSION_TICKERS = 500, 같은 "degenerate universe 금지" 근거).
+KR_LIQUIDITY_MIN_CROSS_SECTION = 500
+
+# 원장 스키마·계보 어휘(파일 = trade.shared.paths.kr_liquidity_floor_path).
+LIQUIDITY_FLOOR_SCHEMA = "kr_liquidity_floor.v1"
+FLOOR_BASIS_QUANTILE = "quantile_recalibrated"      # 분위 산출값을 그대로 적용
+FLOOR_BASIS_CLAMPED_LOW = "quantile_clamped_low"    # 산출값 < 10억 → 체결가능 하한으로 올림
+FLOOR_BASIS_CLAMPED_HIGH = "quantile_clamped_high"  # 산출값 > 50억 → 고정 임계로 내림(넓히기만)
+FLOOR_BASIS_FIXED_MODE = "fixed_mode"               # env 가 fixed 를 요구
+FLOOR_BASIS_FIXED_FALLBACK = "fixed_fallback"       # 표본 부족·캐시 부재 → 고정 폴백
+FLOOR_BASIS_LEDGER_ABSENT = "ledger_absent"         # 소비자가 원장을 못 찾음(첫 스캔 전) → 고정
+
+
+@dataclass(frozen=True)
+class LiquidityFloor:
+    """적용 유동성 하한 1건 + 그 계보. 값만 들고 다니면 "왜 이 숫자인가"가 사라진다."""
+
+    value_krw: float          # 실제 적용값(소비자가 읽는 유일한 숫자)
+    mode: str                 # 요청 모드(quantile|fixed)
+    basis: str                # 적용 근거(FLOOR_BASIS_*)
+    reason: str               # 사람이 읽는 사유 한 줄
+    quantile: float
+    lookback_days: int
+    sample_days: int          # 실제로 쓴 표본 세션 수
+    sample_first: str | None  # YYYYMMDD
+    sample_last: str | None
+    cohort_symbols_median: float   # 표본 세션의 시총적격 종목 수 중앙값
+    min_market_cap_krw: float
+    raw_quantile_krw: float   # 클램프 **전** 산출값(NaN = 미산출)
+    clamp_low_krw: float
+    clamp_high_krw: float
+    fixed_floor_krw: float
+    skipped_days: int         # 공식 거래대금 부재·부분 결손으로 제외한 세션 수
+    computed_at: str          # ISO8601 UTC
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": LIQUIDITY_FLOOR_SCHEMA,
+            "value_krw": self.value_krw,
+            "mode": self.mode,
+            "basis": self.basis,
+            "reason": self.reason,
+            "quantile": self.quantile,
+            "lookback_days": self.lookback_days,
+            "sample_days": self.sample_days,
+            "sample_first": self.sample_first,
+            "sample_last": self.sample_last,
+            "cohort_symbols_median": (
+                None
+                if not math.isfinite(self.cohort_symbols_median)
+                else self.cohort_symbols_median
+            ),
+            "min_market_cap_krw": self.min_market_cap_krw,
+            "raw_quantile_krw": (
+                None if not math.isfinite(self.raw_quantile_krw) else self.raw_quantile_krw
+            ),
+            "clamp_low_krw": self.clamp_low_krw,
+            "clamp_high_krw": self.clamp_high_krw,
+            "fixed_floor_krw": self.fixed_floor_krw,
+            "skipped_days": self.skipped_days,
+            "computed_at": self.computed_at,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> LiquidityFloor | None:
+        """원장 판독. 스키마 불일치·필수값 결손·비유한 값이면 ``None``(추정 복구 금지)."""
+        if not isinstance(raw, dict) or raw.get("schema") != LIQUIDITY_FLOOR_SCHEMA:
+            return None
+        value = _to_float(raw.get("value_krw"))
+        if not (math.isfinite(value) and value >= 0.0):
+            return None
+        first, last = raw.get("sample_first"), raw.get("sample_last")
+        try:
+            lookback = int(raw.get("lookback_days") or 0)
+            sample_days = int(raw.get("sample_days") or 0)
+            skipped = int(raw.get("skipped_days") or 0)
+        except (TypeError, ValueError):
+            return None
+        return cls(
+            value_krw=value,
+            mode=str(raw.get("mode") or KR_LIQUIDITY_FLOOR_MODE_FIXED),
+            basis=str(raw.get("basis") or FLOOR_BASIS_FIXED_FALLBACK),
+            reason=str(raw.get("reason") or ""),
+            quantile=_to_float(raw.get("quantile")),
+            lookback_days=lookback,
+            sample_days=sample_days,
+            sample_first=first if isinstance(first, str) else None,
+            sample_last=last if isinstance(last, str) else None,
+            cohort_symbols_median=_to_float(raw.get("cohort_symbols_median")),
+            min_market_cap_krw=_to_float(raw.get("min_market_cap_krw")),
+            raw_quantile_krw=_to_float(raw.get("raw_quantile_krw")),
+            clamp_low_krw=_to_float(raw.get("clamp_low_krw")),
+            clamp_high_krw=_to_float(raw.get("clamp_high_krw")),
+            fixed_floor_krw=_to_float(raw.get("fixed_floor_krw")),
+            skipped_days=skipped,
+            computed_at=str(raw.get("computed_at") or ""),
+        )
+
+
+def _median(values: Sequence[float]) -> float:
+    """유한값만의 중앙값(빈 표본 → NaN — 0 으로 강등 금지)."""
+    vals = sorted(float(v) for v in values if _finite(v))
+    if not vals:
+        return math.nan
+    mid = len(vals) // 2
+    if len(vals) % 2 == 1:
+        return vals[mid]
+    return (vals[mid - 1] + vals[mid]) / 2.0
+
+
+def quantile_of_sorted(values: Sequence[float], q: float) -> float:
+    """오름차순 표본의 ``q`` 분위값(선형보간 = statistics.quantiles('inclusive') 정의).
+
+    빈 표본 → NaN. ``q`` 는 [0, 1] 로 클립한다(범위 검증은 :class:`LiquidityFloorConfig` 소관).
+    """
+    n = len(values)
+    if n == 0:
+        return math.nan
+    if n == 1:
+        return float(values[0])
+    q = min(1.0, max(0.0, q))
+    pos = q * (n - 1)
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
+    if lo == hi:
+        return float(values[int(pos)])
+    return float(values[lo]) + (float(values[hi]) - float(values[lo])) * (pos - lo)
+
+
+def eligible_turnovers(
+    cross_section: dict[str, tuple[float, float]], *, min_market_cap: float
+) -> list[float]:
+    """한 세션 횡단면 → **시총적격** 종목의 공식 거래대금 오름차순 리스트.
+
+    코호트를 시총적격으로 좁히는 이유: 하한은 시총 게이트를 이미 통과한 종목에게만 작용하므로
+    (:func:`passes_kr_universe` 는 두 조건의 논리곱), 분포도 그 조건부 모집단이어야 "상위 몇 %"가
+    의미를 갖는다. 시총 축은 그 날짜 파일의 **공식 MKTCAP** 이다 — 라이브 게이트의 밸류 마스터
+    시총과 다른 소스지만 그 관례는 이미 섹터 RS cap-weight 의 1차 축으로 쓰이고 있고
+    (``live_providers._sector_rs_cap_lookup``), 밸류 마스터는 과거 날짜의 시총을 갖고 있지 않아
+    재교정에는 쓸 수 없다. 결손(NaN)은 제외한다(날조 금지).
+    """
+    out = [
+        turnover
+        for turnover, cap in cross_section.values()
+        if _finite(turnover) and turnover > 0.0 and _finite(cap) and cap >= min_market_cap
+    ]
+    out.sort()
+    return out
+
+
+def collect_liquidity_samples(
+    cache: Any,
+    *,
+    lookback_days: int = KR_LIQUIDITY_LOOKBACK_DAYS,
+    min_market_cap: float = KR_MIN_MARKET_CAP_KRW,
+    end_date: str | None = None,
+) -> tuple[list[tuple[str, list[float]]], int]:
+    """최근 완료 거래일의 표본 ``[(날짜, 적격 거래대금 오름차순)]`` 과 **제외한 세션 수**.
+
+    ``cache`` = :class:`trade.observe.providers.krx_ohlcv_cache.MarketOhlcvCache`(판독 전용 ·
+    네트워크 0). 공식 거래대금이 없는 세션(구 v1 파일·KIS 스윕 날짜)과 횡단면이
+    :data:`KR_LIQUIDITY_MIN_CROSS_SECTION` 미만인 부분 결손 세션은 **건너뛰고 센다** — 조용히
+    섞으면 하한이 근사·결손을 물려받는다.
+    """
+    # 건너뛴 날짜만큼 창을 넓혀 훑되(최대 3배) 상한을 둔다 — 무한히 거슬러 올라가면 "최근 한 달"
+    # 이라는 표본의 의미가 사라진다.
+    dates = cache.load_cached_trading_days(limit=max(lookback_days * 3, 1), end_date=end_date)
+    samples: list[tuple[str, list[float]]] = []
+    skipped = 0
+    for date in reversed(dates):
+        cross = cache.official_cross_section(date)
+        if len(cross) < KR_LIQUIDITY_MIN_CROSS_SECTION:
+            skipped += 1
+            continue
+        turnovers = eligible_turnovers(cross, min_market_cap=min_market_cap)
+        if not turnovers:
+            skipped += 1  # 공식 거래대금 전무 — 근사(closexvolume)로 대체하지 않는다
+            continue
+        samples.append((date, turnovers))
+        if len(samples) >= lookback_days:
+            break
+    samples.reverse()
+    return samples, skipped
+
+
+def compute_liquidity_floor(
+    samples: Sequence[tuple[str, Sequence[float]]],
+    *,
+    now_iso: str,
+    quantile: float = KR_LIQUIDITY_FLOOR_QUANTILE,
+    lookback_days: int = KR_LIQUIDITY_LOOKBACK_DAYS,
+    min_sample_days: int = KR_LIQUIDITY_MIN_SAMPLE_DAYS,
+    min_market_cap: float = KR_MIN_MARKET_CAP_KRW,
+    fixed_floor: float = KR_MIN_TURNOVER_KRW,
+    clamp_low: float = KR_MEASUREMENT_MIN_TURNOVER_KRW,
+    skipped_days: int = 0,
+) -> LiquidityFloor:
+    """표본 → 적용 하한(순수 함수 · IO 0).
+
+    추정량 = **세션별 횡단면 분위값의 중앙값**. 표본을 한 덩어리로 pool 하면 거래대금이 폭발한
+    하루가 분포 전체를 끌어올리는데, 게이트는 어차피 "그 세션의 횡단면"에 작용하므로 세션마다
+    분위를 구한 뒤 중앙값을 잡는 편이 그 작용과 같은 축이고 이상치에 둔감하다.
+    """
+    usable = [(date, list(vals)) for date, vals in samples if vals]
+    cohort_median = _median([float(len(v)) for _, v in usable]) if usable else math.nan
+    if len(usable) < min_sample_days:
+        return LiquidityFloor(
+            value_krw=fixed_floor,
+            mode=KR_LIQUIDITY_FLOOR_MODE_QUANTILE,
+            basis=FLOOR_BASIS_FIXED_FALLBACK,
+            reason=(
+                f"표본 세션 {len(usable)}일 < 최소 {min_sample_days}일 — 고정 하한 유지"
+                f"(제외 {skipped_days}일: 공식 거래대금 부재·부분 결손)"
+            ),
+            quantile=quantile,
+            lookback_days=lookback_days,
+            sample_days=len(usable),
+            sample_first=usable[0][0] if usable else None,
+            sample_last=usable[-1][0] if usable else None,
+            cohort_symbols_median=cohort_median,
+            min_market_cap_krw=min_market_cap,
+            raw_quantile_krw=math.nan,
+            clamp_low_krw=clamp_low,
+            clamp_high_krw=fixed_floor,
+            fixed_floor_krw=fixed_floor,
+            skipped_days=skipped_days,
+            computed_at=now_iso,
+        )
+    raw = _median([quantile_of_sorted(vals, quantile) for _, vals in usable])
+    if not math.isfinite(raw):
+        value, basis = fixed_floor, FLOOR_BASIS_FIXED_FALLBACK
+        reason = "분위 산출값이 비유한 — 고정 하한 유지"
+    elif raw < clamp_low:
+        value, basis = clamp_low, FLOOR_BASIS_CLAMPED_LOW
+        reason = f"분위 산출 {raw:,.0f}원 < 체결가능 하한 {clamp_low:,.0f}원 — 하한으로 올림"
+    elif raw > fixed_floor:
+        value, basis = fixed_floor, FLOOR_BASIS_CLAMPED_HIGH
+        reason = f"분위 산출 {raw:,.0f}원 > 고정 임계 {fixed_floor:,.0f}원 — 재교정은 넓히기만 한다"
+    else:
+        value, basis = raw, FLOOR_BASIS_QUANTILE
+        reason = (
+            f"최근 {len(usable)}세션 시총적격 코호트 하위 {quantile:.4f} 분위(세션 분위의 중앙값) "
+            f"= {raw:,.0f}원"
+        )
+    return LiquidityFloor(
+        value_krw=float(value),
+        mode=KR_LIQUIDITY_FLOOR_MODE_QUANTILE,
+        basis=basis,
+        reason=reason,
+        quantile=quantile,
+        lookback_days=lookback_days,
+        sample_days=len(usable),
+        sample_first=usable[0][0],
+        sample_last=usable[-1][0],
+        cohort_symbols_median=cohort_median,
+        min_market_cap_krw=min_market_cap,
+        raw_quantile_krw=raw,
+        clamp_low_krw=clamp_low,
+        clamp_high_krw=fixed_floor,
+        fixed_floor_krw=fixed_floor,
+        skipped_days=skipped_days,
+        computed_at=now_iso,
+    )
+
+
+def fixed_liquidity_floor(
+    *,
+    now_iso: str,
+    basis: str = FLOOR_BASIS_FIXED_MODE,
+    reason: str = "env KR_LIQUIDITY_FLOOR_MODE=fixed — 고정 하한",
+    mode: str = KR_LIQUIDITY_FLOOR_MODE_FIXED,
+    quantile: float = KR_LIQUIDITY_FLOOR_QUANTILE,
+    lookback_days: int = KR_LIQUIDITY_LOOKBACK_DAYS,
+    fixed_floor: float = KR_MIN_TURNOVER_KRW,
+    min_market_cap: float = KR_MIN_MARKET_CAP_KRW,
+    clamp_low: float = KR_MEASUREMENT_MIN_TURNOVER_KRW,
+) -> LiquidityFloor:
+    """고정 하한 1건(모드가 fixed 이거나 원장이 없을 때) — 값의 사유를 비우지 않는다."""
+    return LiquidityFloor(
+        value_krw=fixed_floor,
+        mode=mode,
+        basis=basis,
+        reason=reason,
+        quantile=quantile,
+        lookback_days=lookback_days,
+        sample_days=0,
+        sample_first=None,
+        sample_last=None,
+        cohort_symbols_median=math.nan,
+        min_market_cap_krw=min_market_cap,
+        raw_quantile_krw=math.nan,
+        clamp_low_krw=clamp_low,
+        clamp_high_krw=fixed_floor,
+        fixed_floor_krw=fixed_floor,
+        skipped_days=0,
+        computed_at=now_iso,
+    )
+
+
+@dataclass(frozen=True)
+class LiquidityFloorConfig:
+    """env 로 조정하는 재교정 설정(값 자체가 아니라 **산출 규칙**)."""
+
+    mode: str = KR_LIQUIDITY_FLOOR_MODE_QUANTILE
+    quantile: float = KR_LIQUIDITY_FLOOR_QUANTILE
+    lookback_days: int = KR_LIQUIDITY_LOOKBACK_DAYS
+
+    def __post_init__(self) -> None:
+        if self.mode not in (KR_LIQUIDITY_FLOOR_MODE_QUANTILE, KR_LIQUIDITY_FLOOR_MODE_FIXED):
+            raise ValueError(
+                f"KR_LIQUIDITY_FLOOR_MODE must be 'quantile' or 'fixed', got {self.mode!r}"
+            )
+        # 0/1 은 표본의 최소/최대값 그 자체라 분위의 의미가 없다(0=하한 무력·1=최상위 1종목만).
+        if not (math.isfinite(self.quantile) and 0.0 < self.quantile < 1.0):
+            raise ValueError(
+                f"KR_LIQUIDITY_FLOOR_QUANTILE must be a finite number in (0, 1), "
+                f"got {self.quantile!r}"
+            )
+        if type(self.lookback_days) is not int or self.lookback_days < 1:
+            raise ValueError(
+                f"KR_LIQUIDITY_LOOKBACK_DAYS must be an int >= 1, got {self.lookback_days!r}"
+            )
+
+
+def load_liquidity_floor_config(settings: Any) -> LiquidityFloorConfig:
+    """env → :class:`LiquidityFloorConfig`(오타는 boot fail-loud · 조용한 무력화 금지)."""
+    d = LiquidityFloorConfig()
+    return LiquidityFloorConfig(
+        mode=str(settings.get("KR_LIQUIDITY_FLOOR_MODE", d.mode) or d.mode).strip().lower(),
+        quantile=settings.get_float("KR_LIQUIDITY_FLOOR_QUANTILE", d.quantile),
+        lookback_days=settings.get_int("KR_LIQUIDITY_LOOKBACK_DAYS", d.lookback_days),
+    )
+
+
+def read_liquidity_floor_ledger(state_dir: str | Path | None = None) -> LiquidityFloor | None:
+    """재교정 원장 판독(계산·쓰기 0). 파일 부재·손상·스키마 불일치 → ``None``."""
+    from trade.shared.paths import kr_liquidity_floor_path
+    from trade.shared.utils.atomic_json import read_json_or_none
+
+    path = kr_liquidity_floor_path(state_dir)
+    try:
+        raw = read_json_or_none(path)
+    except (OSError, ValueError) as exc:
+        # ValueError ⊃ JSONDecodeError — 손상 원장은 사유를 **로그로 시끄럽게** 남기고 소비자는
+        # 고정 폴백(basis=ledger_absent, reason 에 '부재/손상')을 받는다. 조용히 0/빈 값으로
+        # 강등하지 않는다(원칙 D).
+        log.warning(
+            "liquidity_floor_ledger_unreadable", extra={"path": str(path), "error": str(exc)}
+        )
+        return None
+    if raw is None:
+        return None
+    floor = LiquidityFloor.from_dict(raw)
+    if floor is None:
+        log.warning("liquidity_floor_ledger_invalid", extra={"path": str(path)})
+    return floor
+
+
+def load_kr_liquidity_floor(settings: Any, *, now_iso: str | None = None) -> LiquidityFloor:
+    """**소비자 진입점**(판독 전용) — 유니버스 하한·발화 확인 게이트·데스크가 같이 부른다.
+
+    ``fixed`` 모드거나 원장이 없으면 고정 50억을 사유와 함께 돌려준다(빈 값·무언의 완화 없음).
+    원장을 만드는 쪽은 :func:`refresh_kr_liquidity_floor`(라이브 스캔 조립) 하나뿐이다 — 판독
+    경로가 계산·쓰기를 하면 대시보드 같은 read-only 프로세스가 거래 임계를 흔든다.
+    """
+    from trade.shared.paths import resolve_state_dir
+    from trade.shared.utils.time_utils import utc_now_iso
+
+    stamp = now_iso or utc_now_iso()
+    cfg = load_liquidity_floor_config(settings)
+    if cfg.mode == KR_LIQUIDITY_FLOOR_MODE_FIXED:
+        return fixed_liquidity_floor(
+            now_iso=stamp, quantile=cfg.quantile, lookback_days=cfg.lookback_days
+        )
+    floor = read_liquidity_floor_ledger(resolve_state_dir(settings))
+    if floor is None:
+        return fixed_liquidity_floor(
+            now_iso=stamp,
+            basis=FLOOR_BASIS_LEDGER_ABSENT,
+            reason="재교정 원장 부재/손상 — 고정 하한(다음 라이브 스캔이 산출)",
+            mode=KR_LIQUIDITY_FLOOR_MODE_QUANTILE,
+            quantile=cfg.quantile,
+            lookback_days=cfg.lookback_days,
+        )
+    return floor
+
+
+def liquidity_floor_needs_refresh(
+    floor: LiquidityFloor | None, cfg: LiquidityFloorConfig, latest_date: str | None
+) -> bool:
+    """월별 재교정 판정 — 원장 부재·설정 변경·**새 달의 세션 등장** 중 하나면 재산출.
+
+    벽시계가 아니라 **데이터**(최신 캐시 거래일)를 기준으로 삼는다: 시계만 보면 데이터가 안 들어온
+    달에도 표본 없이 재산출하고, 반대로 백필로 과거가 채워져도 갱신되지 않는다.
+    """
+    if floor is None:
+        return True
+    if floor.mode != cfg.mode or floor.lookback_days != cfg.lookback_days:
+        return True
+    if not math.isclose(floor.quantile, cfg.quantile, rel_tol=0.0, abs_tol=1e-12):
+        return True
+    if floor.sample_last is None:
+        return True  # 폴백으로 적힌 원장 — 표본이 생겼는지 매번 다시 본다
+    if latest_date is None:
+        return False
+    return latest_date[:6] > floor.sample_last[:6]
+
+
+def refresh_kr_liquidity_floor(
+    settings: Any, *, now_iso: str | None = None, cache: Any | None = None
+) -> LiquidityFloor:
+    """**생산자 진입점** — 필요할 때만 재산출하고 원장에 영속한다(라이브 스캔 조립이 호출).
+
+    캐시 부재·판독 실패는 예외로 스캔을 멈추지 않고 고정 폴백을 **사유와 함께** 원장에 적는다
+    (빈 파일·조용한 완화 금지). 재산출 조건은 :func:`liquidity_floor_needs_refresh`.
+    """
+    from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
+    from trade.shared.paths import (
+        kr_liquidity_floor_path,
+        market_ohlcv_cache_dir,
+        resolve_state_dir,
+    )
+    from trade.shared.utils.atomic_json import write_json
+    from trade.shared.utils.time_utils import utc_now_iso
+
+    stamp = now_iso or utc_now_iso()
+    cfg = load_liquidity_floor_config(settings)
+    state_dir = resolve_state_dir(settings)
+    if cfg.mode == KR_LIQUIDITY_FLOOR_MODE_FIXED:
+        floor = fixed_liquidity_floor(
+            now_iso=stamp, quantile=cfg.quantile, lookback_days=cfg.lookback_days
+        )
+        write_json(kr_liquidity_floor_path(state_dir), floor.to_dict())
+        return floor
+
+    handle = (
+        cache
+        if cache is not None
+        else MarketOhlcvCache(market_ohlcv_cache_dir(state_dir), ("KR",), prefix="KR")
+    )
+    existing = read_liquidity_floor_ledger(state_dir)
+    try:
+        latest = handle.load_cached_trading_days(limit=1)
+    except OSError as exc:
+        log.warning("liquidity_floor_cache_unreadable", extra={"error": str(exc)})
+        latest = []
+    if existing is not None and not liquidity_floor_needs_refresh(
+        existing, cfg, latest[-1] if latest else None
+    ):
+        return existing
+
+    samples, skipped = collect_liquidity_samples(
+        handle, lookback_days=cfg.lookback_days, min_market_cap=KR_MIN_MARKET_CAP_KRW
+    )
+    floor = compute_liquidity_floor(
+        samples,
+        now_iso=stamp,
+        quantile=cfg.quantile,
+        lookback_days=cfg.lookback_days,
+        skipped_days=skipped,
+    )
+    write_json(kr_liquidity_floor_path(state_dir), floor.to_dict())
+    log.info(
+        "liquidity_floor_recalibrated",
+        extra={
+            "value_krw": floor.value_krw,
+            "basis": floor.basis,
+            "raw_quantile_krw": floor.raw_quantile_krw,
+            "sample_days": floor.sample_days,
+            "sample_last": floor.sample_last,
+            "skipped_days": floor.skipped_days,
+        },
+    )
+    return floor
+
+
 __all__ = [
+    "FLOOR_BASIS_CLAMPED_HIGH",
+    "FLOOR_BASIS_CLAMPED_LOW",
+    "FLOOR_BASIS_FIXED_FALLBACK",
+    "FLOOR_BASIS_FIXED_MODE",
+    "FLOOR_BASIS_LEDGER_ABSENT",
+    "FLOOR_BASIS_QUANTILE",
+    "KR_LIQUIDITY_FLOOR_MODE_FIXED",
+    "KR_LIQUIDITY_FLOOR_MODE_QUANTILE",
+    "KR_LIQUIDITY_FLOOR_QUANTILE",
+    "KR_LIQUIDITY_LOOKBACK_DAYS",
+    "KR_LIQUIDITY_MIN_CROSS_SECTION",
+    "KR_LIQUIDITY_MIN_SAMPLE_DAYS",
     "KR_MIN_MARKET_CAP_KRW",
     "KR_MIN_TURNOVER_KRW",
+    "LIQUIDITY_FLOOR_SCHEMA",
     "TURNOVER_SOURCE_ABSENT",
     "TURNOVER_SOURCE_BAR",
     "TURNOVER_SOURCE_OFFICIAL",
+    "LiquidityFloor",
+    "LiquidityFloorConfig",
     "UniverseParams",
     "UniverseRow",
     "build_universe_fetch",
+    "collect_liquidity_samples",
+    "compute_liquidity_floor",
+    "eligible_turnovers",
     "fetch_kis_universe_rows",
     "fetch_universe",
     "filter_universe_rows",
+    "fixed_liquidity_floor",
+    "liquidity_floor_needs_refresh",
+    "load_kr_liquidity_floor",
+    "load_liquidity_floor_config",
     "passes_kr_universe",
+    "quantile_of_sorted",
+    "read_liquidity_floor_ledger",
+    "refresh_kr_liquidity_floor",
 ]

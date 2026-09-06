@@ -31,6 +31,7 @@ import math
 from dataclasses import dataclass, field
 
 from trade.shared.quant.setup_geometry import apply_stop_atr_floor
+from trade.shared.quant.slippage import DEFAULT_MAX_PARTICIPATION_PCT, compute_liquidity_cap
 from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -146,6 +147,13 @@ class SizingParams:
     # 대신 이 값을 쓴다(SWING 1.0 불변·타이트 구조 단타는 0.5ATR 하한). env STOP_MIN_ATR_DAY·기본=
     # DEFAULT_STOP_MIN_ATR_DAY. shadow forward 로 보정(원칙 G).
     stop_min_atr_day: float = DEFAULT_STOP_MIN_ATR_DAY
+    # 2026-09-06 유동성 참여율 상한(%): 주문 notional 이 그 종목 20일 평균 거래대금(ADV)의 이 비율을
+    # 넘으면 **수량을 줄인다**(차단 아님 — 기회는 살리고 체결 충격만 깎는다). 수식·기본값 SSOT =
+    # trade.shared.quant.slippage.compute_liquidity_cap (Bouchaud √(Q/ADV) 임팩트와 같은 축 · 구
+    # portfolio_allocator liquidity cap 과 한 구현). 유니버스 유동성 하한이 시장 축소에 맞춰
+    # 낮아지면 저유동 종목이 후보에 늘어나는데, 그 종목에 같은 금액을 넣으면 참여율이 올라간다 —
+    # 하한 완화의 짝이 되는 안전장치다. env KR_MAX_PARTICIPATION_PCT.
+    max_participation_pct: float = DEFAULT_MAX_PARTICIPATION_PCT
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이므로 risk%/notional%는 boot에서 범위검증(<=0이면 무포지션/음수 사이징,
@@ -153,6 +161,9 @@ class SizingParams:
         for _name, _val in (
             ("risk_per_trade_pct", self.risk_per_trade_pct),
             ("max_position_pct", self.max_position_pct),
+            # 0/음수/비유한 참여율 = 전 진입 봉쇄이거나 침묵 무력화(NaN 비교는 항상 False) →
+            # boot fail-loud(gross cap 교훈 동형).
+            ("max_participation_pct", self.max_participation_pct),
         ):
             if not (math.isfinite(_val) and _val > 0):
                 raise ValueError(f"SizingParams.{_name} must be a finite number > 0, got {_val!r}")
@@ -201,13 +212,17 @@ class SizingResult:
     per_share_risk: float
     risk_amount_krw: float
     notional_krw: float
-    capped_by: str | None  # "max_position" when notional cap shrank qty, else None
+    capped_by: str | None  # "max_position"/"participation" when a cap shrank qty, else None
     reason: str | None     # set when qty==0 (why no position), else None
     # S0D-D0(flow/13, 2026-07-03): 실제로 어느 기준으로 stop이 배치됐나 — cohort 측정축.
     # "atr_tier"(순수 tier ATR) / "atr_tier+floor"(support_floor lowering 발동) /
     # "structure"(구조 하단-버퍼 기반) / "scenario_stop"(shadow legacy 경로). additive·default
     # "atr_tier"(기존 생성자 무변경).
     stop_basis: str = "atr_tier"
+    # 2026-09-06: 이 주문이 그 종목 ADV 에서 차지하는 비율(%) — clip **적용 후** 값. NaN = ADV 미가용
+    # (생산자 부재·바 부족)이라 참여율 상한을 적용하지 못했다는 정직한 표시이며, 그때 수량은 구
+    # 동작 그대로다(조용한 강등 금지). additive-default 라 기존 생성자는 무변경.
+    participation_pct: float = math.nan
 
     @property
     def sizable(self) -> bool:
@@ -246,6 +261,7 @@ class RiskSizer:
         risk_multiplier: float = 1.0,
         structure_stop: float | None = None,
         eod_flatten: bool = False,
+        avg_daily_turnover_krw: float | None = None,
     ) -> SizingResult:
         """Compute (stop_loss, qty) for a long entry under a fixed krw risk budget.
 
@@ -262,7 +278,12 @@ class RiskSizer:
         ``eod_flatten`` (W2-S5·min-floor style split): 단타(EOD 청산 전략·``StrategySpec.eod_flatten``)이면
         구조 경로 min-floor 하한을 ``stop_min_atr_day``(0.5ATR)로, 아니면 ``stop_min_atr``(SWING 1.0ATR)로
         적용한다. structure 경로에만 영향(support_floor·tier-ATR 경로 무영향). 기본 False(=SWING 하한)이라
-        미지정 호출부는 byte-identical. trade_plan._finish_plan(스캐너 표시) 미러 — 드리프트 가드 강제."""
+        미지정 호출부는 byte-identical. trade_plan._finish_plan(스캐너 표시) 미러 — 드리프트 가드 강제.
+
+        ``avg_daily_turnover_krw`` (2026-09-06 유동성 참여율 상한): 그 종목의 N일 평균 거래대금.
+        주어지면 최종 수량을 ``max_participation_pct``% x ADV 로 **줄인다**(차단이 아니라 clip —
+        기회는 살리고 체결 충격만 깎는다). None/비유한/<=0 = ADV 생산자 부재 → **기존 동작 그대로**
+        이고 ``participation_pct`` 가 NaN 으로 남아 "적용 못 했다"가 결과에 보인다(조용한 강등 금지)."""
         if structure_stop is not None and support_floor is not None:
             raise ValueError(
                 "size_long: structure_stop and support_floor are mutually exclusive "
@@ -360,6 +381,30 @@ class RiskSizer:
                     per_share_risk=per_share_risk, risk_amount=risk_amount,
                 )
 
+        # --- participation cap: 주문이 그 종목 하루 거래대금을 과점하지 않게 수량을 줄인다 ---
+        # 순서가 중요하다: notional cap 뒤에 둔다(둘 다 축소만 하므로 결과는 min() 이고, 이 순서면
+        # 참여율 스탬프가 **최종 수량 기준**이 된다). ADV 부재는 clip 미적용 + NaN 스탬프.
+        participation_pct = math.nan
+        if avg_daily_turnover_krw is not None and (
+            math.isfinite(avg_daily_turnover_krw) and avg_daily_turnover_krw > 0.0
+        ):
+            liq = compute_liquidity_cap(
+                qty * entry_price,
+                avg_daily_turnover_krw,
+                max_participation_pct=self._p.max_participation_pct,
+            )
+            if liq.capped_notional_krw < qty * entry_price:
+                qty = math.floor(liq.capped_notional_krw / entry_price)
+                capped_by = "participation"
+                if qty < 1:
+                    # 1주조차 참여율 상한을 넘는다 = 우리 최소 단위가 그 종목 유동성을 과점한다.
+                    # 무진입(기존 notional cap 규약 동형) — 상한을 몰래 넘기지 않는다.
+                    return self._no_entry(
+                        atr_mult, "participation_cap_below_one_share", stop_loss=stop_loss,
+                        per_share_risk=per_share_risk, risk_amount=risk_amount,
+                    )
+            participation_pct = qty * entry_price / avg_daily_turnover_krw * 100.0
+
         notional = qty * entry_price
         log.info(
             "risk_sizer_sized",
@@ -374,6 +419,8 @@ class RiskSizer:
                 "notional_krw": notional,
                 "capped_by": capped_by,
                 "stop_basis": stop_basis,
+                "adv_krw": avg_daily_turnover_krw,
+                "participation_pct": participation_pct,
             },
         )
         return SizingResult(
@@ -386,6 +433,7 @@ class RiskSizer:
             capped_by=capped_by,
             reason=None,
             stop_basis=stop_basis,
+            participation_pct=participation_pct,
         )
 
     def _no_entry(
@@ -410,6 +458,36 @@ class RiskSizer:
         )
 
 
+def average_daily_turnover_krw(bars, window: int = 20) -> float:
+    """완료 일봉 → **N일 평균 거래대금(KRW)**. 표본 부족·비유한이면 NaN(0 으로 강등 금지).
+
+    ``bars`` = ``.close``/``.volume`` 을 가진 완료 일봉 시퀀스(오름차순 · 예:
+    ``IndicatorFeed.get_completed_bars`` — ATR 과 **같은 캐시 baseline** 이라 추가 조회 0).
+    값은 종가x거래량 근사다: 공식 체결대금(Σ 체결가x수량)보다 중앙 +0.29% 높게 나온다(2026-09-03
+    실측 · krx_ohlcv_cache 모듈 docstring). 참여율 상한의 **분모**라 과대평가는 덜 보수적인
+    방향이지만 그 편향은 상한 1% 대비 무시 가능하고, 대안(공식 원장 판독)은 주문 틱에 파일 IO 를
+    들인다 — 근사를 쓰되 그 사실을 여기 적어 둔다(계보 은폐 금지).
+
+    창(window)보다 봉이 적으면 있는 만큼 쓰지 않고 **NaN** 이다 — 표본이 3일뿐인 신규 상장의
+    '평균'은 평균이 아니고, 그 값으로 참여율을 계산하면 상한이 근거 없는 숫자가 된다.
+    """
+    if window < 1:
+        return math.nan
+    recent = list(bars)[-window:]
+    if len(recent) < window:
+        return math.nan
+    total = 0.0
+    for bar in recent:
+        close, volume = getattr(bar, "close", math.nan), getattr(bar, "volume", math.nan)
+        if not (isinstance(close, (int, float)) and math.isfinite(close) and close > 0):
+            return math.nan
+        if not (isinstance(volume, (int, float)) and math.isfinite(volume) and volume >= 0):
+            return math.nan
+        total += float(close) * float(volume)
+    avg = total / len(recent)
+    return avg if math.isfinite(avg) and avg > 0.0 else math.nan
+
+
 def load_sizing_params(settings) -> SizingParams:
     """SIZING_*·STOP_BUFFER_ATR·STOP_MIN_ATR* env → SizingParams.
 
@@ -426,4 +504,8 @@ def load_sizing_params(settings) -> SizingParams:
         structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", d.structure_buffer_atr),
         stop_min_atr=settings.get_float("STOP_MIN_ATR", d.stop_min_atr),
         stop_min_atr_day=settings.get_float("STOP_MIN_ATR_DAY", d.stop_min_atr_day),
+        # 유동성 참여율 상한(%) — 유니버스 하한 재교정(KR_LIQUIDITY_*)의 짝. 같은 KR_ 네임스페이스.
+        max_participation_pct=settings.get_float(
+            "KR_MAX_PARTICIPATION_PCT", d.max_participation_pct
+        ),
     )

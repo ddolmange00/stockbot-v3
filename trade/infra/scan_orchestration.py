@@ -75,6 +75,8 @@ from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     UniverseParams,
     build_universe_fetch,
+    load_kr_liquidity_floor,
+    refresh_kr_liquidity_floor,
 )
 from trade.observe.scan_profile import (
     CAP_MINUTE_BARS,
@@ -783,12 +785,18 @@ def execute_measurement_scan(
 
 
 def _load_universe_params(settings: Settings) -> UniverseParams:
-    """P3-4: 거래 universe 하한(시총·거래대금)을 env 로드(기본=krx_universe 상수 → 동작 불변).
-    가격필터는 폐지(owner 2026-07-14) → 시총/거래대금만."""
+    """P3-4: 거래 universe 하한(시총·거래대금)을 env 로드. 가격필터는 폐지(owner 2026-07-14).
+
+    거래대금 하한의 **기본값**은 이제 고정 50억이 아니라 재교정 원장의 적용값이다
+    (:func:`~trade.observe.providers.krx_universe.load_kr_liquidity_floor` — 판독 전용). env
+    ``KR_MIN_TURNOVER_KRW`` 를 명시하면 그 값이 이긴다(운영자 오버라이드 보존). 원장이 없거나
+    ``KR_LIQUIDITY_FLOOR_MODE=fixed`` 면 고정 50억이므로 구 동작과 같다.
+    """
     d = UniverseParams()
+    floor = load_kr_liquidity_floor(settings)
     return UniverseParams(
         min_market_cap=settings.get_float("KR_MIN_MARKET_CAP_KRW", d.min_market_cap),
-        min_turnover=settings.get_float("KR_MIN_TURNOVER_KRW", d.min_turnover),
+        min_turnover=settings.get_float("KR_MIN_TURNOVER_KRW", floor.value_krw),
     )
 
 
@@ -1229,10 +1237,29 @@ def execute_live_scan(
     # status 1콜. 키 부재→None→필터 omit(레거시 동작, 빈 스캔 안 만듦, 원칙 D dangling 회피).
     status_provider = build_status_provider(settings, client=shared_quote)
 
-    # P3-3/P3-4: scout 게이트·universe 하한을 env에서 로드(기본=DEFAULT_SCOUT_*/krx_universe 상수 →
-    # 동작 불변, 원칙 G). production capture·on-demand 두 경로가 같은 값을 공유.
+    # P3-3/P3-4: scout 게이트·universe 하한을 env에서 로드(scout 기본=DEFAULT_SCOUT_* 상수, 거래대금
+    # 하한 기본=재교정 원장 적용값·미산출 시 고정 50억). production capture·on-demand 두 경로 공유.
     scout_rvol_min = settings.get_float("SCOUT_RVOL_MIN", DEFAULT_SCOUT_RVOL_MIN)
     scout_score_min = settings.get_float("SCOUT_SCORE_MIN", DEFAULT_SCOUT_SCORE_MIN)
+    # 유동성 하한 재교정(월별): 원장이 없거나 새 달의 세션이 생겼을 때만 per-date OHLCV 원장의
+    # 거래대금 분포에서 다시 산출해 영속한다(네트워크 0 · 실패는 고정 폴백을 사유와 함께 각인).
+    # **쓰기는 이 한 지점뿐**이고 아래 _load_universe_params 를 포함한 소비자들은 판독만 한다.
+    try:
+        _liquidity_floor = refresh_kr_liquidity_floor(settings, now_iso=now_iso)
+    except OSError as _floor_exc:
+        # 원장 쓰기 실패(디스크·권한)는 스캔을 죽일 이유가 아니다 — **직전 원장을 그대로 쓰고**
+        # 실패 사실을 남긴다. env 오타(ValueError)는 잡지 않는다: 잘못된 분위로 도는 것보다
+        # boot 에서 시끄럽게 멈추는 편이 안전하다(gross cap fail-closed 규약 동형).
+        log.warning("liquidity_floor_refresh_failed", extra={"error": str(_floor_exc)})
+        _liquidity_floor = load_kr_liquidity_floor(settings, now_iso=now_iso)
+    log.info(
+        "liquidity_floor_applied",
+        extra={
+            "value_krw": _liquidity_floor.value_krw,
+            "basis": _liquidity_floor.basis,
+            "sample_days": _liquidity_floor.sample_days,
+        },
+    )
     universe_params = _load_universe_params(settings)
     # A1~A3: 숫자 게이트 검색식(SCREENER_THEME_LEADER/DAY_SCALP/LIMIT_UP_IMMINENT) floor env 로드
     # (기본=prior → 동작 불변, trade-inert 측정축). capture·on-demand 두 경로가 같은 값을 공유.
