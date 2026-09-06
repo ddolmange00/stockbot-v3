@@ -30,6 +30,7 @@ from trade.entry.watch.invalidation import (
     evaluate_invalidation,
     evaluate_scenario_invalidation,
     setup_entry_anchor,
+    setup_invalidation_tokens,
     setup_structure_ref,
 )
 from trade.entry.watch.models import Archetype
@@ -673,3 +674,116 @@ class TestW28InvalidationBaselineHasOneOwner:
             assert needle in src, f"{fn.__qualname__} must pass {needle}"
             # 재유도 폴백이 호출부로 되돌아오는 것도 차단(무효화 입력 한정).
             assert "setup_playbook=select_primary_playbook" not in src, fn.__qualname__
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# W2-8 잔여 — 무효화 **어휘(토큰)** 축도 1축
+# ─────────────────────────────────────────────────────────────────────────────
+class TestW28ResidualTokenAxisHasOneOwner:
+    """W2-8 잔여: ``invalidation`` **어휘**의 주인도 셋업 하나다.
+
+    W2-8 본체는 기준선(구조 레벨)만 셋업 축으로 옮겼고 "무엇을 평가하나"(토큰)는 후보 스칼라
+    ``candidate.invalidation`` 에 남았다 — 그 스칼라는 per-symbol 런타임 투영
+    (``project_candidate_from_scenario_records``)이 심은 **primary 레코드**의 어휘다. 사다리/plan
+    경로는 후보를 좁히지 않고 (symbol, strategy_id) 복합키로 집어오므로 형제 셋업이 남의 어휘로
+    판정됐다 — 9/4 후보 파일 런타임 재현 **427쌍 중 83쌍(19.4%)**(067290 SWING_TREND_FOLLOW 레코드가
+    ``trigger_level_break_intraday``[돌파 어휘]로 판정되고 자기 ``vwap_loss_intraday`` 는 미평가).
+    아래가 그 축을 잠근다.
+    """
+
+    _MAKER = TestW28InvalidationBaselineHasOneOwner
+
+    def _coexisting(self):
+        return self._MAKER()._coexisting()
+
+    def test_tokens_come_from_the_setups_own_hypothesis_for_every_coexisting_setup(self) -> None:
+        """사다리/plan 경로(미투영 후보 뷰)에서도 어휘 == 그 셋업 레코드의 어휘."""
+        from trade.infra.runtime.shadow_lifecycle import setup_candidate_map
+        from trade.manage.keys import make_position_key
+
+        records, runtime = self._coexisting()
+        assert len({r.invalidation for r in records}) == 2, "형제 셋업 어휘가 달라야 의미 있는 락"
+        cmap = setup_candidate_map([runtime])
+        for rec in records:
+            spec = resolve_strategy(rec.playbook)
+            assert spec is not None
+            cand = cmap[make_position_key(rec.symbol, spec.strategy_id)]
+            setup_pb = setup_playbook_for_strategy(cand, spec.strategy_id)
+            assert setup_invalidation_tokens(cand, setup_pb) == tuple(rec.invalidation)
+
+    def test_restoring_the_scalar_copy_reintroduces_the_split(self) -> None:
+        """뮤테이션 참조: 구 사본(후보 스칼라)을 되살리면 형제 셋업에서 어휘가 갈린다."""
+        records, runtime = self._coexisting()
+        scalar_copy = tuple(runtime.invalidation)  # = primary 레코드 어휘
+        split = [r for r in records if tuple(r.invalidation) != scalar_copy]
+        assert split, "스칼라 사본은 형제 셋업의 어휘와 달라야 한다(사본 재도입 = red)"
+
+    def test_candidate_and_scenario_paths_evaluate_the_same_tokens(self) -> None:
+        """두 공개 진입점이 같은 셋업·같은 가격에서 **verdict 전체**가 동일(토큰 목록까지)."""
+        import types
+
+        records, runtime = self._coexisting()
+
+        def key(report):
+            return tuple(
+                (v.condition, v.status.value, v.reason, v.semantics) for v in report.verdicts
+            )
+
+        for rec in records:
+            for price in (rec.entry1 * 0.5, rec.stop * 0.99, rec.entry1, rec.entry1 * 1.2):
+                from_candidate = evaluate_candidate_invalidation(
+                    runtime, types.SimpleNamespace(price=price, vwap=None),
+                    raw_rvol=None, setup_playbook=rec.playbook, trigger_ref=rec.entry1,
+                )
+                from_record = evaluate_scenario_invalidation(
+                    rec, price=price, trigger_ref=rec.entry1,
+                )
+                assert key(from_candidate) == key(from_record), (rec.playbook, price)
+
+    def test_entry_veto_path_is_byte_identical(self) -> None:
+        """진입 veto 경로는 이미 좁혀진 뷰라 어휘 축 변화 0 — 좁힌 뷰의 스칼라 == 셋업 소유 어휘."""
+        from trade.strategy.scenario_matcher import project_candidate_for_playbook
+
+        records, runtime = self._coexisting()
+        for rec in records:
+            narrowed = project_candidate_for_playbook(runtime, rec.playbook)
+            assert narrowed is not None
+            assert tuple(narrowed.invalidation) == tuple(rec.invalidation)
+            assert setup_invalidation_tokens(narrowed, rec.playbook) == tuple(
+                narrowed.invalidation
+            )
+
+    def test_unsupported_setup_yields_no_tokens_not_the_primary_vocabulary(self) -> None:
+        """match-set 이 있는데 그 셋업이 SUPPORTED 아님 = 빈 어휘(조용한 primary 폴백 금지)."""
+        records, runtime = self._coexisting()
+        assert runtime.scenario_match_set is not None
+        assert setup_invalidation_tokens(runtime, "WYCKOFF_SPRING") == ()
+        assert setup_invalidation_tokens(runtime, "NOT_A_PLAYBOOK") == ()
+        # 그 결과 어떤 토큰도 발동하지 않는다(fail-open·honest).
+        import types
+
+        report = evaluate_candidate_invalidation(
+            runtime, types.SimpleNamespace(price=0.01, vwap=None),
+            raw_rvol=None, setup_playbook="NOT_A_PLAYBOOK",
+        )
+        assert report.verdicts == () and report.invalidated is False
+        assert records  # 형제 레코드는 그대로 살아 있다(이 판정은 그 셋업 한정)
+
+    def test_legacy_views_keep_their_declared_vocabulary(self) -> None:
+        """match-set 부재(구 후보)·셋업 미지정 = 후보 선언 어휘가 유일 출처(honest·기존 거동)."""
+        _records, runtime = self._coexisting()
+        legacy = replace(runtime, scenario_match_set=None)
+        assert setup_invalidation_tokens(legacy, "SWING_BREAKOUT") == tuple(legacy.invalidation)
+        assert setup_invalidation_tokens(runtime, None) == tuple(runtime.invalidation)
+        assert setup_invalidation_tokens(runtime, "") == tuple(runtime.invalidation)
+
+    def test_evaluator_reads_the_owner_not_the_candidate_scalar(self) -> None:
+        """계약 락: 평가기가 후보 스칼라를 다시 읽으면 red(사본 재도입 차단)."""
+        import inspect
+
+        from trade.entry.watch import invalidation as inval_mod
+
+        src = inspect.getsource(inval_mod.evaluate_candidate_invalidation)
+        body = src.split('"""')[2]
+        assert "setup_invalidation_tokens(candidate, setup_playbook)" in body
+        assert "candidate.invalidation" not in body

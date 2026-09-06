@@ -253,13 +253,22 @@ def evaluate_candidate_invalidation(
     이므로 호출부가 그 셋업을 명시하고 여기서는 재유도하지 않는다. None(해소 불가) =
     ``structure_break_intraday`` 만 honest-skip(``no_structure_ref``) — 조용한 primary 폴백 금지.
 
+    이 셋업이 소유하는 축은 **셋(어휘·앵커·구조 레벨)** 이다(W2-8 잔여, 2026-09-07):
+    ``setup_invalidation_tokens``(무엇을 평가하나) · ``setup_entry_anchor``(어느 앵커로) ·
+    ``setup_structure_ref``(어느 구조 레벨을). 셋 다 같은 ``setup_playbook`` 에서 나오므로 한 축만
+    셋업이고 다른 축은 primary 인 어긋난 조합이 구조적으로 만들어지지 않는다.
+
     ⚠️ raw_rvol = ``get_rvol``의 RAW Optional(생산자 없으면 None). order_loop의
     ``_finite_or_zero(...)``로 0.0 변환된 값을 넘기지 말 것(footgun). observe는 라이브 rvol
     생산자가 없으므로 None을 넘긴다(rvol_collapse honest-skip).
     """
     try:
         return evaluate_invalidation(
-            tuple(candidate.invalidation),
+            # W2-8 잔여: **어휘도 셋업 축**이다. 후보 스칼라 ``invalidation`` 은 per-symbol 투영이
+            # 심은 *primary 레코드*의 어휘라, 형제 셋업의 사다리/plan 판정이 그것을 쓰면 남의
+            # 어휘로 자기 thesis 를 판정한다(9/4 실측 83/427). 소유자는 하나 —
+            # :func:`setup_invalidation_tokens`.
+            setup_invalidation_tokens(candidate, setup_playbook),
             price=snapshot.price,
             key_levels=candidate.key_levels,
             vwap=snapshot.vwap,
@@ -284,6 +293,43 @@ def evaluate_candidate_invalidation(
             exc_info=True,
         )
         return InvalidationReport(verdicts=())
+
+
+def setup_invalidation_tokens(candidate: object, playbook: str | None) -> tuple[str, ...]:
+    """이 셋업이 **선언한** 무효화 어휘(W2-8 잔여) — 시나리오 경로 ``rec.invalidation`` 과 같은 축.
+
+    match-set 후보는 셋업마다 자기 어휘를 갖는다(``ScenarioHypothesis.invalidation`` →
+    ``ScenarioRecord.invalidation``, 계획 지문 ``plan_coordinate_fingerprint`` 에도 순서 그대로
+    각인). 반면 스칼라 ``candidate.invalidation`` 은 per-symbol 런타임 투영
+    (:func:`~trade.entry.scenario_queue.project_candidate_from_scenario_records`)이 심은 **primary
+    레코드**의 어휘다 — 사다리/plan 경로는 후보를 좁히지 않고 (symbol, strategy_id) 복합키로
+    집어오므로, 그 스칼라를 쓰면 형제 셋업의 어휘로 자기 thesis 를 판정한다. 9/4 실 원장 재현에서
+    427쌍 중 **83쌍(19.4%)** 이 그 조합이었다(예: 067290 SWING_TREND_FOLLOW 레코드를
+    ``trigger_level_break_intraday``[SWING_BREAKOUT 어휘]로 판정 — 정작 자기 어휘
+    ``vwap_loss_intraday`` 는 평가조차 안 됨). 앵커(:func:`setup_entry_anchor`)·구조 레벨
+    (:func:`setup_structure_ref`)과 **같은 소유자**로 묶어 축이 갈릴 자리를 없앤다.
+
+    해소 규칙(폴백 아님·honest):
+
+    - 셋업 미지정(``playbook`` falsy) = 소유자 미해소 → 후보 선언 어휘 그대로. 셋업 축 토큰
+      (``structure_break_intraday``)은 ``structure_ref`` 미해소로 어차피 honest-skip 된다.
+    - match-set 부재(구 후보·테스트 fake) = 셋업별 어휘가 애초 존재하지 않음 → 후보 선언이 유일 출처.
+    - match-set 있고 그 셋업이 SUPPORTED = **그 셋업의 어휘**(유일 정답).
+    - match-set 있는데 그 셋업이 SUPPORTED 아님 = 이 후보에서 살아있는 thesis 가 아님 → 빈 tuple
+      (조용히 primary 어휘로 되돌리지 않는다 — 그것이 이 함수가 고친 병이다).
+
+    후보 선언을 읽는 두 갈래는 ``tuple(candidate.invalidation)`` **그대로**다 — 손상/부재 필드를
+    ``or ()`` 로 조용히 빈 값 강등하지 않는다(원칙 D). 예외는 래퍼의 fail-soft 가 로그와 함께 받는다.
+    """
+    if not playbook:
+        return tuple(candidate.invalidation)  # type: ignore[attr-defined]
+    match_set = getattr(candidate, "scenario_match_set", None)
+    if match_set is None:
+        return tuple(candidate.invalidation)  # type: ignore[attr-defined]
+    for outcome in getattr(match_set, "outcomes", ()) or ():
+        if outcome.playbook == playbook and outcome.status.value == "SUPPORTED":
+            return tuple(ref.predicate_id for ref in outcome.invalidation)
+    return ()
 
 
 def setup_entry_anchor(candidate: object, playbook: str | None) -> float | None:

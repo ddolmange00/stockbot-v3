@@ -310,6 +310,13 @@ def _convert(
             # 이렇게 두는 이유는 ①두 경로가 미래에 갈라질 수 없게 하고 ②구 어휘가 박힌 **어제 파일**을
             # 오늘 적재해도 그 셋업의 현재 조건으로 재키잉되기 때문이다(stale 토큰이 flat support 를
             # 다시 보게 되는 회귀 차단).
+            # ⚠️ 범위 정정(2026-09-07 실측): 이 재키잉은 **이 비-match-set 경로 한정**이다.
+            # match-set 경로(:func:`_record_from_hypothesis`)는 파일에 얼어 있는
+            # ``hypothesis.invalidation`` 을 그대로 승계한다 — 그래야 그 hypothesis 로 계산된 계획
+            # 지문(``plan_coordinate_fingerprint``)이 재적재에도 불변이다(W2-6 계약). 대가로 구
+            # 어휘가 박힌 파일을 재적재하면 그 어휘가 유지된다(9/4 파일 실측: 427 레코드 전량이
+            # match-set 경로 · 그중 417건이 현행 레지스트리와 다른 pre-W2-4 어휘). 어느 쪽을
+            # 택할지는 지문 안정성 vs 어휘 신선도 트레이드오프라 별도 슬라이스+safety 소관.
             invalidation=SETUP_INVALIDATION.get(primary, ()),
             # W2-6(2026-09-06) 좌표 지문 각인 — 이 좌표 1벌의 동일성 해시. 같은 후보·같은 완료봉이면
             # 재스캔·재기동·재키잉 후에도 같은 값이다(회귀 락 = tests/unit/test_w2_plan_stability.py).
