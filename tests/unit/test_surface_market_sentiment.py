@@ -165,8 +165,10 @@ def test_only_put_call_present_is_degraded_with_an_aaii_reason(tmp_path: Path) -
     assert section["status"] == "DEGRADED"
     assert section["put_call"]["status"] == "LIVE"
     assert section["aaii"]["status"] == "MISSING"
-    assert "_run_aaii_sentiment_once" in section["aaii"]["blank_reason"]
-    assert "AAII_SENTIMENT_ENABLED" in section["aaii"]["blank_reason"]
+    reason = section["aaii"]["blank_reason"]
+    assert "분석 워커" in reason and "요청사항" in reason      # 누가 만들고 무엇이 막는지
+    # 사용자 화면 문장 규약: 운영 식별자(함수명·env 플래그·경로) 0.
+    assert "_run_" not in reason and "_ENABLED" not in reason and "/" not in reason
 
 
 # ── 3. 둘 다 없음 = MISSING(형상은 유지된다) ──────────────────────────────────────

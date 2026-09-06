@@ -3429,9 +3429,9 @@ _PUT_CALL_SESSION_LOOKBACK_DAYS = 30
 _PUT_CALL_SCHEMA = "alpha_vantage_put_call_ratio.v1"
 
 _AAII_MISSING_REASON = (
-    "AAII 관측 파일 없음 — 분석 워커의 주간 슬롯(_run_aaii_sentiment_once · KST 목~토 1회)이 "
-    "만든다. 수집은 발행처 약관 미확인이면 기본 OFF(AAII_SENTIMENT_ENABLED)이고 약관 확인은 "
-    "owner 요청사항이다."
+    # 사용자 화면에 그대로 실리는 문장 — 함수명·env 플래그 같은 운영 식별자는 넣지 않는다(§4 규약).
+    "AAII 관측 파일 없음 — 분석 워커가 주 1회(KST 목~토) 만든다. 발행처 약관을 확인하기 전에는 "
+    "수집이 꺼져 있고, 약관 확인은 시스템 화면의 요청사항에 올라간다."
 )
 _PUT_CALL_MISSING_REASON = (
     "SPY put/call 관측 파일 없음 — 분석 워커의 일간 슬롯(_run_alpha_vantage_daily_once)이 만든다. "

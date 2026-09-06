@@ -4499,7 +4499,8 @@ function briefSentimentCard(){
   return cardT('', title, esc(String(d.as_of||'').slice(0,16)),
     '<div class="sec-h tight">개인투자자 심리(주간 설문)</div>'+briefAaiiBlock(d.aaii)+
     '<div class="sec-h">지수 옵션 풋/콜</div>'+briefPutCallBlock(d.put_call)+
-    (d.blank_reason?'<p class="note" style="color:var(--warn)">'+esc(d.blank_reason)+'</p>':''));
+    // 섹션 사유는 하위 블록 사유의 결합이라 두 블록이 각자 사유를 말했으면 같은 문장을 되풀이하지 않는다.
+    (d.blank_reason&&!((d.aaii||{}).blank_reason||(d.put_call||{}).blank_reason)?'<p class="note" style="color:var(--warn)">'+esc(d.blank_reason)+'</p>':''));
 }
 function atlasPane(html){ return '<div class="atlas-pane">'+html+'</div>'; }
 function drawBriefRace(){
