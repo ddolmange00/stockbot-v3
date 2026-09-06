@@ -2,7 +2,8 @@
 
 Activation: RiskEngine triggers when daily loss limit is reached, or manually.
 Deactivation: manual only — intentionally cumbersome to prevent accidental re-enabling.
-State survives restarts via a JSON state file (shared/state/kill_switch.json).
+State survives restarts via a JSON state file under the shared state root (path SSOT =
+trade/shared/paths.py — the old repo-root ``shared/`` directory no longer exists).
 
 Fail-safe: if the state file is unreadable, unparseable, or malformed (incl. a non-bool
 "active" value), the switch is treated as ACTIVE — a damaged switch freezes new entries
