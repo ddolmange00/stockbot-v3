@@ -43,7 +43,7 @@ import time as _time
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, fields
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -133,6 +133,7 @@ from trade.infra.surface_command_receipts import (
 from trade.learn.exit_attribution import build_closed_trades, read_trade_events_span
 from trade.manage.models import Position, PositionState
 from trade.manage.position_store import RuntimeStateStore, StateStoreError
+from trade.observe.providers.aaii_sentiment import AAII_SENTIMENT_SCHEMA, FACTS_STALE_AFTER_DAYS
 from trade.observe.providers.macro_interpretation import interpret_macro_release
 from trade.observe.providers.public_figure_feed import interpret_public_figure_post
 from trade.observe.providers.stock_ownership_radar import build_stock_ownership_radar
@@ -168,6 +169,8 @@ from trade.shared.market_session import (
 )
 from trade.shared.paths import (
     DATA_LEDGER_DIR,
+    aaii_sentiment_path,
+    alpha_vantage_state_path,
     candidates_dir,
     chart_series_revision_path,
     desk_surface_snapshot_path,
@@ -268,6 +271,7 @@ _SURFACE_SECTION_KEYS = (
     "benchmark_race", "macro_kr", "customs_trade",
     "kr_earnings",
     "kr_macro_calendar",
+    "market_sentiment",
     "interpretation",
 )
 
@@ -288,7 +292,10 @@ def _section_health(section: dict[str, Any]) -> tuple[str, str | None]:
     if status in {"BROKEN", "ERROR", "FAILED", "PERMISSION_DENIED"}:
         code = "PERMISSION_DENIED" if status == "PERMISSION_DENIED" else "SECTION_ERROR"
         return "BROKEN", code
-    if status == "PARTIAL":
+    if status in {"PARTIAL", "DEGRADED"}:
+        # DEGRADED = 축 일부만 관측된 상태(market_sentiment: 두 소스 중 하나 부재). 데이터가
+        # 반쪽이라는 사실이므로 PARTIAL 계열이며, 여기 없으면 LIVE 로 떨어져 화면이 "정상 관측
+        # 중"이라 거짓말한다.
         return "PARTIAL", None
     # SOURCE_DATE_MISMATCH = 가격일 ≠ 수급일이라 producer 가 결합을 거부한 상태
     # (market_flow_analysis).  데이터는 있는데 같은 세션으로 읽으면 안 되는 것이므로 PARTIAL 계열이며,
@@ -297,6 +304,10 @@ def _section_health(section: dict[str, Any]) -> tuple[str, str | None]:
         return "PARTIAL", "SECTION_SOURCE_DATE_MISMATCH"
     if status in {"PENDING", "EMPTY"}:
         return status, None
+    # MISSING = 생산자 산출물이 아직/전혀 없다(수집 슬롯 미가동·키 부재·약관 OFF). 오류가 아니라
+    # "아직 켤 수 없는 축"이라 UNSUPPORTED 로 읽고 사유는 섹션 blank_reason 이 소유한다.
+    if status == "MISSING":
+        return "UNSUPPORTED", "SECTION_UNSUPPORTED"
     if status == "INSUFFICIENT_SAMPLE":
         return "PENDING", "SECTION_INSUFFICIENT_SAMPLE"
     if freshness == "STALE" or status == "STALE":
@@ -3388,6 +3399,288 @@ def _read_intake_summary(observe_dir: str | Path | None, now: datetime) -> dict[
     return build_intake_funnel_section(doc, now=now)
 
 
+# ── W13 시장 심리 소축(market_sentiment.v1) ────────────────────────────────────────
+# 생산자는 둘이고 소비자는 이 섹션 하나다(그 전까지 두 관측은 surface·desk 어디에도 없었다):
+#   · AAII 개인투자자 심리 설문(주간) = trade/observe/providers/aaii_sentiment.py
+#     → data/observe/aaii_sentiment.json (분석 워커 ``_run_aaii_sentiment_once`` · KST 목~토 1회)
+#   · SPY put/call 비율(세션)        = us_trade/observe/providers/alpha_vantage.py
+#     → data/us/state/alpha_vantage_put_call_ratio.json (워커 ``_run_alpha_vantage_daily_once``)
+# 이 섹션은 **영속 관측 파일 판독만** 한다 — 네트워크 0·자격증명 0·주문 0. 값이 없으면 지어내지
+# 않고 "무엇이 없고 누가 언제 만드는가"를 blank_reason 으로 낸다(빈칸을 조용히 0 으로 강등 금지).
+# 두 축 모두 **가중 0**(생산자의 decision_weight=0.0) 표시 전용이며 진입·사이징에 쓰지 않는다.
+MARKET_SENTIMENT_SCHEMA = "market_sentiment.v1"
+
+#: AAII 신선도 임계(일 · ``week_ending`` 기준) = 생산자 사실 시트와 **같은 상수** 한 개
+#: (``aaii_sentiment.FACTS_STALE_AFTER_DAYS``). 같은 설문의 나이를 LLM 사실 시트와 사람 화면이 다른
+#: 숫자로 말하면 한쪽은 STALE·한쪽은 LIVE 인 날이 생긴다(판정 이원화) — 임계는 생산자가 소유한다.
+AAII_STALE_AFTER_DAYS = FACTS_STALE_AFTER_DAYS
+
+#: put/call 신선도 임계(완료 US 세션 수). 발행 주기가 세션이라 2세션 초과 = 최소 하루 결번이다.
+PUT_CALL_STALE_AFTER_SESSIONS = 2
+
+#: 세션 나이를 세는 캘린더 창(일). 이보다 오래된 관측은 세지 않고 곧장 STALE 이다(그 나이는
+#: 세션 수가 아니라 날짜로 읽는 것이 정직하다).
+_PUT_CALL_SESSION_LOOKBACK_DAYS = 30
+
+#: put/call 관측 스키마 문자열의 **로컬 사본**. SSOT =
+#: ``us_trade.observe.providers.alpha_vantage.ALPHA_VANTAGE_PUT_CALL_SCHEMA`` 이지만 KR 러너의
+#: 표면 export 가 미장 코어를 import 하면 프로세스 경계가 흐려지므로 값만 복제한다 — 두 상수가
+#: 갈리는 드리프트는 ``tests/unit/test_surface_market_sentiment.py`` 가 직접 대조해 red 로 잡는다.
+_PUT_CALL_SCHEMA = "alpha_vantage_put_call_ratio.v1"
+
+_AAII_MISSING_REASON = (
+    "AAII 관측 파일 없음 — 분석 워커의 주간 슬롯(_run_aaii_sentiment_once · KST 목~토 1회)이 "
+    "만든다. 수집은 발행처 약관 미확인이면 기본 OFF(AAII_SENTIMENT_ENABLED)이고 약관 확인은 "
+    "owner 요청사항이다."
+)
+_PUT_CALL_MISSING_REASON = (
+    "SPY put/call 관측 파일 없음 — 분석 워커의 일간 슬롯(_run_alpha_vantage_daily_once)이 만든다. "
+    "ALPHA_VANTAGE_API_KEY 미배선이거나 첫 수집 전이다."
+)
+
+
+def _sentiment_status(*blocks: dict[str, Any]) -> str:
+    """하위 블록 상태의 **보수적** 결합. 하나라도 모르면 전체가 안다고 말하지 않는다."""
+    states = [str(block.get("status") or "MISSING") for block in blocks]
+    if all(state == "MISSING" for state in states):
+        return "MISSING"
+    if any(state == "MISSING" for state in states):
+        return "DEGRADED"
+    if any(state == "STALE" for state in states):
+        return "STALE"
+    return "LIVE"
+
+
+def _iso_date_age_days(value: Any, *, now: datetime) -> int | None:
+    """``YYYY-MM-DD`` → 오늘(UTC) 기준 경과 일수. 날짜가 아니면 None(모름을 0 으로 접지 않는다)."""
+    try:
+        observed = date.fromisoformat(str(value or "").strip())
+    except ValueError:
+        return None
+    return (now.astimezone(UTC).date() - observed).days
+
+
+def _aaii_sentiment_block(raw: Any, *, now: datetime) -> dict[str, Any]:
+    """AAII 관측 payload → 계약 소블록(값 없으면 수치는 None 이고 사유가 남는다).
+
+    ``regime`` 은 생산자가 라벨을 만들지 않으므로(``derive_sentiment`` 는 값·창 길이·표본 수만
+    낸다 — 역발상 임계가 이 저장소에서 측정된 적이 없다: UNMEASURED_PRIOR) **항상 None** 이다.
+    여기서 임계를 지어내 라벨을 만들지 않는다.
+    """
+    block: dict[str, Any] = {
+        "week_ending": None,
+        "bullish": None,
+        "neutral": None,
+        "bearish": None,
+        "bull_bear_spread": None,
+        "regime": None,
+        "status": "MISSING",
+        "blank_reason": _AAII_MISSING_REASON,
+        "source": AAII_SENTIMENT_SCHEMA,
+    }
+    if raw is JsonStateRead.MISSING or raw is None:
+        return block
+    if raw is JsonStateRead.UNREADABLE or not isinstance(raw, dict):
+        block["blank_reason"] = (
+            "AAII 관측 파일을 읽지 못했다(손상 또는 접근 거부) — 빈 관측으로 강등하지 않는다."
+        )
+        return block
+    schema = str(raw.get("schema") or "")
+    if schema != AAII_SENTIMENT_SCHEMA:
+        block["blank_reason"] = (
+            f"AAII 관측 스키마 불일치({schema or '없음'} != {AAII_SENTIMENT_SCHEMA}) — "
+            "구/미지원 버전이라 읽지 않는다."
+        )
+        return block
+    latest = raw.get("latest")
+    if not isinstance(latest, dict):
+        block["blank_reason"] = str(
+            raw.get("blank_reason")
+            or "AAII 관측에 최신 주간 행이 없다(수집은 됐으나 표에서 유효 행을 얻지 못했다)."
+        )
+        return block
+    week_ending = str(raw.get("as_of") or latest.get("reported_date") or "").strip() or None
+    block.update({
+        "week_ending": week_ending,
+        "bullish": _finite(latest.get("bullish_pct")),
+        "neutral": _finite(latest.get("neutral_pct")),
+        "bearish": _finite(latest.get("bearish_pct")),
+        "bull_bear_spread": _finite(latest.get("bull_bear_spread")),
+        "status": "LIVE",
+        "blank_reason": None,
+    })
+    age_days = _iso_date_age_days(week_ending, now=now)
+    if age_days is None:
+        block["status"] = "STALE"
+        block["blank_reason"] = (
+            f"설문 보고일이 날짜가 아니다({week_ending!r}) — 신선도를 판정할 수 없어 "
+            "LIVE 로 읽지 않는다."
+        )
+    elif age_days > AAII_STALE_AFTER_DAYS:
+        block["status"] = "STALE"
+        block["blank_reason"] = (
+            f"최신 설문이 {age_days}일 전이다(기준 {int(AAII_STALE_AFTER_DAYS)}일) — "
+            "현재 심리로 읽지 말 것."
+        )
+    return block
+
+
+def _completed_us_sessions_since(observed: date, *, now: datetime) -> int | None:
+    """``observed`` 이후 **완료된** US 정규 세션 수. 창(30일) 밖이면 None(세지 않고 날짜로 읽는다).
+
+    캘린더·세션 커널은 저장소 SSOT 를 그대로 쓴다(``trade.shared.us_calendar`` 규칙 캘린더 +
+    ``trade.shared.us_session`` 순수 커널) — 여기서 휴장·조기폐장을 다시 정의하지 않는다.
+    """
+    from trade.shared.us_calendar import UsTradingCalendar
+    from trade.shared.us_session import ET, latest_completed_us_session
+
+    today = now.astimezone(ET).date()
+    start = today - timedelta(days=_PUT_CALL_SESSION_LOOKBACK_DAYS)
+    if observed < start:
+        return None
+    calendar = UsTradingCalendar()
+    days = calendar.trading_days_between(start, today)
+    early = frozenset(day for day in days if calendar.is_early_close_day(day))
+    latest = latest_completed_us_session(now, days, early_close_days=early)
+    if latest is None:
+        return None
+    return sum(1 for day in days if observed < day <= latest)
+
+
+def _put_call_block(raw: Any, *, now: datetime, symbol: str = "SPY") -> dict[str, Any]:
+    """SPY put/call 관측 payload → 계약 소블록. 세션 미확정은 LIVE 로 읽지 않는다."""
+    wanted = symbol.strip().upper()
+    block: dict[str, Any] = {
+        "session_date": None,
+        "symbol": wanted,
+        "ratio_full_chain": None,
+        "by_expiration": [],
+        "status": "MISSING",
+        "blank_reason": _PUT_CALL_MISSING_REASON,
+        "source": _PUT_CALL_SCHEMA,
+    }
+    if raw is JsonStateRead.MISSING or raw is None:
+        return block
+    if raw is JsonStateRead.UNREADABLE or not isinstance(raw, dict):
+        block["blank_reason"] = (
+            "put/call 관측 파일을 읽지 못했다(손상 또는 접근 거부) — 빈 관측으로 강등하지 않는다."
+        )
+        return block
+    schema = str(raw.get("schema") or "")
+    if schema != _PUT_CALL_SCHEMA:
+        block["blank_reason"] = (
+            f"put/call 관측 스키마 불일치({schema or '없음'} != {_PUT_CALL_SCHEMA}) — "
+            "구/미지원 버전이라 읽지 않는다."
+        )
+        return block
+    symbols = raw.get("symbols")
+    row = symbols.get(wanted) if isinstance(symbols, dict) else None
+    if not isinstance(row, dict):
+        block["blank_reason"] = (
+            f"{wanted} 는 이번 회차 수집 대상이 아니었거나 수집에 실패했다"
+            f"(관측 시각 {raw.get('generated_at_utc') or '미상'})."
+        )
+        return block
+    rows: list[dict[str, Any]] = []
+    for entry in row.get("by_expiration") or []:
+        if not isinstance(entry, dict):
+            continue
+        expiration = str(entry.get("date") or "").strip()
+        ratio = _finite(entry.get("value"))
+        if expiration and ratio is not None:
+            rows.append({"expiration": expiration, "ratio": ratio})
+    session_date = str(row.get("session_date") or "").strip() or None
+    block.update({
+        "session_date": session_date,
+        "ratio_full_chain": _finite(row.get("put_call_ratio_full_chain")),
+        "by_expiration": rows,
+        "status": "LIVE",
+        "blank_reason": None,
+    })
+    if session_date is None:
+        # 발행처가 날짜 대신 "latest" 를 echo 한 회차(생산자 session_date_reason). as-of 를 모르면
+        # 신선도를 말할 수 없다 — 모르는 것을 LIVE 로 접지 않는다.
+        block["status"] = "STALE"
+        block["blank_reason"] = str(
+            row.get("session_date_reason")
+            or "발행처가 세션 날짜를 확정하지 않았다 — 신선도를 판정할 수 없다."
+        )
+        return block
+    try:
+        observed = date.fromisoformat(session_date)
+    except ValueError:
+        block["status"] = "STALE"
+        block["blank_reason"] = (
+            f"세션 날짜가 날짜 형식이 아니다({session_date!r}) — 신선도를 판정할 수 없다."
+        )
+        return block
+    behind = _completed_us_sessions_since(observed, now=now)
+    if behind is None:
+        block["status"] = "STALE"
+        block["blank_reason"] = (
+            f"관측 세션 {session_date} 이 최근 {_PUT_CALL_SESSION_LOOKBACK_DAYS}일 창 밖이다 — "
+            "일간 슬롯이 멈춰 있다."
+        )
+    elif behind > PUT_CALL_STALE_AFTER_SESSIONS:
+        block["status"] = "STALE"
+        block["blank_reason"] = (
+            f"관측 세션 {session_date} 이후 완료 세션이 {behind}개다"
+            f"(기준 {PUT_CALL_STALE_AFTER_SESSIONS}개) — 현재 세션 심리로 읽지 말 것."
+        )
+    return block
+
+
+def build_market_sentiment_section(
+    aaii_raw: Any, put_call_raw: Any, *, now: datetime
+) -> dict[str, Any]:
+    """두 관측 payload → ``market_sentiment.v1`` 섹션(순수 — IO 는 호출자가 한다)."""
+    aaii = _aaii_sentiment_block(aaii_raw, now=now)
+    put_call = _put_call_block(put_call_raw, now=now)
+    observed = [
+        moment
+        for moment in (
+            _parse_iso(aaii_raw.get("fetched_at_utc")) if isinstance(aaii_raw, dict) else None,
+            _parse_iso(put_call_raw.get("generated_at_utc"))
+            if isinstance(put_call_raw, dict)
+            else None,
+        )
+        if moment is not None
+    ]
+    reasons = [
+        str(block["blank_reason"]) for block in (aaii, put_call) if block.get("blank_reason")
+    ]
+    return {
+        "schema_version": MARKET_SENTIMENT_SCHEMA,
+        # 섹션 as-of = **관측 자체가 갱신된 시각** 중 최신(export 시각이 아니다). 둘 다 없으면
+        # None 이고, 그때는 봉투(_section_as_of)가 스냅샷 컷오프를 채운다.
+        "as_of": (
+            max(observed).astimezone(UTC).isoformat().replace("+00:00", "Z")
+            if observed
+            else None
+        ),
+        "status": _sentiment_status(aaii, put_call),
+        "blank_reason": " · ".join(reasons) or None,
+        "aaii": aaii,
+        "put_call": put_call,
+    }
+
+
+def _read_market_sentiment(
+    observe_dir: str | Path, us_state_dir: Path | None, *, now: datetime
+) -> dict[str, Any]:
+    """AAII(국장 observe) + SPY put/call(미장 state) durable 판독 → 심리 섹션.
+
+    미장 루트는 ``us_context_roots`` 파생(``<data>/us/state``)이고 경로는 전부
+    ``trade.shared.paths`` 헬퍼로만 만든다(하드코딩 금지). 판독은 fail-safe 판독기라 부재와 손상을
+    구분해 각각 다른 사유로 낸다 — 손상을 "관측 없음"으로 접으면 화면이 거짓 정상을 본다.
+    """
+    aaii_raw = read_json_state(aaii_sentiment_path(observe_dir))
+    put_call_raw: Any = JsonStateRead.MISSING
+    if us_state_dir is not None:
+        put_call_raw = read_json_state(alpha_vantage_state_path(us_state_dir, "put_call_ratio"))
+    return build_market_sentiment_section(aaii_raw, put_call_raw, now=now)
+
+
 # ── 오케스트레이터(durable 소스 → 스냅샷 1개 atomic export) ──────────────────────────
 
 
@@ -6150,6 +6443,10 @@ def build_surface_snapshot(
         state_dir, now,
     )  # runtime marks + 더 최신인 유효 KR quote poll(시나리오/워치/후보 current_price 조인)
     candidates_path = candidates_dir(resolve_observe_dir(settings))  # O-1: 빈문자 split-brain 봉합(SSOT 해석)
+    # 미장 관측(put/call)은 KR state 루트 **옆**의 US 루트에 산다 — 파생 규약 SSOT 는
+    # us_context_roots 하나이며 여기서 경로를 다시 조립하지 않는다(루트 부재 = 정직 skip).
+    _us_roots = us_context_roots(state_dir)
+    us_sentiment_state_dir = _us_roots.state_dir if _us_roots is not None else None
     market = settings.get("SCAN_MARKET", "KR") or "KR"
 
     run_mode = _resolve_run_mode(settings, trade_mode)
@@ -6596,6 +6893,11 @@ def build_surface_snapshot(
         "kr_earnings": _read_kr_earnings(state_dir),
         # W4-P0b: KR 경제지표 발표 캘린더(국가데이터처 보도계획 — 기본 OFF·출처표시).
         "kr_macro_calendar": _read_kr_macro_calendar(state_dir),
+        # W13: 시장 심리 소축(AAII 주간 설문 · SPY put/call). 두 관측 파일 판독만 하고
+        # (네트워크 0·키 0) 값이 없으면 무엇이 없는지·누가 만드는지를 사유로 낸다. 가중 0 표시 전용.
+        "market_sentiment": _read_market_sentiment(
+            resolve_observe_dir(settings), us_sentiment_state_dir, now=now
+        ),
         # 해석 브리핑(로컬 LLM Advisor — 입력 = 이 스냅샷 자신·표시 전용·집행 게이트 아님).
         "interpretation": _read_interpretation(state_dir),
     }
@@ -6632,7 +6934,8 @@ _BRIEFING_SURFACE_KEYS = frozenset({
     "interpretation", "kr_earnings", "kr_index_live", "kr_macro_calendar", "kr_market_news",
     "kr_night_live",
     "linked_ideas", "macro_kr", "macro_release_analysis", "market_briefs",
-    "market_flow_analysis", "market_flows", "open_gap_forecast", "public_figure_posts",
+    "market_flow_analysis", "market_flows", "market_sentiment", "open_gap_forecast",
+    "public_figure_posts",
     "sector_flow", "sector_rs", "signal_scorecard", "stock_ownership_radar",
     "tokenized_markets", "us_market", "watchlist", "watchlist_disclosures",
     "watchlist_news",

@@ -371,7 +371,8 @@ class TestFactSheetWiring:
     W4-P1 의 "무배선 락"은 여기서 해제된다(owner 포괄 승인 2026-09-06). 대신 잠그는 것:
     ①읽는 키를 생산자가 실제로 쓰는가(end-to-end 파일 판독) ②루트 미각인·미수집·손상이 **사유
     문자열**로 나오는가 ③최대 조임 rung 에서도 상태·사유가 살아남는가(키 순서 계약).
-    표면 export 는 여전히 이 축을 싣지 않는다 — 사실 시트가 durable 파일을 직접 읽는다(사본 0).
+    W13(2026-09-06)부터 표면 export 도 이 축을 싣는다(``market_sentiment`` 섹션 — 데스크 카드용).
+    두 소비자는 **같은 durable 파일**을 읽고 파싱 사본은 여전히 0 이다(아래 락 참조).
     """
 
     @staticmethod
@@ -446,6 +447,21 @@ class TestFactSheetWiring:
         assert list(axis) == ["status", "blank_reason", "bull_bear_spread"]
         assert axis["status"] == "OK"
 
-    def test_surface_export_still_does_not_own_a_second_copy(self) -> None:
+    def test_surface_export_reads_the_file_without_a_second_copy(self) -> None:
+        """W13 소비자 배선 후의 사본 0 락(구 "표면은 이 축을 모른다" 락을 대체).
+
+        표면 섹션(``market_sentiment``)은 durable 파일을 읽되 **파싱·스키마·경로를 다시 쓰지
+        않는다** — 스키마는 생산자 상수를 import 하고 경로는 ``trade.shared.paths`` 헬퍼가
+        만든다. 리터럴이 다시 등장하면 값이 갈리는 순간 표면만 조용히 틀린다.
+        """
+        from trade.infra import surface_export
+
         source = Path("trade/infra/surface_export.py").read_text(encoding="utf-8")
-        assert "aaii_sentiment" not in source
+        assert "from trade.observe.providers.aaii_sentiment import AAII_SENTIMENT_SCHEMA" in source
+        assert surface_export.AAII_SENTIMENT_SCHEMA is aaii.AAII_SENTIMENT_SCHEMA
+        # 스키마 문자열·파일명 리터럴의 **코드** 재선언 0(도크스트링의 출처 표기는 사본이 아니다).
+        assert f'"{aaii.AAII_SENTIMENT_SCHEMA}"' not in source
+        assert '"aaii_sentiment.json"' not in source
+        assert "aaii_sentiment_path(" in source, "경로를 헬퍼가 아니라 손으로 조립한다"
+        # 파싱·파생은 생산자 소관 — 표면은 이미 영속된 payload 만 투영한다.
+        assert "parse_aaii_past_results(" not in source and "derive_sentiment(" not in source

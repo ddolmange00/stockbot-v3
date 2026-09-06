@@ -87,7 +87,7 @@ _SECTION_KEYS = (
     "macro_release_analysis", "public_figure_posts",
     "source_health", "open_gap_forecast", "linked_ideas", "watchlist_disclosures",
     "external_context_features", "signal_scorecard",
-    "kr_earnings", "kr_macro_calendar", "interpretation", "kr_index_live",
+    "kr_earnings", "kr_macro_calendar", "market_sentiment", "interpretation", "kr_index_live",
     "kr_night_live", "tokenized_markets", "external_position_consensus",
     "market_flow_analysis",
     "stock_ownership_radar", "benchmark_race", "macro_kr", "customs_trade",
@@ -314,6 +314,25 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
         "kr_earnings": {
             "rows": [],
             "kst_date": None,
+            **section,
+        },
+        # W13 시장 심리(AAII 주간 설문 · SPY put/call): producer build_market_sentiment_section
+        # blank 형상 미러(§6 drift 가드). 두 하위 블록은 **null 이 아니라** status/blank_reason 을
+        # 가진 객체로 남는다 — 봇-off 화면이 "관측이 없다"와 "섹션 자체가 없다"를 구분해 읽는다.
+        "market_sentiment": {
+            "schema_version": "market_sentiment.v1",
+            "as_of": None,
+            "status": "MISSING",
+            "aaii": {
+                "week_ending": None, "bullish": None, "neutral": None, "bearish": None,
+                "bull_bear_spread": None, "regime": None, "status": "MISSING",
+                "blank_reason": subsection_reason, "source": "aaii_sentiment.v1",
+            },
+            "put_call": {
+                "session_date": None, "symbol": "SPY", "ratio_full_chain": None,
+                "by_expiration": [], "status": "MISSING", "blank_reason": subsection_reason,
+                "source": "alpha_vantage_put_call_ratio.v1",
+            },
             **section,
         },
         # W4-P0b(2026-09-05): producer _read_kr_macro_calendar(load_kr_macro_upcoming) blank 형상 미러.
