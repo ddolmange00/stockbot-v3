@@ -1147,11 +1147,15 @@ def test_the_worker_drain_actually_applies_a_request(dirs, monkeypatch) -> None:
     assert sorted(_targets(ledger).target_set.by_symbol()) == [_SYMBOL]
 
 
-def test_the_worker_loop_calls_the_admission_drain_every_tick(monkeypatch) -> None:
+def test_the_worker_loop_calls_the_admission_drain_every_tick(monkeypatch, dirs) -> None:
     """드레인 함수를 만들어놓고 루프가 안 부르면 요청은 영원히 PENDING(§3-O 소비자 배선)."""
     worker = _worker_module()
     calls: list[int] = []
     monkeypatch.setattr(worker, "acquire_single_writer_lock", lambda: object())
+    # 틱 본체(인박스 드레인·owner 요청 정산 등)는 데몬이 아니라 **동기 호출**이라 아래 starter
+    # 차단으로는 막히지 않는다 — 계층 루트를 tmp 로 갈아끼워 실 data/ 를 건드리지 못하게 한다.
+    # (2026-09-06 실측: 이 테스트가 실 ``data/observe/owner_requests.json`` 을 만들었다.)
+    monkeypatch.setattr(worker, "worker_dirs", lambda: dirs)
     # 이 검증의 범위는 동기 worker tick 이다. main() 은 운영 시 surface/섹터/US scan/WS
     # daemon 도 함께 기동하므로 그대로 호출하면 pytest 프로세스 안에 실제 data 루트를 쓰는
     # 백그라운드 스레드가 남는다. 2026-08-06 전수 테스트에서 이 스레드가 약 2분 뒤

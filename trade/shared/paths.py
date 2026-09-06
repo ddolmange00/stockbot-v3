@@ -186,6 +186,7 @@ __all__ = [
     "measurement_factor_snapshots_dir",
     "measurement_reject_records_dir",
     "measurement_watchlist_thesis_dir",
+    "owner_requests_path",
     "portfolio_admission_job_path",
     "portfolio_admission_jobs_dir",
     "portfolio_events_path",
@@ -1733,6 +1734,19 @@ def sector_flow_snapshot_path(
     """섹터 자금흐름 스냅샷 경로(sector_flow.v1 — EOD 배치 산출, sector_rs 동형 market 분리)."""
     root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
     return root / SECTOR_FLOW_SNAPSHOT_FILENAME_TMPL.format(market=market)
+
+
+def owner_requests_path(observe_dir: str | Path | None = None) -> Path:
+    """owner 요청 원장 경로(``data/observe/owner_requests.json``).
+
+    봇이 **사람만 할 수 있는 일**(MDC 로그인 세션 CSV 수집·발행처 약관 확인 등)을 남기는 자리다.
+    유일 writer = 분석 워커의 ``_refresh_owner_requests`` 슬롯이고, 소비자 = 데스크
+    ``/api/owner_requests``(헤더 배지·지도 화면 요청사항 카드)다. 단일 파일인 이유 =
+    항목이 드물고(정상이면 0~3건) "지금 무엇이 나를 기다리나"를 한 번에 읽어야 하기 때문이다.
+    ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본(:func:`aaii_sentiment_path` 동형 규약).
+    """
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / "owner_requests.json"
 
 
 def aaii_sentiment_path(observe_dir: str | Path | None = None) -> Path:

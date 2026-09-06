@@ -177,6 +177,12 @@ from trade.application.watchlist_disclosure_feed import (  # noqa: E402
 from trade.application.watchlist_disclosure_feed import (  # noqa: E402
     refresh_watchlist_disclosures,
 )
+from trade.infra.owner_requests import (  # noqa: E402
+    SEVERITY_ACTION,
+    SEVERITY_INFO,
+    OwnerRequest,
+    record_owner_requests,
+)
 from trade.infra.public_figure_store import (  # noqa: E402
     PUBLIC_FIGURE_STORE_FILENAME,
     PublicFigureStore,
@@ -200,6 +206,8 @@ from trade.observe.providers.kr_earnings_calendar import (  # noqa: E402
     symbols_from_latest_candidates,
 )
 from trade.observe.providers.krx_short_balance_inbox import (  # noqa: E402
+    STATE_UNSUPPORTED,
+    build_short_balance_provider,
     drain_short_balance_inbox,
 )
 from trade.observe.providers.public_figure_feed import (  # noqa: E402
@@ -1074,6 +1082,206 @@ def _drain_short_balance() -> int:
         elif outcome.status != "DUPLICATE":
             print(f"short balance {outcome.status} {outcome.filename}: {outcome.reason}", file=sys.stderr)
     return imported
+
+
+# ── owner 요청 채널(봇이 못 하고 사람만 할 수 있는 일) ─────────────────────────────
+# 생산자는 **이미 영속된 판정만 읽는다**(네트워크 0 · 재계산 0). 각 축은 자기 try 로 감싸고,
+# 예외가 난 축은 evaluated 집합에서 빠져 열린 요청이 조용히 해소되지 않는다(미판정 ≠ 해소).
+#: 매 틱 부르되 실제 판정은 이 간격으로만 다시 한다. 요청은 하루 단위로 바뀌는 사실이라 1.5초
+#: 틱마다 원장 디렉토리·스탬프를 훑을 이유가 없고, 그렇다고 하루 1회로 묶으면 CSV 를 넣은 owner 가
+#: "사라졌나"를 몇 시간 뒤에나 확인하게 된다.
+_OWNER_REQUEST_MIN_INTERVAL_S = 60.0
+_owner_request_last_run: float = 0.0
+
+_OWNER_REQUEST_MDC_SHORT_BALANCE = "KRX_MDC_SHORT_BALANCE_RECOLLECT"
+_OWNER_REQUEST_AAII_TERMS = "AAII_SENTIMENT_TERMS"
+_OWNER_REQUEST_SPDR_TERMS = "SPDR_SECTOR_HOLDINGS_TERMS"
+#: 게이트 env 키는 문서·요청 문구와 코드가 같은 이름을 말해야 한다(어긋나면 owner 가 없는 키를 켠다).
+_AAII_ENABLED_KEY = "AAII_SENTIMENT_ENABLED"
+_SPDR_ENABLED_KEY = "SPDR_SECTOR_HOLDINGS_ENABLED"
+#: 게이트가 사는 파일(값은 읽지 않는다 — 절차 문구에 자리만 알려 준다).
+_TRADER_ENV_LABEL = "env/trade.env"
+
+
+def _owner_request_short_balance(now: datetime) -> OwnerRequest | None:
+    """공매도 순보유잔고(KRX MDC) 재수집 요청. 원장이 LIVE 면 ``None``(= 해소).
+
+    소스가 로그인 세션 화면이라 봇이 직접 받지 못한다 — 판정은 provider 의 신선도 계약
+    (``KrxShortBalanceProvider.freshness``, LIVE ≤ 3 거래일) 하나만 쓰고 여기서 임계를 다시 세지
+    않는다. 원장 파일은 열지 않는다(디렉토리 목록만).
+    """
+    state_dir, _observe_dir, _ledger_dir = worker_dirs()
+    trading_date = now.astimezone(ZoneInfo("Asia/Seoul")).date().strftime("%Y%m%d")
+    fresh = build_short_balance_provider(state_dir).freshness(trading_date)
+    if fresh.is_live:
+        return None
+    missing = fresh.state == STATE_UNSUPPORTED
+    return OwnerRequest(
+        kind=_OWNER_REQUEST_MDC_SHORT_BALANCE,
+        title="공매도 순보유잔고 CSV 재수집(KRX MDC 로그인 세션)",
+        reason=(
+            "공매도 순보유잔고 원장이 비어 있습니다 — 이 축은 수집 전까지 무신호입니다."
+            if missing else
+            f"마지막 공표일 {fresh.last_published_for}"
+            + (f"({fresh.session_gap} 거래일 전)" if fresh.session_gap is not None else "")
+            + " — 신선도 계약(3 거래일)을 넘겨 판단 소비가 멈췄습니다."
+        ),
+        how_to=(
+            "크롬에서 KRX 정보데이터시스템 로그인 세션을 연 채 [33001] 개별종목 공매도 순보유잔고 "
+            "화면을 연다(공표는 T+2 지연이 정상이다).",
+            "KOSPI·KOSDAQ 을 각각 CSV 로 내려받는다(무세션 조회는 HTTP 400 LOGOUT 이라 로그인이 필수다).",
+            "받은 파일을 data/inbox/krx_mdc/short_balance/<KOSPI|KOSDAQ>_<공표일 YYYYMMDD>.csv "
+            "이름으로 둔다(날짜 = 파일 안의 조회일자).",
+            "다음 워커 틱이 자동으로 임포트한다 — 별도 명령은 없고, 이 요청이 사라지는 것이 완료 신호다.",
+            "여러 날짜를 한 번에 되받을 때는 lead 가 같은 MDC 페이지에서 window.__ingest([날짜…]) 로 "
+            "루프백 수신기에 밀어 넣는다(2026-09-06 482파일 실적).",
+        ),
+        severity=SEVERITY_ACTION,
+        source="trade.observe.providers.krx_short_balance_inbox",
+        evidence={
+            "state": fresh.state,
+            "last_published_for": fresh.last_published_for,
+            "session_gap": fresh.session_gap,
+            "checked_for_trading_date": trading_date,
+            "freshness_reason": fresh.reason,
+        },
+    )
+
+
+def _owner_request_aaii_terms(now: datetime) -> OwnerRequest | None:
+    """AAII 심리 설문 약관 확인·봇 벽 요청. 수집이 실제로 성공하고 있으면 ``None``.
+
+    판정 소스 = ①수집 게이트(env) ②워커 슬롯이 남긴 마지막 회차 스탬프. 발행처 약관 원문을 우리가
+    확인하지 못한 사실(``LICENSE_STATUS``)은 코드 상수라 그것만으로는 "지금 owner 가 할 일"이
+    되지 않는다 — 게이트가 닫혀 있거나, 켜고도 마지막 회차가 실패했을 때만 요청이다.
+    """
+    from trade.observe.providers.aaii_sentiment import LICENSE_STATUS
+
+    settings = _surface_settings()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    enabled = settings.get_bool(_AAII_ENABLED_KEY, False)
+    stamp = read_json_or_none(observe_dir / "aaii_sentiment_refresh.json") or {}
+    status = str(stamp.get("status") or "") or None
+    if enabled and status in (None, "OK"):
+        # 아직 한 회차도 안 돌았거나(스탬프 없음) 마지막 회차가 정상 — 사람이 할 일이 없다.
+        return None
+    reason = (
+        f"발행처 약관을 확인하지 못해(fail-closed · {LICENSE_STATUS}) 수집이 꺼져 있습니다 — "
+        "개인투자자 심리 설문 축이 비어 있습니다."
+        if not enabled else
+        f"수집이 켜져 있는데 마지막 회차가 {status} 입니다 — "
+        f"{stamp.get('blank_reason') or '봇 벽(Imperva 403)으로 보이는 실패'}."
+    )
+    return OwnerRequest(
+        kind=_OWNER_REQUEST_AAII_TERMS,
+        title="AAII 심리 설문 — 이용약관 확인(봇 벽)",
+        reason=reason,
+        how_to=(
+            "사람 브라우저로 www.aaii.com 이용약관을 연다(봇 조회는 Imperva 인터스티셜 403 이라 "
+            "우리 코드가 원문을 읽지 못한다).",
+            f"개인 열람·비재배포가 허용되면 {_TRADER_ENV_LABEL} 의 {_AAII_ENABLED_KEY} 를 true 로 두고, "
+            "아니면 false 로 두어 이 축을 비운 채 둔다.",
+            "켜 두었는데도 계속 실패하면 그것이 곧 봇 벽이다 — 이 축에는 수동 임포터가 없으므로"
+            "(현재 사실) 끄고 비워 두는 것이 정직한 상태다.",
+        ),
+        severity=SEVERITY_ACTION,
+        source="trade.observe.providers.aaii_sentiment",
+        evidence={
+            "enabled": enabled,
+            "license_status": LICENSE_STATUS,
+            "last_status": status,
+            "last_refresh_date": stamp.get("refresh_date"),
+            "last_blank_reason": stamp.get("blank_reason"),
+        },
+    )
+
+
+def _owner_request_spdr_terms(now: datetime) -> OwnerRequest | None:
+    """SPDR 섹터 ETF 보유종목 — 발행처 약관 미확인 안내. 수집 게이트가 열려 있으면 ``None``.
+
+    INFO 인 이유: 이 축은 섹터 소속 SSOT 가 아니라 관측·불일치 계량 전용(가중 0)이라 비어 있어도
+    매매 판단이 바뀌지 않는다 — 헤더 배지를 켜서 owner 를 부를 일이 아니다.
+    """
+    from us_trade.observe.providers.spdr_sector_holdings import LICENSE_STATUS
+
+    settings = _surface_settings()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    if settings.get_bool(_SPDR_ENABLED_KEY, False):
+        return None
+    stamp = read_json_or_none(observe_dir / "us_sector_etf_holdings_refresh.json") or {}
+    return OwnerRequest(
+        kind=_OWNER_REQUEST_SPDR_TERMS,
+        title="SPDR 섹터 ETF 보유종목 — 발행처 약관 확인",
+        reason=(
+            f"발행처 이용약관 원문을 확인하지 못해(fail-closed · {LICENSE_STATUS}) 관측이 꺼져 "
+            "있습니다 — 섹터 소속 2차 대조가 비어 있습니다(매매 판단에는 쓰지 않는 축입니다)."
+        ),
+        how_to=(
+            "사람 브라우저로 ssga.com 의 이용약관을 확인한다(법무 문서 경로가 robots 금지라 "
+            "자동 조회 대상이 아니다).",
+            f"개인 열람·비재배포가 허용되면 {_TRADER_ENV_LABEL} 의 {_SPDR_ENABLED_KEY} 를 true 로 둔다.",
+            "켜지 않아도 매매 판단은 그대로다 — 이 축은 관측·불일치 계량 전용(가중 0)이고 섹터 소속 "
+            "정본은 계속 NASDAQ 스크리너다.",
+        ),
+        severity=SEVERITY_INFO,
+        source="us_trade.observe.providers.spdr_sector_holdings",
+        evidence={
+            "enabled": False,
+            "license_status": LICENSE_STATUS,
+            "last_status": stamp.get("status"),
+            "last_refresh_date": stamp.get("refresh_date"),
+        },
+    )
+
+
+#: (kind, 생산자) — 새 축은 여기 한 줄만 추가하면 원장·API·화면까지 그대로 흐른다.
+_OWNER_REQUEST_PRODUCERS = (
+    (_OWNER_REQUEST_MDC_SHORT_BALANCE, _owner_request_short_balance),
+    (_OWNER_REQUEST_AAII_TERMS, _owner_request_aaii_terms),
+    (_OWNER_REQUEST_SPDR_TERMS, _owner_request_spdr_terms),
+)
+
+
+def _refresh_owner_requests(now: datetime | None = None, *, force: bool = False) -> bool:
+    """owner 요청 원장 정산 — 틱당 1회 호출, 실제 판정은 최소 간격마다(네트워크 0 · 주문 0).
+
+    정산했으면 True. 축 하나가 실패해도 나머지는 정산되고, 실패한 축의 열린 요청은 그대로 둔다
+    (판정 실패를 "해결됨"으로 바꾸지 않는다).
+    """
+    global _owner_request_last_run
+    if (
+        not force
+        and _owner_request_last_run
+        and (time.monotonic() - _owner_request_last_run) < _OWNER_REQUEST_MIN_INTERVAL_S
+    ):
+        return False
+    _owner_request_last_run = time.monotonic()
+    moment = now or utc_now()
+    _state_dir, observe_dir, _ledger_dir = worker_dirs()
+    active: list[OwnerRequest] = []
+    evaluated: list[str] = []
+    for kind, produce in _OWNER_REQUEST_PRODUCERS:
+        try:
+            request = produce(moment)
+        except Exception as exc:  # 축 하나의 실패가 채널 전체를 막지 않는다
+            print(f"owner request producer {kind} failed: {exc!r}", file=sys.stderr)
+            continue
+        evaluated.append(kind)
+        if request is not None:
+            active.append(request)
+    try:
+        summary = record_owner_requests(
+            active, evaluated_kinds=evaluated, observe_dir=observe_dir,
+            now=moment.isoformat(),
+        )
+    except Exception as exc:  # 원장 쓰기 실패도 워커를 죽이지 않는다
+        print(f"owner request ledger write failed: {exc!r}", file=sys.stderr)
+        return False
+    for request_id in summary["opened"] + summary["reopened"]:
+        print(f"owner request open: {request_id}")
+    for request_id in summary["resolved"]:
+        print(f"owner request resolved: {request_id}")
+    return True
 
 
 def _drain_broker_reports() -> int:
@@ -4775,6 +4983,9 @@ def main() -> int:
             # 사용자가 보는 화면이 수 분간 얼어붙는다. 시세 폴은 실측 2.5초라 리포트를 굶기지 않는다.
             _drain_quote_poll()            # QL 데스크 시세 폴(시세 TR 전용 · 주문 0 · 빠름)
             _drain_short_balance()         # 공매도 잔고 CSV 인박스(keyless · 빠름 · W11-C)
+            # 인박스 드레인 **뒤**에 둔다 — 방금 넣은 CSV 가 임포트된 뒤에 판정해야 요청이
+            # 다음 판정 회차(<=60초)에 해소돼 owner 가 "내가 한 일이 반영됐다"를 곧바로 본다.
+            _refresh_owner_requests()      # owner 요청 채널(사람만 할 수 있는 일 · 네트워크 0)
             _drain_broker_reports()        # owner 리포트 PDF 인박스(keyless · 틱당 1건 · 느림)
             rc, processed = _run_next()
         except KeyboardInterrupt:

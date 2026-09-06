@@ -118,6 +118,8 @@
   .badge.warn{background:var(--warn-soft);border-color:color-mix(in srgb,var(--warn) 40%,var(--border));color:var(--warn);} .badge.warn .dot{background:var(--warn);}
   .badge.err{background:var(--err-soft);border-color:color-mix(in srgb,var(--err) 45%,var(--border));color:var(--err);} .badge.err .dot{background:var(--err);}
   .statusbar .spacer{flex:1;} .statusbar .clock{color:var(--text-3);}
+  /* owner 요청 배지만 클릭 가능하다(지도 화면의 요청사항 카드로 이동) — 버튼 기본 서체·커서만 정정. */
+  .statusbar button.badge{font:inherit;cursor:pointer;}
   .runtime-warning{display:none; flex:0 0 auto; padding:10px 20px; background:var(--err-soft);
     border-bottom:1px solid color-mix(in srgb,var(--err) 45%,var(--border)); color:var(--err);
     font-size:var(--fs-sm); font-weight:650; line-height:1.5;}
@@ -1296,6 +1298,44 @@ function freshBadgeHtml(s){
   return '<span class="badge '+tone+'" title="'+esc(f.reason||'')+'"><span class="dot"></span>데이터 '+
     esc(f.level)+' · '+esc(ko)+'</span>';
 }
+// ── owner 요청 채널(/api/owner_requests) ─────────────────────────────────────
+// 봇이 못 하고 **사람만 할 수 있는 일**(MDC 로그인 세션 CSV 재수집·발행처 약관 확인)을 원장에서
+// 읽어 ①헤더 배지 ②[9]지도 화면 요청사항 카드로 낸다. 화면은 판정하지 않는다 — 등급·해소 여부는
+// 생산자(분석 워커 슬롯)가 소유하고 여기는 표기만 한다.
+var _OWNREQ=null;
+var OWNREQ_SEV_KO={URGENT:'긴급', ACTION:'조치 필요', INFO:'참고'};
+function loadOwnerRequests(){
+  // 라우트가 없거나(구버전 서버) 5xx 인 응답을 그대로 파싱하면 {detail:'Not Found'} 가 "요청 0건"
+  // 으로 둔갑한다 — 실패는 실패로 보이게 한다(조용한 폴백 금지).
+  return fetch('/api/owner_requests').then(function(r){
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    return r.json();
+  }).then(function(d){
+    _OWNREQ=d;
+    if(SNAP) renderStatus(SNAP);
+    if(curView==='brain') renderBrain(SNAP||{});
+  }).catch(function(e){
+    _OWNREQ={status:'UNREACHABLE', open_count:0, attention_count:0, requests:[], resolved:[],
+      blank_reason:'요청 채널 조회 실패 · '+String(e)};
+    if(SNAP) renderStatus(SNAP);
+  });
+}
+// 배지는 **사람이 해야 할 일**(ACTION/URGENT)만 센다. INFO 까지 세면 배지가 상시 켜져 아무도
+// 보지 않게 된다(등급 정의 = trade/infra/owner_requests.ATTENTION_SEVERITIES).
+function ownerRequestBadgeHtml(req){
+  if(!req) return '';
+  // 원장 손상·채널 조회 실패는 "요청 0건"과 다른 사실이다 — 배지에서 먼저 말한다(숨김 금지).
+  if(req.status==='UNREADABLE'||req.status==='UNREACHABLE')
+    return '<span class="badge err" title="'+esc(req.blank_reason||'')+'"><span class="dot"></span>'+
+      (req.status==='UNREADABLE'?'요청 원장 손상':'요청 채널 오류')+'</span>';
+  var n=Number(req.attention_count||0);
+  if(!(n>0)) return '';
+  var urgent=(req.requests||[]).some(function(r){ return r.severity==='URGENT'; });
+  var first=(req.requests||[])[0]||{};
+  return '<button class="badge '+(urgent?'err':'warn')+'" type="button" onclick="nav(\'brain\')" '+
+    'title="'+esc(first.title||'')+' — 클릭하면 지도 화면 요청사항으로 이동">'+
+    '<span class="dot"></span>요청 '+esc(String(n))+'</button>';
+}
 function renderStatus(s){
   var sys=s.system||{};
   var mode=sys.mode||'—', cap=(sys.order_capability||{}).status||'UNKNOWN';
@@ -1321,6 +1361,8 @@ function renderStatus(s){
   // 구 코드는 data_status(=파일 판독 결과)를 그대로 "데이터 live" 라고 적어, 봇이 멈춰 3일 묵은
   // 스냅샷도 실시간이라고 말했다(KP-4.5⑥). 사유는 배지 tooltip 과 [8]시스템 화면이 전문으로 낸다.
   parts.push(freshBadgeHtml(s));
+  // owner 가 해야 할 일이 있으면 헤더에서 먼저 말한다(없으면 배지도 없다 — 빈 배지 금지).
+  parts.push(ownerRequestBadgeHtml(_OWNREQ));
   if(_surfaceConnectionError){
     var last=_surfaceLastSuccessAt?fmtKstStamp(new Date(_surfaceLastSuccessAt).toISOString()):'없음';
     parts.push('<span class="badge err" title="'+esc(_surfaceConnectionError)+'"><span class="dot"></span>연결 끊김 · 마지막 성공 '+esc(last)+'</span>');
@@ -10954,6 +10996,37 @@ function traderAdviceCard(){
       '이 시트 범위 밖 시나리오에 적용되지 않았습니다.</p>' : '');
   return cardT('','AI 트레이더','카탈로그·시나리오 식별자 검증',body);
 }
+// owner 요청사항 카드 — 봇이 사람에게 거는 말. 절차(how_to)를 함께 내지 않으면 알림이 아니라
+// 소음이므로 항상 단계까지 편다. 해소된 요청은 지우지 않고 접어서 남긴다(내가 뭘 했는지의 기록).
+function ownerRequestCard(req){
+  if(!req)
+    return cardT('','owner 요청사항','', '<p class="note" style="margin:0">요청 채널 조회 중…</p>');
+  if(!req.status)
+    return cardT('','owner 요청사항','응답 형상 미상',
+      '<p class="note" style="margin:0">요청 채널 응답을 이해하지 못했습니다 — 서버 라우트 버전을 확인하세요.</p>');
+  var rows=req.requests||[], done=req.resolved||[];
+  var doneBlock=done.length? '<details style="margin-top:10px"><summary class="note" style="cursor:pointer">'+
+    '해소된 요청 '+esc(String(done.length))+'건</summary>'+done.map(function(r){
+      return '<div class="note" style="margin:4px 0 0"><s>'+esc(r.title||r.request_id)+'</s> · 해소 '+
+        esc(fmtKstStamp(r.resolved_utc))+'</div>';
+    }).join('')+'</details>' : '';
+  if(!rows.length)
+    return cardT('','owner 요청사항','대기 0건',
+      '<p class="note" style="margin:0">'+esc(req.blank_reason||'요청 없음')+'</p>'+doneBlock);
+  var body=rows.map(function(r){
+    var sev=String(r.severity||'INFO');
+    var tone=sev==='URGENT'?'err':(sev==='ACTION'?'warn':'');
+    var steps=(r.how_to||[]).map(function(step){ return '<li>'+esc(step)+'</li>'; }).join('');
+    return '<div style="padding:10px 0;border-bottom:1px solid var(--hairline)">'+
+      '<div><span class="badge '+tone+'"><span class="dot"></span>'+esc(OWNREQ_SEV_KO[sev]||sev)+'</span> '+
+      '<b>'+esc(r.title||r.request_id)+'</b></div>'+
+      '<p class="note" style="margin:6px 0 0">'+esc(r.reason||'')+'</p>'+
+      (steps? '<ol class="note" style="margin:6px 0 0;padding-left:20px">'+steps+'</ol>' : '')+
+      '<p class="note" style="margin:6px 0 0">대기 시작 '+esc(fmtKstStamp(r.since_utc))+
+      ' · 마지막 확인 '+esc(fmtKstStamp(r.last_seen_utc))+' · 출처 '+esc(r.source||'—')+'</p></div>';
+  }).join('');
+  return cardT('','owner 요청사항','대기 '+esc(String(rows.length))+'건', body+doneBlock);
+}
 function atlasIntroCard(){
   return cardT('','시스템 지도','코드 경로 미러',
     '<p style="margin:0 0 8px">브리핑 · 종목 분석 · 포트폴리오(토스) · 섀도우가 핵심이고, 그 아래 스캔·시나리오·지식·측정이 공급망이다. '+
@@ -10963,8 +11036,11 @@ function atlasIntroCard(){
 }
 function renderBrain(s){
   if(_BRAIN.knowledge===null && !_BRAIN.busy){ loadBrain(); }
+  if(_OWNREQ===null){ loadOwnerRequests(); }
   var head=sectionHead('지도','지식 주입은 여기, 전체 파이프라인은 시스템 지도');
   $('v-brain').innerHTML=head+atlasSurface('지도','회로가 어떻게 이어지는지와 지식 피드 · 조언은 문장만(사이징·발주 없음) · 자동 적용 없음','',
+    // 요청사항이 맨 위다 — 봇이 사람을 기다리는 동안 그 축은 멈춰 있다.
+    '<div class="atlas-single">'+ownerRequestCard(_OWNREQ)+'</div>'+
     '<div class="atlas-grid-2"><div class="atlas-pane">'+atlasIntroCard()+'</div><div class="atlas-pane">'+traderAdviceCard()+'</div></div>'+
     '<div class="atlas-single">'+brainMapCard()+'</div>'+
     '<div class="atlas-grid-2"><div class="atlas-pane">'+brainGrowthCard()+'</div>'+
@@ -12844,6 +12920,7 @@ function setupPagePoll(){
     if(document.hidden) return;
     refreshSnap();
     loadControl();
+    loadOwnerRequests();   // 헤더 배지가 화면 전환 없이도 최신 요청 수를 말한다
     if(curView==='brief') loadIndices().then(function(){ if(SNAP&&curView==='brief') renderBrief(SNAP); });
     // 포트폴리오는 스냅샷이 아니라 원장 3개(자본곡선·성과·코호트)에서 오므로 별도로 다시 읽는다.
     if(curView==='portfolio') loadPortfolio();
@@ -12883,6 +12960,7 @@ function boot(){
   loadNames();
   loadClassifications();     // 관심종목 분류 어휘(SC-5) — 서버 계약 어휘를 1회 캐시
   loadControl();
+  loadOwnerRequests();       // owner 요청(사람만 할 수 있는 일) — 헤더 배지 · 지도 화면 카드
   var requestSeq=++_surfaceRequestSeq;
   Promise.all([
     fetchBootBriefing(),

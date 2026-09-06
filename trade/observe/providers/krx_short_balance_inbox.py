@@ -644,10 +644,17 @@ class KrxShortBalanceProvider:
         return self._index_for(trading_date).get(symbol, ())
 
     def latest_published_for(self, trading_date: str) -> str | None:
+        """마지막 공표일(``<= trading_date``). **원장 파일을 열지 않는다** — 디렉토리 목록만 본다.
+
+        :meth:`freshness` 만 필요한 호출자(owner 요청 슬롯 등)가 전 종목 색인(파일 15개 × 수천 행)
+        을 태우지 않게 하기 위함이다. 값은 :meth:`_build_index` 가 각인하는 ``chosen[-1]`` 과
+        같다 — 둘 다 조건을 만족하는 공표일의 최댓값이고, 색인이 이미 만들어졌으면 그 값을 쓴다.
+        """
         normalized = trading_date.replace("-", "")
         if normalized not in self._latest:
-            self._index_for(normalized)
-        return self._latest.get(normalized)
+            dates = [d for d in _ledger_dates(self.ledger_dir) if d <= normalized]
+            self._latest[normalized] = dates[-1] if dates else None
+        return self._latest[normalized]
 
     def coverage(self, trading_date: str) -> int:
         """그 시점 색인이 덮는 종목 수(표시·진단용)."""

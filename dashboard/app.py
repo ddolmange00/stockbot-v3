@@ -1225,6 +1225,18 @@ def create_app(
         """운영 알림 — 표면 스냅샷에서 **판정 가능한** 위험만(kill·원장경로·신선도·구획손상·폴백)."""
         return JSONResponse(derive_alerts(surface.state()))
 
+    @app.get("/api/owner_requests")
+    def owner_requests_state() -> JSONResponse:
+        """owner 요청 채널 — ``data/observe/owner_requests.json`` 직독(재계산 0 · 네트워크 0).
+
+        생산자 = 분석 워커의 ``_refresh_owner_requests`` 슬롯(봇이 못 하고 사람만 할 수 있는 일:
+        MDC 로그인 세션 CSV 재수집·발행처 약관 확인 등). 이 라우트는 그 원장을 투영만 하며
+        요청을 만들거나 해소하지 않는다 — 해소는 생산자가 "더 이상 발화하지 않음"으로 판정한다.
+        파일 부재(``MISSING``)와 손상(``UNREADABLE``)은 서로 다른 사유로 나간다(빈 카드 위장 금지)."""
+        from trade.infra.owner_requests import load_owner_requests, project_owner_requests
+
+        return JSONResponse(project_owner_requests(load_owner_requests(observe_dir)))
+
     @app.get("/api/us/scan")
     def us_scan_state() -> JSONResponse:
         """미장 후보 패널 — 최신 US candidate.v1 직독(앱 워커 PRE/AFTER 자동 스캔)."""
