@@ -3,6 +3,18 @@
 > 사람이 읽는 현재 실행 커서다. 계획 본문과 완료 로그를 복제하지 않는다.
 > backlog 표는 SSOT가 아니라 `scripts/aibrain/validate_state.py --fix-status`가 생성하는 view다.
 
+현재: **[2026-09-07 02:00 KST — owner 전부승인 위임(9/6 23:2x) 집행: 정전 실사고 복구 + 수익 지렛대 4팀 + safety 수리 — 5차 재기동 완료(HEAD 기준)·월 06:30 KST premarket 실가동 대기]**
+전수 unit+integration **2분할 게이트 exit 0 ×2**(HEAD 3b74761d; 이후 f6b6d71f 는 데스크 배지 문구·영향 테스트 exit 0). 커밋 = 20503f85(fsync)·ba7d71e9(결정 9건)·05969ff5(L2)·de97a25c(L3)·41c79268(L4)·17928f28(L1)·3b74761d(L1-fix)·docs.
+**실사고(2026-09-06 20:28:03 KST 정전성 재부팅)**: 프로세스 5종 전멸 + `write_json` 이 fsync 없이 rename → 20:27 에 쓰인 JSON 8개 전량 0x00(surface 스냅샷 2·heartbeat·quote_poll·owner_requests·**US shadow book 3**). 수리 = fsync→replace 락(20503f85). US 북 3개 빈 v2 복원(main 손실 0 — 크래시 직전 open 0·pending 0·$0; 비교 팔 2개의 RPRX 잔여 레그 유실 = 영수증 `data/us/state/us_shadow_book.incident-20260906.json`, 저널에 TRADE_CLOSED 영구 부재 → 판독기 LOST_TO_CRASH 분류 잔여). 나머지 5개는 재기동으로 자가 복구 확인. owner 가 00:41 KST 데스크 토글로 러너를 먼저 올렸고(구 트리) lead 가 01:53 HEAD 로 재기동.
+**owner 위임 → lead 결정 9건(ba7d71e9)**: 소스 플래그 3종 ON 유지·BEA 게이트 ON·US 섹터 NASDAQ SSOT·CORE 배분 현행(15/30/35/20)·discord 상시·W13 기본값 유지·kill_switch 루트 잔재 = 실물 부재로 소멸·계획 사이징 미배선 등재는 이미 배선됨(대조 종결).
+**수익 지렛대 4팀**: L1 SH-2.7 유동성 하한 월별 재교정(20세션 공식 거래대금 분위 anchor 0.6513·클램프[10억,50억] 넓히기만·소비자 3곳 동일값 — 8월 50억→28.1억 = 통과 +22%, 1~5월 구 동작 동일; **X-1 발화 게이트도 −44% 동반 완화**) + 참여율 상한 1% ADV(휴면 primitive 배선; safety S2 = 사다리 경로 우회 → 3b74761d 로 tranche_plan 레그 비례 축소·order/shadow 파리티·shadow 무진입 사유 승계) · L2 identity 드리프트 근본(candidate_id 매 스캔 재발급·분석 1파일 덮어쓰기 = 정상 시간 공존인데 health 가 시나리오 링크만 error) → warning 이식·종결∧만료 `expired_lineage` → 실물 두 구획 BROKEN→LIVE(헤더 잔여 DEGRADED 원인 = `sector_rs` STALE 뿐, 배지 '일부 낡음') · L3 실가동 세션 자동 감사(KR 9·US 6 → 워커 15:40 KST/16:10 ET → `/api/live_session_audit` → 시스템 화면 ③ 카드, 실브라우저 확인) · L4 이벤트 창 태그 14종(DAY_LEVEL·would_block 기록만·행동 변화 0 락).
+**5차 재기동(01:53~02:00 KST)**: 러너 40808(3b74761d)·대시보드 35780·워커 39016·토스 폴러·discord 40860 — diagnosis OK·stale 0·스냅샷 fresh·`kr_liquidity_floor.json` 은 첫 라이브 스캔(06:30)이 생성.
+**월요일 확인(lead)**: 06:30 premarket_early 스캔 → `liquidity_floor_applied`·하한 실값 · 09:00 개장 후 사다리 `capped_by=participation` 첫 실물 · 첫 INTRADAY 스캔 후 section_health 재판독(L2 예측: 두 구획 LIVE 유지) · 15:55 KST `data/observe/live_session_audit/KR_2026-09-07.json` 생성·FAIL 항목 · `entry_meta.event_window` 실물(9/10 목 동시만기 첫 KR_QUAD_WITCHING). 화 22:30 US 정규장 → 수 05:2x `US_2026-09-08.json`(`us_plan_registration`·`us_runner_regular_exposure`).
+**잔여(등재 PLAN)**: 비교 팔 RPRX LOST_TO_CRASH 판독 분류·US 북 저널 리플레이 도구·R3 pinned_analysis 동결·warnings 94건 데스크 미노출·participation 스탬프 원장 미영속·정책 계보에 적용 하한 미편입·이벤트 창 측정 소비자(창 안/밖 net R)·US 대칭·루트 shared/ 테스트 누출 생산자 미특정·3.8GB 워커 로그 회전·`broker_report_intake` tmp→replace fsync.
+**owner 결정 항목(남은 것)**: 참여율 상한 클램프 비대칭(뜨거운 장에서 50억보다 엄해지지 않음 — 대칭 원하면 clamp_high 제거) · MSCI 발효일 규칙(RULE_PRIOR) 실일자 1건 확인 · `ENTERED` 2건도 expired_lineage 로 내린 분류.
+
+## 과거 누적 상태
+
 현재: **[2026-09-06 15:10 KST — DK-19 캠페인 + W13 데스크 재정립 종결(owner 06:2x 지시 → 명세→C1/S1/C2/S2/C3 6커밋) — 4차 재기동 완료·월요일 실가동 실측 대기]**
 전수 unit+integration **2분할 게이트 통과**(HEAD d6316ec3 기준: a–k 실패 0 · l–z+integration pytest exit 0 재실행; 그 전 1회차에서 owner 요청 배지 링크 락 1건 red → C3 이관 반영으로 종결 d6316ec3). 이후 258d97b8 은 문구·표시 수리(영향 테스트 exit 0).
 **W13 데스크 재정립(owner 원문: 한 페이지 KR/US 탭·자동매매에 어울리는 화면·개발명세서·모바일 사이드바 하단·빈공간 정리·30년차 트레이더 관점)**: 명세 = `flow_V2/surface/plan.md` §W13 + owner 아티팩트 → C1 셸(11→8화면·<820px 하단 탭바·`marketTabs`) · S1 서버(`?sections=` 분할·`/api/auto` 8블록·ops 캐시·계좌 `by_market`) · C2 자동매매 8블록·`us` 화면 폐기→브리핑/포트폴리오 US 탭·시장 후보 서브탭·섹션 폴링(자동매매 14.3MB→413KB→메타 4KB) · S2 `market_sentiment.v1`(AAII+SPY put/call, 생산자 실존·소비자 0 이던 갭) · C3 포트폴리오 3탭·계좌 시장별·시스템(요청사항 최상단)·지도 서브탭 3·운영 문구 사용자 문장화. 실브라우저 390/1440 실측: 7화면 overflow 0·콘솔 에러 0(lead 후속 = 탭바 불투명·표 카드화 min-width·KPI 2열).
@@ -12,7 +24,6 @@
 **잔여(등재)**: 방향 등급 카드 2자리 표시 중복(같은 로더) · 계좌 UNKNOWN 버킷 실계좌 발생 미확인 · 종목분석 입구 폴링 재렌더 깜빡임 관찰 · W2-8 토큰축 소유(83/427) safety 슬라이스 · W12-A 텔레그램 sink(토큰 스코프).
 **owner 결정 항목**(각 "내가 못 하는 이유" = 법적/약관/노출 등급 판단): mods.go.kr KOGL 유형 · BEA GDP/PCE 이벤트 게이트 편입(현재 ON) · SPDR/AAII 약관(플래그 ON 상태) · US 섹터 소속 잣대(NASDAQ SSOT·SPDR 불일치 23.3%) · Yahoo/BEA robots 노출 등급 · CORE 자본 정책 · discord 표면 상시 가동 여부 · 루트 구 shared 디렉터리 kill_switch 사본 잔재 삭제 · W13 명세 기본값(하단 탭바 5칸·`us` 화면 폐기·서브탭 명 "지식 회로")을 뒤집을지.
 
-## 과거 누적 상태
 
 현재: **[2026-09-06 04:30 KST — DK-19 100점 트레이딩 데스크 + 국장/미장 완성형 자동매매 캠페인(owner 위임 9/5 13시 + 포괄 승인 9/6 02:40 · lead 지휘 · 코더 ~27팀 · 커밋 ~125건[13f01e13 이후]) — 2차 재기동 완료·실가동 실측 개시]**
 전수 unit+integration **18,731 collected · fail/error 0 · 2분할 게이트 exit 0 ×2**(최종 HEAD a827c0e4 계열, 06:0x KST; 앞선 게이트 = 727cc6cd·625b32f3/2e91e4b7).
