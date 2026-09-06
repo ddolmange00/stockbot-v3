@@ -8,7 +8,7 @@
   (``us_trade.observe.providers.official_macro_releases`` · ``trade.observe.providers.
   kr_macro_calendar``)이고 이 커널은 ``kind``/``country``/``scheduled_at_utc`` 만 읽는다.
 * **규칙 유래**(``source="RULE:<kind>"``) — 원장이 없는 KR 고유 일정: 옵션 만기(매월 둘째 목요일)·
-  선물옵션 동시만기(3·6·9·12월)·MSCI 분기 리뷰 발효일(2·5·8·11월 마지막 거래일)·분기 실적시즌
+  선물옵션 동시만기(3·6·9·12월)·MSCI 분기 리뷰 발효일(MSCI 공표 날짜 표)·분기 실적시즌
   (법정 제출기한 앞 2주).  휴장 판정은 저장소 KR 캘린더 SSOT(``trade.shared.kr_calendar.
   kr_is_open_day``)를 **주입**받는다 — 이 커널은 달력을 소유하지 않는다.
 
@@ -236,12 +236,60 @@ def _previous_open_day(
     return None, f"KR_CALENDAR_NO_OPEN_DAY: {day.isoformat()} 이전 {max_back}일 내 개장일 없음"
 
 
-def _last_open_day_of_month(
-    year: int, month: int, is_open_day: Callable[[str], bool | None]
+#: MSCI 분기 리뷰 발효일 = **MSCI 가 공표한 날짜**("as of the close of").  1차 출처 = MSCI 보도자료
+#: "MSCI Announces the Next Eight Index Review Dates"(2026-08-12, ir_dates.pdf) + 2026-08 리뷰 보도자료
+#: ("implemented as of the close of August 31, 2026").  규칙("2·5·8·11월 마지막 영업일")은 실물과
+#: 어긋난다 — 2025-08 리뷰는 8/26 발효, 2026-11 리뷰는 12/01 발효.  그래서 규칙 fallback 을 두지 않고
+#: 표 밖 날짜는 unresolved 로 낸다(틀린 창을 조용히 여는 것보다 "모른다"가 낫다).  다음 8회 공표가
+#: 나오면 이 표를 갱신한다(각 리뷰 보도자료가 다음 8회를 다시 싣는다).
+MSCI_ANNOUNCED_EFFECTIVE_DATES: tuple[date, ...] = (
+    date(2026, 8, 31),   # August 2026 review
+    date(2026, 12, 1),   # November 2026 review
+    date(2027, 3, 1),    # February 2027 review
+    date(2027, 5, 28),   # May 2027 review
+    date(2027, 9, 1),    # August 2027 review
+    date(2027, 12, 1),   # November 2027 review
+    date(2028, 3, 1),    # February 2028 review
+    date(2028, 6, 1),    # May 2028 review
+    date(2028, 9, 1),    # August 2028 review
+)
+MSCI_DATES_SOURCE = "MSCI press release 2026-08-12 (ir_dates.pdf) + Aug-2026 review release"
+
+
+def _next_open_day(
+    day: date, is_open_day: Callable[[str], bool | None], *, max_forward: int = 10
 ) -> tuple[date | None, str | None]:
-    """그 달의 마지막 개장일(MSCI 분기 리뷰 발효 기준일)."""
-    first_next = date(year + (month == 12), 1 if month == 12 else month + 1, 1)
-    return _previous_open_day(first_next - timedelta(days=1), is_open_day)
+    """``day`` 부터 앞으로 첫 개장일.  MSCI 공지 정책 = 발효일에 해당 시장이 휴장이면 다음 거래일에
+    직전 종가로 반영되므로, 그 리밸런스 체결 세션은 **다음 개장일**이다(직전 거래일이 아니다)."""
+    cursor = day
+    for _ in range(max_forward):
+        verdict = is_open_day(cursor.strftime("%Y%m%d"))
+        if verdict is None:
+            return None, f"KR_CALENDAR_UNKNOWN: {cursor.isoformat()} 개장 여부 미상"
+        if verdict:
+            return cursor, None
+        cursor += timedelta(days=1)
+    return None, f"KR_CALENDAR_NO_OPEN_DAY: {day.isoformat()} 이후 {max_forward}일 내 개장일 없음"
+
+
+def msci_rebalance_session(
+    today: date, is_open_day: Callable[[str], bool | None]
+) -> tuple[bool, str | None]:
+    """``today`` 가 MSCI 리밸런스 체결 세션인지.  공표 지평 밖이면 ``(False, 사유)``."""
+    if today > MSCI_ANNOUNCED_EFFECTIVE_DATES[-1]:
+        return False, (
+            f"MSCI_DATES_BEYOND_ANNOUNCED_HORIZON: {today.isoformat()} > "
+            f"{MSCI_ANNOUNCED_EFFECTIVE_DATES[-1].isoformat()} — 다음 8회 공표로 표 갱신 필요"
+        )
+    for effective in MSCI_ANNOUNCED_EFFECTIVE_DATES:
+        if effective > today:
+            break
+        session, reason = _next_open_day(effective, is_open_day)
+        if reason is not None:
+            return False, reason
+        if session == today:
+            return True, None
+    return False, None
 
 
 def quarter_end_on_or_before(day: date) -> date:
@@ -372,18 +420,16 @@ def _kr_rule_windows(
             f"RULE:{KIND_KR_OPTION_EXPIRY}",
         )
 
-    # ③ MSCI 분기 리뷰 발효 = 2·5·8·11월 **마지막 거래일 종가**.  규칙 근거 = MSCI 지수 리뷰
-    #    공개 관례(리뷰 변경은 해당 월 마지막 영업일 종가 기준 발효)이며 이 저장소의 실측 대조는
-    #    0 건이다(RULE_PRIOR — 발효일이 어긋나면 창이 하루 어긋난다는 뜻).
-    if today.month in (2, 5, 8, 11):
-        effective, reason = _last_open_day_of_month(today.year, today.month, is_open_day)
-        if reason is not None:
-            unresolved.append(reason)
-        elif effective == today:
-            add(
-                KIND_KR_MSCI_REBALANCE, KR_SESSION_TAIL_START, KR_SESSION_COMPLETE,
-                f"RULE:{KIND_KR_MSCI_REBALANCE}",
-            )
+    # ③ MSCI 분기 리뷰 발효 = MSCI 가 공표한 날짜(표 ``MSCI_ANNOUNCED_EFFECTIVE_DATES``).  발효일이
+    #    휴장이면 다음 개장일이 체결 세션.  공표 지평 밖은 창을 열지 않고 사유를 올린다.
+    is_msci, msci_reason = msci_rebalance_session(today, is_open_day)
+    if msci_reason is not None:
+        unresolved.append(msci_reason)
+    elif is_msci:
+        add(
+            KIND_KR_MSCI_REBALANCE, KR_SESSION_TAIL_START, KR_SESSION_COMPLETE,
+            f"ANNOUNCED:{MSCI_DATES_SOURCE}",
+        )
 
     # ④ 실적시즌 = 직전 분기말의 법정 제출기한 앞 2주(공시 집중 구간).  종목별 발표 예정일은
     #    별 축이며 이미 ``kr_earnings_calendar.load_kr_earnings_soon`` 이 소유한다(PER_STOCK) —
@@ -441,6 +487,7 @@ __all__ = [
     "LEDGER_KINDS_US",
     "MARKET_KR",
     "MARKET_US",
+    "MSCI_ANNOUNCED_EFFECTIVE_DATES",
     "STATUTORY_ANNUAL_DAYS",
     "STATUTORY_QUARTER_DAYS",
     "TAG_PREFIX",
@@ -453,6 +500,7 @@ __all__ = [
     "WindowSpec",
     "active_event_windows",
     "event_window_tag",
+    "msci_rebalance_session",
     "quarter_end_on_or_before",
     "statutory_filing_days",
 ]

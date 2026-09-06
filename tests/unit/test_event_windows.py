@@ -141,24 +141,43 @@ def test_calendar_not_injected_is_reported():
 # ── ⓐ-2 규칙: MSCI 발효일 · 실적시즌 ─────────────────────────────────────────────────────
 
 
-def test_msci_rebalance_is_the_last_trading_day_close_of_feb_may_aug_nov():
-    """MSCI 분기 리뷰 발효 = 2·5·8·11월 **마지막 거래일 종가** 구간(RULE_PRIOR)."""
-    on_last = active_event_windows(     # 8/31(월) 15:00 KST
+def test_msci_rebalance_follows_the_announced_effective_dates_not_a_month_end_rule():
+    """MSCI 발효일 = 공표 표(2026-08-31 · 2026-12-01 · …).  "마지막 영업일" 규칙은 실물과 어긋난다
+    (2026-11 리뷰 발효 = 12/01).  휴장이면 다음 개장일이 체결 세션(MSCI 공지 정책)."""
+    on_effective = active_event_windows(     # 8/31(월) 15:00 KST — 공표 발효일
         now=datetime(2026, 8, 31, 6, 0, tzinfo=UTC), market=MARKET_KR, is_open_day=_always_open,
     )
-    assert KIND_KR_MSCI_REBALANCE in on_last.event_kinds
-    day_before = active_event_windows(  # 8/28(금) 15:00 KST
+    assert KIND_KR_MSCI_REBALANCE in on_effective.event_kinds
+    day_before = active_event_windows(  # 8/28(금) — 규칙이라면 '마지막 영업일 전주'
         now=datetime(2026, 8, 28, 6, 0, tzinfo=UTC), market=MARKET_KR, is_open_day=_always_open,
     )
     assert KIND_KR_MSCI_REBALANCE not in day_before.event_kinds
-    # 마지막 날이 휴장이면 발효일은 그 이전 마지막 거래일이다.
-    closed_month_end = _closed_on("20260831")
+    nov_review = active_event_windows(  # 12/01(화) — 11월 리뷰의 공표 발효일(11/30 이 아니다)
+        now=datetime(2026, 12, 1, 6, 0, tzinfo=UTC), market=MARKET_KR, is_open_day=_always_open,
+    )
+    assert KIND_KR_MSCI_REBALANCE in nov_review.event_kinds
+    nov_last_bday = active_event_windows(
+        now=datetime(2026, 11, 30, 6, 0, tzinfo=UTC), market=MARKET_KR, is_open_day=_always_open,
+    )
+    assert KIND_KR_MSCI_REBALANCE not in nov_last_bday.event_kinds
+    # 발효일이 휴장이면 **다음** 개장일이 체결 세션이다(직전이 아니다).
+    closed_effective = _closed_on("20260831")
     moved = active_event_windows(
-        now=datetime(2026, 8, 28, 6, 0, tzinfo=UTC), market=MARKET_KR,
-        is_open_day=closed_month_end,
+        now=datetime(2026, 9, 1, 6, 0, tzinfo=UTC), market=MARKET_KR, is_open_day=closed_effective,
     )
     assert KIND_KR_MSCI_REBALANCE in moved.event_kinds
+    before = active_event_windows(
+        now=datetime(2026, 8, 28, 6, 0, tzinfo=UTC), market=MARKET_KR, is_open_day=closed_effective,
+    )
+    assert KIND_KR_MSCI_REBALANCE not in before.event_kinds
 
+
+def test_msci_beyond_announced_horizon_is_unresolved_not_a_guessed_rule():
+    scan = active_event_windows(
+        now=datetime(2028, 11, 30, 6, 0, tzinfo=UTC), market=MARKET_KR, is_open_day=_always_open,
+    )
+    assert KIND_KR_MSCI_REBALANCE not in scan.event_kinds
+    assert any("MSCI_DATES_BEYOND_ANNOUNCED_HORIZON" in r for r in scan.unresolved)
 
 def test_msci_is_not_claimed_in_off_quarter_months():
     off_quarter = active_event_windows(  # 9/30 15:00 KST — 마지막 거래일이지만 리뷰 달이 아니다
