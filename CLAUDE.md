@@ -50,6 +50,15 @@ PHASES.md
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-09-07 03:35 KST — owner "남은 위험 전부 해결" 집행 종결: 잔여 5팀 + safety 2차 + lead 수리 → 6차 재기동 완료(HEAD 3490c5cf 계열) · 월 06:30 KST premarket 실가동 대기]**
+전수 게이트(49f1dae4): a–k(1건 red = 정산 데몬 슬롯 등록부 → 4af1af04 종결) · l–z+integration exit 0. 이후 커밋(af667b2b·38ee08ff 데스크 낱말, 3490c5cf safety 2차 수리)은 영향 테스트 exit 0. 러너 31904·대시보드 41004·워커 41348·discord 14868 — diagnosis OK·stale 0·스냅샷 18:31Z fresh·BROKEN 0(낡음 = `sector_rs` 주말).
+**닫은 위험(전부, 상세 PLAN)**: 유동성/참여율 6건(발화 하한 재판독·ADV 공식 거래대금·스탬프 원장 영속·정책 계보·bypass 파생·잣대 라벨) · US(북 저널 리플레이 도구·비교 팔 RPRX LOST_TO_CRASH 명시 분류·체결 게이트 거절 원장·이벤트 창 US) · 데스크(계보 warning/expired 노출·등급 카드 한 자리·폴링 깜빡임·참여율 문장·계좌 미상 행·신선도 낱말) · 측정/인프라(이벤트 창 코호트 비교기·pinned_analysis 동결·루트 오염 트립와이어·워커 로그 회전 3.99GB→.log.1·owner 요청 텔레그램 sink) · W2-8 토큰 축 83/427→0 · MSCI 발효일 = MSCI 공표 표(규칙 폐기) · PDF 업로드 fsync · safety 2차 S2 3건(bypass 50억 바닥·일봉 negative cache·--apply 백업/러너 생존 거부).
+**owner 알림**: C-D 코더 테스트가 실 텔레그램 자격증명으로 알림기를 조립해 요청 문구(MDC 재수집·AAII 약관) 최대 4건이 대표님 텔레그램에 갔을 수 있음(배달 미확인·토큰 노출 0) → 조립을 main 전용으로 이관해 재발 구조적 차단.
+**월요일 lead 확인**: 06:30 premarket 스캔 → `data/state/kr_liquidity_floor.json` 실값(예상 ~28억)·`liquidity_floor_applied` · 09:00 이후 첫 진입의 `entry_meta.liquidity`(participation_pct·adv_basis)·사다리 `capped_by` · 첫 INTRADAY 스캔 후 헤더 건강(두 구획 LIVE 유지 예측) · `invalidation_tokens_empty` 로그 빈도 · 15:55 KST 세션 감사 `KR_2026-09-07.json` FAIL 항목 · 정책 계보 `active_policy_lineage.json` 새 지문(의도) · 워커 텔레그램 sink 실발송(첫 신규 요청 시). 화 22:30 US → 수 05:2x `US_2026-09-08.json`(`us_plan_registration`·`us_runner_regular_exposure`·FILL_GATE 행·US event_window 스탬프).
+**잔여(개장 후 슬라이스, PLAN 등재)**: S3-B 정책 계보 지문 부팅 1회 vs 장중 하한 변경 · S3-C fixed 모드 재판독 경로 · S3-A typed verdict · match-set 인테이크 파일 동결 어휘(417/427, safety 동반) · US perf reader 팔 파티션 실원장 대조 · 이벤트 창 코호트 데스크 카드 · KR 보유/why-not 참여율 표시(저널↔표면 조인) · `stock_analysis_worker.log.1` 3.99GB 삭제 여부(owner).
+
+## 과거 누적 상태
+
 현재: **[2026-09-07 02:00 KST — owner 전부승인 위임(9/6 23:2x) 집행: 정전 실사고 복구 + 수익 지렛대 4팀 + safety 수리 — 5차 재기동 완료(HEAD 기준)·월 06:30 KST premarket 실가동 대기]**
 전수 unit+integration **2분할 게이트 exit 0 ×2**(HEAD 3b74761d; 이후 f6b6d71f 는 데스크 배지 문구·영향 테스트 exit 0). 커밋 = 20503f85(fsync)·ba7d71e9(결정 9건)·05969ff5(L2)·de97a25c(L3)·41c79268(L4)·17928f28(L1)·3b74761d(L1-fix)·docs.
 **실사고(2026-09-06 20:28:03 KST 정전성 재부팅)**: 프로세스 5종 전멸 + `write_json` 이 fsync 없이 rename → 20:27 에 쓰인 JSON 8개 전량 0x00(surface 스냅샷 2·heartbeat·quote_poll·owner_requests·**US shadow book 3**). 수리 = fsync→replace 락(20503f85). US 북 3개 빈 v2 복원(main 손실 0 — 크래시 직전 open 0·pending 0·$0; 비교 팔 2개의 RPRX 잔여 레그 유실 = 영수증 `data/us/state/us_shadow_book.incident-20260906.json`, 저널에 TRADE_CLOSED 영구 부재 → 판독기 LOST_TO_CRASH 분류 잔여). 나머지 5개는 재기동으로 자가 복구 확인. owner 가 00:41 KST 데스크 토글로 러너를 먼저 올렸고(구 트리) lead 가 01:53 HEAD 로 재기동.
@@ -60,7 +69,6 @@ PHASES.md
 **잔여(등재 PLAN)**: 비교 팔 RPRX LOST_TO_CRASH 판독 분류·US 북 저널 리플레이 도구·R3 pinned_analysis 동결·warnings 94건 데스크 미노출·participation 스탬프 원장 미영속·정책 계보에 적용 하한 미편입·이벤트 창 측정 소비자(창 안/밖 net R)·US 대칭·루트 shared/ 테스트 누출 생산자 미특정·3.8GB 워커 로그 회전·`broker_report_intake` tmp→replace fsync.
 **owner 결정 항목(남은 것)**: 참여율 상한 클램프 비대칭(뜨거운 장에서 50억보다 엄해지지 않음 — 대칭 원하면 clamp_high 제거) · MSCI 발효일 규칙(RULE_PRIOR) 실일자 1건 확인 · `ENTERED` 2건도 expired_lineage 로 내린 분류.
 
-## 과거 누적 상태
 
 현재: **[2026-09-06 15:10 KST — DK-19 캠페인 + W13 데스크 재정립 종결(owner 06:2x 지시 → 명세→C1/S1/C2/S2/C3 6커밋) — 4차 재기동 완료·월요일 실가동 실측 대기]**
 전수 unit+integration **2분할 게이트 통과**(HEAD d6316ec3 기준: a–k 실패 0 · l–z+integration pytest exit 0 재실행; 그 전 1회차에서 owner 요청 배지 링크 락 1건 red → C3 이관 반영으로 종결 d6316ec3). 이후 258d97b8 은 문구·표시 수리(영향 테스트 exit 0).
