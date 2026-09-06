@@ -523,7 +523,21 @@ class UsShadowPerfReader:
             lost_state = raw.get("lost_state")
             lost_state = lost_state if isinstance(lost_state, dict) else {}
             found: list[str] = []
-            for scope, described in lost_state.items():
+            # 명시 배열이 있으면 그것이 권위(서술 정규식은 폴백) — 서술 속 우연한 12hex 가 실제 청산을
+            # 표본에서 조용히 빼지 않게 한다(safety S3-D).
+            explicit = raw.get("lost_trade_ids")
+            if isinstance(explicit, list) and all(isinstance(t, str) for t in explicit):
+                for trade_id in explicit:
+                    lost[trade_id] = {
+                        "trade_id": trade_id, "status": LOST_TO_CRASH, "scope": "explicit",
+                        "label": "lost_trade_ids", "incident": raw.get("incident"),
+                        "detected_at_utc": raw.get("detected_at_utc"),
+                    }
+                    found.append(trade_id)
+                lost_state_items = []
+            else:
+                lost_state_items = list(lost_state.items())
+            for scope, described in lost_state_items:
                 for label, trade_id in _LOST_TRADE_ID_RE.findall(str(described)):
                     lost[trade_id] = {
                         "trade_id": trade_id,

@@ -387,8 +387,10 @@ def test_operator_pinned_threshold_is_not_overwritten_by_the_ledger(tmp_path: Pa
     booted = load_entry_confirm_params(settings)
     live = current_entry_confirm_params(_observe_runtime_with(booted))
     assert live.turnover_min == 4_000_000_000.0 != produced.value_krw
-    # env 로 고정하지 않은 bypass 임계는 계속 원장을 따라간다.
-    assert live.retest_bypass_turnover_krw == produced.value_krw * 2.0
+    # env 로 고정하지 않은 bypass 임계는 원장을 따라가되, 즉시 추격 문턱은 고정 유니버스 하한(50억)
+    # 아래로 내려가지 않는다(safety S2-1) — 여기 원장값 49억 < 50억 이므로 50억×2.
+    assert live.retest_bypass_turnover_krw == max(produced.value_krw, 5_000_000_000.0) * 2.0
+    assert live.retest_bypass_turnover_krw == 10_000_000_000.0
 
 
 def test_missing_ledger_falls_back_to_the_fixed_floor_not_a_stale_value(tmp_path: Path):

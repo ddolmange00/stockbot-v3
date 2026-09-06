@@ -329,6 +329,12 @@ def setup_invalidation_tokens(candidate: object, playbook: str | None) -> tuple[
     for outcome in getattr(match_set, "outcomes", ()) or ():
         if outcome.playbook == playbook and outcome.status.value == "SUPPORTED":
             return tuple(ref.predicate_id for ref in outcome.invalidation)
+    # 살아있는(SUPPORTED) thesis 가 없는 셋업 = 평가할 어휘가 없다. 빈 tuple 은 '안 죽었다'가 아니라
+    # '판정 없음'이므로 조용히 넘기지 않고 사실을 남긴다(safety S3-A — typed verdict 승격은 후속).
+    _log.warning(
+        "invalidation_tokens_empty",
+        extra={"symbol": getattr(candidate, "symbol", None), "setup_playbook": playbook},
+    )
     return ()
 
 

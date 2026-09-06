@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -120,6 +122,17 @@ def report(result: UsShadowReplayResult, *, journal_dir: Path, read_notes: list[
     return "\n".join(lines)
 
 
+def _pid_alive(pid: int) -> bool:
+    """Windows/POSIX 공통 생존 판정(권한 오류는 '살아 있음'으로 보수 처리)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -161,6 +174,21 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     target = Path(args.book)
+    # 러너가 살아 있으면 그 프로세스가 북을 소유한다 — 덮어쓰면 in-memory 상태와 갈린다(safety S2-3).
+    pidfile = Path(__file__).resolve().parents[1] / ".run" / "trade_runner.pid"
+    if pidfile.exists():
+        try:
+            pid = int(pidfile.read_text(encoding="utf-8").strip() or "0")
+        except ValueError:
+            pid = 0
+        if pid > 0 and _pid_alive(pid):
+            print(f"적용 거부: trade_runner(PID {pid}) 가 살아 있습니다 — 먼저 러너를 내리십시오.", file=sys.stderr)
+            return 2
+    if target.exists():
+        stamp = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
+        backup = target.with_name(f"{target.name}.bak-{stamp}")
+        backup.write_bytes(target.read_bytes())
+        print(f"backup → {backup}")
     write_json(target, result.to_book_doc())
     print(f"applied → {target}")
     return 0

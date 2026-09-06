@@ -586,6 +586,9 @@ class MarketOhlcvCache:
         if official is None:
             entry = self._load_entry(date)
             if entry is None:
+                # 손상·미지원 파일도 캐시한다(negative cache) — 안 하면 후보마다 20세션 × 수백KB 를
+                # 매번 다시 읽는다(safety S2-2). 파일이 고쳐지면 프로세스 재기동으로 갱신된다.
+                self._official[date] = {}
                 return (math.nan, math.nan)
             official = entry.official
             self._official[date] = official

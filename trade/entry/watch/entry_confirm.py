@@ -89,6 +89,8 @@ class EntryConfirmOutcome(StrEnum):
 # 월별로 재교정되는데 bypass 만 절대값으로 굳으면 두 임계의 관계(= "발화 floor 의 2배 = 저유동
 # 단일체결 배제")가 시장 유동성 변화에 따라 조용히 어긋난다 — 관계를 값이 아니라 **식**으로 둔다.
 RETEST_BYPASS_TURNOVER_MULT = 2.0
+#: bypass 계산의 하한 바닥 = 고정 유니버스 하한(KR_MIN_TURNOVER_KRW 와 같은 50억; import 순환 회피로 값만 미러).
+RETEST_BYPASS_FLOOR_KRW = 5_000_000_000.0
 # 재교정 하한에서 파생될 수 있는 필드(오타 = boot fail-loud · 조용한 무배선 금지).
 _FLOOR_DERIVABLE_FIELDS = frozenset({"turnover_min", "retest_bypass_turnover_krw"})
 
@@ -156,7 +158,9 @@ class EntryConfirmParams:
         updates: dict[str, float] = {}
         if "turnover_min" in self.liquidity_floor_derived and self.turnover_min != floor_krw:
             updates["turnover_min"] = floor_krw
-        bypass = floor_krw * RETEST_BYPASS_TURNOVER_MULT
+        # 재교정 하한이 낮아져도 리테스트 bypass(즉시 추격) 문턱은 고정 유니버스 하한(50억) 아래로
+        # 내려가지 않는다 — 하한 완화는 '후보 폭'의 축이지 '추격 공격성'의 축이 아니다(safety S2-1).
+        bypass = max(floor_krw, RETEST_BYPASS_FLOOR_KRW) * RETEST_BYPASS_TURNOVER_MULT
         if (
             "retest_bypass_turnover_krw" in self.liquidity_floor_derived
             and self.retest_bypass_turnover_krw != bypass
