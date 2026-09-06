@@ -2121,6 +2121,9 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   CANDIDATE_NOT_PINNED 41) · `trading_scenario_views` PARTIAL(ANALYSIS_IDENTITY_MISSING 53 — `auto-evaluation-*` 요청의 exact analysis
   revision 부재) · `sector_rs` 낡음(8/28, 주말). 오늘 스캔 0 이라 9/4 이전 산출의 identity 드리프트로 추정(**미확인** — 월요일 첫 스캔·평가 후
   재측정하고 지속되면 identity 재키잉 슬라이스). `kr_macro_calendar` 소스헬스는 24h cadence 라 익일까지 DISABLED_BY_CONFIG 표기 잔존(캐시는 36행 실존).
+- [x] **W13-S1 완료(f7fcec9b)** — surface `?sections=`(auto 13.7MB→408KB·system 11KB)·`/screens` 계약·ops 5초 캐시(0.9s→3ms)·`/api/auto`
+  8블록(KR/US 동일 순서·blank_reason 강제·US 왜 못 샀나 reader 신설)·계좌 `by_market`. 잔여 = KR 보유 관리 축 3종(`daily_atr`·`trail_source`·
+  `breakeven_armed`)이 표면 화이트리스트(`surface_export._shadow_position_view`) 결손 → `unsupported_axes` 정직 표기(생산자 수정 = lead).
 - [x] **W12-A 완료(직전 HEAD)** — owner 요청 채널(`trade/infra/owner_requests.py` → 워커 슬롯 3생산자 → `/api/owner_requests` → 헤더 배지·지도 탭
   요청사항·절차 문장). 첫 실발화 예상 = 월 9/7(공매도 잔고 gap 4세션). 텔레그램 sink 는 seam 만(워커 토큰 스코프 확대 = 보류). 실사고 수리 = 워커
   루프 테스트가 실 `data/` 를 건드리던 누수(`worker_dirs` tmp 주입).
