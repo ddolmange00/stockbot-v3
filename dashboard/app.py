@@ -42,6 +42,7 @@ import json
 import math
 import os
 import secrets
+import time
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -133,6 +134,7 @@ from trade.application.trade_plan_review import (
 )
 from trade.infra.manual_positions import ManualPosition, ManualPositionStore
 from trade.infra.surface_export import (
+    _SURFACE_SECTION_KEYS,  # 섹션 화이트리스트 SSOT(생산자 목록 — 여기서 재선언하면 드리프트)
     COMPANY_ANALYSIS_BODY_DELIVERY,
     attach_external_position_reviews,
     build_briefing_surface_projection,
@@ -147,6 +149,9 @@ from trade.shared.contracts.company_analysis import CompanyAnalysisContractError
 from trade.shared.contracts.portfolio_ledger import (
     ExitThesis,  # KP-5a 편입 계획 계약(목표가·도달 행동·무효화 조건·논지) — 검증은 계약이 소유
     PortfolioLedgerError,  # 계획 계약 위반 = 400(사유 원문 그대로)
+)
+from trade.shared.contracts.us_core_book import (
+    load_us_core_status,  # 미장 CORE 레인 리밸런스 영수증(판독 전용 — never raises)
 )
 from trade.shared.contracts.watchlist import (
     WATCHLIST_ACTION_MONITOR,
@@ -190,6 +195,8 @@ from trade.shared.utils.atomic_json import (
 )
 from trade.shared.utils.time_utils import parse_iso_or_none
 
+from dashboard.account_reader import build_account_by_market
+from dashboard.auto_desk_reader import AutoDeskReader
 from dashboard.broker_report_reader import BrokerReportReader
 from dashboard.candidate_grade_forward_reader import CandidateGradeForwardReader
 from dashboard.cohort_reader import CohortReader
@@ -221,6 +228,7 @@ from dashboard.us_core_screen_reader import (
     DEFAULT_US_OBSERVE_DIR,
     UsCoreScreenReader,
 )
+from dashboard.us_entry_deny_reader import UsEntryDenyReader
 from dashboard.us_observe_reader import DEFAULT_US_CANDIDATES_DIR, UsObserveReader
 from dashboard.us_shadow_perf_reader import (
     DEFAULT_US_LEDGER_DIR,
@@ -261,6 +269,100 @@ _ATLAS_TEMPLATE = Path(__file__).parent / "templates" / "atlas.html"
 # 수동 보유 판정이 쓰는 로컬 시세의 신선도 경계(초). 소스가 일봉/분석 스냅샷이라 장중 15분을 넘으면
 # "지금 값"으로 볼 수 없다 — 임계를 넘겨도 값을 숨기지 않고 stale 사실과 나이를 함께 반환한다.
 MANUAL_PRICE_STALE_AFTER_SECONDS = 900
+
+# ── W13 §3: surface 섹션 분할(전량 전송 폐지) ────────────────────────────────────────
+# 실측(2026-09-06): ``/api/desk/surface`` = 14,319,753 B 를 **15초마다** 전 화면이 폴링했다. 상위
+# 5섹션(company_analysis 5.06MB · stock_ownership_radar 3.23MB · analysis_jobs 1.27MB ·
+# candidates 1.12MB · external_context_features 1.01MB)이 전체의 78%인데, 자동매매 화면이 실제로
+# 읽는 섹션 합은 0.43MB 다. 그래서 화면이 자기 섹션만 요청할 수 있게 한다.
+#
+# 화이트리스트 = 생산자 목록(``_SURFACE_SECTION_KEYS``) 하나이고 이 파일이 재선언하지 않는다.
+#: 섹션 요청과 무관하게 **항상** 실리는 메타·상태 키. 상태바(renderStatus)·신선도 배지·연결 판정이
+#: 매 폴링마다 읽으므로 여기서 빠지면 모든 화면이 "미확인"으로 떨어진다(합 ≈ 4.4KB).
+_SURFACE_ALWAYS_KEYS = (
+    "schema_version", "generated_at_utc", "source_as_of", "snapshot_id", "producer_revision",
+    "data_status", "data_freshness", "section_health", "producer_roots", "system",
+)
+#: 화면별 필요 섹션(서버가 소유하는 계약 — 클라이언트가 자기 목록을 따로 적으면 서버가 섹션을
+#: 옮길 때 화면이 조용히 빈칸이 된다). 근거 = desk.html 렌더 함수→카드 호출 그래프 스캔 +
+#: 인벤토리 §1 카드 목록. 키는 W13 §1 의 8화면이고, 폐기 예정 화면(us·watch·library)은 전환기
+#: 별칭으로 남긴다(C1 이 NAV 를 바꾸는 동안 두 이름이 동시에 살아 있다).
+SCREEN_SECTIONS: dict[str, tuple[str, ...]] = {
+    "brief": (
+        "benchmark_race", "briefing_session", "candidates", "company_analysis", "customs_trade",
+        "external_context_features", "external_position_consensus", "intake_funnel",
+        "interpretation", "kr_earnings", "kr_index_live", "kr_macro_calendar", "kr_market_news",
+        "kr_night_live", "linked_ideas", "macro_kr", "macro_release_analysis", "market_briefs",
+        "market_flow_analysis", "market_flows", "open_gap_forecast", "public_figure_posts",
+        "sector_flow", "sector_rs", "signal_scorecard", "stock_ownership_radar",
+        "tokenized_markets", "us_market", "watchlist", "watchlist_disclosures", "watchlist_news",
+    ),
+    # 자동매매 화면의 나머지 축(타임라인·거부 사유·성과·CORE)은 ``/api/auto`` 가 이미 조립해
+    # 주므로 여기서 candidates·watchlist 를 다시 실어 보내지 않는다(종목명도 서버가 붙인다).
+    "auto": ("auto", "positions", "scenarios", "performance"),
+    "scan": (
+        "candidates", "intake_funnel", "watchlist", "watchlist_news", "watchlist_disclosures",
+        "us_market",
+    ),
+    "portfolio": (
+        "positions", "performance", "scenarios", "auto", "watchlist", "company_analysis",
+        "us_market",
+    ),
+    "search": (
+        "company_analysis", "analysis_jobs", "scenario_evaluation_jobs", "chart_series",
+        "candidates", "watchlist", "instrument_workspaces", "trading_scenario_views",
+    ),
+    "account": ("positions", "performance", "kr_night_live"),
+    "system": ("source_health", "market_flows", "command_receipts"),
+    "brain": ("experiments", "explanations"),
+    # 전환기 별칭(W13 §1 에서 흡수·폐기 예정 화면).
+    "watch": ("watchlist", "watchlist_news", "watchlist_disclosures", "scenarios", "auto"),
+    "us": ("us_market", "watchlist", "candidates", "positions", "scenarios", "auto",
+           "performance", "company_analysis", "intake_funnel"),
+    "library": (),
+}
+#: 섹션 파라미터가 붙은 응답에만 실리는 투영 라벨(미지정 응답은 **byte 동일** 하위호환).
+SURFACE_SECTION_PROJECTION = "DESK_SURFACE_SECTIONS_V1"
+
+#: ``/api/ops`` 서버 캐시 TTL(초). 근거 = 실측 응답 0.88~2.14s(전수 프로세스 스캔) · 화면 폴링
+#: 주기 30s. 프로세스 생사는 초 단위로 바뀌지 않으므로 5초 재사용은 정직성을 해치지 않고,
+#: 조작 직후에는 캐시를 명시적으로 버린다(:func:`create_app` 안의 무효화 지점).
+_OPS_TTL_SECONDS = 5.0
+
+
+def _parse_surface_sections(raw: str) -> tuple[list[str], list[str]]:
+    """``?sections=a,b`` → (요청 섹션, 미지 키). 빈 토큰은 버리고 중복은 1회만 남긴다."""
+    requested: list[str] = []
+    unknown: list[str] = []
+    for token in raw.split(","):
+        name = token.strip()
+        if not name or name in requested or name in unknown:
+            continue
+        if name in _SURFACE_SECTION_KEYS:
+            requested.append(name)
+        else:
+            unknown.append(name)
+    return requested, unknown
+
+
+def project_surface_sections(payload: dict, sections: list[str]) -> dict:
+    """요청 섹션 + 항상 키만 남긴 투영.
+
+    빠진 섹션을 **이름으로** 함께 낸다(``sections_omitted``) — 클라이언트가 "요청 안 한 섹션"과
+    "생산자에 없는 섹션"을 구분하지 못하면 화면이 조용한 빈칸을 만든다(§3-O 조용한 폴백 금지).
+    """
+    kept = {key: payload[key] for key in _SURFACE_ALWAYS_KEYS if key in payload}
+    for name in sections:
+        if name in payload:
+            kept[name] = payload[name]
+    kept["projection"] = SURFACE_SECTION_PROJECTION
+    kept["sections_requested"] = list(sections)
+    kept["sections_included"] = [name for name in sections if name in payload]
+    kept["sections_omitted"] = [
+        name for name in _SURFACE_SECTION_KEYS
+        if name in payload and name not in kept
+    ]
+    return kept
 
 # ── 자동매매 토글이 쓰는 러너 수명 위임 상수(owner 2026-08-03) ─────────────────────
 # 대시보드는 러너를 직접 spawn/kill 하지 않는다. 수명 소유자는 공식 런처 하나뿐이고, 여기서는
@@ -871,6 +973,12 @@ def create_app(
     us_shadow_perf = UsShadowPerfReader(
         resolved_us_ledger_dir, resolved_us_state_dir, mode="counterfactual"
     )
+    # W13 §2-2: 미장 "왜 못 샀나" — US entry_deny(touch 됐는데 막힌 건) + 밴드 ABORT/WAIT 전이 +
+    # 대기 leg·보유 관리 좌표. 국장 ObservationReader 의 미장 자매이며 생산자는 전부 실재한다
+    # (인벤토리 §2 "관찰 이력 US 미배선" 해소). read-only·us_trade 미import.
+    us_entry_deny = UsEntryDenyReader(
+        resolved_us_ledger_dir, resolved_us_state_dir, mode="counterfactual"
+    )
     # DK-18 S7 D4: 보유 포지션 서술(왜 들어갔나·어떤 시나리오였나) — 조립기는 순수 함수
     # (trade.application.position_narrative)이고 이 글루는 **이미 만들어진 판독기**를 주입만 한다.
     # 표면·리뷰·미장을 각자 다시 열지 않는다(같은 화면에서 두 판독 경로가 갈리는 것을 막는다).
@@ -903,6 +1011,26 @@ def create_app(
     # SH-8.2(2026-07-21): 계층별 실증 진행 페이지 — 코드/git/실제 산출 파일에서만 도출(read-only·
     # plan.md/PHASES.md 손기록 비참조).
     progress = ProgressReader(_repo_root)
+    # W13 §3: ``/api/ops`` 5초 서버 캐시. 값 자체는 그대로 내보내고 **재계산만** 아낀다.
+    _ops_cache: dict[str, object] = {"payload": None, "at": -1.0}
+
+    def _ops_snapshot_cached() -> tuple[dict, float]:
+        """(스냅샷, 캐시 나이 초). TTL 안이면 같은 객체를 재사용한다(프로세스 전수 스캔 회피)."""
+        now = time.monotonic()
+        cached = _ops_cache["payload"]
+        at = float(_ops_cache["at"])  # type: ignore[arg-type]
+        if isinstance(cached, dict) and (now - at) < _OPS_TTL_SECONDS:
+            return cached, now - at
+        fresh = ops.snapshot()
+        _ops_cache["payload"] = fresh
+        _ops_cache["at"] = now
+        return fresh, 0.0
+
+    def _invalidate_ops_cache() -> None:
+        """조작 직후 호출 — 다음 GET 이 실제 프로세스 상태를 다시 본다(버튼↔배지 모순 차단)."""
+        _ops_cache["payload"] = None
+        _ops_cache["at"] = -1.0
+
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
     # 버튼을 눌렀을 때만 실행되는 읽기 전용 데스크 조언기. 생성 결과는 표시 캐시만 쓰며
     # 시나리오 큐·RiskGate·Execution 경로에 쓰기/import가 없다.
@@ -1040,8 +1168,18 @@ def create_app(
 
     @app.get("/api/ops")
     def ops_status() -> JSONResponse:
-        """OS 프로세스·pidfile·heartbeat 교차검증 운영 진실(read-only·구획별 fail-soft)."""
-        return JSONResponse(ops.snapshot())
+        """OS 프로세스·pidfile·heartbeat 교차검증 운영 진실(read-only·구획별 fail-soft).
+
+        W13 §3: 이 응답은 **OS 프로세스 전수 스캔**이라 실측 0.88~2.14초인데 전 화면이 15초마다
+        폴링했다(인벤토리 §6). 값이 초 단위로 바뀌는 축이 아니므로 서버가 :data:`_OPS_TTL_SECONDS`
+        동안 재사용한다. 조작(POST /api/control/*) 직후에는 캐시를 버려 버튼과 배지가 어긋나지
+        않게 한다 — 캐시가 "정지시켰는데 여전히 가동 중"을 몇 초 보여주면 안 된다.
+        """
+        payload, age = _ops_snapshot_cached()
+        return JSONResponse(payload, headers={
+            "Cache-Control": f"max-age={int(_OPS_TTL_SECONDS)}",
+            "X-Ops-Cache-Age-Ms": str(int(age * 1000)),
+        })
 
     @app.get("/progress", response_class=HTMLResponse)
     def progress_page() -> HTMLResponse:
@@ -1127,6 +1265,9 @@ def create_app(
                 "evidence_errors": (), "briefing_present_count": 0,
                 "blank_reason": f"계획 준수 복기를 만들지 못했습니다: {exc}"[:300],
             }
+        # W13 §2-6: 국장·미장 혼재 표를 시장별로 나눈 **추가** 블록(기존 items/cash/totals 키는
+        # 그대로 — 구 화면 무회귀). 합산은 환율이 있을 때만 내고 없으면 사유를 낸다.
+        lane["by_market"] = build_account_by_market(lane)
         lanes["MANUAL_EXTERNAL"] = lane
         return payload
 
@@ -1138,14 +1279,43 @@ def create_app(
             return JSONResponse(_overlay_live_toss_lane(payload))
         return JSONResponse(payload)
 
+    @app.get("/api/desk/surface/screens")
+    def desk_surface_screens() -> JSONResponse:
+        """화면별 섹션 계약(W13 §3) — 클라이언트가 ``?sections=`` 를 조립하는 SSOT.
+
+        화면이 자기 섹션 목록을 HTML 에 적어 두면 서버가 섹션을 옮길 때 그 화면만 조용히 빈칸이
+        된다. 목록은 여기 하나이고 화면은 이 응답을 읽어 요청을 만든다.
+        """
+        return JSONResponse({
+            "schema_version": "desk_surface_screens.v1",
+            "projection": SURFACE_SECTION_PROJECTION,
+            "always_keys": list(_SURFACE_ALWAYS_KEYS),
+            "known_sections": list(_SURFACE_SECTION_KEYS),
+            "screens": {name: list(keys) for name, keys in SCREEN_SECTIONS.items()},
+        })
+
     @app.get("/api/desk/surface")
-    def desk_surface_state() -> JSONResponse:
+    def desk_surface_state(sections: str | None = None) -> JSONResponse:
         """Desk boot projection.
 
         S13-1/2 이후 **정본 스냅샷 자체가** 봉·브리핑 이력 본문을 싣지 않아 사이드카는 정본과 같은
         형상이다(사이드카는 여전히 별도 파일이라 producer 교체 중에도 데스크가 완결 문서를 본다).
         본문은 전용 판독기가 소유한다: 봉 = ``/api/stock/chart``·``/latest`` · 이력 = MarketBriefStore.
+
+        W13 §3: ``?sections=a,b`` 로 **화면별 부분 요청**을 지원한다(화이트리스트 =
+        ``_SURFACE_SECTION_KEYS``). 미지 키는 400 이고(오타가 조용한 빈칸이 되지 않게),
+        파라미터 미지정은 종전과 **byte 동일**한 전체 문서다(하위호환).
         """
+        requested: list[str] | None = None
+        if sections is not None:
+            requested, unknown = _parse_surface_sections(sections)
+            if unknown:
+                return JSONResponse({
+                    "ok": False,
+                    "error_code": "UNKNOWN_SURFACE_SECTION",
+                    "error": f"알 수 없는 surface 섹션: {', '.join(unknown)}",
+                    "known_sections": list(_SURFACE_SECTION_KEYS),
+                }, status_code=400)
         payload = desk_surface.state()
         sidecar_path = desk_surface_snapshot_path(Path(surface_snapshot_path).parent)
         try:
@@ -1155,19 +1325,24 @@ def create_app(
             )
         except OSError:
             sidecar_current = False
+        def _served(document: dict) -> JSONResponse:
+            # 섹션 투영은 **마지막** 단계다 — 폴백 선택·토스 오버레이가 끝난 같은 문서에서 잘라야
+            # 부분 요청과 전체 요청이 같은 사실을 본다.
+            if requested is None or not isinstance(document, dict):
+                return JSONResponse(document)
+            return JSONResponse(project_surface_sections(document, requested))
+
         if (
             sidecar_current
             and isinstance(payload, dict)
             and payload.get("data_status") == "live"
         ):
-            return JSONResponse(_overlay_live_toss_lane(payload))
+            return _served(_overlay_live_toss_lane(payload))
         # Upgrade/crash-safe fallback while the producer has not written the matching sidecar yet.
         full = surface.state()
         if isinstance(full, dict) and full.get("schema_version") == "surface_snapshot.v1":
-            return JSONResponse(
-                build_desk_surface_projection(_overlay_live_toss_lane(full))
-            )
-        return JSONResponse(payload)
+            return _served(build_desk_surface_projection(_overlay_live_toss_lane(full)))
+        return _served(payload)
 
     @app.get("/api/desk/briefing")
     def desk_briefing_state() -> JSONResponse:
@@ -1695,6 +1870,43 @@ def create_app(
     def control_state() -> JSONResponse:
         return JSONResponse(_control_state())
 
+    # ── W13 §2-2 자동매매 화면 payload(KR/US 동일 블록 순서) ──────────────────────────
+    # 조립기는 판독기들을 **주입만** 받는다: 스냅샷·컨트롤은 이 파일이 이미 소유하고, 관찰 이력·
+    # 성과·포트폴리오·미장 거부는 기존 판독기 그대로다(같은 사실을 두 경로로 다시 만들지 않는다).
+    auto_desk = AutoDeskReader(
+        snapshot_fn=surface.state,
+        control_fn=_control_state,
+        ledger_dir=log_dir,
+        us_ledger_dir=resolved_us_ledger_dir,
+        mode="counterfactual",
+        observation_fn=observation.state,
+        us_why_not_fn=us_entry_deny.state,
+        kr_perf_fn=shadow_perf.state,
+        us_perf_fn=us_shadow_perf.state,
+        portfolio_fn=portfolio.state,
+        us_core_status_fn=lambda: load_us_core_status(
+            mode="counterfactual", ledger_dir=resolved_us_ledger_dir
+        ),
+        # 워치독 판정은 ops 캐시를 그대로 탄다(전수 프로세스 스캔을 화면마다 다시 돌리지 않는다).
+        watchdog_fn=lambda: _ops_snapshot_cached()[0].get("runner_watchdog"),
+        name_resolver=name_resolver,
+    )
+
+    @app.get("/api/auto")
+    def auto_desk_state(market: str = "KR", date: str | None = None) -> JSONResponse:
+        """자동매매 화면 8블록(W13 §2-2) — 상태·타임라인·파이프라인·관찰·보유·왜못샀나·성과·CORE.
+
+        ``market`` = KR|US(같은 블록 순서·다른 원장) · ``date`` 미지정 = 그 시장의 오늘 거래일.
+        판독 전용이며 이 라우트는 시나리오 큐·주문 경로에 아무것도 쓰지 않는다.
+        """
+        try:
+            return JSONResponse(auto_desk.state(market, date))
+        except ValueError as exc:
+            return JSONResponse({
+                "ok": False, "error_code": "UNKNOWN_MARKET", "error": str(exc)[:200],
+                "known_markets": ["KR", "US"],
+            }, status_code=400)
+
     @app.post("/api/control/kill")
     def control_kill(body: dict) -> JSONResponse:
         """kill switch 직접 flip — 형식 = trade/risk/kill_switch.py activate/deactivate 와 패리티
@@ -1775,6 +1987,10 @@ def create_app(
                 )
         except OSError as exc:
             return f"공식 런처 위임 실패: {exc!r}"
+        finally:
+            # 프로세스 수명이 바뀌는 유일한 지점이다 — 여기서 캐시를 버려야 다음 ``/api/ops`` 가
+            # "기동/정지 위임 이전"의 5초짜리 옛 사실을 보여주지 않는다(버튼↔배지 모순 차단).
+            _invalidate_ops_cache()
         return None
 
     @app.post("/api/control/bot")
