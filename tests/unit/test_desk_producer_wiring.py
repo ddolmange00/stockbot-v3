@@ -1286,7 +1286,7 @@ def test_account_all_tab_shows_the_unknown_bucket_and_marks_the_row() -> None:
 # ── ⑩-4 신선도 배지 어휘 ──────────────────────────────────────────────────────
 def test_freshness_badge_separates_stale_only_from_broken(tmp_path) -> None:
     """DEGRADED 의 두 원인을 한 낱말로 뭉개지 않는다(낡음만 = '일부 낡음')."""
-    decls = [_var("FRESH_TONE"), _var("FRESH_KO"), _fn("freshOf"), _fn("freshBadgeHtml")]
+    decls = [_var("FRESH_TONE"), _var("FRESH_KO"), _fn("freshOf"), _fn("freshKo"), _fn("freshBadgeHtml")]
     cases = {
         "stale_only": ({"broken_sections": [], "stale_sections": ["sector_rs"]}, "일부 낡음"),
         "broken_only": ({"broken_sections": ["candidates"], "stale_sections": []}, "일부 손상"),
