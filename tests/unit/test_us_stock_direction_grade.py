@@ -1,8 +1,11 @@
 """W6-g 미장 종목 상대방향 등급 — 커널 공유 락·계약 동결·look-ahead·CA 가드·USD 비용 함수.
 
 잠그는 계약:
-  · **계산은 커널 하나다.** KR(``sdg.r1``)과 US(``usdg.r1``)가 같은 함수 객체를 돌고, 같은 입력에
-    같은 등급·같은 정산을 낸다(이 파일의 파리티 테스트가 두 모듈을 나란히 돌려 비교한다).
+  · **계산은 커널 하나다.** KR(``sdg.r1``)과 US(현행 ``usdg.r2``)가 같은 함수 객체를 돌고, 같은
+    입력에 같은 등급·같은 정산을 낸다(이 파일의 파리티 테스트가 두 모듈을 나란히 돌려 비교한다).
+  · **revision 이 관측을 가른다.** 원장은 append-only 라 구 ``usdg.r1`` 행이 남고, 정산은 현행
+    revision 만 집계하며 구 행은 ``superseded_revision_rows`` 로 수만 낸다(합쳐 세면 유니버스가
+    다른 관측이 한 시계열이 되어 NW t 가 위조된다). 구 계약은 **판독 락**으로 유지한다.
   · 계약 dict 는 **전량 동결**이다(피처·정규화·유니버스 임계·2팔 임계·비용 모델·가중 0).
   · 어휘가 세 자리(커널·KR·US)에서 **같은 문자열**이다 — 두 시장의 탈락 표를 나란히 읽기 위해.
   · 커널 forward 측정기는 KR ``measure_symbol_forward`` 의 NEXT_OPEN 팔과 **분기·어휘가 같다**.
@@ -334,7 +337,7 @@ def test_kernel_forward_measure_matches_the_kr_primitive_on_a_measured_case():
 
 def test_contract_dict_is_frozen_field_by_field():
     assert usdg.CONTRACT.to_dict() == {
-        "revision": "usdg.r1",
+        "revision": "usdg.r2",
         "features": [
             {"name": "mom_63", "lookback_sessions": 63, "weight": -1.0},
             {"name": "mom_21", "lookback_sessions": 21, "weight": -1.0},
@@ -344,7 +347,7 @@ def test_contract_dict_is_frozen_field_by_field():
         "grade_buckets": 5,
         "size_buckets": 5,
         "min_cross_section": 50,
-        "min_market_cap_usd": 0.0,
+        "min_market_cap_usd": 300_000_000.0,
         "min_turnover_usd": 10_000_000.0,
         "metric": "rank_ic_spearman",
         "horizon_days": 21,
@@ -366,6 +369,49 @@ def test_contract_dict_is_frozen_field_by_field():
         "slippage_bps": 5.0,
         "weight": 0.0,
     }
+
+
+def test_r1_stays_readable_and_differs_from_r2_in_exactly_one_axis():
+    """구 ``usdg.r1`` 은 **판독 락**이다 — 원장에 남은 r1 관측을 재구성할 수 있어야 하고, r2 와
+    다른 것은 시총 하한 하나여야 한다(다른 축이 같이 움직였으면 두 revision 은 비교 불가다)."""
+    r1 = usdg.UsStockDirectionGradeContract(
+        revision="usdg.r1", min_market_cap_usd=usdg.US_MEASUREMENT_MIN_MARKET_CAP_USD_R1
+    )
+    r1_dict, r2_dict = r1.to_dict(), usdg.CONTRACT.to_dict()
+    assert r1_dict["revision"] == "usdg.r1"
+    assert r1_dict["min_market_cap_usd"] == 0.0
+    assert r2_dict["revision"] == "usdg.r2"
+    assert r2_dict["min_market_cap_usd"] == 300_000_000.0
+    assert r1_dict.keys() == r2_dict.keys()
+    assert {
+        key for key in r1_dict if r1_dict[key] != r2_dict[key]
+    } == {"revision", "min_market_cap_usd"}
+
+
+def test_a_revision_label_cannot_carry_a_different_universe_floor():
+    """같은 revision 라벨로 다른 임계를 쓰면 원장 행이 거짓말을 한다 — 생성 시점에 막는다."""
+    with pytest.raises(usdg.UsStockDirectionGradeError):
+        usdg.UsStockDirectionGradeContract(revision="usdg.r1")          # r1 라벨 + r2 임계
+    with pytest.raises(usdg.UsStockDirectionGradeError):
+        usdg.UsStockDirectionGradeContract(min_market_cap_usd=0.0)      # r2 라벨 + r1 임계
+    with pytest.raises(usdg.UsStockDirectionGradeError):
+        usdg.UsStockDirectionGradeContract(min_turnover_usd=5.0e6)      # r2 라벨 + 다른 거래대금
+    assert usdg.FROZEN_UNIVERSE_FLOORS["usdg.r2"] == (300_000_000.0, 10_000_000.0)
+    # 등재되지 않은 라벨(테스트 전용)은 잠그지 않는다 — 실제 원장 라벨만 대상이다.
+    assert usdg.UsStockDirectionGradeContract(
+        revision="usdg.test", min_market_cap_usd=1.0
+    ).min_market_cap_usd == 1.0
+
+
+def test_ledger_terms_rebuild_carries_the_row_revision_not_the_current_label():
+    """구 r1 행으로 만든 계약 객체는 **자기가 r1 이라고 말한다**(재구성물의 라벨 위조 금지)."""
+    r1 = usdg.UsStockDirectionGradeContract(
+        revision="usdg.r1", min_market_cap_usd=usdg.US_MEASUREMENT_MIN_MARKET_CAP_USD_R1
+    )
+    rebuilt = usdg.contract_from_ledger_terms(r1.to_dict())
+    assert rebuilt.revision == "usdg.r1"
+    assert rebuilt.min_market_cap_usd == 0.0
+    assert rebuilt.cost_terms() == r1.cost_terms()
 
 
 def test_contract_rates_come_from_the_us_cost_ssot():
@@ -451,6 +497,42 @@ def test_thin_turnover_and_missing_cap_drop_with_distinct_reasons():
     assert observation.excluded[usdg.EXCLUDE_BELOW_UNIVERSE_FLOOR] == 1
     assert observation.excluded[usdg.EXCLUDE_NO_MARKET_CAP] == 1
     assert {thin, capless}.isdisjoint({row.symbol for row in observation.rows})
+
+
+def test_micro_cap_drops_under_r2_but_was_in_universe_under_r1():
+    """``usdg.r2`` 의 시총 하한 3e8 이 실제로 유니버스를 자르는가 — r1 계약으로 같은 입력을
+    돌리면 그 종목이 그대로 들어온다(하한이 값을 하고 있다는 증명 · owner 결정의 실효 확인)."""
+    panel, universe, observation_date, caps = _observation_fixture()
+    window = CALENDAR[: CALENDAR.index(observation_date) + 1]
+    micro, small = _us_symbol(910), _us_symbol(911)
+    for symbol in (micro, small):
+        _fill_series(panel, symbol, dates=window, start_close=100.0, step=0.2)
+    caps[micro] = 2.5e8          # 하한 바로 아래(마이크로캡)
+    caps[small] = 3.5e8          # 하한 바로 위(스몰캡 — 범위는 넓게 유지한다)
+    members = (
+        *universe,
+        usdg.UsUniverseMember(symbol=micro),
+        usdg.UsUniverseMember(symbol=small),
+    )
+    r2 = _build(panel, members, observation_date, caps)
+    r1 = _build(
+        panel,
+        members,
+        observation_date,
+        caps,
+        contract=usdg.UsStockDirectionGradeContract(
+            revision="usdg.r1", min_market_cap_usd=usdg.US_MEASUREMENT_MIN_MARKET_CAP_USD_R1
+        ),
+    )
+    r2_symbols = {row.symbol for row in r2.rows}
+    r1_symbols = {row.symbol for row in r1.rows}
+    assert micro not in r2_symbols and small in r2_symbols
+    assert {micro, small} <= r1_symbols
+    assert len(r1.rows) - len(r2.rows) == 1
+    assert r2.excluded[usdg.EXCLUDE_BELOW_UNIVERSE_FLOOR] == 1
+    assert usdg.EXCLUDE_BELOW_UNIVERSE_FLOOR not in r1.excluded
+    # 시총이 **없는** 종목은 두 계약 모두에서 같은 사유로 빠진다(하한과 결측은 다른 사실이다).
+    assert usdg.EXCLUDE_NO_MARKET_CAP not in r2.excluded
 
 
 def test_backfilled_membership_is_stamped_not_hidden():
@@ -704,11 +786,21 @@ def test_blank_observation_is_not_registered(tmp_path: Path):
     assert not ledger.exists()
 
 
-def _synthetic_report(
-    *, months: int, ladder_step: float, top_edge: float = 0.0
-) -> usdg.UsStockDirectionGradeReport:
-    """관측 ``months`` 개를 만들어 정산(KR 자매 테스트와 같은 합성 규약)."""
-    panel = _Panel()
+def _synthetic_ledger(
+    *,
+    months: int,
+    ladder_step: float,
+    top_edge: float = 0.0,
+    contract: usdg.UsStockDirectionGradeContract = usdg.CONTRACT,
+    symbol_offset: int = 0,
+    panel: _Panel | None = None,
+) -> tuple[list[usdg.UsLedgerRow], _Panel]:
+    """관측 ``months`` 개의 원장 행 + 그 행들이 정산 때 읽을 패널.
+
+    ``contract`` 와 ``symbol_offset`` 은 **revision 분리** 테스트용이다 — 같은 관측일에 서로 다른
+    revision 행이 공존하는 실제 원장(append-only)을 그대로 재현한다.
+    """
+    panel = panel or _Panel()
     ledger_rows: list[usdg.UsLedgerRow] = []
     for month in range(months):
         observation_date = CALENDAR[3 + month * 5]
@@ -717,7 +809,7 @@ def _synthetic_report(
         rows: list[dict] = []
         for bucket, label in enumerate(kernel.GRADE_LABELS):
             for member in range(3):
-                symbol = f"{_us_symbol(month * 20 + bucket * 3 + member)}"
+                symbol = f"{_us_symbol(symbol_offset + month * 20 + bucket * 3 + member)}"
                 jitter = 0.45 * ladder_step * (((month * 7 + bucket * 3 + member) % 5) - 2)
                 target = ladder_step * bucket + jitter + (top_edge if label == "Q5" else 0.0)
                 rows.append(
@@ -740,12 +832,22 @@ def _synthetic_report(
             usdg.UsLedgerRow(
                 observation_date=observation_date,
                 decision_at_utc=usdg.decision_moment_utc(observation_date),
-                revision=usdg.CONTRACT.revision,
+                revision=contract.revision,
                 membership_basis=kernel.MEMBERSHIP_BACKFILLED,
-                contract=usdg.CONTRACT.to_dict(),
+                contract=contract.to_dict(),
                 rows=tuple(rows),
             )
         )
+    return ledger_rows, panel
+
+
+def _synthetic_report(
+    *, months: int, ladder_step: float, top_edge: float = 0.0
+) -> usdg.UsStockDirectionGradeReport:
+    """관측 ``months`` 개를 만들어 정산(KR 자매 테스트와 같은 합성 규약)."""
+    ledger_rows, panel = _synthetic_ledger(
+        months=months, ladder_step=ladder_step, top_edge=top_edge
+    )
     live = panel.panel()
     return usdg.build_us_report(
         ledger_rows,
@@ -753,6 +855,142 @@ def _synthetic_report(
         panel_for=lambda _row, _start, _end: live,
         generated_at_utc="2026-09-06T00:00:00Z",
     )
+
+
+_R1 = usdg.UsStockDirectionGradeContract(
+    revision="usdg.r1", min_market_cap_usd=usdg.US_MEASUREMENT_MIN_MARKET_CAP_USD_R1
+)
+
+
+def _mixed_revision_reports(
+    *, months: int = 26
+) -> tuple[usdg.UsStockDirectionGradeReport, usdg.UsStockDirectionGradeReport,
+           usdg.UsStockDirectionGradeReport]:
+    """같은 관측일에 r1·r2 행이 공존하는 원장 → (r2 단독, r1 단독, 섞인 원장의 r2 리포트).
+
+    두 revision 은 사다리 방향을 반대로 둔다 — 합쳐 세면 2팔 수치가 **반드시** 달라지므로
+    "섞였는지"가 값으로 드러난다(수치가 우연히 같아 통과하는 일이 없다).
+    """
+    r2_rows, panel = _synthetic_ledger(months=months, ladder_step=0.004, top_edge=0.05)
+    r1_rows, panel = _synthetic_ledger(
+        months=months, ladder_step=-0.004, top_edge=-0.05,
+        contract=_R1, symbol_offset=4000, panel=panel,
+    )
+    live = panel.panel()
+
+    def build(rows, contract):
+        return usdg.build_us_report(
+            rows,
+            calendar=CALENDAR,
+            panel_for=lambda _row, _start, _end: live,
+            generated_at_utc="2026-09-06T00:00:00Z",
+            contract=contract,
+        )
+
+    return (
+        build(r2_rows, usdg.CONTRACT),
+        build(r1_rows, _R1),
+        build([*r1_rows, *r2_rows], usdg.CONTRACT),
+    )
+
+
+def test_report_settles_only_the_current_revision_and_counts_the_superseded():
+    """원장은 append-only 라 r1 관측이 남는다 — 정산은 **현행 revision 만** 집계하고 구 행은
+    수만 낸다. 합쳐 세면 유니버스가 다른 관측이 한 시계열이 되어 NW t 가 위조된다."""
+    pure_r2, pure_r1, mixed = _mixed_revision_reports()
+    assert (mixed.ledger_rows, mixed.superseded_revision_rows) == (26, 26)
+    assert (pure_r2.ledger_rows, pure_r2.superseded_revision_rows) == (26, 0)
+    # 섞인 원장의 산출 = r2 단독 산출과 **완전히 같다**(팔·판정·정산행 전부).
+    assert mixed.to_dict()["arms"] == pure_r2.to_dict()["arms"]
+    assert mixed.verdict.to_dict() == pure_r2.verdict.to_dict()
+    assert [s.observation_date for s in mixed.settlements] == [
+        s.observation_date for s in pure_r2.settlements
+    ]
+    assert mixed.to_dict()["measured_observations"] == 26
+    # 반대 사다리인 r1 은 다른 결론을 낸다 — 그래서 위 항등식이 "섞이지 않았음"의 증거가 된다.
+    assert [arm.conclusion for arm in pure_r1.arms] != [arm.conclusion for arm in pure_r2.arms]
+    assert pure_r1.verdict.status != pure_r2.verdict.status
+
+
+def test_the_same_ledger_settles_to_each_revision_when_asked_for_it():
+    """구 revision 을 **판독**할 수 있어야 한다 — 같은 파일에서 r1 계약으로 정산하면 r1 표본이
+    나오고 r2 행이 superseded 로 세어진다(대칭). 구 관측을 지워서 문제를 없애지 않는다."""
+    _pure_r2, pure_r1, _mixed = _mixed_revision_reports()
+    r2_rows, panel = _synthetic_ledger(months=26, ladder_step=0.004, top_edge=0.05)
+    r1_rows, panel = _synthetic_ledger(
+        months=26, ladder_step=-0.004, top_edge=-0.05,
+        contract=_R1, symbol_offset=4000, panel=panel,
+    )
+    live = panel.panel()
+    mixed_as_r1 = usdg.build_us_report(
+        [*r1_rows, *r2_rows],
+        calendar=CALENDAR,
+        panel_for=lambda _row, _start, _end: live,
+        generated_at_utc="2026-09-06T00:00:00Z",
+        contract=_R1,
+    )
+    assert (mixed_as_r1.ledger_rows, mixed_as_r1.superseded_revision_rows) == (26, 26)
+    assert mixed_as_r1.to_dict()["arms"] == pure_r1.to_dict()["arms"]
+    assert mixed_as_r1.to_dict()["contract"]["revision"] == "usdg.r1"
+    assert mixed_as_r1.to_dict()["contract"]["min_market_cap_usd"] == 0.0
+
+
+def test_unreadable_or_unlabelled_ledger_rows_are_counted_not_silently_dropped(tmp_path: Path):
+    """revision 이 없는(손상) 행도 **superseded 로 세어진다** — 조용히 사라지면 표본 수가 왜
+    N 인지 리포트만 보고 설명되지 않는다."""
+    ledger = tmp_path / "us_grade.jsonl"
+    rows, panel = _synthetic_ledger(months=3, ladder_step=0.004)
+    live = panel.panel()
+    records = [
+        {
+            "schema": usdg.US_STOCK_DIRECTION_GRADE_SCHEMA,
+            "revision": row.revision,
+            "observation_date": row.observation_date,
+            "decision_at_utc": row.decision_at_utc,
+            "membership_basis": row.membership_basis,
+            "contract": dict(row.contract),
+            "rows": [dict(item) for item in row.rows],
+        }
+        for row in rows
+    ]
+    # revision 키가 빠진 행(구 스키마·부분 기록) 1건.
+    records.append(
+        {
+            "schema": usdg.US_STOCK_DIRECTION_GRADE_SCHEMA,
+            "observation_date": "20260101",
+            "contract": usdg.CONTRACT.to_dict(),
+            "rows": [],
+        }
+    )
+    ledger.write_text(
+        "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    loaded = usdg.load_ledger(ledger)
+    assert len(loaded) == 4
+    report = usdg.build_us_report(
+        loaded,
+        calendar=CALENDAR,
+        panel_for=lambda _row, _start, _end: live,
+        generated_at_utc="2026-09-06T00:00:00Z",
+    )
+    assert (report.ledger_rows, report.superseded_revision_rows) == (3, 1)
+    assert report.to_dict()["superseded_revision_rows"] == 1
+
+
+def test_registration_keeps_both_revisions_for_the_same_observation_date(tmp_path: Path):
+    """같은 관측일이라도 revision 이 다르면 **둘 다 남는다**(재등록 차단은 revision 안에서만)."""
+    panel, universe, observation_date, caps = _observation_fixture()
+    ledger = tmp_path / "us_grade.jsonl"
+    r1_observation = _build(panel, universe, observation_date, caps, contract=_R1)
+    r2_observation = _build(panel, universe, observation_date, caps)
+    stamp = "2026-09-06T00:00:00+00:00"
+    assert usdg.register_observation(r1_observation, ledger_path=ledger, registered_at_utc=stamp)
+    assert usdg.register_observation(r2_observation, ledger_path=ledger, registered_at_utc=stamp)
+    assert not usdg.register_observation(r2_observation, ledger_path=ledger, registered_at_utc=stamp)
+    assert usdg.registered_observation_dates(ledger, revision="usdg.r1") == {observation_date}
+    assert usdg.registered_observation_dates(ledger, revision="usdg.r2") == {observation_date}
+    assert [row.revision for row in usdg.load_ledger(ledger)] == ["usdg.r1", "usdg.r2"]
 
 
 def test_small_sample_refuses_to_conclude_in_either_arm():

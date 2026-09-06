@@ -13,6 +13,7 @@ fixture 는 2026-09-05 실호출 원문 그대로다(수정 0):
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import io
 import zipfile
@@ -403,8 +404,24 @@ class TestReadMembership:
         assert "ZZZZ" in result["blank_reason"]
 
 
+def _code_without_prose(module_path: str) -> str:
+    """모듈 소스에서 **도크스트링을 뺀 코드**(주석은 unparse 가 이미 버린다).
+
+    배선 금지 가드는 "코드가 이 모듈을 부르는가"를 물어야 한다 — 원문 문자열 검사로는 잣대 결정을
+    적어 둔 **서술**까지 배선으로 오판한다(2026-09-06 실제 발생: 섹터 SSOT 결정 각인이 걸렸다).
+    """
+    tree = ast.parse(Path(module_path).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(
+            node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
+        ) and ast.get_docstring(node) is not None:
+            node.body = node.body[1:] or [ast.Pass()]
+    return ast.unparse(ast.fix_missing_locations(tree))
+
+
 class TestNoSectorSsotWiring:
-    """섹터 소속 판정은 아직 us_sector_provider 가 소유한다 — 이번 슬라이스는 관측만 얹는다."""
+    """섹터 소속 판정은 계속 us_sector_provider 가 소유한다(owner 잣대 결정 2026-09-06) —
+    SPDR 은 교차검증 전용이라 소속·후보 경로가 이 모듈을 **부르지 않는다**."""
 
     @pytest.mark.parametrize(
         "module_path",
@@ -417,5 +434,21 @@ class TestNoSectorSsotWiring:
     def test_sector_and_candidate_path_do_not_import_the_provider(
         self, module_path: str
     ) -> None:
-        source = Path(module_path).read_text(encoding="utf-8")
-        assert "spdr_sector_holdings" not in source
+        # 서술(도크스트링)은 배선이 아니다 — 코드에서의 언급만 금지한다(import·문자열 인자 포함).
+        assert "spdr_sector_holdings" not in _code_without_prose(module_path)
+
+    def test_the_wiring_guard_still_catches_a_real_import(self, tmp_path: Path) -> None:
+        """뮤테이션 — 도크스트링을 걷어낸 뒤에도 **진짜 배선**은 잡힌다(가드 약화 0)."""
+        wired = tmp_path / "wired.py"
+        wired.write_text(
+            '"""spdr_sector_holdings 를 쓰지 않는다는 서술."""\n'
+            "from us_trade.observe.providers import spdr_sector_holdings\n",
+            encoding="utf-8",
+        )
+        assert "spdr_sector_holdings" in _code_without_prose(str(wired))
+        prose_only = tmp_path / "prose.py"
+        prose_only.write_text(
+            '"""spdr_sector_holdings 는 교차검증 전용이다."""\nX = 1\n',
+            encoding="utf-8",
+        )
+        assert "spdr_sector_holdings" not in _code_without_prose(str(prose_only))

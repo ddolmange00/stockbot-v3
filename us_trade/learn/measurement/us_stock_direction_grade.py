@@ -29,22 +29,40 @@ KR 자매(``trade.learn.measurement.stock_direction_grade``, 계약 ``sdg.r1``)�
    :data:`TURNOVER_SOURCE_US_BAR`).
 5. **유니버스 임계** — 거래대금 하한은 저장소의 미장 유동성 SSOT 기본값(``US_SCAN_MIN_ADV_USD``
    = 1e7 USD)을 **동결**해 쓴다(계약은 env 를 읽지 않는다 — 계약이 흔들리면 관측이 흔들린다).
-   시총 하한은 **두지 않는다**: 이 저장소에 미장 시총 임계 SSOT 가 없고, 없는 임계를 지어내면
-   등록되지 않은 prior 가 관측에 섞인다. 시총은 규모 구간(S1~S5)에만 쓰이고, 값이 없는 종목
-   (screener 가 ``0.00`` 으로 내는 SPAC·백지수표 등)은 ``no_market_cap`` 으로 탈락한다.
-   **KR 과의 비대칭이며 감추지 않는다** — KR 은 시총 하한 300억원이 있다.
+   시총 하한은 ``usdg.r2`` 에서 **3억 USD** 로 들어왔다(``usdg.r1`` 은 0 = 하한 없음). owner 결정
+   "미장은 시총 범위를 좀 크게 잡아야 수익 먹을 기회가 커질거같아"(2026-09-06)를 계약으로 옮긴
+   것이고, **범위는 넓게 유지**한다 — 스몰캡 이상 전부가 들어오고 잘려 나가는 것은 마이크로/
+   나노캡뿐이다(그 구간은 screener 시총 스냅샷의 품질과 실체결 가능성이 함께 낮다). 값 자체는
+   미장 시총 임계 SSOT 가 이 저장소에 여전히 없어서 **등록된 prior**(``UNMEASURED_PRIOR``)로
+   둔다: KR ``sdg.r1`` 의 300억원(≈2,200만 USD)보다 크지만 미장 유동성 단위가 다르고 거래대금
+   하한 1e7 USD 와 같은 자릿수라 정합한다. 시총은 그 위에서 규모 구간(S1~S5)에도 쓰이고, 값이
+   없는 종목(screener 가 ``0.00`` 으로 내는 SPAC·백지수표 등)은 ``no_market_cap`` 으로 탈락한다.
 6. **비용축이 상수가 아니다** — FINRA TAF 가 주당 정액이라 왕복 비용이 가격의 함수다
    (:meth:`trade.shared.quant.us_cost_model.UsCostModel.round_trip_pct` 는 ``price`` 필수).
    그래서 계약은 비용 **상수** 대신 **모델과 대표가 규약**을 동결하고, 관측마다 실제 쓴 값을
    정산 행에 남긴다(``round_trip_cost_pct``). 대표가 = 상위 분위 바스켓의 **진입 시가 중앙값**
    (평균이 아니라 중앙값 — 한 종목의 고가/저가가 바스켓 비용을 혼자 정하지 않게).
 
-## 계약 (결과를 보기 **전** 고정 — ``usdg.r1``)
+## 계약 (결과를 보기 **전** 고정 — 현행 ``usdg.r2``)
 
 피처 3축(``mom_63``/``mom_21``/``rev_5``, 가중 -1 = 역행 prior)·정규화·분위·지평·기준가·대조군·
 최소 관측 24·|t| ≥ 2 는 KR ``sdg.r1`` 과 **같은 값**이다. 미장 데이터를 보고 고른 것이 아니라
-KR 축을 그대로 옮긴 prior 이며, 그래서 두 시장의 결과가 비교 가능하다. 바꾸려면 ``revision``
-을 올려야 하고 그 순간 관측이 처음부터 다시 쌓인다.
+KR 축을 그대로 옮긴 prior 이며, 그래서 두 시장의 결과가 비교 가능하다.
+
+### revision 이력
+
+| revision | 바뀐 것 | 사유 |
+|---|---|---|
+| ``usdg.r1`` | 시총 하한 0(하한 없음) | 미장 시총 임계 SSOT 부재 — 지어내지 않음 |
+| ``usdg.r2`` | 시총 하한 **3e8 USD** | owner 결정(2026-09-06, §5) — 마이크로/나노캡 제외, 범위는 스몰캡 이상 전부 유지 |
+
+**revision 은 관측을 갈라놓는다.** 등록 원장은 append-only 라 r1 행이 그대로 남고(삭제하지
+않는다 — 지운 표본은 검증할 수 없다), 정산 리포트는 **현행 revision 행만** 집계하며 다른
+revision 행은 :data:`UsStockDirectionGradeReport.superseded_revision_rows` 로 **수만** 낸다.
+두 revision 의 관측을 한 표본으로 합치면 서로 다른 유니버스에서 나온 IC 를 같은 시계열로
+세는 것이라 t 값이 위조된다. 계약이 흔들리면 관측이 흔들리므로 임계를 또 만지려면 revision 을
+다시 올려야 하고, 그 순간 표본은 다시 0 부터 쌓인다(:data:`FROZEN_UNIVERSE_FLOORS` 가 같은
+revision 라벨로 다른 임계를 쓰는 것을 생성 시점에 막는다).
 
 ## 정직 라벨 — 이 원장은 전건 ``BACKFILLED_SNAPSHOT`` 이다
 
@@ -154,9 +172,26 @@ MARKET_CAP_SOURCE_SCREENER_SNAPSHOT = "nasdaq_screener_snapshot"
 #: 이는 KR 이 관측일 하루의 공식 체결대금과 비교하는 것과 같은 규약이다.
 US_MEASUREMENT_MIN_TURNOVER_USD = 10_000_000.0
 
-#: 측정 유니버스 시총 하한(USD) — **없다**(0.0). 미장 시총 임계 SSOT 가 이 저장소에 없어서
-#: 지어내지 않는다(모듈 도크스트링 §5). 시총은 규모 구간에만 쓰이고 값이 없으면 탈락한다.
-US_MEASUREMENT_MIN_MARKET_CAP_USD = 0.0
+#: 측정 유니버스 시총 하한(USD) — 현행 ``usdg.r2`` = **3e8**(마이크로/나노캡 제외). owner 결정
+#: (2026-09-06 "미장은 시총 범위를 좀 크게 잡아야 수익 먹을 기회가 커질거같아")을 계약으로 옮긴
+#: ``UNMEASURED_PRIOR`` 다 — 미장 시총 임계 SSOT 는 여전히 없고, 이 값은 측정 결과가 아니라
+#: 등록된 전제다(모듈 도크스트링 §5). 시총은 그 위에서 규모 구간에도 쓰이고 값이 없으면 탈락한다.
+US_MEASUREMENT_MIN_MARKET_CAP_USD = 300_000_000.0
+
+#: 구 계약 ``usdg.r1`` 의 시총 하한(하한 없음). 값은 **판독 전용**이다 — 원장에 남아 있는 r1
+#: 관측을 재구성할 때만 쓰고, 새 관측은 현행 revision 으로만 등록된다.
+US_MEASUREMENT_MIN_MARKET_CAP_USD_R1 = 0.0
+
+#: revision 별 **동결 유니버스 임계** ``(시총 하한, 거래대금 하한)``. 같은 revision 라벨로 다른
+#: 임계를 쓰면 원장 행이 거짓말을 하므로(행은 revision 으로만 구분된다) 계약 생성 시점에 막는다.
+#: 여기 없는 revision(테스트용 임시 라벨)은 검사하지 않는다 — 실제 원장 라벨만 잠근다.
+FROZEN_UNIVERSE_FLOORS: dict[str, tuple[float, float]] = {
+    "usdg.r1": (US_MEASUREMENT_MIN_MARKET_CAP_USD_R1, US_MEASUREMENT_MIN_TURNOVER_USD),
+    "usdg.r2": (US_MEASUREMENT_MIN_MARKET_CAP_USD, US_MEASUREMENT_MIN_TURNOVER_USD),
+}
+
+#: 현행 계약 revision — 새 관측이 등록되는 라벨.
+US_STOCK_DIRECTION_GRADE_REVISION = "usdg.r2"
 
 #: 왕복 비용 대표가 규약 — 상위 분위 바스켓의 진입 시가 **중앙값**.
 COST_PRICE_TOP_BUCKET_MEDIAN_ENTRY_OPEN = "TOP_BUCKET_MEDIAN_ENTRY_OPEN"
@@ -181,9 +216,13 @@ class UsStockDirectionGradeContract(DirectionGradeContract):
 
     US 가 더하는 축: 달러 유니버스 임계 2종과 **비용 모델**(상수가 아니다 — 주당 정액 TAF 때문에
     가격의 함수라, 계약은 모델 요율과 대표가 규약을 동결한다).
+
+    기본값은 **현행 revision**(``usdg.r2`` — 시총 하한 3e8 USD)이다. 원장에 남아 있는 구
+    ``usdg.r1`` 관측을 재구성하려면 ``revision``·``min_market_cap_usd`` 를 함께 그 값으로 주면
+    되고(:data:`FROZEN_UNIVERSE_FLOORS` 가 짝이 맞는지 검사한다), 한쪽만 바꾸면 생성이 거부된다.
     """
 
-    revision: str = "usdg.r1"
+    revision: str = US_STOCK_DIRECTION_GRADE_REVISION
     features: tuple[tuple[str, int, float], ...] = (
         ("mom_63", 63, -1.0),
         ("mom_21", 21, -1.0),
@@ -206,6 +245,13 @@ class UsStockDirectionGradeContract(DirectionGradeContract):
             )
         if self.min_turnover_usd < 0.0 or self.min_market_cap_usd < 0.0:
             raise UsStockDirectionGradeError("universe floors must be >= 0")
+        frozen = FROZEN_UNIVERSE_FLOORS.get(self.revision)
+        if frozen is not None and (self.min_market_cap_usd, self.min_turnover_usd) != frozen:
+            raise UsStockDirectionGradeError(
+                f"{self.revision} 의 동결 유니버스 임계는 {frozen} 인데 "
+                f"{(self.min_market_cap_usd, self.min_turnover_usd)} 로 만들려 했다 — 같은 "
+                "revision 라벨로 다른 임계를 쓰면 원장 행이 거짓말을 한다(revision 을 올려라)"
+            )
 
     def universe_terms(self) -> dict[str, Any]:
         return {
@@ -243,6 +289,10 @@ def contract_from_ledger_terms(terms: Mapping[str, Any]) -> UsStockDirectionGrad
     정산은 **그 행이 등록될 때의 계약**으로 해야 한다(문서 상단 계약을 사후에 적용하면 그게 곧
     사후 선택이다). 필드가 없으면 현재 계약값으로 채우지 않고 :class:`UsStockDirectionGradeError`
     를 낸다 — 구 스키마 행을 새 요율로 조용히 정산하지 않는다.
+
+    revision 과 유니버스 임계는 **셋이 다 있을 때만** 함께 복원한다(하나만 옮기면
+    :data:`FROZEN_UNIVERSE_FLOORS` 짝이 깨져 생성이 거부된다). 그래서 구 ``usdg.r1`` 행으로
+    만든 계약 객체는 자기가 r1 이라고 말한다 — 재구성물이 현행 라벨을 달고 다니지 않게.
     """
     required = (
         "round_trip_cost_price_basis",
@@ -259,6 +309,13 @@ def contract_from_ledger_terms(terms: Mapping[str, Any]) -> UsStockDirectionGrad
             f"ledger contract is missing the frozen cost axis {missing} — 구 계약 행을 현재 "
             "요율로 정산하지 않는다"
         )
+    identity: dict[str, Any] = {}
+    if all(key in terms for key in ("revision", "min_market_cap_usd", "min_turnover_usd")):
+        identity = {
+            "revision": str(terms["revision"]),
+            "min_market_cap_usd": float(terms["min_market_cap_usd"]),
+            "min_turnover_usd": float(terms["min_turnover_usd"]),
+        }
     return UsStockDirectionGradeContract(
         cost_model=UsCostModel(
             commission_rate_pct=float(terms["commission_rate_pct"]),
@@ -269,6 +326,7 @@ def contract_from_ledger_terms(terms: Mapping[str, Any]) -> UsStockDirectionGrad
         cost_price_basis=str(terms["round_trip_cost_price_basis"]),
         cost_market_entry=bool(terms["round_trip_cost_market_entry"]),
         cost_market_exit=bool(terms["round_trip_cost_market_exit"]),
+        **identity,
     )
 
 
@@ -674,7 +732,13 @@ def settle_us_observation(
 
 @dataclass(frozen=True)
 class UsStockDirectionGradeReport:
-    """원장에서 전량 재생되는 정산 리포트(원장이 아니다 — 매 실행에서 통째로 다시 쓴다)."""
+    """원장에서 전량 재생되는 정산 리포트(원장이 아니다 — 매 실행에서 통째로 다시 쓴다).
+
+    ``ledger_rows`` 는 **현행 revision 행 수**이고, 다른 revision 행은 정산·2팔·판정 어디에도
+    들어가지 않는다(:attr:`superseded_revision_rows` 로 수만 낸다). 원장이 append-only 라 구
+    revision 관측은 파일에 남아 있고, 그것을 지우는 대신 **세어서 보이게** 한다 — 표본이 왜
+    N 인지가 리포트만 보고 설명돼야 한다.
+    """
 
     generated_at_utc: str
     market: str
@@ -683,6 +747,8 @@ class UsStockDirectionGradeReport:
     arms: tuple[ArmResult, ...]
     verdict: GradeVerdict
     ledger_rows: int = 0
+    #: 현행 revision 이 아니어서 이번 정산에서 제외된 원장 행 수(구 계약 관측 · 판독 불가 행 포함).
+    superseded_revision_rows: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -691,6 +757,7 @@ class UsStockDirectionGradeReport:
             "market": self.market,
             "contract": self.contract.to_dict(),
             "ledger_rows": self.ledger_rows,
+            "superseded_revision_rows": self.superseded_revision_rows,
             "measured_observations": sum(
                 1 for s in self.settlements if s.status == STATUS_MEASURED
             ),
@@ -721,11 +788,18 @@ def build_us_report(
 
     ``panel_for(원장행, 창 시작, 창 끝)`` 이 정산 창의 패널을 만든다 — 관측마다 창이 다르고
     (관측일~지평일) 그 창만 읽으면 되기 때문이다(전 기간 패널은 메모리에 올라가지 않는다).
+
+    **revision 분리는 여기서 강제된다.** 입력은 원장 전량이고, 이 함수가 ``contract.revision`` 과
+    같은 행만 정산한다. 다른 revision 행(구 계약 관측)은 수만 세어 ``superseded_revision_rows``
+    로 낸다 — 유니버스가 다른 관측을 한 시계열로 이으면 2팔의 NW t 가 위조되기 때문이고, 그래도
+    원장에서 지우지 않는 이유는 지운 표본은 나중에 검증할 수 없기 때문이다.
     """
     settlements: list[ObservationSettlement] = []
     previous_top: frozenset[str] | None = None
     dates = list(calendar)
-    for row in sorted(ledger_rows, key=lambda r: r.observation_date):
+    current_rows = [row for row in ledger_rows if row.revision == contract.revision]
+    superseded = len(ledger_rows) - len(current_rows)
+    for row in sorted(current_rows, key=lambda r: r.observation_date):
         if row.observation_date in dates:
             index = dates.index(row.observation_date)
             exit_index = min(index + row.horizon_days, len(dates) - 1)
@@ -762,7 +836,8 @@ def build_us_report(
         settlements=tuple(settlements),
         arms=arms,
         verdict=grade_verdict(arms, settlements=settlements, contract=contract),
-        ledger_rows=len(ledger_rows),
+        ledger_rows=len(current_rows),
+        superseded_revision_rows=superseded,
     )
 
 
@@ -907,8 +982,10 @@ def settle_us_stock_direction_grade(
     def panel_for(row: UsLedgerRow, start: str, end: str) -> UsPricePanel:
         return factory([str(item.get("symbol") or "") for item in row.rows], start, end)
 
+    # 원장 **전량**을 넘긴다 — revision 분리는 build_us_report 가 하고, 걸러낸 행 수를 리포트가
+    # 낸다(여기서 미리 거르면 구 revision 행이 몇 개인지 아무도 모르게 된다).
     report = build_us_report(
-        load_ledger(ledger_path, revision=contract.revision),
+        load_ledger(ledger_path),
         calendar=calendar,
         panel_for=panel_for,
         generated_at_utc=generated_at_utc,
@@ -957,6 +1034,7 @@ __all__ = [
     "EXCLUDE_NO_LOOKBACK_BAR",
     "EXCLUDE_NO_MARKET_CAP",
     "EXCLUDE_NO_OBSERVATION_BAR",
+    "FROZEN_UNIVERSE_FLOORS",
     "GRADE_LABELS",
     "MARKET_CAP_SOURCE_SCREENER_SNAPSHOT",
     "MEMBERSHIP_BACKFILLED",
@@ -970,8 +1048,10 @@ __all__ = [
     "STATUS_PENDING",
     "TURNOVER_SOURCE_US_BAR",
     "US_MEASUREMENT_MIN_MARKET_CAP_USD",
+    "US_MEASUREMENT_MIN_MARKET_CAP_USD_R1",
     "US_MEASUREMENT_MIN_TURNOVER_USD",
     "US_STOCK_DIRECTION_GRADE_REPORT_SCHEMA",
+    "US_STOCK_DIRECTION_GRADE_REVISION",
     "US_STOCK_DIRECTION_GRADE_SCHEMA",
     "VERDICT_FAIL",
     "VERDICT_PASS",

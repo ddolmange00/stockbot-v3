@@ -28,6 +28,15 @@ Taxonomy SSOT: the NASDAQ 12-sector labels are used verbatim as the US sector SS
 yfinance / GICS taxonomies (differing labels would collide, §3-J). A yfinance-``.info`` gap-fill
 fallback, if ever added, MUST map its labels INTO this SSOT before merging.
 
+Yardstick decision (owner, 2026-09-06 — "US섹터는 나스닥 기준으로 가야하나?"): this screener STAYS the
+sector-membership SSOT. The alternative on the table was the SPDR Select Sector daily holdings
+(``spdr_sector_holdings``), and it loses on coverage: 11 Select Sector funds only span the S&P 500,
+so every small/mid cap in the traded universe would be left without a sector, while this screener
+covers every listed common stock and already carries sector RS, the sector cap and the screens. SPDR
+therefore stays a CROSS-CHECK source (mismatch counting on the S&P 500 intersection, decision weight
+0) and never replaces a label here. Reopening the choice needs a source that covers the WHOLE listed
+universe — not a narrower index-scoped one.
+
 Pure parser (``parse_screener_rows``) + thin fetch wrapper (``load_us_sectors``, http_get / today
 injectable for network-free tests) + member builder (``build_us_sector_members``). Same-day disk
 cache keyed on the fetch date (the JSON carries no creation stamp, unlike the listing-file footer).

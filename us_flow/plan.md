@@ -334,7 +334,9 @@ Mourning — NYSE 휴장)이 개장일로 계산됐다. 그 날짜를 지나는 
 3. ~~US 방향 등급 자매 착수 여부~~ → **§W6-g 로 종결**(2026-09-06). seam 3종(가격 판독 벌크화·
    CA 가드 래퍼·USD 비용/멤버십 축) 전부 해소하고 실데이터 116관측 판정까지 냈다.
 
-## §W6-g. US 종목 **방향 등급** 자매 `usdg.r1` (2026-09-06 — 구현·실데이터 판정 완료 / 배선 lead 판정 대기)
+## §W6-g. US 종목 **방향 등급** 자매 `usdg.r1` (2026-09-06 — 구현·실데이터 판정 완료 · 계약은 §W6-h 에서 `usdg.r2` 로 승계)
+
+> **현행 계약은 `usdg.r2` 다(§W6-h).** 이 절은 축·seam·판정 근거의 원본 기록이고, 유니버스 임계 한 축만 r2 에서 바뀌었다.
 
 **전제 갱신**: §W6-f 백필은 **실적용됐다**(HEAD a766e102 — 원장 2,514 파일 `20160906~20260904` ·
 `price_basis=adjusted` 2,514/2,514 · seam 252 심볼은 2024-08-22 이전 결측). 그래서 §W6-f 열린 결정 ③
@@ -357,7 +359,7 @@ KR/US 가 같은 함수 객체를 돌게 했다. **KR 산출 byte 동일 락**: 
 | 멤버십 | `us_universe_master.json` − dot 형 클래스 주식 26종 | KR 우선주 규약의 자매(같은 기업 이중 관측 차단) |
 | 가격 판독 | `store.bar_series` 벌크 패널 | 심볼별 `history_fetch` 실측 16.7~22.9s/심볼(W6-f) → 관측 1회 30시간+ |
 | CA 가드 | 소비자 측 `has_corporate_action_jump`(|Δlog| ≥ 0.4), 창 전체 무효 | US 원장 판독기에 가드 없음(`us_ohlcv_history_store.py:498-508` 명시) |
-| 유니버스 임계 | 거래대금 ≥ **1e7 USD**(스캔 SSOT `US_SCAN_MIN_ADV_USD` 기본값 동결) · **시총 하한 없음** | 미장 시총 임계 SSOT 부재 — 없는 임계를 지어내지 않는다(KR 과의 비대칭·명시) |
+| 유니버스 임계 | 거래대금 ≥ **1e7 USD**(스캔 SSOT `US_SCAN_MIN_ADV_USD` 기본값 동결) · 시총 하한 = r1 **없음** → r2 **3e8 USD**(§W6-h) | 거래대금은 스캔 SSOT 동결 · 시총 하한은 owner 결정(2026-09-06)으로 r2 에서 도입 |
 | 왕복 비용 | **상수 아님** — `UsCostModel.round_trip_pct(price=상위분위 진입 시가 중앙값)` | TAF 가 주당 정액이라 가격의 함수(§3-b ①의 latent 가 여기서 실체화) |
 
 **실데이터 판정(read-only probe · 산출 `C:\tmp\w6g\`)**: 월말 격자 120 중 **117 등록**(앞 3개는 63세션
@@ -386,12 +388,60 @@ no_history` 는 두 사건을 한 이름으로 센다 — 실측 분해(`C:\tmp\
 **산출 파일**: `trade/shared/quant/direction_grade.py`(신규 커널) ·
 `us_trade/learn/measurement/us_stock_direction_grade.py`(신규) · `trade/shared/paths.py`(US 원장·리포트
 경로 2종) · `trade/learn/measurement/stock_direction_grade.py`(커널 위임 리팩터 — 값 불변) ·
-`tests/unit/test_us_stock_direction_grade.py`(47건).
+`tests/unit/test_us_stock_direction_grade.py`(47건 → §W6-h 에서 57건).
 
 **미배선(lead 판정 — diff 제안만, 적용 안 함)**: 분석 워커 슬롯 `_run_us_stock_direction_grade_once`
 (`C:\tmp\w6g\diff_proposal_worker_slot.md`) · 데스크 카드(`C:\tmp\w6g\diff_proposal_desk_card.md` —
 KR 형제도 카드가 없어 **두 시장 공용 카드 신설** 제안, 표시는 PASS/FAIL 일 때만 수치·확률 숫자 금지).
 두 파일 모두 타 코더 편집 중이라 읽기만 했다.
+
+## §W6-h. 계약 `usdg.r2` — 시총 하한 3e8 USD + revision 분리 정산 (2026-09-06 · 구현·실데이터 재판정 완료)
+
+**owner 결정 원문**: *"미장은 시총 범위를 좀 크게 잡아야 수익 먹을 기회가 커질거같아"* · *"US섹터는
+나스닥 기준으로 가야하나?"* (2026-09-06). lead 판정으로 ①측정 계약을 `usdg.r2` 로 올려 시총 하한
+**3e8 USD**(마이크로/나노캡 제외 · 범위는 스몰캡 이상 전부 유지)를 넣고 ②섹터 소속 SSOT 는 **NASDAQ
+스크리너 유지**(SPDR = 교차검증 전용, 교체 없음)로 각인했다. 시총 하한 값은 측정 결과가 아니라
+**등록된 prior(`UNMEASURED_PRIOR`)** 다 — 미장 시총 임계 SSOT 는 여전히 이 저장소에 없고, 근거는
+KR `sdg.r1` 의 300억원(≈2,200만 USD)보다 크되 거래대금 하한 1e7 USD 와 같은 자릿수라는 정합뿐이다.
+
+**revision 분리(원장 append-only 의 필연)**: 실원장 `data/us/learning/us_stock_direction_grade_
+observations.jsonl` 에는 r1 117행이 이미 있다. r2 를 등록하면 **한 파일에 두 계약이 공존**하므로
+정산 리포트는 현행 revision 행만 집계하고 구 revision 행은 `superseded_revision_rows` 로 **수만**
+낸다(합쳐 세면 유니버스가 다른 관측이 한 시계열이 되어 NW t 가 위조된다). 구 행은 **지우지 않는다** —
+지운 표본은 나중에 검증할 수 없다. 같은 revision 라벨로 다른 임계를 쓰는 것은 `FROZEN_UNIVERSE_
+FLOORS` 가 계약 생성 시점에 막는다.
+
+**실데이터 재probe(read-only · 산출 `C:\tmp\w6h\` · 실원장 사본에 r2 를 append 해 두 revision 을
+같은 파일에서 각각 정산)**: r2 등록 117 · 486.5s · 정산 116 / 미도래 1 · 전건 `BACKFILLED_SNAPSHOT`.
+r1 재정산은 W6-g baseline 과 **팔 수치가 소수점까지 동일**(rank-IC 평균 +0.0020 · NW t 0.222 ·
+net −0.3225%p · NW t −1.586) — revision 분리가 구 관측의 값을 건드리지 않았다는 증거다.
+
+| 축 | `usdg.r1` | `usdg.r2` |
+|---|---|---|
+| 관측당 자격 심볼(평균) | 1,705.8 | **1,662.7** (−43.1 · 97.5%) |
+| 자격 심볼 합계(117관측) | 199,579 | 194,535 (−5,044 = 유니버스 하한 탈락 증가분과 정확히 일치) |
+| rank-IC 평균 / NW t(lag3) / 양(+) | +0.0020 / 0.222 / 49.1% | +0.0018 / 0.200 / 47.4% |
+| 비용 후 초과 평균 / NW t / 양(+) | −0.32%p / −1.586 / 37.9% | −0.28%p / −1.478 / 36.2% |
+| Q5 net MDD / 최악월 / 최대 연속손실 | −43.3% / −27.2% / 4 | −40.7% / −27.4% / 4 |
+| 규모 S1 rank-IC(평균/t) | +0.0122 / 1.24 | **+0.0069 / 0.70** |
+| 실현 왕복 비용 평균 | 0.6026% | 0.6026% |
+| **판정** | `FAIL`(두 팔 미통과) | **`FAIL`**(두 팔 미통과 — 계약대로) |
+
+읽는 법(진단·판정 아님): ①하한이 자른 것은 유니버스의 **2.5%뿐**이다 — 거래대금 하한 1e7 USD 가
+이미 마이크로캡 대부분을 걷어내고 있어서, 시총 하한은 그 여집합만 자른다(최대 절삭은 2021-02
+−7.3%, SPAC·밈 구간). ②가장 크게 움직인 진단축은 **S1 규모 버킷의 IC**(+0.0122 t 1.24 →
++0.0069 t 0.70)로, r1 의 소형주 기울기가 상당 부분 마이크로캡에서 왔다는 뜻이다. 둘 다 |t| < 2 라
+**어느 쪽도 신호가 아니다**. ③판정은 계약대로 `FAIL` 이고 **가중은 0 이다** — 이 개정은 유니버스
+정의를 owner 결정에 맞춘 것이지 신호를 만든 것이 아니다.
+
+**미배선(lead 판정 — diff 제안만)**: 데스크 카드는 계약 revision 을 **이미 표시한다**(`w5bDirection
+GradeMarket` 머리글) — r2 는 자동 반영된다. 새 키 `superseded_revision_rows` 의 판독기·카드 배선은
+`C:\tmp\w6h\diff_proposal_desk_revision.md`(다른 코더가 `dashboard/**` 편집 중이라 미적용).
+
+**잔여(정직)**: r2 관측은 **실원장에 아직 없다** — 다음 분석 워커 슬롯(`_run_us_stock_direction_
+grade_once`, ET 일 1회)이 돌면 117행이 등록되고 그때부터 실원장에 두 revision 이 공존한다(그 실행은
+owner 승인 대기 중인 워커 재기동에 딸린다). 생존편향·seam 252 심볼 결측·`corporate_action_gap_or_
+no_history` 의 두 사건 합산은 §W6-g 그대로 유효하다.
 
 ## §3-b. U1 잔여 (검수 latent 귀속 — 2026-07-12 quant-reviewer MERGE-OK·S0~S2 0)
 
