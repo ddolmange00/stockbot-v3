@@ -1555,12 +1555,16 @@ function freshOf(s){
           reason:'이 서버 응답에 신선도 판정이 없습니다(data_status='+(ds||'unknown')+').',
           age_minutes:null, broken_sections:[], stale_sections:[], unsupported_sections:[], fallbacks:[]};
 }
+// 신선도 등급의 사용자 낱말 — DEGRADED 의 두 원인(손상 구획 / 낡은 구획)을 한 낱말로 뭉개지 않는다.
+function freshKo(f){
+  var ko=FRESH_KO[f.level]||f.level;
+  if(f.level==='DEGRADED'&&!(f.broken_sections||[]).length&&(f.stale_sections||[]).length) ko='일부 낡음';
+  return ko;
+}
 function freshBadgeHtml(s){
   var f=freshOf(s);
   var tone=FRESH_TONE[f.level]||'warn';
-  var ko=FRESH_KO[f.level]||f.level;
-  // DEGRADED 의 두 원인(손상 구획 / 낡은 구획)을 한 낱말로 뭉개지 않는다 — 낡음만 있으면 "손상"이라 하지 않는다.
-  if(f.level==='DEGRADED'&&!(f.broken_sections||[]).length&&(f.stale_sections||[]).length) ko='일부 낡음';
+  var ko=freshKo(f);
   return '<span class="badge '+tone+'" title="'+esc(f.reason||'')+'"><span class="dot"></span>데이터 '+
     esc(f.level)+' · '+esc(ko)+'</span>';
 }
@@ -9602,7 +9606,7 @@ function freshnessCard(s){
   var f=freshOf(s);
   var rows='';
   function line(k, v){ return '<div style="display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--hairline)"><div class="note" style="margin:0;min-width:120px">'+esc(k)+'</div><div style="font-size:var(--fs-sm)">'+v+'</div></div>'; }
-  rows+=line('판정', '<span class="hbadge '+esc(f.level)+'">'+esc(f.level)+'</span> '+esc(FRESH_KO[f.level]||''));
+  rows+=line('판정', '<span class="hbadge '+esc(f.level)+'">'+esc(f.level)+'</span> '+esc(freshKo(f)));
   rows+=line('판정 사유', esc(f.reason||'—'));
   rows+=line('스냅샷 나이', (f.age_minutes!=null? '<span class="num">'+f.age_minutes+'분</span> (임계 '+esc(String(f.stale_after_minutes!=null?f.stale_after_minutes:'—'))+'분 초과 = STALE)' : '알 수 없음'));
   var fb=f.fallbacks||[];
