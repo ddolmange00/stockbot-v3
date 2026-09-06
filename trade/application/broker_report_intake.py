@@ -1072,7 +1072,11 @@ def save_inbox_upload(
     # 임시 파일은 **dotfile** 이다 — 드레이너가 dotfile 을 건너뛰므로 업로드가 절반만 쓰인 상태에서
     # 처리되는 창이 없다(같은 디렉토리에 producer 와 consumer 가 함께 사는 구조의 필수 가드).
     tmp = destination.with_name(f".{destination.name}.tmp")
-    tmp.write_bytes(bytes(data))
+    # owner 자산(PDF)이라 정전에도 내용이 남아야 한다 — write_json 과 같은 fsync→replace 계약.
+    with open(tmp, "wb") as fh:
+        fh.write(bytes(data))
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, destination)
     return destination
 
