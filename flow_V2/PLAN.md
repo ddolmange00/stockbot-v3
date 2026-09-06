@@ -2121,6 +2121,11 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   CANDIDATE_NOT_PINNED 41) · `trading_scenario_views` PARTIAL(ANALYSIS_IDENTITY_MISSING 53 — `auto-evaluation-*` 요청의 exact analysis
   revision 부재) · `sector_rs` 낡음(8/28, 주말). 오늘 스캔 0 이라 9/4 이전 산출의 identity 드리프트로 추정(**미확인** — 월요일 첫 스캔·평가 후
   재측정하고 지속되면 identity 재키잉 슬라이스). `kr_macro_calendar` 소스헬스는 24h cadence 라 익일까지 DISABLED_BY_CONFIG 표기 잔존(캐시는 36행 실존).
+- [x] **W13-C1 완료(588b1814)** — IA 8화면·단축키 1~8·`NAV_REDIRECT`(us→auto/US 전환기)·`marketTabs` 공통 부품·모바일 <820px 하단 탭바 5칸+더보기
+  시트(실브라우저 375px 확인: 레일 소멸·콘솔 에러 0)·레일 @media 상충 정리·구조도 링크 부활·pf-row 고정 높이 폐기·`emptyCard`·폴링 15/30s·
+  `loadSurface(sections)` seam(VIEW_SECTIONS 비활성 — C2 가 nav 와 함께 활성). 잔여 = 상태줄 375px 가로 잘림(C2)·부팅 splash 연출 유지·단축키 9/0/- 무동작.
+- [x] **lead 후속(f6bde993)** — KR 보유 관리 축 2종(`atr_at_entry`·`structure_lo`) 표면 화이트리스트 통과 → 자동매매 reader 실값(러너 재기동 후 반영).
+- [ ] **W13-C2(진행)** — 자동매매 8블록(`/api/auto`)·브리핑/포트폴리오 US 탭 흡수(`us` 화면 폐기)·시장 후보 서브탭·섹션 폴링 활성·상태줄 모바일.
 - [x] **W13-S1 완료(f7fcec9b)** — surface `?sections=`(auto 13.7MB→408KB·system 11KB)·`/screens` 계약·ops 5초 캐시(0.9s→3ms)·`/api/auto`
   8블록(KR/US 동일 순서·blank_reason 강제·US 왜 못 샀나 reader 신설)·계좌 `by_market`. 잔여 = KR 보유 관리 축 3종(`daily_atr`·`trail_source`·
   `breakeven_armed`)이 표면 화이트리스트(`surface_export._shadow_position_view`) 결손 → `unsupported_axes` 정직 표기(생산자 수정 = lead).
