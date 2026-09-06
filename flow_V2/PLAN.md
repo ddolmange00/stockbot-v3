@@ -2121,6 +2121,9 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   CANDIDATE_NOT_PINNED 41) · `trading_scenario_views` PARTIAL(ANALYSIS_IDENTITY_MISSING 53 — `auto-evaluation-*` 요청의 exact analysis
   revision 부재) · `sector_rs` 낡음(8/28, 주말). 오늘 스캔 0 이라 9/4 이전 산출의 identity 드리프트로 추정(**미확인** — 월요일 첫 스캔·평가 후
   재측정하고 지속되면 identity 재키잉 슬라이스). `kr_macro_calendar` 소스헬스는 24h cadence 라 익일까지 DISABLED_BY_CONFIG 표기 잔존(캐시는 36행 실존).
+- [x] **W6-h 완료(adaf1fa1)** — owner 결정 "미장 시총 범위 크게" → `usdg.r2` 시총 하한 $300M(스몰캡 이상 전부·거래대금 $10M 유지·UNMEASURED_PRIOR)·동결
+  임계 가드·revision 분리 정산. probe: 자격 심볼 −2.5%(거래대금 하한이 이미 마이크로캡을 걷어냄)·S1 IC +0.012→+0.007(둘 다 |t|<2)·판정 FAIL 유지.
+  "US 섹터 나스닥 기준?" → **NASDAQ SSOT 유지·SPDR 교차검증 전용** 각인. r2 관측은 워커 재기동 후 다음 ET 슬롯에서 등록(원장 52→103MB).
 - [x] **W6-d 완료(직전 HEAD)** — `dashboard/direction_grade_reader.py`(KR/US 공용·판독 SSOT 재사용)·`/api/direction_grade`·성과 화면 카드. 실 payload
   node 렌더: KR UNDETECTABLE 17/24(수치 0) · US FAIL 116/24(IC +0.002 t 0.22 · 월 초과 −0.32% t −1.59 · MDD −43.3%). 봇-off 미러 불필요
   (learning 리포트 직독).
@@ -2131,7 +2134,7 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
 - [x] **W6-g 워커 슬롯(815cc1f9) + 워커/대시보드 재기동(04:5x KST, diagnosis OK)** — ET 게이트 슬롯·실패 회차 스탬프 없음. **W6-d 착수**(KR/US 공용
   DirectionGradeReader·/api/direction_grade·데스크 카드 — UNDETECTABLE 진행도만·PASS/FAIL 만 수치·확률 숫자 금지·생존편향 배지).
 - [x] **W6-g 완료(US 방향 등급 자매)** — 커널 `trade/shared/quant/direction_grade`(KR digest 3회 byte 동일) + `us_trade/learn/measurement/
-  us_stock_direction_grade`(`usdg.r1` — KR 축 그대로 옮긴 prior·USD 비용 함수·시총 하한 0 = 미장 임계 SSOT 부재 정직·벌크 판독 관측당 2.3s).
+  us_stock_direction_grade`(`usdg.r1` — KR 축 그대로 옮긴 prior·USD 비용 함수·시총 하한 0·벌크 판독 관측당 2.3s → **W6-h `usdg.r2` 시총 하한 $300M**(adaf1fa1)).
   **10년 116관측 2팔 판정 = FAIL**: rank-IC +0.0020(NW t 0.22)·비용 후 초과 −0.32%p/월(t −1.59)·등급별 수익 평탄(Q1 +1.00 ~ Q5 +1.13%)·규모별
   |t|<1.3·연도별 부호 반전·Q5 MDD −43%. 즉 **KR 에서 본 역행 모멘텀 정렬은 미장에 없다**(생존자 표본에서도 신호 0 — 보수적 방향). 잔여 =
   워커 슬롯(ET 게이트)·두 시장 공용 DirectionGradeReader 데스크 카드(UNDETECTABLE 는 진행도만·PASS/FAIL 만 수치)·미장 시총 임계 owner.
