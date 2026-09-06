@@ -969,3 +969,365 @@ def test_sector_etf_card_says_why_when_the_comparison_is_absent(tmp_path) -> Non
         prelude=f"var _US_SECTOR_ETF={json.dumps(missing, ensure_ascii=False)};\n",
     )
     assert "us_sector_etf_holdings" in html_missing
+
+
+# --------------------------------------------------------------------------- #
+# ⑩ W13 잔여 — 생산자는 싣는데 데스크가 안 그리던 축 4종 + 표시 어휘 2종
+#     ⑩-1 연구 계보 경고(instrument_workspaces.warnings · trading_scenario_views.expired_lineage)
+#     ⑩-2 수량 상한 스탬프(entry_meta/deny features 의 ``liquidity`` 구획)
+#     ⑩-3 계좌 시장 미상 버킷(account_reader.build_account_by_market UNKNOWN)
+#     ⑩-4 신선도 배지 어휘(손상 / 낡음 / 둘 다)
+#     ⑩-5 폴링 재렌더 가드(같은 HTML 이면 DOM 을 건드리지 않는다)
+# --------------------------------------------------------------------------- #
+_LINEAGE_DECLS = [
+    _var("LINEAGE_WARN_KO"), _var("LINEAGE_EXPIRED_KO"), _var("LINEAGE_TAIL"),
+    _fn("lineageCounts"), _fn("lineageLinesHtml"), _fn("lineageCellHtml"),
+    _fn("lineageSymbolNote"),
+]
+
+
+def _workspace_section_with_warnings() -> dict:
+    """생산자를 그대로 돌려 만든 경고 실물(손으로 쓴 JSON 이 아니다).
+
+    같은 종목의 **더 이른** 스캔·분석을 가리키는 것은 손상이 아니라 시간 공존이라
+    ``build_instrument_workspace_section`` 이 errors 가 아닌 warnings 로 싣는다.
+    """
+    from trade.application.build_instrument_workspace import (
+        build_instrument_workspace_section,
+    )
+
+    analysis = {
+        "symbol": "005930", "market": "KR", "analysis_id": "analysis-1",
+        "revision": "analysis.rev1", "evidence_set_id": "evidence-1",
+        "quick": {
+            "pit_cutoff": "2026-07-30T01:00:00+00:00",
+            "market_snapshot": {"bar_revision": "bars_111111111111111111111111"},
+        },
+    }
+    older_candidate = {
+        "symbol": "005930", "candidate_id": "scan-1:005930", "scan_run_id": "scan-1",
+        "scan_price_as_of": "2026-07-30T00:59:00+00:00",
+        "bar_revision": "bars_222222222222222222222222",
+    }
+    return build_instrument_workspace_section(
+        analysis_items=[analysis],
+        chart_items=[{"symbol": "005930", "market": "KR",
+                      "bar_set_id": "bars_111111111111111111111111"}],
+        candidate_rows=[older_candidate],
+        watchlist_rows=[], scenario_rows=[], position_rows=[],
+    )
+
+
+def test_lineage_vocabulary_is_the_producers_codes_not_an_invented_set() -> None:
+    """화면 어휘가 생산자 코드와 어긋나면 경고가 원문 토큰으로 새어 나온다(사용자 문장 실패)."""
+    workspace_src = (
+        Path(__file__).resolve().parents[2]
+        / "trade" / "application" / "build_instrument_workspace.py"
+    ).read_text(encoding="utf-8")
+    view_src = (
+        Path(__file__).resolve().parents[2]
+        / "trade" / "application" / "build_trading_scenario_view.py"
+    ).read_text(encoding="utf-8")
+
+    produced = set(re.findall(r'_warning\(\s*warnings, symbol, "([A-Z_]+)"', workspace_src))
+    assert produced, "생산자에서 warning 코드를 못 찾았다(정규식 드리프트)"
+    shown = set(re.findall(r"^  ([A-Z_]+):", _var("LINEAGE_WARN_KO"), re.M))
+    assert produced == shown, f"경고 코드 어휘 드리프트: 생산자 {produced} vs 화면 {shown}"
+
+    lineage_block = view_src[view_src.index("expired_lineage: list"):
+                             view_src.index("expired_lineage.append")]
+    reasons = set(re.findall(r'"([A-Z_]+)"', lineage_block))
+    shown_reasons = set(re.findall(r"^  ([A-Z_]+):", _var("LINEAGE_EXPIRED_KO"), re.M))
+    assert reasons == shown_reasons, f"만료 사유 어휘 드리프트: {reasons} vs {shown_reasons}"
+
+
+def test_lineage_card_counts_the_producers_warnings_in_node_vm(tmp_path) -> None:
+    """생산자 warnings → 시스템 화면 '데이터 신선도' 카드의 사용자 문장 + 건수."""
+    section = _workspace_section_with_warnings()
+    assert section["status"] == "VALID" and section["errors"] == []
+    assert section["warnings"][0]["code"] == "CANDIDATE_NOT_PINNED"
+
+    html = _render(
+        tmp_path, _LINEAGE_DECLS, "process.stdout.write(lineageCellHtml('warnings'));",
+        prelude=(
+            "var _LINEAGE={workspaces:"
+            + json.dumps(section, ensure_ascii=False)
+            + ", views:null, error:null};\n"
+        ),
+    )
+    assert "저장된 분석과 다른 봉을 가리키는 스캔 후보" in html
+    assert "CANDIDATE_NOT_PINNED" not in html, "원문 토큰이 사용자에게 그대로 나갔다"
+    assert "손상이 아니라 시간 공존" in html
+
+
+def test_lineage_card_counts_expired_rows_with_their_reason(tmp_path) -> None:
+    """만료·종결 계보는 '지난 기록'으로 따로 센다(errors 로 섞지 않는다).
+
+    행 형상은 생산자 ``expired_lineage.append({request_id, symbol, reason})`` 그대로다.
+    """
+    views = {
+        "status": "VALID", "count": 11, "items": [], "errors": [],
+        "expired_lineage": [
+            {"request_id": f"auto-evaluation-{i}", "symbol": "005930",
+             "reason": "ANALYSIS_ID_SUPERSEDED"} for i in range(3)
+        ],
+    }
+    html = _render(
+        tmp_path, _LINEAGE_DECLS, "process.stdout.write(lineageCellHtml('expired'));",
+        prelude=("var _LINEAGE={workspaces:null, views:"
+                 + json.dumps(views, ensure_ascii=False) + ", error:null};\n"),
+    )
+    assert "재분석으로 교체된 분석을 가리키는 종결·만료 평가" in html
+    assert ">3</b>건" in html
+    assert "지난 기록" in html
+
+
+def test_lineage_card_separates_never_loaded_missing_axis_and_a_failed_fetch(tmp_path) -> None:
+    """빈칸 3종을 한 낱말로 뭉개지 않는다: 조회 전 / 축 부재 / 조회 실패(조용한 폴백 금지)."""
+    cases = {
+        "null": ("var _LINEAGE=null;\n", "확인 중"),
+        "error": ("var _LINEAGE={workspaces:null, views:null, error:'HTTP 500'};\n", "조회 실패"),
+        "no_section": ("var _LINEAGE={workspaces:null, views:null, error:null};\n", "구획 없음"),
+        "no_axis": ("var _LINEAGE={workspaces:{status:'VALID', items:[]}, views:null,"
+                    " error:null};\n", "축 없음"),
+    }
+    for name, (prelude, expected) in cases.items():
+        html = _render(
+            tmp_path, _LINEAGE_DECLS, "process.stdout.write(lineageCellHtml('warnings'));",
+            prelude=prelude,
+        )
+        assert expected in html, f"{name}: {html}"
+    # 경고 0건은 '없음'이지 '축 없음'이 아니다(둘은 다른 사실이다).
+    zero = _render(
+        tmp_path, _LINEAGE_DECLS, "process.stdout.write(lineageCellHtml('warnings'));",
+        prelude="var _LINEAGE={workspaces:{warnings:[]}, views:null, error:null};\n",
+    )
+    assert zero.strip() == "없음"
+
+
+def test_analysis_screen_explains_the_empty_scenario_link_with_the_same_sentence(
+    tmp_path,
+) -> None:
+    """종목분석 화면의 시나리오 카드가 '왜 비었나'를 같은 문장으로 말한다(양쪽 분기 모두)."""
+    section = _workspace_section_with_warnings()
+    html = _render(
+        tmp_path, [_fn("lineageSymbolNote"), _var("LINEAGE_WARN_KO"), _var("LINEAGE_TAIL")],
+        "process.stdout.write(lineageSymbolNote('005930')+'|'+lineageSymbolNote('000660'));",
+        prelude=("var SNAP={instrument_workspaces:"
+                 + json.dumps(section, ensure_ascii=False) + "};\n"),
+    )
+    mine, other = html.split("|")
+    assert "저장된 분석과 다른 봉을 가리키는 스캔 후보" in mine
+    assert other == "", "다른 종목의 경고를 가져다 붙였다"
+
+    cards = _fn("scenarioCards")
+    assert cards.count("lineageWhy") >= 3, "시나리오 0건·N건 두 분기 모두에서 사유를 말해야 한다"
+
+
+def test_system_screen_loads_the_lineage_sections_outside_its_snapshot_contract() -> None:
+    """이 두 구획은 시스템 화면의 섹션 계약 밖이라 **따로** 받는다(스냅샷 세대당 1회).
+
+    계약에 넣어 15초마다 받으면 workspace 목록(실측 292KB)이 매 폴링 전송된다.
+    """
+    from dashboard.app import SCREEN_SECTIONS
+
+    for key in ("instrument_workspaces", "trading_scenario_views"):
+        assert key not in SCREEN_SECTIONS["system"]
+    loader = _fn("loadResearchLineage")
+    assert "sections=instrument_workspaces,trading_scenario_views" in loader
+    assert "_lineageKey===key" in loader, "세대 캐시가 없으면 폴링마다 다시 받는다"
+    assert "renderSystem(SNAP)" in loader, "받아 놓고 다시 그리지 않으면 화면은 '확인 중' 그대로다"
+    assert "loadResearchLineage(s.snapshot_id)" in _fn("renderSystem")
+    card = _fn("freshnessCard")
+    assert "lineageCellHtml('warnings')" in card and "lineageCellHtml('expired')" in card
+
+
+# ── ⑩-2 수량 상한 스탬프 ──────────────────────────────────────────────────────
+_CAP_DECLS = [
+    _var("SIZE_CAP_KO"), _var("ADV_BASIS_KO"), _fn("euroRo"), _fn("sizeCapKo"),
+    _fn("sizeCapMetaOf"), _fn("sizeCapText"),
+]
+
+
+def _real_liquidity_stamp() -> dict:
+    """실 사이저 결과 + order_loop 이 각인하는 구획 키(``entry_meta['liquidity']``) 그대로."""
+    from trade.shared.quant.risk_sizer import RiskSizer
+
+    sizer = RiskSizer()
+    adv = 1_000_000_000.0
+    result = sizer.size_long(
+        entry_price=70_000.0, atr=1_000.0, account_equity=100_000_000.0,
+        avg_daily_turnover_krw=adv,
+    )
+    return {
+        "avg_daily_turnover_krw": adv,
+        "adv_basis": "official",
+        "participation_pct": result.participation_pct,
+        "capped_by": result.capped_by,
+        "max_participation_pct": sizer.params.max_participation_pct,
+    }
+
+
+def test_adv_basis_labels_match_the_session_audit_vocabulary() -> None:
+    """분모 출처 어휘는 세션 감사와 같은 말을 쓴다(같은 사실을 두 이름으로 부르지 않는다)."""
+    from trade.learn.measurement.live_session_audit import _ADV_BASIS_LABELS
+
+    shown = dict(re.findall(r"(\w+):'([^']+)'", _var("ADV_BASIS_KO")))
+    assert shown == _ADV_BASIS_LABELS
+
+
+def test_size_cap_stamp_renders_the_real_sizer_values_in_node_vm(tmp_path) -> None:
+    """참여율 clip 은 '왜 못 샀나'·보유 행에서 사용자 문장으로 읽힌다."""
+    stamp = _real_liquidity_stamp()
+    assert stamp["capped_by"] is not None and stamp["participation_pct"] == stamp[
+        "participation_pct"
+    ]
+
+    html = _render(
+        tmp_path, _CAP_DECLS,
+        "process.stdout.write(sizeCapText({entry_meta:{liquidity:"
+        + json.dumps(stamp, ensure_ascii=False) + "}}));",
+    )
+    assert "수량 축소" in html and "하루 거래대금의" in html
+    assert "분모 출처 공식 체결대금" in html
+    assert "capped_by" not in html and "participation" not in html
+
+    # 뮤테이션 — 생산자 키 이름을 바꾸면 문장이 사라진다(다른 키에서 주워 오지 않는다).
+    renamed = dict(stamp)
+    renamed["clip_pct"] = renamed.pop("participation_pct")
+    renamed["capped"] = renamed.pop("capped_by")
+    del renamed["adv_basis"]
+    gone = _render(
+        tmp_path, _CAP_DECLS,
+        "process.stdout.write(JSON.stringify(sizeCapText({entry_meta:{liquidity:"
+        + json.dumps(renamed, ensure_ascii=False) + "}})));",
+    )
+    assert gone == '""'
+
+
+def test_size_cap_says_unmeasured_instead_of_zero_when_adv_is_absent(tmp_path) -> None:
+    """ADV 결손(NaN → JSON null)은 '0%'가 아니라 '미측정'이다(조용한 강등 금지)."""
+    row = {"features": {"liquidity": {"adv_basis": "unavailable", "participation_pct": None,
+                                      "capped_by": "risk_budget"}}}
+    html = _render(
+        tmp_path, _CAP_DECLS,
+        "process.stdout.write(sizeCapText(" + json.dumps(row, ensure_ascii=False) + "));",
+    )
+    assert "미측정" in html and "0.00%" not in html
+    assert "리스크 예산으로 수량 축소" in html
+
+
+def test_size_cap_is_silent_when_no_producer_stamped_the_row(tmp_path) -> None:
+    """스탬프가 없으면 아무 문장도 만들지 않는다(없는 사실 표기 금지)."""
+    html = _render(
+        tmp_path, _CAP_DECLS,
+        "process.stdout.write(JSON.stringify([sizeCapText({detail:{plan_id:'p'}}),"
+        "sizeCapText({}), sizeCapText(null)]));",
+    )
+    assert json.loads(html) == ["", "", ""]
+
+
+def test_size_cap_sentence_is_wired_into_both_consumer_rows() -> None:
+    """'왜 못 샀나' 행과 보유·관리 행 두 자리 모두에서 읽힌다(한 자리만 고치면 미완료)."""
+    assert "sizeCapText(r)" in _fn("autoWhyNotBody")
+    assert "sizeCap:sizeCapText(r)" in _fn("autoPosRow")
+    assert "x.sizeCap" in _fn("autoPositionsBody")
+
+
+# ── ⑩-3 계좌 시장 미상 버킷 ───────────────────────────────────────────────────
+def _unknown_bucket_payload() -> dict:
+    """실 판독기(build_account_by_market)가 만든 UNKNOWN 버킷."""
+    from dashboard.account_reader import build_account_by_market
+
+    lane = {
+        "items": [
+            {"symbol": "005930", "company_name": "삼성전자", "market": "KR",
+             "currency": "KRW", "market_value": {"amount": "100"}},
+            {"symbol": "999999", "company_name": "라벨없는종목",
+             "market_value": {"amount": "50"}},
+        ],
+        "cash": {"krw": "1000"},
+    }
+    return build_account_by_market(lane)
+
+
+def test_account_unknown_bucket_is_listed_with_symbol_and_reason_in_node_vm(tmp_path) -> None:
+    """시장을 못 정한 보유는 숨기지 않고 합산 탭에서 종목·사유를 드러낸다."""
+    by_market = _unknown_bucket_payload()
+    assert by_market["UNKNOWN"]["holdings_count"] == 1
+    assert by_market["KR"]["holdings_count"] == 1
+
+    html = _render(
+        tmp_path, [_fn("acctUnknownBlockHtml")],
+        "process.stdout.write(acctUnknownBlockHtml("
+        + json.dumps(by_market, ensure_ascii=False) + "));",
+    )
+    assert "시장 미상 1건" in html
+    assert "999999" in html and "라벨없는종목" in html
+    assert "시장 라벨 없음" in html
+    assert by_market["UNKNOWN"]["blank_reason"] in html
+    assert "005930" not in html, "시장이 정해진 행까지 미상 목록에 넣었다"
+
+    empty = _render(
+        tmp_path, [_fn("acctUnknownBlockHtml")],
+        "process.stdout.write(JSON.stringify(acctUnknownBlockHtml({UNKNOWN:"
+        "{holdings_count:0, holdings:[]}})));",
+    )
+    assert empty == '""', "미상 0건인데 빈 표를 그린다"
+
+
+def test_account_all_tab_shows_the_unknown_bucket_and_marks_the_row() -> None:
+    """합산 탭이 그 블록을 실제로 부르고, 표의 시장 칸도 빈칸 대신 '미상'을 말한다."""
+    render = _fn("renderAccount")
+    assert "market==='ALL'? acctUnknownBlockHtml(bm) : ''" in render
+    assert '<span class="hbadge UNKNOWN">미상</span>' in render
+
+
+# ── ⑩-4 신선도 배지 어휘 ──────────────────────────────────────────────────────
+def test_freshness_badge_separates_stale_only_from_broken(tmp_path) -> None:
+    """DEGRADED 의 두 원인을 한 낱말로 뭉개지 않는다(낡음만 = '일부 낡음')."""
+    decls = [_var("FRESH_TONE"), _var("FRESH_KO"), _fn("freshOf"), _fn("freshBadgeHtml")]
+    cases = {
+        "stale_only": ({"broken_sections": [], "stale_sections": ["sector_rs"]}, "일부 낡음"),
+        "broken_only": ({"broken_sections": ["candidates"], "stale_sections": []}, "일부 손상"),
+        "both": ({"broken_sections": ["candidates"], "stale_sections": ["sector_rs"]},
+                 "일부 손상"),
+    }
+    for name, (sections, expected) in cases.items():
+        payload = {"data_freshness": {"level": "DEGRADED", "reason": "r", **sections}}
+        html = _render(
+            tmp_path, decls,
+            "process.stdout.write(freshBadgeHtml("
+            + json.dumps(payload, ensure_ascii=False) + "));",
+        )
+        assert expected in html, f"{name}: {html}"
+        if expected == "일부 낡음":
+            assert "일부 손상" not in html
+
+
+# ── ⑩-5 폴링 재렌더 가드 ──────────────────────────────────────────────────────
+def test_polling_repaint_is_skipped_only_when_the_html_is_identical(tmp_path) -> None:
+    """같은 내용이면 DOM 을 건드리지 않는다(입력 포커스·스크롤 보존) — 다르면 반드시 그린다."""
+    stub = (
+        "var _els={};\n"
+        "function $(id){ return _els[id]; }\n"
+        "function mk(id){ return {id:id, innerHTML:''}; }\n"
+    )
+    case = (
+        "_els.box=mk('box');\n"
+        "var a=paint('box','<b>1</b>'), b=paint('box','<b>1</b>'), c=paint('box','<b>2</b>');\n"
+        "_els.box=mk('box');\n"                     # 컨테이너가 새로 만들어진 경우
+        "var d=paint('box','<b>2</b>');\n"
+        "process.stdout.write(JSON.stringify([a,b,c,d,_els.box.innerHTML]));\n"
+    )
+    out = _render(tmp_path, [_var("_paintSig"), _fn("paint")], case, prelude=stub)
+    assert json.loads(out) == [True, False, True, True, "<b>2</b>"]
+
+
+def test_every_polled_screen_paints_through_the_guard() -> None:
+    """폴링이 다시 그리는 화면 컨테이너는 전부 가드를 지난다(한 자리만 고치면 미완료 · §3-K)."""
+    for view in ("brief", "portfolio", "scan", "watch", "screener", "auto", "account",
+                 "system", "brain", "learn", "library"):
+        assert f"$('v-{view}').innerHTML=" not in _HTML, f"{view} 가 가드를 우회한다"
+        assert f"paint('v-{view}', " in _HTML
+    assert "paint('searchEntry', searchEntryHtml(" in _fn("renderSearch")

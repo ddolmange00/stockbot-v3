@@ -87,6 +87,9 @@ function emptyCard(title,reason,asOf){
 
 _AUTO_FNS = (
     "obsReasonKo", "autoBlockCard", "autoMoney", "autoPx", "autoStamp", "autoClock",
+    # 수량 상한 스탬프(참여율 clip) — '왜 못 샀나'·보유 행이 함께 쓰는 부품이라 스텁이 아니라
+    # 원본을 실행한다(스텁으로 베끼면 desk 원문이 바뀌어도 테스트가 옛 문장으로 통과한다).
+    "euroRo", "sizeCapKo", "sizeCapMetaOf", "sizeCapText",
     "autoStatusBody", "autoTimelineBody", "autoLaneStrip", "autoPipeRow", "autoPipeTable",
     "autoPipelineBody", "autoWatchingBody", "autoPosRow", "autoPositionsBody",
     "autoWhyNotBody", "autoSleeveBody", "autoSleeveRevisionNote", "autoCoreAlertsHtml",
@@ -101,6 +104,8 @@ def _auto_js(case: str) -> str:
         + "var _autoLane=null;\n"
         + _var("AUTO_BLOCK_TITLE")
         + _var("OBS_REASON_KO")
+        + _var("SIZE_CAP_KO")
+        + _var("ADV_BASIS_KO")
         + "".join(_fn(name) for name in _AUTO_FNS)
         + case
     )

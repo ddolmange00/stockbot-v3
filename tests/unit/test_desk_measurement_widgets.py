@@ -799,22 +799,52 @@ def test_widgets_are_wired_into_the_screens_that_own_them() -> None:
     W13 C3 재배치: 포트폴리오 안에서도 **그룹이 소유자**다.
 
     · 복기 3장(회고·개선 + 코호트·스캐너 판정) = 포트폴리오 '복기' 그룹(pfReviewGroup)
-    · 방향 등급 1장 = 포트폴리오 '학습' 그룹(w5bLearnCards)
+    · 방향 등급 **카드 1장 = 지도>학습(renderLearn) 한 곳**이고, 포트폴리오 '학습' 그룹은 한 줄
+      요약 + 링크만 갖는다(w5bDirectionGradeSummary — 구 코드는 같은 카드가 두 화면에 2벌이었다)
     · 미장 측정 2장(등급 forward·시드 성과) = 포트폴리오 **미장 탭**
     · 태그 edge 1장 = 시장 후보 화면의 **검색식·태그** 서브 화면(태그 발화의 원인과 사후 edge 를
       한 화면에서 나란히 읽는 자리). 카드가 두 화면에 동시에 있으면 같은 판정이 2벌이 된다.
     """
     portfolio = _fn("renderPortfolio")
-    assert "w5bLearnCards()" in portfolio
+    assert "w5bDirectionGradeSummary()" in portfolio
     assert "w5bUsMeasurementCards()" in portfolio
     assert "w5bTagEdgeCards()" in _fn("renderScreener")
-    learn = _fn("w5bLearnCards")
-    assert "w5bDirectionGradeCard(" in learn
+    summary = _fn("w5bDirectionGradeSummary")
     review = _fn("pfReviewGroup")
     for call in ("w5bEodReviewCard(", "w5bImprovementCard("):
-        assert call in review and call not in learn, "복기 축이 두 그룹에 2벌로 남았다"
-    assert "w5bTagEdgeCard(" not in learn, "태그 edge 가 두 화면에 2벌로 남았다"
+        assert call in review and call not in summary, "복기 축이 두 그룹에 2벌로 남았다"
+    assert "w5bTagEdgeCard(" not in summary, "태그 edge 가 두 화면에 2벌로 남았다"
     assert "w5bTagEdgeCard(" in _fn("w5bTagEdgeCards")
+
+
+def test_direction_grade_card_has_exactly_one_call_site() -> None:
+    """뮤테이션 락: 카드 함수가 두 자리에서 불리면 red.
+
+    측정 축의 소유자는 지도>학습 한 곳이다. 같은 판정이 두 화면에 서면 사용자는 두 번 읽고,
+    한쪽만 갱신되는 순간 어느 쪽이 최신인지도 갈린다(W13 잔여로 등재됐던 실제 결함).
+    """
+    calls = [line for line in _HTML.splitlines()
+             if "w5bDirectionGradeCard(" in line and "function w5bDirectionGradeCard(" not in line]
+    assert len(calls) == 1, f"방향 등급 카드 호출부가 {len(calls)} 곳이다: {calls}"
+    assert "w5bDirectionGradeCard(_W5B?_W5B.directionGrade:null)" in _fn("renderLearn")
+
+
+def test_portfolio_learn_group_summarises_the_grade_and_links_to_the_owner(tmp_path) -> None:
+    """요약 한 줄 = 등급 계약(revision)·판정 상태·관측 n + 소유 화면 링크. 카드 본문은 없다."""
+    payload = _dg_payload(tmp_path, kr_months=24, us_months=30)
+    html = _render(
+        tmp_path, ["w5bBadge", "w5bDirectionGradeSummary"],
+        "process.stdout.write(w5bDirectionGradeSummary());",
+        extra="var _W5B={directionGrade:" + json.dumps(payload, ensure_ascii=False)
+              + "};\nvar _w5bBusy=false;\nfunction w5bLoadMeasurement(){}\n",
+    )
+    market = payload["markets"][0]
+    assert market["revision"] in html
+    assert str(market["verdict"]["status"]) in html
+    assert str(market["verdict"]["observed_observations"]) in html
+    assert "nav('learn')" in html
+    # 카드 본문(동결 계약 표·두 팔 실측치)은 여기 없다 — 요약은 요약이다.
+    assert "동결 계약" not in html and "<dl" not in html
     measure = _fn("w5bUsMeasurementCards")
     assert "w5bUsGradeForwardCard(" in measure and "w5bUsStrategyPerfCard(_US_PERF)" in measure
     loader = _fn("w5bLoadMeasurement")
