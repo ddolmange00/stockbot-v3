@@ -2111,6 +2111,12 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   ULP 수리 효과). ⚠️ `C:/tmp/us_ohlcv_backup` 은 **v1 envelope 스냅샷**(봉 동일·price_basis 없음) — 롤백 시 `migrate_envelope_price_basis`
   재실행 필수. 잔여 = 1~2% 드리프트 253심볼 잔여 봉합면(2% prior)·seam 252심볼 2024-08-22 이전 결측(정직)·생존편향(2016 커버리지 51.5%)·
   US 방향 등급 자매 seam B(심볼당 판독 16.7~22.9s 실측 → 벌크 판독 필수·CA 가드 소비자 측·USD 비용 함수화).
+- [ ] **W13 데스크 재정립(owner 2026-09-06 06:2x 원문)**: "국장탭이랑 미장탭 나뉘어져있는데 한 페이지 안에서 탭구분 … 자동매매 페이지에 어울리는 화면 …
+  각 페이지 화면안에 어떤 탭이 들어가야할지, 그 탭에는 어떤 정보가 들어갈지, 어떤식으로 보여줘야할지 개발명세서 … 모바일에서 사이드바를 아래로
+  가로로 … 빈공간 많은 박스 배치 … ai티나지않게, 30년차 전문 트레이더 관점". 절차 = ①현 11화면 인벤토리(researcher, `C:/tmp/desk_inventory/`)
+  ②개발명세서(lead — `flow_V2/surface/plan.md` 절 + owner 열람용 아티팩트) ③구현 코더(모바일 하단 레일·KR/US 탭 통합·자동매매 화면·빈칸
+  재배치, impeccable 스킬) ④실브라우저 390/768/1440 검증. 결정(lead) = **US 섹터 SSOT 는 NASDAQ 유지·SPDR 은 교차검증** · US 등급 계약
+  `usdg.r2` 시총 하한 $300M(W6-h) · owner 요청 채널 신설(W12-A: `owner_requests.json` → 헤더 알림 + 지도 탭 요청사항).
 - [ ] **데스크 헤더 DEGRADED 사유(실브라우저 실측 05:5x)** — `instrument_workspaces` PARTIAL(SCENARIO_CANDIDATE_MISMATCH 47·SCENARIO_EVIDENCE_MISMATCH 6·
   CANDIDATE_NOT_PINNED 41) · `trading_scenario_views` PARTIAL(ANALYSIS_IDENTITY_MISSING 53 — `auto-evaluation-*` 요청의 exact analysis
   revision 부재) · `sector_rs` 낡음(8/28, 주말). 오늘 스캔 0 이라 9/4 이전 산출의 identity 드리프트로 추정(**미확인** — 월요일 첫 스캔·평가 후
