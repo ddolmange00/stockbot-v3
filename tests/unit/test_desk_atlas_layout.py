@@ -31,11 +31,15 @@ def test_desk_uses_atlas_flat_shell_and_responsive_information_plane() -> None:
         ".atlas-pane+.atlas-pane{border-left:1px solid var(--border)}",
         ".atlas-heat{",
         ".atlas-flow-row{",
-        "@media (max-width:760px)",
+        # W13 C1: 셸 반응형은 3단(≥1100 세로 레일 · 820~1100 아이콘 레일 · <820 하단 탭바)이고
+        # 레일 규칙은 이 두 블록만 소유한다(구 760 단·1100 중복 선언 폐기).
+        "@media (max-width:1100px)",
+        "@media (max-width:820px)",
     ):
         assert contract in _HTML
     assert "--radius:0px" in _HTML
     assert ".navitem .glyph{display:none}" in _HTML
+    assert "@media (max-width:760px)" not in _HTML
 
 
 def test_briefing_today_matches_atlas_information_order() -> None:
@@ -722,7 +726,13 @@ def test_company_research_keeps_last_ai_summary_visible_during_refresh() -> None
 
 def test_desk_boot_and_poll_use_lightweight_surface_projection() -> None:
     # 부팅·브리핑 폴은 경량 projection, 전체 surface는 상세 화면/분석 완료 확인에만 사용한다.
-    assert _HTML.count("fetch('/api/desk/surface')") == 2
+    # W13 C1: surface 요청은 **적재 seam 한 곳**(loadSurface → surfaceUrl)만 만든다. S1 이
+    # `?sections=` 를 열면 그 한 곳만 바뀌고 호출부는 화면 이름만 넘긴다.
+    assert "function loadSurface(sections)" in _HTML
+    assert "function surfaceUrl(sections)" in _HTML
+    assert _HTML.count("fetch(surfaceUrl(sections))") == 1
+    assert _HTML.count("fetch('/api/desk/surface')") == 0
+    assert "'/api/desk/surface?sections='+encodeURIComponent(sections.join(','))" in _HTML
     assert "fetch('/api/desk/briefing')" in _HTML
     assert "function fetchBootBriefing()" in _HTML
     assert "앱 시작 최신 자료 갱신 대기 중" in _HTML
@@ -1003,10 +1013,14 @@ def test_dense_widget_tabs_share_one_roving_keyboard_contract() -> None:
     attrs = _fn("tabAttrs")
     for contract in ("aria-selected", "tabindex", "aria-controls"):
         assert contract in attrs
-    for label in ("브리핑 세션", "스캔 시장", "자동매매 시장", "종목 분석 구획"):
+    # W13 C1: 시장 탭은 화면마다 다른 구현이 아니라 부품 하나(marketTabs)다 — 구 "스캔 시장"·
+    # "자동매매 시장" 두 tablist 는 같은 라벨·같은 상태 저장소를 쓰는 한 부품으로 합쳤다.
+    for label in ("브리핑 세션", "시장 탭", "종목 분석 구획"):
         assert f'role="tablist" aria-label="{label}"' in _HTML
-    for group in ("brief-lens", "brief-report", "scan", "auto", "analysis"):
+    for group in ("brief-lens", "brief-report", "analysis"):
         assert f"tabAttrs('{group}'" in _HTML
+    assert "tabAttrs(view,k,on,panel)" in _fn("marketTabs")
+    assert _HTML.count('aria-label="시장 탭"') == 1
     assert "if(handleTabKeydown(e)) return;" in _HTML
 
 
@@ -1710,7 +1724,8 @@ def test_desk_status_badges_stay_visible_even_for_unknown_states() -> None:
 
     # 렌더 지점 정규화(생산자 어휘는 대소문자가 섞여 온다)
     assert ".toUpperCase()" in _fn("blankBlock")
-    assert "esc(String(status||'').toUpperCase())" in _fn("scanTabsHtml")
+    # 정규화 자리는 시장 탭 부품 하나다(구 scanTabsHtml 전용 구현 폐기).
+    assert "String(m.status||'').toUpperCase()" in _fn("marketTabs")
 
     # 정의 없는 CSS 변수는 색을 못 주고 조용히 사라진다(폴백 없는 사용만 본다).
     # 실사고로 걷어낸 것: --text-1/--bg(선택 렌즈) · --muted(스크린 4번째 막대) · --bg-2(주차 머리행).
@@ -1741,3 +1756,233 @@ def test_desk_card_subheadings_use_one_class() -> None:
         for m in re.finditer(r'<(?:div|p) class="(?:note|eyebrow)" style="[^"]*font-weight:7', _HTML)
     ]
     assert not revived, f"소제목을 인라인 굵기로 되살린 자리: {revived[:5]}"
+
+
+# ══ W13 C1 셸·모바일·격자·IA 회귀 잠금 ═══════════════════════════════════════
+# owner 관찰(2026-09-06): "모바일에서 사이드바 때문에 화면이 세로로 길어진다 · 빈 공간 많은 박스".
+# 인벤토리 실측이 짚은 원인은 셋이다 ①레일이 모바일에서도 상시 좌측 컬럼(navitem 11개 × 44px =
+# 세로 484px)이라 본문 폭이 300px 로 눌린다 ②같은 max-width:1100px 를 두 층이 상충 지정해 앞
+# 선언이 사문 ③빈 카드가 최소높이 320px 사각형으로 남는다. 아래 잠금은 그 셋의 재발을 막는다.
+
+
+def test_mobile_uses_a_bottom_tab_bar_instead_of_a_permanent_side_rail() -> None:
+    css = _css_text()
+    mobile = css[css.index("@media (max-width:820px){", css.index("셸 반응형 3단")) :]
+    mobile = mobile[: mobile.index("\n  }")]
+    # 하단 고정 가로 탭바(좌측 세로 컬럼 아님)
+    assert "position:fixed" in mobile and "bottom:0" in mobile and "flex-direction:row" in mobile
+    # 터치 타깃·안전영역·본문 하단 여백(마지막 행이 탭바에 가려지지 않는다)
+    assert "min-height:56px" in mobile
+    assert "env(safe-area-inset-bottom)" in mobile
+    assert "calc(64px + env(safe-area-inset-bottom))" in mobile
+    # 5칸 = 주요 4 + 더보기. 나머지 화면은 시트로 내려가고 사라지지 않는다.
+    assert ".rail .navitem,.rail .rail-spacer{display:none}" in mobile
+    assert ".rail .navitem[data-primary],.rail .navmore{display:flex" in mobile
+    # 현재 화면 표시
+    assert ".rail .navitem.active::after{" in mobile
+    # 모바일에서 /atlas 도달 경로가 다시 죽지 않는다(구 규칙은 링크까지 숨겼다)
+    assert ".titlebar button.theme-btn{display:none}" in mobile
+    assert ".titlebar .theme-btn{display:none}" not in css
+    # 820~1100px 은 아이콘 레일(라벨 숨김) — 44px 타깃 유지
+    icon_rail = css[css.index("@media (max-width:1100px){", css.index("셸 반응형 3단")) :]
+    icon_rail = icon_rail[: icon_rail.index("\n  }")]
+    assert ".rail{flex-basis:60px;padding:12px 8px}" in icon_rail
+    assert ".rail .navitem span:not(.glyph){display:none}" in icon_rail
+    assert ".rail .navitem{justify-content:center;min-height:44px" in icon_rail
+
+
+def test_rail_rules_live_in_one_place_so_breakpoints_cannot_contradict() -> None:
+    """구 결함: 같은 max-width:1100px 를 기본 층(64px+라벨숨김)과 Atlas 층(144px+라벨표시)이
+    서로 다르게 말해 앞 선언 3줄이 사문이었다(인벤토리 §4-2). 레일 선언 자리를 센다."""
+    css = _css_text()
+    blocks = re.findall(r"\.rail\{", css)
+    # ①기본 층 1 + ②Atlas 층 1 + ③아이콘 레일 1 + ④하단 탭바 1
+    assert len(blocks) == 4, f".rail 선언 {len(blocks)}곳 — 반응형 규칙이 다시 흩어졌다"
+    assert ".rail{flex-basis:144px}" not in css and ".rail{flex-basis:58px" not in css
+
+
+def test_empty_cards_keep_their_reason_and_cannot_become_blank_boxes() -> None:
+    css = _css_text()
+    assert ".card-empty{padding:0}" in css
+    # 고정 높이 금지(격자·빈 카드 양쪽)
+    assert "min-height:320px" not in css and "min-height:140px" not in css
+    assert (
+        ".grid-auto, .pf-row{display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr));"
+        in css
+    )
+    body = _fn("emptyCard")
+    assert "사유 미각인" in body, "사유 없는 빈칸이 정상처럼 렌더된다"
+    assert "blankBlock(" in body, "빈 상태 렌더러가 두 벌이 됐다(이원화)"
+
+
+_SHELL_VM_STUBS = """
+var window={addEventListener:function(){}};
+var SNAP={}, _surfaceScope='full', curView='brief', lastList='scan';
+// 실제 RENDER_FNS 선언(추출 구간에 포함)이 참조하는 렌더 함수만 스텁으로 채운다 —
+// 표를 여기서 다시 만들면 화면 목록이 두 벌이 되어 드리프트를 못 잡는다.
+var renderCalls=[];
+function renderBrief(){ renderCalls.push('brief'); }
+function renderPortfolio(){ renderCalls.push('portfolio'); }
+function renderSearch(){ renderCalls.push('search'); }
+function renderScan(){ renderCalls.push('scan'); }
+function renderWatch(){ renderCalls.push('watch'); }
+function renderAuto(){ renderCalls.push('auto'); }
+function renderAccount(){ renderCalls.push('account'); }
+function renderSystem(){ renderCalls.push('system'); }
+function renderBrain(){ renderCalls.push('brain'); }
+function renderLibrary(){ renderCalls.push('library'); }
+function renderUs(){ renderCalls.push('us'); }
+function toast(){} function startAccountQuoteWatch(){} function stopQuoteWatch(){}
+function loadFullSurface(){ return {then:function(f){ f(SNAP); return {catch:function(){}}; }}; }
+function esc(s){ return String(s==null?'':s); }
+function fmtNum(v){ return String(v==null?'':v); }
+function tabAttrs(g,k,sel,c){ return ' role="tab" id="tab-'+g+'-'+k+'" aria-selected="'+(sel?'true':'false')+'"'; }
+function krRegularOpenNow(){ return false; }
+function usRegularOpenNow(){ return false; }
+var _store={};
+var localStorage={getItem:function(k){ return Object.prototype.hasOwnProperty.call(_store,k)?_store[k]:null; },
+                  setItem:function(k,v){ _store[k]=String(v); }};
+var location={hash:''}, history={replaceState:function(a,b,url){ location.hash=String(url); }};
+function _el(id, attrs){
+  return {id:id, hidden:true, innerHTML:'', scrollTop:0, attrs:attrs||{},
+    classList:{_s:{}, add:function(c){this._s[c]=1;}, remove:function(c){delete this._s[c];},
+      toggle:function(c,on){ if(on) this._s[c]=1; else delete this._s[c]; },
+      contains:function(c){ return !!this._s[c]; }},
+    getAttribute:function(k){ return this.attrs[k]; },
+    setAttribute:function(k,v){ this.attrs[k]=v; },
+    addEventListener:function(){}, focus:function(){}, click:function(){}};
+}
+var _els={main:_el('main'), subnav:_el('subnav'), navSheet:_el('navSheet'),
+          navSheetList:_el('navSheetList'), navMoreBtn:_el('navMoreBtn')};
+var VIEWS=['brief','portfolio','search','scan','watch','auto','account','system','brain','library','us','analysis'];
+VIEWS.forEach(function(v){ _els['v-'+v]=_el('v-'+v); });
+var RAIL=['brief','auto','scan','portfolio','search','account','system','brain'].map(function(v){
+  return _el('nav-'+v,{'data-nav':v}); });
+function $(id){ return _els[id]||null; }
+var document={
+  getElementById:function(id){ return _els[id]||null; },
+  querySelectorAll:function(sel){
+    if(sel==='.view') return VIEWS.map(function(v){ return _els['v-'+v]; });
+    if(sel==='.navitem') return RAIL;
+    return [];
+  },
+  querySelector:function(sel){ return /data-nav=/.test(sel) ? {textContent:'!'} : null; }
+};
+function railActive(){
+  var out=[];
+  RAIL.forEach(function(e){ if(e.classList.contains('active')) out.push(e.attrs['data-nav']); });
+  return out;
+}
+"""
+
+_SHELL_VM_CASE = """
+var out={};
+// (1) 폐기 화면 us -> 자동매매 US 탭(기존 링크·해시가 죽지 않는다)
+nav('us');
+out.usRedirect={view:curView, market:viewMarket('auto'), rail:railActive(), hash:location.hash};
+// (2) 서브 화면 탭은 폐기 화면 자체를 연다(카드가 사라지지 않는다)
+nav('us',{direct:true});
+out.usDirect={view:curView, rail:railActive(), subnavHidden:$('subnav').hidden,
+              subnav:$('subnav').innerHTML};
+// (3) 관심종목 = 시장 후보 화면의 서브 화면
+nav('watch');
+out.watch={view:curView, rail:railActive(), subnav:$('subnav').innerHTML};
+// (4) 자료실 = 지도·자료실 화면의 서브 화면
+nav('library');
+out.library={view:curView, rail:railActive()};
+// (5) 단일 화면에서는 서브 탭 자리 자체가 없다
+nav('portfolio');
+out.single={view:curView, subnavHidden:$('subnav').hidden};
+// (6) 시장 선택은 저장되고 해시로 공유된다
+nav('scan');
+marketTab('scan','US');
+out.market={stored:_store['desk_market_scan'], hash:location.hash, rendered:renderCalls.slice(-1)[0]};
+// (7) 해시 복원(#auto/kr)
+location.hash='#auto/kr';
+applyHash();
+out.fromHash={view:curView, market:viewMarket('auto')};
+// (8) 시장 탭 마크업 — 데이터 0 인 시장도 탭이 남고 사유를 말한다
+out.tabs=marketTabs('scan', {KR:{count:0,status:'stale',reason:'국장 후보 0건'}, US:{count:25,status:'OK'}});
+// (9) 더보기 시트 = 레일에서 밀린 화면 4개
+navSheetOpen();
+out.sheet={hidden:$('navSheet').hidden, html:$('navSheetList').innerHTML};
+navSheetClose();
+out.sheetClosed=$('navSheet').hidden;
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def test_shell_navigation_redirects_and_market_tabs_run_in_node_vm(tmp_path) -> None:
+    """셸(리다이렉트·서브 화면·시장 탭·해시·시트)을 문자열이 아니라 **실행**으로 검증한다.
+
+    문자열 검사만으로는 "폐기 화면이 실제로 현행 자리로 가는지 · 서브 화면이 도달 가능한지 ·
+    선택이 저장·공유되는지"를 알 수 없다. node 부재면 skip(없는 검증을 통과로 적지 않는다)."""
+    source = (
+        _js_src("// ══ 화면 SSOT (W13 §1", "function navKeyHint")
+        + _js_fn("navKeyHint")
+        + _js_fn("marketDefault")
+        + _js_fn("viewMarket")
+        + _js_fn("setViewMarket")
+        + _js_fn("marketTabs")
+        + _js_fn("marketTab")
+        + _js_fn("navTo")
+        + _js_fn("renderRailActive")
+        + _js_fn("renderSubnav")
+        + _js_src("// URL 해시 = 화면(+시장) 상태", "function applyHash")
+        + _js_fn("applyHash")
+        + _js_fn("navSheetOpen")
+        + _js_fn("navSheetClose")
+        + _js_fn("navSheetIsOpen")
+        + _js_fn("nav")
+        + _SHELL_VM_STUBS
+        + _SHELL_VM_CASE
+    )
+    out = json.loads(_node_run(tmp_path, "desk_shell", source))
+
+    # (1) nav('us') 는 자동매매 화면 US 탭으로 간다(레일은 자동매매 칸 하나만 켠다)
+    assert out["usRedirect"] == {
+        "view": "auto", "market": "US", "rail": ["auto"], "hash": "#auto/us",
+    }
+    # (2) 미장 종합 화면 자체는 자동매매 화면의 서브 화면으로 남는다(카드 도달 경로 0 아님)
+    assert out["usDirect"]["view"] == "us" and out["usDirect"]["rail"] == ["auto"]
+    assert out["usDirect"]["subnavHidden"] is False
+    assert 'data-subnav="us"' in out["usDirect"]["subnav"]
+    assert "미장 종합(이관 예정)" in out["usDirect"]["subnav"]
+    # (3)(4) 관심종목·자료실도 소속 화면의 서브 화면
+    assert out["watch"]["view"] == "watch" and out["watch"]["rail"] == ["scan"]
+    assert 'data-subnav="watch"' in out["watch"]["subnav"] and "관심종목" in out["watch"]["subnav"]
+    assert out["library"]["view"] == "library" and out["library"]["rail"] == ["brain"]
+    # (5) 서브 화면이 없는 레일 칸에서는 띠가 뜨지 않는다
+    assert out["single"] == {"view": "portfolio", "subnavHidden": True}
+    # (6) 선택 보존(localStorage) + 공유(해시) + 그 화면만 다시 그림
+    assert out["market"] == {"stored": "US", "hash": "#scan/us", "rendered": "scan"}
+    # (7) 해시로 들어오면 그 화면·그 시장으로 복원된다
+    assert out["fromHash"] == {"view": "auto", "market": "KR"}
+    # (8) 값 0 인 시장 탭도 사라지지 않고 사유를 말한다(상태 어휘는 대문자 정규화)
+    assert 'aria-label="시장 탭"' in out["tabs"]
+    assert out["tabs"].count("<button") == 2
+    assert 'class="hbadge STALE"' in out["tabs"] and "국장 후보 0건" in out["tabs"]
+    # (9) 더보기 시트 = 하단 탭바 4칸 밖의 화면 전부(모바일에서 기능이 사라지지 않는다)
+    assert out["sheet"]["hidden"] is False
+    for view in ("search", "account", "system", "brain"):
+        assert 'data-nav-sheet="' + view + '"' in out["sheet"]["html"]
+    for view in ("brief", "auto", "scan", "portfolio"):
+        assert 'data-nav-sheet="' + view + '"' not in out["sheet"]["html"]
+    assert out["sheetClosed"] is True
+
+
+def test_empty_card_renders_reason_first_in_node_vm(tmp_path) -> None:
+    """빈 카드는 제목+사유 1줄로 접혀 있고, 사유가 없으면 정상인 척하지 않는다."""
+    source = (
+        _js_fn("blankBlock")
+        + _js_fn("emptyCard")
+        + "function esc(s){ return String(s==null?'':s); }\n"
+        + "process.stdout.write(JSON.stringify({with:emptyCard('코호트','EOD 배치 미실행 - 다음 16:25 배치 후 생성','2026-09-05'),"
+        + "without:emptyCard('코호트',''),"
+        + "fromSection:emptyCard('미장 성과',{blank_reason:'', error:'reader 실패', health:'offline'})}));\n"
+    )
+    out = json.loads(_node_run(tmp_path, "desk_empty_card", source))
+    assert 'class="card card-empty"' in out["with"] and out["with"].startswith("<details")
+    assert "EOD 배치 미실행" in out["with"] and "2026-09-05" in out["with"]
+    assert "사유 미각인" in out["without"], "사유 없는 빈 카드가 조용히 정상처럼 렌더된다"
+    assert "reader 실패" in out["fromSection"] and "OFFLINE" in out["fromSection"]

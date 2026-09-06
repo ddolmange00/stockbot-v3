@@ -3901,7 +3901,8 @@ class TestDeskSurface:
         assert 'data-nav="portfolio"' in html          # 좌측 레일 항목
         assert '<section class="view" id="v-portfolio">' in html
         assert "portfolio:renderPortfolio" in html     # 뷰 렌더 배선
-        assert "'brief','portfolio'" in html           # 숫자 단축키 순서
+        # W13 §1: 레일 순서는 트레이더의 하루(브리핑→자동매매→후보→포트폴리오)다.
+        assert "'brief','auto','scan','portfolio'" in html   # 숫자 단축키 순서
         for route in ("/api/portfolio", "/api/shadow_perf", "/api/cohort"):
             assert route in html, f"desk 가 {route} 를 소비하지 않는다"
 
@@ -3931,7 +3932,10 @@ class TestDeskSurface:
 
         비대칭 cols 한 덩어리 세로 스택 → 가운데 빵꾸. half 열에 카드를 쌓으면 옆 칸과
         높이가 들쭉날쭉해진다. 짝은 목표|드리프트, 리뷰|core, 브리지|비용, 집중도|종목.
-        .pf-row 는 stretch + min-height 로 같은 줄 카드 높이를 맞춘다."""
+
+        W13 C1 정정: 같은 높이를 **고정 min-height 로** 맞추던 방식은 폐기했다(빈 카드가 320px
+        빈 사각형으로 남아 8칸 중 6칸이 여백이었다 — 인벤토리 §1-2·§7-3). 이제 .pf-row 는
+        auto-fit 격자 별칭이고 높이는 내용이 정한다. 빈 카드는 emptyCard 가 한 줄로 접는다."""
         html = client.get("/desk").text
         body = _js_function_body(html, "renderPortfolio")
 
@@ -3947,10 +3951,15 @@ class TestDeskSurface:
         assert "pfConcentrationCard(pf)+pfSymbolCard(_PERF)" in body
         assert "pfCohortCard(_COH)" in body
         assert "csCard(_CS)" in body
-        # 동일 높이 규칙(고정 min-height + stretch).
-        assert ".pf-row{display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:stretch;}" in html
-        assert "min-height:320px" in html
+        # 카드 격자 = 공통 auto-fit 한 규칙(.grid-auto 와 같은 선언 · 별칭).
+        assert (
+            ".grid-auto, .pf-row{display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr));"
+            in html
+        )
         assert ".pf-stack{display:flex; flex-direction:column; gap:12px;}" in html
+        # 고정 높이 재발 차단 — 카드 높이는 내용이 정한다.
+        assert "min-height:320px" not in html
+        assert "min-height:140px" not in html
 
     def test_desk_portfolio_view_consumes_the_drift_and_reconcile_blocks(self, client):
         """KP-3a: ``/api/portfolio`` 의 ``drift``·``targets_reconcile`` 을 화면이 실제로 읽는지.
@@ -4234,14 +4243,20 @@ class TestDeskSurface:
         html = client.get("/desk").text
         scan = _js_function_body(html, "renderScan")
         assert "scanTabsHtml(cand,us)" in scan
-        assert "_scanMarket==='US'" in scan and "_US_SCAN" in scan
-        assert "국장 스캔" in _js_function_body(html, "scanTabsHtml")
-        assert "미장 스캔" in _js_function_body(html, "scanTabsHtml")
+        # W13 C1: 시장 선택 상태는 화면 전용 전역이 아니라 한 저장소(viewMarket)다.
+        assert "viewMarket('scan')==='US'" in scan and "_US_SCAN" in scan
+        tabs = _js_function_body(html, "scanTabsHtml")
+        assert "marketTabs('scan'" in tabs
+        # 값이 0 인 시장도 탭이 남아 사유를 말한다(탭 소멸 = 그 시장이 없다는 오독).
+        assert "reason:(kr&&!kr.count)" in tabs and "reason:(us&&!us.count)" in tabs
+        assert "국장" in html and "미장" in html
         us_rows = _js_function_body(html, "usScanRowsHtml")
         assert "watchAdd(" in us_rows and "'US'" in us_rows
         assert "openUsCandidate(" in us_rows
         assert "_mkts[code]='US'" in _js_function_body(html, "openUsCandidate")
-        assert "window.scanTab=scanTab" in html
+        # 시장 탭 핸들러도 한 개다(구 scanTab·autoTab 두 벌 폐기).
+        assert "window.marketTab=marketTab" in html
+        assert "function scanTab(" not in html and "function autoTab(" not in html
 
     def test_desk_scan_groups_candidates_by_kind_and_shows_both_horizon_scores(self, client):
         """DK-18 S6-②: 국장 스캔이 173건 평면 표 하나였다 — 종류별 모아보기·2축 점수·전량 태그.
@@ -4425,15 +4440,24 @@ class TestDeskSurface:
             assert f"{token}:" in ko_map, f"하드 게이트 사유 {token} 의 한글 통역이 없다"
 
     def test_desk_has_a_us_market_rail_wired_to_its_routes(self, client):
-        """KP-4.4: 북극성이 US +200% 인데 데스크에 미장 축이 0 이던 갭(라우트는 있고 소비자가 없었다)."""
+        """KP-4.4: 북극성이 US +200% 인데 데스크에 미장 축이 0 이던 갭(라우트는 있고 소비자가 없었다).
+
+        W13 C1 정정: 미장은 이제 **레일 화면이 아니라 화면 안 시장 탭**이다(같은 카드가 us 화면·
+        auto US 탭·scan US 탭에 3벌로 있었다 — 인벤토리 §2). 지켜야 할 사실은 "미장 축이 도달
+        가능하고 라우트를 소비한다"이지 "레일에 미장 칸이 있다"가 아니다: ①구 링크·해시 nav('us')
+        는 자동매매 US 탭으로 리다이렉트되고 ②미장 종합 화면 자체는 자동매매 화면의 서브 화면으로
+        남아 카드가 사라지지 않는다(C2 가 브리핑·포트폴리오로 흡수할 때까지)."""
         html = client.get("/desk").text
 
-        assert 'data-nav="us"' in html and '<section class="view" id="v-us">' in html
+        assert '<section class="view" id="v-us">' in html
         assert "us:renderUs" in html
-        # 네비 목록에 들어 있는지만 본다 — 이웃 레일의 순서는 불변식이 아니다(KN-3 에서 '지식·자료'
-        # 레일 2개가 사이에 들어오며 리터럴 인접 단언이 깨졌다. 지켜야 할 사실은 "미장이 목록에 있다").
         nav_list = re.search(r"var NAV = \[([^\]]+)\]", html)
-        assert nav_list is not None and "'us'" in nav_list.group(1), "미장이 단축키·네비 목록에 없다"
+        assert nav_list is not None and "'us'" not in nav_list.group(1), "미장이 다시 레일 화면이 됐다"
+        assert 'data-nav="us"' not in html
+        # 리다이렉트 + 서브 화면 소속(도달 경로 0 이 되지 않는다).
+        assert "var NAV_REDIRECT = {us:{view:'auto', market:'US'}};" in html
+        assert "auto:['auto','us']" in html
+        assert "us:'미장 종합(이관 예정)'" in html
         for route in ("/api/us/scan", "/api/us/shadow_perf"):
             assert route in _js_function_body(html, "loadUs"), f"미장 화면이 {route} 를 안 부른다"
         view = _js_function_body(html, "renderUs")
@@ -4462,7 +4486,8 @@ class TestDeskSurface:
             assert label in scopes
 
         auto = _js_function_body(html, "renderAuto")
-        assert "autoTabsHtml()" in auto and "_autoMarket==='US'" in auto
+        assert "autoTabsHtml()" in auto and "viewMarket('auto')==='US'" in auto
+        assert "marketTabs('auto'" in _js_function_body(html, "autoTabsHtml")
         us_auto = _js_function_body(html, "usAutoBody")
         for component in ("usScanCard()", "usWatchlistCard(s)", "usPerfCard()",
                           "pfUsTargetsCard(_PF||{})"):
@@ -7148,7 +7173,7 @@ JSON.stringify(out);
 
 
 class TestDeskCommandPalette:
-    """Ctrl+K / '/' 커맨드 팔레트 — 화면 11개 + 종목 검색을 한 입력에서 연다.
+    """Ctrl+K / '/' 커맨드 팔레트 — 화면 8개 + 종목 검색을 한 입력에서 연다.
 
     데스크에는 이미 숫자 단축키(레일)와 상단 종목 검색창이 따로 있었고 둘을 잇는 입구가 없었다.
     팔레트는 **새 데이터원을 만들지 않는다** — 화면은 NAV/NAV_LABEL, 종목은 종목검색 화면과 같은
@@ -7159,11 +7184,11 @@ class TestDeskCommandPalette:
         """레일 버튼 라벨 = NAV_LABEL 값. 어긋나면 같은 화면이 두 이름으로 불린다."""
         html = _desk_html()
         rail = re.findall(
-            r'<button class="navitem[^"]*" data-nav="(\w+)" type="button">'
+            r'<button class="navitem[^"]*" data-nav="(\w+)"(?: data-primary="1")? type="button">'
             r'<span class="glyph">[^<]*</span><span>([^<]+)</span><span class="k">([^<]*)</span>',
             html,
         )
-        assert len(rail) == 11, f"레일 항목 수 {len(rail)} — NAV 와 함께 갱신됐는지 확인"
+        assert len(rail) == 8, f"레일 항목 수 {len(rail)} — NAV 와 함께 갱신됐는지 확인"
 
         table_src = re.search(r"var NAV_LABEL = \{(.*?)\};", html, re.S).group(1)
         table = dict(re.findall(r"(\w+):'([^']+)'", table_src))
@@ -7172,9 +7197,13 @@ class TestDeskCommandPalette:
         nav_src = re.search(r"var NAV = \[(.*?)\];", html).group(1)
         order = re.findall(r"'([a-z]+)'", nav_src)
         assert [view for view, _, _ in rail] == order
-        # 배지 키 = 단축키 핸들러 규칙(1~9 · 0 = 10번째 · '-' = 11번째)과 같은 SSOT
-        expected_keys = [str(i + 1) for i in range(9)] + ["0", "-"]
+        # 배지 키 = 단축키 핸들러 규칙(화면 8개 = 1~8)과 같은 SSOT
+        expected_keys = [str(i + 1) for i in range(8)]
         assert [key for _, _, key in rail] == expected_keys
+        # 모바일 하단 탭바 4칸 + 더보기 — 레일 마크업 하나가 두 형태를 모두 소유한다.
+        primary = re.findall(r'data-nav="(\w+)" data-primary="1"', html)
+        assert primary == ["brief", "auto", "scan", "portfolio"]
+        assert 'class="navmore" id="navMoreBtn"' in html
 
     def test_palette_markup_is_a_labelled_dialog_with_a_listbox(self):
         html = _desk_html()
@@ -7247,10 +7276,11 @@ class TestDeskCommandPalette:
         block = _js_block_containing(html, "function openPalette(")
         nav_src = re.search(r"var NAV = \[.*?\];", html, re.S).group(0)
         label_src = re.search(r"var NAV_LABEL = \{.*?\};", html, re.S).group(0)
+        alias_src = re.search(r"var NAV_ALIAS = \{.*?\};", html, re.S).group(0)
         keyhint_src = re.search(r"function navKeyHint\(i\)\{[^\n]*\}", html).group(0)
 
         prelude = (
-            nav_src + "\n" + label_src + "\n" + keyhint_src + "\n"
+            nav_src + "\n" + label_src + "\n" + alias_src + "\n" + keyhint_src + "\n"
             + _PALETTE_VM_STUBS
         )
         src = tmp_path / "desk_palette_case.js"
@@ -7278,12 +7308,10 @@ class TestDeskCommandPalette:
         # 빈 입력 = 최근(아직 없음) + 화면 11개
         assert out["emptyItems"] == [
             f"screen:{v}"
-            for v in [
-                "brief", "portfolio", "search", "scan", "watch", "auto",
-                "account", "system", "brain", "library", "us",
-            ]
+            for v in ["brief", "auto", "scan", "portfolio", "search", "account", "system", "brain"]
         ]
-        assert out["filteredViews"] == ["scan"]           # 한글 라벨 부분일치
+        # 폐기된 옛 이름('스캔')으로도 현행 화면(시장 후보)이 잡힌다 — NAV_ALIAS 검색축.
+        assert out["filteredViews"] == ["scan"]           # 한글 라벨·별칭 부분일치
         assert out["navCalls"] == ["scan"]                # Enter = 그 화면으로 이동
         assert out["closedAfterExec"] is True and out["palIsOpen"] is False
         assert out["searchCalls"] == [["삼성", 8]]        # 기존 검색 함수 재사용
@@ -7293,7 +7321,7 @@ class TestDeskCommandPalette:
         assert [r["code"] for r in out["stored"]] == ["AAPL", "005930"]
         assert "AAPL" in out["chipHtml"] and "삼성전자" in out["chipHtml"]
         assert out["recentFirst"] == ["AAPL", "005930"]   # 빈 입력에 최근 항목 우선
-        assert out["idxAfterDown"] == 1 and out["idxWraps"] == 12
+        assert out["idxAfterDown"] == 1 and out["idxWraps"] == 9
         assert out["closedAfterEsc"] is True
         assert out["capped"] == ["A6", "A5", "A4", "A3", "A2"]   # 최근 5개만 유지
 
@@ -7611,18 +7639,23 @@ class TestDeskListTablesKeepHeadersPinned:
         # 9열 밀집 표는 좁은 부모에서 열을 찌그러뜨리지 않고 래퍼가 가로 스크롤을 맡는다.
         assert 'class="tbl-wrap"><table class="dense"' in _js_function_body(html, "csCard")
 
-    def test_screener_card_is_not_placed_in_a_paired_row_that_disables_pinning(self):
-        """``.pf-row > .card .tbl-wrap`` 은 상한을 해제한다(그 카드에선 본문이 스크롤 주인).
+    def test_paired_row_cards_no_longer_own_a_second_scroll_that_kills_pinning(self):
+        """구 결함: ``.pf-row > .card`` 가 본문 스크롤을 소유해 그 카드 안 표의 헤더 고정이 죽었다
+        (그래서 긴 스크리너 표를 짝 줄에 넣지 못한다는 배치 제약이 생겼다).
 
-        그래서 짝 줄에 들어간 표는 헤더가 고정되지 않는다 — 긴 스크리너 표를 거기 넣으면
-        이 슬라이스가 되돌아간다."""
+        W13 C1 은 원인을 없앴다 — 짝 줄 카드는 고정 높이도 내부 스크롤도 갖지 않으므로
+        ``.tbl-wrap`` 이 어느 자리에서나 자기 상한을 갖고 thead sticky 가 산다. 아래는 그 제거의
+        회귀 잠금이다(스크롤 두 겹·상한 해제 예외가 되살아나면 red)."""
         html = _desk_html()
-        assert "max-height:none" in _css_rule_body(html, ".pf-row > .card .tbl-wrap")
+        for revived in (
+            ".pf-row > .card .tbl-wrap",
+            ".pf-row > .card > :not(.ph)",
+            ".pf-row > .card .blank",
+        ):
+            assert revived not in html, f"카드 내부 스크롤 규칙이 되살아났다: {revived}"
+        assert ".tbl-wrap{overflow-x:auto; max-height:calc(100vh - 200px)" in html
         body = _js_function_body(html, "renderPortfolio")
-        paired = re.findall(r"'<div class=\"pf-row\">'\+(.+?)\+'</div>'", body)
-        assert paired, "renderPortfolio 의 .pf-row 배치를 못 찾았다 — 셀렉터가 낡았다"
-        for segment in paired:
-            assert "csCard" not in segment, f"스크리너가 짝 줄에 들어가 헤더 고정이 죽는다: {segment}"
+        assert 'class="pf-row"' in body and "csCard(_CS)" in body
 
 
 class TestDeskHasNoGaugeRenderings:

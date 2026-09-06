@@ -196,39 +196,19 @@
   .cols.half{grid-template-columns:1fr 1fr;}
   .cols > .col{min-width:0; display:flex; flex-direction:column; gap:12px;}
   .cols > .col > .card{margin-top:0;}
-  /* 포트폴리오 레이아웃(owner 2026-08-06):
-     ① 우측 레일 몰아넣기 → 가로 짝 줄(빵꾸 제거)
-     ② 같은 줄 카드 높이 들쭉날쭉 → .pf-row 가 stretch 로 맞추고 min-height 로 빈 카드도
-        같은 칸을 채움. 본문은 flex+내부 스크롤이라 긴 주석이 옆 칸을 찌그러뜨리지 않는다. */
+  /* 카드 격자 SSOT(W13 C1 — **카드 고정 높이 금지**).
+     구 .pf-row 는 2열 고정 + 카드 최소높이 320px · height 100% 였다. 값이 없는 카드까지 320px 사각형을
+     차지해 포트폴리오 8칸 중 6칸이 빈 박스였고(인벤토리 §1-2), 카드 본문이 자기 스크롤을 소유해
+     같은 화면에 스크롤이 두 겹이었다. 대체 격자는 폭이 열 수를 정하고 내용이 높이를 정한다 —
+     빈 카드는 사유 한 줄 높이만 차지한다(빈 상태 표현은 emptyCard 가 소유).
+     .pf-row 는 이 격자의 별칭이다(호출부 문자열 보존 — 사본을 만들지 않는다). */
   .pf-stack{display:flex; flex-direction:column; gap:12px;}
   .pf-stack > .card + .card{margin-top:0;}
-  .pf-row{display:grid; grid-template-columns:1fr 1fr; gap:12px; align-items:stretch;}
-  .pf-row > .card{
-    margin-top:0 !important;
-    min-height:320px;
-    height:100%;
-    display:flex; flex-direction:column;
-    overflow:hidden;
-  }
-  .pf-row > .card > .ph{flex:0 0 auto;}
-  /* cardT 본문 래퍼(제목 .ph 다음 형제 div) — 남은 높이를 먹고 넘치면 카드 안 스크롤 */
-  .pf-row > .card > :not(.ph){
-    flex:1 1 auto; min-height:0; overflow-y:auto;
-    display:flex; flex-direction:column;
-  }
-  .pf-row > .card .blank{
-    flex:1 1 auto; display:flex; flex-direction:column; justify-content:center;
-    box-sizing:border-box; min-height:140px;
-  }
-  /* 포트폴리오 짝 카드는 **카드 본문**이 이미 스크롤 주인이다 — 표에 또 상한을 주면 스크롤이
-     두 겹이 된다. 여기서는 표 상한을 해제한다(대신 이 카드 안에서는 thead sticky 가 무효). */
-  .pf-row > .card .tbl-wrap{flex:0 0 auto; max-height:none;}
+  .grid-auto, .pf-row{display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr));
+    gap:12px; align-items:start;}
+  .grid-auto > .card, .pf-row > .card{margin-top:0 !important; min-width:0;}
   @media (max-width:1100px){
     .cols, .cols.half{grid-template-columns:1fr;}
-    .pf-row{grid-template-columns:1fr;}
-    .pf-row > .card{min-height:0; height:auto; overflow:visible;}
-    .pf-row > .card > :not(.ph){overflow:visible;}
-    .rail{flex-basis:64px;} .rail .navitem span:not(.glyph){display:none;} .rail .group-label{visibility:hidden;}
   }
 
   /* ── KPI 스트립 = 포트폴리오 NAV 계기판(pfStrip) — 지수 축은 아틀라스 보드로 옮겨갔다.
@@ -800,9 +780,10 @@
   /* ── 시안 컴포넌트 확장(app.js dx-* 문법의 데스크 이식) ──
      화면 상단 판정(hero+verdict) · 큰 시세 헤더(quote) · KV/셀 격자 · 레벨 북 ·
      시간 로그 · 상태 스트립 — 전 화면이 같은 어휘를 쓴다(제품 레지스터: 일관성>서프라이즈). */
+  /* 장식 그라데이션 제거(W13 C1) — 정보면 안에서 배경은 위계를 말할 때만 쓴다.
+     히어로의 강조는 색 번짐이 아니라 아래 hero-src(강조색 1개)와 여백이 맡는다. */
   .atlas-hero{display:grid;grid-template-columns:minmax(0,1fr) 15rem;gap:20px;align-items:center;
-    padding:12px 12px;border-bottom:1px solid var(--border);
-    background:linear-gradient(115deg,color-mix(in oklch,var(--accent-soft) 45%,transparent),transparent 62%)}
+    padding:12px 12px;border-bottom:1px solid var(--border)}
   .atlas-hero .hero-src{color:var(--accent);font-size:10px;font-weight:650}
   .atlas-hero h2{margin:4px 0 6px;font-size:17px;font-weight:640;letter-spacing:-.03em;line-height:1.4;max-width:46rem;text-wrap:balance}
   .atlas-hero h2 em{color:var(--accent);font-style:normal}
@@ -883,6 +864,54 @@
   .atlas-status-track.err i{background:var(--err)}
   .advice-card{border-color:color-mix(in oklch,var(--accent) 48%,var(--border))!important}
 
+  /* ── 화면 안 서브 화면 탭(W13 C1) ─────────────────────────────────────────
+     레일 8칸으로 정리하면서 관심종목·자료실·미장 종합은 **화면이 아니라 그 화면의 서브 화면**이 됐다.
+     이 띠가 그 입구다(숨기지 않는다). .main 이 스크롤 소유자라 sticky 가 여기서 작동하고,
+     표 헤더(z-index:2) 위에 있어야 스크롤 중에도 위치를 잃지 않는다. */
+  .subnav{position:sticky;top:0;z-index:4;display:flex;align-items:center;gap:0;
+    padding:0 32px;background:var(--bg-app);border-bottom:1px solid var(--border);
+    overflow-x:auto;scrollbar-width:none}
+  .subnav::-webkit-scrollbar{display:none}
+  .subnav[hidden]{display:none}
+  .subnav .crumb{flex:0 0 auto;padding:8px 12px 8px 0;color:var(--text-3);font-size:10px;white-space:nowrap}
+  .subnav button{flex:0 0 auto;position:relative;min-height:40px;padding:8px 12px;border:0;
+    background:transparent;color:var(--text-2);font-size:11px;font-weight:580;white-space:nowrap}
+  .subnav button:hover{color:var(--text)}
+  .subnav button.active{color:var(--accent);font-weight:680}
+  .subnav button.active::after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:2px;background:var(--accent-line)}
+
+  /* 하단 탭바 5번째 칸(더보기) — 데스크톱에서는 존재하지 않는다(레일이 전 화면을 보여준다). */
+  .navmore{display:none;border:0;background:transparent;color:var(--text-2);font-weight:480}
+  .navmore.on{color:var(--accent)}
+  /* 더보기 시트 — 나머지 화면 4개와 타이틀바 도구(테마·새로고침)를 엄지 영역으로 내린다.
+     모바일에서 기능을 없애지 않고 자리만 옮긴다(도달 경로 유지). z 축은 기존 체계 안:
+     레일 40 < 시트 50 < toast 60 < 팔레트 150 < splash 200. */
+  .navsheet{position:fixed;inset:0;z-index:50}
+  .navsheet[hidden]{display:none}
+  .navsheet .sheet-back{position:absolute;inset:0;background:rgba(0,0,0,.5)}
+  .navsheet .sheet-body{position:absolute;left:0;right:0;bottom:0;display:grid;gap:2px;
+    padding:8px 8px calc(16px + env(safe-area-inset-bottom));
+    background:var(--bg-surface);border-top:1px solid var(--border)}
+  .navsheet .sheet-h{padding:8px 12px;color:var(--text-3);font-size:10px}
+  .navsheet button{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:8px 12px;
+    border:0;background:transparent;color:var(--text-2);font-size:13px;text-align:left}
+  .navsheet button.active{color:var(--accent);font-weight:680}
+  .navsheet button .glyph{width:16px;text-align:center}
+
+  /* ── 빈 카드(emptyCard) ───────────────────────────────────────────────────
+     데이터가 0 이어도 카드는 사라지지 않는다: 제목 + **사유 1줄**이 접힌 상태로 보이고,
+     상세(health·오류·as-of)는 펼치면 blankBlock 하나가 그린다. 구조상 320px 빈 사각형이 될 수 없다. */
+  .card-empty{padding:0}
+  .card-empty>summary{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+    padding:10px 16px;cursor:pointer;list-style:none}
+  .card-empty>summary::-webkit-details-marker{display:none}
+  .card-empty>summary::before{content:'＋';flex:0 0 auto;color:var(--text-3);font-size:10px}
+  .card-empty[open]>summary::before{content:'−'}
+  .card-empty>summary .t{flex:0 0 auto;font-size:11px;font-weight:560;color:var(--text-3)}
+  .card-empty>summary .why{flex:1 1 200px;min-width:0;color:var(--text-2);font-size:11px;line-height:1.55}
+  .card-empty>summary .as{flex:0 0 auto;font-family:var(--font-num);font-size:9px;color:var(--text-3)}
+  .card-empty>.card-empty-body{padding:0 16px 12px}
+
   @media (max-width:1100px){
     .atlas-grid-3,.atlas-grid-2,.atlas-focus-grid,.atlas-market-board,.atlas-news-columns,.atlas-hero,.atlas-insight-grid{grid-template-columns:1fr}
     .atlas-insight-grid article{border-right:0;border-bottom:1px solid var(--border)}
@@ -892,9 +921,6 @@
     .atlas-dual-sector{grid-template-columns:1fr}
     .atlas-market-sector+.atlas-market-sector{padding-left:0;padding-top:10px;border-left:0;border-top:1px solid var(--border)}
     .cols>.col+.col{border-left:0;border-top:1px solid var(--border)}
-    .rail{flex-basis:144px}
-    .rail .navitem span:not(.glyph){display:inline}
-    .rail .group-label{visibility:visible}
   }
   /* 실적 2열의 기본 규칙보다 뒤에서 선언해야 같은 specificity의 desktop 선언에 덮이지 않는다. */
   @media (max-width:820px){
@@ -902,12 +928,28 @@
     .atlas-earnings-col:first-child{padding-right:0}
     .atlas-earnings-col+.atlas-earnings-col{padding-left:0;border-left:0;margin-top:12px}
   }
-  @media (max-width:760px){
+  /* ── 셸 반응형 3단(W13 C1) ──────────────────────────────────
+       레일의 반응형 규칙은 **이 두 블록만** 소유한다. 이전에는 같은 max-width:1100px 를 두 곳(기본 층·Atlas
+       층)에서 서로 다르게 말해(64px+라벨숨김 vs 144px+라벨표시) 앞 선언 3줄이 사문이었다(인벤토리 §4).
+         ≥ 1100px      좌측 세로 레일 + 라벨(기본 선언)
+         820–1100px    좌측 아이콘 레일(라벨 숨김 · 터치 타깃 44px)
+         < 820px      하단 고정 가로 탭바 5칸(브리핑·자동매매·후보·포트폴리오·더보기 시트)
+       390px 에서 레일은 58px 상시 좌측 컬럼이었고(navitem 11개×44px = 세로 484px) 본문 폭은 300px 까지
+       눌렸다 — owner 관찰("사이드바 때문에 화면이 세로 늘어진다")의 근원이다. */
+  @media (max-width:1100px){
+    .rail{flex-basis:60px;padding:12px 8px}
+    .rail .navitem{justify-content:center;min-height:44px;padding:8px 2px}
+    .rail .navitem span:not(.glyph){display:none}
+    .rail .navitem .k{display:none}
+    .rail .navitem .glyph{display:inline;width:auto;font-size:16px}
+    .rail .group-label,#railNote{display:none}
+  }
+  @media (max-width:820px){
     .titlebar{padding:0 12px;gap:8px}.gsearch{width:min(46vw,220px)}
-    .titlebar .theme-btn{display:none}.statusbar{padding:4px 12px;overflow-x:auto;flex-wrap:nowrap}
-    .rail{flex-basis:58px;padding:12px 8px}.rail .navitem{justify-content:center;min-height:44px;padding:8px 2px}
-    .rail .navitem span:not(.glyph){display:none}.rail .group-label,#railNote{display:none}
-    .rail .navitem .glyph{display:inline;width:auto}.view{padding:20px 16px 48px}
+    /* 구 규칙은 `.theme-btn` 전체를 숨겨 타이틀바의 /atlas(구조도) 링크까지 지웠다
+       (모바일 도달 경로 0 — 인벤토리 §4). 버튼만 숨기고 링크는 남긴다 — 숨김은 해결이 아니다. */
+    .titlebar button.theme-btn{display:none}
+    .statusbar{padding:4px 12px;overflow-x:auto;flex-wrap:nowrap}
     .screen-head h1{font-size:22px}.atlas-cap{flex-direction:column;gap:2px}
     .atlas-top .strip .cell{min-width:118px}
     .atlas-surface .subtab{min-height:44px;padding:10px 12px}
@@ -917,6 +959,25 @@
     .atlas-status-metric:nth-child(-n+2){border-bottom:1px solid var(--border)}
     .watch-workspace-bar{min-height:44px}
     .watch-preview-toggle{min-height:44px}
+    .subnav{padding:0 8px}.subnav button{min-height:44px}
+    /* 본문은 하단 탭바(56px) + 기기 안전영역만큼 아래 여백을 갖는다(마지막 행 가려짐 0). */
+    .view{padding:20px 16px calc(64px + env(safe-area-inset-bottom))}
+    .rail{position:fixed;left:0;right:0;bottom:0;z-index:40;flex:0 0 auto;flex-direction:row;
+      align-items:stretch;gap:0;padding:0 4px env(safe-area-inset-bottom);overflow:visible;
+      border-right:0;border-top:1px solid var(--border);
+      background:color-mix(in oklch,var(--bg-rail) 94%,transparent)}
+    /* 세로 레일에서 하단 각주를 밀어내던 신축 여백은 가로 탭바에서 칸 하나를 통째로 먹는다. */
+    .rail .navitem,.rail .rail-spacer{display:none}
+    .rail .navitem[data-primary],.rail .navmore{display:flex;flex:1 1 0;min-width:0;
+      flex-direction:column;align-items:center;justify-content:center;gap:2px;
+      min-height:56px;padding:8px 2px;font-size:10px}
+    .rail .navitem[data-primary] .glyph,.rail .navmore .glyph{display:block;width:auto;font-size:16px;opacity:1}
+    .rail .navitem[data-primary] span:not(.glyph){display:block;font-size:10px;line-height:1.2;
+      white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+    .rail .navitem[data-primary] .k{display:none}
+    /* 현재 화면 표시 = 칸 위쪽 2px 막대(세로 레일의 우하단 밑줄과 같은 토큰). */
+    .rail .navitem.active::after{left:50%;right:auto;top:0;bottom:auto;width:24px;height:2px;
+      transform:translateX(-50%)}
   }
   @media (prefers-reduced-motion:reduce){.atlas-status-track i{transition:none}}
 </style>
@@ -935,7 +996,7 @@
     <div class="gsearch"><span class="ic">⌕</span><input id="gsearch" placeholder="종목 검색 (코드·이름)" autocomplete="off"></div>
     <span class="recent-chips" id="recentChips" aria-label="최근 본 종목"></span>
     <span class="spacer"></span>
-    <a class="theme-btn" href="/atlas">시스템 지도</a>
+    <a class="theme-btn" href="/atlas" title="봇 구조도(별도 페이지)">구조도</a>
     <button class="theme-btn" id="themeBtn" type="button">◐ 테마</button>
     <button class="theme-btn" id="reloadBtn" type="button">↻ 새로고침</button>
   </div>
@@ -946,27 +1007,29 @@
   <div class="runtime-warning" id="runtimeWarning"></div>
 
   <div class="body">
+    <!-- 레일 = 화면 8개(W13 §1). 순서는 트레이더의 하루다: 장 보기 → 봇 → 후보 → 내 돈 → 시스템.
+         국장/미장은 화면이 아니라 **화면 안 시장 탭**이고(구 '미장' 그룹 폐기), 관심종목·자료실은
+         소속 화면의 서브 화면이다(#subnav). data-primary = 모바일 하단 탭바 4칸. -->
     <nav class="rail">
-      <div class="group-label">데스크</div>
-      <button class="navitem active" data-nav="brief" type="button"><span class="glyph">◪</span><span>브리핑</span><span class="k">1</span></button>
-      <button class="navitem" data-nav="portfolio" type="button"><span class="glyph">◐</span><span>포트폴리오</span><span class="k">2</span></button>
-      <button class="navitem" data-nav="search" type="button"><span class="glyph">⌕</span><span>종목검색</span><span class="k">3</span></button>
-      <button class="navitem" data-nav="scan" type="button"><span class="glyph">◆</span><span>스캔 후보</span><span class="k">4</span></button>
-      <button class="navitem" data-nav="watch" type="button"><span class="glyph">★</span><span>관심종목</span><span class="k">5</span></button>
-      <div class="group-label">실행 · 계좌</div>
-      <button class="navitem" data-nav="auto" type="button"><span class="glyph">▤</span><span>자동매매</span><span class="k">6</span></button>
-      <button class="navitem" data-nav="account" type="button"><span class="glyph">◈</span><span>내 계좌</span><span class="k">7</span></button>
-      <button class="navitem" data-nav="system" type="button"><span class="glyph">⚙</span><span>시스템</span><span class="k">8</span></button>
-      <div class="group-label">지식 · 자료</div>
-      <button class="navitem" data-nav="brain" type="button"><span class="glyph">◉</span><span>지도</span><span class="k">9</span></button>
-      <button class="navitem" data-nav="library" type="button"><span class="glyph">▣</span><span>자료실</span><span class="k">0</span></button>
-      <div class="group-label">미장</div>
-      <button class="navitem" data-nav="us" type="button"><span class="glyph">▦</span><span>미장</span><span class="k">-</span></button>
-      <div style="flex:1"></div>
+      <div class="group-label">오늘 장</div>
+      <button class="navitem active" data-nav="brief" data-primary="1" type="button"><span class="glyph">◪</span><span>브리핑</span><span class="k">1</span></button>
+      <button class="navitem" data-nav="auto" data-primary="1" type="button"><span class="glyph">▤</span><span>자동매매</span><span class="k">2</span></button>
+      <button class="navitem" data-nav="scan" data-primary="1" type="button"><span class="glyph">◆</span><span>시장 후보</span><span class="k">3</span></button>
+      <div class="group-label">내 자산</div>
+      <button class="navitem" data-nav="portfolio" data-primary="1" type="button"><span class="glyph">◐</span><span>포트폴리오</span><span class="k">4</span></button>
+      <button class="navitem" data-nav="search" type="button"><span class="glyph">⌕</span><span>종목분석</span><span class="k">5</span></button>
+      <button class="navitem" data-nav="account" type="button"><span class="glyph">◈</span><span>계좌</span><span class="k">6</span></button>
+      <div class="group-label">시스템 · 지식</div>
+      <button class="navitem" data-nav="system" type="button"><span class="glyph">⚙</span><span>시스템</span><span class="k">7</span></button>
+      <button class="navitem" data-nav="brain" type="button"><span class="glyph">◉</span><span>지도·자료실</span><span class="k">8</span></button>
+      <button class="navmore" id="navMoreBtn" type="button" aria-haspopup="dialog" aria-expanded="false"><span class="glyph">⋯</span><span>더보기</span></button>
+      <div class="rail-spacer" style="flex:1"></div>
       <div class="note" style="padding:0 10px 6px" id="railNote">Ctrl+K 팔레트 (화면·종목 검색) · surface_snapshot 직독 · 조회 전용</div>
     </nav>
 
     <div class="main" id="main">
+      <!-- 서브 화면 탭(renderSubnav) — 한 레일 칸이 화면 2개를 소유할 때만 보인다. -->
+      <div class="subnav" id="subnav" role="tablist" aria-label="화면 안 서브 화면" hidden></div>
       <section class="view active" id="v-brief"></section>
       <section class="view" id="v-portfolio"></section>
       <section class="view" id="v-search"></section>
@@ -980,6 +1043,20 @@
       <section class="view" id="v-us"></section>
       <section class="view" id="v-analysis"></section>
     </div>
+  </div>
+</div>
+
+<!-- 하단 탭바 '더보기' 시트 — 모바일에서 기능을 없애지 않고 엄지 영역으로 자리만 옮긴다.
+     도구 두 개는 타이틀바 버튼을 그대로 누른다(핸들러 사본 0). -->
+<div class="navsheet" id="navSheet" hidden>
+  <div class="sheet-back" id="navSheetBack"></div>
+  <div class="sheet-body" role="dialog" aria-modal="true" aria-label="더보기 — 나머지 화면">
+    <div class="sheet-h">화면</div>
+    <div id="navSheetList"></div>
+    <div class="sheet-h">도구</div>
+    <button type="button" id="sheetThemeBtn"><span class="glyph">◐</span>테마 전환</button>
+    <button type="button" id="sheetReloadBtn"><span class="glyph">↻</span>새로고침</button>
+    <button type="button" id="sheetAtlasBtn"><span class="glyph">▦</span>구조도(별도 페이지)</button>
   </div>
 </div>
 
@@ -1029,14 +1106,81 @@ function surfaceIsOlder(next){
   return Number.isFinite(incoming)&&Number.isFinite(current)&&incoming<current;
 }
 var IDX = null;           // /api/indices (국내 지수 일봉 최신 — keyless 파일 직독)
-var NAV = ['brief','portfolio','search','scan','watch','auto','account','system','brain','library','us'];
+// ══ 화면 SSOT (W13 §1 — 11화면 → 8화면) ═════════════════════════════════════
+// 레일은 트레이더의 하루 순서다: 장 보기(브리핑) → 봇(자동매매) → 후보 → 내 돈(포트폴리오·분석·계좌)
+// → 시스템·지식. 국장/미장은 **화면이 아니라 화면 안 시장 탭**이다(구 'us' 전용 화면에서 같은 카드가
+// auto·scan 탭과 3벌로 겹쳐 있었다 — 인벤토리 §2).
+var NAV = ['brief','auto','scan','portfolio','search','account','system','brain'];
 // 화면 이름 — 레일 버튼 라벨과 **같은 문자열**이어야 한다(커맨드 팔레트가 이 표로 화면을 검색한다).
-// 한 화면이 레일에선 "스캔 후보", 팔레트에선 다른 이름으로 뜨면 사용자는 둘을 다른 화면으로 읽는다.
+// 한 화면이 레일에선 "시장 후보", 팔레트에선 다른 이름으로 뜨면 사용자는 둘을 다른 화면으로 읽는다.
 // 드리프트는 테스트가 막는다(tests/unit/test_dashboard_routes.py::TestDeskCommandPalette).
-var NAV_LABEL = {brief:'브리핑', portfolio:'포트폴리오', search:'종목검색', scan:'스캔 후보', watch:'관심종목',
-                 auto:'자동매매', account:'내 계좌', system:'시스템', brain:'지도', library:'자료실', us:'미장'};
-// 레일 배지·단축키 핸들러와 같은 규칙(1~9 · 0 = 10번째 · '-' = 11번째). 표시용 힌트 SSOT.
-function navKeyHint(i){ return i<9 ? String(i+1) : (i===9 ? '0' : (i===10 ? '-' : '')); }
+var NAV_LABEL = {brief:'브리핑', auto:'자동매매', scan:'시장 후보', portfolio:'포트폴리오',
+                 search:'종목분석', account:'계좌', system:'시스템', brain:'지도·자료실'};
+// 한 레일 칸이 소유하는 화면 목록(첫 항목 = 기본 화면). 2개 이상이면 화면 상단에 서브 탭이 뜬다.
+// 렌더 함수·DOM 자리는 그대로 두고 **입구만** 옮긴다 — 카드를 숨기지 않는다(§3-O⑤).
+var SCREEN_VIEWS = {brief:['brief'], auto:['auto','us'], scan:['scan','watch'], portfolio:['portfolio'],
+                    search:['search'], account:['account'], system:['system'], brain:['brain','library']};
+var SUB_LABEL = {auto:'자동매매', us:'미장 종합(이관 예정)', scan:'후보', watch:'관심종목',
+                 brain:'구조도', library:'자료실'};
+// 폐기 화면 → 현행 자리(기존 링크·북마크·해시가 죽지 않는다). 미장 전용 화면은 자동매매 US 탭이 받는다.
+var NAV_REDIRECT = {us:{view:'auto', market:'US'}};
+// 화면 → 소유 레일 칸(역색인). 서브 화면·분석 화면에서도 레일은 자기 칸을 켜 둔다.
+var SCREEN_OF = {};
+(function(){ for(var k in SCREEN_VIEWS){ for(var i=0;i<SCREEN_VIEWS[k].length;i++) SCREEN_OF[SCREEN_VIEWS[k][i]]=k; }
+             SCREEN_OF.analysis='search'; })();
+// 시장 탭을 가진 화면(#auto/us 해시·localStorage 대상).
+var MARKET_VIEWS = {auto:1, scan:1};
+// 옛 화면 이름으로도 팔레트에서 찾힌다 — 사용자 어휘는 개편과 함께 바뀌지 않는다.
+var NAV_ALIAS = {brief:'오늘 시황 장전', auto:'미장 us 봇 섀도우', scan:'스캔 후보 관심종목 watch 검색식',
+                 portfolio:'목표 슬리브', search:'종목검색 분석', account:'내 계좌 잔고',
+                 system:'알림 요청 헬스', brain:'자료실 library 학습 두뇌'};
+// 레일 배지·단축키 핸들러와 같은 규칙(화면 8개 = 1~8). 표시용 힌트 SSOT.
+function navKeyHint(i){ return i<9 ? String(i+1) : ''; }
+
+// ── 시장 탭 상태 SSOT(W13 §1 시장 탭 규약) ──────────────────────────────────
+// 선택 상태는 **한 곳**에만 있다(_VIEW_MARKET). 구 구현은 _scanMarket·_autoMarket 두 전역이
+// 각자 살았고 보존(해시·localStorage)도 없어 새로고침하면 선택이 사라졌다.
+//   · URL 해시 `#auto/us` 로 상태 보존(공유·북마크 가능)
+//   · 마지막 선택은 화면별 localStorage
+//   · 첫 방문 기본값은 시계 — 국장 정규장 중이면 KR, 미장 정규장 중이면 US(기존 판정 함수 재사용)
+var _VIEW_MARKET = {};
+var VIEW_MARKET_KEY = 'desk_market_';
+function marketDefault(){ if(krRegularOpenNow()) return 'KR'; if(usRegularOpenNow()) return 'US'; return 'KR'; }
+function viewMarket(view){
+  if(_VIEW_MARKET[view]) return _VIEW_MARKET[view];
+  var saved=null; try{ saved=localStorage.getItem(VIEW_MARKET_KEY+view); }catch(e){}
+  _VIEW_MARKET[view]=(saved==='US'||saved==='KR')?saved:marketDefault();
+  return _VIEW_MARKET[view];
+}
+function setViewMarket(view, m){
+  var next=(m==='US')?'US':'KR';
+  _VIEW_MARKET[view]=next;
+  try{ localStorage.setItem(VIEW_MARKET_KEY+view, next); }catch(e){}
+  return next;
+}
+var MARKET_TAB_LABEL = {KR:'국장', US:'미장', ALL:'합산', MACRO:'매크로'};
+// 전 화면 공통 시장 탭. meta[key] = {count, status, reason} — 값이 없는 탭도 **사라지지 않고**
+// 사유를 달고 남는다(탭이 사라지면 사용자는 그 시장이 없는 줄 안다).
+function marketTabs(view, meta, keys){
+  keys = keys || ['KR','US'];
+  var cur=viewMarket(view), panel=view+'-panel', m0=(meta&&meta[cur])||{};
+  var html=keys.map(function(k){
+    var m=(meta&&meta[k])||{}, on=(cur===k);
+    var status=String(m.status||'').toUpperCase();
+    var badge=(m.count==null&&!status) ? ''
+      : '<span class="hbadge '+esc(status)+'" style="margin-left:4px">'+esc(m.count==null?status:fmtNum(m.count))+'</span>';
+    return '<button class="subtab'+(on?' active':'')+'" type="button"'+tabAttrs(view,k,on,panel)+
+      (m.reason?' title="'+esc(m.reason)+'"':'')+
+      ' onclick="marketTab(\''+esc(view)+'\',\''+esc(k)+'\')">'+esc(MARKET_TAB_LABEL[k]||k)+badge+'</button>';
+  }).join('');
+  return '<div class="subtabs" role="tablist" aria-label="시장 탭">'+html+'</div>'+
+    (m0.reason?'<p class="note" style="margin:0 0 0 12px">'+esc(m0.reason)+'</p>':'');
+}
+function marketTab(view, m){
+  setViewMarket(view, m);
+  syncHash();
+  if(SNAP && RENDER_FNS[view]) RENDER_FNS[view](SNAP);
+}
 var lastList = 'scan';    // 분석 화면 ← 돌아갈 목록
 var curView = 'brief';
 function $(id){ return document.getElementById(id); }
@@ -1152,6 +1296,26 @@ function blankBlock(sec, fallbackTitle){
     (err&&blankReason?'<div class="br" style="color:var(--err)">오류 · '+esc(err)+'</div>':'')+
     (asof?'<div class="bc">as-of '+esc(asof)+'</div>':'')+
     '</div>';
+}
+// 빈 카드 SSOT(W13 §4) — 데이터가 0 이어도 **카드는 사라지지 않는다**.
+//   ① 제목 + 사유 1줄이 접힌 상태에서 항상 보인다(카드가 통째로 사라지면 사용자는 그 축이 없는 줄
+//      안다 — 실사고: 관찰 시나리오 0건일 때 카드가 사유 없이 소멸, 인벤토리 §7-2).
+//   ② 사유가 비면 정상인 척하지 않고 '사유 미각인'을 드러낸다(사유 없는 빈칸 = 결함).
+//   ③ 상세(health 배지·오류·as-of)는 펼침 안에서 **blankBlock 하나**가 그린다 — 빈 상태 렌더러는
+//      계속 하나다(이원화 0). 고정 높이가 없어 구 320px 빈 사각형이 구조적으로 생길 수 없다.
+// reason = 문자열이거나 섹션 payload({blank_reason,error,health,as_of}) — 호출부가 가진 것을 그대로.
+function emptyCard(title, reason, asOf){
+  var sec=(reason && typeof reason==='object') ? reason : {blank_reason:String(reason==null?'':reason)};
+  var line=String(sec.blank_reason||sec.error||'').trim();
+  if(!line) line='사유 미각인 — 생산자가 blank_reason 을 싣지 않았습니다(정직성 결함).';
+  var asof=asOf||sec.as_of||sec.asof||'';
+  return '<details class="card card-empty">'+
+    '<summary><span class="t" role="heading" aria-level="2">'+esc(title)+'</span>'+
+    '<span class="why">'+esc(line)+'</span>'+
+    (asof?'<span class="as">'+esc(asof)+'</span>':'')+'</summary>'+
+    '<div class="card-empty-body">'+
+      blankBlock({blank_reason:line, error:sec.error, health:sec.health||sec.status, as_of:asof}, title)+
+    '</div></details>';
 }
 function sectionHead(title, sub, right){
   return '<div class="screen-head"><div><h1>'+esc(title)+'</h1>'+(sub?'<div class="sub">'+sub+'</div>':'')+'</div>'+(right?'<div class="right">'+right+'</div>':'')+'</div>';
@@ -4238,7 +4402,7 @@ function loadPortfolio(){
       _PF=rs[0]; _PERF=rs[1]; _COH=rs[2]; _CS=rs[3]; _SHM=rs[4]; _RPL=rs[5]; _US_PERF=rs[6]; _pfBusy=false;
       if(curView==='portfolio' && SNAP) renderPortfolio(SNAP);
       if(curView==='us' && SNAP) renderUs(SNAP);
-      if(curView==='auto' && _autoMarket==='US' && SNAP) renderAuto(SNAP);
+      if(curView==='auto' && viewMarket('auto')==='US' && SNAP) renderAuto(SNAP);
     }).catch(function(){ _pfBusy=false; });
 }
 // SC-5 C: 스캔 후보(단타) 화면의 "장기 축" 배너가 실건수를 말하려면 core 스크린만 따로 필요하다 —
@@ -7138,19 +7302,14 @@ function gotoCoreScreen(){
     if(tries++ < 12) setTimeout(scroll, 250);
   })();
 }
-var _scanMarket='KR';
-function scanTab(market){
-  _scanMarket=market==='US'?'US':'KR';
-  if(SNAP) renderScan(SNAP);
-}
+// 스캔 화면의 시장 탭 = 공통 부품 marketTabs 한 개(구 전용 구현 폐기 — 같은 탭이 화면마다 다른
+// 함수로 두 벌 있었다). 건수·신선도는 그대로 싣고, 값이 없는 시장도 탭이 남아 사유를 말한다.
 function scanTabsHtml(kr, us){
-  function btn(m,label,count,status){
-    return '<button class="subtab'+(_scanMarket===m?' active':'')+'" type="button"'+tabAttrs('scan',m,_scanMarket===m,'scan-panel')+' onclick="scanTab(\''+m+'\')">'+
-      label+' <span class="hbadge '+esc(String(status||'').toUpperCase())+'" style="margin-left:4px">'+fmtNum(count||0)+'</span></button>';
-  }
-  return '<div class="subtabs" role="tablist" aria-label="스캔 시장">'+
-    btn('KR','국장 스캔',kr.count,kr.freshness||kr.data_status)+
-    btn('US','미장 스캔',us&&us.count,(us&&((us.data_quality||{}).status))||'')+'</div>';
+  return marketTabs('scan', {
+    KR:{count:(kr&&kr.count)||0, status:(kr&&(kr.freshness||kr.data_status))||'',
+        reason:(kr&&!kr.count)?(kr.blank_reason||'국장 후보 0건 — 마지막 스캔 산출에 후보가 없습니다.'):''},
+    US:{count:(us&&us.count)||0, status:(us&&((us.data_quality||{}).status))||'',
+        reason:(us&&!us.count)?(us.blank_reason||'미장 후보 0건 — PRE/AFTER 스캔 산출 전이거나 통과 후보가 없습니다.'):''}});
 }
 function openUsCandidate(code){ _mkts[code]='US'; openAnalysis(code); }
 // W11-A 8-K 사건유형 — 생산자가 파일 레벨 provenance 에 각인한 축(us_observe_reader 통과분)을
@@ -7248,20 +7407,20 @@ function renderScan(s){
     return head+atlasSurface('스캔 후보', cap, meta, body);
   }
   var tabs=scanTabsHtml(cand,us);
-  if(_scanMarket==='US'){
+  if(viewMarket('scan')==='US'){
     if(_US_SCAN===null){
-      $('v-scan').innerHTML=shell('', '<div class="atlas-top">'+tabs+'</div>'+tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single"><p class="note">미장 스캔 조회 중…</p></div>')); return;
+      $('v-scan').innerHTML=shell('', '<div class="atlas-top">'+tabs+'</div>'+tabPanel('scan',viewMarket('scan'),'scan-panel','<div class="atlas-single"><p class="note">미장 스캔 조회 중…</p></div>')); return;
     }
     if(!us.available||!(us.items||[]).length){
       $('v-scan').innerHTML=shell(esc(usScanSessionLabel(us)),
         '<div class="atlas-top">'+tabs+scanFunnelHtml(us)+'</div>'+
-        tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single">'+blankBlock({blank_reason:us.blank_reason||'미장 스캔 후보가 없습니다.',error:us.error,as_of:us.created_at_utc},'미장 후보 없음')+'</div>')); return;
+        tabPanel('scan',viewMarket('scan'),'scan-panel','<div class="atlas-single">'+blankBlock({blank_reason:us.blank_reason||'미장 스캔 후보가 없습니다.',error:us.error,as_of:us.created_at_utc},'미장 후보 없음')+'</div>')); return;
     }
     // DK-4: US 깔때기 — reader 가 KR 과 동일 키(scan_run_evidence/scan_evidence_status)를 내므로
     // KR 스트립 함수를 그대로 재사용한다(구 파일 = evidence 부재 → 스트립 미생성, 위장 0).
     $('v-scan').innerHTML=shell(esc(usScanSessionLabel(us))+' · '+esc(us.scan_mode||'')+' · '+esc(fmtAgo(us.created_at_utc)),
       '<div class="atlas-top">'+tabs+scanFunnelHtml(us)+'</div>'+
-      tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single"><div class="atlas-table"><div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th>#</th><th class="l">종목</th><th class="l">후보 유형</th><th class="l">태그</th><th class="l">등급 <span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th><th>종합</th><th>단타</th><th>스윙</th><th>포착가</th><th class="l">8-K <span class="note" style="margin:0">항목 · 수리시각 · 가중 0</span></th><th class="l">관심 상태</th></tr></thead><tbody>'+usScanRowsHtml(us.items||[],us8kBySymbol(us))+'</tbody></table></div></div></div>'+us8kAxisNoteHtml(us)+
+      tabPanel('scan',viewMarket('scan'),'scan-panel','<div class="atlas-single"><div class="atlas-table"><div class="tbl-wrap"><table class="dense"><thead><tr><th class="l"></th><th>#</th><th class="l">종목</th><th class="l">후보 유형</th><th class="l">태그</th><th class="l">등급 <span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th><th>종합</th><th>단타</th><th>스윙</th><th>포착가</th><th class="l">8-K <span class="note" style="margin:0">항목 · 수리시각 · 가중 0</span></th><th class="l">관심 상태</th></tr></thead><tbody>'+usScanRowsHtml(us.items||[],us8kBySymbol(us))+'</tbody></table></div></div></div>'+us8kAxisNoteHtml(us)+
       '<div class="atlas-fold-note">'+esc(us.latest_file||'')+' · '+
       '스캔 후보는 곧 관심종목이 아닙니다. 시나리오까지 통과했지만 장중 좋은 진입가가 오지 않아 미체결 종료된 종목만 자동으로 “좋은 자리 대기”에 승격됩니다.</div>'));
     return;
@@ -7269,7 +7428,7 @@ function renderScan(s){
   if(!items.length){
     $('v-scan').innerHTML=shell(esc(cand.freshness||''),
       '<div class="atlas-top">'+tabs+coreScreenBanner()+scanFunnelHtml(cand)+'</div>'+
-      tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single">'+blankBlock(cand,'국장 후보 없음')+'</div>')); return;
+      tabPanel('scan',viewMarket('scan'),'scan-panel','<div class="atlas-single">'+blankBlock(cand,'국장 후보 없음')+'</div>')); return;
   }
   // DK-18 S6-②: 종류별 모아보기 — 칩은 화면 상태만 바꾸고 표 입력을 걸러낸다(스냅샷 무변경).
   // 필터 결과 0건은 표를 조용히 비우지 않고 사유를 쓴다(빈 표 = "후보가 없다"는 거짓말).
@@ -7280,7 +7439,7 @@ function renderScan(s){
     : '<p class="note">선택한 종류에 해당하는 후보가 0건입니다 — 후보 '+fmtNum(items.length)+'건 중 이 조합은 비어 있습니다(같은 칩을 다시 누르면 전체).</p>';
   $('v-scan').innerHTML=shell(fmtNum(cand.count||0)+'건 · '+esc(cand.freshness||'')+(_scanFilter?' · 표시 '+fmtNum(shownItems.length)+'건':''),
     '<div class="atlas-top">'+tabs+coreScreenBanner()+scanFunnelHtml(cand)+'</div>'+
-    tabPanel('scan',_scanMarket,'scan-panel','<div class="atlas-single">'+scanFilterChips(items,s)+scanTable+'</div>'+
+    tabPanel('scan',viewMarket('scan'),'scan-panel','<div class="atlas-single">'+scanFilterChips(items,s)+scanTable+'</div>'+
     '<div class="atlas-fold-note">'+esc(cand.latest_file||'')+' · 2단 라벨(스캔=왜 뽑혔나 · 진입=유력 전략) + 단타·스윙 지평 점수 + 주요 레벨. '+
     '국장도 복합 검색식·셋업 성숙·진입 자리 미도달처럼 명시적 자격을 통과한 종목만 자동 선별되며, 하트를 직접 누른 종목은 수동 등록으로 남습니다. provenance '+esc((cand.provenance||{}).git_sha||'')+' · run '+esc((cand.provenance||{}).run_id||'')+'</div>'));
 }
@@ -7717,12 +7876,10 @@ function obsCard(){
     '사유는 활성화 조건·하드 게이트 토큰을 한글로 옮긴 것이며 모르는 토큰은 원문 그대로 둡니다.</p>';
   return cardT('t1','왜 못 샀나 — 관찰 이력', sub, body);
 }
-var _autoMarket='KR';
-function autoTab(market){ _autoMarket=market==='US'?'US':'KR'; if(SNAP) renderAuto(SNAP); }
+// 자동매매 시장 탭도 같은 부품이다 — 두 화면이 같은 탭 문법·같은 상태 저장소(_VIEW_MARKET)를 쓴다.
+// US 는 러너 실행 권한이 없다는 사실을 탭 자리에서 먼저 말한다(빈 화면을 만나기 전에).
 function autoTabsHtml(){
-  return '<div class="subtabs" role="tablist" aria-label="자동매매 시장">'+
-    '<button class="subtab'+(_autoMarket==='KR'?' active':'')+'" type="button"'+tabAttrs('auto','KR',_autoMarket==='KR','auto-panel')+' onclick="autoTab(\'KR\')">국장 자동매매</button>'+
-    '<button class="subtab'+(_autoMarket==='US'?' active':'')+'" type="button"'+tabAttrs('auto','US',_autoMarket==='US','auto-panel')+' onclick="autoTab(\'US\')">미장 자동매매</button></div>';
+  return marketTabs('auto', {KR:{}, US:{reason:'미장은 조회·연구 레인입니다 — 러너 실행 권한 NONE(주문 버튼 없음).'}});
 }
 function usAutoBody(s){
   if(_US_SCAN===null&&!_usBusy) loadUs();
@@ -7752,14 +7909,14 @@ function renderAuto(s){
     '<span id="autoToggleSlot">'+autoToggleHtml()+'</span>';
   var usExtra='<span class="badge"><span class="dot"></span>US 스캔 '+((_US_SCAN&&_US_SCAN.available)?'최신':'대기')+'</span> '+
     '<span class="badge warn"><span class="dot"></span>실행 권한 NONE</span>';
-  var head=sectionHead('자동매매',_autoMarket==='KR'
+  var head=sectionHead('자동매매',viewMarket('auto')==='KR'
     ? '국장 섀도우 봇 — ON을 눌러야 러너와 신규 진입이 함께 열립니다.'
     : '미장 연구·shadow 운영판 — 스캔과 관심·목표·성과를 한곳에서 보되 주문 권한은 없습니다.',
-    _autoMarket==='KR'?krExtra:usExtra);
+    viewMarket('auto')==='KR'?krExtra:usExtra);
   var tabs=autoTabsHtml();
-  if(_autoMarket==='US'){
+  if(viewMarket('auto')==='US'){
     $('v-auto').innerHTML=head+atlasSurface('미장 자동매매','수명·자리·거부만 본다 · 주문창 아님 · 실행 권한 NONE',
-      esc((_US_SCAN&&_US_SCAN.trading_date)||''), '<div class="atlas-top">'+tabs+'</div>'+tabPanel('auto',_autoMarket,'auto-panel',usAutoBody(s)));
+      esc((_US_SCAN&&_US_SCAN.trading_date)||''), '<div class="atlas-top">'+tabs+'</div>'+tabPanel('auto',viewMarket('auto'),'auto-panel',usAutoBody(s)));
     return;
   }
   if(_OBS===null && !_obsBusy) loadObservation();
@@ -7773,7 +7930,13 @@ function renderAuto(s){
   var scnHtml = watching.length ?
     ('<div class="card"><div class="ph"><span class="t" role="heading" aria-level="2">관찰 시나리오 — 봇이 노리는 자리</span></div><div class="atlas-table"><div class="tbl-wrap"><table><thead><tr><th class="l">종목</th><th class="l">플레이북</th><th>진입1</th><th>손절</th><th>목표</th><th class="l">상태</th><th class="l">리더십 근거</th></tr></thead><tbody>'+
       watching.slice(0,15).map(function(r){ return '<tr class="clickable" onclick="openAnalysis(\''+esc(r.symbol)+'\')"><td class="l"><span class="sym">'+esc(nm(r.symbol)||r.symbol)+'<span class="code">'+esc(r.symbol)+'</span></span></td><td class="l"><span class="tag">'+esc(prettyToken(r.playbook||''))+'</span></td><td class="num">'+fmtPx(r.entry1)+'</td><td class="num">'+fmtPx(r.stop)+'</td><td class="num">'+fmtPx(r.target)+'</td><td class="l">'+esc(r.state||'—')+'</td><td class="l">'+scenarioLeadershipCell(r)+'</td></tr>'; }).join('')+'</tbody></table></div></div></div>')
-    : '';
+    // W13 C1: 0건이면 카드가 통째로 사라져 "이 축이 없다"로 읽혔다(인벤토리 §7-2). 사유를 남긴다 —
+    // 관찰 0건과 큐 자체가 빈 것은 다른 사실이라 다르게 쓴다(생산자 blank_reason 우선).
+    : emptyCard('관찰 시나리오 — 봇이 노리는 자리',
+        {blank_reason: scn.blank_reason || ((scn.entered||[]).length
+            ? '관찰(진입 전) 자리가 0건입니다 — 이미 진입한 시나리오는 보유 포지션 표에 있습니다.'
+            : '시나리오 큐가 비어 있습니다(스캔 후보 미적재 또는 전부 만료).'),
+         error: scn.error, health: scn.health, as_of: scn.as_of});
   var pnlLabel=(function(){var d=perf.realized_pnl_date;var today=new Date(Date.now()+9*3600e3).toISOString().slice(0,10);return !d?'실현손익(날짜 미측정)':(d===today?'당일 실현손익':'최근 실현손익 '+d);})();
   var strip='<div class="atlas-stat">'+
     '<span>KR 봇 <b class="'+(running?'up':'')+'">'+(running===null?'미확인':(running?'가동':'정지'))+'</b></span>'+
@@ -7786,7 +7949,7 @@ function renderAuto(s){
   $('v-auto').innerHTML=head+atlasSurface('국장 자동매매','봇이 켜져 있는지·무엇을 들고 있는지·왜 안 들어갔는지만 본다 · 주문창 아님',
       esc(_OBS&&_OBS.trading_date?('관찰 '+_OBS.trading_date):''),
     '<div class="atlas-top">'+tabs+strip+'</div>'+
-    tabPanel('auto',_autoMarket,'auto-panel','<div class="atlas-grid-2">'+
+    tabPanel('auto',viewMarket('auto'),'auto-panel','<div class="atlas-grid-2">'+
       '<div class="atlas-pane"><div class="card"><div class="ph"><span class="t" role="heading" aria-level="2">보유 포지션</span></div>'+posHtml+'</div>'+scnHtml+'</div>'+
       '<div class="atlas-pane">'+obsCard()+'</div>'+
     '</div>'+
@@ -8696,7 +8859,7 @@ function loadUs(){
     _US_SCAN=rs[0]; _US_PERF=rs[1]; _US_SCREEN=rs[2]; _VIX_TERM=rs[3]; _US_SECTOR_ETF=rs[4]; _usBusy=false;
     if(curView==='us' && SNAP) renderUs(SNAP);
     if(curView==='scan' && SNAP) renderScan(SNAP);
-    if(curView==='auto' && _autoMarket==='US' && SNAP) renderAuto(SNAP);
+    if(curView==='auto' && viewMarket('auto')==='US' && SNAP) renderAuto(SNAP);
   }).catch(function(){ _usBusy=false; });
 }
 // USD 금액 텍스트. **부호가 먼저다** — 구 버전은 Math.abs 뒤에 음수 기호를 다시 붙이지 않아
@@ -12772,7 +12935,9 @@ function requestAnalysis(code){
 }
 function pollAnalysis(code, requestId, tries){
   if(tries>180){ _analyzing[code]=false; var b=$('anlBusy'); if(b) b.innerHTML+='<p class="note">분석이 6분 넘게 끝나지 않았습니다. 시스템 화면에서 분석 워커 상태와 job 실패 사유를 확인해 주세요.</p>'; return; }
-  fetch('/api/desk/surface').then(function(r){ return r.json(); }).then(function(s){
+  // 적재 seam 경유(W13 C1) — 구 직접 fetch 는 r.ok 를 안 봐서 오류 페이지를 JSON 으로 파싱하려다
+  // 조용히 catch 로 빠졌다(재시도만 돌고 사유는 어디에도 안 남았다).
+  loadSurface().then(function(s){
     SNAP=s; _surfaceScope='full';
     var jobs=(((s||{}).analysis_jobs||{}).items)||[];
     var job=null;
@@ -12805,19 +12970,99 @@ function navTo(v){
   var views=document.querySelectorAll('.view'); for(var i=0;i<views.length;i++) views[i].classList.remove('active');
   var el=$('v-'+v); if(el) el.classList.add('active');
   curView=v;
+  renderRailActive(); renderSubnav(); syncHash();
   $('main').scrollTop=0;
 }
+// 레일은 **소유 레일 칸**을 켠다 — 서브 화면(관심종목·자료실·미장 종합)과 분석 화면에서도
+// 사용자가 자기 위치를 잃지 않는다(구 구현은 data-nav 문자열 동일성이라 서브 화면에서 전부 꺼졌다).
+function renderRailActive(){
+  var screen=SCREEN_OF[curView]||curView;
+  var items=document.querySelectorAll('.navitem');
+  for(var i=0;i<items.length;i++) items[i].classList.toggle('active', items[i].getAttribute('data-nav')===screen);
+  var more=$('navMoreBtn');
+  if(more) more.classList.toggle('on', {brief:1,auto:1,scan:1,portfolio:1}[screen]!==1);
+}
+// 화면 안 서브 화면 탭 — 레일 칸 하나가 화면 2개를 소유할 때만 뜬다(그 외에는 자리 자체가 없다).
+function renderSubnav(){
+  var bar=$('subnav'); if(!bar) return;
+  var screen=SCREEN_OF[curView]||curView, views=SCREEN_VIEWS[screen]||[];
+  if(views.length<2||views.indexOf(curView)<0){ bar.hidden=true; bar.innerHTML=''; return; }
+  bar.hidden=false;
+  bar.innerHTML='<span class="crumb">'+esc(NAV_LABEL[screen]||screen)+'</span>'+
+    views.map(function(v){
+      var on=(v===curView);
+      return '<button type="button" role="tab" data-subnav="'+esc(v)+'" class="'+(on?'active':'')+'"'+
+        ' aria-selected="'+(on?'true':'false')+'" tabindex="'+(on?'0':'-1')+'">'+
+        esc(SUB_LABEL[v]||NAV_LABEL[v]||v)+'</button>';
+    }).join('');
+}
+// URL 해시 = 화면(+시장) 상태. 공유·북마크·새로고침에서 같은 자리로 돌아온다.
+var _hashApplying=false;
+function syncHash(){
+  if(_hashApplying) return;
+  // 분석 화면은 종목 단위라 해시만으로 복원할 수 없다 — 지어낸 주소를 남기지 않고 직전 화면 주소를
+  // 그대로 둔다(새로고침하면 그 화면으로 돌아간다).
+  if(curView==='analysis') return;
+  var h='#'+curView+(MARKET_VIEWS[curView]?('/'+viewMarket(curView).toLowerCase()):'');
+  try{ if(location.hash!==h) history.replaceState(null,'',h); }catch(e){}
+}
+function applyHash(){
+  var raw='';
+  try{ raw=String(location.hash||'').replace(/^#/,''); }catch(e){ return false; }
+  if(!raw) return false;
+  var parts=raw.split('/'), v=parts[0], m=String(parts[1]||'').toUpperCase();
+  if(!RENDER_FNS[v]&&!NAV_REDIRECT[v]) return false;
+  _hashApplying=true;
+  try{ nav(v, (m==='KR'||m==='US')?{market:m}:null); }
+  finally{ _hashApplying=false; }
+  return true;
+}
+// 더보기 시트(모바일 하단 탭바 5번째 칸) — 레일에서 밀린 화면 4개 + 타이틀바 도구.
+function navSheetOpen(){
+  var sheet=$('navSheet'), list=$('navSheetList'); if(!sheet||!list) return;
+  var primary={brief:1,auto:1,scan:1,portfolio:1}, cur=SCREEN_OF[curView]||curView, out='';
+  for(var i=0;i<NAV.length;i++){
+    var v=NAV[i]; if(primary[v]) continue;
+    var btn=document.querySelector('.navitem[data-nav="'+v+'"] .glyph');
+    out+='<button type="button" data-nav-sheet="'+esc(v)+'" class="'+(cur===v?'active':'')+'">'+
+      '<span class="glyph">'+esc(btn?btn.textContent:'·')+'</span>'+esc(NAV_LABEL[v]||v)+'</button>';
+  }
+  list.innerHTML=out;
+  sheet.hidden=false;
+  var more=$('navMoreBtn'); if(more) more.setAttribute('aria-expanded','true');
+}
+function navSheetClose(){
+  var sheet=$('navSheet'); if(sheet) sheet.hidden=true;
+  var more=$('navMoreBtn'); if(more) more.setAttribute('aria-expanded','false');
+}
+function navSheetIsOpen(){ var sheet=$('navSheet'); return !!(sheet&&!sheet.hidden); }
 var RENDER_FNS={brief:renderBrief, portfolio:renderPortfolio, search:renderSearch, scan:renderScan,
                 watch:renderWatch, auto:renderAuto, account:renderAccount, system:renderSystem,
                 brain:renderBrain, library:renderLibrary, us:renderUs};
+// ── surface 적재 seam(W13 §3) ───────────────────────────────────────────────
+// 전송량의 자리: /api/desk/surface 는 13.7MB 이고 전 화면이 15초마다 통째로 받는다(인벤토리 §6 실측 —
+// 상위 5개 섹션이 78%). S1 이 `?sections=` 화이트리스트를 열면 **이 함수 한 곳만** 바뀐다:
+// 호출부는 화면이 필요한 섹션 이름만 넘기고, 서버가 아직 그 파라미터를 모르면 전체를 준다(동작 동일).
+// VIEW_SECTIONS 가 비어 있는 동안은 지금과 완전히 같은 요청이다 — 계약이 확정되기 전에 화면이
+// 부분 스냅샷을 받아 다른 화면이 빈 채로 뜨는 사고를 만들지 않는다.
+var VIEW_SECTIONS = {};
+function surfaceUrl(sections){
+  if(sections==='brief') return '/api/desk/briefing';
+  if(sections instanceof Array && sections.length)
+    return '/api/desk/surface?sections='+encodeURIComponent(sections.join(','));
+  return '/api/desk/surface';
+}
+function loadSurface(sections){
+  return fetch(surfaceUrl(sections)).then(function(r){
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    return r.json();
+  });
+}
 function loadFullSurface(){
   if(_surfaceScope==='full'&&SNAP) return Promise.resolve(SNAP);
   if(_fullSurfacePromise) return _fullSurfacePromise;
   var requestSeq=++_surfaceRequestSeq;
-  _fullSurfacePromise=fetch('/api/desk/surface').then(function(r){
-    if(!r.ok) throw new Error('HTTP '+r.status);
-    return r.json();
-  }).then(function(s){
+  _fullSurfacePromise=loadSurface().then(function(s){
     if(requestSeq!==_surfaceRequestSeq||surfaceIsOlder(s)) return SNAP;
     SNAP=s; _surfaceScope='full'; _surfaceLastSuccessAt=Date.now(); _surfaceConnectionError=null;
     return s;
@@ -12830,14 +13075,23 @@ function loadFullSurface(){
     .finally(function(){ _fullSurfacePromise=null; });
   return _fullSurfacePromise;
 }
-function nav(v){
+// nav(view, opts) — opts.market = 시장 탭 지정('KR'|'US') · opts.direct = 리다이렉트 건너뜀
+// (서브 화면 탭이 폐기 화면 자체를 열 때만 쓴다: 내용은 아직 그 자리에 있고 C2 가 흡수한다).
+function nav(v, opts){
+  opts=opts||{};
+  var redirect=NAV_REDIRECT[v];
+  if(redirect&&!opts.direct){
+    if(redirect.market) setViewMarket(redirect.view, redirect.market);
+    v=redirect.view;
+  }
+  if(opts.market) setViewMarket(v, opts.market);
   if(v!=='brief'&&_surfaceScope!=='full'){
-    loadFullSurface().then(function(){ nav(v); })
+    loadFullSurface().then(function(){ nav(v,{direct:true}); })
       .catch(function(e){ toast('전체 화면 데이터 조회 실패 · '+String(e)); });
     return;
   }
+  navSheetClose();
   navTo(v);
-  var items=document.querySelectorAll('.navitem'); for(var i=0;i<items.length;i++) items[i].classList.toggle('active', items[i].getAttribute('data-nav')===v);
   if(SNAP && RENDER_FNS[v]) RENDER_FNS[v](SNAP);
   if(v==='account') startAccountQuoteWatch();
   else if(v!=='analysis') stopQuoteWatch();
@@ -12868,7 +13122,8 @@ window.shiftTossMonth=shiftTossMonth;
 window.setTossMonthMode=setTossMonthMode;
 window.toggleTossWeek=toggleTossWeek;
 window.openMarketSymbol=openMarketSymbol; window.openUsCandidate=openUsCandidate;
-window.scanTab=scanTab; window.autoTab=autoTab;
+// 시장 탭은 화면마다 다른 함수가 아니라 부품 하나다(구 scanTab·autoTab 폐기 — 중복 구현 0).
+window.marketTab=marketTab; window.navSheetClose=navSheetClose;
 // DK-18 S6-② 스캔 종류별 모아보기 칩(onclick 핸들러라 전역 노출 필요).
 window.scanFilter=scanFilter;
 // SC-5 분류 변경·필터 · core 스크린 → 분석/관심 동선(onclick 핸들러라 전역 노출 필요).
@@ -12896,14 +13151,14 @@ function renderAll(s){
 function refreshSnap(){
   // 시세와 surface를 함께 기다려 관심종목의 현재가·등록일 대비·오늘 변화가 한 렌더에서 같은
   // 관측 세대를 보게 한다. 예전 fire-and-forget은 새 quote가 와도 15초 뒤까지 표가 옛 값이었다.
-  var briefOnly=curView==='brief', endpoint=briefOnly?'/api/desk/briefing':'/api/desk/surface';
+  var briefOnly=curView==='brief', sections=briefOnly?'brief':VIEW_SECTIONS[curView];
   var requestSeq=++_surfaceRequestSeq;
   return Promise.all([
     loadQuotes(),
-    fetch(endpoint).then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
+    loadSurface(sections)
   ]).then(function(rs){
     if(requestSeq!==_surfaceRequestSeq||(briefOnly&&curView!=='brief')||surfaceIsOlder(rs[1])) return false;
-    _surfaceScope=briefOnly?'brief':'full'; _surfaceLastSuccessAt=Date.now();
+    _surfaceScope=briefOnly?'brief':((sections&&sections.length)?'sections':'full'); _surfaceLastSuccessAt=Date.now();
     _surfaceConnectionError=null; renderAll(rs[1]); return true;
   }).catch(function(e){
     if(requestSeq===_surfaceRequestSeq){
@@ -12912,15 +13167,22 @@ function refreshSnap(){
     return false;
   });
 }
-// 15초 페이지 폴링(비활성 탭 정지) — 현재 화면만 다시 그린다(분석 화면은 입력 보호 위해 제외).
-var _pagePoll=null;
+// 폴링 2주기(W13 §3) — 값이 변하는 속도에 주기를 맞춘다.
+//   15초 = 화면 데이터(surface·시세). 보고 있는 화면 것만 다시 그린다(분석 화면은 입력 보호 위해 제외).
+//   30초 = 프로세스·권한 상태(/api/ops·owner 요청 배지). 실측 응답이 0.88~2.14s 라(인벤토리 §6)
+//          15초 주기로는 상태바가 매 주기 1~2초 지연됐다. 이 축은 초 단위로 변하지 않는다.
+// 비활성 탭(document.hidden)에서는 두 주기 모두 아무것도 받지 않는다.
+var _pagePoll=null, _opsPoll=null;
 function setupPagePoll(){
-  clearInterval(_pagePoll);
+  clearInterval(_pagePoll); clearInterval(_opsPoll);
+  _opsPoll=setInterval(function(){
+    if(document.hidden) return;
+    loadControl();
+    loadOwnerRequests();   // 헤더 배지가 화면 전환 없이도 최신 요청 수를 말한다
+  }, 30000);
   _pagePoll=setInterval(function(){
     if(document.hidden) return;
     refreshSnap();
-    loadControl();
-    loadOwnerRequests();   // 헤더 배지가 화면 전환 없이도 최신 요청 수를 말한다
     if(curView==='brief') loadIndices().then(function(){ if(SNAP&&curView==='brief') renderBrief(SNAP); });
     // 포트폴리오는 스냅샷이 아니라 원장 3개(자본곡선·성과·코호트)에서 오므로 별도로 다시 읽는다.
     if(curView==='portfolio') loadPortfolio();
@@ -12928,9 +13190,10 @@ function setupPagePoll(){
     if(curView==='system') loadAlerts();
     if(curView==='scan') loadUs();
     if(curView==='auto'){
-      if(_autoMarket==='KR') loadObservation();
+      if(viewMarket('auto')==='KR') loadObservation();
       else { loadUs(); loadPortfolio(); }
     }
+    // 미장 종합(자동매매 화면의 서브 화면 — C2 가 탭으로 흡수 예정)
     if(curView==='us'){ loadUs(); loadPortfolio(); }
   }, 15000);
 }
@@ -12972,6 +13235,8 @@ function boot(){
     _surfaceLastSuccessAt=Date.now(); _surfaceConnectionError=null;
     if(st) st.textContent='데스크 구성 중…';
     renderAll(rs[0]); hideSplash(); setupPagePoll();
+    // 공유·북마크·새로고침에서 같은 자리로 — 해시가 없으면 브리핑 그대로다.
+    applyHash();
   }).catch(function(e){
     $('statusbar').innerHTML='<span class="badge err"><span class="dot"></span>스냅샷 로드 실패</span>';
     $('v-brief').innerHTML='<div class="blank"><div class="bh">스냅샷을 불러오지 못했습니다</div><div class="br">'+esc(String(e))+'</div></div>';
@@ -12980,6 +13245,27 @@ function boot(){
 }
 // rail nav + 단축키 + 테마(localStorage 영속) + 전역 검색
 document.querySelectorAll('.navitem').forEach(function(b){ b.addEventListener('click', function(){ nav(b.getAttribute('data-nav')); }); });
+// 서브 화면 탭은 위임 1개(내용은 renderSubnav 가 매번 다시 그린다). direct=true 라 리다이렉트를
+// 건너뛴다 — 이 탭만이 폐기 화면 자체를 연다(그 안의 카드는 아직 그 자리에 있다).
+(function(){
+  var bar=$('subnav');
+  if(bar) bar.addEventListener('click', function(e){
+    var btn=e.target&&e.target.closest?e.target.closest('button[data-subnav]'):null;
+    if(btn) nav(btn.getAttribute('data-subnav'), {direct:true});
+  });
+  var more=$('navMoreBtn'); if(more) more.addEventListener('click', navSheetOpen);
+  var back=$('navSheetBack'); if(back) back.addEventListener('click', navSheetClose);
+  var list=$('navSheetList');
+  if(list) list.addEventListener('click', function(e){
+    var btn=e.target&&e.target.closest?e.target.closest('button[data-nav-sheet]'):null;
+    if(btn) nav(btn.getAttribute('data-nav-sheet'));
+  });
+  // 모바일에서 기능을 없애지 않는다 — 타이틀바 버튼을 그대로 누른다(핸들러 사본 0).
+  var t=$('sheetThemeBtn'); if(t) t.addEventListener('click', function(){ navSheetClose(); var b=$('themeBtn'); if(b) b.click(); });
+  var r=$('sheetReloadBtn'); if(r) r.addEventListener('click', function(){ navSheetClose(); var b=$('reloadBtn'); if(b) b.click(); });
+  var a=$('sheetAtlasBtn'); if(a) a.addEventListener('click', function(){ navSheetClose(); location.href='/atlas'; });
+  window.addEventListener('hashchange', function(){ if(!_hashApplying) applyHash(); });
+})();
 (function(){ var saved=null; try{ saved=localStorage.getItem('desk_theme'); }catch(e){}
   if(saved==='light'||saved==='dark') document.documentElement.setAttribute('data-theme', saved); })();
 $('themeBtn').addEventListener('click', function(){
@@ -13003,17 +13289,15 @@ document.addEventListener('keydown', function(e){
   if(e.key==='Escape'&&discModal&&!discModal.hidden){e.preventDefault();closeDisclosureModal();return;}
   var macroModal=$('macroModal');
   if(e.key==='Escape'&&macroModal&&!macroModal.hidden){e.preventDefault();closeMacroModal();return;}
+  if(e.key==='Escape'&&navSheetIsOpen()){ e.preventDefault(); navSheetClose(); return; }
   if(handleTabKeydown(e)) return;
   // 팔레트가 열려 있으면 키 소유자는 팔레트다(닫히면 아래 화면 단축키로 원복). 오버레이 뒤의
   // 배경을 키로 갈아치우는 것을 막는다 — 입력에 포커스가 없을 때도 마찬가지.
   if(palIsOpen()) return;
   if(e.target&&(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')) return;
   if(e.key==='Escape'&&curView==='analysis'){ nav(lastList); return; }
-  var i=parseInt(e.key,10); if(i>=1&&i<=9&&i<=NAV.length){ nav(NAV[i-1]); return; }
-  // 레일 배지에 적힌 그대로 10·11번째 화면을 연다. parseInt 는 '0' 을 0(=위 조건 탈락),
-  // '-' 를 NaN 으로 만들어 자료실·미장 단축키가 배지에만 있고 동작하지 않았다.
-  if(e.key==='0'&&NAV.length>=10){ nav(NAV[9]); return; }
-  if(e.key==='-'&&NAV.length>=11){ nav(NAV[10]); }
+  // 레일 배지에 적힌 그대로(화면 8개 = 1~8). 배지 문자열과 이 핸들러의 SSOT 는 navKeyHint 다.
+  var i=parseInt(e.key,10); if(i>=1&&i<=NAV.length&&i<=9){ nav(NAV[i-1]); }
 });
 boot();
 </script>
@@ -13584,8 +13868,10 @@ function palScreenItems(q){
   var s=String(q||'').trim().toLowerCase();
   var out=[];
   for(var i=0;i<NAV.length;i++){
-    var v=NAV[i], label=NAV_LABEL[v]||v;
-    if(s && label.toLowerCase().indexOf(s)<0 && v.indexOf(s)<0) continue;
+    // 옛 화면 이름(스캔·관심종목·미장·자료실)으로도 찾힌다 — 사용자 어휘는 개편과 함께 바뀌지
+    // 않는다. 별칭은 검색에만 쓰고 표시 라벨은 NAV_LABEL 하나다(같은 화면이 두 이름으로 뜨지 않는다).
+    var v=NAV[i], label=NAV_LABEL[v]||v, alias=String(NAV_ALIAS[v]||'').toLowerCase();
+    if(s && label.toLowerCase().indexOf(s)<0 && v.indexOf(s)<0 && alias.indexOf(s)<0) continue;
     out.push({kind:'screen', view:v, label:label, key:navKeyHint(i)});
   }
   return out;
