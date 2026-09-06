@@ -42,8 +42,11 @@ from trade.shared.quant.limit_reaper import (
     decide_plan_invalidation,
     decide_stale_timeout,
 )
+from trade.shared.quant.slippage import DEFAULT_MAX_PARTICIPATION_PCT, compute_liquidity_cap
 
 __all__ = [
+    "CAP_MAX_POSITION",
+    "CAP_PARTICIPATION",
     "MAX_TRANCHES",
     "LadderSizing",
     "SizingBinding",
@@ -56,6 +59,11 @@ __all__ = [
     "plan_reap_targets",
     "solve_ladder_base",
 ]
+
+# 수량을 줄인 상한의 어휘 — 단일 진입 사이저(``risk_sizer.SizingResult.capped_by``)와 **같은
+# 문자열**이다. 사다리와 단일 진입이 같은 상한을 다른 이름으로 부르면 사후 집계가 두 축으로 갈린다.
+CAP_MAX_POSITION = "max_position"
+CAP_PARTICIPATION = "participation"
 
 # A planned ladder is capped at 3 (대표님: 1·2·3차). More legs spread the budget so thin each
 # tranche risks rounding to zero shares; 3 is the design ceiling.
@@ -76,6 +84,12 @@ def _strict_int(value: Any, field_name: str) -> int:
     if isinstance(value, float) and value.is_integer():
         return int(value)
     raise TranchePlanError(f"{field_name} must be an integer, got {value!r}")
+
+
+def _nan_if_none(value: Any) -> float:
+    """JSON 왕복에서 NaN 은 ``null`` 로 직렬화된다(원장 writer 가 JSON-안전화). 되읽을 때 그 ``null``
+    (과 키 부재)은 **NaN**(=미가용)으로 복원한다 — 0 으로 강등하면 "참여율 0%"라는 거짓이 된다."""
+    return math.nan if value is None else float(value)
 
 
 class TranchePlanError(ValueError):
@@ -182,6 +196,13 @@ class TranchePlan:
     plan_stop: float               # single shared stop, below every tranche price
     account_equity_at_plan: float  # equity snapshot the 1R budget was sized against (audit)
     created_at_utc: str
+    # 어느 상한이 이 계획의 수량을 실제로 줄였나(관측·감사축). None = 1R 예산이 그대로 들어갔다.
+    # 값 = CAP_MAX_POSITION / CAP_PARTICIPATION / 둘 다면 "max_position+participation"
+    # (단일 진입 SizingResult.capped_by 와 같은 어휘 — 사후 집계가 한 축).
+    capped_by: str | None = None
+    # 계획 총 notional / N일 평균 거래대금 x 100. ADV 미가용이면 **NaN**(0 으로 강등 금지 — 상한을
+    # 적용하지 못했다는 사실이 그대로 남는다).
+    participation_pct: float = math.nan
 
     def __post_init__(self) -> None:
         if not self.plan_id.strip():
@@ -200,6 +221,14 @@ class TranchePlan:
                 and self.account_equity_at_plan > 0.0):
             raise TranchePlanError(
                 f"account_equity_at_plan must be finite > 0, got {self.account_equity_at_plan!r}"
+            )
+        if self.capped_by is not None and not (
+            isinstance(self.capped_by, str) and self.capped_by.strip()
+        ):
+            raise TranchePlanError(f"capped_by must be a non-empty str or None, got {self.capped_by!r}")
+        if not isinstance(self.participation_pct, float):
+            raise TranchePlanError(
+                f"participation_pct must be a float (NaN when ADV absent), got {self.participation_pct!r}"
             )
 
         ids = [leg.tranche_id for leg in self.legs]
@@ -259,6 +288,8 @@ class TranchePlan:
             plan_stop=self.plan_stop,
             account_equity_at_plan=self.account_equity_at_plan,
             created_at_utc=self.created_at_utc,
+            capped_by=self.capped_by,                    # 상태 전이는 사이징 계보를 지우지 않는다
+            participation_pct=self.participation_pct,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -269,6 +300,8 @@ class TranchePlan:
             "plan_stop": self.plan_stop,
             "account_equity_at_plan": self.account_equity_at_plan,
             "created_at_utc": self.created_at_utc,
+            "capped_by": self.capped_by,
+            "participation_pct": self.participation_pct,
         }
 
     @classmethod
@@ -282,6 +315,10 @@ class TranchePlan:
                 plan_stop=float(d["plan_stop"]),
                 account_equity_at_plan=float(d["account_equity_at_plan"]),
                 created_at_utc=str(d["created_at_utc"]),
+                # 상한 스탬프 이전에 쓰인 계획(구 원장)은 키가 없다 — 없음 = 미기록이지 "상한 없음"
+                # 이 아니므로 participation 은 NaN(정직), capped_by 는 None 으로 읽는다.
+                capped_by=(None if d.get("capped_by") is None else str(d["capped_by"])),
+                participation_pct=_nan_if_none(d.get("participation_pct")),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise TranchePlanError(f"corrupt TranchePlan: {exc}") from exc
@@ -400,6 +437,8 @@ def build_tranche_plan(
     max_position_pct: float = 20.0,
     weights: Sequence[float] | None = None,
     first_is_immediate: bool = True,
+    avg_daily_turnover_krw: float | None = None,
+    max_participation_pct: float = DEFAULT_MAX_PARTICIPATION_PCT,
 ) -> TranchePlan | None:
     """Plan a 1·2·3차 ladder under a FIXED 1R risk budget with anti-martingale sizing.
 
@@ -412,6 +451,15 @@ def build_tranche_plan(
     Returns None when the budget cannot fund even one share of the first tranche (honest no-plan,
     not a degenerate plan). Trailing tranches that round to <1 share are DROPPED (a smaller but
     still-valid ladder), preserving the descending-price / non-increasing-qty invariants.
+
+    ``avg_daily_turnover_krw`` (참여율 상한 · 2026-09-07): 사다리 **총** notional 도 단일 진입
+    (``risk_sizer.size_long``)과 같은 ADV 참여율 상한을 받는다 — 이 인자가 없던 동안 사다리 경로만
+    상한을 우회했다(사다리는 정의상 여러 leg 의 합이라 단일 진입보다 더 크다). 상한이 물리면 **레그
+    비율을 유지한 채** base 스칼라를 비례 축소하므로 anti-martingale·1R 불변식은 그대로다. 축소로
+    어느 leg 이 1주 미만이 되면 그 leg 만 버리지 않고 **계획 전체를 무진입**(None)한다 — tail 을
+    버리면 상한이 사다리의 모양을 바꾼 것이 되고(계획된 2·3차가 조용히 사라짐), 단일 경로의
+    ``participation_cap_below_one_share`` 규약과도 어긋난다. ADV None/NaN/<=0 = 상한 미적용 +
+    ``participation_pct=NaN`` 스탬프(조용한 강등 금지 — 단일 경로와 동형).
     """
     sizing = solve_ladder_base(
         ladder_prices=ladder_prices,
@@ -424,7 +472,45 @@ def build_tranche_plan(
     if sizing is None:
         return None
     prices = [float(p) for p in ladder_prices]
-    qtys = [math.floor(sizing.base * w_i) for w_i in sizing.weights]
+
+    # --- participation cap: 계획 총 notional 이 그 종목 하루 거래대금을 과점하지 않게 base 를 비례
+    # 축소(단일 진입 사이저와 같은 primitive ``compute_liquidity_cap``·같은 %). notional 은 base 에
+    # 선형이므로 base 를 줄이면 leg 비율(weights)은 그대로 보존된다.
+    base = sizing.base
+    notional_per_base = sum(
+        w_i * p_i for w_i, p_i in zip(sizing.weights, prices, strict=True)
+    )
+    adv_usable = (
+        avg_daily_turnover_krw is not None
+        and math.isfinite(avg_daily_turnover_krw)
+        and avg_daily_turnover_krw > 0.0
+        and math.isfinite(max_participation_pct)
+        and max_participation_pct > 0.0
+        and notional_per_base > 0.0
+    )
+    def _qtys(scalar: float) -> list[int]:
+        return [math.floor(scalar * w_i) for w_i in sizing.weights]
+
+    def _notional(qs: Sequence[int]) -> float:
+        return sum(q_i * p_i for q_i, p_i in zip(qs, prices, strict=True))
+
+    qtys = _qtys(base)
+    participation_capped = False
+    if adv_usable:
+        # 판정 분모는 **실제 계획 수량**의 notional 이다(base x Σw·p 는 floor 前 상한이라 소수 주식
+        # 사다리에서 실제보다 크게 잡혀 멀쩡한 계획을 무진입시킨다). 단일 진입 사이저도 같은 규약
+        # (``qty * entry_price`` = floor 후 값)으로 clip 을 판정한다.
+        liq = compute_liquidity_cap(
+            _notional(qtys),
+            float(avg_daily_turnover_krw),  # type: ignore[arg-type]
+            max_participation_pct=max_participation_pct,
+        )
+        if liq.capped_notional_krw < _notional(qtys):
+            # 비례 축소: notional 은 base 에 선형이라 base 를 줄이면 leg 비율(weights)이 보존된다.
+            # capped/Σw·p 는 상한을 **넘지 않음이 보장된**(floor 는 값을 키우지 않음) base 다.
+            base = liq.capped_notional_krw / notional_per_base
+            qtys = _qtys(base)
+            participation_capped = True
 
     # Drop trailing tranches that round to 0 shares (budget too thin for the full ladder). Because
     # weights are non-increasing, only the tail can underflow — keep the contiguous head.
@@ -433,6 +519,18 @@ def build_tranche_plan(
         if q_i < 1:
             break
         kept.append((p_i, q_i))
+    if participation_capped:
+        # 참여율 축소가 **leg 을 지웠는지**만 본다(예산이 원래 못 대던 tail 은 기존 drop 규약 유지).
+        # 지웠다면 tail 을 버려 사다리 모양을 바꾸지 않고 계획 전체를 무진입한다 — 단일 경로의
+        # ``participation_cap_below_one_share`` 와 같은 규약이고, 3-leg 호출부(_try_three_leg_plan)는
+        # 이 None 을 받아 2-leg 로 다시 짓는다(스톱을 자금 배정된 최심 rung 아래로 재도출).
+        funded_without_cap = 0
+        for w_i in sizing.weights:
+            if math.floor(sizing.base * w_i) < 1:
+                break
+            funded_without_cap += 1
+        if len(kept) < funded_without_cap:
+            return None
     if not kept:
         return None  # cannot fund even the first tranche
 
@@ -447,6 +545,19 @@ def build_tranche_plan(
             TrancheLeg(tranche_id=idx + 1, trigger_price=p_i, qty=q_i, trigger=trig)
         )
 
+    # 어느 상한이 수량을 줄였는지 계획에 각인한다(둘 다 물면 둘 다 남긴다 — 하나를 덮어쓰면
+    # 사후에 "명목 상한은 안 물었다"로 오독된다). 참여율은 **최종 수량 기준**으로 계산한다.
+    caps: list[str] = []
+    if sizing.binding in (SizingBinding.NOTIONAL_CAP, SizingBinding.BOTH):
+        caps.append(CAP_MAX_POSITION)
+    if participation_capped:
+        caps.append(CAP_PARTICIPATION)
+    total_notional = sum(p_i * q_i for p_i, q_i in kept)  # 최종(drop 반영) 수량 기준
+    participation_pct = (
+        total_notional / float(avg_daily_turnover_krw) * 100.0  # type: ignore[arg-type]
+        if adv_usable else math.nan
+    )
+
     # __post_init__ RE-VALIDATES every invariant (descending price, non-increasing qty,
     # plan_stop below all) — a planner bug fails loud here rather than emitting a bad plan.
     return TranchePlan(
@@ -456,6 +567,8 @@ def build_tranche_plan(
         plan_stop=plan_stop,
         account_equity_at_plan=account_equity,
         created_at_utc=created_at_utc,
+        capped_by="+".join(caps) if caps else None,
+        participation_pct=participation_pct,
     )
 
 

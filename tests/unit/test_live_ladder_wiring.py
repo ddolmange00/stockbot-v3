@@ -20,6 +20,7 @@ shadow 는 2-leg 사다리(눌림·리테스트)+동적 배치+2차 앞당김+re
 """
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -307,20 +308,31 @@ def _shadow_book(tmp_path, *, dynamic=False):
     )
 
 
-def _shadow_plan_legs(book, cand, *, atr):
+def _shadow_plan_legs(book, cand, *, atr, adv=None):
     from datetime import datetime as _dt
     now = _dt(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     created = book.consider_plan_entry(
         cand, PriceSnapshot(symbol=cand.symbol, ts_iso=NOW, price=76000.0), now=now, atr=atr,
+        avg_daily_turnover_krw=adv,
     )
-    assert created is True
+    if not created:
+        return None
     key = book._plan_key_for_symbol(cand.symbol)
     return book.plans[key].plan
 
 
+class _AdvBar:
+    """완료 일봉 최소 계약(close·volume) — ``average_daily_turnover_krw`` 가 읽는 두 필드."""
+
+    def __init__(self, close: float, volume: float) -> None:
+        self.close, self.volume = close, volume
+
+
 class _RtStub:
-    def __init__(self, atr=2000.0):
+    def __init__(self, atr=2000.0, adv=None):
         self._atr = atr
+        # 참여율 상한 분모용 완료 일봉(close x volume 평균 = adv). None = seam 없음 → NaN(구 동작).
+        self._bars = () if adv is None else tuple(_AdvBar(1_000.0, adv / 1_000.0) for _ in range(20))
 
     class _S:
         params = SizingParams()
@@ -334,15 +346,19 @@ class _RtStub:
     risk_engine = _R()
 
     class _I:
-        def __init__(self, atr):
-            self._atr = atr
+        def __init__(self, atr, bars):
+            self._atr, self._bars = atr, bars
 
         def get_atr(self, s):
             return self._atr
 
+        def get_completed_bars(self, s):
+            # 실 feed 와 같은 seam(ATR 과 한 baseline) — 빈 튜플이면 표본 부족 → ADV NaN.
+            return self._bars
+
     @property
     def indicators(self):
-        return self._I(self._atr)
+        return self._I(self._atr, self._bars)
 
 
 def test_ladder_build_leg_coords_match_shadow_fixed(tmp_path):
@@ -350,6 +366,7 @@ def test_ladder_build_leg_coords_match_shadow_fixed(tmp_path):
     (같은 후보·ATR·env). leg1(75000,21)·leg2(72000,21)·plan_stop 71200."""
     cand = _ladder_candidate()
     shadow_plan = _shadow_plan_legs(_shadow_book(tmp_path, dynamic=False), cand, atr=2000.0)
+    assert shadow_plan is not None
     build = _build_ladder_for_candidate(
         _RtStub(atr=2000.0), cand, primary_pb="SWING_PULLBACK_BUY", breakout_retest_queue=False,
         breakout_trigger=None, atr=2000.0, account_equity=_EQ, trading_date=_TRADING_DATE,
@@ -373,6 +390,7 @@ def test_ladder_build_dynamic_placement_leg_coords_match_shadow(tmp_path):
     조건부로 바뀌지만 live·shadow 가 같은 place_dynamic_ladder 를 쓰므로 좌표 동일."""
     cand = _ladder_candidate()
     shadow_plan = _shadow_plan_legs(_shadow_book(tmp_path, dynamic=True), cand, atr=2000.0)
+    assert shadow_plan is not None
     build = _build_ladder_for_candidate(
         _RtStub(atr=2000.0), cand, primary_pb="SWING_PULLBACK_BUY", breakout_retest_queue=False,
         breakout_trigger=None, atr=2000.0, account_equity=_EQ, trading_date=_TRADING_DATE,
@@ -1234,3 +1252,78 @@ def test_boot_crash_window_two_leg_trigger_still_resolved_pin(tmp_path):
     boot = boot_rehydrate_or_halt(rt, holdings=(_holding(SYM, 42),), now=_FRI)
     assert SYM in boot.ladder_recovered
     assert not _lk.has(boot.ladder_triggers, SYM)  # 2-leg = 트리거 해소(구거동)
+
+
+# ============================ 참여율 상한(2026-09-07) — 사다리 order/shadow 배선 ============================
+# 감사(S2): 참여율 clip 이 단일 진입 사이징에만 걸려 사다리(눌림/리테스트) 경로가 상한을 우회했다.
+# 사다리 총 notional 은 정의상 단일 진입보다 크므로 우회 폭도 그만큼 컸다.
+
+_ADV_TIGHT = 100_000_000.0   # 1% = 100만원 → 21주 사다리(총 308.7만) 를 6주로 축소
+_ADV_LOOSE = 1_000_000_000.0  # 1% = 1천만원 > 308.7만 → 상한 미발동
+
+
+def _ladder_build(*, adv, cand=None):
+    return _build_ladder_for_candidate(
+        _RtStub(atr=2000.0, adv=adv), cand or _ladder_candidate(),
+        primary_pb="SWING_PULLBACK_BUY", breakout_retest_queue=False, breakout_trigger=None,
+        atr=2000.0, account_equity=_EQ, trading_date=_TRADING_DATE, run_id="r1",
+        ladder_params=LadderParams(), dynamic_placement_enabled=False,
+    )
+
+
+def test_order_ladder_participation_cap_shrinks_both_legs_and_keeps_the_ratio():
+    """order 사다리: 저유동 종목이면 leg1·leg2 가 **같은 비율로** 줄고 총 notional 이 1%ADV 아래로."""
+    free = _ladder_build(adv=None)
+    capped = _ladder_build(adv=_ADV_TIGHT)
+    assert free is not None and capped is not None
+    assert (free.leg1_sizing.qty, free.trigger.leg2_qty) == (21, 21)
+    assert (capped.leg1_sizing.qty, capped.trigger.leg2_qty) == (6, 6)  # 50/50 비율 보존
+    total = capped.leg1_sizing.qty * capped.entry_price + (
+        capped.trigger.leg2_qty * capped.trigger.leg2_price
+    )
+    assert total <= _ADV_TIGHT * 0.01 + 1e-9
+    # 좌표(계획가·plan_stop)는 수량 clip 과 무관하게 불변 — 상한은 기하를 건드리지 않는다.
+    assert capped.entry_price == free.entry_price
+    assert capped.trigger.leg2_price == free.trigger.leg2_price
+    assert capped.leg1_sizing.stop_loss == free.leg1_sizing.stop_loss
+
+
+def test_order_ladder_participation_cap_is_stamped_on_leg1_sizing():
+    """왜 줄었는지·얼마나 얹혔는지가 leg1 사이징에 남는다(단일 진입 사이저와 같은 어휘)."""
+    capped = _ladder_build(adv=_ADV_TIGHT)
+    assert capped is not None
+    assert capped.leg1_sizing.capped_by == "participation"
+    assert capped.leg1_sizing.participation_pct == pytest.approx(0.882)  # 882,000 / 1억
+
+
+def test_order_ladder_without_adv_seam_is_byte_identical_and_says_so():
+    """완료봉 seam 이 없으면(ADV NaN) 수량은 구 동작 그대로 + participation_pct=NaN(조용한 강등 금지)."""
+    free = _ladder_build(adv=None)
+    loose = _ladder_build(adv=_ADV_LOOSE)
+    assert free is not None and loose is not None
+    assert free.leg1_sizing.qty == loose.leg1_sizing.qty == 21
+    assert free.leg1_sizing.capped_by is None
+    assert math.isnan(free.leg1_sizing.participation_pct)
+    assert loose.leg1_sizing.participation_pct == pytest.approx(0.3087)  # 상한 미발동·측정은 기록
+
+
+def test_order_ladder_participation_below_one_share_is_no_ladder(tmp_path):
+    """1%ADV 가 2-leg 을 못 대면 leg 을 버려 모양을 바꾸지 않고 사다리 자체를 만들지 않는다."""
+    assert _ladder_build(adv=10_000_000.0) is None  # 1% = 10만원 < leg1 1주(75,000)+leg2 1주(72,000)
+    # shadow 도 동형 — 계획 미생성(False) 이라 호출부가 단일 경로로 폴백한다.
+    book = _shadow_book(tmp_path, dynamic=False)
+    assert _shadow_plan_legs(book, _ladder_candidate(), atr=2000.0, adv=10_000_000.0) is None
+
+
+def test_ladder_participation_cap_order_shadow_qty_parity(tmp_path):
+    """같은 입력·같은 ADV 면 order 사다리와 shadow 사다리 수량이 같다(cohort R 분모 일치)."""
+    cand = _ladder_candidate()
+    shadow_plan = _shadow_plan_legs(
+        _shadow_book(tmp_path, dynamic=False), cand, atr=2000.0, adv=_ADV_TIGHT,
+    )
+    build = _ladder_build(adv=_ADV_TIGHT, cand=cand)
+    assert shadow_plan is not None and build is not None
+    assert build.leg1_sizing.qty == shadow_plan.legs[0].qty
+    assert build.trigger.leg2_qty == shadow_plan.legs[-1].qty
+    assert shadow_plan.capped_by == "participation"
+    assert build.leg1_sizing.participation_pct == pytest.approx(shadow_plan.participation_pct)

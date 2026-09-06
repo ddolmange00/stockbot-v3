@@ -2293,6 +2293,8 @@ def _shadow_enter_or_plan(
                 setup_playbook=setup_playbook,
                 regime_state=ev.regime_state_used,
                 approval_lineage=approval_lineage,
+                # 참여율 상한 분모(order_loop 사다리와 같은 산출) — 사다리 총 수량 clip.
+                avg_daily_turnover_krw=ev.avg_daily_turnover_krw,
             )
         if not established:
             if ev.breakout_retest_queue and ev.breakout_trigger is not None:
@@ -2306,6 +2308,8 @@ def _shadow_enter_or_plan(
                     setup_playbook=setup_playbook,
                     regime_state=ev.regime_state_used,
                     approval_lineage=approval_lineage,
+                    # 참여율 상한 분모(눌림 사다리와 동일 축).
+                    avg_daily_turnover_krw=ev.avg_daily_turnover_krw,
                 )
             else:
                 _loose_meta = (ev.entry_meta or {}).get("loose_entry") or {}

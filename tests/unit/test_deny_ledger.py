@@ -319,6 +319,38 @@ def test_shadow_dedup_is_not_a_deny(tmp_path) -> None:
     assert _read_deny(tmp_path) == []
 
 
+def test_shadow_not_sizable_deny_carries_the_sizer_reason(tmp_path) -> None:
+    """왜 못 샀는지(사이저 사유)를 deny 원장까지 승계 — order path ``not_sizable: <reason>`` 동형.
+
+    구 코드는 참여율 상한·명목 상한·예산 소진을 전부 ``"not_sizable"`` 한 단어로 뭉개, 원장만 보면
+    원인 분해가 불가능했다(shadow deny 는 '왜 진입이 0 이었나'의 유일한 사후 근거다).
+    """
+    book = _book(tmp_path)
+    # 1주(72,000)조차 ADV 100만 x 1% = 1만원을 넘는다 → 참여율 상한이 무진입 사유.
+    ok = book.consider_entry(
+        _cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0,
+        avg_daily_turnover_krw=1_000_000.0,
+    )
+    assert ok is False
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["action"] == "REJECT" and rows[0]["source"] == "shadow"
+    assert rows[0]["reason"] == "not_sizable: participation_cap_below_one_share"
+
+
+def test_shadow_arm_limit_not_sizable_deny_carries_the_sizer_reason(tmp_path) -> None:
+    """ARM(PULLBACK_LIMIT) 경로도 같은 승계 — 한 경로만 고치면 원장이 두 어휘로 갈린다."""
+    book = _book(tmp_path)
+    ok = book.consider_arm_limit(
+        _cand(), _snap(), limit_price=71000.0, now=_NOW, atr=1000.0,
+        avg_daily_turnover_krw=1_000_000.0,
+    )
+    assert ok is False
+    rows = _read_deny(tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["reason"] == "not_sizable: participation_cap_below_one_share"
+
+
 # ═══════════════════════════════════════ (C) W5-L2b: 나머지 shadow 진입 경로 deny 배선(동형)
 def test_shadow_arm_disclosure_block_records_deny(tmp_path) -> None:
     """consider_arm_limit(PULLBACK_LIMIT ARM) 의 disclosure 게이트도 deny 원장에 기입(consider_entry 동형)."""

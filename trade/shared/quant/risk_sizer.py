@@ -212,7 +212,9 @@ class SizingResult:
     per_share_risk: float
     risk_amount_krw: float
     notional_krw: float
-    capped_by: str | None  # "max_position"/"participation" when a cap shrank qty, else None
+    # 수량을 줄인 상한: "max_position" / "participation" / 둘 다면 "max_position+participation".
+    # None = 어떤 상한도 안 물었다(1R 예산이 그대로 들어갔다).
+    capped_by: str | None
     reason: str | None     # set when qty==0 (why no position), else None
     # S0D-D0(flow/13, 2026-07-03): 실제로 어느 기준으로 stop이 배치됐나 — cohort 측정축.
     # "atr_tier"(순수 tier ATR) / "atr_tier+floor"(support_floor lowering 발동) /
@@ -395,7 +397,9 @@ class RiskSizer:
             )
             if liq.capped_notional_krw < qty * entry_price:
                 qty = math.floor(liq.capped_notional_krw / entry_price)
-                capped_by = "participation"
+                # 두 상한이 동시에 물면 **둘 다** 남긴다(덮어쓰면 사후에 "명목 상한은 안 물었다"로
+                # 오독된다 — 사다리 계획 스탬프 tranche_plan.CAP_* 와 같은 어휘).
+                capped_by = "max_position+participation" if capped_by else "participation"
                 if qty < 1:
                     # 1주조차 참여율 상한을 넘는다 = 우리 최소 단위가 그 종목 유동성을 과점한다.
                     # 무진입(기존 notional cap 규약 동형) — 상한을 몰래 넘기지 않는다.

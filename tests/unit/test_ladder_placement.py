@@ -412,6 +412,33 @@ def test_build_ladder_plan_three_legs_from_placement() -> None:
     assert plan.total_risk_krw() <= 1_000_000.0 + 1e-6  # 총-1R cap 보존
 
 
+def test_build_ladder_plan_three_legs_respect_the_participation_cap() -> None:
+    """3-leg 계획도 참여율 상한을 받는다 — 2-leg 만 배선하면 leg3 사다리가 상한을 우회한다.
+
+    상한은 **비율만 유지한 채** 전 leg 을 줄이고 좌표(계획가·plan_stop)는 건드리지 않는다.
+    """
+    from trade.strategy.trade_plan import build_ladder_plan
+
+    common = {
+        "plan_id": "p", "symbol": "005930", "zone_hi": 10000.0, "zone_lo": 9000.0,
+        "daily_atr": 1000.0, "structure_buffer_atr": 0.4,
+        "total_risk_budget_krw": 1_000_000.0, "account_equity": 100_000_000.0,
+        "created_at_utc": "2026-07-12T01:00:00+00:00", "weights": (1.0, 1.0),
+        "placement": _placement_with_leg3(),
+    }
+    free = build_ladder_plan(**common)
+    capped = build_ladder_plan(**common, avg_daily_turnover_krw=10_000_000.0)  # 1% = 10만원
+    assert free is not None and capped is not None
+    assert len(capped.legs) == 3 and len(free.legs) == 3     # leg 을 지우지 않았다
+    assert capped.legs[0].qty < free.legs[0].qty
+    assert capped.total_notional_krw() <= 100_000.0 + 1e-9
+    assert free.total_notional_krw() > 100_000.0
+    assert capped.capped_by == "participation"
+    # 좌표는 불변 — 상한은 수량 축이지 기하 축이 아니다.
+    assert [leg.trigger_price for leg in capped.legs] == [9800.0, 9200.0, 8700.0]
+    assert capped.plan_stop == pytest.approx(free.plan_stop)
+
+
 def test_build_ladder_plan_leg3_tick_collapse_falls_back_two_leg() -> None:
     """leg3 가 tick 정렬 후 leg2 와 붕괴(9203→9200, 9201→9200)하면 3-leg 불성립 → 2-leg 폴백
     (plan_stop 도 leg2 기준으로 재도출 = 구거동)."""

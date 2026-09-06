@@ -3281,6 +3281,20 @@ def _compute_mtm(
 
 
 
+def _avg_turnover_krw(rt: OrderRuntime, symbol: str) -> float:
+    """참여율 상한의 분모 = 그 종목 N일 평균 거래대금(KRW). 없으면 NaN(정직).
+
+    ATR 과 **같은 완료봉 baseline 캐시**라 추가 KIS 콜 0 이다. feed 가 완료봉 seam 을 안 갖거나
+    바가 부족하면 NaN → 사이저/사다리가 clip 을 적용하지 못했다는 사실이 participation_pct=NaN 으로
+    남는다(조용한 강등 금지). shadow 의 ``observe_loop._shadow_avg_turnover`` 와 **같은 산출**
+    (``average_daily_turnover_krw(get_completed_bars(...))``) — 두 경로 수량 clip 이 같은 값을 쓴다.
+    """
+    get_bars = getattr(rt.indicators, "get_completed_bars", None)
+    if not callable(get_bars):
+        return math.nan
+    return average_daily_turnover_krw(get_bars(symbol) or ())
+
+
 # --------------------------- 사다리(2-leg) live 배선 ---------------------------
 
 # shadow 눌림 사다리 대상 playbook 집합(observe_loop._LADDER_PLAYBOOKS 와 동일 SSOT — 두 곳이
@@ -3379,6 +3393,10 @@ def _build_ladder_for_candidate(
         )
         risk_budget_krw = _alloc_cap.cap_risk_krw
     max_position_pct = rt.sizer.params.max_position_pct
+    # 참여율 상한(2026-09-07): 사다리 총 notional 도 단일 진입과 **같은 분모/같은 %** 로 clip.
+    # 이 인자가 없던 동안 사다리 경로만 상한을 우회했다(S2 감사). NaN = ADV 미가용 → 미적용.
+    adv_krw = _avg_turnover_krw(rt, candidate.symbol)
+    max_participation_pct = rt.sizer.params.max_participation_pct
     plan_id = f"{run_id}:{candidate.symbol}:ladder"
     created_at = utc_now_iso()
 
@@ -3407,6 +3425,7 @@ def _build_ladder_for_candidate(
             created_at_utc=created_at, weights=ladder_params.weights,
             max_position_pct=max_position_pct, placement=placement,
             min_gap_atr=ladder_params.min_gap_atr,
+            avg_daily_turnover_krw=adv_krw, max_participation_pct=max_participation_pct,
         )
         if tranche is None:
             return None
@@ -3450,6 +3469,7 @@ def _build_ladder_for_candidate(
             created_at_utc=created_at, weights=ladder_params.weights,
             max_position_pct=max_position_pct, placement=placement,
             min_gap_atr=ladder_params.min_gap_atr,
+            avg_daily_turnover_krw=adv_krw, max_participation_pct=max_participation_pct,
         )
         if tranche is None:
             return None
@@ -3506,9 +3526,13 @@ def _assemble_ladder_build(
         per_share_risk=leg1.trigger_price - tranche.plan_stop,
         risk_amount_krw=leg1.qty * (leg1.trigger_price - tranche.plan_stop),
         notional_krw=leg1.qty * leg1.trigger_price,
-        capped_by=None,
+        # 계획 수량을 줄인 상한을 leg1 사이징에도 승계한다(계획 레코드 = tranche.capped_by 가 SSOT).
+        # participation_pct 는 **계획 총 notional** 기준이라 leg1 단독 비율보다 크다 — 그것이 실제로
+        # 시장에 얹히는 총량이므로 그 값을 스탬프한다. ADV 미가용이면 NaN(조용한 강등 금지).
+        capped_by=tranche.capped_by,
         reason=None,
         stop_basis="structure",
+        participation_pct=tranche.participation_pct,
     )
     inval = (
         placement.invalidation_price if placement is not None else None  # type: ignore[attr-defined]
@@ -4222,13 +4246,8 @@ def _evaluate_and_submit_entry(
     # M-2/T-2 (alpha C2 · shadow-live 파리티): 진입 시점 일봉 ATR — 사이저 stop 도출과 EntryDecision 스탬프의
     # 단일 소스(shadow ev.atr = obs.indicators.get_atr 와 SAME producer). 한 번 조회해 둘 다에 재사용(발산 0).
     _daily_atr = rt.indicators.get_atr(symbol)
-    # 유동성 참여율 상한의 분모 = 그 종목 20일 평균 거래대금. **같은 baseline 캐시**(ATR 과 한 fetch)
-    # 라 추가 KIS 콜 0 이고, feed 가 완료봉 seam 을 안 갖거나 바가 부족하면 NaN → 사이저가 clip 을
-    # 적용하지 못했다는 사실을 participation_pct=NaN 으로 남긴다(조용한 강등 금지).
-    _get_bars = getattr(rt.indicators, "get_completed_bars", None)
-    _adv_krw = (
-        average_daily_turnover_krw(_get_bars(symbol) or ()) if callable(_get_bars) else math.nan
-    )
+    # 유동성 참여율 상한의 분모(단일 진입·사다리 공용 helper — 두 경로가 같은 값을 쓴다).
+    _adv_krw = _avg_turnover_krw(rt, symbol)
     sizing = rt.sizer.size_long(
         entry_price=entry_px,
         atr=_finite_or_zero(_daily_atr),

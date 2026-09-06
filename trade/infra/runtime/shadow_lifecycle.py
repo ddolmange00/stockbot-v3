@@ -127,6 +127,7 @@ from trade.shared.quant.risk_sizer import (
     classify_market_cap_tier,
     load_sizing_params,
 )
+from trade.shared.quant.slippage import DEFAULT_MAX_PARTICIPATION_PCT
 from trade.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
 from trade.shared.quant.tranche_plan import (
     TrancheLeg,
@@ -1138,6 +1139,14 @@ class ShadowBook:
         )
         return open_risk
 
+    @property
+    def _max_participation_pct(self) -> float:
+        """참여율 상한(%) — sizer 주입 시 order_loop 과 **같은 파라미터**(KR_MAX_PARTICIPATION_PCT).
+        sizer 미주입(legacy)이면 모듈 기본값을 쓴다(사다리가 상한 없이 서지 않게)."""
+        if self._sizer is None:
+            return DEFAULT_MAX_PARTICIPATION_PCT
+        return self._sizer.params.max_participation_pct
+
     def _allocator_inputs(self) -> tuple[float, float, float] | None:
         """C3 allocator 미러 입력(read-only — 게이트와 달리 peak/anchor 무변이): (eq_now, open_risk_krw,
         dd_pct_magnitude). equity 기반 없음(sizer-less legacy·비유한) → None = allocator inert(게이트
@@ -1685,7 +1694,7 @@ class ShadowBook:
         # IMMEDIATE: support_floor=None(순수 ATR stop·order_loop.py:2024). 사이징/stop 은 ARRIVAL(결정가) 기준
         # (order_loop: 결정가에 사이징, 체결은 deferred). MARKET 매수라 관측가↑ 체결 → Position 은 slipped fill 로
         # 재빌드(per_share_risk=fill-stop·Position 계약·order_loop _build_position_on_fill 동형).
-        resolved = self._resolve_stop_qty(
+        resolved, _size_deny = self._resolve_stop_qty(
             symbol=candidate.symbol,
             decision_price=arrival, atr=atr, market_cap_krw=candidate.market_cap_krw,
             support_floor=None, fallback_stop=candidate.scenario_stop,
@@ -1695,8 +1704,9 @@ class ShadowBook:
             avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
-            # W5-L2: 사이징 실패(qty<1·stop 산출 불가·allocator 예산 소진) = 진입 거부(order path not_sizable 동형).
-            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="not_sizable")
+            # W5-L2: 사이징 실패(qty<1·stop 산출 불가·allocator 예산 소진) = 진입 거부(order path
+            # not_sizable 동형). 사유는 사이저가 준 것을 그대로 승계한다(entry_decider 와 같은 형식).
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=_size_deny)
             return False
         stop, qty, stop_basis = resolved
         # EB-0: stop-width hard REJECT 제거(시나리오 백드). 넓은 stop 은 위 1R 사이징으로 qty↓;
@@ -1806,7 +1816,7 @@ class ShadowBook:
             return False
         if self._nominal_equity is None or not snapshot.has_finite_price():
             return False
-        resolved = self._resolve_stop_qty(
+        resolved, _size_deny = self._resolve_stop_qty(
             symbol=sym,
             decision_price=snapshot.price,
             atr=atr,
@@ -1819,7 +1829,7 @@ class ShadowBook:
             avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
-            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="not_sizable")
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=_size_deny)
             return False
         stop, planned_qty, _stop_basis = resolved
         self._plan_seq_next()
@@ -1867,8 +1877,8 @@ class ShadowBook:
         structure_stop: float | None = None,
         eod_flatten: bool = False,
         avg_daily_turnover_krw: float | None = None,
-    ) -> tuple[float, int, str] | None:
-        """진입 (stop, qty, stop_basis) 산출. sizer 주입 시 order_loop 과 동일 ATR sizer(``size_long``:
+    ) -> tuple[tuple[float, int, str] | None, str]:
+        """진입 ``((stop, qty, stop_basis), deny_reason)`` 산출 — 실패 시 첫 원소 None + **사유**. sizer 주입 시 order_loop 과 동일 ATR sizer(``size_long``:
         atr_mult x ATR·구조/support_floor·notional cap) → cohort R 분모(per_share_risk=decision-stop)가
         실거래와 일치. ATR 부재/비유한이면 0 → size_long invalid_inputs → None(no entry·order_loop 동형).
         ``structure_stop``(S0D-D0): 전략 stop_source 레벨 — sizer 에 넘겨 구조 스톱 도출(support_floor 와
@@ -1876,6 +1886,12 @@ class ShadowBook:
         scenario_stop(fallback) + nominal R 사이징(byte-identical·basis="scenario_stop"). None=진입 불가.
         C3(2026-07-12): 산출 qty 에 allocator 예산 cap 적용(order_loop 동형 미러 — 같은 어댑터·같은
         6% heat SSOT·drawdown throttle). 예산 소진 = None(무진입).
+
+        ``deny_reason`` (2026-09-07): 실패 사유를 **버리지 않고** 호출부 원장까지 올린다 —
+        order path 의 ``entry_decider`` 가 남기는 ``f"not_sizable: {sizing.reason}"`` 과 같은 형식이라
+        (예: ``not_sizable: participation_cap_below_one_share``) shadow deny 원장에서도 "왜 못 샀나"가
+        읽힌다. 구 코드는 세 원인(참여율/명목/예산 소진)을 전부 ``"not_sizable"`` 한 단어로 뭉갰다.
+        성공 시 ``deny_reason`` 은 빈 문자열.
 
         ``avg_daily_turnover_krw`` (2026-09-06): 참여율 상한의 분모(N일 평균 거래대금). order_loop 과
         **같은 사이저 인자**라 shadow 수량도 같은 clip 을 받는다 — 여기만 빠지면 저유동 종목의 shadow
@@ -1893,7 +1909,7 @@ class ShadowBook:
                 avg_daily_turnover_krw=avg_daily_turnover_krw,
             )
             if not sizing.sizable:
-                return None
+                return None, f"not_sizable: {sizing.reason}"
             stop, qty, basis = sizing.stop_loss, sizing.qty, sizing.stop_basis
         else:
             # legacy(sizer 미주입): scenario_stop + nominal R 사이징.
@@ -1904,10 +1920,10 @@ class ShadowBook:
                 or not math.isfinite(stop)
                 or not (decision_price > stop > 0.0)
             ):
-                return None
+                return None, "not_sizable: no_usable_scenario_stop"
             qty = self._size(decision_price - stop, risk_multiplier=risk_multiplier)
             if qty < 1:
-                return None
+                return None, "not_sizable: risk_budget_below_one_share"
             basis = "scenario_stop"
         # C3(owner 승인 2026-07-12): allocator 배분층 미러 — order_loop 단일 진입과 같은 어댑터/수식.
         # equity 기반 없음(_allocator_inputs None) = inert(게이트 inert 동형·구 caller byte-identical).
@@ -1938,9 +1954,10 @@ class ShadowBook:
                                "reasons": list(cap.reason_codes)},
                     )
                     if new_qty < 1:
-                        return None  # 예산 소진 = 무진입(live allocator_budget_exhausted 동형)
+                        # 예산 소진 = 무진입(live allocator_budget_exhausted 동형·사유 승계)
+                        return None, "not_sizable: allocator_budget_exhausted"
                     qty = new_qty
-        return stop, qty, basis
+        return (stop, qty, basis), ""
 
     def _spread_bps(self, snapshot: PriceSnapshot | None) -> float | None:
         """라이브 bid/ask → 스프레드(bps). 양측·비교차(ask>=bid)·양의 mid 일 때만(signals_assembler 동형). 없으면 None."""
@@ -2026,7 +2043,7 @@ class ShadowBook:
             return False
         # stop/qty 산출(2.6-④): sizer 주입 시 ATR stop(support_floor lowering), 미주입이면 scenario_stop. decision
         # =anchor(order_loop: 정렬 LIMIT 기준 사이징). anchor<=stop 또는 sizer no_entry 면 None → 무장 거부.
-        resolved = self._resolve_stop_qty(
+        resolved, _size_deny = self._resolve_stop_qty(
             symbol=candidate.symbol,
             decision_price=anchor, atr=atr, market_cap_krw=candidate.market_cap_krw,
             support_floor=support_floor, fallback_stop=candidate.scenario_stop,
@@ -2036,8 +2053,8 @@ class ShadowBook:
             avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
-            # W5-L2b: 사이징 실패(qty<1·stop 산출 불가·예산 소진) = 무장 거부(consider_entry not_sizable 동형).
-            self._emit_deny(candidate, setup_playbook, action="REJECT", reason="not_sizable")
+            # W5-L2b: 사이징 실패(qty<1·stop 산출 불가·예산 소진) = 무장 거부(consider_entry 동형·사유 승계).
+            self._emit_deny(candidate, setup_playbook, action="REJECT", reason=_size_deny)
             return False
         stop, qty, stop_basis = resolved
         # EB-0: stop-width hard REJECT 제거(시나리오 백드). 측정 로그만.
@@ -2312,6 +2329,7 @@ class ShadowBook:
         setup_playbook: str | None = None,
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
+        avg_daily_turnover_krw: float | None = None,
     ) -> bool:
         """눌림(S03d/S03s) 후보에 2-leg 사다리 계획을 생성(leg1=zone_hi·leg2=zone_lo — 둘 다 resting
         PULLBACK_LIMIT·first_is_immediate=False). True=계획 생성(∧ 이 패스 즉시 풀백 체결 평가). 대상
@@ -2321,7 +2339,10 @@ class ShadowBook:
         대상: primary ∈ {INTRADAY_PULLBACK_RETEST, SWING_PULLBACK_BUY} ∧ support_zone_lo/hi 유효 ∧
         zone_hi>zone_lo. plan_stop = zone_lo - structure_buffer_atrxATR(D0 동일 버퍼). budget = 1R
         (nominal risk_budget_krw). equity = nominal(sizer 미주입이면 None → 사다리 inert·False).
-        ``setup_playbook`` (③-b): 지정 시 그 setup 으로 사다리(복합키 축). None = sleeve-aware primary."""
+        ``setup_playbook`` (③-b): 지정 시 그 setup 으로 사다리(복합키 축). None = sleeve-aware primary.
+        ``avg_daily_turnover_krw`` (2026-09-07): 참여율 상한 분모 — order_loop 사다리와 **같은 인자**라
+        shadow 총 수량도 같은 clip 을 받는다(여기만 빠지면 저유동 종목 cohort 가 낙관 편향). NaN/None =
+        ADV 미가용(상한 미적용·구 동작)."""
         sym = candidate.symbol
         primary = (
             setup_playbook if setup_playbook is not None
@@ -2374,6 +2395,9 @@ class ShadowBook:
             created_at_utc=now.isoformat(), weights=self._ladder_params.weights,
             max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
             placement=placement, min_gap_atr=self._ladder_params.min_gap_atr,
+            # 참여율 상한(order_loop parity): 사다리 총 notional 을 같은 %x ADV 로 clip.
+            avg_daily_turnover_krw=avg_daily_turnover_krw,
+            max_participation_pct=self._max_participation_pct,
         )
         if tranche is None:  # degenerate zone / 자금 부족 → 단일 경로 폴백(호출부)
             return False
@@ -2409,6 +2433,7 @@ class ShadowBook:
         setup_playbook: str | None = None,
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
+        avg_daily_turnover_krw: float | None = None,
     ) -> bool:
         """M-5: breakout-family 후보가 X-2 chase-강등으로 QUEUE 됐을 때 2-leg 리테스트 하방 사다리 생성.
         leg1=breakout_trigger(돌파선 리테스트가)·leg2=support_zone_hi(지지 존 상단)·plan_stop=support_zone_lo
@@ -2418,7 +2443,8 @@ class ShadowBook:
 
         ``setup_playbook`` (③-b): 지정 시 그 setup 으로 사다리(복합키 축). None = sleeve-aware primary.
         게이트는 consider_plan_entry 와 동형(book-full·disclosure·liquidity·strategy·equity·stop-width·min-RR·
-        entry-risk)로 _finalize_ladder_plan 이 공유한다(이원화 0). primary playbook 집합만 다르다(breakout)."""
+        entry-risk)로 _finalize_ladder_plan 이 공유한다(이원화 0). primary playbook 집합만 다르다(breakout).
+        ``avg_daily_turnover_krw``: 눌림 사다리와 동일한 참여율 상한 분모(order_loop parity)."""
         if not self._breakout_ladder_enabled:
             return False
         # X-A 파티션 SSOT 재검(defense-in-depth — 라우팅 플래그는 호출부 산출이라 여기서도 검증).
@@ -2472,6 +2498,9 @@ class ShadowBook:
             created_at_utc=now.isoformat(), weights=self._ladder_params.weights,
             max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
             placement=placement, min_gap_atr=self._ladder_params.min_gap_atr,
+            # 참여율 상한(order_loop parity): 사다리 총 notional 을 같은 %x ADV 로 clip.
+            avg_daily_turnover_krw=avg_daily_turnover_krw,
+            max_participation_pct=self._max_participation_pct,
         )
         if tranche is None:  # degenerate 좌표(trig<=zone_hi 등) / 자금 부족 → 단일 진입 안 함(호출부)
             return False

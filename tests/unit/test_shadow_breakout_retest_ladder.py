@@ -15,6 +15,7 @@ anti-martingale·1R 캡·단일 plan_stop 불변식은 기존 build_tranche_plan
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -445,3 +446,60 @@ def test_dry_run_pullback_queue_not_flagged(tmp_path):
     assert row.trigger_intent == "queue"
     assert row.breakout_retest_queue is False
     assert row.breakout_trigger is None
+
+
+# ─────────────────────────────── 참여율 상한(2026-09-07): 리테스트 사다리도 같은 clip
+# 감사(S2): 참여율 clip 이 단일 진입에만 걸려 두 사다리 경로가 우회했다. 눌림만 고치면 반쪽이다.
+
+
+def test_retest_plan_participation_cap_scales_legs_and_stamps(tmp_path):
+    """저유동(ADV 1억) → 총 notional 이 1%(=100만) 아래로 비례 축소되고 사유가 계획에 남는다."""
+    free_book, capped_book = _book(tmp_path / "free"), _book(tmp_path / "capped")
+    assert free_book.consider_breakout_retest_plan(
+        _cand(), _snap(), now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR,
+    ) is True
+    assert capped_book.consider_breakout_retest_plan(
+        _cand(), _snap(), now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR,
+        avg_daily_turnover_krw=100_000_000.0,
+    ) is True
+    free, capped = _plan(free_book, "005930").plan, _plan(capped_book, "005930").plan
+    assert len(capped.legs) == len(free.legs)              # leg 을 지우지 않았다(모양 보존)
+    assert capped.legs[0].qty < free.legs[0].qty
+    assert capped.total_notional_krw() <= 1_000_000.0 + 1e-9
+    assert free.total_notional_krw() > 1_000_000.0
+    assert capped.capped_by == "participation"
+    assert capped.participation_pct == pytest.approx(
+        capped.total_notional_krw() / 100_000_000.0 * 100.0
+    )
+    # 좌표(계획가·plan_stop)는 불변 — 상한은 수량만 줄인다.
+    assert [leg.trigger_price for leg in capped.legs] == [_TRIGGER, _ZONE_HI]
+    assert capped.plan_stop == pytest.approx(_PLAN_STOP)
+
+
+def test_retest_plan_without_adv_is_unchanged_and_says_so(tmp_path):
+    """ADV 미가용(NaN·None)은 상한 통과가 아니라 '적용 못 함' — 수량 불변 + NaN 스탬프."""
+    base_book = _book(tmp_path / "base")
+    assert base_book.consider_breakout_retest_plan(
+        _cand(), _snap(), now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR,
+    ) is True
+    base = _plan(base_book, "005930").plan
+    for idx, absent in enumerate((None, float("nan"), 0.0)):
+        book = _book(tmp_path / f"absent{idx}")
+        assert book.consider_breakout_retest_plan(
+            _cand(), _snap(), now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR,
+            avg_daily_turnover_krw=absent,
+        ) is True
+        plan = _plan(book, "005930").plan
+        assert [leg.qty for leg in plan.legs] == [leg.qty for leg in base.legs]
+        assert plan.capped_by is None
+        assert math.isnan(plan.participation_pct)
+
+
+def test_retest_plan_participation_below_one_share_is_no_plan(tmp_path):
+    """1%ADV 가 2-leg 1주씩도 못 대면 tail 을 버리지 않고 계획 자체를 만들지 않는다(단일 진입도 없음)."""
+    book = _book(tmp_path)
+    assert book.consider_breakout_retest_plan(
+        _cand(), _snap(), now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR,
+        avg_daily_turnover_krw=10_000_000.0,  # 1% = 10만원 < 78,000 + 75,000
+    ) is False
+    assert not _has_plan(book, "005930")

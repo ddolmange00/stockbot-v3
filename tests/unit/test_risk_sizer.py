@@ -408,7 +408,8 @@ def test_participation_cap_shrinks_qty_and_stamps_the_reason():
         avg_daily_turnover_krw=1_000_000_000.0,
     )
     assert s.qty == 1_000
-    assert s.capped_by == "participation"
+    # 명목 상한(20% = 2천만)이 먼저 물고 참여율이 그 위에서 또 물었다 → 둘 다 남는다(덮어쓰기 금지).
+    assert s.capped_by == "max_position+participation"
     assert s.participation_pct == pytest.approx(1.0)
     assert s.sizable is True
 
@@ -459,7 +460,8 @@ def test_participation_pct_env_and_validation():
         entry_price=10_000, atr=200, account_equity=100_000_000, tier="large",
         avg_daily_turnover_krw=1_000_000_000.0,
     )
-    assert tight.qty == 500 and tight.capped_by == "participation"
+    # 2천만(명목 상한) → 0.5% x ADV = 500만(참여율) 2단 축소 = 두 상한 모두 기록.
+    assert tight.qty == 500 and tight.capped_by == "max_position+participation"
     # 0/음수/비유한 참여율은 침묵 무력화(NaN 비교는 항상 False)이므로 boot fail-loud.
     for bad in (0.0, -1.0, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="max_participation_pct"):

@@ -25,6 +25,7 @@ from trade.levels.level_map import (
 )
 from trade.shared.contracts.candidate_schema import PLAYBOOKS, KeyLevels
 from trade.shared.quant.setup_geometry import apply_stop_atr_floor
+from trade.shared.quant.slippage import DEFAULT_MAX_PARTICIPATION_PCT
 from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.strategy.scenario_template import (
@@ -1154,6 +1155,8 @@ def _try_three_leg_plan(
     created_at_utc: str,
     weights: tuple[float, ...] | None,
     max_position_pct: float,
+    avg_daily_turnover_krw: float | None,
+    max_participation_pct: float,
 ) -> TranchePlan | None:
     """C4a: placement.leg3(구조-only)가 있을 때 3-leg 계획을 시도(두 조립 함수 공유 — 이원화 0).
 
@@ -1182,6 +1185,9 @@ def _try_three_leg_plan(
         max_position_pct=max_position_pct,
         weights=_three_leg_weights(weights),
         first_is_immediate=False,  # 사다리 leg 전부 resting PULLBACK_LIMIT(2-leg 조립과 동일 규약)
+        # 참여율 상한: 3-leg 총 notional 기준. 상한이 leg 을 지우면 None → 호출부 2-leg 폴백.
+        avg_daily_turnover_krw=avg_daily_turnover_krw,
+        max_participation_pct=max_participation_pct,
     )
     # tail drop(<1주)으로 3-leg 가 못 서면 None → 호출부 2-leg 폴백(스톱 재도출). 정확히 3 leg 일 때만 채택.
     if plan is None or len(plan.legs) != 3:
@@ -1218,6 +1224,8 @@ def build_ladder_plan(
     max_position_pct: float = 20.0,
     placement: LadderPlacement | None = None,
     min_gap_atr: float = _LADDER_MIN_GAP_ATR,
+    avg_daily_turnover_krw: float | None = None,
+    max_participation_pct: float = DEFAULT_MAX_PARTICIPATION_PCT,
 ) -> TranchePlan | None:
     """눌림 2-leg 사다리(D3·shadow)를 L1 에서 조립. legs = [1차 zone_hi(anchor·resting PULLBACK_LIMIT),
     2차 zone_lo(PULLBACK_LIMIT)]·qty 배분 = ``weights``(TRANCHE_SPLIT 50/50·비증가)·plan_stop =
@@ -1237,6 +1245,10 @@ def build_ladder_plan(
     유무 무관 — 고정 zone_hi/zone_lo 경로도 재검증) 2차는 1차의 복제일 뿐이라 사다리 자체를 불성립
     시킨다(None) — 호출부(consider_plan_entry/order_loop)는 단일 진입으로 폴백하고, 그 경로는
     risk_per_trade_pct 전액을 그대로 쓰므로(50/50 분할 없음 — 코드 추적 확인) 1차가 예산 전체를 받는다.
+
+    ``avg_daily_turnover_krw``/``max_participation_pct`` (2026-09-07): 참여율 상한 — 사다리 **총**
+    notional 을 단일 진입과 같은 %x ADV 로 묶는다(비례 축소·레그 비율 보존, 축소가 leg 을 지우면
+    계획 전체 무진입). 상세·ADV 결손 규약 = ``build_tranche_plan``.
 
     round_to_kr_tick(down): leg 가격을 KR 호가단위로 정렬(shadow 체결가/앵커 일치·watcher 앵커=zone_hi
     와 동형). plan_stop 은 정렬 안 함(스톱은 R 분모·<leg 검증만 필요)."""
@@ -1274,6 +1286,8 @@ def build_ladder_plan(
             daily_atr=daily_atr, structure_buffer_atr=structure_buffer_atr,
             total_risk_budget_krw=total_risk_budget_krw, account_equity=account_equity,
             created_at_utc=created_at_utc, weights=eff_weights, max_position_pct=max_position_pct,
+            avg_daily_turnover_krw=avg_daily_turnover_krw,
+            max_participation_pct=max_participation_pct,
         )
         if plan3 is not None:
             return plan3
@@ -1287,6 +1301,10 @@ def build_ladder_plan(
         created_at_utc=created_at_utc,
         max_position_pct=max_position_pct,
         weights=eff_weights,
+        # 참여율 상한(단일 진입 사이저와 같은 %·같은 primitive) — 사다리 **총** notional 이 분자다.
+        # None/NaN = ADV 미가용 → 상한 미적용 + participation_pct=NaN 스탬프(조용한 강등 금지).
+        avg_daily_turnover_krw=avg_daily_turnover_krw,
+        max_participation_pct=max_participation_pct,
         # 눌림 사다리: leg1(zone_hi)도 resting PULLBACK_LIMIT — 관측가가 zone_hi 로 풀백해야 체결
         # (IMMEDIATE 아님). 단일 PULLBACK 경로가 anchor(=zone_hi)에 resting 하던 것을 그대로 대체.
         first_is_immediate=False,
@@ -1309,6 +1327,8 @@ def build_retest_ladder_plan(
     max_position_pct: float = 20.0,
     placement: LadderPlacement | None = None,
     min_gap_atr: float = _LADDER_MIN_GAP_ATR,
+    avg_daily_turnover_krw: float | None = None,
+    max_participation_pct: float = DEFAULT_MAX_PARTICIPATION_PCT,
 ) -> TranchePlan | None:
     """M-5 돌파-리테스트 2-leg 하방 사다리(shadow). breakout-family 후보가 X-2 chase-강등으로 QUEUE(리테스트
     대기)에 들어갔을 때, 단일 진입 대신 사전 확정 하방 사다리를 배치한다(E3 §2-3 계획된 눌림 사다리 프로토콜).
@@ -1330,6 +1350,9 @@ def build_retest_ladder_plan(
 
     ``min_gap_atr``(owner 2026-07-21 설계⑤): 눌림 사다리와 동일 규율 — 정렬된 leg1-leg2 간격 미달이면
     사다리 자체를 불성립(None)시켜 리테스트 대기(단일 QUEUE)로 폴백한다.
+
+    ``avg_daily_turnover_krw``/``max_participation_pct``: 눌림 사다리와 동일한 참여율 상한(총 notional
+    기준 비례 축소·상세 = ``build_tranche_plan``).
 
     round_to_kr_tick(down): leg 가격을 KR 호가단위로 정렬(shadow 체결가/앵커 일치·눌림 사다리와 동형).
     plan_stop 은 정렬 안 함(R 분모·<leg 검증만)."""
@@ -1369,6 +1392,8 @@ def build_retest_ladder_plan(
             daily_atr=daily_atr, structure_buffer_atr=structure_buffer_atr,
             total_risk_budget_krw=total_risk_budget_krw, account_equity=account_equity,
             created_at_utc=created_at_utc, weights=eff_weights, max_position_pct=max_position_pct,
+            avg_daily_turnover_krw=avg_daily_turnover_krw,
+            max_participation_pct=max_participation_pct,
         )
         if plan3 is not None:
             return plan3
@@ -1382,5 +1407,9 @@ def build_retest_ladder_plan(
         created_at_utc=created_at_utc,
         max_position_pct=max_position_pct,
         weights=eff_weights,
+        # 참여율 상한(단일 진입 사이저와 같은 %·같은 primitive) — 사다리 **총** notional 이 분자다.
+        # None/NaN = ADV 미가용 → 상한 미적용 + participation_pct=NaN 스탬프(조용한 강등 금지).
+        avg_daily_turnover_krw=avg_daily_turnover_krw,
+        max_participation_pct=max_participation_pct,
         first_is_immediate=False,  # 리테스트: leg1(돌파선)도 관측가 풀백 시 체결(즉시진입 아님).
     )

@@ -197,9 +197,10 @@ def allocator_cap_for_entry(
     SIGNED 음수 fraction 으로 여기서 변환한다(부호/단위 footgun 의 단일 차단 지점: +12.0% → -0.12).
     ``portfolio_risk_budget_pct`` = RiskEngine ``portfolio_heat_limit_pct`` 재사용(6% 이중 소스 금지 —
     Allocator=배분[resize]·RiskEngine heat=차단[hard backstop] 층 분리, flow/07 경계).
-    ``liquidity_stats`` 는 이 어댑터에서 계속 미전달이다. 2026-09-06 에 ADV 참여율 상한 자체는
-    가동됐지만 그 적용 지점은 **사이저**(``RiskSizer.size_long(avg_daily_turnover_krw=...)``)이고
-    분모는 완료 일봉에서 산출한다(``average_daily_turnover_krw`` — order_loop/shadow 양쪽 배선).
+    ``liquidity_stats`` 는 이 어댑터에서 계속 미전달이다. ADV 참여율 상한의 적용 지점은 **사이저**
+    (``RiskSizer.size_long(avg_daily_turnover_krw=...)`` — 단일 진입)와 **사다리 플래너**
+    (``build_tranche_plan(avg_daily_turnover_krw=...)`` — 계획 총 notional, 2026-09-07 배선)이고,
+    분모는 양쪽 다 완료 일봉에서 산출한다(``average_daily_turnover_krw`` — order_loop/shadow 배선).
     같은 cap 을 여기서 또 걸면 한 주문이 두 번 축소되므로(이중 적용) 배분층은 R/노출 예산만 본다.
     """
     if not (_finite(drawdown_pct_magnitude) and drawdown_pct_magnitude > 0.0):

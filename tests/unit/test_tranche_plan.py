@@ -1,12 +1,14 @@
 """Tests for TranchePlan — planned scale-in ladder, anti-martingale, plan reap (P6)."""
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime
 from itertools import pairwise
 
 import pytest
 from trade.shared.quant.limit_reaper import ReapTrigger
 from trade.shared.quant.tranche_plan import (
+    CAP_PARTICIPATION,
     MAX_TRANCHES,
     SizingBinding,
     TrancheLeg,
@@ -415,3 +417,89 @@ def test_solve_ladder_base_refuses_what_the_planner_refuses() -> None:
             plan_id="P", symbol="005930", created_at_utc=_NOW,
             total_risk_budget_krw=10_000.0, account_equity=1_000_000.0, **kw,
         ) is None
+
+
+# ── 참여율 상한(2026-09-07): 사다리 총 notional 도 단일 진입과 같은 %x ADV 로 묶인다 ────────────
+# 사다리는 정의상 여러 leg 의 합이라 상한이 없으면 단일 진입보다 더 큰 주문이 나간다. 단일 경로만
+# clip 이 걸려 있던 것이 감사(S2)가 지목한 우회 경로다.
+
+_PART_LADDER = {
+    "plan_id": "P",
+    "symbol": "005930",
+    "created_at_utc": _NOW,
+    "ladder_prices": [1000.0, 900.0, 800.0],
+    "plan_stop": 700.0,
+    "total_risk_budget_krw": 30_000.0,
+    "account_equity": 100_000_000.0,
+    "max_position_pct": 20.0,
+    "weights": [60.0, 30.0, 10.0],
+    "first_is_immediate": False,
+}
+
+
+def test_participation_cap_scales_every_leg_and_preserves_the_split() -> None:
+    """상한이 물면 leg 을 버리는 게 아니라 **비율을 유지한 채** 전 leg 을 비례 축소한다."""
+    free = build_tranche_plan(**_PART_LADDER)
+    capped = build_tranche_plan(**_PART_LADDER, avg_daily_turnover_krw=1_000_000.0)
+    assert free is not None and capped is not None
+    assert [leg.qty for leg in free.legs] == [72, 36, 12]      # 상한 없음(구 동작)
+    assert [leg.qty for leg in capped.legs] == [6, 3, 1]       # 60:30:10 비율 보존
+    assert len(capped.legs) == len(free.legs)                  # leg 을 지우지 않았다
+    # 총 notional 이 1% x ADV(=10,000) 아래로 들어왔다 — 상한을 몰래 넘기지 않는다.
+    assert capped.total_notional_krw() <= 10_000.0 + 1e-9
+    assert free.total_notional_krw() > 10_000.0
+    # 불변식(내림 가격·비증가 수량·plan_stop)은 __post_init__ 가 이미 재검증했다.
+    assert [leg.qty for leg in capped.legs] == sorted(
+        (leg.qty for leg in capped.legs), reverse=True,
+    )
+
+
+def test_participation_cap_stamps_the_reason_and_the_measured_pct() -> None:
+    """왜 줄었나(capped_by)·얼마나 얹혔나(participation_pct)가 계획 레코드에 남는다."""
+    capped = build_tranche_plan(**_PART_LADDER, avg_daily_turnover_krw=1_000_000.0)
+    assert capped is not None
+    assert capped.capped_by == CAP_PARTICIPATION
+    # 최종 수량 기준 = 9,500 / 1,000,000 x 100
+    assert capped.participation_pct == pytest.approx(
+        capped.total_notional_krw() / 1_000_000.0 * 100.0
+    )
+    # 왕복(원장 재기동)에서도 계보가 살아 있어야 한다.
+    assert TranchePlan.from_dict(capped.to_dict()).capped_by == CAP_PARTICIPATION
+
+
+def test_participation_cap_records_both_caps_when_both_bind() -> None:
+    """명목 상한과 참여율이 동시에 물면 둘 다 남긴다(하나를 덮어쓰면 사후 오독)."""
+    tight_equity = {**_PART_LADDER, "account_equity": 100_000.0, "max_position_pct": 20.0}
+    both = build_tranche_plan(**tight_equity, avg_daily_turnover_krw=1_000_000.0)
+    assert both is not None
+    assert both.capped_by == "max_position+participation"
+
+
+def test_missing_adv_leaves_the_ladder_unchanged_and_says_so() -> None:
+    """ADV 미가용은 '상한 통과'가 아니라 '적용 못 함' — 수량 불변 + participation_pct=NaN."""
+    free = build_tranche_plan(**_PART_LADDER)
+    assert free is not None
+    for absent in (None, float("nan"), 0.0, -1.0):
+        same = build_tranche_plan(**_PART_LADDER, avg_daily_turnover_krw=absent)
+        assert same is not None
+        assert [leg.qty for leg in same.legs] == [leg.qty for leg in free.legs]
+        assert same.capped_by is None
+        assert math.isnan(same.participation_pct)
+
+
+def test_participation_cap_below_one_share_is_no_plan_not_a_broken_ladder() -> None:
+    """축소가 leg 을 지우면 tail 을 버리지 않고 **계획 전체 무진입**(사다리 모양을 상한이 바꾸지 않는다)."""
+    assert build_tranche_plan(**_PART_LADDER, avg_daily_turnover_krw=100_000.0) is None
+
+
+def test_participation_cap_does_not_refuse_a_tail_the_budget_never_funded() -> None:
+    """예산이 원래 못 대던 tail(기존 drop 규약)은 참여율 탓이 아니다 — 계획은 그대로 선다."""
+    thin = {**_PART_LADDER, "total_risk_budget_krw": 1_200.0}
+    free = build_tranche_plan(**thin)
+    assert free is not None and [leg.qty for leg in free.legs] == [2, 1]  # leg3 는 예산 미달
+    # 실제 계획 notional 2,900 <= 1% x 300,000 = 3,000 → 상한 미발동(수량 동일·pct 만 기록).
+    same = build_tranche_plan(**thin, avg_daily_turnover_krw=300_000.0)
+    assert same is not None
+    assert [leg.qty for leg in same.legs] == [2, 1]
+    assert same.capped_by is None
+    assert same.participation_pct == pytest.approx(0.966_666, rel=1e-4)  # 2,900/300,000
