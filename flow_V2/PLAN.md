@@ -2121,6 +2121,9 @@ submit_llm_watchlist_proposals(state_dir, *, manifest, created_at) -> tuple[Surf
   CANDIDATE_NOT_PINNED 41) · `trading_scenario_views` PARTIAL(ANALYSIS_IDENTITY_MISSING 53 — `auto-evaluation-*` 요청의 exact analysis
   revision 부재) · `sector_rs` 낡음(8/28, 주말). 오늘 스캔 0 이라 9/4 이전 산출의 identity 드리프트로 추정(**미확인** — 월요일 첫 스캔·평가 후
   재측정하고 지속되면 identity 재키잉 슬라이스). `kr_macro_calendar` 소스헬스는 24h cadence 라 익일까지 DISABLED_BY_CONFIG 표기 잔존(캐시는 36행 실존).
+- [x] **W12-A 완료(직전 HEAD)** — owner 요청 채널(`trade/infra/owner_requests.py` → 워커 슬롯 3생산자 → `/api/owner_requests` → 헤더 배지·지도 탭
+  요청사항·절차 문장). 첫 실발화 예상 = 월 9/7(공매도 잔고 gap 4세션). 텔레그램 sink 는 seam 만(워커 토큰 스코프 확대 = 보류). 실사고 수리 = 워커
+  루프 테스트가 실 `data/` 를 건드리던 누수(`worker_dirs` tmp 주입).
 - [x] **W6-h 완료(adaf1fa1)** — owner 결정 "미장 시총 범위 크게" → `usdg.r2` 시총 하한 $300M(스몰캡 이상 전부·거래대금 $10M 유지·UNMEASURED_PRIOR)·동결
   임계 가드·revision 분리 정산. probe: 자격 심볼 −2.5%(거래대금 하한이 이미 마이크로캡을 걷어냄)·S1 IC +0.012→+0.007(둘 다 |t|<2)·판정 FAIL 유지.
   "US 섹터 나스닥 기준?" → **NASDAQ SSOT 유지·SPDR 교차검증 전용** 각인. r2 관측은 워커 재기동 후 다음 ET 슬롯에서 등록(원장 52→103MB).
