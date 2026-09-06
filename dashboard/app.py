@@ -284,26 +284,30 @@ _SURFACE_ALWAYS_KEYS = (
     "data_status", "data_freshness", "section_health", "producer_roots", "system",
 )
 #: 화면별 필요 섹션(서버가 소유하는 계약 — 클라이언트가 자기 목록을 따로 적으면 서버가 섹션을
-#: 옮길 때 화면이 조용히 빈칸이 된다). 근거 = desk.html 렌더 함수→카드 호출 그래프 스캔 +
-#: 인벤토리 §1 카드 목록. 키는 W13 §1 의 8화면이고, 폐기 예정 화면(us·watch·library)은 전환기
-#: 별칭으로 남긴다(C1 이 NAV 를 바꾸는 동안 두 이름이 동시에 살아 있다).
+#: 옮길 때 화면이 조용히 빈칸이 된다). 근거 = desk.html 렌더 함수→카드 호출 그래프 **실주사**
+#: (tests/unit/test_desk_auto_screen.py::test_every_screen_requests_the_sections_its_renderers
+#: _actually_read 가 같은 주사를 돌려 드리프트를 red 로 잡는다). 키는 W13 §1 의 8화면 + 서브 화면
+#: 별칭이고, 서브 화면이 없는 키는 소속 레일 칸 계약으로 되물림된다(desk.html ``viewSections``).
 SCREEN_SECTIONS: dict[str, tuple[str, ...]] = {
     "brief": (
         "benchmark_race", "briefing_session", "candidates", "company_analysis", "customs_trade",
         "external_context_features", "external_position_consensus", "intake_funnel",
         "interpretation", "kr_earnings", "kr_index_live", "kr_macro_calendar", "kr_market_news",
         "kr_night_live", "linked_ideas", "macro_kr", "macro_release_analysis", "market_briefs",
-        "market_flow_analysis", "market_flows", "open_gap_forecast", "public_figure_posts",
-        "sector_flow", "sector_rs", "signal_scorecard", "stock_ownership_radar",
+        "market_flow_analysis", "market_flows", "market_sentiment", "open_gap_forecast",
+        "public_figure_posts", "sector_flow", "sector_rs", "stock_ownership_radar",
         "tokenized_markets", "us_market", "watchlist", "watchlist_disclosures", "watchlist_news",
     ),
-    # 자동매매 화면의 나머지 축(타임라인·거부 사유·성과·CORE)은 ``/api/auto`` 가 이미 조립해
-    # 주므로 여기서 candidates·watchlist 를 다시 실어 보내지 않는다(종목명도 서버가 붙인다).
-    "auto": ("auto", "positions", "scenarios", "performance"),
+    # 자동매매 화면은 표면 스냅샷을 **읽지 않는다** — 8블록 전부를 ``/api/auto`` 조립기가 소유하고
+    # (W13 C2) 상태바가 쓰는 메타 키는 ``_SURFACE_ALWAYS_KEYS`` 로 항상 실린다. 안 읽는 섹션을
+    # 계약에 남기면 화면을 열 때마다 그만큼을 전송한다(실측 auto = 413KB → 메타 4.4KB).
+    "auto": (),
     "scan": (
         "candidates", "intake_funnel", "watchlist", "watchlist_news", "watchlist_disclosures",
         "us_market",
     ),
+    # 검색식·태그 서브 화면(scan 칸 소유) — 후보 파일의 검색식 어휘·태그 registry 만 읽는다.
+    "screener": ("candidates",),
     "portfolio": (
         "positions", "performance", "scenarios", "auto", "watchlist", "company_analysis",
         "us_market",
@@ -314,11 +318,11 @@ SCREEN_SECTIONS: dict[str, tuple[str, ...]] = {
     ),
     "account": ("positions", "performance", "kr_night_live"),
     "system": ("source_health", "market_flows", "command_receipts"),
-    "brain": ("experiments", "explanations"),
-    # 전환기 별칭(W13 §1 에서 흡수·폐기 예정 화면).
+    # 지도·자료실 칸 = 지식 회로 + 학습 + 자료실. 학습 화면이 발행 신호 스코어카드를 소유한다
+    # (브리핑에서 옮겨 온 자리 — 측정 축은 한 화면에 모은다).
+    "brain": ("experiments", "explanations", "signal_scorecard"),
+    # 서브 화면 별칭(레일 칸이 아니라 화면 이름으로 요청될 수 있는 자리).
     "watch": ("watchlist", "watchlist_news", "watchlist_disclosures", "scenarios", "auto"),
-    "us": ("us_market", "watchlist", "candidates", "positions", "scenarios", "auto",
-           "performance", "company_analysis", "intake_funnel"),
     "library": (),
 }
 #: 섹션 파라미터가 붙은 응답에만 실리는 투영 라벨(미지정 응답은 **byte 동일** 하위호환).

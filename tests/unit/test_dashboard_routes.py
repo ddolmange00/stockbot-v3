@@ -3944,13 +3944,18 @@ class TestDeskSurface:
         # 구 비대칭 몰아넣기 / half 열 세로 스택 — 재발 시 실패.
         assert "pfBridgeCard(pf)+\n        pfTargetsCard(pf)+\n        pfReviewCard(pf)" not in body
         assert "pfTargetsCard(pf)+pfReviewCard(pf)" not in body
-        # 1:1 가로 짝.
+        # 1:1 가로 짝(같은 질문의 두 면만 짝짓는다 — 목표 vs 드리프트, 손익 다리 vs 비용,
+        # 집중도 vs 종목별). W13 C3 에서 리뷰|core 짝은 풀렸다: 리뷰는 '목표·편입' 그룹이고
+        # core 는 'CORE 스크린' 그룹이라 서로 다른 질문에 답한다.
         assert "pfTargetsCard(pf)+pfDriftCard(pf)" in body
-        assert "pfReviewCard(pf)+pfCoreCard(pf)" in body
         assert "pfBridgeCard(pf)+pfCostCard(_PERF)" in body
         assert "pfConcentrationCard(pf)+pfSymbolCard(_PERF)" in body
-        assert "pfCohortCard(_COH)" in body
+        assert "pfReviewGroup()" in body      # 복기 4축(코호트 포함)
         assert "csCard(_CS)" in body
+        # 그룹 표제 5개가 트레이더의 읽는 순서를 만든다(카드 20장 평면 나열 폐기 — W13 §2-4).
+        groups = ["목표 · 편입 제안", "성과", "CORE 스크린 — 장기 편입 후보", "복기", "학습 — 방향 등급"]
+        marks = [body.index("pfGroupHead('" + g + "')") for g in groups]
+        assert marks == sorted(marks), f"포트폴리오 블록 순서가 명세와 다르다: {marks}"
         # 카드 격자 = 공통 auto-fit 한 규칙(.grid-auto 와 같은 선언 · 별칭).
         assert (
             ".grid-auto, .pf-row{display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr));"
@@ -8235,7 +8240,11 @@ class TestDeskPlanReviewSection:
         account = _js_function_body(html, "renderAccount")
 
         # 보유 0건 분기와 보유 표 분기 **둘 다** — 한쪽만 배선하면 빈 계좌에서 소절이 사라진다.
-        assert account.count("renderTossPlanReview(lane)") == 2
+        # W13 C3: 두 분기가 같은 조립 문자열(`below`)을 쓴다 — 사본이 둘이면 한쪽만 고쳐지는
+        # 드리프트가 생기므로, 여기서는 "한 번 조립해 두 분기가 모두 쓴다"를 잠근다.
+        assert account.count("renderTossPlanReview(lane)") == 1
+        assert account.count("var below=") == 1
+        assert account.count("below+") == 2, "빈 계좌 분기와 보유 표 분기 중 한쪽이 소절을 잃었다"
         # 체결 기록 축 아래에 붙는다(설계: 그 축 아래 소절).
         assert account.index("renderTossOrderHistory(lane)") < account.index(
             "renderTossPlanReview(lane)"

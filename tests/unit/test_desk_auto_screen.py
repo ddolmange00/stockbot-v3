@@ -89,7 +89,8 @@ _AUTO_FNS = (
     "obsReasonKo", "autoBlockCard", "autoMoney", "autoPx", "autoStamp", "autoClock",
     "autoStatusBody", "autoTimelineBody", "autoLaneStrip", "autoPipeRow", "autoPipeTable",
     "autoPipelineBody", "autoWatchingBody", "autoPosRow", "autoPositionsBody",
-    "autoWhyNotBody", "autoSleeveBody", "autoCoreAlertsHtml", "autoCoreBody",
+    "autoWhyNotBody", "autoSleeveBody", "autoSleeveRevisionNote", "autoCoreAlertsHtml",
+    "autoCoreBody",
     "autoBlockHtml", "autoBlocksHtml",
 )
 
@@ -494,10 +495,14 @@ def test_every_screen_requests_the_sections_its_renderers_actually_read() -> Non
     화면 렌더러(와 그것이 ``s`` 를 넘겨 부르는 카드들)가 읽는 ``s.<섹션>`` 을 전부 모아 서버 계약
     (``dashboard/app.SCREEN_SECTIONS``)과 대조한다. 새 카드가 새 섹션을 읽기 시작했는데 계약을
     안 고치면 여기서 red 가 된다 — 화면에서 조용히 사라지기 전에."""
+    from trade.infra.surface_export import _SURFACE_SECTION_KEYS
+
     from dashboard.app import _SURFACE_ALWAYS_KEYS, SCREEN_SECTIONS
 
     js = "\n".join(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", _HTML, re.S))
-    all_sections = {name for keys in SCREEN_SECTIONS.values() for name in keys}
+    # 분모는 **생산자 어휘**다. 계약들의 합집합으로 재면 "어느 화면도 요청하지 않는 섹션"이
+    # 분모에서 빠져 그 구멍이 조용히 통과한다(실측: brain 에서 signal_scorecard 를 빼도 green).
+    all_sections = set(_SURFACE_SECTION_KEYS)
 
     def body(name: str) -> str:
         start = js.index(f"\nfunction {name}(")
@@ -516,9 +521,17 @@ def test_every_screen_requests_the_sections_its_renderers_actually_read() -> Non
         src = "\n".join(
             line for line in src.splitlines() if not line.lstrip().startswith("//")
         )
+        # W13 C3: 카드가 실제로 쓰는 두 문법을 정규화한다. 안 하면 소비를 놓쳐 계약 구멍이
+        # **조용히** 통과한다(놓친 실사례 = ``(SNAP||{}).market_sentiment`` 심리 카드).
+        src = re.sub(r"\|\|\s*\{\}", "", src)          # (SNAP||{}).x → (SNAP).x
+        src = re.sub(r"\(\s*(SNAP|s)\s*\)\.", r"\1.", src)  # (SNAP).x → SNAP.x
         out = set(re.findall(r"\bs\.([a-z_0-9]+)", src))
         out |= set(re.findall(r"\bSNAP\.([a-z_0-9]+)", src))
         for fn in set(re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(\s*s\b", src)):
+            out |= reads(fn, seen)
+        # 무인자 카드(``briefSentimentCard()``·``usPerfCard()``)는 전역 SNAP 을 직접 읽는다 —
+        # 인자로 s 를 받는 카드만 따라가면 그 소비가 계약 대조에서 통째로 빠진다.
+        for fn in set(re.findall(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(\s*\)", src)):
             out |= reads(fn, seen)
         return out
 
@@ -530,7 +543,7 @@ def test_every_screen_requests_the_sections_its_renderers_actually_read() -> Non
         "search": ["renderSearch"],
         "account": ["renderAccount"],
         "system": ["renderSystem"],
-        "brain": ["renderBrain", "renderLibrary"],
+        "brain": ["renderBrain", "renderLearn", "renderLibrary"],
     }
     gaps: dict[str, list[str]] = {}
     for screen, fns in screens.items():
@@ -543,6 +556,14 @@ def test_every_screen_requests_the_sections_its_renderers_actually_read() -> Non
         if missing:
             gaps[screen] = missing
     assert not gaps, f"화면이 계약에 없는 섹션을 읽는다(조용한 빈칸): {gaps}"
+    # 주사가 실효인지 — 화면이 실제로 읽는 것으로 확인된 섹션 몇 개를 표본으로 못 박는다.
+    # (주사가 조용히 0 건을 세면 위 assert 는 늘 통과한다.)
+    assert "market_sentiment" in reads("renderBrief"), "무인자 카드의 SNAP 소비를 못 본다"
+    assert "signal_scorecard" in reads("renderLearn")
+    assert "positions" in reads("renderAccount")
+    # 자동매매 화면은 표면 섹션을 하나도 읽지 않는다(8블록 = /api/auto 단일 소스).
+    assert not (reads("renderAuto") & all_sections)
+    assert SCREEN_SECTIONS["auto"] == ()
     # 상태바는 화면과 무관하게 항상 그려진다 — 그 키가 always 목록에 있어야 한다.
     status = body("renderStatus")
     for key in re.findall(r"\bs\.([a-z_0-9]+)", status):

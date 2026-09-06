@@ -115,25 +115,45 @@ def test_library_is_honest_when_empty(client):
 # ── 화면 구조(레일·뷰·렌더 함수 정합) ────────────────────────────────────────
 
 
+def _fn(name: str) -> str:
+    """desk.html 인라인 JS 의 최상위 ``function <name>(`` 한 개 본문."""
+    start = _DESK.index(f"\nfunction {name}(")
+    return _DESK[start : _DESK.index("\nfunction ", start + 1)]
+
+
 def test_new_rails_have_a_view_and_a_render_function():
     """W13 C1 정정: 자료실은 레일 화면이 아니라 **지도·자료실 화면의 서브 화면**이다(레일 11칸 →
     8칸). 지켜야 할 사실은 "두 화면이 도달 가능하고 각자 뷰·렌더 함수를 갖는다"이지 "레일 칸이
     둘"이 아니다 — 서브 화면 탭(#subnav)이 자료실 입구를 소유하고 nav('library') 도 그대로 산다."""
     assert 'data-nav="brain"' in _DESK, "지도·자료실 레일 버튼 없음"
     assert 'data-nav="library"' not in _DESK, "자료실이 다시 레일 화면이 됐다"
-    for view in ("brain", "library"):
+    for view in ("brain", "learn", "library"):
         assert f'id="v-{view}"' in _DESK, f"{view} 뷰 컨테이너 없음"
     nav = re.search(r"var NAV = \[([^\]]+)\]", _DESK).group(1)
     assert "'brain'" in nav and "'library'" not in nav
-    assert "brain:['brain','library']" in _DESK, "자료실이 어느 화면에도 속하지 않는다(도달 경로 0)"
-    assert "library:'자료실'" in _DESK, "서브 화면 탭 라벨이 없다"
+    # W13 C3: 서브 화면 3개 — 지식 회로 · 학습 · 자료실.
+    assert "brain:['brain','learn','library']" in _DESK, "서브 화면이 어느 칸에도 속하지 않는다"
+    assert "library:'자료실'" in _DESK and "learn:'학습'" in _DESK, "서브 화면 탭 라벨이 없다"
+    # 탭 이름은 타이틀바 도구('구조도' = /atlas 전체 파이프라인 페이지)와 겹치지 않는다.
+    assert "brain:'지식 회로'" in _DESK
     dispatch = re.search(r"var RENDER_FNS=\{(.+?)\};", _DESK, re.S).group(1)
     assert "brain:renderBrain" in dispatch and "library:renderLibrary" in dispatch
-    for fn in ("function renderBrain(", "function renderLibrary(",
+    assert "learn:renderLearn" in dispatch
+    for fn in ("function renderBrain(", "function renderLearn(", "function renderLibrary(",
                "function brainMapCard(", "function brainGrowthCard(",
                "function brainFeedCard(", "function brainSpecCard(",
                "function atlasIntroCard("):
         assert fn in _DESK, f"{fn} 정의 없음"
+    # 성장 곡선·학습 피드는 학습 탭이 소유하고 구조도는 회로만 그린다(같은 카드가 두 화면에 서지
+    # 않는다 — 인벤토리 §2 중복 표시 계열).
+    learn = _fn("renderLearn")
+    brain = _fn("renderBrain")
+    for call in ("brainGrowthCard()", "brainFeedCard()"):
+        assert call in learn and call not in brain
+    for call in ("brainMapCard()", "atlasIntroCard()"):
+        assert call in brain and call not in learn
+    # owner 요청사항의 자리는 시스템 화면 하나다(지도에 사본을 남기지 않는다).
+    assert "ownerRequestCard" not in brain and "ownerRequestCard(_OWNREQ)" in _fn("renderSystem")
     assert 'href="/atlas"' in _DESK
     assert "전체 파이프라인 열기" in _DESK
 

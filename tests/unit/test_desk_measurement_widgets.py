@@ -253,8 +253,11 @@ def test_us_scan_tables_carry_the_tag_and_grade_columns() -> None:
 
     W13 C2 이전에는 같은 표가 미장 전용 화면 카드(usScanCard)에 25행 사본으로 또 있었다 —
     두 자리가 각자 열을 바꾸면 같은 후보가 화면마다 다른 등급 설명을 달았다(인벤토리 §2)."""
+    # W13 C3(clarify): 열 라벨은 계약 어휘(UNMEASURED_PRIOR)가 아니라 사람 문장이다 —
+    # 화면에서 내부 식별자를 라벨로 쓰지 않는다(계약 검증은 w5bDirectionGradeMarket 이 소유).
     assert _HTML.count('<th class="l">태그</th><th class="l">등급 '
-                       '<span class="note" style="margin:0">UNMEASURED_PRIOR · 가중 0</span></th>') == 1
+                       '<span class="note" style="margin:0">미측정 사전등급 · 가중 0</span></th>') == 1
+    assert 'UNMEASURED_PRIOR · 가중 0</span></th>' not in _HTML
     rows = _fn("usScanRowsHtml")
     assert "usScanTagGradeCells(it)" in rows
 
@@ -452,7 +455,9 @@ def test_improvement_card_is_honestly_blank_on_the_live_offline_shape(tmp_path) 
     fns = ["w5bBadge", "w5bStrList", "w5bImprovementVerdictTable", "w5bImprovementCard"]
     html = _render(tmp_path, fns, _case("w5bImprovementCard", payload))
     assert "promotion 기록 없음" in html and "OFFLINE" in html
-    assert "improvement 슬롯" in html
+    # 사유는 "무엇이 없고 언제 생기는가"를 사용자 말로 한다(원장 경로·슬롯 이름 노출 0 — W13 §4).
+    assert "장 마감 뒤 개선 산출이 아직 돌지 않았습니다" in html
+    assert "data/learning" not in html
     assert "<table" not in html
 
 
@@ -535,7 +540,7 @@ def test_us_grade_forward_payload_and_card_show_the_frozen_contract_and_verdict(
     assert "US_CLOSE_2026-08-05" not in html  # 최근 스캔 표는 거래일 축으로만 읽는다
     assert "9 / 0 / 40" in html
     assert "SAME_SCAN_NON_TAGGED_PEERS" in html
-    assert "가중 0" in html
+    assert "미측정 사전등급" in html and "가중은 0" in html
 
     mutated = _renamed(payload, ("verdict",), "t_stat", "tstat")
     mutated_html = _render(tmp_path, fns, _case("w5bUsGradeForwardCard", mutated))
@@ -791,7 +796,10 @@ def test_direction_grade_card_separates_corrupt_from_missing(tmp_path) -> None:
 def test_widgets_are_wired_into_the_screens_that_own_them() -> None:
     """W13 C2 정정: 구 'us' 전용 화면이 폐기되면서 소유 화면이 바뀌었다.
 
-    · 학습 3장(회고·개선·방향 등급) = 포트폴리오 국장 탭
+    W13 C3 재배치: 포트폴리오 안에서도 **그룹이 소유자**다.
+
+    · 복기 3장(회고·개선 + 코호트·스캐너 판정) = 포트폴리오 '복기' 그룹(pfReviewGroup)
+    · 방향 등급 1장 = 포트폴리오 '학습' 그룹(w5bLearnCards)
     · 미장 측정 2장(등급 forward·시드 성과) = 포트폴리오 **미장 탭**
     · 태그 edge 1장 = 시장 후보 화면의 **검색식·태그** 서브 화면(태그 발화의 원인과 사후 edge 를
       한 화면에서 나란히 읽는 자리). 카드가 두 화면에 동시에 있으면 같은 판정이 2벌이 된다.
@@ -801,8 +809,10 @@ def test_widgets_are_wired_into_the_screens_that_own_them() -> None:
     assert "w5bUsMeasurementCards()" in portfolio
     assert "w5bTagEdgeCards()" in _fn("renderScreener")
     learn = _fn("w5bLearnCards")
-    for call in ("w5bEodReviewCard(", "w5bImprovementCard(", "w5bDirectionGradeCard("):
-        assert call in learn
+    assert "w5bDirectionGradeCard(" in learn
+    review = _fn("pfReviewGroup")
+    for call in ("w5bEodReviewCard(", "w5bImprovementCard("):
+        assert call in review and call not in learn, "복기 축이 두 그룹에 2벌로 남았다"
     assert "w5bTagEdgeCard(" not in learn, "태그 edge 가 두 화면에 2벌로 남았다"
     assert "w5bTagEdgeCard(" in _fn("w5bTagEdgeCards")
     measure = _fn("w5bUsMeasurementCards")

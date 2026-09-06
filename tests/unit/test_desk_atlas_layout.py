@@ -1080,7 +1080,11 @@ def test_external_context_signal_layer_is_shown_with_its_own_authority() -> None
     # 브리핑 '오늘' 렌즈에 배선(생산자만 있고 화면이 없던 상태의 해소).
     brief = _HTML[_HTML.index("function renderBrief(s)"):]
     brief = brief[: brief.index("</script>")]
-    assert "externalContextCard(s)+signalScorecardCard(s)" in brief
+    assert "externalContextCard(s)" in brief
+    # W13 C3: 발행 신호 적중률(스코어카드)의 자리는 **지도·자료실 → 학습** 하나다. 브리핑에
+    # 남겨 두면 같은 측정이 두 화면에서 다른 맥락으로 읽힌다(인벤토리 §2 중복 표시 계열).
+    assert "signalScorecardCard" not in brief
+    assert "signalScorecardCard(s)" in _fn("renderLearn")
 
 
 def test_signal_scorecard_labels_its_gross_basis_and_empty_sample() -> None:
@@ -1148,7 +1152,10 @@ def test_portfolio_wires_scanner_measurement_api() -> None:
     loader = _fn("loadPortfolio")
     assert "_pfFetch('/api/shadow')" in loader
     assert "_SHM=" in loader
-    assert "pfScannerMeasureCard(_SHM)" in _fn("renderPortfolio")
+    # W13 C3: 복기 4축(회고·개선·코호트·스캐너 판정)은 한 그룹이 소유하고, 전부 미산출이면
+    # 카드 4장 대신 한 장으로 접힌다 — 카드 호출부는 그 그룹이다.
+    assert "pfReviewGroup()" in _fn("renderPortfolio")
+    assert "pfScannerMeasureCard(_SHM)" in _fn("pfReviewGroup")
 
     card = _fn("pfScannerMeasureCard")
     # offline-honest: 리포트 미산출은 사유와 함께 — "측정 0"을 "효과 없음"으로 읽히게 두지 않는다.
@@ -1260,8 +1267,12 @@ def test_us_shadow_perf_card_states_the_current_gap_and_decomposes_exits() -> No
     명시한다(부분익절 leg 은 EXIT_SIGNAL 원장에 있고 이 payload 에 없다)."""
     card = _fn("usPerfCard")
     assert "가동된 적 없" not in card, "구 '가동된 적 없음' 서술이 남아 있다"
-    assert "진입 보류 기회는 아래 deny 원장에서 별도로 확인합니다" in card
-    assert "usEntryDenyBlock(d)" in card
+    # W13 C3: 진입 보류(왜 못 샀나)와 슬리브 성과는 **자동매매 미장 탭**이 소유한다. 포트폴리오가
+    # 같은 사실을 다른 집계 창으로 2벌 그리면 owner 가 어느 쪽이 맞는지 판정하게 된다.
+    assert "usEntryDenyBlock" not in _HTML and "usSleevePerfBlock" not in _HTML
+    assert "usPerfCrossLink()" in card
+    link = _fn("usPerfCrossLink")
+    assert "nav(\\'auto\\',{market:\\'US\\'})" in link
     assert "r.exit_tier" in card and "US_EXIT_TIER_KO[tier]" in card
     assert "usExitBreakdown(closed)" in card
     assert "usExitReasonKo(r.exit_reason)" in card
@@ -1279,14 +1290,9 @@ def test_us_shadow_perf_card_states_the_current_gap_and_decomposes_exits() -> No
     usd = _fn("usdText")
     assert "sign=n<0?'-'" in usd
 
-    deny = _fn("usEntryDenyBlock")
-    assert "x.by_reason" in deny and "x.recent" in deny
-    assert "실제로 닿았지만" in deny and "후보 수가 아니라" in deny
-    for reason in ("kill_switch_active", "us_macro_event_soon", "EVENT_GATE_UNREADABLE"):
-        assert f"{reason}:'" in _HTML
-    # G10 개정(2026-09-03): 지표 임박은 전면 보류가 아니라 리스크 축소 진입 — 화면 설명이 구
-    # 계약("이벤트 게이트로 체결하지 않은")으로 남으면 deny 0건을 게이트 고장으로 오독한다.
-    assert "리스크 예산 축소 진입" in deny
+    # 진입 보류 원장의 통역·표는 자동매매 '왜 못 샀나' 블록이 소유한다(사유 어휘는 그쪽 SSOT).
+    whynot = _fn("autoWhyNotBody")
+    assert "rows" in whynot and "obsReasonKo" in whynot
 
 
 # ── DK-18 S7 A6/D4: 3-슬리브 포트폴리오 구축 계획 · 보유 서술 · 슬리브 성과 렌더 ───────────
@@ -1585,41 +1591,57 @@ def test_position_narrative_drilldown_renders_six_sections_in_node_vm(tmp_path) 
 
 
 def test_sleeve_performance_tables_render_for_both_markets_in_node_vm(tmp_path) -> None:
-    """A6-④: 국장·미장 슬리브 성과가 4행(DAY/SWING/CORE/UNKNOWN)·판정·결손 사유로 렌더된다."""
+    """A6-④: 국장·미장 슬리브 성과가 4행(DAY/SWING/CORE/UNKNOWN)·판정·결손 사유로 렌더된다.
+
+    W13 C3: 두 표의 **자리가 갈렸다** — 국장 표는 포트폴리오 성과 그룹(pfSleevePerfCard)이,
+    미장 표는 자동매매 미장 탭(autoSleeveBody)이 소유한다(구 usSleevePerfBlock 은 포트폴리오
+    안에서 자동매매와 같은 사실을 2벌로 그리던 자리라 폐기). 입력은 둘 다 **실판독기 산출**이고,
+    미장 쪽은 자동매매 조립기(AutoDeskReader)의 공개 계약(state → sleeve_perf)을 그대로 쓴다."""
+    from dashboard.auto_desk_reader import AutoDeskReader
     from dashboard.shadow_perf_reader import ShadowPerfReader
     from dashboard.us_shadow_perf_reader import UsShadowPerfReader
 
     kr = ShadowPerfReader(tmp_path / "kr", mode="counterfactual")._by_sleeve([], False)
-    us = UsShadowPerfReader(
+    us_by_sleeve = UsShadowPerfReader(
         tmp_path / "usled", tmp_path / "usstate", mode="counterfactual",
     )._by_sleeve([], {})
+    us_block = AutoDeskReader(
+        snapshot_fn=lambda: {},
+        control_fn=lambda: {},
+        ledger_dir=tmp_path / "led",
+        us_ledger_dir=tmp_path / "usled2",
+        us_perf_fn=lambda: {"by_sleeve": us_by_sleeve},
+    ).state("US", "2026-09-05")["sleeve_perf"]
     case = (
         "const kr={available:false, by_sleeve:" + json.dumps(kr, ensure_ascii=False) + "};\n"
-        "const us={available:false, by_sleeve:" + json.dumps(us, ensure_ascii=False) + "};\n"
-        "process.stdout.write(pfSleevePerfCard(kr)+'\\n@@@\\n'+usSleevePerfBlock(us));\n"
+        "const us=" + json.dumps(us_block, ensure_ascii=False) + ";\n"
+        "process.stdout.write(pfSleevePerfCard(kr)+'\\n@@@\\n'+autoSleeveBody(us,'US'));\n"
     )
     out = _node_run(tmp_path, "desk_sleeve_perf_case", _STUBS
         + _js_src("var RP_SLEEVE_KO=", "\nfunction rpRuleValue(")
         # W7(2026-09-05): CORE 행의 기간수익률·보유·회전율 축(R 축이 없는 슬리브의 사전 등록 1차
         # 축)을 내는 두 헬퍼와 그 USD 포매터가 표의 일부가 됐다 — 빠지면 ReferenceError 다.
         + _js_fn("usdText") + _js_fn("sleeveAltAxisRow") + _js_fn("sleeveReasonText")
-        + _js_fn("sleevePerfTable") + _js_fn("pfSleevePerfCard") + _js_fn("usSleevePerfBlock") + case)
+        + _js_fn("sleevePerfTable") + _js_fn("pfSleevePerfCard")
+        + _js_fn("autoMoney") + _js_fn("autoSleeveBody") + _js_fn("autoSleeveRevisionNote") + case)
     kr_html, us_html = out.split("\n@@@\n")
 
+    assert kr_html.count("<tr><td class=\"l\">") >= 4  # DAY·SWING·CORE·UNKNOWN 4행
+    assert "단타" in kr_html and "스윙" in kr_html and "장투(코어)" in kr_html
+    assert "평균 net R" in kr_html and "최대낙폭(R)" in kr_html
+    assert "회전율 UNKNOWN" in kr_html      # 값 없음을 0 으로 채우지 않는다
+    assert "크기 비교하지 말고" in kr_html or "순위표에 세우지 말고" in kr_html
     for html in (kr_html, us_html):
-        assert html.count("<tr><td class=\"l\">") >= 4  # DAY·SWING·CORE·UNKNOWN 4행
-        assert "단타" in html and "스윙" in html and "장투(코어)" in html
-        assert "평균 net R" in html and "최대낙폭(R)" in html
-        assert "INSUFFICIENT" in html          # 사전 등록 판정(표본 0 → 평가 불가)
-        assert "회전율 UNKNOWN" in html         # 값 없음을 0 으로 채우지 않는다
-        assert "크기 비교하지 말고" in html or "순위표에 세우지 말고" in html
+        assert "INSUFFICIENT" in html      # 사전 등록 판정(표본 0 → 평가 불가)
         assert '<div class="tbl-wrap">' in html
+        assert "DAY" in html and "SWING" in html and "CORE" in html
     # CORE 행의 라벨은 시장마다 다르다 — **장부가 있느냐**가 갈랐다(W7 2026-09-05):
     #   KR = UNSUPPORTED(코어 회계의 소유자가 portfolio_reader 라 이 표에서 집계하지 않는다)
     #   US = 실집계(us_core_book 신설) → 표본 0 은 0 이 아니라 INSUFFICIENT_SAMPLE
     assert "UNSUPPORTED" in kr_html
-    assert "INSUFFICIENT_SAMPLE" in us_html and "UNSUPPORTED" not in us_html
-    # 미장만: 슬리브 선언 계보 스탬프 관측(생산자 미스탬프 사실을 숫자로 남긴다).
+    assert "INSUFFICIENT_SAMPLE" in us_html
+    # 미장만: 슬리브 선언 계보 스탬프 관측 — 카드가 자리를 옮길 때 이 축도 함께 옮겨야 한다
+    # (표만 옮기고 계보를 두고 오면 "스탬프 없는 성과"인지 알 수 없다).
     assert "슬리브 선언 계보" in us_html and "미스탬프" in us_html
 
 
@@ -1842,6 +1864,7 @@ function renderAuto(){ renderCalls.push('auto'); }
 function renderAccount(){ renderCalls.push('account'); }
 function renderSystem(){ renderCalls.push('system'); }
 function renderBrain(){ renderCalls.push('brain'); }
+function renderLearn(){ renderCalls.push('learn'); }
 function renderLibrary(){ renderCalls.push('library'); }
 function toast(){} function startAccountQuoteWatch(){} function stopQuoteWatch(){}
 // C2: nav 는 화면별 섹션만 받는다(전체 문서 요청은 계약이 없을 때만). 두 적재기를 다 스텁한다.
@@ -1873,7 +1896,7 @@ function _el(id, attrs){
 }
 var _els={main:_el('main'), subnav:_el('subnav'), navSheet:_el('navSheet'),
           navSheetList:_el('navSheetList'), navMoreBtn:_el('navMoreBtn')};
-var VIEWS=['brief','portfolio','search','scan','watch','screener','auto','account','system','brain','library','analysis'];
+var VIEWS=['brief','portfolio','search','scan','watch','screener','auto','account','system','brain','learn','library','analysis'];
 VIEWS.forEach(function(v){ _els['v-'+v]=_el('v-'+v); });
 var RAIL=['brief','auto','scan','portfolio','search','account','system','brain'].map(function(v){
   return _el('nav-'+v,{'data-nav':v}); });
@@ -1908,9 +1931,16 @@ nav('watch');
 out.watch={view:curView, rail:railActive(), subnav:$('subnav').innerHTML};
 nav('screener');
 out.screener={view:curView, rail:railActive(), subnav:$('subnav').innerHTML};
-// (4) 자료실 = 지도·자료실 화면의 서브 화면
+// (4) 학습·자료실 = 지도·자료실 화면의 서브 화면(구조도 포함 3개)
+nav('learn');
+out.learn={view:curView, rail:railActive(), subnav:$('subnav').innerHTML};
 nav('library');
-out.library={view:curView, rail:railActive()};
+out.library={view:curView, rail:railActive(), subnav:$('subnav').innerHTML};
+// (4-b) 계좌도 시장 탭 화면이다(국장·미장·합산) — 저장·해시가 다른 화면과 같은 규약을 쓴다.
+nav('account');
+marketTab('account','US');
+out.account={market:viewMarket('account'), stored:_store['desk_market_account'],
+             hash:location.hash, keys:marketKeysOf('account')};
 // (5) 단일 화면에서는 서브 탭 자리 자체가 없다
 nav('portfolio');
 out.single={view:curView, subnavHidden:$('subnav').hidden};
@@ -1997,6 +2027,15 @@ def test_shell_navigation_redirects_and_market_tabs_run_in_node_vm(tmp_path) -> 
     assert out["screener"]["view"] == "screener" and out["screener"]["rail"] == ["scan"]
     assert "검색식·태그" in out["screener"]["subnav"]
     assert out["library"]["view"] == "library" and out["library"]["rail"] == ["brain"]
+    # 지도·자료실 칸은 서브 화면 3개다(지식 회로·학습·자료실). 이름은 타이틀바 '구조도'(/atlas)와
+    # 겹치지 않는다 — 같은 이름이 두 자리에 있으면 같은 화면으로 읽힌다(인벤토리 §1-3).
+    for view, label in (("brain", "지식 회로"), ("learn", "학습"), ("library", "자료실")):
+        assert 'data-subnav="' + view + '"' in out["library"]["subnav"]
+        assert label in out["library"]["subnav"]
+    assert out["learn"]["view"] == "learn" and out["learn"]["rail"] == ["brain"]
+    # (4-b) 계좌 = 국장·미장·합산 3키 시장 화면
+    assert out["account"] == {"market": "US", "stored": "US", "hash": "#account/us",
+                              "keys": ["KR", "US", "ALL"]}
     # (5) 서브 화면이 없는 레일 칸에서는 띠가 뜨지 않는다
     assert out["single"] == {"view": "portfolio", "subnavHidden": True}
     # (6) 선택 보존(localStorage) + 공유(해시) + 그 화면만 다시 그림
@@ -2040,3 +2079,313 @@ def test_empty_card_renders_reason_first_in_node_vm(tmp_path) -> None:
     assert "EOD 배치 미실행" in out["with"] and "2026-09-05" in out["with"]
     assert "사유 미각인" in out["without"], "사유 없는 빈 카드가 조용히 정상처럼 렌더된다"
     assert "reader 실패" in out["fromSection"] and "OFFLINE" in out["fromSection"]
+
+
+# ══ W13 C3 — 포트폴리오·종목분석·계좌·시스템·지도 재배치 렌더 락 ══════════════════
+# 이 절의 입력은 전부 **실 생산자 산출물**이다(손으로 쓴 dict 0). 화면이 키를 잘못 읽으면 그 자리서
+# 깨지고, 생산자가 키를 바꿔도 여기서 red 가 된다.
+
+
+def test_portfolio_groups_are_ordered_and_carry_no_duplicate_blocks() -> None:
+    """블록 그룹 5개가 명세 순서대로 서고, 같은 사실을 두 번 그리는 카드가 없다(W13 §2-4).
+
+    구 배치는 카드 20장 평면 나열이라 "지금 뭘 봐야 하나"가 사라졌고, 미장 탭은 자동매매 미장 탭과
+    같은 사실(진입 보류·슬리브 성과)을 다른 집계 창으로 2벌 그렸다(인벤토리 §2)."""
+    body = _fn("renderPortfolio")
+    groups = ["목표 · 편입 제안", "성과", "CORE 스크린 — 장기 편입 후보", "복기", "학습 — 방향 등급"]
+    kr = [body.index("pfGroupHead('" + g + "')") for g in groups]
+    assert kr == sorted(kr), "국장 탭 그룹 순서가 명세와 다르다"
+    # 미장 탭도 같은 순서다(시장이 달라도 읽는 순서는 같아야 화면이 한 도구로 읽힌다).
+    us = body[body.index("if(market==='US')") : body.index("} else if(market==='ALL')")]
+    us_marks = [us.index("pfGroupHead('" + g + "')")
+                for g in ["목표 · 편입 제안", "성과", "CORE 스크린 — 장기 편입 후보", "학습 — 측정 판정"]]
+    assert us_marks == sorted(us_marks), "미장 탭 그룹 순서가 국장과 어긋난다"
+    # 중복 0 — 한 카드 호출은 탭당 한 번뿐이다.
+    for call in ("pfSleevePerfCard(_PERF)", "csCard(_CS)", "pfCohortCard(_COH)",
+                 "pfScannerMeasureCard(_SHM)", "usPerfCard()"):
+        assert body.count(call) <= 1, f"{call} 가 포트폴리오에서 2벌로 그려진다"
+
+
+def test_portfolio_review_group_folds_all_four_axes_into_one_card_when_offline(tmp_path) -> None:
+    """복기 4축이 전부 미산출이면 빈 카드 4장이 아니라 **한 장에 사유 4줄**로 접힌다(W13 §2-4).
+
+    조회 전(null)과 산출 없음은 다른 사실이라 접지 않는다 — 첫 렌더가 늘 '미산출'로 보이면 그게
+    거짓 정보다."""
+    source = (
+        _STUBS
+        + "function emptyCard(t,r){return '<empty>'+t+'</empty>';}\n"
+        + "function w5bEodReviewCard(d){return '<card>회고</card>';}\n"
+        + "function w5bImprovementCard(d){return '<card>개선</card>';}\n"
+        + "function pfCohortCard(d){return '<card>코호트</card>';}\n"
+        + "function pfScannerMeasureCard(d){return '<card>스캐너</card>';}\n"
+        + "function w5bLoadMeasurement(){}\n"
+        + "var _w5bBusy=true, _W5B=null, _COH=null, _SHM=null;\n"
+        + _js_fn("pfFoldedReasons")
+        + _js_fn("pfReviewGroup")
+        + "var out={};\n"
+        + "out.loading=pfReviewGroup();\n"
+        + "_W5B={eodReview:{available:false, blank_reason:'회고 없음'},"
+          "improvement:{latest:null}}; _COH={available:false, blank_reason:'코호트 없음'};"
+          "_SHM={blank_reason:'판정 없음'};\n"
+        + "out.offline=pfReviewGroup();\n"
+        + "_W5B.eodReview={available:true};\n"
+        + "out.partial=pfReviewGroup();\n"
+        + "process.stdout.write(JSON.stringify(out));\n"
+    )
+    out = json.loads(_node_run(tmp_path, "desk_pf_review", source))
+    # 조회 전 = 카드 4장 그대로(각 카드가 '조회 중'을 말한다)
+    assert out["loading"].count("<card>") == 4 and "card-empty" not in out["loading"]
+    # 전부 미산출 = 접힌 카드 1장 + 사유 4줄
+    assert out["offline"].count("<card>") == 0
+    assert out["offline"].count("<details") == 1
+    assert out["offline"].count("<li>") == 4
+    for reason in ("회고 없음", "코호트 없음", "판정 없음"):
+        assert reason in out["offline"], "결손 사유가 접히면서 사라졌다"
+    # 하나라도 산출되면 그 카드는 카드로 서고 나머지만 접힌다
+    assert out["partial"].count("<card>") == 1 and out["partial"].count("<li>") == 3
+
+
+def test_market_sentiment_card_reads_the_producer_section_in_node_vm(tmp_path) -> None:
+    """브리핑 매크로 탭 심리 카드 — 값 있음/없음 두 경로를 **실 생산자 섹션**으로 검증한다.
+
+    값이 없을 때 숫자를 지어내지 않고, 하위 축(설문·풋콜)의 사유를 각각 그대로 낸다."""
+    from datetime import UTC, datetime
+
+    from trade.infra.surface_export import (
+        AAII_SENTIMENT_SCHEMA,
+        build_market_sentiment_section,
+    )
+
+    now = datetime(2026, 9, 4, 12, 0, tzinfo=UTC)
+    live = build_market_sentiment_section(
+        {
+            "schema": AAII_SENTIMENT_SCHEMA,
+            "as_of": "2026-09-03",
+            "fetched_at_utc": "2026-09-04T01:00:00+00:00",
+            "latest": {"reported_date": "2026-09-03", "bullish_pct": 45.2,
+                       "neutral_pct": 30.0, "bearish_pct": 24.8, "bull_bear_spread": 20.4},
+        },
+        {
+            "schema": "alpha_vantage_put_call_ratio.v1",
+            "generated_at_utc": "2026-09-04T02:00:00+00:00",
+            "symbols": {"SPY": {"session_date": "2026-09-03",
+                                "put_call_ratio_full_chain": 1.24,
+                                "by_expiration": [{"date": "2026-09-05", "value": 1.02},
+                                                  {"date": "2026-09-19", "value": 1.31}]}},
+        },
+        now=now,
+    )
+    blank = build_market_sentiment_section(None, None, now=now)
+    assert live["aaii"]["status"] == "LIVE" and live["put_call"]["status"] == "LIVE"
+    assert blank["aaii"]["bullish"] is None and blank["put_call"]["ratio_full_chain"] is None
+
+    source = (
+        _STUBS
+        + "function prettyToken(t){return String(t||'').replace(/_/g,' ');}\n"
+        + "function emptyCard(t,r){return '<empty>'+t+'|'+String((r&&r.blank_reason)||'')+'</empty>';}\n"
+        + "var SNAP=null;\n"
+        + _js_fn("sentPct") + _js_fn("sentWidth")
+        + _js_fn("briefAaiiBlock") + _js_fn("briefPutCallBlock") + _js_fn("briefSentimentCard")
+        + "var out={};\n"
+        + "SNAP={market_sentiment:" + json.dumps(live, ensure_ascii=False) + "};\n"
+        + "out.live=briefSentimentCard();\n"
+        + "SNAP={market_sentiment:" + json.dumps(blank, ensure_ascii=False) + "};\n"
+        + "out.blank=briefSentimentCard();\n"
+        + "SNAP={};\n"
+        + "out.missing=briefSentimentCard();\n"
+        + "process.stdout.write(JSON.stringify(out));\n"
+    )
+    out = json.loads(_node_run(tmp_path, "desk_sentiment", source))
+    # ① 값이 있으면 3분할 막대(합 100%)와 스프레드·풋콜 비율이 화면 문자열까지 도달한다
+    assert 'class="mbar"' in out["live"]
+    assert "width:45.2%" in out["live"] and "width:24.8%" in out["live"]
+    assert "45.2%" in out["live"] and "+20.4%" in out["live"]
+    assert "1.24" in out["live"] and "2026-09-19" in out["live"]
+    assert "2026-09-03" in out["live"]
+    # ② 값이 없으면 **숫자를 만들지 않고** 두 축의 사유를 각각 그대로 낸다
+    assert "0.00%" not in out["blank"] and 'class="mbar"' not in out["blank"]
+    assert blank["aaii"]["blank_reason"] in out["blank"]
+    assert blank["put_call"]["blank_reason"] in out["blank"]
+    # ③ 섹션 자체가 없으면 카드가 사라지지 않고 접힌 사유 1줄로 남는다
+    assert out["missing"].startswith("<empty>") and "심리·포지셔닝" in out["missing"]
+
+
+def test_account_screen_splits_cash_and_holdings_by_market_in_node_vm(tmp_path) -> None:
+    """계좌 = 시장별 3칸(가용·예약·평가) + 합산 1행. 시장 판정의 SSOT 는 서버 버킷이다(W13 §2-6).
+
+    구 화면은 원화와 달러가 한 스트립 7칸에 섞여 서서 두 통화가 같은 자로 읽혔다."""
+    from dashboard.account_reader import build_account_by_market
+
+    lane = {
+        "items": [
+            {"symbol": "005930", "market": "KR",
+             "market_value": {"amount": "1200000", "purchase_amount": "1000000"},
+             "profit_loss": {"amount": "200000"}},
+            {"symbol": "AAPL", "market": "US",
+             "market_value": {"amount": "3000.50", "purchase_amount": "2800"},
+             "profit_loss": {"amount": "200.50"}},
+        ],
+        "cash": {"krw": "500000", "usd": "120.25"},
+        "usdkrw": "1350",
+        "fx_source": "kr_night_live",
+    }
+    by_market = build_account_by_market(lane)
+    assert by_market["KR"]["holdings_count"] == 1 and by_market["US"]["holdings_count"] == 1
+    assert by_market["total"]["status"] == "MEASURED"
+
+    source = (
+        _STUBS
+        + "var MARKET_TAB_LABEL={KR:'국장', US:'미장', ALL:'합산', MACRO:'매크로'};\n"
+        + _js_fn("acctBucketOf") + _js_fn("acctMoney") + _js_fn("acctCashCells")
+        + _js_fn("acctTotalRow")
+        + "var bm=" + json.dumps(by_market, ensure_ascii=False) + ";\n"
+        + "process.stdout.write(JSON.stringify({kr:acctCashCells(bm.KR), us:acctCashCells(bm.US),"
+          "total:acctTotalRow(bm.total), bucket:acctBucketOf(bm)}));\n"
+    )
+    out = json.loads(_node_run(tmp_path, "desk_account_market", source))
+    # 시장별 3칸 — 라벨은 통화가 아니라 시장이고, 각 칸이 자기 통화로 찍힌다.
+    assert out["kr"].count("<div>") == 3 and out["us"].count("<div>") == 3
+    assert "국장 가용 현금" in out["kr"] and "500000" in out["kr"]
+    assert "미장 가용 현금" in out["us"] and "$120.25" in out["us"]
+    # 예약(주문 대기 증거금)은 0 이 아니라 **브로커 미제공**이다.
+    assert "브로커 미제공" in out["kr"] and "브로커 미제공" in out["us"]
+    # 합산 1행은 환율이 있을 때만 나오고 환산 근거를 함께 적는다.
+    assert "합산 평가(원화 환산)" in out["total"] and "1350" in out["total"]
+    # 보유 행의 시장 판정은 서버 버킷 그대로다(화면이 티커 모양으로 추측하지 않는다).
+    assert out["bucket"] == {"005930": "KR", "AAPL": "US"}
+
+
+def test_account_total_row_refuses_to_add_two_currencies_without_fx(tmp_path) -> None:
+    """환율이 없으면 합계를 만들지 않고 사유를 낸다(두 통화를 더한 숫자는 근거가 없다)."""
+    from dashboard.account_reader import build_account_by_market
+
+    by_market = build_account_by_market({
+        "items": [{"symbol": "AAPL", "market": "US",
+                   "market_value": {"amount": "3000"}, "profit_loss": {"amount": "10"}}],
+        "cash": {"usd": "10"},
+    })
+    assert by_market["total"]["status"] == "UNSUPPORTED"
+    source = (
+        _STUBS
+        + "var MARKET_TAB_LABEL={KR:'국장', US:'미장', ALL:'합산'};\n"
+        + _js_fn("acctMoney") + _js_fn("acctTotalRow")
+        + "process.stdout.write(acctTotalRow("
+        + json.dumps(by_market["total"], ensure_ascii=False) + "));\n"
+    )
+    html = _node_run(tmp_path, "desk_account_nofx", source)
+    assert "합산 평가" not in html
+    assert by_market["total"]["blank_reason"] in html
+
+
+def test_system_screen_orders_owner_requests_first() -> None:
+    """시스템 = ①요청사항 ②알림 ③프로세스·워치독 ④신선도·소스헬스 ⑤접힘(W13 §2-7).
+
+    맨 위는 **사람만 할 수 있는 일**이다 — 봇이 사람을 기다리는 동안 그 축은 멈춰 있다."""
+    body = _fn("renderSystem")
+    order = ["ownerRequestCard(_OWNREQ)", "alertsCard()", "opsProcessCard()",
+             "runnerWatchdogDetail()", "freshnessCard(s)", "sourceHealthCard(s)",
+             "섹션 health 전수"]
+    marks = [body.index(token) for token in order]
+    assert marks == sorted(marks), f"시스템 화면 순서가 명세와 다르다: {marks}"
+    # 요청 채널은 이 화면이 적재한다(다른 화면을 열어야만 채워지면 배지와 목록이 어긋난다).
+    assert "loadOwnerRequests()" in body
+    # 헤더 배지도 같은 자리로 간다(요청 목록의 자리는 하나다).
+    badge = _fn("ownerRequestBadgeHtml")
+    assert "nav(\\'system\\')" in badge and "시스템 화면 요청사항" in badge
+
+
+def test_search_screen_entry_cards_read_the_stored_ledgers_in_node_vm(tmp_path) -> None:
+    """종목분석 입구 4장(최근 분석·관심종목·검색식·대기열)이 표면 섹션에서 실제로 채워진다.
+
+    구 화면은 본문이 검색창 1줄뿐이라(인벤토리 §1-9) 분석을 이어서 하기 어려웠다. 입구는 새 요청을
+    만들지 않고 **이미 있는 원장**만 읽는다."""
+    snapshot = {
+        "company_analysis": {"status": "VALID", "count": 2, "items": [
+            {"symbol": "005930", "market": "KR", "revision": "r7",
+             "quick": {"pit_cutoff": "2026-09-04T06:00:00+00:00",
+                       "identity": {"name": "삼성전자", "market": "KR"}}},
+            {"symbol": "AAPL", "market": "US", "revision": "r7",
+             "quick": {"pit_cutoff": "2026-09-05T06:00:00+00:00",
+                       "identity": {"name": "Apple", "market": "US"}}},
+        ]},
+        "watchlist": {"rows": [{"symbol": "000660", "name": "SK하이닉스", "market": "KR",
+                                "active": True}]},
+        "candidates": {"count": 12, "items": [], "trading_date": "2026-09-04"},
+        "analysis_jobs": {"status": "OBSERVED", "items": [
+            {"request_id": "q1", "symbol": "035720", "fallback_name": "카카오",
+             "status": "PENDING", "requested_at": "2026-09-05T07:00:00+00:00"},
+            {"request_id": "q0", "symbol": "005380", "fallback_name": "현대차",
+             "status": "SUCCEEDED", "requested_at": "2026-09-05T06:00:00+00:00"},
+        ]},
+    }
+    source = (
+        _STUBS
+        + "function emptyCard(t,r){return '<empty>'+t+'</empty>';}\n"
+        + "var _US_SCAN=null;\n"
+        + _js_fn("searchAnalysisStamp") + _js_fn("searchAnalysisName")
+        + _js_fn("searchRecentCard") + _js_fn("searchWatchlistCard")
+        + _js_fn("searchScreenerCard") + _js_fn("searchJobsCard") + _js_fn("searchEntryHtml")
+        + "process.stdout.write(searchEntryHtml("
+        + json.dumps(snapshot, ensure_ascii=False) + "));\n"
+    )
+    html = _node_run(tmp_path, "desk_search_entry", source)
+    # 최근 분석 = 기준 시각 내림차순(가장 최근이 위) + 시장 배지 + 분석 판
+    assert html.index("Apple") < html.index("삼성전자"), "최근 분석이 최신순이 아니다"
+    assert "r7" in html and "2026-09-05 06:00" in html
+    # 관심종목 바로가기 · 검색식 진입로 · 대기열(PENDING/RUNNING 만)
+    assert "SK하이닉스" in html
+    assert "국장 후보 12건" in html and "검색식·태그 영수증" in html
+    assert "카카오" in html and "현대차" not in html, "완료된 요청이 대기열에 남아 있다"
+    # 입구는 요청을 만들지 않는다(클릭은 기존 분석 열기 하나).
+    assert "method:'POST'" not in html and "openMarketSymbol(" in html
+
+
+def test_search_entry_cards_state_their_reason_when_the_ledgers_are_empty(tmp_path) -> None:
+    """빈 원장은 카드를 지우지 않고 사유를 남긴다(§W13 §4)."""
+    source = (
+        _STUBS
+        + "function emptyCard(t,r){return '<empty>'+t+'|'+String((r&&r.blank_reason)||'')+'</empty>';}\n"
+        + "var _US_SCAN=null;\n"
+        + _js_fn("searchAnalysisStamp") + _js_fn("searchAnalysisName")
+        + _js_fn("searchRecentCard") + _js_fn("searchWatchlistCard")
+        + _js_fn("searchScreenerCard") + _js_fn("searchJobsCard") + _js_fn("searchEntryHtml")
+        + "process.stdout.write(searchEntryHtml({}));\n"
+    )
+    html = _node_run(tmp_path, "desk_search_entry_blank", source)
+    assert html.count("<empty>") == 3        # 최근 분석·관심종목·대기열
+    for title in ("최근 분석", "관심종목 바로가기", "분석 실행 대기열"):
+        assert title in html
+    assert "검색식 통과 종목" in html          # 진입로는 데이터 0 이어도 항상 열려 있다
+
+
+def test_user_facing_strings_carry_no_operator_commands_or_paths() -> None:
+    """사용자 화면 문자열에 운영 명령·원장 경로·역사 잔재가 없다(W13 §4).
+
+    검사 대상은 **화면에 보이는 글자**다 — HTML 태그·속성(스타일·클래스·onclick)은 지우고 남은
+    텍스트만 본다(안 지우면 CSS 변수 ``--text-3`` 이 커맨드 플래그로 잡힌다). 주석은 사용자 글이
+    아니므로 제외하고, 시스템 화면 접힘 절만 예외로 둔다는 규약은 현재 위반이 0 이라 별도 면제를
+    두지 않는다."""
+    js = "\n".join(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", _HTML, re.S))
+    src = "\n".join(
+        line for line in js.splitlines() if not line.lstrip().startswith("//")
+    )
+    banned = {
+        "운영 명령": r"\.venv|\bpython\b|scripts/|\.py\b|\s--[a-z][a-z-]{2,}",
+        "원장 경로": r"data/(state|observe|ledger|learning)/",
+        "역사 잔재": r"이관 예정|\(구\)|TEST_ONLY|deprecated",
+        "AI 티 문구": r"스마트|인사이트|혁신적|놀라운",
+    }
+    hits: dict[str, list[str]] = {}
+    for raw in re.findall(r"'((?:[^'\\]|\\.)*)'", src):
+        # 문자열 리터럴 추출이 코드 줄을 가로지른 조각(함수 본문)은 화면 글자가 아니다.
+        if "function(" in raw or "return " in raw:
+            continue
+        text = re.sub(r"<[^<>]*>", " ", raw)
+        text = re.sub(r"<[^<>]*$", " ", text)
+        text = re.sub(r"^[^<>]*>", " ", text)
+        if len(text.strip()) < 4:
+            continue
+        for label, pattern in banned.items():
+            if re.search(pattern, text):
+                hits.setdefault(label, []).append(text.strip()[:120])
+    assert not hits, f"사용자 화면에 노출된 운영 문자열: {hits}"

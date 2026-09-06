@@ -177,10 +177,17 @@ class TestScreenSectionContract:
         }
         assert not any(unknown.values()), unknown
 
-    def test_the_auto_screen_asks_for_the_sections_its_blocks_read(self):
-        auto = set(SCREEN_SECTIONS["auto"])
-        # W13 §2-2 의 블록이 실제로 읽는 축(파이프라인·관찰·보유·성과).
-        assert {"auto", "scenarios", "positions", "performance"} <= auto
+    def test_the_auto_screen_asks_for_nothing_because_its_blocks_read_one_api(self):
+        """W13 C2 이후 자동매매 8블록의 소스는 ``/api/auto`` 단일 조립기다.
+
+        구 계약은 표면 4섹션(auto·scenarios·positions·performance)을 함께 실었지만 ``renderAuto``
+        는 그 어느 것도 읽지 않는다(블록 payload 는 전부 조립기가 만든다). 안 읽는 섹션을 계약에
+        남기면 화면을 열 때마다 그만큼이 전송된다 — 상태바가 쓰는 메타 키는 항상 실리므로
+        빈 계약이 화면을 빈칸으로 만들지 않는다. 렌더러 실주사 대조는
+        ``test_desk_auto_screen.py::test_every_screen_requests_the_sections_its_renderers_actually_read``
+        가 소유한다(그쪽이 red 면 여기 빈 계약이 틀린 것이다)."""
+        assert SCREEN_SECTIONS["auto"] == ()
+        assert "system" in _SURFACE_ALWAYS_KEYS
 
     def test_no_screen_asks_for_the_five_heaviest_sections_it_does_not_render(self):
         """분할의 목적 락 — 실측 상위 5섹션(전체의 78%)이 **읽는 화면에만** 실린다.
@@ -188,11 +195,14 @@ class TestScreenSectionContract:
         크기 임계를 여기서 단정하지 않는다(테스트 fixture 는 실물이 아니다). 대신 "누가 이 무거운
         섹션을 요청하는가"를 고정한다 — 목록이 늘어나면 분할 효과가 조용히 사라진다.
         """
+        # W13 C3: 구 미장 전용 화면(``us``)은 폐기됐고 그 카드는 브리핑·포트폴리오 US 탭이
+        # 가져갔다 — 도달 경로가 0 인 계약 키를 남기면 "이 화면이 무거운 섹션을 요청한다"는
+        # 목록이 사실과 어긋난다. 검색식·태그(``screener``)는 후보 파일만 읽는다.
         heavy_readers = {
-            "company_analysis": {"brief", "portfolio", "search", "us"},
+            "company_analysis": {"brief", "portfolio", "search"},
             "stock_ownership_radar": {"brief"},
             "analysis_jobs": {"search"},
-            "candidates": {"brief", "scan", "search", "us"},
+            "candidates": {"brief", "scan", "screener", "search"},
             "external_context_features": {"brief"},
         }
         for section, allowed in heavy_readers.items():
