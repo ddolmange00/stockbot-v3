@@ -428,13 +428,14 @@ def test_desk_card_refuses_to_read_an_unknown_payload_as_zero_requests(tmp_path)
     assert "응답 형상 미상" in out and "요청 없음" not in out
 
 
-def test_header_badge_counts_only_attention_requests_and_links_to_the_brain_view(tmp_path) -> None:
+def test_header_badge_counts_only_attention_requests_and_links_to_the_system_view(tmp_path) -> None:
     view = _view(tmp_path)
     out = _render(
         tmp_path, ["ownerRequestBadgeHtml"],
         f"process.stdout.write(ownerRequestBadgeHtml({json.dumps(view, ensure_ascii=False)}));",
     )
-    assert "요청 2" in out and "nav('brain')" in out and "badge err" in out   # URGENT → err 톤
+    # W13-C3: 요청 목록 자리는 시스템 화면 최상단 하나뿐 — 배지는 그곳으로 간다(지도 화면 카드 이관).
+    assert "요청 2" in out and "nav('system')" in out and "badge err" in out   # URGENT → err 톤
 
     info_only = copy.deepcopy(view)
     info_only["attention_count"] = 0
@@ -460,8 +461,8 @@ def test_header_badge_counts_only_attention_requests_and_links_to_the_brain_view
 
 def test_desk_boots_and_polls_the_owner_request_channel() -> None:
     """생산자만 만들고 화면이 안 부르는 결함(§3-O)의 회귀 락 — 부팅·15초 폴 양쪽에 배선."""
-    assert _HTML.count("loadOwnerRequests()") >= 3           # boot · 폴 · 지도 화면 첫 진입
+    assert _HTML.count("loadOwnerRequests()") >= 3           # boot · 폴 · 시스템 화면 첫 진입
     assert "ownerRequestBadgeHtml(_OWNREQ)" in _HTML         # 헤더가 실제로 배지를 붙인다
-    assert "ownerRequestCard(_OWNREQ)" in _HTML              # 지도 화면이 실제로 카드를 붙인다
+    assert "ownerRequestCard(_OWNREQ)" in _HTML              # 시스템 화면이 실제로 카드를 붙인다
     fetch_body = _HTML[_HTML.index("function loadOwnerRequests("):]
     assert "if(!r.ok) throw" in fetch_body[: fetch_body.index(chr(10) + "function ")]
