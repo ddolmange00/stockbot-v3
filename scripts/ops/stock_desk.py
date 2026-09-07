@@ -60,6 +60,7 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:  # 경로 SSOT(trade.shared.paths) 재사용 — 리터럴 복제 금지
     sys.path.insert(0, str(_REPO))
 
+from trade.risk.kill_switch import read_pause_active  # noqa: E402
 from trade.shared.paths import entry_pause_path  # noqa: E402
 from trade.shared.utils.process_probe import (  # noqa: E402
     any_cmdline_contains,
@@ -988,6 +989,33 @@ def foreground(port: int) -> int:
     return subprocess.call([_python(), "-m", "dashboard.app"], cwd=str(_REPO), env=env)
 
 
+def boot(port: int) -> int:
+    """로그온 자동 기동(owner 2026-09-07 승인 — 09-07 08:26 PC 종료로 국장 세션이 통째로 비었던 실사고).
+
+    데스크(대시보드·워커·토스 폴러)는 항상 보장하고, **러너는 운영자의 마지막 토글이 ON 이었을 때만**
+    올린다. 그 의도의 영속 원장 = ``entry_pause.json``(데스크 ON = 진입 개방(active False) · OFF =
+    진입 잠금(active True)). 파일 부재 = 운영자가 한 번도 켠 적 없음 = 안 올린다(안전 방향). 손상 =
+    ``read_pause_active`` 가 잠김으로 읽어 역시 안 올린다. 별도 intent 파일을 만들지 않는 이유 = 같은
+    사실의 두 번째 출처를 두지 않기 위해서다.
+    """
+    rc = ensure(port, with_runner=False)
+    if rc != 0:
+        return rc
+    pause_file = _REPO / entry_pause_path()
+    if not pause_file.exists():
+        print("boot: 러너 미기동 — 운영자가 자동매매를 켠 기록(entry_pause.json)이 없습니다")
+        _append_ensure_log("boot: runner skipped — no operator toggle record")
+        return 0
+    if read_pause_active(pause_file):
+        print("boot: 러너 미기동 — 마지막 토글이 OFF(진입 잠금)였습니다")
+        _append_ensure_log("boot: runner skipped — last toggle OFF")
+        return 0
+    print("boot: 마지막 토글이 ON(진입 개방) — 러너를 올립니다")
+    _append_ensure_log("boot: last toggle ON — ensuring runner")
+    _ensure_runner(enabled=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_utf8_stdio()
     p = argparse.ArgumentParser(
@@ -1001,6 +1029,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--restart", action="store_true",
                    help="살아 있는 대시보드·분석 워커를 staleness 무관 안전 교체(env/설정 반영용 — "
                         "러너는 건드리지 않음). --ensure 를 함의한다")
+    p.add_argument("--boot", action="store_true",
+                   help="로그온 자동 기동: 데스크 보장 + 마지막 토글이 ON(진입 개방)이었으면 러너까지")
     p.add_argument("--stop", action="store_true",
                    help="대시보드 서버·분석 워커·토스 폴러를 안전 신원 식별로 내린다(러너 무접촉 — "
                         "커맨더센터 '대시보드 끄기' 위임 경로)")
@@ -1008,6 +1038,8 @@ def main(argv: list[str] | None = None) -> int:
     port = _port()
     if args.stop:
         return stop(port)
+    if args.boot:
+        return boot(port)
     # 하위호환: 구 호출부의 `--no-runner` 는 기본값과 같은 뜻이라 무시한다. 두 플래그가 함께
     # 오면 안전 방향(미기동)이 이긴다 — 의도가 상충할 때 봇을 켜지 않는 쪽이 보수적이다.
     with_runner = args.with_runner and not args.no_runner

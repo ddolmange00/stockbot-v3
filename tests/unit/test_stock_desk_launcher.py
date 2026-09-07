@@ -677,3 +677,34 @@ def test_launcher_does_not_attach_stdout_to_the_worker_owned_log(desk):
     assert 'open(_WORKER_SPAWN_LOG, "ab"' in source
     assert 'open(_WORKER_LOG, "ab"' not in source
     assert desk._WORKER_SPAWN_LOG != desk._WORKER_LOG
+
+
+# ── 로그온 자동 기동(--boot): 러너는 운영자의 마지막 토글이 ON 이었을 때만 ───────────────────
+def _boot_harness(monkeypatch, desk, runner_harness):
+    monkeypatch.setattr(desk, "ensure", lambda port, **kw: 0)  # 데스크 보장은 항상(주입)
+    _write_trade_env(runner_harness["trade_env"])
+
+
+def test_boot_starts_the_runner_only_when_the_last_toggle_left_entries_open(monkeypatch, desk, runner_harness):
+    _boot_harness(monkeypatch, desk, runner_harness)
+    pause = runner_harness["pause"]
+    pause.parent.mkdir(parents=True, exist_ok=True)
+    pause.write_text(json.dumps({"active": False, "reason": "operator:dashboard — 자동매매 ON"}), encoding="utf-8")
+    assert desk.boot(9101) == 0
+    assert runner_harness["delegated"] == [runner_harness["trade_env"]]
+    # 운영자의 마지막 선택(진입 개방)은 보존된다 — 기동이 잠금으로 되돌리지 않는다.
+    assert json.loads(pause.read_text(encoding="utf-8"))["active"] is False
+
+
+def test_boot_leaves_the_runner_down_when_the_last_toggle_was_off_or_absent(monkeypatch, desk, runner_harness):
+    _boot_harness(monkeypatch, desk, runner_harness)
+    assert desk.boot(9101) == 0            # 토글 기록 없음 = 안전 방향
+    assert runner_harness["delegated"] == []
+    pause = runner_harness["pause"]
+    pause.parent.mkdir(parents=True, exist_ok=True)
+    pause.write_text(json.dumps({"active": True, "reason": "operator:dashboard — 자동매매 OFF"}), encoding="utf-8")
+    assert desk.boot(9101) == 0            # 마지막 토글 OFF
+    assert runner_harness["delegated"] == []
+    pause.write_bytes(bytes([0, 0, 0]))      # 손상 = 잠김으로 읽는다(fail-safe)
+    assert desk.boot(9101) == 0
+    assert runner_harness["delegated"] == []
