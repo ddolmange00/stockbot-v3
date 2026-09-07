@@ -904,6 +904,13 @@ def build_portfolio_concentration(snapshot: Mapping[str, Any]) -> dict[str, Any]
     return block
 
 
+#: 승인 매니페스트가 pin 에 요구하는 exact identity(ShadowScenarioIdentity.from_mapping 과 같은 필드).
+_EXACT_IDENTITY_KEYS: tuple[str, ...] = (
+    "scenario_id", "scenario_revision", "candidate_id", "scan_run_id", "match_set_id",
+    "symbol", "playbook", "strategy_id", "bar_revision", "valid_until",
+)
+
+
 def _supported_scenario_rows(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
     scenarios: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -919,6 +926,10 @@ def _supported_scenario_rows(snapshot: Mapping[str, Any]) -> list[dict[str, Any]
             or str(row.get("evaluation_state") or "") not in _ACTIVE_SCENARIO_STATES
             or _STRATEGY_ID_BY_PLAYBOOK.get(playbook) != strategy_id
         ):
+            continue
+        # exact identity 가 없는 행(장중 rescue 재산출 = scenario_revision·match_set_id 없음)은 LLM 에
+        # 제시하지 않는다 — 승인 매니페스트가 그 행을 pin 할 수 없어 계획 전체를 죽였다(2026-09-08).
+        if any(not str(row.get(key) or "").strip() for key in _EXACT_IDENTITY_KEYS):
             continue
         seen.add(scenario_id)
         scenarios.append(row)
@@ -1218,7 +1229,7 @@ def _build_trader_fact_sheet(
         strategy_id = str(row.get("strategy_id") or "").strip()
         allowed[scenario_id] = (symbol, strategy_id, playbook)
         scenarios.append({key: _compact(row.get(key)) for key in (
-            "scenario_id", "candidate_id", "scan_run_id", "match_set_id", "symbol",
+            "scenario_id", "scenario_revision", "candidate_id", "scan_run_id", "match_set_id", "symbol",
             "strategy_id", "playbook", "research_status",
             "evaluation_state", "automation_status", "entry_band", "stop", "target",
             "valid_until", "bar_revision", "confirmation_status", "unmet_confirmation_predicates",
@@ -1859,6 +1870,9 @@ def build_premarket_trader_plan(
             raise TraderAdviceUnavailable("advice references a scenario absent from its source snapshot")
         row = {
             "scenario_id": scenario_id,
+            # 승인 매니페스트(ShadowScenarioIdentity.from_mapping)가 요구하는 exact identity 10필드 중
+            # scenario_revision 이 빠져 있어 LLM 계획이 한 번도 승인까지 닿지 못했다(2026-09-08 실사고).
+            "scenario_revision": pinned.get("scenario_revision"),
             "candidate_id": pinned.get("candidate_id"),
             "scan_run_id": pinned.get("scan_run_id"),
             "match_set_id": pinned.get("match_set_id"),

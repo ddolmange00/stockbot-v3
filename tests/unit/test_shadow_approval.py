@@ -918,3 +918,18 @@ def test_manifest_is_byte_identical_regardless_of_counter_trend_tag() -> None:
     scenario = base["scenarios"][0]
     assert "engine_votes" not in scenario and "evidence" not in scenario
     assert scenario["evidence_set_id"] == "evidence-1"
+
+
+def test_identity_less_llm_row_is_skipped_with_reason_not_fatal() -> None:
+    """2026-09-08 실사고: rescue 행(scenario_revision 없음) 하나가 세션 전체의 LLM 판단을 0 으로 만들었다."""
+    good = _row()
+    bad = dict(_row(), scenario_id="scn_rescue", scenario_revision=None, match_set_id=None)
+    plan = _plan(good)
+    plan["selected_exact_scenarios"] = [good, bad]
+    manifest = build_approved_shadow_manifest(
+        plan, records=[_record()], evaluations=[_evaluation()], now=NOW,
+    )
+    assert [row["scenario_id"] for row in manifest["scenarios"]] == [good["scenario_id"]]
+    assert manifest["identity_skipped"] == [
+        {"scenario_id": "scn_rescue", "reason": "scenario_revision is required"},
+    ]

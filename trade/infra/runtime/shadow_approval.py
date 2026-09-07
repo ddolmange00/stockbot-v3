@@ -610,8 +610,15 @@ def build_approved_shadow_manifest(
     scenarios: list[dict[str, Any]] = []
     seen: set[str] = set()
     expiries: list[datetime] = []
+    identity_skipped: list[dict[str, Any]] = []
     for priority, raw in enumerate(watch_rows, 1):
-        identity = ShadowScenarioIdentity.from_mapping(raw)
+        try:
+            identity = ShadowScenarioIdentity.from_mapping(raw)
+        except ShadowApprovalError as exc:
+            # exact identity 가 없는 행(장중 rescue 등)은 그 행만 사유와 함께 빼고 나머지 계획은
+            # 살린다 — 한 행이 세션 전체의 LLM 판단을 0 으로 만들던 결합(2026-09-08 실사고).
+            identity_skipped.append({"scenario_id": raw.get("scenario_id"), "reason": str(exc)})
+            continue
         conviction = raw.get("conviction")
         if (
             not isinstance(conviction, int)
@@ -728,6 +735,8 @@ def build_approved_shadow_manifest(
         # 소유하고 진입 게이트가 row 단위로 강제한다(:meth:`ShadowApprovalGate._manifest_entry`).
         "expires_at": (max(expiries).isoformat() if expiries else generated_iso),
         "scenarios": scenarios,
+        # exact identity 부재로 pin 하지 못한 LLM 선택 행(사유 동봉 — 조용한 누락 금지).
+        "identity_skipped": identity_skipped,
         "comparison": comparison,
         "execution_authority": "SHADOW_ONLY",
         "eligible_for_live": False,

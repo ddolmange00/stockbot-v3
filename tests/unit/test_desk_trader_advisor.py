@@ -30,6 +30,7 @@ def _scenario(**changes) -> dict:
         "research_status": "VALID", "evaluation_state": "WATCHING",
         "automation_status": "NOT_ARMED", "entry_band": [70000, 71000],
         "stop": 68000, "target": 76000, "valid_until": "2026-08-10T06:00:00+00:00",
+        "scenario_revision": "scenario.v1:git:test:S04_swing_breakout:T01",
         "candidate_id": "candidate-1", "scan_run_id": "scan-1",
         "match_set_id": "match-set-1", "bar_revision": "bars.rev1",
         "confirmation_status": "OBSERVED", "unmet_confirmation_predicates": ["breakout"],
@@ -1104,3 +1105,28 @@ def test_fact_sheet_external_context_is_honest_when_the_section_is_missing() -> 
 def test_prompt_states_the_shadow_authority_of_external_context() -> None:
     assert "external_context는 SHADOW_DECISION" in desk_trader_advisor.SYSTEM_PROMPT
     assert "UNAVAILABLE인 그룹은 중립이 아니라 결손" in desk_trader_advisor.SYSTEM_PROMPT
+
+
+def test_selected_rows_carry_the_exact_identity_the_approval_manifest_requires():
+    """2026-09-08 실사고: scenario_revision 이 계획 행에서 빠져 승인 매니페스트가 계획 전체를 거부했다."""
+    from trade.application.desk_trader_advisor import _EXACT_IDENTITY_KEYS
+    from trade.infra.runtime.shadow_approval import ShadowScenarioIdentity
+    assert "scenario_revision" in _EXACT_IDENTITY_KEYS
+    # from_mapping 이 요구하는 필드 집합과 advisor 가 아는 집합이 같아야 한다(드리프트 가드).
+    required = ShadowScenarioIdentity.from_mapping.__code__.co_consts
+    flat = {c for c in required if isinstance(c, str)} | {
+        c2 for c in required if isinstance(c, tuple) for c2 in c if isinstance(c2, str)}
+    assert set(_EXACT_IDENTITY_KEYS) <= flat
+
+
+def test_identity_less_rescue_rows_are_not_offered_to_the_llm():
+    from trade.application.desk_trader_advisor import _supported_scenario_rows
+    base = {
+        "scenario_id": "s1", "symbol": "005930", "playbook": "SWING_BREAKOUT",
+        "strategy_id": "S04_swing_breakout", "evaluation_state": "WATCHING",
+        "scenario_revision": "scenario.v1:git:abc:S04_swing_breakout:T01", "candidate_id": "r:005930",
+        "scan_run_id": "r", "match_set_id": "m", "bar_revision": "b", "valid_until": "2026-09-08T07:00:00Z",
+    }
+    rescue = dict(base, scenario_id="s2", symbol="190510", scenario_revision=None, match_set_id=None)
+    rows = _supported_scenario_rows({"trading_scenario_views": {"items": [base, rescue]}})
+    assert [r["scenario_id"] for r in rows] == ["s1"]
