@@ -60,8 +60,8 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:  # 경로 SSOT(trade.shared.paths) 재사용 — 리터럴 복제 금지
     sys.path.insert(0, str(_REPO))
 
-from trade.risk.kill_switch import read_pause_active  # noqa: E402
 from trade.shared.paths import entry_pause_path  # noqa: E402
+from trade.shared.utils.atomic_json import JsonStateRead, read_json_state  # noqa: E402
 from trade.shared.utils.process_probe import (  # noqa: E402
     any_cmdline_contains,
     configure_utf8_stdio,
@@ -989,6 +989,23 @@ def foreground(port: int) -> int:
     return subprocess.call([_python(), "-m", "dashboard.app"], cwd=str(_REPO), env=env)
 
 
+def _last_toggle_left_entries_open(pause_file: Path) -> tuple[bool, str]:
+    """``entry_pause.json`` 판독(런처 전용·주문 능력 0 — ``trade.risk`` 를 import 하지 않는다).
+
+    (열림 여부, 사유). 부재 = 운영자가 켠 기록 없음 → 닫힘. 손상·비-bool = 잠김으로 본다(fail-safe —
+    ``trade/risk/kill_switch.read_pause_active`` 와 같은 방향). active False 만 열림.
+    """
+    if not pause_file.exists():
+        return False, "운영자가 자동매매를 켠 기록(entry_pause.json)이 없습니다"
+    state = read_json_state(pause_file)
+    if state is JsonStateRead.UNREADABLE or not isinstance(state, dict):
+        return False, "토글 기록이 손상돼 잠김으로 봅니다"
+    active = state.get("active")
+    if not isinstance(active, bool):
+        return False, "토글 기록의 active 가 bool 이 아니라 잠김으로 봅니다"
+    return (not active), ("마지막 토글이 ON(진입 개방)" if not active else "마지막 토글이 OFF(진입 잠금)")
+
+
 def boot(port: int) -> int:
     """로그온 자동 기동(owner 2026-09-07 승인 — 09-07 08:26 PC 종료로 국장 세션이 통째로 비었던 실사고).
 
@@ -1002,16 +1019,13 @@ def boot(port: int) -> int:
     if rc != 0:
         return rc
     pause_file = _REPO / entry_pause_path()
-    if not pause_file.exists():
-        print("boot: 러너 미기동 — 운영자가 자동매매를 켠 기록(entry_pause.json)이 없습니다")
-        _append_ensure_log("boot: runner skipped — no operator toggle record")
+    open_, why = _last_toggle_left_entries_open(pause_file)
+    if not open_:
+        print(f"boot: 러너 미기동 — {why}")
+        _append_ensure_log(f"boot: runner skipped — {why}")
         return 0
-    if read_pause_active(pause_file):
-        print("boot: 러너 미기동 — 마지막 토글이 OFF(진입 잠금)였습니다")
-        _append_ensure_log("boot: runner skipped — last toggle OFF")
-        return 0
-    print("boot: 마지막 토글이 ON(진입 개방) — 러너를 올립니다")
-    _append_ensure_log("boot: last toggle ON — ensuring runner")
+    print(f"boot: {why} — 러너를 올립니다")
+    _append_ensure_log(f"boot: {why} — ensuring runner")
     _ensure_runner(enabled=True)
     return 0
 
