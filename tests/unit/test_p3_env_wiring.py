@@ -162,9 +162,11 @@ def test_load_entry_confirm_params_roundtrip():
     assert p.vi_resume_hold_sec == 120.0
 
 
-def test_load_entry_confirm_params_empty_is_defaults():
+def test_load_entry_confirm_params_empty_is_defaults(tmp_path):
     # 미설정 = 이론 prior 기본값(rvol 2.0·turnover 50억·vi_resume 60s).
-    loaded = load_entry_confirm_params(Settings({}, "test"))
+    # 상태 루트를 tmp 로 주입한다 — 안 하면 로더가 실 data/state 의 재교정 원장(예: 28.07억)을
+    # 따라가서 '기본값' 단정이 실데이터에 따라 흔들린다(테스트 격리).
+    loaded = load_entry_confirm_params(Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"))
     default = EntryConfirmParams()
     # 임계값은 이론 prior 그대로다. 다만 로더는 "이 필드는 재교정 원장을 따라간다"는 계보를
     # 함께 각인한다(L1-1 — 월 경계에서 부팅값으로 굳지 않게).
