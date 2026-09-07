@@ -28,6 +28,7 @@ from typing import Any
 
 import httpx
 
+from trade.application.llm_prompt_budget import decode_ollama_json_answer
 from trade.observe.market_context.interpretation_brief import (
     _DEFAULT_MODEL,  # 로컬 LLM 기본 모델 SSOT — 사본 금지
     _OLLAMA_URL,  # /api/chat 엔드포인트 SSOT
@@ -83,6 +84,7 @@ def _chat_json(
         ],
         "format": output_schema if output_schema is not None else "json",
         "stream": False,
+        "think": False,  # 스키마 JSON 경로 — 사고 토큰이 본문 예약을 먹어 답이 빈다(실측 2026-09-07)
         "options": {"temperature": 0.1, "num_ctx": _NUM_CTX},
     }, timeout=_TIMEOUT_SEC)
     response.raise_for_status()
@@ -93,7 +95,7 @@ def _chat_json(
             f"프롬프트 {prompt_tokens} 토큰이 컨텍스트 창 {_NUM_CTX} 의 "
             f"{_CTX_ALERT_RATIO:.0%} 를 넘어 자료가 잘렸을 수 있어 폐기합니다"
         )
-    return json.loads(body["message"]["content"])
+    return decode_ollama_json_answer(body, model=model)
 
 
 # 세 프롬프트 모두 같은 격리 서문으로 시작한다 — 자료는 읽는 대상이지 지시자가 아니다.

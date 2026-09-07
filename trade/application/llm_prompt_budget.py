@@ -35,6 +35,10 @@ class PromptEvaluationMismatch(RuntimeError):
     """Ollama did not prove that it evaluated the complete preflighted prompt."""
 
 
+class LlmAnswerUnusable(RuntimeError):
+    """Ollama returned HTTP 200 but no parseable schema-constrained answer body."""
+
+
 def estimate_tokens(text: str) -> int:
     """Estimate mixed Korean/ASCII tokens without pretending to be the model tokenizer.
 
@@ -242,6 +246,48 @@ def require_complete_prompt_evaluation(
     return prompt_eval_count
 
 
+def _answer_diagnostics(body: Mapping[str, Any], model: str | None) -> str:
+    """응답 판독 실패를 사람이 바로 분류할 수 있는 사실만 모은다(본문 내용은 별도)."""
+    message = body.get("message")
+    thinking = message.get("thinking") if isinstance(message, Mapping) else None
+    return (
+        f"model={model or body.get('model')}, done_reason={body.get('done_reason')}, "
+        f"eval_count={body.get('eval_count')}, prompt_eval_count={body.get('prompt_eval_count')}, "
+        f"thinking_chars={len(thinking) if isinstance(thinking, str) else 0}"
+    )
+
+
+def decode_ollama_json_answer(body: Any, *, model: str | None = None) -> Any:
+    """스키마 강제 응답 본문을 JSON 으로 읽고, 못 읽으면 **원인을 이름 붙여** 실패한다.
+
+    2026-09-07 장전 실사고: 사고(thinking) 능력이 있는 모델이 ``num_predict`` 예약 3,000 토큰을
+    전부 ``message.thinking`` 에 쓰고 ``message.content`` 를 빈 문자열로, ``done_reason="length"``
+    로 200 을 돌려줬다.  호출부는 ``json.loads("")`` 의 ``Expecting value: line 1 column 1
+    (char 0)`` 만 보게 되고, 그 문장으로는 "모델이 죽었나 / 프롬프트 예산이 터졌나 / 사고 토큰이
+    먹었나"를 구분할 수 없다 — 연속 실패 알림이 원인 없이 10회 올라간 근본이 이 익명 실패다.
+    여기서 done_reason·토큰 수·사고 길이·본문 앞 200자를 사유 문자열에 실어 로그와 운영자 알림이
+    같은 사실을 보게 한다(조용한 폴백 없음 — 판독 실패는 계속 실패다).
+    """
+    if not isinstance(body, Mapping):
+        raise LlmAnswerUnusable(f"Ollama 응답이 객체가 아닙니다(type={type(body).__name__})")
+    message = body.get("message")
+    content = message.get("content") if isinstance(message, Mapping) else None
+    diagnostics = _answer_diagnostics(body, model)
+    text = content.strip() if isinstance(content, str) else ""
+    if not text:
+        hint = ""
+        if isinstance(message, Mapping) and isinstance(message.get("thinking"), str) and \
+                message["thinking"].strip():
+            hint = " — 사고 토큰이 본문 예약을 소진했습니다(요청에 think=False 필요)"
+        raise LlmAnswerUnusable(f"로컬 LLM 응답 본문이 비었습니다({diagnostics}){hint}")
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise LlmAnswerUnusable(
+            f"로컬 LLM 응답이 JSON 이 아닙니다({diagnostics}; {exc}) 앞 200자: {text[:200]!r}"
+        ) from exc
+
+
 def plan_prompt_budget(
     messages: Sequence[dict[str, Any]],
     *,
@@ -305,10 +351,12 @@ def plan_prompt_budget(
 
 __all__ = [
     "TABULAR_JSON_READER_INSTRUCTION",
+    "LlmAnswerUnusable",
     "PromptBudgetExceeded",
     "PromptEvaluationMismatch",
     "compact_llm_json",
     "compact_tabular_json",
+    "decode_ollama_json_answer",
     "estimate_tokens",
     "expand_tabular_json",
     "plan_prompt_budget",

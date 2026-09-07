@@ -8,6 +8,9 @@
 """
 from __future__ import annotations
 
+import pytest
+from trade.application import strategy_extraction
+from trade.application.llm_prompt_budget import LlmAnswerUnusable
 from trade.application.strategy_extraction import (
     classify_doc_kind,
     extract_strategy_proposals,
@@ -311,3 +314,28 @@ def test_verdict_assist_failure_leaves_the_machine_verdict_intact():
     )
     assert proposals[0].catalog.verdict == CATALOG_VERDICT_EXISTS
     assert proposals[0].catalog.llm_note is None
+
+
+def test_schema_json_call_disables_thinking_and_names_an_empty_answer(monkeypatch) -> None:
+    """형제 경로와 같은 클래스 수리(2026-09-07): 사고 토큰이 스키마 본문 예약을 먹는 것을 막는다."""
+    seen: dict = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "message": {"role": "assistant", "content": "", "thinking": "생각" * 100},
+                "done_reason": "length", "eval_count": 3000, "prompt_eval_count": 900,
+            }
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    monkeypatch.setattr(strategy_extraction.httpx, "post", fake_post)
+    with pytest.raises(LlmAnswerUnusable, match="본문이 비었습니다"):
+        strategy_extraction._chat_json("gemma4:12b", "system", {"doc": "본문"})
+
+    assert seen["think"] is False

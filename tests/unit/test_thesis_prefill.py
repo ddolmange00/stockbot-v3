@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from trade.application import thesis_draft
+from trade.application.llm_prompt_budget import LlmAnswerUnusable
 from trade.application.quote_poll import poll_once
 from trade.application.thesis_draft import (
     ThesisDraft,
@@ -285,3 +287,28 @@ def test_desk_form_keeps_submission_on_a_separate_human_click():
     assert "pfPostJob" not in draft_fn and "submitAdmission" not in draft_fn
     # 제출 버튼은 그대로 사람이 누르는 자리 하나다.
     assert desk.count('onclick="submitAdmission(') == 1
+
+
+def test_draft_schema_call_disables_thinking_and_names_an_empty_answer(monkeypatch) -> None:
+    """AI 초안도 스키마 JSON 경로다 — 사고 토큰이 본문을 굶기면 사유를 이름 붙여 실패한다."""
+    seen: dict = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "message": {"role": "assistant", "content": "", "thinking": "생각" * 100},
+                "done_reason": "length", "eval_count": 3000, "prompt_eval_count": 900,
+            }
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    monkeypatch.setattr(thesis_draft.httpx, "post", fake_post)
+    with pytest.raises(LlmAnswerUnusable, match="본문이 비었습니다"):
+        thesis_draft._chat_json("gemma4:12b", {"종목": "005930"})
+
+    assert seen["think"] is False

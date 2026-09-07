@@ -27,6 +27,7 @@ from trade.application.llm_prompt_budget import (
     TABULAR_JSON_READER_INSTRUCTION,
     PromptBudgetExceeded,
     compact_llm_json,
+    decode_ollama_json_answer,
     plan_prompt_budget,
     require_complete_prompt_evaluation,
 )
@@ -1667,6 +1668,10 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
         "model": model,
         "messages": messages,
         "format": output_schema, "stream": False,
+        # 스키마 JSON 경로 — 사고 토큰이 num_predict 를 먹어 본문이 빈 채로 온다(형제 호출부와 동일
+        # 관례). 실측 2026-09-07 장전: think 미지정이면 eval_count 3,000 을 전부 thinking 에 쓰고
+        # content="" · done_reason="length"; think=False 면 같은 프롬프트가 318 토큰·22초에 정상 JSON.
+        "think": False,
         "options": {
             "temperature": 0.15, "num_ctx": num_ctx,
             "num_predict": _RESERVED_OUTPUT_TOKENS,
@@ -1675,7 +1680,7 @@ def _default_generate(model: str, facts: dict[str, Any]) -> Any:
     response.raise_for_status()
     body = response.json()
     require_complete_prompt_evaluation(budget, body.get("prompt_eval_count"))
-    return json.loads(body["message"]["content"])
+    return decode_ollama_json_answer(body, model=model)
 
 
 def _facts_digest(facts: Any) -> str:
@@ -1795,6 +1800,9 @@ def generate_trader_advice(
                 errors.append(f"{attempt}회차 {type(exc).__name__}: {exc}"[:300])
                 if isinstance(exc, PromptBudgetExceeded):
                     break
+                # 호출 자체가 실패했으면 출력 계약은 돌지도 않았다. 사유를 두 겹으로 적으면 운영자
+                # 알림(앞 200자)에서 진짜 원인이 밀려난다 — 2026-09-07 장전 알림이 그 상태였다.
+                continue
             if advice is not None:
                 break
             errors.append(f"{attempt}회차 출력 계약 불일치")

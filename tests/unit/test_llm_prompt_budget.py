@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 from trade.application.llm_prompt_budget import (
+    LlmAnswerUnusable,
     PromptBudgetExceeded,
     PromptEvaluationMismatch,
     compact_tabular_json,
+    decode_ollama_json_answer,
     expand_tabular_json,
     plan_prompt_budget,
     require_complete_prompt_evaluation,
@@ -91,3 +96,95 @@ def test_post_call_guard_rejects_suspiciously_small_exact_count() -> None:
 
     with pytest.raises(PromptEvaluationMismatch, match="입력 절단 의심"):
         require_complete_prompt_evaluation(receipt, 10)
+
+
+# ── 답 본문 판독(2026-09-07 장전 실사고 재현 fixture) ──────────────────────────
+# 실측 캡처: gemma4:12b 가 num_predict 3,000 을 전부 message.thinking 에 쓰고 content 를 비운 채
+# done_reason="length" 로 200 을 돌려줬다.  호출부는 json.loads("") 의 "Expecting value: line 1
+# column 1 (char 0)" 만 봤고, 그 문장으로는 "모델이 죽었나 / 예산이 터졌나 / 사고가 먹었나"를
+# 구분할 수 없어 10회 연속 실패 알림이 원인 없이 올라갔다.
+_THINKING_STARVED_BODY = {
+    "model": "gemma4:12b",
+    "message": {"role": "assistant", "content": "", "thinking": "가" * 9_256},
+    "done": True,
+    "done_reason": "length",
+    "prompt_eval_count": 6_931,
+    "eval_count": 3_000,
+}
+
+
+def test_empty_answer_after_thinking_names_the_raw_cause() -> None:
+    with pytest.raises(LlmAnswerUnusable) as excinfo:
+        decode_ollama_json_answer(_THINKING_STARVED_BODY, model="gemma4:12b")
+
+    message = str(excinfo.value)
+    assert "본문이 비었습니다" in message
+    assert "done_reason=length" in message
+    assert "eval_count=3000" in message
+    assert "thinking_chars=9256" in message
+    assert "think=False" in message  # 처방까지 사유에 실린다
+
+
+def test_non_json_answer_carries_the_raw_prefix() -> None:
+    body = {
+        "message": {"content": '```json\n{"desk_stance": "WAIT"}\n```'},
+        "done_reason": "stop", "eval_count": 42,
+    }
+
+    with pytest.raises(LlmAnswerUnusable, match="JSON 이 아닙니다"):
+        decode_ollama_json_answer(body, model="gemma4:12b")
+
+    with pytest.raises(LlmAnswerUnusable) as excinfo:
+        decode_ollama_json_answer(body, model="gemma4:12b")
+    assert "```json" in str(excinfo.value)  # 원문 앞부분을 그대로 싣는다
+
+
+def test_valid_answer_is_returned_unchanged() -> None:
+    body = {"message": {"content": ' {"desk_stance": "WAIT"} '}, "done_reason": "stop"}
+
+    assert decode_ollama_json_answer(body) == {"desk_stance": "WAIT"}
+
+
+def _schema_json_ollama_calls() -> list[tuple[str, int, dict[str, ast.AST]]]:
+    """레포의 모든 ``httpx.post(<ollama chat url>, json={...})`` 중 스키마 강제 호출만 고른다."""
+    repo = Path(__file__).resolve().parents[2]
+    found: list[tuple[str, int, dict[str, ast.AST]]] = []
+    for py in sorted((repo / "trade").rglob("*.py")):
+        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "post"):
+                continue
+            target = node.args[0] if node.args else None
+            if not (isinstance(target, ast.Name)
+                    and target.id in {"_OLLAMA_URL", "OLLAMA_CHAT_URL"}):
+                continue
+            payload = next(
+                (kw.value for kw in node.keywords if kw.arg == "json"), None,
+            )
+            if not isinstance(payload, ast.Dict):  # 변수로 조립하는 호출부는 자기 테스트가 지킨다
+                continue
+            keys = {
+                key.value: value
+                for key, value in zip(payload.keys, payload.values, strict=True)
+                if isinstance(key, ast.Constant) and isinstance(key.value, str)
+            }
+            if "format" in keys:
+                found.append((str(py.relative_to(repo)), node.lineno, keys))
+    return found
+
+
+def test_every_schema_json_ollama_call_disables_thinking() -> None:
+    """클래스 잠금(2026-09-07 장전 실사고): 스키마 JSON 호출부는 예외 없이 ``think=False``.
+
+    2026-09-05 에 형제 7곳을 고칠 때 ``desk_trader_advisor`` 한 곳이 빠졌고, 그 한 곳이 장전 계획
+    10회 연속 실패로 돌아왔다.  새 호출부가 같은 방식으로 빠지는 것을 사람 눈이 아니라 이 테스트가
+    막는다(사고 토큰이 ``num_predict`` 예약을 먹으면 ``content=""`` 로 200 이 온다).
+    """
+    calls = _schema_json_ollama_calls()
+    assert len(calls) >= 8  # 스캐너가 조용히 0건으로 죽지 않는다
+    missing = [
+        f"{path}:{line}" for path, line, keys in calls
+        if not (isinstance(keys.get("think"), ast.Constant) and keys["think"].value is False)
+    ]
+    assert not missing, f"스키마 JSON Ollama 호출부에 think=False 누락: {missing}"

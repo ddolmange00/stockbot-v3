@@ -17,6 +17,7 @@ from trade.application.desk_trader_advisor import (
     generate_trader_advice,
     validate_trader_advice,
 )
+from trade.application.llm_prompt_budget import LlmAnswerUnusable
 from trade.shared.utils.atomic_json import write_json
 
 from dashboard.app import create_app
@@ -626,6 +627,84 @@ def test_ollama_call_binds_a_batch_exact_json_schema_not_syntax_only_json(monkey
         "MANAGE_ONLY", "RISK_OFF", "SELECTIVE", "WAIT",
     ]
     assert validate_trader_advice(raw, sheets[0]) is not None
+
+
+def _fake_ollama(monkeypatch, body: dict) -> dict:
+    """호출 본문을 캡처하고 지정한 Ollama 응답을 그대로 돌려준다."""
+    seen: dict = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return body
+
+    def fake_post(url, json=None, timeout=None):
+        seen.update(json)
+        return Response()
+
+    monkeypatch.setattr(desk_trader_advisor.httpx, "post", fake_post)
+    return seen
+
+
+def test_schema_call_disables_thinking_so_the_answer_keeps_its_token_reservation(
+    monkeypatch,
+) -> None:
+    """장전 실사고(2026-09-07): 사고 토큰이 num_predict 를 전부 먹어 본문이 빈 채로 돌아왔다."""
+    facts = build_trader_fact_sheets(_snapshot(_scenario()))[0].facts
+    seen = _fake_ollama(monkeypatch, {
+        "message": {"content": json.dumps(_batch_output(facts), ensure_ascii=False)},
+        "prompt_eval_count": 4000,
+    })
+
+    desk_trader_advisor._default_generate("gemma4:12b", facts)
+
+    assert seen["think"] is False
+    assert seen["options"]["num_predict"] == desk_trader_advisor._RESERVED_OUTPUT_TOKENS
+
+
+def test_thinking_starved_empty_answer_reports_the_raw_cause_not_a_bare_json_error(
+    monkeypatch,
+) -> None:
+    """실측 캡처 그대로: content 빈 문자열 + done_reason=length + thinking 9,256자."""
+    facts = build_trader_fact_sheets(_snapshot(_scenario()))[0].facts
+    _fake_ollama(monkeypatch, {
+        "model": "gemma4:12b",
+        "message": {"role": "assistant", "content": "", "thinking": "가" * 9_256},
+        "done": True, "done_reason": "length",
+        "prompt_eval_count": 4000, "eval_count": 3000,
+    })
+
+    with pytest.raises(LlmAnswerUnusable) as excinfo:
+        desk_trader_advisor._default_generate("gemma4:12b", facts)
+
+    message = str(excinfo.value)
+    assert "본문이 비었습니다" in message and "done_reason=length" in message
+    assert "thinking_chars=9256" in message
+
+
+def test_batch_failure_message_carries_the_reason_without_a_false_contract_verdict(
+    tmp_path,
+) -> None:
+    """실패 사유가 알림 앞 200자에 남는다 — 계약 검증은 돌지도 않았는데 '불일치'로 덧칠하지 않는다."""
+    def starved(_model, _facts):
+        raise LlmAnswerUnusable(
+            "로컬 LLM 응답 본문이 비었습니다(model=gemma4:12b, done_reason=length, "
+            "eval_count=3000, prompt_eval_count=6931, thinking_chars=9256) — "
+            "사고 토큰이 본문 예약을 소진했습니다(요청에 think=False 필요)"
+        )
+
+    with pytest.raises(TraderAdviceUnavailable) as excinfo:
+        generate_trader_advice(
+            _snapshot(_scenario()), state_dir=tmp_path, model="gemma4:12b", force=True,
+            generate_fn=starved,
+        )
+
+    message = str(excinfo.value)
+    assert "본문이 비었습니다" in message and "done_reason=length" in message
+    assert "출력 계약 불일치" not in message
+    assert message.count("1회차") == 1 and message.count("2회차") == 1
 
 
 def test_empty_batch_schema_locks_opportunities_to_zero_items() -> None:
