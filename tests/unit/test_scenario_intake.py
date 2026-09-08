@@ -901,3 +901,19 @@ def test_counter_trend_evidence_string_matches_the_scenario_entry_label():
     assert leadership_evidence(
         rec.candidate_view.engine_votes, entry_strategy=rec.entry_strategy
     ) == (LEADERSHIP_EVIDENCE[TAG_COUNTER_TREND_LEADER].line(),)
+
+
+def test_rescue_skips_a_setup_the_match_set_already_rejected() -> None:
+    """2026-09-08 22:0x crash-loop 발원지: REJECTED 셋업을 rescue 가 재적재 → 루프 projection 불가."""
+    from types import SimpleNamespace
+
+    from trade.entry.scenario_intake import _match_set_rejects
+    def _cand(outcomes):
+        ms = None if outcomes is None else SimpleNamespace(outcomes=[
+            SimpleNamespace(playbook=pb, status=SimpleNamespace(value=st)) for pb, st in outcomes])
+        return SimpleNamespace(symbol="388210", scenario_match_set=ms)
+    assert _match_set_rejects(_cand([("SWING_BREAKOUT", "REJECTED")]), "SWING_BREAKOUT") is True
+    assert _match_set_rejects(_cand([("SWING_BREAKOUT", "SUPPORTED")]), "SWING_BREAKOUT") is False
+    # match-set 이 없거나 그 playbook 의 outcome 이 없는 후보 = 진짜 '시나리오 없음' → rescue 대상 유지
+    assert _match_set_rejects(_cand(None), "SWING_BREAKOUT") is False
+    assert _match_set_rejects(_cand([("INTRADAY_ORB", "REJECTED")]), "SWING_BREAKOUT") is False

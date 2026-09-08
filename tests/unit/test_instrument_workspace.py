@@ -338,3 +338,22 @@ def test_scenario_analysis_revision_drift_follows_the_same_temporal_rule() -> No
     assert warned["errors"] == []
     assert [item["code"] for item in warned["warnings"]] == ["SCENARIO_FROM_EARLIER_ANALYSIS"]
     assert [item["code"] for item in errored["errors"]] == ["SCENARIO_ANALYSIS_MISMATCH"]
+
+
+def test_bar_revision_drift_across_rescans_is_a_warning_not_corruption() -> None:
+    """2026-09-08 실측 755건: 장중 재스캔이 봉 캐시를 갱신하면 bar_revision 이 바뀐다 — 시간 공존."""
+    scenario = _scenario()
+    scenario["bar_revision"] = "bars.rev-earlier"
+    section = build_instrument_workspace_section(
+        analysis_items=[_analysis()],
+        chart_items=[{
+            "symbol": "005930", "market": "KR",
+            "bar_set_id": "bars_111111111111111111111111",
+        }],
+        candidate_rows=[_candidate()],
+        watchlist_rows=[], scenario_rows=[scenario], position_rows=[],
+    )
+    (workspace,) = section["items"]
+    assert section["errors"] == [] and section["status"] == "VALID"
+    assert workspace["scenario_refs"] == []          # no-fallback 계약 불변 — 등급만 바뀐다
+    assert "SCENARIO_FROM_EARLIER_BARS" in {item["code"] for item in section["warnings"]}
