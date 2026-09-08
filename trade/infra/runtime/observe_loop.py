@@ -282,7 +282,10 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
-from trade.strategy.scenario_matcher import project_candidate_for_playbook
+from trade.strategy.scenario_matcher import (
+    UnsupportedScenarioSetup,
+    project_candidate_for_playbook,
+)
 from trade.strategy.signals.enrich.news import TAG_NEWS_VELOCITY
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from trade.strategy.strategy_spec import (
@@ -320,6 +323,18 @@ _WATCHLIST_DEMOTE_LOCK_TIMEOUT_S = 1.0
 _WATCHER_PARAMS = WatcherParams()
 
 log = get_logger(__name__)
+
+
+_UNSUPPORTED_SETUP_LOGGED: set[str] = set()
+
+
+def _log_unsupported_setup_once(symbol: str, detail: str) -> None:
+    """같은 후보를 틱마다 경고하면 로그가 잠긴다 — 심볼당 1회 WARNING, 이후는 DEBUG."""
+    if symbol in _UNSUPPORTED_SETUP_LOGGED:
+        log.debug("candidate_setup_unsupported_skip", extra={"symbol": symbol})
+        return
+    _UNSUPPORTED_SETUP_LOGGED.add(symbol)
+    log.warning("candidate_setup_unsupported_skip", extra={"symbol": symbol, "detail": detail})
 
 
 def _finite_pos_or_none(value: float | None) -> float | None:
@@ -1555,19 +1570,25 @@ def observe_once(
                 )
             continue
         _kos_vol = _regime.realized_vol_annual_pct if _regime is not None else None
-        entry_evals[sym] = _dry_run_entry(
-            obs,
-            candidate,
-            snap,
-            gate_decisions[sym].allowed,
-            scheduler=scheduler,
-            now_mono=now_mono,
-            kospi_regime_state=kospi_state,  # P3 레짐x전략 배수 입력(pass-level 1회 산출)
-            kosdaq_regime_state=kosdaq_state,  # 안 B: board=KOSDAQ 후보 라우팅용(pass-level 1회 산출)
-            kospi_realized_vol_pct=_kos_vol,
-            now=now or utc_now(),  # S0D X-A: VI 재개-hold 타이밍(wall-clock)
-            scenario_state_fn=_scn_state_fn,  # W1-C1: 리테스트 emission 강등 리더
-        )
+        try:
+            entry_evals[sym] = _dry_run_entry(
+                obs,
+                candidate,
+                snap,
+                gate_decisions[sym].allowed,
+                scheduler=scheduler,
+                now_mono=now_mono,
+                kospi_regime_state=kospi_state,  # P3 레짐x전략 배수 입력(pass-level 1회 산출)
+                kosdaq_regime_state=kosdaq_state,  # 안 B: board=KOSDAQ 후보 라우팅용(pass-level 1회 산출)
+                kospi_realized_vol_pct=_kos_vol,
+                now=now or utc_now(),  # S0D X-A: VI 재개-hold 타이밍(wall-clock)
+                scenario_state_fn=_scn_state_fn,  # W1-C1: 리테스트 emission 강등 리더
+            )
+        except UnsupportedScenarioSetup as exc:
+            # 한 후보의 셋업 불일치는 그 후보를 건너뛸 사유이지 루프를 죽일 사유가 아니다
+            # (2026-09-08 22:0x crash-loop 실사고 — 발원지는 rescue 의 REJECTED 셋업 재적재).
+            _log_unsupported_setup_once(sym, str(exc))
+            continue
         # ③-b: 이 후보의 **2차 setup**(primary 외 eligible)들을 primary_override 로 재평가 → 공존 진입 축.
         # side-effect(VI observe·scheduler.record) 재기록 안 함(record_side_effects=False·이중 기록 방지).
         _eligible = _eligible_setup_playbooks(candidate)
@@ -2516,7 +2537,7 @@ def _dry_run_entry(
     if _setup_playbook is not None:
         projected = project_candidate_for_playbook(candidate, _setup_playbook)
         if projected is None:
-            raise ValueError(
+            raise UnsupportedScenarioSetup(
                 f"unsupported scenario setup {candidate.symbol}:{_setup_playbook}"
             )
         candidate = projected

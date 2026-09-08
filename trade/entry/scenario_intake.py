@@ -68,6 +68,21 @@ from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 
 log = get_logger(__name__)
 
+
+def _match_set_rejects(it: CandidateItem, playbook: str) -> bool:
+    """후보의 scenario_match_set 에 그 playbook 의 outcome 이 있고 SUPPORTED 가 아니면 True.
+
+    match-set 자체가 없거나 그 playbook 의 outcome 이 없으면 False(= 진짜 '시나리오 없음', rescue 가
+    다루는 부류). 판정 어휘는 match-set outcome status 가 SSOT 다.
+    """
+    match_set = getattr(it, "scenario_match_set", None)
+    if match_set is None:
+        return False
+    for outcome in getattr(match_set, "outcomes", ()) or ():
+        if outcome.playbook == playbook:
+            return outcome.status.value != "SUPPORTED"
+    return False
+
 # W6-S4: 전환 요약 durable JSON 스키마 마커(surface_export._read_intake_summary 가 검증). 형상 변경 시 bump.
 SCENARIO_INTAKE_SUMMARY_SCHEMA = "scenario_intake_summary.v1"
 
@@ -775,6 +790,7 @@ def rescue_scenarioless_candidates(
     active_keys = set(store.state_map().keys())
     cooldowns = store.cooldowns(now=now)
     eligible: list[tuple[CandidateItem, str]] = []
+    setup_rejected = 0
     cap = max(0, top_n)
     for it in cf.candidates:
         if len(eligible) >= cap:
@@ -783,6 +799,12 @@ def rescue_scenarioless_candidates(
             continue
         primary = select_primary_playbook(it.allowed_playbooks, style=it.style)
         if primary is None:
+            continue
+        # match-set 이 그 셋업을 이미 REJECTED 로 판정했으면 rescue 대상이 아니다 — 좌표가 없어서가
+        # 아니라 thesis 가 기각된 것이고, 재산출해 큐에 넣으면 observe 루프가 projection 불가로
+        # 그 후보를 건너뛴다(2026-09-08 22:0x crash-loop 의 발원지).
+        if _match_set_rejects(it, primary):
+            setup_rejected += 1
             continue
         if (it.symbol, primary) in active_keys:
             continue
@@ -799,6 +821,8 @@ def rescue_scenarioless_candidates(
     enqueued_new = 0
     updated = 0
     skipped: dict[str, int] = {}
+    if setup_rejected:
+        skipped["setup_rejected"] = setup_rejected
     for it, primary in eligible:
         try:
             swing = swing_low_fn(it.symbol)

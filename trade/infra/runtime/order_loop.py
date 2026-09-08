@@ -332,7 +332,10 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
-from trade.strategy.scenario_matcher import project_candidate_for_playbook
+from trade.strategy.scenario_matcher import (
+    UnsupportedScenarioSetup,
+    project_candidate_for_playbook,
+)
 from trade.strategy.signals.enrich.news import TAG_NEWS_VELOCITY
 from trade.strategy.strategy_spec import (
     eligible_setup_playbooks,
@@ -3846,7 +3849,7 @@ def _evaluate_and_submit_entry(
     if _setup_playbook is not None:
         projected = project_candidate_for_playbook(candidate, _setup_playbook)
         if projected is None:
-            raise ValueError(
+            raise UnsupportedScenarioSetup(
                 f"unsupported scenario setup {candidate.symbol}:{_setup_playbook}"
             )
         candidate = projected
@@ -6038,7 +6041,8 @@ def _tick_entry(
                 {intent.symbol: intent for intent in ledger.open_buys.values()},
                 snapshots, ledger.last_price,
             ).gross_krw
-            eval_row, submission = _evaluate_and_submit_entry(
+            try:
+              eval_row, submission = _evaluate_and_submit_entry(
                 runtime, rt, candidate, snap, gate_open,
                 now=now,
                 open_symbols=frozenset(committed_open),
@@ -6068,7 +6072,14 @@ def _tick_entry(
                 open_setup_keys=frozenset(committed_setup_keys),  # (symbol, strategy) dedup 축
                 fire_gate=fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
                 scenario_state_fn=scenario_state_fn,  # W1-C1: 리테스트 emission 강등 리더(None=미배선)
-            )
+              )
+            except UnsupportedScenarioSetup as exc:
+                # observe 루프와 같은 규율 — 셋업 projection 불가 후보는 건너뛴다(주문 0·루프 생존).
+                log.warning(
+                    "candidate_setup_unsupported_skip",
+                    extra={"symbol": candidate.symbol, "detail": str(exc)},
+                )
+                continue
             # entry_evals 는 심볼 키(관측 축 불변) — primary(첫 setup)의 eval_row 만 기록(대시보드 하위호환).
             if _record_se:
                 entry_evals[candidate.symbol] = eval_row

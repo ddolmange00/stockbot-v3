@@ -293,7 +293,13 @@ def build_instrument_workspace_section(
                     )
                 continue
             if bar_revision is None or _text(row, "bar_revision") != bar_revision:
-                _error(errors, symbol, "SCENARIO_BAR_MISMATCH", "scenario bar revision differs")
+                # 장중 재스캔이 봉 캐시를 갱신하면 bar_revision 이 바뀐다(2026-09-08 실측 755건) —
+                # 시나리오가 그 이전 봉을 pin 한 것은 시간 공존이지 손상이 아니다(§3-K: 후보·분석
+                # 링크와 같은 판정). 링크는 여전히 넣지 않는다(no-fallback), 등급만 warning.
+                _warning(
+                    warnings, symbol, "SCENARIO_FROM_EARLIER_BARS",
+                    "scenario bar revision differs from the current bar set",
+                )
                 continue
             trading_view_id = _text(row, "trading_scenario_view_id")
             if trading_view_id is None:

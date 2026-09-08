@@ -31,6 +31,15 @@ _HARD_REJECT_GAPS = frozenset({
 })
 
 
+class UnsupportedScenarioSetup(ValueError):
+    """후보의 primary 셋업을 match-set 이 SUPPORTED 로 보지 않아 projection 이 불가한 경우.
+
+    ValueError 하위형인 이유 = 기존 호출부·테스트 계약(ValueError) 보존. 진입 루프는 이 예외만
+    골라 **후보 단위로 건너뛴다**(다른 예외는 여전히 supervisor 의 crash/restart 경로).
+    2026-09-08 22:0x 실사고: rescue 가 REJECTED 셋업 시나리오를 큐에 넣어 observe 루프가 crash-loop.
+    """
+
+
 def project_candidate_for_playbook(
     item: CandidateItem,
     playbook: str,
