@@ -159,14 +159,14 @@ def compact_llm_json(value: Any) -> str:
     )
 
 
-def prompt_budget_receipt(
-    messages: Sequence[dict[str, Any]],
-    *,
-    num_ctx: int,
-    reserved_output_tokens: int,
-    output_schema: object | None = None,
-    safety_margin_tokens: int = 0,
-) -> dict[str, int | str]:
+def _estimate_request(
+    messages: Sequence[dict[str, Any]], output_schema: object | None,
+) -> tuple[int, int, int, int]:
+    """(message, schema, raw, calibrated) 토큰 추정 — 요청 크기의 **단일 계량자**.
+
+    영수증(:func:`prompt_budget_receipt`)과 소요량(:func:`prompt_required_tokens`)이 이 함수만
+    쓰기 때문에, 배치를 편성하는 쪽과 발사 직전 게이트가 서로 다른 수량을 볼 수 없다.
+    """
     text = "\n".join(str(message.get("content") or "") for message in messages)
     message_tokens = estimate_tokens(text)
     schema_tokens = (
@@ -180,6 +180,41 @@ def prompt_budget_receipt(
     # counted as 14,957.  Calibrate the preflight instead of relying on Ollama's silently truncated
     # post-call count.  The separate margin remains for prompt-template/version drift.
     estimated = math.ceil(raw_estimated * TOKEN_ESTIMATE_CALIBRATION)
+    return message_tokens, schema_tokens, raw_estimated, estimated
+
+
+def prompt_required_tokens(
+    messages: Sequence[dict[str, Any]],
+    *,
+    reserved_output_tokens: int,
+    output_schema: object | None = None,
+    safety_margin_tokens: int = DEFAULT_SAFETY_MARGIN_TOKENS,
+) -> int:
+    """이 요청이 요구하는 컨텍스트 총량(추정 프롬프트 + 응답 예약 + 안전 마진).
+
+    :func:`plan_prompt_budget` 이 ``max_num_ctx`` 와 비교하는 바로 그 수량이다. 요청을 **만드는**
+    쪽(배치 편성)이 이 함수로 미리 재면, 발사 직전 게이트가 거부할 배치를 애초에 만들지 않는다.
+
+    2026-09-08 장전 실사고의 근본이 이 분리였다: 편성은 사실 시트 **바이트**(≤48,000)로 맞추고
+    게이트는 **토큰**으로 판정했는데, 두 수량의 비는 한글/ASCII 혼합비에 따라 달라져 같은
+    48,000 B 배치가 22,484~22,641 토큰으로 흩어졌다(창 22,528 을 걸침). 그 결과 4배치 중 3개가
+    ``PromptBudgetExceeded`` 로 죽고 장전 계획 전체가 발행되지 않았다.
+    """
+    _messages, _schema, _raw, estimated = _estimate_request(messages, output_schema)
+    return estimated + reserved_output_tokens + safety_margin_tokens
+
+
+def prompt_budget_receipt(
+    messages: Sequence[dict[str, Any]],
+    *,
+    num_ctx: int,
+    reserved_output_tokens: int,
+    output_schema: object | None = None,
+    safety_margin_tokens: int = 0,
+) -> dict[str, int | str]:
+    message_tokens, schema_tokens, raw_estimated, estimated = _estimate_request(
+        messages, output_schema,
+    )
     available = num_ctx - reserved_output_tokens
     return {
         "contract": "local_llm_prompt_preflight.v4.calibrated_lossless_tabular",
@@ -328,7 +363,12 @@ def plan_prompt_budget(
         safety_margin_tokens=safety_margin_tokens,
     )
     estimated = int(maximum["estimated_prompt_tokens"])
-    required = estimated + reserved_output_tokens + safety_margin_tokens
+    required = prompt_required_tokens(
+        messages,
+        reserved_output_tokens=reserved_output_tokens,
+        output_schema=output_schema,
+        safety_margin_tokens=safety_margin_tokens,
+    )
     if required > max_num_ctx:
         raise PromptBudgetExceeded(
             "LLM 전체 요청이 구성된 최대 컨텍스트를 초과했습니다 "
@@ -361,6 +401,7 @@ __all__ = [
     "expand_tabular_json",
     "plan_prompt_budget",
     "prompt_budget_receipt",
+    "prompt_required_tokens",
     "require_complete_prompt_evaluation",
     "require_prompt_budget",
 ]

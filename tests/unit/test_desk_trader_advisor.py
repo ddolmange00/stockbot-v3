@@ -17,7 +17,7 @@ from trade.application.desk_trader_advisor import (
     generate_trader_advice,
     validate_trader_advice,
 )
-from trade.application.llm_prompt_budget import LlmAnswerUnusable
+from trade.application.llm_prompt_budget import LlmAnswerUnusable, plan_prompt_budget
 from trade.shared.utils.atomic_json import write_json
 
 from dashboard.app import create_app
@@ -334,21 +334,157 @@ def test_oversized_fixed_context_is_compacted_instead_of_failing_the_whole_plan(
     assert sheet_bytes <= desk_trader_advisor._MAX_FACT_SHEET_BYTES
 
 
-def test_prompt_budget_still_fails_closed_when_the_ladder_is_exhausted(
+def test_ladder_exhausted_row_is_left_unjudged_with_a_reason_not_a_dead_plan(
     tmp_path, monkeypatch,
 ) -> None:
-    """뮤테이션: 예산을 더 줄이면 사다리를 다 써도 못 맞추고 **정직하게** 실패한다(무음 통과 금지)."""
+    """사다리를 다 써도 안 들어가는 행은 **그 행만** 사유와 함께 미판단이다(무음 통과·전체 사망 금지).
+
+    구 계약은 여기서 ``TraderAdviceUnavailable`` 을 던져 한 행이 세션 LLM 판단을 0 으로 만들었다
+    (77f6e39c 의 identity 결손과 같은 결합). 지금은 그 행만 빠지고 나머지는 계속 심사된다.
+    """
     monkeypatch.setattr(desk_trader_advisor, "_MAX_FACT_SHEET_BYTES", 3_000)
     snapshot = _bloated_snapshot(_scenario())
     calls = []
 
-    with pytest.raises(TraderAdviceUnavailable, match="프롬프트 예산"):
-        generate_trader_advice(
-            snapshot, state_dir=tmp_path, generate_fn=lambda *_: calls.append(True)
+    plan = build_trader_fact_sheet_plan(snapshot)
+    advice, _cached = generate_trader_advice(
+        snapshot, state_dir=tmp_path,
+        generate_fn=lambda *_: calls.append(True) or _valid_output(),
+    )
+
+    # 최대 압축에서도 안 들어가므로 LLM 은 호출되지 않는다(무음 통과 금지 = 부르지도 않고 넘기지도 않음).
+    assert calls == []
+    assert plan.evaluated_scenario_count == 0
+    assert [row["scenario_id"] for row in plan.oversized_scenarios] == ["sc-1"]
+    assert desk_trader_advisor.OVERSIZED_SCENARIO_REASON in plan.oversized_scenarios[0]["reason"]
+    assert advice["desk_stance"] == "WAIT"
+    assert advice["reason_code"] == desk_trader_advisor.OVERSIZED_SCENARIO_REASON
+    truncation = advice["llm_budget_truncation"]
+    assert truncation["unevaluated_scenario_ids"] == ["sc-1"]
+    assert desk_trader_advisor.OVERSIZED_SCENARIO_REASON in truncation["reason"]
+    # 판단이 없으므로 캐시도 쓰지 않는다(부분 상태 영속 금지).
+    assert not (tmp_path / "desk_trader_advice.json").exists()
+
+
+def test_one_oversized_row_does_not_take_the_other_scenarios_down(tmp_path) -> None:
+    """과대 행 1개가 있어도 나머지 시나리오는 정상 심사된다(전체 사망 금지의 본 계약)."""
+    # 시나리오 행 자체가 예산을 넘는 경우(무효화 조건이 중첩 구조로 비대) — 사다리는 고정부만
+    # 조이므로 최대 압축에서도 이 행 하나는 못 들어간다.
+    huge = [[["가" * 500] * 8] * 8] * 8
+    snapshot = _snapshot(
+        _scenario(scenario_id="sc-huge", symbol="005930", invalidation_predicates=huge),
+        _scenario(scenario_id="sc-small", symbol="000660", candidate_id="candidate-2"),
+    )
+    batches: list[list[str]] = []
+
+    def generate(_model, facts):
+        batches.append([row["scenario_id"] for row in facts["supported_scenarios"]])
+        return _batch_output(facts)
+
+    plan = build_trader_fact_sheet_plan(snapshot)
+    advice, _cached = generate_trader_advice(
+        snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate,
+    )
+
+    assert [row["scenario_id"] for row in plan.oversized_scenarios] == ["sc-huge"]
+    assert batches == [["sc-small"]]
+    assert advice["evaluated_scenario_count"] == 1
+    assert advice["supported_scenario_count"] == 2
+    assert advice["llm_budget_truncation"]["unevaluated_scenario_ids"] == ["sc-huge"]
+
+
+def test_every_planned_batch_fits_the_runtime_context_gate(tmp_path) -> None:
+    """편성이 통과시킨 배치는 **발사 직전 게이트**(plan_prompt_budget)도 반드시 통과한다.
+
+    2026-09-08 장전 실사고의 회귀 가드: 편성은 사실 시트 바이트(≤48,000)로 맞추고 게이트는 토큰으로
+    판정해, 같은 48,000 B 배치가 22,484~22,641 토큰으로 흩어져 4배치 중 3개가
+    ``PromptBudgetExceeded`` 로 죽었다(장전 계획 전체 미발행).
+    """
+    symbols = [f"{index:06d}" for index in range(12)]
+    scenarios = tuple(
+        _scenario(scenario_id=f"sc-{index:02d}", symbol=symbol,
+                  candidate_id=f"candidate-{index:02d}")
+        for index, symbol in enumerate(symbols)
+    )
+    snapshot = _bloated_snapshot(*scenarios)
+    snapshot["company_analysis"] = _analysis_items(symbols)
+
+    plan = build_trader_fact_sheet_plan(snapshot)
+
+    assert len(plan.sheets) > 1 and plan.truncation is None
+    for sheet in plan.sheets:
+        messages, output_schema = desk_trader_advisor.build_llm_request(sheet.facts)
+        # 실제 호출부와 같은 preflight — 여기서 raise 하면 그 배치는 운영에서 죽는다.
+        plan_prompt_budget(
+            messages,
+            reserved_output_tokens=desk_trader_advisor._RESERVED_OUTPUT_TOKENS,
+            output_schema=output_schema,
+        )
+        assert desk_trader_advisor.request_context_tokens(sheet.facts) <= (
+            desk_trader_advisor._MAX_REQUEST_TOKENS
         )
 
-    assert calls == []
-    assert not (tmp_path / "desk_trader_advice.json").exists()
+
+def test_pass_time_budget_stops_the_pass_and_records_the_unjudged_batches(
+    tmp_path, monkeypatch,
+) -> None:
+    """pass 시간 예산이 끝나면 남은 배치는 사유와 함께 미판단이고, 그때까지의 판단은 유효하다."""
+    scenarios = tuple(
+        _scenario(scenario_id=f"sc-{index:02d}", candidate_id=f"candidate-{index:02d}",
+                  symbol=f"{index:06d}")
+        for index in range(25)
+    )
+    snapshot = _snapshot(*scenarios)
+    # started / 배치1 검사 / 배치2 검사 / 배치3 검사 / 종료 elapsed
+    clock = iter([0.0, 0.0, 100.0, 200.0, 210.0])
+    monkeypatch.setattr(desk_trader_advisor.time, "monotonic", lambda: next(clock))
+    calls: list[int] = []
+
+    def generate(_model, facts):
+        calls.append(len(facts["supported_scenarios"]))
+        return _batch_output(facts)
+
+    budget = PromptProjectionBudget(pass_budget_sec=150.0)
+    advice, _cached = generate_trader_advice(
+        snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate,
+        budget=budget,
+    )
+
+    # 예산 150s 에서 첫 배치(t=0) 뒤 t=100 은 통과, t=200 에서 중단 → 배치 2개만 돈다.
+    assert len(calls) == 2
+    assert advice["batch_count"] == 2
+    assert len(advice["source_batch_fingerprints"]) == 2
+    truncation = advice["llm_budget_truncation"]
+    assert desk_trader_advisor.PASS_BUDGET_TRUNCATION_REASON in truncation["reason"]
+    assert truncation["deadline_skipped_scenario_count"] == 25 - advice[
+        "evaluated_scenario_count"
+    ]
+    assert truncation["planned_batch_count"] > truncation["batch_count"]
+
+
+def test_supported_scenarios_are_ordered_by_decision_relevance() -> None:
+    """한 pass 가 전량을 못 볼 때 무엇이 심사되는지는 스냅샷 항목 순서가 아니라 우선순위가 정한다."""
+    snapshot = _snapshot(
+        _scenario(scenario_id="sc-watch-low", candidate_id="c-low", symbol="000001"),
+        _scenario(scenario_id="sc-watch-high", candidate_id="c-high", symbol="000002"),
+        _scenario(scenario_id="sc-ready", candidate_id="c-ready", symbol="000003",
+                  evaluation_state="READY"),
+        _scenario(scenario_id="sc-unranked", candidate_id="c-missing", symbol="000004"),
+    )
+    snapshot["candidates"] = {"status": "VALID", "items": [
+        {"candidate_id": "c-low", "symbol": "000001", "rank": 180},
+        {"candidate_id": "c-high", "symbol": "000002", "rank": 4},
+        {"candidate_id": "c-ready", "symbol": "000003", "rank": 150},
+    ]}
+
+    rows = desk_trader_advisor._supported_scenario_rows(snapshot)
+
+    assert [row["scenario_id"] for row in rows] == [
+        "sc-ready",         # READY 가 먼저(진입에 가장 가까움)
+        "sc-watch-high",    # 그 다음은 스캔 랭크 순
+        "sc-watch-low",
+        "sc-unranked",      # 랭크를 못 조인한 행은 맨 뒤(값을 지어내지 않는다)
+    ]
 
 
 def test_validator_rejects_a_hallucinated_or_identity_swapped_scenario() -> None:

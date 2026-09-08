@@ -1139,11 +1139,11 @@ def _run_live(env_file: str) -> None:
 
 
 def _prompt_projection_budget(settings: Settings):
-    """S10-d 예산 노브(3종)를 이 프로세스의 설정에서 읽어 :class:`PromptProjectionBudget` 로.
+    """S10-d 예산 노브(4종)를 이 프로세스의 설정에서 읽어 :class:`PromptProjectionBudget` 로.
 
     ``load_env`` 는 ``os.environ`` 을 채우지 않으므로(env_loader), advisor 의 env 폴백
     (``PromptProjectionBudget.resolve``)은 **러너에서 영원히 prior 만 본다** — 값 주입은 호출부인
-    여기가 소유한다. 셋 다 미설정이면 ``None`` 을 돌려 advisor 의 기존 해석(prior/env)을 유지한다.
+    여기가 소유한다. 전부 미설정이면 ``None`` 을 돌려 advisor 의 기존 해석(prior/env)을 유지한다.
     """
     from trade.application.desk_trader_advisor import (
         _FIXED_CONTEXT_BUDGET_FRAC,
@@ -1152,6 +1152,8 @@ def _prompt_projection_budget(settings: Settings):
         _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV,
         _MAX_BATCHES_PER_PASS,
         _MAX_BATCHES_PER_PASS_ENV,
+        _PASS_BUDGET_SEC,
+        _PASS_BUDGET_SEC_ENV,
         PromptProjectionBudget,
     )
 
@@ -1165,6 +1167,7 @@ def _prompt_projection_budget(settings: Settings):
         _FIXED_CONTEXT_BUDGET_FRAC_ENV,
         _MAX_BATCHES_PER_PASS_ENV,
         _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV,
+        _PASS_BUDGET_SEC_ENV,
     )
     if not any(_is_set(key) for key in keys):
         return None
@@ -1185,6 +1188,10 @@ def _prompt_projection_budget(settings: Settings):
                 _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV, _MAX_ANALYSIS_BYTES_PER_SYMBOL,
             )
             if _is_set(_MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV) else _MAX_ANALYSIS_BYTES_PER_SYMBOL
+        ),
+        pass_budget_sec=(
+            settings.get_float(_PASS_BUDGET_SEC_ENV, _PASS_BUDGET_SEC)
+            if _is_set(_PASS_BUDGET_SEC_ENV) else _PASS_BUDGET_SEC
         ),
     )
 
@@ -1352,10 +1359,12 @@ class _PremarketPlanPublisher:
     def _notify_streak(self, failure_count: int, error: BaseException) -> None:
         """연속 실패가 임계에 닿으면 운영자 알림 1회. 알림 실패가 데몬을 죽이지 않는다.
 
-        사유는 **타입만이 아니라 메시지까지** 싣는다: 9/4 의 실제 원인은
-        ``TraderAdviceUnavailable('LLM 사실 시트가 프롬프트 예산을 초과했습니다 (78105 > 48000
-        bytes)')`` 였고, 타입 이름만으로는 "모델이 죽었나 / 예산이 터졌나"를 구분할 수 없어
-        운영자가 로그를 다시 파야 한다.
+        사유는 **타입만이 아니라 메시지까지** 싣는다: 같은 ``TraderAdviceUnavailable`` 이라도
+        9/4 는 사실 시트 예산 초과, 9/7 은 사고 토큰이 본문 예약을 먹은 빈 응답, 9/8 은 배치가
+        요청 창을 넘긴 ``PromptBudgetExceeded`` 였다 — 타입 이름만으로는 "모델이 죽었나 / 예산이
+        터졌나 / 계약이 어긋났나"를 구분할 수 없어 운영자가 로그를 다시 파야 한다.
+        (9/4·9/8 의 예산 실패는 각각 고정부 사다리와 토큰 기준 편성으로 근본 수리됐고, 지금 이
+        경로로 오는 것은 모델·출력 계약 실패 계열이다.)
         """
         if self._alert is None or self._alerted or failure_count < self._alert_after_failures:
             return

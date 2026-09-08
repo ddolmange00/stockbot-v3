@@ -24,11 +24,14 @@ import httpx
 from trade.application.filing_intelligence import build_filing_capsule
 from trade.application.horizon_scoring import summarize_horizon_decision_scores
 from trade.application.llm_prompt_budget import (
+    DEFAULT_MAX_CONTEXT_TOKENS,
+    DEFAULT_SAFETY_MARGIN_TOKENS,
     TABULAR_JSON_READER_INSTRUCTION,
     PromptBudgetExceeded,
     compact_llm_json,
     decode_ollama_json_answer,
     plan_prompt_budget,
+    prompt_required_tokens,
     require_complete_prompt_evaluation,
 )
 from trade.observe.market_context.interpretation_brief import _DEFAULT_MODEL, _OLLAMA_URL
@@ -52,8 +55,16 @@ _RESERVED_OUTPUT_TOKENS = 3_000
 # 12GB GPU 의 20,480-token 창에서 역산한 사실 시트 상한(:mod:`trade.application.llm_prompt_budget`
 # 의 DEFAULT_MAX_CONTEXT_TOKENS · TOKEN_ESTIMATE_CALIBRATION). **상향 금지** — 넘치면 예산이 아니라
 # 투영을 줄인다(아래 ``_FIXED_LADDER`` · ``_ANALYSIS_RUNGS``).
+#
+# ⚠️ 이 값은 **1차 제약이 아니라 값싼 사전 필터**다. 진짜 게이트는 요청 토큰
+# (:data:`_MAX_REQUEST_TOKENS`)이고, 편성은 :func:`request_context_tokens` 로 그 수량을 직접 잰다.
+# 바이트/토큰 비는 한글·ASCII 혼합비에 따라 달라서(한글 3 B/token vs ASCII 4 char/token) 같은
+# 48,000 B 배치가 22,484~22,641 토큰으로 흩어진다 — 2026-09-08 장전에 4배치 중 3개가
+# ``PromptBudgetExceeded`` 로 죽은 근본이 이 두 수량의 분리였다.
 _MAX_FACT_SHEET_BYTES = 48_000
-# 배치당 시나리오 **상한**(안전 경계). 실제 배치 크기는 아래에서 바이트 기준으로 이 값 이하에서
+#: 편성이 지켜야 하는 **실제** 상한 = 발사 직전 :func:`plan_prompt_budget` 이 비교하는 창 크기.
+_MAX_REQUEST_TOKENS = DEFAULT_MAX_CONTEXT_TOKENS
+# 배치당 시나리오 **상한**(안전 경계). 실제 배치 크기는 아래에서 요청 토큰 기준으로 이 값 이하에서
 # 정해진다 — 12 는 더 이상 "항상 12개"가 아니라 천장이다.
 _MAX_SCENARIOS = 12
 _MAX_ROWS = 8
@@ -120,21 +131,43 @@ class TraderFactSheet:
 # 올릴 수 없으므로 **투영을 줄인다**:
 #   ① 고정부는 진입 판단과 먼 축부터 순서대로 조인다(``_FIXED_SECTION_ORDER``).
 #   ② 심볼당 CompanyAnalysis 는 진입 필수 축만 싣고 바이트 상한을 지킨다(``_ANALYSIS_RUNGS``).
-#   ③ 배치 크기는 "12개"가 아니라 **바이트 기준 최대 개수**(반감 탐색, 하한 1)다.
-#   ④ pass 당 배치 수 상한을 넘는 시나리오는 LLM 미판단으로 남기고 그 사실을 사유와 함께 남긴다
-#      (결정론 baseline 이 계속 그 시나리오의 운영 선택을 소유한다 — 조용한 탈락 아님).
+#   ③ 배치 크기는 "12개"가 아니라 **요청 토큰 기준 최대 개수**(반감 탐색, 하한 1)다.
+#      2026-09-08 수리 전에는 이 판정이 사실 시트 **바이트**였고, 발사 직전 게이트는 **토큰**이라
+#      같은 48,000 B 배치가 창(22,528)을 걸쳐 4배치 중 3개가 죽었다 — 두 수량을 하나로 합쳤다
+#      (``_sheet_fits`` → ``request_context_tokens``).
+#   ④ pass 시간 예산·배치 천장을 넘는 시나리오와, 최대 압축에서도 안 들어가는 행 1건은 LLM
+#      미판단으로 남기고 그 사실을 사유와 함께 남긴다(결정론 baseline 이 계속 그 시나리오의 운영
+#      선택을 소유한다 — 조용한 탈락 아님).
 _FIXED_CONTEXT_BUDGET_FRAC = 0.40        # UNMEASURED_PRIOR — 고정부 목표 상한(예산 대비 비율)
-_MAX_BATCHES_PER_PASS = 4                # UNMEASURED_PRIOR — 초과분은 LLM 미판단
+# 배치 수 **안전 천장**(운영 제어는 아래 시간 예산이 한다). 구 값 4 는 UNMEASURED_PRIOR 였고,
+# 2026-09-08 실측에서 지원 시나리오 145 건 중 28 건(4배치×7)만 심사되고 117 건이 LLM 미판단으로
+# 남았다. 실측 기준 재산정: 토큰 편성에서 배치당 6~7 시나리오 · 145 건 = 21~25 배치이므로
+# 천장은 그 위(≈190 시나리오까지)로 두고, 실제 종료는 시간 예산이 정한다.
+_MAX_BATCHES_PER_PASS = 32
+# 한 pass 의 벽시계 예산 = **운영 종료 조건**(배치 수 천장이 아니다).
+# 실측(2026-09-08, gemma4:12b · RTX 5070 Ti Laptop 12GB): 배치 1회 = 74~101s 이고 프롬프트가 창을
+# 꽉 채울수록(≈22.4k 토큰) 100s 쪽이다. 지원 시나리오 164 건 = 23 배치 ≈ 38 분.
+# 40 분 근거 = 06:30 premarket_early 스캔이 실측 최장 44분(러너 ``_PREMARKET_SCAN_BUDGET_MIN``)이라
+# 계획 시작 ≈07:15, 다음 장전 슬롯 08:00 까지 45분이 남는다 — 그 창 안에서 전량 심사가 끝난다.
+# 장중 슬롯(09:06→10:00 등)은 스캔 소요에 따라 예산이 먼저 끝날 수 있고, 그때 남는 것은
+# **우선순위 하위**(READY·스캔 랭크 순 정렬 — :func:`_supported_scenario_rows`)이며 사유와 함께
+# 미판단으로 남는다(조용한 탈락 금지 · 결정론 baseline 이 그 시나리오를 계속 소유한다).
+_PASS_BUDGET_SEC = 2_400.0
 # 심볼당 분석 투영 목표 상한. 진입 필수 축만 실은 최종 단계(rung 4)의 **실측 상한**에서 잡았다 —
 # 2026-09-05 surface_snapshot 의 분석 30건에서 2,513~2,748 B(구 투영은 12,941~19,982 B).
 # 목표이지 하드 캡이 아니다: 넘긴 심볼은 버리지 않고 company_analysis.projection.
 # symbols_over_target 으로 보인다.
 _MAX_ANALYSIS_BYTES_PER_SYMBOL = 2_800
 BUDGET_TRUNCATION_REASON = "LLM_BUDGET_TRUNCATED"
+#: 최대 압축에서도 요청 창에 안 들어가는 시나리오 1건(그 건만 미판단 — 계획은 성립).
+OVERSIZED_SCENARIO_REASON = "SCENARIO_OVER_PROMPT_BUDGET"
+#: pass 시간 예산 소진으로 남은 배치를 못 돈 경우(그때까지의 판단은 그대로 유효).
+PASS_BUDGET_TRUNCATION_REASON = "LLM_PASS_TIME_BUDGET"
 
 _FIXED_CONTEXT_BUDGET_FRAC_ENV = "DESK_TRADER_FIXED_CONTEXT_FRAC"
 _MAX_BATCHES_PER_PASS_ENV = "DESK_TRADER_MAX_BATCHES_PER_PASS"
 _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV = "DESK_TRADER_ANALYSIS_BYTES_PER_SYMBOL"
+_PASS_BUDGET_SEC_ENV = "DESK_TRADER_PASS_BUDGET_SEC"
 
 
 def _json_bytes(value: Any) -> int:
@@ -161,11 +194,14 @@ def _env_number(name: str, default: float, *, cast) -> float:
 
 @dataclass(frozen=True)
 class PromptProjectionBudget:
-    """투영 축소 노브. 사실 시트 상한(``_MAX_FACT_SHEET_BYTES``)은 **포함하지 않는다**(상향 금지)."""
+    """한 pass 의 투영 축소·편성 노브. 요청 창(``_MAX_REQUEST_TOKENS``)과 사실 시트 상한
+    (``_MAX_FACT_SHEET_BYTES``)은 **포함하지 않는다**(상향 금지 — 넘치면 투영을 줄인다)."""
 
     fixed_context_frac: float = _FIXED_CONTEXT_BUDGET_FRAC
     max_batches: int = _MAX_BATCHES_PER_PASS
     analysis_bytes_per_symbol: int = _MAX_ANALYSIS_BYTES_PER_SYMBOL
+    #: 한 pass 의 벽시계 상한(초). 배치 수 천장이 아니라 **이 값**이 운영 종료 조건이다.
+    pass_budget_sec: float = _PASS_BUDGET_SEC
 
     def __post_init__(self) -> None:
         if not 0.05 <= float(self.fixed_context_frac) <= 0.90:
@@ -174,6 +210,8 @@ class PromptProjectionBudget:
             raise ValueError("max_batches must be >= 1")
         if int(self.analysis_bytes_per_symbol) < 256:
             raise ValueError("analysis_bytes_per_symbol must be >= 256")
+        if float(self.pass_budget_sec) <= 0.0:
+            raise ValueError("pass_budget_sec must be > 0")
 
     @property
     def fixed_context_target_bytes(self) -> int:
@@ -193,6 +231,9 @@ class PromptProjectionBudget:
             analysis_bytes_per_symbol=int(_env_number(
                 _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV, _MAX_ANALYSIS_BYTES_PER_SYMBOL, cast=int,
             )),
+            pass_budget_sec=_env_number(
+                _PASS_BUDGET_SEC_ENV, _PASS_BUDGET_SEC, cast=float,
+            ),
         )
 
 
@@ -911,7 +952,29 @@ _EXACT_IDENTITY_KEYS: tuple[str, ...] = (
 )
 
 
+#: 후보 랭크를 못 조인한 시나리오의 정렬 키(맨 뒤 — 값을 지어내지 않는다).
+_UNRANKED_SCENARIO_RANK = 10**6
+
+
+def _candidate_rank_index(snapshot: Mapping[str, Any]) -> dict[str, int]:
+    """candidate_id → 스캔 랭크. 후보 섹션에 없는 후보는 색인에 없다(추정 금지)."""
+    index: dict[str, int] = {}
+    for row in _rows(snapshot.get("candidates"), "items"):
+        candidate_id = str(row.get("candidate_id") or "").strip()
+        rank = row.get("rank")
+        if candidate_id and isinstance(rank, int) and not isinstance(rank, bool):
+            index[candidate_id] = rank
+    return index
+
+
 def _supported_scenario_rows(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """지원 시나리오를 **결정 관련도 우선순위**로 정렬해 돌려준다.
+
+    한 pass 가 전량을 심사하지 못할 때(시간 예산·배치 천장) 무엇이 심사되는지가 스냅샷의 우연한
+    항목 순서로 정해지면 안 된다. 순위 = ①READY(확인 완료 = 진입에 가장 가까움) ②스캔 랭크
+    (후보 섹션 ``candidates.items[].rank``) ③심볼 ④scenario_id — 전부 스냅샷 안의 사실이라
+    같은 스냅샷이면 항상 같은 순서다(지문·캐시 안정).
+    """
     scenarios: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in _rows(snapshot.get("trading_scenario_views"), "items"):
@@ -933,6 +996,13 @@ def _supported_scenario_rows(snapshot: Mapping[str, Any]) -> list[dict[str, Any]
             continue
         seen.add(scenario_id)
         scenarios.append(row)
+    ranks = _candidate_rank_index(snapshot)
+    scenarios.sort(key=lambda row: (
+        0 if str(row.get("evaluation_state") or "") == "READY" else 1,
+        ranks.get(str(row.get("candidate_id") or ""), _UNRANKED_SCENARIO_RANK),
+        str(row.get("symbol") or ""),
+        str(row.get("scenario_id") or ""),
+    ))
     return scenarios
 
 
@@ -1286,7 +1356,7 @@ def _build_trader_fact_sheet(
 
 @dataclass(frozen=True)
 class TraderFactSheetPlan:
-    """한 pass 의 배치 편성 결과(배치 시트 + 예산으로 잘린 사실).
+    """한 pass 의 배치 편성 결과(배치 시트 + 예산으로 잘린 사실 · 사유 동봉).
 
     fixed_context_level/fixed_context_bytes 는 편성이 **마지막으로 사용한** 단계다.
     한 배치가 1건도 안 들어가면 그 지점부터 단계를 더 내리므로, 앞선 배치는 더 느슨한 단계로
@@ -1299,6 +1369,8 @@ class TraderFactSheetPlan:
     fixed_context_level: int
     fixed_context_bytes: int
     max_batches: int
+    #: 최대 압축에서도 요청 창에 안 들어가 그 행만 미판단으로 남긴 시나리오(사유 동봉).
+    oversized_scenarios: tuple[dict[str, str], ...] = ()
 
     @property
     def evaluated_scenario_count(self) -> int:
@@ -1307,27 +1379,96 @@ class TraderFactSheetPlan:
     @property
     def truncation(self) -> dict[str, Any] | None:
         """LLM 미판단분의 사유 영수증(없으면 None). 결정론 baseline 이 그 시나리오를 계속 소유한다."""
-        if not self.unevaluated_scenario_ids:
+        return self.truncation_for()
+
+    def truncation_for(
+        self,
+        *,
+        evaluated_sheets: int | None = None,
+        deadline_reason: str | None = None,
+    ) -> dict[str, Any] | None:
+        """실제로 **돈** 배치 수까지 반영한 미판단 영수증.
+
+        편성 단계의 미판단(배치 천장·과대 시나리오)에 더해, 호출 단계에서 pass 시간 예산으로
+        남긴 배치까지 한 영수증에 담는다 — 미판단 사유가 두 곳에 흩어지면 표면·측정층이 "왜
+        빠졌는지"를 못 읽는다.
+        """
+        sheets = self.sheets if evaluated_sheets is None else self.sheets[:evaluated_sheets]
+        evaluated = sum(len(sheet.allowed) for sheet in sheets)
+        skipped_by_deadline = [
+            scenario_id
+            for sheet in (self.sheets[len(sheets):] if evaluated_sheets is not None else ())
+            for scenario_id in sheet.allowed
+        ]
+        unevaluated = list(self.unevaluated_scenario_ids) + skipped_by_deadline
+        if not unevaluated:
             return None
-        evaluated = self.evaluated_scenario_count
+        reasons = [f"{BUDGET_TRUNCATION_REASON}:{evaluated}/{self.supported_scenario_count}"]
+        if skipped_by_deadline:
+            reasons.append(deadline_reason or PASS_BUDGET_TRUNCATION_REASON)
+        if self.oversized_scenarios:
+            reasons.append(f"{OVERSIZED_SCENARIO_REASON}:{len(self.oversized_scenarios)}")
         return {
-            "reason": (
-                f"{BUDGET_TRUNCATION_REASON}:{evaluated}/{self.supported_scenario_count}"
-            ),
+            "reason": " / ".join(reasons),
             "evaluated_scenario_count": evaluated,
             "supported_scenario_count": self.supported_scenario_count,
-            "unevaluated_scenario_count": len(self.unevaluated_scenario_ids),
-            "unevaluated_scenario_ids": list(self.unevaluated_scenario_ids[:50]),
-            "batch_count": len(self.sheets),
+            "unevaluated_scenario_count": len(unevaluated),
+            "unevaluated_scenario_ids": unevaluated[:50],
+            "deadline_skipped_scenario_count": len(skipped_by_deadline),
+            # 그 행만 최대 압축에서도 안 들어간 경우(사유 문자열 그대로 — 사실 부재 아님).
+            "oversized_scenarios": [dict(row) for row in self.oversized_scenarios[:20]],
+            # 시나리오가 실린 배치만 센다(전량 과대일 때 세우는 빈 시트는 배치가 아니다).
+            "batch_count": sum(1 for sheet in sheets if sheet.allowed),
+            "planned_batch_count": sum(1 for sheet in self.sheets if sheet.allowed),
             "max_batches_per_pass": self.max_batches,
             "fixed_context_level": self.fixed_context_level,
             "fixed_context_bytes": self.fixed_context_bytes,
             "fact_sheet_budget_bytes": _MAX_FACT_SHEET_BYTES,
+            "request_budget_tokens": _MAX_REQUEST_TOKENS,
             "authority_note": (
                 "LLM 미판단 = 선택 후보에서 사라진 것이 아니라 결정론 baseline 규칙이 그대로 "
                 "판단한다(승인 모수 무변경)."
             ),
         }
+
+
+def build_llm_request(facts: Mapping[str, Any]) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """이 사실 시트가 실제로 보낼 (messages, output_schema) — 편성과 호출의 **단일 조립부**.
+
+    :func:`_default_generate` 와 :func:`request_context_tokens` 가 같은 요청을 보게 해서, 편성이
+    통과시킨 배치를 발사 직전 게이트가 거부하는 상태가 구조적으로 불가능하게 한다.
+    """
+    output_schema = output_schema_for(facts)
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                compact_llm_json(prompt_ordered_facts(facts))
+                + TABULAR_JSON_READER_INSTRUCTION
+            ),
+        },
+    ]
+    return messages, output_schema
+
+
+def request_context_tokens(facts: Mapping[str, Any]) -> int:
+    """이 시트를 보낼 때 요구되는 컨텍스트 토큰(프롬프트 + 응답 예약 + 안전 마진)."""
+    messages, output_schema = build_llm_request(facts)
+    return prompt_required_tokens(
+        messages,
+        reserved_output_tokens=_RESERVED_OUTPUT_TOKENS,
+        output_schema=output_schema,
+        safety_margin_tokens=DEFAULT_SAFETY_MARGIN_TOKENS,
+    )
+
+
+def _sheet_fits(sheet: TraderFactSheet) -> bool:
+    """편성 수락 조건 = **발사 직전 게이트와 같은 수량**(요청 토큰) + 값싼 바이트 사전 필터."""
+    return (
+        _json_bytes(sheet.facts) <= _MAX_FACT_SHEET_BYTES
+        and request_context_tokens(sheet.facts) <= _MAX_REQUEST_TOKENS
+    )
 
 
 def _fit_batch(
@@ -1338,12 +1479,16 @@ def _fit_batch(
     cache: _FixedContextCache,
     level: int,
     budget: PromptProjectionBudget,
-) -> tuple[TraderFactSheet, int, int]:
+) -> tuple[TraderFactSheet | None, int, int, str | None]:
     """예산에 맞는 **최대** 배치 크기를 반감 탐색(하한 1)으로 찾는다.
 
     시나리오를 더 넣을수록 시트는 단조 증가하므로 이분 탐색이 성립한다. 1건도 안 들어가면 고정부를
-    한 단계 더 조이고, 사다리를 다 써도 안 되면 그때만 정직하게 실패한다(예산 상향 금지).
+    한 단계 더 조이고(사다리), 최대 압축에서도 1건이 안 들어가면 **그 시나리오 하나만** 사유와 함께
+    미판단으로 돌려준다 — 한 행이 세션 전체의 LLM 판단을 0 으로 만들지 않는다(77f6e39c 와 같은
+    원칙). 이때 level 은 호출부가 준 값 그대로 돌려준다: 그 조임은 버린 행 때문에 필요했던 것이라
+    뒤 배치까지 영구히 끌고 가면 남은 시나리오의 맥락만 손해다.
     """
+    entry_level = level
     ceiling = min(_MAX_SCENARIOS, len(rows) - index)
     while True:
         best: tuple[TraderFactSheet, int] | None = None
@@ -1353,30 +1498,37 @@ def _fit_batch(
             sheet = _build_trader_fact_sheet(
                 snapshot, rows[index:index + mid], cache=cache, level=level, budget=budget,
             )
-            if _json_bytes(sheet.facts) <= _MAX_FACT_SHEET_BYTES:
+            if _sheet_fits(sheet):
                 best = (sheet, mid)
                 low = mid + 1
             else:
                 high = mid - 1
         if best is not None:
-            return best[0], best[1], level
+            return best[0], best[1], level, None
         if level >= _MAX_FIXED_LEVEL:
             single = _build_trader_fact_sheet(
                 snapshot, rows[index:index + 1], cache=cache, level=level, budget=budget,
             )
-            raise TraderAdviceUnavailable(
-                "LLM 사실 시트가 프롬프트 예산을 초과했습니다 — 최대 압축"
-                f"(고정부 level={level}, {cache.bytes_at(level)} bytes · 심볼당 분석 "
-                f"{budget.analysis_bytes_per_symbol} bytes)에서도 시나리오 1건 배치가 "
-                f"{_json_bytes(single.facts)} > {_MAX_FACT_SHEET_BYTES} bytes 입니다"
+            reason = (
+                f"{OVERSIZED_SCENARIO_REASON}: 최대 압축(고정부 level={level}, "
+                f"{cache.bytes_at(level)} bytes · 심볼당 분석 "
+                f"{budget.analysis_bytes_per_symbol} bytes)에서도 이 시나리오 1건 배치가 "
+                f"{_json_bytes(single.facts)} bytes / "
+                f"{request_context_tokens(single.facts)} tokens 로 "
+                f"{_MAX_FACT_SHEET_BYTES} bytes · {_MAX_REQUEST_TOKENS} tokens 를 넘습니다"
             )
+            return None, 1, entry_level, reason
         level += 1
 
 
 def build_trader_fact_sheet_plan(
     snapshot: Mapping[str, Any], *, budget: PromptProjectionBudget | None = None,
 ) -> TraderFactSheetPlan:
-    """바이트 예산 안에서 배치를 편성한다(고정부 사다리 → 배치 크기 → 배치 수 상한)."""
+    """요청 토큰 예산 안에서 배치를 편성한다(고정부 사다리 → 배치 크기 → 배치 수 천장).
+
+    수락 조건은 발사 직전 게이트와 **같은 수량**이다(:func:`_sheet_fits`) — 편성이 통과시킨 배치가
+    호출에서 ``PromptBudgetExceeded`` 로 죽는 경로가 구조적으로 없다.
+    """
     if not isinstance(snapshot, Mapping):
         raise ValueError("surface snapshot must be an object")
     resolved = PromptProjectionBudget.resolve(budget)
@@ -1393,27 +1545,45 @@ def build_trader_fact_sheet_plan(
             max_batches=resolved.max_batches,
         )
     sheets: list[TraderFactSheet] = []
+    oversized: list[dict[str, str]] = []
     index = 0
     while index < len(rows) and len(sheets) < resolved.max_batches:
-        sheet, size, level = _fit_batch(
+        sheet, size, level, reason = _fit_batch(
             snapshot, rows, index, cache=cache, level=level, budget=resolved,
         )
+        if sheet is None:
+            # 이 행 하나만 미판단으로 남기고 편성을 계속한다(계획 전체 사망 금지).
+            oversized.append({
+                "scenario_id": str(rows[index].get("scenario_id") or ""),
+                "symbol": str(rows[index].get("symbol") or ""),
+                "reason": str(reason or OVERSIZED_SCENARIO_REASON),
+            })
+            index += size
+            continue
         sheets.append(sheet)
         index += size
+    if not sheets:
+        # 전량이 과대이거나 배치 천장이 0 이 될 수는 없으므로, 여기 오는 경우는 "모든 행이 최대
+        # 압축에서도 안 들어감"뿐이다. 빈 배치 시트를 만들어 WAIT 경로가 정상 성립하게 한다.
+        sheets.append(
+            _build_trader_fact_sheet(snapshot, (), cache=cache, level=level, budget=resolved)
+        )
     return TraderFactSheetPlan(
         sheets=tuple(sheets),
         supported_scenario_count=len(rows),
         unevaluated_scenario_ids=tuple(
-            str(row.get("scenario_id") or "") for row in rows[index:]
+            [str(row["scenario_id"]) for row in oversized]
+            + [str(row.get("scenario_id") or "") for row in rows[index:]]
         ),
         fixed_context_level=level,
         fixed_context_bytes=cache.bytes_at(level),
         max_batches=resolved.max_batches,
+        oversized_scenarios=tuple(oversized),
     )
 
 
 def build_trader_fact_sheets(snapshot: Mapping[str, Any]) -> tuple[TraderFactSheet, ...]:
-    """Byte-budgeted LLM batches; the 12-scenario per-call bound remains the ceiling."""
+    """Token-budgeted LLM batches; the 12-scenario per-call bound remains the ceiling."""
     return build_trader_fact_sheet_plan(snapshot).sheets
 
 
@@ -1657,17 +1827,9 @@ def resolve_model(model: str | None = None) -> str:
 
 
 def _default_generate(model: str, facts: dict[str, Any]) -> Any:
-    output_schema = output_schema_for(facts)
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {
-            "role": "user",
-            "content": (
-                compact_llm_json(prompt_ordered_facts(facts))
-                + TABULAR_JSON_READER_INSTRUCTION
-            ),
-        },
-    ]
+    # 편성(:func:`_sheet_fits`)이 잰 것과 **같은 요청**이다 — 조립부가 하나라 두 경로가 다른
+    # 프롬프트를 재는 드리프트가 생기지 않는다.
+    messages, output_schema = build_llm_request(facts)
     # The schema is request material, so it is preflighted with the messages instead of being
     # spent silently out of the answer reservation.
     budget = plan_prompt_budget(
@@ -1766,9 +1928,19 @@ def generate_trader_advice(
     snapshot: Mapping[str, Any], *, state_dir: str | Path | None = None,
     model: str | None = None, force: bool = False, generate_fn=None,
     budget: PromptProjectionBudget | None = None,
+    fact_sheet_plan: TraderFactSheetPlan | None = None,
 ) -> tuple[dict[str, Any], bool]:
-    """전체 표면 조언을 생성한다. 지원 시나리오가 없으면 LLM 호출 없이 정직한 WAIT."""
-    plan = build_trader_fact_sheet_plan(snapshot, budget=budget)
+    """전체 표면 조언을 생성한다. 지원 시나리오가 없으면 LLM 호출 없이 정직한 WAIT.
+
+    ``fact_sheet_plan`` 은 이미 만든 편성을 재사용한다. 편성은 스냅샷에 대해 결정적이지만
+    분석 정본 store 는 **살아 있는 파일**이라(워커가 계속 쓴다) 다시 만들면 배치 경계가 미세하게
+    달라질 수 있다 — 조언을 만든 편성과 pin 하는 편성이 같아야 한다(:func:`generate_premarket_trader_plan`).
+    """
+    resolved_budget = PromptProjectionBudget.resolve(budget)
+    plan = (
+        fact_sheet_plan if fact_sheet_plan is not None
+        else build_trader_fact_sheet_plan(snapshot, budget=resolved_budget)
+    )
     sheets = plan.sheets
     truncation = plan.truncation
     if truncation is not None:
@@ -1776,10 +1948,15 @@ def generate_trader_advice(
         log.warning("desk_trader_llm_budget_truncated", extra=dict(truncation))
     resolved_model = resolve_model(model)
     if not sheets[0].allowed:
+        # 지원 시나리오가 아예 없는 것과, 있었는데 전량이 요청 창을 넘겨 못 실은 것은 다른 사실이다.
+        reason_code = (
+            OVERSIZED_SCENARIO_REASON if plan.supported_scenario_count
+            else "NO_SUPPORTED_SCENARIO"
+        )
         return ({
             "desk_stance": "WAIT", "headline": "검증된 매매 시나리오가 없어 신규 판단을 보류합니다.",
             "market_context": [], "opportunities": [], "risks": [],
-            "data_gaps": ["NO_SUPPORTED_SCENARIO"], "reason_code": "NO_SUPPORTED_SCENARIO",
+            "data_gaps": [reason_code], "reason_code": reason_code,
             "execution_authority": "ADVISORY_ONLY", "model": None,
             "order_calls": 0,
             "batch_count": 0, "evaluated_scenario_count": 0,
@@ -1801,7 +1978,25 @@ def generate_trader_advice(
     generate = generate_fn or _default_generate
     started = time.monotonic()
     batch_advice: list[dict[str, Any]] = []
+    pass_budget = float(resolved_budget.pass_budget_sec)
+    deadline_reason: str | None = None
     for batch_index, sheet in enumerate(sheets, start=1):
+        elapsed = time.monotonic() - started
+        if batch_index > 1 and elapsed >= pass_budget:
+            # 시간 예산 소진 — 이미 돈 배치의 판단은 그대로 쓰고, 남은 배치는 사유와 함께 미판단으로
+            # 남긴다(첫 배치는 항상 돈다: 예산 0 에 가까워도 세션 LLM 판단이 0 이 되지 않게).
+            deadline_reason = (
+                f"{PASS_BUDGET_TRUNCATION_REASON}:{round(elapsed, 1)}s>={round(pass_budget, 1)}s "
+                f"(배치 {batch_index - 1}/{len(sheets)} 완료)"
+            )
+            log.warning(
+                "desk_trader_llm_pass_budget_exhausted",
+                extra={
+                    "elapsed_sec": round(elapsed, 1), "pass_budget_sec": pass_budget,
+                    "completed_batches": batch_index - 1, "planned_batches": len(sheets),
+                },
+            )
+            break
         errors: list[str] = []
         advice = None
         for attempt in (1, 2):
@@ -1823,14 +2018,22 @@ def generate_trader_advice(
                 + " / ".join(errors)
             )
         batch_advice.append(advice)
-    advice = _merge_batch_advice(batch_advice, sheets)
+    evaluated_sheets = sheets[:len(batch_advice)]
+    truncation = plan.truncation_for(
+        evaluated_sheets=len(batch_advice), deadline_reason=deadline_reason,
+    )
+    if deadline_reason is not None and truncation is not None:
+        log.warning("desk_trader_llm_budget_truncated", extra=dict(truncation))
+    advice = _merge_batch_advice(batch_advice, evaluated_sheets)
     advice.update({
         "model": resolved_model, "generated_at_utc": utc_now_iso(),
         "elapsed_sec": round(time.monotonic() - started, 2),
         "source_fingerprint": fingerprint,
-        "source_batch_fingerprints": batch_fingerprints,
-        "batch_count": len(sheets),
-        "evaluated_scenario_count": plan.evaluated_scenario_count,
+        # 실제로 판단이 나온 배치만 계보에 싣는다(시간 예산으로 못 돈 배치의 지문을 실으면
+        # 매니페스트가 심사하지 않은 입력을 심사한 것으로 각인한다).
+        "source_batch_fingerprints": batch_fingerprints[:len(evaluated_sheets)],
+        "batch_count": len(evaluated_sheets),
+        "evaluated_scenario_count": sum(len(sheet.allowed) for sheet in evaluated_sheets),
         "supported_scenario_count": plan.supported_scenario_count,
         "llm_budget_truncation": truncation,
         "source_snapshot_id": snapshot.get("generated_at_utc"),
@@ -1944,23 +2147,29 @@ def generate_premarket_trader_plan(
     budget: PromptProjectionBudget | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Generate advice and durably publish its exact-scenario, proposal-only plan."""
+    # 편성은 **한 번만** 만들고 조언·pin 이 같은 것을 쓴다(살아 있는 분석 store 때문에 재편성이
+    # 배치 경계를 흔들 수 있고, 그러면 조언이 인용한 시나리오가 pin 대상에서 빠질 수 있다).
+    fact_sheet_plan = build_trader_fact_sheet_plan(snapshot, budget=budget)
     advice, cached = generate_trader_advice(
         snapshot, state_dir=state_dir, model=model, force=force, generate_fn=generate_fn,
-        budget=budget,
+        budget=budget, fact_sheet_plan=fact_sheet_plan,
     )
-    plan = build_premarket_trader_plan(snapshot, advice)
+    plan = build_premarket_trader_plan(snapshot, advice, fact_sheet_plan=fact_sheet_plan)
     write_json(premarket_trader_plan_path(state_dir), plan)
     return plan, cached
 
 
 __all__ = [
     "BUDGET_TRUNCATION_REASON",
+    "OVERSIZED_SCENARIO_REASON",
+    "PASS_BUDGET_TRUNCATION_REASON",
     "PROMPT_REVISION",
     "SYSTEM_PROMPT",
     "PromptProjectionBudget",
     "TraderAdviceUnavailable",
     "TraderFactSheet",
     "TraderFactSheetPlan",
+    "build_llm_request",
     "build_portfolio_concentration",
     "build_premarket_trader_plan",
     "build_trader_fact_sheet",
@@ -1970,6 +2179,7 @@ __all__ = [
     "generate_trader_advice",
     "output_schema_for",
     "prompt_ordered_facts",
+    "request_context_tokens",
     "resolve_model",
     "validate_trader_advice",
 ]

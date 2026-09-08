@@ -12,6 +12,7 @@ from trade.application.llm_prompt_budget import (
     decode_ollama_json_answer,
     expand_tabular_json,
     plan_prompt_budget,
+    prompt_required_tokens,
     require_complete_prompt_evaluation,
 )
 
@@ -52,6 +53,35 @@ def test_planner_fails_before_call_when_native_context_cannot_fit() -> None:
             [{"role": "user", "content": "공시원문" * 20_000}],
             reserved_output_tokens=1_800,
         )
+
+
+def test_required_tokens_is_the_exact_quantity_the_planner_gates_on() -> None:
+    """편성부가 미리 재는 수량 = 발사 직전 게이트가 비교하는 수량(둘이 다르면 배치가 죽는다).
+
+    2026-09-08 장전 실사고의 회귀 가드: 배치 편성은 사실 시트 **바이트**로, 게이트는 **토큰**으로
+    판정해 같은 크기의 배치가 창을 걸쳤다. 이 함수가 그 수량의 단일 정의다.
+    """
+    messages = [
+        {"role": "system", "content": "한국어 사실 시트 지시" * 40},
+        {"role": "user", "content": "재무·수급·공시 근거" * 900},
+    ]
+    schema = {"type": "object", "properties": {"analysis": {"type": "string"}}}
+    required = prompt_required_tokens(
+        messages, reserved_output_tokens=1_800, output_schema=schema,
+        safety_margin_tokens=512,
+    )
+
+    # 창이 요구량보다 1 작으면 게이트가 거부하고, 요구량과 같으면 통과한다(경계 정확도).
+    with pytest.raises(PromptBudgetExceeded, match="최대 컨텍스트"):
+        plan_prompt_budget(
+            messages, reserved_output_tokens=1_800, output_schema=schema,
+            min_num_ctx=2_048, max_num_ctx=required - 1, safety_margin_tokens=512,
+        )
+    receipt = plan_prompt_budget(
+        messages, reserved_output_tokens=1_800, output_schema=schema,
+        min_num_ctx=2_048, max_num_ctx=required, safety_margin_tokens=512,
+    )
+    assert int(receipt["estimated_prompt_tokens"]) + 1_800 + 512 == required
 
 
 def test_tabular_transport_is_lossless_and_preserves_missing_vs_null() -> None:

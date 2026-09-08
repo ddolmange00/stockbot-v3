@@ -17,7 +17,6 @@ from trade.infra.runtime.shadow_approval import (
     DEFAULT_BASELINE_MAX_SELECT,
     FAILURE_DOMAIN_LEDGER,
     MAX_BASELINE_MAX_SELECT,
-    ShadowApprovalError,
     ShadowApprovalGate,
     ShadowComparisonGate,
     ShadowScenarioIdentity,
@@ -201,13 +200,17 @@ def test_manifest_rejects_any_identity_or_state_drift(target, value, message) ->
     else:
         setattr(evaluation, value, "wrong")
 
-    with pytest.raises(ShadowApprovalError, match=message):
-        build_approved_shadow_manifest(
-            _plan(row),
-            records=[record],
-            evaluations=[evaluation],
-            now=NOW,
-        )
+    # 2026-09-08: 드리프트 행은 계획 전체 거절이 아니라 **그 행만** 사유와 함께 빠진다(장중 큐 churn 이
+    # 세션 LLM 판단을 통째로 폴백시키던 결합 제거). 드리프트 행은 절대 승인되지 않는다.
+    manifest = build_approved_shadow_manifest(
+        _plan(row), records=[record], evaluations=[evaluation], now=NOW,
+    )
+    # LLM 행이 전부 빠지면 승인은 결정론 baseline 으로 내려간다(큐 기록 자체는 baseline 규칙이 승인할 수
+    # 있음) — LLM 선택으로 승인된 것은 0 이어야 한다.
+    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
+    assert len(manifest["identity_skipped"]) == 1
+    assert manifest["identity_skipped"][0]["scenario_id"] == row["scenario_id"]
+    assert message in manifest["identity_skipped"][0]["reason"]
 
 
 def test_llm_selection_is_stamped_as_the_operational_selection_source() -> None:

@@ -637,25 +637,34 @@ def build_approved_shadow_manifest(
             evaluation_map=evaluation_map,
             now_utc=now_utc,
         )
+        # 행 단위 스킵(2026-09-08 실사고): 장중에는 LLM 이 심사하는 사이 큐가 움직인다(4분에 13건 중
+        # 9건 INVALIDATED). 조인·신원·유효기간·근거 revision 이 어긋난 행은 **그 행만** 사유와 함께
+        # 빼고 나머지 계획은 살린다 — 한 행이 세션 전체의 LLM 판단을 폴백으로 떨어뜨리지 않게.
+        # (스킵된 행은 승인되지 않으므로 무주문 안전 방향이고, 사유는 identity_skipped 로 남는다.)
+        def _skip(reason: str, *, _sid: str = identity.scenario_id) -> None:
+            identity_skipped.append({"scenario_id": _sid, "reason": reason})
+
         if joined is None:
-            raise ShadowApprovalError(
-                _JOIN_FAILURE_MESSAGES.get(str(failure), "scenario lineage join failed")
-            )
+            _skip(_JOIN_FAILURE_MESSAGES.get(str(failure), "scenario lineage join failed"))
+            continue
         if joined.identity != {
             key: value for key, value in identity.to_dict().items() if key != "valid_until"
         }:
-            raise ShadowApprovalError("scenario queue identity mismatch")
+            _skip("scenario queue identity mismatch")
+            continue
         evaluation, record_expiry = joined.evaluation, joined.record_expiry
         identity_expiry = _aware(identity.valid_until, "valid_until")
         if joined.evaluation_expiry != identity_expiry:
-            raise ShadowApprovalError("scenario evaluation validity mismatch")
+            _skip("scenario evaluation validity mismatch")
+            continue
         revisions = raw.get("evidence_revisions")
         if not isinstance(revisions, Mapping) or (
             revisions.get("evidence_set_id") != evaluation.evidence_set_id
             or revisions.get("bar_revision") != identity.bar_revision
             or revisions.get("scenario_revision") != identity.scenario_revision
         ):
-            raise ShadowApprovalError("evidence revision mismatch")
+            _skip("evidence revision mismatch")
+            continue
         scenarios.append(
             {
                 **identity.to_dict(),
@@ -673,7 +682,9 @@ def build_approved_shadow_manifest(
         evicted_queue_records=evicted_queue_records,
     )
     eligible_scenario_ids = {str(row["scenario_id"]) for row in eligible_rows}
-    if not seen.issubset(eligible_scenario_ids):
+    # 우주 검사는 **승인된 행**만 본다 — 행 단위로 스킵된(큐 이탈·드리프트) 행은 이미 승인 밖이다.
+    approved_ids = {str(row["scenario_id"]) for row in scenarios}
+    if not approved_ids.issubset(eligible_scenario_ids):
         raise ShadowApprovalError("selected scenario is outside the exact comparison universe")
     baseline_limit = resolve_baseline_limit(max_select)
     # DK-18 S5-③④: LLM 이 exact 선택을 내지 못했으면(WAIT/RISK_OFF/MANAGE_ONLY/미호출) 승인 자체가
