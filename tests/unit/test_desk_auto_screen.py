@@ -85,7 +85,20 @@ function emptyCard(title,reason,asOf){
     blankBlock({blank_reason:line},title)+'</details>';}
 """
 
+#: 블록 이름 -> 화면 제목(desk.html ``AUTO_BLOCK_TITLE``). 제목을 손으로 베끼면 화면이 제목을
+#: 바꿔도 순서 테스트가 옛 이름으로 통과하므로 원문에서 읽는다.
+AUTO_TITLES: dict[str, str] = dict(
+    re.findall(r"^\s*([a-z_]+):'([^']+)'", _var("AUTO_BLOCK_TITLE"), re.M)
+)
+
+
 _AUTO_FNS = (
+    # 모바일 재배치·접힘 SSOT(화면 공용) — 스텁으로 베끼면 desk 원문이 바뀌어도 옛 규칙으로
+    # 통과하므로 원본을 그대로 실행한다.
+    "isNarrowDesk", "mobileStack", "mobileFoldOpen", "mobileFoldRemember", "mobileFold",
+    # 손익 계산·표기(owner 2026-09-08 "얼마 수익중인지 안나와")
+    "autoFinite", "autoPnlOf", "autoPnlCell", "autoMoneySummary", "autoMoneyText",
+    "autoMoneyStripHtml", "mobileFoldAutoBlock",
     "obsReasonKo", "autoBlockCard", "autoMoney", "autoPx", "autoStamp", "autoClock",
     # 수량 상한 스탬프(참여율 clip) — '왜 못 샀나'·보유 행이 함께 쓰는 부품이라 스텁이 아니라
     # 원본을 실행한다(스텁으로 베끼면 desk 원문이 바뀌어도 테스트가 옛 문장으로 통과한다).
@@ -98,15 +111,41 @@ _AUTO_FNS = (
 )
 
 
-def _auto_js(case: str) -> str:
+#: 폰 폭 판정과 접힘 원장의 런타임 환경. ``isNarrowDesk`` 는 ``window.matchMedia`` 를,
+#: ``mobileFold*`` 는 ``localStorage`` 를 읽는다 — node 에는 둘 다 없어서 기본값이 데스크톱이므로
+#: 폭을 **명시적으로** 준다. CSS 미디어쿼리와 같은 820px 인지는
+#: ``test_mobile_breakpoint_matches_the_css_media_query`` 가 따로 잠근다.
+def _mobile_env(narrow: bool) -> str:
+    flag = "true" if narrow else "false"
     return (
-        _STUBS
+        f"var __narrow={flag};\n"
+        "global.window={matchMedia:function(){return {matches:__narrow};}};\n"
+        "var __ls={};\n"
+        "global.localStorage={getItem:function(k){"
+        "return Object.prototype.hasOwnProperty.call(__ls,k)?__ls[k]:null;},"
+        "setItem:function(k,v){__ls[k]=String(v);}};\n"
+    )
+
+
+def _auto_js(case: str, narrow: bool = False, mutate: str = "") -> str:
+    return (
+        _mobile_env(narrow)
+        + _STUBS
+        # 표기 SSOT 는 스텁을 만들지 않고 원문을 실행한다(부호·단위·색 관례가 어긋나면 red).
+        + _fn("fmtSignedWon")
+        + _fn("usPct")
+        + _fn("stripCell")
         + "var _autoLane=null;\n"
+        + _var("MOBILE_BREAKPOINT")
+        + _var("MOBILE_BLOCK_ORDER")
+        + _var("MOBILE_FOLD_KEY")
         + _var("AUTO_BLOCK_TITLE")
+        + _var("AUTO_MOBILE_FOLD")
         + _var("OBS_REASON_KO")
         + _var("SIZE_CAP_KO")
         + _var("ADV_BASIS_KO")
         + "".join(_fn(name) for name in _AUTO_FNS)
+        + mutate
         + case
     )
 
@@ -573,3 +612,191 @@ def test_every_screen_requests_the_sections_its_renderers_actually_read() -> Non
     status = body("renderStatus")
     for key in re.findall(r"\bs\.([a-z_0-9]+)", status):
         assert key in _SURFACE_ALWAYS_KEYS, f"상태바가 섹션 {key} 에 의존한다"
+
+# --------------------------------------------------------------------------- #
+# ⑧ 모바일 — 돈이 먼저 · 세로 길이(owner 2026-09-08)
+#    owner 원문: "보유중인 포지션이 모바일 화면에서 너무 밑에있고 얼마 수익중인지 안나와
+#    너무 세로로 길어 전체적으로 읽기가 너무 불편해".
+#    두 사실을 잠근다 — ① 국장 평가손익이 화면까지 도달한다(dash 가 아니다) ② 폰에서 보유가
+#    맨 위로 오고 부차 블록은 한 줄로 접힌다. 데스크톱은 무변경이어야 한다.
+# --------------------------------------------------------------------------- #
+def _payload_with_unpriced_row(tmp_path: Path) -> dict[str, Any]:
+    """보유 2건 — 하나는 시세가 있고 하나는 없다(현재가 부재 ≠ 손익 0)."""
+    snapshot = _snapshot()
+    snapshot["positions"]["rows"].append({
+        "trade_id": "t2", "symbol": "000660", "sleeve": "DAY", "qty_open": 5,
+        "entry_price": 100.0, "actual_avg_entry": 100.0,
+        # current_price 없음 = 시세 미수신. r_now 도 없다.
+        "active_sl": 95.0, "position_state": "INITIAL_RISK",
+    })
+    reader = AutoDeskReader(
+        snapshot_fn=lambda: snapshot,
+        control_fn=lambda: {"runner_alive": True, "entry_paused": True, "kill_active": False},
+        ledger_dir=tmp_path / "ledger",
+        us_ledger_dir=tmp_path / "us_ledger",
+    )
+    return reader.state("KR", "2026-09-04")
+
+
+def test_kr_positions_show_the_unrealized_pnl_instead_of_a_dash(tmp_path) -> None:
+    """구 결함: 국장 보유 행의 평가손익 칸이 **항상 dash** 였다(``autoPosRow`` 의 ``pnl`` 이
+    미장에서만 값을 받았다). 미장 판독기가 서버에서 계산해 내려주는 것과 같은 공식을 국장은
+    화면이 계산한다 — 그 입력 키가 payload 에 실제로 있는지부터 잠근다."""
+    payload = _full_payload(tmp_path)
+    row = payload["positions"]["rows"][0]
+    for key in ("entry_price", "current_price", "qty_open"):
+        assert row[key] is not None, f"손익 계산 입력 {key} 가 payload 에 없다"
+    html = _node_run(tmp_path, "auto_pnl", _auto_js(
+        "process.stdout.write(autoPositionsBody("
+        + json.dumps(payload["positions"], ensure_ascii=False) + ",'KR'));"
+    ))
+    # (52 - 50) x 10 = +20원 · 52/50 - 1 = +4.00%
+    assert "+20원" in html and "+4.00%" in html
+    # 계산값임을 숨기지 않는다(원장 각인값과 같은 칸에 놓되 출처를 각주로 말한다).
+    assert "이 화면이 계산합니다" in html
+
+
+def test_missing_quote_is_not_degraded_to_zero_pnl(tmp_path) -> None:
+    """뮤테이션 — 현재가 부재를 0 으로 강등하면 red.
+
+    시세가 없는 것과 손익이 0 인 것은 다른 사실이다(§D). 합계도 그 행을 세지 않고 몇 건이
+    빠졌는지 밝힌다."""
+    payload = _payload_with_unpriced_row(tmp_path)
+    assert payload["positions"]["rows"][1]["current_price"] is None
+    case = ("process.stdout.write(autoPositionsBody("
+            + json.dumps(payload["positions"], ensure_ascii=False) + ",'KR')+"
+            + "autoMoneyStripHtml(" + json.dumps(payload, ensure_ascii=False) + ",'KR'));")
+    html = _node_run(tmp_path, "auto_pnl_missing", _auto_js(case))
+    assert "시세 없음" in html, "시세 부재가 화면에서 사라졌다"
+    assert "+0원" not in html, "시세 없음을 손익 0 으로 강등했다"
+    # 합계는 값이 있는 1 건만 세고, 빠진 건수를 말한다.
+    assert "+20원" in html and "값 없는 행 1건 제외" in html
+    assert "R 미각인 1건 제외" in html
+
+    degraded = _node_run(tmp_path, "auto_pnl_missing_mut", _auto_js(
+        "process.stdout.write(autoPositionsBody("
+        + json.dumps(payload["positions"], ensure_ascii=False) + ",'KR'));",
+        mutate=("autoPnlOf=function(r,us){var e=Number(r.entry_price)||0,"
+                "p=Number(r.current_price)||0,q=Number(r.qty_open)||0;"
+                "return {value:(p-e)*q, pct:0, source:'COMPUTED', why:null};};\n"),
+    ))
+    assert "시세 없음" not in degraded and "-500원" in degraded, (
+        "뮤테이션이 실효가 없다 — 강등 경로가 화면을 바꾸지 않는다"
+    )
+
+
+def test_money_summary_strip_leads_the_panel(tmp_path) -> None:
+    """owner 가 못 찾은 것은 "지금 얼마" 다 — 요약은 8블록 **밖**의 패널 머리라 서버
+    block_order 를 건드리지 않고도 항상 맨 위다(포트폴리오 NAV 스트립과 같은 자리)."""
+    assert "body=autoMoneyStripHtml(d, m)+autoBlocksHtml(d, m);" in _HTML, (
+        "패널이 손익 요약을 앞에 두지 않는다(배선 끊김)"
+    )
+    payload = _full_payload(tmp_path)
+    dumped = json.dumps(payload, ensure_ascii=False)
+    html = _node_run(tmp_path, "auto_strip", _auto_js(
+        "process.stdout.write(autoMoneyStripHtml(" + dumped + ",'KR')+autoBlocksHtml("
+        + dumped + ",'KR'));", narrow=True))
+    assert html.index("평가손익(보유 전체)") < html.index('data-title='), (
+        "손익 요약이 첫 블록보다 뒤에 있다"
+    )
+    for label in ("평가손익(보유 전체)", "합계 R", "오늘 실현", "봇"):
+        assert label in html
+    # 국장 타임라인은 원장에 원 단위 net 이 없다 — 없는 값을 지어내지 않고 사유를 쓴다.
+    assert "오늘 청산 0건" in html
+
+
+def test_mobile_puts_holdings_first_and_leaves_the_desktop_order_alone(tmp_path) -> None:
+    """뮤테이션 — 모바일 순서 맵을 비우면 보유가 첫 블록이 아니게 되어 red.
+
+    데스크톱(넓은 폭)에서는 같은 함수가 **서버 순서 그대로**를 낸다 — 순서 SSOT 는 계속 서버다."""
+    payload = _full_payload(tmp_path)
+    case = ("process.stdout.write(autoBlocksHtml("
+            + json.dumps(payload, ensure_ascii=False) + ",'KR'));")
+
+    wide = re.findall(r'data-title="([^"]+)"', _node_run(tmp_path, "auto_wide", _auto_js(case)))
+    assert wide == [AUTO_TITLES[name] for name in BLOCK_ORDER], "데스크톱 순서가 바뀌었다"
+
+    narrow = re.findall(
+        r'data-title="([^"]+)"', _node_run(tmp_path, "auto_narrow", _auto_js(case, narrow=True))
+    )
+    # lead: 상태 블록(ON/OFF 토글)은 보유 바로 다음 — 장중에 봇을 끄는 손이 첫 스크롤 안에 있어야 한다.
+    assert narrow[:4] == [AUTO_TITLES[n] for n in ("positions", "status", "watching", "timeline")]
+    # 순서만 바뀌고 **빠진 블록은 없다**(재배치는 숨김이 아니다).
+    assert sorted(narrow) == sorted(wide)
+
+    flat = re.findall(r'data-title="([^"]+)"', _node_run(tmp_path, "auto_narrow_mut", _auto_js(
+        case, narrow=True, mutate="MOBILE_BLOCK_ORDER.auto=[];\n")))
+    assert flat == wide and flat[0] != AUTO_TITLES["positions"], (
+        "순서 맵을 비워도 화면이 그대로다 — 맵이 실효가 없다"
+    )
+
+
+def test_mobile_folds_the_secondary_blocks_into_one_line(tmp_path) -> None:
+    """뮤테이션 — 접힘 헬퍼를 항등으로 바꾸면 red.
+
+    접힘은 숨김이 아니다: 접힌 줄에 건수가 남고, 데스크톱에서는 접지 않는다."""
+    payload = _full_payload(tmp_path)
+    case = ("process.stdout.write(autoBlocksHtml("
+            + json.dumps(payload, ensure_ascii=False) + ",'KR'));")
+    narrow = _node_run(tmp_path, "auto_fold", _auto_js(case, narrow=True))
+    # 이 payload 에서 timeline 은 EMPTY 라 emptyCard(이미 한 줄 요약)로 나간다 — 접힘 대상은
+    # LIVE 블록이다. timeline 의 접힘 자체는 아래에서 직접 부른다.
+    for name in ("why_not", "sleeve_perf", "core"):
+        assert f'data-mfold="auto-KR-{name}"' in narrow, f"{name} 이 폰에서 접히지 않는다"
+    for name in ("positions", "watching", "status", "pipeline"):
+        assert f'data-mfold="auto-KR-{name}"' not in narrow, f"{name} 은 접으면 안 된다"
+    # 접힌 줄이 건수를 문다(사실이 남는다).
+    assert "관찰·거부 1건 · 탭하면 펼침" in narrow
+    folded = _node_run(tmp_path, "auto_fold_timeline", _auto_js(
+        "process.stdout.write(mobileFoldAutoBlock('timeline',{count:7,rows:[]},'KR','<i>본문</i>'));",
+        narrow=True))
+    assert 'data-mfold="auto-KR-timeline"' in folded and "오늘 한 일 7건" in folded
+    assert "<i>본문</i>" in folded, "접힘이 본문을 지웠다(숨김은 해결이 아니다)"
+
+    wide = _node_run(tmp_path, "auto_fold_wide", _auto_js(case))
+    assert "m-fold" not in wide, "데스크톱에서도 접혔다"
+
+    flat = _node_run(tmp_path, "auto_fold_mut", _auto_js(
+        case, narrow=True, mutate="mobileFold=function(t,c,b,k){return b;};\n"))
+    assert "m-fold" not in flat, "접힘 헬퍼를 없애도 화면이 그대로다 — 헬퍼가 실효가 없다"
+
+
+def test_fold_state_is_remembered_per_block(tmp_path) -> None:
+    """한 번 펼친 블록은 다음 렌더에서도 펼쳐 연다(매번 다시 접히면 접힘이 아니라 방해다)."""
+    payload = _full_payload(tmp_path)
+    dumped = json.dumps(payload, ensure_ascii=False)
+    out = _node_run(tmp_path, "auto_fold_memory", _auto_js(
+        "var pat=/data-mfold=.auto-KR-why_not.[^>]*open>/;"
+        "var before=autoBlocksHtml(" + dumped + ",'KR');"
+        "mobileFoldRemember('auto-KR-why_not', true);"
+        "var after=autoBlocksHtml(" + dumped + ",'KR');"
+        "process.stdout.write(JSON.stringify({before:pat.test(before), after:pat.test(after)}));",
+        narrow=True))
+    assert json.loads(out) == {"before": False, "after": True}
+
+
+def test_mobile_breakpoint_matches_the_css_media_query() -> None:
+    """JS 폭 판정과 CSS 미디어쿼리가 다른 값을 말하면 "순서는 폰인데 밀도는 데스크톱"이 된다."""
+    assert "var MOBILE_BREAKPOINT='(max-width:820px)';" in _HTML
+    assert "@media (max-width:820px){" in _HTML
+
+
+def test_mobile_shortens_the_page_by_density_not_by_hiding() -> None:
+    """세로 길이는 글자를 줄여서가 아니라 **여백·중복 구조**로 줄인다 — 본문 14px 는 그대로."""
+    css = _HTML[_HTML.index("<style>") : _HTML.index("</style>")]
+    mobile = css[css.index("@media (max-width:820px){", css.index("셸 반응형 3단")) :]
+    mobile = mobile[: mobile.index("\n  }")]
+    for rule in (
+        ".pf-stack{gap:8px}",                            # 카드 사이 12 → 8
+        ".pf-stack>.card{padding:12px}",                 # 카드 안쪽 16 → 12
+        "table.cardify tr{margin:0 0 6px;padding:4px 8px}",
+        "table.cardify td::before{font-size:9.5px}",
+    ):
+        assert rule in mobile, f"세로 압축 규칙이 없다: {rule}"
+    # 도입부·운영 배너는 숨기지 않고 1줄로 접는다(탭하면 펼침) — display:none 이 아니다.
+    assert "-webkit-line-clamp:1" in mobile
+    assert ".screen-head .sub.clamp-open" in mobile
+    assert ".screen-head .sub{display:none}" not in mobile
+    # 본문 글자 크기(토큰 --fs-base = 13px)는 폰에서도 그대로다 — 밀도는 여백으로 얻는다.
+    assert "--fs-base: 13px" in css
+    assert "--fs-base:" not in mobile and "body{font-size" not in mobile

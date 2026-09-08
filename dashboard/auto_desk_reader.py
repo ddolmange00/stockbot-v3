@@ -419,6 +419,10 @@ class AutoDeskReader:
                 ),
                 # US 원장은 net 을 USD 로 싣는다(KR 은 None) — 통화 라벨은 시장이 소유한다.
                 "net": _finite(payload.get("net_usd")),
+                # KR 실현 손익은 TRADE_CLOSED payload.pnl.realized_net_pnl_krw 에 각인된다
+                # (trade_attribution.PnlAttribution) — 통화 혼선을 피해 별도 키로 올린다.
+                "net_krw": _finite((payload.get("pnl") or {}).get("realized_net_pnl_krw")
+                                   if isinstance(payload.get("pnl"), dict) else None),
                 "exit_tier": payload.get("exit_tier"),
             },
         }
