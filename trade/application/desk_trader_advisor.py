@@ -163,6 +163,8 @@ BUDGET_TRUNCATION_REASON = "LLM_BUDGET_TRUNCATED"
 OVERSIZED_SCENARIO_REASON = "SCENARIO_OVER_PROMPT_BUDGET"
 #: pass 시간 예산 소진으로 남은 배치를 못 돈 경우(그때까지의 판단은 그대로 유효).
 PASS_BUDGET_TRUNCATION_REASON = "LLM_PASS_TIME_BUDGET"
+#: 배치 하나가 출력 계약 위반 등으로 실패해 그 배치의 시나리오만 미판단으로 남은 경우(다음 pass 재심사).
+BATCH_FAILURE_REASON = "LLM_BATCH_FAILED"
 
 _FIXED_CONTEXT_BUDGET_FRAC_ENV = "DESK_TRADER_FIXED_CONTEXT_FRAC"
 _MAX_BATCHES_PER_PASS_ENV = "DESK_TRADER_MAX_BATCHES_PER_PASS"
@@ -1384,8 +1386,9 @@ class TraderFactSheetPlan:
     def truncation_for(
         self,
         *,
-        evaluated_sheets: int | None = None,
+        evaluated_sheets: int | list[TraderFactSheet] | None = None,
         deadline_reason: str | None = None,
+        failed_batches: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         """실제로 **돈** 배치 수까지 반영한 미판단 영수증.
 
@@ -1393,19 +1396,37 @@ class TraderFactSheetPlan:
         남긴 배치까지 한 영수증에 담는다 — 미판단 사유가 두 곳에 흩어지면 표면·측정층이 "왜
         빠졌는지"를 못 읽는다.
         """
-        sheets = self.sheets if evaluated_sheets is None else self.sheets[:evaluated_sheets]
+        failed = list(failed_batches or [])
+        failed_ids = [sid for row in failed for sid in row.get("scenario_ids", [])]
+        if isinstance(evaluated_sheets, list):
+            # 실패 배치를 건너뛴 명시 목록 — "앞에서 n개" 접두 가정을 쓰지 않는다.
+            sheets = list(evaluated_sheets)
+            failed_set = set(failed_ids)
+            done = {id(sheet) for sheet in sheets} | {
+                id(sheet) for sheet in self.sheets
+                if set(sheet.allowed) and set(sheet.allowed) <= failed_set
+            }
+            skipped_by_deadline = [
+                scenario_id
+                for sheet in self.sheets if id(sheet) not in done
+                for scenario_id in sheet.allowed
+            ]
+        else:
+            sheets = self.sheets if evaluated_sheets is None else self.sheets[:evaluated_sheets]
+            skipped_by_deadline = [
+                scenario_id
+                for sheet in (self.sheets[len(sheets):] if evaluated_sheets is not None else ())
+                for scenario_id in sheet.allowed
+            ]
         evaluated = sum(len(sheet.allowed) for sheet in sheets)
-        skipped_by_deadline = [
-            scenario_id
-            for sheet in (self.sheets[len(sheets):] if evaluated_sheets is not None else ())
-            for scenario_id in sheet.allowed
-        ]
-        unevaluated = list(self.unevaluated_scenario_ids) + skipped_by_deadline
+        unevaluated = list(self.unevaluated_scenario_ids) + skipped_by_deadline + failed_ids
         if not unevaluated:
             return None
         reasons = [f"{BUDGET_TRUNCATION_REASON}:{evaluated}/{self.supported_scenario_count}"]
         if skipped_by_deadline:
             reasons.append(deadline_reason or PASS_BUDGET_TRUNCATION_REASON)
+        if failed:
+            reasons.append(f"{BATCH_FAILURE_REASON}:{len(failed)}")
         if self.oversized_scenarios:
             reasons.append(f"{OVERSIZED_SCENARIO_REASON}:{len(self.oversized_scenarios)}")
         return {
@@ -1415,6 +1436,9 @@ class TraderFactSheetPlan:
             "unevaluated_scenario_count": len(unevaluated),
             "unevaluated_scenario_ids": unevaluated[:50],
             "deadline_skipped_scenario_count": len(skipped_by_deadline),
+            # 계약 위반 등으로 그 배치만 실패한 경우 — 사유 원문(다음 pass 가 재심사).
+            "failed_batches": [dict(row) for row in failed[:20]],
+            "failed_batch_scenario_count": len(failed_ids),
             # 그 행만 최대 압축에서도 안 들어간 경우(사유 문자열 그대로 — 사실 부재 아님).
             "oversized_scenarios": [dict(row) for row in self.oversized_scenarios[:20]],
             # 시나리오가 실린 배치만 센다(전량 과대일 때 세우는 빈 시트는 배치가 아니다).
@@ -1768,41 +1792,62 @@ def _known_findings_by_symbol(sheet: TraderFactSheet) -> dict[str, set[str]]:
 
 
 def validate_trader_advice(raw: Any, sheet: TraderFactSheet) -> dict[str, Any] | None:
+    return check_trader_advice(raw, sheet)[0]
+
+
+def check_trader_advice(
+    raw: Any, sheet: TraderFactSheet,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """출력 계약 검증 — (정규화된 조언, None) 또는 (None, **위반 사유**).
+
+    사유를 돌려주는 이유(2026-09-08 실사고): "출력 계약 불일치" 한 마디만 알림에 실려 12/32 배치가
+    왜 죽었는지 아무도 몰랐다. 사유는 운영자 알림·미판단 영수증에 그대로 실린다.
+    """
     if not isinstance(raw, Mapping):
-        return None
+        return None, f"응답이 객체가 아님({type(raw).__name__})"
     stance = str(raw.get("desk_stance") or "").upper()
     headline = _text(raw.get("headline"))
     if stance not in _STANCES or headline is None:
-        return None
+        return None, (
+            f"desk_stance/headline 계약 위반(stance={stance or '없음'}, "
+            f"headline={'있음' if headline else '없음'})"
+        )
     opportunities: list[dict[str, Any]] = []
     known_findings = _known_findings_by_symbol(sheet)
     seen: set[str] = set()
     raw_opportunities = raw.get("opportunities")
     if not isinstance(raw_opportunities, list):
-        return None
+        return None, "opportunities 가 배열이 아님"
     for row in raw_opportunities[:_MAX_SCENARIOS]:
         if not isinstance(row, Mapping):
-            return None
+            return None, "opportunities 항목이 객체가 아님"
         scenario_id = str(row.get("scenario_id") or "")
         identity = sheet.allowed.get(scenario_id)
         if identity is None or scenario_id in seen:
-            return None
+            return None, f"scenario_id 가 배치 밖이거나 중복({scenario_id or '없음'})"
         symbol, strategy_id, playbook = identity
         if (str(row.get("symbol") or ""), str(row.get("strategy_id") or ""),
                 str(row.get("playbook") or "")) != identity:
-            return None
+            return None, f"{scenario_id}: symbol/strategy_id/playbook 이 배치 신원과 다름"
         action = str(row.get("action") or "").upper()
         conviction = row.get("conviction")
         rationale = _text_list(row.get("rationale"))
         cited = {match for text in rationale for match in _FINDING_REF_RE.findall(text)}
         trigger, invalidation = _text(row.get("trigger")), _text(row.get("invalidation"))
         if action not in _ACTIONS or not isinstance(conviction, int) or isinstance(conviction, bool):
-            return None
+            return None, (
+                f"{scenario_id}: action/conviction 형식 위반"
+                f"(action={action or '없음'}, conviction={conviction!r})"
+            )
         if (
             not 1 <= conviction <= 5 or not rationale or trigger is None or invalidation is None
             or not cited.issubset(known_findings.get(symbol, set()))
         ):
-            return None
+            unknown = sorted(cited - known_findings.get(symbol, set()))
+            return None, (
+                f"{scenario_id}: conviction 범위/rationale/trigger/invalidation/인용 위반"
+                + (f"(미지 인용 {unknown[:3]})" if unknown else "")
+            )
         seen.add(scenario_id)
         opportunities.append({
             "scenario_id": scenario_id, "symbol": symbol, "strategy_id": strategy_id,
@@ -1811,14 +1856,18 @@ def validate_trader_advice(raw: Any, sheet: TraderFactSheet) -> dict[str, Any] |
             "trigger": trigger, "invalidation": invalidation,
         })
     if seen != set(sheet.allowed) or len(raw_opportunities) != len(sheet.allowed):
-        return None
+        missing = sorted(set(sheet.allowed) - seen)
+        return None, (
+            f"배치 시나리오 전수 심사 위반(응답 {len(raw_opportunities)}/{len(sheet.allowed)}, "
+            f"누락 {missing[:3]})"
+        )
     return {
         "desk_stance": stance, "headline": headline,
         "market_context": _text_list(raw.get("market_context"), 5),
         "opportunities": opportunities, "risks": _text_list(raw.get("risks")),
         "data_gaps": _text_list(raw.get("data_gaps")),
         "execution_authority": "ADVISORY_ONLY", "order_calls": 0,
-    }
+    }, None
 
 
 def resolve_model(model: str | None = None) -> str:
@@ -1978,6 +2027,9 @@ def generate_trader_advice(
     generate = generate_fn or _default_generate
     started = time.monotonic()
     batch_advice: list[dict[str, Any]] = []
+    evaluated_sheets: list[TraderFactSheet] = []
+    evaluated_fingerprints: list[str] = []
+    failed_batches: list[dict[str, Any]] = []
     pass_budget = float(resolved_budget.pass_budget_sec)
     deadline_reason: str | None = None
     for batch_index, sheet in enumerate(sheets, start=1):
@@ -2001,7 +2053,9 @@ def generate_trader_advice(
         advice = None
         for attempt in (1, 2):
             try:
-                advice = validate_trader_advice(generate(resolved_model, sheet.facts), sheet)
+                advice, violation = check_trader_advice(
+                    generate(resolved_model, sheet.facts), sheet,
+                )
             except Exception as exc:
                 errors.append(f"{attempt}회차 {type(exc).__name__}: {exc}"[:300])
                 if isinstance(exc, PromptBudgetExceeded):
@@ -2011,16 +2065,37 @@ def generate_trader_advice(
                 continue
             if advice is not None:
                 break
-            errors.append(f"{attempt}회차 출력 계약 불일치")
+            errors.append(f"{attempt}회차 출력 계약 불일치: {violation}"[:300])
         if advice is None:
-            raise TraderAdviceUnavailable(
+            # 배치는 서로 독립이다 — 한 배치의 실패가 나머지 배치의 판단을 버리게 두지 않는다
+            # (2026-09-08: 12/32 배치 계약 위반이 pass 전체를 죽여 세션 LLM 판단이 0 이 됐다).
+            # 실패 배치의 시나리오는 사유와 함께 미판단으로 남고, 부분 결과는 캐시하지 않는다.
+            reason = (
                 f"로컬 LLM({resolved_model}) {batch_index}/{len(sheets)} 배치 조언 생성 실패 — "
                 + " / ".join(errors)
             )
+            log.warning(
+                "desk_trader_llm_batch_failed",
+                extra={
+                    "batch": batch_index, "planned_batches": len(sheets),
+                    "reason": reason[:400],
+                },
+            )
+            failed_batches.append({
+                "batch": batch_index, "scenario_ids": list(sheet.allowed),
+                "reason": reason[:400],
+            })
+            continue
         batch_advice.append(advice)
-    evaluated_sheets = sheets[:len(batch_advice)]
+        evaluated_sheets.append(sheet)
+        evaluated_fingerprints.append(batch_fingerprints[batch_index - 1])
+    if not batch_advice:
+        raise TraderAdviceUnavailable(
+            "; ".join(str(row["reason"]) for row in failed_batches) or "심사한 배치가 없습니다"
+        )
     truncation = plan.truncation_for(
-        evaluated_sheets=len(batch_advice), deadline_reason=deadline_reason,
+        evaluated_sheets=evaluated_sheets, deadline_reason=deadline_reason,
+        failed_batches=failed_batches,
     )
     if deadline_reason is not None and truncation is not None:
         log.warning("desk_trader_llm_budget_truncated", extra=dict(truncation))
@@ -2031,14 +2106,18 @@ def generate_trader_advice(
         "source_fingerprint": fingerprint,
         # 실제로 판단이 나온 배치만 계보에 싣는다(시간 예산으로 못 돈 배치의 지문을 실으면
         # 매니페스트가 심사하지 않은 입력을 심사한 것으로 각인한다).
-        "source_batch_fingerprints": batch_fingerprints[:len(evaluated_sheets)],
+        "source_batch_fingerprints": evaluated_fingerprints,
         "batch_count": len(evaluated_sheets),
+        "failed_batches": failed_batches,
         "evaluated_scenario_count": sum(len(sheet.allowed) for sheet in evaluated_sheets),
         "supported_scenario_count": plan.supported_scenario_count,
         "llm_budget_truncation": truncation,
         "source_snapshot_id": snapshot.get("generated_at_utc"),
         "data_coverage": sheets[0].facts["data_coverage"],
     })
+    if failed_batches:
+        # 부분 결과는 캐시하지 않는다 — 다음 pass 가 실패 배치를 다시 심사해야 한다.
+        return advice, False
     write_json(path, advice)
     return advice, False
 

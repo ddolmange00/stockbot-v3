@@ -666,7 +666,9 @@ def test_scenarios_beyond_the_batch_limit_are_recorded_as_llm_unjudged(tmp_path)
     assert pinned == set(plan.sheets[0].allowed)
 
 
-def test_one_invalid_batch_aborts_the_whole_plan_without_partial_cache(tmp_path) -> None:
+def test_one_invalid_batch_is_skipped_with_its_reason_and_never_cached(tmp_path) -> None:
+    """2026-09-08 실사고: 12/32 배치의 계약 위반이 pass 전체를 죽여 세션 LLM 판단이 0 이 됐다.
+    배치는 독립이므로 실패 배치만 사유와 함께 미판단으로 남고, 부분 결과는 캐시하지 않는다."""
     snapshot = _snapshot(*(
         _scenario(scenario_id=f"sc-{index:02d}") for index in range(13)
     ))
@@ -678,14 +680,36 @@ def test_one_invalid_batch_aborts_the_whole_plan_without_partial_cache(tmp_path)
             return {"desk_stance": "SELECTIVE", "headline": "불완전", "opportunities": []}
         return _batch_output(facts)
 
-    with pytest.raises(TraderAdviceUnavailable, match="2/2 배치"):
+    advice, cached = generate_trader_advice(
+        snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate,
+    )
+    assert cached is False
+    assert calls == [12, 1, 1]                      # 실패 배치는 2회 재시도 후 건너뛴다
+    assert advice["batch_count"] == 1              # 살아남은 배치의 판단은 그대로 쓴다
+    assert len(advice["failed_batches"]) == 1
+    failed = advice["failed_batches"][0]
+    assert failed["batch"] == 2 and failed["scenario_ids"] == ["sc-12"]
+    # 사유는 '계약 불일치' 한 마디가 아니라 위반 내용을 이름 붙여 싣는다.
+    assert "전수 심사 위반" in failed["reason"] and "sc-12" in failed["reason"]
+    trunc = advice["llm_budget_truncation"]
+    assert trunc["failed_batch_scenario_count"] == 1 and "LLM_BATCH_FAILED:1" in trunc["reason"]
+    assert "sc-12" in trunc["unevaluated_scenario_ids"]
+    assert not (tmp_path / "desk_trader_advice.json").exists()   # 부분 결과 캐시 0
+
+
+def test_all_batches_failing_raises_with_every_reason(tmp_path) -> None:
+    snapshot = _snapshot(*(
+        _scenario(scenario_id=f"sc-{index:02d}") for index in range(13)
+    ))
+
+    def generate(_model, facts):
+        return {"desk_stance": "SELECTIVE", "headline": "불완전", "opportunities": []}
+
+    with pytest.raises(TraderAdviceUnavailable, match=r"1/2 배치.*2/2 배치"):
         generate_trader_advice(
             snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate,
         )
-
-    assert calls == [12, 1, 1]
     assert not (tmp_path / "desk_trader_advice.json").exists()
-
 
 def test_premarket_plan_pins_exact_coordinates_and_remains_ineligible_for_live(tmp_path) -> None:
     snapshot = _snapshot(_scenario(evidence_revisions={"candidate": "cand-r1"}))
