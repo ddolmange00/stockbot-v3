@@ -176,6 +176,7 @@ from trade.learn.deny_ledger import (
     DenyLedger,
     build_deny_record,
 )
+from trade.learn.gate_funnel import GateFunnelLedger, record_entry_funnel
 from trade.learn.measurement.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
@@ -1670,6 +1671,26 @@ def observe_once(
         outstanding_orders=outstanding_orders,
     )
     log.info("observe_pass", extra={"observe": report.redacted()})
+
+    # SH-3.6 1단계(관측 전용·trade-inert): 이 pass 의 진입 단계 유지율 분모를 영속한다. entry_deny.v1 은
+    # armed-but-denied(분자)만 담아 r 을 낼 수 없다(plan.md SH-3.6). 위에서 이미 만든 EntryEvalRow 만
+    # 읽고(재평가 0·추가 API 콜 0), report 확정 뒤 1회 호출된다. 관측 pass 에는 주문 경로가 없으므로
+    # entry_gate stage 는 싣지 않는다(submissions=None — 없는 사실을 0 으로 날조하지 않는다).
+    # 원장은 **후보가 실제로 평가된 pass 에만** 만든다(무후보 pass I/O 0 — 대부분의 pass 가 여기다).
+    if entry_evals:
+        try:
+            _funnel_sink = GateFunnelLedger(runtime.partition.log_dir)
+        except Exception:  # 계측 sink 구성 실패가 관측 pass 를 깨지 않는다(사유는 남긴다)
+            log.warning("gate_funnel_ledger_unavailable", exc_info=True)
+        else:
+            record_entry_funnel(
+                _funnel_sink,
+                evals=entry_evals.values(),
+                submissions=None,
+                trading_date=market_trading_date("KR", _now_s),
+                source="observe",
+                run_id=runtime.run_id,
+            )
 
     # D0 faithful-shadow: drive the counterfactual lifecycle off THIS pass's verdicts (would_trigger +
     # observed prices). Fail-soft — a shadow error must never degrade the read-only observation (which

@@ -190,6 +190,7 @@ from trade.learn.deny_ledger import (
     DenyLedger,
     build_deny_record,
 )
+from trade.learn.gate_funnel import GateFunnelLedger, record_entry_funnel
 from trade.levels.level_map import build_structures_below
 from trade.manage.anticipatory_exit import (
     AnticipatoryParams,
@@ -548,6 +549,9 @@ class OrderRuntime:
     # W5-L2: armed-but-denied 진입 원장(EntryAction.BLOCK/REJECT durable 영속). None=미배선(테스트 hand-build
     # rt·record 무접촉·byte-identical). build_order_runtime 이 파티션 log_dir 홈으로 구성. 기록 fail-soft.
     deny_ledger: DenyLedger | None = None
+    # SH-3.6 1단계: 진입 게이트 유지율 r 계측 원장(pass 별 stage 집계·관측 전용). None=미배선(테스트
+    # hand-build rt·기록 무접촉·byte-identical). deny 원장과 같은 파티션 log_dir 홈. 기록 fail-soft.
+    gate_funnel: GateFunnelLedger | None = None
     # A2 DART 호재 catalyst → conviction 채널 opt-out(env CATALYST_CONVICTION_ENABLED, ManageParams 경유).
     # _tick_protect 이 이 값을 읽어 ManageContext.positive_catalyst_severity 주입 여부 결정(caller-side 게이트).
     # True=기본 ON. False → catalyst None(byte-inert). decider/position_manager 무접촉.
@@ -776,6 +780,8 @@ def build_order_runtime(
         # W5-L2: armed-but-denied 진입 원장 — risk_score.jsonl/reconcile 형제 위치(파티션 log_dir)에
         # 일단위 영속(파티션 firewall 승계·mode 별 분리). 기록 fail-soft(진입 평가 무차단).
         deny_ledger=DenyLedger(runtime.partition.log_dir),
+        # SH-3.6 1단계: deny 원장의 **분모**를 같은 파티션에 영속(entry_deny 형제). 관측 전용.
+        gate_funnel=GateFunnelLedger(runtime.partition.log_dir),
         # A2: catalyst 채널 opt-out 을 ManageParams(env CATALYST_CONVICTION_ENABLED)에서 승계 → _tick_protect
         # 이 ctx 주입 여부 게이트. manage_params None(테스트/기본)이면 ManageParams() 기본(True).
         catalyst_conviction_enabled=(manage_params or ManageParams()).catalyst_conviction_enabled,
@@ -6122,6 +6128,22 @@ def _tick_entry(
             "candidates_expired_skipped",
             extra={"count": len(expired_skipped), "symbols": expired_skipped},
         )
+
+    # SH-3.6 1단계(관측 전용·trade-inert): 이 틱의 진입 단계 유지율 분모를 영속한다. 위 루프가 이미
+    # 만든 관측 dict 만 읽고(재평가 0·추가 API 콜 0), 결정·제출이 전부 끝난 뒤 1회 호출된다.
+    # 기록 실패는 record_entry_funnel 안에서 삼켜지고 사유만 로거로 남는다(틱 무차단).
+    # 축 계약(집계 해석 시 필수): 둘 다 **심볼 키**다 — entry_evals 는 primary setup 만(공존 B 2차 setup 은
+    # setup_evals 축이라 여기 없음), submissions 는 진입 평가까지 **도달한** 후보만(미-arm/skip_submit 은
+    # submission None 이라 미포함). 즉 entry_gate 의 분모는 "armed 후보", activation/entry_confirm 의
+    # 분모는 "이 틱에 평가된 후보"다(서로 다른 분모 — 단계별 r 은 자기 분모로만 읽는다).
+    record_entry_funnel(
+        rt.gate_funnel,
+        evals=entry_evals.values(),
+        submissions=submissions.values(),
+        trading_date=trading_date,
+        source="order",
+        run_id=runtime.run_id,
+    )
 
     # RG-M2 OBSERVATION — final committed gross this tick (bot-owned held inventory + surviving open
     # BUYs, after the entry submissions + the open-buy prune above). pct against the live equity

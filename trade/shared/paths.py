@@ -59,6 +59,7 @@ __all__ = [
     "EXTERNAL_POSITION_ANNOTATIONS_FILENAME",
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
+    "GATE_FUNNEL_LOG_FILENAME",
     "IMPROVEMENT_DIRNAME",
     "INBOX_PROCESSED_DIRNAME",
     "INBOX_REPORTS_DIRNAME",
@@ -162,6 +163,7 @@ __all__ = [
     "external_position_annotations_path",
     "factor_snapshots_dir",
     "first5m_volume_dir",
+    "gate_funnel_log_path",
     "improvement_dir",
     "inbox_krx_short_balance_dir",
     "inbox_krx_short_balance_processed_dir",
@@ -351,6 +353,14 @@ WATCH_MARKS_FILENAME = "watch_marks.json"
 # reconcile 형제)에 append_dated_jsonl 로 일단위 영속한다. 파일명만 SSOT(base_dir 는 이미 해소된 파티션을
 # 호출자가 전달 — risk_score/reconcile 형제 관례). trade/learn/deny_ledger 가 소비.
 ENTRY_DENY_LOG_FILENAME = "entry_deny.jsonl"
+
+# SH-3.6 1단계 진입 게이트 유지율 r 계측 원장(gate_funnel.jsonl). pass 별 stage 집계(entered/passed/
+# 사유별 denied)를 mode 파티션 log_dir(entry_deny.jsonl 형제)에 append_dated_jsonl 로 일단위 영속한다.
+# 취지: entry_deny.v1 은 armed-but-denied 만 담아 **분모**가 없어 유지율 r 을 못 낸다(plan.md SH-3.6).
+# 스캔 단계 분모는 reject_records 가 이미 갖고 있어 이 원장은 진입 단계(activation/entry_confirm/
+# entry_gate)만 담는다. 파일명만 SSOT(base_dir 는 이미 해소된 파티션을 호출자가 전달 — entry_deny 동형).
+# trade/learn/gate_funnel 이 소비. 관측 전용(trade-inert).
+GATE_FUNNEL_LOG_FILENAME = "gate_funnel.jsonl"
 
 # DK-18 S2-① band 전이 관측 원장(band_transitions.jsonl). ``advance_band`` 1-pass 가 낸 상태 전이
 # (→IN_BAND / →TRIGGERED / →ABORTED)를 사유·마크·좌표·쿨다운과 함께 mode 파티션 log_dir
@@ -1008,6 +1018,15 @@ def entry_deny_log_path(base_dir: str | Path) -> Path:
     risk_score.jsonl·reconcile 형제 위치라 파티션 firewall 을 그대로 승계한다(계층 루트를 이 함수가 다시
     풀지 않음). ``append_dated_jsonl`` 이 이 base 를 일자 파티션(entry_deny-<date>.jsonl)으로 라우팅한다."""
     return Path(base_dir) / ENTRY_DENY_LOG_FILENAME
+
+
+def gate_funnel_log_path(base_dir: str | Path) -> Path:
+    """SH-3.6 게이트 유지율 계측 원장 base 경로(``<base_dir>/gate_funnel.jsonl``).
+
+    ``base_dir`` = 이미 해소된 mode 파티션 log_dir(:func:`entry_deny_log_path` 동형 규약 — 계층 루트를
+    이 함수가 다시 풀지 않는다). ``append_dated_jsonl`` 이 일자 파티션(gate_funnel-<date>.jsonl)으로
+    라우팅한다."""
+    return Path(base_dir) / GATE_FUNNEL_LOG_FILENAME
 
 
 def band_transition_log_path(base_dir: str | Path) -> Path:
