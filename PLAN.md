@@ -90,6 +90,7 @@
 
 - [ ] LIVE-1 발주 TR_ID 현행화(`TTTC0802U` → `TTTC0012U` + `EXCG_ID_DVSN_CD`) KIS 문서 대조.
 - [ ] LIVE-2 두 장부 명목 현금 이중 계산 → 현금 예약(STR-2 로 구조 해소 여부 확인) · core 집행기 kill_switch 연동.
+- [ ] LIVE-10 US 실주문 러너(`us_order_runner`)의 open-risk 집계가 현재 스톱 기준(섀도우는 S2-B 에서 진입 동결 R 로 통일) · 일손실/DD 임계 3%/10% 를 `RiskParams` SSOT(2%/8%)로 정렬 · US kill 경로가 cwd 상대(`book.path.parent`) → 절대화.
 - [ ] LIVE-3 `shadow / live_dry_run / live` 모드·쓰기 파티션·부트 가드 계약(현재 live/counterfactual 2종).
 - [ ] LIVE-4 실잔고·주문가능현금·미체결·체결·취소 조회 + would-submit intent 영속 + shadow parity(입력·수량·가격·거절 사유).
 - [ ] LIVE-5 부분체결·응답유실·중복응답·재시작·unknown fail-closed 실증 · env 전환 preflight·rollback.

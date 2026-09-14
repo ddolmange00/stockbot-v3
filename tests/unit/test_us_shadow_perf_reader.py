@@ -665,14 +665,27 @@ def test_no_promotion_producer_exists_in_us_layer():
         and (root / "surface") not in p.parents  # 표면 리더는 US 파이프라인이 아니다
     ]
     assert sources, "US 소스를 못 찾았다(스캔 vacuous)"
+
+    def _code_lines(path):
+        # 주석은 생산자가 아니다 — US 장부의 관리 위임 어댑터는 "PROMOTE_TO_SWING 은 집행 경로가
+        # 없다"고 주석으로 적어 두는데, 그 문장이 승격 생산자로 오인되면 이 잠금이 거짓 경보가 된다.
+        return "\n".join(
+            line.split("#", 1)[0] for line in path.read_text(encoding="utf-8").splitlines()
+        )
+
     offenders = [
         p.name for p in sources
-        if "PROMOTE_TO_SWING" in (text := p.read_text(encoding="utf-8"))
-        or "MANAGE_DECISION" in text
+        if "PROMOTE_TO_SWING" in (text := _code_lines(p)) or "MANAGE_DECISION" in text
     ]
     assert offenders == [], (
         f"미장에 승격/관리판정 생산자가 생겼다 — promoted_n 을 축 부재로 두면 안 된다: {offenders}"
     )
+    # 관리 위임(S2-B) 뒤에도 승격은 파라미터로 원천 차단된다 — KR PositionManager 가 US 포지션에
+    # PROMOTE 를 낼 수 없어야 promoted_n "축 부재" 주장이 코드 사실이다.
+    from stockbot.execution.us_shadow_book import us_manage_params
+    from stockbot.position.models import ManageParams
+
+    assert us_manage_params(ManageParams()).promote_to_swing_enabled is False
 
 
 def test_sleeve_decision_contract_is_pre_registered_and_matches_kr(tmp_path):

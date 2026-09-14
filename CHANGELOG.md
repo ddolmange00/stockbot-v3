@@ -2,6 +2,15 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-15 — S2-B US 파이프라인 단계 일치 완료 (커밋 5d2c108b · 1c19dae3)
+
+- 관리: US 섀도우 격자(arm·TP1·TP2·트레일) → KR `PositionManager.manage` 위임. `us_manage_params` 가 US 장부가 집행 못 하는 4축(피라미딩·스윙 승격·재시나리오·전략 리맵)만 off. stop 관통·계획 target·보유 세션 time-stop 은 US 고유 단. 어떤 사유든 스톱 상향 시 스톱 이하 지정가 leg 회수. 위임으로 US 에 새로 생긴 거동 = giveback 청산·INITIAL_RISK 구조 트레일(KR 파리티 방향).
+- 리스크: US 등록 게이트 = KR 섀도우와 같은 `portfolio_gates` 4판정식 + `RiskParams` env SSOT(`load_portfolio_risk_limits` 공유 로더). 분모·집계·손익 = 단일 장부 NAV(KRW) — KR `shadow_book.json`(신뢰 불가 시 보류) + KR core 원장 + US 장부(USD × Yahoo `KRW=X`, TTL 90s, as_of 6h stale → 보류). US 장부 `equity` 블록 신설(당일 실현·anchor NAV·(KR KRW, US USD) peak 쌍 → 환율 단독 DD 발화 없음·KR 당일 실현은 US 거래일 앵커에 동결). kill = KR·US 파일 교차 판독, `us_kill_switch.py` 삭제 → `KillSwitch` 공용. `US_SHADOW_MAX_GROSS_PCT`·`US_SHADOW_MAX_OPEN_RISK_PCT` 폐지. 틱 경로 env 오설정은 `sizing_env_invalid` hold(스레드 사망 경로 폐쇄).
+- 스캔: 러너 `_SCAN_SLOTS` `us_premarket`(21:00~21:45 KST, measurement 앞) — `us_scan_runner` 자식 프로세스(타임아웃 2400s·NYSE 개장일 게이트·산출 mtime 검증·`--env-file`). 워커 PRE 는 21:45 이후 산출 부재 시 폴백, 워치리스트 정리는 산출 다이제스트로 승계.
+- 검수: code-reviewer(S2 3·S3 10)·safety-auditor(S1 1·S2 5·S3 7) — S1·S2 전부 채택 반영(S2 "US 한도 2%→합산 6%" 는 단일 장부 설계로 기각), S3 기록. codex 는 로컬 릴레이 연결 거부로 결과 0(cross-model 불가).
+- 검증: 전수 unit 회귀 31배치(1c19dae3) = 실패 집합이 재편 이전 결함 OPS-11·12·13 과 동일(신규 0) · 재기동 후 `/api/ops` diagnosis OK · 실환율·실 KR 장부 probe 로 `KR_PLUS_US` 합산 확인.
+- 잔여 = PLAN STR-2(KR 게이트 역방향·US 사이징 분모), DAT-12(US spread/RVOL 입력), LIVE(us_order_runner heat 집계는 아직 현재 스톱 기준).
+
 ## 2026-09-15 — S2-A 코드 트리 개편 완료 (`trade/`·`us_trade/`·`dashboard/`·`surface/` → `stockbot/`)
 
 - 652파일 git mv(이력 보존), import 7,183행·문자열 모듈 경로·리터럴 경로·`-m` 런처 인자·pyproject·경계 테스트 3종·테스트 fixture 재작성. 로직 변경 0, 호환 shim 0. 편집 설치 재실행(`stockbot` 단일 top-level).
