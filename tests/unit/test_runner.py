@@ -7,8 +7,10 @@ logic only).
 from __future__ import annotations
 
 import inspect
+import os
 import threading
-from datetime import datetime
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -135,8 +137,9 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
         return captured["alert_sink"]
 
     class FakeScanScheduler:
-        def __init__(self, _settings, *, stop, alert=None):
+        def __init__(self, _settings, *, stop, alert=None, env_file=None):
             captured["scan_alert"] = alert
+            captured["scan_env_file"] = env_file
 
         def run(self):
             return None
@@ -166,16 +169,16 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
     monkeypatch.setattr("stockbot.surface.notify.make_alert_sink", fake_make_alert_sink)
     monkeypatch.setattr("stockbot.app.runtime.supervisor.supervise", fake_supervise)
 
-    runner.main([
-        "--env-file",
-        _env_file(tmp_path, mode=mode, kis_env=kis_env, base=base),
-    ])
+    env_file = _env_file(tmp_path, mode=mode, kis_env=kis_env, base=base)
+    runner.main(["--env-file", env_file])
 
     assert alerts == ["SUPERVISOR HALTED: test crash storm"]
     assert captured["durable_log"] == tmp_path / "logs" / partition_name / "alerts.jsonl"
     assert captured["telegram_timeout"] == 4.0
     assert captured["flush_timeout"] == 10.0
     assert captured["scan_alert"] is captured["alert_sink"]
+    # US 슬롯의 자식 스캔이 러너와 같은 env 파일을 로드해야 한다(cwd 상대 기본 해소 금지).
+    assert captured["scan_env_file"] == env_file
     if mode == "shadow":
         assert captured["threads"].count("us-shadow-plan") == 1
         assert captured["threads"].count("us-shadow") == 1
@@ -198,6 +201,11 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
 
 def test_scan_scheduler_accepts_operator_alert_sink():
     assert "alert" in inspect.signature(runner._ScanScheduler).parameters
+
+
+def test_scan_scheduler_accepts_the_runner_env_file():
+    """실배선은 위 supervisor 테스트(captured["scan_env_file"])가 잠근다 — 여기선 계약만."""
+    assert "env_file" in inspect.signature(runner._ScanScheduler).parameters
 
 def _scheduler(tmp_path):
     settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
@@ -1292,3 +1300,144 @@ def test_marker_cleanup_is_noop_when_us_marker_dir_is_absent(tmp_path):
     sched = runner._ScanScheduler(settings, stop=threading.Event())
     sched._cleanup_old_markers("20260601")  # 디렉토리 부재는 조용한 no-op(청소는 매매 경로 아님)
     assert not (tmp_path / "missing_us").exists()
+
+
+# ---------- S2-B ③: US 주 스캔의 러너 21:00 KST 슬롯 (2026-09-15) ----------
+
+def _us_slot():
+    rows = [slot for slot in runner._SCAN_SLOTS if slot[0] == "us_premarket"]
+    assert len(rows) == 1
+    return rows[0]
+
+
+def _us_scheduler(tmp_path, *, env_file="env/trade.env"):
+    settings = Settings({
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "US_DATA_OBSERVE_DIR": str(tmp_path / "us-observe"),
+    }, "test")
+    return runner._ScanScheduler(settings, stop=threading.Event(), env_file=env_file)
+
+
+def _stub_us_child(monkeypatch, *, returncode=0, on_run=None):
+    """자식 US 스캔 프로세스 대체(실행 금지). 반환 = (command, kwargs) 호출 로그."""
+    calls: list[tuple[list[str], dict]] = []
+
+    def _run(command, **kwargs):
+        calls.append((list(command), kwargs))
+        if on_run is not None:
+            on_run()
+        return SimpleNamespace(returncode=returncode, stdout="[us-scan] ok", stderr="")
+
+    monkeypatch.setattr(runner, "run_without_console", _run)
+    return calls
+
+
+def test_us_premarket_slot_is_2100_and_ordered_before_measurement():
+    """표 순서 = 우선순위. measurement(1610-2359) 뒤에 두면 그것이 21:00 tick 을 선점한다."""
+    keys = [key for key, *_ in runner._SCAN_SLOTS]
+    assert keys.index("us_premarket") < keys.index("measurement")
+    assert _us_slot() == ("us_premarket", "US_PREMARKET", 2100, 2145)
+    # US 모드 라벨은 KR 매니페스트 재발행 대상이 아니다(큐는 KR 시나리오 전용).
+    assert "US_PREMARKET" not in runner._MANIFEST_REPUBLISH_SCAN_MODES
+
+
+def test_us_slot_takes_the_2100_tick_even_with_measurement_still_pending(tmp_path):
+    sched, calls = _scheduler(tmp_path)
+    now = _at(21, 0)  # 2026-06-01(월) = NYSE 개장일
+    for key, mode, start, expiry in runner._SCAN_SLOTS:
+        if sched._maybe_scan(key, mode, start, expiry, now):
+            break
+    assert calls == ["US_PREMARKET"]
+    assert sched._done_marker("us_premarket", "20260601").exists()
+    assert not sched._done_marker("measurement", "20260601").exists()  # 다음 tick 이 가져간다
+
+
+def test_us_slot_skips_a_nyse_holiday_and_leaves_a_reason_receipt(tmp_path):
+    """휴장일에 돌리면 국면이 CLOSED 라 ``US_CLOSE_*`` 오라벨 산출이 생긴다 — 아예 열지 않는다."""
+    sched, calls = _scheduler(tmp_path)
+    key, mode, start, expiry = _us_slot()
+    holiday = datetime(2026, 7, 3, 21, 0, tzinfo=_KST)  # 7/4(토) 독립기념일의 금요일 관측일
+
+    assert sched._maybe_scan(key, mode, start, expiry, holiday) is False
+    assert calls == []
+    assert not sched._done_marker(key, "20260703").exists()
+    status = read_json_or_none(sched._slot_status_path(key, "20260703"))
+    assert (status["status"], status["marker_status"]) == ("skipped", "us_market_closed")
+
+
+def test_us_slot_does_not_fabricate_an_open_day_when_the_verdict_is_unknown(tmp_path):
+    sched, calls = _scheduler(tmp_path)
+    sched._us_open_day = lambda _now: None  # type: ignore[method-assign]
+    key, mode, start, expiry = _us_slot()
+
+    assert sched._maybe_scan(key, mode, start, expiry, _at(21, 0)) is False
+    assert calls == []
+    status = read_json_or_none(sched._slot_status_path(key, "20260601"))
+    assert status["marker_status"] == "us_open_day_unknown"
+
+
+def test_us_slot_runs_an_isolated_child_with_the_runner_env_file(tmp_path, monkeypatch):
+    """6천 종목 벌크를 매매 프로세스에 올리지 않는다 — 워커와 같은 명령행의 자식 프로세스."""
+    _publish_clock(monkeypatch, datetime(2026, 6, 1, 12, 0, tzinfo=UTC))  # 21:00 KST = 08:00 ET
+    sched = _us_scheduler(tmp_path)
+    artifact = sched._us_candidate_path("US_PREMARKET", "2026-06-01")
+
+    def _write():
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text('{"run": 1}', encoding="utf-8")
+
+    calls = _stub_us_child(monkeypatch, on_run=_write)
+    key, mode, start, expiry = _us_slot()
+
+    assert sched._maybe_scan(key, mode, start, expiry, _at(21, 0)) is True
+    assert sched._done_marker(key, "20260601").exists()
+    command, kwargs = calls[0]
+    assert command[1:] == ["-m", "stockbot.app.us_scan_runner", "--env-file", "env/trade.env"]
+    assert kwargs["cwd"] == str(runner._REPO_ROOT)
+    assert kwargs["timeout"] == runner._US_SCAN_SUBPROCESS_TIMEOUT_SEC == 2400.0
+
+
+def test_a_child_that_exits_zero_without_writing_fails_the_slot(tmp_path, monkeypatch):
+    """``.us_scan.lock`` 경합 시 자식은 무산출 exit 0 — done 마커를 찍으면 그날이 소진된다."""
+    _publish_clock(monkeypatch, datetime(2026, 6, 1, 12, 0, tzinfo=UTC))
+    sched = _us_scheduler(tmp_path)
+    calls = _stub_us_child(monkeypatch)  # 아무것도 쓰지 않는 자식
+    key, mode, start, expiry = _us_slot()
+
+    assert sched._maybe_scan(key, mode, start, expiry, _at(21, 0)) is True  # 시도는 했고
+    assert len(calls) == 1
+    assert not sched._done_marker(key, "20260601").exists()
+    status = read_json_or_none(sched._slot_status_path(key, "20260601"))
+    assert (status["status"], status["error_type"]) == ("retrying", "RuntimeError")
+
+
+def test_a_stale_artifact_does_not_satisfy_the_slot(tmp_path, monkeypatch):
+    """옛 산출이 그 자리에 있어도 이번 패스가 다시 쓰지 않았으면 실패다(존재 ≠ 산출)."""
+    _publish_clock(monkeypatch, datetime(2026, 6, 1, 12, 0, tzinfo=UTC))
+    sched = _us_scheduler(tmp_path)
+    artifact = sched._us_candidate_path("US_PREMARKET", "2026-06-01")
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text('{"run": 0}', encoding="utf-8")
+    stale = artifact.stat().st_mtime - 3600
+    os.utime(artifact, (stale, stale))
+    _stub_us_child(monkeypatch)
+    key, mode, start, expiry = _us_slot()
+
+    assert sched._maybe_scan(key, mode, start, expiry, _at(21, 0)) is True
+    assert not sched._done_marker(key, "20260601").exists()
+
+
+def test_a_child_failure_goes_through_the_existing_retry_and_give_up_path(tmp_path, monkeypatch):
+    _publish_clock(monkeypatch, datetime(2026, 6, 1, 12, 0, tzinfo=UTC))
+    sched = _us_scheduler(tmp_path)
+    alerts: list[str] = []
+    sched._alert = alerts.append
+    _stub_us_child(monkeypatch, returncode=2)
+    key, mode, start, expiry = _us_slot()
+
+    for minute in range(runner._MAX_SCAN_TRIES):
+        assert sched._maybe_scan(key, mode, start, expiry, _at(21, minute)) is True
+    assert not sched._done_marker(key, "20260601").exists()  # give-up 은 마커를 남기지 않는다
+    assert len(alerts) == 1
+    status = read_json_or_none(sched._slot_status_path(key, "20260601"))
+    assert status["status"] == "gave_up"

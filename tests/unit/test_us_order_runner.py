@@ -29,7 +29,7 @@ from stockbot.execution.us_order_state import UsOrderEvent, UsOrderState, UsOrde
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
 from stockbot.markets.us.sources.kis_us_quote_feed import UsQuote
 from stockbot.portfolio.us_cash_ledger import UsCashLedger, _LedgerPos
-from stockbot.risk.us_kill_switch import read_active
+from stockbot.risk.kill_switch import read_active
 from stockbot.scenario.us_scenario import UsScenario
 from stockbot.shared.utils.env_loader import Settings
 

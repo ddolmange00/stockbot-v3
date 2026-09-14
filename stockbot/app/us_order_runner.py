@@ -54,7 +54,7 @@ from stockbot.markets.us.us_cost_model import (
 )
 from stockbot.markets.us.us_market_clock import us_phase
 from stockbot.portfolio.us_cash_ledger import UsCashLedger
-from stockbot.risk.us_kill_switch import UsKillSwitch, read_active
+from stockbot.risk.kill_switch import KillSwitch, read_active
 from stockbot.scenario.us_scenario import UsShadowSizing, build_us_scenarios
 from stockbot.shared.contracts.candidate_schema import parse_candidate_file
 from stockbot.shared.contracts.trade_journal import (
@@ -803,7 +803,7 @@ def run_us_order_loop(
         report = us_order_tick(osm, state, ledger, churn, clients, calendar, settings,
                                now=now_fn(), kill_active=kill_active)
         if report["assess"]["breach"] and auto_kill and not kill_active:
-            UsKillSwitch(kill_path).activate(f"us_auto_kill: {report['assess']['breach_reason']}")
+            KillSwitch(kill_path).activate(f"us_auto_kill: {report['assess']['breach_reason']}")
             logger.critical("us auto-kill activated: %s", report["assess"]["breach_reason"])
         # persist 는 broker 콜 뒤 루프가 소유(atomic·crash-only).
         state.persist()

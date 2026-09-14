@@ -5,7 +5,7 @@ Usage:
     .venv/bin/python -m us_trade.infra.us_shadow_runner --loop         # 정규장 폴링 루프
 
 env(us_scan_runner 동형 해석·전부 운용 파라미터·shadow 조정 대상):
-  US_SHADOW_EQUITY_USD        default 100000  (shadow 장부 자본)
+  US_SHADOW_EQUITY_USD        default 100000  (US 섀도우 명목 자본 — 사이징·합산 NAV 의 US 항)
   US_SHADOW_RISK_PCT          default 0.5     (1R 예산 % — shared SizingParams 문헌 prior 동일)
   US_SHADOW_MAX_POSITION_PCT  default 20.0
   US_SHADOW_MAX_SCENARIOS     default 10      (동시 계획 상한 — 후보 랭킹 순)
@@ -41,8 +41,12 @@ tick 에 걸쳐 여러 번 등장할 수 있고, 그 심볼은 잔량 관리를 
 같은 book 클래스를 쓰므로 관리 규칙이 자동으로 동일하다(arm 별 분기 없음 = 대칭 유지).
 
 신규 진입 보류 게이트 2종(보수화 전용 — 등록·사다리 체결만 멈추고 정규장 관리·청산은 계속):
-  * kill switch(G9) — US state root ``kill_switch.json`` 매 틱 재읽기(주문 러너와 같은 파일·
-    손상 = fail-safe ACTIVE).
+  * kill switch(G9) — US state root ``kill_switch.json`` **과 KR state root 의 같은 이름 파일**을
+    매 틱 재읽기(어느 쪽이든 ACTIVE/판독불가면 보류 — 자본이 하나인데 스위치가 시장마다 따로 놀면
+    안 된다). 주문 러너와 같은 파일·손상 = fail-safe ACTIVE.
+  * 단일 장부 리스크(S2-B ②) — KR+US 합산 NAV(KRW·FX 환산) 분모로 일손실·누적 DD·gross·총-R heat
+    를 KR 진입 게이트와 **같은 판정식·같은 env 임계**로 판정한다. 환율 미확보/낡음은 분모를 만들 수
+    없다는 뜻이라 등록 자체를 보류한다(``fx_stale``).
   * 이벤트 임박(G10) — 오늘/내일(KST) 주요 미 경제지표 발표(us_market_brief 캐시 3상 판독:
     부재 = inert · 판독 실패 = ``EVENT_GATE_UNREADABLE`` 보류, safety-auditor S3-8).
 사유는 tick 요약 ``entry_gate`` 와 경고 로그에 각인한다(조용한 0 금지). 정규장에서 pending limit이
@@ -53,8 +57,10 @@ tick 에 걸쳐 여러 번 등장할 수 있고, 그 심볼은 잔량 관리를 
 from __future__ import annotations
 
 import logging
+import math
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -66,6 +72,8 @@ from stockbot.analysis.us_market_brief import (
     read_us_event_soon,
     us_event_window_stamp,
 )
+from stockbot.app.runtime.run_mode import RunMode, resolve_partition
+from stockbot.app.runtime.shadow_lifecycle import load_shadow_sizing_context
 from stockbot.app.us_scan_runner import env_float, env_int, resolve_env_file
 from stockbot.app.us_shadow_approval import (
     UsAnalysisIdentity,
@@ -83,9 +91,11 @@ from stockbot.entry.us_entry_band import (
 )
 from stockbot.execution.us_shadow_book import (
     ExternalContextStampFn,
+    UsEntryRiskGate,
     UsFillGateReject,
     UsPendingLeg,
     UsShadowBook,
+    us_manage_params,
 )
 from stockbot.learning.us_entry_deny import (
     DENY_STAGE_FILL_GATE,
@@ -93,11 +103,21 @@ from stockbot.learning.us_entry_deny import (
     UsEntryDenyRecord,
 )
 from stockbot.learning.us_trade_journal import UsTradeJournalWriter, us_counterfactual_dir
+from stockbot.markets.kr.sources.night_market import (
+    USDKRW_YAHOO_SYMBOL,
+    fetch_yahoo_quotes,
+)
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
 from stockbot.markets.us.calendar.us_session import UsSessionPhase
 from stockbot.markets.us.sources.kis_us_quote_feed import build_us_quote_client, fetch_us_quote
 from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
 from stockbot.markets.us.us_market_clock import us_phase
+from stockbot.portfolio.capital_accounting import (
+    ShadowSideTotals,
+    compose_shadow_nav_krw,
+    read_kr_core_committed_krw,
+    read_kr_shadow_side,
+)
 from stockbot.portfolio.us_core_rebalance import (
     SKIP_OFF_SESSION as CORE_SKIP_OFF_SESSION,
 )
@@ -108,7 +128,15 @@ from stockbot.portfolio.us_core_rebalance import (
     STATUS_SKIPPED as CORE_STATUS_SKIPPED,
 )
 from stockbot.portfolio.us_core_rebalance import UsCoreParams, run_us_core_lane
-from stockbot.risk.us_kill_switch import read_active as us_kill_switch_active
+from stockbot.position.models import load_manage_params
+from stockbot.risk.kill_switch import KILL_SWITCH_FILE, resolve_kill_switch_path
+from stockbot.risk.kill_switch import read_active as kill_switch_active
+from stockbot.risk.portfolio_gates import (
+    cumulative_drawdown_breached,
+    daily_loss_breached,
+    unrealized_mark_krw,
+)
+from stockbot.risk.risk_engine import load_portfolio_risk_limits
 from stockbot.scenario.us_scenario import UsPlanGates, UsShadowSizing, build_us_scenarios
 from stockbot.shared.contracts.candidate_schema import parse_candidate_file
 from stockbot.shared.contracts.shadow_comparison import (
@@ -120,8 +148,10 @@ from stockbot.shared.contracts.watchlist import (
     WATCHLIST_ACTION_SETUP_WAIT,
 )
 from stockbot.shared.paths import (
+    DATA_LEDGER_DIR,
     DATA_OBSERVE_DIR,
     resolve_state_dir,
+    shadow_book_path,
     shadow_comparison_book_dir,
     us_market_ohlcv_cache_dir,
     watchlist_path,
@@ -152,13 +182,31 @@ US_CORE_LEDGER_MODE = "counterfactual"
 US_WATCHLIST_STALE_DAYS = 5
 US_WATCHLIST_RETENTION_DAYS = 30
 # G9: US kill 상태 파일명 — us_order_runner.US_KILL_SWITCH_FILENAME 과 **같은 파일**(같은 US state
-# root). 여기서 이름을 다시 쓰는 이유 = 무주문 shadow 러너가 주문 러너 모듈을 import 그래프에
-# 끌어들이지 않기 위함(KR 도 shadow 쪽 observe_loop.py:4066 이 같은 방식으로 파일명을 직접 쓴다).
+# root). 이름 자체는 KR 과 공유하는 상수(``risk.kill_switch.KILL_SWITCH_FILE``)에서 가져온다 —
+# 두 시장이 같은 파일명 규약을 쓰고, S2-B ② 부터 **판독도 교차**한다(어느 쪽이든 ACTIVE 면 US
+# 신규 진입 보류). 파일이 둘인 이유는 각 시장 러너가 자기 루트에서 auto-trip 해야 하기 때문이다.
 # 드리프트 잠금 = tests/unit/test_us_shadow_book.py::TestEntryHoldGates::
 # test_kill_filename_matches_the_order_runner_file.
-US_KILL_SWITCH_FILENAME = "kill_switch.json"
+US_KILL_SWITCH_FILENAME = KILL_SWITCH_FILE
 # 계획 게이트 env 오설정 시의 진입 보류 사유(typed — entry_deny 원장·요약 공통 어휘).
 US_PLAN_GATE_ENV_INVALID = "plan_gate_env_invalid"
+# ── S2-B ② 단일 장부 진입 보류 사유(같은 typed 어휘 계열 — entry_deny 원장·요약 공통) ────────
+# 환율 미확보/낡음 = **분모를 만들 수 없다**. 1.0 이나 마지막 값으로 밀고 나가면 US 노출이 KR 장부
+# 옆에 잘못된 크기로 얹혀 합산 캡이 의미를 잃는다 → 신규 진입만 보류(관리·청산은 계속).
+US_NAV_FX_STALE = "fx_stale"
+# NAV 조립 자체가 불가(명목자본 비유한/<=0 등) — 0 강등 금지·fail-safe 보류.
+US_NAV_UNAVAILABLE = "nav_unavailable"
+# KR+US 합산 일손실/누적 DD 한도 위반(KR 진입 게이트와 **같은 판정식·같은 env 임계**).
+US_PORTFOLIO_DAILY_LOSS = "portfolio_daily_loss_breached"
+US_PORTFOLIO_DRAWDOWN = "portfolio_drawdown_breached"
+
+# USD/KRW 판독 TTL(초) — 야간 축(NightMarketProvider)과 같은 90s 예의. 이 캐시는 프로세스 전역이고
+# 마지막 성공값·그 값의 거래소 시각(``as_of``)을 보존한다(조회 1회 실패로 게이트가 꺼지지 않게).
+_USDKRW_TTL_SEC = 90.0
+# ``as_of`` 나이 상한. 금요일 종가가 월요일 장중까지 살아 있으면 그건 "현재 환율"이 아니다 —
+# 6시간을 넘으면 stale 로 보고 **등록 자체를 보류**한다(옛 값을 방금 값으로 위장하지 않는다).
+_USDKRW_MAX_AGE_SEC = 6 * 3600.0
+_usdkrw_cache: dict[str, object] = {"at_mono": None, "rate": None, "as_of": None}
 # 운영(권위) book 의 **내부 라우팅 키**. 코호트 라벨이 아니다 — 운영 선택의 출처는 날마다
 # LLM_SELECTED / DETERMINISTIC_FALLBACK 로 갈리므로(shadow_comparison.SELECTION_SOURCES) 그 값은
 # 계획별 승인 계보에서 읽어 원장에 각인한다(:func:`_leg_selection_source`). 여기에 "LLM_SELECTED"
@@ -171,6 +219,90 @@ OPERATIONAL_BOOK_KEY = "OPERATIONAL"
 US_GAP_DETAIL_TOP_N = 3
 
 ManagementSwingLookup = Callable[[Sequence[str]], Mapping[str, float]]
+# 환율 판독 seam: ``() -> (rate, as_of_iso)``. 미주입 = 아래 Yahoo 캐시 판독기.
+FxQuoteFn = Callable[[datetime], tuple[float | None, str | None]]
+
+
+def _usdkrw_from_rows(rows: object) -> tuple[float | None, str | None]:
+    """``fetch_yahoo_quotes`` 출력에서 ``KRW=X`` 행 추출 → ``(환율, 거래소 최종 체결시각)``.
+
+    유한 > 0 이 아니면 ``(None, None)`` — 0/음수/NaN 을 환율로 쓰면 NAV 가 통째로 날조된다.
+    """
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, Mapping) or row.get("symbol") != USDKRW_YAHOO_SYMBOL:
+            continue
+        rate = row.get("current")
+        if isinstance(rate, (int, float)) and not isinstance(rate, bool):
+            value = float(rate)
+            if math.isfinite(value) and value > 0.0:
+                as_of = row.get("market_time_utc")
+                return value, (as_of if isinstance(as_of, str) and as_of else None)
+    return None, None
+
+
+def _fx_age_sec(as_of: str | None, now: datetime) -> float | None:
+    """``as_of``(ISO UTC) 기준 나이(초). 파싱 불가/부재 = ``None``(= 나이 미확인 → stale 취급)."""
+    if not as_of:
+        return None
+    try:
+        moment = datetime.fromisoformat(as_of)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return (now - moment).total_seconds()
+
+
+def _usdkrw_quote(now: datetime) -> tuple[float | None, str | None]:
+    """USD/KRW 현재 환율 + ``as_of``. TTL 90s 캐시 · 조회 실패 시 마지막 성공값 유지.
+
+    반환 ``(None, as_of)`` = 이 틱에 쓸 수 있는 환율이 없다(부재 또는 ``as_of`` 6시간 초과).
+    ``as_of`` 는 사유 표기용으로 그대로 돌려준다(무엇이 낡았는지 요약에 남는다).
+    """
+    at_mono = _usdkrw_cache.get("at_mono")
+    if not isinstance(at_mono, float) or (time.monotonic() - at_mono) >= _USDKRW_TTL_SEC:
+        try:
+            rows = fetch_yahoo_quotes(((USDKRW_YAHOO_SYMBOL, "USD/KRW"),))
+        except Exception as exc:   # 조회 실패는 마지막 성공값을 남긴다(다음 틱 재시도)
+            logger.warning("us_shadow: USD/KRW 조회 실패 — 마지막 값 유지: %s", repr(exc)[:200])
+            rows = []
+        rate, as_of = _usdkrw_from_rows(rows)
+        if rate is not None:
+            _usdkrw_cache.update({"at_mono": time.monotonic(), "rate": rate, "as_of": as_of})
+    rate = _usdkrw_cache.get("rate")
+    as_of = _usdkrw_cache.get("as_of")
+    as_of = as_of if isinstance(as_of, str) else None
+    if not isinstance(rate, float):
+        return None, as_of
+    age = _fx_age_sec(as_of, now)
+    if age is None or age > _USDKRW_MAX_AGE_SEC:
+        return None, as_of
+    return rate, as_of
+
+
+def _us_side_totals(book: UsShadowBook, *, equity_usd: float) -> ShadowSideTotals:
+    """US 섀도우 장부 → 통화 중립 합계(USD). 미실현은 관측 mark 가 있는 포지션만(날조 금지)."""
+    return ShadowSideTotals(
+        nominal_equity=equity_usd,
+        realized_net_total=book.realized_net_usd_total,
+        realized_net_today=book.realized_net_usd_today,
+        unrealized=unrealized_mark_krw(
+            (pos.last_price if pos.last_price > 0.0 else None, pos.avg_price, pos.qty)
+            for pos in book.positions.values()
+        ),
+        gross=book.gross_notional_usd(),
+        open_risk=book.aggregate_open_risk_usd(),
+    )
+
+
+def _kr_shadow_book_path(settings: Settings) -> Path:
+    """KR 섀도우 장부 경로 — KR 러너와 **같은 규칙**(counterfactual 파티션의 log_dir)."""
+    partition = resolve_partition(
+        RunMode.COUNTERFACTUAL,
+        state_root=resolve_state_dir(settings),
+        log_root=settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR,
+    )
+    return shadow_book_path(partition.log_dir)
 
 
 def _cached_management_swing_lookup(
@@ -641,9 +773,13 @@ def run_tick(
     ] = load_us_analysis_identity,
     comparison_runtimes: tuple[UsShadowComparisonRuntime, ...] = (),
     management_swing_lookup: ManagementSwingLookup | None = None,
+    fx_quote: FxQuoteFn | None = None,
 ) -> dict:
     """1 tick: 진입 보류 판정 → (허용 시) 시나리오 등록 → 만료 reap → 활성 심볼 폴링 →
-    fill/manage → persist. 보류 사유는 ``summary["entry_gate"]`` 로 돌려준다."""
+    fill/manage → persist. 보류 사유는 ``summary["entry_gate"]`` 로 돌려준다.
+
+    ``fx_quote`` = USD/KRW 판독 seam(미주입 = :func:`_usdkrw_quote` · TTL 캐시 Yahoo 판독).
+    테스트는 이 seam 으로 네트워크 없이 환율 3상(정상·부재·낡음)을 태운다."""
     trading_date = market_trading_date("US", now)
     phase = us_phase(now, calendar)
     # 세션 판정 SSOT 는 이 한 줄이다(phase 산출 = us_market_clock.us_phase 1지점). 진입 체결
@@ -719,52 +855,21 @@ def run_tick(
     #     미가동은 정상) · **판독 실패**(손상/스키마 결손) = 전면 보류(EVENT_GATE_UNREADABLE —
     #     kill 손상과 같은 fail-safe 방향. 깨진 캐시는 "일정 없음"으로도 "축소 진입"으로도 위장
     #     하지 않는다). 셋을 한 불리언으로 접으면 깨진 캐시가 "일정 없음"으로 위장한다.
-    kill_active = us_kill_switch_active(book.path.parent / US_KILL_SWITCH_FILENAME)
+    # kill 은 **단일 장부의 빨간 버튼**이다(S2-B ②): KR state root 의 스위치와 US state root 의
+    # 스위치 중 **어느 하나라도** ACTIVE 면 US 신규 진입을 막는다. 자본이 하나인데 스위치가 시장마다
+    # 따로 놀면, 운영자가 KR 을 멈춘 밤에 US 가 같은 자본으로 계속 진입한다. 두 파일을 유지하는 이유
+    # = 각 시장 러너가 자기 루트에서 auto-trip 할 수 있어야 해서이고, 판독만 교차한다(손상=ACTIVE).
+    us_kill_path = book.path.parent / US_KILL_SWITCH_FILENAME
+    kr_kill_path = resolve_kill_switch_path(settings)
+    us_kill_active = kill_switch_active(us_kill_path)
+    kr_kill_active = kill_switch_active(kr_kill_path)
+    kill_active = us_kill_active or kr_kill_active
     event_verdict = read_us_event_soon(resolve_state_dir(settings), now=now)
     event_soon = event_verdict is True
     event_gate_readable = event_verdict is not None
     # 다이얼 판독은 [0,1] 클램프(음수/1 초과 env 오설정이 증폭·역방향이 되지 않게 보수 방향으로만).
     event_size_mult = min(1.0, max(0.0, env_float(settings, "US_EVENT_SOON_SIZE_MULT", 0.5)))
     event_dial_active = event_soon and event_size_mult > 0.0
-    entry_holds = [
-        *(["kill_switch_active"] if kill_active else []),
-        # 다이얼 0 = owner 가 명시로 전면 보류를 선택한 상태 — 구 동작 보존(사유 문자열 동일).
-        *(["us_macro_event_soon"] if event_soon and event_size_mult == 0.0 else []),
-        # 판독 실패 = "발표 없음"이 아니다. kill 손상과 같은 fail-safe 방향으로 신규 진입만 멈춘다
-        # (safety-auditor S3-8 — 구 코드는 except → False 라 캐시가 깨진 날 게이트가 조용히 꺼졌다).
-        *([EVENT_GATE_UNREADABLE] if not event_gate_readable else []),
-        # 계획 게이트 env 오설정 = 어떤 계획을 만들어도 근거가 불명 — 진입만 fail-safe 보류.
-        *([US_PLAN_GATE_ENV_INVALID] if plan_gates is None else []),
-    ]
-    new_entries_allowed = not entry_holds
-    entry_size_mult = event_size_mult if (event_dial_active and new_entries_allowed) else 1.0
-    summary["entry_gate"] = {
-        "kill_active": kill_active,
-        "event_soon": event_soon,
-        "event_gate_readable": event_gate_readable,
-        "plan_gate_error": plan_gate_error,
-        "holds": entry_holds,
-        "new_entries_allowed": new_entries_allowed,
-        # 사이징 다이얼 각인(측정·표시 소비): 이 틱에 등록되는 시나리오의 리스크 예산 배수.
-        "entry_size_mult": entry_size_mult,
-        "size_dials": (
-            {"us_macro_event_soon": event_size_mult} if event_dial_active else {}
-        ),
-    }
-    if entry_holds:
-        # 정직 각인 = 경고 로그 + tick 요약 + 러너 stdout 한 줄. 체결 TradeEvent에는 싣지 않는다 —
-        # 대신 아래 quote 평가에서 실제 limit touch가 확인된 armed 기회만 별도 entry_deny 원장에
-        # 남긴다. 이렇게 해야 전역 hold 자체와 실제 막힌 기회를 구분하면서 체결 계약도 오염하지 않는다.
-        logger.warning(
-            "us_shadow: 신규 진입 보류 (%s) — 정규장 관리·청산은 계속", ",".join(entry_holds),
-        )
-    elif event_dial_active:
-        logger.info(
-            "us_shadow: 지표 발표 임박 — 신규 진입 리스크 예산 %.0f%% 축소 진입 "
-            "(US_EVENT_SOON_SIZE_MULT=%.2f · 전면 보류 아님)",
-            (1.0 - entry_size_mult) * 100.0, event_size_mult,
-        )
-
     # D-day 만료 pending 정리(전 세션 계획은 재무장하지 않음 — 후보 파일 expiry 계약 동형)
     expired_unfilled = [
         leg for leg in book.pending
@@ -785,6 +890,132 @@ def run_tick(
         except Exception as exc:
             summary["comparison"][runtime.arm.value]["failed"] += 1
             logger.warning("us_shadow comparison reap failed arm=%s: %s", runtime.arm, exc)
+
+    # ── 단일 장부(KR+US) 자본·리스크 분모 조립 (S2-B ②) ─────────────────────────────────
+    # 여기가 reap **뒤**인 이유: ``reap_expired_pending`` 이 D-day 경계에서 만료 pending 을 걷고
+    # 당일 실현손익·일손실 앵커를 롤한다(``UsShadowBook._roll_equity_day``). 그 전 상태로 NAV 를
+    # 재면 어제 계획의 약정과 어제 손익이 오늘 분모에 섞인다.
+    #
+    # 조립 = 러너 소관(app 층), 판정 = 순수 함수 소관:
+    #   FX      : Yahoo ``KRW=X``(판독 SSOT = night_market.fetch_yahoo_quotes · TTL 90s · as_of 6h)
+    #   KR 측   : counterfactual 파티션의 shadow_book.json 직독(읽기 전용 — 미확인이면 US_ONLY)
+    #   US 측   : 이 책의 equity 블록 + 약정 집계
+    #   합산    : capital_accounting.compose_shadow_nav_krw → portfolio_gates 술어로 판정
+    us_equity_usd = env_float(settings, "US_SHADOW_EQUITY_USD", 100_000.0)
+    portfolio_limits = load_portfolio_risk_limits(settings)
+    fx_rate, fx_as_of = (fx_quote or _usdkrw_quote)(now)
+    nav_view = None
+    entry_gate_obj: UsEntryRiskGate | None = None
+    nav_holds: list[str] = []
+    daily_pnl_pct: float | None = None
+    drawdown_pct: float | None = None
+    if fx_rate is None:
+        # 0/1.0/마지막 낡은 값으로 밀지 않는다 — 분모를 못 만들면 등록 자체를 보류한다.
+        nav_holds.append(US_NAV_FX_STALE)
+    else:
+        kr_book_path = _kr_shadow_book_path(settings)
+        kr_side = read_kr_shadow_side(
+            kr_book_path,
+            nominal_equity_krw=load_shadow_sizing_context(settings).account_equity,
+        )
+        # KR core(장기 적립) 보유는 shadow book 밖 원장에 살지만 같은 자본을 점유한다 — KR 게이트
+        # (``_core_committed_krw``)와 같은 규약으로 gross 에 가산하고, 판독 불가면 그 틱 보류.
+        core_reason: str | None = None
+        if kr_side is not None:
+            core_committed_krw, core_reason = read_kr_core_committed_krw(kr_book_path)
+            if core_reason is None:
+                kr_side = replace(kr_side, gross=kr_side.gross + core_committed_krw)
+        try:
+            if core_reason is not None:
+                raise ValueError(f"KR core 원장 판독 불가: {core_reason}")
+            nav_view = compose_shadow_nav_krw(
+                kr=kr_side,
+                us=_us_side_totals(book, equity_usd=us_equity_usd),
+                fx_rate=fx_rate,
+                fx_as_of=fx_as_of,
+            )
+        except ValueError as exc:   # 환율/분모 계약 위반 = 판정 불가(조용한 폴백 금지)
+            logger.error("us_shadow: NAV 조립 실패 — 신규 진입 보류: %s", exc)
+            nav_holds.append(US_NAV_UNAVAILABLE)
+        else:
+            anchor_nav, peak_nav = book.observe_nav(nav_view.nav_krw, trading_date=trading_date)
+            daily_pnl_pct = nav_view.daily_pnl_pct(anchor_nav)
+            drawdown_pct = nav_view.drawdown_pct(peak_nav)
+            if daily_pnl_pct is not None and daily_loss_breached(
+                daily_pnl_pct, portfolio_limits.daily_loss_limit_pct
+            ):
+                nav_holds.append(US_PORTFOLIO_DAILY_LOSS)
+            if drawdown_pct is not None and cumulative_drawdown_breached(
+                drawdown_pct, portfolio_limits.cumulative_drawdown_limit_pct
+            ):
+                nav_holds.append(US_PORTFOLIO_DRAWDOWN)
+            try:
+                entry_gate_obj = UsEntryRiskGate(
+                    nav_krw=nav_view.nav_krw,
+                    committed_gross_krw=nav_view.gross_krw,
+                    committed_open_risk_krw=nav_view.open_risk_krw,
+                    fx_rate=fx_rate,
+                    max_gross_exposure_pct=portfolio_limits.max_gross_exposure_pct,
+                    portfolio_heat_limit_pct=portfolio_limits.portfolio_heat_limit_pct,
+                )
+            except ValueError as exc:   # NAV <= 0 등 — 캡을 침묵 무력화하느니 등록을 멈춘다
+                logger.error("us_shadow: 등록 게이트 조립 실패 — 신규 진입 보류: %s", exc)
+                nav_holds.append(US_NAV_UNAVAILABLE)
+
+    entry_holds = [
+        *(["kill_switch_active"] if kill_active else []),
+        # 다이얼 0 = owner 가 명시로 전면 보류를 선택한 상태 — 구 동작 보존(사유 문자열 동일).
+        *(["us_macro_event_soon"] if event_soon and event_size_mult == 0.0 else []),
+        # 판독 실패 = "발표 없음"이 아니다. kill 손상과 같은 fail-safe 방향으로 신규 진입만 멈춘다
+        # (safety-auditor S3-8 — 구 코드는 except → False 라 캐시가 깨진 날 게이트가 조용히 꺼졌다).
+        *([EVENT_GATE_UNREADABLE] if not event_gate_readable else []),
+        # 계획 게이트 env 오설정 = 어떤 계획을 만들어도 근거가 불명 — 진입만 fail-safe 보류.
+        *([US_PLAN_GATE_ENV_INVALID] if plan_gates is None else []),
+        # 단일 장부 축(fx_stale · nav_unavailable · daily/DD 한도) — KR 진입 게이트와 같은 임계.
+        *nav_holds,
+    ]
+    new_entries_allowed = not entry_holds
+    entry_size_mult = event_size_mult if (event_dial_active and new_entries_allowed) else 1.0
+    summary["entry_gate"] = {
+        "kill_active": kill_active,
+        # 어느 쪽 스위치가 눌렸는지 구분해 각인한다(합쳐진 불리언만 남기면 운영자가 어느 파일을
+        # 풀어야 하는지 모른다).
+        "kill_us_active": us_kill_active,
+        "kill_kr_active": kr_kill_active,
+        "event_soon": event_soon,
+        "event_gate_readable": event_gate_readable,
+        "plan_gate_error": plan_gate_error,
+        "holds": entry_holds,
+        "new_entries_allowed": new_entries_allowed,
+        # 사이징 다이얼 각인(측정·표시 소비): 이 틱에 등록되는 시나리오의 리스크 예산 배수.
+        "entry_size_mult": entry_size_mult,
+        "size_dials": (
+            {"us_macro_event_soon": event_size_mult} if event_dial_active else {}
+        ),
+        # 단일 장부 분모 각인 — "왜 막혔나"를 사후에 재현할 수 있어야 한다(조용한 0 금지).
+        # 값이 없으면 None(= 판정 불가)이고 0 으로 강등하지 않는다.
+        "nav_basis": nav_view.nav_basis if nav_view is not None else None,
+        "nav_krw": nav_view.nav_krw if nav_view is not None else None,
+        "gross_krw": nav_view.gross_krw if nav_view is not None else None,
+        "open_risk_krw": nav_view.open_risk_krw if nav_view is not None else None,
+        "daily_pnl_pct": daily_pnl_pct,
+        "drawdown_pct": drawdown_pct,
+        "fx_rate": fx_rate,
+        "fx_as_of": fx_as_of,
+    }
+    if entry_holds:
+        # 정직 각인 = 경고 로그 + tick 요약 + 러너 stdout 한 줄. 체결 TradeEvent에는 싣지 않는다 —
+        # 대신 아래 quote 평가에서 실제 limit touch가 확인된 armed 기회만 별도 entry_deny 원장에
+        # 남긴다. 이렇게 해야 전역 hold 자체와 실제 막힌 기회를 구분하면서 체결 계약도 오염하지 않는다.
+        logger.warning(
+            "us_shadow: 신규 진입 보류 (%s) — 정규장 관리·청산은 계속", ",".join(entry_holds),
+        )
+    elif event_dial_active:
+        logger.info(
+            "us_shadow: 지표 발표 임박 — 신규 진입 리스크 예산 %.0f%% 축소 진입 "
+            "(US_EVENT_SOON_SIZE_MULT=%.2f · 전면 보류 아님)",
+            (1.0 - entry_size_mult) * 100.0, event_size_mult,
+        )
 
     # 시나리오 등록 — 오늘 거래일 후보 파일이 있을 때만(과거 파일로 오늘 계획 금지·look-ahead 아님:
     # 후보는 완료봉 기반 사전 계획이라 당일 장중 등록이 정당)
@@ -811,7 +1042,7 @@ def run_tick(
         # 다음 NYSE 거래일을 적고(``observed_trading_date`` 가 관측일), PRE 스캔은 당일. 그래서 이
         # 등식 하나로 "오늘 세션용 계획만 등록" 이 되고 CLOSE 파일이 익일 정규장에 정상 등록된다.
         if cf.trading_date == trading_date:
-            equity = env_float(settings, "US_SHADOW_EQUITY_USD", 100_000.0)
+            equity = us_equity_usd
             # 승인 identity 는 **계약 원본 sizing** 으로 대조한다 — scenario_revision 이 sizing 을
             # 지문에 포함하므로(from_facts), 다이얼을 여기 섞으면 이벤트일마다 전 승인 매니페스트가
             # identity mismatch 로 무효화된다(G10 다이얼 도입 시 실측 재현).
@@ -886,16 +1117,12 @@ def run_tick(
                 max_scenarios=env_int(settings, "US_SHADOW_MAX_SCENARIOS", 10),
                 gates=plan_gates,
             )
-            # 포트폴리오 거버너(검수 F1): plan 간 합산 노출/리스크 상한 — 무제한 등록이
-            # 실자본 전환 시 과베팅 경로이고 shadow 장부도 fundable 하지 않게 만든다.
-            # 기본 = 무차입(gross 100%) + 총 at-risk 2%(0.5%/plan x 동시 4개 상당) — 운용
-            # 파라미터(안전 경계이지 알파 아님)·shadow 조정 대상.
+            # 단일 장부 거버너(S2-B ②): plan 간 합산 노출/총-R 상한을 **KR+US 합산 NAV(KRW)**
+            # 분모로 판정한다. 임계는 KR 진입 게이트와 같은 env SSOT(load_portfolio_risk_limits).
+            # gate 가 None 인 틱은 위에서 이미 new_entries_allowed=False 라 여기 도달하지 않는다.
             summary["registered"] = book.register_scenarios(
                 scenarios,
-                max_gross_notional_usd=equity
-                * env_float(settings, "US_SHADOW_MAX_GROSS_PCT", 100.0) / 100.0,
-                max_aggregate_risk_usd=equity
-                * env_float(settings, "US_SHADOW_MAX_OPEN_RISK_PCT", 2.0) / 100.0,
+                gate=entry_gate_obj,
                 approval_lineage_by_symbol=approval_lineage_by_symbol,
             )
             summary["scenario_gaps"] = {g.reason: sum(1 for x in gaps if x.reason == g.reason)
@@ -927,10 +1154,9 @@ def run_tick(
                     )
                     arm_summary["registered"] = runtime.book.register_scenarios(
                         arm_scenarios,
-                        max_gross_notional_usd=equity
-                        * env_float(settings, "US_SHADOW_MAX_GROSS_PCT", 100.0) / 100.0,
-                        max_aggregate_risk_usd=equity
-                        * env_float(settings, "US_SHADOW_MAX_OPEN_RISK_PCT", 2.0) / 100.0,
+                        # 비교 arm 도 권위 book 과 **같은 게이트 객체**(거버너 이원화 금지 — arm 간
+                        # 성과 차이가 선택 규칙 차이여야지 리스크 한도 차이면 안 된다).
+                        gate=entry_gate_obj,
                         approval_lineage_by_symbol=arm_lineage,
                     )
                     arm_summary["scenario_gaps"] = {
@@ -1272,8 +1498,13 @@ def run_loop(
     def _event_window_stamp() -> dict[str, object] | None:
         return us_event_window_stamp(brief_state_root)
 
+    # 관리 파라미터 주입(S2-B ①): 판정은 KR ``PositionManager`` 가 하고 US 는 **시장 파라미터만**
+    # 준다. env 키는 KR 과 같은 SAME-env 계약(TP1_R·TRAIL_R·ARM_R …)이라 KR/US 가 같은 prior 를
+    # 공유하고, US 가 집행할 수 없는 제안 4종은 ``us_manage_params`` 가 끈다(그 함수 docstring).
+    manage_params = us_manage_params(load_manage_params(settings))
     book = UsShadowBook(
         state_root / US_SHADOW_BOOK_FILENAME,
+        manage_params=manage_params,
         emit=journal.emit,
         external_context_stamp=external_context_stamp,
         band_transition_sink=UsBandTransitionLedger(
@@ -1288,6 +1519,9 @@ def run_loop(
             book=UsShadowBook(
                 shadow_comparison_book_dir(state_root, arm.value)
                 / US_SHADOW_BOOK_FILENAME,
+                # 비교 arm 은 **선택 규칙만** 다르다 — 관리 프로파일이 갈리면 arm 간 성과 차이가
+                # 선택 차이인지 관리 차이인지 사후에 가를 수 없다(같은 객체 재사용).
+                manage_params=manage_params,
                 external_context_stamp=external_context_stamp,
                 event_window_stamp=_event_window_stamp,
                 band_transition_sink=UsBandTransitionLedger(

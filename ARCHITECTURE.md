@@ -19,9 +19,9 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 
 | 프로세스 | 진입점 | 역할 | 키 |
 |---|---|---|---|
-| trade 러너(단일) | `python -m stockbot.app.runner` (`scripts/restart_bot.py`) | KR 스캔 슬롯(06:30·08:00·09:06·10:00·11:30·16:10) + 시나리오 큐 + 진입·집행·관리·측정 + US shadow 계획 합성(in-process) + 표면 export | KIS(`env/trade.env`) + 시세 전용 2번째 앱키(계좌 없음) |
+| trade 러너(단일) | `python -m stockbot.app.runner` (`scripts/restart_bot.py`) | KR 스캔 슬롯(06:30·08:00·09:06·10:00·11:30·16:10) + **US 주 스캔 슬롯 21:00**(NYSE 개장일만·`stockbot.app.us_scan_runner` 자식 프로세스로 격리 실행·산출 검증 후 done) + 시나리오 큐 + 진입·집행·관리·측정 + US shadow 계획 합성(in-process) + 표면 export | KIS(`env/trade.env`) + 시세 전용 2번째 앱키(계좌 없음) |
 | 대시보드 | `stockbot.surface.dashboard.app` (uvicorn :9101) | export 스냅샷 직독 표시 | 무키 |
-| 분석 워커 | `scripts/ops/stock_analysis_worker.py` | 종목 분석·keyless 요청 드레인(워치리스트·포폴 편입·리포트 인박스) + US 스캔 one-shot 호출(PRE/REGULAR/AFTER 슬롯, `stockbot.app.us_scan_runner`, yfinance) | 무키 |
+| 분석 워커 | `scripts/ops/stock_analysis_worker.py` | 종목 분석·keyless 요청 드레인(워치리스트·포폴 편입·리포트 인박스) + US 스캔 one-shot 호출(REGULAR/AFTER 슬롯 + PRE 러너-OFF 폴백 21:45 KST~, `stockbot.app.us_scan_runner`, yfinance) | 무키 |
 | US 주문 러너 | `python -m stockbot.app.us_order_runner` | US live 주문 루프(REGULAR 세션 게이트). 별도 프로세스, 현재 미기동 | KIS 해외 |
 | discord 표면 | `stockbot.surface.discord.main` | 명령·브리핑 표시 | 무키(`KIS_*` 전부 금지) |
 | 토스 폴러 | `scripts/ops/toss_position_poller.py` | 계좌·보유 GET 전용 스냅샷 | `env/toss-readonly.env` |
@@ -66,11 +66,16 @@ stockbot/
 ## 5. 안전
 
 1. 발주 3중 게이트: `KIS_ENV=prod` ∧ `ENABLE_TRADING=true` ∧ `CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND`(기본 잠김).
-2. kill switch(fail-safe) · entry pause(운영자 진입 정지) · daily loss 서킷.
-3. 리스크 단일 초크포인트 `stockbot/risk/risk_engine.py` 의 `RiskEngine.evaluate`.
-4. 발주 유일 지점 `stockbot/execution`(KIS order client 1곳). 토스는 `stockbot/integrations/toss` 조회 전용 allowlist(주문 endpoint 0).
-5. env 는 명시 경로 `load_env(path)` 만. 한 프로세스에 거래 가능 키 1종. 비밀 값은 어디에도 출력하지 않는다.
-6. 원장 쓰기는 fsync → replace 락(`stockbot/shared/utils/atomic_json.py`), crash-only 복구.
+2. kill switch(fail-safe) · entry pause(운영자 진입 정지) · daily loss 서킷. kill 은 **시장 교차 판독**이다 —
+   파일은 KR·US state 루트에 하나씩(각 러너가 자기 루트에서 auto-trip) 두되 US 섀도우 진입은 둘 중 하나라도
+   ACTIVE/손상이면 보류한다(구현 = `stockbot/risk/kill_switch.py` 단일 모듈, 경로 해석 = `resolve_kill_switch_path`).
+3. 섀도우 진입 한도는 **KR+US 단일 장부(KRW·FX 환산) NAV** 를 분모로 KR/US 가 같은 판정식·같은 env 임계를 쓴다
+   (`risk/portfolio_gates.py` + `load_portfolio_risk_limits` · 합산 = `portfolio/capital_accounting.py`).
+   환율 미확보/낡음은 분모 부재라 US 신규 진입을 보류한다(0·1.0 대체 금지).
+4. 리스크 단일 초크포인트 `stockbot/risk/risk_engine.py` 의 `RiskEngine.evaluate`.
+5. 발주 유일 지점 `stockbot/execution`(KIS order client 1곳). 토스는 `stockbot/integrations/toss` 조회 전용 allowlist(주문 endpoint 0).
+6. env 는 명시 경로 `load_env(path)` 만. 한 프로세스에 거래 가능 키 1종. 비밀 값은 어디에도 출력하지 않는다.
+7. 원장 쓰기는 fsync → replace 락(`stockbot/shared/utils/atomic_json.py`), crash-only 복구.
 
 ## 6. 데이터 계층
 

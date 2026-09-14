@@ -1,7 +1,7 @@
 """US scan runner — manual one-shot CLI for the full-universe scanner (read-only, no order path).
 
 Usage:
-    .venv/bin/python -m us_trade.infra.us_scan_runner [--dry-run]
+    .venv/bin/python -m stockbot.app.us_scan_runner [--env-file PATH] [--slot HHMM] [--dry-run]
 
 전면교체 (U3b): the universe is the NASDAQ Symbol Directory files and daily bars come from
 yfinance in bulk. U7-a adds a bounded REGULAR-session enrichment: only the shortlist ranked by the
@@ -23,7 +23,11 @@ Scan knobs (env-tunable, sourced defaults — us_flow/observe/plan.md U3b):
   US_SCAN_INTRADAY_TOP_N default 5        (intraday cohort output cap)
   US_SCAN_FACTOR_TOP_N   default 500    (역행 강도 잔차 모멘텀 횡단면 폭 — ADV 상위 N)
   US_SCAN_FACTOR_HISTORY_DAYS default 700 (그 축의 창 달력일수 — 필요 401 세션 + 여유)
-앱 워커가 PRE/REGULAR/AFTER 슬롯에서 이 one-shot을 호출한다. CLI 수동 실행도 같은 잠금을 공유한다.
+PREMARKET one-shot 의 스케줄 권위는 **trade 러너의 21:00 KST 슬롯**(``stockbot/app/runner.py``
+``_SCAN_SLOTS`` 의 ``us_premarket``)이고, 분석 워커는 그 창이 지나도 산출이 없을 때만 같은 one-shot
+을 띄우는 러너-OFF 폴백이다. REGULAR/AFTER 슬롯은 계속 워커가 소유한다. 호출자가 ``--env-file`` 을
+주면 그 파일을, 없으면 :func:`resolve_env_file` 의 cwd 상대 기본을 로드한다. CLI 수동 실행도 같은
+잠금(``.us_scan.lock``)을 공유한다.
 
 U-D: REGULAR 슬롯은 하루 N회(워커 ``_us_auto_scan_slot`` · env ``US_SCAN_INTRADAY_SLOTS``)라
 ``--slot HHMM`` 으로 어느 슬롯인지 받아 관측 원장(``<US ledger>/observe/us_intraday_evidence-
@@ -122,6 +126,20 @@ def resolve_env_file() -> str:
     return "env/trade.env"  # absent — load_env fails loud
 
 
+def parse_env_file_arg(args: list[str]) -> str | None:
+    """``--env-file PATH`` → 경로. 인자 부재 → None(호출자가 :func:`resolve_env_file` 기본을 쓴다).
+
+    러너 슬롯이 자식으로 띄울 때 **자기가 로드한 env 파일**을 그대로 넘겨 기본 해소의 cwd 의존을
+    끊는다. 값 부재는 fail-loud(조용히 기본으로 되돌아가면 어떤 env 로 돌았는지 알 수 없다).
+    """
+    if "--env-file" not in args:
+        return None
+    index = args.index("--env-file")
+    if index + 1 >= len(args) or not args[index + 1].strip():
+        raise SystemExit("--env-file requires a path")
+    return args[index + 1].strip()
+
+
 def parse_slot_arg(args: list[str]) -> str | None:
     """``--slot HHMM`` → 슬롯 라벨. 인자 부재 → None. 값 부재/오형식은 fail-loud.
 
@@ -147,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     slot = parse_slot_arg(args)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    settings = load_env(resolve_env_file())
+    settings = load_env(parse_env_file_arg(args) or resolve_env_file())
     TraderEnvGuard.check(settings)
     config = build_config(settings)
     calendar = UsTradingCalendar()

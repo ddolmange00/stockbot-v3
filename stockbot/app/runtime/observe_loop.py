@@ -204,7 +204,7 @@ from stockbot.risk.entry_freeze_gate import (
     union_blocked_symbols,
 )
 from stockbot.risk.kill_switch import read_active, read_pause_active
-from stockbot.risk.risk_engine import RiskParams
+from stockbot.risk.risk_engine import RiskParams, load_portfolio_risk_limits
 from stockbot.scenario.invalidation import evaluate_candidate_invalidation
 from stockbot.scenario.scenario_intake import rescue_scenarioless_candidates
 from stockbot.scenario.scenario_matcher import (
@@ -4790,6 +4790,8 @@ def main(argv: list[str] | None = None) -> None:
     # O-7: SIZING/STOP env 파싱 = 공유 로더 단일 지점(order main 과 같은 함수 — 드리프트 불가).
     shadow_sizing = load_shadow_sizing_context(settings)
     shadow_sizing_params = shadow_sizing.sizing_params
+    # 포트폴리오 자본보존 4축(daily/DD/gross/heat) env 판독 — order_loop·US shadow 와 같은 SSOT 로더.
+    _portfolio_limits = load_portfolio_risk_limits(settings)
     _retest = load_retest_knobs(settings)
     policy_lineage = resolve_policy_lineage(
         settings,
@@ -4851,21 +4853,14 @@ def main(argv: list[str] | None = None) -> None:
             apply_slippage=settings.get_bool("SHADOW_APPLY_SLIPPAGE", True),
             # 2.6-④ stop-source: order_loop 과 동일 ATR sizer stop(scenario_stop 아님) → cohort R 분모 일치.
             sizing_params=shadow_sizing_params,
-            # P0-1(2.7 잔여): order_loop 진입 게이트 미러 — SAME env + RiskParams default(order_loop.py:3901-3911)
-            # 로 daily-loss/cumulative-DD/gross 를 shadow 진입에도 적용(net-R 낙관 편향 제거·faithful-shadow).
-            daily_loss_limit_pct=settings.get_float(
-                "DAILY_LOSS_LIMIT_PCT", RiskParams().daily_loss_limit_pct
-            ),
-            cumulative_drawdown_limit_pct=settings.get_float(
-                "CUMULATIVE_DRAWDOWN_LIMIT_PCT", RiskParams().cumulative_drawdown_limit_pct
-            ),
-            max_gross_exposure_pct=settings.get_float(
-                "MAX_GROSS_EXPOSURE_PCT", RiskParams().max_gross_exposure_pct
-            ),
-            # R2-b: 포트폴리오 총-R heat cap 미러 — order_loop 과 SAME env(RISK_PORTFOLIO_HEAT_LIMIT_PCT).
-            portfolio_heat_limit_pct=settings.get_float(
-                "RISK_PORTFOLIO_HEAT_LIMIT_PCT", RiskParams().portfolio_heat_limit_pct
-            ),
+            # P0-1(2.7 잔여): order_loop 진입 게이트 미러 — SAME env + RiskParams default 로
+            # daily-loss/cumulative-DD/gross/heat 를 shadow 진입에도 적용(net-R 낙관 편향 제거·
+            # faithful-shadow). 4축 env 판독 SSOT = ``load_portfolio_risk_limits``(US shadow 등록
+            # 게이트가 같은 함수를 쓴다 — 단일 장부의 한도가 시장별로 갈리지 않게).
+            daily_loss_limit_pct=_portfolio_limits.daily_loss_limit_pct,
+            cumulative_drawdown_limit_pct=_portfolio_limits.cumulative_drawdown_limit_pct,
+            max_gross_exposure_pct=_portfolio_limits.max_gross_exposure_pct,
+            portfolio_heat_limit_pct=_portfolio_limits.portfolio_heat_limit_pct,
             # F-3(PLAN §6-1) 동시 보유 수 캡 미러 — order_loop 과 SAME env(MAX_POSITIONS·F-7 파리티).
             # 미설정 -> None(off·구 거동). 설정 -> RiskParams 가 int>=1 을 boot fail-loud 검증.
             max_positions=(

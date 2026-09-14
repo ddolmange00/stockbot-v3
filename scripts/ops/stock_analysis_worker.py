@@ -388,6 +388,11 @@ _SECTOR_FLOW_CHECK_SEC = 300.0
 _US_BULK_REFRESH_CHECK_SEC = 3600.0
 _KR_SCAN_CHECK_SEC = 300.0
 _US_SCAN_CHECK_SEC = 300.0
+# US PREMARKET 스캔의 스케줄 권위는 trade 러너의 21:00 KST 슬롯(stockbot/app/runner.py _SCAN_SLOTS
+# 의 ``us_premarket``, 창 21:00~21:45)이다. 이 값은 그 창의 **만료 시각과 같은 HHMM(KST)** 이고,
+# 워커는 그 뒤에만 러너-OFF 폴백으로 같은 one-shot 을 띄운다(두 프로세스가 같은 벌크를 겹쳐 돌지
+# 않게 하는 유일한 경계 — 겹치면 ``.us_scan.lock`` 경합으로 한쪽이 무산출 exit 0 을 낸다).
+_US_PREMARKET_FALLBACK_KST_HHMM = 2145
 _FILING_DIGEST_CHECK_SEC = 60.0
 # 사이클당 요약 건수 상한(로컬 14b 1건 = 수십 초). 남은 공시는 다음 주기가 이어서 처리한다.
 _FILING_DIGEST_PER_CYCLE = 3
@@ -4010,6 +4015,47 @@ def _us_auto_scan_slot(now=None, *, calendar=None, slots=None) -> tuple[str, str
     return None
 
 
+def _us_premarket_fallback_due(now: datetime | None = None) -> bool:
+    """PRE 국면 US 스캔을 **워커가 띄워도 되는 시각**인가(러너-OFF 폴백 창).
+
+    스케줄 권위 = 러너 슬롯(``stockbot/app/runner.py`` ``_SCAN_SLOTS`` 의 ``us_premarket``,
+    21:00~21:45 KST). 워커는 그 창이 닫힌 뒤에도 대상 세션의 ``US_PREMARKET_<date>.json`` 이
+    없을 때만(= 호출부의 산출 유효성 게이트) 같은 one-shot 을 띄운다.
+
+    KR 의 ``_refresh_kr_research_scan_once`` 러너-OFF 폴백과 같은 취지이되 판정 축이 다르다:
+    KR 은 러너 런타임 매니페스트(``_runner_is_live``)를 보고, US 는 **슬롯 창 만료 + 산출 부재**
+    를 본다. 러너가 살아 있어도 슬롯이 3회 실패해 포기하면 그날 장전 관측이 통째로 사라지므로,
+    US 에서는 프로세스 생사보다 산출 유무가 정직한 축이다.
+    """
+    kst = (now or utc_now()).astimezone(ZoneInfo("Asia/Seoul"))
+    return kst.hour * 100 + kst.minute >= _US_PREMARKET_FALLBACK_KST_HHMM
+
+
+def _write_us_curation_marker(path: Path, digest: str | None) -> None:
+    """관심종목 정리 완료 마커 — 내용 = **그 정리가 소비한 산출의 바이트 다이제스트**.
+
+    빈 내용은 구 마커(다이제스트 이전)이며 :func:`_us_curation_pending` 이 완료로 읽는다.
+    """
+    path.write_text(digest or "", encoding="utf-8")
+
+
+def _us_curation_pending(path: Path, digest: str | None) -> bool:
+    """이 산출에 대한 관심종목 정리가 아직 안 돌았는가.
+
+    러너가 소유한 PREMARKET 슬롯의 산출도 워커가 소비해야 하는데(수명주기 정리는 워커 소관),
+    마커 **존재**만 보면 같은 날 다시 쓰인 산출(러너 재시도·복구)이 정리 없이 지나간다.
+    """
+    if not path.is_file():
+        return True
+    if digest is None:
+        return False  # 산출을 읽을 수 없으면 판정 불가 — 이미 있는 마커를 뒤집지 않는다
+    try:
+        recorded = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return True
+    return bool(recorded) and recorded != digest
+
+
 def _artifact_digest(path: Path) -> str | None:
     """산출 파일 바이트 다이제스트(부재/판독불가 → None). 슬롯이 새 단면을 얻었는지 판정용."""
     try:
@@ -4098,12 +4144,17 @@ def _update_us_watchlist_from_scan(candidate_path: Path, state_root: Path) -> bo
 
 
 def _refresh_us_scan_once() -> bool:
-    """PRE/REGULAR/AFTER 스캔 + US 관심종목 정책 정리를 슬롯별 1회 수행한다.
+    """REGULAR/AFTER 스캔 + PRE 러너-OFF 폴백 + US 관심종목 정책 정리를 슬롯별 1회 수행한다.
 
     U-D 이후 INTRADAY 는 하루 N슬롯이라 **산출 파일 유효성만으로는 게이트가 될 수 없다**:
     ``US_INTRADAY_<date>.json`` 은 20:00 ET 까지 유효해서(us_candidate_writer.us_expires_at)
     10:00 산출 하나가 그날 남은 슬롯을 전부 막는다. 그래서 INTRADAY 만 **슬롯 마커**를 추가로
     보고, PRE/CLOSE 는 하루 1회 국면이라 옛 게이트(산출 유효성)를 그대로 둔다.
+
+    PRE 는 스케줄 권위가 아니다(owner 2026-09-15 "스캔은 러너로 이관"): trade 러너의 21:00 KST
+    슬롯이 주 경로이고 여기서는 그 창이 닫힌 뒤(:func:`_us_premarket_fallback_due`)에도 산출이
+    없을 때만 같은 one-shot 을 띄운다. 러너가 만든 산출의 **관심종목 수명주기 정리는 그대로 이
+    함수가 승계**한다 — 스캔을 누가 띄웠는지와 무관하게 새 산출이 보이면 정리를 돌린다.
     """
     settings = _surface_settings()
     slot = _us_auto_scan_slot(slots=_us_intraday_slots(settings))
@@ -4138,15 +4189,21 @@ def _refresh_us_scan_once() -> bool:
     )
     slot_done = slot_key is None or slot_marker.is_file()
     if artifact_valid and slot_done:
-        if not curation_marker.is_file() and _update_us_watchlist_from_scan(
+        # 산출 소비자 승계: 스캔을 워커가 띄우지 않아도(러너 21:00 슬롯) 여기서 정리한다.
+        # 마커 존재가 아니라 **산출 다이제스트**로 판정해 같은 날 다시 쓰인 산출도 소비한다.
+        digest = _artifact_digest(artifact)
+        if _us_curation_pending(curation_marker, digest) and _update_us_watchlist_from_scan(
             artifact, state_root,
         ):
-            curation_marker.touch()
+            _write_us_curation_marker(curation_marker, digest)
         if not marker.is_file():
             marker.touch()
         return False
+    if mode == "PREMARKET" and not _us_premarket_fallback_due():
+        # 러너 슬롯(21:00~21:45 KST)이 소유한 시간대 — 워커는 겹쳐 돌지 않는다.
+        return False
     # 슬롯이 실제로 새 단면을 얻었는지 판정하기 위한 사전 상태. ``.us_scan.lock`` 을 다른 스캔이
-    # 잡고 있으면 러너는 아무것도 쓰지 않고 exit 0 을 내는데(us_scan_runner:119-122), 그때
+    # 잡고 있으면 자식은 아무것도 쓰지 않고 exit 0 을 내는데(``us_scan_runner.main`` 의 lock skip), 그때
     # "유효한 옛 파일 + returncode 0" 을 성공으로 읽으면 슬롯이 조용히 소진된다. mtime 이 아니라
     # 바이트 다이제스트로 보는 이유: 새 스캔은 run_id·created_at_utc 가 반드시 달라 내용이 바뀌고,
     # 반대로 lock skip 은 파일을 건드리지 않는다 — 시계 해상도에 의존하지 않는 판정이다.
@@ -4177,7 +4234,7 @@ def _refresh_us_scan_once() -> bool:
     # 같은 날짜의 만료/손상 산출을 재생성한 경우 구 정책 marker를 버리고 새 파일을 반영한다.
     curation_marker.unlink(missing_ok=True)
     if _update_us_watchlist_from_scan(artifact, state_root):
-        curation_marker.touch()
+        _write_us_curation_marker(curation_marker, _artifact_digest(artifact))
     marker.touch()
     if slot_key is not None:
         slot_marker.touch()
@@ -5297,7 +5354,7 @@ def main() -> int:
     _start_bar_integrity_census()  # W3-T3 저장 봉 전건 재판정 원장 + D+5 SUSPECT_CA 대조(관측 전용)
     _start_eod_batches()  # S12-a/a2 EOD 배치 5종(cohort·verdict·review·digest·improvement) 단일 데몬
     _start_kr_research_scan()  # runner OFF일 때도 거래일 슬롯별 KR 연구 스캔(휴장일 skip · 주문 0)
-    _start_us_auto_scan()  # 미장 PRE/AFTER 슬롯별 전 유니버스 스캔(주문 경로 없음)
+    _start_us_auto_scan()  # 미장 INTRADAY/CLOSE 슬롯 + PRE 러너-OFF 폴백 전 유니버스 스캔(주문 0)
     _start_us_core_screen()  # US-1 SEC 재무 전량 스윕 → 미장 횡단면 스크린(하루 1회 · 주문 0)
     _start_regime_plan()  # DK-17 국면 배치 플랜(기영속 파일만 조립 · ADVISORY_ONLY · 주문 0)
     _start_runner_watchdog()  # W9 러너 워치독(가동 요구 창에서 죽은 러너만 공식 런처로 재기동 · 종료 능력 0)

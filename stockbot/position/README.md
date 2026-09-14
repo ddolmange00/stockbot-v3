@@ -7,7 +7,7 @@
 
 | 파일 | 진입점 | 소비자 |
 |---|---|---|
-| `position_manager.py` | `PositionManager`(틱 → `ManageResult`) | `app.runtime.order_loop`·`observe_loop`·`learning.measurement.manage_resim` |
+| `position_manager.py` | `PositionManager`(틱 → `ManageResult`) | `app.runtime.order_loop`·`observe_loop`·`learning.measurement.manage_resim`·`execution.us_shadow_book`(US shadow 관리 격자) |
 | `models.py` | `Position`·`PositionState`·`PositionAction`·`ManageParams`·`ManageContext`·`ManageResult`·`ManageAlternative`·`load_manage_params()` | position·learning·app·surface·analysis·entry·strategies |
 | `keys.py` | `make_position_key()`·`split_position_key()`·`symbol_of_key()` — (symbol, strategy_id) 복합 키 | app·risk·position |
 | `position_store.py` | `RuntimeStateStore`·`RuntimeState`·`OpenBuyIntent`·`PyramidAddMarker`·`LadderTrigger`·`build_rehydrate_plan()` | `order_loop`·portfolio·surface |
@@ -43,6 +43,7 @@
 
 - **raise-only**: 롱 스탑은 올릴 수만 있다. 모든 스탑 변경은 `stop_manager.raise_only()` 한 함수를 통과한다. 손실 회피용 스탑 확대는 금지.
 - **주문 능력 0**: 브로커 호출 없음. 실제 청산 발주는 `stockbot/execution`.
+- **시장 중립**: KR/US 가 같은 decider 를 쓴다 — 시장별 차이는 `ManageParams` 주입과 `ManageContext` 축 유무로만 표현한다(US 는 `bars_held` 미주입 = KR 완료봉 time-stop 미발화, `execution/us_shadow_book.py`).
 - **순수 판정 층**: `anticipatory_exit`·`close_confirm_break`·`exit_forecast`·`intraday_reeval`·`pattern_reeval`·`rescenario`·`strategy_remap`·`trail_defer`·`conviction_modulate`·`dynamic_manage`·`ladder_forecast_gate`·`chandelier`·`time_stop`·`take_profit_manager` 는 I/O 0(`pure · trade-inert`).
 - **경로 비의존**: `stockbot.shared.paths` 를 import 하지 않는다. `RuntimeStateStore(state_dir)` 처럼 디렉터리를 주입받는다.
 - **사다리 = 계획된 2차 진입만**. 충동적 물타기 경로는 없다(`ladder_forecast_gate` 가 계획 leg 만 허용).

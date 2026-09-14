@@ -127,6 +127,7 @@ from stockbot.markets.kr.calendar.market_session import (
     KR_MANAGE_SESSION_END,
     is_in_kr_window,
 )
+from stockbot.markets.kr.sources.night_market import fetch_yahoo_quotes, yahoo_chart_payload
 from stockbot.markets.us.sources.aaii_sentiment import AAII_SENTIMENT_SCHEMA, FACTS_STALE_AFTER_DAYS
 from stockbot.portfolio.external_position_annotations import ExternalPositionAnnotationStore
 from stockbot.portfolio.toss_account_ledger import (
@@ -3851,64 +3852,14 @@ def _live_ttl_sec(base_ttl: float, *, market_open: bool) -> float:
 
 
 _US_FUTURES_TTL_SEC = 90.0
-_US_FUTURES_TIMEOUT_SEC = 2.5
 _us_futures_cache: dict[str, Any] = {"at_mono": None, "rows": None, "fetched_at_utc": None}
 
-# Yahoo v8 chart 엔드포인트 SSOT — meta 현재가(_fetch_yahoo_quotes_once)와 일봉 원문
-# (_fetch_yahoo_daily_charts_once)이 같은 URL·헤더·클라이언트 규약을 공유한다(사본 금지).
-_YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-
-
-def _yahoo_chart_payload(http: Any, symbol: str, *, interval: str, range_: str) -> dict[str, Any]:
-    """Yahoo v8 chart 원문 1건(예외는 호출자가 처리 — 실패 격리 정책이 축마다 다르다)."""
-    response = http.get(
-        _YAHOO_CHART_URL.format(symbol=symbol), params={"interval": interval, "range": range_}
-    )
-    response.raise_for_status()
-    payload = response.json()
-    return payload if isinstance(payload, dict) else {}
-
-
-def _fetch_yahoo_quotes_once(
-    symbols: tuple[tuple[str, str], ...] = _US_FUTURES_SYMBOLS,
-) -> list[dict[str, Any]]:
-    """Yahoo v8 chart meta 에서 (심볼, 라벨) 목록의 현재가/전일종가 1회 fetch(예외는 호출자가 처리).
-
-    심볼-불문 일반 함수다 — US 선물(ES/NQ)·KR 지수선물·GDR·환율·VIX 가 같은 경로를 쓴다
-    (이원화 금지 · 야간 축은 ``trade.observe.providers.night_market`` 이 이 함수를 주입받는다).
-    빈 목록이면 빈 리스트를 반환한다(호출자가 blank_reason 으로 사유를 표기).
-
-    ``market_time_utc`` = Yahoo 가 알려준 **거래소 최종 체결시각**이다. 조회 시각과 다를 수 있고
-    (런던 GDR 은 주말이면 20시간 이상 벌어진다) 그 차이를 감추면 옛 값이 방금 값으로 위장된다.
-    """
-    import httpx
-
-    rows: list[dict[str, Any]] = []
-    if not symbols:
-        return rows
-    with httpx.Client(timeout=_US_FUTURES_TIMEOUT_SEC, headers={"User-Agent": "Mozilla/5.0"}) as http:
-        for sym, label in symbols:
-            payload = _yahoo_chart_payload(http, sym, interval="1m", range_="1d")
-            meta = (((payload.get("chart") or {}).get("result") or [{}])[0].get("meta")) or {}
-            price = _finite(meta.get("regularMarketPrice"))
-            prev = _finite(meta.get("chartPreviousClose")) or _finite(meta.get("previousClose"))
-            if price is None:
-                continue
-            chg = ((price - prev) / prev * 100.0) if prev else None
-            rows.append({
-                "symbol": sym, "label": label, "current": price,
-                "prev_close": prev, "change_pct": round(chg, 2) if chg is not None else None,
-                "market_time_utc": _epoch_seconds_to_iso(meta.get("regularMarketTime")),
-            })
-    return rows
-
-
-def _epoch_seconds_to_iso(value: Any) -> str | None:
-    """Yahoo 의 epoch 초 → ISO UTC. 비수치/0 이하 → None(시각을 지어내지 않는다)."""
-    seconds = _finite(value)
-    if seconds is None or seconds <= 0.0:
-        return None
-    return datetime.fromtimestamp(seconds, tz=UTC).isoformat()
+# Yahoo v8 chart 판독 SSOT = ``stockbot.markets.kr.sources.night_market``(환율 심볼 SSOT 와 같은
+# 집). 여기 있던 구현을 그리로 옮겼다 — 소비자가 표면만이 아니고(야간 축·US 리스크 게이트의 USD/KRW
+# 환산) ``us_*`` 코드는 ``stockbot.surface`` 를 import 할 수 없어 표면에 두면 사본이 생긴다.
+# 이름은 기존 호출부·테스트 계약 보존을 위해 그대로 둔다(동작 byte-identical).
+_yahoo_chart_payload = yahoo_chart_payload
+_fetch_yahoo_quotes_once = fetch_yahoo_quotes
 
 
 def _fetch_us_futures_once() -> list[dict[str, Any]]:

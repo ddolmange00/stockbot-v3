@@ -2190,3 +2190,88 @@ def test_us_watchlist_lifecycle_dates_use_the_observation_day(tmp_path) -> None:
     assert removed.active is False
     # 관측일(09-04) 기준 34일 경과 — 대상 세션(09-08)으로 재면 38일로 날짜가 미래로 밀린다.
     assert removed.removed_at == "2026-09-04"
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# S2-B ③ — PRE 레인은 러너-OFF 폴백(스케줄 권위 = 러너 21:00 KST 슬롯)
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+
+def _us_premarket_fixture(worker, monkeypatch, tmp_path):
+    """PRE 슬롯 1회 실행 환경. 반환 = (설정, US state 루트, 산출 파일, 자식 호출 로그)."""
+    us_observe = tmp_path / "us-observe"
+    us_state = tmp_path / "us-state"
+    settings = worker.Settings({
+        "US_DATA_OBSERVE_DIR": str(us_observe),
+        "US_DATA_STATE_DIR": str(us_state),
+    }, "test")
+    artifact = us_observe / "candidates" / "US_PREMARKET_2026-08-05.json"
+    calls: list[list[str]] = []
+
+    def _run(command, **_kwargs):
+        calls.append(command)
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text(f'{{"run": {len(calls)}}}', encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
+    monkeypatch.setattr(
+        worker, "_us_auto_scan_slot",
+        lambda *_a, **_k: ("PREMARKET", "2026-08-05", None),
+    )
+    monkeypatch.setattr(worker, "_valid_us_candidate", lambda *_a, **_k: artifact.is_file())
+    monkeypatch.setattr(worker, "run_without_console", _run)
+    return settings, us_state, artifact, calls
+
+
+def test_the_premarket_fallback_opens_only_after_the_runner_slot_window() -> None:
+    """워커 폴백 개시 시각 = 러너 ``us_premarket`` 슬롯 만료(21:45 KST)."""
+    worker = _worker_module()
+    assert worker._US_PREMARKET_FALLBACK_KST_HHMM == 2145
+    # 2026-08-05 12:44Z = 21:44 KST · 12:45Z = 21:45 KST
+    assert worker._us_premarket_fallback_due(datetime(2026, 8, 5, 12, 44, tzinfo=UTC)) is False
+    assert worker._us_premarket_fallback_due(datetime(2026, 8, 5, 12, 45, tzinfo=UTC)) is True
+
+
+def test_worker_does_not_scan_inside_the_runner_premarket_window(monkeypatch, tmp_path) -> None:
+    """21:45 KST 전에는 러너 슬롯이 소유한다 — 워커가 같은 벌크를 겹쳐 돌리지 않는다."""
+    worker = _worker_module()
+    _settings, _state, artifact, calls = _us_premarket_fixture(worker, monkeypatch, tmp_path)
+    monkeypatch.setattr(worker, "_update_us_watchlist_from_scan", lambda *_a, **_k: True)
+
+    monkeypatch.setattr(worker, "utc_now", lambda: datetime(2026, 8, 5, 12, 0, tzinfo=UTC))
+    assert worker._refresh_us_scan_once() is False
+    assert calls == []
+    assert not artifact.exists()
+
+    # 창이 닫혔는데도 산출이 없다 = 러너-OFF(또는 슬롯 포기) → 같은 one-shot 을 워커가 띄운다.
+    monkeypatch.setattr(worker, "utc_now", lambda: datetime(2026, 8, 5, 12, 45, tzinfo=UTC))
+    assert worker._refresh_us_scan_once() is True
+    assert calls == [[worker._python(), "-m", "stockbot.app.us_scan_runner"]]
+
+
+def test_a_runner_produced_premarket_artifact_still_drives_watchlist_curation(
+    monkeypatch, tmp_path,
+) -> None:
+    """스캔을 러너가 띄워도 관심종목 수명주기 정리 소비자는 워커가 승계한다."""
+    worker = _worker_module()
+    _settings, us_state, artifact, calls = _us_premarket_fixture(worker, monkeypatch, tmp_path)
+    curated: list[Path] = []
+    monkeypatch.setattr(
+        worker, "_update_us_watchlist_from_scan",
+        lambda path, _state: (curated.append(path), True)[1],
+    )
+    monkeypatch.setattr(worker, "utc_now", lambda: datetime(2026, 8, 5, 12, 0, tzinfo=UTC))
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text('{"run": 1}', encoding="utf-8")   # 러너 21:00 슬롯 산출
+
+    assert worker._refresh_us_scan_once() is False
+    assert curated == [artifact] and calls == []
+    assert (us_state / "scan_markers" / "us_scan.PREMARKET.2026-08-05.done").is_file()
+
+    assert worker._refresh_us_scan_once() is False        # 5분 주기 재호출 = 멱등
+    assert len(curated) == 1
+
+    artifact.write_text('{"run": 2}', encoding="utf-8")   # 같은 날 새 산출(러너 재시도)
+    assert worker._refresh_us_scan_once() is False
+    assert len(curated) == 2                              # 마커 존재만으로 건너뛰지 않는다

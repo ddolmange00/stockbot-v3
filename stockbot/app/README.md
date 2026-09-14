@@ -10,7 +10,7 @@
 | `runner.py` | `python -m stockbot.app.runner --env-file <path>` — 기동 SSOT = `scripts/restart_bot.py`/`.sh` | 단일 트레이드 데몬. `TRADE_MODE`(기본 `shadow`)로 observe/order 루프를 고르고 스캔 스케줄러·표면 스냅샷 쓰기·워치 인테이크를 데몬 스레드로 띄운다 |
 | `us_shadow_runner.py` | `run_loop()`·`run_tick()`·`main()` | US shadow 러너(실주문 0) |
 | `us_order_runner.py` | `python -m stockbot.app.us_order_runner` | US 라이브 주문 루프(REGULAR 세션 게이트)·별도 프로세스 |
-| `us_scan_runner.py` | `main()` one-shot CLI | US 전 유니버스 스캔(read-only). 분석 워커가 PRE/REGULAR/AFTER 슬롯 호출 |
+| `us_scan_runner.py` | `main()` one-shot CLI (`--env-file`·`--slot`·`--dry-run`) | US 전 유니버스 스캔(read-only). PREMARKET 은 러너 `us_premarket` 슬롯이 자식 프로세스로, INTRADAY/CLOSE 는 분석 워커가 호출 |
 | `scan/scan_runner.py` | in-process 스케줄러 + one-shot CLI | 장전/장중 스캔 |
 | `runtime/main.py` | `run_once()`·`main()` | 시나리오 큐 인테이크 부트 |
 | `runtime/heartbeat_check.py`·`runtime/runtime_watchdog.py` | `main()` | liveness·하드데스 복구 |
@@ -19,7 +19,9 @@
 
 ## 2. 러너 스캔 슬롯 (`runner._SCAN_SLOTS`)
 
-`premarket_early` 06:30 · `premarket` 08:00 (PREMARKET) · `orb0906` 09:06 · `intraday1` 10:00 · `intraday2` 11:30 (INTRADAY) · `measurement` 16:10 (MEASUREMENT). 슬롯별 KST 창·catch-up·일자별 done 마커·3회 실패 give-up 은 스케줄러 소유.
+`premarket_early` 06:30 · `premarket` 08:00 (PREMARKET) · `orb0906` 09:06 · `intraday1` 10:00 · `intraday2` 11:30 (INTRADAY) · `us_premarket` 21:00~21:45 (US_PREMARKET) · `measurement` 16:10 (MEASUREMENT). 표 순서 = 우선순위(한 tick 에 한 슬롯). 슬롯별 KST 창·catch-up·일자별 done 마커·3회 실패 give-up 은 스케줄러 소유.
+
+`us_premarket` 만 in-process 가 아니라 **자식 프로세스**(`run_without_console([repo python, "-m", "stockbot.app.us_scan_runner", "--env-file", <러너 env>], cwd=repo, timeout=2400s)`)로 돈다 — 6천 종목 yfinance 벌크를 매매 프로세스 메모리에 올리지 않는다. NYSE 개장일(`UsTradingCalendar.is_open_day`)이 True 일 때만 열고, 아니면 done 마커 없이 사유 영수증(`status=skipped`·`marker_status=us_market_closed|us_open_day_unknown`)만 남긴다. 자식이 exit 0 을 내도 `US_PREMARKET_<거래일>.json` 이 이 패스에서 다시 쓰이지 않았으면 실패로 올려(`us_scan_no_output`) 기존 재시도·give-up 경로를 탄다.
 
 ## 3. `runtime/`
 

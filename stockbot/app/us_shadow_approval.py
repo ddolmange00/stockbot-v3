@@ -380,8 +380,8 @@ def publish_us_shadow_approval(
     #
     # ``_baseline_limit()``(prior=5)은 **호출자가 아무것도 고르지 못했을 때** 적격 모수에서 몇 개를
     # 대신 집어줄지의 상한이지, 리스크 캡이 아니다. 리스크는 book 등록 계층이 막는다 —
-    # ``US_SHADOW_MAX_SCENARIOS``(동시 계획 10) · ``max_gross_notional_usd`` ·
-    # ``max_aggregate_risk_usd`` · 섹터 집중 상한. 선별이 결정론으로 바뀐 뒤 이 상한을 선택 경로에도
+    # ``US_SHADOW_MAX_SCENARIOS``(동시 계획 10) · 단일 장부 등록 게이트(``UsEntryRiskGate`` —
+    # 합산 NAV 분모 gross·총-R heat) · 섹터 집중 상한. 선별이 결정론으로 바뀐 뒤 이 상한을 선택 경로에도
     # 걸면, 실제 리스크 가드보다 **더 위에서 더 좁게** 공급만 조여 적격 25건이 5건으로 잘린다
     # (2026-09-04 실측). 그래서 명시 선택은 자르지 않고, 상한은 fallback 에만 남긴다.
     chosen = (

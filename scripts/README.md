@@ -12,7 +12,7 @@
 
 | 파일 | 용도 | 실행 시점 |
 |---|---|---|
-| `ops/stock_analysis_worker.py` | 데스크 분석 워커 — 라이브 종목분석 + 요청 드레인 + 자동 스캔/EOD 배치 슬롯 전체 | 상주(앱 기동 시 `stock_desk.py` 가 보장) |
+| `ops/stock_analysis_worker.py` | 데스크 분석 워커 — 라이브 종목분석 + 요청 드레인 + 자동 스캔/EOD 배치 슬롯 전체. US 스캔은 INTRADAY/CLOSE 만 소유하고 PREMARKET 은 러너 `us_premarket` 슬롯(21:00 KST) 소유 — 워커는 21:45 KST 이후에도 그날 산출이 없을 때만 폴백으로 띄운다(산출 뒤 관심종목 수명주기 정리는 누가 띄웠든 워커가 승계) | 상주(앱 기동 시 `stock_desk.py` 가 보장) |
 | `ops/stock_desk.py` | 앱 백엔드 보장 기동 — `stockbot.surface.dashboard.app`(:9101) + 분석 워커 | 수동/네이티브 앱 |
 | `ops/toss_position_poller.py` | 토스 보유 폴러(이 프로세스만 토스 자격증명 소유) | 상주 |
 | `ops/repair_shadow_book_realized.py` | ShadowBook 실현 누적 과소계상 정정(저널 재계산) | 수동(`--apply` 는 러너 정지 상태에서만) |

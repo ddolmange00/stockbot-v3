@@ -54,7 +54,7 @@ perp $162.97 (배수 0.892) · 000660 종가 1,718,000원 ÷ 1436.6 = $1195.9 vs
 
 ## Yahoo 경로를 여기서 재구현하지 않는 이유
 
-``surface_export._fetch_yahoo_quotes_once`` 가 이미 Yahoo v8 chart meta 조회의 SSOT 다(US 선물이
+``night_market.fetch_yahoo_quotes`` 가 이미 Yahoo v8 chart meta 조회의 SSOT 다(US 선물이
 쓴다). 여기서 또 만들면 헤더·타임아웃·파싱이 갈린다 → **호출자가 주입**한다(``yahoo_fetch``).
 Binance/Hyperliquid 는 저장소에 선례가 없어 이 모듈이 1차 구현을 갖는다.
 """
@@ -187,6 +187,71 @@ def _pct(now_value: float, base_value: float) -> float | None:
     if base_value <= 0.0:
         return None
     return (now_value / base_value - 1.0) * 100.0
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 0. Yahoo v8 chart 판독 — **시장 중립 SSOT**
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 구현이 ``stockbot/surface/surface_export.py`` 안에만 살던 것을 여기로 옮겼다(사본 0). 소비자가
+# 표면 하나가 아니기 때문이다: 야간 축(:class:`NightMarketProvider`)·US 선물 행·GDR·VIX·환율이
+# 전부 같은 엔드포인트를 쓰고, **US 리스크 게이트의 USD/KRW 환산**(``stockbot/app/us_shadow_runner.py``)
+# 도 같은 판독을 써야 한다. 표면 모듈에 두면 US 코드가 그것을 부를 수 없다
+# (``tests/unit/test_us_layer_boundary.py`` — ``us_*`` 는 ``stockbot.surface`` 를 import 할 수 없다)
+# 서 사본이 생긴다. 환율 심볼 SSOT(:data:`USDKRW_YAHOO_SYMBOL`)가 이미 이 모듈이라 여기가 그 집이다.
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+# 실시간 축(meta 1건) 타임아웃. 일봉 원문(payload 30KB/심볼)은 소비자가 더 긴 값을 쓴다.
+YAHOO_QUOTE_TIMEOUT_SEC = 2.5
+
+
+def yahoo_chart_payload(http: Any, symbol: str, *, interval: str, range_: str) -> dict[str, Any]:
+    """Yahoo v8 chart 원문 1건(예외는 호출자가 처리 — 실패 격리 정책이 축마다 다르다)."""
+    response = http.get(
+        YAHOO_CHART_URL.format(symbol=symbol), params={"interval": interval, "range": range_}
+    )
+    response.raise_for_status()
+    payload = response.json()
+    return payload if isinstance(payload, dict) else {}
+
+
+def _epoch_seconds_to_iso(value: Any) -> str | None:
+    """Yahoo 의 epoch 초 → ISO UTC. 비수치/0 이하 → None(시각을 지어내지 않는다)."""
+    seconds = _finite(value)
+    if seconds is None or seconds <= 0.0:
+        return None
+    return datetime.fromtimestamp(seconds, tz=UTC).isoformat()
+
+
+def fetch_yahoo_quotes(symbols: tuple[tuple[str, str], ...]) -> list[dict[str, Any]]:
+    """Yahoo v8 chart meta 에서 (심볼, 라벨) 목록의 현재가/전일종가 1회 fetch(예외는 호출자가 처리).
+
+    심볼-불문 일반 함수다 — US 선물(ES/NQ)·GDR·환율(``KRW=X``)·VIX 가 같은 경로를 쓴다(이원화 금지).
+    빈 목록이면 빈 리스트를 반환한다(호출자가 blank_reason 으로 사유를 표기).
+
+    ``market_time_utc`` = Yahoo 가 알려준 **거래소 최종 체결시각**이다. 조회 시각과 다를 수 있고
+    (런던 GDR 은 주말이면 20시간 이상 벌어진다) 그 차이를 감추면 옛 값이 방금 값으로 위장된다.
+    """
+    import httpx
+
+    rows: list[dict[str, Any]] = []
+    if not symbols:
+        return rows
+    with httpx.Client(
+        timeout=YAHOO_QUOTE_TIMEOUT_SEC, headers={"User-Agent": "Mozilla/5.0"}
+    ) as http:
+        for sym, label in symbols:
+            payload = yahoo_chart_payload(http, sym, interval="1m", range_="1d")
+            meta = (((payload.get("chart") or {}).get("result") or [{}])[0].get("meta")) or {}
+            price = _finite(meta.get("regularMarketPrice"))
+            prev = _finite(meta.get("chartPreviousClose")) or _finite(meta.get("previousClose"))
+            if price is None:
+                continue
+            chg = ((price - prev) / prev * 100.0) if prev else None
+            rows.append({
+                "symbol": sym, "label": label, "current": price,
+                "prev_close": prev, "change_pct": round(chg, 2) if chg is not None else None,
+                "market_time_utc": _epoch_seconds_to_iso(meta.get("regularMarketTime")),
+            })
+    return rows
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -1178,7 +1243,7 @@ class NightMarketProvider:
     """야간 시장 축 1회 관측 조립기. 축별 실패 격리 + 라이브 fetch 주입 seam.
 
     ``yahoo_fetch`` 는 **필수 주입**이다 — Yahoo v8 chart meta 조회는 이미
-    ``surface_export._fetch_yahoo_quotes_once`` 가 SSOT 라 여기서 재구현하면 이원화된다.
+    ``night_market.fetch_yahoo_quotes`` 가 SSOT 라 여기서 재구현하면 이원화된다.
     계약: ``yahoo_fetch(((심볼, 라벨), ...)) -> [{"symbol","current","prev_close",...}, ...]``.
 
     ``kis_client`` 가 없으면 야간선물 축만 blank 가 되고 나머지 축은 그대로 산다(격리).

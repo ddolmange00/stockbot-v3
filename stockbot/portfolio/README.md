@@ -7,7 +7,7 @@
 
 | 파일 | 진입점 | 소비자 |
 |---|---|---|
-| `capital_accounting.py` | `compute_gross_exposure()`·`GrossExposure` | `app.runtime.order_loop` |
+| `capital_accounting.py` | `compute_gross_exposure()`·`GrossExposure` · **단일 장부 NAV**: `read_kr_shadow_side()`·`compose_shadow_nav_krw()`·`ShadowSideTotals`·`ShadowNavView`·`NAV_BASIS_*` | `app.runtime.order_loop`·`app.us_shadow_runner` |
 | `equity_curve.py` | `build_equity_point()`·`load_equity_curve()`·`write_equity_curve()`·`EquityCurveLedger`·`reconcile_realized_totals()`·`journal_realized_net_total()` | app·surface·analysis·scripts |
 
 ## 2. 리밸런스·편입
@@ -43,6 +43,7 @@
 - **단일 writer**: 편입/재목표/제거는 typed job 으로 제출되고 워커 한 프로세스만 원장에 적용한다(`portfolio_admission_jobs`·`us_portfolio`).
 - **모드 파티션**: 장부·자본곡선 경로는 전부 `mode` 키워드를 요구한다(`core_book_path(..., mode=)` 등) — shadow/live 원장이 섞이지 않는다.
 - **US 현금 hard gate**: 체결이 현금을 차감하는 fundable 장부(`UsCashLedger`)를 통과해야 한다.
+- **단일 장부 분모는 KRW·읽기 전용**: `read_kr_shadow_side()` 는 KR 섀도우 장부 JSON 을 직접 판독하고(portfolio 층은 app 을 import 하지 않는다) 파일 부재·손상을 `None`(미확인)으로 돌려준다 — 0 강등 금지. `compose_shadow_nav_krw()` 는 KR(KRW)+US(USD×FX)를 합산하며 KR 미확인이면 `nav_basis=US_ONLY` 로 KR 항을 **제외**한다(분모가 줄어 게이트가 더 빡빡해지는 보수 방향). 환율 비유한/<=0 은 fail-loud(1.0 대체 금지).
 - `regime_plan` 은 ADVISORY_ONLY — 판정을 소비해 배합을 제시할 뿐 진입을 강제하지 않는다.
 
 ## 6. 상태 파일·원장 (`stockbot/shared/paths.py`)

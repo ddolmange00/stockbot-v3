@@ -257,7 +257,14 @@ from stockbot.risk.entry_freeze_gate import (
     evaluate_gate,
     union_blocked_symbols,
 )
-from stockbot.risk.kill_switch import KillSwitch, read_active, read_pause_active
+from stockbot.risk.kill_switch import (
+    KillSwitch,
+    read_active,
+    read_pause_active,
+)
+from stockbot.risk.kill_switch import (
+    resolve_kill_switch_path as _resolve_kill_switch_path,  # 경로 SSOT = risk.kill_switch
+)
 from stockbot.risk.models import PortfolioState, RiskContext, RiskResult
 from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
 from stockbot.risk.portfolio_gates import (
@@ -268,7 +275,7 @@ from stockbot.risk.portfolio_gates import (
     stale_danger_zone,
     unrealized_mark_krw,
 )
-from stockbot.risk.risk_engine import RiskEngine, RiskParams
+from stockbot.risk.risk_engine import RiskEngine, RiskParams, load_portfolio_risk_limits
 from stockbot.risk.risk_score_tracker import RiskScoreTracker
 from stockbot.risk.trading_arm import (
     MAX_ARM_MINUTES,
@@ -374,11 +381,6 @@ _MISSING_SPREAD_PCT = LoopParams.missing_spread_pct
 _RISK_SCORE_LOG_NAME = "risk_score_log.jsonl"
 _RECONCILE_LOG_NAME = "reconciliation_log.jsonl"
 _ALERT_LOG_NAME = "alerts.jsonl"     # durable CRITICAL-alert sink (naked / daily-loss / halt / ...)
-# The kill switch is a GLOBAL operator control (one red button), not a per-mode run artifact —
-# so it lives at the SHARED state root, not the mode partition. The dashboard / RiskEngine /
-# operator all read+flip the same file; the loop re-reads it each tick (read_active, fail-safe
-# active). Overridable via KILL_SWITCH_PATH for non-default layouts.
-_KILL_SWITCH_FILE = "kill_switch.json"
 # Daily-loss / cumulative-drawdown ALERT thresholds are NOT module constants anymore (P3-1): the
 # loop reads them LIVE from the active RiskEngine's params (``rt.risk_engine.params``), so the alert
 # the loop EMITS and the breach the entry RiskEngine HARD-BLOCKS on are ALWAYS the same value — even
@@ -7712,33 +7714,6 @@ def _make_alert(
     return make_alert_sink(durable_log=alert_log, notify=notify, logger=log)
 
 
-def _resolve_kill_switch_path(settings: Settings) -> Path:
-    """The GLOBAL kill switch file the operator / dashboard / RiskEngine all share. A run artifact
-    it is NOT — it is one operator control — so it lives at the shared state root, not the mode
-    partition. ``KILL_SWITCH_PATH`` overrides; else DATA_STATE_DIR/kill_switch.json (the
-    convention KillSwitch documents)."""
-    override = settings.get("KILL_SWITCH_PATH")
-    if override:
-        return Path(override).resolve()
-    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
-    path = (Path(state_root) / _KILL_SWITCH_FILE).resolve()
-    # 절대경로 강제(audit 2026-06-10): 상대 base면 cwd마다 다른 파일을 가리킨다 — order_loop(read)와
-    # dashboard(write)가 다른 cwd에서 돌면 서로 다른 kill 파일을 보고, *존재하는* ACTIVE 스위치를
-    # 못 봐 fail-OPEN(진입 허용)이 된다. .resolve()로 부팅 cwd 기준 절대화하고, base가 상대면 운영자가
-    # 인지하도록 경고(launchd는 WorkingDirectory 고정이라 일관되나, 수동 실행/다중 프로세스 대비).
-    if not Path(state_root).is_absolute():
-        log.warning(
-            "kill_switch_relative_state_root",
-            extra={
-                "state_root": state_root,
-                "resolved": str(path),
-                "detail": "DATA_STATE_DIR is relative — resolved against cwd; set an absolute "
-                "path so the order loop and dashboard share one kill-switch file regardless of cwd",
-            },
-        )
-    return path
-
-
 def _resolve_trading_arm_path(settings: Settings) -> Path:
     """B-1-4: the trading-arm file the operator writes (``--arm-minutes``) and the loop reads each
     tick. Like the kill switch it is ONE operator control at the shared state root (not a run
@@ -8125,23 +8100,19 @@ def main(argv: list[str] | None = None) -> None:
     # __post_init__가 모든 값을 범위검증 → 잘못된 env는 boot에서 fail-loud. daily_loss/drawdown 임계는
     # 루프 alert가 rt.risk_engine.params에서 LIVE로 읽으므로 alert↔block 단일소스(P3-1 desync 해소).
     _rp_def = RiskParams()
+    # 포트폴리오 자본보존 4축(daily/DD/gross/heat)은 **공유 로더**가 읽는다 — observe(shadow)·US
+    # shadow 등록 게이트가 같은 함수를 쓰므로 단일 장부의 한도가 프로세스마다 갈릴 수 없다.
+    _portfolio_limits = load_portfolio_risk_limits(settings)
     risk_params = RiskParams(
         spread_max_pct=settings.get_float("SPREAD_MAX_PCT", _rp_def.spread_max_pct),
-        daily_loss_limit_pct=settings.get_float("DAILY_LOSS_LIMIT_PCT", _rp_def.daily_loss_limit_pct),
-        cumulative_drawdown_limit_pct=settings.get_float(
-            "CUMULATIVE_DRAWDOWN_LIMIT_PCT", _rp_def.cumulative_drawdown_limit_pct
-        ),
+        daily_loss_limit_pct=_portfolio_limits.daily_loss_limit_pct,
+        cumulative_drawdown_limit_pct=_portfolio_limits.cumulative_drawdown_limit_pct,
         min_rr_ratio=settings.get_float("MIN_RR_RATIO", _rp_def.min_rr_ratio),
         liquidation_buffer_pct=settings.get_float(
             "LIQUIDATION_BUFFER_PCT", _rp_def.liquidation_buffer_pct
         ),
-        max_gross_exposure_pct=settings.get_float(
-            "MAX_GROSS_EXPOSURE_PCT", _rp_def.max_gross_exposure_pct
-        ),
-        # R2-b: 포트폴리오 총-R heat cap(%). observe/shadow 와 SAME env(RISK_PORTFOLIO_HEAT_LIMIT_PCT).
-        portfolio_heat_limit_pct=settings.get_float(
-            "RISK_PORTFOLIO_HEAT_LIMIT_PCT", _rp_def.portfolio_heat_limit_pct
-        ),
+        max_gross_exposure_pct=_portfolio_limits.max_gross_exposure_pct,
+        portfolio_heat_limit_pct=_portfolio_limits.portfolio_heat_limit_pct,
         # F-3(PLAN §6-1) 동시 보유 수 캡 — **회귀 복원**. 2026-06-02 must-fix 로 구현했던 env 로드가
         # flow_V2 재설계서 소실돼 MAX_POSITIONS 가 **reader 없는 죽은 env** 였다(grep 실측 0건).
         # 미설정 -> None(off·구 거동). 설정 -> RiskParams 가 int>=1 을 boot fail-loud 검증.

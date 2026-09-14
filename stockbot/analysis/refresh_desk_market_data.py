@@ -1078,12 +1078,13 @@ def refresh_linked_ideas(
 def refresh_vix_term_structure(settings: Settings, *, now: datetime) -> dict[str, object]:
     """W4-P0a VIX 기간구조 일 관측 수집(무키 Yahoo caret 8종 — provider 가 6회/일·30분 간격 예의를
     강제). durable 파일 = ``vix_term_structure_path(observe_dir)``, 소비자 = 트레이더 사실시트 시장
-    소축(``desk_trader_advisor``). Yahoo fetch 는 surface_export 의 단일 함수를 주입한다(이원화 금지)."""
+    소축(``desk_trader_advisor``). Yahoo fetch 는 판독 SSOT(``night_market.fetch_yahoo_quotes``)를
+    주입한다(이원화 금지)."""
+    from stockbot.markets.kr.sources.night_market import fetch_yahoo_quotes
     from stockbot.markets.us.sources.vix_term_structure import VixTermStructureProvider
-    from stockbot.surface.surface_export import _fetch_yahoo_quotes_once
 
     payload = VixTermStructureProvider(
-        yahoo_fetch=_fetch_yahoo_quotes_once, observe_dir=resolve_observe_dir(settings),
+        yahoo_fetch=fetch_yahoo_quotes, observe_dir=resolve_observe_dir(settings),
     ).collect(now=now)
     available = int(payload.get("available_count") or 0)
     return {

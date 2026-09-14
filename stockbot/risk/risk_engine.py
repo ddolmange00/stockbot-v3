@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Protocol
 
 from stockbot.position.keys import make_position_key
 from stockbot.risk.models import (
@@ -35,6 +36,12 @@ from stockbot.shared.utils.logging import get_logger
 from stockbot.strategies.entry_gate import resolve_entry_gate
 
 log = get_logger(__name__)
+
+
+class _SettingsGetFloat(Protocol):
+    """``Settings.get_float`` 만 요구하는 최소 계약(env_loader 를 risk 층에 끌어오지 않는다)."""
+
+    def get_float(self, key: str, default: float) -> float: ...
 
 
 @dataclass(frozen=True)
@@ -173,6 +180,36 @@ class RiskParams:
     penalty_sector_weak: float = 10.0
     penalty_regime_weak: float = 15.0
     penalty_risk_flag: float = 8.0       # per extra risk flag (low_liquidity excluded)
+
+
+def load_portfolio_risk_limits(settings: _SettingsGetFloat) -> RiskParams:
+    """포트폴리오-레벨 자본보존 한도 4종을 env 에서 읽어 ``RiskParams`` 로 돌려준다(SSOT 로더).
+
+    읽는 키·기본값은 order_loop 의 전체-필드 빌더와 **같다**: ``DAILY_LOSS_LIMIT_PCT``(2.0) ·
+    ``CUMULATIVE_DRAWDOWN_LIMIT_PCT``(8.0) · ``MAX_GROSS_EXPOSURE_PCT``(100.0) ·
+    ``RISK_PORTFOLIO_HEAT_LIMIT_PCT``(6.0). 나머지 필드는 :class:`RiskParams` 기본값이다 — 이
+    로더의 소비자(KR shadow 진입 게이트 · US shadow 등록 게이트)는 **포트폴리오 4축만** 판정하고
+    spread/liquidity 같은 per-proposal 축은 쓰지 않는다.
+
+    이 함수가 생긴 이유: 같은 4줄이 observe(shadow)와 US 러너에 각각 복사되면 한쪽만 env 키를
+    바꿔도 KR/US 임계가 조용히 갈린다(단일 장부인데 한도가 둘). ``__post_init__`` 가 비유한/<=0
+    을 boot fail-loud 로 거부하므로 오설정이 캡을 침묵 무력화하지 못한다.
+    """
+    _def = RiskParams()
+    return RiskParams(
+        daily_loss_limit_pct=settings.get_float(
+            "DAILY_LOSS_LIMIT_PCT", _def.daily_loss_limit_pct
+        ),
+        cumulative_drawdown_limit_pct=settings.get_float(
+            "CUMULATIVE_DRAWDOWN_LIMIT_PCT", _def.cumulative_drawdown_limit_pct
+        ),
+        max_gross_exposure_pct=settings.get_float(
+            "MAX_GROSS_EXPOSURE_PCT", _def.max_gross_exposure_pct
+        ),
+        portfolio_heat_limit_pct=settings.get_float(
+            "RISK_PORTFOLIO_HEAT_LIMIT_PCT", _def.portfolio_heat_limit_pct
+        ),
+    )
 
 
 class RiskEngine:

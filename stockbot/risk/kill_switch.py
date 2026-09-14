@@ -14,10 +14,18 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+from stockbot.shared.paths import DATA_STATE_DIR
 from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
+from stockbot.shared.utils.env_loader import Settings
 from stockbot.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
+
+# The kill switch is a GLOBAL operator control (one red button), not a per-mode run artifact —
+# so it lives at the SHARED state root, not the mode partition. The dashboard / RiskEngine /
+# operator all read+flip the same file; the loop re-reads it each tick (read_active, fail-safe
+# active). Overridable via KILL_SWITCH_PATH for non-default layouts.
+KILL_SWITCH_FILE = "kill_switch.json"
 
 
 class KillSwitch:
@@ -129,6 +137,34 @@ def read_active(state_path: Path) -> bool:
             extra={"path": str(state_path), "action": "failing_safe_active"},
         )
         return True
+
+
+
+def resolve_kill_switch_path(settings: Settings) -> Path:
+    """The GLOBAL kill switch file the operator / dashboard / RiskEngine all share. A run artifact
+    it is NOT — it is one operator control — so it lives at the shared state root, not the mode
+    partition. ``KILL_SWITCH_PATH`` overrides; else DATA_STATE_DIR/kill_switch.json (the
+    convention KillSwitch documents)."""
+    override = settings.get("KILL_SWITCH_PATH")
+    if override:
+        return Path(override).resolve()
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    path = (Path(state_root) / KILL_SWITCH_FILE).resolve()
+    # 절대경로 강제(audit 2026-06-10): 상대 base면 cwd마다 다른 파일을 가리킨다 — order_loop(read)와
+    # dashboard(write)가 다른 cwd에서 돌면 서로 다른 kill 파일을 보고, *존재하는* ACTIVE 스위치를
+    # 못 봐 fail-OPEN(진입 허용)이 된다. .resolve()로 부팅 cwd 기준 절대화하고, base가 상대면 운영자가
+    # 인지하도록 경고(launchd는 WorkingDirectory 고정이라 일관되나, 수동 실행/다중 프로세스 대비).
+    if not Path(state_root).is_absolute():
+        log.warning(
+            "kill_switch_relative_state_root",
+            extra={
+                "state_root": state_root,
+                "resolved": str(path),
+                "detail": "DATA_STATE_DIR is relative — resolved against cwd; set an absolute "
+                "path so the order loop and dashboard share one kill-switch file regardless of cwd",
+            },
+        )
+    return path
 
 
 # ── 운영자 진입 일시정지(entry_pause.json) — 조작 레이어 B-2 (2026-07-19) ──────────────

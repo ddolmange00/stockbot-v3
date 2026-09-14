@@ -11,15 +11,19 @@ from stockbot.app.us_shadow_approval import (
     publish_us_shadow_approval,
 )
 from stockbot.app.us_shadow_runner import UsShadowComparisonRuntime, run_tick
-from stockbot.execution.us_shadow_book import UsShadowBook
+from stockbot.execution.us_shadow_book import UsShadowBook, us_manage_params
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.position.models import ManageParams
 from stockbot.scenario.us_scenario import UsShadowSizing
 from stockbot.shared.contracts.candidate_schema import parse_candidate_file
 from stockbot.shared.contracts.shadow_comparison import ShadowComparisonArm
 from stockbot.shared.utils.atomic_json import write_json
 from stockbot.shared.utils.env_loader import Settings
 from stockbot.strategies.us_catalog import match_seed
-from tests.unit.test_us_shadow_book import TestRunTick
+from tests.unit.test_us_shadow_book import (
+    TestRunTick,
+    _pin_usdkrw,  # noqa: F401  (autouse 픽스처 재사용)
+)
 
 
 def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolated(
@@ -47,8 +51,14 @@ def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolate
         source_prompt_revision="prompt-1", source_fact_fingerprint="facts-1",
         cohort_tags=["degraded_cohort:bar_coverage=0.0032"],
     )
-    selected = UsShadowBook(state / "selected" / "book.json")
-    baseline = UsShadowBook(state / "baseline" / "book.json")
+    selected = UsShadowBook(
+        state / "selected" / "book.json",
+        manage_params=us_manage_params(ManageParams()),
+    )
+    baseline = UsShadowBook(
+        state / "baseline" / "book.json",
+        manage_params=us_manage_params(ManageParams()),
+    )
     runtime = UsShadowComparisonRuntime(
         arm=ShadowComparisonArm.DETERMINISTIC_BASELINE,
         book=baseline,
@@ -91,6 +101,8 @@ def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolate
         management_swing_lookup=lambda symbols: (
             management_calls.append(tuple(symbols)) or {"NVDA": 97.0}
         ),
+        # 단일 장부 NAV 의 USD/KRW seam — 미주입이면 실 판독기가 Yahoo 를 때린다(네트워크 0 규율).
+        fx_quote=lambda _now: (1350.0, "2026-07-10T18:00:00+00:00"),
     )
 
     assert client.calls == 1
@@ -159,7 +171,10 @@ def test_fill_gate_rejection_lands_in_the_durable_deny_ledger(tmp_path) -> None:
 
     ledger_dir = tmp_path / "us-ledger" / "counterfactual"
     deny_ledger = UsEntryDenyLedger(ledger_dir)
-    book = UsShadowBook(state / "book.json")
+    book = UsShadowBook(
+        state / "book.json",
+        manage_params=us_manage_params(ManageParams()),
+    )
     settings = Settings({
         "US_DATA_OBSERVE_DIR": str(us_observe),
         "DATA_OBSERVE_DIR": str(tmp_path / "shared-observe"),
@@ -170,6 +185,7 @@ def test_fill_gate_rejection_lands_in_the_durable_deny_ledger(tmp_path) -> None:
         approval_gate=UsShadowApprovalGate(state),
         analysis_identity_loader=lambda root, symbol: analysis,
         deny_ledger=deny_ledger,
+        fx_quote=lambda _now: (1350.0, "2026-07-10T18:00:00+00:00"),
     )
 
     assert summary["registered"] == 1

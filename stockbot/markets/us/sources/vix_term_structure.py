@@ -19,7 +19,7 @@ VIX **수준** 하나로는 "지금 시장이 겁먹었나"만 읽힌다. 같은
 
 엔드포인트 = ``query1.finance.yahoo.com/v8/finance/chart/<symbol>``. **저장소가 이미 같은 호스트·
 같은 엔드포인트를 쓰고 있다** — ``trade/observe/providers/night_market.py`` 의 ``^VIX``
-(:data:`night_market.VIX_YAHOO_SYMBOL`)·``KRW=X``·GDR, ``surface_export._fetch_yahoo_quotes_once``
+(:data:`night_market.VIX_YAHOO_SYMBOL`)·``KRW=X``·GDR, ``night_market.fetch_yahoo_quotes``
 의 US 선물. 즉 이 모듈은 **신규 호스트 노출을 만들지 않고** 이미 소비 중인 심볼 계열을 넓힌다.
 Yahoo robots/ToS 원문은 **본 저장소가 직접 열람하지 않았다**(조사 §4-2 미확인 — 팀 C 가 ToS
 2.4.ix 자동수집 조항을 인용했을 뿐이다). 그래서 이 모듈은 약관 판정을 내리지 않는다: 노출 등급
@@ -146,7 +146,7 @@ def derive_term_structure(
 ) -> dict[str, Any]:
     """Yahoo quote 행 목록 → 기간구조 관측 1건(네트워크 0 · 순수).
 
-    ``rows`` 계약 = ``surface_export._fetch_yahoo_quotes_once`` 출력
+    ``rows`` 계약 = ``night_market.fetch_yahoo_quotes`` 출력
     (``{"symbol","label","current","prev_close","change_pct","market_time_utc"}``).
     없는 다리는 **행을 만들되 값은 비우고** 사유를 단다(숨기지 않는다).
     """
@@ -315,7 +315,7 @@ class VixTermStructureProvider:
     """VIX 기간구조 수집기(일 단위·durable JSON 1파일).
 
     ``yahoo_fetch`` 는 **필수 주입**이다 — Yahoo v8 chart meta 조회의 SSOT 는
-    ``surface_export._fetch_yahoo_quotes_once`` 이고 여기서 재구현하면 헤더·타임아웃·파싱이
+    ``night_market.fetch_yahoo_quotes`` 이고 여기서 재구현하면 헤더·타임아웃·파싱이
     이원화된다(night_market 과 같은 규약).
 
     ``collect`` 는 예의 상한을 넘거나 조회가 실패하면 **파일을 지우지 않고** 마지막 관측에

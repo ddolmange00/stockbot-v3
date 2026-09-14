@@ -22,7 +22,10 @@ former restart_bot.sh SCAN_SLOTS bash scheduler: per-slot KST windows, catch-up
 per-day done markers (survive restart), and 3-fail give-up. A scan failure is
 isolated (its own try/except in a daemon thread) and can NEVER stall a trade tick.
 Because scan and trade share ONE process, they share ONE DATA_STATE_DIR — the
-scenario-queue handoff needs no cross-process file coordination.
+scenario-queue handoff needs no cross-process file coordination. ONE exception: the US slot
+(21:00 KST, ``US_PREMARKET``) executes ``stockbot.app.us_scan_runner`` as a CHILD PROCESS so the
+full-universe yfinance bulk never lands in the trade process memory; the runner verifies the child
+actually rewrote its candidate file before recording the slot done.
 
 Boot guard (TraderEnvGuard) runs FIRST and fail-closes the process on a bad env.
 
@@ -65,6 +68,7 @@ from stockbot.shared.utils.env_loader import (
     reject_legacy_shared_dirs,
 )
 from stockbot.shared.utils.logging import configure_logging, get_logger
+from stockbot.shared.utils.process_probe import repo_python, run_without_console
 
 log = get_logger(__name__)
 
@@ -159,6 +163,15 @@ _SCAN_SLOTS: tuple[tuple[str, str, int, int], ...] = (
     ("orb0906", "INTRADAY", 906, 1000),
     ("intraday1", "INTRADAY", 1000, 1130),
     ("intraday2", "INTRADAY", 1130, 1520),
+    # US 주 스캔(owner 2026-09-15 "스캔은 러너로 이관" · STRATEGY.md §12 "21:00 US 주 스캔").
+    # 21:00 KST = 07:00(EST)/08:00(EDT) ET = 항상 PRE 국면이라 스캔의 KIS 분봉 호출이 0 이다
+    # (stockbot/strategies/us_scan.py 의 load_intraday 는 REGULAR 에서만 불린다).
+    # **measurement 앞에 둔다**: 표 순서 = 우선순위이고 measurement 창(1610-2359)이 그날 아직
+    # 안 끝났으면 21:00 tick 을 먼저 가져가 US 슬롯의 정시성이 깨진다(_run_cycle 은 한 tick 에
+    # 한 슬롯만 트리거하고 break 한다).
+    # 만료 2145 = 워커의 러너-OFF 폴백 개시 시각(scripts/ops/stock_analysis_worker.py
+    # _US_PREMARKET_FALLBACK_KST_HHMM)과 같은 값 — 창이 닫힌 뒤에만 폴백이 열려 이중 실행이 없다.
+    ("us_premarket", "US_PREMARKET", 2100, 2145),
     ("measurement", "MEASUREMENT", 1610, 2359),
 )
 # 날짜 붙은 영수증/마커의 보존 일수(U-D). 마커의 유일한 역할은 "그 날짜에 이미 돌았다"는 멱등
@@ -198,6 +211,16 @@ def _prune_dated_files(
 
 
 _MAX_SCAN_TRIES = 3
+# ── US 주 스캔 슬롯의 실행 격리 상수 ────────────────────────────────────────────────────────
+# 슬롯 표의 mode 라벨 중 **US one-shot 자식 프로세스**로 집행되는 것(KR 은 in-process).
+_US_SCAN_MODES: frozenset[str] = frozenset({"US_PREMARKET"})
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+# 자식 스캔 상한(초). 실측 11분31초(2026-09-14 INTRADAY 패스: pit_cutoff→us_scan done)에 여유를
+# 얹은 값 — 초과하면 TimeoutExpired 가 슬롯의 기존 재시도(3회)·give-up 알림 경로로 흐른다.
+_US_SCAN_SUBPROCESS_TIMEOUT_SEC = 2400.0
+# 산출 mtime 대조의 파일시스템 시각 해상도 여유(초). 이 창 안에서 stale 파일이 통과하려면 슬롯
+# 시작 2초 전에 쓰였어야 하는데, 그 시각엔 어떤 스캔도 돌고 있지 않다.
+_US_SCAN_MTIME_TOLERANCE_SEC = 2.0
 _MAX_SCANNER_THREAD_RESTARTS = 5
 _SCANNER_THREAD_RESTART_WINDOW_SEC = 300.0
 
@@ -813,11 +836,15 @@ class _ScanScheduler:
         stop: threading.Event,
         alert: Callable[[str], object] | None = None,
         post_premarket: Callable[[], object] | None = None,
+        env_file: str | None = None,
     ) -> None:
         self._settings = settings
         self._stop = stop
         self._alert = alert
         self._post_premarket = post_premarket
+        # US 슬롯이 띄우는 자식 스캔에 넘길 env 파일(러너가 --env-file 로 받은 그 경로). None 이면
+        # 자식이 ``us_scan_runner.resolve_env_file()`` 기본(cwd 상대)을 쓴다.
+        self._env_file = env_file
         from stockbot.shared.paths import resolve_state_dir, scan_markers_dir, scan_requests_dir
 
         state_root = resolve_state_dir(settings)
@@ -831,6 +858,9 @@ class _ScanScheduler:
         self._critical_failures: list[float] = []
         self._critical_halted = False
         self._last_cleanup_day = ""
+        # US 휴장일 스킵 영수증을 (슬롯, 날짜)당 1회만 쓰기 위한 in-memory 기록(1분 tick 마다
+        # 같은 파일을 다시 쓰지 않는다 — 마커가 아니라 로깅 억제용이라 재기동 생존 불필요).
+        self._us_skip_recorded: set[tuple[str, str]] = set()
 
     # -- marker helpers ---------------------------------------------------------
     def _done_marker(self, key: str, today: str) -> Path:
@@ -946,6 +976,28 @@ class _ScanScheduler:
             return False
         if now_hm < start:
             return False
+        if mode in _US_SCAN_MODES:
+            # 요일 게이트(_run_cycle)는 KST 평일만 본다. US 슬롯은 그 위에 **NYSE 개장일**까지
+            # 봐야 한다 — 휴장일에 돌리면 국면이 CLOSED 로 잡혀 ``US_CLOSE_<date>.json`` 이라는
+            # 오라벨 산출이 만들어진다. 판정 불가(None)도 실행하지 않는다(모름을 개장으로
+            # 날조하지 않는다). done 마커는 찍지 않는다: 사유가 남은 영수증이 있고, 창이 지나면
+            # 그날은 어차피 다시 트리거되지 않는다.
+            open_day = self._us_open_day(now)
+            if open_day is not True:
+                if (key, today) not in self._us_skip_recorded:
+                    self._us_skip_recorded.add((key, today))
+                    self._record_slot_status(
+                        key, today, status="skipped", now=now,
+                        marker_status=(
+                            "us_market_closed" if open_day is False else "us_open_day_unknown"
+                        ),
+                        tries=self._tries.get(key, 0),
+                    )
+                    log.info(
+                        "scan_slot_us_market_closed",
+                        extra={"slot": key, "open_day": open_day},
+                    )
+                return False
         if now_hm > expiry:  # window elapsed -> mark done, never burst a backlog scan
             done.touch()
             self._record_slot_status(
@@ -1016,7 +1068,94 @@ class _ScanScheduler:
                         )
         return True
 
+    # -- US 주 스캔(자식 프로세스 격리) -------------------------------------------------
+    def _us_open_day(self, now: datetime) -> bool | None:
+        """``now`` 의 **US 거래일**이 NYSE 개장일인가(True/False/판정불가 None).
+
+        대상 거래일 판정은 자식(``us_scan_runner`` 의 ``market_trading_date("US", now)``)·워커
+        (``_us_auto_scan_slot``)와 **같은 함수**를 쓴다 — 셋이 다른 날을 가리키면 슬롯이 연 날과
+        산출 파일명이 어긋난다. 캘린더는 규칙 계산이라 네트워크 0.
+        """
+        from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+        from stockbot.shared.utils.time_utils import market_trading_date
+
+        return UsTradingCalendar().is_open_day(
+            market_trading_date("US", now).replace("-", "")
+        )
+
+    def _us_candidate_path(self, mode: str, observed_date: str) -> Path:
+        """이번 패스가 써야 할 후보 파일 경로.
+
+        루트 해소 순서는 ``us_scan_runner.main`` 과 동일(env ``US_DATA_OBSERVE_DIR`` → us_paths
+        기본), 파일명 규칙은 ``stockbot.strategies.us_candidate_writer.write_us_candidate_file``
+        의 dest(``US_<scan_mode>_<관측일>.json``)와 동일하다. 슬롯 라벨은 KR 모드와 겹치지 않게
+        ``US_`` 접두를 달고 있으므로 파일명용 scan_mode 로는 그 접두를 뗀다.
+        """
+        from stockbot.shared.us_paths import US_DATA_OBSERVE_DIR
+
+        observe_root = Path(
+            self._settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR
+        )
+        return observe_root / "candidates" / f"US_{mode.removeprefix('US_')}_{observed_date}.json"
+
+    def _run_us_scan(self, mode: str) -> None:
+        """US 스캔을 **자식 프로세스**로 집행한다(분석 워커와 같은 명령행).
+
+        in-process 로 돌리지 않는 이유: 6천 심볼 × 2년 yfinance 벌크를 매매 프로세스 메모리에
+        올리지 않는다(스캔이 끝나면 자식과 함께 메모리가 통째로 반납된다). 자식은 같은 트레이드
+        env 를 스스로 로드하되, 러너가 받은 ``--env-file`` 을 그대로 넘겨 cwd 의존을 끊는다.
+
+        무산출 방어: ``.us_scan.lock`` 경합 시 자식은 아무것도 쓰지 않고 exit 0 을 낸다
+        (``us_scan_runner.main``). returncode 만 보면 "성공처럼 보이는 무산출"로 슬롯이 조용히
+        소진되므로, 이 패스가 실제로 산출 파일을 다시 썼는지(존재 + mtime ≥ 시작 시각)까지
+        확인하고 아니면 실패로 올린다(done 마커 없음 → 재시도 경로).
+        """
+        from stockbot.shared.utils.time_utils import market_trading_date
+
+        started_at = time.time()
+        artifact = self._us_candidate_path(mode, market_trading_date("US", datetime.now(UTC)))
+        command = [
+            repo_python(_REPO_ROOT, fallback=sys.executable),
+            "-m", "stockbot.app.us_scan_runner",
+        ]
+        if self._env_file:
+            command += ["--env-file", str(self._env_file)]
+        proc = run_without_console(
+            command,
+            cwd=str(_REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=_US_SCAN_SUBPROCESS_TIMEOUT_SEC,
+        )
+        tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+        if proc.returncode != 0:
+            raise RuntimeError(f"us_scan_exit_{proc.returncode}: {tail}")
+        mtime = artifact.stat().st_mtime if artifact.is_file() else None
+        if mtime is None or mtime < started_at - _US_SCAN_MTIME_TOLERANCE_SEC:
+            raise RuntimeError(
+                f"us_scan_no_output {artifact.name}: "
+                + ("file absent" if mtime is None else "not rewritten by this pass")
+                + f" (child exit 0, tail={tail})"
+            )
+        # 자식의 펀넬 요약(``[us-scan] <date> phase=... written=N``)은 자식과 함께 사라진다 —
+        # 마지막 요약 줄을 러너 로그에 승계한다.
+        summary = next(
+            (line for line in reversed((proc.stdout or "").splitlines()) if line.strip()), "",
+        )
+        log.info(
+            "us_scan_subprocess_done",
+            extra={
+                "mode": mode,
+                "artifact": artifact.name,
+                "elapsed_sec": round(time.time() - started_at, 1),
+                "summary": summary[:300],
+            },
+        )
+
     def _run_scan(self, mode: str) -> None:
+        if mode in _US_SCAN_MODES:
+            self._run_us_scan(mode)
+            return
         # Lazy import: keep the heavy scanner graph out of the runner's default import path
         # (and out of the trade-tick thread). Same trade settings -> same DATA_STATE_DIR.
         from stockbot.app.scan.scan_runner import (
@@ -1600,7 +1739,9 @@ def main(argv: list[str] | None = None) -> None:
             name="premarket-plan",
             daemon=True,
         ).start()
-        scheduler = _ScanScheduler(settings, stop=stop, alert=alert)
+        # env_file: US 슬롯이 띄우는 자식 스캔이 **러너와 같은 env 파일**을 로드하도록 그대로 전달
+        # (자식의 cwd 상대 기본 해소에 의존하지 않는다).
+        scheduler = _ScanScheduler(settings, stop=stop, alert=alert, env_file=args.env_file)
         # Assigned after construction so alternate scheduler implementations used by boot probes
         # keep the long-standing constructor contract.
         scheduler._post_premarket = premarket_publisher.request

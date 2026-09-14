@@ -87,7 +87,7 @@ KP-3d(2026-08-04)부터 이 곡선은 **두 sleeve 를 합산**한다: 단타(sa
 
 ## Yahoo 경로를 여기서 재구현하지 않는 이유
 
-``surface_export._fetch_yahoo_quotes_once``(meta 현재가)와 ``_fetch_yahoo_daily_charts_once``
+``night_market.fetch_yahoo_quotes``(meta 현재가)와 ``_fetch_yahoo_daily_charts_once``
 (일봉 원문)가 Yahoo v8 chart 호출의 SSOT 다 — 헤더·타임아웃·URL 이 갈리지 않도록 **호출자가
 주입**하고(``yahoo_daily_fetch``), 이 모듈은 **파싱·검증·조립**만 소유한다. 환율 축도 같은 주입
 경로로 받는다(이 모듈이 심볼 목록에 ``KRW=X`` 를 더해 요청 = 6시간마다 1콜 추가, 별도 fetch 없음).

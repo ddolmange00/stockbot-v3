@@ -756,26 +756,28 @@ def _manage_ladder() -> dict[str, Any]:
     from stockbot.position.models import ManageParams
 
     kr = ManageParams()
-    us_values = {
-        "tp1_r": us.US_TP1_R, "tp1_fraction": us.US_TP1_FRACTION,
-        "tp2_r": us.US_TP2_R, "tp2_fraction": us.US_TP2_FRACTION,
-        "trail_r": us.US_TRAIL_R, "arm_r": us.US_ARM_R, "lock_r": us.US_LOCK_R,
-    }
-    parity = all(getattr(kr, name) == value for name, value in us_values.items())
+    # US 는 같은 PositionManager 에 us_manage_params(kr) 프로파일을 주입해 관리한다 — 값 복사가
+    # 아니라 같은 객체를 쓰므로 여기서는 그 프로파일이 KR 기본과 어느 필드에서 다른지(US 가 집행
+    # 못 하는 축의 off)만 사실로 낸다.
+    us_profile = us.us_manage_params(kr)
+    kr_fields = _jsonable(kr)
+    us_fields = _jsonable(us_profile)
+    diverged = sorted(name for name, value in us_fields.items() if kr_fields.get(name) != value)
     return {
         "kr": _params("stockbot.position.models:ManageParams", kr),
-        "us": {
-            "source": "stockbot.execution.us_shadow_book",
-            **us_values,
-            "position_states": [
+        "us": _params(
+            "stockbot.execution.us_shadow_book:us_manage_params",
+            us_profile,
+            position_states=[
                 us.US_STATE_INITIAL_RISK, us.US_STATE_TP1_LOCKED, us.US_STATE_RUNNER,
             ],
-            "parity_with_kr": parity,
-            "parity_note": (
-                "us_trade 는 stockbot.position 를 import 할 수 없어(레이어 경계) 값을 복사한다 — "
-                "여기서 KR 원본과 대조해 일치 여부를 사실로 낸다."
+            parity_with_kr=not diverged,
+            diverged_fields=diverged,
+            parity_note=(
+                "US 관리 격자는 KR PositionManager 에 위임한다(사다리 판정 동일). diverged_fields 는 "
+                "US 장부가 집행할 수 없어 끈 축(피라미딩·스윙 승격·재시나리오·전략 리맵)이다."
             ),
-        },
+        ),
     }
 
 

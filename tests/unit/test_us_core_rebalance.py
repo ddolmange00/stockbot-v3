@@ -497,8 +497,9 @@ def test_runner_tick_runs_the_core_lane_without_touching_the_order_path(tmp_path
     from datetime import UTC, datetime
 
     from stockbot.app.us_shadow_runner import run_tick
-    from stockbot.execution.us_shadow_book import UsShadowBook
+    from stockbot.execution.us_shadow_book import UsShadowBook, us_manage_params
     from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+    from stockbot.position.models import ManageParams
     from stockbot.shared.utils.env_loader import Settings
 
     _write_screen(tmp_path / "observe", [_screen_input(i) for i in range(10)])
@@ -526,13 +527,18 @@ def test_runner_tick_runs_the_core_lane_without_touching_the_order_path(tmp_path
         # 실 저장소 유출 차단(진입 게이트가 읽는 KR state 캐시).
         "DATA_STATE_DIR": str(tmp_path / "kr-state"),
     }, source="<test>")
-    book = UsShadowBook(tmp_path / "state" / "us_shadow_book.json")
+    book = UsShadowBook(
+        tmp_path / "state" / "us_shadow_book.json",
+        manage_params=us_manage_params(ManageParams()),
+    )
     client = _QuoteStub()
 
     # 2026-09-01(화) 15:00 ET = 19:00 UTC → REGULAR
     summary = run_tick(
         client, UsTradingCalendar(), book, settings,
         now=datetime(2026, 9, 1, 19, 0, tzinfo=UTC),
+        # 단일 장부 NAV 의 USD/KRW seam — 미주입이면 실 판독기가 Yahoo 를 때린다(네트워크 0 규율).
+        fx_quote=lambda _now: (1350.0, "2026-09-01T18:00:00+00:00"),
     )
 
     core = summary["core"]
@@ -553,8 +559,9 @@ def test_runner_tick_holds_the_core_lane_on_an_env_typo(tmp_path):
     from datetime import UTC, datetime
 
     from stockbot.app.us_shadow_runner import run_tick
-    from stockbot.execution.us_shadow_book import UsShadowBook
+    from stockbot.execution.us_shadow_book import UsShadowBook, us_manage_params
     from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+    from stockbot.position.models import ManageParams
     from stockbot.shared.utils.env_loader import Settings
 
     _write_screen(tmp_path / "observe", [_screen_input(i) for i in range(10)])
@@ -569,11 +576,15 @@ def test_runner_tick_holds_the_core_lane_on_an_env_typo(tmp_path):
         "US_CORE_TOP_N": "세 개",
         "DATA_STATE_DIR": str(tmp_path / "kr-state"),
     }, source="<test>")
-    book = UsShadowBook(tmp_path / "state" / "us_shadow_book.json")
+    book = UsShadowBook(
+        tmp_path / "state" / "us_shadow_book.json",
+        manage_params=us_manage_params(ManageParams()),
+    )
 
     summary = run_tick(
         _NeverCalled(), UsTradingCalendar(), book, settings,
         now=datetime(2026, 9, 1, 19, 0, tzinfo=UTC),
+        fx_quote=lambda _now: (1350.0, "2026-09-01T18:00:00+00:00"),
     )
 
     assert summary["core"]["status"] == STATUS_SKIPPED

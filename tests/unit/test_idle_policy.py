@@ -34,8 +34,8 @@ SAT = (2026, 8, 1)
 SUN = (2026, 8, 2)
 MON = (2026, 7, 27)
 
-# 스캔 슬롯 시작(runner._SCAN_SLOTS 와 같은 KST HHMM 표기)
-SLOTS = (630, 800, 906, 1000, 1130, 1610)
+# 스캔 슬롯 시작(runner._SCAN_SLOTS 와 같은 KST HHMM 표기 — 아래 미러 대조 테스트가 잠근다)
+SLOTS = (630, 800, 906, 1000, 1130, 2100, 1610)
 
 
 def _kst(day: tuple[int, int, int], hh: int, mm: int, ss: int = 0) -> datetime:
@@ -162,6 +162,21 @@ def test_sleep_is_shortened_to_the_session_boundary():
     plan = _plan(now)
     assert plan.next_boundary_utc == _kst(MON, 8, 0).astimezone(UTC)
     assert plan.wait_seconds(active=2.0, idle=DEFAULT_IDLE_TICK_SEC) == pytest.approx(50.0)
+
+
+def test_the_slot_mirror_matches_the_runner_table():
+    """이 파일의 SLOTS 는 러너 표의 거울이다 — 슬롯이 늘면(US 21:00) wake 시각도 함께 늘어야 한다."""
+    from stockbot.app import runner
+
+    assert tuple(start for _key, _mode, start, _expiry in runner._SCAN_SLOTS) == SLOTS
+
+
+def test_sleep_is_shortened_to_a_us_scan_slot_start():
+    """US 주 스캔 슬롯(21:00) 30초 전 — 절전 대기가 그 경계를 넘기지 않는다."""
+    now = _kst(MON, 20, 59, 30)
+    plan = _plan(now, wake_hhmm_kst=SLOTS)
+    assert plan.next_boundary_utc == _kst(MON, 21, 0).astimezone(UTC)
+    assert plan.wait_seconds(active=2.0, idle=DEFAULT_IDLE_TICK_SEC) == pytest.approx(30.0)
 
 
 def test_sleep_is_shortened_to_a_scan_slot_start():

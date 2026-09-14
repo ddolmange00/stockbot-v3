@@ -32,7 +32,7 @@
 | `us_order_query.py` | `fetch_open_orders()`·`fetch_fills()`·`fetch_holdings()`·`parse_*()` | 미체결(nccs)·체결(ccnl)·잔고 read side |
 | `us_fill_reconcile.py` | `apply_fills()`·`reconcile_open_orders()` | 체결 진실 → OSM 델타(fail-closed) |
 | `us_order_churn.py` | `ChurnGuard` | 반복 발주 원천 차단 |
-| `us_shadow_book.py` | `UsShadowBook`·`UsPendingLeg`·`UsShadowPosition`·`replay_journal()` | US 반사실 장부(실주문 0·crash-only) |
+| `us_shadow_book.py` | `UsShadowBook`·`UsEntryRiskGate`·`UsPendingLeg`·`UsShadowPosition`·`us_manage_params()`·`replay_journal()` | US 반사실 장부(실주문 0·crash-only) |
 
 ## 4. 계약·불변식
 
@@ -44,6 +44,10 @@
 - **US limit-only**: US 매수는 지정가 계열(`00`/`32` LOO/`34` LOC)만 — 시장가 매수 코드가 KIS 계약에 없다. `limit_price` ≤ 0 이면 제출 전에 `ValueError`.
 - **토스 격리**: 주문·포지션 관리 그래프는 `stockbot/integrations/toss` 를 import 하지 않는다(`tests/unit/test_process_boundary.py`).
 - **경로 비의존**: `stockbot.shared.paths` 를 import 하지 않는다 — 장부·사이드카 경로는 호출자가 주입한다(`UsShadowBook(path=...)`).
+- **US 등록 거버너 = 단일 장부**: `UsShadowBook.register_scenarios(gate=UsEntryRiskGate)` 는 KR+US 합산 NAV(KRW)를 분모로 계획별 gross·총-R heat 를 판정한다(판정식 = `../risk/portfolio_gates.py`, 임계 = KR 과 같은 env SSOT `load_portfolio_risk_limits`). 한 틱에 여러 계획을 등록해도 앞서 등록한 몫이 projected 에 누적된다. 게이트 조립 실패(환율 stale·NAV<=0)는 **등록 전체 보류**이며 캡 무력화가 아니다(`UsEntryRiskGate.__post_init__` fail-loud).
+- **US 게이트 회계 영속**: book `equity` 블록(`realized_net_usd_today`·`today_trading_date`·`peak_nav_krw`·`session_anchor_nav_krw`·`anchor_trading_date`)이 재기동 후에도 일손실·누적 DD 를 잇는다. 당일 누적·앵커 롤은 `reap_expired_pending`(D-day 경계) 한 지점이 소유하고, peak 은 HWM 이라 날짜로 리셋하지 않는다. 구 book(키 부재)은 0/None 으로 정직 복원한다.
+- **스톱 래칫 = leg 회수**: 스톱이 오르면 **사유와 무관하게** 새 스톱 이하의 미체결 지정가 leg 을 취소한다(`_reap_pending_under_stop`) — 스톱 아래 매수는 체결 즉시 스톱아웃이라 왕복 비용만 남는다. 계획 무효화가 아니므로 `invalidated_symbols` 에 넣지 않는다.
+- **US 관리 판정 = KR 위임**: `UsShadowBook._manage_open_position` 은 본전 arm·TP1/TP2·트레일·giveback 을 `../position/position_manager.py` 의 `PositionManager.manage()` 로 넘기고 체결·원장·영속만 소유한다. 시장 파라미터는 필수 인자 `manage_params`(기본값 없음) 로 주입하며 `us_manage_params()` 가 US 가 집행할 수 없는 제안(ADD·승격·재시나리오·전략 재매핑)을 끈다. 스톱 관통·계획 target·보유 **세션** time-stop 3 단은 US 고유 체결 규약/축이라 위임 밖에 남는다.
 
 ## 5. 상태 파일·원장
 
