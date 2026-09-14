@@ -132,11 +132,14 @@ class ShadowSideTotals:
     US ``US_SHADOW_EQUITY_USD``). ``unrealized`` = 보유분 시가평가 합(mark 불가 포지션은 제외 —
     날조 금지). ``gross`` = 약정 notional(보유 + 무장 지정가 + 사다리 미체결 leg).
     ``open_risk`` = 같은 범위의 stop 기준 at-risk 합.
+
+    ``realized_net_today=None`` = **당일 실현 미확인**(구 장부 승계 — 그 날의 이전 실현이 기록에
+    없다). 0 으로 적으면 "오늘 손실 없음"이 되므로 그대로 들고 올라가 daily 판정을 skip 시킨다.
     """
 
     nominal_equity: float
     realized_net_total: float
-    realized_net_today: float
+    realized_net_today: float | None
     unrealized: float
     gross: float
     open_risk: float
@@ -145,8 +148,11 @@ class ShadowSideTotals:
         """이 시장 장부의 현재 자본(명목 + 누적 실현 + 미실현) — KR ``eq_now`` 동형."""
         return self.nominal_equity + self.realized_net_total + self.unrealized
 
-    def today_pnl(self) -> float:
-        """당일 손익(당일 실현 + 미실현) — KR ``_entry_risk_gate_blocked`` daily 분자 동형."""
+    def today_pnl(self) -> float | None:
+        """당일 손익(당일 실현 + 미실현) — KR ``_entry_risk_gate_blocked`` daily 분자 동형.
+        당일 실현이 미확인이면 합도 미확인(``None``)이다."""
+        if self.realized_net_today is None:
+            return None
         return self.realized_net_today + self.unrealized
 
 
@@ -157,23 +163,36 @@ class ShadowNavView:
     nav_krw: float
     gross_krw: float
     open_risk_krw: float
-    today_pnl_krw: float
+    today_pnl_krw: float | None
     nav_basis: str
     fx_rate: float
     fx_as_of: str | None
+    # HWM 재평가용 **구성분**(환산 전). ``nav_krw`` 하나만 영속하면 그 값에 관측 시점 환율이
+    # 굳어버려, 나중에 환율만 움직여도 매매 손실 없이 누적 DD 가 발화한다(peak 은 내려가지
+    # 않으므로 환율 회복 전까지 해제도 불가). 관측 시점의 (KR 자본 KRW, US 자본 USD)를 함께
+    # 실어 소비자가 **판정 시점 환율로 peak 를 다시 계산**할 수 있게 한다.
+    kr_equity_krw: float = 0.0
+    us_equity_usd: float = 0.0
 
     def daily_pnl_pct(self, anchor_nav_krw: float | None) -> float | None:
         """당일 손익률(%). 앵커 = 그 거래일 첫 관측 NAV 동결(KR R3-s2 L1 동형).
 
-        앵커 미확정/비유한/<=0 이면 **판정 불가(None)** — 0 으로 강등하면 "손실 없음"으로 위장된다.
+        앵커 미확정/비유한/<=0 이거나 **당일 손익 자체가 미확인**이면 판정 불가(``None``) —
+        0 으로 강등하면 "손실 없음"으로 위장된다.
         """
         if anchor_nav_krw is None or not math.isfinite(anchor_nav_krw) or anchor_nav_krw <= 0.0:
+            return None
+        if self.today_pnl_krw is None:
             return None
         return self.today_pnl_krw / anchor_nav_krw * 100.0
 
     def drawdown_pct(self, peak_nav_krw: float | None) -> float | None:
         """HWM 대비 누적 드로다운(%). peak 미확정/비유한/<=0 이면 판정 불가(None).
-        NAV >= peak 이면 0.0(드로다운 없음)."""
+        NAV >= peak 이면 0.0(드로다운 없음).
+
+        ``peak_nav_krw`` 는 **판정 시점 환율로 재평가된** peak 여야 한다(:meth:`UsShadowBook.
+        observe_nav` 산출). 관측 시점 환율이 굳은 값을 넣으면 환율 변동분이 그대로 드로다운으로
+        읽힌다."""
         if peak_nav_krw is None or not math.isfinite(peak_nav_krw) or peak_nav_krw <= 0.0:
             return None
         if self.nav_krw >= peak_nav_krw:
@@ -189,14 +208,31 @@ def _finite_or(value: object, default: float = 0.0) -> float:
     return f if math.isfinite(f) else default
 
 
+class KrSideUntrusted(RuntimeError):
+    """KR 장부가 **존재하되 신뢰 불가**(복원 BROKEN · 저장 연속 실패 승계).
+
+    ``None``(미확인)과 구분하는 이유: 부재·판독 불가는 US_ONLY 로 분모를 줄이면 게이트가 더
+    빡빡해지는 보수 방향이지만, 이쪽은 **KR 노출이 실재하는데 그 크기를 못 믿는** 상태다. 같은
+    US_ONLY 로 접으면 모르는 KR 노출 위에 US 신규 등록이 얹힌다(KR 진입 게이트가 같은 상태에서
+    ``shadow_book_restore_broken``·``shadow_book_persist_degraded`` 로 신규 진입을 막는 것과 같은
+    규율). 호출자는 이 예외를 잡아 US 신규 진입을 보류한다.
+    """
+
+
 def read_kr_shadow_side(
-    book_path: Path, *, nominal_equity_krw: float
+    book_path: Path, *, nominal_equity_krw: float, today_kr: str
 ) -> ShadowSideTotals | None:
     """KR 섀도우 장부(``<counterfactual 파티션>/shadow_book.json``) 판독 → KRW 합계. 읽기 전용.
 
     ``None`` = KR 항 **미확인**(파일 부재 · 판독 불가 · 최상위 구조 파손). 호출자는 0 으로 강등하지
     말고 ``nav_basis=US_ONLY`` 로 표기해 KR 항을 분모에서 제외해야 한다 — "KR 장부가 비었다"와
     "KR 장부를 못 읽었다"는 다른 사실이고, 후자를 0 으로 쓰면 없는 여유 자본을 만들어낸다.
+
+    ``today_kr`` = 호출 시점의 KR 거래일(``market_trading_date("KR", now)``). 장부의 당일 실현손익은
+    ``realized_today_date`` 에 종속이라 그 날짜가 오늘과 다르면 ``realized_net_today`` 는 0 이다.
+
+    KR 장부가 자기 자신을 못 믿는다고 기록한 상태(``measurement_tracking_status == "BROKEN"`` ·
+    ``book_persist_consecutive_failures > 0``)면 :class:`KrSideUntrusted` 를 raise 한다.
 
     집계 규약은 KR 게이트(``shadow_lifecycle._entry_risk_gate_blocked`` ·
     ``_open_risk_committed_krw``)와 같다:
@@ -219,8 +255,18 @@ def read_kr_shadow_side(
 
     equity = doc.get("equity")
     equity = equity if isinstance(equity, dict) else {}
+    persist_failures = _finite_or(equity.get("book_persist_consecutive_failures"))
+    if equity.get("measurement_tracking_status") == "BROKEN" or persist_failures > 0:
+        raise KrSideUntrusted(
+            f"KR shadow book 신뢰 불가 — tracking="
+            f"{equity.get('measurement_tracking_status')!r} "
+            f"persist_consecutive_failures={persist_failures:g}"
+        )
     realized_total = _finite_or(equity.get("realized_net_total_krw"))
     realized_today = _finite_or(equity.get("realized_net_today_krw"))
+    if str(equity.get("realized_today_date") or "") != today_kr:
+        # 다른 날의 실현손익은 오늘 분자가 아니다(0 = 강등이 아니라 "오늘 KR 실현 0" 이라는 사실).
+        realized_today = 0.0
 
     marks: list[tuple[float | None, float, int]] = []
     gross = 0.0
@@ -292,6 +338,7 @@ def compose_shadow_nav_krw(
     us: ShadowSideTotals,
     fx_rate: float,
     fx_as_of: str | None,
+    kr_realized_today_override: float | None = None,
 ) -> ShadowNavView:
     """KR(KRW) + US(USD×FX) → 단일 장부 분모·노출(KRW). 순수 함수(파일·시각 무접촉).
 
@@ -300,21 +347,39 @@ def compose_shadow_nav_krw(
 
     ``fx_rate`` 는 호출자가 유한 > 0 을 보장한다(환율 미확보는 등록 자체를 skip 하는 사유이지
     여기서 1.0 으로 대체할 값이 아니다). 비유한/<=0 이 오면 :class:`ValueError` 로 fail-loud.
+
+    ``kr_realized_today_override`` = KR **당일 실현**을 이 값으로 고정한다(미지정 = 장부 판독값).
+    두 시장의 "오늘"이 다른 시계라서 필요하다: US 거래일은 ET 자정에, KR 당일항은 00:00 KST
+    (= 미 정규장 한가운데)에 롤한다. 라이브 판독을 그대로 쓰면 같은 US 세션 안에서 KR 항이 0 으로
+    리셋돼 **포지션·손익 변화 없이 일손실 hold 가 스스로 풀린다**. 호출자는 그 US 거래일 첫 판독값을
+    동결해 여기에 넣는다(KR 미실현은 라이브 유지 — 동결 대상은 확정된 실현손익뿐).
     """
     if not math.isfinite(fx_rate) or fx_rate <= 0.0:
         raise ValueError(f"fx_rate must be finite > 0, got {fx_rate!r}")
     kr_equity = kr.equity() if kr is not None else 0.0
     kr_gross = kr.gross if kr is not None else 0.0
     kr_open_risk = kr.open_risk if kr is not None else 0.0
-    kr_today = kr.today_pnl() if kr is not None else 0.0
+    if kr is None:
+        kr_today: float | None = 0.0        # KR 항 제외(US_ONLY) — 동결값도 쓰지 않는다
+    elif kr_realized_today_override is not None:
+        kr_today = kr_realized_today_override + kr.unrealized
+    else:
+        kr_today = kr.today_pnl()
+    us_today = us.today_pnl()
+    # 어느 한쪽 당일 실현이 미확인이면 합산 당일 손익도 미확인이다(부분 합으로 위장 금지).
+    today_pnl_krw = (
+        None if kr_today is None or us_today is None else kr_today + us_today * fx_rate
+    )
     return ShadowNavView(
         nav_krw=kr_equity + us.equity() * fx_rate,
         gross_krw=kr_gross + us.gross * fx_rate,
         open_risk_krw=kr_open_risk + us.open_risk * fx_rate,
-        today_pnl_krw=kr_today + us.today_pnl() * fx_rate,
+        today_pnl_krw=today_pnl_krw,
         nav_basis=NAV_BASIS_KR_PLUS_US if kr is not None else NAV_BASIS_US_ONLY,
         fx_rate=fx_rate,
         fx_as_of=fx_as_of,
+        kr_equity_krw=kr_equity,
+        us_equity_usd=us.equity(),
     )
 
 
@@ -354,6 +419,7 @@ __all__ = [
     "NAV_BASIS_KR_PLUS_US",
     "NAV_BASIS_US_ONLY",
     "GrossExposure",
+    "KrSideUntrusted",
     "ShadowNavView",
     "ShadowSideTotals",
     "compose_shadow_nav_krw",

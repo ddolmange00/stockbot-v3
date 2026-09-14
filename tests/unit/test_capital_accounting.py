@@ -4,7 +4,8 @@
 기존 테스트가 잠근다. 여기서 잠그는 것은 S2-B ② 로 추가된 세 가지다:
 
 1. ``read_kr_shadow_side`` 가 KR ``shadow_lifecycle._persist`` 산출물을 **그 키로** 읽는가
-2. 파일 부재/손상을 0 으로 강등하지 않고 ``None``(미확인)으로 돌려주는가
+2. 파일 부재/손상을 0 으로 강등하지 않고 ``None``(미확인)으로 돌려주는가 · 장부가 **신뢰 불가**
+   라고 스스로 기록한 상태는 ``KrSideUntrusted`` 로 fail-loud 하는가
 3. ``compose_shadow_nav_krw`` 의 환산·합산식과 daily/DD 판정 불가 규약
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ import pytest
 from stockbot.portfolio.capital_accounting import (
     NAV_BASIS_KR_PLUS_US,
     NAV_BASIS_US_ONLY,
+    KrSideUntrusted,
     ShadowSideTotals,
     compose_shadow_nav_krw,
     read_kr_shadow_side,
@@ -24,6 +26,12 @@ from stockbot.portfolio.capital_accounting import (
 from stockbot.shared.utils.atomic_json import write_json
 
 _NOMINAL = 10_000_000.0
+# 판독 시점의 KR 거래일 — 장부의 ``realized_today_date`` 와 같아야 당일 실현이 오늘 분자가 된다.
+_TODAY = "2026-07-13"
+
+
+def _read(path, *, today=_TODAY):
+    return read_kr_shadow_side(path, nominal_equity_krw=_NOMINAL, today_kr=today)
 
 
 def _position(*, entry, qty_open, per_share_risk, last_seen):
@@ -45,7 +53,11 @@ def _book_doc(**over):
         "positions": {},
         "pending_limits": {},
         "plans": {},
-        "equity": {"realized_net_total_krw": 0.0, "realized_net_today_krw": 0.0},
+        "equity": {
+            "realized_net_total_krw": 0.0,
+            "realized_net_today_krw": 0.0,
+            "realized_today_date": _TODAY,
+        },
     }
     doc.update(over)
     return doc
@@ -54,22 +66,22 @@ def _book_doc(**over):
 class TestReadKrShadowSide:
     def test_missing_file_is_unknown_not_empty(self, tmp_path):
         """부재 = ``None``. 0 으로 강등하면 없는 여유 자본이 생겨 US 게이트가 느슨해진다."""
-        assert read_kr_shadow_side(tmp_path / "nope.json", nominal_equity_krw=_NOMINAL) is None
+        assert _read(tmp_path / "nope.json") is None
 
     def test_corrupt_file_is_unknown(self, tmp_path):
         path = tmp_path / "shadow_book.json"
         path.write_text("{not json", encoding="utf-8")
-        assert read_kr_shadow_side(path, nominal_equity_krw=_NOMINAL) is None
+        assert _read(path) is None
 
     def test_non_object_document_is_unknown(self, tmp_path):
         path = tmp_path / "shadow_book.json"
         write_json(path, [1, 2, 3])
-        assert read_kr_shadow_side(path, nominal_equity_krw=_NOMINAL) is None
+        assert _read(path) is None
 
     def test_empty_book_is_nominal_only(self, tmp_path):
         path = tmp_path / "shadow_book.json"
         write_json(path, _book_doc())
-        side = read_kr_shadow_side(path, nominal_equity_krw=_NOMINAL)
+        side = _read(path)
         assert side is not None
         assert (side.gross, side.open_risk, side.unrealized) == (0.0, 0.0, 0.0)
         assert side.equity() == _NOMINAL and side.today_pnl() == 0.0
@@ -77,7 +89,8 @@ class TestReadKrShadowSide:
     def test_positions_mark_to_market_with_entry_fallback(self, tmp_path):
         path = tmp_path / "shadow_book.json"
         write_json(path, _book_doc(
-            equity={"realized_net_total_krw": 50_000.0, "realized_net_today_krw": -20_000.0},
+            equity={"realized_net_total_krw": 50_000.0, "realized_net_today_krw": -20_000.0,
+                    "realized_today_date": _TODAY},
             positions={
                 # mark 있는 포지션 = last_seen 시가평가
                 "005930|S1": _position(entry=1_000.0, qty_open=10, per_share_risk=100.0,
@@ -87,7 +100,7 @@ class TestReadKrShadowSide:
                                        last_seen=None),
             },
         ))
-        side = read_kr_shadow_side(path, nominal_equity_krw=_NOMINAL)
+        side = _read(path)
         assert side is not None
         assert side.unrealized == pytest.approx(1_000.0)                 # (1100-1000)*10
         assert side.gross == pytest.approx(1_100.0 * 10 + 2_000.0 * 5)
@@ -117,10 +130,72 @@ class TestReadKrShadowSide:
                 },
             },
         ))
-        side = read_kr_shadow_side(path, nominal_equity_krw=_NOMINAL)
+        side = _read(path)
         assert side is not None
         assert side.gross == pytest.approx(900.0 * 4 + 750.0 * 7)
         assert side.open_risk == pytest.approx(90.0 * 4 + (750.0 - 700.0) * 7)
+
+    def test_yesterdays_realized_pnl_is_not_todays_numerator(self, tmp_path):
+        """``realized_today_date`` != 오늘 = 그 값은 **다른 날**의 실현손익이다.
+
+        구 코드는 날짜를 보지 않고 값을 그대로 썼다 — KR 러너가 밤에 멈춰 있으면(당일 롤은
+        KR 프로세스가 한다) 어제의 -3% 가 오늘 US 일손실 게이트의 분자로 들어가 신규 진입이
+        하루 종일 막히거나(손실일) 여유가 있는 것처럼 보였다(이익일).
+        """
+        path = tmp_path / "shadow_book.json"
+        write_json(path, _book_doc(
+            equity={"realized_net_total_krw": 50_000.0, "realized_net_today_krw": -300_000.0,
+                    "realized_today_date": "2026-07-10"},
+            positions={"005930|S1": _position(entry=1_000.0, qty_open=10, per_share_risk=100.0,
+                                              last_seen=1_100.0)},
+        ))
+        side = _read(path)
+        assert side is not None
+        assert side.realized_net_today == 0.0                      # 오늘 KR 실현 0(사실)
+        assert side.today_pnl() == pytest.approx(1_000.0)          # 미실현만 남는다
+        assert side.realized_net_total == pytest.approx(50_000.0)  # 누적 총계는 날짜와 무관
+        # 같은 파일을 그 날짜로 읽으면 당일 실현이 살아난다.
+        same_day = _read(path, today="2026-07-10")
+        assert same_day is not None and same_day.realized_net_today == pytest.approx(-300_000.0)
+
+    def test_missing_today_date_is_not_treated_as_today(self, tmp_path):
+        path = tmp_path / "shadow_book.json"
+        write_json(path, _book_doc(
+            equity={"realized_net_total_krw": 0.0, "realized_net_today_krw": -1_000.0},
+        ))
+        side = _read(path)
+        assert side is not None and side.realized_net_today == 0.0
+
+    @pytest.mark.parametrize("equity_over", [
+        {"measurement_tracking_status": "BROKEN"},
+        {"book_persist_consecutive_failures": 3},
+    ])
+    def test_a_book_that_distrusts_itself_is_not_us_only(self, tmp_path, equity_over):
+        """KR 장부의 자기 불신 신호 = ``None``(미확인)이 아니라 fail-loud.
+
+        미확인은 US_ONLY 로 분모를 줄여도 보수 방향이지만, 이쪽은 **KR 노출이 실재하는데** 그
+        크기를 못 믿는 상태다. US_ONLY 로 접으면 모르는 KR 노출 위에 US 신규 등록이 얹힌다.
+        """
+        path = tmp_path / "shadow_book.json"
+        equity = {"realized_net_total_krw": 0.0, "realized_net_today_krw": 0.0,
+                  "realized_today_date": _TODAY, **equity_over}
+        write_json(path, _book_doc(equity=equity, positions={
+            "005930|S1": _position(entry=1_000.0, qty_open=10, per_share_risk=100.0,
+                                   last_seen=1_100.0),
+        }))
+        with pytest.raises(KrSideUntrusted):
+            _read(path)
+
+    def test_a_healthy_book_is_not_flagged_untrusted(self, tmp_path):
+        """정상 writer 산출(TRACKED · streak 0)은 그대로 읽힌다 — 게이트가 상시 잠기지 않게."""
+        path = tmp_path / "shadow_book.json"
+        write_json(path, _book_doc(equity={
+            "realized_net_total_krw": 0.0, "realized_net_today_krw": 0.0,
+            "realized_today_date": _TODAY,
+            "measurement_tracking_status": "TRACKED",
+            "book_persist_consecutive_failures": 0,
+        }))
+        assert _read(path) is not None
 
     def test_broken_rows_are_skipped_not_fabricated(self, tmp_path):
         path = tmp_path / "shadow_book.json"
@@ -130,7 +205,7 @@ class TestReadKrShadowSide:
             pending_limits={"bad": [1, 2]},
             plans={"bad": {"plan": None}},
         ))
-        side = read_kr_shadow_side(path, nominal_equity_krw=_NOMINAL)
+        side = _read(path)
         assert side is not None
         assert (side.gross, side.open_risk, side.unrealized) == (0.0, 0.0, 0.0)
 
@@ -146,7 +221,8 @@ class TestKrBookKeyContract:
     _WRITER_KEYS = (
         # ShadowBook._persist 페이로드
         '"positions"', '"pending_limits"', '"plans"', '"equity"',
-        '"realized_net_total_krw"', '"realized_net_today_krw"',
+        '"realized_net_total_krw"', '"realized_net_today_krw"', '"realized_today_date"',
+        '"measurement_tracking_status"', '"book_persist_consecutive_failures"',
         '"last_seen_price"', '"limit_price"', '"per_share_risk"', '"qty"',
         '"partial_filled_qty"', '"plan"',
         # _serialize_position
@@ -201,6 +277,48 @@ class TestComposeShadowNav:
         assert view.gross_krw == pytest.approx(3_000_000.0 + 30_000.0 * 1_300.0)
         assert view.open_risk_krw == pytest.approx(200_000.0 + 500.0 * 1_300.0)
         assert view.today_pnl_krw == pytest.approx(-30_000.0 + (-300.0) * 1_300.0)
+
+    def test_view_carries_the_components_for_fx_restatement(self):
+        """HWM 재평가용 구성분(환산 전)을 함께 싣는다 — KRW 합계만 남기면 peak 에 환율이 굳는다."""
+        kr = ShadowSideTotals(
+            nominal_equity=10_000_000.0, realized_net_total=0.0, realized_net_today=0.0,
+            unrealized=0.0, gross=0.0, open_risk=0.0,
+        )
+        view = compose_shadow_nav_krw(kr=kr, us=self._US, fx_rate=1_300.0, fx_as_of=None)
+        assert view.kr_equity_krw == pytest.approx(10_000_000.0)
+        assert view.us_equity_usd == pytest.approx(101_200.0)
+        # 합계는 구성분의 환산 합과 정확히 일치한다(재평가가 같은 수를 재현한다).
+        assert view.nav_krw == pytest.approx(
+            view.kr_equity_krw + view.us_equity_usd * view.fx_rate
+        )
+
+    def test_kr_realized_today_override_freezes_only_the_realized_leg(self):
+        """동결 주입은 KR **실현**만 대체하고 미실현은 라이브로 남긴다(US 항 무관)."""
+        kr = ShadowSideTotals(
+            nominal_equity=10_000_000.0, realized_net_total=0.0,
+            realized_net_today=0.0,          # KST 자정 롤 이후의 라이브 판독값
+            unrealized=20_000.0, gross=0.0, open_risk=0.0,
+        )
+        view = compose_shadow_nav_krw(
+            kr=kr, us=self._US, fx_rate=1_300.0, fx_as_of=None,
+            kr_realized_today_override=-50_000.0,   # 그 US 거래일 첫 판독에서 동결한 값
+        )
+        assert view.today_pnl_krw == pytest.approx(
+            -50_000.0 + 20_000.0 + (-300.0) * 1_300.0
+        )
+        # 미주입이면 라이브 판독(0) 을 그대로 쓴다 = 동결이 실제로 값을 바꾼다(공허 방지).
+        live = compose_shadow_nav_krw(kr=kr, us=self._US, fx_rate=1_300.0, fx_as_of=None)
+        assert live.today_pnl_krw == pytest.approx(20_000.0 + (-300.0) * 1_300.0)
+
+    def test_override_is_ignored_when_the_kr_side_is_unknown(self):
+        """KR 항 자체가 제외(US_ONLY)면 동결값도 쓰지 않는다 — 없는 장부의 손익을 만들지 않는다."""
+        view = compose_shadow_nav_krw(
+            kr=None, us=self._US, fx_rate=1_300.0, fx_as_of=None,
+            kr_realized_today_override=-50_000.0,
+        )
+        assert view.nav_basis == NAV_BASIS_US_ONLY
+        assert view.today_pnl_krw == pytest.approx(-300.0 * 1_300.0)
+        assert (view.kr_equity_krw, view.us_equity_usd) == (0.0, pytest.approx(101_200.0))
 
     @pytest.mark.parametrize("fx", [0.0, -1.0, math.nan, math.inf])
     def test_broken_fx_is_rejected_not_defaulted(self, fx):

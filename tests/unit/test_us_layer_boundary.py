@@ -4,12 +4,13 @@ import KR-only code or the operator surfaces.
 
 Design (``ARCHITECTURE.md`` §4 · ``PLAN.md`` S2-B): KR and US share the same pipeline stages
 (scan → candidate → scenario → entry → position) while market-specific data, cost, calendar, tick and
-session live under ``stockbot/markets/kr`` and ``stockbot/markets/us``. Two silent-corruption traps are
-therefore forbidden by prefix, not by folder:
+session live under ``stockbot/markets/kr`` and ``stockbot/markets/us``. This guard forbids exactly the
+three prefixes listed in ``_FORBIDDEN_PREFIXES`` below — no more, no less:
 
-  - ``stockbot.markets.kr`` (KR tick grid, KR cost model incl. 증권거래세, KR calendar/session, KR sources)
-  - ``stockbot.surface``    (dashboard/discord/telegram are read projections — never a dependency of a
-                            market pipeline)
+  - ``stockbot.markets.kr.kr_tick``   (KR tick grid)
+  - ``stockbot.markets.kr.cost_model`` (KR cost model incl. 증권거래세)
+  - ``stockbot.surface``              (dashboard/discord/telegram are read projections — never a
+                                       dependency of a market pipeline)
 
 Static AST scan only — no import side effects (mirrors ``test_layer_boundary.py``).
 """

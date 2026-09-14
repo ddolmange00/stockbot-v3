@@ -21,6 +21,7 @@ from stockbot.learning.us_trade_journal import UsTradeJournalWriter
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
 from stockbot.markets.us.us_cost_model import UsCostModel, realized_net_usd
 from stockbot.markets.us.us_tick import us_tick_size
+from stockbot.portfolio.capital_accounting import ShadowSideTotals, compose_shadow_nav_krw
 from stockbot.position.models import ManageParams, PositionState
 from stockbot.scenario.us_scenario import (
     PROV_SECTOR_UNKNOWN_CAP_NOT_APPLIED,
@@ -62,6 +63,17 @@ def _pin_usdkrw(monkeypatch):
 
 _NOW_ISO = "2026-07-13T14:00:00+00:00"
 _DATE = "2026-07-13"
+
+
+def _observe(book, nav_krw, *, trading_date=_DATE):
+    """``observe_nav`` 관측 1회 — peak 구성분을 KR 항으로만 채워 nav == 구성분 합이 되게 한다.
+
+    (환율 재평가 분기는 ``TestSingleLedgerEntryGate`` 의 FX 이동 테스트가 잠근다.)
+    """
+    return book.observe_nav(
+        nav_krw, trading_date=trading_date,
+        kr_equity_krw=nav_krw, us_equity_usd=0.0, fx_rate=1.0,
+    )
 
 
 def _mk_book(path, **kwargs):
@@ -678,6 +690,12 @@ class TestManageDelegation:
 
         미배정 reason 은 청산을 잃거나(FULL_EXIT 누락) 사유를 날조한다. KR 이 새 reason 을 만들면
         이 테스트가 먼저 깨진다 — 소스를 직접 읽으므로 사본 드리프트가 없다.
+
+        범위 = **정적 리터럴 한정**(``reason="..."``). KR 이 유일하게 동적으로 만드는 사유는
+        RESCENARIO 축(``reason=rs.reason`` — position_manager.py:667·675)인데, 그 분기는
+        ``p.rescenario_enabled`` 아래에만 있고 US 프로파일이 ``rescenario_enabled=False`` 로
+        끄므로(us_manage_params) US 책에 도달하지 않는다. 그 전제가 바뀌면
+        ``test_us_manage_params_disables_actions_the_book_cannot_execute`` 가 먼저 깨진다.
         """
         import re
         from pathlib import Path
@@ -766,6 +784,53 @@ class TestManageDelegation:
         ]
         # giveback 은 KR 파리티로 **새로 들어온** 이익보호 청산이다 — 원장 사유가 전용 값이다.
         assert _closed(events)[0].payload["exit_reason"] == ExitReason.GIVEBACK_EXIT.value
+
+    def test_manage_snapshot_matches_a_hand_built_position_field_by_field(self, tmp_path):
+        """스냅샷 번역표를 **필드 단위**로 잠근다(위 워크는 판정 결과만 본다).
+
+        위 ``test_book_state_equals_the_kr_decision_on_every_tick`` 은 같은 함수로 기대값을
+        만들기 때문에 번역이 통째로 틀려도 같이 틀린다(거짓위안). 여기서는 US 포지션 필드에서
+        손으로 조립한 ``Position`` 과 대조해 각 좌표의 출처를 고정한다.
+        """
+        from dataclasses import asdict
+
+        from stockbot.position.models import Position
+
+        book = _mk_book(tmp_path / "book.json")
+        sc = _scenario()
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        book.on_quote("NVDA", 101.5, now_iso=_NOW_ISO, trading_date=_DATE)   # TP1 = 부분청산
+        book.on_quote("NVDA", 101.0, now_iso=_NOW_ISO, trading_date=_DATE)   # 되돌림 관측
+        pos = book.positions["NVDA"]
+        assert pos.closed_qty_sum > 0 and pos.mae_price > 0 and pos.swing_low_at_entry is None
+
+        snapshot = usb.UsShadowBook._manage_snapshot(pos)
+
+        expected = Position(
+            run_id=pos.trade_id,
+            symbol="NVDA",
+            entry_price=pos.avg_price,
+            initial_stop=pos.initial_stop,
+            per_share_risk=pos.avg_price - pos.initial_stop,
+            qty_initial=pos.qty + pos.closed_qty_sum,
+            qty_open=pos.qty,
+            current_stop=pos.stop,
+            high_water_price=pos.mfe_price,          # 진입 후 평단 위로 갔으므로 MFE 그대로
+            state=PositionState(pos.state),
+            strategy_id=None,                        # US 전략 id 는 KR 레지스트리에 없다
+            structure_lo=pos.swing_low_at_entry,
+            atr_at_entry=pos.atr_at_entry,
+            target_at_entry=sc.target,
+            low_water_price=pos.mae_price,
+        )
+        assert asdict(snapshot) == asdict(expected)
+        # 번역이 필요한 두 좌표의 출처를 명시로 한 번 더 못 박는다(위 dict 비교의 해설).
+        assert snapshot.high_water_price == pytest.approx(max(pos.mfe_price, pos.avg_price))
+        assert snapshot.qty_initial == pos.qty + pos.closed_qty_sum
+        assert snapshot.low_water_price == pytest.approx(pos.mae_price)
+        assert snapshot.target_at_entry == pytest.approx(pos.target)
 
     def test_unexecutable_proposal_is_refused_with_a_receipt(self, tmp_path, monkeypatch):
         """US book 에 집행 경로가 없는 제안(ADD)은 조용히 홀드하지 않고 영수증을 남긴다.
@@ -1078,7 +1143,12 @@ class TestManageLadder:
         book.on_quote("NVDA", 101.5, now_iso=_NOW_ISO, trading_date=_DATE)
         after = pos.qty * max(0.0, pos.avg_price - pos.stop)
         assert after == 0.0 < before                       # 본전 래칫이라 잔량 리스크 0
-        assert book.aggregate_open_risk_usd() == pytest.approx(0.0)
+        # 포트폴리오 heat 집계는 **진입 시점에 동결된 1R**(KR ``_open_risk_committed_krw`` 규약)
+        # 이라 스톱 상향으로 0 이 되지 않는다 — 현재 스톱 기준이면 스톱을 올릴수록 분모가 줄어
+        # 같은 포트폴리오가 KR 보다 더 많은 신규 등록을 허용한다.
+        frozen_risk = pos.qty * pos.per_share_risk()
+        assert frozen_risk > 0.0
+        assert book.aggregate_open_risk_usd() == pytest.approx(frozen_risk)
 
     def test_poll_gap_that_pierces_stop_books_a_stop_not_a_target(self, tmp_path):
         """폴 갭 보수성: 폴 사이에 target 을 찍고 스톱 아래로 되돌아온 경로는 **관측되지 않는다**.
@@ -4525,7 +4595,8 @@ class TestFillGateRejectReceipts:
 
 
 def _kr_shadow_book_doc(
-    *, realized_total=0.0, realized_today=0.0, positions=None, pending_limits=None, plans=None,
+    *, realized_total=0.0, realized_today=0.0, realized_today_date=None,
+    positions=None, pending_limits=None, plans=None,
 ):
     """KR ``shadow_lifecycle._persist`` 페이로드의 **키 계약 사본**(필요 키만).
 
@@ -4539,6 +4610,8 @@ def _kr_shadow_book_doc(
         "equity": {
             "realized_net_total_krw": realized_total,
             "realized_net_today_krw": realized_today,
+            # 당일 실현은 이 날짜에 종속이다(다른 날짜 = 오늘 분자 아님 — read_kr_shadow_side).
+            "realized_today_date": realized_today_date,
         },
     }
 
@@ -4659,7 +4732,8 @@ class TestSingleLedgerEntryGate:
 
     def test_cumulative_drawdown_breach_holds_registration(self, tmp_path):
         settings, book, _events, analysis, _state = self._registrable(tmp_path)
-        book.peak_nav_krw = 100_000.0 * 1350.0 * 2.0    # 현재 NAV 대비 -50%
+        # peak 은 구성분 쌍으로 산다 — 현재 US 자본의 2배에서 HWM 이 섰던 상태(= -50%).
+        book.peak_kr_krw, book.peak_us_usd = 0.0, 200_000.0
         summary = self._run(settings, book, analysis)
         gate = summary["entry_gate"]
         assert gate["drawdown_pct"] == pytest.approx(50.0)
@@ -4672,7 +4746,7 @@ class TestSingleLedgerEntryGate:
         book.register_scenarios([scenario])
         book.on_quote("NVDA", scenario.plan.legs[0].trigger_price,
                       now_iso=_NOW_ISO, trading_date="2026-07-10", excd="NAS")
-        book.peak_nav_krw = 100_000.0 * 1350.0 * 2.0
+        book.peak_kr_krw, book.peak_us_usd = 0.0, 200_000.0
         stop_px = book.positions["NVDA"].stop
 
         summary = self._run(settings, book, analysis, client=_QuoteAt(stop_px - 0.5))
@@ -4680,6 +4754,113 @@ class TestSingleLedgerEntryGate:
         assert "portfolio_drawdown_breached" in summary["entry_gate"]["holds"]
         assert summary["exits"] and not book.positions
         assert any(e.event_type == TradeEventType.TRADE_CLOSED for e in events)
+
+    # ── ④-b peak = FX 재평가(환율 단독으로 DD 가 발화하지 않는다) ─────────────────
+    def test_fx_move_alone_never_creates_a_drawdown(self, tmp_path):
+        """매매 손익 0 인데 환율만 -10% → DD 0. peak 은 구성분 쌍으로 재평가된다.
+
+        구 코드는 peak 을 관측 시점 환율이 섞인 KRW 합계로 래칫했다 — US 항이 NAV 의 대부분이라
+        환율 -9% 만으로 누적 DD 8%(기본 한도)가 발화했고, peak 은 내려가지 않으므로 **환율이
+        회복될 때까지 US 신규 진입이 잠겼다**(매매와 무관한 영구 hold).
+        """
+        settings, book, _events, analysis, _state = self._registrable(tmp_path)
+        high = 1_500.0
+        self._run(settings, book, analysis, fx_quote=lambda _now: (high, _FX_OK[1]))
+        assert (book.peak_kr_krw, book.peak_us_usd) == (0.0, 100_000.0)   # 구성분 쌍으로 래칫
+        assert book._peak_restated_krw(high) == pytest.approx(100_000.0 * high)
+
+        summary = self._run(
+            settings, book, analysis, fx_quote=lambda _now: (high * 0.9, _FX_OK[1]),
+        )
+        gate = summary["entry_gate"]
+        assert gate["drawdown_pct"] == 0.0            # 환율분은 분자·분모에서 같이 움직인다
+        assert "portfolio_drawdown_breached" not in gate["holds"]
+
+    def test_a_real_us_loss_still_shows_up_as_drawdown(self, tmp_path):
+        """대조군 — FX 를 고정한 채 US 자본이 20% 줄면 DD 는 그대로 20% 로 읽힌다(공허 방지)."""
+        settings, book, _events, analysis, _state = self._registrable(tmp_path)
+        self._run(settings, book, analysis)
+        assert book.peak_us_usd == 100_000.0
+
+        book.realized_net_usd_total = -20_000.0       # 실현 손실(환율 무관)
+        summary = self._run(settings, book, analysis)
+
+        assert summary["entry_gate"]["drawdown_pct"] == pytest.approx(20.0)
+        assert "portfolio_drawdown_breached" in summary["entry_gate"]["holds"]
+
+    # ── ④-c KR 당일항은 US 거래일 첫 판독에서 동결 ────────────────────────────────
+    def test_kr_daily_realized_is_frozen_for_the_us_trading_day(self, tmp_path):
+        """KST 자정에 KR 파일이 0 으로 롤해도 그 US 세션의 일손익 분자는 바뀌지 않는다.
+
+        KR 당일항은 00:00 KST(= 미 정규장 한가운데)에 롤한다. 라이브 판독을 그대로 쓰면 포지션·
+        손익 변화 없이 **같은 세션 안에서 일손실 hold 가 스스로 풀린다**(자가 해제).
+        """
+        from stockbot.shared.utils.atomic_json import write_json
+        from stockbot.shared.utils.time_utils import market_trading_date
+
+        settings, book, _events, analysis, _state = self._registrable(tmp_path)
+        kr_book = tmp_path / "kr-ledger" / "counterfactual" / "shadow_book.json"
+        today_kst = market_trading_date("KR", _RUN_TICK_NOW)
+        write_json(kr_book, _kr_shadow_book_doc(
+            realized_today=-1_000_000.0, realized_today_date=today_kst,
+        ))
+
+        first = self._run(settings, book, analysis)
+        assert book.kr_realized_today_krw_at_anchor == pytest.approx(-1_000_000.0)
+        frozen_pct = first["entry_gate"]["daily_pnl_pct"]
+        assert frozen_pct is not None and frozen_pct < 0.0
+
+        # KST 자정 롤 재현: KR 파일의 당일항이 0/다음 날짜로 바뀐다(같은 US 거래일 안에서).
+        write_json(kr_book, _kr_shadow_book_doc(
+            realized_today=0.0, realized_today_date="2026-07-12",
+        ))
+        second = self._run(settings, book, analysis)
+
+        assert second["entry_gate"]["daily_pnl_pct"] == pytest.approx(frozen_pct)
+        assert book.kr_realized_today_krw_at_anchor == pytest.approx(-1_000_000.0)
+
+    # ── ④-d 틱 env 오설정 = 진입 보류(스레드 사망 금지) ──────────────────────────
+    def test_non_numeric_env_holds_entries_instead_of_killing_the_tick(self, tmp_path):
+        """비수치 env 는 ``SystemExit``(BaseException)이라 러너 감시 스레드가 못 잡는다.
+
+        구 코드에서는 이 한 줄로 US shadow 루프가 경고 없이 사라지고 보유 포지션의 스톱·
+        time-stop·stale 강제청산이 영구 미평가였다. 이제는 진입만 보류하고 틱은 계속 돈다.
+        """
+        from stockbot.app import us_shadow_runner as usr
+
+        settings, book, events, analysis, _state = self._registrable(
+            tmp_path, extra_env={"US_SHADOW_EQUITY_USD": "100,000"},
+        )
+        scenario = _scenario(symbol="NVDA")
+        book.register_scenarios([scenario])
+        book.on_quote("NVDA", scenario.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date="2026-07-10", excd="NAS")
+        stop_px = book.positions["NVDA"].stop
+
+        summary = self._run(settings, book, analysis, client=_QuoteAt(stop_px - 0.5))
+
+        gate = summary["entry_gate"]
+        assert usr.US_SIZING_ENV_INVALID in gate["holds"]
+        assert gate["new_entries_allowed"] is False
+        assert gate["nav_krw"] is None            # 날조된 명목자본으로 분모를 만들지 않는다
+        assert summary["registered"] == 0
+        # EXIT-always: 같은 틱에서 스톱 청산은 그대로 집행된다.
+        assert summary["exits"] and not book.positions
+        assert any(e.event_type == TradeEventType.TRADE_CLOSED for e in events)
+
+    def test_a_non_numeric_integer_knob_also_holds_instead_of_raising(self, tmp_path):
+        """정수 knob 의 nan/inf 도 같은 강등 경로(``int(nan)`` 은 ValueError)."""
+        from stockbot.app import us_shadow_runner as usr
+
+        settings, book, _events, analysis, _state = self._registrable(
+            tmp_path, extra_env={"US_SHADOW_MAX_SCENARIOS": "nan"},
+        )
+        summary = self._run(settings, book, analysis)
+
+        gate = summary["entry_gate"]
+        assert usr.US_SIZING_ENV_INVALID in gate["holds"]
+        assert gate["nav_krw"] is not None   # 명목자본은 정상이라 분모는 정상 조립된다
+        assert summary["registered"] == 0
 
     # ── ⑤ KR/US 파리티 — 같은 입력에 같은 판정 ──────────────────────────────────────
     @pytest.mark.parametrize("projected_pct", [0.0, 99.9, 100.0, 100.1, 150.0])
@@ -4733,7 +4914,8 @@ class TestSingleLedgerEntryGate:
     def test_equity_block_rolls_on_a_new_trading_date_and_survives_restart(self, tmp_path):
         book = _book(tmp_path, [])
         book.reap_expired_pending(_DATE)
-        book.observe_nav(1_000.0, trading_date=_DATE)
+        _observe(book, 1_000.0)
+        book.freeze_kr_realized_today(-7.5)
         book.realized_net_usd_today = -12.5
         book.realized_net_usd_total = -12.5
         book.persist()
@@ -4741,14 +4923,17 @@ class TestSingleLedgerEntryGate:
         restored = _mk_book(tmp_path / "book.json")
         assert restored.realized_net_usd_today == -12.5
         assert restored.today_trading_date == _DATE
-        assert (restored.session_anchor_nav_krw, restored.peak_nav_krw) == (1_000.0, 1_000.0)
+        assert (restored.session_anchor_nav_krw, restored.peak_kr_krw) == (1_000.0, 1_000.0)
+        assert restored.peak_us_usd == 0.0
         assert restored.anchor_trading_date == _DATE
+        assert restored.kr_realized_today_krw_at_anchor == -7.5
 
-        # 새 거래일 = 당일 누적·앵커 리셋, peak(HWM)은 날짜 축이 아니므로 유지.
+        # 새 거래일 = 당일 누적·앵커·KR 동결항 리셋, peak(HWM)은 날짜 축이 아니므로 유지.
         restored.reap_expired_pending("2026-07-14")
         assert restored.realized_net_usd_today == 0.0
         assert restored.session_anchor_nav_krw is None
-        assert restored.peak_nav_krw == 1_000.0
+        assert restored.kr_realized_today_krw_at_anchor is None
+        assert restored._peak_restated_krw(1.0) == 1_000.0
         assert restored.realized_net_usd_total == -12.5   # 누적 총계는 날짜와 무관
 
     def test_old_book_without_an_equity_block_restores_honestly(self, tmp_path):
@@ -4760,19 +4945,57 @@ class TestSingleLedgerEntryGate:
         })
         book = _mk_book(tmp_path / "legacy.json")
         assert book.realized_net_usd_total == 7.5
-        assert book.realized_net_usd_today == 0.0
-        assert (book.peak_nav_krw, book.session_anchor_nav_krw) == (None, None)
+        # 당일 실현은 **미확인**이다(0 이 아니다) — 날짜가 없는 장부에서 0 을 복원하면 "오늘
+        # 실현 0"이라는 없는 사실이 daily 게이트 분자로 들어간다.
+        assert book.realized_net_usd_today is None
+        assert (book.peak_kr_krw, book.peak_us_usd) == (None, None)
+        assert book.session_anchor_nav_krw is None
         assert (book.today_trading_date, book.anchor_trading_date) == (None, None)
+
+    def test_legacy_succession_keeps_today_unknown_until_the_next_trading_day(self, tmp_path):
+        """구 장부 승계 첫 날은 당일 실현 미확인 유지 → daily 판정 skip. 다음 날부터 정상 0."""
+        from stockbot.shared.utils.atomic_json import write_json
+
+        write_json(tmp_path / "legacy.json", {
+            "schema_version": "us_shadow_book.v2",
+            "pending": [], "positions": {}, "realized_net_usd_total": 7.5,
+        })
+        book = _mk_book(tmp_path / "legacy.json")
+
+        book.reap_expired_pending(_DATE)                     # 첫 롤 = 여전히 미확인
+        assert book.realized_net_usd_today is None
+        assert book.today_trading_date == _DATE
+        # 미확인 상태로 조립한 합산 뷰는 daily 판정을 낸다고 주장하지 않는다.
+        view = compose_shadow_nav_krw(
+            kr=None,
+            us=ShadowSideTotals(
+                nominal_equity=100_000.0, realized_net_total=7.5,
+                realized_net_today=book.realized_net_usd_today,
+                unrealized=0.0, gross=0.0, open_risk=0.0,
+            ),
+            fx_rate=1_350.0, fx_as_of=None,
+        )
+        assert view.today_pnl_krw is None
+        assert view.daily_pnl_pct(100_000.0 * 1_350.0) is None
+
+        book.reap_expired_pending("2026-07-14")              # 다음 거래일 = 정상 0 시작
+        assert book.realized_net_usd_today == 0.0
+
+    def test_a_fresh_book_starts_the_day_at_zero_not_unknown(self, tmp_path):
+        """파일이 아예 없는 첫 가동은 "미확인"이 아니라 진짜 당일 실현 0 이다."""
+        book = _book(tmp_path, [])
+        book.reap_expired_pending(_DATE)
+        assert book.realized_net_usd_today == 0.0
 
     def test_anchor_freezes_once_per_day_and_peak_only_rises(self, tmp_path):
         book = _book(tmp_path, [])
         book.reap_expired_pending(_DATE)
-        assert book.observe_nav(1_000.0, trading_date=_DATE) == (1_000.0, 1_000.0)
-        assert book.observe_nav(1_200.0, trading_date=_DATE) == (1_000.0, 1_200.0)
-        assert book.observe_nav(800.0, trading_date=_DATE) == (1_000.0, 1_200.0)
+        assert _observe(book, 1_000.0) == (1_000.0, 1_000.0)
+        assert _observe(book, 1_200.0) == (1_000.0, 1_200.0)
+        assert _observe(book, 800.0) == (1_000.0, 1_200.0)
         # 판정 불가 입력은 아무것도 갱신하지 않는다(0/NaN 을 NAV 로 각인하지 않는다).
-        assert book.observe_nav(0.0, trading_date=_DATE) == (1_000.0, 1_200.0)
-        assert book.observe_nav(float("nan"), trading_date=_DATE) == (1_000.0, 1_200.0)
+        assert _observe(book, 0.0) == (1_000.0, 1_200.0)
+        assert _observe(book, float("nan")) == (1_000.0, 1_200.0)
 
 
 class TestStopRatchetReapsDoomedLegs:
@@ -4800,4 +5023,29 @@ class TestStopRatchetReapsDoomedLegs:
         assert pos.state == "initial_risk"                    # 상태-이탈 reap 은 못 잡는 경로
         assert not book.pending and rep.reaped == ["NVDA stop_ratchet_above_leg"]
         # 계획 무효화가 아니다 — 관심종목 제거 축에 넣지 않는다(거짓 사유 금지).
+        assert not rep.invalidated_symbols
+
+    def test_partial_exit_that_raises_the_stop_also_reaps_the_doomed_leg(self, tmp_path):
+        """부분익절 경로도 같은 reap 를 탄다 — 상태-이탈 축이 없는 TP2 가 그 자리다.
+
+        재기동 승계 형태(상태는 ``tp1_locked``, 계획 2차 leg 은 아직 pending)를 만든다. 이 틱의
+        TP2 부분익절이 스톱을 트레일로 올리면 97.0 지정가는 체결 즉시 스톱아웃이 예정된 매수가
+        된다 — 구 코드는 상태가 바뀌지 않아(tp1_locked → runner 는 INITIAL_RISK 이탈이 아니다)
+        그 leg 을 그대로 남겼다.
+        """
+        events: list = []
+        book = _book(tmp_path, events)
+        sc = _scenario()
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        pos = book.positions["NVDA"]
+        pos.state = usb.US_STATE_TP1_LOCKED
+        assert [p.price for p in book.pending] == [97.0]
+
+        rep = book.on_quote("NVDA", 103.5, now_iso=_NOW_ISO, trading_date=_DATE)
+
+        assert any("tp2_partial" in leg for leg in rep.exits), rep.exits
+        assert pos.state == usb.US_STATE_RUNNER and pos.stop > 97.0
+        assert not book.pending and rep.reaped == ["NVDA stop_ratchet_above_leg"]
         assert not rep.invalidated_symbols

@@ -69,8 +69,9 @@ stockbot/
 2. kill switch(fail-safe) · entry pause(운영자 진입 정지) · daily loss 서킷. kill 은 **시장 교차 판독**이다 —
    파일은 KR·US state 루트에 하나씩(각 러너가 자기 루트에서 auto-trip) 두되 US 섀도우 진입은 둘 중 하나라도
    ACTIVE/손상이면 보류한다(구현 = `stockbot/risk/kill_switch.py` 단일 모듈, 경로 해석 = `resolve_kill_switch_path`).
-3. 섀도우 진입 한도는 **KR+US 단일 장부(KRW·FX 환산) NAV** 를 분모로 KR/US 가 같은 판정식·같은 env 임계를 쓴다
-   (`risk/portfolio_gates.py` + `load_portfolio_risk_limits` · 합산 = `portfolio/capital_accounting.py`).
+3. 섀도우 진입 한도의 판정식·env 임계는 KR/US 공통이지만(`risk/portfolio_gates.py` +
+   `load_portfolio_risk_limits`), **합산 NAV(KRW·FX 환산 · `portfolio/capital_accounting.py`)를 분모로
+   소비하는 것은 US 등록 게이트뿐**이다 — KR 게이트는 아직 자기 장부만 본다(역방향 배선 = `PLAN.md` STR-2 잔여).
    환율 미확보/낡음은 분모 부재라 US 신규 진입을 보류한다(0·1.0 대체 금지).
 4. 리스크 단일 초크포인트 `stockbot/risk/risk_engine.py` 의 `RiskEngine.evaluate`.
 5. 발주 유일 지점 `stockbot/execution`(KIS order client 1곳). 토스는 `stockbot/integrations/toss` 조회 전용 allowlist(주문 endpoint 0).

@@ -15,7 +15,7 @@
 |---|---|---|---|
 | S1 | 문서 재편 + `STRATEGY.md` | 루트 6문서·패키지 README·구 문서 삭제·지침 경로 갱신·codex 계획 감사 | 승인됨 2026-09-14 |
 | S2-A | 코드 트리 개편(기계적 이동) | **완료 2026-09-15**(`CHANGELOG.md`): 최상위 `stockbot/`, 652파일 이동·import 전량 재작성·경계 테스트 재정의·편집 설치 재실행. 로직 변경 0, shim 0. 잔여 = OPS-14 | 대표님 2026-09-14 "걍 지금해" |
-| S2-B | US 파이프라인 단계 일치 | 데이터·세부는 `markets/kr`·`markets/us` 각각. 스캔→후보→시나리오→진입→관리 단계 골격만 US 가 KR 과 같게(수집 가능 데이터 범위에 따라 점수·게이트 세부 상이) | S2-A 후 별도 브리핑. 대표님: "한곳에 몰아넣자는 거 아니야, 파이프라인만 크게 일치" |
+| S2-B | US 파이프라인 단계 일치 | **완료 2026-09-15**(`CHANGELOG.md`): 관리 = KR `PositionManager` 위임 · 등록 게이트 = KR 섀도우와 같은 판정식·임계 + KR/US 단일 NAV(KRW) · kill 교차 · US 21:00 스캔 = 러너 슬롯. 잔여(등급 축·시나리오 공통화·진입 활성화·저널 계약)는 S3 STR 항목과 동반(STR-6·STR-8·STR-13·STR-2) | 대표님 2026-09-15 "권장안대로 가고 스캔은 러너로 이관" |
 | S3 | 전략 배선 | STR 항목 전부(단일 장부·입금 사건·지평 태그·스타터+사다리·단타 폐기·당일 청산 3경우·서킷 경고화·주간 회고) | STRATEGY 감사 통과 후 |
 | S4 | 리플레이 하네스 | 같은 코드 경로의 이벤트 리플레이(구 SB-6, owner 승인 2026-09-04) + 대조군 3종 + 가설별 net R 측정 + MinBTL/DSR 게이트 | S3 후 |
 | S5 | 토스 주문 경로 | 브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§6) 전제 | 대표님 2026-09-14: "나중에 실거래 들어갈 때" — S4 섀도우 성과 확인 후 착수. 그 전까지 봇은 주문표만 생성 |
@@ -24,6 +24,7 @@
 
 - [ ] STR-1 자본 SSOT 를 토스 실계좌(예수금+보유, 원화 환산 통합 NAV)로 전환. 입금 사건 `CAPITAL_DEPOSIT` 원장·감지 규칙. (구 DK-5ⓑ·S7 owner 결정 "월 적립 원장" 승계)
 - [ ] STR-2 단일 장부: CORE 별도 원장·3슬리브 예산·`SLEEVE_CAPITAL_BUCKET` 을 지평 태그(`SWING`/`ACCUMULATE`)로 통합. KR:US 7:3 목표 배분 + 밴드. (구 W7 US CORE·KP-5 적립 가속 대체)
+  - 잔여(S2-B 후): 합산 NAV 는 US 등록 게이트만 소비한다 — KR 섀도우 게이트(`shadow_lifecycle._entry_risk_gate_blocked`)가 US 장부 노출·손익을 포함하도록 역방향 배선 · US 사이징 분모(`US_SHADOW_EQUITY_USD` 고정)를 합산 NAV 비례로 교체(승인 identity 영향 검토 후).
 - [ ] STR-3 단타 폐기: DAY 슬리브·`DAY_SCALP_VOLATILITY`·`CLOSE_BET_WHIPLASH`·INTRADAY 플레이북·`eod_flatten` 경로 제거. 당일 청산은 스윙 관리 규칙 3경우(무효화·목표·본절)로만.
 - [ ] STR-4 스타터 + 사다리: 확신 등급 상위 즉시 스타터, 시나리오 자리에서 본 물량. leg2/3 을 resting LIMIT 로 일치(현행 터치 후 MARKET), 피라미딩 arm 시 미체결 leg 회수, `pyramid_add_unwired` legacy 경로 정리, R 분모 parity(구 SH-4.3·SH-4.3-net-denom).
 - [ ] STR-5 서킷 경고화: `cumulative_drawdown_limit_pct` 차단 → 경고 + 사이징 0.5× + 회고 의제. 일손실 초과 시 live `AUTO_KILL_ON_BREACH` 자동 트립(수동 리셋) → 당일 진입 정지 + 다음 거래일 자동 해제. would-halt 텔레그램 fan-out(구 SH-4.2c·⑥ owner 정책).
@@ -42,7 +43,7 @@
 ## 3. DAT — 데이터 (가설이 있는 것만)
 
 - [ ] DAT-1 외국인·기관 순매수의 **종목 단면** 예측력 자체 검증(외부 문헌 부재). 통과 전 가중 0(구 AB-0002·S12-c).
-- [ ] DAT-2 섹터 RS 수치축 소스 복원(KRX 제거 후 omit). 후보 = 아카이브 index_bars 또는 KIS `FHPUP02140000`(구 S8①).
+- [ ] DAT-2 섹터 RS 수치축 소스 복원(KRX 제거 후 omit). **대표님 2026-09-15 방식 확정**: 종목→섹터를 사전 매칭해 두고 섹터별 구성종목 수익률 평균으로 섹터 강도를 산출(KRX 지수 불요, 일변화율 추적 용이). UI(섹터 강도 → 상위 종목 드릴다운)는 파이프라인·전략별 데이터 수집 확정 뒤. 후보 소스 = 아카이브 index_bars 또는 KIS `FHPUP02140000`(구 S8①)은 대조용.
 - [ ] DAT-3 KIS 신용잔고 일별추이 provider(구 RD-8.11①). 반대매매 압력 가설. 나머지 4종(ETF NAV·배당일정·체결강도·우선주 괴리)은 STR-9 배당일정만 취함.
 - [ ] DAT-4 MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-date PIT). 통과 전 보조 배점만(구 SH-9.3).
 - [ ] DAT-5 공매도 금지 4구간(2008-10~2009-05·2011-08~2011-11·2020-03~2021-05·2023-11~2025-03) 레짐 단절 표기를 측정 산출물에 명시(구 SH-5.6).
@@ -52,6 +53,7 @@
 - [ ] DAT-9 KIS 벌크 다중종목 시세 구분 검증(구 SH-2.5).
 - [ ] DAT-10 데이터 신선도 임계 실분포 보정·live 경로(구 SH-2.4).
 - [ ] DAT-11 DART 공시 `available_at`: 접수 시각 없는 당일 공시를 00:00 으로 stamp 하는 룩어헤드 수리 → `available_at ≤ decision_at` 필터, 시각 없으면 다음 세션부터(codex S0).
+- [ ] DAT-12 US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인(spread·liquidity 게이트)을 US 에 적용 못 함(S2-B 는 `portfolio_gates` 4판정식만). US 후보 파일에 결정 시점 spread/RVOL 을 싣는 생산자 필요.
 
 ## 4. MEA — 측정
 
@@ -81,7 +83,7 @@
 - [ ] OPS-11 시한폭탄 테스트: `test_aaii_sentiment.py::test_axis_keeps_its_state_and_reason_at_the_tightest_prompt_rung` 이 as_of 2026-09-02 고정 fixture 를 실제 시계로 판정해 2026-09-11 부터 STALE 로 실패(`FACTS_STALE_AFTER_DAYS=8`). `_FixedContextCache` 에 시각 주입 또는 fixture 상대 날짜화.
 - [ ] OPS-12 데스크 경고 코드 어휘 드리프트: 생산자가 내는 `SCENARIO_FROM_EARLIER_BARS`(2026-09-08 crash-loop 수리에서 신설)가 `desk.html` 어휘에 없음 → `test_desk_producer_wiring.py::test_lineage_vocabulary_is_the_producers_codes_not_an_invented_set` 실패(재편 이전부터).
 - [ ] OPS-13 US shadow 테스트 실원장 폴백: `test_us_shadow_book.py`(TestRunTick·TestEntryHoldGates·TestPlanGateWiring 등 다수)·`test_us_trader_advisor.py::test_plan_invalidation_removes_only_auto_setup_watch` 가 실 `data/us/ledger/counterfactual/us_core_status.json` 이 존재하면(2026-09-11 US CORE 실물 생성 이후) 실 원장에 쓰려다 conftest 트립와이어로 실패. 직전 커밋 83d2cca9 + 실 data 연결에서 동일 재현 → 테스트/코드가 US ledger dir 를 tmp 로 주입하지 않는 경로 수리.
-- [ ] OPS-14 S2-A 후속: 통째 이동한 SPLIT_LATER 19파일(예 `surface/surface_export.py` 의 app 참조·`portfolio/core_rebalance.py` 의 러너 루프·`app/scan/__init__.py`·`markets/kr/sources/__init__.py` 재수출) 분리 · 목표 의존 방향 역행 간선(조사 시 106건/28쌍) 목록화 후 층위 규칙을 `test_layer_boundary` 로 확장 · 코드 주석·docstring 안의 구 경로 포인터(OPS-9) 제거.
+- [ ] OPS-14 S2-A 후속: 통째 이동한 SPLIT_LATER 19파일(예 `stockbot/surface/surface_export.py` 의 app 참조·`portfolio/core_rebalance.py` 의 러너 루프·`app/scan/__init__.py`·`markets/kr/sources/__init__.py` 재수출) 분리 · 목표 의존 방향 역행 간선(조사 시 106건/28쌍) 목록화 후 층위 규칙을 `test_layer_boundary` 로 확장 · 코드 주석·docstring 안의 구 경로 포인터(OPS-9) 제거.
 - [ ] OPS-10 낡은 docstring 수리: `stockbot/shared/contracts/candidate_schema.py` 상단(생산자·소비자를 삭제된 `v3_discord`/`v3_trader` 로 표기) · 테스트 외 소비자 0 모듈 2건(`grant_reconstruction.py`·`cross_validation.py`) 처분 판정 · `open_gap_forecast.py` provider 프로덕션 소비자 0.
 
 ## 6. LIVE — 실거래 게이트 (전부 통과 + 대표님 명시 승인 전 실주문 0)

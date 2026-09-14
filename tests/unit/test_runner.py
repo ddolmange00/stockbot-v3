@@ -1380,7 +1380,8 @@ def test_us_slot_runs_an_isolated_child_with_the_runner_env_file(tmp_path, monke
     """6천 종목 벌크를 매매 프로세스에 올리지 않는다 — 워커와 같은 명령행의 자식 프로세스."""
     _publish_clock(monkeypatch, datetime(2026, 6, 1, 12, 0, tzinfo=UTC))  # 21:00 KST = 08:00 ET
     sched = _us_scheduler(tmp_path)
-    artifact = sched._us_candidate_path("US_PREMARKET", "2026-06-01")
+    candidates_dir, _pattern = sched._us_candidate_glob("2026-06-01")
+    artifact = candidates_dir / "US_PREMARKET_2026-06-01.json"
 
     def _write():
         artifact.parent.mkdir(parents=True, exist_ok=True)
@@ -1415,12 +1416,54 @@ def test_a_stale_artifact_does_not_satisfy_the_slot(tmp_path, monkeypatch):
     """옛 산출이 그 자리에 있어도 이번 패스가 다시 쓰지 않았으면 실패다(존재 ≠ 산출)."""
     _publish_clock(monkeypatch, datetime(2026, 6, 1, 12, 0, tzinfo=UTC))
     sched = _us_scheduler(tmp_path)
-    artifact = sched._us_candidate_path("US_PREMARKET", "2026-06-01")
+    candidates_dir, _pattern = sched._us_candidate_glob("2026-06-01")
+    artifact = candidates_dir / "US_PREMARKET_2026-06-01.json"
     artifact.parent.mkdir(parents=True, exist_ok=True)
     artifact.write_text('{"run": 0}', encoding="utf-8")
     stale = artifact.stat().st_mtime - 3600
     os.utime(artifact, (stale, stale))
     _stub_us_child(monkeypatch)
+    key, mode, start, expiry = _us_slot()
+
+    assert sched._maybe_scan(key, mode, start, expiry, _at(21, 0)) is True
+    assert not sched._done_marker(key, "20260601").exists()
+
+
+def test_a_different_scan_mode_from_the_child_phase_still_satisfies_the_slot(tmp_path, monkeypatch):
+    """자식은 mode 를 인자로 받지 않고 **실행 시점 국면**으로 파일명을 정한다.
+
+    21:00 슬롯이 늦게 잡히거나 개장이 당겨지면 같은 패스가 ``US_INTRADAY_<date>.json`` 을 쓴다
+    (``us_scan._PHASE_TO_SCAN_MODE``). 부모가 슬롯 라벨로 파일명을 재조립하면 그 패스는 실제로
+    산출을 쓰고도 무산출로 읽혀 슬롯이 재시도로 소진된다 — 날짜만 고정하고 이름은 glob 한다.
+    """
+    _publish_clock(monkeypatch, datetime(2026, 6, 1, 12, 0, tzinfo=UTC))
+    sched = _us_scheduler(tmp_path)
+    candidates_dir, _pattern = sched._us_candidate_glob("2026-06-01")
+    intraday = candidates_dir / "US_INTRADAY_2026-06-01.json"
+
+    def _write():
+        intraday.parent.mkdir(parents=True, exist_ok=True)
+        intraday.write_text('{"run": 1}', encoding="utf-8")
+
+    _stub_us_child(monkeypatch, on_run=_write)
+    key, mode, start, expiry = _us_slot()
+
+    assert sched._maybe_scan(key, mode, start, expiry, _at(21, 0)) is True
+    assert sched._done_marker(key, "20260601").exists()
+
+
+def test_a_yesterday_dated_artifact_never_satisfies_todays_slot(tmp_path, monkeypatch):
+    """날짜는 여전히 고정 축이다 — 어제 자 파일을 이번 패스가 다시 써도 오늘 산출이 아니다."""
+    _publish_clock(monkeypatch, datetime(2026, 6, 1, 12, 0, tzinfo=UTC))
+    sched = _us_scheduler(tmp_path)
+    candidates_dir, _pattern = sched._us_candidate_glob("2026-06-01")
+    yesterday = candidates_dir / "US_PREMARKET_2026-05-29.json"
+
+    def _write():
+        yesterday.parent.mkdir(parents=True, exist_ok=True)
+        yesterday.write_text('{"run": 1}', encoding="utf-8")
+
+    _stub_us_child(monkeypatch, on_run=_write)
     key, mode, start, expiry = _us_slot()
 
     assert sched._maybe_scan(key, mode, start, expiry, _at(21, 0)) is True

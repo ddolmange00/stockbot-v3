@@ -1083,20 +1083,25 @@ class _ScanScheduler:
             market_trading_date("US", now).replace("-", "")
         )
 
-    def _us_candidate_path(self, mode: str, observed_date: str) -> Path:
-        """이번 패스가 써야 할 후보 파일 경로.
+    def _us_candidate_glob(self, observed_date: str) -> tuple[Path, str]:
+        """이번 패스의 후보 산출 자리 — ``(candidates 디렉터리, 파일 glob)``.
 
         루트 해소 순서는 ``us_scan_runner.main`` 과 동일(env ``US_DATA_OBSERVE_DIR`` → us_paths
         기본), 파일명 규칙은 ``stockbot.strategies.us_candidate_writer.write_us_candidate_file``
-        의 dest(``US_<scan_mode>_<관측일>.json``)와 동일하다. 슬롯 라벨은 KR 모드와 겹치지 않게
-        ``US_`` 접두를 달고 있으므로 파일명용 scan_mode 로는 그 접두를 뗀다.
+        의 dest(``US_<scan_mode>_<관측일>.json``)와 동일하다.
+
+        scan_mode 를 부모가 재조립하지 않는 이유: 자식은 mode 를 인자로 받지 않고 **실행 시점의
+        US 국면**으로 scan_mode 를 정한다(``strategies.us_scan._PHASE_TO_SCAN_MODE`` —
+        PRE→PREMARKET · REGULAR→INTRADAY · AFTER/CLOSED→CLOSE). 슬롯 라벨로 파일명을 고정하면
+        국면이 갈린 패스(예: 개장 지연으로 REGULAR 에 도달)가 실제로 산출을 쓰고도 검증에서
+        무산출로 읽힌다. 날짜만 고정하고 mode 자리는 glob 으로 둔다.
         """
         from stockbot.shared.us_paths import US_DATA_OBSERVE_DIR
 
         observe_root = Path(
             self._settings.get("US_DATA_OBSERVE_DIR", US_DATA_OBSERVE_DIR) or US_DATA_OBSERVE_DIR
         )
-        return observe_root / "candidates" / f"US_{mode.removeprefix('US_')}_{observed_date}.json"
+        return observe_root / "candidates", f"US_*_{observed_date}.json"
 
     def _run_us_scan(self, mode: str) -> None:
         """US 스캔을 **자식 프로세스**로 집행한다(분석 워커와 같은 명령행).
@@ -1107,13 +1112,16 @@ class _ScanScheduler:
 
         무산출 방어: ``.us_scan.lock`` 경합 시 자식은 아무것도 쓰지 않고 exit 0 을 낸다
         (``us_scan_runner.main``). returncode 만 보면 "성공처럼 보이는 무산출"로 슬롯이 조용히
-        소진되므로, 이 패스가 실제로 산출 파일을 다시 썼는지(존재 + mtime ≥ 시작 시각)까지
-        확인하고 아니면 실패로 올린다(done 마커 없음 → 재시도 경로).
+        소진되므로, 이 패스가 실제로 오늘 자 후보 파일을 다시 썼는지(존재 + mtime ≥ 시작 시각)
+        까지 확인하고 아니면 실패로 올린다(done 마커 없음 → 재시도 경로). 어느 scan_mode 로
+        떨어졌는지는 자식의 국면이 정하므로 파일명은 glob 으로 찾고 **실제 이름**을 각인한다.
         """
         from stockbot.shared.utils.time_utils import market_trading_date
 
         started_at = time.time()
-        artifact = self._us_candidate_path(mode, market_trading_date("US", datetime.now(UTC)))
+        candidates_dir, pattern = self._us_candidate_glob(
+            market_trading_date("US", datetime.now(UTC))
+        )
         command = [
             repo_python(_REPO_ROOT, fallback=sys.executable),
             "-m", "stockbot.app.us_scan_runner",
@@ -1130,13 +1138,23 @@ class _ScanScheduler:
         tail = (proc.stderr or proc.stdout or "").strip()[-400:]
         if proc.returncode != 0:
             raise RuntimeError(f"us_scan_exit_{proc.returncode}: {tail}")
-        mtime = artifact.stat().st_mtime if artifact.is_file() else None
-        if mtime is None or mtime < started_at - _US_SCAN_MTIME_TOLERANCE_SEC:
+        floor = started_at - _US_SCAN_MTIME_TOLERANCE_SEC
+        written = sorted(
+            (
+                (path.stat().st_mtime, path)
+                for path in candidates_dir.glob(pattern)
+                if path.is_file()
+            ),
+            reverse=True,
+        )
+        fresh = [path for mtime, path in written if mtime >= floor]
+        if not fresh:
             raise RuntimeError(
-                f"us_scan_no_output {artifact.name}: "
-                + ("file absent" if mtime is None else "not rewritten by this pass")
+                f"us_scan_no_output {pattern}: "
+                + ("no candidate file" if not written else "not rewritten by this pass")
                 + f" (child exit 0, tail={tail})"
             )
+        artifact = fresh[0]
         # 자식의 펀넬 요약(``[us-scan] <date> phase=... written=N``)은 자식과 함께 사라진다 —
         # 마지막 요약 줄을 러너 로그에 승계한다.
         summary = next(
