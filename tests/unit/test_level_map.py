@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import random
 
-from trade.levels.level_map import (
+from stockbot.shared.contracts.candidate_schema import KeyLevels
+from stockbot.structure.level_map import (
     LevelMap,
     LevelMapParams,
     LevelZone,
@@ -17,7 +18,6 @@ from trade.levels.level_map import (
     nearest_support_zone_below,
     zone_entry_price,
 )
-from trade.shared.contracts.candidate_schema import KeyLevels
 
 
 def test_empty_keylevels_yields_empty_map() -> None:
@@ -368,7 +368,7 @@ def test_default_params_drift_guard() -> None:
     따라서 이 default 들이 값의 SSOT — 바꾸면 스캐너 산출(scenario_target·존 병합)이 조용히
     변한다. 의식적 변경만 통과하도록 문헌 prior 값을 핀(P0 _K_STOP_ATR 가드 동형).
     """
-    from trade.strategy.trade_plan import _K_TARGET_MIN_DIST_ATR
+    from stockbot.scenario.trade_plan import _K_TARGET_MIN_DIST_ATR
 
     p = LevelMapParams()
     assert p.weight_weekly == 3.0          # research/03 §7 W:3.0

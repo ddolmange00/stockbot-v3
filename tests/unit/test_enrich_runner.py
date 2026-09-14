@@ -10,9 +10,10 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
-from trade.strategy.engine_registry import EngineToggleConfig
-from trade.strategy.signals.enrich import enrich_runner
-from trade.strategy.signals.enrich.enrich_runner import (
+
+from stockbot.strategies.engine_registry import EngineToggleConfig
+from stockbot.strategies.signals.enrich import enrich_runner
+from stockbot.strategies.signals.enrich.enrich_runner import (
     ENRICH_RUNNERS,
     EnrichContext,
     run_enrichers,
@@ -158,7 +159,7 @@ class _StaleShortProvider:
         self._as_of = as_of
 
     def get_short_balances(self, symbol, trading_date):
-        from trade.strategy.signals.flow_signals.short_interest import ShortBalanceDay
+        from stockbot.strategies.signals.flow_signals.short_interest import ShortBalanceDay
         # cover_meets 가 성립하도록 급감 시계열(신호 자체는 발화 조건 충족)
         return [
             ShortBalanceDay(date="20260601", short_ratio_pct=2.0, balance_qty=1_000_000.0),
@@ -172,7 +173,7 @@ def test_stale_short_data_does_not_vote():
     이 신호는 SCREENER_SHORT_SQUEEZE_SETUP → T01_OPEN_UPSIDE(시가 상방 추격) 로 **진입 기하를
     고른다**. 묵은 잔고로 "스퀴즈 임박"을 판정하면 오늘의 진입 계획이 옛 사실 위에 세워진다.
     """
-    from trade.strategy.signals.enrich.flow import enrich_supply_short
+    from stockbot.strategies.signals.enrich.flow import enrich_supply_short
 
     votes = enrich_supply_short(
         "005930", "2026-07-21",
@@ -183,7 +184,7 @@ def test_stale_short_data_does_not_vote():
 
 def test_fresh_short_data_still_votes():
     """정상 공시 지연(실측 T+6)은 그대로 통과해야 한다 — 게이트가 정상 신호를 죽이면 안 된다."""
-    from trade.strategy.signals.enrich.flow import enrich_supply_short
+    from stockbot.strategies.signals.enrich.flow import enrich_supply_short
 
     votes = enrich_supply_short(
         "005930", "2026-07-21",
@@ -194,7 +195,7 @@ def test_fresh_short_data_still_votes():
 
 def test_unparsable_as_of_does_not_block():
     """날짜 파싱 불가 = 판정 불가 → 막지 않는다(기존 거동 보존·조용한 차단 금지)."""
-    from trade.strategy.signals.enrich.flow import _too_stale
+    from stockbot.strategies.signals.enrich.flow import _too_stale
 
     assert _too_stale(None, "2026-07-21", 6) is False
     assert _too_stale("garbage", "2026-07-21", 6) is False
@@ -202,6 +203,6 @@ def test_unparsable_as_of_does_not_block():
 
 def test_future_dated_data_is_not_silently_dropped():
     """미래 날짜는 신선도 문제가 아니라 별개 데이터 결함 — 여기서 삼키면 원인이 가려진다."""
-    from trade.strategy.signals.enrich.flow import _too_stale
+    from stockbot.strategies.signals.enrich.flow import _too_stale
 
     assert _too_stale("20260801", "2026-07-21", 6) is False

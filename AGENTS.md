@@ -26,9 +26,8 @@
 
 ## 현재 경로와 금지 경계
 
-- KR 코어: `trade/`
-- 표면: `dashboard/`, `surface/telegram/`, `surface/discord/`
-- US 코어: `us_trade/`(같은 골격, 통합 자본 — `ARCHITECTURE.md` §4). 별도 계획 트랙 없음
+- 단일 패키지 `stockbot/`(`ARCHITECTURE.md` §3). 시장별 세부 = `stockbot/markets/{kr,us}` + `us_*` 모듈, 통합 자본
+- 표면: `stockbot/surface/{dashboard,discord,telegram}`(무키). 격리 어댑터: `stockbot/integrations/toss`
 - 삭제된 구 패키지명이나 구 계획 문서를 현재 구현 근거로 사용하지 않는다.
 - `.claude/worktrees/`는 별도 Git 작업트리이므로 루트 작업의 권위·검색 근거에서 제외한다.
 - 대표님 명시 승인 없이 prod 주문, 실주문 점화, env·비밀 변경, kill 해제, launchd 활성화,

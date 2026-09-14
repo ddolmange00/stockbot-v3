@@ -33,7 +33,7 @@ def test_shadow_heartbeat_launchd_contract() -> None:
     assert job["ProgramArguments"] == [
         str(deploy_root / ".venv/bin/python"),
         "-m",
-        "trade.infra.runtime.runtime_watchdog",
+        "stockbot.app.runtime.runtime_watchdog",
         "--env-file",
         str(deploy_root / "env/trade.env"),
         "--threshold-sec",

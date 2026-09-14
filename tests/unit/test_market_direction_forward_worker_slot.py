@@ -52,8 +52,8 @@ def _wire(worker, monkeypatch, tmp_path):
 
 def _seed_inputs(state: Path, learning: Path, *, labels=("bull", "bull", "bear")) -> Path:
     """판정 원장 + 지수 캐시 — 정산기가 실제로 읽는 그 세 파일 중 둘(내부지표는 선택)."""
-    from trade.observe.market_context.krx_index_history import save_cache
-    from trade.shared.paths import (
+    from stockbot.markets.kr.market_context.krx_index_history import save_cache
+    from stockbot.shared.paths import (
         REGIME_PLAN_JUDGMENT_LOG_FILENAME,
         index_history_cache_path,
         regime_plan_dir,
@@ -84,7 +84,7 @@ def _seed_inputs(state: Path, learning: Path, *, labels=("bull", "bull", "bear")
 
 
 def _report(plan_dir: Path) -> dict:
-    from trade.learn.measurement.market_direction_forward import (
+    from stockbot.learning.measurement.market_direction_forward import (
         MARKET_DIRECTION_FORWARD_FILENAME,
     )
 
@@ -151,7 +151,7 @@ def test_a_failed_settle_leaves_no_stamp(monkeypatch, tmp_path):
     worker = _worker_module()
     _state, observe, _learning = _wire(worker, monkeypatch, tmp_path)
     monkeypatch.setattr(
-        "trade.learn.measurement.market_direction_forward.settle_market_direction_forward",
+        "stockbot.learning.measurement.market_direction_forward.settle_market_direction_forward",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("index cache unreadable")),
     )
     with pytest.raises(RuntimeError):
@@ -161,8 +161,8 @@ def test_a_failed_settle_leaves_no_stamp(monkeypatch, tmp_path):
 
 def test_internals_history_is_paired_into_the_report(monkeypatch, tmp_path):
     """내부지표 일 원장이 있으면 지표별 IC 축이 리포트에 실린다(없으면 0일·주장 없음)."""
-    from trade.shared.paths import market_internals_history_path
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.paths import market_internals_history_path
+    from stockbot.shared.utils.atomic_json import write_json
 
     worker = _worker_module()
     state, _observe, learning = _wire(worker, monkeypatch, tmp_path)

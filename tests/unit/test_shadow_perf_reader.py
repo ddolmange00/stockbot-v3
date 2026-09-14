@@ -10,30 +10,30 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from trade.infra.runtime.availability import (
+
+from stockbot.app.runtime.availability import (
     AvailabilitySession,
     AvailabilitySessionAuthority,
     write_session_authority,
 )
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.deny_ledger import DenyLedger, build_deny_record
-from trade.learn.exit_attribution import trade_event_partition_paths
-from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
-from trade.shared.contracts.candidate_schema import (
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.deny_ledger import DenyLedger, build_deny_record
+from stockbot.learning.exit_attribution import trade_event_partition_paths
+from stockbot.learning.measurement.shadow_trade_summary import load_shadow_closed_trades
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.contracts.trade_journal import (
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     ExitReason,
     ExitTier,
     TradeEvent,
     TradeEventType,
 )
-
-from dashboard.shadow_perf_reader import _SHADOW_BOOK_FILENAME, ShadowPerfReader
+from stockbot.surface.dashboard.shadow_perf_reader import _SHADOW_BOOK_FILENAME, ShadowPerfReader
 
 _TS = "2026-06-26T01:00:00+00:00"
 _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
@@ -157,7 +157,7 @@ def test_orphan_close_reaches_promotion_integrity_reason(tmp_path):
 
 
 def test_deny_write_failure_reaches_promotion_integrity_reason(tmp_path, monkeypatch):
-    import trade.learn.deny_ledger as deny_module
+    import stockbot.learning.deny_ledger as deny_module
 
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
@@ -605,7 +605,7 @@ def test_downside_deviation_denominator_is_all_observations(tmp_path):
 
     하방 관측만으로 나누면 손실이 드물수록 비율이 폭증해 얇은 표본에서 거짓 우수 신호가 된다.
     """
-    from dashboard.shadow_perf_reader import _downside_deviation
+    from stockbot.surface.dashboard.shadow_perf_reader import _downside_deviation
 
     # [+1, -1] → sqrt((0 + 1)/2) = 0.7071  (하방-only 분모였다면 1.0)
     assert _downside_deviation([1.0, -1.0]) == pytest.approx(0.70710678, rel=1e-6)
@@ -678,14 +678,14 @@ def _promote_decision_payload() -> dict:
     문자열을 손으로 적으면 이 테스트는 reader 만 검사하게 된다 — 실 엔진에서 ManageResult 를 받아
     ``to_dict()["decision"]`` 을 그대로 쓰면 producer 가 키/값을 바꿨을 때 여기서 red 가 된다.
     """
-    from trade.manage.models import (
+    from stockbot.position.models import (
         ManageContext,
         ManageParams,
         Position,
         PositionAction,
         PositionState,
     )
-    from trade.manage.position_manager import PositionManager
+    from stockbot.position.position_manager import PositionManager
 
     pos = Position(
         run_id="t", symbol="005930", entry_price=100.0, initial_stop=90.0,
@@ -715,8 +715,8 @@ def _write_closed_trade(
     승격은 ClosedTrade 계약에 필드가 없어 실 원장에서도 MANAGE_DECISION 이벤트로만 관측된다 —
     그래서 슬리브 귀속·promoted 표시를 검사하려면 이벤트 수준에서 만들어야 한다.
     """
-    from trade.shared.contracts.trade_journal import EntrySnapshot, Market, TradeSide
-    from trade.shared.quant.trade_attribution import PnlAttribution
+    from stockbot.shared.contracts.trade_journal import EntrySnapshot, Market, TradeSide
+    from stockbot.shared.quant.trade_attribution import PnlAttribution
 
     entry = EntrySnapshot(
         trade_id=trade_id, symbol="005930", market=Market.KOSPI, side=TradeSide.LONG,
@@ -799,9 +799,8 @@ def test_promoted_day_trade_stays_in_day_sleeve(tmp_path):
 
 def test_promote_action_literal_matches_position_action():
     """드리프트 락: reader 의 승격 action 사본 == PositionAction.PROMOTE_TO_SWING.value."""
-    from trade.manage.models import PositionAction
-
-    from dashboard.shadow_perf_reader import _PROMOTE_TO_SWING_ACTION
+    from stockbot.position.models import PositionAction
+    from stockbot.surface.dashboard.shadow_perf_reader import _PROMOTE_TO_SWING_ACTION
 
     assert PositionAction.PROMOTE_TO_SWING.value == _PROMOTE_TO_SWING_ACTION
 
@@ -902,8 +901,7 @@ def test_sleeve_decision_contract_is_pre_registered(tmp_path):
 
 def test_sleeve_vocabulary_matches_candidate_schema():
     """슬리브 어휘 락: 행 어휘 = candidate_schema.SLEEVES + UNKNOWN(슬리브 추가 시 화면에서 누락 금지)."""
-    from trade.shared.contracts.candidate_schema import SLEEVES
-
-    from dashboard.shadow_perf_reader import _SLEEVE_ROW_ORDER
+    from stockbot.shared.contracts.candidate_schema import SLEEVES
+    from stockbot.surface.dashboard.shadow_perf_reader import _SLEEVE_ROW_ORDER
 
     assert set(_SLEEVE_ROW_ORDER) == set(SLEEVES) | {"UNKNOWN"}

@@ -14,9 +14,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from trade.observe.providers.kis_market_investor_flow import fetch_kis_market_investor_flow
-from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.markets.kr.sources.kis_market_investor_flow import fetch_kis_market_investor_flow
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 
 def main() -> int:

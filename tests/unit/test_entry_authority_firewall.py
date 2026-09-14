@@ -36,15 +36,15 @@ one-way boundary that remains (core ↛ discord surface) is pinned separately in
 """
 from __future__ import annotations
 
-from trade.entry.watch.watcher import _PLAYBOOK_SPEC
-from trade.shared.contracts.candidate_schema import PLAYBOOKS
-from trade.shared.contracts.strategy_catalog import (
+from stockbot.entry.watch.watcher import _PLAYBOOK_SPEC
+from stockbot.shared.contracts.candidate_schema import PLAYBOOKS
+from stockbot.shared.contracts.strategy_catalog import (
     derive_engine_producer_playbooks,
     derive_grant_trigger_map,
     derive_ranker_granted_playbooks,
 )
-from trade.strategy.engine_registry import ENGINE_REGISTRY, EngineRole
-from trade.strategy.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
+from stockbot.strategies.engine_registry import ENGINE_REGISTRY, EngineRole
+from stockbot.strategies.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
 
 # The entry-authority surface engines may grant today (a new entry behavior = a deliberate edit).
 _PINNED_ENGINE_PLAYBOOKS = frozenset(
@@ -212,7 +212,8 @@ def test_ranker_grant_helper_enforces_pin_membership() -> None:
     """검수 MINOR-2(2026-07-06): 랭커-부여의 유일 출구 `_grant_ranker_playbook` 이 핀 멤버십을
     집행한다 — 미등록 playbook 부여 시도 = fail-loud(핀 편집 없는 부여 표면 확장 차단)."""
     import pytest as _pytest
-    from trade.strategy.ranking.candidate_ranker import _grant_ranker_playbook
+
+    from stockbot.strategies.ranking.candidate_ranker import _grant_ranker_playbook
 
     granted: list[str] = []
     _grant_ranker_playbook(granted, "EVENT_CONTINUATION")

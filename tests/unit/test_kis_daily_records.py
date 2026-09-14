@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from trade.observe.feed.kis_daily_records import (
+
+from stockbot.markets.kr.feed.kis_daily_records import (
     DAILY_PAGE_MAX_ROWS,
     build_daily_chart_params,
     fetch_daily_history,

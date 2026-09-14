@@ -25,9 +25,9 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
-from trade.execute.shadow_broker import OrderType, Side
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.order_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.order_loop import (
     LoopLedger,
     _grow_pyramid_position,
     _position_for_setup,
@@ -36,13 +36,14 @@ from trade.infra.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
-from trade.manage.keys import make_position_key
-from trade.manage.models import ManageParams, Position, PositionAction, PositionState
-from trade.manage.position_store import PyramidAddMarker, RuntimeState
-from trade.manage.stop_manager import pyramid_new_stop
-from trade.risk.risk_engine import RiskEngine, RiskParams
-from trade.shared.kis.order_records import Holding, OrderExecution, OrderExecutionParseError
-from trade.shared.utils.env_loader import Settings
+from stockbot.execution.brokers.shadow_broker import OrderType, Side
+from stockbot.position.keys import make_position_key
+from stockbot.position.models import ManageParams, Position, PositionAction, PositionState
+from stockbot.position.position_store import PyramidAddMarker, RuntimeState
+from stockbot.position.stop_manager import pyramid_new_stop
+from stockbot.risk.risk_engine import RiskEngine, RiskParams
+from stockbot.shared.kis.order_records import Holding, OrderExecution, OrderExecutionParseError
+from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -822,8 +823,8 @@ def test_news_invalidation_exit_preempts_add(tmp_path):
 def test_pyramid_adds_none_is_legacy_noop(tmp_path):
     """구 호출부/테스트(pyramid_adds 미주입)에서 _manage_position 은 구 no-op(ADD 제안 로그만·제출 없음).
     order_tick 은 항상 주입하므로 이 경로는 _manage_position 직접 호출 시에만."""
-    from trade.infra.runtime.order_loop import _manage_position
-    from trade.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.app.runtime.order_loop import _manage_position
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
 
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0)
     pos = _armed_position()

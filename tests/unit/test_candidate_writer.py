@@ -2,15 +2,15 @@
 import json
 import typing
 
-from trade.observe.orchestration.candidate_writer import write_candidate_file
-from trade.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
-from trade.shared.contracts.instrument_evidence import (
+from stockbot.app.scan.candidate_writer import write_candidate_file
+from stockbot.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
+from stockbot.shared.contracts.instrument_evidence import (
     CandidateEvidence,
     EvidenceHealth,
     ScanRunEvidence,
     SourceEvidence,
 )
-from trade.shared.contracts.scanner_models import (
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     RankedCandidate,
@@ -234,7 +234,7 @@ class TestProvenanceStamp:
         cf = parse_candidate_file(json.loads(path.read_text(encoding="utf-8")))
         assert cf.provenance is not None
         assert cf.provenance.run_id == "trace999"
-        assert cf.provenance.generator == "trade.infra.scan_runner"
+        assert cf.provenance.generator == "stockbot.app.scan.scan_runner"
 
     def test_auto_run_id_when_omitted(self, tmp_path):
         path = _write_path(
@@ -328,8 +328,8 @@ class TestS5EntryStrategyAlignment:
         return data["candidates"][0].get("entry_strategy")
 
     def test_screener_primary_realigned_to_underlay_playbook(self, tmp_path):
-        from trade.strategy.labels import derive_entry_strategy_v0
-        from trade.strategy.ranking.screeners import SCREENER_SEPA_STAGE2
+        from stockbot.strategies.labels import derive_entry_strategy_v0
+        from stockbot.strategies.ranking.screeners import SCREENER_SEPA_STAGE2
         r = _make_ranked("005930", 1)
         r.scan_strategy = SCREENER_SEPA_STAGE2       # seed = BREAKOUT_WAIT
         r.entry_strategy = "BREAKOUT_WAIT"           # ranker 가 SCREENER seed 로 채운 값
@@ -347,7 +347,7 @@ class TestS5EntryStrategyAlignment:
         assert self._entry_strategy(tmp_path, r) == "BREAKOUT_WAIT"  # 무변경
 
     def test_screener_primary_no_grant_falls_back(self, tmp_path):
-        from trade.strategy.ranking.screeners import SCREENER_SEPA_STAGE2
+        from stockbot.strategies.ranking.screeners import SCREENER_SEPA_STAGE2
         r = _make_ranked("005930", 1)
         r.scan_strategy = SCREENER_SEPA_STAGE2
         r.entry_strategy = "BREAKOUT_WAIT"
@@ -568,7 +568,7 @@ def _make_seed_ranked(symbol: str, rank: int) -> RankedCandidate:
     provenance 태그를 직접 재현한다(리터럴 아님·정의 모듈 import)."""
     import dataclasses
 
-    from trade.strategy.watchlist import WATCHLIST_SEED_TAG
+    from stockbot.scenario.watchlist import WATCHLIST_SEED_TAG
 
     base = _make_ranked(symbol, rank)
     return dataclasses.replace(base, engine_votes=[*base.engine_votes, WATCHLIST_SEED_TAG])
@@ -642,8 +642,8 @@ class TestStructuralScenarioAndLadder:
 
     def test_ladder_legs_equal_trader_place_dynamic_ladder(self, tmp_path):
         """후보 leg1/leg2 == 트레이더 place_dynamic_ladder(동일 입력·impulse=None) — 이원화 0 증명."""
-        from trade.levels.level_map import build_structures_below
-        from trade.strategy.trade_plan import place_dynamic_ladder
+        from stockbot.scenario.trade_plan import place_dynamic_ladder
+        from stockbot.structure.level_map import build_structures_below
 
         ranked = self._ranked_with_supports("005930")
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
@@ -707,11 +707,11 @@ class TestStructuralScenarioAndLadder:
 # ---------------------------------------------------------------------------
 # ApproachFacts 조립 (W3-4): 각 재료 유/무 분기표 + omit-when-empty byte-parity
 # ---------------------------------------------------------------------------
-from trade.observe.orchestration.candidate_writer import (  # noqa: E402
+from stockbot.app.scan.candidate_writer import (  # noqa: E402
     _build_approach_facts,
     _to_candidate_item,
 )
-from trade.shared.contracts.candidate_schema import KeyLevels  # noqa: E402
+from stockbot.shared.contracts.candidate_schema import KeyLevels  # noqa: E402
 
 
 def _ranked_for_af(
@@ -802,7 +802,7 @@ class TestCandidateGradeStamp:
     """후보 등급(DK-18 S7(b))이 랭커 → writer → 파일 → 파서까지 관통하는지(생산자만 만들고 끝 금지)."""
 
     def test_grade_reaches_the_written_file_and_parses_back(self, tmp_path):
-        from trade.shared.contracts.candidate_schema import CandidateGrade
+        from stockbot.shared.contracts.candidate_schema import CandidateGrade
 
         r = _make_ranked("005930", 1)
         r.candidate_grade = CandidateGrade(
@@ -827,7 +827,7 @@ class TestCandidateGradeStamp:
 
     def test_grade_does_not_leak_into_trade_fields(self, tmp_path):
         """등급을 바꿔도 후보 계약의 나머지 전부가 동일해야 한다(진입 계약 무접촉)."""
-        from trade.shared.contracts.candidate_schema import CandidateGrade
+        from stockbot.shared.contracts.candidate_schema import CandidateGrade
 
         def _payload(grade: str | None) -> dict:
             r = _make_ranked("005930", 1)

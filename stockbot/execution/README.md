@@ -1,0 +1,68 @@
+# stockbot/execution — 집행 (발주 유일 지점)
+
+주문의 수명주기를 소유한다: 상태기계 → 브로커 제출 → 체결/거절 대조 → 소유권 판정.
+입력 = `EntryDecision`/청산 결정 · 출력 = 체결(fill) + OSM 전이 → `stockbot/position`·`stockbot/learning`.
+브로커에 상태를 바꾸는 호출을 내는 코드는 **이 패키지에만** 있다.
+
+## 1. 주문 수명주기 (KR)
+
+| 파일 | 진입점 | 소비자 |
+|---|---|---|
+| `order_state_machine.py` | `OrderStateMachine`·`OrderState`·`OrderEvent`·`OrderRecord`·`TransitionResult` | `app.runtime.order_loop`·execution |
+| `order_sidecar.py` | `OrderSidecarRegistry`·`OrderSidecar` | `order_loop` |
+| `order_reconciler.py` | `Reconciler`·`classify()`·`ReconcileFinding`·`MismatchCause` | `order_loop` |
+| `position_ownership.py` | `classify_holdings()`·`OwnershipStatus`·`OwnershipReport` | `order_loop` |
+
+## 2. 브로커 씸 (`brokers/`)
+
+| 파일 | 진입점 | 역할 |
+|---|---|---|
+| `brokers/broker_order_client.py` | `BrokerOrderClient` | 상태 변경 브로커 경로의 **유일한 구조적 타이핑 씸** |
+| `brokers/kis_order_client.py` | `KisOrderClient`(`submit_buy`/`submit_sell`/`cancel`/`replace`)·`OrderGateError`·`OrderAck` | KR 실주문 클라이언트(기본 잠김) |
+| `brokers/shadow_broker.py` | `PaperBroker`·`PaperBrokerParams`·`PaperFill` | 결정론 체결 시뮬레이터(shadow) |
+| `brokers/broker_order_view.py` | `BrokerOrderView`·`BrokerOrderStatus` | 브로커 진실 스냅샷(대조 씸) |
+| `brokers/kis_holding_view.py` | `build_paper_broker_views()`·`build_paper_entry_view()`·`build_paper_exit_view()` | 잔고 기반 브로커-뷰 추론 |
+
+## 3. US 레인 (`us_*` 규약)
+
+| 파일 | 진입점 | 역할 |
+|---|---|---|
+| `us_kis_order_client.py` | `UsKisOrderClient`·`UsOrderType`·`UsOrderGateError`·`order_excd()` | US 실주문(라이브 전용·지정가 전용) |
+| `us_order_state.py` | `UsOrderStateMachine`·`UsOrderState`·`UsOrderEvent`·`allowed_events()` | 순수·오프라인 OSM(PENDING 합법) |
+| `us_order_query.py` | `fetch_open_orders()`·`fetch_fills()`·`fetch_holdings()`·`parse_*()` | 미체결(nccs)·체결(ccnl)·잔고 read side |
+| `us_fill_reconcile.py` | `apply_fills()`·`reconcile_open_orders()` | 체결 진실 → OSM 델타(fail-closed) |
+| `us_order_churn.py` | `ChurnGuard` | 반복 발주 원천 차단 |
+| `us_shadow_book.py` | `UsShadowBook`·`UsPendingLeg`·`UsShadowPosition`·`replay_journal()` | US 반사실 장부(실주문 0·crash-only) |
+
+## 4. 계약·불변식
+
+- **발주 유일 지점**: 상태를 바꾸는 브로커 호출은 `brokers/kis_order_client.py`·`us_kis_order_client.py` 두 클라이언트뿐이고, 이를 호출하는 곳은 `../app/runtime/order_loop.py`(KR)·`../app/us_order_runner.py`(US) 다.
+- **3중 게이트(기본 잠김)**: `KIS_ENV=prod` ∧ `ENABLE_TRADING=true` ∧ `CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND`. 조건마다 **각자의** `OrderGateError` / `UsOrderGateError` 를 던진다(`_assert_can_trade`).
+- **발주 재시도 금지**: 제출 경로는 `retry_on_transport_error=False`·`retry_on_rate_limit=False` — 중복 발주 위험 차단.
+- **제출 실패 = UNKNOWN(fail-closed)**: `submit_buy`/`submit_sell` 이 raise 하면 OSM 은 UNKNOWN 으로 표시되고 reconcile 이 운명을 소유한다. 성공으로 강등하지 않는다.
+- **브로커가 진실**: 로컬 상태기계는 캐시다(`order_reconciler.py` docstring).
+- **US limit-only**: US 매수는 지정가 계열(`00`/`32` LOO/`34` LOC)만 — 시장가 매수 코드가 KIS 계약에 없다. `limit_price` ≤ 0 이면 제출 전에 `ValueError`.
+- **토스 격리**: 주문·포지션 관리 그래프는 `stockbot/integrations/toss` 를 import 하지 않는다(`tests/unit/test_process_boundary.py`).
+- **경로 비의존**: `stockbot.shared.paths` 를 import 하지 않는다 — 장부·사이드카 경로는 호출자가 주입한다(`UsShadowBook(path=...)`).
+
+## 5. 상태 파일·원장
+
+| 대상 | 경로 함수(`stockbot/shared/paths.py`) |
+|---|---|
+| KR shadow 장부 | `shadow_book_path()` · 비교팔 `shadow_comparison_book_dir()` |
+| US shadow 장부 | `stockbot/app/us_shadow_runner.py` 가 `US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"` 을 state 루트 아래로 주입 |
+| 런타임 주문·포지션 상태 | `../position/position_store.py` `RuntimeStateStore` → `<state_dir>/runtime_state.json` |
+| 체결·전이 저널 | `../learning/exit_attribution/journal_writer.py` |
+
+## 6. 테스트
+
+`tests/unit/` — `test_order_state_machine.py`·`test_order_sidecar.py`·`test_reconciler.py`·`test_broker_order_client.py`·`test_kis_order_client.py`·`test_kis_order_records.py`·`test_shadow_broker.py`·`test_broker_flow.py`·`test_position_ownership.py`·`test_us_order_state.py`·`test_us_order_reconcile.py`·`test_us_shadow_book.py`, 경계 = `test_process_boundary.py`.
+
+## 7. 알려진 한계 (코드 주석에서 확인된 것만)
+
+- `us_kis_order_client.py:33` — 모의(paper) 매도 TR 은 저장소 기준이 자기모순이라 **미확인**. 실전 TR 만 1차 출처로 확정돼 있다.
+- `us_order_query.py:8` — 잔고/미체결의 `OVRS_EXCG_CD` 코드 불일치는 미확인이며 조회측이 흡수한다.
+- `us_shadow_book.py:766,905` — 마지막 mark 가 장외/미확인(None)이면 무시세 강제청산을 사유와 함께 **유예**한다.
+- US 주문 러너는 별도 프로세스이며 현재 미기동이다(`../../ARCHITECTURE.md` §2).
+
+관련 문서: `../../ARCHITECTURE.md` §2·§5 · `../../PLAN.md`(LIVE 게이트).

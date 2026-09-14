@@ -29,31 +29,31 @@ import logging
 from datetime import UTC, datetime
 
 import httpx
-from trade.entry.conviction import ConvictionParams
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.observe_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.observe_loop import (
     ScenarioQueueReloader,
     build_observe_runtime,
     observe_once,
 )
-from trade.infra.runtime.order_loop import (
+from stockbot.app.runtime.order_loop import (
     LoopLedger,
     build_order_runtime,
     order_tick,
 )
-from trade.infra.runtime.shadow_lifecycle import ShadowBook, setup_candidate_map
-from trade.manage.keys import make_position_key
-from trade.manage.models import Position, PositionState
-from trade.manage.position_store import LadderTrigger, _ladder_trigger_from_dict
-from trade.shared.contracts.candidate_schema import (
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook, setup_candidate_map
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.position.keys import make_position_key
+from stockbot.position.models import Position, PositionState
+from stockbot.position.position_store import LadderTrigger, _ladder_trigger_from_dict
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.quant.risk_sizer import SizingParams
-from trade.shared.utils.env_loader import Settings
-
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.quant.risk_sizer import SizingParams
+from stockbot.shared.utils.env_loader import Settings
 from tests.unit import _live_keys as _lk
 
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -168,7 +168,7 @@ def _router(*, holdings_box, price_box, equity=_EQ):
 
 
 def _ladder_manage_params():
-    from trade.manage.models import ManageParams
+    from stockbot.position.models import ManageParams
     return ManageParams(
         arm_r=0.9,
         structure_lo_raise_enabled=False,
@@ -313,9 +313,9 @@ def test_g6a_candidate_missing_gate_skips(tmp_path):
 
 def test_g6b_unwired_direct_call_byte_identical(tmp_path):
     """G6: _tick_ladder 직접 호출(candidates_by_symbol 미전달=None) = 기존 거동 byte-identical."""
-    from trade.infra.runtime.order_loop import _tick_ladder
-    from trade.infra.runtime.shadow_lifecycle import LadderParams
-    from trade.shared.quant.limit_reaper import ReapParams
+    from stockbot.app.runtime.order_loop import _tick_ladder
+    from stockbot.app.runtime.shadow_lifecycle import LadderParams
+    from stockbot.shared.quant.limit_reaper import ReapParams
     runtime, rt = _rt(tmp_path, rows=[_balance_row(SYM, 21, _LEG1)], price=73000.0)
     ledger = LoopLedger()
     ledger.ladder_triggers[SYM] = _armed_trigger()
@@ -356,9 +356,9 @@ def test_g4b_gap_through_fill_preserved_when_invalidated(tmp_path):
     여전히 체결(§5 규약 불변 — invalidation reap 이 체결 평가를 선행하지 않음). 페이즈 직접 호출:
     e2e 는 protect SELL(stop_hit)이 같은 틱 선행해 F-2 직렬화로 no_submit 되는 기존 거동이라
     (게이트와 무관·G4b'가 그 불변을 검증) 페이즈-내 순서는 여기서 격리 검증한다."""
-    from trade.infra.runtime.order_loop import _tick_ladder
-    from trade.infra.runtime.shadow_lifecycle import LadderParams
-    from trade.shared.quant.limit_reaper import ReapParams
+    from stockbot.app.runtime.order_loop import _tick_ladder
+    from stockbot.app.runtime.shadow_lifecycle import LadderParams
+    from stockbot.shared.quant.limit_reaper import ReapParams
     runtime, rt = _rt(tmp_path, rows=[_balance_row(SYM, 21, _LEG1)], price=71000.0)
     ledger = LoopLedger()
     ledger.ladder_triggers[SYM] = _armed_trigger()
@@ -397,7 +397,7 @@ def test_g4b_prime_e2e_gap_through_not_reaped_by_gate(tmp_path):
 
 def test_g5_leg1_resting_gate_not_applied(tmp_path):
     """G5: leg1 미체결(open_buys resting) → hold leg1_resting — 게이트 미적용(leg1 무접촉 계약)."""
-    from trade.manage.position_store import OpenBuyIntent
+    from stockbot.position.position_store import OpenBuyIntent
     ledger = LoopLedger()
     ledger.ladder_triggers[SYM] = _armed_trigger()
     ledger.open_buys[SYM] = OpenBuyIntent(
@@ -547,7 +547,7 @@ def test_s4_shadow_pretouch_pass_not_invalidated(tmp_path):
 def test_b1_shadow_plan_invalidated_reap_stamps_fired_tokens(tmp_path, monkeypatch, caplog):
     """B1: EXIT-lean 보류로 fill 억제된 채 price<=plan_stop → 기존 plan_invalidated reap 이
     invalidation fired 토큰을 로그에 스탬프(reason 어휘·reap 거동 불변·기록만)."""
-    import trade.infra.runtime.shadow_lifecycle as sl
+    import stockbot.app.runtime.shadow_lifecycle as sl
     book, key, q1 = _book_with_leg1_filled(tmp_path)
     # 강제 EXIT-lean(체결 보류) — 게이트 대상 분기(step 7)를 결정론적으로 도달시킨다(상태 검증은 실 store).
     monkeypatch.setattr(sl, "should_allow_ladder_leg_add", lambda **kw: False)
@@ -571,9 +571,9 @@ def test_b1_shadow_plan_invalidated_reap_stamps_fired_tokens(tmp_path, monkeypat
 
 
 def _tick_ladder_direct(tmp_path, *, price, ledger, managed, candidates_by_key, fire_gate=None):
-    from trade.infra.runtime.order_loop import _tick_ladder
-    from trade.infra.runtime.shadow_lifecycle import LadderParams
-    from trade.shared.quant.limit_reaper import ReapParams
+    from stockbot.app.runtime.order_loop import _tick_ladder
+    from stockbot.app.runtime.shadow_lifecycle import LadderParams
+    from stockbot.shared.quant.limit_reaper import ReapParams
     runtime, rt = _rt(tmp_path, rows=[_balance_row(SYM, 42, _LEG1)], price=price)
     snap = PriceSnapshot(symbol=SYM, ts_iso=NOW, price=price)
     return _tick_ladder(

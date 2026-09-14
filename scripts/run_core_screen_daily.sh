@@ -15,13 +15,13 @@ ENV_FILE=env/trade.env
 echo "=== core_screen_daily $(date '+%Y-%m-%d %H:%M:%S') ==="
 
 echo "--- [1/4] 일봉 백필 (결측 날짜만)"
-$PY -m trade.observe.providers.krx_ohlcv_cache --env-file "$ENV_FILE" \
+$PY -m stockbot.markets.kr.sources.krx_ohlcv_cache --env-file "$ENV_FILE" \
   --lookback-days 10 --throttle-ms 400 || echo "[1/4] 백필 실패 — 기존 캐시로 진행"
 
 echo "--- [2/4] KIS 마스터 업종+밸류 스냅샷 갱신"
 $PY -c "
-from trade.observe.providers.kis_sector_master import load_or_build_taxonomy
-from trade.shared.paths import (
+from stockbot.markets.kr.sources.kis_sector_master import load_or_build_taxonomy
+from stockbot.shared.paths import (
     kis_sector_master_cache_path, kis_sector_names_cache_path, kis_value_master_cache_path,
 )
 t = load_or_build_taxonomy(

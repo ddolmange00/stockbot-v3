@@ -1,14 +1,15 @@
-"""Tests for KIS paper config resolution (trade/shared/kis/config.py)."""
+"""Tests for KIS paper config resolution (stockbot/shared/kis/config.py)."""
 from __future__ import annotations
 
 import pytest
-from trade.shared.kis.config import (
+
+from stockbot.shared.kis.config import (
     PAPER_TR_IDS,
     PROD_TR_IDS,
     KisConfigError,
     from_settings,
 )
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -100,7 +101,7 @@ def test_repr_does_not_leak_secrets():
 
 # -- KisQuoteOnlyConfig (SCAN-4/6: account-less quote stack for v3_discord) --------
 
-from trade.shared.kis.config import KisQuoteOnlyConfig, from_quote_settings  # noqa: E402
+from stockbot.shared.kis.config import KisQuoteOnlyConfig, from_quote_settings  # noqa: E402
 
 
 def _quote_settings(**overrides):

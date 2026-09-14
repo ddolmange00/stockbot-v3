@@ -4,7 +4,8 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
-from trade.shared.quant.us_cost_model import (
+
+from stockbot.markets.us.us_cost_model import (
     DEFAULT_US_COST,
     UsCostModel,
     realized_costs_usd,

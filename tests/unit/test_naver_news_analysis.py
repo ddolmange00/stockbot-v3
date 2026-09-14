@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from trade.application.news_analysis_loaders import build_naver_news_load
-from trade.application.produce_company_analysis import CompanyAnalysisRequest
-from trade.strategy.signals.event.news_velocity import NewsArticleRow
+from stockbot.analysis.news_analysis_loaders import build_naver_news_load
+from stockbot.analysis.produce_company_analysis import CompanyAnalysisRequest
+from stockbot.strategies.signals.event.news_velocity import NewsArticleRow
 
 
 def test_naver_news_load_keeps_only_pit_safe_verified_rows() -> None:

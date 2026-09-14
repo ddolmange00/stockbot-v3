@@ -6,11 +6,12 @@ correlated→유효 N=days). day-level permutation으로 day-clustering을 confo
 from __future__ import annotations
 
 import pytest
-from trade.learn.measurement.reject_tracker.breadth_cohort import (
+
+from stockbot.learning.measurement.reject_tracker.breadth_cohort import (
     BreadthEdgeReport,
     measure_breadth_edge,
 )
-from trade.learn.measurement.reject_tracker.tag_verdict import CandidateTagRecord
+from stockbot.learning.measurement.reject_tracker.tag_verdict import CandidateTagRecord
 
 
 def _rec(symbol, date, sha="abc"):

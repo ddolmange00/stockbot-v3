@@ -1,4 +1,4 @@
-from trade.observe.providers.linked_ideas import build_linked_ideas, pair_divergence
+from stockbot.analysis.linked_ideas import build_linked_ideas, pair_divergence
 
 
 def test_disabled_relation_never_reaches_surface() -> None:

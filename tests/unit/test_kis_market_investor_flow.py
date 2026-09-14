@@ -5,7 +5,8 @@
 import math
 
 import pytest
-from trade.observe.providers.kis_market_investor_flow import (
+
+from stockbot.markets.kr.sources.kis_market_investor_flow import (
     INVESTOR_BY_MARKET_TR_ID,
     KisMarketInvestorFlowParseError,
     fetch_kis_market_investor_flow,

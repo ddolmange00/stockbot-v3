@@ -8,7 +8,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.manage.anticipatory_exit import (
+
+from stockbot.position.anticipatory_exit import (
     AnticipatoryParams,
     AnticipatoryState,
     evaluate_anticipatory_exit,
@@ -128,15 +129,15 @@ def test_params_validation():
 # ================================================================= shadow 통합 (consider_anticipatory)
 from datetime import UTC, datetime  # noqa: E402
 
-from trade.infra.runtime.shadow_lifecycle import ShadowBook  # noqa: E402
-from trade.shared.contracts.candidate_schema import (  # noqa: E402
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook  # noqa: E402
+from stockbot.shared.contracts.candidate_schema import (  # noqa: E402
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot  # noqa: E402
-from trade.shared.quant.risk_sizer import SizingParams  # noqa: E402
-from trade.shared.utils.time_utils import market_trading_date  # noqa: E402
+from stockbot.shared.contracts.feed_models import PriceSnapshot  # noqa: E402
+from stockbot.shared.quant.risk_sizer import SizingParams  # noqa: E402
+from stockbot.shared.utils.time_utils import market_trading_date  # noqa: E402
 
 from ._shadow_keys import _has_pos, _pos  # noqa: E402
 

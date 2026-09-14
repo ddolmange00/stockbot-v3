@@ -12,7 +12,7 @@
 | `tests/fixtures/` | 외부 응답 원본 고정 샘플(HTML/JSON/CSV/XML) |
 | `tests/fixtures/kis/` | KIS 응답 고정 샘플(잔고·체결·정정취소 등) |
 
-패키지별 커버리지(해당 패키지를 import 하는 테스트 파일 수): `trade.shared` 382 · `trade.strategy` 170 · `trade.observe` 140 · `trade.infra` 137 · `trade.application` 89 · `trade.learn` 87 · `trade.entry` 83 · `us_trade` 71 · `trade.manage` 56 · `dashboard` 48 · `trade.risk` 26 · `trade.execute` 21 · `trade.levels` 17 · `scripts` 15 · `surface` 10.
+패키지별 커버리지(해당 패키지를 import 하는 테스트 파일 수): `stockbot.shared` 361 · `stockbot.markets` 190 · `stockbot.strategies` 164 · `stockbot.app` 131 · `stockbot.learning` 103 · `stockbot.analysis` 95 · `stockbot.surface` 82 · `stockbot.scenario` 74 · `stockbot.entry` 69 · `stockbot.position` 62 · `stockbot.market_data` 39 · `stockbot.execution` 36 · `stockbot.risk` 33 · `stockbot.portfolio` 23 · `stockbot.structure` 18 · `stockbot.integrations` 4 · `scripts` 14.
 
 ## 실행
 
@@ -26,7 +26,7 @@
 .venv\Scripts\python.exe -m pytest tests/ -q
 
 # lint
-.venv\Scripts\python.exe -m ruff check trade/ us_trade/ surface/ dashboard/ tests/ scripts/
+.venv\Scripts\python.exe -m ruff check stockbot/ tests/ scripts/
 ```
 
 **basetemp 주의(Windows)**: `--basetemp`를 짧은 경로로 주지 않으면 기본 `%TEMP%` 아래 긴 경로가 MAX_PATH를 넘겨 **권한 오류처럼 보이는 오탐**이 난다. 부분 실행에는 항상 짧은 basetemp를 붙인다.
@@ -59,5 +59,5 @@
 
 ## 알려진 한계
 
-- 통합 테스트는 1개뿐이다(데스크 워크플로). 나머지 끝→끝 검증은 단위 조합과 오프라인 리플레이 하네스(`trade/learn/measurement/*_replay.py`)가 담당한다.
+- 통합 테스트는 1개뿐이다(데스크 워크플로). 나머지 끝→끝 검증은 단위 조합과 오프라인 리플레이 하네스(`stockbot/learning/measurement/*_replay.py`)가 담당한다.
 - 새벽 KRX/pykrx 응답 가용성처럼 **오프라인 리플레이로 확인 불가한 계열**은 테스트로 닫히지 않는다 — 실가동 관측으로만 확인된다.

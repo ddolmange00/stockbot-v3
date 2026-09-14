@@ -9,7 +9,8 @@ import json
 import math
 
 import pytest
-from trade.observe.providers.kis_supply_short_providers import (
+
+from stockbot.markets.kr.sources.kis_supply_short_providers import (
     INVESTOR_PATH,
     INVESTOR_TR_ID,
     SHORT_SALE_PATH,
@@ -23,8 +24,8 @@ from trade.observe.providers.kis_supply_short_providers import (
     parse_kis_investor_flow,
     parse_kis_short_sale,
 )
-from trade.strategy.signals.enrich.flow import SupplyFlowProvider
-from trade.strategy.signals.flow_signals.supply_flow import compute_supply_flow_signal
+from stockbot.strategies.signals.enrich.flow import SupplyFlowProvider
+from stockbot.strategies.signals.flow_signals.supply_flow import compute_supply_flow_signal
 
 
 def _investor_row(date: str, frgn: str, orgn: str) -> dict[str, str]:

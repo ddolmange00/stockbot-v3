@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from trade.risk.risk_score_tracker import RiskScoreTracker
+from stockbot.risk.risk_score_tracker import RiskScoreTracker
 
 # ---------------------------------------------------------------------------
 # Helpers

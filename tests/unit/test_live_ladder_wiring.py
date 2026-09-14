@@ -26,10 +26,9 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
-from trade.entry.conviction import ConvictionParams
-from trade.execute.shadow_broker import OrderType, Side
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.order_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.order_loop import (
     LoopLedger,
     _build_ladder_for_candidate,
     _committed_open_risk_krw,
@@ -39,24 +38,25 @@ from trade.infra.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
-from trade.infra.runtime.shadow_lifecycle import LadderParams, ShadowBook
-from trade.manage.keys import make_position_key
-from trade.manage.models import Position, PositionState
-from trade.manage.position_store import (
+from stockbot.app.runtime.shadow_lifecycle import LadderParams, ShadowBook
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.execution.brokers.shadow_broker import OrderType, Side
+from stockbot.position.keys import make_position_key
+from stockbot.position.models import Position, PositionState
+from stockbot.position.position_store import (
     LadderTrigger,
     OpenBuyIntent,
     PyramidAddMarker,
     RuntimeState,
 )
-from trade.risk.risk_engine import RiskEngine, RiskParams
-from trade.shared.contracts.candidate_schema import (
+from stockbot.risk.risk_engine import RiskEngine, RiskParams
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.quant.risk_sizer import SizingParams
-
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.quant.risk_sizer import SizingParams
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -101,7 +101,7 @@ class _StubIndicators:
 
 
 def _settings(tmp_path) -> object:
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
     return Settings(
         {
             "KIS_ENV": "prod", "KIS_BASE_URL": PROD_URL, "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",  # S4 E2 LIVE-only
@@ -193,7 +193,7 @@ def _router(*, holdings_box, price_box, equity=_EQ):
 def _ladder_manage_params():
     """사다리 e2e 격리: arm/structure_lo_raise 가 leg2·leg3 를 stop_ratchet 로 해체하지 않게.
     (M-U9 arm_r=0.35 · M-U8 structure raise 는 본 파일 단위 테스트 범위 밖.)"""
-    from trade.manage.models import ManageParams
+    from stockbot.position.models import ManageParams
     return ManageParams(
         arm_r=0.9,
         structure_lo_raise_enabled=False,
@@ -237,7 +237,7 @@ def _ladder_candidate(
 
 def _wide_stop_rp():
     """P0-4 손절폭 상한을 넓게(사다리 zone 폭이 3% 초과라 기본 DAY 상한에 걸림 — 조립 로직 격리)."""
-    from trade.risk.risk_engine import RiskParams
+    from stockbot.risk.risk_engine import RiskParams
     return RiskParams(max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
 
 
@@ -548,7 +548,7 @@ def test_e2e_leg2_holds_until_price_touches(tmp_path):
 
 def test_leg2_reaped_when_volume_gone(tmp_path):
     """C4/M-U7: volume_gone 구거동(forecast_gated=False) → leg2 disarm. leg1 관리 지속."""
-    from trade.shared.quant.limit_reaper import ReapParams
+    from stockbot.shared.quant.limit_reaper import ReapParams
 
     runtime, rt, box, price_box = _rt_wide(
         tmp_path, price=75500.0, indicators=_StubIndicators(rvol=2.0, atr=2000.0),
@@ -812,8 +812,8 @@ def test_pre_grow_crash_marker_blocks_second_leg2(tmp_path):
     ledger.ladder_triggers[SYM] = _armed_trigger()
     managed = {SYM: _armed_position()}
     # persist_state closure (marker durable before broker call)
-    from trade.infra.runtime.order_loop import BootResult
-    from trade.manage.position_store import RehydratePlan
+    from stockbot.app.runtime.order_loop import BootResult
+    from stockbot.position.position_store import RehydratePlan
     boot = BootResult(managed={}, blocked_symbols=frozenset(), quarantined=frozenset(),
                       dropped=frozenset(), plan=RehydratePlan(
                           re_adopt=(), clamp_and_block=(), surplus_block=(), drop=(),
@@ -1096,7 +1096,7 @@ def test_parity_stop_ratchet_same_final_state(tmp_path):
 
 
 def _holding(symbol: str, qty: int):
-    from trade.shared.kis.order_records import Holding
+    from stockbot.shared.kis.order_records import Holding
     return Holding(symbol=symbol, qty=qty, avg_price=75000.0, current_price=75000.0)
 
 
@@ -1123,7 +1123,7 @@ def _ladder3_candidate(symbol: str = SYM) -> CandidateItem:
 
 def test_ladder_trigger_leg3_roundtrip_and_backcompat():
     """LadderTrigger leg3 필드: to_dict→from_dict 왕복 보존 + 구파일(leg3 키 부재) = None 하위호환."""
-    from trade.manage.position_store import _ladder_trigger_from_dict
+    from stockbot.position.position_store import _ladder_trigger_from_dict
 
     trig = replace(_armed_trigger(), leg3_price=71500.0, leg3_qty=10)
     back = _ladder_trigger_from_dict(trig.to_dict())
@@ -1135,7 +1135,7 @@ def test_ladder_trigger_leg3_roundtrip_and_backcompat():
 
 def test_ladder_trigger_leg3_invariants_fail_loud():
     """leg3 불변식: ①leg2>leg3>plan_stop ②both-or-neither ③anti-martingale(leg3_qty<=leg2_qty)."""
-    from trade.manage.position_store import StateStoreError
+    from stockbot.position.position_store import StateStoreError
 
     with pytest.raises(StateStoreError):
         replace(_armed_trigger(), leg3_price=72500.0, leg3_qty=10)   # leg3 >= leg2
@@ -1171,7 +1171,7 @@ def test_ladder_build_three_leg_parity_with_shadow(tmp_path):
 def test_e2e_leg3_rearm_after_leg2_grow_then_final_fill(tmp_path):
     """rearm e2e: leg3 보유 트리거 → leg2 터치·grow 후 트리거가 **rearm**(leg3 승격·disarm 아님) →
     다음 틱 leg3 터치 → grow → 트리거 해소(사다리 종료). 앞당김 추적 상태 승계 확인."""
-    from trade.shared.quant.limit_reaper import ReapParams
+    from stockbot.shared.quant.limit_reaper import ReapParams
 
     runtime, rt, box, price_box = _rt_wide(
         tmp_path, rows=[_balance_row(SYM, 21, avg=75000.0)], price=72000.0,

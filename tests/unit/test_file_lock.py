@@ -6,7 +6,8 @@ import time
 from pathlib import Path
 
 import pytest
-from trade.shared.utils.file_lock import try_lock_exclusive, unlock
+
+from stockbot.shared.utils.file_lock import try_lock_exclusive, unlock
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows CRT regression")

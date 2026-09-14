@@ -108,22 +108,22 @@ if str(_REPO) not in sys.path:
 # 아래 둘 다 keyless(주문·KIS 무관) 드레인이라 runner off 여도 desk 조작이 반영된다.
 #   · 포트폴리오 편입/제거 = 목표 원장 단일 writer(위 KP-3b 절)
 #   · 워치리스트 추가/삭제 = surface 요청 마커 적용
-from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore  # noqa: E402
-from trade.application.broker_report_intake import (  # noqa: E402
+from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore  # noqa: E402
+from stockbot.analysis.broker_report_intake import (  # noqa: E402
     drain_report_inbox,  # owner 가 넣은 증권사 리포트 PDF → 종목별 기록(로컬 파일만 · 네트워크 0)
     enrich_one_report_summary,
     load_symbol_names,
     pending_upload_count,
 )
-from trade.application.company_analysis_store import CompanyAnalysisStore  # noqa: E402
-from trade.application.evaluate_scenarios_jobs import (  # noqa: E402
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore  # noqa: E402
+from stockbot.analysis.evaluate_scenarios_jobs import (  # noqa: E402
     # 데스크가 남긴 EVALUATE_SCENARIOS 요청 판정(저장 분석·후보 파일만 읽음 · 네트워크 0 · 주문 0)
     ScenarioEvaluationJobError,
     ScenarioEvaluationJobStatus,
     ScenarioEvaluationJobStore,
     run_scenario_evaluation_job,
 )
-from trade.application.external_context_features import (  # noqa: E402
+from stockbot.analysis.external_context_features import (  # noqa: E402
     # DK-8: durable 결정 피처 번들 → 증거 결속 LLM 판단(로컬 Ollama · 주문/외부 API 콜 0)
     load_external_context_bundles,
     produce_symbol_judgment,
@@ -131,38 +131,37 @@ from trade.application.external_context_features import (  # noqa: E402
     settle_external_context_signals,
     store_symbol_judgments,
 )
-from trade.application.external_context_features import (  # noqa: E402
+from stockbot.analysis.external_context_features import (  # noqa: E402
     load_policy as load_external_context_policy,
 )
-from trade.application.filing_digest import (  # noqa: E402
+from stockbot.analysis.filing_digest import (  # noqa: E402
     # DK-3: 캐시된 DART 공시 원문 → 로컬 LLM 요약·키워드(공시 API 콜 0 · 판정 권한 0)
     TRANSPORT_REJECT_PREFIX,
     document_fingerprint,
     filing_digest_status,
     produce_filing_digest,
 )
-from trade.application.kis_live_chart_stream import (  # noqa: E402
-    KisLiveChartStream,
-    resolve_live_targets,
-)
-from trade.application.portfolio_admission_jobs import (  # noqa: E402
-    PortfolioAdmissionJobStatus,
-    drain_portfolio_admission_jobs,
-)
-from trade.application.public_figure_digest import (  # noqa: E402
+from stockbot.analysis.public_figure_digest import (  # noqa: E402
     TRANSPORT_REJECT_PREFIX as FIGURE_TRANSPORT_REJECT_PREFIX,
 )
-from trade.application.public_figure_digest import (  # noqa: E402
+from stockbot.analysis.public_figure_digest import (  # noqa: E402
     # owner 2026-08-26: 레이더 원문 실독 — 원문 fetch(피드 host 만) + 로컬 LLM 추출(주문 0)
     digest_cache_dir,
     fetch_post_document,
     produce_public_figure_digest,
     public_figure_digest_status,
 )
-from trade.application.public_figure_digest import (  # noqa: E402
+from stockbot.analysis.public_figure_digest import (  # noqa: E402
     document_fingerprint as figure_document_fingerprint,
 )
-from trade.application.quote_poll import (  # noqa: E402
+from stockbot.analysis.public_figure_feed import (  # noqa: E402
+    interpret_public_figure_post,
+)
+from stockbot.analysis.public_figure_store import (  # noqa: E402
+    PUBLIC_FIGURE_STORE_FILENAME,
+    PublicFigureStore,
+)
+from stockbot.analysis.quote_poll import (  # noqa: E402
     ACTIVE_INTERVAL_SEC,  # QL 2단 폴 — 데스크 조회용 현재가·전일대비(자동매매 무관·주문 0)
     BASE_INTERVAL_SEC,
     OFF_HOURS_ACTIVE_INTERVAL_SEC,
@@ -172,63 +171,94 @@ from trade.application.quote_poll import (  # noqa: E402
     poll_once,
     us_no_current_session_trade_reason,
 )
-from trade.application.refresh_desk_market_data import (  # noqa: E402
+from stockbot.analysis.refresh_desk_market_data import (  # noqa: E402
     refresh_desk_market_data,
 )
-from trade.application.watchlist_disclosure_feed import (  # noqa: E402
+from stockbot.analysis.watchlist_disclosure_feed import (  # noqa: E402
     POLL_INTERVAL_SECONDS as WATCHLIST_DISCLOSURE_POLL_SECONDS,
 )
-from trade.application.watchlist_disclosure_feed import (  # noqa: E402
+from stockbot.analysis.watchlist_disclosure_feed import (  # noqa: E402
     refresh_watchlist_disclosures,
 )
-from trade.infra.owner_requests import (  # noqa: E402
-    SEVERITY_ACTION,
-    SEVERITY_INFO,
-    OwnerRequest,
-    record_owner_requests,
-)
-from trade.infra.public_figure_store import (  # noqa: E402
-    PUBLIC_FIGURE_STORE_FILENAME,
-    PublicFigureStore,
-)
-from trade.infra.runtime.idle_policy import xkrx_calendar_or_none  # noqa: E402
-from trade.infra.surface_export import (  # noqa: E402
-    SurfaceWriterActiveError,
-    export_surface_snapshot,
-)
-from trade.infra.surface_intake import consume_watchlist_requests  # noqa: E402
-from trade.learn.exit_attribution.cohort_report import (  # noqa: E402
+from stockbot.app.runtime.idle_policy import xkrx_calendar_or_none  # noqa: E402
+from stockbot.learning.exit_attribution.cohort_report import (  # noqa: E402
     # S12-a2 cohort 슬롯 선행조건 — 원장 파티션 열거는 래퍼와 같은 SSOT 만 쓴다
     trade_event_partition_paths,
 )
-from trade.observe.providers.kis_quote_feed import build_quote_client  # noqa: E402
-from trade.observe.providers.kis_sector_master import (  # noqa: E402
+from stockbot.market_data.bars.kis_live_chart_stream import (  # noqa: E402
+    KisLiveChartStream,
+    resolve_live_targets,
+)
+from stockbot.markets.kr.calendar.market_session import KR_SESSION_COMPLETE  # noqa: E402
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client  # noqa: E402
+from stockbot.markets.kr.sources.kis_sector_master import (  # noqa: E402
     load_master_cache,  # KN-2 섹터 축 해소(업종명 — 추측 0·keyless 디스크 캐시)
     load_sector_names_cache,
 )
-from trade.observe.providers.kr_earnings_calendar import (  # noqa: E402
+from stockbot.markets.kr.sources.kr_earnings_calendar import (  # noqa: E402
     symbols_from_latest_candidates,
 )
-from trade.observe.providers.krx_short_balance_inbox import (  # noqa: E402
+from stockbot.markets.kr.sources.krx_short_balance_inbox import (  # noqa: E402
     STATE_UNSUPPORTED,
     build_short_balance_provider,
     drain_short_balance_inbox,
 )
-from trade.observe.providers.public_figure_feed import (  # noqa: E402
-    interpret_public_figure_post,
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar  # noqa: E402
+from stockbot.markets.us.calendar.us_session import (  # noqa: E402
+    ET,
+    US_REGULAR_CLOSE,
+    US_REGULAR_OPEN,
+    UsSessionPhase,
 )
-from trade.shared.contracts.candidate_schema import (  # noqa: E402
+from stockbot.markets.us.sources.kis_us_quote_feed import (  # noqa: E402
+    UsDisplayQuote,
+    UsQuoteUnavailable,
+    build_us_quote_client,
+    fetch_us_day_trade,
+    fetch_us_minute_history,
+    fetch_us_quote,
+    fetch_us_session_trade,
+)
+from stockbot.markets.us.sources.nasdaq_universe import (  # noqa: E402
+    refresh_us_universe_master,
+)
+from stockbot.markets.us.sources.sec_edgar_client import SecEdgarClient  # noqa: E402
+from stockbot.markets.us.sources.sec_submissions import SecSubmissionsClient  # noqa: E402
+from stockbot.markets.us.us_market_clock import (  # noqa: E402
+    latest_completed_session as latest_completed_us_session,
+)
+from stockbot.markets.us.us_market_clock import (  # noqa: E402
+    us_phase,
+)
+from stockbot.portfolio.portfolio_admission_jobs import (  # noqa: E402
+    PortfolioAdmissionJobStatus,
+    drain_portfolio_admission_jobs,
+)
+from stockbot.portfolio.us_portfolio import (  # noqa: E402
+    UsPortfolioJobStatus,
+    drain_us_portfolio_jobs,
+    load_us_portfolio,
+)
+from stockbot.scenario.watchlist import (  # noqa: E402
+    CURATION_WRITE_LOCK,
+    WatchlistCurationStore,
+    WatchlistPolicy,
+    evaluate_removal,
+    is_persistent_watchlist_record,
+    prune,
+    remove_registration,
+)
+from stockbot.shared.contracts.candidate_schema import (  # noqa: E402
     CandidateSchemaError,
     parse_candidate_file,
 )
-from trade.shared.contracts.company_analysis import FilingFinding  # noqa: E402
-from trade.shared.contracts.core_book import load_core_book  # noqa: E402
-from trade.shared.contracts.portfolio_ledger import load_target_set  # noqa: E402
-from trade.shared.contracts.shadow_comparison import (  # noqa: E402
+from stockbot.shared.contracts.company_analysis import FilingFinding  # noqa: E402
+from stockbot.shared.contracts.core_book import load_core_book  # noqa: E402
+from stockbot.shared.contracts.portfolio_ledger import load_target_set  # noqa: E402
+from stockbot.shared.contracts.shadow_comparison import (  # noqa: E402
     ShadowComparisonArm,
 )
-from trade.shared.market_session import KR_SESSION_COMPLETE  # noqa: E402
-from trade.shared.paths import (  # noqa: E402
+from stockbot.shared.paths import (  # noqa: E402
     DATA_LEDGER_DIR,
     DATA_STATE_DIR,
     candidates_dir,
@@ -254,70 +284,39 @@ from trade.shared.paths import (  # noqa: E402
     watchlist_disclosures_path,
     watchlist_path,
 )
-from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
-from trade.shared.us_session import (  # noqa: E402
-    ET,
-    US_REGULAR_CLOSE,
-    US_REGULAR_OPEN,
-    UsSessionPhase,
-)
-from trade.shared.utils.atomic_json import read_json_or_none, write_json  # noqa: E402
-from trade.shared.utils.env_loader import Settings, load_env  # noqa: E402
-from trade.shared.utils.process_probe import (  # noqa: E402
-    configure_utf8_stdio,
-    repo_python,
-    run_without_console,
-)
-from trade.shared.utils.time_utils import (  # noqa: E402
-    is_expired,
-    is_kr_manage_session,
-    market_trading_date,
-    utc_now,
-)
-from trade.strategy.watchlist import (  # noqa: E402
-    CURATION_WRITE_LOCK,
-    WatchlistCurationStore,
-    WatchlistPolicy,
-    evaluate_removal,
-    is_persistent_watchlist_record,
-    prune,
-    remove_registration,
-)
-
-from us_trade.observe.providers.kis_us_quote_feed import (  # noqa: E402
-    UsDisplayQuote,
-    UsQuoteUnavailable,
-    build_us_quote_client,
-    fetch_us_day_trade,
-    fetch_us_minute_history,
-    fetch_us_quote,
-    fetch_us_session_trade,
-)
-from us_trade.observe.providers.nasdaq_universe import (  # noqa: E402
-    refresh_us_universe_master,
-)
-from us_trade.observe.providers.sec_edgar_client import SecEdgarClient  # noqa: E402
-from us_trade.observe.providers.sec_submissions import SecSubmissionsClient  # noqa: E402
-from us_trade.observe.us_candidate_writer import (  # noqa: E402
-    read_observed_trading_date,
-)
-from us_trade.observe.us_market_clock import (  # noqa: E402
-    latest_completed_session as latest_completed_us_session,
-)
-from us_trade.observe.us_market_clock import (  # noqa: E402
-    us_phase,
-)
-from us_trade.paths import (  # noqa: E402
+from stockbot.shared.us_paths import (  # noqa: E402
     US_DATA_LEARNING_DIR,
     US_DATA_LEDGER_DIR,
     US_DATA_OBSERVE_DIR,
     US_DATA_STATE_DIR,
 )
-from us_trade.strategy.us_portfolio import (  # noqa: E402
-    UsPortfolioJobStatus,
-    drain_us_portfolio_jobs,
-    load_us_portfolio,
+from stockbot.shared.utils.atomic_json import read_json_or_none, write_json  # noqa: E402
+from stockbot.shared.utils.env_loader import Settings, load_env  # noqa: E402
+from stockbot.shared.utils.process_probe import (  # noqa: E402
+    configure_utf8_stdio,
+    repo_python,
+    run_without_console,
 )
+from stockbot.shared.utils.time_utils import (  # noqa: E402
+    is_expired,
+    is_kr_manage_session,
+    market_trading_date,
+    utc_now,
+)
+from stockbot.strategies.us_candidate_writer import (  # noqa: E402
+    read_observed_trading_date,
+)
+from stockbot.surface.owner_requests import (  # noqa: E402
+    SEVERITY_ACTION,
+    SEVERITY_INFO,
+    OwnerRequest,
+    record_owner_requests,
+)
+from stockbot.surface.surface_export import (  # noqa: E402
+    SurfaceWriterActiveError,
+    export_surface_snapshot,
+)
+from stockbot.surface.surface_intake import consume_watchlist_requests  # noqa: E402
 
 # ── 워커 로그 소유(회전) ────────────────────────────────────────────────────────
 # 이 프로세스의 stdout/stderr 는 곧 운영 로그다(사이클마다 analyze_stock 자식의 전체 출력을
@@ -532,12 +531,12 @@ def acquire_single_writer_lock() -> IO[str] | None:
     락은 프로세스가 죽으면 OS 가 자동 해제하므로 stale lock 청소가 필요 없다
     (POSIX fcntl · Windows msvcrt — ``trade.shared.utils.file_lock``).
     """
-    from trade.shared.utils.file_lock import try_lock_exclusive
+    from stockbot.shared.utils.file_lock import try_lock_exclusive
 
     state_dir, _observe_dir, _ledger_dir = worker_dirs()
     path = portfolio_admission_jobs_dir(state_dir) / _WRITER_LOCK_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(path, "a+", encoding="utf-8")  # noqa: SIM115 — 락 수명 = 프로세스 수명
+    handle = open(path, "a+", encoding="utf-8")  # noqa: SIM115
     if not try_lock_exclusive(handle, nonblocking=True):
         handle.close()
         return None
@@ -621,7 +620,7 @@ def _us_shadow_quote_symbols(path: Path) -> tuple[list[str], list[str]]:
         return [], []
     # DK-18 S12-b: 실물은 us_shadow_book.v2(커밋 995d42c4) — v1 핀은 US 섀도우 시세 폴을 통째로 죽였다.
     # 허용 집합은 external_context_features 와 같은 SSOT 를 쓴다(§3-K 전 인스턴스).
-    from trade.application.external_context_features import US_SHADOW_BOOK_SCHEMAS
+    from stockbot.analysis.external_context_features import US_SHADOW_BOOK_SCHEMAS
 
     if not isinstance(raw, dict) or raw.get("schema_version") not in US_SHADOW_BOOK_SCHEMAS:
         raise ValueError(f"unsupported US shadow book shape: {path}")
@@ -1153,7 +1152,7 @@ def _owner_request_short_balance(now: datetime) -> OwnerRequest | None:
             "루프백 수신기에 밀어 넣는다(2026-09-06 482파일 실적).",
         ),
         severity=SEVERITY_ACTION,
-        source="trade.observe.providers.krx_short_balance_inbox",
+        source="stockbot.markets.kr.sources.krx_short_balance_inbox",
         evidence={
             "state": fresh.state,
             "last_published_for": fresh.last_published_for,
@@ -1171,7 +1170,7 @@ def _owner_request_aaii_terms(now: datetime) -> OwnerRequest | None:
     확인하지 못한 사실(``LICENSE_STATUS``)은 코드 상수라 그것만으로는 "지금 owner 가 할 일"이
     되지 않는다 — 게이트가 닫혀 있거나, 켜고도 마지막 회차가 실패했을 때만 요청이다.
     """
-    from trade.observe.providers.aaii_sentiment import LICENSE_STATUS
+    from stockbot.markets.us.sources.aaii_sentiment import LICENSE_STATUS
 
     settings = _surface_settings()
     _state_dir, observe_dir, _ledger_dir = worker_dirs()
@@ -1201,7 +1200,7 @@ def _owner_request_aaii_terms(now: datetime) -> OwnerRequest | None:
             "(현재 사실) 끄고 비워 두는 것이 정직한 상태다.",
         ),
         severity=SEVERITY_ACTION,
-        source="trade.observe.providers.aaii_sentiment",
+        source="stockbot.markets.us.sources.aaii_sentiment",
         evidence={
             "enabled": enabled,
             "license_status": LICENSE_STATUS,
@@ -1218,7 +1217,7 @@ def _owner_request_spdr_terms(now: datetime) -> OwnerRequest | None:
     INFO 인 이유: 이 축은 섹터 소속 SSOT 가 아니라 관측·불일치 계량 전용(가중 0)이라 비어 있어도
     매매 판단이 바뀌지 않는다 — 헤더 배지를 켜서 owner 를 부를 일이 아니다.
     """
-    from us_trade.observe.providers.spdr_sector_holdings import LICENSE_STATUS
+    from stockbot.markets.us.sources.spdr_sector_holdings import LICENSE_STATUS
 
     settings = _surface_settings()
     _state_dir, observe_dir, _ledger_dir = worker_dirs()
@@ -1240,7 +1239,7 @@ def _owner_request_spdr_terms(now: datetime) -> OwnerRequest | None:
             "정본은 계속 NASDAQ 스크리너다.",
         ),
         severity=SEVERITY_INFO,
-        source="us_trade.observe.providers.spdr_sector_holdings",
+        source="stockbot.markets.us.sources.spdr_sector_holdings",
         evidence={
             "enabled": False,
             "license_status": LICENSE_STATUS,
@@ -1286,7 +1285,7 @@ def build_owner_request_notifier(env_file: str | None = None) -> Callable[[str],
         return None
     try:
         # import 는 여기서 — 자격증명이 없는 환경에서 표면 모듈을 끌어오지 않는다(다이제스트 관례).
-        from surface.telegram.notifier import TelegramNotifier
+        from stockbot.surface.telegram.notifier import TelegramNotifier
 
         notifier = TelegramNotifier.from_settings(load_env(env_file), timeout=4.0)
     except Exception as exc:  # env 판독 실패·표면 import 실패 — 워커는 계속 돈다
@@ -1509,7 +1508,7 @@ def _refresh_interpretation_once() -> bool:
     settings = _surface_settings()
     if not settings.get_bool("INTERPRETATION_BRIEF_ENABLED", True):
         return False
-    from trade.observe.market_context.interpretation_brief import (
+    from stockbot.analysis.interpretation_brief import (
         _DEFAULT_MODEL,
         refresh_interpretation_brief,
     )
@@ -1555,9 +1554,9 @@ def _start_interpretation_refresh() -> threading.Thread:
 
 def _latest_completed_sector_flow_date(now=None) -> str | None:
     """지수 캐시 거래일 집합에서 최신 완료 KR 세션(YYYY-MM-DD)을 고른다."""
-    from trade.observe.market_context.krx_index_history import load_cache
-    from trade.shared.market_session import latest_completed_session
-    from trade.shared.paths import index_history_cache_path
+    from stockbot.markets.kr.calendar.market_session import latest_completed_session
+    from stockbot.markets.kr.market_context.krx_index_history import load_cache
+    from stockbot.shared.paths import index_history_cache_path
 
     state_dir, _observe_dir, _ledger_dir = worker_dirs()
     dates = set()
@@ -2341,7 +2340,7 @@ def _run_candidate_grade_forward_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from trade.learn.measurement.candidate_grade_forward import settle_candidate_grade_forward
+    from stockbot.learning.measurement.candidate_grade_forward import settle_candidate_grade_forward
 
     # S11-g: US 후보 파일도 같은 동결 계약으로 정산(시장당 리포트 1개). 루트는 워커 US 규약과 동일.
     us_state_dir, us_observe_dir, us_learning_dir = _worker_us_roots()
@@ -2396,7 +2395,7 @@ def _run_market_direction_forward_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from trade.learn.measurement.market_direction_forward import (
+    from stockbot.learning.measurement.market_direction_forward import (
         settle_market_direction_forward,
     )
 
@@ -2440,7 +2439,7 @@ def _run_stock_direction_grade_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from trade.learn.measurement.stock_direction_grade import settle_stock_direction_grade
+    from stockbot.learning.measurement.stock_direction_grade import settle_stock_direction_grade
 
     rebuild = settle_stock_direction_grade(
         generated_at_utc=(now or utc_now()).isoformat(),
@@ -2493,7 +2492,7 @@ def _run_us_stock_direction_grade_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from us_trade.learn.measurement.us_stock_direction_grade import (
+    from stockbot.learning.us_stock_direction_grade import (
         settle_us_stock_direction_grade,
     )
 
@@ -2547,7 +2546,7 @@ def _run_event_window_cohort_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from trade.learn.measurement.event_window_cohort import settle_event_window_cohort
+    from stockbot.learning.measurement.event_window_cohort import settle_event_window_cohort
 
     report = settle_event_window_cohort(
         generated_at_utc=(now or utc_now()).isoformat(),
@@ -2636,16 +2635,16 @@ def _chart_series_integrity(series):
     합치려면 커널에 ``series_integrity(market, interval, labels, ...)`` 를 올려야 하고 그 파일은
     이 작업의 쓰기 경계 밖이라, 지금은 두 호출부가 같은 커널 함수를 부르는 형태로 둔다.
     """
-    from trade.shared.contracts.bar_integrity import (
-        UNKNOWN_INTEGRITY,
-        BarIntegrityError,
-        price_basis_of,
-    )
-    from trade.shared.kr_calendar import kr_is_open_day
-    from trade.shared.quant.bar_integrity import (
+    from stockbot.market_data.bar_integrity import (
         daily_series_integrity,
         expected_sessions_between,
         intraday_series_integrity,
+    )
+    from stockbot.markets.kr.calendar.kr_calendar import kr_is_open_day
+    from stockbot.shared.contracts.bar_integrity import (
+        UNKNOWN_INTEGRITY,
+        BarIntegrityError,
+        price_basis_of,
     )
 
     labels = [bar.date for bar in series.bars]
@@ -2691,7 +2690,7 @@ def _cross_tf_rows(by_symbol: dict, at_utc: str) -> list[dict]:
     기준선이 갈라질 때만 상수 편차로 드러나므로, 이 축이 없으면 뒤의 precision 대조는 표본 0 인
     채로 영원히 판정 불가다(= 생산자 없는 정산기).
     """
-    from trade.shared.quant.bar_integrity import (
+    from stockbot.market_data.bar_integrity import (
         cross_tf_basis_deviation,
         session_last_close,
     )
@@ -2751,9 +2750,9 @@ def _run_bar_integrity_census_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from trade.application.chart_series_store import ChartSeriesStore
-    from trade.shared.paths import bar_integrity_verdict_log_path
-    from trade.shared.utils.log_partition import append_dated_jsonl
+    from stockbot.analysis.chart_series_store import ChartSeriesStore
+    from stockbot.shared.paths import bar_integrity_verdict_log_path
+    from stockbot.shared.utils.log_partition import append_dated_jsonl
 
     at_utc = (now or utc_now()).isoformat()
     catalog = ChartSeriesStore(observe_dir).load_all()
@@ -2808,11 +2807,11 @@ def _ca_disclosure_events(observe_dir: Path) -> tuple[list[tuple[str, str]], set
     **못 잰 것 때문에** 떨어진다(원칙 D — unknown 을 negative 로 강등 금지). 호출부가 그 심볼을
     분모에서 빼고 ``uncovered_flags`` 로 따로 센다.
     """
-    from trade.shared.contracts.bar_integrity import (
+    from stockbot.markets.kr.signals.dart_disclosure import classify_disclosure
+    from stockbot.shared.contracts.bar_integrity import (
         CA_DISCLOSURE_CATEGORIES,
         CA_TITLE_TERMS_OUTSIDE_SEVERITY_TABLE,
     )
-    from trade.strategy.signals.fundamentals.dart_disclosure import classify_disclosure
 
     feed = read_json_or_none(watchlist_disclosures_path(observe_dir))
     rows = feed.get("rows") if isinstance(feed, dict) else []
@@ -2849,10 +2848,10 @@ def _run_suspect_ca_reconcile_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from trade.shared.contracts.bar_integrity import SUSPECT_CA_RECONCILE_HORIZON_SESSIONS
-    from trade.shared.paths import bar_integrity_verdict_log_path
-    from trade.shared.quant.bar_integrity import reconcile_suspect_ca
-    from trade.shared.utils.log_partition import dated_log_partition_paths
+    from stockbot.market_data.bar_integrity import reconcile_suspect_ca
+    from stockbot.shared.contracts.bar_integrity import SUSPECT_CA_RECONCILE_HORIZON_SESSIONS
+    from stockbot.shared.paths import bar_integrity_verdict_log_path
+    from stockbot.shared.utils.log_partition import dated_log_partition_paths
 
     log_path = bar_integrity_verdict_log_path(observe_dir)
     cutoff = (stamp_now - timedelta(days=_BAR_INTEGRITY_LOOKBACK_DAYS)).date()
@@ -2976,7 +2975,7 @@ def _run_kr_ohlcv_backfill_once(now: datetime | None = None) -> bool:
     if not _ANALYZE_ENV.exists():
         return False
     proc = run_without_console(
-        [_python(), "-m", "trade.observe.providers.krx_ohlcv_cache",
+        [_python(), "-m", "stockbot.markets.kr.sources.krx_ohlcv_cache",
          "--env-file", str(_ANALYZE_ENV), "--log-json"],
         cwd=str(_REPO), capture_output=True, text=True, timeout=1800,
     )
@@ -3593,13 +3592,13 @@ def _run_live_session_audit_once(now: datetime | None = None) -> bool:
     사이 세션의 감사는 만들지 않는다 — 소급 생성은 그 시점의 대기 계획·큐 같은 **현재 상태
     파일**을 지금 값으로 읽어 사실이 아닌 판정을 만든다.
     """
-    from trade.learn.measurement.live_session_audit import (
+    from stockbot.learning.measurement.live_session_audit import (
         audit_kr_session,
         audit_us_session,
     )
-    from trade.shared.kr_calendar import kr_is_open_day
-    from trade.shared.paths import live_session_audit_path
-    from trade.shared.us_calendar import UsTradingCalendar
+    from stockbot.markets.kr.calendar.kr_calendar import kr_is_open_day
+    from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+    from stockbot.shared.paths import live_session_audit_path
 
     stamp_now = now or utc_now()
     generated_at_utc = stamp_now.isoformat()
@@ -3799,9 +3798,9 @@ def _valid_kr_candidate(path: Path, *, mode: str, trading_date: str) -> bool:
 
 
 # 슬롯이 기대하는 mode → 스캔 쪽 **휴장 강등**이 대신 낼 수 있는 mode.
-# 근거(1차 출처 재확인): ``trade.infra.scan_profile_resolver._holiday_downgraded_profile`` 은
+# 근거(1차 출처 재확인): ``stockbot.app.scan.scan_profile_resolver._holiday_downgraded_profile`` 은
 # ``INTRADAY_HOT`` 하나만 ``CLOSE_REVIEW`` 로 낮춘다(그 외 profile 은 그대로 반환). legacy scan_mode
-# 접기(``trade.observe.scan_profile``)에서 INTRADAY_HOT→"INTRADAY" · CLOSE_REVIEW→"CLOSE" 이므로
+# 접기(``stockbot.markets.kr.scan_profile``)에서 INTRADAY_HOT→"INTRADAY" · CLOSE_REVIEW→"CLOSE" 이므로
 # 강등 산출 파일명은 ``KR_CLOSE_<거래일>.json`` 이다. 따라서 이 표는 INTRADAY 한 줄뿐이며
 # **PREMARKET 슬롯은 CLOSE 를 수용하지 않는다**(강등 규칙이 없는 자리까지 넓히면 장전 슬롯이 전날
 # 리뷰 산출로 만족돼 진짜 장전 스캔이 사라진다).
@@ -3835,7 +3834,7 @@ def _refresh_kr_research_scan_once() -> bool:
         return False
     mode, profile, trading_date = slot
     settings = _surface_settings()
-    from trade.infra.scan_runner import _runner_is_live
+    from stockbot.app.scan.scan_runner import _runner_is_live
 
     if _runner_is_live(settings) is not None:
         return False
@@ -3844,7 +3843,7 @@ def _refresh_kr_research_scan_once() -> bool:
         return False
     proc = run_without_console(
         [
-            _python(), "-m", "trade.infra.scan_runner",
+            _python(), "-m", "stockbot.app.scan.scan_runner",
             "--env-file", str(_ANALYZE_ENV),
             "--market", "KR",
             "--scan-mode", mode,
@@ -3891,10 +3890,10 @@ def _start_kr_research_scan() -> threading.Thread:
 # U-D DAY 레인 관측 창 — REGULAR 국면 INTRADAY 스캔 슬롯(ET 벽시계 (hour, minute)).
 # **UNMEASURED_PRIOR**: 10:00 은 옛 단일 슬롯(첫 30분 완결)을 그대로 승계했고 11:30/14:00 은 장중
 # 재발화 관측점을 만들기 위한 사전값이지 측정 결과가 아니다. 재교정 근거는 슬롯마다 영속되는
-# ``<US ledger>/observe/us_intraday_evidence-<date>.jsonl``(us_trade/observe/us_intraday.py) 이며,
+# ``<US ledger>/observe/us_intraday_evidence-<date>.jsonl``(stockbot/strategies/us_intraday.py) 이며,
 # 표본이 쌓이기 전에는 슬롯도 임계도 바꾸지 않는다.
 _US_INTRADAY_SLOT_PRIOR: tuple[tuple[int, int], ...] = ((10, 0), (11, 30), (14, 0))
-# 슬롯 하한 09:45 = 관측 커널의 최소 완료봉 15개(us_trade/observe/us_intraday.py:24 · 09:30 시가봉
+# 슬롯 하한 09:45 = 관측 커널의 최소 완료봉 15개(stockbot/strategies/us_intraday.py:24 · 09:30 시가봉
 # 필수)를 만족할 수 있는 가장 이른 시각. 그 전 슬롯은 구조적으로 evidence 0 이라 허용하지 않는다.
 _US_INTRADAY_SLOT_FLOOR = (US_REGULAR_OPEN.hour, US_REGULAR_OPEN.minute + 15)
 
@@ -4152,7 +4151,7 @@ def _refresh_us_scan_once() -> bool:
     # 바이트 다이제스트로 보는 이유: 새 스캔은 run_id·created_at_utc 가 반드시 달라 내용이 바뀌고,
     # 반대로 lock skip 은 파일을 건드리지 않는다 — 시계 해상도에 의존하지 않는 판정이다.
     before_digest = _artifact_digest(artifact)
-    command = [_python(), "-m", "us_trade.infra.us_scan_runner"]
+    command = [_python(), "-m", "stockbot.app.us_scan_runner"]
     if slot_key is not None:
         command += ["--slot", slot_key]  # evidence 원장 행에 각인될 슬롯 라벨
     proc = run_without_console(
@@ -4261,7 +4260,7 @@ def _run_us_sec_facts_bulk_once(now: datetime | None = None) -> bool:
     us_state, us_observe, _us_learning = _worker_us_roots()
     proc = run_without_console(
         [
-            _python(), "-m", "us_trade.observe.providers.sec_facts_store",
+            _python(), "-m", "stockbot.markets.us.sources.sec_facts_store",
             "--observe-dir", str(us_observe),
             "--us-state-dir", str(us_state),
             "--refresh-date", refresh_date,
@@ -4383,8 +4382,8 @@ def _run_us_8k_event_index_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from us_trade.observe.providers.sec_submissions import SecSubmissionsClient
-    from us_trade.observe.providers.us_edgar_fts import (
+    from stockbot.markets.us.sources.sec_submissions import SecSubmissionsClient
+    from stockbot.markets.us.sources.us_edgar_fts import (
         AcceptanceResolver,
         EdgarFtsConfig,
         refresh_us_8k_event_index,
@@ -4434,7 +4433,7 @@ def _run_us_8k_event_index_once(now: datetime | None = None) -> bool:
 
 def _no_new_screener_call(url: str) -> str:
     """스크리너 **신규 호출 금지** 훅 — 당일 캐시가 없으면 여기서 멈춘다(콜 예산 보호)."""
-    from us_trade.observe.providers.us_sector_provider import UsSectorScreenerError
+    from stockbot.markets.us.sources.us_sector_provider import UsSectorScreenerError
 
     raise UsSectorScreenerError(
         "SPDR 대조 슬롯은 스크리너를 새로 부르지 않는다(당일 캐시만 사용)"
@@ -4458,10 +4457,10 @@ def _run_us_sector_etf_holdings_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from us_trade.observe.providers.spdr_sector_holdings import (
+    from stockbot.markets.us.sources.spdr_sector_holdings import (
         refresh_us_sector_etf_holdings,
     )
-    from us_trade.observe.providers.us_sector_provider import (
+    from stockbot.markets.us.sources.us_sector_provider import (
         UsSectorParseError,
         UsSectorScreenerError,
         load_us_sectors,
@@ -4526,7 +4525,7 @@ def _run_aaii_sentiment_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from trade.observe.providers.aaii_sentiment import refresh_aaii_sentiment
+    from stockbot.markets.us.sources.aaii_sentiment import refresh_aaii_sentiment
 
     settings = _surface_settings()
     result = refresh_aaii_sentiment(
@@ -4566,7 +4565,7 @@ def _run_alpha_vantage_daily_once(now: datetime | None = None) -> bool:
     stamp = read_json_or_none(stamp_path)
     if isinstance(stamp, dict) and stamp.get("refresh_date") == refresh_date:
         return False
-    from us_trade.observe.providers.alpha_vantage import (
+    from stockbot.markets.us.sources.alpha_vantage import (
         ALPHA_VANTAGE_KEY_ENV,
         AlphaVantageConfig,
         refresh_alpha_vantage_daily,
@@ -4651,7 +4650,7 @@ _REGIME_PLAN_CHECK_SEC = 600
 
 
 def _run_regime_plan_once(now: datetime | None = None) -> bool:
-    from trade.application.regime_plan_runner import run_regime_plan
+    from stockbot.portfolio.regime_plan_runner import run_regime_plan
 
     plan = run_regime_plan(_surface_settings(), now=now)
     return plan.get("status") == "OK"
@@ -4687,7 +4686,7 @@ def _start_regime_plan() -> threading.Thread:
 # W9 러너 워치독 — 가동 요구 창에서 **죽은** 러너를 공식 런처로 되살린다(기동 위임만·종료 능력 0)
 # ══════════════════════════════════════════════════════════════════════════════════════
 # 근본 사실(2026-09-04): 러너가 개장 4시간 전 외부 종료된 뒤 아무도 되살리지 않아 그날 진입이 0
-# 이었다. 재기동 판정기 자체는 이미 있었다 — ``trade/infra/runtime/runtime_watchdog.py``(manifest·
+# 이었다. 재기동 판정기 자체는 이미 있었다 — ``stockbot/app/runtime/runtime_watchdog.py``(manifest·
 # heartbeat 대조 · proven-dead 만 재기동 · durable breaker). 없던 것은 **스케줄러**뿐이다(구 스케줄은
 # macOS LaunchAgent ``scripts/launchd/com.stockbot.v3.heartbeat.plist`` 라 Windows 에서 영원히 안
 # 돈다). 그래서 이 슬롯은 판정기를 새로 만들지 않고 **그 판정기를 워커 주기에 태운다**(OS 스케줄러
@@ -4708,7 +4707,7 @@ def _start_regime_plan() -> threading.Thread:
 # 쓰지 않는다). 주문 개방 env(ENABLE_TRADING 계열)는 읽지도 쓰지도 않는다(경로 자체가 없다).
 _RUNNER_WATCHDOG_CHECK_SEC = 300.0
 # heartbeat stale 임계 = 주기 3배(UNMEASURED_PRIOR — 실측 표본 없음). 러너 심장은 진행 pulse 로
-# 최소 30초마다 뛰므로(trade/infra/runtime/heartbeat.make_progress_pulse) 900초는 넉넉히 보수적이다.
+# 최소 30초마다 뛰므로(stockbot/infra/runtime/heartbeat.make_progress_pulse) 900초는 넉넉히 보수적이다.
 # 이 값은 "죽었다"의 판정이 아니라 **재기동 전 대기**다(진짜 판정 = 프로세스 부재).
 _RUNNER_WATCHDOG_STALE_PRIOR_SEC = 3 * _RUNNER_WATCHDOG_CHECK_SEC
 _RUNNER_WATCHDOG_STALE_ENV = "RUNNER_WATCHDOG_STALE_SEC"
@@ -4738,7 +4737,7 @@ _WATCHDOG_SKIP_KILL_ACTIVE = "skip_kill_active"
 _WATCHDOG_SKIP_OPERATOR_OFF = "skip_operator_off"
 _WATCHDOG_SKIP_NO_TRADE_ENV = "skip_no_trade_env"
 _WATCHDOG_START = "start"
-# 재기동 경로를 실제로 탄 사이클의 결과 라벨(SSOT = trade/infra/runtime/runtime_watchdog.py 반환값).
+# 재기동 경로를 실제로 탄 사이클의 결과 라벨(SSOT = stockbot/app/runtime/runtime_watchdog.py 반환값).
 # "stopped"(manifest 가 clean-exit 을 각인) 도 경보다 — **가동 요구 창 안에서** 재기동을 포기한
 # 것이므로 조용히 넘기면 "왜 안 떴나"가 어디에도 안 남는다(Windows 런처 stop 은 강제 종료라 이
 # 상태를 만들지 않는다 — 즉 이 값은 진짜 clean exit 일 때만 나온다).
@@ -4788,14 +4787,14 @@ def _runner_alive_now() -> bool | None:
 
 def _read_runner_heartbeat(state_root: Path, loop: str) -> dict | None:
     """러너 심장 판독(부재·손상 = None) — 판정기(run_watchdog_once)에 주입하는 reader."""
-    from trade.infra.runtime.heartbeat import read_heartbeat
+    from stockbot.app.runtime.heartbeat import read_heartbeat
 
     return read_heartbeat(state_root, loop)
 
 
 def _runner_heartbeat_age_sec(state_root: Path, now: datetime) -> float | None:
     """러너 심장의 최신 나이(초). 기록이 없거나 시각을 못 읽으면 ``None``(= 신선 아님)."""
-    from trade.infra.runtime.heartbeat import HEARTBEAT_LOOPS, heartbeat_age_seconds
+    from stockbot.app.runtime.heartbeat import HEARTBEAT_LOOPS, heartbeat_age_seconds
 
     ages: list[float] = []
     for loop in HEARTBEAT_LOOPS:
@@ -4894,7 +4893,7 @@ def _delegate_runner_restart(state_root: Path, detail: dict[str, object]) -> boo
     살아 있는데 새 부팅 각인을 못 본 경우도 성공으로 보고하되(더 띄우면 이중 기동이다) 사유를
     원장에 남긴다.
     """
-    from trade.infra.runtime.runtime_manifest import read_runtime_manifest
+    from stockbot.app.runtime.runtime_manifest import read_runtime_manifest
 
     desk = _desk_launcher()
     before = read_runtime_manifest(state_root)
@@ -4922,10 +4921,10 @@ def _delegate_runner_restart(state_root: Path, detail: dict[str, object]) -> boo
 
 def _run_runner_watchdog_once(now: datetime | None = None) -> dict[str, object]:
     """워치독 1회 — 판정 → (필요 시)재기동 위임 → 스탬프 → 원장. 반환 = 그 사이클의 사건 payload."""
-    from trade.infra.runtime.runtime_watchdog import run_watchdog_once
-    from trade.risk.kill_switch import read_active as read_kill_active
-    from trade.risk.kill_switch import read_pause_active
-    from trade.shared.paths import entry_pause_path, resolve_state_dir
+    from stockbot.app.runtime.runtime_watchdog import run_watchdog_once
+    from stockbot.risk.kill_switch import read_active as read_kill_active
+    from stockbot.risk.kill_switch import read_pause_active
+    from stockbot.shared.paths import entry_pause_path, resolve_state_dir
 
     moment = now or utc_now()
     settings = _surface_settings()
@@ -5030,8 +5029,8 @@ def _runner_watchdog_should_log(action: str) -> bool:
 
 def _runner_watchdog_event(payload: dict[str, object], *, observe_dir: Path) -> None:
     """관측 원장 append(fail-soft) — 원장 실패가 워치독을 죽이지 않는다."""
-    from trade.shared.paths import runner_watchdog_log_path
-    from trade.shared.utils.atomic_json import append_jsonl
+    from stockbot.shared.paths import runner_watchdog_log_path
+    from stockbot.shared.utils.atomic_json import append_jsonl
 
     try:
         append_jsonl(runner_watchdog_log_path(observe_dir), payload)
@@ -5046,7 +5045,7 @@ def _write_runner_watchdog_stamp(event: dict[str, object], *, observe_dir: Path)
     실제로 탄 사이클에만 갱신되므로, 워치독 자체의 생존을 그 파일의 신선도로 판단하면 워치독의
     조용한 정지를 놓친다.
     """
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     try:
         write_json(observe_dir / _RUNNER_WATCHDOG_STAMP, {
@@ -5248,7 +5247,7 @@ def install_rotating_worker_log(observe_dir: Path) -> Path | None:
     logger.handlers = [handler]
     sys.stdout = _RotatingLogWriter(logger, logging.INFO)
     sys.stderr = _RotatingLogWriter(logger, logging.ERROR)
-    # trade.shared.utils.logging.configure_logging 은 **import 시점**에 root StreamHandler 를
+    # stockbot.shared.utils.logging.configure_logging 은 **import 시점**에 root StreamHandler 를
     # 만들며 그때의 sys.stdout 을 붙든다. 그 핸들러를 새 대역으로 옮기지 않으면 라이브러리
     # 로그만 회전 밖(런처 spawn 로그)으로 계속 흘러 상한이 새 나간다.
     for existing in logging.root.handlers:

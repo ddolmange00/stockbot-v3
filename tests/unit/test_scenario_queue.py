@@ -11,8 +11,9 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.entry.retest import SEM_BAR_INTEGRITY_DEGRADED, SEM_INTRADAY_APPROX
-from trade.entry.scenario_queue import (
+
+from stockbot.entry.retest import SEM_BAR_INTEGRITY_DEGRADED, SEM_INTRADAY_APPROX
+from stockbot.scenario.scenario_queue import (
     LEG1,
     LEG2,
     Archetype,
@@ -27,12 +28,12 @@ from trade.entry.scenario_queue import (
     _retest_hold_verdict,
     is_legal_transition,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.instrument_evidence import CandidateEvidence
+from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
 
 _NOW = datetime(2026, 6, 15, 0, 0, 0, tzinfo=UTC)
 
@@ -756,7 +757,7 @@ def test_whole_file_corrupt_fail_loud(tmp_path):
 # 분류돼 surface_intake 판독 실패와 감독 대상 크래시·재기동을 만들었다.
 
 def test_transient_permission_denied_is_retried_then_succeeds(tmp_path, monkeypatch):
-    from trade.shared.utils import atomic_json
+    from stockbot.shared.utils import atomic_json
 
     path = tmp_path / "scenario_queue.json"
     store = ScenarioQueueStore(path, lock_path=tmp_path / "q.lock")
@@ -782,7 +783,7 @@ def test_transient_permission_denied_is_retried_then_succeeds(tmp_path, monkeypa
 
 
 def test_permission_denied_exhaustion_is_unavailable_not_corrupt(tmp_path, monkeypatch):
-    from trade.shared.utils import atomic_json
+    from stockbot.shared.utils import atomic_json
 
     path = tmp_path / "scenario_queue.json"
     store = ScenarioQueueStore(path, lock_path=tmp_path / "q.lock")

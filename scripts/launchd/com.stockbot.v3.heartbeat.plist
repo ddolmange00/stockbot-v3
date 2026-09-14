@@ -13,7 +13,7 @@
   <array>
     <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
     <string>-m</string>
-    <string>trade.infra.runtime.runtime_watchdog</string>
+    <string>stockbot.app.runtime.runtime_watchdog</string>
     <string>--env-file</string>
     <string>/Users/ljm/STOCKBOT_V3/env/trade.env</string>
     <string>--threshold-sec</string>

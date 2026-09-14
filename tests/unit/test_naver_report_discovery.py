@@ -1,7 +1,8 @@
 import pytest
-from trade.application.broker_report_intake import ReportIntakeOutcome
-from trade.application.discover_broker_reports import discover_and_intake_naver_reports
-from trade.observe.providers.naver_report_discovery import (
+
+from stockbot.analysis.broker_report_intake import ReportIntakeOutcome
+from stockbot.analysis.discover_broker_reports import discover_and_intake_naver_reports
+from stockbot.markets.kr.sources.naver_report_discovery import (
     NaverReportDiscoveryError,
     ReportPdfCandidate,
     discover_report_pdfs,

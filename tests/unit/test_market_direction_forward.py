@@ -11,7 +11,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.learn.measurement.market_direction_forward import (
+
+from stockbot.learning.measurement.market_direction_forward import (
     BRIER_NO_PROBABILITY,
     DROP_BASE_CLOSE_MISSING,
     DROP_MALFORMED_ROW,
@@ -149,7 +150,7 @@ def test_internals_ic_pairs_only_days_with_a_real_value():
     }
     verdict = summarize_horizon(outcomes, 1, internals=internals)
     # 결측일(SESSIONS[2])을 뺀 3 쌍만으로 계산돼야 한다 — 0 으로 채웠다면 값이 달라진다.
-    from trade.shared.quant.information_coefficient import spearman_ic
+    from stockbot.learning.information_coefficient import spearman_ic
 
     forwards = [
         o.forward_return_pct

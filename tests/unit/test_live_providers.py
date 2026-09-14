@@ -10,9 +10,10 @@ state 루트는 tmp 로 격리한다(실 ``data/state`` 판독 금지).
 from __future__ import annotations
 
 import pytest
-import trade.observe.orchestration.live_providers as lp
-from trade.shared.paths import kis_value_master_cache_path
-from trade.shared.utils.env_loader import Settings
+
+import stockbot.app.scan.live_providers as lp
+from stockbot.shared.paths import kis_value_master_cache_path
+from stockbot.shared.utils.env_loader import Settings
 
 
 def _offline_taxonomy(monkeypatch):
@@ -134,7 +135,7 @@ def _write_ohlcv_cache_date(
     """
     import json
 
-    from trade.shared.paths import market_ohlcv_cache_dir
+    from stockbot.shared.paths import market_ohlcv_cache_dir
 
     cache_dir = market_ohlcv_cache_dir(tmp_path)
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -176,13 +177,13 @@ def _seed_sector_rs_cache(tmp_path, *, dates=_RS_DATES, version: int = 2, caps=N
 
 def _seed_value_master(tmp_path, caps_100m: dict) -> None:
     """KIS 밸류 마스터 스냅샷(시총 폴백 소스)을 tmp state 루트에 심는다(억원 단위)."""
-    from trade.observe.providers.kis_sector_master import (
+    from stockbot.markets.kr.sources.kis_sector_master import (
         KisValueRow,
         KisValueSnapshot,
         ValueMetrics,
         save_value_master_cache,
     )
-    from trade.shared.paths import kis_value_master_cache_path
+    from stockbot.shared.paths import kis_value_master_cache_path
 
     save_value_master_cache(
         kis_value_master_cache_path(tmp_path),
@@ -243,7 +244,7 @@ def test_sector_rs_tags_reach_the_candidate_enricher_only_when_the_cache_is_warm
     후보 파일의 sector 태그는 ``enrich_sector`` 가 이 provider 로부터 만든다. 소스만 살리고
     소비자까지 흐르는지 확인하지 않으면 "생산자만 만들고 끝"이 된다(§3-O).
     """
-    from trade.strategy.signals.enrich.momentum import TAG_SECTOR_LEADING, enrich_sector
+    from stockbot.strategies.signals.enrich.momentum import TAG_SECTOR_LEADING, enrich_sector
 
     _seed_taxonomy(monkeypatch)
     cold = lp.build_sector_rs_provider("20260903", "KR", settings=_isolated(tmp_path))
@@ -367,7 +368,7 @@ def test_supply_builder_uses_the_shared_daily_cache_root_and_short_builder_is_go
     잔고는 소스가 사라졌고 KIS 공매도 *거래량*은 등가가 아니다. 빌더 seam 을 남겨 두면 다음
     배선이 거기에 거래량을 끼워 넣어 "급감=커버=스퀴즈" 해석이 조용히 거짓이 된다.
     """
-    from trade.shared.paths import krx_supply_short_cache_dir
+    from stockbot.shared.paths import krx_supply_short_cache_dir
 
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
 
@@ -396,7 +397,7 @@ def test_supply_builder_without_kis_client_returns_none(tmp_path):
 def _write_master(state_dir, markets):
     import json
 
-    from trade.shared.paths import kis_sector_master_cache_path
+    from stockbot.shared.paths import kis_sector_master_cache_path
 
     path = kis_sector_master_cache_path(state_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -430,7 +431,7 @@ def test_kis_master_name_fn_builds_cache_once_when_missing(monkeypatch, tmp_path
         calls.append((client, value_cache_path))
         _write_master(tmp_path, {"KOSPI": {"005930": ["삼성전자", "ST", "0027", "0009", "0000"]}})
 
-    import trade.observe.providers.kis_sector_master as ksm
+    import stockbot.markets.kr.sources.kis_sector_master as ksm
 
     monkeypatch.setattr(ksm, "load_or_build_taxonomy", fake_build)
     lookup = lp.build_kis_master_name_fn(Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"))
@@ -442,7 +443,7 @@ def test_kis_master_name_fn_builds_cache_once_when_missing(monkeypatch, tmp_path
 
 def test_kis_master_name_fn_is_fail_soft_when_master_unavailable(monkeypatch, tmp_path):
     """마스터를 만들지도 읽지도 못하면 예외 없이 빈 이름 — 스캔은 계속된다(날조 0)."""
-    import trade.observe.providers.kis_sector_master as ksm
+    import stockbot.markets.kr.sources.kis_sector_master as ksm
 
     def boom(**_kwargs):
         raise OSError("no network")
@@ -520,7 +521,7 @@ def test_live_provider_assembles_with_krx_locked_and_never_logs_in(tmp_path, mon
     import importlib
 
     with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("trade.observe.providers.krx_session")
+        importlib.import_module("stockbot.markets.kr.sources.krx_session")
     # 마스터 재다운로드는 이 테스트 범위 밖(네트워크 0) — 이미 놓아둔 캐시를 쓰게 한다.
     monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda *_a, **_kw: None)
 
@@ -551,7 +552,7 @@ def test_live_assembly_installs_the_kr_daily_source_config_in_this_process(tmp_p
     breadth 는 캐시를 안 거치고 ``fetch_ohlcv_by_ticker_with_source`` 를 직접 부르므로 설치 지점은
     일봉 provider 조립이어야 한다.
     """
-    from trade.observe.providers import krx_ohlcv
+    from stockbot.markets.kr.sources import krx_ohlcv
 
     monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda *_a, **_kw: None)
     krx_ohlcv.configure_daily_source(krx_ohlcv.DailySourceConfig())
@@ -572,7 +573,7 @@ def test_live_assembly_warns_when_the_openapi_key_is_absent(tmp_path, monkeypatc
     """키 부재는 조용히 넘기지 않는다 — 1차가 통째로 빠지는 사실이 사유로 남아야 한다."""
     import logging
 
-    from trade.observe.providers import krx_ohlcv
+    from stockbot.markets.kr.sources import krx_ohlcv
 
     monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda *_a, **_kw: None)
     _write_value_master(tmp_path, "20260903")
@@ -588,7 +589,7 @@ def test_live_assembly_warns_when_the_openapi_key_is_absent(tmp_path, monkeypatc
 
 def test_live_provider_marks_stale_membership_instead_of_pretending_fresh(tmp_path, monkeypatch):
     """멤버십이 오늘자가 아니면 STALE + 사유 — 신규상장 누락이 OK 로 위장되던 사고의 회귀 락."""
-    from trade.shared.contracts.instrument_evidence import EvidenceHealth
+    from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 
     monkeypatch.setattr(lp, "build_kis_sector_taxonomy", lambda *_a, **_kw: None)
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
@@ -607,7 +608,7 @@ def test_live_provider_marks_stale_membership_instead_of_pretending_fresh(tmp_pa
 
 def test_live_provider_without_kis_credentials_fails_loud(tmp_path, monkeypatch):
     """KIS 자격증명 부재 = 빈 스캔 날조가 아니라 KisConfigError(원칙 D)."""
-    from trade.shared.kis.config import KisConfigError
+    from stockbot.shared.kis.config import KisConfigError
 
     monkeypatch.setattr(lp, "_shared_quote_client_or_none", lambda _s: None)
     with pytest.raises(KisConfigError):

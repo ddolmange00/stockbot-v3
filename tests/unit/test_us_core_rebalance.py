@@ -13,17 +13,9 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.shared.contracts.core_screen import save_core_screen_snapshot
-from trade.shared.contracts.us_core_book import (
-    SIDE_BUY,
-    SIDE_SELL,
-    load_us_core_book,
-    load_us_core_fills,
-    load_us_core_status,
-)
 
-from us_trade.manage import us_core_rebalance as lane
-from us_trade.manage.us_core_rebalance import (
+from stockbot.portfolio import us_core_rebalance as lane
+from stockbot.portfolio.us_core_rebalance import (
     EXCLUDE_LIQUIDITY_UNKNOWN,
     EXCLUDE_NON_COMMON_EQUITY,
     EXCLUDE_SCREEN_CLOSE_UNKNOWN,
@@ -44,7 +36,15 @@ from us_trade.manage.us_core_rebalance import (
     run_us_core_lane,
     select_us_core_targets,
 )
-from us_trade.strategy.us_core_screen import UsScreenInput, build_us_core_screen
+from stockbot.shared.contracts.core_screen import save_core_screen_snapshot
+from stockbot.shared.contracts.us_core_book import (
+    SIDE_BUY,
+    SIDE_SELL,
+    load_us_core_book,
+    load_us_core_fills,
+    load_us_core_status,
+)
+from stockbot.strategies.us_core_screen import UsScreenInput, build_us_core_screen
 
 _MODE = "counterfactual"
 _SCREEN_DATE = "2026-08-31"
@@ -175,7 +175,7 @@ def test_selection_refuses_non_common_equity_listings():
 
 
 def test_selection_refuses_a_kr_snapshot():
-    from trade.shared.contracts import core_screen as cs
+    from stockbot.shared.contracts import core_screen as cs
 
     kr = cs.CoreScreenSnapshot(
         market=cs.MARKET_KR, trading_date=_SCREEN_DATE, generated_at_utc=_NOW,
@@ -461,7 +461,7 @@ def test_lane_imports_no_order_path():
             mods += [f"{node.module}.{a.name}" for a in node.names]
     forbidden = [
         m for m in mods
-        if m.startswith(("us_trade.execute", "trade.execute", "trade.risk"))
+        if m.startswith(("stockbot.execution", "stockbot.risk"))
         or "order" in m.lower() or "kis" in m.lower()
     ]
     assert not forbidden, forbidden
@@ -496,11 +496,10 @@ def test_runner_tick_runs_the_core_lane_without_touching_the_order_path(tmp_path
     """
     from datetime import UTC, datetime
 
-    from trade.shared.us_calendar import UsTradingCalendar
-    from trade.shared.utils.env_loader import Settings
-
-    from us_trade.infra.us_shadow_runner import run_tick
-    from us_trade.manage.us_shadow_book import UsShadowBook
+    from stockbot.app.us_shadow_runner import run_tick
+    from stockbot.execution.us_shadow_book import UsShadowBook
+    from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+    from stockbot.shared.utils.env_loader import Settings
 
     _write_screen(tmp_path / "observe", [_screen_input(i) for i in range(10)])
 
@@ -553,11 +552,10 @@ def test_runner_tick_holds_the_core_lane_on_an_env_typo(tmp_path):
     """env 오설정은 틱을 죽이지 않고 **CORE 레인만** 보류한다(계획 게이트와 같은 fail-safe 방향)."""
     from datetime import UTC, datetime
 
-    from trade.shared.us_calendar import UsTradingCalendar
-    from trade.shared.utils.env_loader import Settings
-
-    from us_trade.infra.us_shadow_runner import run_tick
-    from us_trade.manage.us_shadow_book import UsShadowBook
+    from stockbot.app.us_shadow_runner import run_tick
+    from stockbot.execution.us_shadow_book import UsShadowBook
+    from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+    from stockbot.shared.utils.env_loader import Settings
 
     _write_screen(tmp_path / "observe", [_screen_input(i) for i in range(10)])
 
@@ -647,7 +645,7 @@ def test_untrustworthy_journal_logs_critical(tmp_path, caplog):
     import logging
 
     _crash_tail_journal(tmp_path)
-    with caplog.at_level(logging.CRITICAL, logger="us_trade.manage.us_core_rebalance"):
+    with caplog.at_level(logging.CRITICAL, logger="stockbot.portfolio.us_core_rebalance"):
         _run(tmp_path, prices={"S000": 100.0})
     assert any(
         "us_core_lane_halted_ledger_untrustworthy" in r.getMessage()

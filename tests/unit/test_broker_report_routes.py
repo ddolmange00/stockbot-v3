@@ -10,15 +10,15 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.shared.contracts.broker_report import (
+
+from stockbot.shared.contracts.broker_report import (
     SYMBOL_CONFIDENCE_HIGH,
     SYMBOL_CONFIDENCE_UNMATCHED,
     BrokerReport,
 )
-from trade.shared.paths import broker_report_path, inbox_reports_dir
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.app import create_app
+from stockbot.shared.paths import broker_report_path, inbox_reports_dir
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.app import create_app
 
 _PDF = b"%PDF-1.4\n% minimal\n"
 

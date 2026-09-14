@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from trade.application.kis_live_chart_stream import (
+from stockbot.market_data.bars.kis_live_chart_stream import (
     heartbeat_reply,
     parse_kis_trade_frame,
     reconnect_delay,

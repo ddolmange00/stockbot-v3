@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-import us_trade.observe.providers.polymarket_macro as subject
-from us_trade.observe.providers.polymarket_macro import (
+import stockbot.markets.us.sources.polymarket_macro as subject
+from stockbot.markets.us.sources.polymarket_macro import (
     PolymarketMacroConfig,
     collect_polymarket_macro_probabilities,
     parse_registry,

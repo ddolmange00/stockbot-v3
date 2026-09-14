@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.trade_journal import (
+
+from stockbot.learning.trade_journal_cohort import (
+    CohortStats,
+    PriorWriteGateResult,
+    build_cohort_stats,
+    prior_write_gate,
+)
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     ClosedTrade,
     EntrySnapshot,
@@ -13,13 +20,7 @@ from trade.shared.contracts.trade_journal import (
     TradeSide,
     TradeStatus,
 )
-from trade.shared.quant.trade_attribution import PnlAttribution
-from trade.shared.quant.trade_journal_cohort import (
-    CohortStats,
-    PriorWriteGateResult,
-    build_cohort_stats,
-    prior_write_gate,
-)
+from stockbot.shared.quant.trade_attribution import PnlAttribution
 
 
 def _trade(

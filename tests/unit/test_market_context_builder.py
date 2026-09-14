@@ -3,17 +3,17 @@
 import datetime
 from typing import ClassVar
 
-from trade.observe.market_context.krx_index_history import save_cache
-from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
-from trade.observe.market_context.market_context_builder import (
+from stockbot.market_data.market_context.market_breadth import MarketBreadthSnapshot
+from stockbot.markets.kr.market_context.krx_index_history import save_cache
+from stockbot.markets.kr.market_context.market_context_builder import (
     build_market_context,
     refresh_market_context_cache_fallback,
 )
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.market_context import MarketContext
-from trade.shared.paths import index_history_cache_path, market_context_fallback_path
-from trade.shared.utils.atomic_json import read_json_or_none
-from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.market_context import MarketContext
+from stockbot.shared.paths import index_history_cache_path, market_context_fallback_path
+from stockbot.shared.utils.atomic_json import read_json_or_none
+from stockbot.strategies.signals.flow_signals.supply_flow import InvestorFlowDay
 
 
 def _snap(health="STRONG", adr=2.5, conc=20.0) -> MarketBreadthSnapshot:
@@ -192,7 +192,7 @@ def test_posture_none_without_index_bars():
 def test_load_board_flow_state(tmp_path):
     import json
 
-    from trade.observe.market_context.market_context_builder import load_board_flow_state
+    from stockbot.markets.kr.market_context.market_context_builder import load_board_flow_state
     p = tmp_path / "surface_snapshot.json"
     assert load_board_flow_state(None) is None
     assert load_board_flow_state(p) is None  # 부재 = None(inert)
@@ -214,8 +214,8 @@ def test_load_board_flow_state_keeps_only_the_strings_it_needs(tmp_path, monkeyp
     """
     import json as _json
 
-    from trade.observe.market_context import market_context_builder as module
-    from trade.shared.utils import atomic_json
+    from stockbot.markets.kr.market_context import market_context_builder as module
+    from stockbot.shared.utils import atomic_json
 
     snapshot = tmp_path / "surface_snapshot.json"
     snapshot.write_text(_json.dumps({
@@ -296,8 +296,8 @@ def test_refresh_market_context_cache_fallback_computes_from_cache(tmp_path):
     assert result["source_fingerprint"]
     assert result["computed_at_utc"]
     # 화면 기준일은 실행한 달력 날짜가 아니라 실제 입력의 최신 완료봉이어야 한다.
-    from trade.observe.market_context.krx_index_history import load_cache
-    from trade.shared.paths import index_history_cache_path
+    from stockbot.markets.kr.market_context.krx_index_history import load_cache
+    from stockbot.shared.paths import index_history_cache_path
 
     newest = max(load_cache(index_history_cache_path("KOSPI", tmp_path)))
     assert result["asof_session"] == datetime.datetime.strptime(newest, "%Y%m%d").date().isoformat()

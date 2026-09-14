@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from trade.infra.public_figure_store import PublicFigureStore
-from trade.observe.providers.public_figure_feed import fetch_public_figure_posts
+from stockbot.analysis.public_figure_feed import fetch_public_figure_posts
+from stockbot.analysis.public_figure_store import PublicFigureStore
 
 
 def test_unverified_display_name_is_rejected() -> None:
@@ -149,7 +149,7 @@ def test_latest_orders_by_real_time_across_mixed_utc_offsets(tmp_path) -> None:
 
 
 def test_fomc_minutes_are_explained_but_enforcement_is_low_relevance() -> None:
-    from trade.observe.providers.public_figure_feed import interpret_public_figure_post
+    from stockbot.analysis.public_figure_feed import interpret_public_figure_post
 
     minutes = interpret_public_figure_post({
         "person_id": "FEDERAL_RESERVE_BOARD",
@@ -168,7 +168,7 @@ def test_fomc_minutes_are_explained_but_enforcement_is_low_relevance() -> None:
 
 
 def test_individual_bank_application_is_not_misclassified_as_a_macro_fed_signal() -> None:
-    from trade.observe.providers.public_figure_feed import interpret_public_figure_post
+    from stockbot.analysis.public_figure_feed import interpret_public_figure_post
 
     approval = interpret_public_figure_post({
         "person_id": "FEDERAL_RESERVE_BOARD",

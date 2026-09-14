@@ -5,7 +5,7 @@ provider 미주입 omit(data-honest).
 """
 from __future__ import annotations
 
-from trade.strategy.signals.enrich import (
+from stockbot.strategies.signals.enrich import (
     TAG_SHORT_COVER,
     TAG_SHORT_SURGE,
     TAG_SUPPLY_ACCEL,
@@ -14,8 +14,8 @@ from trade.strategy.signals.enrich import (
     short_interest_vote,
     supply_flow_vote,
 )
-from trade.strategy.signals.flow_signals.short_interest import ShortBalanceDay, ShortSignal
-from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay, SupplyFlowSignal
+from stockbot.strategies.signals.flow_signals.short_interest import ShortBalanceDay, ShortSignal
+from stockbot.strategies.signals.flow_signals.supply_flow import InvestorFlowDay, SupplyFlowSignal
 
 # === supply_flow_vote ===
 
@@ -150,8 +150,8 @@ def test_enrich_weak_signal_omits_vote():
 from datetime import datetime as _dt  # noqa: E402
 from zoneinfo import ZoneInfo as _ZI  # noqa: E402
 
-from trade.observe.market_data.kis_minute_records import MinuteBar  # noqa: E402
-from trade.strategy.signals.enrich import (  # noqa: E402
+from stockbot.markets.kr.feed.kis_minute_records import MinuteBar  # noqa: E402
+from stockbot.strategies.signals.enrich import (  # noqa: E402
     TAG_INTRADAY_ABOVE_VWAP,
     TAG_INTRADAY_ORB_BREAKOUT,
     TAG_INTRADAY_VWAP_RECLAIM,
@@ -159,7 +159,7 @@ from trade.strategy.signals.enrich import (  # noqa: E402
     intraday_measurement_vote,
     intraday_vote,
 )
-from trade.strategy.signals.enrich.intraday import (  # noqa: E402
+from stockbot.strategies.signals.enrich.intraday import (  # noqa: E402
     TAG_INTRADAY_MOMENTUM_CHASE,
     TAG_INTRADAY_ORB_RANGE,
     TAG_INTRADAY_PULLBACK_RETEST,
@@ -240,16 +240,16 @@ def test_intraday_vote_no_raw_factors_after_split():
 
 def test_first5m_volume_sums_opening_five_minutes():
     """S01-Q3: 첫5분([09:00,09:05)) 거래량 합. _orb_breakout_bars = 09:00~09:04 5봉 x 2e6 = 1e7."""
-    from trade.strategy.signals.enrich.intraday import _first5m_volume
-    from trade.strategy.signals.specialists.intraday_signals import IntradayParams
+    from stockbot.strategies.signals.enrich.intraday import _first5m_volume
+    from stockbot.strategies.signals.specialists.intraday_signals import IntradayParams
 
     assert _first5m_volume(_orb_breakout_bars(), IntradayParams()) == 5 * 2_000_000.0
 
 
 def test_first5m_volume_none_when_no_opening_bars():
     """S01-Q3: 첫5분 봉 부재(09:05 이후만) → None(honest·날조 금지)."""
-    from trade.strategy.signals.enrich.intraday import _first5m_volume
-    from trade.strategy.signals.specialists.intraday_signals import IntradayParams
+    from stockbot.strategies.signals.enrich.intraday import _first5m_volume
+    from stockbot.strategies.signals.specialists.intraday_signals import IntradayParams
 
     late = [_mb(10, i, 100.0, vol=1000.0) for i in range(5)]  # 10:00~ = 첫5분 밖
     assert _first5m_volume(late, IntradayParams()) is None
@@ -384,7 +384,8 @@ def test_enrich_intraday_empty_bars_omits():
 # signal_enrichment god-file→패키지 분할 시 ast.get_source_segment가 @runtime_checkable를
 # 드롭했던 잠복버그(isinstance 미사용이라 기존 테스트 미적발). 모든 Provider가 runtime-checkable임을 고정.
 import pytest as _pytest  # noqa: E402
-from trade.strategy.signals.enrich import (  # noqa: E402
+
+from stockbot.strategies.signals.enrich import (  # noqa: E402
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,
@@ -457,7 +458,7 @@ def test_intraday_vote_reclaim_stamps_kl_vwap():
     v = intraday_vote(bars)
     assert v is not None and TAG_INTRADAY_VWAP_RECLAIM in v.votes  # SL1b: 부여는 이 태그로 재구성
     assert "vwap" in v.key_levels
-    from trade.strategy.signals.specialists.intraday_signals import compute_vwap
+    from stockbot.strategies.signals.specialists.intraday_signals import compute_vwap
     expected = compute_vwap(bars)
     assert expected is not None and v.key_levels["vwap"] == expected.vwap_price  # 값 동등 핀(검수 MINOR-2)
 

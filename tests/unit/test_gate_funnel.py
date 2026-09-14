@@ -8,7 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-from trade.learn.gate_funnel import (
+
+from stockbot.learning.gate_funnel import (
     FUNNEL_STAGE_ACTIVATION,
     FUNNEL_STAGE_ENTRY_CONFIRM,
     FUNNEL_STAGE_ENTRY_GATE,
@@ -20,8 +21,8 @@ from trade.learn.gate_funnel import (
     tally_entry_confirm,
     tally_entry_gate,
 )
-from trade.shared.paths import gate_funnel_log_path
-from trade.shared.utils.log_partition import dated_log_partition_paths
+from stockbot.shared.paths import gate_funnel_log_path
+from stockbot.shared.utils.log_partition import dated_log_partition_paths
 
 
 @dataclass(frozen=True)
@@ -154,7 +155,7 @@ def test_write_failure_is_swallowed_and_surfaced_in_the_next_row(tmp_path, monke
     """기록 실패가 매매 pass 로 전파되면 안 되고, 유실은 다음 행이 들고 다녀야 한다(§3-O② 거짓 정상 금지)."""
     ledger = GateFunnelLedger(tmp_path)
     calls = {"n": 0}
-    real = __import__("trade.learn.gate_funnel", fromlist=["append_dated_jsonl"]).append_dated_jsonl
+    real = __import__("stockbot.learning.gate_funnel", fromlist=["append_dated_jsonl"]).append_dated_jsonl
 
     def flaky(base_log, record):
         calls["n"] += 1
@@ -162,7 +163,7 @@ def test_write_failure_is_swallowed_and_surfaced_in_the_next_row(tmp_path, monke
             raise OSError("disk full")
         return real(base_log, record)
 
-    monkeypatch.setattr("trade.learn.gate_funnel.append_dated_jsonl", flaky)
+    monkeypatch.setattr("stockbot.learning.gate_funnel.append_dated_jsonl", flaky)
     written = record_entry_funnel(
         ledger, evals=[_Eval(activated=True)], submissions=[_Sub(submitted=True, action="ENTER_NOW")],
         trading_date="2026-09-13", source="order",

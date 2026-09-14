@@ -21,8 +21,9 @@ import math
 from datetime import UTC, datetime
 
 import pytest
-from trade.infra.runtime.shadow_lifecycle import ShadowBook, make_position_key
-from trade.manage.models import (
+
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook, make_position_key
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -30,14 +31,14 @@ from trade.manage.models import (
     PositionError,
     PositionState,
 )
-from trade.manage.position_manager import PositionManager
-from trade.manage.stop_manager import pyramid_new_stop
-from trade.shared.contracts.candidate_schema import (
+from stockbot.position.position_manager import PositionManager
+from stockbot.position.stop_manager import pyramid_new_stop
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
 from ._shadow_keys import _pos as _shadow_pos
@@ -185,7 +186,7 @@ def test_params_catalyst_severity_scale_fail_loud(bad):
 
 def test_params_catalyst_prior_defaults_match_forecast_params():
     # ManageParams 기본 = ExitForecastParams 기본(1:1 통로 — 미설정 env 시 decider 기본과 byte-동일).
-    from trade.manage.exit_forecast import ExitForecastParams
+    from stockbot.position.exit_forecast import ExitForecastParams
     mp, fp = ManageParams(), ExitForecastParams()
     assert (mp.w_catalyst, mp.catalyst_cap, mp.catalyst_severity_scale) == (
         fp.w_catalyst, fp.catalyst_cap, fp.catalyst_severity_scale)
@@ -200,10 +201,10 @@ def test_pyramid_env_keys_wired_in_both_loops():
     load_manage_params 공유 로더 이관으로 obsolete. 이제 가드는 ①양 루프가 같은 로더 심볼을 실배선
     (is-동일성) ②로더가 PYRAMID/CATALYST/SECTOR/VELOCITY/INTERPRETATION env 를 실반영(기능 검증 —
     문자열 매칭이 아니라 값 관통). 인라인 재발산 자체는 test_env_parity 래칫이 red 로 잡는다."""
-    import trade.infra.runtime.observe_loop as _ol
-    import trade.infra.runtime.order_loop as _rl
-    from trade.manage.models import load_manage_params
-    from trade.shared.utils.env_loader import Settings
+    import stockbot.app.runtime.observe_loop as _ol
+    import stockbot.app.runtime.order_loop as _rl
+    from stockbot.position.models import load_manage_params
+    from stockbot.shared.utils.env_loader import Settings
 
     assert _rl.load_manage_params is load_manage_params
     assert _ol.load_manage_params is load_manage_params
@@ -226,7 +227,7 @@ def test_pyramid_env_keys_wired_in_both_loops():
 
 def test_pyramid_env_roundtrip_and_fail_loud():
     # Settings(get_int/get_float) → ManageParams 주입 라운드트립 + 잘못된 env 는 boot fail-loud.
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
 
     s = Settings(
         {"PYRAMID_MAX_ADDS": "2", "PYRAMID_SIZE_RATIO": "0.4", "PYRAMID_ARM_R": "1.5"}, "test"
@@ -336,7 +337,7 @@ class TestPyramidConvictionGate:
     def test_forecast_computed_once_per_manage_tick(self, monkeypatch):
         # M-F1: conviction 게이트 ON + pyramid 도달 시에도 compute_exit_forecast 는 manage() 당 1회만
         # (구 이중 호출 제거·pyramid 가 재계산하지 않고 manage 가 넘긴 lean 재사용).
-        import trade.manage.position_manager as pm
+        import stockbot.position.position_manager as pm
 
         real = pm.compute_exit_forecast
         calls = {"n": 0}
@@ -517,7 +518,7 @@ def _book(tmp_path, **kw) -> ShadowBook:
 
 
 def _events(tmp_path) -> list[dict]:
-    from trade.learn.exit_attribution import trade_event_partition_paths
+    from stockbot.learning.exit_attribution import trade_event_partition_paths
     out: list[dict] = []
     for path in trade_event_partition_paths(tmp_path):
         out += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -557,8 +558,8 @@ def test_shadow_pyramid_gross_cap_blocks_add(tmp_path):
     # gross exposure cap 을 극단으로 낮춰 add notional 이 초과 -> no-ADD(포지션 무변경). equity 기반 게이트는
     # nominal equity 필요 -> sizing_params 주입으로 활성(_entry_risk_gate_blocked). ATR sizer 진입경로를
     # 우회하려 이미-보유 포지션을 직접 book 에 주입하고 add 만 gate 로 차단됨을 격리한다.
-    from trade.infra.runtime.shadow_lifecycle import ShadowPosition
-    from trade.shared.quant.risk_sizer import SizingParams
+    from stockbot.app.runtime.shadow_lifecycle import ShadowPosition
+    from stockbot.shared.quant.risk_sizer import SizingParams
     book = ShadowBook(
         tmp_path, run_id=_RUN_ID, apply_slippage=False, manage_params=_params(),
         sizing_params=SizingParams(), max_gross_exposure_pct=0.0001,

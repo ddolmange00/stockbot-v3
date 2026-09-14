@@ -18,7 +18,11 @@ from __future__ import annotations
 
 import json
 
-from trade.observe.market_context.market_context_builder import (
+from stockbot.market_data.breadth_internals import (
+    BreadthInternalsParams,
+    compute_breadth_internals,
+)
+from stockbot.markets.kr.market_context.market_context_builder import (
     NO_BOARD_PROVIDER_FLOW_REASON,
     VKOSPI_UNSUPPORTED_REASON,
     _filled_axis_count,
@@ -26,20 +30,16 @@ from trade.observe.market_context.market_context_builder import (
     record_market_internals_history,
     refresh_market_context_cache_fallback,
 )
-from trade.observe.providers.krx_breadth_provider import (
+from stockbot.markets.kr.sources.krx_breadth_provider import (
     BREADTH_CACHE_SOURCE,
     BreadthSourceProvenance,
     CachedBreadthBuild,
 )
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.paths import (
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.paths import (
     index_history_cache_path,
     market_context_fallback_path,
     market_internals_history_path,
-)
-from trade.shared.quant.breadth_internals import (
-    BreadthInternalsParams,
-    compute_breadth_internals,
 )
 
 SESSIONS = [f"202606{d:02d}" for d in range(1, 16)]
@@ -140,7 +140,7 @@ def _write_index_cache(tmp_path, market: str, n: int = 270) -> None:
     """``index_history_cache_path`` 형식([o,h,l,c])으로 n 거래일 상승추세 봉을 심는다."""
     import datetime
 
-    from trade.observe.market_context.krx_index_history import save_cache
+    from stockbot.markets.kr.market_context.krx_index_history import save_cache
 
     cache: dict[str, list[float] | None] = {}
     price = 2000.0

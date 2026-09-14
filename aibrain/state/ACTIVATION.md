@@ -7,8 +7,8 @@
 
 | 대상 | 상태 | 근거 원천 | 승격 조건 |
 |---|---|---|---|
-| reject/accepted 결과 측정 | observe | `trade/learn/`, `data/learning/` | 표본 하한·비용 차감 forward 결과·재현 가능한 검증 |
-| 신규 신호 가중 | 미승격 | `trade/strategy/signals/`, `trade/learn/measurement/` | `STRATEGY.md` §11 계약과 forward edge 검증 |
+| reject/accepted 결과 측정 | observe | `stockbot/learn/`, `data/learning/` | 표본 하한·비용 차감 forward 결과·재현 가능한 검증 |
+| 신규 신호 가중 | 미승격 | `stockbot/strategies/signals/`, `stockbot/learn/measurement/` | `STRATEGY.md` §11 계약과 forward edge 검증 |
 | 실주문 영향 게이트 | 금지 | `PLAN.md` §6 LIVE | 섀도우·대시보드·텔레그램 완료 후 별도 승인과 검증 |
 
 ## 규율

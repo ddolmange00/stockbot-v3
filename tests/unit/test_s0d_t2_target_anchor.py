@@ -17,7 +17,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.manage.models import (
+
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -25,9 +26,9 @@ from trade.manage.models import (
     PositionError,
     PositionState,
 )
-from trade.manage.position_manager import PositionManager
-from trade.manage.take_profit_manager import tp1_target_price, tp_target
-from trade.shared.utils.env_loader import Settings
+from stockbot.position.position_manager import PositionManager
+from stockbot.position.take_profit_manager import tp1_target_price, tp_target
+from stockbot.shared.utils.env_loader import Settings
 
 _RUN = "run-t2"
 _SYM = "005930"
@@ -226,7 +227,7 @@ def test_env_tp1_anchor_bad_value_fails_loud_at_construction():
 
 def test_shadow_position_serialize_roundtrip_target():
     """D7 왕복: target_at_entry 가 serialize→deserialize 로 보존된다."""
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 
     pos = _pos(target_at_entry=105.0)
     d = ShadowBook._serialize_position(pos)
@@ -237,7 +238,7 @@ def test_shadow_position_serialize_roundtrip_target():
 
 def test_shadow_position_deserialize_old_file_graceful_none():
     """구 파일(키 부재) → target_at_entry None 폴백(graceful·r_multiple 폴백)."""
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 
     pos = _pos(target_at_entry=105.0)
     d = ShadowBook._serialize_position(pos)
@@ -248,7 +249,7 @@ def test_shadow_position_deserialize_old_file_graceful_none():
 
 def test_shadow_position_deserialize_corrupt_target_fails_loud():
     """손상값(음수/비유한)은 Position.__post_init__ 재검이 raise (D7 corrupt fail-loud 정합)."""
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 
     pos = _pos(target_at_entry=105.0)
     d = ShadowBook._serialize_position(pos)

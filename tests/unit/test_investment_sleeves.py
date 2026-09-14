@@ -2,15 +2,15 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from trade.shared.contracts.company_analysis import (
+from stockbot.shared.contracts.company_analysis import (
     DerivedMetrics,
     DrawdownFromHigh,
     PiotroskiSnapshot,
     TechnicalSnapshot,
     ValuationSnapshot,
 )
-from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
-from trade.strategy.ranking.investment_sleeves import (
+from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+from stockbot.strategies.ranking.investment_sleeves import (
     SLEEVE_ARK_INNOVATION,
     SLEEVE_BUFFETT_CORE,
     SLEEVE_BURRY_CONTRARIAN,
@@ -20,7 +20,6 @@ from trade.strategy.ranking.investment_sleeves import (
     STATUS_RESEARCH_WATCH,
     classify_investment_sleeves,
 )
-
 from tests.unit.test_company_analysis import _analysis
 
 

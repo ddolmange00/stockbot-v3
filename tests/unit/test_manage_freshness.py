@@ -30,15 +30,16 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.order_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.order_loop import (
     StaleProtectionParams,
     _manage_position,
     build_order_runtime,
 )
-from trade.manage.models import ManageParams, Position, PositionAction, PositionState
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.utils.env_loader import Settings
+from stockbot.position.models import ManageParams, Position, PositionAction, PositionState
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.utils.env_loader import Settings
 
 PROD_URL = "https://openapi.koreainvestment.com:9443"
 BOOT_ISO = "2026-05-29T05:00:00+00:00"
@@ -185,7 +186,7 @@ def test_f1_stop_hit_result_equals_full_context_path(tmp_path):
 
     분기 3 은 price 만 읽으므로 축 유무가 결과를 바꾸면 안 된다(선평가의 정당성 근거).
     """
-    from trade.manage.models import ManageContext
+    from stockbot.position.models import ManageContext
 
     pos = _position()
     runtime, rt, _ = _rt(tmp_path)
@@ -279,7 +280,7 @@ def test_f2_gate_defaults_on_with_ssot_prior():
     (구 테스트는 "라우팅이 서면 뒤집는다"고 예고했고 이것이 그 뒤집기다.) 값의 SSOT =
     feed_models.DEFAULT_MAX_SNAPSHOT_AGE_SEC — order/observe 가 순환 import 라 공통 기저가 소유.
     """
-    from trade.shared.contracts.feed_models import DEFAULT_MAX_SNAPSHOT_AGE_SEC
+    from stockbot.shared.contracts.feed_models import DEFAULT_MAX_SNAPSHOT_AGE_SEC
 
     assert StaleProtectionParams().max_snapshot_age_sec == DEFAULT_MAX_SNAPSHOT_AGE_SEC == 120.0
 
@@ -361,7 +362,7 @@ def test_tick_protect_wires_threshold_from_stale_params():
     """
     import inspect
 
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     src = inspect.getsource(ol._tick_protect)
     assert "max_snapshot_age_sec=stale_params.max_snapshot_age_sec" in src
@@ -389,8 +390,8 @@ def _sh_book(tmp_path, *, max_snapshot_age_sec: float | None = 120.0):
     나이 정책은 이제 **book 생성자**가 소유(consider_manage_key per-call 파라미터 제거 = 켜는 지점
     단일화·재검수 item5). age_now_fn 주입 = 벽시계 결정론(_SH_NOW 로 고정).
     """
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook, make_position_key
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook, make_position_key
+    from stockbot.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
@@ -457,9 +458,9 @@ def test_shadow_and_live_share_one_threshold_ssot():
     """
     import inspect
 
-    from trade.infra.runtime import observe_loop as obs
-    from trade.infra.runtime import order_loop as ol
-    from trade.shared.contracts.feed_models import DEFAULT_MAX_SNAPSHOT_AGE_SEC
+    from stockbot.app.runtime import observe_loop as obs
+    from stockbot.app.runtime import order_loop as ol
+    from stockbot.shared.contracts.feed_models import DEFAULT_MAX_SNAPSHOT_AGE_SEC
 
     assert StaleProtectionParams().max_snapshot_age_sec == DEFAULT_MAX_SNAPSHOT_AGE_SEC
     # 양 루프가 같은 env 키 + 같은 폴백 상수를 읽는다(SAME-env 패턴 = MAX_POSITIONS 동형).
@@ -474,7 +475,7 @@ def test_shadow_and_live_share_one_threshold_ssot():
 
 
 def _ledger():
-    from trade.infra.runtime.order_loop import LoopLedger
+    from stockbot.app.runtime.order_loop import LoopLedger
 
     return LoopLedger()
 
@@ -482,7 +483,7 @@ def _ledger():
 def _note(ledger, age, alerts, *, at, max_age=120.0, alert_sec=180.0):
     from datetime import timedelta
 
-    from trade.infra.runtime.order_loop import StaleProtectionParams, _note_snapshot_age
+    from stockbot.app.runtime.order_loop import StaleProtectionParams, _note_snapshot_age
 
     _note_snapshot_age(
         ledger, SYM, age,
@@ -542,7 +543,7 @@ def test_s21_wired_after_manage_in_tick_protect():
     """프로덕션 배선: _tick_protect priced 분기가 manage 직후 헬퍼를 호출하고, 구 무조건-discard 는 제거."""
     import inspect
 
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     src = inspect.getsource(ol._tick_protect)
     assert "_note_snapshot_age(" in src
@@ -579,7 +580,7 @@ def test_f6_age_stale_escalation_is_time_based():
     """S2-1 알림도 초 축: stale 지속 stale_alert_sec 도달 -> 1회 경보 (관측 횟수 무관)."""
     from datetime import timedelta
 
-    from trade.infra.runtime.order_loop import LoopLedger, _note_snapshot_age
+    from stockbot.app.runtime.order_loop import LoopLedger, _note_snapshot_age
 
     led, alerts = LoopLedger(), []
     t0 = NOW_DT
@@ -604,7 +605,7 @@ def test_f6_prune_backstop_covers_episode_timestamps(tmp_path):
     """
     import inspect
 
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     src = inspect.getsource(ol._tick_protect)
     assert "ledger.blind_since if s not in managed_symbols_post" in src
@@ -622,8 +623,8 @@ def test_f7_candidate_budget_shares_one_env_and_default():
     """후보 폴 예산: 공통 키(CANDIDATE_SNAPSHOTS_PER_TICK) 우선 + 기본 8 통일(구 order 12)."""
     import inspect
 
-    from trade.infra.runtime import observe_loop as obs
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import observe_loop as obs
+    from stockbot.app.runtime import order_loop as ol
 
     obs_src = inspect.getsource(obs)
     ol_src = inspect.getsource(ol)
@@ -638,8 +639,8 @@ def test_f7_loop_interval_defaults_match():
     """--interval 기본값 동일(2.0) — cadence 파라미터의 모드별 델타 소거."""
     import inspect
 
-    from trade.infra.runtime import observe_loop as obs
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import observe_loop as obs
+    from stockbot.app.runtime import order_loop as ol
 
     assert '"--interval", type=float, default=2.0' in inspect.getsource(obs)
     assert '"--interval", type=float, default=2.0' in inspect.getsource(ol)
@@ -649,9 +650,9 @@ def test_f7_shadow_grace_wired_from_same_env():
     """shadow unpriced flatten 유예 = live 와 SAME env(STALE_PROTECTION_GRACE_SEC)·기본 60s."""
     import inspect
 
-    from trade.infra.runtime import observe_loop as obs
-    from trade.infra.runtime.order_loop import StaleProtectionParams
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.app.runtime import observe_loop as obs
+    from stockbot.app.runtime.order_loop import StaleProtectionParams
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 
     assert 'unpriced_grace_sec=settings.get_float("STALE_PROTECTION_GRACE_SEC", 60.0)' in (
         inspect.getsource(obs)
@@ -664,7 +665,8 @@ def test_f7_shadow_grace_wired_from_same_env():
 
 def test_f7_shadow_book_rejects_bad_grace(tmp_path):
     import pytest as _pytest
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 
     with _pytest.raises(ValueError):
         ShadowBook(tmp_path, run_id="counterfactual-20260626010000-ab12", unpriced_grace_sec=0.0)

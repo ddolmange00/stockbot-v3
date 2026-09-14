@@ -10,30 +10,31 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.entry.band_advance import (
+
+from stockbot.entry.band_advance import (
     BandAction,
     decide_band_advance,
     evaluate_setup_phase_guard,
     is_post_touch,
     touch_states_for,
 )
-from trade.entry.preentry_rescenario import (
+from stockbot.entry.watch.models import Archetype
+from stockbot.scenario.invalidation import (
+    REASON_SETUP_PHASE,
+    InvalidationStatus,
+    evaluate_scenario_invalidation,
+)
+from stockbot.scenario.preentry_rescenario import (
     PreEntryAction,
     decide_preentry_rescenario,
 )
-from trade.entry.scenario_queue import (
+from stockbot.scenario.scenario_queue import (
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioState,
     scenario_phase_guard,
 )
-from trade.entry.watch.invalidation import (
-    REASON_SETUP_PHASE,
-    InvalidationStatus,
-    evaluate_scenario_invalidation,
-)
-from trade.entry.watch.models import Archetype
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,

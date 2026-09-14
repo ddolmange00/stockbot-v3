@@ -8,9 +8,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
 
-import trade.learn.deny_ledger as deny_ledger_module
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.deny_ledger import (
+import stockbot.learning.deny_ledger as deny_ledger_module
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.deny_ledger import (
     DENY_ACTIONS,
     DENY_STAGE_ENTRY_GATE,
     DENY_STAGE_RESCUE_STOP,
@@ -22,15 +22,15 @@ from trade.learn.deny_ledger import (
     filter_deny_stage,
     parse_deny_record,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.quant.risk_sizer import SizingParams
-from trade.shared.utils.atomic_json import read_jsonl
-from trade.shared.utils.time_utils import market_trading_date
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.quant.risk_sizer import SizingParams
+from stockbot.shared.utils.atomic_json import read_jsonl
+from stockbot.shared.utils.time_utils import market_trading_date
 
 _TS = "2026-06-26T01:00:00+00:00"
 _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
@@ -95,7 +95,7 @@ def test_deny_ledger_failsoft_on_unwritable_base(tmp_path) -> None:
 
 def test_deny_ledger_write_failure_is_durably_counted_and_restored(tmp_path, monkeypatch) -> None:
     """deny append 실패는 진입을 막지 않되 별도 health 파일에 단조 총계·최근 표본을 남긴다."""
-    import trade.learn.deny_ledger as module
+    import stockbot.learning.deny_ledger as module
 
     ledger = DenyLedger(tmp_path)
     rec = build_deny_record(
@@ -148,7 +148,7 @@ def test_corrupt_deny_health_is_unknown_and_never_reset_to_tracked(tmp_path) -> 
 
 
 def test_two_ledger_instances_do_not_lose_failure_in_read_modify_write(tmp_path, monkeypatch) -> None:
-    import trade.learn.deny_ledger as module
+    import stockbot.learning.deny_ledger as module
 
     first = DenyLedger(tmp_path)
     second = DenyLedger(tmp_path)  # 동일 health=0을 본 stale 인스턴스
@@ -170,7 +170,7 @@ def test_two_ledger_instances_do_not_lose_failure_in_read_modify_write(tmp_path,
 
 
 def test_failed_health_write_retries_after_next_successful_append(tmp_path, monkeypatch) -> None:
-    import trade.learn.deny_ledger as module
+    import stockbot.learning.deny_ledger as module
 
     ledger = DenyLedger(tmp_path)
     real_append = module.append_dated_jsonl
@@ -204,7 +204,7 @@ def test_failed_health_write_retries_after_next_successful_append(tmp_path, monk
 def test_same_ledger_instance_threads_do_not_clear_each_others_pending_failure(
     tmp_path, monkeypatch,
 ) -> None:
-    import trade.learn.deny_ledger as module
+    import stockbot.learning.deny_ledger as module
 
     ledger = DenyLedger(tmp_path)
     real_write = module.write_json
@@ -369,7 +369,7 @@ def test_shadow_entry_journal_carries_the_applied_participation_cap(tmp_path) ->
     """
     import json
 
-    from trade.learn.exit_attribution import trade_event_partition_paths
+    from stockbot.learning.exit_attribution import trade_event_partition_paths
 
     book = _book(tmp_path)
     # ADV 1억 x 1% = 100만 → 72,000원짜리 40주(288만)가 13주(93.6만)로 clip.

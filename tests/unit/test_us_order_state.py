@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from us_trade.execute.us_order_state import (
+from stockbot.execution.us_order_state import (
     BLOCKING_STATES,
     TERMINAL_STATES,
     UsOrderEvent,

@@ -4,14 +4,14 @@ B-slice 2026-07-15: 돌파는 고정 목표가 R:R hard gate/chase RR 면제, �
 """
 from __future__ import annotations
 
-from trade.entry.entry_decider import TriggerIntent
-from trade.entry.watch.watcher import Watcher
-from trade.risk.models import HardBlockCode, PortfolioState, RiskContext
-from trade.risk.portfolio_gates import rr_too_low
-from trade.risk.risk_engine import RiskEngine
-from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.strategy.entry_gate import (
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.entry.watch.watcher import Watcher
+from stockbot.risk.models import HardBlockCode, PortfolioState, RiskContext
+from stockbot.risk.portfolio_gates import rr_too_low
+from stockbot.risk.risk_engine import RiskEngine
+from stockbot.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.strategies.entry_gate import (
     GATE_DEFAULT_CONSERVATIVE,
     GATE_FIXED_TARGET,
     GATE_OPEN_UPSIDE,
@@ -20,7 +20,7 @@ from trade.strategy.entry_gate import (
     profile_for_spec,
     resolve_entry_gate,
 )
-from trade.strategy.strategy_spec import resolve_strategy, resolve_strategy_id
+from stockbot.strategies.strategy_spec import resolve_strategy, resolve_strategy_id
 
 
 def test_breakout_specs_open_upside():
@@ -50,7 +50,7 @@ def test_pullback_fixed_target_reclaim_separate():
         assert g.chase_rr_gate is True
         assert g.policy_id == POLICY_FIXED_TARGET
     # EB-4: RECLAIM archetype → GATE_RECLAIM (wait_family 차등)
-    from trade.strategy.entry_gate import GATE_RECLAIM
+    from stockbot.strategies.entry_gate import GATE_RECLAIM
 
     g_rc = resolve_entry_gate(playbook="INTRADAY_VWAP_RECLAIM")
     assert g_rc == GATE_RECLAIM
@@ -86,8 +86,8 @@ def test_w2s1_s06_trend_continuation_is_open_upside_not_fixed():
 
 def test_w2s1_gate_byte_identical_except_s06():
     """S06 외 전 전략: situation→gate 가 구 archetype→gate 와 byte-identical(이중 소유 해소 회귀 가드)."""
-    from trade.strategy.entry_gate import GATE_RECLAIM
-    from trade.strategy.strategy_spec import STRATEGY_REGISTRY
+    from stockbot.strategies.entry_gate import GATE_RECLAIM
+    from stockbot.strategies.strategy_spec import STRATEGY_REGISTRY
 
     def old_archetype_gate(spec):
         if spec.archetype == "BREAKOUT":

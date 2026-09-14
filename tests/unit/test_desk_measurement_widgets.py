@@ -29,8 +29,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from trade.learn.measurement import stock_direction_grade as kr_grade
-from trade.learn.measurement.candidate_grade_forward import (
+
+from stockbot.learning import direction_grade as dg
+from stockbot.learning import us_stock_direction_grade as us_grade
+from stockbot.learning.measurement import stock_direction_grade as kr_grade
+from stockbot.learning.measurement.candidate_grade_forward import (
     CONTROL_SAME_SCAN_PEERS,
     VERDICT_MEASURED,
     GradeCohort,
@@ -41,32 +44,29 @@ from trade.learn.measurement.candidate_grade_forward import (
     TagContrast,
     save_grade_forward_report,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateGrade,
     DataQuality,
     GradeMeasurementContract,
 )
-from trade.shared.paths import (
+from stockbot.shared.paths import (
     stock_direction_grade_report_path,
     us_stock_direction_grade_report_path,
 )
-from trade.shared.quant import direction_grade as dg
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.candidate_grade_forward_reader import CandidateGradeForwardReader
-from dashboard.cohort_reader import CohortReader
-from dashboard.direction_grade_reader import DirectionGradeReader
-from dashboard.eod_review_reader import EodReviewReader
-from dashboard.improvement_reader import ImprovementReader
-from dashboard.shadow_reader import ShadowReader
-from dashboard.us_observe_reader import UsObserveReader
-from dashboard.us_shadow_perf_reader import UsShadowPerfReader
-from us_trade.learn.measurement import us_stock_direction_grade as us_grade
-from us_trade.observe.us_candidate_writer import UsCandidateInput, write_us_candidate_file
-from us_trade.observe.us_scout import UsScoutResult
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.strategies.us_candidate_writer import UsCandidateInput, write_us_candidate_file
+from stockbot.strategies.us_scout import UsScoutResult
+from stockbot.surface.dashboard.candidate_grade_forward_reader import CandidateGradeForwardReader
+from stockbot.surface.dashboard.cohort_reader import CohortReader
+from stockbot.surface.dashboard.direction_grade_reader import DirectionGradeReader
+from stockbot.surface.dashboard.eod_review_reader import EodReviewReader
+from stockbot.surface.dashboard.improvement_reader import ImprovementReader
+from stockbot.surface.dashboard.shadow_reader import ShadowReader
+from stockbot.surface.dashboard.us_observe_reader import UsObserveReader
+from stockbot.surface.dashboard.us_shadow_perf_reader import UsShadowPerfReader
 
 _HTML = (
-    Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+    Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
 ).read_text(encoding="utf-8")
 
 _OK = DataQuality(status="OK", provider="test", stale_symbols=())

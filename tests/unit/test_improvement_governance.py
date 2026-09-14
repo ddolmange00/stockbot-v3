@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.learn.improvement_governance import build_improvement_decision
+
+from stockbot.learning.improvement_governance import build_improvement_decision
 
 
 def _record(*, selection_mode: str = "held_out", caveat: bool = False) -> dict:

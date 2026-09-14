@@ -10,14 +10,9 @@ from __future__ import annotations
 from dataclasses import asdict
 
 import pytest
-from trade.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
 
-from us_trade.entry import us_scenario as us_scenario_module
-from us_trade.entry.us_scenario import (
+from stockbot.scenario import us_scenario as us_scenario_module
+from stockbot.scenario.us_scenario import (
     UsPlanGates,
     UsScenario,
     UsScenarioGap,
@@ -25,8 +20,13 @@ from us_trade.entry.us_scenario import (
     build_us_scenario,
     build_us_scenarios,
 )
-from us_trade.strategy import us_catalog
-from us_trade.strategy.us_catalog import US_STRATEGY_SEEDS, match_seed
+from stockbot.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from stockbot.strategies import us_catalog
+from stockbot.strategies.us_catalog import US_STRATEGY_SEEDS, match_seed
 
 _NOW_ISO = "2026-09-05T14:00:00+00:00"
 _DATE = "2026-09-04"

@@ -46,7 +46,25 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.shared.contracts.core_screen import (  # noqa: E402
+from stockbot.learning.us_core_screen_forward import (  # noqa: E402
+    read_us_forward_report,
+    register_us_core_screen_forward,
+    settle_us_core_screen_forward,
+)
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar  # noqa: E402
+from stockbot.markets.us.sources.sec_facts_store import (  # noqa: E402
+    load_us_sec_facts,
+    receipt_path,
+)
+from stockbot.markets.us.sources.us_ohlcv_history_store import (  # noqa: E402
+    UsMarketOhlcvStore,
+)
+from stockbot.markets.us.sources.us_sector_provider import (  # noqa: E402
+    UsSectorRow,
+    parse_screener_rows,
+)
+from stockbot.markets.us.us_market_clock import latest_completed_session  # noqa: E402
+from stockbot.shared.contracts.core_screen import (  # noqa: E402
     EXPOSURE_MOMENTUM,
     EXPOSURE_PRICE_YIELD,
     EXPOSURE_QUALITY_NON_PRICE,
@@ -58,36 +76,17 @@ from trade.shared.contracts.core_screen import (  # noqa: E402
     CoreScreenSnapshot,
     save_core_screen_snapshot,
 )
-from trade.shared.paths import (  # noqa: E402
+from stockbot.shared.paths import (  # noqa: E402
     DATA_STATE_DIR,
     us_market_ohlcv_cache_dir,
     us_universe_master_cache_path,
 )
-from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
-
-from us_trade.learn.us_core_screen_forward import (  # noqa: E402
-    read_us_forward_report,
-    register_us_core_screen_forward,
-    settle_us_core_screen_forward,
-)
-from us_trade.observe.providers.sec_facts_store import (  # noqa: E402
-    load_us_sec_facts,
-    receipt_path,
-)
-from us_trade.observe.providers.us_ohlcv_history_store import (  # noqa: E402
-    UsMarketOhlcvStore,
-)
-from us_trade.observe.providers.us_sector_provider import (  # noqa: E402
-    UsSectorRow,
-    parse_screener_rows,
-)
-from us_trade.observe.us_market_clock import latest_completed_session  # noqa: E402
-from us_trade.paths import (  # noqa: E402
+from stockbot.shared.us_paths import (  # noqa: E402
     US_DATA_LEARNING_DIR,
     US_DATA_OBSERVE_DIR,
     US_DATA_STATE_DIR,
 )
-from us_trade.strategy.us_core_screen import (  # noqa: E402
+from stockbot.strategies.us_core_screen import (  # noqa: E402
     UsCoreScreenParams,
     UsScreenInput,
     build_us_core_screen,

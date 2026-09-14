@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from trade.application.build_trade_timeline import build_trade_timeline
-from trade.shared.contracts.trade_journal import TradeEvent, TradeEventType
+from stockbot.analysis.build_trade_timeline import build_trade_timeline
+from stockbot.shared.contracts.trade_journal import TradeEvent, TradeEventType
 
 
 def _event(event_id: str, event_type: TradeEventType, ts: str, payload=None) -> TradeEvent:

@@ -11,20 +11,21 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.infra.runtime.shadow_lifecycle import (
+
+from stockbot.app.runtime.shadow_lifecycle import (
     LadderParams,
     ShadowBook,
     parse_tranche_split,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.entry.tranche_plan import TrancheStatus
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.quant.limit_reaper import ReapParams
-from trade.shared.quant.risk_sizer import SizingParams
-from trade.shared.quant.tranche_plan import TrancheStatus
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.quant.limit_reaper import ReapParams
+from stockbot.shared.quant.risk_sizer import SizingParams
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 
@@ -81,7 +82,7 @@ def _book(tmp_path, **kw) -> ShadowBook:
 
 
 def _events(tmp_path) -> list[dict]:
-    from trade.learn.exit_attribution import trade_event_partition_paths
+    from stockbot.learning.exit_attribution import trade_event_partition_paths
     out: list[dict] = []
     for path in trade_event_partition_paths(tmp_path):
         out += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -278,7 +279,7 @@ def test_ladder_leg_l1_partial_fill_survives_restart_and_preserves_remaining_hea
 
 
 def test_persist_degraded_holds_already_armed_ladder_leg1(tmp_path, monkeypatch):
-    from trade.infra.runtime import shadow_lifecycle as sl
+    from stockbot.app.runtime import shadow_lifecycle as sl
 
     book = _book(tmp_path)
     assert book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
@@ -296,7 +297,7 @@ def test_persist_degraded_holds_already_armed_ladder_leg1(tmp_path, monkeypatch)
 
 
 def test_persist_degraded_holds_unfilled_ladder_add_leg(tmp_path, monkeypatch):
-    from trade.infra.runtime import shadow_lifecycle as sl
+    from stockbot.app.runtime import shadow_lifecycle as sl
 
     book = _book(tmp_path)
     assert book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
@@ -335,7 +336,7 @@ def test_row1_plan_deactivates_single_pending_path(tmp_path):
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     # 같은 심볼로 단일 진입/무장 시도 → 거부(plan 존재)
-    from trade.entry.entry_decider import TriggerIntent
+    from stockbot.entry.entry_decider import TriggerIntent
     assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW) is False
     assert book.consider_arm_limit(
         _cand(), _snap(), limit_price=75000.0, now=_NOW
@@ -591,7 +592,7 @@ def test_leg2_rebuild_refusal_leaves_the_invalidation_reap_to_run(tmp_path):
     71,200 아래) 틱에서 leg2 체결가는 관측가 70,000 이고 가중평단 70,950 <= plan_stop 이라 거부된다.
     거부는 체결이 아니므로 7) PLAN_INVALIDATED 가 정상 작동해 미체결 leg 를 걷고, leg1 포지션과 그
     손실은 그대로 남아 다음 manage 패스가 stop-out 으로 기록한다(손실 삭제 0)."""
-    from trade.infra.runtime import shadow_lifecycle as _sl
+    from stockbot.app.runtime import shadow_lifecycle as _sl
 
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
@@ -815,7 +816,7 @@ def test_leg2_rebuild_weighted_entry_and_raise_only_stop(tmp_path):
 
 def test_partial_ladder_close_uses_realized_fill_r_and_preserves_plan_r(tmp_path):
     """leg1만 체결된 승자에서 계획 blended R 인플레를 막고 두 분모를 명시적으로 보존한다."""
-    from trade.shared.contracts.trade_journal import RMultipleBasis
+    from stockbot.shared.contracts.trade_journal import RMultipleBasis
 
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
@@ -876,7 +877,7 @@ def test_r4a3_wiring_fills_leg2_then_stops_same_pass(tmp_path):
     leg2 가 먼저 지정가 체결(FILL 저널)되고 gap-through 진입 포지션의 stop-out 이 **같은 패스**에서 기록된다
     — q1+q2 를 담은 단일 TRADE_CLOSED·총손실 ≤1R. 역순(manage 먼저)이면 leg2 fill 前 stop-out·plan reap →
     leg2 몫 손실 과소 → 이 테스트가 실패한다."""
-    from trade.infra.runtime.observe_loop import _run_shadow_step
+    from stockbot.app.runtime.observe_loop import _run_shadow_step
 
     book = _book(tmp_path)
     # 사다리 생성 + leg1 체결(직전 패스). leg2 는 pending·plan 진행 중.
@@ -922,11 +923,11 @@ def test_r4a3_wiring_fills_leg2_then_stops_same_pass(tmp_path):
 def test_r4a3_manage_not_starved_by_plan_reorder(tmp_path):
     """안전 논거 ②(manage 기아 없음): plans 를 manage 前으로 옮겨도 plan 없는 일반 보유 포지션의 manage
     (stop-out)는 같은 패스에서 정상 실행된다 — 재배선이 protect 경로를 굶기지 않는다."""
-    from trade.infra.runtime.observe_loop import _run_shadow_step
+    from stockbot.app.runtime.observe_loop import _run_shadow_step
 
     book = _book(tmp_path)
     # plan 이 아닌 단일 진입(consider_entry) 포지션 1건. atr 주입 = ATR sizer stop(sizing_params 경로).
-    from trade.entry.entry_decider import TriggerIntent
+    from stockbot.entry.entry_decider import TriggerIntent
     assert book.consider_entry(
         _cand(playbook="INTRADAY_ORB"), _snap(price=75000.0), would_trigger=True,
         now=_SESSION_NOW, intent=TriggerIntent.IMMEDIATE, atr=2000.0,
@@ -946,7 +947,7 @@ def test_r4a3_manage_not_starved_by_plan_reorder(tmp_path):
 def test_r4a3_tp1_and_leg2_cannot_both_fire(tmp_path):
     """안전 논거 ①(TP1↔leg2 동시 발화 불가): 관측가는 entry 위(TP1)·아래(leg2) 동시 불가. leg1 체결 후
     가격이 위로(TP1 영역) 가면 plan 은 leg2 를 reap(체결 아님) — 재배선이 이 상호배타를 깨지 않는다."""
-    from trade.infra.runtime.observe_loop import _run_shadow_step
+    from stockbot.app.runtime.observe_loop import _run_shadow_step
 
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_SESSION_NOW, atr=2000.0)

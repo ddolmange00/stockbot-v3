@@ -2,6 +2,15 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-15 — S2-A 코드 트리 개편 완료 (`trade/`·`us_trade/`·`dashboard/`·`surface/` → `stockbot/`)
+
+- 652파일 git mv(이력 보존), import 7,183행·문자열 모듈 경로·리터럴 경로·`-m` 런처 인자·pyproject·경계 테스트 3종·테스트 fixture 재작성. 로직 변경 0, 호환 shim 0. 편집 설치 재실행(`stockbot` 단일 top-level).
+- 목적지 판정: 파일 전량 매핑(조사원 2명, UNASSIGNED 0) + lead 교정 = 순수 커널 5종(`risk_sizer`·`setup_geometry`·`limit_reaper`·`risk_metrics`·`trade_attribution`)은 `shared/quant` 잔류, 토스 어댑터는 `integrations/toss` 격리, 의존 순서 `entry·position → scenario`, KR/US 전용 분석 생산자는 `analysis/`.
+- 경계 규칙 재정의: US 코드(`markets/us` + `us_*`) ↛ `markets.kr.kr_tick`·`cost_model`·`surface`(구 "us_trade 트리 ↛ trade 코어" 대체). 코어 ↛ discord 표면·surface ↛ order-path 는 접두만 교체.
+- 검증: compileall 0오류 · import 스모크 OK · ruff 6건(HEAD 기준선 7건 이하, 전부 기존) · 전수 unit 회귀 31배치 = 실패 집합이 재편 이전 결함 3종(OPS-11·12·13)과 동일 · 영향 테스트 33파일 통과.
+- 문서: 루트 6문서·`.claude/rules`·agents·skills·commands·aibrain 계층·engine 분류 정규식(manifest 재고정)·패키지 README 신규.
+- 잔여 = PLAN OPS-14(SPLIT_LATER 19·역행 간선·주석 포인터).
+
 ## 2026-09-14 — 문서 재편 (구 flow_V2 · us_flow · docs · PHASES · HANDOFF 삭제)
 
 루트 6문서 + 패키지 README 체계로 교체. 구 계획 열린 항목 141건(체크박스 61·진행 21·계층 plan 6·체크리스트 5·PHASES 22·STATUS 7·backlog 6·HANDOFF 11·건의사항 2)을 아래처럼 판정했다. 유지 항목은 `PLAN.md` 의 새 ID 로 옮겼다.

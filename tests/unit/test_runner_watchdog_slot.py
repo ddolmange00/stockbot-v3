@@ -25,8 +25,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from trade.infra.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
-from trade.shared.utils.env_loader import Settings
+
+from stockbot.app.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
+from stockbot.shared.utils.env_loader import Settings
 
 _REPO = Path(__file__).resolve().parents[2]
 _WORKER = _REPO / "scripts/ops/stock_analysis_worker.py"
@@ -368,7 +369,7 @@ def test_stale_threshold_is_env_overridable(worker, harness, monkeypatch):
 def test_clean_stopped_manifest_is_surfaced_instead_of_restarted(worker, harness):
     """러너가 **정상 종료**를 각인했으면(clean exit) 되살리지 않는다 — 다만 요구 창 안이므로 조용히
     넘기지 않고 원장·경보로 남긴다(Windows 런처 stop 은 강제 종료라 이 상태를 만들지 않는다)."""
-    from trade.infra.runtime.runtime_manifest import mark_runtime_stopped
+    from stockbot.app.runtime.runtime_manifest import mark_runtime_stopped
 
     mark_runtime_stopped(harness["state"], boot_id="boot-old")
     _heartbeat(harness["state"], age_sec=6000.0, now=_KR_SESSION)

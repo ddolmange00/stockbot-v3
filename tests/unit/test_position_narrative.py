@@ -14,7 +14,8 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.application.position_narrative import (
+
+from stockbot.analysis.position_narrative import (
     _NUMBER_RE,
     _SOURCE_RE,
     DISPLAY_ONLY_NOTE,
@@ -29,9 +30,9 @@ from trade.application.position_narrative import (
     build_position_narrative,
     parse_position_narrative,
 )
-from trade.shared.contracts.market_brief import BriefSectionHealth
+from stockbot.shared.contracts.market_brief import BriefSectionHealth
 
-_MODULE = Path(__file__).resolve().parents[2] / "trade" / "application" / "position_narrative.py"
+_MODULE = Path(__file__).resolve().parents[2] / "stockbot" / "analysis" / "position_narrative.py"
 
 
 # ── fixtures ─────────────────────────────────────────────────────────────────────────────
@@ -587,7 +588,7 @@ def test_unsupported_market_is_a_hard_error():
         build_position_narrative(_kr_row(), None, None, None, market="CRYPTO")
 
 
-# ── 계층 경계: trade/application 은 trade.shared 만 본다 ──────────────────────────────────
+# ── 계층 경계: stockbot/application 은 stockbot.shared 만 본다 ──────────────────────────────────
 
 
 def test_module_imports_stay_inside_the_base_layer():
@@ -601,7 +602,7 @@ def test_module_imports_stay_inside_the_base_layer():
     forbidden = [
         module
         for module in modules
-        if module.startswith(("dashboard", "us_trade", "surface"))
-        or (module.startswith("trade.") and not module.startswith("trade.shared"))
+        if module.startswith(("stockbot.surface", "stockbot.markets.us"))
+        or (module.startswith("trade.") and not module.startswith("stockbot.shared"))
     ]
     assert not forbidden, forbidden

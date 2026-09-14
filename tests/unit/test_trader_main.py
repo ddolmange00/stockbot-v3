@@ -8,22 +8,23 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
-from surface.telegram.notifier import TelegramNotifier
-from trade.entry.scenario_intake import candidate_to_scenario
-from trade.entry.scenario_queue import ScenarioQueueStore
-from trade.infra.runtime.main import (
+
+from stockbot.app.runtime.main import (
     expected_trading_date,
     parse_markets,
     run_once,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_intake import candidate_to_scenario
+from stockbot.scenario.scenario_queue import ScenarioQueueStore
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.utils.atomic_json import read_jsonl
-from trade.shared.utils.env_loader import BootGuardError
-from trade.shared.utils.time_utils import market_trading_date
+from stockbot.shared.utils.atomic_json import read_jsonl
+from stockbot.shared.utils.env_loader import BootGuardError
+from stockbot.shared.utils.time_utils import market_trading_date
+from stockbot.surface.telegram.notifier import TelegramNotifier
 
 _TODAY = "2026-05-29"
 _NOW = datetime(2026, 5, 29, 4, 0, 0, tzinfo=UTC)
@@ -83,14 +84,14 @@ def test_expected_trading_date_single_market_uses_local_tz():
 
 
 def test_expected_trading_date_none_falls_back_to_utc(caplog):
-    from trade.shared.utils.time_utils import trading_date_str
+    from stockbot.shared.utils.time_utils import trading_date_str
     with caplog.at_level("WARNING"):
         assert expected_trading_date(None) == trading_date_str()
     assert "trading_date_utc_fallback" in caplog.text
 
 
 def test_expected_trading_date_multi_market_falls_back_to_utc():
-    from trade.shared.utils.time_utils import trading_date_str
+    from stockbot.shared.utils.time_utils import trading_date_str
     assert expected_trading_date(frozenset({"KR", "US"})) == trading_date_str()
 
 

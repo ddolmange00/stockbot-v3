@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.shared.quant.stratified_test import (
+
+from stockbot.learning.stratified_test import (
     StratifiedResult,
     stratified_2x2_test,
 )

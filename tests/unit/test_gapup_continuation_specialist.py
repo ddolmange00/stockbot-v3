@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-from trade.strategy.signals.specialists.adapters import gap_up_continuation_engine
-from trade.strategy.signals.specialists.gapup_continuation import (
+
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
+from stockbot.strategies.signals.specialists.adapters import gap_up_continuation_engine
+from stockbot.strategies.signals.specialists.gapup_continuation import (
     GapUpContinuationParams,
     detect_gap_up_continuation,
 )

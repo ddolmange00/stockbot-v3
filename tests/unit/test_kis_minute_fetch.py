@@ -13,7 +13,8 @@ floor 도달=완결 · floor 미요청 빈 페이지=완결 · 어댑터 동일�
 from __future__ import annotations
 
 import pytest
-from trade.observe.market_data.kis_minute_records import (
+
+from stockbot.markets.kr.feed.kis_minute_records import (
     MINUTE_CHART_PATH,
     TRUNCATION_ANCHOR_STALLED,
     TRUNCATION_EMPTY_PAGE,
@@ -326,8 +327,8 @@ def test_truncated_series_still_obeys_confirmed_bar_discipline():
     # 절단은 완결봉 규율과 직교 — 잘린 시리즈여도 fetch 시점 forming 봉은 여전히 제외된다.
     from datetime import datetime
 
-    from trade.observe.market_data.kis_minute_records import confirmed_minute_bars
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
+    from stockbot.markets.kr.feed.kis_minute_records import confirmed_minute_bars
 
     ep = _RealisticEndpoint(_minutes("0940", "1000"))
     series = fetch_minute_series(ep, anchor_hhmmss="100000", stop_at_hhmmss="090000")

@@ -8,22 +8,22 @@
 """
 from __future__ import annotations
 
-from trade.observe.market_context.theme_cluster import THEME_LEADER_CANDIDATE
-from trade.shared.contracts.scanner_models import (
+from stockbot.market_data.market_context.theme_cluster import THEME_LEADER_CANDIDATE
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
     SpecialistVote,
 )
-from trade.shared.contracts.strategy_catalog import derive_grant_trigger_map
-from trade.strategy.ranking.candidate_ranker import (
+from stockbot.shared.contracts.strategy_catalog import derive_grant_trigger_map
+from stockbot.strategies.ranking.candidate_ranker import (
     SELECTION_POLICY,
     prioritize_family_balanced_candidates,
     rank,
 )
-from trade.strategy.signals.enrich.flow import TAG_SUPPLY_STREAK
-from trade.strategy.signals.enrich.fundamentals import (
+from stockbot.strategies.signals.enrich.flow import TAG_SUPPLY_STREAK
+from stockbot.strategies.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_BUYBACK,
     TAG_DISCLOSURE_CLEAR,
@@ -32,11 +32,11 @@ from trade.strategy.signals.enrich.fundamentals import (
     TAG_SUE_DRIFT,
     TAG_SUE_PREMIUM,
 )
-from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
-from trade.strategy.signals.enrich.news import TAG_NEWS_VELOCITY
-from trade.strategy.signals.route.specialist_runner import run_specialist
-from trade.strategy.signals.specialists.crr import TAG_CRR_RECLAIM_CONFIRMED
-from trade.strategy.signals.specialists.htf_support import (
+from stockbot.strategies.signals.enrich.momentum import TAG_RS_LEADER
+from stockbot.strategies.signals.enrich.news import TAG_NEWS_VELOCITY
+from stockbot.strategies.signals.route.specialist_runner import run_specialist
+from stockbot.strategies.signals.specialists.crr import TAG_CRR_RECLAIM_CONFIRMED
+from stockbot.strategies.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
     TAG_SUPPORT_ZONE_HOLD,
     TAG_SUPPORT_ZONE_RECLAIM,
@@ -184,7 +184,7 @@ def test_route_does_not_emit_stub_type_engines():
     # A4: type-routed Stage-2 엔진(_STAGE2_TYPE_TO_ENGINES)은 전부 미등록 stub이라 route()가
     # 호출하지 않는다 → candidate engine_votes에 NOT_IMPLEMENTED:* 노이즈가 안 실린다(후보 품질).
     # candidate_type 자체는 classifier가 유지(trader activation은 activation_policy 경유).
-    from trade.strategy.signals.route.engine_router import route
+    from stockbot.strategies.signals.route.engine_router import route
 
     engines = route(_classified("X"))  # candidate_types=["INTRADAY_MOMENTUM"]
     for stub in ("momentum_engine", "orb_engine", "vwap_engine", "gap_engine",
@@ -292,13 +292,13 @@ def test_allowed_playbooks_order_independent_and_watcher_identical():
     """deep-review 2026-06-10 MAJOR(실행 실증): key_levels만 순서무관이고 allowed_playbooks는
     vote 순서 의존이라 watcher primary(=[0])가 흔들려 같은 vote 집합이 PULLBACK_LIMIT(limit=
     10500) vs WATCH(미진입)로 갈렸다. PLAYBOOK_ORDER canonical 정렬로 고정 — end-to-end까지 핀."""
-    from trade.entry.watch.watcher import Watcher
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.entry.watch.watcher import Watcher
+    from stockbot.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
     )
-    from trade.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
 
     a = _level_vote("dryup", {"support": 10500.0, "resistance": 12000.0}, ["SWING_PULLBACK_BUY"])
     b = _level_vote("avwap", {"support": 9800.0, "resistance": 12500.0}, ["SWING_TREND_FOLLOW"])
@@ -1151,23 +1151,23 @@ def test_momentum_family_sector_pctile_passthrough():
 # --------------------------------------------------------------------------- #
 # 5. 후보 결정론 등급 A/B/C (DK-18 S7(b)) — 표시·측정 전용, 랭킹 무영향
 # --------------------------------------------------------------------------- #
-import trade.shared.quant.candidate_grade as kernel_grade  # noqa: E402
-import trade.strategy.ranking.candidate_ranker as cr  # noqa: E402
-from trade.shared.contracts.candidate_schema import (  # noqa: E402
+import stockbot.shared.quant.candidate_grade as kernel_grade  # noqa: E402
+import stockbot.strategies.ranking.candidate_ranker as cr  # noqa: E402
+from stockbot.shared.contracts.candidate_schema import (  # noqa: E402
     GRADE_BASIS_UNMEASURED_PRIOR,
     CandidateGrade,
     GradeMeasurementContract,
 )
-from trade.shared.quant.candidate_grade import (  # noqa: E402
+from stockbot.shared.quant.candidate_grade import (  # noqa: E402
     GRADE_AXES,
     GRADE_AXIS_CANDIDATE_TYPES,
     GRADE_AXIS_LEADERSHIP,
     GRADE_AXIS_SCREENER_HIT,
     GRADE_AXIS_SUPPORT_CONFLUENCE,
 )
-from trade.strategy.ranking.candidate_ranker import compute_candidate_grade  # noqa: E402
-from trade.strategy.ranking.screeners import SCREENER_SEPA_STAGE2  # noqa: E402
-from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER  # noqa: E402
+from stockbot.strategies.ranking.candidate_ranker import compute_candidate_grade  # noqa: E402
+from stockbot.strategies.ranking.screeners import SCREENER_SEPA_STAGE2  # noqa: E402
+from stockbot.strategies.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER  # noqa: E402
 
 _RATED = frozenset({"rs_rating"})
 

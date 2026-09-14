@@ -2,7 +2,7 @@
 
 def test_ohlcv_issue_tolerates_one_ulp_adjustment_drift_but_rejects_real_range_violations():
     """W6-f: 소급조정 부동소수 곱이 만든 1 ULP 이탈은 봉을 버리지 않고, 진짜 모순은 계속 거부한다."""
-    from trade.shared.contracts.daily_bar import ohlcv_issue_values
+    from stockbot.shared.contracts.daily_bar import ohlcv_issue_values
 
     low = 12.345678
     close_below_low_by_ulp = low - 4e-16          # 실측 계열: close 가 low 를 ~4e-16 밑돈다

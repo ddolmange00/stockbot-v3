@@ -10,26 +10,26 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from trade.entry.activation.activation_engine import ActivationEngine
-from trade.entry.activation.models import (
+from stockbot.entry.activation.activation_engine import ActivationEngine
+from stockbot.entry.activation.models import (
     ActivationContext,
     ActivationState,
     ConditionOutcome,
 )
-from trade.entry.activation.rvol_band import (
+from stockbot.entry.activation.rvol_band import (
     UNCLASSIFIED_TYPE,
     RvolBand,
     RvolBandClassifier,
     normalize_candidate_type,
 )
-from trade.entry.scenario_queue import (
+from stockbot.entry.watch.models import Archetype
+from stockbot.scenario.scenario_queue import (
     BandTransitionRecord,
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioState,
 )
-from trade.entry.watch.models import Archetype
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateEvidence,
     CandidateItem,
     EngineFamilyScores,

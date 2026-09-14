@@ -16,6 +16,7 @@
 사용: python3 scripts/aibrain/validate_state.py [--fix-status] [--quiet]
 """
 # ruff: noqa: UP017 — timezone.utc(3.9-safe)를 datetime.UTC(3.11+)로 자동수정 금지(system python3 호환 유지)
+
 from __future__ import annotations
 
 import argparse
@@ -30,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]   # scripts/aibrain/<this> → STOCKB
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from trade.shared.utils.process_probe import configure_utf8_stdio  # noqa: E402
+from stockbot.shared.utils.process_probe import configure_utf8_stdio  # noqa: E402
 
 BRAIN = ROOT / "aibrain"
 BACKLOG = BRAIN / "state" / "backlog"
@@ -82,19 +83,19 @@ IMPACT_ACCEPTABLE = {
 }
 # touched_paths/tags 패턴 → 파생 impact (자가태그 낮춤 우회 차단). 정밀(generic 경로 제외). V3 경로.
 PATH_IMPACT = [
-    # safety: 주문/리스크/합성스톱/거버넌스 강제기. trade/execute=발주 유일 지점+KIS order 스택(transport
-    # order-POST 안전계약)·trade/shared/kis=read-only KIS 코어·trade/manage=합성 소프트웨어 스톱
-    # (PositionManager)·trade/entry=진입 결정·trade/infra/runtime=order_loop/observe/shadow/supervisor·
+    # safety: 주문/리스크/합성스톱/거버넌스 강제기. stockbot/execute=발주 유일 지점+KIS order 스택(transport
+    # order-POST 안전계약)·stockbot/shared/kis=read-only KIS 코어·stockbot/position=합성 소프트웨어 스톱
+    # (PositionManager)·stockbot/entry=진입 결정·stockbot/infra/runtime=order_loop/observe/shadow/supervisor·
     # data/state/=crash-only 권위 영속(포지션·큐 원장)·강제기 자신(validate_state). 경로는 trade/ 4계층
     # (2026-07-12 S7 재설계 후 — 구 engine/·v3_trader/·shared/ 소멸. 경로 현행화 = owner 승인 2026-07-12).
     (re.compile(
-        r"trade/(risk|manage|entry|execute)|trade/infra/runtime|trade/shared/kis|"
+        r"stockbot/(risk|position|entry|execution)|stockbot/app/runtime|stockbot/shared/kis|"
         r"kis_order_client|order_loop|order_state_machine|order_reconciler|"
         r"protective_order|paper_broker|risk_engine|position_store|supervisor|kill_switch|shadow_lifecycle|"
         r"scripts/aibrain/(validate_state|manifest)|(^|[, ])data/state/"), "safety"),
     (re.compile(
         r"reject_tracker|tag_verdict|verdict_runner|activation_policy|sector_rs|close_strength|"
-        r"trade/strategy|trade/shared/quant|trade/learn"), "learning"),
+        r"stockbot/strategies|stockbot/scenario|stockbot/shared/quant|stockbot/learning"), "learning"),
     (re.compile(r"aibrain/engine"), "safety"),   # 엔진 거버넌스 변경 = 고위험
     (re.compile(r"(^|[, /])env/|env_loader|\.env"), "infra"),
 ]

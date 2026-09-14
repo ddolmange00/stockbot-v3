@@ -35,9 +35,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trade.observe.orchestration.live_providers import build_quote_client
-from trade.shared.kis.transport import KisApiError
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.app.scan.live_providers import build_quote_client
+from stockbot.shared.kis.transport import KisApiError
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _FUT_PATH = "/uapi/overseas-futureoption/v1/quotations/inquire-price"
 _FUT_TR = "HHDFC55010000"  # 공식 repo examples_llm/overseas_futureoption/inquire_price 확인(2026-07-20)

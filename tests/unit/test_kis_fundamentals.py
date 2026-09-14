@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.kis_fundamentals import (
+
+from stockbot.markets.kr.sources.kis_fundamentals import (
     FINANCE_ENDPOINTS,
     assemble_snapshot,
     eps_series_annual,
@@ -11,8 +12,8 @@ from trade.observe.providers.kis_fundamentals import (
     parse_finance_rows,
     piotroski_inputs,
 )
-from trade.shared.contracts.company_analysis import StatementScope
-from trade.strategy.signals.fundamentals.piotroski import compute_piotroski_f_score
+from stockbot.shared.contracts.company_analysis import StatementScope
+from stockbot.strategies.signals.fundamentals.piotroski import compute_piotroski_f_score
 
 
 def _env(rows):

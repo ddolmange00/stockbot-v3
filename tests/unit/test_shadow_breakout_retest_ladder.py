@@ -21,25 +21,26 @@ from pathlib import Path
 
 import httpx
 import pytest
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.observe_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.observe_loop import (
     EntryEvalRow,
     _run_shadow_step,
     build_observe_runtime,
     observe_once,
 )
-from trade.infra.runtime.run_mode import RunMode
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.shared.contracts.candidate_schema import (
+from stockbot.app.runtime.run_mode import RunMode
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.entry.tranche_plan import TrancheTrigger
+from stockbot.scenario.trade_plan import build_retest_ladder_plan
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.quant.risk_sizer import SizingParams
-from trade.shared.quant.tranche_plan import TrancheTrigger
-from trade.shared.utils.env_loader import Settings
-from trade.strategy.trade_plan import build_retest_ladder_plan
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.quant.risk_sizer import SizingParams
+from stockbot.shared.utils.env_loader import Settings
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 

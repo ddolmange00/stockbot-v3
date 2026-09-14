@@ -26,7 +26,7 @@ git status --short && git log --oneline -3
 ```bash
 .venv/Scripts/python.exe -m pytest tests/unit/test_x.py -q --basetemp=C:\Users\ddolm\AppData\Local\Temp\bt1   # 부분 실행은 짧은 basetemp 필수(MAX_PATH·%TEMP% 권한 오탐)
 .venv/Scripts/python.exe -m pytest tests/ -q                                                                 # 전수(작업 끝에 1회)
-.venv/Scripts/python.exe -m ruff check trade/ us_trade/ surface/ dashboard/ tests/ scripts/
+.venv/Scripts/python.exe -m ruff check stockbot/ tests/ scripts/
 python scripts/aibrain/validate_state.py
 python scripts/aibrain/sync_claude_cursor.py --check
 git diff --check

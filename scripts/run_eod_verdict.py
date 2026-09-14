@@ -37,16 +37,16 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.learn.measurement.reject_tracker.tag_verdict import (  # noqa: E402
+from stockbot.learning.measurement.reject_tracker.tag_verdict import (  # noqa: E402
     main as tag_verdict_main,
 )
-from trade.learn.measurement.reject_tracker.verdict_runner import (  # noqa: E402
+from stockbot.learning.measurement.reject_tracker.verdict_runner import (  # noqa: E402
     main as verdict_main,
 )
-from trade.observe.providers.archive_daily_source import (  # noqa: E402
+from stockbot.markets.kr.sources.archive_daily_source import (  # noqa: E402
     DEFAULT_ARCHIVE_DB,
 )
-from trade.shared.paths import (  # noqa: E402
+from stockbot.shared.paths import (  # noqa: E402
     candidates_dir,
     reject_records_dir,
     verdict_reports_dir,
@@ -56,7 +56,9 @@ _MARKET = "KR"
 # O-9: tag/edge 룩백 후보 파일 수(이름순 최근 — 모드x일 조합 ≈ 5~7 거래일 커버·look-ahead 게이트와
 # forward-complete 필터는 tag_verdict.load_candidate_tags/partition 이 강제하므로 넉넉해도 안전).
 _TAG_LOOKBACK_FILES = 30
-from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
+from stockbot.markets.kr.calendar.market_session import (  # noqa: E402
+    KST as _KST,
+)
 
 
 def main(argv: list[str] | None = None) -> int:

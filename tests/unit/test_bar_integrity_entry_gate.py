@@ -19,27 +19,28 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from trade.entry.scenario_queue import (
-    Archetype,
-    ScenarioQueueStore,
-    ScenarioRecord,
-    ScenarioState,
-)
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.observe_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.observe_loop import (
     ScenarioQueueReloader,
     build_observe_runtime,
     observe_once,
 )
-from trade.infra.runtime.order_loop import build_order_runtime, order_tick
-from trade.observe.feed.kis_indicator_feed import (
+from stockbot.app.runtime.order_loop import build_order_runtime, order_tick
+from stockbot.markets.kr.feed.kis_indicator_feed import (
     INTEGRITY_EMPTY_SERIES,
     INTEGRITY_FETCH_FAILED,
     INTEGRITY_MERGE_GAP,
     INTEGRITY_SERIES_TRUNCATED,
     IntradayBarIntegrity,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_queue import (
+    Archetype,
+    ScenarioQueueStore,
+    ScenarioRecord,
+    ScenarioState,
+)
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -47,10 +48,10 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.paths import candidates_dir
-from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.paths import candidates_dir
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW_ISO = "2026-06-26T01:00:00+00:00"
@@ -570,7 +571,7 @@ class _ManageFeed(_Feed):
 
 
 def _managed_position():
-    from trade.manage.models import Position, PositionState
+    from stockbot.position.models import Position, PositionState
 
     # test_position_manager::test_structure_lo_raise_still_fires_when_no_exit_due 좌표 변형:
     # high_water 70,600(MFE +0.6R ≥ arm 0.5R) · price 70,300 < tp1 71,000 · live_swing_low 70,200
@@ -586,8 +587,8 @@ def _manage_once(tmp_path: Path, feed):
     """order 루프 관리 틱 1회 — (row, 사용된 live_swing_low 없음: 결과 stop 으로 관측)."""
     from dataclasses import replace as _replace
 
-    from trade.infra.runtime.order_loop import _manage_position
-    from trade.manage.models import ManageParams
+    from stockbot.app.runtime.order_loop import _manage_position
+    from stockbot.position.models import ManageParams
 
     http = httpx.Client(transport=_router())
     runtime = build_live_runtime(
@@ -671,7 +672,7 @@ def test_intraday_bars_degraded_predicate_matches_t5_contract():
     """A5 가 진입/관리 양쪽에서 쓰는 술어 자체를 못박는다(두 호출부가 같은 seam 을 공유).
 
     observe(shadow) 관리 경로도 같은 함수를 부르므로 이 계약이 양 루프의 파리티다."""
-    from trade.infra.runtime.observe_loop import intraday_bars_degraded
+    from stockbot.app.runtime.observe_loop import intraday_bars_degraded
 
     assert intraday_bars_degraded(_Feed(integrity=_integrity(INTEGRITY_FETCH_FAILED)), SYM)
     assert intraday_bars_degraded(_Feed(integrity=_integrity(INTEGRITY_SERIES_TRUNCATED)), SYM)

@@ -9,7 +9,7 @@
 - `id` — `IN-NNNN` (4자리 순번, AB-*와 독립 네임스페이스)
 - `source_ref` — 1차 출처 경로(+섹션). 예: `aibrain/research/github_2026-06-14/05_entry_exit_scenario.md#2-1`
 - `summary` — 1줄 요약(무슨 자료·무엇에 쓸까)
-- `target_modules` — 적용 대상 코드 경로 리스트. 예: `[trade/entry, trade/manage]`
+- `target_modules` — 적용 대상 코드 경로 리스트. 예: `[stockbot/entry, stockbot/position]`
 - `status` — 라이프사이클(아래 vocab)
 
 **선택**(triage/승격 시 채움):
@@ -44,7 +44,7 @@ source: research
 source_ref: aibrain/research/github_2026-06-14/05_entry_exit_scenario.md#2-1
 date: 2026-06-14
 summary: time-stop / peak-giveback / same-level-block 청산 4종 (V3 미구현)
-target_modules: [trade/entry, trade/manage]
+target_modules: [stockbot/entry, stockbot/position]
 applies_to_systems: [trader.entry, trader.position]
 status: new
 priority: P2

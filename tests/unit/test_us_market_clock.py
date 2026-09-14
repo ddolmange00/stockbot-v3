@@ -13,10 +13,10 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.shared.us_calendar import UsTradingCalendar
-from trade.shared.us_session import UsSessionPhase
 
-from us_trade.observe.us_market_clock import latest_completed_session, us_phase
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.markets.us.calendar.us_session import UsSessionPhase
+from stockbot.markets.us.us_market_clock import latest_completed_session, us_phase
 
 ET = ZoneInfo("America/New_York")
 KST = ZoneInfo("Asia/Seoul")

@@ -20,14 +20,14 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.observe.providers.kis_quote_feed import build_quote_client  # noqa: E402
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env  # noqa: E402
-from trade.shared.utils.kr_tick import (  # noqa: E402
+from stockbot.markets.kr.kr_tick import (  # noqa: E402
     is_kr_tick_aligned,
     kr_tick_size,
     round_to_kr_tick,
 )
-from trade.shared.utils.logging import configure_logging  # noqa: E402
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client  # noqa: E402
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env  # noqa: E402
+from stockbot.shared.utils.logging import configure_logging  # noqa: E402
 
 _PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
 _ORDERBOOK_PATH = (

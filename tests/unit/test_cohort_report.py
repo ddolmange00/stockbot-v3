@@ -11,15 +11,16 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.learn.exit_attribution.cohort_report import (
+
+from stockbot.learning.exit_attribution.cohort_report import (
     COHORT_REPORT_VERSION,
     SITUATION_COHORT_MIN_N,
     build_cohort_report,
     read_trade_events,
     summarize_leg_firing,
 )
-from trade.learn.exit_attribution.journal_writer import TRADE_EVENTS_LOG, TradeJournalWriter
-from trade.shared.contracts.trade_journal import (
+from stockbot.learning.exit_attribution.journal_writer import TRADE_EVENTS_LOG, TradeJournalWriter
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -31,8 +32,8 @@ from trade.shared.contracts.trade_journal import (
     TradeSide,
     make_event_id,
 )
-from trade.shared.paths import shadow_comparison_book_dir
-from trade.shared.quant.trade_attribution import PnlAttribution
+from stockbot.shared.paths import shadow_comparison_book_dir
+from stockbot.shared.quant.trade_attribution import PnlAttribution
 
 # ----------------------------------------------------------------------------- event fixtures
 
@@ -95,7 +96,7 @@ def _fill_ev(trade_id: str, qty: int, price: float, fill_id: str, ts: str, **leg
 
 
 def test_summarize_leg_firing_zero_for_plain_fills():
-    from trade.learn.exit_attribution.closed_trade_builder import build_closed_trades
+    from stockbot.learning.exit_attribution.closed_trade_builder import build_closed_trades
     events = [_entry_ev("t1", "INTRADAY_ORB"),
               _fill_ev("t1", 10, 10000.0, "f1", "2026-06-29T00:01:00Z"),
               _closed_ev("t1", 1.0)]

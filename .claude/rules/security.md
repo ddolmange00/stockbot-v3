@@ -28,10 +28,10 @@
 허용:
 - DISCORD_*·OLLAMA_*·DART / BOK / Naver 등 비-KIS 분석 키
 
-KIS 를 실사용하는 수동 도구(`trade/infra/scan_runner.py` CLI·`scripts/probe_kis_*`)는
+KIS 를 실사용하는 수동 도구(`stockbot/app/scan/scan_runner.py` CLI·`scripts/probe_kis_*`)는
 `env/trade.env` + `TraderEnvGuard.check`를 쓴다. 로컬/KRX 전용 측정 도구는 주문 능력을 갖지 않는다.
 
-구현 위치: `surface/discord/main.py` 부트 시퀀스. 강제: `tests/unit/test_env_loader.py::TestSurfaceEnvGuard`.
+구현 위치: `stockbot/surface/discord/main.py` 부트 시퀀스. 강제: `tests/unit/test_env_loader.py::TestSurfaceEnvGuard`.
 
 ## trade 러너 Boot Guard (TraderEnvGuard)
 
@@ -68,4 +68,4 @@ git clean -fd    # 절대 금지
 금지 필드: action / buy / sell / order_side / trade_eligible / entry_signal / buy_signal
 허용: symbol / rank / scores / key_levels / allowed_playbooks / activation_required / risk_flags
 
-파일 저장: 반드시 atomic write (write_json from trade/shared/utils/atomic_json.py)
+파일 저장: 반드시 atomic write (write_json from stockbot/shared/utils/atomic_json.py)

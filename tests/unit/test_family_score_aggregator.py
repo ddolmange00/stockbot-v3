@@ -1,13 +1,13 @@
 """Tests for v3_discord/scanner/family_score_aggregator.py."""
 
-from trade.shared.contracts.scanner_models import (
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
     SpecialistVote,
 )
-from trade.strategy.ranking.family_score_aggregator import aggregate
+from stockbot.strategies.ranking.family_score_aggregator import aggregate
 
 
 def _make_candidate(votes: list[SpecialistVote]) -> ScoredCandidate:

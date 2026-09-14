@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+
+from stockbot.learning.backtest import SignalPath
+from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
     CandidateEntry,
     StrategyConfig,
     _forward_window_after,
@@ -13,8 +15,7 @@ from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
     load_candidate_entries,
     run_overfitting_analysis,
 )
-from trade.shared.quant.backtest import SignalPath
-from trade.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.atomic_json import write_json
 
 # ── fake KRX history (no network) ──────────────────────────────────────────────────
 
@@ -60,7 +61,7 @@ def test_forward_window_default_entry_is_entry_session_open():
     """audit 2026-06-10 M6: default entry basis = the entry-date session's OPEN (the first FILLABLE
     price for a premarket decision) — the prior-close basis credited the overnight gap to the
     signal. Forward bars still start at the entry-date session (unseen at premarket)."""
-    from trade.shared.contracts.daily_bar import DailyBar
+    from stockbot.shared.contracts.daily_bar import DailyBar
 
     bars = [
         DailyBar("20260601", 100, 101, 99, 98.0, 1000),  # PRIOR session (turnover proxy source)
@@ -80,7 +81,7 @@ def test_forward_window_default_entry_is_entry_session_open():
 
 def test_forward_window_prior_close_basis_kept_for_diagnostics():
     """entry_basis='prior_close' preserves the scan-information basis (tag_verdict's convention)."""
-    from trade.shared.contracts.daily_bar import DailyBar
+    from stockbot.shared.contracts.daily_bar import DailyBar
 
     bars = [
         DailyBar("20260601", 100, 101, 99, 98.0, 1),
@@ -92,7 +93,7 @@ def test_forward_window_prior_close_basis_kept_for_diagnostics():
 
 
 def test_forward_window_none_without_prior_reference():
-    from trade.shared.contracts.daily_bar import DailyBar
+    from stockbot.shared.contracts.daily_bar import DailyBar
 
     bars = [  # no bar with date < entry_date → no reference
         DailyBar("20260602", 100, 106, 100, 105.0, 1),
@@ -102,14 +103,14 @@ def test_forward_window_none_without_prior_reference():
 
 
 def test_forward_window_none_without_forward_bars():
-    from trade.shared.contracts.daily_bar import DailyBar
+    from stockbot.shared.contracts.daily_bar import DailyBar
 
     bars = [DailyBar("20260601", 100, 102, 99, 100.0, 1)]  # prior only, no entry-onward forward
     assert _forward_window_after(bars, "20260602", forward_days=5) is None
 
 
 def test_forward_window_respects_forward_days_cap():
-    from trade.shared.contracts.daily_bar import DailyBar
+    from stockbot.shared.contracts.daily_bar import DailyBar
 
     bars = [DailyBar("20260601", 100, 101, 99, 100.0, 1)] + [
         DailyBar(f"2026060{2+i}", 100, 100 + i, 99, 100.0 + i, 1) for i in range(5)
@@ -159,7 +160,7 @@ def test_build_signal_paths_requires_an_explicit_bar_source():
 
 def test_build_signal_paths_accepts_the_archive_history_seam():
     """운영 배선 형태 그대로: ``ArchiveBarSource.history_fn`` 시그니처(파싱된 DailyBar 튜플) 주입."""
-    from trade.shared.contracts.daily_bar import DailyBar
+    from stockbot.shared.contracts.daily_bar import DailyBar
 
     bars = (
         DailyBar("20260601", open=100.0, high=101.0, low=99.0, close=100.0, volume=100_000_000.0),
@@ -415,7 +416,7 @@ def test_run_overfitting_analysis_handles_tiny_t_without_crash():
 
 
 def test_compute_rank_ic_positive_when_rank_predicts_return():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         CandidateEntry,
         compute_rank_ic,
     )
@@ -438,7 +439,7 @@ def test_compute_rank_ic_positive_when_rank_predicts_return():
 
 
 def test_compute_rank_ic_negative_when_rank_anticorrelated():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         CandidateEntry,
         compute_rank_ic,
     )
@@ -460,7 +461,7 @@ def test_compute_rank_ic_negative_when_rank_anticorrelated():
 
 
 def test_compute_rank_ic_icir_across_two_dates():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         CandidateEntry,
         compute_rank_ic,
     )
@@ -483,7 +484,7 @@ def test_compute_rank_ic_icir_across_two_dates():
 
 
 def test_compute_rank_ic_skips_degenerate_cross_section():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         CandidateEntry,
         compute_rank_ic,
     )
@@ -506,7 +507,9 @@ def test_compute_rank_ic_skips_degenerate_cross_section():
 def test_purged_pbo_splits_session_aware_purge():
     from math import comb
 
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import purged_pbo_splits
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
+        purged_pbo_splits,
+    )
 
     # 12 rows over 4 distinct sessions, 3 rows per session (multi-symbol days). 4 partitions of 3
     # rows each → each partition == one session. forward_days=2 → label span = 1 session.
@@ -528,7 +531,9 @@ def test_purged_pbo_splits_session_aware_purge():
 
 
 def test_purged_pbo_splits_rejects_bad_params():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import purged_pbo_splits
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
+        purged_pbo_splits,
+    )
 
     dates = ["20260601"] * 12
     with pytest.raises(ValueError):
@@ -540,7 +545,7 @@ def test_purged_pbo_splits_rejects_bad_params():
 
 
 def test_compute_purged_pbo_runs_over_splits():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         compute_purged_pbo,
         purged_pbo_splits,
     )
@@ -561,7 +566,7 @@ def test_compute_purged_pbo_runs_over_splits():
 
 
 def test_report_to_dict_has_ic_and_purged_pbo_fields():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         CandidateEntry,
         run_overfitting_analysis,
     )
@@ -629,7 +634,7 @@ def _multibar_history(n_days: int, n_symbols: int, touch_bar: int, max_bar: int,
 
 
 def test_multi_horizon_finds_horizon_dependent_edge():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         run_multi_horizon_analysis,
     )
 
@@ -649,7 +654,7 @@ def test_multi_horizon_finds_horizon_dependent_edge():
     assert lead_h3 > lead_h1          # the +5% win only materializes by horizon 3
     assert lead_h1 < 1.0              # ~flat at horizon 1 (no touch)
     # net of SIZE-AWARE cost (M7): cost from the leader path's prior-session turnover proxy
-    from trade.learn.measurement.reject_tracker.models import VerdictParams
+    from stockbot.learning.measurement.reject_tracker.models import VerdictParams
 
     lead_key = next(k for k in sorted(paths) if k[0] == "S0")
     cost_pct = VerdictParams().round_trip_for(paths[lead_key].turnover_krw)
@@ -664,10 +669,10 @@ def test_multi_horizon_global_benchmark_uses_n_times_h_trials_no_understatement(
     # FULL N·H grid (configs x horizons), not N — understating the trials would lower the benchmark
     # and manufacture false significance. We verify the reported global_expected_max_sharpe equals
     # expected_max_sharpe(global_n_trials, global_sharpe_variance) with global_n_trials == N·H.
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         run_multi_horizon_analysis,
     )
-    from trade.shared.quant.overfitting import expected_max_sharpe
+    from stockbot.learning.overfitting import expected_max_sharpe
 
     history, entries = _multibar_history(n_days=10, n_symbols=4, touch_bar=0, max_bar=9)
     paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
@@ -685,7 +690,7 @@ def test_multi_horizon_more_horizons_deflate_no_easier():
     # Adding horizons can only RAISE the expected-max benchmark for a comparable trial dispersion →
     # the global DSR with more horizons is never EASIER to clear than with fewer (no free
     # significance from searching extra holding periods).
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         run_multi_horizon_analysis,
     )
 
@@ -706,7 +711,7 @@ def test_multi_horizon_more_horizons_deflate_no_easier():
 
 
 def test_multi_horizon_n_trials_is_configs_times_horizons():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         run_multi_horizon_analysis,
     )
 
@@ -727,7 +732,7 @@ def test_multi_horizon_only_global_winner_can_be_determined():
     # config's own positive best horizon (that would silently certify noise-max picks — Codex MAJOR).
     # INVARIANT (holds regardless of whether the DSR clears 0.95): at most one config is determined,
     # and if any is, it is the global winner at the global certified horizon.
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         run_multi_horizon_analysis,
     )
 
@@ -751,7 +756,7 @@ def test_multi_horizon_only_global_winner_can_be_determined():
 
 
 def test_multi_horizon_small_t_best_horizon_undetermined():
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         run_multi_horizon_analysis,
     )
 
@@ -778,7 +783,7 @@ def test_multi_horizon_horizon_h_column_equals_single_horizon_run():
     # DEFAULT-UNCHANGED PARITY: a config's per-period Sharpe at horizon h from the multi-horizon
     # grid must EQUAL run_overfitting_analysis(forward_days=h)'s Sharpe for that config on the SAME
     # paths (no second labeling convention; the multi-horizon path is purely additive).
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         run_multi_horizon_analysis,
     )
 
@@ -825,7 +830,9 @@ def test_purged_pbo_splits_purges_train_inside_test_label_window():
     # embargo off. test block 0 = sessions {0,1}; train block 1 = sessions {2,3}. Train session 2's
     # label [2,4] overlaps test session 1's label [1,3] -> leak. The old one-directional purge
     # (ts-span <= s <= ts) kept sessions 2,3; the bidirectional purge drops them.
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import purged_pbo_splits
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
+        purged_pbo_splits,
+    )
 
     dates = ["20260101", "20260102", "20260103", "20260104"]
     splits = purged_pbo_splits(dates, n_partitions=2, forward_days=3, embargo_sessions=0)
@@ -859,7 +866,7 @@ def test_thin_name_pays_more_cost_than_liquid_name():
     report = run_overfitting_analysis(entries, configs, paths, forward_days=1)
     # both hit the +5% barrier (same gross); the session sum < 2x the liquid-only net because the
     # thin leg paid a strictly larger size-aware round trip.
-    from trade.learn.measurement.reject_tracker.models import VerdictParams
+    from stockbot.learning.measurement.reject_tracker.models import VerdictParams
 
     vp = VerdictParams()
     thin_cost = vp.round_trip_for(paths[("THIN", "20260602")].turnover_krw)
@@ -992,7 +999,7 @@ def test_excluded_incomplete_count_rides_report():
 def test_per_horizon_dsr_n_trials_is_full_config_count():
     """A degenerate config (all-flat column -> undefined Sharpe) must still COUNT as a trial —
     valued-only counting conditions N on observed results = under-deflation."""
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
         StrategyConfig,
         run_multi_horizon_analysis,
     )
@@ -1018,8 +1025,10 @@ def test_single_horizon_dsr_n_trials_is_full_config_count():
     full-N 컨벤션이 어느 테스트에도 핀 안 됨 — :n_trials를 valued-only로 mutate해도 전 스위트
     green이었다. degenerate config(아무것도 선택 안 함=Sharpe None) 포함 시 expected_max_sharpe가
     full-N으로 계산됨을 identity로 고정(improvement_loop 승격 게이트가 소비하는 바로 그 경로)."""
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import StrategyConfig
-    from trade.shared.quant.overfitting import expected_max_sharpe
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
+        StrategyConfig,
+    )
+    from stockbot.learning.overfitting import expected_max_sharpe
 
     history, entries = _winner_history(n_days=8, n_symbols=3, leader_idx=0)
     paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
@@ -1042,8 +1051,10 @@ def test_single_horizon_dsr_n_trials_is_full_config_count():
 def test_dust_turnover_cost_clamped_at_minus_100():
     """deep-review MINOR: dust-turnover prior가 sqrt-impact 비용을 폭발시켜 불가능한 sub-(-100)%
     수익률을 만들면 Sharpe 분산 오염 — 롱 손실 하한 -100% 클램프(비용은 보수 방향이라 클램프만)."""
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import StrategyConfig
-    from trade.shared.quant.backtest import SignalPath
+    from stockbot.learning.backtest import SignalPath
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
+        StrategyConfig,
+    )
 
     paths = {
         ("X", "20260602"): SignalPath(
@@ -1063,8 +1074,10 @@ def test_none_forward_excluded_from_descriptive_stats():
     들어가면 flat 거래 날조 — 세션 컬럼 padding(M5)은 유지하되 descriptive는 평가가능만."""
     import math as _math
 
-    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import StrategyConfig
-    from trade.shared.quant.backtest import SignalPath
+    from stockbot.learning.backtest import SignalPath
+    from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import (
+        StrategyConfig,
+    )
 
     nan = float("nan")
     paths = {
@@ -1086,7 +1099,7 @@ def test_none_forward_excluded_from_descriptive_stats():
 
 
 def test_empty_spread_tiers_rejected():
-    from trade.learn.measurement.reject_tracker.models import VerdictParams
+    from stockbot.learning.measurement.reject_tracker.models import VerdictParams
 
     with pytest.raises(ValueError, match="spread_tiers_bps"):
         VerdictParams(spread_tiers_bps=())

@@ -5,7 +5,7 @@ The architecture (``.claude/rules/architecture.md`` 의존성 방향) is single-
 
     trade/shared  (base — zero project-internal upper-layer deps; third-party like httpx is fine)
         ↑
-    trade/{observe,levels,strategy,entry,risk,execute,manage,learn,infra}  (core)
+    stockbot/{market_data,structure,strategies,scenario,entry,risk,execution,position,learning,app}  (core)
 
 A ``trade.shared.*`` module that imports any core package would invert the arrow and create a
 latent import cycle (the exact failure this guard was born from: strategy_catalog / daily_bar /
@@ -21,20 +21,20 @@ import ast
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_SHARED_ROOT = _REPO_ROOT / "trade" / "shared"
+_SHARED_ROOT = _REPO_ROOT / "stockbot" / "shared"
 
-# CORE-layer package prefixes the base layer must never import. ``trade.shared`` itself is excluded
+# CORE-layer package prefixes the base layer must never import. ``stockbot.shared`` itself is excluded
 # (intra-base imports are allowed) — only the upper (core) siblings are forbidden.
 _CORE_PREFIXES = (
-    "trade.observe",
-    "trade.levels",
-    "trade.strategy",
-    "trade.entry",
-    "trade.risk",
-    "trade.execute",
-    "trade.manage",
-    "trade.learn",
-    "trade.infra",
+    "stockbot.app.scan",
+    "stockbot.structure",
+    "stockbot.strategies",
+    "stockbot.entry",
+    "stockbot.risk",
+    "stockbot.execution",
+    "stockbot.position",
+    "stockbot.learning",
+    "stockbot.app",
 )
 
 
@@ -58,7 +58,7 @@ def test_shared_never_imports_core():
         if hits:
             offenders[str(py.relative_to(_REPO_ROOT))] = hits
     assert not offenders, (
-        f"trade/shared is the BASE layer — it must not import CORE packages "
+        f"stockbot/shared is the BASE layer — it must not import CORE packages "
         f"({', '.join(_CORE_PREFIXES)}): {offenders}"
     )
 
@@ -66,4 +66,4 @@ def test_shared_never_imports_core():
 def test_boundary_scan_not_vacuous():
     # Guard against a silent no-op: a wrong root would make rglob empty → the scan would trivially
     # pass. Pin that the base layer actually contains sources to inspect.
-    assert _SHARED_ROOT.is_dir() and any(_SHARED_ROOT.rglob("*.py")), "no trade/shared/*.py found"
+    assert _SHARED_ROOT.is_dir() and any(_SHARED_ROOT.rglob("*.py")), "no stockbot/shared/*.py found"

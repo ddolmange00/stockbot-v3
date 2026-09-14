@@ -11,9 +11,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.infra.runtime.trade_journal_sink import TradeJournalSink
-from trade.learn.exit_attribution import (
+
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.exit_attribution import (
     TRADE_EVENTS_GLOB,
     TRADE_EVENTS_LOG,
     TradeJournalWriter,
@@ -22,13 +22,14 @@ from trade.learn.exit_attribution import (
     trade_event_partition_paths,
     trade_events_filename,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.learning.trade_journal_sink import TradeJournalSink
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.contracts.trade_journal import (
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -40,8 +41,8 @@ from trade.shared.contracts.trade_journal import (
     TradeStatus,
     make_event_id,
 )
-from trade.shared.paths import shadow_comparison_book_dir
-from trade.shared.quant.trade_attribution import PnlAttribution
+from stockbot.shared.paths import shadow_comparison_book_dir
+from stockbot.shared.quant.trade_attribution import PnlAttribution
 
 from ._shadow_keys import _has_pos
 

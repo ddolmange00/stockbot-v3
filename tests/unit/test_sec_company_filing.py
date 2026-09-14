@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from us_trade.observe.providers.sec_company_filing import (
+from stockbot.markets.us.sources.sec_company_filing import (
     SecCompanyFilingClient,
     build_sec_business_facts,
     build_sec_disclosures,
     extract_8k_item_sections,
     extract_item1_business,
 )
-from us_trade.observe.providers.sec_submissions import SecFiling
+from stockbot.markets.us.sources.sec_submissions import SecFiling
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 

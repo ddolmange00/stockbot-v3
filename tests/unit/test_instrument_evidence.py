@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.shared.contracts.company_analysis import SupplySnapshot
-from trade.shared.contracts.instrument_evidence import (
+
+from stockbot.shared.contracts.company_analysis import SupplySnapshot
+from stockbot.shared.contracts.instrument_evidence import (
     CandidateEvidence,
     EvidenceContractError,
     EvidenceHealth,

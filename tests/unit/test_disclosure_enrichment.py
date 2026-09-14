@@ -3,28 +3,32 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from trade.observe.providers.dart_governance_events import (
+from stockbot.markets.kr.signals.dart_disclosure import (
+    DisclosureRecord,
+    assess_recent_disclosures,
+)
+from stockbot.markets.kr.sources.dart_governance_events import (
     KIND_DILUTION_CONVERTIBLE_BOND,
     KIND_DILUTION_RIGHTS_OFFERING,
     KIND_INSIDER_TRADE,
     KIND_MAJOR_HOLDER_CHANGE,
     KIND_TREASURY_DISPOSAL,
 )
-from trade.shared.contracts.scanner_models import (
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
 )
-from trade.strategy.ranking.candidate_ranker import rank
-from trade.strategy.signals.enrich import (
+from stockbot.strategies.ranking.candidate_ranker import rank
+from stockbot.strategies.signals.enrich import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
     TAG_DISCLOSURE_WARN_RISK,
     disclosure_vote,
     enrich_disclosure,
 )
-from trade.strategy.signals.enrich.fundamentals import (
+from stockbot.strategies.signals.enrich.fundamentals import (
     _GOVERNANCE_KIND_TAGS,
     GOVERNANCE_TAGS,
     TAG_DISCLOSURE_BONUS,
@@ -36,10 +40,6 @@ from trade.strategy.signals.enrich.fundamentals import (
     TAG_GOVERNANCE_MAJOR_HOLDER_CHANGE,
     TAG_GOVERNANCE_TREASURY_DISPOSAL,
     governance_vote,
-)
-from trade.strategy.signals.fundamentals.dart_disclosure import (
-    DisclosureRecord,
-    assess_recent_disclosures,
 )
 
 
@@ -180,7 +180,7 @@ def test_governance_vote_omits_when_there_is_nothing_evaluated_or_nothing_known(
 
 def test_governance_tags_cover_exactly_the_provider_kinds_that_are_wired():
     """태그는 provider 의 이벤트 종류 코드에 1:1 — 발명도, 조용한 누락도 없다."""
-    from trade.observe.providers import dart_governance_events as gov
+    from stockbot.markets.kr.sources import dart_governance_events as gov
 
     provider_kinds = {
         value for name, value in vars(gov).items()

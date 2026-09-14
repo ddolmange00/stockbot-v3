@@ -7,7 +7,7 @@ from pathlib import Path
 import scripts.ingest_sec_nport as ingest
 from scripts.ingest_sec_nport import extract_official_archive_url
 
-from us_trade.observe.providers.sec_nport import SecNportCacheClient, build_sec_nport_index
+from stockbot.markets.us.sources.sec_nport import SecNportCacheClient, build_sec_nport_index
 
 
 def _tsv(header: str, row: str) -> str:

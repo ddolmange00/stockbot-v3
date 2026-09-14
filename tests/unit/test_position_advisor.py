@@ -16,8 +16,9 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.application import position_advisor
-from trade.application.position_advisor import (
+
+from stockbot.analysis import position_advisor
+from stockbot.analysis.position_advisor import (
     PROMPT_REVISION,
     SYSTEM_PROMPT,
     PositionAdviceUnavailable,
@@ -28,12 +29,11 @@ from trade.application.position_advisor import (
     resolve_model,
     validate_advice,
 )
-from trade.application.review_external_position import review_manual_position
-from trade.infra.manual_positions import ManualPosition
-from trade.shared.paths import position_advice_path, scenario_queue_path
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.app import create_app
+from stockbot.analysis.review_external_position import review_manual_position
+from stockbot.portfolio.manual_positions import ManualPosition
+from stockbot.shared.paths import position_advice_path, scenario_queue_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.app import create_app
 
 _UPDATED_AT = "2026-08-01T09:20:30+09:00"
 _SCENARIOS = (
@@ -789,7 +789,7 @@ class TestGenerationAndCache:
     def test_model_comes_from_env_with_shared_default(self, monkeypatch):
         # 기본값은 리터럴이 아니라 local_llm SSOT 상수 — 모델 교체(2026-09-05 gemma4:12b) 때 테스트가
         # 옛 이름을 고정하고 있으면 SSOT 한 곳만 바꾸는 계약이 깨진다.
-        from trade.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL
+        from stockbot.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL
 
         monkeypatch.delenv("POSITION_ADVISOR_MODEL", raising=False)
         monkeypatch.delenv("INTERPRETATION_MODEL", raising=False)
@@ -867,7 +867,7 @@ class TestDeskConsumerWiring:
     """새 필드를 만들어 놓고 화면이 안 읽는 경로 차단 — 조언은 화면까지 가야 완결이다."""
 
     def _desk_html(self) -> str:
-        path = Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+        path = Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
         return path.read_text(encoding="utf-8")
 
     def test_desk_renders_every_field_the_advisor_produces(self):

@@ -5,7 +5,8 @@ from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.shared.us_session import (
+
+from stockbot.markets.us.calendar.us_session import (
     ET,
     US_EARLY_CLOSE,
     US_REGULAR_CLOSE,

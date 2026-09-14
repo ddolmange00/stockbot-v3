@@ -13,8 +13,8 @@ from datetime import datetime
 
 import pytest
 
-from us_trade.observe.providers import sec_edgar_client as sec_module
-from us_trade.observe.providers.sec_edgar_client import (
+from stockbot.markets.us.sources import sec_edgar_client as sec_module
+from stockbot.markets.us.sources.sec_edgar_client import (
     SecEdgarClient,
     _SecRequestThrottle,
     normalize_sec_capital_observations,

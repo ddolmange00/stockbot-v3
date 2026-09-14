@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.price_channel import (
+from stockbot.strategies.signals.specialists.price_channel import (
     PriceChannelParams,
     detect_price_channel,
 )

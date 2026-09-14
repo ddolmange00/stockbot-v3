@@ -6,12 +6,13 @@ fetch 콜러블 주입으로 무네트워크 검증: 지수 캐시 read(완료�
 from datetime import datetime, timedelta
 
 import pytest
-from trade.observe.providers.krx_board_context import (
+
+from stockbot.markets.kr.sources.krx_board_context import (
     _FLOW_LOOKBACK_DAYS,
     KrxBoardContextProvider,
 )
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.strategies.signals.flow_signals.supply_flow import InvestorFlowDay
 
 _LATEST = "20260601"
 

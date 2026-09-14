@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.bull_flag import BullFlagParams, detect_bull_flag
+from stockbot.strategies.signals.specialists.bull_flag import BullFlagParams, detect_bull_flag
 
 
 @dataclass

@@ -16,13 +16,14 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from trade.entry.conviction import ConvictionParams
-from trade.entry.scenario_intake import scenarios_from_candidates
-from trade.entry.scenario_queue import ScenarioQueueStore
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.observe_loop import ScenarioQueueReloader
-from trade.infra.runtime.order_loop import build_order_runtime, order_tick
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.observe_loop import ScenarioQueueReloader
+from stockbot.app.runtime.order_loop import build_order_runtime, order_tick
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.scenario.scenario_intake import scenarios_from_candidates
+from stockbot.scenario.scenario_queue import ScenarioQueueStore
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -31,8 +32,8 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
     parse_candidate_file,
 )
-from trade.shared.contracts.instrument_evidence import CandidateEvidence
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
+from stockbot.shared.utils.env_loader import Settings
 
 _PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 _PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -306,7 +307,7 @@ def test_side_map_indexes_both_playbook_and_strategy_id_axis(tmp_path):
     """⚠️ SH-8.19b 실경로: fire 라우팅이 두 축을 쓴다 — leg1=playbook · leg2=strategy_id.
     side_map 이 두 축 모두로 같은 scenario_id 를 해석해야 leg2 큐 방벽이 실효(안 그러면 no-op).
     safety 검수가 잡은 결함: leg2 만 strategy_id 를 넘기는데 side_map 이 playbook 키뿐이라 항상 miss."""
-    from trade.strategy.strategy_spec import resolve_strategy
+    from stockbot.strategies.strategy_spec import resolve_strategy
     _store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
     pb = recs["000660"].playbook
     sid = recs["000660"].scenario_id
@@ -323,8 +324,8 @@ def test_fire_entry_leg2_hits_queue_idempotency_via_strategy_id(tmp_path):
     · 첫 leg2 fire → True(newly·SUBMITTED_LEG2 커밋) · 둘째 → False(멱등 재발주 차단·fail-CLOSED).
     · fire_entry 가 leg2 에서 mark_triggered 를 **스킵**해야 함(SUBMITTED_LEG1→TRIGGERED 불법전이
       방지 — 안 그러면 정상 leg2 전량 차단). 이 테스트가 그 leg2-aware 경로를 실제로 구동한다."""
-    from trade.entry.scenario_queue import LEG1, LEG2, ScenarioState
-    from trade.strategy.strategy_spec import resolve_strategy
+    from stockbot.scenario.scenario_queue import LEG1, LEG2, ScenarioState
+    from stockbot.strategies.strategy_spec import resolve_strategy
     store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
     rec = recs["000660"]
     strat = resolve_strategy(rec.playbook).strategy_id

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import pytest
-import trade.learn.exit_attribution.closed_trade_builder as closed_trade_builder
-from trade.learn.exit_attribution import build_closed_trades, map_exit_reason
-from trade.shared.contracts.trade_journal import (
+
+import stockbot.learning.exit_attribution.closed_trade_builder as closed_trade_builder
+from stockbot.learning.exit_attribution import build_closed_trades, map_exit_reason
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -40,7 +41,7 @@ def test_stop_hit_breakeven_when_armed_in_initial_risk():
     """F8 + W2-1: INITIAL_RISK 에서 올라간 스톱은 **평단 이상일 때만** BREAKEVEN.
 
     entry_price 미전달 = 구 호출부/구 레코드 하위호환(종전 판정 유지)."""
-    from trade.manage.models import PositionState
+    from stockbot.position.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=9500.0, initial_stop=9000.0,
@@ -57,7 +58,7 @@ def test_stop_hit_below_entry_is_not_breakeven_w2_1():
     실원장은 이 청산을 BREAKEVEN_STOP_HIT(-0.082R)로 기록해 "본전에서 나왔다"고 거짓말했다. 스톱을
     올린 주체가 구조 트레일(structure_lo_raise)이었기 때문 — INITIAL_RISK 의 유일 stop-raiser 가
     breakeven-arm 이라는 F8 전제가 거짓이었다."""
-    from trade.manage.models import PositionState
+    from stockbot.position.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=62_037.9, initial_stop=51_463.96748404835,
@@ -70,7 +71,7 @@ def test_stop_hit_below_entry_is_not_breakeven_w2_1():
 
 def test_stop_hit_at_entry_stays_breakeven_w2_1():
     """lock_r=0 arm(스톱 == 평단)은 그대로 BREAKEVEN — 정직화가 진짜 본전 청산을 지우지 않는다."""
-    from trade.manage.models import PositionState
+    from stockbot.position.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=63_000.0, initial_stop=51_463.96748404835,
@@ -81,7 +82,7 @@ def test_stop_hit_at_entry_stays_breakeven_w2_1():
 
 def test_stop_hit_above_entry_is_breakeven_w2_1():
     """lock_r>0 arm(평단 위 잠금)도 BREAKEVEN(계약: 청산 주문을 만든 **레벨** 기준)."""
-    from trade.manage.models import PositionState
+    from stockbot.position.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=63_100.0, initial_stop=51_463.96748404835,
@@ -92,7 +93,7 @@ def test_stop_hit_above_entry_is_breakeven_w2_1():
 
 def test_stop_hit_trailing_in_runner_state():
     """RUNNER = trail_stop raised it -> TRAILING (unchanged), not breakeven."""
-    from trade.manage.models import PositionState
+    from stockbot.position.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=9500.0, initial_stop=9000.0,
@@ -103,7 +104,7 @@ def test_stop_hit_trailing_in_runner_state():
 
 def test_stop_hit_tp1_locked_stays_trailing_backward_compat():
     """TP1_LOCKED keeps the legacy TRAILING label (only the INITIAL_RISK arm is reinterpreted)."""
-    from trade.manage.models import PositionState
+    from stockbot.position.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=9500.0, initial_stop=9000.0,
@@ -114,7 +115,7 @@ def test_stop_hit_tp1_locked_stays_trailing_backward_compat():
 
 def test_stop_hit_protective_ignores_state():
     """current==initial is PROTECTIVE regardless of state (never-raised stop)."""
-    from trade.manage.models import PositionState
+    from stockbot.position.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=9000.0, initial_stop=9000.0,

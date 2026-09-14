@@ -13,7 +13,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.entry.activation.conditions import (
+
+from stockbot.entry.activation.conditions import (
     ActivationParams,
     CatalystConfirm,
     LevelRespect,
@@ -24,7 +25,7 @@ from trade.entry.activation.conditions import (
     VwapControl,
     build_default_conditions,
 )
-from trade.entry.activation.models import ActivationContext, ConditionOutcome
+from stockbot.entry.activation.models import ActivationContext, ConditionOutcome
 
 P = ActivationParams()
 PASS = ConditionOutcome.PASS
@@ -288,7 +289,7 @@ class TestCatalystConfirm:
 # --------------------------------------------------------------------------- #
 
 def test_build_default_conditions_covers_non_rvol_conditions():
-    from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
+    from stockbot.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
     built = build_default_conditions()
     assert set(built) == set(ACTIVATION_CONDITIONS) - {"rvol_confirm"}
     assert len(built) == 7  # spread/vwap/sector/level/orb/pre_range/catalyst (rvol_confirm in the engine)
@@ -304,7 +305,7 @@ def test_build_default_conditions_names_match_keys():
 
 def test_built_conditions_integrate_with_engine(tmp_path):
     # the eight conditions satisfy the ActivationCondition protocol the engine consumes.
-    from trade.entry.activation import (
+    from stockbot.entry.activation import (
         ActivationEngine,
         ActivationState,
         RvolBandClassifier,

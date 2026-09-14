@@ -18,9 +18,10 @@ from datetime import UTC, datetime
 from itertools import pairwise
 
 import pytest
-from trade.observe.providers import night_market as nm
-from trade.shared.market_session import KST
-from trade.shared.utils.atomic_json import write_json
+
+from stockbot.markets.kr.calendar.market_session import KST
+from stockbot.markets.kr.sources import night_market as nm
+from stockbot.shared.utils.atomic_json import write_json
 
 # ── 실조회 fixture (2026-08-02 · 원문 그대로) ─────────────────────────────────────────────
 

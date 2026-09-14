@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from trade.application.explain_snapshot import ExplanationStore, explain_snapshot
+from stockbot.analysis.explain_snapshot import ExplanationStore, explain_snapshot
 
 
 def _snapshot() -> dict:

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from trade.observe.providers.macro_interpretation import interpret_macro_release
+from stockbot.analysis.macro_interpretation import interpret_macro_release
 
 
 def test_cpi_cooler_than_consensus_requires_cross_asset_confirmation() -> None:

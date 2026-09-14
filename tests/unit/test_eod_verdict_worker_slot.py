@@ -28,7 +28,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.shared.utils.env_loader import Settings
+
+from stockbot.shared.utils.env_loader import Settings
 
 _WORKER = Path(__file__).resolve().parents[2] / "scripts/ops/stock_analysis_worker.py"
 # 2026-09-04 = 금요일. 16:00 KST = 07:00 UTC.
@@ -283,13 +284,12 @@ def test_slot_produces_real_reports_from_a_fake_ledger(monkeypatch, tmp_path):
     from datetime import time as _time
     from datetime import timedelta
 
-    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
-    from trade.learn.measurement.reject_tracker import tag_verdict as tag_verdict_module
-    from trade.learn.measurement.reject_tracker import verdict_runner as verdict_runner_module
-    from trade.shared.market_session import KST
-    from trade.shared.utils.atomic_json import append_jsonl, read_json_or_none, write_json
-    from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY
-
+    from stockbot.learning.measurement.archive_bar_source import ArchiveBarSource
+    from stockbot.learning.measurement.reject_tracker import tag_verdict as tag_verdict_module
+    from stockbot.learning.measurement.reject_tracker import verdict_runner as verdict_runner_module
+    from stockbot.markets.kr.calendar.market_session import KST
+    from stockbot.shared.utils.atomic_json import append_jsonl, read_json_or_none, write_json
+    from stockbot.strategies.ranking.candidate_ranker import SELECTION_POLICY
     from tests.unit.test_reject_verdict_runner import _FakeMarketQuery, _record
 
     worker = _worker_module()

@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import pytest
-from trade.application.analyze_symbol_jobs import (
+
+from stockbot.analysis.analyze_symbol_jobs import (
     AnalyzeSymbolJobError,
     AnalyzeSymbolJobStatus,
     AnalyzeSymbolJobStore,
     CandidateAnalysisPin,
     submit_analyze_symbol,
 )
-from trade.shared.contracts.company_analysis import SupplySnapshot
-from trade.shared.paths import analysis_job_path
-from trade.shared.utils.atomic_json import write_json
+from stockbot.shared.contracts.company_analysis import SupplySnapshot
+from stockbot.shared.paths import analysis_job_path
+from stockbot.shared.utils.atomic_json import write_json
 
 
 def test_submit_analyze_symbol_is_pending_and_idempotent(tmp_path) -> None:

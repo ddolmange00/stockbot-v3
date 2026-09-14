@@ -13,18 +13,18 @@ from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.shared.contracts import core_screen as cs
-from trade.shared.contracts.core_screen import save_core_screen_snapshot
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.paths import us_core_screen_forward_path
-from trade.shared.us_calendar import UsTradingCalendar
 
-from dashboard import us_core_screen_reader as reader_mod
-from dashboard.app import create_app
-from dashboard.us_core_screen_reader import UsCoreScreenReader
-from us_trade.learn import us_core_screen_forward as fwd
-from us_trade.paths import US_DATA_LEARNING_DIR, US_DATA_OBSERVE_DIR
-from us_trade.strategy.us_core_screen import UsScreenInput, build_us_core_screen
+from stockbot.learning import us_core_screen_forward as fwd
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.shared.contracts import core_screen as cs
+from stockbot.shared.contracts.core_screen import save_core_screen_snapshot
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.paths import us_core_screen_forward_path
+from stockbot.shared.us_paths import US_DATA_LEARNING_DIR, US_DATA_OBSERVE_DIR
+from stockbot.strategies.us_core_screen import UsScreenInput, build_us_core_screen
+from stockbot.surface.dashboard import us_core_screen_reader as reader_mod
+from stockbot.surface.dashboard.app import create_app
+from stockbot.surface.dashboard.us_core_screen_reader import UsCoreScreenReader
 
 _TRADING_DATE = "2026-08-21"
 _GENERATED = "2026-08-23T00:00:00+00:00"

@@ -1,15 +1,15 @@
 """US 주문경로 read측 (U5) — ccnl/nccs 파서·churn 가드·fill/reconcile (순수·네트워크 0)."""
 from __future__ import annotations
 
-from us_trade.execute.us_fill_reconcile import apply_fills, reconcile_open_orders
-from us_trade.execute.us_order_churn import ChurnGuard
-from us_trade.execute.us_order_query import (
+from stockbot.execution.us_fill_reconcile import apply_fills, reconcile_open_orders
+from stockbot.execution.us_order_churn import ChurnGuard
+from stockbot.execution.us_order_query import (
     UsFill,
     UsOpenOrder,
     parse_fills,
     parse_open_orders,
 )
-from us_trade.execute.us_order_state import (
+from stockbot.execution.us_order_state import (
     UsOrderEvent,
     UsOrderState,
     UsOrderStateMachine,
@@ -147,7 +147,7 @@ class TestReconcileOpenOrders:
 
 
 def test_parse_holdings_verbatim_and_filters_zero_qty():
-    from us_trade.execute.us_order_query import parse_holdings
+    from stockbot.execution.us_order_query import parse_holdings
     out = [
         {"ovrs_pdno": "aapl", "ovrs_cblc_qty": "10", "ord_psbl_qty": "8", "pchs_avg_pric": "199.5"},
         {"ovrs_pdno": "SGOV", "ovrs_cblc_qty": "0", "ord_psbl_qty": "0", "pchs_avg_pric": "100"},  # 0 = 보유 아님

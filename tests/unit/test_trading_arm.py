@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from trade.risk.trading_arm import (
+from stockbot.risk.trading_arm import (
     arm_for_minutes,
     read_trading_arm,
     write_trading_arm,
@@ -76,7 +76,7 @@ def test_aware_non_utc_armed_until_is_coerced(tmp_path):
 def test_arm_for_minutes_clamps_to_max(tmp_path):
     # deep-review MAJOR: a fat-fingered --arm-minutes (extra digit) must NOT arm for days. Clamp to
     # MAX_ARM_MINUTES so the gate's own operator-error defense has no 1-keystroke footgun.
-    from trade.risk.trading_arm import MAX_ARM_MINUTES
+    from stockbot.risk.trading_arm import MAX_ARM_MINUTES
     p = _arm_file(tmp_path)
     armed_until = arm_for_minutes(p, 48000.0, _NOW)  # ~33 days requested
     assert armed_until == _NOW + timedelta(minutes=MAX_ARM_MINUTES)  # clamped

@@ -43,7 +43,7 @@ env 는 `env/trade.env`(러너) · `env/discord.env`(표면) · `env/toss-readon
 
 ```bash
 .venv/Scripts/python.exe -m pytest tests/ -q                      # 전체 테스트(짧은 basetemp 필요, DEVELOPMENT.md)
-.venv/Scripts/python.exe -m ruff check trade/ us_trade/ surface/ dashboard/ tests/ scripts/
+.venv/Scripts/python.exe -m ruff check stockbot/ tests/ scripts/
 python scripts/aibrain/validate_state.py                          # aibrain 상태 무결성
 python scripts/aibrain/sync_claude_cursor.py --check              # STATUS ↔ CLAUDE.md 커서 일치
 .venv/Scripts/python.exe scripts/run_daily_digest.py               # EOD 다이제스트
@@ -52,7 +52,9 @@ python scripts/aibrain/sync_claude_cursor.py --check              # STATUS ↔ C
 
 ## 코드 지도
 
-`trade/`(KR 코어: observe → levels → strategy → entry → risk → execute → manage → learn, infra 횡단) ·
-`us_trade/`(US 코어, 같은 골격) · `surface/`(discord·telegram, 무키) · `dashboard/`(웹 표시, 무키) ·
-`scripts/`(운영·프로브·EOD 배치) · `tests/` · `data/{state,ledger,learning,observe,inbox}`(경로 SSOT = `trade/shared/paths.py`).
+단일 패키지 `stockbot/` — 폴더 순서 = 매매 흐름 순서:
+`shared`(기저 계약·유틸·KIS 읽기 스택) → `market_data`(봉·품질·피처) · `structure`(레벨) · `markets/{kr,us}`(시장별 소스·검색식·비용·달력·세션)
+→ `strategies`(엔진·매트릭스·랭킹) → `scenario`(계획·큐) → `entry` · `position` · `risk` → `execution`(주문·OSM·shadow 체결) · `portfolio`(원장·자본)
+→ `learning`(측정·회고) · `analysis`(종목분석·데스크 생산자) · `surface/{dashboard,discord,telegram}`(무키 표면) → `app`(러너·루프·스케줄러).
+`integrations/toss`(조회 전용 격리 어댑터) · `scripts/`(운영·프로브·EOD 배치) · `tests/` · `data/{state,ledger,learning,observe,inbox}`(경로 SSOT = `stockbot/shared/paths.py`).
 상세는 `ARCHITECTURE.md`.

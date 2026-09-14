@@ -1,14 +1,20 @@
 """#6 역신호 · #16/#17 동적 TP · #20 승격 — 순수 + manage 배선."""
 from __future__ import annotations
 
-from trade.manage.dynamic_manage import (
+from stockbot.position.dynamic_manage import (
     modulate_tp_ladder,
     should_promote_to_swing,
     should_reverse_signal_exit,
 )
-from trade.manage.exit_forecast import ForecastLean
-from trade.manage.models import ManageContext, ManageParams, Position, PositionAction, PositionState
-from trade.manage.position_manager import PositionManager
+from stockbot.position.exit_forecast import ForecastLean
+from stockbot.position.models import (
+    ManageContext,
+    ManageParams,
+    Position,
+    PositionAction,
+    PositionState,
+)
+from stockbot.position.position_manager import PositionManager
 
 
 def test_reverse_requires_exit_lean_structure_and_loser():

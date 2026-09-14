@@ -8,14 +8,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.manage.pattern_reeval import (
+from stockbot.position.pattern_reeval import (
     PatternHit,
     PatternHitStatus,
     PatternReevalSnapshot,
     reeval_patterns,
 )
-from trade.manage.rescenario import ReScenarioAction, decide_rescenario
-from trade.strategy.signals.specialists.adapters._helpers import _measured_move_target
+from stockbot.position.rescenario import ReScenarioAction, decide_rescenario
+from stockbot.strategies.signals.specialists.adapters._helpers import _measured_move_target
 
 
 @dataclass

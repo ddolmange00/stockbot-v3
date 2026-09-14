@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from trade.application.live_chart_bars import LiveChartBook, TradeTick
+from stockbot.market_data.bars.live_chart_bars import LiveChartBook, TradeTick
 
 
 def _tick(

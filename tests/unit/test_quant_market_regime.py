@@ -6,8 +6,8 @@ import datetime
 import math
 
 import pytest
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.quant.market_regime import (
+
+from stockbot.market_data.market_regime import (
     KrFlowMetrics,
     TrendMetrics,
     VolMetrics,
@@ -20,6 +20,7 @@ from trade.shared.quant.market_regime import (
     compute_trend_state,
     compute_volatility_state,
 )
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 
 def _date(i: int) -> str:
@@ -299,7 +300,7 @@ class TestMarketPosture:
         # posture 는 trend_state 를 입력으로 받는 순수 함수 — 여기선 "bull" 직접 주입(단위 경계).
         # "실제 급락에서 trend 분류기가 bull 을 유지하는" 결합 사례는 실코스피 캐시로 실증
         # (2026-07-19 스모크: trend=bull·posture=correction_in_uptrend·ret20 -19.8%).
-        from trade.shared.quant.market_regime import compute_market_posture
+        from stockbot.market_data.market_regime import compute_market_posture
         bars = self._rally_then_crash(-18.0)
         pr = compute_market_posture(bars, "bull")
         assert pr is not None
@@ -309,38 +310,38 @@ class TestMarketPosture:
         assert m.dd_from_high_60d_pct is not None and m.dd_from_high_60d_pct < 0.0
 
     def test_bull_with_momentum_is_uptrend_run(self):
-        from trade.shared.quant.market_regime import compute_market_posture
+        from stockbot.market_data.market_regime import compute_market_posture
         bars = _bars(100.0, 1.5, 300)  # 지속 상승 = ret20 > +5%·MA20 위
         pr = compute_market_posture(bars, "bull")
         assert pr is not None and pr[0] == "uptrend_run" and pr[1].short_state == "up"
 
     def test_bull_flat_is_uptrend_pause(self):
-        from trade.shared.quant.market_regime import compute_market_posture
+        from stockbot.market_data.market_regime import compute_market_posture
         up = _bars(100.0, 0.8, 280)
         flat = _bars(up[-1].close, 0.0, 20)  # 최근 20봉 횡보
         pr = compute_market_posture(up + flat, "bull")
         assert pr is not None and pr[0] == "uptrend_pause" and pr[1].short_state == "flat"
 
     def test_bear_down_is_downtrend(self):
-        from trade.shared.quant.market_regime import compute_market_posture
+        from stockbot.market_data.market_regime import compute_market_posture
         bars = _bars(300.0, -0.8, 300)  # 지속 하락
         pr = compute_market_posture(bars, "bear")
         assert pr is not None and pr[0] == "downtrend"
 
     def test_trend_none_yields_none(self):
-        from trade.shared.quant.market_regime import compute_market_posture
+        from stockbot.market_data.market_regime import compute_market_posture
         bars = _bars(100.0, 0.5, 300)
         assert compute_market_posture(bars, None) is None  # 장기 미분류 = 반쪽 라벨 날조 금지
 
     def test_insufficient_bars_none(self):
-        from trade.shared.quant.market_regime import compute_market_posture
+        from stockbot.market_data.market_regime import compute_market_posture
         assert compute_market_posture(_bars(100.0, 0.5, 60), "bull") is None
 
 
 # ── effective_manage_regime (trend x vol 결합 — owner 2026-07-19 승인) ─────────────────────
 class TestEffectiveManageRegime:
     def test_branch_table(self):
-        from trade.shared.quant.market_regime import effective_manage_regime as f
+        from stockbot.market_data.market_regime import effective_manage_regime as f
         # bull + 고변동 = sideways(+여유 중립화·demote-only)
         assert f("bull", "elevated") == "sideways"
         assert f("bull", "panic") == "sideways"
@@ -359,7 +360,7 @@ class TestEffectiveManageRegime:
     def test_flow_axis_r3(self):
         # R3: bull ∧ foreign_distrib = sideways(+여유 중립화) · accum/neutral/None = 무영향 ·
         # bear/sideways 불변 · vol 과 OR 결합.
-        from trade.shared.quant.market_regime import effective_manage_regime as f
+        from stockbot.market_data.market_regime import effective_manage_regime as f
         assert f("bull", "calm", "foreign_distrib") == "sideways"
         assert f("bull", None, "foreign_distrib") == "sideways"
         assert f("bull", "calm", "foreign_accum") == "bull"
@@ -372,10 +373,10 @@ class TestEffectiveManageRegime:
     def test_demote_axes_ssot_coherence(self):
         """O-3: 강등 조건 SSOT = effective_demote_axes — 축 비어있음 ⇔ 무강등이 전 조합에서 성립
         (두 함수가 어긋날 표면 자체가 없음을 기계 확인). 축 라벨 = 표면 투영 계약(vol/flow)."""
-        from trade.shared.quant.market_regime import (
+        from stockbot.market_data.market_regime import (
             effective_demote_axes as axes,
         )
-        from trade.shared.quant.market_regime import (
+        from stockbot.market_data.market_regime import (
             effective_manage_regime as f,
         )
         assert axes("bull", "panic") == ("vol",)

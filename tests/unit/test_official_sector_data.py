@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from us_trade.observe.providers.official_sector_data import OfficialSectorDataClient
+from stockbot.markets.us.sources.official_sector_data import OfficialSectorDataClient
 
 
 def test_clinical_trial_requires_exact_normalized_sponsor() -> None:

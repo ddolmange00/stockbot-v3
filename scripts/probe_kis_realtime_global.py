@@ -62,8 +62,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trade.observe.orchestration.live_providers import build_quote_client
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.app.scan.live_providers import build_quote_client
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _OVERSEAS_FUT_TR = "HHDFC55010000"
 _OVERSEAS_FUT_PATH = "/uapi/overseas-futureoption/v1/quotations/inquire-price"

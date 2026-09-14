@@ -21,9 +21,10 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from trade.learn.measurement import stock_direction_grade as sdg
-from trade.learn.measurement.core_screen_forward import STATUS_MEASURED, STATUS_PENDING
-from trade.shared.contracts.daily_bar import DailyBar
+
+from stockbot.learning.measurement import stock_direction_grade as sdg
+from stockbot.learning.measurement.core_screen_forward import STATUS_MEASURED, STATUS_PENDING
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 # ── 합성 거래일 캘린더(연속 달력일 = 이 테스트의 "거래일") ────────────────────────────
 CALENDAR: tuple[str, ...] = tuple(
@@ -126,11 +127,11 @@ def test_contract_dict_is_frozen_field_by_field():
 
 
 def test_contract_thresholds_reuse_repository_ssot():
-    from trade.observe.providers.krx_universe import (
+    from stockbot.markets.kr.cost_model import DEFAULT_ROUND_TRIP_PCT
+    from stockbot.markets.kr.sources.krx_universe import (
         KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
         KR_MEASUREMENT_MIN_TURNOVER_KRW,
     )
-    from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 
     assert sdg.CONTRACT.min_market_cap_krw == KR_MEASUREMENT_MIN_MARKET_CAP_KRW
     assert sdg.CONTRACT.min_turnover_krw == KR_MEASUREMENT_MIN_TURNOVER_KRW

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from trade.application.analyze_symbol import (
+from stockbot.analysis.analyze_symbol import (
     build_full_analysis_view,
     build_quick_analysis_view,
     load_analyze_symbol,
 )
-from trade.application.company_analysis_store import CompanyAnalysisStore
-
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
 from tests.unit.test_company_analysis import (
     _analysis,
     _analysis_with_derived,

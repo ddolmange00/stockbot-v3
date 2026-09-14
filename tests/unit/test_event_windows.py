@@ -16,17 +16,17 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
-from trade.infra.macro_release_store import MACRO_RELEASE_STORE_FILENAME, MacroReleaseStore
-from trade.infra.runtime.event_window_stamp import (
+
+from stockbot.app.runtime.event_window_stamp import (
     LEDGER_LIVE,
     LEDGER_MISSING,
     LEDGER_UNREADABLE,
     MACRO_LEDGER_CACHE,
     event_window_entry_stamp,
 )
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.measurement.reject_tracker import signal_unit_registry as reg
-from trade.shared.quant.event_windows import (
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.measurement.reject_tracker import signal_unit_registry as reg
+from stockbot.market_data.event_windows import (
     EVENT_WINDOW_TAGS,
     KIND_KR_EARNINGS_SEASON,
     KIND_KR_MSCI_REBALANCE,
@@ -40,6 +40,7 @@ from trade.shared.quant.event_windows import (
     active_event_windows,
     event_window_tag,
 )
+from stockbot.market_data.macro_release_store import MACRO_RELEASE_STORE_FILENAME, MacroReleaseStore
 
 from ._shadow_keys import _pos
 from .test_shadow_lifecycle import _NOW, _RUN_ID, _cand, _events, _snap
@@ -204,8 +205,8 @@ def test_earnings_season_tracks_the_statutory_filing_deadline(moment, active):
 
 def test_statutory_days_are_owned_here_and_reused_by_the_earnings_provider():
     """법정 기한 수치의 소유는 커널 한 곳 — provider 가 사본을 들지 않는다(원칙 3)."""
-    from trade.observe.providers import kr_earnings_calendar
-    from trade.shared.quant import event_windows
+    from stockbot.market_data import event_windows
+    from stockbot.markets.kr.sources import kr_earnings_calendar
 
     assert kr_earnings_calendar.STATUTORY_ANNUAL_DAYS is event_windows.STATUTORY_ANNUAL_DAYS
     assert (
@@ -330,7 +331,7 @@ def test_event_window_tags_stay_out_of_the_per_stock_measurement_family():
     """
     import inspect
 
-    from trade.learn.measurement.reject_tracker import tag_edge_report
+    from stockbot.learning.measurement.reject_tracker import tag_edge_report
 
     for tag in EVENT_WINDOW_TAGS:
         assert tag not in reg.PER_STOCK_TAGS
@@ -426,8 +427,7 @@ def test_ledger_reads_are_cached_by_mtime(tmp_path):
 
 def _order_case(tmp_path, case: str, *, ledger: bool):
     """창 활성/비활성 두 세계에서 같은 진입을 1회씩 태워 결정·주문을 비교한다."""
-    from trade.infra.runtime.order_loop import order_tick
-
+    from stockbot.app.runtime.order_loop import order_tick
     from tests.unit.test_order_loop_external_context import (
         _EQUITY,
         _FRI_MIDDAY,

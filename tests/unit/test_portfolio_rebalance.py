@@ -18,14 +18,15 @@ from dataclasses import fields
 from datetime import date, timedelta
 
 import pytest
-from trade.learn.exit_attribution.closed_trade_builder import (
+
+from stockbot.learning.exit_attribution.closed_trade_builder import (
     ClosedTradeBuildResult,
     ClosedTradeDiagnostic,
     ClosedTradeDiagnosticCode,
 )
-from trade.risk import portfolio_rebalance as pr
-from trade.shared.contracts import portfolio_ledger as pl
-from trade.shared.contracts.trade_journal import (
+from stockbot.portfolio import portfolio_rebalance as pr
+from stockbot.shared.contracts import portfolio_ledger as pl
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     ClosedTrade,
     EntrySnapshot,

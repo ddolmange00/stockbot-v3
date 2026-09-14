@@ -14,7 +14,7 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.shared.paths import live_chart_bars_path  # noqa: E402
+from stockbot.shared.paths import live_chart_bars_path  # noqa: E402
 
 
 def measure_series(series: dict[str, Any]) -> dict[str, Any]:

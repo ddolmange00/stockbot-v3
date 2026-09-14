@@ -9,7 +9,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.observe.scan_profile import (
+
+from stockbot.markets.kr.calendar.market_session import ScanProfile
+from stockbot.markets.kr.scan_profile import (
     CAP_DAILY_BARS,
     CAP_DAILY_HISTORY,
     CAP_MINUTE_BARS,
@@ -18,7 +20,6 @@ from trade.observe.scan_profile import (
     policy_for,
     resolve_active_policy,
 )
-from trade.shared.market_session import ScanProfile
 
 _KST = ZoneInfo("Asia/Seoul")
 _KRX_DAILY = frozenset({CAP_DAILY_BARS, CAP_DAILY_HISTORY})  # KrxBarProvider가 advertise
@@ -153,7 +154,7 @@ def test_resolve_active_policy_non_trading_day_is_off():
 # --------------------------------------------------------------------------- #
 
 def test_resolve_runnable_scan_profile_maps_legacy_modes():
-    from trade.infra.scan_runner import resolve_runnable_scan_profile
+    from stockbot.app.scan.scan_runner import resolve_runnable_scan_profile
 
     assert resolve_runnable_scan_profile("PREMARKET") is ScanProfile.PREMARKET_DAILY
     assert resolve_runnable_scan_profile("CLOSE") is ScanProfile.CLOSE_REVIEW

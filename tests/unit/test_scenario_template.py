@@ -2,16 +2,9 @@
 from __future__ import annotations
 
 import pytest
-from trade.entry.scenario_intake import _resolve_entry2, candidate_to_scenario
-from trade.shared.contracts.candidate_schema import (
-    CANDIDATE_TYPES,
-    PLAYBOOKS,
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from trade.strategy.ranking.screeners import SCREENER_TAGS
-from trade.strategy.scenario_template import (
+
+from stockbot.scenario.scenario_intake import _resolve_entry2, candidate_to_scenario
+from stockbot.scenario.scenario_template import (
     GAP_STALE_BREAKOUT,
     GATE_FIXED,
     GATE_OPEN,
@@ -30,7 +23,15 @@ from trade.strategy.scenario_template import (
     resolve_scenario_template,
     stale_breakout_excess,
 )
-from trade.strategy.trade_plan import build_trade_plan
+from stockbot.scenario.trade_plan import build_trade_plan
+from stockbot.shared.contracts.candidate_schema import (
+    CANDIDATE_TYPES,
+    PLAYBOOKS,
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from stockbot.strategies.ranking.screeners import SCREENER_TAGS
 
 
 def test_all_playbooks_mapped():
@@ -269,7 +270,7 @@ def test_limit_up_stale_and_chase_overrides():
 
 
 def test_chase_cap_pct_for_helper():
-    from trade.strategy.scenario_template import chase_cap_pct_for
+    from stockbot.scenario.scenario_template import chase_cap_pct_for
 
     near = resolve_scenario_template(scan_strategy="SCREENER_MEGA_MULTIDAY_NEAR")
     assert chase_cap_pct_for(
@@ -287,9 +288,9 @@ def test_chase_cap_pct_for_helper():
 
 def test_watcher_mega_near_tighter_immediate_band():
     """ST5: MEGA_NEAR chase_cap 1.5% — 2% 확장은 QUEUE, 1% 는 IMMEDIATE."""
-    from trade.entry.entry_decider import TriggerIntent
-    from trade.entry.watch.watcher import Watcher
-    from trade.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.entry.entry_decider import TriggerIntent
+    from stockbot.entry.watch.watcher import Watcher
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
 
     def _cand(scan: str) -> CandidateItem:
         return CandidateItem(

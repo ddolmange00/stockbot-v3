@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  STOCKBOT_V3 surface.discord Discord 봇 상주 launchd.
+  STOCKBOT_V3 stockbot.surface.discord Discord 봇 상주 launchd.
 
   READ-ONLY: 이 봇은 candidate·snapshot을 읽어 보여주는 표면이며 주문 client를 소유하지 않는다.
   기능 확장과 launchd 활성화는 PHASES.md Phase 5 및 대표님 승인 전까지 보류한다.
@@ -29,7 +29,7 @@
   <array>
     <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
     <string>-m</string>
-    <string>surface.discord.main</string>
+    <string>stockbot.surface.discord.main</string>
     <string>--env-file</string>
     <string>/Users/ljm/STOCKBOT_V3/env/discord.env</string>
     <string>--log-json</string>

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.shared.utils.kr_tick import (
+
+from stockbot.markets.kr.kr_tick import (
     is_kr_tick_aligned,
     kr_tick_size,
     round_to_kr_tick,

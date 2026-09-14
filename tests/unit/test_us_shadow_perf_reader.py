@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from dashboard.us_shadow_perf_reader import (
+from stockbot.surface.dashboard.us_shadow_perf_reader import (
     _US_SHADOW_BOOK_FILENAME,
     UsShadowPerfReader,
 )
@@ -131,7 +131,7 @@ def _pos(trade_id: str, symbol: str, *, avg=10.0, last=11.0, qty=50, stop=9.0, i
 def test_comparison_arm_books_exposed_separately_and_never_merged(tmp_path):
     """F1(owner 2026-09-03): 비교군 arm 보유는 `comparison` 축으로 분리 노출 — 본장부
     open_positions 와 절대 합산하지 않는다(비교군 RPRX 를 본장부 보유로 오인한 실사고 봉쇄)."""
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     write_json(tmp_path / "state" / "us_shadow_book.json", _book([]))
     arm = tmp_path / "state" / "comparison_arms" / "deterministic_baseline"
@@ -175,7 +175,7 @@ def test_offline_when_no_trade_events(tmp_path):
 
 
 def test_entry_denies_remain_visible_without_any_trade_events(tmp_path):
-    from us_trade.manage.us_entry_deny import UsEntryDenyLedger, UsEntryDenyRecord
+    from stockbot.learning.us_entry_deny import UsEntryDenyLedger, UsEntryDenyRecord
 
     ledger_dir = tmp_path / "ledger" / "counterfactual"
     ledger = UsEntryDenyLedger(ledger_dir)
@@ -395,7 +395,7 @@ def test_per_strategy_stamp_survives_a_seed_addition(tmp_path):
     "게이트가 맵 전체에 반응하지 않는다"는 증거이며, 시드 추가로 회전하는 것은 맵 지문뿐이다
     (그 회전 특성은 tests/unit/test_us_catalog.py 가 직접 잠근다).
     """
-    from us_trade.strategy.us_catalog import (
+    from stockbot.strategies.us_catalog import (
         US_SLEEVE_DECLARATION_REVISION,
         strategy_sleeve_revision,
     )
@@ -416,7 +416,7 @@ def test_per_strategy_stamp_survives_a_seed_addition(tmp_path):
 
 def test_stale_sleeve_declaration_revision_is_quarantined_as_unknown(tmp_path):
     """계약 ②: 진입 시 찍힌 슬리브 선언 revision 이 현행과 다르면 현재 선언으로 재귀속하지 않는다."""
-    from us_trade.strategy.us_catalog import US_SLEEVE_DECLARATION_REVISION
+    from stockbot.strategies.us_catalog import US_SLEEVE_DECLARATION_REVISION
 
     events = [
         _entry_event("t1", "AAA", strategy="US-S01_GAP_CONTINUATION",
@@ -501,7 +501,7 @@ def test_core_row_without_fills_is_insufficient_sample_not_unsupported(tmp_path)
 
 def test_core_row_aggregates_the_core_ledger(tmp_path):
     """CORE 행이 형제 원장(us_core_fills.jsonl)을 실제로 집계한다 — 편입·청산·비용·마크."""
-    from trade.shared.contracts.us_core_book import (
+    from stockbot.shared.contracts.us_core_book import (
         UsCoreFill,
         append_us_core_fill,
         us_leg_cost_usd,
@@ -588,7 +588,7 @@ def test_a_self_contradicting_core_journal_never_500s_the_dashboard(tmp_path):
     저널 줄은 전부 스키마 유효하지만 회계가 자기모순이다(보유 없는 매도). 쓰기 경로는 여기서
     raise 해야 맞고, 화면은 그 예외를 잡아 사유를 보여준 뒤 나머지 카드를 계속 렌더해야 한다.
     """
-    from trade.shared.contracts.us_core_book import (
+    from stockbot.shared.contracts.us_core_book import (
         UsCoreFill,
         append_us_core_fill,
         us_leg_cost_usd,
@@ -611,7 +611,7 @@ def test_a_self_contradicting_core_journal_never_500s_the_dashboard(tmp_path):
 
 def test_core_and_shadow_ledgers_never_cross(tmp_path):
     """CORE 체결은 DAY/SWING 행에, shadow 청산은 CORE 행에 절대 섞이지 않는다(자본·회계 분리)."""
-    from trade.shared.contracts.us_core_book import (
+    from stockbot.shared.contracts.us_core_book import (
         UsCoreFill,
         append_us_core_fill,
         us_leg_cost_usd,
@@ -658,9 +658,13 @@ def test_no_promotion_producer_exists_in_us_layer():
     """위 행의 '축 부재' 주장을 코드로 잠근다 — us_trade 어디에도 승격 생산자가 없다."""
     from pathlib import Path
 
-    us_root = Path(__file__).resolve().parents[2] / "us_trade"
-    sources = list(us_root.rglob("*.py"))
-    assert sources, "us_trade 소스를 못 찾았다(스캔 vacuous)"
+    root = Path(__file__).resolve().parents[2] / "stockbot"
+    sources = [
+        p for p in root.rglob("*.py")
+        if (p.name.startswith("us_") or (root / "markets" / "us") in p.parents)
+        and (root / "surface") not in p.parents  # 표면 리더는 US 파이프라인이 아니다
+    ]
+    assert sources, "US 소스를 못 찾았다(스캔 vacuous)"
     offenders = [
         p.name for p in sources
         if "PROMOTE_TO_SWING" in (text := p.read_text(encoding="utf-8"))
@@ -673,7 +677,7 @@ def test_no_promotion_producer_exists_in_us_layer():
 
 def test_sleeve_decision_contract_is_pre_registered_and_matches_kr(tmp_path):
     """판정 계약은 표본 0건에서도 고정값으로 실리고 국장 A5 와 같은 자를 쓴다."""
-    from dashboard.shadow_perf_reader import ShadowPerfReader
+    from stockbot.surface.dashboard.shadow_perf_reader import ShadowPerfReader
 
     st = _reader(tmp_path).state()
     block = st["by_sleeve"]
@@ -697,9 +701,8 @@ def test_sleeve_decision_contract_is_pre_registered_and_matches_kr(tmp_path):
 
 def test_sleeve_vocabulary_matches_candidate_schema():
     """슬리브 어휘 락: 행 어휘 = candidate_schema.SLEEVES + UNKNOWN(추가 시 화면 누락 금지)."""
-    from trade.shared.contracts.candidate_schema import SLEEVES
-
-    from dashboard.us_shadow_perf_reader import _SLEEVE_ROW_ORDER
+    from stockbot.shared.contracts.candidate_schema import SLEEVES
+    from stockbot.surface.dashboard.us_shadow_perf_reader import _SLEEVE_ROW_ORDER
 
     assert set(_SLEEVE_ROW_ORDER) == set(SLEEVES) | {"UNKNOWN"}
 
@@ -712,7 +715,7 @@ def test_reader_imports_only_the_pure_us_strategy_registry():
     import ast
     from pathlib import Path
 
-    src = Path(__file__).resolve().parents[2] / "dashboard" / "us_shadow_perf_reader.py"
+    src = Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "us_shadow_perf_reader.py"
     tree = ast.parse(src.read_text(encoding="utf-8"), filename=str(src))
     imported: list[str] = []
     for node in ast.walk(tree):
@@ -720,8 +723,12 @@ def test_reader_imports_only_the_pure_us_strategy_registry():
             imported += [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             imported.append(node.module)
-    us_imports = sorted({m for m in imported if m == "us_trade" or m.startswith("us_trade.")})
-    assert us_imports == ["us_trade.strategy.us_catalog"], us_imports
+    us_imports = sorted({
+        m for m in imported
+        if (m.rsplit(".", 1)[-1].startswith("us_") or ".markets.us" in m)
+        and not m.startswith("stockbot.shared.")
+    })
+    assert us_imports == ["stockbot.strategies.us_catalog"], us_imports
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -735,7 +742,7 @@ def _seeds(state) -> dict:
 
 def test_seed_axis_lists_every_registered_seed_even_with_zero_samples(tmp_path):
     """신설 시드가 표본 0 이라고 화면에서 사라지면 "아직 없음"과 "그런 시드 없음"이 구분되지 않는다."""
-    from us_trade.strategy.us_catalog import US_STRATEGY_SEEDS
+    from stockbot.strategies.us_catalog import US_STRATEGY_SEEDS
 
     st = _reader(tmp_path).state()
     block = st["by_strategy"]
@@ -846,7 +853,7 @@ def test_seed_and_sleeve_axes_are_not_summed(tmp_path):
 
 # ----------------------------------------------------- 상태 원장 사고(LOST_TO_CRASH)
 def _incident_receipt(state_dir, *, lost: str) -> None:
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     write_json(state_dir / "us_shadow_book.incident-20260906.json", {
         "schema_version": "state_incident.v1",
@@ -859,9 +866,8 @@ def _incident_receipt(state_dir, *, lost: str) -> None:
 
 def test_lost_to_crash_trades_are_named_not_silently_zero(tmp_path):
     """정전 유실은 "보유 0"이 아니라 **유실**이다 — 영수증을 읽어 이름 붙여 보인다."""
-    from trade.shared.utils.atomic_json import write_json
-
-    from dashboard.us_shadow_perf_reader import LOST_TO_CRASH
+    from stockbot.shared.utils.atomic_json import write_json
+    from stockbot.surface.dashboard.us_shadow_perf_reader import LOST_TO_CRASH
 
     write_json(tmp_path / "state" / "us_shadow_book.json", _book([]))
     arm = tmp_path / "state" / "comparison_arms" / "deterministic_baseline"
@@ -887,7 +893,7 @@ def test_lost_to_crash_trades_are_named_not_silently_zero(tmp_path):
 
 def test_lost_to_crash_trade_is_excluded_from_the_closed_sample(tmp_path):
     """유실 거래의 부분 청산만 남으면 그 거래는 "부분 익절만 한 승자"로 집계된다 — 표본에서 뺀다."""
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     events = [
         _entry_event("t1", "AAA"),
@@ -923,7 +929,7 @@ def test_no_incident_receipt_is_an_empty_block_not_an_error(tmp_path):
 
 def test_fill_gate_denies_are_counted_not_dropped_as_malformed(tmp_path):
     """새 갈래(체결 게이트)를 구 reader 는 손상 행으로 셌다 — stage 별 분포까지 싣는다."""
-    from us_trade.manage.us_entry_deny import (
+    from stockbot.learning.us_entry_deny import (
         DENY_STAGE_FILL_GATE,
         UsEntryDenyLedger,
         UsEntryDenyRecord,

@@ -57,7 +57,7 @@ def _wire(worker, monkeypatch, tmp_path, *, boom: bool = False):
             measured_horizons=0, pending_horizons=3, other_markets=(), skipped_markets=())
 
     monkeypatch.setattr(
-        "trade.learn.measurement.candidate_grade_forward.settle_candidate_grade_forward",
+        "stockbot.learning.measurement.candidate_grade_forward.settle_candidate_grade_forward",
         _settle,
     )
     return observe, learning, calls

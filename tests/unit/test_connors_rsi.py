@@ -9,7 +9,8 @@ import math
 from dataclasses import dataclass
 
 import pytest
-from trade.strategy.signals.specialists.connors_rsi import (
+
+from stockbot.strategies.signals.specialists.connors_rsi import (
     ConnorsRsiParams,
     _percent_rank,
     _streak_series,

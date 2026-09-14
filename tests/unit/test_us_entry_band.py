@@ -14,10 +14,10 @@ from __future__ import annotations
 from typing import ClassVar
 
 import pytest
-from trade.entry import band_advance as kr_band
-from trade.entry import wait_better as kr_wait
 
-from us_trade.entry import us_entry_band as us_band
+from stockbot.entry import band_advance as kr_band
+from stockbot.entry import us_entry_band as us_band
+from stockbot.entry import wait_better as kr_wait
 
 
 class TestKrBandParity:

@@ -9,10 +9,11 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.application.chart_series_store import ChartSeriesStore
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.produce_company_analysis import CompanyAnalysisRequest, SectionLoad
-from trade.application.produce_kr_company_analysis import (
+
+from stockbot.analysis.chart_series_store import ChartSeriesStore
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.produce_company_analysis import CompanyAnalysisRequest, SectionLoad
+from stockbot.markets.kr.analysis.produce_kr_company_analysis import (
     _INTRADAY_BACKFILL_SESSIONS,
     _INTRADAY_PAGES_PER_DATE,
     _INTRADAY_REFRESH_SESSIONS,
@@ -22,18 +23,18 @@ from trade.application.produce_kr_company_analysis import (
     _stored_intraday_bars,
     produce_kr_company_analysis,
 )
-from trade.observe.market_data.kis_minute_records import MinuteBar
-from trade.observe.providers.kis_sector_master import (
+from stockbot.markets.kr.feed.kis_minute_records import MinuteBar
+from stockbot.markets.kr.sources.kis_sector_master import (
     KisSectorRow,
     KisSectorTaxonomy,
     KisValueRow,
     KisValueSnapshot,
     ValueMetrics,
 )
-from trade.shared.contracts.company_analysis import MarketSnapshot, SupplySnapshot
-from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
-from trade.shared.paths import display_extended_chart_path
-from trade.shared.utils.atomic_json import read_json_or_none
+from stockbot.shared.contracts.company_analysis import MarketSnapshot, SupplySnapshot
+from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+from stockbot.shared.paths import display_extended_chart_path
+from stockbot.shared.utils.atomic_json import read_json_or_none
 
 
 def _session_minute_labels() -> list[str]:
@@ -56,7 +57,7 @@ def _fake_session_open(day: datetime) -> bool:
     구판은 '평일 = 세션' 이라 실측 휴장(예: 2026-07-17 — KR_AD_HOC_CLOSURES)을 세션으로 지어냈고, 생산자의
     캘린더 기반 보관 창(W3-T3 ``_merge_intraday_bars(is_open_day=)``)과 어긋나 심도 누적이 갈렸다.
     """
-    from trade.shared.kr_calendar import kr_is_open_day
+    from stockbot.markets.kr.calendar.kr_calendar import kr_is_open_day
 
     verdict = kr_is_open_day(day.strftime("%Y%m%d"))
     return day.weekday() < 5 if verdict is None else bool(verdict)
@@ -866,7 +867,7 @@ class _FakeShortProvider:
 
 
 def test_kr_producer_wires_krx_short_interest_when_provider_injected(tmp_path) -> None:
-    from trade.strategy.signals.flow_signals.short_interest import ShortBalanceDay
+    from stockbot.strategies.signals.flow_signals.short_interest import ShortBalanceDay
 
     # 커버 진행(잔고 급감): 오래된 5.0% → 최신 3.0% (역순 입력으로 정렬 의존 제거 검증).
     days = [

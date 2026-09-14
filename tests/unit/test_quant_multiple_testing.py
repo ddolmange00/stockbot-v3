@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.shared.quant.multiple_testing import (
+
+from stockbot.learning.multiple_testing import (
     bh_qvalues,
     bhy_qvalues,
     binomial_sf_ge,

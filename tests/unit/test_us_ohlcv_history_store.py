@@ -8,15 +8,15 @@ import json
 from datetime import UTC, date, datetime
 
 import pytest
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.paths import US_MARKET_OHLCV_CACHE_DIRNAME, us_market_ohlcv_cache_dir
-from trade.shared.us_calendar import UsTradingCalendar
 
-from us_trade.observe.providers.us_ohlcv_history_store import (
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.markets.us.sources.us_ohlcv_history_store import (
     STORE_SOURCE,
     STORE_VERSION,
     UsMarketOhlcvStore,
 )
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.paths import US_MARKET_OHLCV_CACHE_DIRNAME, us_market_ohlcv_cache_dir
 
 _CAL = UsTradingCalendar()
 _LATEST = date(2026, 7, 10)          # Friday — 완료 세션

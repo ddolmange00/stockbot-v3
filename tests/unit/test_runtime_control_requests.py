@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.infra.runtime.control_requests import (
+
+from stockbot.app.runtime.control_requests import (
     ControlAction,
     ControlReceipt,
     ControlRequest,
@@ -10,13 +11,13 @@ from trade.infra.runtime.control_requests import (
     consume_runtime_control_requests,
     entry_cohort_allows,
 )
-from trade.infra.runtime.runtime_manifest import (
+from stockbot.app.runtime.runtime_manifest import (
     DESIRED_MANAGE_ONLY,
     RuntimeIdentity,
     read_runtime_manifest,
     write_runtime_running,
 )
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 
 _IDENTITY = RuntimeIdentity("code", "config", "schema", "deps", "roster")
 

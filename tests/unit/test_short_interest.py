@@ -15,7 +15,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.strategy.signals.flow_signals.short_interest import (
+
+from stockbot.strategies.signals.flow_signals.short_interest import (
     ShortBalanceDay,
     ShortInterestParams,
     compute_short_signal,

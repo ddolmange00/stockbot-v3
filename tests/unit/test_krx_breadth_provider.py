@@ -7,8 +7,9 @@ network.
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.krx_breadth_provider import KrxMarketBreadthProvider
-from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
+
+from stockbot.markets.kr.sources.krx_breadth_provider import KrxMarketBreadthProvider
+from stockbot.markets.kr.sources.krx_ohlcv import OhlcvSnapshotRow
 
 LATEST = "20260605"
 
@@ -134,7 +135,7 @@ def test_injected_fetch_is_reported_as_injected_provenance():
 
 def test_default_fetch_carries_source_and_stale_flag(monkeypatch):
     """아카이브로 강등된 스캔은 화면·로그에서 라이브 스캔과 구분돼야 한다(조용한 폴백 금지)."""
-    from trade.observe.providers import krx_ohlcv
+    from stockbot.markets.kr.sources import krx_ohlcv
 
     def fake_with_source(date, market):
         return krx_ohlcv.DailySnapshot(
@@ -142,7 +143,7 @@ def test_default_fetch_carries_source_and_stale_flag(monkeypatch):
         )
 
     monkeypatch.setattr(
-        "trade.observe.providers.krx_breadth_provider.fetch_ohlcv_by_ticker_with_source",
+        "stockbot.markets.kr.sources.krx_breadth_provider.fetch_ohlcv_by_ticker_with_source",
         fake_with_source,
     )
     prov = KrxMarketBreadthProvider(LATEST)

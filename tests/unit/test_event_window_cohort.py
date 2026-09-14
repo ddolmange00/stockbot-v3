@@ -18,8 +18,9 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.learn.exit_attribution.journal_writer import TRADE_EVENTS_STEM
-from trade.learn.measurement.event_window_cohort import (
+
+from stockbot.learning.exit_attribution.journal_writer import TRADE_EVENTS_STEM
+from stockbot.learning.measurement.event_window_cohort import (
     ARM_INSIDE,
     ARM_OUTSIDE,
     EVENT_WINDOW_COHORT_FILENAME,
@@ -30,7 +31,7 @@ from trade.learn.measurement.event_window_cohort import (
     build_event_window_cohort_report,
     settle_event_window_cohort,
 )
-from trade.shared.contracts.trade_journal import (
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -40,9 +41,8 @@ from trade.shared.contracts.trade_journal import (
     TradeEventType,
     TradeSide,
 )
-from trade.shared.quant.trade_attribution import PnlAttribution
-
-from dashboard.app import create_app
+from stockbot.shared.quant.trade_attribution import PnlAttribution
+from stockbot.surface.dashboard.app import create_app
 
 _REPO = Path(__file__).resolve().parents[2]
 _WORKER = _REPO / "scripts/ops/stock_analysis_worker.py"

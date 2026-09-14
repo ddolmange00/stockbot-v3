@@ -3,24 +3,23 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from trade.shared.contracts.candidate_schema import parse_candidate_file
-from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
-from trade.shared.us_calendar import UsTradingCalendar
-from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import Settings
-
-from tests.unit.test_us_shadow_book import TestRunTick
-from us_trade.entry.us_scenario import UsShadowSizing
-from us_trade.infra.us_shadow_approval import (
+from stockbot.app.us_shadow_approval import (
     UsAnalysisIdentity,
     UsShadowApprovalGate,
     UsShadowApprovalIdentity,
     UsShadowComparisonGate,
     publish_us_shadow_approval,
 )
-from us_trade.infra.us_shadow_runner import UsShadowComparisonRuntime, run_tick
-from us_trade.manage.us_shadow_book import UsShadowBook
-from us_trade.strategy.us_catalog import match_seed
+from stockbot.app.us_shadow_runner import UsShadowComparisonRuntime, run_tick
+from stockbot.execution.us_shadow_book import UsShadowBook
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.scenario.us_scenario import UsShadowSizing
+from stockbot.shared.contracts.candidate_schema import parse_candidate_file
+from stockbot.shared.contracts.shadow_comparison import ShadowComparisonArm
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.strategies.us_catalog import match_seed
+from tests.unit.test_us_shadow_book import TestRunTick
 
 
 def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolated(
@@ -122,7 +121,7 @@ def test_fill_gate_rejection_lands_in_the_durable_deny_ledger(tmp_path) -> None:
     몇 번 막았나"의 증거가 사라졌다(세션 감사가 로그 줄을 세던 이유). 이 테스트는 러너가 그
     거절을 ``entry_deny.v1``(stage=FILL_GATE)로 옮기는 배선을 잠근다.
     """
-    from us_trade.manage.us_entry_deny import UsEntryDenyLedger
+    from stockbot.learning.us_entry_deny import UsEntryDenyLedger
 
     now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
     doc = TestRunTick()._candidate_doc("2026-07-10")

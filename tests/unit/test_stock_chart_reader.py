@@ -3,10 +3,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from trade.application.build_chart_series import build_chart_series, build_intraday_chart_series
-from trade.application.chart_series_store import ChartSeriesStore
-
-from dashboard.stock_chart_reader import StockChartReader
+from stockbot.analysis.build_chart_series import build_chart_series, build_intraday_chart_series
+from stockbot.analysis.chart_series_store import ChartSeriesStore
+from stockbot.surface.dashboard.stock_chart_reader import StockChartReader
 from tests.unit.test_chart_series import _bars, _intraday_bars, _intraday_series, _series
 
 

@@ -14,14 +14,14 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.shared.contracts import core_screen as cs
-from trade.shared.contracts.daily_bar import DailyBar
 
-from us_trade.observe.providers.sec_facts_store import (
+from stockbot.markets.us.sources.sec_facts_store import (
     TTM_METHOD_ANNUAL_PLUS_YTD_DIFF,
     UsSecFacts,
 )
-from us_trade.strategy.us_core_screen import (
+from stockbot.shared.contracts import core_screen as cs
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.strategies.us_core_screen import (
     CORPORATE_ACTION_LOG_RETURN_LIMIT,
     UsCoreScreenParams,
     UsScreenInput,
@@ -552,25 +552,25 @@ def _imported_modules(path: Path) -> set[str]:
 @pytest.mark.parametrize(
     "relative",
     [
-        "us_trade/observe/us_scan.py",
-        "us_trade/observe/us_scout.py",
-        "us_trade/observe/us_candidate_writer.py",
-        "us_trade/infra/us_scan_runner.py",
+        "stockbot/strategies/us_scan.py",
+        "stockbot/strategies/us_scout.py",
+        "stockbot/strategies/us_candidate_writer.py",
+        "stockbot/app/us_scan_runner.py",
     ],
 )
 def test_scan_path_never_imports_the_core_screen(relative: str):
     """forward edge 측정 전 주입 금지(§G) — 진입·후보 경로가 이 모듈을 몰라야 한다."""
     mods = _imported_modules(_REPO_ROOT / relative)
-    assert not any(m.startswith("us_trade.strategy.us_core_screen") for m in mods), relative
+    assert not any(m.startswith("stockbot.strategies.us_core_screen") for m in mods), relative
 
 
 def test_core_screen_module_is_pure_and_order_free():
     """producer 는 순수 함수층이다 — 주문·리스크·집행 경로도, 네트워크·쓰기 능력도 없다."""
-    mods = _imported_modules(_REPO_ROOT / "us_trade/strategy/us_core_screen.py")
+    mods = _imported_modules(_REPO_ROOT / "stockbot/strategies/us_core_screen.py")
     forbidden_prefixes = (
-        "us_trade.execute", "us_trade.risk", "us_trade.entry", "us_trade.manage",
-        "us_trade.infra", "urllib", "httpx", "requests",
-        "trade.shared.utils.atomic_json",
+        "stockbot.execution", "stockbot.risk", "stockbot.entry", "stockbot.position",
+        "stockbot.app", "urllib", "httpx", "requests",
+        "stockbot.shared.utils.atomic_json",
     )
     offenders = [
         m for m in mods if any(m == p or m.startswith(p + ".") for p in forbidden_prefixes)

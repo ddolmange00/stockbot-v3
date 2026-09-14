@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.application.review_external_position import (
+
+from stockbot.analysis.review_external_position import (
     _SCENARIO_TERMINAL_STATES,
     PositionReviewDecision,
     decide_position_review,
@@ -22,11 +23,10 @@ from trade.application.review_external_position import (
     review_manual_position,
     suggest_position_plan,
 )
-from trade.infra.manual_positions import ManualPosition, ManualPositionStore
-from trade.shared.paths import manual_positions_path, quote_poll_path, scenario_queue_path
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.app import create_app, resolve_local_price
+from stockbot.portfolio.manual_positions import ManualPosition, ManualPositionStore
+from stockbot.shared.paths import manual_positions_path, quote_poll_path, scenario_queue_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.app import create_app, resolve_local_price
 
 _UPDATED_AT = "2026-08-01T09:20:30+09:00"
 
@@ -425,7 +425,7 @@ class TestSuggestedPlanEngine:
 
     def test_terminal_scenario_states_match_the_queue_contract(self):
         """큐 모듈을 표면이 import 할 수 없어 문자열로 복제했다 — 드리프트를 여기서 잡는다."""
-        from trade.entry.scenario_queue import _TERMINAL
+        from stockbot.scenario.scenario_queue import _TERMINAL
 
         assert {state.value for state in _TERMINAL} == _SCENARIO_TERMINAL_STATES
 
@@ -596,9 +596,9 @@ class TestLocalPriceResolution:
         본문 이관 뒤에도 가격 폴백의 값·출처·as-of 가 종전과 같아야 한다(형상만 바뀌고 사실은
         그대로). store 가 없으면 이 폴백만 조용히 건너뛰고 다음 순위가 사유와 함께 답한다.
         """
-        from trade.application.build_chart_series import build_chart_series
-        from trade.application.chart_series_store import ChartSeriesStore
-        from trade.shared.contracts.daily_bar import DailyBar
+        from stockbot.analysis.build_chart_series import build_chart_series
+        from stockbot.analysis.chart_series_store import ChartSeriesStore
+        from stockbot.shared.contracts.daily_bar import DailyBar
 
         series = build_chart_series(
             symbol="005930", market="KR", interval="1d", adjusted=False,

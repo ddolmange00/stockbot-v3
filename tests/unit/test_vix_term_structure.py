@@ -9,8 +9,9 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from trade.application.desk_trader_advisor import build_trader_fact_sheet
-from trade.observe.providers.vix_term_structure import (
+
+from stockbot.analysis.desk_trader_advisor import build_trader_fact_sheet
+from stockbot.markets.us.sources.vix_term_structure import (
     MAX_FETCHES_PER_DAY,
     STATE_BACKWARDATION,
     STATE_CONTANGO,
@@ -243,7 +244,7 @@ def test_fact_sheet_states_the_reason_when_the_axis_cannot_be_read(tmp_path) -> 
 
 def test_axis_keeps_its_verdict_and_reason_at_the_tightest_prompt_rung(tmp_path) -> None:
     """예산 사다리 최대 조임(섹션당 3필드)에서도 판정·근거·사유가 남는다 — 키 순서 계약 락."""
-    from trade.application.desk_trader_advisor import _MAX_FIXED_LEVEL, _FixedContextCache
+    from stockbot.analysis.desk_trader_advisor import _MAX_FIXED_LEVEL, _FixedContextCache
 
     VixTermStructureProvider(yahoo_fetch=lambda symbols: _rows(), observe_dir=tmp_path).collect(
         now=_NOW

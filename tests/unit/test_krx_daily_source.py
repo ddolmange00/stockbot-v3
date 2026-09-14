@@ -10,13 +10,14 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.observe.providers import krx_ohlcv
-from trade.observe.providers.archive_daily_source import (
+
+from stockbot.markets.kr.sources import krx_ohlcv
+from stockbot.markets.kr.sources.archive_daily_source import (
     ArchiveDailySource,
     ArchiveUnavailable,
     submarkets_for,
 )
-from trade.observe.providers.krx_ohlcv import (
+from stockbot.markets.kr.sources.krx_ohlcv import (
     DailySourceConfig,
     KrxDailySourceUnavailable,
     configure_daily_source,
@@ -25,7 +26,7 @@ from trade.observe.providers.krx_ohlcv import (
     fetch_ohlcv_history,
     is_confirmed_non_trading_day,
 )
-from trade.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 _KST = ZoneInfo("Asia/Seoul")
 

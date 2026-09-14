@@ -7,16 +7,16 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from trade.application.us_index_history import (
+from stockbot.markets.kr.market_context.krx_index_history import load_cache
+from stockbot.markets.us.us_index_history import (
     US_BENCHMARK_EXCD,
     US_BENCHMARK_LABEL,
     US_BENCHMARK_SYMBOL,
     load_us_benchmark,
     refresh_us_index_history,
 )
-from trade.observe.market_context.krx_index_history import load_cache
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.paths import us_index_history_cache_path
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.paths import us_index_history_cache_path
 
 # 2026-07-30(목) 16:30 ET — 정규장 종료 직후. 마지막 완료 세션 = 20260730.
 _NOW = datetime(2026, 7, 30, 20, 30, tzinfo=UTC)

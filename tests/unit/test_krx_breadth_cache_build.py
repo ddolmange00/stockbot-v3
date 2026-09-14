@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers import krx_breadth_provider as mod
-from trade.observe.providers.krx_breadth_provider import (
+
+from stockbot.market_data.breadth_internals import BreadthInternalsParams
+from stockbot.markets.kr.sources import krx_breadth_provider as mod
+from stockbot.markets.kr.sources.krx_breadth_provider import (
     BREADTH_CACHE_EMPTY_WINDOW,
     BREADTH_CACHE_MEMBERSHIP_UNAVAILABLE,
     KR_BREADTH_MEASUREMENT_CONTRACT,
@@ -18,8 +20,7 @@ from trade.observe.providers.krx_breadth_provider import (
     build_breadth_from_cache,
     kr_corporate_action_jump,
 )
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.quant.breadth_internals import BreadthInternalsParams
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 SESSIONS = [f"2026{m:02d}{d:02d}" for m in (6, 7) for d in range(1, 16)]  # 30 세션
 
@@ -98,7 +99,7 @@ def small_params() -> BreadthInternalsParams:
 
 
 def _install(monkeypatch, rows: dict[str, _Row]) -> None:
-    import trade.observe.providers.kis_sector_master as master_mod
+    import stockbot.markets.kr.sources.kis_sector_master as master_mod
 
     monkeypatch.setattr(master_mod, "load_value_master_cache", lambda _p: _Master(rows))
 
@@ -192,7 +193,7 @@ def test_board_split_uses_membership_not_guesswork(monkeypatch, small_params):
 
 def test_corporate_action_jump_uses_cache_module_thresholds():
     """임계 사본 금지 — ``krx_ohlcv_cache`` 의 대칭 ±31% 비율을 그대로 쓴다."""
-    from trade.observe.providers.krx_ohlcv_cache import (
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import (
         _KR_DAILY_LIMIT_DOWN_RATIO,
         _KR_DAILY_LIMIT_UP_RATIO,
     )
@@ -208,7 +209,7 @@ def test_corporate_action_jump_uses_cache_module_thresholds():
 
 def test_measurement_contract_matches_us_twin():
     """KR/US 두 시장의 DAY_LEVEL 판정 계약은 값이 같아야 한다(계약 드리프트 락)."""
-    from us_trade.observe.providers.us_breadth_provider import (
+    from stockbot.markets.us.sources.us_breadth_provider import (
         US_BREADTH_MEASUREMENT_CONTRACT,
     )
 

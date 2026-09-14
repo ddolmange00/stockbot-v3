@@ -16,11 +16,10 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from trade.entry.conviction import ConvictionParams
-from trade.execute.kis_order_client import OrderGateError
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
-from trade.infra.runtime.order_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
+from stockbot.app.runtime.order_loop import (
     LoopLedger,
     OrderLoopHalt,
     _detect_transitions,
@@ -34,19 +33,21 @@ from trade.infra.runtime.order_loop import (
     run_order_loop,
     run_supervised_order_loop,
 )
-from trade.infra.runtime.supervisor import supervise
-from trade.manage.keys import make_position_key
-from trade.manage.models import ManageParams, Position, PositionAction, PositionState
-from trade.manage.position_store import OpenBuyIntent, RuntimeState
-from trade.risk.trading_arm import arm_for_minutes
-from trade.shared.contracts.candidate_schema import (
+from stockbot.app.runtime.supervisor import supervise
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.execution.brokers.kis_order_client import OrderGateError
+from stockbot.position.keys import make_position_key
+from stockbot.position.models import ManageParams, Position, PositionAction, PositionState
+from stockbot.position.position_store import OpenBuyIntent, RuntimeState
+from stockbot.risk.trading_arm import arm_for_minutes
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.kis.order_records import Holding
-from trade.shared.utils.env_loader import Settings
-from trade.shared.utils.policy_lineage import PolicyLineage
+from stockbot.shared.kis.order_records import Holding
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.shared.utils.policy_lineage import PolicyLineage
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -478,7 +479,7 @@ def test_run_order_loop_bounded_and_no_orders(tmp_path):
 
 
 def test_run_order_loop_threads_policy_lineage_into_journal(tmp_path, monkeypatch):
-    import trade.infra.runtime.order_loop as order_loop_module
+    import stockbot.app.runtime.order_loop as order_loop_module
 
     runtime, rt = _rt(tmp_path)
     boot = boot_rehydrate_or_halt(rt, holdings=())
@@ -679,9 +680,9 @@ def test_run_order_loop_restart_recovers_latest_candidates(tmp_path):
     runtime, rt = _rt(tmp_path, price=72600.0)
     boot = boot_rehydrate_or_halt(rt, holdings=())
 
-    from trade.entry.scenario_queue import Archetype, ScenarioRecord
-    from trade.infra.runtime.observe_loop import ScenarioQueueReloader
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.app.runtime.observe_loop import ScenarioQueueReloader
+    from stockbot.scenario.scenario_queue import Archetype, ScenarioRecord
+    from stockbot.shared.utils.env_loader import Settings
 
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
     # The reloader serves the tick the candidate_view embedded in each active scenario record (S4-6c1).
@@ -858,7 +859,7 @@ def test_resolve_kill_switch_path_default_and_override(tmp_path):
 def test_make_alert_writes_durable_log_and_degrades(tmp_path):
     """Alerts append to a durable jsonl AND log CRITICAL; a write failure (here: the path is a
     directory) degrades to a logged error, never crashing the loop."""
-    from trade.shared.utils.log_partition import dated_log_partition_paths
+    from stockbot.shared.utils.log_partition import dated_log_partition_paths
     log_path = tmp_path / "alerts.jsonl"
     alert = _make_alert(log_path)
     alert("naked inventory 005930")
@@ -874,7 +875,7 @@ def test_make_alert_writes_durable_log_and_degrades(tmp_path):
 
 def test_make_alert_fans_out_to_notify(tmp_path):
     """P1-1: _make_alert with a notify callback fans the message out (Telegram) after the durable write."""
-    from trade.shared.utils.log_partition import dated_log_partition_paths
+    from stockbot.shared.utils.log_partition import dated_log_partition_paths
     sent: list[str] = []
     alert = _make_alert(tmp_path / "alerts.jsonl", notify=lambda m: sent.append(m) or True)
     alert("daily loss limit breached")

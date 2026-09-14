@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.market_context.theme_cluster import (
+
+from stockbot.market_data.market_context.theme_cluster import (
     THEME_LEADER_TURNOVER_RANK,
     THEME_MIN_CLUSTER_SIZE,
     ThemeCluster,
@@ -226,7 +227,10 @@ def test_theme_min_cluster_size_constant() -> None:
 def test_all_missing_turnover_cluster_has_no_turnover_leader():
     # 전원 turnover 결측 클러스터: 알파벳 tie-break 가 임의 심볼을 리더로 만들면 안 된다 —
     # 리더 경로는 RS_LEADER 만 남는다(quant-review S3-2 회귀 가드).
-    from trade.observe.market_context.theme_cluster import ThemeCluster, assign_theme_membership
+    from stockbot.market_data.market_context.theme_cluster import (
+        ThemeCluster,
+        assign_theme_membership,
+    )
 
     cluster = ThemeCluster(keyword="테마", symbols=("000111", "000222", "000333"))
     memb = assign_theme_membership(

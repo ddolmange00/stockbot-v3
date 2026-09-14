@@ -19,10 +19,11 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.shared.contracts import core_screen as cs
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.paths import core_screen_snapshot_path
-from trade.strategy.ranking.core_screen import (
+
+from stockbot.shared.contracts import core_screen as cs
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.paths import core_screen_snapshot_path
+from stockbot.strategies.ranking.core_screen import (
     CoreScreenParams,
     ScreenInput,
     build_core_screen,
@@ -110,10 +111,10 @@ def _imports_of(path: Path) -> set[str]:
 def test_scan_ranking_never_imports_the_core_screen():
     """스캔 펀넬·랭킹이 이 모듈을 소비하면 검증 안 된 신호가 진입 판정에 흘러든다 — red."""
     consumers = [
-        _REPO_ROOT / "trade" / "strategy" / "ranking" / "candidate_ranker.py",
-        _REPO_ROOT / "trade" / "strategy" / "ranking" / "family_score_aggregator.py",
-        _REPO_ROOT / "trade" / "strategy" / "ranking" / "swing_score.py",
-        _REPO_ROOT / "trade" / "strategy" / "signals" / "enrich" / "__init__.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "candidate_ranker.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "family_score_aggregator.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "swing_score.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "signals" / "enrich" / "__init__.py",
     ]
     offenders = {
         path.name: sorted(m for m in _imports_of(path) if "core_screen" in m)
@@ -128,10 +129,10 @@ def test_scan_ranking_never_imports_the_core_screen():
 
 def test_core_screen_never_imports_the_order_path():
     """스크린은 표시 산출물이라 주문·리스크·러너를 구조적으로 만지지 않는다."""
-    modules = _imports_of(_REPO_ROOT / "trade" / "strategy" / "ranking" / "core_screen.py")
+    modules = _imports_of(_REPO_ROOT / "stockbot" / "strategies" / "ranking" / "core_screen.py")
     forbidden = [
         m for m in modules
-        if m.startswith(("trade.execute", "trade.risk", "trade.infra.runtime", "trade.infra.runner"))
+        if m.startswith(("stockbot.execution", "stockbot.risk", "stockbot.app.runtime", "stockbot.app.runner"))
     ]
     assert not forbidden, f"core 스크린이 주문 경로를 import 했다: {forbidden}"
 
@@ -394,7 +395,7 @@ def test_contract_violation_reads_as_unreadable_not_empty(tmp_path):
 
 def test_effective_exposure_exposes_the_price_yield_concentration():
     """family 가중 39/39/22 가 실제로는 가격yield 58% 라는 사실을 스냅샷이 스스로 말한다."""
-    from trade.strategy.ranking.core_screen import effective_axis_exposure
+    from stockbot.strategies.ranking.core_screen import effective_axis_exposure
 
     exposure = effective_axis_exposure(CoreScreenParams().weights)
 

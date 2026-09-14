@@ -8,7 +8,8 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.shared.utils.log_partition import (
+
+from stockbot.shared.utils.log_partition import (
     append_dated_jsonl,
     dated_log_filename,
     dated_log_partition_paths,

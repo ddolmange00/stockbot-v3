@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.shared.quant.information_coefficient import icir, spearman_ic
+
+from stockbot.learning.information_coefficient import icir, spearman_ic
 
 # ──────────────────────────────────────────────────────────────── spearman_ic
 

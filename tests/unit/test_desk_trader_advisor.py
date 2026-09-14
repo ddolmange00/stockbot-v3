@@ -4,8 +4,9 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.application import desk_trader_advisor
-from trade.application.desk_trader_advisor import (
+
+from stockbot.analysis import desk_trader_advisor
+from stockbot.analysis.desk_trader_advisor import (
     PromptProjectionBudget,
     TraderAdviceUnavailable,
     build_external_context_facts,
@@ -15,10 +16,9 @@ from trade.application.desk_trader_advisor import (
     generate_trader_advice,
     validate_trader_advice,
 )
-from trade.application.llm_prompt_budget import LlmAnswerUnusable, plan_prompt_budget
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.app import create_app
+from stockbot.analysis.llm_prompt_budget import LlmAnswerUnusable, plan_prompt_budget
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.app import create_app
 
 
 def _scenario(**changes) -> dict:
@@ -195,9 +195,8 @@ def test_summary_row_snapshot_hydrates_the_analysis_body_from_the_durable_store(
     수리 전에는 이 스냅샷에서 ``research.piotroski``·``filing_intelligence`` 가 조용히 비었을
     것이다(요약행에 그 축이 없다). 본문 출처는 항목마다 ``body_source`` 로 실린다.
     """
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-    from trade.infra import surface_export
-
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.surface import surface_export
     from tests.unit.test_company_analysis import _analysis
 
     observe = tmp_path / "observe"
@@ -228,9 +227,8 @@ def test_summary_row_snapshot_hydrates_the_analysis_body_from_the_durable_store(
 
 def test_unreadable_durable_body_is_a_stated_reason_not_a_silent_gap(tmp_path):
     """정본 루트를 모르면 요약행으로 진행하되 **왜** 그런지가 사실 시트에 남는다(§3-O②)."""
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-    from trade.infra import surface_export
-
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.surface import surface_export
     from tests.unit.test_company_analysis import _analysis
 
     observe = tmp_path / "observe"
@@ -270,7 +268,7 @@ def test_full_section_snapshots_are_projected_without_any_store_read(tmp_path):
 
 def test_body_delivery_literal_mirrors_the_producer_contract():
     """생산자 계약 문자열의 로컬 사본 드리프트 락(surface_reader 와 같은 관례)."""
-    from trade.infra import surface_export
+    from stockbot.surface import surface_export
 
     assert desk_trader_advisor._COMPANY_ANALYSIS_BODY_DELIVERY == (
         surface_export.COMPANY_ANALYSIS_BODY_DELIVERY
@@ -1223,8 +1221,8 @@ def test_prompt_states_the_shadow_authority_of_external_context() -> None:
 
 def test_selected_rows_carry_the_exact_identity_the_approval_manifest_requires():
     """2026-09-08 실사고: scenario_revision 이 계획 행에서 빠져 승인 매니페스트가 계획 전체를 거부했다."""
-    from trade.application.desk_trader_advisor import _EXACT_IDENTITY_KEYS
-    from trade.infra.runtime.shadow_approval import ShadowScenarioIdentity
+    from stockbot.analysis.desk_trader_advisor import _EXACT_IDENTITY_KEYS
+    from stockbot.app.runtime.shadow_approval import ShadowScenarioIdentity
     assert "scenario_revision" in _EXACT_IDENTITY_KEYS
     # 승인 계층의 exact identity 필드 집합과 advisor 가 아는 집합이 같아야 한다(드리프트 가드).
     import dataclasses
@@ -1234,7 +1232,7 @@ def test_selected_rows_carry_the_exact_identity_the_approval_manifest_requires()
 
 
 def test_identity_less_rescue_rows_are_not_offered_to_the_llm():
-    from trade.application.desk_trader_advisor import _supported_scenario_rows
+    from stockbot.analysis.desk_trader_advisor import _supported_scenario_rows
     base = {
         "scenario_id": "s1", "symbol": "005930", "playbook": "SWING_BREAKOUT",
         "strategy_id": "S04_swing_breakout", "evaluation_state": "WATCHING",

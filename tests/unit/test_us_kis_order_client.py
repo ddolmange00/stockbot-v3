@@ -5,11 +5,8 @@ import json
 
 import httpx
 import pytest
-from trade.shared.kis.auth import KisTokenManager
-from trade.shared.kis.config import PAPER_TR_IDS, KisConfig
-from trade.shared.kis.transport import KisApiError
 
-from us_trade.execute.us_kis_order_client import (
+from stockbot.execution.us_kis_order_client import (
     US_ORDER_PATH,
     US_ORDER_RVSECNCL_PATH,
     US_TR_ORDER_BUY,
@@ -20,6 +17,9 @@ from us_trade.execute.us_kis_order_client import (
     UsOrderType,
     order_excd,
 )
+from stockbot.shared.kis.auth import KisTokenManager
+from stockbot.shared.kis.config import PAPER_TR_IDS, KisConfig
+from stockbot.shared.kis.transport import KisApiError
 
 BASE = "https://openapi.koreainvestment.com:9443"
 

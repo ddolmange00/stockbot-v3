@@ -23,8 +23,9 @@ from __future__ import annotations
 import inspect
 
 import pytest
-from trade.risk.models import HardBlockCode, PortfolioState, RiskContext
-from trade.risk.risk_engine import RiskEngine, RiskParams
+
+from stockbot.risk.models import HardBlockCode, PortfolioState, RiskContext
+from stockbot.risk.risk_engine import RiskEngine, RiskParams
 
 _EQ = 10_000_000.0
 
@@ -76,14 +77,14 @@ def test_check_is_registered_in_chain():
 
 def test_order_loop_wires_env():
     """live 경로가 MAX_POSITIONS env 를 실제로 읽는가(reader 없는 죽은 env 재발 차단)."""
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     assert '"MAX_POSITIONS"' in inspect.getsource(ol)
 
 
 def test_observe_loop_wires_env():
     """shadow 경로도 동일 env 를 읽는가(F-7 파리티 — 규칙이 갈리면 prior 오염)."""
-    from trade.infra.runtime import observe_loop as obs
+    from stockbot.app.runtime import observe_loop as obs
 
     assert '"MAX_POSITIONS"' in inspect.getsource(obs)
 

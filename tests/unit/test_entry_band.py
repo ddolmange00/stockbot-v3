@@ -2,21 +2,22 @@
 from __future__ import annotations
 
 import pytest
-from trade.entry.entry_band import (
+
+from stockbot.entry.entry_band import (
     EntryBand,
     EntryBandError,
     point_band,
     resolve_leg_band,
     size_bands_worst_case_1r,
 )
-from trade.entry.scenario_intake import candidate_to_scenario, scenarios_from_candidates
-from trade.entry.scenario_queue import Archetype, ScenarioRecord, ScenarioRecordError
-from trade.infra.surface_export import _scenario_view
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_intake import candidate_to_scenario, scenarios_from_candidates
+from stockbot.scenario.scenario_queue import Archetype, ScenarioRecord, ScenarioRecordError
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
+from stockbot.surface.surface_export import _scenario_view
 
 _PULLBACK_PB = "INTRADAY_PULLBACK_RETEST"
 

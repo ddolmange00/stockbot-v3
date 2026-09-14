@@ -15,10 +15,10 @@ from __future__ import annotations
 
 import json
 
-from trade.infra.runtime.order_loop import _position_key
-from trade.manage.keys import make_position_key
-from trade.manage.models import Position, PositionState
-from trade.manage.position_store import (
+from stockbot.app.runtime.order_loop import _position_key
+from stockbot.position.keys import make_position_key
+from stockbot.position.models import Position, PositionState
+from stockbot.position.position_store import (
     LadderTrigger,
     OpenBuyIntent,
     PyramidAddMarker,
@@ -26,7 +26,7 @@ from trade.manage.position_store import (
     RuntimeStateStore,
     build_rehydrate_plan,
 )
-from trade.shared.kis.order_records import Holding
+from stockbot.shared.kis.order_records import Holding
 
 _STRAT = "S01_orb"
 _SYM = "005930"

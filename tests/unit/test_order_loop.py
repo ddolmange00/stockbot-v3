@@ -11,21 +11,22 @@ import inspect
 
 import httpx
 import pytest
-from trade.entry.conviction import ConvictionParams
-from trade.execute.kis_order_client import OrderGateError
-from trade.infra.runtime import order_loop as order_loop_mod
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.order_loop import (
+
+from stockbot.app.runtime import order_loop as order_loop_mod
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.order_loop import (
     OrderLoopHalt,
     OrderRuntime,
     boot_rehydrate_or_halt,
     build_order_runtime,
 )
-from trade.manage.models import Position, PositionState
-from trade.manage.position_store import RuntimeState
-from trade.observe.feed.replay_feed import NullIndicatorFeed
-from trade.shared.kis.order_records import Holding
-from trade.shared.utils.env_loader import Settings
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.execution.brokers.kis_order_client import OrderGateError
+from stockbot.market_data.feed.replay_feed import NullIndicatorFeed
+from stockbot.position.models import Position, PositionState
+from stockbot.position.position_store import RuntimeState
+from stockbot.shared.kis.order_records import Holding
+from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -125,7 +126,7 @@ def test_build_order_runtime_default_indicators_is_live_on_prod(tmp_path):
     # S4 E2: a LIVE (prod) order build with no indicators/factory auto-wires the LIVE
     # KisIndicatorFeed. The structural-0 NullIndicatorFeed is the opt-out (--no-live-indicators),
     # not the default.
-    from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
+    from stockbot.markets.kr.feed.kis_indicator_feed import KisIndicatorFeed
     rt = _order_runtime(tmp_path)
     assert isinstance(rt.indicators, KisIndicatorFeed)
     assert rt.kospi_regime_feed is not None  # regime LABEL feed paired with the live indicators
@@ -235,7 +236,7 @@ def test_boot_blocks_surplus_position_not_managed(tmp_path):
 
 
 def test_boot_corrupt_store_propagates(tmp_path):
-    from trade.manage.position_store import StateStoreError
+    from stockbot.position.position_store import StateStoreError
 
     rt = _order_runtime(tmp_path)
     rt.position_store.path.parent.mkdir(parents=True, exist_ok=True)
@@ -286,16 +287,16 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     실제로 막는다(sizer를 폭발 스텁으로 둬 '미호출'을 증명). would_trigger는 순수 유지(precursor 정렬)."""
     import dataclasses
 
-    from trade.entry.activation.models import ActivationResult, ActivationState
-    from trade.entry.entry_decider import TriggerIntent
-    from trade.entry.watch.models import WatchResult
-    from trade.infra.runtime.order_loop import LoopLedger
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.app.runtime.order_loop import LoopLedger
+    from stockbot.entry.activation.models import ActivationResult, ActivationState
+    from stockbot.entry.entry_decider import TriggerIntent
+    from stockbot.entry.watch.models import WatchResult
+    from stockbot.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
     )
-    from trade.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
 
     class _StubActivation:
         def evaluate(self, ctx):
@@ -373,7 +374,7 @@ def _capture_mode(monkeypatch):
 def test_main_prod_env_routes_to_live_partition(tmp_path, monkeypatch):
     """F5 (S2-1 firewall): a prod (real-money) env must boot RunMode.LIVE so orders write to the
     disjoint live partition, never the paper store. Capture the mode + abort before the loop."""
-    from trade.infra.runtime.run_mode import RunMode
+    from stockbot.app.runtime.run_mode import RunMode
 
     env_file = _write_env(tmp_path, kis_env="prod", base_url=PROD_URL)
     captured = _capture_mode(monkeypatch)
@@ -384,7 +385,7 @@ def test_main_prod_env_routes_to_live_partition(tmp_path, monkeypatch):
 
 def test_main_paper_env_routes_to_paper_partition(tmp_path, monkeypatch):
     """A paper env keeps RunMode.PAPER (byte-identical to the pre-F5 default boot)."""
-    from trade.infra.runtime.run_mode import RunMode
+    from stockbot.app.runtime.run_mode import RunMode
 
     env_file = _write_env(tmp_path, kis_env="paper", base_url=PAPER_URL)
     captured = _capture_mode(monkeypatch)

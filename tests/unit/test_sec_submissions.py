@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from us_trade.observe.providers.sec_submissions import (
+from stockbot.markets.us.sources.sec_submissions import (
     SecSubmissionsClient,
     parse_sec_filings,
 )

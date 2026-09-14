@@ -2,23 +2,22 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.evaluate_scenarios_jobs import (
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.evaluate_scenarios_jobs import (
     ScenarioEvaluationJobStatus,
     ScenarioEvaluationJobStore,
     evaluate_scenario_job,
     run_scenario_evaluation_job,
     submit_scenario_evaluation,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     DataQuality,
     KeyLevels,
 )
-from trade.shared.paths import candidates_dir, scenario_evaluation_job_path
-from trade.shared.utils.atomic_json import write_json
-
+from stockbot.shared.paths import candidates_dir, scenario_evaluation_job_path
+from stockbot.shared.utils.atomic_json import write_json
 from tests.unit.test_company_analysis import _analysis as _stored_analysis
 from tests.unit.test_scenario_matcher import _candidate
 

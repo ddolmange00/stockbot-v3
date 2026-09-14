@@ -17,8 +17,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from us_trade.observe.providers.sec_edgar_client import SEC_CONTACT_EMAIL  # noqa: E402
-from us_trade.observe.providers.sec_ftd import build_sec_ftd_index  # noqa: E402
+from stockbot.markets.us.sources.sec_edgar_client import SEC_CONTACT_EMAIL  # noqa: E402
+from stockbot.markets.us.sources.sec_ftd import build_sec_ftd_index  # noqa: E402
 
 _CATALOG = "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data"
 _ARCHIVE = re.compile(r"^/files/data/fails-deliver-data/cnsfails(?P<period>\d{6}[ab])\.zip$", re.I)

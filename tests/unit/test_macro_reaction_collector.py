@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from us_trade.observe.providers.macro_reaction_collector import (
+from stockbot.markets.us.sources.macro_reaction_collector import (
     HISTORY_LIMIT_DAYS,
     REACTION_AXES,
     MacroReactionConfig,

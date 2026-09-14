@@ -1,13 +1,15 @@
-"""US layer boundary guard: ``us_trade/`` is an ISOLATED execution layer — it may import the
-base kernel (``trade.shared``) and NOTHING else project-internal.
+"""US market boundary guard: US-specific code (``stockbot/markets/us/**`` and every ``us_*.py`` module in the
+shared pipeline stages) may consume the market-neutral stages and the base kernel, but it must never
+import KR-only code or the operator surfaces.
 
-Architecture (``us_flow/plan.md §0``): US 실행 계층은 KR trade 코어 9계층과 상호 import 0,
-표면(surface/dashboard)과도 무연결. 추가로 KR **전용** 커널 모듈 2종은 커널이어도 금지한다 —
-$ 가격이 KR 원 호가 격자/증권거래세 산식으로 침묵 오염되는 함정(us_flow/shared/research.md
-I절 함정 2·3)을 기계 강제로 차단:
+Design (``ARCHITECTURE.md`` §4 · ``PLAN.md`` S2-B): KR and US share the same pipeline stages
+(scan → candidate → scenario → entry → position) while market-specific data, cost, calendar, tick and
+session live under ``stockbot/markets/kr`` and ``stockbot/markets/us``. Two silent-corruption traps are
+therefore forbidden by prefix, not by folder:
 
-  - ``trade.shared.utils.kr_tick``   → ``trade.shared.utils.us_tick`` 를 쓸 것
-  - ``trade.shared.quant.cost_model`` → ``trade.shared.quant.us_cost_model`` 를 쓸 것
+  - ``stockbot.markets.kr`` (KR tick grid, KR cost model incl. 증권거래세, KR calendar/session, KR sources)
+  - ``stockbot.surface``    (dashboard/discord/telegram are read projections — never a dependency of a
+                            market pipeline)
 
 Static AST scan only — no import side effects (mirrors ``test_layer_boundary.py``).
 """
@@ -17,33 +19,29 @@ import ast
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_US_ROOT = _REPO_ROOT / "us_trade"
+_STOCKBOT = _REPO_ROOT / "stockbot"
+_US_MARKET_ROOT = _STOCKBOT / "markets" / "us"
 
-# Everything project-internal that us_trade must never import. ``trade.shared`` is allowed
-# (kernel consumption is the design) — EXCEPT the KR-only modules listed explicitly.
 _FORBIDDEN_PREFIXES = (
-    "trade.observe",
-    "trade.levels",
-    "trade.strategy",
-    "trade.entry",
-    "trade.risk",
-    "trade.execute",
-    "trade.manage",
-    "trade.learn",
-    "trade.infra",
-    "surface",
-    "dashboard",
-    # KR-only kernel modules (silent-corruption traps — see module docstring):
-    "trade.shared.utils.kr_tick",
-    "trade.shared.quant.cost_model",
+    # KR-only kernel modules (silent-corruption traps): tick grid and cost model
+    "stockbot.markets.kr.kr_tick",
+    "stockbot.markets.kr.cost_model",
+    # operator surfaces are read projections, never a pipeline dependency
+    "stockbot.surface",
 )
+
+
+def _us_sources() -> list[Path]:
+    files = set(_US_MARKET_ROOT.rglob("*.py"))
+    files |= {p for p in _STOCKBOT.rglob("us_*.py") if _US_MARKET_ROOT not in p.parents}
+    return sorted(files)
 
 
 def _imported_modules(py: Path) -> list[str]:
     """Fully-qualified absolute names imported by ``py`` (``import x`` + ``from x import y``).
 
-    ``from x import y`` 는 ``x`` 와 ``x.y`` 둘 다 수집한다 — ``from trade.shared.utils import
-    kr_tick`` 처럼 부모-모듈 경유 import 가 금지 leaf 를 우회하는 AST 홀 폐쇄(검수 2026-07-12).
+    ``from x import y`` 는 ``x`` 와 ``x.y`` 둘 다 수집한다 — 부모-모듈 경유 import 가 금지 leaf 를
+    우회하는 AST 홀 폐쇄.
     """
     tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
     mods: list[str] = []
@@ -56,20 +54,19 @@ def _imported_modules(py: Path) -> list[str]:
     return mods
 
 
-def test_us_trade_imports_kernel_only():
+def test_us_code_never_imports_kr_market_or_surfaces():
     offenders = {}
-    for py in _US_ROOT.rglob("*.py"):
+    for py in _us_sources():
         hits = [m for m in _imported_modules(py)
                 if any(m == p or m.startswith(p + ".") for p in _FORBIDDEN_PREFIXES)]
         if hits:
             offenders[str(py.relative_to(_REPO_ROOT))] = hits
     assert not offenders, (
-        f"us_trade may import trade.shared kernel only — KR core/surface/KR-only modules are "
-        f"forbidden: {offenders}"
+        f"US code may not import KR-only market code or operator surfaces: {offenders}"
     )
 
 
 def test_us_boundary_scan_not_vacuous():
-    # Guard against a silent no-op: a wrong root would make rglob empty → the scan would
-    # trivially pass. Pin that us_trade actually contains sources to inspect.
-    assert _US_ROOT.is_dir() and any(_US_ROOT.rglob("*.py")), "no us_trade/*.py found"
+    # Guard against a silent no-op: a wrong root would make the scan trivially pass.
+    files = _us_sources()
+    assert _US_MARKET_ROOT.is_dir() and len(files) >= 30, f"only {len(files)} US sources found"

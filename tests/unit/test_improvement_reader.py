@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 
-from dashboard.improvement_reader import (
+from stockbot.surface.dashboard.improvement_reader import (
     IMPROVEMENT_SCHEMA,
     ImprovementReader,
     shape_record,

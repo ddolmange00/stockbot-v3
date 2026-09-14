@@ -8,15 +8,15 @@ S11-f 이후 이 어댑터는 계산·정렬·태그·대조군을 **커널**(``
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.market_data.factor_momentum import ResidualMomentumParams
+from stockbot.markets.us.sources import us_factor_provider as ufp
+from stockbot.shared.contracts.candidate_schema import (
     CONTROL_SAME_SCAN_PEERS,
     GradeMeasurementContract,
 )
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.instrument_evidence import EvidenceHealth
-from trade.shared.quant.factor_momentum import ResidualMomentumParams
-
-from us_trade.observe.providers import us_factor_provider as ufp
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 
 # 잔차 창 최소 요구 = lookback(252) + skip(21) + beta_window(126) + 2 = 401 세션.
 _PARAMS = ResidualMomentumParams()
@@ -89,13 +89,13 @@ def test_tags_are_the_kernel_objects_not_copies():
     구 KR SSOT 경로(``enrich.momentum``)도 같은 객체를 re-export 하므로 국장/미장 어휘 이원화 0 이
     한 단언으로 증명된다.
     """
-    from trade.shared.quant.factor_momentum import (
+    from stockbot.market_data.factor_momentum import (
         TAG_COUNTER_TREND_LAGGARD,
         TAG_COUNTER_TREND_LEADER,
         TAG_RESIDUAL_MOMENTUM_LAGGARD,
         TAG_RESIDUAL_MOMENTUM_LEADER,
     )
-    from trade.strategy.signals.enrich import momentum as kr_enrich
+    from stockbot.strategies.signals.enrich import momentum as kr_enrich
 
     assert ufp.TAG_RESIDUAL_MOMENTUM_LEADER is TAG_RESIDUAL_MOMENTUM_LEADER
     assert ufp.TAG_RESIDUAL_MOMENTUM_LAGGARD is TAG_RESIDUAL_MOMENTUM_LAGGARD
@@ -122,7 +122,7 @@ def test_measurement_contract_is_the_frozen_kr_contract():
     assert contract.min_abs_t == 2.0
     # 대조군 = 같은 스캔의 태그 없는 또래(시장 지수 대비가 아니다). 커널 상수 **같은 객체**이고,
     # KR 정산기(``candidate_grade_forward``)도 그것을 re-export 한다 = 라벨 이원화 0.
-    from trade.learn.measurement.candidate_grade_forward import (
+    from stockbot.learning.measurement.candidate_grade_forward import (
         CONTROL_SAME_SCAN_PEERS as kr_control,
     )
 
@@ -140,8 +140,8 @@ def test_date_align_is_the_single_kernel_function():
     S11-f 이전에는 KR ``KrxFactorMomentumProvider._date_align`` 과 US 사본 두 벌이 있어 같은
     입력·같은 출력을 대조해야 했다. 이제 사본이 없다 — 정렬 규약은 커널 함수 하나다.
     """
-    from trade.observe.providers import krx_factor_provider as krx
-    from trade.shared.quant.factor_momentum import date_align as kernel_date_align
+    from stockbot.market_data.factor_momentum import date_align as kernel_date_align
+    from stockbot.markets.kr.sources import krx_factor_provider as krx
 
     assert ufp.date_align is kernel_date_align
     assert krx.date_align is kernel_date_align
@@ -232,7 +232,7 @@ def test_unknown_symbol_and_short_history_are_none_not_fabricated():
 
 def test_vote_family_carries_zero_weight_in_the_us_scout_mix():
     """provenance vote 의 family 는 ``FAMILY_WEIGHTS`` 에 없어 점수 혼합에 0 을 더한다."""
-    from us_trade.observe.us_scout import FAMILY_WEIGHTS
+    from stockbot.strategies.us_scout import FAMILY_WEIGHTS
 
     assert ufp.US_FACTOR_VOTE_FAMILY not in FAMILY_WEIGHTS
     assert FAMILY_WEIGHTS.get(ufp.US_FACTOR_VOTE_FAMILY, 0.0) == 0.0
@@ -256,7 +256,7 @@ def test_scout_scores_are_byte_identical_when_the_votes_are_appended():
     """태그 주입은 후보 점수를 바꾸지 않는다(랭킹 무영향 뮤테이션 락)."""
     import dataclasses
 
-    from us_trade.observe.us_scout import UsScoutThresholds, compute_signals, score_cross_section
+    from stockbot.strategies.us_scout import UsScoutThresholds, compute_signals, score_cross_section
 
     dates = _dates(_NEED + 5)
     panel = _panel_for(dates, n_symbols=40, seed=0.00015)
@@ -428,7 +428,7 @@ def test_computation_ssot_is_the_kernel_not_an_injected_seam():
     seam 이 남아 있으면 "다른 함수를 먹여 국장과 다른 수학을 돌리는" 이원화 경로가 열린다.
     ``residual_params`` 미지정도 커널 기본값(KR prior)으로 떨어져야 한다 — 미장 전용 숫자 0.
     """
-    from trade.shared.quant import factor_momentum as kernel
+    from stockbot.market_data import factor_momentum as kernel
 
     assert ufp.compute_residual_momentum_map is kernel.compute_residual_momentum_map
     with pytest.raises(TypeError):
@@ -484,7 +484,7 @@ def test_a_split_sized_jump_omits_that_symbol_with_a_stated_reason():
 
 def test_the_jump_guard_is_the_us_ssot_not_a_local_copy():
     """임계·판정을 이 모듈이 다시 짜지 않는다(사본 = 이원화)."""
-    from us_trade.strategy import us_core_screen
+    from stockbot.strategies import us_core_screen
 
     assert ufp.has_corporate_action_jump is us_core_screen.has_corporate_action_jump
     assert (

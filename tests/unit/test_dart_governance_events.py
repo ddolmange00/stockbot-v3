@@ -7,8 +7,10 @@ fixture 는 전부 2026-08-02 라이브 probe(``scripts/probe_dart_governance.py
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.dart_client import DartApiError
-from trade.observe.providers.dart_governance_events import (
+
+from stockbot.markets.kr.signals.dart_disclosure import DisclosureRecord
+from stockbot.markets.kr.sources.dart_client import DartApiError
+from stockbot.markets.kr.sources.dart_governance_events import (
     CONVERTIBLE_BOND_ENDPOINT,
     DEFAULT_GOVERNANCE_LOOKBACK_DAYS,
     GOVERNANCE_ENDPOINTS,
@@ -34,7 +36,6 @@ from trade.observe.providers.dart_governance_events import (
     parse_warrant_bonds,
     select_governance_endpoints,
 )
-from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureRecord
 
 _INSIDER = {"status": "000", "list": [
     {
@@ -299,7 +300,7 @@ def _record(report_nm: str, rcept_dt: str) -> DisclosureRecord:
 
 def test_scan_query_window_matches_the_analysis_producer_lookback():
     """조회창이 어긋나면 캐시 파일이 갈라져 같은 DART 를 두 번 부른다(SSOT 드리프트 락)."""
-    from trade.application.produce_kr_company_analysis import _GOVERNANCE_LOOKBACK_DAYS
+    from stockbot.markets.kr.analysis.produce_kr_company_analysis import _GOVERNANCE_LOOKBACK_DAYS
 
     assert DEFAULT_GOVERNANCE_LOOKBACK_DAYS == _GOVERNANCE_LOOKBACK_DAYS
 

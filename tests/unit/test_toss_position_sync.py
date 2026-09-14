@@ -6,11 +6,12 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from trade.integrations.toss.sync_positions import (
+
+from stockbot.integrations.toss.sync_positions import (
     TossPositionSync,
     pseudonymous_account_id,
 )
-from trade.shared.contracts.external_broker_snapshot import (
+from stockbot.shared.contracts.external_broker_snapshot import (
     CurrencyAmounts,
     DailyProfitLoss,
     HoldingCost,
@@ -23,7 +24,7 @@ from trade.shared.contracts.external_broker_snapshot import (
     TossHolding,
     TossHoldingsOverview,
 )
-from trade.shared.utils.atomic_json import read_json
+from stockbot.shared.utils.atomic_json import read_json
 
 
 def _holding(
@@ -205,7 +206,7 @@ def test_account_mismatch_fails_before_holdings_and_preserves_previous_snapshot(
 def test_receipt_survives_crash_before_snapshot_and_restart_does_not_duplicate_event(
     tmp_path, monkeypatch
 ) -> None:
-    import trade.integrations.toss.sync_positions as module
+    import stockbot.integrations.toss.sync_positions as module
 
     snapshot_path = tmp_path / "snapshot.json"
     receipts_dir = tmp_path / "receipts"

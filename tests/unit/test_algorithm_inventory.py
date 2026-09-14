@@ -15,7 +15,7 @@ behaviorally in ``test_enrich_runner``.
 """
 from __future__ import annotations
 
-from trade.strategy.engine_registry import (
+from stockbot.strategies.engine_registry import (
     ENGINE_REGISTRY,
     SPECIALIST_CATEGORIES,
     EngineCategory,
@@ -23,8 +23,8 @@ from trade.strategy.engine_registry import (
     all_engine_names,
     registry_engine_names,
 )
-from trade.strategy.signals.enrich.enrich_runner import ENRICH_RUNNERS
-from trade.strategy.signals.route.specialist_runner import _ENGINES
+from stockbot.strategies.signals.enrich.enrich_runner import ENRICH_RUNNERS
+from stockbot.strategies.signals.route.specialist_runner import _ENGINES
 
 
 def test_registry_partitions_into_specialist_and_enrich() -> None:

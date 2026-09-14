@@ -27,27 +27,28 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
-from trade.entry.preentry_rescenario import (
+
+from stockbot.markets.kr.kr_tick import round_to_kr_tick
+from stockbot.position.pattern_reeval import PatternReevalSnapshot
+from stockbot.scenario.preentry_rescenario import (
     PreEntryAction,
     decide_preentry_rescenario,
 )
-from trade.entry.scenario_intake import candidate_to_scenario
-from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioRecord
-from trade.manage.pattern_reeval import PatternReevalSnapshot
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_intake import candidate_to_scenario
+from stockbot.scenario.scenario_queue import ScenarioQueueStore, ScenarioRecord
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.quant.risk_sizer import RiskSizer, SizingParams
-from trade.shared.quant.setup_geometry import (
+from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams
+from stockbot.shared.quant.setup_geometry import (
     PLAN_FINGERPRINT_SCHEMA,
     apply_stop_atr_floor,
     plan_coordinate_fingerprint,
     stop_atr_floor_distance,
 )
-from trade.shared.utils.kr_tick import round_to_kr_tick
-from trade.strategy.strategy_spec import derive_setup_invalidation
+from stockbot.strategies.strategy_spec import derive_setup_invalidation
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -135,9 +136,9 @@ class TestStopAtrFloorKernelIsByteIdenticalToThePromotedCopies:
     @pytest.mark.parametrize(
         ("module", "banned"),
         [
-            ("trade/strategy/trade_plan.py", "min_floor_stop"),
-            ("trade/shared/quant/risk_sizer.py", "min_floor_stop"),
-            ("us_trade/entry/us_scenario.py", "atr_floor_stop"),
+            ("stockbot/scenario/trade_plan.py", "min_floor_stop"),
+            ("stockbot/shared/quant/risk_sizer.py", "min_floor_stop"),
+            ("stockbot/scenario/us_scenario.py", "atr_floor_stop"),
         ],
     )
     def test_callers_hold_no_local_reimplementation(self, module: str, banned: str) -> None:
@@ -156,7 +157,7 @@ class TestStopAtrFloorKernelIsByteIdenticalToThePromotedCopies:
 
     def test_kr_and_us_call_sites_agree_on_the_same_inputs(self) -> None:
         """시장이 달라도 하한 규칙은 하나 — 같은 (entry, stop, atr, k) 면 같은 스톱이다."""
-        from trade.strategy.trade_plan import _K_STOP_MIN_ATR
+        from stockbot.scenario.trade_plan import _K_STOP_MIN_ATR
 
         entry, structure_floor, atr = 10_000.0, 9_995.0, 400.0
         kr = apply_stop_atr_floor(

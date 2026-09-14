@@ -3,15 +3,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.produce_company_analysis import (
+
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.produce_company_analysis import (
     CompanyAnalysisRequest,
     SectionLoad,
     SectionNoData,
     SectionUnavailable,
     produce_company_analysis,
 )
-from trade.shared.contracts.company_analysis import (
+from stockbot.shared.contracts.company_analysis import (
     AnalysisFact,
     CompanyIdentity,
     DisclosureFact,
@@ -19,8 +20,7 @@ from trade.shared.contracts.company_analysis import (
     NewsFact,
     ShortInterestSnapshot,
 )
-from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
-
+from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from tests.unit.test_company_analysis import _analysis, _chart_series
 
 

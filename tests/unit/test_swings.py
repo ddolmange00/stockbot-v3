@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.levels.producers._swings import (
+from stockbot.structure.producers._swings import (
     Swing,
     SwingParams,
     contraction_depths,
@@ -112,7 +112,7 @@ def test_vol_strength_computed_from_trailing_20_mean() -> None:
 
 
 def test_vol_strength_none_when_no_prior_window_or_bad_mean() -> None:
-    from trade.levels.producers._swings import _trailing_vol_strength
+    from stockbot.structure.producers._swings import _trailing_vol_strength
 
     assert _trailing_vol_strength([500.0, 1000.0], 0) is None      # idx0 = 직전 창 없음
     assert _trailing_vol_strength([0.0, 0.0, 900.0], 2) is None    # 직전 평균 0 → None

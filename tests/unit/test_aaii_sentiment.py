@@ -16,8 +16,9 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from trade.observe.providers import aaii_sentiment as aaii
-from trade.shared.paths import aaii_sentiment_path
+
+from stockbot.markets.us.sources import aaii_sentiment as aaii
+from stockbot.shared.paths import aaii_sentiment_path
 
 _FIX = Path(__file__).resolve().parents[1] / "fixtures"
 _PAGE_FIXTURE = _FIX / "aaii_sentiment_past_results_2026_09_05.html"
@@ -390,7 +391,7 @@ class TestFactSheetWiring:
         return snapshot
 
     def test_fact_sheet_carries_the_axis_from_the_durable_file(self, tmp_path: Path) -> None:
-        from trade.application.desk_trader_advisor import build_trader_fact_sheet
+        from stockbot.analysis.desk_trader_advisor import build_trader_fact_sheet
 
         config = aaii.AaiiSentimentConfig(fetch_text=lambda url: _page_html())
         aaii.refresh_aaii_sentiment(tmp_path, now=_NOW, enabled=True, config=config)
@@ -407,7 +408,7 @@ class TestFactSheetWiring:
     def test_fact_sheet_states_the_reason_when_the_axis_cannot_be_read(
         self, tmp_path: Path
     ) -> None:
-        from trade.application.desk_trader_advisor import build_trader_fact_sheet
+        from stockbot.analysis.desk_trader_advisor import build_trader_fact_sheet
 
         # ① 루트 각인이 없으면 기본 경로로 물러서지 않는다(SC-0 오염 재발 방지).
         without_root = build_trader_fact_sheet(self._snapshot()).facts["market"][
@@ -433,7 +434,7 @@ class TestFactSheetWiring:
     def test_axis_keeps_its_state_and_reason_at_the_tightest_prompt_rung(
         self, tmp_path: Path
     ) -> None:
-        from trade.application.desk_trader_advisor import (
+        from stockbot.analysis.desk_trader_advisor import (
             _MAX_FIXED_LEVEL,
             _FixedContextCache,
         )
@@ -454,10 +455,10 @@ class TestFactSheetWiring:
         않는다** — 스키마는 생산자 상수를 import 하고 경로는 ``trade.shared.paths`` 헬퍼가
         만든다. 리터럴이 다시 등장하면 값이 갈리는 순간 표면만 조용히 틀린다.
         """
-        from trade.infra import surface_export
+        from stockbot.surface import surface_export
 
-        source = Path("trade/infra/surface_export.py").read_text(encoding="utf-8")
-        assert "from trade.observe.providers.aaii_sentiment import AAII_SENTIMENT_SCHEMA" in source
+        source = Path("stockbot/surface/surface_export.py").read_text(encoding="utf-8")
+        assert "from stockbot.markets.us.sources.aaii_sentiment import AAII_SENTIMENT_SCHEMA" in source
         assert surface_export.AAII_SENTIMENT_SCHEMA is aaii.AAII_SENTIMENT_SCHEMA
         # 스키마 문자열·파일명 리터럴의 **코드** 재선언 0(도크스트링의 출처 표기는 사본이 아니다).
         assert f'"{aaii.AAII_SENTIMENT_SCHEMA}"' not in source

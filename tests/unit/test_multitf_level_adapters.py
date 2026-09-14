@@ -10,13 +10,13 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-from trade.strategy.engine_registry import (
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
+from stockbot.strategies.engine_registry import (
     EngineRole,
     get_engine_spec,
 )
-from trade.strategy.ranking.candidate_ranker import (
+from stockbot.strategies.ranking.candidate_ranker import (
     _LEVEL_MAX_KEYS,
     _LEVEL_MIN_KEYS,
     _MTF_LEVEL_MAX_KEYS,
@@ -24,7 +24,7 @@ from trade.strategy.ranking.candidate_ranker import (
     _RESISTANCE_CONFLUENCE_KEYS,
     _merge_level,
 )
-from trade.strategy.signals.route.specialist_runner import run_specialist
+from stockbot.strategies.signals.route.specialist_runner import run_specialist
 
 _LEVEL_ENGINES = ("weekly_levels_engine", "ma_levels_engine", "fibonacci_levels_engine")
 _NAMESPACED_KEYS = frozenset({

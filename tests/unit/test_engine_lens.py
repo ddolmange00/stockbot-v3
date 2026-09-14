@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from trade.entry.watch.engine_lens import lens_labels, lenses_for
-from trade.shared.contracts.dashboard_state import WatchlistView
+from stockbot.entry.watch.engine_lens import lens_labels, lenses_for
+from stockbot.shared.contracts.dashboard_state import WatchlistView
 
 
 def test_positive_vote_maps_to_setup_lens() -> None:
@@ -100,7 +100,7 @@ def test_watchlistview_default_watch_lens_empty_backcompat() -> None:
 def test_counter_trend_tags_map_to_leadership_lenses() -> None:
     """DK-18 S9-b: 역행 강도 태그(S7(b) factor_momentum)가 관심종목 관찰 렌즈로 소비된다 —
     LEADER 는 양성, LAGGARD 는 주의(⚠️). 표시 전용이라 사이징·순위 영향 0."""
-    from trade.strategy.signals.enrich.momentum import (
+    from stockbot.strategies.signals.enrich.momentum import (
         TAG_COUNTER_TREND_LAGGARD,
         TAG_COUNTER_TREND_LEADER,
     )

@@ -6,14 +6,15 @@ import math
 from pathlib import Path
 
 import pytest
-from trade.risk.kill_switch import KillSwitch
-from trade.risk.models import (
+
+from stockbot.risk.kill_switch import KillSwitch
+from stockbot.risk.models import (
     HardBlockCode,
     PortfolioState,
     RiskContext,
     SoftPenaltyCode,
 )
-from trade.risk.risk_engine import RiskEngine, RiskParams
+from stockbot.risk.risk_engine import RiskEngine, RiskParams
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -9,12 +9,13 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
-from trade.manage.exit_forecast import (
+
+from stockbot.position.exit_forecast import (
     ExitForecastParams,
     ForecastLean,
     compute_exit_forecast,
 )
-from trade.manage.models import ManageContext, Position, PositionState
+from stockbot.position.models import ManageContext, Position, PositionState
 
 _ENTRY = 70_000.0
 _STOP0 = 69_000.0
@@ -309,21 +310,21 @@ def test_params_reject_zero_catalyst_scale():
 
 class TestSectorBias:
     def _pos(self):
-        from trade.manage.models import Position, PositionState
+        from stockbot.position.models import Position, PositionState
         return Position(
             run_id="r", symbol="005930", entry_price=100.0, initial_stop=90.0,
             per_share_risk=10.0, qty_initial=10, qty_open=10, current_stop=90.0,
             high_water_price=110.0, state=PositionState.RUNNER)
 
     def _ctx(self, **kw):
-        from trade.manage.models import ManageContext
+        from stockbot.position.models import ManageContext
         base = {"last_price": 105.0, "data_ok": True, "rvol": 1.5, "rsi": 55.0,
                 "vwap": 104.0, "day_high": 106.0, "day_low": 103.0}
         base.update(kw)
         return ManageContext(**base)
 
     def test_strong_sector_adds_positive_bias(self):
-        from trade.manage.exit_forecast import ExitForecastParams, compute_exit_forecast
+        from stockbot.position.exit_forecast import ExitForecastParams, compute_exit_forecast
         p = ExitForecastParams(w_sector=0.3, sector_cap=0.3)
         neutral = compute_exit_forecast(self._pos(), self._ctx(sector_strength=None), p)
         strong = compute_exit_forecast(self._pos(), self._ctx(sector_strength=1.0), p)
@@ -331,33 +332,33 @@ class TestSectorBias:
         assert strong.score == pytest.approx(neutral.score + 0.3, abs=1e-9)
 
     def test_weak_sector_adds_negative_bias(self):
-        from trade.manage.exit_forecast import ExitForecastParams, compute_exit_forecast
+        from stockbot.position.exit_forecast import ExitForecastParams, compute_exit_forecast
         p = ExitForecastParams(w_sector=0.3, sector_cap=0.3)
         weak = compute_exit_forecast(self._pos(), self._ctx(sector_strength=-1.0), p)
         assert weak.sector_bias == -0.3
 
     def test_sector_cap_clamps(self):
-        from trade.manage.exit_forecast import ExitForecastParams, compute_exit_forecast
+        from stockbot.position.exit_forecast import ExitForecastParams, compute_exit_forecast
         p = ExitForecastParams(w_sector=1.0, sector_cap=0.3)  # w>cap
         assert compute_exit_forecast(self._pos(), self._ctx(sector_strength=1.0), p).sector_bias == 0.3
 
     def test_none_is_byte_inert(self):
         """sector_strength None = regime None 동형(무기여·byte-identical)."""
-        from trade.manage.exit_forecast import compute_exit_forecast
+        from stockbot.position.exit_forecast import compute_exit_forecast
         a = compute_exit_forecast(self._pos(), self._ctx())  # 필드 미주입 = None
         b = compute_exit_forecast(self._pos(), self._ctx(sector_strength=None))
         assert a.sector_bias == 0.0 and a.lean == b.lean and a.score == b.score
 
     def test_sector_alone_cannot_flip_lean_below_min_axes(self):
         """단일 축 + 강섹터 = action_ok 미충족이면 HOLD(min_axes 우회 금지·knife-edge 차단)."""
-        from trade.manage.exit_forecast import (
+        from stockbot.position.exit_forecast import (
             ExitForecastParams,
             ForecastLean,
             compute_exit_forecast,
         )
         p = ExitForecastParams(w_sector=0.3, sector_cap=0.3, add_thr=0.2)  # 낮은 문턱
         # 축 1개만(momentum·rsi) — structure/volume 결측 유도: vwap/day 제거
-        from trade.manage.models import ManageContext
+        from stockbot.position.models import ManageContext
         ctx = ManageContext(last_price=105.0, data_ok=True, rsi=55.0, sector_strength=1.0)
         fc = compute_exit_forecast(self._pos(), ctx, p)
         # 강섹터 bias 가 eff 를 add_thr 위로 올려도 n_axes<2 면 HOLD
@@ -367,7 +368,7 @@ class TestSectorBias:
         """owner 요구(feedback-context-situational): 애매한 경계에서만 tiebreaker. 다축(n>=2)이
         이미 충족된 상태에서 eff 가 add_thr 바로 아래일 때 강섹터가 ADD 로 tip / 중립섹터는 HOLD.
         min_axes 우회가 아님(축은 이미 존재) — 순수 margin 이동."""
-        from trade.manage.exit_forecast import (
+        from stockbot.position.exit_forecast import (
             ExitForecastParams,
             ForecastLean,
             compute_exit_forecast,
@@ -385,7 +386,7 @@ class TestSectorBias:
         assert strong.lean is ForecastLean.ADD
 
     def test_normalize_sector_strength(self):
-        from trade.shared.quant.sector_rs import SectorRsSignal, normalize_sector_strength
+        from stockbot.market_data.sector_rs import SectorRsSignal, normalize_sector_strength
 
         def sig(rank, n):
             return SectorRsSignal(sector="s", cap_weighted_return_pct=0.0,
@@ -469,8 +470,8 @@ class TestVelocityCatalyst:
 
     def test_max_age_prior_matches_activation_ssot(self):
         # 드리프트 가드: 관리측 신선도 상한 prior == activation CatalystConfirm 상한 prior(이원화 방지).
-        from trade.entry.activation.conditions import ActivationParams
-        from trade.manage.models import ManageParams
+        from stockbot.entry.activation.conditions import ActivationParams
+        from stockbot.position.models import ManageParams
         assert (ExitForecastParams().velocity_catalyst_max_age_sec
                 == ManageParams().velocity_catalyst_max_age_sec
                 == ActivationParams().catalyst_max_age_sec)

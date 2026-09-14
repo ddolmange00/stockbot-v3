@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from us_trade.observe.providers.finnhub_client import (
+from stockbot.markets.us.sources.finnhub_client import (
     US_INDEX_PROXIES,
     FinnhubClient,
     parse_basic_financials,

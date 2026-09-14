@@ -2,17 +2,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from trade.shared.contracts.candidate_schema import CandidateGrade, DataQuality
-from trade.shared.contracts.instrument_evidence import (
+from stockbot.shared.contracts.candidate_schema import CandidateGrade, DataQuality
+from stockbot.shared.contracts.instrument_evidence import (
     EvidenceHealth,
     RejectEvidence,
     ScanRunEvidence,
     SourceEvidence,
 )
-
-from dashboard.us_observe_reader import UsObserveReader
-from us_trade.observe.us_candidate_writer import UsCandidateInput, write_us_candidate_file
-from us_trade.observe.us_scout import UsScoutResult
+from stockbot.strategies.us_candidate_writer import UsCandidateInput, write_us_candidate_file
+from stockbot.strategies.us_scout import UsScoutResult
+from stockbot.surface.dashboard.us_observe_reader import UsObserveReader
 
 _OK = DataQuality(status="OK", provider="yfinance", stale_symbols=())
 
@@ -187,12 +186,12 @@ def test_reader_keys_identity_on_the_observation_day_not_the_target_session(tmp_
 
 def test_reader_still_accepts_pre_fix_files_without_the_observed_key(tmp_path) -> None:
     """구 산출(관측일 == trading_date · 키 부재)도 identity 를 통과해야 한다."""
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.shared.contracts.candidate_schema import (
         SCHEMA_VERSION,
         CandidateFile,
         Provenance,
     )
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     write_json(tmp_path / "US_CLOSE_2026-08-05.json", CandidateFile(
         schema_version=SCHEMA_VERSION,
@@ -203,7 +202,7 @@ def test_reader_still_accepts_pre_fix_files_without_the_observed_key(tmp_path) -
         expires_at="2026-08-06T20:00:00-04:00",
         data_quality=_OK,
         candidates=(),
-        provenance=Provenance(run_id="old-run", generator="us_trade.observe.us_scan"),
+        provenance=Provenance(run_id="old-run", generator="stockbot.strategies.us_scan"),
     ).to_dict())
     state = UsObserveReader(tmp_path).state(now=datetime(2026, 8, 6, 12, 0, tzinfo=UTC))
     assert state["error"] is None

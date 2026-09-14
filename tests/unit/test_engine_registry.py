@@ -4,8 +4,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from trade.shared.utils.env_loader import Settings
-from trade.strategy.engine_registry import (
+
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.strategies.engine_registry import (
     ENGINE_REGISTRY,
     SPECIALIST_CATEGORIES,
     EngineCategory,
@@ -16,8 +17,8 @@ from trade.strategy.engine_registry import (
     get_engine_spec,
     registry_engine_names,
 )
-from trade.strategy.signals.route.engine_router import route
-from trade.strategy.signals.route.specialist_runner import _ENGINES
+from stockbot.strategies.signals.route.engine_router import route
+from stockbot.strategies.signals.route.specialist_runner import _ENGINES
 
 # The exact legacy lists route() used to return (behavior-invariance pins).
 _EXPECTED_ALWAYS = ["liquidity_engine", "regime_engine", "close_strength_engine"]
@@ -69,7 +70,7 @@ def test_enrich_registry_names_match_runner_toggles() -> None:
     ENRICH_RUNNERS), so a registry spec with no matching runner row (or vice versa) — e.g. a rename
     typo — would silently never toggle/run. This pins the join for that path too.
     """
-    from trade.strategy.signals.enrich.enrich_runner import ENRICH_RUNNERS
+    from stockbot.strategies.signals.enrich.enrich_runner import ENRICH_RUNNERS
 
     registry_enrich = {
         spec.name for spec in ENGINE_REGISTRY if spec.category is EngineCategory.ENRICH

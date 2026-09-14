@@ -31,18 +31,18 @@ import httpx
 
 # httpx 는 요청 라인을 INFO 로 찍는데 DART URL 의 쿼리스트링에 crtfc_key 가 그대로 들어간다.
 # 저장소 로깅 설정이 INFO 싱크를 켜므로 그대로 두면 **API 키가 로그·표준출력에 노출**된다
-# (surface/telegram/notifier.py 와 동일한 이유·동일한 처방).
+# (stockbot/surface/telegram/notifier.py 와 동일한 이유·동일한 처방).
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.observe.providers.dart_client import (  # noqa: E402
+from stockbot.markets.kr.sources.dart_client import (  # noqa: E402
     _CORPCODE_URL,
     parse_corp_code_zip,
 )
-from trade.shared.utils.env_loader import load_env  # noqa: E402
+from stockbot.shared.utils.env_loader import load_env  # noqa: E402
 
 _BASE = "https://opendart.fss.or.kr/api"
 # (endpoint, 기간 파라미터 필요 여부)

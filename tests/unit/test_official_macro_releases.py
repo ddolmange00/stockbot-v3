@@ -4,9 +4,9 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from trade.infra.macro_release_store import MacroReleaseStore
 
-from us_trade.observe.providers.official_macro_releases import (
+from stockbot.market_data.macro_release_store import MacroReleaseStore
+from stockbot.markets.us.sources.official_macro_releases import (
     MacroSourceConfig,
     attach_bls_actuals,
     collect_macro_releases,
@@ -360,7 +360,7 @@ def test_supplemental_matches_probed_feed_vocabulary_and_rejects_wrong_units() -
 
 def test_cleveland_nowcast_parses_latest_value_and_attaches_by_reported_period() -> None:
     """모델 나우캐스트(MODEL_NOWCAST)는 설문과 별도 필드로만 부착된다 — 서프라이즈 미사용."""
-    from us_trade.observe.providers.official_macro_releases import (
+    from stockbot.markets.us.sources.official_macro_releases import (
         attach_model_nowcasts,
         parse_cleveland_nowcast_month,
     )
@@ -641,12 +641,12 @@ def test_widened_rows_never_change_the_us_event_gate_verdict(tmp_path) -> None:
     2. 필터를 안 거쳐도 비-US 행은 quality 가 SUPPLEMENTAL* 이라 게이트 계산에서 빠진다
        (``read_us_event_soon`` 의 공식-일정-only 규칙).
     """
-    from us_trade.observe.providers.official_macro_releases import filter_rows_by_country
-    from us_trade.observe.us_market_brief import (
+    from stockbot.analysis.us_market_brief import (
         US_MARKET_BRIEF_FILENAME,
         _project_official_macro_rows,
         read_us_event_soon,
     )
+    from stockbot.markets.us.sources.official_macro_releases import filter_rows_by_country
 
     us_only, _ = _ff_collect()
     widened, _ = _ff_collect(countries=_WIDE_COUNTRIES)
@@ -690,7 +690,7 @@ _BEA_PAYLOAD = {
 
 
 def test_bea_parser_keeps_release_times_and_counts_what_it_did_not_track() -> None:
-    from us_trade.observe.providers.official_macro_releases import parse_bea_release_dates
+    from stockbot.markets.us.sources.official_macro_releases import parse_bea_release_dates
 
     rows, stats = parse_bea_release_dates(_BEA_PAYLOAD)
 

@@ -8,7 +8,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.learn.thesis_store import (
+
+from stockbot.scenario.thesis_store import (
     ThesisRecord,
     ThesisScorePoint,
     ThesisState,

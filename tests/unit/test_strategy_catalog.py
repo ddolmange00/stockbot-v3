@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER, PLAYBOOKS
-from trade.shared.contracts.strategy_catalog import (
+from stockbot.shared.contracts.candidate_schema import PLAYBOOK_ORDER, PLAYBOOKS
+from stockbot.shared.contracts.strategy_catalog import (
     STRATEGY_CATALOG,
     StrategyCatalogRow,
     derive_engine_producer_playbooks,
@@ -18,8 +18,8 @@ from trade.shared.contracts.strategy_catalog import (
     derive_playbooks,
     derive_ranker_granted_playbooks,
 )
-from trade.strategy.engine_registry import ENGINE_REGISTRY
-from trade.strategy.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
+from stockbot.strategies.engine_registry import ENGINE_REGISTRY
+from stockbot.strategies.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
 
 # ── HEAD literal snapshots (frozen behavior — a change to any must be a deliberate catalog edit) ──
 _HEAD_PLAYBOOK_ORDER: tuple[str, ...] = (
@@ -163,7 +163,7 @@ def test_catalog_row_rejects_empty_playbooks() -> None:
 def test_grant_trigger_map_covers_exactly_reconstructable_playbooks() -> None:
     """Every engine-producer playbook has a non-empty trigger tag set; the ranker composite has none.
     RECONSTRUCTABLE == engine-producer, UNRECONSTRUCTABLE == ranker-producer (consistent partition)."""
-    from trade.shared.contracts.strategy_catalog import (
+    from stockbot.shared.contracts.strategy_catalog import (
         derive_engine_producer_playbooks,
         derive_grant_trigger_map,
         derive_ranker_granted_playbooks,
@@ -183,8 +183,8 @@ def test_intraday_trigger_tags_match_emit_constants() -> None:
     """Cross-check: the intraday grant-trigger tags declared in the catalog are byte-identical to
     the NAMED constants the emit code (enrich/intraday.py) stamps — so a rename in the emit code
     fails this test loud (drift guard for the named-constant subset)."""
-    from trade.shared.contracts.strategy_catalog import derive_grant_trigger_map
-    from trade.strategy.signals.enrich.intraday import (
+    from stockbot.shared.contracts.strategy_catalog import derive_grant_trigger_map
+    from stockbot.strategies.signals.enrich.intraday import (
         TAG_INTRADAY_MOMENTUM_CHASE,
         TAG_INTRADAY_ORB_RANGE,
         TAG_INTRADAY_PULLBACK_RETEST,
@@ -203,8 +203,8 @@ def test_swing_pullback_trigger_tags_include_mpl_constants() -> None:
     상수 MPL_T1/T2_DETECTED 를 byte-identical 로 담는다(급등일-되돌림 얕은 눌림 T1/T2 = 표준 grant 경로).
     emit 코드 rename 시 여기서 fail(드리프트 가드). T3(MPL_T3_DETECTED)은 falling-knife 방어로 grant 제외 —
     trigger 집합에 없어야 한다(CRR 게이트 경유)."""
-    from trade.shared.contracts.strategy_catalog import derive_grant_trigger_map
-    from trade.strategy.signals.specialists.momentum_pullback import (
+    from stockbot.shared.contracts.strategy_catalog import derive_grant_trigger_map
+    from stockbot.strategies.signals.specialists.momentum_pullback import (
         MPL_T1_DETECTED,
         MPL_T2_DETECTED,
         MPL_T3_DETECTED,
@@ -221,7 +221,7 @@ def test_ranker_composite_trigger_tag_matches_emit_constants() -> None:
     exist as carried evidence (the composite is reconstructable-in-principle) — but the catalog keeps
     it UNRECONSTRUCTABLE because the gate also re-applies a policy age threshold (이원화). Pin that the
     named constants the gate reads are real (not a fabricated tag)."""
-    from trade.strategy.signals.enrich.news import TAG_NEWS_VELOCITY
+    from stockbot.strategies.signals.enrich.news import TAG_NEWS_VELOCITY
 
     # the gap tag is an inline literal in gap_up_continuation_engine; assert the news constant exists
     assert TAG_NEWS_VELOCITY == "NEWS_VELOCITY_SURGE"
@@ -231,7 +231,8 @@ def test_grant_trigger_tag_uniqueness_guard() -> None:
     """A trigger tag mapping to two playbooks is rejected at construction (ambiguous reconstruction).
     Exercised via the module-level guard by building a duplicate row set locally."""
     import pytest
-    from trade.shared.contracts.strategy_catalog import StrategyCatalogRow
+
+    from stockbot.shared.contracts.strategy_catalog import StrategyCatalogRow
 
     # a single row with two identical tags is fine (dedup at consumption); the module guard fires on
     # a tag shared ACROSS rows. Reuse an existing tag on a synthetic row to prove the rule, without

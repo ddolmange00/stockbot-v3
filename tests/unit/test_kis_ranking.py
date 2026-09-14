@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.market_context.market_breadth import (
+
+from stockbot.market_data.market_context.market_breadth import (
     BreadthMember,
     MarketBreadthParams,
     compute_market_breadth,
 )
-from trade.observe.providers.kis_ranking import (
+from stockbot.markets.kr.sources.kis_ranking import (
     FLUCTUATION_RANK_TICKER_KEY,
     FLUCTUATION_RANK_TR_ID,
     VOLUME_RANK_PATH,

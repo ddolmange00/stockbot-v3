@@ -10,7 +10,7 @@ pyramid_add_markers·ladder_leg2_markers·staleness·last_price·naked_ticks 등
 """
 from __future__ import annotations
 
-from trade.manage.keys import symbol_of_key
+from stockbot.position.keys import symbol_of_key
 
 
 def key_for(mapping: dict, sym: str) -> str | None:

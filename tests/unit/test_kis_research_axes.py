@@ -6,7 +6,8 @@ fixture 는 전부 ``scripts/probe_kis_research_axes.py`` 2026-08-02 실응답(0
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.kis_research_axes import (
+
+from stockbot.markets.kr.sources.kis_research_axes import (
     INVESTOR_DAILY_TR_ID,
     fetch_consensus_opinions,
     fetch_investor_flow_rows,
@@ -19,7 +20,7 @@ from trade.observe.providers.kis_research_axes import (
     parse_loan_balances,
     parse_short_sale_rows,
 )
-from trade.observe.providers.kis_supply_short_providers import (
+from stockbot.markets.kr.sources.kis_supply_short_providers import (
     INVESTOR_TR_ID,
     SHORT_SALE_TR_ID,
     KisSupplyShortParseError,

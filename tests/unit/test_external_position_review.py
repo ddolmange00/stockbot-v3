@@ -5,23 +5,23 @@ import json
 from decimal import Decimal
 
 import pytest
-from trade.application.operator_commands import submit_external_position_annotation
-from trade.application.review_external_position import (
+
+from stockbot.analysis.review_external_position import (
     PositionReviewDecision,
     review_external_position,
 )
-from trade.infra.external_position_annotations import (
+from stockbot.portfolio.external_position_annotations import (
     ExternalPositionAnnotation,
     ExternalPositionAnnotationStore,
 )
-from trade.shared.contracts.external_broker_snapshot import ExternalPosition
-from trade.shared.contracts.instrument_evidence import (
+from stockbot.shared.contracts.external_broker_snapshot import ExternalPosition
+from stockbot.shared.contracts.instrument_evidence import (
     EvidenceHealth,
     InstrumentEvidence,
     SourceEvidence,
 )
-from trade.shared.paths import external_position_annotations_path
-
+from stockbot.shared.paths import external_position_annotations_path
+from stockbot.surface.operator_commands import submit_external_position_annotation
 from tests.unit.test_toss_position_sync import _holding
 
 

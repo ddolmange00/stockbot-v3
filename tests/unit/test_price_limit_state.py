@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.feed_models import (
+
+from stockbot.shared.contracts.feed_models import (
     FillFidelity,
     PriceLimitState,
     PriceSnapshot,

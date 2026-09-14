@@ -3,22 +3,22 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from trade.entry.scenario_queue import (
+from stockbot.entry.wait_better import FAMILY_OPEN, FAMILY_RECLAIM, FAMILY_SUPPORT
+from stockbot.scenario.invalidation import (
+    evaluate_scenario_invalidation,
+)
+from stockbot.scenario.scenario_queue import (
     Archetype,
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioState,
 )
-from trade.entry.wait_better import FAMILY_OPEN, FAMILY_RECLAIM, FAMILY_SUPPORT
-from trade.entry.watch.invalidation import (
-    evaluate_scenario_invalidation,
-)
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.strategy.entry_gate import (
+from stockbot.strategies.entry_gate import (
     GATE_FIXED_TARGET,
     GATE_OPEN_UPSIDE,
     GATE_RECLAIM,
@@ -154,7 +154,7 @@ def test_advance_band_entry_gate_profile_force_and_wait(tmp_path):
     store.enqueue(_rec(playbook="INTRADAY_PULLBACK_RETEST"), now=_NOW)
     store.advance_band(lambda _s: 97.0, now=_NOW)
     # wait with features that trigger wait_better
-    from trade.entry.wait_better import WB_LEVEL_GAP
+    from stockbot.entry.wait_better import WB_LEVEL_GAP
 
     trs = store.advance_band(
         lambda _s: 97.0,

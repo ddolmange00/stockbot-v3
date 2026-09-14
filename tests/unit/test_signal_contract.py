@@ -11,7 +11,8 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
-from trade.shared.contracts.scanner_models import (
+
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     RankedCandidate,
@@ -19,7 +20,7 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
-from trade.strategy.signal_contract import (
+from stockbot.strategies.signal_contract import (
     CONVICTION_ABSTAIN,
     CONVICTION_MAX,
     CONVICTION_MIN,

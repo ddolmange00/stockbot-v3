@@ -27,7 +27,7 @@ from pathlib import Path
 def _is_repo_root(path: Path) -> bool:
     return (
         (path / "scripts" / "ops" / "stock_desk.py").is_file()
-        and (path / "dashboard" / "templates" / "desk.html").is_file()
+        and (path / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html").is_file()
     )
 
 
@@ -62,7 +62,7 @@ _DESKTOP = _REPO / "desktop"
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.shared.utils.process_probe import (  # noqa: E402
+from stockbot.shared.utils.process_probe import (  # noqa: E402
     configure_utf8_stdio,
     repo_python,
     run_without_console,

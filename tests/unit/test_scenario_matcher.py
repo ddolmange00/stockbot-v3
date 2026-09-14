@@ -3,21 +3,22 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.scenario.scenario_matcher import (
+    _legs,
+    build_scenario_match_set,
+    project_candidate_for_playbook,
+)
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.instrument_evidence import CandidateEvidence
-from trade.shared.contracts.scenario_match import (
+from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
+from stockbot.shared.contracts.scenario_match import (
     ScenarioMatchContractError,
     ScenarioMatchStatus,
     parse_scenario_match_set,
-)
-from trade.strategy.scenario_matcher import (
-    _legs,
-    build_scenario_match_set,
-    project_candidate_for_playbook,
 )
 
 

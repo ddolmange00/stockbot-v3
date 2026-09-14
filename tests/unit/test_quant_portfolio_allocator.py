@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.risk.portfolio_allocator import (
+
+from stockbot.risk.portfolio_allocator import (
     AllocationCap,
     AllocationPlan,
     LiquidityCap,
@@ -221,7 +222,7 @@ def test_allocate_liquidity_missing_symbol_no_effect():
 
 def test_adapter_passthrough_when_budget_free():
     """open_risk 0·dd 0·base < budget → 무변경 통과(기존 사이징 byte-parity 전제)."""
-    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+    from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
 
     cap = allocator_cap_for_entry(
         symbol="A", base_risk_krw=10_000, base_notional_krw=1_000_000,
@@ -236,7 +237,7 @@ def test_adapter_passthrough_when_budget_free():
 def test_adapter_sign_conversion_throttles_budget():
     """양수 % magnitude(+12%) → SIGNED -0.12 변환 → Bridgewater 0.70x. 변환 누락이면 throttle 무효
     (조사 item1 footgun — 이 테스트가 그 회귀를 잡는다)."""
-    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+    from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
 
     # budget 6% of 10M = 600k; dd 12% → 버킷 -0.15(half) x0.50 = 300k. base 500k > 300k → constrained.
     cap = allocator_cap_for_entry(
@@ -251,7 +252,7 @@ def test_adapter_sign_conversion_throttles_budget():
 
 def test_adapter_deep_drawdown_stops_new_entries():
     """dd >= 20% → throttle 0.0 → cap 0(신규 진입 중지 — Bridgewater stop 버킷)."""
-    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+    from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
 
     cap = allocator_cap_for_entry(
         symbol="A", base_risk_krw=10_000, base_notional_krw=1_000_000,
@@ -263,7 +264,7 @@ def test_adapter_deep_drawdown_stops_new_entries():
 
 def test_adapter_open_risk_consumes_budget():
     """open_risk 가 예산을 선점 → 남은 예산으로만 cap(R2-b grow 와 결합해 순차 소진)."""
-    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+    from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
 
     # budget 600k, open 550k → remaining 50k < base 100k → cap 50k.
     cap = allocator_cap_for_entry(
@@ -277,7 +278,7 @@ def test_adapter_open_risk_consumes_budget():
 
 def test_adapter_nonfinite_drawdown_is_normal():
     """비유한 dd = throttle 1.0(normal) — 게이트 inert 규약 동형(날조 금지)."""
-    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+    from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
 
     cap = allocator_cap_for_entry(
         symbol="A", base_risk_krw=10_000, base_notional_krw=1_000_000,
@@ -295,8 +296,8 @@ def test_adapter_base_is_realized_risk_parity_pin():
     두 소스 코드가 같은 식을 쓰는지 문자열로 pin 한다(회귀 시 여기서 fail-loud)."""
     import pathlib
 
-    live = pathlib.Path("trade/infra/runtime/order_loop.py").read_text(encoding="utf-8")
-    shadow = pathlib.Path("trade/infra/runtime/shadow_lifecycle.py").read_text(encoding="utf-8")
+    live = pathlib.Path("stockbot/app/runtime/order_loop.py").read_text(encoding="utf-8")
+    shadow = pathlib.Path("stockbot/app/runtime/shadow_lifecycle.py").read_text(encoding="utf-8")
     # live: 실현 base 정의 + 어댑터에 그 base 전달
     assert "_realized_risk = sizing.per_share_risk * sizing.qty" in live
     assert "base_risk_krw=_realized_risk" in live

@@ -18,10 +18,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
-from trade.entry.conviction import ConvictionParams
-from trade.execute.shadow_broker import OrderType, Side
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.order_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.order_loop import (
     LoopLedger,
     PyramidAddIntent,
     StaleProtectionParams,
@@ -33,26 +32,28 @@ from trade.infra.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
-from trade.infra.runtime.shadow_lifecycle import LadderParams
-from trade.manage.keys import make_position_key
-from trade.manage.models import Position, PositionState
-from trade.manage.news_invalidation import NewsInvalidationParams
-from trade.manage.position_store import (
+from stockbot.app.runtime.shadow_lifecycle import LadderParams
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.execution.brokers.shadow_broker import OrderType, Side
+from stockbot.markets.kr.signals.dart_disclosure import DisclosureAssessment
+from stockbot.position.keys import make_position_key
+from stockbot.position.models import Position, PositionState
+from stockbot.position.news_invalidation import NewsInvalidationParams
+from stockbot.position.position_store import (
     LadderTrigger,
     OpenBuyIntent,
     RuntimeState,
     build_rehydrate_plan,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.kis.order_records import Holding
-from trade.shared.quant.limit_reaper import ReapParams
-from trade.shared.utils.env_loader import Settings
-from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.kis.order_records import Holding
+from stockbot.shared.quant.limit_reaper import ReapParams
+from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -195,8 +196,8 @@ def _pos(symbol=SYM, *, strategy_id, qty_open=10, entry=72600.0, stop=71000.0) -
 # ------------------------------------------------------------------ ⓐ 진입 순회(shared SSOT)
 def test_eligible_setups_shared_enumeration_matches_observe():
     """공존 순회 축 = strategy_spec.eligible_setup_playbooks(shared SSOT). observe alias 와 동일 객체."""
-    from trade.infra.runtime.observe_loop import _eligible_setup_playbooks
-    from trade.strategy.strategy_spec import eligible_setup_playbooks
+    from stockbot.app.runtime.observe_loop import _eligible_setup_playbooks
+    from stockbot.strategies.strategy_spec import eligible_setup_playbooks
     assert _eligible_setup_playbooks is eligible_setup_playbooks
     out = eligible_setup_playbooks(_coexist_candidate())
     assert out == [_DAY_PB, _SWING_PB]  # PLAYBOOK_ORDER canonical(INTRADAY_ORB 앞)
@@ -472,7 +473,7 @@ def test_rehydrate_recovers_second_setup_buy_fill(tmp_path):
 
 
 def _save_state_and_boot(rt, state: RuntimeState, holdings: tuple[Holding, ...]):
-    from trade.infra.runtime.order_loop import boot_rehydrate_or_halt
+    from stockbot.app.runtime.order_loop import boot_rehydrate_or_halt
     rt.position_store.save(state)
     return boot_rehydrate_or_halt(rt, holdings=holdings)
 
@@ -678,7 +679,7 @@ def test_coexist_deferred_escalation_survives_row_overwrite(tmp_path, caplog):
     }
     ledger = LoopLedger()
     snap = PriceSnapshot(symbol=SYM, ts_iso=NOW, price=72000.0)
-    with caplog.at_level(_logging.CRITICAL, logger="trade.infra.runtime.order_loop"):
+    with caplog.at_level(_logging.CRITICAL, logger="stockbot.app.runtime.order_loop"):
         result = _tick_protect(
             runtime, rt, managed=managed, external=frozenset(),
             held_qty={SYM: 20}, working_sell_symbols=frozenset(),

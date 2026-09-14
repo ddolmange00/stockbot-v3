@@ -11,18 +11,8 @@ owner 계약(2026-09-03): *"단타+스윙+장투 이 세가지를 적절하게 �
 from __future__ import annotations
 
 import pytest
-from trade.entry.scenario_queue import _COOLDOWN_HOURS_BY_STYLE, _TTL_HOURS_BY_STYLE
-from trade.risk.models import HardBlockCode
-from trade.risk.risk_engine import RiskParams
-from trade.shared.contracts.candidate_schema import SLEEVES
-from trade.shared.contracts.core_book import CoreFill
-from trade.shared.contracts.market_brief import BriefSectionHealth
-from trade.shared.contracts.portfolio_ledger import (
-    DEFAULT_REVIEW_HORIZON_DAYS,
-    EXIT_THESIS_ACTIONS,
-    SLEEVE_CAPITAL_BUCKET,
-)
-from trade.strategy.regime_plan import (
+
+from stockbot.portfolio.regime_plan import (
     ATTACK_DAY_SHARE,
     ATTACK_DAY_SHARE_ENV,
     REGIME_PLAYBOOK,
@@ -33,7 +23,18 @@ from trade.strategy.regime_plan import (
     sleeve_discipline,
     split_attack_budget,
 )
-from trade.strategy.strategy_spec import eod_flatten_enabled
+from stockbot.risk.models import HardBlockCode
+from stockbot.risk.risk_engine import RiskParams
+from stockbot.scenario.scenario_queue import _COOLDOWN_HOURS_BY_STYLE, _TTL_HOURS_BY_STYLE
+from stockbot.shared.contracts.candidate_schema import SLEEVES
+from stockbot.shared.contracts.core_book import CoreFill
+from stockbot.shared.contracts.market_brief import BriefSectionHealth
+from stockbot.shared.contracts.portfolio_ledger import (
+    DEFAULT_REVIEW_HORIZON_DAYS,
+    EXIT_THESIS_ACTIONS,
+    SLEEVE_CAPITAL_BUCKET,
+)
+from stockbot.strategies.strategy_spec import eod_flatten_enabled
 
 _NOW = "2026-09-03T00:30:00Z"
 
@@ -182,7 +183,7 @@ def test_every_discipline_rule_carries_its_source():
         for name, row in block["rules"].items():
             assert set(row) >= {"value", "source", "source_kind"}, (style, name)
             assert ":" in row["source"], (style, name)   # 모듈:심볼 형식
-            assert row["source"].startswith("trade."), (style, name)
+            assert row["source"].startswith("stockbot."), (style, name)
             assert row["source_kind"], (style, name)
 
 

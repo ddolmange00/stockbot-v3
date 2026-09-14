@@ -6,12 +6,13 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.application.build_chart_series import (
+
+from stockbot.analysis.build_chart_series import (
     build_chart_series,
     build_intraday_chart_series,
 )
-from trade.application.chart_series_store import ChartSeriesStore
-from trade.shared.contracts.chart_series import (
+from stockbot.analysis.chart_series_store import ChartSeriesStore
+from stockbot.shared.contracts.chart_series import (
     BAR_SET_IDENTITY_FIELDS,
     BarRevisionMatch,
     ChartBar,
@@ -21,7 +22,7 @@ from trade.shared.contracts.chart_series import (
     compare_bar_revisions,
     parse_chart_series,
 )
-from trade.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 
 def _bars() -> tuple[DailyBar, ...]:

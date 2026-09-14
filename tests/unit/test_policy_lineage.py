@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 
-from trade.shared.utils.env_loader import Settings
-from trade.shared.utils.policy_lineage import (
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.shared.utils.policy_lineage import (
     PolicyLineage,
     current_code_fingerprint,
     resolve_policy_lineage,
@@ -69,7 +69,7 @@ def test_policy_lineage_round_trip_rejects_missing_identity() -> None:
 
 
 def test_code_fingerprint_tracks_loaded_source_bytes_not_git_head_only(tmp_path) -> None:
-    source = tmp_path / "trade" / "sample.py"
+    source = tmp_path / "stockbot" / "sample.py"
     source.parent.mkdir(parents=True)
     source.write_text("VALUE = 1\n", encoding="utf-8")
     first = current_code_fingerprint(tmp_path)

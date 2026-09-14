@@ -26,8 +26,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from trade.learn.deny_ledger import EntryDenyRecord
-from trade.learn.measurement.live_session_audit import (
+
+from stockbot.learning.deny_ledger import EntryDenyRecord
+from stockbot.learning.measurement.live_session_audit import (
     SESSION_NON_TRADING,
     STATUS_FAIL,
     STATUS_INSUFFICIENT,
@@ -35,12 +36,12 @@ from trade.learn.measurement.live_session_audit import (
     audit_kr_session,
     audit_us_session,
 )
-from trade.shared.contracts.bar_integrity import BarIntegrity, BarIntegrityVerdict
-from trade.shared.paths import live_session_audit_path
+from stockbot.shared.contracts.bar_integrity import BarIntegrity, BarIntegrityVerdict
+from stockbot.shared.paths import live_session_audit_path
 
 _WORKER = Path(__file__).resolve().parents[2] / "scripts/ops/stock_analysis_worker.py"
 _HTML = (
-    Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+    Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
 ).read_text(encoding="utf-8")
 
 _DATE = "2026-09-07"          # 월요일 · KR 개장일
@@ -78,7 +79,7 @@ def _jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
 
 def _band_row(*, at_utc: str, to_state: str, reason: str, scenario_id: str) -> dict[str, Any]:
     """``BandTransitionRecord.to_dict()`` 그대로 — 원장 writer 와 같은 스키마."""
-    from trade.entry.scenario_queue import BandTransitionRecord
+    from stockbot.scenario.scenario_queue import BandTransitionRecord
 
     return BandTransitionRecord(
         at_utc=at_utc, trading_date=_DATE, scenario_id=scenario_id, symbol="005930",
@@ -128,7 +129,7 @@ def _candidate_row(*, breakout: bool) -> dict[str, Any]:
 
 
 def _candidate_file(rows: list[dict[str, Any]], *, votes: list[str] | None = None) -> dict[str, Any]:
-    from trade.shared.contracts.candidate_schema import SCHEMA_VERSION
+    from stockbot.shared.contracts.candidate_schema import SCHEMA_VERSION
 
     if votes is not None and rows:
         rows[0]["engine_votes"] = list(votes)
@@ -179,7 +180,7 @@ def _entry_snapshot_row(**liquidity) -> dict:
 
 def _kr_full_pass(roots: dict[str, Path]) -> None:
     """전 항목이 정상으로 판정되는 세션 원장 한 벌."""
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     ledger, observe, state = roots["ledger"], roots["observe"], roots["state"]
     _jsonl(
@@ -357,7 +358,7 @@ def test_bar_integrity_fails_above_the_defect_rate(tmp_path) -> None:
 
 
 def test_structure_stop_reports_the_floor_provenance(tmp_path) -> None:
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     roots = _roots(tmp_path)
     _kr_full_pass(roots)
@@ -393,7 +394,7 @@ def test_short_balance_fails_when_the_ledger_is_stale(tmp_path) -> None:
 
 
 def test_breadth_fails_when_the_session_row_is_absent(tmp_path) -> None:
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     roots = _roots(tmp_path)
     _kr_full_pass(roots)
@@ -444,7 +445,7 @@ def test_corrupt_ledger_is_reported_not_swallowed(tmp_path) -> None:
 # ③ US
 # --------------------------------------------------------------------------- #
 def _us_fill_gate_deny_row(reason: str) -> dict[str, Any]:
-    """미장 체결 게이트 거절 1건(생산자 SSOT = ``us_trade.manage.us_entry_deny``)."""
+    """미장 체결 게이트 거절 1건(생산자 SSOT = ``stockbot.learning.us_entry_deny``)."""
     return {
         "schema_version": "entry_deny.v1",
         "event_id": f"us-entry-deny:{reason}",
@@ -468,7 +469,7 @@ def _us_fill_gate_deny_row(reason: str) -> dict[str, Any]:
 
 
 def _us_pass(roots: dict[str, Path], tmp_path: Path) -> Path:
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     write_json(
         roots["us_observe"] / "candidates" / f"US_CLOSE_{_US_DATE}.json",
@@ -556,7 +557,7 @@ def test_us_fill_gate_falls_back_to_the_runner_log_only_for_pre_wiring_sessions(
 
 
 def test_us_plan_registration_fails_when_candidates_never_became_plans(tmp_path) -> None:
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     roots = _roots(tmp_path)
     log = _us_pass(roots, tmp_path)
@@ -570,7 +571,7 @@ def test_us_plan_registration_fails_when_candidates_never_became_plans(tmp_path)
 
 
 def test_us_atr_gate_fails_when_no_plan_carries_the_floor(tmp_path) -> None:
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     roots = _roots(tmp_path)
     log = _us_pass(roots, tmp_path)
@@ -586,7 +587,7 @@ def test_us_atr_gate_fails_when_no_plan_carries_the_floor(tmp_path) -> None:
 
 
 def test_us_core_and_breadth_fail_on_a_different_session(tmp_path) -> None:
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     roots = _roots(tmp_path)
     log = _us_pass(roots, tmp_path)
@@ -630,7 +631,7 @@ def test_audit_kernel_does_not_import_us_trade() -> None:
 
     source = (
         Path(__file__).resolve().parents[2]
-        / "trade" / "learn" / "measurement" / "live_session_audit.py"
+        / "stockbot" / "learning" / "measurement" / "live_session_audit.py"
     ).read_text(encoding="utf-8")
     modules: list[str] = []
     for node in ast.walk(ast.parse(source)):
@@ -688,7 +689,7 @@ def test_worker_slot_leaves_no_file_when_the_audit_raises(tmp_path, monkeypatch)
     roots = _roots(tmp_path)
     worker = _worker_module()
     _wire_worker(worker, monkeypatch, roots)
-    import trade.learn.measurement.live_session_audit as kernel
+    import stockbot.learning.measurement.live_session_audit as kernel
 
     def _boom(**_kwargs):
         raise RuntimeError("kernel down")
@@ -727,7 +728,7 @@ def test_eod_daemon_calls_the_slot_in_its_own_try() -> None:
 def _client(tmp_path, roots):
     from fastapi.testclient import TestClient
 
-    from dashboard.app import create_app
+    from stockbot.surface.dashboard.app import create_app
 
     return TestClient(
         create_app(
@@ -898,8 +899,8 @@ def test_audit_reasons_carry_no_operator_identifiers(tmp_path) -> None:
 
 
 def test_previous_us_session_walks_back_over_the_weekend() -> None:
-    from trade.learn.measurement.live_session_audit import previous_us_session
-    from trade.shared.us_calendar import UsTradingCalendar
+    from stockbot.learning.measurement.live_session_audit import previous_us_session
+    from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
 
     assert previous_us_session(date(2026, 9, 7), calendar=UsTradingCalendar()) == date(2026, 9, 4)
 

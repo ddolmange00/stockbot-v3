@@ -5,7 +5,8 @@ import math
 from dataclasses import FrozenInstanceError
 
 import pytest
-from trade.shared.quant.trade_attribution import (
+
+from stockbot.shared.quant.trade_attribution import (
     Excursions,
     PnlAttribution,
     TradeAttribution,

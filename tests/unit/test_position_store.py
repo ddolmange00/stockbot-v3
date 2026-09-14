@@ -10,15 +10,16 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.manage.models import Position, PositionState
-from trade.manage.position_store import (
+
+from stockbot.position.models import Position, PositionState
+from stockbot.position.position_store import (
     OpenBuyIntent,
     RuntimeState,
     RuntimeStateStore,
     StateStoreError,
     build_rehydrate_plan,
 )
-from trade.shared.kis.order_records import Holding
+from stockbot.shared.kis.order_records import Holding
 
 BINGGRAE = "005180"
 
@@ -151,7 +152,7 @@ def test_legacy_position_without_pyramid_fields_defaults(tmp_path):
 
 def test_pyramid_add_marker_round_trip(tmp_path):
     """M-4 S2: in-flight add 멱등 마커가 save/load 를 살아남는다(broker 콜 前 durable 화의 전제)."""
-    from trade.manage.position_store import PyramidAddMarker
+    from stockbot.position.position_store import PyramidAddMarker
 
     store = RuntimeStateStore(tmp_path)
     marker = PyramidAddMarker(
@@ -431,7 +432,7 @@ def test_roundtrip_preserves_c2_anchors(tmp_path):
     # 정상 재시작 후에도 live 트레일 파리티가 유지된다. 구 파일(필드 부재)은 None 폴백(하위호환).
     import dataclasses
 
-    from trade.manage.position_store import _position_from_dict, _position_to_dict
+    from stockbot.position.position_store import _position_from_dict, _position_to_dict
     pos = dataclasses.replace(_position(), atr_at_entry=3.5, target_at_entry=115.0)
     d = _position_to_dict(pos)
     assert d["atr_at_entry"] == 3.5

@@ -1,6 +1,8 @@
-from trade.shared.paths import broker_report_symbol_dir
-
-from dashboard.broker_report_reader import BrokerReportReader, project_research_item
+from stockbot.shared.paths import broker_report_symbol_dir
+from stockbot.surface.dashboard.broker_report_reader import (
+    BrokerReportReader,
+    project_research_item,
+)
 
 
 def test_paid_report_body_is_not_exported() -> None:

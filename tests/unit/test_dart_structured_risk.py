@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from trade.observe.providers.dart_structured_risk import (
+from stockbot.markets.kr.signals.dart_disclosure import DisclosureRecord
+from stockbot.markets.kr.sources.dart_structured_risk import (
     AUDIT_OPINION_ENDPOINT,
     latest_periodic_report,
     load_dart_structured_risk,
 )
-from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureRecord
 
 
 def _records() -> tuple[DisclosureRecord, ...]:

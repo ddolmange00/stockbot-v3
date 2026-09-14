@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from trade.levels.producers.level_confluence import (
+from stockbot.structure.producers.level_confluence import (
     ConfluenceParams,
     compute_level_confluence,
 )

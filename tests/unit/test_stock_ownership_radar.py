@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from trade.observe.providers.stock_ownership_radar import build_stock_ownership_radar
+from stockbot.analysis.stock_ownership_radar import build_stock_ownership_radar
 
 
 def test_registered_stock_radar_never_places_crypto_in_stock_brief() -> None:

@@ -6,14 +6,13 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from trade.application.nominate_candidate import (
+
+from stockbot.analysis.nominate_candidate import (
     EvaluationEvent,
     EvaluationRequestState,
     ScenarioEvaluationStore,
 )
-from trade.entry.scenario_intake import scenarios_from_candidates
-from trade.entry.scenario_queue import ScenarioQueueStore
-from trade.infra.runtime.shadow_approval import (
+from stockbot.app.runtime.shadow_approval import (
     ShadowApprovalGate,
     ShadowComparisonGate,
     ShadowScenarioIdentity,
@@ -23,9 +22,10 @@ from trade.infra.runtime.shadow_approval import (
     publish_approved_shadow_manifest,
     shadow_identity_for_candidate,
 )
-from trade.shared.paths import scenario_queue_path, shadow_approval_manifest_path
-from trade.shared.utils.atomic_json import write_json
-
+from stockbot.scenario.scenario_intake import scenarios_from_candidates
+from stockbot.scenario.scenario_queue import ScenarioQueueStore
+from stockbot.shared.paths import scenario_queue_path, shadow_approval_manifest_path
+from stockbot.shared.utils.atomic_json import write_json
 from tests.unit.test_auto_detail import _request
 from tests.unit.test_shadow_lifecycle import _cand_with_lineage
 
@@ -473,7 +473,7 @@ def test_comparison_manifest_uses_one_exact_ranked_universe_and_complement() -> 
         now=NOW,
     )
 
-    from trade.infra.runtime.shadow_approval import _comparison_manifest
+    from stockbot.app.runtime.shadow_approval import _comparison_manifest
 
     comparison = manifest["comparison"]
     assert comparison["eligible_count"] == 2
@@ -507,7 +507,7 @@ def test_comparison_gates_have_independent_claim_ledgers_and_exact_lineage(tmp_p
         symbol="000660",
         match_set_id="match-2",
     )
-    from trade.infra.runtime.shadow_approval import _comparison_manifest, _manifest_id
+    from stockbot.app.runtime.shadow_approval import _comparison_manifest, _manifest_id
 
     manifest = build_approved_shadow_manifest(
         records=[_record(selected, rank=1), _record(rejected, rank=2)],
@@ -623,7 +623,7 @@ def test_manifest_is_byte_identical_regardless_of_counter_trend_tag() -> None:
     싣기 위해 매니페스트에 새 필드를 붙일 이유가 없고(최후 수단 미발동), 태그가 승인 경계로
     새는 경로도 없다.
     """
-    from trade.strategy.signals.enrich.momentum import (
+    from stockbot.strategies.signals.enrich.momentum import (
         TAG_COUNTER_TREND_LAGGARD,
         TAG_COUNTER_TREND_LEADER,
     )
@@ -654,7 +654,7 @@ def test_every_eligible_scenario_is_selected_including_a_second_scenario_of_the_
 
     같은 종목 두 시나리오의 동시 진입은 선정 단계가 아니라 종목 단위 claim 이 막는다.
     """
-    from trade.infra.runtime.shadow_approval import OPERATIONAL_SELECTION_RULE
+    from stockbot.app.runtime.shadow_approval import OPERATIONAL_SELECTION_RULE
 
     # 1위 시나리오와 **같은 종목**의 두 번째 시나리오(다른 플레이북) — 구 규칙이 버리던 행이다.
     first = _identity(
@@ -705,7 +705,7 @@ def test_every_eligible_scenario_is_selected_including_a_second_scenario_of_the_
 
 def test_identity_collapse_is_decided_by_comparing_selection_sets() -> None:
     """붕괴 판정은 "결정론 출처면 무조건 동일"이 아니라 실제 선택 집합 비교다."""
-    from trade.infra.runtime.shadow_approval import _comparison_manifest
+    from stockbot.app.runtime.shadow_approval import _comparison_manifest
 
     records, evaluations = _universe(3)
     manifest = build_approved_shadow_manifest(records=records, evaluations=evaluations, now=NOW)

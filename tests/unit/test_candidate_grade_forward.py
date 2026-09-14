@@ -13,19 +13,20 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.learn.measurement import candidate_grade_forward as gf
-from trade.learn.measurement.core_screen_forward import (
+
+from stockbot.learning.measurement import candidate_grade_forward as gf
+from stockbot.learning.measurement.core_screen_forward import (
     BASIS_CLOSE_TO_CLOSE,
     BASIS_NEXT_OPEN_TO_CLOSE,
     STATUS_MEASURED,
     STATUS_PENDING,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     GradeMeasurementContract,
     parse_candidate_file,
 )
-from trade.shared.paths import candidate_grade_forward_path
+from stockbot.shared.paths import candidate_grade_forward_path
 
 # 20260601 부터 30 거래일(주말·휴장 개념 없는 합성 캘린더 — "캐시에 있는 날짜의 순서"가 곧 거래일).
 CALENDAR = [f"202606{day:02d}" for day in range(1, 31)]
@@ -99,7 +100,7 @@ class _Prices:
         self.calls: list[tuple[str, str, str]] = []
 
     def lookup(self, start: str, end: str, symbol: str):
-        from trade.shared.contracts.daily_bar import DailyBar
+        from stockbot.shared.contracts.daily_bar import DailyBar
 
         self.calls.append((symbol, start, end))
         rows = self._table.get(symbol)

@@ -14,18 +14,19 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from trade.entry.scenario_intake import (
+
+from stockbot.app.runtime.observe_loop import ScenarioQueueReloader
+from stockbot.scenario.scenario_intake import (
     candidate_to_scenario,
     rescue_scenarioless_candidates,
 )
-from trade.entry.scenario_queue import (
+from stockbot.scenario.scenario_queue import (
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioRecordError,
 )
-from trade.entry.scenario_rescue import rescue_scenarioless_candidate
-from trade.infra.runtime.observe_loop import ScenarioQueueReloader
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_rescue import rescue_scenarioless_candidate
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -33,9 +34,9 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.paths import candidates_dir
-from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.paths import candidates_dir
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 7, 17, 4, 0, 0, tzinfo=UTC)
 
@@ -154,7 +155,7 @@ def test_deny_reasons_not_rescued(gap):
 
 # ── ⑦ SSOT parity: 재산출 stop == build_trade_plan 직접 호출 stop(이원화 0) ──────────
 def test_rescue_stop_equals_build_trade_plan_direct():
-    from trade.strategy.trade_plan import build_trade_plan
+    from stockbot.scenario.trade_plan import build_trade_plan
 
     cand = _no_stop_cand()
     fixed = rescue_scenarioless_candidate(
@@ -397,6 +398,6 @@ def test_reloader_rescue_feed_exception_failsoft(tmp_path):
 
 def test_entry_unreachable_never_rescued():
     """SH-3.1a: 도달성 게이트가 폐기한 좌표를 rescue 가 재날조하면 게이트 무효화 — allowlist 밖 고정."""
-    from trade.entry.scenario_rescue import RESCUE_FIXABLE_GAP_REASONS
+    from stockbot.scenario.scenario_rescue import RESCUE_FIXABLE_GAP_REASONS
 
     assert "entry_unreachable" not in RESCUE_FIXABLE_GAP_REASONS

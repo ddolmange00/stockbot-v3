@@ -31,7 +31,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
-from trade.observe.providers import customs_trade as ct
+
+from stockbot.markets.kr.sources import customs_trade as ct
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 _LIVE_TENDAY = _FIXTURES / "customs_tenday_export_item_live.xml"

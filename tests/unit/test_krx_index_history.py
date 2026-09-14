@@ -1,7 +1,7 @@
 """KRX 지수 history 백필 → regime state (I4). 순수 로직·fetch 주입(무네트워크)."""
 from __future__ import annotations
 
-from trade.observe.market_context.krx_index_history import (
+from stockbot.markets.kr.market_context.krx_index_history import (
     FetchFailed,
     cache_to_bars,
     calendar_dates,
@@ -10,7 +10,7 @@ from trade.observe.market_context.krx_index_history import (
     refresh_cache,
     regime_state_from_cache,
 )
-from trade.observe.providers.krx_openapi_client import KrxIndexBar
+from stockbot.markets.kr.sources.krx_openapi_client import KrxIndexBar
 
 
 def _ib(name, o, h, low_, c):
@@ -80,7 +80,7 @@ def test_regime_state_activates_on_264_uptrend():
 
 
 def test_cache_disk_round_trip_preserves_none(tmp_path):
-    from trade.observe.market_context.krx_index_history import load_cache, save_cache
+    from stockbot.markets.kr.market_context.krx_index_history import load_cache, save_cache
     cache = {"20260708": [10.0, 12.0, 9.0, 11.0], "20260709": None, "20260710": [11.0, 13.0, 10.0, 12.0]}
     p = tmp_path / "kospi_index_history.json"
     save_cache(p, cache, idx_name="코스피")
@@ -91,7 +91,11 @@ def test_cache_disk_round_trip_preserves_none(tmp_path):
 
 def test_failures_roundtrip_and_backward_compat_without_failures_key(tmp_path):
     """요구사항5 인접: failures envelope 은 additive-only — 구 포맷(키 없음) 로드는 여전히 {}."""
-    from trade.observe.market_context.krx_index_history import load_cache, load_failures, save_cache
+    from stockbot.markets.kr.market_context.krx_index_history import (
+        load_cache,
+        load_failures,
+        save_cache,
+    )
     p = tmp_path / "c.json"
     save_cache(p, {"20260710": None}, idx_name="코스피", failures={"20260709": "exception:RuntimeError"})
     assert load_failures(p) == {"20260709": "exception:RuntimeError"}
@@ -104,8 +108,8 @@ def test_failures_roundtrip_and_backward_compat_without_failures_key(tmp_path):
 
 
 def test_load_cache_drops_corrupt_rows(tmp_path):
-    from trade.observe.market_context.krx_index_history import load_cache
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.markets.kr.market_context.krx_index_history import load_cache
+    from stockbot.shared.utils.atomic_json import write_json
     p = tmp_path / "c.json"
     write_json(p, {"version": 1, "idx_name": "코스피",
                    "bars": {"20260708": [1, 2, 0.5, 1.5], "20260709": [1, 2], "bad": "x"}})
@@ -114,8 +118,8 @@ def test_load_cache_drops_corrupt_rows(tmp_path):
 
 
 def test_load_cache_drops_impossible_range_so_refresh_can_refetch(tmp_path):
-    from trade.observe.market_context.krx_index_history import load_cache
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.markets.kr.market_context.krx_index_history import load_cache
+    from stockbot.shared.utils.atomic_json import write_json
     p = tmp_path / "c.json"
     write_json(p, {
         "version": 1,
@@ -126,7 +130,7 @@ def test_load_cache_drops_impossible_range_so_refresh_can_refetch(tmp_path):
 
 
 def test_build_index_fetch_one_injected():
-    from trade.observe.market_context.krx_index_history import build_index_fetch_one
+    from stockbot.markets.kr.market_context.krx_index_history import build_index_fetch_one
     payload = {"OutBlock_1": [
         {"IDX_NM": "코스피", "BAS_DD": "20260710", "CLSPRC_IDX": "7475.94",
          "OPNPRC_IDX": "7400", "HGPRC_IDX": "7500", "LWPRC_IDX": "7380", "FLUC_RT": "1.0"}]}
@@ -136,7 +140,7 @@ def test_build_index_fetch_one_injected():
 
 def test_build_index_fetch_one_failsoft():
     """예외 → FetchFailed(SH-8.5) — 더 이상 honest-None 이 아니다(캐시 안 씀·재시도 대상)."""
-    from trade.observe.market_context.krx_index_history import build_index_fetch_one
+    from stockbot.markets.kr.market_context.krx_index_history import build_index_fetch_one
     def _boom(u, p, h):
         raise RuntimeError("network")
     fetch_one = build_index_fetch_one(_boom, "KEY")
@@ -146,7 +150,7 @@ def test_build_index_fetch_one_failsoft():
 
 def test_build_index_fetch_one_empty_response_is_failure_not_absence():
     """빈 응답(행 0개) → FetchFailed(SH-8.5 §설계1 — SH-5.3 과 같은 '빈 성공=succeeded' 반복 방지)."""
-    from trade.observe.market_context.krx_index_history import build_index_fetch_one
+    from stockbot.markets.kr.market_context.krx_index_history import build_index_fetch_one
     fetch_one = build_index_fetch_one(lambda u, p, h: {"OutBlock_1": []}, "KEY")
     result = fetch_one("20260710")
     assert isinstance(result, FetchFailed) and result.reason == "empty_response"
@@ -154,7 +158,7 @@ def test_build_index_fetch_one_empty_response_is_failure_not_absence():
 
 def test_build_index_fetch_one_target_absent_in_nonempty_response_is_legit_none():
     """정상 응답(비어있지 않음)인데 대상 지수 행만 없음 → None(확인된 비거래일 — 실패와 구분)."""
-    from trade.observe.market_context.krx_index_history import build_index_fetch_one
+    from stockbot.markets.kr.market_context.krx_index_history import build_index_fetch_one
     payload = {"OutBlock_1": [{"IDX_NM": "코스피 200", "BAS_DD": "20260710", "CLSPRC_IDX": "",
                "OPNPRC_IDX": "", "HGPRC_IDX": "", "LWPRC_IDX": "", "FLUC_RT": ""}]}
     fetch_one = build_index_fetch_one(lambda u, p, h: payload, "KEY", idx_name="코스피")
@@ -211,7 +215,7 @@ def test_refresh_cache_recent_none_within_window_is_retried():
 
 def test_build_regime_bar_source_caches_and_incremental(tmp_path):
     """순수 증분 캐싱(retry_window=0 로 격리 — 창 재시도는 별도 테스트 소관)."""
-    from trade.observe.market_context.krx_index_history import build_regime_bar_source
+    from stockbot.markets.kr.market_context.krx_index_history import build_regime_bar_source
     cp = tmp_path / "kospi_hist.json"
     fetched = []
 
@@ -242,7 +246,7 @@ def test_build_regime_bar_source_caches_and_incremental(tmp_path):
 def test_build_regime_bar_source_auto_heals_stuck_none_within_retry_window(tmp_path):
     """SH-8.5 핵심 회귀: 창 안의 기존 None(구버전에서 고착됐을 수 있음)이 자동 재시도되어 복구되고,
     복구된 날짜의 실패 사유는 failures envelope 에서 제거된다."""
-    from trade.observe.market_context.krx_index_history import (
+    from stockbot.markets.kr.market_context.krx_index_history import (
         build_regime_bar_source,
         load_cache,
         load_failures,
@@ -270,7 +274,7 @@ def test_build_regime_bar_source_auto_heals_stuck_none_within_retry_window(tmp_p
 
 
 def test_build_krx_regime_bar_source_gates_on_key(tmp_path):
-    from trade.observe.orchestration.live_providers import build_krx_regime_bar_source
+    from stockbot.app.scan.live_providers import build_krx_regime_bar_source
 
     class _S:
         def __init__(self, v): self._v = v
@@ -298,14 +302,14 @@ def test_refresh_cache_max_fetch_caps_newest_first():
 
 
 def test_index_history_cache_path_market_namespaced(tmp_path):
-    from trade.shared.paths import index_history_cache_path
+    from stockbot.shared.paths import index_history_cache_path
     assert index_history_cache_path("KOSPI").name == "kospi_index_history.json"
     assert index_history_cache_path("KOSDAQ").name == "kosdaq_index_history.json"
     assert index_history_cache_path("KOSPI", tmp_path).parent == tmp_path   # state_dir 격리
 
 
 def test_build_krx_regime_feeds_gates_on_key():
-    from trade.observe.orchestration.live_providers import build_krx_regime_feeds
+    from stockbot.app.scan.live_providers import build_krx_regime_feeds
 
     class _S:
         def __init__(self, v): self._v = v
@@ -322,7 +326,10 @@ def test_build_krx_regime_feeds_gates_on_key():
 
 def test_bar_source_never_caches_today_even_if_partial(tmp_path):
     """★S2 회귀: 오늘(td)이 partial/값을 줘도 캐시 안 함(settled 오인=MA 왜곡·영구고착 방지)."""
-    from trade.observe.market_context.krx_index_history import build_regime_bar_source, load_cache
+    from stockbot.markets.kr.market_context.krx_index_history import (
+        build_regime_bar_source,
+        load_cache,
+    )
 
     def gj(url, params, headers):
         d = params["basDd"]
@@ -371,7 +378,7 @@ def _kis_row(date: str, close: float) -> dict:
 
 def test_build_kis_index_fetch_one_memoizes_range_in_one_call():
     """264+ 거래일 백필도 [date,date+chunk] 1콜로 여러 날짜를 메모이즈 — 콜 수가 날짜 수보다 훨씬 적다."""
-    from trade.observe.market_context.krx_index_history import build_kis_index_fetch_one
+    from stockbot.markets.kr.market_context.krx_index_history import build_kis_index_fetch_one
 
     def respond(params):
         assert params["FID_INPUT_ISCD"] == "1001"   # 코스닥
@@ -389,7 +396,7 @@ def test_build_kis_index_fetch_one_memoizes_range_in_one_call():
 
 def test_build_kis_index_fetch_one_never_exceeds_max_date():
     """SH-8.5 고착 None 재발 방지: 창이 max_date(=호출자 lookback 의 실제 최신 필요일)를 못 넘는다."""
-    from trade.observe.market_context.krx_index_history import build_kis_index_fetch_one
+    from stockbot.markets.kr.market_context.krx_index_history import build_kis_index_fetch_one
 
     def respond(params):
         # FID_INPUT_DATE_2 가 미래(max_date 초과)로 새면 이 assert 가 실패한다.
@@ -405,7 +412,7 @@ def test_build_kis_index_fetch_one_never_exceeds_max_date():
 
 
 def test_empty_kis_range_allows_krx_fallback():
-    from trade.observe.market_context.krx_index_history import (
+    from stockbot.markets.kr.market_context.krx_index_history import (
         build_kis_index_fetch_one,
         build_kis_then_krx_fetch_one,
     )
@@ -424,7 +431,7 @@ def test_empty_kis_range_allows_krx_fallback():
 
 
 def test_build_kis_then_krx_fetch_one_falls_back_only_on_kis_failure():
-    from trade.observe.market_context.krx_index_history import (
+    from stockbot.markets.kr.market_context.krx_index_history import (
         FetchFailed,
         build_kis_then_krx_fetch_one,
     )
@@ -451,7 +458,7 @@ def test_build_kis_then_krx_fetch_one_falls_back_only_on_kis_failure():
 def test_build_kis_krx_regime_bar_source_fills_gap_krx_cannot_and_records_provenance(tmp_path):
     """owner 실사고 재현: KRX 는 대상 지수 결손, KIS 는 정상 반환 → 최종 캐시가 KIS 로 채워지고
     provenance 가 그걸 증명한다."""
-    from trade.observe.market_context.krx_index_history import (
+    from stockbot.markets.kr.market_context.krx_index_history import (
         build_kis_krx_regime_bar_source,
         load_cache,
         load_provenance,

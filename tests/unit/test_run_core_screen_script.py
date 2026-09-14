@@ -13,21 +13,22 @@ import json
 
 import pytest
 from scripts.run_core_screen import main
-from trade.observe.providers.kis_sector_master import (
+
+from stockbot.markets.kr.sources.kis_sector_master import (
     MasterRow,
     build_value_snapshot,
     save_master_cache,
     save_sector_names_cache,
     save_value_master_cache,
 )
-from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
-from trade.observe.providers.krx_ohlcv_cache import (
+from stockbot.markets.kr.sources.krx_ohlcv import OhlcvSnapshotRow
+from stockbot.markets.kr.sources.krx_ohlcv_cache import (
     PRICE_BASIS_RAW,
     SOURCE_INJECTED,
     MarketOhlcvCache,
 )
-from trade.shared.contracts.core_screen import load_latest_core_screen
-from trade.shared.paths import (
+from stockbot.shared.contracts.core_screen import load_latest_core_screen
+from stockbot.shared.paths import (
     core_screen_forward_path,
     kis_sector_master_cache_path,
     kis_sector_names_cache_path,

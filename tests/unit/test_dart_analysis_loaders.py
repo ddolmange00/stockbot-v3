@@ -1,20 +1,20 @@
 from __future__ import annotations
 
-from trade.application.dart_analysis_loaders import (
+from stockbot.analysis.produce_company_analysis import CompanyAnalysisRequest
+from stockbot.markets.kr.analysis.dart_analysis_loaders import (
     build_dart_business_load,
     build_dart_disclosures_load,
     build_dart_fundamentals_load,
     build_dart_identity_load,
 )
-from trade.application.produce_company_analysis import CompanyAnalysisRequest
-from trade.observe.providers.dart_company_fundamentals import (
+from stockbot.markets.kr.signals.dart_disclosure import DisclosureRecord
+from stockbot.markets.kr.sources.dart_company_fundamentals import (
     DartCompanyProfile,
     DartFinancialAccount,
     DartFinancialReport,
 )
-from trade.shared.contracts.company_analysis import StatementScope
-from trade.shared.contracts.instrument_evidence import EvidenceHealth
-from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureRecord
+from stockbot.shared.contracts.company_analysis import StatementScope
+from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 
 
 def _request() -> CompanyAnalysisRequest:
@@ -254,7 +254,7 @@ def _document_get_bytes(html: str):
 
 def test_dart_disclosure_loader_attaches_a_cached_llm_digest(tmp_path) -> None:
     """DK-3: 분석 경로는 **캐시 조회만** 한다 — 같은 원문 지문일 때만 붙는다(LLM 호출 0)."""
-    from trade.application.filing_digest import produce_filing_digest
+    from stockbot.analysis.filing_digest import produce_filing_digest
 
     html = (
         "<html><body><p>회사는 삼성디스플레이와 공급계약을 체결하였습니다.</p></body></html>"
@@ -296,7 +296,7 @@ def test_dart_disclosure_loader_attaches_a_cached_llm_digest(tmp_path) -> None:
 def test_dart_disclosure_loader_skips_a_digest_made_from_another_document(
     tmp_path,
 ) -> None:
-    from trade.application.filing_digest import produce_filing_digest
+    from stockbot.analysis.filing_digest import produce_filing_digest
 
     produce_filing_digest(
         receipt_no="20260730000999",

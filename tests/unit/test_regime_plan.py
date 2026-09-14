@@ -10,15 +10,15 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from trade.application.regime_plan_runner import run_regime_plan
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
-from trade.shared.utils.env_loader import Settings
-from trade.strategy.regime_plan import (
+from stockbot.portfolio.regime_plan import (
     REGIME_PLAYBOOK,
     build_regime_plan,
     judgment_row,
     resolve_targets,
 )
+from stockbot.portfolio.regime_plan_runner import run_regime_plan
+from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.utils.env_loader import Settings
 
 _NOW = "2026-09-03T00:00:00+00:00"
 

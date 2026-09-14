@@ -10,15 +10,15 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from trade.learn.measurement.reject_tracker.models import VerdictParams
-from trade.learn.measurement.reject_tracker.tag_verdict import (
+from stockbot.learning.measurement.reject_tracker.models import VerdictParams
+from stockbot.learning.measurement.reject_tracker.tag_verdict import (
     CandidateTagRecord,
     build_tag_report,
     load_candidate_tags,
     partition_by_forward_complete,
     run_tag_verdicts,
 )
-from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
+from stockbot.markets.kr.sources.krx_ohlcv import OhlcvSnapshotRow
 
 # ── load_candidate_tags ───────────────────────────────────────────────────────
 
@@ -91,7 +91,7 @@ def test_load_candidate_tags_excludes_scan_date_ne_trading_date(tmp_path):
 def test_load_candidate_tags_excludes_watchlist_seed(tmp_path):
     # S2-2: WATCHLIST_SEED 태그 후보(큐레이션-선택 부분모집단)는 forward 태그-edge 모집단에서 제외.
     # universe-origin 후보는 그대로 유입 → seed 만 걸러지고 나머지는 온전.
-    from trade.strategy.watchlist import WATCHLIST_SEED_TAG
+    from stockbot.scenario.watchlist import WATCHLIST_SEED_TAG
 
     p = tmp_path / "c.json"
     _write_candidates(p, candidates=[
@@ -255,8 +255,8 @@ def test_pending_forward_is_excluded_not_scored_as_a_miss():
     forward 스냅샷이 없는 날을 그대로 판정하면 "고가 미달 = miss"로 계상돼 tag lift 가 최근
     날짜만큼 비관 편향된다. 사유가 다른 두 제외(세션 미마감 vs 미수집)를 따로 세는지 잠근다.
     """
-    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
-    from trade.learn.measurement.reject_tracker.verdict_runner import ArchiveForwardSource
+    from stockbot.learning.measurement.archive_bar_source import ArchiveBarSource
+    from stockbot.learning.measurement.reject_tracker.verdict_runner import ArchiveForwardSource
 
     class _Q:
         """20260604 까지만 채워진 아카이브(= as-of 20260604)."""
@@ -335,7 +335,7 @@ def _edge_pairs():
 
 
 def test_build_edge_analysis_sections_and_failsoft():
-    from trade.learn.measurement.reject_tracker.tag_verdict import (
+    from stockbot.learning.measurement.reject_tracker.tag_verdict import (
         build_edge_analysis,
         build_tag_report,
     )
@@ -357,8 +357,8 @@ def test_build_edge_analysis_sections_and_failsoft():
 
 def test_build_edge_analysis_section_error_is_surfaced_not_fatal(monkeypatch):
     # 한 섹션이 죽어도 나머지는 산출 + error 필드로 정직 표면화(무음 pass 금지·원칙 D).
-    import trade.learn.measurement.reject_tracker.sector_cohort as sc
-    from trade.learn.measurement.reject_tracker.tag_verdict import (
+    import stockbot.learning.measurement.reject_tracker.sector_cohort as sc
+    from stockbot.learning.measurement.reject_tracker.tag_verdict import (
         build_edge_analysis,
         build_tag_report,
     )
@@ -374,7 +374,7 @@ def test_build_edge_analysis_section_error_is_surfaced_not_fatal(monkeypatch):
 
 
 def test_load_day_breadth_maps_forward_date_to_scan_regime(tmp_path):
-    from trade.learn.measurement.reject_tracker.tag_verdict import load_day_breadth
+    from stockbot.learning.measurement.reject_tracker.tag_verdict import load_day_breadth
 
     f1 = tmp_path / "KR_PREMARKET_2026-06-04.json"
     _write_candidates(f1, trading_date="2026-06-04",

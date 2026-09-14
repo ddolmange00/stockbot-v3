@@ -8,27 +8,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from trade.learn.thesis_tracker import DEFAULT_BLOCK_RISK_TAGS, DEFAULT_MATURATION_TAGS
-from trade.observe.orchestration.scan_orchestrator import _update_watchlist_curation
-from trade.shared.contracts.candidate_schema import (
-    SCHEMA_VERSION,
-    CandidateFile,
-    CandidateItem,
-    DataQuality,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from trade.shared.contracts.instrument_evidence import CandidateEvidence
-from trade.shared.contracts.watchlist import (
-    WATCHLIST_ACTION_REENTRY_WAIT,
-    WATCHLIST_ACTION_SETUP_WAIT,
-    WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
-    WatchlistRegistrationProvenance,
-)
-from trade.shared.paths import DATA_STATE_DIR, watchlist_path
-from trade.shared.utils.atomic_json import write_json
-from trade.strategy.ranking.screeners import SCREENER_TAGS
-from trade.strategy.watchlist import (
+
+from stockbot.app.scan.scan_orchestrator import _update_watchlist_curation
+from stockbot.scenario.thesis_tracker import DEFAULT_BLOCK_RISK_TAGS, DEFAULT_MATURATION_TAGS
+from stockbot.scenario.watchlist import (
     WatchlistCurationStore,
     WatchlistPolicy,
     WatchlistRecord,
@@ -43,6 +26,24 @@ from trade.strategy.watchlist import (
     set_classification,
     update_note,
 )
+from stockbot.shared.contracts.candidate_schema import (
+    SCHEMA_VERSION,
+    CandidateFile,
+    CandidateItem,
+    DataQuality,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
+from stockbot.shared.contracts.watchlist import (
+    WATCHLIST_ACTION_REENTRY_WAIT,
+    WATCHLIST_ACTION_SETUP_WAIT,
+    WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+    WatchlistRegistrationProvenance,
+)
+from stockbot.shared.paths import DATA_STATE_DIR, watchlist_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.strategies.ranking.screeners import SCREENER_TAGS
 
 _SCREENER = SCREENER_TAGS[0]                          # "SCREENER_SWING_QUALITY"
 _MATURE = next(iter(DEFAULT_MATURATION_TAGS))         # a real maturation vote
@@ -288,7 +289,7 @@ def test_watchlist_record_rejects_cross_symbol_registration_provenance():
 
 def test_capture_price_roundtrip():
     rec = add_registration({}, "A", "auto", "x", on_date="2026-06-01", capture_price=100.0)["A"]
-    from trade.strategy.watchlist import WatchlistRecord
+    from stockbot.scenario.watchlist import WatchlistRecord
     assert WatchlistRecord.from_dict(rec.to_dict()).capture_price == 100.0
     # 구 스키마(capture_price 키 없음) 로드 → None(소급 불가·비크래시).
     d = rec.to_dict()

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.pullback import (
+from stockbot.strategies.signals.specialists.pullback import (
     PullbackParams,
     detect_52w_high_pullback,
 )

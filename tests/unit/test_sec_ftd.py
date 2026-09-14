@@ -8,7 +8,7 @@ from pathlib import Path
 import scripts.ingest_sec_ftd as ingest
 from scripts.ingest_sec_ftd import extract_official_archive_urls
 
-from us_trade.observe.providers.sec_ftd import SecFtdCacheClient, build_sec_ftd_index
+from stockbot.markets.us.sources.sec_ftd import SecFtdCacheClient, build_sec_ftd_index
 
 
 def test_ftd_index_and_pit_query(tmp_path: Path) -> None:

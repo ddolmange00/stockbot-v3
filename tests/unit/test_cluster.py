@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.levels.cluster import cluster_levels
+from stockbot.structure.cluster import cluster_levels
 
 
 def test_empty_input_yields_empty() -> None:

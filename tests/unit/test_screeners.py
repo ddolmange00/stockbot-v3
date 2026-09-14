@@ -7,25 +7,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import trade.learn.measurement.reject_tracker.signal_unit_registry as reg
-from trade.levels.producers.overhead_supply import (
-    OVERHEAD_SUPPLY_CLEAR,
-    OVERHEAD_SUPPLY_LIGHT,
-)
-from trade.observe.market_context.theme_cluster import (
+import stockbot.learning.measurement.reject_tracker.signal_unit_registry as reg
+from stockbot.market_data.market_context.theme_cluster import (
     THEME_CLUSTER_MEMBER,
     THEME_LEADER_CANDIDATE,
 )
-from trade.shared.contracts.scanner_models import (
+from stockbot.markets.kr.signals.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
     SpecialistVote,
 )
-from trade.strategy.ranking import screeners
-from trade.strategy.ranking.candidate_ranker import rank
-from trade.strategy.ranking.screeners import (
+from stockbot.strategies.ranking import screeners
+from stockbot.strategies.ranking.candidate_ranker import rank
+from stockbot.strategies.ranking.screeners import (
     SCREENER_CLOSE_BET_WHIPLASH,
     SCREENER_DAY_SCALP_VOLATILITY,
     SCREENER_LIMIT_UP_IMMINENT,
@@ -51,21 +48,23 @@ from trade.strategy.ranking.screeners import (
     matches_swing_quality,
     matches_theme_leader,
 )
-from trade.strategy.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
-from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
-from trade.strategy.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR
-from trade.strategy.signals.specialists.momentum_pullback import (
+from stockbot.strategies.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
+from stockbot.strategies.signals.enrich.momentum import TAG_RS_LEADER
+from stockbot.strategies.signals.specialists.momentum_pullback import (
     MPL_T1_DETECTED,
     MPL_T2_DETECTED,
     MPL_T3_DETECTED,
 )
-from trade.strategy.signals.specialists.reversal_confirmation import TAG_REVERSAL_CONFIRMED
-from trade.strategy.signals.specialists.trend_state import TrendState
-from trade.strategy.signals.specialists.trend_template import (
+from stockbot.strategies.signals.specialists.reversal_confirmation import TAG_REVERSAL_CONFIRMED
+from stockbot.strategies.signals.specialists.trend_state import TrendState
+from stockbot.strategies.signals.specialists.trend_template import (
     TREND_TEMPLATE_NEAR,
     TREND_TEMPLATE_PASS,
 )
-
+from stockbot.structure.producers.overhead_supply import (
+    OVERHEAD_SUPPLY_CLEAR,
+    OVERHEAD_SUPPLY_LIGHT,
+)
 from tests.unit.test_ranking_honesty import _scored
 
 # SWING_QUALITY 6 조건 태그(전부 present = 매칭).
@@ -118,7 +117,7 @@ def test_trend_uptrend_literal_matches_producer():
     # producer = adapters/cohort.py: votes=[f"STOCK_TREND_{state.value.upper()}"], state=UPTREND.
     # suffix는 enum(TrendState.UPTREND)으로, prefix는 producer 소스 read로 핀 → prefix/suffix 양쪽
     # drift가 이 로컬 가드에서 잡힘(CONFLUENCE 가드와 동형·docstring "producer 소스 핀" 주장 충족).
-    import trade.strategy.signals.specialists.adapters.cohort as cohort_src
+    import stockbot.strategies.signals.specialists.adapters.cohort as cohort_src
 
     src = Path(cohort_src.__file__).read_text(encoding="utf-8")
     assert 'f"STOCK_TREND_{' in src, "cohort.py의 STOCK_TREND_ producer f-string이 사라짐(drift)"
@@ -133,7 +132,7 @@ def test_volume_dryup_literal_matches_registered_producer():
 
 def test_confluence_prefix_matches_producer_source():
     # producer = candidate_ranker._tag_confluence_cohorts: f"LEVEL_CONFLUENCE_{zone.count}".
-    import trade.strategy.ranking.candidate_ranker as cr
+    import stockbot.strategies.ranking.candidate_ranker as cr
 
     src = Path(cr.__file__).read_text(encoding="utf-8")
     assert 'f"LEVEL_CONFLUENCE_' in src, "candidate_ranker의 LEVEL_CONFLUENCE_ producer가 사라짐(drift)"
@@ -596,7 +595,7 @@ def test_theme_membership_tags_registered_theme_family():
 # CLOSE_STRONG 리터럴 drift-guard (import 상수 없음 → producer 소스 핀)
 # --------------------------------------------------------------------------- #
 def test_close_strong_literal_matches_producer_source():
-    import trade.strategy.signals.route.specialist_runner as sr
+    import stockbot.strategies.signals.route.specialist_runner as sr
 
     src = Path(sr.__file__).read_text(encoding="utf-8")
     assert 'votes.append("CLOSE_STRONG")' in src, "close_strength_engine의 CLOSE_STRONG producer가 사라짐(drift)"
@@ -664,7 +663,7 @@ def test_close_bet_whiplash_wiring_no_prior_low_no_tag():
 # --------------------------------------------------------------------------- #
 # 배치2(2026-07-12) — 수급·숏스퀴즈·PEAD·52주 신고가·섹터로테이션 (순수 태그 5종)
 # --------------------------------------------------------------------------- #
-from trade.strategy.ranking.screeners import (  # noqa: E402 — 배치2 심볼(기존 import 블록과 분리 유지)
+from stockbot.strategies.ranking.screeners import (  # noqa: E402
     SCREENER_52W_HIGH_LEADER,
     SCREENER_EARNINGS_SURPRISE_DRIFT,
     SCREENER_SECTOR_ROTATION_LEADER,
@@ -676,13 +675,13 @@ from trade.strategy.ranking.screeners import (  # noqa: E402 — 배치2 심볼(
     matches_short_squeeze_setup,
     matches_supply_leader,
 )
-from trade.strategy.signals.enrich.flow import (  # noqa: E402
+from stockbot.strategies.signals.enrich.flow import (  # noqa: E402
     TAG_SHORT_COVER,
     TAG_SUPPLY_ACCEL,
     TAG_SUPPLY_STREAK,
 )
-from trade.strategy.signals.enrich.fundamentals import TAG_SUE_PREMIUM  # noqa: E402
-from trade.strategy.signals.enrich.momentum import TAG_SECTOR_LEADING  # noqa: E402
+from stockbot.strategies.signals.enrich.fundamentals import TAG_SUE_PREMIUM  # noqa: E402
+from stockbot.strategies.signals.enrich.momentum import TAG_SECTOR_LEADING  # noqa: E402
 
 _B2_52W = "MOMENTUM_52W_BREAKOUT_DETECTED"
 _B2_UPTREND = "STOCK_TREND_UPTREND"

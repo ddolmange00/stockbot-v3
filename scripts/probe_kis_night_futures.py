@@ -30,8 +30,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trade.observe.orchestration.live_providers import build_quote_client
-from trade.observe.providers.night_market import (
+from stockbot.app.scan.live_providers import build_quote_client
+from stockbot.markets.kr.sources.night_market import (
     NIGHT_FUTURES_PATH,
     NIGHT_FUTURES_TR,
     FuturesContract,
@@ -39,8 +39,8 @@ from trade.observe.providers.night_market import (
     night_session_state,
     parse_kis_night_futures,
 )
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
-from trade.shared.utils.time_utils import utc_now
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.shared.utils.time_utils import utc_now
 
 # (라벨, FID_COND_MRKT_DIV_CODE) — CM=야간선물 세션, F=정규장 세션(코드 체계 대조용).
 _MARKET_CODES: tuple[tuple[str, str], ...] = (

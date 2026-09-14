@@ -57,12 +57,12 @@ except ImportError:  # pragma: no cover — py<3.11
     UTC = _timezone.utc  # noqa: UP017
 
 _REPO = Path(__file__).resolve().parents[2]
-if str(_REPO) not in sys.path:  # 경로 SSOT(trade.shared.paths) 재사용 — 리터럴 복제 금지
+if str(_REPO) not in sys.path:  # 경로 SSOT(stockbot.shared.paths) 재사용 — 리터럴 복제 금지
     sys.path.insert(0, str(_REPO))
 
-from trade.shared.paths import entry_pause_path  # noqa: E402
-from trade.shared.utils.atomic_json import JsonStateRead, read_json_state  # noqa: E402
-from trade.shared.utils.process_probe import (  # noqa: E402
+from stockbot.shared.paths import entry_pause_path  # noqa: E402
+from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state  # noqa: E402
+from stockbot.shared.utils.process_probe import (  # noqa: E402
     any_cmdline_contains,
     configure_utf8_stdio,
     pids_with_token,
@@ -75,7 +75,7 @@ from trade.shared.utils.process_probe import (  # noqa: E402
 )
 
 _HOST = "127.0.0.1"
-_DEFAULT_PORT = 9101  # dashboard.app DEFAULT_PORT 와 동일(SSOT — env DASHBOARD_PORT 오버라이드)
+_DEFAULT_PORT = 9101  # stockbot.surface.dashboard.app DEFAULT_PORT 와 동일(SSOT — env DASHBOARD_PORT 오버라이드)
 _READY_TIMEOUT_S = 20.0
 _LOCAL_STATUS_TIMEOUT_S = 2.0
 _DASHBOARD_STOP_TIMEOUT_S = 5.0
@@ -98,7 +98,7 @@ _DEFAULT_TOSS_SALT = _REPO / "env" / "toss.salt"
 _WORKER_HEALTH_WAIT_S = 2.0
 _WORKER_STOP_TIMEOUT_S = 5.0
 _TOSS_POLLER_STOP_TIMEOUT_S = 5.0
-_WORKER_CODE_ROOTS = ("trade", "us_trade")
+_WORKER_CODE_ROOTS = ("stockbot",)
 _TOSS_POLLER_CODE_ROOTS = (
     _TOSS_POLLER_SCRIPT,
     "scripts/refresh_stock_desk.py",
@@ -106,19 +106,19 @@ _TOSS_POLLER_CODE_ROOTS = (
     "trade",
     "us_trade",
 )
-_DASHBOARD_CODE_ROOTS = ("dashboard", "trade", "us_trade")
+_DASHBOARD_CODE_ROOTS = ("stockbot",)
 _TRADE_ENV = _REPO / "env" / "trade.env"  # 분석 워커·러너 자격증명 — 값 미접근(경로만 전달)
 
 # ── 데이터 봇(트레이드 러너) opt-in 기동 상수(`--with-runner` 전용) ────────────────
 # 공식 런처 = 러너 수명 단일 소유자. Windows/macOS/Linux 공통 SSOT 는 restart_bot.py.
 _RUNNER_LAUNCHER = "scripts/restart_bot.py"
 _RUNNER_PIDFILE = _REPO / ".run" / "trade_runner.pid"  # 그 런처가 쓰는 PID 원장(생사 판정 1차 출처)
-_RUNNER_MODULE = "trade.infra.runner"  # cmdline 신원 토큰 — spawn 아님(런처와 동일 기준)
+_RUNNER_MODULE = "stockbot.app.runner"  # cmdline 신원 토큰 — spawn 아님(런처와 동일 기준)
 _RUNNER_ENSURE_LOG = _REPO / "data" / "observe" / "stock_desk_runner_ensure.log"
 _PROBE_TIMEOUT_S = 5.0
 
 # 진입 정지 기본값 = 잠금(True). `--with-runner` 로 봇을 띄울 때도 운영자가 화면에서 ON 을 누르기
-# 전까지 신규 진입은 잠겨 있어야 한다(파일 계약 = trade/risk/kill_switch.py read_pause_active).
+# 전까지 신규 진입은 잠겨 있어야 한다(파일 계약 = stockbot/risk/kill_switch.py read_pause_active).
 _PAUSE_DEFAULT_ACTIVE = True
 _PAUSE_DEFAULT_REASON = "auto: app-start default OFF"
 
@@ -191,7 +191,7 @@ def _dashboard_runtime_status(port: int) -> DashboardRuntimeStatus:
     if len(listeners) != 1:
         return DashboardRuntimeStatus(
             None, None, True,
-            f"이 저장소의 dashboard.app 포트 소유 PID를 하나로 확정하지 못했습니다({listeners}).",
+            f"이 저장소의 stockbot.surface.dashboard.app 포트 소유 PID를 하나로 확정하지 못했습니다({listeners}).",
         )
     pid = listeners[0]
     raw_started = process_started_at_utc(pid)
@@ -226,7 +226,7 @@ def _stop_stale_dashboard(status: DashboardRuntimeStatus, port: int, *, force: b
     if not status.owned_root or pid is None or (status.stale is not True and not force):
         return False
     command = process_cmdline(pid) or ""
-    if "dashboard.app" not in command:
+    if "stockbot.surface.dashboard.app" not in command:
         print(
             f"stale dashboard PID {pid} identity mismatch — no signal (cmd={command[:160]!r})",
             file=sys.stderr,
@@ -241,7 +241,7 @@ def _stop_stale_dashboard(status: DashboardRuntimeStatus, port: int, *, force: b
             return True
         time.sleep(0.1)
     # Re-check identity immediately before escalation; a reused PID must never receive a signal.
-    if process_alive(pid) and "dashboard.app" in (process_cmdline(pid) or ""):
+    if process_alive(pid) and "stockbot.surface.dashboard.app" in (process_cmdline(pid) or ""):
         terminate_pid(pid, force=True)
     deadline = time.monotonic() + _DASHBOARD_STOP_TIMEOUT_S
     while time.monotonic() < deadline:
@@ -271,15 +271,15 @@ def _rotate_oversize_log(path: Path, max_bytes: int = _LAUNCHER_LOG_MAX_BYTES) -
 
 
 def _start_detached(port: int) -> None:
-    """dashboard.app 을 분리 프로세스로 기동(앱 셸이 죽어도 서버 유지). 표면 = 주문 능력 0."""
+    """stockbot.surface.dashboard.app 을 분리 프로세스로 기동(앱 셸이 죽어도 서버 유지). 표면 = 주문 능력 0."""
     _LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     _rotate_oversize_log(_LOG_PATH)
     env = dict(os.environ)
     env.setdefault("DASHBOARD_PORT", str(port))
-    log = open(_LOG_PATH, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
+    log = open(_LOG_PATH, "ab", buffering=0)  # noqa: SIM115
     log.write(f"\n=== stock_desk server start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
     spawn_detached(
-        [_python(), "-m", "dashboard.app"],  # surface only — no trade.infra
+        [_python(), "-m", "stockbot.surface.dashboard.app"],  # surface only — no stockbot.app
         cwd=_REPO, env=env, stdout=log, stderr=log,
     )
 
@@ -344,12 +344,12 @@ def _process_listen_ports(pid: int) -> tuple[int, ...]:
 
 
 def _dashboard_listener_pids(port: int) -> tuple[int, ...]:
-    """Exact ``dashboard.app`` listeners owned by this checkout, excluding venv proxy parents."""
-    candidates = set(pids_with_token("dashboard.app"))
+    """Exact ``stockbot.surface.dashboard.app`` listeners owned by this checkout, excluding venv proxy parents."""
+    candidates = set(pids_with_token("stockbot.surface.dashboard.app"))
     return tuple(sorted(
         pid for pid in candidates
         if _process_cwd(pid) == _REPO.resolve()
-        and "dashboard.app" in (process_cmdline(pid) or "")
+        and "stockbot.surface.dashboard.app" in (process_cmdline(pid) or "")
         and port in _process_listen_ports(pid)
     ))
 
@@ -510,7 +510,7 @@ def _ensure_worker(*, force: bool = False) -> bool:
     _rotate_oversize_log(_WORKER_SPAWN_LOG)
     # 워커는 기동 직후 자기 로그(_WORKER_LOG)를 회전 핸들러로 소유한다 — 이 fd 가 받는 것은
     # 그 전에 죽은 경우의 traceback 뿐이다(아래 실패 경로가 그것을 되읽는다).
-    log = open(_WORKER_SPAWN_LOG, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
+    log = open(_WORKER_SPAWN_LOG, "ab", buffering=0)  # noqa: SIM115
     log.write(f"\n=== analysis worker spawn {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
     proc = spawn_detached(
         [_python(), str((_REPO / _WORKER_SCRIPT).resolve())],
@@ -849,7 +849,7 @@ def delegate_runner_start(trade_env: Path) -> None:
          죽어 있을 때의 자동 재기동. 그 슬롯도 종료 능력은 없다(기동 위임뿐).
     """
     _RUNNER_ENSURE_LOG.parent.mkdir(parents=True, exist_ok=True)
-    log = open(_RUNNER_ENSURE_LOG, "ab", buffering=0)  # noqa: SIM115 — 분리 프로세스 수명과 함께 유지
+    log = open(_RUNNER_ENSURE_LOG, "ab", buffering=0)  # noqa: SIM115
     log.write(f"\n=== runner ensure {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
     env = dict(os.environ)
     env["TRADE_ENV"] = str(trade_env)
@@ -986,7 +986,7 @@ def stop(port: int) -> int:
 def foreground(port: int) -> int:
     env = dict(os.environ)
     env.setdefault("DASHBOARD_PORT", str(port))
-    return subprocess.call([_python(), "-m", "dashboard.app"], cwd=str(_REPO), env=env)
+    return subprocess.call([_python(), "-m", "stockbot.surface.dashboard.app"], cwd=str(_REPO), env=env)
 
 
 def _last_toggle_left_entries_open(pause_file: Path) -> tuple[bool, str]:

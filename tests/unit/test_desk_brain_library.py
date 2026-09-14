@@ -11,26 +11,26 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.application.knowledge_base import growth_series, knowledge_summary, register_knowledge
-from trade.shared.contracts.broker_report import (
+
+from stockbot.analysis.knowledge_base import growth_series, knowledge_summary, register_knowledge
+from stockbot.shared.contracts.broker_report import (
     DOC_KIND_COMPANY_REPORT,
     DOC_KIND_STRATEGY_MATERIAL,
     SYMBOL_CONFIDENCE_HIGH,
     SYMBOL_CONFIDENCE_UNMATCHED,
     BrokerReport,
 )
-from trade.shared.contracts.knowledge_item import (
+from stockbot.shared.contracts.knowledge_item import (
     KNOWLEDGE_KIND_STRATEGY_NOTE,
     KNOWLEDGE_KIND_SYMBOL_THESIS,
     KnowledgeItem,
 )
-from trade.shared.paths import broker_report_path
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.app import create_app
+from stockbot.shared.paths import broker_report_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.app import create_app
 
 _REPO = Path(__file__).resolve().parents[2]
-_DESK = (_REPO / "dashboard/templates/desk.html").read_text(encoding="utf-8")
+_DESK = (_REPO / "stockbot/surface/dashboard/templates/desk.html").read_text(encoding="utf-8")
 
 
 # ── 성장 시계열(두뇌 곡선 재료) ───────────────────────────────────────────────

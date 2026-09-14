@@ -1,0 +1,69 @@
+# stockbot/strategies — 전략 선언·탐지 엔진·랭킹
+
+**"이 종목에서 무엇이 보이는가"**(탐지)와 **"어떤 전략으로 접근하는가"**(부착·랭킹)를 소유한다.
+주문도 진입 결정도 하지 않는다 — 후보와 라벨까지가 끝이다.
+
+```
+유니버스 봉 ─▶ 스카우트(경량 전수) ─▶ 타입 분류 ─▶ 라우터 ─▶ 스페셜리스트(상위 후보만)
+   ─▶ 패밀리별 대표 점수 ─▶ 랭킹·등급(A/B/C) ─▶ 2단 라벨(스캔 전략 / 유력 진입 전략) ─▶ Candidate
+```
+
+- 입력: 일/분봉 · 수급·공시·뉴스(`../markets`) · 지표·레짐(`../market_data`) · 레벨(`../structure`)
+- 출력: `RankedCandidate`·`CandidateItem` · 전략 라벨 · 진입 게이트 프로파일
+- 소비자: `app`(스캔) · `scenario` · `entry` · `risk` · `position` · `portfolio` · `learning` · `surface` · `analysis`
+
+## 전략 선언·부착 (루트 13 + classify 1)
+
+| 파일 | 진입 | 하는 일 |
+|---|---|---|
+| `strategy_spec.py` | `resolve_strategy` · `StrategySpec` · `derive_watcher_spec` | 전략 1급 선언 단위 + 레지스트리 |
+| `matrix.py` | `resolve_row` · `resolve_entry_strategy` · `granted_playbooks` | 스캔→진입 정합 매트릭스(전략 부착 **단일 SSOT**) |
+| `engine_registry.py` | `get_engine_spec` · `all_engine_names` | 어떤 엔진이 있고 무엇을 탐지하는지의 SSOT |
+| `entry_gate.py` | `resolve_entry_gate` · `EntryGateProfile` | 전략별 진입 게이트 정책 |
+| `labels.py` | `derive_scan_strategy` · `derive_entry_strategy_v0` | 2단 라벨 파생 |
+
+그 밖에 `signal_contract.py`(`Signal` — 엔진 출력 공통 형상), `catalog_match.py`(외부 전략 제안 ↔ 카탈로그 대조), `classify/candidate_type_classifier.py`(`classify` — 라우팅 입력).
+
+| US 6종 | `us_scan.py`(`run_us_scan`), `us_scout.py`, `us_core_screen.py`, `us_intraday.py`, `us_catalog.py`, `us_candidate_writer.py` | 미장 스캔·스카우트·스크린·장중 증거·후보 파일 |
+
+## ranking/ — 점수 통합·랭킹 (10)
+
+`candidate_ranker.py`(`rank`·`compute_candidate_grade`), `family_score_aggregator.py`(`aggregate`), `factor_normalize.py`, `swing_score.py`, `screeners.py`(`matches_swing_quality`·`matches_sepa_stage2` 등 검색식), `approach_router.py`(`classify_approach`), `core_screen.py`(core 편입 스크린), `investment_sleeves.py`, `quality_reversal_cohort.py`, `sector_peers.py`
+
+## signals/ — 탐지·증거 (66)
+
+- **route/ (3)** — `cheap_scout_runner.py`(`run_scout`), `engine_router.py`(`route`), `specialist_runner.py`(`run_all_specialists`)
+- **specialists/ 패턴·모멘텀 디텍터 (38)** — vcp, cup_handle, bull_flag, bull_pennant, ascending_triangle, descending_triangle, symmetrical_triangle, rectangle_breakout, falling_wedge, price_channel, double_bottom, double_top, triple_bottom, island_bottom, rounding_bottom, head_shoulders_top, inverse_head_shoulders, wyckoff_spring, momentum, momentum_pullback, pullback, oversold, gapdown, gapup_continuation, squeeze, volume_surge, volume_dryup, crr, tail_reversion, connors_rsi, anchored_vwap, reversal_confirmation, trend_state, trend_template, htf_support, weekly_bars, swing_measurement, intraday_signals(ORB·VWAP·프리마켓 저가)
+- **specialists/adapters/ (5)** — `_helpers`, `breakout_volume`, `chart_patterns`, `cohort`, `reversion`: 디텍터를 엔진 레지스트리 규약으로 감싸는 `*_engine` 어댑터
+- **specialists/_util.py** — `bars_finite_valid`·`sma` 공용 헬퍼
+- **enrich/ (6)** — `enrich_runner.py`(`run_enrichers`) + `flow`, `fundamentals`, `intraday`, `momentum`, `news`: 상위 후보에만 붙이는 vote 층
+- **flow_signals/ (8)** — `supply_flow`(투자자 수급), `broker_flow`, `foreign_member_trend`, `credit_balance`, `short_interest`, `order_book_imbalance`, `execution_strength`, `close_strength`
+- **fundamentals/ (2)** — `piotroski.py`(F-Score), `sue_pead.py`(어닝 서프라이즈)
+- **factors/ (2)** — `rs_rating.py`(`compute_rs_ratings`), `factor_momentum.py`(재수출 셔틀 — 실체는 `../market_data/factor_momentum.py`)
+- **event/ (1)** — `news_velocity.py`(`compute_news_velocity`)
+
+## 계약·불변식
+
+- 엔진 역할: FILTER(품질·유동성) → SCOUT(경량 전수) → SPECIALIST(상위 후보만) → REALTIME_ENTRY.
+- 점수는 **전체 평균 금지** — 패밀리(liquidity·volume·trend·level·event·regime·risk·playbook)별 대표 점수로 통합.
+- 후보 표시는 **2단 라벨**(스캔 전략 / 유력 진입 전략), 정합 SSOT 는 `matrix.py` 하나다.
+- 후보는 매수 신호가 아니다 — candidate.v1 금지 필드(`action`·`buy`·`sell`·`trade_eligible`)는 `../shared/contracts/candidate_schema.py` 가 강제한다.
+- 디텍터는 확정 봉만 쓴다(룩어헤드 금지). 대부분 순수 함수이고 IO 는 러너·프로바이더가 맡는다.
+- 진입 게이트는 전략별로 다르다(`entry_gate.py`) — 일률 적용 금지.
+
+## 상태 파일 (`../shared/paths.py`)
+
+후보 `candidates_dir()` · 미장 루트 `../shared/us_paths.py` · 미장 장중 증거 `us_intraday_evidence_log_path()` · 스크린 `core_screen_dir()`·`core_screen_deep_dir()` · 리젝트·팩터 `reject_records_dir()`·`factor_snapshots_dir()`
+
+## 테스트
+
+`tests/unit/` — 디텍터별 `test_<detector>_specialist.py`(예: `test_vcp_specialist.py`), `test_matrix.py`, `test_engine_registry.py`, `test_ranking_honesty.py`, `test_screeners.py`, `test_approach_router.py`, `test_entry_gate_profile.py`, `test_strategy_spec.py`, `test_us_scan.py`, `test_us_scout.py`, `test_kr_strategy_e2e_matrix.py`
+
+## 알려진 한계
+
+- `signals/specialists/adapters/*` 의 확인된 직접 소비자는 테스트와 `position` 뿐이다(러너는 `engine_registry` 경유라 역-import 로 드러나지 않는다).
+- `ranking/` 의 `factor_normalize`·`family_score_aggregator`·`swing_score`·`quality_reversal_cohort` 는 확인된 소비자가 테스트뿐이다(러너 경유 여부 `미확인`).
+
+## 관련 문서
+
+`../../ARCHITECTURE.md` · `../../STRATEGY.md` · `../../PLAN.md`

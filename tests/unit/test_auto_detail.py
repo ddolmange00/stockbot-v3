@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from trade.application.build_auto_detail import build_auto_detail, build_auto_section
-from trade.application.nominate_candidate import (
+from stockbot.analysis.build_auto_detail import build_auto_detail, build_auto_section
+from stockbot.analysis.nominate_candidate import (
     EvaluationEvent,
     EvaluationRequestState,
     ScenarioEvaluationRequest,
 )
-from trade.shared.contracts.scenario_match import ScenarioLeg
+from stockbot.shared.contracts.scenario_match import ScenarioLeg
 
 NOW = "2026-07-30T01:00:00+00:00"
 

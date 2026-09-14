@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 import requests
-from trade.learn.measurement import archive_bar_source as archive_bar_source_module
-from trade.learn.measurement.archive_bar_source import ArchiveBarSource
 
-from dashboard.improvement_reader import ImprovementReader
+from stockbot.learning.measurement import archive_bar_source as archive_bar_source_module
+from stockbot.learning.measurement.archive_bar_source import ArchiveBarSource
+from stockbot.surface.dashboard.improvement_reader import ImprovementReader
 from tests.unit.test_reject_verdict_runner import _FakeMarketQuery
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "run_eod_improvement.py"

@@ -10,8 +10,9 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.manage.models import PositionState
-from trade.manage.time_stop import (
+
+from stockbot.position.models import PositionState
+from stockbot.position.time_stop import (
     REASON_MAKING_PROGRESS,
     REASON_NO_HOLDING_DATA,
     REASON_NO_MFE_DATA,
@@ -24,7 +25,7 @@ from trade.manage.time_stop import (
     TimeStopParams,
     compute_time_stop,
 )
-from trade.shared.contracts.trade_journal import ExitReason
+from stockbot.shared.contracts.trade_journal import ExitReason
 
 _P = TimeStopParams(stall_bars=5, min_mfe_r=0.5)
 

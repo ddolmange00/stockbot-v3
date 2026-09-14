@@ -3,18 +3,19 @@ from __future__ import annotations
 
 import ollama
 import pytest
-from surface.discord.brief_writer import (
-    build_brief_file,
-    build_candidate_brief,
-    render_brief_facts,
-)
-from surface.discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     DataQuality,
     EngineFamilyScores,
     KeyLevels,
 )
+from stockbot.surface.discord.brief_writer import (
+    build_brief_file,
+    build_candidate_brief,
+    render_brief_facts,
+)
+from stockbot.surface.discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 
 _NOW = "2026-06-15T00:00:00+00:00"
 
@@ -174,7 +175,7 @@ def test_advisor_params_default_model_installed_tag() -> None:
 
 
 def test_advisor_params_from_settings() -> None:
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
     s = Settings(
         {"OLLAMA_MODEL": "qwen2.5:7b", "OLLAMA_BASE_URL": "http://h:1", "OLLAMA_TIMEOUT_SEC": "5"},
         "test",
@@ -186,7 +187,7 @@ def test_advisor_params_from_settings() -> None:
 
 
 def test_advisor_params_from_settings_defaults() -> None:
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
     p = OllamaAdvisorParams.from_settings(Settings({}, "test"))
     assert p.model == "llama3.1:8b"
     assert p.host is None
@@ -194,7 +195,7 @@ def test_advisor_params_from_settings_defaults() -> None:
 
 
 def test_advisor_params_from_settings_bad_timeout() -> None:
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
     p = OllamaAdvisorParams.from_settings(Settings({"OLLAMA_TIMEOUT_SEC": "abc"}, "test"))
     assert p.timeout_sec == 20.0  # fall back, no crash
 

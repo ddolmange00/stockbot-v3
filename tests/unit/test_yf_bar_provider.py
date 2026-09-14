@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
+from stockbot.markets.us.sources.yf_bar_provider import fetch_yf_daily_bars_bulk
 
 _FIELDS = ["Open", "High", "Low", "Close", "Volume"]
 

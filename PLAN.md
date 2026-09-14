@@ -14,7 +14,8 @@
 | # | 슬라이스 | 내용 | 승인 |
 |---|---|---|---|
 | S1 | 문서 재편 + `STRATEGY.md` | 루트 6문서·패키지 README·구 문서 삭제·지침 경로 갱신·codex 계획 감사 | 승인됨 2026-09-14 |
-| S2 | 코드 트리 개편 + KR/US 통합 | `ARCHITECTURE.md` 목표 트리로 패키지 단위 이동(커밋 1개/패키지, import 재작성, 영향 테스트). 시장 축 = 어댑터·파라미터. 러너 정지 창(주말) | 트리안 승인 2026-09-14("초안 좋고"). 착수 브리핑 별도 |
+| S2-A | 코드 트리 개편(기계적 이동) | **완료 2026-09-15**(`CHANGELOG.md`): 최상위 `stockbot/`, 652파일 이동·import 전량 재작성·경계 테스트 재정의·편집 설치 재실행. 로직 변경 0, shim 0. 잔여 = OPS-14 | 대표님 2026-09-14 "걍 지금해" |
+| S2-B | US 파이프라인 단계 일치 | 데이터·세부는 `markets/kr`·`markets/us` 각각. 스캔→후보→시나리오→진입→관리 단계 골격만 US 가 KR 과 같게(수집 가능 데이터 범위에 따라 점수·게이트 세부 상이) | S2-A 후 별도 브리핑. 대표님: "한곳에 몰아넣자는 거 아니야, 파이프라인만 크게 일치" |
 | S3 | 전략 배선 | STR 항목 전부(단일 장부·입금 사건·지평 태그·스타터+사다리·단타 폐기·당일 청산 3경우·서킷 경고화·주간 회고) | STRATEGY 감사 통과 후 |
 | S4 | 리플레이 하네스 | 같은 코드 경로의 이벤트 리플레이(구 SB-6, owner 승인 2026-09-04) + 대조군 3종 + 가설별 net R 측정 + MinBTL/DSR 게이트 | S3 후 |
 | S5 | 토스 주문 경로 | 브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§6) 전제 | 대표님 2026-09-14: "나중에 실거래 들어갈 때" — S4 섀도우 성과 확인 후 착수. 그 전까지 봇은 주문표만 생성 |
@@ -80,7 +81,8 @@
 - [ ] OPS-11 시한폭탄 테스트: `test_aaii_sentiment.py::test_axis_keeps_its_state_and_reason_at_the_tightest_prompt_rung` 이 as_of 2026-09-02 고정 fixture 를 실제 시계로 판정해 2026-09-11 부터 STALE 로 실패(`FACTS_STALE_AFTER_DAYS=8`). `_FixedContextCache` 에 시각 주입 또는 fixture 상대 날짜화.
 - [ ] OPS-12 데스크 경고 코드 어휘 드리프트: 생산자가 내는 `SCENARIO_FROM_EARLIER_BARS`(2026-09-08 crash-loop 수리에서 신설)가 `desk.html` 어휘에 없음 → `test_desk_producer_wiring.py::test_lineage_vocabulary_is_the_producers_codes_not_an_invented_set` 실패(재편 이전부터).
 - [ ] OPS-13 US shadow 테스트 실원장 폴백: `test_us_shadow_book.py`(TestRunTick·TestEntryHoldGates·TestPlanGateWiring 등 다수)·`test_us_trader_advisor.py::test_plan_invalidation_removes_only_auto_setup_watch` 가 실 `data/us/ledger/counterfactual/us_core_status.json` 이 존재하면(2026-09-11 US CORE 실물 생성 이후) 실 원장에 쓰려다 conftest 트립와이어로 실패. 직전 커밋 83d2cca9 + 실 data 연결에서 동일 재현 → 테스트/코드가 US ledger dir 를 tmp 로 주입하지 않는 경로 수리.
-- [ ] OPS-10 낡은 docstring 수리: `trade/shared/contracts/candidate_schema.py` 상단(생산자·소비자를 삭제된 `v3_discord`/`v3_trader` 로 표기) · 테스트 외 소비자 0 모듈 2건(`grant_reconstruction.py`·`cross_validation.py`) 처분 판정 · `open_gap_forecast.py` provider 프로덕션 소비자 0.
+- [ ] OPS-14 S2-A 후속: 통째 이동한 SPLIT_LATER 19파일(예 `surface/surface_export.py` 의 app 참조·`portfolio/core_rebalance.py` 의 러너 루프·`app/scan/__init__.py`·`markets/kr/sources/__init__.py` 재수출) 분리 · 목표 의존 방향 역행 간선(조사 시 106건/28쌍) 목록화 후 층위 규칙을 `test_layer_boundary` 로 확장 · 코드 주석·docstring 안의 구 경로 포인터(OPS-9) 제거.
+- [ ] OPS-10 낡은 docstring 수리: `stockbot/shared/contracts/candidate_schema.py` 상단(생산자·소비자를 삭제된 `v3_discord`/`v3_trader` 로 표기) · 테스트 외 소비자 0 모듈 2건(`grant_reconstruction.py`·`cross_validation.py`) 처분 판정 · `open_gap_forecast.py` provider 프로덕션 소비자 0.
 
 ## 6. LIVE — 실거래 게이트 (전부 통과 + 대표님 명시 승인 전 실주문 0)
 

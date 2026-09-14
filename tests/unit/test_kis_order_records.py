@@ -10,7 +10,8 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.shared.kis.order_records import (
+
+from stockbot.shared.kis.order_records import (
     BalanceParseError,
     CcldSummary,
     Holding,

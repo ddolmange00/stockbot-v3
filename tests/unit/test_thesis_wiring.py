@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from trade.learn.thesis_store import ThesisState, WatchlistStore
-from trade.observe.orchestration.scan_orchestrator import _update_thesis_tracking, run_scan
-from trade.shared.contracts.candidate_schema import (
+from stockbot.app.scan.scan_orchestrator import _update_thesis_tracking, run_scan
+from stockbot.scenario.thesis_store import ThesisState, WatchlistStore
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -22,8 +22,8 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.scanner_models import BarData
-from trade.shared.utils.atomic_json import read_json, write_json
+from stockbot.shared.contracts.scanner_models import BarData
+from stockbot.shared.utils.atomic_json import read_json, write_json
 
 TDATE = "2026-06-01"
 TDATE2 = "2026-06-02"

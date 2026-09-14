@@ -5,7 +5,8 @@ import io
 import zipfile
 
 import pytest
-from trade.observe.providers.dart_client import (
+
+from stockbot.markets.kr.sources.dart_client import (
     DartApiError,
     DartDisclosureProvider,
     fetch_corp_code_map,
@@ -357,7 +358,7 @@ def _corp_names_zip_fixture(entries):
 
 
 def test_parse_corp_names_includes_unlisted_and_normalizes():
-    from trade.observe.providers.dart_client import parse_corp_names_zip
+    from stockbot.markets.kr.sources.dart_client import parse_corp_names_zip
 
     z = _corp_names_zip_fixture([
         ("00000001", "카카오", "035720"),
@@ -371,13 +372,13 @@ def test_parse_corp_names_includes_unlisted_and_normalizes():
 
 
 def test_parse_corp_names_bad_zip_fail_soft():
-    from trade.observe.providers.dart_client import parse_corp_names_zip
+    from stockbot.markets.kr.sources.dart_client import parse_corp_names_zip
 
     assert parse_corp_names_zip(b"not a zip") == frozenset()
 
 
 def test_load_dart_corp_names_daily_cache(tmp_path):
-    from trade.observe.providers.dart_client import load_dart_corp_names
+    from stockbot.markets.kr.sources.dart_client import load_dart_corp_names
 
     calls = {"n": 0}
 

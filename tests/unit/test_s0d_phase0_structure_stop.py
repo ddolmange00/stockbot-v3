@@ -8,27 +8,28 @@
 from __future__ import annotations
 
 import pytest
-from trade.risk.models import HardBlockCode, PortfolioState, RiskContext
-from trade.risk.portfolio_gates import stop_width_breached
-from trade.risk.risk_engine import RiskEngine, RiskParams
-from trade.shared.contracts.candidate_schema import KeyLevels
-from trade.shared.quant.risk_sizer import (
+
+from stockbot.risk.models import HardBlockCode, PortfolioState, RiskContext
+from stockbot.risk.portfolio_gates import stop_width_breached
+from stockbot.risk.risk_engine import RiskEngine, RiskParams
+from stockbot.scenario.trade_plan import (
+    _K_STOP_ATR,
+    _K_STOP_MIN_ATR,
+    _K_STOP_MIN_ATR_DAY,
+    build_trade_plan,
+)
+from stockbot.shared.contracts.candidate_schema import KeyLevels
+from stockbot.shared.quant.risk_sizer import (
     DEFAULT_STOP_BUFFER_ATR,
     DEFAULT_STOP_MIN_ATR,
     DEFAULT_STOP_MIN_ATR_DAY,
     RiskSizer,
     SizingParams,
 )
-from trade.strategy.strategy_spec import (
+from stockbot.strategies.strategy_spec import (
     STRATEGY_REGISTRY,
     resolve_stop_source_level,
     resolve_strategy,
-)
-from trade.strategy.trade_plan import (
-    _K_STOP_ATR,
-    _K_STOP_MIN_ATR,
-    _K_STOP_MIN_ATR_DAY,
-    build_trade_plan,
 )
 
 from ._shadow_keys import _has_pos
@@ -168,7 +169,7 @@ def test_p0_2_scenario_stop_equals_executed_structure_stop():
     S01_orb(stop_source=orb_low). 시나리오(trade_plan 트레이더 경로)와 실행(risk_sizer.size_long
     structure_stop)이 같은 buffer(STOP_BUFFER_ATR)로 같은 stop 을 낸다 — sizer 는 tick 라운딩 안 하고
     trade_plan 은 round_down 하므로 sizer stop 을 동일 라운딩하면 byte-identical."""
-    from trade.shared.utils.kr_tick import round_to_kr_tick
+    from stockbot.markets.kr.kr_tick import round_to_kr_tick
 
     spec = resolve_strategy("INTRADAY_ORB")
     orb_low, entry, atr = 79_000.0, 81_000.0, 2_000.0
@@ -400,13 +401,13 @@ def test_eb0_shadow_wide_stop_enters_when_qty_positive(tmp_path):
     (구 P0-4 shadow mirror 는 hard REJECT 였음 → demote.)"""
     from datetime import UTC, datetime
 
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
     )
-    from trade.shared.contracts.feed_models import PriceSnapshot
-    from trade.shared.utils.time_utils import market_trading_date
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.shared.utils.time_utils import market_trading_date
 
     now = datetime(2026, 6, 29, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(
@@ -436,13 +437,13 @@ def test_eb0_shadow_qty_zero_skips(tmp_path):
     """EB-0: 1R 예산으로 1주도 못 사면 stop-width 가 아니라 사이징 skip (포지션 0)."""
     from datetime import UTC, datetime
 
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
     )
-    from trade.shared.contracts.feed_models import PriceSnapshot
-    from trade.shared.utils.time_utils import market_trading_date
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.shared.utils.time_utils import market_trading_date
 
     now = datetime(2026, 6, 29, 1, 0, 0, tzinfo=UTC)
     # 매우 넓은 구조 stop + 극소 risk budget → raw_qty < 1

@@ -20,23 +20,24 @@ from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 
 import pytest
-from trade.entry.entry_decider import TriggerIntent
-from trade.entry.scenario_queue import (
+
+from stockbot.app.runtime.observe_loop import ScenarioQueueReloader
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.entry.watch.entry_confirm import breakout_strength_ok
+from stockbot.entry.watch.models import WatchResult
+from stockbot.entry.watch.watcher import demote_immediate_for_retest
+from stockbot.scenario.scenario_queue import (
     Archetype,
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioState,
 )
-from trade.entry.watch.entry_confirm import breakout_strength_ok
-from trade.entry.watch.models import WatchResult
-from trade.entry.watch.watcher import demote_immediate_for_retest
-from trade.infra.runtime.observe_loop import ScenarioQueueReloader
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 _REF = 72000.0
 _NOW = datetime(2026, 6, 15, 0, 0, 0, tzinfo=UTC)
@@ -319,23 +320,24 @@ import dataclasses  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 
 import httpx  # noqa: E402
-from trade.entry.activation.models import (  # noqa: E402
-    ActivationResult,
-    ActivationState,
-)
-from trade.entry.conviction import ConvictionParams  # noqa: E402
-from trade.infra.runtime import order_loop as order_loop_mod  # noqa: E402
-from trade.infra.runtime.live_boot import build_live_runtime  # noqa: E402
-from trade.infra.runtime.observe_loop import (  # noqa: E402
+
+from stockbot.app.runtime import order_loop as order_loop_mod  # noqa: E402
+from stockbot.app.runtime.live_boot import build_live_runtime  # noqa: E402
+from stockbot.app.runtime.observe_loop import (  # noqa: E402
     _dry_run_entry,
     build_observe_runtime,
     observe_once,
 )
-from trade.infra.runtime.order_loop import (  # noqa: E402
+from stockbot.app.runtime.order_loop import (  # noqa: E402
     LoopLedger,
     build_order_runtime,
 )
-from trade.shared.utils.env_loader import Settings  # noqa: E402
+from stockbot.entry.activation.models import (  # noqa: E402
+    ActivationResult,
+    ActivationState,
+)
+from stockbot.entry.conviction import ConvictionParams  # noqa: E402
+from stockbot.shared.utils.env_loader import Settings  # noqa: E402
 
 _PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 _PROD_URL = "https://openapi.koreainvestment.com:9443"

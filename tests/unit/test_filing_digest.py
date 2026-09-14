@@ -7,7 +7,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.application.filing_digest import (
+
+from stockbot.analysis.filing_digest import (
     FILING_DIGEST_PROMPT_REVISION,
     FILING_DIGEST_SCHEMA_VERSION,
     TRANSPORT_REJECT_PREFIX,
@@ -17,8 +18,8 @@ from trade.application.filing_digest import (
     load_filing_digest,
     produce_filing_digest,
 )
-from trade.shared.contracts.company_analysis import FilingFinding
-from trade.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL
+from stockbot.shared.contracts.company_analysis import FilingFinding
+from stockbot.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL
 
 _RECEIPT = "20260812000123"
 _HTML = (

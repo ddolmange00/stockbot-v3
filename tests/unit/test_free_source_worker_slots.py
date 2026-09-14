@@ -19,7 +19,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.utils.env_loader import Settings
 
 _WORKER = Path(__file__).resolve().parents[2] / "scripts/ops/stock_analysis_worker.py"
 _FIX = Path(__file__).resolve().parents[1] / "fixtures"
@@ -79,7 +79,7 @@ def _efts_page(rows: list[dict]) -> dict:
 
 def _stub_efts(monkeypatch, rows_by_date: dict[str, list[dict]]) -> list[str]:
     """efts 전송 경계만 대역으로 — 파서·PIT·폴드·영속은 진짜 코드가 돈다."""
-    from us_trade.observe.providers import us_edgar_fts as fts
+    from stockbot.markets.us.sources import us_edgar_fts as fts
 
     calls: list[str] = []
 
@@ -167,7 +167,7 @@ def test_8k_slot_can_be_switched_off_and_says_so(monkeypatch, tmp_path):
 # ② SPDR 섹터 ETF 보유종목
 # --------------------------------------------------------------------------- #
 def _stub_spdr(monkeypatch) -> list[str]:
-    from us_trade.observe.providers import spdr_sector_holdings as spdr
+    from stockbot.markets.us.sources import spdr_sector_holdings as spdr
 
     calls: list[str] = []
     body = (_FIX / "spdr_holdings_xlk_2026_09_03.xlsx").read_bytes()
@@ -262,7 +262,7 @@ def test_spdr_slot_quantifies_label_disagreement_when_the_cache_is_there(monkeyp
 # ③ AAII 심리 설문(주간)
 # --------------------------------------------------------------------------- #
 def _stub_aaii(monkeypatch) -> list[str]:
-    from trade.observe.providers import aaii_sentiment as aaii
+    from stockbot.markets.us.sources import aaii_sentiment as aaii
 
     calls: list[str] = []
     html = (_FIX / "aaii_sentiment_past_results_2026_09_05.html").read_text(
@@ -315,7 +315,7 @@ def test_aaii_slot_writes_the_weekly_observation_and_stamps_once(monkeypatch, tm
 
 def test_aaii_slot_keeps_the_last_observation_when_the_bot_wall_answers(monkeypatch, tmp_path):
     """Imperva 403 = 관측 소멸이 아니다 — 직전 관측을 사유와 함께 유지하고 as-of 를 밀지 않는다."""
-    from trade.observe.providers import aaii_sentiment as aaii
+    from stockbot.markets.us.sources import aaii_sentiment as aaii
 
     worker = _worker_module()
     observe, _us_state, _us_observe = _wire(
@@ -376,7 +376,7 @@ def test_the_bulk_daemon_calls_every_slot_with_an_isolated_try(monkeypatch, tmp_
 
 def test_short_balance_drain_imports_inbox_csv_into_the_ledger_and_moves_it(monkeypatch, tmp_path):
     """W11-C 워커 슬롯: 인박스 CSV 1개 → 공표일 원장 1개 + processed 이동. 네트워크 0·틱당 상한 없음."""
-    from trade.shared.paths import inbox_krx_short_balance_dir, krx_short_balance_ledger_dir
+    from stockbot.shared.paths import inbox_krx_short_balance_dir, krx_short_balance_ledger_dir
 
     worker = _worker_module()
     _wire(worker, monkeypatch, tmp_path)
@@ -418,7 +418,7 @@ def test_us_direction_grade_slot_gates_on_et_date_and_writes_only_under_injected
 
     worker = _worker_module()
     _observe, _us_state, us_observe = _wire(worker, monkeypatch, tmp_path)
-    fake = ModuleType("us_trade.learn.measurement.us_stock_direction_grade")
+    fake = ModuleType("stockbot.learning.us_stock_direction_grade")
     calls: list[dict] = []
 
     def _settle(**kw):
@@ -426,7 +426,7 @@ def test_us_direction_grade_slot_gates_on_et_date_and_writes_only_under_injected
         return _us_grade_rebuild_stub()
 
     fake.settle_us_stock_direction_grade = _settle
-    monkeypatch.setitem(sys.modules, "us_trade.learn.measurement.us_stock_direction_grade", fake)
+    monkeypatch.setitem(sys.modules, "stockbot.learning.us_stock_direction_grade", fake)
     now = datetime(2026, 9, 1, 2, 0, tzinfo=UTC)          # = 8/31 22:00 ET → ET 날짜 2026-08-31
     assert worker._run_us_stock_direction_grade_once(now=now) is True
     assert worker._run_us_stock_direction_grade_once(now=now) is False   # 같은 ET 날짜 = 스탬프 게이트
@@ -456,7 +456,7 @@ def test_alpha_vantage_slot_gates_on_kst_date_and_records_a_stamp_under_injected
 
     worker = _worker_module()
     observe, us_state, _us_observe = _wire(worker, monkeypatch, tmp_path, settings={"ALPHA_VANTAGE_API_KEY": "SECRETKEY123XYZ"})
-    fake = ModuleType("us_trade.observe.providers.alpha_vantage")
+    fake = ModuleType("stockbot.markets.us.sources.alpha_vantage")
     fake.ALPHA_VANTAGE_KEY_ENV = "ALPHA_VANTAGE_API_KEY"
     calls: list[dict] = []
 
@@ -471,7 +471,7 @@ def test_alpha_vantage_slot_gates_on_kst_date_and_records_a_stamp_under_injected
 
     fake.AlphaVantageConfig = _Cfg
     fake.refresh_alpha_vantage_daily = _refresh
-    monkeypatch.setitem(sys.modules, "us_trade.observe.providers.alpha_vantage", fake)
+    monkeypatch.setitem(sys.modules, "stockbot.markets.us.sources.alpha_vantage", fake)
     now = datetime(2026, 9, 5, 12, 0, tzinfo=UTC)          # 토요일 → 완료 세션 = 9/4(금)
     assert worker._run_alpha_vantage_daily_once(now=now) is True
     assert worker._run_alpha_vantage_daily_once(now=now) is False

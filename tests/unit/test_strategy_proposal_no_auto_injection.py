@@ -11,37 +11,37 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from trade.strategy.engine_registry import ENGINE_REGISTRY
-from trade.strategy.ranking.screeners import SCREENER_TAGS
-from trade.strategy.strategy_spec import PLAYBOOKS, STRATEGY_REGISTRY
+from stockbot.strategies.engine_registry import ENGINE_REGISTRY
+from stockbot.strategies.ranking.screeners import SCREENER_TAGS
+from stockbot.strategies.strategy_spec import PLAYBOOKS, STRATEGY_REGISTRY
 
 _REPO = Path(__file__).resolve().parents[2]
-_SCAN_ROOTS = ("trade", "dashboard", "surface", "us_trade", "scripts")
+_SCAN_ROOTS = ("stockbot", "scripts")
 
 # 제안 계약·저장소를 다루도록 **의도된** 모듈. 새 소비자가 생기면 이 목록을 손으로 늘려야 하고,
 # 그 순간 "왜 이 모듈이 제안을 읽는가"를 사람이 답하게 된다(조용한 배선 차단).
 _ALLOWED_CONSUMERS = {
-    "trade/application/strategy_extraction.py",
-    "trade/application/strategy_proposal_store.py",
-    "trade/application/broker_report_intake.py",
-    "trade/strategy/catalog_match.py",
+    "stockbot/analysis/strategy_extraction.py",
+    "stockbot/analysis/strategy_proposal_store.py",
+    "stockbot/analysis/broker_report_intake.py",
+    "stockbot/strategies/catalog_match.py",
     # KN-2(2026-08-05): 제안을 **참고 지식**(STRATEGY_NOTE)으로 재사용한다. 읽기 전용이며 카탈로그·
     # 엔진에는 손대지 않는다 — 지식은 advisor 프롬프트의 자료일 뿐 실행 경로가 아니다
     # (그 경계는 tests/unit/test_knowledge_injection_guards.py 가 따로 강제한다).
-    "trade/application/knowledge_base.py",
-    "dashboard/app.py",
+    "stockbot/analysis/knowledge_base.py",
+    "stockbot/surface/dashboard/app.py",
 }
 
 # 주문·리스크·러너 경로 — 제안이 여기 닿으면 "제안이 매매를 움직인다"가 된다.
 _ORDER_PATH_PREFIXES = (
-    "trade/execute/", "trade/risk/", "trade/infra/runtime/", "trade/infra/runner.py",
-    "trade/infra/scan_runner.py", "trade/entry/", "trade/manage/",
+    "stockbot/execute/", "stockbot/risk/", "stockbot/infra/runtime/", "stockbot/app/runner.py",
+    "stockbot/app/scan/scan_runner.py", "stockbot/entry/", "stockbot/position/",
 )
 
 _PROPOSAL_MODULES = (
-    "trade.shared.contracts.strategy_proposal",
-    "trade.application.strategy_proposal_store",
-    "trade.application.strategy_extraction",
+    "stockbot.shared.contracts.strategy_proposal",
+    "stockbot.analysis.strategy_proposal_store",
+    "stockbot.analysis.strategy_extraction",
 )
 
 
@@ -106,9 +106,9 @@ def test_proposal_writers_only_write_proposal_records():
     allowed_targets = {
         "strategy_proposal_path", "broker_report_path", "kis_sector_master_cache_path",
     }
-    for rel in ("trade/application/strategy_extraction.py",
-                "trade/application/strategy_proposal_store.py",
-                "trade/application/broker_report_intake.py"):
+    for rel in ("stockbot/analysis/strategy_extraction.py",
+                "stockbot/analysis/strategy_proposal_store.py",
+                "stockbot/analysis/broker_report_intake.py"):
         tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"), filename=rel)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -143,10 +143,10 @@ def test_proposal_writers_only_write_proposal_records():
 def test_catalog_source_files_are_never_written_by_the_proposal_path():
     """엔진·검색식·playbook 정의 파일 이름이 제안 경로의 write 문자열에 등장하지 않는다."""
     catalog_files = ("engine_registry", "screeners.py", "strategy_spec")
-    for rel in ("trade/application/strategy_extraction.py",
-                "trade/application/strategy_proposal_store.py",
-                "trade/strategy/catalog_match.py",
-                "dashboard/app.py"):
+    for rel in ("stockbot/analysis/strategy_extraction.py",
+                "stockbot/analysis/strategy_proposal_store.py",
+                "stockbot/strategies/catalog_match.py",
+                "stockbot/surface/dashboard/app.py"):
         source = (_REPO / rel).read_text(encoding="utf-8")
         for marker in catalog_files:
             for line in source.splitlines():

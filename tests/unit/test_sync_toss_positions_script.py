@@ -15,10 +15,10 @@ from scripts.sync_toss_positions import (
     main,
     run_sync_once,
 )
-from trade.infra.surface_export import build_external_positions_lane
-from trade.integrations.toss.read_only_client import TossApiError, TossAuthError
-from trade.shared.utils.atomic_json import read_json, write_json
 
+from stockbot.integrations.toss.read_only_client import TossApiError, TossAuthError
+from stockbot.shared.utils.atomic_json import read_json, write_json
+from stockbot.surface.surface_export import build_external_positions_lane
 from tests.unit.test_toss_read_only_client import _fixture
 
 requires_posix_secret_files = pytest.mark.skipif(

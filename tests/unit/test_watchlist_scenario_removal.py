@@ -17,30 +17,31 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from trade.entry.scenario_queue import (
+
+from stockbot.app.runtime.observe_loop import ScenarioQueueReloader
+from stockbot.scenario.scenario_queue import (
     Archetype,
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioState,
 )
-from trade.infra.runtime.observe_loop import ScenarioQueueReloader
-from trade.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from trade.shared.contracts.watchlist import (
-    WATCHLIST_ACTION_MONITOR,
-    WATCHLIST_ACTION_SETUP_WAIT,
-    WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
-)
-from trade.shared.utils.env_loader import Settings
-from trade.strategy.watchlist import (
+from stockbot.scenario.watchlist import (
     CURATION_WRITE_LOCK,
     WatchlistCurationStore,
     add_registration,
     removal_reason_for_scenario_abort,
 )
+from stockbot.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from stockbot.shared.contracts.watchlist import (
+    WATCHLIST_ACTION_MONITOR,
+    WATCHLIST_ACTION_SETUP_WAIT,
+    WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
+)
+from stockbot.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 7, 15, 4, 0, 0, tzinfo=UTC)
 _BUF = 0.5
@@ -295,7 +296,7 @@ def test_abort_never_stamps_symbol_removal_time(tmp_path: Path):
 # ── ⑦ 락 경합 → timeout skip (하드 블록 없음) ─────────────────────────────────────
 def test_lock_contention_skips_demotion_without_blocking(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
-        "trade.infra.runtime.observe_loop._WATCHLIST_DEMOTE_LOCK_TIMEOUT_S", 0.05
+        "stockbot.app.runtime.observe_loop._WATCHLIST_DEMOTE_LOCK_TIMEOUT_S", 0.05
     )
     q_store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
     q_store.enqueue(_breakout_swing(), data_quality="OK", now=_NOW)

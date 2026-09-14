@@ -16,16 +16,15 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from trade.entry.conviction import ConvictionParams
-from trade.execute.position_ownership import OwnershipStatus
-from trade.infra.runtime import observe_loop
-from trade.infra.runtime.idle_policy import (
+
+from stockbot.app.runtime import observe_loop
+from stockbot.app.runtime.idle_policy import (
     DEFAULT_IDLE_TICK_SEC,
     IdlePhase,
     resolve_idle_plan,
 )
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.observe_loop import (
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.observe_loop import (
     ObservePassView,
     ScenarioQueueReloader,
     _dry_run_entry,
@@ -33,21 +32,23 @@ from trade.infra.runtime.observe_loop import (
     observe_once,
     run_observe_loop,
 )
-from trade.infra.runtime.observe_scheduler import (
+from stockbot.app.runtime.observe_scheduler import (
     ObserveScheduler,
     SchedulerParams,
     Tier,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.execution.position_ownership import OwnershipStatus
+from stockbot.markets.kr.calendar.market_session import KST
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.kis.auth import KisAuthError
-from trade.shared.kis.client import KisApiError
-from trade.shared.kis.order_records import BalanceParseError
-from trade.shared.market_session import KST
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.kis.auth import KisAuthError
+from stockbot.shared.kis.client import KisApiError
+from stockbot.shared.kis.order_records import BalanceParseError
+from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -168,7 +169,7 @@ def test_observe_live_indicators_built_in_prod(tmp_path):
     클라이언트(rate 격리) 트래픽이라 main env 와 무관 — 구 `env == "paper"` 게이트(f986348 잔재)가
     prod 에서 피드를 NullIndicatorFeed 로 떨어뜨려 rvol·intraday_swing_low·W7-1b rescue 를 무력화하던
     결함의 회귀 핀."""
-    from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
+    from stockbot.markets.kr.feed.kis_indicator_feed import KisIndicatorFeed
 
     rt, http = _runtime(tmp_path, _router(), KIS_ENV="prod", KIS_BASE_URL=PROD_URL)
     with http:
@@ -178,7 +179,7 @@ def test_observe_live_indicators_built_in_prod(tmp_path):
 
 def test_observe_live_indicators_built_in_paper(tmp_path):
     """paper(shadow) 도 종전대로 라이브 피드 빌드(env-agnostic — paper 회귀 없음)."""
-    from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
+    from stockbot.markets.kr.feed.kis_indicator_feed import KisIndicatorFeed
 
     rt, http = _runtime(tmp_path, _router())
     with http:
@@ -188,7 +189,7 @@ def test_observe_live_indicators_built_in_paper(tmp_path):
 
 def test_observe_indicators_null_without_optin(tmp_path):
     """enable_live_indicators=False(기본) = NullIndicatorFeed(pre-S4 byte-identical) — opt-in 유지."""
-    from trade.observe.feed.replay_feed import NullIndicatorFeed
+    from stockbot.market_data.feed.replay_feed import NullIndicatorFeed
 
     rt, http = _runtime(tmp_path, _router())
     with http:
@@ -228,7 +229,7 @@ def test_observe_kosdaq_feed_not_built_without_kospi_regime(tmp_path):
 
 def _dry_run_regime(tmp_path, *, board, kospi_state, kosdaq_state):
     """한 KOSDAQ/KOSPI 후보를 _dry_run_entry 로 평가해 board-routed 레짐 결과를 반환."""
-    from trade.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
 
     rt, http = _runtime(tmp_path, _router())
     with http:
@@ -273,14 +274,14 @@ def test_dry_run_kosdaq_board_missing_kosdaq_falls_back_to_kospi(tmp_path):
 
 
 def test_shadow_conviction_demote_logs_live_parity_event_and_extra(tmp_path, caplog):
-    from trade.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
 
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = _real_build_observe_runtime(rt, conviction_params=ConvictionParams())
     candidate = _candidate(orb_high=72000.0)
     snapshot = PriceSnapshot(symbol=candidate.symbol, ts_iso=NOW, price=72600.0)
-    with caplog.at_level("INFO", logger="trade.infra.runtime.observe_loop"):
+    with caplog.at_level("INFO", logger="stockbot.app.runtime.observe_loop"):
         row = _dry_run_entry(
             obs, candidate, snapshot, True,
             now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC),
@@ -401,7 +402,7 @@ def test_observe_once_reconciles_pending_every_pass(tmp_path):
             assert alert is None, "per-pass reconcile 이 alert 를 켜면 매 패스 알림 폭탄"
             return (0, 0)
 
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
     # per-pass reconcile 배선은 `if shadow_book is not None:` 블록 안(shadow 모드 전용)이라, 실 shadow_book
     # 을 주입해야 그 경로를 탄다. 빈 book(open/pending/plan 전부 비움) — 좀비 정리가 실제로 도는 조건.
     rt, http = _runtime(tmp_path, _router())
@@ -640,7 +641,7 @@ def _run_main_capturing(tmp_path, monkeypatch, **env_extra) -> dict:
     """Invoke observe_loop.main() with build_observe_runtime + run_observe_loop stubbed so we capture
     the production call-site args without any network or real loop. build_live_runtime runs for real
     (network-free by contract) so the env→partition→ShadowBook wiring is genuinely exercised."""
-    import trade.infra.runtime.observe_loop as ol
+    import stockbot.app.runtime.observe_loop as ol
     captured: dict = {}
 
     def _fake_build_observe_runtime(runtime, **kwargs):
@@ -925,7 +926,7 @@ def test_run_observe_loop_survives_transient_kis_read_failure(tmp_path, monkeypa
             raise KisApiError("transport error: ConnectError")
         return observe_once(*a, **kw)
 
-    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _flaky)
+    monkeypatch.setattr("stockbot.app.runtime.observe_loop.observe_once", _flaky)
     alerts: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
@@ -945,7 +946,7 @@ def test_run_observe_loop_escalates_once_on_sustained_pass_failure(tmp_path, mon
     def _always_fail(*a, **kw):
         raise KisApiError("transport error: ConnectError")
 
-    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _always_fail)
+    monkeypatch.setattr("stockbot.app.runtime.observe_loop.observe_once", _always_fail)
     alerts: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
@@ -968,7 +969,7 @@ def test_run_observe_loop_pass_failure_recovery_resets_counter(tmp_path, monkeyp
             raise KisApiError("transport error: ConnectError")
         return observe_once(*a, **kw)
 
-    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _patterned)
+    monkeypatch.setattr("stockbot.app.runtime.observe_loop.observe_once", _patterned)
     alerts: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
@@ -986,7 +987,7 @@ def test_run_observe_loop_propagates_non_kis_error_fail_loud(tmp_path, monkeypat
     def _bug(*a, **kw):
         raise ValueError("programming bug")
 
-    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _bug)
+    monkeypatch.setattr("stockbot.app.runtime.observe_loop.observe_once", _bug)
     with http:
         obs = build_observe_runtime(rt)
         with pytest.raises(ValueError):
@@ -1005,7 +1006,7 @@ def test_run_observe_loop_stamps_entry_heartbeat_before_first_pass(tmp_path, mon
     def _bug(*a, **kw):
         raise ValueError("first-pass crash")
 
-    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _bug)
+    monkeypatch.setattr("stockbot.app.runtime.observe_loop.observe_once", _bug)
     with http:
         obs = build_observe_runtime(rt)
         with pytest.raises(ValueError):
@@ -1247,7 +1248,7 @@ def test_observe_loop_uses_candidate_reloader_each_pass(tmp_path):
     assert {c.symbol for c in views[1].candidates} == {"000660", "000661"}  # live reload picked up B
     assert "000661" in views[1].fresh.entry_evals                          # newly-reloaded one observed
     # invariant 7 (deep-review): fresh observations are a subset of the pass's ACTIVE candidate set —
-    # the dashboard/history can never project a candidate the pass did not actually observe.
+    # the stockbot/surface/dashboard/history can never project a candidate the pass did not actually observe.
     for v in views:
         assert set(v.fresh.entry_evals) <= {c.symbol for c in v.candidates}
 
@@ -1324,10 +1325,10 @@ class TestWatchSweeper:
     def _sweeper(self, tmp_path, **kw):
         from datetime import UTC, datetime
 
-        from trade.infra.runtime.observe_loop import WatchSweeper
-        from trade.shared.paths import watchlist_path
-        from trade.shared.utils.atomic_json import write_json
-        from trade.strategy.watchlist import WatchlistCurationStore, add_registration
+        from stockbot.app.runtime.observe_loop import WatchSweeper
+        from stockbot.scenario.watchlist import WatchlistCurationStore, add_registration
+        from stockbot.shared.paths import watchlist_path
+        from stockbot.shared.utils.atomic_json import write_json
         store = WatchlistCurationStore(watchlist_path(tmp_path))
         recs = {}
         for s in ("005930", "000660", "035720"):
@@ -1345,7 +1346,7 @@ class TestWatchSweeper:
         return sw, datetime(2026, 7, 20, 1, 0, 0, tzinfo=UTC)
 
     def _snap(self, symbol, price):
-        from trade.shared.contracts.feed_models import PriceSnapshot
+        from stockbot.shared.contracts.feed_models import PriceSnapshot
         return PriceSnapshot(symbol=symbol, ts_iso="2026-07-20T01:00:00+00:00", price=price)
 
     def test_rotation_covers_all_symbols_within_interval(self, tmp_path):
@@ -1413,7 +1414,7 @@ def test_run_observe_loop_falls_back_to_active_tick_when_idle_plan_raises(tmp_pa
     def _boom(_now):
         raise RuntimeError("clock exploded")
 
-    with http, caplog.at_level("WARNING", logger="trade.infra.runtime.observe_loop"):
+    with http, caplog.at_level("WARNING", logger="stockbot.app.runtime.observe_loop"):
         obs = build_observe_runtime(rt)
         run_observe_loop(
             rt, obs, candidates=[_candidate()],
@@ -1439,7 +1440,7 @@ class _StubPortfolioFeed:
         self.polled: list[str] = []
 
     def get_snapshot(self, symbol: str):
-        from trade.shared.contracts.feed_models import PriceSnapshot
+        from stockbot.shared.contracts.feed_models import PriceSnapshot
 
         self.polled.append(symbol)
         if symbol in self.fail:
@@ -1458,13 +1459,13 @@ class _StubObs:
 
 
 def _write_portfolio_target(ledger_dir, symbol: str) -> None:
-    from trade.shared.contracts.portfolio_ledger import (
+    from stockbot.shared.contracts.portfolio_ledger import (
         PortfolioAdmission,
         PortfolioTarget,
         PortfolioTargetSet,
     )
-    from trade.shared.paths import portfolio_targets_path
-    from trade.shared.utils.atomic_json import write_json as _wj
+    from stockbot.shared.paths import portfolio_targets_path
+    from stockbot.shared.utils.atomic_json import write_json as _wj
 
     target_set = PortfolioTargetSet(
         revision=1, asof_utc="2026-08-03T00:00:00+00:00", mode="counterfactual",

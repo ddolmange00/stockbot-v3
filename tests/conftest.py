@@ -209,7 +209,7 @@ def _guard_real_data_file_locks():
     바인딩된 모듈 전부를 교체하고(수집이 끝난 뒤라 그 시점 sys.modules 가 전부 잡힌다), 이후
     새로 import 되는 모듈은 패치된 정의 모듈에서 심볼을 가져간다.
     """
-    from trade.shared.utils import file_lock as _file_lock
+    from stockbot.shared.utils import file_lock as _file_lock
 
     real_data_root = Path("data").resolve()
     original = _file_lock.try_lock_exclusive
@@ -278,7 +278,7 @@ def _guard_real_us_ledger_and_state_writes():
     세션 시작 시 바인딩된 모듈 전부를 교체한다. 자체 검증 = ``tests/unit/test_us_order_runner.py::
     test_real_us_ledger_write_is_tripwired``.
     """
-    from trade.shared.utils import atomic_json as _atomic_json
+    from stockbot.shared.utils import atomic_json as _atomic_json
 
     guarded_roots = tuple(
         Path(p).resolve()
@@ -358,7 +358,7 @@ def _hermetic_kr_trading_calendar(request, monkeypatch):
     """
     if request.module.__name__.rsplit(".", 1)[-1] in _CALENDAR_FETCH_TEST_MODULES:
         return
-    from trade.shared.kis import holiday_calendar as _holiday_calendar
+    from stockbot.shared.kis import holiday_calendar as _holiday_calendar
 
     monkeypatch.setattr(
         _holiday_calendar.KrTradingCalendar,
@@ -489,7 +489,7 @@ def _isolate_kr_daily_source_config():
     전역 구성(키·아카이브 핸들·KIS history seam)을 다음 테스트로 흘린다. "테스트 = 프로세스" 로
     매핑하는 것이 격리 계약이므로 여기서 되돌린다.
     """
-    from trade.observe.providers import krx_ohlcv as _ohlcv
+    from stockbot.markets.kr.sources import krx_ohlcv as _ohlcv
 
     previous = _ohlcv.daily_source_config()
     previous_archive = _ohlcv._archive
@@ -507,7 +507,7 @@ def _isolate_shared_kis_limiters():
     sleep)이 무관한 다음 테스트의 acquire 를 지연시키는 누출. 프로덕션 의미론(프로세스 수명 공유)은
     테스트에선 "테스트 = 프로세스" 로 매핑하는 것이 격리 계약이다.
     """
-    from trade.shared.kis import rate_limiter as _rl
+    from stockbot.shared.kis import rate_limiter as _rl
 
     _rl._SHARED_LIMITERS.clear()
     yield

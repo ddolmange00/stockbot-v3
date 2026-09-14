@@ -15,7 +15,7 @@ def _tmp() -> Path:
     return Path(tempfile.mkdtemp(prefix="atlas_method_"))
 
 _HTML = (
-    Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "atlas.html"
+    Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "atlas.html"
 ).read_text(encoding="utf-8")
 
 _SCRIPT = _HTML[_HTML.index("<script>") : _HTML.rindex("</script>")]
@@ -123,7 +123,7 @@ def test_display_string_values_are_never_given_an_arithmetic_format() -> None:
     적용 대상이 아니다 — 포맷은 선언식이라 잘못 선언해도 조용히 raw 로 떨어지지만, 그 조용함이
     다음 사람에게 "여긴 포맷 가능"이라는 오해를 남긴다.
     """
-    from trade.application.desk_methodology import build_desk_methodology
+    from stockbot.analysis.desk_methodology import build_desk_methodology
 
     payload = build_desk_methodology()
     produced = dict(_leaves_with_values(payload))
@@ -299,7 +299,7 @@ def test_every_slot_resolves_against_the_real_methodology_producer() -> None:
     """
     from fastapi.testclient import TestClient
 
-    from dashboard.app import create_app
+    from stockbot.surface.dashboard.app import create_app
 
     # 함수 직호출이 아니라 **실제 라우트 응답**으로 대조한다 — 직렬화·라우트 배선까지가 소비 경로다.
     with TestClient(create_app(_tmp() / "state", _tmp() / "log")) as client:
@@ -322,7 +322,7 @@ def test_explicit_null_in_the_contract_is_not_counted_as_a_missing_key() -> None
 
     둘을 같은 ``—`` 로 뭉치면 정상 계약에서도 배너가 결손을 외쳐 거짓 경보가 상시화된다.
     """
-    from trade.application.desk_methodology import build_desk_methodology
+    from stockbot.analysis.desk_methodology import build_desk_methodology
 
     assert build_desk_methodology()["selection"]["watchlist"]["score_cut"] is None
     assert 'data-mv="selection.watchlist.score_cut"' in _METHOD

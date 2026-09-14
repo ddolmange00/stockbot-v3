@@ -6,8 +6,8 @@ rescue_rvol_min(1.0) floor. 둘 다 min_scout_score(40) 게이트 통과 필수.
 """
 from __future__ import annotations
 
-from trade.observe.gates.cheap_scout_runner import run_scout
-from trade.shared.contracts.scanner_models import BarData
+from stockbot.shared.contracts.scanner_models import BarData
+from stockbot.strategies.signals.route.cheap_scout_runner import run_scout
 
 
 def _bar(symbol: str, **over) -> BarData:

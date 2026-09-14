@@ -22,11 +22,9 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from trade.execute.order_reconciler import MismatchCause, ReconcileOutcome
-from trade.execute.order_state_machine import OrderState
-from trade.execute.shadow_broker import OrderType, Side
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.order_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.order_loop import (
     _NAKED_REALERT_TICKS,
     LoopLedger,
     StaleProtectionParams,
@@ -37,17 +35,19 @@ from trade.infra.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
-from trade.infra.runtime.trade_journal_sink import TradeJournalSink
-from trade.learn.exit_attribution import trade_event_partition_paths
-from trade.manage.models import ManageParams, Position, PositionAction, PositionState
-from trade.shared.contracts.entry_decision_schema import (
+from stockbot.execution.brokers.shadow_broker import OrderType, Side
+from stockbot.execution.order_reconciler import MismatchCause, ReconcileOutcome
+from stockbot.execution.order_state_machine import OrderState
+from stockbot.learning.exit_attribution import trade_event_partition_paths
+from stockbot.learning.trade_journal_sink import TradeJournalSink
+from stockbot.position.models import ManageParams, Position, PositionAction, PositionState
+from stockbot.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
 )
-from trade.shared.kis.order_records import Holding
-from trade.shared.utils.env_loader import Settings
-
+from stockbot.shared.kis.order_records import Holding
+from stockbot.shared.utils.env_loader import Settings
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -991,7 +991,7 @@ def test_daily_loss_anchor_rejects_nonfinite_equity(tmp_path):
 def test_daily_loss_anchor_survives_restart_same_day(tmp_path):
     """L1 durable: a same-day restart restores the anchor from the durable store (a fresh ledger
     seeded from RuntimeState), so the denominator does not re-anchor to a mid-day equity."""
-    from trade.manage.position_store import RuntimeState, RuntimeStateStore
+    from stockbot.position.position_store import RuntimeState, RuntimeStateStore
 
     store = RuntimeStateStore(tmp_path / "state")
     store.save(RuntimeState(

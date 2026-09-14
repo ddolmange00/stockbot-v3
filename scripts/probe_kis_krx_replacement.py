@@ -26,8 +26,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trade.observe.orchestration.live_providers import build_quote_client
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.app.scan.live_providers import build_quote_client
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 # (KRX 역할, 현재 KRX provider, KIS 후보 TR, path, params, 기대 필드)
 # 기대 필드 = 그 값이 실제로 채워져야 "대체 가능" 판정. 빈 문자열이면 계약 미확정.

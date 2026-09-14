@@ -15,10 +15,11 @@ import math
 from pathlib import Path
 
 import pytest
-from trade.observe.providers import krx_universe as universe
-from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
-from trade.shared.paths import kr_liquidity_floor_path, market_ohlcv_cache_dir
-from trade.shared.utils.env_loader import Settings
+
+from stockbot.markets.kr.sources import krx_universe as universe
+from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache
+from stockbot.shared.paths import kr_liquidity_floor_path, market_ohlcv_cache_dir
+from stockbot.shared.utils.env_loader import Settings
 
 _NOW = "2026-09-06T00:00:00+00:00"
 _BIG_CAP = 200_000_000_000.0  # 2000억 — 시총 게이트(1000억) 통과
@@ -263,10 +264,10 @@ def test_corrupt_ledger_is_not_silently_treated_as_a_value(tmp_path: Path):
 
 # ── ⑦ 소비자 3곳 동일값 계약(이원화 금지) ──────────────────────────────────────────
 def test_three_consumers_apply_one_and_the_same_floor(tmp_path: Path, monkeypatch):
-    from trade.application import desk_methodology
-    from trade.infra.runtime.observe_loop import load_entry_confirm_params
-    from trade.infra.scan_orchestration import _load_universe_params
-    from trade.shared import paths as paths_mod
+    from stockbot.analysis import desk_methodology
+    from stockbot.app.runtime.observe_loop import load_entry_confirm_params
+    from stockbot.app.scan.scan_orchestration import _load_universe_params
+    from stockbot.shared import paths as paths_mod
 
     state_dir = tmp_path / "state"
     settings = _isolated(tmp_path)
@@ -297,8 +298,8 @@ def test_three_consumers_apply_one_and_the_same_floor(tmp_path: Path, monkeypatc
 
 
 def test_operator_env_override_still_wins_over_the_recalibrated_default(tmp_path: Path):
-    from trade.infra.runtime.observe_loop import load_entry_confirm_params
-    from trade.infra.scan_orchestration import _load_universe_params
+    from stockbot.app.runtime.observe_loop import load_entry_confirm_params
+    from stockbot.app.scan.scan_orchestration import _load_universe_params
 
     settings = _isolated(
         tmp_path, KR_MIN_TURNOVER_KRW="3000000000", ENTRY_CONFIRM_TURNOVER_MIN="4000000000"
@@ -334,7 +335,7 @@ def test_entry_confirm_floor_follows_a_mid_process_recalibration(tmp_path: Path)
     뮤테이션 잠금: ``current_entry_confirm_params`` 가 원장을 다시 읽지 않고 부팅값을 그대로
     돌려주면 이 단언이 red 다(구 동작 = 옛 하한 유지).
     """
-    from trade.infra.runtime.observe_loop import (
+    from stockbot.app.runtime.observe_loop import (
         current_entry_confirm_params,
         load_entry_confirm_params,
     )
@@ -370,7 +371,7 @@ def test_entry_confirm_floor_follows_a_mid_process_recalibration(tmp_path: Path)
 
 
 def test_operator_pinned_threshold_is_not_overwritten_by_the_ledger(tmp_path: Path):
-    from trade.infra.runtime.observe_loop import (
+    from stockbot.app.runtime.observe_loop import (
         current_entry_confirm_params,
         load_entry_confirm_params,
     )
@@ -394,8 +395,8 @@ def test_operator_pinned_threshold_is_not_overwritten_by_the_ledger(tmp_path: Pa
 
 
 def test_missing_ledger_falls_back_to_the_fixed_floor_not_a_stale_value(tmp_path: Path):
-    from trade.entry.watch.entry_confirm import EntryConfirmParams
-    from trade.infra.runtime.observe_loop import current_entry_confirm_params
+    from stockbot.app.runtime.observe_loop import current_entry_confirm_params
+    from stockbot.entry.watch.entry_confirm import EntryConfirmParams
 
     _floor_cache_reset()
     booted = EntryConfirmParams(
@@ -411,8 +412,8 @@ def test_missing_ledger_falls_back_to_the_fixed_floor_not_a_stale_value(tmp_path
 
 # ── ⑨ L1-5 리테스트 bypass = 적용 하한의 배수(고정 100억 폐기) ───────────────────────
 def test_retest_bypass_turnover_is_derived_from_the_applied_floor(tmp_path: Path):
-    from trade.entry.watch.entry_confirm import RETEST_BYPASS_TURNOVER_MULT
-    from trade.infra.runtime.observe_loop import load_entry_confirm_params
+    from stockbot.app.runtime.observe_loop import load_entry_confirm_params
+    from stockbot.entry.watch.entry_confirm import RETEST_BYPASS_TURNOVER_MULT
 
     _floor_cache_reset()
     settings = _isolated(tmp_path)
@@ -433,7 +434,7 @@ def test_retest_bypass_turnover_is_derived_from_the_applied_floor(tmp_path: Path
 
 # ── ⑩ L1-4 정책 계보: 적용 임계가 지문에 편입된다 ─────────────────────────────────
 def test_applied_liquidity_policy_splits_the_config_fingerprint(tmp_path: Path):
-    from trade.shared.utils.policy_lineage import public_config_hash
+    from stockbot.shared.utils.policy_lineage import public_config_hash
 
     _floor_cache_reset()
     settings = _isolated(tmp_path)

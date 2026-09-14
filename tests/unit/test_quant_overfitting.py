@@ -7,7 +7,8 @@ import random
 import statistics
 
 import pytest
-from trade.shared.quant.overfitting import (
+
+from stockbot.learning.overfitting import (
     PboResult,
     _norm_cdf,
     _norm_ppf,

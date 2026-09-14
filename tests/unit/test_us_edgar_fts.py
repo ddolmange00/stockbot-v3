@@ -16,9 +16,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.shared.paths import us_8k_event_index_path
 
-from us_trade.observe.providers import us_edgar_fts as fts
+from stockbot.markets.us.sources import us_edgar_fts as fts
+from stockbot.shared.paths import us_8k_event_index_path
 
 _FIX = Path(__file__).resolve().parents[1] / "fixtures"
 _INDEX_FIXTURE = _FIX / "efts_8k_index_2026_09_03.json"
@@ -558,13 +558,13 @@ class TestConsumerWiringBoundary:
     """
 
     def test_candidate_writer_does_not_import_the_provider(self) -> None:
-        source = Path("us_trade/observe/us_candidate_writer.py").read_text(encoding="utf-8")
-        assert "from us_trade.observe.providers.us_edgar_fts" not in source
+        source = Path("stockbot/strategies/us_candidate_writer.py").read_text(encoding="utf-8")
+        assert "from stockbot.markets.us.sources.us_edgar_fts" not in source
         assert "import us_edgar_fts" not in source
 
     def test_scan_reads_the_index_as_an_injected_payload_not_a_fetcher(self) -> None:
         """스캔은 색인을 **주입받은 payload** 로만 읽는다 = 스캔 패스의 신규 네트워크 콜 0."""
-        source = Path("us_trade/observe/us_scan.py").read_text(encoding="utf-8")
+        source = Path("stockbot/strategies/us_scan.py").read_text(encoding="utf-8")
         assert "event_index: Mapping[str, Any] | None = None" in source
         assert "refresh_us_8k_event_index(" not in source   # 수집 호출은 워커 슬롯 소관
 
@@ -575,7 +575,7 @@ class TestConsumerWiringBoundary:
         실행 경로의 값 계약은 ``TestSec8kEventAxis``(스캔) + ``test_free_source_worker_slots``
         (수집 슬롯) 가 각각 실 파일로 잠근다.
         """
-        source = Path("us_trade/infra/us_scan_runner.py").read_text(encoding="utf-8")
+        source = Path("stockbot/app/us_scan_runner.py").read_text(encoding="utf-8")
         assert "event_index=load_us_8k_event_index(state_root)" in source
         assert "refresh_us_8k_event_index" not in source
 

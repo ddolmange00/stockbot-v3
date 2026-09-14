@@ -30,9 +30,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trade.observe.orchestration.live_providers import build_quote_client
-from trade.shared.kis.transport import KisApiError
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.app.scan.live_providers import build_quote_client
+from stockbot.shared.kis.transport import KisApiError
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 # 국내 선물옵션 시세 후보(미검증) — (라벨, TR, path, 시장구분코드)
 _ENDPOINTS: tuple[tuple[str, str, str, str], ...] = (

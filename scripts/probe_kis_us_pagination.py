@@ -21,14 +21,8 @@ import sys
 import time
 
 import httpx
-from trade.shared.kis.auth import KisTokenManager, token_cache_path
-from trade.shared.kis.client import KisReadOnlyClient
-from trade.shared.kis.config import from_quote_settings, from_trader_quote_settings
-from trade.shared.kis.transport import KisApiError
-from trade.shared.paths import DATA_STATE_DIR
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
 
-from us_trade.observe.providers.kis_us_quote_feed import (
+from stockbot.markets.us.sources.kis_us_quote_feed import (
     US_DAILY_PATH,
     US_DAILY_TR_ID,
     US_MINUTE_PATH,
@@ -37,8 +31,14 @@ from us_trade.observe.providers.kis_us_quote_feed import (
     fetch_us_daily_bars,
     fetch_us_minute_bars,
 )
+from stockbot.shared.kis.auth import KisTokenManager, token_cache_path
+from stockbot.shared.kis.client import KisReadOnlyClient
+from stockbot.shared.kis.config import from_quote_settings, from_trader_quote_settings
+from stockbot.shared.kis.transport import KisApiError
+from stockbot.shared.paths import DATA_STATE_DIR
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
-_KR_PRICE_TR = "FHKST01010100"  # 국내 현재가 (trade/shared/kis/config.py tr_ids 와 동일 계열)
+_KR_PRICE_TR = "FHKST01010100"  # 국내 현재가 (stockbot/shared/kis/config.py tr_ids 와 동일 계열)
 _KR_PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
 _KR_BURST_SYMBOL = "005930"  # 삼성전자 — KR 버스트용 유동 대형주
 
@@ -203,7 +203,7 @@ def main() -> int:
     _probe_minute_keyb(client, symbol)
     if not skip_rate:
         _probe_rate_shared(_build_burst_client(settings), symbol)
-    print("\n[done] 관측치를 us_trade/README.md 에 기록할 것 (probe 는 기록 안 하면 안 한 것)")
+    print("\n[done] 관측치를 stockbot/shared/README.md 에 기록할 것 (probe 는 기록 안 하면 안 한 것)")
     return 0
 
 

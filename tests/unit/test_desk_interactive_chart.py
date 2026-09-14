@@ -1,6 +1,6 @@
 from pathlib import Path
 
-_HTML = Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+_HTML = Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
 
 
 def test_analysis_chart_prefers_lightweight_charts_and_keeps_an_internal_canvas_fallback() -> None:

@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from trade.shared.kis.auth import KisTokenManager
-from trade.shared.kis.client import KisReadOnlyClient
-from trade.shared.kis.config import PAPER_TR_IDS, KisConfig
-from trade.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
+
+from stockbot.shared.kis.auth import KisTokenManager
+from stockbot.shared.kis.client import KisReadOnlyClient
+from stockbot.shared.kis.config import PAPER_TR_IDS, KisConfig
+from stockbot.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
 
 BASE = "https://openapivts.koreainvestment.com:29443"
 
@@ -263,7 +264,7 @@ def test_real_limiter_counts_and_brakes_through_client():
 
 
 def _fresh_registry(monkeypatch):
-    from trade.shared.kis import rate_limiter as rl
+    from stockbot.shared.kis import rate_limiter as rl
 
     monkeypatch.setattr(rl, "_SHARED_LIMITERS", {})
     return rl
@@ -350,8 +351,9 @@ def test_f8_acquire_rechecks_gate_after_sleep():
 def test_f8_build_quote_client_uses_shared_limiter(monkeypatch):
     """배선 검증(프로덕션 배치): build_quote_client 2회 = 같은 앱키 = 같은 limiter 인스턴스."""
     import httpx
-    from trade.observe.providers.kis_quote_feed import build_quote_client
-    from trade.shared.utils.env_loader import Settings
+
+    from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
+    from stockbot.shared.utils.env_loader import Settings
 
     _fresh_registry(monkeypatch)
     settings = Settings(
@@ -405,7 +407,7 @@ def test_f5_order_tick_reports_calls_this_tick():
     """배선: order_tick 리포트에 틱당 실 콜 필드가 있고 틱 전후 total 차로 계산된다."""
     import inspect
 
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     assert "kis_calls_this_tick" in [f.name for f in __import__("dataclasses").fields(ol.OrderTickReport)]
     src = inspect.getsource(ol.order_tick)
@@ -416,7 +418,7 @@ def test_f5_observe_reports_calls_this_pass():
     import dataclasses
     import inspect
 
-    from trade.infra.runtime import observe_loop as obs
+    from stockbot.app.runtime import observe_loop as obs
 
     assert "kis_calls_this_pass" in [f.name for f in dataclasses.fields(obs.ObserveReport)]
     assert "total_calls" in inspect.getsource(obs.observe_once)

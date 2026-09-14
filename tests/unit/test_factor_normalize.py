@@ -1,7 +1,7 @@
 """factor_normalize 단위테스트 — day/swing 스코어링 S2 (정규화·결합 순수함수·flow/04)."""
 from __future__ import annotations
 
-from trade.strategy.ranking.factor_normalize import combine_profile, normalize_batch
+from stockbot.strategies.ranking.factor_normalize import combine_profile, normalize_batch
 
 # ── normalize_batch (횡단면 mid-rank percentile) ─────────────────────────────
 

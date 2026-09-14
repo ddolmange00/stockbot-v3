@@ -17,30 +17,30 @@ import contextlib
 from decimal import Decimal
 from pathlib import Path
 
-from trade.application import position_advisor as advisor_module
-from trade.application.knowledge_base import REFERENCE_BLOCK_KEY, register_knowledge
-from trade.application.position_advisor import _PRIMARY_ACTIONS, advice_fingerprint
-from trade.application.review_external_position import review_manual_position
-from trade.infra.manual_positions import ManualPosition
-from trade.observe.market_context.interpretation_brief import (
+from stockbot.analysis import position_advisor as advisor_module
+from stockbot.analysis.interpretation_brief import (
     _SYSTEM_PROMPT,
     refresh_interpretation_brief,
 )
-from trade.shared.contracts.knowledge_item import (
+from stockbot.analysis.knowledge_base import REFERENCE_BLOCK_KEY, register_knowledge
+from stockbot.analysis.position_advisor import _PRIMARY_ACTIONS, advice_fingerprint
+from stockbot.analysis.review_external_position import review_manual_position
+from stockbot.portfolio.manual_positions import ManualPosition
+from stockbot.shared.contracts.knowledge_item import (
     KNOWLEDGE_KIND_SYMBOL_THESIS,
     KnowledgeItem,
 )
-from trade.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.atomic_json import write_json
 
 _REPO = Path(__file__).resolve().parents[2]
 _NOW = "2026-08-05T00:00:00+00:00"
 _ORDER_PATH_PREFIXES = (
-    "trade/execute/", "trade/risk/", "trade/manage/", "trade/entry/",
-    "trade/infra/runtime/order_loop.py", "trade/infra/runtime/observe_loop.py",
+    "stockbot/execute/", "stockbot/risk/", "stockbot/position/", "stockbot/entry/",
+    "stockbot/app/runtime/order_loop.py", "stockbot/app/runtime/observe_loop.py",
 )
 _KNOWLEDGE_MODULES = {
-    "trade.application.knowledge_base",
-    "trade.shared.contracts.knowledge_item",
+    "stockbot.analysis.knowledge_base",
+    "stockbot.shared.contracts.knowledge_item",
 }
 
 
@@ -168,7 +168,7 @@ def test_advisor_output_vocabulary_is_untouched_by_knowledge():
 
 def test_output_validators_do_not_know_about_knowledge():
     """검증기가 지식 모듈을 import 하면 '지식이 있으면 통과' 같은 경로가 생길 수 있다."""
-    source = (_REPO / "trade/application/position_advisor.py").read_text(encoding="utf-8")
+    source = (_REPO / "stockbot/analysis/position_advisor.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name in {"validate_advice", "_annotate"}:
@@ -193,7 +193,7 @@ def test_knowledge_is_part_of_the_advice_cache_fingerprint(tmp_path):
 
 def test_order_and_manage_paths_never_import_knowledge():
     offenders: list[str] = []
-    for root in ("trade", "us_trade", "surface"):
+    for root in ("stockbot",):
         base = _REPO / root
         if not base.is_dir():
             continue
@@ -209,20 +209,20 @@ def test_order_and_manage_paths_never_import_knowledge():
 def test_knowledge_consumers_are_a_declared_set():
     """지식을 읽는 자리는 advisor 프롬프트 둘 + 저장/표시뿐이다(새 소비자는 손으로 등재)."""
     expected = {
-        "trade/application/broker_report_intake.py",     # 축적(생산)
-        "trade/application/knowledge_base.py",           # 저장소 자신
-        "trade/application/knowledge_index.py",          # 재생성 가능한 FTS5/vector 검색 캐시
-        "trade/application/position_advisor.py",         # 주입 지점 1
-        "trade/observe/market_context/interpretation_brief.py",  # 주입 지점 2
+        "stockbot/analysis/broker_report_intake.py",     # 축적(생산)
+        "stockbot/analysis/knowledge_base.py",           # 저장소 자신
+        "stockbot/analysis/knowledge_index.py",          # 재생성 가능한 FTS5/vector 검색 캐시
+        "stockbot/analysis/position_advisor.py",         # 주입 지점 1
+        "stockbot/analysis/interpretation_brief.py",  # 주입 지점 2
         # QP(2026-08-05) 편입 계획 초안 — 지식을 **자료**로만 쓰고(같은 격리 블록·오염 방어),
         # 산출은 사람이 고쳐 쓰는 텍스트 초안이다(제출 경로 0 = test_thesis_prefill.py 가 강제).
-        "trade/application/thesis_draft.py",             # 주입 지점 3
+        "stockbot/analysis/thesis_draft.py",             # 주입 지점 3
         # RD-8.20: exact CompanyAnalysis user fact sheet에만 자료를 붙이는 RESEARCH_ONLY 소비자.
-        "trade/application/company_research_advisor.py",  # 주입 지점 4
-        "dashboard/app.py",                              # 현황 표시
+        "stockbot/analysis/company_research_advisor.py",  # 주입 지점 4
+        "stockbot/surface/dashboard/app.py",                              # 현황 표시
     }
     consumers: set[str] = set()
-    for root in ("trade", "dashboard", "surface", "us_trade", "scripts"):
+    for root in ("stockbot", "scripts"):
         base = _REPO / root
         if not base.is_dir():
             continue

@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.kis_us_realtime import (
+
+from stockbot.markets.us.sources.kis_us_realtime import (
     US_INDEX_SPECS,
     US_MARKET_TAG,
     US_QUOTE_PATH,

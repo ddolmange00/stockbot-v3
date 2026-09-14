@@ -22,8 +22,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trade.shared.utils.env_loader import load_env
-from trade.shared.utils.process_probe import configure_utf8_stdio
+from stockbot.shared.utils.env_loader import load_env
+from stockbot.shared.utils.process_probe import configure_utf8_stdio
 
 # 줄머리 키 = 실제로 파서가 잡아야 하는 선언. 줄 중간 키 = 앞 값에 먹혔거나 URL 쿼리스트링
 # 같은 값의 일부일 수 있으므로 **구분해서** 판정한다(구분 없이 세면 거짓 양성이 섞인다).

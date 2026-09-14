@@ -6,9 +6,9 @@ mrkt_warn_cls_code·sltr_yn·temp_stop_yn·mang_issu_cls_code)로 tradeable 판�
 """
 from __future__ import annotations
 
-from trade.observe.providers.kis_stock_status_provider import KisStockStatusProvider
-from trade.shared.kis.auth import KisAuthError
-from trade.shared.kis.client import KisApiError
+from stockbot.markets.kr.sources.kis_stock_status_provider import KisStockStatusProvider
+from stockbot.shared.kis.auth import KisAuthError
+from stockbot.shared.kis.client import KisApiError
 
 
 class _FakeClient:

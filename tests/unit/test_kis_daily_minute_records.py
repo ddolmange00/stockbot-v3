@@ -9,13 +9,14 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.observe.feed.kis_daily_minute_records import (
+
+from stockbot.markets.kr.feed.kis_daily_minute_records import (
     DAILY_MINUTE_PAGE_MAX_ROWS,
     build_daily_minute_chart_params,
     fetch_daily_minute_history,
     resample_minute_bars,
 )
-from trade.observe.market_data.kis_minute_records import MinuteBar
+from stockbot.markets.kr.feed.kis_minute_records import MinuteBar
 
 _KST = ZoneInfo("Asia/Seoul")
 

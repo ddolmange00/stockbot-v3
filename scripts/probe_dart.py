@@ -12,13 +12,14 @@ import sys
 from datetime import date, timedelta
 
 import httpx
-from trade.observe.providers.dart_client import (
+
+from stockbot.markets.kr.sources.dart_client import (
     _CORPCODE_URL,
     _LIST_URL,
     parse_corp_code_zip,
     parse_disclosure_list,
 )
-from trade.shared.utils.env_loader import load_env
+from stockbot.shared.utils.env_loader import load_env
 
 
 def _mask(present: bool) -> str:

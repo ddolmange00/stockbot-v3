@@ -10,29 +10,29 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.application import thesis_draft
-from trade.application.llm_prompt_budget import LlmAnswerUnusable
-from trade.application.quote_poll import poll_once
-from trade.application.thesis_draft import (
+
+from stockbot.analysis import thesis_draft
+from stockbot.analysis.llm_prompt_budget import LlmAnswerUnusable
+from stockbot.analysis.quote_poll import poll_once
+from stockbot.analysis.thesis_draft import (
     ThesisDraft,
     ThesisDraftUnavailable,
     build_draft_facts,
     generate_thesis_draft,
 )
-from trade.shared.contracts.broker_report import (
+from stockbot.shared.contracts.broker_report import (
     SYMBOL_CONFIDENCE_HIGH,
     BrokerReport,
     BrokerReportSummary,
 )
-from trade.shared.contracts.knowledge_item import (
+from stockbot.shared.contracts.knowledge_item import (
     KNOWLEDGE_KIND_SYMBOL_THESIS,
     KnowledgeItem,
 )
-from trade.shared.paths import broker_report_path, company_analysis_path
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.app import create_app
-from dashboard.thesis_prefill import thesis_prefill
+from stockbot.shared.paths import broker_report_path, company_analysis_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.app import create_app
+from stockbot.surface.dashboard.thesis_prefill import thesis_prefill
 from tests.unit.test_quote_poll import _OPEN, _Client
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -165,7 +165,7 @@ def test_draft_facts_only_carry_existing_outputs():
 
 
 def test_draft_uses_knowledge_and_labels_itself_as_a_draft(tmp_path):
-    from trade.application.knowledge_base import register_knowledge
+    from stockbot.analysis.knowledge_base import register_knowledge
 
     register_knowledge(
         KnowledgeItem(item_id="d" * 32, kind=KNOWLEDGE_KIND_SYMBOL_THESIS, title="삼성전자 논지",
@@ -267,7 +267,7 @@ def test_draft_route_surfaces_the_failure_reason(tmp_path, dirs):
 def test_prefill_modules_never_create_an_admission_request():
     """기계 강제: 프리필·초안 코드가 편입 요청 producer 를 부르지 않는다(자동 제출 경로 0)."""
     forbidden = {"submit_portfolio_admission", "write_request", "apply_decision"}
-    for rel in ("dashboard/thesis_prefill.py", "trade/application/thesis_draft.py"):
+    for rel in ("stockbot/surface/dashboard/thesis_prefill.py", "stockbot/analysis/thesis_draft.py"):
         tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"), filename=rel)
         called = {
             node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
@@ -278,7 +278,7 @@ def test_prefill_modules_never_create_an_admission_request():
 
 def test_desk_form_keeps_submission_on_a_separate_human_click():
     """칩·초안 핸들러는 입력란만 건드리고, 제출은 여전히 submitAdmission 버튼이다."""
-    desk = (_REPO / "dashboard/templates/desk.html").read_text(encoding="utf-8")
+    desk = (_REPO / "stockbot/surface/dashboard/templates/desk.html").read_text(encoding="utf-8")
     chip_fn = desk[desk.index("function applyPrefillChip"):]
     chip_fn = chip_fn[:chip_fn.index("\nfunction ")]
     assert "pfPostJob" not in chip_fn and "submitAdmission" not in chip_fn

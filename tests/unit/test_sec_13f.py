@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 from scripts.ingest_sec_13f import extract_official_archive_urls
-from trade.shared.contracts.company_analysis import InstitutionalOwnershipSnapshot
 
-from us_trade.observe.providers.sec_13f import (
+from stockbot.markets.us.sources.sec_13f import (
     Sec13FCacheClient,
     build_institutional_ownership,
     build_sec13f_index,
 )
+from stockbot.shared.contracts.company_analysis import InstitutionalOwnershipSnapshot
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 

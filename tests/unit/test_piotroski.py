@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from trade.strategy.signals.fundamentals.piotroski import (
+from stockbot.strategies.signals.fundamentals.piotroski import (
     FundamentalsSnapshot,
     compute_piotroski_f_score,
 )

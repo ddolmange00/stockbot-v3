@@ -15,7 +15,8 @@ import io
 import zipfile
 
 import pytest
-from trade.observe.providers.kis_sector_master import (
+
+from stockbot.markets.kr.sources.kis_sector_master import (
     KisMasterParseError,
     accumulated_months,
     build_taxonomy,
@@ -33,7 +34,7 @@ from trade.observe.providers.kis_sector_master import (
     save_value_master_cache,
     unzip_master,
 )
-from trade.observe.providers.krx_sector import sector_taxonomy_from_kis_master
+from stockbot.markets.kr.sources.krx_sector import sector_taxonomy_from_kis_master
 
 _TAIL = {"KOSPI": 227, "KOSDAQ": 221}
 

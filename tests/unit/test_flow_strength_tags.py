@@ -12,20 +12,21 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.observe.providers.kis_supply_short_providers import (
+
+from stockbot.markets.kr.sources.kis_supply_short_providers import (
     ShortSaleDay,
     normalized_supply_strength,
     short_sale_ratio_level,
 )
-from trade.shared.contracts.scanner_models import (
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
     SpecialistVote,
 )
-from trade.strategy.ranking.candidate_ranker import rank
-from trade.strategy.signals.enrich.flow import (
+from stockbot.strategies.ranking.candidate_ranker import rank
+from stockbot.strategies.signals.enrich.flow import (
     TAG_SHORT_SALE_RATIO_HIGH,
     TAG_SHORT_SALE_RATIO_LOW,
     TAG_SUPPLY_ACCEL,
@@ -39,7 +40,7 @@ from trade.strategy.signals.enrich.flow import (
     short_sale_ratio_vote,
     supply_flow_vote,
 )
-from trade.strategy.signals.flow_signals.supply_flow import (
+from stockbot.strategies.signals.flow_signals.supply_flow import (
     InvestorFlowDay,
     SupplyFlowParams,
     compute_supply_flow_signal,
@@ -250,7 +251,7 @@ def test_stale_supply_series_skips_the_strength_tag_too():
 
 def test_enrich_runner_table_carries_the_new_tags_to_engine_votes():
     """ENRICH 표(실제 스캔이 쓰는 경로)를 그대로 태워 태그가 votes 까지 도달하는지 증명한다."""
-    from trade.strategy.signals.enrich.enrich_runner import EnrichContext, run_enrichers
+    from stockbot.strategies.signals.enrich.enrich_runner import EnrichContext, run_enrichers
 
     votes: list[SpecialistVote] = []
     run_enrichers(
@@ -271,7 +272,7 @@ def test_enrich_runner_table_carries_the_new_tags_to_engine_votes():
 
 def test_enrich_runner_skips_the_axis_outside_the_top_n_call_cap():
     """상위 N cap 밖 후보는 콜을 쓰지 않는다(공매도 1콜이 tail 전체로 번지지 않게)."""
-    from trade.strategy.signals.enrich.enrich_runner import EnrichContext, run_enrichers
+    from stockbot.strategies.signals.enrich.enrich_runner import EnrichContext, run_enrichers
 
     votes: list[SpecialistVote] = []
     run_enrichers(
@@ -345,7 +346,7 @@ def test_old_binary_supply_tag_still_moves_ranking_so_the_lock_is_not_vacuous():
 
 def test_new_tags_are_absent_from_every_ranking_ordinal_map():
     """정적 증명: 태그→raw factor 도출표(_TAG_ORDINAL_FACTORS) 어디에도 신규 태그가 없다."""
-    from trade.strategy.ranking import candidate_ranker as cr
+    from stockbot.strategies.ranking import candidate_ranker as cr
 
     mapped = {tag for tag_map, _ in cr._TAG_ORDINAL_FACTORS for tag in tag_map}
     assert mapped.isdisjoint(NEW_TAGS)
@@ -353,7 +354,7 @@ def test_new_tags_are_absent_from_every_ranking_ordinal_map():
 
 def test_new_tags_grant_no_playbook():
     """진입권한(playbook) 부여표에도 없어야 한다 — 태그가 진입 경로를 열면 가중 0 이 아니다."""
-    from trade.strategy.ranking.candidate_ranker import _GRANT_TRIGGER_MAP
+    from stockbot.strategies.ranking.candidate_ranker import _GRANT_TRIGGER_MAP
 
     granted = {t for triggers in _GRANT_TRIGGER_MAP.values() for t in triggers}
     assert granted.isdisjoint(NEW_TAGS)
@@ -364,12 +365,12 @@ def test_new_tags_grant_no_playbook():
 def test_scan_orchestration_attaches_the_short_sale_axis_without_reviving_the_balance_seam(
     tmp_path,
 ):
-    from trade.infra import scan_orchestration
-    from trade.observe.providers.kis_supply_short_providers import (
+    from stockbot.app.scan import scan_orchestration
+    from stockbot.markets.kr.sources.kis_supply_short_providers import (
         KisShortSaleVolumeProvider,
         KisSupplyFlowProvider,
     )
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
 
     class _StubQuote:
         def query(self, *, tr_id, path, params):

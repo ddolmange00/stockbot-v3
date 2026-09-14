@@ -1,7 +1,7 @@
 """swing_score 순수 스코어러 단위테스트 — S3b-2 (reversion coarse band·flow/04·박사토론 §10)."""
 from __future__ import annotations
 
-from trade.strategy.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
+from stockbot.strategies.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
 
 
 def test_reversion_band_moderate_is_sweet():

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-from trade.shared.utils import process_probe
+from stockbot.shared.utils import process_probe
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "desktop" / "stock_desk_windows.py"
 
@@ -20,9 +20,9 @@ def _load_module():
 
 def test_configured_repo_root_wins_for_a_frozen_style_launcher(tmp_path, monkeypatch):
     (tmp_path / "scripts" / "ops").mkdir(parents=True)
-    (tmp_path / "dashboard" / "templates").mkdir(parents=True)
+    (tmp_path / "stockbot" / "surface" / "dashboard" / "templates").mkdir(parents=True)
     (tmp_path / "scripts" / "ops" / "stock_desk.py").write_text("", encoding="utf-8")
-    (tmp_path / "dashboard" / "templates" / "desk.html").write_text("", encoding="utf-8")
+    (tmp_path / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html").write_text("", encoding="utf-8")
     monkeypatch.setenv("STOCKBOT_ROOT", str(tmp_path))
 
     module = _load_module()

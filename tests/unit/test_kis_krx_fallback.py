@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from trade.observe.providers.kis_krx_fallback import KisDailyBarBackend
-from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
+from stockbot.markets.kr.sources.kis_krx_fallback import KisDailyBarBackend
+from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache
 
 
 def _stock_row(date: str, close: int) -> dict[str, str]:

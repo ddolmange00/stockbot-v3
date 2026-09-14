@@ -14,7 +14,7 @@ import json
 import math
 from pathlib import Path
 
-from trade.observe.providers.krx_universe import (
+from stockbot.markets.kr.sources.krx_universe import (
     KR_MIN_MARKET_CAP_KRW,
     KR_MIN_TURNOVER_KRW,
     TURNOVER_SOURCE_BAR,
@@ -220,7 +220,7 @@ def _write_bars_v2(
 
 
 def test_official_turnover_is_preferred_over_the_close_x_volume_estimate(tmp_path: Path):
-    from trade.observe.providers.krx_universe import TURNOVER_SOURCE_OFFICIAL
+    from stockbot.markets.kr.sources.krx_universe import TURNOVER_SOURCE_OFFICIAL
 
     state = tmp_path / "state"
     _write_master(state, {"005930": ("KOSPI", 5_000_000), "000660": ("KOSPI", 2_000_000)})

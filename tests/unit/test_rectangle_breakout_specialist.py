@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.rectangle_breakout import (
+from stockbot.strategies.signals.specialists.rectangle_breakout import (
     RectangleParams,
     detect_rectangle_breakout,
 )

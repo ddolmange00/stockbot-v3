@@ -19,8 +19,9 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from trade.infra.macro_release_store import MacroReleaseStore
-from trade.observe.providers.kr_macro_calendar import (
+
+from stockbot.market_data.macro_release_store import MacroReleaseStore
+from stockbot.markets.kr.sources.kr_macro_calendar import (
     ANNUAL_PLAN_URL_TEMPLATE,
     ANNUAL_SOURCE,
     KR_MACRO_CALENDAR_FILENAME,
@@ -638,7 +639,7 @@ def test_failed_annual_fetch_retries_next_day_instead_of_waiting_a_week(tmp_path
 
 def test_upcoming_projection_names_the_off_state_when_no_cache_exists(tmp_path):
     """캐시 부재(기본 OFF·첫 배치 전)를 "예정 발표 없음"으로 위장하지 않는다."""
-    from trade.observe.providers.kr_macro_calendar import load_kr_macro_upcoming
+    from stockbot.markets.kr.sources.kr_macro_calendar import load_kr_macro_upcoming
 
     out = load_kr_macro_upcoming(tmp_path, now=_NOW)
     assert out["status"] == "EMPTY" and out["rows"] == []

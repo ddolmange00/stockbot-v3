@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.dart_client import DartApiError
-from trade.observe.providers.dart_company_fundamentals import (
+
+from stockbot.markets.kr.sources.dart_client import DartApiError
+from stockbot.markets.kr.sources.dart_company_fundamentals import (
     load_company_profile_cached,
     load_full_financial_report_cached,
     normalize_dart_annual_report,
@@ -12,7 +13,7 @@ from trade.observe.providers.dart_company_fundamentals import (
     parse_full_financial_statements,
     resolve_quarterly_cash_flow_basis,
 )
-from trade.shared.contracts.company_analysis import StatementScope
+from stockbot.shared.contracts.company_analysis import StatementScope
 
 
 def test_parse_company_profile_preserves_official_identity_fields() -> None:

@@ -14,7 +14,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.manage.models import (
+
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -22,9 +23,9 @@ from trade.manage.models import (
     PositionError,
     PositionState,
 )
-from trade.manage.position_manager import PositionManager
-from trade.manage.stop_manager import trail_stop
-from trade.shared.utils.env_loader import Settings
+from stockbot.position.position_manager import PositionManager
+from stockbot.position.stop_manager import trail_stop
+from stockbot.shared.utils.env_loader import Settings
 
 _RUN = "run-m12"
 _SYM = "005930"
@@ -207,7 +208,7 @@ def test_env_arm_r_upshift_still_below_tp1():
 
 def test_shadow_position_serialize_roundtrip_atr():
     """D7 왕복: atr_at_entry 가 serialize→deserialize 로 보존된다."""
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 
     pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=2.5)
     d = ShadowBook._serialize_position(pos)
@@ -218,7 +219,7 @@ def test_shadow_position_serialize_roundtrip_atr():
 
 def test_shadow_position_deserialize_old_file_graceful_none():
     """구 파일(키 부재) → atr_at_entry None 폴백(graceful·chandelier 미평가)."""
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 
     pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=2.5)
     d = ShadowBook._serialize_position(pos)
@@ -229,7 +230,7 @@ def test_shadow_position_deserialize_old_file_graceful_none():
 
 def test_shadow_position_deserialize_corrupt_atr_fails_loud():
     """손상값(음수/비유한)은 Position.__post_init__ 재검이 raise (D7 corrupt fail-loud 정합)."""
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 
     pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=2.5)
     d = ShadowBook._serialize_position(pos)

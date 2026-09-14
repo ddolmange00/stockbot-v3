@@ -10,7 +10,8 @@ import math
 from dataclasses import dataclass
 
 import pytest
-from trade.strategy.signals.specialists.anchored_vwap import (
+
+from stockbot.strategies.signals.specialists.anchored_vwap import (
     AnchoredVwapParams,
     _compute_anchored_vwap,
     _find_extreme_anchor_idx,

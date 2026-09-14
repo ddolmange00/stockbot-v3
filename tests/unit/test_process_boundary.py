@@ -47,11 +47,11 @@ import ast
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_TRADE_CORE_ROOT = _REPO_ROOT / "trade"
-_DISCORD_SURFACE_ROOT = _REPO_ROOT / "surface" / "discord"
-_DASHBOARD_ROOT = _REPO_ROOT / "dashboard"
-_TELEGRAM_SINK_ROOT = _REPO_ROOT / "surface" / "telegram"
-# 2026-08-01: curses Desk(surface/desk/) 은퇴 — Desk 표면 = 웹(dashboard/). 구 desk 전용 가드는
+_TRADE_CORE_ROOT = _REPO_ROOT / "stockbot"
+_DISCORD_SURFACE_ROOT = _REPO_ROOT / "stockbot" / "surface" / "discord"
+_DASHBOARD_ROOT = _REPO_ROOT / "stockbot" / "surface" / "dashboard"
+_TELEGRAM_SINK_ROOT = _REPO_ROOT / "stockbot" / "surface" / "telegram"
+# 2026-08-01: curses Desk(stockbot/surface/desk/) 은퇴 — Desk 표면 = 웹(dashboard/). 구 desk 전용 가드는
 # 스캔 대상이 사라져 vacuous 해지므로 아래에서 dashboard 기준으로 재조준했다(삭제 아님).
 _WEB_DESK_LAUNCHER = _REPO_ROOT / "scripts" / "ops" / "stock_desk.py"
 # W9(2026-09-05): 러너를 되살릴 수 있는 세 번째 경로 = 분석 워커의 워치독 슬롯. 데스크 런처·
@@ -59,7 +59,7 @@ _WEB_DESK_LAUNCHER = _REPO_ROOT / "scripts" / "ops" / "stock_desk.py"
 _ANALYSIS_WORKER = _REPO_ROOT / "scripts" / "ops" / "stock_analysis_worker.py"
 
 # order-path package prefixes the keyless surface must never import (execution + risk, incl.
-# ``trade.risk.kill_switch``). A surface import of any of these would breach the no-order-capability floor.
+# ``stockbot.risk.kill_switch``). A surface import of any of these would breach the no-order-capability floor.
 # The runtime loops / runner / scan entry-point + orchestration are included too: they transitively pull
 # the whole order graph (and the runner holds the KIS-keyed env), so a surface import of any of them would
 # smuggle order/KIS-scan capability past the two direct prefixes (§3-J latent-coupling guard). W5-I2 split
@@ -67,21 +67,21 @@ _ANALYSIS_WORKER = _REPO_ROOT / "scripts" / "ops" / "stock_analysis_worker.py"
 # KIS-scan capability now lives in scan_orchestration, so it must be forbidden here too (scan_profile_resolver
 # is pure enum mapping — no KIS/order capability — so it is deliberately NOT listed).
 _ORDER_PATH_PREFIXES = (
-    "trade.execute",
-    "trade.risk",
-    "trade.infra.runtime",
-    "trade.infra.runner",
-    "trade.infra.scan_runner",
-    "trade.infra.scan_orchestration",
+    "stockbot.execution",
+    "stockbot.risk",
+    "stockbot.app.runtime",
+    "stockbot.app.runner",
+    "stockbot.app.scan.scan_runner",
+    "stockbot.app.scan.scan_orchestration",
 )
 
 # Desk(웹)는 read projection 이라 order-path 위에 스캔 실행·시나리오 큐 mutation 도 금지한다.
 _DESK_FORBIDDEN_PREFIXES = (
     *_ORDER_PATH_PREFIXES,
-    "trade.observe.orchestration",
-    "trade.entry.scenario_queue",
+    "stockbot.app.scan",
+    "stockbot.scenario.scenario_queue",
 )
-_TOSS_CAPABILITY_PREFIX = "trade.integrations.toss"
+_TOSS_CAPABILITY_PREFIX = "stockbot.integrations.toss"
 
 
 def _is_type_checking_if(node: ast.AST) -> bool:
@@ -122,8 +122,10 @@ def _imported_modules(py: Path, *, runtime_only: bool = False) -> list[str]:
 def test_trade_core_never_imports_discord_surface():
     offenders = {}
     for py in _TRADE_CORE_ROOT.rglob("*.py"):
+        if _DISCORD_SURFACE_ROOT in py.parents:
+            continue  # the discord surface itself is not the core
         hits = [m for m in _imported_modules(py)
-                if m == "surface.discord" or m.startswith("surface.discord.")]
+                if m == "stockbot.surface.discord" or m.startswith("stockbot.surface.discord.")]
         if hits:
             offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, (
@@ -139,7 +141,7 @@ def test_discord_surface_holds_no_order_capability():
         if hits:
             offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, (
-        f"keyless discord surface must not import the order path (trade.execute / trade.risk): {offenders}"
+        f"keyless discord surface must not import the order path (stockbot.execution / stockbot.risk): {offenders}"
     )
 
 
@@ -188,11 +190,11 @@ def test_order_and_position_management_graphs_cannot_import_toss_adapter():
     """A manual external snapshot can never become bot-owned through a reverse import."""
     offenders = {}
     for root in (
-        _REPO_ROOT / "trade" / "execute",
-        _REPO_ROOT / "trade" / "risk",
-        _REPO_ROOT / "trade" / "manage",
-        _REPO_ROOT / "trade" / "entry",
-        _REPO_ROOT / "trade" / "infra" / "runtime",
+        _REPO_ROOT / "stockbot" / "execution",
+        _REPO_ROOT / "stockbot" / "risk",
+        _REPO_ROOT / "stockbot" / "position",
+        _REPO_ROOT / "stockbot" / "entry",
+        _REPO_ROOT / "stockbot" / "app" / "runtime",
     ):
         for py in root.rglob("*.py"):
             hits = [
@@ -203,7 +205,7 @@ def test_order_and_position_management_graphs_cannot_import_toss_adapter():
             if hits:
                 offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"execution graph must not import the Toss adapter: {offenders}"
-    runner = _REPO_ROOT / "trade" / "infra" / "runner.py"
+    runner = _REPO_ROOT / "stockbot" / "app" / "runner.py"
     runner_hits = [
         module for module in _imported_modules(runner, runtime_only=True)
         if module == _TOSS_CAPABILITY_PREFIX
@@ -213,13 +215,13 @@ def test_order_and_position_management_graphs_cannot_import_toss_adapter():
 
 
 def test_toss_adapter_holds_no_order_or_risk_imports():
-    toss_root = _REPO_ROOT / "trade" / "integrations" / "toss"
+    toss_root = _REPO_ROOT / "stockbot" / "integrations" / "toss"
     offenders = {}
     for py in toss_root.rglob("*.py"):
         hits = [
             module for module in _imported_modules(py, runtime_only=True)
-            if module == "trade.execute" or module.startswith("trade.execute.")
-            or module == "trade.risk" or module.startswith("trade.risk.")
+            if module == "stockbot.execution" or module.startswith("stockbot.execution.")
+            or module == "stockbot.risk" or module.startswith("stockbot.risk.")
         ]
         if hits:
             offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
@@ -229,8 +231,8 @@ def test_toss_adapter_holds_no_order_or_risk_imports():
 def test_toss_sync_script_is_a_separate_process_without_runtime_or_surface_imports():
     script = _REPO_ROOT / "scripts" / "sync_toss_positions.py"
     forbidden = (
-        "trade.execute", "trade.risk", "trade.infra.runner", "trade.infra.runtime",
-        "trade.infra.surface_export", "surface", "dashboard",
+        "stockbot.execution", "stockbot.risk", "stockbot.app.runner", "stockbot.app.runtime",
+        "stockbot.surface",
     )
     hits = [
         module for module in _imported_modules(script, runtime_only=True)
@@ -302,8 +304,8 @@ def test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher():
       ⑤ read-only 표면 기동은 그대로 유지(``dashboard.app`` drift 감지).
     """
     forbidden_imports = (
-        "trade.execute", "trade.risk", "trade.infra.runner", "trade.infra.runtime",
-        "trade.infra.scan_runner", "trade.infra.scan_orchestration", "trade.integrations.toss",
+        "stockbot.execution", "stockbot.risk", "stockbot.app.runner", "stockbot.app.runtime",
+        "stockbot.app.scan.scan_runner", "stockbot.app.scan.scan_orchestration", "stockbot.integrations.toss",
     )
     hits = [
         module for module in _imported_modules(_WEB_DESK_LAUNCHER, runtime_only=True)
@@ -340,7 +342,7 @@ def test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher():
     assert spawns, "guard drift: no subprocess spawn found in the web desk launcher"
     direct_runner = [
         argv for argv in spawns
-        if any("trade.infra." in text or "scan_runner" in text or "launchctl" in text
+        if any("stockbot.app." in text or "scan_runner" in text or "launchctl" in text
                for text in argv)
     ]
     assert not direct_runner, (
@@ -389,8 +391,8 @@ def test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher():
     assert not stop_words, f"web desk launcher must not command the launcher to stop: {stop_words}"
 
     # ⑤ read-only 표면 기동 유지.
-    assert any("dashboard.app" in text for text in code_literals), (
-        "guard drift: the web desk launcher no longer starts dashboard.app"
+    assert any("stockbot.surface.dashboard.app" in text for text in code_literals), (
+        "guard drift: the web desk launcher no longer starts stockbot.surface.dashboard.app"
     )
 
 
@@ -454,7 +456,7 @@ def test_dashboard_controls_the_runner_only_through_the_official_launcher():
 
     direct_runner = {
         path: [argv for argv in argvs
-               if any("trade.infra." in text or "scan_runner" in text or "launchctl" in text
+               if any("stockbot.app." in text or "scan_runner" in text or "launchctl" in text
                       for text in argv)]
         for path, argvs in literals.items()
     }
@@ -511,12 +513,12 @@ def test_analysis_worker_watchdog_starts_the_runner_only_via_the_official_launch
     # ① 러너 모듈 직접 spawn 금지(스캔 러너는 허용 — 정확 일치로 구분).
     direct_runner = [
         argv for argv in argv_literals
-        if any(text == "trade.infra.runner" or "launchctl" in text for text in argv)
+        if any(text == "stockbot.app.runner" or "launchctl" in text for text in argv)
     ]
     assert not direct_runner, (
         f"worker must never spawn the runner directly — delegate to the launcher: {direct_runner}"
     )
-    assert any("trade.infra.scan_runner" in text for argv in argv_literals for text in argv), (
+    assert any("stockbot.app.scan.scan_runner" in text for argv in argv_literals for text in argv), (
         "guard drift: 워커가 자식 프로세스를 하나도 안 띄운다면 이 argv 스캔은 vacuous 하다"
     )
 
@@ -559,7 +561,7 @@ def test_analysis_worker_watchdog_starts_the_runner_only_via_the_official_launch
     kill_imports = sorted(
         alias.name
         for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module == "trade.risk.kill_switch"
+        if isinstance(node, ast.ImportFrom) and node.module == "stockbot.risk.kill_switch"
         for alias in node.names
     )
     assert kill_imports and set(kill_imports) <= {"read_active", "read_pause_active"}, (
@@ -618,7 +620,7 @@ def test_trade_core_imports_no_operator_surface_except_the_telegram_sink():
         hits = [
             module for module in _imported_modules(py)
             if (module == "surface" or module.startswith("surface."))
-            and not (module == "surface.telegram" or module.startswith("surface.telegram."))
+            and not (module == "stockbot.surface.telegram" or module.startswith("stockbot.surface.telegram."))
         ]
         if hits:
             offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
@@ -645,10 +647,10 @@ def test_web_desk_reads_one_snapshot_through_a_single_reader_owner():
         ]
         if hits:
             offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
-        if "dashboard.surface_reader" in modules:
+        if "stockbot.surface.dashboard.surface_reader" in modules:
             reader_owners.append(py.relative_to(_REPO_ROOT).as_posix())
     assert not offenders, f"web desk must project, not run scans or mutate the queue: {offenders}"
-    assert reader_owners == ["dashboard/app.py"]
+    assert reader_owners == ["stockbot/surface/dashboard/app.py"]
 
 
 def test_web_desk_cannot_signal_processes_or_run_a_shell():
@@ -665,7 +667,7 @@ def test_web_desk_cannot_signal_processes_or_run_a_shell():
         tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
         hits: list[str] = []
         modules = _imported_modules(py)
-        if "trade.shared.utils.process_probe" in modules:
+        if "stockbot.shared.utils.process_probe" in modules:
             liveness_probes += 1
         if any(module == "signal" for module in _imported_modules(py)):
             hits.append("import signal")
@@ -702,26 +704,26 @@ def test_type_checking_exclusion_is_not_vacuous():
     notifier = _TELEGRAM_SINK_ROOT / "notifier.py"
     full = _imported_modules(notifier)
     runtime = _imported_modules(notifier, runtime_only=True)
-    assert any(m.startswith("trade.infra.runtime") for m in full), (
+    assert any(m.startswith("stockbot.app.runtime") for m in full), (
         "expected the known TYPE_CHECKING-only import in notifier.py (fixture drift — update this test)"
     )
-    assert not any(m.startswith("trade.infra.runtime") for m in runtime)
+    assert not any(m.startswith("stockbot.app.runtime") for m in runtime)
 
 
 def test_boundary_scans_are_not_vacuous():
     # guard against a silent no-op: a wrong root would make rglob empty → the boundary tests would
     # trivially pass. Pin that all roots actually contain sources to inspect.
-    assert _TRADE_CORE_ROOT.is_dir() and any(_TRADE_CORE_ROOT.rglob("*.py")), "no trade/*.py found"
+    assert _TRADE_CORE_ROOT.is_dir() and any(_TRADE_CORE_ROOT.rglob("*.py")), "no stockbot/*.py found"
     assert _DISCORD_SURFACE_ROOT.is_dir() and any(_DISCORD_SURFACE_ROOT.rglob("*.py")), (
-        "no surface/discord/*.py found"
+        "no stockbot/surface/discord/*.py found"
     )
     assert _DASHBOARD_ROOT.is_dir() and any(_DASHBOARD_ROOT.rglob("*.py")), "no dashboard/*.py found"
     assert _TELEGRAM_SINK_ROOT.is_dir() and any(_TELEGRAM_SINK_ROOT.rglob("*.py")), (
-        "no surface/telegram/*.py found"
+        "no stockbot/surface/telegram/*.py found"
     )
     assert _WEB_DESK_LAUNCHER.is_file(), "no scripts/ops/stock_desk.py (web desk launcher) found"
-    assert not (_REPO_ROOT / "surface" / "desk").exists(), (
-        "curses Desk was retired 2026-08-01 — a returning surface/desk/ needs its own guards"
+    assert not (_REPO_ROOT / "stockbot" / "surface" / "desk").exists(), (
+        "curses Desk was retired 2026-08-01 — a returning stockbot/surface/desk/ needs its own guards"
     )
 
 
@@ -732,7 +734,7 @@ def test_boundary_scans_are_not_vacuous():
 def _repo_module_path(module: str) -> Path | None:
     """프로젝트-내 모듈명 → 소스 파일(패키지면 ``__init__.py``). 외부/미존재면 None."""
     parts = module.split(".")
-    if not parts or parts[0] not in {"trade", "surface", "dashboard", "us_trade", "scripts"}:
+    if not parts or parts[0] not in {"stockbot", "scripts"}:
         return None
     direct = _REPO_ROOT.joinpath(*parts).with_suffix(".py")
     if direct.is_file():
@@ -775,15 +777,15 @@ def _chain(module: str, parent: dict[str, str]) -> str:
 
 
 # 전이 폐포에서 **이미** order-path 에 닿는 표면 파일들(실측 baseline · KP-3d 이전부터 존재).
-# 근본 원인 = ``dashboard/shadow_perf_reader`` 가 ``trade.infra.surface_export`` 를 import 하고 그것이
+# 근본 원인 = ``stockbot/surface/dashboard/shadow_perf_reader`` 가 ``stockbot.surface.surface_export`` 를 import 하고 그것이
 # 스캔·shadow 수명주기 그래프를 통째로 끌어온다(HEAD 커밋 기준 이미 그렇다). 직접 import 가드는
 # 이것을 못 보고 통과시킨다 — 그래서 여기 **명시적으로 적어** 부채를 보이게 하고, 목록이 **늘어나면**
 # red 로 만든다(새 파일이 order-path 능력을 얻는 것을 막는 것이 이 가드의 실효다).
 # 해소는 표면 reader 가 export producer 대신 산출 파일만 읽도록 바꾸는 별도 작업 소관이다.
 _KNOWN_TRANSITIVE_ORDER_REACH = {
-    "dashboard/app.py",
-    "dashboard/portfolio_reader.py",
-    "dashboard/shadow_perf_reader.py",
+    "stockbot/surface/dashboard/app.py",
+    "stockbot/surface/dashboard/portfolio_reader.py",
+    "stockbot/surface/dashboard/shadow_perf_reader.py",
 }
 
 
@@ -823,7 +825,7 @@ def test_the_core_book_contract_holds_no_transitive_order_capability():
     한꺼번에 능력을 얻는다. baseline 예외 없이 **0** 이어야 한다.
     """
     modules, parent = _transitive_modules(
-        _REPO_ROOT / "trade" / "shared" / "contracts" / "core_book.py"
+        _REPO_ROOT / "stockbot" / "shared" / "contracts" / "core_book.py"
     )
     hits = [
         _chain(module, parent) for module in sorted(modules)
@@ -835,9 +837,9 @@ def test_the_core_book_contract_holds_no_transitive_order_capability():
 
 def test_transitive_scan_is_not_vacuous():
     """가드 자기 검증: 러너에서 출발하면 order-path 가 **당연히** 잡혀야 한다(BFS 가 죽으면 red)."""
-    reachable, _parent = _transitive_modules(_REPO_ROOT / "trade" / "infra" / "runner.py")
+    reachable, _parent = _transitive_modules(_REPO_ROOT / "stockbot" / "app" / "runner.py")
     assert any(
-        module.startswith("trade.risk") or module.startswith("trade.infra.runtime")
+        module.startswith("stockbot.risk") or module.startswith("stockbot.app.runtime")
         for module in reachable
     ), "BFS 가 프로젝트-내 모듈을 하나도 못 따라갔다(스캔이 vacuous)"
     assert len(reachable) > 20

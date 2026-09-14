@@ -1,0 +1,1311 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KAIVROS — 시스템 지도</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e1218'/%3E%3Crect x='8.5' y='6' width='1' height='20' fill='%23d4a94a'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --font-ui: "Inter", "Segoe UI Variable Text", "Pretendard", -apple-system, "Apple SD Gothic Neo", system-ui, sans-serif;
+    --font-num: "Geist Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
+    --fs-xs: 11px; --fs-sm: 12px; --fs-base: 13px; --fs-md: 15px; --fs-lg: 18px; --fs-xl: 21px;
+    --bg-app: #09090b; --bg-surface: #18181b; --bg-surface-2: #242427; --bg-surface-3: #111113; --bg-rail: #0d0d0f;
+    --border: #29292e; --border-strong: #3f3f46; --hairline: rgba(255,255,255,0.075);
+    --text: #fafafa; --text-2: #a1a1aa; --text-3: #71717a;
+    --accent: #d6b36a; --accent-soft: #292313; --accent-line: #b99854;
+    --ok: #46b98a; --ok-soft:#0f2019; --warn: #e0a23a; --warn-soft: #2a2110; --err: #e0703f;
+    --llm: #8b7cf6; --llm-soft: #1c1833;
+    --radius: 14px; color-scheme: dark;
+  }
+  :root[data-theme="light"]{
+    --bg-app:#f4f6f9;--bg-surface:#fff;--bg-surface-2:#eef1f6;--bg-surface-3:#f6f8fb;--bg-rail:#eef1f5;
+    --border:#d8dde5;--border-strong:#c3cad4;--hairline:rgba(20,28,40,0.09);
+    --text:#171b23;--text-2:rgba(30,38,52,0.66);--text-3:rgba(30,38,52,0.4);
+    --accent:#a6791f;--accent-soft:#f2e7cc;--accent-line:#cba648;
+    --ok:#2f8f6b;--ok-soft:#e2f2ec;--warn:#c2760f;--warn-soft:#fbeed3;--err:#b5471c;
+    --llm:#5b4fd1;--llm-soft:#ece9ff; color-scheme: light;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg-app);color:var(--text);font-family:var(--font-ui);font-size:var(--fs-base);line-height:1.55;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .app{display:flex;flex-direction:column;height:100vh}
+  .titlebar{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:14px;padding:0 18px;
+    background:color-mix(in srgb,var(--bg-surface-3) 92%,transparent);border-bottom:1px solid var(--border)}
+  .title-name{font-size:var(--fs-sm);font-weight:650;letter-spacing:.08em;color:var(--text-2)}
+  .title-name b{color:var(--accent);font-weight:750}
+  .titlebar .spacer{flex:1}
+  .theme-btn{border:1px solid var(--border);background:var(--bg-surface);color:var(--text-2);border-radius:9px;font-size:var(--fs-xs);padding:6px 10px;cursor:pointer}
+  .theme-btn:hover{color:var(--text);text-decoration:none}
+  a.theme-btn{display:inline-flex;align-items:center}
+  .body{flex:1;display:flex;min-height:0}
+  .toc{flex:0 0 208px;background:var(--bg-rail);border-right:1px solid var(--border);padding:14px 11px;overflow-y:auto}
+  .toc .group{font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--text-3);padding:11px 10px 5px}
+  .toc a{display:block;color:var(--text-2);padding:7px 10px;border-radius:10px;font-size:var(--fs-sm)}
+  .toc a:hover,.toc a.active{background:var(--bg-surface);color:var(--text);text-decoration:none}
+  .main{flex:1;min-width:0;overflow-y:auto;padding:24px 28px 72px}
+  .wrap{max-width:1100px;margin:0 auto}
+  h1{font-size:var(--fs-xl);margin:0 0 6px;font-weight:680;letter-spacing:-.012em}
+  h2{font-size:17px;margin:36px 0 10px;font-weight:680}
+  h3{font-size:14px;margin:22px 0 8px;font-weight:650}
+  .sub{color:var(--text-2);font-size:var(--fs-sm);margin:0 0 16px}
+  .note{color:var(--text-3);font-size:var(--fs-xs);margin:8px 0 0}
+  .card{background:var(--bg-surface);border:1px solid var(--hairline);border-radius:var(--radius);padding:16px 18px;margin:12px 0}
+  .chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;border:1px solid var(--border-strong);color:var(--text-2);white-space:nowrap}
+  .chip.live{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,var(--border));background:var(--ok-soft)}
+  .chip.worker{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,var(--border));background:var(--accent-soft)}
+  .chip.off{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,var(--border));background:var(--warn-soft)}
+  .chip.dormant{color:var(--text-3)}
+  .chip.llm{color:var(--llm);border-color:color-mix(in srgb,var(--llm) 40%,var(--border));background:var(--llm-soft)}
+  .chip.lock{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,var(--border))}
+  .legend{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 18px}
+  .flow{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:10px 0}
+  .node{flex:1 1 140px;min-width:120px;background:var(--bg-surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+  .node b{display:block;font-size:12px}
+  .node span{display:block;color:var(--text-3);font-size:11px;margin-top:4px;overflow-wrap:anywhere}
+  .arrow{align-self:center;color:var(--accent-line);font-size:16px;flex:0 0 auto}
+  table{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--hairline);vertical-align:top}
+  th{color:var(--text-3);font-weight:620;font-size:11px}
+  code,.path{font-family:var(--font-num);font-size:11px;color:var(--text-2);overflow-wrap:anywhere;word-break:break-word}
+  details{border:1px solid var(--hairline);border-radius:10px;padding:8px 12px;margin:8px 0;background:var(--bg-surface-3)}
+  summary{cursor:pointer;font-weight:620}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media (max-width:860px){
+    .toc{display:none}.grid2{grid-template-columns:1fr}.main{padding:18px 14px 64px}
+    table{display:block;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain}
+  }
+  @media (max-width:560px){.titlebar{padding:0 12px;gap:8px}.titlebar>.sub{display:none}.theme-btn{padding:6px 8px}}
+  .callout{border:1px solid color-mix(in srgb,var(--accent-line) 48%,var(--border));padding:8px 12px;background:var(--accent-soft);border-radius:10px;margin:12px 0;font-size:var(--fs-sm)}
+
+  /* ── 판단 방법론 ─────────────────────────────────────────────────────────────
+     수치는 /api/desk/methodology 계약값만 주입한다(.mv 슬롯). 하드코딩 금지. */
+  .m-banner{display:none;border:1px solid color-mix(in srgb,var(--warn) 45%,var(--border));
+    background:var(--warn-soft);border-radius:10px;padding:8px 12px;margin:0 0 14px;font-size:var(--fs-sm)}
+  .m-banner.on{display:block}
+  .m-banner b{color:var(--warn)}
+  .m-banner .paths{color:var(--text-3);font-family:var(--font-num);font-size:10px;margin-top:6px;word-break:break-all}
+  .prose{max-width:74ch}
+  .mv{font-family:var(--font-num);color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .mv.miss{color:var(--text-3)}
+  .mv.list{white-space:normal}
+  .chip.prior{color:var(--llm);border-color:color-mix(in srgb,var(--llm) 40%,var(--border));background:var(--llm-soft)}
+  .chip.meas{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,var(--border));background:var(--ok-soft)}
+  .chip.conv{color:var(--text-2);border-style:dashed}
+  .mnote{border:1px solid var(--border);background:var(--bg-surface-3);border-radius:10px;
+    padding:10px 13px;margin:12px 0;font-size:var(--fs-sm);color:var(--text-2);max-width:82ch}
+  .mnote b{color:var(--text)}
+  .mgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+  table.dense th,table.dense td{padding:5px 8px}
+  table.dense td{font-size:var(--fs-xs)}
+  table.dense td.k{font-size:var(--fs-sm);font-weight:620;color:var(--text);white-space:nowrap}
+  .figure{background:var(--bg-surface-3);border:1px solid var(--hairline);border-radius:10px;padding:12px 12px 9px;margin:10px 0}
+  .figure svg{display:block;width:100%;height:auto}
+  .figcap{color:var(--text-2);font-size:var(--fs-xs);margin:8px 2px 0}
+  .fg-path{fill:none;stroke:var(--text-2);stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+  .fg-lvl{fill:none;stroke:var(--text-3);stroke-width:1;stroke-dasharray:3 3}
+  .fg-acc{fill:none;stroke:var(--accent);stroke-width:1.5}
+  .fg-acc-d{fill:none;stroke:var(--accent);stroke-width:1.2;stroke-dasharray:3 3}
+  .fg-ok{fill:none;stroke:var(--ok);stroke-width:1.4;stroke-dasharray:4 3}
+  .fg-err{fill:none;stroke:var(--err);stroke-width:1.4;stroke-dasharray:4 3}
+  .fg-step{fill:none;stroke:var(--err);stroke-width:1.6;stroke-linejoin:round}
+  .fg-box{fill:var(--bg-surface-2);stroke:var(--border);stroke-width:1}
+  .fg-conn{fill:none;stroke:var(--accent-line);stroke-width:1.2}
+  .fg-zone{fill:var(--accent-soft);stroke:var(--accent-line);stroke-width:.9}
+  .fg-t{fill:var(--text-2);font-size:8.5px;font-family:var(--font-ui)}
+  .fg-tk{fill:var(--text);font-size:9px;font-weight:650;font-family:var(--font-ui)}
+  .fg-bar{fill:var(--text-3)}
+  .fg-bar-on{fill:var(--accent)}
+  .fg-bar-2{fill:var(--border-strong)}
+  .fg-dot-ok{fill:var(--ok)}
+  .fg-dot-acc{fill:var(--accent)}
+  @media (max-width:860px){.mgrid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <span class="title-name">KAIV<b>ROS</b></span>
+    <span class="sub" style="margin:0">시스템 지도 · 코드 대조 2026-08-14</span>
+    <span class="spacer"></span>
+    <a class="theme-btn" href="/desk">← 데스크</a>
+    <button class="theme-btn" id="themeBtn" type="button">테마</button>
+  </div>
+  <div class="body">
+    <nav class="toc" id="toc">
+      <div class="group">보기</div>
+      <a href="#overview">한 장</a>
+      <a href="#processes">프로세스</a>
+      <div class="group">핵심</div>
+      <a href="#brief">브리핑</a>
+      <a href="#analysis">종목 분석</a>
+      <a href="#portfolio">포트폴리오 · 토스</a>
+      <a href="#shadow">섀도우 자동매매</a>
+      <div class="group">판단 방법론</div>
+      <a href="#method">방법론 총론</a>
+      <a href="#scan">스캔 깔때기</a>
+      <a href="#playbooks">전략 도해</a>
+      <a href="#grade">진입 등급</a>
+      <a href="#scoring">점수화 3계보</a>
+      <a href="#selection">선별 3경로</a>
+      <a href="#lifecycle">운용 · 측정</a>
+      <a href="#sources">데이터 원천</a>
+      <div class="group">기반</div>
+      <a href="#data">데이터 저장</a>
+      <a href="#realtime">실시간</a>
+      <a href="#llm">LLM 위치</a>
+      <a href="#dormant">안 도는 것</a>
+    </nav>
+    <div class="main">
+      <div class="wrap">
+        <h1>이 시스템이 실제로 하는 일</h1>
+        <p class="sub">문서 의도가 아니라 현재 코드·저장 경로·프로세스 경계다. 숫자는 이 페이지가 지어내지 않는다. 상태 배지는 코드 기본값과 승인 기록 기준이다.</p>
+        <div class="m-banner" id="mvBanner" role="status">
+          <span id="mvBannerText"></span>
+          <div class="paths" id="mvBannerPaths"></div>
+        </div>
+        <div class="legend">
+          <span class="chip live">LIVE 데스크가 씀</span>
+          <span class="chip worker">WORKER 분석 워커</span>
+          <span class="chip llm">LLM 로컬 14b</span>
+          <span class="chip off">RUNNER-OFF 봇 꺼짐</span>
+          <span class="chip dormant">DORMANT 코드만</span>
+          <span class="chip lock">LOCKED 실주문</span>
+        </div>
+        <div class="callout">대표님이 말한 핵심은 넷이다. <b>브리핑 · 종목 분석 · 포트폴리오(토스) · 섀도우</b>. 그 아래 스캔·시나리오·지식·측정은 이 넷을 먹이는 공급망이다. 공급망이 화면보다 커진 것이 무겁게 느껴지는 이유다.</div>
+
+        <h2 id="overview">한 장으로 본 흐름</h2>
+        <div class="card">
+          <div class="flow">
+            <div class="node"><b>1. 수집</b><span>KIS 시세 · DART/SEC · 봉 · 수급 · 인박스 PDF</span></div>
+            <span class="arrow">→</span>
+            <div class="node"><b>2. 사실 원장</b><span>CompanyAnalysis · ChartSeries · snapshot · quote_poll</span></div>
+            <span class="arrow">→</span>
+            <div class="node"><b>3. 사람 화면</b><span>브리핑 · 검색/분석 · 포폴 · 관심</span></div>
+            <span class="arrow">→</span>
+            <div class="node"><b>4. 선택 실행</b><span>섀도우 승인 → 반사실 체결. 실주문은 잠김</span></div>
+          </div>
+          <p class="note">LLM은 2→3 사이에만 앉는다. 사실 원장을 만들지 않고, 주문을 내지 않는다.</p>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <h3 style="margin-top:0">사람 하루 (러너 꺼져 있어도)</h3>
+            <p>앱 기동 = 데스크 + 분석 워커. 러너는 기본 미기동(<code>stock_desk.py --ensure</code>).</p>
+            <ol>
+              <li>브리핑: 마지막 <code>surface_snapshot.json</code> + 시세 폴</li>
+              <li>종목검색 → 분석 요청 마커 → 워커가 CompanyAnalysis</li>
+              <li>리서치 버튼 → 로컬 LLM 브리핑 캐시</li>
+              <li>편입 폼 → 목표 원장(주문 아님)</li>
+              <li>토스: 별도 one-shot 스크립트. 스케줄 미설치</li>
+            </ol>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0">봇 ON 하루 (섀도우)</h3>
+            <p>데스크 토글이 러너 수명과 진입 스위치를 같이 연다. 주문 클라이언트는 섀도우에서 호출되지 않는다.</p>
+            <ol>
+              <li>스캔 → 후보 파일 → 시나리오 큐</li>
+              <li>장전 LLM 계획(12개씩) → 승인 manifest</li>
+              <li>observe_loop가 호가/체결 가능 수량으로 반사실 fill</li>
+              <li>관리·청산 → ledger trade_events</li>
+              <li>장마감 측정·회고는 배치. 표본 부족이면 승격 금지</li>
+            </ol>
+          </div>
+        </div>
+
+        <h2 id="processes">누가 도나</h2>
+        <div class="card">
+          <table>
+            <thead><tr><th>프로세스</th><th>진입점</th><th>키</th><th>하는 일</th><th>지금</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>데스크</td>
+                <td><code>stockbot.surface.dashboard.app</code> · <code>/desk</code></td>
+                <td>무키</td>
+                <td>스냅샷·원장 직독. 쓰기는 요청 마커만. 주문 import 0</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>분석 워커</td>
+                <td><code>scripts/ops/stock_analysis_worker.py</code></td>
+                <td>KIS_QUOTE_* (계좌 필드 없음) + DART</td>
+                <td>분석 job · 시세 폴 · 실시간 분봉 WS · 포폴 원장 write · 리포트 인박스</td>
+                <td><span class="chip worker">WORKER</span></td>
+              </tr>
+              <tr>
+                <td>트레이드 러너</td>
+                <td><code>stockbot.app.runner</code></td>
+                <td>KIS 전체</td>
+                <td>스캔 · 섀도우 체결 · 관리 · surface export · 장전 LLM 계획</td>
+                <td><span class="chip off">기본 OFF</span></td>
+              </tr>
+              <tr>
+                <td>토스 동기화</td>
+                <td><code>scripts/sync_toss_positions.py</code></td>
+                <td>전용 0600 env · GET-only</td>
+                <td>accounts/holdings 조회 → 외부 브로커 스냅샷. 주문 endpoint 금지</td>
+                <td><span class="chip dormant">수동 one-shot</span></td>
+              </tr>
+              <tr>
+                <td>Discord</td>
+                <td><code>stockbot.surface.discord.main</code></td>
+                <td>무키 강제</td>
+                <td>표시·브리핑. 스캔/워치는 마커만</td>
+                <td><span class="chip dormant">별도 표면</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="note">구 화면 index.html은 은퇴했다(대표님 승인 2026-08-16). <code>/</code>와 <code>/desk</code> 모두 데스크 셸을 서빙한다.</p>
+        </div>
+
+        <h2 id="brief">1. 브리핑</h2>
+        <p class="sub">화면은 숫자를 다시 계산하지 않는다. 러너(또는 마지막 export)가 만든 스냅샷을 투영한다.</p>
+        <div class="flow">
+          <div class="node"><b>provider / 스캔</b><span>지수·뉴스·수급·후보</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>surface_export</b><span>surface_snapshot.v1 1파일</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>build_market_brief</b><span>장전/장중/장마감 결정론 섹션</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>desk renderBrief</b><span>/api/surface 직독</span></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">두 층이 겹쳐 있다</h3>
+          <table>
+            <thead><tr><th>층</th><th>모듈</th><th>LLM</th><th>저장</th><th>언제 갱신</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>사실 브리핑</td>
+                <td><code>stockbot/analysis/build_market_brief.py</code></td>
+                <td>없음. 스냅샷 필드 조립</td>
+                <td>스냅샷 안 <code>market_briefs.kinds.{PREMARKET,INTRADAY,POSTMARKET}</code></td>
+                <td>export 때. 봇 OFF면 마지막 파일</td>
+              </tr>
+              <tr>
+                <td>해석 브리핑</td>
+                <td><code>stockbot/analysis/interpretation_brief.py</code></td>
+                <td><span class="chip llm">qwen2.5:14b</span> fail-soft. 뉴스 제목 환각 시 전체 폐기</td>
+                <td><code>data/state/interpretation_brief.json</code></td>
+                <td>러너 데몬. 스캔/지식 바뀌면 1회, live 시각만 바뀌면 15분 쿨다운</td>
+              </tr>
+              <tr>
+                <td>장마감 회고</td>
+                <td><code>stockbot/learning/measurement/eod_review_brief.py</code></td>
+                <td><span class="chip llm">14b</span> 청산 0건이면 호출 자체를 안 함</td>
+                <td>EOD 배치 산출</td>
+                <td><code>scripts/run_eod_review.py</code>. 러너 OFF·청산 없으면 빈 카드가 정상</td>
+              </tr>
+              <tr>
+                <td>Discord /brief</td>
+                <td><code>stockbot/surface/discord/brief_writer.py</code></td>
+                <td>짧은 설명만, 실패해도 7섹션 브리핑은 완결</td>
+                <td>후보 파일 직독</td>
+                <td>데스크 브리핑과 다른 계약. 일상 정본 아님</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>데스크 브리핑 카드가 실제로 읽는 것: 국면 해석, 미장/국장 보드, 후보 상위, 관심 미니, 섹터, 매크로, 수급, 퍼널, 캘린더. 값이 없으면 카드를 지우지 않고 <code>blank_reason</code>을 남긴다.</p>
+          <details>
+            <summary>해석 LLM이 봇에 미치는 영향 (주문 아님)</summary>
+            <p><code>add_caution</code>·뉴스 severity·섹터 힌트는 러너가 불타기 보류/강등에 소비할 수 있다. 최종 주문권은 Risk/Policy. 러너가 꺼져 있으면 이 소비 경로도 같이 멈춘다. 화면 문장만 남는 것과 집행 게이트는 다르다.</p>
+          </details>
+        </div>
+
+        <h2 id="analysis">2. 종목 분석</h2>
+        <p class="sub">검색은 유니버스 인덱스 조회다. 분석은 워커가 자격증명으로 사실 원장을 만들고, LLM은 그 위에 리서치 문장만 얹는다.</p>
+        <div class="flow">
+          <div class="node"><b>검색</b><span>/api/universe/search</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>ANALYZE job</b><span>data/state/analysis_jobs/</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>워커</b><span>analyze_stock → KR/US producer</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>원장</b><span>CompanyAnalysis + ChartSeries</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>리서치 LLM</b><span>버튼. 같은 revision은 캐시</span></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">사람 클릭 경로</h3>
+          <ol>
+            <li>데스크 <code>POST /api/stock/analyze</code>가 PENDING 마커만 쓴다. 대시보드는 KIS를 부르지 않는다.</li>
+            <li>워커가 <code>scripts/analyze_stock.py --next-pending</code>을 실행한다. KR은 DART·KIS·수급, US는 SEC·Finnhub·KIS 해외시세.</li>
+            <li>결과: <code>data/observe/company_analysis/KR_005930.json</code> (최신 revision) + <code>data/observe/chart_series/KR_005930_1d.json</code> 등.</li>
+            <li>화면 탭(재무·사업·수급·차트…)은 이 원장의 Quick/Full view다. 결정론. LLM 없음.</li>
+            <li>리서치 버튼 <code>POST /api/stock/research</code>가 공통 판단 패킷을 만든 뒤 <code>generate_company_research_advice</code>를 호출한다. 사실 시트 48KB 캡, 출력 JSON 스키마, 권한 <code>RESEARCH_ONLY</code>.</li>
+          </ol>
+          <h3>자동 트리거</h3>
+          <p><code>core_screen_analysis_trigger</code>가 스크린 상위 종목에 분석 job을 넣을 수 있다. 스캔 후보의 <code>EVALUATE_SCENARIOS</code> job은 분석 revision + 후보 identity가 있을 때만 시나리오 좌표를 만든다. 근거 없으면 <code>REJECTED</code>를 영속하고 좌표를 만들지 않는다.</p>
+          <h3>저장</h3>
+          <table>
+            <thead><tr><th>산출</th><th>경로</th><th>누가 씀</th><th>누가 읽음</th></tr></thead>
+            <tbody>
+              <tr><td>분석 정본</td><td><code>data/observe/company_analysis/&lt;MKT&gt;_&lt;SYM&gt;.json</code></td><td>워커</td><td>데스크, 리서치, 시나리오 평가</td></tr>
+              <tr><td>차트 정본</td><td><code>data/observe/chart_series/&lt;MKT&gt;_&lt;SYM&gt;_&lt;interval&gt;.json</code></td><td>워커</td><td>/api/stock/chart · latest</td></tr>
+              <tr><td>판단 패킷</td><td><code>data/state/company_decision_packets/</code></td><td>데스크 리서치 요청</td><td>리서치·보유 조언 공통 사실</td></tr>
+              <tr><td>리서치 캐시</td><td><code>data/state/company_research_advice/&lt;MKT&gt;_&lt;SYM&gt;.json</code></td><td>로컬 LLM</td><td>같은 fingerprint면 재호출 0</td></tr>
+              <tr><td>시나리오 평가</td><td><code>data/observe/scenario_evaluations/</code></td><td>평가 job</td><td>스캔/관심/섀도우 승인</td></tr>
+            </tbody>
+          </table>
+          <p class="note">차트 화면은 판단 revision을 바꾸지 않는다. 표시만 최신 ChartSeries + 정규장 WS 부분봉을 합성한다.</p>
+        </div>
+
+        <h2 id="portfolio">3. 포트폴리오 · 토스</h2>
+        <p class="sub">목표는 계획 원장이다. 토스 스냅샷은 조회다. 둘 다 주문이 아니다.</p>
+        <div class="grid2">
+          <div class="card">
+            <h3 style="margin-top:0">사람 편입 루프</h3>
+            <ol>
+              <li>분석 화면에서 목표가·논지·무효화를 넣는다. 초안 버튼만 LLM(<code>thesis_draft</code>, 영속 0).</li>
+              <li><code>POST /api/portfolio/jobs</code>가 <code>portfolio_admission_jobs/</code> 마커만 쓴다.</li>
+              <li>워커 혼자 <code>data/ledger/&lt;mode&gt;/portfolio_targets.json</code>과 <code>portfolio_events.jsonl</code>을 쓴다. 2-writer 금지.</li>
+              <li>봇 ON이면 목표 대비 드리프트 → 제안 → 섀도우 체결 → equity 수렴. 봇 OFF면 목표만 남는다.</li>
+              <li>RETARGET은 같은 job 경로. 보유 조언(<code>position_advisor</code>)은 요청 시 LLM, <code>ADVISORY_ONLY</code>.</li>
+            </ol>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0">토스 · 수동 보유</h3>
+            <p>세 lane이 섞이지 않는다.</p>
+            <table>
+              <thead><tr><th>lane</th><th>파일</th><th>의미</th></tr></thead>
+              <tbody>
+                <tr><td>토스 관측</td><td><code>data/state/external_broker_snapshot.json</code></td><td>브로커가 본 잔고. GET holdings only</td></tr>
+                <tr><td>토스 주석</td><td><code>external_position_annotations.json</code></td><td>사람이 붙인 논지. 브로커와 분리</td></tr>
+                <tr><td>손입력 보유</td><td><code>manual_positions.json</code></td><td>평단·수량 주장. 체결 증거 아님</td></tr>
+              </tbody>
+            </table>
+            <p>토스 producer는 runner/surface/주문 모듈을 import하지 않는다. 2026-07-30 제한 probe는 holdings 0·주문 0. <b>스케줄 설치와 자동매매 소비는 미승인</b>이라 일상 동기화는 코드만 있다.</p>
+          </div>
+        </div>
+        <div class="card">
+          <p>화면 소스: <code>/api/portfolio</code>(NAV·목표), <code>/api/shadow_perf</code>(반사실 성과), <code>/api/cohort</code>(EOD net-R), <code>/api/core_screen</code>(장기 스크린 — 편입 버튼이 아님), <code>/api/shadow</code>(스캐너 측정 — 과필터·태그 lift·채택 적중률).</p>
+          <p>Position Review는 같은 종목이어도 <code>BOT_SHADOW</code>와 <code>MANUAL_EXTERNAL</code>을 다른 position id·권한으로 보여 준다. 수동 상세는 시나리오를 합성하지 않는다.</p>
+        </div>
+
+        <h2 id="shadow">4. 섀도우 자동매매</h2>
+        <p class="sub">반사실 원장이다. 호가와 체결 가능 수량으로 fill을 기록하고, 증권사 주문 API는 부르지 않는다. 실주문은 3중 게이트 + kill + risk + execute 한 곳으로 잠겨 있다.</p>
+        <div class="flow">
+          <div class="node"><b>스캔</b><span>universe → quality → scout → specialist → rank</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>후보 파일</b><span>data/observe/candidates/</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>시나리오 큐</b><span>playbook+entry+stop 없으면 미적재</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>장전 LLM 계획</b><span>12개 batch · 승인 manifest</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>observe fill</b><span>quote age · partial · gap</span></div>
+          <span class="arrow">→</span>
+          <div class="node"><b>관리 · 청산</b><span>고정 계획-R · net-R</span></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">승인 게이트</h3>
+          <p><code>stockbot/app/runtime/shadow_approval.py</code>는 LLM 제안을 현재 exact 시나리오와 대조해 allow-list만 만든다. 브로커 능력 0. 승인 없는 entry 0이 계약이다.</p>
+          <p>비교 book 세 갈래(코드 배선됨, 러너 ON일 때만 돈다):</p>
+          <ul>
+            <li><code>LLM_SELECTED</code> — 모델이 고른 군</li>
+            <li><code>DETERMINISTIC_BASELINE</code> — 규칙 적격 전체</li>
+            <li><code>ELIGIBLE_NOT_SELECTED</code> — 적격인데 모델이 안 고른 군</li>
+          </ul>
+          <p>세 book은 candidate/quote를 공유하고 state/journal/자본은 격리한다. 적격 청산 표본이 부족하면 <code>comparison_ready=false</code>이고 LLM 증분가치 판정·승격은 금지다.</p>
+          <p>US는 <code>us_trade/</code> 별도 러너·book. 데스크 미장 탭은 표시 전용이다.</p>
+          <details>
+            <summary>스캔 라벨과 진입 권한은 다르다</summary>
+            <p>SCREENER_* 15종은 왜 뽑혔는지 표시·측정용이고 단독으로 큐에 못 들어간다. 진입은 playbook grant + 좌표가 있을 때만. 검색식 이름을 매수 신호로 읽으면 허수 시나리오가 된다.</p>
+          </details>
+        </div>
+
+        <h2 id="method">판단 방법론 — 무엇을 보고 무엇을 근거로 고르나</h2>
+        <p class="sub prose">여기부터는 “어디에 무엇이 있나”가 아니라 <b>판단의 규칙</b>이다. 종목을 뽑는 기준, 점수를 만드는 계보, 후보·관심·포폴로 갈라지는 경로, 들어간 뒤의 사다리, 그리고 그 판단이 맞았는지 재는 계약까지.</p>
+        <div class="mnote">
+          <b>이 절의 숫자는 화면이 만들지 않는다.</b> 페이지 로드 때 <code>GET /api/desk/methodology</code>(<code>desk_methodology.v1</code>)를 읽어 계약값을 <b>변환 없이 그대로</b> 슬롯에 넣는다. 숫자에 마우스를 올리면 그 값이 온 계약 키가 보인다. 계약이 없거나 키가 비면 <b>—</b> 로 두고 상단 배너가 몇 개가 비었는지 말한다 — 임의값으로 채우지 않는다.
+        </div>
+        <div class="legend">
+          <span class="chip prior">prior 문헌 출발점 · 미측정</span>
+          <span class="chip meas">측정 실측으로 조정됨</span>
+          <span class="chip conv">관례 표시·운영 관례</span>
+        </div>
+        <div class="figure">
+          <svg viewBox="0 0 900 192" role="img" aria-label="수집에서 스캔 깔때기, 종목분석, 점수화 3계보, 선별 3경로, 섀도우 운용, 측정까지 이어지는 전체 판단 파이프라인 도해">
+            <defs>
+              <marker id="mArrow" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M0 0 L8 4 L0 8 z" class="fg-dot-acc"/>
+              </marker>
+            </defs>
+            <rect x="8" y="16" width="104" height="38" rx="6" class="fg-box"/>
+            <text x="60" y="39" text-anchor="middle" class="fg-tk">수집</text>
+            <rect x="136" y="16" width="104" height="38" rx="6" class="fg-box"/>
+            <text x="188" y="39" text-anchor="middle" class="fg-tk">스캔</text>
+            <rect x="264" y="16" width="104" height="38" rx="6" class="fg-box"/>
+            <text x="316" y="39" text-anchor="middle" class="fg-tk">종목분석</text>
+            <rect x="392" y="16" width="104" height="38" rx="6" class="fg-box"/>
+            <text x="444" y="39" text-anchor="middle" class="fg-tk">점수화</text>
+            <rect x="520" y="16" width="104" height="38" rx="6" class="fg-box"/>
+            <text x="572" y="39" text-anchor="middle" class="fg-tk">선별</text>
+            <rect x="648" y="16" width="104" height="38" rx="6" class="fg-box"/>
+            <text x="700" y="39" text-anchor="middle" class="fg-tk">섀도우 운용</text>
+            <rect x="776" y="16" width="104" height="38" rx="6" class="fg-box"/>
+            <text x="828" y="39" text-anchor="middle" class="fg-tk">측정</text>
+            <line x1="114" y1="35" x2="132" y2="35" class="fg-conn" marker-end="url(#mArrow)"/>
+            <line x1="242" y1="35" x2="260" y2="35" class="fg-conn" marker-end="url(#mArrow)"/>
+            <line x1="370" y1="35" x2="388" y2="35" class="fg-conn" marker-end="url(#mArrow)"/>
+            <line x1="498" y1="35" x2="516" y2="35" class="fg-conn" marker-end="url(#mArrow)"/>
+            <line x1="626" y1="35" x2="644" y2="35" class="fg-conn" marker-end="url(#mArrow)"/>
+            <line x1="754" y1="35" x2="772" y2="35" class="fg-conn" marker-end="url(#mArrow)"/>
+            <path d="M444 54 L444 68 L378 68 L378 166" class="fg-conn"/>
+            <line x1="378" y1="102" x2="390" y2="102" class="fg-conn" marker-end="url(#mArrow)"/>
+            <line x1="378" y1="134" x2="390" y2="134" class="fg-conn" marker-end="url(#mArrow)"/>
+            <line x1="378" y1="166" x2="390" y2="166" class="fg-conn" marker-end="url(#mArrow)"/>
+            <rect x="392" y="90" width="104" height="24" rx="5" class="fg-box"/>
+            <text x="444" y="105" text-anchor="middle" class="fg-t">스크린</text>
+            <rect x="392" y="122" width="104" height="24" rx="5" class="fg-box"/>
+            <text x="444" y="137" text-anchor="middle" class="fg-t">지평 점수</text>
+            <rect x="392" y="154" width="104" height="24" rx="5" class="fg-box"/>
+            <text x="444" y="169" text-anchor="middle" class="fg-t">외부 컨텍스트</text>
+            <path d="M572 54 L572 68 L506 68 L506 166" class="fg-conn"/>
+            <line x1="506" y1="102" x2="518" y2="102" class="fg-conn" marker-end="url(#mArrow)"/>
+            <line x1="506" y1="134" x2="518" y2="134" class="fg-conn" marker-end="url(#mArrow)"/>
+            <line x1="506" y1="166" x2="518" y2="166" class="fg-conn" marker-end="url(#mArrow)"/>
+            <rect x="520" y="90" width="104" height="24" rx="5" class="fg-box"/>
+            <text x="572" y="105" text-anchor="middle" class="fg-t">시나리오 큐</text>
+            <rect x="520" y="122" width="104" height="24" rx="5" class="fg-box"/>
+            <text x="572" y="137" text-anchor="middle" class="fg-t">관심종목</text>
+            <rect x="520" y="154" width="104" height="24" rx="5" class="fg-box"/>
+            <text x="572" y="169" text-anchor="middle" class="fg-t">포폴 제안</text>
+          </svg>
+          <p class="figcap">가로축이 하루의 순서다. 점수화와 선별만 세로로 갈라진다 — 점수는 <b>세 계보가 서로 다른 질문에 답하고</b>(§점수화 3계보), 선별은 <b>세 경로가 서로 다른 권한을 갖는다</b>(§선별 3경로). 시나리오 큐만 진입 권위를 갖고 나머지 둘은 사람 화면이다.</p>
+        </div>
+        <div class="mnote">
+          <b>레터 등급(A·B·C)은 이 시스템에 두 곳뿐이고, 둘은 같은 뜻이 아니다.</b> ①<b>Conviction 등급</b> = 진입 시 <b>사이즈 배수</b>다(A가 크게 산다는 뜻이지 좋은 회사라는 뜻이 아니다). ②<b>지평 점수 등급</b> = “얼마나 좋은 회사·자리인가”의 <b>연구 전용</b> 판정이고 주문 입력이 아니다. 한 종목이 지평 A · Conviction C 일 수 있다 — 좋은 회사인데 지금 자리가 나쁘다는 뜻이다.
+        </div>
+
+        <h2 id="scan">스캔 — 종목을 뽑는 깔때기</h2>
+        <p class="sub prose">스캔은 “살 종목”을 고르지 않는다. <b>오늘 감시할 자격</b>을 고른다. 매 단계는 뒤 단계의 계산비용을 감당할 만한 후보만 남기는 컷이고, 마지막 랭킹만이 순서를 정한다.</p>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>단계</th><th>무엇을 보나</th><th>컷</th><th>성격</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="k">유니버스</td>
+                <td>시총 · 일 거래대금. 가격 밴드는 폐지(고가 우량주가 조용히 빠지던 문제).<br><span class="mv" data-mv="kr_scan.universe.liquidity_floor.reason">—</span></td>
+                <td>시총 ≥ <span class="mv" data-mv="kr_scan.universe.min_market_cap_krw" data-mv-fmt="krw">—</span> KRW · 거래대금 ≥ <span class="mv" data-mv="kr_scan.universe.min_turnover_krw" data-mv-fmt="krw">—</span> KRW</td>
+                <td><span class="chip conv">운영 컷</span></td>
+              </tr>
+              <tr>
+                <td class="k">품질 게이트</td>
+                <td>봉 결손 · 비유한값 · 데이터 신선도. 판단 이전의 “이 데이터를 믿을 수 있나”</td>
+                <td>불합격은 탈락(0으로 강등하지 않음)</td>
+                <td><span class="chip conv">불변식</span></td>
+              </tr>
+              <tr>
+                <td class="k">Scout</td>
+                <td>거래량 이상(RVOL)과 <b>핵심 레벨 근접</b> 둘만. 싸게 전 종목에 돌린다</td>
+                <td>가중 RVOL <span class="mv" data-mv="kr_scan.scout.rvol_weight" data-mv-fmt="pct">—</span> · 레벨 <span class="mv" data-mv="kr_scan.scout.level_weight" data-mv-fmt="pct">—</span>, score ≥ <span class="mv" data-mv="kr_scan.scout.score_min">—</span>, RVOL ≥ <span class="mv" data-mv="kr_scan.scout.rvol_min">—</span></td>
+                <td><span class="chip prior">prior</span></td>
+              </tr>
+              <tr>
+                <td class="k">구조 구제</td>
+                <td>피벗에 바짝 붙은 조용한 베이스를 RVOL 하한이 관측 전에 버리던 편향을 푼다</td>
+                <td>레벨 ≥ <span class="mv" data-mv="kr_scan.scout.rescue_level_min">—</span> 이면 RVOL ≥ <span class="mv" data-mv="kr_scan.scout.rescue_rvol_min">—</span> 로 완화</td>
+                <td><span class="chip prior">prior</span></td>
+              </tr>
+              <tr>
+                <td class="k">분류</td>
+                <td>이 후보가 어떤 <b>성격</b>인가 — 이벤트 · 갭 · 모멘텀 · ORB · VWAP · 레벨 근접</td>
+                <td>RVOL 이벤트 <span class="mv" data-mv="kr_scan.classifier.rvol_event_min">—</span> · 모멘텀 <span class="mv" data-mv="kr_scan.classifier.rvol_momentum_min">—</span> · ORB <span class="mv" data-mv="kr_scan.classifier.rvol_orb_min">—</span> · 갭 <span class="mv" data-mv="kr_scan.classifier.gap_pct_threshold">—</span> · VWAP <span class="mv" data-mv="kr_scan.classifier.vwap_tolerance_pct">—</span> · 레벨 <span class="mv" data-mv="kr_scan.classifier.near_level_atr_mult">—</span> ATR</td>
+                <td><span class="chip prior">prior</span></td>
+              </tr>
+              <tr>
+                <td class="k">스페셜리스트</td>
+                <td>성격에 맞는 엔진만 라우팅해 무겁게 본다 — 패턴 · 구조 · 수급 · 재무</td>
+                <td>엔진 <span class="mv" data-mv="kr_scan.engines.total" data-mv-fmt="int">—</span>종(상시 <span class="mv" data-mv="kr_scan.engines.by_category.always" data-mv-fmt="int">—</span> · 일봉구조 <span class="mv" data-mv="kr_scan.engines.by_category.daily" data-mv-fmt="int">—</span> · 보강 <span class="mv" data-mv="kr_scan.engines.by_category.enrich" data-mv-fmt="int">—</span>)</td>
+                <td><span class="chip conv">선언 레지스트리</span></td>
+              </tr>
+              <tr>
+                <td class="k">Family 집계</td>
+                <td>유동성 · 거래량 · 추세 · 레벨 · 이벤트 · 레짐 · 리스크 · 플레이북 8축</td>
+                <td>축마다 <b>MAX</b>(평균 금지 — 강한 한 표가 평범한 다수에 희석되면 안 된다)</td>
+                <td><span class="chip conv">설계</span></td>
+              </tr>
+              <tr>
+                <td class="k">랭킹</td>
+                <td>타이밍(scout)과 質(단타·스윙 prior)을 각각 횡단면 등수로 바꿔 <b>평균</b>. 결측은 중립 50으로 수축</td>
+                <td>상위 <span class="mv" data-mv="kr_scan.top_n.live_defaults" data-mv-fmt="int">—</span>종목을 후보 파일로</td>
+                <td><span class="chip prior">prior</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="mnote">
+            <b>랭킹에 family 점수는 쓰이지 않는다.</b> 8축 family 점수는 계산·기록되지만 순서에 관여하지 않는다 — 과거 가중합이 검증되지 않은 채 랭킹과 탈락 집계를 동시에 오염시킨 적이 있어 걷어냈다. 質은 별도 채널(단타/스윙 프로파일)로 들어가고, family 점수는 <b>측정·보정용</b>으로만 남는다.
+          </div>
+          <h3>후보에 붙는 라벨은 두 개다</h3>
+          <p class="prose">한 줄에 전략 이름이 두 번 나오는 이유다. ①<b>스캔 전략</b> = <i>무엇이 이 종목을 뽑았나</i>(출처 라벨). ②<b>진입 전략</b> = <i>무엇을 기다리고 있나</i>(현재 대기 상태). 둘의 대응은 스캔→진입 정합 매트릭스 한 곳이 소유한다.</p>
+          <p class="prose">후보 성격 어휘: <span class="mv list" data-mv="kr_scan.vocabulary.candidate_types">—</span></p>
+          <p class="prose">진입 플레이북 어휘(엔진이 부여할 수 있는 권한): <span class="mv list" data-mv="kr_scan.engines.entry_setup_playbooks">—</span></p>
+          <p class="prose">진입 대기 어휘(2차 라벨): <span class="mv list" data-mv="kr_scan.entry_strategy_labels">—</span></p>
+          <p class="prose">활성화 조건 어휘(진입 전에 확인하는 것): <span class="mv list" data-mv="kr_scan.vocabulary.activation_conditions">—</span></p>
+          <details>
+            <summary>검색식(SCREENER)은 왜 매수 신호가 아닌가</summary>
+            <p class="prose">검색식(<span class="mv list" data-mv="selection.watchlist.screener_tags">—</span>)은 “왜 뽑혔는지”를 남기는 <b>출처·측정 라벨</b>이다. 단독으로는 시나리오 큐에 못 들어간다 — 진입은 플레이북 권한과 좌표(진입가·손절)가 둘 다 있을 때만 성립한다. 검색식 이름을 매수 신호로 읽으면 좌표 없는 허수 시나리오가 생긴다.</p>
+          </details>
+        </div>
+
+        <h2 id="playbooks">대표 전략 — 무엇을 보고 “자리”라고 하나</h2>
+        <p class="sub prose">아래 다섯은 실제로 배선된 셋업의 <b>기하</b>다. 그림에는 데이터 이름만 있고 해석은 그림 밖 본문에 둔다.</p>
+        <div class="mgrid">
+          <div class="figure">
+            <svg viewBox="0 0 340 172" role="img" aria-label="오프닝 레인지 돌파 도해. 장 시작 5분 레인지 상단과 하단, 상단 돌파 지점의 진입과 레인지 하단의 손절, 돌파 봉의 거래량 서지, 접속매매 종료 시각 경계를 표시">
+              <rect x="34" y="58" width="34" height="30" class="fg-zone"/>
+              <line x1="34" y1="58" x2="316" y2="58" class="fg-lvl"/>
+              <line x1="34" y1="88" x2="316" y2="88" class="fg-lvl"/>
+              <polyline points="34,78 44,70 52,84 60,64 68,60 78,50 90,56 102,44 118,48 134,36 152,40 172,30 196,34 220,24 248,28 276,20 300,24" class="fg-path"/>
+              <circle cx="78" cy="50" r="3.4" class="fg-dot-ok"/>
+              <text x="84" y="46" class="fg-t">진입</text>
+              <text x="36" y="54" class="fg-t">5분 레인지 상단</text>
+              <text x="36" y="99" class="fg-t">5분 레인지 하단 · 손절</text>
+              <line x1="306" y1="20" x2="306" y2="128" class="fg-lvl"/>
+              <text x="302" y="16" text-anchor="end" class="fg-t">접속매매 종료</text>
+              <line x1="34" y1="158" x2="316" y2="158" class="fg-lvl"/>
+              <rect x="40" y="148" width="10" height="10" class="fg-bar"/>
+              <rect x="56" y="146" width="10" height="12" class="fg-bar"/>
+              <rect x="72" y="132" width="10" height="26" class="fg-bar-on"/>
+              <rect x="88" y="149" width="10" height="9" class="fg-bar"/>
+              <rect x="104" y="144" width="10" height="14" class="fg-bar"/>
+              <rect x="120" y="150" width="10" height="8" class="fg-bar"/>
+              <rect x="136" y="145" width="10" height="13" class="fg-bar"/>
+              <text x="152" y="157" class="fg-t">거래량 · 서지 봉</text>
+            </svg>
+            <p class="figcap"><b>ORB</b> — 장 시작부터 <span class="mv" data-mv="kr_scan.playbooks.orb.range_end_trigger_5m">—</span> 까지의 <b>5분 레인지가 트리거의 단일 기준</b>이고, <span class="mv" data-mv="kr_scan.playbooks.orb.range_end_measurement_15m">—</span> 까지의 15분 레인지는 <b>측정용으로만</b> 함께 찍는다(둘을 섞으면 어느 쪽이 진입 근거였는지 사후에 알 수 없다). 돌파는 <b>종가</b>로 확인하고, 같은 봉의 거래량이 직전 <span class="mv" data-mv="kr_scan.playbooks.orb.volume_lookback_bars" data-mv-fmt="int">—</span>봉 평균의 <span class="mv" data-mv="kr_scan.playbooks.orb.volume_surge_mult" data-mv-fmt="ratio">—</span>배 이상이어야 한다. 종가 단일가 경매 구간은 돌파·거래량 기준에서 제외한다 — 연속매매 전략이라 경매 체결을 섞으면 기준이 오염된다. 근거 = Zarattini·Aziz 2023 · 한국시장 첫 10분 변동성 최대 관측.</p>
+          </div>
+          <div class="figure">
+            <svg viewBox="0 0 340 152" role="img" aria-label="VWAP 리클레임과 눌림 리테스트 도해. VWAP 곡선 아래로 이탈한 가격이 다시 위로 회복하는 지점과, 이후 고점에서 물러나 VWAP 근처를 되짚는 지점을 표시">
+              <polyline points="20,96 68,92 116,87 164,83 212,79 260,75 320,71" class="fg-acc"/>
+              <text x="322" y="68" text-anchor="end" class="fg-t">VWAP</text>
+              <polyline points="20,88 38,98 56,108 74,112 92,104 110,88 130,72 150,60 168,52 188,60 206,72 222,79 240,68 262,56 288,44 320,36" class="fg-path"/>
+              <circle cx="110" cy="88" r="3.4" class="fg-dot-ok"/>
+              <text x="98" y="126" class="fg-t">리클레임</text>
+              <line x1="110" y1="92" x2="110" y2="118" class="fg-lvl"/>
+              <circle cx="222" cy="79" r="3.4" class="fg-dot-acc"/>
+              <text x="210" y="126" class="fg-t">눌림 리테스트</text>
+              <line x1="222" y1="83" x2="222" y2="118" class="fg-lvl"/>
+              <line x1="20" y1="140" x2="320" y2="140" class="fg-lvl"/>
+              <text x="20" y="150" class="fg-t">장중 경과</text>
+            </svg>
+            <p class="figcap"><b>VWAP 리클레임 / 눌림</b> — 두 형상은 <b>다른 셋업</b>이라 성과 귀속을 섞지 않는다. 리클레임 = 아래로 이탈했던 가격이 앵커 VWAP 위를 되찾는 순간이 진입 권한. 눌림 리테스트 = <b>이탈 이력이 없는 채</b> 세션 고가에서 물러나 VWAP 근처(<span class="mv" data-mv="kr_scan.playbooks.vwap.pullback_near_vwap_pct" data-mv-fmt="ratio">—</span>% 이내)까지 되돌린 상태 — 신고가에 바짝 붙어 있으면 추격이라 자격이 아니다.</p>
+          </div>
+          <div class="figure">
+            <svg viewBox="0 0 340 158" role="img" aria-label="변동성 수축 패턴 스윙 돌파 도해. 고정 길이 베이스 구간에서 진폭이 점점 얕아지는 세 번의 수축과 피벗 수평선, 그 위 돌파 지점을 표시">
+              <line x1="24" y1="44" x2="320" y2="44" class="fg-lvl"/>
+              <text x="26" y="40" class="fg-t">피벗</text>
+              <polyline points="24,116 46,56 62,98 84,52 104,80 126,50 142,70 164,48 178,60 198,46 210,54 232,45 246,38 268,26 292,20 320,14" class="fg-path"/>
+              <text x="66" y="112" class="fg-t">수축 ①</text>
+              <text x="112" y="94" class="fg-t">수축 ②</text>
+              <text x="166" y="84" class="fg-t">수축 ③</text>
+              <circle cx="246" cy="38" r="3.4" class="fg-dot-ok"/>
+              <text x="252" y="34" class="fg-t">진입</text>
+              <path d="M24 136 L24 141 L232 141 L232 136" class="fg-lvl"/>
+              <text x="128" y="152" text-anchor="middle" class="fg-t">고정 베이스 구간</text>
+            </svg>
+            <p class="figcap"><b>스윙 돌파 (VCP 대표)</b> — 수축이 <span class="mv" data-mv="kr_scan.playbooks.vcp.min_contractions" data-mv-fmt="int">—</span>회 이상 <b>점점 얕아지고</b>, 거래량이 마르는 것이 조건이다. 베이스 구간은 <span class="mv" data-mv="kr_scan.playbooks.vcp.base_window_bars" data-mv-fmt="int">—</span>봉으로 <b>고정</b>이다 — 최적 길이를 데이터에서 고르면 그 자체가 미래를 훔치는 짓이라, 이 계열 패턴 전부가 고정창 + 최신 완료봉 제외 규율을 공유한다. 패턴 계열은 전부 같은 스윙 돌파 플레이북으로 모인다.</p>
+          </div>
+          <div class="figure">
+            <svg viewBox="0 0 340 158" role="img" aria-label="외국인과 기관 동반 순매수 연속일 도해. 세션별 두 주체의 순매수 막대와 0선, 동반 순매수가 연속된 구간, 그 위 가격 곡선을 표시">
+              <polyline points="30,44 78,40 126,34 174,30 222,22 270,18 314,12" class="fg-path"/>
+              <text x="316" y="10" text-anchor="end" class="fg-t">가격</text>
+              <line x1="24" y1="100" x2="320" y2="100" class="fg-lvl"/>
+              <text x="24" y="112" class="fg-t">순매수 0</text>
+              <rect x="42" y="100" width="11" height="16" class="fg-bar"/>
+              <rect x="55" y="100" width="11" height="10" class="fg-bar-2"/>
+              <rect x="104" y="82" width="11" height="18" class="fg-bar-on"/>
+              <rect x="117" y="88" width="11" height="12" class="fg-bar-2"/>
+              <rect x="166" y="74" width="11" height="26" class="fg-bar-on"/>
+              <rect x="179" y="84" width="11" height="16" class="fg-bar-2"/>
+              <rect x="228" y="80" width="11" height="20" class="fg-bar-on"/>
+              <rect x="241" y="86" width="11" height="14" class="fg-bar-2"/>
+              <rect x="290" y="100" width="11" height="12" class="fg-bar"/>
+              <rect x="303" y="100" width="11" height="8" class="fg-bar-2"/>
+              <path d="M100 132 L100 137 L256 137 L256 132" class="fg-lvl"/>
+              <text x="178" y="148" text-anchor="middle" class="fg-t">동반 순매수 연속 구간</text>
+              <rect x="24" y="122" width="8" height="8" class="fg-bar-on"/>
+              <text x="36" y="129" class="fg-t">외국인</text>
+              <rect x="70" y="122" width="8" height="8" class="fg-bar-2"/>
+              <text x="82" y="129" class="fg-t">기관</text>
+            </svg>
+            <p class="figcap"><b>수급 연속(streak)</b> — 외국인과 기관이 <b>동시에</b> 순매수한 날이 <span class="mv" data-mv="kr_scan.playbooks.supply_streak.min_streak_days" data-mv-fmt="int">—</span>일 이상 이어질 때 태그가 붙고, 연속일은 <span class="mv" data-mv="kr_scan.playbooks.supply_streak.streak_cap_days" data-mv-fmt="int">—</span>일에서 자른다 — 오래된 연속을 무한정 가산하면 이미 오른 종목이 영원히 1등이 된다. 근거 = 한국시장 외국인·기관 순매수의 단기 예측력(Kim·Park 2014). 이것은 <b>보강 태그</b>이지 단독 진입 신호가 아니다.</p>
+          </div>
+        </div>
+        <div class="mnote">
+          <b>눌림 3단(급등 후 되돌림)</b> — 급등 고점 대비 되돌림 깊이로 세 구간을 나눈다. <span class="mv" data-mv="kr_scan.playbooks.momentum_pullback.tier1_range_pct">—</span>% = 얕은 첫 조정 · <span class="mv" data-mv="kr_scan.playbooks.momentum_pullback.tier2_range_pct">—</span>% = 다일 분할 · <span class="mv" data-mv="kr_scan.playbooks.momentum_pullback.tier3_range_pct">—</span>% = 깊은 적립 구간. <b>가장 깊은 구간은 태그만 붙고 바로 진입하지 않는다</b> — 반전 확인 게이트를 지나야 한다(떨어지는 칼을 잡는 것과 바닥에서 사는 것을 구조로 구분). 구간 사이의 빈 밴드는 <b>의도된 공백</b>이라 어느 쪽에도 배정되지 않는다.
+        </div>
+
+        <h2 id="grade">진입 등급 — 사느냐가 아니라 얼마나 사느냐</h2>
+        <p class="sub prose">등급은 <b>차단기가 아니라 사이즈 다이얼</b>이다. 예전 버전에서 연속 확신도 모델을 썼다가 판별력이 사실상 동전던지기(AUC 0.49)로 나온 적이 있어, 지금은 <b>규칙 기반 5축 가감점</b>만 쓴다. 낮은 등급도 최소 사이즈로 진입해 표본을 계속 만든다 — 안 사면 배우지도 못한다.</p>
+        <div class="card">
+          <h3 style="margin-top:0">Conviction 5축 — 각 −1 / 0 / +1</h3>
+          <table class="dense">
+            <thead><tr><th>축</th><th>+1 이 되는 조건</th><th>−1 이 되는 조건</th></tr></thead>
+            <tbody>
+              <tr><td class="k">합류 지지</td><td>진입 지지대에 독립 근거가 <span class="mv" data-mv="kr_entry.conviction.confluence_min_count">—</span>개 이상 겹침</td><td>겹침 없음</td></tr>
+              <tr><td class="k">RVOL 확정</td><td>진입 시점 거래량이 밴드 안에서 확인됨</td><td>확인 실패</td></tr>
+              <tr><td class="k">추세</td><td>종목 추세 상승 태그</td><td>하락 태그</td></tr>
+              <tr><td class="k">섹터</td><td>선도 섹터</td><td>후행 섹터</td></tr>
+              <tr><td class="k">확장 위치</td><td>트리거 대비 확장 ≤ <span class="mv" data-mv="kr_entry.conviction.extension_bonus_max_pct">—</span>% (정확한 자리)</td><td>확장 &gt; <span class="mv" data-mv="kr_entry.conviction.extension_penalty_min_pct">—</span>% (추격)</td></tr>
+            </tbody>
+          </table>
+          <p class="note">신호가 <b>없으면 0</b>이다. 부재를 벌점으로 바꾸지 않는다 — 데이터가 없는 종목이 구조적으로 묻히는 것을 막는다.</p>
+          <h3>합산 점수 → 등급 → 리스크 배수</h3>
+          <table class="dense">
+            <thead><tr><th>등급</th><th>합산</th><th>리스크 배수</th><th>뜻</th></tr></thead>
+            <tbody>
+              <tr><td class="k">A</td><td>≥ <span class="mv" data-mv="kr_entry.conviction.grade_a_min">—</span></td><td><span class="mv" data-mv="kr_entry.conviction.risk_mult_a" data-mv-fmt="ratio">—</span> ×</td><td>같은 손절폭에 더 큰 리스크 예산</td></tr>
+              <tr><td class="k">B</td><td>≥ <span class="mv" data-mv="kr_entry.conviction.grade_b_min">—</span></td><td><span class="mv" data-mv="kr_entry.conviction.risk_mult_b" data-mv-fmt="ratio">—</span> ×</td><td>기준 사이즈</td></tr>
+              <tr><td class="k">C</td><td>그 미만</td><td><span class="mv" data-mv="kr_entry.conviction.risk_mult_c" data-mv-fmt="ratio">—</span> ×</td><td>표본 생산용 최소 사이즈 · <b>차단 아님</b></td></tr>
+            </tbody>
+          </table>
+          <p class="prose">등급 배수 위에 <b>컨텍스트 배수</b>가 곱해진다 — 변동성 타깃(<span class="mv" data-mv="kr_entry.context_multiplier.vol_target_annual_pct">—</span>%), 시장 레짐, 과열 상태. 최종 배수는 <span class="mv" data-mv="kr_entry.context_multiplier.chain_clamp_lo" data-mv-fmt="ratio">—</span> ~ <span class="mv" data-mv="kr_entry.context_multiplier.chain_clamp_hi" data-mv-fmt="ratio">—</span> 로 클램프한다. 손절폭이 넓어지면 수량이 줄어 <b>회당 리스크 예산은 고정</b>이다.</p>
+          <h3>차단은 따로, 감점도 따로</h3>
+          <div class="mgrid">
+            <div>
+              <p class="note" style="margin-bottom:6px">Hard block — <span class="mv" data-mv="kr_entry.hard_blocks.count" data-mv-fmt="int">—</span>종. 하나라도 걸리면 진입 없음.</p>
+              <p class="prose"><span class="mv list" data-mv="kr_entry.hard_blocks.codes">—</span></p>
+            </div>
+            <div>
+              <p class="note" style="margin-bottom:6px">Soft penalty — <span class="mv" data-mv="kr_entry.soft_penalties.count" data-mv-fmt="int">—</span>종. 점수만 깎고 막지 않는다.</p>
+              <p class="prose"><span class="mv list" data-mv="kr_entry.soft_penalties.codes">—</span></p>
+            </div>
+          </div>
+          <p class="note">차단 목록은 <b>열거형이 정본</b>이다. 이 화면은 그 열거형을 그대로 읽고, 새 사유가 추가되면 여기 자동으로 늘어난다.</p>
+        </div>
+
+        <h2 id="scoring">점수화 — 계보가 셋이고 서로 섞이지 않는다</h2>
+        <p class="sub prose">“점수가 높다”는 말이 세 가지 뜻일 수 있다. 셋을 하나로 읽으면 반드시 오독한다. 각각 <b>다른 질문</b>에 답하고 <b>다른 권한</b>을 갖는다.</p>
+        <div class="figure">
+          <svg viewBox="0 0 340 190" role="img" aria-label="두 가지 점수 합성 구조 비교 도해. 왼쪽 스캔 랭킹은 타이밍 등수와 질 등수를 평균해 컨텍스트 점수를 만들고, 오른쪽 스크린은 축 원값을 산업 내 백분위로 바꿔 가중 합해 종합 점수를 만든다">
+            <text x="82" y="14" text-anchor="middle" class="fg-tk">스캔 랭킹</text>
+            <rect x="14" y="26" width="136" height="26" rx="5" class="fg-box"/>
+            <text x="82" y="43" text-anchor="middle" class="fg-t">scout 등수 · 質 등수</text>
+            <line x1="82" y1="52" x2="82" y2="72" class="fg-conn" marker-end="url(#mArrow)"/>
+            <rect x="14" y="76" width="136" height="26" rx="5" class="fg-box"/>
+            <text x="82" y="93" text-anchor="middle" class="fg-t">결측 → 중립 수축</text>
+            <line x1="82" y1="102" x2="82" y2="122" class="fg-conn" marker-end="url(#mArrow)"/>
+            <rect x="14" y="126" width="136" height="26" rx="5" class="fg-box"/>
+            <text x="82" y="143" text-anchor="middle" class="fg-t">등수 평균</text>
+            <line x1="82" y1="152" x2="82" y2="168" class="fg-conn" marker-end="url(#mArrow)"/>
+            <text x="82" y="182" text-anchor="middle" class="fg-tk">context_score</text>
+            <line x1="170" y1="8" x2="170" y2="186" class="fg-lvl"/>
+            <text x="258" y="14" text-anchor="middle" class="fg-tk">스크린</text>
+            <rect x="190" y="26" width="136" height="26" rx="5" class="fg-box"/>
+            <text x="258" y="43" text-anchor="middle" class="fg-t">축 원값</text>
+            <line x1="258" y1="52" x2="258" y2="72" class="fg-conn" marker-end="url(#mArrow)"/>
+            <rect x="190" y="76" width="136" height="26" rx="5" class="fg-box"/>
+            <text x="258" y="93" text-anchor="middle" class="fg-t">산업 내 백분위</text>
+            <line x1="258" y1="102" x2="258" y2="122" class="fg-conn" marker-end="url(#mArrow)"/>
+            <rect x="190" y="126" width="136" height="26" rx="5" class="fg-box"/>
+            <text x="258" y="143" text-anchor="middle" class="fg-t">설계 가중 합</text>
+            <line x1="258" y1="152" x2="258" y2="168" class="fg-conn" marker-end="url(#mArrow)"/>
+            <text x="258" y="182" text-anchor="middle" class="fg-tk">composite_score</text>
+          </svg>
+          <p class="figcap">두 합성기는 <b>같은 이름의 “점수”를 만들지만 단위가 다르다</b>. 왼쪽은 오늘 볼 순서(타이밍 포함), 오른쪽은 <b>같은 산업 안에서의 등수</b>다. 어느 쪽도 기대수익률이 아니다.</p>
+        </div>
+        <h3>① 스크린 — “누구를 깊게 볼까”</h3>
+        <p class="prose">전 유니버스를 <b>산업(중분류) 안에서</b> 밸류·퀄리티·모멘텀 백분위로 재고 설계 가중으로 합친다. 산업 안에서 재는 이유는 업종마다 정상 배수가 다르기 때문이고, 표본이 <span class="mv" data-mv="kr_screen.l1.min_sector_group" data-mv-fmt="int">—</span>개 미만인 산업은 백분위를 만들지 않는다.</p>
+        <table class="dense">
+          <thead><tr><th>축</th><th>설계 가중</th><th>1층 구현</th><th>정직 표기</th></tr></thead>
+          <tbody>
+            <tr><td class="k">밸류</td><td><span class="mv" data-mv="kr_screen.l1.weights.value" data-mv-fmt="pct">—</span></td><td>E/P · S/P · B/P</td><td>현금흐름 축 부재</td></tr>
+            <tr><td class="k">퀄리티</td><td><span class="mv" data-mv="kr_screen.l1.weights.quality_proxy" data-mv-fmt="pct">—</span></td><td>ROE · OP/P 프록시</td><td>OP/P 는 자리만 퀄리티(분모가 시총이라 거동은 밸류)</td></tr>
+            <tr><td class="k">모멘텀</td><td><span class="mv" data-mv="kr_screen.l1.weights.momentum" data-mv-fmt="pct">—</span></td><td>형성 구간 = <span class="mv" data-mv="kr_screen.l1.momentum_start_days" data-mv-fmt="int">—</span> ~ <span class="mv" data-mv="kr_screen.l1.momentum_end_days" data-mv-fmt="int">—</span> 거래일 전</td><td>최근 구간을 건너뛴 중간 모멘텀. 한국시장에서 이 구간이 우월(Jang 2017 · Shin 2017)</td></tr>
+            <tr><td class="k">투자(자산성장 역)</td><td><span class="mv" data-mv="kr_screen.l2.weights.investment" data-mv-fmt="pct">—</span></td><td><b>1층 부재</b> · 2층에서만</td><td>결손 축으로 각인: <span class="mv list" data-mv="kr_screen.l1.missing_design_axes">—</span></td></tr>
+          </tbody>
+        </table>
+        <div class="mnote">
+          <b>알고 쓰는 근사 두 가지.</b> ①장부가 축은 <b>독립 정보가 없다</b> — 자기자본을 순이익÷ROE 로 역산하므로 항등식 <code>B/P ≡ E/P ÷ ROE</code> 가 성립한다. 즉 밸류 안에서 E/P 를 한 번 더 세는 효과다. ②그래서 <b>설계가 말하는 가중과 실효 노출이 다르다</b>(비중): 가격 yield <span class="mv" data-mv="kr_screen.l1.effective_axis_exposure.price_yield" data-mv-fmt="pct">—</span> · 가격무관 퀄리티 <span class="mv" data-mv="kr_screen.l1.effective_axis_exposure.quality_non_price" data-mv-fmt="pct">—</span> · 모멘텀 <span class="mv" data-mv="kr_screen.l1.effective_axis_exposure.momentum" data-mv-fmt="pct">—</span>. 설계 의도와의 괴리는 스냅샷이 직접 계산해 싣고 화면이 그대로 읽는다. 실제 반영된 설계 가중 합은 <span class="mv" data-mv="kr_screen.l1.design_weight_covered" data-mv-fmt="pct">—</span> — 설계의 전부가 아니라 <b>그만큼만</b> 반영된 근사다.
+        </div>
+        <details>
+          <summary>스냅샷이 스스로 붙인 한계 표기</summary>
+          <p class="prose">아래는 이 화면의 해설이 아니라 <b>산출물이 자기 파일에 각인한 문장</b>이다 — 소비자가 근사를 모르고 쓰는 것을 막으려고 생산자가 직접 남긴다.</p>
+          <p class="prose"><span class="mv list" data-mv="kr_screen.l1.snapshot_notes">—</span></p>
+        </details>
+        <p class="prose"><b>2층</b>은 상위 종목만 공시 정본으로 다시 잰다 — 축은 <span class="mv list" data-mv="kr_screen.l2.axes">—</span>. 1층에 없던 <b>투자(자산성장)</b> 축이 여기서 살아나 가족이 <span class="mv list" data-mv="kr_screen.l2.families">—</span> 로 완성된다. 2층은 1층을 <b>덮지 않고 병기</b>한다. 전 유니버스를 정본화하지 않는 이유는 콜 예산이고, 애초에 1층의 역할이 “누구를 깊게 볼지” 고르는 것이기 때문이다. 그 “깊게 보기”는 자동 분석 트리거로 이어진다 — 상위 <span class="mv" data-mv="kr_screen.analysis_trigger.top_n" data-mv-fmt="int">—</span>종목 중 하루 <span class="mv" data-mv="kr_screen.analysis_trigger.daily_cap" data-mv-fmt="int">—</span>건까지, 분석이 <span class="mv" data-mv="kr_screen.analysis_trigger.max_analysis_age_days" data-mv-fmt="int">—</span>일보다 오래됐을 때만.</p>
+        <div class="mnote">
+          <b>이 점수는 어떤 매매 경로에도 주입되지 않는다.</b> 스캔 랭킹에도, family 점수에도, 진입 판정에도 들어가지 않는다 — 코드로 잠겨 있고 테스트가 그 잠금을 지킨다. 편입도 이 점수가 하지 않는다(분석을 거쳐 대표님이 클릭한다). <b>“점수 높으니 사라”가 아니라 “점수 높으니 들여다보라”</b>가 이 산출물의 전부다. 앞으로의 판정 계약은 <b>결과를 보기 전에</b> 고정해 뒀다: 기준가 <span class="mv" data-mv="kr_screen.forward.judgment_contract.primary_basis">—</span> · 판정 층 <span class="mv" data-mv="kr_screen.forward.judgment_contract.primary_layer">—</span> · 측정 지평 <span class="mv list" data-mv="kr_screen.forward.horizons">—</span> 거래일 중 판정은 <span class="mv" data-mv="kr_screen.forward.judgment_contract.primary_horizon_days" data-mv-fmt="int">—</span>일 · 추정량 <span class="mv" data-mv="kr_screen.forward.judgment_contract.primary_estimator">—</span>. 월 단위 독립 관측 <span class="mv" data-mv="kr_screen.forward.judgment_contract.required_monthly_observations" data-mv-fmt="int">—</span>개가 쌓이고 평균 상관의 t 가 <span class="mv" data-mv="kr_screen.forward.judgment_contract.t_stat_min">—</span> 이상일 때만 판정하며, 그 전에는 어느 방향으로도 결론 내지 않는다. 그 기준가는 <b>“실행 가능한 최초가”가 아니라 낙관 상한</b>이다 — 실제 체결은 그보다 나쁠 수 있다.
+        </div>
+        <details>
+          <summary>사전 등록된 판정 계약 원문</summary>
+          <p class="prose"><span class="mv list" data-mv="kr_screen.forward.judgment_contract.text">—</span></p>
+        </details>
+        <h3>② 지평 점수 — “얼마나 좋은 회사 · 좋은 자리인가”</h3>
+        <p class="prose">같은 종목을 <b>단타 · 스윙 · 장기</b> 세 지평에서 각각 0~100으로 매긴다. 단타는 유동성 중심, 스윙은 추세 구조 중심, 장기는 재무 질 중심이다. 등급 경계는 <span class="mv" data-mv="horizon_scoring.grades.a_min">—</span> 이상 A · <span class="mv" data-mv="horizon_scoring.grades.b_min">—</span> 이상 B.</p>
+        <p class="prose">두 가지 안전장치가 붙는다. ①<b>커버리지</b> — 근거가 <span class="mv" data-mv="horizon_scoring.grades.grade_a_min_coverage" data-mv-fmt="pct">—</span> 미만이면 A를 줄 수 없고, 최소선 미만이면 점수 대신 <b>자료 부족</b>을 낸다. ②<b>상한 강등</b> — 유동성 위험이 있으면 강제로 C, 희석 위험이 있으면 A 불가처럼, 특정 결함이 점수 상한을 눌러 버린다. 권한은 <span class="mv" data-mv="horizon_scoring.authority">—</span> — 주문 입력이 아니다.</p>
+        <h3>③ 외부 컨텍스트 신호층 — “차트 밖에서 벌어지는 일”</h3>
+        <p class="prose">수급·거시·지분·파생·정책·연계자산·인물 일곱 그룹을 각각 재고 하나로 합친다. 중립이 <span class="mv" data-mv="external_context.aggregate_formula.neutral">—</span> 인 0~100 척도라 <b>정보가 없으면 중앙</b>이지 0이 아니다.</p>
+        <table class="dense">
+          <thead><tr><th>그룹</th><th>가중</th><th>진입 필수</th></tr></thead>
+          <tbody>
+            <tr><td class="k">수급</td><td><span class="mv" data-mv="external_context.groups.flow.weight" data-mv-fmt="pct">—</span></td><td>필수</td></tr>
+            <tr><td class="k">지분·오너십</td><td><span class="mv" data-mv="external_context.groups.ownership.weight" data-mv-fmt="pct">—</span></td><td>—</td></tr>
+            <tr><td class="k">거시</td><td><span class="mv" data-mv="external_context.groups.macro.weight" data-mv-fmt="pct">—</span></td><td>필수</td></tr>
+            <tr><td class="k">파생 포지셔닝</td><td><span class="mv" data-mv="external_context.groups.derivative_positioning.weight" data-mv-fmt="pct">—</span></td><td>—</td></tr>
+            <tr><td class="k">정책</td><td><span class="mv" data-mv="external_context.groups.policy.weight" data-mv-fmt="pct">—</span></td><td>—</td></tr>
+            <tr><td class="k">연계 자산</td><td><span class="mv" data-mv="external_context.groups.linked_assets.weight" data-mv-fmt="pct">—</span></td><td>—</td></tr>
+            <tr><td class="k">인물</td><td><span class="mv" data-mv="external_context.groups.public_figures.weight" data-mv-fmt="pct">—</span></td><td>—</td></tr>
+          </tbody>
+        </table>
+        <div class="mnote">
+          커버리지가 <span class="mv" data-mv="external_context.min_entry_coverage" data-mv-fmt="pct">—</span> 미만이면 <b>자료 부족</b>으로 표기하고 값을 쓰지 않는다. 현재 권한은 <span class="mv" data-mv="external_context.authority">—</span> — <b>어느 모드에서도 진입에 관여하지 않는 관측 전용</b>이다. 나중에 적용되더라도 방향은 <b>수축 전용</b>(사이즈를 줄이기만 하고 키우지 않음)이고, 언어모델이 이 점수를 움직일 수 있는 폭도 ±<span class="mv" data-mv="external_context.llm_max_abs_delta">—</span> 로 잠겨 있다. 화면의 권한 문구는 이 화면이 지어내지 않고 <b>정책 파일의 실값</b>을 읽는다 — 정책이 바뀌면 문구도 같이 바뀐다.
+        </div>
+
+        <h2 id="selection">선별 — 후보 · 관심 · 포폴은 다른 권한이다</h2>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>경로</th><th>무엇이 들어가나</th><th>권한</th><th>나가는 규칙</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="k">매매후보<br>(시나리오 큐)</td>
+                <td>플레이북 권한 + 진입가·손절 <b>좌표</b>가 둘 다 있는 것만</td>
+                <td><b>진입 권위 원장</b> — 여기 없으면 섀도우도 못 산다</td>
+                <td>무효화 조건 충족 · 세션 종료</td>
+              </tr>
+              <tr>
+                <td class="k">관심종목</td>
+                <td>검색식 적중 · 성숙 태그 · <b>좋은데 지금 못 사는 것</b>(진입 좌표까지 못 간 종목)</td>
+                <td>감시 대상 확대만. 랭킹·진입·사이징 영향 0</td>
+                <td>자동 등록은 <span class="mv" data-mv="selection.watchlist.stale_days" data-mv-fmt="int">—</span>일 미확인이면 제거 · <b>수동 등록은 면제</b></td>
+              </tr>
+              <tr>
+                <td class="k">포폴 구성 제안</td>
+                <td>스크린 순위 그대로. 섹터 캡 <span class="mv" data-mv="selection.composition.slate_sector_cap" data-mv-fmt="int">—</span> · 최대 <span class="mv" data-mv="selection.composition.slate_max_names" data-mv-fmt="int">—</span>종목</td>
+                <td><span class="mv" data-mv="selection.composition.authority">—</span> — 제안·표시 전용. 편입은 사람 클릭</td>
+                <td>캡에 걸린 후보는 <b>버리지 않고</b> 사유와 함께 보류로 남음</td>
+              </tr>
+              <tr>
+                <td class="k">트레이더 플랜<br>(언어모델)</td>
+                <td>장전 후보를 한 장에 <span class="mv" data-mv="selection.trader_plan.max_scenarios_per_sheet" data-mv-fmt="int">—</span>개씩 묶어 심사</td>
+                <td><span class="mv" data-mv="selection.trader_plan.authority">—</span> · <span class="mv" data-mv="selection.trader_plan.fact_sheet_authority.mode">—</span><br>판정만: <span class="mv list" data-mv="selection.trader_plan.actions">—</span><br>시장 자세: <span class="mv list" data-mv="selection.trader_plan.stances">—</span></td>
+                <td>사실 시트가 모델에게 밝히는 권한 경계 — 시나리오 생성 <span class="mv" data-mv="selection.trader_plan.fact_sheet_authority.may_create_scenario">—</span> · 주문 <span class="mv" data-mv="selection.trader_plan.fact_sheet_authority.may_place_order">—</span> · 리스크 게이트 우회 <span class="mv" data-mv="selection.trader_plan.fact_sheet_authority.may_bypass_risk_gate">—</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="mnote">
+            <b>관심종목에 점수 컷이 없다</b>(<span class="mv" data-mv="selection.watchlist.score_cut">—</span>). 근거 없는 컷을 만들면 그 숫자가 곧 검증되지 않은 전략이 되기 때문이다. <b>포폴 제안의 순위는 백분위 등수이지 기대수익률이 아니고, 매수 신호도 아니다</b> — 보유 축에 붙는 근거도 매도 신호가 아니다. 섹터 캡 <span class="mv" data-mv="selection.composition.slate_sector_cap" data-mv-fmt="int">—</span>과 종목 수 상한은 <span class="chip conv">관례</span>이지 측정된 최적값이 아니다.
+          </div>
+        </div>
+
+        <h2 id="lifecycle">운용과 측정 — 들어간 뒤와 그 뒤</h2>
+        <p class="sub prose">진입은 시작이고 사다리가 본편이다. 규칙은 하나로 고정돼 있다 — <b>손절은 올릴 수만 있고 내릴 수 없다.</b> 손실을 피하려고 손절을 넓히는 경로는 코드에 없다. 아래에서 <b>R</b> 은 진입가와 손절가의 거리, 곧 <b>회당 감수하는 리스크 한 단위</b>다.</p>
+        <div class="figure">
+          <svg viewBox="0 0 340 168" role="img" aria-label="사다리 관리 수명주기 도해. 진입가 기준선 위로 무장 임계, TP1, TP2 수평선이 있고, 가격이 각 수평선에 닿을 때마다 손절 경로가 본전과 추적 손절로 계단처럼 올라가는 모습을 표시">
+            <line x1="52" y1="124" x2="326" y2="124" class="fg-lvl"/>
+            <text x="48" y="127" text-anchor="end" class="fg-t">진입가</text>
+            <line x1="52" y1="82" x2="326" y2="82" class="fg-lvl"/>
+            <text x="48" y="85" text-anchor="end" class="fg-t">TP1</text>
+            <line x1="52" y1="40" x2="326" y2="40" class="fg-lvl"/>
+            <text x="48" y="43" text-anchor="end" class="fg-t">TP2</text>
+            <line x1="52" y1="110" x2="326" y2="110" class="fg-acc-d"/>
+            <text x="48" y="107" text-anchor="end" class="fg-t">arm</text>
+            <polyline points="52,124 68,118 84,110 100,98 120,88 140,82 158,74 174,86 192,70 212,52 230,40 248,32 270,44 292,34 314,28" class="fg-path"/>
+            <circle cx="84" cy="110" r="3.2" class="fg-dot-acc"/>
+            <circle cx="140" cy="82" r="3.4" class="fg-dot-ok"/>
+            <circle cx="230" cy="40" r="3.4" class="fg-dot-ok"/>
+            <polyline points="52,140 84,140 84,124 230,124 230,96 270,96 270,74 314,74" class="fg-step"/>
+            <text x="56" y="152" class="fg-t">손절</text>
+            <text x="152" y="136" class="fg-t">본전</text>
+            <text x="278" y="90" class="fg-t">트레일</text>
+          </svg>
+          <p class="figcap"><b>사다리 수명주기</b> — 굵은 계단이 손절 경로다. 최대 유리 이탈이 <b>arm</b> 수준에 닿으면 손절이 본전으로 올라가고(움직이지도 않은 포지션에 미리 무장하지 않는다), TP1 에서 일부를 덜어내고, TP2 에서 남은 절반을 덜고, 잔량은 고정 폭 추적 손절로 따라간다. 계단은 <b>내려오는 구간이 없다</b>.</p>
+        </div>
+        <table class="dense">
+          <thead><tr><th>사다리 파라미터</th><th>국장</th><th>미장</th><th>성격</th></tr></thead>
+          <tbody>
+            <tr><td class="k">TP1 도달 거리</td><td><span class="mv" data-mv="manage_ladder.kr.tp1_r" data-mv-fmt="ratio">—</span> R</td><td><span class="mv" data-mv="manage_ladder.us.tp1_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">TP1 분할 비율</td><td><span class="mv" data-mv="manage_ladder.kr.tp1_fraction" data-mv-fmt="pct">—</span></td><td><span class="mv" data-mv="manage_ladder.us.tp1_fraction" data-mv-fmt="pct">—</span></td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">TP2 도달 거리</td><td><span class="mv" data-mv="manage_ladder.kr.tp2_r" data-mv-fmt="ratio">—</span> R</td><td><span class="mv" data-mv="manage_ladder.us.tp2_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">TP2 분할 비율</td><td><span class="mv" data-mv="manage_ladder.kr.tp2_fraction" data-mv-fmt="pct">—</span></td><td><span class="mv" data-mv="manage_ladder.us.tp2_fraction" data-mv-fmt="pct">—</span></td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">본전 무장 임계</td><td><span class="mv" data-mv="manage_ladder.kr.arm_r" data-mv-fmt="ratio">—</span> R</td><td><span class="mv" data-mv="manage_ladder.us.arm_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">잔량 추적 폭</td><td><span class="mv" data-mv="manage_ladder.kr.trail_r" data-mv-fmt="ratio">—</span> R</td><td><span class="mv" data-mv="manage_ladder.us.trail_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
+          </tbody>
+        </table>
+        <p class="note">미장 값은 국장 값을 <b>그대로</b> 쓴다. 시세 폴 주기가 미장에서 더 성기다는 제약은 있지만, 그 제약이 만드는 오차는 <b>보수 방향</b>(늦게 익절 · 늦게 이탈)이라 파라미터를 따로 두지 않았다.</p>
+        <h3>미장 실사용 셋업</h3>
+        <div class="mgrid">
+          <div class="figure">
+            <svg viewBox="0 0 340 176" role="img" aria-label="52주 고가 눌림 2단 지정가 사다리 도해. 52주 고가 수평선 아래로 되돌린 가격에 1차와 2차 지정가 대기선, 그 아래 손절선, 위쪽 목표선, 오른쪽에 시간 손절 경계를 표시">
+              <line x1="22" y1="34" x2="320" y2="34" class="fg-lvl"/>
+              <text x="24" y="30" class="fg-t">52주 고가</text>
+              <line x1="118" y1="60" x2="320" y2="60" class="fg-ok"/>
+              <text x="322" y="57" text-anchor="end" class="fg-t">leg 1</text>
+              <line x1="118" y1="80" x2="320" y2="80" class="fg-ok"/>
+              <text x="322" y="77" text-anchor="end" class="fg-t">leg 2</text>
+              <line x1="118" y1="102" x2="320" y2="102" class="fg-err"/>
+              <text x="322" y="99" text-anchor="end" class="fg-t">손절 · 전일 저가</text>
+              <line x1="22" y1="16" x2="320" y2="16" class="fg-ok"/>
+              <text x="24" y="13" class="fg-t">목표</text>
+              <polyline points="22,124 48,96 72,64 94,42 112,38 128,56 146,74 164,86 182,82 202,66 224,50 248,40 272,30 296,24 318,20" class="fg-path"/>
+              <circle cx="132" cy="60" r="3.2" class="fg-dot-ok"/>
+              <circle cx="150" cy="80" r="3.2" class="fg-dot-ok"/>
+              <line x1="300" y1="16" x2="300" y2="140" class="fg-lvl"/>
+              <text x="296" y="150" text-anchor="end" class="fg-t">시간 손절</text>
+              <text x="24" y="166" class="fg-t">세션 경과</text>
+            </svg>
+            <p class="figcap"><b>52주 고가 눌림 사다리</b> — 미장의 기본 스윙 셋업이다. U7-a 이후 실제 시가 갭과 시간보정 거래량을 확인한 갭 지속·장중 모멘텀 셋업도 같은 승인·지정가·kill/event 방화벽 아래에서 섀도우로 측정한다. 고가에 붙은 종목이 물러날 때 <b>지정가 두 자리</b>만 걸어 두며 시장가로 추격하지 않는다.</p>
+          </div>
+          <div>
+            <table class="dense">
+              <thead><tr><th>미장 스캔 축</th><th>가중</th></tr></thead>
+              <tbody>
+                <tr><td class="k">추세 (위험조정 모멘텀 <span class="mv" data-mv="us_scan.momentum_window.window" data-mv-fmt="int">—</span>일, 최근 <span class="mv" data-mv="us_scan.momentum_window.skip" data-mv-fmt="int">—</span>일 제외)</td><td><span class="mv" data-mv="us_scan.family_weights.weights.trend" data-mv-fmt="ratio">—</span></td></tr>
+                <tr><td class="k">저변동</td><td><span class="mv" data-mv="us_scan.family_weights.weights.risk" data-mv-fmt="ratio">—</span></td></tr>
+                <tr><td class="k">거래량 (RVOL)</td><td><span class="mv" data-mv="us_scan.family_weights.weights.volume" data-mv-fmt="ratio">—</span></td></tr>
+                <tr><td class="k">52주 고가 근접</td><td><span class="mv" data-mv="us_scan.family_weights.weights.level" data-mv-fmt="ratio">—</span></td></tr>
+                <tr><td class="k">섹터 상대강도</td><td><span class="mv" data-mv="us_scan.family_weights.weights.sector_rs" data-mv-fmt="ratio">—</span></td></tr>
+                <tr><td class="k">완료 세션 수익률</td><td><span class="mv" data-mv="us_scan.family_weights.weights.eod_continuation" data-mv-fmt="ratio">—</span></td></tr>
+                <tr><td class="k">유동성</td><td><span class="mv" data-mv="us_scan.family_weights.weights.liquidity" data-mv-fmt="ratio">—</span></td></tr>
+              </tbody>
+            </table>
+            <p class="note">가중은 문헌의 <b>강·중·보조 서열</b>을 그대로 옮긴 것이지 최적화 결과가 아니다 — 정밀한 소수점을 지어내지 않았다. 상위 <span class="mv" data-mv="us_scan.scan_config.top_n" data-mv-fmt="int">—</span>종목을 후보로 쓴다(스윙 <span class="mv" data-mv="us_scan.scan_config.swing_top_n" data-mv-fmt="int">—</span> + 이벤트 <span class="mv" data-mv="us_scan.scan_config.event_top_n" data-mv-fmt="int">—</span>). <b>없는 신호는 벌점이 아니라 생략</b>이라, 이력이 짧은 종목이 구조적으로 묻히지 않는다.</p>
+            <div class="mnote">
+              완료 일봉 단계의 장중 점수는 <b>일중 잠재력 사전순위</b>다 — 당일 정보를 지어내지 않고, 완료봉의 거래량 급증·ATR 폭·직전 세션 변동폭만으로 <b>누구에게 분봉 예산을 줄지</b>만 정한다(랭킹 가중 <span class="mv" data-mv="us_scan.intraday_prior.ranking_weight" data-mv-fmt="ratio">—</span> = 후보 순위 불변, <span class="mv" data-mv="us_scan.intraday_prior.component_weighting">—</span>). 정규장에는 그 상위 <span class="mv" data-mv="us_scan.scan_config.intraday_probe_top_n" data-mv-fmt="int">—</span>종목만 KIS 완성 1분봉으로 보강해 실제 시가 갭·시간보정 거래량을 잰다. 전략 시드 <span class="mv" data-mv="us_scan.strategy_seeds.total" data-mv-fmt="int">—</span>개 중 <b>실사용은 <span class="mv" data-mv="us_scan.strategy_seeds.active_count" data-mv-fmt="int">—</span>개</b>(권한 <span class="mv" data-mv="us_scan.strategy_seeds.active_authority">—</span>)다.
+            </div>
+          </div>
+        </div>
+        <h3>측정 — 판단이 맞았는지 재는 계약</h3>
+        <p class="prose">성과는 <b>세금·수수료·슬리피지·갭·부분체결을 반영한 순 기준</b>으로만 본다. 스코어카드는 표본이 없으면 적중률을 영으로 강등하지 않고 <b>표본 축적 중</b>으로 표시하며, 신뢰구간을 함께 낸다. 승격 판단은 표본과 관측기간 기준을 <b>결과를 보기 전에</b> 고정해 두고, 그 전에는 어느 방향으로도 결론 내지 않는다.</p>
+
+        <h2 id="sources">데이터 원천 — 무엇을 어디서, 왜 거기서</h2>
+        <p class="sub prose">원칙은 셋이다. <b>정본 우선</b> · <b>보조는 폴백임을 명시</b> · <b>없는 정본은 만들지 않는다</b>.</p>
+        <div class="mgrid">
+          <div class="card">
+            <h3 style="margin-top:0">국장</h3>
+            <table class="dense">
+              <thead><tr><th>원천</th><th>무엇을</th><th>왜 여기서</th></tr></thead>
+              <tbody>
+                <tr><td class="k">KIS</td><td>시세 · 분봉 · 투자자 수급 · 신용잔고 · 종목 상태</td><td>거래하는 증권사 원장이라 체결 현실과 같은 소스</td></tr>
+                <tr><td class="k">KRX</td><td>일봉 · 공매도 · 상대강도 · 업종</td><td>거래소 공식 집계 — 종가·수급의 사후 정본</td></tr>
+                <tr><td class="k">DART</td><td>정본 재무 · 공시 리스크</td><td>감사받은 원문. 추정·연환산이 아닌 유일한 층</td></tr>
+                <tr><td class="k">네이버</td><td>뉴스</td><td>국내 뉴스 커버리지. 해석은 언어모델, 사실은 원문 링크</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0">미장</h3>
+            <table class="dense">
+              <thead><tr><th>원천</th><th>무엇을</th><th>왜 여기서</th></tr></thead>
+              <tbody>
+                <tr><td class="k">SEC EDGAR</td><td>정본 재무 · 13F · 내부자 신고 · 펀드 보유 · 결제 실패</td><td>제출 원문. 연환산 추정이 <b>구조적으로 불필요</b></td></tr>
+                <tr><td class="k">yfinance</td><td>일봉 벌크</td><td>전 종목 가격 이력의 현실적 벌크 소스</td></tr>
+                <tr><td class="k">FINRA</td><td>공매도 잔고</td><td>미국 공매도의 공식 집계처</td></tr>
+                <tr><td class="k">Finnhub</td><td>보조 밸류 · 뉴스 · 투자의견 집계</td><td>무료 범위만. 유료 축은 <b>미지원</b>으로 표기</td></tr>
+                <tr><td class="k">KIS 해외</td><td>시세</td><td>국장과 같은 시세 스택 재사용</td></tr>
+                <tr><td class="k">BLS · FRED</td><td>거시 지표</td><td>발표 기관 원본</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="mnote">
+          <b>미장에는 국장식 일별 투자자 순매수가 없다.</b> 공개 정본이 존재하지 않기 때문이고, 그래서 <b>미지원</b>으로 남겨 둔다 — 분기 지연되는 기관 보유 신고를 일별 수급인 척 포장하지 않는다. 국장에도 같은 규율이 걸린 자리가 있다(장중 실시간 RVOL·시가 갭 결합 등). <b>비어 있는 칸은 실패가 아니라 그 자리에 정직한 소스가 없다는 사실의 표시</b>다.
+        </div>
+
+        <h2 id="data">데이터는 어디에 쌓이나</h2>
+        <p class="sub">경로 SSOT는 <code>stockbot/shared/paths.py</code> 한 곳. 계층 루트만 env로 옮긴다.</p>
+        <div class="card">
+          <table>
+            <thead><tr><th>계층</th><th>기본 경로</th><th>성격</th><th>대표 파일</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>state</td>
+                <td><code>data/state</code></td>
+                <td>재기동 복구 내부 상태</td>
+                <td>scenario_queue.json · watchlist.json · quote_poll.json · live_chart_bars.json · 리서치/조언 캐시 · 승인 manifest · jobs</td>
+              </tr>
+              <tr>
+                <td>ledger</td>
+                <td><code>data/ledger</code></td>
+                <td>돈/포지션 원장</td>
+                <td>mode 파티션 trade_events · shadow book · portfolio_targets · equity_curve · 토스 sync receipt</td>
+              </tr>
+              <tr>
+                <td>learning</td>
+                <td><code>data/learning</code></td>
+                <td>측정·학습. 매매 틱 비소비</td>
+                <td>cohort · improvement · watchlist thesis · reject</td>
+              </tr>
+              <tr>
+                <td>observe</td>
+                <td><code>data/observe</code></td>
+                <td>스캔·분석·표면 export</td>
+                <td>surface_snapshot.json · candidates/ · company_analysis/ · chart_series/ · broker_reports/</td>
+              </tr>
+              <tr>
+                <td>inbox</td>
+                <td><code>data/inbox</code></td>
+                <td>사람이 넣은 원본. 봇이 삭제 금지</td>
+                <td>reports/*.pdf → 처리 후 processed/ 이동</td>
+              </tr>
+              <tr>
+                <td>knowledge</td>
+                <td><code>data/knowledge</code></td>
+                <td>문서에서 쌓인 참조 자산</td>
+                <td>종목 thesis · 섹터 view · 전략 note</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="note">원자 기록은 <code>write_json</code>. 손상 파일은 빈 상태로 강등하지 않고 BROKEN으로 올린다.</p>
+        </div>
+
+        <h2 id="realtime">실시간은 어떻게 들어오나</h2>
+        <div class="card">
+          <p>러너의 <code>marks.json</code>과 워커의 <code>quote_poll.json</code>은 다른 파일이다. 러너가 꺼져도 조회 화면이 현재가를 보여 주려고 갈라 놓았다.</p>
+          <table>
+            <thead><tr><th>스트림</th><th>주기</th><th>저장</th><th>호출</th><th>한계</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>조회 시세 폴</td>
+                <td>관심/포폴/보유 15초(KR 30종목 배치). 보는 중 종목 7초. 동시 고빈도 최대 5</td>
+                <td><code>data/state/quote_poll.json</code>. 마커는 <code>quote_watch/</code></td>
+                <td>워커가 KIS 시세 TR만. 화면은 <code>/api/quotes</code> + surface overlay</td>
+                <td>REST라 틱이 아니다. 3×주기 넘으면 STALE. ±40% 이상이면 INVALID 플래그(값은 고치지 않음)</td>
+              </tr>
+              <tr>
+                <td>정규장 체결 WS</td>
+                <td>구독 대상(보는 중) 체결 프레임</td>
+                <td><code>data/state/live_chart_bars.json</code> 부분봉</td>
+                <td>워커 <code>kis_live_chart_stream</code> → <code>live_chart_bars</code>. 데스크 <code>/api/stock/chart/live</code></td>
+                <td>판단 ChartSeries와 분리. 화면 합성 전용</td>
+              </tr>
+              <tr>
+                <td>완료 분봉/일봉</td>
+                <td>분석·리프레시 때</td>
+                <td><code>data/observe/chart_series/</code></td>
+                <td>exact revision. latest 라우트가 최신 표시본</td>
+                <td>미완료봉을 과거 feature로 쓰지 않음</td>
+              </tr>
+              <tr>
+                <td>러너 마크</td>
+                <td>observe 패스</td>
+                <td><code>data/state/marks.json</code></td>
+                <td>섀도우 판단용</td>
+                <td>러너 OFF면 stale/공백이 정상</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>확장장 변화율은 직전 완료 정규장 종가 대비다. NXT는 별도 세션 라벨. 장중 same-clock RVOL·실제 opening gap 결합 검출기는 capability가 없어 <code>UNSUPPORTED</code>로 남긴다. 없는 값을 0으로 채우지 않는다.</p>
+        </div>
+
+        <h2 id="llm">LLM은 어디에 붙나</h2>
+        <p class="sub">기본 모델은 전부 로컬 <code>qwen2.5:14b</code>(<code>stockbot/shared/local_llm.py</code>). 주문권 0. 환경변수로 모델명만 갈 수 있고, 지금 클라우드 어댑터는 없다.</p>
+        <div class="card">
+          <table>
+            <thead><tr><th>호출</th><th>트리거</th><th>권한</th><th>캐시</th><th>화면</th><th>상태</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>종목 리서치<br><code>company_research_advisor</code></td>
+                <td>분석 화면 버튼</td>
+                <td>RESEARCH_ONLY</td>
+                <td>종목 파일 · fingerprint</td>
+                <td>분석 리서치 카드</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>해석 브리핑<br><code>interpretation_brief</code></td>
+                <td>러너 데몬</td>
+                <td>문장 + 불타기 주의 플래그</td>
+                <td>interpretation_brief.json</td>
+                <td>브리핑 국면</td>
+                <td><span class="chip off">러너 필요</span></td>
+              </tr>
+              <tr>
+                <td>데스크 트레이더 조언<br><code>desk_trader_advisor</code></td>
+                <td>두뇌 버튼(수동)</td>
+                <td>ADVISORY. 12개씩. 장전 종목 선정에는 관여하지 않음(2026-09-14 결정론 전환)</td>
+                <td>desk_trader_advice</td>
+                <td>자동매매·두뇌</td>
+                <td><span class="chip off">러너 또는 버튼</span></td>
+              </tr>
+              <tr>
+                <td>US 트레이더<br><code>us_trader_advisor</code></td>
+                <td>US 섀도우 러너</td>
+                <td>동일 12-batch</td>
+                <td>US plan</td>
+                <td>미장 탭 간접</td>
+                <td><span class="chip off">US 러너</span></td>
+              </tr>
+              <tr>
+                <td>보유 조언<br><code>position_advisor</code></td>
+                <td>포지션 상세 버튼</td>
+                <td>ADVISORY_ONLY</td>
+                <td>position_advice/&lt;SYM&gt;.json</td>
+                <td>포폴/계좌</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>편입 초안<br><code>thesis_draft</code></td>
+                <td>폼 버튼</td>
+                <td>텍스트만. 자동 제출 없음</td>
+                <td>없음</td>
+                <td>편입 폼</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>리포트 요약<br><code>broker_report_intake</code></td>
+                <td>워커가 인박스 drain</td>
+                <td>요약·종목 매칭</td>
+                <td>observe/broker_reports</td>
+                <td>자료실</td>
+                <td><span class="chip worker">WORKER</span></td>
+              </tr>
+              <tr>
+                <td>전략 추출<br><code>strategy_extraction</code></td>
+                <td>전략 자료 처리</td>
+                <td>카탈로그 대조 제안. 사람 채택</td>
+                <td>strategy_proposals</td>
+                <td>시스템 → 전략 제안</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>장마감 회고<br><code>eod_review_brief</code></td>
+                <td>EOD 스크립트</td>
+                <td>표시 전용</td>
+                <td>EOD 산출</td>
+                <td>있으면 브리핑/측정</td>
+                <td><span class="chip dormant">배치</span></td>
+              </tr>
+              <tr>
+                <td>임베딩<br><code>knowledge_index</code></td>
+                <td>지식 검색</td>
+                <td>검색만. 생성 아님</td>
+                <td>로컬 qwen3-embedding:0.6b</td>
+                <td>간접</td>
+                <td><span class="chip live">LIVE</span></td>
+              </tr>
+              <tr>
+                <td>Discord advisor</td>
+                <td>/brief</td>
+                <td>2~3문장 fail-soft</td>
+                <td>없음</td>
+                <td>Discord</td>
+                <td><span class="chip dormant">별도 표면</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p>하루 한두 번 종목을 여는 사용이면 리서치·초안·보유 조언이 실제 체감 LLM이다. 장전 12개 심사와 해석 브리핑은 러너를 켜야 자동으로 돈다. 14b 품질에 만족한다면 클라우드로 갈 이유가 비용이 아니라 속도(종목당 실측 약 3분)뿐이다.</p>
+        </div>
+
+        <h2 id="dormant">구현돼 있으나 안 쓰이거나 꺼져 있는 것</h2>
+        <div class="card">
+          <p>없는 척하지 않는다. 다만 “파일 있음 = 운영 중”도 아니다.</p>
+          <table>
+            <thead><tr><th>항목</th><th>판정</th><th>근거</th></tr></thead>
+            <tbody>
+              <tr><td>트레이드 러너</td><td>기본 OFF. 섀도우·장전 LLM·해석 데몬·marks가 같이 멈춤</td><td>앱 기동과 자동매매 분리(2026-08-03). 토글로만 점화</td></tr>
+              <tr><td>토스 스케줄</td><td>코드·제한 probe는 있음. 상주 동기화 없음</td><td>스케줄 설치 미승인. 일상은 스냅샷이 비어 있을 수 있음</td></tr>
+              <tr><td>실주문 Live</td><td><span class="chip lock">LOCKED</span></td><td>ENABLE_TRADING ∧ CONFIRM_LIVE_TRADING ∧ prod. Phase 게이트+승인 전 금지</td></tr>
+              <tr><td>구 대시보드 <code>/</code></td><td>아직 살아 있음. 정본 아님</td><td>은퇴 owner 결정 대기</td></tr>
+              <tr><td>Discord / Telegram</td><td>코드 완비. 데스크가 일상 정본</td><td>무키 표면·알림 sink. 프로세스 없으면 미사용</td></tr>
+              <tr><td>US 섀도우 러너</td><td>별도 트랙. KR 러너와 자동 동반 기동 아님</td><td><code>PLAN.md</code> S5 별도 승인</td></tr>
+              <tr><td>SCREENER 15종</td><td>표시·측정만. 진입 권한 0</td><td>설계. 무거워 보이는 주원인 중 하나</td></tr>
+              <tr><td>장중 RVOL / opening-gap 결합</td><td>UNSUPPORTED가 완료 상태</td><td>producer 없음. 모델이 일봉 RVOL을 장중으로 읽지 못하게 능력표를 같이 줌</td></tr>
+              <tr><td>이벤트 캘린더 일부</td><td>소스 부재면 빈 카드</td><td>날조 금지</td></tr>
+              <tr><td>전략 제안 파이프</td><td>추출까지는 됨. 채택 전에는 코드 불변</td><td>사람이 시스템 화면에서 채택/기각</td></tr>
+              <tr><td>EOD cohort / improvement</td><td>배치 안 돌리면 측정 탭이 비는 것이 정상</td><td>launchd/수동 스크립트</td></tr>
+              <tr><td>비교 book 성과</td><td>배선됨. 표본 전엔 판정 금지</td><td><code>comparison_ready=false</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout">
+          보완을 고를 때 질문 세 개. ①대표님이 하루 한두 번 쓰는 넷(브리핑·분석·포폴·관심)이 깨지나. ②러너를 안 켜도 그 넷이 도나(지금은 되게 만들어 둠). ③LLM을 키우는 문제가 품질인가 대기시간인가. 품질이면 14b 유지. 대기면 그 한 호출만 클라우드로 빼도 되고, 하루 한두 종이면 월 비용은 커피 한 잔 아래다.
+        </div>
+        <p class="note">이 페이지는 2026-08-14 코드 대조 미러다. 경로·호출이 바뀌면 같은 커밋에서 여기를 고친다. 권위 문서: <code>ARCHITECTURE.md</code> · <code>PLAN.md</code> · 각 패키지 README · <code>stockbot/shared/paths.py</code>.</p>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var key='kaivros-theme';
+  var root=document.documentElement;
+  try{ if(localStorage.getItem(key)==='light') root.setAttribute('data-theme','light'); }catch(e){}
+  var btn=document.getElementById('themeBtn');
+  if(btn) btn.onclick=function(){
+    var next=root.getAttribute('data-theme')==='light'?'dark':'light';
+    if(next==='light') root.setAttribute('data-theme','light'); else root.removeAttribute('data-theme');
+    try{ localStorage.setItem(key, next==='light'?'light':'dark'); }catch(e){}
+  };
+  var links=[].slice.call(document.querySelectorAll('.toc a'));
+  var main=document.querySelector('.main');
+  function mark(){
+    var y=main.scrollTop||0;
+    var current=links[0];
+    links.forEach(function(a){
+      var id=a.getAttribute('href').slice(1);
+      var el=document.getElementById(id);
+      if(el && el.offsetTop-90<=y) current=a;
+    });
+    links.forEach(function(a){ a.classList.toggle('active', a===current); });
+  }
+  links.forEach(function(a){
+    a.addEventListener('click', function(ev){
+      ev.preventDefault();
+      var el=document.getElementById(a.getAttribute('href').slice(1));
+      if(el) main.scrollTo({top: Math.max(0, el.offsetTop-18), behavior:'smooth'});
+    });
+  });
+  main.addEventListener('scroll', mark);
+  mark();
+})();
+
+/* 판단 방법론 수치 주입 — /api/desk/methodology (desk_methodology.v1) 계약값만.
+   화면은 값을 변환하지 않는다(단위 환산·반올림 없음). 계약 실패나 키 결측은 조용한 폴백으로
+   숨기지 않고 슬롯 — + 상단 배너로 표면화한다(생산자 부재를 "정상"으로 읽으면 안 된다). */
+/* 키 부재(계약 드리프트)와 값 null(계약이 "없음"이라고 말한 것)은 다른 사실이다.
+   둘을 같은 —로 뭉치면 정상 계약이 영구 결손으로 집계돼 배너가 거짓 경보를 낸다. */
+var MV_ABSENT = {};
+
+function methodologyPath(obj, path){
+  var cur = obj;
+  var parts = String(path || '').split('.');
+  for (var i = 0; i < parts.length; i++){
+    if (cur === null || typeof cur !== 'object') return MV_ABSENT;
+    if (!Object.prototype.hasOwnProperty.call(cur, parts[i])) return MV_ABSENT;
+    cur = cur[parts[i]];
+  }
+  return cur;
+}
+
+/* 표기 포맷터 SSOT — 값을 **재계산하지 않고 읽기 좋게 적기만** 한다.
+   허용 = 자릿점·억/조 단위·비율의 백분율 표기(×100)·유효자리 보존.
+   금지 = 값 재계산·단위 혼합·기호 날조. 원값은 슬롯 hover(title)에 그대로 병기한다.
+   포맷 대상은 슬롯이 data-mv-fmt 로 **선언**하며, 미선언 슬롯은 raw 유지(암묵 변환 없음). */
+function mvTrim(n, maxDecimals){
+  var s = n.toFixed(maxDecimals);
+  if (s.indexOf('.') >= 0) s = s.replace(/0+$/, '').replace(/\.$/, '');
+  return s;
+}
+
+function mvGroup(s){
+  var neg = s.charAt(0) === '-';
+  if (neg) s = s.slice(1);
+  var parts = s.split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return (neg ? '-' : '') + parts.join('.');
+}
+
+function mvFormat(value, kind){
+  if (typeof value !== 'number' || !isFinite(value) || !kind) return null;
+  if (kind === 'krw'){
+    var abs = Math.abs(value);
+    if (abs >= 1e12) return mvGroup(mvTrim(value / 1e12, 2)) + '조 원';
+    if (abs >= 1e8) return mvGroup(mvTrim(value / 1e8, 2)) + '억 원';
+    return mvGroup(mvTrim(value, 0)) + ' 원';
+  }
+  /* 비율(0~1) → 백분율. 소수 1자리 고정 — 0.35 는 '35%' 가 아니라 '35.0%' 로 적어
+     가중의 유효자리를 지운 것처럼 보이지 않게 한다. */
+  if (kind === 'pct') return mvGroup((value * 100).toFixed(1)) + '%';
+  /* R 배수·사이즈 배수 — 최소 1자리 유지(2 가 아니라 2.0). */
+  if (kind === 'ratio'){
+    var r = mvTrim(value, 4);
+    return r.indexOf('.') < 0 ? r + '.0' : r;
+  }
+  if (kind === 'int') return mvGroup(mvTrim(value, 0));
+  return null;
+}
+
+function methodologyText(v, kind){
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'number'){
+    if (!isFinite(v)) return null;
+    var formatted = mvFormat(v, kind);
+    return formatted !== null ? formatted : String(v);
+  }
+  if (typeof v === 'string') return v.length ? v : null;
+  if (typeof v === 'boolean') return v ? '예' : '아니오';
+  if (Array.isArray(v)){
+    var parts = [];
+    for (var i = 0; i < v.length; i++){
+      var t = methodologyText(v[i], kind);
+      if (t) parts.push(t);
+    }
+    return parts.length ? parts.join(' · ') : null;
+  }
+  return null; /* 객체 = 슬롯이 잘못 겨냥한 것. 미해결로 센다. */
+}
+
+/* 원값 보존 — 포맷된 표기 뒤에도 계약 원본이 한 번의 hover 로 확인된다. */
+function mvTitle(path, raw){
+  if (raw === MV_ABSENT) return path + ' = (계약에 키 없음)';
+  var shown;
+  try { shown = JSON.stringify(raw); } catch (e) { shown = String(raw); }
+  return path + ' = ' + shown;
+}
+
+function methodologyBanner(text, paths){
+  var box = document.getElementById('mvBanner');
+  var msg = document.getElementById('mvBannerText');
+  var list = document.getElementById('mvBannerPaths');
+  if (!box || !msg || !list) return;
+  if (!text){ box.classList.remove('on'); msg.textContent = ''; list.textContent = ''; return; }
+  msg.innerHTML = text;
+  list.textContent = (paths && paths.length) ? paths.join('  ·  ') : '';
+  box.classList.add('on');
+}
+
+function methodologyApply(payload){
+  var slots = [].slice.call(document.querySelectorAll('[data-mv]'));
+  var missing = [];
+  slots.forEach(function(el){
+    var path = el.getAttribute('data-mv');
+    var raw = methodologyPath(payload, path);
+    el.title = mvTitle(path, raw);
+    if (raw === null){          /* 계약이 "값 없음"을 명시 — 결손이 아니다 */
+      el.textContent = '없음';
+      el.classList.remove('miss');
+      return;
+    }
+    var text = raw === MV_ABSENT
+      ? null
+      : methodologyText(raw, el.getAttribute('data-mv-fmt'));
+    if (text === null){
+      el.textContent = '—';
+      el.classList.add('miss');
+      missing.push(path);
+      return;
+    }
+    var unit = el.getAttribute('data-mv-unit');
+    el.textContent = unit ? (text + unit) : text;
+    el.classList.remove('miss');
+  });
+  return missing;
+}
+
+function methodologyFail(reason){
+  var slots = [].slice.call(document.querySelectorAll('[data-mv]'));
+  slots.forEach(function(el){
+    el.title = el.getAttribute('data-mv') + ' = (계약 로드 실패)';
+    el.textContent = '—';
+    el.classList.add('miss');
+  });
+  methodologyBanner('<b>수치 계약 로드 실패</b> — 서술만 유효합니다. 이 절의 숫자는 전부 <code>—</code> 입니다 (' + reason + ').', []);
+}
+
+function methodologyLoad(){
+  if (!document.querySelector('[data-mv]')) return Promise.resolve();
+  return fetch('/api/desk/methodology').then(function(r){
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(function(d){
+    if (!d || typeof d !== 'object') throw new Error('빈 응답');
+    if (d.schema !== 'desk_methodology.v1') throw new Error('스키마 불일치: ' + String(d.schema));
+    var missing = methodologyApply(d);
+    if (missing.length){
+      methodologyBanner('<b>수치 계약 부분 결손</b> — 계약은 읽었으나 ' + missing.length +
+        '개 슬롯의 키가 없어 <code>—</code> 로 둡니다. 서술은 그대로 유효합니다.', missing);
+    } else {
+      methodologyBanner('', []);
+    }
+  }).catch(function(e){
+    methodologyFail((e && e.message) ? e.message : '알 수 없는 오류');
+  });
+}
+
+methodologyLoad();
+</script>
+</body>
+</html>

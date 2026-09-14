@@ -10,8 +10,9 @@ test_kospi_regime_state.py).
 from __future__ import annotations
 
 import pytest
-from trade.observe.market_context.kis_index_records import parse_index_daily_bars
-from trade.observe.market_context.kospi_regime import compute_kospi_regime
+
+from stockbot.markets.kr.market_context.kis_index_records import parse_index_daily_bars
+from stockbot.markets.kr.market_context.kospi_regime import compute_kospi_regime
 
 # --------------------------------------------------------------------------- #
 # parse_index_daily_bars
@@ -131,7 +132,7 @@ def test_regime_return_rounded_v2_parity():
 def test_kospi_trend_ok_gate_removed():
     """The regime activation gate is permanently removed — no KospiTrendOk/market_regime_ok
     condition is registered, so neither can re-gate an entry (2026-06-15 섀도우 기본거래 전환)."""
-    from trade.entry.activation.conditions import build_default_conditions
+    from stockbot.entry.activation.conditions import build_default_conditions
     built = build_default_conditions()
     assert "kospi_trend_ok" not in built
     assert "market_regime_ok" not in built
@@ -143,38 +144,38 @@ def test_kospi_trend_ok_gate_removed():
 
 class TestSelectBoardRegimeState:
     def test_kosdaq_board_uses_kosdaq_when_available(self):
-        from trade.observe.market_context.kospi_regime import select_board_regime_state
+        from stockbot.markets.kr.market_context.kospi_regime import select_board_regime_state
         assert select_board_regime_state(
             "KOSDAQ", kospi_state="bull", kosdaq_state="bear",
         ) == "bear"
 
     def test_kospi_board_uses_kospi(self):
-        from trade.observe.market_context.kospi_regime import select_board_regime_state
+        from stockbot.markets.kr.market_context.kospi_regime import select_board_regime_state
         assert select_board_regime_state(
             "KOSPI", kospi_state="bull", kosdaq_state="bear",
         ) == "bull"
 
     def test_none_board_falls_back_to_kospi(self):
-        from trade.observe.market_context.kospi_regime import select_board_regime_state
+        from stockbot.markets.kr.market_context.kospi_regime import select_board_regime_state
         assert select_board_regime_state(
             None, kospi_state="sideways", kosdaq_state="bear",
         ) == "sideways"
 
     def test_kosdaq_board_but_kosdaq_missing_falls_back_to_kospi(self):
         # KOSDAQ feed 미가용(None) → KOSPI 폴백 = 현 거동 byte-identical.
-        from trade.observe.market_context.kospi_regime import select_board_regime_state
+        from stockbot.markets.kr.market_context.kospi_regime import select_board_regime_state
         assert select_board_regime_state(
             "KOSDAQ", kospi_state="bull", kosdaq_state=None,
         ) == "bull"
 
     def test_both_none_yields_none(self):
-        from trade.observe.market_context.kospi_regime import select_board_regime_state
+        from stockbot.markets.kr.market_context.kospi_regime import select_board_regime_state
         assert select_board_regime_state("KOSDAQ", kospi_state=None, kosdaq_state=None) is None
         assert select_board_regime_state("KOSPI", kospi_state=None, kosdaq_state=None) is None
 
     def test_unknown_board_falls_back_to_kospi(self):
         # 미상 board(예: US 종목 라벨 오염) → KOSPI 폴백(byte-identical·KOSDAQ 아님).
-        from trade.observe.market_context.kospi_regime import select_board_regime_state
+        from stockbot.markets.kr.market_context.kospi_regime import select_board_regime_state
         assert select_board_regime_state(
             "NASDAQ", kospi_state="bear", kosdaq_state="bull",
         ) == "bear"

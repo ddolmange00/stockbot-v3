@@ -14,17 +14,17 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from trade.infra.runtime.shadow_lifecycle import (
+from stockbot.app.runtime.shadow_lifecycle import (
     ShadowBook,
     make_position_key,
 )
-from trade.manage.keys import split_position_key
-from trade.shared.contracts.candidate_schema import (
+from stockbot.position.keys import split_position_key
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 _TS = "2026-06-26T01:00:00+00:00"
 _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
@@ -120,7 +120,7 @@ def test_same_symbol_same_setup_still_blocked(tmp_path):
 
 def test_same_symbol_same_setup_blocked_for_arm(tmp_path):
     """계승 불변식(ARM): 같은 (symbol, strategy) 2번째 무장도 차단."""
-    from trade.entry.entry_decider import TriggerIntent
+    from stockbot.entry.entry_decider import TriggerIntent
     book = _entered(tmp_path)  # 005930 @ S01_orb 진입
     armed = book.consider_entry(
         _cand(allowed_playbooks=("INTRADAY_ORB",)),

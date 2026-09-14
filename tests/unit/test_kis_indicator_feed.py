@@ -8,10 +8,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
-from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
-from trade.shared.kis.auth import KisTokenManager
-from trade.shared.kis.client import KisReadOnlyClient
-from trade.shared.kis.config import PAPER_TR_IDS, KisConfig
+
+from stockbot.markets.kr.feed.kis_indicator_feed import KisIndicatorFeed
+from stockbot.shared.kis.auth import KisTokenManager
+from stockbot.shared.kis.client import KisReadOnlyClient
+from stockbot.shared.kis.config import PAPER_TR_IDS, KisConfig
 
 BASE = "https://openapivts.koreainvestment.com:29443"
 
@@ -338,7 +339,7 @@ def test_live_runtimes_wire_a_trading_day_calendar_into_the_indicator_feed():
     import ast
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[2] / "trade" / "infra" / "runtime"
+    root = Path(__file__).resolve().parents[2] / "stockbot" / "app" / "runtime"
     for name in ("observe_loop.py", "order_loop.py"):
         tree = ast.parse((root / name).read_text(encoding="utf-8"), filename=name)
         calls = [
@@ -499,8 +500,8 @@ def test_feed_wide_failure_gate_bounds_blocking_attempts():
 # ── W1-C6: 확정 분봉 버퍼 (get_intraday_confirmed_bars) ─────────────────────────────
 def _mbar(hhmm: str, o: float, h: float, low: float, c: float):
     """KST 2026-05-29 분봉 stub (MinuteBar)."""
-    from trade.observe.market_data.kis_minute_records import MinuteBar
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
+    from stockbot.markets.kr.feed.kis_minute_records import MinuteBar
 
     hh, mm = int(hhmm[:2]), int(hhmm[2:])
     return MinuteBar(
@@ -514,7 +515,7 @@ def _ms(*bars, **kw):
 
     기본값 = 완결(요청 floor 도달). 절단 케이스는 ``truncation_reason``/``truncated_at`` 를 넘긴다.
     """
-    from trade.observe.market_data.kis_minute_records import MinuteSeries
+    from stockbot.markets.kr.feed.kis_minute_records import MinuteSeries
 
     return MinuteSeries(bars=tuple(bars), **kw)
 
@@ -568,9 +569,9 @@ def test_confirmed_bars_no_forming_promotion_across_minute_boundary(monkeypatch)
     fresh 확정 close 로 포함."""
     from datetime import timedelta
 
-    from trade.shared.kis.auth import KisTokenManager as _TM
-    from trade.shared.kis.client import KisReadOnlyClient as _RC
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
+    from stockbot.shared.kis.auth import KisTokenManager as _TM
+    from stockbot.shared.kis.client import KisReadOnlyClient as _RC
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     clock = {"now": datetime(2026, 5, 29, 14, 59, 30, tzinfo=KST)}
@@ -590,7 +591,7 @@ def test_confirmed_bars_no_forming_promotion_across_minute_boundary(monkeypatch)
         return _ms(_mbar("1458", 100, 101, 99.5, 100.5), _mbar("1459", 100.5, 101, 100, 100.9))
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
     )
     try:
         bars1 = feed.get_intraday_confirmed_bars("005930")
@@ -624,7 +625,7 @@ def test_confirmed_bars_and_swing_low_share_one_fetch(monkeypatch):
         return _ms(_mbar("1455", 100, 101, 99.5, 100.5), _mbar("1456", 100.5, 101, 100, 100.8))
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
     )
     try:
         feed.get_intraday_swing_low("005930")
@@ -642,7 +643,7 @@ def test_confirmed_bars_fail_soft_none(monkeypatch):
         raise RuntimeError("kis down")
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _boom
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _boom
     )
     try:
         assert feed.get_intraday_confirmed_bars("005930") is None  # fail-soft(세션 스칼라 degrade)
@@ -663,7 +664,7 @@ def test_f4_ttl_expiry_fetches_incrementally_from_last_cached_bar(monkeypatch):
     """TTL 만료 + 당일 캐시 → stop_at = 마지막 캐시 봉 시각(풀 090000 아님) + 병합(신규 우선)."""
     from datetime import timedelta
 
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     clock = {"now": datetime(2026, 5, 29, 14, 59, 30, tzinfo=KST)}
@@ -679,7 +680,7 @@ def test_f4_ttl_expiry_fetches_incrementally_from_last_cached_bar(monkeypatch):
         return _ms(_mbar("1458", 100.2, 101, 100, 100.7), _mbar("1459", 100.7, 102, 100.5, 101.0))
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
     )
     try:
         _ts, bars1 = feed._intraday_bars("005930")
@@ -700,7 +701,7 @@ def test_f4_incremental_empty_keeps_cache(monkeypatch):
     """증분 결과 빈 리스트(새 확정봉 없음) → 캐시 봉 유지(None 으로 지우지 않는다)."""
     from datetime import timedelta
 
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     clock = {"now": datetime(2026, 5, 29, 14, 59, 30, tzinfo=KST)}
@@ -715,7 +716,7 @@ def test_f4_incremental_empty_keeps_cache(monkeypatch):
         return _ms()  # 증분: 새 봉 없음
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
     )
     try:
         feed._intraday_bars("005930")
@@ -731,7 +732,7 @@ def test_f4_cross_date_cache_full_refetch(monkeypatch):
     """캐시 마지막 봉이 다른 거래일 → 증분 금지·풀 페이지백(어제 봉을 오늘 시리즈에 병합 금지)."""
     from datetime import timedelta
 
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     clock = {"now": datetime(2026, 5, 29, 15, 20, 0, tzinfo=KST)}
@@ -744,7 +745,7 @@ def test_f4_cross_date_cache_full_refetch(monkeypatch):
         return _ms(_mbar("1519", 100, 101, 99.5, 100.5))
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
     )
     try:
         feed._intraday_bars("005930")
@@ -765,7 +766,7 @@ def test_f4_empty_incremental_does_not_promote_forming_bar(monkeypatch):
     """
     from datetime import timedelta
 
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     clock = {"now": datetime(2026, 5, 29, 14, 58, 30, tzinfo=KST)}
@@ -780,7 +781,7 @@ def test_f4_empty_incremental_does_not_promote_forming_bar(monkeypatch):
         return _ms()  # 증분 transient: 빈 output2
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
     )
     try:
         bars1 = feed.get_intraday_confirmed_bars("005930")
@@ -800,7 +801,7 @@ def test_f4_empty_incremental_retries_next_call(monkeypatch):
     """빈 증분 = 확정 기준 미전진 → TTL 관점에서 여전히 만료 → 다음 호출이 재시도(1콜·저렴)."""
     from datetime import timedelta
 
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     clock = {"now": datetime(2026, 5, 29, 14, 58, 30, tzinfo=KST)}
@@ -817,7 +818,7 @@ def test_f4_empty_incremental_retries_next_call(monkeypatch):
         return _ms(_mbar("1458", 100.4, 101, 100, 100.9), _mbar("1459", 100.9, 102, 100.5, 101.0))
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake_fetch
     )
     try:
         feed._intraday_bars("005930")
@@ -850,7 +851,7 @@ def test_integrity_ok_on_complete_series(monkeypatch):
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     feed, http = _feed(transport)
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series",
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series",
         lambda *_a, **_k: _ms(_mbar("1455", 100, 101, 99.5, 100.5)),
     )
     try:
@@ -872,7 +873,7 @@ def test_integrity_fetch_failure_is_named_not_a_bare_none(monkeypatch):
         raise RuntimeError("kis down")
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _boom
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _boom
     )
     try:
         assert feed.get_intraday_confirmed_bars("005930") is None   # 반환 계약 불변(fail-soft)
@@ -886,12 +887,12 @@ def test_integrity_fetch_failure_is_named_not_a_bare_none(monkeypatch):
 
 
 def test_integrity_truncated_series_blocks_ok(monkeypatch):
-    from trade.observe.market_data.kis_minute_records import TRUNCATION_EMPTY_PAGE
+    from stockbot.markets.kr.feed.kis_minute_records import TRUNCATION_EMPTY_PAGE
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     feed, http = _feed(transport)
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series",
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series",
         lambda *_a, **_k: _ms(
             _mbar("1455", 100, 101, 99.5, 100.5),
             truncation_reason=TRUNCATION_EMPTY_PAGE,
@@ -918,7 +919,7 @@ def test_integrity_empty_series_is_recorded_but_not_blocking(monkeypatch):
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     feed, http = _feed(transport)
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series",
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series",
         lambda *_a, **_k: _ms(),
     )
     try:
@@ -936,7 +937,7 @@ def test_integrity_merge_gap_is_stamped(monkeypatch):
     """증분 병합 이음매 구멍(캐시 끝 - 새 fetch 시작)이 표시 없이 이어붙지 않는다."""
     from datetime import timedelta
 
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     clock = {"now": datetime(2026, 5, 29, 14, 30, 30, tzinfo=KST)}
@@ -952,7 +953,7 @@ def test_integrity_merge_gap_is_stamped(monkeypatch):
         return _ms(_mbar("1440", 101, 102, 100.5, 101.5), _mbar("1441", 101.5, 102, 101, 101.8))
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake
     )
     try:
         feed._intraday_bars("005930")
@@ -973,7 +974,7 @@ def test_integrity_merge_gap_is_stamped(monkeypatch):
 def test_integrity_no_merge_gap_on_normal_increment(monkeypatch):
     from datetime import timedelta
 
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     clock = {"now": datetime(2026, 5, 29, 14, 30, 30, tzinfo=KST)}
@@ -988,7 +989,7 @@ def test_integrity_no_merge_gap_on_normal_increment(monkeypatch):
         return _ms(_mbar("1429", 100, 101, 99.5, 100.6), _mbar("1430", 100.6, 101, 100, 100.8))
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake
     )
     try:
         feed._intraday_bars("005930")
@@ -1005,7 +1006,7 @@ def test_integrity_stale_minutes_measured_from_fetch_attempt(monkeypatch):
     """빈 증분(transient)으로 캐시가 유지될 때 최신 봉이 얼마나 낡았는지가 기록된다."""
     from datetime import timedelta
 
-    from trade.shared.market_session import KST
+    from stockbot.markets.kr.calendar.market_session import KST
 
     transport, _ = _router(daily=_daily_payload(_COMPLETED))
     clock = {"now": datetime(2026, 5, 29, 14, 30, 30, tzinfo=KST)}
@@ -1020,7 +1021,7 @@ def test_integrity_stale_minutes_measured_from_fetch_attempt(monkeypatch):
         return _ms()   # transient 빈 응답 - 캐시 유지(fetched_at 미전진)
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake
     )
     try:
         feed._intraday_bars("005930")
@@ -1046,7 +1047,7 @@ def test_integrity_survives_ttl_reuse(monkeypatch):
         raise RuntimeError("kis down")
 
     monkeypatch.setattr(
-        "trade.observe.providers.kis_quote_feed.fetch_intraday_minute_series", _fake
+        "stockbot.markets.kr.sources.kis_quote_feed.fetch_intraday_minute_series", _fake
     )
     try:
         feed.get_intraday_swing_low("005930")

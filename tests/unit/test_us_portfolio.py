@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from us_trade.strategy.us_portfolio import (
+from stockbot.portfolio.us_portfolio import (
     UsExitThesis,
     UsPortfolioError,
     UsPortfolioJobStatus,

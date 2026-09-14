@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.shared.quant.risk_sizer import (
+
+from stockbot.shared.quant.risk_sizer import (
     RiskSizer,
     SizingParams,
     TierBoundaries,
@@ -470,7 +471,7 @@ def test_participation_pct_env_and_validation():
 
 
 def test_sizing_params_loader_reads_the_participation_env():
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
 
     assert load_sizing_params(Settings({}, "test")).max_participation_pct == (
         SizingParams().max_participation_pct
@@ -487,7 +488,7 @@ def _dated_bars(n: int = 20, *, close: float = 1_000.0, volume: float = 10_000.0
 
 
 def test_adv_prefers_official_turnover_and_stamps_the_basis():
-    from trade.shared.quant.risk_sizer import (
+    from stockbot.shared.quant.risk_sizer import (
         ADV_BASIS_OFFICIAL,
         ADV_BASIS_PROXY,
         average_daily_turnover,
@@ -504,7 +505,7 @@ def test_adv_prefers_official_turnover_and_stamps_the_basis():
 
 
 def test_adv_marks_a_partially_official_window_as_mixed():
-    from trade.shared.quant.risk_sizer import ADV_BASIS_MIXED, average_daily_turnover
+    from stockbot.shared.quant.risk_sizer import ADV_BASIS_MIXED, average_daily_turnover
 
     bars = _dated_bars()
     seen = {b.date for b in bars[:5]}
@@ -523,7 +524,7 @@ def test_official_turnover_survives_a_split_that_breaks_the_close_x_volume_proxy
     공식 체결대금은 그 세션에 실제로 오간 금액이라 조정기준과 무관하다 — 상한의 분모가
     5배로 부풀어(=상한이 5배 느슨해져) 과점 주문이 통과하던 경로가 여기서 닫힌다.
     """
-    from trade.shared.quant.risk_sizer import (
+    from stockbot.shared.quant.risk_sizer import (
         ADV_BASIS_OFFICIAL,
         ADV_BASIS_PROXY,
         average_daily_turnover,
@@ -542,7 +543,7 @@ def test_official_turnover_survives_a_split_that_breaks_the_close_x_volume_proxy
 
 def test_adv_only_reads_dates_present_in_the_completed_bars():
     """look-ahead 0: 조회 대상은 입력 완료봉의 날짜뿐이다(창 밖 세션 조회 0건)."""
-    from trade.shared.quant.risk_sizer import average_daily_turnover
+    from stockbot.shared.quant.risk_sizer import average_daily_turnover
 
     bars = _dated_bars(25)
     asked: list[str] = []
@@ -559,7 +560,7 @@ def test_adv_only_reads_dates_present_in_the_completed_bars():
 
 
 def test_adv_without_a_usable_window_is_unavailable_not_zero():
-    from trade.shared.quant.risk_sizer import ADV_BASIS_UNAVAILABLE, average_daily_turnover
+    from stockbot.shared.quant.risk_sizer import ADV_BASIS_UNAVAILABLE, average_daily_turnover
 
     est = average_daily_turnover(_dated_bars(19))
     assert math.isnan(est.value_krw) and est.basis == ADV_BASIS_UNAVAILABLE
@@ -567,7 +568,7 @@ def test_adv_without_a_usable_window_is_unavailable_not_zero():
 
 def test_adv_lookup_junk_is_treated_as_missing_not_a_value():
     """조회기가 None·문자열·음수·비유한을 주면 그 세션은 결손(근사 폴백)으로 본다."""
-    from trade.shared.quant.risk_sizer import ADV_BASIS_PROXY, average_daily_turnover
+    from stockbot.shared.quant.risk_sizer import ADV_BASIS_PROXY, average_daily_turnover
 
     for junk in (None, "8000000", float("inf"), 0.0, -1.0, True):
         est = average_daily_turnover(_dated_bars(), official_lookup=lambda _d, j=junk: j)

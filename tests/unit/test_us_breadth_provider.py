@@ -7,11 +7,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.instrument_evidence import EvidenceHealth
-from trade.shared.quant.breadth_internals import BreadthInternalsParams
 
-from us_trade.observe.providers.us_breadth_provider import (
+from stockbot.market_data.breadth_internals import BreadthInternalsParams
+from stockbot.markets.us.sources.us_breadth_provider import (
     PANEL_SOURCE_LEDGER,
     PANEL_SOURCE_SCAN_BULK,
     US_BREADTH_MEASUREMENT_CONTRACT,
@@ -19,6 +17,8 @@ from us_trade.observe.providers.us_breadth_provider import (
     UsBreadthDailyLedger,
     UsBreadthProvider,
 )
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 
 SESSIONS = [f"202603{day:02d}" for day in range(1, 9)]
 PARAMS = BreadthInternalsParams(

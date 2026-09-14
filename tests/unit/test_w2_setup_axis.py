@@ -15,15 +15,10 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from trade.entry.band_advance import evaluate_setup_phase_guard
-from trade.entry.scenario_intake import candidate_to_scenario
-from trade.entry.scenario_queue import (
-    ScenarioRecord,
-    ScenarioState,
-    project_candidate_from_scenario_records,
-    scenario_phase_guard,
-)
-from trade.entry.watch.invalidation import (
+
+from stockbot.entry.band_advance import evaluate_setup_phase_guard
+from stockbot.entry.watch.models import Archetype
+from stockbot.scenario.invalidation import (
     REASON_NO_STRUCTURE_REF,
     InvalidationStatus,
     evaluate_candidate_invalidation,
@@ -33,8 +28,35 @@ from trade.entry.watch.invalidation import (
     setup_invalidation_tokens,
     setup_structure_ref,
 )
-from trade.entry.watch.models import Archetype
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_intake import candidate_to_scenario
+from stockbot.scenario.scenario_queue import (
+    ScenarioRecord,
+    ScenarioState,
+    project_candidate_from_scenario_records,
+    scenario_phase_guard,
+)
+from stockbot.scenario.scenario_template import (
+    T01_OPEN_UPSIDE,
+    T08_SCALP,
+    TARGET_NEAREST,
+    TARGET_SESSION,
+    coerce_target_policy_to_horizon,
+    resolve_scenario_template,
+)
+from stockbot.scenario.thesis_classifier import derive_playbook_invalidation
+from stockbot.scenario.trade_plan import (
+    BREAKOUT_BASE_MAX_ATR,
+    FLOOR_SOURCE_BASE_LOW,
+    FLOOR_SOURCE_BASE_LOW_ABSENT,
+    FLOOR_SOURCE_BASE_LOW_NO_INPUT,
+    FLOOR_SOURCE_BASE_LOW_TOO_DEEP,
+    FLOOR_SOURCE_DECLARED,
+    breakout_base_max_atr,
+    build_trade_plan,
+    resolve_structure_stop_floor,
+    resolve_target_policy,
+)
+from stockbot.shared.contracts.candidate_schema import (
     INVALIDATION_CONDITIONS,
     PLAYBOOKS,
     SLEEVES,
@@ -43,23 +65,14 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.strategy.matrix import (
+from stockbot.strategies.matrix import (
     SCAN_PLAYBOOK_GRANTED,
     SCAN_PLAYBOOK_MISMATCH,
     SCAN_PLAYBOOK_PROVENANCE,
     SCAN_PLAYBOOK_UNKNOWN,
     classify_scan_playbook,
 )
-from trade.strategy.ranking.thesis_classifier import derive_playbook_invalidation
-from trade.strategy.scenario_template import (
-    T01_OPEN_UPSIDE,
-    T08_SCALP,
-    TARGET_NEAREST,
-    TARGET_SESSION,
-    coerce_target_policy_to_horizon,
-    resolve_scenario_template,
-)
-from trade.strategy.strategy_spec import (
+from stockbot.strategies.strategy_spec import (
     HORIZON_DAY,
     HORIZON_SWING,
     STRATEGY_REGISTRY,
@@ -71,18 +84,6 @@ from trade.strategy.strategy_spec import (
     resolve_strategy,
     select_primary_playbook,
     setup_playbook_for_strategy,
-)
-from trade.strategy.trade_plan import (
-    BREAKOUT_BASE_MAX_ATR,
-    FLOOR_SOURCE_BASE_LOW,
-    FLOOR_SOURCE_BASE_LOW_ABSENT,
-    FLOOR_SOURCE_BASE_LOW_NO_INPUT,
-    FLOOR_SOURCE_BASE_LOW_TOO_DEEP,
-    FLOOR_SOURCE_DECLARED,
-    breakout_base_max_atr,
-    build_trade_plan,
-    resolve_structure_stop_floor,
-    resolve_target_policy,
 )
 
 
@@ -515,8 +516,8 @@ class TestW28InvalidationBaselineHasOneOwner:
 
     @staticmethod
     def _matched_item(playbooks: tuple[str, ...]) -> CandidateItem:
-        from trade.shared.contracts.instrument_evidence import CandidateEvidence
-        from trade.strategy.scenario_matcher import build_scenario_match_set
+        from stockbot.scenario.scenario_matcher import build_scenario_match_set
+        from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
 
         item = CandidateItem(
             symbol="000002", rank=1,
@@ -545,7 +546,7 @@ class TestW28InvalidationBaselineHasOneOwner:
 
     def _coexisting(self):
         """공존 setup 2개(돌파·눌림)의 레코드 + 런타임 후보 뷰(큐 투영)."""
-        from trade.entry.scenario_intake import scenarios_from_candidates
+        from stockbot.scenario.scenario_intake import scenarios_from_candidates
 
         item = self._matched_item(("SWING_BREAKOUT", "SWING_PULLBACK_BUY"))
         records = list(scenarios_from_candidates([item], trading_date="2026-09-04"))
@@ -562,8 +563,8 @@ class TestW28InvalidationBaselineHasOneOwner:
 
     def test_ladder_path_baseline_equals_the_record_for_every_coexisting_setup(self) -> None:
         """사다리/plan 경로: 복합키가 가리킨 셋업으로 판정 → 레코드 기준선과 **동일**."""
-        from trade.infra.runtime.shadow_lifecycle import setup_candidate_map
-        from trade.manage.keys import make_position_key
+        from stockbot.app.runtime.shadow_lifecycle import setup_candidate_map
+        from stockbot.position.keys import make_position_key
 
         records, runtime = self._coexisting()
         cmap = setup_candidate_map([runtime])
@@ -627,7 +628,7 @@ class TestW28InvalidationBaselineHasOneOwner:
         """계약 락: 셋업은 호출부가 선언한다 — 침묵 재유도 폴백이 되살아나면 red."""
         import inspect
 
-        from trade.entry.watch import invalidation as inval_mod
+        from stockbot.scenario import invalidation as inval_mod
 
         sig = inspect.signature(evaluate_candidate_invalidation)
         param = sig.parameters["setup_playbook"]
@@ -657,7 +658,7 @@ class TestW28InvalidationBaselineHasOneOwner:
         """배선 락(§3-O 소비자 전수): 4개 호출부가 각자 **자기 축의 셋업**을 명시 전달한다."""
         import inspect
 
-        from trade.infra.runtime import observe_loop, order_loop, shadow_lifecycle
+        from stockbot.app.runtime import observe_loop, order_loop, shadow_lifecycle
 
         expected = (
             (order_loop._evaluate_and_submit_entry, "setup_playbook=_setup_playbook"),
@@ -698,8 +699,8 @@ class TestW28ResidualTokenAxisHasOneOwner:
 
     def test_tokens_come_from_the_setups_own_hypothesis_for_every_coexisting_setup(self) -> None:
         """사다리/plan 경로(미투영 후보 뷰)에서도 어휘 == 그 셋업 레코드의 어휘."""
-        from trade.infra.runtime.shadow_lifecycle import setup_candidate_map
-        from trade.manage.keys import make_position_key
+        from stockbot.app.runtime.shadow_lifecycle import setup_candidate_map
+        from stockbot.position.keys import make_position_key
 
         records, runtime = self._coexisting()
         assert len({r.invalidation for r in records}) == 2, "형제 셋업 어휘가 달라야 의미 있는 락"
@@ -742,7 +743,7 @@ class TestW28ResidualTokenAxisHasOneOwner:
 
     def test_entry_veto_path_is_byte_identical(self) -> None:
         """진입 veto 경로는 이미 좁혀진 뷰라 어휘 축 변화 0 — 좁힌 뷰의 스칼라 == 셋업 소유 어휘."""
-        from trade.strategy.scenario_matcher import project_candidate_for_playbook
+        from stockbot.scenario.scenario_matcher import project_candidate_for_playbook
 
         records, runtime = self._coexisting()
         for rec in records:
@@ -781,7 +782,7 @@ class TestW28ResidualTokenAxisHasOneOwner:
         """계약 락: 평가기가 후보 스칼라를 다시 읽으면 red(사본 재도입 차단)."""
         import inspect
 
-        from trade.entry.watch import invalidation as inval_mod
+        from stockbot.scenario import invalidation as inval_mod
 
         src = inspect.getsource(inval_mod.evaluate_candidate_invalidation)
         body = src.split('"""')[2]

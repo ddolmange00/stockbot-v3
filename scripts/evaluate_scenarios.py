@@ -12,13 +12,13 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.application.evaluate_scenarios_jobs import (  # noqa: E402
+from stockbot.analysis.evaluate_scenarios_jobs import (  # noqa: E402
     ScenarioEvaluationJobStore,
     run_scenario_evaluation_job,
 )
-from trade.infra.surface_export import export_surface_snapshot  # noqa: E402
-from trade.shared.paths import resolve_observe_dir, resolve_state_dir  # noqa: E402
-from trade.shared.utils.env_loader import load_env  # noqa: E402
+from stockbot.shared.paths import resolve_observe_dir, resolve_state_dir  # noqa: E402
+from stockbot.shared.utils.env_loader import load_env  # noqa: E402
+from stockbot.surface.surface_export import export_surface_snapshot  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -15,16 +15,17 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.learn.exit_attribution.exit_reason_map import map_exit_reason
-from trade.manage.models import (
+
+from stockbot.learning.exit_attribution.exit_reason_map import map_exit_reason
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
     PositionAction,
     PositionState,
 )
-from trade.manage.position_manager import PositionManager
-from trade.shared.contracts.trade_journal import ExitReason, ExitTier
+from stockbot.position.position_manager import PositionManager
+from stockbot.shared.contracts.trade_journal import ExitReason, ExitTier
 
 _RUN = "run-s0d-p3"
 _SYM = "005930"

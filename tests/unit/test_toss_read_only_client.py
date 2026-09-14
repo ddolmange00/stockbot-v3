@@ -8,14 +8,15 @@ from pathlib import Path
 
 import httpx
 import pytest
-from trade.integrations.toss.read_only_client import (
+
+from stockbot.integrations.toss.read_only_client import (
     TossApiError,
     TossAuthError,
     TossClientCredentialsTokenProvider,
     TossReadOnlyClient,
     TossReadOnlyTransport,
 )
-from trade.shared.contracts.external_broker_snapshot import (
+from stockbot.shared.contracts.external_broker_snapshot import (
     TossAccount,
     TossHoldingsOverview,
 )

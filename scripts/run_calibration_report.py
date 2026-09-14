@@ -27,20 +27,22 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.infra.runtime.run_mode import (  # noqa: E402
+from stockbot.app.runtime.run_mode import (  # noqa: E402
     RunModeError,
     parse_mode,
     resolve_partition,
 )
-from trade.learn.exit_attribution.cohort_report import (  # noqa: E402
+from stockbot.learning.exit_attribution.cohort_report import (  # noqa: E402
     read_trade_events_span,
     trade_event_partition_paths,
 )
-from trade.learn.measurement.calibration_report import build_calibration_report  # noqa: E402
-from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
-from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR  # noqa: E402
-from trade.shared.utils.atomic_json import utc_now_iso, write_json  # noqa: E402
-from trade.shared.utils.provenance import current_git_sha, new_run_id  # noqa: E402
+from stockbot.learning.measurement.calibration_report import build_calibration_report  # noqa: E402
+from stockbot.markets.kr.calendar.market_session import (  # noqa: E402
+    KST as _KST,
+)
+from stockbot.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR  # noqa: E402
+from stockbot.shared.utils.atomic_json import utc_now_iso, write_json  # noqa: E402
+from stockbot.shared.utils.provenance import current_git_sha, new_run_id  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:

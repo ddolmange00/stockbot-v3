@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from surface.telegram.notifier import DeliveryOutcome
-from trade.infra.delivery_receipt import (
+from stockbot.surface.delivery_receipt import (
     make_delivery_receipt_sink,
     read_delivery_receipts,
 )
+from stockbot.surface.telegram.notifier import DeliveryOutcome
 
 
 def test_structured_outcome_sink_persists_terminal_fields(tmp_path):

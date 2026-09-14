@@ -9,7 +9,8 @@ import math
 import types
 
 import pytest
-from trade.levels.producers.ma_levels import (
+
+from stockbot.structure.producers.ma_levels import (
     MaLevelParams,
     compute_ma_levels,
 )

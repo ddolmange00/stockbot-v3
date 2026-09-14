@@ -17,8 +17,9 @@ import json
 from typing import Any
 
 import pytest
-from trade.application import desk_methodology
-from trade.application.desk_methodology import (
+
+from stockbot.analysis import desk_methodology
+from stockbot.analysis.desk_methodology import (
     SCHEMA,
     SECTION_KEYS,
     build_desk_methodology,
@@ -77,8 +78,8 @@ class TestEnvelope:
 
 class TestKrScan:
     def test_universe_and_scout_thresholds_match_their_owners(self, doc):
-        from trade.observe.gates import cheap_scout_runner as scout
-        from trade.observe.providers import krx_universe as universe
+        from stockbot.markets.kr.sources import krx_universe as universe
+        from stockbot.strategies.signals.route import cheap_scout_runner as scout
 
         block = doc["kr_scan"]["universe"]
         assert block["min_market_cap_krw"] == universe.KR_MIN_MARKET_CAP_KRW == 100_000_000_000
@@ -102,7 +103,7 @@ class TestKrScan:
         assert s["private_sources"]["rvol_weight"].endswith(":_RVOL_WEIGHT")
 
     def test_classifier_defaults_are_the_dataclass_defaults(self, doc):
-        from trade.observe.classify.candidate_type_classifier import ClassifierParams
+        from stockbot.strategies.classify.candidate_type_classifier import ClassifierParams
 
         params = ClassifierParams()
         block = doc["kr_scan"]["classifier"]
@@ -122,7 +123,7 @@ class TestKrScan:
         assert block["env_key"] == "SCAN_TOP_N"
 
     def test_engine_counts_are_live_len_not_a_hardcoded_number(self, doc):
-        from trade.strategy.engine_registry import ENGINE_REGISTRY
+        from stockbot.strategies.engine_registry import ENGINE_REGISTRY
 
         engines = doc["kr_scan"]["engines"]
         assert engines["total"] == len(ENGINE_REGISTRY) == 58
@@ -132,7 +133,7 @@ class TestKrScan:
         assert set(engines["by_role"]) == {"cohort_axis", "context", "entry_setup", "infra"}
 
     def test_scan_vocabulary_mirrors_the_candidate_schema(self, doc):
-        from trade.shared.contracts.candidate_schema import (
+        from stockbot.shared.contracts.candidate_schema import (
             ACTIVATION_CONDITIONS,
             CANDIDATE_TYPE_ORDER,
             RISK_FLAGS,
@@ -145,8 +146,8 @@ class TestKrScan:
         assert "kospi_trend_ok" in vocab["deprecated_activation_conditions"]
 
     def test_screener_count_and_entry_labels_are_registry_derived(self, doc):
-        from trade.strategy.labels import EntryStrategyLabel
-        from trade.strategy.ranking.screeners import SCREENER_TAGS
+        from stockbot.strategies.labels import EntryStrategyLabel
+        from stockbot.strategies.ranking.screeners import SCREENER_TAGS
 
         assert doc["kr_scan"]["screener_count"] == len(SCREENER_TAGS) == 15
         labels = doc["kr_scan"]["entry_strategy_labels"]
@@ -159,8 +160,8 @@ class TestKrPlaybookParams:
     """대표 전략 캡션 파라미터 — 엔진 모듈이 값의 소유자다(캡션이 숫자를 갖지 않는다)."""
 
     def test_vcp_and_supply_streak_match_their_dataclasses(self, doc):
-        from trade.strategy.signals.flow_signals.supply_flow import SupplyFlowParams
-        from trade.strategy.signals.specialists.vcp import VcpParams
+        from stockbot.strategies.signals.flow_signals.supply_flow import SupplyFlowParams
+        from stockbot.strategies.signals.specialists.vcp import VcpParams
 
         vcp = doc["kr_scan"]["playbooks"]["vcp"]
         assert vcp["min_contractions"] == VcpParams().min_contractions == 2
@@ -173,8 +174,8 @@ class TestKrPlaybookParams:
         assert supply["streak_cap_days"] == SupplyFlowParams().streak_cap == 5
 
     def test_orb_and_vwap_bands_match_the_engine_owners(self, doc):
-        from trade.strategy.signals.enrich import intraday as enrich_intraday
-        from trade.strategy.signals.specialists.intraday_signals import IntradayParams
+        from stockbot.strategies.signals.enrich import intraday as enrich_intraday
+        from stockbot.strategies.signals.specialists.intraday_signals import IntradayParams
 
         params = IntradayParams()
         orb = doc["kr_scan"]["playbooks"]["orb"]
@@ -210,7 +211,7 @@ class TestKrPlaybookParams:
             assert "()" not in text  # 운영 식별자(함수 호출 표기) 금지
 
     def test_momentum_pullback_tiers_render_the_real_bucket_bounds(self, doc):
-        from trade.strategy.signals.specialists.momentum_pullback import MomentumPullbackParams
+        from stockbot.strategies.signals.specialists.momentum_pullback import MomentumPullbackParams
 
         params = MomentumPullbackParams()
         block = doc["kr_scan"]["playbooks"]["momentum_pullback"]
@@ -230,7 +231,7 @@ class TestKrPlaybookParams:
 
 class TestKrEntry:
     def test_conviction_and_context_multipliers_match_the_defaults(self, doc):
-        from trade.entry.conviction import ContextMultParams, ConvictionParams
+        from stockbot.entry.conviction import ContextMultParams, ConvictionParams
 
         conviction, context = ConvictionParams(), ContextMultParams()
         block = doc["kr_entry"]["conviction"]
@@ -247,7 +248,7 @@ class TestKrEntry:
         assert (ctx["chain_clamp_lo"], ctx["chain_clamp_hi"]) == (0.25, 2.0)
 
     def test_block_vocabularies_are_enum_walks(self, doc):
-        from trade.risk.models import HardBlockCode, SoftPenaltyCode
+        from stockbot.risk.models import HardBlockCode, SoftPenaltyCode
 
         hard, soft = doc["kr_entry"]["hard_blocks"], doc["kr_entry"]["soft_penalties"]
         assert hard["codes"] == [code.name for code in HardBlockCode]
@@ -257,7 +258,7 @@ class TestKrEntry:
         assert "KILL_SWITCH_ON" in hard["codes"] and "RR_TOO_LOW" in hard["codes"]
 
     def test_sleeve_limits_come_from_risk_params_not_a_comment(self, doc):
-        from trade.risk.risk_engine import RiskParams
+        from stockbot.risk.risk_engine import RiskParams
 
         risk = RiskParams()
         block = doc["kr_entry"]["sleeve_limits"]
@@ -274,7 +275,7 @@ class TestKrEntry:
 
 class TestKrScreen:
     def test_l1_weights_exposure_and_display_tags(self, doc):
-        from trade.strategy.ranking.core_screen import (
+        from stockbot.strategies.ranking.core_screen import (
             MISSING_DESIGN_AXES,
             CoreScreenParams,
             effective_axis_exposure,
@@ -297,7 +298,7 @@ class TestKrScreen:
         assert l1["design_weight_covered"] == pytest.approx(sum(params.weights.values()))
 
     def test_l2_distributes_the_full_design_weight(self, doc):
-        from trade.strategy.ranking.core_screen import DeepScreenParams
+        from stockbot.strategies.ranking.core_screen import DeepScreenParams
 
         l2 = doc["kr_screen"]["l2"]
         assert l2["weights"] == DeepScreenParams().weights
@@ -307,8 +308,8 @@ class TestKrScreen:
         assert "gross_profit_to_assets" in l2["axes"]
 
     def test_trigger_budget_and_forward_contract(self, doc):
-        from trade.application.core_screen_analysis_trigger import AnalysisTriggerPolicy
-        from trade.learn.measurement import core_screen_forward as forward
+        from stockbot.analysis.core_screen_analysis_trigger import AnalysisTriggerPolicy
+        from stockbot.learning.measurement import core_screen_forward as forward
 
         trigger = doc["kr_screen"]["analysis_trigger"]
         assert trigger["top_n"] == AnalysisTriggerPolicy().top_n == 20
@@ -332,7 +333,7 @@ class TestKrScreen:
         # 지평 목록은 상수라 forward.horizons 한 곳에만 있다(같은 값의 두 경로 = 별칭 금지).
         assert "horizons" not in contract
         # US 계약과 **같은 키·같은 값**인지 대조(두 시장의 판정 규약이 조용히 갈라지면 red).
-        from us_trade.learn import us_core_screen_forward as us_forward
+        from stockbot.learning import us_core_screen_forward as us_forward
 
         us_terms = us_forward.judgment_contract_terms()
         for key in ("primary_horizon_days", "required_monthly_observations", "primary_basis"):
@@ -354,10 +355,9 @@ class TestExternalContextAndSelection:
         assert "50" in block["aggregate_formula"]["text"]
 
     def test_selection_blocks_mirror_their_owners(self, doc):
-        from trade.application import desk_trader_advisor as advisor
-        from trade.strategy.watchlist import WatchlistPolicy
-
-        from dashboard import portfolio_reader as pr
+        from stockbot.analysis import desk_trader_advisor as advisor
+        from stockbot.scenario.watchlist import WatchlistPolicy
+        from stockbot.surface.dashboard import portfolio_reader as pr
 
         policy = WatchlistPolicy()
         watch = doc["selection"]["watchlist"]
@@ -398,9 +398,8 @@ class TestExternalContextAndSelection:
 
 class TestManageAndUs:
     def test_manage_ladder_reports_kr_us_parity_as_a_computed_fact(self, doc):
-        from trade.manage.models import ManageParams
-
-        from us_trade.manage import us_shadow_book as us
+        from stockbot.execution import us_shadow_book as us
+        from stockbot.position.models import ManageParams
 
         kr = ManageParams()
         block = doc["manage_ladder"]
@@ -417,11 +416,11 @@ class TestManageAndUs:
         assert block["us"]["parity_with_kr"] is True
 
     def test_us_scan_thresholds_weights_and_active_seed_count(self, doc):
-        from us_trade.observe import us_scout as us_scout_module
-        from us_trade.observe.us_intraday import UsIntradayThresholds
-        from us_trade.observe.us_scan import UsScanConfig
-        from us_trade.observe.us_scout import FAMILY_WEIGHTS, UsScoutThresholds
-        from us_trade.strategy.us_catalog import US_STRATEGY_SEEDS
+        from stockbot.strategies import us_scout as us_scout_module
+        from stockbot.strategies.us_catalog import US_STRATEGY_SEEDS
+        from stockbot.strategies.us_intraday import UsIntradayThresholds
+        from stockbot.strategies.us_scan import UsScanConfig
+        from stockbot.strategies.us_scout import FAMILY_WEIGHTS, UsScoutThresholds
 
         thresholds = doc["us_scan"]["thresholds"]
         assert thresholds["trend_pctile"] == UsScoutThresholds().trend_pctile == 70.0
@@ -445,7 +444,7 @@ class TestManageAndUs:
         # REGULAR 은 별도 실제 분봉 enrichment 계약을 낸다. 두 층을 함께 낸다는 계약은 그대로다.
         prior = doc["us_scan"]["intraday_prior"]
         assert prior["ranking_weight"] == FAMILY_WEIGHTS["intraday"] == 0.0
-        assert prior["consumer"] == "us_trade.observe.us_scan:_intraday_shortlist"
+        assert prior["consumer"] == "stockbot.strategies.us_scan:_intraday_shortlist"
         assert "score_cross_section" in prior["source"]
         assert len(prior["components"]) == 3
         assert "UNMEASURED_PRIOR" in prior["component_weighting"]
@@ -466,8 +465,8 @@ class TestManageAndUs:
         assert sorted(first["match_types"]) == first["match_types"]  # 집합은 결정론적으로 편다
 
     def test_us_screen_params_and_frozen_judgment_contract(self, doc):
-        from us_trade.learn import us_core_screen_forward as forward
-        from us_trade.strategy.us_core_screen import UsCoreScreenParams
+        from stockbot.learning import us_core_screen_forward as forward
+        from stockbot.strategies.us_core_screen import UsCoreScreenParams
 
         params = doc["us_screen"]["params"]
         assert params["momentum_end_days"] == UsCoreScreenParams().momentum_end_days == 21
@@ -480,7 +479,7 @@ class TestManageAndUs:
 
 class TestHorizonScoring:
     def test_grades_statuses_and_authority_come_from_the_module(self, doc):
-        from trade.application import horizon_scoring as hs
+        from stockbot.analysis import horizon_scoring as hs
 
         block = doc["horizon_scoring"]
         assert block["schema"] == hs.SCHEMA_VERSION

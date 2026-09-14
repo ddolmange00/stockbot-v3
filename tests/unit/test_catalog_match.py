@@ -9,14 +9,15 @@
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.strategy_proposal import (
+
+from stockbot.shared.contracts.strategy_proposal import (
     CATALOG_VERDICT_EXISTS,
     CATALOG_VERDICT_NOVEL,
     CATALOG_VERDICT_VARIANT,
     StrategyProposalContractError,
     more_novel,
 )
-from trade.strategy.catalog_match import CONCEPTS, catalog_digest, catalog_keys, match_catalog
+from stockbot.strategies.catalog_match import CONCEPTS, catalog_digest, catalog_keys, match_catalog
 
 
 def test_every_concept_ref_exists_in_the_live_catalog():

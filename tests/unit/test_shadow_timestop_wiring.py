@@ -9,10 +9,10 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from trade.infra.runtime.shadow_lifecycle import DEFAULT_SHADOW_RISK_BUDGET_KRW, ShadowBook
-from trade.learn.exit_attribution import trade_event_partition_paths
-from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from trade.shared.contracts.feed_models import PriceSnapshot
+from stockbot.app.runtime.shadow_lifecycle import DEFAULT_SHADOW_RISK_BUDGET_KRW, ShadowBook
+from stockbot.learning.exit_attribution import trade_event_partition_paths
+from stockbot.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 from ._shadow_keys import _has_pos, _pos
 
@@ -225,9 +225,9 @@ def test_voided_close_does_not_swallow_future_real_close(tmp_path):
     """SH-10 safety 감사 E2 회귀: 청산 무효화(CORRECTION) 후 포지션을 원복하고 나중에 **정상**
     청산하면, 새 TRADE_CLOSED 의 event_id 가 무효화된 옛 id 와 달라야 하고 builder 는 CLOSED 로
     조립해야 한다(옛 공식은 leg-무관이라 id 가 재생성돼 CORRECTION 에 영구 삼켜졌다)."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.learn.exit_attribution.cohort_report import read_trade_events_span
-    from trade.shared.contracts.trade_journal import (
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.learning.exit_attribution.cohort_report import read_trade_events_span
+    from stockbot.shared.contracts.trade_journal import (
         TradeEvent,
         TradeEventType,
         TradeStatus,

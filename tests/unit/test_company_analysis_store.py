@@ -2,10 +2,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from trade.application.build_company_analysis import build_company_analysis
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.shared.paths import company_analysis_dir, company_analysis_path
-
+from stockbot.analysis.build_company_analysis import build_company_analysis
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.shared.paths import company_analysis_dir, company_analysis_path
 from tests.unit.test_company_analysis import _analysis
 
 

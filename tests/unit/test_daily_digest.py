@@ -9,18 +9,19 @@ import json
 from datetime import UTC, datetime
 
 from scripts.run_daily_digest import _deliver_digest, _split_telegram_text, build_digest, main
-from trade.infra.delivery_receipt import read_delivery_receipts
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.measurement.shadow_trade_summary import (
+
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.measurement.shadow_trade_summary import (
     load_shadow_closed_trades,
     summarize_shadow_trades,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.surface.delivery_receipt import read_delivery_receipts
 
 _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
 

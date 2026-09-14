@@ -11,24 +11,23 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from trade.application.chart_series_store import ChartSeriesStore
-from trade.application.toss_account_ledger import (
+from stockbot.analysis.chart_series_store import ChartSeriesStore
+from stockbot.analysis.trade_plan_review import CHASE_PREMIUM, build_plan_review
+from stockbot.entry.watch.models import Archetype
+from stockbot.portfolio.toss_account_ledger import (
     build_order_history_view,
     parse_toss_order,
 )
-from trade.application.trade_plan_review import CHASE_PREMIUM, build_plan_review
-from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioRecord
-from trade.entry.watch.models import Archetype
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_queue import ScenarioQueueStore, ScenarioRecord
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     DataQuality,
     KeyLevels,
 )
-from trade.shared.contracts.chart_series import ChartBar, ChartSeries
-from trade.shared.paths import candidates_dir, market_briefs_dir, scenario_queue_path
-from trade.shared.utils.atomic_json import write_json
-
+from stockbot.shared.contracts.chart_series import ChartBar, ChartSeries
+from stockbot.shared.paths import candidates_dir, market_briefs_dir, scenario_queue_path
+from stockbot.shared.utils.atomic_json import write_json
 from tests.unit.test_scenario_matcher import _candidate
 
 _AS_OF = date(2026, 8, 20)

@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import argparse
 
-from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
-from trade.shared.utils.logging import configure_logging, get_logger
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.shared.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
 

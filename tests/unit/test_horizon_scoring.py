@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from trade.application.horizon_scoring import (
+from stockbot.analysis.horizon_scoring import (
     STATUS_INSUFFICIENT_DATA,
     STATUS_SCORED,
     build_horizon_decision_scores,
 )
-
 from tests.unit.test_investment_sleeves import _rich_analysis
 
 

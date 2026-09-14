@@ -2,10 +2,7 @@ project_name: STOCKBOT_V3
 root: /Users/ljm/STOCKBOT_V3
 
 source_roots:
-  - trade/
-  - us_trade/
-  - surface/
-  - dashboard/
+  - stockbot/
   - scripts/
   - tests/
 
@@ -19,8 +16,8 @@ protected_paths:
 
 checks:
   unit: ".venv/bin/python -m pytest tests/ -q"
-  lint: ".venv/bin/ruff check trade/ us_trade/ surface/ dashboard/ tests/ scripts/"
-  import: ".venv/bin/python -c 'import trade.shared, trade.infra.runner, us_trade, surface.discord'"
+  lint: ".venv/bin/ruff check stockbot/ tests/ scripts/"
+  import: ".venv/bin/python -c 'import stockbot.shared, stockbot.app.runner, stockbot.markets.us, stockbot.surface.discord'"
 
 record_helpers:
   cursor_sync: "scripts/aibrain/sync_claude_cursor.py"

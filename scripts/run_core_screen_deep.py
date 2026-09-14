@@ -48,35 +48,35 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore  # noqa: E402
-from trade.application.company_analysis_store import CompanyAnalysisStore  # noqa: E402
-from trade.application.core_screen_analysis_trigger import (  # noqa: E402
+from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore  # noqa: E402
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore  # noqa: E402
+from stockbot.analysis.core_screen_analysis_trigger import (  # noqa: E402
     AnalysisTriggerPolicy,
     plan_analysis_triggers,
     submit_analysis_triggers,
 )
-from trade.learn.measurement.core_screen_forward import (  # noqa: E402
+from stockbot.learning.measurement.core_screen_forward import (  # noqa: E402
     BASIS_NEXT_OPEN_TO_CLOSE,
     DEFAULT_HORIZONS,
     LAYER_2,
     STATUS_MEASURED,
     rebuild_forward_report,
 )
-from trade.observe.providers.dart_client import load_dart_corp_code_map  # noqa: E402
-from trade.observe.providers.dart_deep_financials import (  # noqa: E402
+from stockbot.markets.kr.sources.dart_client import load_dart_corp_code_map  # noqa: E402
+from stockbot.markets.kr.sources.dart_deep_financials import (  # noqa: E402
     DartDeepFinancialCollector,
     DeepBudgetExhausted,
     DeepFinancials,
 )
-from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache  # noqa: E402
-from trade.observe.providers.krx_rs_provider import _submarkets  # noqa: E402
-from trade.shared.contracts.core_screen import (  # noqa: E402
+from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache  # noqa: E402
+from stockbot.markets.kr.sources.krx_rs_provider import _submarkets  # noqa: E402
+from stockbot.shared.contracts.core_screen import (  # noqa: E402
     CORE_SCREEN_PRESENT,
     CoreScreenSnapshot,
     load_latest_core_screen,
     read_core_screen_snapshot,
 )
-from trade.shared.contracts.core_screen_deep import (  # noqa: E402
+from stockbot.shared.contracts.core_screen_deep import (  # noqa: E402
     DEEP_AXIS_BOOK_TO_PRICE,
     DEEP_AXIS_EARNINGS_YIELD,
     DEEP_AXIS_GROSS_PROFIT_TO_ASSETS,
@@ -86,8 +86,8 @@ from trade.shared.contracts.core_screen_deep import (  # noqa: E402
     DeepAnalysisTrigger,
     save_core_screen_deep_snapshot,
 )
-from trade.shared.contracts.portfolio_ledger import load_target_set  # noqa: E402
-from trade.shared.paths import (  # noqa: E402
+from stockbot.shared.contracts.portfolio_ledger import load_target_set  # noqa: E402
+from stockbot.shared.paths import (  # noqa: E402
     DATA_LEARNING_DIR,
     DATA_LEDGER_DIR,
     DATA_OBSERVE_DIR,
@@ -95,8 +95,8 @@ from trade.shared.paths import (  # noqa: E402
     core_screen_snapshot_path,
     market_ohlcv_cache_dir,
 )
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env  # noqa: E402
-from trade.strategy.ranking.core_screen import (  # noqa: E402
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env  # noqa: E402
+from stockbot.strategies.ranking.core_screen import (  # noqa: E402
     DeepScreenParams,
     build_deep_screen,
 )

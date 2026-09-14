@@ -4,15 +4,20 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.execute.shadow_broker import (
+
+from stockbot.execution.brokers.shadow_broker import (
     OrderType,
     PaperBroker,
     PaperBrokerError,
     PaperBrokerParams,
     Side,
 )
-from trade.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
-from trade.shared.quant.cost_model import DEFAULT_KR_COST
+from stockbot.markets.kr.cost_model import DEFAULT_KR_COST
+from stockbot.shared.contracts.entry_decision_schema import (
+    SCHEMA_VERSION,
+    EntryAction,
+    EntryDecision,
+)
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

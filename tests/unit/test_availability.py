@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.infra.runtime.availability import (
+
+from stockbot.app.runtime.availability import (
     BAD,
     GOOD,
     INSUFFICIENT,
@@ -190,7 +191,7 @@ def test_loader_requires_complete_explicit_session_authority(tmp_path):
         ),
     )
     for cp in (_cp(0, 1), _cp(30, 2), _cp(60, 3)):
-        from trade.infra.runtime.availability import append_availability_checkpoint
+        from stockbot.app.runtime.availability import append_availability_checkpoint
 
         append_availability_checkpoint(tmp_path, cp)
     report = load_availability_rollup(tmp_path, max_checkpoint_gap_sec=30.0)
@@ -273,7 +274,7 @@ def test_loader_selects_required_session_by_market_date_even_if_authority_unsort
         ),
     )
     for cp in (_cp(0, 1), _cp(30, 2), _cp(60, 3)):
-        from trade.infra.runtime.availability import append_availability_checkpoint
+        from stockbot.app.runtime.availability import append_availability_checkpoint
 
         append_availability_checkpoint(tmp_path, cp)
     report = load_availability_rollup(

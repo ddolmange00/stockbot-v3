@@ -1,21 +1,21 @@
 """P-RS 당일 구조 축 · 스타일 라우팅 (단타 ≠ 일봉 패턴 · 승격 ≠ P-RS)."""
 from __future__ import annotations
 
-from trade.manage.intraday_reeval import is_day_style, reeval_intraday_structure
-from trade.manage.models import (
+from stockbot.position.intraday_reeval import is_day_style, reeval_intraday_structure
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
     PositionAction,
     PositionState,
 )
-from trade.manage.pattern_reeval import (
+from stockbot.position.pattern_reeval import (
     PatternHit,
     PatternHitStatus,
     PatternReevalSnapshot,
 )
-from trade.manage.position_manager import PositionManager
-from trade.manage.rescenario import (
+from stockbot.position.position_manager import PositionManager
+from stockbot.position.rescenario import (
     ReScenarioAction,
     decide_rescenario,
     select_rescenario_snapshot,

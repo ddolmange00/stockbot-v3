@@ -8,13 +8,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from trade.observe.providers.kis_order_book_provider import (
+
+from stockbot.markets.kr.sources.kis_order_book_provider import (
     KisOrderBookProvider,
     _parse_snapshot,
 )
-from trade.shared.kis.auth import KisAuthError
-from trade.shared.kis.client import KisApiError
-from trade.strategy.signals.flow_signals.order_book_imbalance import (
+from stockbot.shared.kis.auth import KisAuthError
+from stockbot.shared.kis.client import KisApiError
+from stockbot.strategies.signals.flow_signals.order_book_imbalance import (
     ObiParams,
     OrderBookSnapshot,
     compute_obi,
@@ -152,7 +153,7 @@ def test_parse_verified_fields_string_to_number():
 
 
 def test_parse_output1_as_dict_not_list():
-    """trade.observe.feed.kis_feed parses both shapes — output1 may be the dict directly."""
+    """stockbot.markets.kr.feed.kis_feed parses both shapes — output1 may be the dict directly."""
     book = _book_payload("10", "5")["output1"][0]
     snap = _parse_snapshot({"output1": book})
     assert snap is not None and len(snap.bid_sizes) == 10
@@ -201,7 +202,7 @@ def test_parse_non_dict_row_is_none():
 # --------------------------------------------------------------------------- #
 
 class _FakeClient:
-    """trade.shared.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
+    """stockbot.shared.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
 
     def __init__(self, payload=None, *, raise_exc=None):
         self.config = SimpleNamespace(tr_ids=SimpleNamespace(orderbook="FHKST01010200"))

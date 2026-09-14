@@ -23,7 +23,7 @@ import os
 import re
 import sys
 
-_CODE_SCOPE = ("trade/", "us_trade/", "scripts/")
+_CODE_SCOPE = ("stockbot/", "scripts/")
 
 # ENABLE_TRADING 에 truthy 리터럴 직접 대입(env read 아님). 대문자 env키명을 변수로 박는 경우.
 _ENABLE_TRADING_HARDCODE = re.compile(

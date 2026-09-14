@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import pytest
-from trade.application.decision_feature_bundle import (
+
+from stockbot.analysis.decision_feature_bundle import (
     build_decision_feature_bundle,
     evaluate_eligibility,
 )
-from trade.application.external_context_policy import validate_external_context_policy
+from stockbot.analysis.external_context_policy import validate_external_context_policy
 
 
 def _policy(authority: str = "SHADOW_DECISION") -> dict:

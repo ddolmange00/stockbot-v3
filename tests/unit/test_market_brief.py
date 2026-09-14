@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from trade.application.build_market_brief import build_market_brief
-from trade.application.market_brief_store import MarketBriefStore
-from trade.shared.contracts.market_brief import (
+from stockbot.analysis.build_market_brief import build_market_brief
+from stockbot.analysis.market_brief_store import MarketBriefStore
+from stockbot.shared.contracts.market_brief import (
     BriefKind,
     BriefSectionHealth,
     parse_market_brief,

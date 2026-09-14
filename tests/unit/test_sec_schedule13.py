@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from us_trade.observe.providers.sec_schedule13 import (
+from stockbot.markets.us.sources.sec_schedule13 import (
     SecSchedule13Client,
     parse_schedule13_filings,
     parse_schedule13_xml,

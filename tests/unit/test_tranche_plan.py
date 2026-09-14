@@ -6,8 +6,8 @@ from datetime import UTC, datetime
 from itertools import pairwise
 
 import pytest
-from trade.shared.quant.limit_reaper import ReapTrigger
-from trade.shared.quant.tranche_plan import (
+
+from stockbot.entry.tranche_plan import (
     CAP_PARTICIPATION,
     MAX_TRANCHES,
     SizingBinding,
@@ -20,6 +20,7 @@ from trade.shared.quant.tranche_plan import (
     plan_reap_targets,
     solve_ladder_base,
 )
+from stockbot.shared.quant.limit_reaper import ReapTrigger
 
 _NOW = "2026-06-15T00:00:00+00:00"
 

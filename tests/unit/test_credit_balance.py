@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.strategy.signals.flow_signals.credit_balance import (
+
+from stockbot.strategies.signals.flow_signals.credit_balance import (
     CreditBalanceDay,
     CreditBalanceParams,
     compute_credit_balance_signal,

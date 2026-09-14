@@ -3,33 +3,32 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from trade.application import prepare_shadow_evaluations as preparer
-from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore
-from trade.application.build_chart_series import build_chart_series
-from trade.application.chart_series_store import ChartSeriesStore
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.nominate_candidate import EvaluationRequestState, ScenarioEvaluationStore
-from trade.application.prepare_shadow_evaluations import prepare_shadow_evaluations
-from trade.entry.scenario_intake import scenarios_from_candidates
-from trade.entry.scenario_queue import ScenarioQueueStore
-from trade.infra.runtime.shadow_approval import (
+from stockbot.analysis import prepare_shadow_evaluations as preparer
+from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
+from stockbot.analysis.build_chart_series import build_chart_series
+from stockbot.analysis.chart_series_store import ChartSeriesStore
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.nominate_candidate import EvaluationRequestState, ScenarioEvaluationStore
+from stockbot.analysis.prepare_shadow_evaluations import prepare_shadow_evaluations
+from stockbot.app.runtime.shadow_approval import (
     _comparison_universe,
     deactivate_shadow_manifest,
     publish_approved_shadow_manifest,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_intake import scenarios_from_candidates
+from stockbot.scenario.scenario_matcher import build_scenario_match_set
+from stockbot.scenario.scenario_queue import ScenarioQueueStore
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     DataQuality,
     KeyLevels,
 )
-from trade.shared.contracts.company_analysis import SupplySnapshot
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.instrument_evidence import EvidenceHealth
-from trade.shared.paths import candidates_dir, scenario_queue_path
-from trade.shared.utils.atomic_json import write_json
-from trade.strategy.scenario_matcher import build_scenario_match_set
-
+from stockbot.shared.contracts.company_analysis import SupplySnapshot
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
+from stockbot.shared.paths import candidates_dir, scenario_queue_path
+from stockbot.shared.utils.atomic_json import write_json
 from tests.unit.test_company_analysis import _analysis as _stored_analysis
 from tests.unit.test_scenario_matcher import _candidate
 

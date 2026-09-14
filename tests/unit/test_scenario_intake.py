@@ -5,15 +5,16 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.entry.scenario_intake import candidate_to_scenario, scenarios_from_candidates
-from trade.entry.scenario_queue import Archetype, ScenarioQueueStore, ScenarioState
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.scenario.scenario_intake import candidate_to_scenario, scenarios_from_candidates
+from stockbot.scenario.scenario_matcher import build_scenario_match_set
+from stockbot.scenario.scenario_queue import Archetype, ScenarioQueueStore, ScenarioState
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.instrument_evidence import CandidateEvidence
-from trade.strategy.scenario_matcher import build_scenario_match_set
+from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
 
 _PULLBACK_PB = "INTRADAY_PULLBACK_RETEST"   # PULLBACK archetype
 _BREAKOUT_PB = "INTRADAY_ORB"               # BREAKOUT archetype
@@ -119,8 +120,8 @@ def test_match_set_intake_carries_all_supported_playbooks_with_stable_ids(caplog
 
 
 def test_scan_intake_persists_new_scenarios_before_retiring_old_hypotheses():
-    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
-    from trade.shared.contracts.candidate_schema import DataQuality
+    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
+    from stockbot.shared.contracts.candidate_schema import DataQuality
 
     calls = []
 
@@ -184,8 +185,8 @@ def _matched_item(
 
 
 def test_runtime_projection_overlays_each_siblings_durable_rewrite() -> None:
-    from trade.entry.scenario_queue import project_candidate_from_scenario_records
-    from trade.strategy.scenario_matcher import project_candidate_for_playbook
+    from stockbot.scenario.scenario_matcher import project_candidate_for_playbook
+    from stockbot.scenario.scenario_queue import project_candidate_from_scenario_records
 
     item = _matched_item(
         scan_run_id="scan-rewrite",
@@ -216,8 +217,8 @@ def test_runtime_projection_overlays_each_siblings_durable_rewrite() -> None:
 def test_latest_match_set_reconciles_old_playbook_and_stale_replay_cannot_restore_it(
     tmp_path,
 ):
-    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
-    from trade.shared.contracts.candidate_schema import DataQuality
+    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
+    from stockbot.shared.contracts.candidate_schema import DataQuality
 
     store = ScenarioQueueStore(path=tmp_path / "sq.json")
     quality = DataQuality(status="OK", provider="fake")
@@ -337,7 +338,7 @@ def test_scan_source_default_emits_info_summary(caplog):
 def test_reintake_source_never_writes_durable_summary(tmp_path):
     """검수 fix3(구조 가드): source='reintake' + observe_dir 동시 주입이어도 durable 스캔 퍼널 JSON 은
     미기록 — 미래 호출자가 재집계로 scan 퍼널을 덮지 못한다(docstring 계약을 구조로 강제)."""
-    from trade.shared.paths import intake_summary_path
+    from stockbot.shared.paths import intake_summary_path
 
     scenarios_from_candidates(
         [_cand("A")], trading_date="2026-07-11", observe_dir=tmp_path, source="reintake"
@@ -362,10 +363,10 @@ def test_s4_entry2_by_source_distribution(caplog):
 # ── W6-S4: 전환 요약 durable JSON write(surface_export → 대시보드 전환 퍼널) ─────────────────
 def test_w6s4_durable_summary_written_roundtrip(tmp_path):
     """observe_dir 주입 시 전환 요약이 durable JSON 으로 영속되고, surface_export 리더가 되읽는다."""
-    from trade.entry.scenario_intake import SCENARIO_INTAKE_SUMMARY_SCHEMA
-    from trade.infra.surface_export import build_intake_funnel_section
-    from trade.shared.paths import intake_summary_path
-    from trade.shared.utils.atomic_json import read_json_or_none
+    from stockbot.scenario.scenario_intake import SCENARIO_INTAKE_SUMMARY_SCHEMA
+    from stockbot.shared.paths import intake_summary_path
+    from stockbot.shared.utils.atomic_json import read_json_or_none
+    from stockbot.surface.surface_export import build_intake_funnel_section
 
     scenarios_from_candidates(
         [
@@ -391,7 +392,7 @@ def test_w6s4_durable_summary_written_roundtrip(tmp_path):
 
 def test_w6s4_no_durable_write_without_observe_dir(tmp_path):
     """observe_dir 미주입(기존 호출부·테스트) = 로그만·durable 파일 미생성(byte-identical)."""
-    from trade.shared.paths import intake_summary_path
+    from stockbot.shared.paths import intake_summary_path
 
     scenarios_from_candidates([_cand("A")], trading_date="2026-07-11")
     assert not intake_summary_path(tmp_path).exists()
@@ -462,7 +463,7 @@ def test_invalidation_comes_from_the_setup_not_the_candidate_field():
     들어왔고(그 토큰들은 이제 어느 셋업도 선언하지 않아 flat 레벨을 다시 보게 된다), 후보 경로와
     시나리오 경로가 각자 다른 표를 볼 여지가 있었다. 이제 둘 다 레지스트리 한 표를 본다.
     """
-    from trade.strategy.strategy_spec import derive_setup_invalidation
+    from stockbot.strategies.strategy_spec import derive_setup_invalidation
 
     rec = candidate_to_scenario(_cand(invalidation=("gap_down", "vwap_lost")))
     assert rec.invalidation == derive_setup_invalidation()[_PULLBACK_PB]
@@ -586,8 +587,8 @@ def test_enqueue_is_orderless_no_fire(tmp_path):
 
 # ── orchestrator 헬퍼: now_iso 파싱·fail-soft ────────────────────────────────────
 def test_orchestrator_enqueue_helper_wires_queue(tmp_path):
-    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
-    from trade.shared.contracts.candidate_schema import DataQuality
+    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
+    from stockbot.shared.contracts.candidate_schema import DataQuality
 
     store = ScenarioQueueStore(path=tmp_path / "sq.json")
     _enqueue_written_scenarios(
@@ -606,8 +607,8 @@ def test_orchestrator_enqueue_helper_wires_queue(tmp_path):
 
 def test_orchestrator_enqueue_data_gate_reject(tmp_path):
     # C7/C8: STALE data_quality → enqueue 가 거부(큐 비어 있음).
-    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
-    from trade.shared.contracts.candidate_schema import DataQuality
+    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
+    from stockbot.shared.contracts.candidate_schema import DataQuality
 
     store = ScenarioQueueStore(path=tmp_path / "sq.json")
     _enqueue_written_scenarios(
@@ -625,8 +626,8 @@ def test_orchestrator_enqueue_data_gate_reject(tmp_path):
 
 
 def test_orchestrator_enqueue_bad_now_iso_is_noop(tmp_path):
-    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
-    from trade.shared.contracts.candidate_schema import DataQuality
+    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
+    from stockbot.shared.contracts.candidate_schema import DataQuality
 
     store = ScenarioQueueStore(path=tmp_path / "sq.json")
     _enqueue_written_scenarios(
@@ -646,7 +647,7 @@ def test_origin_scan_by_default():
 
 def test_origin_watchlist_when_seed_tagged():
     """engine_votes 에 WATCHLIST_SEED_TAG 가 실린 후보 = origin "watchlist"."""
-    from trade.strategy.watchlist import WATCHLIST_SEED_TAG
+    from stockbot.scenario.watchlist import WATCHLIST_SEED_TAG
 
     rec = candidate_to_scenario(_cand("A", engine_votes=(WATCHLIST_SEED_TAG,)))
     assert rec.origin == "watchlist"
@@ -656,7 +657,7 @@ def test_origin_watchlist_when_seed_tagged():
 def _file_dict(items, *, status="OK", expires_at="2999-01-01T00:00:00+00:00",
                trading_date="2026-07-17", scan_profile="premarket_daily"):
     """parse_candidate_file 로 되읽히는 raw candidate 파일 dict(round-trip)."""
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.shared.contracts.candidate_schema import (
         SCHEMA_VERSION,
         CandidateFile,
         DataQuality,
@@ -677,7 +678,7 @@ def _file_dict(items, *, status="OK", expires_at="2999-01-01T00:00:00+00:00",
 
 
 def test_reintake_from_file_enqueues_new(tmp_path):
-    from trade.entry.scenario_intake import reintake_from_candidate_file
+    from stockbot.scenario.scenario_intake import reintake_from_candidate_file
 
     store = ScenarioQueueStore(path=tmp_path / "q.json")
     raw = _file_dict([_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,)), _cand("C", playbooks=())])
@@ -690,7 +691,7 @@ def test_reintake_from_file_enqueues_new(tmp_path):
 
 def test_reintake_is_idempotent_second_pass_zero_new(tmp_path):
     """③ 같은 파일 2회 → 2회차 신규 0(멱등)·전부 updated."""
-    from trade.entry.scenario_intake import reintake_from_candidate_file
+    from stockbot.scenario.scenario_intake import reintake_from_candidate_file
 
     store = ScenarioQueueStore(path=tmp_path / "q.json")
     raw = _file_dict([_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,))])
@@ -704,7 +705,7 @@ def test_reintake_is_idempotent_second_pass_zero_new(tmp_path):
 
 def test_reintake_preserves_plan_sizing_on_preposition_refresh(tmp_path):
     """5분 re-intake도 scan과 같은 sizing context로 plan_*를 null 덮어쓰지 않는다."""
-    from trade.entry.scenario_intake import reintake_from_candidate_file
+    from stockbot.scenario.scenario_intake import reintake_from_candidate_file
 
     store = ScenarioQueueStore(path=tmp_path / "q.json")
     raw = _file_dict([_cand("A", ladder_leg2=95.0)])
@@ -725,7 +726,7 @@ def test_production_reintake_requires_sizing_context():
     """최신 파일 production API는 sizing 누락 호출 자체를 허용하지 않는다."""
     import inspect
 
-    from trade.entry.scenario_intake import reintake_latest_candidate_file
+    from stockbot.scenario.scenario_intake import reintake_latest_candidate_file
 
     params = inspect.signature(reintake_latest_candidate_file).parameters
     assert params["risk_budget_krw"].default is inspect.Parameter.empty
@@ -736,7 +737,7 @@ def test_reintake_cooldown_symbol_refused_then_readmitted(tmp_path):
     """④ 쿨다운 심볼 재적재 거부 → 쿨다운 만료 후 재적재 성공."""
     from datetime import timedelta
 
-    from trade.entry.scenario_intake import reintake_from_candidate_file
+    from stockbot.scenario.scenario_intake import reintake_from_candidate_file
 
     store = ScenarioQueueStore(
         path=tmp_path / "q.json", cooldown_hours=24.0, default_ttl_hours=24.0,
@@ -760,7 +761,7 @@ def test_reintake_cooldown_symbol_refused_then_readmitted(tmp_path):
 
 def test_reintake_data_gate_reject_attributed(tmp_path):
     """data_quality STALE 파일 = 전 후보 enqueue 거부, skipped_by_reason=data_quality."""
-    from trade.entry.scenario_intake import reintake_from_candidate_file
+    from stockbot.scenario.scenario_intake import reintake_from_candidate_file
 
     store = ScenarioQueueStore(path=tmp_path / "q.json")
     raw = _file_dict([_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,))], status="STALE")
@@ -775,9 +776,9 @@ def test_reintake_latest_selects_newest_by_mtime(tmp_path):
     """⑤ 당일 KR_*_<date>.json 중 mtime 최신 1개 선택 → re-intake."""
     import os
 
-    from trade.entry.scenario_intake import reintake_latest_candidate_file
-    from trade.shared.paths import candidates_dir
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.scenario.scenario_intake import reintake_latest_candidate_file
+    from stockbot.shared.paths import candidates_dir
+    from stockbot.shared.utils.atomic_json import write_json
 
     cdir = candidates_dir(tmp_path)
     cdir.mkdir(parents=True, exist_ok=True)
@@ -801,7 +802,7 @@ def test_reintake_latest_selects_newest_by_mtime(tmp_path):
 
 def test_reintake_latest_no_file_is_noop(tmp_path):
     """⑤ 당일 후보 파일 부재 = no-op(fail-soft·주문 0)."""
-    from trade.entry.scenario_intake import reintake_latest_candidate_file
+    from stockbot.scenario.scenario_intake import reintake_latest_candidate_file
 
     store = ScenarioQueueStore(path=tmp_path / "state" / "q.json")
     summary = reintake_latest_candidate_file(
@@ -816,8 +817,8 @@ def test_reintake_latest_no_file_is_noop(tmp_path):
 
 def test_reintake_latest_corrupt_file_is_noop(tmp_path):
     """⑤ 손상 후보 파일(비-JSON/스키마 위반) = no-op(fail-soft — 예외 삼킴)."""
-    from trade.entry.scenario_intake import reintake_latest_candidate_file
-    from trade.shared.paths import candidates_dir
+    from stockbot.scenario.scenario_intake import reintake_latest_candidate_file
+    from stockbot.shared.paths import candidates_dir
 
     cdir = candidates_dir(tmp_path)
     cdir.mkdir(parents=True, exist_ok=True)
@@ -850,7 +851,7 @@ def test_counter_trend_tag_rides_scenario_queue_via_existing_candidate_view():
     시나리오 큐 레코드가 후보 스냅샷을 통째로 임베드하므로(F1 과도기 운반체) 태그는 별도 배선
     없이 큐·재로드까지 그대로 실린다. 이것이 승인 계층이 읽는 계보의 근거 축이다.
     """
-    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+    from stockbot.strategies.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
 
     rec = candidate_to_scenario(
         _cand("A", engine_votes=("VCP_DETECTED", TAG_COUNTER_TREND_LEADER))
@@ -864,7 +865,7 @@ def test_counter_trend_tag_rides_scenario_queue_via_existing_candidate_view():
 
 def test_counter_trend_tag_does_not_change_scenario_coordinates_or_sizing():
     """뮤테이션 락: 태그 부착 전후 좌표·plan_qty·plan_risk 가 전부 동일(가중 0)."""
-    from trade.strategy.signals.enrich.momentum import (
+    from stockbot.strategies.signals.enrich.momentum import (
         TAG_COUNTER_TREND_LAGGARD,
         TAG_COUNTER_TREND_LEADER,
     )
@@ -890,8 +891,8 @@ def test_counter_trend_tag_does_not_change_scenario_coordinates_or_sizing():
 
 def test_counter_trend_evidence_string_matches_the_scenario_entry_label():
     """근거 문자열 계층(matrix)과 시나리오의 2차 라벨이 같은 어휘로 만난다 — 라우팅은 여전히 0."""
-    from trade.strategy.matrix import LEADERSHIP_EVIDENCE, leadership_evidence
-    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+    from stockbot.strategies.matrix import LEADERSHIP_EVIDENCE, leadership_evidence
+    from stockbot.strategies.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
 
     rec = candidate_to_scenario(
         _cand("A", entry_strategy="SUPPORT_WAIT",
@@ -907,7 +908,7 @@ def test_rescue_skips_a_setup_the_match_set_already_rejected() -> None:
     """2026-09-08 22:0x crash-loop 발원지: REJECTED 셋업을 rescue 가 재적재 → 루프 projection 불가."""
     from types import SimpleNamespace
 
-    from trade.entry.scenario_intake import _match_set_rejects
+    from stockbot.scenario.scenario_intake import _match_set_rejects
     def _cand(outcomes):
         ms = None if outcomes is None else SimpleNamespace(outcomes=[
             SimpleNamespace(playbook=pb, status=SimpleNamespace(value=st)) for pb, st in outcomes])

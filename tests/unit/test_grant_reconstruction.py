@@ -14,16 +14,16 @@ The catalog↔emit-code cross-check (named-constant tags) lives in test_strategy
 """
 from __future__ import annotations
 
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.grant_reconstruction import (
+from stockbot.shared.contracts.grant_reconstruction import (
     compare_grants,
     reconstruct_grants,
 )
-from trade.shared.contracts.strategy_catalog import (
+from stockbot.shared.contracts.strategy_catalog import (
     derive_grant_trigger_map,
     derive_reconstructable_playbooks,
     derive_unreconstructable_playbooks,
@@ -199,7 +199,7 @@ def test_reconstructable_partition_matches_engine_producer() -> None:
     """RECONSTRUCTABLE == engine-producer playbooks; UNRECONSTRUCTABLE == ranker-producer playbooks
     (single-tag encoding ↔ engine; composite ↔ ranker). Keeps the producer vocabulary consistent
     from the reconstruction perspective."""
-    from trade.shared.contracts.strategy_catalog import (
+    from stockbot.shared.contracts.strategy_catalog import (
         derive_engine_producer_playbooks,
         derive_ranker_granted_playbooks,
     )

@@ -7,8 +7,8 @@ description: STOCKBOT V3의 스캔·전략·진입·측정 로직을 설계할 �
 
 ## 적용 범위
 
-- `trade/observe`, `trade/levels`, `trade/strategy`, `trade/entry`, `trade/risk`, `trade/learn`
-- `trade/shared/quant`
+- `stockbot/market_data`, `stockbot/structure`, `stockbot/strategies`, `stockbot/scenario`, `stockbot/entry`, `stockbot/risk`, `stockbot/learning`
+- `stockbot/shared/quant`
 - `STRATEGY.md` 해당 절과 대응 패키지 `README.md`
 
 US 작업은 같은 원칙을 `us_trade/`에 적용하되 `PLAN.md` 슬라이스 순서를 앞당기지 않는다.

@@ -7,15 +7,15 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.application.quote_poll import poll_once, write_watch_marker
-from trade.shared.paths import (
+
+from stockbot.analysis.quote_poll import poll_once, write_watch_marker
+from stockbot.shared.paths import (
     display_extended_chart_path,
     live_chart_bars_path,
     quote_watch_dir,
 )
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.app import create_app
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.app import create_app
 from tests.unit.test_quote_poll import _OPEN, _Client
 
 

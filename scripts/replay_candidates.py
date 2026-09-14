@@ -39,16 +39,16 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.shared.contracts.candidate_schema import (  # noqa: E402
+from stockbot.markets.kr.calendar.market_session import KST as _KST  # noqa: E402
+from stockbot.scenario.trade_plan import TradePlan, build_trade_plan  # noqa: E402
+from stockbot.shared.contracts.candidate_schema import (  # noqa: E402
     CandidateFile,
     CandidateItem,
     CandidateSchemaError,
     parse_candidate_file,
 )
-from trade.shared.market_session import KST as _KST  # noqa: E402
-from trade.shared.paths import candidates_dir  # noqa: E402
-from trade.strategy.strategy_spec import select_primary_playbook  # noqa: E402
-from trade.strategy.trade_plan import TradePlan, build_trade_plan  # noqa: E402
+from stockbot.shared.paths import candidates_dir  # noqa: E402
+from stockbot.strategies.strategy_spec import select_primary_playbook  # noqa: E402
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MARKET = "KR"

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from trade.entry.activation import (
+from stockbot.entry.activation import (
     ActivationContext,
     ActivationEngine,
     ActivationState,
@@ -183,14 +183,14 @@ def test_rvol_band_none_when_rvol_not_required(tmp_path: Path):
 # --------------------------------------------------------------------------- #
 
 def test_default_corroboration_map_covers_all_candidate_types():
-    from trade.entry.activation.defaults import DEFAULT_CORROBORATION_MAP
-    from trade.shared.contracts.candidate_schema import CANDIDATE_TYPES
+    from stockbot.entry.activation.defaults import DEFAULT_CORROBORATION_MAP
+    from stockbot.shared.contracts.candidate_schema import CANDIDATE_TYPES
     assert set(DEFAULT_CORROBORATION_MAP) == set(CANDIDATE_TYPES)
 
 
 def test_default_corroboration_map_uses_valid_conditions_excluding_rvol():
-    from trade.entry.activation.defaults import DEFAULT_CORROBORATION_MAP
-    from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
+    from stockbot.entry.activation.defaults import DEFAULT_CORROBORATION_MAP
+    from stockbot.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
     for cond in DEFAULT_CORROBORATION_MAP.values():
         assert cond in ACTIVATION_CONDITIONS
         assert cond != "rvol_confirm"  # rvol cannot corroborate itself

@@ -9,8 +9,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.quant.breadth_internals import (
+
+from stockbot.market_data.breadth_internals import (
     REASON_AD_CORPORATE_ACTION,
     REASON_AD_NO_PRIOR_SESSION,
     REASON_NO_CA_GUARD,
@@ -19,6 +19,7 @@ from trade.shared.quant.breadth_internals import (
     BreadthInternalsParams,
     compute_breadth_internals,
 )
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 # 창을 짧게 잡은 테스트 파라미터(합성 패널을 252 세션으로 만들 필요가 없게).
 SMALL = BreadthInternalsParams(

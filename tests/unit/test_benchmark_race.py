@@ -23,8 +23,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.observe.providers import benchmark_race as br
-from trade.shared.contracts.trade_journal import (
+
+from stockbot.analysis import benchmark_race as br
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -34,7 +35,7 @@ from trade.shared.contracts.trade_journal import (
     TradeEventType,
     TradeSide,
 )
-from trade.shared.quant.trade_attribution import PnlAttribution
+from stockbot.shared.quant.trade_attribution import PnlAttribution
 
 _FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "yahoo_chart_1d_brk_b.json"
 
@@ -402,7 +403,7 @@ def test_realized_curve_and_dashboard_pnl_series_read_the_same_daily_aggregate(t
     두 소비자가 각자 by-day 합을 굴리던 구조를 ``shadow_trade_summary.daily_realized_series`` 로
     단일화했다 — 같은 원장에서 나온 두 화면의 숫자가 갈리면 여기서 red.
     """
-    from dashboard.shadow_perf_reader import ShadowPerfReader
+    from stockbot.surface.dashboard.shadow_perf_reader import ShadowPerfReader
 
     partition = _write_ledger(tmp_path, [
         *_trade_events("t1", entry_ts="2026-07-01T00:30:00+00:00",
@@ -427,12 +428,12 @@ def test_realized_curve_and_dashboard_pnl_series_read_the_same_daily_aggregate(t
 
 def _write_equity_curve(tmp_path: Path, days: list[tuple[str, float]], *, unmarked: int = 0) -> Path:
     """일별 시가평가 원장 fixture(producer 계약 그대로 — write_equity_curve 로 기록)."""
-    from trade.learn.measurement.equity_curve import (
+    from stockbot.portfolio.equity_curve import (
         BASIS_MARK_TO_MARKET_EQUITY,
         EquityPoint,
         write_equity_curve,
     )
-    from trade.shared.paths import equity_curve_path
+    from stockbot.shared.paths import equity_curve_path
 
     rows = tuple(
         EquityPoint(
@@ -535,7 +536,7 @@ def test_missing_equity_curve_ledger_names_the_path_it_looked_at(tmp_path):
 
 
 def test_corrupt_equity_curve_ledger_never_kills_the_bot_axis(tmp_path):
-    from trade.shared.paths import equity_curve_path
+    from stockbot.shared.paths import equity_curve_path
 
     path = equity_curve_path(tmp_path, mode="counterfactual")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -551,8 +552,8 @@ def test_corrupt_equity_curve_ledger_never_kills_the_bot_axis(tmp_path):
 # ══════════════════════════════════════════════════════════════════════════════════════
 
 def test_kr_index_axis_reads_the_local_cache_without_network(tmp_path):
-    from trade.shared.paths import index_history_cache_path
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.paths import index_history_cache_path
+    from stockbot.shared.utils.atomic_json import write_json
 
     write_json(index_history_cache_path("KOSPI", tmp_path), {
         "version": 1, "idx_name": "코스피",
@@ -570,8 +571,8 @@ def test_kr_index_axis_reads_the_local_cache_without_network(tmp_path):
 # ══════════════════════════════════════════════════════════════════════════════════════
 
 def _kospi_cache(tmp_path) -> None:
-    from trade.shared.paths import index_history_cache_path
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.paths import index_history_cache_path
+    from stockbot.shared.utils.atomic_json import write_json
 
     bars = {f"202607{day:02d}": [100.0, 101.0, 99.0, 100.0 + day] for day in range(1, 29)}
     write_json(index_history_cache_path("KOSPI", tmp_path), {

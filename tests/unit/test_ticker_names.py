@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import json
 
-from trade.shared.paths import kis_sector_master_cache_path
-
-from dashboard.ticker_names import TickerNameResolver
-from dashboard.universe_reader import UniverseReader
+from stockbot.shared.paths import kis_sector_master_cache_path
+from stockbot.surface.dashboard.ticker_names import TickerNameResolver
+from stockbot.surface.dashboard.universe_reader import UniverseReader
 
 
 class _Master:

@@ -4,17 +4,18 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from trade.observe.providers.naver_news import (
+
+from stockbot.markets.kr.sources.naver_news import (
     NaverNewsParseError,
     fetch_naver_news,
     parse_news_articles,
 )
-from trade.strategy.signals.enrich import (
+from stockbot.strategies.signals.enrich import (
     TAG_NEWS_VELOCITY,
     enrich_news,
     news_velocity_vote,
 )
-from trade.strategy.signals.event.news_velocity import (
+from stockbot.strategies.signals.event.news_velocity import (
     NewsArticleRow,
     NewsVelocityParams,
     NewsVelocitySignal,
@@ -302,7 +303,7 @@ def test_vote_not_qualifies_no_catalyst_returns_none():
 
 def test_vote_stamps_catalyst_age_without_surge():
     # surge 미달이라도 fresh 기사(latest_pub_date)가 있으면 catalyst_age_sec 스탬프(surge 와 분리).
-    from trade.strategy.signals.enrich.news import KEY_CATALYST_AGE_SEC
+    from stockbot.strategies.signals.enrich.news import KEY_CATALYST_AGE_SEC
 
     sig = NewsVelocitySignal(
         velocity_per_hour=1.0, articles_in_window=1, qualifies=False,
@@ -361,7 +362,7 @@ def test_enrich_news_surge_attaches_tag():
 
 def test_enrich_news_no_surge_still_stamps_catalyst_age():
     # surge 미달이라도 fresh 기사가 있으면 catalyst_age_sec 스탬프 vote 를 낸다(dead gate 부활 인프라).
-    from trade.strategy.signals.enrich.news import KEY_CATALYST_AGE_SEC
+    from stockbot.strategies.signals.enrich.news import KEY_CATALYST_AGE_SEC
 
     params = NewsVelocityParams(window_hours=3.0, surge_threshold=50.0)
     provider = _MockNewsProvider([_article(10)])
@@ -384,27 +385,27 @@ def test_enrich_news_no_articles_returns_empty():
 # ---------------------------------------------------------------------------
 
 def test_classify_catalyst_earnings():
-    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
+    from stockbot.strategies.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("LG에너지솔루션 잠정실적 흑자전환") == "earnings"
 
 
 def test_classify_catalyst_order_win():
-    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
+    from stockbot.strategies.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("현대로템 1조원 규모 수주 계약") == "order_win"
 
 
 def test_classify_catalyst_political():
-    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
+    from stockbot.strategies.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("대선 관련 정치 테마주 급등") == "political"
 
 
 def test_classify_catalyst_other_when_unmatched():
-    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
+    from stockbot.strategies.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("종목 신제품 출시 소식") == "other"
 
 
 def test_classify_catalyst_none_when_no_title():
-    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
+    from stockbot.strategies.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("") is None
     assert classify_catalyst_type(None) is None
 
@@ -415,7 +416,7 @@ def test_classify_catalyst_none_when_no_title():
 
 def test_provider_resolves_name_and_searches():
     """티커 → 종목명 변환 후 그 종목명으로 검색."""
-    from trade.observe.providers.naver_news import NaverNewsProvider
+    from stockbot.markets.kr.sources.naver_news import NaverNewsProvider
 
     captured = {}
 
@@ -435,7 +436,7 @@ def test_provider_resolves_name_and_searches():
 
 def test_provider_caches_name_lookup():
     """같은 티커 2회 → ticker_name_fn 1회만 호출(캐시)."""
-    from trade.observe.providers.naver_news import NaverNewsProvider
+    from stockbot.markets.kr.sources.naver_news import NaverNewsProvider
 
     calls = []
 
@@ -453,7 +454,7 @@ def test_provider_caches_name_lookup():
 
 def test_provider_name_lookup_failure_returns_empty():
     """종목명 조회 예외 → [](fail-soft, 스캔 보호)."""
-    from trade.observe.providers.naver_news import NaverNewsProvider
+    from stockbot.markets.kr.sources.naver_news import NaverNewsProvider
 
     def boom(t):
         raise RuntimeError("krx down")
@@ -466,7 +467,7 @@ def test_provider_name_lookup_failure_returns_empty():
 
 def test_provider_empty_name_returns_empty():
     """종목명이 빈/None → [](검색 skip)."""
-    from trade.observe.providers.naver_news import NaverNewsProvider
+    from stockbot.markets.kr.sources.naver_news import NaverNewsProvider
 
     provider = NaverNewsProvider(
         "id", "sec", ticker_name_fn=lambda t: "", fetch_fn=lambda u, p, h: {"items": []}
@@ -481,7 +482,8 @@ def test_provider_non_str_name_returns_empty():
     `not <DataFrame>`은 ValueError(ambiguous). isinstance 우선 체크로 fail-soft 보장.
     """
     import pandas as pd
-    from trade.observe.providers.naver_news import NaverNewsProvider
+
+    from stockbot.markets.kr.sources.naver_news import NaverNewsProvider
 
     provider = NaverNewsProvider(
         "id", "sec",
@@ -493,7 +495,7 @@ def test_provider_non_str_name_returns_empty():
 
 def test_provider_fetch_failure_returns_empty():
     """뉴스 fetch 예외(NaverNewsError) → [](fail-soft)."""
-    from trade.observe.providers.naver_news import NaverNewsError, NaverNewsProvider
+    from stockbot.markets.kr.sources.naver_news import NaverNewsError, NaverNewsProvider
 
     def bad_fetch(url, params, headers):
         raise NaverNewsError("rate limited")
@@ -506,7 +508,7 @@ def test_provider_fetch_failure_returns_empty():
 
 def test_provider_unexpected_fetch_exception_returns_empty():
     """예상외 예외(NaverNewsError 아님)도 [](fail-soft 계약: 스캔 보호)."""
-    from trade.observe.providers.naver_news import NaverNewsProvider
+    from stockbot.markets.kr.sources.naver_news import NaverNewsProvider
 
     def boom_fetch(url, params, headers):
         raise ValueError("unexpected parse failure")
@@ -523,7 +525,7 @@ def test_provider_unexpected_fetch_exception_returns_empty():
 class TestRelevanceFilter:
     def test_real_false_positives_dropped(self):
         """실측 사례 그대로: 종목명이 제목에 없고 desc 부수 언급뿐인 기사 = 제외."""
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         # 카카오 ← 축구 뉴스(쿠쿠레야) — desc 에 "카카오톡 공유" 류 부수 언급·금융 문맥 0
         assert is_relevant_article(
@@ -534,7 +536,7 @@ class TestRelevanceFilter:
 
     def test_title_mention_kept_including_entertainment_stocks(self):
         """제목에 종목명 = 유지 — 엔터 종목의 연예 뉴스가 관련인 이유(블랙리스트 방식의 역오탐 방지)."""
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article("에넥스", "이번주 급등주는 에넥스…185% 상승률 1위", "") is True
         assert is_relevant_article("하이브", "하이브, 월드투어 콘서트 전석 매진", "") is True
@@ -542,7 +544,7 @@ class TestRelevanceFilter:
         assert is_relevant_article("현대해상", "강연하는 정경선 <b>현대해상</b> 부사장", "") is True
 
     def test_description_mention_requires_financial_context(self):
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article(
             "카카오", "IT 업계 동향", "카카오 주가 급등에 투자자 관심") is True   # 금융 문맥 → 유지
@@ -551,13 +553,13 @@ class TestRelevanceFilter:
 
     def test_blank_name_fails_open(self):
         """종목명 미상 = 판정 불가 → 유지(필터 장애가 뉴스 신호 전체를 죽이면 안 됨)."""
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article("", "아무 기사", "") is True
 
     def test_fetch_applies_filter_and_keeps_parse_contract(self):
         """fetch_naver_news 가 query(종목명) 기준으로 필터 적용 — velocity/촉매/digest 단일 지점."""
-        from trade.observe.providers.naver_news import fetch_naver_news
+        from stockbot.markets.kr.sources.naver_news import fetch_naver_news
 
         def fake_fetch(url, params, headers):
             return {"items": [
@@ -575,7 +577,7 @@ class TestDescKeywordTuning:
     """desc-only 게이트 튜닝(2026-07-18 실측) — 제거어는 통과 못 하고 진성 신호어는 통과."""
 
     def test_removed_listicle_words_no_longer_pass(self):
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         # 실측 무관 표본 계열: 시황/나열 상투어만으로는 desc-only 통과 불가
         assert is_relevant_article("카카오", "10만 인공위성 시대…스타트업에 250억",
@@ -590,7 +592,7 @@ class TestDescKeywordTuning:
                                    "하이브 전속계약 논란") is False            # 나쁜 "계약" 차단
 
     def test_kept_strong_signals_still_pass(self):
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article("대한광통신", "통신장비 업종 들썩",
                                    "대한광통신 주가 급등") is True             # 진성 desc-only 보전
@@ -600,7 +602,7 @@ class TestDescKeywordTuning:
                                    "삼성전자 실적 서프라이즈 전망") is True
 
     def test_explain_relevance_reports_branch_and_keyword(self):
-        from trade.strategy.signals.event.news_velocity import (
+        from stockbot.strategies.signals.event.news_velocity import (
             RELEVANCE_DESC_FINANCIAL,
             RELEVANCE_DROP_DESC,
             RELEVANCE_TITLE,
@@ -620,7 +622,7 @@ class TestEnumerationFilter:
 
     def test_listicle_via_genuine_keyword_now_dropped(self):
         """진성어(급락) 경유로 통과하던 나열 기사 — 실측 지배 모드 그대로."""
-        from trade.strategy.signals.event.news_velocity import (
+        from stockbot.strategies.signals.event.news_velocity import (
             RELEVANCE_DROP_ENUMERATION,
             explain_relevance,
             is_relevant_article,
@@ -636,7 +638,7 @@ class TestEnumerationFilter:
 
     def test_subject_mention_survives(self):
         """주체 문맥 등장이 하나라도 있으면 유지 — '특징주 정리' 제목 + 주체 서술."""
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article(
             "카카오", "특징주 정리", "카카오는 신사업 발표에 주가 급등") is True
@@ -646,13 +648,13 @@ class TestEnumerationFilter:
 
     def test_title_mention_unaffected(self):
         """제목 언급 기사는 나열 판별 무접촉(동반 급등 기사 보전)."""
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article("대한광통신", "대한광통신·빛과전자 주가 급등", "") is True
 
     def test_eun_suffix_only_when_separated(self):
         """' 등' 축약 — '카카오 등' 은 나열, '카카오등급'(합성어 유사)은 오탐하지 않음."""
-        from trade.strategy.signals.event.news_velocity import _is_enumeration_mention
+        from stockbot.strategies.signals.event.news_velocity import _is_enumeration_mention
 
         assert _is_enumeration_mention("카카오 등 대형주", "카카오") is True
         assert _is_enumeration_mention("카카오는 오늘", "카카오") is False
@@ -663,7 +665,7 @@ class TestAffiliatePartialMatch:
     """계열사 부분매칭 차단(2026-07-18) — 접두 확장 이름은 언급이 아니다."""
 
     def test_affiliate_articles_no_longer_attributed(self):
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         # "카카오" 검색에 카카오페이/뱅크/게임즈 기사 — 오귀속 차단
         assert is_relevant_article("카카오", "카카오페이, 결제액 사상 최대", "") is False
@@ -673,7 +675,7 @@ class TestAffiliatePartialMatch:
 
     def test_particle_suffixed_mentions_still_match(self):
         """조사 붙은 진짜 언급은 유지 — 형태소 함정 케이스 정면 검증."""
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article("카카오", "카카오는 신사업 발표", "") is True
         assert is_relevant_article("한화", "그룹 소식", "한화에서 밝힌 실적 전망") is True   # '에서' 조사
@@ -682,14 +684,14 @@ class TestAffiliatePartialMatch:
 
     def test_parent_and_affiliate_coexist(self):
         """본체·계열사가 한 텍스트에 있으면 본체 토큰만 언급으로 집계."""
-        from trade.strategy.signals.event.news_velocity import _mention_indices
+        from stockbot.strategies.signals.event.news_velocity import _mention_indices
 
         text = "카카오페이 급등에도 카카오는 약세"
         idx = _mention_indices(text, "카카오")
         assert (len(idx) == 1 and text[idx[0]:idx[0]+7] == "카카오는 약세"[:7]) or len(idx) == 1
 
     def test_left_extension_rejected(self):
-        from trade.strategy.signals.event.news_velocity import _mention_indices
+        from stockbot.strategies.signals.event.news_velocity import _mention_indices
 
         assert _mention_indices("신한화학 소식", "한화") == []  # "신한화학" 안의 "한화" ≠ 언급
 
@@ -702,7 +704,7 @@ class TestListedNameDictionary:
     def test_service_names_and_rare_particles_now_match(self):
         """사전 모드: 서비스명 확장("카카오톡")·희귀 조사("카카오마저")가 언급으로 인정 —
         조사 리스트 방식의 위음성 클래스가 통째로 사라진다."""
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article("카카오", "카카오톡 먹통 사태", "",
                                    longer_names=self._LONGER) is True
@@ -710,7 +712,7 @@ class TestListedNameDictionary:
                                    longer_names=self._LONGER) is True
 
     def test_listed_affiliates_still_rejected(self):
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article("카카오", "카카오페이 결제액 최대", "",
                                    longer_names=self._LONGER) is False
@@ -719,14 +721,14 @@ class TestListedNameDictionary:
 
     def test_fallback_without_dictionary_keeps_particle_rule(self):
         """사전 미주입(sector fetch 실패/테스트) = 종전 조사 규칙 그대로(fail-soft)."""
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         assert is_relevant_article("카카오", "카카오페이 결제액 최대", "") is False  # 조사 아님
         assert is_relevant_article("카카오", "카카오는 신사업 발표", "") is True     # 조사
 
     def test_provider_computes_longer_names(self):
         """provider 가 사전에서 name 접두 확장만 추려 fetch 에 전달."""
-        from trade.observe.providers.naver_news import NaverNewsProvider
+        from stockbot.markets.kr.sources.naver_news import NaverNewsProvider
 
         def fetch(url, params, headers):
             return {"items": [
@@ -749,7 +751,7 @@ class TestUnlistedSubsidiaries:
     """비상장 자회사 처리(2026-07-18) — DART 전 법인명 사전 합류."""
 
     def test_unlisted_subsidiary_rejected_with_dart_names(self):
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         longer = ("카카오페이", "카카오모빌리티", "카카오엔터테인먼트")  # DART 합류 후 형상
         assert is_relevant_article("카카오", "카카오모빌리티 파업 예고", "",
@@ -760,7 +762,7 @@ class TestUnlistedSubsidiaries:
 
     def test_service_names_still_recognized(self):
         """서비스명(법인 아님 — 사전에 없음)은 여전히 본체 언급."""
-        from trade.strategy.signals.event.news_velocity import is_relevant_article
+        from stockbot.strategies.signals.event.news_velocity import is_relevant_article
 
         longer = ("카카오페이", "카카오모빌리티")
         assert is_relevant_article("카카오", "카카오톡 업데이트", "",

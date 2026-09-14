@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from trade.observe.providers.dart_piotroski_provider import DartPiotroskiProvider
+from stockbot.markets.kr.sources.dart_piotroski_provider import DartPiotroskiProvider
 
 
 class _Kis:

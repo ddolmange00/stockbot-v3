@@ -2,7 +2,7 @@
 
 import json
 
-from trade.shared.contracts.market_context import (
+from stockbot.shared.contracts.market_context import (
     BOARDS,
     HARD_BLOCK_REASONS,
     BoardContext,

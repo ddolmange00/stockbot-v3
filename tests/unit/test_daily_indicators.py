@@ -1,10 +1,10 @@
-"""Tests for pure ATR(14)/average-volume math (trade.shared.indicators.daily_indicators)."""
+"""Tests for pure ATR(14)/average-volume math (stockbot.market_data.indicators.daily_indicators)."""
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 
-from trade.shared.indicators import (
+from stockbot.market_data.indicators import (
     avg_volume,
     bollinger_bands,
     simple_moving_average,

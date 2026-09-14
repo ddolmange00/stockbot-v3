@@ -12,33 +12,33 @@ from __future__ import annotations
 from dataclasses import replace
 
 from fastapi.testclient import TestClient
-from trade.application.evaluate_scenarios_jobs import (
+
+from stockbot.analysis.evaluate_scenarios_jobs import (
     ScenarioEvaluationJobStatus,
     ScenarioEvaluationJobStore,
 )
-from trade.execute.entry_freeze_gate import GateDecision
-from trade.execute.position_ownership import classify_holdings
-from trade.infra.runtime.observe_loop import (
+from stockbot.app.runtime.observe_loop import (
     EntryEvalRow,
     ObserveReport,
     _ShowAllCache,
     build_observe_dashboard_state,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.execution.position_ownership import classify_holdings
+from stockbot.risk.entry_freeze_gate import GateDecision
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.dashboard_state import (
+from stockbot.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
     SystemStatus,
     WatchlistView,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.paths import scenario_evaluation_jobs_dir
-
-from dashboard.app import create_app
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.paths import scenario_evaluation_jobs_dir
+from stockbot.surface.dashboard.app import create_app
 
 _TS = "2026-06-11T06:00:00+00:00"
 
@@ -99,7 +99,7 @@ def test_entry_eval_row_invalidation_fields_default_and_to_dict():
 
 def test_observe_decision_invalidated_label():
     """S2-d: would_trigger ∧ invalidated → INVALIDATED 라벨(vetoed를 watching/ready와 구분 표면화)."""
-    from trade.infra.runtime.observe_loop import _observe_decision
+    from stockbot.app.runtime.observe_loop import _observe_decision
 
     # would_trigger=True, invalidated=False → READY_ENTER (기존 동작 무변경)
     ready = _eval("A", would_trigger=True)
@@ -490,7 +490,7 @@ def test_ac5_age_none_when_not_provided():
 
 def test_watchlistview_tier_absent_from_dict_is_none():
     # An older state file / external JSON without the optional 'tier' key must not crash from_dict.
-    from trade.shared.contracts.dashboard_state import WatchlistView
+    from stockbot.shared.contracts.dashboard_state import WatchlistView
     row = WatchlistView.from_dict({"symbol": "A", "state": "x", "decision": "OBSERVING"})
     assert row.tier is None  # absent -> honest None, no KeyError
 
@@ -522,8 +522,7 @@ def test_show_all_cache_keeps_good_snapshot_when_fresh_unpriced():
 
 
 def _evaluation_client(tmp_path):
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
     from tests.unit.test_company_analysis import _analysis
 
     base = _analysis()
@@ -619,7 +618,7 @@ def test_evaluate_scenarios_route_rejects_incomplete_or_stale_identity_without_a
 
 def test_evaluate_scenarios_route_pins_the_stored_symbol_not_the_request_casing(tmp_path):
     """소문자 요청도 정본 심볼로 각인한다 — 워커의 exact identity 대조를 통과해야 한다."""
-    from trade.application.company_analysis_store import CompanyAnalysisStore
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
 
     client, state_dir, kr_analysis = _evaluation_client(tmp_path)
     us_analysis = replace(

@@ -19,9 +19,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from trade.application import portfolio_admission_jobs as paj
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.portfolio_admission_jobs import (
+
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.portfolio import portfolio_admission_jobs as paj
+from stockbot.portfolio.portfolio_admission_jobs import (
     PortfolioAdmissionJob,
     PortfolioAdmissionJobError,
     PortfolioAdmissionJobStatus,
@@ -31,13 +32,12 @@ from trade.application.portfolio_admission_jobs import (
     drain_portfolio_admission_jobs,
     submit_portfolio_admission,
 )
-from trade.shared.contracts import portfolio_ledger as pl
-from trade.shared.paths import (
+from stockbot.shared.contracts import portfolio_ledger as pl
+from stockbot.shared.paths import (
     portfolio_admission_job_path,
     portfolio_events_path,
     portfolio_targets_path,
 )
-
 from tests.unit.test_company_analysis import _analysis
 
 _MODE = "counterfactual"
@@ -982,7 +982,7 @@ def test_a_snapshot_behind_the_journal_is_caught_up_not_overwritten(dirs) -> Non
     stale = pl.PortfolioTargetSet(
         revision=0, asof_utc="2026-08-04T00:00:00+00:00", mode=_MODE, targets=(),
     )
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     write_json(portfolio_targets_path(ledger, mode=_MODE), stale.to_dict())
 
@@ -1232,13 +1232,13 @@ def test_the_worker_and_the_desk_resolve_the_same_directories(monkeypatch) -> No
     데스크가 쓴 job 을 워커가 다른 디렉토리에서 찾으면 요청은 영원히 PENDING 이고, 워커가 쓴
     목표를 데스크가 다른 원장에서 읽으면 화면은 영원히 "목표 없음"이다.
     """
-    from trade.shared.paths import (
+    from stockbot.shared.paths import (
         DATA_LEDGER_DIR,
         DATA_STATE_DIR,
         resolve_desk_ledger_dir,
         resolve_desk_state_dir,
     )
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
 
     worker = _worker_module()
     monkeypatch.setattr(worker, "_settings", lambda: Settings({}, source="<defaults>"))
@@ -1253,7 +1253,7 @@ def test_the_worker_and_the_desk_resolve_the_same_directories(monkeypatch) -> No
     monkeypatch.setattr(worker, "_settings", lambda: override)
     state2, _observe2, ledger2 = worker.worker_dirs()
 
-    # 데스크(dashboard.app.main)와 **같은 해석기**를 쓰므로 오버라이드가 함께 움직인다.
+    # 데스크(stockbot.surface.dashboard.app.main)와 **같은 해석기**를 쓰므로 오버라이드가 함께 움직인다.
     assert state2 == resolve_desk_state_dir(override) == Path("/tmp/desk_state")
     assert ledger2 == resolve_desk_ledger_dir(override) == Path("/tmp/desk_ledger")
 

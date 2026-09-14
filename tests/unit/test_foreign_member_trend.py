@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.strategy.signals.flow_signals.foreign_member_trend import (
+
+from stockbot.strategies.signals.flow_signals.foreign_member_trend import (
     ForeignMemberSample,
     ForeignMemberTrendParams,
     compute_foreign_member_trend,

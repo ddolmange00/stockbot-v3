@@ -2,7 +2,8 @@
 import copy
 
 import pytest
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateSchemaError,
     parse_candidate_file,
@@ -1202,8 +1203,8 @@ class TestCandidateGradeContract:
 
     def test_contract_basis_matches_sc2_forward_ssot(self):
         """basis 리터럴 드리프트 가드 — SC-2 forward 정본과 같은 문자열이어야 한다."""
-        from trade.learn.measurement.core_screen_forward import BASIS_NEXT_OPEN_TO_CLOSE
-        from trade.shared.contracts.candidate_schema import GradeMeasurementContract
+        from stockbot.learning.measurement.core_screen_forward import BASIS_NEXT_OPEN_TO_CLOSE
+        from stockbot.shared.contracts.candidate_schema import GradeMeasurementContract
 
         assert GradeMeasurementContract().basis == BASIS_NEXT_OPEN_TO_CLOSE
 

@@ -5,8 +5,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from us_trade.observe.providers.kis_us_quote_feed import UsMinuteBar
-from us_trade.observe.us_intraday import (
+from stockbot.markets.us.sources.kis_us_quote_feed import UsMinuteBar
+from stockbot.strategies.us_intraday import (
     UsIntradayBuild,
     UsIntradayRequest,
     UsIntradayThresholds,
@@ -272,14 +272,14 @@ class TestUsScanRunnerSlotWiring:
     """슬롯 라벨 관통과 '전건 기록' 구조를 러너 쪽에서 잠근다."""
 
     def test_the_slot_label_matches_the_worker_marker_token(self) -> None:
-        from us_trade.infra.us_scan_runner import parse_slot_arg
+        from stockbot.app.us_scan_runner import parse_slot_arg
 
         assert parse_slot_arg([]) is None                       # 수동 실행 = 슬롯 없음
         assert parse_slot_arg(["--slot", "1130"]) == "1130"
         assert parse_slot_arg(["--dry-run", "--slot", "1400"]) == "1400"
 
     def test_a_malformed_slot_fails_loud_instead_of_stamping_a_lie(self) -> None:
-        from us_trade.infra.us_scan_runner import parse_slot_arg
+        from stockbot.app.us_scan_runner import parse_slot_arg
 
         for bad in (["--slot"], ["--slot", "11:30"], ["--slot", "2500"], ["--slot", "999"]):
             with pytest.raises(SystemExit):
@@ -291,7 +291,7 @@ class TestUsScanRunnerSlotWiring:
         from pathlib import Path
 
         source = (
-            Path(__file__).resolve().parents[2] / "us_trade/infra/us_scan_runner.py"
+            Path(__file__).resolve().parents[2] / "stockbot/app/us_scan_runner.py"
         ).read_text(encoding="utf-8")
         loaders = [
             node for node in ast.walk(ast.parse(source))

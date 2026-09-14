@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from trade.shared.kis.auth import KisTokenManager
-from trade.shared.kis.client import Holding, KisApiError, KisReadOnlyClient
-from trade.shared.kis.config import PAPER_TR_IDS, KisConfig
+
+from stockbot.shared.kis.auth import KisTokenManager
+from stockbot.shared.kis.client import Holding, KisApiError, KisReadOnlyClient
+from stockbot.shared.kis.config import PAPER_TR_IDS, KisConfig
 
 BASE = "https://openapivts.koreainvestment.com:29443"
 
@@ -134,8 +135,9 @@ def test_5xx_not_retried_when_transport_retry_disabled():
     """주문 계약 락: retry_on_transport_error=False(주문 3경로 전부)는 5xx 도 즉시 raise —
     완료 여부가 모호한 재-POST 를 절대 하지 않는다(UNKNOWN + reconcile 소관)."""
     import httpx as _hx
-    from trade.shared.kis.auth import KisTokenManager as _TM
-    from trade.shared.kis.transport import KisTransport
+
+    from stockbot.shared.kis.auth import KisTokenManager as _TM
+    from stockbot.shared.kis.transport import KisTransport
 
     transport, state = _router({"any-path": [(500, {"rt_cd": "1", "msg_cd": "EGW00215"})]})
     http = _hx.Client(transport=transport)

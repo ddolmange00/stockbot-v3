@@ -12,27 +12,28 @@ import copy
 import math
 
 import pytest
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateSchemaError,
     KeyLevels,
     parse_candidate_file,
 )
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.scanner_models import (
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoutResult,
 )
-from trade.strategy.ranking.candidate_ranker import (
+from stockbot.strategies.ranking.candidate_ranker import (
     _LEVEL_MAX_KEYS,
     _LEVEL_MIN_KEYS,
     _PATTERN_TARGET_MIN_KEYS,
     _RESISTANCE_CONFLUENCE_KEYS,
     _merge_level,
 )
-from trade.strategy.signals.route.specialist_runner import run_specialist
-from trade.strategy.signals.specialists.adapters._helpers import (
+from stockbot.strategies.signals.route.specialist_runner import run_specialist
+from stockbot.strategies.signals.specialists.adapters._helpers import (
     PATTERN_TARGET_KEY,
     _measured_move_target,
 )
@@ -170,7 +171,7 @@ def test_cup_handle_depth_uses_pivot_not_rim():
 
     target = pivot + (pivot - cup_low) — right_rim 혼합참조였다면 pivot + (right_rim - cup_low)
     로 더 작았을 것(두 base 가 실제로 갈리는 픽스처로 핀)."""
-    from trade.strategy.signals.specialists.cup_handle import detect_cup_handle
+    from stockbot.strategies.signals.specialists.cup_handle import detect_cup_handle
 
     hist = _cup_history(last_high_mult=1.03)   # 마지막 봉 high ≈ rim 위 → pivot lifts
     r = detect_cup_handle(hist)

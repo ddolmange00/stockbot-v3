@@ -7,7 +7,8 @@ trips a circuit breaker instead of hammering the broker forever.
 from __future__ import annotations
 
 import pytest
-from trade.infra.runtime.supervisor import SupervisorParams, supervise
+
+from stockbot.app.runtime.supervisor import SupervisorParams, supervise
 
 
 def _target(behaviors):
@@ -134,8 +135,8 @@ def test_bad_params_rejected():
 def test_transient_file_contention_no_longer_crashes_the_supervised_target(
     tmp_path, monkeypatch,
 ):
-    from trade.entry.scenario_queue import ScenarioQueueStore
-    from trade.shared.utils import atomic_json
+    from stockbot.scenario.scenario_queue import ScenarioQueueStore
+    from stockbot.shared.utils import atomic_json
 
     path = tmp_path / "scenario_queue.json"
     path.write_text('{"version": 1, "records": [], "cooldowns": {}}', encoding="utf-8")
@@ -166,7 +167,7 @@ def test_persistently_locked_state_file_still_counts_toward_the_breaker():
 
     영구 잠금은 운영자가 봐야 하는 정지 조건이지, 무한 재기동으로 감출 대상이 아니다.
     """
-    from trade.entry.scenario_queue import ScenarioStoreUnavailableError
+    from stockbot.scenario.scenario_queue import ScenarioStoreUnavailableError
 
     def always_contended() -> None:
         raise ScenarioStoreUnavailableError("TRANSIENT_ACCESS_DENIED: still denied")

@@ -28,8 +28,8 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _KST = ZoneInfo("Asia/Seoul")
 

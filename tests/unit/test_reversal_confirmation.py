@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.reversal_confirmation import (
+from stockbot.strategies.signals.specialists.reversal_confirmation import (
     ReversalSignalParams,
     compute_reversal_signal,
 )

@@ -1,4 +1,4 @@
-from trade.observe.providers.open_gap_forecast import OpenGapModel, forecast_next_open
+from stockbot.analysis.open_gap_forecast import OpenGapModel, forecast_next_open
 
 
 def _model(n_train: int = 120) -> OpenGapModel:

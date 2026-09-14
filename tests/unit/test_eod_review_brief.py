@@ -10,10 +10,10 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.measurement.eod_review_brief import refresh_eod_review_brief
-from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from trade.shared.contracts.feed_models import PriceSnapshot
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.measurement.eod_review_brief import refresh_eod_review_brief
+from stockbot.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 _TS = "2026-07-21T01:00:00+00:00"
 _NOW = datetime(2026, 7, 21, 1, 0, 0, tzinfo=UTC)
@@ -99,7 +99,7 @@ def test_generates_review_and_caches_fingerprint(tmp_path):
 
 
 def test_ollama_call_uses_json_schema_not_syntax_only_json(tmp_path, monkeypatch):
-    from trade.learn.measurement import eod_review_brief
+    from stockbot.learning.measurement import eod_review_brief
 
     ledger = _partition_with_one_loss(tmp_path)
     vdir = _verdict_dir(tmp_path, _VERDICT)
@@ -241,7 +241,7 @@ def test_illegal_output_keeps_prior_cached_report(tmp_path):
 
 def test_real_ledger_2026_07_21_assembles_one_closed_trade(tmp_path):
     """실제 07-21 원장(BREAKEVEN_STOP_HIT 1건)의 고정 스냅샷 — 라이브 파일 직독 아님(retention-안전)."""
-    from trade.learn.measurement.eod_review_brief import _closed_trades_for_date
+    from stockbot.learning.measurement.eod_review_brief import _closed_trades_for_date
 
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()

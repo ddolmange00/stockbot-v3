@@ -1,8 +1,8 @@
 """Tests for engine/shared/utils/provenance.py and the candidate Provenance contract."""
 from __future__ import annotations
 
-from trade.shared.contracts.candidate_schema import Provenance, parse_candidate_file
-from trade.shared.utils.provenance import current_git_sha, hostname, new_run_id
+from stockbot.shared.contracts.candidate_schema import Provenance, parse_candidate_file
+from stockbot.shared.utils.provenance import current_git_sha, hostname, new_run_id
 
 
 class TestPrimitives:
@@ -71,7 +71,7 @@ class TestParseProvenance:
 
     def test_valid_provenance_parsed(self):
         cf = parse_candidate_file(
-            _valid_raw({"run_id": "r1", "generator": "trade.infra.scan_runner",
+            _valid_raw({"run_id": "r1", "generator": "stockbot.app.scan.scan_runner",
                         "git_sha": "abc", "host": "h"})
         )
         assert cf.provenance is not None
@@ -90,7 +90,7 @@ class TestParseProvenance:
     def test_market_regime_parsed(self):
         # RG-M1: scan-time regime survives round-trip as a file-level cohort axis (Track2 stratify).
         cf = parse_candidate_file(
-            _valid_raw({"run_id": "r1", "generator": "trade.infra.scan_runner",
+            _valid_raw({"run_id": "r1", "generator": "stockbot.app.scan.scan_runner",
                         "market_regime": "STRONG"})
         )
         assert cf.provenance is not None
@@ -98,14 +98,14 @@ class TestParseProvenance:
 
     def test_market_regime_absent_is_none(self):
         cf = parse_candidate_file(
-            _valid_raw({"run_id": "r1", "generator": "trade.infra.scan_runner"})
+            _valid_raw({"run_id": "r1", "generator": "stockbot.app.scan.scan_runner"})
         )
         assert cf.provenance is not None and cf.provenance.market_regime is None
 
     def test_market_regime_non_str_is_none(self):
         # lenient: a malformed regime value drops to None, never raises (observability metadata).
         cf = parse_candidate_file(
-            _valid_raw({"run_id": "r1", "generator": "trade.infra.scan_runner",
+            _valid_raw({"run_id": "r1", "generator": "stockbot.app.scan.scan_runner",
                         "market_regime": 123})
         )
         assert cf.provenance is not None and cf.provenance.market_regime is None

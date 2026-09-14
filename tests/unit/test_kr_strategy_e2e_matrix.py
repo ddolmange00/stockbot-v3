@@ -5,46 +5,46 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.entry.activation.models import ActivationResult, ActivationState
-from trade.entry.entry_decider import EntryDecider, TriggerIntent
-from trade.entry.watch.invalidation import InvalidationParams
-from trade.entry.watch.watcher import Watcher
-from trade.infra.runtime.observe_loop import _dry_run_entry, _run_shadow_step
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
-from trade.observe.orchestration.candidate_writer import _to_candidate_item
-from trade.risk.models import RiskResult
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.contracts.scanner_models import (
+
+from stockbot.app.runtime.observe_loop import _dry_run_entry, _run_shadow_step
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.app.scan.candidate_writer import _to_candidate_item
+from stockbot.entry.activation.models import ActivationResult, ActivationState
+from stockbot.entry.entry_decider import EntryDecider, TriggerIntent
+from stockbot.entry.watch.watcher import Watcher
+from stockbot.learning.measurement.shadow_trade_summary import load_shadow_closed_trades
+from stockbot.markets.kr.kr_tick import round_to_kr_tick
+from stockbot.markets.kr.signals.dart_disclosure import DisclosureAssessment
+from stockbot.risk.models import RiskResult
+from stockbot.scenario.invalidation import InvalidationParams
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
     SpecialistVote,
 )
-from trade.shared.contracts.strategy_catalog import STRATEGY_CATALOG
-from trade.shared.quant.risk_sizer import SizingParams, SizingResult
-from trade.shared.utils.kr_tick import round_to_kr_tick
-from trade.strategy.ranking.candidate_ranker import rank
-from trade.strategy.signals.enrich.fundamentals import disclosure_vote, fundamentals_vote
-from trade.strategy.signals.enrich.intraday import intraday_vote
-from trade.strategy.signals.enrich.momentum import rs_rating_vote
-from trade.strategy.signals.enrich.news import news_velocity_vote
-from trade.strategy.signals.event.news_velocity import NewsArticleRow, compute_news_velocity
-from trade.strategy.signals.factors.rs_rating import RsRatingSignal
-from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
-from trade.strategy.signals.specialists.adapters.breakout_volume import (
+from stockbot.shared.contracts.strategy_catalog import STRATEGY_CATALOG
+from stockbot.shared.quant.risk_sizer import SizingParams, SizingResult
+from stockbot.strategies.ranking.candidate_ranker import rank
+from stockbot.strategies.signals.enrich.fundamentals import disclosure_vote, fundamentals_vote
+from stockbot.strategies.signals.enrich.intraday import intraday_vote
+from stockbot.strategies.signals.enrich.momentum import rs_rating_vote
+from stockbot.strategies.signals.enrich.news import news_velocity_vote
+from stockbot.strategies.signals.event.news_velocity import NewsArticleRow, compute_news_velocity
+from stockbot.strategies.signals.factors.rs_rating import RsRatingSignal
+from stockbot.strategies.signals.specialists.adapters.breakout_volume import (
     gap_up_continuation_engine,
     gapdown_reclaim_engine,
     pullback_52w_engine,
     volume_money_surge_engine,
 )
-from trade.strategy.signals.specialists.adapters.chart_patterns import vcp_engine
-from trade.strategy.signals.specialists.adapters.cohort import wyckoff_spring_engine
-from trade.strategy.signals.specialists.adapters.reversion import crr_engine
-from trade.strategy.strategy_spec import resolve_strategy, select_primary_playbook
-
-from dashboard.shadow_perf_reader import ShadowPerfReader
+from stockbot.strategies.signals.specialists.adapters.chart_patterns import vcp_engine
+from stockbot.strategies.signals.specialists.adapters.cohort import wyckoff_spring_engine
+from stockbot.strategies.signals.specialists.adapters.reversion import crr_engine
+from stockbot.strategies.strategy_spec import resolve_strategy, select_primary_playbook
+from stockbot.surface.dashboard.shadow_perf_reader import ShadowPerfReader
 from tests.unit.test_crr_specialist import _downtrend_crr
 from tests.unit.test_fundamentals_enrichment import _strong_by_label
 from tests.unit.test_gapdown_specialist import _reclaim_bar, _uptrend

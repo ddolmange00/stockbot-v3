@@ -4,12 +4,13 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.entry.entry_band import (
+
+from stockbot.entry.entry_band import (
     rescale_qty_favorable_fill,
     rescale_qty_for_scenario_leg,
 )
-from trade.entry.scenario_queue import Archetype, ScenarioRecord
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_queue import Archetype, ScenarioRecord
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,

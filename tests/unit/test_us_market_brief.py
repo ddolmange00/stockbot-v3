@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from us_trade.observe.us_market_brief import (
+from stockbot.analysis.us_market_brief import (
     US_MARKET_BRIEF_FILENAME,
     US_MARKET_BRIEF_SCHEMA_VERSION,
     _enrich_upcoming_earnings,
@@ -25,7 +25,7 @@ def _fetch_stub(calls: list):
 
 
 def _patched_client(monkeypatch, calls):
-    from us_trade.observe.providers import finnhub_client as fc
+    from stockbot.markets.us.sources import finnhub_client as fc
     monkeypatch.setattr(fc, "_default_fetch", lambda key: _fetch_stub(calls))
 
 
@@ -66,7 +66,7 @@ def test_refresh_total_failure_keeps_old_cache(tmp_path, monkeypatch):
     _patched_client(monkeypatch, calls)
     refresh_us_market_brief("k", tmp_path, now=_NOW)
     # 전량 실패 fetch 로 교체 후 다음 날 → 구 캐시 유지(어제 데이터 오버라이트 금지)
-    from us_trade.observe.providers import finnhub_client as fc
+    from stockbot.markets.us.sources import finnhub_client as fc
     def _boom(key):
         def fetch(path, params):
             raise RuntimeError("finnhub down")
@@ -78,7 +78,7 @@ def test_refresh_total_failure_keeps_old_cache(tmp_path, monkeypatch):
 
 
 def test_surface_export_projects_us_market(tmp_path):
-    from trade.infra import surface_export
+    from stockbot.surface import surface_export
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
         "kst_date": "2026-07-19", "fetched_at_utc": "2026-07-19T01:00:00+00:00",
         "quotes": [{"symbol": "SPY", "label": "S&P500(SPY)", "current": 560.0,
@@ -164,21 +164,21 @@ def test_upcoming_earnings_missing_identity_and_daily_limit_stay_honest() -> Non
 
 
 def test_surface_export_us_market_absent_is_honest_blank(tmp_path):
-    from trade.infra import surface_export
+    from stockbot.surface import surface_export
     sec = surface_export._read_us_market(tmp_path)
     assert sec["quotes"] == [] and sec["news"] == [] and sec["blank_reason"]
 
 
 # ── DevStatusReader ────────────────────────────────────────────────────────────
 def test_dev_reader_formats_process_elapsed_time_instead_of_epoch() -> None:
-    from dashboard.dev_reader import _format_uptime
+    from stockbot.surface.dashboard.dev_reader import _format_uptime
 
     assert _format_uptime(1_000.0, now_epoch=4_661.0) == "01:01:01"
     assert _format_uptime(1_000.0, now_epoch=91_061.0) == "1-01:01:01"
 
 
 def test_dev_reader_status_and_tail(tmp_path):
-    from dashboard.dev_reader import DevStatusReader
+    from stockbot.surface.dashboard.dev_reader import DevStatusReader
     (tmp_path / ".run").mkdir()
     (tmp_path / "logs").mkdir()
     (tmp_path / ".run" / "trade_runner.pid").write_text("999999999")  # 존재하지 않는 PID
@@ -206,7 +206,7 @@ def test_old_schema_cache_refetches_same_day(tmp_path, monkeypatch):
 
 
 def test_surface_export_projects_sectors_and_news_links(tmp_path):
-    from trade.infra import surface_export
+    from stockbot.surface import surface_export
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
         "kst_date": "2026-07-19", "fetched_at_utc": "x", "quotes": [],
         "sectors": [{"symbol": "XLK", "label": "기술", "change_pct": -2.1}],
@@ -223,7 +223,7 @@ def test_surface_export_projects_sectors_and_news_links(tmp_path):
 
 # ── R5: FRED 경제지표 캘린더 + 이벤트일 로더 ─────────────────────────────────────────────
 def test_fred_client_filters_and_window():
-    from us_trade.observe.providers.fred_client import fetch_us_econ_calendar
+    from stockbot.markets.us.sources.fred_client import fetch_us_econ_calendar
     payload = {"release_dates": [
         {"date": "2026-07-20", "release_name": "Consumer Price Index"},
         {"date": "2026-07-21", "release_name": "Some Obscure Release"},   # 화이트리스트 밖
@@ -239,13 +239,13 @@ def test_fred_client_filters_and_window():
 def test_brief_includes_econ_and_event_soon(tmp_path, monkeypatch):
     calls: list = []
     _patched_client(monkeypatch, calls)
-    from us_trade.observe.providers import fred_client as fc
+    from stockbot.markets.us.sources import fred_client as fc
     monkeypatch.setattr(fc, "fetch_us_econ_calendar",
                         lambda key, *, from_date, to_date, limit=30, fetch_fn=None: [
                             {"date": "2026-07-20", "name": "Consumer Price Index"}])
     b = refresh_us_market_brief("k", tmp_path, now=_NOW, fred_api_key="fk")
     assert b["econ_calendar"] == [{"date": "2026-07-20", "name": "Consumer Price Index"}]
-    from us_trade.observe.us_market_brief import load_us_event_soon
+    from stockbot.analysis.us_market_brief import load_us_event_soon
     # _NOW = KST 2026-07-19 → 내일(07-20) CPI = 이벤트 임박 True
     assert load_us_event_soon(tmp_path, now=_NOW) is True
     # 이틀 뒤 기준이면 False
@@ -255,7 +255,7 @@ def test_brief_includes_econ_and_event_soon(tmp_path, monkeypatch):
 
 
 def _fred_stub(monkeypatch, rows):
-    from us_trade.observe.providers import fred_client as fc
+    from stockbot.markets.us.sources import fred_client as fc
     monkeypatch.setattr(
         fc, "fetch_us_econ_calendar",
         lambda key, *, from_date, to_date, limit=30, fetch_fn=None: list(rows),
@@ -264,7 +264,7 @@ def _fred_stub(monkeypatch, rows):
 
 def test_macro_collection_failure_keeps_econ_calendar_and_event_gate(tmp_path, monkeypatch):
     """None = 미제공 → 캐시 econ_calendar 보존(불타기 보류 게이트가 조용히 꺼지지 않는다)."""
-    from us_trade.observe.us_market_brief import load_us_event_soon
+    from stockbot.analysis.us_market_brief import load_us_event_soon
 
     calls: list = []
     _patched_client(monkeypatch, calls)
@@ -285,7 +285,7 @@ def test_macro_collection_failure_keeps_econ_calendar_and_event_gate(tmp_path, m
 
 def test_verified_empty_macro_calendar_still_clears_econ(tmp_path, monkeypatch):
     """[] = 확인된 빈 일정 → 덮어쓰기 허용(정상 갱신 경로는 막지 않는다)."""
-    from us_trade.observe.us_market_brief import load_us_event_soon
+    from stockbot.analysis.us_market_brief import load_us_event_soon
 
     calls: list = []
     _patched_client(monkeypatch, calls)
@@ -327,7 +327,7 @@ def _seed_calendar(tmp_path, dates: list[str]) -> None:
 def test_event_gate_separates_no_event_from_unreadable(tmp_path):
     """구 로더는 ``except → False`` 라 "일정 없음"과 "못 읽음"이 한 값이었다(fail-open).
     3상 판독은 셋을 분리한다 — 소비자가 각자 보수 방향으로 접는다."""
-    from us_trade.observe.us_market_brief import load_us_event_soon, read_us_event_soon
+    from stockbot.analysis.us_market_brief import load_us_event_soon, read_us_event_soon
 
     # ① 캐시 부재 = inert(판독 실패 아님 — 미가동 환경에서 US 신규 진입을 영구 정지시키지 않는다)
     assert read_us_event_soon(tmp_path / "none", now=_NOW) is False
@@ -361,7 +361,7 @@ def test_event_gate_counts_only_official_schedule_rows(tmp_path):
 
     비문서화 무료 export 의 보조 전용 행이 게이트 일수를 만들면, 스위치 하나로 비공식 소스가
     신규 진입 보류를 결정하게 된다.  보조 행은 표시·예상 축으로만 쓴다."""
-    from us_trade.observe.us_market_brief import read_us_event_soon
+    from stockbot.analysis.us_market_brief import read_us_event_soon
 
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(
         json.dumps({"kst_date": "2026-07-19", "econ_calendar": [
@@ -388,7 +388,7 @@ def test_bea_release_row_arms_the_event_gate(tmp_path, monkeypatch):
     이것이 owner 가 승인한 동작 변경이다 — GDP/PCE 날의 US 신규 진입 보류·KR 피라미딩 ADD 거부
     (보수 방향). 이 락이 없으면 BEA 축을 켜도 게이트가 그 행을 못 보는 배선 결손이 조용히 남는다.
     """
-    from us_trade.observe.us_market_brief import read_us_event_soon
+    from stockbot.analysis.us_market_brief import read_us_event_soon
 
     calls: list = []
     _patched_client(monkeypatch, calls)
@@ -416,7 +416,7 @@ def test_foreign_supplemental_rows_do_not_arm_the_event_gate(tmp_path, monkeypat
     1차 방어선은 소비 측 국가 필터(``refresh_desk_market_data._us_only``)이고, 여기서 잠그는 것은
     **그 필터가 뚫려도** SUPPLEMENTAL quality 행은 게이트 일수를 못 만든다는 두 번째 벽이다.
     """
-    from us_trade.observe.us_market_brief import read_us_event_soon
+    from stockbot.analysis.us_market_brief import read_us_event_soon
 
     calls: list = []
     _patched_client(monkeypatch, calls)
@@ -437,7 +437,7 @@ def test_foreign_supplemental_rows_do_not_arm_the_event_gate(tmp_path, monkeypat
 
 
 def test_export_projects_econ_calendar(tmp_path):
-    from trade.infra import surface_export
+    from stockbot.surface import surface_export
     (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
         "kst_date": "2026-07-19", "quotes": [], "news": [], "sectors": [], "earnings": [],
         "econ_calendar": [{"date": "2026-07-20", "name": "CPI", "actual": 2.7,

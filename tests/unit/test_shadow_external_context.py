@@ -15,22 +15,22 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from trade.application.decision_feature_bundle import build_decision_feature_bundle
-from trade.application.external_context_features import (
+from stockbot.analysis.decision_feature_bundle import build_decision_feature_bundle
+from stockbot.analysis.external_context_features import (
     build_external_context_bundles,
     load_external_context_bundles,
 )
-from trade.entry.entry_decider import TriggerIntent
-from trade.infra.runtime.external_context_stamp import (
+from stockbot.app.runtime.external_context_stamp import (
     EXTERNAL_CONTEXT_CACHE,
     MARKET_KR,
     external_context_entry_stamp,
 )
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.shared.contracts.candidate_schema import KeyLevels
-from trade.shared.paths import external_context_bundles_path
-from trade.shared.quant.risk_sizer import SizingParams
-from trade.shared.utils.atomic_json import write_json
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.shared.contracts.candidate_schema import KeyLevels
+from stockbot.shared.paths import external_context_bundles_path
+from stockbot.shared.quant.risk_sizer import SizingParams
+from stockbot.shared.utils.atomic_json import write_json
 
 from .test_shadow_lifecycle import (
     _NOW,

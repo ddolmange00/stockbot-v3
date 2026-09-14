@@ -10,10 +10,9 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-from trade.shared.paths import us_sec_facts_path
 
-from us_trade.observe.providers.sec_edgar_client import parse_company_facts
-from us_trade.observe.providers.sec_facts_store import (
+from stockbot.markets.us.sources.sec_edgar_client import parse_company_facts
+from stockbot.markets.us.sources.sec_facts_store import (
     TTM_METHOD_ANNUAL,
     TTM_METHOD_ANNUAL_PLUS_YTD_DIFF,
     UsSecFacts,
@@ -23,6 +22,7 @@ from us_trade.observe.providers.sec_facts_store import (
     receipt_path,
     save_us_sec_facts,
 )
+from stockbot.shared.paths import us_sec_facts_path
 
 _CIK = 320193
 _NOW = datetime(2026, 8, 23, 3, 0, tzinfo=UTC)
@@ -220,7 +220,7 @@ def test_comparative_refiling_never_pushes_the_public_date_forward():
 
 def test_comparative_refiling_keeps_the_row_inside_the_screen_pit_gate():
     """소비자 경로까지 관통 확인 — 스크린 PIT 게이트가 그 행을 더 이상 버리지 않는다."""
-    from us_trade.strategy.us_core_screen import us_axis_values_from_facts
+    from stockbot.strategies.us_core_screen import us_axis_values_from_facts
 
     refiled = _build(_annual_anchor_payload(comparative_filed="2026-04-30"))
     values, reasons = us_axis_values_from_facts(
@@ -374,7 +374,7 @@ def test_collect_rejects_unsafe_symbol_names(tmp_path):
 
 
 def test_receipt_records_completeness(tmp_path):
-    from us_trade.observe.providers.sec_facts_store import CollectionCounts, write_receipt
+    from stockbot.markets.us.sources.sec_facts_store import CollectionCounts, write_receipt
 
     counts = CollectionCounts(universe=10, fetched=10, written=10)
     path = write_receipt(

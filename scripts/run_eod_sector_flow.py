@@ -28,17 +28,17 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.observe.market_context.sector_flow import (  # noqa: E402
+from stockbot.markets.kr.calendar.market_session import KST as _KST  # noqa: E402
+from stockbot.markets.kr.market_context.sector_flow import (  # noqa: E402
     SectorFlowSnapshot,
     aggregate_sector_flow,
 )
-from trade.observe.providers.kis_sector_master import KisSectorTaxonomy  # noqa: E402
-from trade.shared.market_session import KST as _KST  # noqa: E402
-from trade.shared.paths import sector_flow_snapshot_path  # noqa: E402
-from trade.shared.utils.atomic_json import write_json  # noqa: E402
-from trade.shared.utils.file_lock import try_lock_exclusive  # noqa: E402
-from trade.shared.utils.time_utils import market_trading_date  # noqa: E402
-from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay  # noqa: E402
+from stockbot.markets.kr.sources.kis_sector_master import KisSectorTaxonomy  # noqa: E402
+from stockbot.shared.paths import sector_flow_snapshot_path  # noqa: E402
+from stockbot.shared.utils.atomic_json import write_json  # noqa: E402
+from stockbot.shared.utils.file_lock import try_lock_exclusive  # noqa: E402
+from stockbot.shared.utils.time_utils import market_trading_date  # noqa: E402
+from stockbot.strategies.signals.flow_signals.supply_flow import InvestorFlowDay  # noqa: E402
 
 _MARKET = "KR"
 
@@ -105,16 +105,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # 라이브 배선은 승인 실행 지점에서만 import 한다(무env 실행이 여기까지 오지 않음).
-    from trade.observe.orchestration.live_providers import build_quote_client
-    from trade.observe.providers.kis_sector_master import load_or_build_taxonomy
-    from trade.observe.providers.kis_supply_short_providers import fetch_kis_investor_flow
-    from trade.shared.paths import (
+    from stockbot.app.scan.live_providers import build_quote_client
+    from stockbot.markets.kr.sources.kis_sector_master import load_or_build_taxonomy
+    from stockbot.markets.kr.sources.kis_supply_short_providers import fetch_kis_investor_flow
+    from stockbot.shared.paths import (
         kis_sector_master_cache_path,
         kis_sector_names_cache_path,
         resolve_observe_dir,
         resolve_state_dir,
     )
-    from trade.shared.utils.env_loader import load_env
+    from stockbot.shared.utils.env_loader import load_env
 
     data_date = args.date or market_trading_date(_MARKET)
     asof = datetime.now(_KST).isoformat()

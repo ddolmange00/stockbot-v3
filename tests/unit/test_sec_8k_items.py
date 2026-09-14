@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-from trade.application.filing_intelligence import (
+from stockbot.analysis.filing_intelligence import (
     build_filing_capsule,
     build_filing_findings,
 )
-
-from us_trade.observe.providers.sec_8k_items import SEC_8K_ITEMS, normalize_8k_items
-from us_trade.observe.providers.sec_company_filing import (
+from stockbot.markets.us.sources.sec_8k_items import SEC_8K_ITEMS, normalize_8k_items
+from stockbot.markets.us.sources.sec_company_filing import (
     build_sec_disclosures,
     extract_8k_item_sections,
 )
-from us_trade.observe.providers.sec_submissions import SecFiling
+from stockbot.markets.us.sources.sec_submissions import SecFiling
 
 
 def _filing(items: tuple[str, ...], *, accepted_at: str = "2026-08-01T12:00:00+00:00") -> SecFiling:

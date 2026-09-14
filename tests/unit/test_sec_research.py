@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from us_trade.observe.providers.sec_research import extract_segment_records
-from us_trade.observe.providers.sec_submissions import SecFiling
+from stockbot.markets.us.sources.sec_research import extract_segment_records
+from stockbot.markets.us.sources.sec_submissions import SecFiling
 
 
 def test_inline_xbrl_segment_fact_requires_explicit_member() -> None:

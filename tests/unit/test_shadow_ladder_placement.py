@@ -19,14 +19,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.quant.risk_sizer import SizingParams
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.quant.risk_sizer import SizingParams
 
 from ._shadow_keys import _has_plan, _plan
 
@@ -242,7 +243,7 @@ def test_situation_prior_governs_over_tranche_split(tmp_path):
     """W2-S4b: situation 배선 후 pullback_ladder prior(45:55→anti-martingale clamp 균등)가 caller
     TRANCHE_SPLIT(60/40)을 **override** → leg qty 균등(1차≯2차). situation prior 는 generic 분할보다
     구체적이므로 지배(default_even 케이스에서만 TRANCHE_SPLIT 유효). P-5 clamp(pullback 균등) 보존 확인."""
-    from trade.infra.runtime.shadow_lifecycle import LadderParams, parse_tranche_split
+    from stockbot.app.runtime.shadow_lifecycle import LadderParams, parse_tranche_split
     book = _book(
         tmp_path, ladder_params=LadderParams(weights=parse_tranche_split("60,40")),
     )

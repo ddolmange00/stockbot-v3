@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from trade.observe.providers.tokenized_markets import (
+from stockbot.analysis.tokenized_markets import (
     BYBIT_INSTRUMENTS_URL,
     BYBIT_TICKERS_URL,
     SOURCE_TRADFI_PERP,

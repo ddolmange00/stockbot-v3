@@ -12,10 +12,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from trade.observe.market_context.kis_index_records import parse_index_daily_bars
-from trade.observe.market_context.kospi_regime import classify_kospi_state
-from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.markets.kr.market_context.kis_index_records import parse_index_daily_bars
+from stockbot.markets.kr.market_context.kospi_regime import classify_kospi_state
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
 

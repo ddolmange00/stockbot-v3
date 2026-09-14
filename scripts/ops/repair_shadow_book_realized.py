@@ -51,8 +51,14 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:  # 경로·정합 SSOT 재사용(리터럴 복제 금지) — stock_desk.py 동형
     sys.path.insert(0, str(_REPO))
 
-from trade.infra.runtime.run_mode import RunMode, resolve_partition  # noqa: E402
-from trade.learn.measurement.equity_curve import (  # noqa: E402
+from stockbot.app.runtime.run_mode import RunMode, resolve_partition  # noqa: E402
+from stockbot.learning.measurement.shadow_trade_summary import (  # noqa: E402
+    exit_date,
+    load_shadow_closed_trades,
+    net_pnl,
+)
+from stockbot.markets.kr.calendar.market_session import KST  # noqa: E402
+from stockbot.portfolio.equity_curve import (  # noqa: E402
     DEFAULT_RECONCILE_TOLERANCE_KRW,
     RECONCILE_GAP,
     RECONCILE_MATCH,
@@ -63,20 +69,14 @@ from trade.learn.measurement.equity_curve import (  # noqa: E402
     reconcile_realized_totals,
     write_equity_curve,
 )
-from trade.learn.measurement.shadow_trade_summary import (  # noqa: E402
-    exit_date,
-    load_shadow_closed_trades,
-    net_pnl,
-)
-from trade.shared.contracts.trade_journal import TradeStatus  # noqa: E402
-from trade.shared.market_session import KST  # noqa: E402
-from trade.shared.paths import (  # noqa: E402
+from stockbot.shared.contracts.trade_journal import TradeStatus  # noqa: E402
+from stockbot.shared.paths import (  # noqa: E402
     DATA_LEDGER_DIR,
     DATA_STATE_DIR,
     equity_curve_path,
     shadow_book_path,
 )
-from trade.shared.utils.atomic_json import (  # noqa: E402
+from stockbot.shared.utils.atomic_json import (  # noqa: E402
     JsonStateRead,
     read_json_state,
     write_json,
@@ -120,7 +120,7 @@ def _pgrep_runner_module(_trade_env: Path) -> bool:
     살아 있다고 본다(fail-closed — 모르면 고치지 않는다).
     """
     try:
-        from trade.shared.utils.process_probe import any_cmdline_contains
+        from stockbot.shared.utils.process_probe import any_cmdline_contains
 
         return any_cmdline_contains(_desk()._RUNNER_MODULE)
     except (OSError, RuntimeError):

@@ -13,14 +13,15 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from trade.observe.providers.kis_quote_feed import (
+
+from stockbot.markets.kr.sources.kis_quote_feed import (
     build_quote_client,
     fetch_intraday_minute_bars,
 )
-from trade.shared.kis.auth import KisAuthError
-from trade.shared.kis.client import KisApiError, KisReadOnlyClient
-from trade.shared.kis.config import KisConfigError, KisQuoteOnlyConfig
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.kis.auth import KisAuthError
+from stockbot.shared.kis.client import KisApiError, KisReadOnlyClient
+from stockbot.shared.kis.config import KisConfigError, KisQuoteOnlyConfig
+from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 

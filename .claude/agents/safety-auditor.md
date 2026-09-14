@@ -10,9 +10,9 @@ model: opus
 
 ## 범위
 
-- `trade/execute`, `trade/risk`, `trade/manage`, `trade/infra/runtime`, `trade/infra/runner.py`
+- `stockbot/execution`, `stockbot/risk`, `stockbot/position`, `stockbot/app/runtime`, `stockbot/app/runner.py`
 - 주문·포지션·원장·kill·알림·복구 관련 테스트
-- US 작업이면 `us_trade/execute`, `us_trade/infra/us_order_runner.py`
+- US 작업이면 `stockbot/execution/us_*`, `stockbot/app/us_order_runner.py`
 
 ## 핵심 불변식
 

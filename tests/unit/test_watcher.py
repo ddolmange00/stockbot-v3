@@ -12,16 +12,17 @@ from datetime import UTC, datetime
 from datetime import time as dtime
 
 import pytest
-from trade.entry.entry_decider import TriggerIntent
-from trade.entry.watch.models import Archetype
-from trade.entry.watch.watcher import Watcher, WatcherParams
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.entry.watch.models import Archetype
+from stockbot.entry.watch.watcher import Watcher, WatcherParams
+from stockbot.markets.kr.calendar.market_session import KST
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.market_session import KST
+from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 _TS = "2026-05-29T01:00:00+00:00"
 
@@ -936,8 +937,8 @@ class TestSectorChaseDemote:
     def test_lagging_tag_literal_matches_producer_ssot(self):
         # 드리프트 가드(원칙 A·conviction _TAG_TREND_* 선례): 로컬 리터럴이 producer SSOT
         # (momentum.TAG_SECTOR_LAGGING)와 어긋나면 강등 축이 조용히 무력화된다.
-        from trade.entry.watch.watcher import _TAG_SECTOR_LAGGING
-        from trade.strategy.signals.enrich.momentum import TAG_SECTOR_LAGGING
+        from stockbot.entry.watch.watcher import _TAG_SECTOR_LAGGING
+        from stockbot.strategies.signals.enrich.momentum import TAG_SECTOR_LAGGING
         assert _TAG_SECTOR_LAGGING == TAG_SECTOR_LAGGING
 
     def test_d3_sector_caution_demotes_immediate(self):

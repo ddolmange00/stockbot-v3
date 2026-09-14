@@ -11,7 +11,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.application.knowledge_base import (
+
+from stockbot.analysis.knowledge_base import (
     DEFAULT_TOP_N,
     REFERENCE_BLOCK_KEY,
     attach_knowledge,
@@ -25,14 +26,14 @@ from trade.application.knowledge_base import (
     resolve_sector_name,
     search_knowledge,
 )
-from trade.application.knowledge_index import knowledge_index_status
-from trade.shared.contracts.broker_report import (
+from stockbot.analysis.knowledge_index import knowledge_index_status
+from stockbot.shared.contracts.broker_report import (
     SYMBOL_CONFIDENCE_HIGH,
     SYMBOL_CONFIDENCE_UNMATCHED,
     BrokerReport,
     BrokerReportSummary,
 )
-from trade.shared.contracts.knowledge_item import (
+from stockbot.shared.contracts.knowledge_item import (
     KNOWLEDGE_KIND_SECTOR_VIEW,
     KNOWLEDGE_KIND_STRATEGY_NOTE,
     KNOWLEDGE_KIND_SYMBOL_THESIS,
@@ -40,7 +41,7 @@ from trade.shared.contracts.knowledge_item import (
     KnowledgeItemContractError,
     knowledge_item_id,
 )
-from trade.shared.contracts.strategy_proposal import CatalogMatch, StrategyProposal
+from stockbot.shared.contracts.strategy_proposal import CatalogMatch, StrategyProposal
 
 _NOW = "2026-08-05T00:00:00+00:00"
 

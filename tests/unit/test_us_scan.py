@@ -12,27 +12,27 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
-from trade.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.instrument_evidence import ScanRunEvidence
-from trade.shared.paths import us_market_ohlcv_cache_dir
-from trade.shared.us_calendar import UsTradingCalendar
 
-from us_trade.observe.providers.nasdaq_universe import NasdaqUniverse, UsSymbol
-from us_trade.observe.providers.us_breadth_provider import UsBreadthDailyLedger
-from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
-from us_trade.observe.providers.us_sector_provider import UsSectorMap, UsSectorRow
-from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
-from us_trade.observe.us_candidate_writer import (
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.markets.us.sources.nasdaq_universe import NasdaqUniverse, UsSymbol
+from stockbot.markets.us.sources.us_breadth_provider import UsBreadthDailyLedger
+from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
+from stockbot.markets.us.sources.us_sector_provider import UsSectorMap, UsSectorRow
+from stockbot.markets.us.sources.yf_bar_provider import BulkBarsResult
+from stockbot.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.instrument_evidence import ScanRunEvidence
+from stockbot.shared.paths import us_market_ohlcv_cache_dir
+from stockbot.strategies.us_candidate_writer import (
     UsCandidateWriterError,
     read_observed_trading_date,
     us_expires_at,
     us_target_session_date,
     write_us_candidate_file,
 )
-from us_trade.observe.us_intraday import UsIntradayEvidence
-from us_trade.observe.us_scan import UsScanConfig, run_us_scan
-from us_trade.observe.us_scout import UsScoutThresholds
+from stockbot.strategies.us_intraday import UsIntradayEvidence
+from stockbot.strategies.us_scan import UsScanConfig, run_us_scan
+from stockbot.strategies.us_scout import UsScoutThresholds
 
 # Friday 2026-07-10 18:00 ET (22:00 UTC) — AFTER phase, latest completed session = same day.
 _NOW = datetime(2026, 7, 10, 22, 0, tzinfo=UTC)
@@ -676,7 +676,7 @@ class TestScanRunEvidence:
 
     def test_desk_reader_serves_the_funnel_the_scan_produced(self, tmp_path):
         """생산자→소비자 결선: 스캔이 각인한 수치를 데스크 리더가 그대로 낸다(키 계약 실검증)."""
-        from dashboard.us_observe_reader import UsObserveReader
+        from stockbot.surface.dashboard.us_observe_reader import UsObserveReader
 
         universe = _universe(("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False))
         summary = _run(universe, _bulk({"MOMO": _uptrend(), "FLAT": _flat()}), output_dir=tmp_path)
@@ -966,9 +966,8 @@ class TestScanWidthEnvKnobs:
     """
 
     def _build(self, env):
-        from trade.shared.utils.env_loader import Settings
-
-        from us_trade.infra.us_scan_runner import build_config
+        from stockbot.app.us_scan_runner import build_config
+        from stockbot.shared.utils.env_loader import Settings
 
         return build_config(Settings(env, "<test>"))
 
@@ -996,7 +995,7 @@ class TestScanWidthEnvKnobs:
 
     def test_sleeve_caps_bind_before_top_n(self):
         """슬리브 상한이 top_n 보다 먼저 자른다 — knob 간 우선순위 고정."""
-        from us_trade.observe.us_scan import _select_strategy_top_k
+        from stockbot.strategies.us_scan import _select_strategy_top_k
 
         class _R:
             def __init__(self, symbol, types, score):
@@ -1689,7 +1688,7 @@ class TestSec8kEventAxis:
 
     def _build_index(self, state_dir, rows):
         """provider 로 durable 색인을 실제로 만든다(네트워크 0 · fetch_json 주입)."""
-        from us_trade.observe.providers.us_edgar_fts import (
+        from stockbot.markets.us.sources.us_edgar_fts import (
             EdgarFtsConfig,
             load_us_8k_event_index,
             refresh_us_8k_event_index,

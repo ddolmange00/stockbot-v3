@@ -4,9 +4,8 @@
 """
 from __future__ import annotations
 
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.surface_reader import SurfaceReader
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.surface_reader import SurfaceReader
 
 
 def _doc(**over):
@@ -42,8 +41,8 @@ def test_offline_when_absent(tmp_path):
 def test_offline_mirror_section_keys_match_producer(tmp_path):
     """W6 §6 락: offline 미러(_offline_snapshot·_SECTION_KEYS)가 producer 스냅샷과 동일한 최상위 섹션을
     갖는다 — 봇-off 렌더가 producer 형상에서 발산하지 않도록(누락 섹션=빈 패널 위장 방지)."""
-    from trade.infra import surface_export
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
+    from stockbot.surface import surface_export
 
     settings = Settings(
         {
@@ -104,8 +103,8 @@ _MIRROR_NON_DICT_SECTIONS = {"producer_roots"}
 
 
 def _produced_snapshot(tmp_path):
-    from trade.infra import surface_export
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.shared.utils.env_loader import Settings
+    from stockbot.surface import surface_export
 
     settings = Settings(
         {
@@ -175,7 +174,7 @@ def test_offline_mirror_carries_the_market_context_breadth_subkeys(tmp_path):
     걸리지 않으므로 여기서 직접 잠근다. 키가 아예 없으면 화면이 "내부지표 축이 없는 옛 스냅샷"과
     "봇 off"를 구분하지 못하고 ``undefined`` 를 본다.
     """
-    from trade.infra import surface_export
+    from stockbot.surface import surface_export
 
     produced = _produced_snapshot(tmp_path)["candidates"]["market_context"]
     mirror = SurfaceReader(tmp_path / "nope.json").state()["candidates"]["market_context"]
@@ -188,7 +187,8 @@ def test_offline_mirror_carries_the_market_context_breadth_subkeys(tmp_path):
 def test_offline_mirror_subkey_guard_is_not_vacuous(tmp_path, monkeypatch):
     """가드 자기검증(뮤테이션): 생산자가 후보 섹션에 키를 하나 더 실으면 위 락이 red 가 된다."""
     import pytest
-    from trade.infra import surface_export
+
+    from stockbot.surface import surface_export
 
     original = surface_export.build_candidates_section
 
@@ -207,7 +207,7 @@ def test_offline_mirror_keeps_both_scorecard_lanes(tmp_path):
 
     미러가 ``llm_summary``/``llm_policy_version`` 을 빼면 화면이 "LLM 레인이 아직 없는 것"과
     "표본이 0인 것"을 구분하지 못한다(§6 mirror drift)."""
-    from trade.application.external_context_features import build_signal_scorecard_section
+    from stockbot.analysis.external_context_features import build_signal_scorecard_section
 
     produced = build_signal_scorecard_section(
         learning_dir=tmp_path / "learning", policy_version="external-context-policy.v1"
@@ -318,7 +318,7 @@ def test_name_join(tmp_path):
 # ── S13 ④: 같은 소스면 재파싱 0(캐시) ─────────────────────────────────────────────────────
 def _count_snapshot_reads(monkeypatch, path):
     """``read_json_or_none`` 중 *path* 판독 횟수를 세는 카운터를 심고 돌려준다."""
-    from dashboard import surface_reader as module
+    from stockbot.surface.dashboard import surface_reader as module
 
     original = module.read_json_or_none
     counter = {"reads": 0}
@@ -392,9 +392,8 @@ def test_offline_mirror_delivery_strings_match_the_producer_contract(tmp_path):
     판독기는 ``trade.infra.surface_export`` 를 import 하지 않는다(표면 무주문 능력 floor 의 전이
     가드가 red 가 된다) — 그래서 값이 복제돼 있고, 그 복제가 갈리는 것을 여기서 잡는다.
     """
-    from trade.infra import surface_export
-
-    from dashboard import surface_reader as module
+    from stockbot.surface import surface_export
+    from stockbot.surface.dashboard import surface_reader as module
 
     assert module._CHART_SERIES_BARS_DELIVERY == surface_export.CHART_SERIES_BARS_DELIVERY
     assert module._MARKET_BRIEF_HISTORY_DELIVERY == surface_export.MARKET_BRIEF_HISTORY_DELIVERY

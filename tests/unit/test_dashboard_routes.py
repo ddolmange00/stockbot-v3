@@ -19,9 +19,9 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.shared.utils.atomic_json import write_json
 
-from dashboard.app import create_app
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.app import create_app
 
 _SNAPSHOT_NAME = "surface_snapshot.json"
 
@@ -172,9 +172,8 @@ class TestPopulated:
     def test_stock_chart_route_loads_exact_dense_minute_revision_from_store(
         self, dirs, snapshot_path, tmp_path
     ):
-        from trade.application.build_chart_series import build_intraday_chart_series
-        from trade.application.chart_series_store import ChartSeriesStore
-
+        from stockbot.analysis.build_chart_series import build_intraday_chart_series
+        from stockbot.analysis.chart_series_store import ChartSeriesStore
         from tests.unit.test_chart_series import _intraday_bars
 
         observe_dir = tmp_path / "observe"
@@ -208,8 +207,7 @@ class TestPopulated:
     def test_stock_chart_latest_route_reads_latest_pointer_for_display(
         self, dirs, snapshot_path, tmp_path
     ):
-        from trade.application.chart_series_store import ChartSeriesStore
-
+        from stockbot.analysis.chart_series_store import ChartSeriesStore
         from tests.unit.test_chart_series import _series
 
         observe_dir = tmp_path / "observe"
@@ -360,7 +358,7 @@ def _with_section_health(doc: dict[str, Any]) -> dict[str, Any]:
     등급 판정 SSOT = ``trade.infra.surface_export._section_health`` 이고 리더가 재계산하면 두 곳이
     갈린다 — 그래서 테스트도 producer 함수를 그대로 불러 색인을 만든다(픽스처가 손으로 등급을
     지어내면 계약이 아니라 상상을 검증하게 된다)."""
-    from trade.infra.surface_export import _section_health as producer_health
+    from stockbot.surface.surface_export import _section_health as producer_health
 
     index: dict[str, str] = {}
     for name, section in doc.items():
@@ -514,7 +512,7 @@ class TestTossLaneOverlay:
         바꿔버린다. 여기서는 오버레이를 태운 뒤, **export 된 lane 을 읽는** 주석 경로가 여전히
         NOT_WIRED 를 본다는 것으로 무누출을 증명한다(누출되면 LIVE 사유가 대신 나온다).
         """
-        from trade.shared.paths import external_broker_snapshot_path
+        from stockbot.shared.paths import external_broker_snapshot_path
 
         write_json(snapshot_path, _surface_doc(positions={
             "rows": [], "book_source": "shadow_book", "blank_reason": None, "error": None,
@@ -543,7 +541,7 @@ class TestTossLaneOverlay:
         assert response.json()["error"].startswith("NOT_WIRED")
 
     def test_live_broker_file_replaces_not_wired_lane(self, client, dirs, snapshot_path):
-        from trade.shared.paths import external_broker_snapshot_path
+        from stockbot.shared.paths import external_broker_snapshot_path
 
         write_json(snapshot_path, _surface_doc(positions={
             "rows": [], "book_source": "shadow_book", "blank_reason": None, "error": None,
@@ -568,7 +566,7 @@ class TestTossLaneOverlay:
         assert "pnl_windows" in lane
 
     def test_quote_poll_reprices_toss_row(self, client, dirs, snapshot_path):
-        from trade.shared.paths import external_broker_snapshot_path, quote_poll_path
+        from stockbot.shared.paths import external_broker_snapshot_path, quote_poll_path
 
         write_json(snapshot_path, _surface_doc())
         live = dict(_TOSS_LIVE_BROKER_SNAPSHOT)
@@ -634,9 +632,8 @@ class TestTossPlanReviewProjection:
         ))
 
     def _seed(self, dirs, snapshot_path, tmp_path):
-        from trade.application.toss_account_ledger import upsert_toss_orders
-        from trade.shared.paths import candidates_dir, external_broker_snapshot_path
-
+        from stockbot.portfolio.toss_account_ledger import upsert_toss_orders
+        from stockbot.shared.paths import candidates_dir, external_broker_snapshot_path
         from tests.unit.test_trade_plan_review import _raw, _write_candidate_file
 
         write_json(snapshot_path, _surface_doc())
@@ -697,9 +694,8 @@ class TestTossPlanReviewProjection:
 
         격리가 없으면 fixture 가 아니라 그날 실제로 스캔된 종목이 판정을 좌우한다(SC-0 동형).
         """
-        from trade.application.toss_account_ledger import upsert_toss_orders
-        from trade.shared.paths import external_broker_snapshot_path
-
+        from stockbot.portfolio.toss_account_ledger import upsert_toss_orders
+        from stockbot.shared.paths import external_broker_snapshot_path
         from tests.unit.test_trade_plan_review import _raw, _write_candidate_file
 
         state_dir, _ = dirs
@@ -982,7 +978,7 @@ class TestCohort:
         assert body["available"] is False
 
     def test_live_v2_report(self, dirs, client):
-        from trade.learn.exit_attribution.cohort_report import COHORT_REPORT_VERSION
+        from stockbot.learning.exit_attribution.cohort_report import COHORT_REPORT_VERSION
 
         _, log_dir = dirs
         part = log_dir / "counterfactual"
@@ -1017,13 +1013,13 @@ class TestShadowPerfDepth:
         """반사실 라이프사이클을 실제로 돌려 청산 1건을 남긴다(픽스처 날조 대신 producer 경유)."""
         from datetime import UTC, datetime
 
-        from trade.infra.runtime.shadow_lifecycle import ShadowBook
-        from trade.shared.contracts.candidate_schema import (
+        from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+        from stockbot.shared.contracts.candidate_schema import (
             CandidateItem,
             EngineFamilyScores,
             KeyLevels,
         )
-        from trade.shared.contracts.feed_models import PriceSnapshot
+        from stockbot.shared.contracts.feed_models import PriceSnapshot
 
         part = log_dir / "counterfactual"
         part.mkdir(parents=True, exist_ok=True)
@@ -1188,7 +1184,7 @@ class TestPortfolioRoute:
         self, dirs, snapshot_path, curve_path,
     ):
         """표본 하한은 레이스 보드 MTM 승격 게이트와 **같은 상수**여야 한다(임계 이원화 금지)."""
-        from trade.observe.providers.benchmark_race import MIN_MARK_TO_MARKET_DAYS
+        from stockbot.analysis.benchmark_race import MIN_MARK_TO_MARKET_DAYS
 
         write_json(curve_path, _equity_ledger_doc())
         body = self._client(dirs, snapshot_path, curve_path).get("/api/portfolio").json()
@@ -1306,7 +1302,7 @@ class TestPortfolioRoute:
         픽스처가 아니라 생산자 writer 로 만든 원장을 소비해 producer→consumer 계약을 고정한다
         (§3-O: 생산자만 만들고 소비 배선이 끊기는 클래스의 회귀 방지).
         """
-        from trade.learn.measurement.equity_curve import (
+        from stockbot.portfolio.equity_curve import (
             BASIS_MARK_TO_MARKET_EQUITY,
             EquityPoint,
             write_equity_curve,
@@ -1370,7 +1366,7 @@ def _book_doc(*positions: tuple[str, float, int, float | None], realized: float)
 
 def _targets_doc(*weights: tuple[str, float], revision: int = 1) -> dict[str, Any]:
     """KP-2b 계약 타입으로 만든 목표 스냅샷 dict(화면이 읽을 실제 형상 — 손으로 짜지 않는다)."""
-    from trade.shared.contracts.portfolio_ledger import (
+    from stockbot.shared.contracts.portfolio_ledger import (
         PortfolioAdmission,
         PortfolioTarget,
         PortfolioTargetSet,
@@ -1522,7 +1518,7 @@ class TestPortfolioDriftAndReconcile:
         self, dirs, snapshot_path, curve_path,
     ):
         """저널(SSOT)에 편입 사건이 있는데 스냅샷에 없다 — 화면이 그 사실을 말해야 한다."""
-        from trade.shared.contracts.portfolio_ledger import (
+        from stockbot.shared.contracts.portfolio_ledger import (
             EVENT_TARGET_ADD,
             PortfolioAdmission,
             PortfolioLedgerEvent,
@@ -1721,7 +1717,7 @@ class TestPortfolioCompositionAdvice:
         .context.screen.deep`` 를 만든다(SC-4 가 표면 export 시점에 붙이는 2층 정본 자리 그대로).
         ``external`` 은 별도 트랙 생산자의 섹션을 그대로 얹는다 — ``None`` = 그 트랙이 안 돈 상태.
         """
-        from trade.shared.contracts.core_screen import (
+        from stockbot.shared.contracts.core_screen import (
             FAMILY_MOMENTUM,
             FAMILY_QUALITY,
             FAMILY_VALUE,
@@ -1762,8 +1758,8 @@ class TestPortfolioCompositionAdvice:
         검증에 필요한 것은 "누가 몇 위인가"의 결정성이지 산업내 분포가 아니다. ``thin`` 종목은
         거래대금을 임계 아래로 넣어 producer 가 스스로 ``thin_liquidity`` 태그를 붙이게 한다.
         """
-        from trade.shared.contracts.core_screen import save_core_screen_snapshot
-        from trade.strategy.ranking.core_screen import (
+        from stockbot.shared.contracts.core_screen import save_core_screen_snapshot
+        from stockbot.strategies.ranking.core_screen import (
             CoreScreenParams,
             ScreenInput,
             build_core_screen,
@@ -1843,7 +1839,7 @@ class TestPortfolioCompositionAdvice:
             snapshot_path, _position_row("005930", qty=10, entry=100_000.0, current=110_000.0),
         )
 
-        from trade.shared.contracts.portfolio_ledger import DEFAULT_CORE_TARGET_WEIGHT_FRAC
+        from stockbot.shared.contracts.portfolio_ledger import DEFAULT_CORE_TARGET_WEIGHT_FRAC
 
         equal = self._body(dirs, snapshot_path, curve_path)["composition_advice"]["equal_weight"]
 
@@ -2285,7 +2281,7 @@ class TestPortfolioCompositionAdvice:
         self, dirs, snapshot_path, curve_path,
     ):
         """근거 축을 붙여도 산출은 여전히 **표시**다 — 수량·금액·주문 어휘가 payload 에 없다."""
-        from trade.shared.contracts.candidate_schema import _FORBIDDEN_FIELDS
+        from stockbot.shared.contracts.candidate_schema import _FORBIDDEN_FIELDS
 
         write_json(curve_path, _equity_ledger_doc())
         write_json(self._partition(dirs) / "portfolio_targets.json", _targets_doc(("005930", 0.04)))
@@ -2357,13 +2353,12 @@ class TestPortfolioCompositionAdvice:
           ③ **소비 실효** — 같은 스냅샷에서 LLM 사실시트의 섹터 노출이 그 색인과 일치한다(대시보드
              end-to-end 는 ``test_sector_exposure_is_a_convention_line_not_a_threshold`` 소관).
         """
-        from trade.application import desk_trader_advisor
-        from trade.shared.contracts.portfolio_ledger import (
+        from stockbot.analysis import desk_trader_advisor
+        from stockbot.shared.contracts.portfolio_ledger import (
             SECTOR_LABEL_MAX_LEN,
             sector_by_symbol,
         )
-
-        from dashboard import portfolio_reader
+        from stockbot.surface.dashboard import portfolio_reader
 
         # ① 소비처 둘 다 계약 모듈의 그 함수다(이름만 같은 사본이면 identity 가 깨진다).
         assert portfolio_reader.sector_by_symbol is sector_by_symbol
@@ -2431,10 +2426,9 @@ class TestPortfolioCompositionAdvice:
           ③ **소비 실효** — 사다리를 뒤집으면 화면 카드와 LLM 사실시트가 **함께** 바뀐다(한쪽만
              움직이면 어딘가에 사본이 남았다는 뜻). 뮤테이션은 그 자리에서 복원한다.
         """
-        from trade.application import desk_trader_advisor
-        from trade.shared.contracts.portfolio_ledger import position_row_market_value
-
-        from dashboard import portfolio_reader
+        from stockbot.analysis import desk_trader_advisor
+        from stockbot.shared.contracts.portfolio_ledger import position_row_market_value
+        from stockbot.surface.dashboard import portfolio_reader
 
         # ① 소비처 둘 다 계약 모듈의 그 함수다 + 구 로컬 구현이 되돌아오지 않았다.
         assert portfolio_reader.position_row_market_value is position_row_market_value
@@ -2770,7 +2764,7 @@ class TestPortfolioAdmissionRoute:
         self, dirs, snapshot_path, curve_path,
     ):
         """제거 사유 선택지는 **계약 어휘 전체**다 — 화면이 자기 목록을 들면 원장이 거부할 코드를 권한다."""
-        from trade.shared.contracts.portfolio_ledger import (
+        from stockbot.shared.contracts.portfolio_ledger import (
             DEFAULT_CORE_TARGET_WEIGHT_FRAC,
             REMOVE_REASONS,
             SINGLE_NAME_ENTRY_CAP_FRAC,
@@ -2815,7 +2809,7 @@ class TestPortfolioAdmissionRoute:
         ①계획 있는 목표 = 목표가·행동 라벨·기한 만료일 + **신선한 마크가 있을 때만** 거리
         ②마크 없는 목표 = 거리 대신 사유 ③계획 없는 구 목표 = 빈칸이 아니라 사유
         ④입력 어휘·기본값은 계약에서 나온다."""
-        from trade.shared.contracts.portfolio_ledger import (
+        from stockbot.shared.contracts.portfolio_ledger import (
             DEFAULT_EXIT_ACTION,
             DEFAULT_REVIEW_HORIZON_DAYS,
             EXIT_THESIS_ACTIONS,
@@ -2824,7 +2818,7 @@ class TestPortfolioAdmissionRoute:
             PortfolioTarget,
             PortfolioTargetSet,
         )
-        from trade.shared.paths import marks_path
+        from stockbot.shared.paths import marks_path
 
         state_dir, _log_dir = dirs
         admission = PortfolioAdmission(
@@ -2907,7 +2901,7 @@ class TestPortfolioAdmissionRoute:
         self, dirs, snapshot_path, curve_path,
     ):
         """실패를 숨기면 사용자는 버튼이 고장난 줄 알고 같은 요청을 반복한다(§3-O⑤)."""
-        from trade.application.portfolio_admission_jobs import (
+        from stockbot.portfolio.portfolio_admission_jobs import (
             apply_portfolio_admission_job,
         )
 
@@ -2942,11 +2936,10 @@ class TestPortfolioAdmissionRoute:
         요청만 저장되고 화면에 도달하지 않으면 사용자는 버튼이 먹통이라고 읽는다(§3-O 소비자까지가
         완결). 편입 직후 보유가 0 이므로 드리프트는 **최대 언더웨이트(NOT_HELD)** 여야 한다 — 적립
         루프가 가장 먼저 사야 할 행이 그것이다."""
-        from trade.application.company_analysis_store import CompanyAnalysisStore
-        from trade.application.portfolio_admission_jobs import (
+        from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+        from stockbot.portfolio.portfolio_admission_jobs import (
             drain_portfolio_admission_jobs,
         )
-
         from tests.unit.test_company_analysis import _analysis
 
         state_dir, log_dir = dirs
@@ -2988,11 +2981,10 @@ class TestPortfolioAdmissionRoute:
 
         요청만 저장되고 화면 숫자가 그대로면 사용자는 버튼이 먹통이라고 읽는다(§3-O 소비자까지가
         완결). 목표 4% → 6% 는 드리프트 표의 목표 열까지 함께 움직여야 한다."""
-        from trade.application.company_analysis_store import CompanyAnalysisStore
-        from trade.application.portfolio_admission_jobs import (
+        from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+        from stockbot.portfolio.portfolio_admission_jobs import (
             drain_portfolio_admission_jobs,
         )
-
         from tests.unit.test_company_analysis import _analysis
 
         state_dir, log_dir = dirs
@@ -3034,7 +3026,7 @@ class TestPortfolioAdmissionRoute:
     ):
         """입력 격자(스텝·하한)와 계약 캡을 서버가 내려준다 — 화면이 자기 숫자를 들면 원장이
         거부할 값을 사용자에게 권한다."""
-        from dashboard.portfolio_reader import (
+        from stockbot.surface.dashboard.portfolio_reader import (
             RETARGET_MIN_WEIGHT_FRAC,
             RETARGET_STEP_FRAC,
         )
@@ -3053,7 +3045,7 @@ class TestPortfolioAdmissionRoute:
 
         화면이 그것을 "처리 중"으로만 보여주면 그 종목의 편입/제거가 **영구 봉쇄**된다 — 나이와
         stalled 플래그를 실어 UI 가 봉쇄를 풀 수 있게 한다."""
-        from trade.application.portfolio_admission_jobs import PortfolioAdmissionJobStore
+        from stockbot.portfolio.portfolio_admission_jobs import PortfolioAdmissionJobStore
 
         state_dir, _log_dir = dirs
         client = self._client(dirs, snapshot_path, curve_path)
@@ -3078,7 +3070,7 @@ class TestPortfolioAdmissionRoute:
     ):
         """PENDING 이 오래 묵는 것은 아무도 드레인하지 않는다는 뜻이다(워커 미가동) — 원인이 다르므로
         RUNNING 잔류와 다른 사유를 낸다."""
-        from trade.application.portfolio_admission_jobs import submit_portfolio_admission
+        from stockbot.portfolio.portfolio_admission_jobs import submit_portfolio_admission
 
         state_dir, _log_dir = dirs
         submit_portfolio_admission(
@@ -3317,7 +3309,7 @@ class TestUsScanRoute:
             # 깨지지 않도록 유효기간 축은 먼 미래로 격리한다(만료 판정은 UsObserveReader 단위 테스트).
             "expires_at": "2099-07-10T20:00:00-04:00",
             "data_quality": {"status": "OK", "provider": "kis_us", "stale_symbols": []},
-            "provenance": {"run_id": "abc123def456", "generator": "us_trade.observe.us_scan"},
+            "provenance": {"run_id": "abc123def456", "generator": "stockbot.strategies.us_scan"},
             "candidates": [{
                 "rank": 1, "symbol": "NVDA", "context_score": 88.0,
                 "intraday_potential_score": 60.0, "swing_context_score": 90.0,
@@ -3359,7 +3351,7 @@ class TestControlEndpoints:
     """kill/pause = 상태 파일 직접 write(러너 리더와 패리티) · exit = 요청 마커만(집행 무접촉)."""
 
     def test_kill_on_writes_reader_compatible_file(self, client, dirs):
-        from trade.risk.kill_switch import read_active
+        from stockbot.risk.kill_switch import read_active
         state_dir, _ = dirs
         r = client.post("/api/control/kill", json={"active": True, "reason": "패닉 급락"})
         assert r.status_code == 200 and r.json()["ok"] is True
@@ -3368,7 +3360,7 @@ class TestControlEndpoints:
         assert read_active(Path(state_dir) / "kill_switch.json") is True
 
     def test_kill_off_requires_reason(self, client, dirs):
-        from trade.risk.kill_switch import read_active
+        from stockbot.risk.kill_switch import read_active
         state_dir, _ = dirs
         client.post("/api/control/kill", json={"active": True, "reason": "x"})
         # 사유 없는 해제 = 400 (위험 증가 방향 서버 게이트)
@@ -3381,7 +3373,7 @@ class TestControlEndpoints:
         assert read_active(Path(state_dir) / "kill_switch.json") is False
 
     def test_pause_roundtrip_reader_compatible(self, client, dirs):
-        from trade.risk.kill_switch import read_pause_active
+        from stockbot.risk.kill_switch import read_pause_active
         state_dir, _ = dirs
         p = Path(state_dir) / "entry_pause.json"
         r = client.post("/api/control/pause", json={"active": True, "reason": "점심 변동성 회피"})
@@ -3417,7 +3409,7 @@ class TestControlEndpoints:
     def test_control_state_reports_runner_liveness(self, client, monkeypatch):
         """GET /api/control 이 봇 프로세스 생사를 함께 낸다 — 화면이 "진입 개방"과 "봇 가동"을
         따로 표시해야 "정지한 봇에 자동매매 ON" 같은 거짓 상태가 안 생긴다(owner 2026-08-03)."""
-        from dashboard.dev_reader import DevStatusReader
+        from stockbot.surface.dashboard.dev_reader import DevStatusReader
 
         monkeypatch.setattr(DevStatusReader, "status", lambda self: {"processes": [
             {"name": "trade_runner", "alive": True}, {"name": "discord_bot", "alive": False},
@@ -3430,7 +3422,7 @@ class TestControlEndpoints:
     def test_control_state_damaged_files_show_conservative(self, client, dirs):
         """safety-audit C-2: 손상 컨트롤 파일 = 러너 fail-safe(동결)와 같은 방향으로 표시 —
         화면 '정지 아님' vs 코어 '동결 중' 모순 차단(거울 정직)."""
-        from trade.risk.kill_switch import read_active, read_pause_active
+        from stockbot.risk.kill_switch import read_active, read_pause_active
         state_dir, _ = dirs
         kill_p = Path(state_dir) / "kill_switch.json"
         pause_p = Path(state_dir) / "entry_pause.json"
@@ -3471,7 +3463,7 @@ def bot_desk(dirs, snapshot_path, tmp_path, monkeypatch):
 
     러너 생사는 ``DevStatusReader.status`` 를 주입해 흉내낸다 — 라우트가 그 판정을 쓰는지까지
     함께 고정된다(화면 배지와 같은 소스여야 버튼과 표시가 어긋나지 않는다)."""
-    from dashboard.dev_reader import DevStatusReader
+    from stockbot.surface.dashboard.dev_reader import DevStatusReader
 
     state_dir, log_dir = dirs
     spawns: list[dict] = []
@@ -3506,7 +3498,7 @@ class TestBotControlEndpoint:
     런처를 부르기만 한다(직접 spawn·시그널 금지 = test_process_boundary 가 정적으로도 강제)."""
 
     def test_on_delegates_start_then_opens_entries(self, bot_desk):
-        from trade.risk.kill_switch import read_pause_active
+        from stockbot.risk.kill_switch import read_pause_active
 
         res = bot_desk["client"].post("/api/control/bot", json={"on": True, "reason": "장중 재개"})
         body = res.json()
@@ -3535,7 +3527,7 @@ class TestBotControlEndpoint:
             encoding="utf-8")
 
     def test_on_with_a_running_bot_only_opens_entries(self, bot_desk):
-        from trade.risk.kill_switch import read_pause_active
+        from stockbot.risk.kill_switch import read_pause_active
 
         bot_desk["alive"]["value"] = True
         body = bot_desk["client"].post("/api/control/bot", json={"on": True}).json()
@@ -3545,7 +3537,7 @@ class TestBotControlEndpoint:
         assert body["entry"] == "released" and read_pause_active(bot_desk["pause"]) is False
 
     def test_off_locks_entries_first_then_delegates_a_scoped_stop(self, bot_desk):
-        from trade.risk.kill_switch import read_pause_active
+        from stockbot.risk.kill_switch import read_pause_active
 
         bot_desk["alive"]["value"] = True
         body = bot_desk["client"].post("/api/control/bot", json={"on": False, "reason": "CPU"}).json()
@@ -3559,7 +3551,7 @@ class TestBotControlEndpoint:
         assert "discord" not in " ".join(spawn["argv"])
 
     def test_off_with_a_dead_bot_is_idempotent(self, bot_desk):
-        from trade.risk.kill_switch import read_pause_active
+        from stockbot.risk.kill_switch import read_pause_active
 
         body = bot_desk["client"].post("/api/control/bot", json={"on": False}).json()
 
@@ -3611,7 +3603,7 @@ class TestBotControlEndpoint:
 
     def test_entry_switch_write_failure_is_not_hidden(self, bot_desk, monkeypatch):
         """러너는 떴는데 잠금 해제에 실패한 상태(= 진입 잠금 유지)를 정직하게 낸다."""
-        import dashboard.app as app_module
+        import stockbot.surface.dashboard.app as app_module
 
         def _boom(path, payload):
             raise OSError("read-only state dir")
@@ -3765,8 +3757,8 @@ class TestDeskSurface:
         assert "history" not in desk["market_briefs"]
 
     def test_desk_rejects_valid_but_older_sidecar(self, client, snapshot_path):
-        from trade.infra.surface_export import build_desk_surface_projection
-        from trade.shared.paths import desk_surface_snapshot_path
+        from stockbot.shared.paths import desk_surface_snapshot_path
+        from stockbot.surface.surface_export import build_desk_surface_projection
 
         old = _surface_doc(system={"mode": "old-sidecar"})
         write_json(
@@ -4343,7 +4335,7 @@ class TestDeskSurface:
         assert "botAlive(" in _js_function_body(html, "renderStatus")
         # W13 C2: 자동매매 화면의 봇 생사는 서버 조립기(/api/auto status 블록)가 판정한 값을
         # 그대로 놓는다 — 그 판정의 소스는 renderStatus 와 같은 ``/api/control.runner_alive`` 다
-        # (dashboard/auto_desk_reader.py::_status_block). 토글은 여전히 이 화면이 소유한다.
+        # (stockbot/surface/dashboard/auto_desk_reader.py::_status_block). 토글은 여전히 이 화면이 소유한다.
         status_block = _js_function_body(html, "autoStatusBody")
         assert "b.runner_alive" in status_block
         assert "autoToggleHtml()" in status_block
@@ -4449,7 +4441,7 @@ class TestDeskSurface:
         # 보고 있는 거래일이 오늘이 아니면 **그 사실을 말한다**(날짜 은폐 금지).
         assert "오늘 아님" in card and "오늘 값이 아닙니다" in card
         # 사유 토큰 통역표는 계약 어휘와 같은 값이어야 한다(화면이 새 토큰을 발명하지 않는다).
-        from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
+        from stockbot.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
 
         ko_map = html[html.index("var OBS_REASON_KO="):]
         ko_map = ko_map[: ko_map.index("};")]
@@ -4581,9 +4573,8 @@ class TestDeskSurface:
         """헤지펀드급 종목 리포트가 읽는 company_analysis.items[].full 계약이 /api/surface 로 흐른다.
         데스크 JS 는 이 정확한 키(full.identity/financial_periods/market_snapshot 등)를 소비한다 —
         producer→소비자 배선 계약(§3-O) 회귀 방지."""
-        from trade.application.company_analysis_store import CompanyAnalysisStore
-        from trade.infra.surface_export import build_company_analysis_section
-
+        from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+        from stockbot.surface.surface_export import build_company_analysis_section
         from tests.unit.test_company_analysis import _analysis
 
         store_dir = snapshot_path.parent / "ca"
@@ -4745,8 +4736,7 @@ class TestStockAnalysisReadRoute:
         ))
 
     def _save(self, observe_dir):
-        from trade.application.company_analysis_store import CompanyAnalysisStore
-
+        from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
         from tests.unit.test_company_analysis import _analysis
 
         analysis = _analysis()
@@ -4770,7 +4760,7 @@ class TestStockAnalysisReadRoute:
         assert body["full"]["disclosures"][0]["receipt_no"] == "20260730000123"
         assert body["quick"]["identity"]["sector"] == "전기전자"
         # producer 와 같은 투영 SSOT 를 쓴다(형상 드리프트 0).
-        from trade.infra.surface_export import build_company_analysis_section
+        from stockbot.surface.surface_export import build_company_analysis_section
 
         produced = json.loads(json.dumps(
             build_company_analysis_section(observe_dir)["items"][0], ensure_ascii=False,
@@ -4791,7 +4781,7 @@ class TestStockAnalysisReadRoute:
         assert "quick" not in body and "full" not in body
 
     def test_corrupt_analysis_is_a_typed_500_with_the_reason(self, client, observe_dir):
-        from trade.shared.paths import company_analysis_dir
+        from stockbot.shared.paths import company_analysis_dir
 
         target = company_analysis_dir(observe_dir)
         target.mkdir(parents=True, exist_ok=True)
@@ -4926,7 +4916,7 @@ def test_desk_inline_js_parses():
     node = shutil.which("node")
     if node is None:
         pytest.skip("node 부재 — desk JS 파싱 검증 미실행(거짓 통과 방지 skip)")
-    html = (Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html").read_text(
+    html = (Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html").read_text(
         encoding="utf-8"
     )
     blocks = [b for b in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S) if b.strip()]
@@ -4970,9 +4960,9 @@ class TestWatchlistAddRoute:
         payload = json.loads(marker.read_text(encoding="utf-8"))
         assert payload["symbol"] == "TSLA" and payload["market"] == "US"
 
-        from trade.infra.surface_intake import consume_watchlist_requests
-        from trade.shared.paths import watchlist_path
-        from trade.strategy.watchlist import WatchlistCurationStore
+        from stockbot.scenario.watchlist import WatchlistCurationStore
+        from stockbot.shared.paths import watchlist_path
+        from stockbot.surface.surface_intake import consume_watchlist_requests
 
         us_state = state_dir.parent / "us" / "state"
         assert consume_watchlist_requests(us_state, market="US", on_date="2026-08-09") == 1
@@ -5023,7 +5013,7 @@ class TestWatchlistClassificationRoutes:
     워커가 원장에 써야 한다. 대시보드는 여전히 원장에 직접 쓰지 않는다."""
 
     def test_vocabulary_comes_from_the_contract(self, client):
-        from trade.shared.contracts.watchlist import (
+        from stockbot.shared.contracts.watchlist import (
             WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
             WATCHLIST_CLASSIFICATIONS,
         )
@@ -5057,9 +5047,9 @@ class TestWatchlistClassificationRoutes:
 
     def test_classify_marker_is_applied_by_the_core_consumer(self, client, dirs):
         """생산자(라우트)→소비자(surface_intake) 관통 — 마커 형식만 맞추고 끝내지 않는다."""
-        from trade.infra.surface_intake import consume_watchlist_requests
-        from trade.shared.paths import watchlist_path
-        from trade.strategy.watchlist import WatchlistCurationStore
+        from stockbot.scenario.watchlist import WatchlistCurationStore
+        from stockbot.shared.paths import watchlist_path
+        from stockbot.surface.surface_intake import consume_watchlist_requests
 
         state_dir, _ = dirs
         client.post("/api/watchlist/add", json={"symbol": "005930"})
@@ -5075,9 +5065,9 @@ class TestWatchlistClassificationRoutes:
         assert records["005930"].classification == "theme_tracking"
 
     def test_action_marker_is_applied_without_overwriting_core_thesis(self, client, dirs):
-        from trade.infra.surface_intake import consume_watchlist_requests
-        from trade.shared.paths import watchlist_path
-        from trade.strategy.watchlist import WatchlistCurationStore
+        from stockbot.scenario.watchlist import WatchlistCurationStore
+        from stockbot.shared.paths import watchlist_path
+        from stockbot.surface.surface_intake import consume_watchlist_requests
 
         state_dir, _ = dirs
         client.post(
@@ -5317,7 +5307,7 @@ class TestPortfolioCoreBlock:
         return part
 
     def _write_core_fill(self, dirs, *, symbol="005930", qty=10, price=1_000.0):
-        from trade.shared.contracts.core_book import (
+        from stockbot.shared.contracts.core_book import (
             SIDE_BUY,
             CoreFill,
             append_core_fill,
@@ -5349,7 +5339,7 @@ class TestPortfolioCoreBlock:
         self, dirs, snapshot_path, curve_path,
     ):
         """스냅샷이 없고 저널만 있어도 보유를 보여주되 **파일은 만들지 않는다**(단일 writer 보존)."""
-        from trade.shared.contracts.core_book import CORE_BOOK_MISSING, load_core_book
+        from stockbot.shared.contracts.core_book import CORE_BOOK_MISSING, load_core_book
 
         _state_dir, log_dir = dirs
         write_json(curve_path, _equity_ledger_doc())
@@ -5369,7 +5359,7 @@ class TestPortfolioCoreBlock:
 
     def test_core_holdings_join_the_drift_numerator(self, dirs, snapshot_path, curve_path):
         """core 로 산 만큼은 드리프트에서 '보유'로 잡힌다 — 아니면 같은 종목을 또 사라고 말한다."""
-        from trade.shared.contracts.portfolio_ledger import (
+        from stockbot.shared.contracts.portfolio_ledger import (
             PortfolioAdmission,
             PortfolioTarget,
             PortfolioTargetSet,
@@ -5453,7 +5443,7 @@ class TestPortfolioCoreBlock:
         self, dirs, snapshot_path, curve_path,
     ):
         """스냅샷 기록 수 > 저널 = 저널 유실 의심. 집행이 멈춰 있으므로 화면도 그 사실을 말해야 한다."""
-        from trade.shared.contracts.core_book import (
+        from stockbot.shared.contracts.core_book import (
             load_core_fills,
             rebuild_core_book_from_fills,
             save_core_book,
@@ -5575,7 +5565,7 @@ class TestPortfolioReviewAndSeedAdvice:
         horizon: int | None = 90,
         revision: str = "rev-2026-08-03T01:00:00Z",
     ):
-        from trade.shared.contracts.portfolio_ledger import (
+        from stockbot.shared.contracts.portfolio_ledger import (
             DEFAULT_EXIT_ACTION,
             ExitThesis,
             PortfolioAdmission,
@@ -5599,7 +5589,7 @@ class TestPortfolioReviewAndSeedAdvice:
         )
 
     def _write_targets(self, dirs, *targets, revision: int = 4) -> None:
-        from trade.shared.contracts.portfolio_ledger import PortfolioTargetSet
+        from stockbot.shared.contracts.portfolio_ledger import PortfolioTargetSet
 
         write_json(
             self._partition(dirs) / "portfolio_targets.json",
@@ -5610,7 +5600,7 @@ class TestPortfolioReviewAndSeedAdvice:
         )
 
     def _write_marks(self, dirs, prices: dict[str, float]) -> None:
-        from trade.shared.paths import marks_path
+        from stockbot.shared.paths import marks_path
 
         state_dir, _log_dir = dirs
         at = datetime.now(UTC).isoformat()
@@ -5624,7 +5614,7 @@ class TestPortfolioReviewAndSeedAdvice:
         reason: str = "underweight_accumulate_to_target", trade_date: str = "2026-08-04",
         seq: int = 0,
     ) -> None:
-        from trade.shared.contracts.core_book import (
+        from stockbot.shared.contracts.core_book import (
             SIDE_BUY,
             CoreFill,
             append_core_fill,
@@ -5652,8 +5642,8 @@ class TestPortfolioReviewAndSeedAdvice:
         ``ranked`` 는 앞에 올수록 점수가 높게 들어가고, ``excluded`` 는 축 값이 하나도 없어 producer 가
         스스로 랭킹에서 빼는(사유 동반) 종목이다.
         """
-        from trade.shared.contracts.core_screen import save_core_screen_snapshot
-        from trade.strategy.ranking.core_screen import (
+        from stockbot.shared.contracts.core_screen import save_core_screen_snapshot
+        from stockbot.strategies.ranking.core_screen import (
             CoreScreenParams,
             ScreenInput,
             build_core_screen,
@@ -5887,7 +5877,7 @@ class TestPortfolioReviewAndSeedAdvice:
 
     def test_plan_exit_fills_are_traced_per_symbol(self, dirs, snapshot_path, curve_path):
         """계획 익절 계보 = core 저널의 ``thesis_target_reached`` 매도만(적립 트림과 다른 축)."""
-        from trade.shared.contracts.core_book import SIDE_SELL
+        from stockbot.shared.contracts.core_book import SIDE_SELL
 
         write_json(curve_path, _equity_ledger_doc())
         self._write_targets(dirs, self._target("005930"))
@@ -6054,7 +6044,7 @@ class TestPortfolioSleevePlanGap:
             surface_snapshot_path=snapshot_path, equity_curve_path=curve_path,
             observe_dir=Path(curve_path).parents[2] / "observe",
             # 플랜 계층 루트도 같은 tmp 로 준다 — 프로덕션에서 두 경로가 같은 ``resolve_learning_dir``
-            # 로 풀리므로(dashboard/app.py), 여기서도 ``/api/portfolio`` 와 ``/api/regime_plan`` 이
+            # 로 풀리므로(stockbot/surface/dashboard/app.py), 여기서도 ``/api/portfolio`` 와 ``/api/regime_plan`` 이
             # **같은 디렉토리**를 읽는지 함께 확인한다.
             learning_dir=self._learning(curve_path),
         ))
@@ -6069,7 +6059,7 @@ class TestPortfolioSleevePlanGap:
         ``trend=None`` 이면 producer 스스로 ``DEGRADED_REGIME_UNKNOWN`` + ``degrade_note`` 를 낸다
         (화면이 그 사유를 그대로 보존하는지 확인하는 입력).
         """
-        from trade.strategy.regime_plan import build_regime_plan
+        from stockbot.portfolio.regime_plan import build_regime_plan
 
         plan = build_regime_plan(
             market_context={
@@ -6479,7 +6469,7 @@ class TestPortfolioSleevePlanGap:
         self, dirs, snapshot_path, curve_path, monkeypatch,
     ):
         """자기검증 뮤테이션: 인용 근거 없는 숫자가 문장에 섞이면 문장을 통째로 폐기한다."""
-        from dashboard import portfolio_reader
+        from stockbot.surface.dashboard import portfolio_reader
 
         monkeypatch.setitem(portfolio_reader.SLEEVE_PLAN_LABELS, "SWING", "스윙99")
         self._write_plan(curve_path)
@@ -6581,8 +6571,8 @@ class TestCoreScreenRoute:
         ))
 
     def _snapshot(self, tmp_path, *, trading_date="2026-08-03"):
-        from trade.shared.contracts.core_screen import save_core_screen_snapshot
-        from trade.strategy.ranking.core_screen import (
+        from stockbot.shared.contracts.core_screen import save_core_screen_snapshot
+        from stockbot.strategies.ranking.core_screen import (
             CoreScreenParams,
             ScreenInput,
             build_core_screen,
@@ -6655,7 +6645,7 @@ class TestCoreScreenRoute:
         assert body["trading_date"] == "2026-08-03"
 
     def test_pending_forward_horizons_stay_visible_with_reasons(self, dirs, tmp_path):
-        from trade.learn.measurement.core_screen_forward import (
+        from stockbot.learning.measurement.core_screen_forward import (
             build_forward_report,
             save_forward_report,
         )
@@ -6683,8 +6673,8 @@ class TestCoreScreenRoute:
         실제 MEASURED 리포트를 만들려면 21거래일 캘린더 + 종목별 가격 lookup 이 필요하다.
         여기서 재려는 것은 **월 환산 카운트 규칙** 하나이므로, producer 가 쓰는 스키마를 그대로
         놓고 reader 의 셈만 고정한다(계약 키가 바뀌면 이 테스트가 먼저 깨진다)."""
-        from trade.learn.measurement.core_screen_forward import CORE_SCREEN_FORWARD_SCHEMA
-        from trade.shared.paths import core_screen_forward_path
+        from stockbot.learning.measurement.core_screen_forward import CORE_SCREEN_FORWARD_SCHEMA
+        from stockbot.shared.paths import core_screen_forward_path
 
         path = core_screen_forward_path(tmp_path / "learning")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -6750,7 +6740,7 @@ class TestCoreScreenRoute:
 
     def test_forward_progress_is_zero_on_the_real_pending_shape(self, dirs, tmp_path):
         """스크린을 막 시작한 상태(전 지평 PENDING)의 진행도는 0 — 등재일 1개를 관측으로 세지 않는다."""
-        from trade.learn.measurement.core_screen_forward import (
+        from stockbot.learning.measurement.core_screen_forward import (
             build_forward_report,
             save_forward_report,
         )
@@ -6787,7 +6777,7 @@ class TestCoreScreenRoute:
         self, dirs, tmp_path,
     ):
         """검수 F15/F16: 화면 헤드라인이 계약의 primary(+21일·익일시가·전 단면 IC)를 가리킨다."""
-        from trade.learn.measurement.core_screen_forward import (
+        from stockbot.learning.measurement.core_screen_forward import (
             build_forward_report,
             save_forward_report,
         )
@@ -6811,7 +6801,7 @@ class TestCoreScreenRoute:
     # ── SC-3: 2층(DART 정본 재무) 병합 ────────────────────────────────────────
     def _deep(self, tmp_path, snapshot, *, count=5, trading_date=None):
         """1층 상위 N 을 2층으로 다시 잰 스냅샷 — 순위를 **뒤집어** 병합이 실제로 먹는지 본다."""
-        from trade.shared.contracts.core_screen_deep import (
+        from stockbot.shared.contracts.core_screen_deep import (
             DEEP_ALL_AXES,
             DEEP_ALL_FAMILIES,
             DEEP_FLAG_ANNUALIZATION_CORRECTED,
@@ -7020,7 +7010,7 @@ class TestUniverseSearchAndAnalyzeMarket:
 
 
 # ── DK-4 슬라이스 3: 커맨드 팔레트 · 최근 종목 동선 · 수급 표기 ─────────────────
-_DESK_HTML_PATH = Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+_DESK_HTML_PATH = Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
 
 
 def _desk_html() -> str:
@@ -7474,7 +7464,11 @@ class TestDeskCompositionAdviceRender:
 
     def _screen_index(self, ranked: bool):
         """스크린 색인 — ``ranked`` 면 근거 축까지 채운 실제 모양(순위·family percentile·업종)."""
-        from dashboard.portfolio_reader import SCREEN_RANKED, _ScreenFacts, _ScreenIndex
+        from stockbot.surface.dashboard.portfolio_reader import (
+            SCREEN_RANKED,
+            _ScreenFacts,
+            _ScreenIndex,
+        )
 
         if not ranked:
             return _ScreenIndex("UNAVAILABLE", error="스냅샷 없음")
@@ -7496,7 +7490,7 @@ class TestDeskCompositionAdviceRender:
         )
 
     def _payload(self, *, held: bool, targets: bool, sector: bool, ranked: bool = False) -> dict:
-        from dashboard.portfolio_reader import _composition_advice
+        from stockbot.surface.dashboard.portfolio_reader import _composition_advice
 
         rows = [
             {"symbol": "005930", "name": "삼성전자", "market_value_krw": 1_100_000.0,
@@ -7799,12 +7793,12 @@ class TestDeskPlanCoordinatesUsePlanColorAxis:
 
 
 def _route_src(name: str) -> str:
-    """``dashboard/app.py`` 의 라우트 함수 1개. 어휘 대조를 그 함수로 좁힌다."""
-    src = (Path(__file__).resolve().parents[2] / "dashboard" / "app.py").read_text(
+    """``stockbot/surface/dashboard/app.py`` 의 라우트 함수 1개. 어휘 대조를 그 함수로 좁힌다."""
+    src = (Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "app.py").read_text(
         encoding="utf-8",
     )
     start = src.find(f"\n    def {name}(")
-    assert start >= 0, f"dashboard/app.py 에 {name} 라우트가 없다 — 이름이 바뀌었는지 확인"
+    assert start >= 0, f"stockbot/surface/dashboard/app.py 에 {name} 라우트가 없다 — 이름이 바뀌었는지 확인"
     end = src.find("\n    @app.", start)
     assert end > start, f"{name} 라우트의 끝을 찾지 못했다"
     return src[start:end]
@@ -7828,12 +7822,11 @@ def _scenario_evaluation_jobs() -> list[dict]:
     """
     import tempfile
 
-    from trade.application.evaluate_scenarios_jobs import (
+    from stockbot.analysis.evaluate_scenarios_jobs import (
         evaluate_scenario_job,
         submit_scenario_evaluation,
     )
-    from trade.shared.contracts.candidate_schema import KeyLevels
-
+    from stockbot.shared.contracts.candidate_schema import KeyLevels
     from tests.unit.test_scenario_matcher import _candidate
 
     analysis = {
@@ -8092,10 +8085,9 @@ def _brief_sections(tmp_path, monkeypatch) -> tuple[dict, dict]:
     잠근다 — 그래서 실제 원장(``MarketBriefStore``)과 실제 섹션 빌더를 태운다. 캘린더만 주입해
     실 XKRX 구성(수 초)과 달력 개정에 흔들리지 않게 한다.
     """
-    from trade.application.market_brief_store import MarketBriefStore
-    from trade.infra import surface_export
-    from trade.shared.contracts.market_brief import BriefKind
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
+    from stockbot.shared.contracts.market_brief import BriefKind
+    from stockbot.surface import surface_export
     from tests.unit.test_market_brief import _snapshot
     from tests.unit.test_surface_export import _FakeKrHolidayCalendar
 
@@ -8275,13 +8267,12 @@ class TestDeskPlanReviewSection:
 
         from datetime import date
 
-        from trade.application.toss_account_ledger import (
+        from stockbot.analysis.trade_plan_review import build_plan_review
+        from stockbot.portfolio.toss_account_ledger import (
             build_order_history_view,
             parse_toss_order,
         )
-        from trade.application.trade_plan_review import build_plan_review
-        from trade.shared.paths import candidates_dir
-
+        from stockbot.shared.paths import candidates_dir
         from tests.unit.test_trade_plan_review import (
             _daily,
             _raw,
@@ -8694,13 +8685,13 @@ class TestCandidateGradeForward:
         ))
 
     def _write_report(self, learning_dir):
-        from trade.learn.measurement import candidate_grade_forward as gf
-        from trade.shared.contracts.candidate_schema import (
+        from stockbot.learning.measurement import candidate_grade_forward as gf
+        from stockbot.shared.contracts.candidate_schema import (
             SCHEMA_VERSION,
             GradeMeasurementContract,
             parse_candidate_file,
         )
-        from trade.shared.contracts.daily_bar import DailyBar
+        from stockbot.shared.contracts.daily_bar import DailyBar
 
         contract = GradeMeasurementContract(horizon_days=3)
         family = {
@@ -8910,7 +8901,7 @@ class TestVixTermRoute:
         assert body["decision_weight"] == 0.0
 
     def test_route_projects_the_durable_observation(self, dirs, snapshot_path, tmp_path):
-        from trade.shared.paths import vix_term_structure_path
+        from stockbot.shared.paths import vix_term_structure_path
 
         path = vix_term_structure_path(tmp_path / "observe")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -8930,7 +8921,7 @@ class TestVixTermRoute:
 
     def test_non_finite_values_do_not_500_the_route(self, dirs, snapshot_path, tmp_path):
         """손상 파일의 리터럴 NaN 은 read_json_or_none 을 통과하지만 JSONResponse 를 깨뜨린다."""
-        from trade.shared.paths import vix_term_structure_path
+        from stockbot.shared.paths import vix_term_structure_path
 
         path = vix_term_structure_path(tmp_path / "observe")
         path.parent.mkdir(parents=True, exist_ok=True)

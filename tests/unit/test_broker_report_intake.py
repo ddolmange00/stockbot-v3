@@ -16,7 +16,8 @@ import shutil
 from pathlib import Path
 
 import pytest
-from trade.application.broker_report_intake import (
+
+from stockbot.analysis.broker_report_intake import (
     BrokerReportIntakeError,
     ExtractedText,
     _broker,
@@ -32,7 +33,7 @@ from trade.application.broker_report_intake import (
     save_inbox_upload,
     summarize_report_text,
 )
-from trade.shared.contracts.broker_report import (
+from stockbot.shared.contracts.broker_report import (
     SYMBOL_CONFIDENCE_HIGH,
     SYMBOL_CONFIDENCE_MEDIUM,
     SYMBOL_CONFIDENCE_UNMATCHED,
@@ -40,7 +41,7 @@ from trade.shared.contracts.broker_report import (
     BrokerReportContractError,
     parse_broker_report,
 )
-from trade.shared.paths import (
+from stockbot.shared.paths import (
     broker_report_path,
     inbox_reports_dir,
     inbox_reports_processed_dir,
@@ -298,7 +299,7 @@ def test_pdftotext_failure_is_a_reason_not_an_exception(tmp_path):
 
 
 def test_blank_text_layer_uses_local_ocr_fallback(monkeypatch, tmp_path):
-    from trade.application import broker_report_intake
+    from stockbot.analysis import broker_report_intake
 
     path = tmp_path / "scan.pdf"
     path.write_bytes(b"%PDF-1.4\nscan")
@@ -343,7 +344,7 @@ def test_summary_schema_violation_is_discarded_with_a_reason():
 
 
 def test_summary_ollama_call_uses_json_schema_not_syntax_only_json(monkeypatch):
-    from trade.application import broker_report_intake
+    from stockbot.analysis import broker_report_intake
 
     seen: dict = {}
 
@@ -630,7 +631,7 @@ def test_drain_isolates_an_unexpected_failure_to_one_file(dirs, monkeypatch):
 
 def test_drain_survives_an_exception_escaping_the_per_file_processor(dirs, monkeypatch):
     """처리기 자체가 터져도 드레인은 그 파일만 FAILED 로 남기고 다음 파일로 간다."""
-    import trade.application.broker_report_intake as intake
+    import stockbot.analysis.broker_report_intake as intake
 
     inbox, observe = dirs
     _drop(inbox, "a.pdf", _pdf_bytes(["one"]))

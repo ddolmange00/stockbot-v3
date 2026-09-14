@@ -1,4 +1,4 @@
-from trade.observe.providers.fnspace_consensus import (
+from stockbot.markets.kr.sources.fnspace_consensus import (
     fetch_fnspace_consensus,
     parse_fnspace_consensus,
 )

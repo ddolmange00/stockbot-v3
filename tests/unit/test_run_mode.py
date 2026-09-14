@@ -10,7 +10,8 @@ import json
 import os
 
 import pytest
-from trade.infra.runtime.run_mode import (
+
+from stockbot.app.runtime.run_mode import (
     SENTINEL_NAME,
     ModePartitionGuard,
     RunMode,
@@ -20,7 +21,7 @@ from trade.infra.runtime.run_mode import (
     parse_mode,
     resolve_partition,
 )
-from trade.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.atomic_json import write_json
 
 NOW = "2026-05-29T03:15:00+00:00"
 
@@ -108,7 +109,7 @@ def test_secure_cross_mode_refused(tmp_path):
     cf = _partition(tmp_path, RunMode.COUNTERFACTUAL)
     ModePartitionGuard.secure(cf, now_iso=NOW)
     # but forcing counterfactual onto paper's directory must be refused
-    from trade.infra.runtime.run_mode import ModePartition
+    from stockbot.app.runtime.run_mode import ModePartition
     spoof = ModePartition(
         mode=RunMode.COUNTERFACTUAL,
         state_dir=paper.state_dir,

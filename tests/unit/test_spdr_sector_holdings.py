@@ -21,9 +21,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.shared.paths import us_sector_etf_holdings_path
 
-from us_trade.observe.providers import spdr_sector_holdings as spdr
+from stockbot.markets.us.sources import spdr_sector_holdings as spdr
+from stockbot.shared.paths import us_sector_etf_holdings_path
 
 _FIX = Path(__file__).resolve().parents[1] / "fixtures"
 _XLK_FIXTURE = _FIX / "spdr_holdings_xlk_2026_09_03.xlsx"
@@ -426,9 +426,9 @@ class TestNoSectorSsotWiring:
     @pytest.mark.parametrize(
         "module_path",
         [
-            "us_trade/observe/providers/us_sector_provider.py",
-            "us_trade/observe/us_scan.py",
-            "us_trade/observe/us_candidate_writer.py",
+            "stockbot/markets/us/sources/us_sector_provider.py",
+            "stockbot/strategies/us_scan.py",
+            "stockbot/strategies/us_candidate_writer.py",
         ],
     )
     def test_sector_and_candidate_path_do_not_import_the_provider(
@@ -442,7 +442,7 @@ class TestNoSectorSsotWiring:
         wired = tmp_path / "wired.py"
         wired.write_text(
             '"""spdr_sector_holdings 를 쓰지 않는다는 서술."""\n'
-            "from us_trade.observe.providers import spdr_sector_holdings\n",
+            "from stockbot.markets.us.sources import spdr_sector_holdings\n",
             encoding="utf-8",
         )
         assert "spdr_sector_holdings" in _code_without_prose(str(wired))

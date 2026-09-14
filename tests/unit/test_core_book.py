@@ -16,11 +16,12 @@ from dataclasses import fields
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.shared.contracts import core_book as cb
-from trade.shared.contracts import portfolio_ledger as pl
-from trade.shared.paths import core_book_path, core_fills_path, marks_path
-from trade.shared.quant.cost_model import DEFAULT_KR_COST
-from trade.shared.utils.atomic_json import write_json
+
+from stockbot.markets.kr.cost_model import DEFAULT_KR_COST
+from stockbot.shared.contracts import core_book as cb
+from stockbot.shared.contracts import portfolio_ledger as pl
+from stockbot.shared.paths import core_book_path, core_fills_path, marks_path
+from stockbot.shared.utils.atomic_json import write_json
 
 MODE = "counterfactual"
 NOW = datetime(2026, 8, 4, 5, 0, tzinfo=UTC)

@@ -19,9 +19,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.shared.paths import alpha_vantage_state_path
 
-from us_trade.observe.providers import alpha_vantage as av
+from stockbot.markets.us.sources import alpha_vantage as av
+from stockbot.shared.paths import alpha_vantage_state_path
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 

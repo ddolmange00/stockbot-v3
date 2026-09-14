@@ -5,14 +5,15 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.observe.market_data.kis_minute_records import MinuteBar
-from trade.strategy.signals.enrich import (
+
+from stockbot.markets.kr.feed.kis_minute_records import MinuteBar
+from stockbot.strategies.signals.enrich import (
     TAG_EXEC_STRONG_BUY,
     TAG_EXEC_STRONG_SELL,
     enrich_intraday,
     execution_strength_vote,
 )
-from trade.strategy.signals.flow_signals.execution_strength import (
+from stockbot.strategies.signals.flow_signals.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,
 )

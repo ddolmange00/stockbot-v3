@@ -12,33 +12,34 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from trade.entry.conviction import ConvictionParams
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.observe_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.observe_loop import (
     EntryEvalRow,
     ShadowComparisonRuntime,
     _run_shadow_step,
     build_observe_runtime,
     observe_once,
 )
-from trade.infra.runtime.run_mode import RunMode
-from trade.infra.runtime.shadow_approval import (
+from stockbot.app.runtime.run_mode import RunMode
+from stockbot.app.runtime.shadow_approval import (
     ShadowApprovalGate,
     ShadowComparisonGate,
     build_approved_shadow_manifest,
 )
-from trade.infra.runtime.shadow_lifecycle import ShadowBook, make_position_key
-from trade.learn.exit_attribution import build_closed_trades, trade_event_partition_paths
-from trade.shared.contracts.candidate_schema import (
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook, make_position_key
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.learning.exit_attribution import build_closed_trades, trade_event_partition_paths
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.contracts.trade_journal import TradeEvent
-from trade.shared.paths import shadow_approval_manifest_path, shadow_comparison_book_dir
-from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.trade_journal import TradeEvent
+from stockbot.shared.paths import shadow_approval_manifest_path, shadow_comparison_book_dir
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.env_loader import Settings
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 from .test_shadow_approval import (
@@ -186,7 +187,7 @@ def test_committed_comparison_scenario_cannot_reenter_after_close(tmp_path):
     state_root = tmp_path / "state"
     # 비교 팔은 운영 선택과 **다를 때만** 독립 발행된다(같으면 붕괴 — 중복 계상 방지). 현행 정식
     # 경로는 적격 전부를 고르므로, 팔이 살아 있는 문서를 만들려면 선택을 부분집합으로 좁힌다.
-    from trade.infra.runtime.shadow_approval import _comparison_manifest, _manifest_id
+    from stockbot.app.runtime.shadow_approval import _comparison_manifest, _manifest_id
 
     manifest = build_approved_shadow_manifest(
         records=[_approval_record()], evaluations=[_approval_evaluation()], now=_APPROVAL_NOW,
@@ -368,11 +369,11 @@ def test_step_news_invalidation_exits_all_coexisting_setups_one_pass(tmp_path):
     첫 호출이 앵커를 갱신해 같은 틱 2번째 호출이 None(no_data) → 첫 순회 setup 만 청산·공존 setup 은
     악재 종목을 다음 interval(기본 300s)까지 계속 보유. 수정 = 패스당 심볼당 1회 폴 + 캐시 공유
     (_check_news_once). 검수관 재현 시나리오(000660 S01_orb+S04_swing_breakout + delisting) 그대로 박제."""
-    from trade.manage.news_invalidation import NewsDisclosureMonitor
-    from trade.strategy.signals.fundamentals.dart_disclosure import (
+    from stockbot.markets.kr.signals.dart_disclosure import (
         DisclosureRecord,
         assess_recent_disclosures,
     )
+    from stockbot.position.news_invalidation import NewsDisclosureMonitor
 
     book = _book(tmp_path)
     # 공존 확립: 000660 에 S01_orb(primary) + S04_swing_breakout(2차 setup).
@@ -405,8 +406,8 @@ def test_step_news_invalidation_exits_all_coexisting_setups_one_pass(tmp_path):
 
 
 def test_comparison_books_share_one_stateful_news_assessment_per_symbol(tmp_path):
-    from trade.manage.news_invalidation import NewsDisclosureMonitor
-    from trade.strategy.signals.fundamentals.dart_disclosure import assess_recent_disclosures
+    from stockbot.markets.kr.signals.dart_disclosure import assess_recent_disclosures
+    from stockbot.position.news_invalidation import NewsDisclosureMonitor
 
     first = _book(tmp_path / "first")
     second = _book(tmp_path / "second")
@@ -511,8 +512,8 @@ def test_observe_once_stamps_the_official_adv_basis_when_the_ledger_has_it(tmp_p
     """L1-2/L1-3: 완료봉 + 공식 거래대금 seam 이 있으면 분모와 계보가 진입 저널에 각인된다."""
     from dataclasses import replace as _replace
 
-    from trade.observe.feed.replay_feed import NullIndicatorFeed
-    from trade.shared.contracts.daily_bar import DailyBar
+    from stockbot.market_data.feed.replay_feed import NullIndicatorFeed
+    from stockbot.shared.contracts.daily_bar import DailyBar
 
     price = [_PRICE_HI]
     rt, http = _runtime(tmp_path, price)
@@ -713,8 +714,8 @@ def test_activation_receives_raw_optional_rvol():
     측정 불가(None)는 ``RvolBand.UNKNOWN`` 으로 정직 표기되고 hard block 이 아니라 soft 로 남는다 —
     '생산자 없음'을 '거래량이 약함'으로 오판하던 경로의 회귀 락.
     """
-    import trade.infra.runtime.observe_loop as _ol
-    from trade.entry.activation.rvol_band import RvolBandClassifier
+    import stockbot.app.runtime.observe_loop as _ol
+    from stockbot.entry.activation.rvol_band import RvolBandClassifier
 
     assert not hasattr(_ol, "_finite_or_zero")
     band = RvolBandClassifier.__dict__["_measurable"].__func__
@@ -831,7 +832,7 @@ def test_shadow_session_open_helper(tmp_path):
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
-    from trade.infra.runtime.observe_loop import _shadow_session_open
+    from stockbot.app.runtime.observe_loop import _shadow_session_open
     no_cal = SimpleNamespace(trading_calendar=None)
     assert _shadow_session_open(no_cal, _NOW) is True                       # 세션시간·캘린더 없음
     sat = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)                        # 토요일
@@ -860,7 +861,7 @@ def test_shadow_manage_session_open_helper():
     from types import SimpleNamespace
     from zoneinfo import ZoneInfo
 
-    from trade.infra.runtime.observe_loop import (
+    from stockbot.app.runtime.observe_loop import (
         _shadow_manage_session_open,
         _shadow_session_open,
     )
@@ -904,7 +905,7 @@ def test_run_shadow_step_offsession_is_fully_inert(tmp_path):
 
 # ============================================================ (D) D3 사다리 배선(_run_shadow_step plan 경로)
 def _sizer_book(tmp_path) -> ShadowBook:
-    from trade.shared.quant.risk_sizer import SizingParams
+    from stockbot.shared.quant.risk_sizer import SizingParams
     # P0-4: 사다리 배선 검증 — 손절폭 상한 넓게(0.49)로 zone-폭 stop 이 게이트를 안 건드리게.
     # dynamic_placement_enabled=False: 이 배선 테스트는 고정 zone 좌표(75000/72000) 체결을 핀한다 —
     # 동적 배치 배선은 test_shadow_ladder_placement.py 가 별도 커버.
@@ -979,7 +980,7 @@ def test_step_non_pullback_still_uses_single_path(tmp_path):
 def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
     """FIX-3(R3-S3): leg 미체결 plan 심볼은 후보 리스트에서 빠져도 force-poll 된다(pending_limits 와 동형).
     fresh price 없이는 leg 체결/reap 판정을 못 하므로 shadow_symbols 에 plans 를 넣어 매 패스 폴링한다."""
-    from trade.shared.quant.risk_sizer import SizingParams
+    from stockbot.shared.quant.risk_sizer import SizingParams
 
     price = [_PRICE_HI]
     rt, http = _runtime(tmp_path, price)
@@ -1000,7 +1001,7 @@ def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
 
 
 def test_observe_once_force_polls_comparison_book_position(tmp_path):
-    from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
+    from stockbot.shared.contracts.shadow_comparison import ShadowComparisonArm
 
     class _UnusedGate:
         def reserve(self, identity, *, now):
@@ -1040,7 +1041,7 @@ def test_drain_operator_exits_uses_fresh_snapshot(tmp_path):
     import json as _json
     from types import SimpleNamespace
 
-    from trade.infra.runtime.observe_loop import _drain_operator_exits
+    from stockbot.app.runtime.observe_loop import _drain_operator_exits
 
     book = _book(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
@@ -1072,7 +1073,7 @@ def test_drain_operator_exits_poll_failure_falls_back_to_last_seen(tmp_path):
     import json as _json
     from types import SimpleNamespace
 
-    from trade.infra.runtime.observe_loop import _drain_operator_exits
+    from stockbot.app.runtime.observe_loop import _drain_operator_exits
 
     book = _book(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)

@@ -7,14 +7,14 @@ export 는 origin(심볼 출처)을 각 시나리오 행의 ``lane`` 축으로 �
 """
 from __future__ import annotations
 
-from trade.entry.scenario_queue import ScenarioRecord
-from trade.entry.watch.models import Archetype
-from trade.infra import surface_export
-from trade.shared.contracts.candidate_schema import (
+from stockbot.entry.watch.models import Archetype
+from stockbot.scenario.scenario_queue import ScenarioRecord
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
+from stockbot.surface import surface_export
 
 
 def _view(symbol: str = "005930") -> CandidateItem:

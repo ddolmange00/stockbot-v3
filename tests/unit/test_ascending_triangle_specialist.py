@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.ascending_triangle import (
+from stockbot.strategies.signals.specialists.ascending_triangle import (
     AscendingTriangleParams,
     detect_ascending_triangle,
 )

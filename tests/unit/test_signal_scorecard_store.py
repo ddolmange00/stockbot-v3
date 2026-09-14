@@ -5,7 +5,8 @@ import threading
 from itertools import pairwise
 
 import pytest
-from trade.infra.signal_scorecard_store import (
+
+from stockbot.learning.signal_scorecard_store import (
     BASELINE_MIN_INDEPENDENT_SESSIONS,
     BASELINE_UNIVERSE_LEDGER,
     SCHEMA_VERSION,

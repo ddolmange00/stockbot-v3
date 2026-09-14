@@ -13,13 +13,8 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.kis.client import KisReadOnlyClient
-from trade.shared.kis.config import KisConfigError
-from trade.shared.kis.transport import KisApiError
-from trade.shared.utils.env_loader import Settings
 
-from us_trade.observe.providers.kis_us_quote_feed import (
+from stockbot.markets.us.sources.kis_us_quote_feed import (
     US_DAILY_PATH,
     US_DAILY_TR_ID,
     US_EXCHANGE_CODES,
@@ -42,6 +37,11 @@ from us_trade.observe.providers.kis_us_quote_feed import (
     fetch_us_session_trade,
     parse_us_quote,
 )
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.kis.client import KisReadOnlyClient
+from stockbot.shared.kis.config import KisConfigError
+from stockbot.shared.kis.transport import KisApiError
+from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 

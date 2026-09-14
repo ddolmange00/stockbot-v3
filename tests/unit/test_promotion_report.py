@@ -9,24 +9,24 @@ from __future__ import annotations
 import dataclasses as dc
 from datetime import UTC, datetime
 
-from trade.infra.runtime.availability import AvailabilityRollup
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.exit_attribution.closed_trade_builder import (
+from stockbot.app.runtime.availability import AvailabilityRollup
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.exit_attribution.closed_trade_builder import (
     ClosedTradeBuildResult,
     ClosedTradeDiagnostic,
     ClosedTradeDiagnosticCode,
 )
-from trade.learn.measurement.promotion_report import (
+from stockbot.learning.measurement.promotion_report import (
     DEFAULT_TIER1,
     build_promotion_report,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.utils.policy_lineage import PolicyLineage
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.utils.policy_lineage import PolicyLineage
 
 _TS = "2026-06-26T01:00:00+00:00"
 _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
@@ -59,7 +59,7 @@ def _base_trade(tmp_path):
     book.consider_entry(cand, PriceSnapshot(symbol="005930", ts_iso=_TS, price=72000.0),
                         would_trigger=True, now=_NOW)
     book.consider_manage("005930", PriceSnapshot(symbol="005930", ts_iso=_TS, price=69000.0), now=_NOW)
-    from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
+    from stockbot.learning.measurement.shadow_trade_summary import load_shadow_closed_trades
     return load_shadow_closed_trades(log_dir)[0]
 
 
@@ -311,7 +311,7 @@ def test_operational_closures_excluded_from_judgment(tmp_path):
     리뷰어 실측 누출: 건강한 alpha 27건(표본부족 INSUFFICIENT)에 UNKNOWN_RECONCILED_EXIT 류 승자
     3건을 더하면 n=30 이 되어 PASS 로 뒤집혔다. 운영 청산은 전략 신호가 아니므로 표본이 되면 안 된다.
     """
-    from trade.shared.contracts.trade_journal import ExitReason
+    from stockbot.shared.contracts.trade_journal import ExitReason
 
     base = _base_trade(tmp_path)
     healthy = _cohort(base, [(0.8, 1.2) if i % 3 != 2 else (-0.5, -0.8) for i in range(27)])
@@ -358,7 +358,7 @@ def test_entry_days_counts_only_the_judged_cohort(tmp_path):
     않는 거래가 표본 문턱을 대신 넘겨준다**. 현재 구현은 closed(=net 있는 alpha)에서만 세지만,
     향후 필터 순서가 바뀌면 조용히 깨지는 자리라 불변식을 못 박는다.
     """
-    from trade.shared.contracts.trade_journal import ExitReason
+    from stockbot.shared.contracts.trade_journal import ExitReason
 
     base = _base_trade(tmp_path)
     # 판정 대상 3건이 전부 같은 날 → entry_days = 1

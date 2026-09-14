@@ -47,17 +47,14 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.shared.paths import us_market_ohlcv_cache_dir  # noqa: E402
-from trade.shared.us_calendar import UsTradingCalendar  # noqa: E402
-from trade.shared.utils.file_lock import try_lock_exclusive  # noqa: E402
-
-from us_trade.observe.providers.nasdaq_universe import (  # noqa: E402
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar  # noqa: E402
+from stockbot.markets.us.sources.nasdaq_universe import (  # noqa: E402
     NASDAQ_LISTED_URL,
     OTHER_LISTED_URL,
     UsUniverseParams,
     load_nasdaq_universe,
 )
-from us_trade.observe.providers.us_ohlcv_backfill import (  # noqa: E402
+from stockbot.markets.us.sources.us_ohlcv_backfill import (  # noqa: E402
     DEFAULT_BASIS_TOLERANCE_LOG,
     DEFAULT_BATCH_SIZE,
     DEFAULT_BATCH_SLEEP_SEC,
@@ -76,9 +73,11 @@ from us_trade.observe.providers.us_ohlcv_backfill import (  # noqa: E402
     run_fetch_phase,
     run_merge_phase,
 )
-from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore  # noqa: E402
-from us_trade.observe.us_market_clock import latest_completed_session  # noqa: E402
-from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR  # noqa: E402
+from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore  # noqa: E402
+from stockbot.markets.us.us_market_clock import latest_completed_session  # noqa: E402
+from stockbot.shared.paths import us_market_ohlcv_cache_dir  # noqa: E402
+from stockbot.shared.us_paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR  # noqa: E402
+from stockbot.shared.utils.file_lock import try_lock_exclusive  # noqa: E402
 
 _LISTING_FILES = {NASDAQ_LISTED_URL: "nasdaqlisted.txt", OTHER_LISTED_URL: "otherlisted.txt"}
 
@@ -273,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_fetch(args, store, symbols, spool_dir, start, latest_completed, now) -> int:
-    from us_trade.observe.providers.yf_bar_provider import fetch_yf_daily_bars_bulk
+    from stockbot.markets.us.sources.yf_bar_provider import fetch_yf_daily_bars_bulk
 
     start_str = start.strftime("%Y%m%d")
     end_str = latest_completed.strftime("%Y%m%d")

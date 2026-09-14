@@ -6,7 +6,7 @@ book 3딕셔너리가 ``(symbol, strategy_id)`` 복합키로 재키잉된 뒤, �
 """
 from __future__ import annotations
 
-from trade.infra.runtime.shadow_lifecycle import make_position_key
+from stockbot.app.runtime.shadow_lifecycle import make_position_key
 
 
 def _pos(book, sym="005930"):

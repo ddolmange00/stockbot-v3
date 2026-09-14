@@ -12,12 +12,12 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.infra.surface_export import (  # noqa: E402
+from stockbot.shared.paths import surface_snapshot_path  # noqa: E402
+from stockbot.shared.utils.env_loader import Settings  # noqa: E402
+from stockbot.surface.surface_export import (  # noqa: E402
     SurfaceWriterActiveError,
     export_surface_snapshot,
 )
-from trade.shared.paths import surface_snapshot_path  # noqa: E402
-from trade.shared.utils.env_loader import Settings  # noqa: E402
 
 
 def refresh_once(

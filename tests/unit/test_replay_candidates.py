@@ -11,7 +11,7 @@ import json
 import sys
 from pathlib import Path
 
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,

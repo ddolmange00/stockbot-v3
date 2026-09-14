@@ -5,8 +5,8 @@ look-ahead 금지(오늘 제외 윈도우)·honest-None(불충분/손상)·매�
 """
 from __future__ import annotations
 
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.strategy.signals.specialists.momentum import (
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.strategies.signals.specialists.momentum import (
     MomentumParams,
     detect_52w_breakout,
     detect_pocket_pivot,

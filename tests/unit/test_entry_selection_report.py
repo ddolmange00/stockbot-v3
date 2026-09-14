@@ -8,18 +8,18 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.measurement.entry_selection_report import (
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.measurement.entry_selection_report import (
     EntrySelectionReport,
     build_entry_selection_report,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.utils.atomic_json import write_json
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.utils.atomic_json import write_json
 
 _TS = "2026-06-26T01:00:00+00:00"  # 금요일(SH-10: 관리 패스는 거래일 세션만)
 _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
@@ -159,7 +159,8 @@ def test_offline_empty_partition_baseline_only(tmp_path):
 def test_cli_requires_an_explicit_bar_archive():
     """봉 소스 없이 도는 측정기를 만들지 않는다(fail-closed)."""
     import pytest
-    from trade.learn.measurement import entry_selection_report as mod
+
+    from stockbot.learning.measurement import entry_selection_report as mod
 
     with pytest.raises(SystemExit):
         mod.main(["--dates", "2026-06-27"])
@@ -167,10 +168,9 @@ def test_cli_requires_an_explicit_bar_archive():
 
 def test_cli_feeds_the_archive_history_seam_into_the_baseline(tmp_path, monkeypatch, capsys):
     """`--bars-archive` → ArchiveBarSource.history_fn → baseline(load_and_replay) 까지 흐른다."""
-    from trade.learn.measurement import entry_selection_report as mod
-    from trade.learn.measurement import manage_resim_replay as replay_mod
-    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
-
+    from stockbot.learning.measurement import entry_selection_report as mod
+    from stockbot.learning.measurement import manage_resim_replay as replay_mod
+    from stockbot.learning.measurement.archive_bar_source import ArchiveBarSource
     from tests.unit.test_reject_verdict_runner import _FakeMarketQuery
 
     _baseline_candidate_file(tmp_path)
@@ -193,7 +193,7 @@ def test_cli_feeds_the_archive_history_seam_into_the_baseline(tmp_path, monkeypa
         return src
 
     monkeypatch.setattr(
-        "trade.learn.measurement.archive_bar_source.ArchiveBarSource", factory
+        "stockbot.learning.measurement.archive_bar_source.ArchiveBarSource", factory
     )
 
     rc = mod.main([

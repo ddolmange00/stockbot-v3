@@ -22,13 +22,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.infra import surface_export
-from trade.observe.providers import aaii_sentiment as aaii
-from trade.shared.paths import aaii_sentiment_path, alpha_vantage_state_path
-from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import Settings
 
-from us_trade.observe.providers import alpha_vantage as av
+from stockbot.markets.us.sources import aaii_sentiment as aaii
+from stockbot.markets.us.sources import alpha_vantage as av
+from stockbot.shared.paths import aaii_sentiment_path, alpha_vantage_state_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.surface import surface_export
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 _AAII_PAGE = _FIXTURES / "aaii_sentiment_past_results_2026_09_05.html"
@@ -331,7 +331,7 @@ def test_symbol_not_collected_is_reported_as_missing_not_zero(tmp_path: Path) ->
 
 
 def test_local_schema_constants_match_the_producers() -> None:
-    """``trade/infra`` 는 ``us_trade`` 를 import 하지 않으므로 값을 복제한다 — 갈리면 여기서 red."""
+    """``stockbot/infra`` 는 ``us_trade`` 를 import 하지 않으므로 값을 복제한다 — 갈리면 여기서 red."""
     assert surface_export._PUT_CALL_SCHEMA == av.ALPHA_VANTAGE_PUT_CALL_SCHEMA
     assert surface_export.AAII_SENTIMENT_SCHEMA == aaii.AAII_SENTIMENT_SCHEMA
 
@@ -411,7 +411,7 @@ def test_degraded_section_is_partial_not_live(tmp_path: Path) -> None:
 
 def test_bot_off_mirror_keeps_the_two_blocks_with_reasons(tmp_path: Path) -> None:
     """봇-off 화면(스냅샷 부재)도 두 축의 자리와 사유를 읽는다 — 섹션이 사라지지 않는다."""
-    from dashboard.surface_reader import SurfaceReader
+    from stockbot.surface.dashboard.surface_reader import SurfaceReader
 
     mirror = SurfaceReader(tmp_path / "nope.json").state()["market_sentiment"]
     produced = _read(tmp_path)

@@ -5,24 +5,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.shared.contracts.company_analysis import DisclosureFact
-from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
-from tests.unit.test_company_analysis import _analysis as _base_analysis
-from tests.unit.test_us_shadow_book import TestRunTick
-from us_trade.application import us_trader_advisor
-from us_trade.application.us_trader_advisor import (
+from stockbot.analysis import us_trader_advisor
+from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.us_trader_advisor import (
     US_PLAN_FILENAME,
     UsTraderAdviceUnavailable,
     produce_us_shadow_plan,
 )
-from us_trade.infra.us_shadow_approval import (
+from stockbot.app.us_shadow_approval import (
     DEFAULT_BASELINE_MAX_SELECT,
     US_APPROVAL_FILENAME,
 )
+from stockbot.shared.contracts.company_analysis import DisclosureFact
+from stockbot.shared.contracts.shadow_comparison import ShadowComparisonArm
+from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from tests.unit.test_company_analysis import _analysis as _base_analysis
+from tests.unit.test_us_shadow_book import TestRunTick
 
 _NOW = datetime(2026, 7, 30, 19, 0, tzinfo=UTC)
 

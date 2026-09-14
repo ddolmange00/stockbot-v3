@@ -8,25 +8,25 @@ from __future__ import annotations
 import copy
 
 import pytest
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateSchemaError,
     parse_candidate_file,
 )
-from trade.shared.contracts.scanner_models import SpecialistVote
-from trade.strategy.labels import (
+from stockbot.shared.contracts.scanner_models import SpecialistVote
+from stockbot.strategies.labels import (
     ENTRY_STRATEGY_LABELS,
     EntryStrategyLabel,
     derive_entry_strategy_v0,
     derive_scan_strategy,
 )
-from trade.strategy.ranking.candidate_ranker import rank
-from trade.strategy.ranking.screeners import (
+from stockbot.strategies.ranking.candidate_ranker import rank
+from stockbot.strategies.ranking.screeners import (
     SCREENER_MEGA_MULTIDAY,
     SCREENER_SEPA_STAGE2,
     SCREENER_SWING_QUALITY,
 )
-
 from tests.unit.test_ranking_honesty import _scored
 
 # SWING_QUALITY 6 조건 태그(전부 present = SCREENER_SWING_QUALITY 매칭·test_screeners 와 동일 어휘).
@@ -158,7 +158,7 @@ class TestDeriveEntryStrategyV0:
         assert derive_entry_strategy_v0(["NOT_A_PLAYBOOK"]) is None
 
     def test_v0_never_emits_reserved_or_immediate_labels(self):
-        from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER
+        from stockbot.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 
         emitted = {derive_entry_strategy_v0([pb]) for pb in PLAYBOOK_ORDER}
         assert EntryStrategyLabel.IMMEDIATE.value not in emitted

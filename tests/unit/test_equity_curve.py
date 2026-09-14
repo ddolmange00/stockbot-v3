@@ -21,8 +21,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from trade.learn.measurement import equity_curve as ec
-from trade.shared.contracts.trade_journal import (
+
+from stockbot.portfolio import equity_curve as ec
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -32,8 +33,8 @@ from trade.shared.contracts.trade_journal import (
     TradeEventType,
     TradeSide,
 )
-from trade.shared.quant.trade_attribution import PnlAttribution
-from trade.shared.utils.atomic_json import write_json
+from stockbot.shared.quant.trade_attribution import PnlAttribution
+from stockbot.shared.utils.atomic_json import write_json
 
 _KST_OFFSET = timedelta(hours=9)
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -518,17 +519,18 @@ def test_a_position_without_a_symbol_blocks_the_row(tmp_path):
 
 def test_shadow_book_filename_is_one_value_across_writer_and_readers():
     """paths(경로 SSOT) ↔ writer(shadow_lifecycle) ↔ 소비자 3곳이 같은 파일을 가리키는지 lock."""
-    from trade.infra.runtime.shadow_lifecycle import _BOOK_FILENAME as writer_name
-    from trade.infra.surface_export import SHADOW_BOOK_FILENAME as export_name
-    from trade.shared.paths import SHADOW_BOOK_FILENAME as path_name
-
-    from dashboard.shadow_perf_reader import _SHADOW_BOOK_FILENAME as dashboard_name
+    from stockbot.app.runtime.shadow_lifecycle import _BOOK_FILENAME as writer_name
+    from stockbot.shared.paths import SHADOW_BOOK_FILENAME as path_name
+    from stockbot.surface.dashboard.shadow_perf_reader import (
+        _SHADOW_BOOK_FILENAME as dashboard_name,
+    )
+    from stockbot.surface.surface_export import SHADOW_BOOK_FILENAME as export_name
 
     assert writer_name == path_name == export_name == dashboard_name == "shadow_book.json"
 
 
 def test_equity_curve_paths_are_mode_partitioned_and_traversal_safe(tmp_path):
-    from trade.shared.paths import equity_curve_dir, equity_curve_path
+    from stockbot.shared.paths import equity_curve_dir, equity_curve_path
 
     assert equity_curve_dir(tmp_path) == tmp_path / "equity_curve"
     assert equity_curve_path(tmp_path, mode="counterfactual").name == "counterfactual.json"
@@ -695,8 +697,8 @@ def test_the_sensor_finds_the_journal_beside_the_book_without_extra_wiring(tmp_p
     writer 계약: ``shadow_lifecycle`` 이 book(``:862``)과 저널(``:3034``)을 같은 ``log_dir`` 에 쓴다.
     이 관계가 깨지면 센서가 조용히 UNKNOWN 으로 눕는다 → 여기서 red.
     """
-    from trade.learn.exit_attribution import trade_event_partition_paths
-    from trade.shared.paths import shadow_book_path
+    from stockbot.learning.exit_attribution import trade_event_partition_paths
+    from stockbot.shared.paths import shadow_book_path
 
     partition = _write_journal(tmp_path, _closed_events("t1", exit_day="2026-07-02", net=100.0))
     book_path = _write_book(tmp_path, realized=40.0)
@@ -1004,13 +1006,13 @@ def test_repair_refuses_when_the_verdict_is_unknown(tmp_path, repair):
 # ══════════════════════════════════════════════════════════════════════════════════════
 
 def _core_book(*fills):
-    from trade.shared.contracts.core_book import rebuild_core_book_from_fills
+    from stockbot.shared.contracts.core_book import rebuild_core_book_from_fills
 
     return rebuild_core_book_from_fills(tuple(fills), mode="counterfactual")
 
 
 def _core_fill(symbol="005930", *, qty=10, price=1_000.0, side=None, date="2026-08-04"):
-    from trade.shared.contracts.core_book import SIDE_BUY, CoreFill, leg_cost_krw
+    from stockbot.shared.contracts.core_book import SIDE_BUY, CoreFill, leg_cost_krw
 
     side = side or SIDE_BUY
     return CoreFill(
@@ -1092,7 +1094,7 @@ def test_satellite_last_seen_price_marks_the_same_core_symbol(tmp_path):
 
 def test_core_realized_is_carried_separately_from_the_shadow_scalar(tmp_path):
     """core 실현은 equity 에 들어가되 ``realized_net_total_krw``(정합 센서 대상)를 오염시키지 않는다."""
-    from trade.shared.contracts.core_book import SIDE_SELL
+    from stockbot.shared.contracts.core_book import SIDE_SELL
 
     book_path = _write_book(tmp_path, realized=1_234.0)
     book = ec.read_shadow_book_equity(book_path)

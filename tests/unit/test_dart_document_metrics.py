@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from trade.observe.providers.dart_document_metrics import (
+from stockbot.markets.kr.sources.dart_document_metrics import (
     extract_document_html,
     parse_preliminary_earnings_html,
     parse_supply_contract_html,

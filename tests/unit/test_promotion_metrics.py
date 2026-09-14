@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.learn.measurement.promotion_metrics import (
+
+from stockbot.learning.measurement.promotion_metrics import (
     cost_cushion,
     losing_streak_expectation,
     max_losing_streak,

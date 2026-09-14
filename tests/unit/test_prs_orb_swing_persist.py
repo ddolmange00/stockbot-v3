@@ -1,29 +1,28 @@
 """P-RS-day-b: ORB Position 영속 + ManageContext 주입 · 분봉 스윙 필드 계약."""
 from __future__ import annotations
 
-from trade.entry.assembly.position_factory import build_position
-from trade.manage.intraday_reeval import reeval_intraday_structure
-from trade.manage.models import (
+from stockbot.entry.assembly.position_factory import build_position
+from stockbot.position.intraday_reeval import reeval_intraday_structure
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
     PositionAction,
     PositionState,
 )
-from trade.manage.position_manager import PositionManager
-from trade.manage.position_store import (
+from stockbot.position.position_manager import PositionManager
+from stockbot.position.position_store import (
     OpenBuyIntent,
     _open_buy_from_dict,
     _position_from_dict,
     _position_to_dict,
 )
-from trade.manage.rescenario import decide_rescenario, select_rescenario_snapshot
-from trade.shared.contracts.entry_decision_schema import (
+from stockbot.position.rescenario import decide_rescenario, select_rescenario_snapshot
+from stockbot.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
 )
-
 from tests.unit.test_loop_helpers import _decision, _fill
 
 
@@ -154,6 +153,6 @@ def test_select_day_routes_orb_and_swing():
         structure_lo=90.0, mfe_r=0.0, snapshot=snap,
         min_mfe_for_target_raise=99.0,
     )
-    from trade.manage.rescenario import ReScenarioAction
+    from stockbot.position.rescenario import ReScenarioAction
     assert d.action is ReScenarioAction.RAISE_STRUCTURE
     assert d.new_structure_lo == 95.0

@@ -2,7 +2,8 @@
 from pathlib import Path
 
 import pytest
-from trade.shared.utils.env_loader import (
+
+from stockbot.shared.utils.env_loader import (
     BootGuardError,
     EnvLoadError,
     Settings,

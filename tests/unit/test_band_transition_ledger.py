@@ -11,7 +11,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from trade.entry.scenario_queue import (
+from stockbot.app.runtime.observe_loop import (
+    ScenarioQueueReloader,
+    make_band_transition_sink,
+)
+from stockbot.scenario.scenario_queue import (
     BAND_TRANSITION_SCHEMA_VERSION,
     Archetype,
     BandTransitionRecord,
@@ -19,18 +23,14 @@ from trade.entry.scenario_queue import (
     ScenarioRecord,
     ScenarioState,
 )
-from trade.infra.runtime.observe_loop import (
-    ScenarioQueueReloader,
-    make_band_transition_sink,
-)
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.paths import band_transition_log_path
-from trade.shared.quant.setup_geometry import plan_coordinate_fingerprint
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.paths import band_transition_log_path
+from stockbot.shared.quant.setup_geometry import plan_coordinate_fingerprint
+from stockbot.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 9, 3, 4, 0, 0, tzinfo=UTC)
 

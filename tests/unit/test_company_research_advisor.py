@@ -8,20 +8,20 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.application import company_research_advisor
-from trade.application.analyze_symbol_jobs import submit_analyze_symbol
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.company_research_advisor import (
+
+from stockbot.analysis import company_research_advisor
+from stockbot.analysis.analyze_symbol_jobs import submit_analyze_symbol
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.company_research_advisor import (
     _MAX_FACT_BYTES,
     PROMPT_REVISION,
     build_company_research_facts,
     generate_company_research_advice,
     validate_company_research_advice,
 )
-from trade.shared.contracts.company_analysis import FilingFinding
-from trade.shared.paths import company_research_advice_path
-
-from dashboard.app import _company_research_context, create_app
+from stockbot.shared.contracts.company_analysis import FilingFinding
+from stockbot.shared.paths import company_research_advice_path
+from stockbot.surface.dashboard.app import _company_research_context, create_app
 from tests.unit.test_company_analysis import _analysis_with_research_axes
 
 _FINDING_ID = "F-000123-research01"
@@ -844,7 +844,7 @@ def test_research_context_pins_subject_identity_price_and_removes_other_kr_secto
 
 def test_desk_ui_auto_generates_research_only_after_exact_analysis_arrives() -> None:
     html = (
-        Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+        Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
     ).read_text(encoding="utf-8")
 
     assert "보유·Shadow 불필요</span><span>RESEARCH_ONLY" in html

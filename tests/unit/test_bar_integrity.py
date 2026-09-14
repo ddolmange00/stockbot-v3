@@ -8,7 +8,20 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.shared.contracts.bar_integrity import (
+
+from stockbot.market_data.bar_integrity import (
+    cross_tf_basis_deviation,
+    daily_series_integrity,
+    expected_kr_minute_starts,
+    expected_sessions_between,
+    expected_us_minute_starts,
+    interior_session_coverage,
+    intraday_series_integrity,
+    reconcile_suspect_ca,
+    session_last_close,
+    us_minute_session_tag,
+)
+from stockbot.shared.contracts.bar_integrity import (
     CA_DISCLOSURE_CATEGORIES,
     CODE_BAR_AFTER_PIT_CUTOFF,
     CODE_CROSS_TF_CONSTANT_BASIS_DEVIATION,
@@ -30,18 +43,6 @@ from trade.shared.contracts.bar_integrity import (
     BarIntegrityVerdict,
     price_basis_of,
     worst_verdict,
-)
-from trade.shared.quant.bar_integrity import (
-    cross_tf_basis_deviation,
-    daily_series_integrity,
-    expected_kr_minute_starts,
-    expected_sessions_between,
-    expected_us_minute_starts,
-    interior_session_coverage,
-    intraday_series_integrity,
-    reconcile_suspect_ca,
-    session_last_close,
-    us_minute_session_tag,
 )
 
 _KST = ZoneInfo("Asia/Seoul")
@@ -307,7 +308,7 @@ def test_reconcile_without_flags_reports_none_precision_not_zero() -> None:
 
 def test_ca_categories_are_the_basis_moving_disclosure_kinds() -> None:
     # 표제축(dart_disclosure) 의 실제 category 라벨과 어긋나면 대조가 전건 오탐이 된다.
-    from trade.strategy.signals.fundamentals.dart_disclosure import classify_disclosure
+    from stockbot.markets.kr.signals.dart_disclosure import classify_disclosure
 
     for report_nm, category in (
         ("무상증자결정", "free_share"),
@@ -320,7 +321,7 @@ def test_ca_categories_are_the_basis_moving_disclosure_kinds() -> None:
 
 # ── us_intraday 사유 코드 = 커널 SSOT(원장 값 호환) ───────────────────────────────────────────
 def test_us_intraday_refusal_codes_come_from_the_kernel_and_keep_their_values() -> None:
-    from us_trade.observe import us_intraday
+    from stockbot.strategies import us_intraday
 
     assert us_intraday.CODE_INSUFFICIENT_COMPLETED_BARS == "INSUFFICIENT_COMPLETED_BARS"
     assert us_intraday.CODE_MISSING_OPENING_BAR == "MISSING_OPENING_BAR"
@@ -338,12 +339,11 @@ def test_us_intraday_refusal_codes_come_from_the_kernel_and_keep_their_values() 
 
 # ── T6: US 원장 envelope v1/v2 판독 호환 ──────────────────────────────────────────────────────
 def _write_store(tmp_path, *, dates, price_basis, symbol="AAPL"):
-    from trade.shared.utils.atomic_json import write_json
-
-    from us_trade.observe.providers.us_ohlcv_history_store import (
+    from stockbot.markets.us.sources.us_ohlcv_history_store import (
         STORE_SOURCE,
         STORE_VERSION,
     )
+    from stockbot.shared.utils.atomic_json import write_json
 
     root = tmp_path / "us_market_ohlcv_history"
     for index, (date_str, basis) in enumerate(zip(dates, price_basis, strict=True)):
@@ -364,7 +364,7 @@ def _write_store(tmp_path, *, dates, price_basis, symbol="AAPL"):
 
 
 def test_v1_envelope_reads_as_unknown_basis_and_v2_reads_the_stamp(tmp_path) -> None:
-    from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
+    from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
 
     root = _write_store(
         tmp_path, dates=["20260601", "20260602"], price_basis=[None, None]
@@ -390,7 +390,7 @@ def test_v1_envelope_reads_as_unknown_basis_and_v2_reads_the_stamp(tmp_path) -> 
 
 
 def test_mixed_envelope_basis_across_the_window_is_misaligned(tmp_path) -> None:
-    from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
+    from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
 
     root = _write_store(
         tmp_path, dates=["20260601", "20260602"], price_basis=[PRICE_BASIS_ADJUSTED, None]
@@ -402,7 +402,7 @@ def test_mixed_envelope_basis_across_the_window_is_misaligned(tmp_path) -> None:
 
 
 def test_us_history_gap_is_counted_against_the_nyse_calendar(tmp_path) -> None:
-    from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
+    from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
 
     # 20260601(월)·20260603(수) 만 보유 — 20260602(화)는 거래일인데 결번.
     root = _write_store(

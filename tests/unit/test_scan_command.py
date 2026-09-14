@@ -8,9 +8,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import surface.discord.bot.commands.scan as scan_mod
-from surface.discord.bot.commands.scan import ScanCommands
-from trade.shared.utils.atomic_json import read_json_or_none
+
+import stockbot.surface.discord.bot.commands.scan as scan_mod
+from stockbot.shared.utils.atomic_json import read_json_or_none
+from stockbot.surface.discord.bot.commands.scan import ScanCommands
 
 
 def _cog(tmp_path: Path, requests_dir: Path | None = None) -> ScanCommands:

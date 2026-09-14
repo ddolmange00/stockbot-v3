@@ -18,34 +18,40 @@ from time import monotonic as _monotonic
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.application.analyze_symbol_jobs import submit_analyze_symbol
-from trade.application.build_market_brief import build_market_brief
-from trade.application.evaluate_scenarios_jobs import submit_scenario_evaluation
-from trade.application.explain_snapshot import explain_snapshot
-from trade.application.run_experiment import ExperimentStore, run_experiment
-from trade.entry.scenario_queue import (
+
+from stockbot.analysis.analyze_symbol_jobs import submit_analyze_symbol
+from stockbot.analysis.build_market_brief import build_market_brief
+from stockbot.analysis.evaluate_scenarios_jobs import submit_scenario_evaluation
+from stockbot.analysis.explain_snapshot import explain_snapshot
+from stockbot.app import runner
+from stockbot.app.runner import _SurfaceExportScheduler
+from stockbot.app.runtime.heartbeat import make_heartbeat_writer
+from stockbot.app.runtime.run_mode import RunMode, resolve_partition
+from stockbot.app.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
+from stockbot.learning.run_experiment import ExperimentStore, run_experiment
+from stockbot.position.models import Position, PositionState
+from stockbot.position.position_store import RuntimeState, RuntimeStateStore
+from stockbot.risk.kill_switch import KillSwitch
+from stockbot.scenario.scenario_queue import (
     Archetype,
     ScenarioQueueStore,
     ScenarioRecord,
 )
-from trade.infra import runner, surface_export
-from trade.infra.runner import _SurfaceExportScheduler
-from trade.infra.runtime.heartbeat import make_heartbeat_writer
-from trade.infra.runtime.run_mode import RunMode, resolve_partition
-from trade.infra.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
-from trade.manage.models import Position, PositionState
-from trade.manage.position_store import RuntimeState, RuntimeStateStore
-from trade.risk.kill_switch import KillSwitch
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.watchlist import (
+    WatchlistCurationStore,
+    add_registration,
+    remove_registration,
+)
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.experiment import ExperimentKind, ExperimentRequest
-from trade.shared.contracts.instrument_evidence import CandidateEvidence
-from trade.shared.contracts.market_brief import BriefKind
-from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
-from trade.shared.paths import (
+from stockbot.shared.contracts.experiment import ExperimentKind, ExperimentRequest
+from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
+from stockbot.shared.contracts.market_brief import BriefKind
+from stockbot.shared.contracts.watchlist import WatchlistRegistrationProvenance
+from stockbot.shared.paths import (
     candidates_dir,
     external_position_annotations_path,
     index_history_cache_path,
@@ -53,14 +59,10 @@ from trade.shared.paths import (
     surface_snapshot_path,
     watchlist_path,
 )
-from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import Settings
-from trade.shared.utils.file_lock import try_lock_exclusive
-from trade.strategy.watchlist import (
-    WatchlistCurationStore,
-    add_registration,
-    remove_registration,
-)
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.shared.utils.file_lock import try_lock_exclusive
+from stockbot.surface import surface_export
 
 _NOW = datetime(2026, 6, 15, 3, 0, 0, tzinfo=UTC)
 
@@ -150,7 +152,7 @@ def test_surface_projects_watchlist_news_and_separates_missing_from_broken(tmp_p
 
 def test_surface_snapshot_and_dashboard_reader_carry_watchlist_news(tmp_path):
     """생산자 섹션 키가 스냅샷·판독층·봇-off 미러 세 곳에 모두 살아 있다(§3-O 소비자 배선)."""
-    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+    from stockbot.surface.dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
 
     assert "watchlist_news" in surface_export._SURFACE_SECTION_KEYS
     assert "watchlist_news" in _SECTION_KEYS
@@ -910,7 +912,7 @@ def test_attach_position_details_uses_only_exact_originating_scenario_revision()
 
 
 def test_live_position_movie_joins_journal_entry_order_not_runner_run_id():
-    from trade.shared.contracts.trade_journal import TradeEvent, TradeEventType
+    from stockbot.shared.contracts.trade_journal import TradeEvent, TradeEventType
 
     pos = dataclasses.replace(_position(), journal_trade_id="entry-order-1")
     section = surface_export.build_positions_section([pos])
@@ -937,7 +939,7 @@ def test_live_position_movie_joins_journal_entry_order_not_runner_run_id():
 
 def test_position_lanes_do_not_duplicate_the_trade_timeline():
     """RD-8.10: lanes 는 rows 사본이므로 무거운 timeline 을 한 번만 싣는다(스냅샷 2배 비대 제거)."""
-    from trade.shared.contracts.trade_journal import TradeEvent, TradeEventType
+    from stockbot.shared.contracts.trade_journal import TradeEvent, TradeEventType
 
     pos = dataclasses.replace(_position(), journal_trade_id="entry-order-1")
     section = surface_export.build_positions_section([pos])
@@ -960,7 +962,7 @@ def test_position_lanes_do_not_duplicate_the_trade_timeline():
 
 
 def test_build_watchlist_section_price_context(tmp_path):
-    from trade.strategy.watchlist import WatchlistRecord
+    from stockbot.scenario.watchlist import WatchlistRecord
     records = {
         "005930": WatchlistRecord(
             symbol="005930", registered_at="2026-07-16", registration_source="auto",
@@ -1068,7 +1070,7 @@ def test_surface_snapshot_exports_watchlist_transitions_from_durable_store(tmp_p
 
 def test_build_watchlist_section_eod_fallback(tmp_path):
     """감시 품질 슬라이스(2026-07-19): 라이브 마크 부재 시 워치 EOD 종가 폴백 + price_basis 정직 표기."""
-    from trade.strategy.watchlist import WatchlistRecord
+    from stockbot.scenario.watchlist import WatchlistRecord
     def rec(sym, cap=None):
         return WatchlistRecord(
             symbol=sym, registered_at="2026-07-16", registration_source="auto",
@@ -1112,7 +1114,7 @@ def test_change_pct_guards():
 
 
 def test_read_marks_parses_and_filters(tmp_path):
-    from trade.shared.paths import marks_path
+    from stockbot.shared.paths import marks_path
     now = datetime(2026, 6, 15, 3, 0, 0, tzinfo=UTC)
     write_json(marks_path(tmp_path), {"version": 1, "marks": {
         "005930": {"price": 101.5, "at": "2026-06-15T02:58:00+00:00"},  # 2분 전 → fresh
@@ -1135,7 +1137,7 @@ def test_read_marks_parses_and_filters(tmp_path):
 
 
 def test_read_current_marks_uses_newest_valid_kr_quote_and_runtime_wins_ties(tmp_path):
-    from trade.shared.paths import marks_path, quote_poll_path
+    from stockbot.shared.paths import marks_path, quote_poll_path
 
     now = datetime(2026, 8, 6, 3, 0, tzinfo=UTC)
     write_json(marks_path(tmp_path), {"version": 1, "marks": {
@@ -1185,7 +1187,7 @@ def test_sector_flow_missing_is_pending_not_live(tmp_path):
 
 
 def test_sector_flow_contract_rejects_wrong_schema_and_marks_partial_coverage(tmp_path):
-    from trade.shared.paths import sector_flow_snapshot_path
+    from stockbot.shared.paths import sector_flow_snapshot_path
 
     now = datetime(2026, 8, 6, 3, 0, tzinfo=UTC)
     path = sector_flow_snapshot_path(tmp_path, market="KR")
@@ -1210,7 +1212,7 @@ def test_sector_flow_contract_rejects_wrong_schema_and_marks_partial_coverage(tm
 
 def test_source_date_mismatch_is_not_read_as_live_observation():
     """가격일 ≠ 수급일로 결합을 거부한 축이 "정상 관측 중"으로 읽히면 안 된다."""
-    from trade.observe.providers.market_flow_analysis import build_market_flow_analysis
+    from stockbot.analysis.market_flow_analysis import build_market_flow_analysis
 
     section = build_market_flow_analysis(
         {"ref_date": "2026-08-21", "sectors": [{"sector": "전기전자", "return_pct": 1.0}]},
@@ -1268,8 +1270,8 @@ def _votes_view(*votes: str) -> CandidateItem:
 
 def test_scenario_view_projects_leadership_evidence_from_the_matrix_ssot():
     """근거 문장은 **매트릭스가 소유**하고 표면은 그대로 옮긴다(리터럴 재작성 0)."""
-    from trade.strategy.matrix import LEADERSHIP_EVIDENCE
-    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+    from stockbot.strategies.matrix import LEADERSHIP_EVIDENCE
+    from stockbot.strategies.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
 
     sec = surface_export.build_scenarios_section(
         [_scenario(candidate_view=_votes_view(TAG_COUNTER_TREND_LEADER))], []
@@ -1283,8 +1285,8 @@ def test_scenario_view_projects_leadership_evidence_from_the_matrix_ssot():
 
 def test_scenario_view_hides_positive_evidence_that_does_not_back_this_entry_label():
     """다일 지평 근거를 일중 대기 후보에 붙이지 않는다(오배선 차단) — 회피 근거는 항상 남는다."""
-    from trade.strategy.matrix import LEADERSHIP_EVIDENCE
-    from trade.strategy.signals.enrich.momentum import (
+    from stockbot.strategies.matrix import LEADERSHIP_EVIDENCE
+    from stockbot.strategies.signals.enrich.momentum import (
         TAG_COUNTER_TREND_LAGGARD,
         TAG_COUNTER_TREND_LEADER,
     )
@@ -1312,7 +1314,7 @@ def test_scenario_view_leadership_evidence_is_empty_for_unregistered_votes():
 
 def test_scenario_view_leadership_evidence_carries_no_numbers_for_ranking():
     """계약 락: 반환은 문자열뿐이라 소비자가 이 축으로 수량·순위를 만들 수 없다(가중 0)."""
-    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+    from stockbot.strategies.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
 
     sec = surface_export.build_scenarios_section(
         [_scenario(candidate_view=_votes_view(TAG_COUNTER_TREND_LEADER))], []
@@ -1392,7 +1394,7 @@ def test_build_candidates_section_projects_whitelist_only():
 
 def test_build_candidates_section_separates_dense_display_rank_from_seed_selection_rank():
     """top_n universe 뒤 seed가 붙어도 표면 행 순위와 원본 선정 순위를 혼동하지 않는다."""
-    from trade.strategy.watchlist import WATCHLIST_SEED_TAG
+    from stockbot.scenario.watchlist import WATCHLIST_SEED_TAG
 
     doc = {
         "created_at_utc": "2026-06-15T00:00:00+00:00",
@@ -1503,8 +1505,8 @@ def test_malformed_candidate_evidence_does_not_erase_other_candidates():
 
 
 def test_candidate_scenario_match_set_is_validated_and_projected_without_recalculation():
-    from trade.shared.contracts.instrument_evidence import CandidateEvidence
-    from trade.strategy.scenario_matcher import build_scenario_match_set
+    from stockbot.scenario.scenario_matcher import build_scenario_match_set
+    from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
 
     evidence = CandidateEvidence(
         candidate_id="scan-surface-2:005930",
@@ -1555,7 +1557,7 @@ def test_candidate_scenario_match_set_is_validated_and_projected_without_recalcu
 
 def test_build_candidates_section_situation_from_primary_playbook():
     # allowed_playbooks 있으면 primary 재파생(select_primary_playbook → resolve_strategy → situation).
-    from trade.strategy.strategy_spec import resolve_strategy, select_primary_playbook
+    from stockbot.strategies.strategy_spec import resolve_strategy, select_primary_playbook
     allowed = ["value_pullback_buy"]
     doc = {
         "created_at_utc": "2026-06-15T00:00:00+00:00",
@@ -2004,7 +2006,7 @@ def test_capital_halt_placement_matches_persist(tmp_path):
     자리를 옮기면 여기서 깨진다. 2026-07-20 실사고(요약기=최상위 / persist=equity 하위 → 패널이
     항상 count 0)의 회귀 락이다. 같은 이유로 journal_emit 계열도 함께 잠근다.
     """
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 
     book = ShadowBook(tmp_path / "cf", run_id="placement-20260720010000-ab12")
     book.capital_halt_episodes.append(
@@ -2040,7 +2042,7 @@ def test_journal_health_absent_is_honest_empty(tmp_path):
 
 
 def test_book_persist_failure_history_is_projected_after_storage_recovers(tmp_path, monkeypatch):
-    from trade.infra.runtime import shadow_lifecycle as sl
+    from stockbot.app.runtime import shadow_lifecycle as sl
 
     real_write = sl.write_json
     attempts = 0
@@ -2127,7 +2129,7 @@ def test_non_dict_shadow_book_is_broken_not_unknown(tmp_path, content):
 
 # ── W6-S1/S2: shadow position R 지표 + situation 재파생 ─────────────────────────────
 def test_shadow_position_r_metrics_parity_and_honest_mae():
-    from trade.shared.quant.risk_metrics import unrealized_r_multiple
+    from stockbot.shared.quant.risk_metrics import unrealized_r_multiple
     rec = _shadow_pos_record("005930", last_seen=106.0)  # entry 100·psr 10·high_water 115
     view = surface_export._shadow_position_view(rec)
     # r_now·mfe_r = 공용 SSOT(unrealized_r_multiple) 산출 — shadow_perf_reader._open_row 와 동일 공식.
@@ -2138,7 +2140,7 @@ def test_shadow_position_r_metrics_parity_and_honest_mae():
 
 def test_shadow_position_mae_sourced_from_low_water():
     """W6-S1b: low_water_price 직렬화 → mae_r = min(0, R(low_water)) 실소싱(mfe 동형·SSOT 공식)."""
-    from trade.shared.quant.risk_metrics import unrealized_r_multiple
+    from stockbot.shared.quant.risk_metrics import unrealized_r_multiple
     rec = _shadow_pos_record("005930", last_seen=106.0)  # entry 100·psr 10
     rec["position"]["low_water_price"] = 94.0             # 진입가 아래 running low
     view = surface_export._shadow_position_view(rec)
@@ -2182,7 +2184,7 @@ def test_position_situation_unregistered_strategy_is_honest_none():
 
 def test_scenario_situation_rederived_from_playbook():
     # 시나리오 situation = playbook 재파생(resolve_strategy 레지스트리 SSOT). 미등록 playbook → None.
-    from trade.strategy.strategy_spec import resolve_strategy
+    from stockbot.strategies.strategy_spec import resolve_strategy
     spec = resolve_strategy("value_pullback_buy")
     sec = surface_export.build_scenarios_section([_scenario()], [])
     w = sec["watching"][0]
@@ -2194,7 +2196,7 @@ def test_scenario_situation_rederived_from_playbook():
 
 def test_shadow_book_filename_matches_producer(tmp_path):
     # drift-guard(원칙 A): surface_export 의 로컬 상수 == shadow_lifecycle 의 SSOT 사설 상수.
-    from trade.infra.runtime.shadow_lifecycle import _BOOK_FILENAME
+    from stockbot.app.runtime.shadow_lifecycle import _BOOK_FILENAME
 
     assert surface_export.SHADOW_BOOK_FILENAME == _BOOK_FILENAME
 
@@ -2268,7 +2270,7 @@ def test_export_dest_override(tmp_path):
 # ── 러너 export 스레드 fail-soft ──────────────────────────────────────────────────
 def test_scheduler_uses_shared_market_refresh_before_export(tmp_path, monkeypatch):
     """Runner도 app-only worker와 동일한 pre-refresh 진입점을 사용한다."""
-    from trade.application import refresh_desk_market_data as refresh_module
+    from stockbot.analysis import refresh_desk_market_data as refresh_module
 
     st = _settings(tmp_path)
     scheduler = _SurfaceExportScheduler(st, stop=threading.Event())
@@ -2321,7 +2323,7 @@ def test_scheduler_export_failure_rewarns_every_n(tmp_path, monkeypatch, caplog)
     monkeypatch.setattr(surface_export, "export_surface_snapshot", _boom)
     n = runner._FAILURE_REWARN_EVERY
     levels: list[str] = []
-    with caplog.at_level(logging.DEBUG, logger="trade.infra.runner"):
+    with caplog.at_level(logging.DEBUG, logger="stockbot.app.runner"):
         for _ in range(n + 1):  # n+1 회 연속 실패
             caplog.clear()
             scheduler._export_once()
@@ -2439,7 +2441,7 @@ def _grade_doc(*candidates):
 
 
 def test_candidate_grade_projects_axes_and_basis_without_recomputation():
-    from trade.strategy.ranking.screeners import SCREENER_TAGS
+    from stockbot.strategies.ranking.screeners import SCREENER_TAGS
 
     doc = _grade_doc({
         "rank": 1, "symbol": "005930", "context_score": 82.0,
@@ -2487,7 +2489,7 @@ def test_candidate_grade_absent_and_broken_carry_reasons_not_c_grade():
 
 
 def test_screener_receipts_count_hits_and_first_death_gates_from_vocabulary():
-    from trade.strategy.ranking.screeners import (
+    from stockbot.strategies.ranking.screeners import (
         SCREENER_DEATH_INFIX,
         SCREENER_DEATH_TAGS,
         SCREENER_TAGS,
@@ -2521,7 +2523,7 @@ def test_screener_receipts_count_hits_and_first_death_gates_from_vocabulary():
 
 
 def test_screener_receipts_old_file_without_death_tags_says_so():
-    from trade.strategy.ranking.screeners import SCREENER_TAGS
+    from stockbot.strategies.ranking.screeners import SCREENER_TAGS
 
     doc = _grade_doc({"rank": 1, "symbol": "005930", "engine_votes": [SCREENER_TAGS[0]]})
     rec = surface_export.build_candidates_section(doc, "f.json", now=_NOW)["screener_receipts"]
@@ -2550,7 +2552,7 @@ def test_candidates_empty_sections_still_carry_vocab_and_items_shape():
 
 
 def test_read_sector_rs_absent_broken_and_present(tmp_path):
-    from trade.shared.paths import sector_rs_snapshot_path
+    from stockbot.shared.paths import sector_rs_snapshot_path
 
     # 부재 = honest-blank
     sec = surface_export._read_sector_rs(tmp_path, _NOW)
@@ -2623,7 +2625,7 @@ def test_build_intake_funnel_section_projects_and_sanitizes():
 
 
 def test_read_intake_summary_broken_on_wrong_schema(tmp_path):
-    from trade.shared.paths import intake_summary_path
+    from stockbot.shared.paths import intake_summary_path
 
     observe_dir = tmp_path / "observe"
     write_json(intake_summary_path(observe_dir), {"schema_version": "old.v0", "candidates": 1})
@@ -2642,9 +2644,8 @@ def test_build_surface_snapshot_includes_intake_funnel_absent_blank(tmp_path):
 def test_company_analysis_section_projects_same_quick_and_full_revision_and_isolates_damage(
     tmp_path,
 ):
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-    from trade.shared.paths import company_analysis_dir
-
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.shared.paths import company_analysis_dir
     from tests.unit.test_company_analysis import _analysis
 
     store = CompanyAnalysisStore(tmp_path)
@@ -2684,8 +2685,7 @@ _SUMMARY_ROW_KEYS = {
 
 def _analysis_summary_snapshot(tmp_path):
     """정본 1건을 저장하고 실제 export 스냅샷의 company_analysis 섹션을 돌려준다."""
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
     from tests.unit.test_company_analysis import _analysis
 
     CompanyAnalysisStore(tmp_path / "observe").save(_analysis())
@@ -2723,8 +2723,7 @@ def test_company_analysis_summary_row_is_much_smaller_than_the_full_section(tmp_
     """축소가 실제로 일어났는지 바이트로 확인한다(라벨만 바뀌고 크기가 그대로면 red)."""
     import json
 
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
     from tests.unit.test_company_analysis import _analysis
 
     observe = tmp_path / "observe"
@@ -2742,9 +2741,8 @@ def test_company_analysis_summary_row_is_much_smaller_than_the_full_section(tmp_
 
 def test_slim_company_analysis_section_keeps_the_health_envelope(tmp_path):
     """손상 섹션의 status/count/errors/blank_reason 계약은 축소로 바뀌지 않는다."""
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-    from trade.shared.paths import company_analysis_dir
-
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.shared.paths import company_analysis_dir
     from tests.unit.test_company_analysis import _analysis
 
     observe = tmp_path / "observe"
@@ -2779,7 +2777,7 @@ def test_summary_row_keeps_the_keys_the_unmodifiable_interpretation_brief_reads(
     종목 뉴스 노트(``full.news`` 의 ``title``/``published_at``)와 구조 지문을 만든다. 이 슬라이스는
     그 파일을 고칠 수 없으므로, 요약행이 그 두 키를 계속 실어야 한다는 사실을 **실행으로** 증명한다.
     """
-    from trade.observe.market_context import interpretation_brief as brief
+    from stockbot.analysis import interpretation_brief as brief
 
     snapshot, _section = _analysis_summary_snapshot(tmp_path)
     # 사실 축약기는 시장 컨텍스트가 있어야 동작한다(없으면 해석 자체를 생략) — 최소값만 채운다.
@@ -2805,7 +2803,8 @@ def test_summary_row_keeps_the_keys_the_unmodifiable_interpretation_brief_reads(
 def test_summary_row_mutation_breaks_the_unmodifiable_consumer(tmp_path):
     """뮤테이션 락(자기검증): 요약행에서 ``full.news`` 를 빼면 위 소비자 락이 red 가 된다."""
     import pytest
-    from trade.observe.market_context import interpretation_brief as brief
+
+    from stockbot.analysis import interpretation_brief as brief
 
     original = surface_export._COMPANY_ANALYSIS_SUMMARY_FULL_KEYS
     try:
@@ -2835,8 +2834,8 @@ def test_us_trader_advisor_reads_the_store_not_the_summary_section(tmp_path):
     소스는 ``CompanyAnalysisStore.load('US', symbol)`` 이다(us_trader_advisor.py:566,577,599).
     따라서 이 슬라이스의 요약행 축소와 **무관**하다 — 그 사실을 실행으로 고정한다.
     """
+    from stockbot.analysis import us_trader_advisor
     from tests.unit.test_company_analysis import _analysis
-    from us_trade.application import us_trader_advisor
 
     analysis = _analysis()
     facts = us_trader_advisor._facts_for(_CandidateStub(), _IdentityStub(), analysis)
@@ -2897,8 +2896,8 @@ def test_company_analysis_context_reaches_the_desk_from_todays_files_without_rea
     durable 분석은 손대지 않는다(SC-4 이전 revision 그대로). 그런데도 맥락이 붙어야 한다 —
     그것이 "분석을 다시 만들지 않아도 새 섹션이 뜬다"의 계약이다.
     """
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-    from trade.observe.providers.kis_sector_master import (
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.markets.kr.sources.kis_sector_master import (
         KisValueRow,
         KisValueSnapshot,
         MasterRow,
@@ -2907,13 +2906,12 @@ def test_company_analysis_context_reaches_the_desk_from_todays_files_without_rea
         save_sector_names_cache,
         save_value_master_cache,
     )
-    from trade.shared.paths import (
+    from stockbot.shared.paths import (
         kis_sector_master_cache_path,
         kis_sector_names_cache_path,
         kis_value_master_cache_path,
         sector_rs_snapshot_path,
     )
-
     from tests.unit.test_company_analysis import _analysis
 
     observe_dir = tmp_path / "observe"
@@ -3001,9 +2999,8 @@ def test_build_surface_snapshot_includes_honest_empty_company_analysis(tmp_path)
 
 
 def test_chart_series_section_projects_bar_identity_and_isolates_damage(tmp_path):
-    from trade.application.chart_series_store import ChartSeriesStore
-    from trade.shared.paths import chart_series_dir
-
+    from stockbot.analysis.chart_series_store import ChartSeriesStore
+    from stockbot.shared.paths import chart_series_dir
     from tests.unit.test_chart_series import _series
 
     store = ChartSeriesStore(tmp_path)
@@ -3029,9 +3026,8 @@ def test_chart_series_section_projects_bar_identity_and_isolates_damage(tmp_path
 def test_chart_series_section_can_project_only_pinned_revisions(tmp_path):
     from dataclasses import replace
 
-    from trade.application.build_chart_series import build_chart_series
-    from trade.application.chart_series_store import ChartSeriesStore
-
+    from stockbot.analysis.build_chart_series import build_chart_series
+    from stockbot.analysis.chart_series_store import ChartSeriesStore
     from tests.unit.test_chart_series import _bars, _series
 
     original = _series()
@@ -3068,9 +3064,8 @@ def test_chart_series_index_only_names_revisions_that_really_exist(tmp_path):
     뮤테이션(정본 revision 삭제)으로 그 약속이 지켜지는지 증명한다 — 파일이 없으면 행이 사라지고
     ``errors`` 에 사유가 남아야 한다(유령 행으로 남으면 화면이 빈 차트를 정상으로 오인한다).
     """
-    from trade.application.chart_series_store import ChartSeriesStore
-    from trade.shared.paths import chart_series_revision_path
-
+    from stockbot.analysis.chart_series_store import ChartSeriesStore
+    from stockbot.shared.paths import chart_series_revision_path
     from tests.unit.test_chart_series import _series
 
     series = _series()
@@ -3103,8 +3098,7 @@ def test_chart_series_index_memo_never_serves_a_different_file(tmp_path):
     """
     from dataclasses import replace as _replace
 
-    from trade.application.chart_series_store import ChartSeriesStore
-
+    from stockbot.analysis.chart_series_store import ChartSeriesStore
     from tests.unit.test_chart_series import _series
 
     original = _series()
@@ -3128,9 +3122,8 @@ def test_chart_series_index_memo_never_serves_a_different_file(tmp_path):
 
 def test_market_briefs_section_delivers_dates_and_names_the_history_owner(tmp_path):
     """S13-1 락: 스냅샷은 브리핑 **이력 본문**을 싣지 않고 날짜 + 소유자만 말한다."""
-    from trade.application.market_brief_store import MarketBriefStore
-    from trade.shared.contracts.market_brief import BriefKind
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
+    from stockbot.shared.contracts.market_brief import BriefKind
     from tests.unit.test_market_brief import _snapshot
 
     store = MarketBriefStore(tmp_path)
@@ -3152,7 +3145,7 @@ def test_market_briefs_section_delivers_dates_and_names_the_history_owner(tmp_pa
 
 def test_prior_network_axes_partial_read_matches_a_full_parse(tmp_path):
     """부분 판독이 전량 판독과 **같은 값**을 준다 + 형식이 다르면 폴백한다(S13 동반②)."""
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     document = {
         "schema_version": "surface_snapshot.v1",
@@ -3180,7 +3173,7 @@ def test_prior_network_axes_partial_read_matches_a_full_parse(tmp_path):
 
 def test_prior_network_axes_reads_the_carry_axes_without_a_full_parse(tmp_path, monkeypatch):
     """승계 축 판독이 부분 경로를 쓰고, 그 경로가 죽어도 전량 판독으로 **같은 답**을 낸다."""
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     axis = {"status": "OK", "rows": [{"symbol": "SPY"}]}
     write_json(
@@ -3311,7 +3304,7 @@ def test_build_surface_snapshot_includes_honest_empty_chart_series(tmp_path):
 
 
 def test_surface_command_receipts_projects_pending_timeout_as_unknown(tmp_path):
-    from trade.infra.surface_command_receipts import (
+    from stockbot.surface.surface_command_receipts import (
         CommandAction,
         SurfaceCommandReceipt,
         SurfaceCommandReceiptStore,
@@ -3336,12 +3329,12 @@ def test_surface_command_receipts_projects_pending_timeout_as_unknown(tmp_path):
 
 
 def test_surface_command_receipts_isolates_corrupt_sibling(tmp_path):
-    from trade.infra.surface_command_receipts import (
+    from stockbot.shared.paths import surface_command_receipts_dir
+    from stockbot.surface.surface_command_receipts import (
         CommandAction,
         SurfaceCommandReceipt,
         SurfaceCommandReceiptStore,
     )
-    from trade.shared.paths import surface_command_receipts_dir
 
     SurfaceCommandReceiptStore(tmp_path).create_pending(SurfaceCommandReceipt(
         request_id="req-ok",
@@ -3362,9 +3355,8 @@ def test_surface_command_receipts_isolates_corrupt_sibling(tmp_path):
 
 
 def test_market_briefs_does_not_reuse_previous_date_for_missing_kind(tmp_path):
-    from trade.application.market_brief_store import MarketBriefStore
-    from trade.shared.contracts.market_brief import BriefKind
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
+    from stockbot.shared.contracts.market_brief import BriefKind
     from tests.unit.test_market_brief import _snapshot
 
     MarketBriefStore(tmp_path).append(
@@ -3381,9 +3373,8 @@ def test_market_briefs_does_not_reuse_previous_date_for_missing_kind(tmp_path):
 
 
 def test_market_briefs_surface_preserves_intraday_sequence_history(tmp_path):
-    from trade.application.market_brief_store import MarketBriefStore
-    from trade.shared.contracts.market_brief import BriefKind
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
+    from stockbot.shared.contracts.market_brief import BriefKind
     from tests.unit.test_market_brief import _snapshot
 
     store = MarketBriefStore(tmp_path)
@@ -3402,9 +3393,8 @@ def test_market_briefs_surface_preserves_intraday_sequence_history(tmp_path):
 
 
 def test_surface_export_archives_structured_brief_independent_of_llm(tmp_path, monkeypatch):
-    from trade.application.market_brief_store import MarketBriefStore
-    from trade.shared.contracts.market_brief import BriefKind
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
+    from stockbot.shared.contracts.market_brief import BriefKind
     from tests.unit.test_market_brief import _snapshot
 
     snap = _snapshot()
@@ -3439,8 +3429,7 @@ def test_surface_export_skips_brief_when_scan_content_is_from_another_session(tm
     실사고(2026-08-16 일요일): 금요일(08-14) CLOSE 후보 파일의 scan_mode 로 session_date=08-16
     POSTMARKET 브리핑이 발행됐다. 계약 = candidates.trading_date ≠ 현재 세션 날짜면 발행 skip.
     """
-    from trade.application.market_brief_store import MarketBriefStore
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
     from tests.unit.test_market_brief import _snapshot
 
     snap = _snapshot()  # generated 2026-07-30(수) 세션
@@ -3473,8 +3462,7 @@ def test_surface_export_uses_briefing_session_for_stale_scan_gate(
     """장마감 다음 날 실행돼도 브리핑 발행·로그의 기준일은 완결 세션 날짜를 따른다."""
     import logging
 
-    from trade.application.market_brief_store import MarketBriefStore
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
     from tests.unit.test_market_brief import _snapshot
 
     snap = _snapshot(generated="2026-08-20T20:10:00+00:00")  # KST 08-21 05:10
@@ -3490,7 +3478,7 @@ def test_surface_export_uses_briefing_session_for_stale_scan_gate(
         lambda settings, now=None, allow_network_enrichment=True: snap,
     )
 
-    with caplog.at_level(logging.INFO, logger="trade.infra.surface_export"):
+    with caplog.at_level(logging.INFO, logger="stockbot.surface.surface_export"):
         surface_export.export_surface_snapshot(
             _settings(tmp_path), dest=tmp_path / "observe" / "surface_snapshot.json"
         )
@@ -3538,7 +3526,7 @@ def test_surface_export_skips_brief_on_a_confirmed_non_trading_session(tmp_path,
     """
     import logging
 
-    from trade.application.market_brief_store import MarketBriefStore
+    from stockbot.analysis.market_brief_store import MarketBriefStore
 
     snap = _holiday_snapshot("2026-08-17", generated="2026-08-17T00:10:00+00:00")  # KST 09:10
     calendar = _FakeKrHolidayCalendar({"20260817": False, "20260818": True})
@@ -3549,7 +3537,7 @@ def test_surface_export_skips_brief_on_a_confirmed_non_trading_session(tmp_path,
     )
     monkeypatch.setattr(surface_export, "_kr_holiday_calendar_or_none", lambda: calendar)
 
-    with caplog.at_level(logging.INFO, logger="trade.infra.surface_export"):
+    with caplog.at_level(logging.INFO, logger="stockbot.surface.surface_export"):
         surface_export.export_surface_snapshot(
             _settings(tmp_path), dest=tmp_path / "observe" / "surface_snapshot.json"
         )
@@ -3590,7 +3578,7 @@ def test_surface_export_still_publishes_when_the_trading_day_is_not_confirmed_cl
     조회 예외까지 흡수하는 이유: XKRX 세션 범위는 구성 시점 기준 ±1년이라 장수 프로세스가 경계를
     넘으면 ``DateOutOfBounds`` 가 나는데, 전파시키면 브리핑 한 건 때문에 표면 스냅샷 전체를 잃는다.
     """
-    from trade.application.market_brief_store import MarketBriefStore
+    from stockbot.analysis.market_brief_store import MarketBriefStore
 
     snap = _holiday_snapshot("2026-08-17", generated="2026-08-17T00:10:00+00:00")
     monkeypatch.setattr(
@@ -3614,8 +3602,7 @@ def test_market_briefs_section_marks_a_confirmed_non_trading_session(tmp_path, m
     발행 게이트는 앞으로를 막지만 2026-08-17 실물 4건은 원장에 남는다(삭제 금지). 소비자가 구분할
     수 있도록 선택 날짜와 이력 날짜에 확정 휴장 여부를 실어 준다 — 기존 키는 하나도 바꾸지 않는다.
     """
-    from trade.application.market_brief_store import MarketBriefStore
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
     from tests.unit.test_market_brief import _snapshot
 
     store = MarketBriefStore(tmp_path)
@@ -3655,8 +3642,7 @@ def test_market_briefs_section_does_not_fabricate_a_non_trading_flag(
     tmp_path, monkeypatch, calendar_factory,
 ):
     """모름·미가용·조회예외는 False — 확정 휴장(``is False``)만 True 다(날조 0)."""
-    from trade.application.market_brief_store import MarketBriefStore
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
     from tests.unit.test_market_brief import _snapshot
 
     MarketBriefStore(tmp_path).append(
@@ -3671,8 +3657,7 @@ def test_market_briefs_section_does_not_fabricate_a_non_trading_flag(
 
 def test_market_briefs_section_reads_the_real_exchange_calendar_for_2026_08_17(tmp_path):
     """회귀 앵커: 주입 없이 **실 XKRX** 로도 광복절 대체공휴일이 비거래일로 표시된다."""
-    from trade.application.market_brief_store import MarketBriefStore
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
     from tests.unit.test_market_brief import _snapshot
 
     MarketBriefStore(tmp_path).append(
@@ -3703,8 +3688,7 @@ def test_surface_export_holiday_calendar_is_constructed_once_per_process(monkeyp
 
 
 def test_surface_export_can_reproject_without_creating_market_brief(tmp_path, monkeypatch):
-    from trade.application.market_brief_store import MarketBriefStore
-
+    from stockbot.analysis.market_brief_store import MarketBriefStore
     from tests.unit.test_market_brief import _snapshot
 
     snap = _snapshot()
@@ -3770,8 +3754,8 @@ def test_surface_finalize_is_idempotent_for_derived_metadata(tmp_path):
 
 
 def test_build_surface_snapshot_reads_durable_intake_summary(tmp_path):
-    from trade.entry.scenario_intake import scenarios_from_candidates
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.scenario.scenario_intake import scenarios_from_candidates
+    from stockbot.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
@@ -4179,7 +4163,7 @@ def test_shadow_position_sleeve_absent_is_unknown_not_day():
 
 def test_shadow_position_sleeve_ignores_promoted_strategy_id():
     """슬리브는 **진입 시점** 라벨 소유 — 승격 후 strategy_id 로 덮어쓰지 않는다."""
-    from trade.strategy.strategy_spec import entry_style_label
+    from stockbot.strategies.strategy_spec import entry_style_label
     rec = _shadow_pos_record("005930")
     rec["position"]["strategy_id"] = "S04_swing_breakout"
     rec["position"]["style_at_entry"] = "DAY"
@@ -4203,7 +4187,7 @@ def test_shadow_position_sleeve_unrecognized_value_keeps_source_name():
 
 def test_shadow_position_core_book_row_keeps_core_sleeve():
     """CORE 장부 행이 같은 view 를 타면 CORE 로 나온다(SLEEVES 어휘 SSOT — DAY/SWING 로 강등 0)."""
-    from trade.shared.contracts.candidate_schema import SLEEVES
+    from stockbot.shared.contracts.candidate_schema import SLEEVES
     assert "CORE" in SLEEVES
     rec = _shadow_pos_record("005930")
     rec["position"]["style_at_entry"] = "CORE"
@@ -4416,7 +4400,7 @@ def test_market_context_never_crosses_trading_date(tmp_path):
 def _write_fallback_file(tmp_path, *, kospi_trend="bull") -> None:
     """market_context_builder.refresh_market_context_cache_fallback 산출물 형태를 직접 write
     (그 함수 자체의 정확성은 test_market_context_builder.py 소관 — 여기는 소비 측만 검증)."""
-    from trade.shared.paths import market_context_fallback_path
+    from stockbot.shared.paths import market_context_fallback_path
 
     fb = {
         "asof_session": "2026-07-22",
@@ -4649,7 +4633,7 @@ class _StubIndexProvider:
 
 
 def _index_snapshot(*quotes, blank_reason=None, fetched_at="2026-06-15T03:00:00+00:00"):
-    from trade.observe.providers.kis_index_realtime import IndexSnapshot
+    from stockbot.markets.kr.sources.kis_index_realtime import IndexSnapshot
 
     return IndexSnapshot(
         quotes=tuple(quotes),
@@ -4660,7 +4644,7 @@ def _index_snapshot(*quotes, blank_reason=None, fetched_at="2026-06-15T03:00:00+
 
 
 def _quote(code, name, current, change=1.0, change_pct=0.5):
-    from trade.observe.providers.kis_index_realtime import IndexQuote
+    from stockbot.markets.kr.sources.kis_index_realtime import IndexQuote
 
     return IndexQuote(code=code, name=name, current=current, change=change, change_pct=change_pct)
 
@@ -4690,7 +4674,7 @@ def test_kr_index_live_projects_suspect_verdict_with_raw_values(tmp_path):
     화면(desk 통합 지수 보드·업종 표)은 이 두 필드로 "수치 대신 사유"를 낸다 — 투영에서 빠지면
     가드가 있어도 화면은 계속 의심값을 사실처럼 띄운다(생산자만 있고 소비자 0 = 없는 것과 같다).
     """
-    from trade.observe.providers.kis_index_realtime import IndexQuote
+    from stockbot.markets.kr.sources.kis_index_realtime import IndexQuote
 
     suspect = IndexQuote(
         code="0001", name="종합", current=6595.45, change=1001.89, change_pct=17.91,
@@ -4794,7 +4778,7 @@ def test_non_enrich_export_carries_prior_observed_network_axes(tmp_path, monkeyp
     분석 1건마다 최대 60초 blank 였다. 계약 = 관측 축은 원본 fetched_at 그대로 승계, 직전 값이
     없는 축만 기존 honest blank.
     """
-    from trade.shared.paths import surface_snapshot_path
+    from stockbot.shared.paths import surface_snapshot_path
 
     settings = _settings(tmp_path)
     observe_dir = tmp_path / "observe"
@@ -4890,7 +4874,7 @@ def test_non_enrich_export_repairs_carried_nxt_premarket_zero_index(tmp_path, mo
 
 def test_dashboard_reader_passes_kr_index_live_through(tmp_path):
     """대시보드 판독층이 섹션을 통과시킨다 — 화이트리스트 누락 시 화면에서 조용히 사라진다."""
-    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+    from stockbot.surface.dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
 
     assert "kr_index_live" in _SECTION_KEYS
     surface_export.export_surface_snapshot(_settings(tmp_path), now=_NOW)
@@ -4908,7 +4892,7 @@ def test_interpretation_facts_consume_realtime_kr_index():
     완료봉 기반 ``국면`` 블록과 **분리**돼야 한다 — 나이가 다른 사실을 한 묶음에 넣으면 모델이
     어느 쪽이 지금인지 구분하지 못한다(미국선물 축과 동일 규율).
     """
-    from trade.observe.market_context.interpretation_brief import _facts_from_snapshot
+    from stockbot.analysis.interpretation_brief import _facts_from_snapshot
 
     snap = {
         "candidates": {"items": [{"symbol": "005930"}],
@@ -4937,7 +4921,7 @@ def test_interpretation_facts_consume_realtime_kr_index():
 
 def test_interpretation_facts_report_missing_realtime_index_reason():
     """실시간 지수를 못 받으면 사유가 모델 입력에 그대로 간다 — 빈칸을 종가로 메우지 않게."""
-    from trade.observe.market_context.interpretation_brief import _facts_from_snapshot
+    from stockbot.analysis.interpretation_brief import _facts_from_snapshot
 
     facts = _facts_from_snapshot({
         "candidates": {"items": [{"symbol": "005930"}],
@@ -4970,7 +4954,7 @@ class _StubUsProvider:
 
 
 def _us_snapshot(*quotes, fetched_at="2026-06-15T03:00:00+00:00", blank_reason=None):
-    from trade.observe.providers.kis_us_realtime import UsQuoteSnapshot
+    from stockbot.markets.us.sources.kis_us_realtime import UsQuoteSnapshot
 
     return UsQuoteSnapshot(
         quotes=tuple(quotes),
@@ -4981,7 +4965,7 @@ def _us_snapshot(*quotes, fetched_at="2026-06-15T03:00:00+00:00", blank_reason=N
 
 
 def _us_quote(symbol, label, current, prev_close):
-    from trade.observe.providers.kis_us_realtime import UsQuote
+    from stockbot.markets.us.sources.kis_us_realtime import UsQuote
 
     change = current - prev_close
     return UsQuote(symbol=symbol, label=label, current=current, prev_close=prev_close,
@@ -5080,7 +5064,7 @@ def test_interpretation_facts_consume_realtime_us_index_and_sectors():
     전일 확정 종가(``전일_미장``)와 **분리**돼야 한다 — 나이가 다른 사실을 한 묶음에 넣으면
     모델이 어느 쪽이 지금인지 구분하지 못한다(미국선물·국장지수 축과 동일 규율).
     """
-    from trade.observe.market_context.interpretation_brief import _facts_from_snapshot
+    from stockbot.analysis.interpretation_brief import _facts_from_snapshot
 
     facts = _facts_from_snapshot({
         "candidates": {"items": [{"symbol": "005930"}],
@@ -5110,7 +5094,7 @@ def test_interpretation_facts_consume_realtime_us_index_and_sectors():
 
 def test_interpretation_facts_report_missing_realtime_us_reason():
     """실시간 미장을 못 받으면 사유가 모델 입력에 그대로 간다 — 빈칸을 종가로 메우지 않게."""
-    from trade.observe.market_context.interpretation_brief import _facts_from_snapshot
+    from stockbot.analysis.interpretation_brief import _facts_from_snapshot
 
     facts = _facts_from_snapshot({
         "candidates": {"items": [{"symbol": "005930"}],
@@ -5134,7 +5118,7 @@ def test_interpretation_fingerprint_tracks_realtime_us_axes():
 
     입력에 넣고도 지문에서 빠뜨리면 "넣었는데 반영 안 되는" 상태가 된다(배선 미완료의 전형).
     """
-    from trade.observe.market_context.interpretation_brief import _fingerprint
+    from stockbot.analysis.interpretation_brief import _fingerprint
 
     def snap(index_at, sectors_at):
         return {"candidates": {"created_at_utc": "T0"},
@@ -5427,7 +5411,7 @@ class _StubNightProvider:
         self.calls: list[tuple] = []
 
     def snapshot(self, *, us_futures_pcts=(), us_futures_observed_at=None, now=None):
-        from trade.observe.providers import night_market as nm
+        from stockbot.markets.kr.sources import night_market as nm
 
         self.calls.append(tuple(us_futures_pcts))
         self.observed_ats = getattr(self, "observed_ats", [])
@@ -5568,7 +5552,7 @@ def test_build_surface_snapshot_includes_kr_night_live(tmp_path, monkeypatch):
 
 def test_dashboard_reader_passes_kr_night_live_through(tmp_path, monkeypatch):
     """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
-    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+    from stockbot.surface.dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
 
     assert "kr_night_live" in _SECTION_KEYS
     monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
@@ -5626,7 +5610,7 @@ class _StubRaceProvider:
         self.calls = 0
 
     def snapshot(self, **_kw):
-        from trade.observe.providers import benchmark_race as br
+        from stockbot.analysis import benchmark_race as br
 
         self.calls += 1
         return br.BenchmarkRaceSnapshot(
@@ -5752,7 +5736,7 @@ def test_offline_refresh_marks_benchmark_race_not_requested(tmp_path):
 
 def test_dashboard_reader_passes_benchmark_race_through(tmp_path, monkeypatch):
     """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
-    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+    from stockbot.surface.dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
 
     assert "benchmark_race" in _SECTION_KEYS
     monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
@@ -5778,7 +5762,7 @@ class _StubMacroProvider:
         self.calls = 0
 
     def snapshot(self, **_kw):
-        from trade.observe.providers import ecos_macro as em
+        from stockbot.markets.kr.sources import ecos_macro as em
 
         self.calls += 1
         return em.EcosMacroSnapshot(
@@ -5927,7 +5911,7 @@ def test_offline_refresh_marks_macro_kr_not_requested(tmp_path):
 
 def test_dashboard_reader_passes_macro_kr_through(tmp_path, monkeypatch):
     """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
-    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+    from stockbot.surface.dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
 
     assert "macro_kr" in _SECTION_KEYS
     monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
@@ -5962,7 +5946,7 @@ class _StubCustomsProvider:
         self.calls = 0
 
     def snapshot(self, **_kw):
-        from trade.observe.providers import customs_trade as ct
+        from stockbot.markets.kr.sources import customs_trade as ct
 
         self.calls += 1
         rows = (
@@ -6115,7 +6099,7 @@ def test_customs_trade_blank_is_honest_when_the_provider_breaks(tmp_path, monkey
 
 def test_customs_trade_blank_mirrors_the_provider_constants():
     """빈 섹션의 하드코딩 문자열이 provider 상수에서 발산하지 않는다(§6 drift 가드)."""
-    from trade.observe.providers import customs_trade as ct
+    from stockbot.markets.kr.sources import customs_trade as ct
 
     blank = surface_export._customs_trade_blank("reason")
     assert blank["schema"] == ct.CUSTOMS_TRADE_SCHEMA
@@ -6154,7 +6138,7 @@ def test_offline_refresh_marks_customs_trade_not_requested(tmp_path):
 
 def test_dashboard_reader_passes_customs_trade_through(tmp_path, monkeypatch):
     """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
-    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+    from stockbot.surface.dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
 
     assert "customs_trade" in _SECTION_KEYS
     monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
@@ -6210,7 +6194,7 @@ def test_yahoo_daily_fetch_isolates_one_failed_symbol(monkeypatch):
     assert set(out) == {"BRK-B", "^GSPC"}       # 실패 심볼은 키 누락으로 표현(빈 dict 위장 아님)
     assert out["BRK-B"]["chart"]["result"][0]["meta"]["symbol"] == "BRK-B"
 def test_briefing_session_uses_latest_completed_anchor_and_preserves_stale_source_dates() -> None:
-    from trade.infra.surface_export import build_briefing_session_section
+    from stockbot.surface.surface_export import build_briefing_session_section
 
     section = build_briefing_session_section(
         candidates={
@@ -6336,7 +6320,7 @@ def test_build_surface_snapshot_includes_external_context_features(tmp_path):
 
 def test_surface_snapshot_projects_external_context_rows_for_watched_symbols(tmp_path):
     """워치리스트 종목에 저장 분석이 있으면 그룹 점수·커버리지가 표면에 실린다."""
-    from trade.application.company_analysis_store import CompanyAnalysisStore
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
 
     sdir = _state_dir(tmp_path)
     WatchlistCurationStore(watchlist_path(sdir)).save(
@@ -6357,8 +6341,8 @@ def test_surface_snapshot_projects_external_context_rows_for_watched_symbols(tmp
     assert row["quality_status"] == "INSUFFICIENT_COVERAGE"
     assert row["aggregate_score"] is not None
     # durable 번들이 남아 후속 소비자(분석 맥락·판단 배선)가 같은 사실을 읽는다.
-    from trade.shared.paths import external_context_bundles_path
-    from trade.shared.utils.atomic_json import read_json_or_none
+    from stockbot.shared.paths import external_context_bundles_path
+    from stockbot.shared.utils.atomic_json import read_json_or_none
 
     doc = read_json_or_none(external_context_bundles_path(sdir))
     assert doc["schema"] == "external_context_bundles.v1"
@@ -6367,12 +6351,11 @@ def test_surface_snapshot_projects_external_context_rows_for_watched_symbols(tmp
 
 def _analysis_with_investor_flow():
     """저장 정본 + 일별 수급 시계열(외인·기관 3 연속 동반 순매수)."""
-    from trade.shared.contracts.company_analysis import (
+    from stockbot.shared.contracts.company_analysis import (
         InvestorFlowRow,
         InvestorFlowSeries,
     )
-    from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
-
+    from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
     from tests.unit.test_company_analysis import _analysis
 
     base = _analysis()
@@ -6418,7 +6401,7 @@ def _analysis_with_investor_flow():
 
 def test_dashboard_reader_passes_external_context_features_through(tmp_path):
     """판독층 화이트리스트 누락 = 화면에서 조용히 사라짐. 봇-off 미러도 같은 키를 유지한다."""
-    from dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
+    from stockbot.surface.dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
 
     assert "external_context_features" in _SECTION_KEYS and "signal_scorecard" in _SECTION_KEYS
     surface_export.export_surface_snapshot(
@@ -6439,7 +6422,7 @@ def test_dashboard_reader_passes_external_context_features_through(tmp_path):
 
 def test_watchlist_disclosure_projection_keeps_row_level_retention_facts(tmp_path):
     """행 단위 보존 격리 결과(UNDATED·사유)가 표면 화이트리스트에서 걸러지지 않는다."""
-    from trade.shared.paths import watchlist_disclosures_path
+    from stockbot.shared.paths import watchlist_disclosures_path
 
     observe = tmp_path / "observe"
     write_json(watchlist_disclosures_path(observe), {
@@ -6464,7 +6447,7 @@ def test_watchlist_disclosure_projection_keeps_row_level_retention_facts(tmp_pat
 
 def test_macro_release_projection_carries_the_collection_time(tmp_path):
     """해석 산출에는 없는 **수집 시각**을 함께 싣는다 — 결정 피처의 PIT 게이트가 그것만 쓴다."""
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     state = tmp_path / "state"
     row = {
@@ -6497,7 +6480,7 @@ def test_macro_projection_splits_foreign_schedule_from_the_us_axis(tmp_path):
     섞으면 미장 카드가 국가 표기 없이 유로존 항목을 미국 일정처럼 보여주고, 버리면 owner 가
     수집한 사실이 화면에서 사라진다(§3-O⑤ 숨김 금지).
     """
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     state = tmp_path / "state"
     store = MacroReleaseStore(state / "macro_releases.sqlite3")
@@ -6552,7 +6535,7 @@ def test_macro_projection_splits_foreign_schedule_from_the_us_axis(tmp_path):
 
 def test_kr_calendar_rows_stay_with_their_own_card_not_the_foreign_axis(tmp_path):
     """KR 발표(W4-P0b mods.go.kr)는 전용 카드가 소유한다 — 해외 축에 겹쳐 실으면 두 번 뜬다."""
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     state = tmp_path / "state"
     rows = [
@@ -6589,7 +6572,7 @@ def test_kr_calendar_rows_stay_with_their_own_card_not_the_foreign_axis(tmp_path
 
 def test_macro_release_projection_carries_reaction_and_consensus_provenance(tmp_path):
     """반응 수집기(DERIVED 스냅샷)가 접힌 이벤트의 타임라인·근거·PIT 증빙이 화면 계약까지 온다."""
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     state = tmp_path / "state"
     store = MacroReleaseStore(state / "macro_releases.sqlite3")
@@ -6640,7 +6623,7 @@ def test_macro_release_projection_carries_reaction_and_consensus_provenance(tmp_
 def test_macro_projection_upcoming_history_and_first_arrival(tmp_path):
     """①다음 발표(upcoming) = 예상(설문/모델)과 함께 별도 목록 ②반응 이력 = kind 별 관측 분포
     ③도착시각 = actual 이 **처음** 관측된 캡처 시각(감사 A5 — 매 사이클 전진 금지)."""
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     state = tmp_path / "state"
     store = MacroReleaseStore(state / "macro_releases.sqlite3")
@@ -6756,7 +6739,7 @@ def test_macro_projection_upcoming_history_and_first_arrival(tmp_path):
 
 
 def test_macro_release_projection_excludes_future_schedules_and_sorts_recent_first(tmp_path):
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     state = tmp_path / "state"
     captured = "2026-08-26T01:00:00+00:00"
@@ -6867,15 +6850,14 @@ def test_superseded_research_lineage_does_not_flip_sections_to_broken(tmp_path):
     만료)을 그대로 태워 생산자→소비자→health 경로를 확인한다."""
     from dataclasses import replace
 
-    from trade.application.build_instrument_workspace import build_instrument_workspace_section
-    from trade.application.build_trading_scenario_view import (
+    from stockbot.analysis.build_instrument_workspace import build_instrument_workspace_section
+    from stockbot.analysis.build_trading_scenario_view import (
         build_trading_scenario_views_section,
     )
-    from trade.application.nominate_candidate import (
+    from stockbot.analysis.nominate_candidate import (
         EvaluationRequestState,
         ScenarioEvaluationStore,
     )
-
     from tests.unit.test_auto_detail import _request
 
     old_bar = "bars_aaaaaaaaaaaaaaaaaaaaaaaa"

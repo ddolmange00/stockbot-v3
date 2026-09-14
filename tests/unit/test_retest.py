@@ -7,7 +7,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-from trade.entry.retest import (
+
+from stockbot.entry.retest import (
     break_failed,
     break_observed,
     hold_above_n_bars,

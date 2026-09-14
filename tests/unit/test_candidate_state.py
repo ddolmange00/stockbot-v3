@@ -4,11 +4,11 @@ from __future__ import annotations
 import itertools
 from types import SimpleNamespace
 
-from trade.infra.runtime.candidate_state import (
+from stockbot.app.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,
 )
-from trade.infra.runtime.observe_loop import _observe_decision
+from stockbot.app.runtime.observe_loop import _observe_decision
 
 
 def _derive(gate_allowed, would_trigger, invalidated, activated, expired=False):

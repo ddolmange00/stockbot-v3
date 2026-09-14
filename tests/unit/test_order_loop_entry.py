@@ -16,12 +16,10 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
-from trade.entry.conviction import ConvictionParams
-from trade.execute.order_state_machine import OrderState
-from trade.execute.shadow_broker import OrderType, Side
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.observe_loop import _dry_run_entry
-from trade.infra.runtime.order_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.observe_loop import _dry_run_entry
+from stockbot.app.runtime.order_loop import (
     LoopLedger,
     _build_position_on_fill,
     _evaluate_and_submit_entry,
@@ -30,20 +28,22 @@ from trade.infra.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
-from trade.manage.keys import make_position_key
-from trade.manage.models import Position, PositionState
-from trade.observe.feed.replay_feed import NullIndicatorFeed
-from trade.shared.contracts.candidate_schema import (
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.execution.brokers.shadow_broker import OrderType, Side
+from stockbot.execution.order_state_machine import OrderState
+from stockbot.market_data.feed.replay_feed import NullIndicatorFeed
+from stockbot.position.keys import make_position_key
+from stockbot.position.models import Position, PositionState
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.kis.auth import KisAuthError
-from trade.shared.kis.transport import KisApiError
-from trade.shared.utils.atomic_json import read_jsonl
-from trade.shared.utils.env_loader import Settings
-
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.kis.auth import KisAuthError
+from stockbot.shared.kis.transport import KisApiError
+from stockbot.shared.utils.atomic_json import read_jsonl
+from stockbot.shared.utils.env_loader import Settings
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -279,7 +279,7 @@ def test_live_default_builds_live_indicator_feed(tmp_path):
     KisIndicatorFeed (rvol/atr live -> activation can fire -> live entries have real data) AND the
     paired KOSPI regime LABEL feed. The structural-0 NullIndicatorFeed is the opt-out
     (--no-live-indicators)."""
-    from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
+    from stockbot.markets.kr.feed.kis_indicator_feed import KisIndicatorFeed
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(runtime)  # no indicators, no factory -> live prod default
@@ -315,7 +315,7 @@ def test_entry_fires_in_bear_regime(tmp_path):
     """Regime is NOT a gate (2026-06-15 섀도우 기본거래 전환): a valid candidate activates AND
     would_trigger even in a BEAR market — the down-market regime is recorded as a cohort label,
     never blocks the entry. This is the behaviour the user demanded: 하락장이라고 안 막는다."""
-    from trade.observe.market_context.kospi_regime import KospiRegime
+    from stockbot.markets.kr.market_context.kospi_regime import KospiRegime
     bear = KospiRegime(price=7000.0, ma20=8000.0, return_20d_pct=-12.0)  # below MA, negative return
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -339,7 +339,7 @@ def test_c1b_b_grade_immediate_demoted_no_market_buy(tmp_path):
     score<3(B등급) — 동일 입력이 A등급 강제 시 시장가 BUY 를 내는데(아래 test_stub_indicator_...),
     기본 등급에선 IMMEDIATE 가 QUEUE 로 강등돼 **시장가 제출 0**. eval row 에 강등 provenance 스탬프.
     지정가/사다리 경로(리테스트 leg)는 허용 — 금지는 시장가 추격뿐이므로 MARKET 부재만 단정한다."""
-    from trade.entry.conviction import ConvictionParams as _CP
+    from stockbot.entry.conviction import ConvictionParams as _CP
 
     runtime, rt, _ = _rt(tmp_path, conviction_params=_CP())  # 기본 등급 경계(a_min=3) = 실전 값
     report = order_tick(
@@ -481,7 +481,7 @@ def test_loose_entry_order_observe_parity_and_risk_engine_traversal(tmp_path):
 
 
 def test_loose_live_gross_gate_uses_whole_plan_not_only_first_leg(tmp_path):
-    from trade.risk.risk_engine import RiskParams
+    from stockbot.risk.risk_engine import RiskParams
 
     runtime, rt, _ = _rt(
         tmp_path,
@@ -1049,7 +1049,7 @@ def test_duplicate_candidate_rows_submit_once(tmp_path):
 
 def _make_decision(run_id: str, *, entry: float = 72600.0, stop: float = 71000.0):
     """A minimal ENTER_NOW EntryDecision for the deferred-fill unit tests."""
-    from trade.shared.contracts.entry_decision_schema import (
+    from stockbot.shared.contracts.entry_decision_schema import (
         SCHEMA_VERSION,
         EntryAction,
         EntryDecision,
@@ -1072,8 +1072,8 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     intent with its commit_price). The 2nd candidate's projected gross = committed 9.4% + proposed
     19.6% = ~29% > 25% → hard-blocked BEFORE submit (so it never reaches the broker). Same growth
     mechanism as the committed_open commitments, applied to notional."""
-    from trade.infra.runtime.order_loop import LoopLedger
-    from trade.risk.risk_engine import RiskParams
+    from stockbot.app.runtime.order_loop import LoopLedger
+    from stockbot.risk.risk_engine import RiskParams
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -1106,7 +1106,7 @@ def _resting_intent(symbol="005930", *, qty=30, commit=72600.0, stop=52600.0, pr
     """A submitted-but-not-yet-built (resting/in-flight) BUY intent with a deterministic planned
     risk (commit_price - stop_loss) * qty. ``priced=False`` = a legacy pre-RG-M2 intent with NO
     commit_price (planned risk uncomputable → 0 heat contribution)."""
-    from trade.manage.position_store import OpenBuyIntent
+    from stockbot.position.position_store import OpenBuyIntent
 
     return OpenBuyIntent(
         order_id=f"paper-20260530060000-ab12:{symbol}:entry:resting",
@@ -1117,7 +1117,7 @@ def _resting_intent(symbol="005930", *, qty=30, commit=72600.0, stop=52600.0, pr
 
 
 def _heat_rt(tmp_path, *, heat_pct=5.0):
-    from trade.risk.risk_engine import RiskParams
+    from stockbot.risk.risk_engine import RiskParams
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -1296,7 +1296,7 @@ def test_tier_derived_from_market_cap_reaches_sizer(tmp_path):
 
     P0-4: micro 2.5xATR stop = 3.44% > DAY 3% 상한 → 이 tier-derivation 검증만 하려 손절폭 상한을
     넓게(0.49) 연 runtime 사용(손절폭 게이트 자체는 test_order_loop_entry 별도 케이스에서 검증)."""
-    from trade.risk.risk_engine import RiskParams
+    from stockbot.risk.risk_engine import RiskParams
     runtime, rt, _ = _rt(tmp_path, risk_params=RiskParams(max_stop_pct_day=0.49))
     ledger = LoopLedger()
     cand = _candidate()
@@ -1391,7 +1391,7 @@ def test_entry_rejected_when_decision_has_no_strategy_id(tmp_path, monkeypatch):
     """R1: is_entering ∧ strategy_id=None → submitted=False·reason=no_registered_strategy (shadow
     `_open` 미러). RiskEngine/decider 무접촉 — 제출 직전 게이트 1블록. decider 를 strategy_id=None
     엔터링 결정으로 몽키패치해(등록 playbook 이 전부 registry 에 있어 실 candidate 로는 재현 불가) 게이트만 격리."""
-    from trade.shared.contracts.entry_decision_schema import (
+    from stockbot.shared.contracts.entry_decision_schema import (
         SCHEMA_VERSION,
         EntryAction,
         EntryDecision,
@@ -1426,7 +1426,7 @@ def test_entry_rejected_when_decision_has_no_strategy_id(tmp_path, monkeypatch):
 def test_pullback_limit_entry_rejected_when_no_strategy_id(tmp_path, monkeypatch):
     """R1 검수 S3-2: 게이트는 action-불문 단일 제출 경로 앞 — ENTER_LIMIT_PULLBACK(+None)도
     resting LIMIT 제출 자체가 일어나지 않는다(회귀 가드)."""
-    from trade.shared.contracts.entry_decision_schema import (
+    from stockbot.shared.contracts.entry_decision_schema import (
         SCHEMA_VERSION,
         EntryAction,
         EntryDecision,
@@ -1505,7 +1505,7 @@ def test_entry_tick_clock_wins_over_wall_clock(tmp_path, monkeypatch):
     """
     from datetime import datetime as _dt
 
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     # 실벽시계 = KST 12:00(점심 창 정중앙·UTC 03:00) 로 고정
     lunch_utc = _dt(2026, 5, 29, 3, 0, tzinfo=UTC)

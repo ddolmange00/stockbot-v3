@@ -8,10 +8,9 @@ import json
 from datetime import UTC, date, datetime
 
 import pytest
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.us_calendar import UsTradingCalendar
 
-from us_trade.observe.providers.us_ohlcv_backfill import (
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.markets.us.sources.us_ohlcv_backfill import (
     BACKFILL_REVISION,
     BASIS_AGREED,
     BASIS_SEAM,
@@ -32,8 +31,9 @@ from us_trade.observe.providers.us_ohlcv_backfill import (
     spool_months,
     universe_digest,
 )
-from us_trade.observe.providers.us_ohlcv_history_store import UsMarketOhlcvStore
-from us_trade.observe.providers.yf_bar_provider import BulkBarsResult
+from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
+from stockbot.markets.us.sources.yf_bar_provider import BulkBarsResult
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 _CAL = UsTradingCalendar()
 _NOW = datetime(2026, 7, 11, 2, 0, tzinfo=UTC)
@@ -368,7 +368,7 @@ class TestMergePhase:
         store = _store(tmp_path)
         spool, _dates, progress = _complete_spool(tmp_path)
         progress.batch_count += 1  # 아직 안 받은 배치가 하나 있다
-        from us_trade.observe.providers.us_ohlcv_backfill import save_progress
+        from stockbot.markets.us.sources.us_ohlcv_backfill import save_progress
 
         save_progress(spool, progress)
         with pytest.raises(UsOhlcvBackfillError, match="fetch incomplete"):
@@ -449,7 +449,7 @@ class TestMergePhase:
             {f"S{i:03d}": (DailyBar(holiday, 1.0, 1.5, 0.9, 1.2, 10.0),) for i in range(4)},
             start="20260701", end="20260710",
         )
-        from us_trade.observe.providers.us_ohlcv_backfill import save_progress
+        from stockbot.markets.us.sources.us_ohlcv_backfill import save_progress
 
         save_progress(
             spool,

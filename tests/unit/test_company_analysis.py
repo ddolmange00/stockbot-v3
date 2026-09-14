@@ -5,7 +5,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from trade.shared.contracts.company_analysis import (
+
+from stockbot.shared.contracts.company_analysis import (
     AnalysisFact,
     CompanyAnalysis,
     CompanyAnalysisContractError,
@@ -42,7 +43,7 @@ from trade.shared.contracts.company_analysis import (
     parse_company_analysis,
     summarize_consensus_targets,
 )
-from trade.shared.contracts.instrument_evidence import (
+from stockbot.shared.contracts.instrument_evidence import (
     EvidenceHealth,
     InstrumentEvidence,
     SourceEvidence,
@@ -312,7 +313,7 @@ def test_company_analysis_accepts_multiple_periods_only_when_manifest_pins_membe
 
 # ── 파생 밸류에이션 저장(자동매매 참조 정본 — UI 재계산 아님) ────────────────────
 def test_compute_valuation_derives_per_and_leaves_pbr_missing() -> None:
-    from trade.shared.contracts.company_analysis import compute_valuation
+    from stockbot.shared.contracts.company_analysis import compute_valuation
 
     analysis = _analysis()
     val = compute_valuation(analysis.market_snapshot, analysis.financial_periods)
@@ -325,7 +326,7 @@ def test_compute_valuation_derives_per_and_leaves_pbr_missing() -> None:
 
 
 def test_compute_valuation_none_when_no_price_or_financials() -> None:
-    from trade.shared.contracts.company_analysis import compute_valuation
+    from stockbot.shared.contracts.company_analysis import compute_valuation
 
     analysis = _analysis()
     assert compute_valuation(None, analysis.financial_periods) is None
@@ -334,7 +335,7 @@ def test_compute_valuation_none_when_no_price_or_financials() -> None:
 
 def test_compute_valuation_uses_latest_annual_eps_even_when_quarterly_present() -> None:
     """분기(YTD EPS)가 섞여도 PER 은 최신 연간 EPS 로만 계산한다(순서 의존·왜곡 제거)."""
-    from trade.shared.contracts.company_analysis import compute_valuation
+    from stockbot.shared.contracts.company_analysis import compute_valuation
 
     base = _analysis()
     annual = base.financial_periods[0]  # 2025FY, eps=5500, source_revision pinned
@@ -351,7 +352,7 @@ def test_compute_valuation_uses_latest_annual_eps_even_when_quarterly_present() 
 
 def test_compute_valuation_none_when_only_quarterly_periods() -> None:
     """연간이 없고 분기만 있으면 PER 을 내지 않는다(YTD EPS 로 지어내지 않음)."""
-    from trade.shared.contracts.company_analysis import compute_valuation
+    from stockbot.shared.contracts.company_analysis import compute_valuation
 
     base = _analysis()
     quarterly = replace(
@@ -362,7 +363,7 @@ def test_compute_valuation_none_when_only_quarterly_periods() -> None:
 
 
 def test_valuation_persists_through_round_trip() -> None:
-    from trade.shared.contracts.company_analysis import (
+    from stockbot.shared.contracts.company_analysis import (
         compute_valuation,
         parse_company_analysis,
     )
@@ -375,7 +376,7 @@ def test_valuation_persists_through_round_trip() -> None:
 
 
 def test_valuation_rejects_price_revision_not_pinned_by_evidence() -> None:
-    from trade.shared.contracts.company_analysis import ValuationSnapshot
+    from stockbot.shared.contracts.company_analysis import ValuationSnapshot
 
     base = _analysis()
     bogus = ValuationSnapshot(
@@ -389,7 +390,7 @@ def test_valuation_rejects_price_revision_not_pinned_by_evidence() -> None:
 
 def test_build_company_analysis_computes_and_stores_valuation() -> None:
     """producer 조립 지점이 밸류에이션을 계산·영속하고 PBR 부재를 정직 표기한다(§3-O 저장)."""
-    from trade.application.build_company_analysis import build_company_analysis
+    from stockbot.analysis.build_company_analysis import build_company_analysis
 
     base = _analysis()
     built = build_company_analysis(
@@ -407,7 +408,7 @@ def _analysis_with_derived() -> CompanyAnalysis:
 
     base evidence 의 price_supply 가 technicals 를, 추가한 "short" 섹션이 short_interest 를 pin 한다.
     """
-    from trade.shared.contracts.company_analysis import (
+    from stockbot.shared.contracts.company_analysis import (
         ShortInterestSnapshot,
         compute_technicals,
     )
@@ -429,7 +430,7 @@ def _analysis_with_derived() -> CompanyAnalysis:
 
 
 def test_short_interest_snapshot_round_trip_and_rejects_negative_ratio() -> None:
-    from trade.shared.contracts.company_analysis import ShortInterestSnapshot
+    from stockbot.shared.contracts.company_analysis import ShortInterestSnapshot
 
     snap = ShortInterestSnapshot(
         data_date="2026-07-24", observed_at="2026-07-30T00:00:00+00:00",
@@ -449,7 +450,7 @@ def test_short_interest_snapshot_round_trip_and_rejects_negative_ratio() -> None
 
 
 def test_short_interest_rejects_revision_not_pinned_by_evidence() -> None:
-    from trade.shared.contracts.company_analysis import ShortInterestSnapshot
+    from stockbot.shared.contracts.company_analysis import ShortInterestSnapshot
 
     base = _analysis()  # evidence 에 "short" 섹션이 없다
     bogus = ShortInterestSnapshot(
@@ -464,7 +465,7 @@ def _chart_series(bar_count: int = 30):
     """price_supply revision 에 pin 되는 ChartSeries (technicals provenance 가 통과하도록)."""
     from datetime import datetime, timedelta
 
-    from trade.shared.contracts.chart_series import ChartBar, ChartSeries
+    from stockbot.shared.contracts.chart_series import ChartBar, ChartSeries
 
     base = datetime(2026, 6, 1)
     bars = []
@@ -486,7 +487,7 @@ def _chart_series(bar_count: int = 30):
 
 
 def test_compute_technicals_derives_indicators_and_leaves_long_windows_none() -> None:
-    from trade.shared.contracts.company_analysis import compute_technicals
+    from stockbot.shared.contracts.company_analysis import compute_technicals
 
     base = _analysis()
     series = _chart_series(30)
@@ -503,7 +504,7 @@ def test_compute_technicals_derives_indicators_and_leaves_long_windows_none() ->
 
 
 def test_compute_technicals_none_when_no_series_or_market() -> None:
-    from trade.shared.contracts.company_analysis import compute_technicals
+    from stockbot.shared.contracts.company_analysis import compute_technicals
 
     base = _analysis()
     assert compute_technicals(None, base.market_snapshot) is None
@@ -511,7 +512,7 @@ def test_compute_technicals_none_when_no_series_or_market() -> None:
 
 
 def test_technicals_persists_through_round_trip() -> None:
-    from trade.shared.contracts.company_analysis import compute_technicals
+    from stockbot.shared.contracts.company_analysis import compute_technicals
 
     base = _analysis()
     tech = compute_technicals(_chart_series(30), base.market_snapshot)
@@ -523,7 +524,7 @@ def test_technicals_persists_through_round_trip() -> None:
 
 
 def test_technicals_rejects_bar_revision_not_pinned_by_evidence() -> None:
-    from trade.shared.contracts.company_analysis import TechnicalSnapshot
+    from stockbot.shared.contracts.company_analysis import TechnicalSnapshot
 
     base = _analysis()
     bogus = TechnicalSnapshot(
@@ -536,7 +537,7 @@ def test_technicals_rejects_bar_revision_not_pinned_by_evidence() -> None:
 
 def test_build_company_analysis_computes_and_stores_technicals() -> None:
     """producer 조립 지점이 봉 시계열에서 기술지표를 계산·영속한다(정본 SSOT, UI 재계산 아님)."""
-    from trade.application.build_company_analysis import build_company_analysis
+    from stockbot.analysis.build_company_analysis import build_company_analysis
 
     base = _analysis()
     built = build_company_analysis(
@@ -551,7 +552,7 @@ def test_build_company_analysis_computes_and_stores_technicals() -> None:
 
 
 def test_build_company_analysis_technicals_none_without_chart_series() -> None:
-    from trade.application.build_company_analysis import build_company_analysis
+    from stockbot.analysis.build_company_analysis import build_company_analysis
 
     base = _analysis()
     built = build_company_analysis(
@@ -567,7 +568,7 @@ def test_compute_technicals_fills_long_windows_when_enough_bars() -> None:
     라이브 KR fetch(180일≈120봉)로는 이 윈도우가 채워지지 않는 것은 별개의 데이터-공급 이슈(owner
     probe)다. 이 테스트는 compute_technicals 자체가 봉만 충분하면 올바로 산출함을 못박는다(F3 회귀 잠금).
     """
-    from trade.shared.contracts.company_analysis import compute_technicals
+    from stockbot.shared.contracts.company_analysis import compute_technicals
 
     base = _analysis()
     tech = compute_technicals(_chart_series(260), base.market_snapshot)
@@ -582,7 +583,7 @@ def _volatile_chart_series():
     """bb_lower 가 0 이하로 내려가는 고변동 20봉(급등주) — bar_set_id 는 price_supply 에 pin."""
     from datetime import datetime, timedelta
 
-    from trade.shared.contracts.chart_series import ChartBar, ChartSeries
+    from stockbot.shared.contracts.chart_series import ChartBar, ChartSeries
 
     base = datetime(2026, 6, 1)
     closes = [100.0] * 10 + [1000.0] * 10  # 급등: 20봉 std 가 커 lower = mid - 2std < 0
@@ -602,8 +603,8 @@ def _volatile_chart_series():
 
 def test_technicals_accepts_non_positive_bollinger_lower_without_crashing_pipeline() -> None:
     """고변동 종목에서 bb_lower≤0 은 정상 산출 — 계약이 던지지 않고 build 파이프라인이 통과한다(F1)."""
-    from trade.application.build_company_analysis import build_company_analysis
-    from trade.shared.contracts.company_analysis import compute_technicals
+    from stockbot.analysis.build_company_analysis import build_company_analysis
+    from stockbot.shared.contracts.company_analysis import compute_technicals
 
     base = _analysis()
     series = _volatile_chart_series()
@@ -628,7 +629,7 @@ def _level_chart_series():
     """
     from datetime import datetime, timedelta
 
-    from trade.shared.contracts.chart_series import ChartBar, ChartSeries
+    from stockbot.shared.contracts.chart_series import ChartBar, ChartSeries
 
     closes = (
         [120.0, 122.0, 118.0, 121.0] * 10          # 40봉 상단 congestion(대량 거래)
@@ -664,7 +665,7 @@ def test_build_company_analysis_attaches_supply_value_area_and_swing_levels() ->
 
     스캔 후보 경로와 **같은 producer**(trade/levels/producers)가 산출하므로 값의 이원화가 없다.
     """
-    from trade.application.build_company_analysis import build_company_analysis
+    from stockbot.analysis.build_company_analysis import build_company_analysis
 
     base = _analysis_at_price(100.0)
     series = _level_chart_series()
@@ -700,7 +701,7 @@ def test_build_company_analysis_attaches_supply_value_area_and_swing_levels() ->
 
 def test_price_levels_stay_none_when_bars_are_insufficient() -> None:
     """봉 부족(<min_bars)이면 매물대·Value Area 를 지어내지 않는다 — 스윙도 확정 피벗이 없으면 None."""
-    from trade.application.build_company_analysis import build_company_analysis
+    from stockbot.analysis.build_company_analysis import build_company_analysis
 
     base = _analysis()
     series = _chart_series(30)  # OverheadSupplyParams.min_bars = 60 미달
@@ -729,8 +730,8 @@ def test_prior_day_levels_use_the_market_session_date_not_the_utc_stamp() -> Non
     KST 08:30(=전일 23:30 UTC) 조회에서 UTC 날짜를 그대로 세션 날짜로 쓰면 직전 거래일이 하루 더
     과거로 밀린다. 시계열이 선언한 타임존(Asia/Seoul)으로 환산해야 마지막 거래일을 가리킨다.
     """
-    from trade.application.build_company_analysis import attach_price_levels
-    from trade.shared.contracts.company_analysis import compute_technicals
+    from stockbot.analysis.build_company_analysis import attach_price_levels
+    from stockbot.shared.contracts.company_analysis import compute_technicals
 
     base = _analysis_at_price(100.0)
     series = _level_chart_series()
@@ -750,8 +751,8 @@ def test_prior_day_levels_use_the_market_session_date_not_the_utc_stamp() -> Non
 
 def test_price_levels_absent_when_atr_unavailable() -> None:
     """atr14 가 없으면(봉 부족) VAP 기반 레벨은 계산 자체가 불가 — None 유지."""
-    from trade.application.build_company_analysis import attach_price_levels
-    from trade.shared.contracts.company_analysis import compute_technicals
+    from stockbot.analysis.build_company_analysis import attach_price_levels
+    from stockbot.shared.contracts.company_analysis import compute_technicals
 
     base = _analysis()
     series = _chart_series(5)  # wilder_atr(14) 산출 불가
@@ -763,7 +764,7 @@ def test_price_levels_absent_when_atr_unavailable() -> None:
 
 def test_price_levels_survive_round_trip_and_old_snapshots_still_parse() -> None:
     """신규 레벨 필드는 저장·재파싱을 통과하고, 그 키가 없는 구 저장본도 그대로 읽힌다(하위호환)."""
-    from trade.application.build_company_analysis import build_company_analysis
+    from stockbot.analysis.build_company_analysis import build_company_analysis
 
     base = _analysis_at_price(100.0)
     built = build_company_analysis(
@@ -792,7 +793,7 @@ def test_price_levels_survive_round_trip_and_old_snapshots_still_parse() -> None
 
 def test_technical_level_block_rejects_incoherent_partial_levels() -> None:
     """반쪽 레벨은 계약이 fail-loud 로 막는다 — 존재하지 않는 벽을 표면에 흘리지 않는다."""
-    from trade.shared.contracts.company_analysis import TechnicalSnapshot
+    from stockbot.shared.contracts.company_analysis import TechnicalSnapshot
 
     def _snapshot(**kwargs) -> TechnicalSnapshot:
         return TechnicalSnapshot(
@@ -1686,7 +1687,7 @@ def test_governance_rows_and_a_blank_reason_cannot_coexist():
 
 
 def test_us_repurchase_and_dilution_proxy_round_trip_are_market_neutral():
-    from trade.shared.contracts.company_analysis import DilutionProxy, RepurchasePeriod
+    from stockbot.shared.contracts.company_analysis import DilutionProxy, RepurchasePeriod
 
     repurchase = RepurchasePeriod(
         period_start="2026-01-01", period_end="2026-03-31",

@@ -18,13 +18,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from trade.infra.runtime import core_rebalance as cr
-from trade.learn.measurement import equity_curve as ec
-from trade.risk import portfolio_rebalance as pr
-from trade.shared.contracts import core_book as cb
-from trade.shared.contracts import portfolio_ledger as pl
-from trade.shared.market_session import KST
-from trade.shared.paths import (
+
+from stockbot.markets.kr.calendar.market_session import KST
+from stockbot.portfolio import core_rebalance as cr
+from stockbot.portfolio import equity_curve as ec
+from stockbot.portfolio import portfolio_rebalance as pr
+from stockbot.shared.contracts import core_book as cb
+from stockbot.shared.contracts import portfolio_ledger as pl
+from stockbot.shared.paths import (
     core_book_path,
     core_fills_path,
     equity_curve_path,
@@ -34,7 +35,7 @@ from trade.shared.paths import (
     portfolio_targets_path,
     shadow_book_path,
 )
-from trade.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.atomic_json import write_json
 
 MODE = "counterfactual"
 BASE_EQUITY = 20_000_000.0
@@ -119,7 +120,7 @@ def _write_index_cache(
     마지막 봉이 ``end_date`` 가 되도록 **뒤에서부터** 날짜를 채운다: 신선도 게이트(최신 봉 나이)와
     Faber 월말 판정(전월 말 봉)이 둘 다 실제 날짜에 의존하기 때문이다.
     """
-    from trade.observe.market_context.krx_index_history import _CACHE_VERSION
+    from stockbot.markets.kr.market_context.krx_index_history import _CACHE_VERSION
 
     last = datetime.strptime(end_date, "%Y-%m-%d")
     bars = {}
@@ -195,7 +196,7 @@ def test_module_never_imports_the_order_path():
             modules.append(node.module)
     forbidden = [
         module for module in modules
-        if module.startswith(("trade.execute", "trade.shared.kis", "surface."))
+        if module.startswith(("stockbot.execution", "stockbot.shared.kis", "surface."))
     ]
     assert not forbidden, f"core 집행기가 주문 능력을 import 했다: {forbidden}"
 
@@ -450,7 +451,7 @@ def test_rebalance_record_axis_survives_a_mixed_sleeve_symbol(env):
 
 
 def test_status_receipt_is_written_for_the_desk(env):
-    from trade.shared.paths import core_rebalance_status_path
+    from stockbot.shared.paths import core_rebalance_status_path
 
     _run(env)
     receipt = core_rebalance_status_path(env["ledger"], mode=MODE)
@@ -858,7 +859,7 @@ def test_pre_session_marks_never_produce_a_fill(env):
 
 def test_usable_marks_rejects_pre_session_observations():
     """세션 관문 단독 거동: 나이가 신선해도 **개장 전** 관측이면 못 쓴다(신선도와 다른 축)."""
-    from trade.shared.contracts.core_book import LiveMark
+    from stockbot.shared.contracts.core_book import LiveMark
 
     now = SESSION_NOW                                  # 11:00 KST
     pre_open = now.astimezone(KST).replace(hour=8, minute=40).astimezone(UTC)
@@ -923,7 +924,7 @@ def test_journal_loss_blocks_accounting_too(env):
 def _receipt(env) -> dict:
     import json
 
-    from trade.shared.paths import core_rebalance_status_path
+    from stockbot.shared.paths import core_rebalance_status_path
 
     path = core_rebalance_status_path(env["ledger"], mode=MODE)
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}

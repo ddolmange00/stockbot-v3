@@ -4,9 +4,9 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.shared.contracts.daily_bar import DailyBar
 
-from us_trade.observe.us_scout import (
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.strategies.us_scout import (
     UsScoutThresholds,
     UsSignalSet,
     _weighted_mean,
@@ -268,7 +268,7 @@ class TestIntradayPrior:
         assert calm.candidate_types == wild.candidate_types
 
     def test_family_weight_is_pinned_to_zero(self):
-        from us_trade.observe.us_scout import FAMILY_WEIGHTS
+        from stockbot.strategies.us_scout import FAMILY_WEIGHTS
 
         assert FAMILY_WEIGHTS["intraday"] == 0.0
         # 누가 fams 에 접어 넣더라도 가중평균이 움직이지 않는다.

@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import json
 
-from trade.learn.deny_ledger import parse_deny_record, read_deny_ledger_health
-
-from us_trade.manage import us_entry_deny as subject
+from stockbot.learning import us_entry_deny as subject
+from stockbot.learning.deny_ledger import parse_deny_record, read_deny_ledger_health
 
 
 def _record(reason: str = "kill_switch_active") -> subject.UsEntryDenyRecord:
@@ -68,7 +67,7 @@ def test_fill_gate_stage_is_a_separate_identity_from_the_hold_gate(tmp_path) -> 
     로그 줄을 세던 이유). stage 를 식별자에 넣어 같은 leg·같은 사유라도 갈래가 다르면 별개
     사건으로 남고, 같은 갈래의 반복 폴은 계속 idempotent 하다.
     """
-    from us_trade.manage.us_entry_deny import (
+    from stockbot.learning.us_entry_deny import (
         DENY_STAGE_FILL_GATE,
         DENY_STAGE_TOUCH_FILL,
         UsEntryDenyLedger,

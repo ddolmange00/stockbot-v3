@@ -8,10 +8,11 @@ injected — NO network.
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.krx_rs_provider import KrxRsRatingProvider
-from trade.observe.providers.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.strategy.signals.factors.rs_rating import RsRatingParams
+
+from stockbot.markets.kr.sources.krx_rs_provider import KrxRsRatingProvider
+from stockbot.markets.kr.sources.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.strategies.signals.factors.rs_rating import RsRatingParams
 
 LATEST = "20260605"  # most-recent COMPLETED session (look-ahead anchor)
 
@@ -115,7 +116,7 @@ def test_lookahead_today_bar_excluded():
         return (*base, future)
 
     captured: dict[str, list[float]] = {}
-    import trade.observe.providers.krx_rs_provider as mod
+    import stockbot.markets.kr.sources.krx_rs_provider as mod
     real = mod.compute_rs_ratings
 
     def compute_spy(symbol_to_closes, params=None):
@@ -256,7 +257,7 @@ def test_bad_latest_date_raises():
 
 def test_universe_is_not_self_sourced_when_not_injected():
     """미주입 = 자체 조달이 아니라 **정직한 빈 맵 + 사유**(구 기본값 fetch_universe 제거)."""
-    from trade.shared.contracts.instrument_evidence import EvidenceHealth
+    from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 
     prov = KrxRsRatingProvider(LATEST, top_n=10, params=_params())
 
@@ -268,7 +269,7 @@ def test_universe_is_not_self_sourced_when_not_injected():
 
 def test_universe_fetch_failure_surfaces_reason_in_source_evidence():
     """유니버스 fetch 실패를 빈 맵으로 삼키지 않고 health 사유로 남긴다(조용한 None 금지)."""
-    from trade.shared.contracts.instrument_evidence import EvidenceHealth
+    from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 
     def _boom(date: str, mkt: str):
         raise ValueError("None of [Index(['종가','시가총액','거래량','거래대금'])] are in the [columns]")
@@ -287,7 +288,7 @@ def test_universe_fetch_failure_surfaces_reason_in_source_evidence():
 
 
 def test_partial_submarket_universe_surfaces_its_own_reason():
-    from trade.shared.contracts.instrument_evidence import EvidenceHealth
+    from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 
     def _partial(date: str, mkt: str):
         return [_row("000001"), _row("000002"), _row("000003")] if mkt == "KOSPI" else []
@@ -304,8 +305,8 @@ def test_partial_submarket_universe_surfaces_its_own_reason():
 
 def test_healthy_universe_fires_rs_leader_and_reports_live():
     """유니버스가 정상이면 맵이 채워지고 **RS_LEADER 가 실제로 발화**한다 + evidence 는 LIVE."""
-    from trade.shared.contracts.instrument_evidence import EvidenceHealth
-    from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER, rs_rating_vote
+    from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
+    from stockbot.strategies.signals.enrich.momentum import TAG_RS_LEADER, rs_rating_vote
 
     rows = [_row(f"{i:06d}") for i in range(1, 11)]
     # 티커 번호가 클수록 강한 상승 — 최상위가 leader 가 된다.

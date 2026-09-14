@@ -10,7 +10,8 @@ from __future__ import annotations
 import sys
 
 import httpx
-from trade.shared.utils.env_loader import load_env
+
+from stockbot.shared.utils.env_loader import load_env
 
 _BASE = "https://ecos.bok.or.kr/api"
 

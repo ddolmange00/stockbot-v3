@@ -28,7 +28,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.shared.utils.env_loader import Settings
+
+from stockbot.shared.utils.env_loader import Settings
 
 _WORKER = Path(__file__).resolve().parents[2] / "scripts/ops/stock_analysis_worker.py"
 _DATE = "2026-09-04"                                     # 금요일

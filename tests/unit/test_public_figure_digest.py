@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from trade.application.public_figure_digest import (
+from stockbot.analysis.public_figure_digest import (
     PostReactionConfig,
     collect_post_reactions,
     digest_cache_dir,
@@ -20,11 +20,11 @@ from trade.application.public_figure_digest import (
     reaction_cache_path,
     watch_axis_plan,
 )
-from trade.infra.public_figure_store import (
+from stockbot.analysis.public_figure_store import (
     PUBLIC_FIGURE_STORE_FILENAME,
     PublicFigureStore,
 )
-from trade.infra.surface_export import _read_public_figure_posts
+from stockbot.surface.surface_export import _read_public_figure_posts
 
 _POST_ID = "b" * 64
 _RELEASE = datetime(2026, 8, 20, 18, 0, 0, tzinfo=UTC)
@@ -584,7 +584,7 @@ def test_surface_marks_stale_prompt_revision_instead_of_current(tmp_path, monkey
         post_id=_POST_ID, title="t", document_text="doc body",
         cache_dir=cache_dir, chat_fn=lambda *a: _valid_llm_body(),
     )
-    import trade.infra.surface_export as surface_export
+    import stockbot.surface.surface_export as surface_export
 
     monkeypatch.setattr(
         surface_export, "PUBLIC_FIGURE_DIGEST_PROMPT_REVISION", "public_figure_digest.v99"

@@ -11,7 +11,8 @@ import types
 from datetime import date, timedelta
 
 import pytest
-from trade.levels.producers.weekly_levels import (
+
+from stockbot.structure.producers.weekly_levels import (
     WeeklyLevelParams,
     compute_weekly_levels,
 )

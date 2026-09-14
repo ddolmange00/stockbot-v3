@@ -12,15 +12,15 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.application.run_experiment import ExperimentStore, run_experiment  # noqa: E402
-from trade.observe.providers.archive_daily_source import (  # noqa: E402
+from stockbot.learning.run_experiment import ExperimentStore, run_experiment  # noqa: E402
+from stockbot.markets.kr.sources.archive_daily_source import (  # noqa: E402
     DEFAULT_ARCHIVE_DB,
 )
-from trade.shared.contracts.experiment import (  # noqa: E402
+from stockbot.shared.contracts.experiment import (  # noqa: E402
     ExperimentKind,
     ExperimentRequest,
 )
-from trade.shared.utils.time_utils import utc_now_iso  # noqa: E402
+from stockbot.shared.utils.time_utils import utc_now_iso  # noqa: E402
 
 
 def main(argv: Sequence[str] | None = None) -> int:

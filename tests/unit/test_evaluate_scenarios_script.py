@@ -4,9 +4,9 @@ import json
 from dataclasses import replace
 
 from scripts import evaluate_scenarios as evaluate_scenarios_script
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.evaluate_scenarios_jobs import submit_scenario_evaluation
 
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.evaluate_scenarios_jobs import submit_scenario_evaluation
 from tests.unit.test_company_analysis import _analysis as _stored_analysis
 
 

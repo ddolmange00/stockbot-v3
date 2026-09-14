@@ -4,9 +4,9 @@ from copy import deepcopy
 from types import SimpleNamespace
 from typing import ClassVar
 
-from trade.application.run_experiment import ExperimentStore, run_experiment
-from trade.shared.contracts.experiment import ExperimentKind, ExperimentRequest, ExperimentStatus
-from trade.shared.utils.atomic_json import write_json
+from stockbot.learning.run_experiment import ExperimentStore, run_experiment
+from stockbot.shared.contracts.experiment import ExperimentKind, ExperimentRequest, ExperimentStatus
+from stockbot.shared.utils.atomic_json import write_json
 
 NOW = "2026-07-30T06:00:00+00:00"
 
@@ -94,9 +94,9 @@ def test_manage_replay_uses_injected_shared_decision_executor_and_records_covera
         "dataset_count": 1, "dataset_bytes": request.datasets[0].size_bytes,
         "candidate_documents": 1, "candidate_rows": 0,
     }
-    assert receipt.decision_contract["manage"] == "trade.manage.position_manager.PositionManager"
+    assert receipt.decision_contract["manage"] == "stockbot.position.position_manager.PositionManager"
     assert receipt.decision_contract["replay"] == (
-        "trade.learn.measurement.manage_resim_replay.load_and_replay"
+        "stockbot.learning.measurement.manage_resim_replay.load_and_replay"
     )
     progress = ExperimentStore(tmp_path).progress_record(request.experiment_id)
     assert progress["phase"] == "COMPLETED"
@@ -137,7 +137,7 @@ def _patch_archive(monkeypatch):
     _FakeArchive.opened = []
     _FakeArchive.closed = 0
     monkeypatch.setattr(
-        "trade.learn.measurement.archive_bar_source.ArchiveBarSource", _FakeArchive
+        "stockbot.learning.measurement.archive_bar_source.ArchiveBarSource", _FakeArchive
     )
     return _FakeArchive
 
@@ -154,7 +154,7 @@ def test_default_executor_delegates_to_existing_manage_replay_contract(tmp_path,
         return [], SimpleNamespace(to_dict=lambda: {"n_campaigns": 2, "mean_net_r": 0.1})
 
     monkeypatch.setattr(
-        "trade.learn.measurement.manage_resim_replay.load_and_replay", fake_load,
+        "stockbot.learning.measurement.manage_resim_replay.load_and_replay", fake_load,
     )
     receipt = run_experiment(tmp_path, request, now_utc=NOW)
 
@@ -172,13 +172,13 @@ def test_default_executor_uses_the_archive_ssot_default_and_honors_the_parameter
     tmp_path, monkeypatch
 ):
     """봉 아카이브 경로 = ``parameters['bars_archive']`` · 미지정이면 SSOT 기본 상수."""
-    from trade.observe.providers.archive_daily_source import DEFAULT_ARCHIVE_DB
+    from stockbot.markets.kr.sources.archive_daily_source import DEFAULT_ARCHIVE_DB
 
     path = tmp_path / "candidate.json"
     write_json(path, _candidate())
     archive = _patch_archive(monkeypatch)
     monkeypatch.setattr(
-        "trade.learn.measurement.manage_resim_replay.load_and_replay",
+        "stockbot.learning.measurement.manage_resim_replay.load_and_replay",
         lambda paths, **kwargs: ([], SimpleNamespace(to_dict=lambda: {"n_campaigns": 0})),
     )
 
@@ -203,7 +203,7 @@ def test_unreadable_archive_becomes_a_terminal_failed_receipt(tmp_path, monkeypa
         raise RuntimeError("no such archive")
 
     monkeypatch.setattr(
-        "trade.learn.measurement.archive_bar_source.ArchiveBarSource", boom
+        "stockbot.learning.measurement.archive_bar_source.ArchiveBarSource", boom
     )
     receipt = run_experiment(tmp_path, _request(path), now_utc=NOW)
 
@@ -250,7 +250,7 @@ def test_lab_cli_creates_manifest_pinned_request_for_separate_worker(tmp_path, m
     assert captured[0][1].strategy_manifest["revision"] == "strategy.rev1"
     assert ExperimentStore(tmp_path).request(captured[0][1].experiment_id) is not None
     # 봉 소스가 identity 에 실린다(기본 = archive_daily_source SSOT 상수).
-    from trade.observe.providers.archive_daily_source import DEFAULT_ARCHIVE_DB
+    from stockbot.markets.kr.sources.archive_daily_source import DEFAULT_ARCHIVE_DB
 
     assert captured[0][1].parameters["bars_archive"] == str(DEFAULT_ARCHIVE_DB)
 

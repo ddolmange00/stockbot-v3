@@ -9,9 +9,9 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from trade.infra.runtime import heartbeat as hb
-from trade.infra.runtime import heartbeat_check as hc
-from trade.shared.utils.atomic_json import write_json
+from stockbot.app.runtime import heartbeat as hb
+from stockbot.app.runtime import heartbeat_check as hc
+from stockbot.shared.utils.atomic_json import write_json
 
 
 class _FakeNotifier:
@@ -55,8 +55,8 @@ def test_writer_appends_good_availability_only_for_current_manifest(tmp_path):
     import json
     import os
 
-    from trade.infra.runtime.availability import AvailabilityInputs, write_availability_inputs
-    from trade.infra.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
+    from stockbot.app.runtime.availability import AvailabilityInputs, write_availability_inputs
+    from stockbot.app.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
 
     write_runtime_running(
         tmp_path,
@@ -98,8 +98,8 @@ def test_writer_rejects_availability_inputs_owned_by_previous_boot(tmp_path):
     import json
     import os
 
-    from trade.infra.runtime.availability import AvailabilityInputs, write_availability_inputs
-    from trade.infra.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
+    from stockbot.app.runtime.availability import AvailabilityInputs, write_availability_inputs
+    from stockbot.app.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
 
     write_runtime_running(
         tmp_path,
@@ -322,7 +322,7 @@ def test_safe_fire_calls_then_swallows_and_handles_none():
 
 
 def test_progress_pulse_throttles(tmp_path):
-    from trade.infra.runtime.heartbeat import make_progress_pulse
+    from stockbot.app.runtime.heartbeat import make_progress_pulse
 
     fired: list[tuple[int, str]] = []
     clock = {"t": 0.0}
@@ -344,7 +344,7 @@ def test_progress_pulse_throttles(tmp_path):
 
 
 def test_progress_pulse_none_heartbeat_is_noop():
-    from trade.infra.runtime.heartbeat import make_progress_pulse
+    from stockbot.app.runtime.heartbeat import make_progress_pulse
 
     pulse = make_progress_pulse(None)
     pulse(1)  # no-op — 크래시 없음(heartbeat 미배선 경로)
@@ -354,7 +354,7 @@ def test_order_tick_pulses_inside_snapshot_poll(tmp_path):
     """배선(프로덕션 배치): 스냅샷 폴 루프가 심볼마다 progress 를 호출한다 — 틱이 길어도 심장이 뛴다."""
     import inspect
 
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     sync_src = inspect.getsource(ol._tick_sync)
     assert "progress" in sync_src, "_tick_sync 폴 루프에 진행 심장 미배선"

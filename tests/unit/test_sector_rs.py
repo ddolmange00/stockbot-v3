@@ -15,7 +15,14 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.observe.providers.krx_sector import (
+
+from stockbot.market_data.sector_rs import (
+    SectorMemberReturn,
+    SectorRsLookup,
+    SectorRsParams,
+    compute_sector_rs_map,
+)
+from stockbot.markets.kr.sources.krx_sector import (
     CAP_SOURCE_MISSING,
     CAP_SOURCE_OFFICIAL,
     CAP_SOURCE_VALUE_MASTER,
@@ -23,13 +30,7 @@ from trade.observe.providers.krx_sector import (
     build_sector_members,
     sector_taxonomy_from_kis_master,
 )
-from trade.shared.quant.sector_rs import (
-    SectorMemberReturn,
-    SectorRsLookup,
-    SectorRsParams,
-    compute_sector_rs_map,
-)
-from trade.strategy.signals.enrich import (
+from stockbot.strategies.signals.enrich import (
     TAG_SECTOR_LAGGING,
     TAG_SECTOR_LEADING,
     enrich_sector,

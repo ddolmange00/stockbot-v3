@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from trade.application.build_instrument_workspace import build_instrument_workspace_section
+from stockbot.analysis.build_instrument_workspace import build_instrument_workspace_section
 
 
 def _analysis() -> dict:

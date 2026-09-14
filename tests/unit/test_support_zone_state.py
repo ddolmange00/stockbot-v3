@@ -1,14 +1,14 @@
 """compute_support_zone_state (flow/03 1단계-3) — hold/broken/reclaim (scanner-side 완료 일봉 종가)."""
 
-from trade.levels.producers.level_confluence import ConfluenceZone
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.strategy.signals.specialists.htf_support import (
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.strategies.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
     TAG_SUPPORT_ZONE_HOLD,
     TAG_SUPPORT_ZONE_RECLAIM,
     compute_support_zone_state,
     compute_support_zone_state_tags,
 )
+from stockbot.structure.producers.level_confluence import ConfluenceZone
 
 
 def _bar(c: float, lo: float | None = None, hi: float | None = None, v: float = 1e6) -> DailyBar:

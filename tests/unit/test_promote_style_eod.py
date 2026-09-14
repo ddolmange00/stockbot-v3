@@ -4,22 +4,21 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from trade.entry.assembly.position_factory import build_position
-from trade.manage.models import (
+from stockbot.entry.assembly.position_factory import build_position
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
     PositionAction,
     PositionState,
 )
-from trade.manage.position_manager import PositionManager
-from trade.strategy.strategy_spec import (
+from stockbot.position.position_manager import PositionManager
+from stockbot.strategies.strategy_spec import (
     entry_style_label,
     eod_flatten_enabled,
     resolve_promote_swing_strategy,
     resolve_strategy_id,
 )
-
 from tests.unit.test_loop_helpers import _decision, _fill
 
 _NOW = datetime(2026, 7, 15, 6, 20, 0, tzinfo=UTC)

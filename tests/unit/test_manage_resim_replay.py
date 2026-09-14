@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.learn.measurement.manage_resim import ResimBar
-from trade.learn.measurement.manage_resim_replay import (
+
+from stockbot.learning.backtest import SignalPath
+from stockbot.learning.measurement.manage_resim import ResimBar
+from stockbot.learning.measurement.manage_resim_replay import (
     CampaignInput,
     assemble_campaign_inputs,
     attribution_sweep,
@@ -18,9 +20,8 @@ from trade.learn.measurement.manage_resim_replay import (
     lever_variants,
     run_manage_replay,
 )
-from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import CandidateEntry
-from trade.manage.models import ManageParams
-from trade.shared.quant.backtest import SignalPath
+from stockbot.learning.measurement.reject_tracker.backtest_overfitting_runner import CandidateEntry
+from stockbot.position.models import ManageParams
 
 
 def _entry(symbol, date="20260707", rank=1, tags=()):
@@ -231,7 +232,7 @@ _PREMARKET_CANDIDATE = {
 
 def test_cli_requires_an_explicit_bar_archive():
     """봉 소스 없이 도는 측정기를 만들지 않는다(fail-closed)."""
-    from trade.learn.measurement import manage_resim_replay as mod
+    from stockbot.learning.measurement import manage_resim_replay as mod
 
     with pytest.raises(SystemExit):
         mod.main(["--dates", "2026-07-21"])
@@ -239,9 +240,8 @@ def test_cli_requires_an_explicit_bar_archive():
 
 def test_cli_feeds_the_archive_history_seam_into_build_signal_paths(tmp_path, monkeypatch):
     """`--bars-archive` → ArchiveBarSource.history_fn → build_signal_paths 까지 실제로 흐른다."""
-    from trade.learn.measurement import manage_resim_replay as mod
-    from trade.learn.measurement.archive_bar_source import ArchiveBarSource
-
+    from stockbot.learning.measurement import manage_resim_replay as mod
+    from stockbot.learning.measurement.archive_bar_source import ArchiveBarSource
     from tests.unit.test_reject_verdict_runner import _FakeMarketQuery
 
     (tmp_path / "KR_PREMARKET_2026-07-21.json").write_text(
@@ -266,7 +266,7 @@ def test_cli_feeds_the_archive_history_seam_into_build_signal_paths(tmp_path, mo
         return src
 
     monkeypatch.setattr(
-        "trade.learn.measurement.archive_bar_source.ArchiveBarSource", factory
+        "stockbot.learning.measurement.archive_bar_source.ArchiveBarSource", factory
     )
 
     rc = mod.main(["--bars-archive", "/opaque/kr.sqlite3", "--dates", "2026-07-21"])

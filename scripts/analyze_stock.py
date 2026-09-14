@@ -25,66 +25,85 @@ import httpx
 # httpx 는 요청 라인을 INFO 로 찍는데 OpenDART URL 의 쿼리스트링에 ``crtfc_key`` 가 그대로
 # 들어간다. 저장소 로깅이 INFO 싱크를 켜므로 그대로 두면 **DART API 키가 워커 로그에 남는다**
 # (실측 2026-08-02: `HTTP Request: GET .../list.json?crtfc_key=...`). 분석 1건이 DART 를 10+회
-# 부르므로 노출 면이 넓다. surface/telegram/notifier.py 의 봇 토큰 처방과 같은 조치다.
+# 부르므로 노출 면이 넓다. stockbot/surface/telegram/notifier.py 의 봇 토큰 처방과 같은 조치다.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.application.analyze_symbol_jobs import (  # noqa: E402
+from stockbot.analysis.analyze_symbol_jobs import (  # noqa: E402
     AnalyzeSymbolJob,
     AnalyzeSymbolJobStatus,
     AnalyzeSymbolJobStore,
     CandidateAnalysisPin,
     validate_analysis_symbol,
 )
-from trade.application.chart_series_store import ChartSeriesStore  # noqa: E402
-from trade.application.company_analysis_store import CompanyAnalysisStore  # noqa: E402
-from trade.application.discover_broker_reports import (  # noqa: E402
+from stockbot.analysis.chart_series_store import ChartSeriesStore  # noqa: E402
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore  # noqa: E402
+from stockbot.analysis.discover_broker_reports import (  # noqa: E402
     discover_and_intake_naver_reports,
 )
-from trade.application.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR  # noqa: E402
-from trade.application.produce_company_analysis import (  # noqa: E402
+from stockbot.analysis.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR  # noqa: E402
+from stockbot.analysis.produce_company_analysis import (  # noqa: E402
     CompanyAnalysisRequest,
     SectionLoad,
     SectionUnavailable,
 )
-from trade.application.produce_kr_company_analysis import (  # noqa: E402
+from stockbot.markets.kr.analysis.produce_kr_company_analysis import (  # noqa: E402
     produce_kr_company_analysis,
 )
-from trade.application.produce_us_company_analysis import (  # noqa: E402
-    produce_us_company_analysis,
-)
-from trade.application.us_index_history import (  # noqa: E402
-    load_us_benchmark,
-    refresh_us_index_history,
-)
-from trade.infra.surface_export import export_surface_snapshot  # noqa: E402
-from trade.observe.market_context.krx_index_history import (  # noqa: E402
+from stockbot.markets.kr.market_context.krx_index_history import (  # noqa: E402
     cache_to_bars,
     load_cache,
 )
-from trade.observe.providers.dart_client import load_dart_corp_code_map  # noqa: E402
-from trade.observe.providers.kis_quote_feed import build_quote_client  # noqa: E402
-from trade.observe.providers.kis_sector_master import (  # noqa: E402
+from stockbot.markets.kr.sources.dart_client import load_dart_corp_code_map  # noqa: E402
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client  # noqa: E402
+from stockbot.markets.kr.sources.kis_sector_master import (  # noqa: E402
     KisSectorTaxonomy,
     KisValueSnapshot,
     load_cached_taxonomy,
     load_value_master_cache,
 )
-from trade.observe.providers.krx_short_balance_inbox import (  # noqa: E402
+from stockbot.markets.kr.sources.krx_short_balance_inbox import (  # noqa: E402
     UNSUPPORTED_REASON,
     build_short_balance_provider,
 )
-from trade.shared.contracts.company_analysis import MarketSnapshot  # noqa: E402
-from trade.shared.contracts.instrument_evidence import (  # noqa: E402
+from stockbot.markets.us.analysis.produce_us_company_analysis import (  # noqa: E402
+    produce_us_company_analysis,
+)
+from stockbot.markets.us.sources.finnhub_client import FinnhubClient  # noqa: E402
+from stockbot.markets.us.sources.finra_short import FinraShortClient  # noqa: E402
+from stockbot.markets.us.sources.kis_us_quote_feed import (  # noqa: E402
+    build_us_quote_client,
+)
+from stockbot.markets.us.sources.nasdaq_universe import (  # noqa: E402
+    refresh_us_universe_master,
+)
+from stockbot.markets.us.sources.official_sector_data import OfficialSectorDataClient  # noqa: E402
+from stockbot.markets.us.sources.sec_13f import Sec13FCacheClient  # noqa: E402
+from stockbot.markets.us.sources.sec_company_filing import (  # noqa: E402
+    SecCompanyFilingClient,
+)
+from stockbot.markets.us.sources.sec_edgar_client import SecEdgarClient  # noqa: E402
+from stockbot.markets.us.sources.sec_form4 import SecForm4Client  # noqa: E402
+from stockbot.markets.us.sources.sec_ftd import SecFtdCacheClient  # noqa: E402
+from stockbot.markets.us.sources.sec_nport import SecNportCacheClient  # noqa: E402
+from stockbot.markets.us.sources.sec_schedule13 import SecSchedule13Client  # noqa: E402
+from stockbot.markets.us.sources.sec_submissions import SecSubmissionsClient  # noqa: E402
+from stockbot.markets.us.sources.us_sector_provider import load_us_sectors  # noqa: E402
+from stockbot.markets.us.us_index_history import (  # noqa: E402
+    load_us_benchmark,
+    refresh_us_index_history,
+)
+from stockbot.shared.contracts.company_analysis import MarketSnapshot  # noqa: E402
+from stockbot.shared.contracts.instrument_evidence import (  # noqa: E402
     EvidenceHealth,
     SourceEvidence,
 )
-from trade.shared.kis.config import from_trader_quote_settings  # noqa: E402
-from trade.shared.market_freshness import MARK_STALE_AFTER_SECONDS  # noqa: E402
-from trade.shared.paths import (  # noqa: E402
+from stockbot.shared.kis.config import from_trader_quote_settings  # noqa: E402
+from stockbot.shared.market_freshness import MARK_STALE_AFTER_SECONDS  # noqa: E402
+from stockbot.shared.paths import (  # noqa: E402
     index_history_cache_path,
     kis_value_master_cache_path,
     resolve_inbox_dir,
@@ -94,34 +113,14 @@ from trade.shared.paths import (  # noqa: E402
     us_cik_map_cache_path,
     us_universe_master_cache_path,
 )
-from trade.shared.utils.env_loader import (  # noqa: E402
+from stockbot.shared.us_paths import US_DATA_OBSERVE_DIR  # noqa: E402
+from stockbot.shared.utils.env_loader import (  # noqa: E402
     Settings,
     TraderEnvGuard,
     load_env,
 )
-from trade.shared.utils.time_utils import market_trading_date  # noqa: E402
-
-from us_trade.observe.providers.finnhub_client import FinnhubClient  # noqa: E402
-from us_trade.observe.providers.finra_short import FinraShortClient  # noqa: E402
-from us_trade.observe.providers.kis_us_quote_feed import (  # noqa: E402
-    build_us_quote_client,
-)
-from us_trade.observe.providers.nasdaq_universe import (  # noqa: E402
-    refresh_us_universe_master,
-)
-from us_trade.observe.providers.official_sector_data import OfficialSectorDataClient  # noqa: E402
-from us_trade.observe.providers.sec_13f import Sec13FCacheClient  # noqa: E402
-from us_trade.observe.providers.sec_company_filing import (  # noqa: E402
-    SecCompanyFilingClient,
-)
-from us_trade.observe.providers.sec_edgar_client import SecEdgarClient  # noqa: E402
-from us_trade.observe.providers.sec_form4 import SecForm4Client  # noqa: E402
-from us_trade.observe.providers.sec_ftd import SecFtdCacheClient  # noqa: E402
-from us_trade.observe.providers.sec_nport import SecNportCacheClient  # noqa: E402
-from us_trade.observe.providers.sec_schedule13 import SecSchedule13Client  # noqa: E402
-from us_trade.observe.providers.sec_submissions import SecSubmissionsClient  # noqa: E402
-from us_trade.observe.providers.us_sector_provider import load_us_sectors  # noqa: E402
-from us_trade.paths import US_DATA_OBSERVE_DIR  # noqa: E402
+from stockbot.shared.utils.time_utils import market_trading_date  # noqa: E402
+from stockbot.surface.surface_export import export_surface_snapshot  # noqa: E402
 
 _KST = ZoneInfo("Asia/Seoul")
 _GENERATOR_REVISION = "stock_analyze_once.v1"

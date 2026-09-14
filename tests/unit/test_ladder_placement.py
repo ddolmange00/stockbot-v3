@@ -8,7 +8,8 @@ test_trade_plan / test_shadow_breakout_retest_ladder 의 기존 테스트가 커
 from __future__ import annotations
 
 import pytest
-from trade.strategy.trade_plan import LadderPlacement, place_dynamic_ladder
+
+from stockbot.scenario.trade_plan import LadderPlacement, place_dynamic_ladder
 
 
 # ─────────────────────────────────────── 구조 우선 (structure preferred)
@@ -211,7 +212,7 @@ def test_ttl_hint_passthrough_when_provided() -> None:
 # ─────────────────────────────────────── 조립 함수 opt-in 통합 (placement 주입)
 def test_build_ladder_plan_placement_overrides_coords() -> None:
     """placement 제공 시 leg 좌표가 placement.leg1/leg2 로 대체되고 build_tranche_plan 이 불변식 재검증."""
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     placement = place_dynamic_ladder(
         anchor=75000.0, structures_below=[74000.0, 72500.0], atr=2000.0
@@ -232,7 +233,7 @@ def test_build_ladder_plan_placement_overrides_coords() -> None:
 
 def test_build_ladder_plan_none_placement_is_byte_identical() -> None:
     """placement=None(기본) 경로는 명시 인자 미제공과 동일 산출(byte-identical) — 기본 좌표(zone_hi/lo)."""
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     common = {
         "plan_id": "p1", "symbol": "005930", "zone_hi": 75000.0, "zone_lo": 72000.0,
@@ -251,7 +252,7 @@ def test_build_ladder_plan_none_when_fixed_zone_gap_below_min_gap_atr() -> None:
     """owner 2026-07-21 설계⑤: placement 없이 고정 zone_hi/zone_lo 로도(placement 유무 무관) 간격
     미달이면 사다리가 불성립(None) — 호출부(consider_plan_entry/order_loop)가 단일 진입(전체 예산)
     으로 폴백한다. zone 폭 100 < min_gap_atr(0.25)*ATR(2000)=500."""
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     plan = build_ladder_plan(
         plan_id="p1", symbol="005930", zone_hi=75000.0, zone_lo=74900.0, daily_atr=2000.0,
@@ -263,7 +264,7 @@ def test_build_ladder_plan_none_when_fixed_zone_gap_below_min_gap_atr() -> None:
 
 def test_build_ladder_plan_min_gap_atr_override_permits_narrow_zone() -> None:
     """min_gap_atr=0.0 이면(호출부가 명시 완화) 같은 좁은 zone 도 사다리가 성립한다."""
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     plan = build_ladder_plan(
         plan_id="p1", symbol="005930", zone_hi=75000.0, zone_lo=74900.0, daily_atr=2000.0,
@@ -276,7 +277,7 @@ def test_build_ladder_plan_min_gap_atr_override_permits_narrow_zone() -> None:
 
 def test_build_retest_ladder_plan_placement_overrides_coords() -> None:
     """retest 경로도 placement 제공 시 좌표 대체(Mesfin 반증 흡수 — trigger-앵커 고정을 구조로 대체 가능)."""
-    from trade.strategy.trade_plan import build_retest_ladder_plan
+    from stockbot.scenario.trade_plan import build_retest_ladder_plan
 
     placement = place_dynamic_ladder(
         anchor=80000.0, structures_below=[78000.0, 76000.0], atr=2000.0
@@ -295,7 +296,7 @@ def test_build_retest_ladder_plan_placement_overrides_coords() -> None:
 
 
 def test_build_retest_ladder_plan_none_placement_byte_identical() -> None:
-    from trade.strategy.trade_plan import build_retest_ladder_plan
+    from stockbot.scenario.trade_plan import build_retest_ladder_plan
 
     common = {
         "plan_id": "p1", "symbol": "005930", "breakout_trigger": 80000.0,
@@ -314,7 +315,7 @@ def test_build_retest_ladder_plan_none_placement_byte_identical() -> None:
 def test_placement_budget_none_still_honest() -> None:
     """placement 주입 시에도 자금이 leg 1주도 못 살 만큼 작으면 None(불변식/budget 은 항상
     build_tranche_plan 이 최종 게이트 — placement 를 강제 통과시키지 않는다)."""
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     placement = place_dynamic_ladder(
         anchor=75000.0, structures_below=[74000.0, 72500.0], atr=2000.0
@@ -396,7 +397,7 @@ def _placement_with_leg3(
 def test_build_ladder_plan_three_legs_from_placement() -> None:
     """placement.leg3 존재 → 3-leg 계획: 가격 strict 내림·plan_stop = leg3 - buffer*ATR(최심 leg 아래)·
     qty 비증가(anti-martingale)·총 리스크 <= 1R budget — 전부 build_tranche_plan 기계 강제."""
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     plan = build_ladder_plan(
         plan_id="p", symbol="005930", zone_hi=10000.0, zone_lo=9000.0, daily_atr=1000.0,
@@ -417,7 +418,7 @@ def test_build_ladder_plan_three_legs_respect_the_participation_cap() -> None:
 
     상한은 **비율만 유지한 채** 전 leg 을 줄이고 좌표(계획가·plan_stop)는 건드리지 않는다.
     """
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     common = {
         "plan_id": "p", "symbol": "005930", "zone_hi": 10000.0, "zone_lo": 9000.0,
@@ -442,7 +443,7 @@ def test_build_ladder_plan_three_legs_respect_the_participation_cap() -> None:
 def test_build_ladder_plan_leg3_tick_collapse_falls_back_two_leg() -> None:
     """leg3 가 tick 정렬 후 leg2 와 붕괴(9203→9200, 9201→9200)하면 3-leg 불성립 → 2-leg 폴백
     (plan_stop 도 leg2 기준으로 재도출 = 구거동)."""
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     plan = build_ladder_plan(
         plan_id="p", symbol="005930", zone_hi=10000.0, zone_lo=9000.0, daily_atr=1000.0,
@@ -463,7 +464,7 @@ def test_build_ladder_plan_leg3_unfunded_tail_falls_back_two_leg() -> None:
     수치: leg(10000,9000,8500)·buffer 0.5*ATR1000 → stop3 8000·psr(2000,1000,500)·w(2,1,1) →
     risk_per_base 5500·budget 5000 → base 0.909 → tail qty 0 → 폴백. 2-leg: stop 8500·psr(1500,500)·
     w(2,1) → base 1.428 → qty(2,1)."""
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     plan = build_ladder_plan(
         plan_id="p", symbol="005930", zone_hi=10500.0, zone_lo=8600.0, daily_atr=1000.0,
@@ -480,7 +481,7 @@ def test_build_ladder_plan_leg3_unfunded_tail_falls_back_two_leg() -> None:
 
 def test_build_retest_ladder_plan_three_legs_shared_helper() -> None:
     """retest 조립도 같은 공유 헬퍼로 3-leg(눌림 사다리와 이원화 0)."""
-    from trade.strategy.trade_plan import build_retest_ladder_plan
+    from stockbot.scenario.trade_plan import build_retest_ladder_plan
 
     plan = build_retest_ladder_plan(
         plan_id="p", symbol="005930", breakout_trigger=10000.0, support_zone_hi=9500.0,
@@ -496,7 +497,7 @@ def test_build_retest_ladder_plan_three_legs_shared_helper() -> None:
 
 def test_three_leg_weights_extension() -> None:
     """2-leg 배분(60/40)이 3-leg 로 (60,40,40) 확장 — 비율 비증가 보존·qty 도 비증가."""
-    from trade.strategy.trade_plan import build_ladder_plan
+    from stockbot.scenario.trade_plan import build_ladder_plan
 
     plan = build_ladder_plan(
         plan_id="p", symbol="005930", zone_hi=10000.0, zone_lo=9000.0, daily_atr=1000.0,
@@ -514,7 +515,7 @@ def test_three_leg_weights_extension() -> None:
 # W2-S3 (finding A-1): enter2/leg2 단일 resolver 통합 — resolve_leg2 분기표 + 파리티 골든
 # precedence = 구조 > retrace_band > range_frac > ATR (§7-8③ data-source fork 해소).
 # ═══════════════════════════════════════════════════════════════════════════════
-from trade.strategy.trade_plan import resolve_leg2  # noqa: E402
+from stockbot.scenario.trade_plan import resolve_leg2  # noqa: E402
 
 
 # ── 골든: intake-shaped 호출과 place-shaped 호출이 같은 구조 입력에 같은 leg2+source ──────────
@@ -621,7 +622,14 @@ def test_resolve_leg2_nonfinite_structure_ignored() -> None:
 
 # ═══════════════════════════════════ W2-S4 자본 2층: situation 별 leg 분배 prior + split_reason ═════════
 # 분기표(원칙 H): {situation 8종·부재} x {frac 적용 후 qty 라운딩 퇴화(qty0)} x {예산 부족}.
-from trade.strategy.strategy_spec import (  # noqa: E402
+from stockbot.scenario.trade_plan import (  # noqa: E402
+    SPLIT_DEFAULT_EVEN,
+    build_ladder_plan,
+    build_retest_ladder_plan,
+    parse_situation_leg_split,
+    resolve_leg_split,
+)
+from stockbot.strategies.strategy_spec import (  # noqa: E402
     SITUATION_BOUNCE_RETEST,
     SITUATION_BREAKOUT_RETEST,
     SITUATION_GAP_FILL,
@@ -630,13 +638,6 @@ from trade.strategy.strategy_spec import (  # noqa: E402
     SITUATION_PULLBACK_LADDER,
     SITUATION_SWEEP_RECLAIM,
     SITUATION_TREND_CONTINUATION,
-)
-from trade.strategy.trade_plan import (  # noqa: E402
-    SPLIT_DEFAULT_EVEN,
-    build_ladder_plan,
-    build_retest_ladder_plan,
-    parse_situation_leg_split,
-    resolve_leg_split,
 )
 
 

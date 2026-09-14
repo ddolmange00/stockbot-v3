@@ -102,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         <div style="font-size:20px;font-weight:700;color:#d4a94a;margin-bottom:12px">STOCK DESK</div>
         <div style="color:#99a3b3;line-height:1.6">데스크 백엔드에 연결하지 못했습니다.<br>\(esc)</div>
         <div style="margin-top:20px;font-size:12px;color:#6b7484">
-        터미널에서 확인: <code>.venv/bin/python -m dashboard.app</code><br>
+        터미널에서 확인: <code>.venv/bin/python -m stockbot.surface.dashboard.app</code><br>
         ⌘R 로 다시 시도하세요.</div></div></body></html>
         """
         webView.loadHTMLString(html, baseURL: nil)

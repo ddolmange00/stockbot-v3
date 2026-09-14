@@ -10,19 +10,20 @@ from datetime import datetime as DateTime
 from pathlib import Path
 
 import pytest
-from trade.application.chart_series_store import ChartSeriesStore
-from trade.infra.surface_export import build_candidates_section
-from trade.learn.measurement.factor_snapshot import FactorSnapshot
-from trade.learn.measurement.reject_tracker.models import Gate, GateResult
-from trade.observe.orchestration.scan_orchestrator import (
+
+from stockbot.analysis.chart_series_store import ChartSeriesStore
+from stockbot.app.scan.scan_orchestrator import (
     BarProvider,
     DailyHistoryProvider,
     run_scan,
 )
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.scanner_models import BarData
-from trade.shared.utils.atomic_json import read_json
-from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
+from stockbot.learning.measurement.factor_snapshot import FactorSnapshot
+from stockbot.learning.measurement.reject_tracker.models import Gate, GateResult
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.scanner_models import BarData
+from stockbot.shared.utils.atomic_json import read_json
+from stockbot.strategies.signals.flow_signals.supply_flow import InvestorFlowDay
+from stockbot.surface.surface_export import build_candidates_section
 
 TDATE = "2026-06-01"
 NOW_ISO = "2026-06-01T08:30:00+09:00"  # 장전 스캔 시각(forward window 기준점)
@@ -377,7 +378,7 @@ def test_universe_params_lowers_floor_for_measurement(tmp_path: Path):
     # M-INTAKE seam: 500억 소형주(거래대금 100억 ≥ 둘 다)는 생산 하한(시총 1000억)엔 탈락하나
     # 측정-전용 WATCH 하한(300억)을 universe_params로 주입하면 펀넬에 영입된다. universe_params=None
     # (기본)은 생산 동작 불변 — 거래 universe는 절대 안 낮춘다(설계 universe_reconciliation §3).
-    from trade.observe.providers.krx_universe import UniverseParams
+    from stockbot.markets.kr.sources.krx_universe import UniverseParams
 
     small = _bar("SMALL", market_cap_krw=50_000_000_000)   # 500억 (300억 < x < 1000억)
     prov = FakeProvider({"SMALL": small})
@@ -705,7 +706,7 @@ class _FakeBrokerProvider:
 
 def test_credit_provider_threads_tag_to_candidate(tmp_path: Path):
     """credit_provider 주입 + 급감 시계열 → engine_votes에 CREDIT_BALANCE_DROP 태그."""
-    from trade.strategy.signals.flow_signals.credit_balance import CreditBalanceDay
+    from stockbot.strategies.signals.flow_signals.credit_balance import CreditBalanceDay
 
     days = [CreditBalanceDay("20260531", 100.0), CreditBalanceDay("20260601", 90.0)]
     rep = run_scan(FakeProvider({"BIG": _bar("BIG")}), "KR", "INTRADAY", TDATE, tmp_path,
@@ -723,7 +724,10 @@ def test_no_credit_provider_omits_credit_tag(tmp_path: Path):
 
 def test_broker_provider_threads_tag_to_candidate(tmp_path: Path):
     """broker_provider 주입 + 외국계 순매수 우위 → engine_votes에 FOREIGN_BROKER_NET_BUY 태그."""
-    from trade.strategy.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
+    from stockbot.strategies.signals.flow_signals.broker_flow import (
+        BrokerMember,
+        BrokerMemberSnapshot,
+    )
 
     snap = BrokerMemberSnapshot(
         members=(
@@ -747,8 +751,11 @@ def test_no_broker_provider_omits_broker_tag(tmp_path: Path):
 
 def test_credit_broker_enrichment_does_not_change_rank_score(tmp_path: Path):
     """family_scores 비움 → context_score는 provider 유무와 무관."""
-    from trade.strategy.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
-    from trade.strategy.signals.flow_signals.credit_balance import CreditBalanceDay
+    from stockbot.strategies.signals.flow_signals.broker_flow import (
+        BrokerMember,
+        BrokerMemberSnapshot,
+    )
+    from stockbot.strategies.signals.flow_signals.credit_balance import CreditBalanceDay
 
     bars = {"BIG": _bar("BIG")}
     rep0 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a")
@@ -848,7 +855,7 @@ def test_daily_provider_returning_none_records_no_daily_history(tmp_path: Path):
 def test_daily_detection_flows_to_candidate_file_and_parses(tmp_path: Path):
     """실제 VCP 베이스 → 전 펀넬 → 파일에 VCP_DETECTED + SWING_BREAKOUT playbook,
     그리고 written 파일이 candidate 스키마로 round-trip parse(화이트리스트 conformance 잠금)."""
-    from trade.shared.contracts.candidate_schema import parse_candidate_file
+    from stockbot.shared.contracts.candidate_schema import parse_candidate_file
 
     provider = FakeProvider({"005930": _bar("005930")})
     hist_provider = FakeDailyHistoryProvider({"005930": _clean_vcp_daily()})
@@ -883,7 +890,7 @@ def _orb_minute_bars():
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    from trade.observe.market_data.kis_minute_records import MinuteBar
+    from stockbot.markets.kr.feed.kis_minute_records import MinuteBar
     kst = ZoneInfo("Asia/Seoul")
 
     def mb(hh, mm, close, *, vol=2_000_000.0, high=None, low=None):
@@ -911,7 +918,7 @@ def test_intraday_provider_threads_tag_to_candidate(tmp_path: Path):
 
 def test_scan_path_stamps_scenario_plan_sizing(tmp_path: Path):
     """실제 scan funnel→writer→intake→queue 경로가 계획 수량/리스크를 스탬프한다."""
-    from trade.entry.scenario_queue import ScenarioQueueStore
+    from stockbot.scenario.scenario_queue import ScenarioQueueStore
 
     queue = ScenarioQueueStore(tmp_path / "state" / "scenario_queue.json")
     run_scan(
@@ -938,7 +945,7 @@ def test_scan_path_stamps_scenario_plan_sizing(tmp_path: Path):
 
 def test_scan_path_reports_risk_budget_infeasible(tmp_path: Path, caplog):
     """1주도 담지 못하는 budget은 실제 scan intake에서 honest-skip으로 집계된다."""
-    from trade.entry.scenario_queue import ScenarioQueueStore
+    from stockbot.scenario.scenario_queue import ScenarioQueueStore
 
     queue = ScenarioQueueStore(tmp_path / "state" / "scenario_queue.json")
     with caplog.at_level("INFO"):
@@ -960,8 +967,8 @@ def test_scan_path_reports_risk_budget_infeasible(tmp_path: Path, caplog):
 
 def test_plan_projection_does_not_change_entry_sizer_result(tmp_path: Path):
     """계획 필드는 entry 입력 CandidateItem으로 누출되지 않아 기존 RiskSizer 결과가 불변이다."""
-    from trade.entry.scenario_queue import ScenarioQueueStore
-    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams
+    from stockbot.scenario.scenario_queue import ScenarioQueueStore
+    from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams
 
     sizer = RiskSizer(SizingParams())
     before = sizer.size_long(entry_price=10_100.0, atr=200.0, account_equity=20_000_000.0)
@@ -1005,7 +1012,7 @@ class _FakeOrderBookProvider:
 
 
 def _bid_heavy_snapshot():
-    from trade.strategy.signals.flow_signals.order_book_imbalance import OrderBookSnapshot
+    from stockbot.strategies.signals.flow_signals.order_book_imbalance import OrderBookSnapshot
     return OrderBookSnapshot(bid_sizes=[100, 90, 80, 70, 60], ask_sizes=[10, 9, 8, 7, 6])
 
 
@@ -1101,7 +1108,7 @@ class _FakeDisclosureProvider:
 
 def test_disclosure_provider_threads_tag_to_candidate(tmp_path: Path):
     """disclosure_provider 주입 → scout 통과분에 DART 부정공시 risk 태그 부착(production 배선 검증)."""
-    from trade.strategy.signals.fundamentals.dart_disclosure import (
+    from stockbot.markets.kr.signals.dart_disclosure import (
         DisclosureRecord,
         assess_recent_disclosures,
     )
@@ -1134,7 +1141,7 @@ class _FakeRsRatingProvider:
 
 def test_rs_rating_provider_threads_tag_to_candidate(tmp_path: Path):
     """rs_rating_provider 주입 → scout 통과분에 IBD RS Rating 태그 부착(production 배선 검증)."""
-    from trade.strategy.signals.factors.rs_rating import RsRatingSignal
+    from stockbot.strategies.signals.factors.rs_rating import RsRatingSignal
     provider = FakeProvider({"005930": _bar("005930")})
     leader = RsRatingSignal(
         symbol="005930", rating=95, weighted_score=0.5, is_leader=True, is_laggard=False
@@ -1171,7 +1178,7 @@ class _FakeFactorMomentumProvider:
 
 def test_factor_momentum_provider_threads_tags(tmp_path: Path):
     """residual/dynamic 모멘텀 provider 주입 → scout 통과분에 factor 태그 부착(production 배선 검증)."""
-    from trade.strategy.signals.factors.factor_momentum import (
+    from stockbot.strategies.signals.factors.factor_momentum import (
         DynamicMomentumSignal,
         ResidualMomentumSignal,
     )
@@ -1205,7 +1212,7 @@ def test_market_breadth_is_scan_level_not_a_candidate_tag(tmp_path: Path):
     """breadth provider 주입 → scan-level context로만 소비(Codex MAJOR): 시장-전체 regime은 모든
     candidate에 동일하므로 per-candidate engine_vote로 찍지 않는다(tag_verdict per-tag promotion 회피).
     candidate engine_votes에는 BREADTH_* 가 절대 없어야 한다(provider를 줘도)."""
-    from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
+    from stockbot.market_data.market_context.market_breadth import MarketBreadthSnapshot
     provider = FakeProvider({"005930": _bar("005930")})
     snap = MarketBreadthSnapshot(
         advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
@@ -1234,7 +1241,7 @@ def test_market_context_in_provenance_byte_identical_candidates(tmp_path: Path):
     후보 body(순서·key_levels·engine_votes)는 breadth 유무와 무관하게 byte 동일 — market_context 는
     provenance 에만 추가되고, RG-M1 market_regime(str) 은 병행 유지(breadth_cohort 소비 보존).
     """
-    from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
+    from stockbot.market_data.market_context.market_breadth import MarketBreadthSnapshot
     provider = FakeProvider({"005930": _bar("005930")})
     snap = MarketBreadthSnapshot(
         advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
@@ -1274,7 +1281,7 @@ def test_breadth_provider_evidence_lands_in_scan_run_evidence(tmp_path: Path):
     ``scan_run_evidence.providers`` 에 ``market_breadth`` 계보가 실린다(옵트인 seam —
     미노출 provider 는 종전과 byte 동일). 휴장·부분결손으로 breadth 가 omit 된 스캔도
     "왜 없는지"가 후보 파일에 남아야 한다."""
-    from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+    from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 
     class _EvidenceBreadth(_Breadth):
         def source_evidence(self):
@@ -1313,7 +1320,7 @@ def test_sector_rs_provider_evidence_lands_in_scan_run_evidence(tmp_path: Path):
     """DK-18 S9-a 잔여: 섹터 RS provider 가 ``source_evidence()`` 를 노출하면 후보 파일
     ``scan_run_evidence.providers`` 에 ``sector_rs`` 계보(v1 캐시 basis unknown → STALE 사유)가
     실린다. 태그 부착과 계보는 별개 채널 — 이 테스트는 계보 채널만 잠근다."""
-    from trade.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
+    from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 
     class _SectorRs:
         def get_sector_rs(self, symbol: str):
@@ -1367,7 +1374,7 @@ def _accum_flow_days(n: int = 20) -> list[InvestorFlowDay]:
 
 
 def _strong_snap():
-    from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
+    from stockbot.market_data.market_context.market_breadth import MarketBreadthSnapshot
     return MarketBreadthSnapshot(
         advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
         top_n_concentration_pct=20.0, member_count=40, health="STRONG",
@@ -1630,7 +1637,7 @@ def test_reject_context_stamps_isolation_keys(tmp_path: Path):
 # === R1 stock_status HARD 필터 ===
 
 def _fake_status_provider(blocked: set[str]):
-    from trade.observe.gates.stock_status import StockStatus
+    from stockbot.markets.kr.gates.stock_status import StockStatus
 
     def _mk(tradeable: bool, reasons: list[str]) -> StockStatus:
         return StockStatus(
@@ -1704,7 +1711,10 @@ def test_first5m_volume_sink_captures_intraday_vol(tmp_path: Path):
     """S01-Q3: first5m_volume_sink + intraday_provider 주입 → intraday-eligible 심볼당 첫5분 거래량 1줄.
 
     _orb_minute_bars = 09:00~09:04 5봉 x 2e6 = 1e7. auction_in_first_bar=True(probe 실측)·run_id 각인."""
-    from trade.learn.measurement.first5m_volume import KR_AUCTION_IN_FIRST_BAR, First5mVolumeRow
+    from stockbot.learning.measurement.first5m_volume import (
+        KR_AUCTION_IN_FIRST_BAR,
+        First5mVolumeRow,
+    )
 
     provider = FakeProvider({"005930": _bar("005930")})
     intraday = _FakeIntradayProvider({"005930": _orb_minute_bars()})
@@ -1725,7 +1735,7 @@ def test_first5m_volume_sink_captures_intraday_vol(tmp_path: Path):
 
 def test_first5m_volume_row_to_dict_omits_none_run_id():
     """S01-Q3: run_id None(미배선) → to_dict 에서 omit(날조 금지). vol_5m/auction 필드는 항상 존재."""
-    from trade.learn.measurement.first5m_volume import First5mVolumeRow
+    from stockbot.learning.measurement.first5m_volume import First5mVolumeRow
 
     d = First5mVolumeRow(symbol="005930", vol_5m=100.0).to_dict()
     assert d == {"symbol": "005930", "vol_5m": 100.0, "auction_in_first_bar": None}
@@ -1734,7 +1744,7 @@ def test_first5m_volume_row_to_dict_omits_none_run_id():
 
 def test_first5m_volume_omitted_without_intraday_provider(tmp_path: Path):
     """S01-Q3: intraday_provider 미주입 → vol_5m raw 부재 → first5m 원장 0줄(honest·날조 금지)."""
-    from trade.learn.measurement.first5m_volume import First5mVolumeRow
+    from stockbot.learning.measurement.first5m_volume import First5mVolumeRow
 
     captured: list[First5mVolumeRow] = []
     run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "INTRADAY", TDATE, tmp_path,
@@ -1823,9 +1833,8 @@ def test_factor_snapshot_to_dict_omits_none_signals():
 # S2 (D2): 워치리스트 큐레이션 훅 배선 (production-only·opt-in·fail-soft·trade-inert)
 # --------------------------------------------------------------------------
 
-from trade.observe.providers.krx_universe import UniverseParams  # noqa: E402
-from trade.shared.paths import watchlist_path  # noqa: E402
-from trade.strategy.watchlist import (  # noqa: E402
+from stockbot.markets.kr.sources.krx_universe import UniverseParams  # noqa: E402
+from stockbot.scenario.watchlist import (  # noqa: E402
     REALTIME_RANK_OBSERVED_TAG,
     REALTIME_SEED_TAG,
     WATCHLIST_SEED_TAG,
@@ -1833,6 +1842,7 @@ from trade.strategy.watchlist import (  # noqa: E402
     WatchlistPolicy,
     add_registration,
 )
+from stockbot.shared.paths import watchlist_path  # noqa: E402
 
 
 def _seed_store(tmp_path: Path, *symbols: str, source: str = "manual") -> WatchlistCurationStore:
@@ -1870,7 +1880,7 @@ def test_watchlist_hook_writes_eod_watch_marks(tmp_path: Path):
     """감시 품질 슬라이스(2026-07-19): 큐레이션 훅이 universe bulk 에서 active 워치 심볼의
     EOD 종가 마크를 영속(추가 API 콜 0) — surface_export current_price 폴백 소스.
     bulk 에 없는 심볼(정지·상폐 등)은 정직 생략(날조 0)."""
-    from trade.shared.paths import watch_marks_path
+    from stockbot.shared.paths import watch_marks_path
     store = WatchlistCurationStore(watchlist_path(tmp_path))
     records: dict = {}
     records = add_registration(records, "005930", "manual", "owner-pick", on_date=TDATE)
@@ -2078,7 +2088,7 @@ def test_seed_leaves_universe_measurement_byte_identical(tmp_path: Path):
 
 from datetime import datetime  # noqa: E402
 
-from trade.strategy.signals.event.news_velocity import NewsArticleRow  # noqa: E402
+from stockbot.strategies.signals.event.news_velocity import NewsArticleRow  # noqa: E402
 
 _NEWS_NOW = datetime.fromisoformat(NOW_ISO)
 
@@ -2205,8 +2215,8 @@ def test_theme_tags_do_not_change_rank_score(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 def test_approach_facts_coverage_counter():
-    from trade.observe.orchestration.scan_orchestrator import _approach_facts_coverage
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.app.scan.scan_orchestrator import _approach_facts_coverage
+    from stockbot.shared.contracts.candidate_schema import (
         ApproachFacts,
         CandidateItem,
         EngineFamilyScores,
@@ -2236,14 +2246,14 @@ def test_approach_facts_coverage_counter():
 
 
 def test_approach_facts_coverage_empty():
-    from trade.observe.orchestration.scan_orchestrator import _approach_facts_coverage
+    from stockbot.app.scan.scan_orchestrator import _approach_facts_coverage
 
     cov = _approach_facts_coverage([])
     assert cov == {"n": 0, "rvol": 0.0, "buy_strength_pct": 0.0, "nearest_level_dist_atr": 0.0}
 
 
 def _basis_item(basis):
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
@@ -2259,7 +2269,7 @@ def _basis_item(basis):
 
 def test_scenario_basis_distribution_counter():
     """A-2 계측: 상위 N 후보의 basis 점유율(generic vs setup vs none)."""
-    from trade.observe.orchestration.scan_orchestrator import _scenario_basis_distribution
+    from stockbot.app.scan.scan_orchestrator import _scenario_basis_distribution
 
     items = [
         _basis_item("structure_generic"),
@@ -2276,7 +2286,7 @@ def test_scenario_basis_distribution_counter():
 
 
 def test_scenario_basis_distribution_empty():
-    from trade.observe.orchestration.scan_orchestrator import _scenario_basis_distribution
+    from stockbot.app.scan.scan_orchestrator import _scenario_basis_distribution
 
     assert _scenario_basis_distribution([]) == {
         "n": 0, "generic": 0.0, "setup": 0.0, "none": 0.0, "generic_count": 0,
@@ -2290,8 +2300,8 @@ def test_build_news_digest_cached_only_and_tag_filtered():
     from dataclasses import dataclass, field
     from datetime import UTC, datetime
 
-    from trade.observe.orchestration.scan_orchestrator import _ScanNewsCache, build_news_digest
-    from trade.strategy.signals.event.news_velocity import NewsArticleRow
+    from stockbot.app.scan.scan_orchestrator import _ScanNewsCache, build_news_digest
+    from stockbot.strategies.signals.event.news_velocity import NewsArticleRow
 
     calls: list[str] = []
 
@@ -2323,7 +2333,7 @@ def test_build_news_digest_cached_only_and_tag_filtered():
 
 
 def test_build_news_digest_none_when_unwired():
-    from trade.observe.orchestration.scan_orchestrator import build_news_digest
+    from stockbot.app.scan.scan_orchestrator import build_news_digest
 
     assert build_news_digest(None, []) is None
 
@@ -2332,7 +2342,7 @@ def test_build_news_digest_none_when_unwired():
 
 def _internals_snapshot(*, above_ratio: float = 0.75, sessions: int = 210):
     """결정론 커널 산출 — 4 종목 중 3 종목이 이평 위(75%)인 세션 축."""
-    from trade.shared.quant.breadth_internals import (
+    from stockbot.market_data.breadth_internals import (
         BreadthInternalsParams,
         compute_breadth_internals,
     )
@@ -2366,7 +2376,7 @@ def _internals_snapshot(*, above_ratio: float = 0.75, sessions: int = 210):
 
 
 def _cached_build(anchor: str = "20260601"):
-    from trade.observe.providers.krx_breadth_provider import (
+    from stockbot.markets.kr.sources.krx_breadth_provider import (
         BreadthSourceProvenance,
         CachedBreadthBuild,
     )
@@ -2444,8 +2454,8 @@ def test_scan_file_is_byte_identical_without_a_breadth_build(tmp_path: Path):
 
 def test_warm_build_is_reused_and_never_reassembled_in_the_scan(tmp_path: Path, monkeypatch):
     """조립 비용(실측 4.6~6.0s·213MB)은 스캔이 물지 않는다 — 폴백 데몬 memo 재사용뿐."""
-    from trade.observe.market_context import market_context_builder as mcb
-    from trade.observe.orchestration import scan_orchestrator as subject
+    from stockbot.app.scan import scan_orchestrator as subject
+    from stockbot.markets.kr.market_context import market_context_builder as mcb
 
     build = _cached_build()
     monkeypatch.setitem(mcb._BREADTH_BUILD_CACHE, "warm-key", ("20260601", build))
@@ -2470,8 +2480,8 @@ def test_warm_build_is_reused_and_never_reassembled_in_the_scan(tmp_path: Path, 
 
 def test_warm_build_never_uses_a_session_after_the_scan_anchor():
     """look-ahead 금지 — 앵커보다 뒤의 캐시는 집지 않는다(빈 memo 는 None)."""
-    from trade.observe.market_context import market_context_builder as mcb
-    from trade.observe.orchestration import scan_orchestrator as subject
+    from stockbot.app.scan import scan_orchestrator as subject
+    from stockbot.markets.kr.market_context import market_context_builder as mcb
 
     saved = dict(mcb._BREADTH_BUILD_CACHE)
     mcb._BREADTH_BUILD_CACHE.clear()

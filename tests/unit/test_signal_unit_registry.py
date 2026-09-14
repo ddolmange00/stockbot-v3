@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from trade.learn.measurement.reject_tracker import signal_unit_registry as reg
+from stockbot.learning.measurement.reject_tracker import signal_unit_registry as reg
 
 
 def test_per_stock_tags_unique_nonempty_strings():
@@ -43,9 +43,9 @@ def test_family_of_known_and_unknown():
 
 def test_tags_are_the_real_sourced_constants():
     # 원칙 A: the registry holds the producing modules' actual constants, not re-typed literals.
-    from trade.strategy.signals.enrich.flow import TAG_FOREIGN_BROKER_NET_BUY
-    from trade.strategy.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
-    from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
+    from stockbot.strategies.signals.enrich.flow import TAG_FOREIGN_BROKER_NET_BUY
+    from stockbot.strategies.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
+    from stockbot.strategies.signals.enrich.momentum import TAG_RS_LEADER
 
     assert TAG_RS_LEADER in reg.PER_STOCK_TAGS and reg.TAG_FAMILY[TAG_RS_LEADER] == "momentum"
     assert TAG_FOREIGN_BROKER_NET_BUY in reg.PER_STOCK_TAGS
@@ -60,7 +60,7 @@ def test_counter_trend_registered_with_the_rs_leader_contract():
     ②PER_STOCK 측정 family 멤버 → ``measure_tag_edges`` 기본 태그 집합에 자동 포함 ③가중 0
     (등록은 측정 자격일 뿐 랭킹/진입/사이징 채널이 아니다).
     """
-    from trade.strategy.signals.enrich.momentum import (
+    from stockbot.strategies.signals.enrich.momentum import (
         TAG_COUNTER_TREND_LAGGARD,
         TAG_COUNTER_TREND_LEADER,
         TAG_RS_LEADER,
@@ -70,7 +70,7 @@ def test_counter_trend_registered_with_the_rs_leader_contract():
         assert tag in reg.PER_STOCK_TAGS
         assert reg.TAG_FAMILY[tag] == reg.TAG_FAMILY[TAG_RS_LEADER] == "momentum"
     # 전체 창 잔차 축과 **별 축**(포함관계 아님) — 둘 다 독립 등록되어 각각 측정된다.
-    from trade.strategy.signals.enrich.momentum import TAG_RESIDUAL_MOMENTUM_LEADER
+    from stockbot.strategies.signals.enrich.momentum import TAG_RESIDUAL_MOMENTUM_LEADER
 
     assert TAG_RESIDUAL_MOMENTUM_LEADER in reg.PER_STOCK_TAGS
     assert TAG_RESIDUAL_MOMENTUM_LEADER != TAG_COUNTER_TREND_LEADER
@@ -80,8 +80,8 @@ def test_counter_trend_reaches_the_default_edge_measurement_family():
     """등록의 **소비자**가 실재함을 고정: 태그 edge 리포트의 기본 태그 집합 = PER_STOCK_TAGS."""
     import inspect
 
-    from trade.learn.measurement.reject_tracker import tag_edge_report
-    from trade.strategy.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
+    from stockbot.learning.measurement.reject_tracker import tag_edge_report
+    from stockbot.strategies.signals.enrich.momentum import TAG_COUNTER_TREND_LEADER
 
     default_tags = inspect.signature(tag_edge_report.measure_tag_edges).parameters["tags"].default
     assert default_tags is reg.PER_STOCK_TAGS
@@ -139,7 +139,7 @@ def _parse_detected_tags_by_file() -> dict[str, set[str]]:
                 return kw.value.value
         return None
 
-    adir = pathlib.Path("trade/strategy/signals/specialists/adapters")
+    adir = pathlib.Path("stockbot/strategies/signals/specialists/adapters")
     out: dict[str, set[str]] = {}
     for f in sorted(adir.glob("*.py")):
         if f.name.startswith("_"):
@@ -182,9 +182,8 @@ def test_us_producer_tags_are_registered_in_the_same_momentum_family():
     리터럴을 들고 있다 — 그 리터럴이 등록부와 갈리는 순간 US 태그는 ``measure_tag_edges`` 기본
     집합에서 조용히 빠져 **영원히 측정되지 않는다**. 여기서 그 경로를 잠근다.
     """
-    from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
-
-    from us_trade.observe.providers.us_factor_provider import US_FACTOR_TAGS
+    from stockbot.markets.us.sources.us_factor_provider import US_FACTOR_TAGS
+    from stockbot.strategies.signals.enrich.momentum import TAG_RS_LEADER
 
     assert US_FACTOR_TAGS, "US 생산자 태그 목록이 비었다"
     for tag in US_FACTOR_TAGS:
@@ -198,13 +197,12 @@ def test_us_producer_measurement_contract_equals_the_kr_frozen_contract():
     primary = +21 거래일 · NEXT_OPEN_TO_CLOSE · rank-IC(Spearman) · 월 12관측 · |t| >= 2 ·
     대조군 = 같은 스캔의 태그 없는 후보. 두 시장이 다른 지표를 쓰면 비교 근거가 사라진다.
     """
-    from trade.learn.measurement.candidate_grade_forward import CONTROL_SAME_SCAN_PEERS
-    from trade.shared.contracts.candidate_schema import GradeMeasurementContract
-
-    from us_trade.observe.providers.us_factor_provider import (
+    from stockbot.learning.measurement.candidate_grade_forward import CONTROL_SAME_SCAN_PEERS
+    from stockbot.markets.us.sources.us_factor_provider import (
         US_COUNTER_TREND_CONTROL,
         US_COUNTER_TREND_MEASUREMENT_CONTRACT,
     )
+    from stockbot.shared.contracts.candidate_schema import GradeMeasurementContract
 
     assert GradeMeasurementContract() == US_COUNTER_TREND_MEASUREMENT_CONTRACT
     assert US_COUNTER_TREND_CONTROL == CONTROL_SAME_SCAN_PEERS

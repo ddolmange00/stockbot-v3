@@ -4,10 +4,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from scripts.refresh_stock_desk import main, refresh_once
-from trade.application.operator_commands import submit_external_position_annotation
-from trade.infra.surface_export import SurfaceWriterActiveError
-from trade.shared.paths import external_broker_snapshot_path, surface_snapshot_path
-from trade.shared.utils.atomic_json import read_json, write_json
+
+from stockbot.shared.paths import external_broker_snapshot_path, surface_snapshot_path
+from stockbot.shared.utils.atomic_json import read_json, write_json
+from stockbot.surface.operator_commands import submit_external_position_annotation
+from stockbot.surface.surface_export import SurfaceWriterActiveError
 
 
 def test_refresh_once_projects_external_snapshot_without_network_or_credentials(tmp_path) -> None:

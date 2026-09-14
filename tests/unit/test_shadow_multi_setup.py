@@ -16,17 +16,17 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from trade.infra.runtime.shadow_lifecycle import (
+from stockbot.app.runtime.shadow_lifecycle import (
     ShadowBook,
     make_position_key,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.quant.risk_sizer import SizingParams
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.quant.risk_sizer import SizingParams
 
 _TS = "2026-06-26T01:00:00+00:00"
 _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
@@ -230,7 +230,7 @@ def test_position_keys_yields_all_composite_keys(tmp_path):
 # ------------------------------------------------------------------ ⓒ 결정론(PLAYBOOK_ORDER)
 def test_setup_enumeration_deterministic_under_vote_reversal():
     """불변식 ①: eligible setup 순회 = PLAYBOOK_ORDER canonical — allowed_playbooks 순서 뒤집어도 동일."""
-    from trade.infra.runtime.observe_loop import _eligible_setup_playbooks
+    from stockbot.app.runtime.observe_loop import _eligible_setup_playbooks
     forward = _eligible_setup_playbooks(_cand(allowed_playbooks=(_DAY_PB, _SWING_PB)))
     reversed_ = _eligible_setup_playbooks(_cand(allowed_playbooks=(_SWING_PB, _DAY_PB)))
     assert forward == reversed_  # vote/등록 순서 무관 동일 출력(결정론 계약)
@@ -239,7 +239,7 @@ def test_setup_enumeration_deterministic_under_vote_reversal():
 
 def test_setup_enumeration_skips_unregistered_and_dups():
     """미등록 playbook 은 제외(그 setup 만)·같은 strategy 로 해석되는 playbook 은 한 번만."""
-    from trade.infra.runtime.observe_loop import _eligible_setup_playbooks
+    from stockbot.app.runtime.observe_loop import _eligible_setup_playbooks
     out = _eligible_setup_playbooks(
         _cand(allowed_playbooks=("UNKNOWN_PB", _DAY_PB, _SWING_PB))
     )

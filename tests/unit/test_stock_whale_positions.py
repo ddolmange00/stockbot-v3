@@ -1,4 +1,4 @@
-from trade.observe.providers.stock_whale_positions import (
+from stockbot.analysis.stock_whale_positions import (
     INFO_URL,
     LEADERBOARD_URL,
     StockWhalePositionProvider,

@@ -25,7 +25,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.infra.owner_requests import (
+
+from stockbot.shared.paths import krx_short_balance_ledger_dir, owner_requests_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.surface.dashboard.app import create_app
+from stockbot.surface.owner_requests import (
     MAX_RETAINED,
     SEVERITY_ACTION,
     SEVERITY_INFO,
@@ -35,15 +40,10 @@ from trade.infra.owner_requests import (
     project_owner_requests,
     record_owner_requests,
 )
-from trade.shared.paths import krx_short_balance_ledger_dir, owner_requests_path
-from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import Settings
-
-from dashboard.app import create_app
 
 _REPO = Path(__file__).resolve().parents[2]
 _WORKER = _REPO / "scripts/ops/stock_analysis_worker.py"
-_HTML = (_REPO / "dashboard/templates/desk.html").read_text(encoding="utf-8")
+_HTML = (_REPO / "stockbot/surface/dashboard/templates/desk.html").read_text(encoding="utf-8")
 #: 2026-09-04 12:00 UTC = 9/4(금) 21:00 KST.
 _NOW = datetime(2026, 9, 4, 12, 0, tzinfo=UTC)
 
@@ -500,7 +500,7 @@ def test_an_unreadable_credential_file_is_reported_without_leaking_the_path(tmp_
 
 
 def _stub_notifier(worker, monkeypatch, *, sent: list[str], ok: bool):
-    import surface.telegram.notifier as telegram
+    import stockbot.surface.telegram.notifier as telegram
 
     class _Stub:
         enabled = True

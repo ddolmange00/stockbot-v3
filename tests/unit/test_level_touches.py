@@ -8,14 +8,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.levels.level_map import (
+from stockbot.shared.contracts.candidate_schema import KeyLevels
+from stockbot.structure.level_map import (
     LevelZone,
     _bar_touches_zone,
     _touch_evidence,
     build_level_map,
 )
-from trade.levels.producers._swings import Swing
-from trade.shared.contracts.candidate_schema import KeyLevels
+from stockbot.structure.producers._swings import Swing
 
 
 @dataclass(frozen=True)

@@ -1,7 +1,7 @@
 """nasdaq_universe — listing-file parse: footer/test/etf/special filters, symbol norm, cache."""
 from __future__ import annotations
 
-from us_trade.observe.providers.nasdaq_universe import (
+from stockbot.markets.us.sources.nasdaq_universe import (
     NASDAQ_LISTED_URL,
     OTHER_LISTED_URL,
     UsUniverseParams,
@@ -159,7 +159,7 @@ def test_universe_master_writes_search_rows_and_reuses_same_day(tmp_path):
     """마스터 = 데스크 검색이 읽는 정규화 산출물. 같은 날 재호출은 다운로드 0."""
     from datetime import UTC, datetime
 
-    from us_trade.observe.providers.nasdaq_universe import (
+    from stockbot.markets.us.sources.nasdaq_universe import (
         US_UNIVERSE_MASTER_SCHEMA,
         refresh_us_universe_master,
     )
@@ -205,7 +205,7 @@ def test_universe_master_writes_search_rows_and_reuses_same_day(tmp_path):
 
 
 def test_universe_master_rebuilds_on_a_new_day(tmp_path):
-    from us_trade.observe.providers.nasdaq_universe import refresh_us_universe_master
+    from stockbot.markets.us.sources.nasdaq_universe import refresh_us_universe_master
 
     master_path = tmp_path / "us_universe_master.json"
     refresh_us_universe_master(
@@ -227,9 +227,8 @@ def test_universe_master_rebuilds_on_a_new_day(tmp_path):
 
 
 def test_same_day_legacy_master_without_korean_enrichment_is_rebuilt(tmp_path):
-    from trade.shared.utils.atomic_json import write_json
-
-    from us_trade.observe.providers.nasdaq_universe import refresh_us_universe_master
+    from stockbot.markets.us.sources.nasdaq_universe import refresh_us_universe_master
+    from stockbot.shared.utils.atomic_json import write_json
 
     master_path = tmp_path / "us_universe_master.json"
     write_json(master_path, {

@@ -11,25 +11,26 @@ import copy
 import types
 
 import pytest
-from trade.levels.producers.overhead_supply import (
-    OverheadSupplyParams,
-    ValueAreaResult,
-    compute_overhead_supply,
-    compute_value_area,
-)
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateSchemaError,
     KeyLevels,
     parse_candidate_file,
 )
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.scanner_models import (
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoutResult,
 )
-from trade.strategy.signals.route.specialist_runner import run_specialist
+from stockbot.strategies.signals.route.specialist_runner import run_specialist
+from stockbot.structure.producers.overhead_supply import (
+    OverheadSupplyParams,
+    ValueAreaResult,
+    compute_overhead_supply,
+    compute_value_area,
+)
 
 _VP_KEYS = ("vp_poc", "vp_vah", "vp_val")
 

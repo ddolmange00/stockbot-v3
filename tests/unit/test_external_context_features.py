@@ -15,14 +15,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from trade.application import external_context_features as subject
-from trade.infra.signal_scorecard_store import SignalScorecardStore
-from trade.shared.paths import (
+
+from stockbot.analysis import external_context_features as subject
+from stockbot.learning.signal_scorecard_store import SignalScorecardStore
+from stockbot.shared.paths import (
     external_context_bundles_path,
     signal_scorecard_path,
     watchlist_path,
 )
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 
 _NOW = datetime(2026, 6, 15, 5, 0, 0, tzinfo=UTC)
 _COLLECTED = "2026-06-15T04:00:00+00:00"
@@ -330,9 +331,9 @@ def test_a_broken_supply_cache_is_reported_not_silently_empty(tmp_path):
 
 def test_the_supply_cache_contract_is_pinned_to_the_live_producer(tmp_path, monkeypatch):
     """계약 락: 이 판독기의 경로·접두·버전·TR·축·창이 스캔 생산자와 어긋나면 red."""
-    from trade.observe.orchestration.live_providers import build_supply_flow_provider
-    from trade.observe.providers import kis_supply_short_providers as producer
-    from trade.observe.providers import krx_supply_short_providers as base
+    from stockbot.app.scan.live_providers import build_supply_flow_provider
+    from stockbot.markets.kr.sources import kis_supply_short_providers as producer
+    from stockbot.markets.kr.sources import krx_supply_short_providers as base
 
     state = tmp_path / "state"
     provider = build_supply_flow_provider({"DATA_STATE_DIR": str(state)}, client=object())
@@ -1263,7 +1264,7 @@ def _us_roots(tmp_path):
 
 
 def _write_us_watchlist(roots, symbols, *, active=True):
-    from trade.shared.watchlist import WatchlistCurationStore, WatchlistRecord
+    from stockbot.shared.watchlist import WatchlistCurationStore, WatchlistRecord
 
     roots.state_dir.mkdir(parents=True, exist_ok=True)
     store = WatchlistCurationStore(watchlist_path(roots.state_dir))
@@ -1308,7 +1309,7 @@ def _write_us_candidates(roots, symbols, *, expires_at="2026-06-16T20:00:00+00:0
 
 
 def _write_us_shadow_book(roots, *, positions=(), pending=(), schema="us_shadow_book.v2"):
-    """기본값 = 현행 생산자 스키마(v2 · us_trade/manage/us_shadow_book.py::persist)."""
+    """기본값 = 현행 생산자 스키마(v2 · stockbot/execution/us_shadow_book.py::persist)."""
     roots.state_dir.mkdir(parents=True, exist_ok=True)
     write_json(roots.state_dir / "us_shadow_book.json", {
         "schema_version": schema,
@@ -1340,7 +1341,7 @@ def test_the_us_shadow_book_pin_matches_the_producer_schema(tmp_path):
     """계약 락: 생산자가 실제로 쓰는 ``schema_version`` 이 허용 집합 안에 있어야 한다."""
     import inspect
 
-    from us_trade.manage import us_shadow_book as producer
+    from stockbot.execution import us_shadow_book as producer
 
     source = inspect.getsource(producer.UsShadowBook.persist)
     written = [
@@ -1351,10 +1352,9 @@ def test_the_us_shadow_book_pin_matches_the_producer_schema(tmp_path):
 
 
 def test_us_roots_are_the_repository_us_data_layers(tmp_path):
-    """파생 규약 락: KR 기본 루트 옆의 US 루트 = ``us_trade/paths.py`` 상수와 정확히 같아야 한다."""
-    from trade.shared.paths import DATA_STATE_DIR
-
-    from us_trade.paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
+    """파생 규약 락: KR 기본 루트 옆의 US 루트 = ``stockbot/shared/us_paths.py`` 상수와 정확히 같아야 한다."""
+    from stockbot.shared.paths import DATA_STATE_DIR
+    from stockbot.shared.us_paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
 
     roots = subject.us_context_roots(DATA_STATE_DIR)
 
@@ -1550,7 +1550,7 @@ def test_a_symbol_of_unknown_market_is_never_published(tmp_path):
 
 
 def _write_us_closes(roots, sessions_and_closes, *, symbol="NVDA"):
-    from trade.shared.paths import us_market_ohlcv_cache_dir
+    from stockbot.shared.paths import us_market_ohlcv_cache_dir
 
     directory = us_market_ohlcv_cache_dir(roots.state_dir)
     for session, close in sessions_and_closes.items():
@@ -1768,7 +1768,7 @@ def test_kr_settlement_is_not_subject_to_the_us_only_quarantine(tmp_path):
 
 def test_us_marks_come_from_the_quote_poll_us_rows_only(tmp_path):
     """표면 marks 투영은 KR 만 내보내므로 발행측이 quote_poll US 행을 직독한다(유효·신선만)."""
-    from trade.shared.paths import quote_poll_path
+    from stockbot.shared.paths import quote_poll_path
 
     state = tmp_path / "state"
     state.mkdir()

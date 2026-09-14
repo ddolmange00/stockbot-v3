@@ -20,8 +20,8 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from trade.shared.contracts.chart_series import ChartBar, ChartSeries
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.contracts.chart_series import ChartBar, ChartSeries
+from stockbot.shared.utils.env_loader import Settings
 
 _WORKER = Path(__file__).resolve().parents[2] / "scripts/ops/stock_analysis_worker.py"
 _NOW = datetime(2026, 9, 4, 8, 0, tzinfo=UTC)          # 17:00 KST 금요일
@@ -99,14 +99,14 @@ def _minute(symbol: str, closes: dict[str, float], *, adjusted: bool = False) ->
 
 
 def _store(worker, observe):
-    from trade.application.chart_series_store import ChartSeriesStore
+    from stockbot.analysis.chart_series_store import ChartSeriesStore
 
     return ChartSeriesStore(observe)
 
 
 def _partition_rows(observe: Path) -> list[dict]:
-    from trade.shared.paths import bar_integrity_verdict_log_path
-    from trade.shared.utils.log_partition import dated_log_partition_paths
+    from stockbot.shared.paths import bar_integrity_verdict_log_path
+    from stockbot.shared.utils.log_partition import dated_log_partition_paths
 
     base = bar_integrity_verdict_log_path(observe)
     rows: list[dict] = []
@@ -118,7 +118,7 @@ def _partition_rows(observe: Path) -> list[dict]:
 
 
 def _write_feed(observe: Path, rows: list[dict]) -> None:
-    from trade.shared.paths import watchlist_disclosures_path
+    from stockbot.shared.paths import watchlist_disclosures_path
 
     watchlist_disclosures_path(observe).write_text(
         json.dumps({"schema_version": "watchlist_disclosures.v1", "rows": rows}),
@@ -163,7 +163,7 @@ def test_census_is_idempotent_within_the_same_kst_day(monkeypatch, tmp_path):
 
 def test_census_writes_nothing_outside_the_injected_observe_root(monkeypatch, tmp_path):
     """SC-0 전례 — 워커 슬롯은 주입된 루트 밖을 절대 건드리지 않는다."""
-    from trade.shared.paths import DATA_OBSERVE_DIR, bar_integrity_verdict_log_path
+    from stockbot.shared.paths import DATA_OBSERVE_DIR, bar_integrity_verdict_log_path
 
     worker = _worker_module()
     _state, observe, _ledger = _wire(worker, monkeypatch, tmp_path)
@@ -313,7 +313,7 @@ def test_liberal_title_terms_outside_the_severity_table_still_match(monkeypatch,
 
 
 def test_corrupt_ledger_line_does_not_kill_the_reconcile(monkeypatch, tmp_path):
-    from trade.shared.paths import bar_integrity_verdict_log_path
+    from stockbot.shared.paths import bar_integrity_verdict_log_path
 
     worker = _worker_module()
     _state, observe, _ledger = _wire(worker, monkeypatch, tmp_path)

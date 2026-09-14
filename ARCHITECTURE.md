@@ -19,11 +19,11 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 
 | 프로세스 | 진입점 | 역할 | 키 |
 |---|---|---|---|
-| trade 러너(단일) | `python -m trade.infra.runner` (`scripts/restart_bot.py`) | KR 스캔 슬롯(06:30·08:00·09:06·10:00·11:30·16:10) + 시나리오 큐 + 진입·집행·관리·측정 + US shadow 계획 합성(in-process) + 표면 export | KIS(`env/trade.env`) + 시세 전용 2번째 앱키(계좌 없음) |
-| 대시보드 | `dashboard.app` (uvicorn :9101) | export 스냅샷 직독 표시 | 무키 |
-| 분석 워커 | `scripts/ops/stock_analysis_worker.py` | 종목 분석·keyless 요청 드레인(워치리스트·포폴 편입·리포트 인박스) + US 스캔 one-shot 호출(PRE/REGULAR/AFTER 슬롯, `us_trade.infra.us_scan_runner`, yfinance) | 무키 |
-| US 주문 러너 | `python -m us_trade.infra.us_order_runner` | US live 주문 루프(REGULAR 세션 게이트). 별도 프로세스, 현재 미기동 | KIS 해외 |
-| discord 표면 | `surface.discord.main` | 명령·브리핑 표시 | 무키(`KIS_*` 전부 금지) |
+| trade 러너(단일) | `python -m stockbot.app.runner` (`scripts/restart_bot.py`) | KR 스캔 슬롯(06:30·08:00·09:06·10:00·11:30·16:10) + 시나리오 큐 + 진입·집행·관리·측정 + US shadow 계획 합성(in-process) + 표면 export | KIS(`env/trade.env`) + 시세 전용 2번째 앱키(계좌 없음) |
+| 대시보드 | `stockbot.surface.dashboard.app` (uvicorn :9101) | export 스냅샷 직독 표시 | 무키 |
+| 분석 워커 | `scripts/ops/stock_analysis_worker.py` | 종목 분석·keyless 요청 드레인(워치리스트·포폴 편입·리포트 인박스) + US 스캔 one-shot 호출(PRE/REGULAR/AFTER 슬롯, `stockbot.app.us_scan_runner`, yfinance) | 무키 |
+| US 주문 러너 | `python -m stockbot.app.us_order_runner` | US live 주문 루프(REGULAR 세션 게이트). 별도 프로세스, 현재 미기동 | KIS 해외 |
+| discord 표면 | `stockbot.surface.discord.main` | 명령·브리핑 표시 | 무키(`KIS_*` 전부 금지) |
 | 토스 폴러 | `scripts/ops/toss_position_poller.py` | 계좌·보유 GET 전용 스냅샷 | `env/toss-readonly.env` |
 | EOD 배치 | `scripts/run_*.py` (launchd/스케줄러) | 다이제스트·판정·코호트·보존 | 읽기 위주 |
 
@@ -32,38 +32,45 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 ## 3. 경계 (테스트로 강제: `tests/unit/test_process_boundary.py`)
 
 ```
-trade/shared/        기저 — 프로젝트 내 상위 의존 0 (third-party 허용)
-   ▲
-trade/{observe,levels,strategy,entry,risk,execute,manage,learn,infra,application,integrations}
-   ▲                                  ▲
-surface/ · dashboard/                data/{state,ledger,learning,observe,inbox}  경로 SSOT = trade/shared/paths.py
+stockbot/
+  shared/        기저 — 계약(contracts)·경로 SSOT·atomic 유틸·순수 quant 커널·KIS 읽기 스택 (상위 의존 0)
+  market_data/   시장 무관 봉·품질 게이트·피처   structure/  레벨맵·지지저항   markets/{kr,us}/  소스·검색식·비용·달력·세션·틱
+  strategies/    엔진 레지스트리·탐지 엔진·매트릭스·랭킹·등급
+  scenario/      시나리오 템플릿·trade_plan·매처·큐·인테이크·무효화·rescue
+  entry/ · position/ · risk/     활성화·watcher·사다리 · 관리·스탑·피라미딩 · 엔진·kill·allocator
+  execution/ · portfolio/        주문표·OSM·reconcile·shadow 체결 · 원장·core book·자본곡선
+  learning/ · analysis/          저널·귀속·측정·리플레이 · 종목분석·데스크 생산자·LLM 어드바이저
+  surface/{dashboard,discord,telegram}   export·요청 마커·알림 sink·무키 표면
+  integrations/toss/             조회 전용 격리 어댑터(주문 그래프와 상호 import 0)
+  app/           러너·루프·스케줄러·워치독·env 가드·절전
+  ▲ data/{state,ledger,learning,observe,inbox}  경로 SSOT = stockbot/shared/paths.py
 ```
 
-- trade 코어 ↛ surface.discord(러너는 headless 가동). surface ↛ execute·risk·infra.runtime·runner·scan_runner(무주문 능력).
-- 표면→코어 = 요청 마커 파일만(`trade.infra.surface_requests`). 코어→표면 = export 스냅샷만(`trade.infra.surface_export`).
-- `surface.telegram` 은 프로세스가 아니라 코어가 주입받는 알림 sink(durable-before-notify).
+- trade 코어 ↛ stockbot.surface.discord(러너는 headless 가동). surface ↛ execute·risk·infra.runtime·runner·scan_runner(무주문 능력).
+- 표면→코어 = 요청 마커 파일만(`stockbot.surface.surface_requests`). 코어→표면 = export 스냅샷만(`stockbot.surface.surface_export`).
+- `stockbot.surface.telegram` 은 프로세스가 아니라 코어가 주입받는 알림 sink(durable-before-notify).
 - `data/inbox/` 는 owner 가 넣은 원본(리포트 PDF)이라 봇이 지우지 않는다(처리 후 `processed/` 이동만).
 
 ## 4. KR / US
 
-| | KR (`trade/`) | US (`us_trade/`) |
+| | KR (`markets/kr` + 공통 단계) | US (`markets/us` + 공통 단계, `us_*` 모듈) |
 |---|---|---|
 | 세션 | 09:00~15:30 KST · 프리마켓 슬롯 06:30 | 22:30~05:00 KST(정규) · CLOSE→REGULAR 등록 |
 | 시세·주문 계약 | KIS paper + 시세 전용 키 | 스캔 시세 yfinance(일봉 원장 10년 백필) · 주문 계약 KIS 해외(미기동) |
 | 고유 데이터 | 외국인·기관 수급, 공매도 잔고, 신용, DART, KRX | EDGAR(8-K·13F·FTD·N-PORT), breadth, 섹터(NASDAQ SSOT) |
 | 장부 | shadow book + core book + 통합 자본곡선 | us shadow book + us core book |
 
-두 코어는 같은 골격(observe→…→learn)이며, 자본은 원화 환산 통합 NAV 하나로 본다(목표 KR:US = 7:3, `STRATEGY.md`).
-코드 트리 통합(market 축을 폴더가 아니라 어댑터·파라미터로)은 `PLAN.md` 의 별도 슬라이스다.
+두 시장은 같은 단계 패키지를 타고(스캔→후보→시나리오→진입→관리), 시장별 세부는 `markets/kr`·`markets/us` 와 `us_*` 모듈에 둔다.
+자본은 원화 환산 통합 NAV 하나로 본다(목표 KR:US = 7:3, `STRATEGY.md`). US 단계 일치 심화 = `PLAN.md` S2-B.
 
 ## 5. 안전
 
 1. 발주 3중 게이트: `KIS_ENV=prod` ∧ `ENABLE_TRADING=true` ∧ `CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND`(기본 잠김).
 2. kill switch(fail-safe) · entry pause(운영자 진입 정지) · daily loss 서킷.
-3. 리스크 단일 초크포인트 `trade/risk/risk_engine.py` 의 `RiskEngine.evaluate`.
-4. 발주 유일 지점 `trade/execute`(KIS order client 1곳). 토스는 조회 전용 allowlist(주문 endpoint 0).
+3. 리스크 단일 초크포인트 `stockbot/risk/risk_engine.py` 의 `RiskEngine.evaluate`.
+4. 발주 유일 지점 `stockbot/execution`(KIS order client 1곳). 토스는 `stockbot/integrations/toss` 조회 전용 allowlist(주문 endpoint 0).
 5. env 는 명시 경로 `load_env(path)` 만. 한 프로세스에 거래 가능 키 1종. 비밀 값은 어디에도 출력하지 않는다.
-6. 원장 쓰기는 fsync → replace 락(`trade/shared/utils/atomic_json.py`), crash-only 복구.
+6. 원장 쓰기는 fsync → replace 락(`stockbot/shared/utils/atomic_json.py`), crash-only 복구.
 
 ## 6. 데이터 계층
 

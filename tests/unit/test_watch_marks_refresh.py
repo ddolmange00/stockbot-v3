@@ -18,17 +18,21 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from trade.infra.scan_orchestration import run_measurement_scan_once
-from trade.observe.orchestration.scan_orchestrator import (
+from stockbot.app.scan.scan_orchestration import run_measurement_scan_once
+from stockbot.app.scan.scan_orchestrator import (
     _compute_eod_marks,
     _refresh_watch_marks,
     run_scan,
 )
-from trade.shared.contracts.scanner_models import BarData
-from trade.shared.market_session import latest_completed_session
-from trade.shared.paths import watch_marks_path, watchlist_path
-from trade.shared.utils.atomic_json import read_json, write_json
-from trade.strategy.watchlist import WatchlistCurationStore, add_registration, remove_registration
+from stockbot.markets.kr.calendar.market_session import latest_completed_session
+from stockbot.scenario.watchlist import (
+    WatchlistCurationStore,
+    add_registration,
+    remove_registration,
+)
+from stockbot.shared.contracts.scanner_models import BarData
+from stockbot.shared.paths import watch_marks_path, watchlist_path
+from stockbot.shared.utils.atomic_json import read_json, write_json
 
 _KST = ZoneInfo("Asia/Seoul")
 _REPO_ROOT = Path(__file__).resolve().parents[2]

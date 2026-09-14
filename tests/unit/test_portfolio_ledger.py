@@ -16,9 +16,10 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from trade.shared.contracts import portfolio_ledger as pl
-from trade.shared.paths import portfolio_events_path, portfolio_targets_path
-from trade.shared.utils.time_utils import market_trading_date
+
+from stockbot.shared.contracts import portfolio_ledger as pl
+from stockbot.shared.paths import portfolio_events_path, portfolio_targets_path
+from stockbot.shared.utils.time_utils import market_trading_date
 
 _ASOF = "2026-08-03T02:00:00+00:00"
 _MODE = "counterfactual"
@@ -142,8 +143,8 @@ def test_symbols_with_stray_whitespace_are_rejected_not_trimmed():
 # ══════════════════════════════════════════════════════════════════════════════════════
 
 def test_ledger_modes_match_the_runner_partition_enum():
-    """drift lock: trade/shared 는 infra 를 import 못 해 값을 **사본**으로 들고 있다."""
-    from trade.infra.runtime.run_mode import RunMode
+    """drift lock: stockbot/shared 는 infra 를 import 못 해 값을 **사본**으로 들고 있다."""
+    from stockbot.app.runtime.run_mode import RunMode
 
     assert {m.value for m in RunMode} == set(pl.LEDGER_MODES)
 
@@ -395,7 +396,7 @@ def test_duplicate_symbols_are_rejected():
 
 
 def test_capital_bucket_map_covers_every_sleeve():
-    from trade.shared.contracts.candidate_schema import SLEEVES
+    from stockbot.shared.contracts.candidate_schema import SLEEVES
 
     assert set(pl.SLEEVE_CAPITAL_BUCKET) == set(SLEEVES)
     assert pl.SLEEVE_CAPITAL_BUCKET["CORE"] == pl.CAPITAL_BUCKET_CORE
@@ -406,8 +407,8 @@ def test_capital_bucket_map_covers_every_sleeve():
 
 def test_core_sleeve_passes_candidate_schema_vocabulary():
     """CORE 는 어휘 한 곳(candidate_schema.SLEEVES)에서만 정의된다 — 스캐너는 emit 하지 않는다."""
-    from trade.shared.contracts.candidate_schema import SLEEVES
-    from trade.strategy.ranking.thesis_classifier import _derive_eligible_sleeves
+    from stockbot.scenario.thesis_classifier import _derive_eligible_sleeves
+    from stockbot.shared.contracts.candidate_schema import SLEEVES
 
     assert "CORE" in SLEEVES
     assert _target("005930", 0.05, sleeve="CORE").capital_bucket == pl.CAPITAL_BUCKET_CORE
@@ -517,7 +518,7 @@ def test_partitions_do_not_share_a_ledger(tmp_path):
 
 def test_traversal_unsafe_mode_is_rejected(tmp_path):
     """allowlist 가 먼저 걸러내고(계약 층), 경로 헬퍼의 traversal 검증이 뒤를 받친다(경로 층)."""
-    from trade.shared.paths import portfolio_events_path, portfolio_targets_path
+    from stockbot.shared.paths import portfolio_events_path, portfolio_targets_path
 
     for bad in ("../escape", "a/b", "", "."):
         with pytest.raises(ValueError):

@@ -5,7 +5,8 @@ import math
 from itertools import combinations
 
 import pytest
-from trade.shared.quant.cross_validation import purged_cpcv_splits, walk_forward_splits
+
+from stockbot.learning.cross_validation import purged_cpcv_splits, walk_forward_splits
 
 # ──────────────────────────────────────────────────────── walk_forward_splits
 

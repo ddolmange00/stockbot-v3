@@ -31,8 +31,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache
-from trade.observe.providers.krx_universe import (
+from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache
+from stockbot.markets.kr.sources.krx_universe import (
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     KR_MIN_MARKET_CAP_KRW,
     KR_MIN_TURNOVER_KRW,
@@ -40,7 +40,7 @@ from trade.observe.providers.krx_universe import (
     eligible_turnovers,
     quantile_of_sorted,
 )
-from trade.shared.paths import market_ohlcv_cache_dir
+from stockbot.shared.paths import market_ohlcv_cache_dir
 
 _EOK = 100_000_000.0  # 억원
 

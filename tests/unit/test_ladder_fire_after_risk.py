@@ -4,17 +4,17 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from trade.entry.scenario_queue import LEG1
-from trade.infra.runtime.order_loop import LadderBuild, LoopLedger, _submit_ladder_leg1
-from trade.manage.position_store import LadderTrigger
-from trade.risk.models import HardBlockCode, RiskResult
-from trade.shared.contracts.candidate_schema import (
+from stockbot.app.runtime.order_loop import LadderBuild, LoopLedger, _submit_ladder_leg1
+from stockbot.position.position_store import LadderTrigger
+from stockbot.risk.models import HardBlockCode, RiskResult
+from stockbot.scenario.scenario_queue import LEG1
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.quant.risk_sizer import SizingResult
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.quant.risk_sizer import SizingResult
 
 
 def _cand() -> CandidateItem:
@@ -147,7 +147,7 @@ def test_ladder_risk_pass_calls_fire_gate_before_submit(monkeypatch):
         submit_called["n"] += 1
         return SimpleNamespace(symbol="005930", submitted=True, action="ENTER_LIMIT_PULLBACK")
 
-    import trade.infra.runtime.order_loop as ol
+    import stockbot.app.runtime.order_loop as ol
 
     monkeypatch.setattr(ol, "_submit_entry_buy", _fake_submit)
 

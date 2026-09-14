@@ -19,28 +19,29 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import httpx
-from trade.application.decision_feature_bundle import build_decision_feature_bundle
-from trade.application.external_context_features import (
+
+from stockbot.analysis.decision_feature_bundle import build_decision_feature_bundle
+from stockbot.analysis.external_context_features import (
     build_external_context_bundles,
     load_external_context_bundles,
 )
-from trade.entry.conviction import ConvictionParams
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.order_loop import (
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.order_loop import (
     _EXTERNAL_CONTEXT_CACHE,
     build_order_runtime,
     order_tick,
 )
-from trade.infra.runtime.trade_journal_sink import TradeJournalSink
-from trade.shared.contracts.candidate_schema import (
+from stockbot.entry.conviction import ConvictionParams
+from stockbot.learning.trade_journal_sink import TradeJournalSink
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.trade_journal import TradeEventType
-from trade.shared.paths import external_context_bundles_path
-from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.contracts.trade_journal import TradeEventType
+from stockbot.shared.paths import external_context_bundles_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.env_loader import Settings
 
 PROD_URL = "https://openapi.koreainvestment.com:9443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -324,7 +325,7 @@ def test_corrupt_bundle_file_never_blocks_the_entry(tmp_path):
 
 def test_stamp_failure_is_swallowed(tmp_path, monkeypatch):
     """스탬프 산출이 예외를 던져도 진입 흐름은 무영향(fail-soft 경로 직접 가격)."""
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     def _boom(_state_root):
         raise RuntimeError("bundle read exploded")
@@ -370,7 +371,7 @@ def test_denied_entry_records_the_same_stamp_in_the_deny_ledger(tmp_path):
 
 def test_bundle_document_is_read_once_per_file_version(tmp_path):
     """진입 평가마다 디스크를 다시 읽지 않는다(mtime 캐시) — 파일이 바뀌면 다음 호출에서 갱신."""
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     root = tmp_path / "cache"
     root.mkdir()
@@ -398,7 +399,7 @@ def test_bundle_document_is_read_once_per_file_version(tmp_path):
 
 def test_wrong_schema_bundle_is_skipped(tmp_path):
     """번들 payload 스키마가 다르면 스탬프를 만들지 않는다(추정 금지)."""
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     assert ol._decision_bundle_or_none({"schema": "something.else"}) is None
     assert ol._decision_bundle_or_none(None) is None
@@ -415,7 +416,7 @@ def test_wrong_schema_bundle_is_skipped(tmp_path):
 
 def test_stamp_helper_is_pure_observation(tmp_path):
     """스탬프 헬퍼는 런타임의 어떤 주문 표면도 만지지 않는다(입력 = partition/mode 뿐)."""
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     root = tmp_path / "pure"
     root.mkdir()
@@ -438,7 +439,7 @@ def test_us_market_bundle_under_a_kr_symbol_is_flagged_not_adopted(tmp_path):
     """S3-3(safety-auditor 2026-08-23): 번들 문서는 심볼→번들 **평면 dict** 라 KR·US 가 한 파일에
     섞인다(실측 2026-08-23 = KR 177 · US 1). 시장 축을 안 넘기면 티커가 겹치는 순간 다른 시장
     번들이 KR 진입의 근거로 조용히 각인된다 — expected_market 대조가 그 경로를 닫는다."""
-    from trade.infra.runtime import order_loop as ol
+    from stockbot.app.runtime import order_loop as ol
 
     root = tmp_path / "market_axis"
     root.mkdir()
@@ -479,7 +480,7 @@ def test_document_authority_above_policy_ceiling_is_clamped_before_the_verdict(t
     (배포 정책 = SHADOW_DECISION)으로 강등해 판정한다 — mode=live 에서도 applied=False.
     이 케이스가 없으면 "config 락 테스트"는 문서 편집 경로를 못 지킨다.
     """
-    from trade.infra.runtime import external_context_stamp as ecs
+    from stockbot.app.runtime import external_context_stamp as ecs
 
     root = tmp_path / "clamp"
     root.mkdir()
@@ -521,7 +522,7 @@ def test_document_authority_above_policy_ceiling_is_clamped_before_the_verdict(t
 
 def test_runtime_policy_ceiling_reads_the_deployed_config(tmp_path):
     """상한 로더가 배포 config 실파일을 직독하고, 정상 문서(상한 이하)는 강등 없이 통과한다."""
-    from trade.infra.runtime import external_context_stamp as ecs
+    from stockbot.app.runtime import external_context_stamp as ecs
 
     ecs._POLICY_CEILING_CACHE.clear()
     try:

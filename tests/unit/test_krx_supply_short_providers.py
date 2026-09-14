@@ -15,8 +15,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from trade.observe.providers.krx_supply_short_providers import DailySeriesProvider
-from trade.strategy.signals.flow_signals.short_interest import ShortBalanceDay
+from stockbot.markets.kr.sources.krx_supply_short_providers import DailySeriesProvider
+from stockbot.strategies.signals.flow_signals.short_interest import ShortBalanceDay
 
 
 def _rows() -> list[ShortBalanceDay]:
@@ -200,7 +200,7 @@ def test_old_cache_version_is_replaced_not_relabelled(tmp_path) -> None:
 
 
 def test_disk_write_failure_keeps_fetched_rows_and_memory_cache(tmp_path, monkeypatch) -> None:
-    import trade.observe.providers.krx_supply_short_providers as module
+    import stockbot.markets.kr.sources.krx_supply_short_providers as module
 
     calls = 0
 

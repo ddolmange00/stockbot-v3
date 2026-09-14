@@ -14,32 +14,33 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.order_loop import (
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.order_loop import (
     LoopLedger,
     build_order_runtime,
     order_tick,
 )
-from trade.infra.runtime.shadow_lifecycle import (
+from stockbot.app.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
 )
-from trade.manage.models import Position, PositionState
-from trade.manage.news_invalidation import (
+from stockbot.markets.kr.signals.dart_disclosure import (
+    DisclosureAssessment,
+    DisclosureClassification,
+)
+from stockbot.position.models import Position, PositionState
+from stockbot.position.news_invalidation import (
     NewsDisclosureMonitor,
     NewsInvalidationParams,
     evaluate_news_invalidation,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.strategy.signals.fundamentals.dart_disclosure import (
-    DisclosureAssessment,
-    DisclosureClassification,
-)
+from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 # reuse the exit-test HTTP router + settings so we exercise the REAL order_tick path.
 from tests.unit.test_order_loop_exit import (

@@ -10,30 +10,30 @@
 """
 from __future__ import annotations
 
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CANDIDATE_TYPES,
     PLAYBOOK_ORDER,
     PLAYBOOKS,
     SLEEVES,
 )
-from trade.shared.contracts.scanner_models import (
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
     SpecialistVote,
 )
-from trade.shared.contracts.strategy_catalog import (
+from stockbot.shared.contracts.strategy_catalog import (
     derive_engine_producer_playbooks,
     derive_grant_trigger_map,
     derive_ranker_granted_playbooks,
 )
-from trade.strategy.labels import (
+from stockbot.strategies.labels import (
     ENTRY_STRATEGY_LABELS,
     EntryStrategyLabel,
     derive_entry_strategy_v0,
 )
-from trade.strategy.matrix import (
+from stockbot.strategies.matrix import (
     LEADERSHIP_EVIDENCE,
     SCAN_ENTRY_MATRIX,
     granted_playbooks,
@@ -41,8 +41,8 @@ from trade.strategy.matrix import (
     resolve_entry_strategy,
     resolve_row,
 )
-from trade.strategy.ranking.candidate_ranker import rank
-from trade.strategy.ranking.screeners import (
+from stockbot.strategies.ranking.candidate_ranker import rank
+from stockbot.strategies.ranking.screeners import (
     SCREENER_CLOSE_BET_WHIPLASH,
     SCREENER_DAY_SCALP_VOLATILITY,
     SCREENER_EARNINGS_SURPRISE_DRIFT,
@@ -51,7 +51,7 @@ from trade.strategy.ranking.screeners import (
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
 )
-from trade.strategy.signals.enrich.momentum import (
+from stockbot.strategies.signals.enrich.momentum import (
     TAG_COUNTER_TREND_LAGGARD,
     TAG_COUNTER_TREND_LEADER,
 )

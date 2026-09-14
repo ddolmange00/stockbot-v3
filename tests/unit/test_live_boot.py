@@ -1,12 +1,13 @@
-"""Tests for the live trading runtime boot (trade/infra/runtime/live_boot.py)."""
+"""Tests for the live trading runtime boot (stockbot/app/runtime/live_boot.py)."""
 from __future__ import annotations
 
 import httpx
 import pytest
-from trade.infra.runtime.live_boot import build_live_runtime
-from trade.infra.runtime.run_mode import SENTINEL_NAME, RunMode
-from trade.shared.kis.config import KisConfigError
-from trade.shared.utils.env_loader import Settings
+
+from stockbot.app.runtime.live_boot import build_live_runtime
+from stockbot.app.runtime.run_mode import SENTINEL_NAME, RunMode
+from stockbot.shared.kis.config import KisConfigError
+from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -170,8 +171,8 @@ def test_boot_asserts_run_id_mode_matches_partition(tmp_path, monkeypatch):
     mode BEFORE any write (the record-level half of the mode firewall). If make_run_id and
     resolve_partition ever derive different modes, boot fails closed rather than risk a cross-mode
     record landing in this partition."""
-    import trade.infra.runtime.live_boot as lb
-    from trade.infra.runtime.run_mode import RunMode, RunModeError, make_run_id
+    import stockbot.app.runtime.live_boot as lb
+    from stockbot.app.runtime.run_mode import RunMode, RunModeError, make_run_id
 
     # Force the run_id to be COUNTERFACTUAL-stamped while the partition stays PAPER (a simulated
     # derivation drift). The wired assert_run_id_mode must catch the mismatch.
@@ -187,7 +188,7 @@ def test_boot_asserts_run_id_mode_matches_partition(tmp_path, monkeypatch):
 def test_boot_attaches_rate_limiter_disabled_by_default(tmp_path):
     """P2-4: boot attaches a per-process limiter; the proactive cap is OFF unless
     KIS_CALLS_PER_SEC is set (guards against silent regression to legacy no-throttle)."""
-    from trade.shared.kis.rate_limiter import KisRateLimiter
+    from stockbot.shared.kis.rate_limiter import KisRateLimiter
 
     rt, http = _build(tmp_path)
     with http:

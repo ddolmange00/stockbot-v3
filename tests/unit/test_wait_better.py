@@ -4,14 +4,9 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.entry.band_advance import BandAction, decide_band_advance
-from trade.entry.scenario_queue import (
-    Archetype,
-    ScenarioQueueStore,
-    ScenarioRecord,
-    ScenarioState,
-)
-from trade.entry.wait_better import (
+
+from stockbot.entry.band_advance import BandAction, decide_band_advance
+from stockbot.entry.wait_better import (
     FAMILY_OPEN,
     FAMILY_RETEST,
     FAMILY_SCALP,
@@ -26,7 +21,13 @@ from trade.entry.wait_better import (
     score_level_gap,
     score_rvol_decay,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.scenario_queue import (
+    Archetype,
+    ScenarioQueueStore,
+    ScenarioRecord,
+    ScenarioState,
+)
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,

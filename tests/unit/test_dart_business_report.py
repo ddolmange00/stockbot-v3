@@ -4,13 +4,14 @@ import io
 import zipfile
 
 import pytest
-from trade.observe.providers.dart_business_report import (
+
+from stockbot.markets.kr.sources.dart_business_report import (
     load_business_document_cached,
     load_latest_business_report_receipt_cached,
     parse_business_document_zip,
     parse_latest_business_report_receipt,
 )
-from trade.observe.providers.dart_client import DartApiError
+from stockbot.markets.kr.sources.dart_client import DartApiError
 
 _RECEIPT = "20260331000123"
 

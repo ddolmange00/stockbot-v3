@@ -30,14 +30,14 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.learn.measurement.reject_tracker.improvement_loop import (  # noqa: E402
+from stockbot.learning.measurement.reject_tracker.improvement_loop import (  # noqa: E402
     main as improvement_main,
 )
-from trade.observe.providers.archive_daily_source import (  # noqa: E402
+from stockbot.markets.kr.calendar.market_session import KST as _KST  # noqa: E402
+from stockbot.markets.kr.sources.archive_daily_source import (  # noqa: E402
     DEFAULT_ARCHIVE_DB,
 )
-from trade.shared.market_session import KST as _KST  # noqa: E402
-from trade.shared.paths import candidates_dir, improvement_dir  # noqa: E402
+from stockbot.shared.paths import candidates_dir, improvement_dir  # noqa: E402
 
 _MARKET = "KR"
 _LOOKBACK_FILES = 30

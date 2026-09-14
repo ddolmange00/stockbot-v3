@@ -10,14 +10,15 @@ import threading
 
 import httpx
 import pytest
-from surface.telegram.notifier import (
+
+from stockbot.app.runtime.main import QueueIntakeSummary
+from stockbot.surface.notify import make_alert_sink
+from stockbot.surface.telegram.notifier import (
     BackgroundNotifier,
     DeliveryOutcome,
     TelegramNotifier,
     format_queue_intake,
 )
-from trade.infra.notify import make_alert_sink
-from trade.infra.runtime.main import QueueIntakeSummary
 
 _TOKEN = "123456:REAL-SECRET-TOKEN"
 _CHAT = "999"
@@ -40,7 +41,7 @@ def _ok_transport() -> httpx.MockTransport:
 # --------------------------------------------------------------------------- #
 def _durable_body(tmp_path, stem: str = "alerts") -> str:
     # D4: 알림은 날짜파티션(alerts-<date>.jsonl)에 자기-라우팅 → span 으로 전 파티션 읽기.
-    from trade.shared.utils.log_partition import dated_log_partition_paths
+    from stockbot.shared.utils.log_partition import dated_log_partition_paths
     return "".join(p.read_text(encoding="utf-8") for p in dated_log_partition_paths(tmp_path, stem))
 
 

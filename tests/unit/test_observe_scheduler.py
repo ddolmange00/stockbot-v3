@@ -1,10 +1,7 @@
 """적응형 관찰 cadence 스케줄러 테스트 — proximity 공식·tier·family·스케줄러 예산/공정성."""
 from __future__ import annotations
 
-from trade.entry.entry_decider import TriggerIntent
-from trade.entry.watch.models import Archetype, WatchResult
-from trade.entry.watch.watcher import WatcherParams
-from trade.infra.runtime.observe_scheduler import (
+from stockbot.app.runtime.observe_scheduler import (
     INTRADAY,
     SWING,
     ObserveScheduler,
@@ -15,7 +12,10 @@ from trade.infra.runtime.observe_scheduler import (
     classify_tier,
     compute_proximity,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.entry.watch.models import Archetype, WatchResult
+from stockbot.entry.watch.watcher import WatcherParams
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,

@@ -4,19 +4,19 @@ snapshot None = 기존 거동(HOLD 경로) · 재진입/stop 인하 0.
 """
 from __future__ import annotations
 
-from trade.manage.models import (
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
     PositionAction,
     PositionState,
 )
-from trade.manage.pattern_reeval import (
+from stockbot.position.pattern_reeval import (
     PatternHit,
     PatternHitStatus,
     PatternReevalSnapshot,
 )
-from trade.manage.position_manager import PositionManager
+from stockbot.position.position_manager import PositionManager
 
 
 def _pos(**kw) -> Position:

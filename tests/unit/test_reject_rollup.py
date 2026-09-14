@@ -12,7 +12,8 @@ import time
 from pathlib import Path
 
 import pytest
-from trade.learn.measurement.reject_rollup import (
+
+from stockbot.learning.measurement.reject_rollup import (
     REJECT_PARQUET_NAME,
     build_reject_rows,
     merge_dedup,
@@ -79,7 +80,7 @@ def test_rollup_writes_and_accumulates(tmp_path: Path):
     p2 = tmp_path / "KR_2026-06-29.jsonl"
     p2.write_text(json.dumps(_reject_rec("s2", "B", "2026-06-29T01:00:00+00:00")) + "\n", encoding="utf-8")
     assert rollup_reject_to_parquet([p2], out) == 2  # p1 행은 parquet 에서, p2 신규 → 누적
-    from trade.learn.measurement.reject_rollup import read_parquet_rows
+    from stockbot.learning.measurement.reject_rollup import read_parquet_rows
     syms = {r["symbol"] for r in read_parquet_rows(out)}
     assert syms == {"A", "B"}  # raw p1 안 줘도 parquet 가 A 보존(180d drop 後 이력)
 

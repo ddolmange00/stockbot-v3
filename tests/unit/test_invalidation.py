@@ -15,7 +15,8 @@ import math
 import types
 
 import pytest
-from trade.entry.watch.invalidation import (
+
+from stockbot.scenario.invalidation import (
     REASON_EXCLUDED_POLICY,
     REASON_HANDLED_UPSTREAM,
     REASON_NO_LEVEL,
@@ -34,7 +35,7 @@ from trade.entry.watch.invalidation import (
     evaluate_candidate_invalidation,
     evaluate_invalidation,
 )
-from trade.shared.contracts.candidate_schema import KeyLevels
+from stockbot.shared.contracts.candidate_schema import KeyLevels
 
 
 def _verdict(report, condition):

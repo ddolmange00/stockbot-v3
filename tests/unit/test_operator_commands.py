@@ -7,23 +7,24 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.application.operator_commands import (
+
+from stockbot.shared.contracts.watchlist import (
+    LLM_WATCHLIST_ACTOR,
+    WatchlistRegistrationProvenance,
+)
+from stockbot.shared.paths import watchlist_requests_dir
+from stockbot.surface.operator_commands import (
     BASELINE_WATCHLIST_ACTOR,
     BASELINE_WATCHLIST_REQUEST_PREFIX,
     PROPOSAL_ONLY_DETAIL,
     submit_watchlist_command,
 )
-from trade.infra.surface_command_receipts import (
+from stockbot.surface.surface_command_receipts import (
     CommandAction,
     CommandReceiptError,
     CommandReceiptStatus,
     SurfaceCommandReceiptStore,
 )
-from trade.shared.contracts.watchlist import (
-    LLM_WATCHLIST_ACTOR,
-    WatchlistRegistrationProvenance,
-)
-from trade.shared.paths import watchlist_requests_dir
 
 
 def test_desk_command_persists_pending_before_writing_marker(tmp_path) -> None:
@@ -152,7 +153,7 @@ def test_same_request_id_is_idempotent_but_conflicting_payload_is_rejected(tmp_p
 
 
 def test_marker_failure_becomes_dropped_terminal_receipt(tmp_path, monkeypatch) -> None:
-    import trade.application.operator_commands as commands
+    import stockbot.surface.operator_commands as commands
 
     def fail_marker(*_args, **_kwargs):
         raise OSError("disk full")

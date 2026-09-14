@@ -13,30 +13,31 @@ import math
 from datetime import time as dtime
 
 import pytest
-from trade.entry.activation.conditions import ActivationParams
-from trade.entry.watch.entry_confirm import EntryConfirmParams
-from trade.entry.watch.watcher import WatcherParams
-from trade.infra.runtime.observe_loop import (
+
+from stockbot.app.runtime.observe_loop import (
     load_activation_params,
     load_entry_confirm_params,
     load_watcher_params,
 )
-from trade.infra.runtime.order_loop import LoopLedger, StaleProtectionParams, _compute_mtm
-from trade.infra.scan_runner import _load_universe_params
-from trade.manage.models import ManageParams
-from trade.observe.providers.krx_universe import (
+from stockbot.app.runtime.order_loop import LoopLedger, StaleProtectionParams, _compute_mtm
+from stockbot.app.scan.scan_runner import _load_universe_params
+from stockbot.entry.activation.conditions import ActivationParams
+from stockbot.entry.watch.entry_confirm import EntryConfirmParams
+from stockbot.entry.watch.watcher import WatcherParams
+from stockbot.markets.kr.calendar.market_session import (
+    KR_LUNCH_SUPPRESS_END,
+    KR_LUNCH_SUPPRESS_START,
+)
+from stockbot.markets.kr.sources.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     KR_MIN_MARKET_CAP_KRW,
     UniverseParams,
 )
-from trade.risk.risk_engine import RiskEngine, RiskParams
-from trade.shared.market_session import (
-    KR_LUNCH_SUPPRESS_END,
-    KR_LUNCH_SUPPRESS_START,
-)
-from trade.shared.quant.risk_sizer import SizingParams
-from trade.shared.utils.env_loader import Settings
+from stockbot.position.models import ManageParams
+from stockbot.risk.risk_engine import RiskEngine, RiskParams
+from stockbot.shared.quant.risk_sizer import SizingParams
+from stockbot.shared.utils.env_loader import Settings
 
 
 # --------------------------------------------------------------------------- #
@@ -263,7 +264,7 @@ def test_load_universe_params_empty_is_defaults(tmp_path):
 
 def test_watch_universe_references_named_measurement_constants():
     # P3-4 단일소스: WATCH_UNIVERSE의 측정 하한은 인라인 매직이 아니라 명명 상수.
-    from trade.infra.scan_runner import WATCH_UNIVERSE
+    from stockbot.app.scan.scan_runner import WATCH_UNIVERSE
     assert WATCH_UNIVERSE.min_market_cap == KR_MEASUREMENT_MIN_MARKET_CAP_KRW
     assert WATCH_UNIVERSE.min_turnover == KR_MEASUREMENT_MIN_TURNOVER_KRW
 

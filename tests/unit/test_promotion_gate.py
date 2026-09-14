@@ -24,7 +24,8 @@ REFERENCE this gate, never reimplement it (a second gate = drift).
 from __future__ import annotations
 
 import pytest
-from trade.learn.measurement.reject_tracker.improvement_loop import (
+
+from stockbot.learning.measurement.reject_tracker.improvement_loop import (
     ProbationThresholds,
     adjudicate,
     build_promotion_record,

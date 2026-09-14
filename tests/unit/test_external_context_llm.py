@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from trade.application.decision_feature_bundle import build_decision_feature_bundle
-from trade.application.external_context_judgment import (
+from stockbot.analysis.decision_feature_bundle import build_decision_feature_bundle
+from stockbot.analysis.external_context_judgment import (
     apply_llm_judgment,
     validate_external_context_judgment,
 )

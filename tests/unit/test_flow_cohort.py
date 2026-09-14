@@ -6,13 +6,14 @@ priority ③ 외인·기관 수급: 각 per-stock 수급 태그가 forward edge�
 from __future__ import annotations
 
 import pytest
-from trade.learn.measurement.reject_tracker.flow_cohort import (
+
+from stockbot.learning.measurement.reject_tracker.flow_cohort import (
     DEFAULT_FLOW_TAGS,
     FlowStratifiedReport,
     measure_flow_edge,
 )
-from trade.learn.measurement.reject_tracker.tag_verdict import CandidateTagRecord
-from trade.strategy.signals.enrich.flow import (
+from stockbot.learning.measurement.reject_tracker.tag_verdict import CandidateTagRecord
+from stockbot.strategies.signals.enrich.flow import (
     TAG_FOREIGN_BROKER_NET_BUY,
     TAG_FOREIGN_MEMBER_ACCUM,
     TAG_SUPPLY_ACCEL,

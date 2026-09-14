@@ -14,12 +14,25 @@ from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.application.analyze_symbol import build_full_analysis_view
-from trade.application.chart_series_store import ChartSeriesStore
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.produce_company_analysis import CompanyAnalysisRequest
-from trade.application.produce_us_company_analysis import produce_us_company_analysis
-from trade.shared.contracts.company_analysis import (
+
+from stockbot.analysis.analyze_symbol import build_full_analysis_view
+from stockbot.analysis.chart_series_store import ChartSeriesStore
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.produce_company_analysis import CompanyAnalysisRequest
+from stockbot.markets.us.analysis.produce_us_company_analysis import produce_us_company_analysis
+from stockbot.markets.us.sources.finnhub_client import (
+    UsAnnualFinancial,
+    UsBasicFinancials,
+    UsCompanyProfile,
+    UsNewsItem,
+    UsRecommendation,
+)
+from stockbot.markets.us.sources.finra_short import (
+    FinraRegShoRow,
+    FinraShortInterestRow,
+)
+from stockbot.markets.us.sources.sec_edgar_client import SecEdgarClient
+from stockbot.shared.contracts.company_analysis import (
     AnalysisFact,
     DisclosureFact,
     InsiderTrade,
@@ -27,25 +40,12 @@ from trade.shared.contracts.company_analysis import (
     InstitutionalOwnershipSnapshot,
     MajorHolderChange,
 )
-from trade.shared.contracts.instrument_evidence import EvidenceHealth
-from trade.shared.contracts.us_research import (
+from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
+from stockbot.shared.contracts.us_research import (
     UsResearchComponent,
     UsResearchMetric,
     UsResearchRecord,
 )
-
-from us_trade.observe.providers.finnhub_client import (
-    UsAnnualFinancial,
-    UsBasicFinancials,
-    UsCompanyProfile,
-    UsNewsItem,
-    UsRecommendation,
-)
-from us_trade.observe.providers.finra_short import (
-    FinraRegShoRow,
-    FinraShortInterestRow,
-)
-from us_trade.observe.providers.sec_edgar_client import SecEdgarClient
 
 _ET = ZoneInfo("America/New_York")
 _NOW = datetime(2026, 7, 30, 20, 30, tzinfo=UTC)  # 16:30 ET — 정규장 종료 직후

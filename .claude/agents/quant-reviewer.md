@@ -10,9 +10,9 @@ model: opus
 
 ## 범위
 
-- `trade/observe`, `trade/strategy`, `trade/learn`, `trade/shared/quant`
+- `stockbot/market_data`, `stockbot/markets`, `stockbot/strategies`, `stockbot/scenario`, `stockbot/learning`, `stockbot/shared/quant`
 - `STRATEGY.md` 해당 절·관련 패키지 `README.md`와 테스트
-- US 작업이면 대응 `us_trade/`와 `us_trade/README.md`
+- US 작업이면 `stockbot/markets/us`와 `us_*` 모듈
 
 ## 핵심 검사
 

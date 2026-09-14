@@ -25,12 +25,12 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from trade.learn.measurement import stock_direction_grade as sdg
-from trade.learn.measurement.core_screen_forward import measure_symbol_forward
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.quant import direction_grade as kernel
 
-from us_trade.learn.measurement import us_stock_direction_grade as usdg
+from stockbot.learning import direction_grade as kernel
+from stockbot.learning import us_stock_direction_grade as usdg
+from stockbot.learning.measurement import stock_direction_grade as sdg
+from stockbot.learning.measurement.core_screen_forward import measure_symbol_forward
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 # ── 합성 거래일 캘린더(연속 달력일 = 이 테스트의 "거래일") ────────────────────────────
 CALENDAR: tuple[str, ...] = tuple(
@@ -242,9 +242,8 @@ def test_same_inputs_give_the_same_grades_in_both_markets():
 
 def test_vocabulary_is_one_string_across_kernel_and_both_markets():
     """어휘 분기 락 — 커널과 두 시장 모듈이 같은 문자열을 쓴다(사본이 갈리면 실패)."""
-    from trade.learn.measurement import core_screen_forward as kr_forward
-
-    from us_trade.learn import us_core_screen_forward as us_forward
+    from stockbot.learning import us_core_screen_forward as us_forward
+    from stockbot.learning.measurement import core_screen_forward as kr_forward
 
     assert kernel.BASIS_NEXT_OPEN_TO_CLOSE == kr_forward.BASIS_NEXT_OPEN_TO_CLOSE
     assert kernel.BASIS_NEXT_OPEN_TO_CLOSE == us_forward.BASIS_NEXT_OPEN_TO_CLOSE
@@ -359,7 +358,7 @@ def test_contract_dict_is_frozen_field_by_field():
         "newey_west_lag": 3,
         "net_excess_bucket": "Q5",
         "net_excess_control": "SAME_DATE_UNIVERSE_EQUAL_WEIGHT",
-        "round_trip_cost_model": "trade.shared.quant.us_cost_model.UsCostModel",
+        "round_trip_cost_model": "stockbot.markets.us.us_cost_model.UsCostModel",
         "round_trip_cost_price_basis": "TOP_BUCKET_MEDIAN_ENTRY_OPEN",
         "round_trip_cost_market_entry": True,
         "round_trip_cost_market_exit": True,
@@ -415,7 +414,7 @@ def test_ledger_terms_rebuild_carries_the_row_revision_not_the_current_label():
 
 
 def test_contract_rates_come_from_the_us_cost_ssot():
-    from trade.shared.quant.us_cost_model import DEFAULT_US_COST
+    from stockbot.markets.us.us_cost_model import DEFAULT_US_COST
 
     assert usdg.CONTRACT.cost_model == DEFAULT_US_COST
 
@@ -645,7 +644,7 @@ def test_horizon_not_arrived_stays_pending():
 
 
 def test_corporate_action_jump_voids_the_whole_window():
-    from us_trade.strategy.us_core_screen import CORPORATE_ACTION_LOG_RETURN_LIMIT
+    from stockbot.strategies.us_core_screen import CORPORATE_ACTION_LOG_RETURN_LIMIT
 
     panel = _Panel()
     for day, close in (("20260101", 100.0), ("20260102", 100.0), ("20260103", 40.0)):

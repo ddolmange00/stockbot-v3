@@ -4,13 +4,13 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from trade.application.build_trading_scenario_view import (
+
+from stockbot.analysis.build_trading_scenario_view import (
     TradingScenarioViewError,
     build_trading_scenario_view,
     build_trading_scenario_views_section,
 )
-from trade.application.nominate_candidate import EvaluationEvent, EvaluationRequestState
-
+from stockbot.analysis.nominate_candidate import EvaluationEvent, EvaluationRequestState
 from tests.unit.test_auto_detail import NOW, _request
 
 _SECTION_NOW = datetime(2026, 7, 31, tzinfo=UTC)

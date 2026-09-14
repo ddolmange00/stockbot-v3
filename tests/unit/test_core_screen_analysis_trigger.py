@@ -13,12 +13,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.application.analyze_symbol_jobs import (
+
+from stockbot.analysis.analyze_symbol_jobs import (
     AnalyzeSymbolJob,
     AnalyzeSymbolJobStatus,
     AnalyzeSymbolJobStore,
 )
-from trade.application.core_screen_analysis_trigger import (
+from stockbot.analysis.core_screen_analysis_trigger import (
     AUTO_TRIGGER_ACTOR,
     REASON_DAILY_CAP,
     REASON_FRESH_ANALYSIS,
@@ -30,7 +31,7 @@ from trade.application.core_screen_analysis_trigger import (
     plan_analysis_triggers,
     submit_analysis_triggers,
 )
-from trade.shared.contracts.core_screen_deep import (
+from stockbot.shared.contracts.core_screen_deep import (
     DEEP_ALL_AXES,
     DEEP_ALL_FAMILIES,
     TRIGGER_CREATED,

@@ -7,17 +7,14 @@ from datetime import UTC, datetime
 from typing import ClassVar
 
 import pytest
-from trade.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from trade.shared.contracts.trade_journal import ExitReason, TradeEventType
-from trade.shared.quant.us_cost_model import UsCostModel, realized_net_usd
-from trade.shared.us_calendar import UsTradingCalendar
-from trade.shared.utils.us_tick import us_tick_size
 
-from us_trade.entry.us_scenario import (
+from stockbot.execution import us_shadow_book as usb
+from stockbot.execution.us_shadow_book import UsPendingLeg, UsShadowBook, market_from_excd
+from stockbot.learning.us_trade_journal import UsTradeJournalWriter
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.markets.us.us_cost_model import UsCostModel, realized_net_usd
+from stockbot.markets.us.us_tick import us_tick_size
+from stockbot.scenario.us_scenario import (
     PROV_SECTOR_UNKNOWN_CAP_NOT_APPLIED,
     PROV_STOP_WIDENED_TO_ATR_FLOOR,
     US_PLAN_GATES_OFF,
@@ -32,10 +29,13 @@ from us_trade.entry.us_scenario import (
     realized_cost_r,
     realized_stop_atr,
 )
-from us_trade.manage import us_shadow_book as usb
-from us_trade.manage.us_shadow_book import UsPendingLeg, UsShadowBook, market_from_excd
-from us_trade.manage.us_trade_journal import UsTradeJournalWriter
-from us_trade.strategy.us_catalog import US_STRATEGY_SEEDS, match_seed
+from stockbot.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from stockbot.shared.contracts.trade_journal import ExitReason, TradeEventType
+from stockbot.strategies.us_catalog import US_STRATEGY_SEEDS, match_seed
 
 _NOW_ISO = "2026-07-13T14:00:00+00:00"
 _DATE = "2026-07-13"
@@ -354,7 +354,7 @@ class TestPlanGates:
 
     # ── ⑥ env 소싱 ──────────────────────────────────────────────────────────
     def test_gates_from_settings_reads_env_with_documented_defaults(self):
-        from trade.shared.utils.env_loader import Settings
+        from stockbot.shared.utils.env_loader import Settings
 
         assert UsPlanGates.from_settings(Settings({}, "<test>")) == UsPlanGates(0.35, 0.5)
         tuned = UsPlanGates.from_settings(Settings({
@@ -614,7 +614,7 @@ class TestManageParity:
     """
 
     def test_ladder_constants_are_verbatim_kr_manage_params(self):
-        from trade.manage.models import ManageParams
+        from stockbot.position.models import ManageParams
 
         kr = ManageParams()
         assert (kr.tp1_r, kr.tp1_fraction) == (usb.US_TP1_R, usb.US_TP1_FRACTION)
@@ -630,7 +630,7 @@ class TestManageParity:
         assert 0.0 <= usb.US_LOCK_R <= usb.US_ARM_R < usb.US_TP1_R < usb.US_TP2_R
 
     def test_state_labels_are_verbatim_kr_position_state(self):
-        from trade.manage.models import PositionState
+        from stockbot.position.models import PositionState
 
         assert PositionState.INITIAL_RISK.value == usb.US_STATE_INITIAL_RISK
         assert PositionState.TP1_LOCKED.value == usb.US_STATE_TP1_LOCKED
@@ -929,7 +929,7 @@ class TestManageLadder:
 
     def test_partial_exits_round_trip_through_the_kr_reader(self, tmp_path):
         """부분익절 leg 을 실은 원장도 KR 조립기가 1 trade 로 복원한다(공유 계약 무회귀)."""
-        from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
+        from stockbot.learning.measurement.shadow_trade_summary import load_shadow_closed_trades
 
         journal = UsTradeJournalWriter(tmp_path, session_date=_DATE)
         book = UsShadowBook(tmp_path / "book.json", emit=journal.emit)
@@ -954,7 +954,7 @@ class TestManageLadder:
 
 class TestJournalRoundTrip:
     def test_events_parse_back_via_kr_closed_trade_builder(self, tmp_path):
-        from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
+        from stockbot.learning.measurement.shadow_trade_summary import load_shadow_closed_trades
 
         journal = UsTradeJournalWriter(tmp_path, session_date=_DATE)
         book = UsShadowBook(tmp_path / "book.json", emit=journal.emit)
@@ -982,7 +982,7 @@ class TestJournalRoundTrip:
         assert t.outcome.excursions is not None
 
     def test_emit_idempotent(self, tmp_path):
-        from trade.shared.contracts.trade_journal import TradeEvent
+        from stockbot.shared.contracts.trade_journal import TradeEvent
 
         journal = UsTradeJournalWriter(tmp_path, session_date=_DATE)
         ev = TradeEvent(event_id="e1", event_type=TradeEventType.FILL, trade_id="t1",
@@ -1252,17 +1252,16 @@ class TestRunTick:
     def test_run_tick_registers_and_fills_in_regular_session(self, tmp_path):
         from datetime import UTC, datetime
 
-        from trade.shared.contracts.candidate_schema import parse_candidate_file
-        from trade.shared.us_calendar import UsTradingCalendar
-        from trade.shared.utils.atomic_json import write_json
-        from trade.shared.utils.env_loader import Settings
-
-        from us_trade.infra.us_shadow_approval import (
+        from stockbot.app.us_shadow_approval import (
             UsAnalysisIdentity,
             UsShadowApprovalIdentity,
             publish_us_shadow_approval,
         )
-        from us_trade.infra.us_shadow_runner import run_tick
+        from stockbot.app.us_shadow_runner import run_tick
+        from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+        from stockbot.shared.contracts.candidate_schema import parse_candidate_file
+        from stockbot.shared.utils.atomic_json import write_json
+        from stockbot.shared.utils.env_loader import Settings
 
         # 금요일 2026-07-10 15:00 ET(19:00 UTC) = REGULAR — US trading_date 2026-07-10
         now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
@@ -1335,20 +1334,19 @@ class TestRunTick:
         """
         from datetime import UTC, datetime
 
-        from trade.shared.contracts.candidate_schema import parse_candidate_file
-        from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
-        from trade.shared.paths import watchlist_path
-        from trade.shared.us_calendar import UsTradingCalendar
-        from trade.shared.utils.atomic_json import write_json
-        from trade.shared.utils.env_loader import Settings
-        from trade.strategy.watchlist import WatchlistCurationStore, add_registration
-
-        from us_trade.infra.us_shadow_approval import (
+        from stockbot.app.us_shadow_approval import (
             UsAnalysisIdentity,
             UsShadowApprovalIdentity,
             publish_us_shadow_approval,
         )
-        from us_trade.infra.us_shadow_runner import run_tick
+        from stockbot.app.us_shadow_runner import run_tick
+        from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+        from stockbot.scenario.watchlist import WatchlistCurationStore, add_registration
+        from stockbot.shared.contracts.candidate_schema import parse_candidate_file
+        from stockbot.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
+        from stockbot.shared.paths import watchlist_path
+        from stockbot.shared.utils.atomic_json import write_json
+        from stockbot.shared.utils.env_loader import Settings
 
         now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
         obs = tmp_path / "observe" / "candidates"
@@ -1417,12 +1415,11 @@ class TestRunTick:
     def test_run_tick_without_exact_us_approval_is_observation_only(self, tmp_path):
         from datetime import UTC, datetime
 
-        from trade.shared.us_calendar import UsTradingCalendar
-        from trade.shared.utils.atomic_json import write_json
-        from trade.shared.utils.env_loader import Settings
-
-        from us_trade.infra.us_shadow_approval import UsAnalysisIdentity
-        from us_trade.infra.us_shadow_runner import run_tick
+        from stockbot.app.us_shadow_approval import UsAnalysisIdentity
+        from stockbot.app.us_shadow_runner import run_tick
+        from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+        from stockbot.shared.utils.atomic_json import write_json
+        from stockbot.shared.utils.env_loader import Settings
 
         now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
         obs = tmp_path / "observe" / "candidates"
@@ -1450,11 +1447,10 @@ class TestRunTick:
     def test_run_tick_no_registration_for_stale_candidate_date(self, tmp_path):
         from datetime import UTC, datetime
 
-        from trade.shared.us_calendar import UsTradingCalendar
-        from trade.shared.utils.atomic_json import write_json
-        from trade.shared.utils.env_loader import Settings
-
-        from us_trade.infra.us_shadow_runner import run_tick
+        from stockbot.app.us_shadow_runner import run_tick
+        from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+        from stockbot.shared.utils.atomic_json import write_json
+        from stockbot.shared.utils.env_loader import Settings
 
         now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
         obs = tmp_path / "observe" / "candidates"
@@ -1478,13 +1474,12 @@ class TestRunTick:
     def test_unfilled_scenario_promotes_to_setup_watch_on_next_session(self, tmp_path):
         from datetime import UTC, datetime
 
-        from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
-        from trade.shared.paths import watchlist_path
-        from trade.shared.us_calendar import UsTradingCalendar
-        from trade.shared.utils.env_loader import Settings
-        from trade.strategy.watchlist import WatchlistCurationStore
-
-        from us_trade.infra.us_shadow_runner import run_tick
+        from stockbot.app.us_shadow_runner import run_tick
+        from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+        from stockbot.scenario.watchlist import WatchlistCurationStore
+        from stockbot.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
+        from stockbot.shared.paths import watchlist_path
+        from stockbot.shared.utils.env_loader import Settings
 
         state = tmp_path / "state"
         book = UsShadowBook(state / "book.json")
@@ -1524,14 +1519,13 @@ class TestRunTick:
         """
         from datetime import UTC, datetime
 
-        from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
-        from trade.shared.paths import watchlist_path
-        from trade.shared.us_calendar import UsTradingCalendar
-        from trade.shared.utils.atomic_json import write_json
-        from trade.shared.utils.env_loader import Settings
-        from trade.strategy.watchlist import WatchlistCurationStore
-
-        from us_trade.infra.us_shadow_runner import run_tick
+        from stockbot.app.us_shadow_runner import run_tick
+        from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+        from stockbot.scenario.watchlist import WatchlistCurationStore
+        from stockbot.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
+        from stockbot.shared.paths import watchlist_path
+        from stockbot.shared.utils.atomic_json import write_json
+        from stockbot.shared.utils.env_loader import Settings
 
         state = tmp_path / "state"
         book = UsShadowBook(state / "book.json")
@@ -1570,16 +1564,15 @@ class TestRunTick:
     def test_plan_invalidation_removes_only_auto_setup_watch(self, tmp_path):
         from datetime import UTC, datetime
 
-        from trade.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
-        from trade.shared.paths import watchlist_path
-        from trade.shared.us_calendar import UsTradingCalendar
-        from trade.shared.utils.env_loader import Settings
-        from trade.strategy.watchlist import (
+        from stockbot.app.us_shadow_runner import run_tick
+        from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+        from stockbot.scenario.watchlist import (
             WatchlistCurationStore,
             add_registration,
         )
-
-        from us_trade.infra.us_shadow_runner import run_tick
+        from stockbot.shared.contracts.watchlist import WATCHLIST_ACTION_SETUP_WAIT
+        from stockbot.shared.paths import watchlist_path
+        from stockbot.shared.utils.env_loader import Settings
 
         state = tmp_path / "state"
         store = WatchlistCurationStore(watchlist_path(state))
@@ -1639,15 +1632,14 @@ class TestRunTick:
         assert report.reaped, "human-readable audit text must remain available"
 
     def test_plan_invalidation_does_not_remove_manual_core_thesis(self, tmp_path):
-        from trade.shared.contracts.watchlist import (
+        from stockbot.app.us_shadow_runner import _curate_scenario_watchlist
+        from stockbot.scenario.watchlist import WatchlistCurationStore, add_registration
+        from stockbot.shared.contracts.watchlist import (
             WATCHLIST_ACTION_MONITOR,
             WATCHLIST_ACTION_SETUP_WAIT,
             WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
         )
-        from trade.shared.paths import watchlist_path
-        from trade.strategy.watchlist import WatchlistCurationStore, add_registration
-
-        from us_trade.infra.us_shadow_runner import _curate_scenario_watchlist
+        from stockbot.shared.paths import watchlist_path
 
         state = tmp_path / "state"
         store = WatchlistCurationStore(watchlist_path(state))
@@ -1840,9 +1832,8 @@ class TestOffSessionManageGate:
 
     def test_run_tick_after_hours_defers_the_stop_exit(self, tmp_path):
         """러너 폐회로 재현: AFTER 틱은 청산 0·mark 만 · 다음 REGULAR 틱이 청산한다."""
-        from trade.shared.utils.env_loader import Settings
-
-        from us_trade.infra.us_shadow_runner import run_tick
+        from stockbot.app.us_shadow_runner import run_tick
+        from stockbot.shared.utils.env_loader import Settings
 
         trading_date = "2026-07-10"
         state = tmp_path / "state"
@@ -1933,9 +1924,9 @@ class TestInvalidatedPlanConsumption:
 #
 # us_trade 는 KR 코어를 import 할 수 없으므로(tests/unit/test_us_layer_boundary.py) book 은
 # 생산자를 **받기만** 한다. 이 테스트는 mock 이 아니라 **실제 KR 생산자**
-# (trade.infra.runtime.external_context_stamp.external_context_entry_stamp)를 주입해 계약을
+# (stockbot.app.runtime.external_context_stamp.external_context_entry_stamp)를 주입해 계약을
 # 실증한다 — 테스트 파일은 경계 스캔 대상(us_trade/*.py)이 아니라 양쪽을 다 import 할 수 있고,
-# 이것이 합성 루트(trade/infra/runner.py)가 주입할 배선과 같은 형태다.
+# 이것이 합성 루트(stockbot/app/runner.py)가 주입할 배선과 같은 형태다.
 
 _ECTX_POLICY = {
     "schema": "external_context_policy.v1",
@@ -1956,10 +1947,10 @@ def _write_us_bundles(state_root, *, usable: bool, market: str = "US"):
     """
     from datetime import datetime
 
-    from trade.application.decision_feature_bundle import build_decision_feature_bundle
-    from trade.application.external_context_features import build_external_context_bundles
-    from trade.shared.paths import external_context_bundles_path
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.analysis.decision_feature_bundle import build_decision_feature_bundle
+    from stockbot.analysis.external_context_features import build_external_context_bundles
+    from stockbot.shared.paths import external_context_bundles_path
+    from stockbot.shared.utils.atomic_json import write_json
 
     doc = build_external_context_bundles(
         {}, ["NVDA"], now=datetime.fromisoformat(_ECTX_CUTOFF), policy=_ECTX_POLICY,
@@ -1984,14 +1975,14 @@ def _write_us_bundles(state_root, *, usable: bool, market: str = "US"):
 
 
 def _real_stamp_fn(state_root):
-    from trade.infra.runtime.external_context_stamp import (
+    from stockbot.app.runtime.external_context_stamp import (
         EXTERNAL_CONTEXT_CACHE,
         MARKET_US,
         external_context_entry_stamp,
     )
 
     EXTERNAL_CONTEXT_CACHE.clear()  # 케이스마다 파일이 다르다(모듈 mtime 캐시 격리)
-    # market = 합성 루트(trade/infra/runner.py 의 US shadow 스케줄러)가 실제로 넘기는 축(S3-3).
+    # market = 합성 루트(stockbot/app/runner.py 의 US shadow 스케줄러)가 실제로 넘기는 축(S3-3).
     return lambda symbol: external_context_entry_stamp(
         state_root, mode=_ECTX_MODE, symbol=symbol, market=MARKET_US,
     )
@@ -2190,9 +2181,8 @@ class TestExternalContextStamp:
 
 def _write_us_event_brief(kr_state_dir, *, dates: list[str]) -> None:
     """us_market_brief 캐시(load_us_event_soon 의 1차 출처)를 실제 파일명으로 시드."""
-    from trade.shared.utils.atomic_json import write_json
-
-    from us_trade.observe.us_market_brief import US_MARKET_BRIEF_FILENAME
+    from stockbot.analysis.us_market_brief import US_MARKET_BRIEF_FILENAME
+    from stockbot.shared.utils.atomic_json import write_json
 
     write_json(
         kr_state_dir / US_MARKET_BRIEF_FILENAME,
@@ -2216,15 +2206,14 @@ def _registrable_tick(
     같은 identity 를 comparison_universe 로만 발행해 ``selection_source=DETERMINISTIC_FALLBACK``
     매니페스트를 만든다(US-6 경로).
     """
-    from trade.shared.contracts.candidate_schema import parse_candidate_file
-    from trade.shared.utils.atomic_json import write_json
-    from trade.shared.utils.env_loader import Settings
-
-    from us_trade.infra.us_shadow_approval import (
+    from stockbot.app.us_shadow_approval import (
         UsAnalysisIdentity,
         UsShadowApprovalIdentity,
         publish_us_shadow_approval,
     )
+    from stockbot.shared.contracts.candidate_schema import parse_candidate_file
+    from stockbot.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.env_loader import Settings
 
     doc = doc if doc is not None else TestRunTick()._candidate_doc("2026-07-10")
     write_json(tmp_path / "observe" / "candidates" / "US_CLOSE.json", doc)
@@ -2277,7 +2266,7 @@ def _registrable_tick(
 def _run_registrable_tick(
     settings, book, analyses, *, client=None, deny_ledger=None, now=_RUN_TICK_NOW,
 ):
-    from us_trade.infra.us_shadow_runner import run_tick
+    from stockbot.app.us_shadow_runner import run_tick
 
     return run_tick(
         client if client is not None else _QuoteAt(97.90),
@@ -2314,9 +2303,8 @@ class TestEntryHoldGates:
         assert "NVDA" in book.positions
 
     def test_kill_switch_blocks_registration_and_fills(self, tmp_path):
-        from trade.shared.utils.atomic_json import write_json
-
-        from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from stockbot.app.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from stockbot.shared.utils.atomic_json import write_json
 
         settings, book, _events, analysis, state = self._registrable(tmp_path)
         write_json(state / US_KILL_SWITCH_FILENAME, {"active": True, "reason": "test"})
@@ -2331,10 +2319,9 @@ class TestEntryHoldGates:
     def test_kill_hold_persists_only_an_actual_limit_touch(self, tmp_path):
         import json
 
-        from trade.shared.utils.atomic_json import write_json
-
-        from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME
-        from us_trade.manage.us_entry_deny import UsEntryDenyLedger
+        from stockbot.app.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from stockbot.learning.us_entry_deny import UsEntryDenyLedger
+        from stockbot.shared.utils.atomic_json import write_json
 
         settings, book, _events, analysis, state = self._registrable(tmp_path)
         scenario = _scenario(symbol="NVDA", trading_date="2026-07-10")
@@ -2357,7 +2344,7 @@ class TestEntryHoldGates:
         assert rows[0]["features"]["observed_price"] <= rows[0]["features"]["limit_price"]
 
     def test_corrupt_kill_file_fails_safe_to_hold(self, tmp_path):
-        from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from stockbot.app.us_shadow_runner import US_KILL_SWITCH_FILENAME
 
         settings, book, _events, analysis, state = self._registrable(tmp_path)
         state.mkdir(parents=True, exist_ok=True)
@@ -2370,9 +2357,8 @@ class TestEntryHoldGates:
 
     def test_kill_switch_never_blocks_management_or_exit(self, tmp_path):
         """EXIT-always 불변식: kill 활성이어도 보유 포지션의 스톱 청산은 그대로 집행된다."""
-        from trade.shared.utils.atomic_json import write_json
-
-        from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from stockbot.app.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from stockbot.shared.utils.atomic_json import write_json
 
         settings, book, events, analysis, state = self._registrable(tmp_path)
         scenario = _scenario(symbol="NVDA")
@@ -2392,9 +2378,8 @@ class TestEntryHoldGates:
     def test_entry_hold_does_not_block_the_tp_ladder_or_the_stop_ratchet(self, tmp_path):
         """G8 x G9: 보류 게이트는 **신규 진입**만 멈춘다 — 부분익절·본전 래칫은 관리이지 진입이
         아니므로 계속 집행된다(보수화 전용 게이트가 이익 보호를 막으면 방향이 뒤집힌다)."""
-        from trade.shared.utils.atomic_json import write_json
-
-        from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from stockbot.app.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from stockbot.shared.utils.atomic_json import write_json
 
         settings, book, events, analysis, state = self._registrable(tmp_path)
         scenario = _scenario(symbol="NVDA")
@@ -2477,7 +2462,7 @@ class TestEntryHoldGates:
         """다이얼 0(명시 전면 보류) 상태에서만 event_soon deny 가 원장에 남는다 — 구 계약 보존."""
         import json
 
-        from us_trade.manage.us_entry_deny import UsEntryDenyLedger
+        from stockbot.learning.us_entry_deny import UsEntryDenyLedger
 
         settings, book, _events, analysis, _state = self._registrable(
             tmp_path, extra_env={"US_EVENT_SOON_SIZE_MULT": "0"},
@@ -2530,7 +2515,7 @@ class TestEntryHoldGates:
     def test_unreadable_event_calendar_holds_new_entries(self, tmp_path):
         """S3-8 재현: 구 로더는 ``except → False`` 라 캐시가 깨진 날 이벤트 게이트가 조용히 꺼졌다
         (fail-open). 판독 실패는 "발표 없음"이 아니므로 kill 손상과 같은 방향으로 보류한다."""
-        from us_trade.observe.us_market_brief import (
+        from stockbot.analysis.us_market_brief import (
             EVENT_GATE_UNREADABLE,
             US_MARKET_BRIEF_FILENAME,
         )
@@ -2549,7 +2534,7 @@ class TestEntryHoldGates:
 
     def test_unreadable_event_calendar_never_blocks_exits(self, tmp_path):
         """보류 게이트는 신규 진입 전용 — 판독 실패 중에도 보유 포지션의 스톱 청산은 집행된다."""
-        from us_trade.observe.us_market_brief import US_MARKET_BRIEF_FILENAME
+        from stockbot.analysis.us_market_brief import US_MARKET_BRIEF_FILENAME
 
         settings, book, events, analysis, _state = self._registrable(tmp_path)
         scenario = _scenario(symbol="NVDA")
@@ -2595,8 +2580,8 @@ class TestEntryHoldGates:
 
     def test_kill_filename_matches_the_order_runner_file(self):
         """드리프트 잠금: shadow 러너가 읽는 kill 파일 = 주문 러너가 쓰는 그 파일이어야 한다."""
-        from us_trade.infra.us_order_runner import US_KILL_SWITCH_FILENAME as ORDER_SIDE
-        from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME as SHADOW_SIDE
+        from stockbot.app.us_order_runner import US_KILL_SWITCH_FILENAME as ORDER_SIDE
+        from stockbot.app.us_shadow_runner import US_KILL_SWITCH_FILENAME as SHADOW_SIDE
 
         assert SHADOW_SIDE == ORDER_SIDE
 
@@ -2787,7 +2772,7 @@ class TestPlanGateWiring:
         """``DEFAULT_US_PLAN_GATES``(기본 인자 경로 — LIVE us_order_runner 포함)와 env 미설정
         러너 경로가 **같은 게이트**여야 한다. 두 기본값이 갈라지면 같은 후보가 경로에 따라 다른
         계획이 되고, 뮤테이션(둘 중 하나만 완화)이 조용히 통과한다."""
-        from us_trade.entry.us_scenario import DEFAULT_US_PLAN_GATES
+        from stockbot.scenario.us_scenario import DEFAULT_US_PLAN_GATES
 
         assert UsPlanGates.from_settings({}) == DEFAULT_US_PLAN_GATES
 
@@ -2863,7 +2848,7 @@ class TestGapVisibility:
         assert summary["approval_gaps_detail"] == {"exact_us_analysis_missing": ["NVDA"]}
 
     def test_headline_folds_count_and_one_representative(self):
-        from us_trade.infra.us_shadow_runner import _gap_headline
+        from stockbot.app.us_shadow_runner import _gap_headline
 
         assert _gap_headline({}, {}) == ""
         assert _gap_headline(
@@ -2874,8 +2859,8 @@ class TestGapVisibility:
         assert _gap_headline({"b": 1, "a": 1}, {"a": ["SYM"]}) == "2(a:1 · SYM)"
 
     def test_detail_index_keeps_the_top_n_and_never_drops_a_reason(self):
-        from us_trade.entry.us_scenario import UsScenarioGap
-        from us_trade.infra.us_shadow_runner import US_GAP_DETAIL_TOP_N, _gap_detail_index
+        from stockbot.app.us_shadow_runner import US_GAP_DETAIL_TOP_N, _gap_detail_index
+        from stockbot.scenario.us_scenario import UsScenarioGap
 
         gaps = [UsScenarioGap(f"S{i}", "cost_r_above_cap", detail=f"cost_r={i}") for i in range(5)]
         gaps.append(UsScenarioGap("NOSEED", "no_seed_match"))   # detail 없는 사유
@@ -3180,7 +3165,7 @@ class TestAtrFloorTickResidual:
     def test_random_geometry_never_loses_more_than_one_tick(self):
         import random
 
-        from trade.shared.utils.us_tick import us_tick_size
+        from stockbot.markets.us.us_tick import us_tick_size
 
         seed = match_seed(["SWING_TREND"])
         assert seed is not None and not seed.stop_is_thesis_invalidation
@@ -3513,10 +3498,9 @@ class TestOperationalCohortLabel:
     """
 
     def _held_touch(self, tmp_path, *, selection_fallback):
-        from trade.shared.utils.atomic_json import write_json
-
-        from us_trade.infra.us_shadow_runner import US_KILL_SWITCH_FILENAME
-        from us_trade.manage.us_entry_deny import UsEntryDenyLedger
+        from stockbot.app.us_shadow_runner import US_KILL_SWITCH_FILENAME
+        from stockbot.learning.us_entry_deny import UsEntryDenyLedger
+        from stockbot.shared.utils.atomic_json import write_json
 
         settings, book, _events, analyses, state = _registrable_tick(
             tmp_path, selection_fallback=selection_fallback,
@@ -3550,7 +3534,7 @@ class TestOperationalCohortLabel:
 
     def test_legacy_leg_without_lineage_falls_back_to_llm(self, tmp_path):
         # S5-3 이전 등록분에는 selection_source 가 없고, 그 시기 운영 선택은 LLM 하나였다.
-        from us_trade.infra.us_shadow_runner import _leg_selection_source
+        from stockbot.app.us_shadow_runner import _leg_selection_source
 
         book = _book(tmp_path, [])
         book.register_scenarios([_scenario()])
@@ -3567,7 +3551,7 @@ class TestSleeveRevisionStamp:
     """
 
     def test_entry_snapshot_carries_this_strategys_sleeve_revision(self, tmp_path):
-        from us_trade.strategy.us_catalog import (
+        from stockbot.strategies.us_catalog import (
             US_SLEEVE_DECLARATION_REVISION,
             strategy_sleeve_revision,
         )
@@ -3865,7 +3849,7 @@ class TestEntryBandStateMachine:
         assert report.reaped and book2.pending == []      # 판정은 그대로 살아 있다
 
     def test_ledger_writes_a_dated_partition_with_the_arm_label(self, tmp_path):
-        from us_trade.infra.us_shadow_runner import UsBandTransitionLedger
+        from stockbot.app.us_shadow_runner import UsBandTransitionLedger
 
         ledger = UsBandTransitionLedger(tmp_path, comparison_arm="deterministic_baseline")
         book = UsShadowBook(tmp_path / "book.json", band_transition_sink=ledger)
@@ -4069,7 +4053,7 @@ class TestJournalReplay:
 
     def test_restored_book_defers_stale_force_close_instead_of_inventing_a_fill(self, tmp_path):
         """보수 기본값이 말이 아니라 거동으로 성립하는가(뮤테이션 축)."""
-        from trade.shared.utils.atomic_json import write_json
+        from stockbot.shared.utils.atomic_json import write_json
 
         _book_a, events = self._drive(tmp_path)
         doc = usb.replay_journal(events).to_book_doc()

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from trade.application.filing_intelligence import build_filing_capsule, build_filing_findings
+from stockbot.analysis.filing_intelligence import build_filing_capsule, build_filing_findings
 
 
 def test_resolved_going_concern_language_is_not_a_critical_risk() -> None:

@@ -6,12 +6,14 @@ NEUTRAL byte-parity + CONFLICT deny(evidence_conflict) + classify_thesis 통합 
 from __future__ import annotations
 
 import pytest
-from trade.entry.scenario_intake import (
+
+from stockbot.scenario.scenario_intake import (
     SKIP_EVIDENCE_CONFLICT,
     SKIP_NO_ENTRY_OR_STOP,
     _convert,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.thesis_classifier import classify_thesis
+from stockbot.shared.contracts.candidate_schema import (
     APPROACH_ROUTE_BREAK_LEAN,
     APPROACH_ROUTE_CONFLICT,
     APPROACH_ROUTE_HOLD_LEAN,
@@ -21,11 +23,10 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
     parse_candidate_item,
 )
-from trade.strategy.ranking.approach_router import (
+from stockbot.strategies.ranking.approach_router import (
     classify_approach,
     route_allowed_playbooks,
 )
-from trade.strategy.ranking.thesis_classifier import classify_thesis
 
 _CLEAR = "OVERHEAD_SUPPLY_CLEAR"
 _HEAVY = "OVERHEAD_SUPPLY_HEAVY"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from trade.infra.runtime.runtime_manifest import (
+from stockbot.app.runtime.runtime_manifest import (
     DESIRED_MANAGE_ONLY,
     RuntimeIdentity,
     mark_runtime_stopped,
@@ -10,8 +10,8 @@ from trade.infra.runtime.runtime_manifest import (
     update_runtime_desired_state,
     write_runtime_running,
 )
-from trade.infra.runtime.runtime_watchdog import run_watchdog_once
-from trade.shared.utils.atomic_json import read_json_or_none
+from stockbot.app.runtime.runtime_watchdog import run_watchdog_once
+from stockbot.shared.utils.atomic_json import read_json_or_none
 
 _NOW = datetime(2026, 7, 21, 3, 0, tzinfo=UTC)
 _IDENTITY = RuntimeIdentity(
@@ -84,7 +84,7 @@ def test_manage_only_runtime_is_still_supervised_and_restarted_if_dead(tmp_path)
 
 
 def test_damaged_control_request_is_fail_closed_without_killing_watchdog(tmp_path):
-    from trade.infra.runtime import runtime_watchdog as mod
+    from stockbot.app.runtime import runtime_watchdog as mod
 
     request_dir = tmp_path / "runtime_control" / "requests"
     request_dir.mkdir(parents=True)
@@ -213,12 +213,12 @@ def test_manifest_halted_scanner_is_surfaced_while_process_is_alive(tmp_path):
 
 
 def test_os_pid_reuse_with_different_start_time_is_not_alive(tmp_path, monkeypatch):
-    from trade.infra.runtime import runtime_manifest
-    from trade.infra.runtime import runtime_watchdog as mod
+    from stockbot.app.runtime import runtime_manifest
+    from stockbot.app.runtime import runtime_watchdog as mod
 
     manifest = _running(tmp_path)
     monkeypatch.setattr(mod, "process_alive", lambda _pid: True)
-    monkeypatch.setattr(mod, "process_cmdline", lambda _pid: "python -m trade.infra.runner")
+    monkeypatch.setattr(mod, "process_cmdline", lambda _pid: "python -m stockbot.app.runner")
     monkeypatch.setattr(
         runtime_manifest, "process_started_at_utc", lambda _pid: "2026-07-21T03:00:00+00:00"
     )
@@ -228,7 +228,7 @@ def test_os_pid_reuse_with_different_start_time_is_not_alive(tmp_path, monkeypat
 def test_restart_command_requires_new_live_manifest(tmp_path):
     from subprocess import CompletedProcess
 
-    from trade.infra.runtime import runtime_watchdog as mod
+    from stockbot.app.runtime import runtime_watchdog as mod
 
     old = _running(tmp_path)
     new = write_runtime_running(
@@ -256,7 +256,7 @@ def test_restart_command_requires_new_live_manifest(tmp_path):
 
 
 def test_controlled_stop_signals_exact_pid_and_requires_observed_death(tmp_path):
-    from trade.infra.runtime import runtime_watchdog as mod
+    from stockbot.app.runtime import runtime_watchdog as mod
 
     manifest = _running(tmp_path)
     alive = iter((True, False))
@@ -274,8 +274,8 @@ def test_controlled_stop_signals_exact_pid_and_requires_observed_death(tmp_path)
 
 
 def test_shadow_exposure_counts_are_read_from_partitioned_durable_book(tmp_path):
-    from trade.infra.runtime import runtime_watchdog as mod
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.app.runtime import runtime_watchdog as mod
+    from stockbot.shared.utils.atomic_json import write_json
 
     manifest = _running(tmp_path)
     log_root = tmp_path / "ledger"
@@ -292,7 +292,7 @@ def test_shadow_exposure_counts_are_read_from_partitioned_durable_book(tmp_path)
 def test_restart_command_exit_zero_is_failure_when_process_does_not_persist(tmp_path):
     from subprocess import CompletedProcess
 
-    from trade.infra.runtime import runtime_watchdog as mod
+    from stockbot.app.runtime import runtime_watchdog as mod
 
     old = _running(tmp_path)
     assert mod._restart_runtime_and_verify(
@@ -307,7 +307,7 @@ def test_restart_command_exit_zero_is_failure_when_process_does_not_persist(tmp_
 
 
 def test_watchdog_alert_episode_is_deduplicated_until_health_recovers(tmp_path):
-    from trade.infra.runtime import runtime_watchdog as mod
+    from stockbot.app.runtime import runtime_watchdog as mod
 
     incident = "boot-a:stale_alive"
     assert mod._alert_already_sent(tmp_path, incident) is False

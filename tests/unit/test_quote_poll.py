@@ -12,8 +12,9 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-import trade.application.quote_poll as quote_poll
-from trade.application.quote_poll import (
+
+import stockbot.analysis.quote_poll as quote_poll
+from stockbot.analysis.quote_poll import (
     ACTIVE_INTERVAL_SEC,
     BASE_INTERVAL_SEC,
     MAX_TARGETS,
@@ -31,7 +32,7 @@ from trade.application.quote_poll import (
     stale_after_sec,
     write_watch_marker,
 )
-from trade.shared.paths import quote_poll_path, quote_watch_dir
+from stockbot.shared.paths import quote_poll_path, quote_watch_dir
 
 _OPEN = datetime(2026, 8, 5, 1, 30, tzinfo=UTC)    # 10:30 KST 수요일 = 장중
 _CLOSED = datetime(2026, 8, 5, 20, 0, tzinfo=UTC)  # 05:00 KST 목요일 = 장외
@@ -245,7 +246,7 @@ def test_us_extended_session_change_always_uses_latest_regular_close(session, la
         "last": last, "diff": 3.54, "rate": 1.14, "session": session,
         "session_prices": {"REGULAR": 312.93}, "regular_close": 312.93,
     })()
-    from trade.application.quote_poll import fetch_us_quote_row
+    from stockbot.analysis.quote_poll import fetch_us_quote_row
     quote = fetch_us_quote_row(
         lambda _symbol: current, "AAPL", session=session, now_iso=_ISO,
         prior={"session_prices": {"AFTER": 999.0}, "regular_close": 999.0},
@@ -261,7 +262,7 @@ def test_us_regular_quote_does_not_turn_the_moving_price_into_a_completed_close(
         "last": 315.10, "diff": 2.17, "rate": 0.69, "session": "REGULAR",
         "regular_close": 312.93, "session_prices": {"REGULAR": 312.93},
     })()
-    from trade.application.quote_poll import fetch_us_quote_row
+    from stockbot.analysis.quote_poll import fetch_us_quote_row
 
     quote = fetch_us_quote_row(lambda _symbol: current, "AAPL", session="REGULAR", now_iso=_ISO)
 
@@ -276,7 +277,7 @@ def test_us_extended_quote_without_verified_regular_close_has_no_change_percent(
         "last": 311.20, "diff": 1.20, "rate": 0.39, "session": "PRE",
         "regular_close": None, "session_prices": {"PRE": 311.20},
     })()
-    from trade.application.quote_poll import fetch_us_quote_row
+    from stockbot.analysis.quote_poll import fetch_us_quote_row
 
     quote = fetch_us_quote_row(lambda _symbol: current, "AAPL", session="PRE", now_iso=_ISO)
 
@@ -290,7 +291,7 @@ def test_us_quote_does_not_mix_an_old_session_ladder_into_a_new_observation():
         "regular_close": 309.75,
         "session_prices": {"REGULAR": 309.75, "PRE": 311.20},
     })()
-    from trade.application.quote_poll import fetch_us_quote_row
+    from stockbot.analysis.quote_poll import fetch_us_quote_row
 
     quote = fetch_us_quote_row(
         lambda _symbol: current, "AAPL", session="PRE", now_iso=_ISO,
@@ -580,7 +581,7 @@ def test_a_tick_observed_on_a_holiday_is_never_promoted_to_a_completed_session_c
     tmp_path, monkeypatch,
 ):
     """이미 원장에 남은 휴장일 관측(실사고 당일 폴 산출)을 "완료 거래일 종가"로 승격하지 않는다."""
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     write_json(quote_poll_path(tmp_path), {
         "schema_version": quote_poll.QUOTE_POLL_SCHEMA_VERSION,
@@ -1049,7 +1050,7 @@ def test_quote_marks_snapshot_exposes_only_valid_kr_marks(tmp_path):
         "symbol": "000660",
         "price": -1.0,
     }
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
     write_json(quote_poll_path(tmp_path), document)
 
     marks = quote_poll.quote_marks_snapshot(

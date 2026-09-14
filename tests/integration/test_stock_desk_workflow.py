@@ -8,31 +8,30 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from trade.application.build_auto_detail import build_auto_detail, build_auto_section
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.nominate_candidate import (
+from stockbot.analysis.build_auto_detail import build_auto_detail, build_auto_section
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.nominate_candidate import (
     EvaluationRequestState,
     ScenarioEvaluationRequest,
     ScenarioEvaluationStore,
     nominate_candidate,
 )
-from trade.application.operator_commands import submit_external_position_annotation
-from trade.infra.runtime.control_requests import (
+from stockbot.app.runtime.control_requests import (
     ControlAction,
     ControlRequest,
     validate_arm_against_evaluations,
 )
-from trade.infra.surface_export import export_surface_snapshot
-from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from trade.shared.contracts.instrument_evidence import CandidateEvidence, ScanRunEvidence
-from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
-from trade.shared.paths import candidates_dir, external_broker_snapshot_path, watchlist_path
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
-from trade.shared.utils.env_loader import Settings
-from trade.strategy.scenario_matcher import build_scenario_match_set
-from trade.strategy.watchlist import WatchlistCurationStore, add_registration
-
-from dashboard.surface_reader import SurfaceReader
+from stockbot.scenario.scenario_matcher import build_scenario_match_set
+from stockbot.scenario.watchlist import WatchlistCurationStore, add_registration
+from stockbot.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from stockbot.shared.contracts.instrument_evidence import CandidateEvidence, ScanRunEvidence
+from stockbot.shared.contracts.watchlist import WatchlistRegistrationProvenance
+from stockbot.shared.paths import candidates_dir, external_broker_snapshot_path, watchlist_path
+from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.surface.dashboard.surface_reader import SurfaceReader
+from stockbot.surface.operator_commands import submit_external_position_annotation
+from stockbot.surface.surface_export import export_surface_snapshot
 
 NOW = datetime(2026, 7, 30, 1, 0, tzinfo=UTC)
 

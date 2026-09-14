@@ -14,14 +14,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.levels.trendline import (
+from stockbot.market_data.indicators.daily_indicators import wilder_atr
+from stockbot.shared.contracts.candidate_schema import KeyLevels
+from stockbot.structure.trendline import (
     TRENDLINE_LEVEL_PRESENT,
     TrendlineParams,
     _best_fit,
     compute_trendlines,
 )
-from trade.shared.contracts.candidate_schema import KeyLevels
-from trade.shared.indicators.daily_indicators import wilder_atr
 
 
 @dataclass(frozen=True)
@@ -199,7 +199,7 @@ def test_params_reject_invalid():
 # 어댑터 (registry / namespaced / NOT_EVALUATED / F1)
 # --------------------------------------------------------------------------- #
 def _classified_from(bars: list[_Bar] | None):
-    from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
+    from stockbot.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
     last = bars[-1] if bars else None
     bd = BarData(
         symbol="X", trading_date="2026-06-01",
@@ -216,7 +216,7 @@ def _classified_from(bars: list[_Bar] | None):
 
 
 def test_adapter_registered_context():
-    from trade.strategy.engine_registry import EngineRole, get_engine_spec
+    from stockbot.strategies.engine_registry import EngineRole, get_engine_spec
     spec = get_engine_spec("trendline_levels_engine")
     assert spec is not None
     assert spec.role is EngineRole.CONTEXT
@@ -224,7 +224,7 @@ def test_adapter_registered_context():
 
 
 def test_adapter_not_evaluated_without_history():
-    from trade.strategy.signals.route.specialist_runner import run_specialist
+    from stockbot.strategies.signals.route.specialist_runner import run_specialist
     vote = run_specialist("trendline_levels_engine", _classified_from(None))
     assert vote.key_levels == {}
     assert vote.votes and "NOT_EVALUATED" in vote.votes[0]
@@ -232,7 +232,7 @@ def test_adapter_not_evaluated_without_history():
 
 
 def test_adapter_emits_only_namespaced_and_present_tag():
-    from trade.strategy.signals.route.specialist_runner import run_specialist
+    from stockbot.strategies.signals.route.specialist_runner import run_specialist
     bars = _zigzag_support(cycles=4)
     vote = run_specialist("trendline_levels_engine", _classified_from(bars))
     assert vote.engine_name == "trendline_levels_engine"
@@ -253,8 +253,8 @@ def test_adapter_emits_only_namespaced_and_present_tag():
 # ⑥ TRENDLINE_WAIT 라벨 refine (가산·회귀 0)
 # --------------------------------------------------------------------------- #
 def test_label_refine_issues_when_trendline_is_nearest_support():
-    from trade.strategy.labels import EntryStrategyLabel
-    from trade.strategy.ranking.candidate_ranker import _refine_entry_strategy_trendline
+    from stockbot.strategies.labels import EntryStrategyLabel
+    from stockbot.strategies.ranking.candidate_ranker import _refine_entry_strategy_trendline
     SW = EntryStrategyLabel.SUPPORT_WAIT.value
     TW = EntryStrategyLabel.TRENDLINE_WAIT.value
 
@@ -268,8 +268,8 @@ def test_label_refine_issues_when_trendline_is_nearest_support():
 
 
 def test_label_refine_conservative_no_regression():
-    from trade.strategy.labels import EntryStrategyLabel
-    from trade.strategy.ranking.candidate_ranker import _refine_entry_strategy_trendline
+    from stockbot.strategies.labels import EntryStrategyLabel
+    from stockbot.strategies.ranking.candidate_ranker import _refine_entry_strategy_trendline
     SW = EntryStrategyLabel.SUPPORT_WAIT.value
     BW = EntryStrategyLabel.BREAKOUT_WAIT.value
 
@@ -289,8 +289,8 @@ def test_label_refine_conservative_no_regression():
 # ⑦ 시나리오 연결 (build_trade_plan generic 지지-눌림이 trendline 존 자연 소비)
 # --------------------------------------------------------------------------- #
 def test_scenario_entry_anchored_to_trendline_zone():
-    from trade.shared.utils.kr_tick import round_to_kr_tick
-    from trade.strategy.trade_plan import build_trade_plan
+    from stockbot.markets.kr.kr_tick import round_to_kr_tick
+    from stockbot.scenario.trade_plan import build_trade_plan
     kl = KeyLevels(trendline_support=9500.0)  # 유일한 지지 = 빗각 추세선
     plan = build_trade_plan(None, kl, price=10000.0, daily_atr=100.0)
     # generic 지지-눌림 경로가 build_level_map 병합 존에서 trendline 지지를 진입 앵커로 소비.
@@ -304,7 +304,7 @@ def test_scenario_entry_anchored_to_trendline_zone():
 
 def test_scenario_none_when_trendline_removed():
     # trendline 이 유일 지지였으므로 제거하면 지지 존 부재 → 진입 앵커 없음(= 추세선이 load-bearing).
-    from trade.strategy.trade_plan import build_trade_plan
+    from stockbot.scenario.trade_plan import build_trade_plan
     plan = build_trade_plan(None, KeyLevels(), price=10000.0, daily_atr=100.0)
     assert plan.entry_anchor is None
     assert plan.gap_reason is not None

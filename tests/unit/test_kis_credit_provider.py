@@ -10,10 +10,11 @@ honest-None(빈/단일/비list output)·거래일 캐시를 검증.
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.kis_credit_provider import KisCreditBalanceProvider
-from trade.shared.kis.auth import KisAuthError
-from trade.shared.kis.client import KisApiError
-from trade.strategy.signals.flow_signals.credit_balance import compute_credit_balance_signal
+
+from stockbot.markets.kr.sources.kis_credit_provider import KisCreditBalanceProvider
+from stockbot.shared.kis.auth import KisAuthError
+from stockbot.shared.kis.client import KisApiError
+from stockbot.strategies.signals.flow_signals.credit_balance import compute_credit_balance_signal
 
 
 def _row(deal_date: str, balance: str):

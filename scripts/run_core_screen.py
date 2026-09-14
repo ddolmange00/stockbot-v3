@@ -39,26 +39,26 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.learn.measurement.core_screen_forward import (  # noqa: E402
+from stockbot.learning.measurement.core_screen_forward import (  # noqa: E402
     DEFAULT_HORIZONS,
     STATUS_MEASURED,
     rebuild_forward_report,
 )
-from trade.observe.providers.kis_sector_master import (  # noqa: E402
+from stockbot.markets.kr.sources.kis_sector_master import (  # noqa: E402
     KisValueSnapshot,
     build_taxonomy,
     load_master_cache,
     load_sector_names_cache,
     load_value_master_cache,
 )
-from trade.observe.providers.krx_ohlcv_cache import MarketOhlcvCache  # noqa: E402
-from trade.observe.providers.krx_rs_provider import _submarkets  # noqa: E402
-from trade.shared.contracts.core_screen import (  # noqa: E402
+from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache  # noqa: E402
+from stockbot.markets.kr.sources.krx_rs_provider import _submarkets  # noqa: E402
+from stockbot.shared.contracts.core_screen import (  # noqa: E402
     CoreScreenRow,
     CoreScreenSnapshot,
     save_core_screen_snapshot,
 )
-from trade.shared.paths import (  # noqa: E402
+from stockbot.shared.paths import (  # noqa: E402
     DATA_LEARNING_DIR,
     DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
@@ -67,7 +67,7 @@ from trade.shared.paths import (  # noqa: E402
     kis_value_master_cache_path,
     market_ohlcv_cache_dir,
 )
-from trade.strategy.ranking.core_screen import (  # noqa: E402
+from stockbot.strategies.ranking.core_screen import (  # noqa: E402
     CoreScreenParams,
     ScreenInput,
     build_core_screen,
@@ -275,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"일봉 캐시 거래일 {len(calendar)}일 < 필요 {params.required_trading_days}일 "
             "(12-7 모멘텀 앵커 불가) — 백필 후 재실행. "
-            "python -m trade.observe.providers.krx_ohlcv_cache --env-file env/trade.env"
+            "python -m stockbot.markets.kr.sources.krx_ohlcv_cache --env-file env/trade.env"
         )
         return 1
 
@@ -287,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
             f"가격 캐시 마지막 거래일 {calendar[-1]} 이 밸류 마스터 기준일 {value_snapshot.asof} 보다 "
             f"영업일 {lag}일 뒤처졌다(허용 {_MAX_PRICE_LAG_SESSIONS - 1}일) — 스크린을 만들지 않는다. "
             "일봉 백필 후 재실행: "
-            "python -m trade.observe.providers.krx_ohlcv_cache --env-file env/trade.env"
+            "python -m stockbot.markets.kr.sources.krx_ohlcv_cache --env-file env/trade.env"
         )
         return 1
 

@@ -21,9 +21,9 @@ from __future__ import annotations
 import argparse
 import json
 
-from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
-from trade.shared.utils.logging import configure_logging, get_logger
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.shared.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
 
@@ -39,8 +39,9 @@ def _build_client(settings, *, quote_namespace: bool):
         TraderEnvGuard.check(settings)
         return build_quote_client(settings), settings.get("KIS_ENV")
     import httpx
-    from trade.infra.runtime.live_boot import build_quote_stack
-    from trade.shared.kis.client import KisReadOnlyClient
+
+    from stockbot.app.runtime.live_boot import build_quote_stack
+    from stockbot.shared.kis.client import KisReadOnlyClient
 
     stack = build_quote_stack(settings, http=httpx.Client())
     if stack is None:

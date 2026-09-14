@@ -27,10 +27,10 @@ from typing import Any
 
 import pytest
 
-from dashboard.auto_desk_reader import BLOCK_ORDER, AutoDeskReader
+from stockbot.surface.dashboard.auto_desk_reader import BLOCK_ORDER, AutoDeskReader
 
 _HTML = (
-    Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+    Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
 ).read_text(encoding="utf-8")
 
 
@@ -381,7 +381,7 @@ def test_watching_rows_carry_the_evaluation_queue_join_badge(tmp_path) -> None:
 
 def test_positions_block_names_the_management_axes_it_cannot_show(tmp_path) -> None:
     """표면에 실리지 않는 관리 축은 침묵하지 않고 **왜 dash 인지**를 서버 사유로 말한다."""
-    from dashboard.auto_desk_reader import _KR_POSITION_UNSUPPORTED_AXES
+    from stockbot.surface.dashboard.auto_desk_reader import _KR_POSITION_UNSUPPORTED_AXES
 
     payload = _full_payload(tmp_path)
     axes = payload["positions"]["unsupported_axes"]
@@ -478,7 +478,7 @@ def test_section_polling_is_active_and_distinguishes_not_requested_from_missing(
 def test_screen_section_contract_covers_every_rail_screen() -> None:
     """서버 계약(SCREEN_SECTIONS)에 없는 화면은 소속 레일 칸 계약으로 되물림된다 — 빈 배열로
     떨어져 카드가 통째로 빈칸이 되는 경로가 없어야 한다."""
-    from dashboard.app import SCREEN_SECTIONS
+    from stockbot.surface.dashboard.app import SCREEN_SECTIONS
 
     nav = re.search(r"var NAV = \[([^\]]+)\]", _HTML)
     assert nav is not None
@@ -539,9 +539,8 @@ def test_every_screen_requests_the_sections_its_renderers_actually_read() -> Non
     화면 렌더러(와 그것이 ``s`` 를 넘겨 부르는 카드들)가 읽는 ``s.<섹션>`` 을 전부 모아 서버 계약
     (``dashboard/app.SCREEN_SECTIONS``)과 대조한다. 새 카드가 새 섹션을 읽기 시작했는데 계약을
     안 고치면 여기서 red 가 된다 — 화면에서 조용히 사라지기 전에."""
-    from trade.infra.surface_export import _SURFACE_SECTION_KEYS
-
-    from dashboard.app import _SURFACE_ALWAYS_KEYS, SCREEN_SECTIONS
+    from stockbot.surface.dashboard.app import _SURFACE_ALWAYS_KEYS, SCREEN_SECTIONS
+    from stockbot.surface.surface_export import _SURFACE_SECTION_KEYS
 
     js = "\n".join(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", _HTML, re.S))
     # 분모는 **생산자 어휘**다. 계약들의 합집합으로 재면 "어느 화면도 요청하지 않는 섹션"이

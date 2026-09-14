@@ -14,8 +14,8 @@ from __future__ import annotations
 
 from datetime import date
 
-from trade.shared.market_session import TradingDayCalendar
-from trade.shared.us_calendar import (
+from stockbot.markets.kr.calendar.market_session import TradingDayCalendar
+from stockbot.markets.us.calendar.us_calendar import (
     US_AD_HOC_CLOSURES,
     UsTradingCalendar,
     _easter,

@@ -8,19 +8,19 @@ from __future__ import annotations
 import dataclasses as _dc
 from datetime import UTC, datetime
 
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.measurement.shadow_trade_summary import (
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.measurement.shadow_trade_summary import (
     entry_date,
     load_shadow_closed_trades,
     load_shadow_closed_trades_with_malformed,
     summarize_shadow_trades,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 _TS = "2026-06-26T01:00:00+00:00"
 _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
@@ -159,7 +159,7 @@ def test_mexcursions_closed_trade_has_mae(tmp_path):
 
 def test_exit_reason_distribution(tmp_path):
     """M-book: 청산 사유별 분포 — stop-out 1건이면 {STOP사유:1}·합=n_closed. OPEN 은 제외."""
-    from trade.learn.measurement.shadow_trade_summary import exit_reason_distribution
+    from stockbot.learning.measurement.shadow_trade_summary import exit_reason_distribution
     _log_dir, book = _partition(tmp_path)
     book.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
                         would_trigger=True, now=_NOW)
@@ -173,13 +173,13 @@ def test_exit_reason_distribution(tmp_path):
 
 
 def test_exit_reason_distribution_empty():
-    from trade.learn.measurement.shadow_trade_summary import exit_reason_distribution
+    from stockbot.learning.measurement.shadow_trade_summary import exit_reason_distribution
     assert exit_reason_distribution([]) == {}
 
 
 def test_mfe_mae_summary(tmp_path):
     """M-book MFE/MAE 집계 — excursions 있는 청산 trade 의 mean mfe_r/mae_r(승자반납 진단)."""
-    from trade.learn.measurement.shadow_trade_summary import mfe_mae_summary
+    from stockbot.learning.measurement.shadow_trade_summary import mfe_mae_summary
     _log_dir, book = _partition(tmp_path)
     book.consider_entry(_cand(stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)   # stop-out·MAE
@@ -190,7 +190,7 @@ def test_mfe_mae_summary(tmp_path):
 
 
 def test_mfe_mae_summary_empty():
-    from trade.learn.measurement.shadow_trade_summary import mfe_mae_summary
+    from stockbot.learning.measurement.shadow_trade_summary import mfe_mae_summary
     s = mfe_mae_summary([])
     assert s["n_with_excursions"] == 0 and s["mean_mfe_r"] is None
 

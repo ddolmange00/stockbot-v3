@@ -34,7 +34,7 @@ from typing import Any
 import pytest
 
 _HTML = (
-    Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+    Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
 ).read_text(encoding="utf-8")
 
 
@@ -152,7 +152,7 @@ _KR_BOARD_INTERNALS = {
 
 def _kr_market_context() -> dict:
     """생산자(surface_export)를 실제로 돌려 만든 market_context 투영."""
-    from trade.infra import surface_export
+    from stockbot.surface import surface_export
 
     doc = {
         "created_at_utc": "2026-06-15T00:00:00+00:00", "candidates": [],
@@ -276,10 +276,9 @@ _US_MARKET_CONTEXT = {
 
 def _us_scan_state(tmp_path: Path, *, market_context: dict | None) -> dict:
     """생산자(us_candidate_writer) → 판독기(UsObserveReader) 실경로."""
-    from trade.shared.contracts.candidate_schema import DataQuality
-
-    from dashboard.us_observe_reader import UsObserveReader
-    from us_trade.observe.us_candidate_writer import write_us_candidate_file
+    from stockbot.shared.contracts.candidate_schema import DataQuality
+    from stockbot.strategies.us_candidate_writer import write_us_candidate_file
+    from stockbot.surface.dashboard.us_observe_reader import UsObserveReader
 
     write_us_candidate_file(
         [], output_dir=tmp_path, trading_date="2026-09-04", scan_mode="CLOSE",
@@ -334,7 +333,7 @@ def test_us_breadth_card_distinguishes_missing_axis_from_empty_snapshot(tmp_path
 # ③ VIX 기간구조 (/api/market/vix_term → usVixTermCard)
 # --------------------------------------------------------------------------- #
 def _vix_facts(payload: dict | None) -> dict:
-    from trade.observe.providers.vix_term_structure import project_for_facts
+    from stockbot.markets.us.sources.vix_term_structure import project_for_facts
 
     return project_for_facts(payload, now=datetime(2026, 9, 5, 0, 0, tzinfo=UTC))
 
@@ -397,7 +396,7 @@ def test_vix_term_card_says_the_slot_never_ran(tmp_path) -> None:
 # ④ 봉 무결성 배지 (BarIntegrity.to_dict → barIntegrityText)
 # --------------------------------------------------------------------------- #
 def test_bar_integrity_badge_renders_the_verdict_gaps_and_sample_in_node_vm(tmp_path) -> None:
-    from trade.shared.contracts.bar_integrity import BarIntegrity, BarIntegrityVerdict
+    from stockbot.shared.contracts.bar_integrity import BarIntegrity, BarIntegrityVerdict
 
     payload = BarIntegrity(
         verdict=BarIntegrityVerdict.GAPPED, codes=("INTERIOR_SESSION_GAP",),
@@ -417,7 +416,7 @@ def test_bar_integrity_badge_renders_the_verdict_gaps_and_sample_in_node_vm(tmp_
 
 def test_bar_integrity_badge_stays_silent_on_complete_and_loud_on_missing(tmp_path) -> None:
     """정상에 배지를 달면 배지가 무의미해진다. 반대로 **미상**은 조용히 넘기지 않는다."""
-    from trade.shared.contracts.bar_integrity import BarIntegrity, BarIntegrityVerdict
+    from stockbot.shared.contracts.bar_integrity import BarIntegrity, BarIntegrityVerdict
 
     complete = BarIntegrity(
         verdict=BarIntegrityVerdict.COMPLETE, expected_bars=60, observed_bars=60, gap_count=0,
@@ -432,7 +431,7 @@ def test_bar_integrity_badge_stays_silent_on_complete_and_loud_on_missing(tmp_pa
 
 def test_chart_route_payload_carries_bar_integrity(tmp_path) -> None:
     """배지가 읽는 키가 차트 응답에 실제로 실린다(판독기 계약층)."""
-    from dashboard import stock_chart_reader
+    from stockbot.surface.dashboard import stock_chart_reader
 
     source = Path(stock_chart_reader.__file__).read_text(encoding="utf-8")
     assert '"bar_integrity": integrity.to_dict()' in source
@@ -442,7 +441,7 @@ def test_chart_route_payload_carries_bar_integrity(tmp_path) -> None:
 # ⑤ 스코어카드 기준선 (SignalScorecardStore.summarize → scorecardSkill)
 # --------------------------------------------------------------------------- #
 def test_scorecard_summary_carries_the_baseline_arm(tmp_path) -> None:
-    from trade.infra.signal_scorecard_store import SignalScorecardStore
+    from stockbot.learning.signal_scorecard_store import SignalScorecardStore
 
     store = SignalScorecardStore(tmp_path / "signal_scorecard.sqlite3")
     summary = store.summarize("external-context-policy.v1", 5)
@@ -493,7 +492,7 @@ def test_scorecard_lane_warns_when_the_baseline_was_never_computed(tmp_path) -> 
 # ⑥ CORE 슬리브 축 (UsShadowPerfReader → sleevePerfTable)
 # --------------------------------------------------------------------------- #
 def _us_core_row(tmp_path: Path) -> dict:
-    from dashboard.us_shadow_perf_reader import UsShadowPerfReader
+    from stockbot.surface.dashboard.us_shadow_perf_reader import UsShadowPerfReader
 
     by_sleeve = UsShadowPerfReader(tmp_path / "ledger", tmp_path / "state").state()["by_sleeve"]
     return next(row for row in by_sleeve["rows"] if row["sleeve"] == "CORE")
@@ -598,7 +597,7 @@ def test_us_scan_label_does_not_repeat_the_date_when_they_match(tmp_path) -> Non
 # ⑧ KR 지표 캘린더 (kr_macro_calendar → krMacroCalendarCard)
 # --------------------------------------------------------------------------- #
 def test_kr_macro_calendar_card_renders_rows_with_attribution(tmp_path) -> None:
-    from trade.observe.providers.kr_macro_calendar import SOURCE_ATTRIBUTION
+    from stockbot.markets.kr.sources.kr_macro_calendar import SOURCE_ATTRIBUTION
 
     section = {
         "status": "OK",
@@ -623,7 +622,7 @@ def test_kr_macro_calendar_card_renders_rows_with_attribution(tmp_path) -> None:
 
 def test_kr_macro_calendar_card_keeps_the_producers_blank_reason(tmp_path) -> None:
     """캐시 부재는 "예정 발표 없음"이 아니다 — 생산자 사유(수집 OFF/첫 배치 전)를 그대로 낸다."""
-    from trade.observe.providers.kr_macro_calendar import load_kr_macro_upcoming
+    from stockbot.markets.kr.sources.kr_macro_calendar import load_kr_macro_upcoming
 
     section = load_kr_macro_upcoming(tmp_path / "state")
     assert section["status"] == "EMPTY" and section["blank_reason"]
@@ -670,7 +669,7 @@ def test_runner_watchdog_badge_renders_verdict_breaker_and_check_time(tmp_path) 
 
 
 def test_runner_watchdog_badge_reports_a_missing_slot_as_unknown(tmp_path) -> None:
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     state, observe = tmp_path / "state", tmp_path / "observe"
     state.mkdir()
@@ -718,12 +717,12 @@ _US_8K_INDEX_ROW = {
 
 def _us_8k_axis(tmp_path: Path) -> dict:
     """색인 생산자(EDGAR FTS) → 판독기 → 스캔 투영까지 **실제 코드**로 만든 축."""
-    from us_trade.observe.providers.us_edgar_fts import (
+    from stockbot.markets.us.sources.us_edgar_fts import (
         EdgarFtsConfig,
         load_us_8k_event_index,
         refresh_us_8k_event_index,
     )
-    from us_trade.observe.us_scan import _build_sec_8k_event_axis
+    from stockbot.strategies.us_scan import _build_sec_8k_event_axis
 
     now = datetime(2026, 9, 4, 21, 0, tzinfo=UTC)
 
@@ -748,10 +747,9 @@ def _us_8k_axis(tmp_path: Path) -> dict:
 
 
 def _us_scan_state_with_8k(tmp_path: Path, axis: dict | None) -> dict:
-    from trade.shared.contracts.candidate_schema import DataQuality
-
-    from dashboard.us_observe_reader import UsObserveReader
-    from us_trade.observe.us_candidate_writer import write_us_candidate_file
+    from stockbot.shared.contracts.candidate_schema import DataQuality
+    from stockbot.strategies.us_candidate_writer import write_us_candidate_file
+    from stockbot.surface.dashboard.us_observe_reader import UsObserveReader
 
     out = tmp_path / "candidates"
     out.mkdir(parents=True, exist_ok=True)
@@ -873,9 +871,9 @@ def test_foreign_macro_schedule_renders_country_rows_and_the_no_number_note(tmp_
 def _sector_etf_route_state(tmp_path: Path, payload: dict | None) -> dict:
     """생산자(SPDR provider 계약 payload) → 라우트 투영 실경로."""
     from fastapi.testclient import TestClient
-    from trade.shared.utils.atomic_json import write_json
 
-    from dashboard.app import create_app
+    from stockbot.shared.utils.atomic_json import write_json
+    from stockbot.surface.dashboard.app import create_app
 
     us_state = tmp_path / "us_state"
     us_state.mkdir(parents=True, exist_ok=True)
@@ -992,7 +990,7 @@ def _workspace_section_with_warnings() -> dict:
     같은 종목의 **더 이른** 스캔·분석을 가리키는 것은 손상이 아니라 시간 공존이라
     ``build_instrument_workspace_section`` 이 errors 가 아닌 warnings 로 싣는다.
     """
-    from trade.application.build_instrument_workspace import (
+    from stockbot.analysis.build_instrument_workspace import (
         build_instrument_workspace_section,
     )
 
@@ -1022,11 +1020,11 @@ def test_lineage_vocabulary_is_the_producers_codes_not_an_invented_set() -> None
     """화면 어휘가 생산자 코드와 어긋나면 경고가 원문 토큰으로 새어 나온다(사용자 문장 실패)."""
     workspace_src = (
         Path(__file__).resolve().parents[2]
-        / "trade" / "application" / "build_instrument_workspace.py"
+        / "stockbot" / "analysis" / "build_instrument_workspace.py"
     ).read_text(encoding="utf-8")
     view_src = (
         Path(__file__).resolve().parents[2]
-        / "trade" / "application" / "build_trading_scenario_view.py"
+        / "stockbot" / "analysis" / "build_trading_scenario_view.py"
     ).read_text(encoding="utf-8")
 
     produced = set(re.findall(r'_warning\(\s*warnings, symbol, "([A-Z_]+)"', workspace_src))
@@ -1129,7 +1127,7 @@ def test_system_screen_loads_the_lineage_sections_outside_its_snapshot_contract(
 
     계약에 넣어 15초마다 받으면 workspace 목록(실측 292KB)이 매 폴링 전송된다.
     """
-    from dashboard.app import SCREEN_SECTIONS
+    from stockbot.surface.dashboard.app import SCREEN_SECTIONS
 
     for key in ("instrument_workspaces", "trading_scenario_views"):
         assert key not in SCREEN_SECTIONS["system"]
@@ -1151,7 +1149,7 @@ _CAP_DECLS = [
 
 def _real_liquidity_stamp() -> dict:
     """실 사이저 결과 + order_loop 이 각인하는 구획 키(``entry_meta['liquidity']``) 그대로."""
-    from trade.shared.quant.risk_sizer import RiskSizer
+    from stockbot.shared.quant.risk_sizer import RiskSizer
 
     sizer = RiskSizer()
     adv = 1_000_000_000.0
@@ -1170,7 +1168,7 @@ def _real_liquidity_stamp() -> dict:
 
 def test_adv_basis_labels_match_the_session_audit_vocabulary() -> None:
     """분모 출처 어휘는 세션 감사와 같은 말을 쓴다(같은 사실을 두 이름으로 부르지 않는다)."""
-    from trade.learn.measurement.live_session_audit import _ADV_BASIS_LABELS
+    from stockbot.learning.measurement.live_session_audit import _ADV_BASIS_LABELS
 
     shown = dict(re.findall(r"(\w+):'([^']+)'", _var("ADV_BASIS_KO")))
     assert shown == _ADV_BASIS_LABELS
@@ -1237,7 +1235,7 @@ def test_size_cap_sentence_is_wired_into_both_consumer_rows() -> None:
 # ── ⑩-3 계좌 시장 미상 버킷 ───────────────────────────────────────────────────
 def _unknown_bucket_payload() -> dict:
     """실 판독기(build_account_by_market)가 만든 UNKNOWN 버킷."""
-    from dashboard.account_reader import build_account_by_market
+    from stockbot.surface.dashboard.account_reader import build_account_by_market
 
     lane = {
         "items": [

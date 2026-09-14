@@ -1,13 +1,19 @@
 """P-DYN-1: conviction 레버 변조 + structure_lo raise + manage 배선."""
 from __future__ import annotations
 
-from trade.manage.conviction_modulate import (
+from stockbot.position.conviction_modulate import (
     modulate_levers,
     structure_lo_raise_candidate,
 )
-from trade.manage.exit_forecast import ForecastLean
-from trade.manage.models import ManageContext, ManageParams, Position, PositionAction, PositionState
-from trade.manage.position_manager import PositionManager
+from stockbot.position.exit_forecast import ForecastLean
+from stockbot.position.models import (
+    ManageContext,
+    ManageParams,
+    Position,
+    PositionAction,
+    PositionState,
+)
+from stockbot.position.position_manager import PositionManager
 
 
 def test_modulate_add_widens_trail_and_delays_arm():

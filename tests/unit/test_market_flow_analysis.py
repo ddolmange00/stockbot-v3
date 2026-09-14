@@ -1,4 +1,4 @@
-from trade.observe.providers.market_flow_analysis import build_market_flow_analysis
+from stockbot.analysis.market_flow_analysis import build_market_flow_analysis
 
 
 def test_price_and_duplicate_market_flows_are_joined_into_one_interpretation() -> None:

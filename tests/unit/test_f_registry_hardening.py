@@ -6,23 +6,24 @@ order-path 무접촉.
 from __future__ import annotations
 
 import pytest
-from trade.observe.classify.candidate_type_classifier import classify
-from trade.observe.market_context.market_breadth import (
+
+from stockbot.market_data.market_context.market_breadth import (
     BreadthMember,
     MarketBreadthParams,
     compute_market_breadth,
 )
-from trade.observe.providers.kis_credit_provider import _parse_days
-from trade.shared.contracts.candidate_schema import CANDIDATE_TYPE_ORDER, CANDIDATE_TYPES
-from trade.shared.contracts.scanner_models import (
+from stockbot.markets.kr.sources.kis_credit_provider import _parse_days
+from stockbot.shared.contracts.candidate_schema import CANDIDATE_TYPE_ORDER, CANDIDATE_TYPES
+from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
     SpecialistVote,
 )
-from trade.strategy.ranking.family_score_aggregator import aggregate
-from trade.strategy.signals.route.specialist_runner import run_all_specialists
+from stockbot.strategies.classify.candidate_type_classifier import classify
+from stockbot.strategies.ranking.family_score_aggregator import aggregate
+from stockbot.strategies.signals.route.specialist_runner import run_all_specialists
 
 
 def _bar(symbol: str = "005930") -> BarData:
@@ -48,7 +49,7 @@ def _scored(votes: list[SpecialistVote]) -> ScoredCandidate:
 # --------------------------------------------------------------------------- #
 
 def test_specialist_engine_exception_is_isolated(monkeypatch):
-    import trade.strategy.signals.route.specialist_runner as sr
+    import stockbot.strategies.signals.route.specialist_runner as sr
 
     def boom(_classified):
         raise ValueError("engine blew up")

@@ -35,16 +35,15 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from trade.shared.contracts.trade_journal import TradeEvent  # noqa: E402
-from trade.shared.utils.atomic_json import write_json  # noqa: E402
-from trade.shared.utils.log_partition import dated_log_partition_paths  # noqa: E402
-
-from us_trade.manage.us_shadow_book import (  # noqa: E402
+from stockbot.execution.us_shadow_book import (  # noqa: E402
     UNRECOVERABLE_BOOK_FIELDS,
     UNRECOVERABLE_POSITION_FIELDS,
     UsShadowReplayResult,
     replay_journal,
 )
+from stockbot.shared.contracts.trade_journal import TradeEvent  # noqa: E402
+from stockbot.shared.utils.atomic_json import write_json  # noqa: E402
+from stockbot.shared.utils.log_partition import dated_log_partition_paths  # noqa: E402
 
 _JOURNAL_STEM = "trade_events"
 

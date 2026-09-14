@@ -5,8 +5,33 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from surface.discord.bot.commands.ops import OpsCommands
-from surface.discord.formatters.ops_formatter import (
+
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.measurement.shadow_trade_summary import (
+    load_shadow_closed_trades,
+    summarize_shadow_trades,
+)
+from stockbot.scenario.thesis_store import (
+    ThesisRecord,
+    ThesisState,
+    WatchlistStore,
+)
+from stockbot.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from stockbot.shared.contracts.dashboard_state import (
+    DASHBOARD_STATE_SCHEMA,
+    DashboardState,
+    SystemStatus,
+)
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.strategies.engine_registry import EngineToggleConfig
+from stockbot.surface.discord.bot.commands.ops import OpsCommands
+from stockbot.surface.discord.formatters.ops_formatter import (
     format_engines_embed,
     format_health_embed,
     format_health_offline,
@@ -14,31 +39,6 @@ from surface.discord.formatters.ops_formatter import (
     format_pnl_embed,
     format_watchlist_embed,
 )
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.measurement.shadow_trade_summary import (
-    load_shadow_closed_trades,
-    summarize_shadow_trades,
-)
-from trade.learn.thesis_store import (
-    ThesisRecord,
-    ThesisState,
-    WatchlistStore,
-)
-from trade.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from trade.shared.contracts.dashboard_state import (
-    DASHBOARD_STATE_SCHEMA,
-    DashboardState,
-    SystemStatus,
-)
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.utils.atomic_json import write_json
-from trade.strategy.engine_registry import EngineToggleConfig
-
 from tests.unit.test_company_analysis import _analysis
 
 
@@ -291,7 +291,7 @@ def test_load_engines_via_cog(tmp_path: Path) -> None:
 # /watch_add /watch_remove (keyless surface → request marker → runner intake)
 # --------------------------------------------------------------------------- #
 def _watch_cog(state_root: Path) -> OpsCommands:
-    from trade.shared.paths import watchlist_requests_dir
+    from stockbot.shared.paths import watchlist_requests_dir
     return OpsCommands(
         None,  # type: ignore[arg-type]
         candidates_dir=state_root, state_dir=state_root, log_dir=state_root, thesis_dir=state_root,
@@ -304,7 +304,7 @@ def test_request_watch_writes_consume_contract_marker(tmp_path: Path) -> None:
 
     cog = _watch_cog(tmp_path / "state")
     path = cog._request_watch("add", " 005930 ", " 지지선 풀백 ")
-    # exactly one marker written, content == the trade.infra.surface_intake._apply_one contract
+    # exactly one marker written, content == the stockbot.surface.surface_intake._apply_one contract
     # (symbol/reason stripped at the surface — double-strip is idempotent with the consumer).
     assert path.exists()
     assert json.loads(path.read_text(encoding="utf-8")) == {
@@ -313,9 +313,9 @@ def test_request_watch_writes_consume_contract_marker(tmp_path: Path) -> None:
 
 
 def test_watch_add_round_trip_registers_manual(tmp_path: Path) -> None:
-    from trade.infra.surface_intake import consume_watchlist_requests
-    from trade.shared.paths import watchlist_path
-    from trade.strategy.watchlist import WatchlistCurationStore
+    from stockbot.scenario.watchlist import WatchlistCurationStore
+    from stockbot.shared.paths import watchlist_path
+    from stockbot.surface.surface_intake import consume_watchlist_requests
 
     state = tmp_path / "state"
     cog = _watch_cog(state)
@@ -331,9 +331,9 @@ def test_watch_add_round_trip_registers_manual(tmp_path: Path) -> None:
 
 
 def test_watch_remove_round_trip_deactivates(tmp_path: Path) -> None:
-    from trade.infra.surface_intake import consume_watchlist_requests
-    from trade.shared.paths import watchlist_path
-    from trade.strategy.watchlist import WatchlistCurationStore
+    from stockbot.scenario.watchlist import WatchlistCurationStore
+    from stockbot.shared.paths import watchlist_path
+    from stockbot.surface.surface_intake import consume_watchlist_requests
 
     state = tmp_path / "state"
     cog = _watch_cog(state)

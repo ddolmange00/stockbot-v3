@@ -1,14 +1,14 @@
 """M-U7: VOLUME_GONE · leg2 forecast 게이트 순수 분기표."""
 from __future__ import annotations
 
-from trade.manage.exit_forecast import ForecastLean
-from trade.manage.ladder_forecast_gate import (
+from stockbot.position.exit_forecast import ForecastLean
+from stockbot.position.ladder_forecast_gate import (
     evaluate_ladder_forecast,
     should_allow_ladder_leg_add,
     should_reap_volume_gone_forecast,
 )
-from trade.manage.models import Position, PositionState
-from trade.shared.quant.limit_reaper import ReapTrigger
+from stockbot.position.models import Position, PositionState
+from stockbot.shared.quant.limit_reaper import ReapTrigger
 
 
 def test_volume_gone_exit_lean_reaps():

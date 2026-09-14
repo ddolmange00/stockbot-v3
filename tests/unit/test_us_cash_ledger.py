@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from us_trade.execute.us_cash_ledger import UsCashLedger
+from stockbot.portfolio.us_cash_ledger import UsCashLedger
 
 
 def _led(tmp_path, cash=100_000.0):

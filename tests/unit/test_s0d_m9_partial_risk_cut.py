@@ -15,8 +15,9 @@ trigger_frac 0.6 -> 침투 임계 = entry - 0.6*R = 94. frac 0.5 = 잔량 절반
 from __future__ import annotations
 
 import pytest
-from trade.learn.exit_attribution.exit_reason_map import map_exit_reason
-from trade.manage.models import (
+
+from stockbot.learning.exit_attribution.exit_reason_map import map_exit_reason
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -24,8 +25,8 @@ from trade.manage.models import (
     PositionError,
     PositionState,
 )
-from trade.manage.position_manager import PositionManager
-from trade.shared.contracts.trade_journal import ExitReason, ExitTier
+from stockbot.position.position_manager import PositionManager
+from stockbot.shared.contracts.trade_journal import ExitReason, ExitTier
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
 from ._shadow_keys import _pos as _shadow_pos
@@ -186,11 +187,11 @@ def test_existing_branches_intact_with_new_fields():
 
 # --------------------------------------------------------------------------- shadow 배선(1회 한정·영속)
 def _shadow_book(tmp_path, *, enabled: bool):
-    import json  # noqa: F401 (kept local — only shadow tests need it)
+    import json  # noqa: F401
     from datetime import UTC, datetime
 
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
-    from trade.shared.utils.time_utils import market_trading_date
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.shared.utils.time_utils import market_trading_date
 
     return ShadowBook(
         tmp_path, run_id="counterfactual-20260707-m9",
@@ -204,7 +205,7 @@ def _shadow_cand(symbol: str = "005930"):
     # S01_orb(INTRADAY_ORB) = manage 오버라이드 없음 → book 의 글로벌 manage_params(risk_cut_enabled)이
     # 적용된다. ⚠️ manage 오버라이드가 있는 전략(S04 등)은 그 spec.manage(risk_cut off 기본)가 우선 —
     # env RISK_CUT_ENABLED 는 글로벌/비오버라이드 경로에만 파급(off-by-default 정합·보고 잔여위험).
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
@@ -222,7 +223,7 @@ def _shadow_cand(symbol: str = "005930"):
 
 
 def _shadow_snap(price: float, symbol: str = "005930"):
-    from trade.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
     return PriceSnapshot(symbol=symbol, ts_iso="2026-07-07T05:00:00+00:00", price=price)
 
 
@@ -261,8 +262,8 @@ def test_shadow_risk_cut_persist_roundtrip(tmp_path):
     # risk_cut_done True 가 D7 영속·복원(라운드트립 graceful).
     from datetime import UTC, datetime
 
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
-    from trade.shared.utils.time_utils import market_trading_date
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.shared.utils.time_utils import market_trading_date
     now = datetime(2026, 7, 7, 5, 0, tzinfo=UTC)
     book = _shadow_book(tmp_path, enabled=True)
     assert book.consider_entry(_shadow_cand(), _shadow_snap(72000.0), would_trigger=True, now=now)

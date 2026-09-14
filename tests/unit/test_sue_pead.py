@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.strategy.signals.fundamentals.sue_pead import SueParams, compute_sue
+
+from stockbot.strategies.signals.fundamentals.sue_pead import SueParams, compute_sue
 
 
 def test_insufficient_quarters_is_none():

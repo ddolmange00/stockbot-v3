@@ -19,8 +19,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from trade.learn.measurement.manage_resim import ResimBar, resim_campaign
-from trade.manage.models import ManageParams
+from stockbot.learning.measurement.manage_resim import ResimBar, resim_campaign
+from stockbot.position.models import ManageParams
 
 
 def _run(bars, **kw):

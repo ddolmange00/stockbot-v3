@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.krx_openapi_client import (
+
+from stockbot.markets.kr.sources.krx_openapi_client import (
     KrxOpenApiError,
     fetch_index_daily,
     fetch_stock_daily,

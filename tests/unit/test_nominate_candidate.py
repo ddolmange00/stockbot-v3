@@ -4,7 +4,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.application.nominate_candidate import (
+
+from stockbot.analysis.nominate_candidate import (
     EvaluationRequestError,
     EvaluationRequestState,
     ScenarioEvaluationRequest,
@@ -13,20 +14,20 @@ from trade.application.nominate_candidate import (
     mark_evaluation_entered,
     nominate_candidate,
 )
-from trade.entry.scenario_intake import _record_from_hypothesis
-from trade.entry.scenario_queue import (
-    ScenarioQueueStore,
-    ScenarioState,
-    ScenarioTransition,
-)
-from trade.infra.runtime.control_requests import (
+from stockbot.app.runtime.control_requests import (
     ControlAction,
     ControlRequest,
     validate_arm_against_evaluations,
 )
-from trade.infra.surface_intake import consume_scenario_evaluation_requests
-from trade.shared.contracts.candidate_schema import parse_candidate_item
-from trade.shared.contracts.scenario_match import parse_scenario_match_set
+from stockbot.scenario.scenario_intake import _record_from_hypothesis
+from stockbot.scenario.scenario_queue import (
+    ScenarioQueueStore,
+    ScenarioState,
+    ScenarioTransition,
+)
+from stockbot.shared.contracts.candidate_schema import parse_candidate_item
+from stockbot.shared.contracts.scenario_match import parse_scenario_match_set
+from stockbot.surface.surface_intake import consume_scenario_evaluation_requests
 
 NOW = datetime(2026, 7, 30, 1, 0, tzinfo=UTC)
 

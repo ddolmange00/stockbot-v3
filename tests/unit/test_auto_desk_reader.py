@@ -18,16 +18,16 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.application.build_auto_detail import build_auto_section
-from trade.application.nominate_candidate import (
+
+from stockbot.analysis.build_auto_detail import build_auto_section
+from stockbot.analysis.nominate_candidate import (
     EvaluationEvent,
     EvaluationRequestState,
     ScenarioEvaluationRequest,
 )
-from trade.shared.contracts.scenario_match import ScenarioLeg
-
-from dashboard.auto_desk_reader import BLOCK_ORDER, AutoDeskReader
-from dashboard.us_entry_deny_reader import (
+from stockbot.shared.contracts.scenario_match import ScenarioLeg
+from stockbot.surface.dashboard.auto_desk_reader import BLOCK_ORDER, AutoDeskReader
+from stockbot.surface.dashboard.us_entry_deny_reader import (
     STAGE_BAND_ABORT,
     STAGE_BAND_WAIT,
     STAGE_TOUCH_FILL,
@@ -654,15 +654,15 @@ def test_us_deny_rows_separate_the_hold_gate_from_the_fill_gate(tmp_path) -> Non
     구 코드는 화면 단계를 ``STAGE_TOUCH_FILL`` 로 하드코딩해, 계획을 깨는 가격이라 막힌 건도
     "지금 사면 안 되는 국면이라 막힘"으로 읽혔다(사용자에게 다른 이야기다).
     """
-    from dashboard.us_entry_deny_reader import (
-        STAGE_FILL_GATE,
-        STAGE_TOUCH_FILL,
-        UsEntryDenyReader,
-    )
-    from us_trade.manage.us_entry_deny import (
+    from stockbot.learning.us_entry_deny import (
         DENY_STAGE_FILL_GATE,
         UsEntryDenyLedger,
         UsEntryDenyRecord,
+    )
+    from stockbot.surface.dashboard.us_entry_deny_reader import (
+        STAGE_FILL_GATE,
+        STAGE_TOUCH_FILL,
+        UsEntryDenyReader,
     )
 
     ledger_dir = tmp_path / "us-ledger" / "counterfactual"

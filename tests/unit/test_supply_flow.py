@@ -14,7 +14,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.strategy.signals.flow_signals.supply_flow import (
+
+from stockbot.strategies.signals.flow_signals.supply_flow import (
     InvestorFlowDay,
     SupplyFlowParams,
     compute_supply_flow_signal,

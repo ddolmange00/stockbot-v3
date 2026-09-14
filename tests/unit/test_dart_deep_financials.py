@@ -15,7 +15,8 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.dart_deep_financials import (
+
+from stockbot.markets.kr.sources.dart_deep_financials import (
     ACCOUNT_ASSETS,
     ACCOUNT_COST_OF_SALES,
     ACCOUNT_EQUITY,

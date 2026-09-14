@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 _HTML = (
-    Path(__file__).resolve().parents[2] / "dashboard" / "templates" / "desk.html"
+    Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
 ).read_text(encoding="utf-8")
 
 
@@ -383,12 +383,12 @@ def test_scan_grade_chips_and_screener_receipts_render_in_node_vm(tmp_path) -> N
 
     from datetime import UTC, datetime
 
-    from trade.infra import surface_export
-    from trade.strategy.ranking.screeners import (
+    from stockbot.strategies.ranking.screeners import (
         SCREENER_DEATH_INFIX,
         SCREENER_DEATH_TAGS,
         SCREENER_TAGS,
     )
+    from stockbot.surface import surface_export
 
     # 영수증 태그는 **어휘(SCREENER_DEATH_TAGS)에서 집는다** — 리터럴로 지어내면 어휘 밖 태그가 되어
     # 집계가 0 이 되고 테스트만 통과한다.
@@ -514,18 +514,18 @@ def test_scenario_leadership_evidence_renders_from_the_producer_payload(tmp_path
     SSOT 것과 **글자 그대로** 같다(화면 재작성 0) ②큐 표는 첫 근거 머리말 + 나머지 개수로 줄이되
     전문을 title 로 보존한다(숨김 0) ③키가 없는 구 스냅샷은 빈 줄이 아니라 사유 문자열이다.
     """
-    from trade.entry.scenario_queue import Archetype, ScenarioRecord
-    from trade.infra import surface_export
-    from trade.shared.contracts.candidate_schema import (
+    from stockbot.scenario.scenario_queue import Archetype, ScenarioRecord
+    from stockbot.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
     )
-    from trade.strategy.matrix import LEADERSHIP_EVIDENCE
-    from trade.strategy.signals.enrich.momentum import (
+    from stockbot.strategies.matrix import LEADERSHIP_EVIDENCE
+    from stockbot.strategies.signals.enrich.momentum import (
         TAG_COUNTER_TREND_LAGGARD,
         TAG_COUNTER_TREND_LEADER,
     )
+    from stockbot.surface import surface_export
 
     view = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
@@ -584,7 +584,7 @@ def test_briefing_candidate_card_joins_the_grade_from_the_main_table(tmp_path) -
     """
     from datetime import UTC, datetime
 
-    from trade.infra import surface_export
+    from stockbot.surface import surface_export
 
     doc = {
         "created_at_utc": "2026-09-04T00:30:00+00:00",
@@ -642,7 +642,7 @@ def test_narrative_coverage_renders_from_the_portfolio_payload(tmp_path) -> None
     바뀌면 여기서 깨진다. 축 두 개: ①분자·분모가 있으면 n/m 과 % 를 그대로 놓는다(화면 재계산 0)
     ②분모 0 은 0% 가 아니라 사유 문자열이다(§3-O⑤ · 원칙 D).
     """
-    from dashboard.portfolio_reader import _sleeve_narrative_health
+    from stockbot.surface.dashboard.portfolio_reader import _sleeve_narrative_health
 
     held = _sleeve_narrative_health(2, {
         "basis": "POSITION_NARRATIVE_VALID_SECTIONS", "denominator": 2, "assembled": 2,
@@ -1354,9 +1354,8 @@ def _node_run(tmp_path, name: str, source: str) -> str:
 
 def _real_sleeve_plan() -> dict:
     """실 생산자 2개(``build_regime_plan`` → ``_sleeve_plan``)를 그대로 통과시킨 payload."""
-    from trade.strategy.regime_plan import build_regime_plan
-
-    from dashboard.portfolio_reader import _sleeve_plan
+    from stockbot.portfolio.regime_plan import build_regime_plan
+    from stockbot.surface.dashboard.portfolio_reader import _sleeve_plan
 
     plan = build_regime_plan(
         market_context={
@@ -1443,7 +1442,7 @@ def test_a_missing_regime_plan_still_shows_holdings_and_the_reason(tmp_path) -> 
     플랜 부재는 카드 전체를 blankBlock 으로 접던 자리였다 — 이제 사유를 내면서 실보유 4행과
     미상 격리 행을 그대로 렌더한다. 규율·시장 범위는 플랜이 없으므로 "없다 + 왜"로 남는다.
     """
-    from dashboard.portfolio_reader import _sleeve_plan
+    from stockbot.surface.dashboard.portfolio_reader import _sleeve_plan
 
     sleeve_plan = _sleeve_plan(
         {
@@ -1482,7 +1481,7 @@ def test_seed_advice_renders_the_sleeve_axis_even_when_the_symbol_axis_is_missin
     tmp_path,
 ) -> None:
     """A6-②: 종목 목표 원장이 없어도(현 라이브 상태) 슬리브 충전 축은 독립으로 렌더된다."""
-    from dashboard.portfolio_reader import SEED_DEPOSIT_AXIS, _seed_sleeve_axis
+    from stockbot.surface.dashboard.portfolio_reader import SEED_DEPOSIT_AXIS, _seed_sleeve_axis
 
     sleeve_plan = _real_sleeve_plan()["sleeve_plan"]
     rows, allocation = _seed_sleeve_axis(sleeve_plan)
@@ -1511,7 +1510,7 @@ def test_seed_advice_renders_the_sleeve_axis_even_when_the_symbol_axis_is_missin
 
 def test_position_narrative_drilldown_renders_six_sections_in_node_vm(tmp_path) -> None:
     """D4: 드릴다운이 D1 서술 6섹션·인용 근거·비교군 lane·미조인 사유를 그대로 보여준다."""
-    from dashboard.position_narrative_reader import PositionNarrativeReader
+    from stockbot.surface.dashboard.position_narrative_reader import PositionNarrativeReader
 
     row = {
         "trade_id": "T-1001", "symbol": "005930", "name": "삼성전자",
@@ -1597,9 +1596,9 @@ def test_sleeve_performance_tables_render_for_both_markets_in_node_vm(tmp_path) 
     미장 표는 자동매매 미장 탭(autoSleeveBody)이 소유한다(구 usSleevePerfBlock 은 포트폴리오
     안에서 자동매매와 같은 사실을 2벌로 그리던 자리라 폐기). 입력은 둘 다 **실판독기 산출**이고,
     미장 쪽은 자동매매 조립기(AutoDeskReader)의 공개 계약(state → sleeve_perf)을 그대로 쓴다."""
-    from dashboard.auto_desk_reader import AutoDeskReader
-    from dashboard.shadow_perf_reader import ShadowPerfReader
-    from dashboard.us_shadow_perf_reader import UsShadowPerfReader
+    from stockbot.surface.dashboard.auto_desk_reader import AutoDeskReader
+    from stockbot.surface.dashboard.shadow_perf_reader import ShadowPerfReader
+    from stockbot.surface.dashboard.us_shadow_perf_reader import UsShadowPerfReader
 
     kr = ShadowPerfReader(tmp_path / "kr", mode="counterfactual")._by_sleeve([], False)
     us_by_sleeve = UsShadowPerfReader(
@@ -2151,7 +2150,7 @@ def test_market_sentiment_card_reads_the_producer_section_in_node_vm(tmp_path) -
     값이 없을 때 숫자를 지어내지 않고, 하위 축(설문·풋콜)의 사유를 각각 그대로 낸다."""
     from datetime import UTC, datetime
 
-    from trade.infra.surface_export import (
+    from stockbot.surface.surface_export import (
         AAII_SENTIMENT_SCHEMA,
         build_market_sentiment_section,
     )
@@ -2214,7 +2213,7 @@ def test_account_screen_splits_cash_and_holdings_by_market_in_node_vm(tmp_path) 
     """계좌 = 시장별 3칸(가용·예약·평가) + 합산 1행. 시장 판정의 SSOT 는 서버 버킷이다(W13 §2-6).
 
     구 화면은 원화와 달러가 한 스트립 7칸에 섞여 서서 두 통화가 같은 자로 읽혔다."""
-    from dashboard.account_reader import build_account_by_market
+    from stockbot.surface.dashboard.account_reader import build_account_by_market
 
     lane = {
         "items": [
@@ -2257,7 +2256,7 @@ def test_account_screen_splits_cash_and_holdings_by_market_in_node_vm(tmp_path) 
 
 def test_account_total_row_refuses_to_add_two_currencies_without_fx(tmp_path) -> None:
     """환율이 없으면 합계를 만들지 않고 사유를 낸다(두 통화를 더한 숫자는 근거가 없다)."""
-    from dashboard.account_reader import build_account_by_market
+    from stockbot.surface.dashboard.account_reader import build_account_by_market
 
     by_market = build_account_by_market({
         "items": [{"symbol": "AAPL", "market": "US",

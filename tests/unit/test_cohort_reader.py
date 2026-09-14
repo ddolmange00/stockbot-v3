@@ -10,12 +10,11 @@ from __future__ import annotations
 
 import json
 
-from trade.learn.exit_attribution.cohort_report import (
+from stockbot.learning.exit_attribution.cohort_report import (
     COHORT_REPORT_VERSION,
     SITUATION_COHORT_MIN_N,
 )
-
-from dashboard.cohort_reader import CohortReader
+from stockbot.surface.dashboard.cohort_reader import CohortReader
 
 
 def _cohort_row(label: str, *, n: int, win_rate: float, expectancy_r: float, net_r_total: float):

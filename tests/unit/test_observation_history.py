@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.learn.measurement.observation_history import (
+
+from stockbot.learning.measurement.observation_history import (
     ObservationHistoryError,
     ObservationHistoryStore,
     update_observation_day,
 )
-from trade.shared.contracts.dashboard_state import WatchlistView
+from stockbot.shared.contracts.dashboard_state import WatchlistView
 
 _DATE = "2026-06-11"
 

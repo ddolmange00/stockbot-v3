@@ -23,7 +23,7 @@ from pathlib import Path
 # repo top-level dirs whose paths we treat as real file references
 _TOP_DIRS = (
     "engine", "common", "v3_discord", "v3_trader", "shared", "scripts", "docs", "tests", "web", "dashboard",
-    "aibrain", ".claude", "trade", "us_trade", "surface", "out_discord", "out_telegram",
+    "aibrain", ".claude", "trade", "us_trade", "surface", "stockbot", "out_discord", "out_telegram",
 )
 # a path token = <top-dir>/<rest>. The regex always STARTS at a top-dir, so the leading char is part
 # of the path (e.g. the dot of ``.claude``) — only TRAILING markup is stripped, never leading.
@@ -35,7 +35,7 @@ _PATH_RE = re.compile(
 )
 # trailing chars that are punctuation/markup, never part of a real path (rstrip-only). CJK fullwidth
 # brackets/middot are intentional — prompts are Korean and wrap paths in them.
-_TRAILING = "`).,;:'\"」』）·"  # noqa: RUF001  (ambiguous fullwidth chars are deliberate)
+_TRAILING = "`).,;:'\"」』）·"  # noqa: RUF001
 # only audit tokens that end in a real file extension — this targets the drift risk (renamed/moved
 # FILES, e.g. the crypto BLOG_TEMPLATE_GUIDE bug) while skipping dir refs, prose dependency-diagram
 # enumerations (``v3_discord/v3_trader/shared``), ellipsis patterns (``v3_trader/.../indicator``),
@@ -71,7 +71,7 @@ _SCAN_GLOBS = (
 # 사멸 네임스페이스(engine/v3_discord/out_*)를 일부러 유지 — 프롬프트에 남은 죽은 dotted 참조는
 # _module_resolves 가 False 를 돌려 드리프트로 적발된다(빼면 영구 미탐지).
 _TOP_PKGS = (
-    "trade", "us_trade", "surface", "v3_trader", "dashboard",
+    "stockbot", "trade", "us_trade", "surface", "v3_trader", "dashboard",
     "engine", "v3_discord", "out_discord", "out_telegram",
 )
 _MODULE_RE = re.compile(

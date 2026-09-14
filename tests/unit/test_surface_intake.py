@@ -11,32 +11,32 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
-import trade.strategy.watchlist as wl
-from trade.application.operator_commands import (
-    BASELINE_WATCHLIST_ACTOR,
-    BASELINE_WATCHLIST_REQUEST_PREFIX,
-    PROPOSAL_ONLY_DETAIL,
-    submit_watchlist_command,
-)
-from trade.infra.surface_command_receipts import (
-    CommandAction,
-    CommandReceiptStatus,
-    SurfaceCommandReceiptStore,
-)
-from trade.infra.surface_intake import (
-    _queue_revision,
-    consume_scenario_evaluation_requests,
-    consume_watchlist_requests,
-)
-from trade.infra.surface_requests import write_request
-from trade.shared.contracts.watchlist import (
+import stockbot.scenario.watchlist as wl
+from stockbot.scenario.watchlist import WatchlistCurationStore
+from stockbot.shared.contracts.watchlist import (
     LLM_WATCHLIST_ACTOR,
     LLM_WATCHLIST_REQUEST_PREFIX,
     WATCHLIST_ACTION_SETUP_WAIT,
     WatchlistRegistrationProvenance,
 )
-from trade.shared.paths import watchlist_path, watchlist_requests_dir
-from trade.strategy.watchlist import WatchlistCurationStore
+from stockbot.shared.paths import watchlist_path, watchlist_requests_dir
+from stockbot.surface.operator_commands import (
+    BASELINE_WATCHLIST_ACTOR,
+    BASELINE_WATCHLIST_REQUEST_PREFIX,
+    PROPOSAL_ONLY_DETAIL,
+    submit_watchlist_command,
+)
+from stockbot.surface.surface_command_receipts import (
+    CommandAction,
+    CommandReceiptStatus,
+    SurfaceCommandReceiptStore,
+)
+from stockbot.surface.surface_intake import (
+    _queue_revision,
+    consume_scenario_evaluation_requests,
+    consume_watchlist_requests,
+)
+from stockbot.surface.surface_requests import write_request
 
 
 def _load(state: Path) -> dict:
@@ -380,7 +380,7 @@ def test_typed_invalid_update_is_rejected_without_membership_effect(tmp_path: Pa
 def test_terminal_receipt_write_failure_keeps_marker_for_idempotent_retry(
     tmp_path: Path, monkeypatch
 ) -> None:
-    import trade.infra.surface_command_receipts as receipt_module
+    import stockbot.surface.surface_command_receipts as receipt_module
 
     state = tmp_path / "state"
     submit_watchlist_command(
@@ -443,7 +443,7 @@ def test_remove_watchlist_only_does_not_mutate_scenario_or_position_artifacts(tm
 # 운영자가 손상된 원장을 찾게 만들었다. 실제로는 다른 writer 와의 일시 경합이었다.
 
 def _always_denied_open(monkeypatch, target: Path) -> None:
-    from trade.shared.utils import atomic_json
+    from stockbot.shared.utils import atomic_json
 
     real_open = atomic_json.Path.open
 
@@ -486,7 +486,7 @@ def test_queue_revision_labels_contention_distinctly_from_absence(
     assert _queue_revision(queue_path) == "scenario_queue:MISSING"
 
     queue_path.write_text("{}", encoding="utf-8")
-    from trade.shared.utils import atomic_json
+    from stockbot.shared.utils import atomic_json
 
     monkeypatch.setattr(atomic_json, "_IS_WINDOWS", True)
     monkeypatch.setattr(atomic_json.time, "sleep", lambda _s: None)

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.falling_wedge import (
+from stockbot.strategies.signals.specialists.falling_wedge import (
     FallingWedgeParams,
     detect_falling_wedge,
 )

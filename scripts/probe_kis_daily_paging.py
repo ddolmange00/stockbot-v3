@@ -31,9 +31,9 @@ import sys
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.kis.transport import KisApiError
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
+from stockbot.shared.kis.transport import KisApiError
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _KST = ZoneInfo("Asia/Seoul")
 _DAILY_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"

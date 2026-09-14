@@ -31,10 +31,12 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.learn.measurement.eod_review_brief import refresh_eod_review_brief  # noqa: E402
-from trade.observe.market_context.interpretation_brief import _DEFAULT_MODEL  # noqa: E402
-from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
-from trade.shared.paths import DATA_LEDGER_DIR, eod_review_dir, verdict_reports_dir  # noqa: E402
+from stockbot.analysis.interpretation_brief import _DEFAULT_MODEL  # noqa: E402
+from stockbot.learning.measurement.eod_review_brief import refresh_eod_review_brief  # noqa: E402
+from stockbot.markets.kr.calendar.market_session import (  # noqa: E402
+    KST as _KST,
+)
+from stockbot.shared.paths import DATA_LEDGER_DIR, eod_review_dir, verdict_reports_dir  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:

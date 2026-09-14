@@ -119,8 +119,8 @@ def test_security_hooks_block_critical_cases():
     # 정상 작업 false-block 회귀 방지(개발 마비 금지).
     allow_bash = [
         ".venv/bin/pytest tests/ -q",
-        "python -m trade.infra.scan_runner --env-file env/discord.env",
-        "grep -n KIS_APP_KEY trade/shared/kis/config.py",
+        "python -m stockbot.app.scan.scan_runner --env-file env/discord.env",
+        "grep -n KIS_APP_KEY stockbot/shared/kis/config.py",
     ]
     for cmd in allow_bash:
         assert not _hook_denies(HOOK_BASH, {"tool_name": "Bash", "tool_input": {"command": cmd}}), cmd

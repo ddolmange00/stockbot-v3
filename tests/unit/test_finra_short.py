@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from us_trade.observe.providers.finra_short import (
+from stockbot.markets.us.sources.finra_short import (
     FinraShortClient,
     parse_consolidated_short_interest,
     parse_regsho_daily,

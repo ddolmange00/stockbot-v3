@@ -11,29 +11,30 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.entry.entry_decider import TriggerIntent
-from trade.infra.runtime.shadow_lifecycle import (
+
+from stockbot.app.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
 )
-from trade.learn.exit_attribution import trade_event_partition_paths
-from trade.shared.contracts.candidate_schema import (
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.learning.exit_attribution import trade_event_partition_paths
+from stockbot.markets.kr.kr_tick import is_kr_tick_aligned
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.contracts.instrument_evidence import CandidateEvidence
-from trade.shared.contracts.scenario_match import (
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
+from stockbot.shared.contracts.scenario_match import (
     PredicateRef,
     ScenarioHypothesis,
     ScenarioLeg,
     ScenarioMatchSet,
     ScenarioMatchStatus,
 )
-from trade.shared.quant.limit_reaper import ReapParams
-from trade.shared.utils.kr_tick import is_kr_tick_aligned
-from trade.shared.utils.policy_lineage import PolicyLineage
+from stockbot.shared.quant.limit_reaper import ReapParams
+from stockbot.shared.utils.policy_lineage import PolicyLineage
 
 from ._shadow_keys import _has_pend, _has_pos, _jk, _pend, _pos
 
@@ -256,7 +257,7 @@ def test_loose_immediate_leg_fills_at_the_observed_price_not_the_tick_rounded_pl
     72,651 관측가는 72,700 계획가가 된다. 구 코드는 그 72,700 으로 매수했다(시장에 프린트된 적 없는
     가격 · 주당 49원 가공 손실). 지금은 IMMEDIATE leg 이라 관측가로 체결한다.
     """
-    from trade.shared.quant.risk_sizer import SizingParams
+    from stockbot.shared.quant.risk_sizer import SizingParams
 
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams())
     candidate = replace(
@@ -282,7 +283,7 @@ def test_loose_immediate_leg_fills_at_the_observed_price_not_the_tick_rounded_pl
 
 
 def test_loose_shadow_uses_existing_plan_for_remaining_tranches_and_persists_meta(tmp_path):
-    from trade.shared.quant.risk_sizer import SizingParams
+    from stockbot.shared.quant.risk_sizer import SizingParams
 
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams())
     candidate = replace(
@@ -492,9 +493,9 @@ def test_entry_snapshot_market_regime_absent_key_omitted(tmp_path):
 def test_regime_round_trips_into_cohort_regime_side_axis(tmp_path):
     """W5-L1b 통합: 신규 journal 레코드(진입 regime 동결 → 청산)로 cohort regime_side 축이 실제로 채워진다
     (emit → trade_events.jsonl → build_closed_trades → build_cohort_report 리포트 라운드트립)."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.learn.exit_attribution.cohort_report import build_cohort_report
-    from trade.shared.contracts.trade_journal import TradeEvent
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.learning.exit_attribution.cohort_report import build_cohort_report
+    from stockbot.shared.contracts.trade_journal import TradeEvent
 
     book = _book(tmp_path)
     book.consider_entry(
@@ -816,8 +817,8 @@ def test_max_data_age_seconds_wired_from_observed_age(tmp_path):
 
     age_now_fn 으로 결정론적 나이 주입(snapshot ts 보다 45s 후) → manage 가 age 45s 관측 → 청산 시 영속.
     구 하드코딩 None 이라 stale 분포 측정 불가였다(SH-7.4 measure6 stale-block율 원천)."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.shared.contracts.trade_journal import TradeEvent
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.shared.contracts.trade_journal import TradeEvent
 
     book = ShadowBook(tmp_path, run_id=_RUN_ID, age_now_fn=lambda: _NOW + timedelta(seconds=45))
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
@@ -829,8 +830,8 @@ def test_max_data_age_seconds_wired_from_observed_age(tmp_path):
 
 def test_max_data_age_none_when_age_unknown(tmp_path):
     """ts_iso 파싱 불가(나이 미상) → max_data_age_seconds None(honest·날조 0)."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.shared.contracts.trade_journal import TradeEvent
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.shared.contracts.trade_journal import TradeEvent
 
     book = ShadowBook(tmp_path, run_id=_RUN_ID)
     bad = PriceSnapshot(symbol="005930", ts_iso="not-a-timestamp", price=72000.0)
@@ -843,8 +844,8 @@ def test_max_data_age_none_when_age_unknown(tmp_path):
 
 def test_round_trip_events_to_closed_trade(tmp_path):
     """학습루프 물리 경로: shadow emit → trade_events.jsonl → build_closed_trades → ClosedTrade."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.shared.contracts.trade_journal import TradeEvent
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.shared.contracts.trade_journal import TradeEvent
 
     book = _entered(tmp_path)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop_hit full exit
@@ -874,8 +875,8 @@ def test_manage_emit_fail_soft(tmp_path):
 # ============================ D2 KR 비용모델 — realized_net/R 배선 ============================
 def test_d2_realized_net_and_r_on_full_exit(tmp_path):
     """KR 비용(commission 양측+증권거래세 매도) 차감 → realized_net/R 산출. slippage 미차감(관측가 체결)."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.shared.contracts.trade_journal import TradeEvent
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.shared.contracts.trade_journal import TradeEvent
 
     book = _entered(tmp_path)  # 진입 72000·stop 70000·qty=floor(100000/2000)=50
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop_hit full exit @69000(관측가)
@@ -899,8 +900,8 @@ def test_d2_realized_net_and_r_on_full_exit(tmp_path):
 
 def test_d2_costs_reduce_net_on_winning_trade(tmp_path):
     """승리 trade도 비용만큼 net < gross(비용 항상 차감·realized_r net 기반)."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.shared.contracts.trade_journal import TradeEvent
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.shared.contracts.trade_journal import TradeEvent
 
     book = _entered(tmp_path)
     book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1 partial(stop→breakeven)
@@ -915,9 +916,9 @@ def test_d2_costs_reduce_net_on_winning_trade(tmp_path):
 
 def test_net_and_gross_r_use_realized_position_denominator_after_pyramid(tmp_path):
     """추가매수 후 net/gross R은 관리가 실제 쓴 Position R을 공유하고 계획 R도 별도 보존한다."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.learn.measurement.shadow_trade_summary import gross_r
-    from trade.shared.contracts.trade_journal import ExitReason, RMultipleBasis, TradeEvent
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.learning.measurement.shadow_trade_summary import gross_r
+    from stockbot.shared.contracts.trade_journal import ExitReason, RMultipleBasis, TradeEvent
 
     book = _entered(tmp_path)  # 최초 1R/주 = 2,000원
     key = next(iter(book.positions))
@@ -950,9 +951,9 @@ def test_net_and_gross_r_use_realized_position_denominator_after_pyramid(tmp_pat
 
 def test_d2_custom_cost_model_injected(tmp_path):
     """cost_model 주입 가능(0 요율 → net == gross·비용 0)."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.shared.contracts.trade_journal import TradeEvent
-    from trade.shared.quant.cost_model import KrCostModel
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.markets.kr.cost_model import KrCostModel
+    from stockbot.shared.contracts.trade_journal import TradeEvent
 
     book = ShadowBook(tmp_path, run_id=_RUN_ID,
                       cost_model=KrCostModel(commission_rate_pct=0.0, tax_rate_pct=0.0, slippage_bps=0.0))
@@ -992,8 +993,8 @@ def test_d7_restore_open_position_across_restart(tmp_path):
 
 def test_d7_restored_position_closes_with_original_trade_id(tmp_path):
     """핵심 swing cross-restart 증명: run A 진입 → run B 재시작 복원 → run B 청산 → CLOSED 페어링(orphan 차단)."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.shared.contracts.trade_journal import TradeEvent, TradeStatus
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.shared.contracts.trade_journal import TradeEvent, TradeStatus
 
     book1 = _entered(tmp_path)  # run A 진입(ENTRY_SNAPSHOT/FILL durable)
     entry_tid = _pos(book1, "005930").trade_id
@@ -1134,8 +1135,8 @@ def test_restore_evicts_legacy_position_without_strategy_id(tmp_path):
 
 def test_restore_evict_emits_trade_closed_no_orphan(tmp_path):
     """evict n건 → TRADE_CLOSED n건(1:1)·build_closed_trades 에서 OPEN 아님·alpha_eligible=False."""
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.shared.contracts.trade_journal import TradeEvent, TradeStatus
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.shared.contracts.trade_journal import TradeEvent, TradeStatus
 
     # run A: 정상 진입(strategy_id 스탬프) → 영속(ENTRY_SNAPSHOT/FILL durable)
     book1 = _book(tmp_path)
@@ -1218,7 +1219,7 @@ def test_restore_evict_uses_entry_price_when_no_last_seen(tmp_path):
 
 def test_d7_persist_failure_does_not_kill_entry(tmp_path, monkeypatch):
     book = _book(tmp_path)
-    import trade.infra.runtime.shadow_lifecycle as mod
+    import stockbot.app.runtime.shadow_lifecycle as mod
 
     def _boom(*a, **k):
         raise OSError("disk full")
@@ -1650,8 +1651,8 @@ def test_pullback_fill_no_slippage_even_when_enabled(tmp_path):
 
 
 def test_pullback_roundtrip_to_closed_trade_at_anchor(tmp_path):
-    from trade.learn.exit_attribution import build_closed_trades
-    from trade.shared.contracts.trade_journal import TradeEvent
+    from stockbot.learning.exit_attribution import build_closed_trades
+    from stockbot.shared.contracts.trade_journal import TradeEvent
     book = _book(tmp_path)
     book.consider_entry(
         _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
@@ -1672,7 +1673,7 @@ def test_pullback_roundtrip_to_closed_trade_at_anchor(tmp_path):
 # lowering·RiskSizer.size_long)을 쓴다 → cohort R 분모(per_share_risk)가 실거래와 일치. 미주입(기본)=scenario_stop.
 
 def test_immediate_entry_uses_atr_sizer_stop_not_scenario(tmp_path):
-    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
     book.consider_entry(
@@ -1691,7 +1692,7 @@ def test_immediate_entry_uses_atr_sizer_stop_not_scenario(tmp_path):
 
 
 def test_no_entry_without_atr_when_sizer_injected(tmp_path):
-    from trade.shared.quant.risk_sizer import SizingParams
+    from stockbot.shared.quant.risk_sizer import SizingParams
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams())
     # ATR 부재 → size_long invalid_inputs → no entry(order_loop 동형: get_atr None → _finite_or_zero 0 → 무진입).
     opened = book.consider_entry(
@@ -1714,7 +1715,7 @@ def test_sizer_not_injected_uses_scenario_stop(tmp_path):
 # _resolve_stop_qty → size_long 으로 흘러 실제 stop 을 바꾸는지(order_loop parity 배선).
 
 def _eod_flatten_stop(tmp_path, *, eod_flatten: bool) -> float:
-    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     sub = tmp_path / ("day" if eod_flatten else "swing")
     book = ShadowBook(sub, run_id=_RUN_ID, sizing_params=sp)
@@ -1744,7 +1745,7 @@ def test_immediate_eod_flatten_tightens_min_floor_stop(tmp_path):
 
 def test_immediate_eod_flatten_default_false_is_swing(tmp_path):
     """eod_flatten 미지정(default False) = SWING 하한 = byte-identical(하위호환)."""
-    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
     book.consider_entry(
@@ -1760,7 +1761,7 @@ def test_immediate_eod_flatten_default_false_is_swing(tmp_path):
 
 def test_pullback_arm_eod_flatten_flows_to_sizer(tmp_path):
     """PULLBACK_LIMIT(consider_arm_limit) 경로도 eod_flatten → size_long 배선(DAY 하한 타이트)."""
-    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
     book.consider_entry(
@@ -1777,7 +1778,7 @@ def test_pullback_arm_eod_flatten_flows_to_sizer(tmp_path):
 
 
 def test_pullback_arm_uses_atr_sizer_stop(tmp_path):
-    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
     book.consider_entry(
@@ -1796,7 +1797,7 @@ def test_pullback_arm_uses_atr_sizer_stop(tmp_path):
 def test_immediate_entry_sizer_and_slippage_combined(tmp_path):
     # 프로덕션 구성(observe main): apply_slippage=True AND sizer 주입. entry=arrival*(1+slip), stop=ATR sizer,
     # per_share_risk = slipped_fill - sizer_stop(Position 계약). 둘 다 동시 동작 검증.
-    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp, apply_slippage=True)
     book.consider_entry(
@@ -2029,7 +2030,7 @@ def test_last_forecast_absent_on_old_book_is_none(tmp_path):
 # ── R1: 자본-보존 한도(daily/DD) record 모드 — would-have-halted 측정(owner 2026-07-19) ─────
 class TestCapitalHaltRecordMode:
     def _book(self, tmp_path, **kw):
-        from trade.shared.quant.risk_sizer import SizingParams
+        from stockbot.shared.quant.risk_sizer import SizingParams
         return ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), **kw)
 
     def _breach_daily(self, book):
@@ -2094,7 +2095,7 @@ class TestJournalEmitFailureAccounting:
         인스턴스의 ``_writer`` 만 갈아끼우면 ``_rotate_partition`` 이 세션 날짜 전환에서 새 writer 로
         되돌려 놓아 실패가 발생하지 않는다(이 테스트가 실제로 밟은 함정) → 클래스 레벨로 패치한다.
         """
-        from trade.infra.runtime import shadow_lifecycle as sl
+        from stockbot.app.runtime import shadow_lifecycle as sl
 
         def _boom(self, event):
             raise OSError("disk full")
@@ -2174,14 +2175,14 @@ class TestJournalEmitFailureAccounting:
 
         restored = _book(tmp_path)
         assert restored.journal_emit_failure_total == 4, "손상 total 을 그대로 믿어 과소계상"
-        from trade.infra.surface_export import journal_health_summary
+        from stockbot.surface.surface_export import journal_health_summary
         raw2 = json.loads((tmp_path / "shadow_book.json").read_text(encoding="utf-8"))
         assert journal_health_summary(raw2)["emit_failure_total"] == 4  # 표면과 동일치
 
 
 class TestShadowBookPersistenceSafety:
     def test_persist_failures_count_and_degrade_new_entries(self, tmp_path, monkeypatch):
-        from trade.infra.runtime import shadow_lifecycle as sl
+        from stockbot.app.runtime import shadow_lifecycle as sl
 
         book = _book(tmp_path)
 
@@ -2202,7 +2203,7 @@ class TestShadowBookPersistenceSafety:
     def test_degraded_stops_new_entry_but_existing_position_is_still_managed(
         self, tmp_path, monkeypatch
     ):
-        from trade.infra.runtime import shadow_lifecycle as sl
+        from stockbot.app.runtime import shadow_lifecycle as sl
 
         book = _book(tmp_path)
         assert book.consider_entry(
@@ -2223,7 +2224,7 @@ class TestShadowBookPersistenceSafety:
         assert not _has_pos(book, "005930"), "degraded가 기존 포지션 청산까지 막으면 안 된다"
 
     def test_degraded_holds_already_armed_pending_limit(self, tmp_path, monkeypatch):
-        from trade.infra.runtime import shadow_lifecycle as sl
+        from stockbot.app.runtime import shadow_lifecycle as sl
 
         book = _book(tmp_path)
         assert book.consider_arm_limit(
@@ -2242,7 +2243,7 @@ class TestShadowBookPersistenceSafety:
         assert not _has_pos(book, "005930")
 
     def test_successful_persist_clears_consecutive_gate_but_keeps_history(self, tmp_path, monkeypatch):
-        from trade.infra.runtime import shadow_lifecycle as sl
+        from stockbot.app.runtime import shadow_lifecycle as sl
 
         real_write = sl.write_json
         attempts = 0
@@ -2446,7 +2447,7 @@ class TestPersistRecoveryFailSafe:
 
     @staticmethod
     def _sl():
-        from trade.infra.runtime import shadow_lifecycle as sl
+        from stockbot.app.runtime import shadow_lifecycle as sl
         return sl
 
     def test_persist_degraded_survives_restart(self, tmp_path, monkeypatch):
@@ -2619,7 +2620,7 @@ class TestCoreExposureInGrossGate:
     """
 
     def _book(self, partition, **kw):
-        from trade.shared.quant.risk_sizer import SizingParams
+        from stockbot.shared.quant.risk_sizer import SizingParams
         return ShadowBook(partition, run_id=_RUN_ID, sizing_params=SizingParams(), **kw)
 
     def _partition(self, tmp_path):
@@ -2628,7 +2629,7 @@ class TestCoreExposureInGrossGate:
         return part
 
     def _seed_core(self, tmp_path, *, qty: int, price: float):
-        from trade.shared.contracts.core_book import (
+        from stockbot.shared.contracts.core_book import (
             SIDE_BUY,
             CoreFill,
             append_core_fill,

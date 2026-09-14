@@ -16,10 +16,11 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.observe.providers.dart_deep_financials import DeepFinancials
-from trade.shared.contracts import core_screen_deep as csd
-from trade.shared.contracts.core_screen import CoreScreenSnapshot
-from trade.strategy.ranking.core_screen import (
+
+from stockbot.markets.kr.sources.dart_deep_financials import DeepFinancials
+from stockbot.shared.contracts import core_screen_deep as csd
+from stockbot.shared.contracts.core_screen import CoreScreenSnapshot
+from stockbot.strategies.ranking.core_screen import (
     CoreScreenParams,
     DeepScreenParams,
     ScreenInput,
@@ -383,10 +384,10 @@ def _imports_of(path: Path) -> set[str]:
 
 def test_scan_ranking_never_imports_the_deep_screen():
     consumers = [
-        _REPO_ROOT / "trade" / "strategy" / "ranking" / "candidate_ranker.py",
-        _REPO_ROOT / "trade" / "strategy" / "ranking" / "family_score_aggregator.py",
-        _REPO_ROOT / "trade" / "strategy" / "ranking" / "swing_score.py",
-        _REPO_ROOT / "trade" / "strategy" / "signals" / "enrich" / "__init__.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "candidate_ranker.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "family_score_aggregator.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "swing_score.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "signals" / "enrich" / "__init__.py",
     ]
     offenders = {
         path.name: sorted(m for m in _imports_of(path) if "core_screen" in m)
@@ -398,16 +399,16 @@ def test_scan_ranking_never_imports_the_deep_screen():
 
 def test_deep_collector_and_trigger_never_import_the_order_path():
     for relative in (
-        Path("trade") / "observe" / "providers" / "dart_deep_financials.py",
-        Path("trade") / "application" / "core_screen_analysis_trigger.py",
+        Path("stockbot") / "markets" / "kr" / "sources" / "dart_deep_financials.py",
+        Path("stockbot") / "analysis" / "core_screen_analysis_trigger.py",
         Path("scripts") / "run_core_screen_deep.py",
     ):
         modules = _imports_of(_REPO_ROOT / relative)
         forbidden = [
             m for m in modules
             if m.startswith((
-                "trade.execute", "trade.risk", "trade.infra.runtime", "trade.infra.runner",
-                "trade.infra.scan_runner",
+                "stockbot.execution", "stockbot.risk", "stockbot.app.runtime", "stockbot.app.runner",
+                "stockbot.app.scan.scan_runner",
             ))
         ]
         assert not forbidden, f"{relative} 가 주문 경로를 import 했다: {forbidden}"

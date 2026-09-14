@@ -9,7 +9,8 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.shared.utils.time_utils import (
+
+from stockbot.shared.utils.time_utils import (
     is_expired,
     is_kr_continuous_session,
     is_kr_manage_session,
@@ -266,19 +267,19 @@ def test_is_expired_default_now_returns_bool():
 
 
 def test_composite_calendar_primary_verdict_wins():
-    from trade.shared.kis.holiday_calendar import CompositeTradingDayCalendar
+    from stockbot.shared.kis.holiday_calendar import CompositeTradingDayCalendar
     c = CompositeTradingDayCalendar(_StubCalendar(False), _StubCalendar(True))
     assert c.is_open_day("20260527") is False  # 1차 확정(휴장)이 2차를 가린다
 
 
 def test_composite_calendar_unknown_falls_to_secondary():
-    from trade.shared.kis.holiday_calendar import CompositeTradingDayCalendar
+    from stockbot.shared.kis.holiday_calendar import CompositeTradingDayCalendar
     c = CompositeTradingDayCalendar(_StubCalendar(None), _StubCalendar(False))
     assert c.is_open_day("20260527") is False  # 1차 모름 → 2차 확정 휴장
 
 
 def test_composite_calendar_exception_degrades_to_unknown():
-    from trade.shared.kis.holiday_calendar import CompositeTradingDayCalendar
+    from stockbot.shared.kis.holiday_calendar import CompositeTradingDayCalendar
 
     class _Boom:
         def is_open_day(self, d):

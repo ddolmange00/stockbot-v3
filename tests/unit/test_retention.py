@@ -15,7 +15,8 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from trade.learn.exit_attribution.retention import (
+
+from stockbot.learning.exit_attribution.retention import (
     FIRST5M_VOLUME_POLICY,
     TRADE_EVENTS_POLICY,
     PartitionFile,
@@ -283,7 +284,7 @@ def test_script_invalid_today_returns_2(tmp_path: Path):
 
 # ----------------------------------------------------------------------------- 다중 클래스 정책 (D4 후속)
 def test_default_policies_cover_all_log_classes():
-    from trade.learn.exit_attribution.retention import DEFAULT_POLICIES
+    from stockbot.learning.exit_attribution.retention import DEFAULT_POLICIES
     stems = {p.stem for p in DEFAULT_POLICIES}
     assert stems == {
         "trade_events", "risk_score_log", "rvol_band_log", "alerts", "reconciliation_log",
@@ -310,13 +311,13 @@ def test_script_compresses_telemetry_and_deletes_old_alerts(tmp_path: Path):
 
 # ----------------------------------------------------------------------------- reject_records (separator="_")
 def test_reject_policy_separator_underscore():
-    from trade.learn.exit_attribution.retention import REJECT_POLICY
+    from stockbot.learning.exit_attribution.retention import REJECT_POLICY
     assert REJECT_POLICY.separator == "_" and REJECT_POLICY.stem == "KR"
     assert REJECT_POLICY.compress_after_days == 90 and REJECT_POLICY.delete_after_days == 180
 
 
 def test_reject_parse_underscore_and_rejects_hyphen():
-    from trade.learn.exit_attribution.retention import parse_partition_file
+    from stockbot.learning.exit_attribution.retention import parse_partition_file
     assert parse_partition_file(Path("KR_2026-06-29.jsonl"), "KR", _TODAY, separator="_") is not None
     # 하이픈 구분자(기본)로는 KR_<date> 미매칭(구분자 엄격)
     assert parse_partition_file(Path("KR_2026-06-29.jsonl"), "KR", _TODAY) is None

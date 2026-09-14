@@ -14,8 +14,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from trade.entry.activation.conditions import build_default_conditions
-from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
+from stockbot.entry.activation.conditions import build_default_conditions
+from stockbot.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
 
 _REPO = Path(__file__).resolve().parents[2]
 _DEPRECATED = ("kospi_trend_ok", "market_regime_ok")
@@ -39,7 +39,7 @@ def test_deprecated_tokens_not_in_whitelist():
 
 def test_no_activation_condition_named_after_a_regime_gate():
     # conditions.py 소스에 name="kospi_trend_ok"/"market_regime_ok" 클래스가 다시 생기면 RED.
-    src = (_REPO / "trade/entry/activation/conditions.py").read_text(encoding="utf-8")
+    src = (_REPO / "stockbot/entry/activation/conditions.py").read_text(encoding="utf-8")
     for tok in _DEPRECATED:
         assert f'name = "{tok}"' not in src, f"conditions.py에 {tok} 조건 클래스가 부활함"
 
@@ -49,7 +49,7 @@ def test_no_activation_condition_named_after_a_regime_gate():
 # --------------------------------------------------------------------------- #
 
 def test_activation_policy_baseline_has_no_regime_gate():
-    from trade.strategy.ranking.activation_policy import (
+    from stockbot.entry.activation.activation_policy import (
         DEFAULT_ACTIVATION_POLICY,
         baseline_conditions,
     )
@@ -69,7 +69,7 @@ def test_activation_policy_baseline_has_no_regime_gate():
 # --------------------------------------------------------------------------- #
 
 def _source_files():
-    for base in ("trade", "surface"):
+    for base in ("stockbot",):
         yield from (_REPO / base).rglob("*.py")
 
 
@@ -88,7 +88,7 @@ def test_enable_live_indicators_optin_flag_gone():
         assert "--enable-live-indicators" not in f.read_text(encoding="utf-8"), (
             f"{f}에 폐기된 --enable-live-indicators 플래그 문자열이 남아 있음"
         )
-    order_loop = (_REPO / "trade/infra/runtime/order_loop.py").read_text(encoding="utf-8")
+    order_loop = (_REPO / "stockbot/app/runtime/order_loop.py").read_text(encoding="utf-8")
     assert "--no-live-indicators" in order_loop
 
 
@@ -100,7 +100,7 @@ def test_enable_live_indicators_optin_flag_gone():
 def test_order_client_gates_require_prod_enable_confirm():
     # KisOrderClient._assert_can_trade는 세 조건(env=='prod', enable_trading, confirm_live)을 각각
     # OrderGateError로 거부해야 한다(불가침·완화 금지). 소스에 세 게이트가 전부 존재하는지 핀.
-    src = (_REPO / "trade/execute/kis_order_client.py").read_text(encoding="utf-8")
+    src = (_REPO / "stockbot/execution/brokers/kis_order_client.py").read_text(encoding="utf-8")
     assert re.search(r"env\s*!=\s*[\"']prod[\"']", src), "주문 클라이언트의 prod 게이트가 사라짐"
     assert "enable_trading" in src, "주문 클라이언트의 enable_trading 게이트가 사라짐"
     assert "confirm_live" in src, "주문 클라이언트의 confirm_live 게이트가 사라짐"
@@ -110,10 +110,11 @@ def test_paper_config_can_never_build_order_client():
     # 구조적 방화벽(behavioral): from_settings로 만든 paper(shadow) config는 주문 클라이언트를
     # 절대 만들 수 없다 — 게이트가 env!='prod'에서 fail-closed. shadow 경로는 order-capable 객체 0.
     import httpx
-    from trade.execute.kis_order_client import KisOrderClient, OrderGateError
-    from trade.shared.kis.auth import KisTokenManager
-    from trade.shared.kis.config import from_settings
-    from trade.shared.utils.env_loader import Settings
+
+    from stockbot.execution.brokers.kis_order_client import KisOrderClient, OrderGateError
+    from stockbot.shared.kis.auth import KisTokenManager
+    from stockbot.shared.kis.config import from_settings
+    from stockbot.shared.utils.env_loader import Settings
 
     paper = from_settings(Settings({
         "KIS_ENV": "paper",

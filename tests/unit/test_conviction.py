@@ -6,8 +6,9 @@
 from __future__ import annotations
 
 import pytest
-from trade.entry.conviction import ConvictionParams, grade_entry
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.entry.conviction import ConvictionParams, grade_entry
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
@@ -107,7 +108,7 @@ def test_context_multipliers_regime_and_vol():
     # P3: 레짐은 grade 축이 아니라 컨텍스트 연속 배수 한 곳(이중계상 금지). BREAKOUT: bear 0.6 /
     # sideways 0.8 / bull 1.0. R4(2026-07-19): PULLBACK/RECLAIM 도 완만 감쇠(bear 0.8·sideways 0.9
     # — 구 1.0 폐기·감쇠만 = 순수 위험 감소). playbook 미상 = 1.0 유지.
-    from trade.entry.conviction import ContextMultParams, context_multipliers
+    from stockbot.entry.conviction import ContextMultParams, context_multipliers
 
     b = _grade(rvol_band="rvol_confirmed")  # B급(1.0x)
     ctx = context_multipliers(
@@ -201,9 +202,9 @@ def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
     import json
     from datetime import UTC, datetime
 
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
-    from trade.learn.exit_attribution import trade_event_partition_paths
-    from trade.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.learning.exit_attribution import trade_event_partition_paths
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
 
     now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
@@ -224,7 +225,8 @@ def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
 
 
 def test_grade_cohort_axis_composite_key():
-    from trade.shared.contracts.trade_journal import (
+    from stockbot.learning.trade_journal_cohort import build_cohort_stats
+    from stockbot.shared.contracts.trade_journal import (
         ClosedOutcome,
         ClosedTrade,
         EntrySnapshot,
@@ -234,8 +236,7 @@ def test_grade_cohort_axis_composite_key():
         TradeSide,
         TradeStatus,
     )
-    from trade.shared.quant.trade_attribution import PnlAttribution
-    from trade.shared.quant.trade_journal_cohort import build_cohort_stats
+    from stockbot.shared.quant.trade_attribution import PnlAttribution
 
     def _trade(setup, grade, r, idx):
         entry = EntrySnapshot(
@@ -266,15 +267,15 @@ def test_grade_cohort_axis_composite_key():
 # ----------------------------------------------------------------- deep-review r1 보강 테스트
 def test_trend_tag_literals_match_producer():
     # 드리프트 가드: conviction 소비 리터럴 == trend_state 생산 f-string(STOCK_TREND_{state.upper()}).
-    from trade.entry.conviction import _TAG_TREND_DOWN, _TAG_TREND_UP
-    from trade.strategy.signals.specialists.trend_state import TrendState
+    from stockbot.entry.conviction import _TAG_TREND_DOWN, _TAG_TREND_UP
+    from stockbot.strategies.signals.specialists.trend_state import TrendState
 
     assert f"STOCK_TREND_{TrendState.UPTREND.value.upper()}" == _TAG_TREND_UP
     assert f"STOCK_TREND_{TrendState.DOWNTREND.value.upper()}" == _TAG_TREND_DOWN
 
 
 def test_realized_vol_computation():
-    from trade.observe.market_context.kospi_regime import compute_kospi_regime
+    from stockbot.markets.kr.market_context.kospi_regime import compute_kospi_regime
 
     # 상수 1% 일수익률 20개 → 표본표준편차 0 → 연율화 0%
     closes = [100.0 * (1.01 ** i) for i in range(21)]
@@ -290,7 +291,7 @@ def test_realized_vol_computation():
 
 
 def test_chain_clamp_floor_branch():
-    from trade.entry.conviction import context_multipliers
+    from stockbot.entry.conviction import context_multipliers
 
     c = _grade()  # C급 0.5x
     # 0.5 x vol 0.5 x bear-breakout 0.6 = 0.15 → floor 0.25 클램프
@@ -301,7 +302,7 @@ def test_chain_clamp_floor_branch():
 
 
 def test_sideways_regime_floor_enforced():
-    from trade.entry.conviction import ContextMultParams
+    from stockbot.entry.conviction import ContextMultParams
 
     with pytest.raises(ValueError):
         ContextMultParams(regime_mult_sideways_breakout=0.3)
@@ -309,7 +310,7 @@ def test_sideways_regime_floor_enforced():
 
 def test_env_loader_key_names():
     # env 키 오타 = 조용한 기본값 → 키 철자 자체를 핀(로더가 실제로 읽는 키).
-    from trade.entry.conviction import load_context_mult_params, load_conviction_params
+    from stockbot.entry.conviction import load_context_mult_params, load_conviction_params
 
     class _S:
         def __init__(self, d):
@@ -338,10 +339,10 @@ def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
     # sizer 경로(2.6-④)에서도 배수가 qty에만: mult 0.5 → risk 100k→50k → qty 반감·stop 동일.
     from datetime import UTC, datetime
 
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
-    from trade.shared.contracts.feed_models import PriceSnapshot
-    from trade.shared.quant.risk_sizer import SizingParams
-    from trade.shared.utils.time_utils import market_trading_date
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.shared.quant.risk_sizer import SizingParams
+    from stockbot.shared.utils.time_utils import market_trading_date
 
     now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
@@ -372,11 +373,11 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
     import json
     from datetime import UTC, datetime
 
-    from trade.infra.runtime.shadow_lifecycle import ShadowBook
-    from trade.learn.exit_attribution import trade_event_partition_paths
-    from trade.shared.contracts.feed_models import PriceSnapshot
-    from trade.shared.quant.risk_sizer import SizingParams
-    from trade.shared.utils.time_utils import market_trading_date
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.learning.exit_attribution import trade_event_partition_paths
+    from stockbot.shared.contracts.feed_models import PriceSnapshot
+    from stockbot.shared.quant.risk_sizer import SizingParams
+    from stockbot.shared.utils.time_utils import market_trading_date
 
     now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(
@@ -411,7 +412,7 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
 
 # ----------------------------------------------------------------- I5 과열도(RSI) 사이징 배수
 def test_overheat_mult_rsi():
-    from trade.entry.conviction import context_multipliers
+    from stockbot.entry.conviction import context_multipliers
     b = _grade(rvol_band="rvol_confirmed")  # B급 1.0x
 
     def _oh(rsi):
@@ -429,7 +430,7 @@ def test_overheat_mult_rsi():
 
 
 def test_overheat_mult_folds_into_final():
-    from trade.entry.conviction import context_multipliers
+    from stockbot.entry.conviction import context_multipliers
     a = _grade(_cand(support_zone_count=2,
                      engine_votes=("STOCK_TREND_UPTREND", "SECTOR_LEADING")))  # A급 1.5x
     # 과매수(RSI 85) → overheat 0.6 → final = clamp(1.5*1*1*0.6)=0.9(과열 진입 축소)
@@ -440,7 +441,7 @@ def test_overheat_mult_folds_into_final():
 
 
 def test_overheat_params_validation():
-    from trade.entry.conviction import ContextMultParams
+    from stockbot.entry.conviction import ContextMultParams
     with pytest.raises(ValueError):
         ContextMultParams(rsi_overheat_start=85.0, rsi_overheat_full=70.0)  # start >= full
     with pytest.raises(ValueError):

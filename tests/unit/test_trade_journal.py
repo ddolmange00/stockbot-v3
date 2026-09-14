@@ -3,7 +3,8 @@
 import dataclasses
 
 import pytest
-from trade.shared.contracts.trade_journal import (
+
+from stockbot.shared.contracts.trade_journal import (
     ALPHA_EXCLUDED_EXIT_REASONS,
     ClosedOutcome,
     ClosedTrade,
@@ -19,7 +20,7 @@ from trade.shared.contracts.trade_journal import (
     TradeStatus,
     make_event_id,
 )
-from trade.shared.quant.trade_attribution import Excursions, PnlAttribution
+from stockbot.shared.quant.trade_attribution import Excursions, PnlAttribution
 
 
 def _entry() -> EntrySnapshot:

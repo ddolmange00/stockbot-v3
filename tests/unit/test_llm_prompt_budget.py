@@ -4,7 +4,8 @@ import ast
 from pathlib import Path
 
 import pytest
-from trade.application.llm_prompt_budget import (
+
+from stockbot.analysis.llm_prompt_budget import (
     LlmAnswerUnusable,
     PromptBudgetExceeded,
     PromptEvaluationMismatch,
@@ -179,7 +180,7 @@ def _schema_json_ollama_calls() -> list[tuple[str, int, dict[str, ast.AST]]]:
     """레포의 모든 ``httpx.post(<ollama chat url>, json={...})`` 중 스키마 강제 호출만 고른다."""
     repo = Path(__file__).resolve().parents[2]
     found: list[tuple[str, int, dict[str, ast.AST]]] = []
-    for py in sorted((repo / "trade").rglob("*.py")):
+    for py in sorted((repo / "stockbot").rglob("*.py")):
         tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

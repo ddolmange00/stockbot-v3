@@ -11,9 +11,10 @@ import math
 from typing import ClassVar
 
 import pytest
-from trade.entry.entry_decider import TriggerIntent
-from trade.entry.watch.models import Archetype, WatchResult
-from trade.entry.watch.watcher import demote_immediate_for_conviction
+
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.entry.watch.models import Archetype, WatchResult
+from stockbot.entry.watch.watcher import demote_immediate_for_conviction
 
 _REF = 72000.0
 

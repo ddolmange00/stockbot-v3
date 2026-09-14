@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.shared.utils.us_tick import is_us_tick_aligned, round_to_us_tick, us_tick_size
+
+from stockbot.markets.us.us_tick import is_us_tick_aligned, round_to_us_tick, us_tick_size
 
 
 class TestTickSize:

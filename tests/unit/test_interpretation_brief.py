@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from trade.observe.market_context.interpretation_brief import (
+from stockbot.analysis.interpretation_brief import (
     INTERPRETATION_FILENAME,
     _facts_from_snapshot,
     _fingerprint,
@@ -241,7 +241,7 @@ def test_generator_exception_fail_soft(tmp_path):
 
 
 def test_surface_export_projects_interpretation(tmp_path):
-    from trade.infra import surface_export
+    from stockbot.surface import surface_export
     (tmp_path / "interpretation_brief.json").write_text(json.dumps({
         "market_thesis": "해석A", "us_impact_on_kr": "함의B",
         "news_notes": [{"headline": "h", "why_matters": "w", "kr_impact": "k", "extra": "DROP"}],
@@ -274,7 +274,7 @@ def test_kr_notes_bind_symbol_and_severity(tmp_path):
 
 
 def test_load_severity_map(tmp_path):
-    from trade.observe.market_context.interpretation_brief import load_severity_map
+    from stockbot.analysis.interpretation_brief import load_severity_map
     p = tmp_path / "interpretation_brief.json"
     p.write_text(json.dumps({"kr_news_notes": [
         {"symbol": "005930", "severity": 0.7},
@@ -306,7 +306,7 @@ def test_sector_hints_membership_and_caution_loader(tmp_path):
     b = refresh_interpretation_brief(tmp_path, obs, now=_NOW, generate_fn=gen)
     assert b["kr_sector_hints"] == [
         {"sector": "에너지", "direction": "약세"}, {"sector": "은행", "direction": "강세"}]
-    from trade.observe.market_context.interpretation_brief import load_caution_sectors
+    from stockbot.analysis.interpretation_brief import load_caution_sectors
     # 약세만(강등 only — 강세 힌트 미소비 = 격상 금지)
     assert load_caution_sectors(tmp_path / INTERPRETATION_FILENAME) == frozenset({"에너지"})
 
@@ -314,7 +314,7 @@ def test_sector_hints_membership_and_caution_loader(tmp_path):
 def test_compute_morning_sector_caution_branches():
     from datetime import UTC, datetime
 
-    from trade.observe.market_context.interpretation_brief import compute_morning_sector_caution
+    from stockbot.analysis.interpretation_brief import compute_morning_sector_caution
 
     class _Sig:
         sector = "에너지"
@@ -339,7 +339,7 @@ def test_compute_morning_sector_caution_branches():
 
 
 def test_ollama_call_binds_input_pools_as_json_schema_enums(tmp_path, monkeypatch):
-    from trade.observe.market_context import interpretation_brief
+    from stockbot.analysis import interpretation_brief
 
     snap = _snapshot()
     snap["sector_rs"] = {"sectors": [{"sector": "에너지"}, {"sector": "은행"}]}
@@ -385,7 +385,7 @@ def test_ollama_call_binds_input_pools_as_json_schema_enums(tmp_path, monkeypatc
 
 
 def test_schema_locks_empty_pools_to_zero_items():
-    from trade.observe.market_context.interpretation_brief import output_schema_for
+    from stockbot.analysis.interpretation_brief import output_schema_for
 
     schema = output_schema_for({})
 

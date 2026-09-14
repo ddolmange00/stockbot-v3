@@ -1,14 +1,15 @@
-"""Tests for run provenance context (trade/infra/runtime/run_context.py)."""
+"""Tests for run provenance context (stockbot/app/runtime/run_context.py)."""
 from __future__ import annotations
 
 import pytest
-from trade.infra.runtime.run_context import (
+
+from stockbot.app.runtime.run_context import (
     RunContextError,
     RunSource,
     account_fingerprint,
     build_run_context,
 )
-from trade.infra.runtime.run_mode import RunMode, RunModeError, make_run_id
+from stockbot.app.runtime.run_mode import RunMode, RunModeError, make_run_id
 
 RID = make_run_id(RunMode.PAPER, "20260529T060000Z", "ab12")
 ACCT = "12345678"

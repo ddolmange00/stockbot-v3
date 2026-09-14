@@ -6,10 +6,10 @@ glob_total_shnu_qty·glob_total_seln_qty·seln_mbcr_name1..5·seln_mbcr_glob_yn_
 """
 from __future__ import annotations
 
-from trade.observe.providers.kis_broker_provider import KisBrokerFlowProvider
-from trade.shared.kis.auth import KisAuthError
-from trade.shared.kis.client import KisApiError
-from trade.strategy.signals.flow_signals.broker_flow import compute_broker_flow_signal
+from stockbot.markets.kr.sources.kis_broker_provider import KisBrokerFlowProvider
+from stockbot.shared.kis.auth import KisAuthError
+from stockbot.shared.kis.client import KisApiError
+from stockbot.strategies.signals.flow_signals.broker_flow import compute_broker_flow_signal
 
 
 class _FakeClient:

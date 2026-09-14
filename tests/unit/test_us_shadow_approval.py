@@ -5,14 +5,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from trade.shared.contracts.instrument_evidence import CandidateEvidence
-from trade.shared.contracts.shadow_comparison import ShadowComparisonArm
-from trade.shared.paths import company_analysis_path
-from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
-from us_trade.entry.us_scenario import UsShadowSizing
-from us_trade.infra.us_shadow_approval import (
+from stockbot.app.us_shadow_approval import (
     US_APPROVAL_FILENAME,
     UsAnalysisIdentity,
     UsShadowApprovalError,
@@ -26,7 +20,13 @@ from us_trade.infra.us_shadow_approval import (
     publish_us_shadow_approval,
     scenario_revision,
 )
-from us_trade.strategy.us_catalog import match_seed
+from stockbot.scenario.us_scenario import UsShadowSizing
+from stockbot.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
+from stockbot.shared.contracts.shadow_comparison import ShadowComparisonArm
+from stockbot.shared.paths import company_analysis_path
+from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.strategies.us_catalog import match_seed
 
 _NOW = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
 _EXPIRY = "2026-07-10T20:00:00-04:00"

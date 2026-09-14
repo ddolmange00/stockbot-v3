@@ -34,7 +34,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
-from trade.observe.providers import ecos_macro as em
+
+from stockbot.markets.kr.sources import ecos_macro as em
 
 _FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "ecos_statistic_search.json"
 _NOW = datetime(2026, 8, 2, 0, 30, tzinfo=UTC)      # KST 2026-08-02 09:30

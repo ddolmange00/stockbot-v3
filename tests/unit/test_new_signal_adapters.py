@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import datetime as dt
 
-from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-from trade.strategy.signals.route import engine_router
-from trade.strategy.signals.route.specialist_runner import (
+from stockbot.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
+from stockbot.strategies.signals.route import engine_router
+from stockbot.strategies.signals.route.specialist_runner import (
     _ENGINES,
     run_all_specialists,
     run_specialist,

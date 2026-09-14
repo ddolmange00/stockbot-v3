@@ -7,12 +7,12 @@ rvol_confirm 미요구 ④모든 정책 조건은 candidate_schema 화이트리�
 """
 from __future__ import annotations
 
-from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
-from trade.strategy.ranking.activation_policy import (
+from stockbot.entry.activation.activation_policy import (
     DEFAULT_ACTIVATION_POLICY,
     baseline_conditions,
     merge_activation_conditions,
 )
+from stockbot.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
 
 
 def test_all_policy_conditions_are_whitelisted():

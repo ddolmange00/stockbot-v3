@@ -3,17 +3,16 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 
-from trade.application.analyze_symbol import build_full_analysis_view
-from trade.application.company_decision_packet import build_company_decision_packet
-from trade.application.llm_prompt_budget import prompt_budget_receipt
-from trade.application.position_advisor import (
+from stockbot.analysis.analyze_symbol import build_full_analysis_view
+from stockbot.analysis.company_decision_packet import build_company_decision_packet
+from stockbot.analysis.llm_prompt_budget import prompt_budget_receipt
+from stockbot.analysis.position_advisor import (
     SYSTEM_PROMPT,
     _with_decision_packet,
     build_position_fact_sheet,
 )
-from trade.application.review_external_position import review_manual_position
-from trade.infra.manual_positions import ManualPosition
-
+from stockbot.analysis.review_external_position import review_manual_position
+from stockbot.portfolio.manual_positions import ManualPosition
 from tests.unit.test_company_research_advisor import _analysis
 
 

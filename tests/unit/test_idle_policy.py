@@ -12,7 +12,8 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.infra.runtime.idle_policy import (
+
+from stockbot.app.runtime.idle_policy import (
     DEFAULT_IDLE_TICK_SEC,
     MAX_IDLE_TICK_SEC,
     MIN_IDLE_TICK_SEC,
@@ -23,7 +24,7 @@ from trade.infra.runtime.idle_policy import (
     load_idle_tick_sec,
     resolve_idle_plan,
 )
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.utils.env_loader import Settings
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -254,7 +255,7 @@ class TestXkrxHolidayCalendar:
     """
 
     def test_known_holiday_weekday_and_weekend(self):
-        from trade.infra.runtime.idle_policy import xkrx_calendar_or_none
+        from stockbot.app.runtime.idle_policy import xkrx_calendar_or_none
 
         cal = xkrx_calendar_or_none()
         assert cal is not None  # 의존성은 pyproject 선언(대표님 승인) — 부재면 배선 회귀
@@ -269,7 +270,7 @@ class TestXkrxHolidayCalendar:
     def test_load_idle_policy_auto_backfills_kr_calendar(self, monkeypatch):
         from datetime import UTC, datetime
 
-        from trade.infra.runtime import idle_policy as ip
+        from stockbot.app.runtime import idle_policy as ip
 
         class _S:
             def get_bool(self, key, default):

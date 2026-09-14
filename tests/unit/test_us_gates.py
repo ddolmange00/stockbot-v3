@@ -3,12 +3,11 @@ from __future__ import annotations
 
 from datetime import date
 
-from trade.shared.contracts.daily_bar import DailyBar
-
-from us_trade.observe.us_gates import (
+from stockbot.market_data.us_gates import (
     check_us_bars_quality,
     check_us_liquidity,
 )
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 _LATEST = date(2026, 7, 10)  # Friday — a completed session
 

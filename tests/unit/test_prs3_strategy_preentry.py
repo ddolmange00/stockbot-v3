@@ -4,31 +4,31 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
-from trade.entry.preentry_rescenario import PreEntryAction, decide_preentry_rescenario
-from trade.entry.scenario_queue import (
-    ScenarioQueueStore,
-    ScenarioRecord,
-    ScenarioState,
-)
-from trade.entry.watch.models import Archetype
-from trade.manage.models import (
+from stockbot.entry.watch.models import Archetype
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
     PositionAction,
     PositionState,
 )
-from trade.manage.pattern_reeval import (
+from stockbot.position.pattern_reeval import (
     PatternHit,
     PatternHitStatus,
     PatternReevalSnapshot,
 )
-from trade.manage.position_manager import PositionManager
-from trade.manage.strategy_remap import (
+from stockbot.position.position_manager import PositionManager
+from stockbot.position.strategy_remap import (
     decide_pattern_strategy_remap,
     resolve_strategy_from_pattern_tag,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.scenario.preentry_rescenario import PreEntryAction, decide_preentry_rescenario
+from stockbot.scenario.scenario_queue import (
+    ScenarioQueueStore,
+    ScenarioRecord,
+    ScenarioState,
+)
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,

@@ -6,7 +6,8 @@ import math
 from pathlib import Path
 
 import pytest
-from trade.strategy.signals.enrich import (
+
+from stockbot.strategies.signals.enrich import (
     TAG_DYNAMIC_MOMENTUM_LAGGARD,
     TAG_DYNAMIC_MOMENTUM_LEADER,
     TAG_RESIDUAL_MOMENTUM_LAGGARD,
@@ -15,11 +16,11 @@ from trade.strategy.signals.enrich import (
     enrich_factor_momentum,
     residual_momentum_vote,
 )
-from trade.strategy.signals.enrich.momentum import (
+from stockbot.strategies.signals.enrich.momentum import (
     TAG_COUNTER_TREND_LAGGARD,
     TAG_COUNTER_TREND_LEADER,
 )
-from trade.strategy.signals.factors.factor_momentum import (
+from stockbot.strategies.signals.factors.factor_momentum import (
     FACTOR_DOWN_DAYS_MIN_ENV,
     DynamicMomentumParams,
     DynamicMomentumSignal,
@@ -652,7 +653,7 @@ def test_market_risk_skips_non_finite_return_pairs():
 
 
 # ── 커널 승격(DK-18 S11-f) 락 ────────────────────────────────────────────────────────────────
-# 순수 수학·태그 어휘는 ``trade.shared.quant.factor_momentum`` 이 소유하고, 구 전략-계층 경로는
+# 순수 수학·태그 어휘는 ``stockbot.market_data.factor_momentum`` 이 소유하고, 구 전략-계층 경로는
 # re-export 셔틀이다. 아래 세 테스트가 ①구 경로 import 무변경 동작 ②커널이 계층 경계 밖(us_trade
 # 가 부를 수 있는 자리)에 있음 ③태그 정의 자리가 커널 한 곳임을 잠근다. 이 파일의 나머지 테스트는
 # 전부 **구 경로**로 import 해 수학을 검증하므로(파일 상단), 그 자체가 셔틀의 실경로 회귀다.
@@ -663,8 +664,8 @@ def test_legacy_path_reexports_the_kernel_objects():
 
     셔틀이 재구현으로 변질되면(또는 커널에 이름이 추가됐는데 셔틀이 안 따라오면) 여기서 깨진다.
     """
-    from trade.shared.quant import factor_momentum as kernel
-    from trade.strategy.signals.factors import factor_momentum as legacy
+    from stockbot.market_data import factor_momentum as kernel
+    from stockbot.strategies.signals.factors import factor_momentum as legacy
 
     assert sorted(legacy.__all__) == sorted(kernel.__all__)
     for name in kernel.__all__:
@@ -683,16 +684,16 @@ def test_kernel_lives_outside_the_us_layer_boundary():
     """
     from tests.unit.test_us_layer_boundary import _FORBIDDEN_PREFIXES
 
-    kernel_mod = "trade.shared.quant.factor_momentum"
-    legacy_mod = "trade.strategy.signals.factors.factor_momentum"
+    kernel_mod = "stockbot.market_data.factor_momentum"
+    legacy_mod = "stockbot.strategies.signals.factors.factor_momentum"
     assert not any(
         kernel_mod == p or kernel_mod.startswith(p + ".") for p in _FORBIDDEN_PREFIXES
     )
-    assert any(
-        legacy_mod == p or legacy_mod.startswith(p + ".") for p in _FORBIDDEN_PREFIXES
-    )
+    # 단일 트리에서는 KR/US 가 같은 stage 패키지를 쓰므로 구 경로 금지 단언은 없다 — 커널이
+    # 시장 무관 패키지(market_data)에 있다는 사실만 잠근다.
+    assert legacy_mod.startswith("stockbot.strategies.") and kernel_mod.startswith("stockbot.market_data.")
     # 대조군 라벨도 같은 이유로 커널(contracts)에 있어야 한다.
-    control_mod = "trade.shared.contracts.candidate_schema"
+    control_mod = "stockbot.shared.contracts.candidate_schema"
     assert not any(
         control_mod == p or control_mod.startswith(p + ".") for p in _FORBIDDEN_PREFIXES
     )
@@ -700,10 +701,9 @@ def test_kernel_lives_outside_the_us_layer_boundary():
 
 def test_tag_vocabulary_has_exactly_one_definition_site():
     """태그 6종의 정의 자리는 커널 **한 곳**. KR enrich 경로·US 어댑터는 그 객체를 re-export 한다."""
-    from trade.shared.quant import factor_momentum as kernel
-    from trade.strategy.signals.enrich import momentum as kr_enrich
-
-    from us_trade.observe.providers import us_factor_provider as ufp
+    from stockbot.market_data import factor_momentum as kernel
+    from stockbot.markets.us.sources import us_factor_provider as ufp
+    from stockbot.strategies.signals.enrich import momentum as kr_enrich
 
     for name in ("TAG_RESIDUAL_MOMENTUM_LEADER", "TAG_RESIDUAL_MOMENTUM_LAGGARD",
                  "TAG_DYNAMIC_MOMENTUM_LEADER", "TAG_DYNAMIC_MOMENTUM_LAGGARD",
@@ -724,7 +724,7 @@ def test_tag_vocabulary_has_exactly_one_definition_site():
     }
     kernel_file = Path(kernel.__file__).resolve()
     offenders: dict[str, list[str]] = {}
-    for py in list((repo / "trade").rglob("*.py")) + list((repo / "us_trade").rglob("*.py")):
+    for py in (repo / "stockbot").rglob("*.py"):
         if py.resolve() == kernel_file:
             continue
         tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))

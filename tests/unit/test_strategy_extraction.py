@@ -9,23 +9,24 @@
 from __future__ import annotations
 
 import pytest
-from trade.application import strategy_extraction
-from trade.application.llm_prompt_budget import LlmAnswerUnusable
-from trade.application.strategy_extraction import (
+
+from stockbot.analysis import strategy_extraction
+from stockbot.analysis.llm_prompt_budget import LlmAnswerUnusable
+from stockbot.analysis.strategy_extraction import (
     classify_doc_kind,
     extract_strategy_proposals,
 )
-from trade.shared.contracts.broker_report import (
+from stockbot.shared.contracts.broker_report import (
     DOC_KIND_COMPANY_REPORT,
     DOC_KIND_STRATEGY_MATERIAL,
     DOC_KIND_UNKNOWN,
 )
-from trade.shared.contracts.strategy_proposal import (
+from stockbot.shared.contracts.strategy_proposal import (
     CATALOG_VERDICT_EXISTS,
     CATALOG_VERDICT_NOVEL,
     CATALOG_VERDICT_VARIANT,
 )
-from trade.shared.utils.text_hygiene import injection_reason  # 오염 검출 SSOT(KN-1·KN-2 공용)
+from stockbot.shared.utils.text_hygiene import injection_reason  # 오염 검출 SSOT(KN-1·KN-2 공용)
 
 _COMPANY_TEXT = (
     "삼성전자 (005930) 기업분석\nKB증권 리서치센터\n투자의견 매수 목표주가 92,000원\n"

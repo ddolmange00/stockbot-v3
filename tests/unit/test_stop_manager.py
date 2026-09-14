@@ -9,7 +9,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.manage.stop_manager import arm_breakeven_stop, breakeven_lock_level
+
+from stockbot.position.stop_manager import arm_breakeven_stop, breakeven_lock_level
 
 # A canonical long: entry 100, initial stop 90 -> per_share_risk (R) = 10.
 _ENTRY = 100.0

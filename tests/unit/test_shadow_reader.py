@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 
-from dashboard.shadow_reader import (
+from stockbot.surface.dashboard.shadow_reader import (
     ShadowReader,
     _eod_date_from_name,
     eod_series,

@@ -22,13 +22,12 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from trade.shared.utils.atomic_json import write_json  # noqa: E402
-
-from us_trade.observe.providers.sec_13f import (  # noqa: E402
+from stockbot.markets.us.sources.sec_13f import (  # noqa: E402
     Sec13FCacheClient,
     build_sec13f_index,
 )
-from us_trade.observe.providers.sec_edgar_client import SEC_CONTACT_EMAIL  # noqa: E402
+from stockbot.markets.us.sources.sec_edgar_client import SEC_CONTACT_EMAIL  # noqa: E402
+from stockbot.shared.utils.atomic_json import write_json  # noqa: E402
 
 _CATALOG_URL = "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets"
 _ARCHIVE_RE = re.compile(

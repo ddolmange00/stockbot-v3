@@ -16,8 +16,9 @@ import zipfile
 
 import pytest
 from scripts.run_core_screen_deep import main
-from trade.application.analyze_symbol_jobs import AnalyzeSymbolJobStore
-from trade.observe.providers.dart_deep_financials import (
+
+from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
+from stockbot.markets.kr.sources.dart_deep_financials import (
     ACCOUNT_ASSETS,
     ACCOUNT_EQUITY,
     ACCOUNT_EQUITY_CONTROLLING,
@@ -27,13 +28,13 @@ from trade.observe.providers.dart_deep_financials import (
     ACCOUNT_OPERATING_CASH_FLOW,
     ACCOUNT_REVENUE,
 )
-from trade.shared.contracts.core_screen import save_core_screen_snapshot
-from trade.shared.contracts.core_screen_deep import (
+from stockbot.shared.contracts.core_screen import save_core_screen_snapshot
+from stockbot.shared.contracts.core_screen_deep import (
     TRIGGER_CREATED,
     load_core_screen_deep,
 )
-from trade.shared.utils.env_loader import Settings
-from trade.strategy.ranking.core_screen import (
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.strategies.ranking.core_screen import (
     CoreScreenParams,
     ScreenInput,
     build_core_screen,
@@ -226,7 +227,7 @@ def test_deep_snapshot_is_written_with_provenance_and_layer1_identity(tmp_path, 
 
 
 def test_portfolio_targets_are_always_included_in_the_deep_set(tmp_path, wired):
-    import trade.shared.contracts.portfolio_ledger as pl
+    import stockbot.shared.contracts.portfolio_ledger as pl
 
     layer1 = _write_layer1(tmp_path / "observe")
     outsider = layer1.rows[-1].symbol   # 1층 최하위 = 상위 N 밖
@@ -321,7 +322,7 @@ def test_rerun_does_not_duplicate_open_jobs(tmp_path, wired):
 
 
 def test_forward_report_is_rebuilt_with_the_second_layer_column(tmp_path, wired, monkeypatch):
-    from trade.shared.contracts.daily_bar import DailyBar
+    from stockbot.shared.contracts.daily_bar import DailyBar
 
     layer1 = _write_layer1(tmp_path / "observe")
     calendar = [f"202608{day:02d}" for day in range(3, 25)]

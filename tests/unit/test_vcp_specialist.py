@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.vcp import VcpParams, detect_vcp
+from stockbot.strategies.signals.specialists.vcp import VcpParams, detect_vcp
 
 
 @dataclass

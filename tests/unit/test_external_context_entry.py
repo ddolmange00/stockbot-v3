@@ -3,13 +3,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from trade.application.decision_feature_bundle import build_decision_feature_bundle
-from trade.application.external_context_policy import load_external_context_policy
-from trade.entry.entry_decider import (
+from stockbot.analysis.decision_feature_bundle import build_decision_feature_bundle
+from stockbot.analysis.external_context_policy import load_external_context_policy
+from stockbot.analysis.linked_ideas import build_linked_ideas
+from stockbot.entry.entry_decider import (
     decide_external_context_entry,
     evaluate_exit_with_external_context,
 )
-from trade.observe.providers.linked_ideas import build_linked_ideas
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _POLICY_PATH = _PROJECT_ROOT / "config" / "external_context_policy.json"

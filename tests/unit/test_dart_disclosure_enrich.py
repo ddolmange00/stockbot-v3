@@ -1,7 +1,7 @@
 """DART 공시 kind·섹터 우선순위·요약 한 줄 (데스크 표시 정규화)."""
 from __future__ import annotations
 
-from trade.strategy.signals.fundamentals.dart_disclosure_enrich import (
+from stockbot.markets.kr.signals.dart_disclosure_enrich import (
     KIND_CAPITAL,
     KIND_CATALYST,
     KIND_EARNINGS,

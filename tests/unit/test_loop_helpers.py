@@ -13,23 +13,27 @@ from __future__ import annotations
 
 import math
 
-from trade.entry.assembly.position_factory import (
+from stockbot.entry.assembly.position_factory import (
     PositionBuildReject,
     build_position,
 )
-from trade.entry.assembly.signals_assembler import assemble_signals
-from trade.execute.shadow_broker import (
+from stockbot.entry.assembly.signals_assembler import assemble_signals
+from stockbot.execution.brokers.shadow_broker import (
     OrderType,
     PaperBroker,
     PaperBrokerParams,
     PaperFill,
     Side,
 )
-from trade.manage.models import PositionState
-from trade.manage.stop_manager import trail_stop
-from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from trade.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
-from trade.shared.contracts.feed_models import PriceSnapshot
+from stockbot.position.models import PositionState
+from stockbot.position.stop_manager import trail_stop
+from stockbot.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from stockbot.shared.contracts.entry_decision_schema import (
+    SCHEMA_VERSION,
+    EntryAction,
+    EntryDecision,
+)
+from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

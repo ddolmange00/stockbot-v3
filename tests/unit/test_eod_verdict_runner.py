@@ -12,13 +12,12 @@ import importlib.util
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
-from trade.learn.measurement.archive_bar_source import ArchiveBarSource
-from trade.learn.measurement.reject_tracker import tag_verdict as tag_verdict_module
-from trade.learn.measurement.reject_tracker import verdict_runner as verdict_runner_module
-from trade.shared.market_session import KST
-from trade.shared.utils.atomic_json import append_jsonl, read_json_or_none
-from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY
-
+from stockbot.learning.measurement.archive_bar_source import ArchiveBarSource
+from stockbot.learning.measurement.reject_tracker import tag_verdict as tag_verdict_module
+from stockbot.learning.measurement.reject_tracker import verdict_runner as verdict_runner_module
+from stockbot.markets.kr.calendar.market_session import KST
+from stockbot.shared.utils.atomic_json import append_jsonl, read_json_or_none
+from stockbot.strategies.ranking.candidate_ranker import SELECTION_POLICY
 from tests.unit.test_reject_verdict_runner import _FakeMarketQuery, _record
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "run_eod_verdict.py"
@@ -57,7 +56,7 @@ def test_bars_archive_default_is_the_shared_path_ssot(tmp_path, monkeypatch):
 
     (리터럴 재선언 금지 — `archive_daily_source.DEFAULT_ARCHIVE_DB` 한 곳만 참조한다.)
     """
-    from trade.observe.providers.archive_daily_source import DEFAULT_ARCHIVE_DB
+    from stockbot.markets.kr.sources.archive_daily_source import DEFAULT_ARCHIVE_DB
 
     mod = _load_script()
     monkeypatch.setattr(mod, "_REPO", tmp_path)

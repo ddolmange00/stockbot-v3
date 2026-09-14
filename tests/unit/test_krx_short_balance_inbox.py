@@ -8,7 +8,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.observe.providers.krx_short_balance_inbox import (
+
+from stockbot.markets.kr.sources.krx_short_balance_inbox import (
     STATE_LIVE,
     STATE_STALE,
     STATE_UNSUPPORTED,
@@ -19,7 +20,7 @@ from trade.observe.providers.krx_short_balance_inbox import (
     ledger_path,
     parse_short_balance_csv,
 )
-from trade.shared.paths import (
+from stockbot.shared.paths import (
     inbox_krx_short_balance_dir,
     inbox_krx_short_balance_processed_dir,
     krx_short_balance_ledger_dir,
@@ -270,8 +271,8 @@ def test_freshness_live_stale_unsupported(tmp_path) -> None:
 
 
 def test_scan_builder_wires_live_ledger_and_omits_stale(tmp_path, caplog) -> None:
-    from trade.infra.scan_orchestration import _build_short_balance_provider_or_none
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.app.scan.scan_orchestration import _build_short_balance_provider_or_none
+    from stockbot.shared.utils.env_loader import Settings
 
     state = tmp_path / "state"
     settings = Settings({"DATA_STATE_DIR": str(state)}, "test")
@@ -305,7 +306,7 @@ def test_scan_builder_wires_live_ledger_and_omits_stale(tmp_path, caplog) -> Non
 
 def test_enrich_fires_short_cover_tag_only_with_wired_provider(tmp_path) -> None:
     """LIVE 원장 → SHORT_COVER 발화 · provider 미주입(STALE 로 끊긴 경우) → 무발화."""
-    from trade.strategy.signals.enrich.flow import TAG_SHORT_COVER, enrich_supply_short
+    from stockbot.strategies.signals.enrich.flow import TAG_SHORT_COVER, enrich_supply_short
 
     state = tmp_path / "state"
     # 5일 전 5.0% → 최신 2.0% = 60% 커버(임계 30%)

@@ -12,11 +12,12 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.infra import runner
-from trade.infra.runtime.runtime_manifest import DESIRED_RUNNING, read_runtime_manifest
-from trade.infra.runtime.supervisor import SupervisorReport
-from trade.shared.utils.atomic_json import read_json_or_none
-from trade.shared.utils.env_loader import Settings
+
+from stockbot.app import runner
+from stockbot.app.runtime.runtime_manifest import DESIRED_RUNNING, read_runtime_manifest
+from stockbot.app.runtime.supervisor import SupervisorReport
+from stockbot.shared.utils.atomic_json import read_json_or_none
+from stockbot.shared.utils.env_loader import Settings
 
 _KST = ZoneInfo("Asia/Seoul")
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -157,13 +158,13 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
     monkeypatch.setattr(runner, "_ScanScheduler", FakeScanScheduler)
     monkeypatch.setattr(runner, "_prepare_scan_dependencies", lambda _settings: None)
     monkeypatch.setattr(
-        "surface.telegram.notifier.TelegramNotifier", FakeTelegramNotifier
+        "stockbot.surface.telegram.notifier.TelegramNotifier", FakeTelegramNotifier
     )
     monkeypatch.setattr(
-        "surface.telegram.notifier.BackgroundNotifier", FakeBackgroundNotifier
+        "stockbot.surface.telegram.notifier.BackgroundNotifier", FakeBackgroundNotifier
     )
-    monkeypatch.setattr("trade.infra.notify.make_alert_sink", fake_make_alert_sink)
-    monkeypatch.setattr("trade.infra.runtime.supervisor.supervise", fake_supervise)
+    monkeypatch.setattr("stockbot.surface.notify.make_alert_sink", fake_make_alert_sink)
+    monkeypatch.setattr("stockbot.app.runtime.supervisor.supervise", fake_supervise)
 
     runner.main([
         "--env-file",
@@ -271,7 +272,7 @@ def _publish_clock(monkeypatch, *readings):
 
 
 def _stub_preparation(monkeypatch, *, on_prepare=None):
-    from trade.application import prepare_shadow_evaluations
+    from stockbot.analysis import prepare_shadow_evaluations
 
     prepared = []
 
@@ -295,8 +296,8 @@ def test_premarket_publish_never_calls_an_llm_and_selects_every_eligible_scenari
     from datetime import UTC as _UTC
     from datetime import datetime as _real_datetime
 
-    from trade.application import desk_trader_advisor, operator_commands
-
+    from stockbot.analysis import desk_trader_advisor
+    from stockbot.surface import operator_commands
     from tests.unit.test_shadow_approval import _seed_real_stores
 
     state = tmp_path / "state"
@@ -401,9 +402,8 @@ def test_premarket_retry_publisher_does_not_settle_when_every_submit_failed(
     """
     from dataclasses import replace as _replace
 
-    from trade.application import prepare_shadow_evaluations as preparer
-    from trade.application.prepare_shadow_evaluations import prepare_shadow_evaluations
-
+    from stockbot.analysis import prepare_shadow_evaluations as preparer
+    from stockbot.analysis.prepare_shadow_evaluations import prepare_shadow_evaluations
     from tests.unit.test_prepare_shadow_evaluations import _enqueue, _one_playbook_candidate
 
     # 평가행 모수는 후보 파일이 아니라 시나리오 큐다(DK-18 S5-⑤) — 실제 적재 경로로 seeding 한다.
@@ -472,7 +472,7 @@ def test_premarket_retry_publisher_retries_transient_publication_failure(tmp_pat
 def test_us_shadow_plan_scheduler_retries_and_uses_explicit_shared_and_us_roots(
     tmp_path, monkeypatch,
 ) -> None:
-    from us_trade.application import us_trader_advisor
+    from stockbot.analysis import us_trader_advisor
 
     stop = threading.Event()
     calls: list[dict[str, object]] = []
@@ -508,7 +508,7 @@ def test_us_shadow_plan_scheduler_retries_and_uses_explicit_shared_and_us_roots(
 
 
 def _us_shadow_scheduler(tmp_path, stop):
-    from trade.infra import runner
+    from stockbot.app import runner
 
     return runner._UsShadowRuntimeScheduler(
         Settings({
@@ -526,7 +526,7 @@ def test_us_shadow_runtime_import_failure_stays_inside_the_crash_restart_loop(
     (US shadow 가 통째로 사라지고 fail-soft 로그도 없음). 이제 루프 안에서 잡혀 백오프한다."""
     import sys
 
-    from trade.infra import runner
+    from stockbot.app import runner
 
     stop = threading.Event()
     seen: list[tuple[str, str]] = []
@@ -536,12 +536,12 @@ def test_us_shadow_runtime_import_failure_stays_inside_the_crash_restart_loop(
         stop.set()          # 1회 관측 후 종료(백오프 wait 가 즉시 True)
 
     monkeypatch.setattr(runner, "_log_failsoft_failure", _log)
-    monkeypatch.setitem(sys.modules, "us_trade.infra.us_shadow_runner", None)
+    monkeypatch.setitem(sys.modules, "stockbot.app.us_shadow_runner", None)
 
     _us_shadow_scheduler(tmp_path, stop).run()   # 예외가 스레드로 새지 않는다
 
     assert [key for key, _err in seen] == ["us_shadow_runtime_failed"]
-    assert "us_trade.infra.us_shadow_runner" in seen[0][1]
+    assert "stockbot.app.us_shadow_runner" in seen[0][1]
 
 
 def test_us_shadow_runtime_runs_without_the_stamp_when_its_assembly_breaks(
@@ -553,15 +553,15 @@ def test_us_shadow_runtime_runs_without_the_stamp_when_its_assembly_breaks(
 
     stop = threading.Event()
     seen: list[dict] = []
-    fake = types.ModuleType("us_trade.infra.us_shadow_runner")
+    fake = types.ModuleType("stockbot.app.us_shadow_runner")
 
     def _run_loop(settings, *, stop, external_context_stamp=None):
         seen.append({"stamp": external_context_stamp})
         return 0
 
     fake.run_loop = _run_loop
-    monkeypatch.setitem(sys.modules, "us_trade.infra.us_shadow_runner", fake)
-    monkeypatch.setitem(sys.modules, "trade.infra.runtime.external_context_stamp", None)
+    monkeypatch.setitem(sys.modules, "stockbot.app.us_shadow_runner", fake)
+    monkeypatch.setitem(sys.modules, "stockbot.app.runtime.external_context_stamp", None)
 
     _us_shadow_scheduler(tmp_path, stop).run()
 
@@ -575,19 +575,19 @@ def test_us_shadow_runtime_injects_the_us_market_axis_into_the_stamp(
     import sys
     import types
 
-    from trade.infra.runtime import external_context_stamp as ecs
+    from stockbot.app.runtime import external_context_stamp as ecs
 
     stop = threading.Event()
     captured: list[dict] = []
     stamps: list[dict | None] = []
-    fake = types.ModuleType("us_trade.infra.us_shadow_runner")
+    fake = types.ModuleType("stockbot.app.us_shadow_runner")
 
     def _run_loop(settings, *, stop, external_context_stamp=None):
         stamps.append(external_context_stamp("NVDA"))
         return 0
 
     fake.run_loop = _run_loop
-    monkeypatch.setitem(sys.modules, "us_trade.infra.us_shadow_runner", fake)
+    monkeypatch.setitem(sys.modules, "stockbot.app.us_shadow_runner", fake)
     monkeypatch.setattr(
         ecs, "external_context_entry_stamp",
         lambda state_root, **kwargs: captured.append(
@@ -605,8 +605,8 @@ def test_us_shadow_runtime_injects_the_us_market_axis_into_the_stamp(
 def test_premarket_publisher_revokes_old_shadow_approval_when_preparation_fails(
     tmp_path, monkeypatch,
 ):
-    from trade.application import prepare_shadow_evaluations
-    from trade.infra.runtime import shadow_approval
+    from stockbot.analysis import prepare_shadow_evaluations
+    from stockbot.app.runtime import shadow_approval
 
     revoked = []
     monkeypatch.setattr(
@@ -744,7 +744,7 @@ def test_run_scan_installs_net_timeout(tmp_path, monkeypatch):
     # else pykrx KRX calls (timeout=None) can hang the scan thread (2026-06-08 73-min RS hang).
     import socket
 
-    from trade.infra import scan_runner
+    from stockbot.app.scan import scan_runner
 
     settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
     sched = runner._ScanScheduler(settings, stop=threading.Event())
@@ -794,7 +794,7 @@ def test_reintake_thread_passes_shadow_sizing_context(tmp_path, monkeypatch):
         return {"attempted": 0, "enqueued_new": 0}
 
     monkeypatch.setattr(
-        "trade.entry.scenario_intake.reintake_latest_candidate_file", _capture
+        "stockbot.scenario.scenario_intake.reintake_latest_candidate_file", _capture
     )
     sched._run_once()
 
@@ -814,11 +814,11 @@ def test_reintake_failure_rewarns_every_n(tmp_path, monkeypatch, caplog):
         raise RuntimeError("disk gone")
 
     monkeypatch.setattr(
-        "trade.entry.scenario_intake.reintake_latest_candidate_file", _boom
+        "stockbot.scenario.scenario_intake.reintake_latest_candidate_file", _boom
     )
     n = runner._FAILURE_REWARN_EVERY
     levels: list[str] = []
-    with caplog.at_level(logging.DEBUG, logger="trade.infra.runner"):
+    with caplog.at_level(logging.DEBUG, logger="stockbot.app.runner"):
         for _ in range(n + 1):  # n+1 회 연속 실패
             caplog.clear()
             sched._run_once()
@@ -834,7 +834,7 @@ def test_reintake_failure_rewarns_every_n(tmp_path, monkeypatch, caplog):
     assert levels[n] == "DEBUG"          # n+1회차 = 다시 debug
     # 성공 시 카운트 리셋 → 다음 실패는 다시 warning(최초 취급).
     monkeypatch.setattr(
-        "trade.entry.scenario_intake.reintake_latest_candidate_file",
+        "stockbot.scenario.scenario_intake.reintake_latest_candidate_file",
         lambda *_a, **_k: {"attempted": 0, "enqueued_new": 0},
     )
     sched._run_once()
@@ -845,7 +845,7 @@ def test_reintake_failure_rewarns_every_n(tmp_path, monkeypatch, caplog):
 
 def _idle_plan(*, kst: tuple[int, int, int, int, int]):
     """주어진 KST 시각의 절전 판정(순수 — 네트워크·시계 0)."""
-    from trade.infra.runtime.idle_policy import resolve_idle_plan
+    from stockbot.app.runtime.idle_policy import resolve_idle_plan
 
     y, mo, d, hh, mm = kst
     return resolve_idle_plan(datetime(y, mo, d, hh, mm, tzinfo=_KST))
@@ -908,8 +908,8 @@ def _shadow_settings(tmp_path) -> Settings:
 
 def test_equity_curve_hook_writes_the_daily_row_from_the_live_shadow_book(tmp_path):
     """배선 lock: export 데몬 1틱 = ShadowBook 상태가 자본곡선 원장 1행이 된다(주문·리스크 무접촉)."""
-    from trade.learn.measurement.equity_curve import load_equity_curve
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.portfolio.equity_curve import load_equity_curve
+    from stockbot.shared.utils.atomic_json import write_json
 
     settings = _shadow_settings(tmp_path)
     book_path, curve_path, mode = runner._resolve_equity_curve_paths(settings)
@@ -949,7 +949,7 @@ def test_equity_curve_hook_never_raises_into_the_export_loop(tmp_path, caplog):
     """기록 실패가 표면 export·트레이드 틱을 막지 않는다(fail-soft + 사유 로그)."""
     import logging
 
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
 
     settings = _shadow_settings(tmp_path)
     book_path, _curve_path, mode = runner._resolve_equity_curve_paths(settings)
@@ -1057,7 +1057,7 @@ def test_daemons_fall_back_to_active_period_when_idle_plan_raises(tmp_path, capl
     export = runner._SurfaceExportScheduler(
         settings, stop=threading.Event(), idle_plan_fn=_boom
     )
-    with caplog.at_level(logging.WARNING, logger="trade.infra.runner"):
+    with caplog.at_level(logging.WARNING, logger="stockbot.app.runner"):
         assert export._next_wait() == runner._DEFAULT_SURFACE_EXPORT_SEC
 
         stop = _CountingStop(2)
@@ -1077,7 +1077,7 @@ def _premarket_slots():
 
 def test_premarket_latest_start_is_derived_from_session_open_minus_budget():
     """계약 상수는 리터럴이 아니라 market_session 개장(09:00)에서 실측 예산을 뺀 값이다."""
-    from trade.shared.market_session import KR_CONTINUOUS_OPEN
+    from stockbot.markets.kr.calendar.market_session import KR_CONTINUOUS_OPEN
 
     open_hhmm = KR_CONTINUOUS_OPEN.hour * 100 + KR_CONTINUOUS_OPEN.minute
     assert open_hhmm == runner._KR_OPEN_HHMM
@@ -1242,7 +1242,7 @@ def test_us_scan_markers_older_than_retention_are_pruned(tmp_path, caplog):
     for name in [*keep, *drop, untouched]:
         (us_dir / name).touch()
 
-    with caplog.at_level(logging.INFO, logger="trade.infra.runner"):
+    with caplog.at_level(logging.INFO, logger="stockbot.app.runner"):
         sched._cleanup_old_markers("20260601")
 
     assert sorted(p.name for p in us_dir.iterdir()) == sorted([*keep, untouched])
@@ -1270,9 +1270,8 @@ def test_us_marker_dir_follows_an_overridden_kr_state_root(tmp_path):
     """KR 루트만 임시로 돌린 프로세스가 실 운영 US 마커를 지우지 않는다(워커 파생 규칙 복제)."""
     from pathlib import Path
 
-    from trade.shared.paths import DATA_STATE_DIR
-
-    from us_trade.paths import US_DATA_STATE_DIR
+    from stockbot.shared.paths import DATA_STATE_DIR
+    from stockbot.shared.us_paths import US_DATA_STATE_DIR
 
     sched, _ = _scheduler(tmp_path)                  # DATA_STATE_DIR 만 오버라이드
     assert sched._us_marker_dir() == tmp_path / "us" / "state" / "scan_markers"

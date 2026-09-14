@@ -13,11 +13,12 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.learn.measurement import core_screen_forward as fw
-from trade.shared.contracts import core_screen as cs
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.paths import core_screen_forward_path
-from trade.strategy.ranking.core_screen import CoreScreenParams, ScreenInput, build_core_screen
+
+from stockbot.learning.measurement import core_screen_forward as fw
+from stockbot.shared.contracts import core_screen as cs
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.paths import core_screen_forward_path
+from stockbot.strategies.ranking.core_screen import CoreScreenParams, ScreenInput, build_core_screen
 
 NOW = "2026-08-04T05:00:00+00:00"
 CALENDAR = [f"2026{7 if d <= 31 else 8:02d}{(d if d <= 31 else d - 31):02d}" for d in range(1, 45)]
@@ -506,7 +507,7 @@ def test_deep_scores_for_symbols_outside_the_screen_are_ignored():
 
 def test_rebuild_reads_both_layers_from_disk_and_writes_one_report(tmp_path):
     """두 producer 가 같은 재생 함수를 쓴다 — 복붙하면 한쪽만 고쳐져 2층 컬럼이 조용히 빠진다."""
-    from trade.shared.contracts.core_screen_deep import (
+    from stockbot.shared.contracts.core_screen_deep import (
         DEEP_ALL_AXES,
         DEEP_ALL_FAMILIES,
         CoreScreenDeepRow,

@@ -15,9 +15,9 @@ from __future__ import annotations
 import sys
 from itertools import pairwise
 
-from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
-from trade.shared.utils.kr_tick import kr_tick_size
+from stockbot.markets.kr.kr_tick import kr_tick_size
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _ORDERBOOK_PATH = "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn"
 

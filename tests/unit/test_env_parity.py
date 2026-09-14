@@ -17,8 +17,8 @@ import re
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
-_ORDER = _REPO / "trade" / "infra" / "runtime" / "order_loop.py"
-_OBSERVE = _REPO / "trade" / "infra" / "runtime" / "observe_loop.py"
+_ORDER = _REPO / "stockbot" / "app" / "runtime" / "order_loop.py"
+_OBSERVE = _REPO / "stockbot" / "app" / "runtime" / "observe_loop.py"
 
 # 멀티라인 호출( settings.get_float(\n "KEY", ... ) 포함) 대응 — 단일라인 regex 는 과소집계했다.
 _CALL_RX = re.compile(

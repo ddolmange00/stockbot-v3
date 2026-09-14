@@ -5,7 +5,7 @@ import zipfile
 
 import pytest
 
-from us_trade.observe.providers.kis_us_symbol_master import (
+from stockbot.markets.us.sources.kis_us_symbol_master import (
     KIS_US_MASTER_URLS,
     KisUsMasterError,
     load_kis_us_symbol_names,

@@ -9,9 +9,9 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from trade.observe.market_data.kis_minute_records import MinuteBar
-from trade.strategy.signals.enrich.intraday import intraday_vote
-from trade.strategy.signals.specialists.intraday_signals import (
+from stockbot.markets.kr.feed.kis_minute_records import MinuteBar
+from stockbot.strategies.signals.enrich.intraday import intraday_vote
+from stockbot.strategies.signals.specialists.intraday_signals import (
     IntradayParams,
     compute_intraday_swing_low,
 )

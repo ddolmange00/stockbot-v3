@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.market_context.sector_flow import (
+
+from stockbot.markets.kr.market_context.sector_flow import (
     SectorFlowError,
     SectorFlowSnapshot,
     aggregate_sector_flow,
 )
-from trade.observe.providers.kis_sector_master import KisSectorRow, KisSectorTaxonomy
-from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
+from stockbot.markets.kr.sources.kis_sector_master import KisSectorRow, KisSectorTaxonomy
+from stockbot.strategies.signals.flow_signals.supply_flow import InvestorFlowDay
 
 
 def _taxonomy() -> KisSectorTaxonomy:

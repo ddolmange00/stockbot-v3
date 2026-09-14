@@ -17,12 +17,17 @@ import statistics
 import sys
 from datetime import datetime
 
-from trade.observe.providers.kis_quote_feed import build_quote_client, fetch_intraday_minute_bars
-from trade.shared.utils.env_loader import TraderEnvGuard, load_env
+from stockbot.markets.kr.sources.kis_quote_feed import (
+    build_quote_client,
+    fetch_intraday_minute_bars,
+)
+from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
 _DEFAULT_SYMBOLS = ("005930", "000660", "035720")
-from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
+from stockbot.markets.kr.calendar.market_session import (  # noqa: E402
+    KST as _KST,
+)
 
 
 def _acml_vol(client, symbol: str) -> float | None:

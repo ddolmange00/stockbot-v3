@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from trade.infra.public_figure_store import PublicFigureStore
-from trade.infra.surface_export import (
+from stockbot.analysis.public_figure_store import PublicFigureStore
+from stockbot.surface.surface_export import (
     _read_public_figure_posts,
     _read_versioned_section,
     _section_health,

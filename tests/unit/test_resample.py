@@ -8,8 +8,9 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.observe.market_data.kis_minute_records import MinuteBar
-from trade.observe.market_data.resample import resample_minute_bars
+
+from stockbot.market_data.bars.resample import resample_minute_bars
+from stockbot.markets.kr.feed.kis_minute_records import MinuteBar
 
 _KST = ZoneInfo("Asia/Seoul")
 

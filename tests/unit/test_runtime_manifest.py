@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from trade.infra.runtime.runtime_manifest import (
+from stockbot.app.runtime.runtime_manifest import (
     DESIRED_RUNNING,
     DESIRED_STOPPED,
     RuntimeIdentity,
@@ -19,7 +19,7 @@ _IDENTITY = RuntimeIdentity(
 
 
 def test_process_started_at_utc_reads_os_identity(monkeypatch):
-    from trade.infra.runtime import runtime_manifest as mod
+    from stockbot.app.runtime import runtime_manifest as mod
 
     monkeypatch.setattr(mod, "_process_started_at_utc", lambda _pid: "2026-07-21T02:00:00+00:00")
 

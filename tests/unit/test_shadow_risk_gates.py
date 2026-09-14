@@ -9,16 +9,17 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.entry.entry_decider import TriggerIntent
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.quant.risk_sizer import SizingParams
-from trade.shared.utils.time_utils import market_trading_date
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.quant.risk_sizer import SizingParams
+from stockbot.shared.utils.time_utils import market_trading_date
 
 from ._shadow_keys import _has_pend, _has_pos, _pend, _pos
 
@@ -170,7 +171,7 @@ def test_max_positions_block_emits_shadow_deny(tmp_path):
     deny_ledger 로 측정한다 — 이 흐름이 SH-4.2b 설계(구조제약 enforce + 반사실 포착)의 전제다.
     _emit_deny 호출이 회귀로 빠지면 블록은 남아도 반사실이 조용히 사라지므로
     (feedback-redesign-mustfix-inheritance) 이 락으로 고정한다."""
-    from trade.shared.utils.atomic_json import read_jsonl
+    from stockbot.shared.utils.atomic_json import read_jsonl
 
     book = _gated_book(tmp_path, max_positions=1)
     assert _enter(book, symbol="005930") is True     # 1번째 = cap(1) 채움
@@ -422,10 +423,10 @@ def test_gross_aggregation_cross_side_pin_live_equals_shadow(tmp_path):
 
     상태: 보유 1(체결가 P·qty Q·현재가 P) + resting BUY 1(limit L·qty M).
     live = compute_gross_exposure(Holding+OpenBuyIntent) / shadow = book 인라인 집계(게이트 브래킷 관측)."""
-    from trade.manage.position_store import OpenBuyIntent
-    from trade.risk.capital_accounting import compute_gross_exposure
-    from trade.shared.contracts.feed_models import PriceSnapshot as _PS
-    from trade.shared.kis.order_records import Holding
+    from stockbot.portfolio.capital_accounting import compute_gross_exposure
+    from stockbot.position.position_store import OpenBuyIntent
+    from stockbot.shared.contracts.feed_models import PriceSnapshot as _PS
+    from stockbot.shared.kis.order_records import Holding
 
     # --- shadow 측: 진입 1 + ARM(resting limit) 1
     book = _gated_book(tmp_path, max_gross_exposure_pct=1000.0)  # 게이트 비간섭으로 상태 구성

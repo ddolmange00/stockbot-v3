@@ -9,7 +9,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
-from trade.observe.providers.kis_index_realtime import (
+
+from stockbot.markets.kr.sources.kis_index_realtime import (
     IndexSnapshot,
     KisIndexRealtimeProvider,
     fetch_realtime_index,
@@ -255,7 +256,7 @@ def test_provider_sectors_last_good_is_independent_of_index():
     assert sectors.quotes == ()
 
 
-import trade.observe.providers.kis_index_realtime as kir  # noqa: E402
+import stockbot.markets.kr.sources.kis_index_realtime as kir  # noqa: E402
 
 
 class TestKosdaqRealtimeWiring:
@@ -544,7 +545,7 @@ class TestChangePlausibilityGuard:
 
     def test_stale_cache_is_unknown_not_a_wrong_baseline(self, tmp_path) -> None:
         """낡은 기준으로 낸 FAIL 은 거짓 고발이다 — 신선도 밖이면 판정을 보류한다."""
-        from trade.observe.market_context.krx_index_history import save_cache
+        from stockbot.markets.kr.market_context.krx_index_history import save_cache
 
         save_cache(tmp_path / "kospi_index_history.json",
                    {"20260601": [5900.0, 6100.0, 5800.0, 6000.0]}, idx_name="코스피")
@@ -559,7 +560,7 @@ class TestChangePlausibilityGuard:
 
     def test_reference_reads_real_cache_shape_newest_first(self, tmp_path) -> None:
         """실제 캐시 형상(``{version, idx_name, bars:{YYYYMMDD:[o,h,l,c]}}``)에서 최신순 종가."""
-        from trade.observe.market_context.krx_index_history import save_cache
+        from stockbot.markets.kr.market_context.krx_index_history import save_cache
 
         save_cache(tmp_path / "kospi_index_history.json", {
             "20260728": [6400.27, 6413.57, 5992.91, 6023.66],

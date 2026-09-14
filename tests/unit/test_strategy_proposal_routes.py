@@ -7,21 +7,21 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.application.strategy_proposal_store import (
+
+from stockbot.analysis.strategy_proposal_store import (
     StrategyProposalStoreError,
     apply_decision,
     proposals_snapshot,
 )
-from trade.shared.contracts.strategy_proposal import (
+from stockbot.shared.contracts.strategy_proposal import (
     CATALOG_VERDICT_EXISTS,
     CATALOG_VERDICT_NOVEL,
     CatalogMatch,
     StrategyProposal,
 )
-from trade.shared.paths import strategy_proposal_path
-from trade.shared.utils.atomic_json import write_json
-
-from dashboard.app import create_app
+from stockbot.shared.paths import strategy_proposal_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard.app import create_app
 
 
 @pytest.fixture

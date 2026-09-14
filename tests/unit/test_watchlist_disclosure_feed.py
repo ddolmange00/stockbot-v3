@@ -6,17 +6,18 @@ import zipfile
 from datetime import UTC, datetime
 
 import pytest
-from trade.application.filing_digest import document_fingerprint, produce_filing_digest
-from trade.application.watchlist_disclosure_feed import (
+
+from stockbot.analysis.filing_digest import document_fingerprint, produce_filing_digest
+from stockbot.analysis.watchlist_disclosure_feed import (
     WATCHLIST_DISCLOSURE_SCHEMA,
     fetch_dart_watchlist_filings,
     parse_dart_market_page,
     refresh_watchlist_disclosures,
 )
-from trade.infra.surface_export import _read_watchlist_disclosures
-from trade.observe.providers.dart_client import DartApiError
-from trade.shared.paths import watchlist_disclosures_path
-from trade.shared.utils.atomic_json import write_json
+from stockbot.markets.kr.sources.dart_client import DartApiError
+from stockbot.shared.paths import watchlist_disclosures_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.surface_export import _read_watchlist_disclosures
 
 
 def _dart_row(

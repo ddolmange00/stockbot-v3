@@ -11,8 +11,9 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from trade.shared.kis.auth import KisAuthError, KisTokenManager, _fingerprint
-from trade.shared.kis.config import PAPER_TR_IDS, KisConfig
+
+from stockbot.shared.kis.auth import KisAuthError, KisTokenManager, _fingerprint
+from stockbot.shared.kis.config import PAPER_TR_IDS, KisConfig
 
 BASE = "https://openapivts.koreainvestment.com:29443"
 
@@ -104,7 +105,7 @@ def test_cache_fingerprint_mismatch_ignored(tmp_path):
     clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
     cache = tmp_path / "tok.json"
     # seed cache with a token bound to different credentials
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.atomic_json import write_json
     write_json(cache, {
         "fingerprint": _fingerprint("other", "creds"),
         "access_token": "stale",
@@ -143,7 +144,7 @@ def test_persisted_token_cache_is_0600(tmp_path):
 def test_token_cache_path_keyed_by_env_and_fingerprint(tmp_path):
     """The cache filename includes the credential fingerprint, so DIFFERENT app keys
     use SEPARATE files (no cross-credential thrash) and the SAME key shares one file."""
-    from trade.shared.kis.auth import _fingerprint, token_cache_path
+    from stockbot.shared.kis.auth import _fingerprint, token_cache_path
 
     p1 = token_cache_path(tmp_path, "paper", "keyA", "secA")
     p2 = token_cache_path(tmp_path, "paper", "keyB", "secB")  # different creds
@@ -386,12 +387,12 @@ def test_force_reissues_when_cache_holds_same_rejected_token(tmp_path):
 def test_lock_timeout_degrades_to_unlocked_issue(tmp_path):
     """A waiter that cannot acquire the issuance lock within lock_timeout_sec proceeds WITHOUT
     it (pre-fix uncoordinated behavior) — the protective loop must never deadlock on the lock."""
-    from trade.shared.utils.file_lock import try_lock_exclusive
+    from stockbot.shared.utils.file_lock import try_lock_exclusive
 
     cache = tmp_path / "tok.json"
     lock_path = tmp_path / "tok.json.lock"
     lock_path.write_text("", encoding="utf-8")
-    held = open(lock_path, "a+", encoding="utf-8")  # noqa: SIM115 - held across the call
+    held = open(lock_path, "a+", encoding="utf-8")  # noqa: SIM115
     try:
         assert try_lock_exclusive(held, nonblocking=False)  # simulate a stuck holder
         clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
@@ -409,7 +410,7 @@ def test_lock_timeout_degrades_to_unlocked_issue(tmp_path):
 
 def test_lock_backend_failure_degrades_to_unlocked_issue(tmp_path, monkeypatch):
     """An unavailable OS lock backend still degrades to uncoordinated issuance."""
-    import trade.shared.kis.auth as auth_mod
+    import stockbot.shared.kis.auth as auth_mod
 
     monkeypatch.setattr(
         auth_mod,

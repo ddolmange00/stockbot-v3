@@ -4,12 +4,13 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from trade.shared.utils.env_loader import Settings
+
+from stockbot.shared.utils.env_loader import Settings
 
 
 def _subject():
     try:
-        return importlib.import_module("trade.application.refresh_desk_market_data")
+        return importlib.import_module("stockbot.analysis.refresh_desk_market_data")
     except ModuleNotFoundError:
         pytest.fail("공통 데스크 시장 데이터 refresh 모듈이 아직 없다")
 
@@ -242,7 +243,7 @@ def test_macro_predictions_are_fail_closed_before_registry_or_fetch(monkeypatch,
 def test_macro_predictions_fold_only_exact_upcoming_registry_mappings(
     monkeypatch, tmp_path,
 ) -> None:
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     subject = _subject()
     now = datetime(2026, 8, 27, tzinfo=UTC)
@@ -373,7 +374,7 @@ def test_macro_reactions_axis_folds_observations_into_the_pit_store(
     monkeypatch, tmp_path,
 ) -> None:
     """수집기→저장소 관통 + 선택 규율: 최신 발표 우선 · 이미 캡처된 이벤트 재선택 금지."""
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     subject = _subject()
     store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
@@ -428,7 +429,7 @@ def test_macro_reactions_transient_failures_terminate_with_a_reason_after_the_ca
     monkeypatch, tmp_path,
 ) -> None:
     """감사 A10 — 영원 재시도 금지·조용한 포기 금지: 24시간 상한 초과는 사유를 단 종결."""
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     subject = _subject()
     store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
@@ -724,7 +725,7 @@ def test_missing_cadence_registration_raises_instead_of_faking_a_source_failure(
             market_context_refresh=lambda _cutoff: None,
         )
 
-    from trade.infra.desk_source_health_store import DeskSourceHealthStore
+    from stockbot.analysis.desk_source_health_store import DeskSourceHealthStore
 
     store = DeskSourceHealthStore(tmp_path / "desk_source_health.sqlite3")
     sources = store.snapshot(now=datetime(2026, 8, 21, tzinfo=UTC))["sources"]
@@ -766,7 +767,7 @@ def test_result_of_a_lost_lease_is_not_written_over_the_new_owner(
     """lease 를 뺏긴 프로세스의 succeed 는 기각되고, 유실 사실이 로그로 남아야 한다."""
     subject = _subject()
     _stub_every_axis(monkeypatch, subject)
-    from trade.infra.desk_source_health_store import DeskSourceHealthStore
+    from stockbot.analysis.desk_source_health_store import DeskSourceHealthStore
 
     now = datetime(2026, 8, 21, tzinfo=UTC)
     store = DeskSourceHealthStore(tmp_path / "desk_source_health.sqlite3")
@@ -1007,8 +1008,8 @@ _NAVER_SETTINGS = Settings({"NAVER_CLIENT_ID": "id", "NAVER_CLIENT_SECRET": "sec
 
 
 def _seed_watchlist(state_dir, symbols) -> None:
-    from trade.shared.paths import watchlist_path
-    from trade.shared.watchlist import WatchlistCurationStore, WatchlistRecord
+    from stockbot.shared.paths import watchlist_path
+    from stockbot.shared.watchlist import WatchlistCurationStore, WatchlistRecord
 
     WatchlistCurationStore(watchlist_path(state_dir)).save({
         symbol: WatchlistRecord(
@@ -1437,7 +1438,7 @@ def test_watchlist_news_without_resolved_name_is_honest_and_spends_no_call(
 def test_macro_rows_feed_only_us_rows_to_the_us_brief(tmp_path) -> None:
     """W4-P0b 선행조건: 공용 원장의 KR 발표 일정이 US 진입 보수화 게이트(econ_calendar)로 새지 않는다.
     country 없는 구 행(Polymarket fold)은 US 로 본다."""
-    from trade.infra.macro_release_store import MacroReleaseStore
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
 
     subject = _subject()
     store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")

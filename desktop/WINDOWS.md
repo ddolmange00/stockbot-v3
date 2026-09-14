@@ -26,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File .\Setup-Windows.ps1
 
 ## 로컬 LLM
 
-요약·해석 기본 모델의 SSOT는 `trade/observe/market_context/interpretation_brief.py`이며 현재
+요약·해석 기본 모델의 SSOT는 `stockbot/analysis/interpretation_brief.py`이며 현재
 `qwen2.5:14b`다. Ollama 서비스와 모델은 EXE에 중복 내장하지 않고 Windows에 설치된 로컬 Ollama를
 그대로 사용한다. 모델 상태는 `ollama list`로 확인한다.
 

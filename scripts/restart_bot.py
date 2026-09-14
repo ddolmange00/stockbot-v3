@@ -28,7 +28,7 @@ _REPO = Path(__file__).resolve().parents[1]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.shared.utils.process_probe import (  # noqa: E402
+from stockbot.shared.utils.process_probe import (  # noqa: E402
     any_cmdline_contains,
     configure_utf8_stdio,
     process_alive,
@@ -49,8 +49,8 @@ GRACEFUL_WAIT_S = 10.0
 # name → (module, env path resolver key, extra argv)
 _DAEMON_ORDER = ("discord_bot", "trade_runner")
 _MODULES = {
-    "discord_bot": "surface.discord.main",
-    "trade_runner": "trade.infra.runner",
+    "discord_bot": "stockbot.surface.discord.main",
+    "trade_runner": "stockbot.app.runner",
 }
 
 
@@ -147,7 +147,7 @@ def start_one(name: str) -> int:
     logf = LOG_DIR / f"{name}.log"
     _rotate_log(logf)
     argv = [py, "-m", module, "--env-file", str(env_path), *_extra_for(name)]
-    log = open(logf, "ab", buffering=0)  # noqa: SIM115 — daemon lifetime
+    log = open(logf, "ab", buffering=0)  # noqa: SIM115
     log.write(f"\n=== restart_bot start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
     proc = spawn_detached(argv, cwd=_REPO, stdout=log, stderr=log)
     pid = proc.pid
@@ -256,7 +256,7 @@ def sweep_orphans() -> int:
     print("🧹 SWEEP: terminate global processes matching daemon modules")
     print("   ⚠️ also kills non-launcher sessions of the same modules.")
     any_found = False
-    from trade.shared.utils.process_probe import pids_with_token
+    from stockbot.shared.utils.process_probe import pids_with_token
 
     for module in _MODULES.values():
         for pid in pids_with_token(module):
@@ -274,15 +274,15 @@ def run_scan(mode: str = "premarket") -> int:
     env_path = _trade_env()
     mode_l = mode.lower()
     if mode_l in ("premarket",):
-        argv = [py, "-m", "trade.infra.scan_runner", "--env-file", str(env_path),
+        argv = [py, "-m", "stockbot.app.scan.scan_runner", "--env-file", str(env_path),
                 "--scan-mode", "PREMARKET", "--log-json"]
         print("🔍 premarket scan…")
     elif mode_l in ("intraday", "intraday_hot"):
-        argv = [py, "-m", "trade.infra.scan_runner", "--env-file", str(env_path),
+        argv = [py, "-m", "stockbot.app.scan.scan_runner", "--env-file", str(env_path),
                 "--profile", "intraday_hot", "--log-json"]
         print("🔍 intraday scan…")
     elif mode_l in ("measurement", "eod"):
-        argv = [py, "-m", "trade.infra.scan_runner", "--env-file", str(env_path),
+        argv = [py, "-m", "stockbot.app.scan.scan_runner", "--env-file", str(env_path),
                 "--measurement"]
         print("🔍 EOD measurement scan…")
     else:

@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from us_trade.observe.providers.us_sector_provider import (
+from stockbot.markets.us.sources.us_sector_provider import (
     UsSectorMap,
     UsSectorParseError,
     UsSectorScreenerError,

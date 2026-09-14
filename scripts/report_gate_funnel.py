@@ -37,10 +37,10 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.learn.gate_funnel import parse_funnel_record  # noqa: E402
-from trade.learn.measurement.reject_tracker.models import GATES_IN_ORDER  # noqa: E402
-from trade.shared.paths import GATE_FUNNEL_LOG_FILENAME  # noqa: E402
-from trade.shared.utils.log_partition import dated_log_partition_paths  # noqa: E402
+from stockbot.learning.gate_funnel import parse_funnel_record  # noqa: E402
+from stockbot.learning.measurement.reject_tracker.models import GATES_IN_ORDER  # noqa: E402
+from stockbot.shared.paths import GATE_FUNNEL_LOG_FILENAME  # noqa: E402
+from stockbot.shared.utils.log_partition import dated_log_partition_paths  # noqa: E402
 
 #: 스캔 원장 기본 위치(거래 코호트 reject jsonl).
 DEFAULT_REJECT_DIR = "data/observe/reject_records"

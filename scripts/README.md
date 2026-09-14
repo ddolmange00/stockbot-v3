@@ -1,6 +1,6 @@
 # scripts — 운영·측정·probe 스크립트
 
-러너(`trade.infra.runner`)와 분석 워커(`scripts/ops/stock_analysis_worker.py`) 밖에서 돌리는 one-shot·배치·진단 도구 모음이다. 여기 있는 것 중 주문 능력을 갖는 것은 없다.
+러너(`stockbot.app.runner`)와 분석 워커(`scripts/ops/stock_analysis_worker.py`) 밖에서 돌리는 one-shot·배치·진단 도구 모음이다. 여기 있는 것 중 주문 능력을 갖는 것은 없다.
 
 **실행 시점 표기**
 - `수동` — 사람이 CLI로 1회 실행
@@ -13,7 +13,7 @@
 | 파일 | 용도 | 실행 시점 |
 |---|---|---|
 | `ops/stock_analysis_worker.py` | 데스크 분석 워커 — 라이브 종목분석 + 요청 드레인 + 자동 스캔/EOD 배치 슬롯 전체 | 상주(앱 기동 시 `stock_desk.py` 가 보장) |
-| `ops/stock_desk.py` | 앱 백엔드 보장 기동 — `dashboard.app`(:9101) + 분석 워커 | 수동/네이티브 앱 |
+| `ops/stock_desk.py` | 앱 백엔드 보장 기동 — `stockbot.surface.dashboard.app`(:9101) + 분석 워커 | 수동/네이티브 앱 |
 | `ops/toss_position_poller.py` | 토스 보유 폴러(이 프로세스만 토스 자격증명 소유) | 상주 |
 | `ops/repair_shadow_book_realized.py` | ShadowBook 실현 누적 과소계상 정정(저널 재계산) | 수동(`--apply` 는 러너 정지 상태에서만) |
 | `restart_bot.py` / `restart_bot.sh` | 봇 런처 SSOT — start/stop/restart/status/sweep/scan | 수동 · 데스크 ON/OFF 토글 위임 · launchd(boot) |
@@ -110,7 +110,7 @@
 
 ## launchd 정의 (`scripts/launchd/`)
 
-`com.stockbot.v3.boot` (부팅 시 `restart_bot.sh start`) · `.discord.bot` · `.heartbeat`(60s, `trade.infra.runtime.runtime_watchdog`) · `.digest` · `.discord.verdict` · `.trader.cohort` · `.trader.improvement` · `.trader.retention`.
+`com.stockbot.v3.boot` (부팅 시 `restart_bot.sh start`) · `.discord.bot` · `.heartbeat`(60s, `stockbot.app.runtime.runtime_watchdog`) · `.digest` · `.discord.verdict` · `.trader.cohort` · `.trader.improvement` · `.trader.retention`.
 
 plist 안의 경로는 macOS 절대경로다. 현재 Windows 환경에서 이 배치들은 분석 워커의 `desk-eod-batches` 슬롯이 대신 돌린다. **launchd 활성화는 대표님 명시 승인 사항이다.**
 
@@ -123,4 +123,4 @@ plist 안의 경로는 macOS 절대경로다. 현재 Windows 환경에서 이 �
 
 ## 테스트
 
-`tests/unit/` 중 `scripts` 를 import 하는 파일 15개 — `test_stock_analysis_worker_surface.py`, `test_stock_analysis_worker_bar_integrity.py`, `test_us_core_screen_worker_slot.py`, `test_prompt_drift_audit.py` 계열.
+`tests/unit/` 중 이 디렉터리의 모듈을 여는 파일 41개(`from scripts.…` 직접 import 13 + `importlib.spec_from_file_location` 로드 28) — `test_stock_analysis_worker_surface.py`, `test_stock_analysis_worker_bar_integrity.py`, `test_us_core_screen_worker_slot.py`, `test_stock_desk_launcher.py`, `test_prompt_drift_audit.py` 계열.

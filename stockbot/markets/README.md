@@ -1,0 +1,72 @@
+# stockbot/markets — 시장별 소스·달력·비용·틱
+
+두 시장(`kr`·`us`)이 **같은 골격**으로 대칭을 이룬다. 시장 고유의 것만 둔다 — 외부 데이터 어댑터(네트워크 IO), 거래일·세션 달력, 호가단위, 왕복 비용 모델, 유니버스. 시장 무관 커널은 `../market_data` 소관.
+
+```
+외부 소스(KIS·KRX·DART·Naver / yfinance·SEC·FRED·Finnhub)
+  ─▶ sources ─▶ feed·gates·market_context ─▶ 스캔·전략·분석
+달력·세션·틱·비용 ─▶ 슬롯 판정 · 주문 가격 격자 · net 성과
+```
+
+- 소비자: `app`(러너·스캔), `strategies`, `market_data`, `analysis`, `learning`, `portfolio`, `surface`, `scripts`
+
+## 공통 축 (KR ↔ US 자매 모듈)
+
+| 축 | KR | US |
+|---|---|---|
+| 세션·달력 | `kr/calendar/`: `market_session.py`(`session_phase`·`resolve_scan_profile`), `kr_calendar.py` | `us/calendar/`: `us_session.py`, `us_calendar.py` + `us/us_market_clock.py` |
+| 유니버스 | `kr/sources/krx_universe.py`(`fetch_universe`) | `us/sources/nasdaq_universe.py`(`load_nasdaq_universe`) |
+| 호가단위 | `kr/kr_tick.py`(`round_to_kr_tick`) | `us/us_tick.py`(SEC Rule 612) |
+| 왕복 비용 | `kr/cost_model.py`(`KrCostModel`) | `us/us_cost_model.py`(`UsCostModel`) |
+| 기업분석 | `kr/analysis/`: `produce_kr_company_analysis.py` · `dart_analysis_loaders.py` | `us/analysis/`: `produce_us_company_analysis.py` · `finnhub_analysis_loaders.py` |
+| 지수 이력 | `kr/market_context/krx_index_history.py` | `us/us_index_history.py` |
+
+## kr/ — 67 모듈
+
+- **루트 (3)**: `scan_profile.py`(`policy_for`·`ensure_runnable` — 슬롯 실행 정책), `cost_model.py`, `kr_tick.py`
+- **feed/ (5)**: `kis_feed.py`(`KisDataFeed`), `kis_indicator_feed.py`, `kis_daily_records.py`, `kis_minute_records.py`, `kis_daily_minute_records.py`
+- **gates/ (2)**: `universe_filter.py`(`filter_universe` — 시총·거래량·가격), `stock_status.py`(정지·관리)
+- **market_context/ (6)**: `market_context_builder.py`(`build_market_context` — 단일 생산자), `kospi_regime.py`, `kospi_regime_feed.py`, `kis_index_records.py`, `krx_index_history.py`, `sector_flow.py`
+- **signals/ (3)**: `dart_disclosure.py`, `dart_disclosure_enrich.py`, `limit_up.py`
+- **sources/KIS (15)**: `kis_quote_feed`, `kis_intraday_provider`, `kis_order_book_provider`, `kis_ranking`, `kis_fundamentals`, `kis_broker_provider`, `kis_credit_provider`, `kis_frgnmem_provider`, `kis_market_investor_flow`, `kis_supply_short_providers`, `kis_stock_status_provider`, `kis_sector_master`, `kis_research_axes`, `kis_index_realtime`, `kis_krx_fallback`
+- **sources/KRX (12)**: `krx_universe`, `krx_ohlcv`, `krx_ohlcv_cache`, `krx_bar_provider`, `krx_openapi_client`, `krx_sector`, `krx_board_context`, `krx_breadth_provider`, `krx_factor_provider`, `krx_rs_provider`, `krx_supply_short_providers`, `krx_short_balance_inbox`
+- **sources/DART (8)**: `dart_client`, `dart_company_fundamentals`, `dart_business_report`, `dart_deep_financials`, `dart_document_metrics`, `dart_governance_events`, `dart_structured_risk`, `dart_piotroski_provider`
+- **sources/기타 (9)**: `ecos_macro`(한국은행), `customs_trade`, `fnspace_consensus`, `naver_news`, `naver_report_discovery`, `night_market`, `archive_daily_source`, `kr_earnings_calendar`, `kr_macro_calendar`
+- **analysis/ (2)**·**calendar/ (2)**: 위 표 참조
+
+## us/ — 41 모듈
+
+- **루트 (4)**: `us_cost_model.py`, `us_tick.py`, `us_market_clock.py`, `us_index_history.py`
+- **sources/SEC·EDGAR (12)**: `sec_edgar_client`, `sec_submissions`, `sec_company_filing`, `sec_facts_store`, `sec_8k_items`, `sec_form4`, `sec_13f`, `sec_schedule13`, `sec_nport`, `sec_ftd`, `sec_research`, `us_edgar_fts`
+- **sources/시세·유니버스 (7)**: `nasdaq_universe`, `yf_bar_provider`(`fetch_yf_daily_bars_bulk`), `us_ohlcv_backfill`, `us_ohlcv_history_store`, `kis_us_quote_feed`, `kis_us_realtime`, `kis_us_symbol_master`
+- **sources/매크로·심리 (7)**: `fred_client`, `official_macro_releases`, `macro_reaction_collector`, `polymarket_macro`, `aaii_sentiment`, `vix_term_structure`, `alpha_vantage`
+- **sources/섹터·breadth·팩터 (5)**: `us_sector_provider`, `official_sector_data`, `spdr_sector_holdings`, `us_breadth_provider`, `us_factor_provider`
+- **sources/기타 (2)**: `finnhub_client`, `finra_short`
+- **analysis/ (2)**·**calendar/ (2)**: 위 표 참조
+
+## 계약·불변식
+
+- **KIS 는 읽기 전용**이다. 주문 클라이언트는 `../execution` 한 곳뿐, 여기 어댑터는 조회만.
+- 시세 전용 2번째 앱키(`KIS_QUOTE_*`)는 계좌 필드 없는 `KisQuoteOnlyConfig` 로만 빌드된다.
+- 가격은 주문 전 시장 격자에 정렬한다(`kr_tick`·`us_tick`).
+- 성과는 왕복 비용 모델을 통과한 **net** 기준(세금·수수료·슬리피지).
+- 세션 판정은 달력 모듈이 단독으로 한다 — 스캔 슬롯·룩어헤드 컷이 여기 종속.
+- 외부 응답은 `../shared/contracts` 로 파싱하고 결측·stale 을 0 으로 강등하지 않는다.
+
+## 상태 파일 (`../shared/paths.py` · `../shared/us_paths.py`)
+
+KR: `market_ohlcv_cache_dir()`, `krx_supply_short_cache_dir()`, `krx_short_balance_ledger_dir()`, `kis_sector_master_cache_path()`, `kr_liquidity_floor_path()`, `index_history_cache_path()`
+US: `us_market_ohlcv_cache_dir()`, `us_universe_master_cache_path()`, `us_cik_map_cache_path()`, `us_sec_facts_dir()`, `us_breadth_daily_path()`, `us_8k_event_index_path()`
+
+## 테스트
+
+`tests/unit/` — `test_market_session.py`, `test_us_session.py`, `test_kr_tick.py`, `test_us_tick.py`, `test_quant_cost_model.py`(KR), `test_us_cost_model.py`, `test_krx_universe.py`, `test_universe_filter.py`, `test_market_context_builder.py`, `test_{kis,krx,dart,sec}_*.py` 다수
+
+## 알려진 한계
+
+- US 스캔 시세는 yfinance(비공식 API)에 의존한다. 주문 계약은 KIS 해외, US 주문 러너는 현재 미기동.
+- 개별 소스의 rate-limit·키 요구는 각 모듈 docstring에 있다. 실제 키 보유 여부는 `미확인`.
+
+## 관련 문서
+
+`../../ARCHITECTURE.md` §4 · `../../STRATEGY.md` · `../../PLAN.md`

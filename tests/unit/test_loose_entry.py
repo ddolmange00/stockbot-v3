@@ -5,8 +5,9 @@ import math
 from datetime import UTC, datetime
 
 import pytest
-from trade.entry.entry_decider import TriggerIntent
-from trade.entry.loose_entry import (
+
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.entry.loose_entry import (
     ApproachSide,
     EntryGeometry,
     LooseEntryParams,
@@ -17,7 +18,7 @@ from trade.entry.loose_entry import (
     decide_loose_entry,
     load_loose_entry_params,
 )
-from trade.entry.watch.models import Archetype, WatchResult
+from stockbot.entry.watch.models import Archetype, WatchResult
 
 _BANDS = {Archetype.BREAKOUT: 3.0, Archetype.RECLAIM: 1.5, Archetype.PULLBACK: 1.0}
 

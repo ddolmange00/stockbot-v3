@@ -11,7 +11,7 @@ import os
 import time
 from pathlib import Path
 
-from dashboard.eod_review_reader import EodReviewReader
+from stockbot.surface.dashboard.eod_review_reader import EodReviewReader
 
 _BRIEF = {
     "kst_date": "2026-09-04",

@@ -1,28 +1,28 @@
 # V3 아키텍처 원칙 (상세)
 
-> 2026-07-19 현재 `trade/` 단일 KR 코어와 분리된 운영 표면 기준.
+> 단일 패키지 `stockbot/` 기준(폴더 순서 = 매매 흐름 순서, 시장별 세부 = `markets/kr`·`markets/us`).
 
 ## 프로세스 토폴로지 (D1 — owner 승인 2026-07-11)
 
 | 프로세스 | 진입점 | 역할 | 키 | 가드 |
 |---|---|---|---|---|
-| **trade 러너** (단일) | `trade.infra.runner` | 스캔 in-process(_SCAN_SLOTS)+진입·집행·관리·측정·표면 export | KIS 전체(env/trade.env) | TraderEnvGuard + 발주 4중 방어 |
-| discord 표면 | `surface.discord.main` | 봇 명령·브리핑(표시 전용) | **무키(KIS_* 전부 금지)** | SurfaceEnvGuard |
-| dashboard | `dashboard.app` | 웹 표시(export 직독) | 무키 | (read-only) |
+| **trade 러너** (단일) | `stockbot.app.runner` | 스캔 in-process(_SCAN_SLOTS)+진입·집행·관리·측정·표면 export | KIS 전체(env/trade.env) | TraderEnvGuard + 발주 4중 방어 |
+| discord 표면 | `stockbot.surface.discord.main` | 봇 명령·브리핑(표시 전용) | **무키(KIS_* 전부 금지)** | SurfaceEnvGuard |
+| dashboard | `stockbot.surface.dashboard.app` | 웹 표시(export 직독) | 무키 | (read-only) |
 | EOD 스크립트 | run_daily_digest·run_eod_verdict·run_eod_cohort·run_retention (launchd) | 측정·정리 배치 | 읽기 위주 | 각 스크립트 |
 
 - 구 "스캐너 프로세스에 계좌키 금지" 프로세스-분리 방화벽은 **폐지**(D1). 실거래 안전 = trade 프로세스 안
   4중 방어가 전담: ①발주 게이트(prod ∧ ENABLE_TRADING ∧ CONFIRM_LIVE_TRADING 3중, 기본 잠김) ②kill_switch
-  ③risk 단일 초크포인트 ④발주 유일 지점 1곳(trade/execute).
-- **표면 경계**: 표면→코어 = 요청 마커 파일(`trade.infra.surface_requests` — /scan refresh·/watch_add·
-  /watch_remove)만. 코어→표면 = export 스냅샷(`trade.infra.surface_export` → data/observe)만.
+  ③risk 단일 초크포인트 ④발주 유일 지점 1곳(stockbot/execution).
+- **표면 경계**: 표면→코어 = 요청 마커 파일(`stockbot.surface.surface_requests` — /scan refresh·/watch_add·
+  /watch_remove)만. 코어→표면 = export 스냅샷(`stockbot.surface.surface_export` → data/observe)만.
   진입 권위는 시나리오 큐 in-process이며 candidate export는 표시·측정용이다.
-- 경계 강제 = `tests/unit/test_process_boundary.py`: trade 코어 ↛ surface.discord ·
-  surface.discord ↛ order-path(execute·risk·infra.runtime·runner·scan_runner).
-- `surface.telegram`은 별도 프로세스가 아니라 코어가 주입받는 in-process 알림 sink(전송 구현체)다 —
-  채널중립 코어는 `trade/infra/notify.py`(durable-before-notify).
+- 경계 강제 = `tests/unit/test_process_boundary.py`: 코어 ↛ stockbot.surface.discord ·
+  surface ↛ order-path(execution·risk·app.runtime·app.runner·app.scan.scan_runner).
+- `stockbot.surface.telegram`은 별도 프로세스가 아니라 코어가 주입받는 in-process 알림 sink(전송 구현체)다 —
+  채널중립 코어는 `stockbot/surface/notify.py`(durable-before-notify).
 
-## 스캐너 Funnel 구조 (trade/observe)
+## 스캐너 Funnel 구조 (stockbot/app/scan · market_data · markets/kr)
 
 Universe → DataQualityGate → LiquidityFilter → CheapScoutEngines
 → CandidateTypeClassifier → EngineRouter → SpecialistEngines
@@ -32,13 +32,13 @@ Universe → DataQualityGate → LiquidityFilter → CheapScoutEngines
 - FILTER: 데이터 품질, 유동성, 스프레드
 - SCOUT: RVOL, ATR, 레벨 근접, 뉴스 존재 (경량)
 - SPECIALIST: ORB, VWAP reclaim, swing breakout (상위 후보만)
-- REALTIME_ENTRY: trade/entry 활성화 층에서만 실행
+- REALTIME_ENTRY: stockbot/entry 활성화 층에서만 실행
 
 점수 통합: 전체 평균 금지 → Family별 대표 점수 (liquidity/volume/trend/level/event/regime/risk/playbook)
-후보 표시 = **2단 라벨**(①스캔 전략 ②유력 진입 전략 — 스캔→진입 정합 매트릭스 `trade/strategy/matrix.py` 단일 SSOT, D3).
+후보 표시 = **2단 라벨**(①스캔 전략 ②유력 진입 전략 — 스캔→진입 정합 매트릭스 `stockbot/strategies/matrix.py` 단일 SSOT, D3).
 LLM 엔진: scout_score 충분한 상위 후보에만 적용 (전체 종목 금지)
 
-## 진입 상태 흐름 (trade/entry — 권위 원장 = 시나리오 큐, S4/S5)
+## 진입 상태 흐름 (stockbot/entry — 권위 원장 = 시나리오 큐 stockbot/scenario, S4/S5)
 
 ```
 CONTEXT_ONLY → ACTIVATION_PENDING → ACTIVATED → ARMED
@@ -77,21 +77,24 @@ LLM 출력: 반드시 JSON schema 검증. illegal action → 무시 + 로그만.
 ## 의존성 방향 (단방향)
 
 ```
-trade/shared/  (기저 — 프로젝트-내 상위 레이어 의존 0 · third-party[httpx 등] 허용)
+stockbot/shared/  (기저 — 프로젝트-내 상위 레이어 의존 0 · third-party[httpx 등] 허용)
     ↑
-trade/{observe,levels,strategy,entry,risk,execute,manage,learn,infra}  (코어)
+stockbot/{market_data,structure,markets/kr,markets/us}  → strategies → scenario·entry·position·risk
+    → execution·portfolio → learning·analysis → app  (코어, 폴더 순서 = 매매 흐름 순서)
     ↑                                      ↑
-surface/{discord,telegram} · dashboard/    data/ 4계층 (state·ledger·learning·observe —
-  (표면: trade.shared 유틸·contracts·        경로 SSOT = trade/shared/paths.py, crash-only)
-   learn 판독층만 소비, 실행 로직 금지)
+stockbot/surface/{dashboard,discord,telegram}   data/ 4계층 (state·ledger·learning·observe —
+  (표면: stockbot.shared 유틸·contracts·     경로 SSOT = stockbot/shared/paths.py, crash-only)
+   learning 판독층만 소비, 실행 로직 금지)
 ```
 
 - `data/inbox/`(2026-08-05 신설)는 위 4계층과 **성격이 다른 입력 자리**다: 4계층은 전부 봇 산출물이고
   인박스는 **owner 가 넣은 원본 자산**(증권사 리포트 PDF)이라 봇이 지우지 않는다(처리 후
   `processed/` 이동만). 파생 산출물은 계속 4계층(`data/observe/broker_reports/`)에 쓴다 —
-  경로 SSOT 는 동일하게 `trade/shared/paths.py`.
-- trade 코어 ↛ surface.discord (러너는 headless 가동 가능해야 함).
-- surface ↛ trade.{execute,risk,infra.runtime,infra.runner,infra.scan_runner} (무주문능력 floor).
-- "기저 의존 0"의 정확한 의미 = **프로젝트-내 상위 레이어 비의존**(trade/shared는 코어·표면을 절대
-  import하지 않음). third-party 라이브러리는 허용 — read-only KIS 스택(`trade/shared/kis/`)이 httpx에
+  경로 SSOT 는 동일하게 `stockbot/shared/paths.py`.
+- 코어 ↛ stockbot.surface.discord (러너는 headless 가동 가능해야 함).
+- surface ↛ stockbot.{execution,risk,app.runtime,app.runner,app.scan.scan_runner} (무주문능력 floor).
+- US 코드(`stockbot/markets/us`, `us_*` 모듈) ↛ `stockbot.markets.kr.kr_tick`·`cost_model`·`stockbot.surface`
+  (`tests/unit/test_us_layer_boundary.py`).
+- "기저 의존 0"의 정확한 의미 = **프로젝트-내 상위 레이어 비의존**(stockbot/shared는 코어·표면을 절대
+  import하지 않음). third-party 라이브러리는 허용 — read-only KIS 스택(`stockbot/shared/kis/`)이 httpx에
   의존해도 규칙 위반이 아니다.

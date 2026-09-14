@@ -10,27 +10,28 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.exit_attribution import trade_event_partition_paths
-from trade.learn.exit_attribution.exit_reason_map import map_exit_reason
-from trade.manage.news_invalidation import (
+
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.learning.exit_attribution import trade_event_partition_paths
+from stockbot.learning.exit_attribution.exit_reason_map import map_exit_reason
+from stockbot.markets.kr.signals.dart_disclosure import (
+    DisclosureRecord,
+    assess_recent_disclosures,
+)
+from stockbot.position.news_invalidation import (
     DEFAULT_NEWS_CHECK_INTERVAL_SEC,
     NewsDisclosureMonitor,
     NewsInvalidationParams,
     evaluate_news_invalidation,
     positive_catalyst_severity,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.contracts.trade_journal import ExitReason, ExitTier
-from trade.strategy.signals.fundamentals.dart_disclosure import (
-    DisclosureRecord,
-    assess_recent_disclosures,
-)
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.contracts.trade_journal import ExitReason, ExitTier
 
 from ._shadow_keys import _has_pos, _jk, _pos
 

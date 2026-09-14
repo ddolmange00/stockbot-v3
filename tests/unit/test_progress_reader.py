@@ -14,7 +14,7 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 
-from dashboard.progress_reader import (
+from stockbot.surface.dashboard.progress_reader import (
     ProgressReader,
     _eod_close_asof_to_utc,
     _index_history_gap_report,
@@ -33,7 +33,7 @@ def _write(path, text=""):
 def _make_repo(tmp_path):
     root = tmp_path
     # observe 계층 — candidates_dir 산출물 있음(신선) + 참조되는 top-level def 1개 + 미참조 1개.
-    _write(root / "trade" / "observe" / "scan.py", (
+    _write(root / "stockbot" / "market_data" / "scan.py", (
         "def build_candidates():\n"
         "    return []\n\n"
         "def orphan_function():\n"
@@ -41,8 +41,8 @@ def _make_repo(tmp_path):
         "def _private_helper():\n"
         "    return None\n"
     ))
-    _write(root / "trade" / "observe" / "consumer.py", (
-        "from trade.observe.scan import build_candidates\n\n"
+    _write(root / "stockbot" / "market_data" / "consumer.py", (
+        "from stockbot.app.scan.scan import build_candidates\n\n"
         "def use_it():\n"
         "    return build_candidates()\n"
     ))
@@ -52,22 +52,22 @@ def _make_repo(tmp_path):
     )
 
     # risk 계층 — kill_switch.json 산출물 없음(미가동 케이스) + 자백형 dead-code 주석 1건.
-    _write(root / "trade" / "risk" / "kill_switch.py", (
+    _write(root / "stockbot" / "risk" / "kill_switch.py", (
         "# LEGACY_ENV_LOADER 는 프로덕션 호출부 0 = dead config 라 미배선(원칙 D).\n"
         "def activate():\n"
         "    return True\n"
     ))
 
     # manage 계층 — 산출물이 오래됨(정체 케이스, mtime 을 뒤에서 과거로 되돌린다).
-    _write(root / "trade" / "manage" / "position_store.py", "def save():\n    return None\n")
+    _write(root / "stockbot" / "position" / "position_store.py", "def save():\n    return None\n")
     _write(root / "data" / "state" / "paper" / "runtime_state.json", json.dumps({}))
 
     # levels 계층 — 코드는 있으나 산출물 spec 자체가 None(매핑 미정의) 케이스 확인용 코드만 필요.
-    _write(root / "trade" / "levels" / "level_map.py", "def build_level_map():\n    return {}\n")
+    _write(root / "stockbot" / "structure" / "level_map.py", "def build_level_map():\n    return {}\n")
 
     # tests/ — observe 계층 참조 카운트용.
-    _write(root / "tests" / "test_observe.py", "from trade.observe import scan\n")
-    _write(root / "tests" / "test_unrelated.py", "from trade.risk import kill_switch\n")
+    _write(root / "tests" / "test_observe.py", "from stockbot.market_data import scan\n")
+    _write(root / "tests" / "test_unrelated.py", "from stockbot.risk import kill_switch\n")
 
     # counterfactual trade_events 파티션 — 계측 완결성 섹션.
     events = [
@@ -113,7 +113,7 @@ def test_layers_section_reports_code_tests_artifact_and_verdict(tmp_path):
     observe = by_layer["observe"]
     assert observe["code_files"] == 2
     assert observe["code_lines"] > 0
-    assert observe["test_files_referencing"] == 1  # test_observe.py 만 trade.observe 참조
+    assert observe["test_files_referencing"] == 1  # test_observe.py 만 stockbot.app.scan 참조
     assert observe["artifact"]["file_count"] == 1
     assert observe["artifact"]["latest_file"] == "data/observe/candidates/KR_INTRADAY_2026-07-21.json"
     assert observe["verdict"] == "가동"  # 방금 write 했으므로 mtime = now
@@ -157,7 +157,7 @@ def test_self_confessed_dead_code_hits_keyword_line(tmp_path):
     rep = reader.report()
 
     hits = rep["defects"]["self_confessed_dead_code"]
-    matched = [h for h in hits if h["file"] == "trade/risk/kill_switch.py"]
+    matched = [h for h in hits if h["file"] == "stockbot/risk/kill_switch.py"]
     assert len(matched) == 1
     assert matched[0]["line"] == 1
     assert "dead config" in matched[0]["text"]

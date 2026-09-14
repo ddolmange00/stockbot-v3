@@ -10,12 +10,13 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.kis_sector_master import (
+
+from stockbot.markets.kr.sources.kis_sector_master import (
     KisSectorRow,
     KisValueRow,
     ValueMetrics,
 )
-from trade.strategy.ranking.sector_peers import (
+from stockbot.strategies.ranking.sector_peers import (
     UNCLASSIFIED_SECTOR_CODE,
     build_sector_peer_standing,
 )

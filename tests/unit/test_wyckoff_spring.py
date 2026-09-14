@@ -6,10 +6,10 @@ WyckoffSpringParams 기본값 그대로 검증(shadow 보정 대상 값 자체�
 """
 from __future__ import annotations
 
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-from trade.strategy.signals.specialists.adapters.cohort import wyckoff_spring_engine
-from trade.strategy.signals.specialists.wyckoff_spring import (
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
+from stockbot.strategies.signals.specialists.adapters.cohort import wyckoff_spring_engine
+from stockbot.strategies.signals.specialists.wyckoff_spring import (
     WYCKOFF_SPRING_DETECTED,
     WYCKOFF_SPRING_TESTED,
     detect_wyckoff_spring,

@@ -9,9 +9,9 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
-from trade.shared.contracts.candidate_schema import SLEEVES
 
-from us_trade.strategy.us_catalog import (
+from stockbot.shared.contracts.candidate_schema import SLEEVES
+from stockbot.strategies.us_catalog import (
     US_INVALIDATION_ANCHORS,
     US_LEDGER_SLEEVES,
     US_SEED_SLEEVES,
@@ -150,7 +150,7 @@ def test_declaration_revision_is_blind_to_geometry_but_tracks_horizon():
     조정해도 과거 표본이 통째로 UNKNOWN 이 된다 — 실제로 DK-18 S4 의 필드 추가가 시드 3종의
     strategy_revision 을 전부 바꿨다. 아래는 그 두 값이 서로 다른 것에 반응함을 고정한다.
     """
-    from us_trade.infra.us_shadow_approval import strategy_revision
+    from stockbot.app.us_shadow_approval import strategy_revision
 
     tweaked = tuple(
         dataclasses.replace(seed, stop_buffer_range=seed.stop_buffer_range + 0.01)
@@ -224,7 +224,7 @@ class TestEntryBranchDeclarations:
             _seed(wait_policy="WAIT_A_BIT")
 
     def test_invalidation_tokens_must_be_registered_with_a_real_candidate_level(self):
-        from trade.shared.contracts.candidate_schema import KeyLevels
+        from stockbot.shared.contracts.candidate_schema import KeyLevels
 
         with pytest.raises(ValueError, match="unknown invalidation_token"):
             _seed(invalidation_token="vibes_lost")
@@ -321,7 +321,7 @@ class TestEventDrivenSeedPriority:
 
     def test_playbook_reuses_the_shared_vocabulary(self):
         """신조어 0 — S01 과 같은 playbook 을 쓰되 귀속 키는 strategy_id 라 축이 섞이지 않는다."""
-        from trade.shared.contracts.candidate_schema import PLAYBOOKS
+        from stockbot.shared.contracts.candidate_schema import PLAYBOOKS
 
         by_id = {seed.strategy_id: seed for seed in US_STRATEGY_SEEDS}
         assert by_id["US-S05_EVENT_CONTINUATION"].playbook == "EVENT_CONTINUATION"

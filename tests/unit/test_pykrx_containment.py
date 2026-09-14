@@ -30,7 +30,7 @@ import tokenize
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
-_SCAN_DIRS = ("trade", "dashboard", "surface", "us_trade", "scripts", "tests")
+_SCAN_DIRS = ("stockbot", "scripts", "tests")
 # 이 가드 파일 자체는 금지 토큰을 **검사 대상 이름으로** 들고 있으므로 스캔에서 뺀다.
 _SELF = "tests/unit/test_pykrx_containment.py"
 _IMPORT_RE = re.compile(r"^\s*(?:from|import)\s+pykrx\b", re.MULTILINE)
@@ -40,8 +40,8 @@ _FORBIDDEN_RUNTIME_TOKENS = ("pykrx", "authenticate_krx", "krx_session", "KrxAut
 
 # 삭제된 모듈·스크립트(되살아나면 red). 파일이 다시 생기는 것 자체가 회귀다.
 _DELETED_PATHS = (
-    "trade/observe/providers/krx_session.py",
-    "trade/observe/providers/krx_short_interest.py",
+    "stockbot/observe/providers/krx_session.py",
+    "stockbot/observe/providers/krx_short_interest.py",
     "scripts/probe_krx_auth.py",
     "tests/unit/test_krx_session.py",
 )
@@ -116,7 +116,7 @@ def test_dashboard_surface_never_import_market_data_libraries() -> None:
 
 def test_ticker_name_resolution_uses_the_kis_master_cache() -> None:
     """종목명 해소의 단일 소스 = KIS 종목 마스터 캐시(네트워크 0)."""
-    live_providers = (_ROOT / "trade/observe/orchestration/live_providers.py").read_text(
+    live_providers = (_ROOT / "stockbot/app/scan/live_providers.py").read_text(
         encoding="utf-8"
     )
 

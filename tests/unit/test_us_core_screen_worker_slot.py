@@ -62,7 +62,7 @@ def test_facts_slot_stamps_the_day_and_is_a_noop_on_rerun(monkeypatch, tmp_path)
     assert stamp.is_file()
     assert len(commands) == 1
     command = commands[0]
-    assert command[1:3] == ["-m", "us_trade.observe.providers.sec_facts_store"]
+    assert command[1:3] == ["-m", "stockbot.markets.us.sources.sec_facts_store"]
     assert "--refresh-date" in command
     assert command[command.index("--refresh-date") + 1] == _REFRESH_DATE
     # 미장 계층 루트를 producer 와 같은 해석으로 넘긴다(경로가 갈리면 스크린이 재무를 못 찾는다).

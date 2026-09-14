@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.shared.contracts.us_core_book import (
+
+from stockbot.shared.contracts.us_core_book import (
     SIDE_BUY,
     SIDE_SELL,
     US_CORE_BOOK_MISSING,
@@ -88,7 +89,7 @@ def test_symbol_whitespace_is_rejected_not_normalized():
 # ── 2. 비용·슬리피지 ──────────────────────────────────────────────────────────────────
 def test_leg_cost_uses_the_us_cost_model_for_both_sides():
     """매수 = 위탁수수료만 · 매도 = 수수료 + SEC fee + TAF(주당). 산식 SSOT = us_cost_model."""
-    from trade.shared.quant.us_cost_model import DEFAULT_US_COST, buy_cost_usd, sell_cost_usd
+    from stockbot.markets.us.us_cost_model import DEFAULT_US_COST, buy_cost_usd, sell_cost_usd
 
     assert us_leg_cost_usd(SIDE_BUY, 100.0, 10) == buy_cost_usd(100.0, 10, DEFAULT_US_COST)
     assert us_leg_cost_usd(SIDE_SELL, 100.0, 10) == sell_cost_usd(100.0, 10, DEFAULT_US_COST)
@@ -307,7 +308,7 @@ def test_status_receipt_read_is_never_fatal(tmp_path):
 # ── 5. KR 형제와의 계약 정합(드리프트 잠금) ────────────────────────────────────────────
 def test_field_names_mirror_the_kr_core_book_contract():
     """통화 접미사만 다르고 **필드 이름·순서가 같다** — 두 시장 원장을 같은 자로 읽기 위한 대칭."""
-    from trade.shared.contracts.core_book import CoreBook, CoreFill, CoreHolding
+    from stockbot.shared.contracts.core_book import CoreBook, CoreFill, CoreHolding
 
     def _norm(cls) -> list[str]:
         return [f.replace("_krw", "_X").replace("_usd", "_X") for f in cls.__dataclass_fields__]
@@ -326,7 +327,7 @@ def test_us_contract_never_imports_the_kr_cost_kernel():
     import ast
     from pathlib import Path
 
-    src = Path(__file__).resolve().parents[2] / "trade" / "shared" / "contracts" / "us_core_book.py"
+    src = Path(__file__).resolve().parents[2] / "stockbot" / "shared" / "contracts" / "us_core_book.py"
     tree = ast.parse(src.read_text(encoding="utf-8"), filename=str(src))
     mods: list[str] = []
     for node in ast.walk(tree):
@@ -334,8 +335,8 @@ def test_us_contract_never_imports_the_kr_cost_kernel():
             mods += [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             mods.append(node.module)
-    assert "trade.shared.quant.cost_model" not in mods
-    assert "trade.shared.utils.kr_tick" not in mods
-    assert "trade.shared.quant.us_cost_model" in mods
+    assert "stockbot.markets.kr.cost_model" not in mods
+    assert "stockbot.markets.kr.kr_tick" not in mods
+    assert "stockbot.markets.us.us_cost_model" in mods
     # 기저 계층 규율: 상위 레이어·us_trade 실행 계층을 끌어오지 않는다.
-    assert not [m for m in mods if m.startswith(("us_trade", "dashboard", "surface"))]
+    assert not [m for m in mods if m.startswith(("stockbot.surface",))]

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from trade.risk.kill_switch import KillSwitch, read_active
+from stockbot.risk.kill_switch import KillSwitch, read_active
 
 
 def _path(tmp_path):
@@ -187,8 +187,8 @@ def test_deactivate_tolerates_corrupt_non_utf8_state(tmp_path):
 
 def test_resolve_kill_switch_path_is_absolute(tmp_path, monkeypatch):
     # audit 2026-06-10: 상대 DATA_STATE_DIR도 절대경로로 resolve(cwd마다 다른 파일 → fail-OPEN 차단).
-    from trade.infra.runtime.order_loop import _resolve_kill_switch_path
-    from trade.shared.utils.env_loader import Settings
+    from stockbot.app.runtime.order_loop import _resolve_kill_switch_path
+    from stockbot.shared.utils.env_loader import Settings
 
     monkeypatch.chdir(tmp_path)
     s = Settings({"DATA_STATE_DIR": "data/state"}, "test")
@@ -203,8 +203,8 @@ def test_resolve_kill_switch_path_is_absolute(tmp_path, monkeypatch):
 # -- read_pause_active (조작 레이어 B-2, 2026-07-19 — kill read_active 동형 fail-safe) --
 
 def test_read_pause_active_matrix(tmp_path):
-    from trade.risk.kill_switch import read_pause_active
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.risk.kill_switch import read_pause_active
+    from stockbot.shared.utils.atomic_json import write_json
     p = tmp_path / "entry_pause.json"
     # MISSING = 정상(pause 아님)
     assert read_pause_active(p) is False
@@ -227,8 +227,8 @@ def test_read_pause_active_matrix(tmp_path):
 def test_dashboard_kill_payload_parity(tmp_path):
     """조작 레이어 B-1: 대시보드가 write 하는 kill 페이로드가 KillSwitch/read_active 와 형식 호환
     (스키마 드리프트 기계 고정 — 대시보드는 KillSwitch 를 import 못 하므로[경계] dict 직접 write)."""
-    from trade.risk.kill_switch import read_active
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.risk.kill_switch import read_active
+    from stockbot.shared.utils.atomic_json import write_json
     p = tmp_path / "kill_switch.json"
     # 대시보드 ON 페이로드(activate 형식과 동일 키)
     write_json(p, {"active": True, "reason": "operator:dashboard — panic", "activated_at": "2026-07-19T00:00:00+00:00"})

@@ -6,10 +6,13 @@ bsop_hour)로 newest→oldest 파싱·fail-soft·honest-None·systemic-failure b
 from __future__ import annotations
 
 import pytest
-from trade.observe.providers.kis_frgnmem_provider import KisForeignMemberProvider
-from trade.shared.kis.auth import KisAuthError
-from trade.shared.kis.client import KisApiError
-from trade.strategy.signals.flow_signals.foreign_member_trend import compute_foreign_member_trend
+
+from stockbot.markets.kr.sources.kis_frgnmem_provider import KisForeignMemberProvider
+from stockbot.shared.kis.auth import KisAuthError
+from stockbot.shared.kis.client import KisApiError
+from stockbot.strategies.signals.flow_signals.foreign_member_trend import (
+    compute_foreign_member_trend,
+)
 
 
 class _FakeClient:

@@ -9,31 +9,32 @@ from __future__ import annotations
 from typing import ClassVar
 
 import pytest
-from trade.application.broker_report_intake import (
+
+from stockbot.analysis.broker_report_intake import (
     _first_date,
     match_symbol,
     summarize_report_text,
 )
-from trade.application.knowledge_base import (
+from stockbot.analysis.knowledge_base import (
     REFERENCE_BLOCK_KEY,
     knowledge_reference_block,
     register_knowledge,
     search_knowledge,
 )
-from trade.application.position_advisor import validate_advice
-from trade.application.quote_poll import (
+from stockbot.analysis.position_advisor import validate_advice
+from stockbot.analysis.quote_poll import (
     MAX_ACTIVE_WATCHES,
     _validity,
     load_active_watches,
     quotes_snapshot,
     write_watch_marker,
 )
-from trade.shared.contracts.knowledge_item import (
+from stockbot.shared.contracts.knowledge_item import (
     KNOWLEDGE_KIND_STRATEGY_NOTE,
     KNOWLEDGE_KIND_SYMBOL_THESIS,
     KnowledgeItem,
 )
-from trade.shared.utils.text_hygiene import injection_reason, normalize_for_hygiene
+from stockbot.shared.utils.text_hygiene import injection_reason, normalize_for_hygiene
 
 _NOW = "2026-08-05T00:00:00+00:00"
 
@@ -76,7 +77,7 @@ def test_normal_trading_language_is_not_flagged(text):
 
 
 def test_normalization_folds_width_and_zero_width():
-    assert normalize_for_hygiene("ｉｇｎｏｒｅ") == "ignore"  # noqa: RUF001 - 전각 payload
+    assert normalize_for_hygiene("ｉｇｎｏｒｅ") == "ignore"  # noqa: RUF001
     assert normalize_for_hygiene("ig​nore") == "ignore"
     assert normalize_for_hygiene("A﻿B") == "AB"
 
@@ -234,8 +235,8 @@ def test_out_of_band_change_is_labelled_invalid():
 
 
 def test_snapshot_marks_outliers_for_the_screen(tmp_path):
-    from trade.shared.paths import quote_poll_path
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.paths import quote_poll_path
+    from stockbot.shared.utils.atomic_json import write_json
 
     write_json(quote_poll_path(tmp_path), {
         "schema_version": "quote_poll.v1", "generated_at_utc": _NOW,

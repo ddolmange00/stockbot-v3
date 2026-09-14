@@ -7,8 +7,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from surface.discord.formatters.discord_scan_formatter import format_scan_embed
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -17,6 +16,7 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
     Provenance,
 )
+from stockbot.surface.discord.formatters.discord_scan_formatter import format_scan_embed
 
 NOW = datetime(2026, 6, 1, 3, 30, tzinfo=UTC)
 

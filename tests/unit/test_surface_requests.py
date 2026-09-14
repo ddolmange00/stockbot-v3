@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
-import trade.infra.surface_requests as sr
+import stockbot.surface.surface_requests as sr
 
 
 def _fixed_clock(monkeypatch, seconds: list[int]) -> None:

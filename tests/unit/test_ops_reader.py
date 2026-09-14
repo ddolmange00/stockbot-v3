@@ -52,12 +52,12 @@ def _fake_ps(
             return _cp(f"p{pid}\nfcwd\nn{cwd}\n" if cwd else "", returncode=0 if cwd else 1)
         raise AssertionError(f"unexpected command: {argv}")
 
-    monkeypatch.setattr("dashboard.ops_reader._run_command", run)
+    monkeypatch.setattr("stockbot.surface.dashboard.ops_reader._run_command", run)
     monkeypatch.setattr(
-        "dashboard.ops_reader._proc_parent_pid", lambda pid: (parents or {}).get(pid)
+        "stockbot.surface.dashboard.ops_reader._proc_parent_pid", lambda pid: (parents or {}).get(pid)
     )
     monkeypatch.setattr(
-        "dashboard.ops_reader._proc_listen_ports", lambda pid: (ports or {}).get(pid, [])
+        "stockbot.surface.dashboard.ops_reader._proc_listen_ports", lambda pid: (ports or {}).get(pid, [])
     )
 
 
@@ -66,7 +66,7 @@ def _reader(
     self_pid: int | None = None, parents: dict[int, int] | None = None,
     ports: dict[int, list[int]] | None = None,
 ):
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     _fake_ps(monkeypatch, rows, fail_scan=fail_scan, parents=parents, ports=ports)
     state = tmp_path / "state"
@@ -92,8 +92,8 @@ def test_dead_pid_heartbeat_is_corrected_to_dead(tmp_path, monkeypatch):
 
 def test_duplicate_processes_include_every_instance(tmp_path, monkeypatch):
     rows = [
-        (6138, "/opt/homebrew/bin/python -m dashboard.app", str(tmp_path), "01:20", "Tue Jul 21 08:00:00 2026"),
-        (26673, f"/usr/bin/python3 -m dashboard.app --root {tmp_path}", "/tmp", "00:40", "Tue Jul 21 08:40:00 2026"),
+        (6138, "/opt/homebrew/bin/python -m stockbot.surface.dashboard.app", str(tmp_path), "01:20", "Tue Jul 21 08:00:00 2026"),
+        (26673, f"/usr/bin/python3 -m stockbot.surface.dashboard.app --root {tmp_path}", "/tmp", "00:40", "Tue Jul 21 08:40:00 2026"),
     ]
     reader, _ = _reader(tmp_path, monkeypatch, rows)
 
@@ -108,11 +108,11 @@ def test_windows_venv_parent_child_is_one_instance_and_residual_server_is_found(
     tmp_path, monkeypatch
 ):
     current = (
-        f"{tmp_path}/.venv/Scripts/python.exe -m dashboard.app"
+        f"{tmp_path}/.venv/Scripts/python.exe -m stockbot.surface.dashboard.app"
     )
     residual = (
         f'{tmp_path}/.venv/Scripts/python.exe -c "import uvicorn; '
-        'from dashboard.app import create_app; uvicorn.run(create_app(), port=9127)"'
+        'from stockbot.surface.dashboard.app import create_app; uvicorn.run(create_app(), port=9127)"'
     )
     worker = f"{tmp_path}/.venv/Scripts/pythonw.exe scripts/ops/stock_analysis_worker.py"
     rows = [
@@ -154,7 +154,7 @@ def test_windows_venv_parent_child_is_one_instance_and_residual_server_is_found(
 
 
 def test_single_windows_venv_chain_is_not_a_duplicate(tmp_path, monkeypatch):
-    command = f"{tmp_path}/.venv/Scripts/python.exe -m dashboard.app"
+    command = f"{tmp_path}/.venv/Scripts/python.exe -m stockbot.surface.dashboard.app"
     worker = f"{tmp_path}/.venv/Scripts/pythonw.exe scripts/ops/stock_analysis_worker.py"
     rows = [
         (10, command, str(tmp_path), "01:00", "Tue Jul 21 08:59:00 2026"),
@@ -191,7 +191,7 @@ def test_stale_pidfile_is_explicit(tmp_path, monkeypatch):
 
 
 def test_process_without_pidfile_is_orphan(tmp_path, monkeypatch):
-    rows = [(77, "/venv/python -m trade.infra.runner", str(tmp_path), "02:00", "Tue Jul 21 07:00:00 2026")]
+    rows = [(77, "/venv/python -m stockbot.app.runner", str(tmp_path), "02:00", "Tue Jul 21 07:00:00 2026")]
     reader, _ = _reader(tmp_path, monkeypatch, rows)
 
     orphans = reader.snapshot()["pidfiles"]["orphans"]
@@ -216,7 +216,7 @@ def test_ps_failure_is_fail_soft_and_does_not_fabricate_dead(tmp_path, monkeypat
 
 
 def test_foreign_project_process_is_not_misattributed(tmp_path, monkeypatch):
-    rows = [(91, "/usr/bin/python3 -m dashboard.app", "/Users/ljm/CRYPTO_PROJECT", "01:00", "Tue Jul 21 08:00:00 2026")]
+    rows = [(91, "/usr/bin/python3 -m stockbot.surface.dashboard.app", "/Users/ljm/CRYPTO_PROJECT", "01:00", "Tue Jul 21 08:00:00 2026")]
     reader, _ = _reader(tmp_path, monkeypatch, rows)
 
     processes = reader.snapshot()["processes"]
@@ -228,7 +228,7 @@ def test_foreign_project_process_is_not_misattributed(tmp_path, monkeypatch):
 
 def test_ops_api_response_schema(tmp_path, monkeypatch):
     _fake_ps(monkeypatch, [])
-    from dashboard.app import create_app
+    from stockbot.surface.dashboard.app import create_app
 
     state = tmp_path / "state"
     logs = tmp_path / "logs"
@@ -264,16 +264,16 @@ def test_live_unrelated_pid_is_foreign_not_dead(tmp_path, monkeypatch):
 
 
 def test_non_runtime_command_mentioning_module_is_rejected(tmp_path, monkeypatch):
-    rows = [(444, f"/usr/bin/rg dashboard.app {tmp_path}", str(tmp_path), "00:01", "Tue Jul 21 08:00:00 2026")]
+    rows = [(444, f"/usr/bin/rg stockbot.surface.dashboard.app {tmp_path}", str(tmp_path), "00:01", "Tue Jul 21 08:00:00 2026")]
     reader, _ = _reader(tmp_path, monkeypatch, rows)
 
     assert all(not role["processes"] for role in reader.snapshot()["processes"]["roles"])
 
 
 def test_process_that_exits_after_scan_is_not_alive_or_pidfile_match(tmp_path, monkeypatch):
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
-    rows = [(555, "/venv/python -m trade.infra.runner", str(tmp_path), "", "")]
+    rows = [(555, "/venv/python -m stockbot.app.runner", str(tmp_path), "", "")]
     _fake_ps(monkeypatch, rows, dead_uptime={555})
     state = tmp_path / "state"
     state.mkdir()
@@ -292,7 +292,7 @@ def test_process_that_exits_after_scan_is_not_alive_or_pidfile_match(tmp_path, m
 
 
 def test_unknown_pidfile_cannot_hide_launcher_orphan(tmp_path, monkeypatch):
-    rows = [(666, "/venv/python -m trade.infra.runner", str(tmp_path), "01:00", "Tue Jul 21 08:00:00 2026")]
+    rows = [(666, "/venv/python -m stockbot.app.runner", str(tmp_path), "01:00", "Tue Jul 21 08:00:00 2026")]
     reader, _ = _reader(tmp_path, monkeypatch, rows)
     (tmp_path / ".run").mkdir()
     (tmp_path / ".run" / "unrelated.pid").write_text("666")
@@ -304,10 +304,10 @@ def test_unknown_pidfile_cannot_hide_launcher_orphan(tmp_path, monkeypatch):
 
 
 def test_argv_summary_masks_broad_secret_names():
-    from dashboard.ops_reader import _argv_summary
+    from stockbot.surface.dashboard.ops_reader import _argv_summary
 
     out = _argv_summary(
-        "API_KEY=abc123 python -m dashboard.app --client-secret hush123 "
+        "API_KEY=abc123 python -m stockbot.surface.dashboard.app --client-secret hush123 "
         "--access-token=tok123 --env-file /Users/ljm/STOCKBOT_V3/env/trade.env"
     )
 
@@ -316,11 +316,11 @@ def test_argv_summary_masks_broad_secret_names():
 
 
 def test_per_pid_ps_failure_stays_unknown_and_does_not_count_duplicate(tmp_path, monkeypatch):
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     rows = [
-        (700, "/venv/python -m trade.infra.runner", str(tmp_path), "01:00", "Tue Jul 21 08:00:00 2026"),
-        (701, "/venv/python -m trade.infra.runner", str(tmp_path), "", ""),
+        (700, "/venv/python -m stockbot.app.runner", str(tmp_path), "01:00", "Tue Jul 21 08:00:00 2026"),
+        (701, "/venv/python -m stockbot.app.runner", str(tmp_path), "", ""),
     ]
     _fake_ps(monkeypatch, rows, unknown_uptime={701})
     state = tmp_path / "state"
@@ -349,7 +349,7 @@ def test_per_pid_ps_failure_stays_unknown_and_does_not_count_duplicate(tmp_path,
 
 def test_heartbeat_carries_expected_flag_from_surface_snapshot(tmp_path, monkeypatch):
     """expected 는 surface_export(모드→루프) 가 SSOT — 대시보드가 TRADE_MODE 를 재해석하면 이원화."""
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     _fake_ps(monkeypatch, [])
     state = tmp_path / "state"
@@ -372,7 +372,7 @@ def test_heartbeat_carries_expected_flag_from_surface_snapshot(tmp_path, monkeyp
 
 def test_missing_snapshot_yields_unknown_expected_not_false(tmp_path, monkeypatch):
     """스냅샷 부재는 '기대 안 함'이 아니라 **판정 불가**다. false 로 뭉개면 진짜 사고를 info 로 숨긴다."""
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     _fake_ps(monkeypatch, [])
     state = tmp_path / "state"
@@ -396,7 +396,7 @@ def _runtime_rows(reader) -> dict[str, dict]:
 
 
 def test_parse_etime_covers_every_ps_format():
-    from dashboard.ops_reader import _parse_etime
+    from stockbot.surface.dashboard.ops_reader import _parse_etime
 
     assert _parse_etime("01:20") == 80.0                  # mm:ss
     assert _parse_etime("10:01:20") == 36080.0            # hh:mm:ss
@@ -412,7 +412,7 @@ def test_dashboard_row_reports_own_pid_without_argv_matching(tmp_path):
 
     이 테스트 프로세스는 pytest 라 argv 에 ``-m dashboard.app`` 이 없다. 그래도 alive 여야 한다.
     """
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     state = tmp_path / "state"
     state.mkdir()
@@ -426,12 +426,12 @@ def test_dashboard_row_reports_own_pid_without_argv_matching(tmp_path):
 
 def test_source_newer_than_boot_is_flagged_stale(tmp_path):
     """기동 이후 소스가 바뀌면 stale=True + 사유. 이것이 '재기동 필요' 화면 경고의 원천이다."""
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     state = tmp_path / "state"
     state.mkdir()
-    (tmp_path / "dashboard").mkdir()
-    changed = tmp_path / "dashboard" / "app.py"
+    (tmp_path / "stockbot" / "surface" / "dashboard").mkdir(parents=True)
+    changed = tmp_path / "stockbot" / "surface" / "dashboard" / "app.py"
     changed.write_text("x = 1", encoding="utf-8")
     future = time.time() + 3600          # 이 프로세스 기동보다 확실히 나중
     os.utime(changed, (future, future))
@@ -439,17 +439,17 @@ def test_source_newer_than_boot_is_flagged_stale(tmp_path):
     row = _runtime_rows(OpsReader(tmp_path, state_dir=state))["dashboard"]
 
     assert row["code"]["stale"] is True
-    assert row["code"]["newest_file"] == "dashboard/app.py"
+    assert row["code"]["newest_file"] == "stockbot/surface/dashboard/app.py"
     assert "재기동" in row["code"]["stale_reason"]
 
 
 def test_source_older_than_boot_is_not_stale(tmp_path):
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     state = tmp_path / "state"
     state.mkdir()
-    (tmp_path / "dashboard").mkdir()
-    old = tmp_path / "dashboard" / "app.py"
+    (tmp_path / "stockbot" / "surface" / "dashboard").mkdir(parents=True)
+    old = tmp_path / "stockbot" / "surface" / "dashboard" / "app.py"
     old.write_text("x = 1", encoding="utf-8")
     past = time.time() - 86400
     os.utime(old, (past, past))
@@ -462,7 +462,7 @@ def test_source_older_than_boot_is_not_stale(tmp_path):
 
 def test_missing_runner_pidfile_is_honest_not_silent(tmp_path):
     """런처 pidfile 이 없으면 ps 전역 스캔으로 추측하지 않고 미확인 + 사유로 남긴다."""
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     state = tmp_path / "state"
     state.mkdir()
@@ -477,7 +477,7 @@ def test_missing_runner_pidfile_is_honest_not_silent(tmp_path):
 
 def test_runner_pidfile_pointing_at_foreign_process_is_rejected(tmp_path, monkeypatch):
     """PID 가 살아있어도 argv 가 러너 모듈이 아니면 채택하지 않는다(PID 재사용·타 프로젝트 오인 방어)."""
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     state = tmp_path / "state"
     state.mkdir()
@@ -492,7 +492,7 @@ def test_runner_pidfile_pointing_at_foreign_process_is_rejected(tmp_path, monkey
             return _cp("/usr/bin/python -m some.other.project\n")
         return _cp(returncode=1)
 
-    monkeypatch.setattr("dashboard.ops_reader._run_command", fake)
+    monkeypatch.setattr("stockbot.surface.dashboard.ops_reader._run_command", fake)
     row = _runtime_rows(OpsReader(tmp_path, state_dir=state))["trade_runner"]
 
     assert row["alive"] is False
@@ -502,14 +502,14 @@ def test_runner_pidfile_pointing_at_foreign_process_is_rejected(tmp_path, monkey
 
 def test_api_ops_serves_runtime_pid_and_freshness(tmp_path):
     """라우트 계약: PID·기동시각·코드 신선도가 실제로 /api/ops 응답에 실려 나온다."""
-    from dashboard.app import create_app
+    from stockbot.surface.dashboard.app import create_app
 
     state = tmp_path / "state"
     logs = tmp_path / "logs"
     state.mkdir()
     logs.mkdir()
-    (tmp_path / "dashboard").mkdir()
-    source = tmp_path / "dashboard" / "app.py"
+    (tmp_path / "stockbot" / "surface" / "dashboard").mkdir(parents=True)
+    source = tmp_path / "stockbot" / "surface" / "dashboard" / "app.py"
     source.write_text("x = 1", encoding="utf-8")
     # 이 테스트 프로세스(pytest)는 이미 돌고 있으므로, 방금 쓴 파일은 기동보다 **나중**이다.
     # 신선도 계약을 그대로 검증하려면 소스 시각을 명시적으로 기동 이전으로 놓아야 한다.
@@ -538,7 +538,7 @@ def test_api_ops_serves_runtime_pid_and_freshness(tmp_path):
 
 
 def _watchdog_reader(tmp_path: Path, monkeypatch):
-    from dashboard.ops_reader import OpsReader
+    from stockbot.surface.dashboard.ops_reader import OpsReader
 
     _fake_ps(monkeypatch, [])
     state, observe = tmp_path / "state", tmp_path / "observe"

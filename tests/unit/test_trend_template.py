@@ -8,7 +8,8 @@ from __future__ import annotations
 import types
 
 import pytest
-from trade.strategy.signals.specialists.trend_template import (
+
+from stockbot.strategies.signals.specialists.trend_template import (
     TrendTemplateGrade,
     TrendTemplateParams,
     compute_trend_template,

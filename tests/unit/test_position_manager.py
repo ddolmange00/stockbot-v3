@@ -6,7 +6,8 @@ R = 1,000. TP1 (+1R) = 71,000, TP2 (+2R) = 72,000.
 from __future__ import annotations
 
 import pytest
-from trade.manage.models import (
+
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -14,14 +15,14 @@ from trade.manage.models import (
     PositionError,
     PositionState,
 )
-from trade.manage.position_manager import PositionManager
-from trade.manage.stop_manager import (
+from stockbot.position.position_manager import PositionManager
+from stockbot.position.stop_manager import (
     breakeven_stop,
     raise_only,
     structure_trail_lo,
     trail_stop,
 )
-from trade.manage.take_profit_manager import scale_out_qty, tp_target
+from stockbot.position.take_profit_manager import scale_out_qty, tp_target
 
 _RUN = "run-2026-05-29-001"
 _SYM = "005930"
@@ -611,7 +612,7 @@ class TestForecastTrace:
         assert "forecast_trace" in res.to_dict()
 
     def test_trace_none_when_all_conviction_features_off(self):
-        from trade.manage.models import ManageParams
+        from stockbot.position.models import ManageParams
         p = ManageParams(
             winner_conviction_modulated=False, pyramid_conviction_gated=False,
             reverse_signal_enabled=False, dynamic_tp_enabled=False,

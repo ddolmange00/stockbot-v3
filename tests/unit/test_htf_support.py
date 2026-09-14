@@ -3,8 +3,8 @@
 import datetime
 import math
 
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.strategy.signals.specialists.htf_support import compute_htf_support_zone
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.strategies.signals.specialists.htf_support import compute_htf_support_zone
 
 
 def _date(i: int) -> str:

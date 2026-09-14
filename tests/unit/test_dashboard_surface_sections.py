@@ -19,13 +19,13 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from trade.infra.surface_export import _SURFACE_SECTION_KEYS
-from trade.shared.paths import external_broker_snapshot_path
-from trade.shared.utils.atomic_json import write_json
 
-from dashboard import app as app_module
-from dashboard.account_reader import build_account_by_market
-from dashboard.app import _SURFACE_ALWAYS_KEYS, SCREEN_SECTIONS, create_app
+from stockbot.shared.paths import external_broker_snapshot_path
+from stockbot.shared.utils.atomic_json import write_json
+from stockbot.surface.dashboard import app as app_module
+from stockbot.surface.dashboard.account_reader import build_account_by_market
+from stockbot.surface.dashboard.app import _SURFACE_ALWAYS_KEYS, SCREEN_SECTIONS, create_app
+from stockbot.surface.surface_export import _SURFACE_SECTION_KEYS
 
 _SNAPSHOT_NAME = "surface_snapshot.json"
 
@@ -212,7 +212,7 @@ class TestScreenSectionContract:
 
 class TestOpsCache:
     def test_repeated_polls_reuse_one_process_scan(self, client, monkeypatch):
-        from dashboard.ops_reader import OpsReader
+        from stockbot.surface.dashboard.ops_reader import OpsReader
 
         calls = {"n": 0}
 
@@ -231,7 +231,7 @@ class TestOpsCache:
         assert int(second.headers["x-ops-cache-age-ms"]) >= 0
 
     def test_cache_expires_after_the_ttl(self, client, monkeypatch):
-        from dashboard.ops_reader import OpsReader
+        from stockbot.surface.dashboard.ops_reader import OpsReader
 
         calls = {"n": 0}
         clock = {"t": 1000.0}
@@ -252,8 +252,8 @@ class TestOpsCache:
         self, dirs, snapshot_path, tmp_path, monkeypatch
     ):
         """정지/기동 위임 직후의 폴링이 5초짜리 옛 사실을 보여주면 버튼과 배지가 어긋난다."""
-        from dashboard.dev_reader import DevStatusReader
-        from dashboard.ops_reader import OpsReader
+        from stockbot.surface.dashboard.dev_reader import DevStatusReader
+        from stockbot.surface.dashboard.ops_reader import OpsReader
 
         calls = {"n": 0}
 
@@ -458,13 +458,13 @@ class TestAutoRoute:
 def test_reader_files_do_not_import_the_order_path():
     """새 판독기 3종이 order-path·스캔·큐 mutation 에 닿지 않는다(경계 회귀 락)."""
     forbidden = (
-        "trade.execute", "trade.risk", "trade.infra.runtime", "trade.infra.runner",
-        "trade.infra.scan_runner", "trade.infra.scan_orchestration",
-        "trade.observe.orchestration", "trade.entry.scenario_queue",
+        "stockbot.execution", "stockbot.risk", "stockbot.app.runtime", "stockbot.app.runner",
+        "stockbot.app.scan.scan_runner", "stockbot.app.scan.scan_orchestration",
+        "stockbot.app.scan", "stockbot.scenario.scenario_queue",
         # 표면 export producer 는 전이적으로 order-path 를 끌어온다(baseline 부채).
-        "trade.infra.surface_export",
+        "stockbot.surface.surface_export",
     )
-    root = Path(__file__).resolve().parents[2] / "dashboard"
+    root = Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard"
     for name in ("auto_desk_reader.py", "us_entry_deny_reader.py", "account_reader.py"):
         source = (root / name).read_text(encoding="utf-8")
         for module in forbidden:
@@ -474,12 +474,11 @@ def test_reader_files_do_not_import_the_order_path():
 
 def test_reader_ledger_stems_mirror_the_producer_literals():
     """값 미러 drift 락 — 파일명이 갈리면 화면이 빈 원장을 읽고도 "사건 0건"이라 말한다."""
-    from trade.learn.deny_ledger import SCHEMA_VERSION as DENY_SCHEMA
-    from trade.shared.paths import BAND_TRANSITION_LOG_FILENAME, ENTRY_DENY_LOG_FILENAME
-
-    from dashboard import auto_desk_reader, us_entry_deny_reader
-    from us_trade.entry.us_entry_band import US_BAND_TRANSITION_STEM
-    from us_trade.infra.us_shadow_runner import US_SHADOW_BOOK_FILENAME
+    from stockbot.app.us_shadow_runner import US_SHADOW_BOOK_FILENAME
+    from stockbot.entry.us_entry_band import US_BAND_TRANSITION_STEM
+    from stockbot.learning.deny_ledger import SCHEMA_VERSION as DENY_SCHEMA
+    from stockbot.shared.paths import BAND_TRANSITION_LOG_FILENAME, ENTRY_DENY_LOG_FILENAME
+    from stockbot.surface.dashboard import auto_desk_reader, us_entry_deny_reader
 
     assert auto_desk_reader._BAND_STEM["KR"] == Path(BAND_TRANSITION_LOG_FILENAME).stem
     assert auto_desk_reader._BAND_STEM["US"] == US_BAND_TRANSITION_STEM

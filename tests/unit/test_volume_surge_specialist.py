@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.volume_surge import (
+from stockbot.strategies.signals.specialists.volume_surge import (
     VolumeSurgeParams,
     detect_volume_money_surge,
 )

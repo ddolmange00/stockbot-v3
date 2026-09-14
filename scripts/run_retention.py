@@ -31,13 +31,13 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.infra.runtime.run_mode import (  # noqa: E402
+from stockbot.app.runtime.run_mode import (  # noqa: E402
     RunMode,
     RunModeError,
     parse_mode,
     resolve_partition,
 )
-from trade.learn.exit_attribution.retention import (  # noqa: E402
+from stockbot.learning.exit_attribution.retention import (  # noqa: E402
     DEFAULT_POLICIES,
     FIRST5M_VOLUME_POLICY,
     REJECT_POLICY,
@@ -46,13 +46,15 @@ from trade.learn.exit_attribution.retention import (  # noqa: E402
     parse_partition_file,
     plan_partition_dir,
 )
-from trade.learn.measurement.reject_rollup import (  # noqa: E402
+from stockbot.learning.measurement.reject_rollup import (  # noqa: E402
     REJECT_PARQUET_NAME,
     pyarrow_available,
     rollup_reject_to_parquet,
 )
-from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
-from trade.shared.paths import (  # noqa: E402
+from stockbot.markets.kr.calendar.market_session import (  # noqa: E402
+    KST as _KST,
+)
+from stockbot.shared.paths import (  # noqa: E402
     DATA_LEARNING_DIR,
     DATA_LEDGER_DIR,
     DATA_OBSERVE_DIR,

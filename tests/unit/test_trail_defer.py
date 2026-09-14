@@ -1,16 +1,16 @@
 """#8 트레일 조임/보류 — pure + RUNNER manage 배선."""
 from __future__ import annotations
 
-from trade.manage.exit_forecast import ForecastLean
-from trade.manage.models import (
+from stockbot.position.exit_forecast import ForecastLean
+from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
     PositionAction,
     PositionState,
 )
-from trade.manage.position_manager import PositionManager
-from trade.manage.trail_defer import should_defer_trail_raise
+from stockbot.position.position_manager import PositionManager
+from stockbot.position.trail_defer import should_defer_trail_raise
 
 
 def test_defer_only_on_add_lean():

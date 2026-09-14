@@ -9,13 +9,14 @@ from pathlib import Path
 
 import httpx
 import pytest
-from trade.application.chart_series_store import ChartSeriesStore
-from trade.infra.scan_runner import build_live_provider, run_scan_once
-from trade.shared.contracts.scanner_models import BarData
-from trade.shared.paths import candidates_dir, measurement_candidates_dir
-from trade.shared.utils.atomic_json import read_json, read_jsonl
-from trade.shared.utils.env_loader import Settings
-from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
+
+from stockbot.analysis.chart_series_store import ChartSeriesStore
+from stockbot.app.scan.scan_runner import build_live_provider, run_scan_once
+from stockbot.shared.contracts.scanner_models import BarData
+from stockbot.shared.paths import candidates_dir, measurement_candidates_dir
+from stockbot.shared.utils.atomic_json import read_json, read_jsonl
+from stockbot.shared.utils.env_loader import Settings
+from stockbot.strategies.signals.flow_signals.supply_flow import InvestorFlowDay
 
 TDATE = "2026-06-01"
 NOW_ISO = "2026-06-01T08:30:00+09:00"
@@ -68,7 +69,7 @@ def _isolated_settings(tmp_path: Path, **overrides: str) -> Settings:
 
 def test_measurement_scan_leak_guard_rejects_prod_candidates_dir(tmp_path: Path):
     # M-INTAKE 누수 방지(fail-closed): 측정 스캔이 트레이더-소비 candidates dir로 쓰는 것을 차단.
-    from trade.infra.scan_runner import run_measurement_scan_once
+    from stockbot.app.scan.scan_runner import run_measurement_scan_once
 
     prov = _FakeProvider({"SMALL": _bar("SMALL", market_cap_krw=50_000_000_000)})
     with pytest.raises(ValueError, match="leak guard"):
@@ -81,7 +82,7 @@ def test_measurement_scan_leak_guard_rejects_prod_candidates_dir(tmp_path: Path)
 def test_measurement_scan_surfaces_small_cap_and_no_leak(tmp_path: Path):
     # WATCH_UNIVERSE(300억)로 500억 소형주가 펀넬에 영입(거래 하한 1000억이면 탈락) + 트레이더
     # candidates dir엔 안 씀(구조적 누수 0).
-    from trade.infra.scan_runner import run_measurement_scan_once
+    from stockbot.app.scan.scan_runner import run_measurement_scan_once
 
     small = _bar("SMALL", market_cap_krw=50_000_000_000)   # 500억 (거래 하한엔 탈락할 시총)
     rep = run_measurement_scan_once(
@@ -95,8 +96,8 @@ def test_measurement_scan_surfaces_small_cap_and_no_leak(tmp_path: Path):
 
 def test_watch_universe_below_trade_floor_but_positive():
     # 측정 하한 < 거래 하한(절대 안 낮춤) ∧ 양수(생존 상장 경계).
-    from trade.infra.scan_runner import WATCH_UNIVERSE
-    from trade.observe.providers.krx_universe import (
+    from stockbot.app.scan.scan_runner import WATCH_UNIVERSE
+    from stockbot.markets.kr.sources.krx_universe import (
         KR_MIN_MARKET_CAP_KRW,
         KR_MIN_TURNOVER_KRW,
     )
@@ -113,8 +114,8 @@ def test_build_live_provider_requires_kis_client_and_never_logs_into_krx():
     모듈에 남아 있지 않다. S8 최종 purge 로 로그인 모듈 자체가 삭제됐으므로 monkeypatch 대상이
     없다(호출 0 의 전수 증명 = ``tests/unit/test_pykrx_containment.py``).
     """
-    import trade.observe.orchestration.live_providers as lp
-    from trade.shared.kis.config import KisConfigError
+    import stockbot.app.scan.live_providers as lp
+    from stockbot.shared.kis.config import KisConfigError
 
     with pytest.raises(KisConfigError):
         build_live_provider(Settings({}, "test"))
@@ -132,9 +133,9 @@ def test_execute_live_scan_nxt_fails_fast_before_provider_build(tmp_path: Path):
     'slice B 미배선' 사유를 가린다(Codex MAJOR-1). 따라서 여기선 자격증명 예외가 아니라
     ScanProfileUnavailable이 나야 한다.
     """
-    from trade.infra.scan_runner import execute_live_scan
-    from trade.observe.scan_profile import ScanProfileUnavailable
-    from trade.shared.market_session import ScanProfile
+    from stockbot.app.scan.scan_runner import execute_live_scan
+    from stockbot.markets.kr.calendar.market_session import ScanProfile
+    from stockbot.markets.kr.scan_profile import ScanProfileUnavailable
 
     settings = _isolated_settings(tmp_path)
     with pytest.raises(ScanProfileUnavailable) as exc:
@@ -187,7 +188,7 @@ def test_run_scan_once_no_rejects_skips_jsonl(tmp_path: Path):
 
 def test_run_scan_once_threads_foreign_member_provider_to_enrichment(tmp_path: Path):
     """foreign_member provider가 run_scan_once를 관통해 후보 soft 태그를 만든다."""
-    from trade.strategy.signals.flow_signals.foreign_member_trend import ForeignMemberSample
+    from stockbot.strategies.signals.flow_signals.foreign_member_trend import ForeignMemberSample
 
     class _FakeForeignMemberProvider:
         name = "fake_foreign_member"
@@ -286,7 +287,7 @@ class _FakeIntradayBarsProvider:
         from datetime import datetime
         from zoneinfo import ZoneInfo
 
-        from trade.observe.market_data.kis_minute_records import MinuteBar
+        from stockbot.markets.kr.feed.kis_minute_records import MinuteBar
         kst = ZoneInfo("Asia/Seoul")
         return [
             MinuteBar(timestamp=datetime(2026, 6, 4, 9, i, tzinfo=kst),
@@ -354,7 +355,7 @@ def test_run_scan_once_passes_supply_provider_through(tmp_path: Path):
 
 # -- A-1 커밋1: daily_history_provider + expected_bar_date passthrough --------
 
-from trade.shared.contracts.daily_bar import DailyBar  # noqa: E402
+from stockbot.shared.contracts.daily_bar import DailyBar  # noqa: E402
 
 
 class _FakeDailyHistoryProvider:
@@ -428,8 +429,8 @@ def test_run_scan_once_without_expected_bar_date_legacy_stale(tmp_path: Path):
 
 from datetime import datetime, timedelta  # noqa: E402
 
-from trade.infra.scan_runner import build_news_provider  # noqa: E402
-from trade.strategy.signals.event.news_velocity import NewsArticleRow  # noqa: E402
+from stockbot.app.scan.scan_runner import build_news_provider  # noqa: E402
+from stockbot.strategies.signals.event.news_velocity import NewsArticleRow  # noqa: E402
 
 
 class _FakeNewsProvider:
@@ -445,7 +446,7 @@ def test_build_news_provider_returns_none_without_keys():
 
 
 def test_build_news_provider_with_keys():
-    from trade.observe.providers.naver_news import NaverNewsProvider
+    from stockbot.markets.kr.sources.naver_news import NaverNewsProvider
 
     p = build_news_provider(
         Settings({"NAVER_CLIENT_ID": "x", "NAVER_CLIENT_SECRET": "y"}, "test")
@@ -522,8 +523,8 @@ def test_build_live_intraday_provider_total_auth_outage_fails_loud(tmp_path):
     오인 파일(scan_profile=intraday_hot) 대신 시끄러운 실패가 나야 한다. (빈 tmp 캐시로 격리해
     디스크 캐시 hit가 발급 실패를 가리지 않게 한다.)
     """
-    from trade.infra.scan_runner import build_live_intraday_provider
-    from trade.shared.kis.auth import KisAuthError
+    from stockbot.app.scan.scan_runner import build_live_intraday_provider
+    from stockbot.shared.kis.auth import KisAuthError
 
     with pytest.raises(KisAuthError):
         build_live_intraday_provider(
@@ -538,7 +539,7 @@ def test_build_live_intraday_provider_probe_ok_then_per_symbol_transient_soft(tm
     KIS rt_cd!=0(비-rate-limit)로 실패해도 get_intraday_bars는 None을 반환(스캔 진행),
     예외를 전파하지 않는다 — 전면 실패만 시끄럽고 single-symbol transient는 조용하다.
     """
-    from trade.infra.scan_runner import build_live_intraday_provider
+    from stockbot.app.scan.scan_runner import build_live_intraday_provider
 
     prov = build_live_intraday_provider(
         _quote_settings(tmp_path), http=_intraday_http(token_status=200, minute_rt_cd="1")
@@ -552,7 +553,7 @@ def test_build_order_book_provider_reuses_intraday_client_no_second_probe(tmp_pa
     분봉 조립이 토큰을 1회 발급(probe) → 같은 client를 OBI에 넘기면 2차 토큰 발급/2차 auth
     probe가 없다(2차 실패점 제거). build_order_book_provider(client=...)가 그 client를 그대로
     들고 KisOrderBookProvider를 반환하는지 확인."""
-    from trade.infra.scan_runner import (
+    from stockbot.app.scan.scan_runner import (
         build_live_intraday_provider,
         build_order_book_provider,
     )
@@ -573,9 +574,9 @@ def test_execute_live_scan_intraday_total_auth_outage_writes_no_file(
 ):
     """최상위 회귀(Codex MINOR): INTRADAY_HOT에서 KIS 인증 전면 실패 시 candidate 파일이
     쓰이지 않는다 — '신호 없음' 오인 파일 대신 KisAuthError가 파일 쓰기 전에 전파된다."""
-    import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
-    from trade.shared.kis.auth import KisAuthError
-    from trade.shared.market_session import ScanProfile
+    import stockbot.app.scan.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
+    from stockbot.markets.kr.calendar.market_session import ScanProfile
+    from stockbot.shared.kis.auth import KisAuthError
 
     out = candidates_dir(tmp_path / "observe")
     settings = _isolated_settings(tmp_path)
@@ -607,11 +608,11 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     import logging
     from types import SimpleNamespace
 
-    import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
-    from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
-    from trade.observe.scan_profile import CAP_DAILY_BARS
-    from trade.shared.kis.client import KisApiError
-    from trade.shared.market_session import ScanProfile
+    import stockbot.app.scan.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
+    from stockbot.markets.kr.calendar.market_session import ScanProfile
+    from stockbot.markets.kr.scan_profile import CAP_DAILY_BARS
+    from stockbot.markets.kr.sources.kis_intraday_provider import KisIntradayBarsProvider
+    from stockbot.shared.kis.client import KisApiError
 
     out = tmp_path / "c"
     settings = Settings(
@@ -641,7 +642,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
         def query(self, *, tr_id, path, params):
             return {"output1": []}  # empty book → None (success, not an error)
 
-    from trade.observe.providers.kis_order_book_provider import KisOrderBookProvider
+    from stockbot.markets.kr.sources.kis_order_book_provider import KisOrderBookProvider
 
     monkeypatch.setattr(sr, "_build_live_bar_provider", lambda *_a, **_kw: _FakeKrx())
     monkeypatch.setattr(
@@ -658,7 +659,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR", **_kw: None)
     monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
 
-    caplog.set_level(logging.ERROR, logger="trade.infra.scan_orchestration")
+    caplog.set_level(logging.ERROR, logger="stockbot.app.scan.scan_orchestration")
     report = sr.execute_live_scan(
         settings, profile=ScanProfile.INTRADAY_HOT, capture_rejects=False
     )
@@ -678,11 +679,11 @@ def test_execute_live_scan_intraday_truncation_logged_separately_from_failure(
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
-    import trade.infra.scan_orchestration as sr
-    from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
-    from trade.observe.providers.kis_order_book_provider import KisOrderBookProvider
-    from trade.observe.scan_profile import CAP_DAILY_BARS
-    from trade.shared.market_session import ScanProfile
+    import stockbot.app.scan.scan_orchestration as sr
+    from stockbot.markets.kr.calendar.market_session import ScanProfile
+    from stockbot.markets.kr.scan_profile import CAP_DAILY_BARS
+    from stockbot.markets.kr.sources.kis_intraday_provider import KisIntradayBarsProvider
+    from stockbot.markets.kr.sources.kis_order_book_provider import KisOrderBookProvider
 
     out = tmp_path / "c"
     settings = Settings(
@@ -745,7 +746,7 @@ def test_execute_live_scan_intraday_truncation_logged_separately_from_failure(
     monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR", **_kw: None)
     monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
 
-    caplog.set_level(logging.WARNING, logger="trade.infra.scan_orchestration")
+    caplog.set_level(logging.WARNING, logger="stockbot.app.scan.scan_orchestration")
     report = sr.execute_live_scan(
         settings, profile=ScanProfile.INTRADAY_HOT, capture_rejects=False
     )
@@ -762,8 +763,8 @@ def test_execute_live_scan_intraday_truncation_logged_separately_from_failure(
 
 
 # --- DART disclosure provider (T6d) ---------------------------------------
-from trade.infra.scan_runner import build_disclosure_provider  # noqa: E402
-from trade.strategy.signals.fundamentals.dart_disclosure import (  # noqa: E402
+from stockbot.app.scan.scan_runner import build_disclosure_provider  # noqa: E402
+from stockbot.markets.kr.signals.dart_disclosure import (  # noqa: E402
     DisclosureRecord,
     assess_recent_disclosures,
 )
@@ -795,8 +796,8 @@ def test_build_disclosure_provider_scan_time_anchor(tmp_path: Path, monkeypatch)
 
 
 # --- F 등록부 항목 'F13-f' 공휴일 스캔 라우팅 (holiday downgrade) --------------------
-from trade.infra.scan_runner import _holiday_downgraded_profile  # noqa: E402
-from trade.shared.market_session import ScanProfile  # noqa: E402
+from stockbot.app.scan.scan_runner import _holiday_downgraded_profile  # noqa: E402
+from stockbot.markets.kr.calendar.market_session import ScanProfile  # noqa: E402
 
 
 def test_holiday_downgrades_intraday_to_close():
@@ -854,7 +855,7 @@ def test_build_disclosure_provider_window_and_delegation(tmp_path: Path, monkeyp
 
 
 # --- IBD RS Rating provider (T4/AB-0002) -----------------------------------
-from trade.infra.scan_runner import build_rs_rating_provider  # noqa: E402
+from stockbot.app.scan.scan_runner import build_rs_rating_provider  # noqa: E402
 
 
 def test_build_rs_rating_provider_default_top_n():
@@ -881,7 +882,7 @@ def test_build_rs_rating_provider_invalid_env_top_n_defaults():
 
 
 def test_build_factor_momentum_provider_shares_top_n_env():
-    from trade.infra.scan_runner import build_factor_momentum_provider
+    from stockbot.app.scan.scan_runner import build_factor_momentum_provider
     p = build_factor_momentum_provider(
         Settings({"RS_RATING_TOP_N": "200"}, "test"),
         latest_completed_date="20260605", market="KR",
@@ -894,7 +895,7 @@ def test_build_factor_momentum_provider_shares_top_n_env():
 
 
 def test_build_market_breadth_provider_anchor():
-    from trade.infra.scan_runner import build_market_breadth_provider
+    from stockbot.app.scan.scan_runner import build_market_breadth_provider
     p = build_market_breadth_provider(latest_completed_date="20260605", market="KR")
     assert p is not None and p._latest == "20260605"
 
@@ -904,9 +905,9 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 ):
     """완료 세션 0(latest_completed_date=None) → sector_rs/rs_rating/disclosure를 omit하고
     크래시하지 않는다(Codex MAJOR: 과거 무가드 .replace()가 AttributeError 유발). 근본수정 검증."""
-    import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
-    from trade.observe.scan_profile import CAP_DAILY_BARS
-    from trade.shared.market_session import ScanProfile
+    import stockbot.app.scan.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
+    from stockbot.markets.kr.calendar.market_session import ScanProfile
+    from stockbot.markets.kr.scan_profile import CAP_DAILY_BARS
 
     out = tmp_path / "c"
     settings = Settings(
@@ -953,7 +954,7 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 
 def test_daily_provider_probe_returns_anchor_and_validates_bulk_once():
     """DK-18 S8-a: KRX-first probe/failover 소멸 — anchor 조회 + bulk 검증 1회만 남는다."""
-    import trade.infra.scan_orchestration as sr
+    import stockbot.app.scan.scan_orchestration as sr
 
     probes: list[int] = []
 
@@ -975,7 +976,7 @@ def test_daily_provider_probe_fails_loud_instead_of_swapping_source():
     구 구현은 어떤 예외든 삼키고 KIS 폴백으로 교체했다. 이제 KIS 가 유일 소스라 예외를 삼키면
     "잘못된 거래일/대량 fetch 실패"가 그대로 후보 파일이 된다 — fail-loud 가 맞다(원칙 D).
     """
-    import trade.infra.scan_orchestration as sr
+    import stockbot.app.scan.scan_orchestration as sr
 
     class _Broken:
         name = "kis_daily"
@@ -998,7 +999,7 @@ def test_daily_provider_probe_failure_is_not_re_swept_within_the_cooldown():
 
     억제는 **조용한 성공이 아니라** 같은 사유의 재-raise 다 — 스캔은 계속 실패로 보인다.
     """
-    import trade.infra.scan_orchestration as sr
+    import stockbot.app.scan.scan_orchestration as sr
 
     probes: list[int] = []
     clock = {"t": 1000.0}
@@ -1028,7 +1029,7 @@ def test_daily_provider_probe_failure_is_not_re_swept_within_the_cooldown():
 
 
 def test_daily_provider_probe_success_clears_the_cooldown():
-    import trade.infra.scan_orchestration as sr
+    import stockbot.app.scan.scan_orchestration as sr
 
     class _Flaky:
         name = "kis_daily@flaky-test"
@@ -1055,7 +1056,7 @@ def test_daily_provider_probe_success_clears_the_cooldown():
 
 
 def test_daily_provider_probe_tolerates_providers_without_probe_seam():
-    import trade.infra.scan_orchestration as sr
+    import stockbot.app.scan.scan_orchestration as sr
 
     class _NoProbe:
         name = "stub"
@@ -1066,7 +1067,7 @@ def test_daily_provider_probe_tolerates_providers_without_probe_seam():
 
 
 def test_sector_rs_assembly_is_fail_soft_for_unexpected_provider_exception():
-    import trade.infra.scan_orchestration as sr
+    import stockbot.app.scan.scan_orchestration as sr
 
     def _boom(*_args, **_kwargs):
         raise KeyError("지수명")
@@ -1085,7 +1086,7 @@ def test_execute_live_scan_stamps_kis_membership_asof_in_candidate_file(
     coverage 1.0·``data_quality=OK``·``provider=krx_kis_fallback`` 만 남았다(신규상장 누락·폐지
     잔존이 위장됨). 이제 파일만 봐도 as-of 가 보인다.
     """
-    import trade.infra.scan_orchestration as sr
+    import stockbot.app.scan.scan_orchestration as sr
 
     settings = _isolated_settings(tmp_path)
 
@@ -1133,7 +1134,7 @@ def test_execute_live_scan_stamps_kis_membership_asof_in_candidate_file(
 
 
 def test_execute_live_scan_wires_chart_store_under_observe_root(tmp_path: Path, monkeypatch):
-    import trade.infra.scan_orchestration as sr
+    import stockbot.app.scan.scan_orchestration as sr
 
     observe_root = tmp_path / "observe"
     settings = Settings(
@@ -1177,9 +1178,9 @@ def test_execute_live_scan_wires_chart_store_under_observe_root(tmp_path: Path, 
 
 def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, monkeypatch):
     """PREMARKET_DAILY + 완료 세션 존재 → build_rs_rating_provider가 anchor와 함께 호출된다."""
-    import trade.infra.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
-    from trade.observe.scan_profile import CAP_DAILY_BARS
-    from trade.shared.market_session import ScanProfile
+    import stockbot.app.scan.scan_orchestration as sr  # W5-I2: execute_live_scan + build_* now here
+    from stockbot.markets.kr.calendar.market_session import ScanProfile
+    from stockbot.markets.kr.scan_profile import CAP_DAILY_BARS
 
     out = tmp_path / "c"
     settings = Settings(
@@ -1243,7 +1244,7 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
 def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path, monkeypatch):
     """라이브 --measurement glue: 측정 dir로만 출력(거래 candidates 미접촉), seam의 신호 provider
     4종(daily_history/status/fundamentals/disclosure) 조립, scan_profile=measurement_close 스탬프."""
-    import trade.infra.scan_orchestration as sr  # W5-I2: execute_measurement_scan + build_* now here
+    import stockbot.app.scan.scan_orchestration as sr  # W5-I2: execute_measurement_scan + build_* now here
 
     class _MeasKrx:
         name = "fake_krx"
@@ -1298,7 +1299,7 @@ def test_execute_measurement_scan_uses_kis_daily_provider_without_krx_login(
     """
     import types
 
-    import trade.infra.scan_orchestration as sr
+    import stockbot.app.scan.scan_orchestration as sr
 
     class _Kis:
         name = "kis_daily@membership=20260722"
@@ -1344,7 +1345,7 @@ def test_execute_measurement_scan_uses_kis_daily_provider_without_krx_login(
 
 def test_cli_measurement_flag_routes(monkeypatch, tmp_path: Path):
     """--measurement는 execute_measurement_scan으로만 라우팅(거래 스캔 미호출), top_n 기본 30."""
-    import trade.infra.scan_runner as sr
+    import stockbot.app.scan.scan_runner as sr
 
     calls: dict[str, object] = {}
     monkeypatch.setattr(sr, "load_env", lambda p: _isolated_settings(tmp_path))
@@ -1367,9 +1368,9 @@ def _write_heartbeat(state_dir: Path, loop: str, *, status: str, age_sec: float)
     """러너 heartbeat 파일을 실제 스키마로 기록(테스트 유틸). age_sec 만큼 과거의 at_utc 를 찍는다."""
     from datetime import timedelta
 
-    from trade.infra.runtime.heartbeat import heartbeat_path
-    from trade.shared.utils.atomic_json import write_json
-    from trade.shared.utils.time_utils import utc_now
+    from stockbot.app.runtime.heartbeat import heartbeat_path
+    from stockbot.shared.utils.atomic_json import write_json
+    from stockbot.shared.utils.time_utils import utc_now
 
     at = (utc_now() - timedelta(seconds=age_sec)).isoformat()
     write_json(
@@ -1380,7 +1381,7 @@ def _write_heartbeat(state_dir: Path, loop: str, *, status: str, age_sec: float)
 
 def _run_cli_with_runner(monkeypatch, tmp_path: Path, argv_extra: list[str]) -> tuple[int, dict]:
     """--measurement 경로로 CLI 를 돌리되, DATA_STATE_DIR=tmp_path 로 heartbeat 게이트를 실측한다."""
-    import trade.infra.scan_runner as sr
+    import stockbot.app.scan.scan_runner as sr
 
     calls: dict[str, object] = {}
     state_dir = tmp_path / "state"
@@ -1432,7 +1433,7 @@ def test_soft_providers_share_injected_quote_client(tmp_path: Path):
     (이전엔 빌더마다 build_quote_client를 호출해 client별 KisRateLimiter가 생겨
     P2-4 '프로세스당 하나의 스로틀'이 스캐너 안에서 단편화됐다 — Codex 적발.)
     """
-    import trade.infra.scan_runner as sr
+    import stockbot.app.scan.scan_runner as sr
 
 
     class _StubClient:
@@ -1458,8 +1459,8 @@ def test_soft_providers_share_injected_quote_client(tmp_path: Path):
 
 
 def test_fundamentals_builder_wraps_kis_with_pit_dart_bundle(tmp_path: Path):
-    import trade.infra.scan_runner as sr
-    from trade.observe.providers.dart_piotroski_provider import DartPiotroskiProvider
+    import stockbot.app.scan.scan_runner as sr
+    from stockbot.markets.kr.sources.dart_piotroski_provider import DartPiotroskiProvider
 
     class _StubClient:
         def query(self, **kw):
@@ -1486,12 +1487,12 @@ def test_run_scan_once_threads_watchlist_store_seed_and_curation(tmp_path: Path)
     """run_scan_once 가 watchlist_store/policy 를 run_scan 에 전달 → seed 합류 + 큐레이션 갱신."""
     import inspect
 
-    from trade.shared.paths import watchlist_path
-    from trade.strategy.watchlist import (
+    from stockbot.scenario.watchlist import (
         WATCHLIST_SEED_TAG,
         WatchlistCurationStore,
         add_registration,
     )
+    from stockbot.shared.paths import watchlist_path
 
     store = WatchlistCurationStore(watchlist_path(tmp_path))
     store.save(add_registration({}, "SEED", "manual", "t", on_date=TDATE))
@@ -1508,7 +1509,7 @@ def test_run_scan_once_threads_watchlist_store_seed_and_curation(tmp_path: Path)
     assert WATCHLIST_SEED_TAG in by_sym["SEED"]["engine_votes"]   # seed 배선 관통
     assert store.path.exists()                                    # 큐레이션 훅 실행
     # 구조 방어(Q6): 측정 스캔 진입점은 watchlist_store 파라미터 자체가 없어 seed/curate 불가.
-    from trade.infra.scan_runner import run_measurement_scan_once
+    from stockbot.app.scan.scan_runner import run_measurement_scan_once
     assert "watchlist_store" not in inspect.signature(run_measurement_scan_once).parameters
 
 
@@ -1518,9 +1519,9 @@ def test_run_scan_once_threads_watchlist_store_seed_and_curation(tmp_path: Path)
 def test_export_sector_rs_snapshot_writes_v1_payload(tmp_path):
     import json as _json
 
-    from trade.infra.scan_runner import _export_sector_rs_snapshot
-    from trade.shared.paths import sector_rs_snapshot_path
-    from trade.shared.quant.sector_rs import SectorMemberReturn, SectorRsLookup
+    from stockbot.app.scan.scan_runner import _export_sector_rs_snapshot
+    from stockbot.market_data.sector_rs import SectorMemberReturn, SectorRsLookup
+    from stockbot.shared.paths import sector_rs_snapshot_path
 
     members = [
         SectorMemberReturn(symbol=f"S{i}{j}", sector=f"섹터{i}", market_cap_krw=1e9,
@@ -1544,8 +1545,8 @@ def test_export_sector_rs_snapshot_writes_v1_payload(tmp_path):
 
 
 def test_export_sector_rs_snapshot_noop_without_accessor(tmp_path):
-    from trade.infra.scan_runner import _export_sector_rs_snapshot
-    from trade.shared.paths import sector_rs_snapshot_path
+    from stockbot.app.scan.scan_runner import _export_sector_rs_snapshot
+    from stockbot.shared.paths import sector_rs_snapshot_path
 
     class _BareProvider:  # provider seam 최소형(get_sector_rs 만) — duck-check no-op 경로
         def get_sector_rs(self, symbol):
@@ -1576,7 +1577,7 @@ def test_krx_login_module_is_gone_from_the_scan_path(tmp_path: Path, monkeypatch
     """
     import importlib
 
-    from trade.infra import scan_orchestration
+    from stockbot.app.scan import scan_orchestration
 
     for entry in (scan_orchestration.execute_live_scan,
                   scan_orchestration.execute_measurement_scan):
@@ -1589,7 +1590,7 @@ def test_krx_login_module_is_gone_from_the_scan_path(tmp_path: Path, monkeypatch
 
     assert not hasattr(scan_orchestration, "authenticate_krx")
     with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("trade.observe.providers.krx_session")
+        importlib.import_module("stockbot.markets.kr.sources.krx_session")
 
 
 def test_short_interest_is_omitted_with_an_explicit_reason(caplog, tmp_path):
@@ -1601,7 +1602,7 @@ def test_short_interest_is_omitted_with_an_explicit_reason(caplog, tmp_path):
     """
     import logging
 
-    from trade.infra import scan_orchestration
+    from stockbot.app.scan import scan_orchestration
 
     with caplog.at_level(logging.WARNING):
         supply = scan_orchestration._build_supply_flow_provider_or_none(
@@ -1630,7 +1631,7 @@ def test_short_interest_is_omitted_with_an_explicit_reason(caplog, tmp_path):
 
 def test_live_bar_provider_delegates_to_kis_builder_with_shared_client(monkeypatch):
     """조립 경계는 공유 quote client 를 그대로 물려 KIS 일봉 빌더에 위임한다(2차 client 생성 0)."""
-    from trade.infra import scan_orchestration
+    from stockbot.app.scan import scan_orchestration
 
     sentinel = object()
     client = object()
@@ -1674,8 +1675,8 @@ def test_build_supply_flow_provider_is_kis_only(tmp_path: Path):
 
     RD-8.9: KRX MDC 폴백을 제거했으므로 조립 결과에 KRX 경로가 남아 있으면 안 된다.
     """
-    from trade.observe.orchestration.live_providers import build_supply_flow_provider
-    from trade.observe.providers.kis_supply_short_providers import (
+    from stockbot.app.scan.live_providers import build_supply_flow_provider
+    from stockbot.markets.kr.sources.kis_supply_short_providers import (
         INVESTOR_TR_ID,
         KisSupplyFlowProvider,
     )
@@ -1700,7 +1701,7 @@ def test_build_supply_flow_provider_is_kis_only(tmp_path: Path):
 
 def test_build_supply_flow_provider_omits_without_kis_credentials(tmp_path: Path):
     """KIS 자격증명 부재 = provider None(정직 실패) — KRX 폴백으로 몰래 강등하지 않는다."""
-    from trade.observe.orchestration.live_providers import build_supply_flow_provider
+    from stockbot.app.scan.live_providers import build_supply_flow_provider
 
     provider = build_supply_flow_provider(
         Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"), client=None
@@ -1715,8 +1716,8 @@ def test_flow_provider_assembly_keeps_supply_on_kis_and_omits_short_balance(tmp_
     *거래량*이라 잔고의 대체재가 아니다 — 끼워 넣으면 'compute_short_signal 의 급감=커버=
     스퀴즈' 해석이 조용히 거짓이 된다. 그래서 대체하지 않고 사유와 함께 omit 한다.
     """
-    from trade.infra import scan_orchestration
-    from trade.observe.providers.kis_supply_short_providers import KisSupplyFlowProvider
+    from stockbot.app.scan import scan_orchestration
+    from stockbot.markets.kr.sources.kis_supply_short_providers import KisSupplyFlowProvider
 
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
 
@@ -1728,19 +1729,19 @@ def test_flow_provider_assembly_keeps_supply_on_kis_and_omits_short_balance(tmp_
     # KIS client 가 없으면 수급도 omit(KRX 폴백 부활 금지 · RD-8.9).
     assert scan_orchestration._build_supply_flow_provider_or_none(settings, client=None) is None
     # 잔고 provider 빌더는 존재하지 않는다(소스 부재를 seam 으로 위장하지 않는다).
-    from trade.observe.orchestration import live_providers as lp
+    from stockbot.app.scan import live_providers as lp
 
     assert not hasattr(lp, "build_short_interest_provider")
 
 
 def test_realtime_rank_seed_is_intraday_only_and_uses_shared_client():
     """실시간 순위 seed 는 INTRADAY_HOT·KR 에서만 2콜을 쓴다(완료봉 프로파일과 시간 기준이 다름)."""
-    from trade.infra import scan_orchestration
-    from trade.observe.providers.kis_ranking import (
+    from stockbot.app.scan import scan_orchestration
+    from stockbot.markets.kr.calendar.market_session import ScanProfile
+    from stockbot.markets.kr.sources.kis_ranking import (
         FLUCTUATION_RANK_TR_ID,
         VOLUME_RANK_TR_ID,
     )
-    from trade.shared.market_session import ScanProfile
 
     client = _StubQuoteClient({
         VOLUME_RANK_TR_ID: {"output": [{"mksc_shrn_iscd": "252670"}]},
@@ -1774,7 +1775,7 @@ def test_run_scan_once_threads_realtime_seed_without_polluting_measurement(tmp_p
     동시에 **계보 정직성**을 고정한다: 실시간 순위 seed 는 워치리스트 태그를 참칭하지 않는다
     (참칭하면 scenario_intake 의 lane 축이 "워치리스트에 등록된 적 없는 종목"을 watchlist 로 보고한다).
     """
-    from trade.strategy.watchlist import REALTIME_SEED_TAG, WATCHLIST_SEED_TAG
+    from stockbot.scenario.watchlist import REALTIME_SEED_TAG, WATCHLIST_SEED_TAG
 
     provider = _FakeProvider({
         "005930": _bar("005930"),
@@ -1799,7 +1800,7 @@ def test_realtime_seed_leaves_universe_measurement_population_untouched(tmp_path
     (수치 근거 = tests/unit/test_kis_ranking.py::TestBreadthReplacementIsUnsafe).
     seed 유무로 두 번 스캔해 universe 후보·reject 기록을 직접 대조한다(소스 문자열 검사 아님).
     """
-    from trade.strategy.watchlist import REALTIME_SEED_TAG
+    from stockbot.scenario.watchlist import REALTIME_SEED_TAG
 
     def _scan(tag: str, seeds: frozenset[str]):
         provider = _FakeProvider({
@@ -1841,7 +1842,7 @@ def test_every_observability_capable_provider_has_a_systemic_failure_backstop():
     import inspect
     import re
 
-    from trade.infra import scan_orchestration
+    from stockbot.app.scan import scan_orchestration
 
     src = inspect.getsource(scan_orchestration.execute_live_scan)
     backstopped = set(re.findall(r"(\w+),\s*\"had_systemic_failure\"", src))
@@ -1864,10 +1865,10 @@ def test_rs_universe_failure_reaches_the_candidate_file_evidence(tmp_path: Path,
     실사고(2026-09-02): RS 맵이 통째로 비어 RS_LEADER 발화가 0 이었는데 후보 파일에는 아무
     흔적이 없어(로그 1줄뿐) 검색식 5종이 조용히 전멸한 원인을 파일에서 볼 수 없었다.
     """
-    import trade.infra.scan_orchestration as sr
-    from trade.observe.providers.krx_rs_provider import KrxRsRatingProvider
-    from trade.observe.scan_profile import CAP_DAILY_BARS
-    from trade.shared.market_session import ScanProfile
+    import stockbot.app.scan.scan_orchestration as sr
+    from stockbot.markets.kr.calendar.market_session import ScanProfile
+    from stockbot.markets.kr.scan_profile import CAP_DAILY_BARS
+    from stockbot.markets.kr.sources.krx_rs_provider import KrxRsRatingProvider
 
     settings = _isolated_settings(tmp_path)
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
-from trade.infra.desk_source_health_store import (
+from stockbot.analysis.desk_source_health_store import (
     LEASE_EXPIRED_ERROR_CODE,
     DeskSourceHealthStore,
     is_data_bearing_status,

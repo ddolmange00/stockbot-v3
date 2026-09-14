@@ -26,24 +26,24 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.application.toss_account_ledger import (  # noqa: E402
-    pull_toss_order_history,
-    upsert_toss_orders,
-)
-from trade.integrations.toss.read_only_client import (  # noqa: E402
+from stockbot.integrations.toss.read_only_client import (  # noqa: E402
     TossApiError,
     TossAuthError,
     TossClientCredentialsTokenProvider,
     TossReadOnlyClient,
 )
-from trade.integrations.toss.sync_positions import TossPositionSync  # noqa: E402
-from trade.shared.paths import (  # noqa: E402
+from stockbot.integrations.toss.sync_positions import TossPositionSync  # noqa: E402
+from stockbot.portfolio.toss_account_ledger import (  # noqa: E402
+    pull_toss_order_history,
+    upsert_toss_orders,
+)
+from stockbot.shared.paths import (  # noqa: E402
     external_broker_snapshot_path,
     external_broker_sync_attempt_receipts_dir,
     external_broker_sync_event_receipts_dir,
 )
-from trade.shared.utils.atomic_json import read_json_or_none, write_json  # noqa: E402
-from trade.shared.utils.env_loader import EnvLoadError, parse_env_text  # noqa: E402
+from stockbot.shared.utils.atomic_json import read_json_or_none, write_json  # noqa: E402
+from stockbot.shared.utils.env_loader import EnvLoadError, parse_env_text  # noqa: E402
 
 _ALLOWED_ENV_KEYS = frozenset({"TOSS_CLIENT_ID", "TOSS_CLIENT_SECRET"})
 _SAFE_ATTEMPT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")

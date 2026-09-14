@@ -20,8 +20,7 @@ def _load_live_guard():
 def test_live_guard_scans_current_python_source_roots() -> None:
     guard = _load_live_guard()
 
-    assert "trade/" in guard._CODE_SCOPE
-    assert "us_trade/" in guard._CODE_SCOPE
+    assert "stockbot/" in guard._CODE_SCOPE
     assert "scripts/" in guard._CODE_SCOPE
 
 

@@ -10,10 +10,11 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.observe.providers.krx_factor_provider import KrxFactorMomentumProvider
-from trade.observe.providers.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.strategy.signals.factors.factor_momentum import (
+
+from stockbot.markets.kr.sources.krx_factor_provider import KrxFactorMomentumProvider
+from stockbot.markets.kr.sources.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.strategies.signals.factors.factor_momentum import (
     DynamicMomentumParams,
     ResidualMomentumParams,
 )
@@ -137,7 +138,7 @@ def test_lookahead_future_bar_excluded_from_stock_and_index():
 
     captured: dict[str, list[float]] = {}
     captured_index: list[list[float]] = []
-    import trade.observe.providers.krx_factor_provider as mod
+    import stockbot.markets.kr.sources.krx_factor_provider as mod
     real_res = mod.compute_residual_momentum_map
 
     def spy(symbol_to_closes, market_closes, params=None):

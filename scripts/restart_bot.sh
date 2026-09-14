@@ -4,7 +4,7 @@
 # (CRYPTO_PROJECT/scripts/restart_bot.sh 의 UX 모델: PID 추적·SIGKILL 강제·상태 조회)
 #
 # ── S4-6c2 단일 러너 ─────────────────────────────────────────────────────────
-#  이제 매매 시스템 전체가 **단일 trade 프로세스**(python -m trade.infra.runner)로 돈다:
+#  이제 매매 시스템 전체가 **단일 trade 프로세스**(python -m stockbot.app.runner)로 돈다:
 #    • trade tick(shadow=observe | live=order, env TRADE_MODE 게이트)
 #    • 스캔(SCAN_SLOTS 스케줄러)이 러너 **in-process 스레드**로 흡수됨 — 별도 scan 프로세스/
 #      bash scheduler 없음. 러너가 같은 프로세스라 스캔↔트레이드가 같은 DATA_STATE_DIR 공유.
@@ -47,13 +47,13 @@ LOG_DIR="$ROOT/logs"
 # 상주 데몬 정의: "name|module|env-file|extra args". 매매 모드는 이제 env TRADE_MODE 가 결정한다
 # (구 MODE=shadow|paper 프로세스 스위치 폐기 — shadow|live 한 러너 내부 게이트).
 DAEMONS=(
-  "discord_bot|surface.discord.main|$DISCORD_ENV|--log-json"
-  "trade_runner|trade.infra.runner|$TRADE_ENV|"
+  "discord_bot|stockbot.surface.discord.main|$DISCORD_ENV|--log-json"
+  "trade_runner|stockbot.app.runner|$TRADE_ENV|"
 )
 
 # status / sweep 가 참조하는 고정 전체 집합.
 ALL_NAMES="discord_bot trade_runner"
-ALL_MODULES="surface.discord.main trade.infra.runner"
+ALL_MODULES="stockbot.surface.discord.main stockbot.app.runner"
 
 # ── 헬퍼 ─────────────────────────────────────────────────────────────────────
 _field()  { echo "$1" | cut -d'|' -f"$2"; }
@@ -61,8 +61,8 @@ pidfile() { echo "$RUN_DIR/$1.pid"; }
 
 _module_for_name() {  # daemon name → ps command 식별 토큰(미상이면 빈 문자열)
   case "$1" in
-    discord_bot)   echo "surface.discord.main" ;;
-    trade_runner)  echo "trade.infra.runner" ;;
+    discord_bot)   echo "stockbot.surface.discord.main" ;;
+    trade_runner)  echo "stockbot.app.runner" ;;
     *)             echo "" ;;
   esac
 }
@@ -238,13 +238,13 @@ run_scan() {  # on-demand 수동 스캔 — one-shot(foreground). 스케줄 스�
   case "$mode" in
     premarket|PREMARKET)
       echo "🔍 장전 스캔 (PREMARKET) — 후보 생성…"
-      "$PY" -m trade.infra.scan_runner --env-file "$TRADE_ENV" --scan-mode PREMARKET --log-json ;;
+      "$PY" -m stockbot.app.scan.scan_runner --env-file "$TRADE_ENV" --scan-mode PREMARKET --log-json ;;
     intraday|intraday_hot)
       echo "🔍 장중 스캔 (intraday_hot)…"
-      "$PY" -m trade.infra.scan_runner --env-file "$TRADE_ENV" --profile intraday_hot --log-json ;;
+      "$PY" -m stockbot.app.scan.scan_runner --env-file "$TRADE_ENV" --profile intraday_hot --log-json ;;
     measurement|eod|EOD)
       echo "🔍 EOD 측정 스캔…"
-      "$PY" -m trade.infra.scan_runner --env-file "$TRADE_ENV" --measurement ;;
+      "$PY" -m stockbot.app.scan.scan_runner --env-file "$TRADE_ENV" --measurement ;;
     *)
       echo "❌ 알 수 없는 스캔 모드: $mode  (premarket | intraday | measurement)"
       exit 2 ;;

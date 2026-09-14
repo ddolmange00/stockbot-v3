@@ -11,7 +11,9 @@ from __future__ import annotations
 import threading
 
 import pytest
-from trade.execute.order_state_machine import (
+
+from stockbot.execution.brokers.shadow_broker import OrderType, Side
+from stockbot.execution.order_state_machine import (
     BLOCKING_STATES,
     TERMINAL_STATES,
     OrderEvent,
@@ -19,7 +21,6 @@ from trade.execute.order_state_machine import (
     OrderStateError,
     OrderStateMachine,
 )
-from trade.execute.shadow_broker import OrderType, Side
 
 _RUN = "run-5b-test"
 _SYM = "005930"

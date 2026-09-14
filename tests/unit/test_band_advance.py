@@ -4,22 +4,23 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.entry.band_advance import (
+
+from stockbot.entry.band_advance import (
     BandAction,
     decide_band_advance,
     mark_at_or_beyond_edge,
     mark_in_entry_zone,
     resolve_entry_zone,
 )
-from trade.entry.scenario_queue import (
+from stockbot.entry.wait_better import WaitBetterPolicy
+from stockbot.scenario.scenario_queue import (
     Archetype,
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioState,
     is_legal_transition,
 )
-from trade.entry.wait_better import WaitBetterPolicy
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
@@ -410,7 +411,7 @@ def test_s10a_gap_above_chase_cap_does_not_chase_from_watch(tmp_path):
 
 def test_s10a_reclaim_uses_the_tighter_reclaim_chase_cap(tmp_path):
     """되찾기 캡(1.5%)이 돌파 캡(3%)보다 좁다 — WatcherParams SSOT 를 그대로 읽는다."""
-    from trade.entry.scenario_queue import scenario_entry_zone
+    from stockbot.scenario.scenario_queue import scenario_entry_zone
 
     bo = scenario_entry_zone(_s10a_rec(Archetype.BREAKOUT))
     rc = scenario_entry_zone(
@@ -425,7 +426,7 @@ def test_s10a_reclaim_uses_the_tighter_reclaim_chase_cap(tmp_path):
 
 def test_s10a_pullback_zone_is_byte_identical_to_the_legacy_geometry():
     """하방 터치 뮤테이션 락: 눌림 구간은 구 ``mark_in_entry_zone`` 과 전 격자에서 동일."""
-    from trade.entry.scenario_queue import scenario_entry_zone
+    from stockbot.scenario.scenario_queue import scenario_entry_zone
 
     rec = _s10a_rec(Archetype.PULLBACK, playbook="INTRADAY_PULLBACK_RETEST",
                     entry_strategy="SUPPORT_WAIT", entry1_best=6400.0)
@@ -441,7 +442,7 @@ def test_s10a_pullback_zone_is_byte_identical_to_the_legacy_geometry():
 
 def test_s10a_band_advance_always_injects_the_archetype_zone(tmp_path, monkeypatch):
     """뮤테이션 락: ``_band_advance`` 가 구간 주입을 멈추면(=구 기하 폴백) 이 테스트가 깨진다."""
-    import trade.entry.scenario_queue as sq
+    import stockbot.scenario.scenario_queue as sq
 
     seen: list[object] = []
     real = sq.decide_band_advance
@@ -461,8 +462,8 @@ def test_s10a_band_advance_always_injects_the_archetype_zone(tmp_path, monkeypat
 
 def test_s10a_zone_respects_env_tuned_watcher_params(tmp_path):
     """캡은 watcher 와 같은 env 소스여야 한다 — 주입한 WatcherParams 가 구간 폭을 바꾼다."""
-    from trade.entry.scenario_queue import scenario_entry_zone
-    from trade.entry.watch.watcher import WatcherParams
+    from stockbot.entry.watch.watcher import WatcherParams
+    from stockbot.scenario.scenario_queue import scenario_entry_zone
 
     tuned = WatcherParams(chase_cap_pct=1.0)
     zone = scenario_entry_zone(_s10a_rec(), watcher_params=tuned)
@@ -478,8 +479,8 @@ def test_s10a_legacy_geometry_still_reproduces_the_self_contradiction():
     ``trigger_level_break_intraday``(6,530x0.995 = 6,497.35 미만 발동)가 **곧바로** 발화한다 —
     진입과 무효화가 같은 가격대에서 서로를 부정하는 상태. 새 기하는 위 테스트들이 잠근다.
     """
-    from trade.entry.band_advance import evaluate_setup_phase_guard
-    from trade.entry.watch.invalidation import evaluate_invalidation
+    from stockbot.entry.band_advance import evaluate_setup_phase_guard
+    from stockbot.scenario.invalidation import evaluate_invalidation
 
     coords = {
         "band_best": _S10A_ENTRY1, "band_worst": _S10A_ENTRY1, "plan_stop": _S10A_STOP,

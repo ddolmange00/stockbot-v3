@@ -104,8 +104,8 @@ def test_read_pid_rejects_missing_garbage_and_nonpositive(desk, tmp_path):
 
 
 def test_command_is_runner_requires_the_runner_module_token(desk):
-    assert desk.command_is_runner("/x/python -m trade.infra.runner --env-file /e/trade.env")
-    assert not desk.command_is_runner("/x/python -m dashboard.app")
+    assert desk.command_is_runner("/x/python -m stockbot.app.runner --env-file /e/trade.env")
+    assert not desk.command_is_runner("/x/python -m stockbot.surface.dashboard.app")
     assert not desk.command_is_runner(None)
     assert not desk.command_is_runner("")
 
@@ -410,7 +410,7 @@ def test_dashboard_runtime_status_does_not_depend_on_slow_ops_endpoint(
     monkeypatch.setattr(
         desk,
         "_newest_dashboard_source",
-        lambda: (2_000_000_000.0, "trade/application/company_decision_packet.py"),
+        lambda: (2_000_000_000.0, "stockbot/analysis/company_decision_packet.py"),
     )
 
     status = desk._dashboard_runtime_status_impl(9101)
@@ -432,7 +432,7 @@ def test_dashboard_listener_pid_requires_exact_port_command_and_checkout(
     monkeypatch.setattr(
         desk,
         "process_cmdline",
-        lambda pid: "python -m dashboard.app" if pid != 33 else "python other.py",
+        lambda pid: "python -m stockbot.surface.dashboard.app" if pid != 33 else "python other.py",
     )
     monkeypatch.setattr(
         desk, "_process_listen_ports", lambda pid: (9101,) if pid in {11, 33, 44} else (9200,),
@@ -485,7 +485,7 @@ def test_worker_runtime_status_marks_code_changed_after_boot_as_stale(
         desk, "process_started_at_utc", lambda _pid: "2026-08-13T01:00:00+00:00",
     )
     monkeypatch.setattr(
-        desk, "_newest_worker_source", lambda: (2_000_000_000.0, "trade/application/quote_poll.py"),
+        desk, "_newest_worker_source", lambda: (2_000_000_000.0, "stockbot/analysis/quote_poll.py"),
     )
 
     status = desk._worker_runtime_status()
@@ -567,7 +567,7 @@ def test_toss_poller_runtime_status_marks_surface_writer_change_as_stale(
     monkeypatch.setattr(
         desk,
         "_newest_toss_poller_source",
-        lambda: (2_000_000_000.0, "trade/infra/surface_export.py"),
+        lambda: (2_000_000_000.0, "stockbot/surface/surface_export.py"),
     )
 
     status = desk._toss_poller_runtime_status()

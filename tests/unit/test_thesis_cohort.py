@@ -6,8 +6,9 @@ gate + net-of-cost hit), and compute_maturation_lift (bucket hit-rate vs overall
 from __future__ import annotations
 
 import pytest
-from trade.learn.measurement.reject_tracker.models import VerdictParams
-from trade.learn.measurement.thesis_cohort import (
+
+from stockbot.learning.measurement.reject_tracker.models import VerdictParams
+from stockbot.learning.measurement.thesis_cohort import (
     ForwardSession,
     ThesisForwardOutcome,
     bucket_by_state,
@@ -16,7 +17,7 @@ from trade.learn.measurement.thesis_cohort import (
     compute_thesis_velocity,
     thesis_forward_outcome,
 )
-from trade.learn.thesis_store import ThesisRecord, ThesisScorePoint, ThesisState
+from stockbot.scenario.thesis_store import ThesisRecord, ThesisScorePoint, ThesisState
 
 _UTC = "2026-06-01T23:30:00+00:00"
 

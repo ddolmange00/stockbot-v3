@@ -14,12 +14,13 @@ the old ma20 verdict (동등성 주장 금지 — the divergence is the intended
 from __future__ import annotations
 
 import pytest
-from trade.observe.market_context.kospi_regime import (
+
+from stockbot.market_data.market_regime import _MIN_TREND_BARS, compute_trend_state
+from stockbot.markets.kr.market_context.kospi_regime import (
     KospiRegimeState,
     classify_kospi_state,
 )
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.quant.market_regime import _MIN_TREND_BARS, compute_trend_state
+from stockbot.shared.contracts.daily_bar import DailyBar
 
 BULL = KospiRegimeState.BULL
 BEAR = KospiRegimeState.BEAR

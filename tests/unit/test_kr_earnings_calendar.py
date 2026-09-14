@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 
-from trade.observe.providers.kr_earnings_calendar import (
+from stockbot.markets.kr.sources.kr_earnings_calendar import (
     KR_EARNINGS_CALENDAR_FILENAME,
     estimate_next_earnings,
     load_kr_earnings_soon,
@@ -74,7 +74,7 @@ def _gb(url, params):  # corpCode ZIP 대체 — fetch_corp_code_map 을 우회�
 
 
 def test_refresh_writes_cache_and_same_day_is_zero_fetch(tmp_path, monkeypatch):
-    import trade.observe.providers.kr_earnings_calendar as m
+    import stockbot.markets.kr.sources.kr_earnings_calendar as m
 
     monkeypatch.setattr(m, "fetch_corp_code_map", lambda gb, key: {"005930": "00126380"})
     calls = {"n": 0}
@@ -97,7 +97,7 @@ def test_refresh_writes_cache_and_same_day_is_zero_fetch(tmp_path, monkeypatch):
 
 
 def test_refresh_keeps_old_cache_on_failure_and_missing_key(tmp_path, monkeypatch):
-    import trade.observe.providers.kr_earnings_calendar as m
+    import stockbot.markets.kr.sources.kr_earnings_calendar as m
 
     old = {"kst_date": "2026-07-18", "rows": [{"symbol": "005930", "date": "2026-08-11",
                                                "basis": "pattern", "estimated": True}]}

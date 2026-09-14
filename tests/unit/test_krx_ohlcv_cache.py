@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
-from trade.observe.providers.krx_ohlcv_cache import (
+
+from stockbot.markets.kr.sources.krx_ohlcv import OhlcvSnapshotRow
+from stockbot.markets.kr.sources.krx_ohlcv_cache import (
     MarketOhlcvCache,
     _row_to_ohlcv,
     calendar_dates,
@@ -311,7 +312,7 @@ def test_drop_beyond_the_limit_is_still_flagged_as_a_corporate_action(tmp_path):
 
 def test_up_and_down_thresholds_are_symmetric(tmp_path):
     """상·하한이 같은 제한폭(±31%)을 표현한다 — 한쪽만 조이면 그 방향 종목만 표본에서 빠진다."""
-    from trade.observe.providers.krx_ohlcv_cache import (
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import (
         _KR_DAILY_LIMIT_DOWN_RATIO,
         _KR_DAILY_LIMIT_UP_RATIO,
     )
@@ -327,7 +328,7 @@ def test_up_and_down_thresholds_are_symmetric(tmp_path):
 
 def test_source_stale_day_is_not_frozen_as_an_empty_trading_day(tmp_path, monkeypatch):
     """발행 전 하루는 캐시되지 않아야 한다 — 빈 파일로 굳으면 그날이 영구히 사라진다."""
-    from trade.observe.providers import krx_ohlcv
+    from stockbot.markets.kr.sources import krx_ohlcv
 
     monkeypatch.setattr(krx_ohlcv, "_config", krx_ohlcv.DailySourceConfig(
         openapi_key="SECRET", get_json=lambda url, params, headers: {"OutBlock_1": []}
@@ -347,7 +348,7 @@ def test_source_stale_day_is_not_frozen_as_an_empty_trading_day(tmp_path, monkey
 
 def test_confirmed_non_trading_day_is_cached_empty_without_network(tmp_path, monkeypatch):
     """주말은 캘린더가 확정하는 사실이라 소스를 부르지 않고 빈 캐시로 굳힌다(재fetch 방지)."""
-    from trade.observe.providers import krx_ohlcv
+    from stockbot.markets.kr.sources import krx_ohlcv
 
     def explode(*args, **kwargs):
         raise AssertionError("network touched on a confirmed non-trading day")
@@ -371,7 +372,7 @@ def test_confirmed_non_trading_day_is_cached_empty_without_network(tmp_path, mon
 
 def test_v1_file_is_read_with_unknown_provenance_not_guessed(tmp_path):
     """구 v1 파일은 계속 읽되 계보는 **모른다**고 각인한다(raw 라고 추정하지 않는다)."""
-    from trade.observe.providers.krx_ohlcv_cache import PRICE_BASIS_UNKNOWN, SOURCE_UNKNOWN
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import PRICE_BASIS_UNKNOWN, SOURCE_UNKNOWN
 
     (tmp_path / "KR_20260102.json").write_text(
         '{"version": 1, "bars": {"005930": [100, 101, 99, 100, 5]}}', encoding="utf-8"
@@ -387,7 +388,7 @@ def test_v1_file_is_read_with_unknown_provenance_not_guessed(tmp_path):
 
 
 def test_v2_envelope_records_source_basis_and_official_values(tmp_path):
-    from trade.observe.providers.krx_ohlcv_cache import PRICE_BASIS_UNKNOWN
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import PRICE_BASIS_UNKNOWN
 
     data = {("20260102", "KOSPI"): {"005930": _row("005930", 100.0, v=7.0, turnover=712.0)}}
     cache = MarketOhlcvCache(tmp_path, ["KOSPI"], by_ticker_fetch=_FakeFetch(data))
@@ -425,7 +426,7 @@ def test_empty_session_day_file_is_refetchable_not_sealed_forever(tmp_path):
 
 def test_holiday_v1_empty_file_is_resealed_with_a_reason_and_then_hit(tmp_path):
     """캘린더 근거가 있는 휴장일은 네트워크 0 으로 v2 봉인되고 그 뒤로는 재fetch 되지 않는다."""
-    from trade.observe.providers.krx_ohlcv_cache import NON_TRADING_XKRX_HOLIDAY
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import NON_TRADING_XKRX_HOLIDAY
 
     (tmp_path / "KR_20260101.json").write_text(
         '{"version": 1, "bars": {}}', encoding="utf-8"
@@ -506,7 +507,7 @@ def test_unknown_basis_is_promoted_when_overlapping_bars_agree(tmp_path):
     구 구현은 unknown 을 '다른 기준'으로 봐서 거부했고, 그 결과 계보를 채울 유일한 경로가 계보
     없음을 이유로 영구 차단됐다(실측 784건/98날짜 · 실데이터 v2 1건).
     """
-    from trade.observe.providers.krx_ohlcv_cache import (
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import (
         PRICE_BASIS_RAW,
         SOURCE_KRX_OPENAPI,
     )
@@ -543,7 +544,7 @@ def test_basis_upgrade_is_refused_and_stamped_when_bars_disagree(tmp_path):
     실측 20260410: 구 KIS 스윕이 수정주가를 원주가 계약 파일에 써서 아카이브 원주가와 259종목이
     분할 배수(0.1·50·80)만큼 어긋난다 — 라벨만 붙였으면 그 오염이 raw 로 세탁됐다.
     """
-    from trade.observe.providers.krx_ohlcv_cache import (
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import (
         PRICE_BASIS_RAW,
         PRICE_BASIS_UNKNOWN,
         SOURCE_KIS_SWEEP,
@@ -573,7 +574,7 @@ def test_basis_upgrade_is_refused_and_stamped_when_bars_disagree(tmp_path):
 
 def test_basis_upgrade_is_refused_on_a_thin_comparison_sample(tmp_path):
     """겹치는 심볼이 적으면 일치해도 승격하지 않는다(소표본으로 파일 전체 기준을 단정 금지)."""
-    from trade.observe.providers.krx_ohlcv_cache import (
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import (
         PRICE_BASIS_RAW,
         PRICE_BASIS_UNKNOWN,
         SOURCE_KIS_SWEEP,
@@ -599,7 +600,7 @@ def test_basis_upgrade_is_refused_on_a_thin_comparison_sample(tmp_path):
 
 def test_two_confirmed_bases_still_refuse_each_other(tmp_path):
     """확정↔확정 불일치는 승격 경로와 무관하게 계속 거부다(불변식 — 한 파일 두 기준 금지)."""
-    from trade.observe.providers.krx_ohlcv_cache import (
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import (
         PRICE_BASIS_ADJUSTED,
         PRICE_BASIS_RAW,
         SOURCE_KIS_SWEEP,
@@ -632,7 +633,7 @@ def test_two_confirmed_bases_still_refuse_each_other(tmp_path):
 
 def test_confirmed_basis_is_never_downgraded_by_an_unknown_writer(tmp_path):
     """확정 기준 파일에 계보 미상 writer(주입 소스 등)가 오면 거부한다 — 강등 금지."""
-    from trade.observe.providers.krx_ohlcv_cache import (
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import (
         PRICE_BASIS_RAW,
         PRICE_BASIS_UNKNOWN,
         SOURCE_INJECTED,
@@ -661,7 +662,7 @@ def test_confirmed_basis_is_never_downgraded_by_an_unknown_writer(tmp_path):
 
 def test_same_basis_supplement_is_unchanged_by_the_upgrade_path(tmp_path):
     """같은 확정 기준끼리는 기존대로 결손 심볼만 보충한다(승격 분기 무간섭)."""
-    from trade.observe.providers.krx_ohlcv_cache import PRICE_BASIS_RAW, SOURCE_KIS_SWEEP
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import PRICE_BASIS_RAW, SOURCE_KIS_SWEEP
 
     bars = _wide_bars(25)
     (tmp_path / "KR_20260410.json").write_text(
@@ -692,8 +693,8 @@ def test_same_basis_supplement_is_unchanged_by_the_upgrade_path(tmp_path):
 
 def _patch_confirmed_source(monkeypatch, snapshots: dict, *, source="KRX_OPENAPI"):
     """확정 계보 소스를 무네트워크로 흉내낸다(캘린더 단락 포함 — 실 함수와 같은 계약)."""
-    from trade.observe.providers import krx_ohlcv, krx_ohlcv_cache
-    from trade.observe.providers.krx_ohlcv import DailySnapshot
+    from stockbot.markets.kr.sources import krx_ohlcv, krx_ohlcv_cache
+    from stockbot.markets.kr.sources.krx_ohlcv import DailySnapshot
 
     calls: list[tuple[str, str]] = []
 
@@ -712,7 +713,7 @@ def _patch_confirmed_source(monkeypatch, snapshots: dict, *, source="KRX_OPENAPI
 
 def test_relineage_dry_run_reports_without_writing(tmp_path, monkeypatch):
     """dry-run 은 판정만 낸다 — 디스크 바이트가 변하지 않는다(실 데이터 리허설의 전제)."""
-    from trade.observe.providers.krx_ohlcv_cache import (
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import (
         RELINEAGE_PROMOTABLE,
         RELINEAGE_REFUSED,
         RELINEAGE_SEALABLE,
@@ -743,7 +744,7 @@ def test_relineage_apply_promotes_seals_and_leaves_unconfirmed_refetchable(
     tmp_path, monkeypatch
 ):
     """집행은 승격·봉인만 하고, 근거 없는 빈 파일은 봉인하지 않는다(모름을 휴장으로 승격 금지)."""
-    from trade.observe.providers.krx_ohlcv_cache import (
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import (
         NON_TRADING_WEEKEND,
         PRICE_BASIS_RAW,
         PRICE_BASIS_UNKNOWN,
@@ -784,7 +785,7 @@ def test_relineage_apply_promotes_seals_and_leaves_unconfirmed_refetchable(
 
 def test_relineage_rebuild_replaces_a_proven_mismatched_date(tmp_path, monkeypatch):
     """rebuild_mismatched 는 '다른 기준'이 증명된 날짜만 확정 소스로 갈아끼운다."""
-    from trade.observe.providers.krx_ohlcv_cache import PRICE_BASIS_RAW, RELINEAGE_REBUILT
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import PRICE_BASIS_RAW, RELINEAGE_REBUILT
 
     agree = _wide_bars(25)
     disagree = dict(agree, **{"000003": [10.0, 10.0, 10.0, 10.0, 1000.0]})
@@ -807,7 +808,7 @@ def test_relineage_covers_dates_outside_the_warm_window(tmp_path, monkeypatch):
 
     실측: 2024-12 주말 5건이 620일 창 밖이라 warm 이 영원히 보지 않아 v1 빈 파일로 남아 있었다.
     """
-    from trade.observe.providers.krx_ohlcv_cache import NON_TRADING_WEEKEND
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import NON_TRADING_WEEKEND
 
     for date in ("20241207", "20241208", "20241214", "20241215", "20241221"):
         _v1_file(tmp_path / f"KR_{date}.json", {})
@@ -846,7 +847,7 @@ def test_confirmed_holiday_sealing_does_not_consume_the_fetch_budget(tmp_path, m
 
 def test_relineage_cli_dry_run_reports_and_writes_nothing(tmp_path, monkeypatch, capsys):
     """CLI(--relineage) 진입점이 같은 판정을 내고 dry-run 에서는 아무것도 쓰지 않는다."""
-    from trade.observe.providers.krx_ohlcv_cache import main
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import main
 
     agree = _wide_bars(25)
     cache_dir = tmp_path / "market_ohlcv_history"
@@ -869,7 +870,7 @@ def test_relineage_cli_dry_run_reports_and_writes_nothing(tmp_path, monkeypatch,
 
 def test_relineage_cli_rejects_destructive_flags_without_apply(tmp_path):
     """--rebuild-mismatched 는 --apply 없이 동작하지 않는다(파괴적 쓰기 오발 방지)."""
-    from trade.observe.providers.krx_ohlcv_cache import main
+    from stockbot.markets.kr.sources.krx_ohlcv_cache import main
 
     env_file = tmp_path / "probe.env"
     env_file.write_text(f"DATA_STATE_DIR={tmp_path}\n", encoding="utf-8")

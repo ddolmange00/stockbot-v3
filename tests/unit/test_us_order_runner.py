@@ -6,19 +6,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from trade.shared.quant.tranche_plan import build_tranche_plan
-from trade.shared.us_calendar import UsTradingCalendar
-from trade.shared.utils.env_loader import Settings
 
-import us_trade.infra.us_order_runner as R
-from us_trade.entry.us_scenario import UsScenario
-from us_trade.execute.us_cash_ledger import UsCashLedger, _LedgerPos
-from us_trade.execute.us_kill_switch import read_active
-from us_trade.execute.us_kis_order_client import UsOrderAck
-from us_trade.execute.us_order_churn import ChurnGuard
-from us_trade.execute.us_order_query import UsFill, UsHolding, UsOpenOrder
-from us_trade.execute.us_order_state import UsOrderEvent, UsOrderState, UsOrderStateMachine
-from us_trade.infra.us_order_runner import (
+import stockbot.app.us_order_runner as R
+from stockbot.app.us_order_runner import (
     UsLiveClients,
     UsLivePosition,
     UsOrderLoopHalt,
@@ -31,7 +21,17 @@ from us_trade.infra.us_order_runner import (
     us_boot_rehydrate_or_halt,
     us_order_tick,
 )
-from us_trade.observe.providers.kis_us_quote_feed import UsQuote
+from stockbot.entry.tranche_plan import build_tranche_plan
+from stockbot.execution.us_kis_order_client import UsOrderAck
+from stockbot.execution.us_order_churn import ChurnGuard
+from stockbot.execution.us_order_query import UsFill, UsHolding, UsOpenOrder
+from stockbot.execution.us_order_state import UsOrderEvent, UsOrderState, UsOrderStateMachine
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.markets.us.sources.kis_us_quote_feed import UsQuote
+from stockbot.portfolio.us_cash_ledger import UsCashLedger, _LedgerPos
+from stockbot.risk.us_kill_switch import read_active
+from stockbot.scenario.us_scenario import UsScenario
+from stockbot.shared.utils.env_loader import Settings
 
 _TS = "2026-07-13T15:00:00+00:00"
 _NOW = datetime(2026, 7, 13, 15, 0, tzinfo=UTC)  # Monday 11:00 ET → REGULAR
@@ -470,7 +470,7 @@ def test_real_us_ledger_write_is_tripwired():
 
     가드가 조용히 사라지면(패치 유실·경로 리터럴 변경) 이 테스트가 통과해버리므로, 실패
     자체를 단언한다. 가드는 write 전에 거부하므로 probe 파일은 생성되지 않는다."""
-    from trade.shared.utils.atomic_json import append_jsonl, write_json
+    from stockbot.shared.utils.atomic_json import append_jsonl, write_json
 
     probe_json = Path("data/us/state/__tripwire_probe.json")
     probe_jsonl = Path("data/us/ledger/live/__tripwire_probe.jsonl")

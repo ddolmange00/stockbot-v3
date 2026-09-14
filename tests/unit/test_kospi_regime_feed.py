@@ -9,8 +9,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
-from trade.shared.kis.client import KisApiError
+from stockbot.markets.kr.market_context.kospi_regime_feed import KospiRegimeFeed
+from stockbot.shared.kis.client import KisApiError
 
 UTC = timezone.utc  # noqa: UP017
 # 2026-06-03 05:00 UTC = 14:00 KST -> KR trading date 2026-06-03
@@ -267,7 +267,7 @@ def _trend_bars(n: int, *, rising: bool):
 
 def test_feed_attaches_bull_state():
     # 300 steadily-rising completed bars (>= 264) → canonical vote>=3 ∧ ADX>=20 → BULL.
-    from trade.observe.market_context.kospi_regime import KospiRegimeState
+    from stockbot.markets.kr.market_context.kospi_regime import KospiRegimeState
     feed = KospiRegimeFeed(_FakeClient(_payload(_trend_bars(300, rising=True))), now_fn=_now)
     reg = feed.get_regime()
     assert reg is not None
@@ -276,7 +276,7 @@ def test_feed_attaches_bull_state():
 
 def test_feed_attaches_bear_state():
     # 300 steadily-falling completed bars → canonical vote<=-3 ∧ ADX>=20 → BEAR.
-    from trade.observe.market_context.kospi_regime import KospiRegimeState
+    from stockbot.markets.kr.market_context.kospi_regime import KospiRegimeState
     feed = KospiRegimeFeed(_FakeClient(_payload(_trend_bars(300, rising=False))), now_fn=_now)
     reg = feed.get_regime()
     assert reg is not None

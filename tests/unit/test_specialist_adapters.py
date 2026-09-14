@@ -15,29 +15,30 @@ Invariants enforced here:
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-from trade.strategy.signals.route import engine_router
-from trade.strategy.signals.route.specialist_runner import run_specialist
-from trade.strategy.signals.specialists import adapters
-from trade.strategy.signals.specialists.adapters import (
+
+from stockbot.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
+from stockbot.strategies.signals.route import engine_router
+from stockbot.strategies.signals.route.specialist_runner import run_specialist
+from stockbot.strategies.signals.specialists import adapters
+from stockbot.strategies.signals.specialists.adapters import (
     breakout_volume as _bv_engines,
 )
-from trade.strategy.signals.specialists.adapters import (
+from stockbot.strategies.signals.specialists.adapters import (
     chart_patterns as _cp_engines,
 )
-from trade.strategy.signals.specialists.adapters import (
+from stockbot.strategies.signals.specialists.adapters import (
     reversion as _rev_engines,
 )
-from trade.strategy.signals.specialists.gapdown import GapdownResult
-from trade.strategy.signals.specialists.momentum import PocketPivotResult
-from trade.strategy.signals.specialists.oversold import OversoldResult
-from trade.strategy.signals.specialists.pullback import PullbackResult
-from trade.strategy.signals.specialists.squeeze import BBSqueezeResult, TTMSqueezeResult
-from trade.strategy.signals.specialists.tail_reversion import TailReversionResult
-from trade.strategy.signals.specialists.vcp import VcpResult
-from trade.strategy.signals.specialists.volume_surge import VolumeSurgeResult
+from stockbot.strategies.signals.specialists.gapdown import GapdownResult
+from stockbot.strategies.signals.specialists.momentum import PocketPivotResult
+from stockbot.strategies.signals.specialists.oversold import OversoldResult
+from stockbot.strategies.signals.specialists.pullback import PullbackResult
+from stockbot.strategies.signals.specialists.squeeze import BBSqueezeResult, TTMSqueezeResult
+from stockbot.strategies.signals.specialists.tail_reversion import TailReversionResult
+from stockbot.strategies.signals.specialists.vcp import VcpResult
+from stockbot.strategies.signals.specialists.volume_surge import VolumeSurgeResult
 
 # --------------------------------------------------------------------------- #
 # helpers
@@ -708,7 +709,7 @@ def test_overhead_supply_engine_short_history_not_evaluated():
 
 
 def test_overhead_supply_engine_emits_zone_and_tag():
-    from trade.levels.producers.overhead_supply import OVERHEAD_SUPPLY_TAGS
+    from stockbot.structure.producers.overhead_supply import OVERHEAD_SUPPLY_TAGS
 
     vote = adapters.overhead_supply_engine(_classified(_overhead_supply_history()))
     assert len(vote.votes) == 1 and vote.votes[0] in OVERHEAD_SUPPLY_TAGS
@@ -737,7 +738,7 @@ def test_limit_up_engine_no_history():
 
 
 def test_limit_up_engine_emits_tag_and_levels():
-    from trade.strategy.signals.specialists.limit_up import LIMIT_UP_TAGS
+    from stockbot.markets.kr.signals.limit_up import LIMIT_UP_TAGS
 
     vote = adapters.limit_up_engine(_classified(_limit_up_history()))
     assert len(vote.votes) == 1 and vote.votes[0] in LIMIT_UP_TAGS

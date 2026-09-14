@@ -55,14 +55,14 @@ def test_us_trade_path_is_not_truncated_to_trade_suffix(tmp_path):
     mod = _load()
     agents = tmp_path / ".claude" / "agents"
     agents.mkdir(parents=True)
-    target = tmp_path / "us_trade" / "infra" / "us_order_runner.py"
+    target = tmp_path / "stockbot" / "app" / "us_order_runner.py"
     target.parent.mkdir(parents=True)
     target.write_text("", encoding="utf-8")
-    (agents / "us.md").write_text("see `us_trade/infra/us_order_runner.py`", encoding="utf-8")
+    (agents / "us.md").write_text("see `stockbot/app/us_order_runner.py`", encoding="utf-8")
 
     refs = mod.referenced_paths(tmp_path)
-    assert (".claude/agents/us.md", "us_trade/infra/us_order_runner.py") in refs
-    assert (".claude/agents/us.md", "trade/infra/us_order_runner.py") not in refs
+    assert (".claude/agents/us.md", "stockbot/app/us_order_runner.py") in refs
+    assert (".claude/agents/us.md", "bot/app/us_order_runner.py") not in refs
     assert mod.audit(tmp_path) == []
 
 
@@ -93,7 +93,7 @@ def test_dotted_module_check_is_not_vacuous():
     # 현재 prompt의 실제 dotted 참조가 추출되는지 핀 — regex가 깨져 0건이면 위 테스트가 공허 통과
     mod = _load()
     refs = {d for _, d in mod.referenced_modules(_REPO_ROOT)}
-    assert "trade.infra.runner" in refs
+    assert "stockbot.app.runner" in refs
 
 
 def test_dotted_module_check_catches_dead_module(tmp_path):
@@ -102,19 +102,19 @@ def test_dotted_module_check_catches_dead_module(tmp_path):
     mod = _load()
     agents = tmp_path / ".claude" / "agents"
     agents.mkdir(parents=True)
-    (tmp_path / "trade").mkdir()  # top-pkg 는 존재하되 하위 모듈은 없음
+    (tmp_path / "stockbot").mkdir()  # top-pkg 는 존재하되 하위 모듈은 없음
     (agents / "bogus.md").write_text("run `trade.gone.dead_module` daily", encoding="utf-8")
     misses = mod.audit(tmp_path)
     assert (".claude/agents/bogus.md", "trade.gone.dead_module") in misses
 
 
 def test_dotted_module_attr_tail_tolerated(tmp_path):
-    # 모듈 + attr 꼬리(trade.shared.quant.risk_sizer.size_long 류)는 prefix 가 해석되므로 통과해야 함
+    # 모듈 + attr 꼬리(stockbot.shared.quant.risk_sizer.size_long 류)는 prefix 가 해석되므로 통과해야 함
     mod = _load()
     agents = tmp_path / ".claude" / "agents"
     agents.mkdir(parents=True)
-    pkg = tmp_path / "trade" / "shared" / "quant"
+    pkg = tmp_path / "stockbot" / "shared" / "quant"
     pkg.mkdir(parents=True)
     (pkg / "risk_sizer.py").write_text("def size_long(): ...", encoding="utf-8")
-    (agents / "ok.md").write_text("use `trade.shared.quant.risk_sizer.size_long`", encoding="utf-8")
+    (agents / "ok.md").write_text("use `stockbot.shared.quant.risk_sizer.size_long`", encoding="utf-8")
     assert mod.audit(tmp_path) == []

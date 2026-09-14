@@ -9,9 +9,10 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
-from trade.shared.kis.auth import KisAuthError
-from trade.shared.kis.client import KisApiError
+
+from stockbot.markets.kr.sources.kis_intraday_provider import KisIntradayBarsProvider
+from stockbot.shared.kis.auth import KisAuthError
+from stockbot.shared.kis.client import KisApiError
 
 
 def _payload(rows):
@@ -31,7 +32,7 @@ def _row(hhmmss, close):
 
 
 class _FakeClient:
-    """trade.shared.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
+    """stockbot.shared.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
 
     def __init__(self, payload=None, *, raise_exc=None):
         self.config = SimpleNamespace(tr_ids=SimpleNamespace(minute_chart="FAKE_TR"))

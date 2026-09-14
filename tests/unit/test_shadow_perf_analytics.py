@@ -7,7 +7,8 @@ bin 귀속·월 그룹핑·PF/expectancy 를 결정론으로 검증한다(Shadow
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.trade_journal import (
+
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     ClosedTrade,
     EntrySnapshot,
@@ -17,9 +18,8 @@ from trade.shared.contracts.trade_journal import (
     TradeSide,
     TradeStatus,
 )
-from trade.shared.quant.trade_attribution import PnlAttribution
-
-from dashboard.shadow_perf_reader import ShadowPerfReader
+from stockbot.shared.quant.trade_attribution import PnlAttribution
+from stockbot.surface.dashboard.shadow_perf_reader import ShadowPerfReader
 
 
 def _trade(

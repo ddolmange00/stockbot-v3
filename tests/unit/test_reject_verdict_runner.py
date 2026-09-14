@@ -16,10 +16,11 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.learn.measurement.archive_bar_source import ArchiveBarSource
-from trade.learn.measurement.reject_tracker import verdict_runner as verdict_runner_module
-from trade.learn.measurement.reject_tracker.loader import load_reject_records
-from trade.learn.measurement.reject_tracker.models import (
+
+from stockbot.learning.measurement.archive_bar_source import ArchiveBarSource
+from stockbot.learning.measurement.reject_tracker import verdict_runner as verdict_runner_module
+from stockbot.learning.measurement.reject_tracker.loader import load_reject_records
+from stockbot.learning.measurement.reject_tracker.models import (
     GATES_IN_ORDER,
     Gate,
     GateOutcome,
@@ -29,7 +30,7 @@ from trade.learn.measurement.reject_tracker.models import (
     Verdict,
     VerdictParams,
 )
-from trade.learn.measurement.reject_tracker.verdict_runner import (
+from stockbot.learning.measurement.reject_tracker.verdict_runner import (
     ArchiveForwardSource,
     DailyForwardProvider,
     ForwardFetchError,
@@ -40,9 +41,9 @@ from trade.learn.measurement.reject_tracker.verdict_runner import (
     compute_universe_baseline,
     run_eod_verdicts,
 )
-from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
-from trade.shared.contracts.daily_bar import DailyBar
-from trade.shared.utils.atomic_json import append_jsonl
+from stockbot.markets.kr.sources.krx_ohlcv import OhlcvSnapshotRow
+from stockbot.shared.contracts.daily_bar import DailyBar
+from stockbot.shared.utils.atomic_json import append_jsonl
 
 GOOD_SHA = "7d21a53cab12"
 POLICY = "scout_score_v0"

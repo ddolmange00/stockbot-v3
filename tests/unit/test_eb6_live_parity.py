@@ -4,20 +4,20 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from trade.entry.entry_band import apply_favorable_fill_to_sizing
-from trade.entry.scenario_queue import (
+from stockbot.app.runtime.observe_loop import ScenarioQueueReloader
+from stockbot.entry.entry_band import apply_favorable_fill_to_sizing
+from stockbot.scenario.scenario_queue import (
     Archetype,
     ScenarioQueueStore,
     ScenarioRecord,
     ScenarioState,
 )
-from trade.infra.runtime.observe_loop import ScenarioQueueReloader
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 7, 15, 4, 0, 0, tzinfo=UTC)
 

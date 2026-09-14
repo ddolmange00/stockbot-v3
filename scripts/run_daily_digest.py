@@ -41,26 +41,28 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from trade.infra.delivery_receipt import (  # noqa: E402
-    read_delivery_receipts,
-    record_delivery_receipt,
-)
-from trade.infra.runtime.run_mode import (  # noqa: E402
+from stockbot.app.runtime.run_mode import (  # noqa: E402
     RunModeError,
     parse_mode,
     resolve_partition,
 )
-from trade.learn.measurement.shadow_trade_summary import (  # noqa: E402
+from stockbot.learning.measurement.shadow_trade_summary import (  # noqa: E402
     ShadowTradeSummary,
     exit_date,
     load_shadow_closed_trades,
     summarize_shadow_trades,
 )
-from trade.shared.contracts.dashboard_state import SystemStatus  # noqa: E402
-from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus  # noqa: E402
-from trade.shared.market_session import KST as _KST  # noqa: E402 — O-6 리터럴 재선언 금지(SSOT)
-from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR  # noqa: E402
-from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
+from stockbot.markets.kr.calendar.market_session import (  # noqa: E402
+    KST as _KST,
+)
+from stockbot.shared.contracts.dashboard_state import SystemStatus  # noqa: E402
+from stockbot.shared.contracts.trade_journal import ClosedTrade, TradeStatus  # noqa: E402
+from stockbot.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR  # noqa: E402
+from stockbot.shared.utils.atomic_json import read_json_or_none  # noqa: E402
+from stockbot.surface.delivery_receipt import (  # noqa: E402
+    read_delivery_receipts,
+    record_delivery_receipt,
+)
 
 
 def _pct(x: float | None) -> str:
@@ -314,8 +316,8 @@ def main(argv: list[str] | None = None) -> int:
     print(text)
     if args.env_file:
         # import 는 여기서(env 미지정 경로는 telegram surface 불요·stdout only path 를 가볍게 유지)
-        from surface.telegram.notifier import TelegramNotifier
-        from trade.shared.utils.env_loader import load_env
+        from stockbot.shared.utils.env_loader import load_env
+        from stockbot.surface.telegram.notifier import TelegramNotifier
 
         settings = load_env(args.env_file)
         notifier = TelegramNotifier.from_settings(settings, timeout=4.0)

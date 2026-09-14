@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from us_trade.observe.providers.sec_form4 import (
+from stockbot.markets.us.sources.sec_form4 import (
     SecForm4Client,
     parse_form4_filings,
     parse_form4_xml,

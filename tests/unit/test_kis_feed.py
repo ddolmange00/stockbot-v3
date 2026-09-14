@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import httpx
-from trade.observe.feed.kis_feed import KisDataFeed
-from trade.shared.kis.auth import KisTokenManager
-from trade.shared.kis.client import KisReadOnlyClient
-from trade.shared.kis.config import PAPER_TR_IDS, KisConfig
+
+from stockbot.markets.kr.feed.kis_feed import KisDataFeed
+from stockbot.shared.kis.auth import KisTokenManager
+from stockbot.shared.kis.client import KisReadOnlyClient
+from stockbot.shared.kis.config import PAPER_TR_IDS, KisConfig
 
 BASE = "https://openapivts.koreainvestment.com:29443"
 

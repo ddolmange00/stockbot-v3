@@ -3,17 +3,18 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
-from trade.shared.contracts.company_analysis import (
+
+from stockbot.shared.contracts.company_analysis import (
     CompanyAnalysis,
     CompanyIdentity,
     parse_company_analysis,
 )
-from trade.shared.contracts.instrument_evidence import (
+from stockbot.shared.contracts.instrument_evidence import (
     EvidenceHealth,
     InstrumentEvidence,
     SourceEvidence,
 )
-from trade.shared.contracts.us_research import (
+from stockbot.shared.contracts.us_research import (
     UsResearchComponent,
     UsResearchContractError,
     UsResearchMetric,

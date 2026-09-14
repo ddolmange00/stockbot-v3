@@ -10,21 +10,22 @@ from datetime import UTC, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.entry.entry_decider import TriggerIntent
-from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.learn.exit_attribution import trade_event_partition_paths
-from trade.manage.eod_flatten import (
+
+from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.learning.exit_attribution import trade_event_partition_paths
+from stockbot.position.eod_flatten import (
     EodFlattenParams,
     eod_flatten_due,
     parse_eod_flatten_params,
 )
-from trade.shared.contracts.candidate_schema import (
+from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.feed_models import PriceSnapshot
-from trade.shared.utils.time_utils import market_trading_date
+from stockbot.shared.contracts.feed_models import PriceSnapshot
+from stockbot.shared.utils.time_utils import market_trading_date
 
 from ._shadow_keys import _has_pend, _has_pos
 

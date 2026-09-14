@@ -7,7 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from trade.shared.contracts.candidate_schema import (
+
+from stockbot.markets.us.sources.kis_us_quote_feed import UsSessionTrade
+from stockbot.scenario.watchlist import (
+    WatchlistCurationStore,
+    add_registration,
+)
+from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -15,18 +21,12 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.contracts.watchlist import (
+from stockbot.shared.contracts.watchlist import (
     WATCHLIST_ACTION_SETUP_WAIT,
     WATCHLIST_CLASSIFICATION_CORE_ADMISSION,
 )
-from trade.shared.paths import external_broker_snapshot_path, watchlist_path
-from trade.shared.utils.atomic_json import write_json
-from trade.strategy.watchlist import (
-    WatchlistCurationStore,
-    add_registration,
-)
-
-from us_trade.observe.providers.kis_us_quote_feed import UsSessionTrade
+from stockbot.shared.paths import external_broker_snapshot_path, watchlist_path
+from stockbot.shared.utils.atomic_json import write_json
 
 
 def _worker_module():
@@ -229,10 +229,9 @@ def _filing_digest_fixture(tmp_path, receipts: int):
     """관측 루트에 KR 분석 1건(실계약) + 원문 캐시 N건을 심는다(네트워크 0)."""
     from dataclasses import replace
 
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-    from trade.application.filing_digest import document_fingerprint
-    from trade.shared.contracts.company_analysis import DisclosureFact
-
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.analysis.filing_digest import document_fingerprint
+    from stockbot.shared.contracts.company_analysis import DisclosureFact
     from tests.unit.test_company_analysis import _analysis
 
     observe = tmp_path / "observe"
@@ -319,7 +318,7 @@ def test_filing_digest_slot_still_reads_a_receipt_merged_with_structured_risk(
     """구조화 사실이 합쳐지면 지문이 source_revision 중간으로 들어간다 — 그래도 요약 대상이다."""
     from dataclasses import replace
 
-    from trade.application.company_analysis_store import CompanyAnalysisStore
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
 
     dirs, _cache_dir = _filing_digest_fixture(tmp_path, receipts=1)
     store = CompanyAnalysisStore(dirs[1])
@@ -434,8 +433,8 @@ def test_worker_starts_one_daemon_filing_digest_thread(monkeypatch) -> None:
 def test_fast_watchlist_feed_documents_are_summarized_before_analysis_catalog(
     monkeypatch, tmp_path,
 ) -> None:
-    from trade.application.filing_digest import document_fingerprint
-    from trade.shared.paths import watchlist_disclosures_path
+    from stockbot.analysis.filing_digest import document_fingerprint
+    from stockbot.shared.paths import watchlist_disclosures_path
 
     worker = _worker_module()
     observe = tmp_path / "observe"
@@ -502,8 +501,7 @@ def _scenario_evaluation_fixture(tmp_path):
     """
     from dataclasses import replace
 
-    from trade.application.company_analysis_store import CompanyAnalysisStore
-
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
     from tests.unit.test_company_analysis import _analysis
 
     base = _analysis()
@@ -525,7 +523,7 @@ def _scenario_evaluation_fixture(tmp_path):
 
 
 def _submit_desk_evaluation(state_dir, analysis, *, request_id: str):
-    from trade.application.evaluate_scenarios_jobs import submit_scenario_evaluation
+    from stockbot.analysis.evaluate_scenarios_jobs import submit_scenario_evaluation
 
     assert analysis.market_snapshot is not None
     return submit_scenario_evaluation(
@@ -546,7 +544,7 @@ def test_scenario_evaluation_slot_drains_desk_requests_to_a_terminal_receipt(
     monkeypatch, tmp_path,
 ) -> None:
     """PENDING 요청 → 워커 슬롯 1회 → durable 판정. 근거 없으면 좌표 대신 REJECTED 를 남긴다."""
-    from trade.application.evaluate_scenarios_jobs import (
+    from stockbot.analysis.evaluate_scenarios_jobs import (
         ScenarioEvaluationJobStatus,
         ScenarioEvaluationJobStore,
     )
@@ -574,13 +572,12 @@ def test_scenario_evaluation_slot_runs_the_matcher_for_pinned_candidate_evidence
     monkeypatch, tmp_path,
 ) -> None:
     """후보 근거가 exact 하게 pin 되면 같은 matcher 가 돌아 SUCCEEDED 좌표가 영속된다."""
-    from trade.application.evaluate_scenarios_jobs import (
+    from stockbot.analysis.evaluate_scenarios_jobs import (
         ScenarioEvaluationJobStatus,
         ScenarioEvaluationJobStore,
         submit_scenario_evaluation,
     )
-    from trade.shared.paths import candidates_dir
-
+    from stockbot.shared.paths import candidates_dir
     from tests.unit.test_scenario_matcher import _candidate
 
     worker = _worker_module()
@@ -630,7 +627,7 @@ def test_scenario_evaluation_slot_runs_the_matcher_for_pinned_candidate_evidence
 
 
 def test_scenario_evaluation_slot_caps_work_per_cycle(monkeypatch, tmp_path) -> None:
-    from trade.application.evaluate_scenarios_jobs import ScenarioEvaluationJobStore
+    from stockbot.analysis.evaluate_scenarios_jobs import ScenarioEvaluationJobStore
 
     worker = _worker_module()
     dirs, analysis = _scenario_evaluation_fixture(tmp_path)
@@ -720,7 +717,7 @@ def test_desk_evaluation_request_lands_in_the_queue_the_worker_drains(monkeypatc
     """폐회로: 데스크 POST 가 쓴 요청을 **같은 루트**에서 워커가 집어 판정한다(CR-9 경로 분기 잠금)."""
     from fastapi.testclient import TestClient
 
-    from dashboard.app import create_app
+    from stockbot.surface.dashboard.app import create_app
 
     worker = _worker_module()
     dirs, analysis = _scenario_evaluation_fixture(tmp_path)
@@ -742,7 +739,7 @@ def test_desk_evaluation_request_lands_in_the_queue_the_worker_drains(monkeypatc
 
     assert worker._drain_scenario_evaluations_once() == 1
 
-    from trade.application.evaluate_scenarios_jobs import ScenarioEvaluationJobStore
+    from stockbot.analysis.evaluate_scenarios_jobs import ScenarioEvaluationJobStore
 
     stored = ScenarioEvaluationJobStore(state_dir).load(submitted["request_id"])
     assert stored is not None and stored.status.value == "REJECTED"
@@ -775,8 +772,8 @@ def test_sector_flow_refresh_runs_once_for_latest_completed_session(monkeypatch,
         "--kis-env-file", str(env_file), "--date", "2026-08-05",
     ]]
 
-    from trade.shared.paths import sector_flow_snapshot_path
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.paths import sector_flow_snapshot_path
+    from stockbot.shared.utils.atomic_json import write_json
     write_json(sector_flow_snapshot_path(observe, market="KR"), {
         "schema_version": "sector_flow.v1", "market": "KR", "data_date": "2026-08-05",
     })
@@ -787,8 +784,8 @@ def test_sector_flow_refresh_runs_once_for_latest_completed_session(monkeypatch,
 def test_sector_flow_date_ignores_weekend_none_markers(monkeypatch, tmp_path) -> None:
     worker = _worker_module()
     state = tmp_path / "state"
-    from trade.observe.market_context.krx_index_history import save_cache
-    from trade.shared.paths import index_history_cache_path
+    from stockbot.markets.kr.market_context.krx_index_history import save_cache
+    from stockbot.shared.paths import index_history_cache_path
 
     monkeypatch.setattr(worker, "worker_dirs", lambda: (state, tmp_path / "observe", tmp_path / "ledger"))
     state.mkdir()
@@ -1029,7 +1026,7 @@ def _kr_scan_harness(worker, monkeypatch, tmp_path, *, slot):
     analyze_env = tmp_path / "analyze.env"
     analyze_env.write_text("", encoding="utf-8")
 
-    import trade.infra.scan_runner as scan_runner
+    import stockbot.app.scan.scan_runner as scan_runner
 
     monkeypatch.setattr(worker, "_surface_settings", lambda: settings)
     monkeypatch.setattr(worker, "_kr_research_scan_slot", lambda *_a, **_k: slot)
@@ -1115,9 +1112,9 @@ def test_kr_research_scan_still_produces_when_the_expected_artifact_is_absent(
 
 def test_kr_holiday_downgrade_table_matches_the_scan_side_rule() -> None:
     """강등 표는 스캔 쪽 1차 출처와 같아야 한다(둘이 갈라지면 재스폰 루프가 되살아난다)."""
-    from trade.infra.scan_profile_resolver import _holiday_downgraded_profile
-    from trade.observe.scan_profile import policy_for
-    from trade.shared.market_session import ScanProfile
+    from stockbot.app.scan.scan_profile_resolver import _holiday_downgraded_profile
+    from stockbot.markets.kr.calendar.market_session import ScanProfile
+    from stockbot.markets.kr.scan_profile import policy_for
 
     worker = _worker_module()
     downgraded = {
@@ -1158,7 +1155,7 @@ def test_us_auto_scan_marks_done_only_after_valid_candidate_artifact(monkeypatch
     monkeypatch.setattr(worker, "run_without_console", _run)
 
     assert worker._refresh_us_scan_once() is True
-    assert calls == [[worker._python(), "-m", "us_trade.infra.us_scan_runner"]]
+    assert calls == [[worker._python(), "-m", "stockbot.app.us_scan_runner"]]
     marker = us_state / "scan_markers" / "us_scan.CLOSE.2026-08-05.done"
     assert marker.is_file()
     assert worker._refresh_us_scan_once() is False
@@ -1205,7 +1202,7 @@ def test_us_auto_scan_repairs_an_expired_artifact_even_when_a_done_marker_exists
     )
 
     assert worker._refresh_us_scan_once() is True
-    assert calls == [[worker._python(), "-m", "us_trade.infra.us_scan_runner"]]
+    assert calls == [[worker._python(), "-m", "stockbot.app.us_scan_runner"]]
     assert marker.is_file()
 
 
@@ -1792,7 +1789,7 @@ def _bundle_entry(symbol: str, aggregate: float) -> dict:
 
 def _judgment_fixture(tmp_path, monkeypatch, worker, symbols, *, policy_version="test-policy.v1"):
     """durable 번들 문서 + 워커 루트를 심는다(네트워크 0 · 로컬 파일만)."""
-    from trade.shared.paths import external_context_bundles_path
+    from stockbot.shared.paths import external_context_bundles_path
 
     state = tmp_path / "state"
     state.mkdir(parents=True, exist_ok=True)
@@ -1813,7 +1810,7 @@ def _judgment_fixture(tmp_path, monkeypatch, worker, symbols, *, policy_version=
 
 
 def _fake_outcome(entry, symbol, *, status="JUDGED", delta=-4.0):
-    from trade.application.external_context_features import (
+    from stockbot.analysis.external_context_features import (
         JudgmentOutcome,
         bundle_evidence_fingerprint,
     )
@@ -1888,7 +1885,7 @@ def test_external_judgment_slot_stops_the_cycle_when_the_local_llm_is_down(
     """전송 실패는 그 사이클을 접을 뿐 판단으로 영속되지 않는다(기권 위장 금지)."""
     worker = _worker_module()
     _state, path = _judgment_fixture(tmp_path, monkeypatch, worker, {"AAA": 90.0, "BBB": 80.0})
-    from trade.application.external_context_features import JudgmentOutcome
+    from stockbot.analysis.external_context_features import JudgmentOutcome
 
     seen: list[str] = []
 
@@ -2104,7 +2101,7 @@ def test_each_intraday_slot_rescans_even_though_the_candidate_file_is_still_vali
 
     assert worker._refresh_us_scan_once() is True
     assert calls == [[
-        worker._python(), "-m", "us_trade.infra.us_scan_runner", "--slot", "1000",
+        worker._python(), "-m", "stockbot.app.us_scan_runner", "--slot", "1000",
     ]]
     # 레거시 하루-1회 마커는 이름 그대로 남고(옛 판독자 무영향), 슬롯 마커가 옆에 추가된다.
     assert (marker_dir / "us_scan.INTRADAY.2026-08-05.done").is_file()
@@ -2155,7 +2152,7 @@ def test_us_close_artifact_is_validated_on_the_observation_day_not_its_target_se
     슬롯 게이트가 그 값을 관측일과 비교하면 방금 만든 산출이 매 사이클 "무효"로 읽혀
     ``us_scan_runner`` 가 무한 재실행된다(6천 심볼 벌크 재조회). 대조 축은 관측일이다.
     """
-    from us_trade.observe.us_candidate_writer import write_us_candidate_file
+    from stockbot.strategies.us_candidate_writer import write_us_candidate_file
 
     worker = _worker_module()
     observe = tmp_path / "candidates"
@@ -2175,7 +2172,7 @@ def test_us_close_artifact_is_validated_on_the_observation_day_not_its_target_se
 
 def test_us_watchlist_lifecycle_dates_use_the_observation_day(tmp_path) -> None:
     """stale 일수·제거 기록 날짜는 '마지막으로 본 날' 축이라 관측일이어야 한다(미래일 금지)."""
-    from us_trade.observe.us_candidate_writer import write_us_candidate_file
+    from stockbot.strategies.us_candidate_writer import write_us_candidate_file
 
     worker = _worker_module()
     state = tmp_path / "us-state"

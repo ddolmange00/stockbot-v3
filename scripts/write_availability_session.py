@@ -13,14 +13,14 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
-from trade.infra.runtime.availability import (
+from stockbot.app.runtime.availability import (
     AvailabilitySession,
     AvailabilitySessionAuthority,
     write_session_authority,
 )
-from trade.shared.market_session import KST
-from trade.shared.paths import DATA_LEDGER_DIR
-from trade.shared.utils.env_loader import Settings, load_env
+from stockbot.markets.kr.calendar.market_session import KST
+from stockbot.shared.paths import DATA_LEDGER_DIR
+from stockbot.shared.utils.env_loader import Settings, load_env
 
 _HOLIDAY_TR = "CTCA0903R"
 _HOLIDAY_PATH = "/uapi/domestic-stock/v1/quotations/chk-holiday"
@@ -114,8 +114,9 @@ def _fetch_open_by_date(
 ) -> dict[str, bool]:
     """Fetch complete KIS CTCA0903R classifications using the quote-only prod namespace."""
     import httpx
-    from trade.infra.runtime.live_boot import build_quote_stack
-    from trade.shared.kis.client import KisReadOnlyClient
+
+    from stockbot.app.runtime.live_boot import build_quote_stack
+    from stockbot.shared.kis.client import KisReadOnlyClient
 
     http = httpx.Client()
     stack = build_quote_stack(settings, http=http)

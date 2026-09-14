@@ -12,15 +12,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from trade.application.analysis_context import (
+from stockbot.analysis.analysis_context import (
     ANALYSIS_CONTEXT_SCHEMA,
     AnalysisContextSources,
     build_analysis_context,
     build_us_peer_context,
     load_analysis_context_sources,
 )
-from trade.observe.providers.dart_deep_financials import DeepFinancials
-from trade.observe.providers.kis_sector_master import (
+from stockbot.markets.kr.sources.dart_deep_financials import DeepFinancials
+from stockbot.markets.kr.sources.kis_sector_master import (
     KisSectorRow,
     KisSectorTaxonomy,
     KisValueRow,
@@ -30,18 +30,18 @@ from trade.observe.providers.kis_sector_master import (
     save_sector_names_cache,
     save_value_master_cache,
 )
-from trade.observe.providers.kis_sector_master import MasterRow as _MasterRow
-from trade.shared.contracts.core_screen import (
+from stockbot.markets.kr.sources.kis_sector_master import MasterRow as _MasterRow
+from stockbot.shared.contracts.core_screen import (
     CoreScreenSnapshot,
     save_core_screen_snapshot,
 )
-from trade.shared.contracts.core_screen_deep import save_core_screen_deep_snapshot
-from trade.shared.paths import (
+from stockbot.shared.contracts.core_screen_deep import save_core_screen_deep_snapshot
+from stockbot.shared.paths import (
     kis_sector_master_cache_path,
     kis_sector_names_cache_path,
     kis_value_master_cache_path,
 )
-from trade.strategy.ranking.core_screen import (
+from stockbot.strategies.ranking.core_screen import (
     CoreScreenParams,
     ScreenInput,
     build_core_screen,
@@ -384,8 +384,8 @@ def test_us_peer_context_ranks_same_industry_by_usd_market_cap(tmp_path) -> None
 # ── DK-8: durable 외부 컨텍스트 번들 배선(죽은 키 소생) ────────────────────────────────
 def test_external_context_is_filled_from_the_durable_bundle_document(tmp_path) -> None:
     """생산자 0 이던 ``external_context_by_symbol`` 이 durable 번들에서 채워진다."""
-    from trade.shared.paths import external_context_bundles_path
-    from trade.shared.utils.atomic_json import write_json
+    from stockbot.shared.paths import external_context_bundles_path
+    from stockbot.shared.utils.atomic_json import write_json
 
     state = tmp_path / "state"
     write_json(external_context_bundles_path(state), {

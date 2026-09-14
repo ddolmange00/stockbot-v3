@@ -16,30 +16,30 @@ from scripts.analyze_stock import (
     main,
     run_job_once,
 )
-from trade.application.analyze_symbol_jobs import (
+
+from stockbot.analysis.analyze_symbol_jobs import (
     AnalyzeSymbolJobStatus,
     AnalyzeSymbolJobStore,
     CandidateAnalysisPin,
     submit_analyze_symbol,
 )
-from trade.application.chart_series_store import ChartSeriesStore
-from trade.application.company_analysis_store import CompanyAnalysisStore
-from trade.application.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR
-from trade.application.produce_company_analysis import (
+from stockbot.analysis.chart_series_store import ChartSeriesStore
+from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR
+from stockbot.analysis.produce_company_analysis import (
     CompanyAnalysisRequest,
     SectionUnavailable,
     produce_company_analysis,
 )
-from trade.observe.providers.kis_sector_master import (
+from stockbot.markets.kr.sources.kis_sector_master import (
     MasterRow,
     save_master_cache,
     save_sector_names_cache,
 )
-from trade.shared.contracts.company_analysis import SupplySnapshot
-from trade.shared.contracts.instrument_evidence import EvidenceHealth
-from trade.shared.paths import kis_sector_master_cache_path, kis_sector_names_cache_path
-from trade.shared.utils.env_loader import Settings
-
+from stockbot.shared.contracts.company_analysis import SupplySnapshot
+from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
+from stockbot.shared.paths import kis_sector_master_cache_path, kis_sector_names_cache_path
+from stockbot.shared.utils.env_loader import Settings
 from tests.unit.test_chart_series import _series
 from tests.unit.test_produce_company_analysis import _IdentityLoader
 from tests.unit.test_produce_kr_company_analysis import (
@@ -118,9 +118,9 @@ def _capture_us_produce(monkeypatch, tmp_path, captured: dict[str, object]):
 
 def test_analyze_us_once_feeds_us_benchmark_history_into_producer(tmp_path, monkeypatch) -> None:
     """US 분석은 국장 지수가 아니라 **미장 벤치마크 캐시**를 베타 입력으로 넘긴다."""
-    from trade.application.us_index_history import US_BENCHMARK_LABEL, US_BENCHMARK_SYMBOL
-    from trade.observe.market_context.krx_index_history import save_cache
-    from trade.shared.paths import us_index_history_cache_path
+    from stockbot.markets.kr.market_context.krx_index_history import save_cache
+    from stockbot.markets.us.us_index_history import US_BENCHMARK_LABEL, US_BENCHMARK_SYMBOL
+    from stockbot.shared.paths import us_index_history_cache_path
 
     state = tmp_path / "state"
     state.mkdir()
@@ -250,7 +250,7 @@ def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_netw
     # S13-3: 표면 스냅샷 항목은 요약행이고 본문(수급·사업·공시)은 정본 store 소유다
     # (``/api/stock/analysis`` 가 읽는 바로 그 파일). producer 가 실제로 무엇을 영속했는지는
     # 그 정본에서 확인한다 — 스냅샷은 여기서 "요약행이 신원을 맞게 실었나"만 증명한다.
-    from trade.application.analyze_symbol import build_full_analysis_view
+    from stockbot.analysis.analyze_symbol import build_full_analysis_view
 
     durable = build_full_analysis_view(
         CompanyAnalysisStore(tmp_path / "observe").load("KR", "005930")
@@ -390,7 +390,7 @@ def test_kr_short_axis_uses_the_inbox_ledger_when_it_exists(tmp_path) -> None:
     STALE 원장도 표시 경로에는 그대로 넘긴다 — 스캔은 판단 소비를 끊지만(신호 발화 금지) 사람이
     읽는 화면에서는 "마지막 공표일이 언제인 값"을 사유와 함께 보는 편이 비우는 것보다 정직하다.
     """
-    from trade.observe.providers.krx_short_balance_inbox import (
+    from stockbot.markets.kr.sources.krx_short_balance_inbox import (
         KrxShortBalanceProvider,
         import_short_balance_file,
     )

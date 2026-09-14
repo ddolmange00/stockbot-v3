@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from trade.shared.paths import (
+from stockbot.shared.paths import (
     DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
     resolve_observe_dir,
     resolve_state_dir,
     surface_snapshot_path,
 )
-from trade.shared.utils.env_loader import Settings
+from stockbot.shared.utils.env_loader import Settings
 
 
 def test_resolve_state_dir_normal_value():
@@ -38,7 +38,7 @@ def test_resolve_state_dir_runner_surface_parity_on_empty():
     surf = Settings({"DATA_STATE_DIR": ""}, "discord.env")
     assert resolve_state_dir(core) == resolve_state_dir(surf) == Path(DATA_STATE_DIR)
     # 표면 모듈 배선 확인(import smoke — main() 실행 없음·keyless).
-    import surface.discord.main as surface_main
+    import stockbot.surface.discord.main as surface_main
 
     assert surface_main.resolve_state_dir is resolve_state_dir
 
@@ -50,7 +50,7 @@ def test_surface_export_state_root_uses_the_ssot_resolver():
     리졸버가 고친 해석(빈문자→기본)을 이 모듈만 따로 들고 있었다. 심볼 배선(is-동일성)만으로는
     "import 만 하고 리터럴을 계속 쓰는" 회귀를 못 잡으므로 모듈 소스에 리터럴 재해석이 0 인 것까지
     함께 잠근다(러너·루프들의 리터럴은 이 함수의 소관이 아니다 — 그쪽은 자기 계약으로 잠긴다)."""
-    import trade.infra.surface_export as surface_export
+    import stockbot.surface.surface_export as surface_export
 
     assert surface_export.resolve_state_dir is resolve_state_dir
     source = Path(surface_export.__file__).read_text(encoding="utf-8")
@@ -83,9 +83,9 @@ def test_resolve_observe_dir_three_consumer_parity():
     override = Settings({"DATA_OBSERVE_DIR": "/tmp/obs-override"}, "trade.env")
     expected = surface_snapshot_path(Path("/tmp/obs-override"))
 
-    import trade.infra.runtime.observe_loop as observe_loop
-    import trade.infra.runtime.order_loop as order_loop
-    import trade.infra.surface_export as surface_export
+    import stockbot.app.runtime.observe_loop as observe_loop
+    import stockbot.app.runtime.order_loop as order_loop
+    import stockbot.surface.surface_export as surface_export
 
     # 세 모듈 전부 SSOT 심볼을 실배선(리터럴 재해석 회귀 시 즉시 red).
     assert surface_export.resolve_observe_dir is resolve_observe_dir

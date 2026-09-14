@@ -15,15 +15,15 @@ Coverage map (per the classify() transition table):
 
 from __future__ import annotations
 
-from trade.execute.broker_order_view import BrokerOrderStatus, BrokerOrderView
-from trade.execute.order_reconciler import (
+from stockbot.execution.brokers.broker_order_view import BrokerOrderStatus, BrokerOrderView
+from stockbot.execution.brokers.shadow_broker import OrderType, Side
+from stockbot.execution.order_reconciler import (
     MismatchCause,
     ReconcileOutcome,
     Reconciler,
     classify,
 )
-from trade.execute.order_state_machine import OrderState, OrderStateMachine
-from trade.execute.shadow_broker import OrderType, Side
+from stockbot.execution.order_state_machine import OrderState, OrderStateMachine
 
 _SYM = "005930"
 _RUN = "run-recon"

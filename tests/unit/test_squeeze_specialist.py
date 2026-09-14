@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.squeeze import (
+from stockbot.strategies.signals.specialists.squeeze import (
     SqueezeParams,
     _percentile,
     detect_bb_squeeze,

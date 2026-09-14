@@ -4,13 +4,14 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.strategy.signals.enrich import (
+
+from stockbot.strategies.signals.enrich import (
     TAG_RS_LAGGARD,
     TAG_RS_LEADER,
     enrich_rs_rating,
     rs_rating_vote,
 )
-from trade.strategy.signals.factors.rs_rating import (
+from stockbot.strategies.signals.factors.rs_rating import (
     RsRatingParams,
     RsRatingSignal,
     _percentile_rank,

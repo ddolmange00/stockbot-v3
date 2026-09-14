@@ -5,8 +5,9 @@ import stat
 import threading
 
 import pytest
-from trade.shared.utils import atomic_json
-from trade.shared.utils.atomic_json import (
+
+from stockbot.shared.utils import atomic_json
+from stockbot.shared.utils.atomic_json import (
     AtomicWriteError,
     JsonStateRead,
     TransientAccessError,
@@ -528,7 +529,7 @@ def test_write_json_fsyncs_the_temp_file_before_replacing(tmp_path, monkeypatch)
     temp 파일 fd 에 대한 os.fsync 가 os.replace **이전**에 호출되어야 한다."""
     import os as _os
 
-    from trade.shared.utils import atomic_json as aj
+    from stockbot.shared.utils import atomic_json as aj
 
     calls: list[str] = []
     real_fsync, real_replace = _os.fsync, _os.replace

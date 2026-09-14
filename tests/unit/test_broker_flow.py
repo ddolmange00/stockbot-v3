@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.strategy.signals.flow_signals.broker_flow import (
+
+from stockbot.strategies.signals.flow_signals.broker_flow import (
     BrokerFlowParams,
     BrokerMember,
     BrokerMemberSnapshot,

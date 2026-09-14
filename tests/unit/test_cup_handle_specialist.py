@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from trade.strategy.signals.specialists.cup_handle import CupHandleParams, detect_cup_handle
+from stockbot.strategies.signals.specialists.cup_handle import CupHandleParams, detect_cup_handle
 
 
 @dataclass

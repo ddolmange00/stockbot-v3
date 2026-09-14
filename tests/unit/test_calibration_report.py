@@ -11,13 +11,14 @@ import json
 from pathlib import Path
 
 import pytest
-from trade.learn.exit_attribution.journal_writer import TradeJournalWriter
-from trade.learn.measurement.calibration_report import (
+
+from stockbot.learning.exit_attribution.journal_writer import TradeJournalWriter
+from stockbot.learning.measurement.calibration_report import (
     CALIBRATION_REPORT_VERSION,
     SAMPLE_MIN,
     build_calibration_report,
 )
-from trade.shared.contracts.trade_journal import (
+from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -28,7 +29,7 @@ from trade.shared.contracts.trade_journal import (
     TradeSide,
     make_event_id,
 )
-from trade.shared.quant.trade_attribution import PnlAttribution
+from stockbot.shared.quant.trade_attribution import PnlAttribution
 
 # ----------------------------------------------------------------------------- event fixtures
 

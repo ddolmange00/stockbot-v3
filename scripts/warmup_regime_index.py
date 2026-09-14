@@ -13,11 +13,11 @@ from __future__ import annotations
 import argparse
 from datetime import UTC, datetime
 
-from trade.observe.market_context.krx_index_history import cache_to_bars, load_cache
-from trade.observe.orchestration.live_providers import build_krx_regime_bar_source
-from trade.shared.paths import index_history_cache_path
-from trade.shared.utils.env_loader import load_env
-from trade.shared.utils.time_utils import market_trading_date
+from stockbot.app.scan.live_providers import build_krx_regime_bar_source
+from stockbot.markets.kr.market_context.krx_index_history import cache_to_bars, load_cache
+from stockbot.shared.paths import index_history_cache_path
+from stockbot.shared.utils.env_loader import load_env
+from stockbot.shared.utils.time_utils import market_trading_date
 
 _IDX_NAME = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
 
