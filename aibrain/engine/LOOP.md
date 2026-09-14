@@ -7,8 +7,8 @@
 다음 순서로 현재 파일을 직접 읽는다.
 
 1. `CLAUDE.md`
-2. `PHASES.md`
-3. `flow_V2/PLAN.md`
+2. `PLAN.md`
+3. `STRATEGY.md`
 4. `aibrain/CHARTER.md`, `MISSION.md`, `AUTHORITY.md`, `PROFILE.yaml`
 5. `aibrain/engine/POLICY.md`, `APPROVAL.md`
 6. `aibrain/state/STATUS.md`, `PITFALLS.md`
@@ -50,7 +50,7 @@
 2. 안전·보안·실거래 관련 결함
 3. 실패 중인 검증 복구
 4. blocker 의존성 해소
-5. `flow_V2/PLAN.md`에서 선행조건을 충족한 Phase 1 항목
+5. `PLAN.md`에서 선행조건을 충족한 현재 슬라이스 항목
 
 `deferred`, `superseded`, Phase 2~5 항목은 대표님이 단계를 전환하기 전 자동 선택하지 않는다.
 승인 경계에 닿으면 `awaiting-approval`로 기록하고 실행을 멈춘다.

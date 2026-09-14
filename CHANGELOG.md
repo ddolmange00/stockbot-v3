@@ -35,6 +35,10 @@
 - Alpha Vantage EARNINGS_CALENDAR 후보 — 25/일 캡 안에서 가설 약함
 - 문서: `flow_V2/surface/plan.md` W13 화면 명세(구현 완료, 현행 화면 사실은 `dashboard/README.md`) · `us_flow/observe/plan.md` U3 스캐너 계약(현행 = `us_trade/README.md`) · `docs/` 역사 자료 전부 · SYSTEM_CHECKLIST(2026-07-15 기준 낡음) · FLOW_MAP(2026-07-14 기준 낡음)
 
+### 2026-09-14 대표님 결정(재편 보고 후)
+- 코드 트리 목표안(`ARCHITECTURE.md`) 승인 · 토스 주문 API 는 실거래 진입 시(S5 를 S4 뒤로) · 시세 전용 앱키 2개 이미 설정(OWN-3 종결) · LLM 후보 선정 금지, 규칙만(컴퓨터 업그레이드 10~11월 말 후 재검토) · LLM overlay 기본 OFF 유지 · `data/state/krx_auth_lockout.json` 삭제(소비자 0) · US SU-6b 외부 호출 승인 · engine 보호 파일 2건(`aibrain/engine/LOOP.md`·`scripts/aibrain/validate_state.py` 안내 문구) 경로 갱신 + manifest 재고정.
+- 전수 회귀에서 드러난 재편 이전 결함 3건 등재: OPS-11(AAII 시한폭탄 테스트)·OPS-12(desk 어휘 드리프트)·OPS-13(US shadow 테스트 실원장 폴백).
+
 ### 문서≠코드 불일치 정리(재편에서 흡수)
 - 엔진 수 57/58 · HardBlockCode 17/18 · 섹터 RS 수치축 2중 서술 · risk/README XML 잔재 · Phase 1/2 호칭 혼재 · entry 활성화 조건 8/9 — 구 문서 삭제로 소멸, 현행 수치는 패키지 README 가 코드에서 재확인.
 

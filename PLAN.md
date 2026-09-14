@@ -14,10 +14,10 @@
 | # | 슬라이스 | 내용 | 승인 |
 |---|---|---|---|
 | S1 | 문서 재편 + `STRATEGY.md` | 루트 6문서·패키지 README·구 문서 삭제·지침 경로 갱신·codex 계획 감사 | 승인됨 2026-09-14 |
-| S2 | 코드 트리 개편 + KR/US 통합 | `ARCHITECTURE.md` 목표 트리로 패키지 단위 이동(커밋 1개/패키지, import 재작성, 영향 테스트). 시장 축 = 어댑터·파라미터. 러너 정지 창(주말) | 트리안 확정 후 별도 |
+| S2 | 코드 트리 개편 + KR/US 통합 | `ARCHITECTURE.md` 목표 트리로 패키지 단위 이동(커밋 1개/패키지, import 재작성, 영향 테스트). 시장 축 = 어댑터·파라미터. 러너 정지 창(주말) | 트리안 승인 2026-09-14("초안 좋고"). 착수 브리핑 별도 |
 | S3 | 전략 배선 | STR 항목 전부(단일 장부·입금 사건·지평 태그·스타터+사다리·단타 폐기·당일 청산 3경우·서킷 경고화·주간 회고) | STRATEGY 감사 통과 후 |
 | S4 | 리플레이 하네스 | 같은 코드 경로의 이벤트 리플레이(구 SB-6, owner 승인 2026-09-04) + 대조군 3종 + 가설별 net R 측정 + MinBTL/DSR 게이트 | S3 후 |
-| S5 | 토스 주문 경로 | 브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§5) 전제 | 별도 명시 승인 |
+| S5 | 토스 주문 경로 | 브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§6) 전제 | 대표님 2026-09-14: "나중에 실거래 들어갈 때" — S4 섀도우 성과 확인 후 착수. 그 전까지 봇은 주문표만 생성 |
 
 ## 2. STR — 전략 배선 (`STRATEGY.md` 규칙 → 코드)
 
@@ -47,7 +47,7 @@
 - [ ] DAT-5 공매도 금지 4구간(2008-10~2009-05·2011-08~2011-11·2020-03~2021-05·2023-11~2025-03) 레짐 단절 표기를 측정 산출물에 명시(구 SH-5.6).
 - [ ] DAT-6 KR 일봉 백필 잔여 34세션(381/415, KRX 서버측 장애 재시도)(구 SC-1①).
 - [ ] DAT-7 SC-2 잔여: raw_factors momentum 3키 부활·스냅샷 1.7MB/일 retention 등록.
-- [ ] DAT-8 US SU-6b β 축(무료: surprise 이력·peer 밸류·sector 상대)(owner 승인 후).
+- [ ] DAT-8 US SU-6b β 축(무료: surprise 이력·peer 밸류·sector 상대). 외부 호출 대표님 승인 2026-09-14.
 - [ ] DAT-9 KIS 벌크 다중종목 시세 구분 검증(구 SH-2.5).
 - [ ] DAT-10 데이터 신선도 임계 실분포 보정·live 경로(구 SH-2.4).
 - [ ] DAT-11 DART 공시 `available_at`: 접수 시각 없는 당일 공시를 00:00 으로 stamp 하는 룩어헤드 수리 → `available_at ≤ decision_at` 필터, 시각 없으면 다음 세션부터(codex S0).
@@ -78,6 +78,8 @@
 - [ ] OPS-8 KP-4.1 코스피/코스닥 TR 지수 ISCD probe(네트워크·owner 게이트).
 - [ ] OPS-9 코드 주석·테스트 docstring·desk.html 주석의 구 계획 문서 포인터(`flow_V2/…`·`us_flow/…`·`PHASES.md`, 119건) 제거 — S2 코드 개편에서 패키지 단위로 함께. `aibrain/engine/LOOP.md` 의 `PHASES.md`·`flow_V2/PLAN.md` 참조 3건은 engine 보호 파일이라 대표님 승인 후(OWN-8).
 - [ ] OPS-11 시한폭탄 테스트: `test_aaii_sentiment.py::test_axis_keeps_its_state_and_reason_at_the_tightest_prompt_rung` 이 as_of 2026-09-02 고정 fixture 를 실제 시계로 판정해 2026-09-11 부터 STALE 로 실패(`FACTS_STALE_AFTER_DAYS=8`). `_FixedContextCache` 에 시각 주입 또는 fixture 상대 날짜화.
+- [ ] OPS-12 데스크 경고 코드 어휘 드리프트: 생산자가 내는 `SCENARIO_FROM_EARLIER_BARS`(2026-09-08 crash-loop 수리에서 신설)가 `desk.html` 어휘에 없음 → `test_desk_producer_wiring.py::test_lineage_vocabulary_is_the_producers_codes_not_an_invented_set` 실패(재편 이전부터).
+- [ ] OPS-13 US shadow 테스트 실원장 폴백: `test_us_shadow_book.py`(TestRunTick·TestEntryHoldGates·TestPlanGateWiring 등 다수)·`test_us_trader_advisor.py::test_plan_invalidation_removes_only_auto_setup_watch` 가 실 `data/us/ledger/counterfactual/us_core_status.json` 이 존재하면(2026-09-11 US CORE 실물 생성 이후) 실 원장에 쓰려다 conftest 트립와이어로 실패. 직전 커밋 83d2cca9 + 실 data 연결에서 동일 재현 → 테스트/코드가 US ledger dir 를 tmp 로 주입하지 않는 경로 수리.
 - [ ] OPS-10 낡은 docstring 수리: `trade/shared/contracts/candidate_schema.py` 상단(생산자·소비자를 삭제된 `v3_discord`/`v3_trader` 로 표기) · 테스트 외 소비자 0 모듈 2건(`grant_reconstruction.py`·`cross_validation.py`) 처분 판정 · `open_gap_forecast.py` provider 프로덕션 소비자 0.
 
 ## 6. LIVE — 실거래 게이트 (전부 통과 + 대표님 명시 승인 전 실주문 0)
@@ -94,11 +96,7 @@
 
 ## 7. OWN — 대표님 결정 대기 (각 "내가 못 하는 이유")
 
-- [ ] OWN-1 코드 트리 목표안(`ARCHITECTURE.md` 초안) 확정 — 구조 결정.
-- [ ] OWN-2 토스 주문 API 구현 착수 여부(S5) — 실거래 능력 부여.
-- [ ] OWN-3 주/시세 앱키 분리용 신규 실전 앱키 발급 — 계정 작업.
-- [ ] OWN-4 LLM 판단 계층 착수(RTX 3090 도착 여부) — 하드웨어.
-- [ ] OWN-5 D5 LLM overlay(기본 OFF) 활성 여부 — 신호 정책.
-- [ ] OWN-6 `data/state/krx_auth_lockout.json` 잔존 파일 삭제 — 상태 원장 삭제.
-- [ ] OWN-7 DAT-8 US SU-6b 착수(보유 키 소비) — 외부 호출 승인.
-- [ ] OWN-8 `aibrain/engine/LOOP.md` 구 경로 참조 3줄 갱신 — `aibrain/engine/*` 변경은 보호 작업.
+- [ ] OWN-4 LLM 판단 계층(구 SH-8.4): 컴퓨터 업그레이드 예정 2026-10 말~11 말. 그 전까지 **후보 선정은 규칙만**(LLM 후보 선정 금지, 대표님 2026-09-14 "LLM 역할이 매매에는 크지 않더라"). 업그레이드 후 재검토.
+- [ ] OWN-5 D5 LLM overlay: 기본 OFF 유지, "심화 고려 필요"(2026-09-14) — 재검토 시점은 S4 리플레이 결과 후.
+
+2026-09-14 결정 완료(`CHANGELOG.md`): OWN-1 트리안 승인 · OWN-2 토스 주문 = 실거래 진입 시 · OWN-3 시세 앱키 이미 설정(종결) · OWN-6 삭제 완료 · OWN-7 승인(DAT-8 착수 가능) · OWN-8 승인·반영.

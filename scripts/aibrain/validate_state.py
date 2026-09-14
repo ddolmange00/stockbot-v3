@@ -52,7 +52,7 @@ _TRIAL_ID_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")   # path-traversal 차단(Code
 
 # STATUS '현재:' 커서 상한(2026-07-02 AI-OS 감사 CRITICAL②: 커서 무한증식 → CLAUDE.md 미러
 # 140KB 컨텍스트 폭주). sync_claude_cursor.py `_CURSOR_CAP_CHARS` 와 동일 값 — 완료 블록은
-# docs/phases_archive.md 로 verbatim 이관(커서는 지금/다음만). 초과 = 불변식 위반(강화·strengthen).
+# CHANGELOG.md 로 이관(커서는 지금/다음만). 초과 = 불변식 위반(강화·strengthen).
 _STATUS_CURSOR_CAP_CHARS = 20_000
 
 VALID_STATUS = {"backlog", "designing", "in-progress", "awaiting-approval", "done", "rejected", "deferred"}
@@ -435,7 +435,7 @@ def _check_status_cursor_cap() -> list[str]:
     if n > _STATUS_CURSOR_CAP_CHARS:
         return [
             f"[status-cursor-cap] '현재:' 커서 {n:,}자 > 상한 {_STATUS_CURSOR_CAP_CHARS:,}자 "
-            "— 완료 블록을 docs/phases_archive.md 로 verbatim 이관(커서는 지금/다음만)"
+            "— 완료 블록을 CHANGELOG.md 로 이관(커서는 지금/다음만)"
         ]
     return []
 
