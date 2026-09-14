@@ -997,17 +997,18 @@ class _ScanScheduler:
             try:
                 self._post_premarket()
             except Exception as exc:
-                # The scan is already durably complete. LLM failure must remain visible but may
-                # neither erase the scan receipt nor propagate into the deterministic trade loop.
+                # The scan is already durably complete. A failure to request the Shadow manifest
+                # republication must remain visible but may neither erase the scan receipt nor
+                # propagate into the trade loop.
                 log.error(
-                    "premarket_trader_plan_failed",
+                    "premarket_shadow_manifest_request_failed",
                     extra={"slot": key, "error": f"{type(exc).__name__}: {exc}"[:400]},
                 )
                 if self._alert is not None:
                     with contextlib.suppress(Exception):
                         self._alert(
-                            f"장전 LLM 계획 생성 실패({key}): {type(exc).__name__}. "
-                            "스캔은 완료됐고 신규 계획만 생성되지 않았습니다."
+                            f"장전 Shadow 승인 재발행 요청 실패({key}): {type(exc).__name__}. "
+                            "스캔은 완료됐고 이번 스캔의 시나리오 승인만 재발행되지 않았습니다."
                         )
         return True
 
@@ -1138,183 +1139,73 @@ def _run_live(env_file: str) -> None:
     order_loop.main(["--env-file", env_file, "--log-json"])
 
 
-def _prompt_projection_budget(settings: Settings):
-    """S10-d 예산 노브(4종)를 이 프로세스의 설정에서 읽어 :class:`PromptProjectionBudget` 로.
+def _publish_premarket_shadow_manifest(settings: Settings) -> object:
+    """Prepare exact evaluation rows, then publish the deterministic Shadow-only allow-list.
 
-    ``load_env`` 는 ``os.environ`` 을 채우지 않으므로(env_loader), advisor 의 env 폴백
-    (``PromptProjectionBudget.resolve``)은 **러너에서 영원히 prior 만 본다** — 값 주입은 호출부인
-    여기가 소유한다. 전부 미설정이면 ``None`` 을 돌려 advisor 의 기존 해석(prior/env)을 유지한다.
+    No LLM is involved (owner 2026-09-14: "장전에 llm이 종목 선정하는걸 없애고 스캔 후보 결과들을 자체
+    로직으로 종목 점수화해서 후보로 올리게"): the selection is every eligible scenario in scanner
+    candidate-rank order (:data:`trade.infra.runtime.shadow_approval.OPERATIONAL_SELECTION_RULE`).
+
+    Any failure revokes the allow-list fail-closed and re-raises so the retry loop keeps trying: a
+    pass that could not prove the universe must not leave a previous approval live.
     """
-    from trade.application.desk_trader_advisor import (
-        _FIXED_CONTEXT_BUDGET_FRAC,
-        _FIXED_CONTEXT_BUDGET_FRAC_ENV,
-        _MAX_ANALYSIS_BYTES_PER_SYMBOL,
-        _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV,
-        _MAX_BATCHES_PER_PASS,
-        _MAX_BATCHES_PER_PASS_ENV,
-        _PASS_BUDGET_SEC,
-        _PASS_BUDGET_SEC_ENV,
-        PromptProjectionBudget,
-    )
-
-    def _is_set(key: str) -> bool:
-        # 빈 값(``KEY=``)은 미설정으로 본다 — advisor 의 ``_env_number`` 와 같은 해석이라
-        # 두 경로가 같은 노브를 다르게 읽지 않는다(빈 값에 get_int 를 태우면 EnvLoadError).
-        raw = settings.get(key)
-        return raw is not None and raw.strip() != ""
-
-    keys = (
-        _FIXED_CONTEXT_BUDGET_FRAC_ENV,
-        _MAX_BATCHES_PER_PASS_ENV,
-        _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV,
-        _PASS_BUDGET_SEC_ENV,
-    )
-    if not any(_is_set(key) for key in keys):
-        return None
-    # 값이 범위를 벗어나면 ``PromptProjectionBudget.__post_init__`` 이 여기서 raise 한다 —
-    # 호출부(_publish_premarket_trader_plan)의 실패로 잡혀 로그·연속 실패 알림에 실린다
-    # (잘못된 노브를 prior 로 조용히 되돌려 "왜 안 먹지"를 만들지 않는다).
-    return PromptProjectionBudget(
-        fixed_context_frac=(
-            settings.get_float(_FIXED_CONTEXT_BUDGET_FRAC_ENV, _FIXED_CONTEXT_BUDGET_FRAC)
-            if _is_set(_FIXED_CONTEXT_BUDGET_FRAC_ENV) else _FIXED_CONTEXT_BUDGET_FRAC
-        ),
-        max_batches=(
-            settings.get_int(_MAX_BATCHES_PER_PASS_ENV, _MAX_BATCHES_PER_PASS)
-            if _is_set(_MAX_BATCHES_PER_PASS_ENV) else _MAX_BATCHES_PER_PASS
-        ),
-        analysis_bytes_per_symbol=(
-            settings.get_int(
-                _MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV, _MAX_ANALYSIS_BYTES_PER_SYMBOL,
-            )
-            if _is_set(_MAX_ANALYSIS_BYTES_PER_SYMBOL_ENV) else _MAX_ANALYSIS_BYTES_PER_SYMBOL
-        ),
-        pass_budget_sec=(
-            settings.get_float(_PASS_BUDGET_SEC_ENV, _PASS_BUDGET_SEC)
-            if _is_set(_PASS_BUDGET_SEC_ENV) else _PASS_BUDGET_SEC
-        ),
-    )
-
-
-def _publish_premarket_trader_plan(
-    settings: Settings, *, force_model: bool = True,
-) -> object:
-    """Publish the LLM proposal, then its exact revision-pinned Shadow-only allow-list."""
-    from trade.application.desk_trader_advisor import generate_premarket_trader_plan
-    from trade.application.operator_commands import submit_llm_watchlist_proposals
     from trade.application.prepare_shadow_evaluations import prepare_shadow_evaluations
     from trade.infra.runtime.shadow_approval import (
-        BASELINE_MAX_SELECT_ENV,
-        FAILURE_DOMAIN_LEDGER,
-        FAILURE_DOMAIN_LLM,
-        ShadowLedgerError,
         deactivate_shadow_manifest,
         publish_approved_shadow_manifest,
     )
-    from trade.infra.surface_export import export_surface_snapshot
     from trade.shared.paths import resolve_observe_dir, resolve_state_dir
-    from trade.shared.utils.atomic_json import read_json_or_none
 
     state_dir = resolve_state_dir(settings)
     observe_dir = resolve_observe_dir(settings)
-    now = datetime.now(UTC)
-    # 이 프로세스의 설정 원본은 명시 경로 env 파일(load_env)이다. 승인 계층이 os.getenv 로 읽으면
-    # 운영에서 영원히 prior 만 보므로, 값은 여기서 읽어 넘긴다.
-    max_select = settings.get(BASELINE_MAX_SELECT_ENV)
-    preparation = None
-    # 실패 도메인 분리(감사 #6): 원장·모수 준비 실패는 "모수를 모른다"이므로 fail-closed revoke 이고,
-    # LLM 산출 실패만 결정론 fallback 으로 계속 간다. 한 try 로 묶으면 준비가 깨진 날에도 같은
-    # 원장을 다시 읽어 ``active:true`` + ``deactivation_reason:<준비 실패>`` 라는 자기모순 문서가 나온다.
     try:
         preparation = prepare_shadow_evaluations(
             state_dir,
             observe_dir,
-            completed_at=now.isoformat(),
+            completed_at=datetime.now(UTC).isoformat(),
         )
-        snapshot_path = export_surface_snapshot(settings, allow_network_enrichment=False)
-        snapshot = read_json_or_none(snapshot_path)
-        if not isinstance(snapshot, dict):
-            raise RuntimeError("post-scan surface snapshot is unreadable")
-    except Exception as exc:
-        deactivate_shadow_manifest(
-            state_dir,
-            now=now,
-            reason=f"{type(exc).__name__}: {exc}",
-            failure_domain=FAILURE_DOMAIN_LEDGER,
-            max_select=max_select,
-        )
-        raise
-    try:
-        plan, cached = generate_premarket_trader_plan(
-            snapshot,
-            state_dir=state_dir,
-            force=force_model,
-            budget=_prompt_projection_budget(settings),
-        )
+        # 발행 시각은 준비가 끝난 **뒤** 한 번 잰다. 준비 전에 잡은 시각을 쓰면 오래 걸린 준비가
+        # 생성 스탬프와 적격 판정 시계를 어긋나게 한다(2026-09-14 10회 연속 "미래 생성" 거절 실사고).
         manifest = publish_approved_shadow_manifest(
-            plan,
             state_dir=state_dir,
-            now=now,
-            max_select=max_select,
+            now=datetime.now(UTC),
         )
     except Exception as exc:
         deactivate_shadow_manifest(
             state_dir,
-            now=now,
+            now=datetime.now(UTC),
             reason=f"{type(exc).__name__}: {exc}",
-            failure_domain=(
-                FAILURE_DOMAIN_LEDGER
-                if isinstance(exc, ShadowLedgerError)
-                else FAILURE_DOMAIN_LLM
-            ),
-            max_select=max_select,
         )
         raise
-    watch_receipts = ()
-    try:
-        watch_receipts = submit_llm_watchlist_proposals(
-            state_dir,
-            manifest=manifest,
-            created_at=str(manifest.get("generated_at_utc") or now.isoformat()),
-        )
-    except Exception as exc:
-        # 관심종목 제안은 승인 manifest보다 하위 표면 효과다. receipt 실패가 이미 검증된
-        # Shadow 실행 allow-list를 취소하거나 매매 경로를 넓혀서는 안 된다.
-        log.error(
-            "llm_watchlist_proposal_failed",
-            extra={"error": f"{type(exc).__name__}: {exc}"[:500]},
-        )
+    comparison = manifest.get("comparison") or {}
     log.info(
-        "premarket_trader_plan_published",
+        "premarket_shadow_manifest_published",
         extra={
-            "stance": plan.get("desk_stance"),
-            "selected": len(plan.get("selected_exact_scenarios") or []),
-            "cached": cached,
-            "execution_authority": plan.get("execution_authority"),
             "shadow_manifest_id": manifest.get("manifest_id"),
+            "selection_source": manifest.get("selection_source"),
+            "selection_rule": manifest.get("selection_rule"),
+            "active": manifest.get("active"),
             "shadow_approved": len(manifest.get("scenarios") or []),
-            # S10-d: 예산 때문에 LLM 이 못 본 시나리오 영수증(없으면 None) — 발행 로그만 보고도
-            # "미판단이 있었나"를 알 수 있어야 한다(조용한 탈락 금지·advisor 경고와 같은 사실).
-            "llm_budget_truncation": plan.get("llm_budget_truncation"),
-            "watchlist_proposals": len(watch_receipts),
-            "preparation": preparation.to_dict() if preparation is not None else None,
+            "eligible_count": comparison.get("eligible_count"),
+            "excluded_reasons": comparison.get("excluded_reasons"),
+            "deactivation_reason": manifest.get("deactivation_reason"),
+            "preparation": preparation.to_dict(),
         },
     )
     return preparation
 
 
 class _PremarketPlanPublisher:
-    """Stop-aware retry loop for the async analysis -> LLM plan publication closure.
+    """Stop-aware retry loop for the async analysis -> deterministic Shadow manifest closure.
 
-    The scan callback only sets an event.  Provider/LLM work runs on this daemon so a slow
-    CompanyAnalysis worker can never hold the scan scheduler.  Retry calls use ``force_model=False``:
-    an unchanged fact-sheet hits the advisor cache, while newly arrived exact analysis changes the
-    fingerprint and naturally triggers a fresh model review.
+    The scan callback only sets an event.  Evaluation preparation runs on this daemon so a slow
+    CompanyAnalysis worker can never hold the scan scheduler.  Analyses that arrive late turn into
+    eligible scenarios on a later pass, so the loop republishes until the preparation report has no
+    retryable candidate (or the max wait elapses).
 
-    지속 실패는 **운영자 알림까지** 올라간다(S10-d 잔여, 2026-09-05): 9/4 에 고정부 예산 초과로
-    150회 연속 실패가 로그의 5회당 1 WARNING 으로만 남아 하루 종일 조용했다 — 그날 LLM 판단은 0
-    이었는데 관제 표면 어디에도 사건이 없었다. ``SHADOW_LLM_PLAN_ALERT_AFTER_FAILURES`` 회
-    연속 실패면 알림 1회, 성공하면 재무장한다(스팸 아님·영구 침묵 아님).
+    지속 실패는 **운영자 알림까지** 올라간다: ``SHADOW_LLM_PLAN_ALERT_AFTER_FAILURES`` 회 연속 실패면
+    알림 1회, 성공하면 재무장한다(스팸 아님·영구 침묵 아님). 설정 키 이름은 LLM 시절 그대로 둔다 —
+    운영 env 파일이 이미 그 이름으로 값을 줄 수 있어, 바꾸면 설정이 조용히 prior 로 돌아간다.
     """
 
     def __init__(
@@ -1322,7 +1213,7 @@ class _PremarketPlanPublisher:
         settings: Settings,
         *,
         stop: threading.Event,
-        publish: Callable[..., object] = _publish_premarket_trader_plan,
+        publish: Callable[..., object] = _publish_premarket_shadow_manifest,
         retry_seconds: float | None = None,
         max_wait_seconds: float | None = None,
         alert: Callable[[str], object] | None = None,
@@ -1342,14 +1233,14 @@ class _PremarketPlanPublisher:
             settings.get_float("SHADOW_LLM_PLAN_MAX_WAIT_SEC", 21_600.0)
             if max_wait_seconds is None else float(max_wait_seconds)
         )
-        # prior 10 = 재시도 30s 기준 약 5분 연속 실패. 일시적 provider 흔들림(1~2회)은 알리지
-        # 않고, "그 세션 계획이 안 나온다"가 확정된 국면만 올린다.
+        # prior 10 = 재시도 30s 기준 약 5분 연속 실패. 일시적 흔들림(1~2회)은 알리지 않고, "그 세션
+        # 승인이 안 나온다"가 확정된 국면만 올린다.
         self._alert_after_failures = (
             settings.get_int("SHADOW_LLM_PLAN_ALERT_AFTER_FAILURES", 10)
             if alert_after_failures is None else int(alert_after_failures)
         )
         if self._retry_seconds <= 0 or self._max_wait_seconds <= 0:
-            raise ValueError("Shadow LLM plan retry and max-wait seconds must be positive")
+            raise ValueError("Shadow manifest retry and max-wait seconds must be positive")
         if self._alert_after_failures < 1:
             raise ValueError("SHADOW_LLM_PLAN_ALERT_AFTER_FAILURES must be >= 1")
 
@@ -1359,21 +1250,17 @@ class _PremarketPlanPublisher:
     def _notify_streak(self, failure_count: int, error: BaseException) -> None:
         """연속 실패가 임계에 닿으면 운영자 알림 1회. 알림 실패가 데몬을 죽이지 않는다.
 
-        사유는 **타입만이 아니라 메시지까지** 싣는다: 같은 ``TraderAdviceUnavailable`` 이라도
-        9/4 는 사실 시트 예산 초과, 9/7 은 사고 토큰이 본문 예약을 먹은 빈 응답, 9/8 은 배치가
-        요청 창을 넘긴 ``PromptBudgetExceeded`` 였다 — 타입 이름만으로는 "모델이 죽었나 / 예산이
-        터졌나 / 계약이 어긋났나"를 구분할 수 없어 운영자가 로그를 다시 파야 한다.
-        (9/4·9/8 의 예산 실패는 각각 고정부 사다리와 토큰 기준 편성으로 근본 수리됐고, 지금 이
-        경로로 오는 것은 모델·출력 계약 실패 계열이다.)
+        사유는 **타입만이 아니라 메시지까지** 싣는다 — 같은 ``ShadowLedgerError`` 라도 원장 판독 실패와
+        손상 레코드는 조치가 다르다.
         """
         if self._alert is None or self._alerted or failure_count < self._alert_after_failures:
             return
         self._alerted = True
         try:
             self._alert(
-                f"장전 LLM 계획 생성이 {failure_count}회 연속 실패했습니다"
+                f"장전 Shadow 승인 발행이 {failure_count}회 연속 실패했습니다"
                 f"(원인={type(error).__name__}: {str(error)[:200]}). "
-                "결정론 baseline 은 계속 발행되지만 이 세션의 LLM 판단은 0 입니다."
+                "승인 문서는 fail-closed 로 비활성화돼 이 세션의 섀도 신규 진입 승인은 0 입니다."
             )
         except Exception as alert_exc:
             log.error(
@@ -1388,7 +1275,7 @@ class _PremarketPlanPublisher:
         log.warning("premarket_plan_recovered")
         if self._alert is not None:
             with contextlib.suppress(Exception):
-                self._alert("장전 LLM 계획 생성이 복구됐습니다.")
+                self._alert("장전 Shadow 승인 발행이 복구됐습니다.")
 
     def run(self) -> None:
         while not self._stop.is_set():
@@ -1396,15 +1283,11 @@ class _PremarketPlanPublisher:
                 continue
             self._requested.clear()
             deadline = time.monotonic() + self._max_wait_seconds
-            force_model = True
             failure_count = 0
             while not self._stop.is_set():
                 report = None
                 try:
-                    report = self._publish(
-                        self._settings,
-                        force_model=force_model,
-                    )
+                    report = self._publish(self._settings)
                     failure_count = 0
                     self._notify_recovered(self._alerted)
                 except Exception as exc:
@@ -1416,7 +1299,6 @@ class _PremarketPlanPublisher:
                         error=exc,
                     )
                     self._notify_streak(failure_count, exc)
-                force_model = False
                 retryable = getattr(report, "retryable_candidates", None)
                 if report is not None and retryable == 0:
                     break

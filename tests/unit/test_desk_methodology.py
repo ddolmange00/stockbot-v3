@@ -382,10 +382,11 @@ class TestExternalContextAndSelection:
     def test_trader_plan_authority_is_read_from_the_producer_literals(self, doc):
         """권한 문구는 상수화돼 있지 않다 — 산출물 dict 에서 읽어 오되 두 계층을 구분해 낸다."""
         trader = doc["selection"]["trader_plan"]
-        assert trader["authority"] == "PROPOSAL_ONLY"          # 프리마켓 플랜 산출물
-        assert trader["advice_authority"] == "ADVISORY_ONLY"   # 조언 산출물
+        assert trader["authority"] == "SHADOW_ONLY"            # 장전 승인 manifest(결정론 선정)
+        assert trader["advice_authority"] == "ADVISORY_ONLY"   # 데스크 수동 조언 산출물
         assert trader["authority_source_kind"] == "function_local_literal_ast_extracted"
-        assert trader["next_gate"] == "EXACT_SCENARIO_ARM_AND_DETERMINISTIC_RISK_GATE"
+        assert trader["selection_source"] == "DETERMINISTIC_RULE"
+        assert trader["selection_rule"].startswith("eligible_all_candidate_rank_asc")
         assert trader["eligible_for_live"] is False
         assert trader["order_calls"] == 0
         sheet = trader["fact_sheet_authority"]

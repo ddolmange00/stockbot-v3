@@ -451,6 +451,54 @@ def test_llm_selected_cohort_is_attributed_by_exact_model_prompt_and_facts():
     assert "LLM_COUNTERFACTUAL_COMPARISON_NOT_AVAILABLE" in rep["llm_comparison"]["warnings"]
 
 
+def test_deterministic_operation_raises_no_llm_warnings_and_splits_selection_policies():
+    """LLM 선정이 없는 정상 운영에서 LLM 경고가 무조건 뜨지 않는다(2026-09-14 장전 LLM 제거).
+
+    결정론 선정 거래는 선정 규칙 revision 단위로 집계하고, 상한-5 fallback 거래와 적격-전부 거래를
+    같은 코호트로 섞지 않는다.
+    """
+    current = {
+        "cohort": "DETERMINISTIC_RULE",
+        "selection_rule": "eligible_all.v2",
+        "universe_fingerprint": "shadow-universe-1",
+    }
+    legacy = {
+        "cohort": "DETERMINISTIC_FALLBACK",
+        "selection_rule": "candidate_rank_asc_then_symbol_playbook_scenario.v1",
+        "universe_fingerprint": "shadow-universe-0",
+    }
+    only_current = [
+        _entry_ev_strat("d1", strategy_id="S01_orb", llm_selection=current),
+        _closed_ev("d1", 1.0),
+    ]
+
+    rep = build_cohort_report(only_current, shrinkage_k=0.0, **_META)
+
+    assert rep["llm_comparison"]["status"] == "NOT_OPERATING"
+    assert rep["llm_comparison"]["warnings"] == []
+    assert [c["setup_archetype"] for c in rep["selection_policy_cohorts"]] == [
+        "source=DETERMINISTIC_RULE|rule=eligible_all.v2",
+    ]
+
+    mixed = build_cohort_report(
+        only_current + [
+            _entry_ev_strat("f1", strategy_id="S01_orb", llm_selection=legacy),
+            _closed_ev("f1", -1.0),
+        ],
+        shrinkage_k=0.0,
+        **_META,
+    )
+
+    assert {c["setup_archetype"] for c in mixed["selection_policy_cohorts"]} == {
+        "source=DETERMINISTIC_RULE|rule=eligible_all.v2",
+        "source=DETERMINISTIC_FALLBACK|rule=candidate_rank_asc_then_symbol_playbook_scenario.v1",
+    }
+    assert {c["setup_archetype"] for c in mixed["llm_arm_cohorts"]} == {
+        "DETERMINISTIC_RULE", "DETERMINISTIC_FALLBACK",
+    }
+    assert mixed["llm_comparison"]["warnings"] == ["MULTIPLE_SELECTION_POLICIES_MIXED"]
+
+
 def test_cohort_report_warns_when_multiple_policy_trials_are_mixed():
     events: list[TradeEvent] = []
     for trade_id, trial in (("a", "trial-a"), ("b", "trial-b")):

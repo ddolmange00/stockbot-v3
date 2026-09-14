@@ -48,13 +48,7 @@ from .test_shadow_approval import (
     _evaluation as _approval_evaluation,
 )
 from .test_shadow_approval import (
-    _plan as _approval_plan,
-)
-from .test_shadow_approval import (
     _record as _approval_record,
-)
-from .test_shadow_approval import (
-    _row as _approval_row,
 )
 from .test_shadow_lifecycle import _cand_with_lineage
 
@@ -190,12 +184,26 @@ def test_shadow_approval_claim_commits_only_after_book_establishes_exposure(tmp_
 
 def test_committed_comparison_scenario_cannot_reenter_after_close(tmp_path):
     state_root = tmp_path / "state"
-    # LLM 이 실제로 선택한 매니페스트여야 DETERMINISTIC_BASELINE 이 독립 비교 팔로 발행된다
-    # (기권일에는 baseline ≡ 운영 선택이라 팔이 붕괴한다 — 중복 계상 방지).
+    # 비교 팔은 운영 선택과 **다를 때만** 독립 발행된다(같으면 붕괴 — 중복 계상 방지). 현행 정식
+    # 경로는 적격 전부를 고르므로, 팔이 살아 있는 문서를 만들려면 선택을 부분집합으로 좁힌다.
+    from trade.infra.runtime.shadow_approval import _comparison_manifest, _manifest_id
+
     manifest = build_approved_shadow_manifest(
-        _approval_plan(_approval_row()),
         records=[_approval_record()], evaluations=[_approval_evaluation()], now=_APPROVAL_NOW,
     )
+    manifest = {
+        **manifest,
+        "scenarios": [],
+        "comparison": _comparison_manifest(
+            [
+                {key: value for key, value in row.items() if key != "priority"}
+                for row in manifest["scenarios"]
+            ],
+            selected_scenario_ids=set(),
+            excluded_reasons={},
+        ),
+    }
+    manifest["manifest_id"] = _manifest_id(manifest)
     write_json(shadow_approval_manifest_path(state_root), manifest)
     arm_dir = tmp_path / "baseline"
     gate = ShadowComparisonGate(
@@ -567,12 +575,11 @@ def test_observe_once_e2e_entry_then_exit_round_trip(tmp_path):
 
 
 def test_observe_once_runs_abstained_baseline_and_not_selected_with_independent_books(tmp_path):
-    """LLM 기권일: 운영 book 이 결정론 fallback 을 집행하고, **그 선택이 곧 DETERMINISTIC_BASELINE**
-    이다. 두 비교 팔은 발행되지 않으므로(arm_identity_collapsed) 같은 거래를 두 번 계상하지 않는다 —
-    구현 전에는 baseline 팔이 운영 fallback 의 상위집합으로 따로 발행돼 n=1 이 n=2 로 보였다."""
+    """운영 book 이 결정론 정식 선정을 집행하고, **그 선택이 곧 적격 모수 전부**다. 두 비교 팔은
+    발행되지 않으므로(arm_identity_collapsed) 같은 거래를 두 번 계상하지 않는다 — 구현 전에는
+    baseline 팔이 운영 선택의 상위집합으로 따로 발행돼 n=1 이 n=2 로 보였다."""
     candidate = _cand_with_lineage()
     manifest = build_approved_shadow_manifest(
-        _approval_plan(stance="RISK_OFF"),
         records=[_approval_record()],
         evaluations=[_approval_evaluation()],
         now=_APPROVAL_NOW,
@@ -622,7 +629,7 @@ def test_observe_once_runs_abstained_baseline_and_not_selected_with_independent_
         if event["event_type"] == "ENTRY_SNAPSHOT"
     )
     assert selected_entry["payload"]["feature_snapshot"]["llm_selection"]["cohort"] == (
-        "DETERMINISTIC_FALLBACK"
+        "DETERMINISTIC_RULE"
     )
 
     restarted = ShadowBook(

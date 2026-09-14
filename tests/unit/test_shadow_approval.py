@@ -14,9 +14,6 @@ from trade.application.nominate_candidate import (
 from trade.entry.scenario_intake import scenarios_from_candidates
 from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.infra.runtime.shadow_approval import (
-    DEFAULT_BASELINE_MAX_SELECT,
-    FAILURE_DOMAIN_LEDGER,
-    MAX_BASELINE_MAX_SELECT,
     ShadowApprovalGate,
     ShadowComparisonGate,
     ShadowScenarioIdentity,
@@ -24,7 +21,6 @@ from trade.infra.runtime.shadow_approval import (
     build_approved_shadow_manifest,
     deactivate_shadow_manifest,
     publish_approved_shadow_manifest,
-    resolve_baseline_limit,
     shadow_identity_for_candidate,
 )
 from trade.shared.paths import scenario_queue_path, shadow_approval_manifest_path
@@ -51,23 +47,6 @@ def _identity(**changes) -> ShadowScenarioIdentity:
         valid_until=VALID_UNTIL,
     )
     return replace(base, **changes)
-
-
-def _plan(*rows: dict, stance: str = "SELECTIVE") -> dict:
-    return {
-        "schema": "premarket_trader_plan.v1",
-        "generated_at_utc": NOW.isoformat(),
-        "source_snapshot_id": "surface-1",
-        "source_fingerprint": "fp-1",
-        "facts_fingerprint": "facts-fp-1",
-        "prompt_revision": "desk-trader.v1",
-        "model": "test-llm",
-        "desk_stance": stance,
-        "selected_exact_scenarios": list(rows),
-        "execution_authority": "PROPOSAL_ONLY",
-        "eligible_for_live": False,
-        "order_calls": 0,
-    }
 
 
 def _row(identity: ShadowScenarioIdentity | None = None, **changes) -> dict:
@@ -124,7 +103,6 @@ def _evaluation(identity: ShadowScenarioIdentity | None = None, *, state: str = 
 
 def test_manifest_pins_exact_queue_and_evaluation_identity() -> None:
     manifest = build_approved_shadow_manifest(
-        _plan(_row()),
         records=[_record()],
         evaluations=[_evaluation()],
         now=NOW,
@@ -136,137 +114,49 @@ def test_manifest_pins_exact_queue_and_evaluation_identity() -> None:
     assert manifest["expires_at"] == VALID_UNTIL
     assert manifest["scenarios"][0]["scenario_revision"] == "scenario.rev1"
     assert manifest["scenarios"][0]["match_set_id"] == "match-1"
-    assert manifest["source_model"] == "test-llm"
-    assert manifest["source_fact_fingerprint"] == "facts-fp-1"
+    assert manifest["selection_source"] == "DETERMINISTIC_RULE"
+    assert manifest["selection_rule"].startswith("eligible_all_candidate_rank_asc")
+    assert manifest["llm_status"] == "NOT_CALLED"
+    # 모델·프롬프트·stance 필드는 만들지 않는다(결정론 경로에 존재하지 않는 근거를 가짜로 싣지 않는다).
+    assert "source_model" not in manifest and "desk_stance" not in manifest
     assert manifest["comparison"]["eligible_count"] == 1
     assert manifest["comparison"]["excluded_count"] == 0
-    assert manifest["comparison"]["arms"]["DETERMINISTIC_BASELINE"]["active"] is True
+    # 운영 선택이 적격 전부이므로 두 비교 팔은 운영 선택과 항등이다 — 같은 모수를 두 번 세지 않게
+    # 붕괴 사유를 남기고 비활성으로 발행한다.
+    assert manifest["comparison"]["arm_identity_collapsed"] is True
+    assert manifest["comparison"]["arms"]["DETERMINISTIC_BASELINE"]["active"] is False
     assert manifest["comparison"]["arms"]["ELIGIBLE_NOT_SELECTED"]["scenarios"] == []
-
-
-def test_llm_budget_truncation_is_stamped_without_touching_the_selection() -> None:
-    """S10-d: 예산으로 LLM 이 못 본 시나리오의 사유는 각인되지만 선택 로직은 바이트 동일하다."""
-    truncation = {
-        "reason": "LLM_BUDGET_TRUNCATED:8/25",
-        "evaluated_scenario_count": 8,
-        "supported_scenario_count": 25,
-        "unevaluated_scenario_count": 17,
-    }
-    plain = build_approved_shadow_manifest(
-        _plan(_row()), records=[_record()], evaluations=[_evaluation()], now=NOW,
-    )
-    stamped = build_approved_shadow_manifest(
-        {**_plan(_row()), "llm_budget_truncation": truncation},
-        records=[_record()], evaluations=[_evaluation()], now=NOW,
-    )
-
-    assert plain["llm_budget_truncation"] is None
-    assert stamped["llm_budget_truncation"] == truncation
-    # 선택·비교 모수는 각인 여부와 무관하게 완전히 동일해야 한다(관측 필드가 집행을 못 바꾼다).
-    for key in ("scenarios", "comparison", "active", "selection_source", "llm_status",
-                "expires_at", "desk_stance"):
-        assert json.dumps(stamped[key], sort_keys=True) == json.dumps(
-            plain[key], sort_keys=True
-        ), key
-
-
-def test_deterministic_fallback_manifest_keeps_the_truncation_field_explicit(tmp_path) -> None:
-    """결정론 fallback 문서도 같은 키를 명시적으로 들고 나온다(키 부재 = 의미 불명 방지)."""
-    manifest = deactivate_shadow_manifest(tmp_path, now=NOW, reason="LLM down")
-
-    assert manifest["llm_budget_truncation"] is None
-    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
 
 
 @pytest.mark.parametrize(
     ("target", "value", "message"),
     [
-        ("row", "scenario_revision", "identity"),
         ("record", "match_set_id", "identity"),
         ("evaluation", "bar_revision", "identity"),
         ("evaluation", "state", "state"),
     ],
 )
 def test_manifest_rejects_any_identity_or_state_drift(target, value, message) -> None:
-    row = _row()
     record = _record()
     evaluation = _evaluation()
-    if target == "row":
-        row[value] = "wrong"
-    elif target == "record":
+    if target == "record":
         setattr(record, value, "wrong")
     elif value == "state":
         evaluation.state = SimpleNamespace(value="REQUESTED")
     else:
         setattr(evaluation, value, "wrong")
 
-    # 2026-09-08: 드리프트 행은 계획 전체 거절이 아니라 **그 행만** 사유와 함께 빠진다(장중 큐 churn 이
-    # 세션 LLM 판단을 통째로 폴백시키던 결합 제거). 드리프트 행은 절대 승인되지 않는다.
+    # 드리프트한 행은 적격 모수에서 빠지고 사유가 집계된다 — 승인은 절대 나가지 않는다.
     manifest = build_approved_shadow_manifest(
-        _plan(row), records=[record], evaluations=[evaluation], now=NOW,
+        records=[record], evaluations=[evaluation], now=NOW,
     )
-    # LLM 행이 전부 빠지면 승인은 결정론 baseline 으로 내려간다(큐 기록 자체는 baseline 규칙이 승인할 수
-    # 있음) — LLM 선택으로 승인된 것은 0 이어야 한다.
-    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
-    assert len(manifest["identity_skipped"]) == 1
-    assert manifest["identity_skipped"][0]["scenario_id"] == row["scenario_id"]
-    assert message in manifest["identity_skipped"][0]["reason"]
-
-
-def test_llm_selection_is_stamped_as_the_operational_selection_source() -> None:
-    manifest = build_approved_shadow_manifest(
-        _plan(_row()),
-        records=[_record()],
-        evaluations=[_evaluation()],
-        now=NOW,
-    )
-
-    assert manifest["selection_source"] == "LLM_SELECTED"
-    assert manifest["llm_status"] == "SELECTED"
-    assert [row["scenario_id"] for row in manifest["scenarios"]] == ["scenario-1"]
-    assert "selection_source" not in manifest["scenarios"][0]
-
-
-def test_non_selective_plan_falls_back_to_the_deterministic_baseline_selection() -> None:
-    """LLM 이 진입을 고르지 않아도 결정론 baseline 이 운영 선택이 된다(단일 실패점 제거)."""
-    manifest = build_approved_shadow_manifest(
-        _plan(_row(), stance="RISK_OFF"),
-        records=[_record()],
-        evaluations=[_evaluation()],
-        now=NOW,
-    )
-
-    assert manifest["active"] is True
-    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
-    assert manifest["llm_status"] == "WAIT"
-    assert manifest["desk_stance"] == "RISK_OFF"  # LLM 의견 자체는 지워지지 않는다
-    assert [row["scenario_id"] for row in manifest["scenarios"]] == ["scenario-1"]
-    assert manifest["scenarios"][0]["selection_source"] == "DETERMINISTIC_FALLBACK"
-    assert manifest["scenarios"][0]["priority"] == 1
-    assert "conviction" not in manifest["scenarios"][0]  # 확신도를 날조하지 않는다
-    assert manifest["expires_at"] == VALID_UNTIL
-    # 진입 권한 불변식은 fallback 경로에서도 동일하다.
-    assert manifest["execution_authority"] == "SHADOW_ONLY"
-    assert manifest["eligible_for_live"] is False
-    assert manifest["order_calls"] == 0
-
-
-def test_absent_model_cannot_kill_the_deterministic_fallback() -> None:
-    """LLM 미호출(model=None)이면 예외로 승인 전체를 잃지 않고 NOT_CALLED 로 baseline 을 낸다."""
-    plan = _plan(stance="WAIT")
-    plan["model"] = None
-
-    manifest = build_approved_shadow_manifest(
-        plan,
-        records=[_record()],
-        evaluations=[_evaluation()],
-        now=NOW,
-    )
-
-    assert manifest["active"] is True
-    assert manifest["llm_status"] == "NOT_CALLED"
-    assert manifest["source_model"] is None
-    assert [row["scenario_id"] for row in manifest["scenarios"]] == ["scenario-1"]
+    assert manifest["selection_source"] == "DETERMINISTIC_RULE"
+    assert manifest["scenarios"] == [] and manifest["active"] is False
+    assert manifest["comparison"]["eligible_count"] == 0
+    assert sum(manifest["comparison"]["excluded_reasons"].values()) == 1
+    reason = " ".join(manifest["comparison"]["excluded_reasons"])
+    assert message in reason.lower() or "mismatch" in reason.lower()
+    assert target in {"record", "evaluation"}
 
 
 def _universe(count: int) -> tuple[list, list]:
@@ -286,87 +176,8 @@ def _universe(count: int) -> tuple[list, list]:
     )
 
 
-def test_deterministic_fallback_is_rank_ordered_and_capped(monkeypatch) -> None:
-    records, evaluations = _universe(7)
-
+def test_reservation_carries_the_deterministic_rule_cohort(tmp_path) -> None:
     manifest = build_approved_shadow_manifest(
-        _plan(stance="WAIT"), records=records, evaluations=evaluations, now=NOW,
-    )
-    assert [row["scenario_id"] for row in manifest["scenarios"]] == [
-        f"scenario-{index}" for index in range(1, 6)
-    ]
-    assert [row["priority"] for row in manifest["scenarios"]] == [1, 2, 3, 4, 5]
-    assert manifest["comparison"]["eligible_count"] == 7
-
-    capped = build_approved_shadow_manifest(
-        _plan(stance="WAIT"), records=records, evaluations=evaluations, now=NOW, max_select="2",
-    )
-    assert [row["scenario_id"] for row in capped["scenarios"]] == ["scenario-1", "scenario-2"]
-    assert capped["comparison"]["baseline_max_select"] == 2
-
-    # 오설정(0/음수/비정수)은 prior 로, 과대 설정은 상한으로 상계한다 — 노출 상한을 임의로 넓히는
-    # 설정은 존재하지 않는다.
-    for raw, expected in (("0", 5), ("-3", 5), ("nonsense", 5), (None, 5), ("1000", 7)):
-        assert len(
-            build_approved_shadow_manifest(
-                _plan(stance="WAIT"),
-                records=records,
-                evaluations=evaluations,
-                now=NOW,
-                max_select=raw,
-            )["scenarios"]
-        ) == expected
-    assert resolve_baseline_limit("1000") == MAX_BASELINE_MAX_SELECT
-
-
-def test_env_is_not_read_by_the_module_because_settings_owns_it(monkeypatch) -> None:
-    """``os.environ`` is not this process's configuration source (``load_env`` reads a file).
-
-    Reading ``SHADOW_BASELINE_MAX_SELECT`` with ``os.getenv`` therefore always returned the prior
-    in operation - the knob was unreachable.  The caller now resolves it from ``Settings``.
-    """
-    records, evaluations = _universe(7)
-    monkeypatch.setenv("SHADOW_BASELINE_MAX_SELECT", "2")
-
-    manifest = build_approved_shadow_manifest(
-        _plan(stance="WAIT"), records=records, evaluations=evaluations, now=NOW,
-    )
-
-    assert len(manifest["scenarios"]) == DEFAULT_BASELINE_MAX_SELECT
-
-
-def test_one_symbol_takes_one_fallback_slot(monkeypatch) -> None:
-    """심볼 claim 은 유일하므로 같은 심볼의 2번째 시나리오는 슬롯만 먹고 영수증을 못 낸다."""
-    twin = _identity(
-        scenario_id="scenario-1b",
-        scenario_revision="scenario.rev1b",
-        playbook="SWING_BREAKOUT",
-        strategy_id="S04_swing_breakout",
-        match_set_id="match-1b",
-    )
-    other = _identity(
-        scenario_id="scenario-2",
-        scenario_revision="scenario.rev2",
-        candidate_id="scan-1:000660",
-        symbol="000660",
-        match_set_id="match-2",
-    )
-
-    manifest = build_approved_shadow_manifest(
-        _plan(stance="WAIT"),
-        records=[_record(_identity(), rank=1), _record(twin, rank=2), _record(other, rank=3)],
-        evaluations=[_evaluation(_identity()), _evaluation(twin), _evaluation(other)],
-        now=NOW,
-        max_select="2",
-    )
-
-    assert [row["scenario_id"] for row in manifest["scenarios"]] == ["scenario-1", "scenario-2"]
-    assert manifest["comparison"]["symbol_duplicates_skipped"] == ["scenario-1b"]
-
-
-def test_fallback_reservation_carries_the_deterministic_cohort(tmp_path) -> None:
-    manifest = build_approved_shadow_manifest(
-        _plan(stance="WAIT"),
         records=[_record()],
         evaluations=[_evaluation()],
         now=NOW,
@@ -377,18 +188,17 @@ def test_fallback_reservation_carries_the_deterministic_cohort(tmp_path) -> None
 
     assert reservation is not None
     lineage = reservation.selection_lineage
-    assert lineage["cohort"] == "DETERMINISTIC_FALLBACK"
-    assert lineage["selection_source"] == "DETERMINISTIC_FALLBACK"
-    assert lineage["llm_status"] == "WAIT"
-    assert lineage["selection_rule"] == "candidate_rank_asc_then_symbol_playbook_scenario.v1"
+    assert lineage["cohort"] == "DETERMINISTIC_RULE"
+    assert lineage["selection_source"] == "DETERMINISTIC_RULE"
+    assert lineage["llm_status"] == "NOT_CALLED"
+    assert lineage["selection_rule"] == manifest["selection_rule"]
     assert lineage["universe_fingerprint"] == manifest["comparison"]["universe_fingerprint"]
     assert lineage["candidate_rank"] == 1
-    assert lineage["model"] == "test-llm"  # 모델을 알면 기록하되 선택 권위는 아니다
+    assert lineage["model"] is None  # 결정론 선정에는 모델이 없다
 
 
 def test_unknown_selection_source_is_fail_closed(tmp_path) -> None:
     manifest = build_approved_shadow_manifest(
-        _plan(_row()),
         records=[_record()],
         evaluations=[_evaluation()],
         now=NOW,
@@ -414,7 +224,6 @@ def test_gate_is_fail_closed_when_manifest_is_missing_corrupt_or_expired(tmp_pat
     shadow_approval_manifest_path(tmp_path).write_text("{", encoding="utf-8")
     assert gate.reserve(_identity(), now=NOW) is None
     manifest = build_approved_shadow_manifest(
-        _plan(_row()),
         records=[_record()],
         evaluations=[_evaluation()],
         now=NOW,
@@ -425,7 +234,6 @@ def test_gate_is_fail_closed_when_manifest_is_missing_corrupt_or_expired(tmp_pat
 
 def test_deactivation_atomically_revokes_a_previous_active_manifest(tmp_path) -> None:
     manifest = build_approved_shadow_manifest(
-        _plan(_row()),
         records=[_record()],
         evaluations=[_evaluation()],
         now=NOW,
@@ -446,7 +254,6 @@ def test_deactivation_atomically_revokes_a_previous_active_manifest(tmp_path) ->
 
 def test_gate_rejects_a_manifest_whose_payload_no_longer_matches_its_id(tmp_path) -> None:
     manifest = build_approved_shadow_manifest(
-        _plan(_row()),
         records=[_record()],
         evaluations=[_evaluation()],
         now=NOW,
@@ -466,7 +273,6 @@ def test_symbol_first_valid_wins_release_and_restart_are_durable(tmp_path) -> No
         strategy_id="S06_trend_follow",
     )
     manifest = build_approved_shadow_manifest(
-        _plan(_row(first), _row(second)),
         records=[_record(first), _record(second)],
         evaluations=[_evaluation(first), _evaluation(second)],
         now=NOW,
@@ -476,9 +282,9 @@ def test_symbol_first_valid_wins_release_and_restart_are_durable(tmp_path) -> No
 
     reservation = gate.reserve(first, now=NOW)
     assert reservation is not None
-    assert reservation.selection_lineage["cohort"] == "LLM_SELECTED"
-    assert reservation.selection_lineage["model"] == "test-llm"
-    assert reservation.selection_lineage["fact_fingerprint"] == "facts-fp-1"
+    assert reservation.selection_lineage["cohort"] == "DETERMINISTIC_RULE"
+    assert reservation.selection_lineage["model"] is None
+    assert reservation.selection_lineage["selection_rule"] == manifest["selection_rule"]
     assert gate.reserve(second, now=NOW) is None
     gate.finalize(reservation, established=False)
     second_reservation = gate.reserve(second, now=NOW)
@@ -533,43 +339,12 @@ def test_publisher_reads_real_queue_and_evaluation_stores(tmp_path) -> None:
     _seed_real_stores(tmp_path)
 
     manifest = publish_approved_shadow_manifest(
-        _plan(_row()),
         state_dir=tmp_path,
         now=NOW,
     )
 
     assert manifest["active"] is True
     assert shadow_approval_manifest_path(tmp_path).exists()
-
-
-def test_llm_failure_revokes_only_the_llm_arm_and_republishes_the_baseline(tmp_path) -> None:
-    """LLM 생성 실패(=deactivate 경로)에도 결정론 baseline 은 살아 있어야 한다."""
-    _seed_real_stores(tmp_path)
-
-    manifest = deactivate_shadow_manifest(
-        tmp_path,
-        now=NOW,
-        reason="TraderAdviceUnavailable: PromptBudgetExceeded(required=22725 > max=22528)",
-    )
-
-    assert manifest["active"] is True
-    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
-    assert manifest["llm_status"] == "FAILED"
-    assert manifest["source_model"] is None and manifest["source_plan_fingerprint"] is None
-    # 실패 사유는 sha256 으로 접지 않고 원문(앞 300자)으로 남긴다. 발행이 살아 있는 문서는
-    # "revoke"가 아니므로 사유는 llm_failure_reason 이 갖는다(자기모순 방지).
-    assert manifest["failure_domain"] == "LLM"
-    assert manifest["llm_failure_reason"].startswith("TraderAdviceUnavailable: PromptBudget")
-    assert manifest["deactivation_reason"] is None
-    assert manifest["deterministic_universe_error"] is None
-    assert [row["scenario_id"] for row in manifest["scenarios"]] == ["scenario-1"]
-    assert manifest["execution_authority"] == "SHADOW_ONLY"
-    assert manifest["eligible_for_live"] is False and manifest["order_calls"] == 0
-
-    reservation = ShadowApprovalGate(tmp_path).reserve(_identity(), now=NOW)
-    assert reservation is not None
-    assert reservation.selection_lineage["cohort"] == "DETERMINISTIC_FALLBACK"
-    assert reservation.selection_lineage["llm_status"] == "FAILED"
 
 
 def test_republishing_the_same_selection_keeps_the_id_and_the_one_shot_claim(tmp_path) -> None:
@@ -579,16 +354,14 @@ def test_republishing_the_same_selection_keeps_the_id_and_the_one_shot_claim(tmp
     원장은 id 가 다르면 통째로 비워졌다 → 같은 셋업이 30초마다 다시 진입 가능했다.
     """
     _seed_real_stores(tmp_path)
-    first = deactivate_shadow_manifest(tmp_path, now=NOW, reason="OllamaError: connection refused")
+    first = publish_approved_shadow_manifest(state_dir=tmp_path, now=NOW)
     gate = ShadowApprovalGate(tmp_path)
     reservation = gate.reserve(_identity(), now=NOW)
     assert reservation is not None
     gate.finalize(reservation, established=True)
 
     later = NOW + timedelta(seconds=30)
-    second = deactivate_shadow_manifest(
-        tmp_path, now=later, reason="OllamaError: connection refused",
-    )
+    second = publish_approved_shadow_manifest(state_dir=tmp_path, now=later)
 
     assert second["manifest_id"] == first["manifest_id"]
     assert second["generated_at_utc"] != first["generated_at_utc"]
@@ -606,7 +379,7 @@ def test_a_changed_manifest_still_carries_live_claims_forward(tmp_path) -> None:
         match_set_id="match-2",
     )
     manifest = build_approved_shadow_manifest(
-        _plan(stance="WAIT"), records=[_record()], evaluations=[_evaluation()], now=NOW,
+        records=[_record()], evaluations=[_evaluation()], now=NOW,
     )
     write_json(shadow_approval_manifest_path(tmp_path), manifest)
     gate = ShadowApprovalGate(tmp_path)
@@ -615,7 +388,6 @@ def test_a_changed_manifest_still_carries_live_claims_forward(tmp_path) -> None:
     gate.finalize(reservation, established=True)
 
     changed = build_approved_shadow_manifest(
-        _plan(stance="WAIT"),
         records=[_record(), _record(other, rank=2)],
         evaluations=[_evaluation(), _evaluation(other)],
         now=NOW,
@@ -637,14 +409,12 @@ def test_ledger_preparation_failure_is_published_fail_closed(tmp_path) -> None:
         tmp_path,
         now=NOW,
         reason="OSError: scenario evaluation store is unwritable",
-        failure_domain=FAILURE_DOMAIN_LEDGER,
     )
 
     assert manifest["active"] is False and manifest["scenarios"] == []
-    assert manifest["failure_domain"] == "LEDGER"
     assert manifest["deactivation_reason"].startswith("OSError: scenario evaluation store")
-    assert manifest["llm_failure_reason"] is None
-    assert manifest["comparison"]["excluded_reasons"] == {"LEDGER_PREPARATION_FAILED": 1}
+    assert manifest["selection_source"] == "DETERMINISTIC_RULE"
+    assert manifest["comparison"]["excluded_reasons"] == {"MANIFEST_DEACTIVATED": 1}
     assert ShadowApprovalGate(tmp_path).reserve(_identity(), now=NOW) is None
 
 
@@ -659,7 +429,6 @@ def test_manifest_lives_to_the_last_pick_while_each_pick_expires_on_its_own(tmp_
         valid_until="2026-06-26T02:00:00+00:00",
     )
     manifest = build_approved_shadow_manifest(
-        _plan(stance="WAIT"),
         records=[_record(short, rank=1), _record(_identity(), rank=2)],
         evaluations=[_evaluation(short), _evaluation(_identity())],
         now=NOW,
@@ -676,7 +445,6 @@ def test_manifest_lives_to_the_last_pick_while_each_pick_expires_on_its_own(tmp_
 def test_evicted_queue_records_are_counted_not_hidden() -> None:
     """손상 레코드는 store 가 조용히 버린다 — 세지 않으면 축소된 모수가 정상으로 읽힌다."""
     manifest = build_approved_shadow_manifest(
-        _plan(stance="WAIT"),
         records=[_record()],
         evaluations=[_evaluation()],
         now=NOW,
@@ -700,17 +468,31 @@ def test_comparison_manifest_uses_one_exact_ranked_universe_and_complement() -> 
     )
 
     manifest = build_approved_shadow_manifest(
-        _plan(_row(selected)),
         records=[_record(rejected, rank=1), _record(selected, rank=2)],
         evaluations=[_evaluation(selected), _evaluation(rejected)],
         now=NOW,
     )
 
+    from trade.infra.runtime.shadow_approval import _comparison_manifest
+
     comparison = manifest["comparison"]
     assert comparison["eligible_count"] == 2
     assert comparison["universe_fingerprint"].startswith("shadow-universe-")
-    baseline = comparison["arms"]["DETERMINISTIC_BASELINE"]["scenarios"]
-    not_selected = comparison["arms"]["ELIGIBLE_NOT_SELECTED"]["scenarios"]
+    # 운영 선택이 적격 전부이므로 두 팔은 항등으로 붕괴한다(같은 모수를 두 번 세지 않는다).
+    assert comparison["arm_identity_collapsed"] is True
+    assert comparison["arms"]["DETERMINISTIC_BASELINE"]["scenarios"] == []
+    assert comparison["arms"]["ELIGIBLE_NOT_SELECTED"]["scenarios"] == []
+
+    # 부분 선택이었다면 두 팔은 같은 적격 모수를 rank 순으로 갈라 갖는다(계약 자체는 그대로다).
+    eligible = [
+        {key: value for key, value in row.items() if key != "priority"}
+        for row in manifest["scenarios"]
+    ]
+    subset = _comparison_manifest(
+        eligible, selected_scenario_ids={"scenario-1"}, excluded_reasons={},
+    )
+    baseline = subset["arms"]["DETERMINISTIC_BASELINE"]["scenarios"]
+    not_selected = subset["arms"]["ELIGIBLE_NOT_SELECTED"]["scenarios"]
     assert [row["scenario_id"] for row in baseline] == ["scenario-2", "scenario-1"]
     assert [row["priority"] for row in baseline] == [1, 2]
     assert [row["scenario_id"] for row in not_selected] == ["scenario-2"]
@@ -725,12 +507,34 @@ def test_comparison_gates_have_independent_claim_ledgers_and_exact_lineage(tmp_p
         symbol="000660",
         match_set_id="match-2",
     )
+    from trade.infra.runtime.shadow_approval import _comparison_manifest, _manifest_id
+
     manifest = build_approved_shadow_manifest(
-        _plan(_row(selected)),
         records=[_record(selected, rank=1), _record(rejected, rank=2)],
         evaluations=[_evaluation(selected), _evaluation(rejected)],
         now=NOW,
     )
+    # 운영 선택이 적격 전부인 날에는 비교 팔이 붕괴해 아무것도 승인하지 않는다(이중 계상 방지).
+    write_json(shadow_approval_manifest_path(tmp_path), manifest)
+    collapsed_gate = ShadowComparisonGate(
+        tmp_path, arm="DETERMINISTIC_BASELINE", claims_dir=tmp_path / "collapsed",
+    )
+    assert collapsed_gate.reserve(selected, now=NOW) is None
+
+    # 선택이 부분집합인 문서에서는 팔마다 독립 원장으로 claim 하고 계보가 정확해야 한다.
+    eligible = [
+        {key: value for key, value in row.items() if key != "priority"}
+        for row in manifest["scenarios"]
+    ]
+    manifest = {
+        **manifest,
+        "scenarios": [row for row in manifest["scenarios"] if row["scenario_id"] == "scenario-1"],
+        "comparison": _comparison_manifest(
+            eligible, selected_scenario_ids={"scenario-1"}, excluded_reasons={},
+        ),
+    }
+    # 문서를 바꿨으면 id 도 다시 계산해야 한다 — 게이트가 id 로 변조를 잡는다(아래 별도 테스트).
+    manifest["manifest_id"] = _manifest_id(manifest)
     write_json(shadow_approval_manifest_path(tmp_path), manifest)
 
     operational = ShadowApprovalGate(tmp_path)
@@ -760,83 +564,8 @@ def test_comparison_gates_have_independent_claim_ledgers_and_exact_lineage(tmp_p
     assert (tmp_path / "not-selected" / "shadow_scenario_claims.json").exists()
 
 
-def test_fallback_day_publishes_the_baseline_only_once(tmp_path) -> None:
-    """fallback 이 운영 선택이면 그 선택 자체가 DETERMINISTIC_BASELINE 이다 — 두 번 세지 않는다.
-
-    구현 전에는 운영 fallback(상한 5)이 무상한 baseline 팔의 접두 부분집합이라, 같은 시나리오가
-    운영 코호트(FALLBACK)와 비교 팔(BASELINE) 양쪽에 등장해 n=1 이 n=2 로 보였다.
-    """
-    other = _identity(
-        scenario_id="scenario-2",
-        scenario_revision="scenario.rev2",
-        candidate_id="scan-1:000660",
-        symbol="000660",
-        match_set_id="match-2",
-    )
-    manifest = build_approved_shadow_manifest(
-        _plan(stance="RISK_OFF"),
-        records=[_record(), _record(other, rank=2)],
-        evaluations=[_evaluation(), _evaluation(other)],
-        now=NOW,
-        max_select="1",
-    )
-    write_json(shadow_approval_manifest_path(tmp_path), manifest)
-
-    comparison = manifest["comparison"]
-    assert comparison["arm_identity_collapsed"] is True
-    baseline_arm = comparison["arms"]["DETERMINISTIC_BASELINE"]
-    assert baseline_arm["active"] is False and baseline_arm["scenarios"] == []
-    assert baseline_arm["identity_collapsed"] is True
-    assert baseline_arm["inactive_reason"] == "IDENTICAL_TO_OPERATIONAL_SELECTION"
-    # 선택되지 않은 나머지는 여전히 독립 비교 팔이다(운영 선택을 뺀 여집합).
-    not_selected_arm = comparison["arms"]["ELIGIBLE_NOT_SELECTED"]
-    assert [row["scenario_id"] for row in not_selected_arm["scenarios"]] == ["scenario-2"]
-
-    # 운영 book 만 fallback 선택을 집행하고, baseline 팔은 같은 거래를 두 번 청구하지 않는다.
-    assert ShadowApprovalGate(tmp_path).reserve(_identity(), now=NOW) is not None
-    baseline = ShadowComparisonGate(
-        tmp_path,
-        arm="DETERMINISTIC_BASELINE",
-        claims_dir=tmp_path / "baseline",
-    )
-    not_selected = ShadowComparisonGate(
-        tmp_path,
-        arm="ELIGIBLE_NOT_SELECTED",
-        claims_dir=tmp_path / "not-selected",
-    )
-    assert baseline.reserve(_identity(), now=NOW) is None
-    assert not_selected.reserve(_identity(), now=NOW) is None
-    assert not_selected.reserve(other, now=NOW) is not None
-
-
-def test_llm_selection_keeps_both_comparison_arms_distinct() -> None:
-    selected = _identity()
-    other = _identity(
-        scenario_id="scenario-2",
-        scenario_revision="scenario.rev2",
-        candidate_id="scan-1:000660",
-        symbol="000660",
-        match_set_id="match-2",
-    )
-
-    manifest = build_approved_shadow_manifest(
-        _plan(_row(selected)),
-        records=[_record(selected, rank=1), _record(other, rank=2)],
-        evaluations=[_evaluation(selected), _evaluation(other)],
-        now=NOW,
-    )
-
-    comparison = manifest["comparison"]
-    assert comparison["arm_identity_collapsed"] is False
-    assert comparison["arms"]["ELIGIBLE_NOT_SELECTED"]["active"] is True
-    assert [
-        row["scenario_id"] for row in comparison["arms"]["ELIGIBLE_NOT_SELECTED"]["scenarios"]
-    ] == ["scenario-2"]
-
-
 def test_comparison_gate_rejects_tampered_membership(tmp_path) -> None:
     manifest = build_approved_shadow_manifest(
-        _plan(_row()),
         records=[_record()],
         evaluations=[_evaluation()],
         now=NOW,
@@ -860,7 +589,6 @@ def test_unrelated_comparison_expiry_does_not_shorten_selected_authority(tmp_pat
         valid_until="2026-06-26T02:00:00+00:00",
     )
     manifest = build_approved_shadow_manifest(
-        _plan(_row(selected)),
         records=[_record(selected), _record(short, rank=2)],
         evaluations=[_evaluation(selected), _evaluation(short)],
         now=NOW,
@@ -869,12 +597,10 @@ def test_unrelated_comparison_expiry_does_not_shorten_selected_authority(tmp_pat
     after_short_expiry = datetime(2026, 6, 26, 2, 30, tzinfo=UTC)
 
     assert manifest["expires_at"] == VALID_UNTIL
-    assert ShadowApprovalGate(tmp_path).reserve(selected, now=after_short_expiry) is not None
-    baseline = ShadowComparisonGate(
-        tmp_path, arm="DETERMINISTIC_BASELINE", claims_dir=tmp_path / "baseline",
-    )
-    assert baseline.reserve(short, now=after_short_expiry) is None
-    assert baseline.reserve(selected, now=after_short_expiry) is not None
+    # 짧은 픽이 만료돼도 문서 수명은 가장 늦은 픽까지이고, 살아 있는 픽의 권한은 그대로다.
+    gate = ShadowApprovalGate(tmp_path)
+    assert gate.reserve(short, now=after_short_expiry) is None
+    assert gate.reserve(selected, now=after_short_expiry) is not None
 
 
 # ── S9-b: 승인 매니페스트는 근거 필드를 갖지 않는다(계보로만 가리킨다) ────────────────────────
@@ -903,14 +629,12 @@ def test_manifest_is_byte_identical_regardless_of_counter_trend_tag() -> None:
     )
 
     base = build_approved_shadow_manifest(
-        _plan(_row()),
         records=[_record_with_votes(("VCP_DETECTED",))],
         evaluations=[_evaluation()],
         now=NOW,
     )
     for tag in (TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD):
         tagged = build_approved_shadow_manifest(
-            _plan(_row()),
             records=[_record_with_votes(("VCP_DETECTED", tag))],
             evaluations=[_evaluation()],
             now=NOW,
@@ -923,16 +647,93 @@ def test_manifest_is_byte_identical_regardless_of_counter_trend_tag() -> None:
     assert scenario["evidence_set_id"] == "evidence-1"
 
 
-def test_identity_less_llm_row_is_skipped_with_reason_not_fatal() -> None:
-    """2026-09-08 실사고: rescue 행(scenario_revision 없음) 하나가 세션 전체의 LLM 판단을 0 으로 만들었다."""
-    good = _row()
-    bad = dict(_row(), scenario_id="scn_rescue", scenario_revision=None, match_set_id=None)
-    plan = _plan(good)
-    plan["selected_exact_scenarios"] = [good, bad]
-    manifest = build_approved_shadow_manifest(
-        plan, records=[_record()], evaluations=[_evaluation()], now=NOW,
+def test_every_eligible_scenario_is_selected_including_a_second_scenario_of_the_same_symbol(
+    tmp_path,
+) -> None:
+    """운영 선택 = 적격 모수 전부(candidate rank 순). 상한·종목 중복 제거로 시나리오를 버리지 않는다.
+
+    같은 종목 두 시나리오의 동시 진입은 선정 단계가 아니라 종목 단위 claim 이 막는다.
+    """
+    from trade.infra.runtime.shadow_approval import OPERATIONAL_SELECTION_RULE
+
+    # 1위 시나리오와 **같은 종목**의 두 번째 시나리오(다른 플레이북) — 구 규칙이 버리던 행이다.
+    first = _identity(
+        scenario_id="scenario-1",
+        scenario_revision="scenario.rev1",
+        candidate_id="scan-1:000001",
+        symbol="000001",
+        match_set_id="match-1",
     )
-    assert [row["scenario_id"] for row in manifest["scenarios"]] == [good["scenario_id"]]
-    assert manifest["identity_skipped"] == [
-        {"scenario_id": "scn_rescue", "reason": "scenario_revision is required"},
+    twin = _identity(
+        scenario_id="scenario-1b",
+        scenario_revision="scenario.rev1b",
+        candidate_id="scan-1:000001",
+        symbol="000001",
+        playbook="SWING_BREAKOUT",
+        strategy_id="S04_swing_breakout",
+        match_set_id="match-1b",
+    )
+    records, evaluations = _universe(7)
+    records = [records[0], _record(twin, rank=1), *records[1:]]
+    evaluations = [evaluations[0], _evaluation(twin), *evaluations[1:]]
+
+    manifest = build_approved_shadow_manifest(records=records, evaluations=evaluations, now=NOW)
+
+    assert [row["scenario_id"] for row in manifest["scenarios"]] == [
+        "scenario-1", "scenario-1b", *(f"scenario-{index}" for index in range(2, 8)),
     ]
+    assert [row["priority"] for row in manifest["scenarios"]] == list(range(1, 9))
+    assert manifest["active"] is True
+    assert manifest["selection_source"] == "DETERMINISTIC_RULE"
+    assert manifest["selection_rule"] == OPERATIONAL_SELECTION_RULE
+    assert manifest["llm_status"] == "NOT_CALLED"
+    assert manifest["universe_fingerprint"] == manifest["comparison"]["universe_fingerprint"]
+    for field in ("source_model", "source_prompt_revision", "source_plan_fingerprint",
+                  "desk_stance", "llm_budget_truncation"):
+        assert field not in manifest, field
+
+    write_json(shadow_approval_manifest_path(tmp_path), manifest)
+    gate = ShadowApprovalGate(tmp_path)
+    reservation = gate.reserve(first, now=NOW)
+    assert reservation is not None
+    assert reservation.selection_lineage["selection_rule"] == OPERATIONAL_SELECTION_RULE
+    assert reservation.selection_lineage["cohort"] == "DETERMINISTIC_RULE"
+    assert gate.reserve(twin, now=NOW) is None  # 같은 종목은 살아 있는 claim 이 막는다
+    gate.finalize(reservation, established=False)
+    assert gate.reserve(twin, now=NOW) is not None
+
+
+def test_identity_collapse_is_decided_by_comparing_selection_sets() -> None:
+    """붕괴 판정은 "결정론 출처면 무조건 동일"이 아니라 실제 선택 집합 비교다."""
+    from trade.infra.runtime.shadow_approval import _comparison_manifest
+
+    records, evaluations = _universe(3)
+    manifest = build_approved_shadow_manifest(records=records, evaluations=evaluations, now=NOW)
+    rows = manifest["comparison"]["arms"]["DETERMINISTIC_BASELINE"]
+    assert rows["identity_collapsed"] is True and rows["active"] is False
+    eligible = [
+        {key: value for key, value in row.items() if key != "priority"}
+        for row in manifest["scenarios"]
+    ]
+
+    subset = _comparison_manifest(
+        eligible, selected_scenario_ids={"scenario-1"}, excluded_reasons={},
+    )
+    baseline = subset["arms"]["DETERMINISTIC_BASELINE"]
+    not_selected = subset["arms"]["ELIGIBLE_NOT_SELECTED"]
+    assert subset["arm_identity_collapsed"] is False
+    assert baseline["active"] is True and "identity_collapsed" not in baseline
+    assert [row["scenario_id"] for row in not_selected["scenarios"]] == [
+        "scenario-2", "scenario-3",
+    ]
+
+    same = _comparison_manifest(
+        eligible,
+        selected_scenario_ids={"scenario-1", "scenario-2", "scenario-3"},
+        excluded_reasons={},
+    )
+    assert same["arm_identity_collapsed"] is True
+    assert same["arms"]["DETERMINISTIC_BASELINE"]["inactive_reason"] == (
+        "IDENTICAL_TO_OPERATIONAL_SELECTION"
+    )
+    assert same["arms"]["ELIGIBLE_NOT_SELECTED"]["active"] is False

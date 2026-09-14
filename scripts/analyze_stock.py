@@ -44,6 +44,7 @@ from trade.application.company_analysis_store import CompanyAnalysisStore  # noq
 from trade.application.discover_broker_reports import (  # noqa: E402
     discover_and_intake_naver_reports,
 )
+from trade.application.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR  # noqa: E402
 from trade.application.produce_company_analysis import (  # noqa: E402
     CompanyAnalysisRequest,
     SectionLoad,
@@ -656,6 +657,12 @@ def run_job_once(
     if job.status is AnalyzeSymbolJobStatus.FAILED:
         raise RuntimeError(f"analyze-symbol job is terminal FAILED: {request_id}")
     store.start(request_id, started_at=current.isoformat())
+    # Premarket auto-analysis arrives in batches of hundreds.  Rebuilding the whole Surface after
+    # each one serializes the queue behind the cross-process snapshot writer lock, so those jobs
+    # only close their durable receipt; the shadow evaluator reads CompanyAnalysisStore directly
+    # and the worker/runner periodic export publishes the job state.  Desk requests still project
+    # immediately because the Desk poll waits for this job's status/analysis_id in the snapshot.
+    project_now = job.actor != SHADOW_PREMARKET_ACTOR
     try:
         # 시장별 producer 라우팅 — 계약·저장소·표면은 같고 loader 조합만 다르다(SU-1).
         if job.market == "US":
@@ -689,6 +696,8 @@ def run_job_once(
                 "analysis generation or persistence stopped before completion"
             ),
         )
+        if not project_now:
+            raise
         try:
             export_surface_snapshot(
                 settings,
@@ -710,6 +719,8 @@ def run_job_once(
         evidence_set_id=str(receipt["evidence_set_id"]),
         surface_snapshot=str(receipt["surface_snapshot"]),
     )
+    if not project_now:
+        return succeeded
     # Project exactly once, after the durable terminal receipt.  Projection is a view refresh,
     # not an analysis provider: a transient writer/disk failure must not rewrite a successfully
     # persisted CompanyAnalysis as a failed analysis job.  The worker's periodic refresh retries

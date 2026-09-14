@@ -15,6 +15,7 @@ from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.infra.runtime.shadow_approval import (
     _comparison_universe,
     deactivate_shadow_manifest,
+    publish_approved_shadow_manifest,
 )
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
@@ -192,12 +193,16 @@ def test_queue_anchored_universe_survives_the_candidate_file_overwrite(tmp_path)
     rows, _expiries, excluded = _comparison_universe(records, requests, now_utc=NOW)
     assert excluded == {}
     assert {row["scenario_id"] for row in rows} == queued
-    manifest = deactivate_shadow_manifest(
-        state_dir, now=NOW, reason="OllamaError: producer failed",
-    )
+    # 큐가 앵커한 run 이 곧 승인 모수다 — 발행하면 그 두 시나리오가 그대로 운영 선택이 된다.
+    manifest = publish_approved_shadow_manifest(state_dir=state_dir, now=NOW)
     assert manifest["active"] is True
-    assert manifest["selection_source"] == "DETERMINISTIC_FALLBACK"
-    assert [row["scenario_id"] for row in manifest["scenarios"]]
+    assert manifest["selection_source"] == "DETERMINISTIC_RULE"
+    assert {row["scenario_id"] for row in manifest["scenarios"]} == queued
+    # 반대로 발행 실패 취소는 승인을 남기지 않는다(구 fallback 발행 계약은 폐기).
+    revoked = deactivate_shadow_manifest(
+        state_dir, now=NOW, reason="OSError: evaluation store unreadable",
+    )
+    assert revoked["active"] is False and revoked["scenarios"] == []
 
 
 def test_queue_anchored_rows_are_created_in_the_state_the_queue_is_actually_in(tmp_path) -> None:

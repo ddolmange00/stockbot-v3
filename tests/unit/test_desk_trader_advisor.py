@@ -9,11 +9,9 @@ from trade.application.desk_trader_advisor import (
     PromptProjectionBudget,
     TraderAdviceUnavailable,
     build_external_context_facts,
-    build_premarket_trader_plan,
     build_trader_fact_sheet,
     build_trader_fact_sheet_plan,
     build_trader_fact_sheets,
-    generate_premarket_trader_plan,
     generate_trader_advice,
     validate_trader_advice,
 )
@@ -551,16 +549,13 @@ def test_all_scenarios_are_reviewed_in_twelve_item_llm_batches(tmp_path) -> None
     advice, cached = generate_trader_advice(
         snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate,
     )
-    plan = build_premarket_trader_plan(snapshot, advice)
-
     assert [len(sheet.allowed) for sheet in sheets] == [12, 12, 1]
     assert [len(batch) for batch in calls] == [12, 12, 1]
     assert len({scenario_id for batch in calls for scenario_id in batch}) == 25
     assert cached is False
     assert advice["batch_count"] == 3 and advice["evaluated_scenario_count"] == 25
     assert len(advice["opportunities"]) == 25
-    assert len(plan["selected_exact_scenarios"]) == 25
-    assert plan["batch_count"] == 3 and plan["evaluated_scenario_count"] == 25
+    assert len(advice["opportunities"]) + len(advice.get("avoid", [])) >= 1
 
 
 def _analysis_items(symbols: list[str]) -> dict:
@@ -647,8 +642,6 @@ def test_scenarios_beyond_the_batch_limit_are_recorded_as_llm_unjudged(tmp_path)
     advice, _cached = generate_trader_advice(
         snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate, budget=budget,
     )
-    premarket = build_premarket_trader_plan(snapshot, advice)
-
     assert len(calls) == 1 and calls[0] == plan.evaluated_scenario_count < 12
     truncation = advice["llm_budget_truncation"]
     assert truncation["reason"] == (
@@ -659,11 +652,10 @@ def test_scenarios_beyond_the_batch_limit_are_recorded_as_llm_unjudged(tmp_path)
         row["scenario_id"] for row in scenarios
     } - set(plan.sheets[0].allowed)
     assert advice["supported_scenario_count"] == 12
-    assert premarket["llm_budget_truncation"] == truncation
-    # 미판단 시나리오는 플랜의 선택/회피 어디에도 실리지 않는다(모델 의견이 없으므로).
-    pinned = {row["scenario_id"] for row in premarket["selected_exact_scenarios"]}
-    pinned |= {row["scenario_id"] for row in premarket["avoided_exact_scenarios"]}
-    assert pinned == set(plan.sheets[0].allowed)
+    # 미판단 시나리오는 조언 어디에도 실리지 않는다(모델 의견이 없으므로).
+    judged = {row["scenario_id"] for row in advice.get("opportunities", []) if row.get("scenario_id")}
+    judged |= {row["scenario_id"] for row in advice.get("avoid", []) if row.get("scenario_id")}
+    assert judged <= set(plan.sheets[0].allowed)
 
 
 def test_one_invalid_batch_is_skipped_with_its_reason_and_never_cached(tmp_path) -> None:
@@ -710,42 +702,6 @@ def test_all_batches_failing_raises_with_every_reason(tmp_path) -> None:
             snapshot, state_dir=tmp_path, model="test-model", generate_fn=generate,
         )
     assert not (tmp_path / "desk_trader_advice.json").exists()
-
-def test_premarket_plan_pins_exact_coordinates_and_remains_ineligible_for_live(tmp_path) -> None:
-    snapshot = _snapshot(_scenario(evidence_revisions={"candidate": "cand-r1"}))
-    advice = {
-        **_valid_output(),
-        "generated_at_utc": "2026-08-09T01:01:00+00:00",
-        "source_fingerprint": "source-fp",
-        "model": "test-model",
-    }
-
-    plan = build_premarket_trader_plan(snapshot, advice)
-
-    selected = plan["selected_exact_scenarios"][0]
-    assert selected["scenario_id"] == "sc-1"
-    assert selected["entry_band"] == [70000, 71000]
-    assert selected["stop"] == 68000 and selected["target"] == 76000
-    assert selected["candidate_id"] == "candidate-1"
-    assert selected["scan_run_id"] == "scan-1"
-    assert selected["match_set_id"] == "match-set-1"
-    assert selected["bar_revision"] == "bars.rev1"
-    assert selected["evidence_revisions"] == {"candidate": "cand-r1"}
-    assert plan["execution_authority"] == "PROPOSAL_ONLY"
-    assert plan["eligible_for_live"] is False and plan["order_calls"] == 0
-
-
-def test_premarket_plan_is_durable_but_never_creates_an_arm_or_order(tmp_path) -> None:
-    plan, cached = generate_premarket_trader_plan(
-        _snapshot(_scenario()), state_dir=tmp_path, model="test-model",
-        generate_fn=lambda *_: _valid_output(),
-    )
-
-    assert cached is False and plan["selected_exact_scenarios"][0]["scenario_id"] == "sc-1"
-    files = {path.name for path in tmp_path.iterdir()}
-    assert files == {"desk_trader_advice.json", "premarket_trader_plan.json"}
-    assert not list(tmp_path.glob("*arm*"))
-
 
 def test_ollama_call_binds_a_batch_exact_json_schema_not_syntax_only_json(monkeypatch) -> None:
     sheets = build_trader_fact_sheets(_snapshot(
@@ -923,12 +879,10 @@ def test_budgeted_projection_keeps_fingerprint_and_citation_contracts(tmp_path) 
         "model": "test-model",
     }
 
-    plan = build_premarket_trader_plan(snapshot, advice)
     sheet = build_trader_fact_sheet(snapshot)
 
-    # 계보 계약: facts_fingerprint 는 여전히 source_fingerprint 의 마지막 구획이다.
-    assert plan["facts_fingerprint"] == "abcdef"
-    assert plan["prompt_revision"] == desk_trader_advisor.PROMPT_REVISION
+    # 계보 계약: 사실 지문은 여전히 source_fingerprint 의 마지막 구획이다.
+    assert advice["source_fingerprint"].rsplit("|", 1)[-1] == "abcdef"
     # 계보는 정렬된(canonical) 사실 해시이지 전송 순서에 의존하지 않는다 — 축소 후에도 동일.
     assert desk_trader_advisor._facts_digest(
         desk_trader_advisor.prompt_ordered_facts(sheet.facts)
@@ -1272,11 +1226,11 @@ def test_selected_rows_carry_the_exact_identity_the_approval_manifest_requires()
     from trade.application.desk_trader_advisor import _EXACT_IDENTITY_KEYS
     from trade.infra.runtime.shadow_approval import ShadowScenarioIdentity
     assert "scenario_revision" in _EXACT_IDENTITY_KEYS
-    # from_mapping 이 요구하는 필드 집합과 advisor 가 아는 집합이 같아야 한다(드리프트 가드).
-    required = ShadowScenarioIdentity.from_mapping.__code__.co_consts
-    flat = {c for c in required if isinstance(c, str)} | {
-        c2 for c in required if isinstance(c, tuple) for c2 in c if isinstance(c2, str)}
-    assert set(_EXACT_IDENTITY_KEYS) <= flat
+    # 승인 계층의 exact identity 필드 집합과 advisor 가 아는 집합이 같아야 한다(드리프트 가드).
+    import dataclasses
+
+    required = {field.name for field in dataclasses.fields(ShadowScenarioIdentity)}
+    assert set(_EXACT_IDENTITY_KEYS) <= required
 
 
 def test_identity_less_rescue_rows_are_not_offered_to_the_llm():

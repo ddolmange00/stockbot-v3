@@ -11,7 +11,6 @@ from trade.application.operator_commands import (
     BASELINE_WATCHLIST_ACTOR,
     BASELINE_WATCHLIST_REQUEST_PREFIX,
     PROPOSAL_ONLY_DETAIL,
-    submit_llm_watchlist_proposals,
     submit_watchlist_command,
 )
 from trade.infra.surface_command_receipts import (
@@ -46,98 +45,6 @@ def test_desk_command_persists_pending_before_writing_marker(tmp_path) -> None:
     markers = list(watchlist_requests_dir(state).glob("*.json"))
     assert len(markers) == 1
     assert json.loads(markers[0].read_text(encoding="utf-8"))["request_id"] == "req-001"
-
-
-def test_llm_watch_manifest_creates_one_idempotent_typed_proposal_per_symbol(tmp_path) -> None:
-    state = tmp_path / "state"
-    manifest = {
-        "active": True,
-        "manifest_id": "shadow-manifest-1",
-        "source_model": "qwen-test",
-        "scenarios": [
-            {
-                "priority": 1, "symbol": "005930", "candidate_id": "cand-1",
-                "scan_run_id": "scan-1", "bar_revision": "bars-1",
-                "scenario_id": "sc-1", "scenario_revision": "sc.rev1", "conviction": 4,
-            },
-            {
-                "priority": 2, "symbol": "005930", "candidate_id": "cand-1",
-                "scan_run_id": "scan-1", "bar_revision": "bars-1",
-                "scenario_id": "sc-2", "scenario_revision": "sc.rev2", "conviction": 3,
-            },
-            {
-                "priority": 3, "symbol": "000660", "candidate_id": "cand-2",
-                "scan_run_id": "scan-2", "bar_revision": "bars-2",
-                "scenario_id": "sc-3", "scenario_revision": "sc.rev3", "conviction": 5,
-            },
-        ],
-    }
-
-    first = submit_llm_watchlist_proposals(
-        state, manifest=manifest, created_at="2026-08-09T01:00:00+00:00",
-    )
-    second = submit_llm_watchlist_proposals(
-        state, manifest=manifest, created_at="2026-08-09T01:00:00+00:00",
-    )
-
-    assert second == first and len(first) == 2
-    assert {receipt.symbol for receipt in first} == {"005930", "000660"}
-    assert all(receipt.actor == LLM_WATCHLIST_ACTOR for receipt in first)
-    assert all(receipt.request_id.startswith("llm-watch-") for receipt in first)
-    assert all(receipt.action_state == "setup_wait" for receipt in first)
-    assert first[0].registration_provenance.source_context == "AUTO"
-    assert first[0].registration_provenance.scenario_id == "sc-1"
-    assert len(list(watchlist_requests_dir(state).glob("*.json"))) == 2
-
-
-def test_deterministic_fallback_manifest_proposes_without_any_membership_write(tmp_path) -> None:
-    """S5-⑥ #10: fallback 선택은 제안 receipt 만 남기고 등록 마커를 만들지 않는다.
-
-    baseline arm 은 WAIT/RISK_OFF/LLM 실패일에도 active manifest 를 낸다. 그 픽을 예전처럼
-    LLM actor 로 등록하면 (a) 규칙이 고른 종목이 LLM 이 고른 것으로 귀속되고 (b) 그런 날마다
-    관심종목이 자동으로 불어난다 — 둘 다 정책이 아니었다.
-    """
-    state = tmp_path / "state"
-    manifest = {
-        "active": True,
-        "manifest_id": "shadow-manifest-fallback",
-        "source_model": None,
-        "selection_source": "DETERMINISTIC_FALLBACK",
-        "llm_status": "FAILED",
-        "scenarios": [{
-            "priority": 1, "symbol": "005930", "candidate_id": "cand-1",
-            "scan_run_id": "scan-1", "bar_revision": "bars-1",
-            "scenario_id": "sc-1", "scenario_revision": "sc.rev1", "conviction": None,
-        }],
-    }
-
-    first = submit_llm_watchlist_proposals(
-        state, manifest=manifest, created_at="2026-08-09T01:00:00+00:00",
-    )
-    second = submit_llm_watchlist_proposals(
-        state, manifest=manifest, created_at="2026-08-09T01:00:00+00:00",
-    )
-
-    assert len(first) == 1 and second == first
-    receipt = first[0]
-    assert receipt.actor == BASELINE_WATCHLIST_ACTOR != LLM_WATCHLIST_ACTOR
-    assert receipt.request_id.startswith(BASELINE_WATCHLIST_REQUEST_PREFIX)
-    assert not receipt.request_id.startswith("llm-watch-")
-    assert receipt.reason.startswith("DETERMINISTIC_FALLBACK WATCH proposal")
-    assert "model=none" in receipt.reason  # 규칙 선택에는 모델이 없다(결손 "unknown" 과 구분)
-    # 제안일 뿐 집행이 아니다: 종결 상태 + 사유 + 마커 0개(= 멤버십 write 경로 자체가 없음).
-    assert receipt.status is CommandReceiptStatus.REJECTED
-    assert receipt.detail == PROPOSAL_ONLY_DETAIL
-    assert list(watchlist_requests_dir(state).glob("*.json")) == []
-    assert SurfaceCommandReceiptStore(state).load(receipt.request_id) == receipt
-
-
-def test_inactive_llm_manifest_never_creates_a_watchlist_proposal(tmp_path) -> None:
-    assert submit_llm_watchlist_proposals(
-        tmp_path / "state",
-        manifest={"active": False, "manifest_id": "inactive", "scenarios": []},
-        created_at="2026-08-09T01:00:00+00:00",
-    ) == ()
 
 
 def test_action_state_command_round_trips_in_receipt_and_marker(tmp_path) -> None:

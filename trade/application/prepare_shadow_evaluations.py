@@ -71,7 +71,7 @@ from trade.shared.contracts.company_analysis import SupplySnapshot
 from trade.shared.contracts.scenario_match import ScenarioMatchStatus
 from trade.shared.paths import scenario_queue_path
 
-_ACTOR = "shadow_premarket"
+SHADOW_PREMARKET_ACTOR = "shadow_premarket"
 _REASON_SAMPLE_LIMIT = 3
 _REASON_SAMPLE_CHARS = 120
 _ACTIVE_EVALUATION_STATES = frozenset({
@@ -409,7 +409,7 @@ def _submit_analysis_job(
         state_dir,
         symbol=candidate.symbol,
         fallback_name=candidate.symbol,
-        actor=_ACTOR,
+        actor=SHADOW_PREMARKET_ACTOR,
         market=bundle.market,
         request_id=request_id,
         requested_at=evidence.pit_cutoff,
@@ -461,7 +461,7 @@ def _invalidate_previous_nominations(
     changed = 0
     for request in store.load_all().requests:
         if (
-            request.actor != _ACTOR
+            request.actor != SHADOW_PREMARKET_ACTOR
             or request.symbol != symbol
             or request.state not in _ACTIVE_EVALUATION_STATES
         ):
@@ -560,7 +560,7 @@ def prepare_shadow_evaluations(
                 job = submit_scenario_evaluation(
                     state_dir,
                     symbol=candidate.symbol,
-                    actor=_ACTOR,
+                    actor=SHADOW_PREMARKET_ACTOR,
                     analysis_id=analysis.analysis_id,
                     analysis_revision=analysis.revision,
                     evidence_set_id=analysis.evidence.evidence_set_id,
@@ -696,7 +696,7 @@ def prepare_shadow_evaluations(
                 analysis=analysis_document,
                 scenario_id=bundle.scenario_id,
                 expected_analysis_revision=analysis.revision,
-                actor=_ACTOR,
+                actor=SHADOW_PREMARKET_ACTOR,
                 now=completed,
                 request_id=nomination_id,
                 initial_state=bundle.evaluation_state,
@@ -722,4 +722,4 @@ def prepare_shadow_evaluations(
     )
 
 
-__all__ = ["PreparationReport", "prepare_shadow_evaluations"]
+__all__ = ["SHADOW_PREMARKET_ACTOR", "PreparationReport", "prepare_shadow_evaluations"]

@@ -43,7 +43,7 @@ from trade.shared.contracts.portfolio_ledger import (
     sector_by_symbol,
 )
 from trade.shared.contracts.strategy_catalog import STRATEGY_CATALOG
-from trade.shared.paths import desk_trader_advice_path, premarket_trader_plan_path
+from trade.shared.paths import desk_trader_advice_path
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.text_hygiene import injection_reason
 from trade.shared.utils.time_utils import utc_now_iso
@@ -1983,7 +1983,8 @@ def generate_trader_advice(
 
     ``fact_sheet_plan`` 은 이미 만든 편성을 재사용한다. 편성은 스냅샷에 대해 결정적이지만
     분석 정본 store 는 **살아 있는 파일**이라(워커가 계속 쓴다) 다시 만들면 배치 경계가 미세하게
-    달라질 수 있다 — 조언을 만든 편성과 pin 하는 편성이 같아야 한다(:func:`generate_premarket_trader_plan`).
+    달라질 수 있다 — 한 호출 안에서 조언과 인용 대상이 같은 편성을 보게 하려면 호출자가 편성을
+    만들어 넘긴다(데스크 수동 조언 경로).
     """
     resolved_budget = PromptProjectionBudget.resolve(budget)
     plan = (
@@ -2122,122 +2123,6 @@ def generate_trader_advice(
     return advice, False
 
 
-def build_premarket_trader_plan(
-    snapshot: Mapping[str, Any], advice: Mapping[str, Any],
-    *, fact_sheet_plan: TraderFactSheetPlan | None = None,
-) -> dict[str, Any]:
-    """Pin an LLM opinion to existing exact scenarios without granting execution authority.
-
-    ``fact_sheet_plan`` lets the producer reuse the batches it already built; rebuilding them is
-    deterministic but re-walks the whole surface snapshot.
-    """
-    plan_source = fact_sheet_plan if fact_sheet_plan is not None else (
-        build_trader_fact_sheet_plan(snapshot)
-    )
-    sheets = plan_source.sheets
-    supported = {
-        str(row.get("scenario_id")): row
-        for sheet in sheets
-        for row in sheet.facts["supported_scenarios"]
-        if isinstance(row, Mapping)
-    }
-    selected: list[dict[str, Any]] = []
-    rejected: list[dict[str, Any]] = []
-    for opinion in advice.get("opportunities", []):
-        if not isinstance(opinion, Mapping):
-            continue
-        scenario_id = str(opinion.get("scenario_id") or "")
-        pinned = supported.get(scenario_id)
-        if pinned is None:
-            raise TraderAdviceUnavailable("advice references a scenario absent from its source snapshot")
-        row = {
-            "scenario_id": scenario_id,
-            # 승인 매니페스트(ShadowScenarioIdentity.from_mapping)가 요구하는 exact identity 10필드 중
-            # scenario_revision 이 빠져 있어 LLM 계획이 한 번도 승인까지 닿지 못했다(2026-09-08 실사고).
-            "scenario_revision": pinned.get("scenario_revision"),
-            "candidate_id": pinned.get("candidate_id"),
-            "scan_run_id": pinned.get("scan_run_id"),
-            "match_set_id": pinned.get("match_set_id"),
-            "symbol": pinned.get("symbol"),
-            "strategy_id": pinned.get("strategy_id"),
-            "playbook": pinned.get("playbook"),
-            "entry_band": pinned.get("entry_band"),
-            "stop": pinned.get("stop"),
-            "target": pinned.get("target"),
-            "valid_until": pinned.get("valid_until"),
-            "bar_revision": pinned.get("bar_revision"),
-            "evidence_revisions": pinned.get("evidence_revisions"),
-            "action": opinion.get("action"),
-            "conviction": opinion.get("conviction"),
-            "rationale": opinion.get("rationale"),
-            "counter_evidence": opinion.get("counter_evidence"),
-            "trigger": opinion.get("trigger"),
-            "invalidation": opinion.get("invalidation"),
-        }
-        (rejected if opinion.get("action") == "AVOID" else selected).append(row)
-    source_fingerprint = advice.get("source_fingerprint")
-    if not source_fingerprint:
-        raw = json.dumps(
-            {"snapshot": [sheet.facts for sheet in sheets], "advice": dict(advice)},
-            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-        )
-        source_fingerprint = hashlib.sha256(raw.encode()).hexdigest()
-    return {
-        "schema": "premarket_trader_plan.v1",
-        "generated_at_utc": advice.get("generated_at_utc") or utc_now_iso(),
-        "source_snapshot_id": snapshot.get("snapshot_id") or snapshot.get("generated_at_utc"),
-        "source_fingerprint": source_fingerprint,
-        "source_batch_fingerprints": list(advice.get("source_batch_fingerprints") or []),
-        "batch_count": advice.get("batch_count", len(sheets) if supported else 0),
-        "evaluated_scenario_count": advice.get(
-            "evaluated_scenario_count", len(supported),
-        ),
-        "supported_scenario_count": advice.get(
-            "supported_scenario_count", plan_source.supported_scenario_count,
-        ),
-        # 예산으로 LLM 이 못 본 시나리오의 영수증(없으면 None). 승인 매니페스트가 이 값을 각인한다.
-        "llm_budget_truncation": (
-            advice.get("llm_budget_truncation")
-            if "llm_budget_truncation" in advice else plan_source.truncation
-        ),
-        # 모델/프롬프트와 분리된 사실 입력 해시. source_fingerprint는
-        # ``prompt_revision|model|facts_sha256`` 전체 계보이고, 이 필드는 동일 사실셋을
-        # 모델/프롬프트 cohort와 독립 비교하기 위한 명시 축이다.
-        "facts_fingerprint": str(source_fingerprint).rsplit("|", 1)[-1],
-        "prompt_revision": PROMPT_REVISION,
-        "model": advice.get("model"),
-        "desk_stance": advice.get("desk_stance"),
-        "headline": advice.get("headline"),
-        "market_context": advice.get("market_context", []),
-        "selected_exact_scenarios": selected,
-        "avoided_exact_scenarios": rejected,
-        "risks": advice.get("risks", []),
-        "data_gaps": advice.get("data_gaps", []),
-        "execution_authority": "PROPOSAL_ONLY",
-        "eligible_for_live": False,
-        "next_gate": "EXACT_SCENARIO_ARM_AND_DETERMINISTIC_RISK_GATE",
-        "order_calls": 0,
-    }
-
-
-def generate_premarket_trader_plan(
-    snapshot: Mapping[str, Any], *, state_dir: str | Path | None = None,
-    model: str | None = None, force: bool = False, generate_fn=None,
-    budget: PromptProjectionBudget | None = None,
-) -> tuple[dict[str, Any], bool]:
-    """Generate advice and durably publish its exact-scenario, proposal-only plan."""
-    # 편성은 **한 번만** 만들고 조언·pin 이 같은 것을 쓴다(살아 있는 분석 store 때문에 재편성이
-    # 배치 경계를 흔들 수 있고, 그러면 조언이 인용한 시나리오가 pin 대상에서 빠질 수 있다).
-    fact_sheet_plan = build_trader_fact_sheet_plan(snapshot, budget=budget)
-    advice, cached = generate_trader_advice(
-        snapshot, state_dir=state_dir, model=model, force=force, generate_fn=generate_fn,
-        budget=budget, fact_sheet_plan=fact_sheet_plan,
-    )
-    plan = build_premarket_trader_plan(snapshot, advice, fact_sheet_plan=fact_sheet_plan)
-    write_json(premarket_trader_plan_path(state_dir), plan)
-    return plan, cached
-
-
 __all__ = [
     "BUDGET_TRUNCATION_REASON",
     "OVERSIZED_SCENARIO_REASON",
@@ -2250,11 +2135,9 @@ __all__ = [
     "TraderFactSheetPlan",
     "build_llm_request",
     "build_portfolio_concentration",
-    "build_premarket_trader_plan",
     "build_trader_fact_sheet",
     "build_trader_fact_sheet_plan",
     "build_trader_fact_sheets",
-    "generate_premarket_trader_plan",
     "generate_trader_advice",
     "output_schema_for",
     "prompt_ordered_facts",

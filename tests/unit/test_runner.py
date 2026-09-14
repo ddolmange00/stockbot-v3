@@ -241,79 +241,122 @@ def test_premarket_plan_failure_does_not_erase_successful_scan(tmp_path, caplog)
     sched = runner._ScanScheduler(
         settings,
         stop=threading.Event(),
-        post_premarket=lambda: (_ for _ in ()).throw(RuntimeError("ollama down")),
+        post_premarket=lambda: (_ for _ in ()).throw(RuntimeError("ledger unreadable")),
     )
     sched._run_scan = lambda _mode: None  # type: ignore[method-assign]
 
     assert sched._maybe_scan("premarket", "PREMARKET", 830, 1520, _at(9, 0)) is True
     assert sched._done_marker("premarket", "20260601").exists()
-    assert any(record.msg == "premarket_trader_plan_failed" for record in caplog.records)
-
-
-def test_premarket_publisher_connects_plan_to_shadow_manifest(tmp_path, monkeypatch):
-    from trade.application import (
-        desk_trader_advisor,
-        operator_commands,
-        prepare_shadow_evaluations,
+    assert any(
+        record.msg == "premarket_shadow_manifest_request_failed" for record in caplog.records
     )
-    from trade.infra import surface_export
-    from trade.infra.runtime import shadow_approval
-    from trade.shared.utils.atomic_json import write_json
+
+
+def _publish_clock(monkeypatch, *readings):
+    """``runner.datetime.now`` 를 순서대로 읽히는 고정 시각열로 바꾼다(발행 시각 측정 지점 검증용)."""
+    from datetime import datetime as _real_datetime
+
+    queue = list(readings)
+    seen: list[_real_datetime] = []
+
+    class _Clock(_real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = queue.pop(0) if len(queue) > 1 else queue[0]
+            seen.append(value)
+            return value
+
+    monkeypatch.setattr(runner, "datetime", _Clock)
+    return seen
+
+
+def _stub_preparation(monkeypatch, *, on_prepare=None):
+    from trade.application import prepare_shadow_evaluations
+
+    prepared = []
+
+    def _prepare(state_dir, observe_dir, **kwargs):
+        prepared.append((state_dir, observe_dir, kwargs))
+        if on_prepare is not None:
+            on_prepare()
+        return type("Report", (), {
+            "retryable_candidates": 0,
+            "to_dict": lambda self: {"candidates_considered": 1},
+        })()
+
+    monkeypatch.setattr(prepare_shadow_evaluations, "prepare_shadow_evaluations", _prepare)
+    return prepared
+
+
+def test_premarket_publish_never_calls_an_llm_and_selects_every_eligible_scenario(
+    tmp_path, monkeypatch,
+):
+    """장전 선정은 로컬 LLM 을 부르지 않는다 — 적격 시나리오 전부가 결정론 규칙으로 승인된다."""
+    from datetime import UTC as _UTC
+    from datetime import datetime as _real_datetime
+
+    from trade.application import desk_trader_advisor, operator_commands
+
+    from tests.unit.test_shadow_approval import _seed_real_stores
 
     state = tmp_path / "state"
-    snapshot_path = tmp_path / "surface.json"
-    write_json(snapshot_path, {"schema_version": "surface_snapshot.v1"})
-    plan = {
-        "schema": "premarket_trader_plan.v1", "desk_stance": "SELECTIVE",
-        "selected_exact_scenarios": [], "execution_authority": "PROPOSAL_ONLY",
-        "eligible_for_live": False, "order_calls": 0,
-    }
-    captured = []
-    watch_proposals = []
-    prepared = []
-    monkeypatch.setattr(
-        prepare_shadow_evaluations,
-        "prepare_shadow_evaluations",
-        lambda state_dir, observe_dir, **kwargs: prepared.append(
-            (state_dir, observe_dir, kwargs)
-        ) or type("Report", (), {
-            "retryable_candidates": 0,
-            "to_dict": lambda self: {"candidates_considered": 0},
-        })(),
-    )
-    monkeypatch.setattr(
-        operator_commands,
-        "submit_llm_watchlist_proposals",
-        lambda *args, **kwargs: watch_proposals.append((args, kwargs)) or (),
-    )
-    monkeypatch.setattr(surface_export, "export_surface_snapshot", lambda *_a, **_k: snapshot_path)
-    monkeypatch.setattr(
-        desk_trader_advisor, "generate_premarket_trader_plan",
-        lambda *_a, **_k: (plan, False),
-    )
-    monkeypatch.setattr(
-        shadow_approval, "publish_approved_shadow_manifest",
-        lambda received, **kwargs: captured.append((received, kwargs)) or {
-            "manifest_id": "shadow-approval-1", "scenarios": [],
-        },
-    )
+    _seed_real_stores(state)
+    _publish_clock(monkeypatch, _real_datetime(2026, 6, 26, 1, 0, tzinfo=_UTC))
+    prepared = _stub_preparation(monkeypatch)
 
-    report = runner._publish_premarket_trader_plan(
-        Settings({
-            "DATA_STATE_DIR": str(state),
-            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
-        }, "test")
-    )
+    def _llm_forbidden(*_a, **_k):
+        raise AssertionError("premarket selection must not call the LLM")
 
-    assert prepared[0][0] == state
-    assert prepared[0][1] == tmp_path / "observe"
-    assert prepared[0][2]["completed_at"]
-    assert captured[0][0] is plan
-    assert captured[0][1]["state_dir"] == state
-    assert captured[0][1]["now"].tzinfo is not None
-    assert watch_proposals[0][0] == (state,)
-    assert watch_proposals[0][1]["manifest"]["manifest_id"] == "shadow-approval-1"
+    monkeypatch.setattr(desk_trader_advisor, "generate_trader_advice", _llm_forbidden)
+    monkeypatch.setattr(desk_trader_advisor, "_default_generate", _llm_forbidden)
+
+    report = runner._publish_premarket_shadow_manifest(Settings({
+        "DATA_STATE_DIR": str(state),
+        "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+    }, "test"))
+
+    manifest = read_json_or_none(state / "approved_shadow_scenario_manifest.json")
     assert report.retryable_candidates == 0
+    assert prepared[0][0] == state and prepared[0][2]["completed_at"]
+    assert manifest["active"] is True
+    assert manifest["selection_source"] == "DETERMINISTIC_RULE"
+    assert manifest["llm_status"] == "NOT_CALLED"
+    assert [row["scenario_id"] for row in manifest["scenarios"]] == ["scenario-1"]
+    # LLM 전용 생산자·배관은 남아 있지 않다(관심종목 제안 호출 포함).
+    assert not hasattr(desk_trader_advisor, "generate_premarket_trader_plan")
+    assert not hasattr(desk_trader_advisor, "build_premarket_trader_plan")
+    assert not hasattr(runner, "_prompt_projection_budget")
+    assert not hasattr(operator_commands, "submit_llm_watchlist_proposals")
+
+
+def test_premarket_publish_stamps_the_clock_read_after_preparation(tmp_path, monkeypatch):
+    """2026-09-14 실사고: 준비 전에 잡은 시각으로 검증해 5분 넘는 준비가 매번 '미래 생성'으로 거절됐다.
+
+    발행 시각은 준비가 끝난 뒤 한 번 재고, 생성 스탬프와 만료 판정이 같은 값을 쓴다.
+    """
+    from datetime import UTC as _UTC
+    from datetime import datetime as _real_datetime
+    from datetime import timedelta as _timedelta
+
+    from tests.unit.test_shadow_approval import _seed_real_stores
+
+    state = tmp_path / "state"
+    _seed_real_stores(state)
+    started = _real_datetime(2026, 6, 26, 1, 0, tzinfo=_UTC)
+    after_slow_preparation = started + _timedelta(minutes=47)
+    seen = _publish_clock(monkeypatch, started, after_slow_preparation)
+    _stub_preparation(monkeypatch)
+
+    runner._publish_premarket_shadow_manifest(Settings({
+        "DATA_STATE_DIR": str(state),
+        "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+    }, "test"))
+
+    manifest = read_json_or_none(state / "approved_shadow_scenario_manifest.json")
+    assert manifest["active"] is True
+    assert manifest["deactivation_reason"] is None
+    assert manifest["generated_at_utc"] == after_slow_preparation.isoformat()
+    assert seen == [started, after_slow_preparation]
 
 
 def test_premarket_retry_publisher_reissues_after_late_analysis_without_blocking_scan(
@@ -326,8 +369,8 @@ def test_premarket_retry_publisher_reissues_after_late_analysis_without_blocking
         def __init__(self, pending: int):
             self.retryable_candidates = pending
 
-    def publish(_settings, *, force_model):
-        calls.append(force_model)
+    def publish(_settings):
+        calls.append(len(calls) + 1)
         if len(calls) == 2:
             stop.set()
             return Report(0)
@@ -344,7 +387,7 @@ def test_premarket_retry_publisher_reissues_after_late_analysis_without_blocking
     publisher.request()
     publisher.run()
 
-    assert calls == [True, False]
+    assert calls == [1, 2]  # 늦게 도착한 분석이 두 번째 패스에서 승인에 들어간다
 
 
 def test_premarket_retry_publisher_does_not_settle_when_every_submit_failed(
@@ -379,7 +422,7 @@ def test_premarket_retry_publisher_does_not_settle_when_every_submit_failed(
     stop = threading.Event()
     calls = 0
 
-    def publish(_settings, *, force_model):
+    def publish(_settings):
         nonlocal calls
         calls += 1
         if calls == 3:
@@ -404,7 +447,7 @@ def test_premarket_retry_publisher_retries_transient_publication_failure(tmp_pat
     class Report:
         retryable_candidates = 0
 
-    def publish(_settings, *, force_model):
+    def publish(_settings):
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -559,37 +602,6 @@ def test_us_shadow_runtime_injects_the_us_market_axis_into_the_stamp(
     assert captured[0]["symbol"] == "NVDA"
 
 
-def test_premarket_publisher_revokes_old_shadow_approval_on_failure(tmp_path, monkeypatch):
-    from trade.application import desk_trader_advisor
-    from trade.infra import surface_export
-    from trade.infra.runtime import shadow_approval
-    from trade.shared.utils.atomic_json import write_json
-
-    snapshot_path = tmp_path / "surface.json"
-    write_json(snapshot_path, {"schema_version": "surface_snapshot.v1"})
-    revoked = []
-    monkeypatch.setattr(surface_export, "export_surface_snapshot", lambda *_a, **_k: snapshot_path)
-    monkeypatch.setattr(
-        desk_trader_advisor, "generate_premarket_trader_plan",
-        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("ollama down")),
-    )
-    monkeypatch.setattr(
-        shadow_approval, "deactivate_shadow_manifest",
-        lambda *args, **kwargs: revoked.append((args, kwargs)),
-    )
-
-    with pytest.raises(RuntimeError, match="ollama down"):
-        runner._publish_premarket_trader_plan(
-            Settings({
-                "DATA_STATE_DIR": str(tmp_path / "state"),
-                "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
-            }, "test")
-        )
-
-    assert revoked
-    assert "RuntimeError: ollama down" in revoked[0][1]["reason"]
-
-
 def test_premarket_publisher_revokes_old_shadow_approval_when_preparation_fails(
     tmp_path, monkeypatch,
 ):
@@ -609,7 +621,7 @@ def test_premarket_publisher_revokes_old_shadow_approval_when_preparation_fails(
     )
 
     with pytest.raises(RuntimeError, match="evaluation store broken"):
-        runner._publish_premarket_trader_plan(Settings({
+        runner._publish_premarket_shadow_manifest(Settings({
             "DATA_STATE_DIR": str(tmp_path / "state"),
             "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
         }, "test"))
@@ -1137,7 +1149,7 @@ def test_publisher_alerts_once_after_the_failure_threshold_and_rearms_on_success
     class Report:
         retryable_candidates = 0
 
-    def publish(_settings, *, force_model):
+    def publish(_settings):
         calls.append(1)
         if len(calls) <= 4:
             raise RuntimeError("ollama down")
@@ -1169,7 +1181,7 @@ def test_publisher_alert_failure_never_kills_the_daemon():
     stop = threading.Event()
     calls: list[int] = []
 
-    def publish(_settings, *, force_model):
+    def publish(_settings):
         calls.append(1)
         if len(calls) >= 2:
             stop.set()
@@ -1205,97 +1217,6 @@ def test_publisher_alert_threshold_reads_settings_and_rejects_zero():
             stop=threading.Event(),
         )
 
-
-def test_prompt_projection_budget_reads_settings_not_process_env(monkeypatch):
-    """load_env 는 os.environ 을 안 채운다 — 러너가 settings 로 읽어 budget 을 만들어야 유효하다."""
-    from trade.application.desk_trader_advisor import PromptProjectionBudget
-
-    monkeypatch.delenv("DESK_TRADER_FIXED_CONTEXT_FRAC", raising=False)
-    monkeypatch.delenv("DESK_TRADER_MAX_BATCHES_PER_PASS", raising=False)
-    monkeypatch.delenv("DESK_TRADER_ANALYSIS_BYTES_PER_SYMBOL", raising=False)
-
-    assert runner._prompt_projection_budget(Settings({}, "test")) is None
-
-    budget = runner._prompt_projection_budget(Settings({
-        "DESK_TRADER_FIXED_CONTEXT_FRAC": "0.25",
-        "DESK_TRADER_MAX_BATCHES_PER_PASS": "6",
-        "DESK_TRADER_ANALYSIS_BYTES_PER_SYMBOL": "1800",
-    }, "test"))
-    assert budget == PromptProjectionBudget(
-        fixed_context_frac=0.25, max_batches=6, analysis_bytes_per_symbol=1800,
-    )
-    # 일부만 설정해도 나머지는 prior 로 채워진다(부분 설정이 조용히 무시되지 않는다)
-    partial = runner._prompt_projection_budget(
-        Settings({"DESK_TRADER_MAX_BATCHES_PER_PASS": "2"}, "test")
-    )
-    assert partial.max_batches == 2
-    assert partial.fixed_context_frac == PromptProjectionBudget().fixed_context_frac
-    # 빈 값(``KEY=``)은 미설정 — advisor 의 _env_number 와 같은 해석(EnvLoadError 로 계획을 죽이지 않는다)
-    assert runner._prompt_projection_budget(
-        Settings({"DESK_TRADER_MAX_BATCHES_PER_PASS": "  "}, "test")
-    ) is None
-    # 범위 밖 값은 조용히 prior 로 되돌리지 않고 실패한다(노브가 안 먹는 침묵 금지)
-    with pytest.raises(ValueError, match="max_batches"):
-        runner._prompt_projection_budget(
-            Settings({"DESK_TRADER_MAX_BATCHES_PER_PASS": "0"}, "test")
-        )
-
-
-def test_publish_passes_budget_and_logs_truncation(tmp_path, monkeypatch, caplog):
-    import logging
-
-    from trade.application import (
-        desk_trader_advisor,
-        operator_commands,
-        prepare_shadow_evaluations,
-    )
-    from trade.infra import surface_export
-    from trade.infra.runtime import shadow_approval
-    from trade.shared.utils.atomic_json import write_json
-
-    snapshot_path = tmp_path / "surface.json"
-    write_json(snapshot_path, {"schema_version": "surface_snapshot.v1"})
-    truncation = {"reason": desk_trader_advisor.BUDGET_TRUNCATION_REASON, "dropped": 3}
-    plan = {
-        "schema": "premarket_trader_plan.v1", "desk_stance": "SELECTIVE",
-        "selected_exact_scenarios": [], "execution_authority": "PROPOSAL_ONLY",
-        "llm_budget_truncation": truncation, "order_calls": 0,
-    }
-    captured: dict = {}
-    monkeypatch.setattr(
-        prepare_shadow_evaluations, "prepare_shadow_evaluations",
-        lambda *_a, **_k: type("Report", (), {
-            "retryable_candidates": 0, "to_dict": lambda self: {},
-        })(),
-    )
-    monkeypatch.setattr(
-        operator_commands, "submit_llm_watchlist_proposals", lambda *_a, **_k: (),
-    )
-    monkeypatch.setattr(surface_export, "export_surface_snapshot", lambda *_a, **_k: snapshot_path)
-
-    def _generate(_snapshot, **kwargs):
-        captured.update(kwargs)
-        return plan, False
-
-    monkeypatch.setattr(desk_trader_advisor, "generate_premarket_trader_plan", _generate)
-    monkeypatch.setattr(
-        shadow_approval, "publish_approved_shadow_manifest",
-        lambda *_a, **_k: {"manifest_id": "m1", "scenarios": []},
-    )
-
-    with caplog.at_level(logging.INFO, logger="trade.infra.runner"):
-        runner._publish_premarket_trader_plan(Settings({
-            "DATA_STATE_DIR": str(tmp_path / "state"),
-            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
-            "DESK_TRADER_ANALYSIS_BYTES_PER_SYMBOL": "1500",
-        }, "test"))
-
-    assert captured["budget"].analysis_bytes_per_symbol == 1500
-    published = next(r for r in caplog.records if r.msg == "premarket_trader_plan_published")
-    assert published.llm_budget_truncation == truncation
-
-
-# ---------- U-D: 날짜 붙은 마커/영수증 보존 (US 마커 청소기 부재 수리, 2026-09-05) ----------
 
 def test_us_scan_markers_older_than_retention_are_pruned(tmp_path, caplog):
     import logging

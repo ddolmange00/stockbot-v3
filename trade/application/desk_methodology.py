@@ -673,10 +673,14 @@ def _selection() -> dict[str, Any]:
     from trade.shared.watchlist import REGISTRATION_SOURCES
     from trade.strategy.watchlist import WatchlistPolicy
 
+    # 장전 선정은 2026-09-14 부터 LLM 이 아니라 결정론 승인 계층이 만든다(owner 지시) — 권한 문구도
+    # 그 생산자(``shadow_approval._manifest_body``)의 dict 리터럴에서 읽는다.
+    from trade.infra.runtime import shadow_approval
+
     advisor_tree = _tree(advisor)
-    plan_fields = _dict_literal_fields(
-        advisor_tree, "build_premarket_trader_plan",
-        ("execution_authority", "next_gate", "eligible_for_live", "order_calls"),
+    manifest_fields = _dict_literal_fields(
+        _tree(shadow_approval), "_manifest_body",
+        ("execution_authority", "eligible_for_live", "order_calls"),
     )
     sheet_fields = _dict_literal_fields(
         advisor_tree, "_build_trader_fact_sheet",
@@ -686,14 +690,15 @@ def _selection() -> dict[str, Any]:
         advisor_tree, "generate_trader_advice", ("execution_authority",),
     )
     _plan_authority = {
-        "authority": plan_fields.get("execution_authority"),
-        "authority_source": "trade.application.desk_trader_advisor"
-        ":build_premarket_trader_plan (execution_authority=)",
+        "authority": manifest_fields.get("execution_authority"),
+        "authority_source": "trade.infra.runtime.shadow_approval"
+        ":_manifest_body (execution_authority=)",
         "authority_source_kind": "function_local_literal_ast_extracted",
         "advice_authority": advice_fields.get("execution_authority"),
-        "next_gate": plan_fields.get("next_gate"),
-        "eligible_for_live": plan_fields.get("eligible_for_live"),
-        "order_calls": plan_fields.get("order_calls"),
+        "selection_source": shadow_approval.SELECTION_SOURCE_DETERMINISTIC_RULE,
+        "selection_rule": shadow_approval.OPERATIONAL_SELECTION_RULE,
+        "eligible_for_live": manifest_fields.get("eligible_for_live"),
+        "order_calls": manifest_fields.get("order_calls"),
         "fact_sheet_authority": {
             "mode": sheet_fields.get("mode"),
             "may_create_scenario": sheet_fields.get("may_create_scenario"),
@@ -725,14 +730,17 @@ def _selection() -> dict[str, Any]:
             ],
         },
         "trader_plan": {
-            "source": "trade.application.desk_trader_advisor",
+            # 장전 섀도 선정 = 결정론 승인 계층, 데스크 수동 조언 = LLM. 두 계층을 한 절에 싣되
+            # 출처를 나눠 적는다(어느 쪽이 진입 승인을 만드는지 화면에서 구분돼야 한다).
+            "source": "trade.infra.runtime.shadow_approval"
+            " (선정) · trade.application.desk_trader_advisor (수동 조언)",
             "prompt_revision": advisor.PROMPT_REVISION,
-            # 판정 어휘 = LLM 이 후보마다 낼 수 있는 행동(_ACTIONS). 별칭 키를 만들지 않는다.
+            # 판정 어휘 = 수동 조언 LLM 이 후보마다 낼 수 있는 행동(_ACTIONS). 별칭 키를 만들지 않는다.
             "actions": sorted(advisor._ACTIONS),
             "stances": sorted(advisor._STANCES),
             "max_scenarios_per_sheet": advisor._MAX_SCENARIOS,
             # 권한 문구는 상수가 아니라 산출물 dict 리터럴에만 있다 — 소스에서 읽어 그대로 낸다.
-            # 계층이 둘이라 나눠 싣는다: 플랜 산출물(PROPOSAL_ONLY)과 조언 산출물(ADVISORY_ONLY).
+            # 계층이 둘이라 나눠 싣는다: 승인 manifest(SHADOW_ONLY)와 조언 산출물(ADVISORY_ONLY).
             **_plan_authority,
             "private_sources": {
                 "actions": "trade.application.desk_trader_advisor:_ACTIONS",

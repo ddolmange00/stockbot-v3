@@ -80,7 +80,6 @@ __all__ = [
     "PORTFOLIO_EVENTS_FILENAME",
     "PORTFOLIO_TARGETS_FILENAME",
     "POSITION_ADVICE_DIRNAME",
-    "PREMARKET_TRADER_PLAN_FILENAME",
     "QUOTE_POLL_FILENAME",
     "QUOTE_WATCH_DIRNAME",
     "REGIME_PLAN_DIRNAME",
@@ -200,7 +199,6 @@ __all__ = [
     "portfolio_targets_path",
     "position_advice_dir",
     "position_advice_path",
-    "premarket_trader_plan_path",
     "quote_poll_path",
     "quote_watch_dir",
     "regime_plan_dir",
@@ -332,7 +330,6 @@ POSITION_ADVICE_DIRNAME = "position_advice"
 COMPANY_RESEARCH_ADVICE_DIRNAME = "company_research_advice"
 # 데스크 전체 LLM 트레이더 조언 캐시. 파생 표시물이며 주문/시나리오 원장이 읽지 않는다.
 DESK_TRADER_ADVICE_FILENAME = "desk_trader_advice.json"
-PREMARKET_TRADER_PLAN_FILENAME = "premarket_trader_plan.json"
 SHADOW_APPROVAL_MANIFEST_FILENAME = "approved_shadow_scenario_manifest.json"
 SHADOW_APPROVAL_CLAIMS_FILENAME = "shadow_scenario_claims.json"
 
@@ -706,11 +703,6 @@ def company_research_advice_path(
 def desk_trader_advice_path(state_dir: str | Path | None = None) -> Path:
     """Read-only 데스크 트레이더 조언의 단일 파생 캐시 경로."""
     return _under(state_dir, DATA_STATE_DIR, DESK_TRADER_ADVICE_FILENAME)
-
-
-def premarket_trader_plan_path(state_dir: str | Path | None = None) -> Path:
-    """Exact-scenario LLM proposal produced after a successful premarket scan."""
-    return _under(state_dir, DATA_STATE_DIR, PREMARKET_TRADER_PLAN_FILENAME)
 
 
 def shadow_approval_manifest_path(state_dir: str | Path | None = None) -> Path:

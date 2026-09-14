@@ -17,7 +17,6 @@ single web Desk: they were never TUI logic, only the keyless request producers b
 """
 from __future__ import annotations
 
-import hashlib
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -35,11 +34,7 @@ from trade.infra.surface_command_receipts import (
     SurfaceCommandReceiptStore,
 )
 from trade.infra.surface_requests import write_request
-from trade.shared.contracts.shadow_comparison import SELECTION_SOURCE_LLM
 from trade.shared.contracts.watchlist import (
-    LLM_WATCHLIST_ACTOR,
-    LLM_WATCHLIST_REQUEST_PREFIX,
-    WATCHLIST_ACTION_SETUP_WAIT,
     WatchlistRegistrationProvenance,
 )
 from trade.shared.paths import external_position_annotations_path, watchlist_requests_dir
@@ -58,82 +53,6 @@ BASELINE_WATCHLIST_REQUEST_PREFIX = "baseline-watch-"
 PROPOSAL_ONLY_DETAIL = (
     "proposal only: deterministic fallback selection never writes watchlist membership"
 )
-
-
-def submit_llm_watchlist_proposals(
-    state_dir: str | Path,
-    *,
-    manifest: dict[str, Any],
-    created_at: str,
-) -> tuple[SurfaceCommandReceipt, ...]:
-    """Turn exact manifest WATCH rows into idempotent proposal receipts.
-
-    Membership is written **only** for a manifest the LLM actually selected. DK-18 S5-⑥: the
-    deterministic fallback arm publishes an active manifest on WAIT/RISK_OFF/LLM-failure days too,
-    so registering those picks would (a) attribute a rule-based pick to the LLM actor and
-    (b) grow the watchlist automatically on every such day — neither was ever the policy. A
-    fallback manifest therefore produces a **proposal-only receipt** under its own actor
-    (:data:`BASELINE_WATCHLIST_ACTOR`) with no request marker, so no membership write can happen.
-    """
-    if not isinstance(manifest, dict) or manifest.get("active") is not True:
-        return ()
-    manifest_id = str(manifest.get("manifest_id") or "").strip()
-    if not manifest_id:
-        raise ValueError("active Shadow manifest requires manifest_id")
-    rows = manifest.get("scenarios")
-    if not isinstance(rows, list):
-        raise ValueError("active Shadow manifest scenarios must be a list")
-    # DK-18 S5-③④: 이 manifest 의 선택은 LLM 이 냈을 수도, 결정론 fallback 이 냈을 수도 있다.
-    # 결정론 선택을 "LLM 제안"이라고 적으면 운영자 receipt 가 거짓말이 된다.
-    selection_source = str(manifest.get("selection_source") or SELECTION_SOURCE_LLM).strip()
-    llm_selected = selection_source == SELECTION_SOURCE_LLM
-    # 규칙이 고른 선택에는 모델이 **없다**("none"). LLM 선택인데 모델 신원이 비었으면 그건 결손
-    # ("unknown")이다 — 둘을 한 낱말로 적으면 운영자가 원인을 구분할 수 없다.
-    model = str(
-        manifest.get("source_model") or ("unknown" if llm_selected else "none")
-    )[:100]
-    label = "LLM" if llm_selected else selection_source
-    actor = LLM_WATCHLIST_ACTOR if llm_selected else BASELINE_WATCHLIST_ACTOR
-    prefix = LLM_WATCHLIST_REQUEST_PREFIX if llm_selected else BASELINE_WATCHLIST_REQUEST_PREFIX
-    receipts: list[SurfaceCommandReceipt] = []
-    seen_symbols: set[str] = set()
-    for row in sorted(
-        (item for item in rows if isinstance(item, dict)),
-        key=lambda item: int(item.get("priority") or 1_000_000),
-    ):
-        symbol = str(row.get("symbol") or "").strip()
-        if not symbol or symbol in seen_symbols:
-            continue
-        seen_symbols.add(symbol)
-        provenance = WatchlistRegistrationProvenance(
-            source_context="AUTO",
-            symbol=symbol,
-            market="KR",
-            candidate_id=row.get("candidate_id"),
-            scan_run_id=row.get("scan_run_id"),
-            bar_revision=row.get("bar_revision"),
-            scenario_id=row.get("scenario_id"),
-            scenario_revision=row.get("scenario_revision"),
-        )
-        digest = hashlib.sha256(f"{manifest_id}|{symbol}".encode()).hexdigest()[:24]
-        conviction = row.get("conviction")
-        reason = (
-            f"{label} WATCH proposal | manifest={manifest_id} | model={model} | "
-            f"conviction={conviction}"
-        )[:500]
-        receipts.append(submit_watchlist_command(
-            state_dir,
-            action=CommandAction.ADD_WATCHLIST,
-            symbol=symbol,
-            actor=actor,
-            reason=reason,
-            action_state=WATCHLIST_ACTION_SETUP_WAIT,
-            registration_provenance=provenance,
-            request_id=f"{prefix}{digest}",
-            created_at=created_at,
-            apply_membership=llm_selected,
-        ))
-    return tuple(receipts)
 
 
 def submit_watchlist_command(
@@ -297,6 +216,5 @@ __all__ = [
     "BASELINE_WATCHLIST_REQUEST_PREFIX",
     "PROPOSAL_ONLY_DETAIL",
     "submit_external_position_annotation",
-    "submit_llm_watchlist_proposals",
     "submit_watchlist_command",
 ]

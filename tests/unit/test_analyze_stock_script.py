@@ -24,6 +24,7 @@ from trade.application.analyze_symbol_jobs import (
 )
 from trade.application.chart_series_store import ChartSeriesStore
 from trade.application.company_analysis_store import CompanyAnalysisStore
+from trade.application.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR
 from trade.application.produce_company_analysis import (
     CompanyAnalysisRequest,
     SectionUnavailable,
@@ -630,6 +631,111 @@ def test_run_job_once_closes_receipt_before_fail_soft_surface_projection(
     assert result.status is AnalyzeSymbolJobStatus.SUCCEEDED
     assert AnalyzeSymbolJobStore(tmp_path / "state").load(job.request_id) == result
     assert "surface projection failed: OSError" in capsys.readouterr().err
+
+
+def _projection_settings(tmp_path: Path) -> Settings:
+    return Settings(
+        {
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+        },
+        "test",
+    )
+
+
+def _record_projections(monkeypatch, tmp_path: Path) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+
+    def fake_export(_settings, **kwargs):
+        calls.append(kwargs)
+        return tmp_path / "observe" / "surface_snapshot.json"
+
+    monkeypatch.setattr("scripts.analyze_stock.export_surface_snapshot", fake_export)
+    return calls
+
+
+def _fake_analysis_receipt(tmp_path: Path):
+    def fake_analyze(_settings, **_kwargs):
+        return {
+            "analysis_id": "analysis-1",
+            "analysis_revision": "revision-1",
+            "evidence_set_id": "evidence-1",
+            "surface_snapshot": str(tmp_path / "observe" / "surface_snapshot.json"),
+        }
+
+    return fake_analyze
+
+
+def _broken_analysis(_settings, **_kwargs):
+    raise RuntimeError("provider down")
+
+
+@pytest.mark.parametrize(
+    ("actor", "expected_projections"),
+    [(SHADOW_PREMARKET_ACTOR, 0), ("stock_desk", 1)],
+)
+def test_run_job_once_projects_surface_only_for_non_premarket_success(
+    tmp_path, monkeypatch, actor, expected_projections,
+) -> None:
+    # 장전 자동 분석은 대기열이 수백 건이라 건마다 표면 전체를 재생성하면 쓰기 잠금 대기가 처리량을
+    # 잡아먹는다. 표면 반영은 워커/러너 주기 export 가 맡고, 데스크 수동 요청만 즉시 투영한다.
+    job = submit_analyze_symbol(
+        tmp_path / "state",
+        symbol="005930",
+        fallback_name="삼성전자",
+        actor=actor,
+        request_id=f"analysis-job-success-{expected_projections}",
+        requested_at="2026-07-30T01:00:00+00:00",
+    )
+    calls = _record_projections(monkeypatch, tmp_path)
+    monkeypatch.setattr("scripts.analyze_stock.analyze_once", _fake_analysis_receipt(tmp_path))
+
+    result = run_job_once(
+        _projection_settings(tmp_path),
+        request_id=job.request_id,
+        quote_client=_FakeQuoteClient(),
+        dart_get_bytes=lambda *_args: b"",
+        dart_get_json=lambda *_args: {},
+        now=datetime(2026, 7, 30, 1, 1, tzinfo=UTC),
+    )
+
+    assert result.status is AnalyzeSymbolJobStatus.SUCCEEDED
+    assert AnalyzeSymbolJobStore(tmp_path / "state").load(job.request_id) == result
+    assert len(calls) == expected_projections
+
+
+@pytest.mark.parametrize(
+    ("actor", "expected_projections"),
+    [(SHADOW_PREMARKET_ACTOR, 0), ("stock_desk", 1)],
+)
+def test_run_job_once_projects_surface_only_for_non_premarket_failure(
+    tmp_path, monkeypatch, actor, expected_projections,
+) -> None:
+    job = submit_analyze_symbol(
+        tmp_path / "state",
+        symbol="005930",
+        fallback_name="삼성전자",
+        actor=actor,
+        request_id=f"analysis-job-failure-{expected_projections}",
+        requested_at="2026-07-30T01:00:00+00:00",
+    )
+    calls = _record_projections(monkeypatch, tmp_path)
+    monkeypatch.setattr("scripts.analyze_stock.analyze_once", _broken_analysis)
+
+    with pytest.raises(RuntimeError, match="provider down"):
+        run_job_once(
+            _projection_settings(tmp_path),
+            request_id=job.request_id,
+            quote_client=_FakeQuoteClient(),
+            dart_get_bytes=lambda *_args: b"",
+            dart_get_json=lambda *_args: {},
+            now=datetime(2026, 7, 30, 1, 1, tzinfo=UTC),
+        )
+
+    failed = AnalyzeSymbolJobStore(tmp_path / "state").load(job.request_id)
+    assert failed is not None
+    assert failed.status is AnalyzeSymbolJobStatus.FAILED
+    assert len(calls) == expected_projections
 
 
 def test_candidate_pinned_job_reuses_archived_bar_without_kis_client(tmp_path) -> None:

@@ -16,7 +16,6 @@ from trade.application.operator_commands import (
     BASELINE_WATCHLIST_ACTOR,
     BASELINE_WATCHLIST_REQUEST_PREFIX,
     PROPOSAL_ONLY_DETAIL,
-    submit_llm_watchlist_proposals,
     submit_watchlist_command,
 )
 from trade.infra.surface_command_receipts import (
@@ -30,7 +29,12 @@ from trade.infra.surface_intake import (
     consume_watchlist_requests,
 )
 from trade.infra.surface_requests import write_request
-from trade.shared.contracts.watchlist import WatchlistRegistrationProvenance
+from trade.shared.contracts.watchlist import (
+    LLM_WATCHLIST_ACTOR,
+    LLM_WATCHLIST_REQUEST_PREFIX,
+    WATCHLIST_ACTION_SETUP_WAIT,
+    WatchlistRegistrationProvenance,
+)
 from trade.shared.paths import watchlist_path, watchlist_requests_dir
 from trade.strategy.watchlist import WatchlistCurationStore
 
@@ -53,21 +57,29 @@ def test_intake_add_marker_registers_manual(tmp_path: Path) -> None:
     assert "지지선" in rec.registration_reason
 
 
-def test_intake_applies_exact_llm_watch_receipt_as_auto_registration(tmp_path: Path) -> None:
+def test_intake_applies_an_exact_auto_watch_receipt_as_auto_registration(tmp_path: Path) -> None:
+    """자동 등록 어휘의 마커는 정확한 계보와 함께 auto 로 등록된다(생산자와 무관한 intake 계약)."""
     state = tmp_path / "state"
-    submit_llm_watchlist_proposals(
+    submit_watchlist_command(
         state,
-        manifest={
-            "active": True,
-            "manifest_id": "shadow-manifest-1",
-            "source_model": "qwen-test",
-            "scenarios": [{
-                "priority": 1, "symbol": "005930", "candidate_id": "cand-1",
-                "scan_run_id": "scan-1", "bar_revision": "bars-1",
-                "scenario_id": "sc-1", "scenario_revision": "sc.rev1", "conviction": 4,
-            }],
-        },
+        action=CommandAction.ADD_WATCHLIST,
+        symbol="005930",
+        actor=LLM_WATCHLIST_ACTOR,
+        reason="WATCH proposal | manifest=shadow-manifest-1",
+        action_state=WATCHLIST_ACTION_SETUP_WAIT,
+        registration_provenance=WatchlistRegistrationProvenance(
+            source_context="AUTO",
+            symbol="005930",
+            market="KR",
+            candidate_id="cand-1",
+            scan_run_id="scan-1",
+            bar_revision="bars-1",
+            scenario_id="sc-1",
+            scenario_revision="sc.rev1",
+        ),
+        request_id=f"{LLM_WATCHLIST_REQUEST_PREFIX}deadbeef01",
         created_at="2026-08-09T01:00:00+00:00",
+        apply_membership=True,
     )
 
     assert consume_watchlist_requests(state, on_date="2026-08-09") == 1
@@ -76,31 +88,6 @@ def test_intake_applies_exact_llm_watch_receipt_as_auto_registration(tmp_path: P
     assert record.action_state == "setup_wait"
     assert record.registration_provenance.source_context == "AUTO"
     assert record.registration_provenance.scenario_id == "sc-1"
-
-
-def test_deterministic_fallback_manifest_never_grows_the_watchlist(tmp_path: Path) -> None:
-    """S5-⑥ #10: fallback 날에는 등록 요청 자체가 없으므로 관심종목이 자동으로 늘지 않는다."""
-    state = tmp_path / "state"
-    submit_llm_watchlist_proposals(
-        state,
-        manifest={
-            "active": True,
-            "manifest_id": "shadow-manifest-fallback",
-            "source_model": None,
-            "selection_source": "DETERMINISTIC_FALLBACK",
-            "llm_status": "WAIT",
-            "scenarios": [{
-                "priority": 1, "symbol": "005930", "candidate_id": "cand-1",
-                "scan_run_id": "scan-1", "bar_revision": "bars-1",
-                "scenario_id": "sc-1", "scenario_revision": "sc.rev1", "conviction": None,
-            }],
-        },
-        created_at="2026-08-09T01:00:00+00:00",
-    )
-
-    assert list(watchlist_requests_dir(state).glob("*.json")) == []
-    assert consume_watchlist_requests(state, on_date="2026-08-09") == 0
-    assert "005930" not in _load(state)
 
 
 def test_intake_refuses_a_proposal_only_marker_that_reaches_it(tmp_path: Path) -> None:

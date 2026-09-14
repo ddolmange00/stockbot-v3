@@ -209,6 +209,25 @@ def _llm_lineage_key(t: ClosedTrade) -> str | None:
     return "|".join(f"{key}={value}" for key, value in fields.items())
 
 
+def _selection_policy_key(t: ClosedTrade) -> str | None:
+    """선정 출처 **와 규칙 revision** 단위 귀속 키.
+
+    같은 결정론 출처라도 규칙이 다르면 다른 정책이다 — 상한 5·종목당 1 로 뽑던 과거 거래
+    (``candidate_rank_asc...v1``)와 적격 전부를 뽑는 현행(``eligible_all...v2``)을 한 셀로 합치면
+    "결정론 성과"가 두 정책의 평균이 되어 어느 쪽도 판정할 수 없다.
+    """
+    raw = t.entry.feature_snapshot.get("llm_selection")
+    if not isinstance(raw, dict):
+        return None
+    cohort = raw.get("cohort")
+    rule = raw.get("selection_rule")
+    if not isinstance(cohort, str) or not cohort:
+        return None
+    if not isinstance(rule, str) or not rule:
+        return None
+    return f"source={cohort}|rule={rule}"
+
+
 def _annotate_sparse(cohorts: Sequence[CohortStats]) -> list[dict]:
     """CohortStats[] → to_dict[] + sparse-cell 표본 부족 플래그/노트(W5-L1·no-promote).
 
@@ -285,14 +304,24 @@ def build_cohort_report(
         t.entry.policy_trial_id for t in trades
         if isinstance(t.entry.policy_trial_id, str) and t.entry.policy_trial_id
     })
+    selection_policy_cohorts = build_cohort_stats(
+        trades, shrinkage_k=shrinkage_k, key_fn=_selection_policy_key
+    )
+    # 장전 LLM 선정 제거(2026-09-14) 이후 LLM 팔은 **과거 기록**이다. 실험이 돌지 않는 날에
+    # "LLM 표본 부족"을 매일 경고로 올리면 운영자가 경고를 무시하게 된다 — 실험 가동 여부를
+    # 먼저 판정하고, 가동 중일 때만 표본·비교 경고를 낸다.
+    llm_experiment_operating = comparison_coverage["LLM_SELECTED"] > 0
     warnings: list[str] = []
-    if comparison_coverage["LLM_SELECTED"] < SITUATION_COHORT_MIN_N:
-        warnings.append("LLM_SELECTED_SAMPLE_INSUFFICIENT")
-    if any(
-        comparison_coverage[arm] == 0
-        for arm in ("DETERMINISTIC_BASELINE", "ELIGIBLE_NOT_SELECTED")
-    ):
-        warnings.append("LLM_COUNTERFACTUAL_COMPARISON_NOT_AVAILABLE")
+    if llm_experiment_operating:
+        if comparison_coverage["LLM_SELECTED"] < SITUATION_COHORT_MIN_N:
+            warnings.append("LLM_SELECTED_SAMPLE_INSUFFICIENT")
+        if any(
+            comparison_coverage[arm] == 0
+            for arm in ("DETERMINISTIC_BASELINE", "ELIGIBLE_NOT_SELECTED")
+        ):
+            warnings.append("LLM_COUNTERFACTUAL_COMPARISON_NOT_AVAILABLE")
+    if len(selection_policy_cohorts) > 1:
+        warnings.append("MULTIPLE_SELECTION_POLICIES_MIXED")
     if len(policy_trial_ids) > 1:
         warnings.append("MULTIPLE_POLICY_TRIALS_MIXED")
     if len(llm_lineage_cohorts) > 1:
@@ -322,7 +351,9 @@ def build_cohort_report(
         "strategy_cohorts": [c.to_dict() for c in strategy_cohorts],
         "llm_arm_cohorts": _annotate_sparse(llm_arm_cohorts),
         "llm_lineage_cohorts": _annotate_sparse(llm_lineage_cohorts),
+        "selection_policy_cohorts": _annotate_sparse(selection_policy_cohorts),
         "llm_comparison": {
+            "status": "OPERATING" if llm_experiment_operating else "NOT_OPERATING",
             "coverage": comparison_coverage,
             "comparison_ready": all(
                 comparison_coverage[arm] >= SITUATION_COHORT_MIN_N
