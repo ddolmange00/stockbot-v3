@@ -44,6 +44,7 @@ git diff --check
 - 코드를 고쳤으면 그 코드를 설명하던 옛 서술을 같은 커밋에서 지우거나 고친다. `미확인`·`불명`·`미배선`·`TODO`·불필요한 `# noqa` 는 수정 범위에서 grep 해 정리한다.
 - 문서 재편은 열린 항목의 **항목별 승계 대조 없이 완료 선언 금지**.
 - 진행 커서는 `aibrain/state/STATUS.md` 한 곳만 갱신하고 `sync_claude_cursor.py` 로 `CLAUDE.md` 에 미러한다. 커서에는 지금·다음만 둔다(완료 기록은 `CHANGELOG.md`).
+- 진행상황 표면 = 커맨더센터가 `PLAN.md` §1 슬라이스 표와 STATUS 커서(`## 커서` 절)를 직게시한다(등록 = `control/registry/projects.json` 의 stockbot-v3 `panels`·`docs`). `sync_claude_cursor.py --check` 가 PLAN §1 최신 완료 슬라이스와 STATUS `현재:` 줄의 드리프트를 막는다.
 
 ## 4. 전략 연구 5단 절차 (`STRATEGY.md` 를 바꾸는 유일한 경로)
 

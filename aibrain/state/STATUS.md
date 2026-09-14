@@ -3,6 +3,8 @@
 > 사람이 읽는 현재 실행 커서다. 계획 본문과 완료 로그를 복제하지 않는다(열린 작업 = `PLAN.md`, 완료 = `CHANGELOG.md`).
 > backlog 표는 SSOT가 아니라 `scripts/aibrain/validate_state.py --fix-status`가 생성하는 view다.
 
+## 커서
+
 현재: **[2026-09-15 KST — S2-B US 파이프라인 단계 일치 완료(커밋 5d2c108b·1c19dae3): US 관리 = KR PositionManager 위임, US 등록 게이트 = 단일 장부 NAV(KRW, FX 환산) + KR 동일 판정식, kill 교차, US 21:00 스캔 = 러너 슬롯. 검수 2채널 채택분 반영, 전수 회귀 = 기존 결함 OPS-11·12·13 만 실패, 05:5x 재기동 완료·diagnosis OK]**
 가동: 러너(PID 34164)·discord·대시보드·워커 재기동 완료(토스 폴러는 코드 무변경 유지). 첫 21:00 US 슬롯 실기동은 오늘 밤 관측 대상.
 다음: ① 대표님 OK → Agent OS 원장 완료·교훈 기록 ② 대표님 신규 요청 브리핑(대시보드 진행상황 연동 + 프로젝트 표준 폴더 구조 + 전역 지침) ③ S3 전략 배선(STR-1~16) ④ S4 리플레이 하네스.

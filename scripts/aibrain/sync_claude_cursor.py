@@ -10,11 +10,13 @@ SSOT 표류 차단(2026-06-08 인프라 업그레이드 WS1-2):
 ★ 설계상 분리(적대검증 반영): sync 로직을 manifest-핀된 validate_state.py 에 넣지 않고
   별도 비핀 스크립트로 둔다. scripts/aibrain/manifest.py:_engine_files() 는
   validate_state.py·manifest.py 만 sha256 핀하므로, 이 신규 파일은 `manifest --verify`
-  부트 무결성 게이트를 건드리지 않는다(게이트 무손상). 신규 상태 SSOT 0 — STATUS↔CLAUDE 일치만 검사.
+  부트 무결성 게이트를 건드리지 않는다(게이트 무손상). 신규 상태 SSOT 0 — 읽기 대조만 한다:
+  ① STATUS↔CLAUDE 미러 일치 ② PLAN §1 최신 완료 슬라이스 ↔ STATUS '현재:' 줄(--check).
 
 사용:
   python3 scripts/aibrain/sync_claude_cursor.py            # CLAUDE 미러를 STATUS 로 갱신(기본=--write)
-  python3 scripts/aibrain/sync_claude_cursor.py --check    # 미러≠STATUS 면 exit≠0 (CI/세션종료 게이트)
+  python3 scripts/aibrain/sync_claude_cursor.py --check    # 미러≠STATUS 또는 PLAN §1 완료 슬라이스
+                                                          # 미반영이면 exit≠0 (CI/세션종료 게이트)
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 STATUS = ROOT / "aibrain" / "state" / "STATUS.md"
 CLAUDE = ROOT / "CLAUDE.md"
+PLAN = ROOT / "PLAN.md"
 
 _BEGIN = "<!-- AIBRAIN-CURSOR:BEGIN -->"
 _END = "<!-- AIBRAIN-CURSOR:END -->"
@@ -36,6 +39,44 @@ _AUTONOTE = "<!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.m
 # 기계 강제한다. 초과 시 silent truncation 금지(정보 유실 날조) — fail-loud 로 이관을 강제:
 # 완료 블록을 CHANGELOG.md 로 이관 후 재실행(GC 계약 재가동).
 _CURSOR_CAP_CHARS = 20_000
+
+# PLAN §1 슬라이스 표 행: `| S2-B | 제목 | 내용 | 승인 |`. 완료 표기는 내용 칸의 `**완료 …**`.
+_PLAN_SECTION = "## 1. 슬라이스 순서"
+_SLICE_ROW_RE = re.compile(r"^\|\s*(S\d+(?:-[A-Za-z0-9]+)?)\s*\|")
+
+
+def latest_done_slice(plan_text: str) -> str | None:
+    """PLAN.md §1 표에서 `**완료 …**` 로 표시된 마지막 슬라이스 ID 를 돌려준다(없으면 None)."""
+    lines = plan_text.splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == _PLAN_SECTION), None)
+    if start is None:
+        return None
+    last: str | None = None
+    for ln in lines[start + 1:]:
+        if ln.startswith("## "):
+            break
+        m = _SLICE_ROW_RE.match(ln)
+        if m and "**완료" in ln:
+            last = m.group(1)
+    return last
+
+
+def check_plan_slice_drift(plan_text: str, status_text: str) -> str | None:
+    """PLAN §1 최신 완료 슬라이스가 STATUS '현재:' 줄에 없으면 드리프트 메시지를 돌려준다.
+
+    손기록 2곳(PLAN 표·STATUS 커서) 이중 유지의 실측 드리프트(2026-09-15: PLAN 은 S2-B 완료,
+    STATUS 커서는 S2-A 에 머무름)를 기계로 잡는다. PLAN §1·완료행이 없으면 검사를 건너뛴다(fail-soft).
+    """
+    slice_id = latest_done_slice(plan_text)
+    if slice_id is None:
+        return None
+    now = next((ln for ln in status_text.splitlines() if ln.startswith("현재:")), "")
+    if slice_id in now:
+        return None
+    return (
+        f"❌ [plan-cursor-drift] PLAN.md §1 최신 완료 슬라이스 {slice_id} 가 "
+        "STATUS.md '현재:' 줄에 없음 — STATUS 커서를 갱신하고 sync_claude_cursor.py 재실행"
+    )
 
 
 def extract_cursor(status_text: str) -> str:
@@ -88,7 +129,8 @@ def current_block(claude_text: str) -> str | None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="CLAUDE.md 커서 미러를 STATUS.md 에서 동기화/검증")
-    ap.add_argument("--check", action="store_true", help="미러≠STATUS 면 exit 1 (드리프트 게이트)")
+    ap.add_argument("--check", action="store_true",
+                    help="미러≠STATUS 또는 PLAN §1 완료 슬라이스 미반영이면 exit 1 (드리프트 게이트)")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args(argv)
 
@@ -103,6 +145,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if cur != new_block.strip():
             print("❌ [cursor-drift] CLAUDE.md 미러가 STATUS.md 와 불일치 → sync_claude_cursor.py 실행")
+            return 1
+        drift = check_plan_slice_drift(PLAN.read_text(encoding="utf-8") if PLAN.exists() else "", status_text)
+        if drift:
+            print(drift)
             return 1
         if not args.quiet:
             print("✅ CLAUDE.md 커서 미러가 STATUS.md 와 일치")

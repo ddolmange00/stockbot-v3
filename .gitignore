@@ -56,3 +56,9 @@ aibrain/state/locks/*.lock
 desktop/build/
 desktop/dist/
 desktop/*.spec
+
+# 루트 오염 방지(PROJECT_LAYOUT §1) — 로그는 logs/ 에만, 세션 임시물 금지
+/*.log
+.probe-scenario-*/
+.codex-test-tmp/
+.serena/

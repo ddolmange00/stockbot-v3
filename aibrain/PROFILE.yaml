@@ -1,5 +1,5 @@
 project_name: STOCKBOT_V3
-root: /Users/ljm/STOCKBOT_V3
+root: C:/Users/ddolm/orca/stockbot-v3
 
 source_roots:
   - stockbot/
