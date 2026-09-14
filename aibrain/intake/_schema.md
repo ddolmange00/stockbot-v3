@@ -20,7 +20,7 @@
 - `measurement_gate` — 측정 게이트 종류(vocab). ⚠️ intake는 데이터 평면이라 강제력 없음 — 승격 시
   backlog(AB-*)의 `verification_required`/trial로 **이관**되어야 실효(README 승격 규칙)
 - `linked_backlog` — 승격된 AB-* 리스트. 예: `[AB-0003]`
-- `linked_slices` — 연결 현재 슬라이스. 예: `[flow_V2/PLAN.md SH-4]`
+- `linked_slices` — 연결 현재 슬라이스. 예: `[PLAN.md STR-4]`
 - `license_note` — 라이선스 경고(코드 차용 전 LICENSE 확인. 예: mlfinlab 유료 All-Rights-Reserved)
 - `tags` — 자유 태그 리스트
 
@@ -50,7 +50,7 @@ status: new
 priority: P2
 measurement_gate: tag-lift
 linked_backlog: [AB-0003]
-linked_slices: [flow_V2/PLAN.md SH-4]
+linked_slices: [PLAN.md STR-4]
 license_note: IlJuniorlI/TradingBot — MIT 확인 필요
 tags: [exit-logic, position-management]
 ---

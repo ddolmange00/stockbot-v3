@@ -23,7 +23,7 @@
 전파 경로
 영구 해결
 재발 방지 테스트/가드
-잔여 위험과 소유 SH-ID
+잔여 위험과 소유 PLAN.md ID
 ```
 
 ## C. 실제 구성 확인
@@ -44,14 +44,14 @@
 - 새 신호·전략 수치는 문헌·현재 코드·probe 근거가 있는 prior로 시작하고 Shadow에서 조정한다.
 - 최소 표본·관측기간·성과·MDD·연속손실 기준은 결과를 보기 전에 고정한다.
 - 손실 회피를 위한 stop 확대, 충동적 물타기, risk/kill/reconcile 우회는 금지한다.
-- Shadow 성과가 좋아도 `PHASES.md` 게이트와 대표님 승인 전에는 실자본으로 승격하지 않는다.
+- Shadow 성과가 좋아도 `PLAN.md` §6 LIVE 게이트와 대표님 승인 전에는 실자본으로 승격하지 않는다.
 
 ## F. 변경 품질
 
 - 최소 응집 diff, 중복 로직 금지, 기존 계약 재사용.
 - TODO/FIXME/pass, dead code, broad silent exception을 완료 상태로 남기지 않는다.
 - 다른 writer와 사용자 변경을 보존한다.
-- 범위를 벗어난 문제는 소유 SH-ID와 근거를 남기고 임의 확장하지 않는다.
+- 범위를 벗어난 문제는 소유 `PLAN.md` ID와 근거를 남기고 임의 확장하지 않는다.
 
 ## G. 검증 우선
 
@@ -67,5 +67,5 @@
 
 ## I. 제품 우선순위
 
-현재 Phase는 Shadow 완성이다. Dashboard·Telegram·Live 무발주 검증·Discord·실자본은 `PHASES.md`
-순서를 앞지르지 않는다. 현재 Phase 안전·관측에 필요한 최소 작업만 예외로 SH-ID에 귀속한다.
+현재 슬라이스는 `PLAN.md` §1 이 정한다. 실거래·실자본은 `PLAN.md` §6 LIVE 게이트를 앞지르지 않는다.
+범위 밖 발견은 `PLAN.md` 의 ID(STR/DAT/MEA/OPS/LIVE/OWN)에 귀속한다.

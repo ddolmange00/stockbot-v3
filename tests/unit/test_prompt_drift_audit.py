@@ -68,10 +68,10 @@ def test_us_trade_path_is_not_truncated_to_trade_suffix(tmp_path):
 
 def test_paths_may_resolve_relative_to_prompt_file(tmp_path):
     mod = _load()
-    flow = tmp_path / "flow_V2"
-    flow.mkdir()
-    (flow / "PLAN.md").write_text("see `surface/plan.md`", encoding="utf-8")
-    target = flow / "surface" / "plan.md"
+    rules = tmp_path / ".claude" / "rules"
+    rules.mkdir(parents=True)
+    (rules / "workflow.md").write_text("see `notes/detail.md`", encoding="utf-8")
+    target = rules / "notes" / "detail.md"
     target.parent.mkdir()
     target.write_text("", encoding="utf-8")
 

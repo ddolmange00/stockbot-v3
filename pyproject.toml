@@ -60,7 +60,7 @@ desktop = [
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["trade*", "us_trade*", "dashboard*", "surface*"]
-exclude = ["tests*", "logs*", "aibrain*", "desktop*", "flow_V2*", "us_flow*", "scripts*", "data*", "docs*"]
+exclude = ["tests*", "logs*", "aibrain*", "desktop*", "scripts*", "data*"]
 
 # ── Pytest ──────────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]

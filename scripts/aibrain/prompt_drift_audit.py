@@ -6,7 +6,7 @@ see .claude/agents/README.md), and leanness is only safe if the prompts stay cur
 points to a renamed/moved file silently misdirects every spawn that reads it. This audit is the CI
 guard: every CONCRETE repo path referenced in the governance prompt files must exist.
 
-Scope: AGENTS.md, CLAUDE.md, PHASES.md, flow_V2/PLAN.md, .claude/agents/*.md,
+Scope: AGENTS.md, CLAUDE.md, PLAN.md, STRATEGY.md, .claude/agents/*.md,
 .claude/commands/*.md, .claude/rules/*.md, .claude/skills/*/SKILL.md.
 Checks CONCRETE, REPO-RELATIVE paths only — brace-expansions (``a/{x,y}``), globs (``a/*.py``), and
 bare top-level dir refs are skipped (they are patterns, not literal files), keeping false positives
@@ -56,8 +56,8 @@ def _normalize(token: str) -> str | None:
 _SCAN_GLOBS = (
     "AGENTS.md",
     "CLAUDE.md",
-    "PHASES.md",
-    "flow_V2/PLAN.md",
+    "PLAN.md",
+    "STRATEGY.md",
     ".claude/agents/*.md",
     ".claude/commands/*.md",
     ".claude/rules/*.md",

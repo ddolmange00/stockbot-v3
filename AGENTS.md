@@ -16,10 +16,10 @@
 
 ## 현재 권위
 
-1. `PHASES.md` — 제품 전체 순서와 Phase 승격 조건
-2. `flow_V2/PLAN.md` — 현재 Phase 1 Shadow 실행 큐
-3. `flow_V2/<layer>/plan.md` — 조사·내부 실사 근거와 세부 작업계약
-4. `flow_V2/<layer>/README.md` — 검증된 구현 사실
+1. `PLAN.md` — 열린 작업·슬라이스 순서·Live 게이트·대표님 결정 대기(열린 항목만)
+2. `STRATEGY.md` — 매매 전략 정본(전략 연구 5단 절차로만 개정)
+3. `ARCHITECTURE.md` — 파이프라인·프로세스·경계·데이터 계층(코드 미러)
+4. 패키지 `README.md` — 검증된 구현 사실. 완료·폐기 기록은 `CHANGELOG.md`, 작업 규칙은 `DEVELOPMENT.md`
 
 현재 실행 커서는 `aibrain/state/STATUS.md`, Claude 세부 규율은 `CLAUDE.md`, 서브에이전트 역할은
 `.claude/agents/README.md`를 따른다.
@@ -28,7 +28,7 @@
 
 - KR 코어: `trade/`
 - 표면: `dashboard/`, `surface/telegram/`, `surface/discord/`
-- US 별도 트랙: `us_trade/`, 계획은 `us_flow/plan.md`
+- US 코어: `us_trade/`(같은 골격, 통합 자본 — `ARCHITECTURE.md` §4). 별도 계획 트랙 없음
 - 삭제된 구 패키지명이나 구 계획 문서를 현재 구현 근거로 사용하지 않는다.
 - `.claude/worktrees/`는 별도 Git 작업트리이므로 루트 작업의 권위·검색 근거에서 제외한다.
 - 대표님 명시 승인 없이 prod 주문, 실주문 점화, env·비밀 변경, kill 해제, launchd 활성화,
@@ -52,7 +52,7 @@
 순서대로 밟는다. 단계를 건너뛰면 백테스트를 **실행하지 않는다**(결과를 믿을 근거가 없으므로).
 
 1. **Claude 계획** — 전략 스펙(진입·청산·사이징·유니버스·리밸런스 주기·데이터 소스)을 문서로 확정.
-   소유 계층 `flow_V2/<layer>/plan.md` 에 절로 넣는다(계획 파일 신설 금지 — `.claude/rules/workflow.md` §2).
+   `STRATEGY.md` 해당 절에 넣는다(계획 파일 신설 금지 — `.claude/rules/workflow.md` §2).
 2. **codex 계획 감사** — 구현 **전에** 계획 자체를 모델-독립 채널로 반증한다.
    `codex` CLI 실존 확인됨(`codex --version` → `codex-cli 0.154.0`, 2026-09-13 실측). 대안 = `grok`
    (`grok 1.0.5`). 둘 다 불가하면 절차를 생략하지 말고 **verdict 에 `self-reviewed, no cross-model` 을

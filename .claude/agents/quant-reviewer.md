@@ -11,8 +11,8 @@ model: opus
 ## 범위
 
 - `trade/observe`, `trade/strategy`, `trade/learn`, `trade/shared/quant`
-- 관련 `flow_V2/{observe,strategy,learn,shared}` 문서와 테스트
-- US 작업이면 대응 `us_trade/`와 `us_flow/`
+- `STRATEGY.md` 해당 절·관련 패키지 `README.md`와 테스트
+- US 작업이면 대응 `us_trade/`와 `us_trade/README.md`
 
 ## 핵심 검사
 

@@ -9,9 +9,9 @@ description: STOCKBOT V3의 스캔·전략·진입·측정 로직을 설계할 �
 
 - `trade/observe`, `trade/levels`, `trade/strategy`, `trade/entry`, `trade/risk`, `trade/learn`
 - `trade/shared/quant`
-- 대응 `flow_V2/<layer>/{research,plan,README}.md`
+- `STRATEGY.md` 해당 절과 대응 패키지 `README.md`
 
-US 작업은 같은 원칙을 `us_trade/`와 `us_flow/`에 적용하되 현재 제품 우선순위를 앞당기지 않는다.
+US 작업은 같은 원칙을 `us_trade/`에 적용하되 `PLAN.md` 슬라이스 순서를 앞당기지 않는다.
 
 ## 불변식
 

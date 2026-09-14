@@ -16,7 +16,7 @@ Yahoo 는 이 소스가 되지 못한다(실측 2026-07-22: FUTURE 타입에 KR 
   · 권한/미신청 계열 오류      → 사용 불가(owner 가 KIS 에서 해당 시세 신청 필요)
   · TR/파라미터/코드 오류      → 계약 미확정(후보를 더 시도)
 
-TR·path·종목코드는 **미검증 후보**다. 확정 결과는 flow_V2 계층 plan.md 와 코드 주석에 남긴다.
+TR·path·종목코드는 **미검증 후보**다. 확정 결과는 코드 주석과 `scripts/README.md` 에 남긴다.
 
 read-only 시세 조회만 한다 — 주문 능력 없음(build_quote_client = 계좌 필드 없는 quote-only config).
 ⚠️ 가동 중 러너와 **앱키 rate-limit 을 공유**한다(프로세스 전역·EGW00201). 호출을 최소로 유지한다.

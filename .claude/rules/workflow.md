@@ -3,30 +3,26 @@
 ## 1. 시작
 
 1. `git status --short`, branch, HEAD를 확인한다.
-2. `PHASES.md`, `aibrain/state/STATUS.md`, `flow_V2/PLAN.md`에서 현재 Phase와 SH-ID를 확인한다.
-3. 해당 계층 `plan.md`, `README.md`와 실제 코드를 대조한다.
+2. `aibrain/state/STATUS.md` 커서와 `PLAN.md` 열린 항목(슬라이스·ID)을 확인한다.
+3. 건드릴 패키지의 `README.md`, `STRATEGY.md`/`ARCHITECTURE.md` 해당 절과 실제 코드를 대조한다.
 4. dirty worktree의 기존 변경을 사용자 소유로 간주하고 보존한다.
 
 ## 2. 계획 문서 위치
 
-- 제품 전체 순서·승격 조건: `PHASES.md`
-- Phase 1 열린 작업·우선순위: `flow_V2/PLAN.md`
-- 세부 작업계약: `flow_V2/<layer>/plan.md`
-- 조사·실사 근거: 같은 계층 `plan.md`
-- 구현 사실: 같은 계층 `README.md`
-- 완료·폐기 기록: `docs/phases_archive.md`와 git 이력
-- 미장 별도 트랙: `us_flow/plan.md`
+- 열린 작업·슬라이스 순서·Live 게이트·대표님 결정 대기: `PLAN.md`(루트, 열린 항목만)
+- 매매 전략 규칙·임계·사이징·일과·회고: `STRATEGY.md`(정본, 5단 절차로만 개정)
+- 구조·프로세스·경계·데이터 계층: `ARCHITECTURE.md`
+- 구현 사실: 각 패키지 `README.md`(현재 사실만)
+- 완료·폐기 기록: `CHANGELOG.md`와 git 이력
+- 미장: 별도 트랙 없음. KR/US 통합 자본·같은 골격(`ARCHITECTURE.md` §4)
 
-`docs/phases_detail.md`와 구 설계·감사 문서는 역사 자료다.
+**계획 파일 신설 금지 (대표님 2026-07-19 확정 · 2026-09-14 재편):**
 
-**계획 파일 신설 금지 (대표님 2026-07-19 확정 — 우선순위 혼선 방지):**
-
-- 계획의 전 계층 = `PHASES.md` → `flow_V2/PLAN.md`(SH 큐) → `flow_V2/<layer>/plan.md` → 같은 계층
-  `README.md`. **이 4층 밖에 계획·설계·체크리스트 파일을 새로 만들지 않는다.**
-- 새 작업·발견·잔여는 **기존 파일의 해당 자리에 추가**한다: 전체 순서 변경 → PHASES.md ·
-  새 작업 → PLAN.md SH 큐에 ID 부여 · 세부 계약/설계 본문 → 소유 계층 plan.md · 구현 사실 → README.md.
-- 별도 트랙 문서(캠페인·리포트·설계 메모)가 필요해 보이면 만들지 말고 소유 계층 plan.md 에 절로
-  넣는다. 우선순위는 **PLAN.md 큐 하나**로만 읽힌다 — 여러 파일에 분산된 순서는 곧 유실이다.
+- 계획·설계의 전 계층 = 루트 6문서(`README`·`ARCHITECTURE`·`STRATEGY`·`DEVELOPMENT`·`PLAN`·`CHANGELOG`) +
+  패키지 `README.md`. **이 밖에 계획·설계·체크리스트·캠페인·리포트 파일을 새로 만들지 않는다.**
+- 새 작업·발견·잔여는 `PLAN.md` 해당 절에 ID 를 붙여 추가한다. 전략 본문은 `STRATEGY.md`, 구조 본문은
+  `ARCHITECTURE.md`, 구현 사실은 패키지 `README.md`. 닫힌 항목은 `PLAN.md` 에서 지우고 `CHANGELOG.md` 한 줄로.
+- 문서에는 현재 사실만 남긴다. "구 경로"·"예전에는"·날짜 경위 서술을 남기지 않는다. 우선순위는 **PLAN.md 하나**로만 읽힌다.
 - 문서 재편은 열린 잔여의 **항목별 승계 대조 없이 완료 선언 금지**(2026-07-19 재편에서 6건 유실 실사고 —
   granular ID·임계·owner-action 까지 승계 확인).
 
@@ -38,7 +34,7 @@
 
 - 버그는 stack trace와 데이터 흐름으로 근본 원인을 찾는다.
 - 코드 변경은 테스트가 가능한 경우 실패 재현을 먼저 만든다.
-- 구현 중 발견한 새 범위는 현재 SH-ID에 속하는지 판정하고, 아니면 작업을 확대하지 않고 소유 SH-ID를 남긴다.
+- 구현 중 발견한 새 범위는 현재 `PLAN.md` ID에 속하는지 판정하고, 아니면 작업을 확대하지 않고 소유 ID를 남긴다.
 - 실제 runtime composition을 확인하지 않은 기능은 완료 처리하지 않는다.
 - **매매 전략의 신규 작성·규칙/임계/리밸런스 주기 변경은 `AGENTS.md` 「전략 연구 표준 절차」 5단
   (Claude 계획 → codex 감사 → Claude 구현 → codex 감사 → 백테스트)을 따른다.** 감사 2건 없이 백테스트
@@ -74,11 +70,9 @@ git diff --check
 
 ## 6. 문서 동기화
 
-- 전체 Phase 변경 → `PHASES.md`
-- 현재 Phase 1 작업 변경 → `flow_V2/PLAN.md`
-- 설계·근거 변경 → 해당 계층 `plan.md`; 구현 사실 변경 → `README.md`
-- STATUS에는 현재 커서 한 건만 유지
-- 장황한 완료 기록 → `docs/phases_archive.md`
+- 열린 작업·게이트 변경 → `PLAN.md`
+- 전략 규칙 변경 → `STRATEGY.md`(5단 절차); 구조 변경 → `ARCHITECTURE.md`; 구현 사실 변경 → 패키지 `README.md`
+- STATUS에는 현재 커서 한 건만 유지(지금·다음). 완료 기록 → `CHANGELOG.md` 한 줄
 
 삭제한 문서나 경로의 현행 참조가 0인지 검색한다. 역사 기록 안의 문자열은 삭제하지 않되 active instruction과
 링크로 사용하지 않는다.
@@ -110,7 +104,7 @@ git diff --check
       공존한다 — 옛 문단을 지우고 한 덩어리로 합친다)
 - [ ] **쓸모없어진 억제 지시자**가 남지 않았는가 (`# noqa`·`# type: ignore`·`pytest.mark.skip` —
       `ruff check` 가 `RUF100` 으로 잡아준다)
-- [ ] 해결한 결함의 **계획 파일 체크박스**를 갱신했는가 (`flow_V2/PLAN.md` SH 항목)
+- [ ] 해결한 항목을 `PLAN.md` 에서 지우고 `CHANGELOG.md` 에 한 줄 적었는가
 - [ ] 미해결로 남긴 것은 **미해결이라고 명시**했는가 (검증 못 한 것을 통과로 적지 않는다)
 
 ## 9. 완료 보고
@@ -120,4 +114,4 @@ git diff --check
 - 삭제/병합/역사 격리 항목
 - 실행한 검증과 정확한 결과
 - 미실행 검증과 잔여 위험
-- 다음 SH-ID 또는 대표님 결정 필요사항
+- 다음 `PLAN.md` ID 또는 대표님 결정 필요사항

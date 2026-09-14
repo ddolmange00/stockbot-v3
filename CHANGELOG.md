@@ -1,0 +1,47 @@
+# CHANGELOG — 완료·폐기 기록 (날짜순, 한 줄씩)
+
+> `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
+
+## 2026-09-14 — 문서 재편 (구 flow_V2 · us_flow · docs · PHASES · HANDOFF 삭제)
+
+루트 6문서 + 패키지 README 체계로 교체. 구 계획 열린 항목 141건(체크박스 61·진행 21·계층 plan 6·체크리스트 5·PHASES 22·STATUS 7·backlog 6·HANDOFF 11·건의사항 2)을 아래처럼 판정했다. 유지 항목은 `PLAN.md` 의 새 ID 로 옮겼다.
+
+### 종결 (완료가 코드·문서로 확인됨)
+- 토스 조회 전용 probe(2026-07-30) · HANDOFF SB-4 README 문구 3건 정정 · SB-4 커밋 고정 요청(이후 커밋 다수로 소멸)
+- KN 지식 트랙 부모(하위 전부 완료) · W13 데스크 재정립 부모(C1~C3·S1·S2·실브라우저 완료) · W2 시나리오 감사 부모(W2-1~8 완료) · DK-11 미장 캠페인(U7-a~n 완료) · DK-13 마감 후 시세 정직화
+- 데스크 헤더 DEGRADED 두 구획(L2 수리로 LIVE) · 워치리스트 로테이션 5시간 밀림(SH-8.20③ 수리)
+- SH-1.1~1.4 전략 인벤토리·1:1 추적·불완전 기능 판정·owner 승인(계층 문서 완료 표기 · 승인 문서 역할은 `STRATEGY.md` 가 승계) · SH-2.7 유동성 하한 월별 재교정(코드 확인) · SH-4.2 리스크 불변식(17종 hard block 구현) · SH-4.2b 표본 수집기 분리 · SH-4.3-plan-sizing(배선 확인) · SH-4.4 동적 관리(구현) · SH-4.5 상태손상 카운트 · SH-5.1 net 성과 · SH-3.4 미진입 정직성(deny·observation·band_transitions 3원장)
+- SH-8.12 KRX→KIS 전면 전환(S8 purge) · SU-6d 스캔 WARN(advisor WARN 수용) · Grok 독립 검수 요청(5단 절차로 대체) · support_floor 이원 리터럴(단일 SSOT 표기)
+- Phase 4 게이트 중 ApprovedScenarioManifest·FIRST_VALID_WINS claim·봇 OFF DISARM/MANAGE_ONLY 분리(구현 확인)
+- W11-B Alpha Vantage(워커 슬롯 배선, 25/일 캡) · L1 safety ①(L1-fix) ②(X-1 동반 완화 = 설계 의도) ③(롤백 노트: `git revert 17928f28` 단독은 러너 부팅 불가 — 기록만)
+- STATUS 잔여 중 종결: 로그 3.99GB 삭제 · 유동성 하한 실값 28.07억 확인 · owner 결정 9건(lead 결정 2026-09-06) · W2-8 토큰축 83/427→0 · 등급 카드 한 자리 · 텔레그램 자격증명 조립 main 전용 이관
+- backlog AB-0003(SH-4 → PLAN STR/LIVE 로 승계) · AB-0004 DART·ECOS(17/85 op·9지표 실배선)
+- HANDOFF entry_pause 고지(`--boot` 가 토글 ON 일 때만 러너 기동)
+- 구 owner 결정 4건 중 결정됨: KR/US 자본 분할 = 7:3(2026-09-14) · 월 적립 원장 사건 = 지원(STR-1)
+
+### 폐기 (새 방향과 충돌하거나 근거가 없어 지움)
+- KP-3 13F/ARK 보유 비교 — 13F 45일 지연·단일 장부 방향과 무관
+- KP-5 적립 가속(12분할 재조정) · W7 US CORE 슬리브 잔여 · 슬리브 예산 사이징 바인딩 · DAY:SWING 1:2 prior — 단일 장부·지평 태그로 대체(STR-2), 단타 폐기(STR-3)
+- KP-4.4c ②③④(KOSPI200 교차 UNKNOWN·index.html 은퇴·LLM suspect 지시) · KP-4.5 ② 스플래시 HIG — 데스크 폴리시, 수익 무관
+- SH-2.6 매크로 오버레이 신호 소비 — 데이터는 배선됨, 신호 가설 없음(`STRATEGY.md` 데이터 규칙)
+- SH-4.1b 취소선 항목(대체됨) · SH-4.1c KONEX(유니버스 밖)
+- SH-6.6 mypy 556건 · SH-9.4 vulture/pip-audit/madge — 위생 도구, S2 코드 개편에서 자연 처리
+- SH-8.8 KR 지수선물 실시간(KIS 불가 판정) · SH-8.14 해외 지수선물 실시간(스윙 지평에서 우선순위 없음, owner 가 KIS 신청 시 부활 가능)
+- SH-9.1 틱 오더플로 신호층 — 단타 폐기로 소멸 · SH-9.2 메타패턴 7종 — 엣지 측정 전 신호 추가 금지(⑥ 이벤트 창은 완료)
+- SU-6c γ 유료 축(stock-loan·options·SIP) · S12 후순위(13F/Form4 family·FINRA/FTD·뉴스 스탠스·승인 시트 축) — 가설 없는 데이터 추가 금지
+- DK-12 Polymarket 레지스트리(HTTP 451·가설 약함) · DK-14 인물 레이더 발신자 확장 — 측정 전 확장 금지
+- AB-0005/0007 Discord 표면·채널(표면은 무키 상시 가동 중, 채널 구성은 필요 시 owner) · AB-0006 aibrain forward-evidence(engine 변경 금지)
+- STATUS 잔여 "루트 shared/ 테스트 누출 생산자" — 현 트리 미재현
+- Alpha Vantage EARNINGS_CALENDAR 후보 — 25/일 캡 안에서 가설 약함
+- 문서: `flow_V2/surface/plan.md` W13 화면 명세(구현 완료, 현행 화면 사실은 `dashboard/README.md`) · `us_flow/observe/plan.md` U3 스캐너 계약(현행 = `us_trade/README.md`) · `docs/` 역사 자료 전부 · SYSTEM_CHECKLIST(2026-07-15 기준 낡음) · FLOW_MAP(2026-07-14 기준 낡음)
+
+### 문서≠코드 불일치 정리(재편에서 흡수)
+- 엔진 수 57/58 · HardBlockCode 17/18 · 섹터 RS 수치축 2중 서술 · risk/README XML 잔재 · Phase 1/2 호칭 혼재 · entry 활성화 조건 8/9 — 구 문서 삭제로 소멸, 현행 수치는 패키지 README 가 코드에서 재확인.
+
+## 2026-09-13 이전 — 요약 (상세 = git 이력 · 구 `docs/phases_archive.md` 는 2026-09-14 커밋 이전 이력에서 열람)
+
+- 2026-05-29 저장소 시작. Phase 1 Shadow 자동매매: RD-0~6 Research Desk, S-계열(스캔·시나리오·진입·관리·측정·복구), SH-1~10 Shadow 완성 큐.
+- 2026-07-19 문서 4층 체계(PHASES → flow_V2/PLAN → 계층 plan → README) 확정 · 2026-07-30 Phase 2 Research Desk 구현 게이트 충족(승격 승인 대기).
+- 2026-08-03~05 KP 포트폴리오 운용 설계(core 적립 레인 shadow 집행·계획 익절·성과 회전 루프) · DK-1~19 데스크·데이터·미장 캠페인.
+- 2026-09-03~07 DK-19: US 리허설, 봉 무결성, 무료 소스 6축, 방향 등급 판정(KR UNDETECTABLE·US FAIL), 유동성 하한 월별 재교정(50억→28.1억), 참여율 상한 1% ADV, W13 데스크 재정립, 정전 사고 복구(fsync→replace), 세션 자동 감사.
+- 2026-09-08 observe 루프 crash-loop 근본 수리(rescue 가 REJECTED 셋업 재적재) · 2026-09-13 진입 게이트 인벤토리·유지율 계측·전략 연구 5단 절차 게이트.

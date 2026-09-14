@@ -12,13 +12,13 @@
 
 ## 2. 문서 권위
 
-1. `PHASES.md`: 전체 제품 순서·승격 조건
-2. `flow_V2/PLAN.md`: 현재 Phase 1 실행 큐
-3. `flow_V2/<layer>/plan.md`: 근거와 세부 작업계약
-4. `flow_V2/<layer>/README.md`: 구현 사실
+1. `PLAN.md`: 열린 작업·슬라이스 순서·Live 게이트
+2. `STRATEGY.md`: 매매 전략 정본(5단 절차로만 개정)
+3. `ARCHITECTURE.md`: 구조·프로세스·경계·데이터 계층
+4. 패키지 `README.md`: 구현 사실 · `CHANGELOG.md`: 완료·폐기 기록
 6. `aibrain/state/STATUS.md`: 현재 커서
 
-`docs/phases_detail.md`와 구 skeleton/audit/refactor/module map은 역사 자료다.
+역사는 git 이력이 담당한다. 문서에는 현재 사실만 남긴다.
 
 ## 3. 현재 경로
 

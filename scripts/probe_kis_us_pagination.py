@@ -1,6 +1,6 @@
 """KIS 해외(US) read-only probe — P-U2-1 KEYB 커서 semantics + P-U2-2 rate-limit 합산 여부.
 
-us_flow/observe/research.md §4 의 두 미확인 항목을 실측으로 닫는다(원칙 A — 사실로 박기 전 실측).
+US 일봉 pagination 의 두 미확인 항목(페이지 경계·정렬)을 실측으로 닫는다(원칙 A — 사실로 박기 전 실측).
 주문은 전혀 내지 않는다(read-only 시세 TR 3종만). KIS 키는 미출력. 가격은 공개정보.
 
   P-U2-1 (KEYB): 일봉 HHDFS76240000·분봉 HHDFS76950200 의 KEYB 연속조회 커서가
@@ -203,7 +203,7 @@ def main() -> int:
     _probe_minute_keyb(client, symbol)
     if not skip_rate:
         _probe_rate_shared(_build_burst_client(settings), symbol)
-    print("\n[done] 관측치를 us_flow/observe/research.md §4 에 기록할 것 (probe 는 기록 안 하면 안 한 것)")
+    print("\n[done] 관측치를 us_trade/README.md 에 기록할 것 (probe 는 기록 안 하면 안 한 것)")
     return 0
 
 

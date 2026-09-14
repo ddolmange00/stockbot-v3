@@ -7,7 +7,7 @@ model: sonnet
 
 먼저 `_SHARED_DOCTRINE.md`와 `_ROLE_PLAYBOOKS.md §parallel-impl`을 읽는다.
 
-- 작업 SH-ID와 계층 plan을 확인한다.
+- 작업 `PLAN.md` ID와 `STRATEGY.md`/`ARCHITECTURE.md` 해당 절을 확인한다.
 - 실제 producer → consumer → runtime 경로를 읽은 뒤 구현한다.
 - 삭제된 구 경로와 역사 문서를 구현 대상으로 사용하지 않는다.
 - unrelated refactor, env/비밀, prod/kill/launchd 변경을 하지 않는다.

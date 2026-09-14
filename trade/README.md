@@ -1,75 +1,66 @@
----
-type: code-map
-status: migrated
-updated: 2026-07-12
-tags: [v3, trade, architecture, single-pipeline, ssot, S0, S7-complete]
----
+# trade — KR 단일 매매 파이프라인
 
-# trade/ — 단일 매매 파이프라인 (재설계 목표 트리)
-
-> **이 트리의 규칙 하나:** 폴더 순서 = 매매 흐름 순서. 관측 → 레벨 → 전략/시나리오 → 진입 → 리스크 → 집행
-> → 관리 → 학습이 **한 트리·한 프로세스·주문 단일경로**로 흐르고, 각 폴더를 열면 그 단계의 설계(무엇을
-> 입력받아 → 어떤 결정으로 → 무엇을 내놓나)가 `DESIGN.md`와 파일 구조로 보인다.
->
-> **현행 아키텍처 규칙 = `.claude/rules/architecture.md`.** 이 README는 trade/ 트리의 구현 현황과
-> 경계를 설명한다. 현재 계획은 `flow_V2/PLAN.md`, 완료·폐기 이력은 `docs/phases_archive.md`다.
-> 구 설계 = `flow/`(아카이브·보존·수정 금지). 미장 = `us_flow/`(무접촉).
-
-## 흐름 조감도 (MASTER §2-A — 단일 매매 파이프라인)
+**규칙 하나: 폴더 순서 = 매매 흐름 순서.** 각 폴더를 열면 그 단계가 무엇을 입력받아 어떤 결정을 내려 무엇을 내놓는지가 `README.md` 하나에 있다.
 
 ```
-shared/     계약·quant·utils·indicators — market-agnostic 커널 (모든 폴더의 base, 상위 비의존)
-observe/    유니버스·데이터 수집·시장맥락 → 관측 스냅샷 (데이터 품질 게이트)          = 흐름 1
-levels/     가격 좌표 SSOT: 소스 병합 → 지지/저항/피보/VP (소비처 재계산 금지)        = 흐름 2
-strategy/   신호·랭킹·워치리스트 SSOT·전략 부착 결정핵 → 랭킹된 후보+시나리오          = 흐름 3
-entry/      시나리오 큐·진입 결정 (zone 도달 전 발주 금지·candidate 계약 정신 승계)   = 흐름 4
-risk/       evaluate_order = 발주 직전 유일 chokepoint · kill_switch (fail-SAFE)     = 흐름 5
-execute/    브로커 발주 = 유일 발주 지점 (ENABLE_TRADING+CONFIRM 이중 게이트)         = 흐름 6
-manage/     포지션 관리: SL/TP·트레일·승격·부분청산 (SL no-retreat)                  = 흐름 7
-learn/      측정·귀인·환류: net-R SSOT → attribution → prior 되먹임                  = 흐름 8
-infra/      러너·supervisor·크래시-온리 영속·notify sink·운영표면 export             = 횡단
+shared/   계약·수학·유틸·KIS 조회 — 모든 폴더의 아래(상위 import 0)         = 기저
+observe/  유니버스·수집·시장맥락 → 후보 파일                                = 흐름 1
+levels/   지지/저항 좌표 생산(소비처 재계산 금지)                            = 흐름 2
+strategy/ 신호·랭킹·전략 부착 → 랭킹된 후보 + 시나리오 좌표                   = 흐름 3
+entry/    시나리오 큐·활성화·감시·진입 결정                                  = 흐름 4
+risk/     발주 직전 단일 초크포인트 + kill switch(fail-safe)                 = 흐름 5
+execute/  브로커 발주 유일 지점(3중 게이트, 기본 잠김)                        = 흐름 6
+manage/   스탑·트레일·사다리·익절·시간 손절                                  = 흐름 7
+learn/    net-R 저널 → 귀인 → 측정·판정 → 다음 스캔 파라미터                  = 흐름 8
+infra/    러너·스케줄러·크래시온리 영속·알림 sink·표면 export                 = 횡단
+application/  분석·데스크·typed job 유스케이스 조립(주문 능력 0)              = 횡단
+integrations/ 외부 브로커 조회 어댑터(토스, GET 전용)                         = 횡단
 ```
 
-안전코어(kill_switch·발주 이중게이트·risk chokepoint)는 **개선 대상이 아니라 제약**(byte-identical 이주만).
-운영표면(discord/ · telegram/ · dashboard/)은 이 트리 밖 — trade/infra가 export한 스냅샷·이벤트만 소비(코어 import 0·KIS 키 0).
+## 폴더
 
-## 서브패키지 계약
+| 폴더 | 무엇을 하나 | 주요 진입 | 파일 수 |
+|---|---|---|---|
+| [`shared/`](shared/README.md) | 값객체·순수 수학·경로 SSOT·원자 쓰기·조회 전용 KIS | `paths.py` · `contracts/` · `quant/` · `utils/atomic_json.py` | 92 |
+| [`observe/`](observe/README.md) | 수집·품질 게이트·스캔 펀넬 → `candidate.v1` | `orchestration/scan_orchestrator.run_scan` | 92 |
+| [`levels/`](levels/README.md) | 멀티TF 지지/저항 존 병합 | `level_map.build_level_map` | 11 |
+| [`strategy/`](strategy/README.md) | 디텍터·랭킹·전략 부착·진입 기하 | `matrix.resolve_row` · `trade_plan.build_trade_plan` | 103 |
+| [`entry/`](entry/README.md) | 시나리오 큐·활성화·감시·진입 결정 | `scenario_queue.ScenarioQueueStore` · `entry_decider` | 28 |
+| [`risk/`](risk/README.md) | 하드 블록·소프트 패널티·킬스위치·포트폴리오 게이트 | `risk_engine.RiskEngine.evaluate` · `kill_switch.KillSwitch` | 10 |
+| [`execute/`](execute/README.md) | 주문 상태기계·브로커 발주·정합 대조 | `kis_order_client` · `order_state_machine` · `shadow_broker` | 11 |
+| [`manage/`](manage/README.md) | 포지션 관리(스탑·익절·재평가·EOD) | `position_manager.PositionManager` · `stop_manager` | 21 |
+| [`learn/`](learn/README.md) | 저널·귀인·코호트·리플레이·승격 판정 | `exit_attribution/` · `measurement/` | 55 |
+| [`infra/`](infra/README.md) | 러너·루프·스케줄·표면 export·요청 마커 | `runner` · `runtime/observe_loop`·`order_loop` | 43 |
+| [`application/`](application/README.md) | 종목분석·데스크·typed job 조립 | `produce_kr_company_analysis` · `refresh_desk_market_data` | 60 |
+| [`integrations/`](integrations/README.md) | 토스 조회 전용 어댑터 | `toss/read_only_client` · `toss/sync_positions` | 4 |
 
-- 각 서브패키지는 `DESIGN.md`(living 설계)를 갖는다 — **역할 · 입력→출력(인접 폴더 계약) · 이주 소스 ·
-  불변식/red line · 귀속 스테이지 · 미해결 설계 질문**. S0에서는 골격만; 상세 설계(입력→알고리즘→출력 표·
-  파라미터 근거)는 각 폴더의 귀속 스테이지(S1~S6)에서 채운다(직관 하드코딩 금지·문헌/실측 근거).
-- 가격 좌표는 `levels/`에서만 생산(소비처 로컬 재계산 금지). net-R은 `learn/`에서만.
-- 불변식 SSOT = MASTER §3(실거래 차단·kill_switch fail-SAFE·주문 단일경로·SL no-retreat·lookahead 금지·
-  regime 소프트 prior·비밀값 로깅 금지·shadow|live 2모드).
+## 계약·불변식 (개선 대상이 아니라 제약)
 
-## 이주 규율 (flow_V2/README §캠페인 규율 요약 — 상세는 그 파일)
+1. **발주 3중 게이트**: `KIS_ENV=prod` ∧ `ENABLE_TRADING=true` ∧ `CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND`. 기본 잠김.
+2. **리스크 단일 초크포인트**: 신규 진입은 `trade/risk/risk_engine.py`의 `RiskEngine.evaluate`를 반드시 지난다.
+3. **발주 유일 지점**: `trade/execute` 한 곳(KIS order client). 토스는 조회 전용이라 주문 endpoint가 없다.
+4. **kill switch는 fail-safe**: 상태를 못 읽으면 막는 쪽으로 판정한다. EXIT 경로를 ENTRY 게이트로 막지 않는다.
+5. **후보 파일 ≠ 매수 신호**: `action`·`buy`·`sell`·`order_side`·`trade_eligible` 금지. 진입 권위는 in-process 시나리오 큐 하나다.
+6. **SL은 올릴 수만 있다**(롱 기준). 손실 회피 목적의 스탑 확대 금지. 스탑 폭이 넓어지면 수량을 줄인다(1R 예산 고정).
+7. **물타기는 계획된 사다리만**. 충동적 추가매수 금지(anti-martingale).
+8. **좌표·net-R 단일 소유**: 가격 좌표는 `levels/`, net-R은 `learn/`에서만 생산한다.
+9. **의존 방향 단방향**: `shared` ← 코어 ← 표면. 표면(`surface/`·`dashboard/`)은 주문 능력이 없고 export 스냅샷·요청 마커로만 코어와 만난다.
+10. **LLM은 어드바이저**: 최종 BUY/SELL·스탑 무시·리스크 override 불가. 출력은 JSON 스키마 검증.
 
-1. **전면 교체 도리 (전역 §9② = 크립토 도리 B)**: 한 컴포넌트가 trade/로 오면 **같은 슬라이스에서 구
-   engine/ 경로 삭제** — 이중 거주 0, 이행 플래그 0, record-only/shadow 병행 이행 금지.
-2. **검증은 교체 전 오프라인 완료**: pytest·REFUTE·replay를 교체 **전**에 끝내고 갈아엎는다(관측-병행 금지).
-3. **안전 불변식은 교체의 제약**(교체 대상 아님): risk·kill_switch·execute 발주경로는 byte-identical 이주만.
-4. **3파일 규율**: 스테이지별 `flow_V2/NN_<stage>/{research,plan,result}.md`. 별도 계획 파일 금지.
-5. **세션 단위 = 스테이지(또는 슬라이스) 1개** 완결.
+## 상태 파일·원장
 
-## 이주 지도 (현황 SSOT — 슬라이스 완료마다 갱신)
+경로 SSOT = `shared/paths.py`. 계층 = `data/state`(러너 상태·큐·마커) · `data/ledger`(체결·포지션·장부) · `data/learning`(측정·자본곡선) · `data/observe`(스캔 산출·표면 스냅샷) · `data/inbox`(owner 원본 PDF — 봇이 지우지 않고 `processed/`로만 옮긴다). 쓰기는 전부 `write_json`(fsync → replace) 원자 쓰기, 복구는 crash-only.
 
-> **✅ 이주 완료 (S1~S7·2026-07-12).** 라이브 시스템은 전부 `trade/`로 이주됐고 구 `engine/`·`v3_trader/`는
-> **소멸**(파일시스템 확인 = 없음). 각 폴더에 실코드·상세 DESIGN이 채워졌으며 재기준선 = pytest 9976
-> passed(캠페인 완주 시점 9875). 잔여의 현행 우선순위·검증 게이트는 `flow_V2/PLAN.md`와
-> 해당 계층 plan에서 관리한다.
+## 테스트
 
-| trade/ | 이주 원천 (구 engine/ 위치 — 소멸 완료) | 대략 파일 수 | 귀속 | 상태 |
-|---|---|---|---|---|
-| `shared/`   | `engine/shared/{contracts,indicators,quant,utils,market_data}` (kis 제외) | ~42 | S1 | ✅ |
-| `observe/`  | `engine/discovery/` + `engine/market_context/` | ~44 | S1 | ✅ |
-| `levels/`   | `engine/strategy/level_map.py` (+ 소비처 재계산 흡수) | ~1+ | S1 | ✅ |
-| `strategy/` | `engine/signals/` + `engine/ranking/` + 신설 워치리스트 SSOT | ~93+ | S2·S3 | ✅ |
-| `entry/`    | `engine/entry/` + `engine/activation/` | ~39 | S4 | ✅ |
-| `risk/`     | `engine/risk/` [byte-identical] | ~10 | S4 | ✅ |
-| `execute/`  | `engine/shared/kis/` + `engine/entry/execution/` KIS 스택 (v3_trader shim 청산) | ~8+ | S4 | ✅ |
-| `manage/`   | `engine/position/` | ~12 | S5 | ✅ |
-| `learn/`    | `engine/measurement/` + `engine/exit_attribution/` | ~35 | S5 | ✅ |
-| `infra/`    | `engine/orchestration/runtime/` + `engine/boundary/` | ~17 | S4·S6 | ✅ |
+`tests/unit/`(평면, `test_<모듈>.py`) · `tests/integration/test_stock_desk_workflow.py` · fixture `tests/fixtures/`. 구조 가드 = `test_layer_boundary.py`(shared ↛ 코어) · `test_process_boundary.py`(코어 ↛ discord 표면, 표면·대시보드 ↛ 주문 경로, 토스 어댑터 격리).
 
-> 파일 수는 현 `find engine/<dir> -name '*.py'` 근사치(S0 조사 시점). 정확한 파일 단위 전수 매핑표는 S0
-> 이주 지도 산출물에서 확정한다(MASTER §5 S0).
+```bash
+.venv/Scripts/python.exe -m pytest tests/unit/test_process_boundary.py -q
+```
+
+## 알려진 한계
+
+- 미장은 별도 코어 `us_trade/` 가 갖고 있다. 같은 골격이지만 코드 트리는 아직 합쳐져 있지 않다.
+
+구조·프로세스 = `../ARCHITECTURE.md` · 전략 규칙·임계 = `../STRATEGY.md` · 작업 규칙 = `../DEVELOPMENT.md`.

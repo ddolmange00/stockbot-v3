@@ -25,7 +25,7 @@
 - KR 코어: `trade/`
 - 표면: `surface/`, `dashboard/`
 - US 별도 트랙: `us_trade/`
-- 계획: `PHASES.md` → `flow_V2/PLAN.md` → 계층 `plan/README`
+- 계획: `PLAN.md`(열린 작업) · `STRATEGY.md`(전략) · `ARCHITECTURE.md`(구조) · 패키지 `README.md`(구현 사실)
 - 검증: `.venv/bin/python`, `aibrain/CHECKS.md`
 
 삭제된 `engine/`, `v3_trader/`, `v3_discord/`, `out_*`, 구 `shared/`, 구 `flow/`를 현재 경로로
