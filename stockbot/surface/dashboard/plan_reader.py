@@ -1,0 +1,494 @@
+"""계획 페이지(`/plan`)가 읽는 `plan.v1` 판독기 — PLAN·STATUS·CHANGELOG 직독(read-only).
+
+대표님 2026-09-15: 계획 페이지는 큰 계획 → 세부 → 완성 목표 → 현재 위치를 한 화면에 보여준다.
+**계획 내용을 이 모듈이나 템플릿에 복제하지 않는다** — SSOT 는 세 파일뿐이고 여기서는 파싱만 한다.
+
+  * `PLAN.md` §0 표 = 큰 그림 BP-1~n(목표·완성 기준·관련 ID) · §1 표 = 슬라이스 순서
+    · §2~§7 체크박스 = 열린 항목(STR/DAT/MEA/OPS/LIVE/OWN)
+  * `aibrain/state/STATUS.md` `## 커서` = 현재·가동·다음·결정 대기 (마크다운 원문 그대로)
+  * `CHANGELOG.md` 최근 절 = 완료 기록(날짜·제목). BP 의 관련 ID 가 PLAN 에 없고 CHANGELOG 에
+    있으면 그 항목은 done 으로 센다(닫힌 항목은 PLAN 에서 지워지는 규칙 때문).
+  * `templates/atlas.html` 의 h2 = 지도 목차(계획 항목에서 구조 설명으로 건너가는 링크)
+
+정직성 규칙: 파일 부재·절 부재·표 파싱 0건·관련 ID 미발견은 전부 ``errors`` 에 싣는다. 빈 배열로
+강등해 "열린 작업 없음"처럼 보이게 하지 않는다.
+
+캐시 = 60초 TTL + 소스 파일 mtime 지문. 파일이 바뀌면 TTL 을 기다리지 않고 즉시 재파싱한다.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from stockbot.shared.utils.process_probe import run_without_console
+
+SCHEMA_VERSION = "plan.v1"
+_TTL_SECONDS = 60.0
+
+PLAN_REL = "PLAN.md"
+STATUS_REL = "aibrain/state/STATUS.md"
+CHANGELOG_REL = "CHANGELOG.md"
+
+#: STATUS `## 커서` 의 줄 머리 → 응답 키. 마크다운 본문은 손대지 않고 그대로 싣는다.
+_CURSOR_LABELS: tuple[tuple[str, str], ...] = (
+    ("현재:", "now"),
+    ("가동:", "running"),
+    ("다음:", "next"),
+    ("결정 대기:", "decisions"),
+)
+
+#: PLAN §2~§7 의 섹션 토큰 순서(표시 순서 = PLAN 본문 순서).
+_SECTION_ORDER: tuple[str, ...] = ("STR", "DAT", "MEA", "OPS", "LIVE", "OWN")
+
+_RECENT_DONE_LIMIT = 5
+
+# ── 파싱 정규식 ────────────────────────────────────────────────────────────────────
+_HEADING_RE = re.compile(r"^##\s+(?P<num>\d+)\.\s+(?P<rest>.+?)\s*$")
+_SECTION_TOKEN_RE = re.compile(r"^(?P<token>[A-Z]{2,})\b")
+_CHECKBOX_RE = re.compile(
+    r"^-\s\[(?P<mark>[ xX])\]\s+(?P<id>[A-Z]{2,}-\d+[a-z]?)\s+(?P<title>.+?)\s*$"
+)
+_BP_ROW_RE = re.compile(r"^\|\s*(?P<id>BP-\d+)\s*\|")
+_SLICE_ROW_RE = re.compile(r"^\|\s*(?P<id>[A-Za-z0-9/\-]+)\s*\|")
+_CHANGELOG_SECTION_RE = re.compile(
+    # 구분자 = em dash(U+2014, 현행 표기) · en dash(U+2013) · 하이픈 중 무엇이든 받는다.
+    r"^##\s+(?P<date>\d{4}-\d{2}-\d{2})\s*(?:[\u2014\u2013-]\s*(?P<title>.*))?$"
+)
+_ATLAS_H2_RE = re.compile(
+    r"<h2[^>]*\sid=\"(?P<id>[^\"]+)\"[^>]*>(?P<title>.*?)</h2>", re.DOTALL
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+#: 관련 ID 표기 전개 — 숫자 범위(`STR-3~18`)·문자 열거(`S3-a·b·c·d`)·단일(`MEA-12`)·슬라이스(`S4`).
+#: 순서가 곧 우선순위다(왼쪽부터 비겹침 매칭).
+_ID_TOKEN_RE = re.compile(
+    r"(?P<range>(?P<rprefix>[A-Z]{2,}|S\d+)-(?P<rstart>\d+)~(?P<rend>\d+))"
+    r"|(?P<letters>(?P<lprefix>S\d+)-(?P<lfirst>[A-Za-z])(?P<lrest>(?:·[A-Za-z])+))"
+    r"|(?P<single>(?:[A-Z]{2,})-\d+[a-z]?|S\d+-[A-Za-z])"
+    r"|(?P<slice>S\d+)(?![\w\-])"
+)
+
+
+def expand_related_ids(cell: str) -> list[str]:
+    """PLAN §0 `관련 ID` 칸 문자열을 개별 ID 목록으로 전개한다(중복 제거·등장 순서 유지).
+
+    `STR-3~18` → STR-3 … STR-18 · `S3-a·b·c·d` → S3-a·S3-b·S3-c·S3-d · `S4` → S4.
+    ID 표기가 하나도 없으면 빈 목록을 돌려준다(호출자가 errors 에 싣는다).
+    """
+    out: list[str] = []
+
+    def push(value: str) -> None:
+        if value not in out:
+            out.append(value)
+
+    for m in _ID_TOKEN_RE.finditer(cell):
+        if m.group("range"):
+            start, end = int(m.group("rstart")), int(m.group("rend"))
+            step = 1 if end >= start else -1
+            for n in range(start, end + step, step):
+                push(f"{m.group('rprefix')}-{n}")
+        elif m.group("letters"):
+            prefix = m.group("lprefix")
+            push(f"{prefix}-{m.group('lfirst')}")
+            for suffix in m.group("lrest").split("·"):
+                if suffix:
+                    push(f"{prefix}-{suffix}")
+        elif m.group("single"):
+            push(m.group("single"))
+        else:
+            push(m.group("slice"))
+    return out
+
+
+def _table_cells(line: str) -> list[str]:
+    """마크다운 표 한 줄 → 칸 목록(양끝 파이프 제거·각 칸 trim)."""
+    body = line.strip()
+    if body.startswith("|"):
+        body = body[1:]
+    if body.endswith("|"):
+        body = body[:-1]
+    return [cell.strip() for cell in body.split("|")]
+
+
+def _status_from_note(note: str) -> str:
+    """슬라이스 `내용` 칸의 굵은 표기로 상태 판정(PLAN 규칙: `**완료` / `**진행 중`)."""
+    if "**완료" in note:
+        return "done"
+    if "**진행 중" in note:
+        return "in_progress"
+    return "open"
+
+
+def parse_plan(text: str) -> dict[str, Any]:
+    """PLAN.md 전문 → `{"big_picture": [...], "slices": [...], "open_items": {...}, "errors": [...]}`.
+
+    `big_picture` 항목의 `related_ids` 는 전개된 ID 목록이고, 항목 해소(제목·상태)는
+    :func:`PlanReader._resolve` 가 슬라이스·열린 항목·CHANGELOG 를 대조해 채운다.
+    """
+    errors: list[str] = []
+    big_picture: list[dict[str, Any]] = []
+    slices: list[dict[str, Any]] = []
+    open_items: dict[str, list[dict[str, Any]]] = {}
+
+    section_token: str | None = None
+    in_big_picture = False
+    in_slices = False
+
+    for raw in text.splitlines():
+        heading = _HEADING_RE.match(raw)
+        if heading:
+            num = heading.group("num")
+            rest = heading.group("rest")
+            in_big_picture = num == "0"
+            in_slices = num == "1"
+            token_match = _SECTION_TOKEN_RE.match(rest)
+            section_token = token_match.group("token") if token_match else None
+            if section_token in _SECTION_ORDER:
+                open_items.setdefault(section_token, [])
+            continue
+        if raw.startswith("#"):
+            # §0/§1 이 아닌 다른 제목 계층에 들어가면 표 수집을 끊는다.
+            in_big_picture = in_slices = False
+            continue
+
+        if in_big_picture:
+            row = _BP_ROW_RE.match(raw)
+            if row:
+                cells = _table_cells(raw)
+                if len(cells) < 4:
+                    errors.append(f"PLAN §0 표 칸 부족({len(cells)}): {raw.strip()[:120]}")
+                    continue
+                related_raw = cells[3]
+                related = expand_related_ids(related_raw)
+                if not related:
+                    errors.append(
+                        f"PLAN §0 {cells[0]} 관련 ID 파싱 0건 (원문: {related_raw!r})"
+                    )
+                big_picture.append({
+                    "id": cells[0],
+                    "goal": cells[1],
+                    "done_when": cells[2],
+                    "related_raw": related_raw,
+                    "related_ids": related,
+                })
+            continue
+
+        if in_slices:
+            if not raw.lstrip().startswith("|"):
+                continue
+            cells = _table_cells(raw)
+            row = _SLICE_ROW_RE.match(raw)
+            if not row or cells[0] in ("#", "") or set(cells[0]) <= {"-", ":"}:
+                continue  # 헤더·구분선
+            if len(cells) < 4:
+                errors.append(f"PLAN §1 표 칸 부족({len(cells)}): {raw.strip()[:120]}")
+                continue
+            slices.append({
+                "id": cells[0],
+                "title": cells[1],
+                "status": _status_from_note(cells[2]),
+                "note": cells[2],
+                "approval": cells[3],
+            })
+            continue
+
+        item = _CHECKBOX_RE.match(raw)
+        if item:
+            if section_token not in _SECTION_ORDER:
+                errors.append(
+                    f"PLAN 체크박스 {item.group('id')} 가 알려진 절(STR/DAT/MEA/OPS/LIVE/OWN) 밖에 있음"
+                )
+                continue
+            open_items.setdefault(section_token, []).append({
+                "id": item.group("id"),
+                "title": item.group("title"),
+                "status": "done" if item.group("mark") in ("x", "X") else "open",
+                "section": section_token,
+            })
+
+    if not big_picture:
+        errors.append("PLAN §0 큰 그림 표를 찾지 못함(`| BP-n |` 행 0건)")
+    if not slices:
+        errors.append("PLAN §1 슬라이스 표를 찾지 못함")
+    if not any(open_items.values()):
+        errors.append("PLAN §2~§7 체크박스 항목 0건")
+
+    ordered = {token: open_items[token] for token in _SECTION_ORDER if token in open_items}
+    ordered.update({k: v for k, v in open_items.items() if k not in ordered})
+    return {
+        "big_picture": big_picture,
+        "slices": slices,
+        "open_items": ordered,
+        "errors": errors,
+    }
+
+
+def parse_status_cursor(text: str) -> dict[str, Any]:
+    """STATUS.md → `{"cursor": {...}, "errors": [...]}`. 값은 마크다운 원문 그대로 싣는다."""
+    cursor: dict[str, str | None] = {"now": None, "running": None, "next": None, "decisions": None}
+    errors: list[str] = []
+    in_cursor = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("##"):
+            in_cursor = stripped.startswith("## 커서")
+            continue
+        if not in_cursor or not stripped:
+            continue
+        for label, key in _CURSOR_LABELS:
+            if stripped.startswith(label):
+                cursor[key] = stripped[len(label):].strip()
+                break
+    if not any(cursor.values()):
+        errors.append("STATUS.md `## 커서` 절에서 현재/가동/다음/결정 대기 줄을 찾지 못함")
+    else:
+        missing = [label for label, key in _CURSOR_LABELS if not cursor[key]]
+        if missing:
+            errors.append("STATUS.md 커서 줄 누락: " + " ".join(missing))
+    return {"cursor": cursor, "errors": errors}
+
+
+def parse_changelog(text: str, *, limit: int = _RECENT_DONE_LIMIT) -> dict[str, Any]:
+    """CHANGELOG.md → 최근 절 `limit` 개(`{"date","title"}`) + 본문에 등장하는 ID 집합."""
+    recent: list[dict[str, str]] = []
+    errors: list[str] = []
+    for raw in text.splitlines():
+        m = _CHANGELOG_SECTION_RE.match(raw.strip())
+        if m and len(recent) < limit:
+            recent.append({"date": m.group("date"), "title": (m.group("title") or "").strip()})
+    if not recent:
+        errors.append("CHANGELOG.md 에서 `## YYYY-MM-DD — 제목` 절을 찾지 못함")
+    return {"recent_done": recent, "errors": errors}
+
+
+def changelog_id_lines(text: str) -> dict[str, str]:
+    """CHANGELOG 본문에 등장하는 계획 ID → 그 ID 가 처음 나온 줄(완료 근거 표시용).
+
+    PLAN 에서 닫힌 항목은 지워지므로, BP 의 관련 ID 가 PLAN 에 없고 여기 있으면 done 으로 센다.
+    """
+    found: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        for m in re.finditer(r"\b(?:[A-Z]{2,}-\d+[a-z]?|S\d+-[A-Za-z])\b", line):
+            found.setdefault(m.group(0), line)
+    return found
+
+
+def parse_atlas_sections(html: str) -> dict[str, Any]:
+    """atlas.html → `[{"id","title","url"}]` 전수(h2 의 id·제목). 태그·공백은 정리한다."""
+    sections: list[dict[str, str]] = []
+    errors: list[str] = []
+    for m in _ATLAS_H2_RE.finditer(html):
+        title = _TAG_RE.sub("", m.group("title"))
+        title = re.sub(r"\s+", " ", title).strip()
+        sections.append({"id": m.group("id"), "title": title, "url": f"/atlas#{m.group('id')}"})
+    if not sections:
+        errors.append("atlas.html 에서 id 가 있는 <h2> 를 찾지 못함")
+    return {"atlas_sections": sections, "errors": errors}
+
+
+def _read_text(path: Path, label: str, errors: list[str]) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        errors.append(f"{label} 없음: {path}")
+    except OSError as exc:
+        errors.append(f"{label} 읽기 실패: {type(exc).__name__}: {exc}")
+    return None
+
+
+class PlanReader:
+    """`/api/plan` 의 `plan.v1` 조립기 — PLAN·STATUS·CHANGELOG·atlas.html 직독(쓰기 0).
+
+    ``root`` = 저장소 루트(문서 3종 기준). ``atlas_template`` 은 대시보드 패키지의 템플릿 경로라
+    루트와 독립이다(기본값 = 이 패키지의 ``templates/atlas.html``).
+    """
+
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        atlas_template: str | Path | None = None,
+        ttl_seconds: float = _TTL_SECONDS,
+    ) -> None:
+        self._root = Path(root).resolve()
+        self._atlas = (
+            Path(atlas_template) if atlas_template is not None
+            else Path(__file__).parent / "templates" / "atlas.html"
+        )
+        self._ttl = ttl_seconds
+        self._cache: dict[str, Any] | None = None
+        self._cache_at: float = -1.0
+        self._cache_fingerprint: tuple[tuple[str, int, float], ...] | None = None
+
+    # ------------------------------------------------------------------ public
+    def report(self) -> dict[str, Any]:
+        """60초 TTL 캐시. 소스 파일 mtime·크기가 바뀌면 TTL 안이어도 즉시 재파싱한다."""
+        now = time.monotonic()
+        fingerprint = self._fingerprint()
+        if (
+            self._cache is not None
+            and fingerprint == self._cache_fingerprint
+            and (now - self._cache_at) < self._ttl
+        ):
+            return self._cache
+        data = self._build()
+        self._cache = data
+        self._cache_at = now
+        self._cache_fingerprint = fingerprint
+        return data
+
+    # ------------------------------------------------------------------ internals
+    def _sources(self) -> tuple[Path, Path, Path, Path]:
+        return (
+            self._root / PLAN_REL,
+            self._root / STATUS_REL,
+            self._root / CHANGELOG_REL,
+            self._atlas,
+        )
+
+    def _fingerprint(self) -> tuple[tuple[str, int, float], ...]:
+        out: list[tuple[str, int, float]] = []
+        for path in self._sources():
+            try:
+                st = path.stat()
+            except OSError:
+                out.append((str(path), -1, -1.0))
+            else:
+                out.append((str(path), st.st_size, st.st_mtime))
+        return tuple(out)
+
+    def _build(self) -> dict[str, Any]:
+        errors: list[str] = []
+        plan_path, status_path, changelog_path, atlas_path = self._sources()
+
+        plan_text = _read_text(plan_path, PLAN_REL, errors)
+        plan = (
+            parse_plan(plan_text) if plan_text is not None
+            else {"big_picture": [], "slices": [], "open_items": {}, "errors": []}
+        )
+        errors.extend(plan["errors"])
+
+        status_text = _read_text(status_path, STATUS_REL, errors)
+        status = (
+            parse_status_cursor(status_text) if status_text is not None
+            else {"cursor": {"now": None, "running": None, "next": None, "decisions": None},
+                  "errors": []}
+        )
+        errors.extend(status["errors"])
+
+        changelog_text = _read_text(changelog_path, CHANGELOG_REL, errors)
+        changelog = (
+            parse_changelog(changelog_text) if changelog_text is not None
+            else {"recent_done": [], "errors": []}
+        )
+        errors.extend(changelog["errors"])
+        changelog_ids = changelog_id_lines(changelog_text) if changelog_text is not None else {}
+
+        atlas_html = _read_text(atlas_path, "atlas.html", errors)
+        atlas = (
+            parse_atlas_sections(atlas_html) if atlas_html is not None
+            else {"atlas_sections": [], "errors": []}
+        )
+        errors.extend(atlas["errors"])
+
+        index = self._index(plan)
+        big_picture = [
+            self._big_picture_entry(bp, index, changelog_ids, errors) for bp in plan["big_picture"]
+        ]
+
+        open_count = sum(
+            1 for rows in plan["open_items"].values() for row in rows if row["status"] == "open"
+        )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "generated_at_utc": datetime.now(UTC).isoformat(),
+            "source_commit": self._source_commit(errors),
+            "cursor": status["cursor"],
+            "big_picture": big_picture,
+            "slices": plan["slices"],
+            "open_items": plan["open_items"],
+            "recent_done": changelog["recent_done"],
+            "atlas_sections": atlas["atlas_sections"],
+            "totals": {"open": open_count, "done_recent": len(changelog["recent_done"])},
+            "errors": errors,
+        }
+
+    @staticmethod
+    def _index(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """ID → 항목(열린 항목 우선, 그 다음 슬라이스). 같은 ID 가 겹치면 PLAN 본문 항목을 쓴다."""
+        index: dict[str, dict[str, Any]] = {}
+        for row in plan["slices"]:
+            index[row["id"]] = {
+                "id": row["id"], "title": row["title"],
+                "status": row["status"], "section": "SLICE",
+            }
+        for section, rows in plan["open_items"].items():
+            for row in rows:
+                index[row["id"]] = {
+                    "id": row["id"], "title": row["title"],
+                    "status": row["status"], "section": section,
+                }
+        return index
+
+    @staticmethod
+    def _big_picture_entry(
+        bp: dict[str, Any],
+        index: dict[str, dict[str, Any]],
+        changelog_ids: dict[str, str],
+        errors: list[str],
+    ) -> dict[str, Any]:
+        items: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for ident in bp["related_ids"]:
+            hit = index.get(ident)
+            if hit is not None:
+                items.append(dict(hit))
+                continue
+            line = changelog_ids.get(ident)
+            if line is not None:
+                # PLAN 에서 닫힌 항목은 지워진다 — CHANGELOG 근거로 done 으로 센다.
+                items.append({
+                    "id": ident, "title": line[:240],
+                    "status": "done", "section": "CHANGELOG",
+                })
+                continue
+            missing.append(ident)
+            errors.append(
+                f"{bp['id']} 관련 ID {ident} 를 PLAN·CHANGELOG 에서 찾지 못함(진행률 분모 제외)"
+            )
+        done = sum(1 for row in items if row["status"] == "done")
+        return {
+            "id": bp["id"],
+            "goal": bp["goal"],
+            "done_when": bp["done_when"],
+            "related_raw": bp["related_raw"],
+            "related_ids": bp["related_ids"],
+            "missing_ids": missing,
+            "progress": {"done": done, "total": len(items)},
+            "items": items,
+        }
+
+    def _source_commit(self, errors: list[str]) -> str | None:
+        try:
+            res = run_without_console(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=self._root, capture_output=True, text=True, timeout=5.0, check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"git rev-parse 실패: {type(exc).__name__}: {exc}")
+            return None
+        commit = (res.stdout or "").strip()
+        if res.returncode != 0 or not commit:
+            errors.append(
+                "git rev-parse --short HEAD 가 커밋을 내지 않음"
+                f"(exit={res.returncode}, stderr={(res.stderr or '').strip()[:120]})"
+            )
+            return None
+        return commit

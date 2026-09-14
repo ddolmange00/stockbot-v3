@@ -8984,3 +8984,49 @@ class TestOpsRunnerWatchdogRoute:
         assert watchdog["available"] is True and watchdog["source"] == "refresh_stamp"
         assert watchdog["verdict"] == "skip_no_window"
         assert watchdog["last_check_at"] == "2026-09-05T02:00:00+00:00"
+
+
+class TestPlanPage:
+    """계획 페이지(대표님 2026-09-15): `/plan` 셸 + `/api/plan` plan.v1(PLAN·STATUS·CHANGELOG 직독).
+
+    파서 계약은 `tests/unit/test_plan_reader.py` 가 맡고, 여기서는 라우트·정직한 503 만 본다.
+    """
+
+    def test_api_plan_returns_the_contract(self, client):
+        r = client.get("/api/plan")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["schema_version"] == "plan.v1"
+        assert set(body) >= {
+            "generated_at_utc", "source_commit", "cursor", "big_picture", "slices",
+            "open_items", "recent_done", "atlas_sections", "totals", "errors",
+        }
+        assert body["cursor"]["now"]  # STATUS 커서가 비면 화면이 "현재 위치"를 잃는다
+        assert body["big_picture"] and body["slices"] and body["open_items"]["STR"]
+        assert body["totals"]["open"] > 0
+        assert body["atlas_sections"][0]["url"].startswith("/atlas#")
+
+    def test_api_plan_is_read_only(self, client):
+        assert client.post("/api/plan").status_code == 405
+
+    def test_plan_page_serves_the_template_each_request(self, client, tmp_path, monkeypatch):
+        import stockbot.surface.dashboard.app as app_module
+
+        template = tmp_path / "stockbotplan.html"
+        template.write_text("<html>계획 v1</html>", encoding="utf-8")
+        monkeypatch.setattr(app_module, "_PLAN_TEMPLATE", template)
+        assert client.get("/plan").text == "<html>계획 v1</html>"
+
+        template.write_text("<html>계획 v2</html>", encoding="utf-8")  # 재기동 없이 반영
+        assert client.get("/plan").text == "<html>계획 v2</html>"
+
+    def test_plan_page_missing_template_is_503_with_a_reason(self, client, tmp_path, monkeypatch):
+        import stockbot.surface.dashboard.app as app_module
+
+        monkeypatch.setattr(app_module, "_PLAN_TEMPLATE", tmp_path / "absent.html")
+        r = client.get("/plan")
+        assert r.status_code == 503
+        assert "absent.html" in r.text and "/api/plan" in r.text
+
+    def test_desk_titlebar_links_to_the_plan_page(self, client):
+        assert 'href="/plan"' in client.get("/desk").text

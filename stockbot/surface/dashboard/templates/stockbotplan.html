@@ -1,0 +1,1071 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STOCKBOT 계획</title>
+<style>
+  /* 색·폰트·다크대응 토큰 = atlas.html / desk.html 과 같은 시스템. 이 파일 안에서만 쓴다. */
+  :root {
+    --font-ui: "Inter", "Segoe UI Variable Text", "Pretendard", -apple-system, "Apple SD Gothic Neo", system-ui, sans-serif;
+    --font-num: "Geist Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
+    --fs-xs: 11px; --fs-sm: 12px; --fs-base: 13px; --fs-md: 15px; --fs-lg: 18px; --fs-xl: 21px;
+    --bg-app: #09090b; --bg-surface: #18181b; --bg-surface-2: #242427; --bg-surface-3: #111113; --bg-rail: #0d0d0f;
+    --border: #29292e; --border-strong: #3f3f46; --hairline: rgba(255,255,255,0.075);
+    --text: #fafafa; --text-2: #a1a1aa; --text-3: #8a8a93; /* 보조 라벨 대비 5.2:1 (#71717a = 3.7:1 미달) */
+    --accent: #d6b36a; --accent-soft: #292313; --accent-line: #b99854;
+    --ok: #46b98a; --ok-soft:#0f2019; --warn: #e0a23a; --warn-soft: #2a2110; --err: #e0703f; --err-soft:#2b150d;
+    --llm: #8b7cf6; --llm-soft: #1c1833;
+    --radius: 14px;
+    --z-rail: 10; --z-sticky: 20;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"]{
+    --bg-app:#f4f6f9;--bg-surface:#fff;--bg-surface-2:#eef1f6;--bg-surface-3:#f6f8fb;--bg-rail:#eef1f5;
+    --border:#d8dde5;--border-strong:#c3cad4;--hairline:rgba(20,28,40,0.09);
+    --text:#171b23;--text-2:rgba(30,38,52,0.72);--text-3:rgba(30,38,52,0.66);
+    --accent:#7e5a14;--accent-soft:#f2e7cc;--accent-line:#cba648; /* accent = 링크·칩 글자 → 6.3:1 (#a6791f = 3.9:1 미달) */
+    --ok:#226e51;--ok-soft:#e2f2ec;--warn:#8e5606;--warn-soft:#fbeed3;--err:#9d3d16;--err-soft:#fbe5dc;
+    --llm:#4f43c4;--llm-soft:#ece9ff; color-scheme: light;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg-app);color:var(--text);
+    font-family:var(--font-ui);font-size:var(--fs-base);line-height:1.55;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+  .app{display:flex;flex-direction:column;height:100vh}
+  .titlebar{height:52px;flex:0 0 52px;display:flex;align-items:center;gap:12px;padding:0 18px;
+    background:color-mix(in srgb,var(--bg-surface-3) 92%,transparent);border-bottom:1px solid var(--border)}
+  .title-name{font-size:var(--fs-sm);font-weight:650;letter-spacing:.08em;color:var(--text-2);white-space:nowrap}
+  .title-name b{color:var(--accent);font-weight:750}
+  .titlebar .meta{font-family:var(--font-num);font-size:10px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .titlebar .spacer{flex:1}
+  .btn{border:1px solid var(--border);background:var(--bg-surface);color:var(--text-2);
+    border-radius:9px;font-size:var(--fs-xs);font-family:inherit;padding:6px 10px;cursor:pointer;white-space:nowrap}
+  .btn:hover{color:var(--text);text-decoration:none}
+  a.btn{display:inline-flex;align-items:center}
+  .body{flex:1;display:flex;min-height:0}
+  .toc{flex:0 0 186px;background:var(--bg-rail);border-right:1px solid var(--border);padding:14px 11px;overflow-y:auto;z-index:var(--z-rail)}
+  .toc .group{font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--text-3);padding:11px 10px 5px}
+  .toc a{display:flex;justify-content:space-between;gap:6px;color:var(--text-2);padding:7px 10px;border-radius:10px;font-size:var(--fs-sm)}
+  .toc a:hover,.toc a.active{background:var(--bg-surface);color:var(--text);text-decoration:none}
+  .toc a span{font-family:var(--font-num);font-size:10px;color:var(--text-3)}
+  .main{flex:1;min-width:0;overflow-y:auto;padding:22px 26px 80px}
+  .wrap{max-width:1100px;margin:0 auto}
+  h1{font-size:var(--fs-xl);margin:0 0 6px;font-weight:680;letter-spacing:-.012em;text-wrap:balance}
+  h2{font-size:17px;margin:38px 0 4px;font-weight:680;letter-spacing:-.008em}
+  h3{font-size:13px;margin:20px 0 6px;font-weight:650}
+  .sub{color:var(--text-2);font-size:var(--fs-sm);margin:0 0 14px;max-width:78ch}
+  .note{color:var(--text-3);font-size:var(--fs-xs);margin:6px 0 0;max-width:82ch}
+  .card{background:var(--bg-surface);border:1px solid var(--hairline);border-radius:var(--radius);padding:14px 16px;margin:12px 0}
+  code{font-family:var(--font-num);font-size:11px;color:var(--text-2);overflow-wrap:anywhere;word-break:break-word}
+  .num{font-family:var(--font-num);font-variant-numeric:tabular-nums}
+
+  /* 상태 배지 */
+  .chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;
+    font-size:10px;font-weight:700;border:1px solid var(--border-strong);color:var(--text-2);white-space:nowrap}
+  .chip.done{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,var(--border));background:var(--ok-soft)}
+  .chip.prog{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--border));background:var(--accent-soft)}
+  .chip.open{color:var(--text-2)}
+  .chip.sec{color:var(--text-3);font-weight:650;border-style:dashed}
+  .chip.cnt{font-family:var(--font-num);color:var(--text-2)}
+  .chip.cnt.zero{color:var(--text-3)}
+
+  /* API / 오류 배너 */
+  .banner{display:none;border-radius:10px;padding:9px 13px;margin:0 0 14px;font-size:var(--fs-sm)}
+  .banner.on{display:block}
+  .banner.src{border:1px solid color-mix(in srgb,var(--warn) 50%,var(--border));background:var(--warn-soft)}
+  .banner.src b{color:var(--warn)}
+  .banner.err{border:1px solid color-mix(in srgb,var(--err) 55%,var(--border));background:var(--err-soft)}
+  .banner.err b{color:var(--err)}
+  .banner .why{color:var(--text-3);font-family:var(--font-num);font-size:10px;margin-top:5px;word-break:break-all}
+  .banner ul{margin:6px 0 0;padding-left:18px}
+  .banner li{margin:3px 0}
+
+  /* 요약 KPI */
+  .kpis{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
+  .kpi{flex:1 1 150px;min-width:130px;background:var(--bg-surface);border:1px solid var(--hairline);border-radius:11px;padding:9px 12px}
+  .kpi .k{font-size:10px;letter-spacing:.04em;color:var(--text-3);font-weight:650}
+  .kpi .v{font-family:var(--font-num);font-size:var(--fs-lg);font-weight:650;color:var(--text);margin-top:2px;font-variant-numeric:tabular-nums}
+  .kpi .v small{font-size:var(--fs-sm);color:var(--text-3);font-weight:500}
+
+  /* 커서 */
+  .cursor{margin:12px 0 0;border:1px solid var(--hairline);border-radius:var(--radius);background:var(--bg-surface);overflow:hidden}
+  .crow{display:grid;grid-template-columns:82px 1fr;gap:10px;padding:10px 14px;border-top:1px solid var(--hairline);align-items:baseline}
+  .crow:first-child{border-top:0}
+  .crow .ck{font-size:var(--fs-xs);font-weight:700;color:var(--text-3);letter-spacing:.02em}
+  .crow .cv{font-size:var(--fs-sm);color:var(--text-2);overflow-wrap:anywhere}
+  .crow .cv b{color:var(--text);font-weight:650}
+  .crow.lead{background:var(--bg-surface-3)}
+  .crow.lead .cv{color:var(--text)}
+
+  /* 큰 그림 카드 */
+  .bpgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:10px;margin:12px 0}
+  .bpcard{background:var(--bg-surface);border:1px solid var(--hairline);border-radius:var(--radius);overflow:hidden}
+  .bpcard.open{border-color:color-mix(in srgb,var(--accent-line) 45%,var(--border))}
+  .bphead{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;
+    font-family:inherit;padding:12px 14px;cursor:pointer}
+  .bphead:hover{background:var(--bg-surface-2)}
+  .bptop{display:flex;align-items:center;gap:8px;margin-bottom:5px}
+  .bpid{font-family:var(--font-num);font-size:var(--fs-xs);font-weight:700;color:var(--accent)}
+  .bptop .spacer{flex:1}
+  .bpcaret{color:var(--text-3);font-size:10px;font-family:var(--font-num)}
+  .bpgoal{font-size:var(--fs-base);color:var(--text);font-weight:600;line-height:1.45;text-wrap:pretty}
+  .bpwhen{font-size:var(--fs-xs);color:var(--text-2);margin-top:5px}
+  .bpwhen em{font-style:normal;color:var(--text-3)}
+  .bar{height:5px;border-radius:3px;background:var(--bg-surface-2);margin-top:9px;overflow:hidden;border:1px solid var(--hairline)}
+  .bar>i{display:block;height:100%;background:var(--accent);border-radius:3px}
+  .bar.zero>i{background:var(--border-strong)}
+  .bpbody{display:none;border-top:1px solid var(--hairline);padding:4px 6px 8px;background:var(--bg-surface-3)}
+  .bpcard.open .bpbody{display:block}
+
+  /* 항목 표 */
+  table{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--hairline);vertical-align:top}
+  th{color:var(--text-3);font-weight:620;font-size:10px;letter-spacing:.04em}
+  tr:last-child td{border-bottom:0}
+  td.tid{font-family:var(--font-num);font-size:var(--fs-xs);white-space:nowrap;color:var(--text-2);font-weight:650;width:1%}
+  td.tst{width:1%;white-space:nowrap}
+  td.tsec{width:1%;white-space:nowrap}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--text-3);margin-right:5px;vertical-align:middle}
+  .dot.done{background:var(--ok)}
+  .dot.prog{background:var(--accent)}
+  .dot.open{background:var(--border-strong)}
+
+  /* 슬라이스 타임라인 */
+  .tl{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0;align-items:stretch}
+  .tlstep{flex:1 1 112px;min-width:104px;background:var(--bg-surface);border:1px solid var(--border);
+    border-radius:11px;padding:9px 10px;cursor:pointer;font-family:inherit;color:inherit;text-align:left;
+    display:flex;flex-direction:column;gap:5px;transition:background .16s cubic-bezier(.22,1,.36,1),border-color .16s}
+  .tlstep:hover{background:var(--bg-surface-2)}
+  .tlstep .sid{font-family:var(--font-num);font-size:var(--fs-xs);font-weight:700;color:var(--text-2)}
+  .tlstep .stt{font-size:var(--fs-xs);color:var(--text-3);line-height:1.35}
+  .tlstep .sline{height:3px;border-radius:2px;background:var(--border-strong)}
+  .tlstep[data-st="done"] .sline{background:var(--ok)}
+  .tlstep[data-st="done"] .sid{color:var(--ok)}
+  .tlstep[data-st="in_progress"] .sline{background:var(--accent)}
+  .tlstep[data-st="in_progress"] .sid{color:var(--accent)}
+  .tlstep[aria-selected="true"]{border-color:var(--accent-line);background:var(--bg-surface-2)}
+  .tlstep[data-st="in_progress"]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 40%,transparent)}
+  .tlpanel{margin:10px 0 0;border:1px solid var(--hairline);background:var(--bg-surface);border-radius:var(--radius);padding:13px 15px}
+  .tlpanel h3{margin:0 0 6px}
+  .tlpanel .pnote{font-size:var(--fs-sm);color:var(--text-2);overflow-wrap:anywhere}
+  .tlpanel .papp{font-size:var(--fs-xs);color:var(--text-3);margin-top:7px}
+  @media (prefers-reduced-motion: reduce){ .tlstep{transition:none} }
+
+  /* 완성 목표 — 파이프라인 */
+  .figure{background:var(--bg-surface-3);border:1px solid var(--hairline);border-radius:var(--radius);padding:12px 12px 9px;margin:12px 0}
+  .figure svg{display:block;width:100%;height:auto}
+  .figcap{color:var(--text-2);font-size:var(--fs-xs);margin:8px 2px 0}
+  .stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(208px,1fr));gap:8px;margin:12px 0}
+  .stage{background:var(--bg-surface);border:1px solid var(--hairline);border-radius:12px;overflow:hidden}
+  .stage.open{border-color:color-mix(in srgb,var(--accent-line) 45%,var(--border))}
+  .sthead{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;font-family:inherit;padding:10px 12px;cursor:pointer}
+  .sthead:hover{background:var(--bg-surface-2)}
+  .strow{display:flex;align-items:center;gap:7px}
+  .stname{font-size:var(--fs-base);font-weight:620;color:var(--text)}
+  .strow .spacer{flex:1}
+  .stlink{font-size:var(--fs-xs);padding:0 12px 10px;display:block}
+  .stbody{display:none;border-top:1px solid var(--hairline);background:var(--bg-surface-3);padding:2px 6px 6px}
+  .stage.open .stbody{display:block}
+  .unmapped{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0 0;font-size:var(--fs-xs);color:var(--text-3)}
+
+  /* 최근 완료 */
+  .dlist{margin:12px 0;border:1px solid var(--hairline);border-radius:var(--radius);background:var(--bg-surface);overflow:hidden}
+  .drow{display:grid;grid-template-columns:92px 1fr;gap:10px;padding:9px 14px;border-top:1px solid var(--hairline);align-items:baseline}
+  .drow:first-child{border-top:0}
+  .drow .dd{font-family:var(--font-num);font-size:var(--fs-xs);color:var(--ok)}
+  .drow .dt{font-size:var(--fs-sm);color:var(--text-2);overflow-wrap:anywhere}
+
+  details.sec{border:1px solid var(--hairline);border-radius:11px;margin:8px 0;background:var(--bg-surface);overflow:hidden}
+  details.sec>summary{cursor:pointer;font-weight:620;padding:10px 13px;display:flex;align-items:center;gap:8px;list-style:none}
+  details.sec>summary::-webkit-details-marker{display:none}
+  details.sec>summary::after{content:"▾";margin-left:auto;color:var(--text-3);font-size:10px}
+  details.sec[open]>summary::after{content:"▴"}
+  details.sec>summary:hover{background:var(--bg-surface-2)}
+  details.sec .inner{padding:0 6px 8px}
+  .empty{color:var(--text-3);font-size:var(--fs-sm);padding:10px 12px}
+
+  /* SVG 도형 (atlas 와 같은 클래스 어휘) */
+  .fg-box{fill:var(--bg-surface-2);stroke:var(--border-strong);stroke-width:1}
+  .fg-box-2{fill:var(--bg-surface-3);stroke:var(--border-strong);stroke-width:1}
+  .fg-conn{fill:none;stroke:var(--accent);stroke-width:1.3}
+  .fg-conn-d{fill:none;stroke:var(--text-3);stroke-width:1.1;stroke-dasharray:3 3}
+  .fg-back{fill:none;stroke:var(--ok);stroke-width:1.3;stroke-dasharray:4 3}
+  .fg-t{fill:var(--text-2);font-size:8.5px;font-family:var(--font-ui)}
+  .fg-tk{fill:var(--text);font-size:9.5px;font-weight:650;font-family:var(--font-ui)}
+  .fg-head{fill:var(--accent)}
+  .fg-head-ok{fill:var(--ok)}
+
+  @media (max-width:900px){
+    .toc{display:none}
+    .main{padding:16px 14px 64px}
+    table{display:block;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain}
+  }
+  @media (max-width:560px){
+    .titlebar{padding:0 12px;gap:8px}
+    .titlebar .meta{display:none}
+    .bpgrid,.stages{grid-template-columns:1fr}
+    .crow,.drow{grid-template-columns:1fr;gap:3px}
+    .tlstep{flex:1 1 100%}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="titlebar">
+    <span class="title-name">KAIV<b>ROS</b> 계획</span>
+    <span class="meta" id="hdMeta">—</span>
+    <span class="spacer"></span>
+    <a class="btn" href="/desk">← 데스크</a>
+    <a class="btn" href="/atlas">지도</a>
+    <button class="btn" id="reloadBtn" type="button">다시 읽기</button>
+    <button class="btn" id="themeBtn" type="button">테마</button>
+  </header>
+  <div class="body">
+    <nav class="toc" id="toc" aria-label="계획 목차">
+      <div class="group">지금</div>
+      <a href="#now">커서 · 요약</a>
+      <div class="group">계획</div>
+      <a href="#bp">큰 그림 <span id="tocBp"></span></a>
+      <a href="#slices">슬라이스 <span id="tocSl"></span></a>
+      <div class="group">목표 형태</div>
+      <a href="#goal">파이프라인 단계</a>
+      <div class="group">항목</div>
+      <a href="#open">열린 항목 <span id="tocOpen"></span></a>
+      <a href="#done">최근 완료 <span id="tocDone"></span></a>
+    </nav>
+    <main class="main" id="main">
+      <div class="wrap">
+
+        <div class="banner src" id="srcBanner" role="status" aria-live="polite">
+          <b>API 미응답 — 고정 표본 표시</b>
+          <span id="srcBannerNote"></span>
+          <div class="why" id="srcBannerWhy"></div>
+        </div>
+        <div class="banner err" id="errBanner" role="status" aria-live="polite">
+          <b id="errBannerHead">오류</b>
+          <ul id="errBannerList"></ul>
+        </div>
+
+        <h1 id="now">STOCKBOT 계획</h1>
+        <p class="sub">큰 그림 → 슬라이스 → 완성 목표 형태 → 열린 항목. 내용은 <code>/api/plan</code> 직독이며
+          정본은 <code>PLAN.md</code> · <code>aibrain/state/STATUS.md</code> · <code>CHANGELOG.md</code> 다.</p>
+
+        <div class="kpis" id="kpis"></div>
+        <div class="cursor" id="cursor"></div>
+
+        <h2 id="bp">큰 그림</h2>
+        <p class="sub">카드를 누르면 그 목표에 귀속된 항목이 펼쳐진다. 주소창 해시(<code>#BP-3</code>)로 바로 열린다.</p>
+        <div class="bpgrid" id="bpgrid"></div>
+
+        <h2 id="slices">슬라이스 순서</h2>
+        <p class="sub">왼쪽부터 실행 순서. 강조된 칸이 현재 위치다.</p>
+        <div class="tl" id="tl" role="tablist" aria-label="슬라이스 순서"></div>
+        <div class="tlpanel" id="tlPanel" role="tabpanel" tabindex="0"></div>
+
+        <h2 id="goal">완성 목표 형태 — 파이프라인 논리</h2>
+        <p class="sub">완성 = 아래 9단이 한 줄로 이어지고 각 단의 열린 항목이 0이 된 상태. 각 단을 누르면 그 단의 열린 항목이,
+          “지도” 링크는 같은 단의 알고리즘 전수 절로 간다.</p>
+
+        <div class="figure">
+          <svg viewBox="0 0 900 268" role="img" aria-label="데이터 수집에서 스캔·채점·시나리오·진입·사이징·관리·리스크·집행·회고를 거쳐 다시 스캔으로 돌아오는 파이프라인 도해">
+            <defs>
+              <marker id="ah" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="7" markerHeight="6" orient="auto">
+                <path d="M0 0 L10 4 L0 8 z" class="fg-head"></path>
+              </marker>
+              <marker id="ahk" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="7" markerHeight="6" orient="auto">
+                <path d="M0 0 L10 4 L0 8 z" class="fg-head-ok"></path>
+              </marker>
+            </defs>
+
+            <rect x="30" y="8" width="830" height="32" rx="8" class="fg-box-2"></rect>
+            <text x="445" y="28" text-anchor="middle" class="fg-tk">데이터 수집 — 봉 · 호가 · 수급 · 공시 · 뉴스 · 캘린더 · FX</text>
+            <path d="M105 40 L105 72" class="fg-conn-d" marker-end="url(#ah)"></path>
+            <path d="M275 40 L275 72" class="fg-conn-d" marker-end="url(#ah)"></path>
+            <path d="M445 40 L445 72" class="fg-conn-d" marker-end="url(#ah)"></path>
+
+            <rect x="30"  y="74" width="150" height="46" rx="9" class="fg-box"></rect>
+            <text x="105" y="96"  text-anchor="middle" class="fg-tk">스캔</text>
+            <text x="105" y="110" text-anchor="middle" class="fg-t">유니버스 → 후보</text>
+            <rect x="200" y="74" width="150" height="46" rx="9" class="fg-box"></rect>
+            <text x="275" y="96"  text-anchor="middle" class="fg-tk">채점 · 등급</text>
+            <text x="275" y="110" text-anchor="middle" class="fg-t">플레이북별 점수 · A/B/C</text>
+            <rect x="370" y="74" width="150" height="46" rx="9" class="fg-box"></rect>
+            <text x="445" y="96"  text-anchor="middle" class="fg-tk">시나리오</text>
+            <text x="445" y="110" text-anchor="middle" class="fg-t">트리거 · 스톱 · 목표</text>
+            <rect x="540" y="74" width="150" height="46" rx="9" class="fg-box"></rect>
+            <text x="615" y="96"  text-anchor="middle" class="fg-tk">진입</text>
+            <text x="615" y="110" text-anchor="middle" class="fg-t">상태기계 · 스타터</text>
+            <rect x="710" y="74" width="150" height="46" rx="9" class="fg-box"></rect>
+            <text x="785" y="96"  text-anchor="middle" class="fg-tk">사이징</text>
+            <text x="785" y="110" text-anchor="middle" class="fg-t">단일 최종배수 · 1R</text>
+
+            <path d="M180 97 L198 97" class="fg-conn" marker-end="url(#ah)"></path>
+            <path d="M350 97 L368 97" class="fg-conn" marker-end="url(#ah)"></path>
+            <path d="M520 97 L538 97" class="fg-conn" marker-end="url(#ah)"></path>
+            <path d="M690 97 L708 97" class="fg-conn" marker-end="url(#ah)"></path>
+            <path d="M785 120 L785 172" class="fg-conn" marker-end="url(#ah)"></path>
+
+            <rect x="710" y="174" width="150" height="46" rx="9" class="fg-box"></rect>
+            <text x="785" y="196" text-anchor="middle" class="fg-tk">관리</text>
+            <text x="785" y="210" text-anchor="middle" class="fg-t">스톱 상향 · 사다리 · TP</text>
+            <rect x="540" y="174" width="150" height="46" rx="9" class="fg-box"></rect>
+            <text x="615" y="196" text-anchor="middle" class="fg-tk">리스크 · 서킷</text>
+            <text x="615" y="210" text-anchor="middle" class="fg-t">단일 장부 NAV · kill</text>
+            <rect x="370" y="174" width="150" height="46" rx="9" class="fg-box"></rect>
+            <text x="445" y="196" text-anchor="middle" class="fg-tk">집행 · 측정</text>
+            <text x="445" y="210" text-anchor="middle" class="fg-t">주문표 · net R · 비용</text>
+            <rect x="200" y="174" width="150" height="46" rx="9" class="fg-box"></rect>
+            <text x="275" y="196" text-anchor="middle" class="fg-tk">회고</text>
+            <text x="275" y="210" text-anchor="middle" class="fg-t">주간 · 가설별 net R</text>
+
+            <path d="M710 197 L692 197" class="fg-conn" marker-end="url(#ah)"></path>
+            <path d="M540 197 L522 197" class="fg-conn" marker-end="url(#ah)"></path>
+            <path d="M370 197 L352 197" class="fg-conn" marker-end="url(#ah)"></path>
+
+            <path d="M200 197 L16 197 L16 97 L27 97" class="fg-back" marker-end="url(#ahk)"></path>
+            <text x="22" y="150" class="fg-t" transform="rotate(-90 22 150)" text-anchor="middle">회고 → 다음 스캔</text>
+          </svg>
+          <p class="figcap">도해: 데이터 수집 → 스캔 → 채점·등급 → 시나리오 → 진입 → 사이징 → 관리 → 리스크·서킷 → 집행·측정 → 회고 → 다음 스캔.</p>
+        </div>
+
+        <div class="stages" id="stages"></div>
+        <div class="unmapped" id="unmapped"></div>
+
+        <h2 id="open">열린 항목</h2>
+        <p class="sub">섹션별 전량. 정본은 <code>PLAN.md</code> §2~§7.</p>
+        <div id="openSecs"></div>
+
+        <h2 id="done">최근 완료</h2>
+        <p class="sub">정본은 <code>CHANGELOG.md</code>.</p>
+        <div class="dlist" id="doneList"></div>
+
+        <p class="note" id="footNote"></p>
+      </div>
+    </main>
+  </div>
+</div>
+
+<script type="application/json" id="plan-fixture">
+{
+  "schema_version": "plan.v1",
+  "generated_at_utc": null,
+  "source_commit": "6591923c",
+  "cursor": {
+    "now": "**2026-09-15 KST — S2-B US 파이프라인 단계 일치 완료(커밋 5d2c108b·1c19dae3)**: US 관리 = KR PositionManager 위임, US 등록 게이트 = 단일 장부 NAV(KRW, FX 환산) + KR 동일 판정식, kill 교차, US 21:00 스캔 = 러너 슬롯. 검수 2채널 채택분 반영, 전수 회귀 = 기존 결함 OPS-11·12·13 만 실패, 05:5x 재기동 완료·diagnosis OK",
+    "running": "러너(PID 34164)·discord·대시보드·워커 재기동 완료(토스 폴러는 코드 무변경 유지). 첫 21:00 US 슬롯 실기동은 오늘 밤 관측 대상.",
+    "next": "① 대표님 OK → Agent OS 원장 완료(S2-B·구조/지도)·교훈 기록 ② 오늘 밤 21:00 US 슬롯 첫 실기동 관측 ③ S3 전략 배선(STR-1~16) ④ S4 리플레이 하네스. 구조·연동·지도(`/atlas` 심화 14절)는 완료(`CHANGELOG.md`).",
+    "decisions": "`PLAN.md` §7 OWN-4·OWN-5."
+  },
+  "big_picture": [
+    {
+      "id": "BP-1",
+      "goal": "전략·시나리오·포지션 관리 = STRATEGY 규칙 그대로. 스캔 전략 성격이 시나리오에, 관리는 시나리오북 + 시장·공시 입력으로 적응",
+      "done_when": "지도 M절 \"[계획·미구현]\" 0 · 플레이북별 채점→등급→사이징",
+      "related_ids": ["S3-a", "S3-b", "S3-c", "S3-d", "STR-3~18"],
+      "progress": {"done": 0, "total": 20},
+      "items": [
+        {"id": "S3-a", "title": "매매 규칙 정합", "status": "in_progress", "section": "슬라이스"},
+        {"id": "S3-b", "title": "서킷·안전", "status": "open", "section": "슬라이스"},
+        {"id": "S3-d", "title": "채점·LLM 역할", "status": "open", "section": "슬라이스"},
+        {"id": "S3-c", "title": "자본·일과·회고", "status": "open", "section": "슬라이스"},
+        {"id": "STR-3", "title": "단타 폐기: DAY 슬리브·INTRADAY 플레이북·`eod_flatten` 경로 제거", "status": "in_progress", "section": "STR"},
+        {"id": "STR-4", "title": "스타터 + 사다리: leg2/3 resting LIMIT · 피라미딩 arm 시 미체결 leg 회수", "status": "in_progress", "section": "STR"},
+        {"id": "STR-5", "title": "서킷 경고화: 누적 DD 차단 → 경고 + 사이징 0.5× · 일손실 자동 트립", "status": "open", "section": "STR"},
+        {"id": "STR-6", "title": "시나리오 완전성: 11 플레이북 `stop_source` 배선 · 사건 기반 YES/WATCH/DISCARD", "status": "in_progress", "section": "STR"},
+        {"id": "STR-7", "title": "진입 밴드 재교정: BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% prior 실측", "status": "open", "section": "STR"},
+        {"id": "STR-8", "title": "주간 회고 배치(일요일): 손실 3분류·가설별 net R·규칙 준수율", "status": "open", "section": "STR"},
+        {"id": "STR-9", "title": "보유 종목 이벤트 캘린더: 배당락·관리종목·거래정지 일 1회 producer", "status": "open", "section": "STR"},
+        {"id": "STR-10", "title": "실적발표일 강제 재평가 · ACCUMULATE `next_review_at`/`hard_review_at` 영속", "status": "open", "section": "STR"},
+        {"id": "STR-11", "title": "shadow/live parity 잔여: loose 사다리 실패 시 복원 vs no_submit", "status": "open", "section": "STR"},
+        {"id": "STR-12", "title": "체결 defer 상태머신 ↔ 상·하한가 lock 계약 대조", "status": "open", "section": "STR"},
+        {"id": "STR-13", "title": "일과표 재배치: KR 07:00 + 08:30 catch-up · US 21:00 KST · 일요일 10:00 회고", "status": "open", "section": "STR"},
+        {"id": "STR-14", "title": "단일 최종배수 함수: rr·market_band·dd·streak 를 `context_multipliers` 하나로", "status": "in_progress", "section": "STR"},
+        {"id": "STR-15", "title": "kill·일손실 발동 시 미체결 BUY 전량 취소 · 시세 stale 5/15/30분 단계 보호", "status": "open", "section": "STR"},
+        {"id": "STR-16", "title": "거래일 기준 큐 TTL(5거래일) · SWING 60거래일 보유 상한 hard exit", "status": "in_progress", "section": "STR"},
+        {"id": "STR-17", "title": "플레이북별 채점기: 7 플레이북 자기 신호 → 등급 A/B/C → §5-3 곱수", "status": "open", "section": "STR"},
+        {"id": "STR-18", "title": "LLM 역할 고정: 원문 → severity·방향·신뢰도 · 선정·진입·사이징 import 0", "status": "open", "section": "STR"}
+      ]
+    },
+    {
+      "id": "BP-2",
+      "goal": "데이터 수집 완결: 플레이북×지표 요구 입력 전축 생산자·신선도·채움률 100%",
+      "done_when": "완결성 리포트 결손 0",
+      "related_ids": ["DAT-0~12"],
+      "progress": {"done": 0, "total": 13},
+      "items": [
+        {"id": "DAT-0", "title": "데이터 완결성 감사(\"미완성 0\"): 축마다 생산자·신선도·채움률 자동 리포트", "status": "open", "section": "DAT"},
+        {"id": "DAT-1", "title": "외국인·기관 순매수의 종목 단면 예측력 자체 검증 · 통과 전 가중 0", "status": "open", "section": "DAT"},
+        {"id": "DAT-2", "title": "섹터 RS 수치축: 종목→섹터 매칭 후 구성종목 수익률 평균(일변화율 추적)", "status": "open", "section": "DAT"},
+        {"id": "DAT-3", "title": "KIS 신용잔고 일별추이 provider (반대매매 압력 가설)", "status": "open", "section": "DAT"},
+        {"id": "DAT-4", "title": "MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-date PIT)", "status": "open", "section": "DAT"},
+        {"id": "DAT-5", "title": "공매도 금지 4구간 레짐 단절 표기를 측정 산출물에 명시", "status": "open", "section": "DAT"},
+        {"id": "DAT-6", "title": "KR 일봉 백필 잔여 34세션(381/415, KRX 서버측 장애 재시도)", "status": "open", "section": "DAT"},
+        {"id": "DAT-7", "title": "SC-2 잔여: raw_factors momentum 3키 부활 · 스냅샷 1.7MB/일 retention 등록", "status": "open", "section": "DAT"},
+        {"id": "DAT-8", "title": "US SU-6b β 축(무료: surprise 이력·peer 밸류·sector 상대)", "status": "open", "section": "DAT"},
+        {"id": "DAT-9", "title": "KIS 벌크 다중종목 시세 구분 검증", "status": "open", "section": "DAT"},
+        {"id": "DAT-10", "title": "데이터 신선도 임계 실분포 보정 · live 경로", "status": "open", "section": "DAT"},
+        {"id": "DAT-11", "title": "DART 공시 `available_at` 룩어헤드 수리 → `available_at ≤ decision_at` 필터", "status": "open", "section": "DAT"},
+        {"id": "DAT-12", "title": "US 섀도우 진입 시점 spread·RVOL 입력 부재 → RiskEngine 전체 체인 미적용", "status": "open", "section": "DAT"}
+      ]
+    },
+    {
+      "id": "BP-3",
+      "goal": "데이터 계산 정밀: 지표마다 검산 fixture·look-ahead 감사",
+      "done_when": "지표 검산 테스트 전수 통과",
+      "related_ids": ["MEA-12", "MEA-4"],
+      "progress": {"done": 0, "total": 2},
+      "items": [
+        {"id": "MEA-12", "title": "지표 검산: 기준값 fixture 단위 테스트 + look-ahead 감사 전수(quant-reviewer)", "status": "open", "section": "MEA"},
+        {"id": "MEA-4", "title": "ASOF 태그 무한 카디널리티 → provenance 필드 이관", "status": "open", "section": "MEA"}
+      ]
+    },
+    {
+      "id": "BP-4",
+      "goal": "통합 검수 2회(S4 전·섀도우 전환 전): 파이프라인·데이터 품질·측정·전략",
+      "done_when": "S0·S1·S2 결함 0",
+      "related_ids": ["OPS-9~14", "LIVE-1~10"],
+      "progress": {"done": 0, "total": 16},
+      "items": [
+        {"id": "OPS-9", "title": "코드 주석·docstring·desk.html 의 구 경로 포인터 제거", "status": "open", "section": "OPS"},
+        {"id": "OPS-10", "title": "낡은 docstring 수리(`shared/contracts/candidate_schema` 등 구 계약 서술)", "status": "open", "section": "OPS"},
+        {"id": "OPS-11", "title": "시한폭탄 테스트: `test_aaii_sentiment` 실시간 날짜 의존 → fixture 고정", "status": "open", "section": "OPS"},
+        {"id": "OPS-12", "title": "데스크 경고 코드 어휘 드리프트: `SCENARIO_FROM_EARLIER_BARS` 화면 어휘 부재", "status": "open", "section": "OPS"},
+        {"id": "OPS-13", "title": "US shadow 테스트 실원장 폴백 43건: tmp 주입 경로 수리", "status": "open", "section": "OPS"},
+        {"id": "OPS-14", "title": "S2-A 후속: SPLIT_LATER 19파일 분리 · 역행 간선 106건 목록화 · 구 경로 포인터 제거", "status": "open", "section": "OPS"},
+        {"id": "LIVE-1", "title": "발주 TR_ID 현행화(`TTTC0802U` → `TTTC0012U` + `EXCG_ID_DVSN_CD`)", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-2", "title": "두 장부 명목 현금 이중 계산 → 현금 예약 · core 집행기 kill_switch 연동", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-3", "title": "`shadow / live_dry_run / live` 모드·쓰기 파티션·부트 가드 계약", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-4", "title": "실잔고·주문가능현금·미체결·체결·취소 조회 + would-submit intent 영속 + parity", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-5", "title": "부분체결·응답유실·중복응답·재시작·unknown fail-closed 실증 · preflight·rollback", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-6", "title": "live 관리루프 세션 게이트 전면화", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-7", "title": "포지션 ↔ `originating_scenario_id/revision` 단일 귀속 · fail-closed 검증", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-8", "title": "사전 고정 기준 통과: Tier 2 계약(CI 하한>0·Sharpe≥0.4·MDD k≤1.2·DSR 0.95·PBO 0.20)", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-9", "title": "점화 직전 safety-auditor + 외부 교차 검수 + 한도 확정 + 대표님 승인", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-10", "title": "US 실주문 러너 open-risk 기준·임계 `RiskParams` SSOT 정렬 · kill 경로 절대화", "status": "open", "section": "LIVE"}
+      ]
+    },
+    {
+      "id": "BP-5",
+      "goal": "패밀리(스캔 전략+시나리오+관리 세트)별 백테스트 하네스",
+      "done_when": "패밀리 레지스트리 1:1:1 · 리플레이 · 홀드아웃",
+      "related_ids": ["S4", "MEA-10"],
+      "progress": {"done": 0, "total": 2},
+      "items": [
+        {"id": "S4", "title": "패밀리 백테스트 하네스", "status": "open", "section": "슬라이스"},
+        {"id": "MEA-10", "title": "SB-4 MAJOR 4: replay 덮어쓰기 가드·resim n=0 위장·LIVE funnel 라벨·`/api/shadow` 소비자 0", "status": "open", "section": "MEA"}
+      ]
+    },
+    {
+      "id": "BP-6",
+      "goal": "파라미터 민감도: 수치가 바뀔 때 결과 변화를 표로",
+      "done_when": "스윕 축 = 단일 배수 함수·좌표 규칙표",
+      "related_ids": ["S4", "STR-14", "STR-6"],
+      "progress": {"done": 0, "total": 3},
+      "items": [
+        {"id": "S4", "title": "패밀리 백테스트 하네스 + 파라미터 스윕 민감도 표", "status": "open", "section": "슬라이스"},
+        {"id": "STR-14", "title": "단일 최종배수 함수 (스윕 축)", "status": "in_progress", "section": "STR"},
+        {"id": "STR-6", "title": "시나리오 완전성 (좌표 규칙표)", "status": "in_progress", "section": "STR"}
+      ]
+    },
+    {
+      "id": "BP-7",
+      "goal": "이론값 정리: 지표·임계마다 이론값·출처·현행값·측정값 4열(prior 표)",
+      "done_when": "STRATEGY prior 표 완성",
+      "related_ids": ["STRATEGY §15 [U] 10건"],
+      "progress": {"done": 0, "total": 10},
+      "items": [
+        {"id": "U1", "title": "외국인·기관 순매수의 종목 단면 예측력 — 리플레이 rank-IC, 12개월 t≥2", "status": "open", "section": "STRATEGY §15"},
+        {"id": "U2", "title": "시간 손절 5봉/0.5R 임계 — 리플레이 A/B, MinBTL 안에서", "status": "open", "section": "STRATEGY §15"},
+        {"id": "U3", "title": "본절 arm 0.35R 효과", "status": "open", "section": "STRATEGY §15"},
+        {"id": "U4", "title": "구조 스탑 vs ATR 스탑 비교", "status": "open", "section": "STRATEGY §15"},
+        {"id": "U5", "title": "스타터 1/3 vs 전량 대기", "status": "open", "section": "STRATEGY §15"},
+        {"id": "U6", "title": "수급 streak 5일 임계", "status": "open", "section": "STRATEGY §15"},
+        {"id": "U7", "title": "토스 수수료·환전 스프레드·소형주 슬리피지 실측 — 대표님 계좌 우대율 필요", "status": "open", "section": "STRATEGY §15"},
+        {"id": "U8", "title": "브로커 PDT 유예 적용 여부 — 토스 정책 확인(대표님)", "status": "open", "section": "STRATEGY §15"},
+        {"id": "U9", "title": "KR 공매도 잔고·수급 공표 시차 — KRX 공표 규정 확인", "status": "open", "section": "STRATEGY §15"},
+        {"id": "U10", "title": "Minervini/O'Neil \"2~3% 상승 시 추가\" 원저 확인", "status": "open", "section": "STRATEGY §15"}
+      ]
+    },
+    {
+      "id": "BP-8",
+      "goal": "LLM 역할 고정: 공시·뉴스 해석 → 보유 포지션 가중치 + 데스크 해석 표시만, 선정·진입·사이징 관여 0, 환각 금지",
+      "done_when": "경계 테스트 통과 · US 비교 arm 삭제",
+      "related_ids": ["STR-18"],
+      "progress": {"done": 0, "total": 1},
+      "items": [
+        {"id": "STR-18", "title": "LLM 역할 고정 · `UsShadowComparisonRuntime` LLM 비교 arm 삭제 · 경계 테스트", "status": "open", "section": "STR"}
+      ]
+    }
+  ],
+  "slices": [
+    {"id": "S1", "title": "문서 재편 + `STRATEGY.md`", "status": "done", "note": "**완료 2026-09-14**", "approval": "승인 2026-09-14"},
+    {"id": "S2-A", "title": "코드 트리 개편", "status": "done", "note": "**완료 2026-09-15**(잔여 = OPS-14)", "approval": "승인 2026-09-14"},
+    {"id": "S2-B", "title": "US 파이프라인 단계 일치", "status": "done", "note": "**완료 2026-09-15**(관리 위임·단일 NAV 게이트·kill 교차·21:00 러너 슬롯). 잔여 = STR-2·DAT-12·LIVE-10", "approval": "승인 2026-09-15"},
+    {"id": "S3-a", "title": "매매 규칙 정합", "status": "in_progress", "note": "**진행 중 2026-09-15**: STR-3 단타 삭제 · STR-14 단일 최종배수 · STR-4 스타터+사다리 · STR-6 시나리오 완전성 · STR-16 거래일 TTL/60일 상한", "approval": "승인 2026-09-15"},
+    {"id": "S3-b", "title": "서킷·안전", "status": "open", "note": "STR-5·15·12·11 (safety-auditor 필수)", "approval": "승인 2026-09-15"},
+    {"id": "S3-d", "title": "채점·LLM 역할", "status": "open", "note": "STR-17 플레이북별 채점기 · STR-18 LLM 역할 고정(US 비교 arm 삭제)", "approval": "승인 2026-09-15"},
+    {"id": "S3-c", "title": "자본·일과·회고", "status": "open", "note": "STR-1·2잔여·13·8·9·10", "approval": "승인 2026-09-15"},
+    {"id": "DAT/MEA", "title": "데이터 완결·검산", "status": "open", "note": "DAT-0 완결성 감사 · MEA-12 지표 검산 → 통합 검수 1차", "approval": "S3 후"},
+    {"id": "S4", "title": "패밀리 백테스트 하네스", "status": "open", "note": "이벤트 리플레이 + 패밀리 레지스트리(플레이북→템플릿→관리 프로파일 1:1:1) + 패밀리별 리플레이·홀드아웃 + 대조군 3종 + 가설별 net R + **파라미터 스윕 민감도 표** + MinBTL/DSR → 통합 검수 2차 → 섀도우 튜닝 모드", "approval": "S3·DAT 후"},
+    {"id": "S5", "title": "토스 주문 경로", "status": "open", "note": "브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§6) 전제", "approval": "대표님 2026-09-14: \"나중에 실거래 들어갈 때\" — S4 섀도우 성과 확인 후 착수. 그 전까지 봇은 주문표만 생성"}
+  ],
+  "open_items": {
+    "STR": [
+      {"id": "STR-1", "title": "자본 SSOT → 토스 실계좌(예수금+보유, 원화 환산 통합 NAV) · `CAPITAL_DEPOSIT` 원장·감지 규칙", "status": "open"},
+      {"id": "STR-2", "title": "단일 장부: CORE 원장·3슬리브 예산·`SLEEVE_CAPITAL_BUCKET` → 지평 태그 통합 · KR:US **7:3** + 밴드. 잔여 = KR 게이트가 US 노출 포함 · US 사이징 분모 합산 NAV 비례", "status": "open"},
+      {"id": "STR-3", "title": "단타 폐기: DAY 슬리브·`DAY_SCALP_VOLATILITY`·`CLOSE_BET_WHIPLASH`·INTRADAY 플레이북·`eod_flatten` 제거. 당일 청산은 스윙 관리 3경우만", "status": "in_progress"},
+      {"id": "STR-4", "title": "스타터 + 사다리: leg2/3 을 resting LIMIT 로 일치, 피라미딩 arm 시 미체결 leg 회수, `pyramid_add_unwired` 정리, R 분모 parity", "status": "in_progress"},
+      {"id": "STR-5", "title": "서킷 경고화: `cumulative_drawdown_limit_pct` 차단 → 경고 + 사이징 0.5× · 일손실 초과 시 `AUTO_KILL_ON_BREACH` 자동 트립(수동 리셋)", "status": "open"},
+      {"id": "STR-6", "title": "시나리오 완전성: 11 플레이북 `stop_source` 배선(ATR-floor 단일 대체 해소) · 사건 기반 YES/WATCH/DISCARD", "status": "in_progress"},
+      {"id": "STR-7", "title": "진입 밴드 재교정: BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% prior 를 실측 표본으로", "status": "open"},
+      {"id": "STR-8", "title": "주간 회고 배치(일요일): 손실 3분류·가설별 net R·규칙 준수율·다음 주 관심종목 → 텔레그램 + 데스크", "status": "open"},
+      {"id": "STR-9", "title": "보유 종목 이벤트 캘린더: 배당락·관리종목·거래정지 일 1회 영속 producer + 데스크 카드", "status": "open"},
+      {"id": "STR-10", "title": "보유 종목 실적발표일 강제 재평가 트리거 + ACCUMULATE `next_review_at`(90일)·`hard_review_at`(12개월) 영속", "status": "open"},
+      {"id": "STR-11", "title": "shadow/live parity 잔여 1건: loose 사다리 조립 실패 시 shadow PULLBACK_LIMIT 복원 vs live no_submit", "status": "open"},
+      {"id": "STR-12", "title": "체결 defer 상태머신이 상·하한가 lock 계약과 일치하는지 대조", "status": "open"},
+      {"id": "STR-13", "title": "일과표 재배치: KR 07:00 주 스캔 + 08:30 catch-up, 장중 3슬롯은 시나리오 갱신·rescue 전용, US 21:00 KST, 일요일 10:00 회고", "status": "open"},
+      {"id": "STR-14", "title": "단일 최종배수 함수: rr·market_band·dd·streak 곱수를 `context_multipliers` 체인에 통합, 전 경로가 그 함수 하나를 거치게", "status": "in_progress"},
+      {"id": "STR-15", "title": "kill·일손실 발동 시 미체결 BUY 전량 취소 + 취소 확인 전 상태 전이 금지 · 시세 stale 5/15/30분 단계 보호", "status": "open"},
+      {"id": "STR-16", "title": "거래일 기준 큐 TTL(5거래일) · SWING 60거래일 보유 상한 hard exit · 진입 거래일 영속", "status": "in_progress"},
+      {"id": "STR-17", "title": "플레이북별 채점기: 7 플레이북 각각 자기 신호로 점수 → 등급 A/B/C → §5-3 곱수. 현행 공통 `context_score`·빈 family 8축 대체", "status": "open"},
+      {"id": "STR-18", "title": "LLM 역할 고정: 입력 = 원문 그대로, 출력 = 스키마 검증된 severity·방향·신뢰도, 소비자 = `ManageContext` + 데스크 해설. 선정·진입·사이징 LLM import 0", "status": "open"}
+    ],
+    "DAT": [
+      {"id": "DAT-0", "title": "데이터 완결성 감사(\"미완성 0\"): 플레이북×지표 요구 입력표를 코드로, 축마다 생산자·신선도·채움률 자동 리포트", "status": "open"},
+      {"id": "DAT-1", "title": "외국인·기관 순매수의 종목 단면 예측력 자체 검증(외부 문헌 부재). 통과 전 가중 0", "status": "open"},
+      {"id": "DAT-2", "title": "섹터 RS 수치축: 종목→섹터 사전 매칭 후 섹터별 구성종목 수익률 평균(일변화율 추적)", "status": "open"},
+      {"id": "DAT-3", "title": "KIS 신용잔고 일별추이 provider. 반대매매 압력 가설", "status": "open"},
+      {"id": "DAT-4", "title": "MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-date PIT). 통과 전 보조 배점만", "status": "open"},
+      {"id": "DAT-5", "title": "공매도 금지 4구간 레짐 단절 표기를 측정 산출물에 명시", "status": "open"},
+      {"id": "DAT-6", "title": "KR 일봉 백필 잔여 34세션(381/415, KRX 서버측 장애 재시도)", "status": "open"},
+      {"id": "DAT-7", "title": "SC-2 잔여: raw_factors momentum 3키 부활 · 스냅샷 1.7MB/일 retention 등록", "status": "open"},
+      {"id": "DAT-8", "title": "US SU-6b β 축(무료: surprise 이력·peer 밸류·sector 상대). 외부 호출 승인 2026-09-14", "status": "open"},
+      {"id": "DAT-9", "title": "KIS 벌크 다중종목 시세 구분 검증", "status": "open"},
+      {"id": "DAT-10", "title": "데이터 신선도 임계 실분포 보정 · live 경로", "status": "open"},
+      {"id": "DAT-11", "title": "DART 공시 `available_at`: 당일 공시 00:00 stamp 룩어헤드 수리 → `available_at ≤ decision_at` 필터", "status": "open"},
+      {"id": "DAT-12", "title": "US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인 US 미적용. 결정 시점 spread/RVOL 생산자 필요", "status": "open"}
+    ],
+    "MEA": [
+      {"id": "MEA-1", "title": "conviction A등급 도달률 실측", "status": "open"},
+      {"id": "MEA-2", "title": "강등·loose 사유 디스크 영속", "status": "open"},
+      {"id": "MEA-3", "title": "슬리피지 분해 영속", "status": "open"},
+      {"id": "MEA-4", "title": "ASOF 태그 무한 카디널리티 → provenance 필드 이관", "status": "open"},
+      {"id": "MEA-5", "title": "tag_edge 데스크 카드", "status": "open"},
+      {"id": "MEA-6", "title": "S7 잔여: narrative_coverage 분자·등급/영수증 표면 투영·정산기·`COUNTER_TREND` 레지스트리 등록", "status": "open"},
+      {"id": "MEA-7", "title": "이벤트 창 forward 성과 비교(다이얼 조정은 측정 후)", "status": "open"},
+      {"id": "MEA-8", "title": "국면 판정 정산기(+5/+21 세션) · US SPY 축", "status": "open"},
+      {"id": "MEA-9", "title": "US 역행 강도 발화 분포 · `min_symbols/min_down_days` 적정성", "status": "open"},
+      {"id": "MEA-10", "title": "SB-4 MAJOR 4: replay 산출 라이브 덮어쓰기 가드·resim n=0 위장·\"LIVE funnel\" 라벨 정직화·`/api/shadow` 소비자 0. S4 선행", "status": "open"},
+      {"id": "MEA-11", "title": "shadow deny 원장 스탬프 · us_shadow_book 무배선 · order 사다리 스탬프 누락 · 번들 2-writer TOCTOU", "status": "open"},
+      {"id": "MEA-12", "title": "지표 검산: 지표마다 기준값 fixture 단위 테스트 + look-ahead 감사(완료봉·as_of) 전수 1회", "status": "open"}
+    ],
+    "OPS": [
+      {"id": "OPS-1", "title": "실가동 잔여: typed verdict·정책 계보 지문·fixed 모드 재판독·match-set 동결 어휘·US perf reader 대조·이벤트 창 코호트 카드·KR why-not 참여율", "status": "open"},
+      {"id": "OPS-2", "title": "S2 관측 배선 ②~⑤: US approval/scenario gaps 출력·비교장부 손익·job submit 실패 사유·`candidate_file_expired` 노이즈", "status": "open"},
+      {"id": "OPS-3", "title": "SH-10.5 잔여: 테스트 기준일 이동·operator 마커 TTL·bars_held 과소계상·close-confirm 스킵 마커·자본곡선 장외 기록·KIS 휴장 달력 prod 실작동", "status": "open"},
+      {"id": "OPS-4", "title": "DK-1/2/3/7 실가동 확인: 즉시 드레인·실 job 렌더·분석 심도 6회·Ollama 스키마 통과율·PromptBudgetExceeded 빈도·toss 폴러 주말 판정·sessionChip", "status": "open"},
+      {"id": "OPS-5", "title": "S10 잔여: `_PremarketPlanPublisher` 연속 실패 통지 · salt 원천 보류(by_id 8,843)", "status": "open"},
+      {"id": "OPS-6", "title": "소형 수리 묶음: 체결/미체결 라벨·`improvement_loop.py` 죽은 경로·SB-4 티켓 5건·KP-4.1 blank_reason·stub basis·`UsShadowPerfReader`·`/api/improvement` 미소비", "status": "open"},
+      {"id": "OPS-7", "title": "kill 파일 경로 split-brain 봉쇄(`DATA_STATE_DIR`/`DASHBOARD_STATE_DIR` 절대경로 또는 `KILL_SWITCH_PATH`)", "status": "open"},
+      {"id": "OPS-8", "title": "KP-4.1 코스피/코스닥 TR 지수 ISCD probe(네트워크·owner 게이트)", "status": "open"},
+      {"id": "OPS-9", "title": "코드 주석·테스트 docstring·desk.html 주석의 구 경로(`trade/`·`us_trade/`·`flow_V2/`) 포인터 제거", "status": "open"},
+      {"id": "OPS-10", "title": "낡은 docstring 수리(`shared/contracts/candidate_schema` 등 구 계약 서술)", "status": "open"},
+      {"id": "OPS-11", "title": "시한폭탄 테스트: `test_aaii_sentiment::test_axis_keeps_its_state_and_reason_at_the_tightest_prompt_rung` 실시간 날짜 의존 → fixture 고정", "status": "open"},
+      {"id": "OPS-12", "title": "데스크 경고 코드 어휘 드리프트: 생산자 `SCENARIO_FROM_EARLIER_BARS` 가 화면 어휘에 없음 → 화면 어휘 갱신", "status": "open"},
+      {"id": "OPS-13", "title": "US shadow 테스트 실원장 폴백 43건: `US_DATA_*_DIR` 미주입으로 실 원장에 쓰려다 conftest 가드. tmp 주입 경로 수리", "status": "open"},
+      {"id": "OPS-14", "title": "S2-A 후속: SPLIT_LATER 19파일 분리 · 역행 간선 106건/28쌍 목록화 후 `test_layer_boundary` 확장 · 구 경로 포인터 제거", "status": "open"}
+    ],
+    "LIVE": [
+      {"id": "LIVE-1", "title": "발주 TR_ID 현행화(`TTTC0802U` → `TTTC0012U` + `EXCG_ID_DVSN_CD`) KIS 문서 대조", "status": "open"},
+      {"id": "LIVE-2", "title": "두 장부 명목 현금 이중 계산 → 현금 예약(STR-2 구조 해소 여부 확인) · core 집행기 kill_switch 연동", "status": "open"},
+      {"id": "LIVE-3", "title": "`shadow / live_dry_run / live` 모드·쓰기 파티션·부트 가드 계약(현재 live/counterfactual 2종)", "status": "open"},
+      {"id": "LIVE-4", "title": "실잔고·주문가능현금·미체결·체결·취소 조회 + would-submit intent 영속 + shadow parity", "status": "open"},
+      {"id": "LIVE-5", "title": "부분체결·응답유실·중복응답·재시작·unknown fail-closed 실증 · env 전환 preflight·rollback", "status": "open"},
+      {"id": "LIVE-6", "title": "live 관리루프 세션 게이트 전면화", "status": "open"},
+      {"id": "LIVE-7", "title": "포지션 ↔ `originating_scenario_id/revision` 단일 귀속 · confirmation/block/invalidation/expiry 분리 fail-closed 검증", "status": "open"},
+      {"id": "LIVE-8", "title": "사전 고정 기준 통과: Shadow 표본·국면·net 성과·MDD(Tier 2 = CI 하한>0·Sharpe≥0.4·MDD k≤1.2·편중≤40%·DSR 0.95·PBO 0.20) · 무인운영 안정성 · live-dry-run parity", "status": "open"},
+      {"id": "LIVE-9", "title": "점화 직전 safety-auditor + 외부 모델 교차 검수 + 최소 시드·종목당 한도·일손실·DD·동시 포지션 확정 + 대표님 승인", "status": "open"},
+      {"id": "LIVE-10", "title": "`us_order_runner` open-risk 집계가 현재 스톱 기준 · 일손실/DD 3%/10% → `RiskParams` SSOT(2%/8%) 정렬 · US kill 경로 절대화", "status": "open"}
+    ],
+    "OWN": []
+  },
+  "recent_done": [
+    {"date": "2026-09-15", "title": "큰 그림 확정(PLAN §0 BP-1~8) · OWN-4/5 종결 · 계획 페이지 `stockbotplan.html` 신설 결정"},
+    {"date": "2026-09-15", "title": "프로젝트 표준 구조 · 커맨더센터 진행상황 연동 · 지도 페이지 알고리즘 전수(심화 14절·SVG 6)"},
+    {"date": "2026-09-15", "title": "S2-B US 파이프라인 단계 일치 완료 (커밋 5d2c108b · 1c19dae3)"},
+    {"date": "2026-09-15", "title": "S2-A 코드 트리 개편 완료 (`trade/`·`us_trade/`·`dashboard/`·`surface/` → `stockbot/`)"},
+    {"date": "2026-09-14", "title": "문서 재편 (구 flow_V2 · us_flow · docs · PHASES · HANDOFF 삭제)"}
+  ],
+  "atlas_sections": [
+    {"id": "pipeline", "title": "A. 전체 파이프라인", "url": "/atlas#pipeline"},
+    {"id": "slots", "title": "B. 프로세스 · 슬롯", "url": "/atlas#slots"},
+    {"id": "feeds", "title": "C. 데이터 수집과 처리", "url": "/atlas#feeds"},
+    {"id": "funnel", "title": "D. 스캔 깔때기 11단계", "url": "/atlas#funnel"},
+    {"id": "indicators", "title": "E. 지표 산출 전수", "url": "/atlas#indicators"},
+    {"id": "ranking", "title": "F. 점수 · 등급 · 2단 라벨", "url": "/atlas#ranking"},
+    {"id": "scenario", "title": "G. 시나리오 산출", "url": "/atlas#scenario"},
+    {"id": "entry", "title": "H. 진입 상태기계", "url": "/atlas#entry"},
+    {"id": "sizing", "title": "I. 사이징 곱수 체인", "url": "/atlas#sizing"},
+    {"id": "manage", "title": "J. 포지션 관리 18분기", "url": "/atlas#manage"},
+    {"id": "risk", "title": "K. 리스크 · 서킷 · 단일 장부", "url": "/atlas#risk"},
+    {"id": "execution", "title": "L. 집행 · 비용 · 측정", "url": "/atlas#execution"},
+    {"id": "lifecycle", "title": "운용과 측정 · 회고", "url": "/atlas#lifecycle"},
+    {"id": "gaps", "title": "M. 없는 것 · 부족한 것", "url": "/atlas#gaps"},
+    {"id": "goal", "title": "N. 완성됐을 때의 목표", "url": "/atlas#goal"}
+  ],
+  "totals": {"open": 67, "done_recent": 5},
+  "errors": [
+    "STATUS 커서 '결정 대기' = OWN-4·OWN-5, PLAN §7 = '열린 결정 없음(2026-09-15 BP-8/STR-18 로 종결)' — 두 문서 드리프트."
+  ]
+}
+</script>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ── 단계 ↔ ID 귀속 ─────────────────────────────────────────────────────────
+     이 표는 이 화면의 고정 매핑이다(계약 `plan.v1` 에 단계 필드가 없다).
+     배지 수는 API 가 실제로 보낸 열린 항목 중 일치하는 것만 센다 — 없는 ID 는 세지 않는다.
+     귀속되지 않은 열린 항목은 화면에 "단계 미귀속"으로 따로 표시한다(숨기지 않는다). */
+  var STAGES = [
+    {name:"스캔",          sub:"유니버스 → 후보",        atlas:"funnel",    ids:["DAT-0","DAT-2","DAT-6","DAT-9","STR-13"]},
+    {name:"채점 · 등급",   sub:"플레이북별 점수 · A/B/C", atlas:"ranking",   ids:["STR-17","STR-7","MEA-1","MEA-2"]},
+    {name:"시나리오",      sub:"트리거 · 스톱 · 목표",    atlas:"scenario",  ids:["STR-6","STR-10","LIVE-7"]},
+    {name:"진입",          sub:"상태기계 · 스타터",       atlas:"entry",     ids:["STR-4","STR-11","DAT-12"]},
+    {name:"사이징",        sub:"단일 최종배수 · 1R",      atlas:"sizing",    ids:["STR-14","STR-2","STR-1"]},
+    {name:"관리",          sub:"스톱 상향 · 사다리 · TP", atlas:"manage",    ids:["STR-3","STR-9","STR-16","STR-18"]},
+    {name:"리스크 · 서킷", sub:"단일 장부 NAV · kill",    atlas:"risk",      ids:["STR-5","STR-15","STR-12","LIVE-2","LIVE-10"]},
+    {name:"집행 · 측정",   sub:"주문표 · net R · 비용",   atlas:"execution", ids:["LIVE-1","LIVE-3","LIVE-4","LIVE-5","LIVE-6","MEA-3","MEA-4","MEA-11"]},
+    {name:"회고",          sub:"주간 · 가설별 net R",     atlas:"lifecycle", ids:["STR-8","MEA-6","MEA-7","MEA-8","MEA-12"]}
+  ];
+  var SECTION_ORDER = ["STR","DAT","MEA","OPS","LIVE","OWN"];
+  var SECTION_LABEL = {STR:"STR — 전략 배선", DAT:"DAT — 데이터", MEA:"MEA — 측정",
+                       OPS:"OPS — 운영·표면", LIVE:"LIVE — 실거래 게이트", OWN:"OWN — 대표님 결정 대기"};
+  var ST_LABEL = {done:"완료", in_progress:"진행 중", open:"열림"};
+  var ST_CLASS = {done:"done", in_progress:"prog", open:"open"};
+
+  /* ── 텍스트 안전 렌더: 이스케이프 후 **굵게** 와 `코드` 만 ───────────────── */
+  function esc(v){
+    return String(v === null || v === undefined ? "" : v)
+      .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+      .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+  }
+  function md(v){
+    var parts = String(v === null || v === undefined ? "" : v).split("`");
+    var out = "", i;
+    for(i = 0; i < parts.length; i++){
+      if(i % 2 === 1 && i < parts.length - 1){
+        out += "<code>" + esc(parts[i]) + "</code>";
+      } else {
+        if(i % 2 === 1){ out += "`"; }           /* 닫히지 않은 백틱은 글자로 */
+        out += esc(parts[i]).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+      }
+    }
+    return out;
+  }
+  function el(id){ return document.getElementById(id); }
+  function arr(v){ return Object.prototype.toString.call(v) === "[object Array]" ? v : []; }
+  function statusOf(v){ return (v === "done" || v === "in_progress") ? v : "open"; }
+  function chip(st){
+    var s = statusOf(st);
+    return '<span class="chip ' + ST_CLASS[s] + '">' + ST_LABEL[s] + "</span>";
+  }
+  function dot(st){ return '<span class="dot ' + ST_CLASS[statusOf(st)] + '" aria-hidden="true"></span>'; }
+
+  /* ── 렌더 ──────────────────────────────────────────────────────────────── */
+  var STATE = {data:null, source:null};
+
+  function itemRows(items){
+    var rows = arr(items).map(function(it){
+      return "<tr><td class=\"tid\">" + esc(it && it.id) + "</td>"
+        + "<td>" + md(it && it.title) + "</td>"
+        + (it && it.section ? "<td class=\"tsec\"><span class=\"chip sec\">" + esc(it.section) + "</span></td>" : "<td class=\"tsec\"></td>")
+        + "<td class=\"tst\">" + dot(it && it.status) + '<span class="num" style="font-size:11px;color:var(--text-3)">'
+        + ST_LABEL[statusOf(it && it.status)] + "</span></td></tr>";
+    }).join("");
+    if(!rows){ return '<p class="empty">항목 없음</p>'; }
+    return '<table class="items"><thead><tr><th>ID</th><th>항목</th><th>섹션</th><th>상태</th></tr></thead><tbody>'
+      + rows + "</tbody></table>";
+  }
+
+  function renderHead(d){
+    var commit = d.source_commit ? String(d.source_commit) : "커밋 미확인";
+    var gen = d.generated_at_utc ? String(d.generated_at_utc) + " UTC" : "생성시각 없음";
+    el("hdMeta").textContent = commit + " · " + gen + " · " + (d.schema_version || "schema 미확인");
+
+    var slices = arr(d.slices);
+    var sDone = 0, sProg = 0, i;
+    for(i = 0; i < slices.length; i++){
+      if(statusOf(slices[i].status) === "done"){ sDone++; }
+      else if(statusOf(slices[i].status) === "in_progress"){ sProg++; }
+    }
+    var bps = arr(d.big_picture);
+    var bpDone = 0, bpTotal = 0;
+    for(i = 0; i < bps.length; i++){
+      var p = bps[i].progress || {};
+      bpDone += Number(p.done) || 0;
+      bpTotal += Number(p.total) || 0;
+    }
+    var totals = d.totals || {};
+    var openN = (totals.open === 0 || totals.open) ? totals.open : countOpen(d);
+
+    el("kpis").innerHTML = [
+      kpi("슬라이스", sDone + '<small> / ' + slices.length + "</small>", "완료 · 진행 중 " + sProg),
+      kpi("큰 그림 항목", bpDone + '<small> / ' + bpTotal + "</small>", "BP-1~" + bps.length + " 합산"),
+      kpi("열린 항목", String(openN), "PLAN §2~§7"),
+      kpi("최근 완료", String((totals.done_recent === 0 || totals.done_recent) ? totals.done_recent : arr(d.recent_done).length), "CHANGELOG")
+    ].join("");
+
+    el("tocBp").textContent = bps.length;
+    el("tocSl").textContent = sDone + "/" + slices.length;
+    el("tocOpen").textContent = openN;
+    el("tocDone").textContent = arr(d.recent_done).length;
+
+    el("footNote").innerHTML = "이 화면은 " + md("`/api/plan`") + " 을 직독한다. 문서 본문을 복제하지 않으며 정본은 "
+      + md("`PLAN.md`") + " · " + md("`aibrain/state/STATUS.md`") + " · " + md("`CHANGELOG.md`") + " 다."
+      + (STATE.source === "fixture" ? " 현재 표시 = 파일 내 고정 표본(`plan-fixture`)." : "");
+  }
+  function kpi(k, v, note){
+    return '<div class="kpi"><div class="k">' + esc(k) + '</div><div class="v">' + v
+      + '</div><div class="k" style="margin-top:3px;font-weight:500">' + esc(note) + "</div></div>";
+  }
+  function countOpen(d){
+    var oi = d.open_items || {}, n = 0, i;
+    for(i = 0; i < SECTION_ORDER.length; i++){ n += arr(oi[SECTION_ORDER[i]]).length; }
+    return n;
+  }
+
+  function renderCursor(c){
+    c = c || {};
+    var rows = [
+      ["현재", c.now, true],
+      ["가동", c.running, false],
+      ["다음", c.next, false],
+      ["결정 대기", c.decisions, false]
+    ];
+    el("cursor").innerHTML = rows.map(function(r){
+      var body = (r[1] === null || r[1] === undefined || String(r[1]).length === 0)
+        ? '<span style="color:var(--text-3)">없음</span>' : md(r[1]);
+      return '<div class="crow' + (r[2] ? " lead" : "") + '"><div class="ck">' + esc(r[0])
+        + '</div><div class="cv">' + body + "</div></div>";
+    }).join("");
+  }
+
+  function renderBigPicture(bps){
+    bps = arr(bps);
+    if(!bps.length){ el("bpgrid").innerHTML = '<p class="empty">큰 그림 항목 없음</p>'; return; }
+    el("bpgrid").innerHTML = bps.map(function(bp){
+      var p = bp.progress || {};
+      var done = Number(p.done) || 0;
+      var total = Number(p.total) || arr(bp.items).length;
+      var pct = total > 0 ? Math.round(done / total * 100) : 0;
+      var id = String(bp.id || "");
+      var pid = id.replace(/[^A-Za-z0-9_-]/g, "");
+      return '<section class="bpcard" id="card-' + esc(pid) + '" data-bp="' + esc(pid) + '">'
+        + '<button class="bphead" type="button" aria-expanded="false" aria-controls="body-' + esc(pid) + '">'
+        +   '<div class="bptop"><span class="bpid">' + esc(id) + "</span>"
+        +     '<span class="chip cnt' + (done === 0 ? " zero" : "") + '">' + done + " / " + total + "</span>"
+        +     '<span class="spacer"></span><span class="bpcaret" aria-hidden="true">펼치기</span></div>'
+        +   '<div class="bpgoal">' + md(bp.goal) + "</div>"
+        +   '<div class="bpwhen"><em>완성 기준 — </em>' + md(bp.done_when) + "</div>"
+        +   '<div class="bar' + (done === 0 ? " zero" : "") + '" role="progressbar" aria-valuemin="0" aria-valuemax="'
+        +     total + '" aria-valuenow="' + done + '" aria-label="' + esc(id) + ' 진행 ' + done + " / " + total + '">'
+        +     '<i style="width:' + pct + '%"></i></div>'
+        + "</button>"
+        + '<div class="bpbody" id="body-' + esc(pid) + '">' + itemRows(bp.items) + "</div>"
+        + "</section>";
+    }).join("");
+
+    var heads = document.querySelectorAll("#bpgrid .bphead");
+    for(var i = 0; i < heads.length; i++){
+      heads[i].addEventListener("click", function(){
+        var card = this.parentNode;
+        var nowOpen = card.className.indexOf("open") === -1;
+        setCard(card, nowOpen);
+        if(nowOpen && history.replaceState){
+          history.replaceState(null, "", "#" + card.getAttribute("data-bp"));
+        }
+      });
+    }
+  }
+  function setCard(card, open){
+    card.className = open ? "bpcard open" : "bpcard";
+    var head = card.querySelector(".bphead");
+    head.setAttribute("aria-expanded", open ? "true" : "false");
+    card.querySelector(".bpcaret").textContent = open ? "접기" : "펼치기";
+  }
+
+  function renderSlices(slices){
+    slices = arr(slices);
+    var tl = el("tl");
+    if(!slices.length){
+      tl.innerHTML = '<p class="empty">슬라이스 없음</p>';
+      el("tlPanel").innerHTML = '<p class="empty">표시할 슬라이스가 없다.</p>';
+      return;
+    }
+    tl.innerHTML = slices.map(function(s, i){
+      var st = statusOf(s.status);
+      var sid = String(s.id || ("S" + i)).replace(/[^A-Za-z0-9_-]/g, "");
+      return '<button class="tlstep" role="tab" type="button" data-st="' + st + '" data-i="' + i
+        + '" id="tab-' + esc(sid) + '" aria-selected="false" aria-controls="tlPanel" tabindex="-1">'
+        + '<span class="sline" aria-hidden="true"></span>'
+        + '<span class="sid">' + esc(s.id) + "</span>"
+        + '<span class="stt">' + esc(s.title) + "</span>"
+        + "<span>" + chip(st) + "</span>"
+        + "</button>";
+    }).join("");
+
+    var tabs = [].slice.call(tl.querySelectorAll(".tlstep"));
+    function select(i, focus){
+      for(var k = 0; k < tabs.length; k++){
+        var on = (k === i);
+        tabs[k].setAttribute("aria-selected", on ? "true" : "false");
+        tabs[k].setAttribute("tabindex", on ? "0" : "-1");
+      }
+      if(focus){ tabs[i].focus(); }
+      var s = slices[i], st = statusOf(s.status);
+      el("tlPanel").setAttribute("aria-labelledby", tabs[i].id);
+      el("tlPanel").innerHTML = "<h3>" + esc(s.id) + " · " + esc(s.title) + " " + chip(st) + "</h3>"
+        + '<div class="pnote">' + (s.note ? md(s.note) : '<span style="color:var(--text-3)">내용 없음</span>') + "</div>"
+        + '<div class="papp">승인 · 전제 — ' + (s.approval ? md(s.approval) : "기록 없음") + "</div>";
+    }
+    for(var i = 0; i < tabs.length; i++){
+      tabs[i].addEventListener("click", function(){ select(Number(this.getAttribute("data-i")), false); });
+      tabs[i].addEventListener("keydown", function(ev){
+        var cur = Number(this.getAttribute("data-i")), next = null;
+        if(ev.key === "ArrowRight" || ev.key === "ArrowDown"){ next = (cur + 1) % tabs.length; }
+        else if(ev.key === "ArrowLeft" || ev.key === "ArrowUp"){ next = (cur - 1 + tabs.length) % tabs.length; }
+        else if(ev.key === "Home"){ next = 0; }
+        else if(ev.key === "End"){ next = tabs.length - 1; }
+        if(next !== null){ ev.preventDefault(); select(next, true); }
+      });
+    }
+    var first = 0;
+    for(var j = 0; j < slices.length; j++){
+      if(statusOf(slices[j].status) === "in_progress"){ first = j; break; }
+      if(statusOf(slices[j].status) === "open"){ first = j; break; }
+    }
+    select(first, false);
+  }
+
+  function renderStages(d){
+    var oi = d.open_items || {};
+    var index = {};
+    var i, k, list, sec;
+    for(i = 0; i < SECTION_ORDER.length; i++){
+      sec = SECTION_ORDER[i];
+      list = arr(oi[sec]);
+      for(k = 0; k < list.length; k++){
+        if(list[k] && list[k].id){ index[String(list[k].id)] = {item:list[k], section:sec}; }
+      }
+    }
+    var atlas = {};
+    var as = arr(d.atlas_sections);
+    for(i = 0; i < as.length; i++){ if(as[i] && as[i].id){ atlas[String(as[i].id)] = as[i]; } }
+
+    var claimed = {};
+    el("stages").innerHTML = STAGES.map(function(st, n){
+      var items = [];
+      for(var q = 0; q < st.ids.length; q++){
+        var hit = index[st.ids[q]];
+        if(hit){
+          claimed[st.ids[q]] = true;
+          items.push({id:hit.item.id, title:hit.item.title, status:hit.item.status, section:hit.section});
+        }
+      }
+      var a = atlas[st.atlas];
+      var link = a ? '<a class="stlink" href="' + esc(a.url) + '">지도 → ' + esc(a.title) + "</a>"
+                   : '<span class="stlink" style="color:var(--text-3)">지도 절 미확인 (' + esc(st.atlas) + ")</span>";
+      return '<section class="stage" data-stage="' + n + '">'
+        + '<button class="sthead" type="button" aria-expanded="false" aria-controls="stage-body-' + n + '">'
+        +   '<div class="strow"><span class="stname">' + esc(st.name) + "</span>"
+        +     '<span class="spacer"></span>'
+        +     '<span class="chip cnt' + (items.length === 0 ? " zero" : "") + '">열린 ' + items.length + "</span></div>"
+        +   '<div class="bpwhen" style="margin-top:4px">' + esc(st.sub) + "</div>"
+        + "</button>"
+        + link
+        + '<div class="stbody" id="stage-body-' + n + '">' + itemRows(items) + "</div>"
+        + "</section>";
+    }).join("");
+
+    var heads = document.querySelectorAll("#stages .sthead");
+    for(i = 0; i < heads.length; i++){
+      heads[i].addEventListener("click", function(){
+        var s = this.parentNode;
+        var open = s.className.indexOf("open") === -1;
+        s.className = open ? "stage open" : "stage";
+        this.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    }
+
+    /* 단계에 귀속되지 않은 열린 항목 — 숨기지 않고 수를 드러낸다 */
+    var left = {}, leftTotal = 0;
+    for(i = 0; i < SECTION_ORDER.length; i++){
+      sec = SECTION_ORDER[i];
+      list = arr(oi[sec]);
+      for(k = 0; k < list.length; k++){
+        if(list[k] && list[k].id && !claimed[String(list[k].id)]){
+          left[sec] = (left[sec] || 0) + 1;
+          leftTotal++;
+        }
+      }
+    }
+    var chips = SECTION_ORDER.filter(function(s){ return left[s]; }).map(function(s){
+      return '<span class="chip cnt">' + esc(s) + " " + left[s] + "</span>";
+    }).join(" ");
+    el("unmapped").innerHTML = leftTotal === 0
+      ? "단계 미귀속 열린 항목 0. 단계↔ID 귀속은 이 화면의 고정 매핑이며 항목 본문은 API 직독이다."
+      : '<span>단계 미귀속 열린 항목 <b class="num" style="color:var(--text-2)">' + leftTotal + "</b></span>"
+        + chips + '<a href="#open">열린 항목에서 보기</a>'
+        + '<span style="flex:1 1 100%">단계↔ID 귀속은 이 화면의 고정 매핑이다(계약 <code>plan.v1</code> 에 단계 필드가 없다). 항목 본문·상태는 API 직독.</span>';
+  }
+
+  function renderOpen(d){
+    var oi = d.open_items || {};
+    el("openSecs").innerHTML = SECTION_ORDER.map(function(sec){
+      var list = arr(oi[sec]);
+      return '<details class="sec"><summary>' + esc(SECTION_LABEL[sec] || sec)
+        + ' <span class="chip cnt' + (list.length ? "" : " zero") + '">' + list.length + "</span></summary>"
+        + '<div class="inner">' + itemRows(list) + "</div></details>";
+    }).join("");
+    var first = el("openSecs").querySelector("details.sec");
+    if(first){ first.setAttribute("open", "open"); }
+  }
+
+  function renderDone(list){
+    list = arr(list);
+    el("doneList").innerHTML = list.length
+      ? list.map(function(r){
+          return '<div class="drow"><div class="dd">' + esc(r.date) + '</div><div class="dt">' + md(r.title) + "</div></div>";
+        }).join("")
+      : '<p class="empty">최근 완료 기록 없음</p>';
+  }
+
+  function renderErrors(errs){
+    errs = arr(errs);
+    var b = el("errBanner");
+    if(!errs.length){ b.className = "banner err"; el("errBannerList").innerHTML = ""; return; }
+    el("errBannerHead").textContent = "계획 데이터 경고 " + errs.length + "건";
+    el("errBannerList").innerHTML = errs.map(function(e){
+      return "<li>" + md(typeof e === "string" ? e : (e && (e.message || e.detail)) || JSON.stringify(e)) + "</li>";
+    }).join("");
+    b.className = "banner err on";
+  }
+
+  function render(d, source, why){
+    STATE.data = d; STATE.source = source;
+    var b = el("srcBanner");
+    if(source === "fixture"){
+      el("srcBannerNote").textContent = " — 화면 내용은 이 파일에 박힌 고정 표본이다. 실제 진행과 다를 수 있다.";
+      el("srcBannerWhy").textContent = why || "";
+      b.className = "banner src on";
+    } else {
+      b.className = "banner src";
+      el("srcBannerWhy").textContent = "";
+    }
+    renderHead(d);
+    renderCursor(d.cursor);
+    renderBigPicture(d.big_picture);
+    renderSlices(d.slices);
+    renderStages(d);
+    renderOpen(d);
+    renderDone(d.recent_done);
+    renderErrors(d.errors);
+    applyHash();
+  }
+
+  function applyHash(){
+    var h = (location.hash || "").replace(/^#/, "");
+    if(!h){ return; }
+    var card = document.getElementById("card-" + h.replace(/[^A-Za-z0-9_-]/g, ""));
+    if(card){
+      setCard(card, true);
+      card.scrollIntoView({block:"start"});
+      return;
+    }
+    var sect = document.getElementById(h);
+    if(sect){ sect.scrollIntoView({block:"start"}); }
+  }
+
+  function readFixture(){
+    var node = el("plan-fixture");
+    try { return JSON.parse(node.textContent || node.innerText || "{}"); }
+    catch(e){ return null; }
+  }
+
+  function load(){
+    var fixture = readFixture();
+    var ok = false;
+    function fallback(why){
+      if(ok){ return; }
+      if(fixture){ render(fixture, "fixture", why); }
+      else {
+        el("srcBannerNote").textContent = " — 고정 표본도 읽지 못했다.";
+        el("srcBannerWhy").textContent = why || "";
+        el("srcBanner").className = "banner src on";
+      }
+    }
+    if(typeof fetch !== "function"){ fallback("이 브라우저에 fetch 없음"); return; }
+    fetch("/api/plan", {cache:"no-store", headers:{"Accept":"application/json"}})
+      .then(function(r){
+        if(!r.ok){ throw new Error("HTTP " + r.status + " " + r.statusText); }
+        return r.json();
+      })
+      .then(function(j){
+        if(!j || typeof j !== "object"){ throw new Error("JSON 객체 아님"); }
+        var sv = String(j.schema_version || "");
+        if(sv.indexOf("plan.v1") !== 0){ throw new Error("schema_version 불일치: " + (sv || "없음")); }
+        ok = true;
+        render(j, "api", "");
+      })
+      .catch(function(e){ fallback("GET /api/plan — " + (e && e.message ? e.message : String(e))); });
+  }
+
+  /* ── 부팅: 테마 · 목차 · 해시 ─────────────────────────────────────────── */
+  var key = "kaivros-theme";
+  var root = document.documentElement;
+  try { if(localStorage.getItem(key) === "light"){ root.setAttribute("data-theme", "light"); } } catch(e){}
+  el("themeBtn").onclick = function(){
+    var next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+    if(next === "light"){ root.setAttribute("data-theme", "light"); } else { root.removeAttribute("data-theme"); }
+    try { localStorage.setItem(key, next); } catch(e){}
+  };
+  el("reloadBtn").onclick = function(){ load(); };
+  window.addEventListener("hashchange", applyHash);
+
+  var links = [].slice.call(document.querySelectorAll(".toc a"));
+  var main = el("main");
+  function mark(){
+    var y = main.scrollTop || 0, current = links[0];
+    links.forEach(function(a){
+      var t = document.getElementById(a.getAttribute("href").slice(1));
+      if(t && t.offsetTop - 90 <= y){ current = a; }
+    });
+    links.forEach(function(a){
+      var on = (a === current);
+      a.className = on ? "active" : "";
+      if(on){ a.setAttribute("aria-current", "true"); } else { a.removeAttribute("aria-current"); }
+    });
+  }
+  links.forEach(function(a){
+    a.addEventListener("click", function(ev){
+      var t = document.getElementById(a.getAttribute("href").slice(1));
+      if(!t){ return; }
+      ev.preventDefault();
+      main.scrollTo({top:Math.max(0, t.offsetTop - 14)});
+      if(history.replaceState){ history.replaceState(null, "", a.getAttribute("href")); }
+      mark();
+    });
+  });
+  main.addEventListener("scroll", mark, {passive:true});
+  mark();
+
+  load();
+})();
+</script>
+</body>
+</html>

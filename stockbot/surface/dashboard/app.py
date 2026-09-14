@@ -198,6 +198,7 @@ from stockbot.surface.dashboard.eod_review_reader import EodReviewReader
 from stockbot.surface.dashboard.improvement_reader import ImprovementReader
 from stockbot.surface.dashboard.observation_reader import ObservationReader
 from stockbot.surface.dashboard.ops_reader import OpsReader
+from stockbot.surface.dashboard.plan_reader import PlanReader
 from stockbot.surface.dashboard.portfolio_reader import PortfolioReader
 from stockbot.surface.dashboard.position_narrative_reader import PositionNarrativeReader
 from stockbot.surface.dashboard.progress_reader import ProgressReader
@@ -266,6 +267,9 @@ _DESK_TEMPLATE = Path(__file__).parent / "templates" / "desk.html"
 _DEV_TEMPLATE = Path(__file__).parent / "templates" / "dev.html"
 _PROGRESS_TEMPLATE = Path(__file__).parent / "templates" / "progress.html"
 _ATLAS_TEMPLATE = Path(__file__).parent / "templates" / "atlas.html"
+# 계획 페이지(대표님 2026-09-15) — 큰 계획→세부→완성 목표→현재 위치. 내용 SSOT 는 PLAN.md·
+# aibrain/state/STATUS.md·CHANGELOG.md 세 파일이고 화면은 /api/plan(plan_reader) 만 읽는다.
+_PLAN_TEMPLATE = Path(__file__).parent / "templates" / "stockbotplan.html"
 # 수동 보유 판정이 쓰는 로컬 시세의 신선도 경계(초). 소스가 일봉/분석 스냅샷이라 장중 15분을 넘으면
 # "지금 값"으로 볼 수 없다 — 임계를 넘겨도 값을 숨기지 않고 stale 사실과 나이를 함께 반환한다.
 MANUAL_PRICE_STALE_AFTER_SECONDS = 900
@@ -1015,6 +1019,9 @@ def create_app(
     # SH-8.2(2026-07-21): 계층별 실증 진행 페이지 — 코드/git/실제 산출 파일에서만 도출(read-only·
     # plan.md/PHASES.md 손기록 비참조).
     progress = ProgressReader(_repo_root)
+    # 계획 페이지 판독기(대표님 2026-09-15): PLAN.md·STATUS.md·CHANGELOG.md 직독(60s TTL +
+    # mtime 지문). 계획 내용을 코드·템플릿에 복제하지 않는 것이 이 판독기의 존재 이유다.
+    plan = PlanReader(_repo_root)
     # W13 §3: ``/api/ops`` 5초 서버 캐시. 값 자체는 그대로 내보내고 **재계산만** 아낀다.
     _ops_cache: dict[str, object] = {"payload": None, "at": -1.0}
 
@@ -1146,6 +1153,28 @@ def create_app(
     def atlas() -> HTMLResponse:
         """시스템 지도 — 브리핑·분석·포폴·섀도우·저장·LLM의 코드 경로 미러. 주문·쓰기 능력 0."""
         return HTMLResponse(_ATLAS_TEMPLATE.read_text(encoding="utf-8"))
+
+    @app.get("/plan", response_class=HTMLResponse)
+    def plan_page() -> HTMLResponse:
+        """계획 페이지 — 큰 그림(BP)·슬라이스·열린 항목·현재 커서를 `/api/plan` 에서 읽어 렌더한다.
+
+        셸만 서빙한다(계획 내용 복제 0 · 쓰기·주문 능력 0). 템플릿이 없으면 503 + 사유로 정직하게
+        알린다(빈 화면으로 숨기지 않는다).
+        """
+        try:
+            html = _PLAN_TEMPLATE.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return HTMLResponse(
+                "계획 페이지 템플릿이 없습니다: "
+                f"{_PLAN_TEMPLATE}\n데이터 API 는 /api/plan 에서 그대로 동작합니다.",
+                status_code=503,
+            )
+        return HTMLResponse(html)
+
+    @app.get("/api/plan")
+    def plan_status() -> JSONResponse:
+        """`plan.v1` — PLAN.md §0/§1/§2~§7 · STATUS 커서 · CHANGELOG 최근 절 · 지도 목차 직독."""
+        return JSONResponse(plan.report())
 
     @app.get("/api/desk/methodology")
     def desk_methodology() -> JSONResponse:

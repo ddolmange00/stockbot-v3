@@ -20,6 +20,7 @@
 
 - 앱: `app.py`(`create_app()`·`project_surface_sections()`·`derive_alerts()`·`main()`) — 기동 `scripts/ops/stock_desk.py`.
 - 스냅샷·운영: `surface_reader.py`·`ops_reader.py`·`dev_reader.py`·`progress_reader.py`·`account_reader.py`·`auto_desk_reader.py`.
+- 계획 페이지: `plan_reader.py`(`plan.v1`) — `/plan` 셸 + `/api/plan` 이 `PLAN.md` §0/§1/§2~§7 · `aibrain/state/STATUS.md` 커서 · `CHANGELOG.md` 최근 절 · `templates/atlas.html` h2 를 직독한다(계획 내용 복제 0 · 60s TTL + mtime 지문 · 파일 부재·파싱 0건은 `errors`).
 - 포트폴리오·성과: `portfolio_reader.py`·`shadow_perf_reader.py`·`shadow_reader.py`·`position_narrative_reader.py`·`regime_plan_reader.py`.
 - 측정·판정: `cohort_reader.py`·`improvement_reader.py`·`observation_reader.py`·`eod_review_reader.py`·`direction_grade_reader.py`·`candidate_grade_forward_reader.py`·`core_screen_reader.py`.
 - 리서치·표시 보조: `broker_report_reader.py`·`stock_chart_reader.py`·`universe_reader.py`·`ticker_names.py`·`thesis_prefill.py`.
