@@ -12,3 +12,5 @@
 - `r3-runner-scan-slot.md` — US 스캔 러너 슬롯 이관 조사 (소유 ID: S2-B ③)
 - `r4-progress-surface-layout.md` — 진행상황 표면·계획 SSOT·폴더 구조 조사 (소유 ID: PROJECT_LAYOUT)
 - `safety-audit-s2b.md` — safety-auditor 감사(커밋 5d2c108b) (소유 ID: S2-B 검수)
+- `r5-scan-indicators.md` — 스캔 깔때기·지표 산출 알고리즘 전수(지도 페이지 원료) (소유 ID: atlas)
+- `r6-scenario-manage-data.md` — 시나리오·진입·사이징·관리·리스크·집행·데이터·부족한 것(지도 페이지 원료) (소유 ID: atlas)

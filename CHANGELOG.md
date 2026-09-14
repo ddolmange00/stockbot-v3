@@ -2,6 +2,13 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-15 — 프로젝트 표준 구조 · 커맨더센터 진행상황 연동 · 지도 페이지 알고리즘 전수 (대표님 승인 4건)
+
+- 전역 표준 `~/aibrain/main/instructions/PROJECT_LAYOUT.md`(루트 허용 목록·계획 3파일 PLAN §1/STATUS/CHANGELOG·`docs/research/`·커맨더센터 등록) + PRINCIPLES·CODEX 참조 1줄(aibrain 342d76a).
+- 루트 정리: 스모크 로그 9건·probe 임시 3개·codex 임시물 삭제, `.goal-lock-progress.md` 은퇴, `.gitignore` 보강, PROFILE root 정정. 조사·감사 보고서 12건 → `docs/research/2026-09-15-s2b/`.
+- 커맨더센터(`~/orca/control`, git 외): stockbot 등록 = 루트 6문서 + md 패널(PLAN `## 1.`·STATUS `## 커서`), `surfaces.json` 구 경로 정정 → doctor PASS. `sync_claude_cursor.py --check` 에 PLAN §1 완료 슬라이스 ↔ STATUS 커서 드리프트 검사(+테스트 5건).
+- 지도(`/atlas`): 기존 18절 보존 + 심화 14절(파이프라인·슬롯·데이터 소스 20행·깔때기 11단·지표 산출 전수·점수/등급·시나리오 12가족·진입 상태기계·사이징 체인·관리 18단·리스크 18체인·집행/측정·없는 것·완성 목표), SVG 6, 수치 전부 코드 실측(R5·R6 원료, 30건 재대조). 코드≠의도 항목 20건은 "[계획·미구현]" 으로 표기.
+
 ## 2026-09-15 — S2-B US 파이프라인 단계 일치 완료 (커밋 5d2c108b · 1c19dae3)
 
 - 관리: US 섀도우 격자(arm·TP1·TP2·트레일) → KR `PositionManager.manage` 위임. `us_manage_params` 가 US 장부가 집행 못 하는 4축(피라미딩·스윙 승격·재시나리오·전략 리맵)만 off. stop 관통·계획 target·보유 세션 time-stop 은 US 고유 단. 어떤 사유든 스톱 상향 시 스톱 이하 지정가 leg 회수. 위임으로 US 에 새로 생긴 거동 = giveback 청산·INITIAL_RISK 구조 트레일(KR 파리티 방향).

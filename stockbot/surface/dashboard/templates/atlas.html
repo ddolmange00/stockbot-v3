@@ -93,6 +93,12 @@
   .chip.prior{color:var(--llm);border-color:color-mix(in srgb,var(--llm) 40%,var(--border));background:var(--llm-soft)}
   .chip.meas{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,var(--border));background:var(--ok-soft)}
   .chip.conv{color:var(--text-2);border-style:dashed}
+  .chip.code{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,var(--border));background:var(--ok-soft)}
+  .chip.plan{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,var(--border));background:var(--warn-soft)}
+  .chip.unver{color:var(--llm);border-color:color-mix(in srgb,var(--llm) 40%,var(--border));background:var(--llm-soft);border-style:dashed}
+  .src{font-family:var(--font-num);font-size:10px;color:var(--text-3);white-space:nowrap}
+  .card ul{margin:6px 0 0;padding-left:18px}
+  .card li{margin:4px 0}
   .mnote{border:1px solid var(--border);background:var(--bg-surface-3);border-radius:10px;
     padding:10px 13px;margin:12px 0;font-size:var(--fs-sm);color:var(--text-2);max-width:82ch}
   .mnote b{color:var(--text)}
@@ -155,12 +161,29 @@
       <a href="#data">데이터 저장</a>
       <a href="#realtime">실시간</a>
       <a href="#llm">LLM 위치</a>
+      <div class="group">심화 — 알고리즘 전수</div>
+      <a href="#pipeline">A 파이프라인</a>
+      <a href="#slots">B 프로세스 · 슬롯</a>
+      <a href="#feeds">C 데이터 수집</a>
+      <a href="#funnel">D 스캔 깔때기</a>
+      <a href="#indicators">E 지표 산출</a>
+      <a href="#ranking">F 점수 · 라벨</a>
+      <a href="#scenario">G 시나리오</a>
+      <a href="#entry">H 진입 상태기계</a>
+      <a href="#sizing">I 사이징</a>
+      <a href="#manage">J 포지션 관리</a>
+      <a href="#risk">K 리스크 · 서킷</a>
+      <a href="#execution">L 집행 · 측정</a>
+      <a href="#gaps">M 없는 것</a>
+      <a href="#goal">N 완성 목표</a>
+      <div class="group">마무리</div>
       <a href="#dormant">안 도는 것</a>
     </nav>
     <div class="main">
       <div class="wrap">
         <h1>이 시스템이 실제로 하는 일</h1>
         <p class="sub">문서 의도가 아니라 현재 코드·저장 경로·프로세스 경계다. 숫자는 이 페이지가 지어내지 않는다. 상태 배지는 코드 기본값과 승인 기록 기준이다.</p>
+        <p class="note">기준 커밋 <code>23f0d551</code> · 2026-09-15 · 아래 <b>A~N</b> 심화 절의 수치는 코드 실측이다.</p>
         <div class="m-banner" id="mvBanner" role="status">
           <span id="mvBannerText"></span>
           <div class="paths" id="mvBannerPaths"></div>
@@ -1086,6 +1109,1291 @@
             </tbody>
           </table>
           <p>하루 한두 번 종목을 여는 사용이면 리서치·초안·보유 조언이 실제 체감 LLM이다. 장전 12개 심사와 해석 브리핑은 러너를 켜야 자동으로 돈다. 14b 품질에 만족한다면 클라우드로 갈 이유가 비용이 아니라 속도(종목당 실측 약 3분)뿐이다.</p>
+        </div>
+
+        <h2 id="pipeline">A. 전체 파이프라인 — 한 장</h2>
+        <p class="sub prose">아래 절(A~N)은 이 봇의 알고리즘 전수다. 수치는 전부 현재 코드에서 읽은 값이며, 의도와 코드가 다르면 <b>코드 쪽</b>을 적고 의도는 <span class="chip plan">계획·미구현</span> 으로 분리한다.</p>
+        <div class="legend">
+          <span class="chip code">코드 현재 동작</span>
+          <span class="chip plan">계획·미구현</span>
+          <span class="chip unver">미검증 prior (U)</span>
+        </div>
+        <div class="figure">
+          <svg viewBox="0 0 900 250" role="img" aria-label="수집부터 유니버스 필터, 스카우트, 분류, 스페셜리스트, 랭킹, 후보파일, 시나리오 큐, 진입 감시, 사이징, 집행, 관리, 청산, 저널 측정까지 두 줄로 이어지는 전체 매매 파이프라인 도해">
+            <defs>
+              <marker id="dArrow" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M0 0 L8 4 L0 8 z" class="fg-dot-acc"/>
+              </marker>
+            </defs>
+            <text x="8" y="16" class="fg-t">1행 — 스캔(하루 5~7회 슬롯)</text>
+            <rect x="8" y="24" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="64" y="40" text-anchor="middle" class="fg-tk">수집</text>
+            <text x="64" y="52" text-anchor="middle" class="fg-t">일봉·분봉·호가</text>
+            <rect x="136" y="24" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="192" y="40" text-anchor="middle" class="fg-tk">유니버스·품질</text>
+            <text x="192" y="52" text-anchor="middle" class="fg-t">시총·대금·stale</text>
+            <rect x="264" y="24" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="320" y="40" text-anchor="middle" class="fg-tk">스카우트</text>
+            <text x="320" y="52" text-anchor="middle" class="fg-t">RVOL·레벨근접</text>
+            <rect x="392" y="24" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="448" y="40" text-anchor="middle" class="fg-tk">유형 분류</text>
+            <text x="448" y="52" text-anchor="middle" class="fg-t">7종 가산</text>
+            <rect x="520" y="24" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="576" y="40" text-anchor="middle" class="fg-tk">스페셜리스트</text>
+            <text x="576" y="52" text-anchor="middle" class="fg-t">패턴·레벨·팩터</text>
+            <rect x="648" y="24" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="704" y="40" text-anchor="middle" class="fg-tk">랭킹</text>
+            <text x="704" y="52" text-anchor="middle" class="fg-t">scout+質 rank</text>
+            <rect x="776" y="24" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="832" y="40" text-anchor="middle" class="fg-tk">후보 파일</text>
+            <text x="832" y="52" text-anchor="middle" class="fg-t">top_n 60</text>
+            <line x1="122" y1="42" x2="132" y2="42" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="250" y1="42" x2="260" y2="42" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="378" y1="42" x2="388" y2="42" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="506" y1="42" x2="516" y2="42" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="634" y1="42" x2="644" y2="42" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="762" y1="42" x2="772" y2="42" class="fg-conn" marker-end="url(#dArrow)"/>
+            <path d="M832 60 L832 76 L64 76 L64 96" class="fg-conn" marker-end="url(#dArrow)"/>
+            <text x="8" y="116" class="fg-t">2행 — 매매(러너 틱)</text>
+            <rect x="8" y="124" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="64" y="140" text-anchor="middle" class="fg-tk">시나리오 큐</text>
+            <text x="64" y="152" text-anchor="middle" class="fg-t">12가족 좌표</text>
+            <rect x="136" y="124" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="192" y="140" text-anchor="middle" class="fg-tk">활성화</text>
+            <text x="192" y="152" text-anchor="middle" class="fg-t">조건 7 · RVOL밴드</text>
+            <rect x="264" y="124" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="320" y="140" text-anchor="middle" class="fg-tk">감시·트리거</text>
+            <text x="320" y="152" text-anchor="middle" class="fg-t">추격밴드·강등7</text>
+            <rect x="392" y="124" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="448" y="140" text-anchor="middle" class="fg-tk">리스크</text>
+            <text x="448" y="152" text-anchor="middle" class="fg-t">hard 18체인</text>
+            <rect x="520" y="124" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="576" y="140" text-anchor="middle" class="fg-tk">사이징</text>
+            <text x="576" y="152" text-anchor="middle" class="fg-t">1R·곱수·캡</text>
+            <rect x="648" y="124" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="704" y="140" text-anchor="middle" class="fg-tk">집행</text>
+            <text x="704" y="152" text-anchor="middle" class="fg-t">섀도우 체결 v3</text>
+            <rect x="776" y="124" width="112" height="36" rx="6" class="fg-box"/>
+            <text x="832" y="140" text-anchor="middle" class="fg-tk">관리 18단</text>
+            <text x="832" y="152" text-anchor="middle" class="fg-t">TP·트레일·청산</text>
+            <line x1="122" y1="142" x2="132" y2="142" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="250" y1="142" x2="260" y2="142" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="378" y1="142" x2="388" y2="142" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="506" y1="142" x2="516" y2="142" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="634" y1="142" x2="644" y2="142" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="762" y1="142" x2="772" y2="142" class="fg-conn" marker-end="url(#dArrow)"/>
+            <path d="M832 160 L832 178 L448 178 L448 196" class="fg-conn" marker-end="url(#dArrow)"/>
+            <rect x="336" y="200" width="224" height="34" rx="6" class="fg-box"/>
+            <text x="448" y="214" text-anchor="middle" class="fg-tk">저널 · 코호트 · net R · DSR/PBO</text>
+            <text x="448" y="227" text-anchor="middle" class="fg-t">trade-inert — 매매 입력으로 되돌아가지 않는다</text>
+            <path d="M336 217 L200 217 L200 96" class="fg-acc-d"/>
+            <text x="206" y="196" class="fg-t">사람 판단으로만 전략 개정</text>
+          </svg>
+          <p class="figcap">두 줄은 서로 다른 주기다. 1행(스캔)은 하루 5~7회 <b>슬롯</b>에서 돌고, 2행(매매)은 러너 틱마다 돈다. 측정 결과는 점선으로만 돌아온다 — 코드가 스스로 임계를 바꾸지 않고, 사람이 전략 문서를 고칠 때만 반영된다.</p>
+        </div>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>단계</th><th>무엇을 만드나</th><th>권위</th><th>출처</th></tr></thead>
+            <tbody>
+              <tr><td class="k">수집</td><td>완료봉 일봉·분봉, 호가 스냅샷, 공시·뉴스, 수급</td><td>원료. 판단 없음</td><td class="src">markets/*/sources</td></tr>
+              <tr><td class="k">스캔</td><td>후보 파일(감시 자격 + 좌표 + 태그). <b>매수 신호가 아니다</b></td><td>표시·측정용</td><td class="src">app/scan</td></tr>
+              <tr><td class="k">시나리오</td><td>진입 앵커·구조 스톱·목표·사다리 leg 좌표</td><td><b>진입 권위</b>(큐 in-process)</td><td class="src">scenario/</td></tr>
+              <tr><td class="k">진입</td><td>활성화 판정 → 감시 intent → EntryDecision</td><td>주문 제안</td><td class="src">entry/</td></tr>
+              <tr><td class="k">리스크</td><td>hard block 18체인 · soft penalty</td><td><b>단일 초크포인트</b></td><td class="src">risk/risk_engine.py</td></tr>
+              <tr><td class="k">사이징</td><td>1R 예산 → 수량 → 명목·참여율 캡</td><td>수량 확정</td><td class="src">shared/quant/risk_sizer.py</td></tr>
+              <tr><td class="k">집행</td><td>섀도우 반사실 체결(실주문 잠김)</td><td>발주 유일 지점 2클라이언트</td><td class="src">execution/</td></tr>
+              <tr><td class="k">관리</td><td>18개 분기의 우선순위 격자 → 1개 액션</td><td>보유 중 결정</td><td class="src">position/position_manager.py</td></tr>
+              <tr><td class="k">측정</td><td>TradeEvent → ClosedTrade → net-R 코호트 → DSR/PBO</td><td>trade-inert</td><td class="src">learning/</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="slots">B. 누가 언제 도나 — 프로세스와 슬롯</h2>
+        <p class="sub prose">프로세스 경계는 <b>키 보유</b>로 갈린다. 표면(대시보드·디스코드)은 KIS 키를 한 글자도 갖지 못하도록 부팅 가드가 막는다 — 표면은 구조적으로 주문 능력이 없다.</p>
+        <div class="card">
+          <h3 style="margin-top:0">스캔 슬롯 7개 <span class="chip code">코드</span></h3>
+          <p class="note">한 tick 에 한 슬롯만. 슬롯별 KST 창 · catch-up · 일자별 done 마커 · 3회 실패 give-up. <span class="src">[app/runner.py _SCAN_SLOTS]</span></p>
+          <table class="dense">
+            <thead><tr><th>슬롯</th><th>KST</th><th>프로파일</th><th>성격</th></tr></thead>
+            <tbody>
+              <tr><td class="k">premarket_early</td><td>06:30</td><td>PREMARKET</td><td>장전 1차(새벽 아카이브 가용성 미검증)</td></tr>
+              <tr><td class="k">premarket</td><td>08:00</td><td>PREMARKET</td><td>장전 본 스캔</td></tr>
+              <tr><td class="k">orb0906</td><td>09:06</td><td>INTRADAY</td><td>오프닝 레인지 확정 직후</td></tr>
+              <tr><td class="k">intraday1</td><td>10:00</td><td>INTRADAY</td><td>장중 재스캔</td></tr>
+              <tr><td class="k">intraday2</td><td>11:30</td><td>INTRADAY</td><td>점심 진입 억제 창 시작점</td></tr>
+              <tr><td class="k">measurement</td><td>16:10</td><td>MEASUREMENT</td><td>측정 전용(소형주 포함, top_n 30)</td></tr>
+              <tr><td class="k">us_premarket</td><td>21:00~21:45</td><td>US_PREMARKET</td><td><b>자식 프로세스</b>(<code>stockbot.app.us_scan_runner</code>, timeout 2400s). NYSE 개장일만. exit 0 이어도 산출 파일이 안 바뀌면 실패 처리</td></tr>
+            </tbody>
+          </table>
+          <p class="note">스캔 프로파일은 3종이 가동한다 — <code>PREMARKET_DAILY</code>(일봉만) · <code>INTRADAY_HOT</code>(일봉+분봉+호가) · <code>CLOSE_REVIEW</code>(일봉만). NXT 프리/애프터 2종은 <code>runnable=False</code>. <span class="src">[markets/kr/scan_profile.py]</span></p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">KR 세션 상수 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>구간</th><th>KST</th><th>의미</th></tr></thead>
+            <tbody>
+              <tr><td class="k">연속매매</td><td>09:00 – 15:20</td><td>체결 관측 유효 구간</td></tr>
+              <tr><td class="k">아침 프라임</td><td>09:00 – 09:30</td><td>D-3 섹터 caution 적용 창</td></tr>
+              <tr><td class="k">점심 억제</td><td>11:30 – 13:00</td><td>즉시 추격 → 대기로 강등</td></tr>
+              <tr><td class="k">EOD 하드컷</td><td><b>15:19</b></td><td>단타(eod_flatten) 강제 청산. 근거 = 마감 동시호가 구간 반전 −0.0267%</td></tr>
+              <tr><td class="k">일봉 확정</td><td>15:30</td><td>이 시각 이후 당일 일봉이 완료봉</td></tr>
+              <tr><td class="k">관리 윈도우 종점</td><td>15:40</td><td>이 밖이면 관리·체결·보유봉 가산 전부 없음</td></tr>
+            </tbody>
+          </table>
+          <p class="note">관리 세션 게이트는 2026-08-03 자정 오청산 실사고의 수리다 — 달력 자정마다 +1 되는 유령 거래일이 TIME_STOP 을 오발화시켰다. <span class="src">[app/runtime/shadow_lifecycle.py]</span></p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">EOD 배치 5종 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>스크립트</th><th>슬롯(KST)</th><th>산출</th></tr></thead>
+            <tbody>
+              <tr><td class="k">run_eod_verdict</td><td>16:00</td><td>당일 장전 reject 코호트의 forward verdict → over-filter 리포트</td></tr>
+              <tr><td class="k">run_eod_review</td><td>16:10</td><td>로컬 LLM 매매 회고 브리핑(verdict 슬롯 완료 후)</td></tr>
+              <tr><td class="k">run_daily_digest</td><td>16:20</td><td>당일 청산 집계 — 건수·전략별 net-R(gross 병기)·종목 복기·거버너 스냅샷</td></tr>
+              <tr><td class="k">run_eod_cohort</td><td>03:00</td><td><code>cohort_report_&lt;date&gt;.json</code> — setup_archetype 별 net-R 누적</td></tr>
+              <tr><td class="k">run_retention</td><td>수동/스케줄</td><td>닫힌 저널 90일 후 gzip(<b>삭제 금지</b>) · 로그 age 컷 · 미참조 revision 정리. <code>--apply</code> 없으면 dry-run</td></tr>
+            </tbody>
+          </table>
+          <p class="note">전부 READ-ONLY 다 — 로컬 jsonl 읽기 + 리포트 쓰기이며 KIS·계좌·주문에 접촉하지 않는다. 현행 실행 경로는 Windows 분석 워커의 in-process 슬롯이다.</p>
+        </div>
+
+        <h2 id="feeds">C. 데이터 수집과 처리</h2>
+        <p class="sub prose">규율 하나가 이 절 전체를 지배한다 — <b>stale · corrupt · 누락봉을 0이나 빈 상태로 강등하지 않는다.</b> 못 쟀으면 사유 코드를 싣고 그 축을 빼며, 커버리지로 정규화한다.</p>
+        <div class="card">
+          <h3 style="margin-top:0">영속 계층 <span class="chip code">코드</span> <span class="src">[shared/paths.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>경로</th><th>성격</th></tr></thead>
+            <tbody>
+              <tr><td class="k">data/state</td><td>시나리오 큐 · 워치리스트 · 북 · kill_switch · trading_arm (재기동 복구용)</td></tr>
+              <tr><td class="k">data/ledger</td><td>체결 · 포지션 · realized 원장</td></tr>
+              <tr><td class="k">data/learning</td><td>thesis · 측정 · forward 학습 저널</td></tr>
+              <tr><td class="k">data/observe</td><td>스캔 산출 · reject · factor 관측</td></tr>
+              <tr><td class="k">data/inbox</td><td>대표님이 넣은 원본 자산(증권사 리포트 PDF). 봇이 지우지 않고 처리 후 <code>processed/</code> 이동만</td></tr>
+              <tr><td class="k">data/knowledge</td><td>지식 원장</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">소스 20행 — 수집 주기 · 저장 · 신선도 규칙</h3>
+          <table class="dense">
+            <thead><tr><th>소스</th><th>주기·트리거</th><th>신선도 / look-ahead 규칙</th></tr></thead>
+            <tbody>
+              <tr><td class="k">KIS KR 시세·호가</td><td>러너 틱(idle 기본 120s, 범위 10~300s)</td><td>스냅샷 age 초과 → <code>data_ok=false</code>. 단 <b>스톱 아래면 청산은 허용</b>(비대칭)</td></tr>
+              <tr><td class="k">KIS KR 분봉/일봉</td><td>지표 요청 시</td><td><b>완료봉만</b>. <code>intraday_bars_degraded</code> 면 분봉 swing_low 폐기</td></tr>
+              <tr><td class="k">KRX/pykrx 아카이브 일봉</td><td>스캔 슬롯 · 백필</td><td><code>daily_series_integrity</code> 로 "있어야 할 봉이 있나" 판정. 15:30 이후 당일 일봉 확정</td></tr>
+              <tr><td class="k">KRX 유니버스</td><td>스캔 시</td><td>시총 하한 1,000억 KRW</td></tr>
+              <tr><td class="k">KR 유동성 하한 재교정</td><td>월 경계</td><td>원장 mtime 감시로 <b>장중 재판독</b></td></tr>
+              <tr><td class="k">DART 공시</td><td>심볼당 300s · 패스당 심볼당 1콜 캐시</td><td><span class="chip plan">계획·미구현</span> 접수 시각 없는 당일 공시를 00:00 으로 stamp = <b>룩어헤드</b>. DAT-11 미수리</td></tr>
+              <tr><td class="k">Naver 뉴스</td><td>300s 폴</td><td>velocity 는 <b>트리거가 아니다</b> — 관측 라벨로만(텍스트 감성 오탐 차단)</td></tr>
+              <tr><td class="k">ECOS(한국은행) 매크로</td><td>미확인</td><td>append-only point-in-time — 관측 이후 값으로 과거 덮어쓰기 금지</td></tr>
+              <tr><td class="k">KR 시장 컨텍스트 폴백</td><td>300s</td><td>fingerprint 로 실질 변화 판정</td></tr>
+              <tr><td class="k">yfinance US 일봉</td><td>21:00 KST 자식 프로세스(timeout 2400s)</td><td><b>구조적 WARN</b>(비공식 API). 룩어헤드 컷 = US 품질 게이트</td></tr>
+              <tr><td class="k">NASDAQ 유니버스</td><td>스캔 시</td><td>시총 3억 USD · 20일 ADV ≥ 1,000만 USD</td></tr>
+              <tr><td class="k">KIS US 시세</td><td><code>US_SHADOW_POLL_SEC</code> 기본 10.0s</td><td><b>REGULAR 세션 관측만</b> 판정에 사용. 장외 폴은 mark 만 갱신</td></tr>
+              <tr><td class="k">SEC EDGAR 12종</td><td>최소 호출 간격 0.10s</td><td>—</td></tr>
+              <tr><td class="k">FRED / 공식 매크로</td><td>미확인</td><td>append-only PIT</td></tr>
+              <tr><td class="k">VIX 기간구조</td><td>최소 재fetch 1,800s</td><td>—</td></tr>
+              <tr><td class="k">AAII 심리</td><td>최소 재fetch 21,600s(6h)</td><td>facts stale 8일</td></tr>
+              <tr><td class="k">Yahoo FX(USD/KRW)</td><td>틱</td><td><b>환율 미확보·낡음 = 등록 자체 보류</b>(<code>fx_stale</code>)</td></tr>
+              <tr><td class="k">토스 실계좌</td><td>live 90s / idle 300s</td><td>read-only. 주문 endpoint 금지</td></tr>
+              <tr><td class="k">데스크 관심종목 시세</td><td>base 15s · active 7s</td><td>REST 한계 정직 표기</td></tr>
+              <tr><td class="k">실시간 1분봉(WS)</td><td>WebSocket</td><td>현지 시각·정규장·순서·중복 정합 검증. <b>러너 상시 배선 미확인</b></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="mnote">
+          <b>품질 판정은 두 축을 분리 보고한다.</b> CORRUPT(비유한 · 가격 ≤0 · high&lt;low · high&lt;open · low&gt;close · ATR&lt;0 등) 과 STALE(최신봉 날짜가 최신 완료 세션과 <b>정확히 일치하지 않음</b> — 과거·미래 모두) 을 각각 모아 낸다. 구 버전은 corrupt 만 실어 stale 이 조용히 통과했다. 스캔 verdict 우선순위는 CORRUPT &gt; STALE &gt; OK. <span class="src">[market_data/gates/data_quality_gate.py]</span>
+        </div>
+        <h2 id="funnel">D. 스캔 깔때기 — 11단계</h2>
+        <p class="sub prose">깔때기의 목적은 <b>뒤 단계의 계산비를 감당할 후보만 남기는 것</b>이다. 앞 단계는 전부 이진 컷이고, 순서를 정하는 것은 마지막 랭킹뿐이다.</p>
+        <div class="figure">
+          <svg viewBox="0 0 900 300" role="img" aria-label="유니버스 원료부터 시총 거래대금 필터, 데이터 품질 게이트, 스카우트, 유형분류, 엔진라우팅, 스페셜리스트, 패밀리집계, 랭킹, 패밀리균형 재배치, 후보파일 기록까지 11단계가 폭이 좁아지는 깔때기 도해">
+            <rect x="60" y="14" width="780" height="22" rx="4" class="fg-box"/>
+            <text x="450" y="29" text-anchor="middle" class="fg-tk">① 유니버스 일봉 — 완료봉 ≥ 21, 캘린더 60일 조회</text>
+            <rect x="110" y="42" width="680" height="22" rx="4" class="fg-box"/>
+            <text x="450" y="57" text-anchor="middle" class="fg-t">② 시총 ≥ 1,000억 KRW</text>
+            <rect x="150" y="70" width="600" height="22" rx="4" class="fg-box"/>
+            <text x="450" y="85" text-anchor="middle" class="fg-t">③ 거래대금 ≥ 50억 KRW (월별 재교정 원장 = 28.07억)</text>
+            <rect x="185" y="98" width="530" height="22" rx="4" class="fg-box"/>
+            <text x="450" y="113" text-anchor="middle" class="fg-t">④ 데이터 품질 — CORRUPT · STALE 제외</text>
+            <rect x="225" y="126" width="450" height="22" rx="4" class="fg-box"/>
+            <text x="450" y="141" text-anchor="middle" class="fg-tk">⑤ 스카우트 — RVOL ≥ 1.5 ∧ scout_score ≥ 40</text>
+            <rect x="265" y="154" width="370" height="22" rx="4" class="fg-box"/>
+            <text x="450" y="169" text-anchor="middle" class="fg-t">⑥ 후보 유형 분류(7종, 가산적)</text>
+            <rect x="295" y="182" width="310" height="22" rx="4" class="fg-box"/>
+            <text x="450" y="197" text-anchor="middle" class="fg-t">⑦ 엔진 라우팅 → ⑧ 스페셜리스트 실행</text>
+            <rect x="325" y="210" width="250" height="22" rx="4" class="fg-box"/>
+            <text x="450" y="225" text-anchor="middle" class="fg-t">⑨ family 집계 — 산출은 전부 빈 값</text>
+            <rect x="350" y="238" width="200" height="22" rx="4" class="fg-box"/>
+            <text x="450" y="253" text-anchor="middle" class="fg-tk">⑩ 랭킹 + family 균형 재배치</text>
+            <rect x="375" y="266" width="150" height="22" rx="4" class="fg-zone"/>
+            <text x="450" y="281" text-anchor="middle" class="fg-tk">⑪ 후보 파일 top_n 60</text>
+            <text x="8" y="29" class="fg-t">전 종목</text>
+            <text x="8" y="141" class="fg-t">저가 스크린</text>
+            <text x="8" y="225" class="fg-t">정밀 판정</text>
+            <text x="8" y="281" class="fg-t">기록</text>
+          </svg>
+          <p class="figcap">폭이 각 단계의 통과 규모를 개념적으로 나타낸다(실측 종목 수가 아니다). ⑨ 칸이 좁아 보이지만 실제로는 <b>아무 값도 만들지 않는다</b> — family 8축 생산자가 없어 전 후보의 8축이 0이다(§F).</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">단계별 판정식·임계 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>단계</th><th>시간봉 · 봉 수</th><th>판정식</th><th>임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">유니버스 원료</td><td>일봉 · 완료봉 ≥ 21 (캘린더 60일)</td><td>ATR14=Wilder, avg_vol20=최신 제외 직전 20봉 평균, rvol=최신봉 거래량 ÷ avg_vol20</td><td>ATR ≤ 0 · avg_vol ≤ 0 이면 종목 제외</td></tr>
+              <tr><td class="k">시총</td><td>일봉 최신 완료봉</td><td><code>market_cap_krw ≥ min</code></td><td><b>1,000억 원</b></td></tr>
+              <tr><td class="k">거래대금</td><td>일봉 최신 완료봉 공식 ACC_TRDVAL</td><td><code>turnover ≥ min</code></td><td>고정 <b>50억 원</b> / 재교정 적용 시 원장값</td></tr>
+              <tr><td class="k">유동성 하한 재교정</td><td>최근 <b>20세션</b>(최소 10세션 · 세션 횡단면 ≥ 500종목)</td><td>시총적격 코호트의 <b>분위 0.6513</b>(세션별 분위의 중앙값), <code>[10억, 50억]</code> 클램프</td><td>실적용값 <b>2,807,045,030원</b> (2026-09-06 산출, 표본 08-04~09-01)</td></tr>
+              <tr><td class="k">가격 밴드</td><td>—</td><td><b>폐지</b>(2026-07-14) — 고가 우량주가 조용히 빠지던 문제</td><td>없음</td></tr>
+              <tr><td class="k">품질 CORRUPT</td><td>최신봉 1개</td><td>비유한 ∨ OHLC ≤ 0 ∨ volume &lt; 0 ∨ high &lt; low ∨ high &lt; open ∨ high &lt; close ∨ low &gt; open ∨ low &gt; close ∨ ATR &lt; 0 ∨ avg_vol &lt; 0</td><td>하나라도 참 → 제외</td></tr>
+              <tr><td class="k">품질 STALE</td><td>최신봉 날짜</td><td>기대 거래일과 <b>정확 일치</b> 요구(과거·미래 모두 stale)</td><td>불일치 → 제외</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">스카우트 — 실제로는 <b>2축</b>뿐이다 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>항목</th><th>시간봉 · 봉 수</th><th>산출식</th><th>임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">rvol_score</td><td>일봉 · 최신 1봉 ÷ 직전 20봉 평균</td><td><code>min(rvol / 10, 1) × 100</code></td><td>10배 RVOL 에서 100점 상한</td></tr>
+              <tr><td class="k">level_proximity_score</td><td>일봉 + 당일</td><td>레벨 후보 = prior_high · prior_low · vwap · premarket_high · premarket_low. 각각 <code>dist_atr = |close − level| ÷ ATR14</code>, <code>proximity = max(0, (2 − dist_atr) ÷ 2) × 100</code>, <b>최댓값</b> 채택</td><td>0.5 ATR 이내 ≈ 100점, 2 ATR 에서 0점</td></tr>
+              <tr><td class="k">scout_score</td><td>—</td><td><code>0.50 × rvol_score + 0.50 × level_score</code></td><td><b>≥ 40.0</b> 통과</td></tr>
+              <tr><td class="k">RVOL 하한</td><td>일봉</td><td><code>rvol ≥ min_rvol</code></td><td><b>1.5</b></td></tr>
+              <tr><td class="k">구조 구제(A-scout)</td><td>일봉</td><td><code>level_score ≥ 70</code> 이면 RVOL 하한 완화</td><td>완화 하한 <b>1.0</b></td></tr>
+            </tbody>
+          </table>
+          <div class="mnote"><b>의도와 코드의 차이.</b> 구조 문서의 SCOUT 설명은 "RVOL · ATR · 레벨 근접 · <b>뉴스 존재</b>" 4축이지만, 실제 <code>run_scout</code> 은 RVOL 과 레벨근접 2축만 계산한다. 뉴스는 스카우트가 아니라 상위 후보에만 붙는 enrich 계층(<code>news_velocity</code>)이다. <span class="chip plan">문서 의도만</span></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">후보 유형 7종 — 가산적 분류 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>유형</th><th>조건</th><th>임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">EVENT_DRIVEN</td><td><code>rvol ≥ rvol_event_min</code></td><td><b>5.0</b></td></tr>
+              <tr><td class="k">GAP_FOLLOW</td><td><code>|시가 − 전일종가| ÷ 전일종가 ≥ gap_pct</code> <b>AND</b> 시가가 전일 레인지 밖</td><td><b>1%</b></td></tr>
+              <tr><td class="k">INTRADAY_MOMENTUM</td><td><code>rvol ≥ 2.0</code> AND GAP_FOLLOW 아님</td><td><b>2.0</b></td></tr>
+              <tr><td class="k">INTRADAY_ORB</td><td><code>rvol ≥ 1.5</code></td><td><b>1.5</b></td></tr>
+              <tr><td class="k">INTRADAY_VWAP</td><td><code>|close − vwap| ÷ vwap &lt; 0.005</code></td><td><b>0.5%</b></td></tr>
+              <tr><td class="k">SWING_BREAKOUT</td><td><code>|close − prior_high| ≤ ATR14 × 0.5</code></td><td><b>0.5 ATR</b></td></tr>
+              <tr><td class="k">SWING_PULLBACK</td><td><code>level_proximity_score ≥ 50</code> AND prior_low 존재</td><td><b>50.0</b></td></tr>
+            </tbody>
+          </table>
+          <p class="note">복수 유형이 동시에 성립한다. 선언 순서로 정렬해 첫 항목이 primary 가 된다. 어느 규칙에도 안 걸리면 <b>빈 리스트가 정직한 결과</b>이며(2026-09-03 173건 중 2건), 활성화 계층이 <code>UNCLASSIFIED_TYPE</code> 로 정규화한다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">US 깔때기의 차이 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>항목</th><th>KR</th><th>US</th></tr></thead>
+            <tbody>
+              <tr><td class="k">유니버스 컷</td><td>시총 1,000억 ∧ 거래대금 50억</td><td>구조 컷만 — <b>ETF 제외 · Test Issue 제외</b>(시총 컷 없음)</td></tr>
+              <tr><td class="k">유동성 게이트</td><td>일 거래대금 절대값</td><td><code>close ≥ $1.0</code> ∧ <b>ADV20 ≥ $10M</b></td></tr>
+              <tr><td class="k">품질</td><td>corrupt/stale 병렬 수집, 날짜 정확 일치</td><td>완료봉 look-ahead 컷 + 최신 완료세션 일치 + 최소 <b>21봉</b> + 중간 구멍(세션 갭 &gt; 5+4일) 거부</td></tr>
+              <tr><td class="k">스카우트</td><td>RVOL 0.5 + 레벨근접 0.5</td><td><b>6신호 횡단면 percentile 가중평균</b> — momentum_12_1 w=2.0 · vol_126(역순) w=2.0 · rvol_20 w=1.0 · high_52w_prox w=1.0 · sector_rs w=1.0 · eod_continuation w=0.5 · liquidity w=0.5 · intraday w=0.0</td></tr>
+              <tr><td class="k">결측 처리</td><td>available-weight 재정규화(coverage 0.60 게이트)</td><td>분자·분모 동시 제외(neutral omission), 페널티 없음</td></tr>
+              <tr><td class="k">유형 임계</td><td>rvol 5 / 2 / 1.5, gap 1%, vwap 0.5%</td><td>trend percentile ≥ 70 → SWING_TREND · 52w 근접 ≥ 0.95 → SWING_BREAKOUT · RVOL ≥ 2.0 ∧ 종가수익률 ≥ 2.0% → EVENT_DRIVEN · <code>|수익률| ≥ 40%</code> = 기업행위 의심 제외</td></tr>
+              <tr><td class="k">장중 임계</td><td>ORB 5분 · 추격 1.0% · 눌림 2.0%</td><td>갭업 2.0% · 갭유지 버퍼 1.0% · 시가대비 모멘텀 2.0% · 투영 RVOL 2.0 · 세션고가 근접 1.0%</td></tr>
+              <tr><td class="k">기록 폭</td><td>top_n <b>60</b>(측정 스캔 30), 분봉 fetch = top_n + 5</td><td>top_n <b>25</b>(swing 20 · event 5), 분봉 prior 상위 10 → 실제 5, 팩터 횡단면 500, 팩터 이력 700 캘린더일</td></tr>
+              <tr><td class="k">섹터 RS 지평</td><td>provider 주입</td><td><b>21세션</b>(약 1개월)</td></tr>
+              <tr><td class="k">검색식 층</td><td>SCREENER 15종</td><td><b>없음</b> → 등급 SCREENER 축이 구조적 결측</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="indicators">E. 지표 산출 알고리즘 전수</h2>
+        <p class="sub prose">이 절이 "논리적이고 타당한가"의 본체다. 각 지표가 <b>어떤 시간봉에서, 몇 개의 봉으로, 어떤 식으로</b> 나오고 <b>누가 소비하는지</b>를 전부 적는다. 못 구하면 0이 아니라 <b>None</b> 이고, None 은 그 축을 빼는 것으로 처리한다.</p>
+
+        <h3>E-1. 커널 수학 <span class="chip code">코드</span> <span class="src">[market_data/indicators/daily_indicators.py]</span></h3>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>지표</th><th>시간봉 · 봉 수</th><th>산출식</th><th>None 조건</th><th>소비자</th></tr></thead>
+            <tbody>
+              <tr><td class="k">ATR (Wilder)</td><td>일봉(호출자에 따라 1분봉) · period+1 이상, 기본 <b>14</b></td><td><code>TR = max(H−L, |H−PC|, |L−PC|)</code>. seed = 처음 14 TR 의 SMA, 이후 <code>ATR = (ATR×13 + TR) ÷ 14</code></td><td>봉 부족 · 비유한 · 결과 ≤ 0</td><td>스윙 탐지 · 전 패턴 · 사이징 · 레벨 tol</td></tr>
+              <tr><td class="k">avg_volume (RVOL 분모)</td><td>일봉 · 기본 <b>20</b> 완료봉</td><td>직전 window 거래량 산술평균(최신봉 제외)</td><td>표본 부족 · 음수 · 평균 ≤ 0</td><td>RVOL · 스카우트</td></tr>
+              <tr><td class="k">RSI (Wilder)</td><td>일봉 · period+1, 기본 <b>14</b> (Connors 계열은 2)</td><td>평균상승/평균하락 Wilder RMA → <code>100 − 100 ÷ (1+RS)</code>. 손실 0 → 100, 평탄 → 50</td><td>종가 부족 · 비유한</td><td>과매도 · 눌림 · CRR · 꼬리반전 · 과열 감쇠</td></tr>
+              <tr><td class="k">SMA</td><td>일봉 · 호출자 지정(KR 관례 5/20/60/120/240)</td><td>최근 window 종가 산술평균</td><td>표본 부족 · 비유한 · ≤ 0</td><td>MA 레벨 · 추세 · 패턴</td></tr>
+              <tr><td class="k">Bollinger</td><td>일봉 · window <b>20</b>, k = <b>2.0</b>(모집단 std)</td><td><code>mid = SMA20</code>, <code>upper/lower = mid ± 2σ</code></td><td>표본 부족</td><td>BB 스퀴즈</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>E-2. 스윙 피벗 — 모든 구조 판정의 뿌리 <span class="chip code">코드</span> <span class="src">[structure/swings.py]</span></h3>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>파라미터</th><th>값</th><th>의미</th></tr></thead>
+            <tbody>
+              <tr><td class="k">atr_period</td><td>14</td><td>반전 임계용 ATR</td></tr>
+              <tr><td class="k">reversal_min_pct</td><td><b>0.04</b></td><td>최소 반전폭 4%</td></tr>
+              <tr><td class="k">reversal_atr_mult</td><td><b>2.0</b></td><td>ATR 기반 반전폭 배수</td></tr>
+              <tr><td class="k">min_leg_bars</td><td><b>3</b></td><td>극점 이후 최소 경과 봉 수</td></tr>
+            </tbody>
+          </table>
+          <p>반전 임계 = <code>max(0.04, 2.0 × ATR14 ÷ close)</code> 이고 <b>인과적</b>이다 — 해당 인덱스까지의 봉만 쓴다. 확정 규칙은 상승 중 <code>close ≤ 극고 × (1 − 임계)</code> 이고 <code>index − 극고인덱스 ≥ 3</code> 이면 그 극고를 확정 스윙고로 방출하고 방향을 반전한다(하락 대칭). <b>미확정 진행 중 leg 는 절대 방출하지 않는다</b> — 이것이 look-ahead 차단 지점이다.</p>
+          <p class="note">피벗 거래량 강도 = 피벗봉 거래량 ÷ 직전 20봉 평균(피벗 제외). 주봉 스윙은 같은 detector 를 <code>min_leg_bars=3</code>(주 단위)로 재사용하고, 분봉(진입 시간봉) 스윙은 <code>reversal_min_pct=0.015 · atr_mult=2.0 · min_leg_bars=5 · atr_period=14</code> 로 돌린다.</p>
+        </div>
+
+        <h3>E-3. 지지·저항 producer 6종과 병합기</h3>
+        <div class="figure">
+          <svg viewBox="0 0 900 230" role="img" aria-label="주봉스윙 이동평균 피보나치 추세선 매물대 밸류에어리어 여섯 소스가 만든 레벨을 ATR 절반 허용오차로 묶어 하나의 지지 존을 만들고 존 강도와 중심을 가중평균으로 계산하는 레벨맵 도해">
+            <text x="8" y="18" class="fg-tk">레벨 소스 6종 → 클러스터 → 존</text>
+            <line x1="120" y1="186" x2="880" y2="186" class="fg-path"/>
+            <text x="120" y="204" class="fg-t">저가</text>
+            <text x="860" y="204" class="fg-t">고가</text>
+            <text x="8" y="44" class="fg-t">주봉 스윙 (가중 3.0)</text>
+            <line x1="300" y1="36" x2="300" y2="186" class="fg-lvl"/>
+            <circle cx="300" cy="40" r="3.5" class="fg-dot-acc"/>
+            <text x="8" y="66" class="fg-t">일봉 구조 (2.0)</text>
+            <line x1="318" y1="58" x2="318" y2="186" class="fg-lvl"/>
+            <circle cx="318" cy="62" r="3.5" class="fg-dot-acc"/>
+            <text x="8" y="88" class="fg-t">매물대 · POC (2.0)</text>
+            <line x1="286" y1="80" x2="286" y2="186" class="fg-lvl"/>
+            <circle cx="286" cy="84" r="3.5" class="fg-dot-acc"/>
+            <text x="8" y="110" class="fg-t">이동평균 (1.5)</text>
+            <line x1="330" y1="102" x2="330" y2="186" class="fg-lvl"/>
+            <circle cx="330" cy="106" r="3.5" class="fg-dot-acc"/>
+            <text x="8" y="132" class="fg-t">추세선 (1.5)</text>
+            <line x1="560" y1="124" x2="560" y2="186" class="fg-lvl"/>
+            <circle cx="560" cy="128" r="3.5" class="fg-dot-ok"/>
+            <text x="8" y="154" class="fg-t">피보나치 (1.0)</text>
+            <line x1="700" y1="146" x2="700" y2="186" class="fg-lvl"/>
+            <circle cx="700" cy="150" r="3.5" class="fg-dot-ok"/>
+            <rect x="280" y="164" width="56" height="22" class="fg-zone"/>
+            <text x="308" y="158" text-anchor="middle" class="fg-tk">존</text>
+            <line x1="280" y1="196" x2="336" y2="196" class="fg-acc"/>
+            <text x="344" y="200" class="fg-t">클러스터 허용오차 = 0.5 × ATR (첫값 기준 greedy)</text>
+            <line x1="308" y1="164" x2="308" y2="152" class="fg-acc-d"/>
+            <text x="352" y="146" class="fg-t">center = Σ(price × weight) ÷ Σweight</text>
+            <text x="352" y="132" class="fg-t">강도 = Σ(멤버 가중) + 0.5 × (고유 소스계열 수 − 1)</text>
+            <text x="352" y="118" class="fg-t">존 폭 하한 = 0.25 × ATR · 존 TF = 멤버 중 최장</text>
+            <line x1="560" y1="180" x2="700" y2="180" class="fg-lvl"/>
+            <text x="566" y="176" class="fg-t">멀리 떨어진 레벨은 묶이지 않는다 — 단독 존</text>
+          </svg>
+          <p class="figcap">가로축은 가격이다. 여섯 소스가 낸 레벨을 <b>ATR 절반</b> 안에서만 묶고, 묶인 존의 중심은 소스 가중평균으로 정한다. 서로 다른 계열이 한 자리에 겹칠수록 강도가 올라간다 — 이것이 "지지가 두껍다"의 코드상 정의다.</p>
+        </div>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>producer</th><th>시간봉 · 윈도우</th><th>산출식</th><th>임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">주봉 스윙</td><td>주봉(일봉 집계, 진행 주 드롭) · <b>≥ 20주</b></td><td>확정 주봉 스윙 중 현재가 아래 최고 low = 지지, 위 최저 high = 저항</td><td><code>swing_n=3</code>, <code>min_weeks=20</code></td></tr>
+              <tr><td class="k">이동평균</td><td>일봉 · <b>5 · 20 · 60 · 120 · 224</b> 종가 SMA</td><td>현재가 아래 strict 최근접 MA = 지지, 위 strict 최근접 = 저항(동가 제외)</td><td>근접 게이트 <code>|price − MA| ≤ 2.0 × ATR14</code></td></tr>
+              <tr><td class="k">피보나치</td><td>일봉 · 최근 확정 스윙 low → 그 뒤 마지막 확정 high</td><td>되돌림 = <code>high − span × r</code>, 확장 = <code>low + span × r</code></td><td>되돌림 <b>0.382 / 0.5 / 0.618</b>, 확장 <b>1.272 / 1.618</b>, 임펄스 진폭 <code>span ≥ 3.0 × ATR14</code></td></tr>
+              <tr><td class="k">빗각(추세선)</td><td>일봉 · 최근 <b>120봉</b>(최소 20봉)</td><td>동측 스윙 피벗 쌍으로 직선을 만들고 터치·관통을 평가한 뒤 현재 인덱스로 투영</td><td>터치 허용오차 <code>0.25 × ATR14</code> · 최소 터치 <b>3</b> · 관통비율 ≤ <b>0.1</b> · 방향 정합</td></tr>
+              <tr><td class="k">매물대(VAP)</td><td>일봉 · 최근 <b>120일</b>(최소 60봉)</td><td>각 봉 거래량을 <code>[low, high]</code> 에 균등 분배한 히스토그램에서 현재가 <b>위</b>의 local-max peak</td><td>bin 폭 <code>max(0.5×ATR, price×0.005)</code> · peak = overhead 평균 bin 거래량 × <b>1.5</b> · HEAVY = 강도 ≥ <b>0.15</b> ∧ 거리 ≤ <b>1.0 ATR</b> ∧ 기여 세션 ≥ <b>3</b></td></tr>
+              <tr><td class="k">거래량 Value Area</td><td>일봉 · 같은 120일 VAP</td><td>POC(최대 bin) 중심으로 총거래량 <b>70%</b> 포함 구간</td><td><code>value_area_fraction = 0.70</code></td></tr>
+              <tr><td class="k">수평 confluence</td><td>일봉 · 입력 레벨 리스트</td><td>오름차순 greedy 클러스터</td><td>tol = <code>0.5 × ATR</code> · 인정 <code>count ≥ 2</code></td></tr>
+              <tr><td class="k">클러스터 프리미티브</td><td>—</td><td><b>첫값 기준</b> greedy(<code>key(x) − key(cluster[0]) ≤ tol</code>)</td><td>transitive drift 차단 · 존 폭 ≤ tol 보장</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">멀티TF 레벨 존 병합기 <span class="chip code">코드</span> <span class="src">[structure/level_map.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>규칙</th><th>값</th></tr></thead>
+            <tbody>
+              <tr><td class="k">수집 필드</td><td><b>25개</b> — 주봉 2 · 일봉구조 6 · 거래량 5 · MA 2 · 추세선 2 · 패턴 1 · 피보 2 · 장중 5</td></tr>
+              <tr><td class="k">소스계열 가중</td><td>주봉 <b>3.0</b> · 일봉구조 <b>2.0</b> · 거래량 <b>2.0</b> · MA <b>1.5</b> · 추세선 <b>1.5</b> · 패턴 <b>1.5</b> · 피보 <b>1.0</b> · 장중 <b>1.0</b></td></tr>
+              <tr><td class="k">병합 허용오차</td><td><code>0.5 × 일봉 ATR</code>. ATR 없으면 tol = 0(정확 동가만)</td></tr>
+              <tr><td class="k">존 강도</td><td><code>Σ(멤버 가중) + 0.5 × (고유 소스계열 수 − 1)</code></td></tr>
+              <tr><td class="k">존 center</td><td>가중평균 <code>Σ(price × weight) ÷ Σweight</code></td></tr>
+              <tr><td class="k">존 폭 하한</td><td><code>0.25 × ATR</code> 미만이면 중점 기준 대칭 확장</td></tr>
+              <tr><td class="k">존 시간봉</td><td>멤버 중 최장(주 &gt; 일 &gt; 1분)</td></tr>
+              <tr><td class="k">side</td><td>below / above / <b>at</b>(현재가 걸침)</td></tr>
+              <tr><td class="k">터치 근거</td><td><code>touch_count</code>(연속 터치 run = 1 이벤트) · <code>age_bars</code>(존 내 최초 확정 스윙 기준) · <code>is_first_touch</code></td></tr>
+              <tr><td class="k">정렬</td><td>강도 내림차순, 동률은 center 오름차순</td></tr>
+              <tr><td class="k">존이 아닌 안내 레벨</td><td><code>hard_ceiling</code> = 상한가(KR ±30% 천장) · <code>vi_static_up</code> = 전일종가 × <b>1.10</b>(정적 VI 상방 트리거)</td></tr>
+              <tr><td class="k">눌림 지지 선택</td><td>현재가 아래 존 중 상단(hi)이 가장 큰 존. 걸친 존도 후보이되 <b>지지 계열 소스가 실재하는 존만</b>. 진입 앵커 = <code>hi ≥ price</code> 면 현재가 즉시, 아니면 존 상단 대기</td></tr>
+            </tbody>
+          </table>
+          <p class="note"><span class="chip plan">계획·미구현</span> <code>LEVELMAP_*</code> env 로더는 선언돼 있으나 트레이더 경로에 배선되지 않았다(소비자 0 = dead config). 현재는 dataclass 기본값이 SSOT 다. 추세선 env(<code>TRENDLINE_TOUCH_TOL_ATR_MULT</code>·<code>TRENDLINE_LOOKBACK_BARS</code>)도 스캐너 경로에 전파되지 않아 기본값이 실효값이다. <b>라운드넘버 레벨은 근거 약함으로 명시적 미구현</b>이다.</p>
+        </div>
+        <h3>E-4. 추세·기울기 판정 <span class="chip code">코드</span></h3>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>지표</th><th>시간봉 · 봉 수</th><th>산출식</th><th>임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">종목 추세 3-state</td><td>일봉 · 최근 <b>200봉</b></td><td>UPTREND = <code>close &gt; MA50 ∧ close &gt; MA200 ∧ MA50 &gt; MA200</code>. DOWNTREND = 전부 반대. 그 외 SIDEWAYS</td><td>MA <b>50 / 200</b></td></tr>
+              <tr><td class="k">Minervini Trend Template</td><td>일봉 · <b>252봉</b></td><td>7기준 — ① close &gt; MA150 ∧ close &gt; MA200 ② MA150 &gt; MA200 ③ <b>MA200 이 22봉 전 MA200 보다 높음</b>(기울기) ④ MA50 &gt; MA150 ∧ MA50 &gt; MA200 ⑤ close &gt; MA50 ⑥ 52주 저점 대비 ≥ +30% ⑦ 52주 고점 대비 ≤ −25%</td><td>7/7 = PASS, <b>≥ 5</b> = NEAR, 그 외 FAIL</td></tr>
+              <tr><td class="k">추세선 기울기</td><td>일봉 · 120봉</td><td><code>slope = (p_b − p_a) ÷ (idx_b − idx_a)</code> 원/봉. 점수 = <code>터치수 ÷ 평균이격(ATR 정규화, floor 0.02) × recency</code>, <code>recency = (마지막 터치 + 1) ÷ n</code></td><td>터치 ≥ 3 · 관통 ≤ 10%</td></tr>
+              <tr><td class="k">시장 레짐 추세(지수)</td><td>지수 일봉 · <b>≥ 264봉</b></td><td>5축 투표 합산 — MA200 이격%(±1.0) · MA50/200 스프레드%(±0.5) · <b>MA200 의 20봉 기울기%</b>(±0.5) · 63일 수익률%(±3.0) · Donchian60 위치(0.66 / 0.34)</td><td><code>vote ≥ +3 ∧ ADX14 ≥ 20</code> = bull · <code>vote ≤ −3 ∧ ADX14 ≥ 20</code> = bear · 그 외 sideways</td></tr>
+              <tr><td class="k">멀티TF(일·주) 합치</td><td>일봉 + 주봉 · 완전 주봉 <b>≥ 12주</b></td><td>일봉 MA20/MA50 + 주봉 MA10 + 주봉 종가의 4주 전 대비 기울기</td><td><code>MTF_ALIGNED</code> 태그</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>E-5. 시장 레짐 부가 축 <span class="chip code">코드</span></h3>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>축</th><th>기준 · 봉 수</th><th>산출식</th><th>임계 어휘</th></tr></thead>
+            <tbody>
+              <tr><td class="k">변동성 state</td><td>KOSPI/KOSDAQ 지수 일봉 · ≥ 61봉(퍼센타일은 ≥ 252 표본)</td><td><code>rv20 / rv60</code> = 로그수익 표준편차 × √252, ATR%14</td><td><b>panic</b> = rv_pct ≥ 95 또는 (vov_z ≥ 2 ∧ rv_pct ≥ 75) · <b>elevated</b> = rv_pct ≥ 75 또는 atr_pct ≥ 80 · <b>calm</b> = rv_pct ≤ 20 ∧ atr_pct ≤ 30 · 그 외 normal. 퍼센타일 불가 시 KOSPI 는 절대값 12/22/35% 폴백, <b>KOSDAQ 은 절대값 금지 → None</b></td></tr>
+              <tr><td class="k">composite regime</td><td>—</td><td><code>{추세}_{변동성}</code> 라벨</td><td>게이트 아님(코호트 축)</td></tr>
+              <tr><td class="k">market posture</td><td>지수 일봉 · ≥ 61봉</td><td>20일 수익률 ≤ −10% 또는 60일 고점 대비 ≤ −15% = 단기 급락. 20일 ≥ +5% ∧ MA20 위 = 단기 상승</td><td>표시 전용</td></tr>
+              <tr><td class="k">kr_flow_state</td><td>외인·기관 순매수 · 20일</td><td>z-score</td><td><code>|z| ≥ 1.0</code></td></tr>
+              <tr><td class="k">후보 레벨 레짐 부착</td><td>—</td><td>레짐 엔진은 <b>점수화하지 않고</b> 감사 마커만 방출</td><td>family 점수 무영향</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>E-6. 횡단면 상대강도·모멘텀 <span class="chip code">코드</span></h3>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>지표</th><th>창</th><th>산출식</th><th>임계</th><th>소비자</th></tr></thead>
+            <tbody>
+              <tr><td class="k">RS Rating (IBD)</td><td>일봉 · <b>63 / 126 / 189 / 252</b> 거래일</td><td><code>score = 2×Q1 + Q2 + Q3 + Q4</code> (Qi = <code>close[-1] ÷ close[-lb_i] − 1</code>, base ≤ 0 → 0) → 자기포함 percentile × 99, <code>[1, 99]</code> clamp</td><td>leader ≥ <b>80</b> · laggard ≤ <b>20</b> · 표본 <b>&lt; 20종목이면 무랭크</b></td><td>RS_LEADER 태그 · swing momentum</td></tr>
+              <tr><td class="k">잔차 모멘텀 (12-1)</td><td>lookback <b>252</b>, skip <b>21</b>, β 창 <b>126</b>(rolling OLS)</td><td>시장 β 를 제거한 잔차 누적 → 횡단면 percentile</td><td>leader ≥ 80 · laggard ≤ 20 · 최소 잔차일 <b>60</b> · 최소 β 표본 20</td><td>RESIDUAL_MOMENTUM_*</td></tr>
+              <tr><td class="k">역행 강도</td><td>같은 252/21 창의 <b>지수 하락일만</b></td><td>하락일 잔차 누적의 횡단면</td><td>최소 하락일 수 20</td><td>COUNTER_TREND_LEADER — 매트릭스 행이 아니라 <b>근거 오버레이</b></td></tr>
+              <tr><td class="k">동적 모멘텀</td><td>lookback 252, skip 21, vol 창 <b>126</b></td><td>12-1 raw 모멘텀 ÷ 실현변동성 타깃 스케일</td><td>vol_target <b>0.12</b>, scale clamp <code>[0.25, 4.0]</code></td><td>DYNAMIC_MOMENTUM_*</td></tr>
+              <tr><td class="k">섹터 RS</td><td>일봉 · N일 수익률</td><td>섹터 시총가중 수익률 − 전체 시총가중 수익률 → 섹터 랭크</td><td>최소 멤버 <b>3</b>, 랭크 최소 섹터 <b>3</b>, 상위 <b>33%</b> = LEADING · 하위 33% = LAGGING</td><td>SECTOR_LEADING 태그(2026-09-14 실후보에서 생산·소비 확인)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>E-7. 장중(분봉) 지표 <span class="chip code">코드</span> <span class="src">[strategies/signals/specialists/intraday_signals.py]</span></h3>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>지표</th><th>시간봉 · 창</th><th>산출식</th><th>임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">ORB (트리거 SSOT)</td><td>1분봉 · 오프닝 <b>09:00 – 09:05 (5분)</b></td><td>range_high / range_low = 오프닝 구간 고 / 저</td><td>돌파 = 최신 연속체결 종가 &gt; range_high</td></tr>
+              <tr><td class="k">ORB 측정 레벨(15분)</td><td>1분봉 · 09:00 – 09:15</td><td>같은 함수, 종점만 09:15</td><td><b>트리거에 미사용</b> — 스탬프만</td></tr>
+              <tr><td class="k">ORB 거래량 서지</td><td>1분봉 · 돌파 평가봉 직전 <b>14봉</b>(09:15 이후 연속세션만)</td><td>최신봉 거래량 ÷ 직전 14봉 평균</td><td><b>≥ 2.0</b></td></tr>
+              <tr><td class="k">ORB 거래대금 게이트</td><td>1분봉 · 정규장 전체 <code>Σ(close × volume)</code></td><td>—</td><td><b>≥ 50억 원</b></td></tr>
+              <tr><td class="k">ORB 진입권한 자격</td><td>—</td><td>마지막 연속체결가 ∈ <code>[range_low, range_high × 1.035]</code></td><td><b>+3.5%</b>(추격 밴드 정합)</td></tr>
+              <tr><td class="k">VWAP (앵커 누적)</td><td>1분봉 · 정규장 시가 ~ 최신봉</td><td><code>TP = (H+L+C) ÷ 3</code>, <code>VWAP = Σ(TP×V) ÷ ΣV</code></td><td>Σvol = 0 → None</td></tr>
+              <tr><td class="k">VWAP reclaim</td><td>1분봉</td><td>이전 어느 봉이 <b>그 시점 running VWAP 아래</b> 종가였고 최신 종가가 최종 VWAP 위</td><td>strict below</td></tr>
+              <tr><td class="k">vwap_dev_pct</td><td>1분봉</td><td><code>(close − vwap) ÷ vwap × 100</code></td><td>—</td></tr>
+              <tr><td class="k">모멘텀 추격 자격</td><td>1분봉 · 정규장 max(high)</td><td><code>last_close ≥ session_high × (1 − 1.0%)</code> ∧ VWAP 위</td><td><b>1.0%</b></td></tr>
+              <tr><td class="k">눌림 리테스트 자격</td><td>1분봉</td><td>VWAP 위 ∧ 추격밴드 밖 ∧ reclaim 이력 없음 ∧ <code>vwap_dev_pct ≤ 2.0</code></td><td><b>2.0%</b></td></tr>
+              <tr><td class="k">진입TF 구조 스탑</td><td>1분봉 · 정규장 전 구간</td><td>최신 종가 <b>아래</b> 확정 분봉 swing-low 중 최고값</td><td>E-2 스윙 파라미터</td></tr>
+              <tr><td class="k">프리마켓 저가</td><td>1분봉 · 08:00 – 09:00</td><td>최저가</td><td><span class="chip plan">생산자 부재</span> 현 provider 가 09:00부터만 수집 → 실측 None(fail-soft)</td></tr>
+              <tr><td class="k">세션 경과율(RVOL pace)</td><td>— · 390분(09:00 – 15:30)</td><td>경과분 ÷ 390</td><td>floor 0.05</td></tr>
+              <tr><td class="k">호가 임밸런스</td><td>호가 스냅샷 · 상위 <b>5레벨</b></td><td>OFI / OBI</td><td><code>|OBI| ≥ 0.3</code> → BID/ASK_HEAVY</td></tr>
+              <tr><td class="k">체결강도</td><td>분봉 · 최소 5봉</td><td>매수 체결 비율</td><td>강매수 ≥ <b>70</b>, 강매도 ≤ <b>30</b></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>E-8. 일봉 패턴·셋업 디텍터 35종 <span class="chip code">코드</span></h3>
+        <p class="sub prose">각 디텍터는 <b>독립적으로 자기 윈도우를 선언</b>하고, 봉이 모자라면 탐지하지 않는다(억지로 짧은 창으로 내려가지 않는다). 아래 임계는 전부 코드 dataclass 기본값이다.</p>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>엔진</th><th>윈도우(봉)</th><th>핵심 판정</th><th>주요 임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">VCP</td><td>base 130 · 52주고 252(당일 제외) · min 253</td><td>수축 2~4회 단조 축소 + 거래량 고갈</td><td>최종 수축 깊이 ≤ 10% · 최종/최초 ≤ 0.75 · dryup ≤ 0.85 · pivot 근접 8%</td></tr>
+              <tr><td class="k">컵앤핸들</td><td>base 150 · MA 50/150 · min 151</td><td>U자 컵 + 얕은 핸들</td><td>컵 깊이 12~50% · 컵 ≥ 15봉 · 핸들 깊이 ≤ 15% ∧ 컵의 ≤ 0.5 · 림 대칭 12%</td></tr>
+              <tr><td class="k">사각형 박스</td><td>base 80 · MA50</td><td>수평 레일 2터치 이상</td><td>레일 tol 4% · 박스 폭 4~35% · 돌파 확인 +0.5% · 근접 3%</td></tr>
+              <tr><td class="k">상승삼각형</td><td>base 130 · MA 50/150</td><td>평평 상단 + 상승 저점</td><td>상단 tol 4% · 상단 기울기 ≤ 0.0012/봉 · 지지 기울기 ≥ 0.0008/봉 · 수렴비 ≥ 1.15</td></tr>
+              <tr><td class="k">하락삼각형</td><td>base 130</td><td>평평 하단 + 하락 고점(약세)</td><td>바닥 tol 4% · 상단 기울기 ≤ −0.0008 · 이탈 −0.5%</td></tr>
+              <tr><td class="k">대칭삼각형</td><td>base 90</td><td>고점 하락 ∧ 저점 상승 수렴</td><td>폭 수축비 ≥ 0.20 · 돌파 ±0.5% · 근접 3% · <b>상방 돌파만 권한 부여</b></td></tr>
+              <tr><td class="k">불 플래그</td><td>pole 15 + flag 10 · MA50 · min 60</td><td>강한 폴 후 좁은 평행 채널</td><td>폴 상승 ≥ 15% ∧ ≥ 4 ATR · 되돌림 ≤ 50% · 채널 폭 ≤ 12% · 기울기 [−0.03, +0.005]/봉</td></tr>
+              <tr><td class="k">불 페넌트</td><td>pole 15 + pennant 10</td><td>폴 후 수렴 삼각</td><td>상단 기울기 &lt; −0.001 · 하단 &gt; +0.001 · 폭 수축 ≥ 0.30</td></tr>
+              <tr><td class="k">하락쐐기</td><td>base 90</td><td>두 선 모두 하락·수렴</td><td>폭 수축비 ≥ 0.10 · 돌파 +0.5% · 근접 3%</td></tr>
+              <tr><td class="k">더블바텀</td><td>base 130</td><td>두 유사 저점 + 넥라인 돌파</td><td>저점 tol 4% · 중간 반등 8~50% · 선행 하락 ≥ 8% · 근접 8%</td></tr>
+              <tr><td class="k">트리플바텀</td><td>base 180</td><td>세 유사 저점</td><td>저점 tol 4% · 중간 반등 6~50%</td></tr>
+              <tr><td class="k">역헤드앤숄더</td><td>base 160</td><td>좌·머리·우 + 넥라인</td><td>머리 깊이 ≥ 3% · 어깨 대칭 tol 6% · 넥라인 기울기 ≤ 2%</td></tr>
+              <tr><td class="k">헤드앤숄더 탑</td><td>base 160</td><td>대칭 반전(약세)</td><td>같은 임계, 부호 반대</td></tr>
+              <tr><td class="k">더블탑</td><td>base 130</td><td>두 유사 고점 + 넥라인 이탈(약세)</td><td>고점 tol 4% · 중간 하락 8~50%</td></tr>
+              <tr><td class="k">라운딩바텀</td><td>base 120 · 평활 SMA5</td><td>완만한 U — 좌 하락·중 평탄·우 상승</td><td>좌 기울기 ≤ −0.0008 · 우 ≥ +0.0008 · 중 |기울기| ≤ 0.0015 · 곡률 ≥ 5e-6 · 깊이 12~50% · 우측 회복 ≥ 50%</td></tr>
+              <tr><td class="k">아일랜드 바텀</td><td>base 60</td><td>갭다운 + 갭업으로 고립된 섬</td><td>섬 ≤ 5봉 · 섬 레인지 ≤ 12% · 양 갭 ≥ 2% · 완성 후 ≤ 10봉</td></tr>
+              <tr><td class="k">가격 채널</td><td>base 90</td><td>평행 추세선</td><td>기울기 차 tol 0.004 · 폭 드리프트 ≤ 0.35 · 내부 봉 비율 ≥ 0.70 · 폭 ≥ 2%</td></tr>
+              <tr><td class="k">52주 신고가 돌파</td><td>high 252(당일 제외) · base 30 · vol 20</td><td>신고가 돌파 + 타이트 베이스 + 거래량</td><td><code>close ≥ 52wH × 0.99</code> · base 변동계수 &lt; 6% · 거래량 비 ≥ 2.0</td></tr>
+              <tr><td class="k">포켓 피벗</td><td>≥ 63봉 · 하락거래량 창 10 · 모멘텀 63</td><td>매집 재개</td><td>3개월 수익률 ≥ 10%</td></tr>
+              <tr><td class="k">BB 스퀴즈</td><td>BB 20/2.0 · 폭 퍼센타일 창 63 · min 70</td><td>밴드폭 하위 10% → 돌파</td><td>폭 퍼센타일 ≤ 10 · 표본 ≥ 30 · 거래량 비 ≥ 2.0</td></tr>
+              <tr><td class="k">TTM 스퀴즈</td><td>KC = ATR14 × 1.5 · min 30</td><td>BB 가 KC 안에 있다가 해제될 때 발화</td><td>모멘텀 ≥ mid 의 0.5%</td></tr>
+              <tr><td class="k">거래대금 폭증</td><td>21봉 · avg_vol 20</td><td>대금 급증 + 양봉</td><td>거래대금 ≥ 100억 · 거래량 ≥ 5× 직전 20평균</td></tr>
+              <tr><td class="k">거래량 고갈 눌림</td><td>22봉 · vol 20 · high/chg 5</td><td>강한 상승 후 dry-up 얕은 눌림</td><td>5일 수익률 &gt; 10% · 거래량비 ≤ 0.7 · 눌림 3~8% · RSI14 50~65 · MA20 위</td></tr>
+              <tr><td class="k">QS 눌림</td><td>210봉 · MA200/MA20 · RSI5</td><td>되돌림 + 거래량 고갈</td><td>RSI5 ≤ 45 · 되돌림 ≤ 0.67 · 눌림 거래량 &lt; 0.6 × 50일 평균</td></tr>
+              <tr><td class="k">52주고 풀백</td><td>high 252 · min 253</td><td>신고가 후 얕은 되돌림</td><td>비율 0.88~0.97(스윙 밴드 0.90~0.95) · RSI14 50~60 · MA50/MA200</td></tr>
+              <tr><td class="k">과매도 반전</td><td>210봉 · MA200</td><td>상승추세 내 과매도</td><td>RSI14 ≤ 35 · RSI2 ≤ 15(또는 Connors RSI2 &lt; 10 ∧ close &gt; MA200) · 지지 창 60봉·근접 8% · 항복 거래량 ≥ 1.5×</td></tr>
+              <tr><td class="k">갭다운 리클레임</td><td>210봉 · MA200</td><td>갭다운 후 장중 회복</td><td>갭 ≥ 3% · 종가가 레인지 상위 60% · 거래량 ≥ 2.0×</td></tr>
+              <tr><td class="k">갭업 지속</td><td>25봉</td><td>갭업을 지킨 마감</td><td>갭 3~8% · <code>(high−close) ÷ high ≤ 1%</code> · 거래량 ≥ 5.0×</td></tr>
+              <tr><td class="k">꼬리 반전(패닉)</td><td>253봉</td><td>52주 저점 근처 급락 반전</td><td>당일 ≤ −5% · 거래량 ≥ 2.0× · RSI14 &lt; 30 · <code>close &gt; 52wL × 1.05</code></td></tr>
+              <tr><td class="k">Connors RSI</td><td>RSI2 + streak RSI2 + PR 100일</td><td>단기 과매도/과매수</td><td>strong OS &lt; 5 · OS &lt; 15 · OB ≥ 85 · strong OB ≥ 95</td></tr>
+              <tr><td class="k">CRR(투매-반전-리클레임)</td><td>리클레임 참조 20봉 · avg_vol 20</td><td>하락추세 저점매수</td><td>리클레임 RVOL ≥ 1.5 · 클라이맥스 RVOL ≥ 2.5 · dry-up RVOL &lt; 1.0(3봉) · RSI2 &lt; 10 · 소프트 3중 ≥ 2</td></tr>
+              <tr><td class="k">급등일-되돌림(MPL)</td><td>급등 탐색 20봉 · avg_vol 20</td><td>3단(tier) 눌림</td><td>급등봉 = 등락 ≥ 15% ∧ 대금 ≥ 100억 ∧ 거래량 ≥ 5×. Tier1 8~15% · Tier2 15~30% · Tier3 33~55%. 지지 이평 T1 = MA5(보조 MA3) · T2 = MA20(보조 MA15), near = <code>|close − MA| ≤ 1.0 × ATR14</code></td></tr>
+              <tr><td class="k">Wyckoff Spring</td><td>min 30 · 레인지 20 · 탐색 5</td><td>지지 거짓 이탈 후 복귀</td><td>이탈봉 거래량 ≥ 1.5× · <b>2봉 내</b> 종가 복귀 · Test 거래량 ≤ 0.7×</td></tr>
+              <tr><td class="k">Anchored VWAP</td><td>고 앵커 252 · 저 앵커 20 · min 30</td><td>이벤트 앵커 VWAP 근접</td><td><code>|dev%| ≤ 2.0</code> = near</td></tr>
+              <tr><td class="k">HTF 지지 존</td><td>일봉 스윙 + 주봉 스윙</td><td>긴 시간봉 confluence 존</td><td>근접 = <code>zone_lo ≤ price ≤ zone_hi × 1.05</code> · <b>주봉 swing-low 1개 이상 필수</b></td></tr>
+              <tr><td class="k">지지 존 상태</td><td>일봉 · break 2봉 연속 · avg_vol 20</td><td>hold / broken / reclaim</td><td>이탈 버퍼 0.5% · reclaim 거래량 ≥ 1.2× · 종가 위치 ≥ 0.45</td></tr>
+              <tr><td class="k">반전 확정</td><td>일봉 · 항복 5봉 · avg_vol 20</td><td>반등봉 + 항복 거래량</td><td>거래량비 ≥ 2.0</td></tr>
+              <tr><td class="k">종가 강도</td><td>일봉 · 1봉 + ATR</td><td>종가의 레인지 내 위치</td><td>강 ≥ 0.70 · 약 ≤ 0.30 · 레인지 확장 ≥ 1.5 × ATR</td></tr>
+              <tr><td class="k">상한가 거리</td><td>일봉 · 20봉 정합 검사</td><td><code>(상한가 − price) ÷ price</code></td><td>NEAR ≤ 5% · FAR &gt; 15% · 사이는 MID. 일일 제한 ±30%</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>E-9. 수급·이벤트 enrich 신호 <span class="chip code">코드</span></h3>
+        <div class="card">
+          <table class="dense">
+            <thead><tr><th>신호</th><th>창</th><th>판정</th><th>임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">수급 streak(외인·기관)</td><td>일별</td><td>연속 순매수</td><td>최소 <b>3일</b>, 상한 5</td></tr>
+              <tr><td class="k">공매도</td><td><b>5일</b> 누적</td><td>잔고 급감 / 급증</td><td>커버 <b>−30%</b> · 급증 <b>+30%</b></td></tr>
+              <tr><td class="k">신용잔고</td><td>일별</td><td>급감</td><td><b>−5%</b>, streak 상한 5</td></tr>
+              <tr><td class="k">외국계 거래원</td><td>최근 <b>5행</b></td><td>순매수 우위</td><td>최소 표본 3, 우세도 ≥ <b>0.6</b></td></tr>
+              <tr><td class="k">외국계 브로커 flow</td><td>—</td><td>순매수 브로커 수</td><td>≥ <b>2</b></td></tr>
+              <tr><td class="k">뉴스 속도</td><td><b>3시간</b> 창</td><td>기사 수 ÷ 시간</td><td>≥ <b>5.0</b> = surge</td></tr>
+              <tr><td class="k">테마 클러스터</td><td>당일 뉴스 토큰</td><td>키워드 클러스터</td><td>최소 <b>3종목</b>, 대장주 = 거래대금 <b>상위 2위 이내</b></td></tr>
+              <tr><td class="k">촉매 신선도</td><td>—</td><td>기사 나이</td><td>≤ <b>23,400초</b>(6.5시간 = 1세션)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h2 id="ranking">F. 점수 · 등급 · 2단 라벨 — 실재하는 것만</h2>
+        <div class="mnote">
+          <b>가장 중요한 정정.</b> 구조 문서는 "family 별 대표 점수 8축(liquidity·volume·trend·level·event·regime·risk·playbook)으로 통합한다"고 적지만, <b>현재 전 엔진이 빈 family 점수를 방출한다</b>. 결과적으로 후보 파일의 8축은 전부 0.0 이고(2026-09-14 1위 후보 실측), family 점수는 <b>랭킹에 쓰이지 않는다</b>. 이는 버그가 아니라 "측정 전에 점수를 날조하지 않는다"는 규율의 결과다 — 용도는 방출과 미래 캘리브레이션뿐이다. <span class="chip plan">8축 생산자 부재</span>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">실제 랭킹식 8단계 <span class="chip code">코드</span> <span class="src">[strategies/ranking/candidate_ranker.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>순</th><th>무엇을 하나</th></tr></thead>
+            <tbody>
+              <tr><td class="k">①</td><td>raw_factors 수집 — 스페셜리스트 vote 의 raw_factors 합집합 + 엔진 태그를 ordinal 로 환산</td></tr>
+              <tr><td class="k">②</td><td><b>day 質</b> — <code>vwap_dev_pct · orb_vol_ratio · buy_strength_pct</code> 3 factor 를 각각 횡단면 mid-rank percentile 로 정규화한 뒤 available-weight 가중평균</td></tr>
+              <tr><td class="k">③</td><td><b>swing 質</b> — family 2단 합성(family 내 available-mean → family 간 available-mean). 비단조 신호는 밴드·ordinal 스코어러를 쓴다: reversion 밴드(Connors 5~15 반개구간, pullback 0.90~0.95 폐구간)는 밴드 안 100점 · 밖은 <b>None(0 아님)</b>, categorical 은 equal-step ordinal, RS rating 은 <code>((r−1) ÷ 98) × 100</code> affine(재랭크 금지)</td></tr>
+              <tr><td class="k">④</td><td><b>신뢰도 수축</b> — coverage 만큼 중립 50 쪽으로 shrink</td></tr>
+              <tr><td class="k">⑤</td><td><b>결합</b> — <code>scout_score</code> 와 <code>quality</code>(day·swing available-mean)를 각각 횡단면 rank percentile 로 바꾼 뒤 <b>등가중 available-mean</b> → <code>context_score</code>. 質 결측이면 scout rank 단독, 표본 부족이면 scout raw 폴백</td></tr>
+              <tr><td class="k">⑥</td><td>정렬 <code>(−context_score, symbol)</code> → rank 1..N</td></tr>
+              <tr><td class="k">⑦</td><td><b>family 균형 재배치</b> — intraday·swing·event 3 family 에 대해 <code>(family score + context_score) ÷ 2</code> 최대값으로 상위를 재배열(rank 숫자는 재작성하지 않음)</td></tr>
+              <tr><td class="k">⑧</td><td>정규화 규율 — 횡단면 표본 <b>&lt; 30종목이면 rank None</b>, 분산 0 도 None, profile coverage <b>&lt; 0.60</b> 이면 None</td></tr>
+            </tbody>
+          </table>
+          <p class="note">2026-09-14 1위 실측: <code>context_score 99.67 · intraday_potential_score 97.48 · swing_context_score 97.22</code>. 선택 정책 id = <code>quality_scout_reliability_v2</code>.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">후보 등급 A/B/C — 4축 confluence <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>축</th><th>적중 조건</th><th>결측(= 못 쟀다) 조건</th></tr></thead>
+            <tbody>
+              <tr><td class="k">SCREENER_HIT</td><td>15종 검색식 태그 중 1개 이상</td><td>그 시장에 검색식 층이 없음(US)</td></tr>
+              <tr><td class="k">CANDIDATE_TYPES</td><td>후보 유형 <b>≥ 3</b>개</td><td>없음</td></tr>
+              <tr><td class="k">SUPPORT_CONFLUENCE</td><td>지지 존 <b>≥ 2</b>개</td><td>존 자체 미산출</td></tr>
+              <tr><td class="k">LEADERSHIP</td><td>리더 태그 보유(KR: RS_LEADER / COUNTER_TREND_LEADER)</td><td>횡단면 rating 미측정</td></tr>
+            </tbody>
+          </table>
+          <p>컷은 <b>절대 적중 축 수</b>다 — A ≥ <b>3</b>, B ≥ <b>2</b>, 그 외 C. 결측은 0 으로 강등하지 않고 별도 목록에 기록하며 커버리지로 정규화하지 않는다. <b>가중은 0 이다</b> — 이 등급은 랭킹·사이징·진입 게이트 어디에도 들어가지 않고, 측정 계약(rank IC Spearman · 지평 21일 · 다음날 시가→종가 · 월 단위 · 최소 12관측 · <code>|t| ≥ 2.0</code>)이 동결돼 있다.</p>
+          <p class="note">2026-09-14 1위 실측: <code>grade B · 적중 [CANDIDATE_TYPES, SUPPORT_CONFLUENCE] · 결측 [LEADERSHIP] · basis UNMEASURED_PRIOR</code>.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">검색식 15종 — 이름 붙은 게이트의 AND <span class="chip code">코드</span></h3>
+          <p class="note">각 검색식은 <b>순서 있는 AND</b> 이고, 첫 실패 게이트가 <code>SCREENER_*_DIED_AT_&lt;게이트&gt;</code> 로 후보에 각인된다(왜 떨어졌는지가 남는다).</p>
+          <table class="dense">
+            <thead><tr><th>태그</th><th>게이트 AND 순서</th><th>숫자 임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">SWING_QUALITY</td><td>TREND_UPTREND ∧ SUPPORT_CONFLUENCE ∧ VOLUME_DRYUP_PULLBACK ∧ FUND_QUALITY_STRONG ∧ REVERSAL_CONFIRMED ∧ RS_LEADER</td><td>—</td></tr>
+              <tr><td class="k">SEPA_STAGE2</td><td>TREND_TEMPLATE_PASS ∧ RS_LEADER</td><td>7/7 + RS ≥ 80</td></tr>
+              <tr><td class="k">MEGA_MULTIDAY</td><td>TEMPLATE_PASS ∧ BASE_BREAKOUT(VCP ∨ 52W) ∧ VOLUME_SUPPORT(dryup ∨ 대금서지) ∧ RS_LEADER ∧ OVERHEAD_NOT_HEAVY ∧ UPSIDE_ROOM</td><td>—</td></tr>
+              <tr><td class="k">MEGA_MULTIDAY_NEAR</td><td>위와 동일, 상방 게이트에 NEAR 허용</td><td>—</td></tr>
+              <tr><td class="k">MEGA_MULTIDAY_TEMPLATE_NEAR</td><td>위와 동일, 추세 게이트에 TEMPLATE_NEAR 허용</td><td>—</td></tr>
+              <tr><td class="k">PULLBACK_MOMENTUM_LEADER</td><td>(MPL_T1 ∨ T2 ∨ T3) ∧ (RS_LEADER ∨ THEME_LEADER_CANDIDATE)</td><td>—</td></tr>
+              <tr><td class="k">SUPPLY_LEADER</td><td>SUPPLY_STREAK ∧ (RS_LEADER ∨ SUPPLY_ACCEL)</td><td>—</td></tr>
+              <tr><td class="k">SHORT_SQUEEZE_SETUP</td><td>SHORT_COVER ∧ (CLOSE_STRONG ∨ VOLUME_MONEY_SURGE)</td><td>—</td></tr>
+              <tr><td class="k">EARNINGS_SURPRISE_DRIFT</td><td>SUE_PREMIUM ∧ (TREND_UPTREND ∨ RS_LEADER)</td><td>—</td></tr>
+              <tr><td class="k">52W_HIGH_LEADER</td><td>MOMENTUM_52W ∧ RS_LEADER ∧ OVERHEAD_NOT_HEAVY</td><td>—</td></tr>
+              <tr><td class="k">SECTOR_ROTATION_LEADER</td><td>SECTOR_LEADING ∧ RS_LEADER</td><td>—</td></tr>
+              <tr><td class="k">THEME_LEADER</td><td>THEME_CLUSTER_MEMBER ∧ THEME_LEADER_CANDIDATE ∧ TURNOVER_FLOOR ∧ NOT LIMIT_UP_NEAR</td><td>거래대금 ≥ <b>50억</b></td></tr>
+              <tr><td class="k">DAY_SCALP_VOLATILITY</td><td>RVOL_MIN ∧ TURNOVER_FLOOR ∧ ATR_PCT_MIN ∧ CLOSE_STRONG</td><td>RVOL ≥ <b>2.0</b> · 거래대금 ≥ <b>300억</b> · <code>ATR14 ÷ close ≥ 3%</code></td></tr>
+              <tr><td class="k">LIMIT_UP_IMMINENT</td><td>VOLUME_MONEY_SURGE ∧ CLOSE_STRONG ∧ OVERHEAD_NOT_HEAVY ∧ (LIMIT_UP NEAR ∨ MID) ∧ MCAP_CAP</td><td>시총 ≤ <b>2조</b></td></tr>
+              <tr><td class="k">CLOSE_BET_WHIPLASH</td><td>OHLC_USABLE ∧ GAP_DOWN_OPEN ∧ MIDPOINT_RECLAIM ∧ BULL_CANDLE ∧ TURNOVER_FLOOR</td><td>거래대금 ≥ <b>50억</b></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">접근 성격 라우터 — 돌파냐 유지냐 <span class="chip code">코드</span></h3>
+          <p>4축 이진 증거로만 판정한다. ① 거래량 <code>rvol ≥ 2.0</code> → 돌파 / <code>≤ 0.8</code> → 유지 ② 매물대 CLEAR → 돌파 / HEAVY → 유지 ③ 호가 BID_HEAVY → 돌파 / ASK_HEAVY → 유지 ④ 체결강도 <code>≥ 60</code> → 돌파 / <code>≤ 40</code> → 유지. 돌파축 <b>≥ 2</b> ∧ 유지축 &lt; 2 이면 <code>BREAK_LEAN</code>, 반대면 <code>HOLD_LEAN</code>, <b>둘 다 강하면 CONFLICT</b>(선별에서 거부), 그 외 NEUTRAL.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">2단 라벨 — ① 스캔 전략 ② 유력 진입 전략</h3>
+          <p>1차 라벨(scan_strategy)의 도출 우선순위는 <b>① 검색식 코호트 → ② 스페셜리스트 탐지 태그(플레이북 선언 순) → ③ 후보 유형 폴백</b>(①②가 전무할 때만)이다. 2차 라벨 어휘는 7종이다 — <code>SUPPORT_WAIT</code>(지지 터치 대기) · <code>BREAKOUT_WAIT</code>(돌파 트리거 대기) · <code>VWAP_RECLAIM_WAIT</code> · <code>RETEST_WAIT</code> · <code>REVERSAL_CONFIRM_WAIT</code> · <code>IMMEDIATE</code> · <code>TRENDLINE_WAIT</code>(빗각 터치 대기).</p>
+          <p class="note">매트릭스 행은 총 <b>32행</b>이다 — 플레이북 11행(진입 권한을 실제로 부여) + 검색식 15행(권한 부여 0, 출처 표시) + 후보유형 6행(동명 충돌 2건 제외, 권한 부여 0). <code>TRENDLINE_WAIT</code> 만은 매트릭스가 직접 내지 않고 랭커 후단이 <b>추세선이 최근접 지지인 후보</b>에 한해 정밀화해 발급한다. 정합 판정 4분류(granted · provenance · mismatch · unknown)는 <b>판정일 뿐 차단이 아니다</b>.</p>
+          <table class="dense">
+            <thead><tr><th>플레이북</th><th>전략 id</th><th>아키타입</th><th>2차 라벨</th><th>트리거 체인</th><th>활성화 요구</th><th>스톱 소스</th><th>EOD 강제청산</th></tr></thead>
+            <tbody>
+              <tr><td class="k">INTRADAY_ORB</td><td>S01_orb</td><td>BREAKOUT</td><td>BREAKOUT_WAIT</td><td>orb_high</td><td>orb_hold · rvol_confirm</td><td>orb_low</td><td>15:19</td></tr>
+              <tr><td class="k">INTRADAY_VWAP_RECLAIM</td><td>S02_vwap_reclaim</td><td>RECLAIM</td><td>VWAP_RECLAIM_WAIT</td><td>snapshot.vwap → key_levels.vwap</td><td>vwap_control</td><td>vwap</td><td>15:19</td></tr>
+              <tr><td class="k">INTRADAY_PULLBACK_RETEST</td><td>S03d_pullback_day</td><td>PULLBACK</td><td>RETEST_WAIT</td><td>support</td><td>level_respect</td><td>support_zone_lo</td><td>15:19</td></tr>
+              <tr><td class="k">INTRADAY_MOMENTUM_CHASE</td><td>S05_momentum_chase</td><td>BREAKOUT</td><td>BREAKOUT_WAIT</td><td>prior_high</td><td>vwap_control · rvol_confirm</td><td>prior_high</td><td>15:19</td></tr>
+              <tr><td class="k">SWING_BREAKOUT</td><td>S04_swing_breakout</td><td>BREAKOUT</td><td>BREAKOUT_WAIT</td><td>resistance → prior_high</td><td>level_respect · rvol_confirm</td><td>resistance (+ base_low)</td><td>—</td></tr>
+              <tr><td class="k">SWING_PULLBACK_BUY</td><td>S03s_pullback_swing</td><td>PULLBACK</td><td>SUPPORT_WAIT</td><td>support</td><td>level_respect</td><td>support_zone_lo</td><td>—</td></tr>
+              <tr><td class="k">VALUE_PULLBACK_BUY</td><td>S09_crr_dip_buy</td><td>PULLBACK</td><td>REVERSAL_CONFIRM_WAIT</td><td>support</td><td>level_respect</td><td>support_zone_lo</td><td>—</td></tr>
+              <tr><td class="k">SWING_TREND_FOLLOW</td><td>S06_trend_follow</td><td>PULLBACK</td><td>SUPPORT_WAIT</td><td>—</td><td>(없음)</td><td>support(급등봉 저가)</td><td>—</td></tr>
+              <tr><td class="k">WYCKOFF_SPRING</td><td>S10_wyckoff_spring</td><td>PULLBACK</td><td>REVERSAL_CONFIRM_WAIT</td><td>support</td><td>level_respect</td><td>support_zone_lo</td><td>—</td></tr>
+              <tr><td class="k">EVENT_GAP_FILL</td><td>S07_gap_fill</td><td>PULLBACK</td><td>SUPPORT_WAIT</td><td>premarket_low → support</td><td>vwap_control</td><td>support</td><td>—</td></tr>
+              <tr><td class="k">EVENT_CONTINUATION</td><td>S08_event_continuation</td><td>BREAKOUT</td><td>BREAKOUT_WAIT</td><td>resistance → prior_high</td><td>catalyst_confirm · rvol_confirm</td><td>resistance (+ base_low)</td><td>—</td></tr>
+            </tbody>
+          </table>
+          <p class="note">검색식 → 2차 라벨 시드: SWING_QUALITY · PULLBACK_MOMENTUM_LEADER · SUPPLY_LEADER · EARNINGS_SURPRISE_DRIFT → <b>SUPPORT_WAIT</b> / SEPA_STAGE2 · MEGA_MULTIDAY 3종 · THEME_LEADER · LIMIT_UP_IMMINENT · SHORT_SQUEEZE_SETUP · 52W_HIGH_LEADER · SECTOR_ROTATION_LEADER → <b>BREAKOUT_WAIT</b> / DAY_SCALP_VOLATILITY · CLOSE_BET_WHIPLASH → <b>IMMEDIATE</b>.</p>
+        </div>
+
+        <h2 id="scenario">G. 시나리오 산출 — 스캔 전략이 어떻게 전투 계획이 되나</h2>
+        <p class="sub prose">후보는 "감시 자격"일 뿐이고, 살 수 있는 <b>좌표</b>는 시나리오가 만든다. 후보 하나가 들어가면 논지 분류 → 좌표 산출(앵커·스톱·목표·사다리) → 12가족 템플릿 배정 → 큐 적재 순으로 변환된다.</p>
+        <div class="card">
+          <h3 style="margin-top:0">큐 상태기계 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>상태</th><th>의미</th><th>분류</th></tr></thead>
+            <tbody>
+              <tr><td class="k">WATCH</td><td>존에서 멂</td><td>진입 전</td></tr>
+              <tr><td class="k">APPROACH</td><td>존 대역 근접</td><td>진입 전</td></tr>
+              <tr><td class="k">RETEST_ARMED</td><td>돌파 관측 후 리테스트 대기</td><td><span class="chip plan">플래그 잠금 · 섀도우 전용(live 미생산)</span></td></tr>
+              <tr><td class="k">IN_BAND</td><td>leg 진입 밴드 안 대기</td><td>진입 전</td></tr>
+              <tr><td class="k">TRIGGERED</td><td>존 도달 — 발주 후보(실주문 0)</td><td>진입 전</td></tr>
+              <tr><td class="k">SUBMITTED_LEG1/2</td><td>제출 커밋 · 체결 미확정(중복 제출 구조 차단)</td><td>제출</td></tr>
+              <tr><td class="k">ENTERED_LEG1/2</td><td>체결(평단 확정)</td><td>보유</td></tr>
+              <tr><td class="k">MANAGED · ABORTED · EXPIRED</td><td>종결 3종(재전이 불가)</td><td>terminal</td></tr>
+            </tbody>
+          </table>
+          <p>불법 전이나 존 미도달 발주는 예외로 막는다. TTL 은 스타일별로 <b>DAY 24시간 · SWING 120시간</b>(기본 24)이며 만료 시 EXPIRED + 쿨다운이다. 스토어 전체 손상은 fail-loud 이고 일시적 경합은 손상이 아닌 별 예외로 구분한다.</p>
+          <p class="note"><span class="chip plan">계획·미구현</span> TTL 이 <b>달력시간</b>이라 휴장을 소모한다. 거래일 기준 큐 TTL(5거래일)과 SWING 60거래일 보유 상한은 PLAN STR-16 으로 열려 있다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">12가족 템플릿 <span class="chip code">코드</span> <span class="src">[scenario/scenario_template.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>id</th><th>family</th><th>leg2 정책</th><th>leg3</th><th>목표 정책</th><th>게이트</th><th>스타일 힌트</th><th>leg2 range 비율</th></tr></thead>
+            <tbody>
+              <tr><td class="k">T01</td><td>OPEN_UPSIDE</td><td>range_mid</td><td>structure_only</td><td>trail</td><td>open_upside</td><td>SWING</td><td>0.5</td></tr>
+              <tr><td class="k">T02</td><td>ORB</td><td>range_mid</td><td>off</td><td>trail</td><td>open_upside</td><td>DAY</td><td>0.5</td></tr>
+              <tr><td class="k">T03</td><td>CHASE</td><td>range_mid</td><td>off</td><td>trail</td><td>open_upside</td><td>DAY</td><td><b>0.35</b>(얕은 되돌림)</td></tr>
+              <tr><td class="k">T04</td><td>RECLAIM</td><td>range_mid</td><td>off</td><td>nearest_resistance</td><td>fixed_target</td><td>DAY</td><td>0.45</td></tr>
+              <tr><td class="k">T05</td><td>FIXED_SUPPORT</td><td>range_mid</td><td>structure_only</td><td>nearest_resistance</td><td>fixed_target</td><td>SWING</td><td>0.5</td></tr>
+              <tr><td class="k">T06</td><td>RETEST</td><td>range_mid</td><td>off</td><td>nearest_resistance</td><td>fixed_target</td><td>DAY</td><td>0.5</td></tr>
+              <tr><td class="k">T07</td><td>REVERSAL</td><td>range_mid</td><td>off</td><td>nearest_resistance</td><td>fixed_target</td><td>SWING</td><td>0.5</td></tr>
+              <tr><td class="k">T08</td><td>IMMEDIATE_SCALP</td><td>off</td><td>off</td><td>session_close</td><td>open_upside</td><td>DAY</td><td>0.5</td></tr>
+              <tr><td class="k">T09</td><td>IMMEDIATE_CLOSE</td><td>off</td><td>off</td><td>session_close</td><td>fixed_target</td><td>DAY</td><td>0.5</td></tr>
+              <tr><td class="k">T10</td><td>GAP</td><td>range_mid</td><td>off</td><td>nearest_resistance</td><td>fixed_target</td><td>SWING</td><td>0.4</td></tr>
+              <tr><td class="k">T11</td><td>EVENT</td><td>range_mid</td><td>off</td><td>trail</td><td>open_upside</td><td>SWING</td><td>0.5</td></tr>
+              <tr><td class="k">T12</td><td>TREND</td><td>structure_2</td><td>structure_only</td><td>nearest_resistance</td><td>fixed_target</td><td>SWING</td><td>0.5</td></tr>
+              <tr><td class="k">T00</td><td>DEFAULT_CONSERVATIVE</td><td>range_mid</td><td>off</td><td>nearest_resistance</td><td>fixed_target</td><td>—</td><td>0.5</td></tr>
+            </tbody>
+          </table>
+          <p>배정 우선순위는 <b>검색식 → 플레이북 → 후보유형 → T00</b> 이다. 검색식 오버라이드 3종이 있다 — MEGA_MULTIDAY_NEAR / _TEMPLATE_NEAR 는 추격 상한 1.5%, LIMIT_UP_IMMINENT 는 추격 상한 1.0% · stale 0.03/0.05 · 상한가 근접 8.0%, THEME_LEADER 는 추격 상한 2.0%. <b>import 시점에 전수 커버를 강제</b>해 플레이북·검색식·후보유형 중 하나라도 템플릿이 없으면 기동이 실패한다.</p>
+          <p class="note">스타일 힌트는 권위가 아니다 — 지평의 단일 출처는 전략 선언의 EOD 강제청산 여부이며, 지평 구속 정책(<code>session_close</code>)은 DAY 전용이라 위반 시 <code>nearest_resistance</code> 로 강등된다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">좌표 산출 상수 <span class="chip code">코드</span> <span class="src">[scenario/trade_plan.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>상수</th><th>값</th><th>의미</th><th>근거 등급</th></tr></thead>
+            <tbody>
+              <tr><td class="k">구조 스톱 버퍼</td><td><b>0.4 × ATR</b></td><td>구조 레벨 아래로 내리는 버퍼(사이징 모듈과 드리프트 가드로 동일값 강제)</td><td><span class="chip prior">prior</span></td></tr>
+              <tr><td class="k">스톱 최소폭 (SWING)</td><td><b>1.0 × ATR</b></td><td>너무 타이트한 스톱 방지</td><td><span class="chip prior">prior</span></td></tr>
+              <tr><td class="k">스톱 최소폭 (DAY)</td><td><b>0.5 × ATR</b></td><td>단타 전용 하한</td><td><span class="chip prior">prior</span></td></tr>
+              <tr><td class="k">목표 탐색 eps</td><td><b>0.25 × ATR</b></td><td>진입 앵커 자기참조 배제</td><td><span class="chip conv">관례</span></td></tr>
+              <tr><td class="k">RR floor</td><td><b>1.0</b></td><td>gross RR 미달이면 <code>rr_below_floor</code> 로 <b>큐에 적재하지 않는다</b></td><td><span class="chip conv">결격 컷</span></td></tr>
+              <tr><td class="k">measured-move 상한</td><td><b>3.0 × 최근 leg 높이</b></td><td>임펄스 목표 투영 상한</td><td><span class="chip prior">prior</span></td></tr>
+              <tr><td class="k">돌파 base_low 최대 깊이</td><td><b>3.0 × ATR</b></td><td>베이스 저점을 스톱으로 채택할 최대 깊이</td><td><span class="chip unver">UNMEASURED_PRIOR</span></td></tr>
+            </tbody>
+          </table>
+          <p>스톱 출처는 조용히 폴백하지 않는다 — <code>stop_source</code> 와 함께 <code>base_low</code> · <code>base_low_absent</code> · <code>base_low_too_deep</code> · <code>base_low_no_input</code> 5개 값으로 <b>왜 그 스톱이 됐는지</b>를 남긴다. 상황별 목표 오버라이드는 3행이다 — IMPULSE → measured_move 상한 적용, MEAN_REVERT → 반대 밴드, TREND_CONTINUATION → 트레일.</p>
+          <p class="note">2026-09-04 실측: 후보 264건 전부가 base_low 를 쓰지 못했다(주석에 1차 출처로 각인).</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">사다리(leg) 좌표와 분배 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>상수</th><th>값</th><th>근거 표기(코드 주석 원문 등급)</th></tr></thead>
+            <tbody>
+              <tr><td class="k">leg1 오프셋 k1</td><td>0.5 ATR</td><td><span class="chip unver">이론 prior · 미재검</span></td></tr>
+              <tr><td class="k">leg2 오프셋 k2</td><td>1.0 ATR</td><td><span class="chip unver">미검증 prior</span></td></tr>
+              <tr><td class="k">leg3 오프셋 k3</td><td>1.5 ATR</td><td>leg3 = <b>구조 전용</b>(ATR 단독 폴백 없음)</td></tr>
+              <tr><td class="k">leg 최소 간격</td><td>0.25 ATR</td><td>미달 시 <b>2차 생략 · 1차 전액</b></td></tr>
+              <tr><td class="k">되돌림 중앙</td><td><b>0.59</b></td><td><span class="chip meas">실증 — Bulkowski n=1,956</span></td></tr>
+              <tr><td class="k">무효화 되돌림</td><td><b>0.67</b></td><td><span class="chip meas">실증 — Bulkowski 67% 스톱</span>. 무효화 = <code>swing_hi − 0.67 × (hi − lo)</code></td></tr>
+              <tr><td class="k">최대 트랜치</td><td><b>3</b></td><td>leg 1..3 강제</td></tr>
+            </tbody>
+          </table>
+          <p>상황별 leg1 : leg2 분배는 BREAKOUT_RETEST 55:45 · PULLBACK_LADDER 45:55 · IMPULSE 90:10 · TREND_CONTINUATION 60:40 · MEAN_REVERT / SWEEP_RECLAIM / BOUNCE_RETEST / GAP_FILL 각 50:50 이다. 다만 <b>anti-martingale clamp</b> 가 있어 leg2 가 leg1 보다 큰 prior(PULLBACK_LADDER)는 leg2 를 leg1 로 잘라내고 원 prior 와 clamp 사실을 함께 기록한다 — <b>뒤로 갈수록 크게 사는 배분은 코드가 허용하지 않는다</b>.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">무효화 어휘 <span class="chip code">코드</span></h3>
+          <p>무효화 조건의 단일 출처는 <b>셋업 선언</b>이다. 플레이북에 등록되지 않았으면 <b>빈 조건</b>이 정직한 결과이며 조건을 지어내지 않는다. 판정은 tri-state 이고, 판정 불가 사유 어휘가 11종 있다 — <code>no_level · no_trigger_ref · no_structure_ref · no_vwap · no_price · rvol_no_producer · sector_rs_unsupported · excluded_by_owner_policy · handled_upstream_c1 · unknown_condition · setup_phase_not_applicable</code>. 예: S01_orb 의 무효화는 <code>(트리거 레벨 장중 이탈, 구조 장중 이탈, RVOL 붕괴)</code> 3종이다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">US 시나리오의 차이 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>항목</th><th>값</th></tr></thead>
+            <tbody>
+              <tr><td class="k">명목 자본</td><td>100,000 USD (env <code>US_SHADOW_EQUITY_USD</code>)</td></tr>
+              <tr><td class="k">건당 리스크</td><td>0.5% (KR 과 같은 prior)</td></tr>
+              <tr><td class="k">최대 포지션 비중</td><td>20.0%</td></tr>
+              <tr><td class="k">계획 비용 상한</td><td>왕복비용 ÷ 총리스크 ≤ <b>0.35 R</b></td></tr>
+              <tr><td class="k">계획 스톱거리 하한</td><td><b>0.5 × ATR</b></td></tr>
+              <tr><td class="k">섹터당 동시 계획</td><td><b>2</b></td></tr>
+              <tr><td class="k">동시 계획 상한</td><td><b>10</b></td></tr>
+              <tr><td class="k">주문 형태</td><td><b>limit-only</b> — 시장가 매수 코드가 KIS 계약에 없다</td></tr>
+              <tr><td class="k">전략 카탈로그</td><td>시드 <b>4종</b>(별 레지스트리) — GAP_CONTINUATION(0.1/0.4/0.2 R1 · 2.0R · 2세션) · VOLUME_SURGE(0.15/0.35/0.2 · 2.0R · 2세션) · 52W_HIGH_PULLBACK(0.25/0.5/0.3 · 2.5R · 8세션 · 대기 허용) · EVENT_CONTINUATION(0.15/0.5/0.3 · 2.0R · 4세션)</td></tr>
+              <tr><td class="k">EOD 강제청산</td><td><b>없음</b> — US 의 DAY 는 "≤ 2세션 초단기"이고 오버나이트가 가능하다</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h2 id="entry">H. 진입 상태기계</h2>
+        <p class="sub prose">진입은 점수의 합이 아니라 <b>하드 우선순위 사다리</b>다. 위에서부터 조건을 보고 처음 걸리는 데서 결론이 난다 — 낮은 순위의 좋은 근거가 높은 순위의 차단을 이기지 못한다.</p>
+        <div class="figure">
+          <svg viewBox="0 0 900 300" role="img" aria-label="시나리오 큐의 감시에서 활성화 판정과 추격밴드 기하를 거쳐 리스크 하드블록 사이징 결정으로 이어지는 진입 상태기계와 일곱 단계 우선순위 사다리 도해">
+            <text x="8" y="16" class="fg-tk">큐 상태 전이</text>
+            <rect x="8" y="26" width="96" height="30" rx="5" class="fg-box"/>
+            <text x="56" y="45" text-anchor="middle" class="fg-t">WATCH</text>
+            <rect x="128" y="26" width="96" height="30" rx="5" class="fg-box"/>
+            <text x="176" y="45" text-anchor="middle" class="fg-t">APPROACH</text>
+            <rect x="248" y="26" width="96" height="30" rx="5" class="fg-box"/>
+            <text x="296" y="45" text-anchor="middle" class="fg-t">IN_BAND</text>
+            <rect x="368" y="26" width="96" height="30" rx="5" class="fg-box"/>
+            <text x="416" y="45" text-anchor="middle" class="fg-tk">TRIGGERED</text>
+            <rect x="488" y="26" width="112" height="30" rx="5" class="fg-box"/>
+            <text x="544" y="45" text-anchor="middle" class="fg-t">SUBMITTED_LEG</text>
+            <rect x="624" y="26" width="104" height="30" rx="5" class="fg-box"/>
+            <text x="676" y="45" text-anchor="middle" class="fg-t">ENTERED_LEG</text>
+            <rect x="752" y="26" width="88" height="30" rx="5" class="fg-zone"/>
+            <text x="796" y="45" text-anchor="middle" class="fg-tk">MANAGED</text>
+            <line x1="106" y1="41" x2="124" y2="41" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="226" y1="41" x2="244" y2="41" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="346" y1="41" x2="364" y2="41" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="466" y1="41" x2="484" y2="41" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="602" y1="41" x2="620" y2="41" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="730" y1="41" x2="748" y2="41" class="fg-conn" marker-end="url(#dArrow)"/>
+            <rect x="624" y="72" width="216" height="24" rx="5" class="fg-box"/>
+            <text x="732" y="88" text-anchor="middle" class="fg-t">ABORTED · EXPIRED — 재전이 불가</text>
+            <path d="M416 56 L416 84 L620 84" class="fg-err"/>
+            <text x="8" y="126" class="fg-tk">EntryDecider — 하드 우선순위 사다리</text>
+            <rect x="8" y="136" width="176" height="26" rx="5" class="fg-box"/>
+            <text x="96" y="153" text-anchor="middle" class="fg-t">1. 리스크 hard block</text>
+            <rect x="8" y="168" width="176" height="26" rx="5" class="fg-box"/>
+            <text x="96" y="185" text-anchor="middle" class="fg-t">2. 활성화 미충족</text>
+            <rect x="8" y="200" width="176" height="26" rx="5" class="fg-box"/>
+            <text x="96" y="217" text-anchor="middle" class="fg-t">3. 감시 의도 WATCH</text>
+            <rect x="8" y="232" width="176" height="26" rx="5" class="fg-box"/>
+            <text x="96" y="249" text-anchor="middle" class="fg-t">4. 감시 의도 QUEUE</text>
+            <rect x="8" y="264" width="176" height="26" rx="5" class="fg-box"/>
+            <text x="96" y="281" text-anchor="middle" class="fg-t">5. 수량 1주 미만</text>
+            <rect x="204" y="136" width="120" height="26" rx="5" class="fg-box"/>
+            <text x="264" y="153" text-anchor="middle" class="fg-tk">BLOCK</text>
+            <rect x="204" y="168" width="120" height="26" rx="5" class="fg-box"/>
+            <text x="264" y="185" text-anchor="middle" class="fg-tk">REJECT</text>
+            <rect x="204" y="200" width="120" height="26" rx="5" class="fg-box"/>
+            <text x="264" y="217" text-anchor="middle" class="fg-tk">WATCH_TRIGGER</text>
+            <rect x="204" y="232" width="120" height="26" rx="5" class="fg-box"/>
+            <text x="264" y="249" text-anchor="middle" class="fg-tk">QUEUE_PULLBACK</text>
+            <rect x="204" y="264" width="120" height="26" rx="5" class="fg-box"/>
+            <text x="264" y="281" text-anchor="middle" class="fg-tk">REJECT</text>
+            <line x1="186" y1="149" x2="200" y2="149" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="186" y1="181" x2="200" y2="181" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="186" y1="213" x2="200" y2="213" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="186" y1="245" x2="200" y2="245" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="186" y1="277" x2="200" y2="277" class="fg-conn" marker-end="url(#dArrow)"/>
+            <rect x="360" y="184" width="196" height="26" rx="5" class="fg-zone"/>
+            <text x="458" y="201" text-anchor="middle" class="fg-tk">6. ENTER_LIMIT_PULLBACK</text>
+            <rect x="360" y="216" width="196" height="26" rx="5" class="fg-zone"/>
+            <text x="458" y="233" text-anchor="middle" class="fg-tk">7. ENTER_NOW</text>
+            <path d="M96 290 L96 298 L458 298 L458 246" class="fg-acc-d"/>
+            <text x="466" y="264" class="fg-t">앞 6단을 전부 통과한 경우에만</text>
+            <text x="600" y="136" class="fg-tk">추격 밴드 기하 (돌파형)</text>
+            <line x1="600" y1="180" x2="880" y2="180" class="fg-path"/>
+            <line x1="640" y1="150" x2="640" y2="188" class="fg-lvl"/>
+            <text x="640" y="200" text-anchor="middle" class="fg-t">트리거</text>
+            <line x1="760" y1="150" x2="760" y2="188" class="fg-lvl"/>
+            <text x="760" y="200" text-anchor="middle" class="fg-t">+3.0%</text>
+            <line x1="800" y1="150" x2="800" y2="188" class="fg-lvl"/>
+            <text x="806" y="200" class="fg-t">+0.5%</text>
+            <rect x="640" y="158" width="120" height="14" class="fg-zone"/>
+            <text x="700" y="150" text-anchor="middle" class="fg-t">즉시 진입 허용 대역</text>
+            <text x="600" y="222" class="fg-t">트리거 미만 → 감시 · 대역 안 → 즉시 · 초과 → 되돌림 대기</text>
+            <text x="600" y="238" class="fg-t">강등 7축 중 하나라도 참이면 즉시 → 대기</text>
+            <text x="600" y="254" class="fg-t">눌림형: 앵커 = 존 상단, 밴드 +1.0%, 추격 +3.0%</text>
+          </svg>
+          <p class="figcap">왼쪽은 시나리오 큐의 상태 전이, 가운데는 진입 결정의 7단 사다리, 오른쪽은 돌파형 추격 밴드의 기하다. 리스크 차단이 <b>언제나 1순위</b>이고 실제 매수 액션은 마지막 두 칸뿐이다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">활성화 조건 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>조건</th><th>산출식 · 임계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">rvol_confirm</td><td>정규화 RVOL 퍼센타일 밴드 — high <b>65p</b> · low <b>45p</b> · 창 <b>200세션</b> · 최소 표본 20. 표본 부족 시 콜드스타트 폴백 high <b>1.5</b> / low <b>1.2</b>, 절대 floor 1.2 / 1.0</td></tr>
+              <tr><td class="k">spread_ok</td><td>스프레드 상한 폴백 <b>25.0 bps</b></td></tr>
+              <tr><td class="k">vwap_control</td><td>VWAP 과확장 상한 폴백 <b>22.0%</b></td></tr>
+              <tr><td class="k">level_respect</td><td>지지 허용오차 <b>1.0%</b> · 돌파 버퍼 <b>0.1%</b></td></tr>
+              <tr><td class="k">orb_hold</td><td>ORB 허용오차 <b>0.0%</b></td></tr>
+              <tr><td class="k">catalyst_confirm</td><td>촉매 나이 ≤ <b>23,400초</b></td></tr>
+              <tr><td class="k">sector_alignment</td><td>통과 점수 <b>7.0</b>. <span class="chip plan">현재 inert</span> — 섹터 점수 생산자가 없어 placeholder 로 돈다</td></tr>
+            </tbody>
+          </table>
+          <p>RVOL 밴드는 4상이다 — <b>CONFIRMED · SOFT_ZONE · WEAK · UNKNOWN</b>. <code>raw_rvol ≤ 0</code> 이나 None 은 WEAK 가 아니라 <b>UNKNOWN</b> 이다(못 쟀다와 약하다를 구분). SOFT_ZONE 은 보강 조건 1건을 요구하며, 유형별 보강 매핑은 INTRADAY_MOMENTUM → vwap_control · INTRADAY_ORB → orb_hold · INTRADAY_VWAP → vwap_control · SWING 3종 → level_respect · EVENT_DRIVEN → catalyst_confirm · GAP_FOLLOW → pre_range_hold 다.</p>
+          <p class="note">코드가 스스로 각인한 사실 둘. ① EVENT_DRIVEN 보강 행은 <b>도달 불가</b>다 — RVOL ≥ 5.0 이면 ≥ 1.5 도 참이라 ORB 가 항상 primary 가 된다. 삭제하지 않고 주석으로 잠가 뒀다. ② 2026-09-03 러너 로그 실측에서 07시대 100% · 08시대 90% 의 RVOL 이 0 이었고, 그 결과 p45/p65 가 0 으로 눌려 <b>8,084 콜 중 8,065 건이 floor 로 clamp</b> 됐다. 유형 계수는 캘리브레이션 미완이라 전부 1.0(identity)이다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">추격 밴드와 강등 7축 <span class="chip code">코드</span> <span class="src">[entry/watch/watcher.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>파라미터</th><th>값</th></tr></thead>
+            <tbody>
+              <tr><td class="k">추격 상한</td><td><b>3.0%</b> (리클레임형은 <b>1.5%</b>)</td></tr>
+              <tr><td class="k">대기 트립 버퍼</td><td><b>0.5%</b></td></tr>
+              <tr><td class="k">눌림 밴드</td><td><b>1.0%</b></td></tr>
+              <tr><td class="k">추격 최소 R:R</td><td><b>2.0</b></td></tr>
+              <tr><td class="k">상한가 근접</td><td><b>5.0%</b></td></tr>
+              <tr><td class="k">점심 억제</td><td>활성 · 11:30 – 13:00 KST</td></tr>
+              <tr><td class="k">ATR 정규화</td><td>활성 · 기준 3.0% · 스케일 <code>[0.5, 2.0]</code></td></tr>
+            </tbody>
+          </table>
+          <p><b>강등 축은 7개다</b>(하나라도 참이면 즉시 진입 → 되돌림 대기로 내린다): ① 상방 VI 최근 발생 ② 점심 창 ③ 후행 섹터 판정 ④ 아침 섹터 caution ⑤ R:R 이 추격 최소 R:R 미만(고정목표 계열만) ⑥ 상한가 NEAR(템플릿 오버라이드 우선) ⑦ 절대 추격 금지가 초과. 여기에 <b>등급 강등</b>(B·C 등급은 즉시 진입 금지)과 <b>리테스트 강등</b>(스윙 × 돌파형은 리테스트를 기다리되 강한 돌파는 우회)이 추가된다.</p>
+          <p class="note">기하 — 돌파형: <code>entry_high = 트리거 × (1 + 3.0%)</code>, <code>wait_trip = entry_high × (1 + 0.5%)</code>. 가격 &lt; 트리거면 감시, wait_trip 이하이고 미강등이면 즉시, 그 외는 트리거 지정가 대기. 눌림형: 존이 있으면 앵커 = 존 상단 · 지지 바닥 = 존 하단, 밴드 상단 = 앵커 × 1.01, 추격 상단 = 앵커 × 1.03. 앵커 미만이면 감시, 밴드 안이면 지정가, 추격 안이면 대기, 초과면 감시로 되돌린다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">확인 게이트와 US 체결 게이트 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>항목</th><th>값</th></tr></thead>
+            <tbody>
+              <tr><td class="k">확인 RVOL 하한</td><td><b>2.0</b></td></tr>
+              <tr><td class="k">확인 거래대금 하한</td><td><b>50억 KRW</b>(장중 누적). 라이브 로더는 <b>재교정된 유동성 하한</b>을 주입하고 월 경계에 재판독한다</td></tr>
+              <tr><td class="k">VI 재개 유지</td><td><b>60초</b></td></tr>
+              <tr><td class="k">리테스트 우회 RVOL</td><td><b>3.0</b> — RVOL 생산자가 없으면 우회 불가(<b>fail-CLOSED</b>, 강등을 적용)</td></tr>
+              <tr><td class="k">US 밴드 상태</td><td>WATCH / IN_BAND / TRIGGERED / ABORTED · intent 5종(IMMEDIATE / ENTER_BAND / WAIT / ABORT / WATCH)</td></tr>
+              <tr><td class="k">US WAIT-BETTER 신호</td><td>7종 — RVOL 감쇠 · ATR 과확장 · 레벨 간격 · N봉 유지 · 스프레드 · 최소 시간 · 리테스트 터치. 기본 대기 간격 <b>0.3 ATR</b> · 최대 <b>6틱</b></td></tr>
+              <tr><td class="k">US FILL_GATE 3종</td><td>① 체결가가 <b>현 평단 이상</b>이면 거절(물타기 방지) ② <b>체결 시점에</b> 비용 R 을 재평가해 <b>0.35 R</b> 초과면 거절 ③ 혼합 평단 기준 스톱거리가 ATR floor 미달이면 거절</td></tr>
+            </tbody>
+          </table>
+          <p class="note"><span class="chip plan">계획·미구현</span> <code>ENTER_SMALL</code>(즉시 소량 스타터)은 어휘에는 있으나 <b>생성 지점이 없다</b>. 스타터와 leg2·3 의 resting 지정가 일치는 PLAN STR-4 로 열려 있고, 현행은 터치 후 시장가라 계획가 파리티가 깨진다. 밴드 prior(3.0 / 1.5 / 1.0%)의 실측 재교정도 STR-7 로 미완이다.</p>
+        </div>
+
+        <h2 id="sizing">I. 사이징 — 곱수 체인</h2>
+        <p class="sub prose">수량은 "얼마나 확신하나"가 아니라 <b>1R 예산 ÷ 주당 리스크</b>로 나온다. 확신은 <b>예산에만</b> 곱해지고 스톱 기하는 건드리지 않는다 — 이것이 손실 회피용 스톱 확대를 구조적으로 막는 지점이다.</p>
+        <div class="card">
+          <h3 style="margin-top:0">기본 예산과 캡 <span class="chip code">코드</span> <span class="src">[shared/quant/risk_sizer.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>항목</th><th>값</th></tr></thead>
+            <tbody>
+              <tr><td class="k">건당 리스크</td><td><b>0.5%</b> of equity</td></tr>
+              <tr><td class="k">최대 포지션 비중</td><td><b>20.0%</b></td></tr>
+              <tr><td class="k">시총 tier 별 ATR 배수</td><td>mega 1.0 · large 1.2 · mid 1.5 · small 2.0 · micro 2.5 (기본 tier = large, 불명 tier 폴백 2.0)</td></tr>
+              <tr><td class="k">존 스톱 버퍼</td><td><b>0.5 × ATR</b></td></tr>
+              <tr><td class="k">구조 스톱 버퍼</td><td><b>0.4 × ATR</b></td></tr>
+              <tr><td class="k">스톱 최소폭</td><td>SWING <b>1.0 ATR</b> · DAY <b>0.5 ATR</b></td></tr>
+              <tr><td class="k">최대 참여율</td><td><b>1.0% of ADV</b></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">수량 계산 체인 11단 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>순</th><th>단계</th></tr></thead>
+            <tbody>
+              <tr><td class="k">①</td><td>구조 스톱과 존 바닥이 <b>동시에</b> 지정되면 예외 — 호출부가 전략의 스톱 소스로 택일해야 한다</td></tr>
+              <tr><td class="k">②</td><td>비유한·0 이하 입력 → 무진입(사유 기록)</td></tr>
+              <tr><td class="k">③</td><td>기본 스톱 = <code>entry − tier ATR 배수 × ATR</code> (basis: atr_tier)</td></tr>
+              <tr><td class="k">④</td><td>구조 경로: <code>stop = 구조레벨 − 0.4 × ATR</code>. 최소폭 floor 적용 시 basis 에 그 사실을 남긴다(스캐너 표시 스톱·US 계획과 <b>한 구현</b>)</td></tr>
+              <tr><td class="k">⑤</td><td>존 경로: <code>존 바닥 − 0.5 × ATR</code>, <b>lowering-only</b>(ATR 스톱보다 깊을 때만 채택)</td></tr>
+              <tr><td class="k">⑥</td><td><code>per_share_risk = entry − stop</code> 재계산 — 존으로 깊어진 스톱에서 수량이 줄지 않던 버그의 수리</td></tr>
+              <tr><td class="k">⑦</td><td><code>risk_amount = equity × 0.5% × risk_multiplier</code> — <b>배수는 예산에만</b></td></tr>
+              <tr><td class="k">⑧</td><td><code>raw_qty = floor(risk_amount ÷ per_share_risk)</code>, 1 미만이면 무진입</td></tr>
+              <tr><td class="k">⑨</td><td>명목 캡: <code>qty × entry &gt; equity × 20%</code> 면 clip</td></tr>
+              <tr><td class="k">⑩</td><td>참여율 캡: ADV 가 있으면 <code>1% × ADV</code> 로 clip. 둘 다 걸리면 <b>둘 다 기록</b>. ADV 부재는 미적용 + NaN 표기(조용한 강등 금지)</td></tr>
+              <tr><td class="k">⑪</td><td>결과 스탬프를 진입 저널과 거부 원장에 영속</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">확신 등급 5축과 배수 <span class="chip code">코드</span> <span class="src">[entry/conviction.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>축</th><th>+1</th><th>−1</th></tr></thead>
+            <tbody>
+              <tr><td class="k">① confluence</td><td>지지 존 ≥ 2</td><td>—</td></tr>
+              <tr><td class="k">② rvol</td><td>밴드 = CONFIRMED</td><td>—</td></tr>
+              <tr><td class="k">③ trend</td><td>종목 추세 UPTREND</td><td>DOWNTREND</td></tr>
+              <tr><td class="k">④ sector</td><td>SECTOR_LEADING</td><td>SECTOR_LAGGING</td></tr>
+              <tr><td class="k">⑤ extension</td><td><code>(entry − 트리거) ÷ 트리거 × 100 ≤ 1.0%</code></td><td><code>&gt; 2.5%</code></td></tr>
+            </tbody>
+          </table>
+          <p>등급 경계는 A ≥ <b>3점</b> · B ≥ <b>1점</b> 이고, 배수는 <b>A 1.5 · B 1.0 · C 0.5</b> 다(단조 A ≥ B ≥ C 를 생성자가 강제). 전략별 오버라이드가 있으면 그쪽이 우선한다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">컨텍스트 곱수 체인 <span class="chip code">코드</span></h3>
+          <p><code>final = clamp(등급배수 × 변동성배수 × 레짐배수 × 과열배수, 0.25, 2.0)</code></p>
+          <table class="dense">
+            <thead><tr><th>축</th><th>규칙</th></tr></thead>
+            <tbody>
+              <tr><td class="k">변동성 타깃</td><td><code>clamp(12.0 ÷ 실현변동성(연율 %), 0.5, 1.5)</code> — 목표 변동성 <b>12.0%</b></td></tr>
+              <tr><td class="k">레짐 × 돌파형</td><td>bear <b>0.6</b> · sideways <b>0.8</b></td></tr>
+              <tr><td class="k">레짐 × 비돌파형</td><td>bear <b>0.8</b> · sideways <b>0.9</b></td></tr>
+              <tr><td class="k">RSI 과열</td><td>≤ 70 → 1.0 · ≥ 85 → floor <b>0.6</b> · 사이는 선형</td></tr>
+              <tr><td class="k">체인 clamp</td><td><code>[0.25, 2.0]</code>, 레짐 감쇠 하한 0.5 를 생성자가 강제</td></tr>
+            </tbody>
+          </table>
+          <p class="note">신호 부재는 <b>1.0(중립)</b> 으로 처리한다 — 없는 신호를 불리하게도 유리하게도 읽지 않는다. <span class="chip plan">계획·미구현</span> 전략 문서가 말하는 rr · market_band · dd · streak 4개 곱수는 이 체인에 <b>통합돼 있지 않다</b>(PLAN STR-14).</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">포트폴리오 배분과 단일 장부 <span class="chip code">코드</span></h3>
+          <p>총 R 예산은 <b>자본의 6.0%</b> 이고 리스크 엔진의 포트폴리오 heat 한도와 같은 값이다. 예산 = <code>equity × 6% × 드로다운 스로틀 배수</code> 이며 비유한 곱은 예외로 막는다. 랭킹 우선순위로 소진하고 초과분은 <b>축소하거나 0</b> 이다 — <b>증액은 없다</b>. 심볼 중복은 fail-loud.</p>
+          <p>단일 장부 NAV 는 <code>KR(KRW) + US(USD × FX)</code> 로 합성한다. KR 항이 없으면 0 을 더하는 것이 아니라 <b>US 단독 기준</b>으로 표기해 더 빡빡하게 간다. FX 가 비유한·0 이하면 예외다. KR 당일 실현손익은 US 거래일의 첫 판독값으로 <b>동결</b>한다 — 뉴욕/서울 날짜 롤 차이로 보류가 스스로 풀리던 경로를 막는다.</p>
+          <p class="note"><span class="chip plan">계획·미구현</span> 배분기의 섹터·상관·유동성·레짐·gross 캡은 후속이며, cap 산출물은 현재 <b>섀도우 생산자</b>라 주문 수량을 바꾸지 않는다. US 사이징 분모가 합산 NAV 가 아니라 고정 명목(10만 USD)인 것도 STR-2 잔여다.</p>
+        </div>
+        <h2 id="manage">J. 포지션 관리 — 18개 분기의 우선순위 격자</h2>
+        <p class="sub prose">보유 중에는 매 틱마다 18개 분기를 <b>고정 순서</b>로 훑어 한 개의 액션만 낸다. 선택되지 않은 분기는 버려지지 않고 <b>"왜 안 했는지"</b>가 결정 원장에 남는다 — 무성 보류를 금지한다.</p>
+        <div class="figure">
+          <svg viewBox="0 0 900 260" role="img" aria-label="청산안전 우선순위 P0에서 전량청산 P1 부분청산 P2 스톱조임 P3 순으로 배열된 포지션 관리 분기 격자와 각 분기의 발동 조건 도해">
+            <rect x="8" y="24" width="210" height="222" rx="8" class="fg-box"/>
+            <rect x="228" y="24" width="210" height="222" rx="8" class="fg-box"/>
+            <rect x="448" y="24" width="210" height="222" rx="8" class="fg-box"/>
+            <rect x="668" y="24" width="224" height="222" rx="8" class="fg-box"/>
+            <text x="113" y="16" text-anchor="middle" class="fg-tk">P0 청산 안전</text>
+            <text x="333" y="16" text-anchor="middle" class="fg-tk">P1 전량 청산</text>
+            <text x="553" y="16" text-anchor="middle" class="fg-tk">P2 부분 청산</text>
+            <text x="780" y="16" text-anchor="middle" class="fg-tk">P3 조이기 · 늘리기</text>
+            <text x="20" y="48" class="fg-t">1. 이미 청산됨 → 보류</text>
+            <text x="20" y="68" class="fg-t">2. 불신 틱 → 보류</text>
+            <text x="20" y="88" class="fg-t">   (상태 변경 없음)</text>
+            <text x="20" y="116" class="fg-t">3. 보호 스톱 관통</text>
+            <text x="20" y="136" class="fg-t">   → 전량 청산</text>
+            <text x="20" y="172" class="fg-t">관리 세션 밖이면</text>
+            <text x="20" y="192" class="fg-t">즉시 반환 — 관리·체결·</text>
+            <text x="20" y="212" class="fg-t">보유봉 가산 전부 없음</text>
+            <text x="240" y="48" class="fg-t">3.4 반납 청산</text>
+            <text x="240" y="66" class="fg-t">   MFE ≥ 1.0R ∧ 반납 ≥ 40%</text>
+            <text x="240" y="92" class="fg-t">3.42 역신호</text>
+            <text x="240" y="110" class="fg-t">   구조 붕괴 ∧ MFE &lt; 0.5R</text>
+            <text x="240" y="136" class="fg-t">7. 시간 손절</text>
+            <text x="240" y="154" class="fg-t">   정체 5봉 ∧ MFE &lt; 0.5R</text>
+            <text x="240" y="186" class="fg-t">조기 청산 6경로(격자 밖)</text>
+            <text x="240" y="204" class="fg-t">stale · 운영자 · EOD 15:19</text>
+            <text x="240" y="222" class="fg-t">종가확정이탈 · 선제 · 뉴스</text>
+            <text x="460" y="48" class="fg-t">4. TP1</text>
+            <text x="460" y="66" class="fg-t">   1.0R 도달 → 40% 실현</text>
+            <text x="460" y="84" class="fg-t">   + 스톱을 본전으로</text>
+            <text x="460" y="112" class="fg-t">5. TP2</text>
+            <text x="460" y="130" class="fg-t">   2.0R 도달 → 잔량 50%</text>
+            <text x="460" y="148" class="fg-t">   → 러너 전환</text>
+            <text x="460" y="176" class="fg-t">3.45 부분 손절</text>
+            <text x="460" y="194" class="fg-t">   기본 꺼짐 · 0.6R 손실</text>
+            <text x="460" y="212" class="fg-t">   시 잔량 50%</text>
+            <text x="680" y="48" class="fg-t">3.43 구조 저점 상향</text>
+            <text x="680" y="66" class="fg-t">   MFE ≥ 0.5R ∧ 확정 스윙저</text>
+            <text x="680" y="92" class="fg-t">3.5 본전 arm</text>
+            <text x="680" y="110" class="fg-t">   MFE ≥ 0.35R</text>
+            <text x="680" y="136" class="fg-t">6. 러너 트레일</text>
+            <text x="680" y="154" class="fg-t">   max(고정R, 샹들리에, 구조)</text>
+            <text x="680" y="180" class="fg-t">6.5 피라미딩 (6게이트)</text>
+            <text x="680" y="198" class="fg-t">6.6 스윙 승격 · 6.7 재시나리오</text>
+            <text x="680" y="224" class="fg-t">8. 그 외 → 보류</text>
+            <line x1="218" y1="135" x2="228" y2="135" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="438" y1="135" x2="448" y2="135" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="658" y1="135" x2="668" y2="135" class="fg-conn" marker-end="url(#dArrow)"/>
+          </svg>
+          <p class="figcap">왼쪽이 항상 이긴다. 스톱은 <b>올리기만</b> 가능하고, 구조 기반 조이기(P3)는 반납·역신호 청산(P1)보다 <b>뒤</b>에 놓인다 — 조이느라 나가야 할 자리를 놓치지 않기 위한 순서다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">관리 파라미터 기본값 <span class="chip code">코드</span> <span class="src">[position/models.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>필드</th><th>기본</th><th>비고</th></tr></thead>
+            <tbody>
+              <tr><td class="k">TP1 / 비중</td><td><b>1.0R</b> / <b>0.4</b></td><td>도달 시 스톱을 본전으로</td></tr>
+              <tr><td class="k">TP2 / 비중</td><td><b>2.0R</b> / <b>0.5</b></td><td>잔량 기준, 이후 러너</td></tr>
+              <tr><td class="k">트레일 R</td><td><b>1.0</b></td><td>고정 R 트레일</td></tr>
+              <tr><td class="k">샹들리에 배수</td><td><b>3.0</b></td><td>None 이면 꺼짐</td></tr>
+              <tr><td class="k">본전 arm / lock</td><td><b>0.35R</b> / 0.0</td><td><span class="chip unver">미검증 prior (U3)</span></td></tr>
+              <tr><td class="k">반납 arm / 비율</td><td><b>1.0R</b> / <b>0.4</b></td><td>고점 대비 40% 반납 시 전량</td></tr>
+              <tr><td class="k">시간손절 정체봉 / 최소 MFE</td><td><b>5봉</b> / <b>0.5R</b></td><td><span class="chip unver">미검증 prior (U2)</span></td></tr>
+              <tr><td class="k">피라미딩 최대 / 비율 / arm</td><td><b>3</b> / <b>0.5</b> / <b>1.0R</b></td><td>0 이면 기능 꺼짐</td></tr>
+              <tr><td class="k">촉매 가중 / 상한 / 스케일</td><td>0.4 / 0.4 / 30.0</td><td>속도 촉매 심각도 10.0 · 최대 나이 23,400초</td></tr>
+              <tr><td class="k">섹터 가중 / 상한</td><td>0.3 / 0.3</td><td>—</td></tr>
+              <tr><td class="k">구조 저점 상향 arm</td><td><b>0.5R</b></td><td>W2-1 수리로 신설</td></tr>
+              <tr><td class="k">역신호 최소 MFE</td><td>0.5R</td><td>—</td></tr>
+              <tr><td class="k">스윙 승격 MFE / 보유봉</td><td>1.0R / <b>0</b></td><td>수익 잔량만 승격 가능</td></tr>
+              <tr><td class="k">트레일 유예 위험 R</td><td>0.35</td><td>위험 구간에서 조이기 보류</td></tr>
+              <tr><td class="k">러너 구조 트레일 버퍼</td><td>0.3 ATR</td><td>—</td></tr>
+              <tr><td class="k">부분 손절</td><td><b>꺼짐</b> · 0.6R / 50%</td><td>live 영속 미배선이라 <b>의도적으로 env 제외</b>(재기동 시 재컷 위험)</td></tr>
+            </tbody>
+          </table>
+          <div class="mnote"><b>W2-1 실사고가 코드에 각인돼 있다.</b> 구 구조 트레일이 <b>계획 좌표</b>를 스톱 소스로 썼고, 2026-09-04 KR 실체결 2건에서 진입 +87초 / +98초 만에 스톱이 그 레벨 0.1% 아래로 붙어 실리스크 대 사이징 R 이 <b>1:21 · 1:2.4</b> 가 됐다 — 계획한 리스크가 소멸했다. 수리는 소스를 <b>확정 스윙 저점</b>으로 교체하고 MFE arm 0.5R 을 건 것이다.</div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">피라미딩 6게이트 — 순서대로, 하나라도 실패하면 양보 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>순</th><th>게이트</th></tr></thead>
+            <tbody>
+              <tr><td class="k">①</td><td>추가 횟수 &lt; 최대 3회(0 이면 기능 꺼짐)</td></tr>
+              <tr><td class="k">②</td><td>LLM 해석의 <b>추가매수 주의</b> veto 가 없을 것</td></tr>
+              <tr><td class="k">③</td><td><code>price &gt; 보유 중 최고가</code> — <b>동일 고점 재터치는 강세가 아니다</b></td></tr>
+              <tr><td class="k">④</td><td><code>MFE ≥ 1.0R</code> — 본전이 확보된 뒤에만</td></tr>
+              <tr><td class="k">⑤</td><td>확신 판정이 ADD 쪽일 것</td></tr>
+              <tr><td class="k">⑥</td><td><code>새 평단 &gt; 현 스톱</code> ∧ <code>새 스톱 &lt; 새 평단</code></td></tr>
+            </tbody>
+          </table>
+          <p>수량은 <code>max(1, floor(직전 leg × 0.5))</code> 로 <b>줄어드는 방향</b>이고, 새 스톱은 <b>총 1R 고정 · 올리기 전용</b>으로 다시 계산한다. 고점 기록은 최대값을 유지하므로 평단이 오르면 반납 판정의 분모가 줄어 <b>반납 청산이 더 민감해진다</b>(보수 방향).</p>
+          <p class="note">구조 원칙 대조: 손실 회피 목적 스톱 확대는 불변식으로 금지, 롱 스톱은 올릴 수만 있음, 스톱이 넓어지면 수량을 줄임(1R 예산 고정), 물타기는 <b>사전 계획된 사다리만</b> 허용하고 충동적 추가매수는 금지, 불타기는 리스크 예산 안에서 허용.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">관리 입력은 전부 호출자가 계산한다 <span class="chip code">코드</span></h3>
+          <p class="note">"decider 는 fetch 하지 않는다"가 red line 이다. 관리자는 주어진 값만 소비한다.</p>
+          <table class="dense">
+            <thead><tr><th>축</th><th>생산자</th></tr></thead>
+            <tbody>
+              <tr><td class="k">현재가 · VWAP · 당일 고저</td><td>시세 스냅샷 직독</td></tr>
+              <tr><td class="k">data_ok</td><td><code>유한 가격 ∧ (스톱 관통 ∨ stale 아님)</code> — <b>stale 이어도 스톱 아래면 청산 허용</b></td></tr>
+              <tr><td class="k">보유봉 수</td><td>관측된 거래일 수 − 1, <b>세션 게이트 통과 후에만</b> 가산</td></tr>
+              <tr><td class="k">RVOL · RSI</td><td>지표 캐시(같은 baseline 을 재사용, 추가 fetch 0)</td></tr>
+              <tr><td class="k">레짐</td><td>패스 단위 closure(KOSPI 폴백)</td></tr>
+              <tr><td class="k">패턴 스냅샷</td><td>완료봉 재평가</td></tr>
+              <tr><td class="k">실시간 스윙 저점</td><td>분봉 스윙. <b>분봉 품질 저하면 폐기</b></td></tr>
+              <tr><td class="k">ORB 고·저</td><td>진입 시점 동결값</td></tr>
+              <tr><td class="k">촉매 심각도</td><td>패스당 심볼당 DART 1콜 캐시</td></tr>
+              <tr><td class="k">섹터 강도 · 뉴스 속도 · 해석</td><td>이번 패스 후보 직독 · 해석 원장 조회</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">조기 청산 6경로와 뉴스 무효화 <span class="chip code">코드</span></h3>
+          <p>격자 밖 조기 청산 경로는 6종이다 — <b>stale · 운영자 지시 · EOD · 종가 확정 이탈 · 선제 손절 · 뉴스 무효화</b>.</p>
+          <p>뉴스 무효화의 즉시 청산 카테고리는 9종이다 — 감사의견 거절 · 횡령 · 상장폐지 · 파산 · 거래정지(차단 등급, 심각도 ≤ −70) + 감자 · 유상증자 · 희석성 사채 · 불성실공시(경고 −40 ~ −50). <b>명시적으로 제외</b>한 것도 있다 — 5%룰 대량매도(키워드 부재) · 조회공시 · 소송(방향 불명이라 승자컷 위험). 폴 주기는 <b>300초</b>이고 화이트리스트 매칭 자체가 트리거다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">US 관리 위임 프로파일 <span class="chip code">코드</span></h3>
+          <p>US 는 KR 관리자를 <b>그대로 위임</b>받되 네 축만 끈다 — 피라미딩(추가 leg 체결 경로 없음) · 스윙 승격(DAY/SWING 축 없음) · 재시나리오(패턴 재판정이 KR 봉 계약) · 전략 리맵(US 전략 id 가 KR 레지스트리에 없음). 나머지(반납 · 역신호 · 구조 상향 · 트레일 유예 · 동적 TP)는 KR 기본 그대로 두고, 입력이 없는 축은 None 계약으로 자동 미발화한다. US 고유 3단(위임 밖)은 <b>스톱 관통 체결 · 계획 목표 · 보유 세션 시간손절</b>이다.</p>
+        </div>
+
+        <h2 id="risk">K. 리스크 · 서킷 · 단일 장부</h2>
+        <p class="sub prose">리스크는 단일 초크포인트다. 진입 제안은 예외 없이 이 체인을 통과해야 하고, <b>첫 차단에서 즉시 반환</b>한다(차단이면 soft 점수를 모으지 않는다).</p>
+        <div class="figure">
+          <svg viewBox="0 0 900 250" role="img" aria-label="킬스위치부터 청산버퍼까지 열여덟 개 하드블록이 순서대로 배치된 리스크 체인과 원화 미국주식 환율을 합산해 단일 NAV를 만들고 일손실 누적드로다운 포트폴리오히트 한도를 적용하는 흐름 도해">
+            <text x="8" y="16" class="fg-tk">하드 차단 18체인 — 첫 히트에서 즉시 반환</text>
+            <rect x="8" y="26" width="138" height="22" rx="4" class="fg-box"/><text x="77" y="41" text-anchor="middle" class="fg-t">1 kill_switch</text>
+            <rect x="154" y="26" width="138" height="22" rx="4" class="fg-box"/><text x="223" y="41" text-anchor="middle" class="fg-t">2 데이터 품질</text>
+            <rect x="300" y="26" width="138" height="22" rx="4" class="fg-box"/><text x="369" y="41" text-anchor="middle" class="fg-t">3 자본 소스 stale</text>
+            <rect x="446" y="26" width="138" height="22" rx="4" class="fg-box"/><text x="515" y="41" text-anchor="middle" class="fg-t">4 제안 유효성</text>
+            <rect x="592" y="26" width="138" height="22" rx="4" class="fg-box"/><text x="661" y="41" text-anchor="middle" class="fg-t">5 스톱 존재</text>
+            <rect x="738" y="26" width="138" height="22" rx="4" class="fg-box"/><text x="807" y="41" text-anchor="middle" class="fg-t">6 스톱 폭</text>
+            <rect x="8" y="54" width="138" height="22" rx="4" class="fg-box"/><text x="77" y="69" text-anchor="middle" class="fg-t">7 최소 R:R</text>
+            <rect x="154" y="54" width="138" height="22" rx="4" class="fg-box"/><text x="223" y="69" text-anchor="middle" class="fg-t">8 중복 포지션</text>
+            <rect x="300" y="54" width="138" height="22" rx="4" class="fg-box"/><text x="369" y="69" text-anchor="middle" class="fg-t">9 최대 보유 종목</text>
+            <rect x="446" y="54" width="138" height="22" rx="4" class="fg-box"/><text x="515" y="69" text-anchor="middle" class="fg-t">10 총 노출</text>
+            <rect x="592" y="54" width="138" height="22" rx="4" class="fg-box"/><text x="661" y="69" text-anchor="middle" class="fg-t">11 포트폴리오 heat</text>
+            <rect x="738" y="54" width="138" height="22" rx="4" class="fg-box"/><text x="807" y="69" text-anchor="middle" class="fg-t">12 일손실 한도</text>
+            <rect x="8" y="82" width="138" height="22" rx="4" class="fg-box"/><text x="77" y="97" text-anchor="middle" class="fg-t">13 누적 드로다운</text>
+            <rect x="154" y="82" width="138" height="22" rx="4" class="fg-box"/><text x="223" y="97" text-anchor="middle" class="fg-t">14 스프레드</text>
+            <rect x="300" y="82" width="138" height="22" rx="4" class="fg-box"/><text x="369" y="97" text-anchor="middle" class="fg-t">15 유동성</text>
+            <rect x="446" y="82" width="138" height="22" rx="4" class="fg-box"/><text x="515" y="97" text-anchor="middle" class="fg-t">16 공시 리스크</text>
+            <rect x="592" y="82" width="138" height="22" rx="4" class="fg-box"/><text x="661" y="97" text-anchor="middle" class="fg-t">17 R:R 비율</text>
+            <rect x="738" y="82" width="138" height="22" rx="4" class="fg-box"/><text x="807" y="97" text-anchor="middle" class="fg-t">18 청산 버퍼</text>
+            <text x="8" y="132" class="fg-tk">단일 장부 NAV</text>
+            <rect x="8" y="144" width="150" height="34" rx="6" class="fg-box"/>
+            <text x="83" y="160" text-anchor="middle" class="fg-t">KR 장부 (KRW)</text>
+            <text x="83" y="172" text-anchor="middle" class="fg-t">당일 실현은 동결</text>
+            <rect x="8" y="188" width="150" height="34" rx="6" class="fg-box"/>
+            <text x="83" y="204" text-anchor="middle" class="fg-t">US 장부 (USD)</text>
+            <text x="83" y="216" text-anchor="middle" class="fg-t">× FX (as-of)</text>
+            <rect x="200" y="164" width="140" height="38" rx="6" class="fg-zone"/>
+            <text x="270" y="180" text-anchor="middle" class="fg-tk">합산 NAV</text>
+            <text x="270" y="194" text-anchor="middle" class="fg-t">구성분 쌍으로 저장</text>
+            <line x1="160" y1="161" x2="196" y2="176" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="160" y1="205" x2="196" y2="190" class="fg-conn" marker-end="url(#dArrow)"/>
+            <rect x="380" y="140" width="190" height="26" rx="5" class="fg-box"/>
+            <text x="475" y="157" text-anchor="middle" class="fg-t">일손실 한도 2.0%</text>
+            <rect x="380" y="172" width="190" height="26" rx="5" class="fg-box"/>
+            <text x="475" y="189" text-anchor="middle" class="fg-t">누적 드로다운 8.0%</text>
+            <rect x="380" y="204" width="190" height="26" rx="5" class="fg-box"/>
+            <text x="475" y="221" text-anchor="middle" class="fg-t">포트폴리오 heat 6.0%</text>
+            <line x1="342" y1="183" x2="376" y2="153" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="342" y1="183" x2="376" y2="185" class="fg-conn" marker-end="url(#dArrow)"/>
+            <line x1="342" y1="183" x2="376" y2="217" class="fg-conn" marker-end="url(#dArrow)"/>
+            <rect x="612" y="156" width="150" height="54" rx="6" class="fg-box"/>
+            <text x="687" y="176" text-anchor="middle" class="fg-tk">kill_switch</text>
+            <text x="687" y="192" text-anchor="middle" class="fg-t">손상·판독불가 →</text>
+            <text x="687" y="206" text-anchor="middle" class="fg-t">ACTIVE 로 강등</text>
+            <line x1="574" y1="183" x2="608" y2="183" class="fg-conn" marker-end="url(#dArrow)"/>
+            <rect x="790" y="156" width="102" height="54" rx="6" class="fg-zone"/>
+            <text x="841" y="178" text-anchor="middle" class="fg-tk">진입 차단</text>
+            <text x="841" y="196" text-anchor="middle" class="fg-t">청산은 언제나 허용</text>
+            <line x1="764" y1="183" x2="786" y2="183" class="fg-conn" marker-end="url(#dArrow)"/>
+          </svg>
+          <p class="figcap">위쪽 18칸은 진입 제안이 통과해야 하는 순서다. 아래는 KR·US 두 장부를 하나의 NAV 로 합성해 <b>세 개의 전역 한도</b>를 적용하는 흐름이며, 마지막 칸이 이 시스템의 비대칭 규칙이다 — <b>진입은 막고 청산은 막지 않는다</b>.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">리스크 임계 <span class="chip code">코드</span> <span class="src">[risk/risk_engine.py]</span></h3>
+          <table class="dense">
+            <thead><tr><th>필드</th><th>값</th></tr></thead>
+            <tbody>
+              <tr><td class="k">스프레드 상한</td><td><b>0.5%</b></td></tr>
+              <tr><td class="k">일손실 한도</td><td><b>2.0%</b></td></tr>
+              <tr><td class="k">누적 드로다운 한도</td><td><b>8.0%</b></td></tr>
+              <tr><td class="k">절대 최소 R:R</td><td><b>1.5</b></td></tr>
+              <tr><td class="k">청산 버퍼</td><td><b>3.0%</b></td></tr>
+              <tr><td class="k">최대 총 노출</td><td><b>100.0%</b>(무레버리지)</td></tr>
+              <tr><td class="k">포트폴리오 heat 한도</td><td><b>6.0%</b>(배분기 총 R 예산과 동일)</td></tr>
+              <tr><td class="k">최대 스톱 폭</td><td>DAY <b>3%</b> · SWING <b>8%</b></td></tr>
+              <tr><td class="k">슬리브 최소 R:R</td><td>DAY <b>2.0</b> · SWING <b>3.0</b></td></tr>
+              <tr><td class="k">최대 보유 종목 수</td><td><b>없음(꺼짐)</b> — "캡 값은 정책이고 대표님 소관"이라 코드가 기본값을 정하지 않는다</td></tr>
+              <tr><td class="k">soft 임계</td><td>RSI 과열 70.0 · 거래량비 하한 1.2 · 섹터 약함 40.0</td></tr>
+              <tr><td class="k">soft 가중</td><td>데이터 경고 12 · RSI 15 · MTF 20 · 거래량 10 · 섹터 10 · 레짐 15 · 리스크 플래그 8(개당)</td></tr>
+            </tbody>
+          </table>
+          <p class="note"><b>fail-CLOSED 검증</b>이 부팅 때 돈다 — 총 노출·heat 한도가 비유한이거나 0 이하면 기동 실패다(NaN 비교가 캡을 침묵 무력화했던 교훈). 포트폴리오 4축 env 로더는 단일 출처라 주문 러너·KR 섀도우·US 섀도우가 같은 키를 읽는다 — "단일 장부인데 한도가 갈리는" 드리프트를 막는 지점이다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">킬 스위치와 진입 동결 <span class="chip code">코드</span></h3>
+          <p>킬 스위치는 3상이다 — ACTIVE(신규 진입 차단) · INACTIVE · <b>손상/판독불가 → ACTIVE 로 강등</b>(fail-safe). 활성화는 일손실 트립이나 수동이고 <b>해제는 수동만</b>(의도적 번거로움)이다. 파일은 원자적으로 쓰며, 해제 도중 크래시 나면 이전(=활성) 상태가 보존된다. US 섀도우 러너는 <b>US 와 KR 양쪽</b>을 읽어 하나라도 활성이면 멈춘다.</p>
+          <p>진입 동결 게이트는 킬 · 차단 심볼 합집합 · 외부 보유 · 진입 일시정지로 진입을 막지만 <b>청산은 어떤 조건에서도 막지 않는다</b>. 매매 arm 은 만료형 세션 확인이고, 요구 설정이 켜지면 arm 부재가 fail-CLOSED 다. 일시정지 파일이 손상돼도 "정지"로 읽는다.</p>
+          <p class="note"><span class="chip plan">계획·미구현</span> ① 누적 DD 를 차단 대신 <b>경고 + 0.5배 사이징</b>으로 전환하고 일손실 초과 시 자동 트립하는 STR-5 미배선(현행은 hard block). ② <b>킬 발동 시 미체결 매수(resting 지정가·사다리 leg) 전량 취소가 미구현</b>(감사 S0) — 킬이 걸려도 이미 놓인 지정가가 체결될 수 있다. ③ 킬 파일 경로 split-brain 봉쇄(OPS-7)와 US 킬 경로 절대화(LIVE-10) 미완. ④ US 실주문 러너의 일손실/DD 임계가 3%/10% 로 단일 출처(2%/8%)와 불일치.</p>
+        </div>
+        <h2 id="execution">L. 집행 · 비용 · 측정</h2>
+        <p class="sub prose">섀도우는 "샀다 치고"가 아니다. <b>관측된 프린트가 그 가격을 지났는가</b>를 따져 체결가를 정한다 — 이 규율이 없으면 측정치 전체가 낙관 편향된다.</p>
+        <div class="card">
+          <h3 style="margin-top:0">섀도우 체결 모델 v3 <span class="chip code">코드</span></h3>
+          <p>2026-09-03 개정으로 leg 체결가가 "무조건 계획가"에서 <b>"등록 후 위→아래 관통이 관측된 leg 만 계획가"</b>로 바뀌었다. 판정은 트랜치별로 <b>등록 이후 관측가가 leg 트리거 위에서 프린트된 적이 있는가</b>를 보고, 있으면 계획가 체결이 정직하고 없거나 모르면 <b>관측가</b>로 체결한다. 구 표본의 지정가 터치 기록은 검증되지 않았다.</p>
+          <table class="dense">
+            <thead><tr><th>진입 형태</th><th>체결가</th></tr></thead>
+            <tbody>
+              <tr><td class="k">즉시 진입</td><td>슬리피지 반영 관측가</td></tr>
+              <tr><td class="k">resting 눌림 지정가 터치</td><td>앵커(계획가)</td></tr>
+              <tr><td class="k">놓일 때부터 체결 가능한 사다리 leg</td><td>관측가</td></tr>
+            </tbody>
+          </table>
+          <p class="note">고점·저점 기록도 이 체결가로 시딩하므로 <b>MFE 는 실제 프린트만 반영</b>한다. 시장가 매수 합성 체결가는 도착가에 불리 방향 슬리피지와 규모 항을 더한 뒤 KR 호가 단위로 정렬하며, 합성 체결의 단일 엔진은 하나다. 체결가가 계획 스톱 이하이면 진입을 거부하고 영수증을 남긴다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">비용 모델 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>시장</th><th>항목</th><th>값</th></tr></thead>
+            <tbody>
+              <tr><td class="k">KR</td><td>수수료율</td><td><b>0.015%</b> (양측)</td></tr>
+              <tr><td class="k">KR</td><td>세금</td><td><b>0.20%</b> (매도만) — 2026-01-01 시행 기준</td></tr>
+              <tr><td class="k">KR</td><td>슬리피지</td><td><b>5.0 bps</b> (시장가 측당)</td></tr>
+              <tr><td class="k">US</td><td>수수료율</td><td><b>0.25%</b> (KIS 해외 온라인 요율)</td></tr>
+              <tr><td class="k">US</td><td>SEC 수수료</td><td><b>0.00206%</b> (매도만)</td></tr>
+              <tr><td class="k">US</td><td>TAF</td><td>주당 <b>0.000195 USD</b>, 상한 <b>9.79 USD</b></td></tr>
+              <tr><td class="k">US</td><td>슬리피지</td><td>5.0 bps (KR 동형 prior)</td></tr>
+            </tbody>
+          </table>
+          <p class="note">섀도우 브로커 파라미터는 비용 모델에서 <b>필드 대 필드로 파생</b>되므로 시뮬 체결 비용과 사후 net 판정이 드리프트할 수 없다. 슬리피지가 500bps 를 넘으면 예외(퍼센트를 bps 로 적는 오타 방지). <span class="chip plan">계획·미구현</span> 전략 감사는 KR 왕복비용을 <b>0.24% → 0.33%</b> 로 올리라고 S0 등급으로 지적했고 아직 반영 전이다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">주문 수명주기 안전 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>규칙</th><th>내용</th></tr></thead>
+            <tbody>
+              <tr><td class="k">발주 유일 지점</td><td>주문 클라이언트 2개(KR·US)뿐이고 호출자도 각 1개씩</td></tr>
+              <tr><td class="k">3중 게이트</td><td><code>KIS_ENV=prod</code> ∧ <code>ENABLE_TRADING=true</code> ∧ <code>CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND</code> — <b>기본 잠김</b></td></tr>
+              <tr><td class="k">재시도 금지</td><td>전송 오류·레이트리밋 모두 재시도하지 않는다. 제출 실패는 UNKNOWN(fail-closed)이며 성공으로 강등하지 않는다</td></tr>
+              <tr><td class="k">스톱 래칫</td><td>스톱이 오르면 사유와 무관하게 <b>새 스톱 이하의 미체결 지정가 leg 을 회수</b>한다(계획 무효화가 아니라 leg 회수)</td></tr>
+              <tr><td class="k">게이트 회계 영속</td><td>당일 실현 · 거래일 · 최고 NAV · 세션 앵커 NAV 를 장부에 남겨 재기동 후에도 일손실·누적 DD 가 이어진다. 최고 NAV 는 HWM 이라 날짜 리셋이 없다</td></tr>
+              <tr><td class="k">현재 상태</td><td>US 주문 러너 <b>미기동</b> · 실주문 <span class="chip lock">LOCKED</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">측정 계층 <span class="chip code">코드</span></h3>
+          <table class="dense">
+            <thead><tr><th>산출</th><th>내용</th></tr></thead>
+            <tbody>
+              <tr><td class="k">TradeEvent 원장</td><td>모든 진입·관리·청산 이벤트의 append-only 저널</td></tr>
+              <tr><td class="k">ClosedTrade</td><td>이벤트를 닫힌 거래로 재구성(진단 동반)</td></tr>
+              <tr><td class="k">청산 사유 분류</td><td>사유 코드 → 귀인 카테고리</td></tr>
+              <tr><td class="k">net-R 코호트</td><td>셋업 아키타입별 net R. 사전 기록 게이트로 사후 선택 방지</td></tr>
+              <tr><td class="k">거부 원장</td><td>진입 거부·게이트 깔때기 기록</td></tr>
+              <tr><td class="k">과적합 게이트</td><td>Deflated Sharpe Ratio · PBO / purged PBO (유의 &gt; 0.95)</td></tr>
+              <tr><td class="k">다중검정 · 교차검증</td><td>BH/BHY FDR · walk-forward · purged CPCV</td></tr>
+              <tr><td class="k">리플레이</td><td>과거 재생 · 전체 체인 재생 · 관리 재시뮬</td></tr>
+            </tbody>
+          </table>
+          <p>불변식 넷: <b>trade-inert</b>(측정값이 진입·청산 결정에 주입되지 않는다) · look-ahead 차단(as-of 게이트 · 삼중 배리어 first-touch) · <b>비용이 배선 안 됐으면 net 은 None</b>(0 으로 강등 금지) · 오염 코호트는 fail-closed.</p>
+          <p class="note"><span class="chip plan">계획·미구현</span> MinBTL(최소 백테스트 길이) 규칙은 <b>코드 구현이 0건</b>이다 — 전략 문서와 계획에만 있다(DSR·PBO 는 코드 존재 확인). 슬리피지 분해 영속(MEA-3), 리플레이가 라이브 산출을 덮어쓰지 못하게 하는 가드(MEA-10)도 미완이다.</p>
+        </div>
+
+        <h2 id="gaps">M. 없는 것 · 부족한 것</h2>
+        <p class="sub prose">이 절이 없으면 앞의 모든 표가 "다 된다"로 읽힌다. 아래는 <b>코드로 확인한 부재</b>와 <b>계획에만 있는 항목</b>을 나눠 적은 것이다.</p>
+        <div class="card">
+          <h3 style="margin-top:0">M-1. 코드로 확인한 부재 <span class="chip code">실측 근거 있음</span></h3>
+          <table class="dense">
+            <thead><tr><th>부재</th><th>근거</th><th>결과</th></tr></thead>
+            <tbody>
+              <tr><td class="k">family 8축 실점수</td><td>전 엔진이 빈 family 점수 방출 · 어댑터 전수 검색에서 값 있는 방출 0건 · 실후보 파일 8축 전부 0.0</td><td>"8축 점수로 순위를 매긴다"는 <b>오설명</b>이다. 랭킹은 scout + 質 rank 로만 돈다</td></tr>
+              <tr><td class="k">스카우트의 뉴스 축</td><td><code>run_scout</code> 은 RVOL·레벨근접 2축뿐</td><td>구조 문서의 SCOUT 4축 설명과 불일치</td></tr>
+              <tr><td class="k">프리마켓 저가 생산자</td><td>탐지기는 있으나 분봉 수집이 09:00부터</td><td>실값 None(fail-soft) — 갭 전략의 좌표 하나가 비어 있다</td></tr>
+              <tr><td class="k">레벨맵 env 로더</td><td>선언만 있고 트레이더 경로 소비자 0</td><td>dead config — 기본값이 실효값</td></tr>
+              <tr><td class="k">추세선 env 전파</td><td>스캐너 경로에 Settings 미전파</td><td>동상</td></tr>
+              <tr><td class="k">유형별 stage-2 엔진</td><td>스텁 상태로 라우팅하지 않음</td><td>모멘텀·ORB·VWAP·갭 전용 정밀 엔진이 없다</td></tr>
+              <tr><td class="k">NXT 프리·애프터 스캔</td><td>데이터는 있으나 신호 펀넬 미배선</td><td>실행 불가 표기</td></tr>
+              <tr><td class="k">US 검색식 층 · US RS rating</td><td>생산자 부재</td><td>US 후보 등급의 두 축이 구조적 결측</td></tr>
+              <tr><td class="k">라운드넘버 레벨</td><td>근거 약함으로 <b>명시적 미구현</b></td><td>의도적 부재(모르는 척이 아니다)</td></tr>
+              <tr><td class="k">즉시 소량 스타터</td><td>어휘는 있으나 생성 지점 미발견</td><td>확신 상위 즉시 스타터를 못 한다</td></tr>
+              <tr><td class="k">MinBTL</td><td>코드 검색 0건</td><td>표본 길이 게이트가 문서에만 있다</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">M-2. 단계별 — 무엇이 없어서 무엇을 못 하나 <span class="chip plan">계획 문서 기준</span></h3>
+          <table class="dense">
+            <thead><tr><th>단계</th><th>없는 것 → 못 하는 것</th></tr></thead>
+            <tbody>
+              <tr><td class="k">시나리오</td><td>플레이북 스톱 소스 완전 배선이 없어 ATR floor 단일 대체로 좌표가 눌린다 · 거래일 기준 TTL 과 스윙 보유 상한이 없어 달력 TTL 이 휴장을 소모한다 · 스캔 슬롯이 전략 문서의 일과표와 불일치</td></tr>
+              <tr><td class="k">진입</td><td>스타터와 resting 사다리가 없어 계획가 파리티가 깨진다(현행 터치 후 시장가) · 밴드 prior 실측 표본이 없어 3.0/1.5/1.0% 를 교정 못 한다 · 사다리 조립 실패 시 섀도우와 라이브 거동이 달라 parity 를 주장할 수 없다 · A등급 도달률 실측이 없어 배수 단조성을 검증 못 한다</td></tr>
+              <tr><td class="k">사이징</td><td>단일 최종배수 함수가 없어 rr·market_band·dd·streak 곱수가 체인 밖에 있고 스타터·leg·피라미딩이 서로 다른 배수를 쓴다 · 실계좌 NAV 와 입금 원장이 없어 입금이 수익으로 잡혀 HWM·DD 가 왜곡된다 · US 사이징 분모가 고정이라 heat 6% 를 합산으로 집행 못 한다</td></tr>
+              <tr><td class="k">관리</td><td>DAY 슬리브·EOD 강제청산 제거가 안 돼 단타 규칙이 스윙 셋업 위에 얹히는 조합이 남는다(2026-09-04 실측 39/479) · 배당락·관리종목·거래정지 캘린더와 실적 재평가 트리거가 없어 보유 중 이벤트 리스크를 선제 반영 못 한다 · 신선도 임계가 prior 그대로다</td></tr>
+              <tr><td class="k">리스크</td><td>DD 경고화·자동 트립이 없어 8% 가 hard block 으로만 작동한다 · <b>킬 시 미체결 매수 취소가 없다</b>(S0) · 킬 경로 split-brain 봉쇄 미완 · US 임계 불일치 · US 후보에 결정 시점 스프레드·RVOL 생산자가 없어 US 에 전 체인을 적용 못 한다</td></tr>
+              <tr><td class="k">집행·측정</td><td>리플레이 하네스·대조군·표본 길이 게이트가 없어 <b>가설별 net R 로 엣지 존재를 증명 못 한다</b> · 슬리피지 분해가 없어 체결 품질을 사후 귀인 못 한다 · 거부 코호트 스탬프가 불완전하다 · 실주문 게이트 9종 전부 미통과 → 실주문 0 유지</td></tr>
+              <tr><td class="k">데이터</td><td>공시 접수시각 필터가 없어 <b>당일 공시 00:00 stamp 룩어헤드</b>로 백테스트가 낙관 편향(S0) · 섹터 RS 수치축 소스가 없어 확신 ⑤축과 후행섹터 강등이 부재=0 으로 inert · 수급의 단면 예측력 미검증이라 가중 0 · KR 일봉 백필 34세션 결손(381/415)</td></tr>
+              <tr><td class="k">운영</td><td>현재 실패 중인 테스트 3종(OPS-11·12·13)이 남아 있다</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">M-3. 미검증 prior 10건 — 자체 검증 없이 채택 금지 <span class="chip unver">U</span></h3>
+          <table class="dense">
+            <thead><tr><th>#</th><th>항목</th><th>코드 현황</th></tr></thead>
+            <tbody>
+              <tr><td class="k">U1</td><td>외국인·기관 순매수의 종목 단면 예측력</td><td>가중 0</td></tr>
+              <tr><td class="k">U2</td><td>시간 손절 5봉 / 0.5R</td><td>기본값으로 가동 중</td></tr>
+              <tr><td class="k">U3</td><td>본전 arm 0.35R</td><td>가동 중 — 주석도 "미검증 prior"</td></tr>
+              <tr><td class="k">U4</td><td>구조 스톱 대 ATR 스톱</td><td>돌파 베이스 최대 깊이 3.0 ATR 이 UNMEASURED_PRIOR, 2-arm 측정 계약은 사전 등록됨</td></tr>
+              <tr><td class="k">U5</td><td>스타터 1/3 대 전량 대기</td><td>스타터 경로 자체가 미배선</td></tr>
+              <tr><td class="k">U6</td><td>수급 streak 5일 임계</td><td>—</td></tr>
+              <tr><td class="k">U7</td><td>실계좌 수수료·환전 스프레드·소형주 슬리피지 실측</td><td>현행은 KIS 요율 prior. <b>대표님 계좌 우대율이 필요해 봇이 못 채운다</b></td></tr>
+              <tr><td class="k">U8</td><td>브로커 PDT 유예</td><td>대표님 확인 필요</td></tr>
+              <tr><td class="k">U9</td><td>KR 공매도 잔고·수급 공표 시차</td><td>—</td></tr>
+              <tr><td class="k">U10</td><td>"2~3% 상승 시 추가" 원저 근거</td><td>피라미딩 트리거는 신고가·MFE 로 구현(원저 인용 아님)</td></tr>
+            </tbody>
+          </table>
+          <p class="note">계획 감사 1회차 결과는 S0 7건 · S1 9건 · S2 6건 · S3 1건 = <b>23건 전건 채택, 기각 0</b> 이었다. 3단 구현 전 2회차 감사가 남아 있다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">M-4. 이 지도가 확인하지 못한 것 <span class="chip conv">미확인</span></h3>
+          <ul>
+            <li>재교정된 유동성 하한의 주입 — 스캔 조립부(<code>scan_orchestration</code>)가 원장을 읽어 넘기며 <code>KR_LIQUIDITY_FLOOR_MODE=fixed</code> 일 때만 고정 50억으로 돌아간다 [코드]. 실 env 모드값은 미확인.</li>
+            <li>day 質 3개 factor 의 일자별 실제 채움률(횡단면 30종목 최소 표본 충족 여부).</li>
+            <li>실시간 1분봉 WebSocket 의 러너 상시 배선 여부.</li>
+            <li>각 소스의 API 키 실보유 여부와 env 실적용값(비밀 파일 접근 금지 규율).</li>
+            <li>프로세스 현재 가동 상태 — 커서 문서와 계획 문서의 기재가 서로 어긋난다. 판정에는 프로세스 probe 가 필요하다.</li>
+          </ul>
+        </div>
+
+        <h2 id="goal">N. 완성됐을 때의 목표</h2>
+        <div class="card">
+          <h3 style="margin-top:0">대표님이 말한 목표(원문 요지)</h3>
+          <p class="prose">"시장을 이기기 위해 최고의 매매 파이프라인 · 국장 미장 동시 운영 · 매일 자가발전 · 과감한 시드 + 안정적 적립식 스윙 · 숨은 꿀종목과 차트 좋은 종목을 후보로 올리고 시나리오를 세워 <b>자리가 오면 매수, 아니면 관심종목</b>으로 두고 매일 재평가 · 단타는 없애는 게 맞다 · 홀딩 1일~1주, 길게 몇 달 · 매일 07시 KR / 21시 US 자동 스캔 · 일요일 회고."</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">전략 정본이 스스로 못 박은 기저율</h3>
+          <div class="mnote">
+            "위 문헌 어디에도 <b>규칙 기반 자동화가 개인 평균과 다른 분포를 만든다는 증거는 없다</b>. 엣지 존재는 측정으로만 증명된다. <b>엣지가 없다는 결론도 정당한 산출물</b>이며, 그때 최선은 매매 횟수를 줄이는 것."
+          </div>
+          <p>불변식 넷 — ① 단타 폐기 ② 매매 횟수 최소화 ③ "커버리지가 붙는 순간"을 노리지 않는다 ④ 손실 회피 목적 추가매수 금지.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">완성의 정의 — 무엇이 되면 "됐다"고 하나</h3>
+          <table class="dense">
+            <thead><tr><th>축</th><th>완성 기준</th><th>현재</th></tr></thead>
+            <tbody>
+              <tr><td class="k">좌표의 완결성</td><td>11 플레이북 전부가 자기 구조 스톱·목표·사다리 좌표를 갖고, 못 구하면 그 사실이 코드에 남는다</td><td>스톱 소스 배선 일부 · base_low 실사용 0</td></tr>
+              <tr><td class="k">단일 장부</td><td>KR·US 가 하나의 NAV 로 heat 6% · 일손실 2% · DD 8% 를 합산 집행</td><td>NAV 합성은 있고 US 사이징 분모가 고정</td></tr>
+              <tr><td class="k">지평 일치</td><td>단타 슬리브 제거 — 보유 1일~1주, 길게 몇 달</td><td>EOD 강제청산 경로 잔존</td></tr>
+              <tr><td class="k">자동 일과</td><td>매일 07시 KR · 21시 US 자동 스캔, 일요일 회고</td><td>US 21시 슬롯 가동 · KR 슬롯 배치가 일과표와 불일치</td></tr>
+              <tr><td class="k">엣지 증명</td><td>리플레이 하네스 + 대조군 3종 + 표본 길이·DSR 게이트로 <b>가설별 net R</b> 을 낸다</td><td>DSR·PBO 코드 존재 · 하네스와 MinBTL 미완</td></tr>
+              <tr><td class="k">실거래 승격</td><td>Live 게이트 9종 전부 통과 + 대표님 승인</td><td><span class="chip lock">LOCKED</span> 실주문 0</td></tr>
+            </tbody>
+          </table>
+          <p class="note">순서는 바뀌지 않는다 — 섀도우 완성 → 대시보드 → 모바일 관제 → 무발주 검증 → 외부 표면 → 마이크로 라이브 → 검증 기반 증액. 코드가 일부 있다는 이유로 뒤 단계를 앞당기지 않는다.</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">이 시스템이 이미 하고 있는 정직 장치</h3>
+          <table class="dense">
+            <thead><tr><th>장치</th><th>내용</th></tr></thead>
+            <tbody>
+              <tr><td class="k">근거 등급이 코드에 있다</td><td>같은 상수라도 "실증 n=1,956" 과 "이론 prior·미재검" 과 "UNMEASURED_PRIOR" 가 주석으로 구분돼 있다</td></tr>
+              <tr><td class="k">안 한 이유가 남는다</td><td>관리 격자에서 선택되지 않은 분기와 예측 근거가 결정 원장에 실린다. 화면은 이 값을 <b>투영</b>할 뿐 재계산하지 않는다</td></tr>
+              <tr><td class="k">실사고가 1차 출처로 각인된다</td><td>2026-09-04 리스크 1:21 괴리 · 2026-09-03 RVOL floor clamp 8,065/8,084 · 2026-08-03 자정 오청산 · 2026-09-02 US 시간외 체결 손실 — 전부 수리 코드 옆 주석에 남아 있다</td></tr>
+              <tr><td class="k">못 잰 것은 0 이 아니다</td><td>결측 축은 빼고 커버리지로 정규화하며, 표본이 모자라면 순위를 내지 않는다</td></tr>
+              <tr><td class="k">실패는 닫히는 쪽으로</td><td>킬 파일 손상 → 활성 · RVOL 생산자 부재 → 우회 불가 · 환율 낡음 → 등록 보류 · 게이트 조립 실패 → 등록 전체 보류</td></tr>
+            </tbody>
+          </table>
         </div>
 
         <h2 id="dormant">구현돼 있으나 안 쓰이거나 꺼져 있는 것</h2>
