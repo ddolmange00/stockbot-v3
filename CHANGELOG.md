@@ -2,6 +2,17 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-15 — S3-b 서킷·안전 + S3-d 채점·LLM 경계 완료 (커밋 44179550) · 관리 stale HOLD 핫픽스
+
+- **STR-5**: 누적 DD 8% hard block 폐지 → 경고 + 사이징 0.5×(사이저 dd 축 단일) + 회고 의제 원장(`review_agenda.v1`, order·shadow 생산). 일손실 2% 트립 → 당일 정지 + **다음 거래일 09:00 자동 해제**(`auto_release_at`, 판정 SSOT `shared/contracts/operator_control`, 대시보드 동형). US live 임계 `RiskParams` SSOT(2%/8%), US DD 경고화.
+- **STR-15**: kill·일손실 발동 시 resting BUY·사다리 leg·피라미딩 마커 전량 취소 요청(`PENDING_CANCEL` non-terminal, 실패 = UNKNOWN fail-closed, SELL 무접촉). shadow 는 enforce 모드에서 패스 상단 판정으로 회수(D7 영속). 시세 stale 5/15/30분 단계(`risk/stale_guard`, EXIT 무접촉).
+- **STR-12**: defer 상태머신 ↔ 상·하한가 lock 계약 일치(수리 0, 잠금 테스트 6). **STR-11**: loose 사다리 실패 시 live 도 PULLBACK_LIMIT 복원(초기 구현의 S0 크래시 경로 수리).
+- **STR-17**: 플레이북 7행 채점 스펙(`StrategySpec.score_axes`) + 채점기(`playbook_score`, absent 축 정직 제외·최소 3축·가중 등가중 [U]) → 후보 등급 5축·랭킹 블렌드. 확신 등급 = 3축(playbook_tier 0/+1/+2 · rvol · extension −1)으로 재구성(구 ①③⑤ 이중 계상 제거). family 8축 빈 방출 삭제.
+- **STR-18**: LLM 경계 테스트(선정·진입·사이징·시나리오·관리·execution·shared/quant LLM import 0, `import ollama` 0), discord `OllamaAdvisor` 삭제, US LLM 비교 arm(`UsShadowComparisonRuntime`) 삭제. 허용 소비자 = 공시·뉴스 수치화 생산자만(`analysis/README.md` 분류표).
+- **핫픽스(P0)**: 관리 판정이 pass 초반 스냅샷을 써 오늘 565건 전부 `data_unreliable_hold` 이던 결함(pass ~3분 > 120초) → 관리 직전 보유·섀도우 종목 재조회. `observe_pass` 에 `pass_seconds`·`manage_snapshot_age_max_sec` 각인.
+- **STR-19 1단계**: 사다리 leg2/3 발화 = 결정 시점 판정 YES(WATCH/DISCARD 보류 + deny 사유). 오늘 실측: "불타기 알림" = 계획 사다리 tranche 2/3 체결 14건(사유 필드 0).
+- 검수: safety-auditor(S0 1·S1 2·S2 3·S3 8)·code-reviewer(S1 1·S2 10·S3 13) 채택분 전부 반영. 전수 unit = OPS-11·12 만 실패.
+
 ## 2026-09-15 — S3-a 매매 규칙 정합 완료 (STR-3 · STR-6 종결, STR-4·14·16 본체)
 
 - **STR-3 단타 폐기(코드 삭제)**: 플레이북 4행(S01_orb·S02_vwap_reclaim·S03d_pullback_day·S05_momentum_chase)·검색식 2종·후보 유형 INTRADAY 3종·시나리오 템플릿 6가족·`eod_flatten`·DAY 리스크 축(`max_stop_pct_day`·`min_rr_day`)·승격 어휘(`PROMOTE_TO_SWING`·`new_style`)·`context_multipliers` 체인·US `US-S04_VOLUME_SURGE` 삭제. `STYLES={"SWING","ACCUMULATE"}`. 구 후보 파일(52건)은 `DEPRECATED_*` strip 으로 계속 판독(파일 통째 reject 없음).

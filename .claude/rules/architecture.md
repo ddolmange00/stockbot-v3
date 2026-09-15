@@ -25,7 +25,7 @@
 
 Universe → DataQualityGate → LiquidityFilter → CheapScoutEngines
 → CandidateTypeClassifier → EngineRouter → SpecialistEngines
-→ FamilyScoreAggregator → CandidateRanker → CandidateWriter
+→ PlaybookScorer(플레이북별 채점) → CandidateRanker → CandidateWriter
 
 엔진 분류:
 - FILTER: 데이터 품질, 유동성, 스프레드
@@ -33,7 +33,7 @@ Universe → DataQualityGate → LiquidityFilter → CheapScoutEngines
 - SPECIALIST: ORB, VWAP reclaim, swing breakout (상위 후보만)
 - REALTIME_ENTRY: stockbot/entry 활성화 층에서만 실행
 
-점수 통합: 전체 평균 금지 → Family별 대표 점수 (liquidity/volume/trend/level/event/regime/risk/playbook)
+점수 통합: 전체 평균 금지 → 플레이북별 점수(`StrategySpec.score_axes`, absent 축은 분모 제외·최소 3축) + 후보 등급 5축(STR-17)
 후보 표시 = **2단 라벨**(①스캔 전략 ②유력 진입 전략 — 스캔→진입 정합 매트릭스 `stockbot/strategies/matrix.py` 단일 SSOT, D3).
 LLM 엔진: 스캔·선정에 없음(BP-8)
 
