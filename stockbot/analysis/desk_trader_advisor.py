@@ -1174,8 +1174,10 @@ class _FixedContextCache:
     여러 번 시트를 만들므로, 심볼에 의존하지 않는 부분은 여기서 한 번만 만든다.
     """
 
-    def __init__(self, snapshot: Mapping[str, Any]) -> None:
+    def __init__(self, snapshot: Mapping[str, Any], *, now: datetime | None = None) -> None:
         self._snapshot = snapshot
+        # 신선도 판정 시각 — 운영은 벽시계(None), 테스트는 고정 시각을 주입한다(OPS-11 벽시계 시한폭탄 방지).
+        self._now = now
         self._facts: dict[int, dict[str, Any]] = {}
         self._bytes: dict[int, int] = {}
         # 분석 본문(정본 store)도 배치·조임 단계와 무관하므로 여기서 한 번만 판독한다(S13-3).
@@ -1244,7 +1246,8 @@ class _FixedContextCache:
                 # 개인투자자 심리 설문(DAY_LEVEL·가중 0·역발상 임계 UNMEASURED_PRIOR) — 위와 같은
                 # durable 관측 파일 축이며 사다리 rung 을 그대로 받는다.
                 _AAII_FACT_KEY: _compact(
-                    _aaii_facts(_snapshot_observe_dir(snapshot)), max_depth=market.max_depth,
+                    _aaii_facts(_snapshot_observe_dir(snapshot), now=self._now),
+                    max_depth=market.max_depth,
                     max_rows=market.max_rows, max_fields=market.max_fields,
                     string_limit=market.string_limit,
                 ),

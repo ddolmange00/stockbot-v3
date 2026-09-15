@@ -442,7 +442,7 @@ class TestFactSheetWiring:
         config = aaii.AaiiSentimentConfig(fetch_text=lambda url: _page_html())
         aaii.refresh_aaii_sentiment(tmp_path, now=_NOW, enabled=True, config=config)
 
-        facts = _FixedContextCache(self._snapshot(tmp_path)).facts(_MAX_FIXED_LEVEL)
+        facts = _FixedContextCache(self._snapshot(tmp_path), now=_NOW).facts(_MAX_FIXED_LEVEL)
 
         axis = facts["market"]["aaii_sentiment"]
         assert list(axis) == ["status", "blank_reason", "bull_bear_spread"]

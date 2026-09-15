@@ -9936,7 +9936,8 @@ function liveSessionAuditCard(){
 var LINEAGE_WARN_KO={
   CANDIDATE_NOT_PINNED:'저장된 분석과 다른 봉을 가리키는 스캔 후보',
   SCENARIO_FROM_EARLIER_SCAN:'새 스캔 이전에 만들어진 시나리오',
-  SCENARIO_FROM_EARLIER_ANALYSIS:'재분석 이전에 만들어진 시나리오'};
+  SCENARIO_FROM_EARLIER_ANALYSIS:'재분석 이전에 만들어진 시나리오',
+  SCENARIO_FROM_EARLIER_BARS:'봉 캐시 갱신 이전의 봉을 가리키는 시나리오'};
 var LINEAGE_EXPIRED_KO={
   ANALYSIS_ID_SUPERSEDED:'재분석으로 교체된 분석을 가리키는 종결·만료 평가',
   ANALYSIS_ABSENT_FOR_SYMBOL:'분석 파일이 없는 종목의 종결·만료 평가'};
@@ -10893,7 +10894,8 @@ function usScreenCard(){
 var US_EXIT_KO={
   TAKE_PROFIT:'목표·TP 도달', PROTECTIVE_STOP_HIT:'보호 스톱', BREAKEVEN_STOP_HIT:'본전 스톱',
   TRAILING_STOP_HIT:'트레일 스톱', TIME_STOP:'시간 손절', HOLDING_LIMIT:'보유 상한(거래일) 만료',
-  DATA_STALE_FORCED_EXIT:'데이터 낡음 강제청산'
+  DATA_STALE_FORCED_EXIT:'데이터 낡음 강제청산',
+  NAV_BASIS_MIGRATION:'자본 기준 전환 정리 청산'
 };
 var US_EXIT_TIER_KO={
   TP1:'TP1 부분익절에서 종결', TP2:'TP2 부분익절에서 종결',

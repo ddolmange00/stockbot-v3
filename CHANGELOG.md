@@ -2,6 +2,12 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-16 — OWN-9 결정: US 섀도우 legacy 포지션 전량 정리 청산 (대표님 "전부 청산 승인")
+
+- 구 `US_SHADOW_EQUITY_USD=100k` 기준 보유 9건(gross ≈ $75k)·pending 은 `nav_basis_version` 마이그레이션 첫 정규장 틱에서 실시세로 전량 청산(`ExitReason.NAV_BASIS_MIGRATION`, 사유 각인) — 단일 분모(NAV×0.30/FX) 위에서 gross 캡이 신규 진입을 막지 않게.
+- **OPS-11·OPS-12 닫힘**: aaii 고정부 신선도 판정에 `now` 주입(`_FixedContextCache(now=)`) · 데스크 경고 어휘에 `SCENARIO_FROM_EARLIER_BARS` 추가. **테스트 Ollama 가드**: `tests/conftest.py` 세션 autouse 소켓 가드(11434 만 차단, `BaseException` 파생이라 fail-soft `except Exception` 에 삼켜지지 않음) — 실범인 = `test_broker_report_intake` 분류 1턴 `classify_fn` 미주입 3건(gemma4 12b 실적재). `test_llm_boundary` 계약 락.
+- 대표님 추가 지시: ① 테스트 스위트는 Ollama 를 호출하지 않는다(소켓 가드) ② 손익분기 arm(0.35R 즉시)은 휩쏘 유발 — "상승 → 풀백 → 반등 확인 시 풀백 저점에 본절" 로직으로 정교화(브리핑 후 STR 로).
+
 ## 2026-09-15 — STR-2 잔여(단일 장부 역방향·US 사이징 분모) + DAT-0 데이터 완결성 감사 완료
 
 - **STR-2**: KR 진입 게이트(gross·heat·일손실·DD)에 US 노출 가산(`capital_accounting.read_us_shadow_side`·`compose_shadow_nav_krw(nominal_krw)`·`us_side_overlay_krw` 환산 단일 지점, 패스당 1회 `apply_us_side`·비교 arm 동일 주입) · HWM = (KR KRW, US USD) 쌍 재평가 · US 당일 실현은 세션 정산 후만 동결 · 미확인(판독 실패·FX 부재·장부 소실)은 untrusted → 진입 보류·일손실 판정 skip(해제 아님) · US 사이징 분모 = NAV×0.30/FX(`US_SHADOW_EQUITY_USD` 삭제, 승인 지문에서 equity 제외) · 영속 앵커/HWM `nav_basis_version` 스탬프 + legacy 리셋 에피소드 · FX 판독기 `night_market.usdkrw_quote` 공유(원자 캐시).

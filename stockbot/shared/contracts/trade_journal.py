@@ -89,6 +89,11 @@ class ExitReason(StrEnum):
     SESSION_FORCED_FLAT = "SESSION_FORCED_FLAT"        # 구 원장 판독 전용(STR-3 로 생산자 삭제)
     RISK_GOVERNOR_FLATTEN = "RISK_GOVERNOR_FLATTEN"    # kill-switch/daily-loss/gross cap/DD breaker
     DATA_STALE_FORCED_EXIT = "DATA_STALE_FORCED_EXIT"  # quote/bar age > threshold
+    # OWN-9(대표님 승인 2026-09-16): 자본 기준(분모) 전환 정리 청산. 구 기준으로 사이징된 보유는
+    # 새 분모의 gross 캡을 통째로 먹어 신규 진입을 전면 정지시키므로 **셋업 판단과 무관하게**
+    # 한 번 비운다. ``RISK_GOVERNOR_FLATTEN``(계좌 보호 트립)과 별 사유다 — 저것은 손실·노출
+    # 임계 발화이고 이쪽은 회계 정의 변경이라, 한 어휘로 접으면 코호트에서 구분이 불가능해진다.
+    NAV_BASIS_MIGRATION = "NAV_BASIS_MIGRATION"
     MANUAL_OVERRIDE = "MANUAL_OVERRIDE"                # 사람 명령 — 모델 성과 오염
     UNKNOWN_RECONCILED_EXIT = "UNKNOWN_RECONCILED_EXIT"  # broker 잔고 변동 + 신뢰가능 intent 없음
     EVICTED_NO_STRATEGY = "EVICTED_NO_STRATEGY"        # R4-orphan: 관리 정책 부재(strategy_id=None) leg 강제 evict
@@ -147,6 +152,9 @@ ALPHA_EXCLUDED_EXIT_REASONS: frozenset[ExitReason] = frozenset(
         # R4-orphan: 전략 부재(strategy_id=None) leg 의 evict 청산 — setup 신호가 아닌 관리불가 leg 의
         # 정리이므로 setup edge cohort net-R 을 오염시키지 않게 제외(R1 sink governor 매핑과 정합).
         ExitReason.EVICTED_NO_STRATEGY,
+        # OWN-9: 자본 기준 전환 정리 청산 — 셋업의 결말이 아니라 회계 정의 변경이 만든 청산이므로
+        # setup edge cohort net-R 에서 뺀다(운영 청산과 같은 축).
+        ExitReason.NAV_BASIS_MIGRATION,
     }
 )
 

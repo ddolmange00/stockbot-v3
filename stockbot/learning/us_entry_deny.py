@@ -35,8 +35,11 @@ _RECENT_FAILURE_LIMIT = 200
 #:   구 코드는 이 갈래를 ``UsTickReport.rejects`` 문자열과 러너 stdout 으로만 남겨 로그가 회전하면
 #:   증거가 사라졌다(세션 감사가 로그 줄을 세던 이유). 같은 스키마·같은 원장에 stage 로 넣는다 —
 #:   새 원장을 만들면 "막힌 진입"이 두 파일로 갈라진다.
+#: ``PLAN_DISCARD`` = 체결 판정 전에 **계획 자체가 폐기된** 대기 leg(OWN-9 자본 기준 전환 정리).
+#:   touch 가 아니라 취소라 ``would_trigger`` 는 False 로 각인한다(닿은 적 없는 기회를 세지 않는다).
 DENY_STAGE_TOUCH_FILL = "TOUCH_FILL"
 DENY_STAGE_FILL_GATE = "FILL_GATE"
+DENY_STAGE_PLAN_DISCARD = "PLAN_DISCARD"
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,9 @@ class UsEntryDenyRecord:
     #: "문턱이 0 이었다"와 "문턱을 못 읽었다"가 한 값이 된다.
     metric: float | None = None
     cap: float | None = None
+    #: 이 leg 이 실제로 지정가에 **닿았는가**. touch/fill-gate 갈래는 정의상 True 이고,
+    #: ``PLAN_DISCARD`` 는 닿기 전에 취소된 계획이라 False 다(없는 기회를 세지 않는다).
+    would_trigger: bool = True
 
     @property
     def event_id(self) -> str:
@@ -86,7 +92,7 @@ class UsEntryDenyRecord:
             "hard_block": None,
             "playbook": self.playbook,
             "situation": None,
-            "would_trigger": True,
+            "would_trigger": self.would_trigger,
             "features": {
                 "market": "US",
                 "stage": self.stage,
@@ -240,6 +246,7 @@ class UsEntryDenyLedger:
 
 __all__ = [
     "DENY_STAGE_FILL_GATE",
+    "DENY_STAGE_PLAN_DISCARD",
     "DENY_STAGE_TOUCH_FILL",
     "ENTRY_DENY_HEALTH_SCHEMA",
     "ENTRY_DENY_SCHEMA",

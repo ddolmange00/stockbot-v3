@@ -80,6 +80,7 @@ class EventReason(StrEnum):
     CLOSE_CONFIRM_BREAK = "CLOSE_CONFIRM_BREAK"
     NEWS_INVALIDATION = "NEWS_INVALIDATION"
     RISK_GOVERNOR_FLATTEN = "RISK_GOVERNOR_FLATTEN"
+    NAV_BASIS_MIGRATION = "NAV_BASIS_MIGRATION"
     STALE_FORCED_EXIT = "STALE_FORCED_EXIT"
     MANUAL_OVERRIDE = "MANUAL_OVERRIDE"
     UNKNOWN_RECONCILED_EXIT = "UNKNOWN_RECONCILED_EXIT"
@@ -323,6 +324,15 @@ REASON_SPECS: dict[EventReason, ReasonSpec] = dict(
             "stockbot/shared/contracts/trade_journal.py::ExitReason.RISK_GOVERNOR_FLATTEN",
         ),
         _spec(
+            EventReason.NAV_BASIS_MIGRATION,
+            ReasonCategory.EXIT,
+            ChartMarker.SELL,
+            "자본 기준이 {from_basis} → {to_basis} 로 전환돼, 구 기준으로 사이징된 보유"
+            "(전환 시점 총 노출 {legacy_gross_usd} USD)를 정리 청산했습니다 —"
+            " {qty}주 @ {price}. 셋업 판단이 아니라 회계 기준 전환입니다.",
+            "stockbot/execution/us_shadow_book.py::flatten_nav_basis",
+        ),
+        _spec(
             EventReason.STALE_FORCED_EXIT,
             ReasonCategory.EXIT,
             ChartMarker.SELL,
@@ -437,6 +447,7 @@ EXIT_REASON_EVENT_CODES: dict[ExitReason, EventReason] = {
     ExitReason.NEWS_INVALIDATION: EventReason.NEWS_INVALIDATION,
     ExitReason.SESSION_FORCED_FLAT: EventReason.SESSION_FORCED_FLAT,
     ExitReason.RISK_GOVERNOR_FLATTEN: EventReason.RISK_GOVERNOR_FLATTEN,
+    ExitReason.NAV_BASIS_MIGRATION: EventReason.NAV_BASIS_MIGRATION,
     ExitReason.DATA_STALE_FORCED_EXIT: EventReason.STALE_FORCED_EXIT,
     ExitReason.MANUAL_OVERRIDE: EventReason.MANUAL_OVERRIDE,
     ExitReason.UNKNOWN_RECONCILED_EXIT: EventReason.UNKNOWN_RECONCILED_EXIT,

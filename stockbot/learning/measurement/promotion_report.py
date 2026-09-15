@@ -11,8 +11,9 @@
     정렬을 소유한다(순수 지표 모듈은 정렬 안 함·look-ahead-free).
   · **net SSOT**: net-R 은 persisted `realized_r_multiple` 직독(shadow_trade_summary.net_r) — 재계산·이원화 0.
   · **판정 모집단 = 계약 SSOT(alpha_eligible ∧ setup)** — `trade_journal_cohort._eligible_pairs` 와 동일.
-    운영 청산(RISK_GOVERNOR_FLATTEN·DATA_STALE_FORCED_EXIT·MANUAL_OVERRIDE·UNKNOWN_RECONCILED_EXIT·
-    EVICTED_NO_STRATEGY)은 전략 신호가 아니므로 표본·기대값에서 제외한다. 넓은 모집단으로 판정하면
+    운영 청산(`ALPHA_EXCLUDED_EXIT_REASONS` — RISK_GOVERNOR_FLATTEN·NAV_BASIS_MIGRATION·
+    DATA_STALE_FORCED_EXIT·MANUAL_OVERRIDE·UNKNOWN_RECONCILED_EXIT·EVICTED_NO_STRATEGY)은 전략
+    신호가 아니므로 표본·기대값에서 제외한다. 넓은 모집단으로 판정하면
     비-전략 청산이 FAIL 을 PASS 로 뒤집고 표본 문턱을 패딩한다(quant-review F1 실측).
   · net_expectancy = 그 모집단의 raw 평균 — `cohort_report.expectancy_r` 도 같은 모집단의 raw 평균이라
     (shrunk 은 별 필드 `expectancy_r_shrunk`) 두 축이 일치한다(이원화 0).
@@ -183,8 +184,9 @@ def build_promotion_report(
 
     # quant-review F1: 판정 모집단 = **계약 SSOT(alpha_eligible ∧ setup)** — cohort_report 와 동일
     # (`trade_journal_cohort._eligible_pairs`). alpha_eligible = CLOSED ∧ outcome ∧ 비제외 사유
-    # (RISK_GOVERNOR_FLATTEN·DATA_STALE_FORCED_EXIT·MANUAL_OVERRIDE·UNKNOWN_RECONCILED_EXIT·
-    # EVICTED_NO_STRATEGY 제외). 이 필터를 빼면 비-전략(운영) 청산이 표본·기대값을 오염해 FAIL 을 PASS 로
+    # (:data:`ALPHA_EXCLUDED_EXIT_REASONS` 제외 — RISK_GOVERNOR_FLATTEN·NAV_BASIS_MIGRATION·
+    # DATA_STALE_FORCED_EXIT·MANUAL_OVERRIDE·UNKNOWN_RECONCILED_EXIT·EVICTED_NO_STRATEGY).
+    # 이 필터를 빼면 비-전략(운영) 청산이 표본·기대값을 오염해 FAIL 을 PASS 로
     # 뒤집고 표본 문턱을 패딩한다(실자본 사고). 운영 청산·setup-없음·net-없음 각각 정직 카운트.
     eligible = [t for t in trades if t.alpha_eligible and t.entry.setup_archetype]
     excluded_operational = sum(

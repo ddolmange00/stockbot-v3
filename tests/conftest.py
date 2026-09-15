@@ -11,10 +11,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import socket
 import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -326,6 +328,100 @@ def _guard_real_us_ledger_and_state_writes():
     yield
     for module, name, original, _guarded in patched:
         setattr(module, name, original)
+
+
+# ---------------------------------------------------------------------------
+# Local-LLM (Ollama) network guard
+# ---------------------------------------------------------------------------
+
+
+class LiveOllamaCallAttempted(BaseException):
+    """테스트가 로컬 Ollama 포트로 실제 소켓을 열려 한 순간 터지는 가드 예외.
+
+    ``BaseException`` 파생 이유: LLM 호출부는 전부 fail-soft 로 감싸여 있어
+    (``stockbot/analysis/broker_report_intake.py`` 의 ``except Exception`` 등) ``Exception`` 파생이면
+    가드가 조용히 삼켜지고 테스트는 "LLM 미가동 경로"로 통과해 범인이 드러나지 않는다. 같은 이유로
+    이 파일의 다른 tripwire 들도 ``pytest.fail(pytrace=False)``(BaseException)을 쓴다.
+    """
+
+
+def _ollama_guarded_ports() -> frozenset[int]:
+    """가드 대상 포트 = 로컬 LLM 엔드포인트 상수(SSOT)에서 읽은 포트."""
+    from stockbot.shared.local_llm import OLLAMA_CHAT_URL, OLLAMA_EMBED_URL
+
+    ports = {urlsplit(url).port for url in (OLLAMA_CHAT_URL, OLLAMA_EMBED_URL)}
+    ports.discard(None)
+    assert ports, "local_llm 엔드포인트 상수에서 포트를 못 읽었다 — 가드가 침묵 통과한다"
+    return frozenset(int(port) for port in ports)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _guard_live_ollama_calls():
+    """테스트가 로컬 Ollama(기본 11434)로 **실제** 소켓을 열면 그 자리에서 실패시킨다.
+
+    실사고(2026-09-16 전수 회귀 배치 2): pytest 프로세스가 11434 에 ESTABLISHED 연결을 열어 8GB
+    모델이 적재됐고, 배치가 수 분 지연되며 가용 메모리가 480MB 까지 떨어졌다. 원인은
+    ``httpx.post(_OLLAMA_URL, …)`` 를 monkeypatch 하지 않은 테스트다 — 테스트가 로컬 모델 서버라는
+    **외부 상태**(가동 여부·적재 모델·응답 지연)에 결합돼, 통과/실패가 환경에 좌우된다.
+
+    대표님 2026-09-16 결정: 매매 판단은 LLM 을 쓰지 않고(STR-18) LLM 은 공시·뉴스 해석 전용이므로
+    **테스트가 LLM 을 부를 정당한 이유는 없다.** 그래서 옵트아웃 env 도 두지 않는다 — LLM 호출부는
+    호출 지점(``httpx.post``)이나 주입 seam(``chat_fn``/``generate_fn``/``ocr_fn``)을 결정적 응답으로
+    바꿔 테스트한다.
+
+    범위는 **해당 포트만**이다: httpx 자체나 소켓 전체를 막으면 로컬 테스트 서버·MockTransport 를
+    쓰는 다른 테스트가 함께 죽는다. 동기 httpx 는 ``socket.create_connection``(httpcore
+    ``SyncBackend.connect_tcp``)을, 저수준 경로는 ``socket.socket.connect``/``connect_ex`` 를 타므로
+    셋 다 가로챈다. 자체 검증 = ``tests/unit/test_llm_boundary.py::
+    test_the_test_suite_cannot_open_a_live_ollama_socket``.
+    """
+    ports = _ollama_guarded_ports()
+
+    def _refuse(address: Any) -> None:
+        if not isinstance(address, tuple) or len(address) < 2:
+            return
+        port = address[1]
+        if isinstance(port, int) and port in ports:
+            raise LiveOllamaCallAttempted(
+                f"test attempted a live Ollama call ({address[0]}:{port}) — 매매는 LLM 을 쓰지 않고 "
+                "LLM 은 공시·뉴스 해석 전용이라 테스트가 로컬 모델 서버를 부를 이유가 없다. "
+                "호출부(httpx.post) 또는 주입 seam(chat_fn/generate_fn/ocr_fn)을 결정적 응답으로 "
+                "대체하라"
+            )
+
+    original_connect = socket.socket.connect
+    original_connect_ex = socket.socket.connect_ex
+    original_create_connection = socket.create_connection
+
+    def _guarded_connect(self, address):
+        _refuse(address)
+        return original_connect(self, address)
+
+    def _guarded_connect_ex(self, address):
+        _refuse(address)
+        return original_connect_ex(self, address)
+
+    def _guarded_create_connection(address, *args, **kwargs):
+        _refuse(address)
+        return original_create_connection(address, *args, **kwargs)
+
+    # ``socket.socket`` 은 ``_socket.socket`` 의 파이썬 서브클래스라 connect/connect_ex 를 자기
+    # ``__dict__`` 에 갖지 않는다. 원복은 "원래 자기 것이었나"를 보고 삭제/복원으로 갈린다.
+    patched: list[tuple[Any, str, Any, bool]] = []
+    for target, name, replacement in (
+        (socket.socket, "connect", _guarded_connect),
+        (socket.socket, "connect_ex", _guarded_connect_ex),
+        (socket, "create_connection", _guarded_create_connection),
+    ):
+        owned = name in vars(target)
+        patched.append((target, name, getattr(target, name), owned))
+        setattr(target, name, replacement)
+    yield
+    for target, name, original, owned in patched:
+        if owned:
+            setattr(target, name, original)
+        else:
+            delattr(target, name)
 
 
 # ---------------------------------------------------------------------------

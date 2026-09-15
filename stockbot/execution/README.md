@@ -67,7 +67,8 @@
 
 - `us_kis_order_client.py:33` — 모의(paper) 매도 TR 은 저장소 기준이 자기모순이라 **미확인**. 실전 TR 만 1차 출처로 확정돼 있다.
 - `us_order_query.py:8` — 잔고/미체결의 `OVRS_EXCG_CD` 코드 불일치는 미확인이며 조회측이 흡수한다.
-- `us_shadow_book.py:766,905` — 마지막 mark 가 장외/미확인(None)이면 무시세 강제청산을 사유와 함께 **유예**한다.
+- `us_shadow_book.py:1330,3132` — 마지막 mark 가 장외/미확인(None)이면 무시세 강제청산을 사유와 함께 **유예**한다.
+- `us_shadow_book.py:1427` — 자본 기준 전환 정리 청산(OWN-9 `flatten_nav_basis`)도 같은 mark 규율을 쓰고, 유예가 `US_SHADOW_STALE_SESSIONS` 를 넘으면 마지막 관측가로 닫으며 체결가 출처를 `reason_facts.mark_basis` 로 각인한다. 대상은 요청 시점 소유 스냅샷(`symbols_at_request`·`plan_ids_at_request`)뿐이고, 미완결 동안 러너는 등록 자체를 보류한다(`nav_basis_flatten_pending`).
 - US 주문 러너는 별도 프로세스이며 현재 미기동이다(`../../ARCHITECTURE.md` §2).
 
 관련 문서: `../../ARCHITECTURE.md` §2·§5 · `../../PLAN.md`(LIVE 게이트).

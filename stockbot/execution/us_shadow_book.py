@@ -319,6 +319,21 @@ def _restore_float_or_none(raw: object) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _restore_int_or_none(raw: object) -> int | None:
+    """정수 사실 복원. 부재·손상·bool 은 **미상(None)** — 0 으로 강등하지 않는다."""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw
+
+
+def _restore_str_tuple(raw: object) -> tuple[str, ...]:
+    """문자열 목록 복원(부재·손상 = 빈 tuple = "소유한 것이 없다"). 빈 소유는 정직한 값이다 —
+    소유 목록이 사라진 요청은 어떤 대상도 청산·폐기하지 않고 그 자리에서 완결된다(보수 방향)."""
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(x) for x in raw if isinstance(x, str) and x)
+
+
 def _restore_str_or_none(raw: object) -> str | None:
     """비어있지 않은 문자열이면 그 값, 아니면 ``None``."""
     return raw if isinstance(raw, str) and raw else None
@@ -543,6 +558,116 @@ class UsStaleCloseReport:
     deferred: list[str] = field(default_factory=list)   # "SYM <reason>"
 
 
+# ── OWN-9: 자본 기준 전환 정리 청산(대표님 승인 2026-09-16 "전부 청산 승인") ───────────────
+#: 정리 청산을 미룬 사유(typed) — 마지막 mark 가 장외/미확인/지난 거래일이라 **오늘 정규장
+#: 실시세**가 아니라는 뜻이다. 포지션은 사라지지 않고 다음 REGULAR 틱이 같은 기준으로 판정한다
+#: (``force_close_stale`` 의 mark 규율과 동일 — 정규장에 없던 가격으로 청산하지 않는다).
+NAV_BASIS_FLATTEN_DEFERRED_NO_FRESH_MARK = "nav_basis_flatten_deferred_no_fresh_regular_mark"
+#: 폐기된 계획의 deny 원장 사유 어휘(기존 ``entry_deny.v1`` 재사용 — 새 원장 금지).
+NAV_BASIS_FLATTEN_PLAN_DISCARDED = "nav_basis_migration_plan_discarded"
+#: 정리 청산 체결가의 **출처**(원장 ``reason_facts.mark_basis``). 유예 상한을 넘겨 마지막 관측가로
+#: 닫은 건이 정규장 실시세 청산과 같은 값으로 보이면 안 된다 — 사후 감사가 둘을 갈라야 한다.
+NAV_BASIS_MARK_REGULAR_TICK = "regular_tick"
+NAV_BASIS_MARK_STALE_LAST_OBSERVED = "stale_last_observed"
+
+
+@dataclass
+class UsNavBasisFlatten:
+    """정리 청산 **요청** 상태(영속). 전 종목 청산이 끝날 때까지 재기동을 넘어 살아 있는다.
+
+    왜 요청을 영속하는가: 마이그레이션은 load 시점에 발화하지만 그때의 ``last_price`` 는 세션 밖
+    stale 일 수 있어 체결가로 쓸 수 없다(``force_close_stale`` 과 같은 근거). 따라서 "청산해야
+    한다"는 사실만 그때 확정해 파일에 남기고, 실제 청산은 **다음 정규장 틱의 실시세**로 한다 —
+    그 사이 재기동이 몇 번 일어나도 요청은 유실되지 않는다.
+
+    ``legacy_gross_usd``·``from_basis`` 를 여기 동결하는 이유: 종목별 청산이 여러 틱에 걸치면
+    gross 는 매 틱 줄어든다. 원장 사유 사실(``reason_facts``)에 "전환 시점 총 노출"을 실으려면
+    **요청 시점 1회** 값이어야 한다(청산 진행 중 값을 쓰면 같은 사건이 종목마다 다른 수치를 갖는다).
+    """
+
+    from_basis: str | None          # 구 기준 스탬프(부재 = None, 날조 금지)
+    to_basis: str | None            # 전환 후 기준(= NAV_BASIS_VERSION · 손상 복원은 None)
+    legacy_gross_usd: float | None  # 요청 시점 gross 노출(보유 + 대기 leg)
+    positions_at_request: int | None
+    pending_at_request: int | None
+    requested_at: str | None        # UTC ISO
+    #: 이 요청이 **소유한 대상**(요청 시점 스냅샷). 이후에 등록된 계획·새로 생긴 포지션은 이
+    #: 요청의 대상이 아니다 — 소유 범위를 스냅샷으로 고정해야 "정리 청산이 새 기준 계획까지
+    #: 먹고 그 plan_id 를 그날 영구 소비한다"는 경로가 구조적으로 불가능해진다(safety S2-1).
+    #: 진입 체결 차단도 이 범위로만 좁혀 다른 심볼의 정상 진입을 막지 않는다(safety S2-2).
+    symbols_at_request: tuple[str, ...] = ()
+    plan_ids_at_request: tuple[str, ...] = ()
+    #: 진행 누계(여러 틱에 걸칠 수 있어 요청 안에서 센다 — 완결 에피소드의 분자다). 누계를
+    #: ``realized_net_usd_total`` 차분으로 사후 계산하면 그 사이 난 다른 청산(스톱 관통 등)이
+    #: 섞이므로, 이 청산 경로가 낸 net 만 여기 더한다. ``None`` = **미상**(손상 복원) — 그때는
+    #: 세는 것을 멈춘다(0 부터 다시 세면 없는 사실을 만든다).
+    closed_count: int | None = 0
+    discarded_count: int | None = 0
+    realized_net_usd: float | None = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "from_basis": self.from_basis,
+            "to_basis": self.to_basis,
+            "legacy_gross_usd": self.legacy_gross_usd,
+            "positions_at_request": self.positions_at_request,
+            "pending_at_request": self.pending_at_request,
+            "requested_at": self.requested_at,
+            "symbols_at_request": list(self.symbols_at_request),
+            "plan_ids_at_request": list(self.plan_ids_at_request),
+            "closed_count": self.closed_count,
+            "discarded_count": self.discarded_count,
+            "realized_net_usd": self.realized_net_usd,
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> UsNavBasisFlatten:
+        """관대 복원 — 수치가 손상돼도 **요청 자체는 살린다**(청산해야 한다는 사실이 본체다).
+
+        손상·부재 필드는 **None(미상)** 으로 남긴다. 0 이나 현재 기준값으로 채우면 "전환 시점
+        노출이 0 이었다"·"그때도 이 기준이었다" 같은 없는 사실이 원장·화면에 박힌다(원칙 D).
+        :func:`clean_facts` 가 None 키를 버리므로 렌더러는 :data:`MISSING_FACT` 로 보여준다.
+        """
+        return cls(
+            from_basis=_restore_str_or_none(d.get("from_basis")),
+            to_basis=_restore_str_or_none(d.get("to_basis")),
+            legacy_gross_usd=_restore_float_or_none(d.get("legacy_gross_usd")),
+            positions_at_request=_restore_int_or_none(d.get("positions_at_request")),
+            pending_at_request=_restore_int_or_none(d.get("pending_at_request")),
+            requested_at=_restore_str_or_none(d.get("requested_at")),
+            symbols_at_request=_restore_str_tuple(d.get("symbols_at_request")),
+            plan_ids_at_request=_restore_str_tuple(d.get("plan_ids_at_request")),
+            closed_count=_restore_int_or_none(d.get("closed_count")),
+            discarded_count=_restore_int_or_none(d.get("discarded_count")),
+            realized_net_usd=_restore_float_or_none(d.get("realized_net_usd")),
+        )
+
+    def owns_position(self, symbol: str) -> bool:
+        """이 심볼의 **열린 포지션**이 이 요청의 청산 대상인가(요청 시점 스냅샷)."""
+        return symbol in self.symbols_at_request
+
+    def owns_plan(self, plan_id: str) -> bool:
+        """이 계획이 이 요청의 폐기 대상인가(요청 시점 스냅샷)."""
+        return plan_id in self.plan_ids_at_request
+
+    def reason_facts(self) -> dict[str, Any]:
+        """원장 각인용 사실(수량·체결가는 청산 leg 이 더한다)."""
+        return {
+            "from_basis": self.from_basis,
+            "to_basis": self.to_basis,
+            "legacy_gross_usd": self.legacy_gross_usd,
+        }
+
+
+@dataclass
+class UsNavBasisFlattenReport:
+    """``flatten_nav_basis`` 1회 결과. 유예·폐기를 조용히 삼키지 않는다(러너가 각인)."""
+
+    closed: list[str] = field(default_factory=list)          # 전량 청산한 심볼
+    deferred: list[str] = field(default_factory=list)        # "SYM <reason>"
+    discarded: list[UsPendingLeg] = field(default_factory=list)   # 폐기한 대기 leg
+
+
 class UsShadowBook:
     """pending/open/closed 상태 + touch-fill/manage + atomic 영속. I/O 는 경로/emit 주입."""
 
@@ -606,6 +731,9 @@ class UsShadowBook:
         # :meth:`_load` 의 NAV 기준 마이그레이션 1종(``nav_basis_migrated``) — 기준이 바뀌어
         # 앵커·HWM 을 버릴 때 **무성 리셋이 되지 않도록** 그 사실을 파일에 남긴다.
         self.capital_halt_episodes: list[dict[str, Any]] = []
+        # OWN-9 자본 기준 전환 정리 청산 요청(영속 · None = 요청 없음). 생산자 =
+        # :meth:`_migrate_nav_basis`, 소비자 = :meth:`flatten_nav_basis`(러너 정규장 틱).
+        self.nav_basis_flatten: UsNavBasisFlatten | None = None
         # SB-4 churn 수리(2026-09-03): 계획 소비 원장 — plan_id → 소비된 trading_date.
         # "계획 1회 실행"(KR KP-5b 파리티). 소비 경로는 2개다: ①첫 leg 체결(:meth:`on_quote`
         # step 2) ②plan_stop 관통 무효화 reap(step 1 · DK-18 S1). 어느 쪽이든 그 거래일에 같은
@@ -623,6 +751,31 @@ class UsShadowBook:
     def path(self) -> Path:
         """영속 파일 경로. 러너의 동일 state-root 파생 컴포넌트 배선에만 사용한다."""
         return self._path
+
+    @property
+    def pending_basis_flatten(self) -> bool:
+        """자본 기준 전환 정리 청산이 **아직 남아 있는가**(OWN-9).
+
+        러너는 이 값으로 **신규 시나리오 등록 자체를 보류**한다(entry_holds
+        ``nav_basis_flatten_pending``) — 등록이 정리 청산보다 앞서 도는 틱에 새 기준 계획이
+        등록되고 그 계획이 폐기·영구 소비되던 경로의 수리다(safety S2-1).
+        """
+        return self.nav_basis_flatten is not None
+
+    def _flatten_owns_symbol(self, symbol: str) -> bool:
+        """이 심볼에 **정리 청산 대상**(열린 포지션 또는 폐기 예정 계획)이 남아 있는가.
+
+        진입 체결 차단 범위의 단일 판정 지점이다 — 요청이 소유하지 않은 심볼은 여기서 False 라
+        정상 체결된다(safety S2-2 전역 차단 제거).
+        """
+        request = self.nav_basis_flatten
+        if request is None:
+            return False
+        if symbol in self.positions and request.owns_position(symbol):
+            return True
+        return any(
+            p.symbol == symbol and request.owns_plan(p.plan_id) for p in self.pending
+        )
 
     # ── 영속(crash-only — 매 변이 후 호출자는 persist) ─────────────────────────────
     def _load(self) -> None:
@@ -675,6 +828,13 @@ class UsShadowBook:
         self.kr_realized_today_krw_at_anchor = _restore_float_or_none(
             equity.get("kr_realized_today_krw_at_anchor")
         )
+        # OWN-9: 미완결 정리 청산 요청 승계(재기동 2회째도 남아 있으면 계속 시도한다). 마이그레이션
+        # 판정보다 **먼저** 복원해야 한다 — 이미 스탬프가 찍힌 파일(= 마이그레이션 미발화)에서도
+        # 지난 요청이 살아 있어야 한다(첫 틱이 장외였거나 일부 종목만 청산된 경우).
+        flatten = doc.get("nav_basis_flatten")
+        self.nav_basis_flatten = (
+            UsNavBasisFlatten.from_dict(flatten) if isinstance(flatten, dict) else None
+        )
         self._migrate_nav_basis(_restore_str_or_none(equity.get("nav_basis_version")))
 
     def _migrate_nav_basis(self, stamped: str | None) -> None:
@@ -694,9 +854,18 @@ class UsShadowBook:
         ``None`` 리셋 후 다음 :meth:`observe_nav` 관측이 새 기준으로 재시딩한다 — 그 사이 DD·
         일손실 보호가 한 번 리셋되는 것은 명시된 대가이고, 잘못된 기준으로 즉시 발화하는 것보다
         보수적이다(정지가 아니라 재측정).
+
+        **보유·대기도 함께 정리한다(OWN-9 · 대표님 승인 2026-09-16 "전부 청산 승인")**: 앵커·HWM
+        만 재시딩해도 구 기준(명목 100k USD)으로 사이징된 보유가 그대로 남아, 새 분모
+        (NAV x 0.30 / FX ≈ $4.6k)의 gross 캡을 통째로 먹어 KR·US 신규 진입이 전면 정지된다. 그래서
+        기준이 바뀐 순간의 보유 전량 + 대기 계획 전량에 정리 청산을 **요청**하고
+        (:class:`UsNavBasisFlatten` 영속), 실제 청산은 :meth:`flatten_nav_basis` 가 다음 정규장
+        틱의 실시세로 집행한다 — 여기서 즉시 닫지 않는 이유는 load 시점 ``last_price`` 가 세션 밖
+        프린트일 수 있어 정규장에 존재한 적 없는 가격이 원장에 들어가기 때문이다.
         """
         if stamped == NAV_BASIS_VERSION:
             return
+        self._request_nav_basis_flatten(stamped)
         dropped = {
             "session_anchor_nav_krw": self.session_anchor_nav_krw,
             "anchor_trading_date": self.anchor_trading_date,
@@ -721,12 +890,47 @@ class UsShadowBook:
             "from_basis": stamped,
             "to_basis": NAV_BASIS_VERSION,
             "dropped": dropped,
+            # OWN-9: 이 전환이 정리 청산까지 요청했는가(보유·대기가 0 이면 False = 요청 없음).
+            "flatten_requested": self.nav_basis_flatten is not None,
+            "positions": len(self.positions),
+            "pending": len(self.pending),
         })
         del self.capital_halt_episodes[:-200]
         self._dirty = True
         log.warning(
             "us_shadow_nav_basis_migrated from=%s to=%s dropped=%s — 앵커·HWM 재시딩",
             stamped, NAV_BASIS_VERSION, dropped,
+        )
+
+    def _request_nav_basis_flatten(self, stamped: str | None) -> None:
+        """기준 전환 시점의 보유·대기에 정리 청산을 요청한다(OWN-9 — 영속 · 집행은 다음 정규장 틱).
+
+        청산할 것이 하나도 없으면(첫 가동·빈 장부) 요청하지 않는다 — 없는 사건의 완결 에피소드를
+        남기지 않기 위해서다. 이미 요청이 살아 있으면(재기동 중 두 번째 전환) **덮지 않는다**:
+        먼저 선 요청의 ``legacy_gross_usd`` 가 진짜 구 기준 노출이고, 지금 값은 이미 일부 청산된
+        뒤의 잔량일 수 있다.
+        """
+        if self.nav_basis_flatten is not None or not (self.positions or self.pending):
+            return
+        self.nav_basis_flatten = UsNavBasisFlatten(
+            from_basis=stamped,
+            to_basis=NAV_BASIS_VERSION,
+            legacy_gross_usd=self.gross_notional_usd(),
+            positions_at_request=len(self.positions),
+            pending_at_request=len(self.pending),
+            requested_at=utc_now_iso(),
+            # 소유 범위 동결(safety S2-1/S2-2) — 이후 등록된 계획·새 포지션은 이 요청의 대상이
+            # 아니다. 시각 비교가 아니라 식별자 스냅샷을 쓰는 이유: leg 에는 등록 시각 필드가
+            # 없고, 있더라도 "그때 있었나"를 식별자로 묻는 것이 파생 없는 1차 사실이다.
+            symbols_at_request=tuple(sorted(self.positions)),
+            plan_ids_at_request=tuple(sorted({p.plan_id for p in self.pending})),
+        )
+        self._dirty = True
+        log.warning(
+            "us_shadow_nav_basis_flatten_requested from=%s to=%s positions=%d pending=%d "
+            "gross_usd=%.2f — 다음 정규장 틱 실시세로 전량 정리 청산",
+            stamped, NAV_BASIS_VERSION, len(self.positions), len(self.pending),
+            self.nav_basis_flatten.legacy_gross_usd,
         )
 
     def persist(self) -> None:
@@ -745,6 +949,12 @@ class UsShadowBook:
                 "realized_net_usd_total": self.realized_net_usd_total,
                 # SB-4 churn 수리: 계획 소비 원장(재기동 후에도 같은 계획 재진입 차단 유지).
                 "consumed_plan_ids": dict(self.consumed_plan_ids),
+                # OWN-9: 미완결 자본 기준 정리 청산 요청(완결 시 None — 키는 남고 값이 사라진다).
+                # 재기동을 넘어 살아 있어야 첫 틱이 장외였거나 일부 종목만 닫힌 경우가 이어진다.
+                "nav_basis_flatten": (
+                    self.nav_basis_flatten.to_dict()
+                    if self.nav_basis_flatten is not None else None
+                ),
                 # S2-B ② 게이트 회계(구 파일엔 없던 additive 블록 — 판독은 관대).
                 "equity": {
                     "realized_net_usd_total": self.realized_net_usd_total,
@@ -1137,6 +1347,154 @@ class UsShadowBook:
                 report.closed.append(pos.symbol)
         return report
 
+    # ── OWN-9: 자본 기준 전환 정리 청산(대표님 승인 2026-09-16) ─────────────────────────
+    def flatten_nav_basis(
+        self,
+        *,
+        current_trading_date: str,
+        now_iso: str,
+        sessions_since_fn: Callable[[str, str], int],
+        max_stale_sessions: int,
+    ) -> UsNavBasisFlattenReport:
+        """미완결 정리 청산 요청을 **이 틱의 정규장 실시세**로 집행한다(요청 없으면 no-op).
+
+        왜 여기서 집행하나: 요청은 :meth:`_migrate_nav_basis` 가 load 시점에 세우지만, 그 시점
+        ``last_price`` 는 세션 밖 프린트일 수 있어 체결가로 쓸 수 없다. 러너가 이 틱의 시세 폴을
+        끝낸 **정규장** 구간에서 호출하므로 ``last_price`` 는 방금 갱신된 오늘 정규장 관측가다
+        (``force_close_stale`` 이 같은 지점·같은 mark 규율로 도는 것과 동형).
+
+        **대상은 요청 시점 스냅샷이 소유한 것만**(safety S2-1/S2-2): 요청 후에 생긴 포지션·계획은
+        새 기준으로 사이징된 것이라 이 청산의 대상이 아니다. 러너가 미완결 동안 등록 자체를
+        보류하므로 정상 경로에서는 그런 계획이 생기지 않지만, 생겼다면 폐기는 하되
+        ``consumed_plan_ids`` 에 넣지 않는다 — 그 plan_id 를 그날 영구 소비하면 정리 청산이 끝난
+        뒤에도 재등록이 막힌다(plan_id = 거래일_심볼_전략 이라 그날치가 통째로 죽는다).
+
+        판정 두 갈래:
+          · 대기 계획(pending) = **전량 폐기**. 요청이 소유한 계획만 ``consumed_plan_ids`` 에 넣어
+            같은 거래일 재등록을 막고(SB-4 "계획 1회 실행" 계약 그대로), 폐기 leg 을 돌려줘 러너가
+            durable deny 원장(``entry_deny.v1``)에 1건씩 각인한다.
+          · 보유 포지션 = 종목별 전량 청산. **오늘 정규장 mark** 가 있는 종목이 원칙이고, 없는
+            종목은 그 틱에 건너뛰고(사유 각인) 다음 REGULAR 틱이 다시 판정한다.
+
+        **유예 상한**: 유예가 무한이면 거래정지·상폐 종목 하나가 요청을 영구 미완결로 묶어 신규
+        진입 보류가 풀리지 않는다. 그래서 ``force_close_stale`` 과 **같은 상한**(러너가 주입하는
+        ``US_SHADOW_STALE_SESSIONS``)·**같은 anchor**(마지막 정규장 관측 거래일)를 재사용해, 그만큼
+        지나도 fresh mark 가 없으면 마지막 관측가로 청산하고 그 사실을
+        ``mark_basis=stale_last_observed`` 로 각인한다(새 수치 발명 0 · 체결가 출처를 숨기지 않는다).
+
+        요청은 소유 대상이 **전부 정리됐을 때만** 해제한다(``nav_basis_flatten_done`` 에피소드 1건 +
+        일손실 앵커 재시딩). 따라서 재기동을 몇 번 하든, 첫 틱이 장외였든, 일부 종목의 시세 폴이
+        실패했든 남은 종목은 계속 시도된다.
+        """
+        report = UsNavBasisFlattenReport()
+        request = self.nav_basis_flatten
+        if request is None:
+            return report
+        with self._transaction():   # 청산 원장 = 같은 emit-after-persist 경계
+            if self.pending:
+                unowned = 0
+                for leg in list(self.pending):
+                    if request.owns_plan(leg.plan_id):
+                        # 폐기도 "계획 1회 실행"의 소비다 — 원장에 남기지 않으면 같은 계획이 다음
+                        # 등록 루프에서 되살아나 구 기준 수량으로 다시 들어온다.
+                        self.consumed_plan_ids[leg.plan_id] = current_trading_date
+                    else:
+                        unowned += 1    # 요청 후 등록분: 폐기만·소비 각인 없음(재등록 가능)
+                    report.discarded.append(leg)
+                if request.discarded_count is not None:
+                    request.discarded_count += len(report.discarded)
+                self.pending = []
+                self._dirty = True
+                log.warning(
+                    "us_shadow_nav_basis_flatten_pending_discarded n=%d unowned=%d reason=%s",
+                    len(report.discarded), unowned, NAV_BASIS_FLATTEN_PLAN_DISCARDED,
+                )
+            for pos in list(self.positions.values()):
+                if not request.owns_position(pos.symbol):
+                    continue    # 요청 후 생긴 포지션 = 새 기준 사이징이라 청산 대상이 아니다
+                fresh = (
+                    pos.last_price > 0
+                    and pos.last_price_phase == UsSessionPhase.REGULAR.value
+                    and pos.last_quote_trading_date == current_trading_date
+                )
+                anchor = pos.last_quote_trading_date or pos.entry_trading_date
+                over_ceiling = (
+                    sessions_since_fn(anchor, current_trading_date) >= max_stale_sessions
+                )
+                if not fresh and not over_ceiling:
+                    log.warning(
+                        "us_shadow %s symbol=%s mark=%.4f phase=%s asof=%s",
+                        NAV_BASIS_FLATTEN_DEFERRED_NO_FRESH_MARK, pos.symbol, pos.last_price,
+                        pos.last_price_phase or "unknown", anchor,
+                    )
+                    report.deferred.append(
+                        f"{pos.symbol} {NAV_BASIS_FLATTEN_DEFERRED_NO_FRESH_MARK}"
+                    )
+                    continue
+                if fresh:
+                    mark, mark_basis = pos.last_price, NAV_BASIS_MARK_REGULAR_TICK
+                else:
+                    # 상한 초과 폴백 — ``force_close_stale`` 의 폴백과 같은 값 규율(마지막 관측가,
+                    # 무관측이면 진입 체결가). 어느 출처였는지는 원장에 남는다(날조 0).
+                    mark = pos.last_price if pos.last_price > 0 else pos.avg_price
+                    mark_basis = NAV_BASIS_MARK_STALE_LAST_OBSERVED
+                    log.warning(
+                        "us_shadow_nav_basis_flatten_stale_ceiling symbol=%s mark=%.4f "
+                        "phase=%s asof=%s max_stale_sessions=%d",
+                        pos.symbol, mark, pos.last_price_phase or "unknown", anchor,
+                        max_stale_sessions,
+                    )
+                net_before = self.realized_net_usd_total
+                self._close(
+                    pos,
+                    arrival_price=mark,
+                    reason=ExitReason.NAV_BASIS_MIGRATION,
+                    now_iso=now_iso,
+                    market_exit=True,
+                    execution_condition="NAV_BASIS_MIGRATION_MARKET_EXIT",
+                    reason_facts={**request.reason_facts(), "mark_basis": mark_basis},
+                )
+                if request.closed_count is not None:
+                    request.closed_count += 1
+                if request.realized_net_usd is not None:
+                    request.realized_net_usd += self.realized_net_usd_total - net_before
+                report.closed.append(pos.symbol)
+            owned_open = [s for s in request.symbols_at_request if s in self.positions]
+            owned_pending = [p for p in self.pending if request.owns_plan(p.plan_id)]
+            if not owned_open and not owned_pending:
+                self.nav_basis_flatten = None
+                # 일손실 앵커 재시딩: 전환 실현분은 이 시점 NAV 에 이미 반영됐으므로 앵커를 전환
+                # 이전 자본에 굳혀두면 분모가 더 이상 존재하지 않는 자본을 가리킨다. None 리셋 =
+                # 다음 :meth:`observe_nav` 가 전환 **이후** 자본으로 다시 동결한다
+                # (``_roll_equity_day`` 와 같은 재시딩 규약). HWM 은 단조 상승 축이라 건드리지 않고,
+                # 다음 관측이 그 기준으로 재평가한다.
+                self.session_anchor_nav_krw = None
+                self.anchor_trading_date = None
+                self.capital_halt_episodes.append({
+                    "kind": "nav_basis_flatten_done",
+                    "value_pct": 0.0,
+                    "limit_pct": 0.0,
+                    "at": now_iso,
+                    "from_basis": request.from_basis,
+                    "to_basis": request.to_basis,
+                    "legacy_gross_usd": request.legacy_gross_usd,
+                    "closed_positions": request.closed_count,
+                    "discarded_pending": request.discarded_count,
+                    "realized_net_usd": request.realized_net_usd,
+                    "anchor_reseeded": True,
+                })
+                del self.capital_halt_episodes[:-200]
+                self._dirty = True
+                log.warning(
+                    "us_shadow_nav_basis_flatten_done closed=%s realized_net_usd=%s "
+                    "legacy_gross_usd=%s — 일손실 앵커 재시딩",
+                    request.closed_count, request.realized_net_usd, request.legacy_gross_usd,
+                )
+            # 미완결이면 요청이 그대로 남는다. 진행 누계(closed_count·realized_net_usd)는 청산·폐기가
+            # 이미 dirty 로 만든 경계에서 함께 영속되고, 유예만 있었던 틱은 dirty 가 아니므로 파일을
+            # 다시 쓰지 않는다(무변경 write 금지).
+        return report
+
     # ── SL 올리기만(불변식의 단일 강제 지점) ─────────────────────────────────────────
     def raise_stop(
         self,
@@ -1274,7 +1632,14 @@ class UsShadowBook:
         # 진입 게이트는 관리 창의 부분집합이다(KR ``is_kr_continuous_session`` ⊂
         # ``is_kr_manage_session``). 호출자가 manage 만 내리고 fills 를 켜둔 조합으로 시간외
         # 체결이 새지 않게 여기서 종속을 구조로 고정한다.
-        fills_enabled = fills_enabled and manage_enabled
+        # OWN-9: 정리 청산 대상 심볼의 체결만 막는다(EXIT 는 계속 — 보수 방향). 막지 않으면 같은
+        # 틱 안에서 대상 leg 이 체결되고(:meth:`flatten_nav_basis` 는 시세 폴 **뒤**에 돈다) 곧바로
+        # 정리 청산돼, 없어도 되는 왕복비용 churn 이 원장에 남는다. **전역 차단이 아니다**
+        # (safety S2-2): 요청이 소유하지 않은 심볼의 진입은 러너의 등록 보류(entry_holds
+        # ``nav_basis_flatten_pending``)가 해제된 뒤 정상 동작한다.
+        fills_enabled = (
+            fills_enabled and manage_enabled and not self._flatten_owns_symbol(symbol)
+        )
         # mark 의 세션 라벨 SSOT — 명시 phase 우선, 미제공이면 관리 창 판정을 따르고 관리 창
         # 밖은 미확인(None). 이 한 줄이 아래 두 갱신 분기가 같은 값을 쓰게 만든다(이원화 금지).
         mark_phase = quote_phase if quote_phase is not None else (
@@ -2422,7 +2787,7 @@ class UsShadowBook:
         tier: ExitTier,
         reason: ExitReason,
         reason_text: str,
-        reason_facts: Mapping[str, float] | None = None,
+        reason_facts: Mapping[str, object] | None = None,
     ) -> None:
         """청산 leg 1건(부분·최종 공용): EXIT_SIGNAL + FILL 각인 + 누적 + 수량 차감.
 
@@ -2553,6 +2918,7 @@ class UsShadowBook:
         now_iso: str,
         reason: ExitReason,
         tier: ExitTier,
+        reason_facts: Mapping[str, object] | None = None,
     ) -> None:
         """마지막 leg 이후 TRADE_CLOSED 1회 — 수량·체결가는 **모든 leg 누적**(부분익절 포함).
 
@@ -2647,6 +3013,7 @@ class UsShadowBook:
                 else None
             ),
             reason_facts=clean_facts({
+                **(reason_facts or {}),
                 "qty": total_qty, "price": exit_vwap, "stop": pos.stop,
             }),
         )
@@ -2680,9 +3047,14 @@ class UsShadowBook:
         market_exit: bool,
         execution_condition: str,
         fill_price: float | None = None,
+        reason_facts: Mapping[str, object] | None = None,
     ) -> None:
         """잔량 전량 청산(FINAL leg) + TRADE_CLOSED. 부분익절이 선행했으면 그 leg 들이 이미
-        누적돼 있으므로 여기서 나가는 TRADE_CLOSED 는 trade 전체를 요약한다."""
+        누적돼 있으므로 여기서 나가는 TRADE_CLOSED 는 trade 전체를 요약한다.
+
+        ``reason_facts`` (STR-19) = 이 청산 **사유 고유의** 숫자·문자 사실(수량·체결가·스톱은
+        아래에서 더한다). EXIT_SIGNAL·exit FILL·TRADE_CLOSED 세 이벤트가 같은 사실을 싣는다 —
+        화면이 어느 이벤트를 읽어도 같은 문장이 나와야 한다."""
         exit_price = (
             fill_price
             if fill_price is not None
@@ -2713,6 +3085,7 @@ class UsShadowBook:
             tier=ExitTier.FINAL,
             reason=reason,
             reason_text=execution_condition,
+            reason_facts=reason_facts,
         )
         self._finalize(
             pos,
@@ -2720,6 +3093,7 @@ class UsShadowBook:
             now_iso=now_iso,
             reason=reason,
             tier=ExitTier.FINAL,
+            reason_facts=reason_facts,
         )
 
 

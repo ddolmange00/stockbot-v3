@@ -86,6 +86,7 @@ from stockbot.entry.us_entry_band import (
     UsBandTransitionRecord,
 )
 from stockbot.execution.us_shadow_book import (
+    NAV_BASIS_FLATTEN_PLAN_DISCARDED,
     ExternalContextStampFn,
     UsEntryRiskGate,
     UsFillGateReject,
@@ -95,6 +96,7 @@ from stockbot.execution.us_shadow_book import (
 )
 from stockbot.learning.us_entry_deny import (
     DENY_STAGE_FILL_GATE,
+    DENY_STAGE_PLAN_DISCARD,
     UsEntryDenyLedger,
     UsEntryDenyRecord,
 )
@@ -195,6 +197,10 @@ US_SIZING_ENV_INVALID = "sizing_env_invalid"
 US_NAV_FX_STALE = "fx_stale"
 # NAV 조립 자체가 불가(명목자본 비유한/<=0 등) — 0 강등 금지·fail-safe 보류.
 US_NAV_UNAVAILABLE = "nav_unavailable"
+# OWN-9: 자본 기준 전환 정리 청산 미완결 — **등록 자체를 보류**한다(safety S2-1). 등록이 정리
+# 청산보다 먼저 도는 틱 순서라, 보류하지 않으면 새 기준 계획이 등록되고 같은 틱의 정리 청산이
+# 그것까지 폐기한다(plan_id = 거래일_심볼_전략 이라 그날 재등록도 불가). 관리·청산은 계속.
+US_NAV_BASIS_FLATTEN_PENDING = "nav_basis_flatten_pending"
 # KR+US 합산 일손실 한도 위반(KR 진입 게이트와 **같은 판정식·같은 env 임계**).
 # 누적 DD 는 여기 없다 — STR-5(`STRATEGY.md` §8)가 DD 를 **경고 축**으로 내렸고 KR RiskEngine 이
 # 그 hard block 을 버렸다. US 만 보류 사유로 남기면 같은 계좌·단일 장부에 한도가 둘이 된다
@@ -732,6 +738,56 @@ def _record_fill_gate_rejects(
     return rows
 
 
+def _record_nav_basis_discards(
+    discarded: list[UsPendingLeg],
+    *,
+    ledger: UsEntryDenyLedger | None,
+    now_iso: str,
+    trading_date: str,
+) -> list[dict[str, object]]:
+    """OWN-9 자본 기준 전환으로 **폐기된** 대기 leg 을 같은 deny 원장(stage=``PLAN_DISCARD``)에 옮긴다.
+
+    폐기를 원장에 남기지 않으면 "그 계획이 왜 사라졌나"의 증거가 러너 stdout 밖에 없다(로그가
+    회전하면 소실 — ``_record_fill_gate_rejects`` 가 수리한 것과 같은 결함). 새 원장을 만들지 않고
+    stage 로만 갈래를 가른다. touch 가 아니라 취소이므로 ``would_trigger=False`` 로 각인한다.
+    """
+    rows: list[dict[str, object]] = []
+    for leg in discarded:
+        record = UsEntryDenyRecord(
+            at_utc=now_iso,
+            trading_date=trading_date,
+            symbol=leg.symbol,
+            reason=NAV_BASIS_FLATTEN_PLAN_DISCARDED,
+            playbook=leg.playbook,
+            plan_id=leg.plan_id,
+            strategy_id=leg.strategy_id,
+            leg_index=leg.leg_index,
+            limit_price=leg.price,
+            # 관측가가 아니라 계획가다 — 폐기는 특정 프린트에 대한 판정이 아니므로 이 leg 의
+            # 지정가를 그대로 싣는다(없는 관측을 날조하지 않는다).
+            observed_price=leg.price,
+            gate_holds=(),
+            comparison_arm=_leg_selection_source(leg),
+            stage=DENY_STAGE_PLAN_DISCARD,
+            would_trigger=False,
+        )
+        outcome = ledger.record(record) if ledger is not None else None
+        rows.append({
+            "symbol": leg.symbol,
+            "plan_id": leg.plan_id,
+            "leg_index": leg.leg_index,
+            "reason": NAV_BASIS_FLATTEN_PLAN_DISCARDED,
+            "stage": DENY_STAGE_PLAN_DISCARD,
+            "ledger_status": (
+                "RECORDED" if outcome is True
+                else "DUPLICATE" if outcome is False
+                else "FAILED" if ledger is not None
+                else "NOT_CONFIGURED"
+            ),
+        })
+    return rows
+
+
 class UsBandTransitionLedger:
     """DK-18 S6-① 밴드 전이 관측 원장 writer — ``us_band_transitions-<date>.jsonl`` append.
 
@@ -847,6 +903,9 @@ def run_tick(
                      # 마지막 mark 가 장외/미확인이라 강제청산을 미룬 보유 심볼(codex S1) —
                      # "stale 이 없었다"와 "쓸 수 있는 정규장 mark 가 없었다"를 구분한다.
                      "stale_close_deferred": [],
+                     # OWN-9: 자본 기준 전환 정리 청산 — 오늘 정규장 mark 가 없어 다음 틱으로
+                     # 미룬 보유 심볼(항상 존재하는 키). 완결 여부는 book 의 요청 상태가 권위다.
+                     "nav_basis_flatten_deferred": [],
                      # gaps 4종은 항상 존재하는 키다(등록 분기를 타지 않은 틱도 빈 dict) —
                      # 소비자가 키 부재와 "0건"을 구분하려고 방어 코드를 쓰지 않게 한다.
                      # *_detail = 사유별 대표 수치(계산해놓고 버리는 경로 0 · _gap_detail_index).
@@ -1038,6 +1097,9 @@ def run_tick(
         *([US_SIZING_ENV_INVALID] if invalid_env else []),
         # 단일 장부 축(fx_stale · nav_unavailable · daily/DD 한도) — KR 진입 게이트와 같은 임계.
         *nav_holds,
+        # OWN-9: 정리 청산 미완결 = 구 기준 노출이 아직 gross 캡을 먹고 있는 상태다. 여기서 등록을
+        # 멈춰야 같은 틱의 정리 청산이 방금 등록한 새 기준 계획을 폐기하지 않는다(safety S2-1).
+        *([US_NAV_BASIS_FLATTEN_PENDING] if book.pending_basis_flatten else []),
     ]
     new_entries_allowed = not entry_holds
     entry_size_mult = event_size_mult if (event_dial_active and new_entries_allowed) else 1.0
@@ -1286,15 +1348,33 @@ def run_tick(
                 "us_shadow_manage_deferred_off_session symbol=%s phase=%s mark=%.4f",
                 symbol, phase, quote.last,
             )
-    # stale 포지션 강제청산(검수 F4): N 세션 무시세(거래정지/상폐) = 마지막 실측가 청산·태깅 —
-    # 패자가 장부에서 조용히 증발하는 생존편향 sink 차단.
-    # DK-18 S1: 이것도 합성 청산이므로 **정규장에서만** 평가한다(KR SH-10 이 stale-reap 을 관리
-    # 창 안에 두는 것과 동형). 시간외에 돌면 정규장에 없던 시각·가격의 청산이 원장에 들어간다 —
-    # 유예된 stale 은 사라지지 않고 다음 REGULAR 틱이 같은 기준으로 판정한다.
-    # 순서(codex 교차검수 S1): **이 틱의 quote 시도 이후**에 돌린다. 앞에 두면 살아난 시세를
+    # 합성 청산 2종(정리 청산·무시세 강제청산)은 **정규장에서만** 그리고 **이 틱의 시세 폴 뒤에**
+    # 돈다. 세션 조건의 근거(DK-18 S1 · KR SH-10 파리티) = 시간외에 돌면 정규장에 없던 시각·가격의
+    # 청산이 원장에 들어간다. 순서 조건의 근거(codex 교차검수 S1) = 폴 앞에 두면 살아난 시세를
     # 조회하기도 전에 지난 mark 로 청산해, 오늘 다시 거래되는 종목이 며칠 전 값에 잘린다.
-    # 권위 book 과 비교 arm 이 같은 지점에서 같은 순서로 평가된다(순서 이원화 금지).
+    # 유예는 어느 쪽도 포지션을 지우지 않는다 — 다음 REGULAR 틱이 같은 기준으로 다시 판정한다.
     if session_open:
+        # OWN-9(대표님 승인 2026-09-16 "전부 청산 승인"): 자본 기준 전환 정리 청산. 구 기준
+        # (US 명목 100k USD)으로 사이징된 보유가 새 분모(NAV x 0.30 / FX)의 gross 캡을 통째로
+        # 먹어 KR·US 신규 진입이 전면 정지되므로 한 번 비운다. 요청은 book 에 영속돼 있어 첫
+        # 틱이 장외였거나 일부 심볼의 폴이 실패해도 다음 틱이 이어받는다(전량 완료 시 자동 해제).
+        flatten_report = book.flatten_nav_basis(
+            current_trading_date=trading_date, now_iso=now_iso,
+            # 유예 무상한 금지(safety S2-2): 무시세 강제청산과 **같은 상한·같은 캘린더**를 넘기면
+            # 거래정지 종목 하나가 요청을 영구 미완결로 묶어 등록 보류를 풀지 못하는 일이 없다.
+            sessions_since_fn=held_fn, max_stale_sessions=max_stale_sessions,
+        )
+        summary["exits"].extend(f"{s} nav_basis_migration" for s in flatten_report.closed)
+        summary["nav_basis_flatten_deferred"].extend(flatten_report.deferred)
+        summary["entry_denies"].extend(_record_nav_basis_discards(
+            flatten_report.discarded,
+            ledger=deny_ledger,
+            now_iso=now_iso,
+            trading_date=trading_date,
+        ))
+        # stale 포지션 강제청산(검수 F4): N 세션 무시세(거래정지/상폐) = 마지막 실측가 청산·태깅 —
+        # 패자가 장부에서 조용히 증발하는 생존편향 sink 차단. 권위 book 과 비교 arm 이 같은
+        # 지점에서 같은 순서로 평가된다(순서 이원화 금지).
         stale_report = book.force_close_stale(
             current_trading_date=trading_date,
             sessions_since_fn=held_fn,
@@ -1518,6 +1598,7 @@ def run_loop(
             f"{'rejects=' + str(summary['rejects']) + ' ' if summary['rejects'] else ''}"
             f"{'manage_deferred=' + str(_deferred) + ' ' if _deferred else ''}"
             f"{'stale_close_deferred=' + str(summary['stale_close_deferred']) + ' ' if summary['stale_close_deferred'] else ''}"
+            f"{'nav_basis_flatten_deferred=' + str(summary['nav_basis_flatten_deferred']) + ' ' if summary['nav_basis_flatten_deferred'] else ''}"
             f"{'entry_denies=' + str(summary['entry_denies']) + ' ' if summary['entry_denies'] else ''}"
             f"{'failed=' + str(summary['failed_symbols']) + ' ' if summary['failed'] else ''}"
             f"{'scenario_gaps=' + _scenario_gaps + ' ' if _scenario_gaps else ''}"

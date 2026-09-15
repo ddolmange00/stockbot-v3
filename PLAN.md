@@ -37,7 +37,7 @@
 ## 2. STR — 전략 배선 (`STRATEGY.md` 규칙 → 코드)
 
 - [ ] STR-2 단일 장부: CORE 별도 원장·3슬리브 예산·`SLEEVE_CAPITAL_BUCKET` 을 지평 태그(`SWING`/`ACCUMULATE`)로 통합. KR:US 7:3 목표 배분 + 밴드. (구 W7 US CORE·KP-5 적립 가속 대체)
-  - 잔여: 밴드(KR 55~85%) 이탈 사이징 곱수 `market_band` 생산자 · 상관 클러스터 25% 캡 · CORE 레인(`us_core_rebalance` 고정 `US_CORE_EQUITY_USD`·`core_rebalance`)을 합산 NAV 분모에 배선 · 지평 태그 통합 · US 장부 세션별 실현 이력(ET 자정 롤 뒤 KR 일손실 축이 지난 밤 US 실현을 잃는 구조 한계).
+  - 잔여: 밴드(KR 55~85%) 이탈 사이징 곱수 `market_band` 생산자 · 상관 클러스터 25% 캡 · CORE 레인(`us_core_rebalance` 고정 `US_CORE_EQUITY_USD`·`core_rebalance`)을 합산 NAV 분모에 배선 · 지평 태그 통합 · US 장부 세션별 실현 이력(ET 자정 롤 뒤 KR 일손실 축이 지난 밤 US 실현을 잃는 구조 한계). · OWN-9 정리 청산 실현분이 US 일손실 분자(`realized_net_usd_today`)에 남음 — 게이트가 `ALPHA_EXCLUDED` 류 사유를 분자에서 제외할지 판정 필요.
 - [ ] STR-4 잔여: leg2/3 **집행층** resting LIMIT(계획층은 PULLBACK_LIMIT 완료, `order_loop._submit_ladder_leg2` 는 터치 후 MARKET) · 스타터만 체결된 포지션의 `total_1r`=1/3R 로 피라미딩 스톱 과타이트(측정 후 판정) · reader net-R 분모 이원(진입 스냅샷 psr vs 재앵커 psr).
 - [ ] STR-14 잔여: `final_size_multiplier` 를 ACCUMULATE 트랜치·US 사이징도 경유 · `market_band_ok`·`loss_streak` 생산자 부재(2축 중립) · rr 축이 `min_rr_swing` 3.0 뒤라 거의 미발화(섀도우 측정).
 - [ ] STR-16 잔여: US 관리 경로 `trading_days_held` 미주입(보유 상한 US 미발화) · §7-3 승격 조건(TP1 실현 ∧ HIDDEN_GEM≥3 ∧ 시장 방향) 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 는 진입 원장 각인만(큐 상태 전이 미소비).
@@ -88,8 +88,6 @@
 - [ ] OPS-7 kill 파일 경로 split-brain 봉쇄(`DATA_STATE_DIR`/`DASHBOARD_STATE_DIR` 절대경로 또는 `KILL_SWITCH_PATH`).
 - [ ] OPS-8 KP-4.1 코스피/코스닥 TR 지수 ISCD probe(네트워크·owner 게이트).
 - [ ] OPS-9 코드 주석·테스트 docstring·desk.html 주석의 구 경로(`trade/`·`us_trade/`·`flow_V2/`) 포인터 제거 — OPS-14 와 함께.
-- [ ] OPS-11 시한폭탄 테스트: `test_aaii_sentiment::test_axis_keeps_its_state_and_reason_at_the_tightest_prompt_rung` 이 실시간 날짜에 의존해 실패 — fixture 고정.
-- [ ] OPS-12 데스크 경고 코드 어휘 드리프트: 생산자 `SCENARIO_FROM_EARLIER_BARS` 가 화면 어휘에 없음(`test_desk_producer_wiring`) — 화면 어휘 갱신.
 - [ ] OPS-13 US shadow 테스트 실원장 폴백: run_tick 계열이 `US_DATA_*_DIR` 미주입으로 실 원장에 쓰려다 conftest 가드에 걸림 — tmp 주입 수리.
 - [ ] OPS-14 S2-A 후속: SPLIT_LATER 19파일 분리(`surface_export` 의 app 참조·`core_rebalance` 러너 루프·재수출 `__init__`), 역행 간선(106건/28쌍) 목록화 후 `test_layer_boundary` 확장, 주석·docstring 구 경로 포인터 제거(OPS-9 통합).
 - [ ] OPS-10 낡은 docstring 수리(`shared/contracts/candidate_schema` 등 구 계약 서술) — OPS-14 와 함께.
@@ -109,4 +107,4 @@
 
 ## 7. OWN — 대표님 결정 대기 (각 "내가 못 하는 이유")
 
-- [ ] OWN-9 US 섀도우 legacy 포지션 처리: 구 `US_SHADOW_EQUITY_USD=100k` 기준으로 체결된 보유 9건(gross ≈ $75k ≈ 합산 NAV 의 6배)이 새 단일 분모(NAV×0.30/FX ≈ $4.6k) 위에 남아, 새 코드로 재기동하면 KR·US 신규 진입이 이 포지션들이 소진될 때까지 gross 캡(100%)에 막힌다. 선택: ① 자연 소진(시간손절 4~8세션, 관리·청산은 정상) ② 섀도우 정리 청산(원장 사유 `NAV_BASIS_MIGRATION`, 코드 추가 필요). 내가 못 하는 이유 = 섀도우라도 포지션 일괄 청산은 상태 원장 변경이라 승인 대상. (OWN-1~8 기록은 `CHANGELOG.md`.)
+(열린 결정 없음 — OWN-1~9 결정 기록은 `CHANGELOG.md`.)

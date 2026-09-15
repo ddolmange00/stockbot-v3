@@ -5,6 +5,7 @@ import json
 import math
 from dataclasses import replace as _dc_replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -47,6 +48,7 @@ from stockbot.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from stockbot.shared.contracts.event_reasons import describe_reason
 from stockbot.shared.contracts.trade_journal import ExitReason, TradeEventType
 from stockbot.strategies.us_catalog import US_STRATEGY_SEEDS, match_seed
 
@@ -71,6 +73,7 @@ def _pin_usdkrw(monkeypatch):
 
 _NOW_ISO = "2026-07-13T14:00:00+00:00"
 _DATE = "2026-07-13"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _observe(book, nav_krw, *, trading_date=_DATE):
@@ -5251,3 +5254,617 @@ class TestStopRatchetReapsDoomedLegs:
         assert pos.state == usb.US_STATE_RUNNER and pos.stop > 97.0
         assert not book.pending and rep.reaped == ["NVDA stop_ratchet_above_leg"]
         assert not rep.invalidated_symbols
+
+
+# ── OWN-9: 자본 기준 전환 정리 청산(대표님 승인 2026-09-16 "전부 청산 승인") ──────────────
+
+
+class TestNavBasisMigrationFlattensLegacyBook:
+    """기준 전환 시점의 보유·대기를 **다음 정규장 틱 실시세**로 전량 정리 청산한다.
+
+    근거(실측 2026-09-16 ``data/us/state/us_shadow_book.json``): 구 ``US_SHADOW_EQUITY_USD=100k``
+    명목으로 사이징된 보유가 gross 약 $70.8k 로 남아, 새 단일 분모(NAV x 0.30 / FX 약 $4.6k)의
+    gross 캡을 통째로 먹어 KR·US 신규 진입이 전면 정지된다.
+    """
+
+    _SYMBOLS: ClassVar[tuple[str, ...]] = ("NVDA", "AMD")
+
+    def _legacy_book(self, tmp_path, events, *, fill=_SYMBOLS, register=_SYMBOLS):
+        """구 기준 장부 파일 1개 = **정상 경로로 만든 뒤 기준 스탬프만 지운 파일**.
+
+        포지션 dict 를 손으로 쓰지 않는 이유: 실물 파일과 같은 필드 집합·같은 mark 규율
+        (``last_price_phase``·``last_quote_trading_date``)을 가져야 이 테스트가 실제 승계를 잠근다.
+        """
+        seed = _mk_book(tmp_path / "legacy_flatten.json")
+        for symbol in register:
+            sc = _scenario(symbol=symbol)
+            assert seed.register_scenarios([sc]) == 1
+            if symbol in fill:
+                seed.on_quote(symbol, sc.plan.legs[0].trigger_price,
+                              now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        seed.persist()
+
+        path = tmp_path / "legacy_flatten.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        del doc["equity"]["nav_basis_version"]          # = 구 기준 파일(실물과 같은 모양)
+        doc.pop("nav_basis_flatten", None)
+        # 실물 equity 블록과 같은 모양으로 맞춘다: 구 기준으로 굳은 앵커·HWM(= 마이그레이션이
+        # 버릴 값) + 당일 실현이 **확인된** 거래일. 이 둘이 없으면 버릴 값이 0 이라 에피소드가
+        # 안 나고(정상 거동) 당일 실현이 미확인으로 복원돼 이 테스트가 실물 경로를 못 태운다.
+        doc["equity"].update({
+            "today_trading_date": _DATE,
+            "realized_net_usd_today": 0.0,
+            "peak_kr_krw": 19_904_819.78,
+            "peak_us_usd": 98_636.23,
+            "session_anchor_nav_krw": 153_414_700.80,
+            "anchor_trading_date": "2026-09-15",
+        })
+        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        return _mk_book(path, emit=events.append)
+
+    @staticmethod
+    def _flatten(book, *, trading_date=_DATE, now_iso=_NOW_ISO, sessions_since=0,
+                 max_stale_sessions=3):
+        """기본값 = **상한 미도달**(유예가 유예로 남는다). 상한 폴백은 전용 테스트가 태운다."""
+        return book.flatten_nav_basis(
+            current_trading_date=trading_date, now_iso=now_iso,
+            sessions_since_fn=lambda _d0, _d1: sessions_since,
+            max_stale_sessions=max_stale_sessions,
+        )
+
+    # ── 1. 첫 정규장 틱에 전량 청산 ───────────────────────────────────────────────
+    def test_the_first_regular_tick_flattens_every_legacy_position(self, tmp_path):
+        events: list = []
+        book = self._legacy_book(tmp_path, events)
+        gross_before = book.gross_notional_usd()
+        assert gross_before > 0.0
+
+        # 요청은 load 시점에 서고(영속), 청산은 이 호출이 실시세로 한다.
+        assert book.pending_basis_flatten is True
+        migrated = [
+            e for e in book.capital_halt_episodes if e["kind"] == "nav_basis_migrated"
+        ]
+        assert len(migrated) == 1
+        assert migrated[0]["flatten_requested"] is True
+        assert (migrated[0]["positions"], migrated[0]["pending"]) == (2, 2)
+
+        report = self._flatten(book)
+
+        assert sorted(report.closed) == ["AMD", "NVDA"]
+        assert report.deferred == []
+        assert book.positions == {} and book.pending == []
+        assert book.pending_basis_flatten is False
+        # 실현손익 누계·당일은 정상 갱신(비용 모델 그대로 — 청산 2건이 net 에 들어간다).
+        assert book.realized_net_usd_total < 0.0          # 슬리피지 + 수수료만큼 음수
+        assert book.realized_net_usd_today == pytest.approx(book.realized_net_usd_total)
+
+        done = [
+            e for e in book.capital_halt_episodes if e["kind"] == "nav_basis_flatten_done"
+        ]
+        assert len(done) == 1
+        assert done[0]["closed_positions"] == 2
+        assert done[0]["discarded_pending"] == 2          # 사다리 2차 leg(심볼당 1건)
+        assert done[0]["legacy_gross_usd"] == pytest.approx(gross_before)
+        assert done[0]["realized_net_usd"] == pytest.approx(book.realized_net_usd_total)
+
+    def test_the_flatten_exit_emits_the_same_event_shape_as_any_full_exit(self, tmp_path):
+        events: list = []
+        book = self._legacy_book(tmp_path, events, fill=("NVDA",), register=("NVDA",))
+        legacy_gross = book.gross_notional_usd()
+        mark = book.positions["NVDA"].last_price
+        events.clear()
+
+        self._flatten(book)
+
+        assert [e.event_type for e in events] == [
+            TradeEventType.EXIT_SIGNAL, TradeEventType.FILL, TradeEventType.TRADE_CLOSED,
+        ]
+        signal, fill, closed = events
+        assert signal.payload["exit_reason"] == ExitReason.NAV_BASIS_MIGRATION.value
+        assert signal.payload["exit_tier"] == "FINAL"
+        assert signal.payload["reason"] == "NAV_BASIS_MIGRATION_MARKET_EXIT"
+        assert closed.payload["exit_reason"] == ExitReason.NAV_BASIS_MIGRATION.value
+        # 사유 코드·사실은 세 이벤트가 같은 값을 싣는다(화면이 어느 것을 읽어도 같은 문장).
+        expected_price = mark * (1.0 - UsCostModel().slippage_bps / 10_000.0)
+        for payload in (signal.payload, fill.payload, closed.payload):
+            assert payload["reason_code"] == "NAV_BASIS_MIGRATION"
+            facts = payload["reason_facts"]
+            assert facts["to_basis"] == NAV_BASIS_VERSION
+            assert "from_basis" not in facts     # 구 파일은 스탬프 부재 = 미상(0 강등 금지)
+            assert facts["legacy_gross_usd"] == pytest.approx(legacy_gross)
+            assert facts["qty"] > 0
+            assert facts["price"] == pytest.approx(expected_price, rel=1e-9)
+        # 표면이 쓰는 문장·마커가 실제로 렌더된다(코드만 있고 어휘가 없는 경로 0).
+        view = describe_reason(closed.payload["reason_code"], closed.payload["reason_facts"])
+        assert view["marker"] == "SELL" and view["reason_category"] == "EXIT"
+        assert "자본 기준" in view["reason_text"] and NAV_BASIS_VERSION in view["reason_text"]
+
+    # ── 2. 스냅샷이 없는 종목은 다음 틱에 재시도 ────────────────────────────────────
+    def test_a_position_without_a_fresh_regular_mark_is_deferred_and_retried(self, tmp_path):
+        events: list = []
+        book = self._legacy_book(tmp_path, events)
+        # AMD 의 마지막 mark 를 장외 프린트로 만든다(= 오늘 정규장 실시세가 아니다).
+        book.positions["AMD"].last_price_phase = "after"
+
+        first = self._flatten(book)
+
+        assert first.closed == ["NVDA"]
+        assert first.deferred == [f"AMD {usb.NAV_BASIS_FLATTEN_DEFERRED_NO_FRESH_MARK}"]
+        assert "AMD" in book.positions              # 포지션은 사라지지 않는다
+        assert book.pending_basis_flatten is True   # 요청 유지 = 다음 틱 재시도
+        assert not [
+            e for e in book.capital_halt_episodes if e["kind"] == "nav_basis_flatten_done"
+        ]
+
+        # 다음 정규장 틱: 실시세 관측이 mark 를 다시 REGULAR·오늘로 만든다 → 그 값으로 청산.
+        book.on_quote("AMD", 99.5, now_iso=_NOW_ISO, trading_date=_DATE, quote_phase="regular")
+        second = self._flatten(book)
+
+        assert second.closed == ["AMD"] and second.deferred == []
+        assert book.positions == {} and book.pending_basis_flatten is False
+
+    def test_a_mark_from_a_previous_trading_date_is_not_fresh_enough(self, tmp_path):
+        """폴이 실패한 심볼(오늘 관측 0)은 어제 정규장 mark 로 닫지 않는다."""
+        events: list = []
+        book = self._legacy_book(tmp_path, events, fill=("NVDA",), register=("NVDA",))
+        book.positions["NVDA"].last_quote_trading_date = "2026-07-10"
+
+        report = self._flatten(book)
+
+        assert report.closed == []
+        assert report.deferred == [f"NVDA {usb.NAV_BASIS_FLATTEN_DEFERRED_NO_FRESH_MARK}"]
+        assert book.pending_basis_flatten is True
+
+    # ── 3. pending 계획 전량 폐기 + 재등록 차단 ─────────────────────────────────────
+    def test_pending_plans_are_discarded_and_cannot_be_registered_again_today(self, tmp_path):
+        events: list = []
+        book = self._legacy_book(tmp_path, events, fill=(), register=("NVDA",))
+        assert book.positions == {} and len(book.pending) == 2
+        plan_id = book.pending[0].plan_id
+
+        report = self._flatten(book)
+
+        assert [(leg.symbol, leg.leg_index) for leg in report.discarded] == [
+            ("NVDA", 1), ("NVDA", 2),
+        ]
+        assert book.pending == []
+        assert book.consumed_plan_ids[plan_id] == _DATE
+        # "계획 1회 실행" 계약 그대로 — 같은 거래일 재등록 금지(구 기준 수량 부활 차단).
+        assert book.register_scenarios([_scenario(symbol="NVDA")]) == 0
+        # 보유가 0 이므로 이 호출로 요청이 완결된다(폐기 건수도 원장에 남는다).
+        assert book.pending_basis_flatten is False
+        done = [e for e in book.capital_halt_episodes if e["kind"] == "nav_basis_flatten_done"]
+        assert done[0]["discarded_pending"] == 2 and done[0]["closed_positions"] == 0
+
+    def test_only_the_requests_own_symbols_are_blocked_from_filling(self, tmp_path):
+        """체결 차단은 **요청이 소유한 심볼 한정**이다(safety S2-2 — 전역 차단 제거).
+
+        소유 심볼을 막는 이유: 정리 청산은 시세 폴 **뒤**에 돌기 때문에 막지 않으면 같은 틱에
+        체결되고 곧바로 청산돼 왕복비용만 나간다. 소유하지 않은 심볼까지 막으면 그것은 진입 정책
+        변경이지 정리 청산이 아니다(그쪽은 러너의 등록 보류가 소유한다).
+        """
+        events: list = []
+        # NVDA = 요청이 소유한 **계획**(보유 없이 대기 leg 만) · AMD = 요청 이후 등록분.
+        book = self._legacy_book(tmp_path, events, fill=(), register=("NVDA",))
+        owned_leg1 = min(book.pending, key=lambda p: p.leg_index)
+        amd = _scenario(symbol="AMD")
+        assert book.register_scenarios([amd]) == 1
+
+        owned = book.on_quote("NVDA", owned_leg1.price - 0.01,
+                              now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        other = book.on_quote("AMD", amd.plan.legs[0].trigger_price - 0.01,
+                              now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+
+        assert owned.fills == [] and "NVDA" not in book.positions
+        assert other.fills and "AMD" in book.positions
+        assert book.pending_basis_flatten is True
+
+    def test_plans_registered_after_the_request_are_discarded_but_not_consumed(self, tmp_path):
+        """요청 이후 등록분은 폐기하되 ``consumed_plan_ids`` 에 넣지 않는다(safety S2-1 방어).
+
+        넣으면 plan_id 가 거래일 스코프라 정리 청산이 끝난 뒤에도 그날 재등록이 막힌다.
+        """
+        events: list = []
+        book = self._legacy_book(tmp_path, events, fill=(), register=("NVDA",))
+        owned_plan = book.pending[0].plan_id
+        amd = _scenario(symbol="AMD")
+        assert book.register_scenarios([amd]) == 1
+
+        report = self._flatten(book)
+
+        assert {leg.symbol for leg in report.discarded} == {"NVDA", "AMD"}
+        assert book.consumed_plan_ids.get(owned_plan) == _DATE
+        assert amd.plan.plan_id not in book.consumed_plan_ids
+        assert book.register_scenarios([amd]) == 1      # 다시 등록 가능
+        assert book.pending_basis_flatten is False
+
+    # ── 4. 재기동 후 요청 승계 ─────────────────────────────────────────────────────
+    def test_an_outstanding_request_survives_a_restart_without_migrating_twice(self, tmp_path):
+        events: list = []
+        book = self._legacy_book(tmp_path, events)
+        book.positions["AMD"].last_price_phase = "after"
+        book.positions["NVDA"].last_price_phase = "after"
+        gross = book.gross_notional_usd()
+        self._flatten(book)                    # 보유 전건 유예 → 요청 유지(대기 leg 만 폐기)
+        book.persist()                         # 이 시점 파일엔 새 기준 스탬프가 찍힌다
+
+        restored = _mk_book(tmp_path / "legacy_flatten.json", emit=events.append)
+
+        # 스탬프가 찍혔으니 마이그레이션은 다시 돌지 않는다(에피소드 폭주 금지).
+        assert [e["kind"] for e in restored.capital_halt_episodes] == ["nav_basis_migrated"]
+        # 그래도 요청은 살아 있다 — 청산해야 한다는 사실은 스탬프가 아니라 요청이 들고 있다.
+        assert restored.pending_basis_flatten is True
+        request = restored.nav_basis_flatten
+        assert request is not None
+        assert request.legacy_gross_usd == pytest.approx(gross)
+        assert (request.positions_at_request, request.pending_at_request) == (2, 2)
+        assert request.discarded_count == 2     # 첫 틱에 폐기한 대기 leg 누계 승계
+        assert request.closed_count == 0
+
+        # 재기동 뒤 첫 정규장 관측이 mark 를 되살리면 그때 청산한다.
+        for symbol in ("NVDA", "AMD"):
+            restored.on_quote(symbol, 99.0, now_iso=_NOW_ISO, trading_date=_DATE,
+                              quote_phase="regular")
+        report = self._flatten(restored)
+        assert sorted(report.closed) == ["AMD", "NVDA"]
+        assert restored.pending_basis_flatten is False
+        done = [
+            e for e in restored.capital_halt_episodes if e["kind"] == "nav_basis_flatten_done"
+        ]
+        assert done[0]["closed_positions"] == 2 and done[0]["discarded_pending"] == 2
+
+    def test_a_book_that_is_already_on_the_current_basis_is_never_flattened(self, tmp_path):
+        """스탬프가 맞는 장부(= 새 기준으로 사이징된 보유)는 건드리지 않는다."""
+        book = _book(tmp_path, [])
+        sc = _scenario()
+        book.register_scenarios([sc])
+        book.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=_DATE, excd="NAS")
+        book.persist()
+
+        restored = _mk_book(tmp_path / "book.json")
+
+        assert restored.pending_basis_flatten is False
+        assert restored.capital_halt_episodes == []
+        assert self._flatten(restored).closed == []
+        assert "NVDA" in restored.positions
+
+    def test_an_empty_legacy_book_does_not_request_a_flatten(self, tmp_path):
+        """청산할 것이 0 이면 요청하지 않는다 — 없는 사건의 완결 에피소드를 만들지 않는다."""
+        from stockbot.shared.utils.atomic_json import write_json
+
+        write_json(tmp_path / "empty_legacy.json", {
+            "schema_version": "us_shadow_book.v2",
+            "pending": [], "positions": {}, "realized_net_usd_total": 0.0,
+            "equity": {"session_anchor_nav_krw": 153_414_700.80,
+                       "anchor_trading_date": "2026-09-15"},
+        })
+        book = _mk_book(tmp_path / "empty_legacy.json")
+        assert book.pending_basis_flatten is False
+        episodes = [e for e in book.capital_halt_episodes if e["kind"] == "nav_basis_migrated"]
+        assert len(episodes) == 1 and episodes[0]["flatten_requested"] is False
+
+    def test_the_real_book_file_loads_and_obeys_the_request_invariant(self, tmp_path):
+        """실물 장부 파일 **복사본**으로 판독·요청 불변식을 확인한다(원본 무접촉).
+
+        고정 결과를 주장하지 않는다 — 정리 청산이 끝나면 그 파일엔 새 기준 스탬프가 찍히므로
+        "요청이 선다"는 단정은 그날 하루만 참이다. 대신 항상 참인 것을 잠근다: ①현재 코드가 그
+        파일을 예외 없이 판독한다(구 문서 관대 복원) ②요청은 **기준 불일치 ∧ 청산할 것이 있을
+        때에만** 선다. 파일이 없는 환경(클린 체크아웃)은 명시 skip.
+        """
+        live = REPO_ROOT / "data" / "us" / "state" / "us_shadow_book.json"
+        if not live.is_file():
+            pytest.skip(f"실물 섀도우 장부 없음: {live}")
+        doc = json.loads(live.read_text(encoding="utf-8"))
+        copy = tmp_path / "live_copy.json"
+        copy.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+        book = _mk_book(copy)
+
+        stamped = (doc.get("equity") or {}).get("nav_basis_version")
+        has_exposure = bool(doc.get("positions")) or bool(doc.get("pending"))
+        carried = isinstance(doc.get("nav_basis_flatten"), dict)
+        expected = carried or (stamped != NAV_BASIS_VERSION and has_exposure)
+        assert book.pending_basis_flatten is expected, {
+            "stamped": stamped, "has_exposure": has_exposure, "carried": carried,
+        }
+        if book.pending_basis_flatten:
+            request = book.nav_basis_flatten
+            assert request is not None
+            assert request.legacy_gross_usd == pytest.approx(book.gross_notional_usd())
+        # 원본은 건드리지 않는다(이 테스트는 복사본만 쓴다).
+        assert json.loads(live.read_text(encoding="utf-8")) == doc
+
+    # ── 5. 러너 배선(producer → consumer → runtime) ────────────────────────────────
+    def test_run_tick_flattens_the_legacy_book_and_records_the_discarded_plans(self, tmp_path):
+        """러너 1틱이 실제로 정리 청산을 집행하고 폐기 계획을 durable deny 원장에 남긴다.
+
+        book 단위 테스트는 "책이 할 수 있다"만 보인다 — 이 테스트가 러너의 호출 지점(정규장 ∧
+        시세 폴 뒤)과 요약·원장 배선까지 잠근다.
+        """
+        from datetime import UTC, datetime
+
+        from stockbot.app.us_shadow_runner import run_tick
+        from stockbot.learning.us_entry_deny import (
+            DENY_STAGE_PLAN_DISCARD,
+            UsEntryDenyLedger,
+        )
+        from stockbot.shared.utils.atomic_json import write_json
+        from stockbot.shared.utils.env_loader import Settings
+
+        # 금요일 2026-07-10 15:00 ET(19:00 UTC) = REGULAR · US trading_date 2026-07-10
+        now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
+        us_date = "2026-07-10"
+        obs = tmp_path / "observe" / "candidates"
+        obs.mkdir(parents=True)
+        write_json(obs / f"US_CLOSE_{us_date}.json", TestRunTick()._candidate_doc(us_date))
+
+        # 구 기준 장부: NVDA leg1 체결(보유) + leg2 대기. 거래일을 러너와 맞춰 D-day reap 이
+        # 먼저 걷어가지 않게 한다(이 테스트가 보려는 것은 정리 청산 경로다).
+        path = tmp_path / "book.json"
+        seed = _mk_book(path)
+        sc = _scenario(symbol="NVDA", trading_date=us_date)
+        assert seed.register_scenarios([sc]) == 1
+        seed.on_quote("NVDA", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=us_date, excd="NAS")
+        seed.persist()
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        del doc["equity"]["nav_basis_version"]
+        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+        class _QuoteStub:
+            def query(self, *, tr_id, path, params):
+                return {"rt_cd": "0", "output": {
+                    "rsym": "DNASNVDA", "zdiv": "4", "base": "100", "pvol": "1",
+                    "last": "97.90", "sign": "2", "diff": "0", "rate": "0",
+                    "tvol": "1", "tamt": "1", "ordy": "",
+                }}
+
+        settings = Settings({
+            "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
+            "DATA_STATE_DIR": str(tmp_path / "kr-state"),
+        }, source="<test>")
+        events: list = []
+        book = _mk_book(path, emit=events.append)
+        assert book.pending_basis_flatten is True and "NVDA" in book.positions
+        deny_dir = tmp_path / "deny"
+        ledger = UsEntryDenyLedger(deny_dir)
+
+        summary = run_tick(
+            _QuoteStub(), UsTradingCalendar(), book, settings, now=now,
+            deny_ledger=ledger,
+            analysis_identity_loader=lambda _root, _symbol: None,
+            fx_quote=lambda _now: _TEST_USDKRW,
+        )
+
+        assert summary["exits"] == ["NVDA nav_basis_migration"]
+        assert summary["nav_basis_flatten_deferred"] == []
+        assert book.positions == {} and book.pending == []
+        assert book.pending_basis_flatten is False
+        # 폐기 계획 1건이 요약과 durable 원장 양쪽에 남는다(로그 회전에 증거가 사라지지 않는다).
+        discards = [
+            row for row in summary["entry_denies"]
+            if row["reason"] == usb.NAV_BASIS_FLATTEN_PLAN_DISCARDED
+        ]
+        assert len(discards) == 1
+        assert discards[0]["stage"] == DENY_STAGE_PLAN_DISCARD
+        assert discards[0]["ledger_status"] == "RECORDED"
+        # 파일 파티션은 **기록 시각(KST)** 축이라 US 거래일과 다를 수 있다 — 날짜를 가정하지
+        # 않고 원장 파일 전건을 읽는다.
+        partitions = sorted(deny_dir.glob("entry_deny-*.jsonl"))
+        assert len(partitions) == 1, partitions
+        rows = [
+            json.loads(line)
+            for line in partitions[0].read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [r["reason"] for r in rows] == [usb.NAV_BASIS_FLATTEN_PLAN_DISCARDED]
+        assert rows[0]["features"]["stage"] == DENY_STAGE_PLAN_DISCARD
+        # 닿은 적 없는 계획을 "발화했을 기회"로 세지 않는다.
+        assert rows[0]["would_trigger"] is False
+        # 청산 원장은 정상 full-exit 모양이다(사유만 다르다).
+        closed = [e for e in events if e.event_type == TradeEventType.TRADE_CLOSED]
+        assert len(closed) == 1
+        assert closed[0].payload["exit_reason"] == ExitReason.NAV_BASIS_MIGRATION.value
+
+    # ── safety S2-2: 유예 상한(무시세 강제청산과 같은 상한·같은 anchor) ───────────────
+    def test_beyond_the_stale_ceiling_the_last_observed_mark_closes_it_with_a_basis_stamp(
+        self, tmp_path,
+    ):
+        """유예가 무한이면 거래정지 종목 하나가 요청을 영구 미완결로 묶어 등록 보류가 안 풀린다.
+
+        ``force_close_stale`` 과 같은 상한·같은 anchor 를 넘기면 마지막 관측가로 닫고, 그 체결가가
+        정규장 실시세가 아니라는 사실을 ``mark_basis`` 로 각인한다(출처를 숨기지 않는다).
+        """
+        events: list = []
+        book = self._legacy_book(tmp_path, events, fill=("NVDA",), register=("NVDA",))
+        pos = book.positions["NVDA"]
+        pos.last_price_phase = "after"          # 정규장 mark 가 아니다
+        pos.last_quote_trading_date = "2026-07-07"
+        stale_mark = pos.last_price
+        events.clear()
+
+        report = book.flatten_nav_basis(
+            current_trading_date=_DATE, now_iso=_NOW_ISO,
+            sessions_since_fn=lambda _d0, _d1: 4,    # 상한 3 초과
+            max_stale_sessions=3,
+        )
+
+        assert report.closed == ["NVDA"] and report.deferred == []
+        assert book.positions == {} and book.pending_basis_flatten is False
+        closed = next(e for e in events if e.event_type == TradeEventType.TRADE_CLOSED)
+        assert closed.payload["reason_facts"]["mark_basis"] == "stale_last_observed"
+        assert closed.payload["exit_avg_fill_price_krw"] == pytest.approx(
+            stale_mark * (1.0 - UsCostModel().slippage_bps / 10_000.0), rel=1e-9,
+        )
+
+    def test_a_fresh_close_stamps_the_regular_tick_mark_basis(self, tmp_path):
+        """정규장 실시세로 닫은 건과 상한 폴백 건이 원장에서 갈린다(같은 사유·다른 출처)."""
+        events: list = []
+        book = self._legacy_book(tmp_path, events, fill=("NVDA",), register=("NVDA",))
+        events.clear()
+        self._flatten(book)
+        closed = next(e for e in events if e.event_type == TradeEventType.TRADE_CLOSED)
+        assert closed.payload["reason_facts"]["mark_basis"] == "regular_tick"
+
+    # ── safety S3-4: 완결 시 일손실 앵커 재시딩 ─────────────────────────────────────
+    def test_completing_the_flatten_reseeds_the_daily_loss_anchor(self, tmp_path):
+        events: list = []
+        book = self._legacy_book(tmp_path, events, fill=("NVDA",), register=("NVDA",))
+        # 전환 이전 자본으로 앵커가 한 번 동결된 상태를 만든다.
+        _observe(book, 20_000_000.0)
+        assert book.session_anchor_nav_krw == 20_000_000.0
+        assert book.anchor_trading_date == _DATE
+
+        self._flatten(book)
+
+        # 전환 실현분은 이미 NAV 에 반영됐다 — 앵커는 다음 관측이 전환 **이후** 자본으로 다시 동결.
+        assert book.session_anchor_nav_krw is None
+        assert book.anchor_trading_date is None
+        done = next(
+            e for e in book.capital_halt_episodes if e["kind"] == "nav_basis_flatten_done"
+        )
+        assert done["anchor_reseeded"] is True
+        _observe(book, 19_800_000.0)
+        assert book.session_anchor_nav_krw == 19_800_000.0
+
+    # ── safety S3-3: 손상 복원은 0 강등이 아니라 미상(None) ─────────────────────────
+    def test_a_corrupt_request_restores_unknown_facts_as_missing_not_zero(self, tmp_path):
+        """요청 자체는 살리되 손상 수치는 None — 원장·화면이 "노출 0"으로 위장하지 않는다."""
+        events: list = []
+        book = self._legacy_book(tmp_path, events, fill=("NVDA",), register=("NVDA",))
+        book.persist()
+        path = tmp_path / "legacy_flatten.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["nav_basis_flatten"] = {
+            # 손상·부재 필드만 남긴 요청(소유 스냅샷은 유지 — 대상은 알아야 청산할 수 있다).
+            "symbols_at_request": ["NVDA"],
+            "legacy_gross_usd": "n/a", "positions_at_request": None,
+            "closed_count": True,        # bool = 숫자가 아니다
+        }
+        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+        restored = _mk_book(path, emit=events.append)
+        request = restored.nav_basis_flatten
+        assert request is not None
+        assert request.legacy_gross_usd is None
+        assert request.positions_at_request is None
+        assert request.pending_at_request is None
+        assert request.to_basis is None
+        assert request.requested_at is None
+        assert request.closed_count is None      # 미상 = 세지 않는다(0 부터 다시 세지 않는다)
+        assert request.symbols_at_request == ("NVDA",)
+
+        events.clear()
+        restored.flatten_nav_basis(
+            current_trading_date=_DATE, now_iso=_NOW_ISO,
+            sessions_since_fn=lambda _d0, _d1: 0, max_stale_sessions=3,
+        )
+        closed = next(e for e in events if e.event_type == TradeEventType.TRADE_CLOSED)
+        facts = closed.payload["reason_facts"]
+        # 미상 키는 원장에서 **빠진다**(clean_facts) — 렌더러가 "—" 로 보인다.
+        assert "legacy_gross_usd" not in facts and "to_basis" not in facts
+        done = next(
+            e for e in restored.capital_halt_episodes if e["kind"] == "nav_basis_flatten_done"
+        )
+        assert done["closed_positions"] is None and done["legacy_gross_usd"] is None
+
+    # ── safety S2-1: 미완결 동안 **등록 자체**를 보류한다(러너 배선) ──────────────────
+    def test_registration_is_held_until_the_flatten_completes(self, tmp_path):
+        """등록은 정리 청산보다 **먼저** 도는 틱 순서다 — 보류하지 않으면 그 틱에 등록된 새 기준
+        계획이 같은 틱의 정리 청산에 폐기되고 그 plan_id 가 그날 영구 소비된다.
+
+        틱1 = 승인된 후보가 있어도 등록 0(hold ``nav_basis_flatten_pending``) + legacy 청산 완료.
+        틱2 = hold 해제 → 같은 후보가 정상 등록된다(계획이 영구 소비되지 않았다는 증거).
+        """
+        from datetime import UTC, datetime
+
+        from stockbot.app.us_shadow_approval import (
+            UsAnalysisIdentity,
+            UsShadowApprovalIdentity,
+            publish_us_shadow_approval,
+        )
+        from stockbot.app.us_shadow_runner import (
+            US_NAV_BASIS_FLATTEN_PENDING,
+            run_tick,
+        )
+        from stockbot.shared.contracts.candidate_schema import parse_candidate_file
+        from stockbot.shared.utils.atomic_json import write_json
+        from stockbot.shared.utils.env_loader import Settings
+
+        now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
+        us_date = "2026-07-10"
+        obs = tmp_path / "observe" / "candidates"
+        obs.mkdir(parents=True)
+        doc = TestRunTick()._candidate_doc(us_date)      # 후보 = NVDA
+        write_json(obs / f"US_CLOSE_{us_date}.json", doc)
+
+        # legacy 보유는 **다른 심볼**(SEDG)로 둔다 — 후보와 같은 심볼이면 폐기된 계획 소비 때문에
+        # "hold 때문에 등록 0"과 "계획 소비 때문에 등록 0"이 구분되지 않는다.
+        path = tmp_path / "book.json"
+        seed = _mk_book(path)
+        sc = _scenario(symbol="SEDG", trading_date=us_date)
+        assert seed.register_scenarios([sc]) == 1
+        seed.on_quote("SEDG", sc.plan.legs[0].trigger_price,
+                      now_iso=_NOW_ISO, trading_date=us_date, excd="NAS")
+        seed.persist()
+        legacy = json.loads(path.read_text(encoding="utf-8"))
+        del legacy["equity"]["nav_basis_version"]
+        path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+
+        class _QuoteStub:
+            def query(self, *, tr_id, path, params):
+                return {"rt_cd": "0", "output": {
+                    "rsym": "DNASNVDA", "zdiv": "4", "base": "100", "pvol": "1",
+                    "last": "97.90", "sign": "2", "diff": "0", "rate": "0",
+                    "tvol": "1", "tamt": "1", "ordy": "",
+                }}
+
+        settings = Settings({
+            "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
+            "DATA_STATE_DIR": str(tmp_path / "kr-state"),
+        }, source="<test>")
+        book = _mk_book(path)
+        assert book.pending_basis_flatten is True
+        analysis = UsAnalysisIdentity(
+            symbol="NVDA", revision="us-analysis-1", bar_revision="us-analysis-bars-1",
+            pit_cutoff="2026-07-10T18:40:00+00:00",
+        )
+        candidate = parse_candidate_file(doc).candidates[0]
+        seed_spec = match_seed(candidate.candidate_types)
+        assert seed_spec is not None
+        publish_us_shadow_approval(
+            [UsShadowApprovalIdentity.from_facts(
+                candidate, seed_spec, analysis, UsShadowSizing(),
+                trading_date=us_date, valid_until=doc["expires_at"],
+            )],
+            state_dir=tmp_path, generated_at=now,
+            source_plan_id="test-us-llm-plan", source_model="us-test-llm",
+            source_prompt_revision="us-desk.v1", source_fact_fingerprint="us-facts-1",
+        )
+
+        def _tick():
+            return run_tick(
+                _QuoteStub(), UsTradingCalendar(), book, settings, now=now,
+                analysis_identity_loader=lambda _root, _symbol: analysis,
+                fx_quote=lambda _now: _TEST_USDKRW,
+            )
+
+        first = _tick()
+        assert US_NAV_BASIS_FLATTEN_PENDING in first["entry_gate"]["holds"]
+        assert first["registered"] == 0                  # 승인 후보가 있어도 등록 0
+        assert first["exits"] == ["SEDG nav_basis_migration"]
+        assert book.pending_basis_flatten is False       # 이 틱에 완결
+        assert not any(pid.endswith("NVDA_" + seed_spec.strategy_id)
+                       for pid in book.consumed_plan_ids)
+
+        second = _tick()
+        assert US_NAV_BASIS_FLATTEN_PENDING not in second["entry_gate"]["holds"]
+        assert second["registered"] == 1                 # 같은 후보가 정상 등록된다
+        assert {p.symbol for p in book.pending} == {"NVDA"}

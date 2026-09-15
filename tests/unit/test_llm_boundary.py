@@ -15,7 +15,11 @@ position 계층은 LLM 을 모른다).
 from __future__ import annotations
 
 import ast
+import socket
 from pathlib import Path
+
+import httpx
+import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -181,3 +185,41 @@ def test_manage_context_takes_llm_as_numbers_not_as_a_client() -> None:
     # 해석 축이 실제로 존재한다(경계가 "LLM 을 아예 못 쓴다"가 아니라 "숫자로만 들어온다"임을 고정).
     assert "interpretation_catalyst_severity" in fields
     assert _llm_hits(_REPO_ROOT / "stockbot" / "position" / "models.py") == []
+
+
+def test_the_test_suite_cannot_open_a_live_ollama_socket() -> None:
+    """테스트 스위트는 로컬 Ollama 포트로 **실제 소켓을 열지 못한다**(가드 자기 검증).
+
+    실사고(2026-09-16 전수 회귀 배치 2): ``classify_doc_kind`` 의 ``generate_fn`` 을 주입하지 않은
+    리포트 인박스 테스트 3건이 ``httpx.post(OLLAMA_CHAT_URL, …)`` 를 실제로 쳐서 12B 모델이 적재됐고
+    (8GB) 배치가 수 분 지연, 가용 메모리가 480MB 까지 떨어졌다. 대표님 2026-09-16: 매매는 LLM 을
+    쓰지 않고(STR-18) LLM 은 공시·뉴스 해석 전용이므로 **테스트가 LLM 을 부를 정당한 이유가 없다** —
+    옵트아웃도 두지 않는다.
+
+    가드 = ``tests/conftest.py::_guard_live_ollama_calls``. 이 테스트는 그 가드가 (a) 프로덕션 호출
+    형상(동기 httpx)을 막고 (b) 저수준 소켓 경로도 막고 (c) **대상 포트만** 막는다는 세 가지를
+    잠근다 — 소켓·httpx 를 통째로 막으면 로컬 테스트 서버·MockTransport 를 쓰는 테스트가 함께 죽는다.
+    """
+    from stockbot.shared.local_llm import OLLAMA_CHAT_URL
+    from tests.conftest import LiveOllamaCallAttempted, _ollama_guarded_ports
+
+    ports = _ollama_guarded_ports()
+    assert ports, ports
+    port = sorted(ports)[0]
+
+    # (a) 프로덕션 호출 형상 그대로 — 동기 httpx 는 ``socket.create_connection`` 을 탄다.
+    with pytest.raises(LiveOllamaCallAttempted, match="live Ollama call"):
+        httpx.post(OLLAMA_CHAT_URL, json={"model": "x"}, timeout=0.5)
+
+    # (b) 저수준 경로(``socket.socket.connect``)도 같은 자리에서 막힌다.
+    with socket.socket() as raw, pytest.raises(LiveOllamaCallAttempted, match="live Ollama call"):
+        raw.connect(("127.0.0.1", port))
+
+    # (c) 대상 포트가 아니면 가드는 원래 동작으로 통과시킨다(실제 연결이 성립한다).
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        other_port = listener.getsockname()[1]
+        assert other_port != port
+        with socket.create_connection(("127.0.0.1", other_port), timeout=2.0) as client:
+            assert client.getpeername()[1] == other_port
