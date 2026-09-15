@@ -1449,7 +1449,9 @@ def _agenda_partition_dir(settings: Settings) -> Path | None:
     적는다(파티션이 갈리면 주간 회고가 의제를 절반만 본다). ledger 루트는 데스크·워커 공용
     해석기(:func:`worker_dirs`)를 쓴다.
     """
-    if (settings.get("TRADE_MODE", "shadow") or "shadow").strip().lower() != "shadow":
+    getter = getattr(settings, "get", None)  # 테스트 스텁·부분 settings 객체 허용(기본 = shadow)
+    mode = (getter("TRADE_MODE", "shadow") if callable(getter) else "shadow") or "shadow"
+    if str(mode).strip().lower() != "shadow":
         return None
     from stockbot.app.runtime.run_mode import RunMode
 
