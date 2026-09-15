@@ -448,11 +448,11 @@ def _kr_scan() -> dict[str, Any]:
             "rescue_rvol_min": scout.DEFAULT_SCOUT_RESCUE_RVOL_MIN,
             "rvol_weight": scout._RVOL_WEIGHT,
             "level_weight": scout._LEVEL_WEIGHT,
-            "rvol_normalize_cap": scout._RVOL_NORMALIZE_CAP,
+            "rvol_normalize_cap": scout.RVOL_NORMALIZE_CAP,
             "private_sources": {
                 "rvol_weight": "stockbot.strategies.signals.route.cheap_scout_runner:_RVOL_WEIGHT",
                 "level_weight": "stockbot.strategies.signals.route.cheap_scout_runner:_LEVEL_WEIGHT",
-                "rvol_normalize_cap": "stockbot.strategies.signals.route.cheap_scout_runner:_RVOL_NORMALIZE_CAP",
+                "rvol_normalize_cap": "stockbot.strategies.signals.route.cheap_scout_runner:RVOL_NORMALIZE_CAP",
             },
         },
         "classifier": _params(

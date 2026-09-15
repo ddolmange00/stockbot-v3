@@ -1,3 +1,9 @@
+"""US shadow 러너 tick 의 **체결 게이트 거절 원장** 배선(entry_deny.v1 · stage=FILL_GATE).
+
+STR-18(대표님 결정 2026-09-15): LLM/deterministic 비교 arm 실험은 **폐기**했다 —
+``UsShadowComparisonRuntime`` 과 그 arm 루프를 러너에서 지웠으므로 이 파일에 있던 arm 격리
+테스트도 함께 사라졌다. 운영 book 한 레인의 거절 원장 계약만 남는다.
+"""
 from __future__ import annotations
 
 import json
@@ -7,16 +13,14 @@ from stockbot.app.us_shadow_approval import (
     UsAnalysisIdentity,
     UsShadowApprovalGate,
     UsShadowApprovalIdentity,
-    UsShadowComparisonGate,
     publish_us_shadow_approval,
 )
-from stockbot.app.us_shadow_runner import UsShadowComparisonRuntime, run_tick
+from stockbot.app.us_shadow_runner import run_tick
 from stockbot.execution.us_shadow_book import UsShadowBook, us_manage_params
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
 from stockbot.position.models import ManageParams
 from stockbot.scenario.us_scenario import UsShadowSizing
 from stockbot.shared.contracts.candidate_schema import parse_candidate_file
-from stockbot.shared.contracts.shadow_comparison import ShadowComparisonArm
 from stockbot.shared.utils.atomic_json import write_json
 from stockbot.shared.utils.env_loader import Settings
 from stockbot.strategies.us_catalog import match_seed
@@ -24,111 +28,6 @@ from tests.unit.test_us_shadow_book import (
     TestRunTick,
     _pin_usdkrw,  # noqa: F401  (autouse 픽스처 재사용)
 )
-
-
-def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolated(
-    tmp_path, monkeypatch,
-) -> None:
-    now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
-    doc = TestRunTick()._candidate_doc("2026-07-10")
-    us_observe = tmp_path / "us-observe"
-    write_json(us_observe / "candidates" / "US_CLOSE.json", doc)
-    candidate = parse_candidate_file(doc).candidates[0]
-    seed = match_seed(candidate.candidate_types)
-    assert seed is not None
-    analysis = UsAnalysisIdentity(
-        symbol="NVDA", revision="analysis-1", bar_revision="analysis-bars-1",
-        pit_cutoff="2026-07-10T18:40:00+00:00",
-    )
-    identity = UsShadowApprovalIdentity.from_facts(
-        candidate, seed, analysis, UsShadowSizing(),
-        trading_date="2026-07-10", valid_until=doc["expires_at"],
-    )
-    state = tmp_path / "us-state"
-    publish_us_shadow_approval(
-        [identity], comparison_universe=[(1, identity)], state_dir=state,
-        generated_at=now, source_plan_id="plan-1", source_model="model-1",
-        source_prompt_revision="prompt-1", source_fact_fingerprint="facts-1",
-        cohort_tags=["degraded_cohort:bar_coverage=0.0032"],
-    )
-    selected = UsShadowBook(
-        state / "selected" / "book.json",
-        manage_params=us_manage_params(ManageParams()),
-    )
-    baseline = UsShadowBook(
-        state / "baseline" / "book.json",
-        manage_params=us_manage_params(ManageParams()),
-    )
-    runtime = UsShadowComparisonRuntime(
-        arm=ShadowComparisonArm.DETERMINISTIC_BASELINE,
-        book=baseline,
-        approval_gate=UsShadowComparisonGate(
-            state, ShadowComparisonArm.DETERMINISTIC_BASELINE,
-        ),
-    )
-
-    class QuoteStub:
-        calls = 0
-
-        def query(self, *, tr_id, path, params):
-            self.calls += 1
-            return {"rt_cd": "0", "output": {
-                "rsym": "DNASNVDA", "zdiv": "4", "base": "100", "pvol": "1",
-                # leg1 = capture 100 - 0.25*range 8 = 98.0 → 그 아래 = touch fill
-                "last": "97.90", "sign": "2", "diff": "0", "rate": "0",
-                "tvol": "1", "tamt": "1", "ordy": "",
-            }}
-
-    client = QuoteStub()
-    management_calls = []
-    monkeypatch.setattr(
-        baseline,
-        "persist",
-        lambda: (_ for _ in ()).throw(OSError("comparison disk unavailable")),
-    )
-    summary = run_tick(
-        client, UsTradingCalendar(), selected,
-        Settings({
-            "US_DATA_OBSERVE_DIR": str(us_observe),
-            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
-            # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
-            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
-            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
-            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
-            "DATA_OBSERVE_DIR": str(tmp_path / "shared-observe"),
-            # 실 저장소 data/state 유출 차단(G10 이벤트 임박 게이트의 1차 출처가 거기에 있다)
-            "DATA_STATE_DIR": str(tmp_path / "kr-state"),
-        }, "test"),
-        now=now,
-        approval_gate=UsShadowApprovalGate(state),
-        analysis_identity_loader=lambda root, symbol: analysis,
-        comparison_runtimes=(runtime,),
-        management_swing_lookup=lambda symbols: (
-            management_calls.append(tuple(symbols)) or {"NVDA": 97.0}
-        ),
-        # 단일 장부 NAV 의 USD/KRW seam — 미주입이면 실 판독기가 Yahoo 를 때린다(네트워크 0 규율).
-        fx_quote=lambda _now: (1350.0, "2026-07-10T18:00:00+00:00"),
-    )
-
-    assert client.calls == 1
-    assert management_calls == [("NVDA",)]
-    assert "NVDA" in selected.positions and "NVDA" in baseline.positions
-    assert selected.positions["NVDA"].runner_swing_low == 97.0
-    assert baseline.positions["NVDA"].runner_swing_low == 97.0
-    assert selected.positions["NVDA"].approval_lineage["degraded_cohort"] is True
-    assert baseline.positions["NVDA"].approval_lineage["cohort_tags"] == [
-        "degraded_cohort:bar_coverage=0.0032"
-    ]
-    assert selected.path != baseline.path
-    arm = summary["comparison"][ShadowComparisonArm.DETERMINISTIC_BASELINE.value]
-    assert summary["registered"] == 1 and arm["registered"] == 1
-    # 영속 불가 arm 은 **세 지점**에서 실패를 각인한다: ①on_quote 변이 경계의 커밋
-    # (emit-after-persist — 상태를 못 쓰면 원장도 내지 않는다) ②quote 뒤로 옮긴 stale-close 의
-    # 변이 경계(codex S1 순서 수리 — 앞의 실패로 dirty 가 남아 같은 커밋을 재시도한다)
-    # ③tick 말 persist. 셋 다 격리돼 권위 book 의 등록·체결은 그대로다.
-    assert arm["failed"] == 3
-    assert summary["failed"] == 0 and summary["failed_symbols"] == []
-
 
 
 def test_fill_gate_rejection_lands_in_the_durable_deny_ledger(tmp_path) -> None:

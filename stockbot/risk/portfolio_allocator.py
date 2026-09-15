@@ -194,9 +194,9 @@ def allocator_cap_for_entry(
     같은 수식을 재사용한다. **누적 DD 감쇠는 여기서 걸지 않는다**(``signed_drawdown_frac=0.0``):
     ``STRATEGY.md`` §8 의 DD 규칙은 "DD 8% 초과 → 사이징 0.5x" **하나**이고 그 적용 지점은
     ``risk_sizer.final_size_multiplier`` 의 dd 축이다. 배분층이 Bridgewater 버킷(0.70/0.50/0.25)을
-    또 곱하면 같은 사실로 한 주문이 두 번 축소된다(DD 9% → 0.5 x 0.7 = 0.35x). 한도 자체의 집행은
-    감쇠가 아니라 차단이며 ``RiskEngine`` 의 ``cumulative_drawdown_limit_pct``(8%) hard block 이
-    소유한다. 배분층은 총 R 예산(heat)만 본다.
+    또 곱하면 같은 사실로 한 주문이 두 번 축소된다(DD 9% → 0.5 x 0.7 = 0.35x). STR-5 이후 이 한도에
+    **차단은 없다** — RiskEngine 의 DD hard block 은 삭제됐고(경고 + 사이징 0.5× + 회고 의제) 진입·
+    ADD·사다리 leg 어느 게이트도 DD 로 막지 않는다. 배분층은 총 R 예산(heat)만 본다.
     ``portfolio_risk_budget_pct`` = RiskEngine ``portfolio_heat_limit_pct`` 재사용(6% 이중 소스 금지 —
     Allocator=배분[resize]·RiskEngine heat=차단[hard backstop] 층 분리, flow/07 경계).
     ``liquidity_stats`` 는 이 어댑터에서 계속 미전달이다. ADV 참여율 상한의 적용 지점은 **사이저**

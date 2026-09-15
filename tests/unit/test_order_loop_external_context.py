@@ -190,7 +190,7 @@ def _rt(root, *, holdings_box=None):
     runtime = build_live_runtime(_settings(root), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(
         runtime, indicators=_StubIndicators(),
-        conviction_params=ConvictionParams(grade_a_min=1, grade_b_min=0),
+        conviction_params=ConvictionParams(grade_a_min=-1, grade_b_min=-2),
     )
     return runtime, rt, box
 

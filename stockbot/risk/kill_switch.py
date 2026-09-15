@@ -1,25 +1,54 @@
 """KillSwitch — persistent binary gate that blocks all new entries when active.
 
-Activation: RiskEngine triggers when daily loss limit is reached, or manually.
-Deactivation: manual only — intentionally cumbersome to prevent accidental re-enabling.
+Activation: the order loop trips it on a daily-loss breach, or an operator does it manually.
+Deactivation: manual (:meth:`KillSwitch.deactivate`) — intentionally cumbersome — **except** for
+an auto-trip that carries ``auto_release_at`` (STR-5): a daily-loss trip is a "stop for TODAY"
+circuit (`STRATEGY.md` §8 대표님 "그날만 멈추고 경고음"), so the tripping loop stamps the **instant**
+the freeze expires (the next trading day's regular open, in UTC) into the state file and the switch
+reports INACTIVE from that instant onward. A manual trip never carries that stamp and therefore
+holds indefinitely. Wiping the stamp is not a silent release: the state file keeps the activation
+reason and the release is logged.
+
+시각(instant) 계약인 이유: 구 계약은 KR **달력일**(``auto_release_on``)이라 다음 KR 날짜가 시작되는
+00:00 KST = 전날 11:00 ET 에 해제됐다 — 같은 kill 파일을 교차 판독하는 US 레인이 **미국 정규장
+한가운데**에서 진입 동결이 풀렸다(safety-audit S3-6). 개장 시각을 각인하면 두 시장 모두 "다음 장이
+열릴 때 풀린다"로 같은 의미가 된다.
+
 State survives restarts via a JSON state file under the shared state root (path SSOT =
-trade/shared/paths.py — the old repo-root ``shared/`` directory no longer exists).
+stockbot/shared/paths.py).
 
 Fail-safe: if the state file is unreadable, unparseable, or malformed (incl. a non-bool
-"active" value), the switch is treated as ACTIVE — a damaged switch freezes new entries
-rather than failing open. Exits/protective stops are never gated by the kill switch.
+"active" value or an unparseable ``auto_release_at``), the switch is treated as ACTIVE — a damaged
+switch freezes new entries rather than failing open. Exits/protective stops are never gated by
+the kill switch.
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from stockbot.markets.kr.calendar.market_session import KR_CONTINUOUS_OPEN
+from stockbot.markets.us.calendar.us_session import US_REGULAR_OPEN
+from stockbot.shared.contracts.operator_control import (
+    AUTO_RELEASE_KEY,
+    auto_release_reached,
+)
 from stockbot.shared.paths import DATA_STATE_DIR
 from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
 from stockbot.shared.utils.env_loader import Settings
 from stockbot.shared.utils.logging import get_logger
+from stockbot.shared.utils.time_utils import MARKET_TIMEZONES, parse_iso_or_none, utc_now
 
 log = get_logger(__name__)
+
+#: ``AUTO_RELEASE_KEY``("auto_release_at")·자동 해제 비교식의 SSOT = shared 계약
+#: :mod:`stockbot.shared.contracts.operator_control` — 무키 표면(대시보드 배지)이 ``stockbot.risk``
+#: 를 import 할 수 없어 판정을 복제하던 드리프트를 그 계약이 종결한다(safety-audit S2-1).
+
+#: 시장별 정규장 개장 시각(현지). 자동 해제 시각을 조립할 때만 쓰는 판독 — 세션 판정 SSOT 는
+#: ``market_session``/``us_session`` 이고 여기서 시각을 새로 발명하지 않는다.
+_MARKET_OPEN_LOCAL = {"KR": KR_CONTINUOUS_OPEN, "US": US_REGULAR_OPEN}
 
 # The kill switch is a GLOBAL operator control (one red button), not a per-mode run artifact —
 # so it lives at the SHARED state root, not the mode partition. The dashboard / RiskEngine /
@@ -29,14 +58,24 @@ KILL_SWITCH_FILE = "kill_switch.json"
 
 
 class KillSwitch:
-    def __init__(self, state_path: Path) -> None:
+    """``now`` = 자동 해제 판정 기준 **시각**(aware datetime). None = 지금(UTC)."""
+
+    def __init__(self, state_path: Path, *, now: datetime | None = None) -> None:
         self._path = state_path
+        self._now = now if now is not None else utc_now()
         self._active = self._load()
 
     def is_active(self) -> bool:
         return self._active
 
-    def activate(self, reason: str) -> None:
+    def activate(self, reason: str, *, auto_release_at: str | None = None) -> None:
+        """``auto_release_at`` = 이 **시각**(ISO-8601 aware)부터 자동 해제. None = 무기한(수동 해제만).
+
+        STR-5: 일손실 auto-trip 만 시각을 싣는다(다음 거래일 **개장** 자동 해제 —
+        :func:`release_at_market_open` 이 생산). 수동·기타 사유는 None 이라 구 계약(해제 수동 전용)
+        그대로다. 시각이 **미상**이면(캘린더 판정 불가) 호출부가 None 을 넘겨 무기한으로 잠근다 —
+        모르는 시각을 날조해 조기 해제하지 않는다.
+        """
         if self._active:
             return
         self._active = True
@@ -45,6 +84,12 @@ class KillSwitch:
             "reason": reason,
             "activated_at": datetime.now(UTC).isoformat(),
         }
+        if auto_release_at is not None:
+            if parse_iso_or_none(auto_release_at) is None:
+                raise ValueError(
+                    f"auto_release_at must be an ISO-8601 instant, got {auto_release_at!r}"
+                )
+            payload[AUTO_RELEASE_KEY] = auto_release_at
         # atomic write(tempfile+os.replace, parent mkdir 포함) — 비-atomic write_text는 쓰기 중
         # 크래시 시 truncated 파일을 남기고, 동시 read_active(매 틱)가 부분 파일을 읽을 수 있었다
         # (audit 2026-06-10). write_json은 reader가 항상 old 또는 complete new만 보게 보장한다.
@@ -103,7 +148,41 @@ class KillSwitch:
                 extra={"path": str(self._path), "action": "failing_safe_active"},
             )
             return True
-        return active
+        if not active:
+            return False
+        return not self._auto_released(state)
+
+    def _auto_released(self, state: dict) -> bool:
+        """STR-5: ACTIVE 상태가 ``auto_release_at`` **시각**에 도달했나(= 자동 해제).
+
+        키 부재 = 수동/무기한 트립 → False(계약 불변). 키가 있으나 ISO-8601 로 읽히지 않으면
+        **손상**으로 보고 ACTIVE 를 유지한다(False 반환) — 파싱 실패를 해제로 해석하면 오타 한 글자가
+        킬스위치를 푼다. 기준 시각 ``self._now`` 가 aware datetime 이 아니어도 해제하지 않는다.
+        """
+        raw = state.get(AUTO_RELEASE_KEY)
+        if raw is None:
+            return False
+        release_at = parse_iso_or_none(raw)
+        now = self._now if isinstance(self._now, datetime) and self._now.tzinfo else None
+        if release_at is None or now is None:
+            log.error(
+                "kill_switch_auto_release_malformed",
+                extra={
+                    "path": str(self._path), "auto_release_at": repr(raw),
+                    "now": repr(self._now), "action": "failing_safe_active",
+                },
+            )
+            return False
+        if not auto_release_reached(raw, now):
+            return False
+        log.warning(
+            "kill_switch_auto_released",
+            extra={
+                "path": str(self._path), "auto_release_at": release_at.isoformat(),
+                "now": now.isoformat(), "prior_reason": state.get("reason"),
+            },
+        )
+        return True
 
     def _read_reason(self) -> str | None:
         # Best-effort audit lookup during deactivate(); never raises (read_json_state is total). Any
@@ -113,8 +192,28 @@ class KillSwitch:
         return state.get("reason") if isinstance(state, dict) else None
 
 
-def read_active(state_path: Path) -> bool:
+def release_at_market_open(market: str, trading_date: str) -> str | None:
+    """``trading_date`` 정규장 **개장 시각**의 UTC ISO 문자열(= STR-5 자동 해제 스탬프).
+
+    KR 09:00 KST · US 09:30 ET — 개장 시각의 권위는 각 시장 세션 모듈이고 여기서는 읽기만 한다.
+    시장 미지원·날짜 오포맷 = ``None``(호출부가 무기한 잠금으로 처리 — 모르는 시각을 날조하지 않는다).
+    """
+    open_local = _MARKET_OPEN_LOCAL.get(market)
+    tz_name = MARKET_TIMEZONES.get(market)
+    if open_local is None or tz_name is None or not isinstance(trading_date, str):
+        return None
+    try:
+        day = date.fromisoformat(trading_date.strip())
+    except ValueError:
+        return None
+    local = datetime.combine(day, open_local, tzinfo=ZoneInfo(tz_name))
+    return local.astimezone(UTC).isoformat()
+
+
+def read_active(state_path: Path, *, now: datetime | None = None) -> bool:
     """Re-read the kill-switch state from disk (fail-safe ACTIVE on unreadable).
+
+    ``now`` = STR-5 자동 해제 판정 기준 **시각**(aware datetime). None = 지금(UTC).
 
     The live loop calls this EACH tick so an externally-flipped switch (an operator file
     edit, the dashboard, or another component) is observed mid-run. ``KillSwitch`` caches
@@ -130,7 +229,7 @@ def read_active(state_path: Path) -> bool:
     never crash the loop) rather than skip the protective/synthetic-stop SELL.
     """
     try:
-        return KillSwitch(state_path).is_active()
+        return KillSwitch(state_path, now=now).is_active()
     except Exception:  # backstop: a kill-switch read must NEVER crash the protective-exit tick
         log.error(
             "kill_switch_read_active_unexpected",

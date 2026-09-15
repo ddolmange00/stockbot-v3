@@ -174,6 +174,7 @@ from stockbot.entry.watch.entry_confirm import (
 from stockbot.entry.watch.models import Archetype
 from stockbot.entry.watch.watcher import (
     WatcherParams,
+    WatchResult,
     demote_immediate_for_conviction,
     demote_immediate_for_retest,
 )
@@ -197,6 +198,7 @@ from stockbot.learning.trade_journal_sink import TradeJournalSink
 from stockbot.market_data.feed.replay_feed import NullIndicatorFeed
 from stockbot.market_data.market_regime import effective_manage_regime
 from stockbot.market_data.sector_rs import SectorRsLookup, normalize_sector_strength
+from stockbot.markets.kr.calendar.kr_calendar import KR_MARKET, add_trading_days
 from stockbot.markets.kr.calendar.market_session import TradingDayCalendar
 from stockbot.markets.kr.cost_model import DEFAULT_KR_COST, realized_net_krw
 from stockbot.markets.kr.kr_tick import round_to_kr_tick
@@ -259,6 +261,7 @@ from stockbot.risk.kill_switch import (
     KillSwitch,
     read_active,
     read_pause_active,
+    release_at_market_open,
 )
 from stockbot.risk.kill_switch import (
     resolve_kill_switch_path as _resolve_kill_switch_path,  # 경로 SSOT = risk.kill_switch
@@ -273,8 +276,15 @@ from stockbot.risk.portfolio_gates import (
     stale_danger_zone,
     unrealized_mark_krw,
 )
+from stockbot.risk.review_agenda import (
+    KIND_CUMULATIVE_DRAWDOWN,
+    KIND_DAILY_LOSS,
+    ReviewAgendaLedger,
+    ReviewAgendaRecord,
+)
 from stockbot.risk.risk_engine import RiskEngine, RiskParams, load_portfolio_risk_limits
 from stockbot.risk.risk_score_tracker import RiskScoreTracker
+from stockbot.risk.stale_guard import STALE_ALERT_MINUTES, StaleStage, stale_stage
 from stockbot.risk.trading_arm import (
     MAX_ARM_MINUTES,
     TRADING_ARM_FILE,
@@ -282,6 +292,7 @@ from stockbot.risk.trading_arm import (
     read_trading_arm,
 )
 from stockbot.scenario.invalidation import (
+    ScenarioVerdict,
     decide_scenario_verdict,
     evaluate_candidate_invalidation,
 )
@@ -392,11 +403,13 @@ _ALERT_LOG_NAME = "alerts.jsonl"     # durable CRITICAL-alert sink (naked / dail
 # the loop EMITS and the breach the entry RiskEngine HARD-BLOCKS on are ALWAYS the same value — even
 # when env overrides DAILY_LOSS_LIMIT_PCT / CUMULATIVE_DRAWDOWN_LIMIT_PCT. (Previously a module
 # constant froze the *default* at import time and silently desynced from an env-tuned RiskEngine.)
-# R2-a: on a daily-loss / cumulative-drawdown breach the loop layer AUTO-TRIPS the kill switch when
-# AUTO_KILL_ON_BREACH is on (default true) — activate is idempotent + atomic, so the NEXT tick's
-# read_active observes it and freezes new entries. Release is MANUAL only (KillSwitch.deactivate);
-# exits are never gated by the kill switch (the exit-not-gated invariant holds). The assess phase
-# only computes + alerts + feeds the RiskEngine block; the loop layer owns the kill-file write.
+# R2-a: on a daily-loss breach the loop layer AUTO-TRIPS the kill switch when AUTO_KILL_ON_BREACH is
+# on (default true) — activate is idempotent + atomic, so the NEXT tick's read_active observes it and
+# freezes new entries. STR-5: that auto-trip carries ``auto_release_at`` (next KR trading day's open)
+# and releases itself at that instant; a MANUAL trip carries no stamp and holds until
+# ``KillSwitch.deactivate``. Exits are never gated by the kill switch (the exit-not-gated invariant
+# holds). The assess phase only computes + alerts + feeds the RiskEngine block; the loop layer owns
+# the kill-file write.
 
 # Naked-inventory re-alert cadence (S6, Fix C): a held bot position with no synthetic stop is a
 # standing safety hazard, so a SINGLE one-shot alert is too quiet — if it is missed (or its durable
@@ -560,6 +573,10 @@ class OrderRuntime:
     # SH-3.6 1단계: 진입 게이트 유지율 r 계측 원장(pass 별 stage 집계·관측 전용). None=미배선(테스트
     # hand-build rt·기록 무접촉·byte-identical). deny 원장과 같은 파티션 log_dir 홈. 기록 fail-soft.
     gate_funnel: GateFunnelLedger | None = None
+    # STR-5: 회고 의제 원장 — 자본보존 한도가 **경고**로 발화한 사건(누적 DD 8% 경고·일손실 2% 당일
+    # 정지)의 durable 기록. deny/gate_funnel 과 같은 파티션 log_dir 홈. None=미배선(테스트 hand-build
+    # rt·기록 무접촉). 기록 fail-soft·trade-inert.
+    review_agenda: ReviewAgendaLedger | None = None
     # A2 DART 호재 catalyst → conviction 채널 opt-out(env CATALYST_CONVICTION_ENABLED, ManageParams 경유).
     # _tick_protect 이 이 값을 읽어 ManageContext.positive_catalyst_severity 주입 여부 결정(caller-side 게이트).
     # True=기본 ON. False → catalyst None(byte-inert). decider/position_manager 무접촉.
@@ -790,6 +807,8 @@ def build_order_runtime(
         deny_ledger=DenyLedger(runtime.partition.log_dir),
         # SH-3.6 1단계: deny 원장의 **분모**를 같은 파티션에 영속(entry_deny 형제). 관측 전용.
         gate_funnel=GateFunnelLedger(runtime.partition.log_dir),
+        # STR-5: 경고화된 자본보존 한도의 회고 의제 원장(entry_deny/gate_funnel 형제 위치).
+        review_agenda=ReviewAgendaLedger(runtime.partition.log_dir),
         # A2: catalyst 채널 opt-out 을 ManageParams(env CATALYST_CONVICTION_ENABLED)에서 승계 → _tick_protect
         # 이 ctx 주입 여부 게이트. manage_params None(테스트/기본)이면 ManageParams() 기본(True).
         catalyst_conviction_enabled=(manage_params or ManageParams()).catalyst_conviction_enabled,
@@ -1273,6 +1292,14 @@ class LoopLedger:
     age_stale_since: dict[str, datetime] = field(default_factory=dict)
     last_price: dict[str, float] = field(default_factory=dict)
     alerted_stale: set[str] = field(default_factory=set)  # dedup the DATA_STALE prolonged-blindness alert
+    # STR-15 §8 시세 stale 단계(5/15/30분): **피드 수준** 마지막 성공 관측 시각. 심볼별 나이
+    # (``age_stale_since``·초 단위 합성스톱 backstop)와 다른 거친 축 — "아무 시세도 못 받은 지 몇 분"
+    # 이다. **실가격을 받은 틱에만** 전진한다(비영속 — 부팅 직후 첫 시세 전까지 None = 나이 미상 =
+    # ``stale_stage(None)`` → ENTRY_FROZEN. 부팅 시각으로 anchor 하면 죽은 피드가 15 분간 FRESH 로
+    # 위장했다·safety-audit S3-5).
+    feed_fresh_at: datetime | None = None
+    #: 30분 운영자 호출 alert 의 에피소드 dedup(신선 복귀 시 재무장).
+    feed_stale_alerted: bool = False
     # M-4 피라미딩(S2 폐쇄): in-flight add BUY 멱등 마커(symbol -> marker). ``_submit_pyramid_add`` 가
     # broker 콜 前 기록·**즉시 durable persist**(진입 open_buys 와 달리 lost-marker = fail-OPEN[add 재발화 =
     # 이중 매수]라 end-of-tick persist 로 부족 — 비대칭 명시). balance-confirmed grow 시 해소(같은 end-of-tick
@@ -1628,6 +1655,9 @@ class OrderTickReport:
     # auto-kill 의 트리거로 report 에 노출(대시보드/운영자가 auto-trip 근거를 재구성). default False =
     # 미배선/레거시 report.
     dd_breached: bool = False
+    # STR-15 §8 시세 stale 단계(피드 나이 5/15/30분). 관측·운영자 표면용 — 판정은 assess 가 소유하고
+    # 여기 실린 값은 그 틱의 결론이다(ENTRY_FROZEN 이상이면 신규 진입·피라미딩이 정지된 틱).
+    stale_stage: StaleStage = StaleStage.FRESH
     # C8 점화 preflight: 라이브 equity 소싱 실패(live_equity=None) + 양수 fallback → 신규 진입을
     # EQUITY_SOURCE_STALE로 PAUSE 중. 형제 차단기(daily_loss_breached·cumulative_drawdown_pct)와 동일하게
     # report에 노출해, 한 번만 발화하는 alert를 놓쳐도 대시보드/운영자가 지속 PAUSE 상태를 재구성할 수 있게 한다.
@@ -1696,6 +1726,7 @@ class OrderTickReport:
                 "daily_pnl_pct": self.daily_pnl_pct,
                 "daily_loss_breached": self.daily_loss_breached,
                 "dd_breached": self.dd_breached,
+                "stale_stage": self.stale_stage.value,
                 "equity_source_stale": self.equity_source_stale,
                 "cumulative_drawdown_pct": self.cumulative_drawdown_pct,
                 "peak_equity_krw": self.peak_equity_krw,
@@ -3612,7 +3643,6 @@ def _submit_ladder_leg1(
     daily_pnl_pct: float,
     data_quality_status: str,
     trading_date: str,
-    cumulative_drawdown_pct: float,
     gross_exposure_krw: float,
     open_risk_krw: float,
     equity_source_stale: bool,
@@ -3662,7 +3692,6 @@ def _submit_ladder_leg1(
             open_symbols=open_symbols,
             account_equity=account_equity,
             data_quality_status=data_quality_status,
-            cumulative_drawdown_pct=cumulative_drawdown_pct,
             gross_exposure_krw=gross_exposure_krw,
             open_risk_krw=open_risk_krw,
             equity_source_stale=equity_source_stale,
@@ -4176,7 +4205,6 @@ def _evaluate_and_submit_entry(
                     open_symbols=open_symbols, ledger=ledger, account_equity=account_equity,
                     kill_switch_active=kill_switch_active, daily_pnl_pct=daily_pnl_pct,
                     data_quality_status=data_quality_status, trading_date=trading_date,
-                    cumulative_drawdown_pct=cumulative_drawdown_pct,
                     gross_exposure_krw=gross_exposure_krw, open_risk_krw=open_risk_krw,
                     equity_source_stale=equity_source_stale, raw_rvol=raw_rvol, alert=alert,
                     open_setup_keys=open_setup_keys,  # 공존 B: (symbol, strategy) dedup 축
@@ -4328,103 +4356,114 @@ def _evaluate_and_submit_entry(
     _daily_atr = rt.indicators.get_atr(symbol)
     # 유동성 참여율 상한의 분모(단일 진입·사다리 공용 helper — 두 경로가 같은 값을 쓴다).
     _adv_krw = _adv.value_krw
-    sizing = rt.sizer.size_long(
-        entry_price=entry_px,
-        atr=_finite_or_zero(_daily_atr),
-        account_equity=account_equity,
-        tier=tier,
-        risk_multiplier=_size_mult,
-        # 지지 zone 진입(L1·L2): 존 하단은 이제 ``resolve_plan_stop_floor`` 가 선언 구조와 함께
-        # 해석해 ``_structure_stop`` 에 접힌다(계획과 같은 값·같은 0.4 ATR 버퍼). 그 경로가 값을 못
-        # 내는 경우에만 watcher 가 운반한 존 하단이 사이저의 zone floor 로 남는다(상호배타 계약).
-        support_floor=None if _structure_stop is not None else watch.support_floor,
-        structure_stop=_structure_stop,
-        # 참여율 clip(수량 축소 · 차단 아님). NaN = ADV 미가용 → 구 동작 그대로.
-        avg_daily_turnover_krw=_adv_krw,
-    )
-    # EB-5/6: 시나리오 band_worst(scenario_entry) 대비 유리 체결 1R 리스케일 파리티(shadow 동일 함수).
-    # 상향=유리 fill only · 1R/notional 캡 · heat/naked 경로 무변경(사이징 후 risk_engine 동일).
-    if sizing.sizable and candidate.scenario_entry is not None:
-        from stockbot.entry.entry_band import apply_favorable_fill_to_sizing
+    def _size_for_entry(entry_px: float) -> SizingResult:
+        """이 후보를 ``entry_px`` 기준으로 사이징한다 — 사이저 + 유리체결 리스케일 + allocator cap.
 
-        _new_q, _cap = apply_favorable_fill_to_sizing(
-            qty=sizing.qty,
+        STR-11 파리티: loose 사다리 조립이 실패하면 원래 resting ``PULLBACK_LIMIT`` 자리로
+        되돌려 **그 지정가 기준으로 다시** 사이징해야 한다(shadow 가 ``consider_entry`` 재호출로
+        하는 것과 같은 일). 그래서 이 세 단계를 한 함수로 묶는다 — 두 번째 호출에 같은 수학이
+        복제되면 두 경로의 사이징이 조용히 갈린다.
+        """
+        sizing = rt.sizer.size_long(
             entry_price=entry_px,
-            stop_loss=sizing.stop_loss,
-            band_worst=candidate.scenario_entry,
+            atr=_finite_or_zero(_daily_atr),
             account_equity=account_equity,
-            risk_per_trade_pct=rt.sizer.params.risk_per_trade_pct,
+            tier=tier,
             risk_multiplier=_size_mult,
-            max_position_pct=rt.sizer.params.max_position_pct,
-            # 사이저와 **같은 참여율 상한**을 리스케일 상한에도 건다(유리 체결 상향이 상한을
-            # 넘어서지 못하게 — 두 경로가 한 숫자를 공유).
+            # 지지 zone 진입(L1·L2): 존 하단은 이제 ``resolve_plan_stop_floor`` 가 선언 구조와 함께
+            # 해석해 ``_structure_stop`` 에 접힌다(계획과 같은 값·같은 0.4 ATR 버퍼). 그 경로가 값을 못
+            # 내는 경우에만 watcher 가 운반한 존 하단이 사이저의 zone floor 로 남는다(상호배타 계약).
+            support_floor=None if _structure_stop is not None else watch.support_floor,
+            structure_stop=_structure_stop,
+            # 참여율 clip(수량 축소 · 차단 아님). NaN = ADV 미가용 → 구 동작 그대로.
             avg_daily_turnover_krw=_adv_krw,
-            max_participation_pct=rt.sizer.params.max_participation_pct,
         )
-        if _new_q != sizing.qty and _new_q >= 1:
-            sizing = replace(
-                sizing,
-                qty=_new_q,
-                risk_amount_krw=sizing.per_share_risk * _new_q,
-                notional_krw=entry_px * _new_q,
-                capped_by=_cap or sizing.capped_by,
+        # EB-5/6: 시나리오 band_worst(scenario_entry) 대비 유리 체결 1R 리스케일 파리티(shadow 동일 함수).
+        # 상향=유리 fill only · 1R/notional 캡 · heat/naked 경로 무변경(사이징 후 risk_engine 동일).
+        if sizing.sizable and candidate.scenario_entry is not None:
+            from stockbot.entry.entry_band import apply_favorable_fill_to_sizing
+
+            _new_q, _cap = apply_favorable_fill_to_sizing(
+                qty=sizing.qty,
+                entry_price=entry_px,
+                stop_loss=sizing.stop_loss,
+                band_worst=candidate.scenario_entry,
+                account_equity=account_equity,
+                risk_per_trade_pct=rt.sizer.params.risk_per_trade_pct,
+                risk_multiplier=_size_mult,
+                max_position_pct=rt.sizer.params.max_position_pct,
+                # 사이저와 **같은 참여율 상한**을 리스케일 상한에도 건다(유리 체결 상향이 상한을
+                # 넘어서지 못하게 — 두 경로가 한 숫자를 공유).
+                avg_daily_turnover_krw=_adv_krw,
+                max_participation_pct=rt.sizer.params.max_participation_pct,
             )
-        elif _new_q < 1:
-            sizing = replace(
-                sizing, qty=0, risk_amount_krw=0.0, notional_krw=0.0,
-                capped_by=_cap or "favorable_fill_rescale",
-                reason="risk_budget_below_one_share",
-            )
-    # C3(owner 승인 2026-07-12·AB-0008): Allocator 배분층 — ranking→Allocator→Risk→Execution(flow/07).
-    # 총-R 예산(RiskEngine portfolio_heat_limit_pct 와 같은 6% 단일 소스) x drawdown throttle 의 남은
-    # 예산으로 qty 를 **축소**(resize) — RiskEngine heat 는 hard 차단 backstop 으로 존치(Allocator=배분·
-    # Risk=차단 층 분리). open_risk_krw = R2-b 동일-틱 grow 집계 재사용(이중계상 0) → 순차 소비가
-    # ranked-priority 예산 소진과 등가(allocator_cap_for_entry docstring). 예산 소진 = qty 0(사이저
-    # reason 규약) → decide 가 REJECT(신규 차단 경로 아님 — 기존 not-sizable 정확히 동일 경로).
-    if sizing.sizable:
-        # base = **실현** risk(psr x qty — allocate_portfolio 계약 "사이저가 이미 산정한 사이즈")이지
-        # sizing.risk_amount_krw(사이징 **예산** = equity x rpt% x mult·pre-floor)가 아니다 — 예산을
-        # 넘기면 notional-cap binding 포지션에서 shadow(실현 base)보다 live 가 과축소되는 파리티 위반
-        # (safety-audit S2 FIX-FIRST 2026-07-12·shadow _resolve_stop_qty 와 동일 식).
-        _realized_risk = sizing.per_share_risk * sizing.qty
-        _alloc_cap = allocator_cap_for_entry(
-            symbol=symbol,
-            base_risk_krw=_realized_risk,
-            base_notional_krw=sizing.notional_krw,
-            equity_krw=account_equity,
-            open_risk_krw=open_risk_krw,
-                portfolio_risk_budget_pct=rt.risk_engine.params.portfolio_heat_limit_pct,
-        )
-        if _alloc_cap.cap_risk_krw < _realized_risk - 1e-9:
-            _scale = (_alloc_cap.cap_risk_krw / _realized_risk
-                      if _realized_risk > 0 else 0.0)
-            _new_qty = math.floor(sizing.qty * _scale)
-            # margin-of-safety(경계): floor 결과가 cap(=남은 예산)과 정확히 일치하면 RiskEngine heat
-            # backstop(>= breach)이 축소 진입을 그대로 차단해 resize 가 무의미해진다 → 1주 더 줄여
-            # projected heat 를 예산 **엄격 미만**으로(backstop 무발화 보장·차단 아닌 축소 의미 보존).
-            if (_new_qty >= 1 and sizing.per_share_risk > 0
-                    and sizing.per_share_risk * _new_qty >= _alloc_cap.cap_risk_krw - 1e-9):
-                _new_qty -= 1
-            log.info(
-                "c3_allocator_cap",
-                extra={
-                    "symbol": symbol, "qty_before": sizing.qty, "qty_after": _new_qty,
-                    "cap_risk_krw": _alloc_cap.cap_risk_krw,
-                    "reasons": list(_alloc_cap.reason_codes),
-                },
-            )
-            if _new_qty < 1:
+            if _new_q != sizing.qty and _new_q >= 1:
+                sizing = replace(
+                    sizing,
+                    qty=_new_q,
+                    risk_amount_krw=sizing.per_share_risk * _new_q,
+                    notional_krw=entry_px * _new_q,
+                    capped_by=_cap or sizing.capped_by,
+                )
+            elif _new_q < 1:
                 sizing = replace(
                     sizing, qty=0, risk_amount_krw=0.0, notional_krw=0.0,
-                    capped_by="allocator_budget", reason="allocator_budget_exhausted",
+                    capped_by=_cap or "favorable_fill_rescale",
+                    reason="risk_budget_below_one_share",
                 )
-            else:
-                sizing = replace(
-                    sizing, qty=_new_qty,
-                    risk_amount_krw=sizing.per_share_risk * _new_qty,
-                    notional_krw=entry_px * _new_qty,
-                    capped_by="allocator_budget",
+        # C3(owner 승인 2026-07-12·AB-0008): Allocator 배분층 — ranking→Allocator→Risk→Execution(flow/07).
+        # 총-R 예산(RiskEngine portfolio_heat_limit_pct 와 같은 6% 단일 소스) x drawdown throttle 의 남은
+        # 예산으로 qty 를 **축소**(resize) — RiskEngine heat 는 hard 차단 backstop 으로 존치(Allocator=배분·
+        # Risk=차단 층 분리). open_risk_krw = R2-b 동일-틱 grow 집계 재사용(이중계상 0) → 순차 소비가
+        # ranked-priority 예산 소진과 등가(allocator_cap_for_entry docstring). 예산 소진 = qty 0(사이저
+        # reason 규약) → decide 가 REJECT(신규 차단 경로 아님 — 기존 not-sizable 정확히 동일 경로).
+        if sizing.sizable:
+            # base = **실현** risk(psr x qty — allocate_portfolio 계약 "사이저가 이미 산정한 사이즈")이지
+            # sizing.risk_amount_krw(사이징 **예산** = equity x rpt% x mult·pre-floor)가 아니다 — 예산을
+            # 넘기면 notional-cap binding 포지션에서 shadow(실현 base)보다 live 가 과축소되는 파리티 위반
+            # (safety-audit S2 FIX-FIRST 2026-07-12·shadow _resolve_stop_qty 와 동일 식).
+            _realized_risk = sizing.per_share_risk * sizing.qty
+            _alloc_cap = allocator_cap_for_entry(
+                symbol=symbol,
+                base_risk_krw=_realized_risk,
+                base_notional_krw=sizing.notional_krw,
+                equity_krw=account_equity,
+                open_risk_krw=open_risk_krw,
+                    portfolio_risk_budget_pct=rt.risk_engine.params.portfolio_heat_limit_pct,
+            )
+            if _alloc_cap.cap_risk_krw < _realized_risk - 1e-9:
+                _scale = (_alloc_cap.cap_risk_krw / _realized_risk
+                          if _realized_risk > 0 else 0.0)
+                _new_qty = math.floor(sizing.qty * _scale)
+                # margin-of-safety(경계): floor 결과가 cap(=남은 예산)과 정확히 일치하면 RiskEngine heat
+                # backstop(>= breach)이 축소 진입을 그대로 차단해 resize 가 무의미해진다 → 1주 더 줄여
+                # projected heat 를 예산 **엄격 미만**으로(backstop 무발화 보장·차단 아닌 축소 의미 보존).
+                if (_new_qty >= 1 and sizing.per_share_risk > 0
+                        and sizing.per_share_risk * _new_qty >= _alloc_cap.cap_risk_krw - 1e-9):
+                    _new_qty -= 1
+                log.info(
+                    "c3_allocator_cap",
+                    extra={
+                        "symbol": symbol, "qty_before": sizing.qty, "qty_after": _new_qty,
+                        "cap_risk_krw": _alloc_cap.cap_risk_krw,
+                        "reasons": list(_alloc_cap.reason_codes),
+                    },
                 )
+                if _new_qty < 1:
+                    sizing = replace(
+                        sizing, qty=0, risk_amount_krw=0.0, notional_krw=0.0,
+                        capped_by="allocator_budget", reason="allocator_budget_exhausted",
+                    )
+                else:
+                    sizing = replace(
+                        sizing, qty=_new_qty,
+                        risk_amount_krw=sizing.per_share_risk * _new_qty,
+                        notional_krw=entry_px * _new_qty,
+                        capped_by="allocator_budget",
+                    )
+        return sizing
+
+    sizing = _size_for_entry(entry_px)
     _loose_ladder_trigger: LadderTrigger | None = None
     _loose_plan_target_qty: int | None = None
     _loose_plan: TranchePlan | None = None
@@ -4445,40 +4484,77 @@ def _evaluate_and_submit_entry(
             created_at=now or datetime.now(),
         )
         if _loose_plan is None or _entry_strategy_id is None:
-            return eval_row, EntrySubmissionRow(
-                symbol=symbol, submitted=False, action="no_submit",
-                reason=("loose_plan_none" if _loose_plan is None else "loose_no_strategy_id"),
+            _fail = "loose_plan_none" if _loose_plan is None else "loose_no_strategy_id"
+            # STR-11: 사다리 조립 실패 = 원래 눌림 자리로 **복원**(shadow 파리티·§5-2). 단
+            # strategy_id 부재는 복원해도 같은 지점에서 다시 막히므로(전략 미등록) 종전대로 미제출.
+            _restore_px = (
+                _loose_restore_limit_px(_pre_loose_watch)
+                if (_loose_plan is None and _entry_strategy_id is not None)
+                else None
             )
-        _loose_plan_target_qty = _loose_plan.total_qty()
-        if len(_loose_plan.legs) >= 2:
-            _loose_build = _assemble_ladder_build(
-                candidate,
-                _loose_plan,
-                _entry_strategy_id,
-                structure_lo=_loose_plan.legs[-1].trigger_price,
-                zone_hi=_loose_plan.legs[0].trigger_price,
-                zone_lo=_loose_plan.legs[-1].trigger_price,
-                placement=None,
-                trading_date=trading_date,
-                run_id=runtime.run_id,
-                created_at=_loose_plan.created_at_utc,
-                daily_atr=_daily_atr,
-            )
-            if _loose_build is None:
+            if _restore_px is None:
                 return eval_row, EntrySubmissionRow(
-                    symbol=symbol, submitted=False, action="no_submit",
-                    reason="loose_ladder_build_none",
+                    symbol=symbol, submitted=False, action="no_submit", reason=_fail,
                 )
-            sizing = replace(_loose_build.leg1_sizing, capped_by=STARTER_CAPPED_BY)
-            _loose_ladder_trigger = _loose_build.trigger
-        else:
-            leg1 = _loose_plan.legs[0]
-            sizing = replace(
-                sizing, qty=leg1.qty,
-                risk_amount_krw=sizing.per_share_risk * leg1.qty,
-                notional_krw=entry_px * leg1.qty,
-                capped_by=STARTER_CAPPED_BY,
+            _loose_plan_target_qty = None
+            trigger = TriggerIntent.PULLBACK_LIMIT
+            entry_px = _restore_px
+            submit_limit = _restore_px
+            sizing = _size_for_entry(entry_px)  # 복원된 지정가 기준 재사이징(shadow 재호출 동형)
+            _entry_meta["loose_entry"]["restored_to_pullback_limit"] = _fail
+            log.info(
+                "loose_restore_pullback_limit",
+                extra={"symbol": symbol, "reason": _fail, "limit_price": entry_px},
             )
+        else:
+            _loose_plan_target_qty = _loose_plan.total_qty()
+            if len(_loose_plan.legs) >= 2:
+                _loose_build = _assemble_ladder_build(
+                    candidate,
+                    _loose_plan,
+                    _entry_strategy_id,
+                    structure_lo=_loose_plan.legs[-1].trigger_price,
+                    zone_hi=_loose_plan.legs[0].trigger_price,
+                    zone_lo=_loose_plan.legs[-1].trigger_price,
+                    placement=None,
+                    trading_date=trading_date,
+                    run_id=runtime.run_id,
+                    created_at=_loose_plan.created_at_utc,
+                    daily_atr=_daily_atr,
+                )
+                if _loose_build is None:
+                    # STR-11: 조립 실패 → 원래 눌림 자리 복원(§5-2 "자리 안 오면 사다리 대기").
+                    _restore_px = _loose_restore_limit_px(_pre_loose_watch)
+                    if _restore_px is None:
+                        return eval_row, EntrySubmissionRow(
+                            symbol=symbol, submitted=False, action="no_submit",
+                            reason="loose_ladder_build_none",
+                        )
+                    _loose_plan = None
+                    _loose_plan_target_qty = None
+                    trigger = TriggerIntent.PULLBACK_LIMIT
+                    entry_px = _restore_px
+                    submit_limit = _restore_px
+                    sizing = _size_for_entry(entry_px)
+                    _entry_meta["loose_entry"]["restored_to_pullback_limit"] = (
+                        "loose_ladder_build_none"
+                    )
+                    log.info(
+                        "loose_restore_pullback_limit",
+                        extra={"symbol": symbol, "reason": "loose_ladder_build_none",
+                               "limit_price": entry_px},
+                    )
+                else:
+                    sizing = replace(_loose_build.leg1_sizing, capped_by=STARTER_CAPPED_BY)
+                    _loose_ladder_trigger = _loose_build.trigger
+            else:
+                leg1 = _loose_plan.legs[0]
+                sizing = replace(
+                    sizing, qty=leg1.qty,
+                    risk_amount_krw=sizing.per_share_risk * leg1.qty,
+                    notional_krw=entry_px * leg1.qty,
+                    capped_by=STARTER_CAPPED_BY,
+                )
     # L1-3(2026-09-07): 유동성 상한 스탬프를 **원장까지** 흘린다. 구 코드는 participation_pct·
     # capped_by 를 로그로만 남겨(risk_sizer_sized) 사후에 "그 세션에 참여율 상한이 몇 번 물었나"를
     # 원장만으로 셀 수 없었다 — 감사 항목(participation_cap_applied)의 입력이 여기서 생긴다.
@@ -4531,10 +4607,6 @@ def _evaluate_and_submit_entry(
                 open_setup_keys=open_setup_keys,
                 account_equity=account_equity,
                 data_quality_status=data_quality_status,
-                # A3 누적 DD circuit-breaker — 미상은 inert 0.0(진입은 EQUITY_SOURCE_STALE 가 막는다).
-                cumulative_drawdown_pct=(
-                    cumulative_drawdown_pct if cumulative_drawdown_pct is not None else 0.0
-                ),
                 # RG-M2: 이미 커밋된 gross(managed + open BUYs, caller가 same-tick BUY마다 GROW). RiskEngine이
                 # 여기에 proposed notional을 더해 max_gross_exposure_pct와 비교 → 누적 과노출 hard-block.
                 gross_exposure_krw=gross_exposure_krw,
@@ -4893,8 +4965,9 @@ class AssessPhaseResult:
     mtm_unrealized: float
     mtm_daily_pnl_pct: float
     daily_loss_breached: bool
-    # R2-a: 누적 DD 가 한계 도달(cumulative_drawdown_pct >= limit). 판정은 assess 내부 기존 지점을
-    # 재사용 — 루프층 auto-kill 이 daily_loss_breached OR dd_breached 로 KillSwitch.activate 를 집행한다.
+    # 누적 DD 가 한계 도달(cumulative_drawdown_pct >= limit). STR-5 이후 이 플래그는 **경고·관측
+    # 전용**이다: auto-kill 트리거도(일손실 단일) 진입/ADD/leg 게이트도 이 값을 읽지 않는다. 감쇠는
+    # 사이저 dd 곱수, 기록은 회고 의제 원장(rt.review_agenda)이 맡는다.
     dd_breached: bool
     equity_stale: bool
     cumulative_drawdown_pct: float
@@ -4903,6 +4976,9 @@ class AssessPhaseResult:
     cumulative_drawdown_measurable: bool
     holiday_closed: bool
     session_open: bool
+    #: STR-15 §8 시세 stale 단계. ENTRY 게이트(data_quality)·피라미딩/사다리 게이트가 소비한다.
+    #: 청산은 어떤 단계에서도 막지 않는다(``StaleStage.blocks_exit`` 는 항상 False).
+    stale_stage: StaleStage = StaleStage.FRESH
 
 
 @dataclass
@@ -5685,6 +5761,162 @@ def _tick_protect(
     )
 
 
+#: STR-15 kill/일손실 발동 시 미체결 BUY 취소의 원장 사유(shadow·US 와 같은 어휘 — 측정이 한 축).
+KILL_CANCEL_TRIGGER = "kill_cancel"
+
+
+def _loose_restore_limit_px(pre_loose_watch: WatchResult) -> float | None:
+    """STR-11: loose 승격 前 라우트가 resting ``PULLBACK_LIMIT`` 이었다면 그 **정렬된 지정가**.
+
+    `STRATEGY.md` §5-2 "자리 안 오면 사다리 대기" — loose 스타터 사다리를 조립하지 못했다고 해서
+    원래 잡아둔 눌림 자리까지 버릴 이유가 없다. shadow 는 이미 이렇게 복원한다
+    (``observe_loop`` → ``consider_entry(intent=PULLBACK_LIMIT, limit_price=original)``);
+    live 만 ``no_submit`` 이라 같은 후보가 두 레인에서 다른 운명을 맞았다(파리티 결함).
+
+    None = 복원 불가(원 라우트가 IMMEDIATE 였거나 지정가가 결손/비유한/≤0, 또는 KR 호가 정렬
+    결과가 0). 그때는 종전대로 진입하지 않는다 — 없는 자리를 만들어내지 않는다.
+    """
+    if pre_loose_watch.intent is not TriggerIntent.PULLBACK_LIMIT:
+        return None
+    raw = pre_loose_watch.limit_price
+    if raw is None or not math.isfinite(raw) or raw <= 0:
+        return None
+    px = float(round_to_kr_tick(raw, "down"))  # 진입 경로와 같은 내림 정렬(송신가 = 사이징가)
+    return px if px > 0 else None
+
+
+def _cancel_resting_buys_on_halt(
+    rt: OrderRuntime,
+    ledger: LoopLedger,
+    *,
+    halt_reason: str,
+    alert: Callable[[str], None] | None,
+) -> None:
+    """STR-15: kill/일손실 발동 틱에 **미체결 BUY 전량 취소 요청** + 취소 확인 전 상태 전이 금지.
+
+    `STRATEGY.md` §8 kill 행: "kill·일손실 발동 시 미체결 BUY(resting LIMIT·사다리 leg) 전량 취소,
+    취소 확인 전 신규 상태 전이 금지". 세 갈래를 모두 닫는다.
+
+    1. **브로커에 살아있는 BUY**(OSM non-terminal) — ODNO/org_no 로 ``order_client.cancel`` 요청 후
+       ``request_cancel`` 로 PENDING_CANCEL 전이. ACK 는 **종결이 아니다**(부분 체결이 취소를 앞지를
+       수 있다) — PENDING_CANCEL 은 non-terminal 이라 그 심볼의 working-order 게이트가 계속 살아
+       신규 진입이 막히고, 실제 종결은 reconcile 의 ODNO 조회가 확정한다.
+    2. **취소할 수 없는 BUY**(sidecar 미부착 = ACK 전 제출 / 취소 API 실패) — ``mark_unknown`` 으로
+       운명 미확정 고정. UNKNOWN 은 ``osm.symbols_blocking_new_orders`` 에 들어가 그 심볼의 신규
+       진입이 차단된다(= "취소 확인 전 상태 전이 금지"). 되돌리는 것은 reconcile 뿐이다.
+    3. **아직 브로커에 없는 사다리 leg2 arm**(``ledger.ladder_triggers``) — 로컬 계획이므로 주문
+       취소가 아니라 **회수**(disarm)한다. 남겨두면 다음 틱에 관측가 터치로 MARKET BUY 가 나간다.
+    4. **OSM 밖 스케일-인 BUY**(``ledger.pyramid_add_markers``·``ledger.ladder_leg2_markers``) —
+       피라미딩 ADD·사다리 leg2 는 OSM 에 등록되지 않고 마커로만 추적된다(``_submit_pyramid_add``
+       도크스트링). 1번 순회는 OSM 만 보므로 이 주문들은 halt 에 **취소도 UNKNOWN 고정도 되지
+       않았다**(safety-audit S2-3): 상한가 잠김·VI 발동 종목의 MARKET BUY 는 즉시 체결되지 않고
+       호가에 남아, 잠김 해제 시 빨간 버튼 **이후에** 노출이 늘어난다. deferred-exit escalation 이
+       이미 쓰는 취소 기계(ODNO/org_no → ``cancel`` → ``cancel_requested=True``)를 그대로 재사용한다.
+
+    **EXIT 무접촉**: SELL 은 한 건도 건드리지 않는다(보호 청산은 kill 게이트 밖·불변식).
+    **fail-soft**: 취소 실패는 UNKNOWN 고정(마커는 유지) + CRITICAL 이고 예외를 루프로 올리지
+    않는다 — 취소 경로의 장애가 보호 청산 틱을 죽이면 안 된다. 포획 범위는 ``Exception`` 전체다:
+    좁은 (KisApiError, KisAuthError) 로는 ``OrderGateError``·transport 계열이 빠져나가 그 틱의
+    나머지 취소와 보호 청산이 통째로 죽는다.
+    멱등: 이미 PENDING_CANCEL/UNKNOWN/FAILED_SAFE 인 주문은 다시 요청하지 않는다(중복 취소 금지).
+    """
+    cancelled: list[str] = []
+    unresolved: list[str] = []
+    for rec in sorted(rt.observe.osm.all_orders(), key=lambda r: r.order_id):
+        if rec.side is not Side.BUY or rec.is_terminal:
+            continue
+        if rec.state in (OrderState.PENDING_CANCEL, OrderState.UNKNOWN,
+                         OrderState.FAILED_SAFE_MODE):
+            continue  # 이미 취소 요청됨 / 이미 운명 미확정 — 재요청하지 않는다(멱등)
+        sidecar = rt.sidecar.get(rec.order_id)
+        odno = sidecar.broker_order_no if sidecar is not None else None
+        org_no = sidecar.org_no if sidecar is not None else None
+        if odno is None or org_no is None:
+            # ACK 前 제출(브로커 id 부재) — 취소를 말할 수단이 없다. 성공으로 강등하지 않고 UNKNOWN.
+            rt.observe.osm.mark_unknown(
+                rec.order_id, detail=f"{KILL_CANCEL_TRIGGER}:{halt_reason}:no_broker_ids"
+            )
+            unresolved.append(rec.symbol)
+            log.critical(
+                "halt_cancel_no_broker_ids",
+                extra={"order_id": rec.order_id, "symbol": rec.symbol, "halt": halt_reason},
+            )
+            continue
+        try:
+            rt.order_client.cancel(odno, org_no)
+        except Exception as exc:   # OrderGateError·transport 포함 — 한 건 실패가 틱을 죽이지 않는다
+            rt.observe.osm.mark_unknown(
+                rec.order_id, detail=f"{KILL_CANCEL_TRIGGER}:{halt_reason}:cancel_failed"
+            )
+            unresolved.append(rec.symbol)
+            log.critical(
+                "halt_cancel_failed",
+                extra={"order_id": rec.order_id, "symbol": rec.symbol, "odno": odno,
+                       "halt": halt_reason, "error": str(exc)},
+            )
+        else:
+            rt.observe.osm.request_cancel(
+                rec.order_id, detail=f"{KILL_CANCEL_TRIGGER}:{halt_reason}"
+            )
+            cancelled.append(rec.symbol)
+            log.critical(
+                "halt_cancel_requested",
+                extra={"order_id": rec.order_id, "symbol": rec.symbol, "odno": odno,
+                       "halt": halt_reason},
+            )
+    # 4) OSM 밖 스케일-인 BUY(피라미딩 ADD·사다리 leg2) — 마커로만 추적되는 in-flight 주문.
+    for markers in (ledger.pyramid_add_markers, ledger.ladder_leg2_markers):
+        for symbol in sorted(markers):
+            marker = markers[symbol]
+            if marker.cancel_requested:
+                continue   # 멱등 — 이미 취소 요청됨(확정은 ODNO 조회 소관)
+            if marker.broker_order_no is None or marker.org_no is None:
+                # ACK 前 제출 — 취소를 말할 수단이 없다. 마커를 지우면 그 주문이 장부에서 사라지므로
+                # **유지**하고(다음 틱 reconcile 이 운명을 확정) 운영자에게 CRITICAL 로 올린다.
+                unresolved.append(symbol)
+                log.critical(
+                    "halt_scale_in_no_broker_ids",
+                    extra={"symbol": symbol, "halt": halt_reason},
+                )
+                continue
+            try:
+                rt.order_client.cancel(marker.broker_order_no, marker.org_no)
+            except Exception as exc:   # OrderGateError·transport 포함
+                unresolved.append(symbol)
+                log.critical(
+                    "halt_scale_in_cancel_failed",
+                    extra={"symbol": symbol, "odno": marker.broker_order_no,
+                           "halt": halt_reason, "error": str(exc)},
+                )
+            else:
+                markers[symbol] = replace(marker, cancel_requested=True)
+                cancelled.append(symbol)
+                log.critical(
+                    "halt_scale_in_cancel_requested",
+                    extra={"symbol": symbol, "odno": marker.broker_order_no,
+                           "halt": halt_reason},
+                )
+
+    # 3) 로컬 arm(브로커 미제출) 회수 — 주문이 아니므로 취소가 아니라 disarm.
+    reaped = sorted({t.symbol for t in ledger.ladder_triggers.values()})
+    if reaped:
+        ledger.ladder_triggers.clear()
+        log.critical(
+            "halt_ladder_disarmed",
+            extra={"symbols": reaped, "halt": halt_reason, "trigger": KILL_CANCEL_TRIGGER},
+        )
+    if (cancelled or unresolved or reaped) and not ledger.kill_resting_buy_alerted:
+        ledger.kill_resting_buy_alerted = True   # 에피소드당 1회(해소 시 재무장)
+        if alert is not None:
+            alert(
+                f"HALT ({halt_reason}) — STR-15 미체결 BUY 회수: cancel requested "
+                f"{sorted(set(cancelled))}, 운명 미확정(UNKNOWN·신규 진입 차단) "
+                f"{sorted(set(unresolved))}, 사다리 arm 회수 {reaped}. 취소 ACK 는 종결이 아니므로 "
+                f"reconcile 이 ODNO 로 확정할 때까지 해당 심볼의 상태 전이는 보류됩니다. "
+                f"보호 청산(SELL)은 계속 동작합니다."
+            )
+
+
 def _tick_assess(
     rt: OrderRuntime,
     *,
@@ -5698,8 +5930,9 @@ def _tick_assess(
     session_open: bool,
     trading_date: str,
     alert: Callable[[str], None] | None,
+    now: datetime | None = None,
 ) -> AssessPhaseResult:
-    """ASSESS phase (order_tick MTM/daily-loss/drawdown/kill-resting/holiday) — verbatim 추출
+    """ASSESS phase (order_tick MTM/daily-loss/drawdown/kill-resting/stale-stage/holiday)
     (flow/08 분해 step2·byte-identity). ledger 동일 참조로 *_alerted/peak_equity 변형 지속.
     """
     # MTM — mark-to-market daily P&L (realized + unrealized) bridges to the entry RiskEngine and the
@@ -5724,11 +5957,27 @@ def _tick_assess(
         if alert is not None:
             alert(
                 f"daily loss limit breached: daily_pnl_pct={mtm_daily_pnl_pct:.2f}% <= "
-                f"-{rt.risk_engine.params.daily_loss_limit_pct:.2f}% — new entries BLOCKED by "
-                f"RiskEngine; kill switch auto-tripped when AUTO_KILL_ON_BREACH is on (manual reset)"
+                f"-{rt.risk_engine.params.daily_loss_limit_pct:.2f}% — TODAY's new entries are "
+                f"BLOCKED by RiskEngine and resting BUYs are cancelled; the kill switch auto-trips "
+                f"when AUTO_KILL_ON_BREACH is on and RELEASES on the next KR trading day (STR-5). "
+                f"기존 포지션 관리·보호 청산은 계속됩니다."
             )
+        if rt.review_agenda is not None:
+            # STR-5: 일손실 = "회고 항목 자동 생성"(§8). 경고 fan-out 과 같은 에피소드 축(재발=새 항목).
+            rt.review_agenda.record_once(ReviewAgendaRecord(
+                kind=KIND_DAILY_LOSS, source="order",
+                value_pct=mtm_daily_pnl_pct,
+                limit_pct=-rt.risk_engine.params.daily_loss_limit_pct,
+                trading_date=trading_date,
+                detail=(
+                    f"daily P&L {mtm_daily_pnl_pct:.2f}% <= "
+                    f"-{rt.risk_engine.params.daily_loss_limit_pct:.2f}% — entries halted for the day"
+                ),
+            ))
     elif not daily_loss_breached:
         ledger.daily_loss_alerted = False  # cleared -> a fresh re-breach re-alerts
+        if rt.review_agenda is not None:
+            rt.review_agenda.clear(KIND_DAILY_LOSS)
 
     # I. DAILY-LOSS GATE INERT — with no live equity (account_equity <= 0) the daily-loss % cannot
     #    be computed, so _compute_mtm falls back and the breach comparison can never fire: the gate
@@ -5782,9 +6031,11 @@ def _tick_assess(
     #     to 0 (the daily-loss MAJOR-2 lesson applied to the HWM). When the equity is UNTRUSTED — either
     #     account_equity <= 0 (unsourced) OR equity_stale (live source failed while a POSITIVE fallback
     #     is used) — the HWM cannot advance and the % is 0 -> inert, no fabricated mark (the gate_inert /
-    #     equity_stale alerts above already surface a missing/stale equity feed). The breach HARD-BLOCKS
-    #     new entries in the entry RiskEngine; the kill switch is NOT auto-tripped (operator decision)
-    #     and existing positions keep being managed. ``math.isfinite`` guards the HWM against a non-finite
+    #     equity_stale alerts above already surface a missing/stale equity feed). STR-5(`STRATEGY.md`
+    #     §8 대표님 "킬라인은 굳이?"): a breach is a WARNING, not a block — it downsizes new entries to
+    #     0.5x (final_size_multiplier dd 축), fans out an operator alert, and files a review-agenda
+    #     record. The RiskEngine no longer sees this axis and the kill switch is never auto-tripped by
+    #     it; existing positions keep being managed. ``math.isfinite`` guards the HWM against a non-finite
     #     injected equity (e.g. ``--account-equity inf``) poisoning the durable peak (Codex /codex-safety
     #     MINOR). Stale-equity residual RESOLVED (Codex /codex-safety MAJOR, this slice): a STALE positive
     #     fallback no longer advances the HWM nor computes the DD against it (see ``equity_trusted`` below)
@@ -5823,8 +6074,8 @@ def _tick_assess(
     )  # R3-s1 검수 MINOR: 제3 인라인 사본 소거 — 판정은 portfolio_gates 단일
     if dd_breached and not ledger.cumulative_dd_alerted:
         ledger.cumulative_dd_alerted = True
-        log.critical(
-            "cumulative_drawdown_breached",
+        log.warning(
+            "cumulative_drawdown_warning",
             extra={
                 "cumulative_drawdown_pct": cumulative_drawdown_pct,
                 "peak_equity_krw": ledger.peak_equity_krw,
@@ -5833,38 +6084,82 @@ def _tick_assess(
         )
         if alert is not None:
             alert(
-                f"CUMULATIVE DRAWDOWN limit breached: drawdown {cumulative_drawdown_pct:.2f}% from "
-                f"peak {ledger.peak_equity_krw:.0f} KRW (equity {account_equity:.0f}) >= "
-                f"{rt.risk_engine.params.cumulative_drawdown_limit_pct:.2f}% — new entries BLOCKED "
-                f"by RiskEngine; kill switch auto-tripped when AUTO_KILL_ON_BREACH is on (manual "
-                f"reset; existing positions managed normally)"
+                f"CUMULATIVE DRAWDOWN WARNING: drawdown {cumulative_drawdown_pct:.2f}% from peak "
+                f"{ledger.peak_equity_krw:.0f} KRW (equity {account_equity:.0f}) >= "
+                f"{rt.risk_engine.params.cumulative_drawdown_limit_pct:.2f}% — STR-5: 진입은 "
+                f"**차단하지 않습니다**. 신규 진입 사이징이 0.5x 로 줄고 다음 주 회고 의제에 "
+                f"자동 등재됩니다(킬스위치 무접촉)."
             )
+        if rt.review_agenda is not None:
+            # STR-5 §8 "다음 주 회고 강제 의제" — 경고의 유일한 durable 흔적(로그는 retention 대상).
+            rt.review_agenda.record_once(ReviewAgendaRecord(
+                kind=KIND_CUMULATIVE_DRAWDOWN, source="order",
+                value_pct=cumulative_drawdown_pct,
+                limit_pct=rt.risk_engine.params.cumulative_drawdown_limit_pct,
+                trading_date=trading_date,
+                detail=(
+                    f"drawdown {cumulative_drawdown_pct:.2f}% from peak "
+                    f"{ledger.peak_equity_krw:.0f} KRW — sizing 0.5x, entries NOT blocked"
+                ),
+            ))
     elif not dd_breached:
         ledger.cumulative_dd_alerted = False  # recovered below limit -> a fresh re-breach re-alerts
+        if rt.review_agenda is not None:
+            rt.review_agenda.clear(KIND_CUMULATIVE_DRAWDOWN)
 
-    # G-0. KILL SWITCH vs RESTING BUYs (deep-review 2026-06-10 MAJOR): the gate below stops NEW
-    #    submissions, but a previously-submitted resting LIMIT BUY (L1/L2 pullback) is ALREADY at
-    #    the broker and can still fill — new exposure after the red button. Auto-cancel is L3
-    #    (probe-gated cancel/confirm path), so surface it as CRITICAL for the operator to cancel
-    #    manually (HTS). Transition-dedup: alerts once per kill activation while such BUYs rest.
-    if kill_switch_active:
-        resting_buys = sorted({
-            rec.symbol for rec in rt.observe.osm.all_orders()
-            if rec.side is Side.BUY and not rec.is_terminal
-        })
-        if resting_buys and not ledger.kill_resting_buy_alerted:
-            ledger.kill_resting_buy_alerted = True
+    # G-0. KILL / DAILY-LOSS vs RESTING BUYs (STR-15 · codex 계획 감사 S0): the entry gate stops NEW
+    #    submissions, but a previously-submitted resting LIMIT BUY (L1/L2 pullback·사다리 leg) is
+    #    ALREADY at the broker and can still fill — new exposure after the red button. 구 코드는
+    #    "운영자가 HTS 에서 직접 취소하라"는 CRITICAL 만 냈다(무인 방어 공백). 이제 **봇이 전량 취소를
+    #    요청**하고, 취소가 확인되기 전에는 그 주문을 운명 미확정으로 잡아둔다(아래 helper).
+    if kill_switch_active or daily_loss_breached:
+        _cancel_resting_buys_on_halt(
+            rt, ledger,
+            halt_reason="kill_switch_active" if kill_switch_active else "daily_loss_breached",
+            alert=alert,
+        )
+    else:
+        ledger.kill_resting_buy_alerted = False  # 해소 -> 재발동 시 다시 취소·경고
+
+    # G-1. STR-15 §8 시세 stale 단계(5분 경고 / 15분 신규 진입·피라미딩 정지 / 30분 운영자 호출).
+    #    축 = **피드 수준**: "아무 종목이든 마지막으로 가격을 받은 뒤 흐른 시간". 심볼별 나이 축
+    #    (``_note_snapshot_age``·초 단위)은 개별 포지션 관리를 멈추는 촘촘한 backstop 이고, 이쪽은
+    #    "피드가 죽었다"를 잡아 **신규 노출만** 끊는다(청산 무접촉 — StaleStage.blocks_exit=False).
+    #    폴링 수요가 없는 틱(snapshots 빈 dict — 보유도 후보도 없음)은 stale 이 아니라 **무관측**이라
+    #    판정하지 않는다(부재를 stale 로 날조하지 않음). 임계 SSOT = risk/stale_guard.py.
+    feed_stage = StaleStage.FRESH
+    if snapshots and now is not None:
+        # anchor 전진은 **실제로 가격을 받았을 때만** 한다. 구 코드는 ``feed_fresh_at is None``
+        # (= 이 런의 첫 폴링)에도 now 를 심어, 40 분째 죽은 피드로 재기동하면 15 분 동안 FRESH
+        # 를 보고했다(safety-audit S3-5 재기동 fail-OPEN 창). 나이를 모르는 상태는 "신선"이 아니라
+        # **미상**이고, ``stale_stage(None)`` 이 그것을 ENTRY_FROZEN 으로 받는다(청산 무접촉).
+        if any(snap is not None for snap in snapshots.values()):
+            ledger.feed_fresh_at = now
+        _age_min: float | None = (
+            (now - ledger.feed_fresh_at).total_seconds() / 60.0
+            if ledger.feed_fresh_at is not None
+            else None
+        )
+        feed_stage = stale_stage(_age_min)
+        _age_txt = f"{_age_min:.0f}m" if _age_min is not None else "미상(부팅 후 시세 0건)"
+        if feed_stage.needs_operator and not ledger.feed_stale_alerted:
+            ledger.feed_stale_alerted = True
+            log.critical(
+                "quote_feed_stale_operator_call",
+                extra={"stale_minutes": _age_min, "stage": feed_stage.value},
+            )
             if alert is not None:
                 alert(
-                    f"KILL SWITCH active but {len(resting_buys)} non-terminal BUY order(s) are "
-                    f"resting at the broker {resting_buys} — they can STILL FILL (new exposure "
-                    f"after the red button). Cancel them manually (HTS); auto-cancel lands with "
-                    f"the L3 cancel/confirm slice (probe-gated)."
+                    f"QUOTE FEED STALE {_age_txt} (>= {STALE_ALERT_MINUTES}m) — 신규 진입·"
+                    f"피라미딩은 이미 정지 상태이고 보호 청산만 계속 동작합니다. 운영자 확인 필요"
+                    f"(피드/토큰/네트워크)."
                 )
-        elif not resting_buys:
-            ledger.kill_resting_buy_alerted = False  # all resolved -> re-arm for a future episode
-    else:
-        ledger.kill_resting_buy_alerted = False  # released -> a re-activation re-alerts
+        elif feed_stage is StaleStage.FRESH:
+            ledger.feed_stale_alerted = False
+        elif feed_stage.warns and not feed_stage.needs_operator:
+            log.warning(
+                "quote_feed_stale", extra={"stale_minutes": _age_min, "stage": feed_stage.value}
+            )
 
     # B-1-6① 휴장일 인지(진입 전용): is_kr_continuous_session은 요일/시각만 본다 — 공휴일(평일 휴장)에
     # INTRADAY로 오라벨돼 닫힌 시장에 진입 주문을 시도하던 갭. 캘린더가 "휴장 확정(False)"일 때만 닫고,
@@ -5885,12 +6180,13 @@ def _tick_assess(
         mtm_unrealized=mtm_unrealized,
         mtm_daily_pnl_pct=mtm_daily_pnl_pct,
         daily_loss_breached=daily_loss_breached,
-        dd_breached=dd_breached,  # R2-a: 루프층 auto-kill 입력(assess 내부 2945 판정 재사용)
+        dd_breached=dd_breached,  # STR-5: 경고·관측 전용(차단·kill 입력 아님)
         equity_stale=equity_stale,
         cumulative_drawdown_pct=cumulative_drawdown_pct,
         cumulative_drawdown_measurable=_dd_measurable,
         holiday_closed=holiday_closed,
         session_open=session_open,
+        stale_stage=feed_stage,
     )
 
 
@@ -6228,7 +6524,8 @@ def _tick_pyramid_add(
     entry_paused: bool = False,  # B+: 운영자 pause — pyramid ADD(노출 증량) 동결(kill 게이트 대칭)
     session_open: bool,
     daily_loss_breached_flag: bool,
-    dd_breached: bool,
+    # STR-15 §8: 시세 stale >= 15분 = 신규 노출(진입·피라미딩·사다리 leg) 정지. 청산 무접촉.
+    stale_entry_frozen: bool = False,
     account_equity: float,
     working_order_symbols: frozenset[str],
     trading_date: str = "",
@@ -6277,7 +6574,10 @@ def _tick_pyramid_add(
     ).gross_krw
     for symbol in sorted(pyramid_adds):
         intent = pyramid_adds[symbol]
-        # 게이트(진입과 동급·EXIT 과 반대). 순서: kill → 차단기 → session → blocked/external → working.
+        # 게이트(진입과 동급·EXIT 과 반대). 순서: kill → 일손실 → stale → session → blocked/external
+        # → working. 누적 DD 는 **차단 축이 아니다**(STR-5 `STRATEGY.md` §8): 신규 진입도 DD 로 막지
+        # 않으므로 ADD/leg 만 막으면 "가진 계획을 완성하지 않고 새 이름으로 회전"을 유도하는 비대칭이
+        # 된다(safety-audit). 감쇠는 사이저 dd 곱수 0.5×, 기록은 회고 의제 원장이 맡는다.
         reason: str | None = None
         if kill_switch_active:
             reason = "kill_switch_active"
@@ -6285,8 +6585,10 @@ def _tick_pyramid_add(
             reason = "operator_entry_pause"  # B+: 운영자 pause = ADD 보류(측정에서 kill 과 구분)
         elif daily_loss_breached_flag:
             reason = "daily_loss_breached"
-        elif dd_breached:
-            reason = "cumulative_drawdown_breached"
+        elif stale_entry_frozen:
+            # STR-15 §8: 시세 stale >= 15분 = 신규 진입·**피라미딩** 정지(스탑 신호 부재 상태에서
+            # 증량 금지). 청산은 이 게이트를 지나지 않는다.
+            reason = "quote_feed_stale"
         elif not session_open:
             reason = "session_closed"
         elif symbol in ledger.pyramid_add_markers:
@@ -6453,7 +6755,8 @@ def _tick_ladder(
     kill_switch_active: bool,
     session_open: bool,
     daily_loss_breached_flag: bool,
-    dd_breached: bool,
+    # STR-15 §8: 시세 stale >= 15분 = 신규 노출(진입·피라미딩·사다리 leg) 정지. 청산 무접촉.
+    stale_entry_frozen: bool = False,
     account_equity: float,
     working_order_symbols: frozenset[str],
     ladder_params: LadderParams,
@@ -6464,6 +6767,7 @@ def _tick_ladder(
     ordered_symbols: set[str] | None = None,
     candidates_by_key: dict[str, CandidateItem] | None = None,
     fire_gate: Callable[[str, str | None, str], bool] | None = None,
+    now: datetime | None = None,
 ) -> dict[str, LadderLegSubmissionRow]:
     """사다리 leg2 합성 트리거 페이즈 — armed leg2 를 관측가 대조로 체결/앞당김/reap 한다(shadow
     ``consider_plan_key`` 의 leg1-filled 이후 부분과 **판정 동형**·같은 순수 primitive 재사용).
@@ -6609,9 +6913,10 @@ def _tick_ladder(
         # 공유**하되 trigger_ref 입력은 상이(S3-1 정직화): entry veto=watcher trigger_ref, 여기=leg1
         # 계획가(동적 placement 시 leg1 이 구조 레벨이라 원 돌파 트리거보다 낮을 수 있음 →
         # trigger_level_break 는 under-fire 방향 = fail-open). 같은 틱 스냅샷(snap·raw_rvol 단일 소스)
-        # 으로 평가. **소비는 6b(pre-touch reap)·6(B안 로그 스탬프)만** — 터치 체결(5)은 무개입
-        # (fill-before-stop 불변식: 체결을 invalidation 으로 막으면 crash-fill 손실 trade 를 cohort
-        # 에서 삭제해 상방 편향). F2(grok/codex S2): 후보 lookup = 이 트리거의 (symbol, strategy_id)
+        # 으로 평가. 소비는 6b(pre-touch reap)·6(B안 로그 스탬프)에 더해 **5(터치 체결)의 verdict
+        # 게이트**(STR-19 1단계)다 — 구 규약은 상방 편향(crash-fill 손실 trade 가 cohort 에서
+        # 사라짐)을 이유로 터치 체결에 무개입이었으나, 보류는 arm 을 지우지 않아 편향이 삭제가
+        # 아니라 지연이 되고 보류 사유가 deny 원장에 남는다. F2(grok/codex S2): 후보 lookup = 이 트리거의 (symbol, strategy_id)
         # 복합키 — 같은 심볼 공존 setup 의 타 후보(무효화 토큰·기하) 오주입 차단. 키 미존재(스캔 드랍/
         # 전략 불일치/미배선 None) = 게이트 skip = fail-open(tri-state honest-skip 정합). trigger_ref:
         # breakout-family 리테스트 사다리는 leg1 == 돌파 트리거(build_retest_ladder_plan
@@ -6659,11 +6964,55 @@ def _tick_ladder(
                     reason="forecast_exit_block_leg2", qty=trig.leg2_qty,
                 )
                 continue
+            # STR-19 1단계(대표님 2026-09-15): leg 발화는 **그 시점 시나리오 판정이 YES 일 때만**
+            # 한다. 계획이 살아 있다는 것과 "지금 이 자리에 더 태워도 되는가"는 다른 질문이고,
+            # 논지가 깨진 뒤(WATCH/DISCARD) 계획대로 물타는 것이 사다리가 무너지는 전형이다.
+            # **보류이지 취소가 아니다** — arm 은 남고 다음 틱이 같은 기준으로 다시 판정한다.
+            # 측정 편향 표기: 구 규약은 "체결을 invalidation 으로 막으면 crash-fill 손실 trade 가
+            # cohort 에서 사라져 상방 편향"이라 터치 체결에 무개입이었다. 보류는 그 leg 를 장부에서
+            # 지우지 않으므로(다음 틱 재판정) 편향은 **지연**으로 바뀌지만 0 은 아니다 — 보류 사유를
+            # deny 원장에 각인해 사후에 그 편차를 셀 수 있게 한다.
+            _leg_verdict, _leg_reason = decide_scenario_verdict(
+                _inval,
+                reached_zone=True,      # 여기 도달 = 계획가 터치
+                expired=bool(_cand is not None and _cand.expires_at)
+                and is_expired(_cand.expires_at, now),
+                grade=None,             # 이 페이즈는 등급을 산출하지 않는다(미상 — 날조 금지)
+            )
+            if _leg_verdict is not ScenarioVerdict.YES:
+                _hold_reason = f"ladder_leg_held_verdict_{_leg_verdict.value}"
+                log.warning(
+                    "ladder_leg_held_by_verdict",
+                    extra={"symbol": symbol, "rung": "leg2", "verdict": _leg_verdict.value,
+                           "verdict_reason": _leg_reason, "price": price,
+                           "leg_price": trig.leg2_price},
+                )
+                if rt.deny_ledger is not None:
+                    rt.deny_ledger.record(build_deny_record(
+                        symbol=symbol,
+                        trading_date=trading_date,
+                        source="order",
+                        action="BLOCK",
+                        reason=_hold_reason,
+                        playbook=trig.strategy_id,
+                        would_trigger=True,
+                        features={"ladder_rung": "leg2", "verdict": _leg_verdict.value,
+                                  "verdict_reason": _leg_reason,
+                                  "invalidation_fired": (
+                                      list(_inval.fired) if _inval is not None else []
+                                  )},
+                    ))
+                submissions[symbol] = LadderLegSubmissionRow(
+                    symbol=symbol, submitted=False, action="hold",
+                    reason=_hold_reason, qty=trig.leg2_qty,
+                )
+                continue
             row = _submit_ladder_leg2(
                 runtime, rt, symbol=symbol, trig=trig, price=price, add_qty=trig.leg2_qty,
                 action="leg2_fill", managed=managed, base_gross=base_gross, ledger=ledger,
                 kill_switch_active=kill_switch_active, session_open=session_open,
-                daily_loss_breached_flag=daily_loss_breached_flag, dd_breached=dd_breached,
+                daily_loss_breached_flag=daily_loss_breached_flag,
+                stale_entry_frozen=stale_entry_frozen,
                 account_equity=account_equity, blocked=blocked, external=external,
                 working_order_symbols=working_order_symbols, trading_date=trading_date,
                 persist_state=persist_state, alert=alert,
@@ -6733,7 +7082,8 @@ def _tick_ladder(
                     runtime, rt, symbol=symbol, trig=trig, price=price, add_qty=qty_early,
                     action="leg2_early", managed=managed, base_gross=base_gross, ledger=ledger,
                     kill_switch_active=kill_switch_active, session_open=session_open,
-                    daily_loss_breached_flag=daily_loss_breached_flag, dd_breached=dd_breached,
+                    daily_loss_breached_flag=daily_loss_breached_flag,
+                    stale_entry_frozen=stale_entry_frozen,
                     account_equity=account_equity, blocked=blocked, external=external,
                     working_order_symbols=working_order_symbols, trading_date=trading_date,
                     persist_state=persist_state, alert=alert,
@@ -6768,7 +7118,8 @@ def _submit_ladder_leg2(
     kill_switch_active: bool,
     session_open: bool,
     daily_loss_breached_flag: bool,
-    dd_breached: bool,
+    # STR-15 §8: 시세 stale >= 15분 = 신규 노출(진입·피라미딩·사다리 leg) 정지. 청산 무접촉.
+    stale_entry_frozen: bool = False,
     account_equity: float,
     blocked: frozenset[str],
     external: frozenset[str],
@@ -6793,15 +7144,16 @@ def _submit_ladder_leg2(
     if ordered_symbols is None:
         ordered_symbols = set()  # F-2: 구 호출부/단독 테스트 — 로컬(byte-identical)
     position = managed[position_key]
-    # 게이트(진입과 동급·EXIT 과 반대·피라미딩 ADD 동형). 순서: kill → 차단기 → session → blocked/external →
-    # working → marker_pending → gross.
+    # 게이트(진입과 동급·EXIT 과 반대·피라미딩 ADD 동형). 순서: kill → 일손실 → stale → session →
+    # blocked/external → working → marker_pending → gross. 누적 DD 는 차단 축이 아니다(STR-5 — 위
+    # ``_tick_pyramid_add`` 와 같은 이유·같은 규칙).
     reason: str | None = None
     if kill_switch_active:
         reason = "kill_switch_active"
     elif daily_loss_breached_flag:
         reason = "daily_loss_breached"
-    elif dd_breached:
-        reason = "cumulative_drawdown_breached"
+    elif stale_entry_frozen:
+        reason = "quote_feed_stale"  # STR-15 §8: stale >= 15분 = 사다리 leg(신규 노출) 정지
     elif not session_open:
         reason = "session_closed"
     elif symbol in ledger.ladder_leg2_markers:
@@ -7227,16 +7579,23 @@ def order_tick(
         account_equity=account_equity, daily_pnl_pct=daily_pnl_pct,
         live_equity=live_equity, kill_switch_active=kill_switch_active,
         session_open=session_open, trading_date=trading_date, alert=alert,
+        now=effective_now,  # STR-15: 피드 stale 단계(5/15/30분) 판정의 벽시계
     )
     mtm_unrealized = assess_phase.mtm_unrealized
     mtm_daily_pnl_pct = assess_phase.mtm_daily_pnl_pct
     daily_loss_breached = assess_phase.daily_loss_breached
-    dd_breached = assess_phase.dd_breached  # R2-a: 루프층 auto-kill 트리거(report 로 전달)
+    dd_breached = assess_phase.dd_breached  # STR-5: 경고·관측 전용(report 로 전달)
     equity_stale = assess_phase.equity_stale
     cumulative_drawdown_pct = assess_phase.cumulative_drawdown_pct
     cumulative_drawdown_measurable = assess_phase.cumulative_drawdown_measurable
     holiday_closed = assess_phase.holiday_closed
     session_open = assess_phase.session_open
+    # STR-15 §8: 시세 stale 15분 이상이면 **신규 노출만** 끊는다. 진입은 RiskEngine 의 기존
+    # DATA_STALE_OR_CORRUPT hard block 을 그대로 재사용하고(data_quality 축 승격), 피라미딩·사다리
+    # leg 는 자기 게이트에서 막는다. 청산·보호 스톱은 어느 쪽도 지나지 않는다(EXIT-always-allowed).
+    stale_stage_now = assess_phase.stale_stage
+    if stale_stage_now.blocks_entry and data_quality_status not in ("STALE", "CORRUPT"):
+        data_quality_status = "STALE"
 
     # M-4 피라미딩 ADD 제출 페이즈 — PROTECT 가 캡처한 ADD intent 에 진입-리스크 게이트(kill/차단기/session/
     # gross notional/working) 를 적용해 추가 BUY 를 제출한다(ASSESS 뒤 = daily-loss/DD/session 확정 후).
@@ -7247,7 +7606,8 @@ def order_tick(
         external=external, blocked=blocked, snapshots=snapshots, ledger=ledger,
         kill_switch_active=kill_switch_active, entry_paused=entry_paused,
         session_open=session_open,
-        daily_loss_breached_flag=daily_loss_breached, dd_breached=dd_breached,
+        daily_loss_breached_flag=daily_loss_breached,
+        stale_entry_frozen=stale_stage_now.blocks_pyramiding,  # STR-15 §8 stale >= 15분
         account_equity=account_equity, working_order_symbols=working_order_symbols,
         trading_date=trading_date, persist_state=persist_state, alert=alert,
         ordered_symbols=ordered_symbols,  # F-2: 크로스-페이즈 직렬화(게이트+기록)
@@ -7270,10 +7630,12 @@ def order_tick(
         managed=managed, holdings=holdings, external=external, blocked=blocked,
         snapshots=snapshots, ledger=ledger, kill_switch_active=kill_switch_active,
         session_open=session_open, daily_loss_breached_flag=daily_loss_breached,
-        dd_breached=dd_breached, account_equity=account_equity,
+        stale_entry_frozen=stale_stage_now.blocks_pyramiding,
+        account_equity=account_equity,
         working_order_symbols=working_order_symbols, ladder_params=ladder_p, reap_params=reap_p,
         trading_date=trading_date, persist_state=persist_state, alert=alert,
         ordered_symbols=ordered_symbols,  # F-2: 크로스-페이즈 직렬화(게이트+기록)
+        now=effective_now,  # STR-19: leg verdict 게이트의 TTL 축(이 틱의 결정 클럭)
         # W1-C2 F2: pre-touch 셋업 무효화 게이트 입력 — (symbol, strategy_id) 복합키 맵(공존 setup 이
         # 각자 자기 후보로만 판정·타 후보 오주입 차단). 파생 SSOT = shadow 와 공유 setup_candidate_map.
         candidates_by_key=setup_candidate_map(candidates),
@@ -7380,7 +7742,8 @@ def order_tick(
         mtm_realized_krw=ledger.realized_pnl_krw,
         daily_pnl_pct=mtm_daily_pnl_pct,
         daily_loss_breached=daily_loss_breached,
-        dd_breached=dd_breached,  # R2-a: 루프층 auto-kill 근거(관측성)
+        dd_breached=dd_breached,  # STR-5: 경고·관측 전용(차단·kill 입력 아님)
+        stale_stage=stale_stage_now,  # STR-15 §8 피드 stale 단계(관측성)
         equity_source_stale=equity_stale,  # C8: 지속 PAUSE 관측(형제 차단기와 동일 표면)
         cumulative_drawdown_pct=cumulative_drawdown_pct,
         peak_equity_krw=ledger.peak_equity_krw,
@@ -7692,27 +8055,45 @@ def run_order_loop(
                 progress=lambda n=n: _pulse(n),  # F-6: 진행 심장(틱번호 조기 바인딩·스로틀은 pulse 내부)
             )
         )
-        # R2-a AUTO-KILL ON BREACH (F1 무인 방어 공백 폐쇄): a daily-loss OR cumulative-drawdown breach
-        # this tick trips the GLOBAL kill switch so NEW entries freeze from the NEXT tick (read_active at
-        # the top of the loop re-reads the file). KillSwitch.activate is idempotent (a fresh reader that
-        # loads ACTIVE returns early — no re-write) and writes atomically to the SAME path read_active
-        # reads, so this is the natural round-trip: breach → activate writes → next tick read_active True.
+        # R2-a AUTO-KILL ON BREACH (F1 무인 방어 공백 폐쇄): a DAILY-LOSS breach this tick trips the
+        # GLOBAL kill switch so NEW entries freeze from the NEXT tick (read_active at the top of the
+        # loop re-reads the file). KillSwitch.activate is idempotent (a fresh reader that loads ACTIVE
+        # returns early — no re-write) and writes atomically to the SAME path read_active reads, so
+        # this is the natural round-trip: breach → activate writes → next tick read_active True.
         # Exits are NEVER gated by the kill switch (evaluate_gate EXIT is unconditional), so this only
-        # freezes entries — the protective/synthetic-stop SELL keeps running. Release is MANUAL only
-        # (KillSwitch.deactivate) — intentionally cumbersome. Opt-in: default off leaves behaviour
-        # unchanged; main injects env AUTO_KILL_ON_BREACH (default true, prior-first — paper onward).
+        # freezes entries — the protective/synthetic-stop SELL keeps running.
+        # STR-5(`STRATEGY.md` §8 대표님 "그날만 멈추고 경고음"): ①누적 DD 는 더 이상 트립하지 않는다
+        # (경고 + 사이징 0.5× + 회고 의제) ②일손실 트립은 **다음 KR 거래일 개장 시각 자동 해제** —
+        # 그 시각(UTC)을 kill 파일에 각인하고 그때부터 스위치가 INACTIVE 를 보고한다. 날짜가 아니라
+        # 시각인 이유: 달력일 기준이면 00:00 KST = 전날 11:00 ET 라 같은 kill 파일을 읽는 US 레인이
+        # 미국 정규장 한가운데서 풀렸다(safety-audit S3-6). 거래일·시각을 모르면(캘린더 미상) 날조하지
+        # 않고 무기한(수동 해제)으로 잠근다. 수동 트립은 종전대로 무기한.
+        # Opt-in: default off leaves behaviour unchanged; main injects env AUTO_KILL_ON_BREACH
+        # (default true, prior-first — paper onward).
         # The write is fail-soft: a kill-file write error must never crash the trading loop (the
         # RiskEngine already hard-blocks entries on the breach, and the alert already fired in assess).
         if auto_kill_on_breach and kill_switch_path is not None:
             _tick_report = reports[-1]
             _kill_reason: str | None = None
+            _kill_release_at: str | None = None
             if _tick_report.daily_loss_breached:
                 _kill_reason = f"auto:daily_loss_breach({_tick_report.daily_pnl_pct:.1f}%)"
-            elif _tick_report.dd_breached:
-                _kill_reason = f"auto:drawdown_breach({_tick_report.cumulative_drawdown_pct:.1f}%)"
+                # 기준일 = 지금의 KR 캘린더 날짜(틱이 방금 끝난 시점) — 해제는 그 **다음 거래일 개장**.
+                _breach_date = market_trading_date("KR")
+                _release_day = add_trading_days(KR_MARKET, _breach_date, 1)
+                _kill_release_at = (
+                    release_at_market_open("KR", _release_day) if _release_day else None
+                )
+                if _kill_release_at is None:
+                    log.warning(
+                        "auto_kill_release_time_unknown",
+                        extra={"trading_date": _breach_date, "action": "manual_release_only"},
+                    )
             if _kill_reason is not None:
                 try:
-                    KillSwitch(kill_switch_path).activate(_kill_reason)
+                    KillSwitch(kill_switch_path).activate(
+                        _kill_reason, auto_release_at=_kill_release_at
+                    )
                 except OSError as exc:
                     log.critical("auto_kill_write_failed", extra={"error": repr(exc)})
                     if alert is not None:

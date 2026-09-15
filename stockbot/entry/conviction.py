@@ -1,4 +1,4 @@
-"""Graded conviction — 결정론 5축 점수 → A/B/C 등급 + 리스크 배수 (flow/13 S00 P2-1).
+"""Graded conviction — 결정론 3축 점수 → A/B/C 등급 + 리스크 배수 (flow/13 S00 P2-1 · STR-17).
 
 **prior-first**([[feedback-kill-measure-first-20260702]]): 등급 임계·배수는 문헌 prior
 (`flow/13_strategies/S00_common/research/02`: Qullamaggie envelope 0.25~1%·실무 스프레드 2~4배·
@@ -12,6 +12,12 @@
   0-fill). C급 = scout floor(0.5x)로 진입해 표본을 계속 생산(死의 나선 차단·research 01).
 - 이 모듈은 **등급 축만** 소유한다. 사이징 곱수 체인(vol·regime·overheat·rr·dd·streak)은
   STR-14 로 ``shared/quant/risk_sizer.final_size_multiplier`` 단일 함수가 소유한다.
+- **셋업 질 재료는 플레이북 점수 한 곳에서만 센다**(safety-audit S2 이중계상): 구 6축의
+  ①confluence(지지 두께)·③종목 추세·⑤섹터 RS 는 셋 다 ``playbook_score`` 채점 축의 재료
+  (지지상태/지지두께·추세·주도력·섹터RS)와 같은 사실이었다. 같은 사실을 두 번 더하면 점수가
+  부풀어 A 등급이 남발되고(A>=3 을 셋업 질 하나로 채울 수 있었다) 등급→사이징 배수가 그만큼
+  과대해진다. 이제 셋업 질은 ``playbook_tier`` 하나로 들어오고, 나머지는 **그 채점이 보지 않는
+  독립 사실**만 남긴다: 진입 시점 수급(rvol)과 진입 자리의 추격 여부(extension).
 - 순수 함수 — order_loop 과 shadow(observe)가 **같은 함수**를 소비(parity 단일 소스·미러 금지).
 """
 from __future__ import annotations
@@ -21,23 +27,17 @@ from dataclasses import dataclass
 
 from stockbot.entry.activation.rvol_band import RvolBand
 from stockbot.shared.contracts.candidate_schema import CandidateItem
+from stockbot.shared.quant.candidate_grade import playbook_score_cut
 from stockbot.strategies.strategy_spec import resolve_strategy, select_primary_playbook
-
-# 종목 추세 태그(trend_state_engine·adapters/cohort.py votes 리터럴과 정합 — 드리프트 가드 테스트).
-_TAG_TREND_UP = "STOCK_TREND_UPTREND"
-_TAG_TREND_DOWN = "STOCK_TREND_DOWNTREND"
-# I3(2026-07-14) 강섹터x승자 축 — sector_rs_vote 가 각인하는 SECTOR_LEADING/LAGGING(momentum.py:17-20)
-# 를 로컬 리터럴로(trend 태그 패턴 동일·import 결합 회피). 선도섹터=+1·후행섹터=-1(O'Neil "선도그룹의
-# 선도주"·Asness-Moskowitz-Pedersen 2013 섹터로테이션 — sector_rs.py docstring 근거). 부재=0(honest).
-_TAG_SECTOR_LEADING = "SECTOR_LEADING"
-_TAG_SECTOR_LAGGING = "SECTOR_LAGGING"
 
 
 @dataclass(frozen=True)
 class ConvictionParams:
     """등급 임계·배수 (전부 env 노출 — prior, shadow 조정 대상).
 
-    ``grade_a_min``/``grade_b_min`` = 5축 합산 점수 경계(A >= a_min > B >= b_min > C).
+    ``grade_a_min``/``grade_b_min`` = 3축 합산 점수 경계(A >= a_min > B >= b_min > C).
+    만점 = playbook_tier 2 + rvol 1 = **3** 이므로 A 는 "플레이북 점수 상위 tier + rvol 확인 +
+    추격 아님"을 동시에 만족해야 한다(구 6축은 셋업 질만으로 A 가 났다).
     ``risk_mult_*`` = 등급→리스크 배수(research 02 prior: A=1.5/B=1.0/C=0.5 — base risk 0.5% 기준
     0.75/0.5/0.25% = Qullamaggie envelope 내). 단조 A>=B>=C 를 boot 에서 강제(역전=구성 오류)."""
 
@@ -46,8 +46,10 @@ class ConvictionParams:
     risk_mult_a: float = 1.5
     risk_mult_b: float = 1.0
     risk_mult_c: float = 0.5
-    confluence_min_count: int = 2        # 지지 zone 에 겹친 독립 지지 수 >= 이면 +1
-    extension_bonus_max_pct: float = 1.0   # 트리거 레벨 대비 확장 <= 1% = 정확한 자리 +1
+    # 플레이북 점수 tier 경계. 하단은 등급 커널의 적중 컷(``playbook_score_cut()``)과 **같은 값**을
+    # 읽으므로 여기 없고, 상단만 파라미터다: 컷의 중간(50)과 만점(100) 사이 75 = "이 셋업 기준
+    # 상위권". 발명한 비율이라 **미검증 prior ``[U]``** 이며 재교정은 ``PLAN.md`` MEA-12 소관이다.
+    playbook_tier2_min: float = 75.0
     extension_penalty_min_pct: float = 2.5  # > 2.5% = 추격 -1 (O'Neil 5%·chase 3% 안쪽 보수)
 
     def __post_init__(self) -> None:
@@ -67,25 +69,37 @@ class ConvictionParams:
                 "risk multipliers must be monotone A >= B >= C, got "
                 f"{self.risk_mult_a}/{self.risk_mult_b}/{self.risk_mult_c}"
             )
-        if not (
-            math.isfinite(self.extension_bonus_max_pct)
-            and math.isfinite(self.extension_penalty_min_pct)
-            and self.extension_penalty_min_pct > self.extension_bonus_max_pct
-        ):
+        if not (math.isfinite(self.extension_penalty_min_pct)
+                and self.extension_penalty_min_pct > 0):
             raise ValueError(
-                "extension bands must satisfy penalty_min > bonus_max, got "
-                f"{self.extension_penalty_min_pct} <= {self.extension_bonus_max_pct}"
+                "extension_penalty_min_pct must be finite > 0, got "
+                f"{self.extension_penalty_min_pct!r}"
+            )
+        if not (math.isfinite(self.playbook_tier2_min)
+                and 0.0 <= self.playbook_tier2_min <= 100.0):
+            raise ValueError(
+                f"playbook_tier2_min must be a finite 0~100 score, got "
+                f"{self.playbook_tier2_min!r}"
+            )
+        if self.playbook_tier2_min < playbook_score_cut():
+            # tier2 가 tier1 컷보다 낮으면 등급이 뒤집힌다(점수가 낮을수록 높은 tier).
+            raise ValueError(
+                f"playbook_tier2_min({self.playbook_tier2_min}) must be >= "
+                f"playbook_score_cut({playbook_score_cut()})"
             )
 
 
 @dataclass(frozen=True)
 class ConvictionGrade:
-    """등급 판정 결과 — ``inputs`` = 축별 점수 분해(측정 스탬프·조정 근거 데이터)."""
+    """등급 판정 결과 — ``inputs`` = 축별 점수 분해(측정 스탬프·조정 근거 데이터).
+
+    축 기여 범위: ``playbook_tier`` 0/+1/+2 · ``rvol`` 0/+1 · ``extension`` 0/-1.
+    """
 
     grade: str              # "A" / "B" / "C"
     score: int
     risk_multiplier: float
-    inputs: dict[str, int]  # 축 이름 -> 그 축의 점수 기여(-1/0/+1)
+    inputs: dict[str, int]  # 축 이름 -> 그 축의 점수 기여
 
 
 def grade_entry(
@@ -96,44 +110,42 @@ def grade_entry(
     rvol_band: str | None,
     params: ConvictionParams | None = None,
 ) -> ConvictionGrade:
-    """5축 결정론 점수 → 등급(**종목 셋업 질만** — 시장 레짐은 사이징 최종배수
+    """3축 결정론 점수 → 등급(**종목 셋업 질만** — 시장 레짐은 사이징 최종배수
     ``shared/quant/risk_sizer.final_size_multiplier`` 가 전담, grade 축과 이중계상 금지).
-    전 입력이 이미 계산되는 실존 신호(원칙 A — plan §P2-1 표):
 
-    ①레벨 confluence(``key_levels.support_zone_count``) ②rvol 밴드(activation ``rvol_band``)
-    ③종목 추세(``engine_votes`` STOCK_TREND_*) ④확장도(진입가 vs 트리거 레벨 %) ⑤강섹터(``engine_votes``
-    SECTOR_LEADING/LAGGING — I3 강섹터x승자·grade_a_min 이 애초 5축 기준이라 이 축이 설계 완성). 부재 신호 = 0점.
+    ① ``playbook_tier`` — 셋업 질 **단일 창구**(STR-17 ``candidate.playbook_score``):
+       컷(``playbook_score_cut()``) 미만 0 · 컷 이상 +1 · ``playbook_tier2_min``(75 ``[U]``) 이상
+       +2. 점수 부재(채점 가능한 플레이북 없음·구파일)는 **0점**(honest-absent — 결측을 벌점으로
+       날조하지 않는다).
+    ② ``rvol`` — activation ``rvol_band`` 가 CONFIRMED 면 +1. 진입 **시점 수급**이라 후보 파일을
+       채점한 플레이북 점수가 보지 못한 사실이다(스캔 시점 ≠ 진입 시점).
+    ③ ``extension`` — 진입가가 트리거 레벨 대비 ``extension_penalty_min_pct`` 를 넘게 벌어졌으면
+       -1(추격). 진입 **자리**의 사실이고 후보 채점 축이 아니다. 보너스(+1)는 두지 않는다 —
+       "정확한 자리"는 플레이북 점수의 근접 축이 이미 센다.
 
-    ⚠️§3-J latent: activation ``SectorAlignmentCondition``(conditions.py:181)이 sector_score 를 소비하나
-    현재 placeholder(None/50)로 inert. 향후 sector_score 실배선 시 이 conviction 축과 이중계상 위험 →
-    그 때 SectorAlignment 를 soft 강등/제거(entry P3 판정). 섹터=종목의 횡단면 속성(어느 섹터·그 섹터 강세)
-    이라 '종목 셋업 질' 계약 정합(시장-wide 레짐 아님·이중계상 없음).
+    구 6축(confluence·trend·sector 포함)에서 셋을 뺀 이유는 모듈 도크스트링 참조: 셋 다
+    ``playbook_score`` 채점 축의 재료와 같은 사실이라 같은 셋업 질이 두 번 계상됐다.
+
+    플레이북 점수가 사이징에 닿는 경로는 등급 → ``risk_multiplier`` → ``final_size_multiplier`` 의
+    ``grade_mult`` 하나뿐이다(별도 곱수 금지 — §3-4 레짐 이중계상 금지와 같은 규율).
     """
     p = params or ConvictionParams()
     inputs: dict[str, int] = {}
 
-    szc = candidate.key_levels.support_zone_count
-    inputs["confluence"] = 1 if (szc is not None and szc >= p.confluence_min_count) else 0
+    # ① 셋업 질 단일 창구 — 플레이북 점수 tier(0 / +1 / +2).
+    pb_score = candidate.playbook_score
+    tier = 0
+    if pb_score is not None and math.isfinite(pb_score):
+        if pb_score >= p.playbook_tier2_min:
+            tier = 2
+        elif pb_score >= playbook_score_cut():
+            tier = 1
+    inputs["playbook_tier"] = tier
 
+    # ② 진입 시점 수급(스캔 시점 채점이 보지 못한 사실).
     inputs["rvol"] = 1 if rvol_band == RvolBand.CONFIRMED.value else 0
 
-    votes = set(candidate.engine_votes)
-    if _TAG_TREND_UP in votes:
-        inputs["trend"] = 1
-    elif _TAG_TREND_DOWN in votes:
-        inputs["trend"] = -1
-    else:
-        inputs["trend"] = 0
-
-    # ⑤강섹터x승자(I3): 선도섹터=+1·후행섹터=-1·미분류=0. sector_rs_vote 가 각인(SECTOR_LEADING/LAGGING
-    # 상호배타). 종목 셋업 질(횡단면 섹터강세)이라 grade 축 정합·레짐 이중계상 아님(위 docstring §3-J).
-    if _TAG_SECTOR_LEADING in votes:
-        inputs["sector"] = 1
-    elif _TAG_SECTOR_LAGGING in votes:
-        inputs["sector"] = -1
-    else:
-        inputs["sector"] = 0
-
+    # ③ 진입 자리 — 추격이면 -1. 보너스는 없다(근접은 플레이북 점수 축 소관).
     ext = 0
     if (
         trigger_level is not None
@@ -142,9 +154,7 @@ def grade_entry(
         and math.isfinite(entry_price)
     ):
         ext_pct = (entry_price - trigger_level) / trigger_level * 100.0
-        if ext_pct <= p.extension_bonus_max_pct:
-            ext = 1
-        elif ext_pct > p.extension_penalty_min_pct:
+        if ext_pct > p.extension_penalty_min_pct:
             ext = -1
     inputs["extension"] = ext
 
@@ -173,9 +183,8 @@ def load_conviction_params(settings) -> ConvictionParams:
         risk_mult_a=settings.get_float("GRADE_RISK_MULT_A", d.risk_mult_a),
         risk_mult_b=settings.get_float("GRADE_RISK_MULT_B", d.risk_mult_b),
         risk_mult_c=settings.get_float("GRADE_RISK_MULT_C", d.risk_mult_c),
-        confluence_min_count=settings.get_int("CONVICTION_CONFLUENCE_MIN", d.confluence_min_count),
-        extension_bonus_max_pct=settings.get_float(
-            "CONVICTION_EXT_BONUS_MAX_PCT", d.extension_bonus_max_pct
+        playbook_tier2_min=settings.get_float(
+            "CONVICTION_PLAYBOOK_TIER2_MIN", d.playbook_tier2_min
         ),
         extension_penalty_min_pct=settings.get_float(
             "CONVICTION_EXT_PENALTY_MIN_PCT", d.extension_penalty_min_pct

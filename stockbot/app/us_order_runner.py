@@ -9,7 +9,8 @@ execute/plan.md). V2 postmortem(rt_cd=0 을 체결로 오인 → -15.9% DD)을 �
 틱 순서(KR 미러·researcher 2026-07-13 지도):
   1. SYNC/reconcile — ccnl 체결 델타 → OSM+현금원장+포지션, nccs 미체결 대조 → UNKNOWN, ccnl 진실로
      resolve(F4 cum 정합). 발주 응답이 아니라 **여기서만** FILL 이 흘러든다(postmortem).
-  2. ASSESS — 실계좌 잔고 없이 원장 equity 로 daily-loss(anchor 분모)·DD(HWM) breach 판정(파일 미접촉).
+  2. ASSESS — 실계좌 잔고 없이 원장 equity 로 daily-loss(anchor 분모) breach + DD(HWM) **경고** 판정
+     (파일 미접촉). STR-5: DD 는 진입을 막지 않는다 — 경고 + 회고 의제 원장(KR 과 같은 단일 규칙).
   3. MANAGE/EXIT — 합성 stop(시장가 매도 부재 → marketable limit)·target·time-stop 매도 + 무효화된
      resting BUY 취소. 청산은 kill/breach 로 게이트하지 않음(EXIT-always 불변식).
   4. ENTRY — kill/breach/BLOCKING 없고 BP 충분하면 시나리오 등록 → churn 게이트 → resting BUY limit 제출.
@@ -43,7 +44,11 @@ from stockbot.execution.us_order_query import (
 from stockbot.execution.us_order_state import UsOrderEvent, UsOrderState, UsOrderStateMachine
 from stockbot.execution.us_shadow_book import market_from_excd
 from stockbot.learning.us_trade_journal import UsTradeJournalWriter
-from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.markets.us.calendar.us_calendar import (
+    US_MARKET,
+    UsTradingCalendar,
+    add_trading_days,
+)
 from stockbot.markets.us.calendar.us_session import UsSessionPhase
 from stockbot.markets.us.sources.kis_us_quote_feed import fetch_us_quote
 from stockbot.markets.us.us_cost_model import (
@@ -54,7 +59,13 @@ from stockbot.markets.us.us_cost_model import (
 )
 from stockbot.markets.us.us_market_clock import us_phase
 from stockbot.portfolio.us_cash_ledger import UsCashLedger
-from stockbot.risk.kill_switch import KillSwitch, read_active
+from stockbot.risk.kill_switch import KillSwitch, read_active, release_at_market_open
+from stockbot.risk.review_agenda import (
+    KIND_CUMULATIVE_DRAWDOWN,
+    ReviewAgendaLedger,
+    ReviewAgendaRecord,
+)
+from stockbot.risk.risk_engine import load_portfolio_risk_limits
 from stockbot.scenario.us_scenario import UsShadowSizing, build_us_scenarios
 from stockbot.shared.contracts.candidate_schema import parse_candidate_file
 from stockbot.shared.contracts.trade_journal import (
@@ -479,11 +490,36 @@ def _apply_sell_fill(
         ))
 
 
+def us_live_risk_limits(settings: Any) -> tuple[float, float]:
+    """LIVE-10: US 실주문 러너의 (일손실, 누적 DD) 임계 — **KR 과 같은 ``RiskParams`` SSOT**.
+
+    구 코드는 ``US_LIVE_DAILY_LOSS_PCT``(3%)·``US_LIVE_MAX_DD_PCT``(10%)라는 US 전용 env 로 KR
+    (2%/8%)과 다른 한도를 썼다. `STRATEGY.md` §1 이 KR·US 를 **단일 장부**로 규정한 뒤로 이 이원화는
+    "한 계좌에 한도가 둘"이라 드리프트 자체가 결함이다 — 같은 로더
+    (``risk.risk_engine.load_portfolio_risk_limits``·env ``DAILY_LOSS_LIMIT_PCT``/
+    ``CUMULATIVE_DRAWDOWN_LIMIT_PCT``)를 KR shadow·US shadow 와 함께 읽는다.
+
+    반환은 **fraction**(0.02 / 0.08) — ``UsCashLedger.daily_loss_pct``/``drawdown_pct`` 가 fraction
+    축이라 %를 그대로 비교하면 100배 느슨해진다(구 코드도 /100.0 했다).
+    """
+    limits = load_portfolio_risk_limits(settings)
+    return (
+        limits.daily_loss_limit_pct / 100.0,
+        limits.cumulative_drawdown_limit_pct / 100.0,
+    )
+
+
 def _assess(
     ledger: UsCashLedger, state: UsOrderRunnerState, marks: dict[str, float],
     *, trading_date: str, daily_loss_pct: float, max_dd_pct: float,
 ) -> dict:
-    """step2: 원장 equity 로 daily-loss(anchor)·DD(HWM) breach 판정. 파일 미접촉(계산+플래그만·KR 동형)."""
+    """step2: 원장 equity 로 daily-loss(anchor) breach·누적 DD(HWM) **경고** 판정. 파일 미접촉.
+
+    STR-5(`STRATEGY.md` §8 대표님 "킬라인은 굳이?"): 누적 DD 는 **차단이 아니라 경고**다 — KR
+    RiskEngine 이 그 hard block 을 버렸는데(``HardBlockCode.CUMULATIVE_DRAWDOWN_LIMIT_REACHED``
+    삭제) US 만 차단·auto-kill 로 남기면 같은 계좌·단일 장부에 한도가 둘이 된다(safety-audit S2-2:
+    8~10% 구간 미국 조정장에서 US 레인만 무기한 정지). ``breach`` = **일손실 축 전용**이고 DD 는
+    ``dd_warn`` 으로만 나간다(진입 게이트·auto-kill 입력 아님 — 경고 + 회고 의제 원장)."""
     def mark_fn(sym: str) -> float | None:
         return marks.get(sym)
     equity = ledger.equity_usd(mark_fn)
@@ -494,10 +530,13 @@ def _assess(
     breach_reason = ""
     if dl >= daily_loss_pct > 0:
         breach_reason = f"daily_loss {dl*100:.2f}% >= {daily_loss_pct*100:.2f}%"
-    elif dd >= max_dd_pct > 0:
-        breach_reason = f"drawdown {dd*100:.2f}% >= {max_dd_pct*100:.2f}%"
+    dd_warn_reason = ""
+    if dd >= max_dd_pct > 0:
+        dd_warn_reason = f"drawdown {dd*100:.2f}% >= {max_dd_pct*100:.2f}%"
     return {"equity_usd": equity, "daily_loss_pct": dl, "drawdown_pct": dd,
-            "breach": bool(breach_reason), "breach_reason": breach_reason}
+            "breach": bool(breach_reason), "breach_reason": breach_reason,
+            "dd_warn": bool(dd_warn_reason), "dd_warn_reason": dd_warn_reason,
+            "dd_limit_pct": max_dd_pct * 100.0}
 
 
 def _manage_exits(
@@ -734,10 +773,10 @@ def us_order_tick(
         if q is not None and q.last > 0:
             marks[sym] = q.last
 
-    # 2) assess — daily-loss/DD breach(파일 미접촉).
+    # 2) assess — daily-loss breach + 누적 DD 경고(파일 미접촉·DD 는 게이트 아님).
+    _daily_loss_frac, _max_dd_frac = us_live_risk_limits(settings)  # LIVE-10: KR 과 같은 SSOT
     assess = _assess(ledger, state, marks, trading_date=trading_date,
-                     daily_loss_pct=env_float(settings, "US_LIVE_DAILY_LOSS_PCT", 3.0) / 100.0,
-                     max_dd_pct=env_float(settings, "US_LIVE_MAX_DD_PCT", 10.0) / 100.0)
+                     daily_loss_pct=_daily_loss_frac, max_dd_pct=_max_dd_frac)
     report["assess"] = assess
 
     # 3) manage/exit — 항상(kill·breach 무관).
@@ -795,15 +834,34 @@ def run_us_order_loop(
     now_fn: Callable[[], datetime] = lambda: datetime.now(tz=UTC),
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
-    """kill 재읽기·auto-kill·durable persist 소유(틱 밖). breach 시 KillSwitch.activate → 다음 틱 freeze."""
+    """kill 재읽기·auto-kill·DD 경고 원장·durable persist 소유(틱 밖).
+
+    일손실 breach 시 ``KillSwitch.activate`` → 다음 틱 freeze. STR-5: 그 auto-kill 은 **다음 US
+    거래일 개장 시각**에 자동 해제되는 스탬프를 싣는다(KR 과 같은 계약 — 구 코드는 스탬프가 없어
+    US 일손실 트립만 무기한이었다). 누적 DD 는 진입을 막지도 kill 하지도 않고 경고 + 회고 의제
+    원장으로만 나간다(safety-audit S2-2)."""
     poll_sec = env_float(settings, "US_LIVE_POLL_SEC", 10.0)
     auto_kill = settings.get_bool("US_LIVE_AUTO_KILL", default=True)  # 무인 방어 = 기본 ON(§6-5)
+    agenda = ReviewAgendaLedger(_us_live_log_dir(settings))  # 에피소드 dedup 은 루프 수명과 같다
     while True:
         kill_active = read_active(kill_path)  # 매 틱 디스크 재읽기(외부 flip 관측·fail-safe ACTIVE)
         report = us_order_tick(osm, state, ledger, churn, clients, calendar, settings,
                                now=now_fn(), kill_active=kill_active)
+        _record_dd_warning(agenda, report)
         if report["assess"]["breach"] and auto_kill and not kill_active:
-            KillSwitch(kill_path).activate(f"us_auto_kill: {report['assess']['breach_reason']}")
+            _release_day = add_trading_days(US_MARKET, report["trading_date"], 1)
+            _release_at = (
+                release_at_market_open("US", _release_day) if _release_day else None
+            )
+            if _release_at is None:
+                logger.warning(
+                    "us auto-kill release time unknown (%s) — manual release only",
+                    report["trading_date"],
+                )
+            KillSwitch(kill_path).activate(
+                f"us_auto_kill: {report['assess']['breach_reason']}",
+                auto_release_at=_release_at,
+            )
             logger.critical("us auto-kill activated: %s", report["assess"]["breach_reason"])
         # persist 는 broker 콜 뒤 루프가 소유(atomic·crash-only).
         state.persist()
@@ -943,6 +1001,36 @@ def _sessions_held_factory(calendar: UsTradingCalendar) -> Callable[[str, str], 
         return max(0, len(calendar.trading_days_between(d0, d1)) - 1)
 
     return _held
+
+
+def _us_live_log_dir(settings: Settings) -> Path:
+    """US live 원장 디렉터리(``<US_DATA_LEDGER_DIR>/live``) — TradeEvent writer 와 같은 루트.
+
+    회고 의제 원장(STR-5)이 그 아래 일자파티션으로 쌓인다. 루트 폴백은 ``_journal_emit`` 과 **같은
+    한 줄**이어야 두 sink 가 다른 디스크로 갈라지지 않는다."""
+    ledger_root = settings.get("US_DATA_LEDGER_DIR", US_DATA_LEDGER_DIR) or US_DATA_LEDGER_DIR
+    return Path(ledger_root) / "live"
+
+
+def _record_dd_warning(agenda: ReviewAgendaLedger, report: dict) -> None:
+    """STR-5: 누적 DD 경고를 회고 의제 원장에 **에피소드 1건**으로 남긴다(trade-inert).
+
+    차단하지 않는 한도는 기록이 유일한 흔적이다 — 로그는 retention 대상이라 그 주 회고(§13)가
+    "DD 경고가 몇 번 났나"를 재구성할 수 없다. 해소되면 kind 를 놓아 재발이 새 에피소드가 된다."""
+    assess = report.get("assess") or {}
+    if not assess.get("dd_warn"):
+        agenda.clear(KIND_CUMULATIVE_DRAWDOWN)
+        return
+    first = agenda.record_once(ReviewAgendaRecord(
+        kind=KIND_CUMULATIVE_DRAWDOWN,
+        source="order",
+        value_pct=float(assess.get("drawdown_pct", 0.0)) * 100.0,
+        limit_pct=float(assess.get("dd_limit_pct", 0.0)),
+        trading_date=str(report.get("trading_date", "")),
+        detail=f"us_live: {assess.get('dd_warn_reason', '')}",
+    ))
+    if first:
+        logger.warning("us cumulative drawdown warning: %s", assess.get("dd_warn_reason"))
 
 
 def _journal_emit(settings: Settings, trading_date: str) -> Callable[[TradeEvent], Any]:

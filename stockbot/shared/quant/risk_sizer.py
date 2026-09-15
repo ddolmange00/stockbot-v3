@@ -762,10 +762,14 @@ def final_size_multiplier(
     # §1 KR:US 배분 밴드 — False(이탈)일 때만 감쇠. None = 생산자 미배선 -> 중립.
     market_band_mult = p.market_band_mult if inputs.market_band_ok is False else _SIZE_MULT_NEUTRAL
 
-    # §8 누적 DD — 임계 초과 시 감쇠(차단 아님).
+    # §8 누적 DD — 임계 **도달** 시 감쇠(차단 아님). 경계는 ``portfolio_gates.
+    # cumulative_drawdown_breached``(``>=``)와 같다: 정확히 8.00% 에서 경고·회고 의제는 나는데
+    # 사이즈만 1.0× 로 남으면 §8 이 한 숫자로 말하는 규칙이 두 숫자가 된다(safety-audit S3-2).
     drawdown_mult = _SIZE_MULT_NEUTRAL
     dd = inputs.cumulative_drawdown_pct
-    if dd is not None and math.isfinite(dd) and dd > p.drawdown_trigger_pct:
+    # (``stockbot.risk.portfolio_gates`` 를 import 하지는 않는다 — shared 는 상위 레이어 비의존.
+    #  경계 부등호만 같은 값을 쓴다.)
+    if dd is not None and math.isfinite(dd) and dd >= p.drawdown_trigger_pct:
         drawdown_mult = p.drawdown_mult
 
     # §8 연속 손실.

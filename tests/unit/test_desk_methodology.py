@@ -99,7 +99,7 @@ class TestKrScan:
         assert s["rescue_rvol_min"] == scout.DEFAULT_SCOUT_RESCUE_RVOL_MIN
         # 가중 합 1.0(rvol 0.5 + level 0.5)과 RVOL 정규화 상한 10 — 사설 상수는 출처를 동봉한다.
         assert s["rvol_weight"] + s["level_weight"] == pytest.approx(1.0)
-        assert s["rvol_normalize_cap"] == scout._RVOL_NORMALIZE_CAP == 10.0
+        assert s["rvol_normalize_cap"] == scout.RVOL_NORMALIZE_CAP == 10.0
         assert s["private_sources"]["rvol_weight"].endswith(":_RVOL_WEIGHT")
 
     def test_classifier_defaults_are_the_dataclass_defaults(self, doc):
@@ -239,9 +239,12 @@ class TestKrEntry:
         assert block["grade_a_min"] == conviction.grade_a_min == 3
         assert block["grade_b_min"] == conviction.grade_b_min == 1
         assert (block["risk_mult_a"], block["risk_mult_b"], block["risk_mult_c"]) == (1.5, 1.0, 0.5)
-        assert block["confluence_min_count"] == conviction.confluence_min_count
-        assert block["extension_bonus_max_pct"] == conviction.extension_bonus_max_pct
+        assert block["playbook_tier2_min"] == conviction.playbook_tier2_min == 75.0
         assert block["extension_penalty_min_pct"] == conviction.extension_penalty_min_pct
+        # 구 6축(confluence·trend·sector)은 플레이북 채점 축과 같은 사실이라 삭제됐다 —
+        # 데스크 문서가 없어진 파라미터를 계속 말하면 화면이 코드보다 오래된 규칙을 가르친다.
+        assert "confluence_min_count" not in block
+        assert "extension_bonus_max_pct" not in block
 
         # STR-14: 곱수 체인 블록의 소유자는 risk_sizer.SizeMultParams 다(구 context_multiplier 폐기).
         ctx = doc["kr_entry"]["size_multiplier"]
@@ -254,9 +257,11 @@ class TestKrEntry:
 
         hard, soft = doc["kr_entry"]["hard_blocks"], doc["kr_entry"]["soft_penalties"]
         assert hard["codes"] == [code.name for code in HardBlockCode]
-        assert hard["count"] == len(HardBlockCode) == 18
         assert soft["codes"] == [code.name for code in SoftPenaltyCode]
-        assert soft["count"] == len(SoftPenaltyCode) == 7
+        # count 는 **문서가 실은 목록** 기준으로 센다. ``len(HardBlockCode)`` 와 비교하면 위 줄과
+        # 같은 사실을 두 번 말하는 동어반복이고, 문서가 codes 를 흘려도 잡지 못한다.
+        assert hard["count"] == len(hard["codes"]) == 17   # STR-5: 누적 DD hard block 삭제
+        assert soft["count"] == len(soft["codes"]) == 7
         assert "KILL_SWITCH_ON" in hard["codes"] and "RR_TOO_LOW" in hard["codes"]
 
     def test_sleeve_limits_come_from_risk_params_not_a_comment(self, doc):

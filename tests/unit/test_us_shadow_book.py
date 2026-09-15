@@ -4778,28 +4778,35 @@ class TestSingleLedgerEntryGate:
         assert "portfolio_daily_loss_breached" in gate["holds"]
         assert summary["registered"] == 0
 
-    def test_cumulative_drawdown_breach_holds_registration(self, tmp_path):
+    def test_cumulative_drawdown_warns_but_never_holds_registration(self, tmp_path):
+        """STR-5(safety-audit S2-2): 누적 DD 는 **경고 축**이다 — US 등록을 막지 않는다.
+
+        KR RiskEngine 이 DD hard block 을 버린 슬라이스에서 US 만 hold 로 남기면 같은 계좌·단일
+        장부에 한도가 둘이 된다(한 시장은 경고, 다른 시장은 정지). 감쇠는 사이징 dd 곱수 0.5×."""
         settings, book, _events, analysis, _state = self._registrable(tmp_path)
         # peak 은 구성분 쌍으로 산다 — 현재 US 자본의 2배에서 HWM 이 섰던 상태(= -50%).
         book.peak_kr_krw, book.peak_us_usd = 0.0, 200_000.0
         summary = self._run(settings, book, analysis)
         gate = summary["entry_gate"]
-        assert gate["drawdown_pct"] == pytest.approx(50.0)
-        assert "portfolio_drawdown_breached" in gate["holds"]
-        assert summary["registered"] == 0
+        assert gate["drawdown_pct"] == pytest.approx(50.0)    # 관측은 그대로 표면에 실린다
+        assert "portfolio_drawdown_breached" not in gate["holds"]
+        assert summary["registered"] > 0
 
-    def test_daily_and_dd_never_block_exits(self, tmp_path):
+    def test_daily_loss_never_blocks_exits(self, tmp_path):
         settings, book, events, analysis, _state = self._registrable(tmp_path)
         scenario = _scenario(symbol="NVDA")
         book.register_scenarios([scenario])
         book.on_quote("NVDA", scenario.plan.legs[0].trigger_price,
                       now_iso=_NOW_ISO, trading_date="2026-07-10", excd="NAS")
-        book.peak_kr_krw, book.peak_us_usd = 0.0, 200_000.0
+        book.today_trading_date = "2026-07-10"
+        book.anchor_trading_date = "2026-07-10"
+        book.session_anchor_nav_krw = 100_000.0 * 1350.0
+        book.realized_net_usd_today = -5_000.0          # -5% of 100k
         stop_px = book.positions["NVDA"].stop
 
         summary = self._run(settings, book, analysis, client=_QuoteAt(stop_px - 0.5))
 
-        assert "portfolio_drawdown_breached" in summary["entry_gate"]["holds"]
+        assert "portfolio_daily_loss_breached" in summary["entry_gate"]["holds"]
         assert summary["exits"] and not book.positions
         assert any(e.event_type == TradeEventType.TRADE_CLOSED for e in events)
 
@@ -4834,7 +4841,6 @@ class TestSingleLedgerEntryGate:
         summary = self._run(settings, book, analysis)
 
         assert summary["entry_gate"]["drawdown_pct"] == pytest.approx(20.0)
-        assert "portfolio_drawdown_breached" in summary["entry_gate"]["holds"]
 
     # ── ④-c KR 당일항은 US 거래일 첫 판독에서 동결 ────────────────────────────────
     def test_kr_daily_realized_is_frozen_for_the_us_trading_day(self, tmp_path):

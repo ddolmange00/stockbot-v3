@@ -85,6 +85,7 @@ __all__ = [
     "REGIME_PLAN_DIRNAME",
     "REGIME_PLAN_JUDGMENT_LOG_FILENAME",
     "REJECT_RECORDS_DIRNAME",
+    "REVIEW_AGENDA_LOG_FILENAME",
     "SCAN_MARKERS_DIRNAME",
     "SCAN_REQUESTS_DIRNAME",
     "SCENARIO_EVALUATIONS_DIRNAME",
@@ -209,6 +210,7 @@ __all__ = [
     "resolve_knowledge_dir",
     "resolve_learning_dir",
     "resolve_state_dir",
+    "review_agenda_log_path",
     "runner_watchdog_log_path",
     "scan_markers_dir",
     "scan_requests_dir",
@@ -358,6 +360,12 @@ ENTRY_DENY_LOG_FILENAME = "entry_deny.jsonl"
 # entry_gate)만 담는다. 파일명만 SSOT(base_dir 는 이미 해소된 파티션을 호출자가 전달 — entry_deny 동형).
 # stockbot/learn/gate_funnel 이 소비. 관측 전용(trade-inert).
 GATE_FUNNEL_LOG_FILENAME = "gate_funnel.jsonl"
+
+# STR-5 회고 의제 원장(review_agenda.jsonl). 자본보존 한도가 **차단이 아니라 경고**로 발화한 사건
+# (누적 DD 8% 경고 · 일손실 2% 당일 정지)을 주간 회고(STRATEGY §13)가 재구성할 수 있게 남기는 원장.
+# mode 파티션 log_dir(entry_deny.jsonl·gate_funnel.jsonl 형제)에 ``append_dated_jsonl`` 일자 파티션.
+# 계약 SSOT = stockbot/risk/review_agenda.py. 관측 전용(trade-inert).
+REVIEW_AGENDA_LOG_FILENAME = "review_agenda.jsonl"
 
 # DK-18 S2-① band 전이 관측 원장(band_transitions.jsonl). ``advance_band`` 1-pass 가 낸 상태 전이
 # (→IN_BAND / →TRIGGERED / →ABORTED)를 사유·마크·좌표·쿨다운과 함께 mode 파티션 log_dir
@@ -1010,6 +1018,14 @@ def entry_deny_log_path(base_dir: str | Path) -> Path:
     risk_score.jsonl·reconcile 형제 위치라 파티션 firewall 을 그대로 승계한다(계층 루트를 이 함수가 다시
     풀지 않음). ``append_dated_jsonl`` 이 이 base 를 일자 파티션(entry_deny-<date>.jsonl)으로 라우팅한다."""
     return Path(base_dir) / ENTRY_DENY_LOG_FILENAME
+
+
+def review_agenda_log_path(base_dir: str | Path) -> Path:
+    """STR-5 회고 의제 원장 base 경로(``<base_dir>/review_agenda.jsonl``).
+
+    ``base_dir`` = 이미 해소된 mode 파티션 log_dir(:func:`entry_deny_log_path` 동형 규약).
+    ``append_dated_jsonl`` 이 일자 파티션(review_agenda-<date>.jsonl)으로 라우팅한다."""
+    return Path(base_dir) / REVIEW_AGENDA_LOG_FILENAME
 
 
 def gate_funnel_log_path(base_dir: str | Path) -> Path:

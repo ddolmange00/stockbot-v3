@@ -125,7 +125,6 @@ class RankedCandidate:
     context_score: float
     intraday_potential_score: float
     swing_context_score: float
-    engine_family_scores: dict[str, float]
     engine_votes: list[str]
     key_levels: dict[str, float]
     activation_conditions: list[str]
@@ -142,3 +141,9 @@ class RankedCandidate:
     # 전파(scan_strategy 선례와 동형 경로). **랭킹·사이징·진입 무소비**(측정 없는 가중 금지) —
     # 표시·forward 측정 등재 전용. additive-optional(None = 미산출·구 경로 byte-동일).
     candidate_grade: CandidateGrade | None = None
+    # STR-17 플레이북 채점: 랭커가 산출해 stamp → candidate_writer 가 CandidateItem 으로 전파.
+    # ``playbook_score`` 0~100(None = 채점 가능한 playbook 부재 = 결측) · ``score_breakdown`` =
+    # 축별 근거(``ranking.playbook_score.PlaybookScore.to_dict``). 값은 **primitive** 로만 둔다 —
+    # shared/contracts 가 strategies 계층을 import 하지 않게(의존 방향 단방향).
+    playbook_score: float | None = None
+    score_breakdown: dict | None = None

@@ -905,11 +905,12 @@ def test_gated_pyramid_add_keeps_the_unfilled_ladder_leg(tmp_path):
     report = order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger,
                         kill_switch_active=True, now=_FRI_MIDDAY)
     assert report.pyramid_add_submissions[SYM].reason == "kill_switch_active"
-    # 이 트리거를 실제로 치운 주체는 **사다리 페이즈**(position state != INITIAL_RISK → disarm ②)이고
-    # 피라미딩 회수가 아니다 — 피라미딩 회수가 먼저 돌았다면 사다리 페이즈는 볼 트리거가 없어
-    # 이 행 자체가 없다. 즉 게이트에 막힌 ADD 는 계획을 건드리지 않았다.
-    assert report.ladder_submissions[SYM].action == "reap"
-    assert report.ladder_submissions[SYM].reason == "state_advanced_tp"
+    # STR-15(§8): kill 틱은 ASSESS 단계에서 미체결 진입을 회수한다 — armed leg 는 브로커에 없는
+    # 로컬 계획이라 취소가 아니라 disarm 이고, 그래서 사다리 페이즈엔 볼 트리거가 없다.
+    # 검증 대상은 그대로다: **게이트에 막힌 ADD 가 보유 포지션을 건드리지 않았다**.
+    assert report.ladder_submissions == {}
+    assert ledger.ladder_triggers == {}
+    assert managed[SYM].qty_open == 100
 
 
 def test_marker_persist_failure_restores_the_reaped_ladder_leg(tmp_path):

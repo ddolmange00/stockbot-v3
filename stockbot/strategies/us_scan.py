@@ -94,6 +94,9 @@ from stockbot.shared.contracts.instrument_evidence import (
 from stockbot.shared.quant.candidate_grade import compute_candidate_grade
 from stockbot.shared.utils.provenance import current_git_sha, new_run_id
 from stockbot.shared.utils.time_utils import market_trading_date
+from stockbot.strategies.matrix import representative_playbook
+from stockbot.strategies.ranking.playbook_score import PlaybookScoreInput, score_playbook
+from stockbot.strategies.strategy_spec import resolve_strategy
 from stockbot.strategies.us_candidate_writer import (
     US_SCAN_PROFILE,
     UsCandidateInput,
@@ -1144,13 +1147,75 @@ def run_us_scan(
         "by_sector": dict(sorted(selected_sectors.items())),
     }
 
-    def _grade(result):
+    def _us_playbook_score(result):
+        """US 후보의 플레이북 채점(STR-17) — **KR 과 같은 채점기·같은 축 어휘**.
+
+        차이는 어휘가 아니라 **입력 커버리지**다. US 에는 검색식/엔진 부여 층이 없어 후보에
+        ``allowed_playbooks`` 가 비고(``us_candidate_writer`` 가 ``()`` 로 쓴다), confluence zone
+        산출기도 없다 → 셋업은 ``matrix.representative_playbook`` 으로 고르고, 입력이 없는 축은
+        전부 ``absent_data`` 로 분모에서 빠진다(0 점 강등 아님·원칙 D). 실제로 채점되는 축은
+        대체로 거래량(rvol)·레벨 근접(level_distance)·섹터 RS 다 — 그 사실이 ``score_breakdown``
+        에 그대로 남아 US 축 보강(DAT)이 무엇을 채워야 하는지 후보 파일에서 읽힌다.
+        """
+        playbook = next(
+            (
+                pb
+                for ct in result.candidate_types
+                if (pb := representative_playbook(ct)) is not None
+            ),
+            None,
+        )
+        if playbook is None:
+            return None
+        spec = resolve_strategy(playbook)
+        if spec is None or not spec.score_axes:
+            return None
+        m = meta.get(result.symbol) or {}
+        key_levels = {
+            name: float(value)
+            for name, value in (
+                ("prior_high", m.get("prior_high")),
+                ("prior_low", m.get("prior_low")),
+                ("support", m.get("swing_support")),
+                ("resistance", m.get("resistance_52w")),
+                ("vwap", m.get("vwap")),
+                ("orb_high", m.get("orb_high")),
+                ("orb_low", m.get("orb_low")),
+            )
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        }
+        raw_factors: dict[str, float] = {}
+        srs = result.family_pctiles.get("sector_rs")
+        if isinstance(srs, (int, float)) and not isinstance(srs, bool):
+            raw_factors["sector_rs_pctile"] = float(srs)
+        signals = result.signals
+        return score_playbook(
+            spec.score_axes,
+            PlaybookScoreInput(
+                playbook=playbook,
+                archetype=spec.archetype,
+                price=m.get("capture_price"),
+                atr=m.get("atr_at_scan"),
+                rvol=(signals.rvol_20 if signals is not None else None),
+                raw_factors=raw_factors,
+                votes=frozenset(v for v in result.votes if isinstance(v, str)),
+                key_levels=key_levels,
+                trigger_chain=spec.trigger_chain,
+                # US 는 confluence zone 산출기가 없다 → level_strength 축은 결측(0 아님).
+                support_zone_count=None,
+                resistance_zone_count=None,
+            ),
+        )
+
+    def _grade(result, playbook_score):
         """US 후보 등급(A/B/C) — 커널 산출기에 **US 어휘**를 먹인다(계산 이원화 0).
 
-        4축 중 미장에서 잴 수 있는 것은 2축뿐이다: ①검색식 층이 US 엔 없다(``screener_tags=None``)
-        ②지지 confluence cohort 산출기도 없다(``support_zone_count=None``). 둘 다 0 점이 아니라
-        ``axes_missing`` 이며(원칙 D), 그 결과 US 후보는 절대 컷(A>=3축)에 구조적으로 닿지 않는다
-        — 커버리지 정규화를 하지 않는 이유는 커널 도크스트링이 소유한다(측정 안 된 축이 프리미엄이
+        5축(STR-17 플레이북 점수 축 포함) 중 미장에서 잴 수 있는 것은 3축이다: ①검색식 층이 US 엔
+        없고(``screener_tags=None``) ②지지 confluence cohort 산출기도 없다(``support_zone_count=
+        None``). 둘 다 0 점이 아니라 ``axes_missing`` 이며(원칙 D), 남는 축은 candidate_types·
+        leadership·playbook_score 다 — 셋을 다 적중해야 절대 컷(A>=3축)에 닿으므로 A 는 여전히
+        희소하지만 **구조적 불가는 아니다**(플레이북 점수 축이 생기기 전의 서술을 정정한다).
+        커버리지 정규화를 하지 않는 이유는 커널 도크스트링이 소유한다(측정 안 된 축이 프리미엄이
         되는 것을 막는다). 리더십 축은 이 패스의 잔차 rating 유무로 "못 쟀다/미적중"을 가른다.
         """
         return compute_candidate_grade(
@@ -1160,12 +1225,22 @@ def run_us_scan(
             leadership_measured=result.symbol in rated_symbols,
             screener_tags=None,
             leader_tags=US_FACTOR_LEADER_TAGS,
+            playbook_score=playbook_score.score if playbook_score is not None else None,
         )
 
+    playbook_scores = {r.symbol: _us_playbook_score(r) for r in selected}
     inputs = [
         UsCandidateInput(
             result=r,
-            candidate_grade=_grade(r),
+            candidate_grade=_grade(r, playbook_scores[r.symbol]),
+            playbook_score=(
+                playbook_scores[r.symbol].score if playbook_scores[r.symbol] is not None else None
+            ),
+            score_breakdown=(
+                playbook_scores[r.symbol].to_dict()
+                if playbook_scores[r.symbol] is not None
+                else None
+            ),
             capture_price=meta[r.symbol]["capture_price"],
             capture_volume=meta[r.symbol]["capture_volume"],
             bar_revision=meta[r.symbol]["bar_revision"],

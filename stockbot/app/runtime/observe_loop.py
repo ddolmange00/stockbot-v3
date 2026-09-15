@@ -601,6 +601,12 @@ class ObserveReport:
     reconcile_blocking_count: int | None = None
     reconcile_divergence_count: int | None = None
     outstanding_orders: int | None = None
+    # 관리 신선도 관측(2026-09-15): pass 실소요 초 · 관리 단계가 실제로 소비하는 스냅샷의 최대 나이(초,
+    # 재신선화 직후 측정) · 그 재신선화가 성공한 심볼 수. 셋을 같이 봐야 "pass 가 길어서 관리가 stale"
+    # 인지 "피드가 죽어서 stale" 인지 구분된다. 관리 단계 없는 패스 = 0/None.
+    pass_seconds: float | None = None
+    manage_snapshot_age_max_sec: float | None = None
+    n_refetched_for_manage: int = 0
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account is already hashed in provenance)."""
@@ -623,6 +629,9 @@ class ObserveReport:
             "reconcile_blocking_count": self.reconcile_blocking_count,
             "reconcile_divergence_count": self.reconcile_divergence_count,
             "outstanding_orders": self.outstanding_orders,
+            "pass_seconds": self.pass_seconds,
+            "manage_snapshot_age_max_sec": self.manage_snapshot_age_max_sec,
+            "n_refetched_for_manage": self.n_refetched_for_manage,
         }
 
 
@@ -1242,6 +1251,13 @@ def observe_once(
     pass records each polled candidate's tier so the scheduler can re-prioritise its next poll; a
     polled candidate with no usable price is recorded as a fetch failure (cadence backs off). The gate
     is still evaluated for ALL candidates (cheap, no fetch) so blocks surface even for unpolled ones.
+
+    Manage freshness: the snapshot poll above is the pass's dominant span (hundreds of symbols,
+    sequential), so held + counterfactual symbols are **re-fetched right before** the shadow manage
+    step — otherwise management always reads a snapshot older than the staleness ceiling and every
+    tick degrades to ``data_unreliable_hold``. A failed re-fetch keeps the previous snapshot (honest
+    ageing, never a fabricated fresh timestamp). ``shadow_book is None`` = no manage step = no
+    re-fetch (zero extra calls).
     """
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
     comparison_books = tuple(shadow_comparison_books)
@@ -1249,6 +1265,9 @@ def observe_once(
     if len(set(comparison_arms)) != len(comparison_arms):
         raise ValueError("duplicate shadow comparison arm")
     poll_set = None if poll_symbols is None else set(poll_symbols)
+    # 이 pass 가 실제로 얼마나 걸렸나(초) — 관리 스냅샷 나이 결함(2026-09-15)의 원인 축이라 report 에
+    # 싣는다. monotonic = 클럭 점프 무관.
+    _pass_started_mono = time.monotonic()
     # F-5: pass 시작 total_calls 스냅샷(양 앱키) — pass 끝의 차 = 이 pass 의 실 KIS 콜.
     _calls_at_start = (
         runtime.rate_limiter.total_calls if runtime.rate_limiter is not None else 0
@@ -1286,6 +1305,21 @@ def observe_once(
     _shared_news_cache: dict[str, DisclosureAssessment | None] = {}
     if shadow_book is not None:
         shadow_book.set_entry_paused(entry_paused)
+        # STR-15: 회수 판정 **직전**에 자본-보존 축을 매 패스 재산출한다. 구 코드는 진입 게이트가
+        # 불릴 때만 갱신돼 후보 0건 패스·재기동 직후 창에서 일손실 정지를 아무도 보지 못했다
+        # (safety-audit S1-2). 반환값은 아래 분기가 property 로 다시 읽는다(단일 축).
+        _daily_loss_halted = shadow_book.refresh_capital_halt_state()
+        if kill_switch_active:
+            # STR-15(`STRATEGY.md` §8): kill 발동 시 미체결 진입(resting limit·사다리 미체결 leg)을
+            # **전량 회수**한다 — live 가 브로커에 취소를 요청하는 것과 같은 사건을 반사실 레인에
+            # 미러(원장 사유 ``kill_cancel``). 보유 포지션·청산은 무접촉(kill 은 진입만 얼린다).
+            # 매 패스 호출해도 회수할 것이 없으면 no-op(마커도 남기지 않는다).
+            shadow_book.reap_open_entries_on_halt("kill_switch_active")
+        elif _daily_loss_halted and shadow_book.capital_halt_enforced:
+            # 일손실 한도 정지도 같은 계약(§8 kill 행은 "kill·일손실 발동 시"라고 둘을 묶는다).
+            # 단 **enforce 모드에서만** 회수한다 — record 레인(기본)이 회수하면 진입은 막지 않으면서
+            # resting limit 만 지워 반사실 표본이 진입 유형별로 잘린다(safety-audit S1-1).
+            shadow_book.reap_open_entries_on_halt("daily_loss_breached")
     for comparison in comparison_books:
         comparison.book.set_entry_paused(entry_paused)
     # F2: ShadowBook 3딕셔너리가 (symbol, strategy_id) 복합키로 재키잉됐으므로 poll 축(feed 는 bare
@@ -1628,6 +1662,44 @@ def observe_once(
                 for pb in _secondary
             ]
 
+    # 관리 직전 재신선화(2026-09-15 실측 P0 수리). 위 5단계 폴은 보유·반사실 심볼을 **맨 앞**에서 한 번
+    # 조회한 뒤 후보·시나리오 감시까지 수백 종목을 순차 조회한다(실측 pass 당 558~593 콜). 그런데 그
+    # 스냅샷의 소비자인 관리 단계(_run_shadow_step)는 pass 의 **끝**이라, 관리가 보는 나이가 항상
+    # 상한(DEFAULT_MAX_SNAPSHOT_AGE_SEC 120s)을 넘어 매 틱 data_unreliable_hold 로 죽었다(러너 로그
+    # 2026-09-15: position_action 565건 전부 hold/data_unreliable_hold · max_data_age_sec_seen 517~521s).
+    # 그래서 관리가 소비하는 심볼만 여기서 다시 조회해 "조회 → 관리" 간격을 초 단위로 만든다.
+    #   · 대상 = 보유 + 반사실 포지션/미체결/계획(= 위에서 force-poll 하는 집합. 총위험 한도로 종목 수가
+    #     묶여 있어 추가 콜은 그 수 x (시세 + 호가)).
+    #   · 후보·시나리오 감시는 재조회하지 않는다 — 진입 판정은 위에서 자기 스냅샷으로 이미 끝났다.
+    #   · 재조회 실패(None)는 **덮어쓰지 않는다** — 기존 스냅샷이 남아 나이가 정직하게 늙고 stale 게이트가
+    #     제대로 발동한다(가짜 신선도 0).
+    #   · 관리 단계가 없는 패스(shadow book 미배선 = 순수 관측)는 무접촉 = 콜 0.
+    # 임계·data_ok 계약·스톱 관통 예외는 손대지 않는다(안전 방향 불변).
+    n_refetched_for_manage = 0
+    manage_snapshot_age_max_sec: float | None = None
+    if shadow_book is not None or comparison_books:
+        manage_symbols = [
+            s for s in dict.fromkeys(held_symbols + shadow_symbols) if s in snapshots
+        ]
+        for s in manage_symbols:
+            refreshed = obs.feed.get_snapshot(s)
+            if refreshed is not None:
+                snapshots[s] = refreshed
+                n_refetched_for_manage += 1
+            if progress is not None:  # F-6: 재조회도 진행 심장에 박동을 남긴다(무응답 오판 방지)
+                progress()
+        _age_at = utc_now()  # 관리가 쓰는 클럭과 동일(ShadowBook age_now_fn 기본 = 벽시계)
+        for s in manage_symbols:
+            snap = snapshots.get(s)
+            if snap is None:
+                continue
+            age = snap.age_sec(_age_at)
+            if age is None or not math.isfinite(age):
+                continue  # 나이 미상은 날조하지 않는다
+            manage_snapshot_age_max_sec = (
+                age if manage_snapshot_age_max_sec is None else max(manage_snapshot_age_max_sec, age)
+            )
+
     # P2-7: THIS process's rolling KIS call count (last 60s) from the per-process limiter (null-safe:
     # 0 when no limiter — tests). Surfaced on the report + the dashboard SystemStatus for rate-limit
     # observability; counts only this process's calls (cross-process total is P2-6).
@@ -1677,6 +1749,9 @@ def observe_once(
         reconcile_blocking_count=reconcile_blocking,
         reconcile_divergence_count=reconcile_diverged,
         outstanding_orders=outstanding_orders,
+        pass_seconds=time.monotonic() - _pass_started_mono,
+        manage_snapshot_age_max_sec=manage_snapshot_age_max_sec,
+        n_refetched_for_manage=n_refetched_for_manage,
     )
     log.info("observe_pass", extra={"observe": report.redacted()})
 

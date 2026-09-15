@@ -1,7 +1,6 @@
-"""Tests for brief_writer (deterministic 7-section) + OllamaAdvisor fail-soft (P8-1)."""
+"""Tests for brief_writer — 결정론 7섹션 (P8-1 · STR-18 LLM 서술 비활성)."""
 from __future__ import annotations
 
-import ollama
 import pytest
 
 from stockbot.shared.contracts.candidate_schema import (
@@ -15,7 +14,6 @@ from stockbot.surface.discord.brief_writer import (
     build_candidate_brief,
     render_brief_facts,
 )
-from stockbot.surface.discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 
 _NOW = "2026-06-15T00:00:00+00:00"
 
@@ -119,30 +117,21 @@ def test_render_facts_has_symbol() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# advisor integration (duck-typed)
+# STR-18: LLM 서술 비활성 — 주입구 자체가 없다
 # --------------------------------------------------------------------------- #
-class _StubAdvisor:
-    def __init__(self, reply: str | None) -> None:
-        self.reply = reply
-        self.seen: str | None = None
+def test_no_llm_injection_point_on_the_builders() -> None:
+    """``advisor`` 인자와 ``surface.discord.llm`` 패키지가 모두 사라졌다(선정 표면 LLM 0)."""
+    import importlib
+    import inspect
 
-    def summarize(self, facts: str) -> str | None:
-        self.seen = facts
-        return self.reply
-
-
-def test_advisor_summary_attached() -> None:
-    adv = _StubAdvisor("이 종목은 지지선 근처에서 관찰 대상입니다.")
-    b = build_candidate_brief(_item(), generated_at_utc=_NOW, advisor=adv)
-    assert b.llm_summary == "이 종목은 지지선 근처에서 관찰 대상입니다."
-    # advisor saw ONLY the deterministic facts
-    assert adv.seen is not None and "005930" in adv.seen
+    for fn in (build_candidate_brief, build_brief_file):
+        assert "advisor" not in inspect.signature(fn).parameters
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("stockbot.surface.discord.llm")
 
 
-def test_advisor_none_leaves_summary_none() -> None:
-    adv = _StubAdvisor(None)  # offline/failure path
-    b = build_candidate_brief(_item(), generated_at_utc=_NOW, advisor=adv)
-    assert b.llm_summary is None
+def test_llm_summary_is_always_none_from_this_producer() -> None:
+    assert build_candidate_brief(_item(), generated_at_utc=_NOW).llm_summary is None
 
 
 def test_build_brief_file() -> None:
@@ -155,119 +144,3 @@ def test_build_brief_file() -> None:
     )
     assert len(bf.briefs) == 2
     assert bf.briefs[0].symbol == "005930"
-
-
-# --------------------------------------------------------------------------- #
-# OllamaAdvisor fail-soft
-# --------------------------------------------------------------------------- #
-def test_advisor_params_validation() -> None:
-    with pytest.raises(ValueError):
-        OllamaAdvisorParams(model="")
-    with pytest.raises(ValueError):
-        OllamaAdvisorParams(timeout_sec=0)
-    with pytest.raises(ValueError):
-        OllamaAdvisorParams(max_tokens=0)
-
-
-def test_advisor_params_default_model_installed_tag() -> None:
-    # default must be an installed tag (not bare "llama3" which resolves to the un-pulled latest)
-    assert OllamaAdvisorParams().model == "llama3.1:8b"
-
-
-def test_advisor_params_from_settings() -> None:
-    from stockbot.shared.utils.env_loader import Settings
-    s = Settings(
-        {"OLLAMA_MODEL": "qwen2.5:7b", "OLLAMA_BASE_URL": "http://h:1", "OLLAMA_TIMEOUT_SEC": "5"},
-        "test",
-    )
-    p = OllamaAdvisorParams.from_settings(s)
-    assert p.model == "qwen2.5:7b"
-    assert p.host == "http://h:1"
-    assert p.timeout_sec == 5.0
-
-
-def test_advisor_params_from_settings_defaults() -> None:
-    from stockbot.shared.utils.env_loader import Settings
-    p = OllamaAdvisorParams.from_settings(Settings({}, "test"))
-    assert p.model == "llama3.1:8b"
-    assert p.host is None
-    assert p.timeout_sec == 20.0
-
-
-def test_advisor_params_from_settings_bad_timeout() -> None:
-    from stockbot.shared.utils.env_loader import Settings
-    p = OllamaAdvisorParams.from_settings(Settings({"OLLAMA_TIMEOUT_SEC": "abc"}, "test"))
-    assert p.timeout_sec == 20.0  # fall back, no crash
-
-
-def test_advisor_empty_facts_returns_none() -> None:
-    assert OllamaAdvisor().summarize("   ") is None
-
-
-def _patch_client(monkeypatch, chat_impl) -> None:
-    class _Client:
-        def __init__(self, **kw):
-            pass
-
-        def chat(self, **kw):
-            return chat_impl(**kw)
-
-    monkeypatch.setattr(ollama, "Client", _Client)
-
-
-def test_advisor_response_error_failsoft(monkeypatch) -> None:
-    def boom(**kw):
-        raise ollama.ResponseError("model not found")
-
-    _patch_client(monkeypatch, boom)
-    assert OllamaAdvisor().summarize("facts") is None
-
-
-def test_advisor_transport_error_failsoft(monkeypatch) -> None:
-    def boom(**kw):
-        raise ConnectionError("refused")
-
-    _patch_client(monkeypatch, boom)
-    assert OllamaAdvisor().summarize("facts") is None
-
-
-def test_advisor_unexpected_error_failsoft(monkeypatch) -> None:
-    def boom(**kw):
-        raise RuntimeError("weird")
-
-    _patch_client(monkeypatch, boom)
-    assert OllamaAdvisor().summarize("facts") is None
-
-
-def test_advisor_success(monkeypatch) -> None:
-    class _Msg:
-        content = "관찰 설명문입니다."
-
-    class _Resp:
-        message = _Msg()
-
-    _patch_client(monkeypatch, lambda **kw: _Resp())
-    assert OllamaAdvisor().summarize("facts") == "관찰 설명문입니다."
-
-
-def test_advisor_caps_long_output(monkeypatch) -> None:
-    class _Msg:
-        content = "가" * 5000
-
-    class _Resp:
-        message = _Msg()
-
-    _patch_client(monkeypatch, lambda **kw: _Resp())
-    out = OllamaAdvisor(OllamaAdvisorParams(chars_cap=100)).summarize("facts")
-    assert out is not None and len(out) <= 101  # 100 + ellipsis
-
-
-def test_advisor_empty_generation_returns_none(monkeypatch) -> None:
-    class _Msg:
-        content = "   "
-
-    class _Resp:
-        message = _Msg()
-
-    _patch_client(monkeypatch, lambda **kw: _Resp())
-    assert OllamaAdvisor().summarize("facts") is None

@@ -127,7 +127,10 @@ def test_final_size_multiplier_document_four_new_axes():
     assert final_size_multiplier(SizeMultInputs(market_band_ok=False))[1]["market_band_mult"] == 0.5
     assert final_size_multiplier(SizeMultInputs(market_band_ok=True))[1]["market_band_mult"] == 1.0
     # §8 누적 DD 8% 초과 → 0.5x(차단 아님).
-    assert final_size_multiplier(SizeMultInputs(cumulative_drawdown_pct=8.0))[1]["drawdown_mult"] == 1.0
+    # 경계는 ``portfolio_gates.cumulative_drawdown_breached``(``>=``)와 같다 — 정확히 8.00% 에서
+    # 경고·회고 의제는 나는데 크기만 1.0× 로 남으면 §8 이 한 숫자로 말하는 규칙이 두 숫자가 된다.
+    assert final_size_multiplier(SizeMultInputs(cumulative_drawdown_pct=8.0))[1]["drawdown_mult"] == 0.5
+    assert final_size_multiplier(SizeMultInputs(cumulative_drawdown_pct=7.99))[1]["drawdown_mult"] == 1.0
     assert final_size_multiplier(SizeMultInputs(cumulative_drawdown_pct=8.1))[1]["drawdown_mult"] == 0.5
     # §8 5연패 → 0.5x.
     assert final_size_multiplier(SizeMultInputs(loss_streak=4))[1]["streak_mult"] == 1.0

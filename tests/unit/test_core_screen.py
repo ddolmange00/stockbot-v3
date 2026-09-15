@@ -1,7 +1,7 @@
 """SC-2 core 편입 후보 횡단면 스크린 — 계약·스코어링·경계 테스트(파일 접촉은 전부 tmp_path).
 
 잠그는 계약:
-  · **주입 금지**: 단타 스캔 랭킹(candidate_ranker·family_score_aggregator·scan orchestration)이
+  · **주입 금지**: 스캔 랭킹(candidate_ranker·playbook_score·scan orchestration)이
     이 모듈을 import 하지 않는다 — forward 측정 전 표시 전용이라는 §G 경계의 기계 강제.
   · 산업내(중분류) percentile 이 기본이고, 표본 부족·업종 미부여는 **전시장 basis 로 폴백하되
     행에 그 사실을 각인**한다(같은 숫자의 다른 의미 방지).
@@ -112,7 +112,7 @@ def test_scan_ranking_never_imports_the_core_screen():
     """스캔 펀넬·랭킹이 이 모듈을 소비하면 검증 안 된 신호가 진입 판정에 흘러든다 — red."""
     consumers = [
         _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "candidate_ranker.py",
-        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "family_score_aggregator.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "playbook_score.py",
         _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "swing_score.py",
         _REPO_ROOT / "stockbot" / "strategies" / "signals" / "enrich" / "__init__.py",
     ]

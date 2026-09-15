@@ -64,7 +64,7 @@ def _ranked(
     return RankedCandidate(
         scored=scored, rank=1, context_score=context_score,
         intraday_potential_score=context_score, swing_context_score=context_score,
-        engine_family_scores={}, engine_votes=engine_votes or [],
+        engine_votes=engine_votes or [],
         key_levels={}, activation_conditions=[], risk_flags=[], allowed_playbooks=[],
         scan_strategy=scan_strategy, entry_strategy=entry_strategy,
     )

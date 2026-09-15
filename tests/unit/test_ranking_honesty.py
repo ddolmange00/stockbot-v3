@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import pytest
+
 from stockbot.market_data.market_context.theme_cluster import THEME_LEADER_CANDIDATE
 from stockbot.shared.contracts.scanner_models import (
     BarData,
@@ -522,9 +524,8 @@ def test_confluence_tag_emitted_when_supports_cluster():
     c = _level_vote("e3", {"prior_low": 99.8}, ["SWING_PULLBACK_BUY"])
     [r] = rank([_scored("X", 70.0, [a, b, c])])
     assert "LEVEL_CONFLUENCE_3" in r.engine_votes
-    # trade-inert: 랭킹 score 무영향(scout_score 그대로)·family 무접촉
+    # trade-inert: cohort 태그는 랭킹 score 무영향(scout_score 그대로)
     assert r.context_score == 70.0
-    assert all(v == 0.0 for v in r.engine_family_scores.values())
 
 
 def test_no_confluence_tag_when_supports_far_apart():
@@ -571,7 +572,6 @@ def test_value_pullback_cohort_tag_quality_and_reversal():
     assert "VALUE_PULLBACK_COHORT" in r.engine_votes
     # trade-inert
     assert r.context_score == 70.0
-    assert all(s == 0.0 for s in r.engine_family_scores.values())
 
 
 def test_reversal_only_cohort_when_not_quality():
@@ -639,7 +639,6 @@ def test_resistance_confluence_stamped_when_walls_cluster():
     assert r.key_levels["resistance_zone_count"] == 2
     # trade-inert: 랭킹 score 무영향·family 무접촉.
     assert r.context_score == 70.0
-    assert all(s == 0.0 for s in r.engine_family_scores.values())
 
 
 def test_resistance_confluence_excludes_below_price():
@@ -1165,6 +1164,7 @@ from stockbot.shared.quant.candidate_grade import (  # noqa: E402
     GRADE_AXES,
     GRADE_AXIS_CANDIDATE_TYPES,
     GRADE_AXIS_LEADERSHIP,
+    GRADE_AXIS_PLAYBOOK_SCORE,
     GRADE_AXIS_SCREENER_HIT,
     GRADE_AXIS_SUPPORT_CONFLUENCE,
 )
@@ -1181,7 +1181,7 @@ def test_grade_axes_vocabulary_is_closed():
         for keys in (_RATED, frozenset()):
             g = compute_candidate_grade(
                 [SCREENER_SEPA_STAGE2, TAG_RS_LEADER], ["A", "B", "C"],
-                raw_factor_keys=keys, **kw,
+                raw_factor_keys=keys, playbook_score=None, **kw,
             )
             assert set(g.axes_hit) | set(g.axes_missing) <= set(GRADE_AXES)
             assert not set(g.axes_hit) & set(g.axes_missing)   # 한 축이 양쪽에 못 든다
@@ -1190,15 +1190,18 @@ def test_grade_axes_vocabulary_is_closed():
 def test_grade_three_way_split_by_axis_count():
     a = compute_candidate_grade(
         [SCREENER_SEPA_STAGE2, TAG_RS_LEADER], ["A", "B", "C"],
-        support_zone_count=3, raw_factor_keys=_RATED,
+        support_zone_count=3, raw_factor_keys=_RATED, playbook_score=100.0,
     )
-    assert a.grade == "A" and len(a.axes_hit) == 4 and a.axes_missing == ()
+    assert a.grade == "A" and len(a.axes_hit) == 5 and a.axes_missing == ()
     b = compute_candidate_grade(
         [SCREENER_SEPA_STAGE2], ["A", "B", "C"], support_zone_count=1, raw_factor_keys=_RATED,
+        playbook_score=None,
     )
     assert b.grade == "B"
     assert set(b.axes_hit) == {GRADE_AXIS_SCREENER_HIT, GRADE_AXIS_CANDIDATE_TYPES}
-    c = compute_candidate_grade([], ["A"], support_zone_count=0, raw_factor_keys=_RATED)
+    c = compute_candidate_grade(
+        [], ["A"], support_zone_count=0, raw_factor_keys=_RATED, playbook_score=None,
+    )
     assert c.grade == "C" and c.axes_hit == ()
     assert c.basis == GRADE_BASIS_UNMEASURED_PRIOR
 
@@ -1209,14 +1212,17 @@ def test_grade_missing_axis_is_excluded_not_scored_zero():
         [SCREENER_SEPA_STAGE2], ["A", "B", "C"],
         support_zone_count=None,        # 지지 zone 자체 부재 = 못 쟀다
         raw_factor_keys=frozenset(),    # 횡단면 rating 부재(오늘의 RS 공백) = 못 쟀다
+        playbook_score=None,            # 채점 가능한 playbook 부재 = 못 쟀다(STR-17)
     )
     assert g.grade == "B"
-    assert set(g.axes_missing) == {GRADE_AXIS_SUPPORT_CONFLUENCE, GRADE_AXIS_LEADERSHIP}
+    assert set(g.axes_missing) == {
+        GRADE_AXIS_SUPPORT_CONFLUENCE, GRADE_AXIS_LEADERSHIP, GRADE_AXIS_PLAYBOOK_SCORE,
+    }
     assert GRADE_AXIS_SUPPORT_CONFLUENCE not in g.axes_hit
     # count=1 은 "측정된 낮은 밀집"이라 결측이 아니다 — 둘을 구분한다.
     g1 = compute_candidate_grade(
         [SCREENER_SEPA_STAGE2], ["A", "B", "C"], support_zone_count=1,
-        raw_factor_keys=frozenset(),
+        raw_factor_keys=frozenset(), playbook_score=None,
     )
     assert GRADE_AXIS_SUPPORT_CONFLUENCE not in g1.axes_missing
     assert GRADE_AXIS_SUPPORT_CONFLUENCE not in g1.axes_hit
@@ -1226,12 +1232,13 @@ def test_leadership_axis_counts_counter_trend_leader():
     """역행 강도 리더도 리더십 축을 채운다(RS 단독 축이 아니다)."""
     g = compute_candidate_grade(
         [TAG_COUNTER_TREND_LEADER], ["A"], support_zone_count=0,
-        raw_factor_keys=frozenset({"residual_mom_rating"}),
+        raw_factor_keys=frozenset({"residual_mom_rating"}), playbook_score=None,
     )
     assert GRADE_AXIS_LEADERSHIP in g.axes_hit
     # rating 은 있는데 리더가 아니면 결측이 아니라 **미적중**이다.
     g2 = compute_candidate_grade(
         [], ["A"], support_zone_count=0, raw_factor_keys=frozenset({"residual_mom_rating"}),
+        playbook_score=None,
     )
     assert GRADE_AXIS_LEADERSHIP not in g2.axes_hit
     assert GRADE_AXIS_LEADERSHIP not in g2.axes_missing
@@ -1241,19 +1248,27 @@ def test_grade_cutoffs_are_env_tunable_and_cannot_invert(monkeypatch):
     monkeypatch.setenv("CANDIDATE_GRADE_A_MIN_AXES", "2")
     g = compute_candidate_grade(
         [SCREENER_SEPA_STAGE2], ["A", "B", "C"], support_zone_count=0, raw_factor_keys=_RATED,
+        playbook_score=None,
     )
     assert g.grade == "A"                       # 컷 완화 → 2축이 A
     monkeypatch.setenv("CANDIDATE_GRADE_A_MIN_AXES", "3")
     monkeypatch.setenv("CANDIDATE_GRADE_B_MIN_AXES", "9")   # B 컷 > A 컷 = 등급 역전 시도
     assert kernel_grade.grade_cutoffs() == (3, 3)        # 구조적으로 봉쇄
-    for bad in ("0", "-1", "x", ""):
+    # 설정했는데 무효면 **fail-loud** — 조용히 prior 로 되돌리면 "재교정했다고 믿는 컷"과
+    # "실제로 쓰인 컷"이 갈린다(표기 ≠ 상태).
+    for bad in ("0", "-1", "x"):
         monkeypatch.setenv("CANDIDATE_GRADE_A_MIN_AXES", bad)
-        assert kernel_grade.grade_cutoffs()[0] == 3      # 무효 → prior
+        with pytest.raises(ValueError, match="CANDIDATE_GRADE_A_MIN_AXES"):
+            kernel_grade.grade_cutoffs()
+    monkeypatch.setenv("CANDIDATE_GRADE_A_MIN_AXES", "")  # 빈 값 = 미설정 = prior
+    assert kernel_grade.grade_cutoffs()[0] == 3
 
 
 def test_measurement_contract_is_frozen_into_the_candidate():
     """등급마다 사전 등록 판정 계약이 같이 실린다(사후 지표 갈아타기 차단)."""
-    g = compute_candidate_grade([], ["A"], support_zone_count=0, raw_factor_keys=_RATED)
+    g = compute_candidate_grade(
+        [], ["A"], support_zone_count=0, raw_factor_keys=_RATED, playbook_score=None,
+    )
     mc = g.measurement_contract
     assert (mc.metric, mc.horizon_days, mc.basis) == ("rank_ic_spearman", 21, "NEXT_OPEN_TO_CLOSE")
     assert (mc.observation_unit, mc.min_observations, mc.min_abs_t) == ("MONTH", 12, 2.0)

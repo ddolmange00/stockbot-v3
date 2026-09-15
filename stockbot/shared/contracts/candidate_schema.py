@@ -474,6 +474,11 @@ class GradeMeasurementContract:
     observation_unit: str = "MONTH"
     min_observations: int = 12
     min_abs_t: float = 2.0
+    #: 이 등급을 만든 **규칙 식별자**(축 수 + A/B 컷 + 플레이북 점수 컷). 생산자 =
+    #: ``shared.quant.candidate_grade.grade_rule_version``. 컷은 env 로 재교정 가능하므로 판정 시점
+    #: 값을 계약에 동결해야 정산기가 서로 다른 규칙의 관측을 한 표본으로 섞지 않는다. 빈 문자열 =
+    #: 규칙 스탬프 이전 파일(정산기는 그 관측을 **미상**으로 다루고 0 으로 강등하지 않는다).
+    rule_version: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -490,7 +495,7 @@ CONTROL_SAME_SCAN_PEERS = "SAME_SCAN_NON_TAGGED_PEERS"
 
 @dataclass(frozen=True)
 class CandidateGrade:
-    """후보 4축 confluence 등급(A/B/C) + 커버리지 + 판정 계약. **trade-inert**.
+    """후보 5축 confluence 등급(A/B/C) + 커버리지 + 판정 계약. **trade-inert**.
 
     랭킹·사이징·진입 게이트에 일절 들어가지 않는다(측정 없는 가중 금지) — 표시와 forward 측정
     등재 전용이다. ``axes_missing`` 은 "못 잰 축"이며 0 점 축이 아니다: 결측을 0 으로 강등하면
@@ -526,7 +531,6 @@ class CandidateItem:
     intraday_potential_score: float
     swing_context_score: float
     candidate_types: tuple
-    engine_family_scores: EngineFamilyScores
     allowed_playbooks: tuple
     key_levels: KeyLevels
     activation_required: tuple
@@ -644,10 +648,30 @@ class CandidateItem:
     # 결정론 재구성 가능(이원화 회피 — 여기엔 4분류만 스탬프). 소비: 대시보드/측정 provenance + CONFLICT 는
     # scenario_gap_reason=evidence_conflict 로 큐 미적재(선별 deny). additive-optional(None=구파일 byte-동일).
     approach_route: str | None = None
-    # 후보 결정론 등급(S7(b) 꿀종목 선별층): 4축 confluence A/B/C + 커버리지 + 사전 등록 판정
+    # 후보 결정론 등급(S7(b) 꿀종목 선별층): 5축 confluence A/B/C + 커버리지 + 사전 등록 판정
     # 계약. **랭킹/사이징/진입 무소비**(측정 없는 가중 금지) — 표시·측정 등재 전용이다.
     # additive-optional(None = 구파일/미산출 → to_dict 키 생략 = byte-동일).
     candidate_grade: CandidateGrade | None = None
+    # engine family 8 축 — **KR 경로 폐기**(STR-17, 2026-09-15). KR 은 전 엔진이
+    # ``family_scores={}`` 를 emit 해 이 블록이 후보 파일에서 **항상 0.0 8 개**였고 랭킹·사이징·
+    # 진입 어디도 읽지 않았다(R5 §5-1 부재 1) → 집계기(구 ``ranking.family_score_aggregator``)를
+    # 삭제하고 KR 랭커는 더는 채우지 않는다. 그 자리는 ``playbook_score``/``score_breakdown`` 이
+    # 대신한다. **US 는 계속 채운다** — ``us_scout`` 의 6 신호 횡단면 percentile 이 실값이라
+    # 빈 방출이 아니다(``strategies.us_candidate_writer``). 기본값(전 축 0.0)이면 ``to_dict`` 가
+    # 키를 생략하므로 KR 파일엔 빈 방출이 없고, 구파일의 비-0 값은 왕복 보존된다.
+    engine_family_scores: EngineFamilyScores = field(default_factory=EngineFamilyScores)
+    # ── 플레이북별 채점(STR-17, 2026-09-15) ─────────────────────────────────────────────
+    # ``playbook_score`` = 이 후보의 **primary 진입권한 playbook** 기준 점수(0~100). 셋업마다
+    # 다른 축으로 채점되며(``strategy_spec.StrategySpec.score_axes`` 선언 → ``ranking.
+    # playbook_score.score_playbook`` 채점) 소비자는 셋이다: ①랭킹 정렬키의 절반
+    # (``candidate_ranker._selection_scores``) ②등급 커널의 PLAYBOOK_SCORE 축 ③**사이징** —
+    # 진입 등급 ``conviction.grade_entry`` 의 ``playbook_tier`` 축(0/+1/+2)이 이 값을 읽고 그
+    # 등급이 ``risk_multiplier`` → ``final_size_multiplier`` 로 주문 크기를 정한다. None = 채점 가능한 playbook 이 없었다(진입권한 미부여 등) = 결측이며 0 이
+    # 아니다. ``score_breakdown`` = 그 점수의 **근거 분해**(축·가중·점수·상태) — 어느 축이
+    # 왜 빠졌는지(``absent_data`` vs ``absent_producer``)가 여기에 남아야 DAT 원장이 결손을
+    # 추적한다. 둘 다 additive-optional(None = to_dict 키 생략 = 구파일 byte-동일).
+    playbook_score: float | None = None
+    score_breakdown: dict | None = None
     # Research identity (RD-1): 사람이 보는 후보와 향후 자동매매가 같은 정본을 참조하게 하는
     # additive-optional 블록. UI가 rank/ID/revision을 재생성하지 않는다. 구파일은 None.
     candidate_evidence: CandidateEvidence | None = None
@@ -661,13 +685,17 @@ class CandidateItem:
             "intraday_potential_score": self.intraday_potential_score,
             "swing_context_score": self.swing_context_score,
             "candidate_types": list(self.candidate_types),
-            "engine_family_scores": self.engine_family_scores.to_dict(),
             "allowed_playbooks": list(self.allowed_playbooks),
             "key_levels": self.key_levels.to_dict(),
             "activation_required": list(self.activation_required),
             "risk_flags": list(self.risk_flags),
             "engine_votes": list(self.engine_votes),
         }
+        # engine family 8 축(폐기 경로·STR-17): 전 축 0.0 = 미산출이라 키 자체를 생략한다.
+        # 구파일에서 읽어들인 비-0 값만 왕복 보존된다(판독 하위호환).
+        _efs = self.engine_family_scores.to_dict()
+        if any(v for v in _efs.values()):
+            out["engine_family_scores"] = _efs
         if self.playbook_levels:  # omitted when empty (older-file byte stability)
             out["playbook_levels"] = {
                 pb: kl.to_dict() for pb, kl in sorted(self.playbook_levels.items())
@@ -747,6 +775,11 @@ class CandidateItem:
         # 후보 등급(S7(b)): 부재 시 키 생략(구파일 byte-동일).
         if self.candidate_grade is not None:
             out["candidate_grade"] = self.candidate_grade.to_dict()
+        # 플레이북 채점(STR-17): 부재 시 키 생략(구파일 byte-동일).
+        if self.playbook_score is not None:
+            out["playbook_score"] = self.playbook_score
+        if self.score_breakdown is not None:
+            out["score_breakdown"] = self.score_breakdown
         if self.candidate_evidence is not None:
             out["candidate_evidence"] = self.candidate_evidence.to_dict()
         if self.scenario_match_set is not None:
@@ -1299,6 +1332,9 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
 
     # 후보 등급(S7(b)): 부재 → None(구파일 하위호환). 존재하면 fail-loud 검증(원칙 A).
     candidate_grade = _parse_candidate_grade(raw.get("candidate_grade"), idx)
+    # 플레이북 채점(STR-17): 부재 → None(구파일 하위호환). 존재하면 fail-loud 검증.
+    playbook_score = _parse_playbook_score(raw.get("playbook_score"), idx)
+    score_breakdown = _parse_score_breakdown(raw.get("score_breakdown"), idx)
 
     candidate_evidence: CandidateEvidence | None = None
     if raw.get("candidate_evidence") is not None:
@@ -1375,11 +1411,98 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         scan_strategies=scan_strategies,
         entry_strategy=entry_strategy,
         candidate_grade=candidate_grade,
+        playbook_score=playbook_score,
+        score_breakdown=score_breakdown,
         approach_facts=approach_facts,
         approach_route=approach_route,
         candidate_evidence=candidate_evidence,
         scenario_match_set=scenario_match_set,
     )
+
+
+def _parse_playbook_score(raw: object, idx: int) -> float | None:
+    """플레이북 점수(STR-17) 파싱 — 부재 → None(결측), 존재하면 0~100 유한 수만(fail-loud)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+        raise CandidateSchemaError(f"candidates[{idx}].playbook_score must be number")
+    v = float(raw)
+    if not math.isfinite(v) or not (0.0 <= v <= 100.0):
+        raise CandidateSchemaError(f"candidates[{idx}].playbook_score must be 0-100, got {raw!r}")
+    return v
+
+
+def _parse_score_breakdown(raw: object, idx: int) -> dict | None:
+    """채점 근거 분해 파싱 — ``{"playbook": str, "score": float|None, "axes": [{axis, weight, score, state}, ...]}``.
+
+    ``score`` 는 총점(``CandidateItem.playbook_score`` 와 같은 값)이다. 분해와 같이 실어야
+    소비자가 축 목록을 보고 재정규화 규칙을 **다시 구현**하지 않는다(이원화). 구 파일엔 없으므로
+    부재 = None(하위호환).
+
+    축 상태 어휘(``scored``/``absent_data``/``absent_producer``)는 생산자
+    (``strategies.ranking.playbook_score``)가 소유하고 여기선 **문자열 비공백**만 본다 — 계약이
+    스캐너-측 enum 에 결합되지 않게(scan_strategy 선례). 점수는 None(결측) 또는 0~100.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise CandidateSchemaError(f"candidates[{idx}].score_breakdown must be object")
+    pb = raw.get("playbook")
+    if not isinstance(pb, str) or not pb.strip():
+        raise CandidateSchemaError(
+            f"candidates[{idx}].score_breakdown.playbook must be a non-empty string"
+        )
+    total = raw.get("score")
+    if total is not None:
+        if isinstance(total, bool) or not isinstance(total, (int, float)):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].score_breakdown.score must be number or null"
+            )
+        if not math.isfinite(float(total)) or not (0.0 <= float(total) <= 100.0):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].score_breakdown.score must be 0-100"
+            )
+        total = float(total)
+    axes = raw.get("axes")
+    if not isinstance(axes, list) or not axes:
+        raise CandidateSchemaError(
+            f"candidates[{idx}].score_breakdown.axes must be a non-empty list"
+        )
+    out_axes = []
+    for row in axes:
+        if not isinstance(row, dict):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].score_breakdown.axes[] must be objects"
+            )
+        name, state = row.get("axis"), row.get("state")
+        if not isinstance(name, str) or not name.strip():
+            raise CandidateSchemaError(
+                f"candidates[{idx}].score_breakdown.axes[].axis must be a non-empty string"
+            )
+        if not isinstance(state, str) or not state.strip():
+            raise CandidateSchemaError(
+                f"candidates[{idx}].score_breakdown.axes[{name}].state must be a non-empty string"
+            )
+        weight = row.get("weight")
+        if not isinstance(weight, (int, float)) or isinstance(weight, bool)                 or not math.isfinite(float(weight)) or float(weight) <= 0:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].score_breakdown.axes[{name}].weight must be positive finite"
+            )
+        score = row.get("score")
+        if score is not None:
+            if not isinstance(score, (int, float)) or isinstance(score, bool):
+                raise CandidateSchemaError(
+                    f"candidates[{idx}].score_breakdown.axes[{name}].score must be number or null"
+                )
+            if not math.isfinite(float(score)) or not (0.0 <= float(score) <= 100.0):
+                raise CandidateSchemaError(
+                    f"candidates[{idx}].score_breakdown.axes[{name}].score must be 0-100"
+                )
+            score = float(score)
+        out_axes.append(
+            {"axis": name, "weight": float(weight), "score": score, "state": state}
+        )
+    return {"playbook": pb, "score": total, "axes": out_axes}
 
 
 def _parse_candidate_grade(raw: object, idx: int) -> CandidateGrade | None:

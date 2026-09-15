@@ -66,7 +66,7 @@ _FIX = Path(__file__).resolve().parents[1] / "fixtures" / "kis"
 # 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. 모듈-로컬 래퍼로 전 호출부에
 # A 컷=1(전 후보 A등급·게이트 무발동)을 주입한다(명시 conviction_params 는 존중). 게이트 검증 =
 # test_conviction_intent_gate.py + test_order_loop_entry.py::test_c1b_b_grade_immediate_demoted_*.
-_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
+_C1B_GRADE_A = ConvictionParams(grade_a_min=-1, grade_b_min=-2)
 _real_build_observe_runtime = build_observe_runtime
 
 
@@ -992,6 +992,67 @@ def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
         # 후보에서 000660 을 뺀 채(빈 후보) observe_once → plan 심볼이 여전히 폴링됨.
         report = observe_once(rt, obs, candidates=[], shadow_book=book, now=_NOW)
     assert "000660" in report.snapshots  # force-poll(후보 아님에도 fresh price 확보)
+
+
+def _halt_book(tmp_path, log_dir, run_id, *, mode: str):
+    from stockbot.shared.quant.risk_sizer import SizingParams
+    from stockbot.shared.utils.time_utils import market_trading_date
+
+    return ShadowBook(
+        log_dir, run_id=run_id, sizing_params=SizingParams(), apply_slippage=False,
+        max_stop_pct_swing=0.49, capital_halt_mode=mode,
+        session_date=market_trading_date("KR", _NOW),
+    )
+
+
+def _arm_resting_limit(book) -> None:
+    from stockbot.entry.entry_decider import TriggerIntent
+
+    assert book.consider_entry(
+        _cand(), _snap(price=76000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=2000.0,
+    ) is True
+    assert _has_pend(book, "000660")
+
+
+def test_daily_loss_reap_fires_on_a_zero_candidate_pass(tmp_path):
+    """STR-15(safety-audit S1-2): 일손실 판정이 **진입 평가와 무관하게** 매 패스 재산출된다.
+
+    구 결함: 판정이 ``_entry_risk_gate_blocked`` 안에서만 갱신돼 오후에 큐를 소진(후보 0건)하면
+    -2% 통과를 아무도 보지 못했고 아침에 건 resting BUY 가 장 끝까지 살아 있었다
+    (`STRATEGY.md` §8 "일손실 발동 시 미체결 BUY 전량 취소" 위반)."""
+    rt, http = _runtime(tmp_path, [_PRICE_HI])
+    with http:
+        obs = build_observe_runtime(rt)
+        book = _halt_book(tmp_path, rt.partition.log_dir, rt.run_id, mode="enforce")
+        _arm_resting_limit(book)
+        assert book.daily_loss_halted is False          # 아직 아무도 평가하지 않았다
+        book._realized_net_today_krw = -0.05 * book._nominal_equity
+        observe_once(rt, obs, candidates=[], shadow_book=book, now=_NOW)
+
+    assert book.daily_loss_halted is True
+    assert not _has_pend(book, "000660")                # 미체결 진입 회수
+    assert book.halt_cancel_episodes[-1]["halt_reason"] == "daily_loss_breached"
+
+
+def test_record_mode_does_not_reap_pending_entries(tmp_path):
+    """record 레인(기본)은 **기록만** 한다(safety-audit S1-1).
+
+    회수까지 하면 진입은 막지 않으면서 resting limit 만 지워, MARKET 진입은 살아남고
+    PULLBACK_LIMIT 진입은 n=0 이 된다 — "막지 않았다면 어땠나"를 재는 레인이 반쯤 집행한다."""
+    rt, http = _runtime(tmp_path, [_PRICE_HI])
+    with http:
+        obs = build_observe_runtime(rt)
+        book = _halt_book(tmp_path, rt.partition.log_dir, rt.run_id, mode="record")
+        _arm_resting_limit(book)
+        book._realized_net_today_krw = -0.05 * book._nominal_equity
+        observe_once(rt, obs, candidates=[], shadow_book=book, now=_NOW)
+
+    assert book.capital_halt_enforced is False
+    assert book.daily_loss_halted is True               # 판정은 난다(에피소드 기록)
+    assert _has_pend(book, "000660")                    # 회수는 하지 않는다
+    assert book.halt_cancel_episodes == []
+    assert book.capital_halt_episodes[-1]["kind"] == "daily_loss"
 
 
 def test_observe_once_force_polls_comparison_book_position(tmp_path):

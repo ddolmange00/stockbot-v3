@@ -8395,7 +8395,7 @@ class TestDeskMethodologyRoute:
             )
         # 해설이 실제로 쓰는 대표 수치가 라우트를 통해 온다(HTML 하드코딩 회귀 락).
         assert payload["kr_scan"]["engines"]["total"] > 0
-        assert payload["kr_entry"]["hard_blocks"]["count"] == 18
+        assert payload["kr_entry"]["hard_blocks"]["count"] == 17   # STR-5: 누적 DD block 삭제
 
     def test_route_is_read_only(self, client):
         assert client.post("/api/desk/methodology").status_code == 405

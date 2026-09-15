@@ -14,7 +14,6 @@ __all__ = ["format_analysis_brief_embed", "format_brief_embed", "format_brief_te
 # Discord limits (mirror discord_scan_formatter).
 _FIELD_VALUE_MAX = 1024
 _FIELD_NAME_MAX = 256
-_DESC_MAX = 4096
 
 _SECTIONS: tuple[tuple[str, str], ...] = (
     ("판단", "verdict"),
@@ -67,27 +66,27 @@ def format_analysis_brief_embed(view: QuickAnalysisView) -> dict:
 
 
 def format_brief_text(brief: CandidateBrief) -> str:
-    """Plain-text rendering (Telegram / dashboard / logs). 7 sections + optional LLM summary."""
+    """Plain-text rendering (Telegram / dashboard / logs) — 결정론 7 섹션.
+
+    STR-18 이후 ``llm_summary`` 는 생산자가 없어 항상 None 이다 — 렌더 분기를 남겨두면 화면이
+    "언젠가 LLM 요약이 붙는다"고 말하는 죽은 코드가 된다(구 brief 파일의 값도 표면에 다시
+    띄우지 않는다: 그 서술은 더 이상 유지·검증되지 않는 문장이다).
+    """
     lines = [f"📋 {brief.symbol} 브리핑 (rank {brief.rank})"]
     for label, attr in _SECTIONS:
         lines.append(f"• {label}: {getattr(brief, attr)}")
-    if brief.llm_summary:
-        lines.append(f"💬 요약(LLM): {brief.llm_summary}")
     return "\n".join(lines)
 
 
 def format_brief_embed(brief: CandidateBrief) -> dict:
-    """Discord embed payload dict: one field per section, LLM summary in the description."""
+    """Discord embed payload dict: one field per section(결정론 — LLM 서술 없음)."""
     fields = [
         {"name": label[:_FIELD_NAME_MAX], "value": (getattr(brief, attr) or "—")[:_FIELD_VALUE_MAX]}
         for label, attr in _SECTIONS
     ]
-    description = ""
-    if brief.llm_summary:
-        description = (f"💬 {brief.llm_summary}")[:_DESC_MAX]
     return {
         "title": f"📋 {brief.symbol} — rank {brief.rank}"[:_FIELD_NAME_MAX],
-        "description": description,
+        "description": "",
         "color": 0x5B8DEF,
         "fields": fields,
     }

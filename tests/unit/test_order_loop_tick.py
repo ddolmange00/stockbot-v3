@@ -63,9 +63,9 @@ _SAT_MIDDAY = datetime(2026, 5, 30, 5, 0, tzinfo=UTC)
 
 
 # C1b conviction intent 게이트 직교화: 이 파일은 관측/틱 **역학**을 검증한다(등급 정책 아님) — 기본
-# 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. A 컷을 1로 내려 전 후보 A등급
+# 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. A 컷을 최소 가능 점수(-1)까지 내려 전 후보 A등급
 # (게이트 무발동) 고정. 게이트 검증 = test_conviction_intent_gate.py + test_order_loop_entry.py.
-_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
+_C1B_GRADE_A = ConvictionParams(grade_a_min=-1, grade_b_min=-2)
 
 def _price_body(price: float) -> dict:
     return {
@@ -623,10 +623,10 @@ def test_run_order_loop_auto_kill_idempotent(tmp_path):
     assert second["activated_at"] == first["activated_at"]  # unchanged = not re-written
 
 
-def test_run_order_loop_auto_kill_on_drawdown_breach(tmp_path):
-    """R2-a DD path: a cumulative-drawdown breach (peak 100M vs live 91M = 9% >= 8%) with no daily-loss
-    also auto-trips the kill switch with a drawdown reason."""
-    import json
+def test_run_order_loop_drawdown_breach_never_trips_kill(tmp_path):
+    """STR-5(`STRATEGY.md` §8 대표님 "킬라인은 굳이?"): a cumulative-drawdown breach (peak 100M vs
+    live 91M = 9% >= 8%) is a WARNING — it must NOT trip the kill switch and must NOT gate entries.
+    구 계약(R2-a DD auto-trip)은 폐지됐다: 감쇠는 사이저 dd 곱수 0.5×, 기록은 회고 의제 원장."""
     runtime, rt = _rt(tmp_path, price=72600.0, live_equity=91_000_000.0)
     rt.position_store.save(
         RuntimeState(positions={}, declared_external=frozenset(), peak_equity_krw=100_000_000.0)
@@ -644,10 +644,8 @@ def test_run_order_loop_auto_kill_on_drawdown_breach(tmp_path):
     )
     assert reports[0].dd_breached is True
     assert reports[0].daily_loss_breached is False
-    assert reports[1].gate_decisions["000660"].allowed is False  # auto-tripped next tick
-    data = json.loads(ks.read_text(encoding="utf-8"))
-    assert data["active"] is True
-    assert data["reason"].startswith("auto:drawdown_breach")
+    assert not ks.exists()                                        # 킬스위치 무접촉
+    assert reports[1].gate_decisions["000660"].allowed is True    # 진입 게이트도 열린 채
 
 
 def test_run_order_loop_reloads_candidates_live(tmp_path):
@@ -1663,3 +1661,53 @@ def test_order_tick_reports_kis_call_count(tmp_path):
     report = order_tick(runtime, rt, {}, candidates=[_candidate()], now=_FRI_MIDDAY)
     assert report.kis_calls_in_window > 0
     assert "kis_calls_in_window" in report.redacted()
+
+
+def test_a_feed_that_never_priced_is_unknown_age_not_fresh(tmp_path):
+    """safety-audit S3-5: 부팅 후 **시세를 한 번도 못 받은** 상태는 "신선"이 아니라 **미상**이다.
+
+    구 코드는 첫 폴링 틱에 ``feed_fresh_at = now`` 로 anchor 해, 40 분째 죽은 피드로 재기동하면
+    15 분 동안 FRESH 를 보고했다(fail-OPEN 창). 이제 실가격을 받은 틱에만 anchor 가 전진하고,
+    나이 미상은 ``stale_stage(None)`` 이 ENTRY_FROZEN 으로 받는다(청산 무접촉)."""
+    from stockbot.risk.stale_guard import StaleStage
+
+    runtime, rt = _rt(tmp_path, price=None)   # 피드가 가격을 한 번도 주지 않는다
+    boot_rehydrate_or_halt(rt, holdings=())
+    ledger = LoopLedger()
+
+    first = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], ledger=ledger, now=_FRI_MIDDAY,
+    )
+    assert first.stale_stage is StaleStage.ENTRY_FROZEN
+    assert ledger.feed_fresh_at is None                   # anchor 는 여전히 비어 있다
+    assert not any(row.submitted for row in first.submissions.values())
+
+
+def test_stale_quote_feed_freezes_entries_after_15_minutes(tmp_path):
+    """STR-15 §8 시세 stale 단계: 피드가 15분 넘게 아무 가격도 못 주면 **신규 진입만** 얼린다.
+
+    **실가격 1건**을 받은 틱이 anchor 를 놓고(FRESH), 그 뒤 피드가 죽은 채 20 분이 지나면
+    ENTRY_FROZEN → data_quality 가 STALE 로 승격돼 RiskEngine 이 진입을 hard-block 한다.
+    보호 청산 경로는 이 게이트를 지나지 않는다(EXIT-always-allowed).
+    """
+    from datetime import timedelta
+
+    from stockbot.risk.stale_guard import StaleStage
+
+    runtime, rt = _rt(tmp_path, price=72600.0)   # 살아있는 피드로 anchor 를 놓는다
+    boot_rehydrate_or_halt(rt, holdings=())
+    ledger = LoopLedger()
+
+    first = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], ledger=ledger, now=_FRI_MIDDAY,
+    )
+    assert first.stale_stage is StaleStage.FRESH          # 실가격 수신 = anchor 전진
+    assert ledger.feed_fresh_at == _FRI_MIDDAY
+
+    dead_runtime, dead_rt = _rt(tmp_path / "dead", price=None)   # 같은 원장, 죽은 피드
+    later = order_tick(
+        dead_runtime, dead_rt, {}, candidates=[_candidate()], ledger=ledger,
+        now=_FRI_MIDDAY + timedelta(minutes=20),
+    )
+    assert later.stale_stage is StaleStage.ENTRY_FROZEN
+    assert not any(row.submitted for row in later.submissions.values())

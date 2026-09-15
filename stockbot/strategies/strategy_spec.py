@@ -32,6 +32,29 @@ from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
 )
 from stockbot.shared.contracts.strategy_catalog import STRATEGY_CATALOG
+from stockbot.strategies.ranking.playbook_score import (
+    AXIS_BASE_STRUCTURE,
+    AXIS_CATALYST_FRESHNESS,
+    AXIS_GAP_RECLAIM,
+    AXIS_LEADERSHIP,
+    AXIS_LEVEL_DISTANCE,
+    AXIS_LEVEL_STRENGTH,
+    AXIS_MONEY_SURGE,
+    AXIS_NEWS_VELOCITY,
+    AXIS_OVERHEAD_ROOM,
+    AXIS_OVERSOLD_REVERSION,
+    AXIS_PREMARKET_RANGE,
+    AXIS_PULLBACK_DEPTH,
+    AXIS_REVERSAL_CONFIRM,
+    AXIS_RVOL,
+    AXIS_SECTOR_RS,
+    AXIS_SPRING_SHAPE,
+    AXIS_SUPPORT_STATE,
+    AXIS_TREND,
+    AXIS_TREND_TEMPLATE,
+    AXIS_VOLUME_DRYUP,
+    ScoreAxis,
+)
 
 # ③-b 복수 setup 순회: PLAYBOOK_ORDER canonical 위치 인덱스(결정론 정렬 키). 미등록 playbook 은
 # len(PLAYBOOK_ORDER)(맨 뒤·2차 tiebreak=문자열)로 밀되 그 setup 만 아래에서 제외된다.
@@ -146,6 +169,14 @@ class StrategySpec:
     # (``thesis_classifier._THESIS_INVALIDATION``)이 이 축을 소유해 셋업이 달라도 어휘가 같았다
     # (9/4 KR 큐 479건 중 361건이 동일 2토큰). 빈 tuple = 미선언(레지스트리 가드가 금지).
     invalidation: tuple[str, ...] = ()
+    # STR-17(2026-09-15) **플레이북별 채점 규칙**. 이 셋업이 "좋은 후보"를 무엇으로 판단하는지를
+    # 셋업 자신이 선언한다 — 종전에는 전 전략이 공통 ``context_score`` 하나(스카우트 RVOL·레벨근접
+    # + day/swing 質)로 줄 세워졌고, 선언만 있던 family 8 축은 생산자가 없어 후보 파일에서 전부
+    # 0.0 이었다. 채점은 ``ranking.playbook_score.score_playbook`` 단일 함수가 수행하고 여기엔
+    # **축·가중·생산자 부재 표기**만 싣는다(``stop_source``/``invalidation`` 과 같은 계급의 스펙
+    # 필드). 빈 tuple = 미선언(레지스트리 가드가 금지). 가중은 전부 1.0 등가중 prior ``[U]`` —
+    # 재교정은 ``PLAN.md`` MEA-12.
+    score_axes: tuple[ScoreAxis, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.strategy_id.strip():
@@ -192,6 +223,12 @@ class StrategySpec:
             raise ValueError(
                 f"StrategySpec {self.strategy_id}: duplicate invalidation tokens "
                 f"{self.invalidation}"
+            )
+        # STR-17: 같은 축을 두 번 선언하면 그 축이 조용히 2배 가중이 된다(선언되지 않은 가중치).
+        _axis_names = [a.name for a in self.score_axes]
+        if len(set(_axis_names)) != len(_axis_names):
+            raise ValueError(
+                f"StrategySpec {self.strategy_id}: duplicate score_axes {sorted(_axis_names)}"
             )
         # S04 슬라이스(2026-07-05): 오버라이드 값도 boot fail-loud — conviction 의 공통 prior 는
         # A>=B>=C 단조를 강제(ConvictionParams)하는데 spec override 는 검증이 없어 역전 dict 가
@@ -253,6 +290,15 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 값 자체 미검증 prior — shadow 조정(원칙 G).
     # S0D Phase0 P0-1: stop_source="support_zone_lo"(지지존 하단 = 눌림 무효화 레벨).
     StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK",
+                 # STR-17 채점 축(추세 눌림 매수): 지지가 살아 있나(support_state) · 그 지지가
+                 # 몇 겹인가(level_strength) · 지금 그 자리인가(level_distance) · 되돌림이 sweet
+                 # band 인가(pullback_depth) · 눌림에서 거래량이 말랐나(volume_dryup) · 추세와
+                 # 주도력(trend·leadership). 돌파 축(base_structure·overhead_room)은 이 셋업의
+                 # 판단 근거가 아니라 넣지 않는다.
+                 score_axes=(ScoreAxis(AXIS_SUPPORT_STATE), ScoreAxis(AXIS_LEVEL_STRENGTH),
+                             ScoreAxis(AXIS_LEVEL_DISTANCE), ScoreAxis(AXIS_PULLBACK_DEPTH),
+                             ScoreAxis(AXIS_VOLUME_DRYUP), ScoreAxis(AXIS_TREND),
+                             ScoreAxis(AXIS_LEADERSHIP)),
                  thesis_type="pullback_to_support_long",
                  # W2-4: 눌림 논지 = **이 셋업이 선언한 존 하단** 이탈이 사망.
                  invalidation=("structure_break_intraday", "sector_rs_break"),
@@ -270,6 +316,14 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # shadow CRR cohort net-R 로 조정(원칙 G). stop_source="support_zone_lo"(리클레임한 구조 저점 하단 =
     # 반전 무효화 레벨·S03s 동형 눌림 무효화). trigger_chain=("support",)(리클레임 support 재접근 진입).
     StrategySpec("S09_crr_dip_buy", ("VALUE_PULLBACK_BUY",), "PULLBACK",
+                 # STR-17 채점 축(하락추세 저점매수): 과매도 깊이가 반전 band 인가
+                 # (oversold_reversion) · 반전 캔들이 확정됐나(reversal_confirm) · 리클레임한 지지
+                 # 상태(support_state)와 그 두께(level_strength) · 그 자리 근접(level_distance) ·
+                 # 리클레임 거래량(rvol). 추세 축은 **넣지 않는다** — 이 셋업은 하락추세에서만
+                 # 성립해 trend 를 가점하면 자기 전제를 벌점한다.
+                 score_axes=(ScoreAxis(AXIS_OVERSOLD_REVERSION), ScoreAxis(AXIS_REVERSAL_CONFIRM),
+                             ScoreAxis(AXIS_SUPPORT_STATE), ScoreAxis(AXIS_LEVEL_STRENGTH),
+                             ScoreAxis(AXIS_LEVEL_DISTANCE), ScoreAxis(AXIS_RVOL)),
                  thesis_type="oversold_reversion_long",
                  # W2-4: 저점매수 논지 = 리클레임한 구조 저점(존 하단)이 버틴다 → 그 이탈 + 거래량 소멸.
                  invalidation=("structure_break_intraday", "rvol_collapse"),
@@ -286,6 +340,12 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 지지 하단 재이탈 = 트랩 실패 확정 — spring 저점은 key_levels wyckoff_spring_low provenance 동반).
     # trigger_chain=("support",) = 리클레임 지지 재접근 진입(S09 동형).
     StrategySpec("S10_wyckoff_spring", ("WYCKOFF_SPRING",), "PULLBACK",
+                 # STR-17 채점 축(거짓이탈 트랩): spring 형상 확정(spring_shape) · 리클레임 후
+                 # 지지 상태(support_state) · 레인지 지지 두께(level_strength) · 그 자리 근접
+                 # (level_distance) · 반전 확정(reversal_confirm) · 이탈봉/리클레임 거래량(rvol).
+                 score_axes=(ScoreAxis(AXIS_SPRING_SHAPE), ScoreAxis(AXIS_SUPPORT_STATE),
+                             ScoreAxis(AXIS_LEVEL_STRENGTH), ScoreAxis(AXIS_LEVEL_DISTANCE),
+                             ScoreAxis(AXIS_REVERSAL_CONFIRM), ScoreAxis(AXIS_RVOL)),
                  thesis_type="oversold_reversion_long",
                  # W2-4: spring = 거짓이탈 뒤 리클레임 트랩 → 지지존 하단 **재**이탈이면 트랩 실패 확정.
                  invalidation=("structure_break_intraday", "rvol_collapse"),
@@ -303,6 +363,15 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # S0D Phase0 P0-1: stop_source="resistance"(돌파레벨 재이탈 = 돌파 논지 무효화). 진입 앵커(resistance/
     # prior_high 돌파)가 곧 무효화 벽 — 그 아래 buffer 로 구조 스톱 배치(tier-ATR fallback 제거).
     StrategySpec("S04_swing_breakout", ("SWING_BREAKOUT",), "BREAKOUT",
+                 # STR-17 채점 축(스윙 돌파): 돌파 전 베이스 형상(base_structure) · 돌파 레벨이
+                 # 몇 개의 독립 레벨이 겹친 유의한 자리인가(level_strength — **벽의 두께가 아니라
+                 # 레벨의 유의성**이다. 머리 위 매물 부담은 별 축 overhead_room 이 본다) · 트리거
+                 # 근접(level_distance) · 돌파 거래량(rvol) · 추세 성숙도(trend_template) · 주도력
+                 # (leadership) · 섹터 주도(sector_rs).
+                 score_axes=(ScoreAxis(AXIS_BASE_STRUCTURE), ScoreAxis(AXIS_LEVEL_STRENGTH),
+                             ScoreAxis(AXIS_LEVEL_DISTANCE), ScoreAxis(AXIS_RVOL),
+                             ScoreAxis(AXIS_TREND_TEMPLATE), ScoreAxis(AXIS_LEADERSHIP),
+                             ScoreAxis(AXIS_OVERHEAD_ROOM), ScoreAxis(AXIS_SECTOR_RS)),
                  thesis_type="breakout_momentum_long",
                  situation=SITUATION_BREAKOUT_RETEST,  # 스윙 돌파 = 러너(우측꼬리 보존)
                  manage={"tp1_r": 1.0, "tp1_fraction": 0.25,
@@ -328,6 +397,13 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # (MAX_STOP_PCT·과대 셋업 skip)** 를 새로 도입하므로, 구조 스톱이 과타이트여도 floor 가 최소거리를
     # 보장한다(자가반증의 '~0.4ATR 초근접' 우려를 floor 가 해소) → support 배선 채택.
     StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK",
+                 # STR-17 채점 축(대금 폭증 추세 지속): 폭증 형상(money_surge)과 그 크기(rvol) ·
+                 # 폭증봉 저가 구조의 두께(level_strength)와 근접(level_distance) · 추세(trend) ·
+                 # 주도력(leadership) · 섹터 주도(sector_rs).
+                 score_axes=(ScoreAxis(AXIS_MONEY_SURGE), ScoreAxis(AXIS_RVOL),
+                             ScoreAxis(AXIS_LEVEL_STRENGTH), ScoreAxis(AXIS_LEVEL_DISTANCE),
+                             ScoreAxis(AXIS_TREND), ScoreAxis(AXIS_LEADERSHIP),
+                             ScoreAxis(AXIS_SECTOR_RS)),
                  thesis_type="trend_follow_long",
                  # STR-6(2026-09-15): ``structure_break_intraday`` **선언 가능해짐**. 이 셋업의
                  # stop_source("support"=급등봉 저가)는 자기 트리거 레벨과 같아 구조 기준선이 진입
@@ -360,6 +436,15 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 필드 자체는 **유지**(스키마 파괴 금지·값 None 정직). 재도입 조건 = KIS 프리마켓 probe 통과
     # (provider fetch 를 08:00 까지 확장·평일 UN NXT 프리 반환 실측) → 그때 chain 선두로 복원.
     StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK",
+                 # STR-17 채점 축(갭 채움/지속): 갭다운 리클레임 형상(gap_reclaim) · 갭 하단 구조
+                 # 두께(level_strength)와 근접(level_distance) · 리클레임 거래량(rvol).
+                 # ``premarket_range`` 는 **생산자 부재 선언**(absent): 분봉 provider 가 09:00
+                 # 부터만 fetch 해 ``premarket_low`` 가 구조적으로 None 이다(R5 §10-3 · 같은 사유로
+                 # W3-1 이 trigger_chain 에서 premarket_low 를 뺐다). 분모에서 영구 제외되며,
+                 # 선언을 남기는 이유는 이 결손이 후보 파일에 정직히 남아야 하기 때문이다.
+                 score_axes=(ScoreAxis(AXIS_GAP_RECLAIM), ScoreAxis(AXIS_LEVEL_STRENGTH),
+                             ScoreAxis(AXIS_LEVEL_DISTANCE), ScoreAxis(AXIS_RVOL),
+                             ScoreAxis(AXIS_PREMARKET_RANGE, absent=True)),
                  thesis_type="gap_continuation_long",
                  # STR-6(2026-09-15): S06 과 같은 처방 — stop_source("support")가 트리거 레벨과 같아
                  # 구조가 ATR 로 대체되던 것을 앵커 아래 confluence 존(= 갭 저가를 포함하는 구조대)으로
@@ -386,6 +471,12 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 유형별 shadow cohort(CATALYST_* 태그) 측정 후 확정. `S08_event_continuation/plan/01_s08_open.md`.
     # S0D Phase0 P0-1: stop_source="resistance"(돌파레벨 재이탈 = 이벤트 지속 논지 무효화·S04 동형).
     StrategySpec("S08_event_continuation", ("EVENT_CONTINUATION",), "BREAKOUT",
+                 # STR-17 채점 축(촉매 지속 돌파): 촉매 신선도(catalyst_freshness)와 뉴스 급증
+                 # (news_velocity)가 이 셋업의 1차 근거 · 돌파 레벨 유의성(level_strength)과 근접
+                 # (level_distance) · 거래량(rvol) · 머리 위 매물 여유(overhead_room).
+                 score_axes=(ScoreAxis(AXIS_CATALYST_FRESHNESS), ScoreAxis(AXIS_NEWS_VELOCITY),
+                             ScoreAxis(AXIS_LEVEL_STRENGTH), ScoreAxis(AXIS_LEVEL_DISTANCE),
+                             ScoreAxis(AXIS_RVOL), ScoreAxis(AXIS_OVERHEAD_ROOM)),
                  thesis_type="event_catalyst_long",
                  situation=SITUATION_BREAKOUT_RETEST,  # 이벤트 지속 = 돌파 러너(현행 성격 유지·보수)
                  stop_source="resistance",
@@ -481,6 +572,30 @@ def _validate_registry_invalidation() -> None:
 
 
 _validate_registry_invalidation()
+
+
+def _validate_registry_score_axes() -> None:
+    """STR-17 import-time 가드: **출하 레지스트리의 전 셋업이 채점 축을 선언**했는가.
+
+    비면 그 셋업의 후보는 플레이북 점수가 영구 None 이 되어 등급의 PLAYBOOK_SCORE 축이 조용히
+    결측이 되고 랭킹은 공통 ``context_score`` 로 되돌아간다 — "채점기를 만들었는데 아무도 안
+    쓰는" 상태가 침묵으로 성립한다. ``invalidation`` 전수 선언 가드와 같은 계급의 레지스트리
+    불변식이라 여기서 강제한다.
+    """
+    missing = [s.strategy_id for s in STRATEGY_REGISTRY if not s.score_axes]
+    if missing:
+        raise ValueError(
+            f"strategy registry has setups without score_axes (STR-17): {sorted(missing)}"
+        )
+    # 전 축이 ``absent=True`` 인 선언은 "채점 불가"를 선언만 한 것이라 채점기가 항상 None 을 낸다.
+    inert = [s.strategy_id for s in STRATEGY_REGISTRY if all(a.absent for a in s.score_axes)]
+    if inert:
+        raise ValueError(
+            f"strategy registry has setups whose score_axes are all absent: {sorted(inert)}"
+        )
+
+
+_validate_registry_score_axes()
 
 
 def _validate_structure_break_declarations() -> None:

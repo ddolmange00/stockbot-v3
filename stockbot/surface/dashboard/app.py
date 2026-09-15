@@ -139,6 +139,7 @@ from stockbot.portfolio.us_portfolio import (
 )
 from stockbot.shared.contracts.chart_series import ChartSeriesContractError
 from stockbot.shared.contracts.company_analysis import CompanyAnalysisContractError
+from stockbot.shared.contracts.operator_control import kill_active_from_state
 from stockbot.shared.contracts.portfolio_ledger import (
     ExitThesis,  # KP-5a 편입 계획 계약(목표가·도달 행동·무효화 조건·논지) — 검증은 계약이 소유
     PortfolioLedgerError,  # 계획 계약 위반 = 400(사유 원문 그대로)
@@ -1910,15 +1911,14 @@ def create_app(
     _control_dir = control_requests_dir(state_dir)
 
     def _active_state(path: Path, raw: object) -> bool:
-        """러너 fail-safe 리더(read_active/read_pause_active)와 **같은 보수 방향**의 표시 판정.
+        """운영자 컨트롤(kill/진입정지) 표시 판정 — 판정식 SSOT = ``shared.contracts.operator_control``.
 
-        정상(dict + bool active) = 그 값. 그 외(손상·비정형·non-bool active) = 파일이 존재하면
-        True(활성 표시) — 러너는 손상을 '동결'로 읽으므로 화면도 같은 방향이어야 거울 정직
-        (safety-audit C-2: 화면 '정지 아님' vs 코어 '동결 중' 모순 차단). 부재 = False.
-        경계상 trade.risk 리더를 직접 import 못 해 방향 복제 — 패리티는 라우트 테스트로 고정."""
-        if isinstance(raw, dict) and isinstance(raw.get("active"), bool):
-            return raw["active"]
-        return path.exists()
+        코어 리더(``read_active``/``read_pause_active``)와 **같은 함수**를 쓴다(무키 표면은
+        ``stockbot.risk`` 를 import 할 수 없어 계약을 shared 로 올렸다). 손상·비정형 = 파일이
+        존재하면 활성(러너의 '동결' 방향과 동일), 부재 = 비활성, 그리고 kill 의 자동 해제
+        스탬프(``auto_release_at``)가 지났으면 비활성 — 구 복제본은 그 스탬프를 몰라 이미 풀린
+        kill 을 영구히 ACTIVE 로 표시했다(safety-audit S2-1)."""
+        return kill_active_from_state(raw, file_exists=path.exists(), now=datetime.now(UTC))
 
     def _read_control_file(path: Path) -> object:
         """컨트롤 파일 fail-soft 읽기 — read_json_or_none 은 부재만 None(깨진 JSON 은 raise)이라

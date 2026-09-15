@@ -347,8 +347,10 @@ _MUTATION_BATCH = [
 # 랭킹·사이징이 실제로 읽는 필드 전수(candidate_grade 만 제외 — 아래에서 따로 판정).
 _ROUTING_FIELDS = (
     "rank", "context_score", "intraday_potential_score", "swing_context_score",
-    "engine_family_scores", "key_levels", "activation_conditions", "risk_flags",
+    "key_levels", "activation_conditions", "risk_flags",
     "allowed_playbooks", "playbook_levels", "scan_strategy", "scan_strategies", "entry_strategy",
+    # STR-17: 플레이북 점수/분해도 이 태그에 반응하지 않아야 한다(가중 0 실증 대상 확대).
+    "playbook_score", "score_breakdown",
 )
 
 

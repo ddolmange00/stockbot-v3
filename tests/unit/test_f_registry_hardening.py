@@ -22,7 +22,6 @@ from stockbot.shared.contracts.scanner_models import (
     SpecialistVote,
 )
 from stockbot.strategies.classify.candidate_type_classifier import classify
-from stockbot.strategies.ranking.family_score_aggregator import aggregate
 from stockbot.strategies.signals.route.specialist_runner import run_all_specialists
 
 
@@ -66,41 +65,6 @@ def test_specialist_engine_exception_is_isolated(monkeypatch):
     assert err.votes == ["ENGINE_ERROR:trend_state_engine"]
     assert err.family_scores == {}  # 날조 없음(랭킹/측정 무영향)
     assert "LIQUIDITY_ASSESSED" in votes[0].votes
-
-
-# --------------------------------------------------------------------------- #
-# 2. family_score None skip + clamp (F 등록부 H/J)
-# --------------------------------------------------------------------------- #
-
-def test_family_score_none_does_not_crash_and_is_skipped():
-    vote = SpecialistVote(
-        engine_name="x", family_scores={"trend": None, "volume": 40.0}, votes=[],
-        key_levels={}, activation_conditions=[], risk_flags=[], allowed_playbooks=[],
-    )
-    fs = aggregate(_scored([vote]))
-    assert fs.trend == 0.0    # None skip (no crash, no fabrication)
-    assert fs.volume == 40.0
-
-
-def test_family_score_out_of_range_is_clamped():
-    vote = SpecialistVote(
-        engine_name="x", family_scores={"volume": 250.0, "trend": -30.0}, votes=[],
-        key_levels={}, activation_conditions=[], risk_flags=[], allowed_playbooks=[],
-    )
-    fs = aggregate(_scored([vote]))
-    assert fs.volume == 100.0   # clamp high
-    assert fs.trend == 0.0      # clamp low
-
-
-def test_family_score_risk_invert_clamped():
-    # risk raw 250 → invert 100-250=-150 → clamp 0
-    vote = SpecialistVote(
-        engine_name="x", family_scores={"risk": 250.0}, votes=[],
-        key_levels={}, activation_conditions=[], risk_flags=[], allowed_playbooks=[],
-    )
-    fs = aggregate(_scored([vote]))
-    assert 0.0 <= fs.risk <= 100.0
-    assert fs.risk == 0.0
 
 
 # --------------------------------------------------------------------------- #

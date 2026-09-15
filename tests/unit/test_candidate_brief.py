@@ -125,24 +125,26 @@ def test_brief_file_roundtrip() -> None:
 # formatters
 # --------------------------------------------------------------------------- #
 def test_format_text_has_all_sections() -> None:
-    txt = format_brief_text(_brief(llm_summary="요약"))
+    txt = format_brief_text(_brief())
     for label in ("판단", "근거", "진입조건", "무효화", "리스크", "데이터품질", "다음관찰"):
         assert label in txt
-    assert "요약(LLM)" in txt
 
 
-def test_format_text_no_llm_section_when_absent() -> None:
-    txt = format_brief_text(_brief())
-    assert "요약(LLM)" not in txt
+def test_formatters_never_render_the_legacy_llm_summary() -> None:
+    """STR-18: 후보 선정 표면의 LLM 서술은 폐기됐다 — 필드는 구 파일 하위호환으로만 남고
+    **화면에는 나오지 않는다**. 구 brief 파일의 값도 다시 띄우지 않는다(더는 유지·검증되지
+    않는 문장이라 화면이 오래된 서술을 사실처럼 말하게 된다)."""
+    legacy = _brief(llm_summary="요약")
+    assert "요약" not in format_brief_text(legacy)
+    assert format_brief_embed(legacy)["description"] == ""
 
 
 def test_format_embed_seven_fields() -> None:
-    emb = format_brief_embed(_brief(llm_summary="요약"))
+    emb = format_brief_embed(_brief())
     assert len(emb["fields"]) == 7
     assert "005930" in emb["title"]
-    assert "요약" in emb["description"]
 
 
-def test_format_embed_no_description_without_llm() -> None:
+def test_format_embed_has_no_description() -> None:
     emb = format_brief_embed(_brief())
     assert emb["description"] == ""

@@ -2,6 +2,7 @@
 boot HALT(귀속불가)·EXIT-always·F4 resolve. 실 브로커 콜 0(fake client + 모듈 함수 monkeypatch)."""
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -89,7 +90,6 @@ def _settings(tmp_path, **over):
     (KR SC-0 스냅샷 오염의 US 쌍둥이). state 루트도 같은 폴백 구조라 함께 격리한다.
     """
     base = {
-        "US_LIVE_DAILY_LOSS_PCT": "3.0", "US_LIVE_MAX_DD_PCT": "10.0",
         "US_LIVE_EXIT_AGGRESSION_PCT": "0.3", "US_LIVE_STALE_SESSIONS": "3",
         "US_LIVE_MAX_SCENARIOS": "10", "US_LIVE_MAX_GROSS_PCT": "100.0",
         "US_LIVE_MAX_OPEN_RISK_PCT": "2.0", "US_LIVE_RISK_PCT": "0.5",
@@ -256,7 +256,53 @@ def test_loop_activates_killswitch_on_breach(monkeypatch, tmp_path):
                            UsTradingCalendar(), _settings(tmp_path), kill_path=kill_path, loop=False,
                            now_fn=lambda: _NOW)
     assert rc == 0
-    assert read_active(kill_path) is True        # auto-kill 파일 write
+    assert read_active(kill_path, now=_NOW) is True        # auto-kill 파일 write
+    # STR-5: US auto-kill 도 KR 과 같은 자동 해제 계약 — 다음 US 거래일 **개장**(09:30 ET).
+    payload = json.loads(kill_path.read_text(encoding="utf-8"))
+    assert payload["auto_release_at"] == "2026-07-14T13:30:00+00:00"
+    assert read_active(kill_path, now=datetime(2026, 7, 14, 13, 30, tzinfo=UTC)) is False
+
+
+def test_drawdown_warns_without_blocking_entries_or_killing(monkeypatch, tmp_path):
+    """STR-5(safety-audit S2-2): 누적 DD 는 US 에서도 **차단·kill 이 아니라 경고**다.
+
+    구 코드는 KR 이 DD hard block 을 버린 슬라이스에서 US 만 임계를 8% 로 조이고 차단 + **무기한**
+    auto-kill 을 유지했다 — 같은 계좌·단일 장부인데 한 시장은 경고, 다른 시장은 정지였다."""
+    ledger = UsCashLedger(path=tmp_path / "l.json", cash_usd=0.0,
+                          positions={"AAPL": _LedgerPos(100, 100.0)},
+                          day_anchor_date="2026-07-13", day_anchor_equity_usd=9_100.0,
+                          peak_equity_usd=10_000.0)
+    state = UsOrderRunnerState(path=tmp_path / "s.json")
+    state.positions["AAPL"] = _pos(qty=100)
+    kill_path = tmp_path / "kill.json"
+    _patch(monkeypatch, quotes={"AAPL": 90.0})   # equity 9000 = peak 대비 -10% DD, 일손실 -1.1%
+    rc = run_us_order_loop(UsOrderStateMachine(), state, ledger, ChurnGuard(), _clients(),
+                           UsTradingCalendar(), _settings(tmp_path), kill_path=kill_path, loop=False,
+                           now_fn=lambda: _NOW)
+
+    assert rc == 0
+    assert read_active(kill_path, now=_NOW) is False   # DD 는 kill 하지 않는다
+    agenda = sorted((tmp_path / "us-ledger" / "live").glob("review_agenda-*.jsonl"))
+    assert agenda, "DD 경고가 회고 의제 원장에 남지 않았다(차단 안 하는 한도는 기록이 유일한 흔적)"
+    row = json.loads(agenda[0].read_text(encoding="utf-8").splitlines()[0])
+    assert row["kind"] == "cumulative_drawdown" and row["source"] == "order"
+    assert row["value_pct"] == pytest.approx(10.0, abs=0.01)
+
+
+def test_drawdown_alone_does_not_gate_entries(monkeypatch, tmp_path):
+    """DD 축이 진입 게이트에서 빠졌다 — breach 는 일손실 전용."""
+    ledger = UsCashLedger(path=tmp_path / "l.json", cash_usd=0.0,
+                          positions={"AAPL": _LedgerPos(100, 100.0)},
+                          day_anchor_date="2026-07-13", day_anchor_equity_usd=9_100.0,
+                          peak_equity_usd=10_000.0)
+    state = UsOrderRunnerState(path=tmp_path / "s.json")
+    state.positions["AAPL"] = _pos(qty=100)
+    _patch(monkeypatch, quotes={"AAPL": 90.0})
+    report = us_order_tick(UsOrderStateMachine(), state, ledger, ChurnGuard(), _clients(),
+                           UsTradingCalendar(), _settings(tmp_path), now=_NOW, kill_active=False)
+    assert report["assess"]["breach"] is False
+    assert report["assess"]["dd_warn"] is True
+    assert report["entry"].get("reason") != "risk_breach"
 
 
 # ── boot rehydrate = 귀속불가 HALT (fail-closed) ─────────────────────────────────

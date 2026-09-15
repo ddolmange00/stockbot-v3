@@ -4,21 +4,24 @@ order-path 최상(entry-side). lead 정책 판정(flow_V2/entry/plan.md §W1-C2,
   * A안 = pre-touch(가격이 leg2 미터치 구간) 매 틱 ``evaluate_candidate_invalidation``(entry veto 와
     같은 SSOT) 재판정 → 확정 INVALIDATED 면 armed leg2 철회(reap "setup_invalidated"·leg1 무접촉).
   * B안 = 기존 post-fill plan_invalidated reap 로그에 무효화 fired 토큰 스탬프(기록만·fill 억제 0).
-  * C안(pre-fill 게이트) 기각 — fill-before-stop·gap-through 체결 semantics **불변 보존**
-    ([[feedback-shadow-faithful-to-live-20260629]] 상방 편향 차단).
+  * C안(pre-fill 게이트)은 2026-07-17 당시 기각됐으나 **STR-19 1단계(대표님 2026-09-15)로 채택**됐다
+    — leg 발화는 그 시점 ``decide_scenario_verdict == YES`` 일 때만 한다. 상방 편향(crash-fill 손실
+    trade 삭제) 우려는 "취소가 아니라 보류"로 완화된다: arm·계획이 남아 다음 틱에 다시 판정되므로
+    편향이 삭제가 아니라 지연이 되고, 보류 사유가 deny 원장에 남아 사후에 그 편차를 셀 수 있다.
 
 분기표(원칙 H — {pre-touch invalidated/uncertain/pass} x {터치 전/후} x {leg1 상태}):
   G1  leg1 filled·pre-touch·INVALIDATED 확정            → reap "setup_invalidated"·leg1 무접촉
   G2  leg1 filled·pre-touch·SKIPPED-only(uncertain)     → 통과(hold awaiting_leg2·트리거 유지)
   G3  leg1 filled·pre-touch·NOT_INVALIDATED             → 통과(hold)
-  G4  leg1 filled·터치(gap-through 포함)·INVALIDATED 형상 → **체결 보존**(leg2_fill — 게이트 무개입)
+  G4  leg1 filled·터치(gap-through 포함)·INVALIDATED 형상 → **보류**(hold ladder_leg_held_verdict_*
+      — STR-19 1단계: 발화 시점 verdict==YES 조건. arm 유지·다음 틱 재판정)
   G5  leg1 resting(미체결)                               → hold "leg1_resting"(게이트 미적용·leg1 무접촉)
   G6  candidate 부재(스캔 드랍)/candidates 미배선        → 게이트 skip(fail-open·기존 거동)
   G7  breakout-family: trigger_ref=leg1(돌파 트리거)로 trigger_level_break 평가 / 눌림: honest-skip
   G8  early-advance 조건 성립 + INVALIDATED              → reap 이 조기체결보다 우선
   G9  durable 라운드트립(boot 재입양 형상) 후에도 게이트 유지
   B1  plan_invalidated reap 로그에 invalidation_fired 스탬프(shadow·reason 어휘 불변)
-  S1~S4 shadow(consider_plan_key) 동형 — live 6b 와 공동 게이트·터치 체결 보존·candidate None 무접촉
+  S1~S4 shadow(consider_plan_key) 동형 — live 6b 와 공동 게이트·터치 보류·candidate None 무접촉
   A1  advance 단일호출 계약: order_tick/observe_once 틱당 entry_ledger.advance 정확 1회·최선행
   F2  복합키 후보 매핑(grok/codex S2): 같은 심볼 공존 setup 이 각자 자기 candidate 로만 판정 +
       strategy 불일치 = fail-open(live lookup miss·shadow _candidate_matches_setup)
@@ -178,7 +181,7 @@ def _ladder_manage_params():
     )
 
 
-_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
+_C1B_GRADE_A = ConvictionParams(grade_a_min=-1, grade_b_min=-2)
 
 
 def _rt(tmp_path, *, rows=(), price=None, indicators=None, equity=_EQ):
@@ -324,7 +327,7 @@ def test_g6b_unwired_direct_call_byte_identical(tmp_path):
     subs = _tick_ladder(
         runtime, rt, managed=managed, holdings=(), external=frozenset(), blocked=frozenset(),
         snapshots={SYM: snap}, ledger=ledger, kill_switch_active=False, session_open=True,
-        daily_loss_breached_flag=False, dd_breached=False, account_equity=_EQ,
+        daily_loss_breached_flag=False, account_equity=_EQ,
         working_order_symbols=frozenset(), ladder_params=LadderParams(),
         reap_params=ReapParams(), trading_date=_TRADING_DATE,
     )
@@ -332,16 +335,38 @@ def test_g6b_unwired_direct_call_byte_identical(tmp_path):
     assert _lk.has(ledger.ladder_triggers, SYM)
 
 
-# ================================ live: 터치 체결 보존 (G4 — C안 기각 회귀) ========================
+# ============================ live: 발화 시점 verdict 게이트 (G4 — STR-19 1단계) =================
 
 
-def test_g4a_touch_fill_preserved_when_invalidated(tmp_path):
-    """G4: 터치(72000<=leg2) + invalidated 형상(72000<73630) → **체결 진행**(fill-before-stop 보존).
-    게이트가 체결을 막으면 crash-fill 손실 trade 삭제 = 상방 편향(C안 기각 사유)."""
+def test_g4a_touch_is_held_when_the_verdict_is_not_yes(tmp_path):
+    """STR-19 1단계(대표님 2026-09-15): leg 발화는 **그 시점 판정이 YES 일 때만**.
+
+    터치(72000<=leg2)했지만 무효화 어휘가 발화한 형상(72000<73630 = support_break_intraday) →
+    verdict DISCARD → **보류**(취소 아님 — arm 유지·다음 틱 재판정). 논지가 깨진 뒤 계획대로
+    물타는 것이 사다리가 무너지는 전형이다.
+
+    구 규약(G4 C안 기각)은 "체결을 막으면 crash-fill 손실 trade 가 cohort 에서 삭제돼 상방 편향"
+    이라 터치 체결에 무개입이었다. 보류는 그 leg 를 장부에서 지우지 않으므로 편향이 삭제가 아니라
+    **지연**이 되고, 보류 사유가 deny 원장에 남아 사후에 그 편차를 셀 수 있다."""
     ledger = LoopLedger()
     ledger.ladder_triggers[SYM] = _armed_trigger()
     managed = {SYM: _armed_position()}
     r = _tick(tmp_path, price=72000.0, candidates=[_cand(**_INVAL_CAND)],
+              ledger=ledger, managed=managed)
+    row = r.ladder_submissions[SYM]
+    assert row.action == "hold"
+    assert row.reason == "ladder_leg_held_verdict_DISCARD"
+    assert row.submitted is False
+    assert SYM not in ledger.ladder_leg2_markers        # 주문이 나가지 않았다
+    assert _lk.has(ledger.ladder_triggers, SYM)         # 보류이지 취소가 아니다
+
+
+def test_g4a_prime_touch_fills_when_the_thesis_is_intact(tmp_path):
+    """대조군(공허 방지): 같은 터치라도 무효화 어휘가 없으면 **체결한다**."""
+    ledger = LoopLedger()
+    ledger.ladder_triggers[SYM] = _armed_trigger()
+    managed = {SYM: _armed_position()}
+    r = _tick(tmp_path, price=72000.0, candidates=[_cand()],
               ledger=ledger, managed=managed)
     row = r.ladder_submissions[SYM]
     assert row.action == "leg2_fill"
@@ -351,11 +376,11 @@ def test_g4a_touch_fill_preserved_when_invalidated(tmp_path):
     assert _lk.has(ledger.ladder_triggers, SYM)  # pending fill, never reaped by invalidation
 
 
-def test_g4b_gap_through_fill_preserved_when_invalidated(tmp_path):
-    """G4: gap-through(71000<=plan_stop 71200 관통) + invalidated 형상 → 사다리 페이즈 내부에선
-    여전히 체결(§5 규약 불변 — invalidation reap 이 체결 평가를 선행하지 않음). 페이즈 직접 호출:
-    e2e 는 protect SELL(stop_hit)이 같은 틱 선행해 F-2 직렬화로 no_submit 되는 기존 거동이라
-    (게이트와 무관·G4b'가 그 불변을 검증) 페이즈-내 순서는 여기서 격리 검증한다."""
+def test_g4b_gap_through_is_held_when_the_verdict_is_not_yes(tmp_path):
+    """gap-through(71000<=plan_stop 71200 관통) + 무효화 형상 → 페이즈 내부에서도 **보류**.
+
+    페이즈 직접 호출로 격리한다: e2e 는 protect SELL(stop_hit)이 같은 틱 선행해 F-2 직렬화로
+    no_submit 되는 기존 거동이라(G4b' 가 그 불변을 검증) 페이즈-내 판정을 여기서 본다."""
     from stockbot.app.runtime.order_loop import _tick_ladder
     from stockbot.app.runtime.shadow_lifecycle import LadderParams
     from stockbot.shared.quant.limit_reaper import ReapParams
@@ -367,29 +392,57 @@ def test_g4b_gap_through_fill_preserved_when_invalidated(tmp_path):
     subs = _tick_ladder(
         runtime, rt, managed=managed, holdings=(), external=frozenset(), blocked=frozenset(),
         snapshots={SYM: snap}, ledger=ledger, kill_switch_active=False, session_open=True,
-        daily_loss_breached_flag=False, dd_breached=False, account_equity=_EQ,
+        daily_loss_breached_flag=False, account_equity=_EQ,
         working_order_symbols=frozenset(), ladder_params=LadderParams(),
-        # forecast_gated=False: M-U7 EXIT-lean hold(별개 기존 게이트)를 격리 — §5 순서만 검증.
+        # forecast_gated=False: M-U7 EXIT-lean hold(별개 기존 게이트)를 격리 — verdict 축만 검증.
         reap_params=ReapParams(forecast_gated=False), trading_date=_TRADING_DATE,
         candidates_by_key={
             make_position_key(SYM, _STRAT_PULLBACK): _cand(**_INVAL_CAND)
         },
     )
-    assert subs[SYM].action == "leg2_fill"  # 체결이 setup_invalidated reap 보다 선행(§5 불변)
-    assert subs[SYM].submitted is True
+    assert subs[SYM].action == "hold"
+    assert subs[SYM].reason == "ladder_leg_held_verdict_DISCARD"
+    assert _lk.has(ledger.ladder_triggers, SYM)         # arm 유지
 
 
 def test_g4b_prime_e2e_gap_through_not_reaped_by_gate(tmp_path):
     """G4': e2e gap-through — protect SELL 이 선행(stop_hit)하고 leg2 는 working-order 직렬화로
-    no_submit(기존 거동). 게이트가 이를 reap 으로 바꾸지 않음(트리거 유지·다음 틱 재평가)."""
+    no_submit(기존 거동). 게이트가 이를 reap 으로 바꾸지 않음(트리거 유지·다음 틱 재평가).
+
+    ⚠️ verdict 게이트가 **직렬화 게이트보다 앞**이라 이 형상의 사유는 ``ladder_leg_held_verdict_*``
+    다 — 두 게이트 모두 "보류·arm 유지"라 결과 의미는 같고 사유만 더 이른 축을 가리킨다."""
     ledger = LoopLedger()
     ledger.ladder_triggers[SYM] = _armed_trigger()
     managed = {SYM: _armed_position()}
     r = _tick(tmp_path, price=71000.0, candidates=[_cand(**_INVAL_CAND)],
               ledger=ledger, managed=managed)
     row = r.ladder_submissions[SYM]
-    assert row.action == "no_submit"
-    assert row.reason == "working_order_on_symbol"  # 기존 F-2 직렬화 거동 불변
+    assert row.action == "hold"
+    assert row.reason == "ladder_leg_held_verdict_DISCARD"
+    assert _lk.has(ledger.ladder_triggers, SYM)
+
+
+def test_g4c_hold_is_recorded_in_the_deny_ledger(tmp_path):
+    """차단하지 않는 축과 달리 이 보류는 **주문을 안 낸 사건**이다 — 원장에 남아야 사후에
+    "몇 번, 왜 보류했나"를 로그 없이 센다."""
+    import json
+    from pathlib import Path as _Path
+
+    ledger = LoopLedger()
+    ledger.ladder_triggers[SYM] = _armed_trigger()
+    managed = {SYM: _armed_position()}
+    runtime, rt = _rt(tmp_path, rows=[_balance_row(SYM, 21, _LEG1)], price=72000.0)
+    order_tick(
+        runtime, rt, managed, candidates=[_cand(**_INVAL_CAND)], account_equity=_EQ,
+        now=_FRI, ledger=ledger,
+    )
+    rows = []
+    for path in sorted(_Path(runtime.partition.log_dir).glob("entry_deny-*.jsonl")):
+        rows += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    held = [r for r in rows if r["reason"].startswith("ladder_leg_held_verdict_")]
+    assert held and held[0]["features"]["ladder_rung"] == "leg2"
+    assert held[0]["features"]["verdict"] == "DISCARD"
+    assert held[0]["features"]["invalidation_fired"]
 
 
 # ================================ live: leg1 상태 축 (G5) =========================================
@@ -518,12 +571,23 @@ def test_s1_shadow_pretouch_invalidated_cancels_pending_leg1_kept(tmp_path):
     assert book.positions[key].position.qty_open == q1
 
 
-def test_s2_shadow_touch_fill_through_preserved_when_invalidated(tmp_path):
-    """S2: 터치(72000) + invalidated 형상 → leg2 체결(fill-through 보존·철회 아님)."""
+def test_s2_shadow_touch_is_held_when_the_verdict_is_not_yes(tmp_path):
+    """S2(STR-19 1단계): 터치(72000) + invalidated 형상 → **보류**(체결 안 함·철회도 아님).
+
+    live ``_tick_ladder`` 5 의 verdict 게이트와 같은 계약이다 — 계획·미체결 leg 는 남고 다음
+    패스가 다시 판정한다(보류이지 취소가 아니다)."""
     book, key, q1 = _book_with_leg1_filled(tmp_path)
     book.consider_plan_key(key, _snap(_LEG2), 2.0, now=_FRI, candidate=_cand(**_INVAL_CAND))
     assert key in book.positions
-    assert book.positions[key].position.qty_open > q1  # grow = 체결(삭제 편향 0)
+    assert book.positions[key].position.qty_open == q1   # grow 없음 = 미체결
+    assert key in book.plans and book.plans[key].plan.pending_legs()   # 계획 유지(보류)
+
+
+def test_s2_prime_shadow_touch_fills_when_the_thesis_is_intact(tmp_path):
+    """대조군(공허 방지): 같은 터치라도 논지가 살아 있으면 체결한다."""
+    book, key, q1 = _book_with_leg1_filled(tmp_path)
+    book.consider_plan_key(key, _snap(_LEG2), 2.0, now=_FRI, candidate=_cand())
+    assert book.positions[key].position.qty_open > q1  # grow = 체결
 
 
 def test_s3_shadow_candidate_none_gate_inert(tmp_path):
@@ -578,7 +642,7 @@ def _tick_ladder_direct(tmp_path, *, price, ledger, managed, candidates_by_key, 
     return _tick_ladder(
         runtime, rt, managed=managed, holdings=(), external=frozenset(), blocked=frozenset(),
         snapshots={SYM: snap}, ledger=ledger, kill_switch_active=False, session_open=True,
-        daily_loss_breached_flag=False, dd_breached=False, account_equity=_EQ,
+        daily_loss_breached_flag=False, account_equity=_EQ,
         working_order_symbols=frozenset(), ladder_params=LadderParams(),
         reap_params=ReapParams(), trading_date=_TRADING_DATE,
         candidates_by_key=candidates_by_key, fire_gate=fire_gate,

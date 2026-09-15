@@ -28,7 +28,7 @@
 
 ## 3. `discord/` — 봇 표면(무키)
 
-`main.py`(진입점) · `bot/commands/scan.py`(`/scan`) · `bot/commands/ops.py`(`/watchlist` `/journal` `/health` `/pnl` `/brief` `/watch_add`) · `brief_writer.py` · `contracts/candidate_brief.py`(candidate_brief.v1) · `formatters/{brief_formatter,discord_scan_formatter,ops_formatter}.py` · `llm/ollama_advisor.py`.
+`main.py`(진입점) · `bot/commands/scan.py`(`/scan`) · `bot/commands/ops.py`(`/watchlist` `/journal` `/health` `/pnl` `/brief` `/watch_add`) · `brief_writer.py` · `contracts/candidate_brief.py`(candidate_brief.v1) · `formatters/{brief_formatter,discord_scan_formatter,ops_formatter}.py`. LLM advisor 패키지는 STR-18 에서 삭제됐다 — LLM 역할은 공시·뉴스 위험 수치화 하나이고 후보 표면은 결정론 서술만 낸다.
 
 ## 4. `telegram/`
 

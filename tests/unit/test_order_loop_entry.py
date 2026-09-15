@@ -196,12 +196,12 @@ def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_re
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     # C1b conviction intent 게이트와 직교화: 이 파일의 테스트는 시장가/지정가 제출 **역학**을 검증한다
     # (등급 정책 아님) — 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등돼 제출 자체가
-    # 사라진다. A 컷을 1로 내려 전 후보 A등급(게이트 무발동) 고정. 게이트 자체의 분기표/통합 검증 =
+    # 사라진다. A 컷을 최소 가능 점수(-1)까지 내려 전 후보 A등급(게이트 무발동) 고정. 게이트 자체의 분기표/통합 검증 =
     # test_conviction_intent_gate.py. (env 키가 아니라 직접 주입 — 테스트는 runner 진입점의
     # load_conviction_params 를 우회해 build_order_runtime 을 직접 호출하므로.)
     rt = build_order_runtime(
         runtime, indicators=indicators or _StubIndicators(), risk_params=risk_params,
-        conviction_params=conviction_params or ConvictionParams(grade_a_min=1, grade_b_min=0),
+        conviction_params=conviction_params or ConvictionParams(grade_a_min=-1, grade_b_min=-2),
         interpretation_path=interpretation_path, surface_snapshot_path=surface_snapshot_path,
     )
     return runtime, rt, box
@@ -325,7 +325,7 @@ def test_entry_fires_in_bear_regime(tmp_path):
     rt = build_order_runtime(
         runtime, indicators=_StubIndicators(), kospi_regime_feed=_StubRegimeFeed(bear),
         # C1b 게이트 직교화(_rt 와 동일 사유): 레짐 무게이트 검증용 — A등급 고정.
-        conviction_params=ConvictionParams(grade_a_min=1, grade_b_min=0),
+        conviction_params=ConvictionParams(grade_a_min=-1, grade_b_min=-2),
     )
     report = order_tick(
         runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
@@ -505,6 +505,80 @@ def test_loose_live_gross_gate_uses_whole_plan_not_only_first_leg(tmp_path):
     assert submission.action == "BLOCK"
     assert "projected gross exposure 19.4%" in submission.reason
     assert rt.observe.osm.all_orders() == ()
+
+
+def _loose_pullback_candidate(symbol: str = TARGET) -> CandidateItem:
+    """PULLBACK_LIMIT 로 라우팅되면서 loose 승격까지 성립하는 후보(사다리 구조 보유).
+
+    support 72000 = 눌림 지정가 자리(`_pullback_candidate` 와 같은 기하), 그 **아래** prior_low/
+    weekly_support 두 구조가 있어 ``build_structures_below`` 가 2·3차 rung 을 공급한다 →
+    ``apply_loose_entry`` 가 IMMEDIATE 로 승격(original_trigger_intent="pullback_limit")."""
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=80.0, candidate_types=("SWING_PULLBACK",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
+        key_levels=KeyLevels(
+            support=72000.0, resistance=80000.0, prior_low=71000.0, weekly_support=70500.0,
+        ),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+    )
+
+
+def _loose_pullback_snapshot() -> PriceSnapshot:
+    return PriceSnapshot(
+        symbol=TARGET, ts_iso=NOW, price=72360.0, volume=1_000_000.0,
+        vwap=72360.0, bid=72310.0, ask=72410.0,
+    )
+
+
+def test_loose_plan_none_restores_pullback_limit_instead_of_crashing(tmp_path, monkeypatch):
+    """STR-11 복원 **호출부** 통합(safety-audit S0-1): loose 승격 후 사다리 조립이 실패하면
+    (``build_loose_tranche_plan`` -> None) 사다리 블록을 건너뛰고 원 눌림 지정가로 복원 제출한다.
+
+    구 결함: 복원 분기에 else 가 없어 바로 아래 ``_loose_plan.total_qty()`` 가 None 을 참조 ->
+    AttributeError -> order_tick 이 죽어 그 뒤 보호 청산·합성 스톱이 전부 멈췄다. 조립 실패는
+    일상 경로다(rung 개수 불일치·anti-martingale 1R 검증 등)."""
+    import stockbot.app.runtime.order_loop as order_loop_mod
+
+    runtime, rt, _ = _rt(tmp_path, price=72360.0)
+    monkeypatch.setattr(order_loop_mod, "build_loose_tranche_plan", lambda **kw: None)
+    ledger = LoopLedger()
+    row, submission = _evaluate_and_submit_entry(
+        runtime, rt, _loose_pullback_candidate(), _loose_pullback_snapshot(), True,
+        open_symbols=frozenset(), ledger=ledger, skip_submit=False,
+        account_equity=_EQUITY, kill_switch_active=False, daily_pnl_pct=0.0,
+        data_quality_status="ok", trading_date="2026-05-29", now=_FRI_MIDDAY,
+    )
+    assert row.entry_meta["loose_entry"]["original_trigger_intent"] == "pullback_limit"
+    assert row.entry_meta["loose_entry"]["restored_to_pullback_limit"] == "loose_plan_none"
+    assert submission is not None and submission.submitted is True
+    assert submission.action == "ENTER_LIMIT_PULLBACK"
+    order = rt.observe.osm.get(submission.osm_order_id)
+    assert order.order_type is OrderType.LIMIT
+    assert order.limit_price == 72000.0            # 원 눌림 자리(support) 복원
+    assert ledger.ladder_triggers == {}            # 사다리 arm 은 서지 않는다
+    assert _lk.get(ledger.open_buys, TARGET).stop_loss < 72000.0   # 복원 지정가 아래 durable stop
+
+
+def test_loose_plan_none_without_strategy_id_does_not_restore(tmp_path, monkeypatch):
+    """전략 미등록은 복원해도 같은 지점에서 다시 막힌다 — 없는 자리를 만들지 않고 미제출
+    (복원 조건에 ``_entry_strategy_id is not None`` 이 들어간 이유)."""
+    import stockbot.app.runtime.order_loop as order_loop_mod
+
+    runtime, rt, _ = _rt(tmp_path, price=72360.0)
+    monkeypatch.setattr(order_loop_mod, "build_loose_tranche_plan", lambda **kw: None)
+    monkeypatch.setattr(order_loop_mod, "resolve_strategy", lambda *a, **k: None)
+    row, submission = _evaluate_and_submit_entry(
+        runtime, rt, _loose_pullback_candidate(), _loose_pullback_snapshot(), True,
+        open_symbols=frozenset(), ledger=LoopLedger(), skip_submit=False,
+        account_equity=_EQUITY, kill_switch_active=False, daily_pnl_pct=0.0,
+        data_quality_status="ok", trading_date="2026-05-29", now=_FRI_MIDDAY,
+    )
+    assert submission is not None and submission.submitted is False
+    assert submission.reason == "loose_plan_none"   # 조립 실패 사유가 먼저(사실 표기)
+    assert rt.observe.osm.all_orders() == ()
+    assert row.entry_meta["loose_entry"].get("restored_to_pullback_limit") is None
 
 
 def test_loose_entry_is_blocked_by_existing_risk_engine_and_persists_meta(tmp_path):
@@ -1089,7 +1163,7 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
         runtime, indicators=_StubIndicators(),
         risk_params=RiskParams(max_gross_exposure_pct=25.0),
         # C1b 게이트 직교화(_rt 와 동일 사유): gross 캡 역학 검증용 — A등급 고정.
-        conviction_params=ConvictionParams(grade_a_min=1, grade_b_min=0),
+        conviction_params=ConvictionParams(grade_a_min=-1, grade_b_min=-2),
     )
     ledger = LoopLedger()
     report = order_tick(
@@ -1135,7 +1209,7 @@ def _heat_rt(tmp_path, *, heat_pct=5.0):
             max_gross_exposure_pct=100.0, portfolio_heat_limit_pct=heat_pct
         ),
         # C1b 게이트 직교화(_rt 와 동일 사유): heat 캡 역학 검증용 — 전 후보 A등급 고정.
-        conviction_params=ConvictionParams(grade_a_min=1, grade_b_min=0),
+        conviction_params=ConvictionParams(grade_a_min=-1, grade_b_min=-2),
     )
     return runtime, rt
 
@@ -1159,27 +1233,30 @@ def test_resting_open_buy_risk_counts_toward_heat_cap(tmp_path):
     assert "allocator_budget" in (blocked.reason or "").lower()  # C3: 배분층이 선차단(예산 0)
 
 
-def test_c3_deep_drawdown_stops_new_entries(tmp_path):
-    """누적 DD 25% → 신규 진입 차단. **차단 주체는 RiskEngine 한도**(cumulative_drawdown_limit_pct
-    8%)이지 배분층 감쇠가 아니다.
+def test_c3_deep_drawdown_downsizes_but_never_blocks_new_entries(tmp_path):
+    """누적 DD 25% → **차단 아님**(STR-5 `STRATEGY.md` §8 대표님 "킬라인은 굳이?").
 
-    ``STRATEGY.md`` §8 의 DD 규칙은 "DD 8% 초과 → 사이징 0.5x" **하나**이고 그 적용 지점은
-    ``risk_sizer.final_size_multiplier`` 의 dd 축이다. 배분층이 Bridgewater 버킷(0.70/0.50/0.25)을
-    또 곱하던 이중 감쇠는 제거됐다 — 한도 자체의 집행은 감쇠가 아니라 hard block 이므로 이 깊이에서
-    막는 것은 RiskEngine 이고, allocator 는 heat 예산만 본다."""
+    DD 규칙은 "임계 도달 → 사이징 0.5x" **하나**이고 그 적용 지점은
+    ``risk_sizer.final_size_multiplier`` 의 dd 축이다. RiskEngine 의 DD hard block 은 삭제됐고
+    배분층 Bridgewater 버킷 이중 감쇠도 제거됐다 — 이 깊이에서도 진입은 성립하고 **크기만** 준다."""
     runtime, rt, _ = _rt(tmp_path)
+    full_ledger = LoopLedger()
+    full = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        now=_FRI_MIDDAY, ledger=full_ledger,
+    )
+    assert full.submissions[TARGET].submitted is True
+
+    dd_runtime, dd_rt, _ = _rt(tmp_path / "dd")
     ledger = LoopLedger()
     ledger.peak_equity_krw = _EQUITY / 0.75  # (peak-eq)/peak = 정확히 25% drawdown
     report = order_tick(
-        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        dd_runtime, dd_rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
         now=_FRI_MIDDAY, ledger=ledger,
     )
     sub = report.submissions[TARGET]
-    assert sub.submitted is False
-    reason = (sub.reason or "").lower()
-    assert "cumulative drawdown" in reason and "breached limit" in reason
-    assert "allocator_budget" not in reason  # 배분층 DD throttle 은 삭제됐다(이중 감쇠 0)
-    assert report.orders_submitted == 0
+    assert sub.submitted is True                       # 진입은 계속 성립한다
+    assert 0 < sub.qty < full.submissions[TARGET].qty  # 크기만 준다(dd 곱수)
 
 
 def test_entry_not_heat_blocked_without_resting_intent(tmp_path):
@@ -1358,10 +1435,10 @@ def test_tier_drives_activation_gate_not_just_sizer(tmp_path):
     assert rep2.submissions[TARGET].submitted is True
 
 
-def test_kill_switch_alerts_on_resting_buy(tmp_path):
-    """deep-review 2026-06-10 MAJOR(kill-switch-resting-limit-fill-through): kill switch는 신규
-    제출만 막고 이미 브로커에 resting 중인 LIMIT BUY는 체결될 수 있다(레드버튼 후 신규 노출).
-    자동취소는 L3(probe-gated) — 그때까지 CRITICAL alert로 표면화(transition-dedup)."""
+def test_kill_switch_reaps_the_resting_buy_and_alerts_once(tmp_path):
+    """STR-15(§8 "kill 발동 시 미체결 BUY 전량 취소"): 구 코드는 "운영자가 HTS 에서 직접 취소하라"는
+    CRITICAL 만 냈다(무인 방어 공백). 이제 **봇이 취소를 요청**하고, 취소가 확인되기 전에는 그
+    주문을 운명 미확정(UNKNOWN)으로 잡아 그 심볼의 신규 진입을 막는다. 알림은 에피소드당 1회."""
     runtime, rt, _ = _rt(tmp_path, price=72360.0)
     ledger = LoopLedger()
     # tick 1: kill OFF -> resting LIMIT BUY 제출(ACKNOWLEDGED, paper에선 balance 반영 전까지 잔존)
@@ -1369,16 +1446,21 @@ def test_kill_switch_alerts_on_resting_buy(tmp_path):
                       account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger)
     assert rep1.submissions[TARGET].submitted is True
     alerts: list[str] = []
-    # tick 2: kill ON + BUY가 아직 non-terminal -> CRITICAL alert 1회
+    # tick 2: kill ON + BUY가 아직 non-terminal -> 회수 요청 + CRITICAL alert 1회
     order_tick(runtime, rt, {}, candidates=[], kill_switch_active=True,
                account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger, alert=alerts.append)
-    kill_alerts = [a for a in alerts if "KILL SWITCH active but" in a]
-    assert len(kill_alerts) == 1
-    assert TARGET in kill_alerts[0]
+    halt_alerts = [a for a in alerts if "STR-15 미체결 BUY 회수" in a]
+    assert len(halt_alerts) == 1
+    assert TARGET in halt_alerts[0]
+    rec = rt.observe.osm.all_orders()[0]
+    assert rec.is_terminal is False                  # 취소 ACK 는 종결이 아니다(reconcile 소관)
+    assert TARGET in rt.observe.osm.symbols_blocking_new_orders() or (
+        rec.state is OrderState.PENDING_CANCEL
+    )
     # tick 3: 같은 episode -> dedup(재알림 없음)
     order_tick(runtime, rt, {}, candidates=[], kill_switch_active=True,
                account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger, alert=alerts.append)
-    assert len([a for a in alerts if "KILL SWITCH active but" in a]) == 1
+    assert len([a for a in alerts if "STR-15 미체결 BUY 회수" in a]) == 1
 
 
 # ------------------------------ R1: strategy_id=None entry reject (shadow mirror) ------------------------------

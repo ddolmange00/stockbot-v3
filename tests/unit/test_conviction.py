@@ -1,7 +1,9 @@
-"""flow/13 S00 P2-1 — graded conviction 결정론 5축 점수 분기표 (원칙 H).
+"""flow/13 S00 P2-1 · STR-17 — graded conviction 결정론 3축 점수 분기표 (원칙 H).
 
-축: confluence / rvol / trend / extension / sector. 부재=0점(honest-absent)·등급 경계
-(A>=3 / B 1~2 / C<=0)·배수 단조(A>=B>=C)·전략별 오버라이드·params 검증.
+축: **playbook_tier**(0/+1/+2 — 셋업 질 단일 창구) / rvol(0/+1) / extension(0/-1).
+구 6축의 confluence·trend·sector 는 플레이북 채점 축과 같은 사실이라 삭제됐다(이중계상).
+부재=0점(honest-absent)·등급 경계(A>=3 / B 1~2 / C<=0)·배수 단조(A>=B>=C)·전략별 오버라이드·
+params 검증.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ def _cand(
     playbook: str = "SWING_BREAKOUT",
     support_zone_count: int | None = None,
     engine_votes: tuple = (),
+    playbook_score: float | None = None,
 ) -> CandidateItem:
     return CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
@@ -35,6 +38,7 @@ def _cand(
             support_zone_count=support_zone_count,
         ),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=engine_votes,
+        playbook_score=playbook_score,
         market_cap_krw=5.0e11,
         scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
     )
@@ -54,14 +58,21 @@ def _grade(cand=None, **kw):
 def test_all_signals_absent_scores_zero_grade_c():
     g = _grade()
     assert g.score == 0 and g.grade == "C" and g.risk_multiplier == 0.5
-    assert g.inputs == {"confluence": 0, "rvol": 0, "trend": 0, "extension": 0, "sector": 0}
+    # playbook_score 부재(구파일·채점 불가) = 0점(honest-absent·벌점 아님).
+    assert g.inputs == {"playbook_tier": 0, "rvol": 0, "extension": 0}
 
 
 # ----------------------------------------------------------------- 축별 분기
-def test_confluence_axis():
-    assert _grade(_cand(support_zone_count=2)).inputs["confluence"] == 1
-    assert _grade(_cand(support_zone_count=1)).inputs["confluence"] == 0
-    assert _grade(_cand(support_zone_count=None)).inputs["confluence"] == 0
+def test_setup_quality_enters_only_through_the_playbook_tier():
+    """구 confluence/trend/sector 축은 플레이북 채점 축(지지두께·추세·주도력)과 같은 사실이라
+    같은 셋업 질이 두 번 계상됐다 — 이제 창구가 ``playbook_tier`` 하나다."""
+    rich = _cand(
+        support_zone_count=3,
+        engine_votes=("STOCK_TREND_UPTREND", "SECTOR_LEADING"),
+    )
+    g = _grade(rich)
+    assert set(g.inputs) == {"playbook_tier", "rvol", "extension"}
+    assert g.score == 0 and g.grade == "C"   # 채점 점수 없이 셋업 태그만으로는 등급이 오르지 않는다
 
 
 def test_rvol_axis():
@@ -70,35 +81,25 @@ def test_rvol_axis():
     assert _grade(rvol_band=None).inputs["rvol"] == 0
 
 
-def test_trend_axis():
-    assert _grade(_cand(engine_votes=("STOCK_TREND_UPTREND",))).inputs["trend"] == 1
-    assert _grade(_cand(engine_votes=("STOCK_TREND_DOWNTREND",))).inputs["trend"] == -1
-    assert _grade(_cand(engine_votes=("STOCK_TREND_SIDEWAYS",))).inputs["trend"] == 0
-    assert _grade(_cand(engine_votes=())).inputs["trend"] == 0
+def test_playbook_tier_axis():
+    """0 / +1(컷 이상) / +2(tier2 이상). 컷은 스캔 등급 커널과 **같은 값**을 읽는다."""
+    from stockbot.shared.quant.candidate_grade import playbook_score_cut
 
-
-def test_sector_axis():
-    # I3 강섹터x승자: SECTOR_LEADING=+1·SECTOR_LAGGING=-1·미분류=0.
-    assert _grade(_cand(engine_votes=("SECTOR_LEADING",))).inputs["sector"] == 1
-    assert _grade(_cand(engine_votes=("SECTOR_LAGGING",))).inputs["sector"] == -1
-    assert _grade(_cand(engine_votes=())).inputs["sector"] == 0
-
-
-def test_sector_axis_lifts_grade():
-    # 강섹터x승자 = confluence+trend+sector 3축 → score 3 → A(강섹터가 등급 상승 = 사이징 확대).
-    g = _grade(_cand(support_zone_count=2,
-                     engine_votes=("STOCK_TREND_UPTREND", "SECTOR_LEADING")))
-    assert g.inputs["sector"] == 1 and g.inputs["trend"] == 1
-    assert g.score == 3 and g.grade == "A"
-    # 후행섹터는 등급 강등(약섹터 사이징 축소)
-    weak = _grade(_cand(support_zone_count=2, engine_votes=("SECTOR_LAGGING",)))
-    assert weak.inputs["sector"] == -1 and weak.score == 0
+    cut_ = playbook_score_cut()
+    tier2 = ConvictionParams().playbook_tier2_min
+    assert _grade(_cand(playbook_score=cut_ - 0.01)).inputs["playbook_tier"] == 0
+    assert _grade(_cand(playbook_score=cut_)).inputs["playbook_tier"] == 1
+    assert _grade(_cand(playbook_score=tier2 - 0.01)).inputs["playbook_tier"] == 1
+    assert _grade(_cand(playbook_score=tier2)).inputs["playbook_tier"] == 2
+    assert _grade(_cand(playbook_score=100.0)).inputs["playbook_tier"] == 2
+    # 결측(채점 불가·구파일)은 0점이지 벌점이 아니다 — 총합이 음수로 가지 않는다.
+    assert _grade(_cand(playbook_score=None)).inputs["playbook_tier"] == 0
 
 
 def test_extension_axis():
-    # 트리거 72000: 진입 72500 = +0.69% <= 1% → +1 · 74500 = +3.47% > 2.5% → -1 · 중간 = 0
-    assert _grade(entry_price=72500.0, trigger_level=72000.0).inputs["extension"] == 1
+    # 트리거 72000: 74500 = +3.47% > 2.5% → -1. 그 밖은 0(보너스 축 없음 — 근접은 채점 축 소관).
     assert _grade(entry_price=74500.0, trigger_level=72000.0).inputs["extension"] == -1
+    assert _grade(entry_price=72500.0, trigger_level=72000.0).inputs["extension"] == 0
     assert _grade(entry_price=73200.0, trigger_level=72000.0).inputs["extension"] == 0
     assert _grade(entry_price=72500.0, trigger_level=None).inputs["extension"] == 0
     assert _grade(entry_price=72500.0, trigger_level=0.0).inputs["extension"] == 0
@@ -106,27 +107,27 @@ def test_extension_axis():
 
 # ----------------------------------------------------------------- 등급 경계·배수
 def test_grade_boundaries_and_multipliers():
-    # 4축 만점: confluence+rvol+trend+extension = 4 → A
+    # 만점 3 = playbook_tier 2 + rvol 1 (추격 아님) → A
     full = grade_entry(
-        _cand(support_zone_count=3, engine_votes=("STOCK_TREND_UPTREND",)),
+        _cand(playbook_score=90.0),
         entry_price=72100.0, trigger_level=72000.0, rvol_band="rvol_confirmed",
     )
-    assert full.score == 4 and full.grade == "A" and full.risk_multiplier == 1.5
-    # 정확히 3점 = A 경계
-    three = grade_entry(
-        _cand(support_zone_count=2, engine_votes=("STOCK_TREND_UPTREND",)),
-        entry_price=72100.0, trigger_level=72000.0, rvol_band=None,
+    assert full.score == 3 and full.grade == "A" and full.risk_multiplier == 1.5
+    # 같은 후보라도 **추격 진입**이면 -1 → 2점 = B (자리 나쁜 A 를 A 로 사지 않는다)
+    chased = grade_entry(
+        _cand(playbook_score=90.0),
+        entry_price=74500.0, trigger_level=72000.0, rvol_band="rvol_confirmed",
     )
-    assert three.score == 3 and three.grade == "A"
+    assert chased.score == 2 and chased.grade == "B"
     # 1점 = B 경계
     one = _grade(rvol_band="rvol_confirmed")
     assert one.score == 1 and one.grade == "B" and one.risk_multiplier == 1.0
-    # 음수 = C (downtrend + 추격)
+    # 음수 = C (채점 미달 + 추격)
     neg = grade_entry(
-        _cand(engine_votes=("STOCK_TREND_DOWNTREND",)),
+        _cand(playbook_score=10.0),
         entry_price=74500.0, trigger_level=72000.0, rvol_band=None,
     )
-    assert neg.score == -2 and neg.grade == "C" and neg.risk_multiplier == 0.5
+    assert neg.score == -1 and neg.grade == "C" and neg.risk_multiplier == 0.5
 
 
 def test_params_validation():
@@ -137,13 +138,17 @@ def test_params_validation():
     with pytest.raises(ValueError):
         ConvictionParams(risk_mult_c=0.0)  # 0 배수 = 사실상 차단(등급=사이즈 tier 원칙 위반)
     with pytest.raises(ValueError):
-        ConvictionParams(extension_bonus_max_pct=3.0, extension_penalty_min_pct=2.0)
+        ConvictionParams(extension_penalty_min_pct=0.0)
+    with pytest.raises(ValueError):
+        ConvictionParams(playbook_tier2_min=120.0)     # 0~100 밖
+    with pytest.raises(ValueError):
+        ConvictionParams(playbook_tier2_min=10.0)      # tier1 컷(50)보다 낮음 = 등급 역전
 
 
 def test_env_tunable_thresholds():
     p = ConvictionParams(grade_a_min=2, grade_b_min=1, risk_mult_a=2.0)
     g = grade_entry(
-        _cand(support_zone_count=2, engine_votes=("STOCK_TREND_UPTREND",)),
+        _cand(playbook_score=90.0),
         entry_price=72000.0, trigger_level=None, rvol_band=None, params=p,
     )
     assert g.score == 2 and g.grade == "A" and g.risk_multiplier == 2.0
@@ -162,7 +167,7 @@ def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
     now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
     meta = {"grade": "C", "score": 0, "risk_multiplier": 0.5,
-            "inputs": {"confluence": 0, "rvol": 0, "trend": 0, "extension": 0, "regime": 0}}
+            "inputs": {"playbook_tier": 0, "rvol": 0, "extension": 0}}
     book = ShadowBook(tmp_path, run_id="counterfactual-20260626010000-conv")
     assert book.consider_entry(
         _cand(), snap, would_trigger=True, now=now, risk_multiplier=0.5, conviction=meta,
@@ -218,15 +223,6 @@ def test_grade_cohort_axis_composite_key():
 
 
 # ----------------------------------------------------------------- deep-review r1 보강 테스트
-def test_trend_tag_literals_match_producer():
-    # 드리프트 가드: conviction 소비 리터럴 == trend_state 생산 f-string(STOCK_TREND_{state.upper()}).
-    from stockbot.entry.conviction import _TAG_TREND_DOWN, _TAG_TREND_UP
-    from stockbot.strategies.signals.specialists.trend_state import TrendState
-
-    assert f"STOCK_TREND_{TrendState.UPTREND.value.upper()}" == _TAG_TREND_UP
-    assert f"STOCK_TREND_{TrendState.DOWNTREND.value.upper()}" == _TAG_TREND_DOWN
-
-
 def test_realized_vol_computation():
     from stockbot.markets.kr.market_context.kospi_regime import compute_kospi_regime
 
@@ -260,10 +256,10 @@ def test_env_loader_key_names():
     cp = load_conviction_params(_S({
         "CONVICTION_GRADE_A_MIN": 2, "CONVICTION_GRADE_B_MIN": 1,
         "GRADE_RISK_MULT_A": 1.2, "GRADE_RISK_MULT_B": 0.9, "GRADE_RISK_MULT_C": 0.6,
-        "CONVICTION_CONFLUENCE_MIN": 3,
-        "CONVICTION_EXT_BONUS_MAX_PCT": 0.8, "CONVICTION_EXT_PENALTY_MIN_PCT": 3.0,
+        "CONVICTION_PLAYBOOK_TIER2_MIN": 80.0, "CONVICTION_EXT_PENALTY_MIN_PCT": 3.0,
     }))
-    assert (cp.grade_a_min, cp.risk_mult_a, cp.confluence_min_count) == (2, 1.2, 3)
+    assert (cp.grade_a_min, cp.risk_mult_a, cp.playbook_tier2_min) == (2, 1.2, 80.0)
+    assert cp.extension_penalty_min_pct == 3.0
     xp = load_size_mult_params(_S({
         "VOL_TARGET_ANNUAL_PCT": 10.0, "VOL_MULT_LO": 0.6, "VOL_MULT_HI": 1.4,
         "REGIME_MULT_BEAR_BREAKOUT": 0.7, "REGIME_MULT_SIDEWAYS_BREAKOUT": 0.9,
@@ -350,3 +346,12 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
 # I5 과열도(RSI)·레짐·vol-targeting 사이징 배수는 STR-14 로 ``shared/quant/risk_sizer.
 # final_size_multiplier`` 단일 함수가 소유한다 — 그 축의 계약 테스트는
 # ``tests/unit/test_s3a_sizing_and_holding_limit.py`` 가 갖는다(여기 있던 4종은 그리로 이관).
+
+
+# ------------------------------------------------- STR-17 플레이북 점수 축
+def test_playbook_tier_lifts_the_grade_and_therefore_the_risk_multiplier():
+    """셋업 질이 사이징에 닿는 유일한 경로 = 등급 -> risk_multiplier(별도 곱수 없음)."""
+    mid = _grade(_cand(playbook_score=60.0), rvol_band="rvol_confirmed")
+    top = _grade(_cand(playbook_score=90.0), rvol_band="rvol_confirmed")
+    assert mid.score == 2 and mid.grade == "B" and mid.risk_multiplier == 1.0
+    assert top.score == 3 and top.grade == "A" and top.risk_multiplier == 1.5

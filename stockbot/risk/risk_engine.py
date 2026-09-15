@@ -25,7 +25,6 @@ from stockbot.risk.models import (
     SoftPenaltyCode,
 )
 from stockbot.risk.portfolio_gates import (
-    cumulative_drawdown_breached,
     daily_loss_breached,
     gross_exposure_breached,
     portfolio_heat_breached,
@@ -51,10 +50,13 @@ class RiskParams:
     # Hard block thresholds
     spread_max_pct: float = 0.5          # > this -> SPREAD_TOO_WIDE
     daily_loss_limit_pct: float = 2.0    # |daily_pnl_pct| >= this -> DAILY_LOSS_LIMIT_REACHED
-    # 누적 drawdown(peak equity 대비) >= 이 값 -> CUMULATIVE_DRAWDOWN_LIMIT_REACHED. daily_loss(당일)와
-    # 보완: 며칠에 걸친 campaign 손실을 잡는다(여러 작은 -1.5%일이 누적해도 daily는 매일 리셋). 기본 8%
-    # = daily 2%의 4배(보수적 자본보존 floor). daily_loss_limit_pct와 동일하게 RiskParams 기본값을 쓰며
-    # (로더가 RiskParams 구성 시 주입 가능), 루프의 alert 상수도 같은 기본값을 미러해 block/alert를 정렬.
+    # 누적 drawdown(peak equity 대비) 경고 임계. **차단이 아니다**(STR-5·`STRATEGY.md` §8 대표님
+    # "킬라인은 굳이?") — 도달하면 ①경고(텔레그램 fan-out) ②신규 진입 사이징 0.5×
+    # (``shared/quant/risk_sizer.final_size_multiplier`` 의 dd 축) ③회고 의제 원장
+    # (``risk/review_agenda.py``) 이고, RiskEngine 은 이 축으로 진입을 막지 않는다. 8% 는 σ연 20%
+    # 가정 시 3개월 E[MDD] 12.5% 보다 작아 차단으로 쓰면 참 엣지도 조기에 죽는다(SH-4.2c).
+    # daily_loss(당일 리셋)와 보완: 며칠에 걸친 campaign 손실을 잡는다. 판정식 SSOT =
+    # ``portfolio_gates.cumulative_drawdown_breached``(루프층 order_loop/shadow 가 호출).
     cumulative_drawdown_limit_pct: float = 8.0
     min_rr_ratio: float = 1.5            # R:R < this -> RR_BELOW_ABSOLUTE_MIN
     liquidation_buffer_pct: float = 3.0  # position must leave >= this % equity free
@@ -279,7 +281,6 @@ class RiskEngine:
             self._chk_gross_exposure,
             self._chk_portfolio_heat,
             self._chk_daily_loss_limit,
-            self._chk_cumulative_drawdown,
             self._chk_spread,
             self._chk_liquidity,
             self._chk_disclosure,
@@ -544,27 +545,6 @@ class RiskEngine:
                 (
                     f"daily P&L {p.daily_pnl_pct:.2f}% "
                     f"breached limit -{self._p.daily_loss_limit_pct:.2f}%"
-                ),
-            )
-        return None
-
-    def _chk_cumulative_drawdown(
-        self, _c: RiskContext, p: PortfolioState, _r: float | None
-    ) -> tuple | None:
-        # 누적 DD(durable peak equity 대비)가 한계 도달 → 신규 진입 차단(자본 보존). daily_loss와
-        # 동일 정책: RiskEngine 은 진입만 막고 청산은 강제하지 않는다(청산=자본보존, 차단 무관). 무인
-        # 킬스위치 auto-trip 은 이 RiskEngine 이 아니라 루프층(order_loop 메인 while — env AUTO_KILL_ON_
-        # BREACH 기본 true)이 breach 시 KillSwitch.activate 로 집행하며, 다음 틱부터 kill 이 진입을 차단한다
-        # (해제는 수동). cumulative_drawdown_pct는 음수 아님(0=peak에 있음). 미상(equity 미소싱)이면
-        # 호출부가 0.0을 넘겨 비활성(무날조).
-        if cumulative_drawdown_breached(
-            p.cumulative_drawdown_pct, self._p.cumulative_drawdown_limit_pct
-        ):
-            return (
-                HardBlockCode.CUMULATIVE_DRAWDOWN_LIMIT_REACHED,
-                (
-                    f"cumulative drawdown {p.cumulative_drawdown_pct:.2f}% "
-                    f"breached limit {self._p.cumulative_drawdown_limit_pct:.2f}%"
                 ),
             )
         return None

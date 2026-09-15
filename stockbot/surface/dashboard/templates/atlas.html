@@ -662,15 +662,13 @@
         <h2 id="grade">진입 등급 — 사느냐가 아니라 얼마나 사느냐</h2>
         <p class="sub prose">등급은 <b>차단기가 아니라 사이즈 다이얼</b>이다. 예전 버전에서 연속 확신도 모델을 썼다가 판별력이 사실상 동전던지기(AUC 0.49)로 나온 적이 있어, 지금은 <b>규칙 기반 5축 가감점</b>만 쓴다. 낮은 등급도 최소 사이즈로 진입해 표본을 계속 만든다 — 안 사면 배우지도 못한다.</p>
         <div class="card">
-          <h3 style="margin-top:0">Conviction 5축 — 각 −1 / 0 / +1</h3>
+          <h3 style="margin-top:0">Conviction 3축 — 플레이북 tier(0/+1/+2) · RVOL(0/+1) · 확장(0/−1)</h3>
           <table class="dense">
             <thead><tr><th>축</th><th>+1 이 되는 조건</th><th>−1 이 되는 조건</th></tr></thead>
             <tbody>
-              <tr><td class="k">합류 지지</td><td>진입 지지대에 독립 근거가 <span class="mv" data-mv="kr_entry.conviction.confluence_min_count">—</span>개 이상 겹침</td><td>겹침 없음</td></tr>
+              <tr><td class="k">플레이북 점수 tier</td><td>플레이북 점수 ≥ 50 → +1 · ≥ <span class="mv" data-mv="kr_entry.conviction.playbook_tier2_min">—</span> → +2 (구조·추세·섹터는 이 점수 안에 이미 들어 있어 따로 세지 않는다)</td><td>점수 부재·50 미만 → 0</td></tr>
               <tr><td class="k">RVOL 확정</td><td>진입 시점 거래량이 밴드 안에서 확인됨</td><td>확인 실패</td></tr>
-              <tr><td class="k">추세</td><td>종목 추세 상승 태그</td><td>하락 태그</td></tr>
-              <tr><td class="k">섹터</td><td>선도 섹터</td><td>후행 섹터</td></tr>
-              <tr><td class="k">확장 위치</td><td>트리거 대비 확장 ≤ <span class="mv" data-mv="kr_entry.conviction.extension_bonus_max_pct">—</span>% (정확한 자리)</td><td>확장 &gt; <span class="mv" data-mv="kr_entry.conviction.extension_penalty_min_pct">—</span>% (추격)</td></tr>
+              <tr><td class="k">확장 위치</td><td>추격 아님(보너스 없음 — 자리 품질은 플레이북 점수가 본다)</td><td>확장 &gt; <span class="mv" data-mv="kr_entry.conviction.extension_penalty_min_pct">—</span>% (추격) → −1</td></tr>
             </tbody>
           </table>
           <p class="note">신호가 <b>없으면 0</b>이다. 부재를 벌점으로 바꾸지 않는다 — 데이터가 없는 종목이 구조적으로 묻히는 것을 막는다.</p>
@@ -1987,15 +1985,13 @@
           </table>
         </div>
         <div class="card">
-          <h3 style="margin-top:0">확신 등급 5축과 배수 <span class="chip code">코드</span> <span class="src">[entry/conviction.py]</span></h3>
+          <h3 style="margin-top:0">확신 등급 3축과 배수 <span class="chip code">코드</span> <span class="src">[entry/conviction.py]</span></h3>
           <table class="dense">
             <thead><tr><th>축</th><th>+1</th><th>−1</th></tr></thead>
             <tbody>
-              <tr><td class="k">① confluence</td><td>지지 존 ≥ 2</td><td>—</td></tr>
-              <tr><td class="k">② rvol</td><td>밴드 = CONFIRMED</td><td>—</td></tr>
-              <tr><td class="k">③ trend</td><td>종목 추세 UPTREND</td><td>DOWNTREND</td></tr>
-              <tr><td class="k">④ sector</td><td>SECTOR_LEADING</td><td>SECTOR_LAGGING</td></tr>
-              <tr><td class="k">⑤ extension</td><td><code>(entry − 트리거) ÷ 트리거 × 100 ≤ 1.0%</code></td><td><code>&gt; 2.5%</code></td></tr>
+              <tr><td class="k">① playbook_tier</td><td>플레이북 점수 ≥ 50 → +1 · ≥ 75 [U] → +2 (구조·추세·섹터·레벨은 이 점수의 재료 — 이중 계상 없음)</td><td>—</td></tr>
+              <tr><td class="k">② rvol</td><td>밴드 = CONFIRMED → +1</td><td>—</td></tr>
+              <tr><td class="k">③ extension</td><td>—(보너스 없음)</td><td><code>(entry − 트리거) ÷ 트리거 × 100 &gt; 2.5%</code> → −1</td></tr>
             </tbody>
           </table>
           <p>등급 경계는 A ≥ <b>3점</b> · B ≥ <b>1점</b> 이고, 배수는 <b>A 1.5 · B 1.0 · C 0.5</b> 다(단조 A ≥ B ≥ C 를 생성자가 강제). 전략별 오버라이드가 있으면 그쪽이 우선한다.</p>

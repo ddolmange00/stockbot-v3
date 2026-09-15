@@ -31,27 +31,29 @@
 | S3-c | 자본·일과·회고 | STR-1·2잔여·13·8·9·10 | 승인 2026-09-15 |
 | DAT/MEA | 데이터 완결·검산 | DAT-0 완결성 감사 · MEA-12 지표 검산 → 통합 검수 1차 | S3 후 |
 | S4 | 패밀리 백테스트 하네스 | 이벤트 리플레이(구 SB-6) + 패밀리 레지스트리(플레이북→템플릿→관리 프로파일 1:1:1) + 패밀리별 리플레이·홀드아웃 + 대조군 3종 + 가설별 net R + **파라미터 스윕 민감도 표** + MinBTL/DSR → 통합 검수 2차 → 섀도우 튜닝 모드 | S3·DAT 후 |
-| S5 | 토스 주문 경로 | 브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§6) 전제 | 대표님 2026-09-14: "나중에 실거래 들어갈 때" — S4 섀도우 성과 확인 후 착수. 그 전까지 봇은 주문표만 생성 |
+| S6 | LLM 축소·자연어 알고리즘화·데스크/UI | 매매 원장·판정 데이터의 자연어 서술을 규칙 템플릿으로 산출(LLM 0), LLM 잔여 호출 전수 제거(공시·뉴스 위험 수치화만), Ollama 상시 종료, 데스크 최적화·UI 개선(섹터 드릴다운 등) | 대표님 2026-09-15: 파이프라인 완성(S3~S4) 뒤 |
+| S5 | 토스 주문 경로 | 브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§6) 전제 | 대표님 2026-09-14 "실거래 들어갈 때" — S4 뒤 |
 
 ## 2. STR — 전략 배선 (`STRATEGY.md` 규칙 → 코드)
 
-- [ ] STR-1 자본 SSOT 를 토스 실계좌(예수금+보유, 원화 환산 통합 NAV)로 전환. 입금 사건 `CAPITAL_DEPOSIT` 원장·감지 규칙. (구 DK-5ⓑ·S7 owner 결정 "월 적립 원장" 승계)
+- [ ] STR-1 토스 실계좌 NAV(예수금+보유, 원화 환산) 읽기·표시·대조 배선 + 입금 사건 `CAPITAL_DEPOSIT` 원장. 섀도우 중 분모는 명목자본 유지(대표님 2026-09-15), 실거래 전환 시 승격.
 - [ ] STR-2 단일 장부: CORE 별도 원장·3슬리브 예산·`SLEEVE_CAPITAL_BUCKET` 을 지평 태그(`SWING`/`ACCUMULATE`)로 통합. KR:US 7:3 목표 배분 + 밴드. (구 W7 US CORE·KP-5 적립 가속 대체)
   - 잔여(S2-B 후): KR 섀도우 게이트가 US 노출·손익을 포함하도록 역방향 배선 · US 사이징 분모(고정 USD)를 합산 NAV 비례로(승인 identity 검토 후).
 - [ ] STR-4 잔여: leg2/3 **집행층** resting LIMIT(계획층은 PULLBACK_LIMIT 완료, `order_loop._submit_ladder_leg2` 는 터치 후 MARKET) · 스타터만 체결된 포지션의 `total_1r`=1/3R 로 피라미딩 스톱 과타이트(측정 후 판정) · reader net-R 분모 이원(진입 스냅샷 psr vs 재앵커 psr).
-- [ ] STR-5 서킷 경고화: `cumulative_drawdown_limit_pct` 차단 → 경고 + 사이징 0.5× + 회고 의제. 일손실 초과 시 live `AUTO_KILL_ON_BREACH` 자동 트립(수동 리셋) → 당일 진입 정지 + 다음 거래일 자동 해제. would-halt 텔레그램 fan-out(구 SH-4.2c·⑥ owner 정책).
-- [ ] STR-14 잔여: `final_size_multiplier`(8축, 호출자 = KR live·shadow 진입 2곳)를 ACCUMULATE 트랜치(`core_rebalance`)·US 사이징(`us_shadow_runner`)도 경유 · `market_band_ok`·`loss_streak` 생산자 부재(2축 영구 중립, DAT 후보) · rr 축이 `min_rr_swing` 3.0 게이트 뒤라 거의 미발화(섀도우 1일 `rr_mult≠1` 건수 측정).
+- [ ] STR-5 서킷 경고화: DD 8% 차단 → 경고+0.5×+회고 의제 · 일손실 트립 → 당일 정지 + 다음 거래일 자동 해제 · would-halt 텔레그램.
+- [ ] STR-14 잔여: `final_size_multiplier` 를 ACCUMULATE 트랜치·US 사이징도 경유 · `market_band_ok`·`loss_streak` 생산자 부재(2축 중립) · rr 축이 `min_rr_swing` 3.0 뒤라 거의 미발화(섀도우 측정).
 - [ ] STR-15 kill·일손실 발동 시 미체결 BUY(resting LIMIT·사다리 leg) 전량 취소 + 취소 확인 전 상태 전이 금지 · 시세 stale 5/15/30분 단계 보호(`STRATEGY.md` §8)(codex S0).
 - [ ] STR-16 잔여: US 관리 경로 `trading_days_held` 미주입(보유 상한 US 미발화) · §7-3 승격 조건(TP1 실현 ∧ HIDDEN_GEM≥3 ∧ 시장 방향) 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 는 진입 원장 각인만(큐 상태 전이 미소비).
 - [ ] STR-13 일과표 재배치: KR 장전 07:00 주 스캔 + 08:30 catch-up(현행 06:30·08:00), 장중 3슬롯은 시나리오 갱신·rescue 전용, US 21:00 KST 고정, 일요일 10:00 회고, 월 첫 일요일 판정 창(`STRATEGY.md` §12).
-- [ ] STR-7 진입 밴드 재교정: BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% prior 를 실측 표본으로(구 entry/plan 밴드 항목).
+- [ ] STR-7 진입 밴드 재교정: BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% prior 를 실측 표본으로(S4 뒤).
 - [ ] STR-8 주간 회고 배치(일요일): 손실 3분류·가설별 net R·규칙 준수율·다음 주 관심종목 → 텔레그램 + 데스크 시스템 화면. 일일 복기 3축(구 SH-8.3) 흡수.
 - [ ] STR-9 보유 종목 이벤트 캘린더: 배당락·관리종목·거래정지 일 1회 영속 producer + 데스크 카드(구 KP-4.5⑤).
 - [ ] STR-10 보유 종목 실적발표일 강제 재평가 트리거 + ACCUMULATE `next_review_at`(90일)·`hard_review_at`(12개월) 영속·주간 회고 강제 의제(구 KP-5 잔여, codex S1).
 - [ ] STR-11 shadow/live parity 잔여 1건: loose 사다리 조립 실패 시 shadow PULLBACK_LIMIT 복원 vs live no_submit(구 SH-3.5).
 - [ ] STR-12 체결 defer 상태머신이 상·하한가 lock 계약과 일치하는지 대조(구 SH-4.1a).
-- [ ] STR-17 플레이북별 채점기: 7 플레이북 각각 자기 신호로 점수(돌파 = 레벨 강도·RVOL·거리, 눌림 = 스윙 확정·되돌림 깊이·거래량 수축 …) → 등급 A/B/C → §5-3 곱수. 채점 규칙은 플레이북 스펙 필드(좌표 규칙표와 같은 자리). 현행 공통 `context_score`·빈 family 8축 대체. US 동일 축.
-- [ ] STR-18 LLM 역할 고정(2026-09-15): 입력 = 봇이 읽는 원문(공시·뉴스) 그대로, 출력 = 스키마 검증된 severity·방향·신뢰도, 소비자 = `ManageContext` 해석 축 + 데스크 해설 카드. 선정·진입·사이징 경로 LLM import 0 경계 테스트. US `UsShadowComparisonRuntime` LLM 비교 arm 삭제.
+- [ ] STR-17 플레이북별 채점기: 7 플레이북 자기 신호로 점수 → 등급 A/B/C → §5-3 곱수. 채점 규칙 = 플레이북 스펙 필드. 공통 `context_score`·빈 family 8축 대체. US 동일.
+- [ ] STR-18 LLM 최소화(2026-09-15): LLM = 공시·뉴스 위험 수치화(severity·방향·신뢰도)만 → `ManageContext` 축. 선정·진입·사이징·시나리오·관리·대시보드 자연어는 LLM 0(경계 테스트). US LLM 비교 arm 삭제. Ollama 상시 불필요.
+- [ ] STR-19 이벤트 근거 코드(2026-09-15): 모든 FILL(사다리 leg·스타터)·ADD·EXIT·STOP_MOVED 에 `reason_code` + 코드 템플릿 자연어(예 "시나리오 2차 진입 — 눌림 존 도달·판정 YES", "상승추세 눌림 불타기 MFE 1.2R") 각인 → 대시보드·차트 마커 표시(LLM 0). 사다리 leg 발화 = 판정 YES 조건. 실측: tranche 2/3 체결 14건 사유 0.
 
 ## 3. DAT — 데이터 (가설이 있는 것만)
 
@@ -76,7 +78,7 @@
 - [ ] MEA-3 슬리피지 분해 영속(구 SH-5.2ⓐ).
 - [ ] MEA-4 ASOF 태그 무한 카디널리티 → provenance 필드 이관(구 F3, quant).
 - [ ] MEA-5 tag_edge 데스크 카드(구 W8 잔여).
-- [ ] MEA-6 S7 잔여: narrative_coverage 분자·등급/영수증 표면 투영·정산기·COUNTER_TREND signal_unit_registry 등록.
+- [ ] MEA-6 잔여: narrative_coverage 분자·정산기·COUNTER_TREND signal_unit_registry 등록.
 - [ ] MEA-7 DK-16 이벤트 창 forward 성과 비교(다이얼 조정은 측정 후).
 - [ ] MEA-8 DK-17 국면 판정 정산기(+5/+21 세션)·US SPY 축.
 - [ ] MEA-9 S11 US 역행 강도 발화 분포·`min_symbols/min_down_days` 적정성.
@@ -86,18 +88,18 @@
 
 ## 5. OPS — 운영·표면
 
-- [ ] OPS-1 실가동 잔여: typed verdict·정책 계보 지문 vs 장중 하한 변경·fixed 모드 재판독·match-set 동결 어휘·US perf reader 팔 파티션 대조·이벤트 창 코호트 카드·KR why-not 참여율 표시.
-- [ ] OPS-2 S2 관측 배선 ②~⑤: US approval/scenario gaps 출력·비교장부 손익·job submit 실패 사유·`candidate_file_expired` 노이즈.
-- [ ] OPS-3 SH-10.5 잔여: 테스트 기준일 이동·operator 마커 TTL·bars_held 과소계상·close-confirm 스킵 마커·자본곡선 장외 기록·KIS 휴장 달력 prod 실작동.
-- [ ] OPS-4 DK-1/2/3/7 실가동 확인: 즉시 드레인·실 job 렌더·분석 심도 6회·실 Ollama 스키마 통과율·PromptBudgetExceeded 빈도·toss 폴러 주말 판정·sessionChip.
+- [ ] OPS-1 실가동 잔여: typed verdict·정책 계보 지문 vs 장중 하한 변경·fixed 모드 재판독·match-set 동결 어휘·US perf reader 팔 파티션 대조·why-not 참여율 표시.
+- [ ] OPS-2 관측 배선 잔여: US approval/scenario gaps 출력·job submit 실패 사유·`candidate_file_expired` 노이즈.
+- [ ] OPS-3 잔여: operator 마커 TTL·bars_held 과소계상·close-confirm 스킵 마커·자본곡선 장외 기록·KIS 휴장 달력 prod 실작동.
+- [ ] OPS-4 DK 실가동 확인: 즉시 드레인·실 job 렌더·toss 폴러 주말 판정·sessionChip(LLM 항목은 S6).
 - [ ] OPS-5 S10 잔여: `_PremarketPlanPublisher` 연속 실패 통지·salt 원천 보류(by_id 8,843).
-- [ ] OPS-6 소형 수리 묶음: 체결/미체결 목록 UX 라벨·`improvement_loop.py` 도움말 죽은 경로·SB-4 티켓 5건(unreadable↔offline·created_at KST·shared/improvement 경로·broker qty 0·`_pfFetch r.ok`)·KP-4.1 미장 축 blank_reason·`test_surface_export.py:3592` stub basis·`UsShadowPerfReader` blank_reason·`/api/improvement` 미소비.
+- [ ] OPS-6 소형 수리 묶음: 체결/미체결 UX 라벨·`improvement_loop` 도움말·SB-4 티켓 5건·미장 축 blank_reason·`test_surface_export:3592` stub·`/api/improvement` 미소비.
 - [ ] OPS-7 kill 파일 경로 split-brain 봉쇄(`DATA_STATE_DIR`/`DASHBOARD_STATE_DIR` 절대경로 또는 `KILL_SWITCH_PATH`).
 - [ ] OPS-8 KP-4.1 코스피/코스닥 TR 지수 ISCD probe(네트워크·owner 게이트).
 - [ ] OPS-9 코드 주석·테스트 docstring·desk.html 주석의 구 경로(`trade/`·`us_trade/`·`flow_V2/`) 포인터 제거 — OPS-14 와 함께.
 - [ ] OPS-11 시한폭탄 테스트: `test_aaii_sentiment::test_axis_keeps_its_state_and_reason_at_the_tightest_prompt_rung` 이 실시간 날짜에 의존해 실패 — fixture 고정.
 - [ ] OPS-12 데스크 경고 코드 어휘 드리프트: 생산자 `SCENARIO_FROM_EARLIER_BARS` 가 화면 어휘에 없음(`test_desk_producer_wiring`) — 화면 어휘 갱신.
-- [ ] OPS-13 US shadow 테스트 실원장 폴백: `test_us_shadow_book`·`test_us_shadow_runner_comparison`·`test_us_trader_advisor` 의 run_tick 계열이 `US_DATA_*_DIR` 미주입으로 실 `data/us/ledger` 에 쓰려다 conftest 가드에 걸림(43건). tmp 주입 경로 수리.
+- [ ] OPS-13 US shadow 테스트 실원장 폴백: run_tick 계열이 `US_DATA_*_DIR` 미주입으로 실 원장에 쓰려다 conftest 가드에 걸림 — tmp 주입 수리.
 - [ ] OPS-14 S2-A 후속: SPLIT_LATER 19파일 분리(`surface_export` 의 app 참조·`core_rebalance` 러너 루프·재수출 `__init__`), 역행 간선(106건/28쌍) 목록화 후 `test_layer_boundary` 확장, 주석·docstring 구 경로 포인터 제거(OPS-9 통합).
 - [ ] OPS-10 낡은 docstring 수리(`shared/contracts/candidate_schema` 등 구 계약 서술) — OPS-14 와 함께.
 

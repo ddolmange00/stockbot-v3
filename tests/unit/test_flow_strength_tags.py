@@ -326,7 +326,7 @@ def _ranking_fingerprint(extra: tuple[str, ...]):
     return [
         (r.rank, r.scored.classified.scout.symbol, r.context_score,
          r.intraday_potential_score, r.swing_context_score,
-         sorted(r.engine_family_scores.items()), sorted(r.key_levels.items()),
+         r.playbook_score, sorted(r.key_levels.items()),
          sorted(r.activation_conditions), sorted(r.risk_flags),
          sorted(r.allowed_playbooks), sorted(r.playbook_levels),
          r.scan_strategy, r.scan_strategies, r.entry_strategy, r.candidate_grade)

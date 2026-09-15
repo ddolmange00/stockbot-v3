@@ -342,7 +342,7 @@ _PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 _PROD_URL = "https://openapi.koreainvestment.com:9443"
 _NOW_ISO = "2026-05-29T06:00:00+00:00"
 # C1b 직교화: 전 후보 A등급(conviction 강등 무발동)으로 고정 — 이 파일은 C1c(리테스트) 강등만 검증.
-_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
+_GRADE_A = ConvictionParams(grade_a_min=-1, grade_b_min=-2)
 
 
 class _StubActivation:

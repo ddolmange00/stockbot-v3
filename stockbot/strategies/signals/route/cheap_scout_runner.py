@@ -19,7 +19,10 @@ DEFAULT_SCOUT_RESCUE_LEVEL_MIN = 70.0  # 피벗 근접 강도 임계(0-100·~0.6
 DEFAULT_SCOUT_RESCUE_RVOL_MIN = 1.0    # 구조 후보의 완화된 하한(유동성 최소선은 유지)
 _RVOL_WEIGHT = 0.50
 _LEVEL_WEIGHT = 0.50
-_RVOL_NORMALIZE_CAP = 10.0  # 10x RVOL maps to 100 score
+# STR-17: 플레이북 채점기(``strategies.ranking.playbook_score``)의 rvol·level 축이 **이 두 상수를
+# 그대로 재사용**한다(같은 지표를 두 스케일로 재는 이원화 금지) → 공개 이름.
+RVOL_NORMALIZE_CAP = 10.0        # 10x RVOL maps to 100 score
+LEVEL_PROXIMITY_ATR_SPAN = 2.0   # 레벨에서 이 ATR 배수만큼 떨어지면 근접 점수 0(0.5ATR≈100)
 
 
 def run_scout(
@@ -40,7 +43,7 @@ def run_scout(
         structural_rescue = level_score >= rescue_level_min and bar.rvol >= rescue_rvol_min
         if bar.rvol < min_rvol and not structural_rescue:
             continue
-        rvol_score = min(bar.rvol / _RVOL_NORMALIZE_CAP, 1.0) * 100.0
+        rvol_score = min(bar.rvol / RVOL_NORMALIZE_CAP, 1.0) * 100.0
         scout_score = _RVOL_WEIGHT * rvol_score + _LEVEL_WEIGHT * level_score
         if scout_score >= min_scout_score:
             results.append(ScoutResult(
@@ -65,7 +68,8 @@ def _level_proximity_score(bar: BarData) -> float:
         if level is None or level <= 0:
             continue
         dist_atr = abs(bar.close - level) / bar.atr_14
-        proximity = max(0.0, (2.0 - dist_atr) / 2.0) * 100.0
+        span = LEVEL_PROXIMITY_ATR_SPAN
+        proximity = max(0.0, (span - dist_atr) / span) * 100.0
         scores.append(proximity)
 
     return max(scores) if scores else 0.0

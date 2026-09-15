@@ -34,7 +34,7 @@
 | `retest.py` | `break_observed()`·`retest_confirmed()`·`break_failed()` | `app`·`scenario` |
 | `wait_better.py` | `evaluate_wait_better()`·`policy_for_family()` | entry·strategies·scenario |
 | `wait_features.py` | `build_wait_features()`·`ideal_entry_level()` | `app.runtime` |
-| `conviction.py` | `grade_entry()`(5축 → A/B/C + 리스크 배수) | app·analysis·learning |
+| `conviction.py` | `grade_entry()`(**6축** → A/B/C + 리스크 배수) | app·analysis·learning |
 | `us_entry_band.py` | US 밴드 상태기계 — `decide_band_advance()`·`evaluate_wait_better()`·`UsBandTransitionRecord` | `app.us_shadow_runner`·`execution` |
 
 ## 4. 결정·조립
@@ -58,6 +58,12 @@
   단일 각인이며 `EntryDecider` 가 그 각인 + `TriggerIntent.IMMEDIATE` 일 때만 이 액션을 낸다. 수량·가격·
   리스크는 `ENTER_NOW` 와 동일 경로(라벨만 구분 — 원장에서 스타터와 전량 진입을 분리 집계하기 위함).
   생산자 = `loose_entry.apply_loose_entry` + `build_loose_tranche_plan`(1차 = `first_tranche_fraction` 1/3).
+- **확신 등급 6축(STR-17, 2026-09-15)**: `grade_entry` 는 ①confluence ②rvol 밴드 ③종목 추세
+  ④확장도 ⑤섹터 + ⑥**플레이북 점수**(후보 파일 `playbook_score` ≥
+  `shared/quant/candidate_grade.playbook_score_cut()`)를 더한다. ⑥축이 여기 있는 이유는 플레이북
+  점수가 사이징에 닿는 경로를 **등급 하나**로 묶기 위해서다(등급 → `risk_multiplier` →
+  `final_size_multiplier` 의 `grade_mult`). 별도 곱수로 또 태우면 같은 사실이 이중 계상된다.
+  점수 결측(구파일·채점 불가)은 0 점이지 벌점이 아니다.
 
 ## 6. 상태 파일·원장
 
@@ -70,7 +76,9 @@
 
 ## 8. 알려진 한계 (코드 주석에서 확인된 것만)
 
-- `conviction.py:235` — sideways floor 값은 **미검증** prior.
+- `conviction.py` sideways floor 값은 **미검증** prior.
+- 확신 등급 ⑥축의 컷(플레이북 점수 50.0)은 기존 4 축 등급 B 컷 비율(2/4)에서 옮긴 값이고
+  forward 검증 전이다(`[U]` · `PLAN.md` MEA-12).
 - `activation_engine.py:26` — RVOL 측정 불가 시의 hard-block 여부는 "결손 = 미확인"으로 남아 있다.
 - `retest.py:94` — 레벨·저가·종가가 None/비유한/≤0 이면 확인을 **False**(보수) 로 떨어뜨린다.
 

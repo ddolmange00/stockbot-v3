@@ -1,13 +1,16 @@
-"""brief_writer — build a deterministic 7-section CandidateBrief, optionally LLM-enriched (P8-1).
+"""brief_writer — build a deterministic 7-section CandidateBrief (P8-1 · STR-18 LLM 비활성).
 
 The 7 sections (판단/근거/진입조건/무효화/리스크/데이터품질/다음관찰) are built PURELY from the
 candidate's own facts (CandidateItem + DataQuality) — no network, no model, no fabrication. Empty
-facts render an honest "정보 없음" rather than an invented claim (원칙 A). The OPTIONAL LLM
-``llm_summary`` is a fail-soft restatement of those same facts; when no advisor is supplied (or it
-returns None) the brief is still complete.
+facts render an honest "정보 없음" rather than an invented claim (원칙 A).
 
-trade-inert / scanner-side: imports only surface.discord.contracts + the (surface-local) OllamaAdvisor.
-No v3_trader import, no order intent, no family_scores. The brief EXPLAINS a candidate; it never
+**STR-18(2026-09-15)**: 구 ``advisor`` 주입구(surface-local ``OllamaAdvisor``)와 그 패키지는
+삭제됐다. LLM 역할은 공시·뉴스 위험 수치화 생산자 하나로 고정되고(대표님 지시) 후보 선정 표면의
+자연어 서술은 하지 않는다 — 이 생산자는 ``llm_summary`` 에 항상 None 을 쓴다(필드는 파일 계약
+하위호환으로 존치). 결정론 서술 고도화는 S6 소관.
+
+trade-inert / scanner-side: imports only surface.discord.contracts.
+No trade-core import, no order intent. The brief EXPLAINS a candidate; it never
 instructs a trade (the CandidateBrief contract forbids order fields).
 """
 from __future__ import annotations
@@ -144,15 +147,16 @@ def build_candidate_brief(
     *,
     generated_at_utc: str,
     data_quality: DataQuality | None = None,
-    advisor: object | None = None,
 ) -> CandidateBrief:
-    """Build the deterministic brief for one candidate; optionally attach an LLM summary.
+    """Build the deterministic brief for one candidate. **LLM 서술 비활성(S6·STR-18)**.
 
-    ``advisor`` (duck-typed: any object with ``summarize(str) -> str | None``) is best-effort —
-    a None return (offline/timeout/error) leaves ``llm_summary`` None and the brief stands on its
-    deterministic sections. The advisor sees ONLY the rendered deterministic facts.
+    구 ``advisor`` 주입구(``surface.discord.llm.OllamaAdvisor``)는 STR-18 에서 삭제됐다 — LLM 은
+    공시·뉴스 위험 수치화 생산자로만 남고 후보 선정 표면의 자연어 서술은 하지 않는다(대표님
+    2026-09-15). 실 호출부는 애초에 0 이었다(``build_brief_file`` 만이 호출자이고 advisor 를 준
+    적이 없다). ``llm_summary`` 필드는 파일 계약 하위호환으로 남되 이 생산자는 항상 None 을 쓴다;
+    결정론 7 섹션의 알고리즘화는 S6 소관이다.
     """
-    brief = CandidateBrief(
+    return CandidateBrief(
         symbol=item.symbol,
         rank=item.rank,
         verdict=_section_verdict(item),
@@ -162,26 +166,9 @@ def build_candidate_brief(
         risks=_section_risks(item),
         data_quality=_section_data_quality(item, data_quality),
         next_watch=_section_next_watch(item),
-        llm_summary=None,
+        llm_summary=None,   # STR-18: 선정 표면 LLM 서술 비활성(S6)
         generated_at_utc=generated_at_utc,
     )
-    if advisor is not None:
-        summary = advisor.summarize(render_brief_facts(brief))  # type: ignore[attr-defined]
-        if summary:
-            brief = CandidateBrief(
-                symbol=brief.symbol,
-                rank=brief.rank,
-                verdict=brief.verdict,
-                rationale=brief.rationale,
-                entry_conditions=brief.entry_conditions,
-                invalidation=brief.invalidation,
-                risks=brief.risks,
-                data_quality=brief.data_quality,
-                next_watch=brief.next_watch,
-                llm_summary=summary,
-                generated_at_utc=brief.generated_at_utc,
-            )
-    return brief
 
 
 def build_brief_file(
@@ -192,15 +179,13 @@ def build_brief_file(
     scan_kst_date: str,
     generated_at_utc: str,
     data_quality: DataQuality | None = None,
-    advisor: object | None = None,
 ) -> BriefFile:
-    """Build a BriefFile for a scan's candidates (deterministic, LLM optional per item)."""
+    """Build a BriefFile for a scan's candidates (전부 결정론 — LLM 서술 비활성·STR-18)."""
     briefs = tuple(
         build_candidate_brief(
             it,
             generated_at_utc=generated_at_utc,
             data_quality=data_quality,
-            advisor=advisor,
         )
         for it in items
     )

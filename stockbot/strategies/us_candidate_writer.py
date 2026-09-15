@@ -108,6 +108,10 @@ class UsCandidateInput:
     # 구파일과 byte-동일. **trade-inert**: 랭킹·사이징·진입 무영향이고 소비처는 표시와
     # ``stockbot.learning.measurement.candidate_grade_forward`` forward 정산뿐이다.
     candidate_grade: CandidateGrade | None = None
+    # STR-17 플레이북 채점(us_scan 이 KR 과 같은 채점기로 산출) — writer 는 재계산 없이 스탬프.
+    # None = 채점 가능한 셋업 부재 = 결측(0 아님) → to_dict 가 키를 생략해 구파일과 byte-동일.
+    playbook_score: float | None = None
+    score_breakdown: dict | None = None
 
 
 def us_target_session_date(observed_date: str, *, scan_mode: str = "PREMARKET") -> str:
@@ -224,6 +228,8 @@ def _to_item(
         # 섹터 집중도 캡이 유일한 소비처이며 스캔 랭킹에는 영향이 없다.
         sector=(inp.sector.strip() or None) if inp.sector is not None else None,
         candidate_grade=inp.candidate_grade,
+        playbook_score=inp.playbook_score,
+        score_breakdown=inp.score_breakdown,
         candidate_evidence=CandidateEvidence(
             candidate_id=f"{run_id}:{r.symbol}",
             scan_run_id=run_id,

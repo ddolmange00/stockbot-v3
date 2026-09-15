@@ -80,9 +80,9 @@ _RUN_ID = "counterfactual-20260626010000-ab12"
 
 
 # C1b conviction intent 게이트 직교화: 이 파일은 제출/사다리/shadow **역학**을 검증한다(등급 정책 아님)
-# — 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. A 컷을 1로 내려 전 후보
+# — 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. A 컷을 최소 가능 점수(-1)까지 내려 전 후보
 # A등급(게이트 무발동) 고정. 게이트 검증 = test_conviction_intent_gate.py + test_order_loop_entry.py.
-_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
+_C1B_GRADE_A = ConvictionParams(grade_a_min=-1, grade_b_min=-2)
 
 class _StubIndicators:
     """rvol 2.0(>= 1.5 cold-start CONFIRMED) + atr 2000. rvol=None = no producer(reap fail-open 검증)."""
@@ -746,16 +746,21 @@ def _armed_position() -> Position:
 
 
 def test_leg2_blocked_by_kill_switch(tmp_path):
-    """C7: kill_switch active + price 터치 → leg2 미제출(신규 노출 금지)."""
+    """C7: kill_switch active + price 터치 → leg2 신규 노출 0.
+
+    STR-15(§8 "kill 발동 시 미체결 BUY 전량 취소")부터 kill 틱은 armed leg 를 **회수**한다
+    (``_cancel_resting_buys_on_halt`` 3번 갈래 — 브로커에 없는 로컬 계획이라 취소가 아니라 disarm).
+    그래서 사다리 페이즈는 볼 트리거가 없어 제출행 자체를 만들지 않는다: 구 계약("arm 은 남고
+    게이트가 no_submit")과 결과 의미는 같다 — 어느 쪽이든 신규 노출 0 이고 보유는 무접촉이다."""
     runtime, rt, _box, _price_box = _rt(tmp_path, rows=[_balance_row(SYM, 21, 75000.0)], price=72000.0)
     ledger = LoopLedger()
     ledger.ladder_triggers[SYM] = _armed_trigger()
     managed = {SYM: _armed_position()}
     r = order_tick(runtime, rt, managed, account_equity=_EQ, kill_switch_active=True, now=_FRI, ledger=ledger)
-    assert r.ladder_submissions[SYM].action == "no_submit"
-    assert r.ladder_submissions[SYM].reason == "kill_switch_active"
-    assert _lk.get(managed, SYM).qty_open == 21  # not grown
-    assert _lk.has(ledger.ladder_triggers, SYM)  # still armed (re-eval next tick)
+    assert r.ladder_submissions == {}            # 제출 시도 자체가 없다
+    assert r.orders_submitted == 0
+    assert _lk.get(managed, SYM).qty_open == 21  # not grown — 보유·스톱 무접촉
+    assert ledger.ladder_triggers == {}          # STR-15 회수(disarm)
 
 
 def test_leg2_blocked_when_session_closed(tmp_path):

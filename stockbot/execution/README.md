@@ -41,6 +41,7 @@
 - **발주 재시도 금지**: 제출 경로는 `retry_on_transport_error=False`·`retry_on_rate_limit=False` — 중복 발주 위험 차단.
 - **제출 실패 = UNKNOWN(fail-closed)**: `submit_buy`/`submit_sell` 이 raise 하면 OSM 은 UNKNOWN 으로 표시되고 reconcile 이 운명을 소유한다. 성공으로 강등하지 않는다.
 - **브로커가 진실**: 로컬 상태기계는 캐시다(`order_reconciler.py` docstring).
+- **kill·일손실 발동 = 미체결 BUY 전량 취소(STR-15 · `STRATEGY.md` §8)**: `order_loop._cancel_resting_buys_on_halt` 가 OSM 의 non-terminal BUY 마다 sidecar 의 ODNO/org_no 로 `KisOrderClient.cancel` 을 요청하고 `request_cancel`(→`PENDING_CANCEL`)로 전이시킨다. **취소 ACK 는 종결이 아니다** — `PENDING_CANCEL` 은 non-terminal 이라 그 심볼의 working-order 게이트가 살아 신규 진입이 계속 막히고, 종결은 reconcile 의 ODNO 조회만 확정한다. 취소할 수 없는 주문(ACK 전 제출 = 브로커 id 부재, 또는 cancel API 실패)은 성공으로 강등하지 않고 `mark_unknown` 으로 고정해 `symbols_blocking_new_orders` 에 올린다. SELL 은 한 건도 건드리지 않는다(EXIT-always-allowed). 사유 어휘 = `kill_cancel`.
 - **US limit-only**: US 매수는 지정가 계열(`00`/`32` LOO/`34` LOC)만 — 시장가 매수 코드가 KIS 계약에 없다. `limit_price` ≤ 0 이면 제출 전에 `ValueError`.
 - **토스 격리**: 주문·포지션 관리 그래프는 `stockbot/integrations/toss` 를 import 하지 않는다(`tests/unit/test_process_boundary.py`).
 - **경로 비의존**: `stockbot.shared.paths` 를 import 하지 않는다 — 장부·사이드카 경로는 호출자가 주입한다(`UsShadowBook(path=...)`).

@@ -100,16 +100,21 @@ def test_daily_loss_resets_on_new_trading_date(tmp_path):
 
 
 # ----------------------------------------------------------------- cumulative DD
-def test_cumulative_drawdown_at_limit_blocks_entry(tmp_path):
+def test_cumulative_drawdown_at_limit_warns_but_allows_entry(tmp_path):
+    """STR-5(`STRATEGY.md` §8): 누적 DD 는 **차단이 아니라 경고** — enforce 북에서도 진입은 통과하고
+    would-have-halted 에피소드만 남는다(사이징 0.5× 는 risk_sizer dd 축 소관)."""
     book = _gated_book(tmp_path)
     book._realized_net_total_krw = -0.08 * _EQUITY  # peak(=nominal) 대비 정확히 8% (>= 미러)
-    assert _enter(book) is False
+    assert _enter(book) is True
+    assert _has_pos(book, "005930")
+    assert [e["kind"] for e in book.capital_halt_episodes] == ["cumulative_dd"]
 
 
 def test_cumulative_drawdown_under_limit_allows_entry(tmp_path):
     book = _gated_book(tmp_path)
     book._realized_net_total_krw = -0.08 * _EQUITY + 1.0
     assert _enter(book) is True
+    assert book.capital_halt_episodes == []  # 한도 아래 = 경고도 없다
 
 
 def test_peak_tracks_gains_before_drawdown(tmp_path):
@@ -118,7 +123,9 @@ def test_peak_tracks_gains_before_drawdown(tmp_path):
     book._peak_equity_krw = _EQUITY + 2_000_000.0  # 22M peak(이익 반영)
     # eq_now = 20M + total = peak * 0.92 → peak 대비 정확히 -8% (nominal 기준이면 +1.2%라 미발화)
     book._realized_net_total_krw = 2_000_000.0 - 0.08 * (_EQUITY + 2_000_000.0)
-    assert _enter(book) is False
+    assert book.cumulative_drawdown_pct == pytest.approx(8.0)
+    assert _enter(book) is True                                   # STR-5: 경고 축(차단 아님)
+    assert [e["kind"] for e in book.capital_halt_episodes] == ["cumulative_dd"]
 
 
 # ----------------------------------------------------------------- gross exposure
@@ -479,13 +486,18 @@ def test_c3_allocator_caps_second_entry_qty(tmp_path):
     assert book._open_risk_committed_krw() <= 20_000_000 * 0.7 / 100.0 + 1e-6
 
 
-def test_c3_allocator_deep_drawdown_stops_new_entries(tmp_path):
-    """DD >= 20% → throttle 0 → allocator 예산 0 → 신규 진입 없음(Bridgewater stop 버킷 미러).
-    기존 DD hard 게이트(8%)와 별개 층이나 방향 동일(더 보수) — 여기선 allocator 가 먼저 소진."""
+def test_deep_drawdown_no_longer_stops_new_entries(tmp_path):
+    """STR-5/STR-14: DD 는 **어느 층에서도 차단하지 않는다**.
+
+    구 계약은 두 층이 DD 로 진입을 막았다(8% hard 게이트 + allocator throttle). STR-14 가 dd 감쇠를
+    사이저 곱수 하나로 모았고(``portfolio_allocator`` 는 더 이상 DD 를 입력으로 받지 않는다),
+    STR-5 가 8% 게이트를 경고로 바꿨다 — 25% DD 에서도 진입은 통과하고 크기만 줄어든다.
+    """
     book = _gated_book(tmp_path)
     book._realized_net_total_krw = -0.25 * _EQUITY  # eq_now = peak x 0.75 (25% DD)
-    assert _enter(book) is False
-    assert not _has_pos(book, "005930")
+    assert book.cumulative_drawdown_pct == pytest.approx(25.0)
+    assert _enter(book) is True
+    assert _has_pos(book, "005930")
 
 
 def test_c3_allocator_inert_when_budget_free(tmp_path):
@@ -494,3 +506,136 @@ def test_c3_allocator_inert_when_budget_free(tmp_path):
     assert _enter(book) is True
     qty = next(iter(book.positions.values())).position.qty_open
     assert qty == 40  # 픽스처 기하(_ENTRY_NOTIONAL_PCT 주석)와 동일 — allocator 무개입
+
+
+# ----------------------------------------------------------------- STR-15 halt cancel
+def test_halt_reaps_pending_limits_and_leaves_positions(tmp_path):
+    """STR-15(`STRATEGY.md` §8): kill·일손실 발동 시 미체결 진입 전량 회수 — 보유는 무접촉."""
+    book = _gated_book(tmp_path)
+    armed = book.consider_entry(
+        _cand("005930"), _snap("005930"), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=1000.0,
+    )
+    assert armed is True and _has_pend(book, "005930")
+    assert _enter(book, symbol="000660") is True and _has_pos(book, "000660")
+
+    reaped = book.reap_open_entries_on_halt("kill_switch_active")
+
+    assert [k.split("|")[0] for k in reaped] == ["005930"]
+    assert not _has_pend(book, "005930")          # 미체결 resting limit 회수
+    assert _has_pos(book, "000660")               # 보유 포지션은 그대로(청산은 kill 밖)
+    assert book.halt_cancel_episodes[-1]["trigger"] == "kill_cancel"
+    assert book.halt_cancel_episodes[-1]["halt_reason"] == "kill_switch_active"
+
+
+def test_halt_reap_is_a_noop_when_nothing_is_pending(tmp_path):
+    book = _gated_book(tmp_path)
+    assert book.reap_open_entries_on_halt("daily_loss_breached") == []
+    assert book.halt_cancel_episodes == []         # 무사건 = 무기록
+
+
+def test_refresh_capital_halt_state_flags_daily_loss_without_an_entry_eval(tmp_path):
+    """STR-15(safety-audit S1-2): 진입 평가 없이도 일손실 정지를 판정한다.
+
+    구 코드는 ``_entry_risk_gate_blocked`` 가 불릴 때만 축을 갱신해, 후보 0건 패스(오후 큐 소진)와
+    재기동 직후 창에서 ``daily_loss_halted`` 가 False 로 남았다."""
+    book = _gated_book(tmp_path)
+    book._realized_net_today_krw = -0.03 * _EQUITY
+    assert book.daily_loss_halted is False          # 아무도 평가하지 않은 상태
+    assert book.refresh_capital_halt_state() is True
+    assert book.daily_loss_halted is True
+    book._realized_net_today_krw = 0.0              # 해소되면 같은 축이 discard
+    assert book.refresh_capital_halt_state() is False
+
+
+def test_capital_halt_active_persists_and_restores(tmp_path):
+    """재기동 직후 첫 재산출 전까지 일손실 정지가 사라지면 그 창에서 resting BUY 가 체결된다."""
+    book = _gated_book(tmp_path)
+    book._realized_net_today_krw = -0.03 * _EQUITY
+    assert book.refresh_capital_halt_state() is True
+    book._persist()
+    restored = _gated_book(tmp_path)                # 같은 log_dir → _restore
+    assert restored.daily_loss_halted is True
+
+
+def test_capital_halt_active_absent_in_old_book_defaults_empty(tmp_path):
+    import json
+
+    book0 = _gated_book(tmp_path)
+    book0._persist()
+    data = json.loads(book0._book_path.read_text(encoding="utf-8"))
+    data["equity"].pop("capital_halt_active", None)  # 구 파일 모사
+    book0._book_path.write_text(json.dumps(data), encoding="utf-8")
+    assert _gated_book(tmp_path).daily_loss_halted is False
+
+
+def test_new_trading_day_clears_the_daily_loss_halt(tmp_path):
+    """§8 일손실은 **그날만** 멈춘다 — 어제 breach 가 오늘 회수를 끌고 오지 않는다."""
+    book = _gated_book(tmp_path)
+    book._realized_net_today_krw = -0.03 * _EQUITY
+    assert book.refresh_capital_halt_state() is True
+    now2 = _NOW + timedelta(days=5)
+    assert market_trading_date("KR", now2) != market_trading_date("KR", _NOW)
+    book._rotate_partition(now2)
+    assert book.daily_loss_halted is False
+
+
+def _agenda_rows(tmp_path) -> list[dict]:
+    import json
+
+    rows: list[dict] = []
+    for path in sorted(tmp_path.glob("review_agenda-*.jsonl")):
+        rows += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return rows
+
+
+def test_capital_halt_warnings_land_in_the_review_agenda_ledger(tmp_path):
+    """STR-5: shadow 레인의 자본보존 경고도 **회고 의제 원장**에 남는다.
+
+    구 코드는 book 내부 배열(``capital_halt_episodes``)에만 쌓아, 회고(§13)가 live 레인과 같은
+    원장에서 "그 주에 한도가 몇 번 울렸나"를 셀 수 없었다(``SOURCES`` 에 "shadow" 가 선언만 돼
+    있고 생산자가 없었다)."""
+    book = _gated_book(tmp_path)
+    book._realized_net_today_krw = -0.03 * _EQUITY
+    book.refresh_capital_halt_state()                    # enforce 북에서도(= 차단해도) 기록한다
+    rows = _agenda_rows(tmp_path)
+    assert [r["kind"] for r in rows] == ["daily_loss"]
+    assert rows[0]["source"] == "shadow"
+    assert rows[0]["value_pct"] < -2.0 and rows[0]["limit_pct"] == -2.0
+
+    book.refresh_capital_halt_state()                    # 같은 breach 재평가 = 무기록(에피소드 dedup)
+    assert len(_agenda_rows(tmp_path)) == 1
+
+
+def test_recovering_to_the_peak_closes_the_drawdown_episode(tmp_path):
+    """고점 **회복/경신**도 DD 해소다 — 구 코드는 ``eq_now < peak`` 분기 안에서만 discard 해
+    고점을 되찾아도 에피소드가 열린 채 남았고, 재발이 새 에피소드로 기록되지 않았다."""
+    book = _gated_book(tmp_path)
+    book._realized_net_total_krw = -0.10 * _EQUITY       # peak(20M) 대비 -10% DD
+    book.refresh_capital_halt_state()
+    assert "cumulative_dd" in book._capital_halt_active
+
+    book._realized_net_total_krw = 0.0                   # 고점 회복(eq_now == peak)
+    book.refresh_capital_halt_state()
+    assert "cumulative_dd" not in book._capital_halt_active
+    # 재발이 **새 에피소드**로 기록된다(원장 축도 같이 놓였다는 증거).
+    book._realized_net_total_krw = -0.10 * _EQUITY
+    book.refresh_capital_halt_state()
+    assert [r["kind"] for r in _agenda_rows(tmp_path)] == [
+        "cumulative_drawdown", "cumulative_drawdown",
+    ]
+
+
+def test_record_mode_book_is_not_enforced(tmp_path):
+    """record 레인은 회수·차단을 하지 않는다(observe_loop 회수 트리거의 게이트 축)."""
+    assert _gated_book(tmp_path, capital_halt_mode="record").capital_halt_enforced is False
+    assert _gated_book(tmp_path / "e").capital_halt_enforced is True   # 기본 주입 = enforce
+
+
+def test_daily_loss_halted_flag_tracks_the_gate(tmp_path):
+    """STR-15 회수 트리거 축: enforce 북에서도 '지금 일손실 정지 중'을 물을 수 있어야 한다."""
+    book = _gated_book(tmp_path)
+    assert book.daily_loss_halted is False
+    book._realized_net_today_krw = -0.03 * _EQUITY
+    assert _enter(book) is False
+    assert book.daily_loss_halted is True

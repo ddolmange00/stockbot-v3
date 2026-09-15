@@ -27,7 +27,6 @@ def _portfolio(
     open_symbols: frozenset | None = None,
     account_equity: float = 10_000_000.0,
     data_quality_status: str = "OK",
-    cumulative_drawdown_pct: float = 0.0,
     gross_exposure_krw: float = 0.0,
     open_risk_krw: float = 0.0,
     equity_source_stale: bool = False,
@@ -38,7 +37,6 @@ def _portfolio(
         open_symbols=open_symbols if open_symbols is not None else frozenset(),
         account_equity=account_equity,
         data_quality_status=data_quality_status,
-        cumulative_drawdown_pct=cumulative_drawdown_pct,
         gross_exposure_krw=gross_exposure_krw,
         open_risk_krw=open_risk_krw,
         equity_source_stale=equity_source_stale,
@@ -161,38 +159,8 @@ def test_hard_block_daily_loss_limit_not_reached():
     assert result.allowed is True
 
 
-# ── A3: cumulative drawdown circuit-breaker (peak equity HWM) ──
-
-
-def test_hard_block_cumulative_drawdown_exact():
-    params = RiskParams(cumulative_drawdown_limit_pct=8.0)
-    engine = RiskEngine(params)
-    result = engine.evaluate(_ctx(), _portfolio(cumulative_drawdown_pct=8.0))  # exactly at limit
-    assert result.hard_block == HardBlockCode.CUMULATIVE_DRAWDOWN_LIMIT_REACHED
-
-
-def test_hard_block_cumulative_drawdown_exceeded():
-    result = ENGINE.evaluate(_ctx(), _portfolio(cumulative_drawdown_pct=12.0))
-    assert result.hard_block == HardBlockCode.CUMULATIVE_DRAWDOWN_LIMIT_REACHED
-
-
-def test_hard_block_cumulative_drawdown_not_reached():
-    result = ENGINE.evaluate(_ctx(), _portfolio(cumulative_drawdown_pct=7.99))
-    assert result.allowed is True
-
-
-def test_cumulative_drawdown_default_zero_is_inert():
-    # 미배선 호출(default 0.0)은 절대 차단하지 않는다(하위호환·equity 미상 inert)
-    result = ENGINE.evaluate(_ctx(), _portfolio())  # cumulative_drawdown_pct defaults to 0.0
-    assert result.allowed is True
-
-
-def test_daily_loss_checked_before_cumulative_drawdown():
-    # 둘 다 breach면 daily_loss가 먼저(check 순서) — 둘 다 진입차단이라 의미상 동등하나 순서 고정 검증
-    result = ENGINE.evaluate(
-        _ctx(), _portfolio(daily_pnl_pct=-5.0, cumulative_drawdown_pct=20.0)
-    )
-    assert result.hard_block == HardBlockCode.DAILY_LOSS_LIMIT_REACHED
+# A3 누적 drawdown 은 STR-5(`STRATEGY.md` §8)에서 **차단 축에서 제거**됐다 — 경고 + 사이징 0.5×
+# + 회고 의제 원장으로 이동(계약 테스트 = tests/unit/test_s3b_circuit_warning.py).
 
 
 # ---------------------------------------------------------------------------

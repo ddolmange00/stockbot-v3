@@ -385,7 +385,7 @@ def _imports_of(path: Path) -> set[str]:
 def test_scan_ranking_never_imports_the_deep_screen():
     consumers = [
         _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "candidate_ranker.py",
-        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "family_score_aggregator.py",
+        _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "playbook_score.py",
         _REPO_ROOT / "stockbot" / "strategies" / "ranking" / "swing_score.py",
         _REPO_ROOT / "stockbot" / "strategies" / "signals" / "enrich" / "__init__.py",
     ]

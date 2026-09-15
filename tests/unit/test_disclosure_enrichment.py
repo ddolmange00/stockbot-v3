@@ -291,6 +291,7 @@ def test_governance_tags_grant_no_playbook_and_no_risk_flag():
     ]
     assert with_tags.allowed_playbooks == without.allowed_playbooks == []
     assert with_tags.risk_flags == without.risk_flags == []
-    # 가중 0: family 집계·정렬 점수가 vote 유무와 무관하게 같다.
-    assert with_tags.engine_family_scores == without.engine_family_scores
+    # 가중 0: 플레이북 채점·정렬 점수가 vote 유무와 무관하게 같다.
+    assert with_tags.playbook_score == without.playbook_score
+    assert with_tags.score_breakdown == without.score_breakdown
     assert with_tags.context_score == without.context_score

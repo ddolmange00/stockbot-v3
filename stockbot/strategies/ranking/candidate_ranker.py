@@ -1,12 +1,17 @@
-"""Rank scored candidates by 質(day/swing prior)·타이밍(scout) 결합.
+"""Rank scored candidates by 플레이북 점수(셋업별 채점)·質(day/swing prior)·타이밍(scout) 결합.
 
 랭킹 근거 = `selection_policy=quality_scout_reliability_v2` = day/swing 質 점수(research.md §3~4
 이론 prior)를 결측 coverage만큼 중립(50)으로 수축한 뒤
-타이밍 scout_score(RVOL+레벨근접·실측)와 **equal-weight 결합**(각각 횡단면 rank pct → available-mean·§13).
+타이밍 scout_score(RVOL+레벨근접·실측)와 **equal-weight 결합**(각각 횡단면 rank pct → available-mean·§13)
+= `context_score`. **STR-17(2026-09-15)**: 정렬키는 그 `context_score` 단독이 아니라
+`playbook_score`(셋업이 자기 축으로 채점한 점수 — `strategies.ranking.playbook_score`)와의
+rank-then-mean 이다(`_selection_scores`). 즉 돌파 후보는 돌파 기준으로, 눌림 후보는 눌림 기준으로
+먼저 채점되고 공통 `context_score` 는 보조축이 된다.
+
 과거 _CONTEXT_WEIGHTS curve-fit 가중합은 폐기됐고(임의 family_scores + 검증 안 된 가중치가 랭킹·
-reject rank_quota 동시 오염), **aggregate family_scores(8-family)는 여전히 랭킹 무소비** — 質은 raw_factors
-채널의 day/swing profile로 반영한다(owner 결정 D1 = "family에 안 얹고 raw_factors"·research.md §5).
-family_scores emit은 measurement/calibration 전용(순서 무영향).
+reject rank_quota 동시 오염), **family 8축 집계는 STR-17 에서 삭제**됐다 — 전 엔진이
+`family_scores={}` 를 emit 해 후보 파일의 8축이 항상 0.0 이었고 어떤 소비자도 없었다(R5 §5-1).
+質은 raw_factors 채널의 day/swing profile 로 반영한다(owner 결정 D1·research.md §5).
 
 **prior-first(대표님 2026-07-02) 배선 완료**: 이론 prior로 산출된 day/swing 質을 즉시 랭킹에 태우고
 shadow 매매 성과(cohort net-R)로 수치를 조정한다(알파-살 트랙). "측정 통과 전 가중 금지"·flow/04 plan의
@@ -40,7 +45,12 @@ from stockbot.strategies.labels import EntryStrategyLabel, derive_scan_strategy
 from stockbot.strategies.matrix import granted_playbooks as matrix_granted_playbooks
 from stockbot.strategies.matrix import resolve_entry_strategy
 from stockbot.strategies.ranking.factor_normalize import combine_profile, normalize_batch
-from stockbot.strategies.ranking.family_score_aggregator import aggregate
+from stockbot.strategies.ranking.playbook_score import (
+    CATALYST_MAX_AGE_SEC,
+    PlaybookScore,
+    PlaybookScoreInput,
+    score_playbook,
+)
 from stockbot.strategies.ranking.quality_reversal_cohort import (
     compute_bear_accumulate,
     compute_quality_reversal_cohort,
@@ -88,6 +98,7 @@ from stockbot.strategies.signals.specialists.htf_support import (
 )
 from stockbot.strategies.signals.specialists.pullback import PullbackParams
 from stockbot.strategies.signals.specialists.trend_state import TrendState
+from stockbot.strategies.strategy_spec import resolve_strategy, select_primary_playbook
 from stockbot.structure.producers.level_confluence import compute_level_confluence
 
 log = get_logger(__name__)
@@ -307,8 +318,8 @@ _TAG_GAP_UP_CONTINUATION = "GAP_UP_CONTINUATION_DETECTED"
 _FLAG_DISCLOSURE_BLOCK = "disclosure_block"
 # catalyst 신선도 상한(초) — KR 정규장(~6.5h) 윈도우. 트레이더 catalyst_confirm 게이트
 # (ActivationParams.catalyst_max_age_sec 기본 23400s)와 같은 크기의 emit-시점 신선도 컷(오래된 촉매는
-# continuation thesis 아님). 미검증 prior·calibration 대상(cross-layer import 대신 로컬 상수·값 동기화).
-_EVENT_CATALYST_MAX_AGE_SEC = 23400.0
+# continuation thesis 아님). STR-17 부터 **값 SSOT 는 playbook_score.CATALYST_MAX_AGE_SEC** 다
+# (채점기의 catalyst_freshness 축이 같은 상한을 쓰므로 사본 폐기). 미검증 prior·calibration 대상.
 
 
 def _sort_allowed_playbooks(allowed_playbooks: list[str]) -> None:
@@ -348,7 +359,7 @@ def _tag_event_continuation(
     if TAG_NEWS_VELOCITY not in votes:
         return
     age = key_levels.get(KEY_CATALYST_AGE_SEC)
-    if age is None or not (0.0 < age <= _EVENT_CATALYST_MAX_AGE_SEC):
+    if age is None or not (0.0 < age <= CATALYST_MAX_AGE_SEC):
         return
     if not _positive_level(
         key_levels.get("resistance"), key_levels.get("prior_high"),
@@ -504,13 +515,63 @@ def rank(
             "profile_scores_failed",
             extra={"error_type": type(exc).__name__, "error": str(exc)},
         )
-    # tie-break: scout_score 동률이면 symbol로 결정론(측정 재현성).
-    ranked.sort(key=lambda r: (-r.context_score, r.scored.classified.scout.symbol))
+    # STR-17: 정렬키 = **플레이북 점수**(셋업별 채점) + 공통 context_score(보조). 아래 함수가
+    # 둘을 각각 횡단면 rank pct 로 바꿔 available-mean 한다 — 플레이북 점수가 없는 후보는 종전과
+    # 같은 context 단독 정렬(결측이 순위를 끌어내리지 않음·available-weight 규율).
+    selection = _selection_scores(ranked)
+    # tie-break: 정렬 점수 동률이면 symbol로 결정론(측정 재현성).
+    ranked.sort(
+        key=lambda r: (
+            -selection[r.scored.classified.scout.symbol],
+            r.scored.classified.scout.symbol,
+        )
+    )
     for i, r in enumerate(ranked):
         r.rank = i + 1
     if top_n is not None:
         ranked = ranked[:top_n]
     return ranked
+
+
+#: 축이 성립한 배치에서 그 축의 값이 없는 후보에 넣는 **중립 rank pct**(mid-rank 백분위의 중앙).
+#: 값을 발명한 게 아니라 0~100 rank 척도의 중점이다.
+_NEUTRAL_RANK_PCT = 50.0
+
+
+def _selection_scores(ranked: list[RankedCandidate]) -> dict[str, float]:
+    """정렬키 산출 — 플레이북 점수 rank pct 와 context_score rank pct 의 available-mean.
+
+    **왜 rank pct 인가**: 플레이북 점수(셋업별 available-weight 평균)와 context_score(scout·質
+    rank 평균)는 스케일이 다르다 — 원값을 섞으면 어느 축이 세게 먹는지가 그날 분포에 좌우된다.
+    각각 횡단면 mid-rank 로 바꾼 뒤 등가중 평균하는 것은 이 파일이 이미 ``context_score`` 산출에
+    쓰는 규율(rank-then-mean·sign-only·curve-fit 0) 그대로다.
+
+    **결측 규율**: 플레이북 점수가 없는 후보(진입권한 미부여·채점 축 부족)는 그 축에 **중립
+    rank 50** 을 넣는다 — 0 점 강등도 면죄부도 아니다. 구 코드는 그 후보를 context rank 단독으로
+    평균했는데, 그러면 context 90·playbook 없음 후보가 90 점이 되고 context 90·playbook 50 후보는
+    70 점이 되어 **점수가 없는 쪽이 이긴다**(결측이 프리미엄). 두 축을 섞겠다고 정한 이상 한 축이
+    빠진 후보는 그 축에서 평균이어야 한다.
+
+    횡단면 표본 부족(N<30)·zero-dispersion 이면 rank 가 **전원** None 이라 축 자체가 성립하지
+    않는다 — 그때는 중립값을 넣지 않고 ``context_score`` 원값으로 폴백한다(rank pct 는
+    context_score 의 단조 변환이라 정렬 결과는 STR-17 이전과 같다·회귀 없음).
+    """
+    ctx_by_sym = {r.scored.classified.scout.symbol: r.context_score for r in ranked}
+    pb_by_sym: dict[str, float | None] = {
+        r.scored.classified.scout.symbol: r.playbook_score for r in ranked
+    }
+    ctx_rank = normalize_batch(ctx_by_sym)
+    pb_rank = normalize_batch(pb_by_sym)
+    # 축이 성립했는가(한 명이라도 rank 가 났는가) — 전원 None 이면 그 축은 이 배치에서 없는 축이다.
+    pb_axis_live = any(v is not None for v in pb_rank.values())
+    out: dict[str, float] = {}
+    for sym, ctx in ctx_by_sym.items():
+        pb = pb_rank.get(sym)
+        if pb is None and pb_axis_live:
+            pb = _NEUTRAL_RANK_PCT
+        parts = [x for x in (pb, ctx_rank.get(sym)) if x is not None]
+        out[sym] = sum(parts) / len(parts) if parts else ctx
+    return out
 
 
 _SELECTION_FAMILIES: tuple[str, ...] = ("intraday", "swing", "event")
@@ -617,8 +678,8 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
     質 = day/swing profile(**day는 횡단면 mid-rank linear monotone·swing은 per-candidate band/ordinal 스코어러**
     [비단조 reversion — 횡단면 rank가 부호를 잘못 인코딩, 박사토론 §10]). context_score = scout·quality 각각
     횡단면 rank pct → available-mean(質 부재/N<30/zero-disp → scout rank 단독 또는 scout raw fallback·honest).
-    profile coverage 부족이면 intraday/swing score는 scout fallback(float 계약·§3 None 금지). aggregate
-    family_scores(8-family)는 랭킹 무소비 — 質은 raw_factors 채널로만 반영(owner D1). fail-soft는 호출부 rank().
+    profile coverage 부족이면 intraday/swing score는 scout fallback(float 계약·§3 None 금지). 質은
+    raw_factors 채널로만 반영한다(owner D1). fail-soft는 호출부 rank().
     """
     if not ranked:
         return
@@ -673,8 +734,8 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
     #    day/swing 質을 타이밍(scout)과 **equal-weight 결합**해 랭킹에 반영(research.md §4·§13 rank-then-mean·
     #    sign-only·curve-fit 0). scout·quality 각각 횡단면 rank pct → available-mean(質 부재 후보는 scout rank
     #    단독 = 결측이 순위를 끌어내리지 않음·available-weight 규율). N<min_obs/zero-disp → rank None →
-    #    scout raw fallback(honest·N≥30 규율). ⚠️ aggregate family_scores(8-family)는 여전히 랭킹 무소비
-    #    (owner D1 = raw_factors 채널로 質 반영·family에 미얹음 — family_scores drift-guard 불변).
+    #    scout raw fallback(honest·N≥30 규율). context_score 는 STR-17 정렬키의 **보조축**이고
+    #    주축은 playbook_score 다(_selection_scores).
     scout_rank = normalize_batch(scout_by_sym)
     quality_rank = normalize_batch(quality_by_sym)
     for r in ranked:
@@ -809,11 +870,13 @@ def compute_candidate_grade(
     *,
     support_zone_count: int | None,
     raw_factor_keys: frozenset[str],
+    playbook_score: float | None,
 ) -> CandidateGrade:
     """KR 어휘를 커널 등급 산출기에 먹이는 얇은 어댑터(계산은 커널이 소유).
 
     ``raw_factor_keys`` 는 이 후보에 실제로 실린 raw_factor 이름 집합이다 — 상대강도 rating 이
     하나도 없으면(오늘처럼 RS 맵이 비면) 리더십 축은 "리더 아님"이 아니라 **결측**이다.
+    ``playbook_score`` 는 STR-17 플레이북 채점 결과(None = 채점 가능한 playbook 부재 = 결측).
     """
     return kernel_compute_candidate_grade(
         votes,
@@ -822,20 +885,22 @@ def compute_candidate_grade(
         leadership_measured=bool(raw_factor_keys & _KR_LEADERSHIP_RATING_KEYS),
         screener_tags=SCREENER_TAGS,
         leader_tags=(TAG_RS_LEADER, TAG_COUNTER_TREND_LEADER),
+        playbook_score=playbook_score,
     )
 
 
 def _tag_confluence_cohorts(
     votes: list[str], key_levels: dict[str, float], candidate: ScoredCandidate, bar
-) -> int | None:
+) -> tuple[int | None, int | None]:
     """support/resistance confluence cohort 태그 in-place (flow/04 분해 책임5·6, 로직 변경 0).
 
     cohort 측정축·trade-inert·family 무접촉. 현재가 이하 지지(LEVEL_CONFLUENCE_n)·현재가 위 저항
     (RESISTANCE_CONFLUENCE_n) zone count 를 votes 태그 + flat key_levels(zone_lo/hi/count)로 표면화.
 
-    반환값 = **관측된 지지 zone count**(zone 자체가 없으면 None = 못 쟀다). 태그/key_levels 는
-    종전대로 count>=2 일 때만 붙으므로 부착 출력은 무변경이고, 이 반환값만 등급 산출기가
-    "count 1 = 측정된 낮은 밀집" 과 "zone 부재 = 결측" 을 구분하는 데 쓴다(원칙 D).
+    반환값 = **관측된 (지지, 저항) zone count**(zone 자체가 없으면 None = 못 쟀다). 태그/key_levels
+    는 종전대로 count>=2 일 때만 붙으므로 부착 출력은 무변경이고, 이 반환값만 등급 산출기(지지)와
+    STR-17 채점기의 ``level_strength`` 축(돌파=저항·눌림=지지)이 "count 1 = 측정된 낮은 밀집" 과
+    "zone 부재 = 결측" 을 구분하는 데 쓴다(원칙 D).
     """
     # S3: support confluence cohort 태그(cohort 측정축·trade-inert, family 무접촉). 여러 specialist가
     # 병합 전 개별 emit한 buy-below 지지 좌표(_LEVEL_MIN_KEYS)를 ATR-비례로 클러스터링 → 몇 개의 독립
@@ -878,12 +943,13 @@ def _tag_confluence_cohorts(
                 resistance_cands.append(lv)
     rconfl = compute_level_confluence(resistance_cands, price=bar.close, atr=bar.atr_14)
     rzone = rconfl.nearest_resistance_zone
+    resistance_zone_count = rzone.count if rzone is not None else None
     if rzone is not None and rzone.count >= 2:
         votes.append(f"RESISTANCE_CONFLUENCE_{rzone.count}")
         key_levels["resistance_zone_lo"] = rzone.lo
         key_levels["resistance_zone_hi"] = rzone.hi
         key_levels["resistance_zone_count"] = rzone.count
-    return support_zone_count
+    return support_zone_count, resistance_zone_count
 
 
 def _screener_context(bar, thresholds: ScreenerThresholds | None) -> ScreenerContext:
@@ -912,7 +978,6 @@ def _screener_context(bar, thresholds: ScreenerThresholds | None) -> ScreenerCon
 def _build_ranked(
     candidate: ScoredCandidate, *, screener_thresholds: ScreenerThresholds | None = None
 ) -> RankedCandidate:
-    family_scores = aggregate(candidate)  # emit·calibration 용도(랭킹 미사용)
     # 랭킹·schema score 3필드 전부 측정된 scout_score(intraday/swing 분별자 미측정 → 동일값,
     # 정직. schema v2에서 nullable/selection_score 분리는 별도).
     scout_score = candidate.classified.scout.scout_score
@@ -926,8 +991,10 @@ def _build_ranked(
     # merge 직후·activation 병합(아래) 전에 실행 → EVENT_CONTINUATION 의 activation_required
     # (catalyst_confirm·rvol_confirm)가 by_playbook 로 정상 합류. confluence 태그와 독립(raw vote 기반).
     _tag_event_continuation(votes, key_levels, allowed_playbooks, risk_flags, bar)
-    # 책임5·6 (support/resistance confluence). 반환 = 관측된 지지 zone count(None=zone 부재).
-    support_zone_count = _tag_confluence_cohorts(votes, key_levels, candidate, bar)
+    # 책임5·6 (support/resistance confluence). 반환 = 관측된 (지지, 저항) zone count(None=zone 부재).
+    support_zone_count, resistance_zone_count = _tag_confluence_cohorts(
+        votes, key_levels, candidate, bar
+    )
 
     # value cohort(VALUE_PULLBACK 3층 + 긴 TF 지지 BEAR_ACCUMULATE) — 책임7.
     _tag_value_cohorts(votes, candidate, bar)
@@ -977,8 +1044,21 @@ def _build_ranked(
         available_levels=frozenset(key_levels),
     )
 
-    # 후보 결정론 등급(S7(b)): 전 cohort/screener 태그 부착이 끝난 votes 최종본을 읽는다.
-    # 랭킹·사이징·진입 미소비 — RankedCandidate 스탬프 → candidate_writer 가 계약 필드로 전파.
+    # STR-17 플레이북 채점: 전 cohort/screener 태그 부착이 끝난 votes 최종본 + 병합 key_levels 를
+    # 읽어 **이 후보의 primary 진입권한 playbook** 을 그 셋업 자신의 축으로 채점한다(새 계산 0 —
+    # 이미 산출된 사실만 재사용). 진입권한이 없거나 미등록 playbook 이면 None(honest 결측).
+    playbook_score = _score_primary_playbook(
+        candidate,
+        votes=votes,
+        key_levels=key_levels,
+        allowed_playbooks=allowed_playbooks,
+        bar=bar,
+        support_zone_count=support_zone_count,
+        resistance_zone_count=resistance_zone_count,
+    )
+
+    # 후보 결정론 등급(S7(b) 4축 + STR-17 PLAYBOOK_SCORE 축 = 5축): 전 cohort/screener 태그 부착이
+    # 끝난 votes 최종본을 읽는다. RankedCandidate 스탬프 → candidate_writer 가 계약 필드로 전파.
     candidate_grade = compute_candidate_grade(
         votes,
         candidate.classified.candidate_types,
@@ -986,6 +1066,7 @@ def _build_ranked(
         raw_factor_keys=frozenset(
             k for v in candidate.specialist_votes for k in v.raw_factors
         ),
+        playbook_score=playbook_score.score if playbook_score is not None else None,
     )
 
     return RankedCandidate(
@@ -994,7 +1075,6 @@ def _build_ranked(
         context_score=round(scout_score, 2),
         intraday_potential_score=round(scout_score, 2),
         swing_context_score=round(scout_score, 2),
-        engine_family_scores=family_scores.to_dict(),
         engine_votes=list(dict.fromkeys(votes)),
         key_levels=key_levels,
         playbook_levels=playbook_levels,
@@ -1005,4 +1085,51 @@ def _build_ranked(
         scan_strategies=scan_strategies,
         entry_strategy=entry_strategy,
         candidate_grade=candidate_grade,
+        playbook_score=playbook_score.score if playbook_score is not None else None,
+        score_breakdown=playbook_score.to_dict() if playbook_score is not None else None,
+    )
+
+
+def _score_primary_playbook(
+    candidate: ScoredCandidate,
+    *,
+    votes: list[str],
+    key_levels: dict[str, float],
+    allowed_playbooks: list[str],
+    bar,
+    support_zone_count: int | None,
+    resistance_zone_count: int | None,
+) -> PlaybookScore | None:
+    """primary 진입권한 playbook 을 **그 셋업이 선언한 축**으로 채점(STR-17).
+
+    primary 선택은 watcher/conviction 과 **같은 함수**(``select_primary_playbook``)를 쓴다 —
+    스캔이 채점한 셋업과 트레이더가 진입할 셋업이 갈리면 점수가 다른 것을 재게 된다. 스캔 시점엔
+    후보 ``style`` 이 아직 없어 ``style=None``(= canonical 정렬 ``[0]``)이고, 단타 폐기 후 출하
+    레지스트리가 전부 스윙이라 style 분기가 이 시점에 값을 바꾸지 않는다.
+
+    진입권한 0 개 · 미등록 playbook · 축 미선언 → None(honest 결측 — 랭킹은 ``context_score`` 로,
+    등급은 PLAYBOOK_SCORE 축 결측으로 정직 강등된다).
+    """
+    primary = select_primary_playbook(allowed_playbooks, style=None)
+    if primary is None:
+        return None
+    spec = resolve_strategy(primary)
+    if spec is None or not spec.score_axes:
+        return None
+    return score_playbook(
+        spec.score_axes,
+        PlaybookScoreInput(
+            playbook=primary,
+            archetype=spec.archetype,
+            price=bar.close,
+            atr=bar.atr_14,
+            rvol=bar.rvol,
+            raw_factors={k: v for vote in candidate.specialist_votes
+                         for k, v in vote.raw_factors.items()},
+            votes=frozenset(votes),
+            key_levels=key_levels,
+            trigger_chain=spec.trigger_chain,
+            support_zone_count=support_zone_count,
+            resistance_zone_count=resistance_zone_count,
+        ),
     )

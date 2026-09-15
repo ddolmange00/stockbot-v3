@@ -354,3 +354,41 @@ def test_single_leg_plan_is_reachable():
     )
     assert plan is not None, "단일 leg 계획이 여전히 도달 불가"
     assert len(plan.legs) == 1 and plan.legs[0].qty == 1
+
+
+# ── STR-11: loose 사다리 조립 실패 시 shadow/live 파리티(PULLBACK_LIMIT 복원) ─────────────
+
+
+def _pre_loose(intent: TriggerIntent, limit_price: float | None) -> WatchResult:
+    return WatchResult(
+        intent=intent,
+        limit_price=limit_price,
+        archetype=Archetype.PULLBACK,
+        trigger_ref=100.0,
+        ref_source="support",
+    )
+
+
+def test_live_restores_the_original_pullback_limit_when_the_ladder_fails():
+    """shadow 는 loose 진입이 성립하지 않으면 원 지정가로 ``consider_entry`` 를 다시 부른다
+    (``observe_loop`` original_trigger_intent 분기). live 도 같은 자리를 복원해야 한다 —
+    `STRATEGY.md` §5-2 "자리 안 오면 사다리 대기"."""
+    from stockbot.app.runtime.order_loop import _loose_restore_limit_px
+
+    # KR 호가단위 내림 정렬(진입 경로와 같은 방향) — 71_234 → 71_200(100원 틱)
+    assert _loose_restore_limit_px(_pre_loose(TriggerIntent.PULLBACK_LIMIT, 71_234.0)) == 71_200.0
+
+
+def test_live_does_not_invent_a_limit_when_the_original_route_was_immediate():
+    """원 라우트가 IMMEDIATE(돌파)면 되돌릴 '자리'가 없다 — 없는 지정가를 만들지 않는다."""
+    from stockbot.app.runtime.order_loop import _loose_restore_limit_px
+
+    assert _loose_restore_limit_px(_pre_loose(TriggerIntent.IMMEDIATE, None)) is None
+    assert _loose_restore_limit_px(_pre_loose(TriggerIntent.WATCH, 71_000.0)) is None
+
+
+@pytest.mark.parametrize("bad", [None, 0.0, -1.0, float("nan"), float("inf")])
+def test_live_restore_refuses_a_broken_limit_price(bad):
+    from stockbot.app.runtime.order_loop import _loose_restore_limit_px
+
+    assert _loose_restore_limit_px(_pre_loose(TriggerIntent.PULLBACK_LIMIT, bad)) is None

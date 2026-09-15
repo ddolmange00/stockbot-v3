@@ -5,7 +5,7 @@
 
 ```
 유니버스 봉 ─▶ 스카우트(경량 전수) ─▶ 타입 분류 ─▶ 라우터 ─▶ 스페셜리스트(상위 후보만)
-   ─▶ 패밀리별 대표 점수 ─▶ 랭킹·등급(A/B/C) ─▶ 2단 라벨(스캔 전략 / 유력 진입 전략) ─▶ Candidate
+   ─▶ **플레이북별 채점**(셋업이 선언한 축) ─▶ 랭킹·등급(A/B/C) ─▶ 2단 라벨(스캔 전략 / 유력 진입 전략) ─▶ Candidate
 ```
 
 - 입력: 일/분봉 · 수급·공시·뉴스(`../markets`) · 지표·레짐(`../market_data`) · 레벨(`../structure`)
@@ -16,7 +16,7 @@
 
 | 파일 | 진입 | 하는 일 |
 |---|---|---|
-| `strategy_spec.py` | `resolve_strategy` · `StrategySpec` · `resolve_horizon` · `derive_watcher_spec` | 전략 1급 선언 단위 + 레지스트리(지평 = SWING 단일) |
+| `strategy_spec.py` | `resolve_strategy` · `StrategySpec` · `resolve_horizon` · `derive_watcher_spec` | 전략 1급 선언 단위 + 레지스트리(지평 = SWING 단일) · **채점 축 선언 `score_axes`**(STR-17) |
 | `matrix.py` | `resolve_row` · `resolve_entry_strategy` · `granted_playbooks` | 스캔→진입 정합 매트릭스(전략 부착 **단일 SSOT**) |
 | `engine_registry.py` | `get_engine_spec` · `all_engine_names` | 어떤 엔진이 있고 무엇을 탐지하는지의 SSOT |
 | `entry_gate.py` | `resolve_entry_gate` · `EntryGateProfile` | 전략별 진입 게이트 정책 |
@@ -28,7 +28,40 @@
 
 ## ranking/ — 점수 통합·랭킹 (10)
 
-`candidate_ranker.py`(`rank`·`compute_candidate_grade`), `family_score_aggregator.py`(`aggregate`), `factor_normalize.py`, `swing_score.py`, `screeners.py`(`matches_swing_quality`·`matches_sepa_stage2` 등 검색식), `approach_router.py`(`classify_approach`), `core_screen.py`(core 편입 스크린), `investment_sleeves.py`, `quality_reversal_cohort.py`, `sector_peers.py`
+`candidate_ranker.py`(`rank`·`compute_candidate_grade`), `playbook_score.py`(`score_playbook`·`ScoreAxis`), `factor_normalize.py`, `swing_score.py`, `screeners.py`(`matches_swing_quality`·`matches_sepa_stage2` 등 검색식), `approach_router.py`(`classify_approach`), `core_screen.py`(core 편입 스크린), `investment_sleeves.py`, `quality_reversal_cohort.py`, `sector_peers.py`
+
+### 플레이북별 채점 (STR-17, 2026-09-15)
+
+셋업마다 "좋은 후보"의 기준이 다르다 — 돌파는 베이스 형상·돌파 레벨 유의성·거래량, 눌림은 지지
+상태·되돌림 깊이·거래량 수축. 그래서 **채점 규칙은 셋업이 선언**(`StrategySpec.score_axes`)하고
+**채점기는 하나**(`playbook_score.score_playbook`)다.
+
+| playbook | 채점 축(전부 가중 1.0 등가중 `[U]`) |
+|---|---|
+| `SWING_BREAKOUT` | base_structure · level_strength · level_distance · rvol · trend_template · leadership · overhead_room · sector_rs |
+| `SWING_PULLBACK_BUY` | support_state · level_strength · level_distance · pullback_depth · volume_dryup · trend · leadership |
+| `SWING_TREND_FOLLOW` | money_surge · rvol · level_strength · level_distance · trend · leadership · sector_rs |
+| `VALUE_PULLBACK_BUY` | oversold_reversion · reversal_confirm · support_state · level_strength · level_distance · rvol |
+| `WYCKOFF_SPRING` | spring_shape · support_state · level_strength · level_distance · reversal_confirm · rvol |
+| `EVENT_GAP_FILL` | gap_reclaim · level_strength · level_distance · rvol · *premarket_range = `absent`(생산자 부재)* |
+| `EVENT_CONTINUATION` | catalyst_freshness · news_velocity · level_strength · level_distance · rvol · overhead_room |
+
+- 산식 = available-weight 가중평균. 입력이 없는 축은 `absent_data`, 생산자 자체가 없는 축은
+  `absent_producer` 로 **분모에서 빠진다**(0 점 강등 금지 — 원칙 D). 채점 가능한 축이 0 이면
+  점수는 `None`(날조 금지).
+- 임계·정규화 상수는 전부 기존 코드값이다: RVOL cap 10x·레벨 근접 2 ATR(`cheap_scout_runner`) ·
+  confluence 인정 2 개(`ConfluenceParams`) · Connors band 5~15 · pullback band 0.90~0.95 ·
+  촉매 윈도우 23,400 s. **가중치는 미검증 등가중 prior** → 재교정은 `PLAN.md` MEA-12.
+- 산출은 후보 파일 `playbook_score`(0~100) + `score_breakdown`(축·가중·점수·상태)로 영속되고,
+  ①랭킹 정렬키의 주축(`_selection_scores` — 공통 `context_score` 는 보조) ②등급 5 번째 축
+  (`shared/quant/candidate_grade.GRADE_AXIS_PLAYBOOK_SCORE`) ③진입 확신 등급 ⑥축
+  (`../entry/conviction.py` → 사이징 `grade_mult`)이 소비한다.
+- US(`us_scan.py`)는 **같은 채점기·같은 축 어휘**를 쓰고 셋업은 `matrix.representative_playbook`
+  으로 고른다. confluence zone 산출기·검색식 층이 없어 대부분의 축이 `absent_data` 이며 그
+  사실이 `score_breakdown` 에 남는다.
+- family 8 축 집계(`family_score_aggregator`)는 **삭제**됐다 — 전 엔진이 `family_scores={}` 를
+  emit 해 KR 후보 파일의 8 축이 항상 0.0 이었고 소비자가 0 이었다. US 는 `us_scout` 의 실 percentile
+  을 계속 `engine_family_scores` 로 싣는다.
 
 ## signals/ — 탐지·증거 (66)
 
@@ -45,7 +78,7 @@
 ## 계약·불변식
 
 - 엔진 역할: FILTER(품질·유동성) → SCOUT(경량 전수) → SPECIALIST(상위 후보만) → REALTIME_ENTRY.
-- 점수는 **전체 평균 금지** — 패밀리(liquidity·volume·trend·level·event·regime·risk·playbook)별 대표 점수로 통합.
+- 점수는 **전체 평균 금지** — 셋업이 선언한 축만, available-weight 로 통합(결측 축은 분모에서 제외).
 - 후보 표시는 **2단 라벨**(스캔 전략 / 유력 진입 전략), 정합 SSOT 는 `matrix.py` 하나다.
 - 후보는 매수 신호가 아니다 — candidate.v1 금지 필드(`action`·`buy`·`sell`·`trade_eligible`)는 `../shared/contracts/candidate_schema.py` 가 강제한다.
 - 디텍터는 확정 봉만 쓴다(룩어헤드 금지). 대부분 순수 함수이고 IO 는 러너·프로바이더가 맡는다.
@@ -73,12 +106,16 @@
 
 ## 테스트
 
-`tests/unit/` — 디텍터별 `test_<detector>_specialist.py`(예: `test_vcp_specialist.py`), `test_matrix.py`, `test_engine_registry.py`, `test_ranking_honesty.py`, `test_screeners.py`, `test_approach_router.py`, `test_entry_gate_profile.py`, `test_strategy_spec.py`, `test_us_scan.py`, `test_us_scout.py`, `test_kr_strategy_e2e_matrix.py`
+`tests/unit/` — 디텍터별 `test_<detector>_specialist.py`(예: `test_vcp_specialist.py`), `test_matrix.py`, `test_engine_registry.py`, `test_ranking_honesty.py`, `test_playbook_score.py`, `test_screeners.py`, `test_approach_router.py`, `test_entry_gate_profile.py`, `test_strategy_spec.py`, `test_us_scan.py`, `test_us_scout.py`, `test_kr_strategy_e2e_matrix.py`
 
 ## 알려진 한계
 
 - `signals/specialists/adapters/*` 의 확인된 직접 소비자는 테스트와 `position` 뿐이다(러너는 `engine_registry` 경유라 역-import 로 드러나지 않는다).
-- `ranking/` 의 `factor_normalize`·`family_score_aggregator`·`swing_score`·`quality_reversal_cohort` 는 확인된 소비자가 테스트뿐이다(러너 경유 여부 `미확인`).
+- `ranking/` 의 `factor_normalize`·`swing_score`·`quality_reversal_cohort` 는 확인된 소비자가 테스트뿐이다(러너 경유 여부 `미확인`).
+- 플레이북 채점 축의 **가중치는 전부 1.0 등가중 미검증 prior**다(`[U]`). 축 선택은 STRATEGY §3-2b
+  셋업 성격 + 실재 생산자로 골랐고, 어느 축이 실제 edge 를 갖는지는 forward 측정 전이다(MEA-12).
+- `sector_rs` 축은 KR 에서 provider 상태에 따라 비어 있을 수 있다(`STRATEGY.md` §9 섹터 RS =
+  MISSING / PLAN DAT-2). 그때는 `absent_data` 로 빠지고 벌점이 되지 않는다.
 
 ## 관련 문서
 

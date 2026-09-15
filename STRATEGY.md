@@ -49,7 +49,7 @@
 
 ## 3. 스캔 전략 (후보 생성)
 
-**원칙**: 스캔은 전략을 모른다. 종목을 "볼 만하다"고 발굴만 하고, 전략은 시나리오가 붙인다. 점수 통합은 전체 평균 금지·family 대표 점수. **하드 게이트 → 점수 → 등급 → 등급별 접근** 순서이며 단일 점수로 판단하지 않는다(aibrain PIPELINE).
+**원칙**: 스캔은 전략을 모른다. 종목을 "볼 만하다"고 발굴만 하고, 전략은 시나리오가 붙인다. 점수 통합은 전체 평균 금지 — **부착된 플레이북이 선언한 축만** available-weight 로 통합한다(§3-3 · 구 family 대표 점수는 생산자 부재로 STR-17 에서 폐기 [코드]). **하드 게이트 → 점수 → 등급 → 등급별 접근** 순서이며 단일 점수로 판단하지 않는다(aibrain PIPELINE).
 
 ### 3-1. 후보 소스 4갈래 (태그 분리 저장 = 어느 소스가 돈을 버는지 측정)
 
@@ -90,9 +90,11 @@
 
 ### 3-3. 후보 등급 A/B/C (전 소스 공통)
 
-결정론 `candidate_grade` 커널 [코드]: screener hit 수·candidate_types 수·support_zone_count·섹터 RS 4축. 실측 2026-09-04 KR 219 = A 13 / B 54 / C 152. US 는 screener/support 축 부재로 A 도달 구조적 불가 [코드] → US 등급 축 보강은 S2 통합에서. 등급은 사이징 배수(§6)와 intent 강등(C1b: A 무변경·B IMMEDIATE→QUEUE·C 0.5×+IMMEDIATE 금지) [코드]에만 쓴다.
+**채점은 스캔 방식마다 다르다**(대표님 2026-09-15). 셋업이 자기 채점 규칙(축·가중·생산자 부재)을 선언하고 채점기 1개가 그것을 읽어 **플레이북 점수 0~100 + 근거 분해**를 낸다 [코드 **STR-17 완료** 2026-09-15: `strategy_spec.StrategySpec.score_axes` 선언(스윙 7행 전수·import-time 가드) → `ranking/playbook_score.score_playbook` 단일 채점기 → 후보 파일 `playbook_score`·`score_breakdown`. 축 = 돌파(베이스 형상·돌파레벨 유의성·근접·RVOL·추세성숙·주도력·매물여유·섹터RS) / 눌림(지지상태·지지두께·근접·되돌림깊이·거래량수축·추세·주도력) / 반전(과매도밴드·반전확정·지지) / 갭(갭리클레임) / 이벤트(촉매신선도·뉴스급증). 임계·정규화 상수는 전부 기존 코드값 재사용, **가중은 등가중 [U]** → 재교정 = PLAN MEA-12. 생산자 부재 축(`premarket_range`)은 스펙이 `absent` 로 선언해 분모에서 제외하고 결측 축은 `absent_data` 로 제외 — 0 강등 금지]. 종전 전 전략 공통 `context_score` 는 정렬키의 **보조축**으로 내려갔고 family 8축(항상 0.0·소비자 0)은 **삭제**됐다 [코드].
 
-진입 시점의 **확신(conviction) 등급**은 별도 5축 결정론 점수다 [코드 conviction.py]: confluence(+1: 지지존 ≥ 2) · rvol(+1: CONFIRMED 밴드) · trend(±1) · sector(±1) · extension(+1: 트리거 대비 ≤ 1.0% / −1: > 2.5%) → score ≥ 3 = A(risk_mult 1.5) · ≥ 1 = B(1.0) · 그 외 C(0.5). **C 도 차단이 아니라 사이즈 tier**(표본 계속 생산). 시장 레짐은 여기 넣지 않는다(§3-4 곱수와 이중 계상 금지).
+결정론 `candidate_grade` 커널 [코드]: screener hit 수·candidate_types 수·support_zone_count·섹터 RS + **플레이북 점수 5축**(STR-17 — 점수 ≥ 컷이면 적중, 컷은 기존 B 컷 비율 2/4 = 50.0 [U]·env `CANDIDATE_GRADE_PLAYBOOK_SCORE_MIN`). 실측 2026-09-04 KR 219 = A 13 / B 54 / C 152(4축 시점). US 는 screener/support 축 부재로 A 도달 구조적 불가 [코드] → US 등급 축 보강은 S2 통합에서. 등급은 사이징 배수(§6)와 intent 강등(C1b: A 무변경·B IMMEDIATE→QUEUE·C 0.5×+IMMEDIATE 금지) [코드]에만 쓴다.
+
+진입 시점의 **확신(conviction) 등급**은 별도 **6축** 결정론 점수다 [코드 conviction.py]: confluence(+1: 지지존 ≥ 2) · rvol(+1: CONFIRMED 밴드) · trend(±1) · sector(±1) · extension(+1: 트리거 대비 ≤ 1.0% / −1: > 2.5%) · **playbook(+1: 플레이북 점수 ≥ 같은 컷 — STR-17)** → score ≥ 3 = A(risk_mult 1.5) · ≥ 1 = B(1.0) · 그 외 C(0.5). 플레이북 점수가 사이징에 닿는 경로는 **이 등급 하나**다(별도 곱수 금지 = 이중 계상 차단). **C 도 차단이 아니라 사이즈 tier**(표본 계속 생산). 시장 레짐은 여기 넣지 않는다(§3-4 곱수와 이중 계상 금지).
 
 ### 3-4. 레짐 — 필터가 아니라 스케일러
 
@@ -201,10 +203,10 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 
 | 장치 | 동작 | 근거 |
 |---|---|---|
-| 일손실 | 당일 실현+평가 손실 ≥ **2.0%** NAV → 당일 신규 진입 정지 + 텔레그램 경고 + 회고 항목 자동 생성. 기존 포지션 관리는 계속 [코드 2.0%]. **현행 live 경로는 초과 시 kill switch 자동 트립 + 수동 리셋**(`AUTO_KILL_ON_BREACH` 기본 true) [코드 order_loop] → 다음 거래일 자동 해제로 전환(STR-5) | 대표님 "그날만 멈추고 경고음" |
-| 누적 DD | 고점 대비 **8%** → 차단이 아니라 **경고 + 다음 주 회고 강제 의제**. 신규 진입 사이징 0.5×. [코드 현행 = 8% 도달 시 신규 진입 hard block → STR-5 전환 전까지 현행 동작] | 대표님 "킬라인은 굳이?" · 8% 는 σ연 20% 가정 시 3개월 E[MDD] 12.5% 보다 작아 참 엣지도 조기 차단(SH-4.2c) |
-| kill switch | fail-SAFE(부재=inactive, 판독불가=ACTIVE), 매 틱 재읽기, **해제 수동**[코드 `deactivate()` 수동만]. KR·US 스위치 파일은 각자 루트에 두되 **교차 판독** — 어느 하나 ACTIVE 면 US 신규 진입 차단(KR 게이트의 US 스위치 판독은 STR-2 잔여) [코드] → 일손실 트립분만 다음 거래일 자동 해제(STR-5). **청산·보호 SELL 은 kill 게이트 밖** [코드]. **kill·일손실 발동 시 미체결 BUY(resting LIMIT·사다리 leg) 전량 취소, 취소 확인 전 신규 상태 전이 금지** [코드 현행 = 신규 주문만 차단, ACK 된 resting BUY 미취소 → STR-15] | |
-| 시세 stale | 보유 포지션은 stale 틱에 HOLD(상태 무변경) [코드]. **stale ≥ 5분 지속 → 경고, ≥ 15분 → 신규 진입·피라미딩 정지, ≥ 30분 → 운영자 호출**. 브로커 측 보호 주문 사용 여부는 S5 에서 결정 | [prior] · 피라미딩 포지션의 시세 단절 = 스탑 신호 부재 |
+| 일손실 | 당일 실현+평가 손실 ≥ **2.0%** NAV → 당일 신규 진입 정지 + 텔레그램 경고 + 회고 항목 자동 생성. 기존 포지션 관리는 계속 [코드 2.0% · 회고 원장 `risk/review_agenda.py`]. live 는 초과 시 kill switch 자동 트립(`AUTO_KILL_ON_BREACH` 기본 true)이고 **다음 KR 거래일 개장(09:00 KST)에 자동 해제**된다(kill 파일 `auto_release_at` = UTC 시각; 미상이면 무기한·수동 해제). 수동 트립은 무기한 [코드 order_loop·kill_switch] | 대표님 "그날만 멈추고 경고음" |
+| 누적 DD | 고점 대비 **8%** → 차단이 아니라 **경고 + 다음 주 회고 강제 의제**. 신규 진입 사이징 0.5×. [코드 = RiskEngine 차단 축에서 제거 · 경고 fan-out(order_loop assess)·사이징 dd 곱수(`risk_sizer.final_size_multiplier`)·회고 원장(`risk/review_agenda.py`)] | 대표님 "킬라인은 굳이?" · 8% 는 σ연 20% 가정 시 3개월 E[MDD] 12.5% 보다 작아 참 엣지도 조기 차단(SH-4.2c) |
+| kill switch | fail-SAFE(부재=inactive, 판독불가=ACTIVE), 매 틱 재읽기, **해제 수동**[코드 `deactivate()` 수동만]. KR·US 스위치 파일은 각자 루트에 두되 **교차 판독** — 어느 하나 ACTIVE 면 US 신규 진입 차단(KR 게이트의 US 스위치 판독은 STR-2 잔여) [코드] → 일손실 트립분만 다음 거래일 자동 해제(STR-5). **청산·보호 SELL 은 kill 게이트 밖** [코드]. **kill·일손실 발동 시 미체결 BUY(resting LIMIT·사다리 leg) 전량 취소, 취소 확인 전 신규 상태 전이 금지** [코드 live `order_loop._cancel_resting_buys_on_halt` = 취소 요청 후 `PENDING_CANCEL`(비종결)·취소 불가분은 `UNKNOWN` 고정 · KR shadow `ShadowBook.reap_open_entries_on_halt` = 즉시 회수 · US shadow 는 kill 중 leg 을 남겨 armed-but-denied 를 측정하고 D-day 경계에서 회수] | |
+| 시세 stale | 보유 포지션은 stale 틱에 HOLD(상태 무변경) [코드]. **stale ≥ 5분 지속 → 경고, ≥ 15분 → 신규 진입·피라미딩 정지, ≥ 30분 → 운영자 호출** [코드 `risk/stale_guard.py` 임계 SSOT · 피드 나이 축 · 청산 무접촉]. 브로커 측 보호 주문 사용 여부는 S5 에서 결정 | [prior] · 피라미딩 포지션의 시세 단절 = 스탑 신호 부재 |
 | entry pause | 데스크 토글 소유 [코드] | |
 | 노출 거버너 | 매수 스로틀 전용(sell-down 영구 기각) [코드] | |
 | 상관 집중 | 클러스터 25% 초과 시 신규 진입 0.5× | [prior] |

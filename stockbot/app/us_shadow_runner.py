@@ -63,7 +63,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -80,7 +80,6 @@ from stockbot.app.us_shadow_approval import (
     UsShadowApprovalError,
     UsShadowApprovalGate,
     UsShadowApprovalIdentity,
-    UsShadowComparisonGate,
     load_us_analysis_identity,
 )
 from stockbot.entry.us_entry_band import (
@@ -142,7 +141,6 @@ from stockbot.scenario.us_scenario import UsPlanGates, UsShadowSizing, build_us_
 from stockbot.shared.contracts.candidate_schema import parse_candidate_file
 from stockbot.shared.contracts.shadow_comparison import (
     SELECTION_SOURCE_LLM,
-    ShadowComparisonArm,
 )
 from stockbot.shared.contracts.watchlist import (
     WATCHLIST_ACTION_MONITOR,
@@ -153,7 +151,6 @@ from stockbot.shared.paths import (
     DATA_OBSERVE_DIR,
     resolve_state_dir,
     shadow_book_path,
-    shadow_comparison_book_dir,
     us_market_ohlcv_cache_dir,
     watchlist_path,
 )
@@ -199,9 +196,11 @@ US_SIZING_ENV_INVALID = "sizing_env_invalid"
 US_NAV_FX_STALE = "fx_stale"
 # NAV 조립 자체가 불가(명목자본 비유한/<=0 등) — 0 강등 금지·fail-safe 보류.
 US_NAV_UNAVAILABLE = "nav_unavailable"
-# KR+US 합산 일손실/누적 DD 한도 위반(KR 진입 게이트와 **같은 판정식·같은 env 임계**).
+# KR+US 합산 일손실 한도 위반(KR 진입 게이트와 **같은 판정식·같은 env 임계**).
+# 누적 DD 는 여기 없다 — STR-5(`STRATEGY.md` §8)가 DD 를 **경고 축**으로 내렸고 KR RiskEngine 이
+# 그 hard block 을 버렸다. US 만 보류 사유로 남기면 같은 계좌·단일 장부에 한도가 둘이 된다
+# (safety-audit S2-2). 감쇠는 사이징 dd 곱수, 기록은 회고 의제 원장이 맡는다.
 US_PORTFOLIO_DAILY_LOSS = "portfolio_daily_loss_breached"
-US_PORTFOLIO_DRAWDOWN = "portfolio_drawdown_breached"
 
 # USD/KRW 판독 TTL(초) — 야간 축(NightMarketProvider)과 같은 90s 예의. 이 캐시는 프로세스 전역이고
 # 마지막 성공값·그 값의 거래소 시각(``as_of``)을 보존한다(조회 1회 실패로 게이트가 꺼지지 않게).
@@ -210,11 +209,6 @@ _USDKRW_TTL_SEC = 90.0
 # 6시간을 넘으면 stale 로 보고 **등록 자체를 보류**한다(옛 값을 방금 값으로 위장하지 않는다).
 _USDKRW_MAX_AGE_SEC = 6 * 3600.0
 _usdkrw_cache: dict[str, object] = {"at_mono": None, "rate": None, "as_of": None}
-# 운영(권위) book 의 **내부 라우팅 키**. 코호트 라벨이 아니다 — 운영 선택의 출처는 날마다
-# LLM_SELECTED / DETERMINISTIC_FALLBACK 로 갈리므로(shadow_comparison.SELECTION_SOURCES) 그 값은
-# 계획별 승인 계보에서 읽어 원장에 각인한다(:func:`_leg_selection_source`). 여기에 "LLM_SELECTED"
-# 를 박아 두면 fallback 날의 기록이 전부 LLM 코호트로 귀속된다(safety-auditor S5-③ #4).
-OPERATIONAL_BOOK_KEY = "OPERATIONAL"
 # 사유별로 요약에 싣는 대표 detail 건수. 계획 계층은 사유마다 수치(cost_r=1.017 cap=0.350 …)를
 # 이미 계산해 두는데 러너가 카운트만 집계하면 그 수치가 사라져 "왜 오늘 계획이 0인가"를 사람이
 # 재현할 수 없다. 전건을 싣지 않는 이유 = 요약이 로그 한 줄과 tick 반환값이라 무제한 성장이
@@ -424,14 +418,6 @@ def _cached_management_swing_lookup(
         }
 
     return lookup
-
-
-@dataclass(frozen=True)
-class UsShadowComparisonRuntime:
-    arm: ShadowComparisonArm
-    book: UsShadowBook
-    approval_gate: UsShadowComparisonGate
-    deny_ledger: UsEntryDenyLedger | None = None
 
 
 def _gap_detail_index(gaps: Sequence[object]) -> dict[str, list[str]]:
@@ -707,19 +693,18 @@ def _record_held_entries(
     observed_price: float,
     now_iso: str,
     trading_date: str,
-    comparison_arm: str | None,
 ) -> list[dict[str, object]]:
     """Persist actual pending-limit touches blocked by kill/event holds.
 
     One deterministic record is emitted per leg × root reason. Repeated polls and process restarts
     therefore remain idempotent while simultaneous holds stay separately measurable.
 
-    ``comparison_arm=None`` = 운영 book — 코호트를 **계획별 승인 계보**에서 읽는다(같은 book 안에
+    코호트는 **계획별 승인 계보**에서 읽는다(같은 book 안에
     LLM 선택일과 결정론 fallback 일의 계획이 함께 있을 수 있어 tick 단위 라벨로는 못 가른다).
     """
     rows: list[dict[str, object]] = []
     for leg in held_entries:
-        cohort = comparison_arm if comparison_arm is not None else _leg_selection_source(leg)
+        cohort = _leg_selection_source(leg)
         for reason in holds:
             record = UsEntryDenyRecord(
                 at_utc=now_iso,
@@ -757,7 +742,6 @@ def _record_fill_gate_rejects(
     ledger: UsEntryDenyLedger | None,
     now_iso: str,
     trading_date: str,
-    comparison_arm: str | None,
 ) -> list[dict[str, object]]:
     """체결 게이트가 거절한 실제 limit touch 를 durable 원장(stage=``FILL_GATE``)으로 옮긴다.
 
@@ -770,7 +754,7 @@ def _record_fill_gate_rejects(
     rows: list[dict[str, object]] = []
     for item in rejects:
         leg = item.leg
-        cohort = comparison_arm if comparison_arm is not None else _leg_selection_source(leg)
+        cohort = _leg_selection_source(leg)
         record = UsEntryDenyRecord(
             at_utc=now_iso,
             trading_date=trading_date,
@@ -859,7 +843,6 @@ def run_tick(
     analysis_identity_loader: Callable[
         [str | Path, str], UsAnalysisIdentity | None
     ] = load_us_analysis_identity,
-    comparison_runtimes: tuple[UsShadowComparisonRuntime, ...] = (),
     management_swing_lookup: ManagementSwingLookup | None = None,
     fx_quote: FxQuoteFn | None = None,
 ) -> dict:
@@ -926,7 +909,6 @@ def run_tick(
                      # *_detail = 사유별 대표 수치(계산해놓고 버리는 경로 0 · _gap_detail_index).
                      "approval_gaps": {}, "approval_gaps_detail": {},
                      "scenario_gaps": {}, "scenario_gaps_detail": {},
-                     "comparison": {},
                      "watchlist": {"promoted": 0, "removed": 0, "failed": 0},
                      # W7 CORE 슬리브 레인 1회 결과(항상 존재하는 키 — 부재와 "돌았는데 할 일 0"을
                      # 소비자가 구분하려고 방어하지 않게 한다). 실주문 0·별도 원장.
@@ -974,21 +956,6 @@ def run_tick(
         if leg.trading_date != trading_date and leg.symbol not in book.positions
     ]
     summary["reaped"].extend(book.reap_expired_pending(trading_date))
-    for runtime in comparison_runtimes:
-        summary["comparison"][runtime.arm.value] = {
-            "registered": 0, "fills": [], "exits": [], "reaped": [],
-            "approval_gaps": {}, "approval_gaps_detail": {},
-            "scenario_gaps": {}, "scenario_gaps_detail": {},
-            "entry_denies": [], "stale_close_deferred": [], "failed": 0,
-        }
-        try:
-            summary["comparison"][runtime.arm.value]["reaped"].extend(
-                runtime.book.reap_expired_pending(trading_date)
-            )
-        except Exception as exc:
-            summary["comparison"][runtime.arm.value]["failed"] += 1
-            logger.warning("us_shadow comparison reap failed arm=%s: %s", runtime.arm, exc)
-
     # ── 단일 장부(KR+US) 자본·리스크 분모 조립 (S2-B ②) ─────────────────────────────────
     # 여기가 reap **뒤**인 이유: ``reap_expired_pending`` 이 D-day 경계에서 만료 pending 을 걷고
     # 당일 실현손익·일손실 앵커를 롤한다(``UsShadowBook._roll_equity_day``). 그 전 상태로 NAV 를
@@ -1090,7 +1057,11 @@ def run_tick(
             if drawdown_pct is not None and cumulative_drawdown_breached(
                 drawdown_pct, portfolio_limits.cumulative_drawdown_limit_pct
             ):
-                nav_holds.append(US_PORTFOLIO_DRAWDOWN)
+                # STR-5: 차단이 아니라 **경고**(KR 파리티) — 진입 보류 사유로 쌓지 않는다.
+                logger.warning(
+                    "us_shadow: 합산 누적 DD %.2f%% >= %.2f%% — 경고(진입 차단 아님·사이징 0.5×)",
+                    drawdown_pct, portfolio_limits.cumulative_drawdown_limit_pct,
+                )
             try:
                 entry_gate_obj = UsEntryRiskGate(
                     nav_krw=nav_view.nav_krw,
@@ -1276,46 +1247,6 @@ def run_tick(
             # 이미 계산한 값이라 재산출이 아니고, 버리면 "왜 0인가"가 카운트로만 남는다.
             summary["scenario_gaps_detail"] = _gap_detail_index(gaps)
 
-            for runtime in comparison_runtimes:
-                arm_summary = summary["comparison"][runtime.arm.value]
-                try:
-                    arm_candidates, arm_lineage, arm_reasons, arm_samples = (
-                        _approved_candidates(
-                            eligible, gate=runtime.approval_gate, now=now,
-                        )
-                    )
-                    arm_reasons.update(identity_reasons)
-                    for reason, symbols in identity_samples.items():
-                        arm_samples.setdefault(reason, symbols)
-                    arm_summary["approval_gaps"] = dict(sorted(arm_reasons.items()))
-                    arm_summary["approval_gaps_detail"] = dict(sorted(arm_samples.items()))
-                    arm_scenarios, arm_gaps = build_us_scenarios(
-                        arm_candidates,
-                        sizing=entry_sizing,  # 비교 arm 도 같은 다이얼(조건 동일성 유지)
-                        trading_date=trading_date,
-                        now_iso=now_iso,
-                        max_scenarios=max_scenarios,
-                        gates=plan_gates,  # 권위 book 과 **같은 객체**(게이트 이원화 금지)
-                    )
-                    arm_summary["registered"] = runtime.book.register_scenarios(
-                        arm_scenarios,
-                        # 비교 arm 도 권위 book 과 **같은 게이트 객체**(거버너 이원화 금지 — arm 간
-                        # 성과 차이가 선택 규칙 차이여야지 리스크 한도 차이면 안 된다).
-                        gate=entry_gate_obj,
-                        approval_lineage_by_symbol=arm_lineage,
-                    )
-                    arm_summary["scenario_gaps"] = {
-                        gap.reason: sum(1 for item in arm_gaps if item.reason == gap.reason)
-                        for gap in arm_gaps
-                    }
-                    arm_summary["scenario_gaps_detail"] = _gap_detail_index(arm_gaps)
-                except Exception as exc:
-                    arm_summary["failed"] += 1
-                    logger.warning(
-                        "us_shadow comparison registration failed arm=%s: %s",
-                        runtime.arm, exc,
-                    )
-
     held_fn = _sessions_held_factory(calendar)
 
     # 활성 심볼 폴링 — 진입 fill 도 관리·청산 평가도 REGULAR 세션만(DK-18 S1·검수 S2).
@@ -1323,15 +1254,8 @@ def run_tick(
     # pending 심볼을 계속 폴링해야 **계획 무효화 reap**(stop 관통 = 취소·보수)이 살아 있다.
     # 시간외에는 기존대로 보유 포지션 있는 심볼만 폴링(쿼트 예산) — 그 폴은 mark 갱신 전용이다.
     fills_enabled = session_open and new_entries_allowed
-    active_by_book: dict[str, set[str]] = {
-        OPERATIONAL_BOOK_KEY: {p.symbol for p in book.pending} | set(book.positions),
-        **{
-            runtime.arm.value: {p.symbol for p in runtime.book.pending}
-            | set(runtime.book.positions)
-            for runtime in comparison_runtimes
-        },
-    }
-    active = sorted(set().union(*active_by_book.values())) if active_by_book else []
+    active_symbols: set[str] = {p.symbol for p in book.pending} | set(book.positions)
+    active = sorted(active_symbols)
     management_swings: Mapping[str, float] = {}
     if management_swing_lookup is not None and active:
         try:
@@ -1348,103 +1272,56 @@ def run_tick(
             logger.warning("us_shadow management swing lookup failed: %s", exc)
     invalidated_symbols: set[str] = set()
     for symbol in active:
-        if not session_open and not any(
-            symbol in owned_book.positions
-            for owned_book in (book, *(runtime.book for runtime in comparison_runtimes))
-        ):
+        if not session_open and symbol not in book.positions:
             continue
         quote = fetch_us_quote(client, symbol)
         if quote is None:
             continue
-        manage_deferred = False   # 이 심볼의 어느 book 이든 관리 격자를 유예했는가(DK-18 S1)
-        if symbol in active_by_book[OPERATIONAL_BOOK_KEY]:
-            # 심볼 단위 격리(safety-auditor S2-2): 비교 arm 은 이미 try/except 였는데 **권위 book 만**
-            # 무방비라, 한 심볼의 예외가 같은 tick 의 남은 심볼 청산 평가와 tick 말 persist 를 통째로
-            # 건너뛰었다(EXIT-always 훼손). 실패는 삼키지 않고 카운터·경고로 각인한다.
-            try:
-                report = book.on_quote(
-                    symbol, quote.last,
-                    now_iso=now_iso, trading_date=trading_date,
-                    sessions_held_fn=held_fn, excd=quote.excd,
-                    fills_enabled=fills_enabled,
-                    manage_enabled=session_open,
-                    entry_hold_active=session_open and bool(entry_holds),
-                    live_swing_low=management_swings.get(symbol),
-                    quote_phase=phase.value,
-                    max_fill_cost_r=plan_gates.max_cost_r if plan_gates else None,
-                    band_wait_max_ticks=band_wait_max_ticks,
-                    band_wait_gap_atr=band_wait_gap_atr,
-                )
-            except Exception as exc:
-                summary["failed"] += 1
-                summary["failed_symbols"].append(symbol)
-                logger.warning("us_shadow quote failed symbol=%s: %s", symbol, exc)
-            else:
-                summary["fills"].extend(report.fills)
-                summary["exits"].extend(report.exits)
-                summary["reaped"].extend(report.reaped)
-                summary["rejects"].extend(report.rejects)
-                summary["waits"].extend(report.waits)
-                summary["band_transitions"] += len(report.band_transitions)
-                summary["entry_denies"].extend(_record_held_entries(
-                    report.held_entries,
-                    ledger=deny_ledger,
-                    holds=entry_holds,
-                    observed_price=quote.last,
-                    now_iso=now_iso,
-                    trading_date=trading_date,
-                    comparison_arm=None,   # 운영 book = 계획별 계보에서 코호트 파생
-                ))
-                summary["entry_denies"].extend(_record_fill_gate_rejects(
-                    report.fill_gate_rejects,
-                    ledger=deny_ledger,
-                    now_iso=now_iso,
-                    trading_date=trading_date,
-                    comparison_arm=None,
-                ))
-                invalidated_symbols.update(report.invalidated_symbols)
-                manage_deferred = manage_deferred or bool(report.manage_deferred)
-        for runtime in comparison_runtimes:
-            if symbol not in active_by_book[runtime.arm.value]:
-                continue
-            arm_summary = summary["comparison"][runtime.arm.value]
-            try:
-                report = runtime.book.on_quote(
-                    symbol, quote.last,
-                    now_iso=now_iso, trading_date=trading_date,
-                    sessions_held_fn=held_fn, excd=quote.excd,
-                    fills_enabled=fills_enabled,
-                    manage_enabled=session_open,
-                    entry_hold_active=session_open and bool(entry_holds),
-                    live_swing_low=management_swings.get(symbol),
-                    quote_phase=phase.value,
-                    max_fill_cost_r=plan_gates.max_cost_r if plan_gates else None,
-                    band_wait_max_ticks=band_wait_max_ticks,
-                    band_wait_gap_atr=band_wait_gap_atr,
-                )
-                manage_deferred = manage_deferred or bool(report.manage_deferred)
-                arm_summary["fills"].extend(report.fills)
-                arm_summary["exits"].extend(report.exits)
-                arm_summary["reaped"].extend(report.reaped)
-                arm_summary["entry_denies"].extend(_record_held_entries(
-                    report.held_entries,
-                    ledger=runtime.deny_ledger,
-                    holds=entry_holds,
-                    observed_price=quote.last,
-                    now_iso=now_iso,
-                    trading_date=trading_date,
-                    comparison_arm=runtime.arm.value,
-                ))
-                arm_summary["entry_denies"].extend(_record_fill_gate_rejects(
-                    report.fill_gate_rejects,
-                    ledger=runtime.deny_ledger,
-                    now_iso=now_iso,
-                    trading_date=trading_date,
-                    comparison_arm=runtime.arm.value,
-                ))
-            except Exception as exc:
-                arm_summary["failed"] += 1
-                logger.warning("us_shadow comparison quote failed arm=%s: %s", runtime.arm, exc)
+        manage_deferred = False   # 관리 격자를 유예했는가(DK-18 S1)
+        # 심볼 단위 격리(safety-auditor S2-2): 한 심볼의 예외가 같은 tick 의 남은 심볼 청산
+        # 평가와 tick 말 persist 를 통째로 건너뛰면 EXIT-always 가 깨진다. 실패는 삼키지
+        # 않고 카운터·경고로 각인한다.
+        try:
+            report = book.on_quote(
+                symbol, quote.last,
+                now_iso=now_iso, trading_date=trading_date,
+                sessions_held_fn=held_fn, excd=quote.excd,
+                fills_enabled=fills_enabled,
+                manage_enabled=session_open,
+                entry_hold_active=session_open and bool(entry_holds),
+                live_swing_low=management_swings.get(symbol),
+                quote_phase=phase.value,
+                max_fill_cost_r=plan_gates.max_cost_r if plan_gates else None,
+                band_wait_max_ticks=band_wait_max_ticks,
+                band_wait_gap_atr=band_wait_gap_atr,
+            )
+        except Exception as exc:
+            summary["failed"] += 1
+            summary["failed_symbols"].append(symbol)
+            logger.warning("us_shadow quote failed symbol=%s: %s", symbol, exc)
+        else:
+            summary["fills"].extend(report.fills)
+            summary["exits"].extend(report.exits)
+            summary["reaped"].extend(report.reaped)
+            summary["rejects"].extend(report.rejects)
+            summary["waits"].extend(report.waits)
+            summary["band_transitions"] += len(report.band_transitions)
+            summary["entry_denies"].extend(_record_held_entries(
+                report.held_entries,
+                ledger=deny_ledger,
+                holds=entry_holds,
+                observed_price=quote.last,
+                now_iso=now_iso,
+                trading_date=trading_date,
+            ))
+            summary["entry_denies"].extend(_record_fill_gate_rejects(
+                report.fill_gate_rejects,
+                ledger=deny_ledger,
+                now_iso=now_iso,
+                trading_date=trading_date,
+            ))
+            invalidated_symbols.update(report.invalidated_symbols)
+            manage_deferred = manage_deferred or bool(report.manage_deferred)
         if manage_deferred:
             # 조용한 무평가 금지: 무엇을·어느 phase 에서·어떤 mark 로 유예했는지 각인한다.
             summary["manage_deferred"].append(symbol)
@@ -1470,25 +1347,6 @@ def run_tick(
         summary["exits"].extend(f"{s} stale_forced" for s in stale_report.closed)
         # 유예는 청산이 아니므로 exits 에 섞지 않고 별 축으로 각인한다(조용한 무처리 금지).
         summary["stale_close_deferred"].extend(stale_report.deferred)
-        for runtime in comparison_runtimes:
-            arm_summary = summary["comparison"][runtime.arm.value]
-            try:
-                arm_stale = runtime.book.force_close_stale(
-                    current_trading_date=trading_date,
-                    sessions_since_fn=held_fn,
-                    max_stale_sessions=max_stale_sessions,
-                    now_iso=now_iso,
-                )
-                arm_summary["exits"].extend(
-                    f"{symbol} stale_forced" for symbol in arm_stale.closed
-                )
-                arm_summary["stale_close_deferred"].extend(arm_stale.deferred)
-            except Exception as exc:
-                arm_summary["failed"] += 1
-                logger.warning(
-                    "us_shadow comparison stale-close failed arm=%s: %s", runtime.arm, exc,
-                )
-
     summary["watchlist"] = _curate_scenario_watchlist(
         book,
         expired_unfilled=expired_unfilled,
@@ -1503,12 +1361,6 @@ def run_tick(
         ),
     )
     book.persist()
-    for runtime in comparison_runtimes:
-        try:
-            runtime.book.persist()
-        except Exception as exc:
-            summary["comparison"][runtime.arm.value]["failed"] += 1
-            logger.warning("us_shadow comparison persist failed arm=%s: %s", runtime.arm, exc)
 
     # ── W7: CORE 슬리브 레인(장기 모아가기 · 월 1회 리밸런스 · 반사실 체결 · 실주문 0) ────────
     # 단타/스윙 book 과 **완전히 분리된 원장**이라 위 블록의 어떤 상태도 공유하지 않는다. 여기 붙는
@@ -1658,43 +1510,6 @@ def run_loop(
         event_window_stamp=_event_window_stamp,
     )
     deny_ledger = UsEntryDenyLedger(us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")))
-    comparison_runtimes = tuple(
-        UsShadowComparisonRuntime(
-            arm=arm,
-            book=UsShadowBook(
-                shadow_comparison_book_dir(state_root, arm.value)
-                / US_SHADOW_BOOK_FILENAME,
-                # 비교 arm 은 **선택 규칙만** 다르다 — 관리 프로파일이 갈리면 arm 간 성과 차이가
-                # 선택 차이인지 관리 차이인지 사후에 가를 수 없다(같은 객체 재사용).
-                manage_params=manage_params,
-                external_context_stamp=external_context_stamp,
-                event_window_stamp=_event_window_stamp,
-                band_transition_sink=UsBandTransitionLedger(
-                    shadow_comparison_book_dir(
-                        us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
-                        arm.value,
-                    ),
-                    comparison_arm=arm.value,
-                ),
-                emit=UsTradeJournalWriter(
-                    shadow_comparison_book_dir(
-                        us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
-                        arm.value,
-                    ),
-                    session_date=market_trading_date("US", now),
-                ).emit,
-            ),
-            approval_gate=UsShadowComparisonGate(state_root, arm),
-            deny_ledger=UsEntryDenyLedger(
-                shadow_comparison_book_dir(
-                    us_counterfactual_dir(settings.get("US_DATA_LEDGER_DIR")),
-                    arm.value,
-                )
-            ),
-        )
-        for arm in ShadowComparisonArm
-    )
-
     poll_sec = env_float(settings, "US_SHADOW_POLL_SEC", 10.0)
     while not stop.is_set():
         summary = run_tick(
@@ -1704,7 +1519,6 @@ def run_loop(
             settings,
             now=datetime.now(tz=UTC),
             deny_ledger=deny_ledger,
-            comparison_runtimes=comparison_runtimes,
             management_swing_lookup=management_swing_lookup,
         )
         holds = summary["entry_gate"]["holds"]

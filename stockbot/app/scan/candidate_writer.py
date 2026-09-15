@@ -33,7 +33,6 @@ from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     CandidateSchemaError,
     DataQuality,
-    EngineFamilyScores,
     KeyLevels,
     Provenance,
     parse_candidate_file,
@@ -527,18 +526,6 @@ def _to_candidate_item(
             ladder_leg_source = placement.leg2_source
             ladder_split_reason = placement.split_reason
 
-    efs = ranked.engine_family_scores
-    engine_family_scores = EngineFamilyScores(
-        liquidity=efs.get("liquidity", 0.0),
-        volume=efs.get("volume", 0.0),
-        trend=efs.get("trend", 0.0),
-        level=efs.get("level", 0.0),
-        event=efs.get("event", 0.0),
-        regime=efs.get("regime", 0.0),
-        risk=efs.get("risk", 0.0),
-        playbook=efs.get("playbook", 0.0),
-    )
-
     # 위 quarantine 가드를 통과 = 전부 화이트리스트 값(조용한 필터링 아님, 원본 그대로 기록).
     item = CandidateItem(
         symbol=bar.symbol,
@@ -547,7 +534,6 @@ def _to_candidate_item(
         intraday_potential_score=ranked.intraday_potential_score,
         swing_context_score=ranked.swing_context_score,
         candidate_types=tuple(ranked.scored.classified.candidate_types),
-        engine_family_scores=engine_family_scores,
         # W3-5: 접근 라우팅 재정렬된 진입권한(grant 확대 0·집합 불변·NEUTRAL/CONFLICT = 원 순서 byte-동일).
         allowed_playbooks=tuple(routed_playbooks),
         key_levels=key_levels,
@@ -627,5 +613,8 @@ def _to_candidate_item(
         # 후보 결정론 등급(S7(b) 꿀종목 선별층): 랭커 산출값을 그대로 전파(재산출 0·이원화 0).
         # trade-inert — 이 필드를 읽는 진입/사이징 경로는 없다(측정 없는 가중 금지).
         candidate_grade=ranked.candidate_grade,
+        # STR-17 플레이북 채점(랭커 산출) 전파 — 값 재계산 0.
+        playbook_score=ranked.playbook_score,
+        score_breakdown=ranked.score_breakdown,
     )
     return item, ladder_split_reason

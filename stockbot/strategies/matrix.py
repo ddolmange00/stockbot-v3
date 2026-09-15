@@ -90,6 +90,7 @@ __all__ = [
     "classify_scan_playbook",
     "granted_playbooks",
     "leadership_evidence",
+    "representative_playbook",
     "resolve_entry_strategy",
     "resolve_row",
 ]
@@ -368,6 +369,18 @@ def resolve_row(scan_strategy: str | None) -> MatrixRow | None:
     if scan_strategy is None:
         return None
     return SCAN_ENTRY_MATRIX.get(scan_strategy)
+
+
+def representative_playbook(candidate_type: str | None) -> str | None:
+    """coarse candidate_type → 대표 playbook (미등록/None = None). 순수·결정론.
+
+    ``_CANDIDATE_TYPE_REPRESENTATIVE`` 의 공개 판독구다. STR-17 채점기는 **진입권한이 부여된
+    playbook** 을 채점하는데(KR), US 는 검색식/엔진 부여 층이 없어 후보에 ``allowed_playbooks``
+    가 비어 있다 — US 채점기가 이 대표 매핑으로 셋업을 고른다(창작 금지·같은 SSOT 재사용).
+    """
+    if not candidate_type:
+        return None
+    return _CANDIDATE_TYPE_REPRESENTATIVE.get(candidate_type)
 
 
 def resolve_entry_strategy(scan_strategy: str | None) -> str | None:

@@ -124,7 +124,7 @@ def decide_loose_entry(
 
     입력:
       grade            = ConvictionGrade.grade ("A"/"B"/"C").
-      extension_input  = ConvictionGrade.inputs["extension"] (-1 과열 / 0 중립 / +1 비과열).
+      extension_input  = ConvictionGrade.inputs["extension"] (-1 과열[추격] / 0 중립).
       price            = 현재 관측가.
       geometry         = anchor·approach_side·band_pct (archetype 이 공급).
     fail-safe: 어느 조건이라도 미충족/비유한이면 loose=False(기존 대기 거동 유지).

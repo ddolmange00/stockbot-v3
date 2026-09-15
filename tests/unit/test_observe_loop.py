@@ -74,7 +74,7 @@ _BOOK = {"rt_cd": "0", "output1": {"bidp1": "72500", "askp1": "72600"}}
 # 기본 픽스처 후보는 score<3(B등급)라 IMMEDIATE 가 QUEUE 로 강등된다. 모듈-로컬 래퍼로 전 호출부에
 # A 컷=1(전 후보 A등급·게이트 무발동)을 주입한다(명시 conviction_params 는 존중). 게이트 검증 =
 # test_conviction_intent_gate.py + test_order_loop_entry.py::test_c1b_b_grade_immediate_demoted_*.
-_C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
+_C1B_GRADE_A = ConvictionParams(grade_a_min=-1, grade_b_min=-2)
 _real_build_observe_runtime = build_observe_runtime
 
 
@@ -1580,3 +1580,145 @@ def test_entry_dry_run_stamps_live_scenario_verdict_and_stop_floor(tmp_path):
     assert verdict["verdict"] in ("YES", "WATCH", "DISCARD")
     assert verdict["reason"]
     assert set(meta["stop_floor"]) == {"source", "floor", "plan_source"}
+
+
+# ------------- 관리 직전 스냅샷 재신선화 (2026-09-15 실측 P0 회귀 핀) -------------
+#
+# 러너 로그 2026-09-15: position_action 565건이 전부 hold/data_unreliable_hold 였다. 원인은 임계도
+# 피드도 아니라 **소비 시점**이다 — 한 pass 가 보유·반사실 심볼을 맨 앞에서 한 번 조회한 뒤 후보·
+# 시나리오 감시까지 수백 종목을 순차 조회(558~593 콜)하고, 그 스냅샷을 pass 끝의 관리 단계에서
+# 소비하므로 나이가 항상 상한(120s)을 넘었다(장부 max_data_age_sec_seen 517~521s).
+# 아래 두 테스트는 그 시간 구조를 가상 시계 피드로 결정론 재현한다.
+
+
+class _ClockedFeed:
+    """조회 1회마다 가상 시계가 ``tick`` 초 전진하고 ``ts_iso`` 가 그 시각인 피드.
+
+    실제 러너의 "순차 폴이 pass 를 수백 초로 늘린다"를 결정론으로 세운다. ``fail_from_call`` 은
+    심볼별로 N 번째 호출부터 None(조회 실패)을 반환시킨다 — 재조회 실패 경로용.
+    """
+
+    def __init__(self, base: datetime, *, tick: float, price: float = 72600.0,
+                 fail_from_call: dict[str, int] | None = None) -> None:
+        from stockbot.shared.contracts.feed_models import PriceSnapshot
+
+        self._snapshot_cls = PriceSnapshot
+        self._now = base
+        self._tick = tick
+        self._price = price
+        self._fail_from_call = dict(fail_from_call or {})
+        self.calls: list[tuple[str, datetime]] = []
+
+    def now(self) -> datetime:
+        return self._now
+
+    def get_snapshot(self, symbol: str):
+        from datetime import timedelta
+
+        self._now = self._now + timedelta(seconds=self._tick)
+        nth = sum(1 for sym, _ in self.calls if sym == symbol) + 1
+        self.calls.append((symbol, self._now))
+        fail_at = self._fail_from_call.get(symbol)
+        if fail_at is not None and nth >= fail_at:
+            return None
+        return self._snapshot_cls(
+            symbol=symbol, ts_iso=self._now.isoformat(), price=self._price,
+            bid=self._price - 100.0, ask=self._price, vwap=self._price,
+            day_high=self._price + 400.0, day_low=self._price - 600.0, volume=1_000_000.0,
+        )
+
+
+def _manage_freshness_harness(tmp_path, *, fail_from_call=None):
+    """보유 1(빙그레) + 반사실 포지션 1(000660) + 후보 3(진입 안 함)인 한 pass 를 세운다."""
+    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
+    from stockbot.shared.contracts.feed_models import (
+        DEFAULT_MAX_SNAPSHOT_AGE_SEC,
+        PriceSnapshot,
+    )
+
+    base = datetime(2026, 5, 29, 5, 0, tzinfo=UTC)
+    feed = _ClockedFeed(base, tick=60.0, fail_from_call=fail_from_call)
+    rt, http = _runtime(tmp_path, _router())  # 호출자가 ``with http`` 로 닫는다(여기서 닫지 않음)
+    obs = replace(build_observe_runtime(rt), feed=feed)
+    book = ShadowBook(
+        rt.partition.log_dir, run_id=rt.run_id,
+        max_stop_pct_swing=0.49,
+        max_snapshot_age_sec=DEFAULT_MAX_SNAPSHOT_AGE_SEC,
+        age_now_fn=feed.now,  # 나이 클럭 = 같은 가상 시계(프로덕션 기본은 벽시계)
+    )
+    assert book.consider_entry(
+        replace(_candidate(), scenario_stop=70000.0),
+        PriceSnapshot(symbol="000660", ts_iso=base.isoformat(), price=72600.0),
+        would_trigger=True,
+        now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC),
+    ) is True
+    assert book.open_symbols() == ["000660"]
+    # 후보는 트리거가 현재가 위(76000) → 진입 없음. pass 를 길게 만드는 순차 폴 부하만 담당.
+    fillers = [_candidate(sym, trigger_level=76000.0) for sym in ("000111", "000222", "000333")]
+    return rt, http, obs, book, feed, fillers
+
+
+def _position_actions(caplog):
+    return [r for r in caplog.records if r.msg == "position_action"]
+
+
+def test_observe_pass_refetches_managed_symbols_right_before_manage(tmp_path, caplog):
+    """보유·반사실 심볼은 관리 직전에 **다시** 조회되고, 관리는 그 신선한 스냅샷을 본다.
+
+    가상 시계: 5심볼 x 60s = pass 300s. 재신선화가 없으면 000660 의 스냅샷 나이는 180s > 120s 라
+    매 틱 data_unreliable_hold 다(실측 결함). 재신선화 후에는 관리가 보는 나이가 0~60s 다.
+    """
+    rt, http, obs, book, feed, fillers = _manage_freshness_harness(tmp_path)
+    with http, caplog.at_level("INFO", logger="stockbot.position.position_manager"):
+        report = observe_once(
+            rt, obs, candidates=fillers, shadow_book=book,
+            now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC),
+        )
+
+    first_fetch_at = next(at for sym, at in feed.calls if sym == "000660")
+    last_fetch_at = [at for sym, at in feed.calls if sym == "000660"][-1]
+    # (a) 재신선화 없이는 실제로 stale 이었을 시간 구조인가 — 테스트가 결함을 태우는지 스스로 증명.
+    assert (feed.now() - first_fetch_at).total_seconds() > 120.0
+    # (b) 관리 대상만 재조회됐고(보유 1 + 반사실 1), 후보는 그대로 1회.
+    assert report.n_refetched_for_manage == 2
+    assert [sym for sym, _ in feed.calls].count("000660") == 2
+    assert [sym for sym, _ in feed.calls].count("000111") == 1
+    # (c) 재조회가 pass 의 **마지막** 폴 구간이다(관리 직전).
+    assert [sym for sym, _ in feed.calls][-2:] == [BINGGRAE, "000660"]
+    # (d) report/관리가 보는 스냅샷이 재조회분으로 갈렸다.
+    assert report.snapshots["000660"].ts_iso == last_fetch_at.isoformat()
+    # (e) 관리가 실제로 정상 분기로 갔다(stale HOLD 아님).
+    actions = _position_actions(caplog)
+    assert actions, "관리 틱이 돌지 않았다(세션/포지션 전제 확인)"
+    assert [r.symbol for r in actions] == ["000660"]
+    assert all(r.reason != "data_unreliable_hold" for r in actions)
+    # (f) 관측 축 3종이 report/로그에 실린다.
+    red = report.redacted()
+    assert red["n_refetched_for_manage"] == 2
+    assert red["pass_seconds"] is not None and red["pass_seconds"] >= 0.0
+    assert red["manage_snapshot_age_max_sec"] is not None  # 벽시계 기준 관측값(날조 0)
+
+
+def test_observe_pass_keeps_old_snapshot_when_manage_refetch_fails(tmp_path, caplog):
+    """재조회 실패(None)는 기존 스냅샷을 덮지 않는다 — 나이가 정직하게 늙어 stale 게이트가 발동한다.
+
+    가짜 신선도를 만들지 않는 쪽이 계약이다: 000660 의 2번째 조회가 실패하면 관리는 1번째 조회
+    스냅샷(180s 묵음)을 그대로 보고 data_unreliable_hold 로 보류한다.
+    """
+    rt, http, obs, book, feed, fillers = _manage_freshness_harness(
+        tmp_path, fail_from_call={"000660": 2},
+    )
+    with http, caplog.at_level("INFO", logger="stockbot.position.position_manager"):
+        report = observe_once(
+            rt, obs, candidates=fillers, shadow_book=book,
+            now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC),
+        )
+
+    first_fetch_at = next(at for sym, at in feed.calls if sym == "000660")
+    assert [sym for sym, _ in feed.calls].count("000660") == 2      # 재조회는 시도했다
+    assert report.n_refetched_for_manage == 1                        # 성공한 것은 보유분뿐
+    snap = report.snapshots["000660"]
+    assert snap is not None                                          # None 으로 덮지 않았다
+    assert snap.ts_iso == first_fetch_at.isoformat()                 # 묵은 스냅샷 보존
+    actions = _position_actions(caplog)
+    assert [r.reason for r in actions] == ["data_unreliable_hold"]   # 정직한 stale 보류

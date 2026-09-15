@@ -5,12 +5,12 @@ was surfaced and WHAT to watch — produced by the scanner side, consumed by the
 dashboard for display. It is an OBSERVATION/EXPLANATION artifact, NOT a trade instruction.
 
 WHAT THIS IS NOT (the same boundary candidate.v1 enforces — security.md "매수 신호 아님"):
-this carries NO order intent. There is deliberately NO action/buy/sell/order field, NO
-EntryAction, and this module imports NOTHING from v3_trader. The LLM's role is description
-ONLY (architecture.md "Ollama = Advisor. 최종 주문권자 아님") — so even the optional
-``llm_summary`` is prose, never a directive. The 7 sections are DETERMINISTIC (built from the
-candidate's own facts); the LLM summary is an OPTIONAL natural-language restatement that is
-None whenever ollama is unavailable (fail-soft), so a brief is always complete without it.
+this carries NO order intent. There is deliberately NO action/buy/sell/order field and NO
+EntryAction. 7 개 섹션은 전부 **결정론**(후보 자신의 사실에서 조립)이다.
+
+``llm_summary`` 는 **STR-18(2026-09-15) 이후 생산자가 없다** — LLM 역할은 공시·뉴스 위험
+수치화 하나로 고정됐고 후보 선정 표면의 자연어 서술은 하지 않는다(대표님 지시). 필드는 구
+brief 파일 하위호환으로만 남아 있고 현행 생산자는 항상 None 을 쓴다.
 
 7 FIXED SECTIONS (PHASES P8-1): 판단 / 근거 / 진입조건 / 무효화 / 리스크 / 데이터품질 / 다음관찰.
 Each is a plain string, ALWAYS present (deterministic). Empty facts yield an honest "정보 없음"
@@ -82,7 +82,10 @@ class CandidateBrief:
     risks: str              # 리스크 — risk_flags + data warnings
     data_quality: str       # 데이터품질 — freshness/provider honesty
     next_watch: str         # 다음관찰 — what to monitor next
-    # --- optional LLM natural-language summary (None when ollama unavailable) ---
+    # --- optional LLM natural-language summary — **STR-18 이후 생산자 없음** ---
+    # 파일 계약 하위호환(구 brief 파일에 이 키가 실려 있다)으로만 남는다. 현행 생산자
+    # (``brief_writer.build_candidate_brief``)는 항상 None 을 쓴다: LLM 역할은 공시·뉴스
+    # 위험 수치화 하나로 고정됐고 선정 표면의 자연어 서술은 하지 않는다(대표님 2026-09-15).
     llm_summary: str | None = None
     generated_at_utc: str = ""
 

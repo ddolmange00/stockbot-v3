@@ -59,8 +59,6 @@ def _make_ranked(symbol: str, rank: int, context_score: float = 65.0) -> RankedC
         context_score=context_score,
         intraday_potential_score=context_score + 2.0,
         swing_context_score=context_score - 5.0,
-        engine_family_scores={"liquidity": 50.0, "volume": 60.0, "trend": 0.0, "level": 0.0,
-                               "event": 0.0, "regime": 0.0, "risk": 70.0, "playbook": 0.0},
         engine_votes=["STUB_PHASE1"],
         key_levels={"support": 74500.0},
         activation_conditions=["rvol_confirm", "spread_ok"],

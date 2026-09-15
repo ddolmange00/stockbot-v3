@@ -30,6 +30,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
+from typing import ClassVar
 
 from stockbot.entry.entry_decider import TriggerIntent
 from stockbot.entry.loose_entry import build_loose_tranche_plan
@@ -100,8 +101,18 @@ from stockbot.risk.portfolio_gates import (
     symbol_notional_cap_breached,
     unrealized_mark_krw,
 )
+from stockbot.risk.review_agenda import (
+    KIND_CUMULATIVE_DRAWDOWN,
+    KIND_DAILY_LOSS,
+    ReviewAgendaLedger,
+    ReviewAgendaRecord,
+)
 from stockbot.risk.risk_engine import RiskParams
-from stockbot.scenario.invalidation import evaluate_candidate_invalidation
+from stockbot.scenario.invalidation import (
+    ScenarioVerdict,
+    decide_scenario_verdict,
+    evaluate_candidate_invalidation,
+)
 from stockbot.scenario.trade_plan import (
     LadderPlacement,
     build_ladder_plan,
@@ -151,6 +162,7 @@ from stockbot.shared.utils.atomic_json import (
 from stockbot.shared.utils.env_loader import Settings
 from stockbot.shared.utils.policy_lineage import PolicyLineage
 from stockbot.shared.utils.time_utils import (
+    is_expired,
     is_kr_manage_session,
     market_trading_date,
     parse_iso_or_none,
@@ -176,6 +188,12 @@ _SHADOW_FILL_LATENCY_BASIS = "UNMEASURED_POLL_TO_SYNTHETIC_FILL"
 # D7 durable 페어링: 재시작/overnight 진입의 청산이 trade_id 를 잃어 orphan 되지 않도록, in-memory book 을
 # counterfactual 파티션에 영속(boot 복원). 파일명은 trade_events.jsonl 과 같은 파티션(gitignored logs/**).
 _BOOK_FILENAME = "shadow_book.json"
+
+#: STR-15 kill/일손실 미체결 진입 회수의 원장 사유 — live(``order_loop.KILL_CANCEL_TRIGGER``)와
+#: **같은 어휘**여야 두 레인의 회수 사건을 한 축으로 센다. US shadow 는 이 회수를 하지 않는다:
+#: 그쪽은 kill 중에도 leg 을 남겨 "막히지 않았다면 체결됐을 기회"를 deny 원장에 적는 측정 레인이고
+#: (``us_shadow_book`` 진입 hold + ``UsEntryDenyLedger``), D-day 경계에서 어차피 회수된다.
+HALT_CANCEL_TRIGGER = "kill_cancel"
 
 # F2 슬라이스 ③-a: shadow 포지션 정체성 = (symbol, strategy_id) 복합키. book 3딕셔너리(positions/
 # pending_limits/plans)는 이 복합키 문자열로 재키잉된다 — 한 종목이 서로 다른 setup(전략)으로 별개
@@ -601,6 +619,17 @@ class ShadowPlan:
             raise ValueError("ShadowPlan seen_above tranche id is invalid")
 
 
+def _setup_playbook_for_plan(candidate: CandidateItem | None, key: str) -> str | None:
+    """이 plan 이 무장된 **셋업의 playbook**(복합키의 strategy 축으로 해소).
+
+    W2-8 규약: 무효화 기준선의 소유자는 plan 이 무장된 셋업이다 — 미투영 후보 뷰에서 primary 를
+    재유도하면 형제 셋업의 구조 레벨로 armed leg 를 판정한다. 불일치·미해소 = None(honest-skip).
+    """
+    if candidate is None:
+        return None
+    return setup_playbook_for_strategy(candidate, split_position_key(key)[1])
+
+
 def _remaining_leg_qty(sp_plan: ShadowPlan, leg: TrancheLeg) -> int:
     return max(0, leg.qty - sp_plan.partial_filled_qty.get(leg.tranche_id, 0))
 
@@ -724,6 +753,11 @@ class ShadowBook:
         # observe main() 이 run 의 KR trading_date 를 주입(D4-S2). 초기값일 뿐 — consider_entry/manage 가 매 패스
         # now(KST)로 회전(order_loop bind 와 동형·cross-midnight 정확). book(shadow_book.json)·페어링 로직 무변경.
         self._log_dir = log_dir
+        # STR-5: 자본보존 한도 경고(일손실·누적 DD)를 **회고 의제 원장**에도 남긴다. 구 코드는
+        # ``capital_halt_episodes``(book 내부 배열)에만 쌓아, 회고(§13)가 live 레인과 같은 원장에서
+        # "그 주에 한도가 몇 번 울렸나"를 셀 수 없었다(``SOURCES`` 에 "shadow" 가 선언만 돼 있고
+        # 생산자가 없었다). trade-inert — 기록 실패는 절대 전파하지 않는다.
+        self._review_agenda = ReviewAgendaLedger(log_dir)
         self._session_date = session_date
         self._writer = TradeJournalWriter(log_dir, session_date=session_date)
         self._run_id = run_id
@@ -834,8 +868,12 @@ class ShadowBook:
                 f"capital_halt_mode must be 'record' or 'enforce', got {capital_halt_mode!r}"
             )
         self._capital_halt_mode = capital_halt_mode
-        self._capital_halt_active: set[str] = set()  # 현재 breach 중인 kind(에피소드 dedup·비영속)
+        self._capital_halt_active: set[str] = set()  # 현재 breach 중인 kind(에피소드 dedup·D7 영속)
         self.capital_halt_episodes: list[dict] = []  # would-have-halted 마커(D7 영속·측정 소비)
+        # STR-15: kill/일손실 발동 시 회수한 미체결 진입(resting limit·사다리 leg)의 원장 마커
+        # (D7 영속·측정 소비). live 는 브로커 취소를 요청하고 shadow 는 즉시 회수하므로, 두 레인이
+        # 같은 어휘(``kill_cancel``)로 "그 순간 무엇을 잃었나"를 남긴다. 상한 200(폭주 방지).
+        self.halt_cancel_episodes: list[dict] = []
         # 원장 기록 실패 마커(D7 영속·표면 노출). emit 실패 = 그 거래가 측정 기반에서 **영구 소멸**
         # 하므로 로그 1줄로 끝내면 안 된다 — 세고 표면에 띄워야 "표본이 조용히 비었다"를 알 수 있다.
         # 리스트는 진단용 **표본**(상한 200), total 은 **단조 총계** — 캡에 걸려 오래된 항목이
@@ -1163,8 +1201,9 @@ class ShadowBook:
     def _allocator_inputs(self) -> tuple[float, float] | None:
         """C3 allocator 미러 입력(read-only — 게이트와 달리 peak/anchor 무변이): (eq_now, open_risk_krw).
         equity 기반 없음(sizer-less legacy·비유한) → None = allocator inert(게이트 inert 규약 동형·
-        날조 금지). 누적 DD 는 배분층 입력이 아니다 — DD 감쇠는 사이저 dd 축 하나이고 한도 집행은
-        게이트(cumulative_drawdown_breached) 하나다(``portfolio_allocator.allocator_cap_for_entry``)."""
+        날조 금지). 누적 DD 는 배분층 입력이 아니다 — STR-5 이후 DD 는 **차단 축이 아니고**(진입·ADD·
+        사다리 leg 어디서도 막지 않는다) 감쇠는 사이저 dd 곱수 하나, 기록은 would-have-halted
+        에피소드 하나다(``portfolio_allocator.allocator_cap_for_entry``)."""
         eq_base = self._nominal_equity
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None
@@ -1201,21 +1240,34 @@ class ShadowBook:
             )
         return min(budget, cap.cap_risk_krw)
 
-    def _capital_halt_note(self, kind: str, value_pct: float, limit_pct: float) -> str | None:
+    def _capital_halt_note(
+        self, kind: str, value_pct: float, limit_pct: float, *, record_only: bool = False
+    ) -> str | None:
         """R1: 자본-보존 한도(daily/DD) breach 처리 — enforce = 차단 사유 반환·record = would-have-halted
         에피소드 1회 기록(같은 breach 연속 평가는 dedup) 후 None(차단 없음·관측 계속).
+
+        ``record_only=True`` = **모드와 무관하게 기록만**(STR-5 누적 DD 경고화 — enforce 북에서도
+        DD 로는 차단하지 않는다). 일손실은 종전대로 모드를 따른다.
 
         에피소드 = {kind, value_pct, limit_pct, at}(벽시계 마커 — 측정 타임스탬프이지 결정 클럭 아님).
         상한 200개(폭주 방지·오래된 것부터 drop). 해소는 게이트 본문이 kind discard(재발 = 새 에피소드).
         재시작 시 active set 은 비영속 → breach 지속 중 재시작이면 에피소드 1개 중복 가능(측정 소비자는
         at 간격으로 dedup 가능·보수측 무해).
         """
-        if self._capital_halt_mode == "enforce":
+        _new_episode = kind not in self._capital_halt_active
+        if _new_episode:
+            # 모드 무관 — enforce 에서 **차단**한 일손실도 §8 이 요구하는 "회고 항목 자동 생성"
+            # 대상이다(아래 enforce 조기 반환보다 위에 둔 이유).
+            self._record_review_agenda(kind, value_pct, limit_pct)
+        # ``_capital_halt_active`` = **지금 breach 중인 kind**(모드 무관). 구 코드는 enforce 에서 이
+        # 집합을 채우지 않아 enforce 북이 "지금 일손실 정지 중인가"를 물을 수 없었다 — STR-15 의
+        # 미체결 진입 회수(``daily_loss_halted``)가 그 질문을 한다.
+        self._capital_halt_active.add(kind)
+        if self._capital_halt_mode == "enforce" and not record_only:
             return (
                 f"{kind} {value_pct:.2f}% breached limit {limit_pct:.2f}%"
             )
-        if kind not in self._capital_halt_active:
-            self._capital_halt_active.add(kind)
+        if _new_episode:
             self.capital_halt_episodes.append({
                 "kind": kind,
                 "value_pct": round(value_pct, 4),
@@ -1228,6 +1280,44 @@ class ShadowBook:
                 extra={"kind": kind, "value_pct": value_pct, "limit_pct": limit_pct},
             )
         return None
+
+    #: 내부 kind 어휘 → 회고 의제 원장 kind(스키마 SSOT = ``risk.review_agenda``).
+    _REVIEW_AGENDA_KINDS: ClassVar[dict[str, str]] = {
+        "daily_loss": KIND_DAILY_LOSS,
+        "cumulative_dd": KIND_CUMULATIVE_DRAWDOWN,
+    }
+
+    def _record_review_agenda(self, kind: str, value_pct: float, limit_pct: float) -> None:
+        """자본보존 경고 1건을 회고 의제 원장에 남긴다(shadow 레인·trade-inert·never-raise)."""
+        agenda_kind = self._REVIEW_AGENDA_KINDS.get(kind)
+        if agenda_kind is None:
+            return
+        self._review_agenda.record_once(ReviewAgendaRecord(
+            kind=agenda_kind,
+            source="shadow",
+            value_pct=value_pct,
+            limit_pct=limit_pct,
+            trading_date=self._session_date or "",
+            detail=f"shadow capital halt ({self._capital_halt_mode})",
+        ))
+
+    def _clear_review_agenda(self, kind: str) -> None:
+        """한도 아래로 회복 — 다음 breach 가 새 에피소드가 되게 원장 축을 놓는다."""
+        agenda_kind = self._REVIEW_AGENDA_KINDS.get(kind)
+        if agenda_kind is not None:
+            self._review_agenda.clear(agenda_kind)
+
+    @property
+    def daily_loss_halted(self) -> bool:
+        """STR-15: **일손실 한도 정지 중**인가(회수 트리거 축).
+
+        갱신 주체 = :meth:`_refresh_capital_halt_axes` — 진입 게이트와 패스 상단 재산출
+        (:meth:`refresh_capital_halt_state`)이 둘 다 부른다(해소 시 discard). ``_capital_halt_active``
+        는 book 에 영속되므로(D7 ``equity.capital_halt_active``) 재시작 직후에도 마지막 판정이
+        유지되고, 다음 패스 재산출이 그것을 확정/해소한다. 누적 DD 는 여기 포함되지 않는다
+        (STR-5 경고 축 — 회수 대상이 아니다).
+        """
+        return "daily_loss" in self._capital_halt_active
 
     @property
     def cumulative_drawdown_pct(self) -> float | None:
@@ -1248,6 +1338,98 @@ class ShadowBook:
         if not math.isfinite(eq_now) or eq_now >= peak:
             return 0.0
         return (peak - eq_now) / peak * 100.0
+
+    def _refresh_capital_halt_axes(self) -> tuple[float | None, str | None]:
+        """자본-보존 두 축(일손실·누적DD)을 **재산출**하고 ``_capital_halt_active`` 를 갱신한다.
+
+        반환 ``(eq_now, 일손실 차단 사유 | None)``. ``eq_now is None`` = equity 미소싱
+        (legacy sizer-less) → 두 축 inert(날조 금지). 일손실 사유는 enforce 모드에서만 문자열이
+        나오고 record 모드는 에피소드만 남기고 None 이다(``_capital_halt_note`` 계약).
+
+        진입 게이트(:meth:`_entry_risk_gate_blocked`)와 패스 상단 재산출
+        (:meth:`refresh_capital_halt_state`)이 **같은 한 곳**을 부른다 — 구 코드는 이 계산이
+        진입 게이트 본문에만 있어 후보 0건 패스·재기동 직후에 일손실 축이 갱신되지 않았다
+        (safety-audit S1-2 fail-OPEN).
+        """
+        eq_base = self._nominal_equity
+        if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
+            return None, None
+        unrealized = self._unrealized_mark_krw()
+        eq_now = eq_base + self._realized_net_total_krw + unrealized
+        # R3-s2 L1: 일손실 분모를 "그 날 첫 평가 시점 eq_now" 로 동결(live tot_evlu_amt 앵커 대칭).
+        # 첫 평가 때 캡처 → 장중 realized/unrealized 변동이 분모를 흔들지 않음. eq_now<=0/비유한이면
+        # 미확정 유지(live 앵커<=0 inert 동형) → daily 판정 스킵(DD 는 아래 계속).
+        if self._session_anchor_equity_krw is None and math.isfinite(eq_now) and eq_now > 0:
+            self._session_anchor_equity_krw = eq_now
+        anchor = self._session_anchor_equity_krw
+        daily_block: str | None = None
+        if anchor is not None and math.isfinite(anchor) and anchor > 0:
+            daily_pnl_pct = (self._realized_net_today_krw + unrealized) / anchor * 100.0
+            if daily_loss_breached(daily_pnl_pct, self._daily_loss_limit_pct):
+                # R1: record 모드 = 에피소드 기록 후 통과(None)·enforce = 차단(구 거동).
+                daily_block = self._capital_halt_note(
+                    "daily_loss", daily_pnl_pct, -self._daily_loss_limit_pct
+                )
+            else:
+                self._capital_halt_active.discard("daily_loss")  # 해소 → 재발 시 새 에피소드
+                self._clear_review_agenda("daily_loss")
+        # R4-b 검수 ④(peak-lag 비대칭 해소): live durable peak 은 MTM equity HWM(order_loop.py:895) —
+        # peak 이 realized-only 로 lag 하면 미실현 고점 후 give-back 경로에서 DD 과소(live 보다 느슨).
+        # → 평가 시 peak 도 MTM HWM 으로 상승(HWM=단조 상승만·D7 영속은 다음 mutation persist).
+        if eq_now > 0 and math.isfinite(eq_now) and (
+            self._peak_equity_krw is None or eq_now > self._peak_equity_krw
+        ):
+            self._peak_equity_krw = eq_now
+        peak = self._peak_equity_krw
+        if peak is not None and math.isfinite(peak) and peak > 0 and eq_now < peak:
+            dd_pct = (peak - eq_now) / peak * 100.0
+            if cumulative_drawdown_breached(dd_pct, self._cumulative_drawdown_limit_pct):
+                # STR-5(`STRATEGY.md` §8 대표님 "킬라인은 굳이?"): 누적 DD 는 **경고 축**이다 —
+                # enforce 모드에서도 차단하지 않는다(live RiskEngine 이 이 축을 버린 것과 파리티).
+                # 실제 감쇠는 사이저 dd 곱수 0.5×(``cumulative_drawdown_pct`` property 가 생산),
+                # 기록은 would-have-halted 에피소드(회고 의제 원료)가 맡는다. 반환값을 버리는 것이
+                # 곧 "차단 안 함"이다.
+                self._capital_halt_note(
+                    "cumulative_dd", dd_pct, self._cumulative_drawdown_limit_pct,
+                    record_only=True,
+                )
+            else:
+                self._capital_halt_active.discard("cumulative_dd")
+                self._clear_review_agenda("cumulative_dd")
+        elif peak is not None and math.isfinite(peak) and peak > 0:
+            # eq_now >= peak(고점 회복·경신) = DD 0% — 위 분기는 ``eq_now < peak`` 라 여기를 타지
+            # 못했고, 그래서 **고점을 회복해도 DD 에피소드가 열린 채로 남았다**(재발이 새 에피소드로
+            # 기록되지 않는 구멍·safety-audit). 회복은 해소의 가장 강한 형태다.
+            self._capital_halt_active.discard("cumulative_dd")
+            self._clear_review_agenda("cumulative_dd")
+        return eq_now, daily_block
+
+    def refresh_capital_halt_state(self) -> bool:
+        """STR-15: 패스 상단에서 자본-보존 축을 **진입 평가와 무관하게** 재산출한다(반환 = 일손실 정지).
+
+        구 결함(safety-audit S1-2): 축 갱신이 진입 게이트 본문에서만 일어나 ① 오후에 큐를 소진해
+        신규 진입 평가가 없는 패스, ② 재기동 직후 첫 게이트 평가 전 창에서 ``daily_loss_halted`` 가
+        False 로 남았다 — `STRATEGY.md` §8 "일손실 발동 시 미체결 BUY 전량 취소"의 트리거가
+        fail-OPEN 이었다. 이제 회수 직전 매 패스가 이 판정을 새로 낸다.
+
+        손상 북(BROKEN·persist degraded)은 회계 축을 새로 쓰지 않고 마지막 판정을 유지한다
+        (진입 게이트의 조기 반환과 같은 규약 — 미상을 정상으로 강등하지 않는다).
+        """
+        if self.measurement_tracking_status == "BROKEN" or self._still_persist_degraded():
+            return self.daily_loss_halted
+        self._refresh_capital_halt_axes()
+        return self.daily_loss_halted
+
+    @property
+    def capital_halt_enforced(self) -> bool:
+        """자본-보존 한도가 **집행**(차단·회수) 모드인가. record 레인은 기록만 한다.
+
+        record 모드에서 미체결 진입을 회수하면 반사실 레인이 반쯤 집행돼 진입 유형별로 표본이
+        잘린다(safety-audit S1-1: MARKET 진입은 살아남고 PULLBACK_LIMIT 은 전량 회수 →
+        `STRATEGY.md` §11 net-R cohort 의 setup 축 n=0). kill 회수는 이 게이트와 무관하다 —
+        kill 은 모드와 상관없이 실제 사건이다.
+        """
+        return self._capital_halt_mode == "enforce"
 
     def _entry_risk_gate_blocked(
         self, entry_notional_krw: float, entry_risk_krw: float = 0.0
@@ -1275,46 +1457,11 @@ class ShadowBook:
                 "shadow_book_persist_degraded: "
                 f"consecutive_failures={self.book_persist_consecutive_failures}"
             )
-        eq_base = self._nominal_equity
-        if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
+        eq_now, _daily_block = self._refresh_capital_halt_axes()
+        if eq_now is None:
             return None
-        unrealized = self._unrealized_mark_krw()
-        eq_now = eq_base + self._realized_net_total_krw + unrealized
-        # R3-s2 L1: 일손실 분모를 "그 날 첫 게이트 평가 시점 eq_now" 로 동결(live tot_evlu_amt 앵커 대칭).
-        # 첫 평가 때 캡처 → 장중 realized/unrealized 변동이 분모를 흔들지 않음. eq_now<=0/비유한이면
-        # 미확정 유지(live 앵커<=0 inert 동형) → daily 판정 스킵(DD/gross/heat 는 아래 계속).
-        if self._session_anchor_equity_krw is None and math.isfinite(eq_now) and eq_now > 0:
-            self._session_anchor_equity_krw = eq_now
-        anchor = self._session_anchor_equity_krw
-        if anchor is not None and math.isfinite(anchor) and anchor > 0:
-            daily_pnl_pct = (self._realized_net_today_krw + unrealized) / anchor * 100.0
-            if daily_loss_breached(daily_pnl_pct, self._daily_loss_limit_pct):
-                # R1: record 모드 = 에피소드 기록 후 통과(None)·enforce = 차단(구 거동).
-                _blocked = self._capital_halt_note(
-                    "daily_loss", daily_pnl_pct, -self._daily_loss_limit_pct
-                )
-                if _blocked is not None:
-                    return _blocked
-            else:
-                self._capital_halt_active.discard("daily_loss")  # 해소 → 재발 시 새 에피소드
-        # R4-b 검수 ④(peak-lag 비대칭 해소): live durable peak 은 MTM equity HWM(order_loop.py:895) —
-        # peak 이 realized-only 로 lag 하면 미실현 고점 후 give-back 경로에서 DD 과소(live 보다 느슨).
-        # → 게이트 평가 시 peak 도 MTM HWM 으로 상승(HWM=단조 상승만·D7 영속은 다음 mutation persist).
-        if eq_now > 0 and math.isfinite(eq_now) and (
-            self._peak_equity_krw is None or eq_now > self._peak_equity_krw
-        ):
-            self._peak_equity_krw = eq_now
-        peak = self._peak_equity_krw
-        if peak is not None and math.isfinite(peak) and peak > 0 and eq_now < peak:
-            dd_pct = (peak - eq_now) / peak * 100.0
-            if cumulative_drawdown_breached(dd_pct, self._cumulative_drawdown_limit_pct):
-                _blocked = self._capital_halt_note(
-                    "cumulative_dd", dd_pct, self._cumulative_drawdown_limit_pct
-                )
-                if _blocked is not None:
-                    return _blocked
-            else:
-                self._capital_halt_active.discard("cumulative_dd")
+        if _daily_block is not None:
+            return _daily_block
         if eq_now > 0 and math.isfinite(entry_notional_krw):
             committed = sum(
                 (sp.last_seen_price
@@ -1580,6 +1727,45 @@ class ShadowBook:
         )
         spec = resolve_strategy(primary) if primary else None
         return spec.strategy_id if spec is not None else None
+
+    def _ladder_leg_verdict(
+        self,
+        key: str,
+        plan,
+        candidate: CandidateItem | None,
+        snapshot: PriceSnapshot,
+        *,
+        raw_rvol: float | None,
+        now: datetime,
+    ) -> ScenarioVerdict:
+        """2차+ leg 발화 시점의 시나리오 판정(STR-19) — live ``_tick_ladder`` 와 **같은 계약**.
+
+        후보를 못 찾으면(스캔 드랍·전략 불일치·직접 호출) 무효화 축을 평가할 수 없다 →
+        ``report=None`` 으로 넘겨 TTL·도달만 본다(평가 안 한 것을 통과로 바꾸지 않되, 없는 사실을
+        무효화로 날조하지도 않는다 — ``decide_scenario_verdict`` 계약). ``grade`` 는 이 경로가
+        산출하지 않으므로 None(미상 — C 로 날조 금지).
+        """
+        setup_pb = _setup_playbook_for_plan(candidate, key)
+        report = (
+            evaluate_candidate_invalidation(
+                candidate, snapshot, raw_rvol=raw_rvol, setup_playbook=setup_pb,
+                trigger_ref=(
+                    plan.legs[0].trigger_price if candidate_is_breakout(candidate) else None
+                ),
+            )
+            if candidate is not None and setup_pb is not None else None
+        )
+        verdict, _reason = decide_scenario_verdict(
+            report,
+            reached_zone=True,      # 이 지점 도달 = 계획가 터치 평가 중
+            expired=bool(
+                candidate is not None
+                and candidate.expires_at
+                and is_expired(candidate.expires_at, now)
+            ),
+            grade=None,
+        )
+        return verdict
 
     def _emit_deny(
         self,
@@ -2928,6 +3114,26 @@ class ShadowBook:
         # F4: ``filled_any`` 는 **실제 체결**만 센다. 거부된 leg(가중평단 <= plan_stop)를 "체결"로 세면
         # 아래 7) PLAN_INVALIDATED 를 건너뛰어 그 leg 이 소비도 reap 도 안 된 채 남는다.
         filled_any = False
+        # STR-19 1단계(대표님 2026-09-15): 2차+ leg 발화는 **그 시점 판정이 YES 일 때만**.
+        # 계획이 살아 있다는 것과 "지금 이 자리에 더 태워도 되는가"는 다른 질문이고, 논지가 깨진
+        # 뒤 계획대로 물타는 것이 사다리가 무너지는 전형이다. **보류이지 취소가 아니다** — 계획과
+        # 미체결 leg 는 남고 다음 패스가 같은 기준으로 다시 판정한다(live ``_tick_ladder`` 5 미러).
+        # leg1 은 시나리오 1차 진입이라 이 게이트 밖이다(``_allow_add`` 와 같은 범위 규약).
+        _leg_verdict = self._ladder_leg_verdict(
+            key, plan, candidate, snapshot, raw_rvol=raw_rvol, now=now,
+        )
+        if _allow_add and _leg_verdict is not ScenarioVerdict.YES and plan.pending_legs():
+            _hold_reason = f"ladder_leg_held_verdict_{_leg_verdict.value}"
+            log.warning(
+                "shadow_ladder_leg_held_by_verdict",
+                extra={"symbol": symbol, "verdict": _leg_verdict.value, "price": price},
+            )
+            if candidate is not None:
+                self._emit_deny(
+                    candidate, _setup_playbook_for_plan(candidate, key),
+                    action="BLOCK", reason=_hold_reason,
+                )
+            _allow_add = False
         if _allow_add:
             for leg in plan.pending_legs():
                 if price > leg.trigger_price:
@@ -2949,10 +3155,7 @@ class ShadowBook:
         # setup_candidate_map 복합키로 이미 선별하나, 직접 호출부도 여기서 방어(불일치 = None = fail-open).
         # W2-8: 같은 순회에서 "이 setup 의 후보인가"와 "그 setup 의 playbook" 을 함께 얻는다 —
         # 무효화 기준선의 소유자가 **plan 이 무장된 셋업**이 되도록(primary 재유도 금지·이원화 0).
-        _setup_pb = (
-            setup_playbook_for_strategy(candidate, split_position_key(key)[1])
-            if candidate is not None else None
-        )
+        _setup_pb = _setup_playbook_for_plan(candidate, key)
         _setup_cand = candidate if _setup_pb is not None else None
         if price <= plan.plan_stop:
             _fired: list[str] = []
@@ -3035,6 +3238,45 @@ class ShadowBook:
         positions 에 남아 관리 지속(사다리 dict 만 제거 — 미체결 leg 소멸). leg1 미체결(계획만·이론상 없음)이면 통째 소멸."""
         del self.plans[key]
         self._persist()
+
+    def reap_open_entries_on_halt(self, halt_reason: str) -> list[str]:
+        """STR-15: kill/일손실 발동 시 **미체결 진입 전량 회수** — live 의 브로커 취소 요청 미러.
+
+        `STRATEGY.md` §8: "kill·일손실 발동 시 미체결 BUY(resting LIMIT·사다리 leg) 전량 취소".
+        shadow 에는 브로커가 없어 ACK 왕복이 없으므로 **즉시** 회수한다(= live 의 취소 확인 완료
+        상태와 등가). 회수 대상은 두 갈래뿐이다.
+
+        * ``pending_limits`` — 아직 안 채워진 resting PULLBACK_LIMIT(부분 체결분은 이미
+          ``positions`` 로 넘어가 있고 거기는 손대지 않는다).
+        * ``plans`` 의 미체결 leg — ``_cancel_pending_legs`` 재사용(leg1 이 체결된 사다리는 포지션만
+          남고 계획이 사라진다 = live 의 leg arm 회수와 같은 의미).
+
+        **보유 포지션·청산 경로는 건드리지 않는다**(kill 은 진입만 얼린다). 반환 = 회수한 복합키
+        (결정론 정렬). 회수가 0 이면 마커도 남기지 않는다(무사건 기록 금지).
+        """
+        reaped = sorted(set(self.pending_limits) | {
+            key for key, sp_plan in self.plans.items() if sp_plan.plan.pending_legs()
+        })
+        if not reaped:
+            return []
+        self.pending_limits.clear()
+        for key in list(self.plans):
+            if self.plans[key].plan.pending_legs():
+                self._cancel_pending_legs(key)  # del + persist
+        self.halt_cancel_episodes.append({
+            "trigger": HALT_CANCEL_TRIGGER,
+            "halt_reason": halt_reason,
+            "keys": reaped,
+            "at": utc_now().isoformat(),
+        })
+        del self.halt_cancel_episodes[:-200]
+        log.critical(
+            "shadow_halt_cancel",
+            extra={"halt_reason": halt_reason, "keys": reaped,
+                   "trigger": HALT_CANCEL_TRIGGER},
+        )
+        self._persist()
+        return reaped
 
     def _maybe_close_plan(self, key: str) -> None:
         """모든 leg 체결 완료 시 사다리 dict 종료(이후 관리는 positions). ``key`` = plan 복합키(F2)."""
@@ -3652,6 +3894,10 @@ class ShadowBook:
             self._realized_net_today_krw = 0.0
             self._realized_today_date = date
             self._session_anchor_equity_krw = None  # R3-s2 L1: 새 날 → 앵커 재동결(다음 게이트 평가 시)
+            # STR-15: 일손실은 **그날만** 멈춘다(§8) — 날이 바뀌면 정지 상태도 해제하고 다음
+            # 재산출이 새 날 기준으로 다시 판정한다(어제 breach 가 오늘 회수를 끌고 오지 않게).
+            self._capital_halt_active.discard("daily_loss")
+            self._clear_review_agenda("daily_loss")
         if date == self._session_date:
             return
         self._session_date = date
@@ -3840,6 +4086,11 @@ class ShadowBook:
                     "session_anchor_equity_krw": self._session_anchor_equity_krw,
                     # R1: would-have-halted 에피소드(측정·D7 영속 — 분포가 live 한도 캘리브레이션 원천).
                     "capital_halt_episodes": self.capital_halt_episodes,
+                    # STR-15: 지금 breach 중인 kind. 재기동 직후 첫 재산출 전까지 일손실 정지 상태가
+                    # 사라지면 그 창에서 resting BUY 가 체결된다(safety-audit S1-2 반례 B).
+                    "capital_halt_active": sorted(self._capital_halt_active),
+                    # STR-15: kill/일손실 미체결 진입 회수 마커.
+                    "halt_cancel_episodes": self.halt_cancel_episodes,
                     # SH-7.3: 원장 기록 실패(누락 event 축). total 은 캡과 무관한 단조 총계.
                     "journal_emit_failures": self.journal_emit_failures,
                     "journal_emit_failure_total": self.journal_emit_failure_total,
@@ -4272,6 +4523,14 @@ class ShadowBook:
                 _eps = equity.get("capital_halt_episodes")
                 if isinstance(_eps, list):
                     self.capital_halt_episodes = [e for e in _eps if isinstance(e, dict)][-200:]
+                # STR-15: breach 중 kind 복원(구 book 부재 = 빈 집합·행 단위 방어).
+                _cha = equity.get("capital_halt_active")
+                if isinstance(_cha, list):
+                    self._capital_halt_active = {k for k in _cha if isinstance(k, str)}
+                # STR-15: kill/일손실 회수 마커 복원(구 book 부재 = 빈 리스트·행 단위 방어).
+                _hc = equity.get("halt_cancel_episodes")
+                if isinstance(_hc, list):
+                    self.halt_cancel_episodes = [e for e in _hc if isinstance(e, dict)][-200:]
                 # SH-7.3: 추적 필드의 존재/형태를 3분류. 구 book의 양쪽 부재는 UNKNOWN이며 0이 아니다.
                 _has_samples = "journal_emit_failures" in equity
                 _has_total = "journal_emit_failure_total" in equity

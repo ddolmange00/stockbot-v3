@@ -24,10 +24,9 @@ class HardBlockCode(StrEnum):
     MAX_POSITIONS_REACHED = "MAX_POSITIONS_REACHED"
     GROSS_EXPOSURE_EXCEEDED = "GROSS_EXPOSURE_EXCEEDED"  # 포트폴리오 gross 노출 합계 상한(RG-M2)
     DAILY_LOSS_LIMIT_REACHED = "DAILY_LOSS_LIMIT_REACHED"
-    CUMULATIVE_DRAWDOWN_LIMIT_REACHED = "CUMULATIVE_DRAWDOWN_LIMIT_REACHED"  # 누적 DD(peak 대비) 한계
     # 라이브 잔고 equity 소싱 실패(get_balance_and_equity → None)인데 양수 fallback을 sizer·daily-loss
-    # 분모로 쓰는 상태(C8). 분모를 신뢰할 수 없으므로 신규 진입을 PAUSE(보유 관리/청산은 불변; daily-loss·
-    # drawdown과 동일 정책). 소싱 복구 시 자동 해제. 같은 조건이 C8 CRITICAL alert도 발화(단일 소스).
+    # 분모로 쓰는 상태(C8). 분모를 신뢰할 수 없으므로 신규 진입을 PAUSE(보유 관리/청산은 불변; daily-loss
+    # 와 동일 정책). 소싱 복구 시 자동 해제. 같은 조건이 C8 CRITICAL alert도 발화(단일 소스).
     EQUITY_SOURCE_STALE = "EQUITY_SOURCE_STALE"
     SPREAD_TOO_WIDE = "SPREAD_TOO_WIDE"
     LIQUIDITY_TOO_LOW = "LIQUIDITY_TOO_LOW"
@@ -65,17 +64,18 @@ class SoftPenaltyCode(StrEnum):
 
 @dataclass(frozen=True)
 class PortfolioState:
-    """Portfolio-level state supplied to RiskEngine on every evaluation."""
+    """Portfolio-level state supplied to RiskEngine on every evaluation.
+
+    STR-5: **누적 drawdown 은 여기 없다.** `STRATEGY.md` §8 이 그 축을 차단에서 경고로 옮겼고
+    (경고 fan-out + 신규 진입 사이징 0.5× + 회고 의제 원장), 세 소비자가 전부 루프층·사이저층에
+    있다. 차단기 입력에 남겨두면 "RiskEngine 이 DD 를 본다"는 잘못된 계약이 굳는다.
+    """
 
     kill_switch_active: bool
     daily_pnl_pct: float         # negative = loss (e.g. -1.5 means -1.5%)
     open_symbols: frozenset      # symbols with currently open positions
     account_equity: float        # total account equity in KRW
     data_quality_status: str     # OK / WARN / STALE / CORRUPT
-    # 누적 drawdown: durable high-water mark(peak equity) 대비 현재 equity 하락폭(%, 음수 아님).
-    # daily_pnl_pct(당일 MTM)와 달리 날짜를 넘어 누적 — campaign 자본 보존 circuit-breaker용.
-    # 0.0 = 미상/peak에 도달(default: 미배선 호출=비활성, 하위호환).
-    cumulative_drawdown_pct: float = 0.0
     # RG-M2: 이미 커밋된 포트폴리오 gross 노출(KRW) — managed 포지션 + working/open BUY 인텐트의 합계
     # (제안 중인 이번 진입은 제외; RiskEngine이 proposed_notional을 더해 cap과 비교). risk_sizer의
     # 종목당 max_position_pct(20%)는 종목당 한도일 뿐 — 5*20% = 100% 노출을 막지 못한다. 이 집계 필드가
