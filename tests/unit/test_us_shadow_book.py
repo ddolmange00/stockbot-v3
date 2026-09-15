@@ -21,7 +21,11 @@ from stockbot.learning.us_trade_journal import UsTradeJournalWriter
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
 from stockbot.markets.us.us_cost_model import UsCostModel, realized_net_usd
 from stockbot.markets.us.us_tick import us_tick_size
-from stockbot.portfolio.capital_accounting import ShadowSideTotals, compose_shadow_nav_krw
+from stockbot.portfolio.capital_accounting import (
+    NAV_BASIS_VERSION,
+    ShadowSideTotals,
+    compose_shadow_nav_krw,
+)
 from stockbot.position.models import ManageParams, PositionState
 from stockbot.scenario.us_scenario import (
     PROV_SECTOR_UNKNOWN_CAP_NOT_APPLIED,
@@ -47,18 +51,22 @@ from stockbot.shared.contracts.trade_journal import ExitReason, TradeEventType
 from stockbot.strategies.us_catalog import US_STRATEGY_SEEDS, match_seed
 
 # ── USD/KRW seam: 단위 테스트에 네트워크 0 ────────────────────────────────────
-# 단일 장부 NAV(S2-B ②)는 실 판독기가 Yahoo ``KRW=X`` 를 때린다. 러너를 태우는 테스트가
+# 단일 장부 NAV(S2-B ②)는 실 판독기가 Yahoo ``KRW=X`` 를 때린다(SSOT = night_market). 러너를 태우는 테스트가
 # 그것을 그대로 부르면 네트워크 의존·지연·플래키가 생기므로 모듈 기본 판독기를 고정값으로
 # 바꾼다. 환율 3상(정상·부재·낡음) 분기는 ``fx_quote`` 인자를 **명시 주입**해 검증한다
 # (인자가 이 기본값을 이긴다).
 _TEST_USDKRW = (1350.0, "2026-07-10T18:00:00+00:00")
+# 단일 장부의 명목자본(KRW). env 미설정 기본 = SHADOW_RISK_BUDGET_KRW(100,000) / 0.5% = 2,000만원
+# (``shadow_lifecycle.nominal_equity_for_shadow_budget``). STR-2 이후 US 는 별도 명목자본이 없고
+# 이 하나를 KR 과 나눠 쓴다(사이징 분모 = nav x 30% / FX).
+_NOMINAL_KRW = 20_000_000.0
 
 
 @pytest.fixture(autouse=True)
 def _pin_usdkrw(monkeypatch):
     from stockbot.app import us_shadow_runner as _usr
 
-    monkeypatch.setattr(_usr, "_usdkrw_quote", lambda _now: _TEST_USDKRW)
+    monkeypatch.setattr(_usr, "usdkrw_quote", lambda _now: _TEST_USDKRW)
 
 
 _NOW_ISO = "2026-07-13T14:00:00+00:00"
@@ -2669,7 +2677,7 @@ def _registrable_tick(
     return settings, book, events, analyses, state
 
 
-# 테스트 기본 환율 seam — 네트워크 0·결정론. 실 판독기(``_usdkrw_quote``)는 Yahoo 를 때리므로
+# 테스트 기본 환율 seam — 네트워크 0·결정론. 실 판독기(``night_market.usdkrw_quote``)는 Yahoo 를 때리므로
 # 러너 단위 테스트는 **반드시** 이 seam 을 주입한다(환율 3상 분기는 TestSingleLedgerEntryGate).
 _FX_OK = (1350.0, "2026-07-10T18:00:00+00:00")
 
@@ -2713,8 +2721,9 @@ class TestEntryHoldGates:
             "plan_gate_error": None,   # 계획 게이트 env 정상 판독(오설정 = 진입 fail-safe 보류)
             "holds": [], "new_entries_allowed": True,
             "entry_size_mult": 1.0, "size_dials": {},  # G10 다이얼 — 무이벤트 = 미적용
-            # S2-B 단일 장부 NAV 분모(KRW 환산) — 이 대조군은 KR 장부가 비어 US_ONLY.
-            "nav_basis": "US_ONLY", "nav_krw": 135_000_000.0,
+            # 단일 장부 NAV 분모(KRW) — 이 대조군은 KR 장부가 비어 US_ONLY 이고, US 손익이
+            # 0 이라 NAV = **단일 명목자본**(STR-2: 시장별 명목자본 없음).
+            "nav_basis": "US_ONLY", "nav_krw": _NOMINAL_KRW,
             "fx_rate": 1350.0, "fx_as_of": "2026-07-10T18:00:00+00:00",
             "gross_krw": 0.0, "open_risk_krw": 0.0,
             "daily_pnl_pct": 0.0, "drawdown_pct": 0.0,
@@ -4703,18 +4712,19 @@ class TestSingleLedgerEntryGate:
 
     def test_stale_fx_is_not_reused_as_a_current_rate(self):
         """``as_of`` 6시간 초과 = stale. 마지막 성공값은 보존하되 **게이트 입력으로는 쓰지 않는다**."""
-        from stockbot.app import us_shadow_runner as usr
+        # 판독기 SSOT = night_market(KR observe 패스의 US 항도 같은 함수를 쓴다 — STR-2).
+        from stockbot.markets.kr.sources import night_market as nm
 
         now = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
-        assert usr._fx_age_sec("2026-07-10T18:00:00+00:00", now) == 3600.0
-        assert usr._fx_age_sec(None, now) is None            # 시각 미상 = 나이 판정 불가
-        assert usr._fx_age_sec("not-a-time", now) is None
-        assert usr._usdkrw_from_rows(
+        assert nm.usdkrw_age_sec("2026-07-10T18:00:00+00:00", now) == 3600.0
+        assert nm.usdkrw_age_sec(None, now) is None            # 시각 미상 = 나이 판정 불가
+        assert nm.usdkrw_age_sec("not-a-time", now) is None
+        assert nm.usdkrw_from_rows(
             [{"symbol": "KRW=X", "current": 1350.0, "market_time_utc": "x"}]
         ) == (1350.0, "x")
         # 0/음수/NaN 을 환율로 쓰면 NAV 가 통째로 날조된다 — 행이 있어도 거부.
-        assert usr._usdkrw_from_rows([{"symbol": "KRW=X", "current": 0.0}]) == (None, None)
-        assert usr._usdkrw_from_rows([{"symbol": "ES=F", "current": 5000.0}]) == (None, None)
+        assert nm.usdkrw_from_rows([{"symbol": "KRW=X", "current": 0.0}]) == (None, None)
+        assert nm.usdkrw_from_rows([{"symbol": "ES=F", "current": 5000.0}]) == (None, None)
 
     # ── ② NAV basis(KR 장부 부재 = 미확인) ──────────────────────────────────────────
     def test_missing_kr_book_falls_back_to_us_only_basis(self, tmp_path):
@@ -4722,8 +4732,27 @@ class TestSingleLedgerEntryGate:
         summary = self._run(settings, book, analysis)
         gate = summary["entry_gate"]
         assert gate["nav_basis"] == "US_ONLY"
-        assert gate["nav_krw"] == pytest.approx(100_000.0 * 1350.0)
+        # KR 장부 미확인이어도 **명목자본은 남는다**(장부의 속성이지 시장의 속성이 아니다) —
+        # 구 코드처럼 US 가 자기 명목자본을 들고 있으면 그 합이 곧 자본 칸막이였다.
+        assert gate["nav_krw"] == pytest.approx(_NOMINAL_KRW)
         assert summary["registered"] == 1
+
+    def test_us_sizing_denominator_is_the_target_share_of_the_single_nav(self, tmp_path):
+        """STR-2 ②: 사이징 분모 = nav x 30% / FX(`STRATEGY.md` §1 KR:US 7:3). 고정 env 아님."""
+        from stockbot.portfolio.capital_accounting import (
+            US_TARGET_ALLOCATION_FRAC,
+            us_sizing_equity_usd,
+        )
+
+        settings, book, _events, analysis, _state = self._registrable(tmp_path)
+        summary = self._run(settings, book, analysis)
+        nav = summary["entry_gate"]["nav_krw"]
+        expected = nav * US_TARGET_ALLOCATION_FRAC / 1350.0
+        assert us_sizing_equity_usd(nav, 1350.0) == pytest.approx(expected)
+        # 계획 수량이 그 분모에서 나온다: 1R 예산 = equity x risk% 이므로 명목 100k 시절보다 작다.
+        assert expected < 100_000.0
+        leg = book.pending[0]
+        assert 0 < leg.qty * leg.price <= expected * 20.0 / 100.0 + 1e-6   # notional cap 20%
 
     def test_present_kr_book_widens_the_denominator(self, tmp_path):
         from stockbot.shared.utils.atomic_json import write_json
@@ -4736,9 +4765,9 @@ class TestSingleLedgerEntryGate:
         summary = self._run(settings, book, analysis)
         gate = summary["entry_gate"]
         assert gate["nav_basis"] == "KR_PLUS_US"
-        # KR 명목자본 + KR 실현손익 + US(명목 x FX). KR 명목은 env prior 라 값 자체를 박지 않고
-        # "US_ONLY 분모보다 최소한 KR 실현손익만큼은 크다"를 잠근다.
-        assert gate["nav_krw"] > 100_000.0 * 1350.0 + 1_000_000.0 - 1.0
+        # 명목자본 + KR 실현손익 + US 손익(x FX). US 손익 0 인 이 픽스처에서는 정확히
+        # 명목 + KR 실현이다(= KR 장부를 못 읽던 US_ONLY 분모보다 그만큼 넓다).
+        assert gate["nav_krw"] == pytest.approx(_NOMINAL_KRW + 1_000_000.0)
 
     # ── ③ kill = 단일 장부 ──────────────────────────────────────────────────────────
     def test_kr_kill_switch_blocks_us_entries(self, tmp_path):
@@ -4793,8 +4822,10 @@ class TestSingleLedgerEntryGate:
         KR RiskEngine 이 DD hard block 을 버린 슬라이스에서 US 만 hold 로 남기면 같은 계좌·단일
         장부에 한도가 둘이 된다(한 시장은 경고, 다른 시장은 정지). 감쇠는 사이징 dd 곱수 0.5×."""
         settings, book, _events, analysis, _state = self._registrable(tmp_path)
-        # peak 은 구성분 쌍으로 산다 — 현재 US 자본의 2배에서 HWM 이 섰던 상태(= -50%).
-        book.peak_kr_krw, book.peak_us_usd = 0.0, 200_000.0
+        # peak 은 구성분 쌍으로 산다 — 현재 NAV(= 명목자본)의 2배에서 HWM 이 섰던 상태(= -50%).
+        # US 구성분도 0 이 아니게 둬서 환율 재평가 경로를 같이 태운다.
+        book.peak_kr_krw = _NOMINAL_KRW
+        book.peak_us_usd = _NOMINAL_KRW / 1350.0
         summary = self._run(settings, book, analysis)
         gate = summary["entry_gate"]
         assert gate["drawdown_pct"] == pytest.approx(50.0)    # 관측은 그대로 표면에 실린다
@@ -4828,10 +4859,16 @@ class TestSingleLedgerEntryGate:
         회복될 때까지 US 신규 진입이 잠겼다**(매매와 무관한 영구 hold).
         """
         settings, book, _events, analysis, _state = self._registrable(tmp_path)
+        # US 구성분 = **손익**이므로(명목자본은 장부에 하나) 환율 민감도를 재려면 손익이 있어야
+        # 한다 — 0 이면 이 테스트가 공허해진다.
+        book.realized_net_usd_total = 50_000.0
         high = 1_500.0
         self._run(settings, book, analysis, fx_quote=lambda _now: (high, _FX_OK[1]))
-        assert (book.peak_kr_krw, book.peak_us_usd) == (0.0, 100_000.0)   # 구성분 쌍으로 래칫
-        assert book._peak_restated_krw(high) == pytest.approx(100_000.0 * high)
+        # 구성분 쌍으로 래칫: KR 항 = 명목자본 · US 항 = US 손익(USD)
+        assert (book.peak_kr_krw, book.peak_us_usd) == (_NOMINAL_KRW, 50_000.0)
+        assert book._peak_restated_krw(high) == pytest.approx(
+            _NOMINAL_KRW + 50_000.0 * high
+        )
 
         summary = self._run(
             settings, book, analysis, fx_quote=lambda _now: (high * 0.9, _FX_OK[1]),
@@ -4841,15 +4878,24 @@ class TestSingleLedgerEntryGate:
         assert "portfolio_drawdown_breached" not in gate["holds"]
 
     def test_a_real_us_loss_still_shows_up_as_drawdown(self, tmp_path):
-        """대조군 — FX 를 고정한 채 US 자본이 20% 줄면 DD 는 그대로 20% 로 읽힌다(공허 방지)."""
-        settings, book, _events, analysis, _state = self._registrable(tmp_path)
-        self._run(settings, book, analysis)
-        assert book.peak_us_usd == 100_000.0
+        """대조군 — FX 고정 상태의 실제 US 손실은 **단일 장부 NAV 대비** DD 로 읽힌다(공허 방지).
 
-        book.realized_net_usd_total = -20_000.0       # 실현 손실(환율 무관)
+        단일 장부이므로 US 손실은 KR 명목자본에 희석된다 — "US 자본의 몇 %"가 아니라 "장부
+        전체의 몇 %"가 리스크 한도의 축이다(§8 누적 DD 는 계좌 하나의 고점 대비 손실).
+        """
+        settings, book, _events, analysis, _state = self._registrable(tmp_path)
+        book.realized_net_usd_total = 100_000.0       # 고점(HWM) 을 세운 US 실현이익
+        self._run(settings, book, analysis)
+        assert (book.peak_kr_krw, book.peak_us_usd) == (_NOMINAL_KRW, 100_000.0)
+
+        book.realized_net_usd_total = 80_000.0        # US 자본 -20,000 USD(환율 무관)
         summary = self._run(settings, book, analysis)
 
-        assert summary["entry_gate"]["drawdown_pct"] == pytest.approx(20.0)
+        peak = _NOMINAL_KRW + 100_000.0 * 1350.0
+        nav = _NOMINAL_KRW + 80_000.0 * 1350.0
+        assert summary["entry_gate"]["drawdown_pct"] == pytest.approx(
+            (peak - nav) / peak * 100.0
+        )
 
     # ── ④-c KR 당일항은 US 거래일 첫 판독에서 동결 ────────────────────────────────
     def test_kr_daily_realized_is_frozen_for_the_us_trading_day(self, tmp_path):
@@ -4892,7 +4938,7 @@ class TestSingleLedgerEntryGate:
         from stockbot.app import us_shadow_runner as usr
 
         settings, book, events, analysis, _state = self._registrable(
-            tmp_path, extra_env={"US_SHADOW_EQUITY_USD": "100,000"},
+            tmp_path, extra_env={"US_EVENT_SOON_SIZE_MULT": "0,5"},
         )
         scenario = _scenario(symbol="NVDA")
         book.register_scenarios([scenario])
@@ -4905,7 +4951,9 @@ class TestSingleLedgerEntryGate:
         gate = summary["entry_gate"]
         assert usr.US_SIZING_ENV_INVALID in gate["holds"]
         assert gate["new_entries_allowed"] is False
-        assert gate["nav_krw"] is None            # 날조된 명목자본으로 분모를 만들지 않는다
+        # 분모(NAV)는 장부·환율에서 나오므로 정상 조립된다 — 막히는 것은 **오설정된 예산으로
+        # 계획을 만드는 것**이다(기본값으로 조용히 집행하면 owner 지정 예산이 바뀐다).
+        assert gate["nav_krw"] is not None
         assert summary["registered"] == 0
         # EXIT-always: 같은 틱에서 스톱 청산은 그대로 집행된다.
         assert summary["exits"] and not book.positions
@@ -4999,6 +5047,96 @@ class TestSingleLedgerEntryGate:
         assert restored._peak_restated_krw(1.0) == 1_000.0
         assert restored.realized_net_usd_total == -12.5   # 누적 총계는 날짜와 무관
 
+    # ── NAV 기준 스탬프: 구 기준 앵커·HWM 은 승계하지 않는다(S0 2026-09-15) ────────
+    #: 실물 `data/us/state/us_shadow_book.json` equity 블록(구 명목 100k USD 기준으로 영속된 값).
+    #: 이 값들이 새 기준(US 명목 없음 → NAV 약 1,750만원)에서 그대로 살아나면 같은 거래일이라
+    #: 앵커가 롤하지 않아 일손실 -88% · 누적 DD 88% 가 재기동 직후 발화한다.
+    _LEGACY_EQUITY: ClassVar[dict[str, object]] = {
+        "realized_net_usd_total": -1_684.18,
+        "realized_net_usd_today": -1_684.18,
+        "today_trading_date": "2026-09-15",
+        "peak_kr_krw": 19_904_819.78,
+        "peak_us_usd": 98_636.23,
+        "session_anchor_nav_krw": 153_414_700.80,
+        "anchor_trading_date": "2026-09-15",
+        "kr_realized_today_krw_at_anchor": 0.0,
+    }
+
+    def _legacy_book(self, tmp_path, equity=None):
+        from stockbot.shared.utils.atomic_json import write_json
+
+        write_json(tmp_path / "legacy_basis.json", {
+            "schema_version": "us_shadow_book.v2",
+            "pending": [], "positions": {},
+            "realized_net_usd_total": self._LEGACY_EQUITY["realized_net_usd_total"],
+            "equity": dict(self._LEGACY_EQUITY if equity is None else equity),
+        })
+        return _mk_book(tmp_path / "legacy_basis.json")
+
+    def test_legacy_nav_basis_drops_the_anchor_and_peak_with_an_episode(self, tmp_path):
+        """기준 스탬프 부재 = 구 기준 값 → 앵커·HWM 폐기 + 에피소드 1건(무성 리셋 금지)."""
+        book = self._legacy_book(tmp_path)
+        assert book.session_anchor_nav_krw is None
+        assert book.anchor_trading_date is None
+        assert (book.peak_kr_krw, book.peak_us_usd) == (None, None)
+        assert book.kr_realized_today_krw_at_anchor is None
+        # 기준과 무관한 사실(실현손익·당일 실현·거래일)은 그대로 승계한다.
+        assert book.realized_net_usd_total == -1_684.18
+        assert book.realized_net_usd_today == -1_684.18
+        assert book.today_trading_date == "2026-09-15"
+
+        episodes = [e for e in book.capital_halt_episodes if e["kind"] == "nav_basis_migrated"]
+        assert len(episodes) == 1
+        assert episodes[0]["to_basis"] == NAV_BASIS_VERSION
+        assert episodes[0]["from_basis"] is None
+        assert episodes[0]["dropped"]["session_anchor_nav_krw"] == 153_414_700.80
+
+    def test_the_first_observation_after_migration_fires_neither_daily_loss_nor_drawdown(
+        self, tmp_path,
+    ):
+        """재시딩된 앵커·peak 로는 그 틱 일손실·DD 가 0 이다(구 기준 -88% 가 재발하지 않는다)."""
+        book = self._legacy_book(tmp_path)
+        # 새 기준 NAV = 명목 2,000만원 + US 손익 x FX(시장별 명목자본 없음).
+        nav = 20_000_000.0 + (-1_684.18) * 1_484.0
+        anchor, peak = book.observe_nav(
+            nav, trading_date="2026-09-15",
+            kr_equity_krw=20_000_000.0, us_equity_usd=-1_684.18, fx_rate=1_484.0,
+        )
+        assert anchor == pytest.approx(nav) and peak == pytest.approx(nav)
+        view = compose_shadow_nav_krw(
+            nominal_krw=20_000_000.0, kr=None,
+            us=ShadowSideTotals(
+                realized_net_total=-1_684.18, realized_net_today=0.0,
+                unrealized=0.0, gross=0.0, open_risk=0.0,
+            ),
+            fx_rate=1_484.0, fx_as_of=None,
+        )
+        assert view.daily_pnl_pct(anchor) == pytest.approx(0.0)
+        assert view.drawdown_pct(peak) == 0.0
+
+    def test_the_migration_survives_a_persist_round_trip(self, tmp_path):
+        """스탬프가 찍힌 뒤 재기동은 두 번 마이그레이션하지 않는다(에피소드 폭주 금지)."""
+        book = self._legacy_book(tmp_path)
+        _observe(book, 17_500_000.0, trading_date="2026-09-15")
+        book.persist()
+        again = _mk_book(tmp_path / "legacy_basis.json")
+        assert again.session_anchor_nav_krw == pytest.approx(17_500_000.0)
+        assert [e["kind"] for e in again.capital_halt_episodes] == ["nav_basis_migrated"]
+
+    def test_a_basis_mismatch_is_treated_like_a_missing_stamp(self, tmp_path):
+        book = self._legacy_book(
+            tmp_path, equity={**self._LEGACY_EQUITY, "nav_basis_version": "some_other.v9"},
+        )
+        assert book.session_anchor_nav_krw is None
+        episodes = [e for e in book.capital_halt_episodes if e["kind"] == "nav_basis_migrated"]
+        assert len(episodes) == 1 and episodes[0]["from_basis"] == "some_other.v9"
+
+    def test_an_empty_legacy_book_migrates_silently(self, tmp_path):
+        """버릴 값이 없으면(첫 가동) 에피소드도 경고도 남기지 않는다 — 노이즈 금지."""
+        book = self._legacy_book(tmp_path, equity={"realized_net_usd_total": 0.0})
+        assert book.capital_halt_episodes == []
+        assert book.session_anchor_nav_krw is None
+
     def test_old_book_without_an_equity_block_restores_honestly(self, tmp_path):
         from stockbot.shared.utils.atomic_json import write_json
 
@@ -5030,9 +5168,10 @@ class TestSingleLedgerEntryGate:
         assert book.today_trading_date == _DATE
         # 미확인 상태로 조립한 합산 뷰는 daily 판정을 낸다고 주장하지 않는다.
         view = compose_shadow_nav_krw(
+            nominal_krw=_NOMINAL_KRW,
             kr=None,
             us=ShadowSideTotals(
-                nominal_equity=100_000.0, realized_net_total=7.5,
+                realized_net_total=7.5,
                 realized_net_today=book.realized_net_usd_today,
                 unrealized=0.0, gross=0.0, open_risk=0.0,
             ),

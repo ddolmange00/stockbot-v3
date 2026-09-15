@@ -32,11 +32,11 @@ CORE 는 종목별 하드 스탑을 두지 않는 자본 버킷이다(국장 설
 
 ## 자본 경계 (owner 판정 대기 · ADVISORY_ONLY)
 
-CORE 예산(``US_CORE_EQUITY_USD``)은 단타/스윙 장부(``US_SHADOW_EQUITY_USD``)의 **분할이 아니라
-별도 반사실 자본**이다. KR/US 자본 분할과 슬리브 예산 배분은 owner 판정 대기 상태로 등재돼 있어
-(``flow_V2/PLAN.md`` DK-18 — "KR/US 자본 분할 UNSUPPORTED · 슬리브 예산 ADVISORY_ONLY"), 여기서
-분할 비율을 발명하면 그 미결 판정을 코드가 몰래 내리는 셈이 된다. 두 장부의 성과는 각자의 자본
-기준으로 읽고 **합산하지 않는다**(성과 리더도 같은 규약 — dashboard/us_shadow_perf_reader.py).
+CORE 예산(``US_CORE_EQUITY_USD``)은 스윙 장부의 **분할이 아니라 별도 반사실 자본**이다. 스윙
+레인은 STR-2 이후 단일 장부 NAV 의 US 배분(``capital_accounting.us_sizing_equity_usd`` = nav x 30%
+/ FX)을 사이징 분모로 쓰고, 이 CORE 레인은 그 NAV 축에 **아직 배선되지 않았다**(고정 env 자본).
+두 장부의 성과는 각자의 자본 기준으로 읽고 **합산하지 않는다**(성과 리더도 같은 규약 —
+dashboard/us_shadow_perf_reader.py). CORE 를 단일 장부 NAV 에 합치는 것은 STR-2 잔여다.
 """
 from __future__ import annotations
 
@@ -90,8 +90,8 @@ log = get_logger(__name__)
 #   스냅샷의 표시 상위(top_n=50) 안쪽이라 순위 잡음이 가장 작은 구간만 쓴다. **측정 후 조정**:
 #   us_core_screen_forward 의 +21d rank-IC 가 상위 몇 분위까지 유효한지 나온 뒤 재설정한다.
 DEFAULT_US_CORE_TOP_N = 10
-# US_CORE_EQUITY_USD = CORE 버킷의 반사실 자본. 단타/스윙 장부 기본값(US_SHADOW_EQUITY_USD =
-#   100,000)과 **같은 스케일**을 쓰되 그 자본의 분할이 아니다(모듈 docstring §자본 경계).
+# US_CORE_EQUITY_USD = CORE 버킷의 반사실 자본(고정). 스윙 레인의 분모(단일 장부 NAV x 30%)와
+#   달리 아직 NAV 축에 배선되지 않았다 — 그 자본의 분할도 아니다(모듈 docstring §자본 경계).
 DEFAULT_US_CORE_EQUITY_USD = 100_000.0
 # US_CORE_MAX_PER_SECTOR = 한 섹터 최대 편입 수(0 = 해제). 2 = 시나리오 레인의 섹터 캡
 #   (us_scenario.DEFAULT_US_MAX_PER_SECTOR)과 **같은 값**을 쓴다 — 같은 위험(섹터 상관으로 N

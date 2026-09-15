@@ -46,8 +46,16 @@ from stockbot.strategies.us_catalog import (
 
 @dataclass(frozen=True)
 class UsShadowSizing:
-    """Shadow 사이징 운용 파라미터(러너가 env 소싱). risk_per_trade_pct 기본 0.5 = shared
-    SizingParams 와 동일 문헌 prior(Qullamaggie envelope 0.25~1%). equity 는 shadow 장부 자본."""
+    """Shadow 사이징 운용 파라미터. risk_per_trade_pct 기본 0.5 = shared SizingParams 와 동일
+    문헌 prior(Qullamaggie envelope 0.25~1%).
+
+    ``equity_usd`` = **단일 장부 NAV 의 US 배분분**(STR-2): 러너가 매 틱
+    ``capital_accounting.us_sizing_equity_usd(nav_krw, fx)`` = ``nav × 30% ÷ FX`` 로 산출해
+    주입한다(`STRATEGY.md` §1 KR:US 7:3). 구 고정 명목자본 env(``US_SHADOW_EQUITY_USD``)는
+    자본 칸막이라 삭제됐다 — 기본값 100,000 은 **분모를 주입하지 않는 계획-투영 경로**
+    (승인 지문 생산자 ``analysis.us_trader_advisor``)의 자리표시자이고, 그 경로는
+    :meth:`identity_fields` 가 equity 를 지문에서 빼기 때문에 값이 판정에 닿지 않는다.
+    """
 
     equity_usd: float = 100_000.0
     risk_per_trade_pct: float = 0.5
@@ -60,6 +68,20 @@ class UsShadowSizing:
     @property
     def risk_budget_usd(self) -> float:
         return self.equity_usd * self.risk_per_trade_pct / 100.0
+
+    def identity_fields(self) -> dict[str, float]:
+        """승인 지문(``us_shadow_approval.scenario_revision``)에 들어가는 사이징 축.
+
+        ``equity_usd`` 는 **제외**한다. 지문의 목적은 "어느 후보·분석·전략 리비전에 대해
+        승인했는가"를 고정하는 것인데, STR-2 이후 분모는 합산 NAV 함수라 손익·환율만으로 매 틱
+        변한다 — 넣어두면 계획 생산자(명목 자리표시자)와 등록 러너(NAV 배분분)의 값이 절대
+        일치하지 않아 **전 승인 매니페스트가 상시 identity mismatch** 로 무효가 된다. 리스크
+        예산 비율과 명목 상한은 계획 형상을 실제로 바꾸므로 그대로 지문에 남는다.
+        """
+        return {
+            "risk_per_trade_pct": self.risk_per_trade_pct,
+            "max_position_pct": self.max_position_pct,
+        }
 
 
 # ── 수익성 게이트 prior (전부 env 튜너블 · shadow 실측 후 조정 대상) ────────────────

@@ -120,6 +120,12 @@ from stockbot.analysis.trade_plan_review import (
 from stockbot.analysis.trade_plan_review import (
     build_plan_review,  # 체결×당시 계획 근거 exact 조인(판독 전용 — 쓰기·네트워크 0)
 )
+from stockbot.learning.measurement.data_completeness import (
+    SCHEMA_VERSION as DATA_COMPLETENESS_SCHEMA,  # 실패 폴백도 같은 계약 이름으로 낸다
+)
+from stockbot.learning.measurement.data_completeness import (
+    calendar_latest_completed_session,  # 리포트 자체의 stale 판정(표면 재계산 아님 — 달력 조회)
+)
 from stockbot.market_data.bars.live_chart_bars import project_live_series_freshness
 from stockbot.portfolio.manual_positions import ManualPosition, ManualPositionStore
 from stockbot.portfolio.portfolio_admission_jobs import (
@@ -162,6 +168,7 @@ from stockbot.shared.paths import (
     candidates_dir,
     company_research_advice_path,
     control_requests_dir,
+    data_completeness_dir,
     desk_surface_snapshot_path,
     display_extended_chart_path,
     entry_pause_path,
@@ -1076,7 +1083,7 @@ def create_app(
     progress = ProgressReader(_repo_root)
     # 계획 페이지 판독기(대표님 2026-09-15): PLAN.md·STATUS.md·CHANGELOG.md 직독(60s TTL +
     # mtime 지문). 계획 내용을 코드·템플릿에 복제하지 않는 것이 이 판독기의 존재 이유다.
-    plan = PlanReader(_repo_root)
+    plan = PlanReader(_repo_root, learning_dir=learning_dir)
     # W13 §3: ``/api/ops`` 5초 서버 캐시. 값 자체는 그대로 내보내고 **재계산만** 아낀다.
     _ops_cache: dict[str, object] = {"payload": None, "at": -1.0}
 
@@ -1224,7 +1231,9 @@ def create_app(
                 f"{_PLAN_TEMPLATE}\n데이터 API 는 /api/plan 에서 그대로 동작합니다.",
                 status_code=503,
             )
-        return HTMLResponse(html)
+        # 템플릿 안에 완성형 설계 본문(pipeline-data)이 들어 있어 파일이 바뀌면 화면도 바뀌어야
+        # 한다. 캐시 헤더가 없으면 브라우저가 heuristic 으로 옛 본문을 계속 보여준다(실측).
+        return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate"})
 
     @app.get("/api/plan")
     def plan_status() -> JSONResponse:
@@ -1989,6 +1998,85 @@ def create_app(
                 "blank_reason": f"{target.name} 을 읽지 못했습니다.",
             })
         return JSONResponse({**body, "status": "LIVE", "available": [f.stem for f in files]})
+
+    @app.get("/api/data_completeness")
+    def data_completeness_state(market: str = "KR", date: str | None = None) -> JSONResponse:
+        """DAT-0 요구 입력 완결성 리포트 직독 — 축별 생산자·신선도·채움률과 **결손 사유**.
+
+        producer = ``scripts/run_data_completeness.py`` (조립·판정 전부 그쪽이 소유). 이 라우트는
+        판정을 재계산하지 않는다. 산출 부재 = OFFLINE(빈 배열로 "결손 없음"처럼 보이게 하지 않는다).
+
+        **리포트 자체의 신선도**도 같이 낸다: 산출 나이(``report_age_sec``)와 관측 창
+        (``window.sessions_observed``)을 싣고, 리포트가 관측한 최신 세션이 달력 최신 완료 세션보다
+        오래됐으면 ``status="STALE"`` 이다 — 2주 전 리포트를 LIVE 로 보여주면 화면이 거짓말을 한다.
+        """
+        if market not in ("KR", "US"):
+            return JSONResponse(
+                {"status": "BAD_REQUEST", "error": "market must be KR or US"}, status_code=400
+            )
+        if date is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            return JSONResponse(
+                {"status": "BAD_REQUEST", "error": "date must be YYYY-MM-DD"}, status_code=400
+            )
+        root = data_completeness_dir(learning_dir)
+        try:
+            files = sorted(root.glob(f"{market}_*.json"))
+        except OSError:
+            files = []
+        available = [f.stem.split("_", 1)[1] for f in files]
+        if not files:
+            return JSONResponse({
+                "schema_version": DATA_COMPLETENESS_SCHEMA,
+                "status": "OFFLINE",
+                "market": market,
+                "blank_reason": "완결성 리포트 산출이 아직 없습니다(run_data_completeness 미실행).",
+            })
+        if date is not None and date not in available:
+            return JSONResponse({
+                "schema_version": DATA_COMPLETENESS_SCHEMA,
+                "status": "NOT_FOUND",
+                "market": market,
+                "blank_reason": f"{market} {date} 완결성 리포트가 없습니다.",
+                "available": available,
+            }, status_code=404)
+        target = (root / f"{market}_{date}.json") if date else files[-1]
+        body = read_json_or_none(target)
+        if not isinstance(body, dict):
+            return JSONResponse({
+                "schema_version": DATA_COMPLETENESS_SCHEMA,
+                "status": "UNREADABLE",
+                "market": market,
+                "blank_reason": f"{target.name} 을 읽지 못했습니다.",
+            })
+        now = datetime.now(UTC)
+        age_sec: float | None = None
+        generated = body.get("generated_at_utc")
+        if isinstance(generated, str):
+            try:
+                age_sec = round((now - datetime.fromisoformat(generated)).total_seconds(), 1)
+            except ValueError:
+                age_sec = None
+        window = body.get("window") if isinstance(body.get("window"), dict) else {}
+        observed = window.get("sessions_observed") if isinstance(window, dict) else None
+        latest_observed = observed[-1] if isinstance(observed, list) and observed else None
+        calendar_latest = calendar_latest_completed_session(market, now)
+        stale = (
+            latest_observed is not None
+            and calendar_latest is not None
+            and latest_observed < calendar_latest
+        )
+        return JSONResponse({
+            **body,
+            "status": "STALE" if stale else "LIVE",
+            "report_age_sec": age_sec,
+            "sessions_observed": observed,
+            "calendar_latest_session": calendar_latest,
+            "blank_reason": (
+                f"리포트의 최신 관측 세션 {latest_observed} 이 달력 최신 완료 세션 "
+                f"{calendar_latest} 보다 오래됐습니다(산출 지연)."
+            ) if stale else None,
+            "available": available,
+        })
 
     @app.get("/api/holding_events")
     def holding_events_state() -> JSONResponse:

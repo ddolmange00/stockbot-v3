@@ -1145,3 +1145,173 @@ def test_drain_operator_exits_poll_failure_falls_back_to_last_seen(tmp_path):
 
     _drain_operator_exits(req_dir, book, SimpleNamespace(feed=_BrokenFeed()), _NOW)
     assert not _has_pos(book, "000660")  # last_seen 폴백으로 집행(드레인이 죽지 않음)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════════
+# STR-2: 패스 상단에서 단일 장부의 US 항을 갱신한다(판정은 shadow_lifecycle 소관 —
+# 수식·경우의 수는 tests/unit/test_shadow_risk_gates.py::TestSingleLedgerUsSide 가 잠근다)
+# ═══════════════════════════════════════════════════════════════════════════════════════
+def test_observe_once_applies_the_single_ledger_us_side(tmp_path):
+    from stockbot.portfolio.capital_accounting import ShadowSideTotals
+
+    us = ShadowSideTotals(
+        realized_net_total=1_000.0, realized_net_today=-200.0, unrealized=50.0,
+        gross=30_000.0, open_risk=500.0,
+    )
+    seen: list[datetime] = []
+
+    def _source(now):
+        seen.append(now)
+        return us, 1_300.0, None, True
+
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49)
+        observe_once(
+            rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW, us_side_source=_source,
+        )
+
+    assert seen == [_NOW]                       # 패스당 1회 판독(후보 수와 무관)
+    assert book._us_side.nav_basis == "KR_PLUS_US"
+    assert book._us_realized_today_usd_frozen == -200.0   # 정산 후라 그 값이 동결된다
+    assert book._us_side.gross_krw == 30_000.0 * 1_300.0
+    assert book._us_side.open_risk_krw == 500.0 * 1_300.0
+    assert book._us_side.today_pnl_krw == (-200.0 + 50.0) * 1_300.0
+
+
+def test_comparison_arms_get_the_same_us_side_as_the_operational_book(tmp_path):
+    """safety-audit F7: arm 과 운영 book 의 게이트 기준이 같아야 cohort 비교가 성립한다.
+
+    US 노출은 arm 별 사실이 아니라 셋이 공유하는 외부 사실이다 — arm 만 KR_ONLY 로 두면 같은
+    후보가 arm 마다 다른 분모·다른 heat 로 평가된다.
+    """
+    from stockbot.portfolio.capital_accounting import ShadowSideTotals
+    from stockbot.shared.contracts.shadow_comparison import ShadowComparisonArm
+
+    us = ShadowSideTotals(
+        realized_net_total=1_000.0, realized_net_today=-200.0, unrealized=50.0,
+        gross=30_000.0, open_risk=500.0,
+    )
+    calls: list[datetime] = []
+
+    def _source(now):
+        calls.append(now)
+        return us, 1_300.0, None, True
+
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49)
+        arm = ShadowComparisonArm.DETERMINISTIC_BASELINE
+        arm_dir = shadow_comparison_book_dir(rt.partition.log_dir, arm.value)
+        comparison = ShadowComparisonRuntime(
+            arm=arm,
+            book=ShadowBook(arm_dir, run_id=f"{rt.run_id}-arm", max_stop_pct_swing=0.49),
+            approval_gate=ShadowComparisonGate(
+                rt.partition.state_dir, arm=arm, claims_dir=arm_dir,
+            ),
+        )
+        observe_once(
+            rt, obs, candidates=[_cand()], shadow_book=book,
+            shadow_comparison_books=(comparison,), now=_NOW, us_side_source=_source,
+        )
+
+    assert calls == [_NOW]                    # 판독·FX 조회는 패스당 1회(arm 마다 재조회 금지)
+    for target in (book, comparison.book):
+        assert target._us_side.nav_basis == "KR_PLUS_US"
+        assert target._us_side.gross_krw == 30_000.0 * 1_300.0
+        assert target._us_side.open_risk_krw == 500.0 * 1_300.0
+
+
+def test_observe_once_without_a_source_leaves_the_us_side_absent(tmp_path):
+    """미주입 = US 항 없음(KR_ONLY) — 이 변경 전과 같은 판정이고 조용한 차단이 아니다."""
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49)
+        observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)
+    assert book._us_side.nav_basis == "KR_ONLY"
+    assert book._us_side.untrusted_reason is None
+
+
+class TestMakeUsSideSource:
+    """합성 루트가 조립하는 판독기 — US 장부 경로(settings) + 환율 캐시(night_market)."""
+
+    def _settings(self, tmp_path):
+        return Settings({"US_DATA_STATE_DIR": str(tmp_path / "us-state")}, source="<test>")
+
+    def _write_book(self, tmp_path, *, realized_net_usd_total=7.5, **equity):
+        from stockbot.shared.us_paths import US_SHADOW_BOOK_FILENAME
+
+        path = tmp_path / "us-state" / US_SHADOW_BOOK_FILENAME
+        write_json(path, {
+            "schema_version": "us_shadow_book.v2",
+            "pending": [], "positions": {},
+            "realized_net_usd_total": realized_net_usd_total,
+            "equity": {"realized_net_usd_today": 0.0,
+                       "today_trading_date": "2026-06-25", **equity},
+        })
+        return path
+
+    def test_absent_book_is_unknown_and_never_calls_fx(self, tmp_path):
+        from stockbot.app.runtime.observe_loop import make_us_side_source
+
+        def _fx(_now):
+            raise AssertionError("US 장부가 없으면 환율을 조회하지 않는다")
+
+        source = make_us_side_source(self._settings(tmp_path), fx_quote=_fx)
+        assert source(_NOW) == (None, None, None, True)
+
+    def test_present_book_reads_totals_and_fx(self, tmp_path):
+        from stockbot.app.runtime.observe_loop import make_us_side_source
+
+        self._write_book(tmp_path)
+        source = make_us_side_source(
+            self._settings(tmp_path), fx_quote=lambda _now: (1_300.0, "t"),
+        )
+        totals, fx, untrusted, _settled = source(_NOW)
+        assert untrusted is None and fx == 1_300.0
+        assert totals is not None and totals.realized_net_total == 7.5
+
+    def test_corrupt_book_is_reported_untrusted(self, tmp_path):
+        from stockbot.app.runtime.observe_loop import make_us_side_source
+        from stockbot.shared.us_paths import US_SHADOW_BOOK_FILENAME
+
+        path = tmp_path / "us-state" / US_SHADOW_BOOK_FILENAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{ not json", encoding="utf-8")
+        source = make_us_side_source(
+            self._settings(tmp_path), fx_quote=lambda _now: (1_300.0, "t"),
+        )
+        totals, fx, untrusted, _settled = source(_NOW)
+        assert (totals, fx) == (None, None) and untrusted
+
+    def test_an_inert_book_skips_the_fx_call(self, tmp_path):
+        """safety-audit F6: 기여가 전 축 0 인 장부는 어떤 환율을 곱해도 결과가 같다 — 조회 생략."""
+        from stockbot.app.runtime.observe_loop import make_us_side_source
+
+        def _fx(_now):
+            raise AssertionError("환산할 것이 0 이면 환율을 조회하지 않는다")
+
+        self._write_book(tmp_path, realized_net_usd_total=0.0)
+        source = make_us_side_source(self._settings(tmp_path), fx_quote=_fx)
+        totals, fx, untrusted, _settled = source(_NOW)
+        assert totals is not None and totals.is_inert()
+        assert (fx, untrusted) == (None, None)
+
+    def test_the_us_session_settled_verdict_follows_the_et_clock(self, tmp_path):
+        """동결 가드(F2)의 술어 — ET 날짜의 정규장 종료 후에만 참."""
+        from stockbot.app.runtime.observe_loop import us_session_settled
+        from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+
+        cal = UsTradingCalendar()
+        # 2026-09-15 은 화요일(정규 거래일). ET = UTC-4(EDT).
+        assert us_session_settled(datetime(2026, 9, 15, 14, 0, tzinfo=UTC), cal) is False  # 10:00 ET 장중
+        assert us_session_settled(datetime(2026, 9, 15, 4, 0, tzinfo=UTC), cal) is False   # 00:00 ET 개장 전
+        assert us_session_settled(datetime(2026, 9, 15, 21, 0, tzinfo=UTC), cal) is True   # 17:00 ET 폐장 후
+        assert us_session_settled(datetime(2026, 9, 16, 3, 0, tzinfo=UTC), cal) is True    # 23:00 ET 같은 날 야간
+        assert us_session_settled(datetime(2026, 9, 13, 14, 0, tzinfo=UTC), cal) is True   # 일요일 = 세션 없음

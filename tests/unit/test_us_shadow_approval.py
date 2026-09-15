@@ -150,11 +150,37 @@ def test_analysis_revision_change_invalidates_approval(tmp_path) -> None:
     ) == "exact_us_approval_missing"
 
 
-def test_sizing_change_invalidates_scenario_revision(tmp_path) -> None:
+def test_sizing_ratios_pin_the_revision_but_the_nav_denominator_does_not(tmp_path) -> None:
+    """STR-2: 승인 지문은 사이징 **비율**만 고정한다.
+
+    ``equity_usd`` 는 합산 NAV(손익·환율)의 함수라 매 틱 변한다 — 지문에 넣으면 계획 생산자
+    (``analysis.us_trader_advisor``)와 등록 러너(``app.us_shadow_runner``)의 값이 같을 수 없어
+    전 승인 매니페스트가 상시 identity mismatch 로 무효가 된다. 계획 형상을 실제로 바꾸는
+    리스크 예산 비율·명목 상한은 그대로 지문에 남는다.
+    """
+    candidate = _candidate()
+    seed = match_seed(candidate.candidate_types)
+    assert seed is not None
+    assert "equity_usd" not in UsShadowSizing().identity_fields()
+
+    def _rev(sizing: UsShadowSizing) -> str:
+        return scenario_revision(candidate, seed, sizing, trading_date="2026-07-10")
+
+    base = _rev(UsShadowSizing())
+    assert _rev(UsShadowSizing(equity_usd=4_615.38)) == base       # 분모는 지문 축이 아니다
+    assert _rev(UsShadowSizing(risk_per_trade_pct=1.0)) != base
+    assert _rev(UsShadowSizing(max_position_pct=10.0)) != base
+
+    # 실 게이트에서도 같다: 분모만 다른 identity 는 그대로 승인된다(매니페스트 상시 무효 차단).
     publish_us_shadow_approval(
         [_identity()], state_dir=tmp_path, generated_at=_NOW, source_plan_id="llm-us-plan-1",
         **_LINEAGE,
     )
+    nav_sized = UsShadowApprovalIdentity.from_facts(
+        candidate, seed, _analysis(), UsShadowSizing(equity_usd=4_615.38),
+        trading_date="2026-07-10", valid_until=_EXPIRY,
+    )
+    assert UsShadowApprovalGate(tmp_path).authorize(nav_sized, now=_NOW) is None
 
 
 def test_atr_and_confirmed_swing_change_the_approved_scenario_revision() -> None:

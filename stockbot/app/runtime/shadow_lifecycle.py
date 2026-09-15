@@ -53,6 +53,14 @@ from stockbot.markets.kr.cost_model import (
 )
 from stockbot.markets.kr.kr_tick import round_to_kr_tick
 from stockbot.markets.kr.signals.dart_disclosure import DisclosureAssessment
+from stockbot.portfolio.capital_accounting import (
+    NAV_BASIS_KR_PLUS_US,
+    US_SIDE_ABSENT,
+    ShadowSideTotals,
+    UsSideOverlay,
+    us_side_overlay_krw,
+    us_side_untrusted_overlay,
+)
 from stockbot.position.anticipatory_exit import (
     AnticipatoryParams,
     AnticipatoryState,
@@ -979,6 +987,23 @@ class ShadowBook:
         # 동결과 대칭). None=미확정(다음 게이트 평가 시 동결). 날 롤오버(_rotate_partition)에 None 리셋.
         # D7 영속(같은 날 재시작 시 분모 유지). realized_today_date 에 종속(별도 date 필드 불요).
         self._session_anchor_equity_krw: float | None = None
+        # ── 단일 장부(KR+US)의 US 항 (STR-2) ────────────────────────────────────────
+        # 패스 상단이 US 섀도우 장부를 1회 판독해 KRW 로 환산한 오버레이를 주입한다
+        # (:meth:`apply_us_side`). KR 항은 이 패스 안에서 계속 변하므로 호출마다 라이브로
+        # 재계산하고(한 패스에 N 건을 몰아 넣어 캡을 우회하는 경로 차단), US 항만 얼린다.
+        # 미주입 = ``US_SIDE_ABSENT``(전 항 0 · basis KR_ONLY) = 이 변경 전 거동과 동일.
+        self._us_side: UsSideOverlay = US_SIDE_ABSENT
+        # HWM 의 **US 구성분**(USD). ``_peak_equity_krw`` 는 그 짝인 KR 구성분이고, 판정은 둘 다
+        # 판정 시점 환율로 환산해서 한다 — KRW 합계 하나만 남기면 관측 시점 환율이 굳어 매매
+        # 손익 0 인데도 환율 변동만으로 누적 DD 가 발화한다(US 측 ``peak_kr_krw``/``peak_us_usd``
+        # 쌍과 같은 규약). 구 book 파일(키 부재) = 0.0 = 그 시점 peak 에 US 항이 없었다는 사실.
+        self._peak_us_usd: float = 0.0
+        # 그 **KR 거래일** 첫 판독에서 동결한 US 당일 실현(USD). US 당일항은 ET 자정
+        # (= 13~14시 KST · KR 정규장 한가운데)에 0 으로 롤하므로 라이브 판독을 쓰면 포지션·손익
+        # 변화 없이 같은 KR 세션 안에서 일손실 정지가 스스로 풀린다(US 측
+        # ``freeze_kr_realized_today`` 의 대칭). 동결 대상은 확정된 실현손익뿐 — US 미실현은
+        # 계속 라이브로 재판독한다.
+        self._us_realized_today_usd_frozen: float | None = None
         # F2: (symbol, strategy_id) 복합키(``make_position_key``) → 진행 중 반사실 포지션. 완전청산 시 제거.
         # dedup 은 여전히 symbol 단위(``has_symbol``·오늘 종목당 1) — 복합키는 후속 공존 개방의 substrate.
         self.positions: dict[str, ShadowPosition] = {}
@@ -1183,7 +1208,39 @@ class ShadowBook:
         return None
 
     def _open_risk_committed_krw(self) -> float:
-        """포트폴리오 committed 총-R (R2-b 집계 SSOT — heat gate 와 C3 allocator 미러가 공유):
+        """포트폴리오 committed 총-R (R2-b 집계 SSOT — heat gate 와 C3 allocator 미러가 공유).
+
+        STR-2: **단일 장부**라 US 항(오버레이·KRW 환산)을 같은 합에 더한다 — heat 6% 는 계좌
+        하나의 예산이고 시장별로 따로 두면 합산 노출이 한도의 두 배까지 열린다.
+        """
+        return self._open_risk_kr_krw() + self._us_side.open_risk_krw
+
+    def _gross_committed_kr_krw(self) -> float:
+        """KR 장부의 committed gross notional(원) — 진입 게이트·단일 장부 조립 공통 소스.
+
+        보유 notional(last_seen_price 우선 시가평가·부재 시 entry 폴백 — live
+        ``compute_gross_exposure`` snap→last→avg 폴백 사다리의 근사 미러) + 무장 resting limit
+        notional + 사다리 미체결 leg. core(장기 적립) 보유는 별도 원장이라 여기 없고 게이트가
+        ``_core_committed_krw`` 로 따로 가산한다.
+        """
+        committed = sum(
+            (sp.last_seen_price
+             if sp.last_seen_price is not None and math.isfinite(sp.last_seen_price)
+             else sp.position.entry_price) * sp.position.qty_open
+            for sp in self.positions.values()
+        )
+        committed += sum(pl.limit_price * pl.qty for pl in self.pending_limits.values())
+        # 사다리 미체결 leg 도 gross 약정(과노출 cap bypass 차단 — 과거 MAJOR). positions 에 이미
+        # 잡힌 심볼의 plan 은 그 leg1 notional 을 position 이 담고 있으므로 pending leg(미체결)만 가산.
+        committed += sum(
+            leg.trigger_price * _remaining_leg_qty(sp_plan, leg)
+            for sp_plan in self.plans.values()
+            for leg in sp_plan.plan.pending_legs()
+        )
+        return committed
+
+    def _open_risk_kr_krw(self) -> float:
+        """KR 장부의 committed 총-R:
         보유 per_share_risk*qty_open + 무장 resting limit R + 사다리 미체결 leg R."""
         open_risk = sum(
             sp.position.per_share_risk * sp.position.qty_open
@@ -1214,7 +1271,7 @@ class ShadowBook:
         eq_base = self._nominal_equity
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None
-        eq_now = eq_base + self._realized_net_total_krw + self._unrealized_mark_krw()
+        eq_now = self._single_ledger_equity_krw(eq_base, self._unrealized_mark_krw())
         if not (math.isfinite(eq_now) and eq_now > 0):
             return None
         return eq_now, self._open_risk_committed_krw()
@@ -1338,13 +1395,153 @@ class ShadowBook:
         eq_base = self._nominal_equity
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None
-        eq_now = eq_base + self._realized_net_total_krw + self._unrealized_mark_krw()
-        peak = self._peak_equity_krw
+        eq_now = self._single_ledger_equity_krw(eq_base, self._unrealized_mark_krw())
+        peak = self._peak_restated_krw()
         if peak is None or not math.isfinite(peak) or peak <= 0:
             return None
         if not math.isfinite(eq_now) or eq_now >= peak:
             return 0.0
         return (peak - eq_now) / peak * 100.0
+
+    def _single_ledger_equity_krw(self, eq_base: float, unrealized_krw: float) -> float:
+        """단일 장부 자본(KRW) = KR(명목 + 누적 실현 + 미실현) + US 항(오버레이·KRW 환산).
+
+        STR-2: 분모가 시장마다 따로면 같은 자본에 heat·gross·일손실 한도가 두 벌 생긴다. US 항은
+        패스 상단 오버레이(미주입 = 0.0)라 US 장부가 없으면 이 변경 전과 같은 값이다.
+        """
+        return eq_base + self._realized_net_total_krw + unrealized_krw + self._us_side.equity_krw
+
+    def _peak_fx_rate(self) -> float | None:
+        """HWM 을 **판정 시점 환율로 재평가**할 때 쓸 환율. ``None`` = 재평가 불가(판정 보류).
+
+        US 구성분이 0 이면 환율이 필요 없다(0 × 무엇이든 0) → 1.0 을 돌려 구 거동을 유지한다.
+        US 구성분이 있는데 이 틱에 US 항을 못 읽었거나(장부 부재·신뢰 불가) 환율 없이 만든
+        오버레이(기여 0 인 inert 장부 — ``fx_rate is None``)면 peak 를 현재 환율로 다시 잴 수
+        없다 — 그때는 ``None`` 이고 DD 판정도 peak 갱신도 하지 않는다(옛 환율로 굳은 값을 현재
+        값처럼 쓰지 않는다).
+        """
+        if self._peak_us_usd == 0.0:
+            return 1.0
+        if self._us_side.nav_basis != NAV_BASIS_KR_PLUS_US:
+            return None
+        return self._us_side.fx_rate     # None = 환율 없이 만든 오버레이 → 재평가 불가
+
+    def _peak_restated_krw(self) -> float | None:
+        """HWM(KRW) = KR 구성분 + US 구성분 × 판정 시점 환율. 재평가 불가/미확정이면 ``None``."""
+        peak_kr = self._peak_equity_krw
+        if peak_kr is None:
+            return None
+        fx = self._peak_fx_rate()
+        if fx is None:
+            return None
+        return peak_kr + self._peak_us_usd * fx
+
+    def freeze_us_realized_today(
+        self, us_realized_today_usd: float | None, *, session_settled: bool,
+    ) -> float | None:
+        """그 **KR 거래일**의 US 당일 실현을 동결해 돌려준다(이후 불변). 미동결이면 입력 그대로.
+
+        US 측 :meth:`UsShadowBook.freeze_kr_realized_today` 의 대칭이고, ``session_settled`` 는
+        그쪽 ``_kr_session_settled`` 의 짝이다 — **그 ET 날짜의 정규장이 끝난 뒤**에만 동결한다
+        (safety-audit F2).
+
+        정산 가드가 없으면 두 경로로 거짓 동결이 생긴다:
+          A. KR 날 롤(00:00 KST = 10:00 ET)에 동결이 풀린 직후 첫 패스가 **US 정규장 1.5시간
+             시점의 부분 실현**을 그 KR 날 값으로 굳힌다 → 그날 남은 미 세션의 실현이 KR
+             일손실 축에 영영 안 들어온다.
+          B. ET 자정~09:30(= 14:00~23:30 KST) 사이 첫 기동이 **아직 열리지도 않은** 그 US
+             거래일의 0.0 을 굳힌다 → 지난 밤 손실이 통째로 빠진다.
+        정산 전에는 동결하지 않고 **라이브 판독값을 그대로** 쓴다(다음 패스가 다시 읽는다).
+
+        ``None`` 입력(= US 당일 실현 미확인)은 동결하지 않는다 — 없는 사실을 0 으로 굳히지 않는다.
+        """
+        if (
+            session_settled
+            and self._us_realized_today_usd_frozen is None
+            and us_realized_today_usd is not None
+        ):
+            self._us_realized_today_usd_frozen = us_realized_today_usd
+        if self._us_realized_today_usd_frozen is not None:
+            return self._us_realized_today_usd_frozen
+        return us_realized_today_usd
+
+    def _us_lane_was_observed(self) -> bool:
+        """이 book 이 **US 레인이 실재한다는 것을 이미 관측**했는가(영속 축으로 판정).
+
+        동결값·HWM 의 US 구성분은 US 장부를 정상 판독한 적이 있어야만 생긴다. 둘 중 하나라도
+        있으면 "US 장부 부재"는 첫 가동이 아니라 **사라진 것**이다(safety-audit F4).
+        """
+        return self._us_realized_today_usd_frozen is not None or self._peak_us_usd != 0.0
+
+    def apply_us_side(
+        self,
+        us: ShadowSideTotals | None,
+        *,
+        fx_rate: float | None,
+        now: datetime,
+        session_settled: bool,
+        untrusted_reason: str | None = None,
+    ) -> UsSideOverlay:
+        """패스 상단 1회: 단일 장부의 **US 항**을 이 book 에 주입한다(STR-2). 반환 = 적용된 오버레이.
+
+        경우의 수(전부 정직 표기 — 0 강등 금지):
+          · ``untrusted_reason`` 있음 = US 장부가 있는데 못 믿음 → 그 틱 신규 진입 보류 사유가 된다
+            (``_entry_risk_gate_blocked``). 관리·청산은 무접촉(EXIT-always).
+          · ``us is None`` + **US 레인 미관측** = 진짜 부재(첫 가동·US 레인 미가동) → ``KR_ONLY``.
+          · ``us is None`` + **US 레인 기관측** = 있던 장부가 사라졌다 → untrusted(F4). 여기서
+            ``US_SIDE_ABSENT`` 로 접으면 gross·open risk 가 0 으로 떨어져 **모르는 US 노출 위에**
+            KR 신규 진입이 얹히고, 열려 있던 일손실 정지까지 풀린다.
+          · ``fx_rate`` 미확보 = 환산 불가 → untrusted(US 러너의 ``fx_stale`` 보류와 같은 규율).
+            단 기여가 전 축 0 인 장부(``is_inert``)는 환율이 필요 없으므로 그대로 통과한다(F6).
+          · 정상 = USD 합계 × FX 오버레이. 당일 실현은 **US 정규장 정산 후** 첫 값으로 동결한다.
+
+        ``session_settled`` = 그 ET 날짜의 정규장 종료 여부(판정 소유자 = ``observe_loop`` 의 US
+        판독 seam). :meth:`freeze_us_realized_today` 참조.
+        """
+        self._rotate_partition(now)   # KR 거래일이 바뀌었으면 동결값부터 푼다
+        if untrusted_reason is not None:
+            self._us_side = us_side_untrusted_overlay(untrusted_reason)
+        elif us is None:
+            self._us_side = (
+                us_side_untrusted_overlay(
+                    "US 장부가 사라졌다 — 이 프로세스가 이미 US 레인을 관측했다"
+                )
+                if self._us_lane_was_observed()
+                else US_SIDE_ABSENT
+            )
+        else:
+            try:
+                self._us_side = us_side_overlay_krw(
+                    us,
+                    fx_rate=fx_rate,
+                    realized_today_override=self.freeze_us_realized_today(
+                        us.realized_net_today, session_settled=session_settled,
+                    ),
+                )
+            except ValueError as exc:   # 기여가 있는 장부 + 환율 미확보 = 분모 산출 불가
+                self._us_side = us_side_untrusted_overlay(
+                    f"US 환율 미확보 — 합산 분모 산출 불가({exc})"
+                )
+        return self._us_side
+
+    def kr_side_totals(self) -> ShadowSideTotals | None:
+        """이 book 의 KR 항 라이브 뷰(KRW) — 단일 장부 조립·파리티 대조용.
+
+        ``read_kr_shadow_side``(영속 JSON 판독판)와 **같은 집계 규약**이고 여기가 그 원본이다.
+        명목자본은 싣지 않는다(장부의 속성 — :func:`compose_shadow_nav_krw` 의 ``nominal_krw``).
+        core 슬리브도 포함하지 않는다(게이트가 ``_core_committed_krw`` 로 따로 가산).
+        ``None`` = equity 기반 부재(legacy sizer-less) = 게이트 inert 와 같은 상태.
+        """
+        eq_base = self._nominal_equity
+        if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
+            return None
+        return ShadowSideTotals(
+            realized_net_total=self._realized_net_total_krw,
+            realized_net_today=self._realized_net_today_krw,
+            unrealized=self._unrealized_mark_krw(),
+            gross=self._gross_committed_kr_krw(),
+            open_risk=self._open_risk_kr_krw(),
+        )
 
     def _refresh_capital_halt_axes(self) -> tuple[float | None, str | None]:
         """자본-보존 두 축(일손실·누적DD)을 **재산출**하고 ``_capital_halt_active`` 를 갱신한다.
@@ -1362,7 +1559,10 @@ class ShadowBook:
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None, None
         unrealized = self._unrealized_mark_krw()
-        eq_now = eq_base + self._realized_net_total_krw + unrealized
+        # STR-2: 분모·분자 모두 **단일 장부**(KR + US 오버레이). US 항 미주입이면 0 이라 이
+        # 변경 전과 같은 값이다.
+        eq_now = self._single_ledger_equity_krw(eq_base, unrealized)
+        kr_equity_now = eq_base + self._realized_net_total_krw + unrealized
         # R3-s2 L1: 일손실 분모를 "그 날 첫 평가 시점 eq_now" 로 동결(live tot_evlu_amt 앵커 대칭).
         # 첫 평가 때 캡처 → 장중 realized/unrealized 변동이 분모를 흔들지 않음. eq_now<=0/비유한이면
         # 미확정 유지(live 앵커<=0 inert 동형) → daily 판정 스킵(DD 는 아래 계속).
@@ -1370,8 +1570,17 @@ class ShadowBook:
             self._session_anchor_equity_krw = eq_now
         anchor = self._session_anchor_equity_krw
         daily_block: str | None = None
-        if anchor is not None and math.isfinite(anchor) and anchor > 0:
-            daily_pnl_pct = (self._realized_net_today_krw + unrealized) / anchor * 100.0
+        # US 당일 손익(KRW·동결 실현 + 라이브 미실현). ``None`` = US 당일 실현 **미확인** →
+        # 합산 분자를 만들 수 없으므로 그 틱 daily 판정 자체를 건너뛴다(0 으로 강등하면 "US 손실
+        # 없음"이 되고, 해소 discard 까지 해버리면 어제 판정을 근거 없이 지운다).
+        us_today = self._us_side.today_pnl_krw
+        if (
+            anchor is not None and math.isfinite(anchor) and anchor > 0
+            and us_today is not None
+        ):
+            daily_pnl_pct = (
+                self._realized_net_today_krw + unrealized + us_today
+            ) / anchor * 100.0
             if daily_loss_breached(daily_pnl_pct, self._daily_loss_limit_pct):
                 # R1: record 모드 = 에피소드 기록 후 통과(None)·enforce = 차단(구 거동).
                 daily_block = self._capital_halt_note(
@@ -1383,11 +1592,17 @@ class ShadowBook:
         # R4-b 검수 ④(peak-lag 비대칭 해소): live durable peak 은 MTM equity HWM(order_loop.py:895) —
         # peak 이 realized-only 로 lag 하면 미실현 고점 후 give-back 경로에서 DD 과소(live 보다 느슨).
         # → 평가 시 peak 도 MTM HWM 으로 상승(HWM=단조 상승만·D7 영속은 다음 mutation persist).
+        # STR-2: peak 는 **구성분 쌍**(KR KRW, US USD)으로 들고 비교는 판정 시점 환율로 한다.
+        # 환율 재평가가 불가능한 틱(peak 에 US 항이 있는데 이 틱에 US 를 못 읽음)은 peak 갱신도
+        # DD 판정도 하지 않는다 — 옛 환율로 굳은 값을 현재 값처럼 쓰지 않는다.
+        peak = self._peak_restated_krw()
         if eq_now > 0 and math.isfinite(eq_now) and (
-            self._peak_equity_krw is None or eq_now > self._peak_equity_krw
+            self._peak_equity_krw is None
+            or (peak is not None and eq_now > peak)
         ):
-            self._peak_equity_krw = eq_now
-        peak = self._peak_equity_krw
+            self._peak_equity_krw = kr_equity_now
+            self._peak_us_usd = self._us_side.equity_usd
+            peak = self._peak_restated_krw()
         if peak is not None and math.isfinite(peak) and peak > 0 and eq_now < peak:
             dd_pct = (peak - eq_now) / peak * 100.0
             if cumulative_drawdown_breached(dd_pct, self._cumulative_drawdown_limit_pct):
@@ -1464,26 +1679,19 @@ class ShadowBook:
                 "shadow_book_persist_degraded: "
                 f"consecutive_failures={self.book_persist_consecutive_failures}"
             )
+        # STR-2: US 노출 크기를 **모르는** 상태(장부 손상·환율 미확보)에서는 합산 캡을 판정할 수
+        # 없다 → 그 틱 신규 진입 보류(fail-closed). US 장부 부재(미확인)는 여기 오지 않는다 —
+        # 그때는 KR_ONLY 로 정직 표기하고 KR 항만으로 판정한다(상시 정지가 되는 경로가 아니다).
+        if self._us_side.untrusted_reason is not None:
+            return f"us exposure unknown — {self._us_side.untrusted_reason}"
         eq_now, _daily_block = self._refresh_capital_halt_axes()
         if eq_now is None:
             return None
         if _daily_block is not None:
             return _daily_block
         if eq_now > 0 and math.isfinite(entry_notional_krw):
-            committed = sum(
-                (sp.last_seen_price
-                 if sp.last_seen_price is not None and math.isfinite(sp.last_seen_price)
-                 else sp.position.entry_price) * sp.position.qty_open
-                for sp in self.positions.values()
-            )
-            committed += sum(pl.limit_price * pl.qty for pl in self.pending_limits.values())
-            # 사다리 미체결 leg 도 gross 약정(과노출 cap bypass 차단 — 과거 MAJOR). positions 에 이미
-            # 잡힌 심볼의 plan 은 그 leg1 notional 을 position 이 담고 있으므로 pending leg(미체결)만 가산.
-            committed += sum(
-                leg.trigger_price * _remaining_leg_qty(sp_plan, leg)
-                for sp_plan in self.plans.values()
-                for leg in sp_plan.plan.pending_legs()
-            )
+            # STR-2: 단일 장부 gross = KR 약정 + US 약정(오버레이·KRW). US 미주입이면 0.
+            committed = self._gross_committed_kr_krw() + self._us_side.gross_krw
             # KP-3d: **core(장기 적립) 보유도 같은 자본을 점유한다**. core 는 별도 원장에 살지만
             # ``eq_now`` 분모는 이미 그 미실현을 담고 있어(자본곡선 규약), core 를 committed 에서
             # 빼면 단타 gross 가 core 몫만큼 과소 계상돼 **합산 노출이 캡을 넘는다**(적대검수 재현:
@@ -3968,6 +4176,8 @@ class ShadowBook:
             # 재산출이 새 날 기준으로 다시 판정한다(어제 breach 가 오늘 회수를 끌고 오지 않게).
             self._capital_halt_active.discard("daily_loss")
             self._clear_review_agenda("daily_loss")
+            # STR-2: US 당일 실현 동결도 KR 거래일 축에서 푼다(다음 판독이 새 날 값을 동결).
+            self._us_realized_today_usd_frozen = None
         if date == self._session_date:
             return
         self._session_date = date
@@ -4151,9 +4361,14 @@ class ShadowBook:
                     "realized_net_total_krw": self._realized_net_total_krw,
                     "realized_net_today_krw": self._realized_net_today_krw,
                     "realized_today_date": self._realized_today_date,
+                    # STR-2: HWM 은 구성분 쌍으로 영속한다(KR KRW · US USD). 합계 하나만 남기면
+                    # 관측 시점 환율이 굳어 환율 변동만으로 누적 DD 가 발화한다.
                     "peak_equity_krw": self._peak_equity_krw,
+                    "peak_us_usd": self._peak_us_usd,
                     # R3-s2 L1: 같은 날 재시작 시 일손실 분모 유지(다음날은 _rotate_partition 이 None 리셋).
                     "session_anchor_equity_krw": self._session_anchor_equity_krw,
+                    # STR-2: 이 KR 거래일의 US 당일 실현 동결값(재시작 후에도 같은 분자 유지).
+                    "us_realized_today_usd_frozen": self._us_realized_today_usd_frozen,
                     # R1: would-have-halted 에피소드(측정·D7 영속 — 분포가 live 한도 캘리브레이션 원천).
                     "capital_halt_episodes": self.capital_halt_episodes,
                     # STR-15: 지금 breach 중인 kind. 재기동 직후 첫 재산출 전까지 일손실 정지 상태가
@@ -4588,6 +4803,35 @@ class ShadowBook:
                 self._realized_today_date = str(_td) if _td is not None else None
                 if _pk is not None:
                     self._peak_equity_krw = _pk
+                # ── STR-2 승계 규약: KR 측 앵커·HWM 은 **버리지 않는다** ──────────────
+                # ``peak_equity_krw``·``session_anchor_equity_krw`` 는 이 변경 전에도 "명목 +
+                # KR 실현 + KR 미실현"이었고 지금은 같은 값이 **NAV 의 KR 구성분**으로 읽힌다 —
+                # 정의가 바뀌지 않았으므로 승계가 정직하다(US 측은 자기 명목자본 100k USD 가
+                # 사라져 기준이 바뀌었고, 그래서 그쪽만 ``_migrate_nav_basis`` 로 재시딩한다).
+                # 승계 후 US 손익이 eq_now 에 더해지면 그만큼 DD 가 커지는데 그것은 **실제 손실**
+                # 이지 기준 불일치가 아니다.
+                # 새 필드 2종의 부재(= 구 book 파일) 시딩:
+                #   · ``peak_us_usd``  → 0.0  : 그 peak 가 섰을 때 US 항이 없었다는 사실. peak
+                #     재평가(``_peak_restated_krw``)는 0 x 환율 = 0 이라 구 거동과 동일하고,
+                #     다음 관측에서 US 항이 들어오면 HWM 이 쌍으로 다시 선다.
+                #   · ``us_realized_today_usd_frozen`` → None : 동결 **미확인**(0 이 아니다 —
+                #     0 은 "오늘 US 실현 0"이라는 없는 사실이다). 그 KR 거래일 첫 판독이 동결한다.
+                _pk_us = equity.get("peak_us_usd")
+                self._peak_us_usd = (
+                    float(_pk_us)
+                    if isinstance(_pk_us, (int, float))
+                    and not isinstance(_pk_us, bool)
+                    and math.isfinite(float(_pk_us))
+                    else 0.0
+                )
+                _us_tod = equity.get("us_realized_today_usd_frozen")
+                self._us_realized_today_usd_frozen = (
+                    float(_us_tod)
+                    if isinstance(_us_tod, (int, float))
+                    and not isinstance(_us_tod, bool)
+                    and math.isfinite(float(_us_tod))
+                    else None
+                )
                 self._session_anchor_equity_krw = _anchor
                 # R1: would-have-halted 에피소드 복원(구 book 부재 = 빈 리스트·행 단위 방어).
                 _eps = equity.get("capital_halt_episodes")

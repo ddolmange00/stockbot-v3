@@ -28,8 +28,8 @@
 | 장부 | **단일 장부 1개**. 자본 칸막이 없음. CORE 별도 원장·3슬리브 예산은 폐지 | 대표님 결정 2026-09-14("퍼센트 나눠서 그 안에서만 놀게 하면 기회비용 손실") |
 | 자본 SSOT | 토스 실계좌 예수금 + 보유 평가액, 원화 환산 통합 NAV. 일별 GET 샘플(`toss_pnl_samples`) [코드] · 일 1회 `capital_snapshot.v1`(NAV = 예수금 + USD 예수금 환산 + 보유 평가) + 명목자본 괴리 `/api/capital` [코드 STR-1] | shadow 명목자본(현 2,000만원 자본곡선)은 **그대로 사이징 분모**다(대표님 2026-09-15). 실계좌 NAV 는 읽기·표시·대조 전용 → 교체는 PLAN STR-1 잔여 |
 | 입금 사건 | 예수금이 매매 외 사유로 증가 → `CAPITAL_DEPOSIT` 원장 1건. 분배 규칙 없음(단일 장부라 그냥 가용 현금). **입금·출금은 자본곡선·고점(HWM)·P&L 에서 flow-adjusted(시간가중)** — 적립금이 수익으로 잡혀 DD 가 낮아지는 오류 금지. [코드 = 원장까지. 전일 스냅샷 대비 순입금(결제일 기준 매매 정산 차감)으로 `CAPITAL_DEPOSIT`/`CAPITAL_WITHDRAWAL` 1건, 결제일 결측이면 판정 보류. **자본곡선 flow 조정은 미구현** → STR-1 잔여] | 대표님 "월에 적립식으로" |
-| 현행 코드와의 차이 | KR = KRW equity·heat 6%, US = 별도 USD equity·open risk 2% [코드 order_loop·us_order_runner]. 통합 NAV·단일 heat 는 STR-2 로 배선 | 배선 전까지 두 축 합산 리스크가 6% 를 넘을 수 있음 → 그 전엔 US open risk 2% 를 KR heat 에서 선차감 |
-| 시장 배분 | KR:US = **7:3 목표**, 밴드 KR 55~85%. 한쪽에 기회가 없으면 다른 쪽이 씀. 밴드 이탈은 신규 진입 사이징 곱수 0.5 로만 교정(강제 매도 없음) | 대표님 승인 7:3 · 밴드는 [prior] |
+| 섀도우 단일 분모 | 명목자본 1개(2,000만원) + KR 손익 + US 손익(×FX) = 합산 NAV(KRW). **KR 진입 게이트와 US 등록 게이트가 같은 분모·같은 판정식**(gross 100% · heat 6% · 일손실 2% · DD 8% 경고)을 쓴다 [코드 STR-2: `portfolio/capital_accounting.compose_shadow_nav_krw`(`nominal_krw` + 시장별 손익·노출) · KR = `shadow_lifecycle.apply_us_side` 오버레이(패스 상단 1회, `observe_loop.make_us_side_source`) · US = `us_shadow_runner` 의 `UsEntryRiskGate`. HWM 은 구성분 쌍(KR KRW, US USD)으로 영속해 판정 시점 환율로 재평가 · 상대 시장의 당일 실현은 자기 거래일 첫 판독값으로 동결 · 한쪽 장부 판독 불가/환율 미확보 = 그 틱 신규 진입 보류] | 자본이 하나인데 한도가 둘이면 합산 노출이 캡의 두 배까지 열린다 |
+| 시장 배분 | KR:US = **7:3 목표**, 밴드 KR 55~85%. 한쪽에 기회가 없으면 다른 쪽이 씀. 밴드 이탈은 신규 진입 사이징 곱수 0.5 로만 교정(강제 매도 없음) | 대표님 승인 7:3 · 밴드는 [prior]. [코드 = **목표 비율만**: US 사이징 분모 = 합산 NAV × 30% ÷ FX(`capital_accounting.us_sizing_equity_usd`), 시장별 고정 명목자본 env 삭제. **밴드 이탈 곱수(`market_band`)는 생산자 미배선** → STR-2 잔여] |
 | 현금 | 운영 버퍼(다음 주 예상 진입 예산)만 남기고 가동. dry powder 보유 금지(AQR Hold-the-Dip 196변형 유의 0) [C] | 대표님 "남는 금액 너무 많아지면 기회비용" |
 | 레버리지 | 1.0 고정. 신용·미수 0 | 버핏 1.64배 전제 3개(음의 조달비용·콜 불가·영구자본) 전부 부재 [C] |
 | 지평 태그 | 포지션마다 `SWING`(1일~수주) 또는 `ACCUMULATE`(수개월, 가치·우량주 모아가기). 자본은 안 나누고 **청산 규칙만** 다르다(§7) | 지평별 성과 분리 측정 필요 |
@@ -218,7 +218,7 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 |---|---|---|---|---|
 | KR 외국인·기관 일별 순매수 | 소형주 매집 흔적 → 다음 5~21일 초과수익 | HIDDEN_GEM ③·SUPPLY_LEADER·kr_flow 스케일러 | LIVE(KIS) | **[U]** 종목 단면 예측력 심사 논문 없음 → 리플레이 rank-IC 12개월 t≥2 (PLAN DAT-1) |
 | KR 공매도 순보유잔고 | 저잔고+고거래 롱 프리미엄 · 급증은 가격발견(추세역행) | SHORT_SQUEEZE·롱 필터 | LIVE(MDC 인박스, T+2) | US 근거 [C], KR 단면 [U] |
-| KR 신용잔고 | 반대매매 압력 → 하방 꼬리 | 리스크 스케일러 | 미배선(KIS TR 보유) | PLAN DAT-3, 실증 [U] |
+| KR 신용잔고 | 반대매매 압력 → 하방 꼬리 | 리스크 스케일러 | [코드] `strategies.signals.enrich.flow:enrich_credit_balance` → 태그 `CREDIT_BALANCE_DROP`(가중 0) | PLAN DAT-3, 실증 [U] |
 | DART 자사주 취득·내부자 거래 | 직접취득+내부자 증가 → 6~12개월 초과수익 | HIDDEN_GEM ③·ACCUMULATE 물타기 예외 B | LIVE(dart_client) | [C] KCMI. 목적 필터(인센티브 제외) 필수. **가용 시각**: provider 가 접수일만 저장해 당일 00:00 으로 stamp [코드 dart_client] → `available_at ≤ decision_at` 필터 도입, 시각 없는 당일 공시는 다음 세션부터 사용(DAT-11) |
 | KR 실적·추정치 | SUE 프리미엄·추정 상향 → PEAD | EARNINGS_SURPRISE_DRIFT·품질 ① | LIVE(kr_earnings_calendar 추정 라벨) | CJL 1996 US [C], KR [U] |
 | 수출입 동향(관세청·MOTIE) | 품목 수출 → 섹터 지수 선행 | 채점표 ⑤ 보조 배점만 | LIVE(관세청 4서비스) | PLAN DAT-4 PIT 백테스트 전 가중 0 |

@@ -42,7 +42,7 @@ _BAND_STEM = "us_band_transitions"
 _BAND_SCHEMA = "us_band_transition.v1"
 _INTENT_ABORT = "ABORT"
 _INTENT_WAIT = "WAIT"
-#: ``stockbot/app/us_shadow_runner.py`` US_SHADOW_BOOK_FILENAME.
+#: ``stockbot/shared/us_paths.py`` US_SHADOW_BOOK_FILENAME.
 _BOOK_FILENAME = "us_shadow_book.json"
 #: ``stockbot/entry/us_entry_band.py`` US_BAND_STATES(대기 leg 상태 어휘).
 US_BAND_STATES = ("WATCH", "IN_BAND", "TRIGGERED", "ABORTED")

@@ -7,7 +7,7 @@
 
 | 파일 | 진입점 | 소비자 |
 |---|---|---|
-| `capital_accounting.py` | `compute_gross_exposure()`·`GrossExposure` · **단일 장부 NAV**: `read_kr_shadow_side()`·`compose_shadow_nav_krw()`·`ShadowSideTotals`·`ShadowNavView`·`NAV_BASIS_*` | `app.runtime.order_loop`·`app.us_shadow_runner` |
+| `capital_accounting.py` | `compute_gross_exposure()`·`GrossExposure` · **단일 장부 NAV**: `read_kr_shadow_side()`·`read_us_shadow_side()`·`compose_shadow_nav_krw()`·`us_side_overlay_krw()`·`us_sizing_equity_usd()`·`ShadowSideTotals`·`ShadowNavView`·`UsSideOverlay`·`NAV_BASIS_*`·`US_TARGET_ALLOCATION_FRAC` | `app.runtime.order_loop`·`app.runtime.observe_loop`·`app.us_shadow_runner` |
 | `equity_curve.py` | `build_equity_point()`·`load_equity_curve()`·`write_equity_curve()`·`EquityCurveLedger`·`reconcile_realized_totals()`·`journal_realized_net_total()` | app·surface·analysis·scripts |
 
 ## 2. 리밸런스·편입
@@ -43,7 +43,10 @@
 - **단일 writer**: 편입/재목표/제거는 typed job 으로 제출되고 워커 한 프로세스만 원장에 적용한다(`portfolio_admission_jobs`·`us_portfolio`).
 - **모드 파티션**: 장부·자본곡선 경로는 전부 `mode` 키워드를 요구한다(`core_book_path(..., mode=)` 등) — shadow/live 원장이 섞이지 않는다.
 - **US 현금 hard gate**: 체결이 현금을 차감하는 fundable 장부(`UsCashLedger`)를 통과해야 한다.
-- **단일 장부 분모는 KRW·읽기 전용**: `read_kr_shadow_side()` 는 KR 섀도우 장부 JSON 을 직접 판독하고(portfolio 층은 app 을 import 하지 않는다) 파일 부재·손상을 `None`(미확인)으로 돌려준다 — 0 강등 금지. `compose_shadow_nav_krw()` 는 KR(KRW)+US(USD×FX)를 합산하며 KR 미확인이면 `nav_basis=US_ONLY` 로 KR 항을 **제외**한다(분모가 줄어 게이트가 더 빡빡해지는 보수 방향). 환율 비유한/<=0 은 fail-loud(1.0 대체 금지).
+- **단일 장부 분모는 KRW·읽기 전용·양방향**: `read_kr_shadow_side()`/`read_us_shadow_side()` 가 각 시장의 섀도우 장부 JSON 을 직접 판독하고(portfolio 층은 app 을 import 하지 않는다) 파일 부재는 `None`(미확인)으로 돌려준다 — 0 강등 금지. 판독 불가·구조 파손은 `KrSideUntrusted`/`UsSideUntrusted` 로 fail-loud 하고 호출자가 그 틱 신규 진입을 보류한다.
+- **명목자본은 장부의 속성**: `compose_shadow_nav_krw(nominal_krw=…)` 가 직접 받는다(시장 항에는 손익·노출만). 시장마다 명목자본을 들려주면 그 합이 곧 자본 칸막이가 되고, 한쪽 장부를 못 읽는 순간 분모가 0 이 된다. 미확인 쪽은 `nav_basis=US_ONLY`/`KR_ONLY` 로 **그 시장 항만** 제외한다. 환율 비유한/<=0 은 fail-loud(1.0 대체 금지).
+- **US 사이징 분모**: `us_sizing_equity_usd(nav_krw, fx)` = `nav × US_TARGET_ALLOCATION_FRAC(0.30) ÷ FX`(`STRATEGY.md` §1 KR:US 7:3). 고정 명목자본 env 없음 — 산출 불가면 등록 보류(폴백 금지).
+- **KR 게이트의 US 항**: `us_side_overlay_krw()` 가 US 합계를 KRW 로 환산한 오버레이를 만들고 `ShadowBook.apply_us_side()` 가 패스당 1회 받는다. KR 항은 패스 안에서 변하므로 게이트가 호출마다 라이브로 재계산한다(한 패스에 몰아 넣어 캡을 우회하는 경로 차단).
 - `regime_plan` 은 ADVISORY_ONLY — 판정을 소비해 배합을 제시할 뿐 진입을 강제하지 않는다.
 
 ## 6. 상태 파일·원장 (`stockbot/shared/paths.py`)

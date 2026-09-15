@@ -1,4 +1,4 @@
-"""S12-a2 분석 워커 EOD 배치 슬롯(cohort·review·digest·improvement) 배선 계약.
+"""S12-a2 분석 워커 EOD 배치 슬롯(cohort·review·digest·improvement·완결성) 배선 계약.
 
 S12-a 가 verdict 를 워커 슬롯으로 옮긴 뒤에도 같은 클래스의 배치 4종은 여전히 macOS launchd
 plist(``scripts/launchd/*.plist``)에만 걸려 있어 Windows 운영에서 **한 번도 돌지 않았다** —
@@ -17,6 +17,9 @@ plist(``scripts/launchd/*.plist``)에만 걸려 있어 Windows 운영에서 **�
      in-process 로 부르면 워커 메인 스레드와 다른 슬롯의 HTTP 를 인질로 잡는다.
   ⑥ 산출 경로는 데스크가 읽는 것과 **같은 해석**(worker_dirs)으로 넘긴다 — 리포트가 리더가
      보지 않는 자리에 떨어지면 배선이 아니다.
+  ⑦ DAT-0 완결성 리포트는 **시장별 2배치**다(KR 16:50 · US 22:00). 두 시장은 데이터 루트가
+     달라(`data/observe` vs `data/us/observe`) 한 배치로 합치면 US 전 축이 거짓 결손으로 난다.
+     US 슬롯이 21:00~21:45 US 프리마켓 스캔 **뒤**인 이유도 같다(그 산출을 읽어야 한다).
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ _AFTER_1640 = datetime(2026, 9, 4, 7, 45, tzinfo=UTC)    # 16:45 KST — 전 슬
 _AFTER_0300 = datetime(2026, 9, 3, 18, 30, tzinfo=UTC)   # 2026-09-04 03:30 KST
 _BEFORE_0300 = datetime(2026, 9, 3, 17, 30, tzinfo=UTC)  # 2026-09-04 02:30 KST
 _SATURDAY = datetime(2026, 9, 5, 7, 45, tzinfo=UTC)      # 2026-09-05 16:45 KST
+_AFTER_2200 = datetime(2026, 9, 4, 13, 30, tzinfo=UTC)   # 2026-09-04 22:30 KST
 
 
 def _worker_module():
@@ -98,15 +102,17 @@ def _stamp_verdict(observe: Path, date_str: str = _DATE) -> None:
 # --- 배치 목록/설정 계약 -------------------------------------------------------
 
 def test_every_launchd_batch_has_a_worker_slot_in_schedule_order():
-    """plist 4종 + verdict 가 전부 슬롯이고, 순회 순서 = 슬롯 시각 오름차순(선행 의존 순서)."""
+    """plist 4종 + verdict + 완결성 2종이 전부 슬롯이고, 순회 순서 = 슬롯 시각 오름차순."""
     worker = _worker_module()
     keys = [batch.key for batch in worker._EOD_BATCHES]
     assert keys == [
         "eod_cohort", "eod_verdict", "eod_review", "daily_digest", "eod_improvement",
+        "data_completeness_kr", "data_completeness_us",
     ]
     priors = [batch.slot_prior for batch in worker._EOD_BATCHES]
     assert priors == sorted(priors)
-    assert priors == [(3, 0), (16, 0), (16, 10), (16, 20), (16, 40)]  # plist 승계
+    # 앞 다섯은 plist 승계, 뒤 둘은 DAT-0(KR 장마감 배치 뒤 · US 프리마켓 스캔 뒤).
+    assert priors == [(3, 0), (16, 0), (16, 10), (16, 20), (16, 40), (16, 50), (22, 0)]
     # 스탬프 파일이 겹치면 한 배치가 다른 배치의 하루를 먹는다.
     assert len({batch.key for batch in worker._EOD_BATCHES}) == len(keys)
     for batch in worker._EOD_BATCHES:
@@ -429,9 +435,14 @@ def test_improvement_is_never_imported_or_called_in_process():
         and node.args
         and isinstance(node.args[0], ast.Constant)
     }
+    # in-process 로 적재해도 되는 래퍼 목록(improvement 만 제외 — 그 래퍼의 실행 상한이
+    # 프로세스 전역 수단이라 워커 메인 스레드를 인질로 잡는다). 완결성 래퍼는 디스크 판독만
+    # 하고 네트워크·전역 타임아웃이 0 이라 in-process 로 둔다.
     assert loaded_stems == {
         "run_eod_verdict", "run_eod_cohort", "run_eod_review", "run_daily_digest",
+        "run_data_completeness",
     }
+    assert "run_eod_improvement" not in loaded_stems
 
 
 # --- 데몬 배선 ----------------------------------------------------------------
@@ -477,3 +488,63 @@ def test_digest_env_defaults_to_the_trader_env_when_present(monkeypatch, tmp_pat
     (tmp_path / "env").mkdir()
     (tmp_path / "env" / "trade.env").write_text("# fixture\n", encoding="utf-8")
     assert worker._daily_digest_env_file() == str(tmp_path / "env" / "trade.env")
+
+
+# --- DAT-0 완결성(KR/US 2배치) -------------------------------------------------
+
+def test_data_completeness_runs_once_per_market_with_the_market_argument(monkeypatch, tmp_path):
+    """⑦ 두 배치가 **각자 market 인자**로 같은 래퍼를 부른다 — 한 배치로 합치면 US 가 거짓 결손."""
+    worker = _worker_module()
+    _wire(worker, monkeypatch, tmp_path)
+    calls = _fake_wrapper(worker, monkeypatch, "_data_completeness_module")
+
+    assert worker._run_eod_batch_once(worker._DATA_COMPLETENESS_KR_BATCH, now=_AFTER_2200)
+    assert worker._run_eod_batch_once(worker._DATA_COMPLETENESS_US_BATCH, now=_AFTER_2200)
+    assert calls == [["--market", "KR"], ["--market", "US"]]
+    # ``--date`` 를 주지 않는다: 이 배치는 특정 하루가 아니라 최근 N 거래일 창을 재는 측정이다.
+    assert all("--date" not in argv for argv in calls)
+
+
+def test_data_completeness_us_slot_is_after_the_us_premarket_scan(monkeypatch, tmp_path):
+    """US 배치가 21:00~21:45 스캔 전에 돌면 그날 US 후보를 못 읽는다(빈 창 = 거짓 결손)."""
+    worker = _worker_module()
+    _wire(worker, monkeypatch, tmp_path)
+    calls = _fake_wrapper(worker, monkeypatch, "_data_completeness_module")
+    # 21:30 KST = US 스캔 진행 중 — 아직 슬롯 아님.
+    assert not worker._run_eod_batch_once(
+        worker._DATA_COMPLETENESS_US_BATCH,
+        now=datetime(2026, 9, 4, 12, 30, tzinfo=UTC),
+    )
+    assert calls == []
+    assert worker._DATA_COMPLETENESS_US_BATCH.slot_prior == (22, 0)
+
+
+def test_data_completeness_summary_passes_through_the_written_report(monkeypatch, tmp_path):
+    """요약은 리포트를 직독한다 — 워커가 결손 수를 재계산하지 않는다(판정 SSOT 1곳)."""
+    worker = _worker_module()
+    _wire(worker, monkeypatch, tmp_path)
+    learning = tmp_path / "learning"
+    monkeypatch.setattr(worker, "resolve_learning_dir", lambda _s: learning)
+    root = learning / worker.DATA_COMPLETENESS_DIRNAME
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "KR_2026-09-04.json").write_text(json.dumps({
+        "window": {"sessions_observed": ["2026-09-03", "2026-09-04"]},
+        "summary": {"total_axes": 96, "gaps": 79, "actionable": 54},
+    }), encoding="utf-8")
+
+    summary, line = worker._DATA_COMPLETENESS_KR_BATCH.summary_fn(_DATE)
+    assert summary["total_axes"] == 96
+    assert summary["gaps"] == 79
+    assert summary["actionable"] == 54
+    assert summary["sessions_observed"] == ["2026-09-03", "2026-09-04"]
+    assert "결손 79" in line
+
+
+def test_data_completeness_summary_is_honest_when_the_report_is_absent(monkeypatch, tmp_path):
+    """리포트가 없으면 0 이 아니라 None — '결손 0' 으로 위장하지 않는다."""
+    worker = _worker_module()
+    _wire(worker, monkeypatch, tmp_path)
+    monkeypatch.setattr(worker, "resolve_learning_dir", lambda _s: tmp_path / "absent")
+    summary, _line = worker._DATA_COMPLETENESS_KR_BATCH.summary_fn(_DATE)
+    assert summary["total_axes"] is None
+    assert summary["gaps"] is None

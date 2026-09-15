@@ -1680,10 +1680,11 @@ class _UsShadowPlanScheduler:
                         or US_DATA_OBSERVE_DIR
                     ),
                     now=datetime.now(UTC),
+                    # STR-2: 승인 지문의 사이징 축은 **비율 2개**뿐이다(equity 는 합산 NAV
+                    # 함수라 지문에서 제외 — UsShadowSizing.identity_fields). 여기서 분모를
+                    # 읽지 않는 이유 = 이 생산자는 계획을 투영만 하고 사이징 분모는 등록 러너가
+                    # 그 틱의 NAV 에서 만든다(구 env US_SHADOW_EQUITY_USD 는 삭제됨).
                     sizing=UsShadowSizing(
-                        equity_usd=self._settings.get_float(
-                            "US_SHADOW_EQUITY_USD", 100_000.0
-                        ),
                         risk_per_trade_pct=self._settings.get_float(
                             "US_SHADOW_RISK_PCT", 0.5
                         ),

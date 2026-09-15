@@ -55,7 +55,7 @@
 | 대상 | 경로 함수(`stockbot/shared/paths.py`) |
 |---|---|
 | KR shadow 장부 | `shadow_book_path()` · 비교팔 `shadow_comparison_book_dir()` |
-| US shadow 장부 | `stockbot/app/us_shadow_runner.py` 가 `US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"` 을 state 루트 아래로 주입 |
+| US shadow 장부 | `stockbot/shared/us_paths.py` `US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"` 을 러너가 state 루트 아래로 주입(KR observe 패스도 같은 상수로 **판독**) |
 | 런타임 주문·포지션 상태 | `../position/position_store.py` `RuntimeStateStore` → `<state_dir>/runtime_state.json` |
 | 체결·전이 저널 | `../learning/exit_attribution/journal_writer.py` |
 

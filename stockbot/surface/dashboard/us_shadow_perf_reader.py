@@ -72,7 +72,7 @@ from stockbot.strategies.us_catalog import (
 # 끌어오지 않고 값만 미러 — env US_DASHBOARD_LEDGER_DIR / US_DASHBOARD_STATE_DIR 오버라이드).
 DEFAULT_US_LEDGER_DIR = "data/us/ledger"
 DEFAULT_US_STATE_DIR = "data/us/state"
-# stockbot/app/us_shadow_runner.py US_SHADOW_BOOK_FILENAME 와 동일 리터럴.
+# stockbot/shared/us_paths.py US_SHADOW_BOOK_FILENAME 와 동일 리터럴.
 _US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"
 # 비교군(LLM 증분가치 대조) book 루트 — us_shadow_runner 의 comparison arm 파티션과 동일 리터럴.
 # 본장부와 분리 노출한다: "봇이 고른 보유"와 "규칙 적격 전체가 들었을 보유"를 섞으면 owner 가

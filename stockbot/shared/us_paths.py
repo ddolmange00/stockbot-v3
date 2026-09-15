@@ -16,3 +16,8 @@ US_DATA_STATE_DIR = "data/us/state"        # crash-only 상태(포지션·큐·k
 US_DATA_LEDGER_DIR = "data/us/ledger"      # 원장·주문 저널(U5)
 US_DATA_LEARNING_DIR = "data/us/learning"  # 측정·cohort·verdict(U4+)
 US_DATA_OBSERVE_DIR = "data/us/observe"    # 스캔 산출·후보·export(U3+)
+
+# US 섀도우 장부 파일명. 소비자가 둘이다 — 쓰는 쪽(``app.us_shadow_runner``)과 **읽는 쪽**
+# (``app.runtime.observe_loop`` 의 단일 장부 US 항, STR-2). 러너 모듈에 두면 KR 진입 경로가
+# 무거운 러너(KIS 클라이언트·캘린더)를 import 해야 하므로 경로 SSOT 인 여기가 그 집이다.
+US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"

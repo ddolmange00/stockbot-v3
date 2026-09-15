@@ -61,6 +61,7 @@ Binance/Hyperliquid 는 저장소에 선례가 없어 이 모듈이 1차 구현�
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -252,6 +253,94 @@ def fetch_yahoo_quotes(symbols: tuple[tuple[str, str], ...]) -> list[dict[str, A
                 "market_time_utc": _epoch_seconds_to_iso(meta.get("regularMarketTime")),
             })
     return rows
+
+
+# ── USD/KRW 단일 판독기(단일 장부 NAV 의 환산 축) ─────────────────────────────────────
+# 소비자가 둘이다: ``app.us_shadow_runner``(US 등록 게이트)와 ``app.runtime.observe_loop``
+# (KR 진입 게이트의 US 항). 두 프로세스가 같은 캐시 규약·같은 stale 기준을 써야 같은 (장부, FX)
+# 입력에서 같은 NAV 가 나온다 — 러너 안에 두면 KR 코어가 그것을 부를 수 없어 사본이 생긴다.
+#: 조회 TTL(초) — 야간 축과 같은 90s 예의. 캐시는 프로세스 전역이고 마지막 성공값·그 값의
+#: 거래소 시각(``as_of``)을 보존한다(조회 1회 실패로 게이트가 꺼지지 않게).
+USDKRW_TTL_SEC = 90.0
+#: ``as_of`` 나이 상한. 금요일 종가가 월요일 장중까지 살아 있으면 그건 "현재 환율"이 아니다 —
+#: 6시간을 넘으면 stale 로 보고 호출자가 판정 자체를 보류한다(옛 값을 방금 값으로 위장 금지).
+USDKRW_MAX_AGE_SEC = 6 * 3600.0
+@dataclass(frozen=True)
+class _UsdKrwCache:
+    """마지막 성공 판독 1건. **불변 스냅샷**이라 세 필드가 따로 놀 수 없다(safety-audit F10).
+
+    구 구현은 모듈 전역 dict 를 ``update`` 로 3키 갱신하고 소비자가 키별로 다시 읽어, 러너
+    스레드와 관측 패스가 같은 캐시를 볼 때 ``rate`` 는 새 값·``as_of`` 는 옛 값인 찰나가
+    존재했다(= 낡음 판정이 뒤집혀 stale 환율이 유효로 통과). 한 번에 대입하는 객체면 읽는 쪽이
+    항상 정합한 쌍을 본다.
+    """
+
+    at_mono: float | None = None
+    rate: float | None = None
+    as_of: str | None = None
+
+
+_usdkrw_cache = _UsdKrwCache()
+
+
+def usdkrw_from_rows(rows: Any) -> tuple[float | None, str | None]:
+    """``fetch_yahoo_quotes`` 출력에서 ``KRW=X`` 행 추출 → ``(환율, 거래소 최종 체결시각)``.
+
+    유한 > 0 이 아니면 ``(None, None)`` — 0/음수/NaN 을 환율로 쓰면 NAV 가 통째로 날조된다.
+    """
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, Mapping) or row.get("symbol") != USDKRW_YAHOO_SYMBOL:
+            continue
+        rate = row.get("current")
+        if isinstance(rate, (int, float)) and not isinstance(rate, bool):
+            value = float(rate)
+            if math.isfinite(value) and value > 0.0:
+                as_of = row.get("market_time_utc")
+                return value, (as_of if isinstance(as_of, str) and as_of else None)
+    return None, None
+
+
+def usdkrw_age_sec(as_of: str | None, now: datetime) -> float | None:
+    """``as_of``(ISO UTC) 기준 나이(초). 파싱 불가/부재 = ``None``(= 나이 미확인 → stale 취급)."""
+    if not as_of:
+        return None
+    try:
+        moment = datetime.fromisoformat(as_of)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return (now - moment).total_seconds()
+
+
+def usdkrw_quote(now: datetime) -> tuple[float | None, str | None]:
+    """USD/KRW 현재 환율 + ``as_of``. TTL 90s 캐시 · 조회 실패 시 마지막 성공값 유지.
+
+    반환 ``(None, as_of)`` = 이 틱에 쓸 수 있는 환율이 없다(부재 또는 ``as_of`` 6시간 초과).
+    ``as_of`` 는 사유 표기용으로 그대로 돌려준다(무엇이 낡았는지 요약에 남는다).
+    """
+    global _usdkrw_cache
+
+    cached = _usdkrw_cache
+    at_mono = cached.at_mono
+    if at_mono is None or (time.monotonic() - at_mono) >= USDKRW_TTL_SEC:
+        try:
+            rows = fetch_yahoo_quotes(((USDKRW_YAHOO_SYMBOL, "USD/KRW"),))
+        except Exception as exc:   # 조회 실패는 마지막 성공값을 남긴다(다음 틱 재시도)
+            log.warning("usdkrw_quote_failed — 마지막 값 유지: %s", repr(exc)[:200])
+            rows = []
+        rate, as_of = usdkrw_from_rows(rows)
+        if rate is not None:
+            # 세 필드를 **한 번에** 교체한다(부분 갱신 찰나 없음).
+            cached = _UsdKrwCache(at_mono=time.monotonic(), rate=rate, as_of=as_of)
+            _usdkrw_cache = cached
+    rate, as_of = cached.rate, cached.as_of
+    if rate is None:
+        return None, as_of
+    age = usdkrw_age_sec(as_of, now)
+    if age is None or age > USDKRW_MAX_AGE_SEC:
+        return None, as_of
+    return rate, as_of
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════

@@ -9,6 +9,10 @@
   * `CHANGELOG.md` 최근 절 = 완료 기록(날짜·제목). BP 의 관련 ID 가 PLAN 에 없고 CHANGELOG 에
     있으면 그 항목은 done 으로 센다(닫힌 항목은 PLAN 에서 지워지는 규칙 때문).
   * `templates/atlas.html` 의 h2 = 지도 목차(계획 항목에서 구조 설명으로 건너가는 링크)
+  * (선택) `data/learning/data_completeness/KR_<date>.json` = DAT-0 완결성 리포트. 그 리포트가
+    있으면 **DAT-0 을 관련 ID 로 가진 BP**(= 데이터 수집 완결)의 `progress` 에 `data_gaps`
+    보조 필드를 additive 로 싣는다 — 체크박스 개수만으로는 "요구 입력 축이 몇 개 비었나"를
+    알 수 없기 때문이다(표기 ≠ 상태). 리포트 부재면 필드를 만들지 않는다(0 위장 금지).
 
 정직성 규칙: 파일 부재·절 부재·표 파싱 0건·관련 ID 미발견은 전부 ``errors`` 에 싣는다. 빈 배열로
 강등해 "열린 작업 없음"처럼 보이게 하지 않는다.
@@ -24,6 +28,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from stockbot.shared.paths import DATA_LEARNING_DIR, data_completeness_dir
+from stockbot.shared.utils.atomic_json import read_json_or_none
 from stockbot.shared.utils.process_probe import run_without_console
 
 SCHEMA_VERSION = "plan.v1"
@@ -45,6 +51,14 @@ _CURSOR_LABELS: tuple[tuple[str, str], ...] = (
 _SECTION_ORDER: tuple[str, ...] = ("STR", "DAT", "MEA", "OPS", "LIVE", "OWN")
 
 _RECENT_DONE_LIMIT = 5
+
+#: `progress.data_gaps` 를 붙일 BP 판별 키 — 이 ID 를 관련 ID 로 가진 BP 가 "데이터 수집 완결"이다.
+#: BP 번호를 하드코딩하지 않는 이유 = PLAN §0 표가 재번호되면 조용히 어긋나기 때문이다.
+_DATA_COMPLETENESS_ANCHOR_ID = "DAT-0"
+
+#: 계획 페이지가 읽는 완결성 리포트의 시장. KR/US 는 축 수·결손이 전혀 다른 별 리포트라
+#: 파일 목록을 시장으로 좁히지 않으면 `[-1]` 이 날짜에 따라 두 시장을 오간다.
+_DATA_COMPLETENESS_MARKET = "KR"
 
 # ── 파싱 정규식 ────────────────────────────────────────────────────────────────────
 _HEADING_RE = re.compile(r"^##\s+(?P<num>\d+)\.\s+(?P<rest>.+?)\s*$")
@@ -280,6 +294,85 @@ def changelog_id_lines(text: str) -> dict[str, str]:
     return found
 
 
+CODE_ROOT_REL = "stockbot"
+
+# 코드 파일 → 정답지 11단 귀속. 첫 매치가 이긴다(긴 접두어를 먼저 둔다).
+# 대표님 2026-09-15: "모든 코드 파일들이 정답지랑 연결되게, 하나도 빠짐없이."
+# 어느 단계에도 고유하게 속하지 않는 기반 코드는 버리지 않고 `common` 으로 분류한다 —
+# 미분류를 숨기지 않기 위해서다(화면이 `common` 을 따로 센다).
+CODE_STAGE_RULES: tuple[tuple[str, str], ...] = (
+    ("stockbot/app/scan/", "scan"),
+    ("stockbot/app/runtime/", "execution"),
+    ("stockbot/app/", "brief"),
+    ("stockbot/market_data/", "collect"),
+    ("stockbot/markets/kr/gates/", "scan"),
+    ("stockbot/markets/kr/signals/", "scan"),
+    ("stockbot/markets/kr/analysis/", "score"),
+    ("stockbot/markets/us/analysis/", "score"),
+    ("stockbot/markets/", "collect"),
+    ("stockbot/integrations/", "collect"),
+    ("stockbot/shared/kis/", "collect"),
+    ("stockbot/structure/", "scan"),
+    ("stockbot/strategies/", "score"),
+    ("stockbot/scenario/", "scenario"),
+    ("stockbot/entry/", "entry"),
+    ("stockbot/shared/quant/", "sizing"),
+    ("stockbot/position/", "manage"),
+    ("stockbot/risk/", "risk"),
+    ("stockbot/portfolio/", "risk"),
+    ("stockbot/execution/", "execution"),
+    ("stockbot/learning/", "review"),
+    ("stockbot/analysis/", "review"),
+    ("stockbot/surface/", "brief"),
+    ("stockbot/shared/", "common"),
+    ("stockbot/", "common"),
+)
+
+
+def stage_of_code(rel_path: str) -> str:
+    """코드 파일 상대경로 → 정답지 단계 id. 규칙에 안 걸리면 ``common``."""
+    for prefix, stage in CODE_STAGE_RULES:
+        if rel_path.startswith(prefix):
+            return stage
+    return "common"
+
+
+def scan_code_inventory(root: Path) -> dict[str, Any]:
+    """`stockbot/**/*.py` 전수 + 단계 귀속. 화면이 "코드 ↔ 정답지" 연결 누락을 계산한다.
+
+    파일 내용은 읽지 않는다(크기만 stat). 정직성: 루트 부재·스캔 실패는 ``errors`` 로 올린다.
+    """
+    errors: list[str] = []
+    base = root / CODE_ROOT_REL
+    if not base.is_dir():
+        return {"code_inventory": {"root": CODE_ROOT_REL, "files": [], "counts": {}}, "errors": [
+            f"코드 루트 없음: {base}"
+        ]}
+
+    files: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    try:
+        for path in sorted(base.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            rel = path.relative_to(root).as_posix()
+            stage = stage_of_code(rel)
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = -1
+                errors.append(f"코드 파일 stat 실패: {rel}")
+            files.append({"p": rel, "b": size, "s": stage})
+            counts[stage] = counts.get(stage, 0) + 1
+    except OSError as exc:
+        errors.append(f"코드 인벤토리 스캔 실패: {type(exc).__name__}: {exc}")
+
+    if not files:
+        errors.append(f"{CODE_ROOT_REL} 아래 .py 파일을 찾지 못함")
+    return {"code_inventory": {"root": CODE_ROOT_REL, "files": files, "counts": counts},
+            "errors": errors}
+
+
 def parse_atlas_sections(html: str) -> dict[str, Any]:
     """atlas.html → `[{"id","title","url"}]` 전수(h2 의 id·제목). 태그·공백은 정리한다."""
     sections: list[dict[str, str]] = []
@@ -315,9 +408,11 @@ class PlanReader:
         root: str | Path,
         *,
         atlas_template: str | Path | None = None,
+        learning_dir: str | Path = DATA_LEARNING_DIR,
         ttl_seconds: float = _TTL_SECONDS,
     ) -> None:
         self._root = Path(root).resolve()
+        self._learning_dir = Path(learning_dir)
         self._atlas = (
             Path(atlas_template) if atlas_template is not None
             else Path(__file__).parent / "templates" / "atlas.html"
@@ -398,9 +493,14 @@ class PlanReader:
         )
         errors.extend(atlas["errors"])
 
+        inventory = scan_code_inventory(self._root)
+        errors.extend(inventory["errors"])
+
         index = self._index(plan)
+        gaps = self._data_gaps(errors)
         big_picture = [
-            self._big_picture_entry(bp, index, changelog_ids, errors) for bp in plan["big_picture"]
+            self._big_picture_entry(bp, index, changelog_ids, errors, gaps)
+            for bp in plan["big_picture"]
         ]
 
         open_count = sum(
@@ -416,6 +516,7 @@ class PlanReader:
             "open_items": plan["open_items"],
             "recent_done": changelog["recent_done"],
             "atlas_sections": atlas["atlas_sections"],
+            "code_inventory": inventory["code_inventory"],
             "totals": {"open": open_count, "done_recent": len(changelog["recent_done"])},
             "errors": errors,
         }
@@ -443,6 +544,7 @@ class PlanReader:
         index: dict[str, dict[str, Any]],
         changelog_ids: dict[str, str],
         errors: list[str],
+        data_gaps: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         items: list[dict[str, Any]] = []
         missing: list[str] = []
@@ -464,6 +566,11 @@ class PlanReader:
                 f"{bp['id']} 관련 ID {ident} 를 PLAN·CHANGELOG 에서 찾지 못함(진행률 분모 제외)"
             )
         done = sum(1 for row in items if row["status"] == "done")
+        progress: dict[str, Any] = {"done": done, "total": len(items)}
+        # 데이터 수집 완결 BP 는 체크박스 개수가 아니라 **요구 입력 축 결손 수**가 진짜 진행률이다.
+        # 리포트가 있을 때만 additive 로 싣는다(없으면 필드 자체를 만들지 않는다 — 0 위장 금지).
+        if data_gaps is not None and _DATA_COMPLETENESS_ANCHOR_ID in bp["related_ids"]:
+            progress["data_gaps"] = data_gaps
         return {
             "id": bp["id"],
             "goal": bp["goal"],
@@ -471,8 +578,48 @@ class PlanReader:
             "related_raw": bp["related_raw"],
             "related_ids": bp["related_ids"],
             "missing_ids": missing,
-            "progress": {"done": done, "total": len(items)},
+            "progress": progress,
             "items": items,
+        }
+
+    def _data_gaps(self, errors: list[str]) -> dict[str, Any] | None:
+        """최신 **KR** DAT-0 완결성 리포트 → 결손 요약 + `actionable`.
+
+        `actionable` = `absent_data + partial_fill + stale` — 지금 데이터를 채워서 줄일 수 있는
+        결손이다. `absent_producer`(생산자 구현)·`absent_imprint`(각인 신설)는 별 작업이라
+        진행률 분자에서 뺀다(진행률이 손댈 수 없는 항목 때문에 영원히 안 움직이지 않게).
+
+        리포트 자체가 없으면 ``None``(필드 미생성). 있는데 못 읽으면 ``errors`` 에 싣는다 —
+        읽기 실패를 "결손 0" 으로 강등하지 않는다.
+        """
+        root = data_completeness_dir(self._learning_dir)
+        try:
+            files = sorted(root.glob(f"{_DATA_COMPLETENESS_MARKET}_*.json"))
+        except OSError as exc:
+            errors.append(f"완결성 리포트 디렉터리 읽기 실패: {type(exc).__name__}: {exc}")
+            return None
+        if not files:
+            return None
+        body = read_json_or_none(files[-1])
+        if not isinstance(body, dict):
+            errors.append(f"완결성 리포트 {files[-1].name} 판독 실패")
+            return None
+        summary = body.get("summary")
+        if not isinstance(summary, dict):
+            errors.append(f"완결성 리포트 {files[-1].name} summary 부재")
+            return None
+        window = body.get("window")
+        return {
+            "source": files[-1].name,
+            "market": body.get("market"),
+            "generated_at_utc": body.get("generated_at_utc"),
+            "sessions_observed": (
+                window.get("sessions_observed") if isinstance(window, dict) else None
+            ),
+            "total_axes": summary.get("total_axes"),
+            "gaps": summary.get("gaps"),
+            "actionable": summary.get("actionable"),
+            "by_reason": summary.get("by_reason"),
         }
 
     def _source_commit(self, errors: list[str]) -> str | None:

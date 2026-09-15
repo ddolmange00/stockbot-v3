@@ -38,6 +38,7 @@ __all__ = [
     "CORE_SCREEN_DIRNAME",
     "CORE_SCREEN_FORWARD_FILENAME",
     "DASHBOARD_CACHE_DIRNAME",
+    "DATA_COMPLETENESS_DIRNAME",
     "DATA_INBOX_DIR",
     "DATA_KNOWLEDGE_DIR",
     "DATA_LEARNING_DIR",
@@ -152,6 +153,7 @@ __all__ = [
     "core_screen_forward_path",
     "core_screen_snapshot_path",
     "dashboard_cache_dir",
+    "data_completeness_dir",
     "desk_surface_snapshot_path",
     "desk_trader_advice_path",
     "display_extended_chart_path",
@@ -498,6 +500,7 @@ MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME = "measurement_factor_snapshots"  # 측정 
 MEASUREMENT_WATCHLIST_THESIS_DIRNAME = "measurement_watchlist_thesis"  # 측정 코호트 thesis 층
 VERDICT_REPORTS_DIRNAME = "verdict_reports"                        # EOD forward-measurement 리포트(over-filter/tag-lift)
 IMPROVEMENT_DIRNAME = "improvement"                                # improvement_loop promotion 기록(DSR/PBO 캘리브 증거)
+DATA_COMPLETENESS_DIRNAME = "data_completeness"                    # DAT-0 요구 입력 채움률 리포트(일 1파일 dated)
 EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장마감 로컬 LLM 매매 회고 브리핑(dated)
 WEEKLY_REVIEW_DIRNAME = "weekly_review"                            # STR-8 주간 회고(일요일, dated)
 EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별 시가평가 자본곡선 원장(모드별 1파일)
@@ -1476,6 +1479,14 @@ def weekly_review_dir(learning_dir: str | Path | None = None) -> Path:
     ``eod_review_dir`` 동형 규약(dated 회고 아티팩트 계열).
     """
     return _under(learning_dir, DATA_LEARNING_DIR, WEEKLY_REVIEW_DIRNAME)
+
+
+def data_completeness_dir(learning_dir: str | Path | None = None) -> Path:
+    """DAT-0 요구 입력 완결성 리포트 디렉터리(``data/learning/data_completeness``).
+
+    ``eod_review_dir``/``weekly_review_dir`` 동형 규약(dated learning 산출물 계열).
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, DATA_COMPLETENESS_DIRNAME)
 
 
 def eod_review_dir(learning_dir: str | Path | None = None) -> Path:

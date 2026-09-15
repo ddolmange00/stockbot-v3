@@ -37,7 +37,7 @@
 ## 2. STR — 전략 배선 (`STRATEGY.md` 규칙 → 코드)
 
 - [ ] STR-2 단일 장부: CORE 별도 원장·3슬리브 예산·`SLEEVE_CAPITAL_BUCKET` 을 지평 태그(`SWING`/`ACCUMULATE`)로 통합. KR:US 7:3 목표 배분 + 밴드. (구 W7 US CORE·KP-5 적립 가속 대체)
-  - 잔여(S2-B 후): KR 섀도우 게이트가 US 노출·손익을 포함하도록 역방향 배선 · US 사이징 분모(고정 USD)를 합산 NAV 비례로(승인 identity 검토 후).
+  - 잔여: 밴드(KR 55~85%) 이탈 사이징 곱수 `market_band` 생산자 · 상관 클러스터 25% 캡 · CORE 레인(`us_core_rebalance` 고정 `US_CORE_EQUITY_USD`·`core_rebalance`)을 합산 NAV 분모에 배선 · 지평 태그 통합 · US 장부 세션별 실현 이력(ET 자정 롤 뒤 KR 일손실 축이 지난 밤 US 실현을 잃는 구조 한계).
 - [ ] STR-4 잔여: leg2/3 **집행층** resting LIMIT(계획층은 PULLBACK_LIMIT 완료, `order_loop._submit_ladder_leg2` 는 터치 후 MARKET) · 스타터만 체결된 포지션의 `total_1r`=1/3R 로 피라미딩 스톱 과타이트(측정 후 판정) · reader net-R 분모 이원(진입 스냅샷 psr vs 재앵커 psr).
 - [ ] STR-14 잔여: `final_size_multiplier` 를 ACCUMULATE 트랜치·US 사이징도 경유 · `market_band_ok`·`loss_streak` 생산자 부재(2축 중립) · rr 축이 `min_rr_swing` 3.0 뒤라 거의 미발화(섀도우 측정).
 - [ ] STR-16 잔여: US 관리 경로 `trading_days_held` 미주입(보유 상한 US 미발화) · §7-3 승격 조건(TP1 실현 ∧ HIDDEN_GEM≥3 ∧ 시장 방향) 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 는 진입 원장 각인만(큐 상태 전이 미소비).
@@ -47,7 +47,7 @@
 
 ## 3. DAT — 데이터 (가설이 있는 것만)
 
-- [ ] DAT-0 데이터 완결성 감사("미완성 0"): 플레이북×지표 요구 입력표(`docs/research/2026-09-15-s2b/r5·r6`)를 코드로 두고 축마다 생산자·신선도·채움률 자동 리포트(데스크·`/api/plan`). 채움률 <100% 축은 전부 DAT ID. HIDDEN_GEM 4조건의 재무 데이터 생산자 부재 포함.
+- [ ] DAT-14 완결성 리포트 결손 해소(DAT-0 산출 `data_completeness.v1`, KR 96축 중 actionable 54·US 63축 중 25): ① `MANAGE_DECISION` payload 에 `ManageContext` 22축 미각인(관리 단계 측정 불가, `shadow_lifecycle` 원장 emit) ② 시나리오 `target/rr` 90% null(`resolve_target_policy` 실패 사유 미각인) ③ `entry.rvol_band`·`spread_bps` 축 단위 각인 부재 ④ `premarket_low` 는 INTRADAY 40% 실채움 — S07 `ScoreAxis(absent=True)` 재판정(STR-17) ⑤ US 후보에 `scenario_*` 각인 없음(US 시나리오 산출물 위치 확인).
 - [ ] DAT-1 외국인·기관 순매수의 **종목 단면** 예측력 자체 검증(외부 문헌 부재). 통과 전 가중 0(구 AB-0002·S12-c).
 - [ ] DAT-2 섹터 RS 수치축: **대표님 2026-09-15 방식** = 종목→섹터 사전 매칭 후 섹터별 구성종목 수익률 평균(KRX 지수 불요, 일변화율 추적). UI 드릴다운은 파이프라인 확정 뒤. 대조용 소스 = 아카이브 index_bars·KIS `FHPUP02140000`.
 - [ ] DAT-3 KIS 신용잔고 일별추이 provider(구 RD-8.11①). 반대매매 압력 가설. 나머지 4종(ETF NAV·배당일정·체결강도·우선주 괴리)은 STR-9 배당일정만 취함.
@@ -109,4 +109,4 @@
 
 ## 7. OWN — 대표님 결정 대기 (각 "내가 못 하는 이유")
 
-(열린 결정 없음 — OWN-1~8 결정 기록은 `CHANGELOG.md`. OWN-4·5 는 2026-09-15 BP-8/STR-18 로 종결.)
+- [ ] OWN-9 US 섀도우 legacy 포지션 처리: 구 `US_SHADOW_EQUITY_USD=100k` 기준으로 체결된 보유 9건(gross ≈ $75k ≈ 합산 NAV 의 6배)이 새 단일 분모(NAV×0.30/FX ≈ $4.6k) 위에 남아, 새 코드로 재기동하면 KR·US 신규 진입이 이 포지션들이 소진될 때까지 gross 캡(100%)에 막힌다. 선택: ① 자연 소진(시간손절 4~8세션, 관리·청산은 정상) ② 섀도우 정리 청산(원장 사유 `NAV_BASIS_MIGRATION`, 코드 추가 필요). 내가 못 하는 이유 = 섀도우라도 포지션 일괄 청산은 상태 원장 변경이라 승인 대상. (OWN-1~8 기록은 `CHANGELOG.md`.)

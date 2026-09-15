@@ -12,6 +12,10 @@ import pytest
 
 from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.portfolio.capital_accounting import (
+    ShadowSideTotals,
+    compose_shadow_nav_krw,
+)
 from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -639,3 +643,323 @@ def test_daily_loss_halted_flag_tracks_the_gate(tmp_path):
     book._realized_net_today_krw = -0.03 * _EQUITY
     assert _enter(book) is False
     assert book.daily_loss_halted is True
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════════
+# STR-2: 단일 장부의 **US 항** — KR 진입 게이트가 US 장부를 분모·gross·heat·daily·DD 에 더한다
+# (US 등록 게이트가 KR 장부를 읽는 것의 역방향. 같은 입력 → 같은 판정식 = TestSingleLedgerParity)
+# ═══════════════════════════════════════════════════════════════════════════════════════
+_FX = 1_000.0          # 테스트 환율(USD→KRW) — 계산을 눈으로 검산할 수 있게 1,000 으로 고정
+
+
+def _us(*, pnl=0.0, today=0.0, gross=0.0, open_risk=0.0, unrealized=0.0):
+    """US 항(USD). ``pnl`` = 누적 실현 · ``today`` = 당일 실현(None = 미확인)."""
+    return ShadowSideTotals(
+        realized_net_total=pnl, realized_net_today=today,
+        unrealized=unrealized, gross=gross, open_risk=open_risk,
+    )
+
+
+def _apply_us(book, side, *, fx=_FX, now=_NOW, untrusted=None, settled=True):
+    """US 항 주입 1회. ``settled`` = 그 ET 날짜의 정규장 종료 여부(동결 가드 — F2)."""
+    return book.apply_us_side(
+        side, fx_rate=fx, now=now, session_settled=settled, untrusted_reason=untrusted,
+    )
+
+
+class TestSingleLedgerUsSide:
+    def test_us_side_absent_keeps_the_pre_str2_behaviour(self, tmp_path):
+        """US 항 미주입 = 오버레이 전 항 0(KR_ONLY) — 이 변경 전과 같은 판정."""
+        book = _gated_book(tmp_path)
+        assert book._us_side.nav_basis == "KR_ONLY"
+        assert (book._us_side.gross_krw, book._us_side.equity_krw) == (0.0, 0.0)
+        assert _enter(book) is True
+
+    def test_us_gross_counts_against_the_same_cap(self, tmp_path):
+        """단일 장부 gross = KR 약정 + US 약정. 시장별로 따로 세면 합산이 캡 위로 샌다."""
+        book = _gated_book(tmp_path, max_gross_exposure_pct=20.0)
+        _apply_us(book, _us(gross=0.10 * _EQUITY / _FX))      # US 가 이미 10% 점유
+        # KR 진입 14.4% + US 10% = 24.4% > 20% → 차단(오버레이가 없으면 통과하던 진입)
+        assert _enter(book) is False
+
+    def test_us_equity_widens_the_denominator(self, tmp_path):
+        """US 손익이 자본을 키우면 같은 gross 의 비율이 낮아진다(분모도 단일 장부)."""
+        book = _gated_book(tmp_path, max_gross_exposure_pct=20.0)
+        _apply_us(book, _us(pnl=_EQUITY / _FX, gross=0.10 * _EQUITY / _FX))
+        # 분모 40M · gross = 2M(US) + 2.88M(KR) = 12.2% < 20% → 통과
+        assert _enter(book) is True
+
+    def test_us_open_risk_consumes_the_shared_heat_budget(self, tmp_path):
+        """heat 예산은 계좌 하나의 것 — US 가 쓴 만큼 KR 신규 진입의 여유가 줄어든다.
+
+        allocator 는 **축소 전용**이라 먼저 수량을 깎고(C3), 남은 예산이 1주도 안 되면 그때
+        게이트가 막는다. 두 단계를 같이 잠근다.
+        """
+        base = _gated_book(tmp_path, portfolio_heat_limit_pct=1.0)
+        assert _enter(base) is True                      # 대조군: KR 단독 0.5% < 1.0%
+        full_qty = _pos(base).position.qty_open
+
+        shrunk = _gated_book(tmp_path / "shrink", portfolio_heat_limit_pct=1.0)
+        _apply_us(shrunk, _us(open_risk=0.006 * _EQUITY / _FX))
+        assert _enter(shrunk) is True
+        assert _pos(shrunk).position.qty_open < full_qty
+
+        exhausted = _gated_book(tmp_path / "exhausted", portfolio_heat_limit_pct=1.0)
+        _apply_us(exhausted, _us(open_risk=0.0099 * _EQUITY / _FX))
+        assert _enter(exhausted) is False
+
+    def test_us_daily_loss_trips_the_kr_entry_halt(self, tmp_path):
+        """§8 일손실 2% 는 **계좌 하나**의 한도다 — US 손실만으로도 KR 신규 진입이 멈춘다."""
+        book = _gated_book(tmp_path)
+        _apply_us(book, _us(today=-0.02 * _EQUITY / _FX))
+        assert _enter(book) is False
+        assert book.daily_loss_halted is True
+
+    def test_unknown_us_today_skips_the_daily_verdict_instead_of_zeroing_it(self, tmp_path):
+        """US 당일 실현 **미확인** = 판정 불가 — 0 으로 강등하면 "US 손실 없음"을 날조한다.
+
+        검증 축은 ``today_pnl_krw is None`` 일 때 daily 경로가 통째로 skip 되는가다(해소
+        ``discard`` 까지 하면 어제 판정을 근거 없이 지운다).
+        """
+        book = _gated_book(tmp_path)
+        book._realized_net_today_krw = -0.03 * _EQUITY      # KR 단독으로 이미 한도 초과
+        # settled=False = 아직 동결하지 않는다(동결되면 이후 판독은 확정값이라 미확인이 될 수 없다).
+        _apply_us(book, _us(today=0.0), settled=False)
+        book.refresh_capital_halt_state()
+        assert book.daily_loss_halted is True
+
+        # US 당일 실현이 미확인이 되면 합산 분자를 만들 수 없다 → 판정도 해소도 하지 않는다.
+        overlay = _apply_us(book, _us(today=None), settled=False)
+        assert overlay.today_pnl_krw is None
+        book._realized_net_today_krw = 0.0                  # KR 손실을 지워도(해소 조건)
+        book.refresh_capital_halt_state()
+        assert book.daily_loss_halted is True               # 판정 불가 = 마지막 판정 유지
+
+        # 대조군: US 당일 실현이 다시 확인되면 같은 입력에서 해소된다(공허 방지).
+        _apply_us(book, _us(today=0.0), settled=False)
+        book.refresh_capital_halt_state()
+        assert book.daily_loss_halted is False
+
+    def test_untrusted_us_side_does_not_clear_an_open_daily_halt(self, tmp_path):
+        """safety-audit F1: untrusted 오버레이의 당일 손익은 **미확인**(0.0 아님)이다.
+
+        0.0 이면 소비자가 그것을 유효값으로 읽어 합산 daily 를 "한도 미달"로 판정하고 이미 열려
+        있던 일손실 정지를 해소해 버린다 — US 노출을 못 믿는 상태가 보호를 **끄는** 방향이 된다.
+        """
+        book = _gated_book(tmp_path)
+        book._realized_net_today_krw = -0.03 * _EQUITY
+        _apply_us(book, _us(today=0.0), settled=False)
+        book.refresh_capital_halt_state()
+        assert book.daily_loss_halted is True
+
+        overlay = _apply_us(book, None, untrusted="corrupt")
+        assert overlay.today_pnl_krw is None
+        book._realized_net_today_krw = 0.0
+        book.refresh_capital_halt_state()
+        assert book.daily_loss_halted is True
+
+    def test_untrusted_us_side_holds_new_entries(self, tmp_path):
+        """US 노출을 **모르는** 상태(장부 손상)에서는 합산 캡을 판정할 수 없다 → fail-closed."""
+        book = _gated_book(tmp_path)
+        _apply_us(book, None, untrusted="us_shadow_book 손상")
+        assert _enter(book) is False
+        assert book._entry_risk_gate_blocked(0.0, 0.0).startswith("us exposure unknown")
+
+    def test_missing_fx_with_a_live_us_book_is_untrusted(self, tmp_path):
+        """US 노출은 있는데 환산 불가 = 분모를 만들 수 없다(US 러너의 fx_stale 보류와 같은 규율)."""
+        book = _gated_book(tmp_path)
+        overlay = _apply_us(book, _us(gross=1.0), fx=None)
+        assert overlay.untrusted_reason is not None
+        assert _enter(book) is False
+
+    def test_absent_us_book_never_holds_entries(self, tmp_path):
+        """장부 부재(미확인)는 보류 사유가 아니다 — US 레인을 안 돌리면 KR 은 그냥 KR_ONLY 다."""
+        book = _gated_book(tmp_path)
+        overlay = _apply_us(book, None)
+        assert overlay.untrusted_reason is None and overlay.nav_basis == "KR_ONLY"
+        assert _enter(book) is True
+
+    def test_a_vanished_us_book_is_untrusted_not_absent(self, tmp_path):
+        """safety-audit F4: 정상 판독하던 장부가 사라지면 "부재"가 아니라 **신뢰 불가**다.
+
+        ``US_SIDE_ABSENT`` 로 접으면 gross·open risk 가 0 으로 떨어져 모르는 US 노출 위에 KR
+        신규 진입이 얹히고, 열려 있던 일손실 정지까지 풀린다.
+        """
+        book = _gated_book(tmp_path)
+        _apply_us(book, _us(today=-0.03 * _EQUITY / _FX, gross=0.10 * _EQUITY / _FX))
+        book.refresh_capital_halt_state()
+        assert book.daily_loss_halted is True
+        assert book._us_side.gross_krw > 0.0
+
+        overlay = _apply_us(book, None)          # 다음 패스에 파일이 사라졌다
+        assert overlay.untrusted_reason is not None
+        assert overlay.today_pnl_krw is None     # 당일 손익도 미확인 → daily 판정 보류
+        assert _enter(book) is False             # gross 0 으로 떨어져 진입이 열리지 않는다
+        book.refresh_capital_halt_state()
+        assert book.daily_loss_halted is True
+
+    # ── peak = 구성분 쌍(환율 단독 DD 금지) ────────────────────────────────────────
+    def test_fx_move_alone_never_creates_a_drawdown(self, tmp_path):
+        book = _gated_book(tmp_path)
+        _apply_us(book, _us(pnl=5_000.0))
+        book.refresh_capital_halt_state()
+        assert (book._peak_equity_krw, book._peak_us_usd) == (_EQUITY, 5_000.0)
+        _apply_us(book, _us(pnl=5_000.0), fx=_FX * 0.9)   # 환율만 -10%
+        assert book.cumulative_drawdown_pct == 0.0
+
+    def test_a_real_us_loss_shows_up_as_ledger_drawdown(self, tmp_path):
+        """대조군 — 환율 고정 상태의 US 손실은 단일 장부 DD 로 읽힌다(공허 방지)."""
+        book = _gated_book(tmp_path)
+        _apply_us(book, _us(pnl=5_000.0))
+        book.refresh_capital_halt_state()
+        _apply_us(book, _us(pnl=3_000.0))
+        peak, nav = _EQUITY + 5_000.0 * _FX, _EQUITY + 3_000.0 * _FX
+        assert book.cumulative_drawdown_pct == pytest.approx((peak - nav) / peak * 100.0)
+
+    def test_peak_components_round_trip_through_persist(self, tmp_path):
+        book = _gated_book(tmp_path)
+        _apply_us(book, _us(pnl=5_000.0))
+        book.refresh_capital_halt_state()
+        book._persist()
+        restored = _gated_book(tmp_path)
+        assert (restored._peak_equity_krw, restored._peak_us_usd) == (_EQUITY, 5_000.0)
+        # 복원 직후 US 항 미주입 = peak 재평가 불가 → DD 판정을 내지 않는다(옛 환율 재사용 금지).
+        assert restored.cumulative_drawdown_pct is None
+
+    def test_old_book_without_the_us_fields_seeds_them_honestly(self, tmp_path):
+        """STR-2 승계 규약(S0 2026-09-15): KR 앵커·HWM 은 **버리지 않고**, 새 필드만 시딩한다.
+
+        KR 의 ``peak_equity_krw``·``session_anchor_equity_krw`` 는 이 변경 전에도 "명목 + KR
+        실현 + KR 미실현"이었고 지금도 같은 값이 NAV 의 KR 구성분이다 — 정의가 안 바뀌었으니
+        승계가 정직하다(US 측은 자기 명목자본이 사라져 기준이 바뀌었고 그래서 그쪽만
+        ``UsShadowBook._migrate_nav_basis`` 로 재시딩한다).
+        """
+        legacy = _gated_book(tmp_path)
+        legacy._realized_net_total_krw = 1_000_000.0
+        legacy._refresh_capital_halt_axes()       # peak·앵커를 KR 기준으로 세운다
+        legacy._persist()
+        peak_before = legacy._peak_equity_krw
+        anchor_before = legacy._session_anchor_equity_krw
+        assert peak_before == _EQUITY + 1_000_000.0 and anchor_before == peak_before
+
+        book = _gated_book(tmp_path)
+        # ① 기존 두 축은 그대로 승계(리셋 금지 — 실제 자본곡선이다)
+        assert book._peak_equity_krw == peak_before
+        assert book._session_anchor_equity_krw == anchor_before
+        # ② 새 필드 2종의 시딩: peak 의 US 구성분 = 0.0(그 peak 에 US 항이 없었다는 사실) ·
+        #    US 당일 실현 동결 = None(미확인 — 0 은 "오늘 US 실현 0"이라는 없는 사실이다)
+        assert book._peak_us_usd == 0.0
+        assert book._us_realized_today_usd_frozen is None
+        # ③ US 항 미주입이면 peak 재평가가 구 거동과 동일(0 x 환율 = 0) → DD 0
+        assert book.cumulative_drawdown_pct == 0.0
+
+    def test_old_book_without_the_us_peak_component_restores_zero(self, tmp_path):
+        legacy = ShadowBook(tmp_path, run_id=_RUN_ID)
+        legacy._persist()
+        book = _gated_book(tmp_path)
+        assert book._peak_us_usd == 0.0          # 그 peak 에 US 항이 없었다는 사실
+        assert book.cumulative_drawdown_pct == 0.0
+
+    # ── US 당일 실현 동결(ET 자정 롤로 일손실 정지가 자가 해제되지 않게) ────────────
+    def test_us_realized_today_is_frozen_for_the_kr_trading_day(self, tmp_path):
+        book = _gated_book(tmp_path)
+        _apply_us(book, _us(today=-0.03 * _EQUITY / _FX))
+        assert _enter(book) is False
+        # ET 자정 롤 = US 장부의 당일항이 0 으로 리셋 → 동결이 없으면 hold 가 스스로 풀린다.
+        _apply_us(book, _us(today=0.0))
+        assert book._us_side.today_pnl_krw == pytest.approx(-0.03 * _EQUITY)
+        assert _enter(book, symbol="000660") is False
+        # 새 KR 거래일 = 동결 해제(다음 판독이 그 날 값을 다시 동결).
+        _apply_us(book, _us(today=0.0), now=_NOW + timedelta(days=7))
+        assert book._us_realized_today_usd_frozen == 0.0
+        assert book._us_side.today_pnl_krw == 0.0
+
+    def test_intraday_us_realized_is_not_frozen_before_the_session_settles(self, tmp_path):
+        """재현 A(F2): KR 날 롤 직후 첫 패스가 **US 정규장 진행 중** 부분 실현을 굳히면 안 된다.
+
+        굳히면 그 KR 날 남은 미 세션의 실현이 일손실 축에 영영 안 들어온다. 정산 전에는 라이브
+        판독값을 그대로 쓰고(다음 패스가 다시 읽는다) 동결은 하지 않는다.
+        """
+        book = _gated_book(tmp_path)
+        overlay = _apply_us(book, _us(today=-500.0), settled=False)
+        assert book._us_realized_today_usd_frozen is None          # 동결하지 않았다
+        assert overlay.today_pnl_krw == pytest.approx(-500.0 * _FX)  # 라이브 값은 그대로 쓴다
+        # 같은 KR 날 뒤 패스가 더 커진 실현을 읽으면 그것이 반영된다(굳지 않았다는 증거).
+        overlay = _apply_us(book, _us(today=-900.0), settled=False)
+        assert overlay.today_pnl_krw == pytest.approx(-900.0 * _FX)
+        # 정산 후 첫 판독이 그 KR 날의 값을 동결한다.
+        overlay = _apply_us(book, _us(today=-1_200.0), settled=True)
+        assert book._us_realized_today_usd_frozen == -1_200.0
+        assert _apply_us(book, _us(today=0.0), settled=True).today_pnl_krw == pytest.approx(
+            -1_200.0 * _FX
+        )
+
+    def test_a_late_boot_before_the_session_opens_does_not_freeze_zero(self, tmp_path):
+        """재현 B(F2): ET 자정~개장 사이 첫 기동이 **아직 열리지도 않은** 세션의 0.0 을 굳히면
+        지난 밤 손실이 통째로 빠진다. 그 구간은 정산 전이므로 동결하지 않는다."""
+        book = _gated_book(tmp_path)
+        _apply_us(book, _us(today=0.0), settled=False)
+        assert book._us_realized_today_usd_frozen is None
+        # 그 뒤 실제 세션이 돌고 정산되면 그때 값이 동결된다.
+        _apply_us(book, _us(today=-700.0), settled=True)
+        assert book._us_realized_today_usd_frozen == -700.0
+
+    def test_the_frozen_value_survives_a_restart(self, tmp_path):
+        book = _gated_book(tmp_path)
+        _apply_us(book, _us(today=-1_000.0))
+        book._persist()
+        restored = _gated_book(tmp_path)
+        assert restored._us_realized_today_usd_frozen == -1_000.0
+
+
+class TestSingleLedgerParity:
+    """같은 (KR 장부, US 장부, FX) 입력에서 KR 게이트와 US 등록 게이트가 **같은 수**를 본다.
+
+    US 등록 게이트는 ``compose_shadow_nav_krw`` 가 낸 뷰를 쓰고, KR 게이트는 자기 라이브 회계에
+    오버레이를 더한다. 두 경로의 nav·gross·open_risk·daily·DD 가 어긋나면 같은 자본에 판정식이
+    둘 생긴다(STR-2 가 없애려는 바로 그 상태).
+    """
+
+    def test_kr_gate_and_compose_agree_on_every_axis(self, tmp_path):
+        book = _gated_book(tmp_path, max_gross_exposure_pct=100.0)
+        assert _enter(book) is True                  # KR 포지션 1건(gross·open risk 생성)
+        book._realized_net_total_krw = 500_000.0
+        book._realized_net_today_krw = -200_000.0
+        us = _us(pnl=4_000.0, today=-1_500.0, gross=30_000.0, open_risk=500.0, unrealized=250.0)
+        _apply_us(book, us)
+
+        view = compose_shadow_nav_krw(
+            nominal_krw=_EQUITY, kr=book.kr_side_totals(), us=us,
+            fx_rate=_FX, fx_as_of=None,
+            us_realized_today_override=book._us_realized_today_usd_frozen,
+        )
+        unrealized = book._unrealized_mark_krw()
+        assert view.nav_basis == "KR_PLUS_US"
+        assert view.nav_krw == pytest.approx(
+            book._single_ledger_equity_krw(_EQUITY, unrealized)
+        )
+        assert view.gross_krw == pytest.approx(
+            book._gross_committed_kr_krw() + book._us_side.gross_krw
+        )
+        assert view.open_risk_krw == pytest.approx(book._open_risk_committed_krw())
+        assert view.today_pnl_krw == pytest.approx(
+            book._realized_net_today_krw + unrealized + book._us_side.today_pnl_krw
+        )
+        book.refresh_capital_halt_state()
+        peak = book._peak_restated_krw()
+        assert view.drawdown_pct(peak) == pytest.approx(book.cumulative_drawdown_pct)
+
+    def test_parity_holds_when_the_us_side_is_absent(self, tmp_path):
+        book = _gated_book(tmp_path, max_gross_exposure_pct=100.0)
+        assert _enter(book) is True
+        _apply_us(book, None)
+        view = compose_shadow_nav_krw(
+            nominal_krw=_EQUITY, kr=book.kr_side_totals(), us=None,
+            fx_rate=_FX, fx_as_of=None,
+        )
+        assert view.nav_basis == "KR_ONLY"
+        assert view.nav_krw == pytest.approx(
+            book._single_ledger_equity_krw(_EQUITY, book._unrealized_mark_krw())
+        )
+        assert view.gross_krw == pytest.approx(book._gross_committed_kr_krw())
+        assert view.open_risk_krw == pytest.approx(book._open_risk_committed_krw())

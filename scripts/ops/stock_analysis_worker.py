@@ -39,7 +39,7 @@ DK-8(2026-08-23): **외부 컨텍스트 LLM 판단**도 이 워커의 데몬 슬
 (번들 파일만 읽음) · 사이클당 3심볼 · 인용 가능한 근거는 **그 심볼 번들의 evidence_ids** 뿐이고,
 산출은 표시·측정용이다(정책 authority=SHADOW_DECISION — 진입 경로 비소비).
 
-S12-a/S12-a2(2026-09-05): **EOD 측정 배치 5종**도 이 워커의 단일 데몬 슬롯(``desk-eod-batches``)이
+S12-a/S12-a2(2026-09-05): **EOD 측정 배치 7종**도 이 워커의 단일 데몬 슬롯(``desk-eod-batches``)이
 돌린다 — 전부 macOS launchd plist 에만 걸려 있어서 Windows 운영에서는 **한 번도 돌지 않았고**,
 "측정 후 가중" 사다리의 측정 계단과 그것을 읽는 데스크 패널이 통째로 비어 있었다. 슬롯 시각(KST)은
 plist 를 승계하고 env 로만 조정한다:
@@ -49,6 +49,8 @@ plist 를 승계하고 env 로만 조정한다:
   · 16:10 ``run_eod_review``      → ``learning/eod_review/``(로컬 LLM 회고 · verdict 완료 후에만)
   · 16:20 ``run_daily_digest``    → 당일 청산 요약(로그 · env 지정 시 텔레그램)
   · 16:40 ``run_eod_improvement`` → ``learning/improvement/``(``/api/improvement``)
+  · 16:50 ``run_data_completeness --market KR`` → ``learning/data_completeness/``(``/api/data_completeness``)
+  · 22:00 ``run_data_completeness --market US`` → ``us/learning/data_completeness/``(같은 라우트)
 
 앞의 넷은 래퍼 ``main()`` 을 in-process 로 부르고(배치 계약 1벌), improvement 만 자식 프로세스다
 (그 래퍼의 실행 상한이 프로세스 전역 수단이라 워커 메인 스레드를 끊는다). 입력은 이미 영속된
@@ -259,6 +261,7 @@ from stockbot.shared.contracts.shadow_comparison import (  # noqa: E402
     ShadowComparisonArm,
 )
 from stockbot.shared.paths import (  # noqa: E402
+    DATA_COMPLETENESS_DIRNAME,
     DATA_LEDGER_DIR,
     DATA_STATE_DIR,
     candidates_dir,
@@ -420,6 +423,10 @@ _EOD_VERDICT_SLOT_PRIOR = (16, 0)       # com.stockbot.v3.discord.verdict.plist(
 _EOD_REVIEW_SLOT_PRIOR = (16, 10)       # plist 없음 — scripts/run_eod_review.py 권장 배치(verdict 뒤)
 _DAILY_DIGEST_SLOT_PRIOR = (16, 20)     # com.stockbot.v3.digest.plist(평일 16:20)
 _EOD_IMPROVEMENT_SLOT_PRIOR = (16, 40)  # com.stockbot.v3.trader.improvement.plist(평일 16:40)
+# DAT-0 완결성 리포트. KR 은 장마감 배치 뒤(16:50), US 는 21:00~21:45 US 프리마켓 스캔 산출을
+# 읽어야 하므로 그 뒤(22:00). 두 시장은 데이터 루트가 달라 **배치도 둘**이다.
+_DATA_COMPLETENESS_KR_SLOT_PRIOR = (16, 50)
+_DATA_COMPLETENESS_US_SLOT_PRIOR = (22, 0)
 _EOD_COHORT_SLOT_PRIOR = (3, 0)         # com.stockbot.v3.trader.cohort.plist(평일 03:00 오프타임)
 _EOD_SLOT_WARNED: set[str] = set()
 _EOD_BATCH_WAIT_LOGGED: set[str] = set()
@@ -3097,6 +3104,50 @@ def _daily_digest_module():
     return _eod_script_module("run_daily_digest")
 
 
+def _data_completeness_module():
+    """``scripts/run_data_completeness.py`` 래퍼 모듈(테스트 대역 주입 지점)."""
+    return _eod_script_module("run_data_completeness")
+
+
+def _data_completeness_argv(market: str) -> Callable[[str], list[str]]:
+    """market 별 argv 빌더. ``--date`` 를 주지 않는 이유 = 이 배치는 특정 하루가 아니라
+    **최근 N 거래일 창**을 재는 측정이다(래퍼 기본 창 = 5 거래일)."""
+    return lambda _date_str: ["--market", market]
+
+
+def _data_completeness_summary(market: str) -> Callable[[str], tuple[dict[str, object], str]]:
+    def _summary(_date_str: str) -> tuple[dict[str, object], str]:
+        root = (
+            _REPO / US_DATA_LEARNING_DIR if market == "US"
+            else Path(resolve_learning_dir(_settings()))
+        )
+        try:
+            files = sorted((root / DATA_COMPLETENESS_DIRNAME).glob(f"{market}_*.json"))
+        except OSError:
+            files = []
+        doc = read_json_or_none(files[-1]) if files else None
+        out: dict[str, object] = {
+            "market": market, "total_axes": None, "gaps": None, "actionable": None,
+            "sessions_observed": None,
+        }
+        if isinstance(doc, dict):
+            summary = doc.get("summary")
+            if isinstance(summary, dict):
+                out["total_axes"] = summary.get("total_axes")
+                out["gaps"] = summary.get("gaps")
+                out["actionable"] = summary.get("actionable")
+            window = doc.get("window")
+            if isinstance(window, dict):
+                out["sessions_observed"] = window.get("sessions_observed")
+        line = (
+            f"{market} 축 {out['total_axes']} · 결손 {out['gaps']} · "
+            f"손댈 수 있는 결손 {out['actionable']}"
+        )
+        return out, line
+
+    return _summary
+
+
 class _EodBatch(NamedTuple):
     """EOD 배치 1개의 슬롯 계약. 실행 방식은 ``module_fn``(in-process) xor ``script``(subprocess)."""
 
@@ -3563,12 +3614,34 @@ _EOD_IMPROVEMENT_BATCH = _EodBatch(
     prerequisite_fn=lambda date_str: _eod_improvement_prerequisite(date_str),
     summary_fn=lambda date_str: _eod_improvement_summary(date_str),
 )
+_DATA_COMPLETENESS_KR_BATCH = _EodBatch(
+    key="data_completeness_kr",
+    label="data completeness KR",
+    slot_prior=_DATA_COMPLETENESS_KR_SLOT_PRIOR,
+    slot_env="DATA_COMPLETENESS_KR_SLOT_KST",
+    close_floor=True,
+    argv_fn=_data_completeness_argv("KR"),
+    module_fn=lambda: _data_completeness_module(),
+    summary_fn=_data_completeness_summary("KR"),
+)
+_DATA_COMPLETENESS_US_BATCH = _EodBatch(
+    key="data_completeness_us",
+    label="data completeness US",
+    slot_prior=_DATA_COMPLETENESS_US_SLOT_PRIOR,
+    slot_env="DATA_COMPLETENESS_US_SLOT_KST",
+    close_floor=True,
+    argv_fn=_data_completeness_argv("US"),
+    module_fn=lambda: _data_completeness_module(),
+    summary_fn=_data_completeness_summary("US"),
+)
 _EOD_BATCHES: tuple[_EodBatch, ...] = (
-    _EOD_COHORT_BATCH,       # 03:00 — 누적 원장 코호트 스냅샷
-    _EOD_VERDICT_BATCH,      # 16:00 — forward verdict + 태그 edge(FDR)
-    _EOD_REVIEW_BATCH,       # 16:10 — 로컬 LLM 회고(verdict 뒤)
-    _DAILY_DIGEST_BATCH,     # 16:20 — 당일 청산 요약
-    _EOD_IMPROVEMENT_BATCH,  # 16:40 — improvement loop(자식 프로세스)
+    _EOD_COHORT_BATCH,            # 03:00 — 누적 원장 코호트 스냅샷
+    _EOD_VERDICT_BATCH,           # 16:00 — forward verdict + 태그 edge(FDR)
+    _EOD_REVIEW_BATCH,            # 16:10 — 로컬 LLM 회고(verdict 뒤)
+    _DAILY_DIGEST_BATCH,          # 16:20 — 당일 청산 요약
+    _EOD_IMPROVEMENT_BATCH,       # 16:40 — improvement loop(자식 프로세스)
+    _DATA_COMPLETENESS_KR_BATCH,  # 16:50 — DAT-0 요구 입력 채움률(KR)
+    _DATA_COMPLETENESS_US_BATCH,  # 22:00 — 같은 리포트(US, 21:00 US 스캔 뒤)
 )
 
 

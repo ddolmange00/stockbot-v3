@@ -180,6 +180,15 @@ from stockbot.markets.kr.sources.krx_universe import (
     load_kr_liquidity_floor,
     read_liquidity_floor_ledger_cached,
 )
+from stockbot.markets.kr.sources.night_market import usdkrw_quote
+from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.markets.us.calendar.us_session import ET, US_AFTER_CLOSE, UsSessionPhase
+from stockbot.markets.us.us_market_clock import us_phase
+from stockbot.portfolio.capital_accounting import (
+    ShadowSideTotals,
+    UsSideUntrusted,
+    read_us_shadow_side,
+)
 from stockbot.position.anticipatory_exit import load_anticipatory_params
 from stockbot.position.close_confirm_break import (
     CloseConfirmParams,
@@ -283,6 +292,7 @@ from stockbot.shared.quant.risk_sizer import (
     load_size_mult_params,
     plan_rr_ratio,
 )
+from stockbot.shared.us_paths import US_DATA_STATE_DIR, US_SHADOW_BOOK_FILENAME
 from stockbot.shared.utils.atomic_json import write_json
 from stockbot.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from stockbot.shared.utils.log_partition import append_dated_jsonl, dated_partition_path
@@ -1192,6 +1202,68 @@ class WatchSweeper:
         return dict(self._cache)
 
 
+# ── 단일 장부(KR+US)의 US 항 판독 seam (STR-2) ───────────────────────────────────────
+#: 반환 = ``(US 합계 USD | None, USD/KRW | None, 신뢰불가 사유 | None, US 세션 정산 여부)``.
+#: KR 게이트는 이 넷을 ``ShadowBook.apply_us_side`` 로 넘겨 오버레이를 만든다(환산·동결은 book).
+UsSideRead = tuple["ShadowSideTotals | None", float | None, str | None, bool]
+UsSideSource = Callable[[datetime], UsSideRead]
+
+
+def us_session_settled(now: datetime, calendar: UsTradingCalendar) -> bool:
+    """그 **ET 날짜의 정규장이 끝났는가** — US 당일 실현을 동결해도 되는 시각인가(STR-2 F2).
+
+    US 측 ``us_shadow_runner._kr_session_settled`` 의 짝이다(그쪽은 KR 정규장 진행 여부를 본다).
+    거래일이면 정규장 종료(16:00 ET · 조기폐장일 13:00) 이후만 참이고, ET 자정~개장 구간은
+    **아직 그 거래일의 실현이 확정되지 않은 시각**이므로 거짓이다 — 여기서 참을 주면 아직
+    열리지도 않은 세션의 0.0 이 그 KR 거래일 값으로 굳는다. 비거래일은 더 확정될 실현이 없으므로
+    참이다(직전 확정값).
+    """
+    et_now = now.astimezone(ET)
+    verdict = calendar.is_open_day(et_now.strftime("%Y%m%d"))
+    is_trading_day = et_now.weekday() < 5 if verdict is None else verdict
+    if not is_trading_day:
+        return True
+    phase = us_phase(now, calendar)
+    # AFTER(폐장~20:00) 이거나 그 뒤 같은 날 CLOSED(20:00~자정) = 정규장 종료 후.
+    return phase is UsSessionPhase.AFTER or et_now.time() >= US_AFTER_CLOSE
+
+
+def make_us_side_source(
+    settings: Settings,
+    *,
+    fx_quote: Callable[[datetime], tuple[float | None, str | None]] = usdkrw_quote,
+    calendar: UsTradingCalendar | None = None,
+) -> UsSideSource:
+    """US 섀도우 장부 + 환율 판독기(합성 루트 조립). US 러너의 KR 항 판독과 **대칭**이다
+    (``us_shadow_runner._kr_shadow_book_path`` + 같은 ``usdkrw_quote`` 캐시).
+
+    환율은 **환산할 것이 있을 때만** 조회한다 — 장부 부재이거나 기여가 전 축 0 인 장부
+    (``ShadowSideTotals.is_inert``)면 어떤 환율을 곱해도 결과가 같으므로 외부 조회를 건너뛴다
+    (safety-audit F6: US 레인을 안 돌리는 설치가 매 KR 패스마다 Yahoo 를 때리지 않게).
+    """
+    book_path = Path(
+        settings.get("US_DATA_STATE_DIR", US_DATA_STATE_DIR) or US_DATA_STATE_DIR
+    ) / US_SHADOW_BOOK_FILENAME
+    us_calendar = calendar if calendar is not None else UsTradingCalendar()
+
+    def _read(now: datetime) -> UsSideRead:
+        settled = us_session_settled(now, us_calendar)
+        try:
+            us = read_us_shadow_side(book_path, today_us=market_trading_date("US", now))
+        except UsSideUntrusted as exc:
+            # 장부가 있는데 못 믿는다 = 모르는 US 노출. 사유를 그대로 올려 게이트가 보류한다.
+            log.warning("us_side_untrusted", extra={"error": str(exc)[:200]})
+            return None, None, str(exc), settled
+        if us is None:
+            return None, None, None, settled   # 장부 부재 = US 항 미확인(book 이 등급 판정)
+        if us.is_inert():
+            return us, None, None, settled     # 환산 불요(전 축 0) — 환율 조회 생략
+        rate, _as_of = fx_quote(now)
+        return us, rate, None, settled
+
+    return _read
+
+
 def read_json_or_none_safe(path: Path) -> dict | None:
     """read_json_or_none 의 총체 fail-soft 판(깨진 JSON 도 None — 스윕 보조용·관측 경로 전용)."""
     try:
@@ -1222,6 +1294,7 @@ def observe_once(
     notify_transition: Callable[[str], None] | None = None,
     entry_ledger: ScenarioQueueReloader | None = None,
     shadow_approval_gate: ShadowApprovalGate | None = None,
+    us_side_source: UsSideSource | None = None,
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
     retest_latch_enabled: bool = True,
@@ -1305,6 +1378,27 @@ def observe_once(
     _shared_news_cache: dict[str, DisclosureAssessment | None] = {}
     if shadow_book is not None:
         shadow_book.set_entry_paused(entry_paused)
+        # STR-2: 자본-보존 축을 재산출하기 **전에** 단일 장부의 US 항을 이 패스 값으로 갱신한다
+        # (분모·gross·open risk·일손익이 전부 그 위에서 계산된다). 판독은 패스당 1회이고, KR 항은
+        # 패스 안에서 계속 변하므로 게이트가 호출마다 라이브로 다시 센다. 미주입(us_side_source=
+        # None)이면 US 항은 ``US_SIDE_ABSENT`` 로 남아 KR 항만으로 판정한다(KR_ONLY 정직 표기).
+        if us_side_source is not None:
+            _us_now = now or utc_now()
+            _us_totals, _us_fx, _us_untrusted, _us_settled = us_side_source(_us_now)
+            _us_apply = {
+                "fx_rate": _us_fx, "now": _us_now, "session_settled": _us_settled,
+                "untrusted_reason": _us_untrusted,
+            }
+            shadow_book.apply_us_side(_us_totals, **_us_apply)
+            # safety-audit F7: **비교 arm 에도 같은 US 항**을 주입한다(판독·FX 조회는 위 1회).
+            # US 노출은 arm 별 사실이 아니라 두 arm 과 운영 book 이 공유하는 외부 사실이다 —
+            # arm 만 KR_ONLY 로 두면 같은 후보가 arm 마다 다른 분모·다른 heat 로 평가돼 cohort
+            # 비교(어느 선별이 나았나)가 성립하지 않는다. 아래 :1950 의 arm 격리 규약("각
+            # book/gate 가 자기 원장·claim·자본 한도를 소유")과 충돌하지 않는다: 그 규약은 한
+            # arm 의 **자기 실현손익·claim** 이 다른 arm 을 막지 못하게 하는 것이고, 각 arm 은
+            # 여기서도 자기 동결값·HWM 구성분으로 오버레이를 따로 만든다.
+            for comparison in comparison_books:
+                comparison.book.apply_us_side(_us_totals, **_us_apply)
         # STR-15: 회수 판정 **직전**에 자본-보존 축을 매 패스 재산출한다. 구 코드는 진입 게이트가
         # 불릴 때만 갱신돼 후보 0건 패스·재기동 직후 창에서 일손실 정지를 아무도 보지 못했다
         # (safety-audit S1-2). 반환값은 아래 분기가 property 로 다시 읽는다(단일 축).
@@ -3311,6 +3405,7 @@ def run_observe_loop(
     entry_ledger: ScenarioQueueReloader
     | None = None,  # S5-4 큐 진입 원장(observe_once 로 전달·None=미배선)
     shadow_approval_gate: ShadowApprovalGate | None = None,
+    us_side_source: UsSideSource | None = None,
     band_advance_enabled: bool = False,
     band_wait_enabled: bool = True,
     retest_latch_enabled: bool = True,
@@ -3461,6 +3556,7 @@ def run_observe_loop(
                 notify_transition=notify_transition,  # R7-D1: shadow FILL/exit/전이 → [SHADOW] Telegram push
                 entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff·None=미배선)
                 shadow_approval_gate=shadow_approval_gate,
+                us_side_source=us_side_source,   # STR-2: 단일 장부 US 항(미주입=KR_ONLY)
                 band_advance_enabled=band_advance_enabled,
                 band_wait_enabled=band_wait_enabled,
                 retest_latch_enabled=retest_latch_enabled,
@@ -5115,6 +5211,9 @@ def main(argv: list[str] | None = None) -> None:
     run_observe_loop(
         runtime,
         obs,
+        # STR-2: KR 진입 게이트의 US 항 — US 섀도우 장부 + USD/KRW 를 패스마다 1회 판독한다
+        # (US 등록 게이트가 KR 장부를 읽는 것의 역방향. 같은 (장부, FX) 입력 → 같은 판정식).
+        us_side_source=make_us_side_source(settings),
         max_passes=args.max_passes,
         interval_sec=args.interval,
         idle_plan_fn=idle_plan_fn,

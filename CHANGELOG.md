@@ -2,6 +2,12 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-15 — STR-2 잔여(단일 장부 역방향·US 사이징 분모) + DAT-0 데이터 완결성 감사 완료
+
+- **STR-2**: KR 진입 게이트(gross·heat·일손실·DD)에 US 노출 가산(`capital_accounting.read_us_shadow_side`·`compose_shadow_nav_krw(nominal_krw)`·`us_side_overlay_krw` 환산 단일 지점, 패스당 1회 `apply_us_side`·비교 arm 동일 주입) · HWM = (KR KRW, US USD) 쌍 재평가 · US 당일 실현은 세션 정산 후만 동결 · 미확인(판독 실패·FX 부재·장부 소실)은 untrusted → 진입 보류·일손실 판정 skip(해제 아님) · US 사이징 분모 = NAV×0.30/FX(`US_SHADOW_EQUITY_USD` 삭제, 승인 지문에서 equity 제외) · 영속 앵커/HWM `nav_basis_version` 스탬프 + legacy 리셋 에피소드 · FX 판독기 `night_market.usdkrw_quote` 공유(원자 캐시).
+- **DAT-0**: 요구 입력표 `market_data/data_requirements.py`(99축, 생산자·소비자 importlib 강제, `always_present` 표시) + 측정기 `learning/measurement/data_completeness.py`(`data_completeness.v1`, (거래일,프로파일) 분모, 사유 5종, 달력 기준 신선도) + `scripts/run_data_completeness.py` → 워커 EOD 16:50 KR·22:00 US · `/api/data_completeness`(OFFLINE/STALE/NOT_FOUND 정직) · `/api/plan` BP-2 `progress.data_gaps`(actionable) → 계획 페이지 렌더. 결손은 DAT-14.
+- 검수: safety-auditor(S1 2·S2 5·S3 5) · code-reviewer(S1 1·S2 6·S3 5) 채택분 전부 반영. 기각 6건(순환 참조·EXIT 차단·FX 패스 사망·auto-kill 전파·지문 무검출·조용한 폴백) 근거 확인.
+
 ## 2026-09-15 — S3-c 자본·일과·회고 + STR-19 이벤트 근거 코드 완료
 
 - **STR-19**: `shared/contracts/event_reasons.py` typed 사유 어휘(생산 지점 실명·한국어 템플릿·차트 마커) + FILL·EXIT_SIGNAL·STOP_MOVED·TRADE_CLOSED 에 `reason_code`/`reason_facts` 각인(자연어는 저장하지 않고 소비 시 렌더), 데스크 관리 이벤트 카드 + lightweight-charts 마커 오버레이(장중 epoch·일봉 KST). 사다리 leg 사유 = 존·판정·RVOL·앞당김 사실. 부수 수리: `reverse_signal` 청산이 UNKNOWN 으로 새던 결함(`ExitReason.REVERSE_SIGNAL`, KR/US 동일). 잔여 = live 진입 FILL 경로 유형 미운반(PLAN STR-19 잔여).

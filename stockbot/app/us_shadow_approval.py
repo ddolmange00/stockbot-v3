@@ -137,7 +137,13 @@ def scenario_revision(
     *,
     trading_date: str,
 ) -> str:
-    """Pin every deterministic scenario input, including risk sizing assumptions."""
+    """Pin every deterministic scenario input, including the risk sizing **ratios**.
+
+    STR-2: the sizing denominator (``equity_usd``) is deliberately NOT pinned — it is a function
+    of the single-ledger NAV (P&L + FX) and therefore changes every tick, so pinning it would
+    invalidate every approval manifest between the plan producer and the registering runner. See
+    ``UsShadowSizing.identity_fields``.
+    """
     evidence = candidate.candidate_evidence
     payload = {
         "builder_revision": "us_scenario_builder_v3",
@@ -151,7 +157,7 @@ def scenario_revision(
         "confirmed_swing_support": candidate.key_levels.support,
         "atr_at_scan": candidate.atr_at_scan,
         "strategy_revision": strategy_revision(seed),
-        "sizing": asdict(sizing),
+        "sizing": sizing.identity_fields(),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return "us-scenario-" + hashlib.sha256(encoded.encode()).hexdigest()[:24]

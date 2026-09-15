@@ -5,7 +5,6 @@ Usage:
     .venv/bin/python -m us_trade.infra.us_shadow_runner --loop         # 정규장 폴링 루프
 
 env(us_scan_runner 동형 해석·전부 운용 파라미터·shadow 조정 대상):
-  US_SHADOW_EQUITY_USD        default 100000  (US 섀도우 명목 자본 — 사이징·합산 NAV 의 US 항)
   US_SHADOW_RISK_PCT          default 0.5     (1R 예산 % — shared SizingParams 문헌 prior 동일)
   US_SHADOW_MAX_POSITION_PCT  default 20.0
   US_SHADOW_MAX_SCENARIOS     default 10      (동시 계획 상한 — 후보 랭킹 순)
@@ -57,10 +56,8 @@ tick 에 걸쳐 여러 번 등장할 수 있고, 그 심볼은 잔량 관리를 
 from __future__ import annotations
 
 import logging
-import math
 import sys
 import threading
-import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -102,10 +99,7 @@ from stockbot.learning.us_entry_deny import (
     UsEntryDenyRecord,
 )
 from stockbot.learning.us_trade_journal import UsTradeJournalWriter, us_counterfactual_dir
-from stockbot.markets.kr.sources.night_market import (
-    USDKRW_YAHOO_SYMBOL,
-    fetch_yahoo_quotes,
-)
+from stockbot.markets.kr.sources.night_market import usdkrw_quote
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
 from stockbot.markets.us.calendar.us_session import UsSessionPhase
 from stockbot.markets.us.sources.kis_us_quote_feed import build_us_quote_client, fetch_us_quote
@@ -117,6 +111,7 @@ from stockbot.portfolio.capital_accounting import (
     compose_shadow_nav_krw,
     read_kr_core_committed_krw,
     read_kr_shadow_side,
+    us_sizing_equity_usd,
 )
 from stockbot.portfolio.us_core_rebalance import (
     SKIP_OFF_SESSION as CORE_SKIP_OFF_SESSION,
@@ -154,7 +149,12 @@ from stockbot.shared.paths import (
     us_market_ohlcv_cache_dir,
     watchlist_path,
 )
-from stockbot.shared.us_paths import US_DATA_LEDGER_DIR, US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
+from stockbot.shared.us_paths import (
+    US_DATA_LEDGER_DIR,
+    US_DATA_OBSERVE_DIR,
+    US_DATA_STATE_DIR,
+    US_SHADOW_BOOK_FILENAME,
+)
 from stockbot.shared.utils.atomic_json import read_json_or_none
 from stockbot.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from stockbot.shared.utils.log_partition import append_dated_jsonl
@@ -173,7 +173,6 @@ from stockbot.structure.swings import nearest_swing_levels
 
 logger = logging.getLogger(__name__)
 
-US_SHADOW_BOOK_FILENAME = "us_shadow_book.json"
 # CORE 레인 원장 파티션. ``us_counterfactual_dir`` 이 만드는 디렉토리 이름과 **같은 값**이어야
 # 단타/스윙 원장과 CORE 원장이 같은 파티션 아래 나란히 놓인다(백업·격리 경계 일치).
 US_CORE_LEDGER_MODE = "counterfactual"
@@ -202,13 +201,6 @@ US_NAV_UNAVAILABLE = "nav_unavailable"
 # (safety-audit S2-2). 감쇠는 사이징 dd 곱수, 기록은 회고 의제 원장이 맡는다.
 US_PORTFOLIO_DAILY_LOSS = "portfolio_daily_loss_breached"
 
-# USD/KRW 판독 TTL(초) — 야간 축(NightMarketProvider)과 같은 90s 예의. 이 캐시는 프로세스 전역이고
-# 마지막 성공값·그 값의 거래소 시각(``as_of``)을 보존한다(조회 1회 실패로 게이트가 꺼지지 않게).
-_USDKRW_TTL_SEC = 90.0
-# ``as_of`` 나이 상한. 금요일 종가가 월요일 장중까지 살아 있으면 그건 "현재 환율"이 아니다 —
-# 6시간을 넘으면 stale 로 보고 **등록 자체를 보류**한다(옛 값을 방금 값으로 위장하지 않는다).
-_USDKRW_MAX_AGE_SEC = 6 * 3600.0
-_usdkrw_cache: dict[str, object] = {"at_mono": None, "rate": None, "as_of": None}
 # 사유별로 요약에 싣는 대표 detail 건수. 계획 계층은 사유마다 수치(cost_r=1.017 cap=0.350 …)를
 # 이미 계산해 두는데 러너가 카운트만 집계하면 그 수치가 사라져 "왜 오늘 계획이 0인가"를 사람이
 # 재현할 수 없다. 전건을 싣지 않는 이유 = 요약이 로그 한 줄과 tick 반환값이라 무제한 성장이
@@ -216,71 +208,22 @@ _usdkrw_cache: dict[str, object] = {"at_mono": None, "rate": None, "as_of": None
 US_GAP_DETAIL_TOP_N = 3
 
 ManagementSwingLookup = Callable[[Sequence[str]], Mapping[str, float]]
-# 환율 판독 seam: ``() -> (rate, as_of_iso)``. 미주입 = 아래 Yahoo 캐시 판독기.
+# 환율 판독 seam: ``() -> (rate, as_of_iso)``. 미주입 = night_market 공용 캐시 판독기
+# (:func:`stockbot.markets.kr.sources.night_market.usdkrw_quote`) — KR 진입 게이트의 US 항도
+# 같은 함수를 쓴다(두 프로세스가 같은 환율 규약을 보게 하는 단일 소스).
 FxQuoteFn = Callable[[datetime], tuple[float | None, str | None]]
 
 
-def _usdkrw_from_rows(rows: object) -> tuple[float | None, str | None]:
-    """``fetch_yahoo_quotes`` 출력에서 ``KRW=X`` 행 추출 → ``(환율, 거래소 최종 체결시각)``.
+def _us_side_totals(book: UsShadowBook) -> ShadowSideTotals:
+    """US 섀도우 장부 → 통화 중립 합계(USD). 미실현은 관측 mark 가 있는 포지션만(날조 금지).
 
-    유한 > 0 이 아니면 ``(None, None)`` — 0/음수/NaN 을 환율로 쓰면 NAV 가 통째로 날조된다.
+    명목자본 항이 없는 이유(STR-2): 단일 장부의 명목자본은 **장부에 하나**이고 합산기가
+    ``nominal_krw`` 로 직접 받는다(`STRATEGY.md` §1 "자본 칸막이 없음"). 구 코드는 US 가 자기
+    명목자본 100k USD(= KR 명목 2,000만원의 6배)를 들고 있어 합산 NAV 의 87%가 US 명목이었다 —
+    7:3 목표와 정반대였다. US 는 이제 그 단일 NAV 의 배분(``us_sizing_equity_usd``)을 사이징
+    분모로 받는다.
     """
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, Mapping) or row.get("symbol") != USDKRW_YAHOO_SYMBOL:
-            continue
-        rate = row.get("current")
-        if isinstance(rate, (int, float)) and not isinstance(rate, bool):
-            value = float(rate)
-            if math.isfinite(value) and value > 0.0:
-                as_of = row.get("market_time_utc")
-                return value, (as_of if isinstance(as_of, str) and as_of else None)
-    return None, None
-
-
-def _fx_age_sec(as_of: str | None, now: datetime) -> float | None:
-    """``as_of``(ISO UTC) 기준 나이(초). 파싱 불가/부재 = ``None``(= 나이 미확인 → stale 취급)."""
-    if not as_of:
-        return None
-    try:
-        moment = datetime.fromisoformat(as_of)
-    except ValueError:
-        return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
-    return (now - moment).total_seconds()
-
-
-def _usdkrw_quote(now: datetime) -> tuple[float | None, str | None]:
-    """USD/KRW 현재 환율 + ``as_of``. TTL 90s 캐시 · 조회 실패 시 마지막 성공값 유지.
-
-    반환 ``(None, as_of)`` = 이 틱에 쓸 수 있는 환율이 없다(부재 또는 ``as_of`` 6시간 초과).
-    ``as_of`` 는 사유 표기용으로 그대로 돌려준다(무엇이 낡았는지 요약에 남는다).
-    """
-    at_mono = _usdkrw_cache.get("at_mono")
-    if not isinstance(at_mono, float) or (time.monotonic() - at_mono) >= _USDKRW_TTL_SEC:
-        try:
-            rows = fetch_yahoo_quotes(((USDKRW_YAHOO_SYMBOL, "USD/KRW"),))
-        except Exception as exc:   # 조회 실패는 마지막 성공값을 남긴다(다음 틱 재시도)
-            logger.warning("us_shadow: USD/KRW 조회 실패 — 마지막 값 유지: %s", repr(exc)[:200])
-            rows = []
-        rate, as_of = _usdkrw_from_rows(rows)
-        if rate is not None:
-            _usdkrw_cache.update({"at_mono": time.monotonic(), "rate": rate, "as_of": as_of})
-    rate = _usdkrw_cache.get("rate")
-    as_of = _usdkrw_cache.get("as_of")
-    as_of = as_of if isinstance(as_of, str) else None
-    if not isinstance(rate, float):
-        return None, as_of
-    age = _fx_age_sec(as_of, now)
-    if age is None or age > _USDKRW_MAX_AGE_SEC:
-        return None, as_of
-    return rate, as_of
-
-
-def _us_side_totals(book: UsShadowBook, *, equity_usd: float) -> ShadowSideTotals:
-    """US 섀도우 장부 → 통화 중립 합계(USD). 미실현은 관측 mark 가 있는 포지션만(날조 금지)."""
     return ShadowSideTotals(
-        nominal_equity=equity_usd,
         realized_net_total=book.realized_net_usd_total,
         realized_net_today=book.realized_net_usd_today,
         unrealized=unrealized_mark_krw(
@@ -849,7 +792,7 @@ def run_tick(
     """1 tick: 진입 보류 판정 → (허용 시) 시나리오 등록 → 만료 reap → 활성 심볼 폴링 →
     fill/manage → persist. 보류 사유는 ``summary["entry_gate"]`` 로 돌려준다.
 
-    ``fx_quote`` = USD/KRW 판독 seam(미주입 = :func:`_usdkrw_quote` · TTL 캐시 Yahoo 판독).
+    ``fx_quote`` = USD/KRW 판독 seam(미주입 = ``night_market.usdkrw_quote`` · TTL 캐시 Yahoo 판독).
     테스트는 이 seam 으로 네트워크 없이 환율 3상(정상·부재·낡음)을 태운다."""
     trading_date = market_trading_date("US", now)
     phase = us_phase(now, calendar)
@@ -966,8 +909,6 @@ def run_tick(
     #   KR 측   : counterfactual 파티션의 shadow_book.json 직독(읽기 전용 — 미확인이면 US_ONLY)
     #   US 측   : 이 책의 equity 블록 + 약정 집계
     #   합산    : capital_accounting.compose_shadow_nav_krw → portfolio_gates 술어로 판정
-    us_equity_usd = _tick_env_float(settings, "US_SHADOW_EQUITY_USD", 100_000.0,
-                                    invalid=invalid_env)
     # 등록 블록이 쓰는 사이징 knob 도 **여기서** 읽는다: 등록 블록 안에서 읽으면 오설정이 이 틱의
     # hold 판정에 못 들어가 기본값 사이징으로 조용히 집행된다(등록은 hold 뒤에 온다).
     risk_per_trade_pct = _tick_env_float(settings, "US_SHADOW_RISK_PCT", 0.5, invalid=invalid_env)
@@ -977,20 +918,18 @@ def run_tick(
     max_stale_sessions = _tick_env_int(settings, "US_SHADOW_STALE_SESSIONS", 3,
                                        invalid=invalid_env)
     portfolio_limits = load_portfolio_risk_limits(settings)
-    fx_rate, fx_as_of = (fx_quote or _usdkrw_quote)(now)
+    fx_rate, fx_as_of = (fx_quote or usdkrw_quote)(now)
     nav_view = None
     entry_gate_obj: UsEntryRiskGate | None = None
     nav_holds: list[str] = []
     daily_pnl_pct: float | None = None
     drawdown_pct: float | None = None
+    # STR-2: 사이징 분모 = 합산 NAV 의 US 배분 목표(30%) ÷ FX. 고정 명목자본 env 는 삭제됐다 —
+    # 분모를 만들지 못하면 그 틱은 등록을 보류한다(마지막 값·기본값 폴백 금지).
+    us_sizing_equity: float | None = None
     if fx_rate is None:
         # 0/1.0/마지막 낡은 값으로 밀지 않는다 — 분모를 못 만들면 등록 자체를 보류한다.
         nav_holds.append(US_NAV_FX_STALE)
-    elif "US_SHADOW_EQUITY_USD" in invalid_env:
-        # 명목자본이 비수치 = 분모의 근거가 없다. 기본값으로 조립하면 그 날조된 NAV 가 앵커·HWM
-        # 으로 **영속**돼 측정까지 오염된다 — fx_stale 과 같은 규율로 조립 자체를 건너뛴다
-        # (진입 보류는 아래 US_SIZING_ENV_INVALID 가 이미 건다).
-        pass
     else:
         kr_book_path = _kr_shadow_book_path(settings)
         kr_side: ShadowSideTotals | None = None
@@ -999,9 +938,7 @@ def run_tick(
             # 당일 실현손익은 KR 장부의 ``realized_today_date`` 에 종속이라 **오늘의 KR 거래일**을
             # 같이 넘긴다(어제 실현이 오늘 분자로 들어오지 않게 — KR 게이트와 같은 날짜 SSOT).
             kr_side = read_kr_shadow_side(
-                kr_book_path,
-                nominal_equity_krw=load_shadow_sizing_context(settings).account_equity,
-                today_kr=market_trading_date("KR", now),
+                kr_book_path, today_kr=market_trading_date("KR", now),
             )
         except KrSideUntrusted as exc:
             # KR 장부가 존재하되 신뢰 불가 = US_ONLY 로 분모를 줄이면 **모르는 KR 노출 위에** 신규
@@ -1020,8 +957,11 @@ def run_tick(
             if core_reason is not None:
                 raise ValueError(f"KR core 원장 판독 불가: {core_reason}")
             nav_view = compose_shadow_nav_krw(
+                # 단일 장부의 명목자본(KR 러너와 **같은 SSOT**) — 장부 판독과 독립이라 어느 한쪽
+                # 장부를 못 읽어도 분모의 뼈대는 남는다.
+                nominal_krw=load_shadow_sizing_context(settings).account_equity,
                 kr=kr_side,
-                us=_us_side_totals(book, equity_usd=us_equity_usd),
+                us=_us_side_totals(book),
                 fx_rate=fx_rate,
                 fx_as_of=fx_as_of,
                 # KR 당일 실현은 **이 US 거래일 첫 판독값으로 동결**한다: KR 항은 00:00 KST
@@ -1062,6 +1002,15 @@ def run_tick(
                     "us_shadow: 합산 누적 DD %.2f%% >= %.2f%% — 경고(진입 차단 아님·사이징 0.5×)",
                     drawdown_pct, portfolio_limits.cumulative_drawdown_limit_pct,
                 )
+            # STR-2 ②: US 사이징 분모 = nav × 30% ÷ FX(`STRATEGY.md` §1 KR:US 7:3 목표).
+            # 산출 불가(NAV<=0 등)면 등록 보류 — 아래 게이트 조립 실패와 같은 사유를 쓴다.
+            us_sizing_equity = us_sizing_equity_usd(nav_view.nav_krw, fx_rate)
+            if us_sizing_equity is None:
+                logger.error(
+                    "us_shadow: US 사이징 분모 산출 불가(nav=%r fx=%r) — 신규 진입 보류",
+                    nav_view.nav_krw, fx_rate,
+                )
+                nav_holds.append(US_NAV_UNAVAILABLE)
             try:
                 entry_gate_obj = UsEntryRiskGate(
                     nav_krw=nav_view.nav_krw,
@@ -1151,17 +1100,25 @@ def run_tick(
         except (OSError, ValueError) as exc:
             logger.warning("us_shadow: 후보 파일 파싱 실패 — 등록 skip: %s", exc)
             cf = None
-    # plan_gates None(env 오설정)은 위 hold 로 이미 new_entries_allowed=False 지만, 등록 블록이
-    # 게이트를 직접 쓰므로 조건에 명시해 둔다(암묵 의존 금지).
-    if cf is not None and new_entries_allowed and plan_gates is not None:  # noqa: SIM102
+    # plan_gates None(env 오설정)·사이징 분모 미산출은 위 hold 로 이미
+    # new_entries_allowed=False 지만, 등록 블록이 둘을 직접 쓰므로 조건에 명시해 둔다
+    # (암묵 의존 금지 — 분모가 없으면 조용한 기본값으로 계획을 만들 자리가 생긴다).
+    if (  # noqa: SIM102
+        cf is not None
+        and new_entries_allowed
+        and plan_gates is not None
+        and us_sizing_equity is not None
+    ):
         # W1-fix(0d23d1ce): 후보 파일의 ``trading_date`` 는 **대상 세션**이다 — CLOSE 스캔(관측일 D)은
         # 다음 NYSE 거래일을 적고(``observed_trading_date`` 가 관측일), PRE 스캔은 당일. 그래서 이
         # 등식 하나로 "오늘 세션용 계획만 등록" 이 되고 CLOSE 파일이 익일 정규장에 정상 등록된다.
         if cf.trading_date == trading_date:
-            equity = us_equity_usd
-            # 승인 identity 는 **계약 원본 sizing** 으로 대조한다 — scenario_revision 이 sizing 을
-            # 지문에 포함하므로(from_facts), 다이얼을 여기 섞으면 이벤트일마다 전 승인 매니페스트가
-            # identity mismatch 로 무효화된다(G10 다이얼 도입 시 실측 재현).
+            equity = us_sizing_equity
+            # 승인 identity 는 **계약 원본 sizing** 으로 대조한다 — scenario_revision 은 사이징
+            # 중 ``risk_per_trade_pct``·``max_position_pct`` 만 지문에 넣는다(equity 는 제외 —
+            # ``UsShadowSizing.identity_fields``). 매 틱 변하는 분모를 지문에 넣으면 승인
+            # 매니페스트가 NAV 가 1 원만 움직여도 identity mismatch 로 무효화된다. 다이얼도 같은
+            # 이유로 원본 sizing 으로 대조한다(G10 다이얼 도입 시 실측 재현).
             sizing = UsShadowSizing(
                 equity_usd=equity,
                 risk_per_trade_pct=risk_per_trade_pct,

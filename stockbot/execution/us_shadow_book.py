@@ -105,6 +105,7 @@ from stockbot.entry.us_entry_band import (
 )
 from stockbot.markets.us.calendar.us_session import UsSessionPhase
 from stockbot.markets.us.us_cost_model import UsCostModel, realized_costs_usd, realized_net_usd
+from stockbot.portfolio.capital_accounting import NAV_BASIS_VERSION
 from stockbot.position.models import (
     ManageContext,
     ManageParams,
@@ -143,7 +144,7 @@ from stockbot.shared.contracts.trade_journal import (
 from stockbot.shared.quant.trade_attribution import Excursions, compute_pnl_attribution
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 from stockbot.shared.utils.logging import get_logger
-from stockbot.shared.utils.time_utils import market_trading_date
+from stockbot.shared.utils.time_utils import market_trading_date, utc_now_iso
 from stockbot.strategies.us_catalog import seed_sleeve, strategy_sleeve_revision
 
 log = get_logger(__name__)
@@ -600,6 +601,11 @@ class UsShadowBook:
         # 그 **US 거래일** 첫 판독에서 동결한 KR 당일 실현(KRW). KR 항은 00:00 KST(= 미 정규장
         # 한가운데)에 롤하므로 라이브 판독을 쓰면 같은 세션 안에서 일손실 hold 가 자가 해제된다.
         self.kr_realized_today_krw_at_anchor: float | None = None
+        # 자본-보존 축의 관측 에피소드 원장(KR ``ShadowBook.capital_halt_episodes`` 와 같은 어휘·
+        # 같은 레코드 모양 ``{kind, value_pct, limit_pct, at}``, 상한 200). 현재 생산자는
+        # :meth:`_load` 의 NAV 기준 마이그레이션 1종(``nav_basis_migrated``) — 기준이 바뀌어
+        # 앵커·HWM 을 버릴 때 **무성 리셋이 되지 않도록** 그 사실을 파일에 남긴다.
+        self.capital_halt_episodes: list[dict[str, Any]] = []
         # SB-4 churn 수리(2026-09-03): 계획 소비 원장 — plan_id → 소비된 trading_date.
         # "계획 1회 실행"(KR KP-5b 파리티). 소비 경로는 2개다: ①첫 leg 체결(:meth:`on_quote`
         # step 2) ②plan_stop 관통 무효화 reap(step 1 · DK-18 S1). 어느 쪽이든 그 거래일에 같은
@@ -651,6 +657,11 @@ class UsShadowBook:
             if self.today_trading_date is not None
             else None
         )
+        episodes = equity.get("capital_halt_episodes")
+        self.capital_halt_episodes = (
+            [e for e in episodes if isinstance(e, dict)][-200:]
+            if isinstance(episodes, list) else []
+        )
         self.peak_kr_krw = _restore_float_or_none(equity.get("peak_kr_krw"))
         self.peak_us_usd = _restore_float_or_none(equity.get("peak_us_usd"))
         if self.peak_kr_krw is None or self.peak_us_usd is None:
@@ -663,6 +674,59 @@ class UsShadowBook:
         self.anchor_trading_date = _restore_str_or_none(equity.get("anchor_trading_date"))
         self.kr_realized_today_krw_at_anchor = _restore_float_or_none(
             equity.get("kr_realized_today_krw_at_anchor")
+        )
+        self._migrate_nav_basis(_restore_str_or_none(equity.get("nav_basis_version")))
+
+    def _migrate_nav_basis(self, stamped: str | None) -> None:
+        """영속된 앵커·HWM 이 **현재 NAV 기준**으로 잰 값인지 확인하고, 아니면 버린다.
+
+        기준 종속 필드 = ``session_anchor_nav_krw``·``anchor_trading_date``·``peak_kr_krw``·
+        ``peak_us_usd``·``kr_realized_today_krw_at_anchor`` (전부 "그때의 자본 정의로 잰 KRW/USD
+        절대값"). 실현손익 누계·당일 실현·포지션은 기준과 무관한 사실이라 그대로 둔다.
+
+        실사고 재현(2026-09-15 STR-2 전환): 구 기준(US 명목자본 100k USD)으로 굳은 앵커 1.53억이
+        남은 채 새 기준(US 명목 없음 → NAV 1,750만원)이 뜨면 **같은 거래일이라 앵커가 롤하지
+        않아** 일손실 -88% 가 즉시 산출된다(일손실 정지 + ``AUTO_KILL_ON_BREACH`` 자동 kill,
+        peak 재평가로 누적 DD 88% 경고). ``schema_version`` 은 필드 모양만 담고 기준을 담지
+        않으므로 이 스탬프가 유일한 판별자다.
+
+        버릴 값이 실제로 있었을 때만 에피소드·경고를 남긴다(첫 가동·빈 장부는 조용히 통과).
+        ``None`` 리셋 후 다음 :meth:`observe_nav` 관측이 새 기준으로 재시딩한다 — 그 사이 DD·
+        일손실 보호가 한 번 리셋되는 것은 명시된 대가이고, 잘못된 기준으로 즉시 발화하는 것보다
+        보수적이다(정지가 아니라 재측정).
+        """
+        if stamped == NAV_BASIS_VERSION:
+            return
+        dropped = {
+            "session_anchor_nav_krw": self.session_anchor_nav_krw,
+            "anchor_trading_date": self.anchor_trading_date,
+            "peak_kr_krw": self.peak_kr_krw,
+            "peak_us_usd": self.peak_us_usd,
+            "kr_realized_today_krw_at_anchor": self.kr_realized_today_krw_at_anchor,
+        }
+        self.session_anchor_nav_krw = None
+        self.anchor_trading_date = None
+        self.peak_kr_krw = None
+        self.peak_us_usd = None
+        self.kr_realized_today_krw_at_anchor = None
+        if all(value is None for value in dropped.values()):
+            self._dirty = True      # 스탬프만 새로 찍는다(다음 커밋에 영속)
+            return
+        # 무성 리셋 금지 — 버린 값과 기준을 원장·로그 양쪽에 각인한다.
+        self.capital_halt_episodes.append({
+            "kind": "nav_basis_migrated",
+            "value_pct": 0.0,
+            "limit_pct": 0.0,
+            "at": utc_now_iso(),
+            "from_basis": stamped,
+            "to_basis": NAV_BASIS_VERSION,
+            "dropped": dropped,
+        })
+        del self.capital_halt_episodes[:-200]
+        self._dirty = True
+        log.warning(
+            "us_shadow_nav_basis_migrated from=%s to=%s dropped=%s — 앵커·HWM 재시딩",
+            stamped, NAV_BASIS_VERSION, dropped,
         )
 
     def persist(self) -> None:
@@ -692,6 +756,10 @@ class UsShadowBook:
                     "session_anchor_nav_krw": self.session_anchor_nav_krw,
                     "anchor_trading_date": self.anchor_trading_date,
                     "kr_realized_today_krw_at_anchor": self.kr_realized_today_krw_at_anchor,
+                    # 위 앵커·HWM 이 **어떤 자본 정의로 잰 값인가**. 부재/불일치 복원은
+                    # :meth:`_migrate_nav_basis` 가 그 값들을 버리고 재시딩한다.
+                    "nav_basis_version": NAV_BASIS_VERSION,
+                    "capital_halt_episodes": list(self.capital_halt_episodes),
                 },
             },
         )
