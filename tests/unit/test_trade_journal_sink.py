@@ -561,3 +561,22 @@ def test_entry_snapshot_market_regime_omitted_when_decision_lacks_it(tmp_path):
 
     snaps = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.ENTRY_SNAPSHOT]
     assert "market_regime" not in snaps[0].payload["feature_snapshot"]
+
+
+def test_live_entry_fill_does_not_invent_an_entry_path_reason(tmp_path):
+    """STR-19: live 진입 경로(즉시·사다리 leg·지정가 눌림)를 order_loop 가 운반하지 않는다.
+
+    전건을 ``ENTRY_IMMEDIATE`` 로 박으면 원장이 "전부 즉시 진입"이라고 거짓말하고, 그 위에서
+    돌아가는 진입경로 코호트가 통째로 오염된다. 미상은 미상으로 둔다(사유 키 자체를 안 만든다).
+    """
+    sink = TradeJournalSink(tmp_path)
+    dec = _decision()
+    rec = _order(ENTRY_OID, Side.BUY, OrderState.FILLED, cum=10, avg=70000.0)
+    sink.observe_sync(_fake_rt([rec], {ENTRY_OID: SimpleNamespace(decision=dec)}),
+                      {SYM: _position(qty=10)},
+                      (FillBuildRow(symbol=SYM, osm_order_id=ENTRY_OID, built=True, qty=10,
+                                    fill_price=70000.0),), (), {}, T_ENTRY)
+    fills = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.FILL]
+    assert len(fills) == 1
+    assert "reason_code" not in fills[0].payload
+    assert "reason_facts" not in fills[0].payload

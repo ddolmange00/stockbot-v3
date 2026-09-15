@@ -39,6 +39,13 @@ from typing import TYPE_CHECKING
 
 from stockbot.execution.brokers.shadow_broker import Side
 from stockbot.learning.exit_attribution import TradeJournalWriter, map_exit_reason
+from stockbot.shared.contracts.event_reasons import (
+    EventReason,
+    clean_facts,
+    exit_event_reason,
+    manage_event_reason,
+    reason_stamp,
+)
 from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
@@ -160,6 +167,12 @@ class TradeJournalSink:
                     "reason": row.reason,
                     "governor": governor,
                     "decision_ts": ts,
+                    # STR-19: 그 청산을 만든 decider 숫자를 SELL order 에 동승시킨다 — 체결이
+                    # 다음 틱에 와도 ClosedOutcome 이 같은 숫자로 문장을 만든다(재계산 0).
+                    "reason_facts": dict(
+                        _ev.reason_facts
+                        if (_ev := manage_evals.get(row.symbol)) is not None else {}
+                    ),
                 }
 
         # 2) MANAGE_DECISION: 코어가 실제 평가한 선택과 탈락 대안을 그대로 보존한다. decision=None 은
@@ -200,7 +213,9 @@ class TradeJournalSink:
             self._emit(TradeEvent(
                 event_id=eid, event_type=TradeEventType.STOP_MOVED, trade_id=trade_id, ts=ts,
                 payload={"symbol": sym, "new_stop": ev.new_stop_loss, "prev_stop": prev,
-                         "action": ev.action, "reason": ev.reason},
+                         "action": ev.action, "reason": ev.reason,
+                         # STR-19: 스톱을 **왜** 올렸나 — 코드 + decider 가 본 숫자(shadow 동형).
+                         **reason_stamp(manage_event_reason(ev.reason), ev.reason_facts)},
             ))
 
         # 4) EXIT_SIGNAL: manage 가 청산을 요청한 틱(경로 분석용·builder round-trip 미사용). position 은 아직
@@ -223,7 +238,10 @@ class TradeJournalSink:
                 event_id=eid, event_type=TradeEventType.EXIT_SIGNAL, trade_id=trade_id, ts=ts,
                 payload={"symbol": sym, "exit_reason": cls.exit_reason.value,
                          "exit_tier": cls.exit_tier.value, "exit_qty": ev.exit_qty,
-                         "reason": ev.reason},
+                         "reason": ev.reason,
+                         **reason_stamp(
+                             exit_event_reason(cls.exit_reason, cls.exit_tier), ev.reason_facts,
+                         )},
             ))
 
     # ------------------------------------------------------------------ SYNC phase
@@ -268,7 +286,15 @@ class TradeJournalSink:
                 continue
             # 진입 FILL(order terminal·cum=최종·1회). price = order VWAP(없으면 position VWAP).
             entry_px = rec.avg_fill_price if rec.avg_fill_price is not None else pos.entry_price
-            self._emit_fill("entry_fill", order_id, rec.cum_filled_qty, entry_px, order_id, ts)
+            self._emit_fill(
+                "entry_fill", order_id, rec.cum_filled_qty, entry_px, order_id, ts,
+                # live 진입 경로는 order_loop 단일 지점이고 **어떤 진입 경로였는지**(즉시·사다리
+                # leg·지정가 눌림)를 loop 가 운반하지 않는다. 그래서 사유 코드를 각인하지 않는다 —
+                # 전건을 ENTRY_IMMEDIATE 로 박으면 원장이 "전부 즉시 진입"이라고 거짓말한다
+                # (미상은 미상으로 둔다·원칙 D). 경로를 운반하게 되면 그때 코드를 각인한다.
+                reason_code=None,
+                reason_facts=None,
+            )
             self._emit(TradeEvent(
                 event_id=make_event_id("entry_snapshot", order_id, None, snapshot.target_qty,
                                        snapshot.entry_avg_fill_price_krw, ""),
@@ -292,8 +318,32 @@ class TradeJournalSink:
             # terminal → 1회 FILL. 아직 working(PARTIALLY_FILLED)이면 미emit(중간 cum 누적 double-count 회피).
             sell_terminal = bool(rec.is_terminal) if rec is not None else row.closed
             if sell_terminal:
-                self._emit_fill("exit_fill", row.osm_order_id, row.filled_qty, row.fill_price,
-                                trade_id, ts)
+                _exit_info = self.exit_reason_by_order.get(row.osm_order_id, {})
+                _exit_cls = (
+                    map_exit_reason(
+                        str(_exit_info.get("reason", "")),
+                        pos_now.current_stop, pos_now.initial_stop,
+                        governor_exit_reason=_exit_info.get("governor"),  # type: ignore[arg-type]
+                        position_state=pos_now.state,
+                        entry_price=pos_now.entry_price,
+                    )
+                    if (pos_now := pre_exit_positions.get(sym) or managed.get(sym)) is not None
+                    else None
+                )
+                self._emit_fill(
+                    "exit_fill", row.osm_order_id, row.filled_qty, row.fill_price, trade_id, ts,
+                    reason_code=(
+                        exit_event_reason(_exit_cls.exit_reason, _exit_cls.exit_tier)
+                        if _exit_cls is not None else None
+                    ),
+                    reason_facts={
+                        **(
+                            _exit_info["reason_facts"]
+                            if isinstance(_exit_info.get("reason_facts"), dict) else {}
+                        ),
+                        "qty": row.filled_qty, "price": row.fill_price,
+                    },
+                )
                 # scale-out 충실: TP1/TP2 부분익절 leg 의 청산량·notional 을 trade 단위로 누적해 최종
                 # TRADE_CLOSED 가 trade 전체(모든 leg)의 closed_qty·exit VWAP 을 기록(최종 leg만 기록 시
                 # 부분익절 winner 가 ~0R 로 왜곡되는 attribution 버그 차단).
@@ -323,10 +373,17 @@ class TradeJournalSink:
             self.exit_reason_by_order.pop(row.osm_order_id, None)
 
     def _emit_fill(self, source: str, order_id: str, qty: int, price: float | None,
-                   trade_id: str, ts: str) -> None:
-        """한 주문의 terminal FILL 1회(qty=최종 cum). event_id = (source, order_id, qty, price) stable dedup."""
+                   trade_id: str, ts: str, *, reason_code: EventReason | None = None,
+                   reason_facts: dict[str, object] | None = None) -> None:
+        """한 주문의 terminal FILL 1회(qty=최종 cum). event_id = (source, order_id, qty, price) stable dedup.
+
+        ``reason_code``/``reason_facts`` (STR-19) = 이 체결을 만든 사유와 그 판정이 소비한 숫자.
+        자연어는 저장하지 않는다(표면이 ``render_reason`` 으로 만든다).
+        """
         fill = TradeFill(side=TradeSide.LONG, qty=qty, price_krw=price if price is not None else 0.0,
-                         ts=ts, fill_id=order_id)
+                         ts=ts, fill_id=order_id,
+                         reason_code=reason_code.value if reason_code is not None else None,
+                         reason_facts=clean_facts(reason_facts))
         self._emit(TradeEvent(
             event_id=make_event_id(source, order_id, None, qty, price, ""),
             event_type=TradeEventType.FILL, trade_id=trade_id, ts=ts, payload=fill.to_dict(),
@@ -471,6 +528,10 @@ class TradeJournalSink:
                 )
 
         holding_seconds = self._holding_seconds(trade_id, now)
+        _reason_facts = (
+            dict(reason_info["reason_facts"])
+            if isinstance(reason_info.get("reason_facts"), dict) else {}
+        )
         return ClosedOutcome(
             exit_reason=exit_reason,
             exit_tier=exit_tier,
@@ -488,6 +549,18 @@ class TradeJournalSink:
             excursions=None,  # 경로 미보존(loop 는 틱당 1스냅샷) — honest None(봇 가동 후 path 추적 시 enrich)
             giveback_r=None,  # mfe_r·realized_r(net) 둘 다 None(비용/경로 부재)
             pnl=pnl,
+            # STR-19: 청산 사유 코드 + decider 숫자 + 실집행 총량/VWAP(같은 키는 집행값이 진실).
+            reason_code=(
+                _code.value
+                if (_code := exit_event_reason(exit_reason, exit_tier)) is not None
+                else None
+            ),
+            reason_facts=clean_facts({
+                **_reason_facts,
+                "qty": total_qty,
+                "price": exit_vwap,
+                "stop": final_stop,
+            }),
         )
 
     def _holding_seconds(self, trade_id: str | None, now: datetime) -> int | None:

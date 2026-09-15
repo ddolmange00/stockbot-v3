@@ -34,16 +34,24 @@ log = get_logger(__name__)
 
 SCHEMA_VERSION = "review_agenda.v1"
 
-#: §8 의 두 자본보존 한도. 이 밖의 어휘는 fail-loud — 원장의 kind 축이 오타로 갈라지면
-#: 회고가 "DD 경고 N건"을 셀 수 없다.
+#: §8 의 두 자본보존 한도 + §7-2 실적 당일 재평가. 이 밖의 어휘는 fail-loud — 원장의 kind 축이
+#: 오타로 갈라지면 회고가 "DD 경고 N건"을 셀 수 없다.
 KIND_CUMULATIVE_DRAWDOWN = "cumulative_drawdown"
 KIND_DAILY_LOSS = "daily_loss"
-REVIEW_AGENDA_KINDS = (KIND_CUMULATIVE_DRAWDOWN, KIND_DAILY_LOSS)
+#: STR-10(`STRATEGY.md` §7-2): 보유 종목 실적 발표일 당일 강제 재평가 의제. 한도 breach 가 아니라
+#: **캘린더 사건**이라 ``value_pct``/``limit_pct`` 는 0 이고 종목은 ``detail`` 이 싣는다 —
+#: 이 원장의 축은 "무엇을 회고에서 다시 볼 것인가" 하나다(사건 종류별로 원장을 나누지 않는다).
+KIND_EARNINGS_REVIEW = "earnings_review"
+REVIEW_AGENDA_KINDS = (KIND_CUMULATIVE_DRAWDOWN, KIND_DAILY_LOSS, KIND_EARNINGS_REVIEW)
 
 #: 원장 행의 생산 레인. live order 러너와 shadow 는 같은 스키마·다른 레인이라 회고가 둘을 섞지 않는다.
 #: 생산자: ``order`` = KR ``app.runtime.order_loop`` + US ``app.us_order_runner`` ·
-#: ``shadow`` = ``app.runtime.shadow_lifecycle.ShadowBook._capital_halt_note``.
-SOURCES = ("order", "shadow")
+#: ``shadow`` = ``app.runtime.shadow_lifecycle.ShadowBook._capital_halt_note`` ·
+#: ``calendar`` = ``analysis.holding_events``(실적 당일 재평가 — 매매 루프 밖 일 배치).
+SOURCE_ORDER = "order"
+SOURCE_SHADOW = "shadow"
+SOURCE_CALENDAR = "calendar"
+SOURCES = (SOURCE_ORDER, SOURCE_SHADOW, SOURCE_CALENDAR)
 
 
 @dataclass(frozen=True)
@@ -60,6 +68,10 @@ class ReviewAgendaRecord:
     limit_pct: float
     trading_date: str
     detail: str = ""
+    #: 종목 사건(``earnings_review``)의 대상 종목. 한도 breach 축은 포트폴리오 사건이라 비운다.
+    #: 원장 dedup 이 이 필드를 읽는다 — ``detail`` 문자열 부분일치로 종목을 가르면 다른 종목·다른
+    #: 분기의 행이 서로를 지운다.
+    symbol: str = ""
 
     def __post_init__(self) -> None:
         if self.kind not in REVIEW_AGENDA_KINDS:
@@ -80,6 +92,7 @@ class ReviewAgendaRecord:
             "limit_pct": round(float(self.limit_pct), 4),
             "trading_date": self.trading_date,
             "detail": self.detail,
+            "symbol": self.symbol,
         }
 
 
@@ -132,9 +145,13 @@ class ReviewAgendaLedger:
 __all__ = [
     "KIND_CUMULATIVE_DRAWDOWN",
     "KIND_DAILY_LOSS",
+    "KIND_EARNINGS_REVIEW",
     "REVIEW_AGENDA_KINDS",
     "SCHEMA_VERSION",
     "SOURCES",
+    "SOURCE_CALENDAR",
+    "SOURCE_ORDER",
+    "SOURCE_SHADOW",
     "ReviewAgendaLedger",
     "ReviewAgendaRecord",
 ]

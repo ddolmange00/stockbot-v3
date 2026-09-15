@@ -14,7 +14,7 @@
 |---|---|---|
 | `ops/stock_analysis_worker.py` | 데스크 분석 워커 — 라이브 종목분석 + 요청 드레인 + 자동 스캔/EOD 배치 슬롯 전체. US 스캔은 INTRADAY/CLOSE 만 소유하고 PREMARKET 은 러너 `us_premarket` 슬롯(21:00 KST) 소유 — 워커는 21:45 KST 이후에도 그날 산출이 없을 때만 폴백으로 띄운다(산출 뒤 관심종목 수명주기 정리는 누가 띄웠든 워커가 승계) | 상주(앱 기동 시 `stock_desk.py` 가 보장) |
 | `ops/stock_desk.py` | 앱 백엔드 보장 기동 — `stockbot.surface.dashboard.app`(:9101) + 분석 워커 | 수동/네이티브 앱 |
-| `ops/toss_position_poller.py` | 토스 보유 폴러(이 프로세스만 토스 자격증명 소유) | 상주 |
+| `ops/toss_position_poller.py` | 토스 보유 폴러(이 프로세스만 토스 자격증명 소유) · STR-1 자본 스냅샷(`capital_snapshot.v1`)·입금 사건(`CAPITAL_DEPOSIT`) 영속 | 상주 |
 | `ops/repair_shadow_book_realized.py` | ShadowBook 실현 누적 과소계상 정정(저널 재계산) | 수동(`--apply` 는 러너 정지 상태에서만) |
 | `restart_bot.py` / `restart_bot.sh` | 봇 런처 SSOT — start/stop/restart/status/sweep/scan | 수동 · 데스크 ON/OFF 토글 위임 · launchd(boot) |
 
@@ -34,6 +34,7 @@
 | `run_core_screen_deep.py` | KR core 스크린 2층(DART 정본) + 분석 트리거 | 수동 |
 | `run_core_screen_daily.sh` | 위 4단계(일봉 백필 → 마스터 → 1층 → 2층) 순차 파이프 | launchd 평일 16:25 |
 | `run_calibration_report.py` | 주간 캘리브레이션 리포트 | 수동 |
+| `run_weekly_review.py` | STR-8 주간 회고(손실 4분류·규칙 준수율·가설 스코어보드·강제 의제) | 러너 일요일 10:00 슬롯이 정규 · 이 래퍼는 수동 재산출(`--date` 과거 재산출은 자본·보유이벤트·관심종목 절이 as-of 미지원이라 산출물에 `as_of_mismatch: true` 각인) |
 | `write_availability_session.py` | KIS 개장일 진실로 availability 세션 권위 생성 | 수동 |
 
 ## 분석·요청 처리

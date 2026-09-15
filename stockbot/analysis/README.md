@@ -12,7 +12,7 @@ LLM 어드바이저의 사실 시트를 생산한다. 주문·진입 결정권�
 - 출력: `CompanyAnalysis`·`MarketBrief`·`ChartSeries` 정본, 데스크 섹션, 조언 레코드
 - 소비자: `surface`(데스크·디스코드) · `app`(러너 슬롯) · `portfolio` · `entry` · `markets` · `learning` · `scripts`
 
-## 모듈 (62)
+## 모듈 (63)
 
 - **분석 정본 (9)**: `produce_company_analysis.py`(`produce_company_analysis` — 섹션 조립 진입점), `build_company_analysis.py`, `company_analysis_store.py`(`CompanyAnalysisStore` — immutable revision), `analysis_context.py`, `analyze_symbol.py`(`build_quick_analysis_view`·`build_full_analysis_view`), `analyze_symbol_jobs.py`(`submit_analyze_symbol` — 요청·영수증), `company_decision_packet.py`, `decision_feature_bundle.py`(`evaluate_eligibility`), `horizon_scoring.py`
 - **차트·시세 (5)**: `build_chart_series.py`, `chart_series_store.py`, `quote_poll.py`(`parse_kr_quote`·세션 판정), `benchmark_race.py`, `open_gap_forecast.py`
@@ -20,6 +20,7 @@ LLM 어드바이저의 사실 시트를 생산한다. 주문·진입 결정권�
 - **브리핑·매크로·외부 컨텍스트 (11)**: `build_market_brief.py`, `market_brief_store.py`, `market_flow_analysis.py`, `macro_interpretation.py`, `interpretation_brief.py`, `us_market_brief.py`, `us_research_bundle.py`, `refresh_desk_market_data.py`(데스크 데이터 새로고침 영수증), `external_context_features.py`, `external_context_judgment.py`, `external_context_policy.py`
 - **LLM 어드바이저 (7)**: `desk_trader_advisor.py`(`build_trader_fact_sheet_plan`·`build_llm_request`), `company_research_advisor.py`, `position_advisor.py`, `us_trader_advisor.py`(`produce_us_shadow_plan`), `thesis_draft.py`, `explain_snapshot.py`, `llm_prompt_budget.py`(토큰 예산·스키마 불일치 fail-loud)
 - **데스크 뷰 빌더 (9)**: `build_auto_detail.py`, `build_instrument_workspace.py`, `build_trade_timeline.py`, `build_trading_scenario_view.py`, `position_narrative.py`, `trade_plan_review.py`, `desk_methodology.py`, `desk_source_health_store.py`, `linked_ideas.py`
+- **보유 이벤트 캘린더 (1)**: `holding_events.py`(`refresh_holding_events`·`build_holding_events`·`earnings_today` — STR-9/STR-10. 관리종목·거래정지(KIS 상태)·실적 예정일(DART 패턴 역산)·ACCUMULATE 재평가 기한을 `data/state/holding_events.v1.json` 에 일 1회 영속. **배당락 축은 소스 미배선 = `ABSENT`**(0건 아님) · 상태 축은 조회 실패율 50% 이상이면 `DEGRADED`·대상 0종목이면 `EMPTY` 로 `attempted`/`failed` 와 함께 난다. 실적 당일이면 회고 의제 원장에 `earnings_review` 각인 — 멱등 키 = `(kind, trading_date, symbol)` JSON 필드)
 - **평가 요청·후보 지명 (4)**: `nominate_candidate.py`(`ScenarioEvaluationStore`·후보 정합 검사), `evaluate_scenarios_jobs.py`, `prepare_shadow_evaluations.py`, `core_screen_analysis_trigger.py`(`plan_analysis_triggers`)
 - **외부 포지션·소유 구조 (7)**: `review_external_position.py`(`decide_position_review`·`suggest_position_plan`), `stock_ownership_radar.py`, `stock_whale_positions.py`, `tokenized_markets.py`, `public_figure_digest.py`, `public_figure_feed.py`, `public_figure_store.py`
 

@@ -94,10 +94,26 @@ def _log_failsoft_failure(
 # (key, mode, start_HHMM, expiry_HHMM).
 # Window = [start, expiry]; expiry is the LATEST START (a scan triggered inside the window runs to
 # completion). intraday windows are short (skip if late); measurement is EOD (trade-irrelevant). mode
-# is the legacy scan-mode label consumed by resolve_runnable_scan_profile (PREMARKET->PREMARKET_DAILY,
-# INTRADAY->INTRADAY_HOT); MEASUREMENT routes to execute_measurement_scan.
-# 스캔 뒤 Shadow 승인 매니페스트를 다시 발행해야 하는 모드(큐에 새 시나리오가 적재되는 모드).
-_MANIFEST_REPUBLISH_SCAN_MODES: frozenset[str] = frozenset({"PREMARKET", "INTRADAY"})
+# is the slot-mode label routed by _run_scan: PREMARKET/INTRADAY_UPDATE -> execute_live_scan
+# (profile 은 _SCAN_PROFILE_MODE 로 legacy 라벨을 거쳐 해소), MEASUREMENT -> execute_measurement_scan,
+# US_PREMARKET -> 자식 프로세스, PREMARKET_CATCHUP -> 공시·마스터 신선화, WEEKLY_REVIEW -> 주간 회고.
+# 슬롯 모드 → resolve_runnable_scan_profile 이 아는 legacy 라벨. 표의 라벨은 **역할**을 말하고
+# (INTRADAY_UPDATE = 감시 갱신), profile 은 데이터 능력을 말한다 — 둘을 한 문자열로 묶으면
+# 역할을 바꿀 때마다 profile 매핑이 조용히 CLOSE_REVIEW 로 떨어진다(resolve 의 기본값).
+_SCAN_PROFILE_MODE: dict[str, str] = {"INTRADAY_UPDATE": "INTRADAY"}
+# STR-13: 시나리오 큐에 **신규 키를 적재하지 않는** 슬롯 모드(기존 시나리오 갱신·rescue 전용).
+_UPDATE_ONLY_SCAN_MODES: frozenset[str] = frozenset({"INTRADAY_UPDATE"})
+# 주말(일요일)에만 도는 슬롯 모드. 평일 게이트와 상호배타다(_run_cycle).
+_WEEKEND_SCAN_MODES: frozenset[str] = frozenset({"WEEKLY_REVIEW"})
+# 08:30 catch-up 이 강제 갱신하는 desk refresh 축(공시·뉴스·실적·보유 이벤트).
+# 이름은 refresh_desk_market_data._SOURCE_CADENCE_SECONDS 키와 같아야 한다(미등록 = fail-loud).
+_CATCHUP_REFRESH_SOURCES: tuple[str, ...] = (
+    "kr_earnings", "kr_market_news", "watchlist_news", "holding_events",
+)
+# 스캔 뒤 Shadow 승인 매니페스트를 다시 발행해야 하는 모드(큐 레코드가 새 scenario_id 를 얻는 모드).
+# INTRADAY_UPDATE 도 포함된다 — 신규 키는 막아도 **기존 키의 좌표·revision 은 갱신**되므로
+# 그 시나리오를 승인하던 매니페스트가 낡는다.
+_MANIFEST_REPUBLISH_SCAN_MODES: frozenset[str] = frozenset({"PREMARKET", "INTRADAY_UPDATE"})
 
 
 def _hhmm(clock: dt_time) -> int:
@@ -114,55 +130,58 @@ def _hhmm_minus_minutes(hhmm: int, minutes: int) -> int:
 
 
 # ── PREMARKET 슬롯의 "개장 전 완료" 계약 (S10-e, 2026-09-05) ────────────────────────────────
-# 결함: PREMARKET 후보 파일의 ``created_at_utc`` 는 스캔이 **끝난** 시각이다. 08:30 시작 슬롯이
+# 결함: PREMARKET 후보 파일의 ``created_at_utc`` 는 스캔이 **끝난** 시각이다. 늦게 시작한 슬롯이
 # 개장(09:00)을 넘겨 끝나면 그 파일은 측정에서 정당하게 제외된다(tag_verdict.load_candidate_tags
 # → verdict_runner._is_premarket_eod_eligible: created < 09:00 KST 인 파일만 same-day forward 가
 # look-ahead-clean). 실측: 9/3 09:39 · 9/4 09:13 에 생성된 두 PREMARKET 파일(후보 193건 포함)이
 # 그래서 통째로 표본 밖이었다 — 러너는 매일 돌았는데 장전 측정 표본만 축적되지 않았다(S10-e 근본).
 # 게이트 완화·PIT 재각인(전일 종가로 소급)은 **기각**한다: 가격 축은 완료봉 계약이라 시각과 무관
 # 하지만(kis_krx_fallback.py:269 — 오늘 봉 상시 제외), 선정 입력 중 스캔 **시계**로 도는 축이 있다
-# — 뉴스 provider 는 전 라이브 profile 에서 ``news_now = now_iso`` 로 조회하고(scan_orchestration.py
-# :989-990), 거래정지/관리종목 status 는 scout 통과분에 KIS inquire-price 를 그 시각에 건다
-# (scan_orchestration.py:1183-1186). 스캔이 09:00 을 넘기면 09:00~09:14 의 뉴스·정지 사실이 후보
-# 선정에 들어간다 → "개장 후 정보 0"을 증명할 수 없으므로 라벨·PIT 만 고치는 것은 날조다.
-# 실측 소요(9/4 러너 로그 scan_slot_trigger→scan_slot_done, KST): premarket_early 06:30:07→
-# 07:02:30(32m23s) · premarket 08:30:01→09:14:18(44m17s) · orb0906 41m57s · intraday1 43m11s ·
-# intraday2 50m51s.
-# 수리: PREMARKET 라벨 산출은 **개장 전에 끝날 수 있을 때만 시작한다** — 두 premarket 슬롯의 최종
-# 시작 시각(=expiry)을 09:00 빼기 예산으로 묶는다. 늦은 부팅(08:10 이후)은 PREMARKET 을 만들지
-# 않고 orb0906/intraday 슬롯이 그날 스캔을 소유한다(사실과 어긋난 라벨 파일을 만드는 것보다
-# 정직하고, 큐 재적재는 INTRADAY 도 같은 경로다 — _MANIFEST_REPUBLISH_SCAN_MODES).
-# 비용은 정직하게 적는다: 08:10~09:06 사이에 부팅하면 그날 첫 후보가 orb0906 완료(≈09:48)까지
-# 밀린다(구 거동은 09:14 이었다). 상시 가동 러너의 정상 경로(06:30·08:00 트리거)는 영향 없다.
+# — 뉴스 provider 는 전 라이브 profile 에서 ``news_now = now_iso`` 로 조회하고, 거래정지/관리종목
+# status 는 scout 통과분에 KIS inquire-price 를 그 시각에 건다(둘 다 scan_orchestration.py).
+# 스캔이 09:00 을 넘기면 09:00~09:14 의 뉴스·정지 사실이 후보 선정에 들어간다 → "개장 후 정보 0"을
+# 증명할 수 없으므로 라벨·PIT 만 고치는 것은 날조다.
+# 실측 소요(9/4 러너 로그 scan_slot_trigger→scan_slot_done, KST): 장전 32m23s·44m17s ·
+# orb0906 41m57s · intraday1 43m11s · intraday2 50m51s.
+# 수리: PREMARKET 라벨 산출은 **개장 전에 끝날 수 있을 때만 시작한다** — 장전 슬롯의 최종 시작
+# 시각(=expiry)을 09:00 빼기 예산으로 묶는다. 늦은 부팅(08:11 이후)은 PREMARKET 을 만들지 않고
+# 장중 감시 슬롯이 그날을 소유한다(사실과 어긋난 라벨 파일을 만드는 것보다 정직하다).
 _KR_OPEN_HHMM = _hhmm(KR_CONTINUOUS_OPEN)          # 900 — market_session SSOT(리터럴 금지)
-# 예산 = 9/4 장전 profile 최장 소요 44m17s + 약 13% 마진. 더 키우면(>60분) 두 번째 장전 슬롯의
-# 08:00 시작 자체가 성립하지 않고, 줄이면 개장을 넘긴 파일이 다시 생긴다(양방향 실패 비대칭:
+# 예산 = 9/4 장전 profile 최장 소요 44m17s + 약 13% 마진. 더 키우면(>60분) 07:00 주 스캔과 08:30
+# catch-up 사이가 성립하지 않고, 줄이면 개장을 넘긴 파일이 다시 생긴다(양방향 실패 비대칭:
 # 넘긴 파일 = 측정 표본 손실 + 개장 후 정보 혼입, 슬롯 스킵 = 그날 장전 라벨 1건 손실).
 _PREMARKET_SCAN_BUDGET_MIN = 50
 _PREMARKET_LATEST_START_HHMM = _hhmm_minus_minutes(_KR_OPEN_HHMM, _PREMARKET_SCAN_BUDGET_MIN)
+# STR-13(`STRATEGY.md` §12): 장전 catch-up 은 개장 30분 전(08:30)에 시작한다. 후보를 만들지
+# 않으므로(공시·마스터 신선화만) 장전 예산 계약의 적용을 받지 않는다.
+# 만료를 시작 시각과 같게 두면 창이 1분이라 그 분에 tick 이 다른 슬롯을 물었거나 폴 간격이
+# 어긋난 날은 catch-up 이 **영영 안 돈다**(하루치 lease 소비자라 그날 공시 신선화 0). 개장 10분
+# 전까지 20분 창을 준다 — 이 슬롯은 후보 라벨을 만들지 않으므로 개장 근접이 측정을 오염시키지
+# 않는다(PREMARKET 슬롯의 개장 전 완료 계약과 무간섭).
+_KR_CATCHUP_LEAD_MIN = 30
+_KR_CATCHUP_LATEST_LEAD_MIN = 10
+_CATCHUP_START_HHMM = _hhmm_minus_minutes(_KR_OPEN_HHMM, _KR_CATCHUP_LEAD_MIN)
+_CATCHUP_LATEST_START_HHMM = _hhmm_minus_minutes(_KR_OPEN_HHMM, _KR_CATCHUP_LATEST_LEAD_MIN)
 
 _SCAN_SLOTS: tuple[tuple[str, str, int, int], ...] = (
-    # owner 2026-07-22: "스캔을 좀 더 일찍 시작해보자. 어차피 장전이니까 상관없잖아. 그래서 스캔을
-    # 일찍하고 llm한테 분석시켜서 시나리오 구체화하고 장 들어가고".
-    # **교체가 아니라 추가**다 — 06:30 이 실패해도 두 번째 장전 슬롯이 그대로 돌아 회귀 위험 0.
-    # 06:30 근거: 미국 현물 마감 05:00 KST(EDT 기준)를 지나 전일 미장이 확정되고, 전일 국장 종가는
-    # 이미 확정(15:30)이라 스캔 입력이 갖춰진다. 두 번째 장전 슬롯이 더 보는 것 = 07시 이후 장전
-    # 공시·뉴스와 그날자 마스터/일봉 신선화, 그리고 06:30 이 실패했을 때의 catch-up.
-    # ⚠️ 새벽 KRX/pykrx 응답 가용성은 **미검증**(오프라인 리플레이로 확인 불가한 계열) —
-    # 첫 실행 결과를 보고 유지/조정한다.
-    ("premarket_early", "PREMARKET", 630, _PREMARKET_LATEST_START_HHMM),
-    # 08:00 시작(구 08:30) — 구 시작 시각은 실측상 구조적으로 개장을 넘겼다(위 S10-e 절).
-    # 08:00~08:30 으로 앞당겨 잃는 것이 **없음**을 두 축으로 확인했다(2026-09-05):
-    #  · 장전 콜옥션(08:30~) 예상체결가를 읽는 provider 가 이 코어에 없다
-    #    (``rg -i 예상체결|call_auction`` → trade/ 히트 전부 VI·종가단일가 서술).
-    #  · NXT 프리마켓(08:00~) 호가/봉도 이 스캔의 입력이 아니다 — NXT profile 은 runnable=False 고
-    #    intraday_signals 는 정규장 [09:00,15:30) 봉만 쓴다(observe/scan_profile.py:10-13).
-    # 즉 이 슬롯의 증분은 시각이 아니라 07시 이후 공시·뉴스와 catch-up 이며, 50분 예산으로도
-    # 개장 전에 끝난다.
-    ("premarket", "PREMARKET", 800, _PREMARKET_LATEST_START_HHMM),
-    ("orb0906", "INTRADAY", 906, 1000),
-    ("intraday1", "INTRADAY", 1000, 1130),
-    ("intraday2", "INTRADAY", 1130, 1520),
+    # KR 주 스캔 07:00(STRATEGY.md §12 일과표 · STR-13). 구 06:30 + 08:00 두 장전 슬롯을 **하나로**
+    # 합친 자리다: 07:00 이면 미국 현물 마감(05:00 KST)과 전일 국장 종가가 모두 확정돼 스캔 입력이
+    # 갖춰지고, 50분 예산(아래 _PREMARKET_LATEST_START_HHMM)을 써도 개장 전에 끝난다.
+    # 늦은 부팅(08:11 이후)은 이 슬롯을 만들지 않는다 — 개장을 넘길 PREMARKET 라벨 파일은
+    # 측정 표본에서 정당하게 제외되고 개장 후 정보가 후보 선정에 섞인다(S10-e 근본, 아래 절).
+    ("premarket", "PREMARKET", 700, _PREMARKET_LATEST_START_HHMM),
+    # 08:30 catch-up — **후보를 다시 만들지 않는다**(§12 "공시·마스터 신선화"). 07시 이후 장전
+    # 공시·뉴스와 그날자 종목 마스터만 새로 받아 07:00 산출 위에 덮는다. 전체 스캔이 아닌 이유는
+    # 시간이다: 장전 스캔 실측 소요가 32~44분이라 08:30 에 시작하면 개장을 넘긴다(위 S10-e).
+    # 창은 [08:30, 08:50] — 08:30 정시가 §12 의 시작 규정이고 만료는 tick 어긋남을 흡수한다
+    # (위 _KR_CATCHUP_LATEST_LEAD_MIN). 후보·큐는 07:00 산출이 이미 소유한다.
+    ("premarket_catchup", "PREMARKET_CATCHUP", _CATCHUP_START_HHMM, _CATCHUP_LATEST_START_HHMM),
+    # 장중 3슬롯 = **감시**다. §12: "신규 후보 추가가 아니라 기존 시나리오 갱신·rescue".
+    # INTRADAY_UPDATE 모드는 후보 파일·거절 원장·표면 산출을 그대로 내되 시나리오 큐에는
+    # 이미 활성인 키만 갱신한다(_UPDATE_ONLY_SCAN_MODES → execute_live_scan enqueue_update_only).
+    ("orb0906", "INTRADAY_UPDATE", 906, 1000),
+    ("intraday1", "INTRADAY_UPDATE", 1000, 1130),
+    ("intraday2", "INTRADAY_UPDATE", 1130, 1520),
     # US 주 스캔(owner 2026-09-15 "스캔은 러너로 이관" · STRATEGY.md §12 "21:00 US 주 스캔").
     # 21:00 KST = 07:00(EST)/08:00(EDT) ET = 항상 PRE 국면이라 스캔의 KIS 분봉 호출이 0 이다
     # (stockbot/strategies/us_scan.py 의 load_intraday 는 REGULAR 에서만 불린다).
@@ -173,6 +192,11 @@ _SCAN_SLOTS: tuple[tuple[str, str, int, int], ...] = (
     # _US_PREMARKET_FALLBACK_KST_HHMM)과 같은 값 — 창이 닫힌 뒤에만 폴백이 열려 이중 실행이 없다.
     ("us_premarket", "US_PREMARKET", 2100, 2145),
     ("measurement", "MEASUREMENT", 1610, 2359),
+    # 일요일 10:00 주간 회고(STRATEGY.md §12·§13 · STR-8). **평일 슬롯이 아니다** —
+    # _run_cycle 의 요일 게이트가 이 모드만 일요일에 열고 나머지를 닫는다. 창이 2시간인 것은
+    # 주말 재기동(전원·업데이트)에 관대하기 위해서다: 회고는 장 시각 계약이 없고, 놓치면
+    # 그 주 회고가 통째로 비므로 1분 창으로 조일 이유가 없다.
+    ("weekly_review", "WEEKLY_REVIEW", 1000, 1200),
 )
 # 날짜 붙은 영수증/마커의 보존 일수(U-D). 마커의 유일한 역할은 "그 날짜에 이미 돌았다"는 멱등
 # 판정이라 지난 날짜는 무용하지만, US 마커의 날짜는 **ET 거래일**이라 KST 오늘보다 뒤처진다
@@ -425,6 +449,10 @@ class _SurfaceExportScheduler:
                     )
                 ),
                 now=datetime.now(UTC),
+                # STR-10: 실적 당일 보유 종목의 회고 의제(earnings_review)를 이 파티션 원장에
+                # 각인한다. 모드 파티션을 아는 곳이 여기라 값을 내려준다(축 producer 는 경로를
+                # 다시 풀지 않는다). core 경로 미해소(비-shadow)면 None = 의제 기록만 생략.
+                ledger_partition_dir=self._agenda_log_dir(),
             )
             export_surface_snapshot(self._settings)
             self._fail_count = 0
@@ -436,6 +464,13 @@ class _SurfaceExportScheduler:
                 debug_key="surface_export_failed_again",
                 error=exc,
             )
+
+    def _agenda_log_dir(self) -> Path | None:
+        """회고 의제 원장이 사는 모드 파티션(``data/ledger/<mode>``). 미해소면 None."""
+        if self._core_paths is None:
+            return None
+        ledger_root, _book_path, _state_root, _marker_dir, mode = self._core_paths
+        return Path(ledger_root) / mode
 
     def _earnings_symbols(self, candidate_symbols: list[str]) -> list[str]:
         """실적 캘린더 대상 = **보유(satellite+core)·목표 먼저**, 그 뒤 후보(§KP ④ 데이터 전제).
@@ -837,10 +872,15 @@ class _ScanScheduler:
         alert: Callable[[str], object] | None = None,
         post_premarket: Callable[[], object] | None = None,
         env_file: str | None = None,
+        notify: Callable[[str], object] | None = None,
     ) -> None:
         self._settings = settings
         self._stop = stop
         self._alert = alert
+        # 주간 회고 요약(STR-8)처럼 **장애가 아닌** 정기 보고의 fan-out 채널. alert 와 나누는
+        # 이유: alert 는 CRITICAL 로그 + 알림 원장이라 정기 요약을 그 축으로 보내면 "운영자
+        # 호출" 신호가 주 1회 잡음으로 희석된다.
+        self._notify = notify
         self._post_premarket = post_premarket
         # US 슬롯이 띄우는 자식 스캔에 넘길 env 파일(러너가 --env-file 로 받은 그 경로). None 이면
         # 자식이 ``us_scan_runner.resolve_env_file()`` 기본(cwd 상대)을 쓴다.
@@ -1174,6 +1214,12 @@ class _ScanScheduler:
         if mode in _US_SCAN_MODES:
             self._run_us_scan(mode)
             return
+        if mode == "PREMARKET_CATCHUP":
+            self._run_premarket_catchup()
+            return
+        if mode == "WEEKLY_REVIEW":
+            self._run_weekly_review()
+            return
         # Lazy import: keep the heavy scanner graph out of the runner's default import path
         # (and out of the trade-tick thread). Same trade settings -> same DATA_STATE_DIR.
         from stockbot.app.scan.scan_runner import (
@@ -1192,13 +1238,133 @@ class _ScanScheduler:
         if mode == "MEASUREMENT":
             execute_measurement_scan(self._settings, market="KR", top_n=30)
             return
-        profile = resolve_runnable_scan_profile(mode)
+        profile = resolve_runnable_scan_profile(_SCAN_PROFILE_MODE.get(mode, mode))
         execute_live_scan(
             self._settings,
             profile=profile,
             top_n=self._settings.get_int("SCAN_TOP_N", 60),
             capture_rejects=True,  # durable reject jsonl (Track2 forward-verdict data)
+            # STR-13: 장중 감시 슬롯은 큐에 신규 키를 넣지 않는다(§12 · 후보 파일은 그대로 산출).
+            enqueue_update_only=(mode in _UPDATE_ONLY_SCAN_MODES),
         )
+
+    # -- 08:30 장전 catch-up (공시·마스터 신선화 · STR-13) ------------------------------
+    def _run_premarket_catchup(self) -> None:
+        """07시 이후 장전 공시·뉴스 + 그날자 종목 마스터만 새로 받는다(후보 재생성 0).
+
+        `STRATEGY.md` §12 의 "08:30 catch-up(공시·마스터 신선화)". 재사용하는 두 진입점:
+          · ``refresh_desk_market_data`` 의 공시·뉴스·실적·보유이벤트 축 — 각 provider 가 이미
+            일/분 단위 캐시를 갖고 있어 ``force_sources`` 로 이 슬롯에서만 cadence 를 넘긴다.
+          · ``load_or_build_taxonomy`` — 종목 마스터(무인증 정적 zip). 오늘 자 캐시가 이미
+            신선하면 네트워크 0콜이다.
+        새 producer 를 만들지 않는다(같은 사실을 두 경로로 만들지 않기 위해).
+        """
+        from stockbot.analysis.refresh_desk_market_data import refresh_desk_market_data
+        from stockbot.markets.kr.sources.kis_sector_master import load_or_build_taxonomy
+        from stockbot.markets.kr.sources.kr_earnings_calendar import (
+            symbols_from_latest_candidates,
+        )
+        from stockbot.shared.paths import (
+            candidates_dir,
+            kis_sector_master_cache_path,
+            kis_sector_names_cache_path,
+            kis_value_master_cache_path,
+            resolve_observe_dir,
+            resolve_state_dir,
+        )
+
+        state_dir = resolve_state_dir(self._settings)
+        sources = frozenset(_CATCHUP_REFRESH_SOURCES)
+        # ⚠️ 의제 원장 좌표를 반드시 같이 넘긴다: 이 슬롯이 ``force_sources`` 로 holding_events 의
+        # **하루치 lease 를 먼저 소비**하므로(desk_source_health cadence 24h), 여기서 빼먹으면
+        # 그날 실적 당일 재평가 의제(STR-10)가 영영 기록되지 않는다.
+        core_paths = _resolve_core_rebalance_paths(self._settings)
+        receipt = refresh_desk_market_data(
+            self._settings,
+            state_dir=state_dir,
+            earnings_symbols=symbols_from_latest_candidates(
+                candidates_dir(resolve_observe_dir(self._settings))
+            ),
+            now=datetime.now(UTC),
+            only_sources=sources,
+            force_sources=sources,
+            ledger_partition_dir=(
+                None if core_paths is None else Path(core_paths[0]) / core_paths[4]
+            ),
+        )
+        # 마스터는 desk refresh 축이 아니라 별도 SSOT 빌더가 소유한다(같은 파일을 두 경로가
+        # 쓰지 않도록). 실패는 fail-soft — 마지막 성공 캐시가 그대로 쓰인다.
+        try:
+            load_or_build_taxonomy(
+                master_cache_path=kis_sector_master_cache_path(state_dir),
+                names_cache_path=kis_sector_names_cache_path(state_dir),
+                value_cache_path=kis_value_master_cache_path(state_dir),
+                client=None,
+            )
+            master_status = "refreshed"
+        except Exception as exc:
+            master_status = f"failed:{type(exc).__name__}"
+        log.info(
+            "premarket_catchup_done",
+            extra={
+                "sources": sorted(sources),
+                "failures": sorted(getattr(receipt, "failures", {}) or {}),
+                "master": master_status,
+            },
+        )
+
+    # -- 일요일 주간 회고 (STR-8) ------------------------------------------------------
+    def _run_weekly_review(self) -> None:
+        """주간 회고 1건 산출 + 텔레그램 요약(durable-before-notify).
+
+        조립·영속은 ``learning.measurement.weekly_review`` 가 소유한다(이 자리는 경로 해소와
+        fan-out 뿐). 알림 실패는 산출을 무효로 만들지 않는다 — 원장이 먼저다.
+        """
+        from stockbot.learning.measurement.weekly_review import (
+            format_weekly_review_message,
+            refresh_weekly_review,
+        )
+        from stockbot.shared.paths import (
+            DATA_LEDGER_DIR,
+            resolve_learning_dir,
+            resolve_observe_dir,
+            resolve_state_dir,
+        )
+
+        # 파티션은 자본곡선·core 원장과 같은 좌표로 푼다(_resolve_core_rebalance_paths). shadow 가
+        # 아니면(live) 그 판독기가 None 을 주므로 ledger 루트 + counterfactual 로 떨어뜨린다 —
+        # 회고 입력(trade_events·deny·의제)이 사는 파티션이 shadow 하나뿐이기 때문이다.
+        core_paths = _resolve_core_rebalance_paths(self._settings)
+        ledger_partition = (
+            Path(core_paths[0]) / core_paths[4] if core_paths is not None
+            else Path(
+                self._settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR
+            ) / "counterfactual"
+        )
+        review = refresh_weekly_review(
+            learning_dir=resolve_learning_dir(self._settings),
+            ledger_partition_dir=ledger_partition,
+            state_dir=resolve_state_dir(self._settings),
+            # env 오버라이드된 관측 루트를 그대로 넘긴다 — 기본값(cwd 상대 data/observe)으로
+            # 떨어지면 다른 루트로 돌린 프로세스가 남의 후보 파일을 다음 주 관심종목으로 읽는다.
+            observe_dir=resolve_observe_dir(self._settings),
+            now=datetime.now(_KST),
+        )
+        log.info(
+            "weekly_review_done",
+            extra={
+                "week": review.get("week"),
+                "closed": (review.get("loss_classification") or {}).get("closed_total"),
+                "agenda": len(review.get("forced_agenda") or []),
+            },
+        )
+        if self._notify is not None:
+            try:
+                self._notify(format_weekly_review_message(review))
+            except Exception as exc:  # 알림 실패가 회고 산출을 되돌리지 않는다
+                log.error(
+                    "weekly_review_notify_failed", extra={"error": type(exc).__name__},
+                )
 
     # -- on-demand scan requests (S6-B2 keyless-surface → runner) ----------------
     def _drain_scan_requests(self) -> None:
@@ -1247,10 +1413,16 @@ class _ScanScheduler:
             self._cleanup_old_markers(today)
             self._last_cleanup_day = today
         self._drain_scan_requests()
-        if now.weekday() <= 4:
+        # 요일 게이트: 평일은 매매 슬롯만, 일요일은 주말 슬롯(주간 회고)만 연다. 토요일은 둘 다
+        # 닫혀 있다 — 회고 입력(그 주 청산·의제)은 일요일에 확정되고, 매매 슬롯은 장이 없다.
+        weekend_only = now.weekday() == 6
+        weekday = now.weekday() <= 4
+        if weekday or weekend_only:
             for key, mode, start, expiry in _SCAN_SLOTS:
                 if self._stop.is_set():
                     break
+                if (mode in _WEEKEND_SCAN_MODES) != weekend_only:
+                    continue
                 if self._maybe_scan(key, mode, start, expiry, now):
                     break
         self._wait(60.0)
@@ -1759,7 +1931,9 @@ def main(argv: list[str] | None = None) -> None:
         ).start()
         # env_file: US 슬롯이 띄우는 자식 스캔이 **러너와 같은 env 파일**을 로드하도록 그대로 전달
         # (자식의 cwd 상대 기본 해소에 의존하지 않는다).
-        scheduler = _ScanScheduler(settings, stop=stop, alert=alert, env_file=args.env_file)
+        scheduler = _ScanScheduler(
+            settings, stop=stop, alert=alert, env_file=args.env_file, notify=notifier.send,
+        )
         # Assigned after construction so alternate scheduler implementations used by boot probes
         # keep the long-standing constructor contract.
         scheduler._post_premarket = premarket_publisher.request

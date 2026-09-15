@@ -20,6 +20,7 @@
 
 - 앱: `app.py`(`create_app()`·`project_surface_sections()`·`derive_alerts()`·`main()`) — 기동 `scripts/ops/stock_desk.py`.
 - 스냅샷·운영: `surface_reader.py`·`ops_reader.py`·`dev_reader.py`·`progress_reader.py`·`account_reader.py`·`auto_desk_reader.py`.
+- S3-c 판독 3라우트(reader 클래스 없음 — producer 산출 JSON 직독): `/api/capital`(STR-1 실계좌 NAV vs 명목자본 괴리 + 입금 원장) · `/api/weekly_review`(STR-8 주간 회고, `?date=<주 끝날짜>` — `YYYY-MM-DD` 형식 + 산출 목록 대조 통과분만, 위반 400/미존재 404) · `/api/holding_events`(STR-9 보유 이벤트 캘린더 — 배당락 축은 `ABSENT` · 산출 `trading_date` 가 1 거래일보다 오래면 `STALE` + `freshness`). 셋 다 GET 전용이고 화면 배선은 아직 없다(JSON 노출까지).
 - 계획 페이지: `plan_reader.py`(`plan.v1`) — `/plan` 셸 + `/api/plan` 이 `PLAN.md` §0/§1/§2~§7 · `aibrain/state/STATUS.md` 커서 · `CHANGELOG.md` 최근 절 · `templates/atlas.html` h2 를 직독한다(계획 내용 복제 0 · 60s TTL + mtime 지문 · 파일 부재·파싱 0건은 `errors`).
 - 포트폴리오·성과: `portfolio_reader.py`·`shadow_perf_reader.py`·`shadow_reader.py`·`position_narrative_reader.py`·`regime_plan_reader.py`.
 - 측정·판정: `cohort_reader.py`·`improvement_reader.py`·`observation_reader.py`·`eod_review_reader.py`·`direction_grade_reader.py`·`candidate_grade_forward_reader.py`·`core_screen_reader.py`.

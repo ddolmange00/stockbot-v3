@@ -10,6 +10,7 @@
   - ``tp2_partial_start_trail``     -> PARTIAL_EXIT → TAKE_PROFIT(TP2)
   - ``partial_risk_cut``            -> PARTIAL_EXIT → PARTIAL_RISK_CUT(M-9·tier NONE)
   - ``giveback``                    -> FULL_EXIT  → GIVEBACK_EXIT(M-3·FINAL)
+  - ``reverse_signal``              -> FULL_EXIT  → REVERSE_SIGNAL(STR-19·FINAL)
   - ``time_stop``                   -> FULL_EXIT  → TIME_STOP(M-7·FINAL)
   - ``holding_limit``               -> FULL_EXIT  → HOLDING_LIMIT(STR-16·FINAL)
   - ``close_confirm_break``         -> FULL_EXIT  → CLOSE_CONFIRM_BREAK(M-8·FINAL)
@@ -125,6 +126,12 @@ def map_exit_reason(
     # M-3 giveback: MFE 도달 후 고점 대비 반납률 초과 → 잔량 전량 청산(FINAL leg·이익보호 축).
     if position_manager_reason == "giveback":
         return ExitClassification(ExitReason.GIVEBACK_EXIT, ExitTier.FINAL)
+
+    # STR-19 역신호(branch 3.42 `reverse_signal`): 구조 붕괴 ∧ 다축 EXIT lean ∧ 패자 → 전량 청산.
+    # 구 매핑엔 이 행이 없어 **기본 ON**(`reverse_signal_enabled=True`)인 실발화 청산이 전부 아래
+    # UNKNOWN fallthrough 로 새고 alpha cohort 에서도 제외됐다 — 사유 미기록 결함 수리.
+    if position_manager_reason == "reverse_signal":
+        return ExitClassification(ExitReason.REVERSE_SIGNAL, ExitTier.FINAL)
 
     # M-7 time-stop: dead money(진입 후 정체·MFE 미달) 청산 → 잔량 전량(FINAL leg).
     if position_manager_reason == "time_stop":

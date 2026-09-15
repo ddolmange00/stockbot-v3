@@ -36,6 +36,10 @@ def _stub_new_axes(monkeypatch, subject) -> None:
     )
     monkeypatch.setattr(subject, "refresh_open_gap_forecast", lambda *_a, **_k: None)
     monkeypatch.setattr(subject, "refresh_linked_ideas", lambda *_a, **_k: None)
+    # STR-9 보유 이벤트 캘린더 — 실제 축은 KIS 상태 provider 조립을 시도하므로 여기서도 대체한다.
+    monkeypatch.setattr(
+        subject, "refresh_holding_events", lambda *_a, **_k: {"status": "OK", "row_count": 0}
+    )
 
 
 def _stub_every_axis(monkeypatch, subject) -> None:
@@ -103,7 +107,7 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
         "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",
         "us_market_brief",
         "kr_market_news", "watchlist_news",
-        "kr_earnings", "kr_macro_calendar", "kr_market_context",
+        "kr_earnings", "holding_events", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
         "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
     )
@@ -202,7 +206,7 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
         "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",
         "us_market_brief",
         "kr_market_news", "watchlist_news",
-        "kr_earnings", "kr_macro_calendar", "kr_market_context",
+        "kr_earnings", "holding_events", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
         "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
     )
@@ -534,7 +538,7 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
         "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",
         "us_market_brief",
         "kr_market_news", "watchlist_news",
-        "kr_earnings", "kr_macro_calendar", "kr_market_context",
+        "kr_earnings", "holding_events", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
         "public_figures", "public_figure_reactions", "open_gap_forecast", "linked_ideas",
     )

@@ -460,6 +460,8 @@ def run_scan_once(
     watch_marks_store: WatchlistCurationStore | None = None,
     realtime_seed_symbols: frozenset[str] | None = None,
     scenario_queue: ScenarioQueueStore | None = None,
+    #: STR-13 장중 감시 슬롯 플래그 — 그대로 ``run_scan_once`` 로 전달(갱신·rescue 전용).
+    enqueue_update_only: bool = False,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
@@ -547,6 +549,7 @@ def run_scan_once(
         watch_marks_store=watch_marks_store,
         realtime_seed_symbols=realtime_seed_symbols,
         scenario_queue=scenario_queue,
+        enqueue_update_only=enqueue_update_only,
         universe_params=universe_params,
         scout_rvol_min=scout_rvol_min,
         scout_score_min=scout_score_min,
@@ -896,8 +899,13 @@ def execute_live_scan(
     top_n: int = 10,
     capture_rejects: bool = True,
     now_iso: str | None = None,
+    enqueue_update_only: bool = False,
 ) -> ScanReport:
     """라이브 KRX provider 조립 + 1회 스캔. launchd main()·봇 /scan refresh가 공유.
+
+    ``enqueue_update_only``(STR-13·`STRATEGY.md` §12): 장중 감시 슬롯(09:06·10:00·11:30)이 쓰는
+    플래그. 후보 파일·거절 원장·표면 산출은 동일하고 **시나리오 큐에 신규 키를 적재하지 않는다**
+    (기존 시나리오 갱신·rescue 전용). 기본 False = 종전 거동 그대로.
 
     SCAN-2 profile(additive): profile 주입 시 provider 조립 후 `ensure_runnable`로 capability
     게이트. KRX provider는 daily_bars/daily_history만 advertise → PREMARKET_DAILY/CLOSE_REVIEW가
@@ -1339,6 +1347,7 @@ def execute_live_scan(
             watchlist_policy=watchlist_policy,
             realtime_seed_symbols=realtime_seed,
             scenario_queue=scenario_queue,
+            enqueue_update_only=enqueue_update_only,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
@@ -1369,6 +1378,7 @@ def execute_live_scan(
             watchlist_policy=watchlist_policy,
             realtime_seed_symbols=realtime_seed,
             scenario_queue=scenario_queue,
+            enqueue_update_only=enqueue_update_only,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,

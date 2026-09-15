@@ -127,7 +127,10 @@ def test_review_agenda_ledger_records_one_episode_per_breach(tmp_path: Path):
     assert rows[0]["kind"] == "cumulative_drawdown"
     assert rows[0]["schema_version"] == "review_agenda.v1"
     assert rows[0]["source"] == "order"
-    assert set(REVIEW_AGENDA_KINDS) == {"cumulative_drawdown", "daily_loss"}
+    # §8 자본보존 2종 + §7-2 실적 당일 재평가(STR-10, 캘린더 사건). 이 밖은 fail-loud.
+    assert set(REVIEW_AGENDA_KINDS) == {
+        "cumulative_drawdown", "daily_loss", "earnings_review",
+    }
 
 
 def test_review_agenda_rejects_unknown_kind():

@@ -5,6 +5,7 @@ receipts after a successful GET-only sync.
 """
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -18,11 +19,14 @@ from stockbot.analysis.analyze_symbol_jobs import (
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
 from stockbot.analysis.horizon_scoring import build_horizon_decision_scores
 from stockbot.shared.paths import (
+    capital_flow_log_path,
+    capital_samples_dir,
     toss_entry_reviews_dir,
     toss_orders_dir,
     toss_pnl_samples_dir,
 )
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.utils.log_partition import append_dated_jsonl, dated_log_partition_paths
 
 _KST = ZoneInfo("Asia/Seoul")
 _SCALE_IN = "INCREASED"
@@ -910,3 +914,433 @@ __all__ = [
     "upsert_toss_orders",
     "write_daily_pnl_sample",
 ]
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# STR-1 — 실계좌 자본(NAV) 스냅샷 · 매매 외 현금흐름(입금) 원장
+# ══════════════════════════════════════════════════════════════════════════════════════
+# `STRATEGY.md` §1: 자본 SSOT = "토스 실계좌 예수금 + 보유 평가액, 원화 환산 통합 NAV".
+# 이 절은 그 값을 **읽고·영속하고·명목자본과 대조**만 한다 — 섀도우 사이징 분모는 명목자본
+# 그대로다(대표님 결정 2026-09-15). 사이징·리스크 함수는 이 절의 어떤 값도 읽지 않는다.
+#
+# 정직 규약(원칙 D): 결측을 0 으로 강등하지 않는다. USD 예수금 판독 실패·환율 부재·환율 stale 은
+# 각각 NAV 를 **만들지 않는 사유**로 남고, 그 상태로 괴리를 계산하지 않는다.
+
+CAPITAL_SNAPSHOT_SCHEMA = "capital_snapshot.v1"
+CAPITAL_FLOW_SCHEMA = "capital_flow.v1"
+CAPITAL_VIEW_SCHEMA = "capital_view.v1"
+#: 매매 외 현금흐름 어휘. 입금만이 아니라 출금도 같은 원장에 남긴다 — 자본곡선 flow 조정은
+#: 부호만 다른 같은 사건이고, 출금을 빼면 "왜 NAV 가 줄었나"를 사후에 복원할 수 없다.
+CAPITAL_DEPOSIT = "CAPITAL_DEPOSIT"
+CAPITAL_WITHDRAWAL = "CAPITAL_WITHDRAWAL"
+#: 이 금액 미만의 순현금 변동은 사건으로 올리지 않는다(이자·소수점 정산 잡음). 1만원 =
+#: 적립식 입금 최소 단위보다 훨씬 작고 잡음보다 크다 [prior].
+CAPITAL_FLOW_MIN_KRW = Decimal("10000")
+#: 환율 ``as_of`` 나이 상한(초). ``us_shadow_runner._USDKRW_MAX_AGE_SEC`` 와 같은 6시간 —
+#: 금요일 종가로 월요일 NAV 를 환산하지 않는다.
+CAPITAL_FX_MAX_AGE_SEC = 6 * 3600.0
+
+
+def _fx_age_seconds(as_of: str | None, *, now: datetime) -> float | None:
+    """환율 ``as_of``(ISO) 기준 나이(초). 파싱 불가·부재 = None(= 나이 미확인 → stale 취급)."""
+    if not isinstance(as_of, str) or not as_of:
+        return None
+    try:
+        moment = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return (now - moment).total_seconds()
+
+
+def build_capital_snapshot(
+    snapshot: Any,
+    *,
+    observed_at: str,
+    usdkrw: Decimal | None = None,
+    usdkrw_as_of: str | None = None,
+) -> dict[str, Any]:
+    """토스 GET 스냅샷 → ``capital_snapshot.v1``(NAV = 예수금 + 보유 평가, 원화 환산).
+
+    NAV 는 **전 구성요소를 아는 경우에만** 만든다. USD 예수금 판독 실패(``cash.usd is None``)·
+    USD 잔고가 있는데 환율 부재·환율 stale 은 ``nav_krw=None`` + 사유로 남는다(0 환산 금지).
+    """
+    totals = getattr(snapshot, "totals", None)
+    cash = getattr(snapshot, "cash", None)
+    holdings_krw = getattr(totals, "market_krw", None) if totals is not None else None
+    cash_krw = getattr(cash, "krw", None) if cash is not None else None
+    cash_usd = getattr(cash, "usd", None) if cash is not None else None
+    now = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    fx_age = _fx_age_seconds(usdkrw_as_of, now=now)
+    fx_usable = (
+        usdkrw is not None
+        and usdkrw > 0
+        and fx_age is not None
+        and fx_age <= CAPITAL_FX_MAX_AGE_SEC
+    )
+    fx_status = (
+        "OK" if fx_usable else ("STALE" if usdkrw is not None and usdkrw > 0 else "MISSING")
+    )
+
+    cash_usd_krw: Decimal | None = None
+    nav: Decimal | None = None
+    status = "OK"
+    blank_reason: str | None = None
+    if holdings_krw is None or cash_krw is None:
+        status = "INCOMPLETE"
+        blank_reason = "토스 스냅샷에 예수금 또는 보유 평가액이 없어 NAV 를 만들지 않습니다."
+    elif cash_usd is None:
+        status = "USD_CASH_UNKNOWN"
+        blank_reason = "USD 예수금 판독 실패 — 0 으로 강등하지 않고 NAV 를 만들지 않습니다."
+    elif cash_usd != 0 and not fx_usable:
+        status = "FX_UNUSABLE"
+        blank_reason = "USD/KRW 환율이 없거나 6시간을 넘겨 USD 예수금을 원화로 환산하지 않습니다."
+    else:
+        cash_usd_krw = (
+            convert_usd_to_krw(cash_usd, usdkrw) if cash_usd != 0 else Decimal("0")
+        )
+        nav = cash_krw + cash_usd_krw + holdings_krw
+
+    return {
+        "schema_version": CAPITAL_SNAPSHOT_SCHEMA,
+        "kst_date": _kst_date(observed_at),
+        "observed_at": observed_at,
+        "snapshot_id": getattr(snapshot, "snapshot_id", None),
+        "status": status,
+        "blank_reason": blank_reason,
+        "nav_krw": None if nav is None else str(nav),
+        "components": {
+            "cash_krw": None if cash_krw is None else str(cash_krw),
+            "cash_usd": None if cash_usd is None else str(cash_usd),
+            "cash_usd_krw": None if cash_usd_krw is None else str(cash_usd_krw),
+            "holdings_krw": None if holdings_krw is None else str(holdings_krw),
+        },
+        "fx": {
+            "pair": "USD/KRW",
+            "rate": None if usdkrw is None else str(usdkrw),
+            "as_of": usdkrw_as_of,
+            "age_sec": None if fx_age is None else round(fx_age, 1),
+            "status": fx_status,
+        },
+        "position_count": len(getattr(snapshot, "positions", ()) or ()),
+    }
+
+
+def write_capital_snapshot(
+    snapshot: Any,
+    *,
+    learning_dir: str | Path,
+    observed_at: str,
+    usdkrw: Decimal | None = None,
+    usdkrw_as_of: str | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    """오늘 자 자본 스냅샷을 덮어쓴다(하루 1파일 — 마지막 폴이 그날의 값).
+
+    ``write_daily_pnl_sample`` 과 같은 규약이라 두 표본이 항상 같은 날짜 키를 갖는다.
+    """
+    payload = build_capital_snapshot(
+        snapshot, observed_at=observed_at, usdkrw=usdkrw, usdkrw_as_of=usdkrw_as_of,
+    )
+    dest = capital_samples_dir(learning_dir) / f"{payload['kst_date']}.json"
+    write_json(dest, payload)
+    return dest, payload
+
+
+def load_capital_snapshots(learning_dir: str | Path) -> list[dict[str, Any]]:
+    """자본 스냅샷 전량(kst_date 오름차순). 부재·손상 파일은 건너뛴다(표시·측정 전용)."""
+    root = capital_samples_dir(learning_dir)
+    if not root.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for path in root.glob("*.json"):
+        try:
+            body = read_json_or_none(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(body, dict) and isinstance(body.get("kst_date"), str):
+            rows.append(body)
+    rows.sort(key=lambda row: row["kst_date"])
+    return rows
+
+
+def _order_settlement_date(row: dict[str, Any]) -> str | None:
+    """체결 행의 **현금 이동일**(KR 은 T+2). 없으면 None — 추정하지 않는다."""
+    raw = row.get("settlement_date")
+    if isinstance(raw, str) and len(raw) >= 10:
+        return raw[:10]
+    return None
+
+
+#: 체결일 → 결제일 최대 지연(달력일). KR 현물은 T+2 **거래일**이라 연휴를 끼면 달력 4~5일까지
+#: 벌어진다. 10 일은 그 최장 경우에도 여유가 있는 상한이고, 결제일이 결측인 행이 구간 밖임을
+#: 판정하는 데만 쓴다(구간 안 결측은 여전히 판정 불가 = 사건 미생성).
+_SETTLEMENT_LAG_MAX_DAYS = 10
+
+
+def _settlement_window_verdict(
+    row: dict[str, Any], *, after: str, through: str
+) -> str:
+    """이 체결 행이 ``(after, through]`` 결제 구간에 드는가 — ``in``·``out``·``unknown``.
+
+    결제일이 있으면 그것으로 판정한다. 없으면 **체결일 경계**로만 판정한다: 체결 이전에 결제될
+    수 없고(체결일 > through 면 구간 밖), 체결 후 :data:`_SETTLEMENT_LAG_MAX_DAYS` 를 넘겨
+    결제되지도 않는다(체결일 + 상한 <= after 면 구간 밖). 그 사이면 ``unknown`` —
+    추정하지 않는다.
+    """
+    settled = _order_settlement_date(row)
+    if settled is not None:
+        return "in" if after < settled <= through else "out"
+    stamp = order_stamp(row)
+    if stamp is None:
+        return "unknown"
+    filled_day = stamp.astimezone(_KST).date()
+    try:
+        after_day = date.fromisoformat(after)
+        through_day = date.fromisoformat(through)
+    except ValueError:
+        return "unknown"
+    if filled_day > through_day:
+        return "out"
+    if filled_day + timedelta(days=_SETTLEMENT_LAG_MAX_DAYS) <= after_day:
+        return "out"
+    return "unknown"
+
+
+def settled_cash_flow_krw(
+    orders: list[dict[str, Any]], *, after: str, through: str
+) -> tuple[Decimal | None, str]:
+    """``(after, through]`` 결제일 구간의 **매매 정산 현금흐름**(원화, 매도 plus/매수 minus).
+
+    반환 ``(금액, basis)``. ``basis``:
+      · ``settlement_date`` — 구간 판정에 쓸 결제일을 전부 읽었다(신뢰).
+      · ``missing_settlement_date`` — **구간에 들 수 있는** 체결 중 결제일 없는 행이 있다 →
+        금액 ``None``. 체결일로 대체 추정하지 않는다(T+2 를 당일로 읽으면 입금이 날조된다).
+      · ``unsupported_currency`` — 구간 안 행이 KRW·USD 외 통화이거나 side 불명 → 금액 ``None``.
+
+    **창 판정이 먼저다**: 결제일 결측·통화 미상을 구간 밖 행에도 적용하면 몇 달 전 한 건 때문에
+    입금 탐지가 영구히 막힌다(폴러는 최근 2,000 행을 그대로 넘긴다).
+
+    수수료·세금은 체결 금액에서 차감한다(계좌에서 실제로 빠져나간 현금과 같아야 한다).
+    USD 체결은 원화 예수금을 움직이지 않으므로 합계에서 제외한다(환전은 별도 사건).
+    """
+    total = Decimal("0")
+    for row in orders:
+        filled = parse_decimal(row.get("filled_amount"))
+        if filled is None or filled == 0:
+            continue
+        verdict = _settlement_window_verdict(row, after=after, through=through)
+        if verdict == "out":
+            continue
+        if verdict == "unknown":
+            return None, "missing_settlement_date"
+        currency = str(row.get("currency") or "KRW").upper()
+        if currency == "USD":
+            continue          # USD 체결은 원화 예수금을 움직이지 않는다(환전은 별도 사건)
+        if currency != "KRW":
+            return None, "unsupported_currency"
+        fees = (parse_decimal(row.get("commission")) or Decimal("0")) + (
+            parse_decimal(row.get("tax")) or Decimal("0")
+        )
+        side = str(row.get("side") or "").upper()
+        if side == "SELL":
+            total += filled - fees
+        elif side == "BUY":
+            total -= filled + fees
+        else:
+            return None, "unsupported_currency"
+    return total, "settlement_date"
+
+
+def detect_capital_flow(
+    previous: dict[str, Any] | None,
+    current: dict[str, Any],
+    *,
+    orders: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, str]:
+    """전일 스냅샷 대비 **매매로 설명되지 않는** 원화 예수금 변동 = 입금/출금 1건.
+
+    반환 ``(사건|None, 사유)``. 사건이 없거나 판정할 수 없을 때 **왜 없는지**를 같이 돌려준다 —
+    호출자(폴러 사이클 요약)가 "탐지 0"과 "판정 불가"를 구분하지 못하면 결제일 결측으로 막힌
+    상태가 정상으로 보인다.
+
+    ``순입금 = Δ예수금 minus 정산현금흐름``. 정산 귀속이 불완전하면(결제일 결측·통화 미상)
+    사건을 만들지 않는다 — 모르는 것을 입금으로 적지 않는다(원칙 A).
+
+    **환전 보류**: USD 예수금이 같이 움직였으면 원화 감소가 출금인지 환전인지 원장만으로 가를 수
+    없다(토스 체결 원장에 환전 행이 없다). 그 사건은 만들지 않고 ``fx_conversion_unresolved`` 로
+    남긴다 — 환전을 출금으로 적으면 자본곡선의 flow 조정이 실제 없는 자금 이동을 뺀다.
+    """
+    if not isinstance(previous, dict):
+        return None, "no_previous_snapshot"
+    prev_components = previous.get("components") or {}
+    curr_components = current.get("components") or {}
+    prev_cash = parse_decimal(prev_components.get("cash_krw"))
+    curr_cash = parse_decimal(curr_components.get("cash_krw"))
+    if prev_cash is None or curr_cash is None:
+        return None, "missing_cash_krw"
+    after = str(previous.get("kst_date") or "")
+    through = str(current.get("kst_date") or "")
+    if not after or not through or after >= through:
+        return None, "invalid_window"
+    settled, basis = settled_cash_flow_krw(orders, after=after, through=through)
+    if settled is None:
+        return None, basis
+    net = (curr_cash - prev_cash) - settled
+    if abs(net) < CAPITAL_FLOW_MIN_KRW:
+        return None, "below_threshold"
+    prev_usd = parse_decimal(prev_components.get("cash_usd"))
+    curr_usd = parse_decimal(curr_components.get("cash_usd"))
+    if prev_usd is None or curr_usd is None:
+        return None, "missing_cash_usd"
+    if curr_usd != prev_usd:
+        return None, "fx_conversion_unresolved"
+    return {
+        "schema_version": CAPITAL_FLOW_SCHEMA,
+        "flow_key": f"{after}->{through}",
+        "flow_id": f"{after}->{through}#1",
+        "revision": 1,
+        "kind": CAPITAL_DEPOSIT if net > 0 else CAPITAL_WITHDRAWAL,
+        "amount_krw": str(net),
+        "from_date": after,
+        "to_date": through,
+        "cash_krw_before": str(prev_cash),
+        "cash_krw_after": str(curr_cash),
+        "settled_trade_cash_krw": str(settled),
+        "attribution_basis": basis,
+        "observed_at": current.get("observed_at"),
+    }, basis
+
+
+def _flow_key(row: dict[str, Any]) -> str:
+    """사건의 날짜쌍 키(구 원장 호환: ``flow_key`` 가 없으면 ``from->to``)."""
+    key = row.get("flow_key")
+    if isinstance(key, str) and key:
+        return key
+    return f"{row.get('from_date')}->{row.get('to_date')}"
+
+
+def record_capital_flow(event: dict[str, Any], *, learning_dir: str | Path) -> bool:
+    """입금/출금 사건을 일자파티션 jsonl 에 기록(반환 = 새 행을 적었는가).
+
+    멱등 키는 날짜쌍(``flow_key``)이지만 **금액까지 같을 때만** 멱등이다. 같은 날 2차 입금이
+    들어오면 그 날짜쌍의 순입금 금액이 커지는데, 날짜쌍만으로 건너뛰면 원장이 1차 입금 금액에
+    영원히 멈춘다. 금액이 다르면 ``revision`` 을 올린 **보정 행**을 append 하고
+    :func:`load_capital_flows` 가 날짜쌍당 최신 revision 만 돌려준다(append-only upsert —
+    원장 행을 고쳐 쓰지 않아 감사 흔적이 남는다).
+    """
+    base = capital_flow_log_path(learning_dir)
+    key = _flow_key(event)
+    if not key or "None" in key:
+        return False
+    latest: dict[str, Any] | None = None
+    for row in _load_capital_flow_rows(learning_dir):
+        if _flow_key(row) != key:
+            continue
+        if latest is None or int(row.get("revision") or 1) >= int(latest.get("revision") or 1):
+            latest = row
+    if latest is not None:
+        if str(latest.get("amount_krw")) == str(event.get("amount_krw")):
+            return False
+        revision = int(latest.get("revision") or 1) + 1
+        event = {
+            **event,
+            "revision": revision,
+            "supersedes_revision": int(latest.get("revision") or 1),
+        }
+    else:
+        revision = int(event.get("revision") or 1)
+    event = {**event, "flow_key": key, "flow_id": f"{key}#{revision}"}
+    append_dated_jsonl(base, dict(event))
+    return True
+
+
+def _load_capital_flow_rows(learning_dir: str | Path) -> list[dict[str, Any]]:
+    """원장 파일의 전 행(보정 행 포함·미축약). 손상 라인은 건너뛴다."""
+    base = capital_flow_log_path(learning_dir)
+    rows: list[dict[str, Any]] = []
+    for path in dated_log_partition_paths(base.parent, base.stem):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("schema_version") == CAPITAL_FLOW_SCHEMA:
+                rows.append(row)
+    return rows
+
+
+def load_capital_flows(learning_dir: str | Path, *, limit: int = 200) -> list[dict[str, Any]]:
+    """입금/출금 원장(최근 우선, ``limit<=0`` = 전량) — 날짜쌍당 **최신 revision 1건**.
+
+    보정 행이 쌓여도 합계(``deposit_total_krw``)가 같은 사건을 두 번 세지 않는다.
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    for row in _load_capital_flow_rows(learning_dir):
+        key = _flow_key(row)
+        kept = latest.get(key)
+        if kept is None or int(row.get("revision") or 1) >= int(kept.get("revision") or 1):
+            latest[key] = row
+    rows = sorted(
+        latest.values(), key=lambda row: str(row.get("to_date") or ""), reverse=True
+    )
+    return rows if limit <= 0 else rows[:limit]
+
+
+def build_capital_view(
+    *,
+    learning_dir: str | Path,
+    nominal_equity_krw: float | None,
+    nominal_source: str,
+    flow_limit: int = 50,
+) -> dict[str, Any]:
+    """``/api/capital`` 본문 — 실계좌 NAV vs 명목자본 괴리 + 입금 사건(재계산 0·판독만).
+
+    명목자본은 이 모듈이 해소하지 않는다(자본곡선 원장이 이미 갖고 있는 값을 호출자가 주입).
+    스냅샷이 없으면 ``OFFLINE``, NAV 가 없으면 스냅샷의 사유를 그대로 올린다(빈 화면 금지).
+    """
+    snapshots = load_capital_snapshots(learning_dir)
+    latest = snapshots[-1] if snapshots else None
+    flows = load_capital_flows(learning_dir, limit=flow_limit)
+    body: dict[str, Any] = {
+        "schema_version": CAPITAL_VIEW_SCHEMA,
+        "status": "OFFLINE" if latest is None else str(latest.get("status")),
+        "blank_reason": (
+            "토스 자본 스냅샷이 아직 없습니다(폴러 미가동)."
+            if latest is None
+            else latest.get("blank_reason")
+        ),
+        "latest": latest,
+        "sample_count": len(snapshots),
+        "nominal_equity_krw": nominal_equity_krw,
+        "nominal_source": nominal_source,
+        "gap_krw": None,
+        "gap_pct": None,
+        "deposits": flows,
+        "deposit_total_krw": None,
+    }
+    nav = parse_decimal((latest or {}).get("nav_krw"))
+    if nav is not None and nominal_equity_krw is not None and nominal_equity_krw > 0:
+        nominal = Decimal(str(nominal_equity_krw))
+        gap = nav - nominal
+        # 원 단위 2자리 고정 포맷: 명목자본은 float 라 ``str`` 이 "20000000.0" 같은 꼬리를 남기고,
+        # 그 꼬리가 표면·회고 문자열 비교로 새면 같은 값이 두 표기로 보인다.
+        body["gap_krw"] = f"{gap:.2f}"
+        body["gap_pct"] = float(gap / nominal * 100)
+    deposit_total = Decimal("0")
+    for row in flows:
+        amount = parse_decimal(row.get("amount_krw"))
+        if amount is not None:
+            deposit_total += amount
+    if flows:
+        body["deposit_total_krw"] = str(deposit_total)
+    return body

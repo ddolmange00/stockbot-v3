@@ -67,6 +67,7 @@ fixed-stop math, executed by the shadow lifecycle (live is a no-op).
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -272,6 +273,10 @@ class PositionManager:
                 exit_qty=position.qty_open, exit_price=position.current_stop,
                 new_stop=position.current_stop, new_qty=0, new_high=new_high,
                 new_state=PositionState.EXITED, last_price=price,
+                reason_facts={
+                    "stop": position.current_stop, "price": price,
+                    "qty": position.qty_open, "initial_stop": position.initial_stop,
+                },
             )
         self._reject(
             "protective_stop", PositionAction.FULL_EXIT, "price_above_stop",
@@ -294,6 +299,11 @@ class PositionManager:
                     exit_qty=position.qty_open, exit_price=price,
                     new_stop=position.current_stop, new_qty=0, new_high=new_high,
                     new_state=PositionState.EXITED, last_price=price,
+                    reason_facts={
+                        "mfe_r": gb_mfe_r, "giveback_frac": gb_frac,
+                        "arm_r": p.giveback_arm_r, "threshold": eff_gb_frac,
+                        "price": price, "qty": position.qty_open, "high_water": new_high,
+                    },
                 )
             self._reject(
                 "giveback", PositionAction.FULL_EXIT, "giveback_threshold_not_met",
@@ -327,6 +337,10 @@ class PositionManager:
                 exit_qty=position.qty_open, exit_price=price,
                 new_stop=position.current_stop, new_qty=0, new_high=new_high,
                 new_state=PositionState.EXITED, last_price=price,
+                reason_facts={
+                    "mfe_r": mfe_r_now, "price": price, "qty": position.qty_open,
+                    "n_axes": float(n_axes), "min_mfe_r": p.reverse_signal_min_mfe_r,
+                },
             )
         self._reject(
             "reverse_signal", PositionAction.FULL_EXIT, "reverse_signal_gate_not_met",
@@ -376,6 +390,11 @@ class PositionManager:
                     exit_qty=0, exit_price=None, new_stop=slo_cand,
                     new_qty=position.qty_open, new_high=new_high,
                     new_state=position.state, last_price=price,
+                    reason_facts={
+                        "new_stop": slo_cand, "prev_stop": position.current_stop,
+                        "swing_low": _structure_source, "mfe_r": mfe_r_now,
+                        "arm_r": p.structure_lo_raise_arm_r,
+                    },
                 )
         self._reject(
             "structure_protection", PositionAction.TRAIL, "structure_raise_gate_not_met",
@@ -413,6 +432,11 @@ class PositionManager:
                     exit_qty=q, exit_price=price,
                     new_stop=position.current_stop, new_qty=new_qty, new_high=new_high,
                     new_state=state, last_price=price,
+                    reason_facts={
+                        "qty": q, "price": price, "entry": entry,
+                        "penetration_r": (entry - price) / r,
+                        "trigger_frac": p.risk_cut_trigger_frac,
+                    },
                 )
         self._reject(
             "risk_reduction", PositionAction.PARTIAL_EXIT, "risk_cut_gate_not_met",
@@ -443,6 +467,10 @@ class PositionManager:
                     exit_qty=0, exit_price=None, new_stop=armed,
                     new_qty=position.qty_open, new_high=new_high,
                     new_state=PositionState.INITIAL_RISK, last_price=price,
+                    reason_facts={
+                        "new_stop": armed, "prev_stop": position.current_stop,
+                        "mfe_r": mfe_r, "arm_r": eff_arm_r, "lock_r": p.lock_r,
+                    },
                 )
             if mfe_r >= eff_arm_r:
                 # 문턱은 넘었는데 스톱이 안 올라간 두 경우를 **실제 분기대로** 가른다(둘을 한 사유로
@@ -492,6 +520,11 @@ class PositionManager:
                         exit_qty=q, exit_price=tp1_price,
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
                         last_price=price,
+                        reason_facts={
+                            "qty": q, "price": tp1_price, "target_price": tp1_price,
+                            "tp_r": eff_tp1_r, "new_stop": new_stop,
+                            "prev_stop": position.current_stop,
+                        },
                     )
             self._reject(
                 "tp1", PositionAction.PARTIAL_EXIT,
@@ -516,6 +549,11 @@ class PositionManager:
                         exit_qty=q, exit_price=tp2_price,
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
                         last_price=price,
+                        reason_facts={
+                            "qty": q, "price": tp2_price, "target_price": tp2_price,
+                            "tp_r": eff_tp2_r, "new_stop": new_stop,
+                            "prev_stop": position.current_stop,
+                        },
                     )
             self._reject(
                 "tp2", PositionAction.PARTIAL_EXIT,
@@ -581,6 +619,10 @@ class PositionManager:
                         new_qty=position.qty_open, new_high=new_high,
                         new_state=PositionState.RUNNER,
                         last_price=price,
+                        reason_facts={
+                            "new_stop": candidate, "prev_stop": position.current_stop,
+                            "high_water": new_high, "trail_r": eff_trail_r,
+                        },
                     )
             self._reject(
                 "runner_trail", PositionAction.TRAIL,
@@ -729,6 +771,11 @@ class PositionManager:
                     exit_qty=position.qty_open, exit_price=price,
                     new_stop=position.current_stop, new_qty=0, new_high=new_high,
                     new_state=PositionState.EXITED, last_price=price,
+                    reason_facts={
+                        "trading_days_held": float(ctx.trading_days_held),
+                        "limit_trading_days": float(p.holding_limit_trading_days),
+                        "price": price, "qty": position.qty_open,
+                    },
                 )
             self._reject(
                 "holding_limit", PositionAction.FULL_EXIT, "holding_limit_not_reached",
@@ -751,6 +798,11 @@ class PositionManager:
                     exit_qty=position.qty_open, exit_price=price,
                     new_stop=position.current_stop, new_qty=0, new_high=new_high,
                     new_state=PositionState.EXITED, last_price=price,
+                    reason_facts={
+                        "bars_held": float(ctx.bars_held), "mfe_r": ts_mfe_r,
+                        "stall_bars": float(eff_stall), "min_mfe_r": p.time_stop_min_mfe_r,
+                        "price": price, "qty": position.qty_open,
+                    },
                 )
             self._reject(
                 "time_stop", PositionAction.FULL_EXIT, "time_stop_gate_not_met",
@@ -863,6 +915,12 @@ class PositionManager:
             exit_qty=0, exit_price=None, new_stop=new_stop,
             new_qty=position.qty_open, new_high=new_high, new_state=position.state,
             add_qty=add_qty, last_price=price,
+            reason_facts={
+                "mfe_r": mfe_r, "arm_r": p.pyramid_arm_r, "new_high": new_high,
+                "qty": float(add_qty), "price": price, "new_stop": new_stop,
+                "prev_stop": position.current_stop,
+                "pyramid_count": float(position.pyramid_count + 1),
+            },
         )
 
     def _result(
@@ -882,6 +940,7 @@ class PositionManager:
         new_strategy_id: str | None = None,
         new_target_at_entry: float | None = None,
         new_structure_lo: float | None = None,
+        reason_facts: Mapping[str, float] | None = None,
     ) -> ManageResult:
         result = ManageResult(
             run_id=position.run_id,
@@ -902,6 +961,9 @@ class PositionManager:
             # 슬라이스 D: 실소비 forecast attribution 부착(표시 전용·전 분기 공통 — per-call 리셋).
             forecast_trace=self._fc_trace,
             reviewed_alternatives=tuple(self._decision_trace),
+            # STR-19: 이 분기가 실제 소비한 숫자만 운반(집행층 재계산 금지). 없는 분기는 빈 dict —
+            # 표면은 그 자리를 "—" 로 렌더한다(0 으로 위장하지 않는다).
+            reason_facts=dict(reason_facts) if reason_facts else {},
         )
         # 관측성(감사 S3): position_action 로그에 이 틱의 관측가를 병기 → "미상승(high_water 정체) vs
         # stale(피드 결손)" 사후 구분. ManageResult 스키마는 확장하지 않는다(순수 decider 계약 불변) —

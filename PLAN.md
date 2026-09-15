@@ -28,7 +28,7 @@
 | S3-a | 매매 규칙 정합 | **완료 2026-09-15**(`CHANGELOG.md`): STR-3 삭제 · STR-6 · STR-14·4·16 본체(잔여는 각 ID) | 승인 2026-09-15 |
 | S3-b | 서킷·안전 | **완료 2026-09-15**(STR-5·15·12·11, `CHANGELOG.md`) | 승인 2026-09-15 |
 | S3-d | 채점·LLM 역할 | **완료 2026-09-15**(STR-17·18 본체; 자연어 서술 제거는 S6) | 승인 2026-09-15 |
-| S3-c | 자본·일과·회고 | **진행 중 2026-09-15**: STR-1·13·8·9·10 (STR-2 잔여는 뒤에) + STR-19 이벤트 근거 병행 | 승인 2026-09-15 |
+| S3-c | 자본·일과·회고 + STR-19 | **완료 2026-09-15**(STR-1·13·8·9·10·19 본체, `CHANGELOG.md`; 잔여는 STR-10·19·2) | 승인 2026-09-15 |
 | DAT/MEA | 데이터 완결·검산 | DAT-0 완결성 감사 · MEA-12 지표 검산 → 통합 검수 1차 | S3 후 |
 | S4 | 패밀리 백테스트 하네스 | 이벤트 리플레이(구 SB-6) + 패밀리 레지스트리(플레이북→템플릿→관리 프로파일 1:1:1) + 패밀리별 리플레이·홀드아웃 + 대조군 3종 + 가설별 net R + **파라미터 스윕 민감도 표** + MinBTL/DSR → 통합 검수 2차 → 섀도우 튜닝 모드 | S3·DAT 후 |
 | S6 | LLM 축소·자연어 알고리즘화·데스크/UI | 매매 원장·판정 데이터의 자연어 서술을 규칙 템플릿으로 산출(LLM 0), LLM 잔여 호출 전수 제거(공시·뉴스 위험 수치화만), Ollama 상시 종료, 데스크 최적화·UI 개선(섹터 드릴다운 등) | 대표님 2026-09-15: 파이프라인 완성(S3~S4) 뒤 |
@@ -36,18 +36,14 @@
 
 ## 2. STR — 전략 배선 (`STRATEGY.md` 규칙 → 코드)
 
-- [ ] STR-1 토스 실계좌 NAV(예수금+보유, 원화 환산) 읽기·표시·대조 배선 + 입금 사건 `CAPITAL_DEPOSIT` 원장. 섀도우 중 분모는 명목자본 유지(대표님 2026-09-15), 실거래 전환 시 승격.
 - [ ] STR-2 단일 장부: CORE 별도 원장·3슬리브 예산·`SLEEVE_CAPITAL_BUCKET` 을 지평 태그(`SWING`/`ACCUMULATE`)로 통합. KR:US 7:3 목표 배분 + 밴드. (구 W7 US CORE·KP-5 적립 가속 대체)
   - 잔여(S2-B 후): KR 섀도우 게이트가 US 노출·손익을 포함하도록 역방향 배선 · US 사이징 분모(고정 USD)를 합산 NAV 비례로(승인 identity 검토 후).
 - [ ] STR-4 잔여: leg2/3 **집행층** resting LIMIT(계획층은 PULLBACK_LIMIT 완료, `order_loop._submit_ladder_leg2` 는 터치 후 MARKET) · 스타터만 체결된 포지션의 `total_1r`=1/3R 로 피라미딩 스톱 과타이트(측정 후 판정) · reader net-R 분모 이원(진입 스냅샷 psr vs 재앵커 psr).
 - [ ] STR-14 잔여: `final_size_multiplier` 를 ACCUMULATE 트랜치·US 사이징도 경유 · `market_band_ok`·`loss_streak` 생산자 부재(2축 중립) · rr 축이 `min_rr_swing` 3.0 뒤라 거의 미발화(섀도우 측정).
 - [ ] STR-16 잔여: US 관리 경로 `trading_days_held` 미주입(보유 상한 US 미발화) · §7-3 승격 조건(TP1 실현 ∧ HIDDEN_GEM≥3 ∧ 시장 방향) 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 는 진입 원장 각인만(큐 상태 전이 미소비).
-- [ ] STR-13 일과표 재배치: KR 장전 07:00 주 스캔 + 08:30 catch-up(현행 06:30·08:00), 장중 3슬롯은 시나리오 갱신·rescue 전용, US 21:00 KST 고정, 일요일 10:00 회고, 월 첫 일요일 판정 창(`STRATEGY.md` §12).
 - [ ] STR-7 진입 밴드 재교정: BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% prior 를 실측 표본으로(S4 뒤).
-- [ ] STR-8 주간 회고 배치(일요일): 손실 3분류·가설별 net R·규칙 준수율·다음 주 관심종목 → 텔레그램 + 데스크 시스템 화면. 일일 복기 3축(구 SH-8.3) 흡수.
-- [ ] STR-9 보유 종목 이벤트 캘린더: 배당락·관리종목·거래정지 일 1회 영속 producer + 데스크 카드(구 KP-4.5⑤).
-- [ ] STR-10 보유 종목 실적발표일 강제 재평가 트리거 + ACCUMULATE `next_review_at`(90일)·`hard_review_at`(12개월) 영속·주간 회고 강제 의제(구 KP-5 잔여, codex S1).
-- [ ] STR-19 이벤트 근거 코드(2026-09-15): 모든 FILL(사다리 leg·스타터)·ADD·EXIT·STOP_MOVED 에 `reason_code` + 코드 템플릿 자연어(예 "시나리오 2차 진입 — 눌림 존 도달·판정 YES", "상승추세 눌림 불타기 MFE 1.2R") 각인 → 대시보드·차트 마커 표시(LLM 0). 사다리 leg 발화 = 판정 YES 조건. 실측: tranche 2/3 체결 14건 사유 0.
+- [ ] STR-10 잔여: §7-2 "재평가 미처리 시 신규 트랜치 매수 정지" 집행 미배선 — 회고 `forced_agenda`(`enforced:false`) 만, 편입/트랜치 경로(STR-2 core)가 기한을 읽지 않는다(현재 수동 판단).
+- [ ] STR-19 잔여: live 진입 경로(`order_loop`→`trade_journal_sink`)가 진입 유형(즉시·사다리 leg·지정가)을 운반하지 않아 진입 FILL `reason_code` 미각인(shadow 는 완료) · 보유 카드(`surface_export` `SNAP.positions`)에 사유 미부착 · `us_order_runner` emit 미각인.
 
 ## 3. DAT — 데이터 (가설이 있는 것만)
 
@@ -63,6 +59,7 @@
 - [ ] DAT-9 KIS 벌크 다중종목 시세 구분 검증(구 SH-2.5).
 - [ ] DAT-10 데이터 신선도 임계 실분포 보정·live 경로(구 SH-2.4).
 - [ ] DAT-11 DART 공시 `available_at`: 접수 시각 없는 당일 공시를 00:00 으로 stamp 하는 룩어헤드 수리 → `available_at ≤ decision_at` 필터, 시각 없으면 다음 세션부터(codex S0).
+- [ ] DAT-13 배당락일 provider 부재(STR-9 이벤트 캘린더의 배당락 축 = ABSENT): KRX 배당 기준일 또는 DART 현금·현물배당결정 공시 파싱 → `holding_events.v1` 축 채움.
 - [ ] DAT-12 US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인(spread·liquidity 게이트)을 US 에 적용 못 함(S2-B 는 `portfolio_gates` 4판정식만). US 후보 파일에 결정 시점 spread/RVOL 을 싣는 생산자 필요.
 
 ## 4. MEA — 측정

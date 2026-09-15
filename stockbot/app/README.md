@@ -19,7 +19,12 @@
 
 ## 2. 러너 스캔 슬롯 (`runner._SCAN_SLOTS`)
 
-`premarket_early` 06:30 · `premarket` 08:00 (PREMARKET) · `orb0906` 09:06 · `intraday1` 10:00 · `intraday2` 11:30 (INTRADAY) · `us_premarket` 21:00~21:45 (US_PREMARKET) · `measurement` 16:10 (MEASUREMENT). 표 순서 = 우선순위(한 tick 에 한 슬롯). 슬롯별 KST 창·catch-up·일자별 done 마커·3회 실패 give-up 은 스케줄러 소유.
+`premarket` 07:00~08:10 (PREMARKET · 주 스캔) · `premarket_catchup` 08:30 (PREMARKET_CATCHUP · 공시·마스터 신선화, 후보 재생성 0) · `orb0906` 09:06 · `intraday1` 10:00 · `intraday2` 11:30 (INTRADAY_UPDATE · 감시 갱신·rescue) · `us_premarket` 21:00~21:45 (US_PREMARKET) · `measurement` 16:10 (MEASUREMENT) · `weekly_review` 일요일 10:00~12:00 (WEEKLY_REVIEW). 시간표 정본 = `../../STRATEGY.md` §12. 표 순서 = 우선순위(한 tick 에 한 슬롯). 슬롯별 KST 창·catch-up·일자별 done 마커·3회 실패 give-up 은 스케줄러 소유.
+
+요일 게이트는 **배타적**이다: 평일 tick 은 `_WEEKEND_SCAN_MODES` 밖 슬롯만, 일요일 tick 은 그 안의 슬롯만 연다(토요일은 둘 다 닫힘).
+`INTRADAY_UPDATE` 는 `execute_live_scan(enqueue_update_only=True)` 로 흐른다 — 후보 파일·거절 원장·표면 산출은 그대로이고 **시나리오 큐에 신규 (symbol, playbook) 키만 적재하지 않는다**(기존 키 갱신·reconcile 은 그대로).
+`PREMARKET_CATCHUP` 은 스캔이 아니라 `refresh_desk_market_data`(kr_earnings·kr_market_news·watchlist_news·holding_events 강제 갱신) + `load_or_build_taxonomy`(종목 마스터)만 호출한다 — 08:30 에 전체 스캔을 시작하면 개장을 넘긴다(§S10-e).
+`WEEKLY_REVIEW` 는 `learning.measurement.weekly_review.refresh_weekly_review()` 산출 후 텔레그램 요약을 fan-out 한다(durable-before-notify).
 
 `us_premarket` 만 in-process 가 아니라 **자식 프로세스**(`run_without_console([repo python, "-m", "stockbot.app.us_scan_runner", "--env-file", <러너 env>], cwd=repo, timeout=2400s)`)로 돈다 — 6천 종목 yfinance 벌크를 매매 프로세스 메모리에 올리지 않는다. NYSE 개장일(`UsTradingCalendar.is_open_day`)이 True 일 때만 열고, 아니면 done 마커 없이 사유 영수증(`status=skipped`·`marker_status=us_market_closed|us_open_day_unknown`)만 남긴다. 자식이 exit 0 을 내도 `US_PREMARKET_<거래일>.json` 이 이 패스에서 다시 쓰이지 않았으면 실패로 올려(`us_scan_no_output`) 기존 재시도·give-up 경로를 탄다.
 

@@ -40,6 +40,7 @@ from stockbot.learning.deny_ledger import read_deny_ledger_health
 from stockbot.learning.exit_attribution import build_closed_trades, trade_event_partition_paths
 from stockbot.learning.measurement.shadow_trade_summary import exit_date as _exit_date
 from stockbot.shared.contracts.candidate_schema import SLEEVES
+from stockbot.shared.contracts.event_reasons import describe_reason
 from stockbot.shared.contracts.trade_journal import (
     ClosedTrade,
     TradeEvent,
@@ -1225,6 +1226,9 @@ class UsShadowPerfReader:
             "risk_per_share_usd": o.risk_per_share,
             "plan_risk_per_share_usd": o.planned_risk_per_share,
             "holding_min": round(o.holding_seconds / 60.0, 1) if o.holding_seconds is not None else None,
+            # STR-19(KR 파리티): 원장에 각인된 청산 사유 코드/숫자를 문장·마커로(재계산·날조 0).
+            # 구 원장(코드 미각인)은 전 필드 None → "사유 미각인"이 화면에 그대로 남는다.
+            **describe_reason(o.reason_code, o.reason_facts),
         }
 
     def _entries(

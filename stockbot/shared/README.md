@@ -7,14 +7,14 @@
 - 출력: 검증된 값객체 · 경로 · 원자 파일 IO · 리스크·비용 수학 · KIS 조회 응답
 - 소비자: `stockbot` 전 패키지 + `scripts` + `desktop` + `tests`
 
-## contracts/ — 데이터 계약 (29)
+## contracts/ — 데이터 계약 (30)
 
 프로세스를 넘나드는 데이터는 여기 스키마를 통과한다. 파싱 실패는 `*Error` 로 fail-loud.
 
 - **스캔·후보**: `candidate_schema.py`(candidate.v1 SSOT — `CandidateItem`·`CandidateGrade`) · `scanner_models.py`(`BarData`→`ScoutResult`→`ClassifiedCandidate`→`ScoredCandidate`→`RankedCandidate`) · `instrument_evidence.py` · `strategy_catalog.py`(전략 정체성 선언 1곳) · `strategy_proposal.py`
 - **시세·무결성**: `daily_bar.py` · `chart_series.py` · `feed_models.py`(`PriceSnapshot`·`DataFeedProtocol`) · `bar_integrity.py`(값객체 — 판정은 `../market_data/bar_integrity.py`) · `market_context.py`
 - **시나리오·진입**: `scenario_match.py` · `entry_decision_schema.py`(`EntryAction`·`EntryDecision`) · `watchlist.py`
-- **원장·포트폴리오**: `trade_journal.py`(청산·이벤트) · `core_book.py`·`us_core_book.py`(적립 체결 원장) · `portfolio_ledger.py`(목표·편입) · `core_screen.py`·`core_screen_deep.py`(스크린 스냅샷) · `shadow_comparison.py`(비교 arm)
+- **원장·포트폴리오**: `trade_journal.py`(청산·이벤트) · `event_reasons.py`(STR-19 포지션 이벤트 사유 어휘 — `EventReason` 코드·한국어 템플릿·차트 마커 + 순수 `render_reason()`; 원장엔 코드·숫자만 각인하고 문장은 소비 시 생성) · `core_book.py`·`us_core_book.py`(적립 체결 원장) · `portfolio_ledger.py`(목표·편입) · `core_screen.py`·`core_screen_deep.py`(스크린 스냅샷) · `shadow_comparison.py`(비교 arm)
 - **분석·리서치**: `company_analysis.py` · `market_brief.py` · `us_research.py` · `broker_report.py` · `knowledge_item.py` · `experiment.py` · `grant_reconstruction.py`
 - **표면·외부계좌**: `dashboard_state.py` · `external_broker_snapshot.py`(토스 관측 — 비실행 계약)
 
@@ -60,7 +60,7 @@
 
 ## 테스트
 
-`tests/unit/` — `test_candidate_schema.py`, `test_atomic_json.py`, `test_env_loader.py`, `test_paths.py`, `test_risk_sizer.py`, `test_quant_risk_metrics.py`, `test_quant_slippage.py`, `test_quant_trade_attribution.py`, `test_limit_reaper.py`, `test_trade_journal.py`, `test_core_book.py`, `test_portfolio_ledger.py`, `test_time_utils.py`, `test_kis_{auth,client,config,rate_limiter,order_records}.py`
+`tests/unit/` — `test_candidate_schema.py`, `test_atomic_json.py`, `test_env_loader.py`, `test_paths.py`, `test_risk_sizer.py`, `test_quant_risk_metrics.py`, `test_quant_slippage.py`, `test_quant_trade_attribution.py`, `test_limit_reaper.py`, `test_trade_journal.py`, `test_event_reasons.py`, `test_core_book.py`, `test_portfolio_ledger.py`, `test_time_utils.py`, `test_kis_{auth,client,config,rate_limiter,order_records}.py`
 
 ## 알려진 한계
 

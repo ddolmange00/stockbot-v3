@@ -1156,6 +1156,90 @@ def review_due(
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
+# 5-b. ACCUMULATE 재평가 스케줄 (STR-10 · `STRATEGY.md` §7-2)
+# ══════════════════════════════════════════════════════════════════════════════════════
+# §7-2: "편입 시 ``next_review_at``(90일)과 ``hard_review_at``(12개월)을 원장에 영속. 주간
+# 회고(§13)가 만료 항목을 강제 의제로 올리고, 미처리 시 신규 트랜치 매수 정지."
+#
+# 두 날짜는 **파생값**이다 — 원장이 이미 갖고 있는 ``added_date`` 와 ``ExitThesis.
+# review_horizon_days`` 로 완전히 결정된다. 같은 사실을 절대날짜로 한 벌 더 저장하면 편입일이
+# 정정될 때 한쪽만 고쳐져 두 진실이 생긴다(원칙 F). 그래서 계약(PortfolioTarget)은 그대로 두고
+# 여기서 산출하며, **주간 회고 산출물과 보유 이벤트 캘린더가 그 값을 영속**한다.
+#
+# 이 함수는 판정 라벨만 만든다 — 매수 정지 집행은 편입/트랜치 경로 소관이다(여기서 주문 0).
+
+#: 편입 시 기본 재평가 시계(달력일). ``ExitThesis.review_horizon_days`` 가 있으면 그 값이 이긴다.
+ACCUMULATE_REVIEW_HORIZON_DAYS = 90
+#: 보유 상한 강제 재심사 시계(달력일 = 12개월). §7-2 청산 사유 ④.
+ACCUMULATE_HARD_REVIEW_DAYS = 365
+
+
+@dataclass(frozen=True)
+class AccumulateReview:
+    """ACCUMULATE 1종목의 재평가 기한 + 만료 여부(순수 파생·시계열 미판독)."""
+
+    symbol: str
+    added_date: str
+    horizon_days: int
+    next_review_at: str
+    hard_review_at: str
+    due: bool
+    hard_due: bool
+    days_until_review: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "added_date": self.added_date,
+            "horizon_days": self.horizon_days,
+            "next_review_at": self.next_review_at,
+            "hard_review_at": self.hard_review_at,
+            "due": self.due,
+            "hard_due": self.hard_due,
+            "days_until_review": self.days_until_review,
+        }
+
+
+def accumulate_review_schedule(
+    targets: Iterable[Any], *, today: str
+) -> tuple[AccumulateReview, ...]:
+    """편입 목표 집합 → 종목별 재평가 기한 행(symbol 오름차순).
+
+    ``targets`` = :class:`~stockbot.shared.contracts.portfolio_ledger.PortfolioTarget` 들.
+    ``added_date`` 를 못 읽는 행은 **건너뛴다** — 기한을 오늘로 지어내면 매주 만료로 뜬다.
+    """
+    today_date = _calendar_date(today, "today")
+    rows: list[AccumulateReview] = []
+    for target in targets:
+        added_raw = getattr(target, "added_date", None)
+        symbol = getattr(target, "symbol", None)
+        if not isinstance(symbol, str) or not symbol or not isinstance(added_raw, str):
+            continue
+        try:
+            added = _calendar_date(added_raw, "target.added_date")
+        except RebalanceError:
+            continue
+        thesis = getattr(target, "exit_thesis", None)
+        horizon = getattr(thesis, "review_horizon_days", None) if thesis is not None else None
+        if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon <= 0:
+            horizon = ACCUMULATE_REVIEW_HORIZON_DAYS
+        next_review = added + timedelta(days=horizon)
+        hard_review = added + timedelta(days=ACCUMULATE_HARD_REVIEW_DAYS)
+        rows.append(AccumulateReview(
+            symbol=symbol,
+            added_date=added.isoformat(),
+            horizon_days=horizon,
+            next_review_at=next_review.isoformat(),
+            hard_review_at=hard_review.isoformat(),
+            due=today_date >= next_review,
+            hard_due=today_date >= hard_review,
+            days_until_review=(next_review - today_date).days,
+        ))
+    rows.sort(key=lambda row: row.symbol)
+    return tuple(rows)
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
 # 6. 노출 거버너 (§KP ⑦ — core 낙폭 통제. **종목 스탑이 아니다**)
 # ══════════════════════════════════════════════════════════════════════════════════════
 # §KP ⑦ 은 sleeve 마다 정반대 정책을 쓴다: core = 종목별 하드 스탑 **금지**(Kaminski-Lo 명제 1 —
@@ -1394,6 +1478,8 @@ def trailing_average(closes: Iterable[float], window: int) -> float | None:
 
 
 __all__ = [
+    "ACCUMULATE_HARD_REVIEW_DAYS",
+    "ACCUMULATE_REVIEW_HORIZON_DAYS",
     "ACTION_BUY",
     "ACTION_TRIM",
     "CORE_MONTHLY_TURNOVER_CAP_FRAC",
@@ -1438,11 +1524,13 @@ __all__ = [
     "TURNOVER_CAP_UNKNOWN",
     "WINNER_TRIM_TARGET_FRAC",
     "WINNER_TRIM_TRIGGER_FRAC",
+    "AccumulateReview",
     "ExposureGovernor",
     "RebalanceError",
     "RebalancePlan",
     "RebalanceProposal",
     "ReviewDue",
+    "accumulate_review_schedule",
     "build_rebalance_plan",
     "exposure_governor",
     "in_month_end_window",

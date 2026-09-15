@@ -331,6 +331,10 @@ def run_scan(
     watch_marks_store: WatchlistCurationStore | None = None,
     realtime_seed_symbols: frozenset[str] | None = None,
     scenario_queue: ScenarioQueueStore | None = None,
+    # STR-13(§12): 장중 감시 슬롯은 "신규 후보 추가"가 아니라 **기존 시나리오 갱신·rescue** 다.
+    # True 면 큐에 **이미 활성인 (symbol, playbook) 키만** 갱신하고 신규 키는 적재하지 않는다
+    # (후보 파일·측정·표면 산출은 그대로 — 바뀌는 것은 진입 권위인 큐뿐).
+    enqueue_update_only: bool = False,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
@@ -1103,6 +1107,7 @@ def run_scan(
             file_expires_at=write_result.expires_at,
             risk_budget_krw=risk_budget_krw,
             account_equity=account_equity,
+            update_only=enqueue_update_only,
             # W6-S4: candidate 파일 dir(observe/candidates) 의 부모 = env-오버라이드된 observe 루트.
             # 전환 요약 durable write 대상(fail-soft·enqueue 경로에서만 = 실 트레이드 스캔).
             observe_dir=output_dir.parent,
@@ -1270,6 +1275,7 @@ def _enqueue_written_scenarios(
     observe_dir: Path | None = None,
     risk_budget_krw: float | None = None,
     account_equity: float | None = None,
+    update_only: bool = False,
 ) -> None:
     """S4-6b (④-1): 파일에 기록된 후보를 시나리오 큐에 적재(주문 0·R4). fail-soft·trade-inert.
 
@@ -1292,10 +1298,17 @@ def _enqueue_written_scenarios(
     )
     enqueued = 0
     reconciled = 0
+    # STR-13: 갱신 전용 슬롯이면 **enqueue 前** 활성 키를 찍어둔다. 판정을 루프 안에서 하면
+    # 같은 파일의 앞 레코드가 방금 만든 키가 "이미 활성"으로 읽혀 신규가 새어 들어간다.
+    active_keys = frozenset(store.state_map().keys()) if update_only else frozenset()
+    skipped_new = 0
     # 새 가설을 먼저 내구화하고 구 가설을 뒤에서 정리한다. 아직 단일 파일 트랜잭션 API는 아니지만,
     # 중간 장애 때 "구 가설 제거 후 신규 0건"이라는 무시나리오 창 대신 잠시 과포함되는 안전한
     # 방향으로 실패한다. reloader는 최신 PIT revision을 선택하므로 정상 소비는 신규를 우선한다.
     for rec in scenarios:
+        if update_only and (rec.symbol, rec.playbook) not in active_keys:
+            skipped_new += 1
+            continue
         try:
             if store.enqueue(rec, data_quality=data_quality, now=now) is not None:
                 enqueued += 1
@@ -1305,8 +1318,13 @@ def _enqueue_written_scenarios(
     try:
         # Exhaustive latest match sets retire rejected/disappeared pre-entry hypotheses.
         # This also sweeps true TTL expiry even when ``scenarios`` is empty.
+        # STR-13: 갱신 전용 슬롯의 후보 파일은 그날 가설의 **전수 재진술이 아니다**(장중 스캔은
+        # 07:00 과 다른 유니버스·필터를 통과한 집합이다). 그것을 권위로 읽으면 07:00 에 적재된
+        # 키가 장중 파일에서 빠졌다는 이유만으로 큐에서 사라진다 — 갱신 슬롯이 큐를 깎는다.
+        # 제거 축만 끄고 TTL 만료 정리는 그대로 돈다.
         reconciled = store.reconcile_candidate_hypotheses(
-            stamped, data_quality=data_quality, now=now
+            stamped, data_quality=data_quality, now=now,
+            retire_unsupported=not update_only,
         )
     except ScenarioStoreError:
         log.warning("scenario_reconcile_store_corrupt", exc_info=True)
@@ -1319,6 +1337,8 @@ def _enqueue_written_scenarios(
             "written": len(items),
             "market": market,
             "scan_mode": scan_mode,
+            "update_only": update_only,
+            "skipped_new": skipped_new,
         },
     )
 

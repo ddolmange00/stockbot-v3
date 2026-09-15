@@ -2,6 +2,15 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-15 — S3-c 자본·일과·회고 + STR-19 이벤트 근거 코드 완료
+
+- **STR-19**: `shared/contracts/event_reasons.py` typed 사유 어휘(생산 지점 실명·한국어 템플릿·차트 마커) + FILL·EXIT_SIGNAL·STOP_MOVED·TRADE_CLOSED 에 `reason_code`/`reason_facts` 각인(자연어는 저장하지 않고 소비 시 렌더), 데스크 관리 이벤트 카드 + lightweight-charts 마커 오버레이(장중 epoch·일봉 KST). 사다리 leg 사유 = 존·판정·RVOL·앞당김 사실. 부수 수리: `reverse_signal` 청산이 UNKNOWN 으로 새던 결함(`ExitReason.REVERSE_SIGNAL`, KR/US 동일). 잔여 = live 진입 FILL 경로 유형 미운반(PLAN STR-19 잔여).
+- **STR-1**: 토스 실계좌 NAV 스냅샷(일 1파일, KRW=X 환산)·`CAPITAL_DEPOSIT/WITHDRAWAL` 원장(결제일 창 판정, 환전은 보류, 같은 날 2차 입금 revision upsert)·명목자본 괴리 뷰(`/api/capital`). 섀도우 분모 무접촉.
+- **STR-13**: 슬롯 = premarket 07:00 · catch-up 08:30~08:50(공시·뉴스·실적·보유이벤트·마스터, 후보 재생성 0) · 장중 3슬롯 = 기존 시나리오 갱신·reconcile 전용(신규 키 0, 제거 축 off) · us_premarket 21:00 · measurement · **일요일 10:00 weekly_review**. 요일 배타 게이트.
+- **STR-8**: `weekly_review.v1`(손실 4분류·규칙 준수율(전수 판정)·가설별 net R·ACCUMULATE 강제 의제·파라미터 변경 **제안만**·월 첫 일요일 판정 창) → 텔레그램 + `/api/weekly_review`. `scripts/run_weekly_review.py`(과거 재산출 시 `as_of_mismatch`).
+- **STR-9**: `holding_events.v1`(관리종목·거래정지 = KIS 상태, 실적일 = DART 패턴 역산, 배당락 = ABSENT → DAT-13) 4상태(LIVE/DEGRADED/EMPTY/UNAVAILABLE) + `/api/holding_events`(신선도 STALE 판정). **STR-10**: 실적 당일 `earnings_review` 의제 + ACCUMULATE 재평가 스케줄(파생 SSOT, 강제 의제 `enforced:false` — 트랜치 정지 미배선은 잔여).
+- 검수: code-reviewer(S2 11·S3 8) 채택분 전부 반영(경로 탈출·환전 오판·멱등 키·dedup 오탐·죽은 어휘·update-only 큐 축소·lease 경합·마커 시간축 등).
+
 ## 2026-09-15 — S3-b 서킷·안전 + S3-d 채점·LLM 경계 완료 (커밋 44179550) · 관리 stale HOLD 핫픽스
 
 - **STR-5**: 누적 DD 8% hard block 폐지 → 경고 + 사이징 0.5×(사이저 dd 축 단일) + 회고 의제 원장(`review_agenda.v1`, order·shadow 생산). 일손실 2% 트립 → 당일 정지 + **다음 거래일 09:00 자동 해제**(`auto_release_at`, 판정 SSOT `shared/contracts/operator_control`, 대시보드 동형). US live 임계 `RiskParams` SSOT(2%/8%), US DD 경고화.

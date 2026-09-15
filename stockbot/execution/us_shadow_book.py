@@ -71,7 +71,7 @@ from __future__ import annotations
 
 import math
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -121,6 +121,13 @@ from stockbot.scenario.us_scenario import (
     realized_cost_r,
     realized_stop_atr,
 )
+from stockbot.shared.contracts.event_reasons import (
+    EventReason,
+    clean_facts,
+    exit_event_reason,
+    manage_event_reason,
+    reason_stamp,
+)
 from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
@@ -168,7 +175,9 @@ US_STATE_RUNNER = "runner"
 #: 미배선 경로의 어휘를 미리 등록해 UNKNOWN 오분류를 막는 것과 같은 규율이다.
 _MANAGE_FULL_EXIT_REASONS: dict[str, tuple[ExitReason, str]] = {
     "giveback": (ExitReason.GIVEBACK_EXIT, "MANAGE_MARKET_EXIT"),
-    "reverse_signal": (ExitReason.SIGNAL_INVALIDATION, "MANAGE_MARKET_EXIT"),
+    # KR ``exit_reason_map`` 과 **같은 어휘**(REVERSE_SIGNAL FINAL) — 같은 판정기가 낸 같은
+    # 청산이 시장별로 다른 사유로 박히면 코호트가 둘로 갈린다.
+    "reverse_signal": (ExitReason.REVERSE_SIGNAL, "MANAGE_MARKET_EXIT"),
     "time_stop": (ExitReason.TIME_STOP, "TIME_STOP_MARKET_EXIT"),
     # STR-16 보유 상한(거래일) 초과 — KR ``exit_reason_map`` 과 **같은 어휘**(HOLDING_LIMIT FINAL).
     "holding_limit": (ExitReason.HOLDING_LIMIT, "HOLDING_LIMIT_MARKET_EXIT"),
@@ -1102,6 +1111,12 @@ class UsShadowBook:
                         "prev_stop": prev_stop,
                         "reason": reason or "raise_stop",
                         "state": pos.state,
+                        # STR-19(KR 파리티): 스톱을 왜 올렸나 — 코드 + 좌표. 미매핑 사유
+                        # (외부 수동 호출 등)는 키 자체를 넣지 않는다(발명 금지).
+                        **reason_stamp(
+                            manage_event_reason(reason),
+                            {"new_stop": new_stop, "prev_stop": prev_stop},
+                        ),
                     },
                 ))
         return True
@@ -1952,6 +1967,7 @@ class UsShadowBook:
             tier=tier, leg_key=leg_key,
             execution_condition=execution_condition,
             reason_text=result.reason,
+            reason_facts=result.reason_facts,
         )
         report.exits.append(
             f"{pos.symbol} {leg_key}_partial{result.exit_qty}@{result.exit_price}"
@@ -2288,6 +2304,16 @@ class UsShadowBook:
                     ts=now_iso,
                     fill_id=f"{pos.trade_id}:entry:leg{leg.leg_index}",
                     tranche_id=leg.leg_index,
+                    # STR-19(KR 파리티): 1차는 진입, 2차 이상은 사전 계획된 눌림 추가.
+                    # US 장부엔 앞당김 경로가 없으므로 EARLY 코드는 쓰지 않는다(발명 금지).
+                    reason_code=(
+                        EventReason.LADDER_LEG1_TOUCH if leg.leg_index <= 1
+                        else EventReason.LADDER_LEG_PLANNED
+                    ).value,
+                    reason_facts=clean_facts({
+                        "leg": leg.leg_index, "qty": leg.qty, "price": fill_price,
+                        "trigger": leg.price, "stop": pos.stop,
+                    }),
                 ).to_dict(),
                 "symbol": leg.symbol,
                 "leg_index": leg.leg_index, "plan_id": leg.plan_id,
@@ -2328,6 +2354,7 @@ class UsShadowBook:
         tier: ExitTier,
         reason: ExitReason,
         reason_text: str,
+        reason_facts: Mapping[str, float] | None = None,
     ) -> None:
         """청산 leg 1건(부분·최종 공용): EXIT_SIGNAL + FILL 각인 + 누적 + 수량 차감.
 
@@ -2364,6 +2391,11 @@ class UsShadowBook:
                 "exit_qty": qty,
                 "remaining_qty": pos.qty,
                 "reason": reason_text,
+                **reason_stamp(
+                    exit_event_reason(reason, tier),
+                    {**(reason_facts or {}), "qty": qty, "price": exit_price,
+                     "stop": pos.stop},
+                ),
             },
         ))
         self._record(TradeEvent(
@@ -2386,6 +2418,15 @@ class UsShadowBook:
                         if leg_key == "final"
                         else f"{pos.trade_id}:exit:{leg_key}"
                     ),
+                    reason_code=(
+                        _code.value
+                        if (_code := exit_event_reason(reason, tier)) is not None
+                        else None
+                    ),
+                    reason_facts=clean_facts({
+                        **(reason_facts or {}), "qty": qty, "price": exit_price,
+                        "stop": pos.stop,
+                    }),
                 ).to_dict(),
                 "symbol": pos.symbol,
                 "exit_tier": tier.value,
@@ -2415,6 +2456,7 @@ class UsShadowBook:
         leg_key: str,
         execution_condition: str,
         reason_text: str,
+        reason_facts: Mapping[str, float] | None = None,
     ) -> None:
         """TP 사다리 부분익절 — resting limit SELL 이므로 **지정가로 보수 기록**한다(관측가는
         지정가 이상이지만 그 초과분을 실현했다고 주장하지 않는다 = target 청산과 같은 규약).
@@ -2432,6 +2474,7 @@ class UsShadowBook:
             tier=tier,
             reason=ExitReason.TAKE_PROFIT,
             reason_text=reason_text,
+            reason_facts=reason_facts,  # STR-19: decider 가 본 목표가·R(재계산 0)
         )
 
     def _finalize(
@@ -2529,6 +2572,15 @@ class UsShadowBook:
             risk_per_share=risk_per_share,
             planned_risk_per_share=plan_risk if plan_risk_usable else None,
             r_multiple_basis=RMultipleBasis.REALIZED_ENTRY_MINUS_INITIAL_STOP,
+            # STR-19(KR 파리티): 청산 사유 코드 + 실집행 총량/VWAP.
+            reason_code=(
+                _code.value
+                if (_code := exit_event_reason(reason, tier)) is not None
+                else None
+            ),
+            reason_facts=clean_facts({
+                "qty": total_qty, "price": exit_vwap, "stop": pos.stop,
+            }),
         )
         self._record(TradeEvent(
             event_id=f"{pos.trade_id}:closed",

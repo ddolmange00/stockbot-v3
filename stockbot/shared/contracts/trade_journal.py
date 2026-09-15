@@ -78,6 +78,11 @@ class ExitReason(StrEnum):
     GIVEBACK_EXIT = "GIVEBACK_EXIT"                    # MFE 도달 후 고점 대비 반납률 초과 이익보호 청산(M-3)
     PARTIAL_RISK_CUT = "PARTIAL_RISK_CUT"              # S0D M-9: 미실현 손실 중 스탑 침투 → 수량 축소(리스크 예산 고정·부분 청산)
     SIGNAL_INVALIDATION = "SIGNAL_INVALIDATION"        # thesis 무효화(flow/09 invalidation 연계)
+    # STR-19: 역신호 청산(`position_manager` branch 3.42 reason="reverse_signal" — 구조 붕괴 ∧ 다축
+    # EXIT lean ∧ 패자). 구 매핑엔 이 행이 없어 실발화 청산이 전부 ``UNKNOWN_RECONCILED_EXIT`` 로
+    # 새고 alpha cohort 에서도 제외됐다(사유 미기록 결함). 셋업 신호에서 나온 청산이라 제외 목록엔
+    # 넣지 않는다(SIGNAL_INVALIDATION 과 같은 축).
+    REVERSE_SIGNAL = "REVERSE_SIGNAL"
     ANTICIPATORY_STOP = "ANTICIPATORY_STOP"            # S0D-D1: 구조(지지) 확정 붕괴 → 스톱 前 선제청산
     CLOSE_CONFIRM_BREAK = "CLOSE_CONFIRM_BREAK"        # S0D M-8: 구조(지지) 세션 마감 확정가 이탈 → 전량 청산(override)
     NEWS_INVALIDATION = "NEWS_INVALIDATION"            # S0D M-6: 보유 중 DART 악재공시 → 즉시 전량 청산(override)
@@ -168,6 +173,29 @@ def _excursions_from_dict(d: object) -> Excursions | None:
         return None
 
 
+def _facts_from_dict(d: object) -> dict[str, object]:
+    """STR-19 ``reason_facts`` 복원 — 숫자/문자 스칼라만 통과(중첩·bool·비유한은 버린다).
+
+    이 dict 는 문장 렌더의 유일한 입력이라 값이 오염되면 화면이 거짓말을 한다. ``bool`` 은 숫자로
+    위장해 ``True → 1`` 로 렌더되므로 배제하고, 비유한(NaN/Inf)은 담지 않는다(미상 = 키 부재 =
+    렌더 시 ``—``).
+    """
+    if not isinstance(d, dict):
+        return {}
+    out: dict[str, object] = {}
+    for key, value in d.items():
+        if not isinstance(key, str):
+            continue
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            if math.isfinite(value):
+                out[key] = value
+        elif isinstance(value, str):
+            out[key] = value
+    return out
+
+
 def _pnl_from_dict(d: object) -> PnlAttribution | None:
     if not isinstance(d, dict):
         return None
@@ -203,6 +231,13 @@ class TradeFill:
     tranche_id: int | None = None       # 사다리 leg 인덱스(1-based·2차진입 add). 진입 leg1/불타기/청산 = None
     is_pyramid: bool = False            # 불타기(pyramid) add leg 인가
     pyramid_count: int | None = None    # 불타기 누적 횟수(1-based, is_pyramid 일 때만 의미)
+    # STR-19 사유 각인(대표님 2026-09-15 "모든 포지션관리 이벤트는 그 사유가 기록되어야 해"):
+    # ``reason_code`` = :class:`stockbot.shared.contracts.event_reasons.EventReason` 값,
+    # ``reason_facts`` = 그 판정이 **실제로 소비한 숫자**(레벨·R·RVOL…). **자연어 문장은 저장하지
+    # 않는다** — 소비 시 ``render_reason`` 이 만든다(어휘를 고치면 과거 원장도 새 문장으로 읽힌다).
+    # 구 원장(필드 없음)은 None/빈 dict 로 복원 = "사유 미각인"이 화면에 그대로 보인다(0 강등 금지).
+    reason_code: str | None = None
+    reason_facts: Mapping[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         d: dict[str, object] = {
@@ -219,6 +254,10 @@ class TradeFill:
             d["is_pyramid"] = True
         if self.pyramid_count is not None:
             d["pyramid_count"] = self.pyramid_count
+        if self.reason_code is not None:
+            d["reason_code"] = self.reason_code
+        if self.reason_facts:
+            d["reason_facts"] = dict(self.reason_facts)
         return d
 
     @classmethod
@@ -233,6 +272,8 @@ class TradeFill:
             tranche_id=_opt_int(d["tranche_id"] if "tranche_id" in d else d.get("leg")),
             is_pyramid=bool(d.get("is_pyramid") or d.get("pyramid")),
             pyramid_count=_opt_int(d.get("pyramid_count")),
+            reason_code=d.get("reason_code") if isinstance(d.get("reason_code"), str) else None,
+            reason_facts=_facts_from_dict(d.get("reason_facts")),
         )
 
 
@@ -385,6 +426,11 @@ class ClosedOutcome:
     risk_per_share: float | None = None
     planned_risk_per_share: float | None = None
     r_multiple_basis: RMultipleBasis | None = None
+    # STR-19: 이 청산을 만든 사유 코드 + 그 판정이 소비한 숫자(TradeFill 과 같은 계약·같은 렌더러).
+    # ``exit_reason`` 은 코호트 축(taxonomy)이고 이쪽은 **대표님이 읽는 문장의 재료**다 — 예:
+    # TIME_STOP 의 bars_held/mfe_r, HOLDING_LIMIT 의 거래일 수. 구 원장 = None/빈 dict(미각인 정직).
+    reason_code: str | None = None
+    reason_facts: Mapping[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -405,6 +451,8 @@ class ClosedOutcome:
             "r_multiple_basis": (
                 self.r_multiple_basis.value if self.r_multiple_basis is not None else None
             ),
+            "reason_code": self.reason_code,
+            "reason_facts": dict(self.reason_facts),
         }
 
     @classmethod
@@ -426,6 +474,8 @@ class ClosedOutcome:
             risk_per_share=_opt_float(d.get("risk_per_share")),
             planned_risk_per_share=_opt_float(d.get("planned_risk_per_share")),
             r_multiple_basis=_parse_enum(RMultipleBasis, d.get("r_multiple_basis"), None),
+            reason_code=d.get("reason_code") if isinstance(d.get("reason_code"), str) else None,
+            reason_facts=_facts_from_dict(d.get("reason_facts")),
         )
 
 

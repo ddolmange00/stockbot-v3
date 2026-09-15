@@ -130,8 +130,10 @@ def test_scan_intake_persists_new_scenarios_before_retiring_old_hypotheses():
             calls.append(("enqueue", record.playbook))
             return record
 
-        def reconcile_candidate_hypotheses(self, candidates, *, data_quality, now):
-            calls.append(("reconcile", len(candidates)))
+        def reconcile_candidate_hypotheses(
+            self, candidates, *, data_quality, now, retire_unsupported=True
+        ):
+            calls.append(("reconcile", len(candidates), retire_unsupported))
             return 0
 
     _enqueue_written_scenarios(
@@ -921,3 +923,46 @@ def test_rescue_skips_a_setup_the_match_set_already_rejected() -> None:
     assert _match_set_rejects(
         _cand([("EVENT_CONTINUATION", "REJECTED")]), "SWING_BREAKOUT"
     ) is False
+
+
+def test_update_only_slot_does_not_retire_a_hypothesis_missing_from_its_file(tmp_path):
+    """STR-13: 장중 갱신 슬롯은 큐를 **갱신만** 한다(제거 축 off).
+
+    장중 후보 파일은 그날 가설의 전수 재진술이 아니다 — 07:00 에 적재된 playbook 이 10:00 파일의
+    match set 에 없다는 이유로 은퇴시키면 감시 슬롯이 감시 대상을 지운다.
+    """
+    from stockbot.app.scan.scan_orchestrator import _enqueue_written_scenarios
+    from stockbot.shared.contracts.candidate_schema import DataQuality
+
+    store = ScenarioQueueStore(path=tmp_path / "sq.json")
+    quality = DataQuality(status="OK", provider="fake")
+    premarket = _matched_item(
+        scan_run_id="scan-0700",
+        pit_cutoff="2026-07-11T00:00:00+00:00",
+        playbooks=("SWING_BREAKOUT", "SWING_PULLBACK_BUY"),
+    )
+    _enqueue_written_scenarios(
+        store, (premarket,), quality,
+        scan_profile="premarket", trading_date="2026-07-11", now_iso=_NOW.isoformat(),
+        market="KR", scan_mode="PREMARKET", file_expires_at="2026-07-15T00:00:00+00:00",
+    )
+    assert {r.playbook for r in store.records_watching()} == {
+        "SWING_BREAKOUT", "SWING_PULLBACK_BUY"
+    }
+
+    intraday = _matched_item(
+        scan_run_id="scan-1000",
+        pit_cutoff="2026-07-11T01:00:00+00:00",
+        playbooks=("SWING_PULLBACK_BUY",),
+    )
+    _enqueue_written_scenarios(
+        store, (intraday,), quality,
+        scan_profile="intraday", trading_date="2026-07-11",
+        now_iso=(_NOW + timedelta(hours=1)).isoformat(),
+        market="KR", scan_mode="INTRADAY_UPDATE",
+        file_expires_at="2026-07-15T00:00:00+00:00",
+        update_only=True,
+    )
+    assert {r.playbook for r in store.records_watching()} == {
+        "SWING_BREAKOUT", "SWING_PULLBACK_BUY"
+    }

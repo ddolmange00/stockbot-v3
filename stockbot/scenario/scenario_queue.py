@@ -1399,6 +1399,7 @@ class ScenarioQueueStore:
         *,
         data_quality: Any = None,
         now: datetime,
+        retire_unsupported: bool = True,
     ) -> int:
         """Reconcile exhaustive latest match sets with active pre-entry records.
 
@@ -1407,6 +1408,11 @@ class ScenarioQueueStore:
         removed without cooldown.  Submitted/fired/position records are immutable.
         Symbols absent from the batch retain their own TTL.  The same pass prunes
         genuinely expired rows and anchors cooldown at actual expiry, not restart time.
+
+        ``retire_unsupported=False`` turns off the *removal* axis and keeps only the TTL
+        sweep.  Update-only slots (STR-13 intraday watch) pass a candidate file that is
+        not an exhaustive restatement of the morning's hypotheses, so treating it as
+        authoritative would silently shrink the queue instead of updating it.
         """
         if _data_quality_status(data_quality) in _DATA_REJECT_STATUSES:
             return 0
@@ -1431,7 +1437,7 @@ class ScenarioQueueStore:
                 if rec.fired_legs or rec.state in (_SUBMITTED | _IN_POSITION):
                     survivors.append(rec)
                     continue
-                latest_entry = latest.get(rec.symbol)
+                latest_entry = latest.get(rec.symbol) if retire_unsupported else None
                 if latest_entry is not None and rec.state in _PRE_POSITION:
                     latest_at, candidate_id, item = latest_entry
                     rec_at = _record_evidence_at(rec)

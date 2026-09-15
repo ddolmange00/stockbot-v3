@@ -46,6 +46,7 @@ from stockbot.learning.overfitting import (
     sample_skew_kurt,
 )
 from stockbot.shared.contracts.candidate_schema import STYLES
+from stockbot.shared.contracts.event_reasons import describe_reason
 from stockbot.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 from stockbot.shared.paths import SHADOW_BOOK_FILENAME
 from stockbot.shared.quant.risk_metrics import unrealized_r_multiple
@@ -53,6 +54,9 @@ from stockbot.strategies.strategy_spec import resolve_horizon, resolve_strategy_
 from stockbot.surface.surface_export import journal_health_summary
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
+# STR-19 관리 이벤트 피드 상한(최근 N건). 한 trade 가 사다리 3 leg + 불타기 3 + 청산 3 leg 까지
+# 낼 수 있어 trade 수보다 큰 창을 둔다.
+_EVENT_FEED_LIMIT = 200
 # 비율 지표(Sortino·Calmar·Sharpe·PSR)에 "표본 얇음"을 붙이는 하한. 이 미만이면 값을 숨기지 않고
 # 그대로 내되 얇다는 사실을 함께 싣는다(빈칸으로 숨기지 않고, 두꺼운 척도 하지 않는다).
 _THIN_SAMPLE_N = 20
@@ -276,7 +280,8 @@ class ShadowPerfReader:
         open_rows = [self._open_row(t, live) for t in open_trades]
         closed_rows = [self._closed_row(t) for t in closed[-_FEED_LIMIT:]]
         reasoning_rows = self._reasoning_feed(open_trades, closed)
-        self._attach_names(open_rows, closed_rows, reasoning_rows)
+        event_rows = self._manage_event_feed(open_trades, closed)
+        self._attach_names(open_rows, closed_rows, reasoning_rows, event_rows)
         # net 은 청산 시 영속된 attribution 직독 — 집계 대상 closed 가 전부 net 을 가질 때만 완전.
         # 이 단일 게이트를 모든 net-표시 메서드에 주입한다(스코프별 재계산 금지 → 부분 net 누출 차단).
         net_available = self._net_available(closed)
@@ -318,6 +323,10 @@ class ShadowPerfReader:
             "monthly_returns": self._monthly_returns(closed),
             "by_setup": self._by_setup(closed),
             "reasoning_feed": reasoning_rows,
+            # STR-19(대표님 2026-09-15): 포지션 관리 이벤트 타임라인 — 각 체결·청산에 **왜**
+            # 그랬는지 문장과 마커가 붙는다. 문장은 원장 코드+숫자에서 순수 함수로 만들고
+            # (LLM 0) 화면은 그대로 놓기만 한다.
+            "manage_events": event_rows,
             # SH-7.4: Tier-1 승격 판정(순수 측정·근거 제공만·auto-promotion 없음). 로드된 trades 재사용.
             "promotion_report": build_promotion_report(
                 build_result, integrity=integrity, availability=availability
@@ -774,7 +783,64 @@ class ShadowPerfReader:
             "mae_r": o.excursions.mae_r if o.excursions is not None else None,
             "giveback_r": o.giveback_r,
             "max_data_age_seconds": o.max_data_age_seconds,
+            # STR-19: 왜 나왔나 — 원장에 각인된 사유 코드/숫자를 문장으로(재계산·날조 0).
+            # 구 원장(코드 미각인)은 전 필드 None → 화면이 "사유 미각인"을 그대로 표시한다.
+            **describe_reason(o.reason_code, o.reason_facts),
         }
+
+    # ────────────────────────────────────────────────────────────────── STR-19 사유 피드
+    def _manage_event_row(
+        self, t: ClosedTrade, seq: int, fill: Any
+    ) -> dict[str, Any]:
+        """체결 1건 → 사유가 붙은 표시 행(재계산 0 — 원장 값 + 순수 렌더)."""
+        return {
+            "trade_id": t.entry.trade_id,
+            "symbol": t.entry.symbol,
+            "seq": seq,
+            "ts": fill.ts,
+            "qty": fill.qty,
+            "price_krw": fill.price_krw,
+            "tranche_id": fill.tranche_id,
+            "is_pyramid": fill.is_pyramid,
+            "pyramid_count": fill.pyramid_count,
+            "reason_facts": dict(fill.reason_facts),
+            **describe_reason(fill.reason_code, fill.reason_facts),
+        }
+
+    def _manage_event_feed(
+        self, open_trades: list[ClosedTrade], closed: list[ClosedTrade]
+    ) -> list[dict[str, Any]]:
+        """STR-19 관리 이벤트 타임라인(진입·사다리 leg·불타기·청산 leg + 최종 청산).
+
+        소스 = ``ClosedTrade.fills``(원장 FILL round-trip) + ``ClosedOutcome``(최종 청산). 표면은
+        사유 문장을 만들지 않는다 — :func:`describe_reason` 이 원장의 ``reason_code``·
+        ``reason_facts`` 만으로 만든다. 사유가 안 박힌 구 이벤트는 ``reason_text=None`` 으로
+        남아 화면이 "사유 미각인"을 그대로 보게 한다(빈칸으로 숨기지 않는다).
+        """
+        rows: list[dict[str, Any]] = []
+        for t in (*open_trades, *closed):
+            for seq, fill in enumerate(t.fills, start=1):
+                rows.append(self._manage_event_row(t, seq, fill))
+            o = t.outcome
+            if o is not None:
+                rows.append({
+                    "trade_id": t.entry.trade_id,
+                    "symbol": t.entry.symbol,
+                    "seq": len(t.fills) + 1,
+                    "ts": o.exit_decision_ts,
+                    "qty": o.closed_qty,
+                    "price_krw": o.exit_avg_fill_price_krw,
+                    "tranche_id": None,
+                    "is_pyramid": False,
+                    "pyramid_count": None,
+                    "exit_reason": o.exit_reason.value,
+                    "exit_tier": o.exit_tier.value,
+                    "reason_facts": dict(o.reason_facts),
+                    **describe_reason(o.reason_code, o.reason_facts),
+                })
+        # 최신 먼저. ts 없는 행(구 원장)은 후순위로 밀되 버리지 않는다.
+        rows.sort(key=lambda r: (r.get("ts") or "", r.get("seq") or 0), reverse=True)
+        return rows[:_EVENT_FEED_LIMIT]
 
     def _reasoning_row(self, t: ClosedTrade) -> dict[str, Any]:
         """진입 근거(AI Reasoning·S6) — EntrySnapshot.feature_snapshot(scan-time 동결 provenance)에서

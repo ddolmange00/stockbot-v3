@@ -45,9 +45,9 @@ CHANGELOG.md       완료·폐기 한 줄 기록
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-09-15 KST — S3-a(8df16a86)·S3-b·S3-d(44179550) 완료 + 관리 stale HOLD 핫픽스(P0: 오늘 관리 판정 565건 전부 data_unreliable_hold 이던 결함) 반영·재기동. 진행 중 = G(STR-19 이벤트 근거 코드·차트 마커) ∥ S3-c(STR-1·13·8·9·10)]**
-가동: 러너(PID 40532, 44179550)·discord·대시보드·워커·토스 폴러 가동 중, 진단 OK. 관측 대상: 관리 판정이 정상 분기로 가는지(`position_action` reason), 21:00 US 슬롯 첫 자식 프로세스, `pass_seconds`.
-다음: ① G·S3-c 완료 → 검수·회귀·커밋·재기동 ② STR-2 잔여(KR 게이트 역방향) ③ DAT-0 완결성·MEA-12 검산 → 통합 검수 1차 → S4 패밀리 백테스트 → S6 LLM 축소·자연어 알고리즘화·데스크/UI.
+현재: **[2026-09-15 KST — S3 전부 완료: S3-a(8df16a86)·S3-b/d(44179550)·S3-c + STR-19(검수 반영, 전수 회귀 후 커밋·재기동). 관리 stale HOLD 핫픽스 실측 = pass 52초·관리 스냅샷 나이 23초]**
+가동: 러너·discord·대시보드·워커·토스 폴러 가동 중, 진단 OK. 관측 대상: `position_action` 정상 분기, 21:00 US 슬롯 자식 프로세스, 사다리 leg 판정 YES 게이트·이벤트 사유 각인(`manage_events`), 일요일 10:00 회고 첫 실행.
+다음: ① STR-2 잔여(KR 게이트 역방향·US 사이징 분모) ② DAT-0 완결성 감사 + MEA-12 지표 검산 → 통합 검수 1차 ③ S4 패밀리 백테스트+민감도 → 통합 검수 2차 → 섀도우 튜닝 모드 ④ S6 LLM 축소·자연어 알고리즘화·데스크/UI.
 결정 대기: 없음.
 
 ## backlog 요약

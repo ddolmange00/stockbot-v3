@@ -12,7 +12,7 @@
 | `portfolio_gates.py` | `daily_loss_breached()`·`cumulative_drawdown_breached()`·`gross_exposure_breached()`·`portfolio_heat_breached()`·`stop_width_breached()`·`rr_too_low()`·`risk_flag_blocked()`·`stale_danger_zone()`·`symbol_notional_cap_breached()`·`unrealized_mark_krw()` | `risk_engine`·app·portfolio |
 | `portfolio_allocator.py` | `allocate_portfolio()`·`allocator_cap_for_entry()`·`AllocationCap`·`AllocationPlan` | `app.runtime` |
 | `kill_switch.py` | `KillSwitch`·`read_active()`·`read_pause_active()`·`resolve_kill_switch_path()`·`KILL_SWITCH_FILE`·`AUTO_RELEASE_KEY` | app(KR·US 공용)·surface(판독만)·scripts(판독만) |
-| `review_agenda.py` | `ReviewAgendaLedger`·`ReviewAgendaRecord`·`KIND_CUMULATIVE_DRAWDOWN`·`KIND_DAILY_LOSS` | `app.runtime.order_loop`(생산) · 주간 회고(STR-8, 미배선) |
+| `review_agenda.py` | `ReviewAgendaLedger`·`ReviewAgendaRecord`·`KIND_CUMULATIVE_DRAWDOWN`·`KIND_DAILY_LOSS`·`KIND_EARNINGS_REVIEW`(STR-10) | `app.runtime.order_loop`·`app.runtime.shadow_lifecycle`·`analysis.holding_events`(생산) · `learning.measurement.weekly_review`(소비 — STR-8 배선 완료) |
 | `stale_guard.py` | `stale_stage()`·`StaleStage`·`STALE_WARN_MINUTES`·`STALE_ENTRY_FREEZE_MINUTES`·`STALE_ALERT_MINUTES` | `app.runtime.order_loop` |
 | `entry_freeze_gate.py` | `evaluate_gate()`·`union_blocked_symbols()`·`GateAction`·`GateDecision` | `app.runtime` |
 | `trading_arm.py` | `read_trading_arm()`·`write_trading_arm()`·`arm_for_minutes()` | `app.runtime.order_loop` |

@@ -714,6 +714,15 @@ class TestManageDelegation:
         # 역방향: 배정표에 KR 이 더는 내지 않는 죽은 어휘가 남지 않는다.
         assert assigned <= literals, f"KR 에 없는 reason 배정: {sorted(assigned - literals)}"
 
+    def test_reverse_signal_keeps_the_kr_exit_vocabulary(self):
+        """같은 판정기가 낸 같은 청산이 시장별로 다른 사유로 박히면 코호트가 둘로 갈린다."""
+        from stockbot.learning.exit_attribution.exit_reason_map import map_exit_reason
+
+        kr = map_exit_reason("reverse_signal", 100.0, 100.0)
+        assert kr is not None
+        assert usb._MANAGE_FULL_EXIT_REASONS["reverse_signal"][0] is kr.exit_reason
+        assert usb._MANAGE_FULL_EXIT_REASONS["reverse_signal"][0] is ExitReason.REVERSE_SIGNAL
+
     def test_us_manage_params_disables_actions_the_book_cannot_execute(self):
         p = usb.us_manage_params(ManageParams())
         assert p.pyramid_max_adds == 0

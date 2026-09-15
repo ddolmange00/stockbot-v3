@@ -1442,6 +1442,21 @@ def _drain_broker_reports() -> int:
     return len(outcomes)
 
 
+def _agenda_partition_dir(settings: Settings) -> Path | None:
+    """회고 의제 원장이 사는 모드 파티션(``<ledger>/counterfactual``). shadow 아니면 None.
+
+    러너 ``stockbot.app.runner._agenda_log_dir`` 와 같은 값이어야 두 프로세스가 같은 원장에
+    적는다(파티션이 갈리면 주간 회고가 의제를 절반만 본다). ledger 루트는 데스크·워커 공용
+    해석기(:func:`worker_dirs`)를 쓴다.
+    """
+    if (settings.get("TRADE_MODE", "shadow") or "shadow").strip().lower() != "shadow":
+        return None
+    from stockbot.app.runtime.run_mode import RunMode
+
+    _state, _observe, ledger_dir = worker_dirs()
+    return Path(ledger_dir) / RunMode.COUNTERFACTUAL.value
+
+
 def _refresh_snapshot(*, startup: bool = False) -> bool:
     """봇 OFF 데스크의 시장판까지 보강해 재투영한다. 런타임 writer가 살아 있으면 양보한다."""
     # Interpretation, watchlist and background loops can all request a projection.  Serializing the
@@ -1457,6 +1472,10 @@ def _refresh_snapshot(*, startup: bool = False) -> bool:
             earnings_symbols=_desk_earnings_symbols(settings),
             only_sources=_STARTUP_BRIEFING_SOURCES if startup else None,
             force_sources=_STARTUP_BRIEFING_SOURCES if startup else (),
+            # STR-10: holding_events 는 하루 1 lease(desk_source_health cadence 24h)다 — 워커가
+            # 러너보다 먼저 그 lease 를 가져가고 파티션을 안 넘기면 그날 실적 당일 재평가 의제가
+            # 영영 기록되지 않는다. 러너 ``_agenda_log_dir`` 와 **같은 좌표**를 넘긴다.
+            ledger_partition_dir=_agenda_partition_dir(settings),
         )
         export_surface_snapshot(
             settings,

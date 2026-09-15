@@ -35,7 +35,7 @@ SUN = (2026, 8, 2)
 MON = (2026, 7, 27)
 
 # 스캔 슬롯 시작(runner._SCAN_SLOTS 와 같은 KST HHMM 표기 — 아래 미러 대조 테스트가 잠근다)
-SLOTS = (630, 800, 906, 1000, 1130, 2100, 1610)
+SLOTS = (700, 830, 906, 1000, 1130, 2100, 1610, 1000)
 
 
 def _kst(day: tuple[int, int, int], hh: int, mm: int, ss: int = 0) -> datetime:
@@ -165,7 +165,12 @@ def test_sleep_is_shortened_to_the_session_boundary():
 
 
 def test_the_slot_mirror_matches_the_runner_table():
-    """이 파일의 SLOTS 는 러너 표의 거울이다 — 슬롯이 늘면(US 21:00) wake 시각도 함께 늘어야 한다."""
+    """이 파일의 SLOTS 는 러너 표의 거울이다 — 슬롯이 늘면(US 21:00·일요일 회고) wake 시각도 함께 늘어야 한다.
+
+    ⚠️ 마지막 1000 은 일요일 회고 슬롯이다. idle_policy 의 wake 판정은 **평일만** 보므로
+    (``k.weekday() < 5``) 이 값이 주말 절전을 깨우지 않는다 — 회고 슬롯을 여는 것은 스캔
+    스케줄러의 요일 게이트이고 그 스레드는 고정 60초 tick 이라 절전 대상이 아니다.
+    """
     from stockbot.app import runner
 
     assert tuple(start for _key, _mode, start, _expiry in runner._SCAN_SLOTS) == SLOTS
@@ -180,16 +185,16 @@ def test_sleep_is_shortened_to_a_us_scan_slot_start():
 
 
 def test_sleep_is_shortened_to_a_scan_slot_start():
-    """스캔 슬롯(06:30) 30초 전 — 절전 대기가 슬롯 경계를 넘기지 않는다."""
-    now = _kst(MON, 6, 29, 30)
+    """KR 주 스캔 슬롯(07:00) 30초 전 — 절전 대기가 슬롯 경계를 넘기지 않는다."""
+    now = _kst(MON, 6, 59, 30)
     plan = _plan(now, wake_hhmm_kst=SLOTS)
-    assert plan.next_boundary_utc == _kst(MON, 6, 30).astimezone(UTC)
+    assert plan.next_boundary_utc == _kst(MON, 7, 0).astimezone(UTC)
     assert plan.wait_seconds(active=2.0, idle=DEFAULT_IDLE_TICK_SEC) == pytest.approx(30.0)
 
 
 def test_scan_slot_wake_is_weekday_only():
-    """주말에는 스캔 슬롯이 돌지 않으므로(runner 가 평일만 스캔) 깨울 이유도 없다."""
-    plan = _plan(_kst(SAT, 6, 29, 30), wake_hhmm_kst=SLOTS)
+    """주말에는 매매 슬롯이 돌지 않으므로(일요일 회고 슬롯은 표면 export 와 무관) 깨울 이유가 없다."""
+    plan = _plan(_kst(SAT, 6, 59, 30), wake_hhmm_kst=SLOTS)
     assert plan.next_boundary_utc is None
     assert plan.wait_seconds(active=2.0, idle=DEFAULT_IDLE_TICK_SEC) == DEFAULT_IDLE_TICK_SEC
 

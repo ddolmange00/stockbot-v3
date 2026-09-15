@@ -25,6 +25,8 @@ __all__ = [
     "BROKER_REPORTS_DIRNAME",
     "CANDIDATES_DIRNAME",
     "CANDIDATE_GRADE_FORWARD_FILENAME",
+    "CAPITAL_FLOW_LOG_FILENAME",
+    "CAPITAL_SAMPLES_DIRNAME",
     "CHART_SERIES_DIRNAME",
     "COMPANY_ANALYSIS_DIRNAME",
     "COMPANY_DECISION_PACKET_DIRNAME",
@@ -60,6 +62,7 @@ __all__ = [
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
     "GATE_FUNNEL_LOG_FILENAME",
+    "HOLDING_EVENTS_FILENAME",
     "IMPROVEMENT_DIRNAME",
     "INBOX_PROCESSED_DIRNAME",
     "INBOX_REPORTS_DIRNAME",
@@ -115,6 +118,7 @@ __all__ = [
     "WATCHLIST_STATE_FILENAME",
     "WATCHLIST_THESIS_DIRNAME",
     "WATCH_MARKS_FILENAME",
+    "WEEKLY_REVIEW_DIRNAME",
     "aaii_sentiment_path",
     "alpha_vantage_state_path",
     "analysis_job_path",
@@ -126,6 +130,8 @@ __all__ = [
     "broker_reports_dir",
     "candidate_grade_forward_path",
     "candidates_dir",
+    "capital_flow_log_path",
+    "capital_samples_dir",
     "chart_series_dir",
     "chart_series_path",
     "chart_series_revision_dir",
@@ -164,6 +170,7 @@ __all__ = [
     "factor_snapshots_dir",
     "first5m_volume_dir",
     "gate_funnel_log_path",
+    "holding_events_path",
     "improvement_dir",
     "inbox_krx_short_balance_dir",
     "inbox_krx_short_balance_processed_dir",
@@ -260,6 +267,7 @@ __all__ = [
     "watchlist_path",
     "watchlist_requests_dir",
     "watchlist_thesis_dir",
+    "weekly_review_dir",
 ]
 
 # data/ 4계층 crash-only 루트 (MASTER §4 D5). 상대경로 기본값 — 절대화는 호출자 cwd/설정 소관.
@@ -403,6 +411,12 @@ SCAN_REQUESTS_DIRNAME = "scan_requests"
 # 아니라 운영자 상태 파일 직접 write(kill_switch.json·entry_pause.json — 즉시성·러너 재시작 무관).
 CONTROL_REQUESTS_DIRNAME = "control_requests"
 TOSS_REFRESH_REQUESTS_DIRNAME = "toss_refresh_requests"
+# STR-1 실계좌 자본 SSOT. ``capital_samples`` = 토스 GET 스냅샷 1일 1파일(NAV = 예수금 + 보유
+# 평가, 원화 환산), ``capital_flows`` = 매매 외 현금 증감(CAPITAL_DEPOSIT/CAPITAL_WITHDRAWAL)
+# append-only 원장. 둘 다 learning 계층인 이유 = ``toss_pnl_samples`` 와 **같은 계열의 계좌 관측
+# 표본**이고 매매 원장(ledger, mode 파티션)과 달리 shadow/live 구분이 없기 때문이다.
+CAPITAL_SAMPLES_DIRNAME = "capital_samples"
+CAPITAL_FLOW_LOG_FILENAME = "capital_flows.jsonl"
 TOSS_ENTRY_REVIEWS_DIRNAME = "toss_entry_reviews"
 TOSS_ORDERS_DIRNAME = "toss_orders"
 TOSS_PNL_SAMPLES_DIRNAME = "toss_pnl_samples"
@@ -411,6 +425,9 @@ ENTRY_PAUSE_FILENAME = "entry_pause.json"
 # S6-B2 on-demand 스캔 완료 마커 디렉토리(러너 in-process 스케줄러가 slot-per-day .done 를 찍어
 # 재기동 시 같은 슬롯을 재실행하지 않음). data/state/ 아래(러너 소유 내부 상태).
 SCAN_MARKERS_DIRNAME = "scan_markers"
+# STR-9 보유 종목 이벤트 캘린더(배당락·관리종목 지정·거래정지·실적일) 일 1회 스냅샷.
+# state 계층인 이유 = 매일 통째로 덮어쓰는 **현재 상태**지 시계열 원장이 아니다.
+HOLDING_EVENTS_FILENAME = "holding_events.v1.json"
 
 # ── data/observe/ 서브디렉토리 (스캔 산출·관측물) ──────────────────────────────
 CANDIDATES_DIRNAME = "candidates"                # candidate.v1 파일(스캔 상위 후보·표면 export 소스)
@@ -482,6 +499,7 @@ MEASUREMENT_WATCHLIST_THESIS_DIRNAME = "measurement_watchlist_thesis"  # 측정 
 VERDICT_REPORTS_DIRNAME = "verdict_reports"                        # EOD forward-measurement 리포트(over-filter/tag-lift)
 IMPROVEMENT_DIRNAME = "improvement"                                # improvement_loop promotion 기록(DSR/PBO 캘리브 증거)
 EOD_REVIEW_DIRNAME = "eod_review"                                  # SH-8.3 장마감 로컬 LLM 매매 회고 브리핑(dated)
+WEEKLY_REVIEW_DIRNAME = "weekly_review"                            # STR-8 주간 회고(일요일, dated)
 EQUITY_CURVE_DIRNAME = "equity_curve"                              # KP-2 일별 시가평가 자본곡선 원장(모드별 1파일)
 CORE_SCREEN_FORWARD_FILENAME = "core_screen_forward.json"          # SC-2 스크린 forward 측정(전 등재일 1파일)
 US_CORE_SCREEN_FORWARD_FILENAME = "us_core_screen_forward.json"    # US-1 미장 스크린 forward 예측 등록부
@@ -1434,6 +1452,32 @@ def shadow_comparison_book_dir(log_dir: str | Path, arm: str) -> Path:
     return Path(log_dir) / SHADOW_COMPARISON_BOOKS_DIRNAME / shadow_comparison_arm_slug(arm)
 
 
+def capital_samples_dir(learning_dir: str | Path | None = None) -> Path:
+    """STR-1 실계좌 자본 스냅샷 디렉토리(``data/learning/capital_samples``, 하루 1파일).
+
+    ``toss_pnl_samples_dir`` 동형 규약(계좌 관측 표본 계열). learning_dir 미지정 시 기본.
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, CAPITAL_SAMPLES_DIRNAME)
+
+
+def capital_flow_log_path(learning_dir: str | Path | None = None) -> Path:
+    """STR-1 매매 외 현금흐름 원장 base 경로(``data/learning/capital_flows.jsonl``).
+
+    ``append_dated_jsonl`` 이 이 base 를 일자 파티션(capital_flows-<date>.jsonl)으로 라우팅한다.
+    mode 파티션이 없는 이유 = 실계좌 입출금은 shadow/live 구분이 없는 계좌 사실이다.
+    """
+    base = Path(learning_dir) if learning_dir is not None else Path(DATA_LEARNING_DIR)
+    return base / CAPITAL_FLOW_LOG_FILENAME
+
+
+def weekly_review_dir(learning_dir: str | Path | None = None) -> Path:
+    """STR-8 주간 회고 산출 디렉토리(``data/learning/weekly_review``, 주 1파일 dated).
+
+    ``eod_review_dir`` 동형 규약(dated 회고 아티팩트 계열).
+    """
+    return _under(learning_dir, DATA_LEARNING_DIR, WEEKLY_REVIEW_DIRNAME)
+
+
 def eod_review_dir(learning_dir: str | Path | None = None) -> Path:
     """SH-8.3 장마감 로컬 LLM 매매 회고 브리핑 디렉토리(``data/learning/eod_review``).
 
@@ -1726,6 +1770,12 @@ def control_requests_dir(state_dir: str | Path | None = None) -> Path:
 def toss_refresh_requests_dir(state_dir: str | Path | None = None) -> Path:
     """Desk → isolated Toss poller refresh markers. No credentials travel with the file."""
     return _under(state_dir, DATA_STATE_DIR, TOSS_REFRESH_REQUESTS_DIRNAME)
+
+
+def holding_events_path(state_dir: str | Path | None = None) -> Path:
+    """STR-9 보유 종목 이벤트 캘린더 파일(``data/state/holding_events.v1.json``)."""
+    base = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return base / HOLDING_EVENTS_FILENAME
 
 
 def toss_entry_reviews_dir(state_dir: str | Path | None = None) -> Path:

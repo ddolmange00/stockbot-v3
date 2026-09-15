@@ -120,6 +120,13 @@ from stockbot.scenario.trade_plan import (
     place_dynamic_ladder,
 )
 from stockbot.shared.contracts.candidate_schema import CandidateItem, KeyLevels
+from stockbot.shared.contracts.event_reasons import (
+    EventReason,
+    exit_event_reason,
+    manage_event_reason,
+)
+from stockbot.shared.contracts.event_reasons import clean_facts as _clean_facts
+from stockbot.shared.contracts.event_reasons import reason_stamp as _reason_stamp
 from stockbot.shared.contracts.feed_models import (
     FillFidelity,
     PriceLimitState,
@@ -1996,6 +2003,7 @@ class ShadowBook:
             snapshot=snapshot,
             requested_qty=qty,
             execution_condition="MARKET_OBSERVED",
+            reason_code=EventReason.ENTRY_IMMEDIATE,
         )
 
     def consider_loose_plan_entry(
@@ -2506,6 +2514,7 @@ class ShadowBook:
                     fill_fidelity=fidelity, entry_fill_leg=pl.fill_leg_seq,
                     snapshot=snapshot, requested_qty=requested_qty,
                     execution_condition="LIMIT_TOUCH", trigger_price=pl.limit_price,
+                    reason_code=EventReason.ENTRY_PULLBACK_LIMIT,
                 )
                 if not opened:
                     pl.qty += fill_qty
@@ -3228,7 +3237,10 @@ class ShadowBook:
                 and math.isfinite(raw_rvol)
                 and raw_rvol >= self._ladder_params.early_rvol_min
             ):
-                self._fill_leg_early(key, next_leg.tranche_id, price=price, snapshot=snapshot, now=now)
+                self._fill_leg_early(
+                    key, next_leg.tranche_id, price=price, snapshot=snapshot, now=now,
+                    rvol=raw_rvol,
+                )
                 self._maybe_close_plan(key)
         sp_plan.prev_price, sp_plan.prev_up = price, up
         self._persist()
@@ -3361,6 +3373,14 @@ class ShadowBook:
                 snapshot=snapshot, requested_qty=remaining_qty,
                 execution_condition=fill_condition,
                 trigger_price=leg.trigger_price,
+                # STR-19: 같은 leg1 체결이라도 loose/스타터 경로(`first_is_immediate=True` →
+                # prov["limit_fill"]=False, `_finalize_ladder_plan`)와 정규 사다리(둘 다 resting
+                # LIMIT)는 대표님이 읽는 사유가 다르다. 판정 축은 이미 계획에 동결된 사실 하나뿐.
+                reason_code=(
+                    EventReason.STARTER_TRANCHE
+                    if sp_plan.provenance.get("limit_fill") is False
+                    else EventReason.LADDER_LEG1_TOUCH
+                ),
             )
             if opened and key in self.positions:
                 sp_plan.trade_id = self.positions[key].trade_id
@@ -3421,6 +3441,7 @@ class ShadowBook:
 
     def _fill_leg_early(
         self, key: str, tranche_id: int, *, price: float, snapshot: PriceSnapshot, now: datetime,
+        rvol: float | None = None,
     ) -> None:
         """앞당김: pending leg(``tranche_id``)를 계획가가 아닌 관측가 ``price`` 에 조기 체결. ``key`` =
         plan 복합키(F2). qty_early = min(계획 qty, floor(그 leg 계획 리스크 / (p - plan_stop))). <1주면
@@ -3452,6 +3473,7 @@ class ShadowBook:
             tranche_id=tranche_id,
             snapshot=snapshot,
             requested_qty=leg.qty,
+            early_rvol=rvol,  # STR-19: 앞당김을 통과시킨 그 RVOL 을 원장에 그대로(재계산 0)
         ):
             sp_plan.plan = sp_plan.plan.with_status(tranche_id, TrancheStatus.FILLED)
 
@@ -3460,7 +3482,7 @@ class ShadowBook:
         tranche_id: int | None = None, fill_sequence: int = 1,
         fill_fidelity: FillFidelity | None = None, snapshot: PriceSnapshot | None = None,
         requested_qty: int | None = None, execution_condition: str | None = None,
-        trigger_price: float | None = None,
+        trigger_price: float | None = None, early_rvol: float | None = None,
     ) -> bool:
         """추가 leg(2차/3차) 체결 → position rebuild(가중평균 entry·per_share_risk 재산·raise-only stop).
         ``key`` = plan/position 공유 복합키(F2). 같은 trade_id 로 ENTRY FILL emit(추가 leg).
@@ -3518,6 +3540,28 @@ class ShadowBook:
                     **TradeFill(
                         side=TradeSide.LONG, qty=leg_qty, price_krw=leg_price, ts=ts,
                         fill_id=sp.trade_id, tranche_id=_leg_id,
+                        # STR-19(오늘 실측 "tranche 2/3 체결 14건에 사유 0" 의 자리): 이 leg 이
+                        # 계획 도달 체결인지 앞당김인지와, 그 판정이 소비한 좌표를 각인한다.
+                        reason_code=(
+                            EventReason.LADDER_LEG_EARLY_RVOL if early
+                            else EventReason.LADDER_LEG_PLANNED
+                        ).value,
+                        reason_facts=_clean_facts({
+                            "leg": _leg_id, "qty": leg_qty, "price": leg_price,
+                            "stop": plan_stop,
+                            "trigger": (
+                                trigger_price if trigger_price is not None
+                                else next(
+                                    (x.trigger_price for x in sp_plan.plan.legs
+                                     if x.tranche_id == _leg_id),
+                                    None,
+                                )
+                            ),
+                            "rvol": early_rvol,
+                            "rvol_min": (
+                                self._ladder_params.early_rvol_min if early else None
+                            ),
+                        }),
                     ).to_dict(),
                     "early": early,
                     **({"fill_fidelity": fill_fidelity.value} if fill_fidelity is not None else {}),
@@ -3579,6 +3623,8 @@ class ShadowBook:
             snapshot=snapshot, requested_qty=requested_qty,
             arrival_price=(snapshot.price if snapshot is not None else None),
             execution_condition="LIMIT_TOUCH", trigger_price=price,
+            reason_code=EventReason.PENDING_LEG_REFILL,
+            reason_facts={"qty": qty, "price": price},
         )
         sp.position = replace(
             pos,
@@ -3592,6 +3638,7 @@ class ShadowBook:
     def _apply_pyramid_add(
         self, key: str, add_qty: int, *, price: float, now: datetime,
         catalyst_severity: float | None = None, snapshot: PriceSnapshot | None = None,
+        manage_reason_facts: Mapping[str, float] | None = None,
     ) -> None:
         """M-4 피라미딩 추가 leg 을 관측가로 체결 모델링 + Position replace(총-1R 고정 수학·raise-only stop).
         ``key`` = position 복합키(F2·consider_manage 가 해석해 전달).
@@ -3694,6 +3741,18 @@ class ShadowBook:
                     **TradeFill(
                         side=TradeSide.LONG, qty=add_qty, price_krw=price, ts=ts,
                         fill_id=sp.trade_id, is_pyramid=True, pyramid_count=pos.pyramid_count + 1,
+                        # STR-19: 불타기 사유 = 신고가·MFE 무장(기본) + 호재 공시 동반 여부.
+                        # 숫자는 decider 가 실제로 본 값(ManageResult.reason_facts)만 쓴다.
+                        reason_code=(
+                            EventReason.PYRAMID_ADD_CATALYST
+                            if (catalyst_severity or 0.0) > 0.0
+                            else EventReason.PYRAMID_ADD_NEW_HIGH
+                        ).value,
+                        reason_facts=_clean_facts({
+                            **(dict(manage_reason_facts) if manage_reason_facts else {}),
+                            "qty": add_qty, "price": price, "new_stop": new_stop,
+                            "catalyst_severity": catalyst_severity,
+                        }),
                     ).to_dict(),
                     "new_stop": new_stop,
                     # A2 관측: 이 불타기 발화 시점의 DART 호재 severity(없으면 None). "with/without 호재"
@@ -3725,6 +3784,10 @@ class ShadowBook:
                     payload={
                         "symbol": pos.symbol, "new_stop": new_stop, "prev_stop": pos.current_stop,
                         "action": PositionAction.ADD.value, "reason": "pyramid_add",
+                        "reason_code": EventReason.STOP_RAISED_PYRAMID.value,
+                        "reason_facts": _clean_facts(
+                            {"new_stop": new_stop, "prev_stop": pos.current_stop}
+                        ),
                     },
                 )
             )
@@ -3743,6 +3806,7 @@ class ShadowBook:
         requested_qty: int | None = None,
         execution_condition: str = "ENTRY_OBSERVED",
         trigger_price: float | None = None,
+        reason_code: EventReason = EventReason.ENTRY_IMMEDIATE,
     ) -> bool:
         """검증된 진입 파라미터로 반사실 포지션 오픈(IMMEDIATE·PULLBACK_LIMIT 체결 공유): Position 빌드 →
         FILL+ENTRY_SNAPSHOT emit → book 등록 → D7 persist. ``entry_price`` = 실 체결가(IMMEDIATE=slipped 관측가,
@@ -3851,6 +3915,12 @@ class ShadowBook:
                 else None
             ),
             execution_condition=execution_condition, trigger_price=trigger_price,
+            # STR-19 진입 사유(호출부가 경로를 안다 — 즉시/지정가/스타터/사다리 1차).
+            reason_code=reason_code,
+            reason_facts={
+                "qty": qty, "price": entry_price, "stop": stop,
+                "trigger": trigger_price,
+            },
         )
         snap_ev = self._build_entry_snapshot(prov, pos, trade_id, ts)
         self._emit(
@@ -4838,6 +4908,8 @@ class ShadowBook:
                 now=now,
                 catalyst_severity=_cat_sev,
                 snapshot=snapshot,
+                # STR-19: decider 가 실제 소비한 MFE/무장 문턱을 그대로 원장으로(집행층 재계산 0).
+                manage_reason_facts=result.reason_facts,
             )
             self._persist()
             return
@@ -5005,6 +5077,10 @@ class ShadowBook:
                         "prev_stop": pos.current_stop,
                         "action": result.action.value,
                         "reason": result.reason,
+                        # STR-19: 스톱을 **왜** 올렸나(본전 무장·트레일·구조·TP 동반)를 코드로 각인.
+                        **_reason_stamp(
+                            manage_event_reason(result.reason), result.reason_facts
+                        ),
                     },
                 )
             )
@@ -5039,6 +5115,10 @@ class ShadowBook:
                             "exit_qty": actual_exit_qty,
                             "target_exit_qty": result.exit_qty,
                             "reason": result.reason,
+                            **_reason_stamp(
+                                exit_event_reason(cls.exit_reason, cls.exit_tier),
+                                result.reason_facts,
+                            ),
                         },
                     )
                 )
@@ -5047,6 +5127,11 @@ class ShadowBook:
                 fill_fidelity=exit_fill_fidelity,
                 snapshot=snapshot, requested_qty=result.exit_qty, arrival_price=price,
                 execution_condition="MARKET_EXIT_OBSERVED", execution_side="SELL",
+                reason_code=(
+                    exit_event_reason(cls.exit_reason, cls.exit_tier) if cls is not None else None
+                ),
+                reason_facts={**dict(result.reason_facts), "qty": actual_exit_qty,
+                              "price": fill_price},
             )
             sp.closed_qty_sum += actual_exit_qty
             sp.exit_notional_sum += fill_price * actual_exit_qty
@@ -5062,6 +5147,7 @@ class ShadowBook:
                 pos, sp, now,
                 exit_reason=cls.exit_reason if cls is not None else ExitReason.UNKNOWN_RECONCILED_EXIT,
                 exit_tier=cls.exit_tier if cls is not None else ExitTier.NONE,
+                reason_facts=result.reason_facts,  # STR-19: decider 가 실제 본 숫자(재계산 0)
             )
             self._accrue_realized(outcome)  # P0-1: 게이트 회계(daily/DD)에 net 반영
             self._emit(
@@ -5197,6 +5283,7 @@ class ShadowBook:
                             else PositionAction.PARTIAL_EXIT.value
                         ),
                         "reason": pending.reason,
+                        **_reason_stamp(manage_event_reason(pending.reason), None),
                     },
                 )
             )
@@ -5217,6 +5304,7 @@ class ShadowBook:
                         "target_exit_qty": pending.exit_qty,
                         "reason": pending.reason,
                         "deferred_from": pending.created_at,
+                        **_reason_stamp(exit_event_reason(exit_reason, exit_tier), None),
                     },
                 )
             )
@@ -5225,6 +5313,8 @@ class ShadowBook:
             fill_fidelity=fidelity,
             snapshot=snapshot, requested_qty=pending.exit_qty, arrival_price=arrival_price,
             execution_condition="DEFERRED_MARKET_EXIT", execution_side="SELL",
+            reason_code=exit_event_reason(exit_reason, exit_tier),
+            reason_facts={"qty": fill_qty, "price": fill_price},
         )
         sp.closed_qty_sum += fill_qty
         sp.exit_notional_sum += fill_price * fill_qty
@@ -5708,6 +5798,10 @@ class ShadowBook:
                     **(extra_signal_payload or {}),  # M-6: 사유별 관측 필드(예약 키가 아래서 우선)
                     "symbol": symbol, "exit_reason": reason.value, "exit_tier": ExitTier.NONE.value,
                     "exit_qty": qty, "reason": reason.value,
+                    **_reason_stamp(
+                        exit_event_reason(reason, ExitTier.NONE),
+                        {"qty": qty, "price": fill_price},
+                    ),
                 },
             )
         )
@@ -5725,6 +5819,8 @@ class ShadowBook:
                 "FORCED_EXIT_OBSERVED" if snapshot is not None else "FORCED_EXIT_BLIND"
             ),
             execution_side="SELL",
+            reason_code=exit_event_reason(reason, ExitTier.NONE),
+            reason_facts={"qty": qty, "price": fill_price},
         )
         sp.closed_qty_sum += qty
         sp.exit_notional_sum += fill_price * qty
@@ -5905,12 +6001,20 @@ class ShadowBook:
         snapshot: PriceSnapshot | None = None, requested_qty: int | None = None,
         arrival_price: float | None = None, execution_condition: str = "UNSPECIFIED",
         trigger_price: float | None = None, execution_side: str = "BUY",
+        reason_code: EventReason | None = None,
+        reason_facts: dict[str, object] | None = None,
     ) -> None:
         """반사실 FILL 1회. ``leg`` None(진입)=event_id 가 (source, trade_id, qty, price)(진입가 고정·멱등).
         ``leg`` 지정(청산·2.6-⑤)=event_id 가 (source, trade_id, fill_id="exit:{leg}", qty)로 **가격-독립** —
         같은 leg 재emit(재시작 replay)은 같은 id→dedup(관측가 변동 무관·이중계상 0), 구별 leg 는 다른 id(충돌 X).
         payload(price_krw)는 둘 다 실 체결가 보존(dedup 키만 가격 제외)."""
-        fill = TradeFill(side=side, qty=qty, price_krw=price, ts=ts, fill_id=trade_id)
+        # STR-19: 체결 사유를 1급 필드로 각인(문장은 저장하지 않는다 — 표면이 render_reason 으로
+        # 만든다). 미전달(구 호출부)은 None = "사유 미각인" 이 화면에 그대로 보인다(날조 금지).
+        fill = TradeFill(
+            side=side, qty=qty, price_krw=price, ts=ts, fill_id=trade_id,
+            reason_code=reason_code.value if reason_code is not None else None,
+            reason_facts=_clean_facts(reason_facts),
+        )
         event_id = (
             make_event_id(source, trade_id, None, qty, price, "")
             if leg is None
@@ -6051,6 +6155,7 @@ class ShadowBook:
     def _build_closed_outcome(
         self, pos: Position, sp: ShadowPosition, now: datetime,
         *, exit_reason: ExitReason, exit_tier: ExitTier,
+        reason_facts: Mapping[str, float] | None = None,
     ) -> ClosedOutcome:
         """완전청산 → ClosedOutcome(trade 전체 leg 합산·gross). 산출 불가 항목 None/UNKNOWN(honest·날조 금지).
 
@@ -6176,6 +6281,20 @@ class ShadowBook:
             risk_per_share=realized_r_per_share,
             planned_risk_per_share=plan_r_per_share,
             r_multiple_basis=RMultipleBasis.REALIZED_ENTRY_MINUS_INITIAL_STOP,
+            # STR-19: 청산 사유 코드 + 그 판정이 소비한 숫자(표면이 문장으로 렌더). ``exit_reason``
+            # 은 코호트 taxonomy 이고 이쪽은 대표님이 읽는 문장의 재료다. 총량·VWAP 은 여기서만
+            # 알 수 있으므로 decider facts 위에 덮는다(같은 키는 실집행 값이 진실).
+            reason_code=(
+                _code.value
+                if (_code := exit_event_reason(exit_reason, exit_tier)) is not None
+                else None
+            ),
+            reason_facts=_clean_facts({
+                **(dict(reason_facts) if reason_facts else {}),
+                "qty": total_qty,
+                "price": exit_vwap,
+                "stop": pos.current_stop,
+            }),
         )
 
     @staticmethod

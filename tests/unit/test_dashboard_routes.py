@@ -9029,3 +9029,124 @@ class TestPlanPage:
 
     def test_desk_titlebar_links_to_the_plan_page(self, client):
         assert 'href="/plan"' in client.get("/desk").text
+
+
+# ---------- S3-c 자본·회고·이벤트 3표면 (STR-1·STR-8·STR-9) ----------
+
+@pytest.fixture
+def s3c_client(tmp_path, snapshot_path):
+    """세 라우트 전용 앱 — learning/state 루트를 tmp 로 가둔다(실 원장 무접촉)."""
+    state_dir = tmp_path / "s3c_state"
+    state_dir.mkdir()
+    log_dir = tmp_path / "s3c_logs"
+    log_dir.mkdir()
+    learning_dir = tmp_path / "s3c_learning"
+    learning_dir.mkdir()
+    app = create_app(
+        state_dir, log_dir, surface_snapshot_path=snapshot_path, learning_dir=learning_dir,
+    )
+    return TestClient(app), state_dir, learning_dir
+
+
+def test_capital_route_is_offline_before_the_poller_runs(s3c_client):
+    client, _state_dir, _learning_dir = s3c_client
+    body = client.get("/api/capital").json()
+    assert body["status"] == "OFFLINE"
+    assert body["gap_krw"] is None
+    assert "폴러" in body["blank_reason"]
+
+
+def test_capital_route_serves_the_latest_snapshot_and_deposits(s3c_client):
+    client, _state_dir, learning_dir = s3c_client
+    write_json(learning_dir / "capital_samples" / "2026-09-14.json", {
+        "schema_version": "capital_snapshot.v1", "kst_date": "2026-09-14",
+        "observed_at": "2026-09-14T07:00:00+00:00", "status": "OK", "blank_reason": None,
+        "nav_krw": "3500000",
+        "components": {"cash_krw": "1000000", "cash_usd": "0", "cash_usd_krw": "0",
+                       "holdings_krw": "2500000"},
+        "fx": {"pair": "USD/KRW", "rate": None, "as_of": None, "age_sec": None,
+               "status": "MISSING"},
+        "position_count": 1,
+    })
+    body = client.get("/api/capital").json()
+    assert body["status"] == "OK"
+    assert body["latest"]["nav_krw"] == "3500000"
+    assert body["deposits"] == []
+
+
+def test_weekly_review_route_is_offline_then_serves_the_artifact(s3c_client):
+    client, _state_dir, learning_dir = s3c_client
+    assert client.get("/api/weekly_review").json()["status"] == "OFFLINE"
+    write_json(learning_dir / "weekly_review" / "2026-09-13.json", {
+        "schema_version": "weekly_review.v1", "week": "2026-W37",
+        "period": {"start": "2026-09-07", "end": "2026-09-13"}, "forced_agenda": [],
+    })
+    body = client.get("/api/weekly_review").json()
+    assert (body["status"], body["week"]) == ("LIVE", "2026-W37")
+    assert body["available"] == ["2026-09-13"]
+
+
+def test_holding_events_route_keeps_the_absent_axis_absent(s3c_client):
+    from stockbot.shared.utils.time_utils import market_trading_date
+
+    client, state_dir, _learning_dir = s3c_client
+    assert client.get("/api/holding_events").json()["status"] == "OFFLINE"
+    write_json(state_dir / "holding_events.v1.json", {
+        "schema_version": "holding_events.v1",
+        "trading_date": market_trading_date("KR"),
+        "symbols": ["005930"],
+        "axes": {"ex_dividend": {"status": "ABSENT", "rows": [], "blank_reason": "소스 없음"}},
+    })
+    body = client.get("/api/holding_events").json()
+    assert body["status"] == "LIVE"
+    assert body["freshness"]["age"] == 0
+    assert body["axes"]["ex_dividend"]["status"] == "ABSENT"
+
+
+def test_holding_events_route_calls_an_old_artifact_stale(s3c_client):
+    """파일이 **있다는 사실**을 LIVE 로 읽으면 러너가 며칠 꺼져 있어도 오늘 이벤트로 보인다."""
+    client, state_dir, _learning_dir = s3c_client
+    write_json(state_dir / "holding_events.v1.json", {
+        "schema_version": "holding_events.v1", "trading_date": "2026-01-05",
+        "symbols": ["005930"], "axes": {},
+    })
+    body = client.get("/api/holding_events").json()
+    assert body["status"] == "STALE"
+    assert body["freshness"]["age"] > 1
+    assert "러너 표면 갱신이 멈춰" in body["blank_reason"]
+
+
+def test_holding_events_freshness_is_unknown_without_a_trading_date(s3c_client):
+    client, state_dir, _learning_dir = s3c_client
+    write_json(state_dir / "holding_events.v1.json", {
+        "schema_version": "holding_events.v1", "symbols": [], "axes": {},
+    })
+    body = client.get("/api/holding_events").json()
+    assert body["status"] == "UNKNOWN"
+    assert body["freshness"]["age"] is None
+
+
+def test_weekly_review_date_cannot_escape_the_artifact_directory(s3c_client, tmp_path):
+    """``?date=`` 는 파일명 조각이다 — ``../`` 가 통하면 이 라우트가 임의 JSON 판독기가 된다."""
+    client, _state_dir, learning_dir = s3c_client
+    write_json(learning_dir / "weekly_review" / "2026-09-13.json", {
+        "schema_version": "weekly_review.v1", "week": "2026-W37",
+        "period": {"start": "2026-09-07", "end": "2026-09-13"}, "forced_agenda": [],
+    })
+    for probe in ("../../state/kill_switch", "..%2F..%2Fsecret", "2026-09-13/../../x"):
+        r = client.get("/api/weekly_review", params={"date": probe})
+        assert r.status_code == 400, probe
+        assert r.json()["status"] == "BAD_REQUEST"
+    # 형식은 맞지만 없는 날짜 = 404 + 가용 목록(빈 화면 금지)
+    missing = client.get("/api/weekly_review", params={"date": "2020-01-01"})
+    assert missing.status_code == 404
+    assert missing.json()["available"] == ["2026-09-13"]
+    # 정상 경로는 그대로 난다.
+    ok = client.get("/api/weekly_review", params={"date": "2026-09-13"}).json()
+    assert ok["status"] == "LIVE" and ok["week"] == "2026-W37"
+
+
+@pytest.mark.parametrize("route", ["/api/capital", "/api/weekly_review", "/api/holding_events"])
+def test_the_new_routes_are_read_only(s3c_client, route):
+    client, _state_dir, _learning_dir = s3c_client
+    assert client.post(route, json={}).status_code == 405

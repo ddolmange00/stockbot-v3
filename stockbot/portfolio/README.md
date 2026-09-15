@@ -14,7 +14,7 @@
 
 | 파일 | 진입점 | 소비자 |
 |---|---|---|
-| `portfolio_rebalance.py` | `build_rebalance_plan()`·`RebalanceProposal`·`review_due()`·`exposure_governor()`·`in_month_end_window()` | `core_rebalance` |
+| `portfolio_rebalance.py` | `build_rebalance_plan()`·`RebalanceProposal`·`review_due()`·`accumulate_review_schedule()`(STR-10 90일/12개월 기한 파생)·`exposure_governor()`·`in_month_end_window()` | `core_rebalance`·`analysis.holding_events` |
 | `core_rebalance.py` | `run_core_rebalance_once()`·`load_core_book_for_accounting()`·`done_marker_path()` | `app.runner`(러너 전용) |
 | `portfolio_admission_jobs.py` | `submit_portfolio_admission()`·`apply_portfolio_admission_job()`·`drain_portfolio_admission_jobs()`·`PortfolioAdmissionJobStore` | surface·scripts(워커 = 단일 writer) |
 | `regime_plan.py` | `build_regime_plan()`·`resolve_targets()`·`split_attack_budget()`·`sleeve_discipline()` | `regime_plan_runner` |
@@ -26,7 +26,7 @@
 |---|---|---|
 | `manual_positions.py` | `ManualPositionStore`·`ManualPosition`·`normalize_symbol()` | surface·analysis |
 | `external_position_annotations.py` | `ExternalPositionAnnotationStore` | surface·analysis |
-| `toss_account_ledger.py` | `apply_position_events()`·`write_daily_pnl_sample()`·`load_entry_reviews()`·`upsert_toss_orders()`·`summarize_pnl_windows()`·`advisory_action_band()` | scripts(토스 폴러)·surface·analysis |
+| `toss_account_ledger.py` | `apply_position_events()`·`write_daily_pnl_sample()`·`load_entry_reviews()`·`upsert_toss_orders()`·`summarize_pnl_windows()`·`advisory_action_band()` · **STR-1 자본**: `build_capital_snapshot()`·`write_capital_snapshot()`·`detect_capital_flow()`·`record_capital_flow()`·`build_capital_view()` | scripts(토스 폴러)·surface(`/api/capital`)·`learning.measurement.weekly_review` |
 
 ## 4. US 레인 (`us_*` 규약)
 
@@ -58,15 +58,30 @@
 | 국면 플랜 | `regime_plan_dir()` · `REGIME_PLAN_JUDGMENT_LOG_FILENAME` |
 | 수동·외부 보유 | `manual_positions_path()` · `external_position_annotations_path()` |
 | 토스 | `toss_entry_reviews_dir()` · `toss_orders_dir()` · `toss_pnl_samples_dir()` |
+| 실계좌 자본(STR-1) | `capital_samples_dir()`(일 1파일 `capital_snapshot.v1`) · `capital_flow_log_path()`(`CAPITAL_DEPOSIT`/`CAPITAL_WITHDRAWAL` 일자파티션) |
 | shadow 장부 | `shadow_book_path()` |
 
 ## 7. 테스트
 
-`tests/unit/` — `test_portfolio_ledger.py`·`test_portfolio_rebalance.py`·`test_core_rebalance.py`·`test_portfolio_admission_jobs.py`·`test_equity_curve.py`·`test_regime_plan.py`·`test_regime_plan_sleeves.py`·`test_manual_position_review.py`·`test_external_position_review.py`·`test_toss_account_ledger.py`·`test_us_cash_ledger.py`·`test_us_core_book.py`·`test_us_core_rebalance.py`.
+`tests/unit/` — `test_portfolio_ledger.py`·`test_portfolio_rebalance.py`·`test_core_rebalance.py`·`test_portfolio_admission_jobs.py`·`test_equity_curve.py`·`test_regime_plan.py`·`test_regime_plan_sleeves.py`·`test_manual_position_review.py`·`test_external_position_review.py`·`test_toss_account_ledger.py`·`test_capital_ledger.py`·`test_us_cash_ledger.py`·`test_us_core_book.py`·`test_us_core_rebalance.py`.
 
 ## 8. 알려진 한계
 
 - 코드 주석에서 확인된 `미확인`·`미배선` 표기 없음.
 - 자본은 원화 환산 통합 NAV 하나로 본다(목표 KR:US = 7:3). 배합 정본은 `../../STRATEGY.md`.
+- STR-1 실계좌 NAV 는 **읽기·표시·대조 전용**이다. 섀도우 사이징 분모는 여전히 명목자본
+  (`app.runtime.shadow_lifecycle.nominal_equity_for_shadow_budget`)이고 `build_capital_view()` 의
+  괴리 값은 어떤 판정 축도 읽지 않는다.
+- 입금·출금은 **원장 기록까지만**이다. 자본곡선의 flow-adjusted(시간가중) 재계산은 미구현
+  (`STRATEGY.md` §1 STR-1 잔여) — 현재 자본곡선은 입금분을 수익으로 세지도, 빼지도 않는다
+  (분모가 명목자본이라 무영향).
+- `detect_capital_flow()` 는 `(사건|None, 사유)` 를 돌려준다. 결제일 결측(구간 안 행)·통화 미상·
+  **USD 예수금 동반 변동**(`fx_conversion_unresolved` — 환전과 출금을 원장만으로 못 가른다)은
+  사건을 만들지 않고 사유로 남는다. `record_capital_flow()` 의 멱등 키는 날짜쌍(`flow_key`)이되
+  금액이 다르면 `revision` 을 올린 **보정 행**을 append 하고 `load_capital_flows()` 가 날짜쌍당
+  최신 revision 만 돌려준다(같은 날 2차 입금이 1차 금액에 멈추지 않는다).
+- `accumulate_review_schedule()` 은 `added_date` + 시계로 기한을 **파생**한다. 절대날짜를
+  `PortfolioTarget` 에 따로 저장하지 않는다(편입일 정정 시 두 진실이 생긴다) — 영속은
+  `holding_events.v1`·`weekly_review.v1` 산출물이 맡는다.
 
 관련 문서: `../../ARCHITECTURE.md` §4·§6 · `../../STRATEGY.md` · `../../PLAN.md`.

@@ -24,6 +24,7 @@ from html import unescape
 from pathlib import Path
 
 from stockbot.analysis.desk_source_health_store import DeskSourceHealthStore
+from stockbot.analysis.holding_events import refresh_holding_events
 from stockbot.analysis.linked_ideas import build_linked_ideas
 from stockbot.analysis.public_figure_digest import (
     REACTION_ELIGIBLE_DAYS,
@@ -129,6 +130,9 @@ _SOURCE_CADENCE_SECONDS = {
     # 관심종목 뉴스는 종목당 기사 회전이라 시장 피드보다 느려도 된다(콜 예산 보호).
     "watchlist_news": 15 * 60,
     "kr_earnings": 5 * 60,
+    # STR-9 보유 종목 이벤트 캘린더 — 하루 1회로 충분한 사실(실적 예정일·관리/정지 지정·재평가
+    # 기한)만 담는다. 장중 상태 변화(거래정지 발생)는 스캔 hard 필터가 실시간으로 본다.
+    "holding_events": 24 * 60 * 60,
     # 사전 공표 일정이라 장중 변화 없음(월간 HTML 1콜 + 연간 XLSX 주 1회 = 하루 최대 2콜).
     "kr_macro_calendar": 24 * 60 * 60,
     "kr_market_context": 60,
@@ -1264,6 +1268,7 @@ def refresh_desk_market_data(
     market_context_refresh: MarketContextRefresh | None = None,
     only_sources: Iterable[str] | None = None,
     force_sources: Iterable[str] = (),
+    ledger_partition_dir: str | Path | None = None,
 ) -> MarketDataRefreshReceipt:
     """Refresh every shared surface input and return per-axis failures.
 
@@ -1373,6 +1378,15 @@ def refresh_desk_market_data(
     )
     # W4-P0b: KR 경제지표 발표 캘린더(mods.go.kr) — KOGL 유형 owner 확인 전 기본 OFF(fail-closed).
     # PIT 원장 적재는 `_macro_rows`/surface 의 country 필터가 선행돼 있어 US 게이트를 오염하지 않는다.
+    isolate(
+        "holding_events",
+        lambda: refresh_holding_events(
+            settings,
+            root,
+            now=cutoff,
+            ledger_partition_dir=ledger_partition_dir,
+        ),
+    )
     isolate(
         "kr_macro_calendar",
         lambda: refresh_kr_macro_calendar(

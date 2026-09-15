@@ -32,6 +32,7 @@ Architecture invariants this layer must never violate (architecture.md "포지�
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -721,6 +722,12 @@ class ManageResult:
     forecast_trace: dict[str, Any] | None = None
     # 실제 평가했으나 선택되지 않은 관리 대안. 조기 반환 뒤의 미평가 분기는 포함하지 않는다.
     reviewed_alternatives: tuple[ManageAlternative, ...] = ()
+    # STR-19(대표님 2026-09-15 "왜 그랬는지 사유가 기록되어야 해"): **이 분기가 실제로 소비한 숫자**.
+    # 집행층(shadow/live)이 원장 이벤트에 그대로 실어 표면이 문장으로 렌더한다
+    # (``stockbot/shared/contracts/event_reasons.render_reason``). 여기서 나르지 않으면 집행층이
+    # 같은 공식을 다시 계산해야 하고(이원화) 원장 숫자와 판정 숫자가 갈린다. 결정 로직은 이 필드를
+    # 소비하지 않는다(관측 부산물). 숫자가 없는 분기(hold 등)는 빈 dict.
+    reason_facts: Mapping[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -740,6 +747,7 @@ class ManageResult:
             "new_target_at_entry": self.new_target_at_entry,
             "new_structure_lo": self.new_structure_lo,
             "forecast_trace": self.forecast_trace,
+            "reason_facts": dict(self.reason_facts),
             "decision": {
                 "selected_action": self.action.value,
                 "selected_reason": self.reason,

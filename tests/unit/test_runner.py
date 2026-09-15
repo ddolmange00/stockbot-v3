@@ -137,9 +137,10 @@ def test_supervisor_halt_reaches_partition_alert_and_flushes_notifier(
         return captured["alert_sink"]
 
     class FakeScanScheduler:
-        def __init__(self, _settings, *, stop, alert=None, env_file=None):
+        def __init__(self, _settings, *, stop, alert=None, env_file=None, notify=None):
             captured["scan_alert"] = alert
             captured["scan_env_file"] = env_file
+            captured["scan_notify"] = notify
 
         def run(self):
             return None
@@ -1102,17 +1103,18 @@ def test_premarket_latest_start_is_derived_from_session_open_minus_budget():
 def test_every_premarket_slot_can_finish_before_the_open():
     """PREMARKET 라벨 슬롯은 최종 시작 + 소요 예산이 개장을 넘지 않아야 한다(look-ahead 근본).
 
-    9/4 실측 소요(early 32m23s · premarket 44m17s)가 예산 안이라는 것도 함께 잠근다.
+    STR-13 이후 후보를 만드는 장전 슬롯은 07:00 하나다(08:30 catch-up 은 후보를 만들지 않으므로
+    이 계약의 대상이 아니다). 9/4 실측 최장 소요 44m17s 가 예산 안이라는 것도 함께 잠근다.
     """
     slots = _premarket_slots()
-    assert [key for key, *_ in slots] == ["premarket_early", "premarket"]
+    assert [key for key, *_ in slots] == ["premarket"]
     for _key, _mode, start, expiry in slots:
         assert start < expiry
         assert expiry <= runner._hhmm_minus_minutes(
             runner._KR_OPEN_HHMM, runner._PREMARKET_SCAN_BUDGET_MIN
         )
     assert runner._PREMARKET_SCAN_BUDGET_MIN >= 45   # 9/4 실측 최장 장전 스캔 44m17s + 마진
-    # 예산이 60분을 넘으면 두 번째 장전 슬롯의 08:00 시작 자체가 불가능해진다(계약 붕괴).
+    # 예산이 60분을 넘으면 07:00 시작 + 08:30 catch-up 배치가 성립하지 않는다(계약 붕괴).
     assert runner._PREMARKET_LATEST_START_HHMM >= 800
 
 
@@ -1137,13 +1139,13 @@ def test_premarket_slot_still_catches_up_inside_the_pre_open_window(tmp_path):
 
 
 def test_after_open_boot_runs_intraday_only(tmp_path):
-    """개장 후 부팅: 슬롯 표를 순서대로 훑어도 PREMARKET 은 안 돌고 INTRADAY 가 그날을 소유한다."""
+    """개장 후 부팅: 슬롯 표를 순서대로 훑어도 장전은 안 돌고 감시 슬롯이 그날을 소유한다."""
     sched, calls = _scheduler(tmp_path)
     now = _at(9, 30)
     for key, mode, start, expiry in runner._SCAN_SLOTS:
         if sched._maybe_scan(key, mode, start, expiry, now):
             break
-    assert calls == ["INTRADAY"]
+    assert calls == ["INTRADAY_UPDATE"]
     assert sched._done_marker("premarket", "20260601").exists()  # 장전 슬롯은 스캔 없이 소진
 
 
@@ -1484,3 +1486,132 @@ def test_a_child_failure_goes_through_the_existing_retry_and_give_up_path(tmp_pa
     assert len(alerts) == 1
     status = read_json_or_none(sched._slot_status_path(key, "20260601"))
     assert status["status"] == "gave_up"
+
+
+# ---------- STR-13 일과표 재배치 (STRATEGY.md §12, 2026-09-15) ----------
+
+def _slot(key):
+    rows = [row for row in runner._SCAN_SLOTS if row[0] == key]
+    assert len(rows) == 1, f"{key} 슬롯이 표에 정확히 1개여야 한다: {rows}"
+    return rows[0]
+
+
+def test_the_kr_day_table_matches_strategy_section_12():
+    """§12 일과표 = 07:00 주 스캔 · 08:30 catch-up · 장중 3슬롯 감시 · 21:00 US · 일요일 10:00 회고."""
+    assert _slot("premarket")[1:] == ("PREMARKET", 700, runner._PREMARKET_LATEST_START_HHMM)
+    # 창이 1분이면 그 분에 tick 이 다른 슬롯을 물었거나 폴 간격이 어긋난 날 catch-up 이 영영
+    # 안 돈다(하루치 lease 소비자라 그날 공시 신선화 0). 시작 08:30 · 만료 08:50.
+    assert _slot("premarket_catchup")[1:] == ("PREMARKET_CATCHUP", 830, 850)
+    assert runner._hhmm_minus_minutes(
+        runner._KR_OPEN_HHMM, runner._KR_CATCHUP_LEAD_MIN,
+    ) == runner._CATCHUP_START_HHMM
+    assert runner._CATCHUP_LATEST_START_HHMM > runner._CATCHUP_START_HHMM
+    assert runner._CATCHUP_LATEST_START_HHMM < runner._KR_OPEN_HHMM   # 개장 전에 시작한다
+    assert [row[0] for row in runner._SCAN_SLOTS if row[1] == "INTRADAY_UPDATE"] == [
+        "orb0906", "intraday1", "intraday2",
+    ]
+    assert [row[2] for row in runner._SCAN_SLOTS if row[1] == "INTRADAY_UPDATE"] == [906, 1000, 1130]
+    assert _slot("us_premarket")[1:] == ("US_PREMARKET", 2100, 2145)
+    assert _slot("weekly_review")[1:] == ("WEEKLY_REVIEW", 1000, 1200)
+    # 구 06:30/08:00 장전 2슬롯은 표에서 사라졌다(하나로 통합).
+    assert "premarket_early" not in [row[0] for row in runner._SCAN_SLOTS]
+
+
+def test_intraday_slots_are_update_only_and_premarket_is_not():
+    """장중 감시 슬롯만 큐 신규 적재를 막는다(§12 "신규 후보 추가가 아니라 갱신·rescue")."""
+    assert set(runner._UPDATE_ONLY_SCAN_MODES) == {"INTRADAY_UPDATE"}
+    assert "PREMARKET" not in runner._UPDATE_ONLY_SCAN_MODES
+    # 큐 레코드가 새 scenario_id 를 얻는 두 모드는 승인 매니페스트를 다시 발행해야 한다.
+    assert set(runner._MANIFEST_REPUBLISH_SCAN_MODES) == {"PREMARKET", "INTRADAY_UPDATE"}
+
+
+def test_update_only_flag_reaches_execute_live_scan(tmp_path, monkeypatch):
+    """슬롯 모드 → execute_live_scan(enqueue_update_only) 실배선 + profile 은 INTRADAY 로 해소."""
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
+    sched = runner._ScanScheduler(settings, stop=threading.Event())
+    seen: list[dict] = []
+    import stockbot.app.scan.scan_runner as scan_runner
+
+    monkeypatch.setattr(scan_runner, "_install_scan_net_timeout", lambda: None)
+    monkeypatch.setattr(
+        scan_runner, "execute_live_scan",
+        lambda _settings, **kw: seen.append(kw) or SimpleNamespace(),
+    )
+    sched._run_scan("INTRADAY_UPDATE")
+    sched._run_scan("PREMARKET")
+    assert [kw["enqueue_update_only"] for kw in seen] == [True, False]
+    assert seen[0]["profile"] is scan_runner.resolve_runnable_scan_profile("INTRADAY")
+    assert seen[1]["profile"] is scan_runner.resolve_runnable_scan_profile("PREMARKET")
+
+
+def test_sunday_opens_only_the_weekly_review_slot(tmp_path, monkeypatch):
+    """일요일 tick 은 회고 슬롯만 연다(매매 슬롯 0) — 평일 tick 은 그 반대."""
+    sched, calls = _scheduler(tmp_path)
+    triggered: list[tuple] = []
+    sched._maybe_scan = (  # type: ignore[method-assign]
+        lambda key, mode, start, expiry, now: triggered.append((key, mode)) or True
+    )
+    sched._wait = lambda _s: None  # type: ignore[method-assign]
+    sunday = datetime(2026, 6, 7, 10, 0, tzinfo=_KST)      # 2026-06-07 = Sunday
+    monkeypatch.setattr(runner, "datetime", _FrozenDatetime(sunday))
+    sched._run_cycle()
+    assert triggered == [("weekly_review", "WEEKLY_REVIEW")]
+
+    triggered.clear()
+    monkeypatch.setattr(runner, "datetime", _FrozenDatetime(datetime(2026, 6, 1, 7, 0, tzinfo=_KST)))
+    sched._run_cycle()
+    assert triggered == [("premarket", "PREMARKET")]
+    assert calls == []
+
+
+def test_saturday_opens_nothing(tmp_path, monkeypatch):
+    """토요일은 매매도 회고도 없다(회고 입력은 일요일에 확정된다)."""
+    sched, _calls = _scheduler(tmp_path)
+    triggered: list[tuple] = []
+    sched._maybe_scan = (  # type: ignore[method-assign]
+        lambda key, mode, start, expiry, now: triggered.append((key, mode)) or True
+    )
+    sched._wait = lambda _s: None  # type: ignore[method-assign]
+    monkeypatch.setattr(runner, "datetime", _FrozenDatetime(datetime(2026, 6, 6, 10, 0, tzinfo=_KST)))
+    sched._run_cycle()
+    assert triggered == []
+
+
+class _FrozenDatetime:
+    """``runner.datetime`` 대역 — ``now`` 만 고정하고 나머지는 표준 datetime 에 위임한다.
+
+    datetime 을 상속하지 않는 이유: ``strptime`` 이 ``cls(*args)`` 로 생성자를 부르므로
+    서브클래스로 시각을 고정하면 마커 청소 경로가 TypeError 로 죽는다.
+    """
+
+    def __init__(self, frozen: datetime) -> None:
+        self._frozen = frozen
+
+    def now(self, tz=None):
+        return self._frozen if tz is None else self._frozen.astimezone(tz)
+
+    def __getattr__(self, name):
+        return getattr(datetime, name)
+
+
+def test_weekly_review_slot_writes_before_it_notifies(tmp_path, monkeypatch):
+    """durable-before-notify: 회고 산출이 먼저, 텔레그램 요약이 뒤. 알림 실패는 삼킨다."""
+    settings = Settings({
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "DATA_LEDGER_DIR": str(tmp_path / "ledger"),
+        "DATA_LEARNING_DIR": str(tmp_path / "learning"),
+    }, "test")
+    order: list[str] = []
+    sched = runner._ScanScheduler(
+        settings, stop=threading.Event(),
+        notify=lambda _msg: order.append("notify") or (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    import stockbot.learning.measurement.weekly_review as wr
+
+    monkeypatch.setattr(
+        wr, "refresh_weekly_review",
+        lambda **kw: order.append("write") or {"week": "2026-W23", "forced_agenda": []},
+    )
+    monkeypatch.setattr(wr, "format_weekly_review_message", lambda _review: "요약")
+    sched._run_scan("WEEKLY_REVIEW")      # 알림 예외가 밖으로 나오지 않는다
+    assert order == ["write", "notify"]

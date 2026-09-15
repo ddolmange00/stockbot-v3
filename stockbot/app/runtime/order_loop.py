@@ -72,7 +72,7 @@ import math
 import secrets
 import sys
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -1358,6 +1358,10 @@ class ManageEvalRow:
     # 코어 decider가 생산한 선택/검토 대안 원본. 표면이나 sink에서 재구성하지 않는다.
     evaluated_at_utc: str | None = None
     decision: dict[str, object] | None = None
+    # STR-19: 이 판정이 실제 소비한 숫자(``ManageResult.reason_facts`` 그대로). sink 가 원장
+    # 이벤트에 각인해 표면이 문장으로 렌더한다 — 여기서 나르지 않으면 sink 가 같은 공식을 다시
+    # 계산해야 한다(이원화). 코어 decider 를 거치지 않은 합성 행(stale/anticipatory/news)은 빈 dict.
+    reason_facts: Mapping[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -1371,6 +1375,7 @@ class ManageEvalRow:
             "snapshot_age_sec": self.snapshot_age_sec,
             "evaluated_at_utc": self.evaluated_at_utc,
             "decision": self.decision,
+            "reason_facts": dict(self.reason_facts),
         }
 
 
@@ -1929,6 +1934,7 @@ def _manage_position(
         snapshot_age_sec=_age_sec,
         evaluated_at_utc=result.evaluated_at_utc,
         decision=result.to_dict()["decision"],
+        reason_facts=result.reason_facts,  # STR-19: decider 숫자 그대로(sink 재계산 0)
     )
 
     if would_exit and has_working_buy:

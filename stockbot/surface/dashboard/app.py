@@ -41,9 +41,10 @@ import hmac
 import json
 import math
 import os
+import re
 import secrets
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -167,6 +168,7 @@ from stockbot.shared.paths import (
     eod_review_dir,
     equity_curve_path,
     external_broker_snapshot_path,
+    holding_events_path,
     improvement_dir,
     index_history_cache_path,
     live_chart_bars_path,
@@ -180,6 +182,7 @@ from stockbot.shared.paths import (
     toss_refresh_requests_dir,
     verdict_reports_dir,
     watchlist_requests_dir,
+    weekly_review_dir,
 )
 from stockbot.shared.utils.atomic_json import (
     JsonStateRead,
@@ -846,6 +849,57 @@ def _scenario_evaluation_request_id(identity: dict[str, str | None]) -> str:
     """
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return f"evaluate-desk-{hashlib.sha256(encoded.encode('utf-8')).hexdigest()[:24]}"
+
+
+#: 보유 이벤트 캘린더 신선도 상한(거래일). 1 = "어제 산출까지는 오늘도 유효"(일 1회 producer).
+_HOLDING_EVENTS_MAX_AGE_TRADING_DAYS = 1
+#: 거래일 캘린더가 없을 때의 대체 상한(달력일). 주말 2일 + 여유 1일.
+_HOLDING_EVENTS_MAX_AGE_CALENDAR_DAYS = 3
+
+
+def _holding_events_freshness(trading_date: object, *, now: datetime | None = None) -> dict:
+    """보유 이벤트 캘린더 1건의 신선도 판정 — ``LIVE``/``STALE``/``UNKNOWN`` + 나이·기준.
+
+    파일이 **있다는 사실**을 LIVE 로 읽으면 러너가 3일 꺼져 있어도 화면은 오늘의 이벤트인 양
+    보인다(관리종목·실적일은 날짜가 곧 의미다). 나이는 거래일로 세고, 거래일 캘린더가 없으면
+    달력일로 세되 **어떤 기준으로 셌는지**를 같이 싣는다(암묵 강등 금지).
+    """
+    from stockbot.markets.kr.calendar.kr_calendar import trading_days_between
+    from stockbot.shared.utils.time_utils import market_trading_date
+
+    today = market_trading_date("KR", now or datetime.now(UTC))
+    if not isinstance(trading_date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", trading_date):
+        return {
+            "status": "UNKNOWN", "trading_date": trading_date, "age": None, "basis": None,
+            "blank_reason": "산출물에 trading_date 가 없어 신선도를 판정하지 못했습니다.",
+        }
+    if trading_date >= today:
+        return {
+            "status": "LIVE", "trading_date": trading_date, "age": 0,
+            "basis": "trading_days", "blank_reason": None,
+        }
+    try:
+        age = trading_days_between("KR", trading_date, today)
+    except ValueError:
+        age = None
+    basis = "trading_days"
+    limit = _HOLDING_EVENTS_MAX_AGE_TRADING_DAYS
+    if age is None:      # 캘린더 미탑재·범위 밖 — 달력일로 세고 기준을 밝힌다
+        basis = "calendar_days"
+        limit = _HOLDING_EVENTS_MAX_AGE_CALENDAR_DAYS
+        age = (date.fromisoformat(today) - date.fromisoformat(trading_date)).days
+    stale = age > limit
+    return {
+        "status": "STALE" if stale else "LIVE",
+        "trading_date": trading_date,
+        "age": age,
+        "basis": basis,
+        "blank_reason": (
+            f"{trading_date} 산출입니다(오늘 {today} 기준 {age}{'거래일' if basis == 'trading_days' else '일'} 전) "
+            "— 러너 표면 갱신이 멈춰 있습니다."
+            if stale else None
+        ),
+    }
 
 
 def create_app(
@@ -1863,6 +1917,99 @@ def create_app(
         """S12-a2 장마감 회고: 당일 매매 복기·자가비판·owner 보완요청(read-only·표시 전용).
         생산자 미실행 = offline, 청산 0건 = live+사유. 어떤 판정 축도 이 값을 읽지 않는다."""
         return JSONResponse(eod_review.state())
+
+    # ── S3-c 자본·회고·이벤트 3표면 (STR-1·STR-8·STR-9) ────────────────────────────────
+    # reader 클래스를 만들지 않고 파일을 직독하는 이유: 세 라우트 전부 **producer 가 이미 완성한
+    # JSON 1건**을 그대로 돌려주는 자리라 투영 로직이 0 이다(app 모듈 도입부 설계 노트와 동형).
+    # 표면은 여전히 무주문·무키다 — 읽는 것은 전부 봇 산출물이다.
+
+    @app.get("/api/capital")
+    def capital_state() -> JSONResponse:
+        """STR-1 실계좌 자본: 토스 NAV(예수금+보유평가, 원화 환산) vs 명목자본 괴리 + 입금 원장.
+
+        producer = 토스 폴러(``scripts/ops/toss_position_poller.py`` — 유일한 토스 자격증명
+        보유 프로세스). 명목자본은 자본곡선 원장의 ``equity_base_krw`` 직독이고, 이 라우트는
+        **섀도우 사이징 분모를 바꾸지 않는다**(대표님 결정: 분모 = 명목자본 유지).
+        스냅샷 부재 = OFFLINE·NAV 미산출 = 사유 그대로(0 위장 금지).
+        """
+        from stockbot.portfolio.equity_curve import load_equity_curve
+        from stockbot.portfolio.toss_account_ledger import build_capital_view
+
+        nominal: float | None = None
+        try:
+            curve = load_equity_curve(equity_curve_path, mode="counterfactual")
+            if curve.rows:
+                base = curve.rows[-1].equity_base_krw
+                nominal = float(base) if base and base > 0 else None
+        except Exception:      # 원장 부재·손상은 괴리만 비우고 나머지는 그대로 낸다
+            nominal = None
+        return JSONResponse(build_capital_view(
+            learning_dir=learning_dir,
+            nominal_equity_krw=nominal,
+            nominal_source="equity_curve.equity_base_krw",
+        ))
+
+    @app.get("/api/weekly_review")
+    def weekly_review_state(date: str | None = None) -> JSONResponse:
+        """STR-8 주간 회고(일요일 산출) 직독 — 손실 3분류·준수율·가설 스코어보드·강제 의제.
+
+        ``date`` = 주 끝 날짜(YYYY-MM-DD, 파일명). 미지정이면 최신 1건. 재계산 0 —
+        판정은 전부 producer(``learning.measurement.weekly_review``)가 이미 끝냈다.
+        """
+        root = weekly_review_dir(learning_dir)
+        try:
+            files = sorted(root.glob("*.json"))
+        except OSError:
+            files = []
+        # 경로 탈출 차단: ``date`` 는 파일명 조각이라 ``../`` 가 섞이면 이 라우트가 임의 JSON
+        # 판독기가 된다(state/kill_switch 등). 형식 고정 + **실제 목록 대조** 2중으로 막는다.
+        if date is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            return JSONResponse(
+                {"status": "BAD_REQUEST", "error": "date must be YYYY-MM-DD"}, status_code=400
+            )
+        if not files:
+            return JSONResponse({
+                "schema_version": "weekly_review.v1",
+                "status": "OFFLINE",
+                "blank_reason": "주간 회고 산출이 아직 없습니다(일요일 슬롯 미실행).",
+            })
+        if date is not None and date not in {f.stem for f in files}:
+            return JSONResponse({
+                "schema_version": "weekly_review.v1",
+                "status": "NOT_FOUND",
+                "blank_reason": f"{date} 주간 회고 산출이 없습니다.",
+                "available": [f.stem for f in files],
+            }, status_code=404)
+        target = (root / f"{date}.json") if date else files[-1]
+        body = read_json_or_none(target)
+        if not isinstance(body, dict):
+            return JSONResponse({
+                "schema_version": "weekly_review.v1",
+                "status": "UNREADABLE",
+                "blank_reason": f"{target.name} 을 읽지 못했습니다.",
+            })
+        return JSONResponse({**body, "status": "LIVE", "available": [f.stem for f in files]})
+
+    @app.get("/api/holding_events")
+    def holding_events_state() -> JSONResponse:
+        """STR-9 보유 종목 이벤트 캘린더(관리종목·거래정지·실적일·ACCUMULATE 재평가) 직독.
+
+        배당락 축은 소스가 배선돼 있지 않아 ``ABSENT`` + 사유로 나온다 — "이벤트 없음"이 아니다.
+        """
+        body = read_json_or_none(holding_events_path(state_dir))
+        if not isinstance(body, dict):
+            return JSONResponse({
+                "schema_version": "holding_events.v1",
+                "status": "OFFLINE",
+                "blank_reason": "보유 이벤트 캘린더 산출이 아직 없습니다(러너 표면 갱신 전).",
+            })
+        freshness = _holding_events_freshness(body.get("trading_date"))
+        return JSONResponse({
+            **body,
+            "status": freshness["status"],
+            "blank_reason": freshness["blank_reason"] or body.get("blank_reason"),
+            "freshness": freshness,
+        })
 
     @app.get("/api/us/candidate_grade_forward")
     def us_candidate_grade_forward_state() -> JSONResponse:

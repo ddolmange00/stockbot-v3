@@ -3,6 +3,11 @@
 체결된 포지션 1건 + 가격 틱 1개 → `ManageResult`(HOLD/트레일/익절/사다리/청산) 를 만든다.
 입력 = `Position` 스냅샷 + `ManageContext` · 출력 = `ManageResult` → `stockbot/risk` hard check → `stockbot/execution`.
 
+`ManageResult.reason` 은 판정 어휘이고 `ManageResult.reason_facts` 는 **그 분기가 실제로 소비한 숫자**
+(스톱 레벨·MFE R·목표가·거래일 수·정체 봉 수…)다. 집행층(shadow/live/US)은 이 dict 를 재계산 없이
+원장 이벤트에 각인하고, 표면이 `stockbot/shared/contracts/event_reasons.py::render_reason` 으로 한국어
+문장을 만든다(STR-19 — 원장에 문장을 저장하지 않는다).
+
 ## 1. 핵심 결정
 
 | 파일 | 진입점 | 소비자 |

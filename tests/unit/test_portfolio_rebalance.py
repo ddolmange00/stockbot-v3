@@ -16,6 +16,7 @@ from __future__ import annotations
 import inspect
 from dataclasses import fields
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -1188,3 +1189,41 @@ def test_governor_signature_holds_no_forbidden_sell_input() -> None:
     params = set(inspect.signature(pr.exposure_governor).parameters)
     assert not (params & pr.FORBIDDEN_REMOVE_INPUTS)
     assert not any("avg_entry" in p or "pnl" in p or "unrealized" in p for p in params)
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════
+# 13. ACCUMULATE 재평가 스케줄 (STR-10 · §7-2)
+# ══════════════════════════════════════════════════════════════════════════════════════
+
+class _Target:
+    def __init__(self, symbol, added, horizon=None):
+        self.symbol = symbol
+        self.added_date = added
+        self.exit_thesis = None if horizon is None else SimpleNamespace(
+            review_horizon_days=horizon
+        )
+
+
+def test_accumulate_review_defaults_to_90_days_and_12_months() -> None:
+    row = pr.accumulate_review_schedule(
+        [_Target("005930", "2026-01-01")], today="2026-09-15",
+    )[0]
+    assert (row.horizon_days, row.next_review_at, row.hard_review_at) == (
+        90, "2026-04-01", "2027-01-01",
+    )
+    assert (row.due, row.hard_due) == (True, False)
+
+
+def test_exit_thesis_horizon_overrides_the_default() -> None:
+    row = pr.accumulate_review_schedule(
+        [_Target("005930", "2026-09-01", horizon=30)], today="2026-09-15",
+    )[0]
+    assert (row.horizon_days, row.next_review_at, row.due) == (30, "2026-10-01", False)
+    assert row.days_until_review == 16
+
+
+def test_unreadable_added_date_is_skipped_not_dated_today() -> None:
+    """편입일을 못 읽으면 기한을 지어내지 않는다(오늘로 찍으면 매주 만료로 뜬다)."""
+    assert pr.accumulate_review_schedule(
+        [_Target("005930", "not-a-date"), _Target("000660", None)], today="2026-09-15",
+    ) == ()
