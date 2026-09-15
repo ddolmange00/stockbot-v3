@@ -195,14 +195,13 @@ def _shadow_book(tmp_path, *, enabled: bool):
 
     return ShadowBook(
         tmp_path, run_id="counterfactual-20260707-m9",
-        session_date=market_trading_date("KR", datetime(2026, 7, 7, 5, 0, tzinfo=UTC)),
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+        session_date=market_trading_date("KR", datetime(2026, 7, 7, 5, 0, tzinfo=UTC)), max_stop_pct_swing=0.49,
         manage_params=ManageParams(risk_cut_enabled=enabled),
     )
 
 
 def _shadow_cand(symbol: str = "005930"):
-    # S01_orb(INTRADAY_ORB) = manage 오버라이드 없음 → book 의 글로벌 manage_params(risk_cut_enabled)이
+    # SWING_BREAKOUT 셋업 = risk_cut 축 오버라이드 없음 → book 의 글로벌 manage_params(risk_cut_enabled)이
     # 적용된다. ⚠️ manage 오버라이드가 있는 전략(S04 등)은 그 spec.manage(risk_cut off 기본)가 우선 —
     # env RISK_CUT_ENABLED 는 글로벌/비오버라이드 경로에만 파급(off-by-default 정합·보고 잔여위험).
     from stockbot.shared.contracts.candidate_schema import (
@@ -212,9 +211,9 @@ def _shadow_cand(symbol: str = "005930"):
     )
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(orb_high=72000.0, orb_low=68000.0, support=68000.0, resistance=90000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         market_cap_krw=5.0e11,
@@ -272,8 +271,7 @@ def test_shadow_risk_cut_persist_roundtrip(tmp_path):
     # 재로드(새 인스턴스가 counterfactual book 복원).
     book2 = ShadowBook(
         tmp_path, run_id="counterfactual-20260707-m9",
-        session_date=market_trading_date("KR", now),
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+        session_date=market_trading_date("KR", now), max_stop_pct_swing=0.49,
         manage_params=ManageParams(risk_cut_enabled=True),
     )
     assert _shadow_pos(book2, "005930").position.risk_cut_done is True  # 영속 보존

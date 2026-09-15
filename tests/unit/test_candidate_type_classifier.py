@@ -8,30 +8,35 @@ from stockbot.strategies.classify.candidate_type_classifier import ClassifierPar
 
 
 def test_classifier_params_defaults_preserve_behavior() -> None:
-    # default params == legacy hardcoded values (behavior invariance)
+    # STR-3(2026-09-15): 단타 유형(INTRADAY_MOMENTUM/ORB/VWAP)과 그 임계 3종
+    # (rvol_momentum_min·rvol_orb_min·vwap_tolerance_pct)은 삭제됐다.
     p = ClassifierParams()
-    assert p.rvol_momentum_min == 2.0
-    assert p.rvol_orb_min == 1.5
+    assert not hasattr(p, "rvol_momentum_min")
+    assert not hasattr(p, "rvol_orb_min")
+    assert not hasattr(p, "vwap_tolerance_pct")
     assert p.rvol_event_min == 5.0
     assert p.gap_pct_threshold == 0.01
+    assert p.level_proximity_min == 50.0
+    assert p.near_level_atr_mult == 0.5
 
 
 def test_classifier_params_from_settings() -> None:
-    s = Settings({"SCAN_CLASSIFY_RVOL_EVENT_MIN": "8.0", "SCAN_CLASSIFY_RVOL_ORB_MIN": "1.2"}, "test")
+    s = Settings({"SCAN_CLASSIFY_RVOL_EVENT_MIN": "8.0",
+                  "SCAN_CLASSIFY_NEAR_LEVEL_ATR_MULT": "0.8"}, "test")
     p = ClassifierParams.from_settings(s)
     assert p.rvol_event_min == 8.0
-    assert p.rvol_orb_min == 1.2
-    assert p.rvol_momentum_min == 2.0  # unset → default
+    assert p.near_level_atr_mult == 0.8
+    assert p.gap_pct_threshold == 0.01  # unset → default
 
 
 def test_classifier_params_from_settings_bad_value() -> None:
-    p = ClassifierParams.from_settings(Settings({"SCAN_CLASSIFY_RVOL_ORB_MIN": "x"}, "test"))
-    assert p.rvol_orb_min == 1.5  # fall back, no crash
+    p = ClassifierParams.from_settings(Settings({"SCAN_CLASSIFY_RVOL_EVENT_MIN": "x"}, "test"))
+    assert p.rvol_event_min == 5.0  # fall back, no crash
 
 
 def test_classifier_params_rejects_nonpositive() -> None:
     with pytest.raises(ValueError):
-        ClassifierParams(rvol_orb_min=0)
+        ClassifierParams(rvol_event_min=0)
 
 
 def test_classify_honors_params() -> None:
@@ -80,31 +85,15 @@ def _scout(
 
 
 class TestClassify:
-    def test_high_rvol_no_gap_is_momentum(self):
-        result = classify(_scout(rvol=2.5))
-        assert "INTRADAY_MOMENTUM" in result.candidate_types
-
-    def test_moderate_rvol_is_orb(self):
-        result = classify(_scout(rvol=1.6))
-        assert "INTRADAY_ORB" in result.candidate_types
-
     def test_very_high_rvol_is_event(self):
         result = classify(_scout(rvol=6.0))
         assert "EVENT_DRIVEN" in result.candidate_types
 
-    def test_near_vwap_adds_vwap_type(self):
-        result = classify(_scout(vwap=75450.0, close=75500.0))  # 0.07% diff < 0.5%
-        assert "INTRADAY_VWAP" in result.candidate_types
-
-    def test_far_from_vwap_no_vwap_type(self):
-        result = classify(_scout(vwap=70000.0, close=75500.0))
-        assert "INTRADAY_VWAP" not in result.candidate_types
-
     def test_zero_vwap_no_crash(self):
         # vwap=0 (degenerate provider data, not caught by data_quality_gate) must not
-        # divide-by-zero in _near_vwap; classify skips INTRADAY_VWAP safely (보완).
+        # divide-by-zero in _near_vwap; classify skips SWING_PULLBACK safely (보완).
         result = classify(_scout(vwap=0.0, close=75500.0))
-        assert "INTRADAY_VWAP" not in result.candidate_types
+        assert "SWING_PULLBACK" not in result.candidate_types
 
     def test_gap_up_adds_gap_follow(self):
         # actual prior-close gap >1% and open above the prior range

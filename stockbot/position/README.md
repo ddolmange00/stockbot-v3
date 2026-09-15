@@ -20,8 +20,7 @@
 | `chandelier.py` | `chandelier_stop()`·`chandelier_exit_outcome()`·`tier_atr_mult()` | ATR 트레일(순수·look-ahead 안전 labeler) |
 | `trail_defer.py` | `should_defer_trail_raise()` | 트레일 조임 보류 |
 | `take_profit_manager.py` | `tp_target()`·`tp1_target_price()`·`scale_out_qty()` | TP1/TP2 순수 수학 |
-| `time_stop.py` | `compute_time_stop()`·`TimeStopParams`·`TimeStopDecision` | 정체 구간 시간 손절 |
-| `eod_flatten.py` | `eod_flatten_due()`·`EodFlattenParams` | 장마감 하드컷 |
+| `time_stop.py` | `compute_time_stop()`·`TimeStopParams`·`TimeStopDecision`·`resolve_trading_days_held()` | 정체 구간 시간 손절 + 보유 거래일 수 산출(보유 상한 입력·live/shadow 단일 소스) |
 
 ## 3. 재판정·선제 청산
 
@@ -31,12 +30,12 @@
 | `close_confirm_break.py` | `close_confirm_window_due()` | 레벨 이탈 종가 확정 판정 |
 | `exit_forecast.py` | `compute_exit_forecast()`·`ForecastLean`·`ExitForecastParams` | 다요인 exit 성향(순수) |
 | `ladder_forecast_gate.py` | `should_allow_ladder_leg_add()`·`should_reap_volume_gone_forecast()` | 2차 leg·VOLUME_GONE 게이트 |
-| `intraday_reeval.py` | `reeval_intraday_structure()`·`is_day_style()` | 당일 구조 재판정 |
+| `intraday_reeval.py` | `reeval_intraday_structure()` | 당일 구조 재판정(지평 미상·일봉 패턴 부재 시 폴백) |
 | `pattern_reeval.py` | `reeval_patterns()`·`PatternHit` | 보유 중 차트패턴 재판정 |
 | `news_invalidation.py` | `evaluate_news_invalidation()`·`NewsDisclosureMonitor` | 악재 공시 즉시 청산 트리거 |
 | `rescenario.py` | `decide_rescenario()`·`select_rescenario_snapshot()` | 재진입 없는 시나리오 갱신 |
 | `strategy_remap.py` | `decide_pattern_strategy_remap()` | 보유 중 패턴 → `strategy_id` 재매핑(재진입 0) |
-| `dynamic_manage.py` | `should_reverse_signal_exit()`·`modulate_tp_ladder()`·`should_promote_to_swing()` | 역신호·동적 TP·스윙 승격 |
+| `dynamic_manage.py` | `should_reverse_signal_exit()`·`modulate_tp_ladder()` | 역신호·동적 TP |
 | `conviction_modulate.py` | `modulate_levers()`·`structure_lo_raise_candidate()` | conviction 기반 승자측 레버 변조 |
 
 ## 4. 계약·불변식
@@ -48,6 +47,17 @@
 - **경로 비의존**: `stockbot.shared.paths` 를 import 하지 않는다. `RuntimeStateStore(state_dir)` 처럼 디렉터리를 주입받는다.
 - **사다리 = 계획된 2차 진입만**. 충동적 물타기 경로는 없다(`ladder_forecast_gate` 가 계획 leg 만 허용).
 - 청산 경로는 kill switch·entry pause 로 막지 않는다(그 게이트는 신규 진입 전용).
+- **지평 = `SWING` / `ACCUMULATE`**(`STRATEGY.md` §1 지평 태그). 단타(DAY) 축과 장마감 하드컷
+  (구 `eod_flatten.py`)·DAY→SWING 승격(`PositionAction.PROMOTE_TO_SWING`·`ManageResult.new_style`·
+  `intraday_reeval.is_day_style`)은 STR-3 으로 삭제됐다 — 당일 청산은 관리 3경우(무효화·목표
+  도달·본절 stop)뿐이고, 지평 만료는 **보유 상한**(아래)이 담당한다.
+- **보유 상한(STR-16)**: `ManageParams.holding_limit_trading_days`(기본 60거래일) ≤
+  `ManageContext.trading_days_held` 이면 `FULL_EXIT` reason `holding_limit`. 분기 순서는 time-stop
+  **위**·그 외 전 분기 **아래**. 입력 None(진입 거래일 미스탬프·캘린더 미상) = 미발화,
+  `style_at_entry == "ACCUMULATE"` 제외(§7-2 12개월 재심사가 그 지평의 상한).
+- **피라미딩 arm 시 미체결 사다리 leg 전량 회수**(STR-4·`STRATEGY.md` §7-1): 계획 리스크는
+  포지션당 단일 원장으로 예약한다 — 집행층(`app.runtime.order_loop._tick_pyramid_add`·
+  `shadow_lifecycle._apply_pyramid_add`)이 ADD 커밋 직전에 회수한다.
 
 ## 5. 상태 파일·원장
 
@@ -66,6 +76,9 @@
 - `exit_forecast.py:16,302` — `regime_state` 가 None(264봉 미충족)이면 레짐 축은 bias 0 으로 무시된다.
 - `models.py:437,447` — chandelier·트레일 스탬프가 없는 구 포지션은 해당 항을 평가하지 않고 fixed-R 로 폴백한다.
 - `anticipatory_exit.py:107` — RVOL 미확인이면 보수적으로 HOLD.
-- `dynamic_manage.py:123` — `bars_held` 가 None 이면 스윙 승격은 항상 False.
+- `position_manager.py` 보유 상한 — §7-3 ACCUMULATE 승격 조건(TP1 실현 ∧ HIDDEN_GEM ≥3 ∧ 시장 방향
+  게이트)은 `ManageContext` 에 입력이 없어 "승격 미충족"을 기본값으로 보고 청산한다(PLAN STR-10).
+- 종가확정 이탈은 book-level sweep(`shadow_lifecycle.consider_close_confirm_break`)이 직접 청산한다 —
+  생산자 0 이던 `ManageContext.close_confirm_break` forecast 축은 STR-3 정리에서 삭제됐다(유령 축 0).
 
 관련 문서: `../../ARCHITECTURE.md` §1 · `../../STRATEGY.md`(관리 규칙 정본) · `../../PLAN.md`.

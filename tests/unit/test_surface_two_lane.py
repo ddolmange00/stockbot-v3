@@ -20,7 +20,7 @@ from stockbot.surface import surface_export
 def _view(symbol: str = "005930") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
     )
@@ -36,7 +36,7 @@ def _scenario(**over) -> ScenarioRecord:
         "stop": 90.0,
         "candidate_view": _view("005930"),
         "target": 120.0,
-        "style": "DAY",
+        "style": "SWING",
     }
     base.update(over)
     return ScenarioRecord(**base)

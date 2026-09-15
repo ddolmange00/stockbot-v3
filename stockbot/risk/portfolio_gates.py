@@ -56,15 +56,13 @@ def stop_width_breached(
     entry_price: float,
     stop_price: float | None,
     *,
-    style: str | None,
-    day_cap_frac: float,
-    swing_cap_frac: float,
+    cap_frac: float,
 ) -> bool:
     """S0D Phase0 P0-4 손절폭 상한 skip 게이트(order_loop RiskEngine·shadow 공통 판정식).
 
-    최종 stop 확정 후 ``stop_pct = (entry - stop) / entry`` 가 sleeve 상한을 초과하면 True(진입 REJECT).
-    sleeve 축 = candidate ``style`` (DAY/SWING·candidate_schema.STYLES). ``style`` 미상/기타는 DAY 상한
-    (더 타이트 = unknown 이 느슨한 상한을 타면 안 됨·classify_market_cap_tier unknown 폴백 철학과 동형).
+    최종 stop 확정 후 ``stop_pct = (entry - stop) / entry`` 가 상한을 초과하면 True(진입 REJECT).
+    STR-3(2026-09-15) 단타 폐기로 sleeve(DAY/SWING) 분기가 사라져 상한은 호출부가 넘기는 단일 값
+    (``RiskParams.max_stop_pct_swing``)이다.
 
     판정 불가(no-op·False): entry <=0/비유한 (분모 불가·upstream _chk_proposal_valid 소관) · stop None
     (upstream _chk_stop_loss 소관) · stop >= entry(무효 stop — _chk_stop_loss 가 먼저 차단·여기선 음수
@@ -76,9 +74,8 @@ def stop_width_breached(
         return False
     if stop_price >= entry_price:
         return False
-    cap = swing_cap_frac if style == "SWING" else day_cap_frac
     stop_pct = (entry_price - stop_price) / entry_price
-    return stop_pct > cap
+    return stop_pct > cap_frac
 
 
 def rr_too_low(
@@ -86,16 +83,14 @@ def rr_too_low(
     stop_price: float | None,
     target_price: float | None,
     *,
-    style: str | None,
-    min_rr_day: float,
-    min_rr_swing: float,
+    min_rr: float,
     enforce: bool = True,
 ) -> bool:
     """S0D Phase2 T-3 최소 R:R skip 게이트(order_loop RiskEngine·shadow 공통 판정식).
 
-    ``rr = (target - entry) / (entry - stop)`` 가 sleeve 최소 R:R 미만이면 True(진입 REJECT). sleeve 축 =
-    candidate ``style``(DAY/SWING·candidate_schema.STYLES). ``style`` 미상/기타 = DAY 최소(더 엄격 = unknown
-    이 느슨한 3.0 을 타면 안 됨·stop_width_breached 철학 동형).
+    ``rr = (target - entry) / (entry - stop)`` 가 최소 R:R 미만이면 True(진입 REJECT).
+    STR-3(2026-09-15) 단타 폐기로 sleeve 분기가 사라져 최소값은 호출부가 넘기는 단일 값
+    (``RiskParams.min_rr_swing``)이다.
 
     면제(no-op·False):
     - ``enforce=False`` — **EntryGateProfile.open_upside**(돌파 계열). 고정 nearest-target RR 은 돌파 후
@@ -117,9 +112,8 @@ def rr_too_low(
     if not math.isfinite(target_price) or target_price <= entry_price:
         return False
     denom = entry_price - stop_price  # stop < entry 는 위에서 보장 → denom > 0
-    cap = min_rr_swing if style == "SWING" else min_rr_day
     rr = (target_price - entry_price) / denom
-    return rr < cap
+    return rr < min_rr
 
 
 def risk_flag_blocked(flags: Iterable[str], flag: str) -> bool:

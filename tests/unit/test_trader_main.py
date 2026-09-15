@@ -38,8 +38,8 @@ def _item(sym: str = "005930") -> CandidateItem:
     # A schema-valid, scenario-holding candidate so candidate_to_scenario yields a record.
     return CandidateItem(
         symbol=sym, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
-        engine_family_scores=EngineFamilyScores(), allowed_playbooks=("INTRADAY_ORB",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
+        engine_family_scores=EngineFamilyScores(), allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
         scenario_entry=100.0, scenario_stop=90.0, scenario_target=130.0,
     )

@@ -418,11 +418,11 @@ class TestLadderLeg2StaysOnTheKrxGrid:
 
 # ── 셋업 무효화 어휘가 지문 축에 실제로 실리는지(소비자 배선) ────────────────
 def test_setup_invalidation_is_part_of_the_stamped_fingerprint() -> None:
-    rec = candidate_to_scenario(_item(playbook="INTRADAY_ORB"))
+    rec = candidate_to_scenario(_item(playbook="SWING_BREAKOUT"))
     assert rec is not None
-    assert rec.invalidation == derive_setup_invalidation()["INTRADAY_ORB"]
+    assert rec.invalidation == derive_setup_invalidation()["SWING_BREAKOUT"]
     assert rec.plan_fingerprint == plan_coordinate_fingerprint(
-        setup="INTRADAY_ORB",
+        setup="SWING_BREAKOUT",
         entry1=rec.entry1, entry2=rec.entry2, stop=rec.stop, target=rec.target,
         invalidation=rec.invalidation,
     )

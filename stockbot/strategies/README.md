@@ -16,7 +16,7 @@
 
 | 파일 | 진입 | 하는 일 |
 |---|---|---|
-| `strategy_spec.py` | `resolve_strategy` · `StrategySpec` · `derive_watcher_spec` | 전략 1급 선언 단위 + 레지스트리 |
+| `strategy_spec.py` | `resolve_strategy` · `StrategySpec` · `resolve_horizon` · `derive_watcher_spec` | 전략 1급 선언 단위 + 레지스트리(지평 = SWING 단일) |
 | `matrix.py` | `resolve_row` · `resolve_entry_strategy` · `granted_playbooks` | 스캔→진입 정합 매트릭스(전략 부착 **단일 SSOT**) |
 | `engine_registry.py` | `get_engine_spec` · `all_engine_names` | 어떤 엔진이 있고 무엇을 탐지하는지의 SSOT |
 | `entry_gate.py` | `resolve_entry_gate` · `EntryGateProfile` | 전략별 진입 게이트 정책 |
@@ -50,6 +50,22 @@
 - 후보는 매수 신호가 아니다 — candidate.v1 금지 필드(`action`·`buy`·`sell`·`trade_eligible`)는 `../shared/contracts/candidate_schema.py` 가 강제한다.
 - 디텍터는 확정 봉만 쓴다(룩어헤드 금지). 대부분 순수 함수이고 IO 는 러너·프로바이더가 맡는다.
 - 진입 게이트는 전략별로 다르다(`entry_gate.py`) — 일률 적용 금지.
+- **손절 기준은 셋업이 소유한다(STR-6)**: `StrategySpec.stop_source`(KeyLevels 필드명) + `stop_structure`
+  (`base_low` = 진입 앵커 아래 멀티TF confluence 존 하단 — `stop_source` 가 자기 트리거 레벨일 때의 대체 구조).
+  ATR 은 **하한(widen-only)** 으로만 남고 구조를 대체하지 않는다. 해석 SSOT =
+  `../scenario/trade_plan.resolve_structure_stop_floor` → `resolve_plan_stop_floor`.
+  스윙 7행 전수 완전성은 `../scenario/trade_plan._validate_swing_coordinate_completeness()` 가 import-time
+  에 강제한다(구조 스톱 선언 + 진입 앵커 분리 + 구조 이탈 무효화 토큰 1개 이상).
+  대체 구조를 선언하는 셋업 = S04_swing_breakout · S08_event_continuation · S06_trend_follow ·
+  S07_gap_fill(뒤 2개는 2026-09-15 STR-6 신규 — `stop_source="support"` 가 자기 트리거라
+  기준선이 진입 앵커와 겹쳐 ATR 이 구조를 대체하던 형상을 해소).
+- **전략 카탈로그 = 스윙 7행**(`STRATEGY.md` §3-2b): S04_swing_breakout · S03s_pullback_swing ·
+  S06_trend_follow · S09_crr_dip_buy · S10_wyckoff_spring · S07_gap_fill · S08_event_continuation.
+  단타 4행(S01 ORB · S02 VWAP_RECLAIM · S03d PULLBACK_RETEST · S05 MOMENTUM_CHASE)과 단타 검색식 2종
+  (`DAY_SCALP_VOLATILITY`·`CLOSE_BET_WHIPLASH`)은 STR-3(2026-09-15)으로 **삭제**됐다. 검색식은 13종.
+  `signals/enrich/intraday.py` 의 분봉 태그(`INTRADAY_ORB_*`·`INTRADAY_VWAP_RECLAIM`·
+  `INTRADAY_ABOVE_VWAP`)는 **진입권한을 부여하지 않는** 관측 태그로 남고, 구조 레벨
+  (`orb_*`·`vwap`·`intraday_swing_low`·`premarket_low`) 생산만 계속한다.
 
 ## 상태 파일 (`../shared/paths.py`)
 

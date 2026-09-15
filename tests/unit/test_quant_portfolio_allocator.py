@@ -226,7 +226,7 @@ def test_adapter_passthrough_when_budget_free():
 
     cap = allocator_cap_for_entry(
         symbol="A", base_risk_krw=10_000, base_notional_krw=1_000_000,
-        equity_krw=10_000_000, open_risk_krw=0.0, drawdown_pct_magnitude=0.0,
+        equity_krw=10_000_000, open_risk_krw=0.0,
         portfolio_risk_budget_pct=6.0,
     )
     assert cap.cap_risk_krw == pytest.approx(10_000)
@@ -234,32 +234,36 @@ def test_adapter_passthrough_when_budget_free():
     assert cap.shadow_only is False  # 실적용 라벨(live/shadow 공통 집행)
 
 
-def test_adapter_sign_conversion_throttles_budget():
-    """양수 % magnitude(+12%) → SIGNED -0.12 변환 → Bridgewater 0.70x. 변환 누락이면 throttle 무효
-    (조사 item1 footgun — 이 테스트가 그 회귀를 잡는다)."""
+def test_adapter_does_not_apply_a_second_drawdown_damping():
+    """배분층은 DD 를 보지 않는다 — ``STRATEGY.md`` §8 의 DD 규칙은 사이저 dd 축 **하나**다.
+
+    구 거동은 배분층이 Bridgewater 버킷(0.70/0.50/0.25)을 또 곱해 DD 9% 한 사실로 한 주문이 두 번
+    축소됐다(0.5 x 0.7 = 0.35x). 한도 자체의 집행은 감쇠가 아니라 ``RiskEngine`` 의
+    ``cumulative_drawdown_limit_pct``(8%) hard block 이 소유한다.
+    """
+    import inspect
+
     from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
 
-    # budget 6% of 10M = 600k; dd 12% → 버킷 -0.15(half) x0.50 = 300k. base 500k > 300k → constrained.
+    assert "drawdown" not in inspect.signature(allocator_cap_for_entry).parameters
+    # DD 가 얼마든 cap 은 heat 예산만 본다(구 코드라면 dd 12% 에서 300k 로 깎였다).
     cap = allocator_cap_for_entry(
         symbol="A", base_risk_krw=500_000, base_notional_krw=5_000_000,
-        equity_krw=10_000_000, open_risk_krw=0.0, drawdown_pct_magnitude=12.0,
+        equity_krw=10_000_000, open_risk_krw=0.0,
         portfolio_risk_budget_pct=6.0,
     )
-    assert cap.cap_risk_krw == pytest.approx(300_000)
-    assert "drawdown_throttle" in cap.reason_codes
-    assert "budget_constrained" in cap.reason_codes
+    assert cap.cap_risk_krw == pytest.approx(500_000)
+    assert "drawdown_throttle" not in cap.reason_codes
+    assert "budget_passthrough" in cap.reason_codes
 
 
-def test_adapter_deep_drawdown_stops_new_entries():
-    """dd >= 20% → throttle 0.0 → cap 0(신규 진입 중지 — Bridgewater stop 버킷)."""
-    from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
+def test_drawdown_damping_is_applied_exactly_once_in_the_chain():
+    """DD 12% 에서 최종 배수는 사이저 dd 축 0.5x **한 번**이다(이중 감쇠 0)."""
+    from stockbot.shared.quant.risk_sizer import SizeMultInputs, final_size_multiplier
 
-    cap = allocator_cap_for_entry(
-        symbol="A", base_risk_krw=10_000, base_notional_krw=1_000_000,
-        equity_krw=10_000_000, open_risk_krw=0.0, drawdown_pct_magnitude=25.0,
-        portfolio_risk_budget_pct=6.0,
-    )
-    assert cap.cap_risk_krw == 0.0
+    mult, bd = final_size_multiplier(SizeMultInputs(cumulative_drawdown_pct=12.0))
+    assert bd["drawdown_mult"] == 0.5
+    assert mult == pytest.approx(0.5)
 
 
 def test_adapter_open_risk_consumes_budget():
@@ -269,24 +273,11 @@ def test_adapter_open_risk_consumes_budget():
     # budget 600k, open 550k → remaining 50k < base 100k → cap 50k.
     cap = allocator_cap_for_entry(
         symbol="A", base_risk_krw=100_000, base_notional_krw=2_000_000,
-        equity_krw=10_000_000, open_risk_krw=550_000, drawdown_pct_magnitude=0.0,
+        equity_krw=10_000_000, open_risk_krw=550_000,
         portfolio_risk_budget_pct=6.0,
     )
     assert cap.cap_risk_krw == pytest.approx(50_000)
     assert "budget_constrained" in cap.reason_codes
-
-
-def test_adapter_nonfinite_drawdown_is_normal():
-    """비유한 dd = throttle 1.0(normal) — 게이트 inert 규약 동형(날조 금지)."""
-    from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
-
-    cap = allocator_cap_for_entry(
-        symbol="A", base_risk_krw=10_000, base_notional_krw=1_000_000,
-        equity_krw=10_000_000, open_risk_krw=0.0, drawdown_pct_magnitude=float("nan"),
-        portfolio_risk_budget_pct=6.0,
-    )
-    assert cap.cap_risk_krw == pytest.approx(10_000)
-    assert "drawdown_throttle" not in cap.reason_codes
 
 
 def test_adapter_base_is_realized_risk_parity_pin():

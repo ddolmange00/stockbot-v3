@@ -341,10 +341,10 @@ def test_pnl_from_dict_normalizes_bad_numeric():
 
 def test_entry_snapshot_strategy_id_round_trip():
     # R1: strategy_id 1급 필드 직렬화 왕복 (to_dict/from_dict)
-    es = EntrySnapshot(**_entry_kwargs(strategy_id="S01_orb"))
+    es = EntrySnapshot(**_entry_kwargs(strategy_id="S04_swing_breakout"))
     d = es.to_dict()
-    assert d["strategy_id"] == "S01_orb"
-    assert EntrySnapshot.from_dict(d).strategy_id == "S01_orb"
+    assert d["strategy_id"] == "S04_swing_breakout"
+    assert EntrySnapshot.from_dict(d).strategy_id == "S04_swing_breakout"
 
 
 def test_entry_snapshot_strategy_id_default_and_legacy_none():

@@ -25,7 +25,10 @@ from stockbot.portfolio.regime_plan import (
 )
 from stockbot.risk.models import HardBlockCode
 from stockbot.risk.risk_engine import RiskParams
-from stockbot.scenario.scenario_queue import _COOLDOWN_HOURS_BY_STYLE, _TTL_HOURS_BY_STYLE
+from stockbot.scenario.scenario_queue import (
+    _COOLDOWN_HOURS_BY_STYLE,
+    _TTL_TRADING_DAYS_BY_STYLE,
+)
 from stockbot.shared.contracts.candidate_schema import SLEEVES
 from stockbot.shared.contracts.core_book import CoreFill
 from stockbot.shared.contracts.market_brief import BriefSectionHealth
@@ -34,7 +37,6 @@ from stockbot.shared.contracts.portfolio_ledger import (
     EXIT_THESIS_ACTIONS,
     SLEEVE_CAPITAL_BUCKET,
 )
-from stockbot.strategies.strategy_spec import eod_flatten_enabled
 
 _NOW = "2026-09-03T00:30:00Z"
 
@@ -135,33 +137,29 @@ def test_env_override_reaches_the_plan_without_breaking_the_identity(monkeypatch
 
 # ── 규율 표 드리프트 가드 ─────────────────────────────────────────────────────
 def test_sleeve_discipline_values_are_derived_from_live_constants():
-    """모든 값이 실존 SSOT 에서 파생됨을 상수 직접 대조로 강제(값 하드코딩 = 두 번째 SSOT)."""
+    """모든 값이 실존 SSOT 에서 파생됨을 상수 직접 대조로 강제(값 하드코딩 = 두 번째 SSOT).
+
+    STR-3(2026-09-15): 단타 폐기로 지평 규율 표는 SWING + CORE 두 행이다(DAY 행 삭제). DAY 자본
+    슬리브 어휘는 원장(``SLEEVE_CAPITAL_BUCKET``)에 남아 PLAN STR-2 가 지평 태그로 통합한다.
+    """
     disc = sleeve_discipline()
-    assert set(disc) == set(SLEEVES)
+    assert set(disc) == {"SWING", "CORE"}
+    assert "DAY" not in disc
     risk = RiskParams()
-    expected = {
-        "DAY": (risk.max_stop_pct_day, risk.min_rr_day),
-        "SWING": (risk.max_stop_pct_swing, risk.min_rr_swing),
-    }
-    for style, (stop_cap, min_rr) in expected.items():
-        rules = disc[style]["rules"]
-        assert disc[style]["capital_bucket"] == SLEEVE_CAPITAL_BUCKET[style]
-        assert rules["scenario_ttl_hours"]["value"] == _TTL_HOURS_BY_STYLE[style]
-        assert rules["scenario_cooldown_hours"]["value"] == _COOLDOWN_HOURS_BY_STYLE[style]
-        assert rules["max_stop_pct"]["value"] == stop_cap
-        assert rules["min_rr"]["value"] == min_rr
-        assert rules["eod_flatten"]["value"] == eod_flatten_enabled(None, style_at_entry=style)
-        assert rules["per_symbol_stop"]["value"] is (
-            "MISSING_STOP_LOSS" in HardBlockCode.__members__
-        )
-        # 지평 문구도 상수 파생(사람용 라벨에 별도 숫자를 적지 않는다)
-        assert f"{_TTL_HOURS_BY_STYLE[style]:.0f}h" in disc[style]["horizon"]
-    # 계약상 DAY 가 더 타이트하고 SWING 이 더 길다(분해 비율 근거의 코드 내적 정합)
-    day_rules, swing_rules = disc["DAY"]["rules"], disc["SWING"]["rules"]
-    assert day_rules["max_stop_pct"]["value"] < swing_rules["max_stop_pct"]["value"]
-    assert day_rules["scenario_ttl_hours"]["value"] < swing_rules["scenario_ttl_hours"]["value"]
-    assert day_rules["eod_flatten"]["value"] is True
-    assert swing_rules["eod_flatten"]["value"] is False
+    style = "SWING"
+    rules = disc[style]["rules"]
+    assert disc[style]["capital_bucket"] == SLEEVE_CAPITAL_BUCKET[style]
+    assert rules["scenario_ttl_trading_days"]["value"] == _TTL_TRADING_DAYS_BY_STYLE[style]
+    assert rules["scenario_cooldown_hours"]["value"] == _COOLDOWN_HOURS_BY_STYLE[style]
+    assert rules["max_stop_pct"]["value"] == risk.max_stop_pct_swing
+    assert rules["min_rr"]["value"] == risk.min_rr_swing
+    assert "eod_flatten" not in rules          # STR-3: 장마감 강제청산 규율 삭제
+    assert rules["per_symbol_stop"]["value"] is (
+        "MISSING_STOP_LOSS" in HardBlockCode.__members__
+    )
+    # 지평 문구도 상수 파생(사람용 라벨에 별도 숫자를 적지 않는다)
+    assert f"{_TTL_TRADING_DAYS_BY_STYLE[style]} 거래일" in disc[style]["horizon"]
+    assert "오버나이트 보유" in disc[style]["horizon"]
 
 
 def test_core_discipline_mirrors_the_no_stop_contract():
@@ -197,7 +195,7 @@ def test_degraded_plan_has_no_sleeve_split_and_judgment_row_is_none():
     assert plan["targets"] is None            # 지평 배치도 없다(0 배분 위장 금지)
     assert judgment_row(plan)["by_sleeve"] is None
     # 규율 표·시장 범위는 판정과 무관한 계약이므로 DEGRADED 에서도 그대로 실린다
-    assert set(plan["sleeve_discipline"]) == set(SLEEVES)
+    assert set(plan["sleeve_discipline"]) == {"SWING", "CORE"}   # STR-3: DAY 지평 행 삭제
     assert plan["market_scope"]["US"]["health"] == BriefSectionHealth.UNSUPPORTED.value
 
 
@@ -229,5 +227,5 @@ def test_plan_carries_scope_and_discipline_next_to_targets():
         trading_date="2026-09-03", now_utc_iso=_NOW,
     )
     assert plan["execution_authority"] == "ADVISORY_ONLY"   # 권한 불변
-    assert plan["sleeve_discipline"]["DAY"]["rules"]["eod_flatten"]["value"] is True
+    assert "eod_flatten" not in plan["sleeve_discipline"]["SWING"]["rules"]
     assert plan["market_scope"]["KR"]["health"] == "VALID"

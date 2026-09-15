@@ -19,7 +19,6 @@ look-ahead-safe: 조건 태그가 전부 완료봉/reject-이전 산출물이라
 """
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -63,9 +62,7 @@ SCREENER_PULLBACK_MOMENTUM_LEADER = "SCREENER_PULLBACK_MOMENTUM_LEADER"  # 급�
 # ⚠️day-clustering: THEME 계열 cohort 는 하루 한 이벤트가 여러 종목을 물어(day-cluster 상관 강) forward
 # 측정 시 반드시 day-stratified(CMH) 로 해석한다(naive 이항 금지·signal_unit_registry 규율 승계·A1-5).
 SCREENER_THEME_LEADER = "SCREENER_THEME_LEADER"          # 뉴스 테마 클러스터 대장주(멤버∧리더∧turnover floor∧NOT 상한임박)
-SCREENER_DAY_SCALP_VOLATILITY = "SCREENER_DAY_SCALP_VOLATILITY"  # 단타 변동성(rvol≥2∧turnover floor∧atr%∧강마감)
 SCREENER_LIMIT_UP_IMMINENT = "SCREENER_LIMIT_UP_IMMINENT"  # 상한가 임박 daily-proxy(대금급증∧강마감∧천장clear∧상한근접∧시총상한)
-SCREENER_CLOSE_BET_WHIPLASH = "SCREENER_CLOSE_BET_WHIPLASH"  # 종가배팅 Whiplash(갭다운시가∧중심선회복∧양봉∧turnover floor)
 # ── 배치2(2026-07-12): 커버리지 갭 4축 — 수급·숏스퀴즈·PEAD·신고가/섹터로테이션. 전부 순수 태그-조합
 # (입력 태그·per-tag 측정 cohort 기배선 — 검색식 AND-조합만 부재하던 갭). day-clustering ⚠️: 수급/섹터/
 # 스퀴즈는 시장 공통 flow 날에 다종목 동시 매칭(THEME 동형) → forward 해석은 day-stratified(CMH).
@@ -112,9 +109,6 @@ _SHORT_COVER = TAG_SHORT_COVER
 _SUE_PREMIUM = TAG_SUE_PREMIUM
 _SECTOR_LEADING = TAG_SECTOR_LEADING
 
-# 단타 변동성 검색식 rvol 바닥 = 고정 2.0(env 아님·contract A2). turnover/atr%/시총 floor 는 env(ScreenerThresholds).
-_DAY_SCALP_RVOL_MIN = 2.0
-
 # drift-guard 대상 — import 상수가 없어 producer 소스로 핀해야 하는 exact 리터럴(prefix는 별도 처리).
 # import 바인딩은 가드 불필요(위 (2)). _CLOSE_STRONG 는 close_strength_engine(specialist_runner) 소스 핀.
 LITERAL_GUARDED_TAGS: tuple[str, ...] = (
@@ -129,10 +123,7 @@ class ScreenerThresholds:
     flow_V2/strategy/README.md §1 신뢰도(Grok prior). 미주입 시 이 기본값(=prior)으로 측정."""
 
     theme_leader_turnover_floor_krw: float = 5e9    # 50억(테마 대장주 유동성 바닥·Grok prior)
-    day_scalp_turnover_floor_krw: float = 3e10      # 300억(단타 유동성 실무컷·Grok prior)
-    day_scalp_atr_pct_min: float = 0.03             # atr14/close ≥ 3%(변동성 바닥)
     limit_up_imminent_mcap_cap_krw: float = 2e12    # 2조(초대형 상한가 희소 → 상한)
-    close_bet_turnover_floor_krw: float = 5e9       # 50억(종가배팅 Whiplash 유니버스 유동성 바닥·systrader79 팁 prior)
 
 
 @dataclass(frozen=True)
@@ -144,14 +135,6 @@ class ScreenerContext:
     market_cap_krw: float
     rvol: float
     atr_pct: float | None
-    # 종가배팅 Whiplash(B3) 입력 — 당일 OHLC + 전일 저가. None/비유한/비양수 = 산출 불가(honest·날조 금지)
-    # → Whiplash 검색식만 불매칭. 실배선(candidate_ranker)은 bar 에서 항상 채우며, 순수-태그/구 호출부는
-    # 기본 None(추가 필드 미주입 → Whiplash skip = 기존 출력 무변경).
-    day_open: float | None = None
-    day_high: float | None = None
-    day_low: float | None = None
-    day_close: float | None = None
-    prev_low: float | None = None
     thresholds: ScreenerThresholds = field(default_factory=ScreenerThresholds)
 
 
@@ -272,15 +255,6 @@ _SPEC_THEME_LEADER = ScreenerSpec(SCREENER_THEME_LEADER, (
     ("TURNOVER_FLOOR", _turnover_gate(lambda t: t.theme_leader_turnover_floor_krw)),
     ("NOT_LIMIT_UP_NEAR", lambda v, _c: _LIMIT_UP_NEAR not in v),
 ), requires_context=True)
-_SPEC_DAY_SCALP_VOLATILITY = ScreenerSpec(SCREENER_DAY_SCALP_VOLATILITY, (
-    ("RVOL_MIN", lambda _v, c: c is not None and c.rvol >= _DAY_SCALP_RVOL_MIN),
-    ("TURNOVER_FLOOR", _turnover_gate(lambda t: t.day_scalp_turnover_floor_krw)),
-    ("ATR_PCT_MIN", lambda _v, c: (
-        c is not None and c.atr_pct is not None
-        and c.atr_pct >= c.thresholds.day_scalp_atr_pct_min
-    )),
-    _G_CLOSE_STRONG,
-), requires_context=True)
 _SPEC_LIMIT_UP_IMMINENT = ScreenerSpec(SCREENER_LIMIT_UP_IMMINENT, (
     ("VOLUME_MONEY_SURGE", lambda v, _c: _VOLUME_MONEY_SURGE in v),
     _G_CLOSE_STRONG,
@@ -292,16 +266,6 @@ _SPEC_LIMIT_UP_IMMINENT = ScreenerSpec(SCREENER_LIMIT_UP_IMMINENT, (
         and c.market_cap_krw <= c.thresholds.limit_up_imminent_mcap_cap_krw
     )),
 ), requires_context=True)
-_SPEC_CLOSE_BET_WHIPLASH = ScreenerSpec(SCREENER_CLOSE_BET_WHIPLASH, (
-    # OHLC/전일저가 결측·비유한·비양수 = 산출 불가(honest-skip) → 이 게이트에서 사망.
-    ("OHLC_USABLE", lambda _v, c: _whiplash_ohlc(c) is not None),
-    ("GAP_DOWN_OPEN", lambda _v, c: (b := _whiplash_ohlc(c)) is not None and b[0] < b[4]),
-    ("MIDPOINT_RECLAIM",
-     lambda _v, c: (b := _whiplash_ohlc(c)) is not None and b[3] > (b[1] + b[2]) / 2),
-    ("BULL_CANDLE", lambda _v, c: (b := _whiplash_ohlc(c)) is not None and b[3] > b[0]),
-    ("TURNOVER_FLOOR", _turnover_gate(lambda t: t.close_bet_turnover_floor_krw)),
-), requires_context=True)
-
 # 평가 순서 = 종전 (순수 태그 검색식) → (숫자 게이트 검색식). cohort 출력 순서와 SCREENER_TAGS
 # (= derive_scan_strategy tie-break · matrix/scenario_template 드리프트 가드) 순서를 보존한다.
 _SPECS: tuple[ScreenerSpec, ...] = (
@@ -317,9 +281,7 @@ _SPECS: tuple[ScreenerSpec, ...] = (
     _SPEC_52W_HIGH_LEADER,
     _SPEC_SECTOR_ROTATION_LEADER,
     _SPEC_THEME_LEADER,
-    _SPEC_DAY_SCALP_VOLATILITY,
     _SPEC_LIMIT_UP_IMMINENT,
-    _SPEC_CLOSE_BET_WHIPLASH,
 )
 
 
@@ -397,27 +359,6 @@ def _turnover_ok(turnover: float | None, floor: float) -> bool:
     return turnover is not None and turnover >= floor
 
 
-def _whiplash_ohlc(
-    ctx: ScreenerContext | None,
-) -> tuple[float, float, float, float, float] | None:
-    """Whiplash 입력 정규화 → ``(open, high, low, close, prev_low)`` 또는 None(산출 불가).
-
-    결측·비유한·비양수는 전부 None = honest-skip(날조 금지). 기하 게이트 3종이 이 한 함수를 읽어
-    "값이 없어서 죽었나(OHLC_USABLE) vs 조건이 안 맞아서 죽었나"가 영수증에서 갈린다.
-    """
-    if ctx is None:
-        return None
-    o, h, lo, c, pl = ctx.day_open, ctx.day_high, ctx.day_low, ctx.day_close, ctx.prev_low
-    if o is None or h is None or lo is None or c is None or pl is None:
-        return None
-    if not (
-        math.isfinite(o) and math.isfinite(h) and math.isfinite(lo)
-        and math.isfinite(c) and math.isfinite(pl) and min(o, h, lo, c, pl) > 0
-    ):
-        return None
-    return (o, h, lo, c, pl)
-
-
 def matches_theme_leader(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
     """뉴스 테마 클러스터 대장주 검색식(A1-2). 순수·부수효과 없음.
 
@@ -429,16 +370,6 @@ def matches_theme_leader(engine_votes: Iterable[str], ctx: ScreenerContext) -> b
     return _spec_matches(_SPEC_THEME_LEADER, frozenset(engine_votes), ctx)
 
 
-def matches_day_scalp_volatility(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
-    """단타 변동성 검색식 daily-proxy(A2·screener_design.md:47). 순수·부수효과 없음.
-
-    rvol ≥ 2.0(고정) ∧ 당일 거래대금 ≥ turnover floor(단타 유동성 바닥) ∧ atr14/close ≥ atr% 바닥(변동성
-    상위) ∧ CLOSE_STRONG(강한 마감 = close_strength_engine 태그). intraday 완성(체결강도·분봉 rvol·전일고
-    돌파)은 B2 트랙 — 이 단계는 일봉 proxy 로 "그날 크게 움직인 유동 변동성주" cohort 를 측정.
-    """
-    return _spec_matches(_SPEC_DAY_SCALP_VOLATILITY, frozenset(engine_votes), ctx)
-
-
 def matches_limit_up_imminent(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
     """상한가 임박 검색식 daily-proxy(A3·screener_design.md:46). 순수·부수효과 없음.
 
@@ -447,20 +378,6 @@ def matches_limit_up_imminent(engine_votes: Iterable[str], ctx: ScreenerContext)
     intraday 완성(체결강도 raw·OBI·분봉 rvol·전일고 돌파)은 B2 트랙 — 이 단계는 일봉 proxy cohort 측정.
     """
     return _spec_matches(_SPEC_LIMIT_UP_IMMINENT, frozenset(engine_votes), ctx)
-
-
-def matches_close_bet_whiplash(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
-    """종가배팅 Whiplash 검색식 daily-proxy(B3·측정축·trade-inert). 순수·부수효과 없음.
-
-    Whiplash 3조건(systrader79 블로그 prior — 단일출처·정직 표기) + turnover floor(유니버스 유동성):
-    ① 당일 시가 < 전일 저가(갭다운/약세 오픈) ② 당일 종가 > (당일 고가+저가)/2(중심선 상회 회복)
-    ③ 양봉(종가 > 시가) ④ 당일 거래대금 ≥ turnover floor. 매칭 후보는 종가 단일가에 사서 익일 시가에
-    청산하는 overnight cohort(JFE 2019 Lou-Polk-Skouras overnight premium 문헌) — v0 = 태그만(집행
-    배선 없음·종가 단일가 진입은 후속·평일 probe 게이트). ``engine_votes`` 는 태그 조합을 안 쓰는 순수
-    OHLC 검색식이라 미참조(_NUMERIC_SCREENERS 시그니처 정합용). OHLC/전일저가 결측·비유한·비양수 = honest-
-    skip(불매칭·날조 금지). overnight(close→next open) 수익 분해 측정 = 후속(기존 per-tag forward 가 커버).
-    """
-    return _spec_matches(_SPEC_CLOSE_BET_WHIPLASH, frozenset(engine_votes), ctx)
 
 
 def matches_supply_leader(engine_votes: Iterable[str]) -> bool:

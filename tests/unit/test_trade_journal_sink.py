@@ -104,7 +104,7 @@ def test_live_entry_builder_stamps_policy_lineage(tmp_path) -> None:
     )
     sink = TradeJournalSink(tmp_path, policy_lineage=lineage)
 
-    entry = sink._build_entry_snapshot(ENTRY_OID, _position(), _decision(strategy_id="S01_orb"))
+    entry = sink._build_entry_snapshot(ENTRY_OID, _position(), _decision(strategy_id="S04_swing_breakout"))
 
     assert entry is not None
     assert entry.policy_version == lineage.version
@@ -474,32 +474,16 @@ def test_anticipatory_stop_maps_to_typed_reason(tmp_path):
     assert ExitReason.ANTICIPATORY_STOP not in ALPHA_EXCLUDED_EXIT_REASONS  # cohort 집계됨
 
 
-def test_session_forced_flat_maps_to_typed_reason(tmp_path):
-    """S01-Q2 회귀핀: 라이브 EOD 청산(reason='session_forced_flat', action='full_exit')도 UNKNOWN 아닌
-    typed SESSION_FORCED_FLAT(alpha_eligible)로 분류(anticipatory 와 동일 governor 매핑 결함이었음)."""
-    sink = TradeJournalSink(tmp_path)
-    sink.trade_id_by_symbol[SYM] = ENTRY_OID
-    exit_sub = {SYM: ExitSubmissionRow(symbol=SYM, submitted=True, action="full_exit",
-                                       reason="session_forced_flat", qty=10, osm_order_id=EXIT_OID)}
-    sink.observe_protect(_fake_rt([], {}), {SYM: _position()}, {}, exit_sub, {SYM: 69000.0}, T_RAISE)
-    assert sink.exit_reason_by_order[EXIT_OID]["governor"] is ExitReason.SESSION_FORCED_FLAT
-    fin_rec = _order(EXIT_OID, Side.SELL, OrderState.FILLED, cum=10, avg=69500.0)
-    sink.observe_sync(_fake_rt([fin_rec], {}), {}, (),
-                      (ExitFillRow(symbol=SYM, osm_order_id=EXIT_OID, closed=True, filled_qty=10,
-                                   fill_price=69500.0, realized_krw=-5000.0, new_qty_open=0),),
-                      {SYM: _position()}, T_EXIT)
-    from stockbot.shared.contracts.trade_journal import ALPHA_EXCLUDED_EXIT_REASONS, ClosedOutcome
-    closed = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.TRADE_CLOSED]
-    out = ClosedOutcome.from_dict(closed[0].payload)
-    assert out.exit_reason is ExitReason.SESSION_FORCED_FLAT
-    assert ExitReason.SESSION_FORCED_FLAT not in ALPHA_EXCLUDED_EXIT_REASONS
+# STR-3(2026-09-15): 라이브 EOD 강제청산(reason='session_forced_flat')은 생산자와 governor 매핑이
+# 함께 삭제됐다 — 그 회귀핀도 같이 삭제한다(``ExitReason.SESSION_FORCED_FLAT`` 어휘는 구 원장 판독용
+# 으로만 남는다). 남은 governor 축(anticipatory_stop·news_invalidation)은 위 테스트가 덮는다.
 
 
 def test_entry_snapshot_stamps_strategy_id_first_class_and_feature_snapshot(tmp_path):
     """R1: live sink ENTRY_SNAPSHOT 에 strategy_id 가 1급 필드로 스탬프되고, 기존
     feature_snapshot["strategy_id"] 기입도 병존한다(무파괴 하위호환)."""
     sink = TradeJournalSink(tmp_path)
-    dec = _decision(strategy_id="S01_orb")
+    dec = _decision(strategy_id="S04_swing_breakout")
     entry_rec = _order(ENTRY_OID, Side.BUY, OrderState.FILLED, cum=10, avg=70000.0)
     rt = _fake_rt([entry_rec], {ENTRY_OID: SimpleNamespace(decision=dec)})
     fill_rows = (FillBuildRow(symbol=SYM, osm_order_id=ENTRY_OID, built=True, qty=10, fill_price=70000.0),)
@@ -508,8 +492,8 @@ def test_entry_snapshot_stamps_strategy_id_first_class_and_feature_snapshot(tmp_
     snaps = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.ENTRY_SNAPSHOT]
     assert len(snaps) == 1
     payload = snaps[0].payload
-    assert payload["strategy_id"] == "S01_orb"  # 1급 필드
-    assert payload["feature_snapshot"]["strategy_id"] == "S01_orb"  # 기존 병존
+    assert payload["strategy_id"] == "S04_swing_breakout"  # 1급 필드
+    assert payload["feature_snapshot"]["strategy_id"] == "S04_swing_breakout"  # 기존 병존
 
 
 def test_entry_snapshot_strategy_id_none_when_decision_lacks_it(tmp_path):

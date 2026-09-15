@@ -19,13 +19,13 @@ from stockbot.shared.contracts.candidate_schema import (
 )
 from stockbot.surface.surface_export import _scenario_view
 
-_PULLBACK_PB = "INTRADAY_PULLBACK_RETEST"
+_PULLBACK_PB = "SWING_PULLBACK_BUY"
 
 
 def _view(symbol: str = "005930") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
     )
@@ -41,10 +41,10 @@ def _cand(
 ):
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=80.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=80.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=tuple(playbooks),
         key_levels=KeyLevels(support=90.0), activation_required=(), risk_flags=(),
-        engine_votes=(), style="DAY", scenario_entry=entry, scenario_stop=stop,
+        engine_votes=(), style="SWING", scenario_entry=entry, scenario_stop=stop,
         scenario_target=130.0, ladder_leg2=ladder_leg2, scan_strategy="SCREENER_X",
         entry_strategy="PULLBACK_WAIT",
     )
@@ -101,7 +101,7 @@ def test_legacy_dict_without_band_fields_loads_as_point():
     """구 스냅샷 entry1 only → best=None → leg1_band 점 구간."""
     d = {
         "symbol": "005930",
-        "playbook": "INTRADAY_PULLBACK_RETEST",
+        "playbook": "SWING_PULLBACK_BUY",
         "archetype": "pullback",
         "entry1": 100.0,
         "stop": 90.0,
@@ -121,7 +121,7 @@ def test_legacy_dict_without_band_fields_loads_as_point():
 
 def test_roundtrip_preserves_band_and_plan_qty():
     rec = ScenarioRecord(
-        symbol="005930", playbook="INTRADAY_PULLBACK_RETEST",
+        symbol="005930", playbook="SWING_PULLBACK_BUY",
         archetype=Archetype.PULLBACK,
         entry1=100.0, stop=90.0, candidate_view=_view(),
         entry2=95.0, entry1_best=98.0, entry2_best=93.0,
@@ -138,7 +138,7 @@ def test_roundtrip_preserves_band_and_plan_qty():
 def test_entry1_best_above_entry1_rejected():
     with pytest.raises(ScenarioRecordError, match="entry1_best"):
         ScenarioRecord(
-            symbol="005930", playbook="INTRADAY_PULLBACK_RETEST",
+            symbol="005930", playbook="SWING_PULLBACK_BUY",
             archetype=Archetype.PULLBACK,
             entry1=100.0, stop=90.0, candidate_view=_view(),
             entry1_best=105.0,
@@ -147,7 +147,7 @@ def test_entry1_best_above_entry1_rejected():
 
 def test_surface_export_shows_band_fields():
     rec = ScenarioRecord(
-        symbol="005930", playbook="INTRADAY_PULLBACK_RETEST",
+        symbol="005930", playbook="SWING_PULLBACK_BUY",
         archetype=Archetype.PULLBACK,
         entry1=100.0, stop=90.0, candidate_view=_view(),
         entry2=95.0, entry1_best=98.0, entry2_best=93.0,
@@ -168,7 +168,7 @@ def test_surface_export_shows_band_fields():
 def test_surface_export_requires_plan_sizing_fields():
     """ScenarioRecord 계약이 깨지면 plan_*를 None으로 조용히 삼키지 않고 fail-loud한다."""
     rec = ScenarioRecord(
-        symbol="005930", playbook="INTRADAY_PULLBACK_RETEST",
+        symbol="005930", playbook="SWING_PULLBACK_BUY",
         archetype=Archetype.PULLBACK,
         entry1=100.0, stop=90.0, candidate_view=_view(), scenario_id="s1",
     )
@@ -186,7 +186,7 @@ def test_surface_export_requires_plan_sizing_fields():
 def test_surface_export_legacy_point_band():
     """구 레코드 best 부재 → 표시는 점 구간(best=worst=entry1)."""
     rec = ScenarioRecord(
-        symbol="005930", playbook="INTRADAY_PULLBACK_RETEST",
+        symbol="005930", playbook="SWING_PULLBACK_BUY",
         archetype=Archetype.PULLBACK,
         entry1=100.0, stop=90.0, candidate_view=_view(),
     )

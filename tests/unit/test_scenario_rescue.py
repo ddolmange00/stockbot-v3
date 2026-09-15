@@ -40,24 +40,29 @@ from stockbot.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 7, 17, 4, 0, 0, tzinfo=UTC)
 
-# S03d_pullback_day: 진입 앵커=paired.support(=100)·stop_source=support_zone_lo(daily-scale·eod_flatten)
-# → flat support/zone 부재면 no_stop_level, fresh intraday_swing_low override 로 stop 재산출.
-_PULLBACK_PB = "INTRADAY_PULLBACK_RETEST"
+# S03s_pullback_swing: 진입 앵커=paired.support(=100)·stop_source=support_zone_lo
+# → flat support/zone 부재면 no_stop_level. STR-3(2026-09-15): 그 gap 을 fresh
+# ``intraday_swing_low`` 로 되살리던 레버(S-U2 override)는 **단타 전용**이었고 단타 폐기와 함께
+# 삭제됐다 — 스윙 셋업은 선언 구조가 없으면 좌표를 날조하지 않는다(honest-skip 유지). 그래서
+# 아래 no_stop_level 픽스처는 paired 에 선언 존을 갖추고, rescue 는 fresh **가격**으로 성립한다.
+_PULLBACK_PB = "SWING_PULLBACK_BUY"
 # S04_swing_breakout: 진입 앵커=resistance(=100)·breakout → 눌린 price=유효/달아난 price=stale_breakout.
 _BREAKOUT_PB = "SWING_BREAKOUT"
 
 
-def _no_stop_cand(symbol="A", *, invalidation=(), gap_reason="no_stop_level"):
-    """scenario-less(no_stop_level) 후보: paired support 로 entry 는 나오나 flat 에 stop 소스 부재."""
+def _no_stop_cand(symbol="A", *, invalidation=(), gap_reason="no_support_zone"):
+    """scenario-less 후보: paired 선언 존으로 entry/stop 이 나오나 스캔 시점엔 좌표 미산출."""
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=80.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=80.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(),
         allowed_playbooks=(_PULLBACK_PB,),
-        key_levels=KeyLevels(),  # flat: support/zone 부재 → stop 폴백 없음
-        playbook_levels={_PULLBACK_PB: KeyLevels(support=100.0)},  # paired: entry 앵커
+        key_levels=KeyLevels(),  # flat: 레벨 부재
+        playbook_levels={_PULLBACK_PB: KeyLevels(   # paired: entry 앵커 + 선언 구조 스톱
+            support=100.0, support_zone_hi=100.0, support_zone_lo=96.0, support_zone_count=2,
+        )},
         activation_required=(), risk_flags=(), engine_votes=(),
-        style="DAY", atr_at_scan=5.0,
+        style="SWING", atr_at_scan=5.0,
         scenario_entry=100.0, scenario_stop=None, scenario_target=None,
         scenario_gap_reason=gap_reason,
         scan_strategy="SCREENER_X", entry_strategy="PULLBACK_WAIT",
@@ -84,19 +89,19 @@ def _plain_cand(symbol="P"):
     """좌표 완비 후보(scan 시나리오) — coord_source/멱등 테스트용."""
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=80.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=80.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(),
         allowed_playbooks=(_PULLBACK_PB,),
         key_levels=KeyLevels(support=100.0),
         activation_required=(), risk_flags=(), engine_votes=(),
-        style="DAY", atr_at_scan=5.0,
+        style="SWING", atr_at_scan=5.0,
         scenario_entry=100.0, scenario_stop=90.0, scenario_target=130.0,
         scan_strategy="SCREENER_X", entry_strategy="PULLBACK_WAIT",
     )
 
 
-# ── ① no_stop_level + fresh swing → stop 재산출·entry 불변·record 생성 ──────────────
-def test_no_stop_level_rescued_with_fresh_swing():
+# ── ① fixable gap + fresh price → 좌표 재산출·entry 불변·record 생성 ──────────────
+def test_scenarioless_candidate_rescued_with_fresh_price():
     cand = _no_stop_cand()
     fixed = rescue_scenarioless_candidate(
         cand, intraday_swing_low=94.0, last_confirmed_price=101.0,
@@ -110,11 +115,11 @@ def test_no_stop_level_rescued_with_fresh_swing():
     assert rec is not None and rec.symbol == "A"
 
 
-# ── ② swing None → None(no_stop_level 은 fresh 구조 없이 못 되살린다) ────────────────
-def test_no_stop_level_none_swing_returns_none():
+# ── ② fresh 가격 부재 → None(fresh 관측 없이 되살리지 않는다) ─────────────────────
+def test_rescue_without_fresh_price_returns_none():
     cand = _no_stop_cand()
     assert rescue_scenarioless_candidate(
-        cand, intraday_swing_low=None, last_confirmed_price=101.0,
+        cand, intraday_swing_low=94.0, last_confirmed_price=None,
     ) is None
 
 
@@ -303,10 +308,10 @@ def test_orchestration_feed_exception_is_failsoft(tmp_path):
         raise RuntimeError("feed down")
 
     summary = rescue_scenarioless_candidates(  # 예외 전파 없음(per-symbol 삼킴)
-        store, swing_low_fn=_boom, confirmed_price_fn=lambda s: 101.0,
+        store, swing_low_fn=lambda s: 94.0, confirmed_price_fn=_boom,
         now=_NOW, trading_date="2026-07-17", observe_dir=tmp_path,
     )
-    # swing 예외 → swing=None → no_stop_level 재산출 불가 → rescue_failed(크래시 아님).
+    # price 예외 → price=None → fresh 관측 부재로 재산출 불가 → rescue_failed(크래시 아님).
     assert summary["skipped_by_reason"].get("rescue_failed") == 1
     assert store.active_records() == []
 
@@ -385,7 +390,10 @@ def test_reloader_rescue_disabled_is_noop(tmp_path):
 
 
 def test_reloader_rescue_feed_exception_failsoft(tmp_path):
-    _write_candidate_file(tmp_path, [_no_stop_cand("A")])
+    # gap=no_stop_level 은 fresh intraday_swing_low 가 유일한 복구 근거다 — 그 feed 가 죽으면
+    # 재산출은 실패해야 한다(가비지 좌표 날조 금지). no_support_zone 은 선언 존만으로도 복구되므로
+    # 이 fail-soft 축을 못 잡는다.
+    _write_candidate_file(tmp_path, [_no_stop_cand("A", gap_reason="no_stop_level")])
     reloader, store = _reloader(tmp_path)
 
     def _boom(_s):

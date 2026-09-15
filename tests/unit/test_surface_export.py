@@ -368,7 +368,7 @@ def test_order_capability_projection_is_redacted_and_mode_aware(tmp_path):
 def _view(symbol: str = "005930") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
     )
@@ -386,7 +386,7 @@ def _scenario(**over) -> ScenarioRecord:
         "target": 120.0,
         "zone_lo": 99.0,
         "zone_hi": 105.0,
-        "style": "DAY",
+        "style": "SWING",
         "scan_strategy": "SCREENER_SWING_QUALITY",
         "entry_strategy": "SUPPORT_WAIT",
         "scenario_gap_reason": "no_pullback_geometry",
@@ -399,7 +399,7 @@ def _position(symbol: str = "005930", state: PositionState = PositionState.TP1_L
     return Position(
         run_id="counterfactual-20260615T0300Z-ab12", symbol=symbol, entry_price=100.0,
         initial_stop=90.0, per_share_risk=10.0, qty_initial=10, qty_open=7,
-        current_stop=99.0, high_water_price=115.0, state=state, strategy_id="S01_orb",
+        current_stop=99.0, high_water_price=115.0, state=state, strategy_id="S04_swing_breakout",
     )
 
 
@@ -524,7 +524,7 @@ def _shadow_pos_record(symbol="005930", *, state="tp1_locked", last_seen=105.0):
             "current_stop": 99.0,
             "high_water_price": 115.0,
             "state": state,
-            "strategy_id": "S01_orb",
+            "strategy_id": "S04_swing_breakout",
         },
         "trade_id": "counterfactual-20260615T0300Z-ab12",
         "entry_decision_ts": "2026-06-15T03:00:00+00:00",
@@ -542,7 +542,7 @@ def test_build_positions_section_populated():
     assert row["trade_id"] == "counterfactual-20260615T0300Z-ab12"
     assert row["active_sl"] == 99.0
     assert row["position_state"] == "tp1_locked"
-    assert row["strategy_id"] == "S01_orb"
+    assert row["strategy_id"] == "S04_swing_breakout"
     assert row["tp1_done"] is True          # TP1_LOCKED → derived done
     assert row["current_price"] is None     # durable state has no live MTM (honest blank)
 
@@ -1240,7 +1240,7 @@ def test_every_unavailable_reason_suffix_reads_as_unsupported():
 def test_build_scenarios_section_template_id_from_candidate_view():
     view = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
         scenario_template_id="T07",
@@ -1563,11 +1563,11 @@ def test_build_candidates_section_situation_from_primary_playbook():
         "created_at_utc": "2026-06-15T00:00:00+00:00",
         "candidates": [{
             "rank": 1, "symbol": "005930", "context_score": 82.0,
-            "allowed_playbooks": allowed, "style": "DAY", "scenario_template_id": "T01",
+            "allowed_playbooks": allowed, "style": "SWING", "scenario_template_id": "T01",
         }],
     }
     sec = surface_export.build_candidates_section(doc, "KR_INTRADAY_20260615.json", now=_NOW)
-    primary = select_primary_playbook(allowed, style="DAY")
+    primary = select_primary_playbook(allowed, style="SWING")
     spec = resolve_strategy(primary) if primary else None
     expected = spec.situation if spec is not None else None
     assert sec["top"][0]["situation"] == expected
@@ -1674,7 +1674,7 @@ def test_build_surface_snapshot_all_sources(tmp_path):
     # positions/performance (shadow → ShadowBook counterfactual book, NOT runtime_state)
     _write_shadow_book(
         tmp_path,
-        positions={"005930|S01_orb": _shadow_pos_record("005930")},
+        positions={"005930|S04_swing_breakout": _shadow_pos_record("005930")},
         equity={
             "realized_net_today_krw": 1234.0,
             "realized_today_date": "2026-06-15",
@@ -1925,19 +1925,19 @@ def test_shadow_book_positions_and_net_performance(tmp_path):
     st = _settings(tmp_path)  # 기본 shadow
     _write_shadow_book(
         tmp_path,
-        positions={"005930|S01_orb": _shadow_pos_record("005930", last_seen=104.0)},
+        positions={"005930|S04_swing_breakout": _shadow_pos_record("005930", last_seen=104.0)},
         equity={"realized_net_today_krw": -500.0, "realized_today_date": "2026-06-15"},
     )
     snap = surface_export.build_surface_snapshot(st, now=_NOW)
     (row,) = snap["positions"]["rows"]
     assert row["symbol"] == "005930" and row["current_price"] == 104.0
-    assert row["strategy_id"] == "S01_orb" and row["tp1_done"] is True
+    assert row["strategy_id"] == "S04_swing_breakout" and row["tp1_done"] is True
     # W6-S1: R 지표 = shadow_book 존재 필드 산출(entry 100·psr 10·last_seen 104·high_water 115).
     assert row["r_now"] == 0.4                    # (104-100)/10
     assert row["mfe_r"] == 1.5                    # max(0, (115-100)/10)
     assert row["mae_r"] is None                   # 이 레코드는 low_water_price 부재 → honest-blank
-    # W6-S2: situation = strategy_id 재파생(S01_orb → 레지스트리 situation·template 부재 → target_policy None).
-    assert row["situation"] == surface_export.resolve_strategy_id("S01_orb").situation
+    # W6-S2: situation = strategy_id 재파생(S04_swing_breakout → 레지스트리 situation·template 부재 → target_policy None).
+    assert row["situation"] == surface_export.resolve_strategy_id("S04_swing_breakout").situation
     assert row["target_policy"] is None
     assert snap["positions"]["book_source"] == "shadow_book"
     assert snap["performance"]["daily_realized_pnl_krw"] == -500.0
@@ -1952,7 +1952,7 @@ def test_shadow_position_surface_preserves_originating_scenario_lineage(tmp_path
         "originating_scenario_revision": "scenario.rev1",
         "bar_revision": "bars_aaaaaaaaaaaaaaaaaaaaaaaa",
     })
-    _write_shadow_book(tmp_path, positions={"005930|S01_orb": record})
+    _write_shadow_book(tmp_path, positions={"005930|S04_swing_breakout": record})
 
     row = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)["positions"]["rows"][0]
 
@@ -2611,7 +2611,7 @@ def test_build_intake_funnel_section_projects_and_sanitizes():
         "intake_rate": 0.4286,
         "skipped_by_reason": {"rr_below_floor": 1, "evidence_conflict": 1, "bad": "x"},
         "entry2_by_source": {"structure": 2, "range_frac": 1},
-        "intake_by_playbook": {"INTRADAY_ORB": {"converted": 3, "skipped": 0, "junk": None}},
+        "intake_by_playbook": {"SWING_BREAKOUT": {"converted": 3, "skipped": 0, "junk": None}},
     }
     section = surface_export.build_intake_funnel_section(doc, now=_NOW)
     assert section["candidates"] == 5 and section["scenario_attempts"] == 7
@@ -2620,7 +2620,7 @@ def test_build_intake_funnel_section_projects_and_sanitizes():
     # 비-정수 카운트("bad": "x")는 sanitize 로 드롭(JSON 오염 차단).
     assert section["skipped_by_reason"] == {"rr_below_floor": 1, "evidence_conflict": 1}
     assert section["entry2_by_source"] == {"structure": 2, "range_frac": 1}
-    assert section["intake_by_playbook"]["INTRADAY_ORB"] == {"converted": 3, "skipped": 0}
+    assert section["intake_by_playbook"]["SWING_BREAKOUT"] == {"converted": 3, "skipped": 0}
     assert section["error"] is None
 
 
@@ -3764,10 +3764,10 @@ def test_build_surface_snapshot_reads_durable_intake_summary(tmp_path):
     def _cand(symbol):
         return CandidateItem(
             symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-            swing_context_score=80.0, candidate_types=("INTRADAY_MOMENTUM",),
+            swing_context_score=80.0, candidate_types=("SWING_BREAKOUT",),
             engine_family_scores=EngineFamilyScores(),
-            allowed_playbooks=("INTRADAY_ORB",), key_levels=KeyLevels(support=90.0),
-            activation_required=(), risk_flags=(), engine_votes=(), style="DAY",
+            allowed_playbooks=("SWING_BREAKOUT",), key_levels=KeyLevels(support=90.0),
+            activation_required=(), risk_flags=(), engine_votes=(), style="SWING",
             scenario_entry=100.0, scenario_stop=90.0, scenario_target=130.0,
             scan_strategy="SCREENER_X", entry_strategy="BREAK_WAIT", invalidation=(),
         )
@@ -4161,17 +4161,18 @@ def test_shadow_position_sleeve_absent_is_unknown_not_day():
     assert view["sleeve_source"] == "MISSING"
 
 
-def test_shadow_position_sleeve_ignores_promoted_strategy_id():
-    """슬리브는 **진입 시점** 라벨 소유 — 승격 후 strategy_id 로 덮어쓰지 않는다."""
-    from stockbot.strategies.strategy_spec import entry_style_label
+def test_shadow_position_sleeve_uses_entry_label_not_current_strategy_id():
+    """슬리브는 **진입 시점** 라벨(``style_at_entry``) 소유 — 보유 중 리맵된 strategy_id 로
+    덮어쓰지 않는다. 구 원장이 들고 있는 ``DAY`` 값도 그대로 읽는다(정정·삭제 0)."""
+    from stockbot.strategies.strategy_spec import resolve_horizon, resolve_strategy_id
     rec = _shadow_pos_record("005930")
     rec["position"]["strategy_id"] = "S04_swing_breakout"
     rec["position"]["style_at_entry"] = "DAY"
-    # 함정 증명: 현재 strategy_id 로 라벨을 만들면 SWING 이 나온다(= 단타가 스윙으로 위조됨).
-    assert entry_style_label("S04_swing_breakout") == "SWING"
+    # 함정 증명: 현재 strategy_id 로 라벨을 만들면 SWING 이 나온다(= 원장 값이 위조됨).
+    assert resolve_horizon(spec=resolve_strategy_id("S04_swing_breakout")) == "SWING"
     view = surface_export._shadow_position_view(rec)
     assert view["strategy_id"] == "S04_swing_breakout"
-    assert view["sleeve"] == "DAY"
+    assert view["sleeve"] == "DAY"          # 구 원장 값 그대로(SLEEVES 어휘에 아직 있다)
     assert view["sleeve_source"] == "style_at_entry"
 
 

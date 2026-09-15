@@ -37,7 +37,7 @@ def _bar(symbol: str = "005930") -> BarData:
 def _classified(symbol: str = "005930") -> ClassifiedCandidate:
     scout = ScoutResult(symbol=symbol, bar=_bar(symbol), scout_score=50.0,
                         rvol_score=50.0, level_proximity_score=50.0)
-    return ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM"])
+    return ClassifiedCandidate(scout=scout, candidate_types=["SWING_BREAKOUT"])
 
 
 def _scored(votes: list[SpecialistVote]) -> ScoredCandidate:

@@ -41,7 +41,7 @@ def _cand(symbol: str, **kw) -> CandidateItem:
         "context_score": 80.0,
         "intraday_potential_score": 70.0,
         "swing_context_score": 80.0,
-        "candidate_types": ("INTRADAY_MOMENTUM",),
+        "candidate_types": ("SWING_BREAKOUT",),
         "engine_family_scores": EngineFamilyScores(),
         "allowed_playbooks": (),
         "key_levels": KeyLevels(),

@@ -34,7 +34,7 @@
 | `retest.py` | `break_observed()`·`retest_confirmed()`·`break_failed()` | `app`·`scenario` |
 | `wait_better.py` | `evaluate_wait_better()`·`policy_for_family()` | entry·strategies·scenario |
 | `wait_features.py` | `build_wait_features()`·`ideal_entry_level()` | `app.runtime` |
-| `conviction.py` | `grade_entry()`(5축 → A/B/C + 리스크 배수)·`context_multipliers()` | app·analysis·learning |
+| `conviction.py` | `grade_entry()`(5축 → A/B/C + 리스크 배수) | app·analysis·learning |
 | `us_entry_band.py` | US 밴드 상태기계 — `decide_band_advance()`·`evaluate_wait_better()`·`UsBandTransitionRecord` | `app.us_shadow_runner`·`execution` |
 
 ## 4. 결정·조립
@@ -53,6 +53,11 @@
 - **경로 비의존**: `stockbot.shared.paths` 를 import 하지 않는다 — 파일 경로는 전부 호출자(`app`)가 주입한다.
 - **US 규약**: 미장 전용 판정은 `us_*` 접두 모듈에 두고 KR 모듈과 섞지 않는다(`us_entry_band.py`).
 - `EntryDecision.action` = ENTER_NOW / ENTER_SMALL / ENTER_LIMIT_PULLBACK / WATCH_TRIGGER / QUEUE_PULLBACK / REJECT / BLOCK.
+- **스타터 라벨(STR-4)**: `ENTER_SMALL` = 계획 1R 의 1/3 만 담그는 스타터 트랜치(`STRATEGY.md` §5-2 leg 0).
+  판정 입력은 사이저가 찍은 `SizingResult.capped_by == entry_decider.STARTER_CAPPED_BY`("loose_first_tranche")
+  단일 각인이며 `EntryDecider` 가 그 각인 + `TriggerIntent.IMMEDIATE` 일 때만 이 액션을 낸다. 수량·가격·
+  리스크는 `ENTER_NOW` 와 동일 경로(라벨만 구분 — 원장에서 스타터와 전량 진입을 분리 집계하기 위함).
+  생산자 = `loose_entry.apply_loose_entry` + `build_loose_tranche_plan`(1차 = `first_tranche_fraction` 1/3).
 
 ## 6. 상태 파일·원장
 

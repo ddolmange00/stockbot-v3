@@ -39,6 +39,6 @@ def _has_plan(book, sym="005930"):
     return book._plan_key_for_symbol(sym) is not None
 
 
-def _jk(sym="005930", strat="S01_orb"):
-    """persist JSON 의 복합키(신 포맷). 기본 = INTRADAY_ORB → S01_orb(_cand 기본)."""
+def _jk(sym="005930", strat="S04_swing_breakout"):
+    """persist JSON 의 복합키(신 포맷). 기본 = SWING_BREAKOUT → S04_swing_breakout(_cand 기본)."""
     return make_position_key(sym, strat)

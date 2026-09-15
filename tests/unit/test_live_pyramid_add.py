@@ -39,7 +39,7 @@ from stockbot.app.runtime.order_loop import (
 from stockbot.execution.brokers.shadow_broker import OrderType, Side
 from stockbot.position.keys import make_position_key
 from stockbot.position.models import ManageParams, Position, PositionAction, PositionState
-from stockbot.position.position_store import PyramidAddMarker, RuntimeState
+from stockbot.position.position_store import LadderTrigger, PyramidAddMarker, RuntimeState
 from stockbot.position.stop_manager import pyramid_new_stop
 from stockbot.risk.risk_engine import RiskEngine, RiskParams
 from stockbot.shared.kis.order_records import Holding, OrderExecution, OrderExecutionParseError
@@ -839,3 +839,146 @@ def test_pyramid_adds_none_is_legacy_noop(tmp_path):
     assert eval_row.action == PositionAction.ADD.value
     assert exit_sub is None
     assert managed[SYM] is pos  # unchanged (legacy no-op)
+
+
+# ============ STR-4: 피라미딩 arm 시 미체결 사다리 leg 전량 회수 (`STRATEGY.md` §7-1) ============
+def _persist_closure_with_ladder(rt, managed, ledger):
+    """run_order_loop 의 _persist_state 미러 + 사다리 트리거까지 영속(회수의 durable 증거 확인용)."""
+    def _persist() -> None:
+        rt.position_store.save(RuntimeState(
+            positions=dict(managed), declared_external=frozenset(),
+            open_buys=dict(ledger.open_buys),
+            pyramid_add_markers=dict(ledger.pyramid_add_markers),
+            ladder_triggers=dict(ledger.ladder_triggers),
+        ))
+    return _persist
+
+
+def test_pyramid_add_reaps_unfilled_ladder_leg_before_submitting(tmp_path):
+    """ADD 제출 前에 그 setup 의 armed leg2 가 회수되고, 회수는 멱등 마커와 **같은 persist** 로 durable.
+
+    근거(`STRATEGY.md` §7-1): 하단 rung 잔여 리스크와 상단 추가 리스크가 동시에 커밋되면 계획 총
+    리스크가 1R 을 넘는다. mid-tick durable 상태(= broker 콜 직전 스냅샷)에서 마커는 있고 트리거는
+    없음을 확인하면 "회수 → 제출" 순서가 증명된다(틱 후반 사다리 페이즈의 disarm 과 혼동 불가).
+    """
+    runtime, rt = _fresh_rt(
+        tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="cd34"
+    )
+    position = _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)
+    managed = {SYM: position}
+    ledger = LoopLedger()
+    trig_key = make_position_key(SYM, "S04_swing_breakout")
+    ledger.ladder_triggers[trig_key] = LadderTrigger(
+        symbol=SYM, leg1_price=70000.0, leg2_price=69500.0, leg2_qty=30,
+        plan_stop=69000.0, strategy_id="S04_swing_breakout", support_level=69500.0,
+        zone_hi=70000.0, zone_lo=69500.0, trading_date="2026-05-29",
+        run_id=runtime.run_id, created_at_utc=NOW,
+    )
+    persist = _persist_closure_with_ladder(rt, managed, ledger)
+    report = order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger,
+                        now=_FRI_MIDDAY, persist_state=persist)
+
+    assert report.pyramid_add_submissions[SYM].submitted is True
+    mid = rt.position_store.load()
+    assert SYM in mid.pyramid_add_markers, "ADD 멱등 마커가 durable 하지 않다"
+    assert mid.ladder_triggers == {}, (
+        "피라미딩 ADD 제출 시점에 미체결 사다리 leg 가 durable 하게 남았다(총 리스크 > 1R)"
+    )
+    assert ledger.ladder_triggers == {}
+
+
+def test_gated_pyramid_add_keeps_the_unfilled_ladder_leg(tmp_path):
+    """게이트에 막힌 ADD 는 계획을 취소하지 않는다(무근거 계획 파괴 금지 — kill 로 재현)."""
+    runtime, rt = _fresh_rt(
+        tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="ef56"
+    )
+    managed = {SYM: _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)}
+    ledger = LoopLedger()
+    trig_key = make_position_key(SYM, "S04_swing_breakout")
+    trigger = LadderTrigger(
+        symbol=SYM, leg1_price=70000.0, leg2_price=69500.0, leg2_qty=30,
+        plan_stop=69000.0, strategy_id="S04_swing_breakout", support_level=69500.0,
+        zone_hi=70000.0, zone_lo=69500.0, trading_date="2026-05-29",
+        run_id=runtime.run_id, created_at_utc=NOW,
+    )
+    ledger.ladder_triggers[trig_key] = trigger
+    report = order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger,
+                        kill_switch_active=True, now=_FRI_MIDDAY)
+    assert report.pyramid_add_submissions[SYM].reason == "kill_switch_active"
+    # 이 트리거를 실제로 치운 주체는 **사다리 페이즈**(position state != INITIAL_RISK → disarm ②)이고
+    # 피라미딩 회수가 아니다 — 피라미딩 회수가 먼저 돌았다면 사다리 페이즈는 볼 트리거가 없어
+    # 이 행 자체가 없다. 즉 게이트에 막힌 ADD 는 계획을 건드리지 않았다.
+    assert report.ladder_submissions[SYM].action == "reap"
+    assert report.ladder_submissions[SYM].reason == "state_advanced_tp"
+
+
+def test_marker_persist_failure_restores_the_reaped_ladder_leg(tmp_path):
+    """persist 실패로 ADD 를 포기하면 **회수한 사다리 leg 도 되돌린다**(원자성).
+
+    구 거동은 회수(ledger.ladder_triggers del)를 마커 기록 前에 해놓고 persist 실패 분기에서 마커만
+    롤백했다 — 브로커 콜은 나가지 않았는데 계획된 하단 rung 만 조용히 증발(부분 적용).
+    """
+    runtime, rt = _fresh_rt(
+        tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="9a1b"
+    )
+    managed = {SYM: _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)}
+    ledger = LoopLedger()
+    trig_key = make_position_key(SYM, "S04_swing_breakout")
+    trigger = LadderTrigger(
+        symbol=SYM, leg1_price=70000.0, leg2_price=69500.0, leg2_qty=30,
+        plan_stop=69000.0, strategy_id="S04_swing_breakout", support_level=69500.0,
+        zone_hi=70000.0, zone_lo=69500.0, trading_date="2026-05-29",
+        run_id=runtime.run_id, created_at_utc=NOW,
+    )
+    ledger.ladder_triggers[trig_key] = trigger
+
+    def _bad_persist() -> None:
+        raise OSError("disk full")
+
+    report = order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger,
+                        now=_FRI_MIDDAY, persist_state=_bad_persist)
+    assert report.pyramid_add_submissions[SYM].reason == "marker_persist_failed"
+    assert SYM not in ledger.pyramid_add_markers
+    # 복원의 증거: 틱 후반 사다리 페이즈가 **이 트리거를 봤다**(복원 안 됐으면 볼 트리거가 없어
+    # ladder_submissions 행 자체가 없다). 그 페이즈의 disarm 은 position state 진행에 따른 별건이다.
+    assert report.ladder_submissions[SYM].action == "reap"
+    assert report.ladder_submissions[SYM].reason == "state_advanced_tp"
+    assert report.ladder_submissions[SYM].qty == trigger.leg2_qty
+
+
+def test_pyramid_reap_is_scoped_to_the_target_setup(tmp_path):
+    """intent.strategy_id 가 비어도 회수는 **대상 포지션의 setup** 으로 한정된다.
+
+    구 거동은 그 경우 같은 심볼의 타 setup 사다리까지 지웠다(공존 setup 은 각자 1R 예산을 가진다).
+    """
+    runtime, rt = _fresh_rt(
+        tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="9c2d"
+    )
+    position = replace(
+        _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0),
+        strategy_id="S04_swing_breakout",
+    )
+    managed = {make_position_key(SYM, "S04_swing_breakout"): position}
+    ledger = LoopLedger()
+    mine = make_position_key(SYM, "S04_swing_breakout")
+    other = make_position_key(SYM, "S05_swing_pullback")
+
+    def _trig(sid: str) -> LadderTrigger:
+        return LadderTrigger(
+            symbol=SYM, leg1_price=70000.0, leg2_price=69500.0, leg2_qty=30,
+            plan_stop=69000.0, strategy_id=sid, support_level=69500.0,
+            zone_hi=70000.0, zone_lo=69500.0, trading_date="2026-05-29",
+            run_id=runtime.run_id, created_at_utc=NOW,
+        )
+
+    ledger.ladder_triggers[mine] = _trig("S04_swing_breakout")
+    other_trigger = _trig("S05_swing_pullback")
+    ledger.ladder_triggers[other] = other_trigger
+    persist = _persist_closure_with_ladder(rt, managed, ledger)
+    report = order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger,
+                        now=_FRI_MIDDAY, persist_state=persist)
+
+    assert report.pyramid_add_submissions[SYM].submitted is True
+    mid = rt.position_store.load()
+    assert mine not in mid.ladder_triggers          # 내 setup leg 만 회수
+    assert mid.ladder_triggers[other] == other_trigger  # 타 setup 계획 보존

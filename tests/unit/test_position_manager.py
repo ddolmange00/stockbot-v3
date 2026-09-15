@@ -616,8 +616,7 @@ class TestForecastTrace:
         p = ManageParams(
             winner_conviction_modulated=False, pyramid_conviction_gated=False,
             reverse_signal_enabled=False, dynamic_tp_enabled=False,
-            promote_to_swing_enabled=False,
-        )
+            )
         res = PositionManager(p).manage(_pos(), _tick(70_500.0))
         assert res.forecast_trace is None
 

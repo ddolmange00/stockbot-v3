@@ -27,8 +27,11 @@ Action / field-population table (the invariants __post_init__ enforces):
   REJECT               | 0     | None      | None        | None
   BLOCK                | 0     | None      | None        | required
 
-ENTER_NOW vs ENTER_SMALL is the RiskScoreTracker dynamic-threshold split
-(risk_score below the rolling percentile -> full size; above -> half size).
+ENTER_NOW vs ENTER_SMALL is the STR-4 starter-tranche split: ENTER_SMALL is emitted when the
+sizer stamped the quantity as the planned first tranche (``SizingResult.capped_by ==
+entry_decider.STARTER_CAPPED_BY``), i.e. a planned ladder's leg1 taken immediately; ENTER_NOW is a
+full-size entry.  (The old RiskScoreTracker rolling-percentile half-size split was removed — it
+halved every entry because ``rr_ratio`` was never wired.)
 BLOCK is a RiskEngine hard block (carries the HardBlockCode value). REJECT is a
 soft no-trade (activation not met, or sizer returned qty==0 for a non-block reason).
 """

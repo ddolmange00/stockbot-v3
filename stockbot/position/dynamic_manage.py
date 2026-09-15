@@ -3,7 +3,6 @@
 설계 SSOT = ``flow_V2/manage/plan.md`` §11-4·§11-7.
 - #6: EXIT lean 이어도 **패자(dead money)만** 전량 청산 — 승자 soft-exit 금지(-0.062R prior).
 - #16/#17: conviction lean 으로 TP 거리·부분비율 변조(arm_r < tp1_r 유지).
-- #20: 수익 단타만 DAY→SWING 승격 제안(손실 전환 금지·red line).
 
 발주 0. 하드 SL·raise-only·1R 무접촉.
 """
@@ -17,7 +16,6 @@ from stockbot.position.exit_forecast import ForecastLean
 __all__ = [
     "DynamicTpLadder",
     "modulate_tp_ladder",
-    "should_promote_to_swing",
     "should_reverse_signal_exit",
 ]
 
@@ -104,34 +102,3 @@ def modulate_tp_ladder(
     if not (math.isfinite(t2) and t2 > 0):
         t2 = float(tp2_r)
     return DynamicTpLadder(tp1_r=t1, tp1_fraction=f1, tp2_r=t2, tp2_fraction=f2)
-
-
-def should_promote_to_swing(
-    *,
-    style_at_entry: str | None,
-    mfe_r: float,
-    lean: ForecastLean,
-    bars_held: int | None,
-    min_mfe_r: float = 1.0,
-    min_bars_held: int = 0,
-    require_add_lean: bool = True,
-    enabled: bool = True,
-) -> bool:
-    """#20 단타→스윙 승격 게이트.
-
-    style DAY(or intraday) ∧ MFE >= thr ∧ (ADD lean if required) ∧ bars_held >= min.
-    손실(mfe < thr)·SWING 이미·style 미상·bars_held None(미배선) → False.
-
-    ``min_bars_held`` 기본 0: 진입일(``bars_held=0``) 당일 승격 허용 — 단타는 EOD 컷이라
-    min>=1 이면 승격이 EOD에 가로채져 불발한다. bars_held 자체는 여전히 필수(None 거부).
-    """
-    if not enabled:
-        return False
-    st = (style_at_entry or "").strip().upper()
-    if st not in ("DAY", "INTRADAY"):
-        return False
-    if not (math.isfinite(mfe_r) and mfe_r >= min_mfe_r):
-        return False
-    if require_add_lean and lean is not ForecastLean.ADD:
-        return False
-    return bars_held is not None and bars_held >= min_bars_held

@@ -185,16 +185,18 @@ def allocator_cap_for_entry(
     base_notional_krw: float,
     equity_krw: float,
     open_risk_krw: float,
-    drawdown_pct_magnitude: float,
     portfolio_risk_budget_pct: float,
 ) -> AllocationCap:
     """C3 배선 어댑터(owner 승인 2026-07-12·AB-0008): 진입 1건의 allocator cap — live/shadow 공용 단일 소스.
 
     ``allocate_portfolio`` (배분 수식 SSOT)를 단일 후보로 소비한다 — 순차 소비(호출부의 후보 순회 +
     R2-b 동일-틱 open_risk grow)가 ranked-priority 예산 소진과 등가이므로 배치 2-pass 사이징 없이
-    같은 수식을 재사용한다. ``drawdown_pct_magnitude`` = **양수 % magnitude**(live order_loop
-    ``cumulative_drawdown_pct``·shadow ``(peak-eq_now)/peak*100`` 규약) — allocate_portfolio 의
-    SIGNED 음수 fraction 으로 여기서 변환한다(부호/단위 footgun 의 단일 차단 지점: +12.0% → -0.12).
+    같은 수식을 재사용한다. **누적 DD 감쇠는 여기서 걸지 않는다**(``signed_drawdown_frac=0.0``):
+    ``STRATEGY.md`` §8 의 DD 규칙은 "DD 8% 초과 → 사이징 0.5x" **하나**이고 그 적용 지점은
+    ``risk_sizer.final_size_multiplier`` 의 dd 축이다. 배분층이 Bridgewater 버킷(0.70/0.50/0.25)을
+    또 곱하면 같은 사실로 한 주문이 두 번 축소된다(DD 9% → 0.5 x 0.7 = 0.35x). 한도 자체의 집행은
+    감쇠가 아니라 차단이며 ``RiskEngine`` 의 ``cumulative_drawdown_limit_pct``(8%) hard block 이
+    소유한다. 배분층은 총 R 예산(heat)만 본다.
     ``portfolio_risk_budget_pct`` = RiskEngine ``portfolio_heat_limit_pct`` 재사용(6% 이중 소스 금지 —
     Allocator=배분[resize]·RiskEngine heat=차단[hard backstop] 층 분리, flow/07 경계).
     ``liquidity_stats`` 는 이 어댑터에서 계속 미전달이다. ADV 참여율 상한의 적용 지점은 **사이저**
@@ -204,13 +206,11 @@ def allocator_cap_for_entry(
     2026-09-07 부터 세션 값은 **공식 체결대금 우선**이고 계보가 official|mixed|proxy 로 각인된다).
     같은 cap 을 여기서 또 걸면 한 주문이 두 번 축소되므로(이중 적용) 배분층은 R/노출 예산만 본다.
     """
-    if not (_finite(drawdown_pct_magnitude) and drawdown_pct_magnitude > 0.0):
-        drawdown_pct_magnitude = 0.0  # at/above peak·비유한 = throttle 1.0(normal) — 기존 gate 규약 동형
     plan = allocate_portfolio(
         equity_krw=equity_krw,
         open_risk_krw=open_risk_krw,
         candidate_risks=[(symbol, base_risk_krw, base_notional_krw)],
-        signed_drawdown_frac=-drawdown_pct_magnitude / 100.0,
+        signed_drawdown_frac=0.0,  # DD 감쇠는 사이저 dd 축 단일 지점(위 docstring)
         portfolio_risk_budget_pct=portfolio_risk_budget_pct,
         shadow_only=False,  # 실적용 cap(라벨) — shadow 런타임도 같은 cap 을 실집행(파리티)
     )

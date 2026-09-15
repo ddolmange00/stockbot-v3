@@ -240,8 +240,7 @@ def _swing_breakout(symbol="000660", playbook="momentum_breakout", **over) -> Sc
 def _store(tmp_path) -> ScenarioQueueStore:
     return ScenarioQueueStore(
         tmp_path / "scenario_queue.json",
-        ttl_hours_by_style={"DAY": 24.0, "SWING": 120.0},
-        default_ttl_hours=24.0, cooldown_hours=24.0, approach_pct=0.01,
+        cooldown_hours=24.0, approach_pct=0.01,
     )
 
 

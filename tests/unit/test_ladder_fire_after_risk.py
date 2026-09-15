@@ -24,14 +24,14 @@ def _cand() -> CandidateItem:
         context_score=80.0,
         intraday_potential_score=70.0,
         swing_context_score=60.0,
-        candidate_types=("INTRADAY_MOMENTUM",),
+        candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(),
-        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
         key_levels=KeyLevels(support=90.0),
         activation_required=(),
         risk_flags=(),
         engine_votes=(),
-        style="DAY",
+        style="SWING",
         scenario_entry=100.0,
         scenario_stop=90.0,
         scenario_target=120.0,
@@ -114,7 +114,7 @@ def test_ladder_risk_block_does_not_call_fire_gate():
         equity_source_stale=False,
         raw_rvol=1.5,
         fire_gate=fire_gate,
-        fire_playbook="INTRADAY_PULLBACK_RETEST",
+        fire_playbook="SWING_PULLBACK_BUY",
     )
     assert sub.submitted is False
     assert "ladder_risk_block" in (sub.reason or "")
@@ -166,9 +166,9 @@ def test_ladder_risk_pass_calls_fire_gate_before_submit(monkeypatch):
         equity_source_stale=False,
         raw_rvol=1.5,
         fire_gate=fire_gate,
-        fire_playbook="INTRADAY_PULLBACK_RETEST",
+        fire_playbook="SWING_PULLBACK_BUY",
     )
-    assert fire_calls == [("005930", "INTRADAY_PULLBACK_RETEST", LEG1)]
+    assert fire_calls == [("005930", "SWING_PULLBACK_BUY", LEG1)]
     assert sub.submitted is False
     assert sub.reason == "scenario_refire_blocked"
     assert submit_called["n"] == 0

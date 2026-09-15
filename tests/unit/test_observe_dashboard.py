@@ -52,9 +52,9 @@ def _cand(
 ) -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=context_score, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         capture_price=capture_price, capture_volume=capture_volume,
@@ -158,16 +158,16 @@ def test_loop_running_true_unblanks_panel():
 
 
 def test_watchlist_stamps_strategy_and_playbook():
-    # D4: 정책축(strategy_id·playbook) 이 후보의 primary playbook 에서 스탬프된다(INTRADAY_ORB → S01_orb).
+    # D4: 정책축(strategy_id·playbook) 이 후보의 primary playbook 에서 스탬프된다(SWING_BREAKOUT → S04_swing_breakout).
     report = _report(
         entry_evals={"A": _eval("A", would_trigger=True)},
         gate_decisions={"A": GateDecision(allowed=True, reasons=())},
         snapshots={"A": _snap("A")},
     )
     row = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS).watchlist[0]
-    assert row.playbook == "INTRADAY_ORB"
-    assert row.strategy_id == "S01_orb"
-    assert WatchlistView.from_dict(row.to_dict()).strategy_id == "S01_orb"  # 왕복 보존
+    assert row.playbook == "SWING_BREAKOUT"
+    assert row.strategy_id == "S04_swing_breakout"
+    assert WatchlistView.from_dict(row.to_dict()).strategy_id == "S04_swing_breakout"  # 왕복 보존
 
 
 def test_watchlist_carries_intent_demote_provenance_roundtrip():

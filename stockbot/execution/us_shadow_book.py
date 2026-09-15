@@ -170,6 +170,8 @@ _MANAGE_FULL_EXIT_REASONS: dict[str, tuple[ExitReason, str]] = {
     "giveback": (ExitReason.GIVEBACK_EXIT, "MANAGE_MARKET_EXIT"),
     "reverse_signal": (ExitReason.SIGNAL_INVALIDATION, "MANAGE_MARKET_EXIT"),
     "time_stop": (ExitReason.TIME_STOP, "TIME_STOP_MARKET_EXIT"),
+    # STR-16 보유 상한(거래일) 초과 — KR ``exit_reason_map`` 과 **같은 어휘**(HOLDING_LIMIT FINAL).
+    "holding_limit": (ExitReason.HOLDING_LIMIT, "HOLDING_LIMIT_MARKET_EXIT"),
 }
 
 #: 부분청산 reason → (원장 tier, leg 키, 체결 조건 라벨). US 가 집행할 수 있는 부분청산은 TP
@@ -189,7 +191,7 @@ _MANAGE_STOP_HIT_REASON = "stop_hit"
 _MANAGE_NON_EXIT_REASONS: frozenset[str] = frozenset({
     "already_exited", "data_unreliable_hold", "hold",
     "breakeven_armed", "structure_lo_raise", "trail_raise",
-    "pyramid_add", "promote_to_swing", "pattern_strategy_remap",
+    "pyramid_add", "pattern_strategy_remap",
 })
 
 #: KR 은 청산으로 내지만 US book 에 집행 leg 이 없는 reason. ``partial_risk_cut``(KR M-9)은
@@ -201,13 +203,12 @@ _MANAGE_UNEXECUTABLE_REASONS: frozenset[str] = frozenset({"partial_risk_cut"})
 def us_manage_params(base: ManageParams) -> ManageParams:
     """US shadow book 이 **집행할 수 있는** 관리 프로파일(주입값 SSOT — 러너·테스트 공용).
 
-    KR 결정 격자를 그대로 쓰되, US book 에 집행 경로가 없는 제안 4종은 파라미터로 원천 차단한다
+    KR 결정 격자를 그대로 쓰되, US book 에 집행 경로가 없는 제안 3종은 파라미터로 원천 차단한다
     (위임 결과가 unsupported 로 떨어지기를 기다리지 않는다):
 
-      - ``pyramid_max_adds=0``            : US book 에 추가 매수 leg 을 체결할 경로가 없다
-      - ``promote_to_swing_enabled=False``: US 포지션에 DAY/SWING style 축이 없다(항상 미상)
-      - ``rescenario_enabled=False``      : 보유 중 패턴 재판정은 KR 일봉/분봉 스냅샷 계약이다
-      - ``strategy_remap_enabled=False``  : US 전략 id 는 KR ``strategy_spec`` 레지스트리에 없다
+      - ``pyramid_max_adds=0``          : US book 에 추가 매수 leg 을 체결할 경로가 없다
+      - ``rescenario_enabled=False``    : 보유 중 패턴 재판정은 KR 일봉/분봉 스냅샷 계약이다
+      - ``strategy_remap_enabled=False``: US 전략 id 는 KR ``strategy_spec`` 레지스트리에 없다
 
     나머지(giveback·reverse_signal·structure_lo raise·trail_defer·dynamic_tp)는 KR 기본 그대로다 —
     목표가 파리티이고, 입력이 없는 축은 스스로 미발화한다(ManageContext None-계약).
@@ -215,7 +216,6 @@ def us_manage_params(base: ManageParams) -> ManageParams:
     return replace(
         base,
         pyramid_max_adds=0,
-        promote_to_swing_enabled=False,
         rescenario_enabled=False,
         strategy_remap_enabled=False,
     )
@@ -1920,7 +1920,7 @@ class UsShadowBook:
                 # INITIAL_RISK 를 벗어나지 않는 raise(구조 raise 등)에서 leg 을 남겨 두었다.
                 self._reap_pending_under_stop(pos, report)
             return raised
-        # ADD / PROMOTE_TO_SWING / RESCENARIO — US book 에 집행 경로가 없다. us_manage_params 가
+        # ADD / RESCENARIO — US book 에 집행 경로가 없다. us_manage_params 가
         # 파라미터로 원천 차단하므로 여기 도달 = 프로파일 오조립이다(조용히 홀드하지 않는다).
         log.warning(
             "us_manage_action_unsupported symbol=%s action=%s reason=%s",

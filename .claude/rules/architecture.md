@@ -11,8 +11,7 @@
 | dashboard | `stockbot.surface.dashboard.app` | 웹 표시(export 직독) | 무키 | (read-only) |
 | EOD 스크립트 | run_daily_digest·run_eod_verdict·run_eod_cohort·run_retention (launchd) | 측정·정리 배치 | 읽기 위주 | 각 스크립트 |
 
-- 구 "스캐너 프로세스에 계좌키 금지" 프로세스-분리 방화벽은 **폐지**(D1). 실거래 안전 = trade 프로세스 안
-  4중 방어가 전담: ①발주 게이트(prod ∧ ENABLE_TRADING ∧ CONFIRM_LIVE_TRADING 3중, 기본 잠김) ②kill_switch
+- 실거래 안전 = trade 프로세스 안 4중 방어가 전담(프로세스-분리 방화벽 없음, D1): ①발주 게이트(prod ∧ ENABLE_TRADING ∧ CONFIRM_LIVE_TRADING 3중, 기본 잠김) ②kill_switch
   ③risk 단일 초크포인트 ④발주 유일 지점 1곳(stockbot/execution).
 - **표면 경계**: 표면→코어 = 요청 마커 파일(`stockbot.surface.surface_requests` — /scan refresh·/watch_add·
   /watch_remove)만. 코어→표면 = export 스냅샷(`stockbot.surface.surface_export` → data/observe)만.
@@ -36,7 +35,7 @@ Universe → DataQualityGate → LiquidityFilter → CheapScoutEngines
 
 점수 통합: 전체 평균 금지 → Family별 대표 점수 (liquidity/volume/trend/level/event/regime/risk/playbook)
 후보 표시 = **2단 라벨**(①스캔 전략 ②유력 진입 전략 — 스캔→진입 정합 매트릭스 `stockbot/strategies/matrix.py` 단일 SSOT, D3).
-LLM 엔진: scout_score 충분한 상위 후보에만 적용 (전체 종목 금지)
+LLM 엔진: 스캔·선정에 없음(BP-8)
 
 ## 진입 상태 흐름 (stockbot/entry — 권위 원장 = 시나리오 큐 stockbot/scenario, S4/S5)
 
@@ -56,11 +55,10 @@ Soft penalty (차단 아님): RSI 과열 / MTF 부족 / volume 미달 / sector �
 
 Ollama = Advisor. 최종 주문권자 아님.
 
-허용: 뉴스/이벤트 해석 / ADD_PARTIAL veto / EXTEND/PROMOTE_TO_SWING 검토 / 설명문 생성
+허용: 공시·뉴스 해석 → 보유 포지션 가중치(`ManageContext` 해석 축) / 데스크 해설 표시 (PLAN BP-8·STR-18)
 금지: 최종 BUY/SELL / hard SL 무시 / RiskEngine override / 충동적(무계획) 물타기 승인 / 데이터 stale 상태 주문 승인
 
-실행 흐름:
-PositionManager proposed_action → RiskEngine hard check → OllamaAdvisor review → PolicyArbiter final_action → Executor
+실행 흐름: PositionManager → RiskEngine hard check → Executor (LLM 은 ManageContext 입력 축으로만)
 
 LLM 출력: 반드시 JSON schema 검증. illegal action → 무시 + 로그만.
 
@@ -72,7 +70,7 @@ LLM 출력: 반드시 JSON schema 검증. illegal action → 무시 + 로그만.
 4. 물타기 = **계획된 사다리(사전 계획 2차 진입)만 허용** — 충동적(무계획) 물타기 금지. anti-martingale 불변
 5. 불타기(수익 중 증량) 허용 — 계획·리스크 예산 내에서
 6. 손절 기준 = 차트 구조(멀티TF S/R·패턴·이평) 기반 사전 계획 + 보유 중 동적 수정(선제 손절·2차 앞당김 가능, SL 내리기는 불가)
-7. 손실 단타 → 스윙 전환 금지 · 수익 단타 잔량만 EXTEND/PROMOTE_TO_SWING 가능
+7. 단타 슬리브 없음(STR-3 삭제) · 승격은 SWING → ACCUMULATE 만(`STRATEGY.md` §7-3), 손실 중 승격·강등 금지
 
 ## 의존성 방향 (단방향)
 
@@ -87,14 +85,9 @@ stockbot/surface/{dashboard,discord,telegram}   data/ 4계층 (state·ledger·le
    learning 판독층만 소비, 실행 로직 금지)
 ```
 
-- `data/inbox/`(2026-08-05 신설)는 위 4계층과 **성격이 다른 입력 자리**다: 4계층은 전부 봇 산출물이고
-  인박스는 **owner 가 넣은 원본 자산**(증권사 리포트 PDF)이라 봇이 지우지 않는다(처리 후
-  `processed/` 이동만). 파생 산출물은 계속 4계층(`data/observe/broker_reports/`)에 쓴다 —
-  경로 SSOT 는 동일하게 `stockbot/shared/paths.py`.
+- `data/inbox/` = owner 가 넣은 원본 자산(리포트 PDF) — 봇은 지우지 않고 `processed/` 로만 옮긴다. 파생물은 4계층에.
 - 코어 ↛ stockbot.surface.discord (러너는 headless 가동 가능해야 함).
 - surface ↛ stockbot.{execution,risk,app.runtime,app.runner,app.scan.scan_runner} (무주문능력 floor).
 - US 코드(`stockbot/markets/us`, `us_*` 모듈) ↛ `stockbot.markets.kr.kr_tick`·`cost_model`·`stockbot.surface`
   (`tests/unit/test_us_layer_boundary.py`).
-- "기저 의존 0"의 정확한 의미 = **프로젝트-내 상위 레이어 비의존**(stockbot/shared는 코어·표면을 절대
-  import하지 않음). third-party 라이브러리는 허용 — read-only KIS 스택(`stockbot/shared/kis/`)이 httpx에
-  의존해도 규칙 위반이 아니다.
+- "기저 의존 0" = `stockbot/shared` 가 프로젝트 상위 레이어를 import 하지 않는다는 뜻(third-party 는 허용).

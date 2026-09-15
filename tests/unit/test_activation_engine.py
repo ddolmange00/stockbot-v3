@@ -34,7 +34,7 @@ def _rvol(tmp_path: Path, params: RvolBandParams | None = None) -> RvolBandClass
 def _ctx(**kw) -> ActivationContext:
     base = {
         "symbol": "005930",
-        "candidate_type": "INTRADAY_MOMENTUM",
+        "candidate_type": "SWING_BREAKOUT",
         "activation_required": ("rvol_confirm",),
         "raw_rvol": 2.0,
         "signals": {},
@@ -74,9 +74,9 @@ def test_soft_zone_passes_when_corroboration_passes(tmp_path: Path):
     eng = ActivationEngine(
         _rvol(tmp_path),
         conditions={"orb_hold": _FixedCondition("orb_hold", ConditionOutcome.PASS)},
-        corroboration_map={"INTRADAY_ORB": "orb_hold"},
+        corroboration_map={"SWING_BREAKOUT": "orb_hold"},
     )
-    res = eng.evaluate(_ctx(candidate_type="INTRADAY_ORB", raw_rvol=1.3))  # 1.2..1.5 SOFT
+    res = eng.evaluate(_ctx(candidate_type="SWING_BREAKOUT", raw_rvol=1.3))  # 1.2..1.5 SOFT
     assert res.rvol_band == "rvol_soft_zone"
     assert res.outcomes["rvol_confirm"] is ConditionOutcome.PASS
     assert res.state is ActivationState.ACTIVATED
@@ -86,9 +86,9 @@ def test_soft_zone_fails_when_corroboration_fails(tmp_path: Path):
     eng = ActivationEngine(
         _rvol(tmp_path),
         conditions={"orb_hold": _FixedCondition("orb_hold", ConditionOutcome.FAIL)},
-        corroboration_map={"INTRADAY_ORB": "orb_hold"},
+        corroboration_map={"SWING_BREAKOUT": "orb_hold"},
     )
-    res = eng.evaluate(_ctx(candidate_type="INTRADAY_ORB", raw_rvol=1.3))
+    res = eng.evaluate(_ctx(candidate_type="SWING_BREAKOUT", raw_rvol=1.3))
     assert res.outcomes["rvol_confirm"] is ConditionOutcome.FAIL
     assert res.state is ActivationState.ACTIVATION_PENDING
 
@@ -105,9 +105,9 @@ def test_soft_zone_corroboration_condition_not_wired_is_na_then_fail(tmp_path: P
     eng = ActivationEngine(
         _rvol(tmp_path),
         conditions={},
-        corroboration_map={"INTRADAY_ORB": "orb_hold"},
+        corroboration_map={"SWING_BREAKOUT": "orb_hold"},
     )
-    res = eng.evaluate(_ctx(candidate_type="INTRADAY_ORB", raw_rvol=1.3))
+    res = eng.evaluate(_ctx(candidate_type="SWING_BREAKOUT", raw_rvol=1.3))
     assert res.outcomes["rvol_confirm"] is ConditionOutcome.FAIL
 
 

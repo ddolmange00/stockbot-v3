@@ -33,7 +33,7 @@ FAIL = ConditionOutcome.FAIL
 NA = ConditionOutcome.NA
 
 
-def _ctx(signals: dict, *, tier: str = "large", candidate_type: str = "INTRADAY_MOMENTUM") -> ActivationContext:
+def _ctx(signals: dict, *, tier: str = "large", candidate_type: str = "SWING_BREAKOUT") -> ActivationContext:
     return ActivationContext(
         symbol="005930",
         candidate_type=candidate_type,
@@ -127,7 +127,7 @@ class TestSectorAlignment:
 # --------------------------------------------------------------------------- #
 
 class TestLevelRespect:
-    # pullback/other type (default INTRADAY_MOMENTUM is not a breakout type) -> support first.
+    # pullback/other type (default SWING_BREAKOUT is not a breakout type) -> support first.
     def test_support_held_within_tolerance_passes(self):
         # 1% tolerance: support 100 -> floor 99.
         assert LevelRespect(P).evaluate(_ctx({"price": 99.5, "support": 100.0})) is PASS
@@ -317,7 +317,7 @@ def test_built_conditions_integrate_with_engine(tmp_path):
     )
     ctx = ActivationContext(
         symbol="005930",
-        candidate_type="INTRADAY_MOMENTUM",
+        candidate_type="SWING_BREAKOUT",
         activation_required=("rvol_confirm", "spread_ok", "vwap_control"),
         raw_rvol=2.0,  # CONFIRMED
         signals={"spread_bps": 20.0, "price": 105.0, "vwap": 100.0},

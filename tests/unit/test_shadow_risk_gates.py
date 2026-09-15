@@ -41,9 +41,9 @@ def _cand(
 ) -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
         activation_required=("rvol_confirm",), risk_flags=risk_flags, engine_votes=(),
         market_cap_krw=market_cap_krw,
@@ -63,7 +63,6 @@ def _gated_book(tmp_path, **kw) -> ShadowBook:
     stop 3.47%)는 손절폭 상한(DAY 3%)에 걸리므로, 그 게이트를 넓게(0.49) 열어 검사 대상 게이트만
     발화하게 한다(손절폭 게이트 자체는 test_shadow_stop_width.py 가 별도 검증)."""
     kw.setdefault("session_date", market_trading_date("KR", _NOW))
-    kw.setdefault("max_stop_pct_day", 0.49)
     kw.setdefault("max_stop_pct_swing", 0.49)
     # R1(2026-07-19): 이 파일은 자본-보존 한도의 **enforce 수학**을 검증(차단식·앵커·peak) — 기본
     # 모드는 record(측정 전환·TestCapitalHaltRecordMode 커버)라 여기선 enforce 를 명시 주입.
@@ -271,9 +270,9 @@ def test_low_liquidity_flag_rejects_plan_entry(tmp_path):
     book = _gated_book(tmp_path)
     cand = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
         key_levels=KeyLevels(
             orb_high=72000.0, support=70000.0, resistance=80000.0,
             support_zone_lo=70000.0, support_zone_hi=71000.0,

@@ -94,7 +94,7 @@ def test_non_finite_and_bool_inputs_return_none():
 def _classified(bar: BarData) -> ClassifiedCandidate:
     scout = ScoutResult(symbol=bar.symbol, bar=bar, scout_score=50.0,
                         rvol_score=50.0, level_proximity_score=50.0)
-    return ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM"])
+    return ClassifiedCandidate(scout=scout, candidate_types=["SWING_BREAKOUT"])
 
 
 def test_engine_strong_close_tags_no_score():

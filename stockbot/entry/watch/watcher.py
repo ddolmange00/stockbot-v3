@@ -62,10 +62,10 @@ _TAG_SECTOR_LAGGING = "SECTOR_LAGGING"
 # 구동한다(신규 시맨틱 발명 0 — trigger_ref 소스만 좌표로 주입). VWAP_RECLAIM_WAIT 는 의도적으로 부재:
 # reclaim 은 라이브 vwap 소스 체인(snapshot.vwap)이 필요해 고정 좌표로 대체 불가 → 기존 경로 위임(_SCENARIO_
 # DEFER). IMMEDIATE 는 breakout 기하 재사용(scenario_entry 를 피벗으로 — chase 캡·lunch 게이트 그대로 적용) —
-# 생산 경로 = SCREENER_DAY_SCALP_VOLATILITY(matrix seed, A2)로 **도달 가능**(inert 아님 — safety-audit S3 정정).
+# 생산 경로 = ``strategies/matrix.py`` 의 IMMEDIATE seed(스윙 검색식 행)로 도달 가능(inert 아님).
 # RETEST_WAIT = pullback 매핑(v1): 리테스트 진입은 "돌파 레벨로 되돌아와 홀드"를 기다려 그 레벨에 지정가 —
-# 기하적으로 pullback-to-anchor 다(breakout 매핑은 INTRADAY_PULLBACK_RETEST 류의 지지 대기(지정가)를 시장가
-# 추격으로 뒤집는 오분류 — safety-audit S2 적발·정정). 돌파 관측→재무장 2-phase 는 C1c. 라벨 부재/미매핑/
+# 기하적으로 pullback-to-anchor 다(breakout 매핑은 지지 대기(지정가)를 시장가 추격으로 뒤집는 오분류
+# — safety-audit S2 적발·정정). 돌파 관측→재무장 2-phase 는 C1c. 라벨 부재/미매핑/
 # 좌표 무효 → 시나리오 브랜치 skip = 현행 _PLAYBOOK_SPEC byte-보존(파리티 계약, 불변식 3).
 _SCENARIO_ARCHETYPE: dict[str, Archetype] = {
     EntryStrategyLabel.SUPPORT_WAIT.value: _PULLBACK,
@@ -203,7 +203,7 @@ class WatcherParams:
     # S0D X-2 (chase-cap R:R 정규화, research/03 E3 §3): breakout-family IMMEDIATE 발화 틱에, 현재가로
     # 진입한다면의 R:R = (scenario_target - price)/(price - scenario_stop) 이 이 값 미만이면 IMMEDIATE
     # 금지 → 기존 QUEUE(리테스트) 강등. % chase cap 과 병존(둘 중 더 보수적인 쪽 우선). prior 2.0 =
-    # E3 최소 R:R 합의(DAY). ⚠️ T-3 MIN_RR_DAY 와 같은 prior 이나 별개 축: chase 는 발화-틱 즉시진입
+    # E3 최소 R:R 합의. ⚠️ T-3 ``MIN_RR_SWING`` 과 별개 축: chase 는 발화-틱 즉시진입
     # 판정(강등, 소프트), T-3 은 제출 게이트(hard block). target/stop None = R:R 판정 면제(% cap 만·
     # 트레일 모드 후보 허용·fail-open). shadow forward 로 조정(prior-first).
     chase_min_rr: float = 2.0

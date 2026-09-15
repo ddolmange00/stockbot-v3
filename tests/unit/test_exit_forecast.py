@@ -200,11 +200,8 @@ def test_anticipatory_partial_streak_is_progressive():
     assert fc_f.thesis_bias < fc_h.thesis_bias <= 0.0
 
 
-def test_close_confirm_break_slams_exit():
-    ctx = _ctx(70_500.0, close_confirm_break=True)
-    fc = compute_exit_forecast(_pos(structure_lo=None), ctx)
-    assert fc.thesis_bias <= -2.0
-    assert fc.lean is ForecastLean.EXIT
+# STR-3(2026-09-15): ``ManageContext.close_confirm_break`` forecast 축은 생산자 0(종가확정 이탈은
+# book-level sweep ``consider_close_confirm_break`` 가 직접 청산) 이라 삭제됐다 — 그 축 테스트도 함께.
 
 
 def test_time_dead_money_bias_without_forcing_exit_alone():

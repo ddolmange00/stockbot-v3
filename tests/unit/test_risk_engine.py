@@ -257,7 +257,8 @@ def test_hard_block_rr_below_min():
 def test_hard_block_rr_below_min_breakout_open_upside_exempt():
     # M-F2: 돌파(open_upside·enforce_min_rr=False) 진입은 낮은 rr_ratio 여도 절대 floor 면제 —
     # _chk_min_rr 과 동일 정합(후일 rr_ratio 배선 시 이중차단 방지·§3-J latent 봉인).
-    result = ENGINE.evaluate(_ctx(strategy_id="S01_orb"), _portfolio(), rr_ratio=1.0)
+    result = ENGINE.evaluate(
+        _ctx(strategy_id="S04_swing_breakout"), _portfolio(), rr_ratio=1.0)
     assert result.hard_block != HardBlockCode.RR_BELOW_ABSOLUTE_MIN
 
 

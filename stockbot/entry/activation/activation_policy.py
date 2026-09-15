@@ -3,12 +3,12 @@
 문제(검증): candidate의 `activation_required`(candidate.v1, 트레이더 진입 게이트)는 specialist
 vote들의 activation_conditions 합집합이다(candidate_ranker). 그런데 daily-structure 디텍터가
 패턴을 DETECT할 때만 level_respect/rvol_confirm을 붙이므로, **패턴 미검출 candidate**(scout/
-regime/liquidity만 통과)는 candidate_type이 INTRADAY_MOMENTUM이어도 rvol_confirm 없이 진입
+regime/liquidity만 통과)는 candidate_type이 SWING_BREAKOUT이어도 rvol_confirm 없이 진입
 가능했다(activation_engine: required 전부 PASS여야 ACTIVATED → 비면 거래량 확인 없이 진입).
 
 해결: candidate의 candidate_type/playbook archetype에 맞는 **baseline activation 조건**을
 정책으로 보장한다. ⚠️**rvol_confirm을 전 후보에 강제하지 않는다**(Codex 설계): 거래량 확장
-자체가 thesis인 archetype(ORB/momentum/breakout/event continuation)에만 요구하고,
+자체가 thesis인 archetype(breakout/event continuation)에만 요구하고,
 mean-reversion(pullback/oversold→SWING_PULLBACK_BUY/gapdown reclaim→EVENT_GAP_FILL)에는
 요구하지 않는다 — 조용히 흡수되며 성립하는 좋은 평균회귀 후보를 live RVOL 게이트로 죽이지
 않기 위함(rvol_band.py도 setup별 RVOL 구조 차이를 명시). 책임경계 A: activation_required는
@@ -48,9 +48,6 @@ class ActivationPolicy:
     universal: tuple[str, ...] = ("spread_ok",)  # 미시구조 GARBAGE 필터만; 시장추세는 게이트 아님(소프트 가중치)
     by_candidate_type: dict[str, tuple[str, ...]] = field(default_factory=lambda: {
         # 참여도/거래량이 thesis인 type → rvol_confirm 요구.
-        "INTRADAY_MOMENTUM": ("rvol_confirm", "vwap_control"),
-        "INTRADAY_ORB": ("orb_hold", "rvol_confirm"),
-        "INTRADAY_VWAP": ("vwap_control",),
         "SWING_BREAKOUT": ("level_respect", "rvol_confirm"),
         # mean-reversion → rvol_confirm 금지(조용한 흡수형 보존).
         "SWING_PULLBACK": ("level_respect",),

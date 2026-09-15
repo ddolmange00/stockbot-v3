@@ -104,7 +104,6 @@ def test_time_stop_dead_money_at_stall_bars():
         winner_conviction_modulated=False,
         reverse_signal_enabled=False,
         dynamic_tp_enabled=False,
-        promote_to_swing_enabled=False,
         pyramid_conviction_gated=False,
         rescenario_enabled=False,  # day_low 구조 재작성 격리(time_stop only)
     )

@@ -161,3 +161,89 @@ class UsTradingCalendar:
                 out.append(cur)
             cur += timedelta(days=1)
         return out
+
+
+# ── 거래일 축(STR-16, 2026-09-15) — KR 형제 ``stockbot.markets.kr.calendar.kr_calendar`` 와 동형 ──
+# 시나리오 TTL·보유 상한·time-stop 을 달력시간이 아니라 **거래일**로 세는 축의 US 쪽 SSOT.
+# ⚠️ 이름 주의: 아래 모듈 함수 ``trading_days_between`` 은 **개수(int)** 를 내고,
+# :meth:`UsTradingCalendar.trading_days_between` 은 **날짜 목록(list[date])** 을 낸다. 둘은 다른
+# 계약이다 — 목록 메서드는 백필/히스토리 스토어가 세션을 열거하는 데 쓰고, 이 모듈 함수는 관리층
+# (``ManageContext.trading_days_held``)·큐 TTL 이 "몇 거래일 지났나"를 묻는 데 쓴다. 이름이 겹치는
+# 것은 STR-16 계약이 지정한 함수명이 ``trading_days_between`` 이기 때문이다(lead 지정).
+US_MARKET = "US"
+
+#: ``add_trading_days`` 의 달력일 스캔 상한(KR 형제와 동일 의미·동일 값).
+_MAX_CALENDAR_SCAN_DAYS = 400
+
+_SHARED_US_CALENDAR = UsTradingCalendar()
+
+
+def _assert_us_market(market: str) -> None:
+    if not isinstance(market, str) or market.strip().upper() != US_MARKET:
+        raise ValueError(
+            f"us_calendar.trading_days_between: market must be {US_MARKET!r}, got {market!r} "
+            "(KR 은 stockbot.markets.kr.calendar.kr_calendar 의 동명 함수를 쓴다)"
+        )
+
+
+def _parse_iso_date(value: str) -> date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def trading_days_between(market: str, start_date: str, end_date: str) -> int | None:
+    """``start_date`` **다음** 거래일부터 ``end_date`` 까지의 NYSE 거래일 수 (휴장일 건너뜀).
+
+    계약은 KR 형제(:func:`stockbot.markets.kr.calendar.kr_calendar.trading_days_between`)와 동일:
+    start 는 세지 않고(진입 당일 = 보유 0 거래일), end 가 거래일이면 센다. ``market`` 은 ``"US"`` 만.
+
+    US 캘린더는 규칙 계산이라 well-formed 날짜에는 항상 판정이 있다 — 그래서 실무상 ``None`` 은
+    나오지 않지만, KR 과 **같은 반환 계약**(미상 = None)을 유지해 호출부가 시장별로 갈리지 않게 한다.
+    반환 타입에 ``None`` 을 남기는 것이 시장 분기를 지우는 쪽이다.
+
+    ``end_date < start_date`` 는 ``ValueError``(KR 형제와 동일 — 진입 이전 보유 불가).
+    """
+    _assert_us_market(market)
+    start = _parse_iso_date(start_date)
+    end = _parse_iso_date(end_date)
+    if start is None or end is None:
+        raise ValueError(
+            f"trading_days_between: dates must be YYYY-MM-DD "
+            f"(start={start_date!r}, end={end_date!r})"
+        )
+    if end < start:
+        raise ValueError(
+            f"trading_days_between: end_date {end_date!r} precedes start_date {start_date!r}"
+        )
+    count = 0
+    cursor = start + timedelta(days=1)
+    while cursor <= end:
+        if _SHARED_US_CALENDAR.is_trading_day(cursor):
+            count += 1
+        cursor += timedelta(days=1)
+    return count
+
+
+def add_trading_days(market: str, start_date: str, days: int) -> str | None:
+    """``start_date`` 에서 NYSE 거래일 ``days`` 개를 더한 날짜(``YYYY-MM-DD``). KR 형제와 동형."""
+    _assert_us_market(market)
+    start = _parse_iso_date(start_date)
+    if start is None:
+        raise ValueError(f"add_trading_days: start_date must be YYYY-MM-DD (got {start_date!r})")
+    if not isinstance(days, int) or isinstance(days, bool):
+        raise ValueError(f"add_trading_days: days must be an int (got {days!r})")
+    if days <= 0:
+        return start.isoformat()
+    remaining = days
+    cursor = start
+    for _ in range(_MAX_CALENDAR_SCAN_DAYS):
+        cursor += timedelta(days=1)
+        if _SHARED_US_CALENDAR.is_trading_day(cursor):
+            remaining -= 1
+            if remaining == 0:
+                return cursor.isoformat()
+    return None

@@ -61,7 +61,6 @@ from stockbot.position.close_confirm_break import (
     CloseConfirmParams,
     close_confirm_window_due,
 )
-from stockbot.position.eod_flatten import EodFlattenParams, eod_flatten_due
 from stockbot.position.keys import (
     make_position_key,
     split_position_key,
@@ -86,6 +85,7 @@ from stockbot.position.news_invalidation import (
 )
 from stockbot.position.position_manager import PositionManager
 from stockbot.position.stop_manager import pyramid_new_stop
+from stockbot.position.time_stop import resolve_trading_days_held
 from stockbot.risk.portfolio_allocator import allocator_cap_for_entry
 from stockbot.risk.portfolio_gates import (
     cumulative_drawdown_breached,
@@ -158,7 +158,6 @@ from stockbot.shared.utils.time_utils import (
 )
 from stockbot.strategies.entry_gate import resolve_entry_gate
 from stockbot.strategies.strategy_spec import (
-    eod_flatten_enabled,
     resolve_strategy,
     select_primary_playbook,
     setup_playbook_for_strategy,
@@ -703,11 +702,8 @@ class ShadowBook:
         max_positions: int | None = None,
         max_snapshot_age_sec: float | None = None,
         age_now_fn: Callable[[], datetime] | None = None,
-        max_stop_pct_day: float | None = None,
         max_stop_pct_swing: float | None = None,
-        min_rr_day: float | None = None,
         min_rr_swing: float | None = None,
-        eod_flatten_params: EodFlattenParams | None = None,
         anticipatory_params: AnticipatoryParams | None = None,
         news_invalidation_params: NewsInvalidationParams | None = None,
         ladder_params: LadderParams | None = None,
@@ -800,8 +796,6 @@ class ShadowBook:
             raise ValueError(f"stale_proximity_r must be finite > 0, got {stale_proximity_r!r}")
         self._unpriced_grace_sec = float(unpriced_grace_sec)
         self._stale_proximity_r = float(stale_proximity_r)
-        # S01-Q2: 단타 전략 장마감 강제청산 컷오프(15:19). None=기본. observe main 이 env EOD_FLATTEN_HHMM 주입.
-        self._eod_params = eod_flatten_params or EodFlattenParams()
         # S0D-D1: 선제 손절 게이트 임계(confirm_polls/rvol_min/enabled). observe main 이 env 주입.
         self._anticipatory_params = anticipatory_params or AnticipatoryParams()
         # S0D M-6: 보유 중 DART 악재공시 즉시청산 게이트(enabled/malaise_categories/require_block_grade).
@@ -901,17 +895,13 @@ class ShadowBook:
             )
         self._max_snapshot_age_sec = max_snapshot_age_sec
         self._age_now_fn: Callable[[], datetime] = age_now_fn if age_now_fn is not None else utc_now
-        # S0D Phase0 P0-4 미러(RiskEngine._chk_stop_width): 손절폭 상한(sleeve 별 fraction). None=RiskParams
-        # default(단일 소스). observe main() 이 order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING) 주입.
-        self._max_stop_pct_day = (
-            _rp.max_stop_pct_day if max_stop_pct_day is None else float(max_stop_pct_day)
-        )
+        # S0D Phase0 P0-4 미러(RiskEngine._chk_stop_width): 손절폭 상한(fraction). None=RiskParams
+        # default(단일 소스). observe main() 이 order_loop 과 SAME env(MAX_STOP_PCT_SWING) 주입.
         self._max_stop_pct_swing = (
             _rp.max_stop_pct_swing if max_stop_pct_swing is None else float(max_stop_pct_swing)
         )
-        # S0D Phase2 T-3 미러(RiskEngine._chk_min_rr): sleeve 최소 R:R. None=RiskParams default(단일
-        # 소스). observe main() 이 order_loop 과 SAME env(MIN_RR_DAY/MIN_RR_SWING) 주입.
-        self._min_rr_day = _rp.min_rr_day if min_rr_day is None else float(min_rr_day)
+        # S0D Phase2 T-3 미러(RiskEngine._chk_min_rr): 최소 R:R. None=RiskParams default(단일
+        # 소스). observe main() 이 order_loop 과 SAME env(MIN_RR_SWING) 주입.
         self._min_rr_swing = _rp.min_rr_swing if min_rr_swing is None else float(min_rr_swing)
         for _name, _val in (
             ("daily_loss_limit_pct", self._daily_loss_limit_pct),
@@ -923,14 +913,12 @@ class ShadowBook:
                 raise ValueError(f"{_name} must be finite > 0, got {_val!r}")
         # 손절폭 상한은 (0, 0.5) fraction(RiskParams.__post_init__ 와 동일 규약).
         for _name, _val in (
-            ("max_stop_pct_day", self._max_stop_pct_day),
             ("max_stop_pct_swing", self._max_stop_pct_swing),
         ):
             if not (math.isfinite(_val) and 0.0 < _val < 0.5):
                 raise ValueError(f"{_name} must be finite in (0, 0.5), got {_val!r}")
         # T-3 최소 R:R 은 (0, 20)(RiskParams.__post_init__ 와 동일 규약).
         for _name, _val in (
-            ("min_rr_day", self._min_rr_day),
             ("min_rr_swing", self._min_rr_swing),
         ):
             if not (math.isfinite(_val) and 0.0 < _val < 20.0):
@@ -1065,12 +1053,11 @@ class ShadowBook:
         경로이므로 hard REJECT 하지 않는다 — 호출부는 로그만. 넓은 stop → sizer 1R qty↓.
         미초과·판정불가 → None."""
         if stop_width_breached(
-            entry_price, stop_price, style=style,
-            day_cap_frac=self._max_stop_pct_day, swing_cap_frac=self._max_stop_pct_swing,
+            entry_price, stop_price, cap_frac=self._max_stop_pct_swing,
         ):
-            cap = self._max_stop_pct_swing if style == "SWING" else self._max_stop_pct_day
+            cap = self._max_stop_pct_swing
             stop_pct = (entry_price - stop_price) / entry_price
-            return f"stop_wide {stop_pct * 100:.2f}% > {cap * 100:.2f}% (style={style or 'DAY-default'})"
+            return f"stop_wide {stop_pct * 100:.2f}% > {cap * 100:.2f}%"
         return None
 
     def _min_rr_blocked(
@@ -1078,7 +1065,7 @@ class ShadowBook:
         target_price: float | None, style: str | None,
         candidate: CandidateItem | None = None,
     ) -> str | None:
-        """S0D Phase2 T-3 미러(RiskEngine._chk_min_rr): sleeve 최소 R:R 미달 시 진입 REJECT 사유.
+        """S0D Phase2 T-3 미러(RiskEngine._chk_min_rr): 최소 R:R 미달 시 진입 REJECT 사유.
 
         판정식은 order_loop RiskEngine 과 공통(``portfolio_gates.rr_too_low``·단일 소스). target=None
         (트레일 모드)·무효 stop/target · EntryGateProfile.enforce_min_rr=False(돌파 open upside) 는
@@ -1086,13 +1073,12 @@ class ShadowBook:
         candidate persisted scenario_target 그대로. 미달·판정불가면 None(진입 허용)."""
         gate = resolve_entry_gate(candidate=candidate, style=style)
         if rr_too_low(
-            entry_price, stop_price, target_price, style=style,
-            min_rr_day=self._min_rr_day, min_rr_swing=self._min_rr_swing,
-            enforce=gate.enforce_min_rr,
+            entry_price, stop_price, target_price,
+            min_rr=self._min_rr_swing, enforce=gate.enforce_min_rr,
         ):
-            cap = self._min_rr_swing if style == "SWING" else self._min_rr_day
+            cap = self._min_rr_swing
             rr = (target_price - entry_price) / (entry_price - stop_price)
-            return f"rr_too_low {rr:.2f} < {cap:.2f} (style={style or 'DAY-default'})"
+            return f"rr_too_low {rr:.2f} < {cap:.2f}"
         return None
 
     def _core_committed_krw(self) -> tuple[float, str | None]:
@@ -1174,39 +1160,31 @@ class ShadowBook:
             return DEFAULT_MAX_PARTICIPATION_PCT
         return self._sizer.params.max_participation_pct
 
-    def _allocator_inputs(self) -> tuple[float, float, float] | None:
-        """C3 allocator 미러 입력(read-only — 게이트와 달리 peak/anchor 무변이): (eq_now, open_risk_krw,
-        dd_pct_magnitude). equity 기반 없음(sizer-less legacy·비유한) → None = allocator inert(게이트
-        inert 규약 동형·날조 금지). dd = 게이트와 같은 MTM 규약((peak-eq_now)/peak*100·eq_now>=peak → 0).
-        peak HWM 상승 반영은 게이트(_entry_risk_gate_blocked) 소관 — 진입 평가 패스마다 게이트가 항상
-        같이 돌므로 여기선 읽기만(이중 mutation 금지)."""
+    def _allocator_inputs(self) -> tuple[float, float] | None:
+        """C3 allocator 미러 입력(read-only — 게이트와 달리 peak/anchor 무변이): (eq_now, open_risk_krw).
+        equity 기반 없음(sizer-less legacy·비유한) → None = allocator inert(게이트 inert 규약 동형·
+        날조 금지). 누적 DD 는 배분층 입력이 아니다 — DD 감쇠는 사이저 dd 축 하나이고 한도 집행은
+        게이트(cumulative_drawdown_breached) 하나다(``portfolio_allocator.allocator_cap_for_entry``)."""
         eq_base = self._nominal_equity
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None
         eq_now = eq_base + self._realized_net_total_krw + self._unrealized_mark_krw()
         if not (math.isfinite(eq_now) and eq_now > 0):
             return None
-        peak = self._peak_equity_krw
-        dd_pct = (
-            (peak - eq_now) / peak * 100.0
-            if peak is not None and math.isfinite(peak) and peak > 0 and eq_now < peak
-            else 0.0
-        )
-        return eq_now, self._open_risk_committed_krw(), dd_pct
+        return eq_now, self._open_risk_committed_krw()
 
     def _allocator_capped_ladder_budget(self, symbol: str) -> float | None:
         """C3(owner 승인 2026-07-12): 사다리 총 budget 의 allocator cap — live
-        ``_build_ladder_for_candidate`` 동형 미러(같은 어댑터·같은 6% heat SSOT·drawdown throttle).
+        ``_build_ladder_for_candidate`` 동형 미러(같은 어댑터·같은 6% heat SSOT).
         None = 예산 소진(사다리 미생성). equity 기반 없음(inert) = 원 budget 그대로(구거동)."""
         budget = self._risk_budget_krw
         _ai = self._allocator_inputs()
         if _ai is None:
             return budget
-        eq_now, open_risk, dd_pct = _ai
+        eq_now, open_risk = _ai
         cap = allocator_cap_for_entry(
             symbol=symbol, base_risk_krw=budget, base_notional_krw=0.0,
             equity_krw=eq_now, open_risk_krw=open_risk,
-            drawdown_pct_magnitude=dd_pct,
             portfolio_risk_budget_pct=self._portfolio_heat_limit_pct,
         )
         if cap.cap_risk_krw <= 0.0:
@@ -1250,6 +1228,26 @@ class ShadowBook:
                 extra={"kind": kind, "value_pct": value_pct, "limit_pct": limit_pct},
             )
         return None
+
+    @property
+    def cumulative_drawdown_pct(self) -> float | None:
+        """고점(HWM) 대비 누적 DD(%, 양수 규약) — STR-14 §8 사이징 dd 곱수의 shadow 생산자.
+
+        **순수 판독**(peak HWM 을 올리지 않는다 — 그 상승은 게이트 평가 ``_entry_risk_gate_blocked``
+        가 소유한다). 회계는 그 게이트와 같은 축(명목자본 + 닫힌 net 누적 + 보유 미실현 mark).
+        equity 미소싱(legacy sizer-less)·peak 미상 = ``None``(중립·부재를 벌점으로 날조하지 않음),
+        고점에 있으면 0.0(live ``cumulative_drawdown_pct`` 의 "0 = at peak" 규약과 동형).
+        """
+        eq_base = self._nominal_equity
+        if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
+            return None
+        eq_now = eq_base + self._realized_net_total_krw + self._unrealized_mark_krw()
+        peak = self._peak_equity_krw
+        if peak is None or not math.isfinite(peak) or peak <= 0:
+            return None
+        if not math.isfinite(eq_now) or eq_now >= peak:
+            return 0.0
+        return (peak - eq_now) / peak * 100.0
 
     def _entry_risk_gate_blocked(
         self, entry_notional_krw: float, entry_risk_krw: float = 0.0
@@ -1638,7 +1636,6 @@ class ShadowBook:
         conviction: dict | None = None,
         structure_stop: float | None = None,
         setup_playbook: str | None = None,
-        eod_flatten: bool = False,
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
         avg_daily_turnover_krw: float | None = None,
@@ -1672,7 +1669,7 @@ class ShadowBook:
                 avg_daily_turnover_krw=avg_daily_turnover_krw,
                 liquidity_meta=liquidity_meta,  # L1-3: 분모 계보 승계(경로별 스탬프 누락 방지)
                 risk_multiplier=risk_multiplier, conviction=conviction, structure_stop=structure_stop,
-                setup_playbook=setup_playbook, eod_flatten=eod_flatten, regime_state=regime_state,
+                setup_playbook=setup_playbook, regime_state=regime_state,
             )
         sym = candidate.symbol
         if not would_trigger:
@@ -1723,7 +1720,6 @@ class ShadowBook:
                 conviction=conviction,
                 structure_stop=structure_stop,
                 setup_playbook=setup_playbook,
-                eod_flatten=eod_flatten,
                 regime_state=regime_state,
                 approval_lineage=approval_lineage,
                 avg_daily_turnover_krw=avg_daily_turnover_krw,
@@ -1738,7 +1734,6 @@ class ShadowBook:
             support_floor=None, fallback_stop=candidate.scenario_stop,
             risk_multiplier=risk_multiplier,  # P2: graded conviction 배수(order_loop parity)
             structure_stop=structure_stop,    # S0D-D0: 전략 구조 스톱(order_loop parity)
-            eod_flatten=eod_flatten,          # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
             avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
@@ -1829,7 +1824,6 @@ class ShadowBook:
         conviction: dict | None = None,
         structure_stop: float | None = None,
         setup_playbook: str | None = None,
-        eod_flatten: bool = False,
         regime_state: str | None = None,
         entry_meta: dict[str, object] | None = None,
         approval_lineage: Mapping[str, object] | None = None,
@@ -1866,7 +1860,6 @@ class ShadowBook:
             fallback_stop=candidate.scenario_stop,
             risk_multiplier=risk_multiplier,
             structure_stop=structure_stop,
-            eod_flatten=eod_flatten,
             avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
@@ -1920,7 +1913,6 @@ class ShadowBook:
         fallback_stop: float | None,
         risk_multiplier: float = 1.0,
         structure_stop: float | None = None,
-        eod_flatten: bool = False,
         avg_daily_turnover_krw: float | None = None,
     ) -> tuple[tuple[float, int, str, dict[str, object]] | None, str]:
         """진입 ``((stop, qty, stop_basis), deny_reason)`` 산출 — 실패 시 첫 원소 None + **사유**. sizer 주입 시 order_loop 과 동일 ATR sizer(``size_long``:
@@ -1949,7 +1941,6 @@ class ShadowBook:
                 support_floor=None if structure_stop is not None else support_floor,
                 risk_multiplier=risk_multiplier,
                 structure_stop=structure_stop,
-                eod_flatten=eod_flatten,  # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
                 # 참여율 상한(order_loop parity): ADV 미가용(None/NaN)이면 clip 미적용 = 구 동작.
                 avg_daily_turnover_krw=avg_daily_turnover_krw,
             )
@@ -1983,7 +1974,7 @@ class ShadowBook:
         # equity 기반 없음(_allocator_inputs None) = inert(게이트 inert 동형·구 caller byte-identical).
         _ai = self._allocator_inputs()
         if _ai is not None:
-            eq_now, open_risk, dd_pct = _ai
+            eq_now, open_risk = _ai
             base_risk = (decision_price - stop) * qty
             if math.isfinite(base_risk) and base_risk > 0:
                 cap = allocator_cap_for_entry(
@@ -1992,7 +1983,6 @@ class ShadowBook:
                     base_notional_krw=decision_price * qty,
                     equity_krw=eq_now,
                     open_risk_krw=open_risk,
-                    drawdown_pct_magnitude=dd_pct,
                     portfolio_risk_budget_pct=self._portfolio_heat_limit_pct,
                 )
                 if cap.cap_risk_krw < base_risk - 1e-9:
@@ -2037,7 +2027,6 @@ class ShadowBook:
         conviction: dict | None = None,
         structure_stop: float | None = None,
         setup_playbook: str | None = None,
-        eod_flatten: bool = False,
         regime_state: str | None = None,
         approval_lineage: Mapping[str, object] | None = None,
         avg_daily_turnover_krw: float | None = None,
@@ -2105,7 +2094,6 @@ class ShadowBook:
             support_floor=support_floor, fallback_stop=candidate.scenario_stop,
             risk_multiplier=risk_multiplier,  # P2: ARM 시점 등급 배수(체결 시 그대로 사용)
             structure_stop=structure_stop,    # S0D-D0: 전략 구조 스톱(order_loop parity)
-            eod_flatten=eod_flatten,          # W2-S5b: 단타 min-floor 하한 style split(order_loop parity)
             avg_daily_turnover_krw=avg_daily_turnover_krw,  # 참여율 상한(order_loop parity)
         )
         if resolved is None:
@@ -2395,7 +2383,7 @@ class ShadowBook:
         아님/degenerate/자금부족 → False(호출부는 기존 단일 pending 경로로 폴백). 조립·불변식은
         ``build_ladder_plan``→``build_tranche_plan`` 위임.
 
-        대상: primary ∈ {INTRADAY_PULLBACK_RETEST, SWING_PULLBACK_BUY} ∧ support_zone_lo/hi 유효 ∧
+        대상: primary == SWING_PULLBACK_BUY ∧ support_zone_lo/hi 유효 ∧
         zone_hi>zone_lo. plan_stop = zone_lo - structure_buffer_atrxATR(D0 동일 버퍼). budget = 1R
         (nominal risk_budget_krw). equity = nominal(sizer 미주입이면 None → 사다리 inert·False).
         ``setup_playbook`` (③-b): 지정 시 그 setup 으로 사다리(복합키 축). None = sleeve-aware primary.
@@ -2407,7 +2395,7 @@ class ShadowBook:
             setup_playbook if setup_playbook is not None
             else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
         ) or ""
-        if primary not in ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY"):
+        if primary != "SWING_PULLBACK_BUY":
             return False
         # 등록 playbook 없는 후보는 거부(R1·strategy_id 부재 좀비 차단 — _open 게이트와 동형).
         _spec = resolve_strategy(primary)
@@ -3398,6 +3386,54 @@ class ShadowBook:
         if per_share_risk <= 0:  # 계약 위반(decider 가드가 이미 차단) — skip(honest)
             log.warning("shadow_pyramid_add_skip", extra={"symbol": pos.symbol, "reason": "psr<=0"})
             return
+        # 원자성(S2): **포지션 커밋이 먼저**다. 구 순서는 회수(plans/pending_limits del) → FILL
+        # emit → 포지션 replace 였고, replace 가 PositionError 로 실패하면 원장엔 이미 유령 FILL 이
+        # 박히고 사다리 계획은 사라진 채 포지션만 옛 상태로 남았다(부분 적용). 커밋 성공 뒤에만
+        # 계획 회수·이벤트 emit 을 한다.
+        try:
+            new_position = replace(
+                pos,
+                entry_price=new_avg,
+                # Position 계약(per_share_risk == entry_price - initial_stop): add 후 R 앵커는 신규 평단·
+                # 신규 스탑 기준으로 재산출(tranche _rebuild_position_on_leg 가 initial_stop=plan_stop 로
+                # 재앵커하는 것과 동형). TP target(entry+k*R)·trail 이 신규 geometry 를 쓴다. 총-1R 캡
+                # 분모는 별도 total_1r_frozen 스칼라(아래·원 진입 파생값 동결)로 유지 — 두 R 개념 분리.
+                initial_stop=new_stop,
+                per_share_risk=per_share_risk,
+                # qty_initial 은 원 진입 수량으로 동결(add 는 qty_added_total 로 추적) → 불변식
+                # qty_open == qty_initial + qty_added_total.
+                qty_open=new_qty,
+                current_stop=new_stop,
+                high_water_price=max(pos.high_water_price, price),
+                qty_added_total=pos.qty_added_total + add_qty,
+                pyramid_count=pos.pyramid_count + 1,
+                last_add_qty=add_qty,
+                # 총-1R 분모 동결(스칼라): 첫 추가 시 위에서 캡처한 원 진입 파생 total_1r 를 박제(이후 add 는
+                # initial_stop 재앵커로 파생 불가하므로 이 동결값을 재사용). 이미 설정됐으면 보존.
+                total_1r_frozen=(
+                    pos.total_1r_frozen if pos.total_1r_frozen is not None else total_1r
+                ),
+            )
+        except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 보류·경고
+            log.warning("shadow_pyramid_add_failed", extra={"symbol": pos.symbol, "error": repr(exc)})
+            return
+        sp.position = new_position
+        # STR-4(`STRATEGY.md` §7-1): **피라미딩 커밋 前 미체결 사다리 leg 전량 회수**(live
+        # ``_tick_pyramid_add`` 동형). 하단 rung 잔여 리스크와 상단 추가 리스크를 동시에 커밋하면
+        # 계획 총 리스크가 1R 을 넘는다 — 계획 리스크는 포지션당 단일 원장으로 예약한다. 게이트·R
+        # 계약을 모두 통과한 뒤(= add 가 실제로 커밋되는 지점)에만 회수한다(무근거 계획 취소 금지).
+        _reaped: list[str] = []
+        if key in self.plans:
+            del self.plans[key]
+            _reaped.append("ladder_plan")
+        if key in self.pending_limits:
+            del self.pending_limits[key]
+            _reaped.append("pending_limit")
+        if _reaped:
+            log.info(
+                "shadow_pyramid_arm_leg_reaped",
+                extra={"symbol": pos.symbol, "key": key, "reaped": _reaped, "add_qty": add_qty},
+            )
         ts = now.isoformat()
         # add leg FILL(같은 trade_id·pyramid 메타). build_closed_trades 가 fills 누적(진입 VWAP 은
         # Position.entry_price·closed_trade_builder 는 첫 SNAPSHOT). 결정론 leg id = pyramid_count(0-based).
@@ -3450,32 +3486,6 @@ class ShadowBook:
                     },
                 )
             )
-        try:
-            sp.position = replace(
-                pos,
-                entry_price=new_avg,
-                # Position 계약(per_share_risk == entry_price - initial_stop): add 후 R 앵커는 신규 평단·
-                # 신규 스탑 기준으로 재산출(tranche _rebuild_position_on_leg 가 initial_stop=plan_stop 로
-                # 재앵커하는 것과 동형). TP target(entry+k*R)·trail 이 신규 geometry 를 쓴다. 총-1R 캡
-                # 분모는 별도 total_1r_frozen 스칼라(아래·원 진입 파생값 동결)로 유지 — 두 R 개념 분리.
-                initial_stop=new_stop,
-                per_share_risk=per_share_risk,
-                # qty_initial 은 원 진입 수량으로 동결(add 는 qty_added_total 로 추적) → 불변식
-                # qty_open == qty_initial + qty_added_total.
-                qty_open=new_qty,
-                current_stop=new_stop,
-                high_water_price=max(pos.high_water_price, price),
-                qty_added_total=pos.qty_added_total + add_qty,
-                pyramid_count=pos.pyramid_count + 1,
-                last_add_qty=add_qty,
-                # 총-1R 분모 동결(스칼라): 첫 추가 시 위에서 캡처한 원 진입 파생 total_1r 를 박제(이후 add 는
-                # initial_stop 재앵커로 파생 불가하므로 이 동결값을 재사용). 이미 설정됐으면 보존.
-                total_1r_frozen=(
-                    pos.total_1r_frozen if pos.total_1r_frozen is not None else total_1r
-                ),
-            )
-        except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 보류·경고
-            log.warning("shadow_pyramid_add_failed", extra={"symbol": pos.symbol, "error": repr(exc)})
 
     def _open(
         self,
@@ -3506,7 +3516,7 @@ class ShadowBook:
         _primary = prov.get("primary_playbook") or (str(_playbooks[0]) if _playbooks else None)
         _strat = resolve_strategy(str(_primary)) if _primary else None
         if _strat is None:
-            # shadow book 불변식(0순위·2026-07-03): strategy_id 부재 포지션은 eod_flatten·anticipatory·
+            # shadow book 불변식(0순위·2026-07-03): strategy_id 부재 포지션은 anticipatory·
             # 전략별 manage 어느 관리 정책도 받지 못해 좀비화한다(스톱 미도달 시 무한 보유·gross/heat
             # 노출 영구 점유·setup_archetype 귀속 불가로 cohort 측정 배제).
             # → 등록 playbook 없는 후보는 반사실 진입하지 않는다(would_trigger 였어도 거부).
@@ -3545,7 +3555,7 @@ class ShadowBook:
         _orb_lo_f = _prov_level("orb_low")
         _orb_hi_f = _prov_level("orb_high")
         try:
-            from stockbot.strategies.strategy_spec import entry_style_label
+            from stockbot.strategies.strategy_spec import resolve_horizon
 
             pos = Position(
                 run_id=self._run_id,
@@ -3563,7 +3573,10 @@ class ShadowBook:
                 structure_lo=float(_struct_lo) if isinstance(_struct_lo, (int, float)) else None,
                 atr_at_entry=_atr_at_entry,  # M-2: Chandelier 트레일 앵커(진입 동결·None=미평가)
                 target_at_entry=_target_at_entry,  # T-2: target-앵커 TP1 구조 목표가(진입 동결·None=r_multiple 폴백)
-                style_at_entry=entry_style_label(_strat.strategy_id),  # #20
+                style_at_entry=resolve_horizon(spec=_strat),
+                # STR-16: 진입 거래일 각인(보유 상한 기준점). 체결 시각의 KR 거래일 — leg2·피라미딩은
+                # replace 로 이 값을 보존하므로 최초 진입일이 그대로 남는다.
+                entry_trading_date=market_trading_date("KR", now),
                 orb_low=_orb_lo_f,  # P-RS-day-b: provenance ORB 동결
                 orb_high=_orb_hi_f,
                 originating_scenario_id=(
@@ -3671,7 +3684,9 @@ class ShadowBook:
             "atr_at_entry": pos.atr_at_entry,  # M-2: 진입 시점 ATR 동결값(D7 왕복 보존·구 파일=None 폴백)
             "risk_cut_done": pos.risk_cut_done,  # M-9: 부분 손절 1회 한정 플래그(D7 왕복 보존·구 파일=False 폴백)
             "target_at_entry": pos.target_at_entry,  # T-2: 진입 시점 구조 목표가(D7 왕복 보존·구 파일=None 폴백)
-            "style_at_entry": pos.style_at_entry,  # #20: DAY/SWING(승격 상태 보존)
+            "style_at_entry": pos.style_at_entry,  # SWING/ACCUMULATE(지평 태그)
+            # STR-16: 진입 거래일(보유 상한 기준점) — 재기동 후에도 보유 지평이 이어진다.
+            "entry_trading_date": pos.entry_trading_date,
             "orb_low": pos.orb_low,  # P-RS-day-b
             "orb_high": pos.orb_high,
             "originating_scenario_id": pos.originating_scenario_id,
@@ -3718,6 +3733,10 @@ class ShadowBook:
             ),
             style_at_entry=(
                 str(d["style_at_entry"]) if d.get("style_at_entry") is not None else None
+            ),
+            # STR-16: 구 파일 = 키 부재 → None(미상·보유 상한 미발화. "오늘 진입" 강등 금지).
+            entry_trading_date=(
+                str(d["entry_trading_date"]) if d.get("entry_trading_date") is not None else None
             ),
             orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
             orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),
@@ -4421,6 +4440,12 @@ class ShadowBook:
         if snapshot.has_finite_price():
             sp.seen_trading_dates.add(market_trading_date("KR", now))
             bars_held = len(sp.seen_trading_dates) - 1
+        # STR-16 보유 상한 입력: **시장이 연 거래일** 수(bars_held = "봇이 실제로 본 세션"과 다른 축 —
+        # 러너가 며칠 못 돌면 bars_held 는 멈추지만 지평은 계속 소모된다). 산식은 live 와 단일 소스
+        # (``resolve_trading_days_held``). 진입 거래일 미스탬프·캘린더 미상 = None = 상한 미발화.
+        trading_days_held = resolve_trading_days_held(
+            pos.entry_trading_date, market_trading_date("KR", now)
+        )
         # exit-forecast 축(caller-computed·decider 는 소비만·feed/IO 무접촉 red-line). vwap/day_high/day_low
         # 는 이 snapshot 에서 직접, rvol/rsi/regime_state 는 caller(observe_loop)가 주입. 전부 None 가능
         # (축 부재 → forecast 중립·byte-inert 폴백).
@@ -4484,6 +4509,7 @@ class ShadowBook:
                 last_price=price,
                 data_ok=snapshot.has_finite_price() and (_stop_hit_now or not _stale),
                 bars_held=bars_held,
+                trading_days_held=trading_days_held,  # STR-16 보유 상한(거래일)
                 rvol=rvol, rsi=rsi, regime_state=regime_state,
                 vwap=snapshot.vwap, day_high=snapshot.day_high, day_low=snapshot.day_low,
                 anticipatory_below_streak=_ant_streak,
@@ -4553,49 +4579,6 @@ class ShadowBook:
                 now=now,
                 catalyst_severity=_cat_sev,
                 snapshot=snapshot,
-            )
-            self._persist()
-            return
-
-        # 0b) #20 스타일+전략 승격: style→SWING + 동족 스윙 strategy_id. qty 무변.
-        # strategy_id 변경 시 positions/plans 복합키 rekey(충돌 시 style-only).
-        if result.action is PositionAction.PROMOTE_TO_SWING:
-            new_style = result.new_style or "SWING"
-            new_sid = result.new_strategy_id
-            if new_sid is not None and new_sid != pos.strategy_id:
-                candidate_key = make_position_key(pos.symbol, new_sid)
-                if candidate_key in self.positions and candidate_key != key:
-                    new_sid = None
-            promoted = replace(
-                pos,
-                current_stop=result.new_stop_loss,
-                high_water_price=result.new_high_water,
-                state=result.new_state,
-                style_at_entry=new_style,
-                strategy_id=(new_sid if new_sid is not None else pos.strategy_id),
-            )
-            sp.position = promoted
-            new_key = (
-                make_position_key(promoted.symbol, promoted.strategy_id)
-                if promoted.strategy_id is not None
-                else key
-            )
-            if new_key != key:
-                self.positions.pop(key, None)
-                self.positions[new_key] = sp
-                if key in self.plans:
-                    self.plans[new_key] = self.plans.pop(key)
-                if key in self.pending_limits:
-                    self.pending_limits[new_key] = self.pending_limits.pop(key)
-            log.info(
-                "shadow_promote_to_swing",
-                extra={
-                    "symbol": symbol,
-                    "from_style": pos.style_at_entry,
-                    "to_style": new_style,
-                    "from_strategy_id": pos.strategy_id,
-                    "to_strategy_id": promoted.strategy_id,
-                },
             )
             self._persist()
             return
@@ -5168,107 +5151,19 @@ class ShadowBook:
                                    "reason_note": reason_note})
         return closed
 
-    # ------------------------------------------------------------------ S01-Q2: 장마감 강제청산(단타)
-    def consider_eod(self, now: datetime, snapshots: dict[str, PriceSnapshot | None]) -> None:
-        """단타(eod_flatten) 전략의 보유 포지션·미체결 사다리를 컷오프(15:19) 이후 정리(book-level 시각
-        sweep). 포지션 = priced 시 관측가로 강제 완전청산(SESSION_FORCED_FLAT·slippage·alpha_eligible
-        유지); unpriced 는 다음 priced 패스(stale-protection 백스톱). pending = 가격-독립 reap(15:19 후
-        신규 체결 없음). 스윙/이벤트(eod_flatten=False)·strategy_id 미상(구 포지션)은 무접촉.
-
-        stale-protection 선례 동형(루프 레벨·시각 판정). **per-symbol 격리**(Q2 검수 S3): 한 종목의
-        청산/reap 예외가 나머지 sweep 을 막지 않게 개별 try(flow/10/plan/03 §5.4 격리 계약).
-
-        SH-10 A1(safety 감사): 관리 창 게이트 도입으로 flatten 유효 창이 [15:19, 15:40) 20분으로
-        좁아졌다 — 그 창에 러너가 못 돌면(재시작·크래시) 종전의 "그날 안에 반드시 정리" 보증이
-        깨져 단타가 오버나이트로 이월된다(관리 원칙 7 위반). 보강 = **이월 catch-up**: 진입
-        trading_date 가 오늘보다 과거인 eod 대상 포지션은 컷오프 전이라도 다음 세션 첫 priced
-        패스에서 그 세션 실가격으로 정리한다(live 운영자가 개장 시장가로 정리하는 것과 동형)."""
-        due_today = eod_flatten_due(now, self._eod_params)
-        today = market_trading_date("KR", now)
-
-        def _carried_over(sp: ShadowPosition) -> bool:
-            d = parse_iso_or_none(sp.entry_decision_ts)
-            return d is not None and market_trading_date("KR", d) < today
-
-        if not due_today and not any(
-            _carried_over(sp) for sp in self.positions.values()
-        ):
-            return  # 컷오프 전 + 이월 없음 = 무비용 fast-path(종전 거동)
-        # 포지션: eod 대상 + priced → 강제 완전청산. list()로 스냅(청산이 dict pop). per-symbol 격리.
-        # F2: 순회 변수 = 복합키. book 조회는 key, snapshots 조회는 bare symbol(_symbol_of).
-        for key in list(self.positions):
-            sym = _symbol_of(key)
-            try:
-                sp = self.positions.get(key)
-                if sp is None:
-                    continue
-                if not eod_flatten_enabled(
-                    sp.position.strategy_id,
-                    style_at_entry=sp.position.style_at_entry,  # #20 승격 → EOD 면제
-                ):
-                    continue
-                if not (due_today or _carried_over(sp)):
-                    continue  # 오늘 진입분은 컷오프(15:19)까지 정상 관리
-                snap = snapshots.get(sym)
-                if snap is None or not snap.has_finite_price():
-                    continue  # unpriced — 다음 priced 패스(stale-protection 백스톱)
-                self._rotate_partition(now)
-                # priced EOD → 관측 스냅샷 전달(spread-aware slippage·Q2 검수 S3 fidelity). stale 경로는
-                # blind 라 None(flat) 유지.
-                self._force_full_exit(
-                    key, sp, exit_price=snap.price, reason=ExitReason.SESSION_FORCED_FLAT,
-                    now=now, snapshot=snap,
-                )
-            except Exception as exc:  # 한 종목 결함이 나머지 eod sweep 을 막지 않게(honest 로그)
-                log.warning("shadow_eod_flatten_failed", extra={"symbol": sym, "error": repr(exc)})
-        # 미체결 resting limit: eod 대상 전략은 reap(15:19 후 신규 체결 없음·가격 독립). per-symbol 격리.
-        reaped = False
-        for key in list(self.pending_limits):
-            try:
-                pl = self.pending_limits.get(key)
-                if pl is None:
-                    continue
-                pbs = pl.provenance.get("allowed_playbooks") or []
-                _pp = pl.provenance.get("primary_playbook") or (str(pbs[0]) if pbs else None)
-                spec = resolve_strategy(str(_pp)) if _pp else None
-                if spec is not None and spec.eod_flatten:
-                    del self.pending_limits[key]
-                    reaped = True
-            except Exception as exc:  # 한 종목 결함이 나머지 reap 을 막지 않게
-                log.warning("shadow_eod_reap_failed", extra={"symbol": _symbol_of(key), "error": repr(exc)})
-        # D3 사다리: eod 대상 전략의 미체결 leg 는 reap(15:19 후 신규 체결 없음·가격 독립). leg1 이 이미
-        # 체결됐다면 그 포지션은 위 포지션 루프가 SESSION_FORCED_FLAT 청산 → reap ①(다음 consider_plan)이
-        # plan dict 도 정리하지만, 여기서 미체결 leg 를 즉시 소멸시켜 다음 패스 체결 날조를 차단(pending 과
-        # 동형). per-symbol 격리.
-        for key in list(self.plans):
-            try:
-                sp_plan = self.plans.get(key)
-                if sp_plan is None:
-                    continue
-                pbs = sp_plan.provenance.get("allowed_playbooks") or []
-                _pp = sp_plan.provenance.get("primary_playbook") or (str(pbs[0]) if pbs else None)
-                spec = resolve_strategy(str(_pp)) if _pp else None
-                if spec is not None and spec.eod_flatten:
-                    del self.plans[key]
-                    reaped = True
-            except Exception as exc:  # 한 종목 결함이 나머지 reap 을 막지 않게
-                log.warning("shadow_eod_plan_reap_failed", extra={"symbol": _symbol_of(key), "error": repr(exc)})
-        if reaped:
-            self._persist()
-
     # ------------------------------------------------------------------ S0D M-8: 레벨 이탈 종가확정
     def consider_close_confirm_break(
         self, now: datetime, snapshots: dict[str, PriceSnapshot | None]
     ) -> bool:
-        """S0D M-8: 스윙 보유(eod_flatten 없는 전략)의 구조(지지·``structure_lo``) 이탈을 **세션 마감
+        """S0D M-8: 보유 포지션의 구조(지지·``structure_lo``) 이탈을 **세션 마감
         확정가**(윈도우 시점 관측가 = 종가 근사)로 최종 판정 → 이탈 시 전량 청산(CLOSE_CONFIRM_BREAK)
-        + 미체결 대기주문(pending/plans)도 같은 종가확정 이탈 시 reap. book-level 시각 sweep(``consider_eod``
-        선례 동형) — 윈도우 미도래면 즉시 return(무비용 fast-path).
+        + 미체결 대기주문(pending/plans)도 같은 종가확정 이탈 시 reap. book-level 시각 sweep —
+        윈도우 미도래면 즉시 return(무비용 fast-path).
 
         **anticipatory(D1)와 병행·선점 관계**: 장중 지속이탈이 먼저 잡으면(anticipatory FULL_EXIT) 여기 도달
         안 함(positions 에서 빠짐) = 자연 순서. 여기는 장중 지속이탈을 못 잡은 케이스의 **최종 구조 판정**
-        (research/03 E4 §3-④: 종가 확정 > 장중 터치). eod_flatten(단타)는 15:19 consider_eod 가 이미 정리 —
-        여기선 명시 게이트(``eod_flatten_enabled``)로도 제외(스윙만·이중처리 방지).
+        (research/03 E4 §3-④: 종가 확정 > 장중 터치). STR-3(단타 폐기) 이후 지평은 SWING/ACCUMULATE
+        뿐이라 style 제외 게이트가 없다 — 전 보유가 같은 종가확정 판정을 받는다.
 
         **종가 근사**: 판정가 = 이 윈도우 패스의 관측가(``snapshots[sym].price``·priced 시)로, 없으면
         ``last_seen_price``(직전 priced 관측가) 폴백. 관측가 기반이라 완전 종가 확정은 아니나 마감 윈도우
@@ -5290,19 +5185,13 @@ class ShadowBook:
                 return snap.price
             return sp_last
 
-        # 포지션: 스윙(비 eod_flatten) + structure_lo 有 + 종가확정 이탈 → 강제 완전청산.
+        # 포지션: structure_lo 有 + 종가확정 이탈 → 강제 완전청산.
         # list()로 스냅(청산이 dict pop). F2: 순회=복합키·book 은 key·snapshots 는 bare symbol. per-symbol 격리.
         for key in list(self.positions):
             sym = _symbol_of(key)
             try:
                 sp = self.positions.get(key)
                 if sp is None:
-                    continue
-                # eod_flatten(단타)는 consider_eod 가 15:19 에 정리 — 여기선 명시 제외(스윙만·이중처리 방지).
-                if eod_flatten_enabled(
-                    sp.position.strategy_id,
-                    style_at_entry=sp.position.style_at_entry,  # #20
-                ):
                     continue
                 close_px = _close_price(sym, sp.last_seen_price)
                 decision = decide_support_lost(
@@ -5329,8 +5218,8 @@ class ShadowBook:
                 )
 
         # 미체결 대기주문(pending): structure_lo(진입 동결·provenance) 종가확정 이탈 → reap(X-4 defer 소비처).
-        # 판정가 = fresh 관측가(pending 은 last_seen 이력 無 → priced 없으면 미평가·fail-open). eod_flatten
-        # 대기주문은 consider_eod 가 15:19 에 이미 reap → 여기선 스윙 대기만 남음(자연). per-symbol 격리.
+        # 판정가 = fresh 관측가(pending 은 last_seen 이력 無 → priced 없으면 미평가·fail-open).
+        # per-symbol 격리.
         reaped = False
         for key in list(self.pending_limits):
             sym = _symbol_of(key)

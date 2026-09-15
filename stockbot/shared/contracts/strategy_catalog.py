@@ -99,19 +99,13 @@ class StrategyCatalogRow:
             )
 
 
-# Declared in canonical PLAYBOOK_ORDER order (intraday-first → swing → event/gap → continuation last)
-# so flattening ``playbooks`` reproduces the legacy PLAYBOOK_ORDER tuple byte-identically. Adding a
+# Declared in canonical PLAYBOOK_ORDER order (swing → event/gap → continuation last)
+# so flattening ``playbooks`` reproduces the PLAYBOOK_ORDER tuple. Adding a
 # strategy = adding ONE row here (+ its policy row in strategy_spec + the firewall pin if it grants a
 # new entry authority) — the vocabulary whitelists then re-derive automatically.
+# STR-3(2026-09-15): 단타 4행(S01 ORB · S02 VWAP_RECLAIM · S03d PULLBACK_RETEST · S05 MOMENTUM_CHASE)은
+# 삭제됐다(``STRATEGY.md`` §3-2b 폐기 — 당일 청산은 스윙 관리 규칙 3경우로만).
 # ── grant_trigger_tags (배선 ②-s2) — 각 tag 는 emit 코드에서 1:1 확정(원칙 A) ────────────────────
-# S01 INTRADAY_ORB      = intraday.intraday_vote emit TAG_INTRADAY_ORB_RANGE with playbook (line
-#                         ~205: qualified → playbooks.append("INTRADAY_ORB") + votes.append(RANGE)).
-# S02 INTRADAY_VWAP_RECLAIM = intraday.intraday_vote emit TAG_INTRADAY_VWAP_RECLAIM with playbook
-#                         (vwap.reclaimed → append tag + playbook, line ~218).
-# S03d INTRADAY_PULLBACK_RETEST = intraday.intraday_vote emit TAG_INTRADAY_PULLBACK_RETEST with
-#                         playbook (near-vwap pullback branch, line ~245).
-# S05 INTRADAY_MOMENTUM_CHASE = intraday.intraday_vote emit TAG_INTRADAY_MOMENTUM_CHASE with playbook
-#                         (near_high branch, line ~239).
 # S04 SWING_BREAKOUT    = the union of every SWING_BREAKOUT-emitting engine's detection tag. Chart
 #                         patterns via _breakout_vote emit {tag}_DETECTED OR {tag}_NEAR_BREAKOUT
 #                         (both grant, _helpers.py:68-88). vcp/cup_handle emit *_DETECTED on any
@@ -152,14 +146,6 @@ _SWING_BREAKOUT_TAGS: tuple[str, ...] = (
     "TTM_SQUEEZE_FIRE_DETECTED",
 )
 STRATEGY_CATALOG: tuple[StrategyCatalogRow, ...] = (
-    StrategyCatalogRow("S01_orb", ("INTRADAY_ORB",), "engine",
-                       grant_trigger_tags=("INTRADAY_ORB_RANGE",)),
-    StrategyCatalogRow("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "engine",
-                       grant_trigger_tags=("INTRADAY_VWAP_RECLAIM",)),
-    StrategyCatalogRow("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "engine",
-                       grant_trigger_tags=("INTRADAY_PULLBACK_RETEST",)),
-    StrategyCatalogRow("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "engine",
-                       grant_trigger_tags=("INTRADAY_MOMENTUM_CHASE",)),
     StrategyCatalogRow("S04_swing_breakout", ("SWING_BREAKOUT",), "engine",
                        grant_trigger_tags=_SWING_BREAKOUT_TAGS),
     StrategyCatalogRow("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "engine",

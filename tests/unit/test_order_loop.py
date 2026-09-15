@@ -327,7 +327,7 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
 
     candidate = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_ORB",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0), allowed_playbooks=(),
         key_levels=KeyLevels(support=100.0), activation_required=(), risk_flags=(),
         engine_votes=(), invalidation=("support_break_intraday",),

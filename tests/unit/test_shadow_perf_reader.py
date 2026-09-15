@@ -40,10 +40,10 @@ _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
 _RUN = "counterfactual-20260626010000-ab12"
 
 
-def _cand(symbol="005930", *, stop=70000.0, playbook="INTRADAY_ORB") -> CandidateItem:
+def _cand(symbol="005930", *, stop=70000.0, playbook="SWING_BREAKOUT") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=(playbook,),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
@@ -59,7 +59,7 @@ def _partition(tmp_path):
     """counterfactual 파티션 log_dir 생성 + ShadowBook(거기 직접 write)."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    return log_dir, ShadowBook(log_dir, run_id=_RUN, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    return log_dir, ShadowBook(log_dir, run_id=_RUN, max_stop_pct_swing=0.49)
 
 
 def _reader(tmp_path) -> ShadowPerfReader:
@@ -107,8 +107,8 @@ def test_closed_loss_trade_aggregated(tmp_path):
     assert st["pnl_series"][0]["cumulative_net_krw"] == pytest.approx(-157957.5)
     # archetype 집계
     arch = {a["setup_archetype"]: a for a in st["by_archetype"]}
-    assert arch["INTRADAY_ORB"]["n"] == 1 and arch["INTRADAY_ORB"]["win_rate"] == 0.0
-    assert arch["INTRADAY_ORB"]["total_net_krw"] == pytest.approx(-157957.5)
+    assert arch["SWING_BREAKOUT"]["n"] == 1 and arch["SWING_BREAKOUT"]["win_rate"] == 0.0
+    assert arch["SWING_BREAKOUT"]["total_net_krw"] == pytest.approx(-157957.5)
     # D4: 정책축(strategy_id) 병기 — by_archetype 와 동일 스탯, 축만 strategy_id
     by_strat = st["by_strategy"]
     assert isinstance(by_strat, list) and len(by_strat) == 1
@@ -242,19 +242,20 @@ def test_win_trade_and_pnl_series(tmp_path):
     _log_dir, book = _partition(tmp_path)
     # 진입 72000 → 74500(>=tp1 74000) PARTIAL → 76500(>=tp2) → 80000 trail 청산까지? 단순화: tp1 후 stop 끌어올림
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
-    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1 partial(20@74500)·stop→72000
+    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1 partial(12@74500)·stop→72000
     book.consider_manage("005930", _snap(price=71900.0), now=_NOW)  # 71900<72000 breakeven stop → 잔량 청산
     st = _reader(tmp_path).state()
     k = st["kpis"]
     assert k["n_closed"] == 1
-    # 전 leg 누적: 20@74500 + 30@71900 → gross=(20*2500)+(30*(-100))=50000-3000=47000
-    assert k["total_gross_krw"] == pytest.approx(47000.0)
+    # 전 leg 누적(S04 관리 프로파일 tp1_fraction 0.25): 12@74500 + 38@71900
+    # → gross=(12*2500)+(38*(-100))=30000-3800=26200
+    assert k["total_gross_krw"] == pytest.approx(26200.0)
     assert k["win_rate"] == 1.0  # gross>0
     series = st["pnl_series"]
     assert len(series) == 1
     assert series[0]["date"] == "2026-06-26"
-    assert series[0]["realized_gross_krw"] == pytest.approx(47000.0)
-    assert series[0]["cumulative_gross_krw"] == pytest.approx(47000.0)
+    assert series[0]["realized_gross_krw"] == pytest.approx(26200.0)
+    assert series[0]["cumulative_gross_krw"] == pytest.approx(26200.0)
 
 
 # ----------------------------------------------------------------- 오픈 포지션
@@ -267,7 +268,7 @@ def test_open_position_listed(tmp_path):
     assert len(op) == 1
     assert op[0]["symbol"] == "005930"
     assert op[0]["entry_price_krw"] == 72000.0
-    assert op[0]["setup_archetype"] == "INTRADAY_ORB"
+    assert op[0]["setup_archetype"] == "SWING_BREAKOUT"
     assert op[0]["target_qty"] == 50
 
 
@@ -349,7 +350,7 @@ def test_name_falls_back_to_code_without_resolver(tmp_path):
 # ----------------------------------------------------------------- 다종목·archetype 분리
 def test_multi_archetype_aggregation(tmp_path):
     _log_dir, book = _partition(tmp_path)
-    book.consider_entry(_cand("005930", playbook="INTRADAY_ORB"), _snap("005930", price=72000.0),
+    book.consider_entry(_cand("005930", playbook="SWING_BREAKOUT"), _snap("005930", price=72000.0),
                         would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap("005930", price=69000.0), now=_NOW)  # 손실 청산
     book.consider_entry(_cand("000660", stop=50000.0, playbook="SWING_BREAKOUT"),
@@ -358,8 +359,9 @@ def test_multi_archetype_aggregation(tmp_path):
     st = _reader(tmp_path).state()
     assert st["kpis"]["n_closed"] == 2
     arch = {a["setup_archetype"]: a for a in st["by_archetype"]}
-    assert set(arch) == {"INTRADAY_ORB", "SWING_BREAKOUT"}
-    assert arch["INTRADAY_ORB"]["n"] == 1 and arch["SWING_BREAKOUT"]["n"] == 1
+    # STR-3: 두 셋업이 한 어휘(SWING_BREAKOUT)로 합쳐져 같은 archetype 버킷에 쌓인다.
+    assert set(arch) == {"SWING_BREAKOUT"}
+    assert arch["SWING_BREAKOUT"]["n"] == 2
 
 
 # ----------------------------------------------------------------- S3 성장 시계열(R-multiple)
@@ -425,9 +427,9 @@ def test_reasoning_feed_provenance(tmp_path):
     r = feed[0]
     assert r["symbol"] == "005930"
     assert r["status"] == "CLOSED"
-    assert r["setup_archetype"] == "INTRADAY_ORB"
-    assert "INTRADAY_MOMENTUM" in r["candidate_types"]
-    assert "INTRADAY_ORB" in r["allowed_playbooks"]
+    assert r["setup_archetype"] == "SWING_BREAKOUT"
+    assert "SWING_BREAKOUT" in r["candidate_types"]
+    assert "SWING_BREAKOUT" in r["allowed_playbooks"]
     assert r["scenario_stop"] == 70000.0  # _cand scenario_stop
     assert r["gross_r"] == pytest.approx(-1.5)  # 결과 동봉
     assert r["exit_reason"] == "PROTECTIVE_STOP_HIT"
@@ -457,7 +459,7 @@ def test_reads_dated_partition(tmp_path):
     """D4: shadow writer 가 날짜파티션(trade_events-<date>.jsonl)에 쓰면 대시보드 reader 가 span-glob 으로 픽업."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-26", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-26", max_stop_pct_swing=0.49)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     assert (log_dir / "trade_events-2026-06-26.jsonl").exists()
@@ -472,11 +474,11 @@ def test_spans_legacy_and_dated(tmp_path):
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
     # legacy: 한 trade
-    ShadowBook(log_dir, run_id=_RUN, max_stop_pct_day=0.49, max_stop_pct_swing=0.49).consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
-    legacy_book = ShadowBook(log_dir, run_id=_RUN, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    ShadowBook(log_dir, run_id=_RUN, max_stop_pct_swing=0.49).consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
+    legacy_book = ShadowBook(log_dir, run_id=_RUN, max_stop_pct_swing=0.49)
     legacy_book.consider_manage("005930", _snap("005930", price=69000.0), now=_NOW)
     # dated: 다른 종목 trade
-    dated = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-26", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    dated = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-26", max_stop_pct_swing=0.49)
     dated.consider_entry(_cand("000660"), _snap("000660", price=72000.0), would_trigger=True, now=_NOW)
     dated.consider_manage("000660", _snap("000660", price=69000.0), now=_NOW)
     st = _reader(tmp_path).state()
@@ -487,7 +489,7 @@ def test_corrupt_line_in_dated_partition_tolerated(tmp_path):
     """대시보드는 라이브 UI — 날짜파티션의 손상 라인이 패널을 500 으로 죽이지 않고 honest-skip(cohort 의 raise 와 대비)."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-26", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-26", max_stop_pct_swing=0.49)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     path = log_dir / "trade_events-2026-06-26.jsonl"
@@ -672,49 +674,11 @@ def _append_events(log_dir, events):
             fh.write(json.dumps(ev.to_dict()) + "\n")
 
 
-def _promote_decision_payload() -> dict:
-    """실제 producer(PositionManager)가 내는 PROMOTE_TO_SWING 판정의 payload.
-
-    문자열을 손으로 적으면 이 테스트는 reader 만 검사하게 된다 — 실 엔진에서 ManageResult 를 받아
-    ``to_dict()["decision"]`` 을 그대로 쓰면 producer 가 키/값을 바꿨을 때 여기서 red 가 된다.
-    """
-    from stockbot.position.models import (
-        ManageContext,
-        ManageParams,
-        Position,
-        PositionAction,
-        PositionState,
-    )
-    from stockbot.position.position_manager import PositionManager
-
-    pos = Position(
-        run_id="t", symbol="005930", entry_price=100.0, initial_stop=90.0,
-        per_share_risk=10.0, qty_initial=100, qty_open=100,
-        current_stop=100.0, high_water_price=115.0, state=PositionState.INITIAL_RISK,
-        strategy_id="S01_orb", style_at_entry="DAY", structure_lo=95.0,
-    )
-    pm = PositionManager(ManageParams(
-        winner_conviction_modulated=True, pyramid_conviction_gated=False, pyramid_max_adds=0,
-        structure_lo_raise_enabled=False, reverse_signal_enabled=False, dynamic_tp_enabled=False,
-        promote_to_swing_enabled=True, promote_min_mfe_r=1.0, giveback_frac=0.9, arm_r=0.35,
-    ))
-    res = pm.manage(pos, ManageContext(
-        last_price=105.0, data_ok=True, bars_held=0,
-        rvol=3.0, rsi=75.0, vwap=102.0, day_high=116.0, day_low=100.0,
-    ))
-    assert res.action is PositionAction.PROMOTE_TO_SWING  # 게이트 드리프트 시 즉시 red
-    return res.to_dict()["decision"]
-
-
 def _write_closed_trade(
-    log_dir, *, trade_id, strategy_id, promoted=False,
+    log_dir, *, trade_id, strategy_id,
     entry_ts="2026-06-26T01:00:00+00:00", exit_ts="2026-06-26T05:00:00+00:00",
 ):
-    """ENTRY_SNAPSHOT(+선택적 승격 MANAGE_DECISION)+TRADE_CLOSED 를 원장에 직접 적는다.
-
-    승격은 ClosedTrade 계약에 필드가 없어 실 원장에서도 MANAGE_DECISION 이벤트로만 관측된다 —
-    그래서 슬리브 귀속·promoted 표시를 검사하려면 이벤트 수준에서 만들어야 한다.
-    """
+    """ENTRY_SNAPSHOT + TRADE_CLOSED 를 원장에 직접 적는다(슬리브 귀속 검사용)."""
     from stockbot.shared.contracts.trade_journal import EntrySnapshot, Market, TradeSide
     from stockbot.shared.quant.trade_attribution import PnlAttribution
 
@@ -722,18 +686,12 @@ def _write_closed_trade(
         trade_id=trade_id, symbol="005930", market=Market.KOSPI, side=TradeSide.LONG,
         entry_decision_ts=entry_ts, target_qty=10, entry_avg_fill_price_krw=70000.0,
         initial_stop_price_krw=69000.0, initial_risk_per_share_krw=1000.0,
-        setup_archetype="INTRADAY_ORB", strategy_id=strategy_id,
+        setup_archetype="SWING_BREAKOUT", strategy_id=strategy_id,
     )
     events = [TradeEvent(
         event_id=f"{trade_id}-entry", event_type=TradeEventType.ENTRY_SNAPSHOT,
         trade_id=trade_id, ts=entry_ts, payload=entry.to_dict(),
     )]
-    if promoted:
-        events.append(TradeEvent(
-            event_id=f"{trade_id}-manage", event_type=TradeEventType.MANAGE_DECISION,
-            trade_id=trade_id, ts="2026-06-26T03:00:00+00:00",
-            payload={"symbol": "005930", "decision": _promote_decision_payload()},
-        ))
     outcome = ClosedOutcome(
         exit_reason=ExitReason.TAKE_PROFIT, exit_tier=ExitTier.FINAL, closed_qty=10,
         exit_decision_ts=exit_ts, exit_avg_fill_price_krw=72000.0,
@@ -755,68 +713,48 @@ def _sleeves(state):
 
 
 def test_sleeve_split_conserves_closed_count(tmp_path):
-    """계약 ①: DAY/SWING/UNKNOWN 의 n 합 = 집계 대상 청산 수(슬리브에서 표본이 새지 않는다)."""
+    """계약 ①: 비-CORE 행의 n 합 = 집계 대상 청산 수(슬리브에서 표본이 새지 않는다).
+
+    STR-3(2026-09-15): 단타 폐기로 등록 셋업의 지평은 전부 SWING 이다 — DAY 행은 뼈대로 남되
+    표본 0 이고, 미등록 strategy_id 만 UNKNOWN 으로 간다.
+    """
     _log_dir, book = _partition(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
-    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)          # DAY(S01_orb)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     swing = _cand("000660", stop=50000.0, playbook="SWING_BREAKOUT")
     book.consider_entry(swing, _snap("000660", price=52000.0), would_trigger=True, now=_NOW)
-    book.consider_manage("000660", _snap("000660", price=49000.0), now=_NOW)  # SWING(S04)
+    book.consider_manage("000660", _snap("000660", price=49000.0), now=_NOW)
 
     st = _reader(tmp_path).state()
     rows = _sleeves(st)
-    assert [r["sleeve"] for r in st["by_sleeve"]["rows"]] == ["DAY", "SWING", "CORE", "UNKNOWN"]
-    assert rows["DAY"]["n_closed"] == 1 and rows["SWING"]["n_closed"] == 1
+    assert [r["sleeve"] for r in st["by_sleeve"]["rows"]] == [
+        "SWING", "ACCUMULATE", "DAY", "CORE", "UNKNOWN",
+    ]
+    assert rows["SWING"]["n_closed"] == 2
+    assert rows["ACCUMULATE"]["n_closed"] == 0
+    assert rows["DAY"]["n_closed"] == 0
+    assert rows["DAY"]["status"] == "LEGACY"     # 생산자 삭제 — "성과 0"이 아니라 구 표본 행
     assert rows["UNKNOWN"]["n_closed"] == 0
     coverage = st["by_sleeve"]["coverage"]
     assert coverage["n_closed_total"] == st["kpis"]["n_closed"] == 2
     assert coverage["n_attributed_total"] == 2
-    # 슬리브별 실적이 실제로 갈린다(한 평균에 섞이지 않는다)
-    assert rows["DAY"]["total_gross_krw"] == pytest.approx(-150000.0)
-    assert rows["SWING"]["total_gross_krw"] == pytest.approx(-150000.0)
-    assert rows["DAY"]["avg_net_r"] is not None and rows["SWING"]["avg_net_r"] is not None
+    assert rows["SWING"]["total_gross_krw"] == pytest.approx(-300000.0)
+    assert rows["SWING"]["avg_net_r"] is not None
     # 기존 축은 무변경(additive)
-    assert {b["strategy_id"] for b in st["by_strategy"]} == {"S01_orb", "S04_swing_breakout"}
+    assert {b["strategy_id"] for b in st["by_strategy"]} == {"S04_swing_breakout"}
 
 
-def test_promoted_day_trade_stays_in_day_sleeve(tmp_path):
-    """계약 ②: 보유 중 SWING 승격된 trade 는 SWING 표본에 들어가지 않는다(EntrySnapshot 귀속).
-
-    승격은 **수익 중인 단타**에서만 일어나므로 현재 strategy_id 로 귀속하면 SWING 이 생존편향으로
-    부풀고 DAY 에는 손실만 남는다. 승격 사실은 promoted_n 으로만 표시한다.
-    """
+def test_promoted_axis_is_absent_not_zero(tmp_path):
+    """STR-3: 승격 축(단타→스윙)은 삭제됐다 — 0(관측)이 아니라 None(축 부재) + 사유."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    _write_closed_trade(log_dir, trade_id="t-promoted", strategy_id="S01_orb", promoted=True)
-    _write_closed_trade(log_dir, trade_id="t-plain", strategy_id="S01_orb")
+    _write_closed_trade(log_dir, trade_id="t-plain", strategy_id="S04_swing_breakout")
 
     rows = _sleeves(_reader(tmp_path).state())
-    assert rows["DAY"]["n_closed"] == 2
-    assert rows["SWING"]["n_closed"] == 0        # 승격 건이 SWING 표본으로 새지 않는다
-    assert rows["DAY"]["promoted_n"] == 1
-    assert rows["DAY"]["promoted_blank_reason"] is None
-
-
-def test_promote_action_literal_matches_position_action():
-    """드리프트 락: reader 의 승격 action 사본 == PositionAction.PROMOTE_TO_SWING.value."""
-    from stockbot.position.models import PositionAction
-    from stockbot.surface.dashboard.shadow_perf_reader import _PROMOTE_TO_SWING_ACTION
-
-    assert PositionAction.PROMOTE_TO_SWING.value == _PROMOTE_TO_SWING_ACTION
-
-
-def test_promoted_count_unknown_when_journal_line_corrupt(tmp_path):
-    """원장 손상 → 승격 건수는 0 이 아니라 미상(None) + 사유(0건과 미상을 구분한다)."""
-    log_dir = tmp_path / "counterfactual"
-    log_dir.mkdir()
-    _write_closed_trade(log_dir, trade_id="t-plain", strategy_id="S01_orb")
-    with _journal_path(log_dir).open("a", encoding="utf-8") as fh:
-        fh.write("{broken json\n")
-
-    rows = _sleeves(_reader(tmp_path).state())
-    assert rows["DAY"]["n_closed"] == 1                  # 청산 집계는 honest-skip 으로 살아남는다
-    assert rows["DAY"]["promoted_n"] is None
-    assert "미상" in rows["DAY"]["promoted_blank_reason"]
+    assert rows["SWING"]["n_closed"] == 1
+    for row in rows.values():
+        assert row["promoted_n"] is None
+        assert "STR-3" in row["promoted_blank_reason"]
 
 
 def test_unregistered_strategy_falls_to_unknown_sleeve(tmp_path):
@@ -873,11 +811,12 @@ def test_sleeve_net_gate_suppresses_net_columns(tmp_path):
     assert reader._net_available(closed) is False
 
     rows = {row["sleeve"]: row for row in reader._by_sleeve(closed, False)["rows"]}
-    day = rows["DAY"]
-    assert day["n_closed"] == 2
-    assert day["avg_net_r"] is None and day["total_net_krw"] is None
-    assert day["net_win_rate"] is None and day["net_profit_factor"] is None
-    assert day["avg_gross_r"] is not None and day["total_gross_krw"] is not None
+    # 귀속 = 진입 동결 strategy_id 의 지평(S04_swing_breakout → SWING).
+    swing = rows["SWING"]
+    assert swing["n_closed"] == 2
+    assert swing["avg_net_r"] is None and swing["total_net_krw"] is None
+    assert swing["net_win_rate"] is None and swing["net_profit_factor"] is None
+    assert swing["avg_gross_r"] is not None and swing["total_gross_krw"] is not None
 
 
 def test_sleeve_decision_contract_is_pre_registered(tmp_path):
@@ -899,9 +838,22 @@ def test_sleeve_decision_contract_is_pre_registered(tmp_path):
     assert day["observation_months"] == 0
 
 
-def test_sleeve_vocabulary_matches_candidate_schema():
-    """슬리브 어휘 락: 행 어휘 = candidate_schema.SLEEVES + UNKNOWN(슬리브 추가 시 화면에서 누락 금지)."""
-    from stockbot.shared.contracts.candidate_schema import SLEEVES
-    from stockbot.surface.dashboard.shadow_perf_reader import _SLEEVE_ROW_ORDER
+def test_sleeve_vocabulary_matches_the_horizon_axis():
+    """행 어휘 락: 측정 행 = ``candidate_schema.STYLES``(지평 축).
 
-    assert set(_SLEEVE_ROW_ORDER) == set(SLEEVES) | {"UNKNOWN"}
+    귀속 키(``_sleeve_key``)가 ``resolve_horizon`` 산출이므로 축은 STYLES 다. 구 가드는 자본 버킷
+    축(``SLEEVES``)을 강제해 ``ACCUMULATE`` 청산이 어느 행에도 못 들어가고 coverage 보존식에서
+    조용히 샜다. 삭제된 지평(DAY)·측정 불가 버킷(CORE)·미상은 각각 별 라벨로 남는다.
+    """
+    from stockbot.shared.contracts.candidate_schema import STYLES
+    from stockbot.surface.dashboard.shadow_perf_reader import (
+        _LEGACY_SLEEVE_ROWS,
+        _MEASURED_SLEEVE_ROWS,
+        _SLEEVE_ROW_ORDER,
+        _UNSUPPORTED_SLEEVE_ROWS,
+    )
+
+    assert set(_MEASURED_SLEEVE_ROWS) == set(STYLES)
+    assert set(_SLEEVE_ROW_ORDER) == set(STYLES) | set(_LEGACY_SLEEVE_ROWS) | set(
+        _UNSUPPORTED_SLEEVE_ROWS
+    ) | {"UNKNOWN"}

@@ -1743,19 +1743,22 @@ def _pos_strat(strategy_id, *, qty=10):
     return _dc.replace(_position(qty=qty), strategy_id=strategy_id)
 
 
-def test_eod_flattens_day_strategy_live(tmp_path):
-    # 단타(S01_orb eod_flatten=True)·가격이 stop 위(정상이면 HOLD)·15:19 → 강제청산 SELL 제출.
+def test_no_eod_forced_flat_for_any_strategy_live(tmp_path):
+    """STR-3(단타 폐기): 15:19 강제청산 경로 삭제 — 마감 시각만으로는 어떤 전략도 청산하지 않는다.
+
+    구 거동은 ``eod_flatten=True`` 전략(삭제된 단타 4행)을 컷오프에서 market SELL 했다. 당일 청산은
+    `STRATEGY.md` §7-1 의 3경우(무효화·목표 도달·본절 stop)만 남는다.
+    """
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
-    managed = {SYM: _pos_strat("S01_orb")}
+    managed = {SYM: _pos_strat("S04_swing_breakout")}
     report = order_tick(runtime, rt, managed, now=_FRI_EOD)
-    assert report.exits_submitted == 1
-    sub = report.exit_submissions[SYM]
-    assert sub.submitted is True and sub.action == "full_exit"
-    assert report.manage_evals[SYM].reason == "session_forced_flat"
+    assert report.exits_submitted == 0
+    assert report.manage_evals[SYM].reason != "session_forced_flat"
+    assert _lk.has(managed, SYM)  # 오버나이트 이월(지평 상한은 STR-16 보유 상한이 담당)
 
 
 def test_eod_untouches_swing_strategy_live(tmp_path):
-    # 스윙(S04 eod_flatten=False)·가격 stop 위 → 15:19 이어도 청산 없음(정상 manage HOLD).
+    # 스윙(S04)·가격 stop 위 → 15:19 이어도 청산 없음(정상 manage HOLD).
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
     managed = {SYM: _pos_strat("S04_swing_breakout")}
     report = order_tick(runtime, rt, managed, now=_FRI_EOD)
@@ -1764,9 +1767,9 @@ def test_eod_untouches_swing_strategy_live(tmp_path):
 
 
 def test_eod_noop_before_cutoff_live(tmp_path):
-    # 단타라도 14:00(컷오프 전)엔 무접촉.
+    # 구 컷오프(15:19) 前 시각에도 무접촉 — STR-3 이후엔 컷오프 자체가 없어 시각 무관으로 무접촉.
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
-    managed = {SYM: _pos_strat("S01_orb")}
+    managed = {SYM: _pos_strat("S04_swing_breakout")}
     report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
     assert report.exits_submitted == 0
 
@@ -1806,7 +1809,7 @@ def _rt_rvol(tmp_path, *, rvol, price):
     return runtime, _d.replace(rt, indicators=_StubRvolFeed(rvol)), pb
 
 
-def _pos_band(strategy_id="S01_orb"):
+def _pos_band(strategy_id="S04_swing_breakout"):
     # structure_lo=70000·current_stop=68000 → band (68000, 70000). entry 71000.
     return _dc.replace(
         _position(qty=10, entry=71000.0, stop=68000.0), strategy_id=strategy_id, structure_lo=70000.0,

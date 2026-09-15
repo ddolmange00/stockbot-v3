@@ -48,18 +48,13 @@ from stockbot.strategies.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOO
 
 # The entry-authority surface engines may grant today (a new entry behavior = a deliberate edit).
 _PINNED_ENGINE_PLAYBOOKS = frozenset(
-    # + INTRADAY_ORB: S01 Q0(2026-07-03) — 5분 오프닝 레인지 진입권한(intraday_signals) 등록.
-    # + INTRADAY_VWAP_RECLAIM: S02 — VWAP 리클레임 진입권한(intraday_signals) 등록. 신호는 감지되나
-    #   playbook 미승격으로 사멸해 있던 리클레임 진입경로 개방(매수선 미스·되돌림 진입 활성).
-    # + INTRADAY_MOMENTUM_CHASE: S05 — 모멘텀 추격 진입권한(intraday_signals) 등록. emit 생산자 0(실후보
-    #   0/405)이던 CHASE 를 above_vwap ∧ 세션 신고가 근접 자격으로 개방(진입권한 부여 diff 가시화).
-    # + INTRADAY_PULLBACK_RETEST: S03d(2026-07-06) — 눌림 리테스트 진입권한(intraday_signals) 등록.
-    #   디텍터 부재(emit 생산자 0 = 전략 사문)이던 S03d 를 above_vwap ∧ 비리클레임 ∧ 고가 밴드 밖 ∧
-    #   VWAP 근접(dev≤2%) 자격으로 개방(S03_pullback/plan/02_s03d_detector.md).
+    # - STR-3(2026-09-15): 단타 4행(S01 ORB·S02 VWAP_RECLAIM·S05 MOMENTUM_CHASE·S03d
+    #   PULLBACK_RETEST)과 그 진입권한(intraday_signals ENRICH 경로)은 **삭제**됐다 —
+    #   분봉 어댑터는 이제 진입권한을 부여하지 않는 관측 엔진이다.
     # + WYCKOFF_SPRING: S10(배치2 2026-07-12) — 레인지 지지 거짓 이탈+리클레임(shakeout 트랩) 진입권한.
     #   wyckoff_spring_engine DETECTED 태그가 catalog grant_trigger 로 재구성 부여(표준 grant 경로).
-    {"SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL", "INTRADAY_ORB",
-     "INTRADAY_VWAP_RECLAIM", "INTRADAY_MOMENTUM_CHASE", "INTRADAY_PULLBACK_RETEST", "WYCKOFF_SPRING"}
+    {"SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL",
+     "WYCKOFF_SPRING"}
 )
 
 # The EXACT set of engines that may stamp a playbook (grant entry authority). Pinned as a SET — not
@@ -71,7 +66,7 @@ _PINNED_AUTHORITY_ENGINES = frozenset({
     "oversold_reversal_engine", "pullback_52w_engine", "rectangle_breakout_engine",
     "rounding_bottom_engine", "symmetrical_triangle_engine", "triple_bottom_engine",
     "ttm_squeeze_engine", "vcp_engine", "volume_dryup_engine", "volume_money_surge_engine",
-    "intraday_signals",  # S01 Q0: ORB 5분 레인지 진입권한(ENRICH 경로·자격 게이트付)
+    # STR-3: ``intraday_signals`` 는 진입권한 엔진에서 빠졌다(단타 4행 삭제).
     # + momentum_pullback_engine: SL5 후속(2026-07-11) — 급등일-되돌림 T1/T2 얕은 눌림 진입권한
     #   SWING_PULLBACK_BUY 부여(catalog grant_trigger_tags MPL_T1/T2_DETECTED·표준 grant 경로·prior-first).
     #   sym_triangle 동형(엔진이 여러 태그 emit·일부만 grant): T3 은 grant 제외(CRR 게이트 경유). 엔진은

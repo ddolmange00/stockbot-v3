@@ -69,14 +69,14 @@ def _surface_doc(**over: Any) -> dict[str, Any]:
                 "trade_id": "counterfactual-x", "symbol": "005930", "entry_price": 70000.0,
                 "current_price": 71000.0, "r_now": None, "mfe_r": None, "mae_r": None,
                 "active_sl": 69000.0, "tp1_done": True, "position_state": "tp1_locked",
-                "next_action": "", "strategy_id": "S01_orb", "playbook": None,
+                "next_action": "", "strategy_id": "S04_swing_breakout", "playbook": None,
             }],
             "book_source": "shadow_book", "blank_reason": None, "error": None,
         },
         "scenarios": {
             "watching": [{
                 "scenario_id": "sc1", "symbol": "000660", "playbook": "value_pullback_buy",
-                "archetype": "pullback", "state": "watch", "style": "DAY",
+                "archetype": "pullback", "state": "watch", "style": "SWING",
                 "scan_strategy": "SCREENER_SWING_QUALITY", "entry_strategy": "SUPPORT_WAIT",
                 "entry1": 100.0, "entry2": 95.0, "stop": 90.0, "target": 120.0,
                 "zone_lo": 99.0, "zone_hi": 105.0, "scenario_gap_reason": "no_pullback_geometry",
@@ -1023,13 +1023,12 @@ class TestShadowPerfDepth:
 
         part = log_dir / "counterfactual"
         part.mkdir(parents=True, exist_ok=True)
-        book = ShadowBook(part, run_id="counterfactual-20260626010000-ab12",
-                          max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        book = ShadowBook(part, run_id="counterfactual-20260626010000-ab12", max_stop_pct_swing=0.49)
         cand = CandidateItem(
             symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-            swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+            swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
             engine_family_scores=EngineFamilyScores(liquidity=90.0),
-            allowed_playbooks=("INTRADAY_ORB",),
+            allowed_playbooks=("SWING_BREAKOUT",),
             key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
             activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=70000.0,
         )

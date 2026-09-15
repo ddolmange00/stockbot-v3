@@ -90,6 +90,11 @@ def test_selected_and_baseline_share_one_quote_and_comparison_failure_is_isolate
         client, UsTradingCalendar(), selected,
         Settings({
             "US_DATA_OBSERVE_DIR": str(us_observe),
+            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+            # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
             "DATA_OBSERVE_DIR": str(tmp_path / "shared-observe"),
             # 실 저장소 data/state 유출 차단(G10 이벤트 임박 게이트의 1차 출처가 거기에 있다)
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),
@@ -177,6 +182,11 @@ def test_fill_gate_rejection_lands_in_the_durable_deny_ledger(tmp_path) -> None:
     )
     settings = Settings({
         "US_DATA_OBSERVE_DIR": str(us_observe),
+        # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+        # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+        "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+        "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+        "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
         "DATA_OBSERVE_DIR": str(tmp_path / "shared-observe"),
         "DATA_STATE_DIR": str(tmp_path / "kr-state"),
     }, "test")

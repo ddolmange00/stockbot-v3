@@ -106,17 +106,8 @@ def test_retest_latch_default_on_arms_then_triggers(tmp_path: Path):
     assert store.active_records()[0].state is ScenarioState.TRIGGERED
 
 
-def test_retest_latch_ignores_day_breakout(tmp_path: Path):
-    """단타(DAY) 돌파 = 게이트 아웃 — EOD flatten 으로 익일 리테스트 부재."""
-    ledger, store = _ledger(tmp_path, _breakout_swing(style="DAY"))
-    ledger.advance(
-        lambda _s: 300.0,
-        now=_NOW,
-        wait_ctx_fn=lambda _s: SimpleNamespace(day_low=90.0, mark=300.0),
-    )
-    assert store.active_records()[0].state is ScenarioState.WATCH
-
-
+# STR-3(2026-09-15): "단타(DAY) 돌파는 리테스트 래치에서 게이트아웃" 테스트는 단타 셋업 삭제로
+# 전제가 사라졌다(스윙 돌파만 남아 래치가 항상 적용된다).
 def test_retest_latch_independent_of_band_advance_off(tmp_path: Path):
     """band_advance OFF 이어도 기본 retest 래치 동작(early-return 전 배선)."""
     ledger, store = _ledger(tmp_path, _breakout_swing())

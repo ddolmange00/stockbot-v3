@@ -130,6 +130,13 @@ class LevelZone:
     # **미사용**(default 고정) — level_map 은 매 스캔 stateless rebuild 라 아직 정적 side 만 산출한다.
     role: str = "auto"
     zone_id: str | None = None
+    # W3-2 존폭 하한 확장(``zone_min_width_atr``) **적용 전** 병합 경계 = 멤버 레벨의 min/max.
+    # ``lo``/``hi`` 는 그 확장 뒤 값이라 degenerate(단일 레벨) 존에서는 **실재하지 않는 좌표**다 —
+    # "어느 존이 현재가에 더 가까운가" 같은 **순위** 판단은 실재 레벨로 해야 한다
+    # (:func:`select_pullback_support_zone` 이 이 값을 tie-break 키로 쓴다). None = 직접 생성
+    # 소비자(패딩 무관·기존 테스트) → 호출부가 ``lo``/``hi`` 로 폴백한다.
+    raw_lo: float | None = None
+    raw_hi: float | None = None
     # W3-3(2026-07-17): 완료 일봉 history 기반 터치 evidence(생산+스키마 — **소비는 W3-5 라우팅·W3-6
     # spent-level 감쇠가 후속**). base strength 산식은 **불변**(크립토 방식: 02=base 불변·해석은 소비층).
     # ``build_level_map`` 에 ``bars`` 가 주입될 때만 stamp(role/zone_id staged-schema 선례 동형) — bars 미제공
@@ -265,11 +272,14 @@ def build_structures_below(
     return sorted(below, reverse=True)  # 근접부터(내림차순) — place_dynamic_ladder 정렬과 정합
 
 
-def nearest_support_zone_below(
+def _nearest_support_zone(
     kl: KeyLevels, *, price: float, daily_atr: float, params: LevelMapParams | None = None,
     include_at: bool = False,
-) -> tuple[float, float] | None:
-    """price 아래 **최근접** 레벨 존의 (lo, hi)(순수·honest·셋업 독립).
+) -> LevelZone | None:
+    """price 아래 **최근접** 레벨 존(순수·honest·셋업 독립).
+
+    ``price`` 유효성은 호출부(:func:`nearest_support_zone_below`·:func:`select_pullback_support_zone`)가
+    먼저 검사한다 — 여기선 zones 를 만들고 고르는 일만 한다.
 
     S0D 구조 시나리오 탈종속(S1)의 generic 지지 SSOT. plain support/resistance(셋업 종속·79% 채움)가
     아니라 ``build_level_map`` 의 멀티TF confluence 병합(주봉/일봉 구조/거래량 프로파일 VP·매물대·이평/
@@ -287,8 +297,6 @@ def nearest_support_zone_below(
     honest(원칙 A·날조 0): price 비유한/<=0 → None. price 아래 존이 하나도 없음(전량 above·include_at=False
     이면 at 도 제외) → None(지지 부재의 정직 표현 = 호출부는 시나리오 미산출). daily_atr 비유한/<=0 은
     build_level_map 이 tol 0 으로 흡수(정확 동가만 병합) — 여기선 별도 처리 안 함(단일 병합 SSOT 위임)."""
-    if not _finite_pos(price):
-        return None
     lmap = build_level_map(kl, price=price, daily_atr=daily_atr, params=params)
     below = [z for z in lmap.zones if z.side == "below"]
     if include_at:
@@ -302,8 +310,20 @@ def nearest_support_zone_below(
         return None
     # price 에 가장 가까운(hi 최대) 지지 존 = 첫 눌림 지지(리테스트 대상). 동률 hi 는 lo 큰 쪽(더 얕은
     # 존·보수적 스톱). zones 는 strength 정렬이라 재선별.
-    nearest = max(below, key=lambda z: (z.hi, z.lo))
-    return nearest.lo, nearest.hi
+    return max(below, key=lambda z: (z.hi, z.lo))
+
+
+def nearest_support_zone_below(
+    kl: KeyLevels, *, price: float, daily_atr: float, params: LevelMapParams | None = None,
+    include_at: bool = False,
+) -> tuple[float, float] | None:
+    """price 아래 **최근접** 레벨 존의 ``(lo, hi)``. 상세 계약 = :func:`_nearest_support_zone`."""
+    if not _finite_pos(price):
+        return None
+    zone = _nearest_support_zone(
+        kl, price=price, daily_atr=daily_atr, params=params, include_at=include_at,
+    )
+    return None if zone is None else (zone.lo, zone.hi)
 
 
 def zone_entry_price(hi: float, *, price: float) -> float:
@@ -332,8 +352,15 @@ def select_pullback_support_zone(
     anchor with :func:`zone_entry_price`, which enters immediately instead of waiting at zone-top when
     the zone straddles price). An exact tie prefers the paired authority. No candidate zone means
     honest ``None``.
+
+    STR-3(2026-09-15) 근본 수리 — **tie-break 은 W3-2 패딩 전 ``hi``(실재 레벨)로 한다.** 종전에는
+    패딩 후 ``hi`` 로 비교해, flat ``support`` 하나로 이뤄진 degenerate 존이 +0.125 ATR 만큼 부풀어
+    올라 셋업이 **선언한** ``support_zone_lo/hi`` 존을 항상 이겼다(선언 구조가 좌표에서 탈락 → 스톱이
+    ``support - 0.525 ATR`` 로 고정 → 1.0 ATR 하한이 항상 구속 = 이름만 구조 스톱). 패딩은 존을
+    밴드로 만들기 위한 표시/포함 판정용이지 "어느 구조가 더 가까운가"의 근거가 아니다.
     """
-    candidates: list[SupportZoneSelection] = []
+    # (순위 키 = 패딩 전 hi, 채택 값) 쌍. 순위 키만 raw 이고 반환 좌표는 그대로 존 값이다.
+    candidates: list[tuple[float, SupportZoneSelection]] = []
     for authority, levels in (("flat", flat_kl), ("paired", paired_kl)):
         if levels is None:
             continue
@@ -348,25 +375,30 @@ def select_pullback_support_zone(
             and explicit_hi is not None
             and explicit_lo <= explicit_hi < price
         ):
-            candidates.append(
-                SupportZoneSelection(explicit_lo, explicit_hi, f"{authority}.explicit")
-            )
-        zone = nearest_support_zone_below(
+            candidates.append((
+                explicit_hi,  # 선언 좌표 = 패딩 무관(실재 레벨)
+                SupportZoneSelection(explicit_lo, explicit_hi, f"{authority}.explicit"),
+            ))
+        zone = _nearest_support_zone(
             levels, price=price, daily_atr=daily_atr, include_at=True,
-        )
+        ) if _finite_pos(price) else None
         if zone is not None:
-            candidates.append(SupportZoneSelection(zone[0], zone[1], authority))
+            candidates.append((
+                zone.raw_hi if zone.raw_hi is not None else zone.hi,
+                SupportZoneSelection(zone.lo, zone.hi, authority),
+            ))
     if not candidates:
         return None
-    return max(
+    _rank, best = max(
         candidates,
-        key=lambda item: (
-            item.hi,
-            item.authority.endswith(".explicit"),
-            item.authority.startswith("paired"),
-            -item.lo,
+        key=lambda pair: (
+            pair[0],
+            pair[1].authority.endswith(".explicit"),
+            pair[1].authority.startswith("paired"),
+            -pair[1].lo,
         ),
     )
+    return best
 
 
 def _side(lo: float, hi: float, price: float) -> str:
@@ -511,6 +543,7 @@ def _zones_from_raws(
         # 올리거나 저항 ceiling 을 내리지 않음). 이미 하한 이상인 존은 불변(단조 확장·과타이트 방지). center
         # (가중 confluence 앵커)는 폭과 독립이라 불변. 하한(kxATR=0.25xATR) < merge tol(0.5xATR)이라
         # 확장된 존이 여전히 병합 톨러런스보다 좁아 이웃 재병합을 유발하지 않는다.
+        raw_lo, raw_hi = lo, hi
         if min_width > hi - lo:
             mid = (lo + hi) / 2.0
             half = min_width / 2.0
@@ -534,6 +567,7 @@ def _zones_from_raws(
                 lo=lo, hi=hi, center=center, strength=strength,
                 sources=sources, side=_side(lo, hi, price), tf=tf,
                 touch_count=touch_count, age_bars=age_bars, is_first_touch=is_first_touch,
+                raw_lo=raw_lo, raw_hi=raw_hi,
             )
         )
 

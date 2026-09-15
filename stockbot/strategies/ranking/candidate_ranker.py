@@ -574,7 +574,8 @@ def _ranked_symbol(candidate: RankedCandidate) -> str:
 def _candidate_selection_families(candidate: RankedCandidate) -> frozenset[str]:
     types = set(candidate.scored.classified.candidate_types)
     families: set[str] = set()
-    if types & {"INTRADAY_MOMENTUM", "INTRADAY_ORB", "INTRADAY_VWAP", "GAP_FOLLOW"}:
+    # STR-3(2026-09-15): 단타 유형 폐기 후 장중 코호트는 갭 지속(GAP_FOLLOW) 하나다.
+    if "GAP_FOLLOW" in types:
         families.add("intraday")
     if types & {"SWING_BREAKOUT", "SWING_PULLBACK", "SWING_TREND"}:
         families.add("swing")
@@ -890,8 +891,7 @@ def _screener_context(bar, thresholds: ScreenerThresholds | None) -> ScreenerCon
 
     turnover = universe/reject 와 동일 basis(resolve_turnover_krw: 공식 거래대금→close*volume proxy→None).
     atr_pct = atr14/close(close≤0/비유한 = None·honest·날조 금지). None floor 입력은 그 검색식만 불매칭.
-    day_open/high/low/close·prev_low = 종가배팅 Whiplash(B3) 입력(완료봉 OHLC + 전일 저가; prev_low 결측
-    None → Whiplash 검색식만 honest-skip). 새 데이터 fetch 0 — 같은 bar 소스 재사용.
+    새 데이터 fetch 0 — 같은 bar 소스 재사용.
     """
     close = float(bar.close)
     turnover = resolve_turnover_krw(bar.turnover_krw, close, float(bar.volume))
@@ -905,11 +905,6 @@ def _screener_context(bar, thresholds: ScreenerThresholds | None) -> ScreenerCon
         market_cap_krw=bar.market_cap_krw,
         rvol=bar.rvol,
         atr_pct=atr_pct,
-        day_open=float(bar.open),
-        day_high=float(bar.high),
-        day_low=float(bar.low),
-        day_close=close,
-        prev_low=bar.prior_low,
         thresholds=thresholds or ScreenerThresholds(),
     )
 
@@ -969,7 +964,7 @@ def _build_ranked(
     entry_strategy = _refine_entry_strategy_trendline(entry_strategy, key_levels, bar.close)
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(책임8). 패턴 미검출 candidate도
-    # candidate_type에 맞는 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장.
+    # candidate_type에 맞는 트레이더 진입 게이트(예: SWING_BREAKOUT→rvol_confirm)를 갖게 보장.
     # mean-reversion은 rvol_confirm 미요구(activation_policy 참조). 책임경계 A: recall 무영향.
     activation_conditions = merge_activation_conditions(
         activation_conditions,

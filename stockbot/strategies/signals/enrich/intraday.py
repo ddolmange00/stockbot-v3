@@ -36,22 +36,13 @@ _KST = KST  # canonical tz SSOT(market_session.py) — 리터럴 재선언 금�
 # S01(flow/13, 2026-07-03): 5분 오프닝 레인지 = 트리거 SSOT(Zarattini SSRN 4729284 + KAIS 2022
 # KR 첫 10분 변동성 최대 — 독립 2중 수렴 prior). 15분은 측정 레벨(orb_high_15m)로 병행 스탬프.
 _ORB_RANGE_END_5M = time(9, 5)
-# INTRADAY_ORB 진입권한 자격: 마지막 연속체결가가 [레인지 하단, 상단 x (1+3.5%)] 안 — 셋업이 아직
-# 유효한 감시 구간일 때만 playbook 을 emit(전 종목에 5m 레인지가 존재하므로, 무자격 emit 은
-# PLAYBOOK_ORDER 1순위인 INTRADAY_ORB 가 장중 스캔 후보 전원의 primary 를 탈취). 3.5% = watcher
-# chase band(3% x 1.005)와 정합 — 그 밖(과확장/하향이탈)은 watcher 도 진입 안 하는 죽은 셋업.
+# ⚠️ STR-3(2026-09-15 단타 폐기): 아래 태그·레벨은 **진입권한을 더 이상 부여하지 않는다**
+# (S01/S02/S03d/S05 카탈로그 행이 삭제돼 ``derive_grant_trigger_map`` 에 이 태그가 없다). 남은
+# 역할은 장중 관측 컨텍스트·구조 레벨 생산이다(orb/vwap/swing-low 레벨은 level_map confluence·
+# 관리층이 계속 소비). 추격(momentum chase)·VWAP 눌림 리테스트 자격 판정은 그 셋업과 함께 삭제됐다.
+# ORB 태그 자격: 마지막 연속체결가가 [레인지 하단, 상단 x (1+3.5%)] 안 = 아직 감시 가능한 형상.
+# 3.5% = watcher chase band(3% x 1.005)와 정합.
 _ORB_QUALIFY_ABOVE_PCT = 3.5
-# S05(flow/13, 2026-07-05): INTRADAY_MOMENTUM_CHASE 진입권한 자격 — above_vwap 인 종목의 마지막
-# 연속 종가가 세션 신고가에서 이 밴드(%) 이내면 "추격 셋업이 아직 유효"로 보고 playbook 을 emit.
-# 1.0% = prior(문헌 아님·shadow S05 cohort 로 조정·research 01_manage_priors §3⑥). 기하·품질은 하위
-# 계층 담당(watcher prior_high 트리거+3% chase cap · activation rvol_confirm+vwap_control) — 중복 게이트 금지.
-_CHASE_NEAR_HIGH_PCT = 1.0
-# S03d(flow/13, 2026-07-06): INTRADAY_PULLBACK_RETEST 진입권한 자격 — VWAP 위를 지켜낸(비리클레임)
-# 종목이 세션 고가에서 물러나(추격 밴드의 정확 보수 = _CHASE_NEAR_HIGH_PCT 재사용) VWAP 근접까지
-# 되돌린(vwap_dev_pct ≤ 이 값) "지지 리테스트" 상태일 때만 emit. 2.0% = V2 anchored_vwap is_near
-# ±2% 승계(미검증 prior·shadow S03d cohort 조정). reclaimed(붕괴 이력) 형상은 S02 소유 — cohort
-# 귀속 오염 방지. 분기표 = S03_pullback/plan/02_s03d_detector.md §2.
-_PULLBACK_NEAR_VWAP_PCT = 2.0
 
 TAG_INTRADAY_ORB_BREAKOUT = "INTRADAY_ORB_BREAKOUT"
 # S01: 5분 레인지가 형성·자격 충족(감시 가능) — 돌파 전 arming 상태 태그(BREAKOUT 과 구분).
@@ -62,12 +53,6 @@ TAG_INTRADAY_VWAP_RECLAIM = "INTRADAY_VWAP_RECLAIM"
 
 
 TAG_INTRADAY_ABOVE_VWAP = "INTRADAY_ABOVE_VWAP"
-
-
-TAG_INTRADAY_MOMENTUM_CHASE = "INTRADAY_MOMENTUM_CHASE"
-
-
-TAG_INTRADAY_PULLBACK_RETEST = "INTRADAY_PULLBACK_RETEST"
 
 
 TAG_EXEC_STRONG_BUY = "EXEC_STRONG_BUY"
@@ -135,9 +120,9 @@ def _first5m_volume(
 def _orb5_position_pct(
     bars: Sequence[MinuteBarLike], base: IntradayParams
 ) -> float | None:
-    """P1 ORB 자격 판정의 원시 관찰: 5분 오프닝 레인지 하단 대비 마지막 연속체결가 위치%.
+    """P1 ORB 태그 자격 판정의 원시 관찰: 5분 오프닝 레인지 하단 대비 마지막 연속체결가 위치%.
 
-    측정 전용(votes=[] 채널) — INTRADAY_ORB 자격(range_low <= last_close <= range_high x (1+3.5%))이
+    측정 전용(votes=[] 채널) — ORB 태그 자격(range_low <= last_close <= range_high x (1+3.5%))이
     내부에서 쓰는 원시 위치를 임계 재적용 없이 그대로 스탬프한다. 판정 게이트와 **정확히 같은 입력**
     (compute_orb 5분 레인지 + _last_continuous_close)을 재사용 = 새 데이터 접근·매직넘버 0. 값 =
     (last_close - range_low) / range_low x 100. 5분 레인지 미형성(None)·last_close 부재 → None
@@ -155,13 +140,11 @@ def _orb5_position_pct(
 def _session_high_offset_pct(
     bars: Sequence[MinuteBarLike], base: IntradayParams
 ) -> float | None:
-    """P3 chase 자격 판정(near_high)의 원시 관찰: 세션 신고가 대비 마지막 종가 이격%.
+    """측정 전용 원시 관찰: 세션 신고가 대비 마지막 종가 이격%.
 
-    측정 전용(votes=[] 채널) — INTRADAY_MOMENTUM_CHASE 자격(last_close >= session_high x (1-1%))이
-    내부에서 쓰는 원시 근접을 임계 재적용 없이 그대로 스탬프한다. 판정과 **정확히 같은 입력**
-    (_regular_session_bars · max(high) · session[-1].close)을 재사용 = 새 데이터 접근·매직넘버 0.
     값 = (session_high - last_close) / session_high x 100 (0 = 신고가·>0 = 고가에서 이격). 정규세션
-    봉 부재·session_high ≤ 0 → None(honest). look-ahead 없음: 판정과 동일 완결봉만 소비."""
+    봉 부재·session_high ≤ 0 → None(honest). look-ahead 없음: 완결봉만 소비. 종전에는 단타 추격
+    셋업 자격 판정의 기저 관찰이었고(STR-3 로 그 셋업 삭제) 지금은 순수 측정축이다."""
     session = _regular_session_bars(bars, base)
     if not session:
         return None
@@ -179,9 +162,11 @@ def intraday_vote(
 ) -> SpecialistVote | None:
     """당일 분봉 → intraday 태그 + **S01 ORB 진입권한/레벨**(2026-07-03·prior-first).
 
-    S01(flow/13): **5분 오프닝 레인지 = 트리거 SSOT** — 유효 레인지(비-degenerate·compute_orb 가드)
-    이고 자격(마지막 연속체결가가 [하단, 상단x1.035] 내 = 아직 감시 가능한 셋업)이면
-    ``key_levels{orb_high, orb_low}`` + RANGE 태그(``INTRADAY_ORB_RANGE``)를 emit.
+STR-3(2026-09-15): 이 어댑터의 태그는 **진입권한을 부여하지 않는다**(단타 카탈로그 행 삭제).
+    관측 컨텍스트·구조 레벨 생산자로만 남는다.
+
+    유효 레인지(비-degenerate·compute_orb 가드)이고 자격(마지막 연속체결가가 [하단, 상단x1.035] 내)
+    이면 ``key_levels{orb_high, orb_low}`` + RANGE 태그(``INTRADAY_ORB_RANGE``)를 emit.
     15분 레인지는 ``orb_high_15m/orb_low_15m`` **측정 레벨**(층화 비교 전용·트리거 미사용)로 병행.
     SL1b(2026-07-11): 어댑터는 **진입권한 stamp 를 안 한다**(``allowed_playbooks=[]``) — 부여는 랭커가
     이 DETECTED 태그에서 스캔→진입 매트릭스로 재구성한다(grant SSOT 단일 지점·5중 편집 폐기). firewall
@@ -226,30 +211,6 @@ def intraday_vote(
             key_levels["vwap"] = vwap.vwap_price
         elif vwap.above_vwap:
             votes.append(TAG_INTRADAY_ABOVE_VWAP)
-        # S05(2026-07-05): 모멘텀 추격 진입권한 — above_vwap ∧ 세션 신고가 근접(마지막 종가 >=
-        # session_high * (1-밴드)). RECLAIM/ABOVE 와 배타 아님(둘 다 참이면 둘 다 emit — primary 는
-        # select_primary_playbook/PLAYBOOK_ORDER 이 결정). 세션 신고가 = 정규세션 봉 max(high)
-        # (기존 _regular_session_bars 재사용·look-ahead 없음: 완료 봉 포함 last 까지만).
-        if vwap.above_vwap:
-            session = _regular_session_bars(bars, base)
-            if session:
-                session_high = max(b.high for b in session)
-                last_close = session[-1].close
-                near_high = session_high > 0 and last_close >= session_high * (
-                    1.0 - _CHASE_NEAR_HIGH_PCT / 100.0
-                )
-                if near_high:
-                    votes.append(TAG_INTRADAY_MOMENTUM_CHASE)  # SL1b: 부여는 랭커 매트릭스 재구성
-                # S03d(2026-07-06): 눌림 리테스트 — 고가 밴드의 정확 보수(같은 상수 = 새 매직넘버 0·
-                # CHASE 와 상호배타) ∧ VWAP 붕괴 이력 없음(reclaimed 는 S02 소유 — cohort 귀속 오염
-                # 방지) ∧ VWAP 근접(dev ≤ 2% V2 승계 prior). 분기표 = S03d plan §2.
-                elif not vwap.reclaimed and vwap.vwap_dev_pct <= _PULLBACK_NEAR_VWAP_PCT:
-                    votes.append(TAG_INTRADAY_PULLBACK_RETEST)  # SL1b: 부여는 랭커 매트릭스 재구성
-                    # S03d watcher trigger_chain=("support",): this detector's setup is explicitly
-                    # a VWAP pullback/retest, so the measured VWAP is the operative support anchor.
-                    # Without this stamp the real detector granted the strategy but writer→watcher
-                    # resolved no trigger and stayed WATCH forever.
-                    key_levels["support"] = vwap.vwap_price
 
     # S-U1(2026-07-14 plan_stop_placement): 진입TF 구조 스탑 원료 — 정규세션 분봉 detect_swings 로 뽑은
     # 현재가 아래 최근접 swing-low. 같은 bars 재사용(추가 fetch 0)·trade-inert(소비=S-U2).
@@ -332,13 +293,12 @@ def intraday_measurement_vote(
     vol5 = _first5m_volume(bars, base)
     if vol5 is not None:
         raw_factors["vol_5m"] = vol5
-    # 배선② P1: INTRADAY_ORB 자격 판정의 원시 위치(5분 레인지 하단 대비 last_close %). 판정과 동일 입력
+    # 배선② P1: ORB 태그 자격 판정의 원시 위치(5분 레인지 하단 대비 last_close %). 판정과 동일 입력
     # (compute_orb 5분 + _last_continuous_close) 재사용·임계 무적용. None(레인지/체결가 부재)은 omit(honest).
     orb5_pos = _orb5_position_pct(bars, base)
     if orb5_pos is not None:
         raw_factors["orb5_pos_pct"] = orb5_pos
-    # 배선② P3: INTRADAY_MOMENTUM_CHASE near_high 판정의 원시 근접(세션 고가 대비 last_close 이격 %).
-    # 판정과 동일 입력(_regular_session_bars max-high·session[-1].close) 재사용·임계 무적용. None 은 omit.
+    # 배선② P3: 세션 고가 대비 last_close 이격 %(측정축). None 은 omit.
     sh_offset = _session_high_offset_pct(bars, base)
     if sh_offset is not None:
         raw_factors["session_high_offset_pct"] = sh_offset

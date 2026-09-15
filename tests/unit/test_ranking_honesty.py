@@ -54,14 +54,14 @@ def _bar(symbol: str) -> BarData:
 def _classified(symbol: str) -> ClassifiedCandidate:
     scout = ScoutResult(symbol=symbol, bar=_bar(symbol), scout_score=50.0,
                         rvol_score=50.0, level_proximity_score=50.0)
-    return ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM"])
+    return ClassifiedCandidate(scout=scout, candidate_types=["SWING_BREAKOUT"])
 
 
 def _scored(symbol: str, scout_score: float, votes: list[SpecialistVote]) -> ScoredCandidate:
     bar = _bar(symbol)
     scout = ScoutResult(symbol=symbol, bar=bar, scout_score=scout_score,
                         rvol_score=scout_score, level_proximity_score=scout_score)
-    classified = ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM"])
+    classified = ClassifiedCandidate(scout=scout, candidate_types=["SWING_BREAKOUT"])
     return ScoredCandidate(classified=classified, specialist_votes=votes)
 
 
@@ -101,7 +101,7 @@ def test_liquidity_engine_emits_no_fabricated_score():
 
 
 def test_rank_applies_scan7_baseline_activation_for_momentum_with_no_pattern():
-    # 패턴 미검출(votes=[]) INTRADAY_MOMENTUM 후보도 ranker가 baseline activation을 붙여
+    # 패턴 미검출(votes=[]) SWING_BREAKOUT 후보도 ranker가 baseline activation을 붙여
     # rvol_confirm + universal(spread_ok)을 갖는다(SCAN-7 갭 해소, no-op 아님).
     [r] = rank([_scored("M", 70.0, [])])
     assert "rvol_confirm" in r.activation_conditions
@@ -150,15 +150,18 @@ def test_selection_policy_identifier_is_reliability_v2():
     assert SELECTION_POLICY == "quality_scout_reliability_v2"
 
 
-def test_family_balanced_selection_reserves_intraday_swing_and_event() -> None:
+def test_family_balanced_selection_reserves_each_family() -> None:
+    # 선별 family 축 = intraday(GAP_FOLLOW)·swing(SWING_*)·event(EVENT_DRIVEN).
+    # STR-3(2026-09-15) 이후 장중 family 는 갭 지속 하나다 — 상위 3건을 스윙이 독식해도
+    # 균형 선별이 나머지 두 family 의 자리를 확보하는지가 이 테스트의 표적이다.
     candidates = [
-        _scored("I1", 95.0, []),
-        _scored("I2", 90.0, []),
-        _scored("I3", 85.0, []),
-        _scored("SW", 30.0, []),
+        _scored("SW1", 95.0, []),
+        _scored("SW2", 90.0, []),
+        _scored("SW3", 85.0, []),
+        _scored("GAP", 30.0, []),
         _scored("EV", 20.0, []),
     ]
-    candidates[3].classified.candidate_types = ["SWING_PULLBACK"]
+    candidates[3].classified.candidate_types = ["GAP_FOLLOW"]
     candidates[4].classified.candidate_types = ["EVENT_DRIVEN"]
     ranked = rank(candidates)
     prioritized = prioritize_family_balanced_candidates(ranked, top_n=3)
@@ -167,8 +170,8 @@ def test_family_balanced_selection_reserves_intraday_swing_and_event() -> None:
         for candidate in prioritized[:3]
         for t in candidate.scored.classified.candidate_types
     }
-    assert "INTRADAY_MOMENTUM" in selected_types
-    assert "SWING_PULLBACK" in selected_types
+    assert "SWING_BREAKOUT" in selected_types
+    assert "GAP_FOLLOW" in selected_types
     assert "EVENT_DRIVEN" in selected_types
     # 하위호환 표시 필드와 원본 selection rank는 selector가 다시 쓰지 않는다.
     by_symbol_before = {
@@ -186,7 +189,7 @@ def test_route_does_not_emit_stub_type_engines():
     # candidate_type 자체는 classifier가 유지(trader activation은 activation_policy 경유).
     from stockbot.strategies.signals.route.engine_router import route
 
-    engines = route(_classified("X"))  # candidate_types=["INTRADAY_MOMENTUM"]
+    engines = route(_classified("X"))  # candidate_types=["SWING_BREAKOUT"]
     for stub in ("momentum_engine", "orb_engine", "vwap_engine", "gap_engine",
                  "swing_breakout_engine", "swing_pullback_engine", "swing_trend_engine",
                  "event_engine"):

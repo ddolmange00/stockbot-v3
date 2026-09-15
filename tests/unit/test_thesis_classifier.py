@@ -57,9 +57,10 @@ def test_sector_leading_pullback_upgrades_to_sector_strength():
     assert "sector_rs_break" in m.invalidation
 
 
-def test_intraday_style_is_day():
-    m = _classify(types=("INTRADAY_ORB",), playbooks=("INTRADAY_ORB",))
-    assert m.style == "DAY"
+def test_known_vocabulary_style_is_swing():
+    # STR-3(2026-09-15): 단타 폐기 후 스캐너 어휘는 전부 스윙 지평이다.
+    m = _classify(types=("SWING_BREAKOUT",), playbooks=("SWING_BREAKOUT",))
+    assert m.style == "SWING"
     assert m.thesis_type == "breakout_momentum_long"
 
 
@@ -77,27 +78,24 @@ def test_do_not_chase_none_when_no_level():
 
 
 # ── eligible_sleeves 라우팅 (Multi-Sleeve Book §4-A, Phase 2-1) ────────────────────────────────
-def test_eligible_sleeves_intraday_is_day_only():
-    m = _classify(types=("INTRADAY_ORB",), playbooks=("INTRADAY_ORB",))
-    assert m.eligible_sleeves == ("DAY",)
-
-
 def test_eligible_sleeves_swing_is_swing_only():
+    # STR-3: 단타 폐기로 스캐너는 ``("SWING",)`` 또는 빈 tuple 만 낸다(DAY 생산자 0).
     m = _classify(types=("SWING_BREAKOUT",), playbooks=("SWING_BREAKOUT",))
     assert m.eligible_sleeves == ("SWING",)
 
 
-def test_eligible_sleeves_event_and_gap_are_day():
-    assert _classify(types=("EVENT_DRIVEN",)).eligible_sleeves == ("DAY",)
-    assert _classify(types=("GAP_FOLLOW",)).eligible_sleeves == ("DAY",)
+def test_eligible_sleeves_event_and_gap_are_swing():
+    assert _classify(types=("EVENT_DRIVEN",)).eligible_sleeves == ("SWING",)
+    assert _classify(types=("GAP_FOLLOW",)).eligible_sleeves == ("SWING",)
 
 
-def test_eligible_sleeves_union_keeps_both_while_style_collapses():
-    # 핵심: candidate_types에 INTRADAY와 SWING 둘 다 있으면 eligible_sleeves는 둘 다 보존(공존),
-    # 반면 style은 SWING 하나로 collapse(_derive_style SWING 우선). 이 차이가 단위 1의 존재 이유.
-    m = _classify(types=("INTRADAY_MOMENTUM", "SWING_BREAKOUT"))
-    assert m.eligible_sleeves == ("DAY", "SWING")  # 정렬·중복없음
-    assert m.style == "SWING"  # style은 여전히 단일 collapse (회귀 가드)
+def test_eligible_sleeves_never_routes_day_or_core():
+    for m in (
+        _classify(types=("SWING_BREAKOUT", "SWING_PULLBACK")),
+        _classify(playbooks=("EVENT_CONTINUATION", "SWING_BREAKOUT")),
+    ):
+        assert "DAY" not in m.eligible_sleeves and "CORE" not in m.eligible_sleeves
+        assert m.style == "SWING"
 
 
 def test_eligible_sleeves_primary_playbook_contributes():
@@ -114,9 +112,9 @@ def test_eligible_sleeves_empty_on_unclassified():
 def test_all_mapped_outputs_in_contract_whitelists():
     # 모든 thesis_type/expected_path/invalidation 출력이 계약 화이트리스트 안(드리프트 0).
     seen_types, seen_paths, seen_inv = set(), set(), set()
-    for pb in ("SWING_PULLBACK_BUY", "SWING_BREAKOUT", "INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM",
+    for pb in ("SWING_PULLBACK_BUY", "SWING_BREAKOUT", "SWING_BREAKOUT", "SWING_PULLBACK_BUY",
                "SWING_TREND_FOLLOW", "EVENT_GAP_FILL", "EVENT_CONTINUATION",
-               "INTRADAY_PULLBACK_RETEST", "INTRADAY_MOMENTUM_CHASE"):
+               "SWING_PULLBACK_BUY", "SWING_BREAKOUT"):
         m = _classify(playbooks=(pb,))
         if m.thesis_type:
             seen_types.add(m.thesis_type)
@@ -137,9 +135,9 @@ def test_regime_excluded_and_intraday_vocab_stamped():
     """S2-a 회귀: regime_flip_bearish는 어휘 제외(어디에도 스탬프 X), deprecated *_break_close도
     스탬프 안 함 — 트레이더 장중 평가용 *_intraday 정본만 발행한다."""
     seen_inv: set[str] = set()
-    for pb in ("SWING_PULLBACK_BUY", "SWING_BREAKOUT", "INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM",
+    for pb in ("SWING_PULLBACK_BUY", "SWING_BREAKOUT", "SWING_BREAKOUT", "SWING_PULLBACK_BUY",
                "SWING_TREND_FOLLOW", "EVENT_GAP_FILL", "EVENT_CONTINUATION",
-               "INTRADAY_PULLBACK_RETEST", "INTRADAY_MOMENTUM_CHASE"):
+               "SWING_PULLBACK_BUY", "SWING_BREAKOUT"):
         seen_inv.update(_classify(playbooks=(pb,)).invalidation)
     for v in ("CONNORS_RSI_OVERSOLD", "SUPPLY_FOREIGN_INST_STREAK"):
         seen_inv.update(_classify(playbooks=("EVENT_CONTINUATION",), votes=(v,)).invalidation)
@@ -155,44 +153,42 @@ def test_regime_excluded_and_intraday_vocab_stamped():
 
 
 def test_f2_swing_multi_playbook_primary_is_swing_not_intraday():
-    """F2(§9.2·2026-07-05): 006040 실형상 — allowed=[INTRADAY_ORB, SWING_BREAKOUT]·candidate_types 가
-    SWING 성향이면 style=SWING → primary 가 SWING_BREAKOUT(첫 SWING_*)로 선택돼 thesis/scenario 가
-    스윙 기하로 정합. [0]=INTRADAY_ORB(돌파형이나 eod_flatten) 오분류가 해소되는 것이 의도된 거동 변경."""
+    """F2(§9.2·2026-07-05): 006040 실형상 — allowed 목록의 [0] 이 아니라 **첫 SWING_* playbook** 이
+    primary 로 선택돼 thesis/scenario 가 스윙 기하로 정합한다(구 raw-[0] 파생의 오분류 해소).
+
+    STR-3(2026-09-15) 이후 지평은 하나뿐이라 style 축은 SWING 단일이고, 이 테스트가 고정하는 것은
+    **primary 선택 규칙**(순번이 아니라 SWING_* 우선)이다."""
     kl = KeyLevels(orb_high=79000.0, resistance=80000.0, support=74000.0, prior_high=88000.0)
     m = _classify(
-        types=("SWING_BREAKOUT", "INTRADAY_MOMENTUM"),
-        playbooks=("INTRADAY_ORB", "SWING_BREAKOUT"),
+        types=("SWING_BREAKOUT",),
+        playbooks=("EVENT_CONTINUATION", "SWING_BREAKOUT"),
         kl=kl,
     )
     assert m.style == "SWING"
-    # scenario 진입이 SWING_BREAKOUT 기하(저항 80000)로 나온다 — INTRADAY_ORB(orb_high 79000) 아님.
+    # scenario 진입이 SWING_BREAKOUT 기하(저항 80000)로 나온다 — [0]=EVENT_CONTINUATION 아님.
     assert m.thesis_type == "breakout_momentum_long"
     assert m.scenario_entry == 80000.0  # resistance (SWING_BREAKOUT geometry)
-    # eligible_sleeves 는 union 유지(day·swing 공존 — F2 는 primary 만 스윙우선, 라우팅 lossy 아님)
-    assert m.eligible_sleeves == ("DAY", "SWING")
-    # 대조(순수 DAY): SWING 성향이 types·playbooks 어디에도 없으면 DAY → [0] 유지(byte-identical).
-    m_day = _classify(
-        types=("INTRADAY_MOMENTUM",), playbooks=("INTRADAY_ORB",), kl=kl,
-    )
-    assert m_day.style == "DAY"
-    assert m_day.scenario_entry == 79000.0  # orb_high — [0] 유지
+    assert m.eligible_sleeves == ("SWING",)
+    # 대조: style 미상(어휘 밖 토큰만) → 라우팅 0(honest).
+    m_unknown = _classify(types=("NOT_A_TYPE",), playbooks=(), kl=kl)
+    assert m_unknown.style is None
+    assert m_unknown.eligible_sleeves == ()
 
 
 def test_style_union_immune_to_forward_playbook_insertion():
     """S05 검수 MAJOR 회귀(2026-07-05·실행 재현 형상): 확장 스윙 돌파주는 candidate_types 에서
     SWING 탈락(|close-prior_high|>0.5ATR)하는데, SWING 보다 앞 순번(PLAYBOOK_ORDER) playbook
-    (CHASE idx3 < SWING_BREAKOUT idx4)이 emit 되면 구 raw-[0] style 파생은 DAY 로 플립 → F2 가드
-    무력·eod_flatten 탈취 재생산. union 파생은 emit 집합 확장에 불변이어야 한다."""
+    이 emit 되면 구 raw-[0] style 파생은 다른 지평으로 플립해 F2 가드가 무력화됐다. union 파생은
+    emit 집합 확장에 불변이어야 한다(STR-3 이후에도 primary 선택이 순번에 흔들리지 않는다)."""
     kl = KeyLevels(orb_high=79000.0, resistance=80000.0, support=74000.0, prior_high=88000.0)
     m = _classify(
-        types=("INTRADAY_MOMENTUM", "INTRADAY_ORB"),  # SWING 타입 부재(확장 돌파주 형상)
-        playbooks=("INTRADAY_MOMENTUM_CHASE", "SWING_BREAKOUT"),  # CHASE 가 [0] 선점
+        types=("EVENT_DRIVEN",),                       # SWING_* 타입 부재(확장 돌파주 형상)
+        playbooks=("EVENT_CONTINUATION", "SWING_BREAKOUT"),  # 다른 행이 [0] 선점
         kl=kl,
     )
     assert m.style == "SWING"  # union: playbooks 의 SWING_BREAKOUT 이 성향 결정(위치 무관)
-    assert m.scenario_entry == 80000.0  # primary=SWING_BREAKOUT 기하(CHASE 아님)
-    assert "SWING" in m.eligible_sleeves  # sleeve 적격도 union — SWING 소실 없음
-    assert m.eligible_sleeves == ("DAY", "SWING")
+    assert m.scenario_entry == 80000.0  # primary=SWING_BREAKOUT 기하([0] 아님)
+    assert m.eligible_sleeves == ("SWING",)
 
 
 def test_ranking_inert_pure_function():
@@ -215,7 +211,7 @@ from stockbot.scenario.thesis_classifier import (  # noqa: E402
 
 def test_scenario_breakout_entry_is_resistance():
     kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
-    e, s, t, rr, b, g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
+    e, s, t, rr, b, _fs, g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
     assert e == 80000.0           # 진입 = 저항(돌파 기준가)
     # 손절 = 전략별 stop_source(SWING_BREAKOUT=resistance) 기반. entry==resistance 라 floor==entry →
     # min-floor(1.0*ATR) 적용(safety-audit S2·2026-07-15): stop = entry - 1.0*ATR(2000) = 78000
@@ -226,20 +222,13 @@ def test_scenario_breakout_entry_is_resistance():
     assert b == "breakout_level"
 
 
-def test_scenario_vwap_reclaim_entry_is_vwap_not_support():
-    """Codex MAJOR-1 회귀: VWAP_RECLAIM 진입은 VWAP이지 support가 아니다(watcher archetype 정합)."""
-    kl = KeyLevels(vwap=50000.0, support=47000.0, resistance=55000.0)
-    e, _s, t, _rr, b, _g = derive_scenario("INTRADAY_VWAP_RECLAIM", kl, daily_atr=1000.0)
-    assert e == 50000.0           # VWAP — support(47000) 아님
-    # W3-2: 저항 55000 점 레벨이 존폭 하한(0.25x1000=250)으로 밴드화 → lo=55000-125=54875, 목표는
-    # 존 하단(보수)이라 tick-down 54800. target 하향 = R:R 과대표시 차단 방향(안전). entry/basis 불변.
-    assert t == 54800.0
-    assert b == "vwap_reclaim"
+# STR-3(2026-09-15): VWAP 리클레임 셋업(S02)이 삭제돼 "진입 앵커 = VWAP" 기하 회귀 테스트도 함께
+# 삭제됐다 — 남은 셋업의 진입 앵커 기하는 아래 pullback/breakout 테스트가 덮는다.
 
 
 def test_scenario_pullback_entry_is_support():
     kl = KeyLevels(support=30000.0, support_zone_lo=29000.0, resistance=34000.0)
-    e, s, t, _rr, b, _g = derive_scenario("SWING_PULLBACK_BUY", kl, daily_atr=800.0)
+    e, s, t, _rr, b, _fs, _g = derive_scenario("SWING_PULLBACK_BUY", kl, daily_atr=800.0)
     assert e == 30000.0
     # support_zone_lo(29000) - 0.4*800 = 28680 → KR 호가 내림(50틱) = 28650 (P0-2 버퍼 0.5→0.4)
     assert s == 28650.0
@@ -251,7 +240,7 @@ def test_scenario_pullback_entry_is_support():
 
 def test_scenario_honest_none_without_atr():
     kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
-    e, s, t, rr, _b, g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=None)
+    e, s, t, rr, _b, _fs, g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=None)
     assert e == 80000.0
     assert t is None and s is None and rr is None  # trail + ATR 부재 손절 불가
     # gap 우선순위: stop 부재 > trail → no_stop_level (trail 은 stop 있을 때)
@@ -260,7 +249,7 @@ def test_scenario_honest_none_without_atr():
 
 def test_scenario_none_for_unmapped_playbook():
     assert derive_scenario("NOPE", KeyLevels(resistance=1.0)) == (
-        None, None, None, None, None, "no_setup_no_price"
+        None, None, None, None, None, None, "no_setup_no_price"
     )
 
 
@@ -271,7 +260,7 @@ def test_scenario_target_clamped_to_limit_up():
         support=74000.0, support_zone_lo=73000.0, support_zone_hi=75000.0,
         resistance=200000.0, prior_high=200000.0, limit_up_price=90000.0,
     )
-    _e, _s, t, _rr, _b, _g = derive_scenario("SWING_PULLBACK_BUY", kl, daily_atr=2000.0)
+    _e, _s, t, _rr, _b, _fs, _g = derive_scenario("SWING_PULLBACK_BUY", kl, daily_atr=2000.0)
     assert t == 90000.0           # 저항 맵 목표가 상한가 90000으로 클램프
 
 
@@ -280,7 +269,7 @@ def test_breakout_stop_from_resistance_survives_high_support():
     # 케이스에도 유효 손절을 산출한다(전략별 stop_source 정렬 — 종전엔 support 폴백 → None 이었음).
     # naked 방지 `0<stop<entry` 가드는 여전히 _finish_plan 에 존재(degenerate_entry 등 다른 테스트가 커버).
     kl = KeyLevels(resistance=80000.0, support=85000.0, prior_high=88000.0)
-    _e, s, _t, rr, _b, g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=100.0)
+    _e, s, _t, rr, _b, _fs, g = derive_scenario("SWING_BREAKOUT", kl, daily_atr=100.0)
     assert s == 79900.0                      # resistance(80000) - 0.4*ATR(100)
     assert rr is None and g == "trail_mode"  # ST2 open upside trail
 
@@ -328,7 +317,7 @@ def test_scenario_entry_paired_level_wins_over_flat():
 def test_scenario_pullback_zone_override_anchors_zone_hi():
     """Codex MAJOR-1: FLAT support가 지지 zone 안이면 진입 앵커=zone_hi·stop floor=zone_lo(watcher 미러)."""
     kl = KeyLevels(support=30000.0, support_zone_lo=29500.0, support_zone_hi=30500.0, resistance=34000.0)
-    e, s, _t, _rr, _b, _g = derive_scenario("SWING_PULLBACK_BUY", kl, None, daily_atr=400.0)
+    e, s, _t, _rr, _b, _fs, _g = derive_scenario("SWING_PULLBACK_BUY", kl, None, daily_atr=400.0)
     assert e == 30500.0   # zone_hi (단일 support 30000 아님)
     assert s == 29300.0   # floor=zone_lo(29500) - 0.5*400 = 29300
 
@@ -342,9 +331,11 @@ def test_scenario_pullback_no_override_when_support_outside_zone():
 
 def test_scenario_target_picks_nearest_above_entry():
     """Codex MAJOR-2: 순서가 아니라 entry 위 최솟값(가까운 저항) — R:R 과대표시 차단."""
-    # reclaim: entry=vwap=50000, target candidates=(resistance 55000, resistance_zone_lo 52000) → nearest=52000
-    kl = KeyLevels(vwap=50000.0, support=47000.0, resistance=55000.0, resistance_zone_lo=52000.0)
-    _e, _s, t, _rr, _b, _g = derive_scenario("INTRADAY_VWAP_RECLAIM", kl, None, daily_atr=1000.0)
+    # pullback: entry=support=50000, target candidates=(resistance 55000, resistance_zone_lo 52000)
+    #           → nearest=52000
+    kl = KeyLevels(support=50000.0, support_zone_lo=47000.0, resistance=55000.0,
+                   resistance_zone_lo=52000.0)
+    _e, _s, t, _rr, _b, _fs, _g = derive_scenario("SWING_PULLBACK_BUY", kl, None, daily_atr=1000.0)
     # W3-2: 최근접 저항 52000(resistance_zone_lo) 점 레벨이 존폭 하한(0.25x1000=250)으로 밴드화 →
     # lo=52000-125=51875 → tick-down 51800. 여전히 55000(더 먼 저항)보다 가까운 존이 target = 과대 R:R 차단
     # 계약 유지(보수 방향). de-generate 점을 밴드 하단으로 잡아 목표를 하향(안전)한 것이 W3-2 의도.

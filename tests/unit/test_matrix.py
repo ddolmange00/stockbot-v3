@@ -43,8 +43,6 @@ from stockbot.strategies.matrix import (
 )
 from stockbot.strategies.ranking.candidate_ranker import rank
 from stockbot.strategies.ranking.screeners import (
-    SCREENER_CLOSE_BET_WHIPLASH,
-    SCREENER_DAY_SCALP_VOLATILITY,
     SCREENER_EARNINGS_SURPRISE_DRIFT,
     SCREENER_PULLBACK_MOMENTUM_LEADER,
     SCREENER_SUPPLY_LEADER,
@@ -108,7 +106,7 @@ def test_every_candidate_type_has_row() -> None:
     """전 candidate_type 이 행을 가진다(fallback provenance). 동명 충돌 키는 playbook 행이 겸한다."""
     for ct in CANDIDATE_TYPES:
         assert ct in SCAN_ENTRY_MATRIX, f"candidate_type {ct} missing matrix row"
-        if ct not in PLAYBOOKS:  # 동명 충돌 키(INTRADAY_ORB·SWING_BREAKOUT) 제외 = 부여 0
+        if ct not in PLAYBOOKS:  # 동명 충돌 키(SWING_BREAKOUT) 제외 = 부여 0
             assert SCAN_ENTRY_MATRIX[ct].granted_playbooks == ()
 
 
@@ -135,8 +133,9 @@ _SCREENER_PULLBACK_ROWS = {
     # 배치2: 수급 매집·PEAD = 완만 지속 축 → 눌림 대기(SUPPORT_WAIT).
     SCREENER_SUPPLY_LEADER, SCREENER_EARNINGS_SURPRISE_DRIFT,
 }
-# DAY_SCALP(단타 변동성)·CLOSE_BET_WHIPLASH(종가배팅) = 즉시 진입 성격 → entry_strategy=IMMEDIATE.
-_SCREENER_IMMEDIATE_ROWS = {SCREENER_DAY_SCALP_VOLATILITY, SCREENER_CLOSE_BET_WHIPLASH}
+# STR-3(2026-09-15): 즉시 진입 성격의 단타 검색식 2행(DAY_SCALP_VOLATILITY·CLOSE_BET_WHIPLASH)은
+# 삭제됐다 — IMMEDIATE 시드 행은 현재 없다(빈 집합 = 그 사실의 정직 표기).
+_SCREENER_IMMEDIATE_ROWS: set[str] = set()
 
 
 def test_screener_breakout_rows_are_breakout_wait() -> None:
@@ -190,7 +189,7 @@ def test_resolve_is_deterministic() -> None:
 def test_engine_grant_is_byte_identical_to_reconstruction() -> None:
     """단일/복수 engine 태그 후보의 랭커 allowed_playbooks == 어댑터 stamp 가 부여했을 것(reconstruction)."""
     cases = [
-        (["MOMENTUM_52W_BREAKOUT_DETECTED"], ["INTRADAY_MOMENTUM"]),
+        (["MOMENTUM_52W_BREAKOUT_DETECTED"], ["SWING_BREAKOUT"]),
         (["VCP_DETECTED", "OVERSOLD_REVERSAL_DETECTED"], ["SWING_BREAKOUT"]),
         (["VOLUME_MONEY_SURGE_DETECTED"], ["SWING_TREND"]),
         (["GAPDOWN_RECLAIM_DETECTED"], ["GAP_FOLLOW"]),
@@ -218,7 +217,7 @@ def test_no_grant_expansion_from_screener_or_candidate_type() -> None:
 def test_grant_diff_ratio_over_representative_batch() -> None:
     """대표 배치 전수 — 랭커 부여 vs reconstruction 동일 비율(확대/축소 0). §7 STOP(>30% 변경) 방어."""
     batch = [
-        (["MOMENTUM_52W_BREAKOUT_DETECTED"], ["INTRADAY_MOMENTUM"]),
+        (["MOMENTUM_52W_BREAKOUT_DETECTED"], ["SWING_BREAKOUT"]),
         (["VCP_DETECTED"], ["SWING_BREAKOUT"]),
         (["CUP_HANDLE_DETECTED"], ["SWING_BREAKOUT"]),
         (["OVERSOLD_REVERSAL_DETECTED"], ["SWING_PULLBACK"]),
@@ -227,7 +226,7 @@ def test_grant_diff_ratio_over_representative_batch() -> None:
         (["GAPDOWN_RECLAIM_DETECTED"], ["GAP_FOLLOW"]),
         (["RECTANGLE_NEAR_BREAKOUT"], ["SWING_BREAKOUT"]),
         (list(_SWING_QUALITY_6), ["SWING_PULLBACK"]),
-        (["STUB_ONLY"], ["INTRADAY_MOMENTUM"]),
+        (["STUB_ONLY"], ["SWING_BREAKOUT"]),
         (["POCKET_PIVOT_DETECTED"], ["SWING_TREND"]),      # vote-only 엔진(부여 0) — 확대 없음 증명
         (["GAP_UP_CONTINUATION_DETECTED"], ["EVENT_DRIVEN"]),  # 형상만(cross-vote 자격 미충족) → 부여 0
     ]
@@ -343,7 +342,7 @@ _MUTATION_BATCH = [
     ("A", ["MOMENTUM_52W_BREAKOUT_DETECTED"], ["SWING_BREAKOUT"]),
     ("B", list(_SWING_QUALITY_6), ["SWING_PULLBACK"]),
     ("C", ["VCP_DETECTED"], ["SWING_BREAKOUT"]),
-    ("D", [], ["INTRADAY_MOMENTUM"]),
+    ("D", [], ["SWING_BREAKOUT"]),
 ]
 # 랭킹·사이징이 실제로 읽는 필드 전수(candidate_grade 만 제외 — 아래에서 따로 판정).
 _ROUTING_FIELDS = (

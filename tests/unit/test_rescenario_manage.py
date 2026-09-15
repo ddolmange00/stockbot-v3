@@ -66,7 +66,6 @@ def test_manage_no_snapshot_no_rescenario():
     """snapshot None → RESCENARIO 미발화(byte-identical 경로)."""
     pm = PositionManager(ManageParams(
         rescenario_enabled=True,
-        promote_to_swing_enabled=False,
         pyramid_max_adds=0,
         reverse_signal_enabled=False,
         dynamic_tp_enabled=False,
@@ -81,7 +80,6 @@ def test_manage_no_snapshot_no_rescenario():
 def test_manage_raises_target_on_snapshot():
     pm = PositionManager(ManageParams(
         rescenario_enabled=True,
-        promote_to_swing_enabled=False,
         pyramid_max_adds=0,
         reverse_signal_enabled=False,
         dynamic_tp_enabled=False,
@@ -113,7 +111,6 @@ def test_manage_raises_target_on_snapshot():
 def test_manage_raises_structure():
     pm = PositionManager(ManageParams(
         rescenario_enabled=True,
-        promote_to_swing_enabled=False,
         pyramid_max_adds=0,
         reverse_signal_enabled=False,
         dynamic_tp_enabled=False,
@@ -142,7 +139,6 @@ def test_manage_raises_structure():
 def test_manage_rescenario_disabled():
     pm = PositionManager(ManageParams(
         rescenario_enabled=False,
-        promote_to_swing_enabled=False,
         pyramid_max_adds=0,
         reverse_signal_enabled=False,
         dynamic_tp_enabled=False,

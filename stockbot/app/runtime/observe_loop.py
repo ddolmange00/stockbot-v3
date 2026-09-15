@@ -111,14 +111,11 @@ from stockbot.entry.activation.models import ActivationContext
 from stockbot.entry.activation.rvol_band import RvolBandClassifier
 from stockbot.entry.assembly.signals_assembler import assemble_signals
 from stockbot.entry.conviction import (
-    ContextMultParams,
     ConvictionParams,
-    context_multipliers,
     grade_entry,
-    load_context_mult_params,
     load_conviction_params,
 )
-from stockbot.entry.entry_decider import TriggerIntent
+from stockbot.entry.entry_decider import TRIGGERING_INTENTS, TriggerIntent
 from stockbot.entry.loose_entry import (
     LooseEntryParams,
     apply_loose_entry,
@@ -188,7 +185,6 @@ from stockbot.position.close_confirm_break import (
     CloseConfirmParams,
     parse_close_confirm_params,
 )
-from stockbot.position.eod_flatten import parse_eod_flatten_params
 from stockbot.position.keys import split_position_key
 from stockbot.position.models import load_manage_params
 from stockbot.position.news_invalidation import (
@@ -205,7 +201,10 @@ from stockbot.risk.entry_freeze_gate import (
 )
 from stockbot.risk.kill_switch import read_active, read_pause_active
 from stockbot.risk.risk_engine import RiskParams, load_portfolio_risk_limits
-from stockbot.scenario.invalidation import evaluate_candidate_invalidation
+from stockbot.scenario.invalidation import (
+    decide_scenario_verdict,
+    evaluate_candidate_invalidation,
+)
 from stockbot.scenario.scenario_intake import rescue_scenarioless_candidates
 from stockbot.scenario.scenario_matcher import (
     UnsupportedScenarioSetup,
@@ -226,7 +225,7 @@ from stockbot.scenario.scenario_queue import (
     _retest_hold_verdict,
     project_candidate_from_scenario_records,
 )
-from stockbot.scenario.trade_plan import FLOOR_SOURCE_DECLARED, resolve_structure_stop_floor
+from stockbot.scenario.trade_plan import FLOOR_SOURCE_DECLARED, resolve_plan_stop_floor
 from stockbot.scenario.watchlist import (
     CURATION_WRITE_LOCK,
     WatchlistCurationStore,
@@ -276,8 +275,13 @@ from stockbot.shared.quant.limit_reaper import ReapParams
 from stockbot.shared.quant.risk_sizer import (
     ADV_BASIS_UNAVAILABLE,
     AdvEstimate,
+    SizeMultInputs,
+    SizeMultParams,
     average_daily_turnover,
     classify_market_cap_tier,
+    final_size_multiplier,
+    load_size_mult_params,
+    plan_rr_ratio,
 )
 from stockbot.shared.utils.atomic_json import write_json
 from stockbot.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
@@ -311,7 +315,6 @@ from stockbot.surface.telegram.notifier import BackgroundNotifier, TelegramNotif
 # RvolBand.UNKNOWN → soft, never a fabricated band and never a WEAK verdict on an unmeasured
 # quantity. Tier mirrors the live loop's M4 derivation (classify_market_cap_tier from the candidate's
 # stamped market cap) so the dry-run predicts the same activation gates the loop would apply.
-_TRIGGERING_INTENTS = frozenset({TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT})
 _RVOL_BAND_LOG_NAME = "rvol_band_log.jsonl"
 # W7-2: 워치리스트 강등의 CURATION_WRITE_LOCK 대기 상한(초). 강등은 best-effort — order 틱(공유
 # reloader.advance)이 스캔 스레드의 full-curation(load→loop→save) 락에 하드 블록되면 안 된다.
@@ -433,7 +436,7 @@ class ObserveRuntime:
     # 기본 매매 경로인 loose entry의 캘리브레이션 값(on/off 스위치 없음).
     loose_entry_params: LooseEntryParams = field(default_factory=LooseEntryParams)
     # P3: 컨텍스트 소프트 배수(vol-target x 레짐x전략·클램프) — order_loop 과 단일 소스.
-    context_mult_params: ContextMultParams = field(default_factory=ContextMultParams)
+    size_mult_params: SizeMultParams = field(default_factory=SizeMultParams)
     # M-6(flow/13 S0D): 보유(shadow) 심볼 악재 공시 폴 게이트(DART provider + 심볼당 간격). None =
     # 비활성(DART_API_KEY 부재/NEWS_INVALIDATION_ENABLED=0) — 공시 체크 없이 관찰(발화 0·byte-identical).
     news_monitor: NewsDisclosureMonitor | None = None
@@ -902,7 +905,7 @@ def build_observe_runtime(
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
     loose_entry_params: LooseEntryParams | None = None,
-    context_mult_params: ContextMultParams | None = None,
+    size_mult_params: SizeMultParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
@@ -1042,7 +1045,7 @@ def build_observe_runtime(
         disabled_strategies=disabled_strategies,
         conviction_params=conviction_params or ConvictionParams(),
         loose_entry_params=loose_entry_params or LooseEntryParams(),
-        context_mult_params=context_mult_params or ContextMultParams(),
+        size_mult_params=size_mult_params or SizeMultParams(),
         trading_calendar=trading_calendar,
         news_monitor=news_monitor,  # M-6: 보유 심볼 악재 공시 폴 게이트(None=비활성)
         entry_confirm_params=entry_confirm_params or EntryConfirmParams(),  # S0D X-A
@@ -1554,6 +1557,9 @@ def observe_once(
                 now=_now_s,
                 trading_date=market_trading_date("KR", _now_s),
             )
+    # STR-14 §8: 신규 진입 사이징 dd 곱수의 shadow 생산자 — 패스당 1회 산출(순수·상태 무변경).
+    # shadow book 미배선(관측 전용 패스) = None → 곱수 중립(honest-absent).
+    _shadow_dd_pct = shadow_book.cumulative_drawdown_pct if shadow_book is not None else None
     for candidate in candidates:
         sym = candidate.symbol
         if sym not in snapshots:
@@ -1582,6 +1588,7 @@ def observe_once(
                 kospi_regime_state=kospi_state,  # P3 레짐x전략 배수 입력(pass-level 1회 산출)
                 kosdaq_regime_state=kosdaq_state,  # 안 B: board=KOSDAQ 후보 라우팅용(pass-level 1회 산출)
                 kospi_realized_vol_pct=_kos_vol,
+                cumulative_drawdown_pct=_shadow_dd_pct,  # STR-14 §8 dd 곱수(shadow 장부 산출)
                 now=now or utc_now(),  # S0D X-A: VI 재개-hold 타이밍(wall-clock)
                 scenario_state_fn=_scn_state_fn,  # W1-C1: 리테스트 emission 강등 리더
             )
@@ -1611,6 +1618,7 @@ def observe_once(
                         kospi_regime_state=kospi_state,
                         kosdaq_regime_state=kosdaq_state,
                         kospi_realized_vol_pct=_kos_vol,
+                        cumulative_drawdown_pct=_shadow_dd_pct,
                         now=now or utc_now(),
                         primary_override=pb,
                         record_side_effects=False,
@@ -1781,7 +1789,15 @@ def observe_once(
                         )
                     except (OSError, ValueError):
                         log.warning("scenario_evaluation_entered_sync_failed", exc_info=True)
-                    entry_ledger.handoff_managed(sp.position.symbol, None, now=_now_s)
+                    _transition = entry_ledger.handoff_managed(
+                        sp.position.symbol, None, now=_now_s
+                    )
+                    # STR-16: 보유 거래일 기준점은 **leg1 발주 커밋 거래일**(시나리오 원장 각인)이다.
+                    # ``_open`` 은 체결 시각으로 각인해 두었으므로 시나리오 값이 있으면 그것으로
+                    # 교정한다(없으면 체결 거래일 유지 — 날조 0).
+                    _entry_td = getattr(_transition, "entry_trading_date", None)
+                    if _entry_td:
+                        sp.position = replace(sp.position, entry_trading_date=str(_entry_td))
             # ⚠️ SH-8.18 잔여(2026-07-22 · owner 지적 "shadow 인데 왜 미체결이 평생 남냐"): shadow 는
             # 브로커 체결 통보가 없어 SUBMITTED_LEG1 을 ENTERED 로 넘길 주체가 없다. handoff(위)는 실
             # **포지션**이 등장한 종목만 evict 하고, ``_advance``(TTL/APPROACH)는 SUBMITTED 를 아예 안
@@ -2040,13 +2056,9 @@ def _run_shadow_step(
         ) as exc:  # 한 종목 결함이 나머지 종목/단계를 막지 않게(관찰 보호·honest 로그)
             log.warning("shadow_symbol_failed", extra={"symbol": symbol, "error": repr(exc)})
 
-    # 0.5) S01-Q2 EOD 강제청산(단타): manage 前 — 컷오프(15:19) 이후 eod 전략 포지션 flatten + pending
-    #    reap. order_loop PROTECT 루프가 manage 디스패치 前 eod 판정하는 것과 동형. book-level 시각 sweep.
-    _guard("__eod__", lambda: shadow_book.consider_eod(now, snapshots))
-    # 0.6) S0D M-8 레벨 이탈 종가확정(스윙): 마감 윈도우(15:20+) 이후 스윙 보유의 구조(structure_lo) 이탈을
-    #    종가 근사(윈도우 관측가)로 최종 판정 → 전량 청산 + 스윙 대기주문 reap. eod(0.5) 直後(단타는 이미
-    #    정리됨) — anticipatory(장중 지속이탈)와 병행(먼저 잡으면 무대상). book-level 시각 sweep(consider_eod
-    #    동형·윈도우 미도래면 무비용 return).
+    # 0.5) S0D M-8 레벨 이탈 종가확정: 마감 윈도우(15:20+) 이후 보유의 구조(structure_lo) 이탈을
+    #    종가 근사(윈도우 관측가)로 최종 판정 → 전량 청산 + 대기주문 reap — anticipatory(장중 지속이탈)와
+    #    병행(먼저 잡으면 무대상). book-level 시각 sweep(윈도우 미도래면 무비용 return).
     _guard("__close_confirm__", lambda: shadow_book.consider_close_confirm_break(now, snapshots))
     # 0.7) D3 사다리(진행 중 plan)의 leg 체결·앞당김·reap — R4-a-3(R3-f1): manage **前**에 처리한다.
     #    live 순서 충실: resting BUY LIMIT 은 하락 경로에서 스톱보다 먼저 체결된다(모든 leg trigger>plan_stop
@@ -2287,7 +2299,7 @@ def _run_shadow_step(
             )
 
 
-_LADDER_PLAYBOOKS = ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY")
+_LADDER_PLAYBOOKS = ("SWING_PULLBACK_BUY",)
 
 
 def _shadow_enter_or_plan(
@@ -2335,18 +2347,16 @@ def _shadow_enter_or_plan(
         return
     candidate = projected
     setup_playbook = _route_pb
-    # W2-S5b(min-floor style wiring): 이 setup 의 전략 spec → 단타(eod_flatten) 여부. structure_stop 을 뽑은
-    # spec(_dry_run_entry 의 _primary_pb·같은 _route_pb 축)과 동일 SSOT → 사이저 min-floor 하한(DAY 0.5/SWING
-    # 1.0ATR)을 order_loop 과 파리티로 배선. 미등록 playbook = None = False = SWING 하한(byte-identical).
+    # 이 setup 의 전략 spec — 아래 strategy_id 스탬프 축(_dry_run_entry 의 _primary_pb 와 동일 SSOT).
     _route_spec = resolve_strategy(_route_pb) if _route_pb else None
-    _route_eod_flatten = bool(_route_spec is not None and _route_spec.eod_flatten)
     conviction = (
         {
             "grade": ev.conviction_grade,
             "score": ev.conviction_score,
             "risk_multiplier": ev.conviction_mult,
             "inputs": ev.conviction_inputs,
-            **(ev.context_mults or {}),  # P3 분해(vol/regime/final)
+            # STR-14 최종배수 8축 분해(+raw/final) — 진입 원장 provenance 로 각인(측정 소비).
+            **(ev.context_mults or {}),
         }
         if ev.conviction_grade is not None
         else None
@@ -2432,6 +2442,17 @@ def _shadow_enter_or_plan(
             else:
                 _loose_meta = (ev.entry_meta or {}).get("loose_entry") or {}
                 if bool(_loose_meta.get("loose")):
+                    # STR-4 코호트 키 파리티: live 는 이 경로를 ``EntryDecision.reason =
+                    # starter_tranche:{grade}`` 로 라벨한다(entry_decider). shadow 는 같은 사건에
+                    # 라벨이 없어 두 레인의 스타터 코호트를 같은 키로 셀 수 없었다 — 원장(entry_meta)
+                    # 에 같은 문자열을 각인한다(판정 무영향·관측 스탬프).
+                    _starter_meta = {
+                        **(ev.entry_meta or {}),
+                        "entry_reason": (
+                            f"starter_tranche:{ev.conviction_grade}"
+                            if ev.conviction_grade is not None else "starter_tranche"
+                        ),
+                    }
                     established = shadow_book.consider_loose_plan_entry(
                         candidate,
                         snap,
@@ -2445,9 +2466,8 @@ def _shadow_enter_or_plan(
                         conviction=conviction,
                         structure_stop=ev.structure_stop,
                         setup_playbook=setup_playbook,
-                        eod_flatten=_route_eod_flatten,
                         regime_state=ev.regime_state_used,
-                        entry_meta=ev.entry_meta,
+                        entry_meta=_starter_meta,
                         approval_lineage=approval_lineage,
                         liquidity_meta=_liquidity_meta,  # L1-3: 분모 계보 스탬프
                     )
@@ -2476,7 +2496,6 @@ def _shadow_enter_or_plan(
                                 ),
                                 conviction=conviction,
                                 setup_playbook=setup_playbook,
-                                eod_flatten=_route_eod_flatten,
                                 regime_state=ev.regime_state_used,
                                 approval_lineage=approval_lineage,
                                 liquidity_meta=_liquidity_meta,  # L1-3
@@ -2498,7 +2517,6 @@ def _shadow_enter_or_plan(
                         ),
                         conviction=conviction,
                         setup_playbook=setup_playbook,
-                        eod_flatten=_route_eod_flatten,
                         regime_state=ev.regime_state_used,
                         approval_lineage=approval_lineage,
                         liquidity_meta=_liquidity_meta,  # L1-3
@@ -2528,6 +2546,7 @@ def _dry_run_entry(
     kospi_regime_state: str | None = None,
     kosdaq_regime_state: str | None = None,
     kospi_realized_vol_pct: float | None = None,
+    cumulative_drawdown_pct: float | None = None,
     now: datetime | None = None,
     primary_override: str | None = None,
     record_side_effects: bool = True,
@@ -2745,18 +2764,37 @@ def _dry_run_entry(
         # pre-existing fillable route, never invent a new intent.
         _entry_meta["loose_entry"]["original_trigger_intent"] = _pre_loose_watch.intent.value
         _entry_meta["loose_entry"]["original_limit_price"] = _pre_loose_watch.limit_price
-    triggering = watch.intent in _TRIGGERING_INTENTS
+    triggering = watch.intent in TRIGGERING_INTENTS
+    # STR-6 라이브 축 판정(`decide_scenario_verdict` 의 프로덕션 소비 지점): 큐 레코드의
+    # ``ScenarioRecord.verdict`` 는 **영속된 상태**만 보는 property 라 "이번 틱에 논지가 깨졌나"를
+    # 모른다 — 그 합성은 시세가 있는 여기서만 가능하다. 판정은 원장(ENTRY_SNAPSHOT.feature_snapshot.
+    # entry_meta)에 각인만 하고 액션을 바꾸지 않는다(무효화 veto 는 기존 게이트가 이미 집행).
+    _verdict, _verdict_reason = decide_scenario_verdict(
+        inval,
+        reached_zone=triggering,
+        expired=bool(candidate.expires_at) and is_expired(candidate.expires_at, _now),
+        grade=conviction.grade,
+    )
+    _entry_meta["scenario_verdict"] = {
+        "verdict": _verdict.value,
+        "reason": _verdict_reason,
+    }
     # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
     # ③-b: primary_override 지정 시 그 setup 의 전략으로 stop_source 해석(2차 setup 은 자기 전략 stop).
-    # W2-5(2026-09-05): floor SSOT = ``resolve_structure_stop_floor``. 돌파 셋업은 stop_source 가
+    # W2-5(2026-09-05): floor SSOT = ``resolve_plan_stop_floor``. 돌파 셋업은 stop_source 가
     # 트리거 레벨 그 자체라 구조가 ATR 배수로 소거되던 것을 베이스 저점으로 대체한다. 입력은 **계획
     # 좌표**(scenario_entry·atr_at_scan)여야 스캐너 표시 stop 과 실행 stop 이 같은 값이 된다(라이브
     # 체결가를 넘기면 같은 시나리오가 두 값을 갖는다 = W2 감사가 지목한 괴리 형상).
-    _structure_stop, _structure_stop_source = resolve_structure_stop_floor(
-        resolve_strategy(_primary_pb) if _primary_pb else None,
+    # STR-6 parity: 계획(build_trade_plan)이 쓰는 함수와 **같은 함수·같은 zone 인자**여야 한다 —
+    # watcher 가 운반한 존 하단(watch.support_floor)을 zone_floor 로 넘기지 않으면 계획은 '존 하단과
+    # 선언 구조 중 깊은 쪽'을, 집행부는 선언 구조만 보게 되어 같은 시나리오가 두 stop/R/수량을 갖는다.
+    _primary_spec = resolve_strategy(_primary_pb) if _primary_pb else None
+    _structure_stop, _structure_stop_source = resolve_plan_stop_floor(
+        _primary_spec,
         candidate.key_levels,
         entry_anchor=candidate.scenario_entry,
         daily_atr=candidate.atr_at_scan,
+        zone_floor=watch.support_floor,
     )
     if _structure_stop_source != FLOOR_SOURCE_DECLARED:
         # 대체 구조가 관여한 경우만 남긴다(채택/폴백 사유 전부) — 조용한 폴백 금지(§3-O②).
@@ -2769,6 +2807,12 @@ def _dry_run_entry(
                 "source": _structure_stop_source,
             },
         )
+    # STR-6 측정 2-arm 키(order_loop 과 **같은 키·같은 산출** — entry_meta 파리티).
+    _entry_meta["stop_floor"] = {
+        "source": _structure_stop_source,
+        "floor": _structure_stop,
+        "plan_source": candidate.scenario_stop_floor_source,
+    }
     # 안 B(board별 레짐): 후보의 소속 보드로 kospi/kosdaq 레짐을 선택(순수 선택자·conviction 은 board 무지).
     # board=KOSDAQ AND kosdaq feed 값 존재 → kosdaq, 그 외(KOSPI·None·미상·kosdaq 미가용) → kospi 폴백
     # (byte-identical). 이 라우팅 값이 사이징이 실제 쓰는 레짐 축이자 측정 스탬프(regime_state_used).
@@ -2777,14 +2821,23 @@ def _dry_run_entry(
         kospi_state=kospi_regime_state,
         kosdaq_state=kosdaq_regime_state,
     )
-    # P3: 컨텍스트 배수(order_loop parity — 같은 순수 함수·같은 입력 소스). 레짐은 board-routed 값 주입
-    # (conviction.context_multipliers 규약 무변경 — 인자로 선택값만 넘김).
-    ctx_mults = context_multipliers(
-        conviction,
-        playbook=_primary_pb,
-        kospi_regime_state=_regime_used,
-        realized_vol_annual_pct=kospi_realized_vol_pct,
-        params=obs.context_mult_params,
+    # STR-14 단일 최종배수 함수(order_loop parity — 같은 순수 함수·같은 입력 소스). 레짐은
+    # board-routed 값 주입. RSI 과열 축·rr 축·dd 축은 order_loop 이 이미 소비하던 것을 shadow 에도
+    # 맞춘다(구 shadow 는 셋 다 미전달 = 사이징 parity 갭 — 같은 baseline piggyback producer·추가 fetch 0).
+    # market_band(§1)·loss_streak(§8)은 생산자 미배선 → None(중립·honest-absent).
+    _size_mult, _size_mult_breakdown = final_size_multiplier(
+        SizeMultInputs(
+            grade_mult=conviction.risk_multiplier,
+            archetype=_primary_spec.archetype if _primary_spec is not None else None,
+            regime_state=_regime_used,
+            realized_vol_annual_pct=kospi_realized_vol_pct,
+            rsi_14=obs.indicators.get_rsi(candidate.symbol),
+            rr_ratio=plan_rr_ratio(
+                candidate.scenario_entry, candidate.scenario_stop, candidate.scenario_target
+            ),
+            cumulative_drawdown_pct=cumulative_drawdown_pct,
+        ),
+        params=obs.size_mult_params,
     )
     # P1(flow/13 S00): 격리 중 전략의 후보는 진입만 veto(would_trigger=False) — 평가/기록은 그대로
     # (측정 가시성 유지), 보유 관리/청산 무게이트. order_loop would_trigger 와 동일 conjunct(parity).
@@ -2871,9 +2924,9 @@ def _dry_run_entry(
         soft_unmet=activation.soft_unmet,
         conviction_grade=conviction.grade,
         conviction_score=conviction.score,
-        conviction_mult=ctx_mults.final_multiplier,  # 사이징이 실제 쓰는 최종 배수(체인 후)
+        conviction_mult=_size_mult,  # 사이징이 실제 쓰는 최종 배수(8축 체인·클램프 후)
         conviction_inputs=conviction.inputs,
-        context_mults=ctx_mults.to_meta(),
+        context_mults=_size_mult_breakdown,
         invalidated=inval.invalidated,
         invalidation_fired=inval.fired,
         invalidation_skipped=inval.skipped,
@@ -3755,8 +3808,8 @@ class ScenarioQueueReloader:
             # Keep-first on a (symbol, playbook) collision + debug log (never silently dropped).
             # ⚠️ SH-8.19b 축 이중 인덱싱(2026-07-22): fire 라우팅 호출부가 두 축을 쓴다 — leg1 은
             # **playbook**(fire_playbook/_primary_pb, order_loop.py:3570·4365), leg2 는 **strategy_id**
-            # (trig.strategy_id, :6481). 두 문자열은 레지스트리 전체에서 서로소다(예 INTRADAY_ORB vs
-            # S01_orb · strategy_id==playbook 인 spec 0건). side_map 을 playbook 키로만 빌드하면 leg2
+            # (trig.strategy_id, :6481). 두 문자열은 레지스트리 전체에서 서로소다(예 SWING_BREAKOUT vs
+            # S04_swing_breakout · strategy_id==playbook 인 spec 0건). side_map 을 playbook 키로만 빌드하면 leg2
             # 조회가 항상 miss → fire_entry 가 "큐 무관"으로 return True → leg2 큐 idempotency 완전 no-op
             # (SH-8.19b safety 검수가 적발). 그래서 각 record 를 **(symbol,playbook)과 (symbol,strategy_id)
             # 두 키로** 등록해 어느 축으로 와도 같은 scenario_id 로 해석한다(서로소라 충돌 0·leg2 호출부
@@ -3956,26 +4009,33 @@ class ScenarioQueueReloader:
             )
         return newly
 
-    def handoff_managed(self, symbol: str, playbook: str | None, *, now: datetime) -> bool:
+    def handoff_managed(
+        self, symbol: str, playbook: str | None, *, now: datetime
+    ) -> ScenarioTransition | None:
         """S5-4 step3: 체결로 포지션이 성립하면 그 시나리오를 관리층에 인계(MANAGED terminal evict).
 
         pre-position 이 아닌 **SUBMITTED_\\*/legacy ENTERED_\\*** 레코드에서 (symbol, playbook) 로
-        찾아 handoff 한다 — fire 후 side_map(pre-position)엔 없으므로 별도 조회. 매핑 없음/이미 evict =
-        no-op(True 반환은 '처리 완료'). 실패(오류/불법 상태) = False + 로그(포지션 관리엔 무영향 — 큐 정리층).
+        찾아 handoff 한다 — fire 후 side_map(pre-position)엔 없으므로 별도 조회. 매핑 없음/이미 evict·
+        실패(오류/불법 상태) = ``None`` + 로그(포지션 관리엔 무영향 — 큐 정리층).
+
+        **STR-16 반환값**: 성공 시 :class:`ScenarioTransition` 을 돌려준다 — 그 안의
+        ``entry_trading_date``(leg1 발주 커밋 시점 각인)가 보유 거래일 수의 권위 기준점이고, 호출부가
+        체결 시각으로 각인해 둔 포지션 값을 이 값으로 교정한다(발주일 ≠ 체결일이면 구 값은 보유
+        지평을 리셋한다). 값이 없으면 호출부는 기존 체결 거래일을 유지한다.
         """
         sid = self._entered_scenario_id_for(symbol, playbook)
         if sid is None:
-            return False  # 매핑 없음(큐 무관 진입 / 이미 handoff)
+            return None  # 매핑 없음(큐 무관 진입 / 이미 handoff)
         try:
-            self._store.handoff_to_manage(sid, now=now)
+            transition = self._store.handoff_to_manage(sid, now=now)
             self._invalidate_state_cache()  # SA-2: evict 로 상태 변경 → 캐시 무효화(freshness)
         except (ScenarioStateError, ScenarioStoreError, KeyError, OSError) as exc:
             log.warning(
                 "scenario_handoff_error",
                 extra={"symbol": symbol, "scenario_id": sid, "error": str(exc)[:200]},
             )
-            return False
-        return True
+            return None
+        return transition
 
     def _entered_scenario_id_for(self, symbol: str, playbook: str | None) -> str | None:
         """SUBMITTED/legacy ENTERED 중 (symbol, playbook) 매칭 scenario_id. 이름은 하위호환."""
@@ -4028,7 +4088,7 @@ class ScenarioQueueReloader:
         handed = orphaned = 0
         for rec in self._store.records_pending_reconcile():
             if rec.symbol in real_symbols:
-                if self.handoff_managed(rec.symbol, rec.playbook, now=now):
+                if self.handoff_managed(rec.symbol, rec.playbook, now=now) is not None:
                     handed += 1
             elif rec.symbol in submitted_symbols:
                 continue  # durable working order: neither fill nor orphan is proven yet
@@ -4586,7 +4646,7 @@ def main(argv: list[str] | None = None) -> None:
         conviction_params=load_conviction_params(settings),
         loose_entry_params=load_loose_entry_params(settings),
         # P3: 컨텍스트 소프트 배수 env.
-        context_mult_params=load_context_mult_params(settings),
+        size_mult_params=load_size_mult_params(settings),
         # S0D M-6: 보유 심볼 악재 공시 폴 게이트(위에서 구성 — None=비활성).
         news_monitor=news_monitor,
         # S0D X-A: 발화 틱 확인 게이트 env(order_loop 과 SAME env·단일 소스).
@@ -4885,16 +4945,12 @@ def main(argv: list[str] | None = None) -> None:
             ),
             # F-7: unpriced flatten 유예 — order_loop 과 SAME env(STALE_PROTECTION_GRACE_SEC·F-6 초 축).
             unpriced_grace_sec=settings.get_float("STALE_PROTECTION_GRACE_SEC", 60.0),
-            # S0D Phase0 P0-4: 손절폭 상한 미러 — order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING).
-            max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", RiskParams().max_stop_pct_day),
+            # S0D Phase0 P0-4: 손절폭 상한 미러 — order_loop 과 SAME env(MAX_STOP_PCT_SWING).
             max_stop_pct_swing=settings.get_float(
                 "MAX_STOP_PCT_SWING", RiskParams().max_stop_pct_swing
             ),
-            # S0D Phase2 T-3: 최소 R:R 미러 — order_loop 과 SAME env(MIN_RR_DAY/MIN_RR_SWING).
-            min_rr_day=settings.get_float("MIN_RR_DAY", RiskParams().min_rr_day),
+            # S0D Phase2 T-3: 최소 R:R 미러 — order_loop 과 SAME env(MIN_RR_SWING).
             min_rr_swing=settings.get_float("MIN_RR_SWING", RiskParams().min_rr_swing),
-            # S01-Q2: 단타 전략 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). order_loop 과 SAME env.
-            eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
             # S0D-D1: 선제 손절 게이트(구조 붕괴 확정 시 스톱 前 청산). order_loop 과 SAME env.
             anticipatory_params=load_anticipatory_params(settings),  # O-7 공유 로더
             # S0D M-6: 보유 중 악재 공시 즉시청산 게이트(폴 자체는 news_monitor 가 간격 제어). 기본 =

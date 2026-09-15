@@ -160,9 +160,7 @@ from stockbot.strategies.signals.enrich import (  # noqa: E402
     intraday_vote,
 )
 from stockbot.strategies.signals.enrich.intraday import (  # noqa: E402
-    TAG_INTRADAY_MOMENTUM_CHASE,
     TAG_INTRADAY_ORB_RANGE,
-    TAG_INTRADAY_PULLBACK_RETEST,
 )
 
 _KST = _ZI("Asia/Seoul")
@@ -192,12 +190,10 @@ def test_intraday_vote_orb_breakout_tag_no_family_score():
     assert TAG_INTRADAY_ORB_BREAKOUT in v.votes
     assert v.family_scores == {}          # 랭킹 무영향
     assert v.activation_conditions == []  # activation 미영향
-    # S01 Q0(2026-07-03): 5분 레인지 유효+자격 시 RANGE 태그(INTRADAY_ORB 부여 재구성 트리거) + orb 레벨 emit.
-    # S05(2026-07-05): 이 형상은 above_vwap ∧ 세션 신고가 근접이라 MOMENTUM_CHASE 태그도 co-emit(배타 아님).
-    # SL1b(2026-07-11): 어댑터 allowed_playbooks stamp 폐기 — 부여는 랭커가 이 태그들에서 매트릭스 재구성.
-    assert TAG_INTRADAY_ORB_RANGE in v.votes         # INTRADAY_ORB 부여 트리거
-    assert TAG_INTRADAY_MOMENTUM_CHASE in v.votes     # INTRADAY_MOMENTUM_CHASE 부여 트리거
-    assert v.allowed_playbooks == []                  # 어댑터 stamp 폐기(부여는 votes 태그로 랭커 재구성)
+    # 5분 레인지 유효+자격 시 RANGE 태그 + orb 레벨 emit.
+    # STR-3(2026-09-15): 이 태그들은 **진입권한을 부여하지 않는다**(단타 카탈로그 행 삭제) — 관측 태그.
+    assert TAG_INTRADAY_ORB_RANGE in v.votes
+    assert v.allowed_playbooks == []
     assert v.key_levels["orb_high"] > v.key_levels["orb_low"] > 0
     assert "orb_high_15m" in v.key_levels  # 15m = 측정 레벨 병행 스탬프
 
@@ -332,7 +328,6 @@ def test_measurement_vote_promotion_does_not_change_verdict_emit():
         TAG_INTRADAY_ORB_RANGE,
         TAG_INTRADAY_ORB_BREAKOUT,
         TAG_INTRADAY_ABOVE_VWAP,
-        TAG_INTRADAY_MOMENTUM_CHASE,
     ]
     assert verdict.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기(부여는 votes 태그로 랭커 재구성)
     assert verdict.raw_factors == {}  # 판정 vote 는 여전히 raw 무수집(measurement 로 분리)
@@ -468,67 +463,22 @@ def test_intraday_vote_reclaim_stamps_kl_vwap():
     assert v2 is not None and "vwap" not in v2.key_levels
 
 
-# ----------------------------------------------------------------- S05: 모멘텀 추격 진입권한 자격
-def test_intraday_vote_momentum_chase_qualifies_near_session_high():
-    # above_vwap ∧ 마지막 종가가 세션 신고가 근접(밴드 1% 이내) → INTRADAY_MOMENTUM_CHASE 진입권한 승격.
-    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
-    bars.append(_mb(9, 30, 110.0, high=110.0, low=100.0))  # 신고가·above vwap·종가=고가
-    v = intraday_vote(bars)
-    assert v is not None
-    assert TAG_INTRADAY_MOMENTUM_CHASE in v.votes  # SL1b: 이 태그가 INTRADAY_MOMENTUM_CHASE 부여를 재구성
-
-
-def test_intraday_vote_momentum_chase_not_granted_far_from_high():
-    # above_vwap 이나 마지막 종가가 세션 신고가에서 밴드 밖(>1% 아래) → 추격 셋업 아님·진입권한 미승격(대칭).
-    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
-    bars.append(_mb(9, 20, 105.0, high=112.0, low=104.0))  # 세션 고가 112, 종가 105 (>1% 아래)
-    v = intraday_vote(bars)
-    assert v is not None
-    assert TAG_INTRADAY_ABOVE_VWAP in v.votes  # above_vwap 은 성립(자격 게이트만 미충족)
-    assert TAG_INTRADAY_MOMENTUM_CHASE not in v.votes  # SL1b: 태그 미emit → INTRADAY_MOMENTUM_CHASE 미부여
-
-
-# --------------------------------------------------- S03d: 눌림 리테스트 진입권한 자격 (분기표 = plan §2)
-def test_intraday_vote_pullback_retest_qualifies_near_vwap_off_high():
-    """분기표 #2: above_vwap ∧ 비근접고가 ∧ 비리클레임 ∧ VWAP 근접(dev ≤ 2%) → RETEST 승격."""
-    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
-    bars.append(_mb(9, 20, 110.0, high=110.0, low=100.0))   # 오전 drive — 세션 고가 110
-    bars.append(_mb(9, 40, 101.5, high=102.0, low=100.5))   # VWAP 근접까지 되돌림·고가 밴드 밖
-    v = intraday_vote(bars)
-    assert v is not None
-    assert TAG_INTRADAY_PULLBACK_RETEST in v.votes  # SL1b: 이 태그가 INTRADAY_PULLBACK_RETEST 부여를 재구성
-    assert TAG_INTRADAY_MOMENTUM_CHASE not in v.votes  # 상호배타(구조적)
-    assert v.key_levels["support"] > 0
-
-
-def test_intraday_vote_pullback_retest_excluded_when_near_high():
-    """분기표 #1: 신고가 근접(chase 밴드 내)이면 VWAP 근접이어도 RETEST 아님 — CHASE 가 소유."""
-    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
-    bars.append(_mb(9, 20, 100.5, high=100.5, low=100.0))  # 신고가 100.5·종가=고가·dev ~0.5% ≤ 2%
-    v = intraday_vote(bars)
-    assert v is not None
-    assert TAG_INTRADAY_MOMENTUM_CHASE in v.votes  # CHASE 가 소유(SL1b: 부여는 태그로 재구성)
-    assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes
-
-
-def test_intraday_vote_pullback_retest_excluded_when_reclaimed():
-    """분기표 #4: VWAP 붕괴 이력(reclaimed) 형상은 S02 소유 — VWAP 근접·비근접고가여도 RETEST 금지
-    (cohort 귀속 오염 방지)."""
+def test_intraday_vote_reclaim_tag_on_vwap_breakdown_then_recovery():
+    """VWAP 붕괴 후 회복 형상은 RECLAIM 태그로 관측된다(STR-3: 진입권한 부여는 없음)."""
     bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(5)]
     bars.append(_mb(9, 10, 95.0, high=100.0, low=90.0))     # VWAP 아래 종가(붕괴)
     bars.append(_mb(9, 20, 103.0, high=103.5, low=95.0))    # 회복(세션 고가 103.5)
     bars.append(_mb(9, 40, 100.8, high=101.2, low=100.2))   # VWAP 근접·고가 밴드 밖
     v = intraday_vote(bars)
     assert v is not None
-    assert TAG_INTRADAY_VWAP_RECLAIM in v.votes  # 리클레임 형상 = S02 소유(SL1b: 부여는 태그로 재구성)
-    assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes
+    assert TAG_INTRADAY_VWAP_RECLAIM in v.votes
 
 
-def test_intraday_vote_pullback_retest_excluded_mid_zone():
-    """분기표 #3: above_vwap·고가 밴드 밖이나 VWAP 근접 미달(dev > 2%) = 눌림 미완 — ABOVE 태그만."""
+def test_intraday_vote_above_vwap_tag_without_reclaim():
+    """VWAP 위 유지(붕괴 이력 없음) = ABOVE 태그만."""
     bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
-    bars.append(_mb(9, 20, 105.0, high=112.0, low=104.0))  # dev ≈ +4.3% > 2%
+    bars.append(_mb(9, 20, 105.0, high=112.0, low=104.0))
     v = intraday_vote(bars)
     assert v is not None
     assert TAG_INTRADAY_ABOVE_VWAP in v.votes
-    assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes  # 눌림 미완 → 부여 트리거 미emit
+    assert TAG_INTRADAY_VWAP_RECLAIM not in v.votes

@@ -197,8 +197,8 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         # 지평 = DAY. 근거(실존 필드만): ①``time_stop_sessions=2`` — 미도달 시 2세션째에 시장가
         # 청산(집행부 stockbot/execution/us_shadow_book.py::_manage_open_position ``held >= pos.time_stop_sessions``)
         # ②``match_types={"GAP_FOLLOW"}`` = us_scan ``_select_strategy_top_k`` 의 intraday 코호트.
-        # 국장 ``strategy_spec.eod_flatten`` 같은 **당일 강제청산 규율은 미장에 없다** — 여기서 DAY 는
-        # "당일 flatten"이 아니라 "≤2세션 초단기 지평"을 뜻한다(오버나이트 가능).
+        # 여기서 DAY 는 자본 슬리브 라벨(``SLEEVES``)이고 "≤2세션 초단기 지평"을 뜻한다 —
+        # 당일 강제청산 규율은 국장·미장 모두 없다(STR-3 에서 삭제). 지평 태그 통합은 PLAN STR-2.
         sleeve="DAY",
         # 갭 유지 전제: 무효화 = 전일 고가(갭 하단) 이탈 — 갭이 레인지 대비 얕으면(사다리가 앵커
         # 아래) 시나리오 미성립 = "갭 메워진 가격대 물타기"(F5) 구조 차단.
@@ -213,28 +213,6 @@ US_STRATEGY_SEEDS: tuple[UsStrategySeed, ...] = (
         wait_policy=US_WAIT_POLICY_OFF,
         # 갭 하단(전일 고가) 회복 실패 = 계획 스톱보다 먼저 발화하는 전제 사망.
         invalidation_token="gap_fill",
-    ),
-    UsStrategySeed(
-        strategy_id="US-S04_VOLUME_SURGE",
-        playbook="INTRADAY_MOMENTUM_CHASE",
-        match_types=frozenset({"INTRADAY_MOMENTUM"}),
-        leg1_offset_range=0.15,
-        leg2_depth_range=0.35,
-        stop_buffer_range=0.2,
-        target_r=2.0,
-        time_stop_sessions=2,
-        # 지평 = DAY. 근거: ``time_stop_sessions=2`` + ``match_types={"INTRADAY_MOMENTUM"}``
-        # (S01 과 같은 us_scan intraday 코호트). 당일 flatten 규율 부재는 S01 주석과 동일.
-        sleeve="DAY",
-        # 하방 터치: leg1 = capture - 0.15*R1 < capture.
-        entry_archetype="pullback",
-        # 대기 금지 — playbook 이 INTRADAY_MOMENTUM_CHASE 다. 발화 중인 모멘텀에서 더 좋은 자리를
-        # 기다리는 것은 셋업의 전제(지금 움직이고 있다)와 정면 충돌한다.
-        wait_policy=US_WAIT_POLICY_OFF,
-        # 이 시드의 진짜 무효화는 **거래량 급증의 소멸**인데, shadow 폴은 ``last`` 하나만 보고
-        # 장중 거래량 producer 가 없다(us_shadow_book.on_quote 인자 확인 — 가격 1축). 이름만
-        # 붙여 '평가했다'는 인상을 남기지 않고 미지원으로 각인한다.
-        invalidation_unsupported=("volume_surge_collapse",),
     ),
     UsStrategySeed(
         strategy_id="US-S02_52W_HIGH_PULLBACK",

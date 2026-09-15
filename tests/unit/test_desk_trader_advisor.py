@@ -95,7 +95,7 @@ def _batch_output(facts: dict, *, stance: str = "SELECTIVE") -> dict:
 
 def test_fact_sheet_accepts_only_catalog_consistent_scenarios_and_covers_sections() -> None:
     sheet = build_trader_fact_sheet(_snapshot(
-        _scenario(), _scenario(scenario_id="bad", strategy_id="S01_orb"),
+        _scenario(), _scenario(scenario_id="bad", strategy_id="S99_not_a_strategy"),
         _scenario(scenario_id="terminal", evaluation_state="INVALIDATED"),
     ))
 
@@ -488,7 +488,7 @@ def test_validator_rejects_a_hallucinated_or_identity_swapped_scenario() -> None
     unknown = _valid_output()
     unknown["opportunities"][0]["scenario_id"] = "invented"
     swapped = _valid_output()
-    swapped["opportunities"][0]["strategy_id"] = "S01_orb"
+    swapped["opportunities"][0]["strategy_id"] = "S99_not_a_strategy"
     fake_filing = _valid_output()
     fake_filing["opportunities"][0]["rationale"] = ["[F-invented-123] 공시 근거"]
 

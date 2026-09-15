@@ -97,12 +97,13 @@ def test_near_breakout_tag_grants_swing_breakout() -> None:
 # --------------------------------------------------------------------------- #
 def test_reconstruction_is_order_independent() -> None:
     """Reversing engine_votes yields identical grants (PLAYBOOK_ORDER sort, set membership)."""
+    # STR-3: ``INTRADAY_ORB_RANGE`` 는 더 이상 어떤 playbook 도 부여하지 않는 관측 태그다.
     votes = ("MOMENTUM_52W_BREAKOUT_DETECTED", "OVERSOLD_REVERSAL_DETECTED", "INTRADAY_ORB_RANGE")
     fwd = reconstruct_grants(_item(engine_votes=votes))
     rev = reconstruct_grants(_item(engine_votes=tuple(reversed(votes))))
     assert fwd.grants == rev.grants
-    # sorted by PLAYBOOK_ORDER: INTRADAY_ORB < SWING_BREAKOUT < SWING_PULLBACK_BUY
-    assert fwd.grants == ("INTRADAY_ORB", "SWING_BREAKOUT", "SWING_PULLBACK_BUY")
+    # sorted by PLAYBOOK_ORDER: SWING_BREAKOUT < SWING_PULLBACK_BUY
+    assert fwd.grants == ("SWING_BREAKOUT", "SWING_PULLBACK_BUY")
 
 
 def test_duplicate_tags_do_not_duplicate_grants() -> None:

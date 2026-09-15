@@ -9,12 +9,12 @@
 무대상(포지션 이미 flat). 이 M-8 은 장중 지속이탈을 **못 잡은** 케이스(마감 부근 서서히 종가만
 구조 아래로 마감·장중엔 회복 등)의 **최종 구조 판정**이다. research 우선순위 = 종가 확정이 상위.
 
-**데이터 정직성 (조사 A 결정)**: 봇은 스윙 보유(eod_flatten 없는 전략)의 "일봉 종가"를 다음
+**데이터 정직성 (조사 A 결정)**: 봇은 보유 포지션의 "일봉 종가"를 다음
 거래일 첫 틱의 KIS 일봉 prior-close 로 얻는 소비자가 (아직) 없다 — prior-close producer/cross-day
 state 부재 = dangling(원칙 D). observe 루프는 15:20~15:30(마감 동시호가 구간)에도 도는데(plist
 09:00·max-runtime 23400s ≈ 15:30), 그 시점의 **마지막 연속세션 관측가가 종가의 최선 근사**다.
 그래서 ①마감 직전 윈도우(env ``CLOSE_CONFIRM_WINDOW`` prior 15:20)를 시각 게이트로 열고 ②그 이후
-마지막 관측가를 "종가 근사"로 써 판정한다 — ``eod_flatten_due`` 와 동일한 book-level 시각 sweep
+마지막 관측가를 "종가 근사"로 써 판정한다 — book-level 시각 sweep
 패턴. 관측가 기반이라 완전한 종가 확정은 아니나(웹소켓/일봉 소급 트랙 후 정밀화), 마감 윈도우로
 장중 순간 이탈(VI·스탑헌팅)은 이미 배제된다(이탈 규율의 핵심). 발화 로그는 종가확정판임을 명시.
 
@@ -84,7 +84,7 @@ class CloseConfirmParams:
 
 def close_confirm_window_due(now: datetime, params: CloseConfirmParams) -> bool:
     """now(any tz·KST 변환) 시각이 종가확정 윈도우(params.window) 이상이면 True. 날짜/휴장/세션
-    게이트는 호출부(``eod_flatten_due`` 선례 동형·book-level 시각 sweep)."""
+    게이트는 호출부(book-level 시각 sweep)."""
     return now.astimezone(_KST).time() >= params.window
 
 

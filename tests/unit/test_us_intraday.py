@@ -64,7 +64,7 @@ def test_complete_minutes_produce_actual_gap_and_time_adjusted_momentum() -> Non
         prior_high=102.0,
         corporate_action_suspected=False,
         thresholds=UsIntradayThresholds(),
-    ) == ("GAP_FOLLOW", "INTRADAY_MOMENTUM")
+    ) == ("GAP_FOLLOW",)   # STR-3: INTRADAY_MOMENTUM 유형 폐기
 
 
 def test_missing_opening_bar_never_invents_an_open_or_gap() -> None:
@@ -182,7 +182,7 @@ def test_an_observed_row_carries_the_raw_measurements_and_the_pit_cutoff() -> No
     assert row["completed_bars"] == 30
     assert row["thresholds"]["projected_rvol"] == 2.0  # 임계 값 동봉(재교정 근거)
     assert row["threshold_hits"]["gap_up"] is True
-    assert row["candidate_types"] == ["GAP_FOLLOW", "INTRADAY_MOMENTUM"]
+    assert row["candidate_types"] == ["GAP_FOLLOW"]   # STR-3: INTRADAY_MOMENTUM 유형 폐기
     # 법인행위 veto 는 스캔 계층 소유다 — 여기서 추측하지 않고 미적용임을 명시한다.
     assert row["corporate_action_veto_applied"] is False
 

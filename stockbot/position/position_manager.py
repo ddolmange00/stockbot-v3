@@ -67,6 +67,7 @@ fixed-stop math, executed by the shadow lifecycle (live is a no-op).
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any
 
 from stockbot.position.conviction_modulate import (
@@ -75,7 +76,6 @@ from stockbot.position.conviction_modulate import (
 )
 from stockbot.position.dynamic_manage import (
     modulate_tp_ladder,
-    should_promote_to_swing,
     should_reverse_signal_exit,
 )
 from stockbot.position.exit_forecast import (
@@ -127,16 +127,28 @@ log = get_logger(__name__)
 class PositionManager:
     def __init__(self, params: ManageParams | None = None) -> None:
         self._p = params or ManageParams()
+        #: 보유 상한 분기가 캘린더 미상으로 못 돈 포지션 키(경고 1회 억제 — 상태가 풀리면 제거).
+        self._holding_limit_unknown: set[str] = set()
 
     def _params_for(self, position: Position) -> ManageParams:
         """P4(flow/13 S00): 전략별 관리 오버라이드 — ``position.strategy_id`` → StrategySpec.manage.
-        라벨 부재/미등록/오버라이드 미설정 = 글로벌 기본(오버라이드 0 이면 byte-identical).
-        order_loop 과 shadow 가 같은 PositionManager 를 재사용하므로 양 경로 자동 파급."""
-        if position.strategy_id is not None:
-            spec = _strategy_spec.resolve_strategy_id(position.strategy_id)
-            if spec is not None and spec.manage is not None:
-                return spec.manage
-        return self._p
+        라벨 부재/미등록/오버라이드 미설정 = 주입 기본(``self._p``).
+        order_loop 과 shadow 가 같은 PositionManager 를 재사용하므로 양 경로 자동 파급.
+
+        **S3-a 수리(2026-09-15)**: 구 코드는 ``spec.manage`` 를 **통째로** 반환해, 전략 spec 이 있는
+        포지션에서는 러너가 env 로 조립해 주입한 ``self._p`` 가 전부 버려졌다(예 env
+        ``HOLDING_LIMIT_TRADING_DAYS``·``TIME_STOP_*``·kill 관련 노브가 S04/S03s 포지션에만 침묵
+        무효). 전략 행은 **일부 필드만** 선언하므로(TP/트레일 프로파일) 그 선언 필드만 덮어쓴다.
+
+        ``StrategySpec.manage`` 는 **선언한 필드만** 담은 dict 다 — 기본값 대조로 "선언 여부"를
+        추론하지 않는다. 기본값과 같은 값을 명시 선언한 전략(예 S04 ``tp1_r=1.0``)도 spec 이 이긴다.
+        선언하지 않은 필드는 주입값(env 조립)을 그대로 유지한다."""
+        if position.strategy_id is None:
+            return self._p
+        spec = _strategy_spec.resolve_strategy_id(position.strategy_id)
+        if not getattr(spec, "manage", None):
+            return self._p
+        return replace(self._p, **dict(spec.manage))
 
     def manage(self, position: Position, ctx: ManageContext) -> ManageResult:
         p = self._params_for(position)
@@ -156,7 +168,6 @@ class PositionManager:
             or p.pyramid_conviction_gated
             or p.reverse_signal_enabled
             or p.dynamic_tp_enabled
-            or p.promote_to_swing_enabled
         )
         if need_fc:
             _fc = compute_exit_forecast(
@@ -598,33 +609,7 @@ class PositionManager:
         if add_result is not None:
             return add_result
 
-        # 6.6 #20 스타일+전략 승격 — ADD/pyramid 후·time_stop 전. qty/stop 무변 제안.
-        # style→SWING(EOD 면제) + 동족 스윙 strategy_id 주입 → 다음 틱 _params_for 가
-        # 스윙 ManageParams(넓은 trail/TP·time_stop) 를 씀.
-        if should_promote_to_swing(
-            style_at_entry=position.style_at_entry,
-            mfe_r=mfe_r_now,
-            lean=lean,
-            bars_held=ctx.bars_held,
-            min_mfe_r=p.promote_min_mfe_r,
-            min_bars_held=p.promote_min_bars_held,
-            enabled=p.promote_to_swing_enabled,
-        ):
-            swing_sid = _strategy_spec.resolve_promote_swing_strategy(position.strategy_id)
-            return self._result(
-                position, PositionAction.PROMOTE_TO_SWING, reason="promote_to_swing",
-                exit_qty=0, exit_price=None, new_stop=position.current_stop,
-                new_qty=position.qty_open, new_high=new_high, new_state=position.state,
-                last_price=price, new_style="SWING", new_strategy_id=swing_sid,
-            )
-        self._reject(
-            "promote_to_swing", PositionAction.PROMOTE_TO_SWING, "promotion_gate_not_met",
-            enabled=p.promote_to_swing_enabled, mfe_r=round(mfe_r_now, 6),
-            bars_held=ctx.bars_held, style_at_entry=position.style_at_entry,
-        )
-
-        # 6.7 P-RS 재시나리오 — #20 승격과 무관. 재진입 0·stop 무변.
-        # 단타/당일 → 당일 구조(day/vwap/ORB/분봉 스윙) · 스윙 → 완료 일봉 패턴.
+        # 6.6 P-RS 재시나리오 — 재진입 0·stop 무변. 완료 일봉 패턴(스윙) 기준.
         # target/structure 상향만 제안. 스냅샷 None=inert.
         if p.rescenario_enabled:
             _rs_snap = select_rescenario_snapshot(
@@ -691,7 +676,67 @@ class PositionManager:
             enabled=p.rescenario_enabled,
         )
 
-        # 7. nothing fired. LOWEST precedence: M-7 time-stop (dead money).
+        # 7. STR-16 보유 상한(`STRATEGY.md` §7-1) — time-stop **위**, 그 밖의 모든 분기 **아래**.
+        # 스윙 지평은 "1일~수주"로 정의됐고 모멘텀은 12개월 후 반전한다 → 60거래일을 넘긴 자리는
+        # ACCUMULATE 승격(§7-3) 조건을 충족하지 못하면 청산한다. 이 분기를 time-stop 보다 위에 두는
+        # 이유: 보유 상한은 MFE/정체 조건이 없는 **무조건 지평 만료**라 더 좁은 time-stop(정체 ∧
+        # 저MFE)이 먼저 걸리면 같은 청산을 다른 사유로 귀속해 코호트가 섞인다. 보호·익절·트레일·
+        # 피라미딩보다 아래 둔 이유: 상한 도달 틱에 TP2 가 동시에 성립하면 부분 익절이 먼저 유리하고
+        # (다음 틱에 이 분기가 다시 잡는다), 스톱/giveback 은 항상 선점해야 한다(P0 청산안전).
+        #
+        # 입력 None(진입 거래일 미스탬프·XKRX 캘린더 미상) = **미발화**(honest-absent — 미상을 "오래
+        # 보유"로 날조하면 정상 자리를 조기 청산한다). 상한 0 = 기능 off.
+        # ACCUMULATE 태그는 대상 아님: 그 지평의 상한은 §7-2 의 12개월 강제 재심사다.
+        # ⚠️ §7-3 승격 조건(TP1 실현 ∧ HIDDEN_GEM ≥3 ∧ 시장 방향 게이트)은 ManageContext 에 입력이
+        # 없다 — 승격 판정 생산자가 배선되기 전까지 "승격 미충족"을 기본값으로 보고 청산한다(지평
+        # 만료를 무시하고 무한 보유하는 쪽이 더 큰 위험). 승격 배선 = PLAN STR-10/§7-3 소관.
+        _style = (position.style_at_entry or "").strip().upper()
+        if (
+            p.holding_limit_trading_days > 0
+            and _style != "ACCUMULATE"
+            and ctx.trading_days_held is None
+        ):
+            # 미상은 **미발화**지만 무성 skip 은 아니다: 이 분기가 영원히 안 도는 상태(진입 거래일
+            # 미스탬프·XKRX 캘린더 부재)를 원장에서 읽을 수 있어야 한다(원칙 D — 미상을 정상으로
+            # 강등 금지). 로그는 상태가 바뀔 때만 1회(틱마다 도배 금지).
+            self._reject(
+                "holding_limit", PositionAction.FULL_EXIT, "holding_limit_calendar_unknown",
+                trading_days_held=None,
+                limit_trading_days=p.holding_limit_trading_days, style_at_entry=_style or None,
+                entry_trading_date=position.entry_trading_date,
+            )
+            _hl_key = f"{position.symbol}|{position.strategy_id}"
+            if _hl_key not in self._holding_limit_unknown:
+                self._holding_limit_unknown.add(_hl_key)
+                log.warning(
+                    "holding_limit_calendar_unknown",
+                    extra={
+                        "symbol": position.symbol,
+                        "strategy_id": position.strategy_id,
+                        "entry_trading_date": position.entry_trading_date,
+                        "limit_trading_days": p.holding_limit_trading_days,
+                    },
+                )
+        elif (
+            p.holding_limit_trading_days > 0
+            and ctx.trading_days_held is not None
+            and _style != "ACCUMULATE"
+        ):
+            self._holding_limit_unknown.discard(f"{position.symbol}|{position.strategy_id}")
+            if ctx.trading_days_held >= p.holding_limit_trading_days:
+                return self._result(
+                    position, PositionAction.FULL_EXIT, reason="holding_limit",
+                    exit_qty=position.qty_open, exit_price=price,
+                    new_stop=position.current_stop, new_qty=0, new_high=new_high,
+                    new_state=PositionState.EXITED, last_price=price,
+                )
+            self._reject(
+                "holding_limit", PositionAction.FULL_EXIT, "holding_limit_not_reached",
+                trading_days_held=ctx.trading_days_held,
+                limit_trading_days=p.holding_limit_trading_days, style_at_entry=_style or None,
+            )
+
+        # 8. nothing fired. LOWEST precedence: M-7 time-stop (dead money).
         if ctx.bars_held is not None:
             ts_mfe_r = (new_high - entry) / r if new_high > entry else 0.0
             ts_decision = compute_time_stop(
@@ -834,7 +879,6 @@ class PositionManager:
         new_state: PositionState,
         add_qty: int = 0,
         last_price: float | None = None,
-        new_style: str | None = None,
         new_strategy_id: str | None = None,
         new_target_at_entry: float | None = None,
         new_structure_lo: float | None = None,
@@ -852,7 +896,6 @@ class PositionManager:
             new_high_water=new_high,
             new_state=new_state,
             add_qty=add_qty,
-            new_style=new_style,
             new_strategy_id=new_strategy_id,
             new_target_at_entry=new_target_at_entry,
             new_structure_lo=new_structure_lo,

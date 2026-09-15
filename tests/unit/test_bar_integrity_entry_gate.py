@@ -357,18 +357,26 @@ def test_observe_degraded_does_not_block_break_latch_or_abort(tmp_path):
 
 
 def _rescue_candidate() -> CandidateItem:
-    """scenario-less(no_stop_level) 후보 — 장중 스윙 저 + 확정 종가로만 좌표가 살아난다."""
+    """scenario-less(no_support_zone) 후보 — fresh 확정 종가로만 좌표가 살아난다.
+
+    STR-3(2026-09-15): 구 픽스처는 ``no_stop_level`` + 단타 셋업이었다 — 그 복구 레버(진입 TF
+    ``intraday_swing_low`` 를 스톱 floor 로 우선)는 ``eod_flatten`` 게이트였고 단타 폐기와 함께
+    삭제됐다. 스윙 셋업에는 그 레버가 없으므로(선언 구조 부재 = honest-skip) fresh **가격**으로
+    복구되는 사유로 바꾼다 — 무결성 가드의 대상(같은 fetch 의 절단 시 값 폐기)은 동일하다.
+    """
     return CandidateItem(
         symbol="000880", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=80.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=80.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(),
-        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
         key_levels=KeyLevels(),
-        playbook_levels={"INTRADAY_PULLBACK_RETEST": KeyLevels(support=100.0)},
+        playbook_levels={"SWING_PULLBACK_BUY": KeyLevels(
+            support=100.0, support_zone_hi=100.0, support_zone_lo=96.0, support_zone_count=2,
+        )},
         activation_required=(), risk_flags=(), engine_votes=(),
-        style="DAY", atr_at_scan=5.0,
+        style="SWING", atr_at_scan=5.0,
         scenario_entry=100.0, scenario_stop=None, scenario_target=None,
-        scenario_gap_reason="no_stop_level",
+        scenario_gap_reason="no_support_zone",
         scan_strategy="SCREENER_X", entry_strategy="PULLBACK_WAIT",
     )
 

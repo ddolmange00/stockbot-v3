@@ -94,8 +94,6 @@ class ExitForecastParams:
     # M-U6 thesis-invalidation → forecast 급감 채널(가산 bias ≤ 0 only).
     # anticipatory: streak/confirm 진행률 x weight (풀 확정 시 ~-1.5 → exit 영역).
     thesis_anticipatory_weight: float = 1.5
-    # close_confirm 지지 이탈 slam (하드 청산 경로와 병행 — lean/레버 변조용).
-    thesis_close_confirm_slam: float = 2.5
     # time dead-money: bars_held/stall 진행률 x weight when mfe < min (time_stop 하드 청산과 병행).
     thesis_time_weight: float = 0.8
     thesis_time_stall_bars: int = 5
@@ -159,7 +157,6 @@ class ExitForecastParams:
             )
         for _n, _v in (
             ("thesis_anticipatory_weight", self.thesis_anticipatory_weight),
-            ("thesis_close_confirm_slam", self.thesis_close_confirm_slam),
             ("thesis_time_weight", self.thesis_time_weight),
         ):
             if not (math.isfinite(_v) and _v >= 0):
@@ -308,8 +305,11 @@ def _thesis_invalidation_bias(
     """M-U6: thesis 붕괴 증거 → forecast 급감(≤0 only). 하드 청산 대체 아님.
 
     ① anticipatory 이탈 진행률(streak/confirm)
-    ② close_confirm 지지 이탈 slam
-    ③ time dead-money 진행(bars_held/stall ∧ mfe < min)
+    ② time dead-money 진행(bars_held/stall ∧ mfe < min)
+
+    종가확정 지지 이탈(M-8)은 이 축에 없다 — book-level sweep
+    (``shadow_lifecycle.consider_close_confirm_break``)이 직접 청산하는 소유 경로이고, 여기 중복
+    입력을 두면 생산자 0 인 유령 축이 된다(STR-3 정리에서 삭제).
     """
     parts: list[float] = []
     streak = ctx.anticipatory_below_streak
@@ -319,8 +319,6 @@ def _thesis_invalidation_bias(
             conf = 3
         progress = min(1.0, float(streak) / float(conf))
         parts.append(-p.thesis_anticipatory_weight * progress)
-    if ctx.close_confirm_break:
-        parts.append(-p.thesis_close_confirm_slam)
     if ctx.bars_held is not None and ctx.bars_held > 0:
         r = position.per_share_risk
         if r > 0 and math.isfinite(ctx.last_price):

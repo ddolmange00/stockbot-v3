@@ -35,6 +35,26 @@ Candidate(스캔 산출) ─▶ thesis_classifier(논리 메타) ─▶ trade_pl
 
 - **진입 권위는 시나리오 큐 하나**다. 후보 파일은 "오늘 감시할 계약서"이지 매수 신호가 아니다.
 - 상태기계: `WATCH → APPROACH / RETEST_ARMED / IN_BAND → TRIGGERED → SUBMITTED_LEG1|2 → ENTERED_LEG1|2 → MANAGED`, 이탈은 `ABORTED`(무효화)·`EXPIRED`(TTL). terminal 3종은 재전이 불가.
+- **TTL 축 = 거래일(STR-16)**: 큐 TTL 은 달력시간이 아니라 거래일 캘린더(`stockbot.markets.kr.calendar.kr_calendar`)로 센다 —
+  `_TTL_TRADING_DAYS_BY_STYLE = {"SWING": 5}`(`STRATEGY.md` §4 "큐 TTL = 5 거래일" · STR-3 으로 DAY 1
+  거래일 행 삭제), 만료 시각은
+  "N 거래일 뒤 **같은 시각**". env `SCENARIO_TTL_TRADING_DAYS`. 캘린더 미상이면 같은 일수의 달력일로
+  내려가고(항상 거래일 TTL 이하 = 보수) `scenario_ttl_calendar_unavailable` 을 1회 warn 한다.
+  구성자가 `ttl_hours_by_style`/`default_ttl_hours` 를 **명시 주입**하면 그 시간 축을 존중한다(침묵 무시 금지).
+- **진입 거래일(STR-16)**: `ScenarioRecord.entry_trading_date`(`YYYY-MM-DD` KST)는 `record_fire(leg1)` = 발주
+  커밋 시점에 1회 각인되고 leg2/3 가 덮어쓰지 않는다. `handoff_to_manage` 가 `ScenarioTransition.entry_trading_date`
+  로 운반하며, 관리층은 `kr_calendar.trading_days_between("KR", entry_trading_date, 오늘)` 로 보유 거래일 수를 센다.
+- **좌표 규칙 테이블(STR-6)**: `trade_plan.playbook_coordinate_rules()` = playbook → (stop_source·stop_structure·
+  버퍼·ATR 하한·깊이 상한·target_policy·무효화 어휘·템플릿) 1행 투영. 새 권위가 아니라 기존 SSOT 투영이며,
+  `_validate_swing_coordinate_completeness()` 가 import-time 에 **스윙 7행** 전수 완전성(구조 스톱 선언 + 진입
+  앵커와 분리 + 목표 어휘 + 구조 이탈 무효화 토큰)을 강제한다.
+- **계획 스톱 floor(STR-6)**: `trade_plan.resolve_plan_stop_floor` = 눌림 C4 존 하단과 셋업 선언 구조 중
+  **깊은 쪽**(진입 앵커는 존이 소유·손절 축만 깊은 쪽, 깊이 상한 `BREAKOUT_BASE_MAX_ATR` x ATR).
+  provenance = `pullback_zone_lo` / `declared_deeper_than_zone` / `declared_too_deep`.
+- **사건 기반 판정(STR-6)**: `invalidation.ScenarioVerdict` = YES / WATCH / DISCARD.
+  `decide_scenario_verdict(report, reached_zone, expired, grade)` 가 라이브 축을 합성하고(DISCARD 3사유 =
+  논지 무효화 > TTL > 등급 C), `ScenarioRecord.verdict` 는 **상태 축 투영**(ABORTED/EXPIRED=DISCARD ·
+  TRIGGERED 이상=YES · 그 외 pre-position=WATCH)을 낸다. SKIPPED(평가 불가)는 절대 DISCARD 가 아니다.
 - **zone 도달 전 발주 금지**(R4) — 위반 시 `ScenarioStateError`.
 - `SUBMITTED_LEG*` 는 "제출 커밋·체결 미확정" 상태로 **중복 제출을 구조로 차단**한다.
 - stop 은 **상향만** 가능하다(`preentry_rescenario` 는 stop 상향·좌표 재작성만 허용, 손실 회피용 확대 금지).

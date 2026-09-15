@@ -23,10 +23,13 @@ from stockbot.scenario.trade_plan import (
 from stockbot.shared.contracts.candidate_schema import (
     APPROACH_ROUTE_CONFLICT,
     APPROACH_ROUTES,
+    CANDIDATE_TYPES,
     EXPECTED_PATHS,
     INVALIDATION_CONDITIONS,
+    PLAYBOOKS,
     SCENARIO_BASES,
     SCENARIO_GAP_REASONS,
+    SCENARIO_STOP_FLOOR_SOURCES,
     SLEEVES,
     THESIS_TYPES,
     ApproachFacts,
@@ -160,6 +163,8 @@ class ThesisMeta:
     scenario_target: float | None = None
     scenario_rr: float | None = None
     scenario_basis: str | None = None
+    #: STR-6 스톱 floor provenance(∈ candidate_schema.SCENARIO_STOP_FLOOR_SOURCES·stop 산출 시만).
+    scenario_stop_floor_source: str | None = None
     scenario_gap_reason: str | None = None  # SL4·D3-6: 좌표 미산출 사유(SCENARIO_GAP_REASONS·honest-None)
     # W3-5 접근 라우팅 provenance + 재정렬 결과. approach_route ∈ APPROACH_ROUTES(BREAK/HOLD/NEUTRAL/
     # CONFLICT·None=미판정) · allowed_playbooks = 라우팅 재정렬된 진입권한(NEUTRAL/CONFLICT=원 순서·byte-동일).
@@ -197,52 +202,42 @@ def derive_playbook_invalidation(
     return thesis_type, invalidation
 
 
-# S09 CRR(2026-07-08): SWING 성향이나 ``SWING_`` prefix 를 안 쓰는 playbook — 오버나이트 스윙 저점매수
-# 이지만 이름은 VALUE_PULLBACK_BUY(quality_reversal_cohort.py:20 예약·SWING_PULLBACK_BUY 재사용 금지 =
-# reversion.py:22 thesis 역전 회피). prefix 규칙만으로는 DAY 로 오분류되므로 명시 SWING 집합으로 편입.
-_SWING_STYLE_PLAYBOOKS = frozenset({"VALUE_PULLBACK_BUY"})
+# STR-3(2026-09-15 단타 폐기): 스캐너가 내는 전 playbook·candidate_type 이 **스윙 지평**이다
+# (``STRATEGY.md`` §3-2b 스윙 7행). ``SWING_`` prefix 규칙만으로는 prefix 를 안 쓰는 행
+# (VALUE_PULLBACK_BUY·WYCKOFF_SPRING·EVENT_*·GAP_FOLLOW)이 분류에서 빠지므로 어휘 SSOT 전수를
+# 그대로 쓴다(손편집 집합 0 — 새 행이 들어오면 자동 포함).
+_SWING_STYLE_TOKENS: frozenset[str] = frozenset(PLAYBOOKS | CANDIDATE_TYPES)
 
 
 def _is_swing_token(token: str) -> bool:
-    """token 이 SWING 성향인가 — ``SWING_`` prefix 또는 명시 SWING playbook 집합(prefix 미사용 스윙)."""
-    return token.startswith("SWING_") or token in _SWING_STYLE_PLAYBOOKS
+    """token 이 스윙 지평 어휘(playbook 또는 candidate_type)인가."""
+    return token in _SWING_STYLE_TOKENS
 
 
 def _derive_style(
     candidate_types: Sequence[str], allowed_playbooks: Sequence[str]
 ) -> str | None:
-    """SWING 성향이 types **또는 playbooks 어디에든** 있으면 SWING(위치 무관 union), INTRADAY/
-    EVENT/GAP 성향만 있으면 DAY. 둘 다 없으면 None.
+    """셋업 지평 라벨 — 알려진 어휘가 types **또는 playbooks 어디에든** 있으면 ``"SWING"``,
+    아무 것도 해석되지 않으면 ``None``(honest — 미분류 후보를 스윙으로 날조하지 않는다).
 
-    S05 검수 MAJOR(2026-07-05·실행 재현): 구 시그니처는 raw ``allowed_playbooks[0]`` 만 봤다 —
-    SWING 보다 앞 순번(PLAYBOOK_ORDER) playbook 이 새로 emit 될 때마다 확장 스윙 후보(0.5ATR 초과라
-    candidate_types 에서 SWING 탈락)의 style 이 DAY 로 플립 → F2 sleeve-aware primary 가드가 style
-    채널로 우회되는 latent coupling(§3-J). union 은 emit 집합 확장에 불변."""
+    STR-3 이후 스캐너 어휘가 전부 스윙 지평이라 값은 하나다. ``ACCUMULATE``(``STRATEGY.md`` §7-2)는
+    포트폴리오 원장 편입 경로가 소유하고 스캐너 생산자는 없다(PLAN STR-2)."""
     tokens = (*candidate_types, *allowed_playbooks)
     if any(_is_swing_token(t) for t in tokens):
         return "SWING"
-    if any(t.startswith(("INTRADAY_", "EVENT_", "GAP_")) for t in tokens):
-        return "DAY"
     return None
 
 
 def _derive_eligible_sleeves(
     candidate_types: Sequence[str], allowed_playbooks: Sequence[str]
 ) -> tuple[str, ...]:
-    """후보가 적격인 sleeve 집합 (Multi-Sleeve Book §4-A). _derive_style의 union 버전 —
-    style은 SWING 우선으로 *하나*만 고르지만, sleeve 라우팅은 candidate_types/primary에 나타난
-    성향을 **둘 다** 보존(SWING→SWING, INTRADAY_/EVENT_/GAP_*→DAY)해 같은 종목이 day·swing
-    모두 적격일 수 있게 한다(공존 §3-b). 결정론·정렬된 tuple(("DAY",)·("SWING",)·("DAY","SWING")).
-    둘 다 없으면 빈 tuple(honest — 미분류 후보는 어느 sleeve도 라우팅 안 함)."""
-    sleeves: set[str] = set()
-    # S05 검수 MAJOR 동반 정직화(2026-07-05): primary 1개가 아니라 allowed_playbooks **전체** union —
-    # raw [0] 기준은 CHASE 삽입 시 확장 스윙 후보의 SWING sleeve 적격을 소실시켰다(위치 의존 제거).
-    for token in (*candidate_types, *allowed_playbooks):
-        if _is_swing_token(token):
-            sleeves.add("SWING")
-        elif token.startswith(("INTRADAY_", "EVENT_", "GAP_")):
-            sleeves.add("DAY")
-    return tuple(sorted(sleeves))
+    """후보가 적격인 sleeve 집합 (Multi-Sleeve Book §4-A).
+
+    STR-3 단타 폐기 후 스캐너는 ``("SWING",)`` 또는 빈 tuple(미분류 = 어느 sleeve 도 라우팅 안 함)만
+    낸다 — ``DAY`` 생산자 0. ``CORE`` 는 포트폴리오 원장 편입 경로 전용이라 여기서 절대 안 나온다."""
+    if any(_is_swing_token(t) for t in (*candidate_types, *allowed_playbooks)):
+        return ("SWING",)
+    return ()
 
 
 def _first_finite(*vals: float | None) -> float | None:
@@ -288,13 +283,16 @@ def derive_scenario(
     값 byte-identical(override 규칙 S2 불변).
     ``scan_strategy`` (ST5): SCREENER 템플릿 오버라이드(stale 임계·target_policy 가족 선택).
 
-    반환=(entry, stop, target, rr, basis, gap_reason). gap_reason(SL4·D3-6): 좌표 미산출 시 사유
-    (SCENARIO_GAP_REASONS·honest-None — 값은 불변, 6번째 필드만 additive)."""
+    반환=(entry, stop, target, rr, basis, floor_source, gap_reason). gap_reason(SL4·D3-6): 좌표
+    미산출 시 사유(SCENARIO_GAP_REASONS·honest-None). floor_source(STR-6): 스톱 floor provenance."""
     plan = build_trade_plan(
         primary_playbook, kl, paired_kl, daily_atr,
         price=price, scan_strategy=scan_strategy,
     )
-    return plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis, plan.gap_reason
+    return (
+        plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis,
+        plan.stop_floor_source, plan.gap_reason,
+    )
 
 
 def classify_thesis(
@@ -339,7 +337,7 @@ def classify_thesis(
     # 시나리오는 진입 geometry(primary playbook → watcher archetype·paired 우선)에서 도출(thesis_type
     # 아님 — Codex MAJOR-1: thesis 의미축 ≠ 진입 실행축). honest-None(레벨/ATR 부재).
     paired_kl = (playbook_levels or {}).get(primary or "")
-    sc_entry, sc_stop, sc_target, sc_rr, sc_basis, sc_gap = derive_scenario(
+    sc_entry, sc_stop, sc_target, sc_rr, sc_basis, sc_floor_src, sc_gap = derive_scenario(
         primary, key_levels, paired_kl, daily_atr,
         price=price, scan_strategy=scan_strategy,
     )
@@ -363,6 +361,11 @@ def classify_thesis(
             raise ValueError(f"invalidation {iv!r} not in candidate_schema.INVALIDATION_CONDITIONS")
     if sc_basis is not None and sc_basis not in SCENARIO_BASES:
         raise ValueError(f"scenario_basis {sc_basis!r} not in candidate_schema.SCENARIO_BASES")
+    if sc_floor_src is not None and sc_floor_src not in SCENARIO_STOP_FLOOR_SOURCES:
+        raise ValueError(
+            f"scenario_stop_floor_source {sc_floor_src!r} not in "
+            "candidate_schema.SCENARIO_STOP_FLOOR_SOURCES"
+        )
     if sc_gap is not None and sc_gap not in SCENARIO_GAP_REASONS:
         raise ValueError(f"scenario_gap_reason {sc_gap!r} not in candidate_schema.SCENARIO_GAP_REASONS")
 
@@ -378,6 +381,7 @@ def classify_thesis(
         scenario_target=sc_target,
         scenario_rr=sc_rr,
         scenario_basis=sc_basis,
+        scenario_stop_floor_source=sc_floor_src,
         scenario_gap_reason=sc_gap,
         approach_route=approach_route,
         allowed_playbooks=routed_playbooks,

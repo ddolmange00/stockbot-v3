@@ -47,7 +47,7 @@ _BROKER = PaperBroker(PaperBrokerParams(slippage_bps=5.0, commission_rate_pct=0.
 def _cand(**levels: float | None) -> CandidateItem:
     return CandidateItem(
         symbol=_SYM, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=("MOMENTUM_CHASE",), key_levels=KeyLevels(**levels),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),

@@ -1,7 +1,7 @@
-"""P-RS 당일 구조 축 · 스타일 라우팅 (단타 ≠ 일봉 패턴 · 승격 ≠ P-RS)."""
+"""P-RS 당일 구조 축 · 지평 라우팅 (STR-3: 단타 라우팅 삭제 — 스윙=일봉·미상=폴백)."""
 from __future__ import annotations
 
-from stockbot.position.intraday_reeval import is_day_style, reeval_intraday_structure
+from stockbot.position.intraday_reeval import reeval_intraday_structure
 from stockbot.position.models import (
     ManageContext,
     ManageParams,
@@ -20,13 +20,6 @@ from stockbot.position.rescenario import (
     decide_rescenario,
     select_rescenario_snapshot,
 )
-
-
-def test_is_day_style():
-    assert is_day_style("DAY")
-    assert is_day_style("intraday")
-    assert not is_day_style("SWING")
-    assert not is_day_style(None)
 
 
 def test_intraday_support_prefers_highest_below_entry():
@@ -58,18 +51,15 @@ def test_intraday_structure_break_bearish():
     assert snap.bearish_risk is True
 
 
-def test_select_day_uses_intraday_not_daily_pattern():
+def test_select_unknown_style_prefers_daily_pattern():
+    """STR-3: 단타 라우팅 삭제 — 지평 미상이면 일봉 패턴이 있을 때 그것을 쓴다(당일 축은 폴백)."""
+    primary = PatternHit(
+        "e", "RECTANGLE", PatternHitStatus.DETECTED,
+        support=80.0, resistance=110.0, pattern_target=200.0, bullish=True,
+    )
     daily = PatternReevalSnapshot(
-        hits=(
-            PatternHit(
-                "e", "RECTANGLE", PatternHitStatus.DETECTED,
-                support=80.0, resistance=110.0, pattern_target=200.0, bullish=True,
-            ),
-        ),
-        primary=PatternHit(
-            "e", "RECTANGLE", PatternHitStatus.DETECTED,
-            support=80.0, resistance=110.0, pattern_target=200.0, bullish=True,
-        ),
+        hits=(primary,),
+        primary=primary,
         bearish_risk=False,
         primary_support=80.0,
         primary_resistance=110.0,
@@ -77,14 +67,27 @@ def test_select_day_uses_intraday_not_daily_pattern():
         n_bullish_evaluated=1,
         n_bullish_alive=1,
     )
-    # 단타: 일봉 target 200 무시 · 당일 day_high 130 사용
     snap = select_rescenario_snapshot(
-        style_at_entry="DAY",
+        style_at_entry=None,
         last_price=105.0,
         entry=100.0,
         day_high=130.0,
         day_low=97.0,
         daily_pattern=daily,
+    )
+    assert snap is daily
+    assert snap.primary_target == 200.0
+
+
+def test_select_unknown_style_falls_back_to_intraday_without_daily():
+    """일봉 패턴이 없으면 당일 구조로 폴백한다(구 포지션 fail-soft)."""
+    snap = select_rescenario_snapshot(
+        style_at_entry=None,
+        last_price=105.0,
+        entry=100.0,
+        day_high=130.0,
+        day_low=97.0,
+        daily_pattern=None,
     )
     assert snap is not None
     assert snap.primary_target == 130.0
@@ -131,19 +134,18 @@ def test_decide_intraday_target_raise_reason():
     assert d.new_target == 130.0
 
 
-def test_manage_day_style_raises_structure_from_day_low():
-    """단타: pattern_snapshot 없어도 day_low 로 structure 상향."""
+def test_manage_unknown_style_raises_structure_from_day_low():
+    """지평 미상 + pattern_snapshot 부재 → 당일 축 폴백으로 day_low structure 상향."""
     pos = Position(
         run_id="t", symbol="005930",
         entry_price=100.0, initial_stop=95.0, per_share_risk=5.0,
         qty_initial=10, qty_open=10, current_stop=95.0,
         high_water_price=100.0, state=PositionState.INITIAL_RISK,
         strategy_id=None, structure_lo=90.0, target_at_entry=None,
-        style_at_entry="DAY",
+        style_at_entry=None,
     )
     pm = PositionManager(ManageParams(
         rescenario_enabled=True,
-        promote_to_swing_enabled=False,
         pyramid_max_adds=0,
         reverse_signal_enabled=False,
         dynamic_tp_enabled=False,
@@ -158,7 +160,7 @@ def test_manage_day_style_raises_structure_from_day_low():
         ManageContext(
             last_price=100.0, data_ok=True, bars_held=0,
             day_low=96.0, day_high=102.0, vwap=None,  # day_low 단독 지지 후보
-            # pattern_snapshot 없음 — 단타는 당일 축만
+            # pattern_snapshot 없음 — 미상 지평은 당일 축으로 폴백
         ),
     )
     assert r.action is PositionAction.RESCENARIO
@@ -178,7 +180,6 @@ def test_manage_swing_ignores_day_high_without_daily_pattern():
     )
     pm = PositionManager(ManageParams(
         rescenario_enabled=True,
-        promote_to_swing_enabled=False,
         pyramid_max_adds=0,
         reverse_signal_enabled=False,
         dynamic_tp_enabled=False,

@@ -70,12 +70,6 @@ _V2_KR_TIER_FLOORS_KRW: tuple[tuple[str, float], ...] = (
 #                          거리 = 1.0*ATR14 보장(과타이트 whipsaw 방지·research/03 E2 §1 이견 채택).
 DEFAULT_STOP_BUFFER_ATR = 0.4
 DEFAULT_STOP_MIN_ATR = 1.0
-# W2-S5(2026-07-17) min-floor style split(A-5). style-blind 1.0ATR 하한은 타이트 구조를 논지로 하는
-# 단타(eod_flatten)에서 스톱 과확대→qty 축소→RR 악화(빈도 억제 주범·크립토 04 §16.2 "style-blind 게이트").
-# W4 검수 판정 = 제거가 아니라 **style split 존치**(스윙 whipsaw 방어는 인정). DAY 하한을 0.5ATR 로 낮춰
-# 스톱 타이트닝을 허용하되 SWING 1.0 은 불변(whipsaw 방어 보존). 이론 prior — shadow forward 로 보정
-# (원칙 G·하드코딩 단정 아님). env STOP_MIN_ATR_DAY 로 조정(STOP_MIN_ATR = SWING 하한, 2키).
-DEFAULT_STOP_MIN_ATR_DAY = 0.5
 
 
 @dataclass(frozen=True)
@@ -143,10 +137,6 @@ class SizingParams:
     # 이 값*ATR14 보다 작으면 stop 을 entry - stop_min_atr*ATR 로 내린다(과타이트 whipsaw 방지). 구조
     # 경로에만 적용(tier ATR 은 이미 배수 1.0~2.5 라 floor 불요). env STOP_MIN_ATR·기본=DEFAULT_STOP_MIN_ATR.
     stop_min_atr: float = DEFAULT_STOP_MIN_ATR
-    # W2-S5(2026-07-17): 단타(eod_flatten) min-floor. size_long(eod_flatten=True) 경로에서 stop_min_atr
-    # 대신 이 값을 쓴다(SWING 1.0 불변·타이트 구조 단타는 0.5ATR 하한). env STOP_MIN_ATR_DAY·기본=
-    # DEFAULT_STOP_MIN_ATR_DAY. shadow forward 로 보정(원칙 G).
-    stop_min_atr_day: float = DEFAULT_STOP_MIN_ATR_DAY
     # 2026-09-06 유동성 참여율 상한(%): 주문 notional 이 그 종목 20일 평균 거래대금(ADV)의 이 비율을
     # 넘으면 **수량을 줄인다**(차단 아님 — 기회는 살리고 체결 충격만 깎는다). 수식·기본값 SSOT =
     # stockbot.shared.quant.slippage.compute_liquidity_cap (Bouchaud √(Q/ADV) 임팩트와 같은 축 · 구
@@ -192,12 +182,6 @@ class SizingParams:
                 and math.isfinite(self.stop_min_atr) and self.stop_min_atr > 0):
             raise ValueError(
                 f"stop_min_atr must be a finite number > 0, got {self.stop_min_atr!r}"
-            )
-        # W2-S5: stop_min_atr_day > 0 (stop_min_atr 동형 가드).
-        if not (isinstance(self.stop_min_atr_day, (int, float))
-                and math.isfinite(self.stop_min_atr_day) and self.stop_min_atr_day > 0):
-            raise ValueError(
-                f"stop_min_atr_day must be a finite number > 0, got {self.stop_min_atr_day!r}"
             )
 
 
@@ -262,7 +246,6 @@ class RiskSizer:
         support_floor: float | None = None,
         risk_multiplier: float = 1.0,
         structure_stop: float | None = None,
-        eod_flatten: bool = False,
         avg_daily_turnover_krw: float | None = None,
     ) -> SizingResult:
         """Compute (stop_loss, qty) for a long entry under a fixed krw risk budget.
@@ -276,11 +259,6 @@ class RiskSizer:
         하단 orb_low). 주어지면 stop = 구조 - structure_buffer_atr*ATR (버퍼 0.4가 최소거리 보장자 —
         별도 ATR floor 는 FINDING-1 로 제거됨·2026-07-05 검수 docstring 정정). ``support_floor`` 와
         **상호배타**(둘 다 non-None = ValueError·설계 충돌: 호출부가 전략 stop_source 유무로 택일).
-
-        ``eod_flatten`` (W2-S5·min-floor style split): 단타(EOD 청산 전략·``StrategySpec.eod_flatten``)이면
-        구조 경로 min-floor 하한을 ``stop_min_atr_day``(0.5ATR)로, 아니면 ``stop_min_atr``(SWING 1.0ATR)로
-        적용한다. structure 경로에만 영향(support_floor·tier-ATR 경로 무영향). 기본 False(=SWING 하한)이라
-        미지정 호출부는 byte-identical. trade_plan._finish_plan(스캐너 표시) 미러 — 드리프트 가드 강제.
 
         ``avg_daily_turnover_krw`` (2026-09-06 유동성 참여율 상한): 그 종목의 N일 평균 거래대금
         (:func:`average_daily_turnover` 산출 — 세션 값은 공식 체결대금 우선·근사 폴백).
@@ -331,8 +309,8 @@ class RiskSizer:
             stop_basis = "structure"
             # P0-3 min-floor: 구조 스톱이 진입가에 초근접(눌림 앵커≈support 등)하면 (entry-stop) 이
             # 과도하게 타이트(whipsaw) → 최소거리 보장(구조 경로에만·tier 는 불요). W2-S5: 하한을 style
-            # 로 분기 — 단타(eod_flatten) 0.5ATR / 스윙 1.0ATR(타이트 단타 빈도억제 완화·SWING whipsaw 방어).
-            min_stop_atr = self._p.stop_min_atr_day if eod_flatten else self._p.stop_min_atr
+            # STR-3(단타 폐기): style split 제거 — 지평은 SWING/ACCUMULATE 뿐이라 하한은 1.0ATR 단일.
+            min_stop_atr = self._p.stop_min_atr
             # W2-7(2026-09-06): 하한 규칙은 공용 커널이 소유한다(setup_geometry.apply_stop_atr_floor —
             # 스캐너 표시 stop[trade_plan._finish_plan]·US 계획과 **한 구현**). 연산 순서까지 동일해
             # 값은 byte-identical 이며, 세 곳이 따로 진화하던 창(표시-실행 파리티 붕괴)이 닫힌다.
@@ -569,9 +547,306 @@ def load_sizing_params(settings) -> SizingParams:
         # S0D-D0/P0-2: 구조 스톱 버퍼 — ladder 와 SAME env(STOP_BUFFER_ATR) 단일소스.
         structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", d.structure_buffer_atr),
         stop_min_atr=settings.get_float("STOP_MIN_ATR", d.stop_min_atr),
-        stop_min_atr_day=settings.get_float("STOP_MIN_ATR_DAY", d.stop_min_atr_day),
         # 유동성 참여율 상한(%) — 유니버스 하한 재교정(KR_LIQUIDITY_*)의 짝. 같은 KR_ 네임스페이스.
         max_participation_pct=settings.get_float(
             "KR_MAX_PARTICIPATION_PCT", d.max_participation_pct
         ),
+    )
+
+
+# ======================================================================================
+# STR-14 — 단일 최종배수 함수 (`STRATEGY.md` §5-3)
+# ======================================================================================
+# 사이징 곱수가 여러 모듈에 흩어져 있으면 "문서 곱수 4종(rr·market_band·dd·streak)이 코드에
+# 없다"는 드리프트가 생긴다(codex 계획 감사 S0). 곱셈은 이 파일의 ``final_size_multiplier`` 한
+# 곳에서만 일어난다. **현행 호출자는 2곳**(``app.runtime.order_loop`` 라이브 진입 ·
+# ``app.runtime.observe_loop`` shadow 진입)이고 둘 다 결과를 ``size_long(risk_multiplier=...)`` 로
+# 넘긴다 — 피라미딩·ACCUMULATE 트랜치는 아직 이 함수를 경유하지 않는다(배선 전 과대주장 금지). 등급 배수(A/B/C) 자체는 셋업 질 판정이라
+# 상위 레이어(entry.conviction)가 소유하고, 여기에는 **이미 산출된 배수 값**만 들어온다
+# (기저 레이어 = 상위 레이어 import 0).
+_SIZE_MULT_NEUTRAL = 1.0
+
+
+@dataclass(frozen=True)
+class SizeMultParams:
+    """최종배수 체인 파라미터 (전부 env 노출 · prior · shadow 조정 대상).
+
+앞 4축(vol·regime·overheat·clamp)은 구 ``entry.conviction.ContextMultParams`` 체인에서 값
+    그대로 이관됐고(그 체인은 STR-3 정리에서 삭제 — 곱셈 지점은 이 파일 하나다), 뒤 4축은
+    `STRATEGY.md` 가 선언만 하고 코드에 없던 곱수다:
+      · rr          §5-1 "RR 1.5~3.0 구간 0.5x, >=3.0 1.0x" (<1.5 절대 floor 차단은 RiskEngine 소관)
+      · market_band §1 "KR:US 밴드(55~85%) 이탈은 신규 진입 사이징 곱수 0.5 로만 교정"
+      · drawdown    §8 "누적 DD 8% 초과 -> 신규 진입 사이징 0.5x"(차단 아님)
+      · streak      §8 "5연패 -> 다음 진입 0.5x"
+    """
+
+    vol_target_annual_pct: float = 12.0
+    vol_mult_lo: float = 0.5
+    vol_mult_hi: float = 1.5
+    regime_mult_bear_breakout: float = 0.6
+    regime_mult_sideways_breakout: float = 0.8
+    regime_mult_bear_other: float = 0.8
+    regime_mult_sideways_other: float = 0.9
+    rsi_overheat_start: float = 70.0
+    rsi_overheat_full: float = 85.0
+    overheat_mult_floor: float = 0.6
+    # §5-1 RR 곱수 — [rr_band_lo, rr_band_hi) 구간은 rr_mult_band, 그 이상은 중립 1.0.
+    rr_band_lo: float = 1.5
+    rr_band_hi: float = 3.0
+    rr_mult_band: float = 0.5
+    # §1 KR:US 배분 밴드 이탈 곱수(밴드 안/미상 = 1.0).
+    market_band_mult: float = 0.5
+    # §8 누적 DD 곱수 — drawdown_trigger_pct 초과 시 적용(고점 대비 % · 양수 규약).
+    drawdown_trigger_pct: float = 8.0
+    drawdown_mult: float = 0.5
+    # §8 연속 손실 곱수 — loss_streak_trigger 이상 연패 시 적용.
+    loss_streak_trigger: int = 5
+    loss_streak_mult: float = 0.5
+    chain_clamp_lo: float = 0.25
+    chain_clamp_hi: float = 2.0
+
+    def __post_init__(self) -> None:
+        for name, val in (
+            ("vol_target_annual_pct", self.vol_target_annual_pct),
+            ("vol_mult_lo", self.vol_mult_lo), ("vol_mult_hi", self.vol_mult_hi),
+            ("regime_mult_bear_breakout", self.regime_mult_bear_breakout),
+            ("regime_mult_sideways_breakout", self.regime_mult_sideways_breakout),
+            ("regime_mult_bear_other", self.regime_mult_bear_other),
+            ("regime_mult_sideways_other", self.regime_mult_sideways_other),
+            ("rsi_overheat_start", self.rsi_overheat_start),
+            ("rsi_overheat_full", self.rsi_overheat_full),
+            ("overheat_mult_floor", self.overheat_mult_floor),
+            ("rr_band_lo", self.rr_band_lo), ("rr_band_hi", self.rr_band_hi),
+            ("rr_mult_band", self.rr_mult_band),
+            ("market_band_mult", self.market_band_mult),
+            ("drawdown_trigger_pct", self.drawdown_trigger_pct),
+            ("drawdown_mult", self.drawdown_mult),
+            ("loss_streak_mult", self.loss_streak_mult),
+            ("chain_clamp_lo", self.chain_clamp_lo), ("chain_clamp_hi", self.chain_clamp_hi),
+        ):
+            if not (math.isfinite(val) and val > 0):
+                raise ValueError(f"SizeMultParams.{name} must be finite > 0, got {val!r}")
+        if self.vol_mult_lo > self.vol_mult_hi or self.chain_clamp_lo > self.chain_clamp_hi:
+            raise ValueError("SizeMultParams clamp bounds inverted")
+        if not (self.rsi_overheat_start < self.rsi_overheat_full):
+            raise ValueError("rsi_overheat_start must be < rsi_overheat_full")
+        if not (0.0 < self.overheat_mult_floor <= 1.0):
+            raise ValueError("overheat_mult_floor must be in (0, 1]")
+        # 레짐 감쇠는 0.5 밑으로 못 내려간다(하드 게이트化 금지·전 레짐 표본 보존·research 04 하한).
+        for name, val in (
+            ("regime_mult_bear_breakout", self.regime_mult_bear_breakout),
+            ("regime_mult_sideways_breakout", self.regime_mult_sideways_breakout),
+        ):
+            if val < 0.5 - 1e-9:
+                raise ValueError(f"{name} must be >= 0.5 (soft-only floor)")
+        if not (self.rr_band_lo < self.rr_band_hi):
+            raise ValueError("rr_band_lo must be < rr_band_hi")
+        # 소프트 곱수는 (0, 1] — 0 은 하드 차단(A계열 게이트 소관)이고 > 1 은 "벌점이 증액"이라 모순.
+        for name, val in (
+            ("rr_mult_band", self.rr_mult_band),
+            ("market_band_mult", self.market_band_mult),
+            ("drawdown_mult", self.drawdown_mult),
+            ("loss_streak_mult", self.loss_streak_mult),
+        ):
+            if not (0.0 < val <= 1.0):
+                raise ValueError(f"SizeMultParams.{name} must be in (0, 1], got {val!r}")
+        if (
+            type(self.loss_streak_trigger) is bool
+            or not isinstance(self.loss_streak_trigger, int)
+            or self.loss_streak_trigger < 1
+        ):
+            raise ValueError(
+                f"loss_streak_trigger must be an int >= 1, got {self.loss_streak_trigger!r}"
+            )
+
+
+@dataclass(frozen=True)
+class SizeMultInputs:
+    """최종배수 입력 8축. 전부 caller-computed — 이 함수는 fetch 하지 않는다.
+
+    None/미상 = 1.0(중립·honest-absent). 부재를 벌점으로 날조하지 않는다.
+    """
+
+    #: 등급 배수(A 1.5 / B 1.0 / C 0.5 — ``entry.conviction.ConvictionGrade.risk_multiplier``).
+    #: None = 등급 미산출(부재) → 1.0 중립. **불량값**(NaN/0/음수)은 부재와 다르다 — 산출은 됐는데
+    #: 깨진 것이므로 중립으로 강등하지 않고 체인 하한(``chain_clamp_lo``)으로 축소 + 경고한다.
+    grade_mult: float | None = None
+    #: ``StrategySpec.archetype``(BREAKOUT/RECLAIM/PULLBACK). None = 미등록 playbook -> 레짐 감쇠 없음.
+    archetype: str | None = None
+    #: 시장 레짐 상태(bull/sideways/bear). None = 미분류(264봉 미충족) -> 1.0.
+    regime_state: str | None = None
+    #: 실현 연변동성(%). None/<=0 = vol-targeting 미적용.
+    realized_vol_annual_pct: float | None = None
+    #: 진입 틱 Wilder RSI. None = 피드 미배선.
+    rsi_14: float | None = None
+    #: 계획 R:R(목표/스톱 좌표 기반). None = 목표 미산출(트레일 모드) -> 1.0.
+    rr_ratio: float | None = None
+    #: KR:US 배분 밴드 안인가. None = 산출 생산자 미배선(STR-2) -> 1.0.
+    market_band_ok: bool | None = None
+    #: 고점 대비 누적 DD(%, 양수 규약). None = equity 미소싱 -> 1.0.
+    cumulative_drawdown_pct: float | None = None
+    #: 직전 연속 손실 청산 수. None = 생산자 미배선 -> 1.0.
+    loss_streak: int | None = None
+
+
+def _pos_finite(x: float | None) -> bool:
+    return (
+        x is not None and isinstance(x, (int, float)) and not isinstance(x, bool)
+        and math.isfinite(x) and x > 0
+    )
+
+
+def final_size_multiplier(
+    inputs: SizeMultInputs,
+    *,
+    params: SizeMultParams | None = None,
+) -> tuple[float, dict[str, float]]:
+    """8축 곱수 체인 -> ``(final_multiplier, breakdown)``. 사이징 곱셈의 유일 지점.
+
+    ``final = clamp(grade x vol x regime x overheat x rr x market_band x dd x streak, lo, hi)``
+    (`STRATEGY.md` §5-3). 곱수는 0 이 될 수 없다 — 하드 차단은 A계열 게이트(RiskEngine)만 한다.
+
+    ``breakdown`` 은 축별 분해 + ``raw_multiplier``(clamp 전) + ``final_multiplier``. 진입 원장
+    (``EntryEvalRow.context_mults``·``entry_meta``)에 그대로 각인돼 "왜 이 크기로 들어갔나"가
+    사후 측정 가능하다.
+    """
+    p = params or SizeMultParams()
+
+    # 등급 축: 부재(None) 와 불량(NaN/0/음수)을 분리한다. 구 코드는 둘 다 1.0 으로 강등해, 깨진
+    # conviction 이 "정상 등급 B"와 **구별 불가**한 크기로 발주됐다(원칙 D — 손상을 정상으로 강등 금지).
+    if inputs.grade_mult is None:
+        grade_mult = _SIZE_MULT_NEUTRAL
+    elif _pos_finite(inputs.grade_mult):
+        grade_mult = float(inputs.grade_mult)
+    else:
+        grade_mult = p.chain_clamp_lo
+        log.warning(
+            "size_mult_grade_invalid",
+            extra={"grade_mult": repr(inputs.grade_mult), "applied": grade_mult},
+        )
+
+    vol_mult = _SIZE_MULT_NEUTRAL
+    if _pos_finite(inputs.realized_vol_annual_pct):
+        vol_mult = min(
+            max(p.vol_target_annual_pct / float(inputs.realized_vol_annual_pct), p.vol_mult_lo),
+            p.vol_mult_hi,
+        )
+
+    # 레짐 축은 여기 한 곳만(등급 축과 이중계상 금지). archetype 미상 = 1.0(감쇠 날조 금지).
+    regime_mult = _SIZE_MULT_NEUTRAL
+    if inputs.archetype == "BREAKOUT":
+        if inputs.regime_state == "bear":
+            regime_mult = p.regime_mult_bear_breakout
+        elif inputs.regime_state == "sideways":
+            regime_mult = p.regime_mult_sideways_breakout
+    elif inputs.archetype is not None:
+        if inputs.regime_state == "bear":
+            regime_mult = p.regime_mult_bear_other
+        elif inputs.regime_state == "sideways":
+            regime_mult = p.regime_mult_sideways_other
+
+    # RSI 과열: <=start 1.0 · >=full floor · 사이 선형(위치 추격 grade 축과 다른 측정 = 모멘텀 과열).
+    overheat_mult = _SIZE_MULT_NEUTRAL
+    rsi = inputs.rsi_14
+    if rsi is not None and math.isfinite(rsi) and rsi > p.rsi_overheat_start:
+        frac = min((rsi - p.rsi_overheat_start) / (p.rsi_overheat_full - p.rsi_overheat_start), 1.0)
+        overheat_mult = 1.0 - frac * (1.0 - p.overheat_mult_floor)
+
+    # §5-1 RR 곱수 — [lo, hi) = 감쇠, >= hi = 중립. < lo 는 RiskEngine 절대 floor 가 차단하므로
+    # 여기서 더 깎지 않는다(이중 처벌 금지).
+    rr_mult = _SIZE_MULT_NEUTRAL
+    rr = inputs.rr_ratio
+    if rr is not None and math.isfinite(rr) and p.rr_band_lo <= rr < p.rr_band_hi:
+        rr_mult = p.rr_mult_band
+
+    # §1 KR:US 배분 밴드 — False(이탈)일 때만 감쇠. None = 생산자 미배선 -> 중립.
+    market_band_mult = p.market_band_mult if inputs.market_band_ok is False else _SIZE_MULT_NEUTRAL
+
+    # §8 누적 DD — 임계 초과 시 감쇠(차단 아님).
+    drawdown_mult = _SIZE_MULT_NEUTRAL
+    dd = inputs.cumulative_drawdown_pct
+    if dd is not None and math.isfinite(dd) and dd > p.drawdown_trigger_pct:
+        drawdown_mult = p.drawdown_mult
+
+    # §8 연속 손실.
+    streak_mult = _SIZE_MULT_NEUTRAL
+    streak = inputs.loss_streak
+    if isinstance(streak, int) and not isinstance(streak, bool) and streak >= p.loss_streak_trigger:
+        streak_mult = p.loss_streak_mult
+
+    raw = (
+        grade_mult * vol_mult * regime_mult * overheat_mult
+        * rr_mult * market_band_mult * drawdown_mult * streak_mult
+    )
+    final = min(max(raw, p.chain_clamp_lo), p.chain_clamp_hi)
+    breakdown = {
+        "grade_mult": grade_mult,
+        "vol_mult": vol_mult,
+        "regime_mult": regime_mult,
+        "overheat_mult": overheat_mult,
+        "rr_mult": rr_mult,
+        "market_band_mult": market_band_mult,
+        "drawdown_mult": drawdown_mult,
+        "streak_mult": streak_mult,
+        "raw_multiplier": raw,
+        "final_multiplier": final,
+    }
+    return final, breakdown
+
+
+def plan_rr_ratio(
+    entry: float | None, stop: float | None, target: float | None
+) -> float | None:
+    """계획 좌표(시나리오 진입/스톱/목표) -> gross R:R. 좌표 결손/비유한/역전 = None(날조 금지).
+
+    사이징 전에 알 수 있는 유일한 R:R 이라 ``SizeMultInputs.rr_ratio`` 의 생산자다(사이저 stop 은
+    사이징 결과라 순환). RiskEngine 의 ``rr_too_low`` 는 체결 좌표 기준 하드 게이트로 별개.
+    """
+    if not (_pos_finite(entry) and _pos_finite(stop) and _pos_finite(target)):
+        return None
+    risk = float(entry) - float(stop)
+    if risk <= 0:
+        return None
+    reward = float(target) - float(entry)
+    if reward <= 0:
+        return None
+    return reward / risk
+
+
+def load_size_mult_params(settings) -> SizeMultParams:
+    """env -> SizeMultParams. 앞 4축은 구 ``load_context_mult_params`` 와 같은 키(운영 env 무변경)."""
+    d = SizeMultParams()
+    return SizeMultParams(
+        vol_target_annual_pct=settings.get_float("VOL_TARGET_ANNUAL_PCT", d.vol_target_annual_pct),
+        vol_mult_lo=settings.get_float("VOL_MULT_LO", d.vol_mult_lo),
+        vol_mult_hi=settings.get_float("VOL_MULT_HI", d.vol_mult_hi),
+        regime_mult_bear_breakout=settings.get_float(
+            "REGIME_MULT_BEAR_BREAKOUT", d.regime_mult_bear_breakout
+        ),
+        regime_mult_sideways_breakout=settings.get_float(
+            "REGIME_MULT_SIDEWAYS_BREAKOUT", d.regime_mult_sideways_breakout
+        ),
+        regime_mult_bear_other=settings.get_float(
+            "REGIME_MULT_BEAR_OTHER", d.regime_mult_bear_other
+        ),
+        regime_mult_sideways_other=settings.get_float(
+            "REGIME_MULT_SIDEWAYS_OTHER", d.regime_mult_sideways_other
+        ),
+        rsi_overheat_start=settings.get_float("RSI_OVERHEAT_START", d.rsi_overheat_start),
+        rsi_overheat_full=settings.get_float("RSI_OVERHEAT_FULL", d.rsi_overheat_full),
+        overheat_mult_floor=settings.get_float("OVERHEAT_MULT_FLOOR", d.overheat_mult_floor),
+        rr_band_lo=settings.get_float("RR_SIZE_MULT_BAND_LO", d.rr_band_lo),
+        rr_band_hi=settings.get_float("RR_SIZE_MULT_BAND_HI", d.rr_band_hi),
+        rr_mult_band=settings.get_float("RR_SIZE_MULT", d.rr_mult_band),
+        market_band_mult=settings.get_float("MARKET_BAND_SIZE_MULT", d.market_band_mult),
+        drawdown_trigger_pct=settings.get_float(
+            "DRAWDOWN_SIZE_MULT_TRIGGER_PCT", d.drawdown_trigger_pct
+        ),
+        drawdown_mult=settings.get_float("DRAWDOWN_SIZE_MULT", d.drawdown_mult),
+        loss_streak_trigger=settings.get_int(
+            "LOSS_STREAK_SIZE_MULT_TRIGGER", d.loss_streak_trigger
+        ),
+        loss_streak_mult=settings.get_float("LOSS_STREAK_SIZE_MULT", d.loss_streak_mult),
+        chain_clamp_lo=settings.get_float("SIZING_MULT_CLAMP_LO", d.chain_clamp_lo),
+        chain_clamp_hi=settings.get_float("SIZING_MULT_CLAMP_HI", d.chain_clamp_hi),
     )

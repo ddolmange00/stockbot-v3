@@ -42,7 +42,7 @@ def _make_bar(symbol: str, market_cap: float = 500_000_000_000_000) -> BarData:
 def _make_ranked(symbol: str, rank: int, context_score: float = 65.0) -> RankedCandidate:
     bar = _make_bar(symbol)
     scout = ScoutResult(symbol=symbol, bar=bar, scout_score=60.0, rvol_score=20.0, level_proximity_score=40.0)
-    classified = ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM", "INTRADAY_ORB"])
+    classified = ClassifiedCandidate(scout=scout, candidate_types=["SWING_BREAKOUT", "SWING_BREAKOUT"])
     votes = [SpecialistVote(
         engine_name="stub",
         family_scores={"volume": 60.0, "liquidity": 50.0},

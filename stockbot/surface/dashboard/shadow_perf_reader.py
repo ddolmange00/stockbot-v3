@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from stockbot.learning.deny_ledger import read_deny_ledger_health
-from stockbot.learning.exit_attribution import read_trade_events_span, trade_event_partition_paths
+from stockbot.learning.exit_attribution import trade_event_partition_paths
 from stockbot.learning.measurement.promotion_report import (
     build_promotion_report,
     load_promotion_availability,
@@ -45,11 +45,11 @@ from stockbot.learning.overfitting import (
     sample_sharpe,
     sample_skew_kurt,
 )
-from stockbot.shared.contracts.candidate_schema import SLEEVES
-from stockbot.shared.contracts.trade_journal import ClosedTrade, TradeEventType, TradeStatus
+from stockbot.shared.contracts.candidate_schema import STYLES
+from stockbot.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 from stockbot.shared.paths import SHADOW_BOOK_FILENAME
 from stockbot.shared.quant.risk_metrics import unrealized_r_multiple
-from stockbot.strategies.strategy_spec import entry_style_label
+from stockbot.strategies.strategy_spec import resolve_horizon, resolve_strategy_id
 from stockbot.surface.surface_export import journal_health_summary
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
@@ -80,18 +80,31 @@ def _exit_date(t: ClosedTrade) -> str | None:
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
-# A5 — 지평 슬리브(DAY/SWING/CORE)별 분리 측정 계약
+# A5 — 지평별 분리 측정 계약
 # ══════════════════════════════════════════════════════════════════════════════════════
-# 슬리브 어휘 = ``candidate_schema.SLEEVES`` + "UNKNOWN"(strategy_id 미상/미등록 진입). 행 순서는
-# 고정이라 화면 형상이 표본에 따라 흔들리지 않는다.
+# 행 어휘의 축 = **지평**(``candidate_schema.STYLES``)이다. 귀속 키(:func:`_sleeve_key`)가
+# ``resolve_horizon`` 산출이라 자본 버킷 축(``SLEEVES``)이 아니다 — 구 가드는 SLEEVES 를 강제해
+# ``ACCUMULATE`` 청산이 어느 행에도 못 들어가고 coverage 보존식에서 조용히 새는 형상이었다.
+# 행 순서는 고정이라 화면 형상이 표본에 따라 흔들리지 않는다.
 _UNKNOWN_SLEEVE = "UNKNOWN"
-_SLEEVE_ROW_ORDER: tuple[str, ...] = ("DAY", "SWING", "CORE", _UNKNOWN_SLEEVE)
-if set(_SLEEVE_ROW_ORDER) - {_UNKNOWN_SLEEVE} != set(SLEEVES):
+#: STR-3 으로 삭제된 지평 — 생산자는 없고 **구 표본 판독** 전용 행(0 으로 접지 않고 사유를 붙인다).
+_LEGACY_SLEEVE_ROWS: tuple[str, ...] = ("DAY",)
+_LEGACY_SLEEVE_REASON = "STR-3(2026-09-15) 단타 폐기로 삭제된 지평 — 구 표본 판독 전용 행"
+#: 이 원장으로 측정 불가한 **자본 버킷** 행(지평 축이 아니다).
+_UNSUPPORTED_SLEEVE_ROWS: tuple[str, ...] = ("CORE",)
+_SLEEVE_ROW_ORDER: tuple[str, ...] = (
+    "SWING", "ACCUMULATE", *_LEGACY_SLEEVE_ROWS, *_UNSUPPORTED_SLEEVE_ROWS, _UNKNOWN_SLEEVE,
+)
+_MEASURED_SLEEVE_ROWS = tuple(
+    s for s in _SLEEVE_ROW_ORDER
+    if s not in {*_LEGACY_SLEEVE_ROWS, *_UNSUPPORTED_SLEEVE_ROWS, _UNKNOWN_SLEEVE}
+)
+if set(_MEASURED_SLEEVE_ROWS) != set(STYLES):
     raise RuntimeError(
-        "_SLEEVE_ROW_ORDER must cover exactly candidate_schema.SLEEVES (+UNKNOWN) — 슬리브 하나가 "
-        "행에서 빠지면 그 슬리브의 성과가 화면에서 통째로 사라진다: "
-        f"missing={sorted(set(SLEEVES) - set(_SLEEVE_ROW_ORDER))} "
-        f"extra={sorted(set(_SLEEVE_ROW_ORDER) - set(SLEEVES) - {_UNKNOWN_SLEEVE})}"
+        "_SLEEVE_ROW_ORDER must cover exactly candidate_schema.STYLES (+legacy/unsupported/UNKNOWN) — "
+        "지평 하나가 행에서 빠지면 그 지평의 청산이 화면에서 통째로 사라지고 coverage 보존식이 샌다: "
+        f"missing={sorted(set(STYLES) - set(_MEASURED_SLEEVE_ROWS))} "
+        f"extra={sorted(set(_MEASURED_SLEEVE_ROWS) - set(STYLES))}"
     )
 
 # 사전 등록 판정 계약(결과를 보기 전에 고정 — 원칙 E). 슬리브별로 이 문턱을 넘기 전에는 어느 지평이
@@ -99,16 +112,17 @@ if set(_SLEEVE_ROW_ORDER) - {_UNKNOWN_SLEEVE} != set(SLEEVES):
 _SLEEVE_MIN_CLOSED = 30
 _SLEEVE_MIN_OBSERVATION_MONTHS = 3
 
-# ``stockbot.position.models.PositionAction.PROMOTE_TO_SWING.value`` 의 **사본**이다 — read-only 대시보드는
-# 관리 엔진을 import 하지 않는다(표면 경계). 값 드리프트는 tests/unit/test_shadow_perf_reader.py 의
-# lock 이 PositionAction 을 직접 import 해 잡는다.
-_PROMOTE_TO_SWING_ACTION = "promote_to_swing"
+# STR-3(2026-09-15): 단타→스윙 승격(``PROMOTE_TO_SWING``) 축은 단타 폐기와 함께 **삭제**됐다 —
+# 생산자·어휘·판정이 전부 사라져 ``promoted_n`` 은 관측 0 이 아니라 **축 부재**(None)다.
+_PROMOTED_AXIS_ABSENT_REASON = (
+    "보유 중 전략 승격(단타→스윙) 축은 STR-3(2026-09-15 단타 폐기)으로 삭제됐다 — PositionAction "
+    "어휘·관리 판정 생산자가 모두 없다. 0 은 '승격이 없었다'는 관측이므로 쓰지 않고, 축 부재는 "
+    "None 으로 표기한다."
+)
 
 _SLEEVE_ATTRIBUTION_NOTE = (
-    "슬리브 귀속 = EntrySnapshot.strategy_id(진입 시점 동결)의 entry_style_label 이다. 보유 중 승격"
-    "(PROMOTE_TO_SWING)으로 바뀐 현재 strategy_id 로 귀속하면, 승격은 **수익 중인 단타에서만** 일어나므로"
-    "(resolve_promote_swing_strategy) SWING 표본이 생존편향으로 부풀고 DAY 에는 손실만 남는다. 승격 건은 "
-    "진입 슬리브에 그대로 두고 promoted_n 으로 따로 표시한다."
+    "슬리브 귀속 = EntrySnapshot.strategy_id(진입 시점 동결)의 지평(resolve_horizon)이다. 보유 중 "
+    "바뀔 수 있는 현재 strategy_id 로 귀속하면 생존편향이 섞이므로 진입 시점 값만 쓴다."
 )
 
 _CORE_R_BLANK_REASON = (
@@ -143,11 +157,13 @@ _SLEEVE_MDD_LABEL = (
 def _sleeve_key(t: ClosedTrade) -> str:
     """청산 1건의 지평 슬리브 — **진입 시점 동결** strategy_id 로만 판정한다(look-ahead 차단).
 
-    ``EntrySnapshot.strategy_id`` 는 ENTRY_SNAPSHOT 이벤트에 동결된 값이라 보유 중 승격이 있어도
-    바뀌지 않는다. 승격 후 값(``Position.strategy_id``)을 쓰면 안 되는 이유 = :data:`_SLEEVE_ATTRIBUTION_NOTE`.
+    ``EntrySnapshot.strategy_id`` 는 ENTRY_SNAPSHOT 이벤트에 동결된 값이라 보유 중 리맵이 있어도
+    바뀌지 않는다(사유 = :data:`_SLEEVE_ATTRIBUTION_NOTE`).
     미상/미등록 strategy_id → ``"UNKNOWN"``(SWING 으로 추정하지 않는다).
     """
-    return entry_style_label(t.entry.strategy_id) or _UNKNOWN_SLEEVE
+    sid = t.entry.strategy_id
+    horizon = resolve_horizon(spec=resolve_strategy_id(sid)) if sid else None
+    return horizon or _UNKNOWN_SLEEVE
 
 
 def _downside_deviation(values: list[float], *, mar: float = 0.0) -> float | None:
@@ -848,45 +864,9 @@ class ShadowPerfReader:
             closed, lambda t: t.entry.strategy_id or "UNKNOWN", "strategy_id", net_available
         )
 
-    # ---- A5: 지평 슬리브(DAY/SWING/CORE) 분리 측정 --------------------------------
-    def _promoted_trade_ids(self) -> tuple[frozenset[str] | None, str | None]:
-        """관리 판정 원장에서 승격(promote_to_swing) 판정이 남은 trade_id 집합 + 미상 사유.
-
-        소스 = 같은 파티션의 MANAGE_DECISION 이벤트(``payload.decision.selected_action``) — shadow
-        수명주기가 승격을 적용하기 직전에 emit 한다(``shadow_lifecycle`` 0b 분기). 승격은 ClosedTrade
-        계약(EntrySnapshot/ClosedOutcome)에 필드가 없어 여기서만 관측 가능하다.
-
-        ``read_trade_events_span`` 은 JSON 라인 손상 시 raise 하는 무결성 계약이라(cohort 정책) 라이브
-        UI 에서 잡아 ``(None, 사유)`` 로 낮춘다 — 승격 수를 0 으로 강등하지 않는다(0건과 미상은 다르다).
-
-        ⚠️ 비용: 이 호출이 원장을 **한 번 더** 파싱한다(``state`` 의 ClosedTrade 로더가 raw 이벤트를
-        돌려주지 않아서다). 저널이 커져 이 2회 파싱이 문제가 되면 고칠 자리는 여기가 아니라 SSOT 로더
-        (``shadow_trade_summary.load_shadow_closed_trade_build_result_with_malformed``)가 조립에 쓴
-        이벤트를 함께 반환하게 하는 것이다 — 파서를 하나 더 만들면 이원화된다.
-        """
-        try:
-            events, _malformed = read_trade_events_span(self._dir)
-        except (OSError, ValueError) as exc:
-            return None, f"관리 판정 원장 판독 실패({type(exc).__name__}) — 승격 건수 미상."
-        promoted: set[str] = set()
-        for ev in events:
-            if ev.event_type is not TradeEventType.MANAGE_DECISION:
-                continue
-            decision = ev.payload.get("decision")
-            if not isinstance(decision, dict):
-                continue
-            if decision.get("selected_action") == _PROMOTE_TO_SWING_ACTION:
-                promoted.add(ev.trade_id)
-        return frozenset(promoted), None
-
+    # ---- A5: 지평 슬리브 분리 측정 -------------------------------------------
     def _sleeve_row(
-        self,
-        sleeve: str,
-        subset: list[ClosedTrade],
-        net_available: bool,
-        *,
-        promoted: frozenset[str] | None,
-        promoted_blank_reason: str | None,
+        self, sleeve: str, subset: list[ClosedTrade], net_available: bool
     ) -> dict[str, Any]:
         """한 슬리브 행 — 통계는 전부 기존 SSOT 재사용(새 산식 0).
 
@@ -895,7 +875,13 @@ class ShadowPerfReader:
         따로 만들면 같은 지표가 두 산식을 갖게 된다). net 은 **전역 게이트**(net_available)를 그대로
         주입받아 버킷별 재판정을 하지 않는다(부분 net 오표시 차단·F2 규약).
         """
-        row: dict[str, Any] = {"sleeve": sleeve, "status": "MEASURED"}
+        row: dict[str, Any] = {
+            "sleeve": sleeve,
+            "status": "LEGACY" if sleeve in _LEGACY_SLEEVE_ROWS else "MEASURED",
+        }
+        if sleeve in _LEGACY_SLEEVE_ROWS:
+            # 생산자가 없어 신규 표본이 0 인 행이다 — "성과 0"이 아니라 "어휘가 삭제됐다"를 싣는다.
+            row["legacy_reason"] = _LEGACY_SLEEVE_REASON
         row.update(self._kpis(subset, net_available))
         row["max_drawdown_r"] = self._growth(subset)["max_drawdown_r"]
         row["max_drawdown_label"] = _SLEEVE_MDD_LABEL
@@ -903,11 +889,9 @@ class ShadowPerfReader:
         row["observation_months"] = len(months)
         row["first_exit_month"] = months[0] if months else None
         row["last_exit_month"] = months[-1] if months else None
-        row["promoted_n"] = (
-            None if promoted is None
-            else sum(1 for t in subset if t.entry.trade_id in promoted)
-        )
-        row["promoted_blank_reason"] = promoted_blank_reason
+        # STR-3: 승격 축 부재 — 0(관측)이 아니라 None + 사유.
+        row["promoted_n"] = None
+        row["promoted_blank_reason"] = _PROMOTED_AXIS_ABSENT_REASON
         row["r_blank_reason"] = None
         row["turnover"] = {
             "status": "UNKNOWN",
@@ -946,7 +930,7 @@ class ShadowPerfReader:
         row["first_exit_month"] = None
         row["last_exit_month"] = None
         row["promoted_n"] = None
-        row["promoted_blank_reason"] = _CORE_UNSUPPORTED_REASON
+        row["promoted_blank_reason"] = _PROMOTED_AXIS_ABSENT_REASON
         row["r_blank_reason"] = _CORE_R_BLANK_REASON
         row["unsupported_reason"] = _CORE_UNSUPPORTED_REASON
         row["turnover"] = {
@@ -966,31 +950,27 @@ class ShadowPerfReader:
         return row
 
     def _by_sleeve(self, closed: list[ClosedTrade], net_available: bool) -> dict[str, Any]:
-        """지평 슬리브(DAY/SWING/CORE)별 분리 성과 — 단타와 스윙이 한 평균에 섞이지 않게 한다.
+        """지평별 분리 성과 — 서로 다른 지평이 한 평균에 섞이지 않게 한다.
 
         귀속 키 = :func:`_sleeve_key`(진입 동결 strategy_id). 행 어휘·순서는 :data:`_SLEEVE_ROW_ORDER`
         로 고정이며 표본이 없는 슬리브도 뼈대를 유지한다(형상 drift 방지). CORE 는 이 원장에서 측정
         불가라 UNSUPPORTED 행이다(0 아님).
 
-        ``coverage`` = 청산 보존식: DAY/SWING/UNKNOWN 의 n 합 == 집계 대상 청산 수. 슬리브가 늘거나
+        ``coverage`` = 청산 보존식: 비-CORE 행의 n 합 == 집계 대상 청산 수. 슬리브가 늘거나
         키 함수가 바뀌어 표본이 새면 이 두 수가 갈린다.
         """
-        promoted, promoted_blank_reason = self._promoted_trade_ids()
         groups: dict[str, list[ClosedTrade]] = defaultdict(list)
         for t in closed:
             groups[_sleeve_key(t)].append(t)
         rows: list[dict[str, Any]] = []
         attributed = 0
         for sleeve in _SLEEVE_ROW_ORDER:
-            if sleeve == "CORE":
+            if sleeve in _UNSUPPORTED_SLEEVE_ROWS:
                 rows.append(self._core_sleeve_row())
                 continue
             subset = groups.get(sleeve, [])
             attributed += len(subset)
-            rows.append(self._sleeve_row(
-                sleeve, subset, net_available,
-                promoted=promoted, promoted_blank_reason=promoted_blank_reason,
-            ))
+            rows.append(self._sleeve_row(sleeve, subset, net_available))
         return {
             "attribution_basis": "ENTRY_FROZEN_STRATEGY_ID",
             "attribution_note": _SLEEVE_ATTRIBUTION_NOTE,
@@ -998,8 +978,11 @@ class ShadowPerfReader:
             "coverage": {
                 "n_closed_total": len(closed),
                 "n_attributed_total": attributed,
-                "measured_sleeves": [s for s in _SLEEVE_ROW_ORDER if s != "CORE"],
-                "unsupported_sleeves": ["CORE"],
+                "measured_sleeves": [
+                    s for s in _SLEEVE_ROW_ORDER if s not in _UNSUPPORTED_SLEEVE_ROWS
+                ],
+                "unsupported_sleeves": list(_UNSUPPORTED_SLEEVE_ROWS),
+                "legacy_sleeves": list(_LEGACY_SLEEVE_ROWS),
             },
             "rows": rows,
             # 결과를 보기 전에 고정한 판정 계약(원칙 E) — 화면·보고가 이 문장을 그대로 인용한다.
@@ -1011,8 +994,8 @@ class ShadowPerfReader:
                 "risk_metric": "max_drawdown_r",
                 "core_axis": ["period_return", "turnover"],
                 "cross_sleeve_note": (
-                    "CORE 는 R 축이 없어 DAY/SWING 과 같은 자로 크기 비교하지 않는다 — 세 슬리브를 한 "
-                    "순위표에 세우지 말고 CORE 는 기간수익률·회전율 축으로만 읽는다."
+                    "CORE 는 R 축이 없어 지평 행들과 같은 자로 크기 비교하지 않는다 — 한 순위표에 "
+                    "세우지 말고 CORE 는 기간수익률·회전율 축으로만 읽는다."
                 ),
             },
         }

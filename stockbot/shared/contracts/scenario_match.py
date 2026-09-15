@@ -124,6 +124,10 @@ class ScenarioHypothesis:
     valid_until: str
     rejection_reason: str | None = None
     rejection_evidence: tuple[str, ...] = ()
+    #: STR-6 스톱 floor provenance(∈ candidate_schema.SCENARIO_STOP_FLOOR_SOURCES). 이 가설의 stop 이
+    #: '선언 구조'에서 왔는지 '눌림 존 하단'에서 왔는지 — 셋업별로 다르므로 가설마다 각인한다.
+    #: additive-optional(구 파일 → None).
+    stop_floor_source: str | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -209,6 +213,7 @@ class ScenarioHypothesis:
             "valid_until": self.valid_until,
             "rejection_reason": self.rejection_reason,
             "rejection_evidence": list(self.rejection_evidence),
+            "stop_floor_source": self.stop_floor_source,
         }
 
 
@@ -277,6 +282,7 @@ def _parse_hypothesis(raw: object) -> ScenarioHypothesis:
         evidence_keys=tuple(_array(raw, "evidence_keys")), pit_cutoff=raw.get("pit_cutoff"),
         valid_until=raw.get("valid_until"), rejection_reason=raw.get("rejection_reason"),
         rejection_evidence=tuple(_array(raw, "rejection_evidence")),
+        stop_floor_source=raw.get("stop_floor_source"),
     )
 
 

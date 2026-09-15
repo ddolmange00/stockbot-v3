@@ -10,6 +10,8 @@
 - **신호 부재 = 0점**(honest-absent — 부재를 벌점으로 날조 금지, P0-2 와 동일 철학).
 - **등급 = 사이즈 tier, 차단 아님**(크립토 P1a 교훈: 절대 cutoff 차단 = 스케일 미스매치 시 전건
   0-fill). C급 = scout floor(0.5x)로 진입해 표본을 계속 생산(死의 나선 차단·research 01).
+- 이 모듈은 **등급 축만** 소유한다. 사이징 곱수 체인(vol·regime·overheat·rr·dd·streak)은
+  STR-14 로 ``shared/quant/risk_sizer.final_size_multiplier`` 단일 함수가 소유한다.
 - 순수 함수 — order_loop 과 shadow(observe)가 **같은 함수**를 소비(parity 단일 소스·미러 금지).
 """
 from __future__ import annotations
@@ -94,8 +96,9 @@ def grade_entry(
     rvol_band: str | None,
     params: ConvictionParams | None = None,
 ) -> ConvictionGrade:
-    """5축 결정론 점수 → 등급(**종목 셋업 질만** — 시장 레짐은 P3 컨텍스트 연속 배수가 전담,
-    grade 축과 이중계상 금지). 전 입력이 이미 계산되는 실존 신호(원칙 A — plan §P2-1 표):
+    """5축 결정론 점수 → 등급(**종목 셋업 질만** — 시장 레짐은 사이징 최종배수
+    ``shared/quant/risk_sizer.final_size_multiplier`` 가 전담, grade 축과 이중계상 금지).
+    전 입력이 이미 계산되는 실존 신호(원칙 A — plan §P2-1 표):
 
     ①레벨 confluence(``key_levels.support_zone_count``) ②rvol 밴드(activation ``rvol_band``)
     ③종목 추세(``engine_votes`` STOCK_TREND_*) ④확장도(진입가 vs 트리거 레벨 %) ⑤강섹터(``engine_votes``
@@ -177,161 +180,4 @@ def load_conviction_params(settings) -> ConvictionParams:
         extension_penalty_min_pct=settings.get_float(
             "CONVICTION_EXT_PENALTY_MIN_PCT", d.extension_penalty_min_pct
         ),
-    )
-
-
-@dataclass(frozen=True)
-class ContextMultParams:
-    """P3 컨텍스트 소프트 배수 — 시장 환경 → 사이징 연속 스케일(하드 게이트 금지·research 04 §⑦).
-
-    vol-targeting(학술 최강·Barroso-Santa-Clara: 12% 상수 타깃): mult = target/realized,
-    clamp [vol_lo, vol_hi]. 레짐x전략: BEAR x BREAKOUT 0.6(0.5~0.7 중앙)·SIDEWAYS x BREAKOUT 0.8·
-    그 외 1.0 — 감쇠 하한 0.5(0 금지: 전 레짐 shadow 표본 생산 유지). 최종 체인
-    clamp [chain_lo, chain_hi] = [0.25, 2.0](크립토 executor 패턴·research 01). 전부 env prior."""
-
-    vol_target_annual_pct: float = 12.0
-    vol_mult_lo: float = 0.5
-    vol_mult_hi: float = 1.5
-    regime_mult_bear_breakout: float = 0.6
-    regime_mult_sideways_breakout: float = 0.8
-    # R4(owner /loop 2026-07-19): 레짐 감쇠를 비-BREAKOUT(RECLAIM/PULLBACK)에도 확대 — 기존 1.0
-    # (문헌 부재)은 "하락장 지지 매수 실패율 상승"을 무시했다(갭 분석 §4-3). prior = breakout 의
-    # 절반 감쇠(지지 기반 진입 = 모멘텀 추격보다 레짐 민감도 낮다는 구조 근거·bear 0.8·sideways
-    # 0.9). 감쇠만·상향 없음 = 순수 위험 감소(비대칭 원칙). env REGIME_MULT_*_OTHER·shadow 보정.
-    regime_mult_bear_other: float = 0.8
-    regime_mult_sideways_other: float = 0.9
-    # I5(2026-07-14) 과열도(RSI) 사이징 배수 — 확신도x과열도(AB-0009·비대칭공격 "추격 작게"). RSI<=start
-    # =1.0(중립)·>=full=floor(최대 축소)·사이 선형. extension grade 축(위치적 추격)과 별개 축 = RSI 모멘텀
-    # 과열(§3-J: 둘 다 과열이나 다른 측정 — 위치 vs 모멘텀·과확장 진입 이중 감쇠는 의도적 보수). prior.
-    rsi_overheat_start: float = 70.0    # RSI 이 이상부터 과열 감쇠 시작(표준 과매수)
-    rsi_overheat_full: float = 85.0     # RSI 이 이상 = 최대 감쇠(극단 과매수)
-    overheat_mult_floor: float = 0.6    # 과열 최대 축소 배수(regime_bear 0.6 동류·0 금지=표본 유지)
-    chain_clamp_lo: float = 0.25
-    chain_clamp_hi: float = 2.0
-
-    def __post_init__(self) -> None:
-        for name, val in (
-            ("vol_target_annual_pct", self.vol_target_annual_pct),
-            ("vol_mult_lo", self.vol_mult_lo), ("vol_mult_hi", self.vol_mult_hi),
-            ("regime_mult_bear_breakout", self.regime_mult_bear_breakout),
-            ("regime_mult_sideways_breakout", self.regime_mult_sideways_breakout),
-            ("regime_mult_bear_other", self.regime_mult_bear_other),
-            ("regime_mult_sideways_other", self.regime_mult_sideways_other),
-            ("chain_clamp_lo", self.chain_clamp_lo), ("chain_clamp_hi", self.chain_clamp_hi),
-            ("rsi_overheat_start", self.rsi_overheat_start),
-            ("rsi_overheat_full", self.rsi_overheat_full),
-            ("overheat_mult_floor", self.overheat_mult_floor),
-        ):
-            if not (math.isfinite(val) and val > 0):
-                raise ValueError(f"ContextMultParams.{name} must be finite > 0, got {val!r}")
-        if self.vol_mult_lo > self.vol_mult_hi or self.chain_clamp_lo > self.chain_clamp_hi:
-            raise ValueError("ContextMultParams clamp bounds inverted")
-        # I5 과열 배수: start < full(선형 구간 성립)·floor in (0,1](0=차단 금지·>1=과열이 확대=모순).
-        if not (self.rsi_overheat_start < self.rsi_overheat_full):
-            raise ValueError("rsi_overheat_start must be < rsi_overheat_full")
-        if not (0.0 < self.overheat_mult_floor <= 1.0):
-            raise ValueError("overheat_mult_floor must be in (0, 1]")
-        # research 04 하한: 레짐 감쇠는 0.5 밑으로 못 내려간다(하드 게이트化 금지·표본 보존) —
-        # bear/sideways 양쪽 모두(deep-review r1: sideways floor 미검증 적출).
-        for name, val in (
-            ("regime_mult_bear_breakout", self.regime_mult_bear_breakout),
-            ("regime_mult_sideways_breakout", self.regime_mult_sideways_breakout),
-        ):
-            if val < 0.5 - 1e-9:
-                raise ValueError(f"{name} must be >= 0.5 (soft-only floor)")
-
-
-@dataclass(frozen=True)
-class ContextMultipliers:
-    """컨텍스트 배수 분해(측정 스탬프) + 최종 체인 결과."""
-
-    vol_mult: float
-    regime_mult: float
-    overheat_mult: float     # I5: RSI 과열 감쇠(<=start=1.0·>=full=floor)
-    final_multiplier: float  # clamp(grade x vol x regime x overheat)
-
-    def to_meta(self) -> dict[str, float]:
-        return {
-            "vol_mult": self.vol_mult,
-            "regime_mult": self.regime_mult,
-            "overheat_mult": self.overheat_mult,
-            "final_multiplier": self.final_multiplier,
-        }
-
-
-def context_multipliers(
-    grade: ConvictionGrade,
-    *,
-    playbook: str | None,
-    kospi_regime_state: str | None,
-    realized_vol_annual_pct: float | None,
-    rsi_14: float | None = None,
-    params: ContextMultParams | None = None,
-) -> ContextMultipliers:
-    """grade 배수 x vol-targeting x 레짐x전략 x 과열(RSI) → 최종 사이징 배수(클램프). 신호 부재=1.0(중립·honest).
-
-    레짐 축은 여기 **한 곳만**(grade 축과 이중계상 금지). R4(2026-07-19): 비-BREAKOUT 도 완만 감쇠(bear 0.8·sideways 0.9 — 구 1.0 폐기).
-    I5 과열: RSI 과매수 진입은 사이징 축소(확신도x과열도·"추격 작게"). extension grade 축(위치 추격)과 별
-    측정(모멘텀 과열)이라 이중계상 아님 — 과확장 진입 이중 감쇠는 의도적 보수(§3-J docstring).
-    """
-    p = params or ContextMultParams()
-    vol_mult = 1.0
-    if (
-        realized_vol_annual_pct is not None
-        and math.isfinite(realized_vol_annual_pct)
-        and realized_vol_annual_pct > 0
-    ):
-        vol_mult = min(max(p.vol_target_annual_pct / realized_vol_annual_pct, p.vol_mult_lo), p.vol_mult_hi)
-    regime_mult = 1.0
-    spec = resolve_strategy(playbook) if playbook else None
-    if spec is not None and spec.archetype == "BREAKOUT":
-        if kospi_regime_state == "bear":
-            regime_mult = p.regime_mult_bear_breakout
-        elif kospi_regime_state == "sideways":
-            regime_mult = p.regime_mult_sideways_breakout
-    elif spec is not None:
-        # R4: 비-BREAKOUT(RECLAIM/PULLBACK)도 감쇠(완만 prior — 지지 기반 = 레짐 민감도 하위).
-        # playbook 미상(spec None) = 1.0 유지(정직 중립·감쇠 날조 금지).
-        if kospi_regime_state == "bear":
-            regime_mult = p.regime_mult_bear_other
-        elif kospi_regime_state == "sideways":
-            regime_mult = p.regime_mult_sideways_other
-    # I5 과열도: RSI<=start=1.0(중립)·>=full=floor(최대 축소)·사이 선형 감쇠. 부재(None)=1.0(honest).
-    overheat_mult = 1.0
-    if rsi_14 is not None and math.isfinite(rsi_14) and rsi_14 > p.rsi_overheat_start:
-        frac = min((rsi_14 - p.rsi_overheat_start) / (p.rsi_overheat_full - p.rsi_overheat_start), 1.0)
-        overheat_mult = 1.0 - frac * (1.0 - p.overheat_mult_floor)
-    final = min(
-        max(grade.risk_multiplier * vol_mult * regime_mult * overheat_mult, p.chain_clamp_lo),
-        p.chain_clamp_hi,
-    )
-    return ContextMultipliers(
-        vol_mult=vol_mult, regime_mult=regime_mult, overheat_mult=overheat_mult, final_multiplier=final
-    )
-
-
-def load_context_mult_params(settings) -> ContextMultParams:
-    """env → ContextMultParams(전부 prior·shadow 조정 대상). boot fail-loud."""
-    d = ContextMultParams()
-    return ContextMultParams(
-        vol_target_annual_pct=settings.get_float("VOL_TARGET_ANNUAL_PCT", d.vol_target_annual_pct),
-        vol_mult_lo=settings.get_float("VOL_MULT_LO", d.vol_mult_lo),
-        vol_mult_hi=settings.get_float("VOL_MULT_HI", d.vol_mult_hi),
-        regime_mult_bear_breakout=settings.get_float(
-            "REGIME_MULT_BEAR_BREAKOUT", d.regime_mult_bear_breakout
-        ),
-        regime_mult_sideways_breakout=settings.get_float(
-            "REGIME_MULT_SIDEWAYS_BREAKOUT", d.regime_mult_sideways_breakout
-        ),
-        regime_mult_bear_other=settings.get_float(
-            "REGIME_MULT_BEAR_OTHER", d.regime_mult_bear_other
-        ),
-        regime_mult_sideways_other=settings.get_float(
-            "REGIME_MULT_SIDEWAYS_OTHER", d.regime_mult_sideways_other
-        ),
-        chain_clamp_lo=settings.get_float("SIZING_MULT_CLAMP_LO", d.chain_clamp_lo),
-        chain_clamp_hi=settings.get_float("SIZING_MULT_CLAMP_HI", d.chain_clamp_hi),
-        rsi_overheat_start=settings.get_float("RSI_OVERHEAT_START", d.rsi_overheat_start),
-        rsi_overheat_full=settings.get_float("RSI_OVERHEAT_FULL", d.rsi_overheat_full),
-        overheat_mult_floor=settings.get_float("OVERHEAT_MULT_FLOOR", d.overheat_mult_floor),
     )

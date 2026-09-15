@@ -35,9 +35,10 @@ def test_universal_is_spread_ok_only_regime_not_a_gate():
     assert "kospi_trend_ok" not in conds         # 시장 추세는 게이트 아님(전역 차단 제거)
 
 
-def test_momentum_type_requires_rvol_confirm():
-    # 패턴 미검출이어도 INTRADAY_MOMENTUM type이면 rvol_confirm 요구(갭 해소).
-    conds = baseline_conditions(["INTRADAY_MOMENTUM"], [])
+def test_breakout_type_requires_rvol_confirm():
+    # 패턴 미검출이어도 SWING_BREAKOUT type 이면 rvol_confirm 요구(갭 해소).
+    # STR-3(2026-09-15): 구 SWING_BREAKOUT 행은 단타 유형 폐기로 삭제됐다.
+    conds = baseline_conditions(["SWING_BREAKOUT"], [])
     assert "rvol_confirm" in conds
     assert "spread_ok" in conds
     assert "kospi_trend_ok" not in conds         # 레짐은 게이트 아님
@@ -79,30 +80,10 @@ def test_merge_preserves_existing_order_and_dedups():
 
 
 def test_signal_gating_disabled_by_default_backcompat():
-    # available_levels=None(기본) → 게이팅 비활성 = 기존 동작. orb_hold/catalyst_confirm 포함.
-    orb = baseline_conditions(["INTRADAY_ORB"], ["INTRADAY_ORB"])
-    assert "orb_hold" in orb
+    # available_levels=None(기본) → 게이팅 비활성 = 기존 동작. catalyst_confirm 포함.
+    # STR-3: orb_hold 를 요구하던 단타 셋업(S01_orb)은 삭제돼 이 경로의 ORB 케이스는 사라졌다.
     ev = baseline_conditions(["EVENT_DRIVEN"], [])
     assert "catalyst_confirm" in ev
-
-
-def test_orb_hold_dropped_when_orb_high_absent():
-    # 진단(2026-06-29): premarket 후보는 orb_high 부재 → orb_hold 영구 NA hard-block.
-    # 신호가용성 게이팅: orb_high 없으면 orb_hold를 required에서 제외(영구 차단 방지).
-    conds = baseline_conditions(
-        ["INTRADAY_ORB"], ["INTRADAY_ORB"], available_levels=frozenset({"support", "resistance"})
-    )
-    assert "orb_hold" not in conds
-    assert "rvol_confirm" in conds   # 라이브 신호 트리거는 유지(진입 시점 평가)
-    assert "spread_ok" in conds      # 안전 게이트는 무관·항상 유지
-
-
-def test_orb_hold_kept_when_orb_high_present():
-    # 장중 ORB 형성 후보(orb_high 있음) → orb_hold 정상 required(게이트 작동).
-    conds = baseline_conditions(
-        ["INTRADAY_ORB"], ["INTRADAY_ORB"], available_levels=frozenset({"orb_high", "resistance"})
-    )
-    assert "orb_hold" in conds
 
 
 def test_catalyst_confirm_dropped_when_signal_absent():

@@ -61,8 +61,8 @@ _log = logging.getLogger(__name__)
 # ⚠️ 파티션 선언 계약(candidate_schema CANDIDATE_TYPE_ORDER 가드 동형): 두 집합은 CANDIDATE_TYPES 의
 # 완전 분할이어야 한다 — 스키마에 신규 타입이 추가되면 import 시점 fail-loud 로 "X-1 적용/미적용"
 # 명시 결정을 강제한다(신규 타입이 게이트를 침묵 우회하는 permissive drift 차단).
-BREAKOUT_FAMILY_TYPES = frozenset({"SWING_BREAKOUT", "INTRADAY_ORB", "INTRADAY_MOMENTUM", "GAP_FOLLOW"})
-NON_BREAKOUT_FAMILY_TYPES = frozenset({"INTRADAY_VWAP", "SWING_PULLBACK", "SWING_TREND", "EVENT_DRIVEN"})
+BREAKOUT_FAMILY_TYPES = frozenset({"SWING_BREAKOUT", "GAP_FOLLOW"})
+NON_BREAKOUT_FAMILY_TYPES = frozenset({"SWING_PULLBACK", "SWING_TREND", "EVENT_DRIVEN"})
 if (BREAKOUT_FAMILY_TYPES | NON_BREAKOUT_FAMILY_TYPES) != CANDIDATE_TYPES or (
     BREAKOUT_FAMILY_TYPES & NON_BREAKOUT_FAMILY_TYPES
 ):

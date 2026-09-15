@@ -42,9 +42,6 @@ SCAN_MODES = frozenset({"PREMARKET", "INTRADAY", "CLOSE"})
 DATA_STATUSES = frozenset({"OK", "WARN", "STALE", "CORRUPT"})
 
 CANDIDATE_TYPES = frozenset({
-    "INTRADAY_MOMENTUM",
-    "INTRADAY_ORB",
-    "INTRADAY_VWAP",
     "SWING_BREAKOUT",
     "SWING_PULLBACK",
     "SWING_TREND",
@@ -52,18 +49,27 @@ CANDIDATE_TYPES = frozenset({
     "GAP_FOLLOW",
 })
 
+# STR-3(2026-09-15 대표님 "삭제로 가") 단타 폐기 잔재. 생산자(candidate_type_classifier)는 더 이상
+# emit하지 않지만 이미 기록된 후보파일(data/observe/candidates/KR_INTRADAY_*.json)이 들고 있다.
+# 화이트리스트에서 하드 제거하면 그 파일이 CandidateSchemaError -> scenario_intake 가 당일 파일을
+# schema_violation 으로 통째 무시 + 측정 reader 가 "손상"으로 오라벨하므로,
+# DEPRECATED_ACTIVATION_CONDITIONS 와 같은 규율로 **파싱 시 strip + 카운트 로그**한다.
+# strip 이라 재-stamp 돼도 자동 무력 = "다시 박히면 안 됨"과 정합. 진짜 미등록 토큰은 fail-loud.
+DEPRECATED_CANDIDATE_TYPES = frozenset({
+    "INTRADAY_ORB",
+    "INTRADAY_VWAP",
+    "INTRADAY_MOMENTUM",
+})
+
 # Canonical candidate-type ORDER (F 등록부 항목 'F13-c'): the classifier assigns MULTIPLE types to one
 # bar (multi-type), and 3 consumers read candidate_types[0] as the "primary" type (observe activation
 # candidate_type · observe scheduler family · order_loop label). Historically [0] followed the
 # classifier's incidental CODE order; this tuple makes the primary a DECLARED priority — homolog of
-# PLAYBOOK_ORDER (intraday-first → swing → event/gap last). Every CANDIDATE_TYPES member MUST appear
+# PLAYBOOK_ORDER (swing → event/gap last). Every CANDIDATE_TYPES member MUST appear
 # here (import-guard below) so the primary-type sort is TOTAL (a new type silently missing would sort
 # unpredictably). ⚠️ This is a deterministic enumeration order, NOT a measured priority (원칙 G) —
 # the forward edge of the ordering itself is a separate measurement.
 CANDIDATE_TYPE_ORDER: tuple[str, ...] = (
-    "INTRADAY_ORB",
-    "INTRADAY_VWAP",
-    "INTRADAY_MOMENTUM",
     "SWING_BREAKOUT",
     "SWING_PULLBACK",
     "SWING_TREND",
@@ -88,6 +94,17 @@ if frozenset(CANDIDATE_TYPE_ORDER) != CANDIDATE_TYPES:
 # vocabulary 자동 재파생). 값·순서는 파생 이전 리터럴과 byte-identical(test_strategy_catalog 가 박제).
 PLAYBOOK_ORDER: tuple[str, ...] = derive_playbook_order()
 PLAYBOOKS = frozenset(PLAYBOOK_ORDER)
+
+# 폐기된 단타 플레이북(STR-3) — DEPRECATED_CANDIDATE_TYPES 와 같은 이유·같은 규율.
+# 이 토큰들은 카탈로그에서 삭제됐지만 기록된 후보파일의 allowed_playbooks·playbook_levels 키에
+# 남아 있다. 파싱 시 strip 하며, 전부 strip 되어 비면 scenario_intake 가 이미 가진
+# ``no_primary_playbook`` skip 으로 후보 1건만 건너뛴다(파일 통째 reject 아님).
+DEPRECATED_PLAYBOOKS = frozenset({
+    "INTRADAY_ORB",
+    "INTRADAY_VWAP_RECLAIM",
+    "INTRADAY_MOMENTUM_CHASE",
+    "INTRADAY_PULLBACK_RETEST",
+})
 
 ACTIVATION_CONDITIONS = frozenset({
     "spread_ok",
@@ -129,19 +146,18 @@ RISK_FLAGS = frozenset({
 # 후보를 "왜 감시·어디서 진입·무엇이면 무효"로 올리는 trade-inert 계약 메타의 화이트리스트.
 # ⚠️ 전부 LABEL/계약이지 SCORE 아님 — 랭킹·사이징에 영향 없음(원칙 G). 트레이더는 알려진 값만
 # 소비(드리프트·오타 방지). 초기 어휘이며 매매 철학에 따라 확장 가능(대표님 승인 2026-06-14).
-STYLES = frozenset({"DAY", "SWING"})
-# Multi-Sleeve Book (2026-06-23, 현 flow/system_flow_map.md §7): the *sleeve* dimension.
-# ⚠️ NOT the same axis as STYLE. STYLE is the scanner's single primary setup classification
-# (DAY|SWING, _derive_style collapses candidate_types to one). SLEEVE is the trading-team
-# dimension — which independent sleeve(s) MAY act on this candidate. A candidate is routed to a
-# *set* of sleeves (``eligible_sleeves``), so one symbol can be entered by DAY and SWING as
-# separate logical positions (공존, §3-b) and promoted day→swing (§4-E). Position-level (per symbol);
-# the live (symbol x sleeve) ledger is Phase 3 (order-path). The two axes were kept separate so they
-# could diverge — and they now HAVE diverged: STYLES is still {DAY, SWING} while SLEEVES gained CORE.
-# CORE (KP-2b, 2026-08-03) = 장기 모아가기 sleeve. 자본 버킷 분리(CORE vs DAY/SWING=SATELLITE)는
-# ``portfolio_ledger.SLEEVE_CAPITAL_BUCKET`` 이 소유한다. 스캐너는 CORE 를 emit 하지 않는다
-# (``thesis_classifier._derive_eligible_sleeves`` 는 DAY/SWING 만 산출) — CORE 편입 경로는 포트폴리오
-# 원장(목표비중 + 편입 provenance)이지 후보 자동 라우팅이 아니다.
+# 지평(horizon) 어휘 — ``STRATEGY.md`` §7: SWING(구조 스탑·1일~수주) · ACCUMULATE(모아가기·수개월).
+# 단타(DAY) 는 STR-3(2026-09-15 대표님 "삭제로 가")으로 폐기됐다. ACCUMULATE 는 §7-2 지평 태그이며
+# 스캐너 생산자는 아직 없다(편입 경로 = 포트폴리오 원장 · 배선 = PLAN STR-2).
+STYLES = frozenset({"SWING", "ACCUMULATE"})
+# 폐기된 지평 토큰 — DEPRECATED_CANDIDATE_TYPES 와 같은 이유·같은 규율(파싱 시 strip + 카운트 로그).
+DEPRECATED_STYLES = frozenset({"DAY"})
+# Multi-Sleeve Book (2026-06-23): the *sleeve* dimension — 자본 버킷 축.
+# ⚠️ NOT the same axis as STYLE. STYLE 은 셋업 지평(위), SLEEVE 는 원장 자본 버킷이다
+# (``portfolio_ledger.SLEEVE_CAPITAL_BUCKET`` 이 CORE vs SATELLITE 분리를 소유). 스캐너는
+# ``thesis_classifier._derive_eligible_sleeves`` 로 SWING 만 산출한다(단타 폐기 후 DAY 생산자 0 ·
+# CORE 편입은 포트폴리오 원장 경로). ``DAY`` 는 원장·US 시드 어휘에 아직 남아 있고 지평 태그로의
+# 통합은 PLAN STR-2 소관이다(이 어휘를 지우는 것이 그 작업의 본체).
 SLEEVES = frozenset({"DAY", "SWING", "CORE"})
 THESIS_TYPES = frozenset({
     "pullback_to_support_long",
@@ -203,6 +219,22 @@ SCENARIO_BASES = frozenset({
     # 진입 = 멀티TF 레벨 맵(build_level_map)의 현재가 아래 최근접 지지 존 상단. 봇 진입 신호 아님
     # (allowed_playbooks 없으면 watcher _WATCH_NONE 격리 유지) — 참고/가시성 계획 산출.
     "structure_generic",
+})
+# STR-6 스톱 floor provenance 어휘(계약 화이트리스트). 값의 **생산자·의미 SSOT** 는
+# ``scenario.trade_plan`` 의 ``FLOOR_SOURCE_*`` 상수이고, 그 모듈이 import 시점에 자기 집합과 이
+# 화이트리스트가 같은지 가드한다(계약층은 상위 레이어를 import 하지 않는다 — 의존 방향 단방향).
+SCENARIO_STOP_FLOOR_SOURCES = frozenset({
+    "stop_source",                 # 셋업이 선언한 stop_source 레벨 그대로
+    "base_low",                    # 대체 구조(베이스 저점) 채택
+    "base_low_absent",             # 앵커 아래 존 부재 → 선언값 폴백
+    "base_low_too_deep",           # 대체 구조가 깊이 상한 밖 → 선언값 폴백
+    "base_low_no_input",           # 앵커/ATR 부재 → 선언값 폴백
+    "pullback_zone_lo",            # 눌림 존 하단이 더 깊음(또는 선언 구조 부재)
+    "declared_deeper_than_zone",   # 선언 구조가 존 하단보다 깊어 채택
+    "declared_too_deep",           # 선언 구조가 깊이 상한 밖 → 존 하단 유지
+    "declared_depth_unmeasurable",  # 앵커/ATR 부재로 깊이 판정 불가 → 존 하단 유지(보수)
+    "fallback_support",            # resolver 무산출 → 호출부 지지 레벨 폴백
+    "generic_support",             # 셋업 없는 generic 경로의 지지 하단
 })
 # 시나리오 좌표 미산출 사유 라벨(S3 SL4·D3-6, 2026-07-11). scenario_entry/stop/target 이 None 일 때
 # **왜 None 인지**를 정직하게 스탬프한다 — "빈칸 무설명"을 제거하되 좌표를 날조하지 않는다(honest-None
@@ -547,8 +579,8 @@ class CandidateItem:
     # key_levels.support_zone_*, trigger는 activation_required를 재활용하므로 새 필드는 thesis 의미·
     # 무효화·추격캡·thesis 전달에 한정. 채우는 주체 = 슬라이스 1b thesis_classifier(결정론 도출).
     thesis_type: str | None = None           # THESIS_TYPES — 왜 이 종목인가(의미 분류)
-    style: str | None = None                 # STYLES — DAY | SWING (단일 primary 셋업 분류)
-    # Multi-Sleeve Book (2026-06-23): 후보가 적격인 sleeve 집합 (DAY 및/또는 SWING). style과 별 축 —
+    style: str | None = None                 # STYLES — SWING | ACCUMULATE (셋업 지평)
+    # Multi-Sleeve Book (2026-06-23): 후보가 적격인 sleeve 집합. style과 별 축 —
     # candidate_types의 union으로 도출(collapse 안 함)이라 같은 종목이 두 sleeve 모두 적격일 수 있음
     # (공존 §3-b). trade-inert·optional·하위호환(빈 tuple도 to_dict 생략). trader-side 실소비는
     # Phase 3(order-path) — 현재는 후보→트레이더 계약 메타(style/thesis가 그렇게 추가된 선례와 동형).
@@ -569,6 +601,10 @@ class CandidateItem:
     scenario_target: float | None = None     # 1차 목표가(구조 저항·상한가 클램프, '고정 TP 아님')
     scenario_rr: float | None = None         # 셋업 R:R = (target-entry)/(entry-stop)
     scenario_basis: str | None = None        # SCENARIO_BASES — 진입가 산식 근거
+    # STR-6: 계획 스톱의 **floor provenance**(∈ trade_plan.FLOOR_SOURCES). 같은 셋업의 스톱이 '선언
+    # 구조'에서 왔는지 '눌림 존 하단'에서 왔는지, 아니면 폴백이었는지를 원장에서 읽는 측정 2-arm 키.
+    # scenario_stop 이 산출됐을 때만 스탬프(honest). additive-optional·하위호환(구파일 → None).
+    scenario_stop_floor_source: str | None = None
     # 시나리오 좌표 미산출 사유(S3 SL4·D3-6, 2026-07-11 — 상위 N 후보 시나리오 보장 통점 e). scenario_
     # entry/stop/target 이 None 일 때 그 사유를 정직 스탬프(∈ SCENARIO_GAP_REASONS·"빈칸 무설명" 제거).
     # 전부 산출되면 None. additive-optional·하위호환(구파일 → None·to_dict 부재 시 키 생략)·trade-inert.
@@ -678,6 +714,8 @@ class CandidateItem:
             out["scenario_rr"] = self.scenario_rr
         if self.scenario_basis is not None:
             out["scenario_basis"] = self.scenario_basis
+        if self.scenario_stop_floor_source is not None:
+            out["scenario_stop_floor_source"] = self.scenario_stop_floor_source
         if self.scenario_gap_reason is not None:
             out["scenario_gap_reason"] = self.scenario_gap_reason
         if self.scenario_template_id is not None:
@@ -967,12 +1005,24 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     ct_raw = raw.get("candidate_types", [])
     if not isinstance(ct_raw, list):
         raise CandidateSchemaError(f"candidates[{idx}].candidate_types must be list")
+    ct_kept: list[str] = []
+    ct_stripped: list[str] = []
     for ct in ct_raw:
+        if ct in DEPRECATED_CANDIDATE_TYPES:
+            ct_stripped.append(ct)  # 폐기된 단타 타입 — drop(재-stamp돼도 무력)
+            continue
         if ct not in CANDIDATE_TYPES:
             raise CandidateSchemaError(
                 f"candidates[{idx}].candidate_types unknown value {ct!r}"
             )
-    candidate_types = tuple(ct_raw)
+        ct_kept.append(ct)
+    if ct_stripped:
+        # 원칙 D: silent strip 금지 — 무엇을 몇 개 떨궜는지 표면화(legacy 파일 유입 관찰).
+        log.info(
+            "candidate_types_deprecated_stripped",
+            extra={"index": idx, "stripped": ct_stripped, "count": len(ct_stripped)},
+        )
+    candidate_types = tuple(ct_kept)
 
     efs_raw = raw.get("engine_family_scores", {})
     if not isinstance(efs_raw, dict):
@@ -982,12 +1032,23 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     pb_raw = raw.get("allowed_playbooks", [])
     if not isinstance(pb_raw, list):
         raise CandidateSchemaError(f"candidates[{idx}].allowed_playbooks must be list")
+    pb_kept: list[str] = []
+    pb_stripped: list[str] = []
     for pb in pb_raw:
+        if pb in DEPRECATED_PLAYBOOKS:
+            pb_stripped.append(pb)  # 폐기된 단타 플레이북 — drop
+            continue
         if pb not in PLAYBOOKS:
             raise CandidateSchemaError(
                 f"candidates[{idx}].allowed_playbooks unknown value {pb!r}"
             )
-    allowed_playbooks = tuple(pb_raw)
+        pb_kept.append(pb)
+    if pb_stripped:
+        log.info(
+            "allowed_playbooks_deprecated_stripped",
+            extra={"index": idx, "stripped": pb_stripped, "count": len(pb_stripped)},
+        )
+    allowed_playbooks = tuple(pb_kept)
 
     kl_raw = raw.get("key_levels", {})
     if not isinstance(kl_raw, dict):
@@ -999,6 +1060,8 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         raise CandidateSchemaError(f"candidates[{idx}].playbook_levels must be object")
     playbook_levels: dict[str, KeyLevels] = {}
     for pb_key, pb_levels in pl_raw.items():
+        if pb_key in DEPRECATED_PLAYBOOKS:
+            continue  # allowed_playbooks 에서 strip 된 짝 — 좌표도 함께 drop
         if pb_key not in PLAYBOOKS:
             raise CandidateSchemaError(
                 f"candidates[{idx}].playbook_levels unknown playbook {pb_key!r}"
@@ -1131,7 +1194,15 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
 
     # 매매 논리 메타(슬라이스 1): optional·하위호환·화이트리스트 검증·무효값 fail-loud(원칙 A).
     thesis_type = _opt_enum(raw.get("thesis_type"), THESIS_TYPES, "thesis_type", idx)
-    style = _opt_enum(raw.get("style"), STYLES, "style", idx)
+    style_raw = raw.get("style")
+    if style_raw in DEPRECATED_STYLES:
+        log.info(
+            "style_deprecated_stripped",
+            extra={"index": idx, "stripped": [style_raw], "count": 1},
+        )
+        style = None
+    else:
+        style = _opt_enum(style_raw, STYLES, "style", idx)
     es_raw = raw.get("eligible_sleeves", [])
     if not isinstance(es_raw, list):
         raise CandidateSchemaError(f"candidates[{idx}].eligible_sleeves must be list")
@@ -1183,6 +1254,10 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     scenario_target = _opt_pos_number(raw.get("scenario_target"), "scenario_target", idx)
     scenario_rr = _opt_pos_number(raw.get("scenario_rr"), "scenario_rr", idx)
     scenario_basis = _opt_enum(raw.get("scenario_basis"), SCENARIO_BASES, "scenario_basis", idx)
+    scenario_stop_floor_source = _opt_enum(
+        raw.get("scenario_stop_floor_source"), SCENARIO_STOP_FLOOR_SOURCES,
+        "scenario_stop_floor_source", idx
+    )
     scenario_gap_reason = _opt_enum(
         raw.get("scenario_gap_reason"), SCENARIO_GAP_REASONS, "scenario_gap_reason", idx
     )
@@ -1289,6 +1364,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         scenario_target=scenario_target,
         scenario_rr=scenario_rr,
         scenario_basis=scenario_basis,
+        scenario_stop_floor_source=scenario_stop_floor_source,
         scenario_gap_reason=scenario_gap_reason,
         scenario_template_id=scenario_template_id,
         ladder_leg1=ladder_leg1,

@@ -35,7 +35,7 @@ def _view(**kl_over) -> CandidateItem:
     kl.update(kl_over)
     return CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(**kl), activation_required=(), risk_flags=(),
         engine_votes=(),
@@ -45,14 +45,14 @@ def _view(**kl_over) -> CandidateItem:
 def _rec(**over) -> ScenarioRecord:
     base = {
         "symbol": "005930",
-        "playbook": "INTRADAY_PULLBACK_RETEST",
+        "playbook": "SWING_PULLBACK_BUY",
         "archetype": Archetype.PULLBACK,
         "entry1": 100.0,
         "entry1_best": 95.0,
         "stop": 90.0,
         "candidate_view": _view(),
         "invalidation": ("support_break_intraday",),
-        "style": "DAY",
+        "style": "SWING",
     }
     base.update(over)
     return ScenarioRecord(**base)
@@ -73,15 +73,19 @@ def test_three_family_profiles_differ_on_wait_and_band():
     assert open_g.force_at_edge is True
 
 
-def test_reclaim_playbook_maps_to_reclaim_wait_family():
-    g = resolve_entry_gate(playbook="INTRADAY_VWAP_RECLAIM")
+def test_reclaim_wait_family_maps_to_reclaim_gate():
+    """STR-3(2026-09-15): RECLAIM 셋업(S02)은 삭제됐다 — playbook 경로는 사라졌고, 구 원장·
+    템플릿 family 문자열로 들어오는 판독 경로만 남는다(그 매퍼가 여전히 RECLAIM 프로파일을 준다)."""
+    from stockbot.strategies.entry_gate import profile_for_wait_family
+
+    g = profile_for_wait_family(FAMILY_RECLAIM)
     assert g == GATE_RECLAIM
     assert g.wait_family == FAMILY_RECLAIM
     assert g.enforce_min_rr is True
 
 
 def test_breakout_still_open_upside_with_eb4_fields():
-    g = resolve_entry_gate(playbook="INTRADAY_ORB")
+    g = resolve_entry_gate(playbook="SWING_BREAKOUT")
     assert g == GATE_OPEN_UPSIDE
     assert g.wait_better_enabled is True
     assert g.enforce_min_rr is False
@@ -151,7 +155,7 @@ def test_advance_band_token_invalidation_above_stop(tmp_path):
 def test_advance_band_entry_gate_profile_force_and_wait(tmp_path):
     store = ScenarioQueueStore(tmp_path / "q.json")
     # pullback playbook → GATE_FIXED_TARGET wait_family SUPPORT
-    store.enqueue(_rec(playbook="INTRADAY_PULLBACK_RETEST"), now=_NOW)
+    store.enqueue(_rec(playbook="SWING_PULLBACK_BUY"), now=_NOW)
     store.advance_band(lambda _s: 97.0, now=_NOW)
     # wait with features that trigger wait_better
     from stockbot.entry.wait_better import WB_LEVEL_GAP

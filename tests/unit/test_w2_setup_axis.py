@@ -36,11 +36,6 @@ from stockbot.scenario.scenario_queue import (
     scenario_phase_guard,
 )
 from stockbot.scenario.scenario_template import (
-    T01_OPEN_UPSIDE,
-    T08_SCALP,
-    TARGET_NEAREST,
-    TARGET_SESSION,
-    coerce_target_policy_to_horizon,
     resolve_scenario_template,
 )
 from stockbot.scenario.thesis_classifier import derive_playbook_invalidation
@@ -54,7 +49,6 @@ from stockbot.scenario.trade_plan import (
     breakout_base_max_atr,
     build_trade_plan,
     resolve_structure_stop_floor,
-    resolve_target_policy,
 )
 from stockbot.shared.contracts.candidate_schema import (
     INVALIDATION_CONDITIONS,
@@ -73,11 +67,9 @@ from stockbot.strategies.matrix import (
     classify_scan_playbook,
 )
 from stockbot.strategies.strategy_spec import (
-    HORIZON_DAY,
     HORIZON_SWING,
     STRATEGY_REGISTRY,
     derive_setup_invalidation,
-    entry_style_label,
     resolve_horizon,
     resolve_sleeve,
     resolve_stop_source_level,
@@ -89,38 +81,33 @@ from stockbot.strategies.strategy_spec import (
 
 # ── W2-3 지평 1축 ────────────────────────────────────────────────────────────
 class TestHorizonAxis:
-    def test_horizon_is_eod_flatten_for_every_registered_setup(self) -> None:
-        """지평의 1차 출처는 ``eod_flatten`` 하나뿐 — 전 전략 전수."""
+    def test_every_registered_setup_is_swing_horizon(self) -> None:
+        """STR-3(2026-09-15) 단타 폐기 — 출하 레지스트리의 전 셋업이 SWING 지평이다."""
         assert STRATEGY_REGISTRY, "registry must not be empty"
         for spec in STRATEGY_REGISTRY:
-            expected = HORIZON_DAY if spec.eod_flatten else HORIZON_SWING
-            assert resolve_horizon(spec=spec) == expected
+            assert resolve_horizon(spec=spec) == HORIZON_SWING
             for pb in spec.playbooks:
-                assert resolve_horizon(pb) == expected
-            assert entry_style_label(spec.strategy_id) == expected
+                assert resolve_horizon(pb) == HORIZON_SWING
 
     def test_horizon_domain_is_reused_style_vocabulary(self) -> None:
         """새 enum 0 — 지평 값은 STYLES, 슬리브는 SLEEVES 안에 있다."""
-        assert {HORIZON_DAY, HORIZON_SWING} <= STYLES
-        assert {resolve_sleeve(HORIZON_DAY), resolve_sleeve(HORIZON_SWING)} <= SLEEVES
+        assert HORIZON_SWING in STYLES
+        assert resolve_sleeve(HORIZON_SWING) in SLEEVES
+
+    def test_no_intraday_playbook_remains(self) -> None:
+        """단타 playbook 어휘가 저장소 어휘에서 사라졌다(STR-3 삭제의 직접 증명)."""
+        assert [pb for pb in PLAYBOOKS if pb.startswith("INTRADAY_")] == []
 
     def test_sleeve_never_derives_core(self) -> None:
         """CORE 편입 경로는 원장이지 셋업 지평 파생이 아니다."""
         assert "CORE" in SLEEVES  # 어휘엔 있으나
-        for horizon in (HORIZON_DAY, HORIZON_SWING, None, "CORE", "", "day"):
+        for horizon in (HORIZON_SWING, None, "CORE", "", "day", "DAY"):
             assert resolve_sleeve(horizon) != "CORE"
 
     def test_unregistered_playbook_horizon_is_none_not_guessed(self) -> None:
         assert resolve_horizon("NO_SUCH_PLAYBOOK") is None
         assert resolve_horizon(None) is None
         assert resolve_sleeve(None) is None
-
-    def test_intraday_setups_are_day_horizon(self) -> None:
-        """9/4 실측 107건의 근본 — 단타 playbook 은 예외 없이 DAY 지평이다."""
-        intraday = [pb for pb in PLAYBOOKS if pb.startswith("INTRADAY_")]
-        assert intraday
-        for pb in intraday:
-            assert resolve_horizon(pb) == HORIZON_DAY
 
     def test_playbook_template_hint_matches_setup_horizon(self) -> None:
         """playbook 행 템플릿 힌트 == 셋업 지평(import-time 가드의 테스트 미러)."""
@@ -129,40 +116,10 @@ class TestHorizonAxis:
             assert tmpl.style_hint == resolve_horizon(pb), pb
 
 
-class TestHorizonBoundTargetPolicy:
-    def test_session_close_target_is_coerced_off_swing_setups(self) -> None:
-        """9/4 3건: SCREENER_DAY_SCALP_VOLATILITY(T08·session_close) x SWING_BREAKOUT 셋업."""
-        tmpl = resolve_scenario_template(
-            scan_strategy="SCREENER_DAY_SCALP_VOLATILITY",
-            primary_playbook="SWING_BREAKOUT",
-        )
-        assert tmpl.target_policy == TARGET_SESSION  # 검색식이 씌운 단타 목표
-        assert resolve_horizon("SWING_BREAKOUT") == HORIZON_SWING
-        assert resolve_target_policy(tmpl, "breakout_retest", horizon=HORIZON_SWING) == (
-            TARGET_NEAREST
-        )
-
-    def test_session_close_target_survives_on_day_setups(self) -> None:
-        assert resolve_target_policy(T08_SCALP, "breakout_retest", horizon=HORIZON_DAY) == (
-            TARGET_SESSION
-        )
-
-    def test_unknown_horizon_does_not_move_policy(self) -> None:
-        """지평을 모른다는 이유로 정책을 흔들지 않는다(byte-identical 폴백)."""
-        assert resolve_target_policy(T08_SCALP, "breakout_retest") == TARGET_SESSION
-        assert coerce_target_policy_to_horizon(TARGET_SESSION, None) == (TARGET_SESSION, None)
-
-    def test_non_horizon_bound_policies_untouched(self) -> None:
-        for horizon in (HORIZON_DAY, HORIZON_SWING, None):
-            assert coerce_target_policy_to_horizon(
-                T01_OPEN_UPSIDE.target_policy, horizon
-            ) == (T01_OPEN_UPSIDE.target_policy, None)
-
-
 class TestScanPlaybookConsistency:
-    def test_orb_label_on_swing_breakout_setup_is_mismatch(self) -> None:
+    def test_other_playbook_label_on_a_setup_is_mismatch(self) -> None:
         """9/4 19건 — 1차 라벨과 부착 셋업의 축이 다르다(판정이지 차단 아님)."""
-        assert classify_scan_playbook("INTRADAY_ORB", "SWING_BREAKOUT") == (
+        assert classify_scan_playbook("SWING_TREND_FOLLOW", "SWING_BREAKOUT") == (
             SCAN_PLAYBOOK_MISMATCH
         )
 
@@ -184,10 +141,6 @@ class TestScanPlaybookConsistency:
 @pytest.mark.parametrize(
     ("playbook", "expected"),
     [
-        ("INTRADAY_ORB", HORIZON_DAY),
-        ("INTRADAY_VWAP_RECLAIM", HORIZON_DAY),
-        ("INTRADAY_MOMENTUM_CHASE", HORIZON_DAY),
-        ("INTRADAY_PULLBACK_RETEST", HORIZON_DAY),
         ("SWING_BREAKOUT", HORIZON_SWING),
         ("SWING_PULLBACK_BUY", HORIZON_SWING),
         ("SWING_TREND_FOLLOW", HORIZON_SWING),
@@ -220,15 +173,13 @@ class TestSetupKeyedInvalidation:
             _thesis, tokens = derive_playbook_invalidation(pb)
             assert tokens == setup[pb], pb
 
-    def test_vwap_reclaim_setup_watches_vwap(self) -> None:
-        """구 어휘는 리클레임 셋업에 support_break_intraday(flat support)를 물려 VWAP 을 안 봤다."""
-        tokens = derive_setup_invalidation()["INTRADAY_VWAP_RECLAIM"]
-        assert "vwap_loss_intraday" in tokens
-        assert "support_break_intraday" not in tokens
+    def test_no_setup_carries_the_legacy_flat_support_token(self) -> None:
+        """구 어휘(thesis 키)의 ``support_break_intraday`` 는 어느 셋업도 쓰지 않는다."""
+        for pb, tokens in derive_setup_invalidation().items():
+            assert "support_break_intraday" not in tokens, pb
 
     def test_pullback_setups_use_their_declared_zone_not_flat_support(self) -> None:
-        for pb in ("SWING_PULLBACK_BUY", "INTRADAY_PULLBACK_RETEST", "VALUE_PULLBACK_BUY",
-                   "WYCKOFF_SPRING"):
+        for pb in ("SWING_PULLBACK_BUY", "VALUE_PULLBACK_BUY", "WYCKOFF_SPRING"):
             tokens = derive_setup_invalidation()[pb]
             assert "structure_break_intraday" in tokens, pb
             assert "support_break_intraday" not in tokens, pb
@@ -328,17 +279,17 @@ class TestStructureBreakEvaluation:
         assert rep.verdicts[0].reason == REASON_NO_STRUCTURE_REF
 
     def test_setup_structure_ref_resolves_per_setup(self) -> None:
-        """ORB 는 레인지 하단, 눌림은 지지존 하단 — 같은 key_levels 로도 값이 갈린다."""
+        """셋업마다 구조 기준선이 다르다 — 같은 key_levels 로도 값이 갈린다."""
         kl = KeyLevels(
             support=90.0, support_zone_lo=80.0, resistance=100.0,
             orb_high=100.0, orb_low=95.0,
         )
         assert setup_structure_ref(
-            "INTRADAY_ORB", kl, entry_anchor=100.0, daily_atr=2.0,
-        ) == 95.0
-        assert setup_structure_ref(
             "SWING_PULLBACK_BUY", kl, entry_anchor=90.0, daily_atr=2.0,
         ) == 80.0
+        assert setup_structure_ref(
+            "SWING_TREND_FOLLOW", kl, entry_anchor=100.0, daily_atr=2.0,
+        ) is not None
         assert setup_structure_ref(
             "NO_SUCH_PLAYBOOK", kl, entry_anchor=100.0, daily_atr=2.0,
         ) is None
@@ -393,9 +344,9 @@ class TestBreakoutBaseLowStop:
     def test_stop_no_longer_degenerates_to_zero_distance(self) -> None:
         """base_low 가 잡히는 정상 경로에서도 하한이 유지되는지(구조가 얕을 때 ATR 이 이긴다)."""
         kl = KeyLevels(resistance=100.6, prior_high=100.0, support=99.9)
-        plan = build_trade_plan("INTRADAY_MOMENTUM_CHASE", kl, None, 2.0, price=100.0)
+        plan = build_trade_plan("SWING_BREAKOUT", kl, None, 2.0, price=100.0)
         assert plan.entry_anchor is not None and plan.plan_stop is not None
-        assert (plan.entry_anchor - plan.plan_stop) >= 0.5 * 2.0 - 1e-6
+        assert (plan.entry_anchor - plan.plan_stop) >= 1.0 * 2.0 - 1e-6
 
     def test_base_too_deep_falls_back_with_a_named_reason(self) -> None:
         """베이스가 상한보다 깊으면 그것은 베이스가 아니다 — 조용히 쓰지 않고 사유를 남긴다."""
@@ -418,12 +369,19 @@ class TestBreakoutBaseLowStop:
         )[1] == FLOOR_SOURCE_BASE_LOW_NO_INPUT
 
     def test_non_declaring_setups_keep_the_declared_source(self) -> None:
-        """S01/눌림 계열은 이미 앵커 아래 구조를 갖고 있다 — 무변경(byte-identical)."""
+        """선언 레벨이 이미 앵커와 분리된 셋업은 무변경(byte-identical).
+
+        STR-6(2026-09-15): ``SWING_TREND_FOLLOW``/``EVENT_GAP_FILL`` 은 이 목록에서 **빠졌다** —
+        둘은 ``stop_source="support"`` 가 자기 트리거 레벨이라 "앵커 아래 구조를 이미 갖고 있다"는
+        이 테스트의 전제가 성립하지 않았고(기준선 == 진입 앵커 = ATR 하한이 구조를 대체), 그래서
+        대체 구조(``stop_structure=base_low``)를 선언하게 됐다.
+        커버는 ``tests/unit/test_str6_playbook_coordinates.py`` 가 갖는다.
+        """
         kl = KeyLevels(
             orb_high=100.0, orb_low=95.0, support=95.0,
             support_zone_lo=92.0, support_zone_hi=95.0,
         )
-        for pb in ("INTRADAY_ORB", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW"):
+        for pb in ("SWING_PULLBACK_BUY", "VALUE_PULLBACK_BUY", "WYCKOFF_SPRING"):
             spec = resolve_strategy(pb)
             assert spec.stop_structure is None
             floor, source = resolve_structure_stop_floor(
@@ -459,32 +417,34 @@ class TestIntakeStampsTheHorizonAxis:
             ),
             activation_required=(), risk_flags=(), engine_votes=(),
             style=style, scenario_entry=100.0, scenario_stop=90.0,
-            scan_strategy="INTRADAY_ORB",
+            scan_strategy="SWING_TREND_FOLLOW",
         )
 
     def test_record_style_and_sleeve_follow_the_setup_not_the_candidate(self) -> None:
-        rec = candidate_to_scenario(self._item("INTRADAY_ORB", "SWING"))
+        """후보가 어떤 style 을 들고 와도 레코드 지평은 **셋업**이 정한다(STR-3 후 전부 SWING)."""
+        rec = candidate_to_scenario(self._item("SWING_BREAKOUT", None))
         assert rec is not None
-        assert rec.style == HORIZON_DAY and rec.sleeve == "DAY"
-        swing = candidate_to_scenario(self._item("SWING_BREAKOUT", "DAY"))
+        assert rec.style == HORIZON_SWING and rec.sleeve == "SWING"
+        swing = candidate_to_scenario(self._item("SWING_BREAKOUT", "SWING"))
         assert swing is not None
         assert swing.style == HORIZON_SWING and swing.sleeve == "SWING"
 
     def test_record_carries_the_scan_playbook_provenance(self) -> None:
         rec = candidate_to_scenario(self._item("SWING_BREAKOUT", "SWING"))
         assert rec is not None
-        assert rec.scan_playbook_match == SCAN_PLAYBOOK_MISMATCH  # scan=ORB · setup=SWING_BREAKOUT
+        # scan=SWING_TREND_FOLLOW · setup=SWING_BREAKOUT → 1차 라벨과 부착 셋업의 축이 다르다.
+        assert rec.scan_playbook_match == SCAN_PLAYBOOK_MISMATCH
 
     def test_record_invalidation_comes_from_the_setup_table(self) -> None:
-        rec = candidate_to_scenario(self._item("INTRADAY_ORB", "SWING"))
+        rec = candidate_to_scenario(self._item("SWING_BREAKOUT", "SWING"))
         assert rec is not None
-        assert rec.invalidation == derive_setup_invalidation()["INTRADAY_ORB"]
+        assert rec.invalidation == derive_setup_invalidation()["SWING_BREAKOUT"]
 
     def test_projection_does_not_push_the_horizon_back_onto_the_candidate(self) -> None:
         """후보 ``style`` 은 런타임 primary 재유도 키다 — 지평을 덮으면 side_map 조회가 빗나간다."""
-        item = self._item("INTRADAY_ORB", "SWING")
+        item = self._item("SWING_BREAKOUT", "SWING")
         rec = candidate_to_scenario(item)
-        assert rec is not None and rec.style == HORIZON_DAY
+        assert rec is not None and rec.style == HORIZON_SWING
         projected = project_candidate_from_scenario_records(rec, [rec])
         assert projected.style == "SWING"
         assert select_primary_playbook(

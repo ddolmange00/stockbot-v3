@@ -86,16 +86,19 @@ def _balance_fixture() -> dict:
     return json.loads((_FIXTURES / "inquire_balance_with_holding.json").read_text(encoding="utf-8"))
 
 
-def _candidate(symbol: str = "000660", *, orb_high: float = 72000.0) -> CandidateItem:
-    """An INTRADAY_ORB candidate. orb_high below the live price (72600) makes the watcher
-    fire IMMEDIATE; above it leaves the watcher in WATCH. rvol_confirm is the only
-    activation gate (and has no live producer, so activation stays unmet)."""
+def _candidate(symbol: str = "000660", *, trigger_level: float = 72000.0) -> CandidateItem:
+    """An SWING_BREAKOUT candidate. 돌파 트리거(``prior_high`` = S04 trigger_chain 2순위)가 라이브
+    가격(72600) 아래면 watcher 가 IMMEDIATE, 위면 WATCH 로 남는다. rvol_confirm 이 유일한 activation
+    게이트(라이브 producer 부재 → activation 은 미충족으로 남는다).
+
+    ``resistance`` 는 비운다 — S04 의 ``stop_source`` 가 resistance 라 값이 있으면 사이저가 구조
+    스톱으로 전환돼 스톱 기하가 트리거 위치에 따라 갈린다(ATR 고정)."""
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
-        key_levels=KeyLevels(orb_high=orb_high, support=70000.0, resistance=80000.0),
+        allowed_playbooks=("SWING_BREAKOUT",),
+        key_levels=KeyLevels(prior_high=trigger_level, support=70000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
     )
 
@@ -234,8 +237,8 @@ def _dry_run_regime(tmp_path, *, board, kospi_state, kosdaq_state):
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = build_observe_runtime(rt)
-    # ORB(BREAKOUT) 후보·현재가 위 orb_high → watcher IMMEDIATE. board 만 바꿔 라우팅 검증.
-    cand = replace(_candidate(orb_high=72000.0), board=board)
+    # 돌파 후보·현재가 아래 트리거 레벨 → watcher IMMEDIATE. board 만 바꿔 라우팅 검증.
+    cand = replace(_candidate(trigger_level=72000.0), board=board)
     snap = PriceSnapshot(symbol=cand.symbol, ts_iso=NOW, price=72600.0)
     return _dry_run_entry(
         obs, cand, snap, True,
@@ -279,7 +282,7 @@ def test_shadow_conviction_demote_logs_live_parity_event_and_extra(tmp_path, cap
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = _real_build_observe_runtime(rt, conviction_params=ConvictionParams())
-    candidate = _candidate(orb_high=72000.0)
+    candidate = _candidate(trigger_level=72000.0)
     snapshot = PriceSnapshot(symbol=candidate.symbol, ts_iso=NOW, price=72600.0)
     with caplog.at_level("INFO", logger="stockbot.app.runtime.observe_loop"):
         row = _dry_run_entry(
@@ -470,8 +473,8 @@ def test_entry_dry_run_evaluates_activation_and_watcher(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = build_observe_runtime(rt)
-        # orb_high below the live price -> the watcher fires IMMEDIATE on real data
-        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)],
+        # 트리거 레벨이 라이브 가격 아래 -> the watcher fires IMMEDIATE on real data
+        report = observe_once(rt, obs, candidates=[_candidate(trigger_level=72000.0)],
                               now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
     row = report.entry_evals["000660"]
     assert row.trigger_intent == "immediate"            # watcher fired on live price
@@ -508,7 +511,7 @@ def test_entry_dry_run_vi_active_holds(tmp_path):
     rt, http = _runtime(tmp_path, _router(price=price_vi))
     with http:
         obs = build_observe_runtime(rt, indicators=_StubIndicators())
-        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)],
+        report = observe_once(rt, obs, candidates=[_candidate(trigger_level=72000.0)],
                               now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
     row = report.entry_evals["000660"]
     assert row.activated is True                         # rvol producer → rvol_confirm PASS
@@ -522,7 +525,7 @@ def test_entry_dry_run_confirm_pass_when_all_met(tmp_path):
     rt, http = _runtime(tmp_path, _router())  # _PRICE: vi absent (None→fail-open), acml_vol big
     with http:
         obs = build_observe_runtime(rt, indicators=_StubIndicators(rvol=3.0))
-        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)],
+        report = observe_once(rt, obs, candidates=[_candidate(trigger_level=72000.0)],
                               now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
     row = report.entry_evals["000660"]
     assert row.activated is True
@@ -535,7 +538,7 @@ def test_entry_dry_run_watch_when_price_below_trigger(tmp_path):
     with http:
         obs = build_observe_runtime(rt)
         # 72600은 76000 트리거의 3% 근접밴드 밖 -> 기존 WATCH 유지.
-        report = observe_once(rt, obs, candidates=[_candidate(orb_high=76000.0)],
+        report = observe_once(rt, obs, candidates=[_candidate(trigger_level=76000.0)],
                               now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))  # 결정론(점심 창 실시각 무관)
     row = report.entry_evals["000660"]
     assert row.trigger_intent == "watch"
@@ -570,11 +573,11 @@ def test_entry_dry_run_in_redacted_summary(tmp_path):
 # gate (the order_loop already polls full depth — this is parity), and that depth OFF blocks (the
 # diagnosis), so the regression can never silently return.
 
-def _spread_gated_candidate(symbol: str = "000660", *, orb_high: float = 72000.0) -> CandidateItem:
+def _spread_gated_candidate(symbol: str = "000660", *, trigger_level: float = 72000.0) -> CandidateItem:
     """A candidate carrying spread_ok in activation_required, exactly as candidate_ranker merges it
-    (universal baseline). orb_high below the live price (72600) → watcher IMMEDIATE."""
+    (universal baseline). 트리거 레벨이 라이브 가격(72600) 아래 → watcher IMMEDIATE."""
     return replace(
-        _candidate(symbol, orb_high=orb_high),
+        _candidate(symbol, trigger_level=trigger_level),
         activation_required=("spread_ok", "rvol_confirm"),
     )
 
@@ -1089,7 +1092,7 @@ def test_observe_once_records_tier_to_scheduler(tmp_path):
     with http:
         obs = build_observe_runtime(rt)
         report = observe_once(
-            rt, obs, candidates=[_candidate("000660", orb_high=72000.0)],  # price 72600 >= orb -> IMMEDIATE
+            rt, obs, candidates=[_candidate("000660", trigger_level=72000.0)],  # price 72600 >= orb -> IMMEDIATE
             poll_symbols=["000660"], scheduler=sched, now_mono=10.0,
         )
     row = report.entry_evals["000660"]
@@ -1101,14 +1104,17 @@ def test_observe_once_records_tier_to_scheduler(tmp_path):
 
 def test_observe_once_fetch_failure_backs_off_scheduler(tmp_path):
     # a polled candidate with no usable price = fetch gap -> recorded fetch_ok=False so cadence backs off
+    # 관측 축: backoff 배수는 cadence 대비 stale_cap(60s) 비율로 상한이 잡힌다 — COLD/SWING cadence(90s)는
+    # 이미 상한보다 길어 배수가 1.0 에 고정되므로, 빠른 폴 family(EVENT_DRIVEN → COLD 30s) 후보로 잡는다.
     rt, http = _runtime(
         tmp_path, _router(price={"rt_cd": "0", "output": {}}, balance=_no_holdings_balance())
     )
     sched = ObserveScheduler(SchedulerParams(calls_per_tick=8), jitter=lambda: 1.0)
+    fast_family = replace(_candidate("000660"), candidate_types=("EVENT_DRIVEN",))
     with http:
         obs = build_observe_runtime(rt)
         report = observe_once(
-            rt, obs, candidates=[_candidate("000660")],
+            rt, obs, candidates=[fast_family],
             poll_symbols=["000660"], scheduler=sched, now_mono=0.0,
         )
     assert report.snapshots["000660"] is None
@@ -1121,7 +1127,7 @@ def test_adaptive_loop_budget_coverage_and_show_all_cache(tmp_path):
     # 4 COLD candidates (orb far above price -> WATCH, prox 0), budget 2/tick. Over passes the loop
     # covers all 4, and the show-all cache makes the MERGED report span every candidate (no flicker)
     # while FRESH holds only this pass's polled subset; ages reflect staleness.
-    cands = [_candidate(f"00010{i}", orb_high=80000.0) for i in range(4)]
+    cands = [_candidate(f"00010{i}", trigger_level=80000.0) for i in range(4)]
     rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
     sched = ObserveScheduler(SchedulerParams(calls_per_tick=2), jitter=lambda: 1.0)
     views: list[ObservePassView] = []
@@ -1204,7 +1210,7 @@ def test_adaptive_loop_max_runtime_sec_stops(tmp_path):
 def test_adaptive_loop_drops_removed_candidate_from_show_all(tmp_path):
     # Codex MAJOR fix: candidate_symbols is recomputed each pass, so a candidate removed from the live
     # list is pruned from the show-all cache the next pass (no lingering row with a default-open gate).
-    cands = [_candidate("000660", orb_high=80000.0), _candidate("000661", orb_high=80000.0)]
+    cands = [_candidate("000660", trigger_level=80000.0), _candidate("000661", trigger_level=80000.0)]
     rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
     sched = ObserveScheduler(SchedulerParams(calls_per_tick=8), jitter=lambda: 1.0)
     views: list[ObservePassView] = []
@@ -1559,3 +1565,18 @@ def test_portfolio_marks_reject_non_positive_prices(tmp_path):
         _StubObs(feed), ledger_dir=ledger, mode="counterfactual",
         now_iso="2026-08-04T02:00:00+00:00",
     ) == {}
+
+
+def test_entry_dry_run_stamps_live_scenario_verdict_and_stop_floor(tmp_path):
+    """STR-6/17: 라이브 축 판정(`decide_scenario_verdict`)과 스톱 floor provenance 가 진입 원장
+    (``entry_meta``)에 각인된다 — 구 코드는 전자에 프로덕션 소비자가 0이었고 후자는 로그뿐이었다."""
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(rt, obs, candidates=[_candidate(trigger_level=76000.0)],
+                              now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC))
+    meta = report.entry_evals["000660"].entry_meta
+    verdict = meta["scenario_verdict"]
+    assert verdict["verdict"] in ("YES", "WATCH", "DISCARD")
+    assert verdict["reason"]
+    assert set(meta["stop_floor"]) == {"source", "floor", "plan_source"}

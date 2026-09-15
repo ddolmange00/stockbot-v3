@@ -11,6 +11,7 @@
   - ``partial_risk_cut``            -> PARTIAL_EXIT → PARTIAL_RISK_CUT(M-9·tier NONE)
   - ``giveback``                    -> FULL_EXIT  → GIVEBACK_EXIT(M-3·FINAL)
   - ``time_stop``                   -> FULL_EXIT  → TIME_STOP(M-7·FINAL)
+  - ``holding_limit``               -> FULL_EXIT  → HOLDING_LIMIT(STR-16·FINAL)
   - ``close_confirm_break``         -> FULL_EXIT  → CLOSE_CONFIRM_BREAK(M-8·FINAL)
   - ``trail_raise`` / ``hold`` / ``data_unreliable_hold`` / ``already_exited`` -> 청산 아님(None)
 
@@ -142,6 +143,12 @@ def map_exit_reason(
     # 이 reason 문자열 경로로 올 때 UNKNOWN 오분류를 막는 어휘 등록.
     if position_manager_reason == "close_confirm_break":
         return ExitClassification(ExitReason.CLOSE_CONFIRM_BREAK, ExitTier.FINAL)
+
+    # STR-16 보유 상한(거래일) 초과 청산 → 전용 사유(FINAL leg). ``TIME_STOP`` 에 접지 않는다:
+    # time-stop 은 "한 번도 안 움직였다"(정체 ∧ MFE 미달 조건부)이고 이쪽은 "SWING 지평이 만료됐다"
+    # (무조건 달력 상한)라 두 축이 다르다(``position/time_stop.py`` 선언 "distinct in the cohort").
+    if position_manager_reason == "holding_limit":
+        return ExitClassification(ExitReason.HOLDING_LIMIT, ExitTier.FINAL)
 
     # 모르는 reason — 발명하지 않고 honest UNKNOWN(research: setup edge 오염 방지 위해 cohort 제외 사유).
     return ExitClassification(ExitReason.UNKNOWN_RECONCILED_EXIT, ExitTier.NONE)

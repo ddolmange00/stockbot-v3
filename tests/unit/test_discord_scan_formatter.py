@@ -21,7 +21,7 @@ from stockbot.surface.discord.formatters.discord_scan_formatter import format_sc
 NOW = datetime(2026, 6, 1, 3, 30, tzinfo=UTC)
 
 
-def _item(rank: int, symbol: str, *, types=("INTRADAY_MOMENTUM",), playbooks=(),
+def _item(rank: int, symbol: str, *, types=("SWING_BREAKOUT",), playbooks=(),
           risk=(), levels=None, ctx=50.0, intr=40.0, swg=30.0) -> CandidateItem:
     return CandidateItem(
         symbol=symbol,
@@ -63,7 +63,7 @@ def test_happy_path_renders_fields():
     assert len(e["fields"]) == 2
     assert e["fields"][0]["name"] == "#1 005930"
     assert "SCOUT:50" in e["fields"][0]["value"]
-    assert "INTRADAY_MOMENTUM" in e["fields"][0]["value"]
+    assert "SWING_BREAKOUT" in e["fields"][0]["value"]
     assert e["color"] == 0x00C853
 
 

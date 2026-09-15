@@ -27,9 +27,9 @@ R4 — 매수 신호 아님 (MASTER §2-B·plan.md §3 red line)
   커밋하고 ``newly_fired`` 신호(이미 fired 면 ``(rec, False)``)를 돌려줄 뿐이며, 실제 double-fire 차단은
   소비자(러너)가 ``newly_fired is False`` 일 때 발주를 건너뛰는 것으로 완성된다(안전방향 = 중복발주 없음,
   누락은 관측). 소비자 배선은 S4-6.
-- **style-aware TTL (C6 승계)** — 진입 트리거를 기다리는 시간은 보유 horizon 에 비례(DAY 짧게 / SWING 길게).
+- **style-aware TTL (C6 승계)** — 진입 트리거를 기다리는 시간은 보유 horizon 에 비례(SWING 5 거래일).
 - **style-aware 쿨다운 (churn 방지, B-3)** — ABORTED/EXPIRED 된 symbol x playbook 은 재적재 창 동안 차단
-  (신규 종목 획득 우선). 창 = 보유 horizon 비례(DAY 짧게 6h / SWING 24h) — TTL 과 동일 축.
+  (신규 종목 획득 우선). 창 = 보유 horizon 비례(SWING 24h) — TTL 과 동일 축.
 - **per-record 격리 (C2/C9 승계)** — 파일 전체 corrupt = fail-loud, 개별 레코드 deser 실패 = 그 레코드만
   evict + 로그(나머지 보존).
 
@@ -46,10 +46,11 @@ import uuid
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from stockbot.entry.band_advance import (
     STRUCTURE_BREAK_TOKENS,
@@ -79,6 +80,8 @@ from stockbot.entry.retest import (
     touched_level,
 )
 from stockbot.entry.watch.models import Archetype
+from stockbot.markets.kr.calendar.kr_calendar import KR_MARKET, add_trading_days
+from stockbot.scenario.invalidation import ScenarioVerdict
 from stockbot.shared.contracts.candidate_schema import (
     DATA_STATUSES,
     SLEEVES,
@@ -102,6 +105,8 @@ _SCHEMA_VERSION = 1
 # A1(safety 감사 2026-09-05): 프로세스-내 직렬화 락은 **인스턴스별이 아니라 lock 경로별**이다. 같은 프로세스
 # 안의 세 writer(runner reintake·observe reloader·scan_orchestration)는 각자 ScenarioQueueStore 를 만들므로
 # 인스턴스 RLock 은 서로를 직렬화하지 못했고, 파일락이 degrade 되는 순간 enqueue 가 유실됐다(probe 40회 중 8).
+_KST = ZoneInfo("Asia/Seoul")  # STR-16: 거래일 축 산정 기준 시간대(이 큐는 KR 전용)
+
 _PROCESS_LOCKS: dict[str, threading.RLock] = {}
 _PROCESS_LOCKS_GUARD = threading.Lock()
 
@@ -120,15 +125,24 @@ LEG1 = "leg1"
 LEG2 = "leg2"
 _VALID_LEGS = (LEG1, LEG2)
 
-# style-aware TTL(시간) — 진입 트리거 대기 시간. DAY 셋업 = 1 거래일(다음 세션 커버), SWING = ~5 거래일.
-# prior 값(env 튜너블·shadow 실측 조정 대상 — 하드코딩 아님, 원칙 G). 미상 style → DAY 기본.
-_TTL_HOURS_BY_STYLE: dict[str, float] = {"DAY": 24.0, "SWING": 120.0}
-_DEFAULT_TTL_HOURS = 24.0
-# style-aware 쿨다운 창(시간) = ABORTED/EXPIRED 후 재적재 차단. TTL 과 같은 축(보유 horizon 비례) —
-# DAY 셋업은 당일 재셋업 재무장이 가능해야 하므로 짧게(6h), SWING 은 현행(24h) 유지. prior 값(문헌·트레이딩
-# 상식 기반·env 튜너블·shadow 실측 보정 대상 — 하드코딩 아님, 원칙 G). 미상/None style → _DEFAULT 폴백.
+# ── TTL 축 = **거래일**(STR-16, 2026-09-15) ──────────────────────────────────────────────────────
+# 진입 트리거 대기 수명. ``STRATEGY.md`` §4: "큐 TTL = 5 거래일". 종전에는 달력시간(SWING 120h)이라
+# 금요일 적재분이 주말 이틀을 수명으로 까먹었고(실 대기 3세션), 연휴가 끼면 한 세션도 못 보고 만료했다.
+# 이제 거래일 캘린더(``stockbot.markets.kr.calendar.kr_calendar``)로 세고, 시각(HH:MM)은 적재 시각을
+# 그대로 보존한다 — "N 거래일 뒤 같은 시각".
+# STR-3(2026-09-15): ``DAY`` 1 거래일 행은 단타 폐기와 함께 삭제됐다(``STRATEGY.md`` §4).
+# ``ACCUMULATE``(``STRATEGY.md`` §4·§7-2 재평가 90일) = 모아가기 지평의 재심사 주기.
+# SWING 값은 env ``SCENARIO_TTL_TRADING_DAYS`` 로 튜너블(미설정 = 이 표의 5).
+_TTL_TRADING_DAYS_BY_STYLE: dict[str, int] = {"SWING": 5, "ACCUMULATE": 90}
+_DEFAULT_TTL_TRADING_DAYS = 1
+# 캘린더 **미상**(XKRX 패키지 부재·범위 밖) 폴백은 같은 일수의 **달력일**이다(아래 _compute_expires).
+# 달력시간(시간 축) TTL 은 STR-16 에서 폐기됐다 — 구 env ``SCENARIO_TTL_HOURS`` 는 무효 노브라 판독도
+# 삭제했다(설정해도 안 먹는 노브를 남기지 않는다).
+# style-aware 쿨다운 창(시간) = ABORTED/EXPIRED 후 재적재 차단. prior 값(문헌·트레이딩 상식 기반·
+# env 튜너블·shadow 실측 보정 대상 — 하드코딩 아님, 원칙 G). 미상/None style → _DEFAULT 폴백.
 # 구 env 키 SCENARIO_COOLDOWN_HOURS(=_DEFAULT) 는 SWING 신 키 미설정 시 SWING 폴백(하위호환).
-_COOLDOWN_HOURS_BY_STYLE: dict[str, float] = {"DAY": 6.0, "SWING": 24.0}
+# STR-3: DAY 6h 행 삭제(단타 폐기).
+_COOLDOWN_HOURS_BY_STYLE: dict[str, float] = {"SWING": 24.0}
 _DEFAULT_COOLDOWN_HOURS = 24.0
 # APPROACH 대역 폴백(zone 좌표 부재 시 entry1 상대 대역). env 로 조정.
 _DEFAULT_APPROACH_PCT = 0.01
@@ -320,7 +334,7 @@ class ScenarioRecord:
     # W2-3(2026-09-05) **지평 1축**: 이 값은 셋업(primary playbook)의 ``resolve_horizon`` 파생이지
     # 후보 union style 의 복사가 아니다(scenario_intake 단일 스탬프 지점). TTL·쿨다운·슬리브·목표
     # 정책이 전부 이 한 축에서 나온다.
-    style: str | None = None             # DAY | SWING (지평 1축 — TTL·쿨다운 라우팅)
+    style: str | None = None             # ∈ STYLES (지평 1축 — TTL·쿨다운 라우팅)
     # 지평 파생 슬리브(``strategy_spec.resolve_sleeve``·∈ SLEEVES). CORE 는 원장 편입 경로 전용이라
     # 여기 절대 오지 않는다. 구 레코드(필드 부재) = None(미상 — 소비자가 style 로 폴백).
     sleeve: str | None = None
@@ -340,6 +354,12 @@ class ScenarioRecord:
     scenario_id: str = ""                # 영속 키(enqueue 시 부여)
     created_at: str = ""                 # ISO(enqueue 시 부여)
     expires_at: str = ""                 # ISO TTL(enqueue 시 산정 — C6)
+    # STR-16(2026-09-15) **진입 거래일**(``YYYY-MM-DD`` KST). ``record_fire(leg1)`` = 발주 커밋
+    # 시점에 1회 각인되고 그 뒤 불변이다(leg2·피라미딩이 덮어쓰지 않는다 — 보유 거래일의 기준점은
+    # 최초 진입이다). 소비자 = 포지션 관리층의 보유 거래일 수(``ManageContext.trading_days_held``
+    # = ``trading_days_between("KR", entry_trading_date, 오늘)``)·보유 상한(SWING 60 거래일)·
+    # time-stop. None = 아직 미진입(또는 구 레코드 — 미상이지 "오늘 진입"이 아니다).
+    entry_trading_date: str | None = None
     last_transition_at: str = ""
     fired_legs: tuple[str, ...] = ()     # 제출 마커(fire-before-submit) — 존재 = 중복제출 금지
     abort_reason: str | None = None
@@ -367,6 +387,33 @@ class ScenarioRecord:
             target=self.target,
             invalidation=self.invalidation,
         )
+
+    @property
+    def verdict(self) -> str:
+        """STR-6 **사건 기반 판정**(YES/WATCH/DISCARD)의 *상태 축* 투영.
+
+        값 = :class:`~stockbot.scenario.invalidation.ScenarioVerdict` 어휘. 이 property 는 레코드가
+        혼자 아는 사실(상태기계)만 본다:
+
+          DISCARD = ABORTED/EXPIRED(논지 무효화 ABORT · TTL 만료)
+          YES     = TRIGGERED 이상(발주 후보·제출·체결·MANAGED 인계 = 자리 도달)
+          WATCH   = 그 외 pre-position(WATCH/APPROACH/RETEST_ARMED/IN_BAND = 자리 대기)
+
+        ⚠️ **라이브 축은 여기 없다**: 아직 ABORT 로 전이되지 않은 레코드가 이번 틱에 무효화 토큰을
+        발화했는지는 시세가 있어야 알 수 있다. 그 합성은
+        :func:`~stockbot.scenario.invalidation.decide_scenario_verdict` 가 하고(무효화 리포트 +
+        TTL + 등급), 이 property 는 **영속된 사실만**으로 같은 어휘를 낸다 — 둘이 같은 enum 을 쓰므로
+        표면이 두 축을 한 칸에 섞어 보여주지 않는다.
+        """
+        if self.state in (ScenarioState.ABORTED, ScenarioState.EXPIRED):
+            return ScenarioVerdict.DISCARD.value
+        if (
+            self.state is ScenarioState.TRIGGERED
+            or self.state is ScenarioState.MANAGED
+            or self.state in (_SUBMITTED | _IN_POSITION)
+        ):
+            return ScenarioVerdict.YES.value
+        return ScenarioVerdict.WATCH.value
 
     @property
     def plan_coords_drifted(self) -> bool | None:
@@ -534,6 +581,10 @@ class ScenarioRecord:
             "scenario_id": self.scenario_id,
             "created_at": self.created_at,
             "expires_at": self.expires_at,
+            "entry_trading_date": self.entry_trading_date,
+            # STR-6 파생 판정(읽기 전용 투영). ``from_dict`` 은 이 키를 읽지 않는다 — 영속된
+            # verdict 를 되읽으면 상태와 어긋난 stale 판정이 살아난다(항상 상태에서 재계산).
+            "verdict": self.verdict,
             "last_transition_at": self.last_transition_at,
             "fired_legs": list(self.fired_legs),
             "abort_reason": self.abort_reason,
@@ -580,6 +631,9 @@ class ScenarioRecord:
                 scenario_id=str(d.get("scenario_id", "")),
                 created_at=str(d.get("created_at", "")),
                 expires_at=str(d.get("expires_at", "")),
+                # STR-16 하위호환: 필드 없는 구 레코드 → None(미상). 보유 거래일 수를 0 으로
+                # 날조하지 않는다 — 소비자가 미상을 받으면 보유 상한 판정을 포기한다.
+                entry_trading_date=_opt_str(d.get("entry_trading_date")),
                 last_transition_at=str(d.get("last_transition_at", "")),
                 fired_legs=tuple(str(x) for x in d.get("fired_legs", ())),
                 abort_reason=_opt_str(d.get("abort_reason")),
@@ -686,6 +740,11 @@ class ScenarioTransition:
     to_state: ScenarioState
     reason: str | None
     at: str
+    # STR-16: 관리층 인계(``handoff_to_manage``)가 운반하는 **진입 거래일**(``YYYY-MM-DD`` KST).
+    # 소비자(포지션 관리)는 이 값과 오늘 거래일로 보유 거래일 수를 센다
+    # (``kr_calendar.trading_days_between("KR", entry_trading_date, today)``).
+    # 진입 이전 전이(WATCH→EXPIRED 등)는 None — 아직 진입이 없으므로 미상이 아니라 부재다.
+    entry_trading_date: str | None = None
 
 
 BAND_TRANSITION_SCHEMA_VERSION = "band_transition.v1"
@@ -713,7 +772,7 @@ class BandTransitionRecord:
     scenario_id: str
     symbol: str
     playbook: str
-    style: str | None                        # DAY | SWING (쿨다운·TTL 축)
+    style: str | None                        # ∈ STYLES (쿨다운·TTL 축)
     archetype: str                           # Archetype.value
     from_state: str                          # ScenarioState.value (전)
     to_state: str                            # ScenarioState.value (후)
@@ -832,6 +891,18 @@ def _env_float(name: str, default: float) -> float:
     except (TypeError, ValueError):
         return default
     return v if (v == v and v > 0.0) else default
+
+
+def _env_int(name: str, default: int) -> int:
+    """양의 정수 env(거래일 수 축). 미설정·비정수·<=0 = default(날조 금지·조용한 0 금지)."""
+    raw = os.getenv(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        v = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return v if v > 0 else default
 
 
 def _in_approach_band(rec: ScenarioRecord, mark: float, approach_pct: float) -> bool:
@@ -1052,8 +1123,8 @@ class ScenarioQueueStore:
         path: str | Path | None = None,
         *,
         lock_path: str | Path | None = None,
-        ttl_hours_by_style: dict[str, float] | None = None,
-        default_ttl_hours: float | None = None,
+        ttl_trading_days_by_style: dict[str, int] | None = None,
+        default_ttl_trading_days: int | None = None,
         cooldown_hours: float | None = None,
         cooldown_hours_by_style: dict[str, float] | None = None,
         approach_pct: float | None = None,
@@ -1062,21 +1133,32 @@ class ScenarioQueueStore:
         self.lock_path = (
             Path(lock_path) if lock_path is not None else self.path.with_suffix(".lock")
         )
-        self._ttl_by_style = dict(ttl_hours_by_style) if ttl_hours_by_style else dict(_TTL_HOURS_BY_STYLE)
-        self._default_ttl_hours = (
-            default_ttl_hours if default_ttl_hours is not None
-            else _env_float("SCENARIO_TTL_HOURS", _DEFAULT_TTL_HOURS)
+        # STR-16: TTL 축은 **거래일 하나**다. env ``SCENARIO_TTL_TRADING_DAYS`` 는 SWING 행에 걸린다
+        # (구 코드는 이 env 를 style 미상 폴백에만 실어, 유일한 실 style 인 SWING 에 닿지 않는
+        # 무효 노브였다). 명시 주입(``ttl_trading_days_by_style``)이 있으면 그 표를 그대로 쓴다.
+        self._ttl_days_by_style = (
+            dict(ttl_trading_days_by_style) if ttl_trading_days_by_style
+            else {
+                **_TTL_TRADING_DAYS_BY_STYLE,
+                "SWING": _env_int(
+                    "SCENARIO_TTL_TRADING_DAYS", _TTL_TRADING_DAYS_BY_STYLE["SWING"]
+                ),
+            }
         )
+        self._default_ttl_days = (
+            default_ttl_trading_days if default_ttl_trading_days is not None
+            else _DEFAULT_TTL_TRADING_DAYS
+        )
+        self._ttl_calendar_warned = False
         # B-3: style-aware 쿨다운. 미상/None style 폴백 = _default_cooldown_hours(구 SCENARIO_COOLDOWN_HOURS
         # /주입 cooldown_hours). SWING 신 키 미설정 시 이 구 키로 폴백(하위호환) → 기존 SCENARIO_COOLDOWN_HOURS
-        # 설정자는 SWING·기본 창이 종전대로 유지되고, DAY 만 짧은 창(6h)으로 분리된다.
+        # 설정자는 SWING·기본 창이 종전대로 유지된다.
         self._default_cooldown_hours = (
             cooldown_hours if cooldown_hours is not None
             else _env_float("SCENARIO_COOLDOWN_HOURS", _DEFAULT_COOLDOWN_HOURS)
         )
         self._cooldown_by_style = (
             dict(cooldown_hours_by_style) if cooldown_hours_by_style else {
-                "DAY": _env_float("SCENARIO_COOLDOWN_HOURS_DAY", _COOLDOWN_HOURS_BY_STYLE["DAY"]),
                 "SWING": _env_float("SCENARIO_COOLDOWN_HOURS_SWING", self._default_cooldown_hours),
             }
         )
@@ -1240,8 +1322,8 @@ class ScenarioQueueStore:
 
         앵커를 **같이 영속**하는 이유: 구 ``_fresh_evidence_bypasses_cooldown`` 은 시작 시각을
         ``until - _cooldown_hours_for(incoming.style)`` 로 역산했는데, 이때 쓰이는 style 은 각인한
-        레코드가 아니라 **재적재를 시도하는 레코드**의 것이다. DAY(6h)/SWING(24h) 이 섞이면 기준선이
-        최대 18h 어긋나 쿨다운이 무력화되거나(SWING 이 DAY 각인을 지나침) 새 증거를 부당하게 막는다.
+        레코드가 아니라 **재적재를 시도하는 레코드**의 것이다. 서로 다른 창 길이가 섞이면 기준선이
+        어긋나 쿨다운이 무력화되거나 새 증거를 부당하게 막는다.
         env 값을 중간에 바꿔도 같은 드리프트가 난다. 실제 각인 시각을 적어두면 역산 자체가 사라진다.
         """
         until = self._cooldown_until_for(rec, new_state=new_state, now=now)
@@ -1257,8 +1339,30 @@ class ScenarioQueueStore:
         return until
 
     def _compute_expires(self, created: datetime, style: str | None) -> str:
-        hours = self._ttl_by_style.get((style or "").upper(), self._default_ttl_hours)
-        return (created + timedelta(hours=hours)).isoformat()
+        """TTL 만료 시각 = 적재 거래일 + N **거래일**, 시각(HH:MM)은 적재 시각 그대로 (STR-16).
+
+        거래일 판정은 KR 거래일 캘린더(``kr_calendar``) — 이 큐는 KR 전용이다(US 는
+        ``stockbot.scenario.us_scenario``/``us_shadow_runner`` 가 자기 축을 소유).
+
+        **캘린더 미상 폴백**: ``add_trading_days`` 가 None(XKRX 패키지 부재·범위 밖)이면 같은 일수의
+        **달력일** TTL 로 내려간다(항상 거래일 TTL 이하 = 보수 방향). 그때 ``scenario_ttl_calendar_
+        unavailable`` 를 1회 warn 한다 — 조용히 강등하지 않는다(원칙 D).
+        """
+        key = (style or "").upper()
+        days = self._ttl_days_by_style.get(key, self._default_ttl_days)
+        created_kst = created.astimezone(_KST)
+        target = add_trading_days(KR_MARKET, created_kst.date().isoformat(), int(days))
+        if target is None:
+            if not self._ttl_calendar_warned:
+                self._ttl_calendar_warned = True
+                log.warning(
+                    "scenario_ttl_calendar_unavailable",
+                    extra={"style": key or "UNKNOWN", "ttl_trading_days": days,
+                           "fallback": "calendar_days"},
+                )
+            return (created + timedelta(days=int(days))).isoformat()
+        span = (date.fromisoformat(target) - created_kst.date()).days
+        return (created + timedelta(days=span)).isoformat()
 
     def _cooldown_hours_for(self, style: str | None) -> float:
         """B-3: style 별 쿨다운 창(시간). 미상/None style → _default(구 SCENARIO_COOLDOWN_HOURS 폴백)."""
@@ -1277,8 +1381,8 @@ class ScenarioQueueStore:
 
         기준선(``cooldown_anchor``) = ``_stamp_cooldown`` 이 각인한 **실제 사건 시각**. 각인 없는 구
         레코드만 ``until - _cooldown_hours_for(record.style)`` 로 역산하는데, 이 역산은 각인한 레코드가
-        아니라 **재적재를 시도하는 레코드**의 style 을 쓰므로 DAY(6h)/SWING(24h) 혼재 시 최대 18h
-        어긋난다(그래서 앵커를 영속시켰다). 증거·만료가 파싱 불가면 보수적으로 차단 유지.
+        아니라 **재적재를 시도하는 레코드**의 style 을 쓰므로 style 이 섞이면(주입 map·env 변경 포함)
+        기준선이 어긋난다(그래서 앵커를 영속시켰다). 증거·만료가 파싱 불가면 보수적으로 차단 유지.
         """
         evidence_at = _record_evidence_at(record)
         until = _parse_iso(cooldown_until)
@@ -1931,9 +2035,14 @@ class ScenarioQueueStore:
                     )
                 new_state = ScenarioState.SUBMITTED_LEG2
             _require_transition(rec.state, new_state)
+            # STR-16: 진입 거래일은 **최초 발주 커밋(leg1)** 에 1회만 각인한다. leg2/3 사다리는
+            # 같은 포지션의 추가 진입이라 보유 거래일의 기준점을 옮기지 않는다(이미 값이 있으면 보존).
+            entry_td = rec.entry_trading_date
+            if leg == LEG1 and entry_td is None:
+                entry_td = now.astimezone(_KST).date().isoformat()
             rec2 = replace(
                 rec, state=new_state, fired_legs=(*rec.fired_legs, leg),
-                last_transition_at=now.isoformat(),
+                last_transition_at=now.isoformat(), entry_trading_date=entry_td,
             )
             data.records[idx] = rec2
             # submit-marker-first: fired_legs+SUBMITTED 상태를 발주 전에 디스크에 커밋.
@@ -1992,6 +2101,8 @@ class ScenarioQueueStore:
                 scenario_id=rec.scenario_id, symbol=rec.symbol,
                 from_state=rec.state, to_state=ScenarioState.MANAGED,
                 reason="handoff", at=now.isoformat(),
+                # STR-16: 관리층이 보유 거래일 수를 세는 기준점. leg1 발주 커밋에서 각인된 값.
+                entry_trading_date=rec.entry_trading_date,
             )
 
     def void_orphan_entry(
@@ -2692,8 +2803,9 @@ def _retest_advance(
 ) -> tuple[ScenarioState | None, str | None]:
     """C1c 리테스트 래치 1-pass(순수) — 전진할 (상태, provenance) 반환(전진 없으면 (None, None)).
 
-    gate = **swing 돌파만**(``archetype==BREAKOUT ∧ style=="SWING"``) — 단타(DAY)는 EOD flatten 이라
-    익일 리테스트가 부재. ``entry1`` = 돌파 트리거 = **역할반전 레벨**(돌파 시 저항→리테스트 시 지지). (WATCH|
+    gate = **swing 돌파만**(``archetype==BREAKOUT ∧ style=="SWING"``) — 리테스트 래치는 익일 이후
+    세션을 전제하므로 다른 지평(ACCUMULATE·미상)은 대상이 아니다.
+    ``entry1`` = 돌파 트리거 = **역할반전 레벨**(돌파 시 저항→리테스트 시 지지). (WATCH|
     APPROACH) ∧ 종가 돌파 → RETEST_ARMED · RETEST_ARMED ∧ 되돌림 홀드 → TRIGGERED · RETEST_ARMED ∧ **종가확정
     하방 무효화 → ABORTED**(A-4). TRIGGERED provenance = 분봉 확정(``minute_confirmed``) vs 세션 근사
     (``intraday_approx``·W1-C6). ``bars`` None(배선 미주입) = 세션 스칼라만 = 기존 거동 byte-identical.

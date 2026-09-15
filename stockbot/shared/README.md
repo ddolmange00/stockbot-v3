@@ -24,7 +24,7 @@
 
 | 파일 | 진입 | 소비자(실측) |
 |---|---|---|
-| `risk_sizer.py` | `RiskSizer` · `SizingParams` · `classify_market_cap_tier` | `app`, `entry`, `position`, `markets`, `learning` |
+| `risk_sizer.py` | `RiskSizer` · `SizingParams` · `classify_market_cap_tier` · `final_size_multiplier` · `SizeMultInputs` · `SizeMultParams` · `plan_rr_ratio` | `app`, `entry`, `position`, `markets`, `learning` |
 | `risk_metrics.py` | `value_at_risk` · `conditional_value_at_risk` · `max_drawdown` | `risk`, `learning`, `surface` |
 | `slippage.py` | `size_aware_slippage_bps` · `compute_liquidity_cap` | `app`, `entry`, `execution`, `risk`, `scenario` |
 | `trade_attribution.py` | `compute_mfe_mae` · `compute_trade_efficiency` | `app`, `execution`, `learning` |

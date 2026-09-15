@@ -22,11 +22,8 @@ from stockbot.strategies.engine_registry import ENGINE_REGISTRY
 from stockbot.strategies.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
 
 # ── HEAD literal snapshots (frozen behavior — a change to any must be a deliberate catalog edit) ──
+# STR-3(2026-09-15): 단타 4행(S01·S02·S03d·S05) 삭제 후 스윙 7행.
 _HEAD_PLAYBOOK_ORDER: tuple[str, ...] = (
-    "INTRADAY_ORB",
-    "INTRADAY_VWAP_RECLAIM",
-    "INTRADAY_PULLBACK_RETEST",
-    "INTRADAY_MOMENTUM_CHASE",
     "SWING_BREAKOUT",
     "SWING_PULLBACK_BUY",
     "VALUE_PULLBACK_BUY",  # S09 CRR 하락추세 저점매수 (ranker-granted, 2026-07-08)
@@ -39,7 +36,6 @@ _HEAD_RANKER_GRANTED: frozenset[str] = frozenset({"EVENT_CONTINUATION", "VALUE_P
 # HEAD engine-emitted playbook VOCABULARY (union of every EngineSpec.emits_playbooks).
 _HEAD_ENGINE_EMITTED: frozenset[str] = frozenset({
     "SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL",
-    "INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM", "INTRADAY_MOMENTUM_CHASE", "INTRADAY_PULLBACK_RETEST",
     "WYCKOFF_SPRING",  # S10(배치2): wyckoff_spring_engine DETECTED grant(표준 경로)
 })
 
@@ -179,25 +175,9 @@ def test_grant_trigger_map_covers_exactly_reconstructable_playbooks() -> None:
         assert tags, f"reconstructable playbook {pb} has no trigger tags"
 
 
-def test_intraday_trigger_tags_match_emit_constants() -> None:
-    """Cross-check: the intraday grant-trigger tags declared in the catalog are byte-identical to
-    the NAMED constants the emit code (enrich/intraday.py) stamps — so a rename in the emit code
-    fails this test loud (drift guard for the named-constant subset)."""
-    from stockbot.shared.contracts.strategy_catalog import derive_grant_trigger_map
-    from stockbot.strategies.signals.enrich.intraday import (
-        TAG_INTRADAY_MOMENTUM_CHASE,
-        TAG_INTRADAY_ORB_RANGE,
-        TAG_INTRADAY_PULLBACK_RETEST,
-        TAG_INTRADAY_VWAP_RECLAIM,
-    )
-
-    tmap = derive_grant_trigger_map()
-    assert tmap["INTRADAY_ORB"] == (TAG_INTRADAY_ORB_RANGE,)
-    assert tmap["INTRADAY_VWAP_RECLAIM"] == (TAG_INTRADAY_VWAP_RECLAIM,)
-    assert tmap["INTRADAY_MOMENTUM_CHASE"] == (TAG_INTRADAY_MOMENTUM_CHASE,)
-    assert tmap["INTRADAY_PULLBACK_RETEST"] == (TAG_INTRADAY_PULLBACK_RETEST,)
-
-
+# STR-3(2026-09-15): 단타 4행 삭제로 ``derive_grant_trigger_map`` 에 INTRADAY_* grant 태그가
+# 없어졌다 — 구 교차검증 테스트(emit 상수 ↔ 카탈로그 태그)는 그 행과 함께 삭제됐다. 남은 행의
+# 태그 교차검증은 아래 MPL 상수 테스트와 reconstructable/unreconstructable 파티션 테스트가 덮는다.
 def test_swing_pullback_trigger_tags_include_mpl_constants() -> None:
     """Cross-check (SL5 후속): SWING_PULLBACK_BUY 의 grant-trigger 집합이 momentum_pullback 의 NAMED
     상수 MPL_T1/T2_DETECTED 를 byte-identical 로 담는다(급등일-되돌림 얕은 눌림 T1/T2 = 표준 grant 경로).

@@ -10,9 +10,9 @@ flow_V2/strategy/README.md §4 매트릭스 (D3-2·D3-3). owner 지시("일률 �
   · 랭커가 후보의 스캔 전략으로 이 매트릭스를 lookup 해 ``allowed_playbooks`` 부여 + ``entry_strategy``(2차
     라벨)를 채운다(candidate_ranker._merge_specialist_votes·derive_entry_strategy_v0 대체).
 
-매트릭스 행 키 = 스캔 전략(1차 라벨 어휘): ① playbook 名(11 — grant SSOT·identity 부여) ② SCREENER_*
-cohort(15 — provenance·부여 0, 밑에 깔린 엔진 태그가 실 부여) ③ candidate_type coarse(8 — fallback·부여 0).
-소스 34개 중 충돌 키(INTRADAY_ORB·SWING_BREAKOUT)가 dedup 되어 SCAN_ENTRY_MATRIX 총 32행.
+매트릭스 행 키 = 스캔 전략(1차 라벨 어휘): ① playbook 名(grant SSOT·identity 부여) ② SCREENER_*
+cohort(provenance·부여 0, 밑에 깔린 엔진 태그가 실 부여) ③ candidate_type coarse(fallback·부여 0).
+동명 충돌 키(SWING_BREAKOUT)는 playbook 행이 겸한다(dedup).
 행 값 = MatrixRow{entry_strategy(2차 라벨)·granted_playbooks} (+ trigger_intent 힌트는 entry_strategy
 파생·표시 전용).
 
@@ -26,7 +26,7 @@ stamp 승계·reconstruction byte-identical).
 
 **W2-S6(2026-07-17·via-negativa 삭제·§3-J): 죽은 provenance 사본 3필드 ``stop_source``·
 ``fallback_archetype``·``level_tf`` 를 MatrixRow 에서 제거**했다. 이 값들은 런타임 소비자 0(표시-only)
-이었고 거동 SSOT 는 별도다 — ①진입-TF 구조 스탑 = ``strategy_spec.eod_flatten`` + ``trade_plan.resolve_structure_stop_floor``
+이었고 거동 SSOT 는 별도다 — ①구조 스탑 = ``strategy_spec.stop_source`` + ``trade_plan.resolve_structure_stop_floor``
 (``intraday_swing_low`` 우선·S-U2) ②실 스탑/archetype = ``StrategySpec.stop_source``·``StrategySpec.archetype``
 (strategy_spec 직독) ③SCREENER-언더레이 archetype 정합 = candidate_writer 의 entry_strategy 재유도
 (S5·select_primary_playbook). 사본을 남겨두면 미래에 이 값을 읽어 거동을 바꿀 때 SSOT 와 이원화될 위험이
@@ -59,8 +59,6 @@ from stockbot.strategies.labels import (
 )
 from stockbot.strategies.ranking.screeners import (
     SCREENER_52W_HIGH_LEADER,
-    SCREENER_CLOSE_BET_WHIPLASH,
-    SCREENER_DAY_SCALP_VOLATILITY,
     SCREENER_EARNINGS_SURPRISE_DRIFT,
     SCREENER_LIMIT_UP_IMMINENT,
     SCREENER_MEGA_MULTIDAY,
@@ -128,12 +126,9 @@ class MatrixRow:
 
 # candidate_type(coarse 분류) → 대표 playbook. candidate_type 은 fallback provenance 라 진입권한을 부여하지
 # 않으나(granted=()), 2차 라벨은 대표 전략에서 파생한다(창작 금지·원칙 A). CANDIDATE_TYPE_ORDER
-# ↔ PLAYBOOK_ORDER homolog(candidate_schema 주석)에 정합. INTRADAY_ORB·SWING_BREAKOUT 은 playbook 키와
+# ↔ PLAYBOOK_ORDER homolog(candidate_schema 주석)에 정합. SWING_BREAKOUT 은 playbook 키와
 # 동명 충돌 → playbook 행이 그 키를 겸한다(아래 build 에서 skip; 부여는 reconstruction 전용이라 무해).
 _CANDIDATE_TYPE_REPRESENTATIVE: dict[str, str] = {
-    "INTRADAY_ORB": "INTRADAY_ORB",
-    "INTRADAY_VWAP": "INTRADAY_VWAP_RECLAIM",
-    "INTRADAY_MOMENTUM": "INTRADAY_MOMENTUM_CHASE",
     "SWING_BREAKOUT": "SWING_BREAKOUT",
     "SWING_PULLBACK": "SWING_PULLBACK_BUY",
     "SWING_TREND": "SWING_TREND_FOLLOW",
@@ -156,14 +151,10 @@ _SCREENER_SEED: dict[str, str] = {
     # REVERSAL_CONFIRM_WAIT 행) 경유 — donsan "통발만" 보다 문헌근거 우위 채택. SCREENER 행이라 granted=()
     # (provenance) — 부여는 밑 엔진 태그 reconstruction 뿐(확대 0).
     SCREENER_PULLBACK_MOMENTUM_LEADER: EntryStrategyLabel.SUPPORT_WAIT.value,
-    # A1~A3(alpha_loop): 테마 대장주·상한가 임박 = 모멘텀 추종(돌파 대기·SEPA/MEGA 계열 동형) → BREAKOUT_WAIT.
-    # 단타 변동성(DAY_SCALP)은 즉시 진입 성격(B-1 LOOSE 트랙) → entry_strategy=IMMEDIATE(실재 라벨).
+    # 테마 대장주·상한가 임박 = 모멘텀 추종(돌파 대기·SEPA/MEGA 계열 동형) → BREAKOUT_WAIT.
+    # STR-3(2026-09-15): 단타 2행(DAY_SCALP_VOLATILITY·CLOSE_BET_WHIPLASH)은 검색식과 함께 삭제됐다.
     SCREENER_THEME_LEADER: EntryStrategyLabel.BREAKOUT_WAIT.value,
     SCREENER_LIMIT_UP_IMMINENT: EntryStrategyLabel.BREAKOUT_WAIT.value,
-    SCREENER_DAY_SCALP_VOLATILITY: EntryStrategyLabel.IMMEDIATE.value,
-    # B3(alpha_loop): 종가배팅 Whiplash = 종가 단일가 매수·익일 시가 청산 → entry_strategy=IMMEDIATE
-    # (DAY_SCALP 과 동일 "대기 없는 즉시 진입" 판단).
-    SCREENER_CLOSE_BET_WHIPLASH: EntryStrategyLabel.IMMEDIATE.value,
     # 배치2(2026-07-12): 커버리지 갭 4축. 수급 매집·PEAD = 완만 지속 축이라 눌림 대기(SUPPORT_WAIT —
     # 기관 매집은 지지 형성이 본질·PEAD 드리프트는 수 주 지속이라 추격보다 눌림 유리 [Grimes 얕은 되돌림
     # 정성 prior와 정합]). 스퀴즈·신고가·섹터로테이션 = 모멘텀 추종 축이라 돌파 대기(BREAKOUT_WAIT —
@@ -187,17 +178,16 @@ def _playbook_row(pb: str) -> MatrixRow:
 
 def _build_matrix() -> dict[str, MatrixRow]:
     matrix: dict[str, MatrixRow] = {}
-    # ① playbook 행(11 — grant SSOT·identity). PLAYBOOK_ORDER canonical 순.
+    # ① playbook 행(grant SSOT·identity). PLAYBOOK_ORDER canonical 순.
     for pb in PLAYBOOK_ORDER:
         matrix[pb] = _playbook_row(pb)
-    # ② SCREENER_* cohort 행(15 — provenance·부여 0). 시드값(research §2). (구 "5"는 A1~A3 초기
-    #    시절 잔재 주석 — _SCREENER_SEED 는 15개, 상단 docstring §13 및 런타임 덤프와 정합.)
+    # ② SCREENER_* cohort 행(provenance·부여 0). 시드값(research §2) — 행 수는 SCREENER_TAGS 와 동수.
     for tag, entry in _SCREENER_SEED.items():
         matrix[tag] = MatrixRow(entry_strategy=entry, granted_playbooks=())
-    # ③ candidate_type coarse 행(대표 playbook 파생·부여 0). 동명 충돌 키(INTRADAY_ORB·SWING_BREAKOUT)는
+    # ③ candidate_type coarse 행(대표 playbook 파생·부여 0). 동명 충돌 키(SWING_BREAKOUT)는
     #    playbook 행이 겸하므로 skip(부여는 reconstruction 전용 → candidate_type 경로로는 부여 안 됨).
     for ct, rep in _CANDIDATE_TYPE_REPRESENTATIVE.items():
-        if ct in matrix:  # playbook 키와 동명(INTRADAY_ORB·SWING_BREAKOUT)
+        if ct in matrix:  # playbook 키와 동명(SWING_BREAKOUT)
             continue
         matrix[ct] = MatrixRow(
             entry_strategy=matrix[rep].entry_strategy, granted_playbooks=(),
@@ -388,8 +378,8 @@ def resolve_entry_strategy(scan_strategy: str | None) -> str | None:
 
 
 # ── 스캔 라벨 ↔ 부착 playbook 정합 판정(W2-3, 2026-09-05 · 매트릭스 SSOT 단독) ────────────────────
-# 9/4 KR 큐 실측: ``scan_strategy="INTRADAY_ORB"`` 인데 primary playbook 이 ``SWING_BREAKOUT`` 인
-# 시나리오가 19건 있었다(그 반대 조합도 존재). 이런 어긋남을 **새 테이블로 재판정하지 않는다** —
+# 9/4 KR 큐 실측: 1차 스캔 라벨과 실제 부착 playbook 이 어긋난 시나리오가 19건 있었다.
+# 이런 어긋남을 **새 테이블로 재판정하지 않는다** —
 # 어느 스캔 라벨이 어느 진입권한을 부여하는지의 SSOT 는 이미 ``SCAN_ENTRY_MATRIX`` 이므로 여기서
 # 그 행만 읽어 4분류한다(원칙 H 분기표 · 이원화 0).
 #: playbook 행이 그 playbook 을 실제로 부여함 = 1차 라벨과 부착 셋업이 같은 축.

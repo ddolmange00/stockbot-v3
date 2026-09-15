@@ -59,7 +59,7 @@ def _execution_stop(c: dict, scenario_stop: float) -> float:
 
     실행(order_loop/observe_loop)은 ``resolve_stop_source_level``(단타=intraday_swing_low 우선·S-U2) →
     ``size_long`` structure buffer(floor - 0.4·ATR·min-floor entry-1·ATR)로 stop 을 놓는데, 하네스가
-    scenario_stop(daily-scale·-22~43%)을 직독하면 eod_flatten 코호트를 오모델(F2). atr_at_scan(ATR stamp)·
+    scenario_stop(daily-scale·-22~43%)을 직독하면 코호트를 오모델(F2). atr_at_scan(ATR stamp)·
     scenario_entry·playbook 이 있으면 structure branch 를 재현하고, 없거나 structure floor 부재(tier-ATR
     폴백 경로)면 scenario_stop 으로 정직 폴백(구파일 하위호환·재현 범위 밖 명시)."""
     atr = c.get("atr_at_scan")

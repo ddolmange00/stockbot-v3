@@ -97,7 +97,7 @@ def _fill_ev(trade_id: str, qty: int, price: float, fill_id: str, ts: str, **leg
 
 def test_summarize_leg_firing_zero_for_plain_fills():
     from stockbot.learning.exit_attribution.closed_trade_builder import build_closed_trades
-    events = [_entry_ev("t1", "INTRADAY_ORB"),
+    events = [_entry_ev("t1", "SWING_BREAKOUT"),
               _fill_ev("t1", 10, 10000.0, "f1", "2026-06-29T00:01:00Z"),
               _closed_ev("t1", 1.0)]
     lf = summarize_leg_firing(build_closed_trades(events))
@@ -107,7 +107,7 @@ def test_summarize_leg_firing_zero_for_plain_fills():
 
 def test_report_leg_firing_counts_pyramid_and_ladder():
     events = [
-        _entry_ev("t1", "INTRADAY_ORB"),
+        _entry_ev("t1", "SWING_BREAKOUT"),
         _fill_ev("t1", 10, 10000.0, "f1", "2026-06-29T00:01:00Z"),                    # 진입 leg1(메타 없음)
         _fill_ev("t1", 8, 9800.0, "f2", "2026-06-29T00:30:00Z", tranche_id=2),        # 2차진입 ladder add
         _fill_ev("t1", 6, 10500.0, "f3", "2026-06-29T01:00:00Z",
@@ -137,7 +137,7 @@ def test_read_missing_file_returns_empty(tmp_path: Path):
 def test_read_round_trip_writer_to_reader(tmp_path: Path):
     # 학습루프 물리 경로: writer → 파일 → reader → TradeEvent[] (sink E2E 동형).
     writer = TradeJournalWriter(tmp_path)
-    evs = _closed_trade_events("t1", "INTRADAY_ORB", 2.0)
+    evs = _closed_trade_events("t1", "SWING_BREAKOUT", 2.0)
     for ev in evs:
         assert writer.emit(ev) is True
     events, malformed = read_trade_events(tmp_path / TRADE_EVENTS_LOG)
@@ -148,7 +148,7 @@ def test_read_round_trip_writer_to_reader(tmp_path: Path):
 
 def test_read_malformed_event_skipped_and_counted(tmp_path: Path):
     path = tmp_path / TRADE_EVENTS_LOG
-    good = _entry_ev("t1", "INTRADAY_ORB")
+    good = _entry_ev("t1", "SWING_BREAKOUT")
     lines = [
         json.dumps(good.to_dict()),
         json.dumps({"event_id": "x", "trade_id": "t2", "ts": "z"}),  # event_type 결손 → from_dict raise
@@ -193,26 +193,26 @@ def test_report_empty_events_has_meta_and_zero_summary():
 
 def test_report_aggregates_two_setups():
     events = (
-        _closed_trade_events("a1", "INTRADAY_ORB", 2.0)
-        + _closed_trade_events("a2", "INTRADAY_ORB", -1.0)
-        + _closed_trade_events("b1", "SWING_BREAKOUT", -1.0)
+        _closed_trade_events("a1", "SWING_BREAKOUT", 2.0)
+        + _closed_trade_events("a2", "SWING_BREAKOUT", -1.0)
+        + _closed_trade_events("b1", "EVENT_CONTINUATION", -1.0)
     )
     rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
     by = {c["setup_archetype"]: c for c in rep["cohorts"]}
-    assert by["INTRADAY_ORB"]["n"] == 2
-    assert by["INTRADAY_ORB"]["expectancy_r"] == pytest.approx(0.5)
-    assert by["SWING_BREAKOUT"]["n"] == 1
+    assert by["SWING_BREAKOUT"]["n"] == 2
+    assert by["SWING_BREAKOUT"]["expectancy_r"] == pytest.approx(0.5)
+    assert by["EVENT_CONTINUATION"]["n"] == 1
     assert rep["summary"]["total_trades"] == 3
     assert rep["summary"]["closed_trades"] == 3
     assert rep["summary"]["open_trades"] == 0
     assert rep["summary"]["eligible_trades"] == 3
     assert rep["summary"]["cohort_count"] == 2
-    # 랭킹: shrunk expectancy 내림차순 → INTRADAY_ORB(+0.5) > SWING_BREAKOUT(-1.0).
-    assert [c["setup_archetype"] for c in rep["cohorts"]] == ["INTRADAY_ORB", "SWING_BREAKOUT"]
+    # 랭킹: shrunk expectancy 내림차순 → SWING_BREAKOUT(+0.5) > EVENT_CONTINUATION(-1.0).
+    assert [c["setup_archetype"] for c in rep["cohorts"]] == ["SWING_BREAKOUT", "EVENT_CONTINUATION"]
 
 
 def test_report_open_trade_excluded_from_cohorts_but_counted():
-    events = [_entry_ev("open1", "INTRADAY_ORB")]  # ENTRY 만, TRADE_CLOSED 없음 → OPEN
+    events = [_entry_ev("open1", "SWING_BREAKOUT")]  # ENTRY 만, TRADE_CLOSED 없음 → OPEN
     rep = build_cohort_report(events, **_META)
     assert rep["cohorts"] == []
     assert rep["summary"]["total_trades"] == 1
@@ -223,7 +223,7 @@ def test_report_open_trade_excluded_from_cohorts_but_counted():
 
 def test_report_closed_without_realized_r_not_eligible():
     # CLOSED 이나 realized_r 결손(pnl None) → cohort 입력 자격 0(setup_archetype 있어도).
-    events = [_entry_ev("c1", "INTRADAY_ORB"), _closed_ev("c1", None)]
+    events = [_entry_ev("c1", "SWING_BREAKOUT"), _closed_ev("c1", None)]
     rep = build_cohort_report(events, **_META)
     assert rep["cohorts"] == []
     assert rep["summary"]["closed_trades"] == 1
@@ -239,7 +239,7 @@ def test_report_none_setup_excluded():
 
 
 def test_report_deterministic():
-    events = _closed_trade_events("a1", "INTRADAY_ORB", 1.5)
+    events = _closed_trade_events("a1", "SWING_BREAKOUT", 1.5)
     r1 = build_cohort_report(events, run_id="rid", git_sha="abc1234", **_META)
     r2 = build_cohort_report(events, run_id="rid", git_sha="abc1234", **_META)
     assert r1 == r2
@@ -248,16 +248,16 @@ def test_report_deterministic():
 def test_report_shrinkage_k_passthrough():
     # k=0 → shrunk == mean. k>0 → 소표본을 global mean 으로 수축(다름).
     events = (
-        _closed_trade_events("a1", "INTRADAY_ORB", 3.0)
-        + _closed_trade_events("b1", "SWING_BREAKOUT", -3.0)
+        _closed_trade_events("a1", "SWING_BREAKOUT", 3.0)
+        + _closed_trade_events("b1", "EVENT_CONTINUATION", -3.0)
     )
     r0 = build_cohort_report(events, shrinkage_k=0.0, **_META)
     rk = build_cohort_report(events, shrinkage_k=10.0, **_META)
     by0 = {c["setup_archetype"]: c for c in r0["cohorts"]}
     byk = {c["setup_archetype"]: c for c in rk["cohorts"]}
-    assert by0["INTRADAY_ORB"]["expectancy_r_shrunk"] == pytest.approx(3.0)
+    assert by0["SWING_BREAKOUT"]["expectancy_r_shrunk"] == pytest.approx(3.0)
     # global mean = 0 → shrunk pulls toward 0.
-    assert byk["INTRADAY_ORB"]["expectancy_r_shrunk"] == pytest.approx(3.0 / 11.0)
+    assert byk["SWING_BREAKOUT"]["expectancy_r_shrunk"] == pytest.approx(3.0 / 11.0)
     assert rk["shrinkage_k"] == 10.0
 
 
@@ -274,7 +274,7 @@ def _entry_ev_strat(
     *,
     strategy_id: str | None,
     market_regime: str | None = None,
-    setup: str | None = "INTRADAY_ORB",
+    setup: str | None = "SWING_BREAKOUT",
     ts: str = "2026-06-29T00:00:00Z",
     llm_selection: dict[str, object] | None = None,
     policy_trial_id: str | None = None,
@@ -321,28 +321,28 @@ def _strat_trade(
 
 
 def test_situation_cohort_derived_from_strategy_id():
-    # situation 은 진입 stamped strategy_id → 레지스트리 파생(S01_orb=breakout_retest·S05=impulse).
+    # situation 은 진입 stamped strategy_id → 레지스트리 파생(S04=breakout_retest·S06=trend_continuation).
     events = (
-        _strat_trade("a1", 2.0, strategy_id="S01_orb")
-        + _strat_trade("a2", -1.0, strategy_id="S01_orb")
-        + _strat_trade("b1", 1.0, strategy_id="S05_momentum_chase")
+        _strat_trade("a1", 2.0, strategy_id="S04_swing_breakout")
+        + _strat_trade("a2", -1.0, strategy_id="S04_swing_breakout")
+        + _strat_trade("b1", 1.0, strategy_id="S06_trend_follow")
     )
     rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
     by = {c["setup_archetype"]: c for c in rep["situation_cohorts"]}
-    assert set(by) == {"breakout_retest", "impulse"}
+    assert set(by) == {"breakout_retest", "trend_continuation"}
     assert by["breakout_retest"]["n"] == 2
     assert by["breakout_retest"]["expectancy_r"] == pytest.approx(0.5)
     assert by["breakout_retest"]["win_rate"] == pytest.approx(0.5)
-    assert by["impulse"]["n"] == 1
+    assert by["trend_continuation"]["n"] == 1
 
 
 def test_situation_honest_skip_when_no_strategy_id():
     # 구 레코드: strategy_id 부재 → situation 축 제외(빈손·honest-skip). setup 축은 정상(무영향).
-    events = _closed_trade_events("n1", "INTRADAY_ORB", 2.0)
+    events = _closed_trade_events("n1", "SWING_BREAKOUT", 2.0)
     rep = build_cohort_report(events, **_META)
     assert rep["situation_cohorts"] == []
     assert rep["situation_regime_cohorts"] == []
-    assert rep["cohorts"][0]["setup_archetype"] == "INTRADAY_ORB"
+    assert rep["cohorts"][0]["setup_archetype"] == "SWING_BREAKOUT"
 
 
 def test_situation_unregistered_strategy_id_skipped():
@@ -354,8 +354,8 @@ def test_situation_unregistered_strategy_id_skipped():
 
 def test_regime_side_cohort_populated():
     events = (
-        _strat_trade("a1", 2.0, strategy_id="S01_orb", market_regime="risk_on")
-        + _strat_trade("a2", -1.0, strategy_id="S01_orb", market_regime="risk_on")
+        _strat_trade("a1", 2.0, strategy_id="S04_swing_breakout", market_regime="risk_on")
+        + _strat_trade("a2", -1.0, strategy_id="S04_swing_breakout", market_regime="risk_on")
     )
     rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
     by = {c["setup_archetype"]: c for c in rep["regime_side_cohorts"]}
@@ -365,7 +365,7 @@ def test_regime_side_cohort_populated():
 
 def test_regime_axes_honest_skip_without_market_regime():
     # market_regime 미스탬프(현 생산자 실태) → regime 축 코호트 전부 빈손. situation 축은 채워짐.
-    events = _strat_trade("a1", 2.0, strategy_id="S01_orb")
+    events = _strat_trade("a1", 2.0, strategy_id="S04_swing_breakout")
     rep = build_cohort_report(events, **_META)
     assert rep["regime_side_cohorts"] == []
     assert rep["situation_regime_cohorts"] == []
@@ -373,39 +373,39 @@ def test_regime_axes_honest_skip_without_market_regime():
 
 
 def test_situation_regime_combined_key():
-    events = _strat_trade("a1", 1.5, strategy_id="S05_momentum_chase", market_regime="risk_off")
+    events = _strat_trade("a1", 1.5, strategy_id="S06_trend_follow", market_regime="risk_off")
     rep = build_cohort_report(events, **_META)
     keys = [c["setup_archetype"] for c in rep["situation_regime_cohorts"]]
-    assert keys == ["situation=impulse|regime=risk_off"]
+    assert keys == ["situation=trend_continuation|regime=risk_off"]
 
 
 def test_sparse_cell_annotation_below_and_at_min():
     # 한 situation 에 하한(10)건 → sufficient; 다른 situation 1건 → insufficient + 노트.
     events: list[TradeEvent] = []
     for i in range(SITUATION_COHORT_MIN_N):
-        events += _strat_trade(f"big{i}", 0.5, strategy_id="S01_orb")  # breakout_retest x10
-    events += _strat_trade("small1", -0.3, strategy_id="S05_momentum_chase")  # impulse x1
+        events += _strat_trade(f"big{i}", 0.5, strategy_id="S04_swing_breakout")  # breakout_retest x10
+    events += _strat_trade("small1", -0.3, strategy_id="S06_trend_follow")  # trend_continuation x1
     rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
     by = {c["setup_archetype"]: c for c in rep["situation_cohorts"]}
     assert by["breakout_retest"]["n"] == SITUATION_COHORT_MIN_N
     assert by["breakout_retest"]["sample_insufficient"] is False
     assert by["breakout_retest"]["sample_note"] is None
-    assert by["impulse"]["n"] == 1
-    assert by["impulse"]["sample_insufficient"] is True
-    assert "표본 부족" in by["impulse"]["sample_note"]
+    assert by["trend_continuation"]["n"] == 1
+    assert by["trend_continuation"]["sample_insufficient"] is True
+    assert "표본 부족" in by["trend_continuation"]["sample_note"]
 
 
 def test_situation_axes_do_not_mutate_existing_cohorts():
     # additive: 층화 축 추가가 setup/grade/strategy 배열을 변경하지 않는다(byte-parity) + wrapper 미적용.
     events = (
-        _strat_trade("a1", 2.0, strategy_id="S01_orb", market_regime="risk_on")
-        + _strat_trade("b1", -1.0, strategy_id="S04_swing_breakout", market_regime="risk_on")
+        _strat_trade("a1", 2.0, strategy_id="S04_swing_breakout", market_regime="risk_on")
+        + _strat_trade("b1", -1.0, strategy_id="S06_trend_follow", market_regime="risk_on")
     )
     rep = build_cohort_report(events, shrinkage_k=0.0, **_META)
-    assert {c["setup_archetype"] for c in rep["cohorts"]} == {"INTRADAY_ORB"}
+    assert {c["setup_archetype"] for c in rep["cohorts"]} == {"SWING_BREAKOUT"}
     assert {c["setup_archetype"] for c in rep["strategy_cohorts"]} == {
-        "S01_orb",
         "S04_swing_breakout",
+        "S06_trend_follow",
     }
     # 기존 배열 dict 엔 신규 sparse 필드가 새지 않는다(wrapper 는 층화 축에만).
     assert "sample_insufficient" not in rep["cohorts"][0]
@@ -432,7 +432,7 @@ def test_llm_selected_cohort_is_attributed_by_exact_model_prompt_and_facts():
     }
     events = [
         _entry_ev_strat(
-            "llm1", strategy_id="S01_orb", llm_selection=lineage,
+            "llm1", strategy_id="S04_swing_breakout", llm_selection=lineage,
             policy_trial_id="trial-a",
         ),
         _closed_ev("llm1", 1.25),
@@ -469,7 +469,7 @@ def test_deterministic_operation_raises_no_llm_warnings_and_splits_selection_pol
         "universe_fingerprint": "shadow-universe-0",
     }
     only_current = [
-        _entry_ev_strat("d1", strategy_id="S01_orb", llm_selection=current),
+        _entry_ev_strat("d1", strategy_id="S04_swing_breakout", llm_selection=current),
         _closed_ev("d1", 1.0),
     ]
 
@@ -482,8 +482,9 @@ def test_deterministic_operation_raises_no_llm_warnings_and_splits_selection_pol
     ]
 
     mixed = build_cohort_report(
-        only_current + [
-            _entry_ev_strat("f1", strategy_id="S01_orb", llm_selection=legacy),
+        [
+            *only_current,
+            _entry_ev_strat("f1", strategy_id="S04_swing_breakout", llm_selection=legacy),
             _closed_ev("f1", -1.0),
         ],
         shrinkage_k=0.0,
@@ -504,7 +505,7 @@ def test_cohort_report_warns_when_multiple_policy_trials_are_mixed():
     events: list[TradeEvent] = []
     for trade_id, trial in (("a", "trial-a"), ("b", "trial-b")):
         events += [
-            _entry_ev_strat(trade_id, strategy_id="S01_orb", policy_trial_id=trial),
+            _entry_ev_strat(trade_id, strategy_id="S04_swing_breakout", policy_trial_id=trial),
             _closed_ev(trade_id, 0.5),
         ]
 
@@ -533,7 +534,7 @@ def test_script_writes_report_for_counterfactual(tmp_path: Path):
     log_dir = log_root / "counterfactual"
     log_dir.mkdir(parents=True)
     writer = TradeJournalWriter(log_dir)
-    for ev in _closed_trade_events("a1", "INTRADAY_ORB", 2.0):
+    for ev in _closed_trade_events("a1", "SWING_BREAKOUT", 2.0):
         writer.emit(ev)
 
     rc = mod.main([
@@ -548,7 +549,7 @@ def test_script_writes_report_for_counterfactual(tmp_path: Path):
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["mode"] == "counterfactual"
     assert report["summary"]["eligible_trades"] == 1
-    assert report["cohorts"][0]["setup_archetype"] == "INTRADAY_ORB"
+    assert report["cohorts"][0]["setup_archetype"] == "SWING_BREAKOUT"
 
 
 def test_script_reads_comparison_arm_when_operational_journal_is_empty(tmp_path: Path):
@@ -558,7 +559,7 @@ def test_script_reads_comparison_arm_when_operational_journal_is_empty(tmp_path:
     arm_dir = shadow_comparison_book_dir(log_dir, "DETERMINISTIC_BASELINE")
     writer = TradeJournalWriter(arm_dir)
     writer.emit(_entry_ev_strat(
-        "baseline-only", strategy_id="S01_orb",
+        "baseline-only", strategy_id="S04_swing_breakout",
         llm_selection={"cohort": "DETERMINISTIC_BASELINE"},
     ))
     writer.emit(_closed_ev("baseline-only", 1.0))

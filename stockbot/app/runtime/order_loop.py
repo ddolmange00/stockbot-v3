@@ -140,14 +140,16 @@ from stockbot.entry.activation.models import ActivationContext
 from stockbot.entry.assembly.position_factory import build_position
 from stockbot.entry.assembly.signals_assembler import assemble_signals
 from stockbot.entry.conviction import (
-    ContextMultParams,
     ConvictionParams,
-    context_multipliers,
     grade_entry,
-    load_context_mult_params,
     load_conviction_params,
 )
-from stockbot.entry.entry_decider import EntryDecider, TriggerIntent
+from stockbot.entry.entry_decider import (
+    STARTER_CAPPED_BY,
+    TRIGGERING_INTENTS,
+    EntryDecider,
+    TriggerIntent,
+)
 from stockbot.entry.loose_entry import (
     LooseEntryParams,
     apply_loose_entry,
@@ -211,11 +213,6 @@ from stockbot.position.anticipatory_exit import (
     evaluate_anticipatory_exit,
     load_anticipatory_params,
 )
-from stockbot.position.eod_flatten import (
-    EodFlattenParams,
-    eod_flatten_due,
-    parse_eod_flatten_params,
-)
 from stockbot.position.keys import make_position_key, symbol_of_key
 from stockbot.position.ladder_forecast_gate import (
     evaluate_ladder_forecast,
@@ -251,6 +248,7 @@ from stockbot.position.position_store import (
     build_rehydrate_plan,
 )
 from stockbot.position.stop_manager import pyramid_new_stop
+from stockbot.position.time_stop import resolve_trading_days_held
 from stockbot.risk.entry_freeze_gate import (
     GateAction,
     GateDecision,
@@ -283,7 +281,10 @@ from stockbot.risk.trading_arm import (
     arm_for_minutes,
     read_trading_arm,
 )
-from stockbot.scenario.invalidation import evaluate_candidate_invalidation
+from stockbot.scenario.invalidation import (
+    decide_scenario_verdict,
+    evaluate_candidate_invalidation,
+)
 from stockbot.scenario.scenario_matcher import (
     UnsupportedScenarioSetup,
     project_candidate_for_playbook,
@@ -294,7 +295,7 @@ from stockbot.scenario.trade_plan import (
     build_ladder_plan,
     build_retest_ladder_plan,
     place_dynamic_ladder,
-    resolve_structure_stop_floor,
+    resolve_plan_stop_floor,
 )
 from stockbot.shared.contracts.candidate_schema import CandidateItem
 from stockbot.shared.contracts.entry_decision_schema import (
@@ -327,11 +328,16 @@ from stockbot.shared.quant.risk_sizer import (
     ADV_BASIS_UNAVAILABLE,
     AdvEstimate,
     RiskSizer,
+    SizeMultInputs,
+    SizeMultParams,
     SizingParams,
     SizingResult,
     average_daily_turnover,
     classify_market_cap_tier,
+    final_size_multiplier,
+    load_size_mult_params,
     load_sizing_params,
+    plan_rr_ratio,
 )
 from stockbot.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from stockbot.shared.utils.log_partition import append_dated_jsonl
@@ -346,13 +352,13 @@ from stockbot.shared.utils.time_utils import (
     is_kr_continuous_session,
     is_kr_manage_session,
     market_trading_date,
+    parse_iso_or_none,
     utc_now,
     utc_now_iso,
 )
 from stockbot.strategies.signals.enrich.news import TAG_NEWS_VELOCITY
 from stockbot.strategies.strategy_spec import (
     eligible_setup_playbooks,
-    eod_flatten_enabled,
     parse_disabled_strategies,
     resolve_strategy,
     select_primary_playbook,
@@ -369,7 +375,7 @@ log = get_logger(__name__)
 # are None = "signal absent" — a soft penalty fires only on a REAL adverse reading, never on absence
 # (honest-absent; absence-as-penalty was the pre-P0 constant bias). RSI is now wired at entry (I5,
 # 2026-07-14: get_rsi producer, order_loop:1511 manage 와 동일) → RSI_OVERBOUGHT soft_code 기록 +
-# context_multipliers overheat_mult 사이징. The book stays
+# final_size_multiplier overheat_mult 사이징. The book stays
 # conservative where it must (absent/crossed book -> spread_too_wide hard block below).
 # Tier is no longer a constant (audit 2026-06-10 M4: "large" 고정이
 # 소형주 스톱 과소·수량 ~2배) — it is derived per candidate from the contract's market_cap_krw
@@ -645,7 +651,7 @@ def build_order_runtime(
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
     loose_entry_params: LooseEntryParams | None = None,
-    context_mult_params: ContextMultParams | None = None,
+    size_mult_params: SizeMultParams | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
     official_turnover_lookup: Callable[[str, str], float] | None = None,
@@ -678,7 +684,7 @@ def build_order_runtime(
         disabled_strategies=disabled_strategies,  # P1(flow/13 S00): 전략 격리 스위치(진입만 veto)
         conviction_params=conviction_params,  # P2: graded conviction(등급→risk_multiplier) env
         loose_entry_params=loose_entry_params,
-        context_mult_params=context_mult_params,  # P3: 컨텍스트 소프트 배수 env
+        size_mult_params=size_mult_params,  # P3: 컨텍스트 소프트 배수 env
         entry_confirm_params=entry_confirm_params,  # S0D X-A: 발화 틱 확인 게이트 env
         watcher_params=watcher_params,  # S0D X-2: watcher chase R:R·상한가 NEAR env
         official_turnover_lookup=official_turnover_lookup,  # L1-2: ADV 분모 공식 거래대금 seam
@@ -790,6 +796,12 @@ def build_order_runtime(
     )
 
 
+def _intent_trading_date(intent: OpenBuyIntent) -> str | None:
+    """STR-16: open BUY intent 의 제출 KR 거래일(``YYYY-MM-DD``). 파싱 불가 = None(미상)."""
+    submitted_at = parse_iso_or_none(intent.created_at_utc)
+    return market_trading_date("KR", submitted_at) if submitted_at is not None else None
+
+
 def _recover_position_from_intent(
     intent: OpenBuyIntent, holding: Holding
 ) -> Position | None:
@@ -811,7 +823,7 @@ def _recover_position_from_intent(
     if not math.isfinite(fill_price) or fill_price <= 0 or qty <= 0 or stop >= fill_price:
         return None
     try:
-        from stockbot.strategies.strategy_spec import entry_style_label
+        from stockbot.strategies.strategy_spec import resolve_horizon, resolve_strategy_id
 
         return Position(
             run_id=intent.run_id,
@@ -826,7 +838,14 @@ def _recover_position_from_intent(
             state=PositionState.INITIAL_RISK,
             strategy_id=intent.strategy_id,  # P4: 재입양 포지션도 전략별 manage 유지(S2-2)
             structure_lo=intent.structure_lo,  # S0D-D1: 선제 손절 레벨 보존(crash-window rebuild)
-            style_at_entry=entry_style_label(intent.strategy_id),  # #20
+            style_at_entry=(
+                resolve_horizon(spec=resolve_strategy_id(intent.strategy_id))
+                if intent.strategy_id else None
+            ),
+            # STR-16: 재입양(크래시 윈도우 복구) 포지션의 진입 거래일 = 그 BUY intent 를 **제출한**
+            # 거래일(``created_at_utc`` → KR 거래일). 복구 시점(오늘) 날짜를 쓰면 크래시가 보유 지평을
+            # 리셋해 60거래일 상한이 영원히 안 걸린다. 파싱 불가 = None(미상·상한 미발화).
+            entry_trading_date=_intent_trading_date(intent),
             orb_low=intent.orb_low,  # P-RS-day-b
             orb_high=intent.orb_high,
             journal_trade_id=intent.order_id,
@@ -1833,8 +1852,17 @@ def _manage_position(
                 extra={"symbol": position.symbol, "source": "order"},
             )
             _live_swing_low = None
+        # STR-16 보유 상한 입력: **시장이 연 거래일** 수. bars_held(봇이 실제로 본 세션)와 다른 축 —
+        # 러너가 며칠 못 돌면 bars_held 는 멈추지만 지평은 계속 소모된다. 산식은 shadow 와 단일 소스
+        # (``resolve_trading_days_held``). now 미주입(단일틱 테스트)·진입 거래일 미스탬프·캘린더 미상
+        # = None = 상한 미발화(honest-absent).
+        _tdays_held = resolve_trading_days_held(
+            position.entry_trading_date,
+            market_trading_date("KR", now) if now is not None else None,
+        )
         _ctx = ManageContext(
             last_price=snapshot.price, data_ok=not _stale, bars_held=bars_held,
+            trading_days_held=_tdays_held,  # STR-16 보유 상한(거래일)
             rvol=_fc_rvol, rsi=_fc_rsi, regime_state=_fc_regime,
             vwap=snapshot.vwap, day_high=snapshot.day_high, day_low=snapshot.day_low,
             # M-U6: 직전 틱 anticipatory streak → forecast 급감(하드 청산 경로와 병행).
@@ -1947,14 +1975,26 @@ def _manage_position(
     # 갱신하지 않는다(add 없는 HOLD 동형 — 다음 priced 틱이 재평가). pyramid_adds None(구 호출부/테스트) =
     # 구 no-op(제안 로그만·제출 없음).
     if result.action is PositionAction.ADD:
-        if pyramid_adds is not None and result.add_qty >= 1:
+        if pyramid_adds is None:
+            # STR-4: 구 단일 "unwired" 로그를 두 원인으로 분리한다(프로덕션 결함과 테스트 호출을 같은
+            # 라벨로 덮어 "배선됐나"를 원장에서 셀 수 없었다). 여기 = ADD 싱크 미배선 호출부
+            # (단일틱 테스트·직접 호출) — run_order_loop PROTECT 페이즈는 항상 배선한다.
+            log.warning(
+                "pyramid_add_sink_unwired",
+                extra={
+                    "symbol": position.symbol, "add_qty": result.add_qty,
+                    "proposed_new_stop": result.new_stop_loss, "reason": result.reason,
+                },
+            )
+        elif result.add_qty >= 1:
             pyramid_adds[position.symbol] = PyramidAddIntent(
                 symbol=position.symbol, add_qty=result.add_qty, price=snapshot.price,
                 strategy_id=position.strategy_id,  # 공존 B: ADD 대상 setup(복합키 축)
             )
         else:
-            log.info(
-                "pyramid_add_unwired",
+            # decider 는 max(1, floor(...)) 로 >=1 을 보장한다 — 여기 도달 = 계약 위반(fail-loud 로그).
+            log.warning(
+                "pyramid_add_qty_below_one",
                 extra={
                     "symbol": position.symbol, "add_qty": result.add_qty,
                     "proposed_new_stop": result.new_stop_loss, "reason": result.reason,
@@ -1963,43 +2003,6 @@ def _manage_position(
         return eval_row, None
 
     # #20 스타일+전략 승격: style→SWING(EOD 면제) + 동족 스윙 strategy_id(manage 프로파일).
-    # strategy_id 변경 시 복합키 rekey(구 키 제거·충돌 시 strategy 유지·style-only).
-    if result.action is PositionAction.PROMOTE_TO_SWING:
-        new_style = result.new_style or "SWING"
-        old_key = _position_key(position)
-        new_sid = result.new_strategy_id
-        if (
-            new_sid is not None
-            and new_sid != position.strategy_id
-        ):
-            candidate_key = make_position_key(position.symbol, new_sid)
-            if candidate_key in managed and candidate_key != old_key:
-                new_sid = None  # identity collision → style-only
-        promoted = replace(
-            position,
-            current_stop=result.new_stop_loss,
-            qty_open=result.new_qty_open,
-            high_water_price=result.new_high_water,
-            state=result.new_state,
-            style_at_entry=new_style,
-            strategy_id=(new_sid if new_sid is not None else position.strategy_id),
-        )
-        new_key = _position_key(promoted)
-        if new_key != old_key:
-            managed.pop(old_key, None)
-        managed[new_key] = promoted
-        log.info(
-            "promote_to_swing",
-            extra={
-                "symbol": position.symbol,
-                "from_style": position.style_at_entry,
-                "to_style": new_style,
-                "from_strategy_id": position.strategy_id,
-                "to_strategy_id": promoted.strategy_id,
-            },
-        )
-        return eval_row, None
-
     # P-RS 재시나리오: target/structure 상향 + 선택적 strategy 재매핑(재진입 0).
     if result.action is PositionAction.RESCENARIO:
         new_tgt = result.new_target_at_entry
@@ -2813,6 +2816,7 @@ def _build_position_on_fill(
     managed: dict[str, Position],
     ledger: LoopLedger,
     *,
+    trading_date: str = "",
     alert: Callable[[str], None] | None = None,
 ) -> tuple[FillBuildRow, ...]:
     """Build or GROW managed Positions from entry BUY fills (C3 S6b, deferred-fill).
@@ -2942,7 +2946,14 @@ def _build_position_on_fill(
             continue
         position = result.position
         assert position is not None
-        position = replace(position, journal_trade_id=record.order_id)
+        # STR-16: 진입 거래일 각인(보유 상한 기준점). ``build_position``(entry/assembly)은 거래일을
+        # 모르므로 체결을 적용하는 이 지점이 유일한 스탬프 자리다 — 이 틱의 KR 거래일(= _tick_sync
+        # ``trading_date``, 추가 clock read 0). 이후 grow/add 는 replace 로 이 값을 보존한다.
+        position = replace(
+            position,
+            journal_trade_id=record.order_id,
+            entry_trading_date=(trading_date or None),
+        )
         # 최종 저장 = (symbol, strategy_id) 복합키. order ownership(entry_order_symbol)은 order_id→symbol
         # 이미 정밀하므로 symbol 유지(저장 키만 복합).
         managed[_position_key(position)] = position
@@ -3323,7 +3334,7 @@ def _avg_turnover_krw(rt: OrderRuntime, symbol: str) -> AdvEstimate:
 
 # shadow 눌림 사다리 대상 playbook 집합(observe_loop._LADDER_PLAYBOOKS 와 동일 SSOT — 두 곳이
 # 어긋나면 라우팅 발산). shadow 는 observe_loop 상수를 쓰고 live 는 여기서 같은 값을 핀한다.
-_LADDER_PLAYBOOKS = ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY")
+_LADDER_PLAYBOOKS = ("SWING_PULLBACK_BUY",)
 
 
 @dataclass(frozen=True)
@@ -3359,7 +3370,6 @@ def _build_ladder_for_candidate(
     ladder_params: LadderParams,
     dynamic_placement_enabled: bool,
     open_risk_krw: float = 0.0,
-    cumulative_drawdown_pct: float = 0.0,
 ) -> LadderBuild | None:
     """사다리 대상 후보의 2-leg 계획을 조립한다(shadow ``consider_plan_entry``/``consider_breakout_retest_plan``
     의 **좌표·budget·불변식 동형** — 같은 순수 함수 ``build_ladder_plan``/``build_retest_ladder_plan``/
@@ -3397,7 +3407,6 @@ def _build_ladder_for_candidate(
         base_notional_krw=0.0,  # 사다리 notional 은 build_tranche_plan 의 max_position_pct 가 별도 강제
         equity_krw=account_equity,
         open_risk_krw=open_risk_krw,
-        drawdown_pct_magnitude=cumulative_drawdown_pct,
         portfolio_risk_budget_pct=rt.risk_engine.params.portfolio_heat_limit_pct,
     )
     if _alloc_cap.cap_risk_krw <= 0.0:
@@ -3797,7 +3806,9 @@ def _evaluate_and_submit_entry(
     daily_pnl_pct: float,
     data_quality_status: str,
     trading_date: str,
-    cumulative_drawdown_pct: float = 0.0,
+    # 누적 DD(%, 양수). **None = 미상**(equity 미신뢰·peak 부재) — 그때 사이징 dd 곱수는 중립이고
+    # (shadow ``ShadowBook.cumulative_drawdown_pct`` 와 같은 규약) 차단기 축만 inert 0.0 으로 읽는다.
+    cumulative_drawdown_pct: float | None = None,
     gross_exposure_krw: float = 0.0,
     open_risk_krw: float = 0.0,  # R2-b: committed portfolio open-risk (Σ managed qty_open*per_share_risk)
     equity_source_stale: bool = False,
@@ -4101,7 +4112,7 @@ def _evaluate_and_submit_entry(
         and candidate_is_breakout(candidate)
         and _bo_trigger is not None
     )
-    # 안 B(board별 레짐): 후보 소속 보드로 kospi/kosdaq 레짐 선택(순수 선택자·아래 사이징 ctx_mults 와 동일
+    # 안 B(board별 레짐): 후보 소속 보드로 kospi/kosdaq 레짐 선택(순수 선택자·아래 사이징 배수와 동일
     # 값 재사용·측정 스탬프). board=KOSDAQ AND kosdaq feed 값 존재 → kosdaq, 그 외 → kospi 폴백(byte-identical).
     _regime_used = select_board_regime_state(
         candidate.board, kospi_state=kospi_regime_state, kosdaq_state=kosdaq_regime_state,
@@ -4154,9 +4165,8 @@ def _evaluate_and_submit_entry(
                 atr=_atr, account_equity=account_equity, trading_date=trading_date,
                 run_id=runtime.run_id, ladder_params=ladder_params or LadderParams(),
                 dynamic_placement_enabled=dynamic_placement_enabled,
-                # C3: allocator 예산 입력(R2-b grow 집계·drawdown %) — 사다리 budget cap.
+                # C3: allocator 예산 입력(R2-b grow 집계) — 사다리 budget cap(heat 예산 축만).
                 open_risk_krw=open_risk_krw,
-                cumulative_drawdown_pct=cumulative_drawdown_pct,
             )
             if build is not None:
                 # S5-4 fire-after-risk: fire_gate 는 _submit_ladder_leg1 내부 risk 통과 후 호출
@@ -4233,7 +4243,7 @@ def _evaluate_and_submit_entry(
     # P2 graded conviction: 위 watcher 직후 1회 계산(C1b 게이트 입력) 재사용 — entry_px 와 _grade_px 는
     # 동형 유도(PULLBACK_LIMIT=tick-내림·IMMEDIATE=관측가)라 값 동일(이원화 0). 여기 도달한 IMMEDIATE 는
     # 게이트 통과분(grade A)뿐이다.
-    # F2 sleeve-aware primary(§9.2): 한 틱 내 3회 소비(ctx_mults·구조스톱·strategy_id 스탬프) → 1회 계산 재사용.
+    # F2 sleeve-aware primary(§9.2): 한 틱 내 3회 소비(최종배수·구조스톱·strategy_id 스탬프) → 1회 계산 재사용.
     # 공존 B: primary_override 지정 시 그 setup 의 playbook 으로(전략/context/구조스톱을 이 setup 축으로 해석).
     _primary_pb = (
         primary_override if primary_override is not None
@@ -4243,32 +4253,42 @@ def _evaluate_and_submit_entry(
     # symbol 축 폴백(decision.strategy_id None 은 아래 entry_reject_no_strategy 가 별도 차단).
     _entry_spec = resolve_strategy(_primary_pb) if _primary_pb else None
     _entry_strategy_id = _entry_spec.strategy_id if _entry_spec is not None else None
-    # P3: 컨텍스트 소프트 곱셈 체인 — grade x vol-targeting x 레짐x전략, clamp(레짐 축은 여기만).
-    # 안 B: 레짐은 위에서 산출한 board-routed 값(_regime_used) 주입(observe _dry_run_entry parity·conviction
-    # 은 board 무지 — context_multipliers 규약 무변경). eval_row 스탬프와 사이징이 같은 레짐 값 사용(발산 0).
-    # I5(2026-07-14): 진입 tick RSI 를 과열 사이징 배수(overheat_mult)로 소비 — 과매수 진입 축소
-    # (확신도x과열도·"추격 작게"). get_rsi producer 는 manage 서 이미 소비(order_loop:1511)·진입만 미배선
-    # 이던 갭 해소(구 주석 "no live RSI producer" = stale). None(피드 미배선/부족)=1.0(honest-absent).
+    # STR-14 단일 최종배수 함수(`STRATEGY.md` §5-3) — 사이징 곱셈은 risk_sizer 한 곳에서만 일어난다.
+    # 안 B: 레짐은 위에서 산출한 board-routed 값(_regime_used) 주입(observe _dry_run_entry parity) —
+    # eval_row 스탬프와 사이징이 같은 레짐 값을 쓴다(발산 0).
+    # I5(2026-07-14): 진입 tick RSI = 과열 사이징 배수(overheat_mult·과매수 진입 축소).
+    # rr 축 = 계획 좌표 R:R(사이저 stop 은 사이징 결과라 순환 — 계획 좌표가 사이징 前 유일 소스).
+    # dd 축 = 이 틱의 live 누적 DD(%, peak 대비 양수). market_band(§1 KR:US 밴드)·loss_streak(§8 5연패)
+    # 은 **생산자 미배선** → None(중립·honest-absent·부재를 벌점으로 날조하지 않는다).
     _entry_rsi = rt.indicators.get_rsi(symbol)
-    ctx_mults = context_multipliers(
-        conviction,
-        playbook=_primary_pb,
-        kospi_regime_state=_regime_used,
-        realized_vol_annual_pct=kospi_realized_vol_pct,
-        rsi_14=_entry_rsi,
-        params=rt.observe.context_mult_params,
+    _size_mult, _size_mult_breakdown = final_size_multiplier(
+        SizeMultInputs(
+            grade_mult=conviction.risk_multiplier,
+            archetype=_entry_spec.archetype if _entry_spec is not None else None,
+            regime_state=_regime_used,
+            realized_vol_annual_pct=kospi_realized_vol_pct,
+            rsi_14=_entry_rsi,
+            rr_ratio=plan_rr_ratio(
+                candidate.scenario_entry, candidate.scenario_stop, candidate.scenario_target
+            ),
+            cumulative_drawdown_pct=cumulative_drawdown_pct,
+        ),
+        params=rt.observe.size_mult_params,
     )
     # S0D-D0(flow/13, 2026-07-03): 전략 stop_source(예: S01=orb_low)가 있으면 구조 스톱 배치.
     # structure 와 support_floor 는 상호배타(사이저 계약) — 구조 경로면 support_floor 미전달.
-    # W2-5(2026-09-05): floor SSOT = ``resolve_structure_stop_floor``. 돌파 셋업은 stop_source 가
+    # W2-5(2026-09-05): floor SSOT = ``resolve_plan_stop_floor``. 돌파 셋업은 stop_source 가
     # 트리거 레벨 그 자체라 구조가 ATR 배수로 소거되던 것을 베이스 저점으로 대체한다. 입력은 **계획
     # 좌표**(scenario_entry·atr_at_scan)여야 스캐너 표시 stop 과 실행 stop 이 같은 값이 된다(라이브
     # 체결가를 넘기면 같은 시나리오가 두 값을 갖는다 = W2 감사가 지목한 괴리 형상).
-    _structure_stop, _structure_stop_source = resolve_structure_stop_floor(
+    # STR-6 parity: 계획(build_trade_plan)과 **같은 함수·같은 zone 인자**. watcher 가 운반한 존
+    # 하단을 zone_floor 로 넘겨야 '존 하단과 선언 구조 중 깊은 쪽' 규칙이 집행부에도 적용된다.
+    _structure_stop, _structure_stop_source = resolve_plan_stop_floor(
         resolve_strategy(_primary_pb) if _primary_pb else None,
         candidate.key_levels,
         entry_anchor=candidate.scenario_entry,
         daily_atr=candidate.atr_at_scan,
+        zone_floor=watch.support_floor,
     )
     if _structure_stop_source != FLOOR_SOURCE_DECLARED:
         # 대체 구조가 관여한 경우만 남긴다(채택/폴백 사유 전부) — 조용한 폴백 금지(§3-O②).
@@ -4281,6 +4301,28 @@ def _evaluate_and_submit_entry(
                 "source": _structure_stop_source,
             },
         )
+    # STR-6 측정 2-arm 키: 이 진입의 스톱 floor 가 **어디서 왔나**를 원장(ENTRY_SNAPSHOT.
+    # feature_snapshot.entry_meta)에 각인한다. 로그만 남기면 "선언 구조 스톱 vs 존 하단 스톱"의
+    # 코호트 net-R 을 사후에 나눠 볼 수 없다(계획 값은 candidate.scenario_stop_floor_source).
+    _entry_meta["stop_floor"] = {
+        "source": _structure_stop_source,
+        "floor": _structure_stop,
+        "plan_source": candidate.scenario_stop_floor_source,
+    }
+    # STR-6 라이브 축 판정(observe_loop._dry_run_entry 와 **같은 계약·같은 입력 소스**). 큐 레코드의
+    # ``ScenarioRecord.verdict`` 는 영속 상태만 보는 property 라 "이번 틱에 논지가 깨졌나"를 모른다 —
+    # 그 합성은 시세가 있는 두 집행 루프에서만 가능하다. 원장 각인만 하고 액션은 바꾸지 않는다
+    # (무효화 veto 는 아래 제출 게이트가 이미 집행). 한쪽 루프에만 각인하면 파리티가 깨진다.
+    _verdict, _verdict_reason = decide_scenario_verdict(
+        inval,
+        reached_zone=watch.intent in TRIGGERING_INTENTS,
+        expired=bool(candidate.expires_at) and is_expired(candidate.expires_at, now),
+        grade=conviction.grade,
+    )
+    _entry_meta["scenario_verdict"] = {
+        "verdict": _verdict.value,
+        "reason": _verdict_reason,
+    }
     # M-2/T-2 (alpha C2 · shadow-live 파리티): 진입 시점 일봉 ATR — 사이저 stop 도출과 EntryDecision 스탬프의
     # 단일 소스(shadow ev.atr = obs.indicators.get_atr 와 SAME producer). 한 번 조회해 둘 다에 재사용(발산 0).
     _daily_atr = rt.indicators.get_atr(symbol)
@@ -4291,15 +4333,12 @@ def _evaluate_and_submit_entry(
         atr=_finite_or_zero(_daily_atr),
         account_equity=account_equity,
         tier=tier,
-        risk_multiplier=ctx_mults.final_multiplier,
-        # 지지 zone 진입(L1·L2): watcher가 zone으로 트리거했으면 zone 하단(zone_lo)을 stop floor로
-        # 운반(없으면 None → 순수 ATR stop, byte-동일). PULLBACK_LIMIT만 zone을 운반·IMMEDIATE는 None.
+        risk_multiplier=_size_mult,
+        # 지지 zone 진입(L1·L2): 존 하단은 이제 ``resolve_plan_stop_floor`` 가 선언 구조와 함께
+        # 해석해 ``_structure_stop`` 에 접힌다(계획과 같은 값·같은 0.4 ATR 버퍼). 그 경로가 값을 못
+        # 내는 경우에만 watcher 가 운반한 존 하단이 사이저의 zone floor 로 남는다(상호배타 계약).
         support_floor=None if _structure_stop is not None else watch.support_floor,
         structure_stop=_structure_stop,
-        # W2-S5b(min-floor style wiring): 단타(eod_flatten) 전략은 구조 스톱 min-floor 하한을 0.5ATR
-        # (DAY)로, 스윙은 1.0ATR 로 적용 — 스캐너 표시(trade_plan._finish_plan) 와 실행(사이저) 파리티.
-        # spec 부재(미등록 playbook)=False=SWING 하한(byte-identical). structure 경로에만 영향.
-        eod_flatten=bool(_entry_spec is not None and _entry_spec.eod_flatten),
         # 참여율 clip(수량 축소 · 차단 아님). NaN = ADV 미가용 → 구 동작 그대로.
         avg_daily_turnover_krw=_adv_krw,
     )
@@ -4315,7 +4354,7 @@ def _evaluate_and_submit_entry(
             band_worst=candidate.scenario_entry,
             account_equity=account_equity,
             risk_per_trade_pct=rt.sizer.params.risk_per_trade_pct,
-            risk_multiplier=ctx_mults.final_multiplier,
+            risk_multiplier=_size_mult,
             max_position_pct=rt.sizer.params.max_position_pct,
             # 사이저와 **같은 참여율 상한**을 리스케일 상한에도 건다(유리 체결 상향이 상한을
             # 넘어서지 못하게 — 두 경로가 한 숫자를 공유).
@@ -4354,8 +4393,7 @@ def _evaluate_and_submit_entry(
             base_notional_krw=sizing.notional_krw,
             equity_krw=account_equity,
             open_risk_krw=open_risk_krw,
-            drawdown_pct_magnitude=cumulative_drawdown_pct,
-            portfolio_risk_budget_pct=rt.risk_engine.params.portfolio_heat_limit_pct,
+                portfolio_risk_budget_pct=rt.risk_engine.params.portfolio_heat_limit_pct,
         )
         if _alloc_cap.cap_risk_krw < _realized_risk - 1e-9:
             _scale = (_alloc_cap.cap_risk_krw / _realized_risk
@@ -4431,7 +4469,7 @@ def _evaluate_and_submit_entry(
                     symbol=symbol, submitted=False, action="no_submit",
                     reason="loose_ladder_build_none",
                 )
-            sizing = replace(_loose_build.leg1_sizing, capped_by="loose_first_tranche")
+            sizing = replace(_loose_build.leg1_sizing, capped_by=STARTER_CAPPED_BY)
             _loose_ladder_trigger = _loose_build.trigger
         else:
             leg1 = _loose_plan.legs[0]
@@ -4439,7 +4477,7 @@ def _evaluate_and_submit_entry(
                 sizing, qty=leg1.qty,
                 risk_amount_krw=sizing.per_share_risk * leg1.qty,
                 notional_krw=entry_px * leg1.qty,
-                capped_by="loose_first_tranche",
+                capped_by=STARTER_CAPPED_BY,
             )
     # L1-3(2026-09-07): 유동성 상한 스탬프를 **원장까지** 흘린다. 구 코드는 participation_pct·
     # capped_by 를 로그로만 남겨(risk_sizer_sized) 사후에 "그 세션에 참여율 상한이 몇 번 물었나"를
@@ -4493,7 +4531,10 @@ def _evaluate_and_submit_entry(
                 open_setup_keys=open_setup_keys,
                 account_equity=account_equity,
                 data_quality_status=data_quality_status,
-                cumulative_drawdown_pct=cumulative_drawdown_pct,  # A3 누적 DD circuit-breaker
+                # A3 누적 DD circuit-breaker — 미상은 inert 0.0(진입은 EQUITY_SOURCE_STALE 가 막는다).
+                cumulative_drawdown_pct=(
+                    cumulative_drawdown_pct if cumulative_drawdown_pct is not None else 0.0
+                ),
                 # RG-M2: 이미 커밋된 gross(managed + open BUYs, caller가 same-tick BUY마다 GROW). RiskEngine이
                 # 여기에 proposed notional을 더해 max_gross_exposure_pct와 비교 → 누적 과노출 hard-block.
                 gross_exposure_krw=gross_exposure_krw,
@@ -4565,6 +4606,10 @@ def _evaluate_and_submit_entry(
             ("event_window", _event_window_stamp),
             # L1-3: 실제 적용된 유동성 상한(관측 전용) → ENTRY_SNAPSHOT feature_snapshot.
             ("liquidity", _liquidity_meta if _persisted else None),
+            # STR-14: 최종배수 8축 분해 — "왜 이 크기로 들어갔나"의 사후 측정 입력. **평가행
+            # (eval_row.entry_meta)이 아니라 결정 sink 에만** 각인한다: 평가행에 섞으면 shadow
+            # 평가행(분해는 EntryEvalRow.context_mults 로 흐른다)과 파리티가 깨진다.
+            ("size_multiplier", _size_mult_breakdown if _persisted else None),
         )
         if value is not None
     }
@@ -4592,6 +4637,8 @@ def _evaluate_and_submit_entry(
                     "activation_state": decision.activation_state,
                     "conviction_grade": decision.conviction_grade,
                     "regime_state": _regime_used,
+                    # STR-14: 거절 행에도 최종배수 분해(진입 저널과 같은 구획 이름).
+                    "size_multiplier": _size_mult_breakdown,
                     "loose_entry": _entry_meta["loose_entry"],
                     # DK-8: 거절 결정에도 같은 counterfactual 스탬프(None 이면 build_deny_record 가 드롭
                     # — 없는 사실을 빈 dict 로 채우지 않는다).
@@ -4612,7 +4659,7 @@ def _evaluate_and_submit_entry(
         )
 
     # R1(flow/13 §R): strategy_id 없는 진입 거부 — shadow `_open`(shadow_lifecycle.py
-    # shadow_entry_reject_no_strategy)와 동형 미러. strategy_id 부재 포지션은 eod_flatten·anticipatory·
+    # shadow_entry_reject_no_strategy)와 동형 미러. strategy_id 부재 포지션은 anticipatory·
     # 전략별 manage 어느 청산 정책도 받지 못해 좀비화(스톱 미도달 시 무한 보유·gross/heat 노출 영구
     # 점유). 현재 writer/schema/registry 게이팅으로 실전 도달 불가하나, 라이브 점화 전 defense-in-depth
     # 집행(RiskEngine·kill_switch·decider 무접촉 — 제출 직전 게이트 1블록).
@@ -4851,6 +4898,9 @@ class AssessPhaseResult:
     dd_breached: bool
     equity_stale: bool
     cumulative_drawdown_pct: float
+    #: 위 값이 **실측**인가. False = 미상(equity 미신뢰·peak 부재)이고 그때 위 값은 차단기용 inert 0.0
+    #: 이다 — 사이징 dd 곱수에는 None 을 넘겨 중립으로 둔다(미상을 "고점"으로 굳히지 않는다).
+    cumulative_drawdown_measurable: bool
     holiday_closed: bool
     session_open: bool
 
@@ -5065,7 +5115,9 @@ def _tick_sync(
     # D'. BUILD/GROW POSITIONS ON ENTRY FILL (C3 S6b) — a BUY with ANY filled shares becomes a
     #     managed Position on its FIRST share (synthetic stop armed by F this tick — closing the
     #     partial-fill naked window to one tick) and GROWS as later partials land on the same order.
-    fill_rows = _build_position_on_fill(rt, managed, ledger, alert=alert)
+    fill_rows = _build_position_on_fill(
+        rt, managed, ledger, trading_date=trading_date, alert=alert
+    )
 
     # flow/10: capture the pre-exit position snapshot (frozen dataclasses — cheap dict copy) BEFORE
     # D'' pops closed positions, so the TRADE_CLOSED ClosedOutcome can read the just-closed position's
@@ -5227,7 +5279,6 @@ def _tick_protect(
     alert: Callable[[str], None] | None,
     journal: TradeJournalSink | None = None,
     now: datetime | None = None,
-    eod_params: EodFlattenParams | None = None,
     anticipatory_params: AnticipatoryParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     news_invalidation_params: NewsInvalidationParams | None = None,
@@ -5268,9 +5319,6 @@ def _tick_protect(
     deferred_exit_syms: set[str] = set()
     # M-4 피라미딩: manage() 가 ADD 를 낸 심볼의 intent 캡처(제출은 ADD 페이즈·ASSESS 뒤 게이트 적용).
     pyramid_adds: dict[str, PyramidAddIntent] = {}
-    # S01-Q2b(flow/13): 단타 전략 장마감 강제청산. now(세션 시각) 있고 컷오프(15:19) 이후면 대상 —
-    # manage 디스패치 前 판정(shadow consider_eod 와 동형·연속체결 내 청산). 시각만·1회 계산.
-    _eod_due = now is not None and eod_flatten_due(now, eod_params or EodFlattenParams())
     # 공존 B F-1 방어: news_monitor 는 심볼당 stateful interval-gate라 같은 틱 같은 심볼 2번째 check 는
     # None(no_data)을 준다. 공존 setup 순회가 심볼당 여러 번 check 하면 2번째 setup 은 악재 공시를 못 봐
     # 청산 누락(shadow ③-b 검수 F-1 MAJOR 와 동일 기전). → 틱당 심볼당 1회만 폴하고 assessment 를 캐시해
@@ -5299,27 +5347,7 @@ def _tick_protect(
         has_wb = symbol in working_buy_symbols
         snap = snapshots.get(symbol)
         priced = snap is not None and snap.has_finite_price()
-        # S01-Q2b: EOD 강제청산 — priced ∧ eod 전략 ∧ working SELL/BUY 없음. stale-protection 과 동일
-        # dedup 규약(SELL 중복 금지·BUY 성장 중 SELL 금지). 조건 미달이면 정상 manage/stale 경로로.
-        # R4-a-1: eod_flatten 판정은 L1 함수 위임(불변식 ②·byte-identical — spec 필드 직접 접근 제거).
-        if _eod_due and priced and not has_ws and not has_wb and eod_flatten_enabled(
-            position.strategy_id, style_at_entry=position.style_at_entry,
-        ):
-            ledger.last_price[symbol] = snap.price  # priced 이므로 갱신(stale 카운터 리셋 동형)
-            ledger.staleness[symbol] = 0
-            ledger.alerted_stale.discard(symbol)
-            eval_row = ManageEvalRow(
-                symbol=symbol, action="full_exit", reason="session_forced_flat",
-                would_exit=True, exit_qty=position.qty_open,
-                new_stop_loss=position.current_stop, priced=True,
-            )
-            exit_sub = _submit_market_sell(
-                runtime, rt, position, attributable, sell_qty=position.qty_open,
-                reason="session_forced_flat", action="full_exit", alert=alert,
-            )
-            # 정상 manage 스킵 — 아래 공통 수집 지점으로 낙하(F-2 ordered_symbols 기록·F-3 직접 집합·
-            # 관측 preference 를 EOD 청산도 동일 적용; 기존 continue 는 수집 지점을 우회했었다).
-        elif priced:
+        if priced:
             ledger.last_price[symbol] = snap.price
             ledger.staleness[symbol] = 0
             ledger.blind_since.pop(symbol, None)  # F-6: unpriced 에피소드 종료
@@ -5776,10 +5804,19 @@ def _tick_assess(
     equity_trusted = account_equity > 0 and math.isfinite(account_equity) and not equity_stale
     if equity_trusted:
         ledger.peak_equity_krw = max(ledger.peak_equity_krw, account_equity)
-    cumulative_drawdown_pct = (
+    # 산출 가능성과 값을 분리한다: **미상**(equity 미신뢰·peak 부재)은 "고점에 있다(0%)"가 아니다.
+    # 차단기 축은 종전대로 inert 0.0 을 쓰고(진입은 EQUITY_SOURCE_STALE 가 이미 막는다), **사이징
+    # dd 곱수 축**에는 None 을 넘겨 중립으로 둔다 — 구 코드는 미상을 0.0 으로 내려보내 shadow
+    # (``ShadowBook.cumulative_drawdown_pct`` = 미상 None)와 축이 갈렸고, 원장에서 "고점"과 "미상"이
+    # 같은 숫자로 굳었다(원칙 D).
+    _dd_measurable = ledger.peak_equity_krw > 0 and equity_trusted
+    cumulative_drawdown_pct_opt: float | None = (
         (ledger.peak_equity_krw - account_equity) / ledger.peak_equity_krw * 100.0
-        if ledger.peak_equity_krw > 0 and equity_trusted
-        else 0.0
+        if _dd_measurable
+        else None
+    )
+    cumulative_drawdown_pct = (
+        cumulative_drawdown_pct_opt if cumulative_drawdown_pct_opt is not None else 0.0
     )
     dd_breached = cumulative_drawdown_breached(
         cumulative_drawdown_pct, rt.risk_engine.params.cumulative_drawdown_limit_pct
@@ -5851,6 +5888,7 @@ def _tick_assess(
         dd_breached=dd_breached,  # R2-a: 루프층 auto-kill 입력(assess 내부 2945 판정 재사용)
         equity_stale=equity_stale,
         cumulative_drawdown_pct=cumulative_drawdown_pct,
+        cumulative_drawdown_measurable=_dd_measurable,
         holiday_closed=holiday_closed,
         session_open=session_open,
     )
@@ -5882,6 +5920,8 @@ def _tick_entry(
     data_quality_status: str,
     trading_date: str,
     cumulative_drawdown_pct: float,
+    #: 위 DD 가 실측인가(False = 미상·위 값은 차단기용 inert 0.0) — 사이징 dd 곱수 중립 판정 축.
+    cumulative_drawdown_measurable: bool,
     equity_stale: bool,
     alert: Callable[[str], None] | None,
     kospi_regime_state: str | None = None,
@@ -6061,7 +6101,9 @@ def _tick_entry(
                 daily_pnl_pct=mtm_daily_pnl_pct,
                 data_quality_status=data_quality_status,
                 trading_date=trading_date,
-                cumulative_drawdown_pct=cumulative_drawdown_pct,
+                cumulative_drawdown_pct=(
+                    cumulative_drawdown_pct if cumulative_drawdown_measurable else None
+                ),
                 gross_exposure_krw=gross_krw,
                 open_risk_krw=open_risk_krw,  # R2-b committed open-risk — 같은 틱 제출분으로 성장(루프 하단 grow)
                 # C8: live equity 소싱 실패(live_equity=None) + 양수 fallback이면 신규 진입 PAUSE. 같은
@@ -6321,6 +6363,32 @@ def _tick_pyramid_add(
         if _add_key is None:
             continue  # 방어: 이 심볼의 managed 포지션이 사라짐(pop) — add 불가
         position = managed[_add_key]
+        # STR-4(`STRATEGY.md` §7-1): **피라미딩 커밋 前 미체결 사다리 leg 전량 회수**. 하단 rung
+        # (armed leg2/leg3)의 잔여 리스크와 상단 추가 리스크가 동시에 커밋되면 계획 총 리스크가 1R 을
+        # 넘는다(계획 리스크는 포지션당 단일 원장으로 예약). 회수 대상 = 이 add 가 향하는 **그 setup**
+        # 의 트리거만(같은 심볼 공존 setup 은 자기 1R 예산을 따로 가진다). disarm 은 아래 멱등 마커와
+        # **같은 persist 호출**로 durable 화되므로 "회수 없이 add 만 제출된" 중간 상태가 남지 않는다.
+        # 회수 키: intent 의 strategy_id 가 비었으면(레거시 intent) **대상 포지션의** strategy_id 로
+        # 좁힌다. 둘 다 None 일 때만 symbol 전체 — 그 경우는 공존 setup 자체가 없다(복합키 미배선).
+        # 구 거동은 intent.strategy_id 가 None 이면 같은 심볼의 **타 setup 사다리까지** 회수했다.
+        _reap_strategy_id = (
+            intent.strategy_id if intent.strategy_id is not None else position.strategy_id
+        )
+        _reaped_legs = {
+            k: t for k, t in ledger.ladder_triggers.items()
+            if t.symbol == symbol
+            and (_reap_strategy_id is None or t.strategy_id == _reap_strategy_id)
+        }
+        for _rk in _reaped_legs:
+            del ledger.ladder_triggers[_rk]
+        if _reaped_legs:
+            log.info(
+                "pyramid_arm_ladder_leg_reaped",
+                extra={
+                    "symbol": symbol, "triggers": sorted(_reaped_legs),
+                    "strategy_id": _reap_strategy_id, "add_qty": intent.add_qty,
+                },
+            )
         ledger.pyramid_add_markers[symbol] = PyramidAddMarker(
             symbol=symbol, add_qty=intent.add_qty, price=intent.price,
             expected_pyramid_count=position.pyramid_count + 1,
@@ -6334,6 +6402,9 @@ def _tick_pyramid_add(
                 persist_state()
             except OSError as exc:
                 del ledger.pyramid_add_markers[symbol]  # durable 실패 → 마커 롤백(미제출이라 안전)
+                # 사다리 leg 회수도 같은 롤백 단위다: 브로커 콜이 나가지 않았는데 armed leg 만
+                # 사라지면 계획된 하단 rung 이 조용히 증발한다(비원자적 부분 적용).
+                ledger.ladder_triggers.update(_reaped_legs)
                 log.critical(
                     "pyramid_marker_persist_failed",
                     extra={"symbol": symbol, "error": repr(exc)},
@@ -6889,7 +6960,6 @@ def order_tick(
     now: datetime | None = None,
     ledger: LoopLedger | None = None,
     stale_protection: StaleProtectionParams | None = None,
-    eod_flatten_params: EodFlattenParams | None = None,
     anticipatory_params: AnticipatoryParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     news_invalidation_params: NewsInvalidationParams | None = None,
@@ -6950,7 +7020,6 @@ def order_tick(
     """
     ledger = ledger if ledger is not None else LoopLedger()
     stale_params = stale_protection if stale_protection is not None else StaleProtectionParams()
-    eod_p = eod_flatten_params if eod_flatten_params is not None else EodFlattenParams()
     ant_p = anticipatory_params if anticipatory_params is not None else AnticipatoryParams()
     ladder_p = ladder_params if ladder_params is not None else LadderParams()
     reap_p = reap_params if reap_params is not None else ReapParams()
@@ -7113,7 +7182,19 @@ def order_tick(
         )
         for _fr in fill_rows:
             if _fr.built and not _fr.grown:  # 새 포지션 성립 → 시나리오 관리층 인계
-                entry_ledger.handoff_managed(_fr.symbol, None, now=effective_now)
+                _transition = entry_ledger.handoff_managed(
+                    _fr.symbol, None, now=effective_now
+                )
+                # STR-16: 보유 거래일 기준점 = **leg1 발주 커밋 거래일**(시나리오 원장 각인). 체결이
+                # 발주 다음 거래일에 나면 _build_position_on_fill 이 찍은 체결 거래일은 보유 지평을
+                # 리셋한다 — 시나리오 값이 있으면 그것으로 교정하고, 없으면 체결 거래일을 유지한다.
+                _entry_td = getattr(_transition, "entry_trading_date", None)
+                if _entry_td:
+                    _key = _managed_key_for_symbol(managed, _fr.symbol)
+                    if _key is not None:
+                        managed[_key] = replace(
+                            managed[_key], entry_trading_date=str(_entry_td)
+                        )
 
     # F-2(공존 크로스-페이즈 직렬화): 틱-공유 주문 심볼 집합 — 네 제출 페이즈(protect SELL·pyramid ADD·
     # ladder leg2·entry BUY)가 전부 이 집합에 **기록**하고, BUY 3지점(pyramid/ladder/entry)이 **확인**한다.
@@ -7127,7 +7208,7 @@ def order_tick(
         managed=managed, external=external, held_qty=held_qty,
         working_sell_symbols=working_sell_symbols, working_buy_symbols=working_buy_symbols,
         snapshots=snapshots, ledger=ledger, stale_params=stale_params, alert=alert,
-        journal=journal, now=effective_now, eod_params=eod_p, anticipatory_params=ant_p,
+        journal=journal, now=effective_now, anticipatory_params=ant_p,
         news_monitor=news_monitor, news_invalidation_params=news_invalidation_params,
         ordered_symbols=ordered_symbols,  # F-2: SELL 제출 기록(게이트 아님)
         # 슬라이스 C: 보유 심볼의 스캔 candidate(뉴스 velocity vote/age 직독용). rank 순 첫 후보
@@ -7153,6 +7234,7 @@ def order_tick(
     dd_breached = assess_phase.dd_breached  # R2-a: 루프층 auto-kill 트리거(report 로 전달)
     equity_stale = assess_phase.equity_stale
     cumulative_drawdown_pct = assess_phase.cumulative_drawdown_pct
+    cumulative_drawdown_measurable = assess_phase.cumulative_drawdown_measurable
     holiday_closed = assess_phase.holiday_closed
     session_open = assess_phase.session_open
 
@@ -7229,7 +7311,9 @@ def order_tick(
         managed=managed, working_order_symbols=working_order_symbols, holdings=holdings,
         ledger=ledger, account_equity=account_equity, mtm_daily_pnl_pct=mtm_daily_pnl_pct,
         data_quality_status=data_quality_status, trading_date=trading_date,
-        cumulative_drawdown_pct=cumulative_drawdown_pct, equity_stale=equity_stale,
+        cumulative_drawdown_pct=cumulative_drawdown_pct,
+        cumulative_drawdown_measurable=cumulative_drawdown_measurable,
+        equity_stale=equity_stale,
         alert=alert, kospi_regime_state=_tick_regime_state,
         kosdaq_regime_state=_tick_kosdaq_regime_state,  # 안 B: board=KOSDAQ 후보 라우팅용(틱-레벨 1회)
         kospi_realized_vol_pct=(
@@ -7332,7 +7416,6 @@ def run_order_loop(
     now_fn: Callable[[], datetime] = utc_now,
     mono_fn: Callable[[], float] = time.monotonic,
     stale_protection: StaleProtectionParams | None = None,
-    eod_flatten_params: EodFlattenParams | None = None,
     anticipatory_params: AnticipatoryParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     news_invalidation_params: NewsInvalidationParams | None = None,
@@ -7588,7 +7671,6 @@ def run_order_loop(
                 now=tick_now,
                 ledger=ledger,
                 stale_protection=stale_protection,
-                eod_flatten_params=eod_flatten_params,  # S01-Q2b: 단타 장마감 강제청산 컷오프
                 anticipatory_params=anticipatory_params,  # S0D-D1: 선제 손절 게이트
                 news_monitor=news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·None=비활성)
                 news_invalidation_params=news_invalidation_params,  # S0D M-6: 악재 즉시청산 판정 게이트
@@ -7768,7 +7850,6 @@ def run_supervised_order_loop(
     sizing_params: SizingParams | None = None,
     activation_params: ActivationParams | None = None,
     stale_protection: StaleProtectionParams | None = None,
-    eod_flatten_params: EodFlattenParams | None = None,
     anticipatory_params: AnticipatoryParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     news_invalidation_params: NewsInvalidationParams | None = None,
@@ -7791,7 +7872,7 @@ def run_supervised_order_loop(
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
     loose_entry_params: LooseEntryParams | None = None,
-    context_mult_params: ContextMultParams | None = None,
+    size_mult_params: SizeMultParams | None = None,
     kosdaq_index_iscd: str | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
@@ -7839,7 +7920,7 @@ def run_supervised_order_loop(
             disabled_strategies=disabled_strategies,  # P1: 격리 전략(재기동에도 유지)
             conviction_params=conviction_params,  # P2: 등급 파라미터(재기동에도 유지)
             loose_entry_params=loose_entry_params,
-            context_mult_params=context_mult_params,  # P3(재기동에도 유지)
+            size_mult_params=size_mult_params,  # P3(재기동에도 유지)
             kosdaq_index_iscd=kosdaq_index_iscd,  # 안 B: KOSDAQ 레짐 지수코드(재기동에도 유지)
             entry_confirm_params=entry_confirm_params,  # S0D X-A(재기동에도 유지)
             watcher_params=watcher_params,  # S0D X-2(재기동에도 유지)
@@ -7873,7 +7954,6 @@ def run_supervised_order_loop(
                 sleep_fn=sleep_fn,
                 now_fn=now_fn,
                 stale_protection=stale_protection,
-                eod_flatten_params=eod_flatten_params,  # S01-Q2b
                 anticipatory_params=anticipatory_params,  # S0D-D1
                 news_monitor=news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(재기동에도 유지)
                 news_invalidation_params=news_invalidation_params,  # S0D M-6: 악재 즉시청산 판정 게이트
@@ -8122,10 +8202,8 @@ def main(argv: list[str] | None = None) -> None:
             if settings.get("MAX_POSITIONS") is not None else None
         ),
         # S0D Phase0 P0-4: 손절폭 상한(sleeve 별 fraction). observe/shadow 와 SAME env.
-        max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", _rp_def.max_stop_pct_day),
         max_stop_pct_swing=settings.get_float("MAX_STOP_PCT_SWING", _rp_def.max_stop_pct_swing),
         # S0D Phase2 T-3: sleeve 최소 R:R(scenario_target 기반). observe/shadow 와 SAME env.
-        min_rr_day=settings.get_float("MIN_RR_DAY", _rp_def.min_rr_day),
         min_rr_swing=settings.get_float("MIN_RR_SWING", _rp_def.min_rr_swing),
         rsi_overbought=settings.get_float("RSI_OVERBOUGHT", _rp_def.rsi_overbought),
         volume_ratio_min=settings.get_float("VOLUME_RATIO_MIN", _rp_def.volume_ratio_min),
@@ -8324,8 +8402,6 @@ def main(argv: list[str] | None = None) -> None:
         sizing_params=sizing_params,
         activation_params=activation_params,
         stale_protection=stale_protection,
-        # S01-Q2b: 단타 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). observe 와 SAME env.
-        eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
         # S0D-D1: 선제 손절 게이트(구조 붕괴 확정 시 스톱 前 청산). O-7: observe 와 같은 공유 로더.
         anticipatory_params=load_anticipatory_params(settings),
         # S0D M-6: 보유 심볼 악재 공시 폴 게이트(위에서 구성 — None=비활성) + 판정 게이트(O-7 공유 로더).
@@ -8360,7 +8436,7 @@ def main(argv: list[str] | None = None) -> None:
         conviction_params=load_conviction_params(settings),
         loose_entry_params=load_loose_entry_params(settings),
         # P3: 컨텍스트 소프트 배수 env(vol-target·레짐x전략·클램프).
-        context_mult_params=load_context_mult_params(settings),
+        size_mult_params=load_size_mult_params(settings),
         # 안 B(board별 레짐): KOSDAQ 지수코드(env) — 미주입/공백이면 None → KOSDAQ feed 미구성 → board
         # 라우팅 KOSPI 폴백(현 거동 byte-identical). ⚠️ KIS KOSDAQ index_iscd 는 probe 미확정(코드 주석
         # _KOSDAQ_ISCD_PRIOR) — 확정 후 env KOSDAQ_INDEX_ISCD 주입 시에만 KOSDAQ 레짐이 실제 라우팅된다.

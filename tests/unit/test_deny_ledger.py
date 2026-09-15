@@ -51,7 +51,7 @@ def test_record_roundtrip() -> None:
     rec = EntryDenyRecord(
         at_utc="2026-06-26T01:00:00+00:00", trading_date="2026-06-26", symbol="005930",
         source="order", action="BLOCK", reason="daily_loss_limit", hard_block="daily_loss_limit",
-        playbook="INTRADAY_ORB", situation="breakout_retest", would_trigger=True,
+        playbook="SWING_BREAKOUT", situation="breakout_retest", would_trigger=True,
         features={"risk_score": 0.4, "regime_state": "bull"},
     )
     assert parse_deny_record(rec.to_dict()) == rec
@@ -254,10 +254,10 @@ def test_deny_actions_are_block_reject() -> None:
 
 
 # ═══════════════════════════════════════════ (B) shadow 루프 배선: armed-but-denied 영속
-def _cand(symbol="005930", *, risk_flags=(), playbooks=("INTRADAY_ORB",)) -> CandidateItem:
+def _cand(symbol="005930", *, risk_flags=(), playbooks=("SWING_BREAKOUT",)) -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=playbooks,
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
@@ -273,7 +273,6 @@ def _snap(symbol="005930", *, price=72000.0) -> PriceSnapshot:
 
 def _book(tmp_path, **kw) -> ShadowBook:
     kw.setdefault("session_date", market_trading_date("KR", _NOW))
-    kw.setdefault("max_stop_pct_day", 0.49)
     kw.setdefault("max_stop_pct_swing", 0.49)
     # R1: daily-loss BLOCK deny 기록은 enforce 모드 거동(record 기본에선 차단 자체가 없음).
     kw.setdefault("capital_halt_mode", "enforce")
@@ -292,7 +291,7 @@ def test_shadow_disclosure_block_records_deny(tmp_path) -> None:
     assert r["source"] == "shadow" and r["action"] == "BLOCK"
     assert r["hard_block"] == "disclosure_block"
     assert r["symbol"] == "005930" and r["would_trigger"] is True
-    assert r["playbook"] == "INTRADAY_ORB" and r["situation"] == "breakout_retest"
+    assert r["playbook"] == "SWING_BREAKOUT" and r["situation"] == "breakout_retest"
 
 
 def test_shadow_daily_loss_records_block_deny(tmp_path) -> None:
@@ -419,7 +418,7 @@ def test_shadow_arm_disclosure_block_records_deny(tmp_path) -> None:
     r = rows[0]
     assert r["source"] == "shadow" and r["action"] == "BLOCK"
     assert r["hard_block"] == "disclosure_block" and r["would_trigger"] is True
-    assert r["situation"] == "breakout_retest"  # S01_orb(INTRADAY_ORB) primary
+    assert r["situation"] == "breakout_retest"  # S04_swing_breakout(SWING_BREAKOUT) primary
 
 
 def test_shadow_arm_limit_not_finite_records_deny(tmp_path) -> None:
@@ -435,7 +434,7 @@ def test_shadow_plan_disclosure_block_records_deny(tmp_path) -> None:
     """consider_plan_entry(2-leg 눌림 사다리) 의 disclosure 게이트도 deny 원장에 기입(동형)."""
     book = _book(tmp_path)
     ok = book.consider_plan_entry(
-        _cand(risk_flags=("disclosure_block",), playbooks=("INTRADAY_PULLBACK_RETEST",)),
+        _cand(risk_flags=("disclosure_block",), playbooks=("SWING_PULLBACK_BUY",)),
         _snap(), now=_NOW, atr=1000.0,
     )
     assert ok is False
@@ -450,7 +449,7 @@ def test_shadow_retest_disclosure_block_records_deny(tmp_path) -> None:
     """consider_breakout_retest_plan(리테스트 사다리) 의 disclosure 게이트도 deny 원장에 기입(동형)."""
     book = _book(tmp_path)
     ok = book.consider_breakout_retest_plan(
-        _cand(risk_flags=("disclosure_block",)),  # INTRADAY_MOMENTUM type = breakout family
+        _cand(risk_flags=("disclosure_block",)),  # SWING_BREAKOUT type = breakout family
         _snap(), now=_NOW, breakout_trigger=72500.0, atr=1000.0,
     )
     assert ok is False
@@ -462,7 +461,7 @@ def test_shadow_retest_disclosure_block_records_deny(tmp_path) -> None:
 def test_shadow_ladder_dedup_is_not_a_deny(tmp_path) -> None:
     """사다리 경로도 dedup(같은 symbol/strategy 보유)은 deny 아님(원장 미기입·consider_entry 동형)."""
     book = _book(tmp_path)
-    # INTRADAY_ORB 로 먼저 진입 성공(같은 strategy S01_orb 보유).
+    # SWING_BREAKOUT 로 먼저 진입 성공(같은 strategy S04_swing_breakout 보유).
     assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW, atr=1000.0) is True
     # 같은 (symbol, strategy) 로 리테스트 사다리 시도 → has_setup dedup → False, not a deny.
     assert book.consider_breakout_retest_plan(

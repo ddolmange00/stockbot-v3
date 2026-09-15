@@ -55,7 +55,7 @@ def _pos(**over) -> Position:
         "run_id": _RUN, "symbol": _SYM, "entry_price": _ENTRY, "initial_stop": _STOP0,
         "per_share_risk": _R, "qty_initial": 100, "qty_open": 100,
         "current_stop": _STOP0, "high_water_price": _ENTRY, "state": PositionState.INITIAL_RISK,
-        "strategy_id": "S01_orb",
+        "strategy_id": "S04_swing_breakout",
     }
     base.update(over)
     return Position(**base)
@@ -463,7 +463,10 @@ def test_protective_stop_preempts_pyramid():
 
 def test_trail_preempts_pyramid_in_runner():
     # RUNNER 신고가 틱: trail(6)이 pyramid(6.5) 선점.
-    pos = _pos(qty_open=30, current_stop=95.0, high_water_price=105.0, state=PositionState.RUNNER)
+    # ⚠️ 전략 미상(strategy_id=None)으로 둔다 — 등록 셋업이면 그 spec 의 manage 오버라이드
+    # (예 S04 trail_r=2.0)가 주입 파라미터를 덮어 이 **우선순위 격자** 검증이 사라진다.
+    pos = _pos(qty_open=30, current_stop=95.0, high_water_price=105.0, state=PositionState.RUNNER,
+               strategy_id=None)
     res = PositionManager(_params()).manage(pos, _tick(110.0))
     assert res.action is PositionAction.TRAIL
 
@@ -497,9 +500,9 @@ _RUN_ID = "counterfactual-20260626010000-ab12"
 def _cand(symbol: str = "005930") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=90000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         market_cap_krw=5.0e11,
@@ -567,9 +570,9 @@ def test_shadow_pyramid_gross_cap_blocks_add(tmp_path):
     pos = Position(
         run_id=_RUN_ID, symbol=_SYM, entry_price=72000.0, initial_stop=72000.0 - 2000.0,
         per_share_risk=2000.0, qty_initial=30, qty_open=30, current_stop=72000.0,
-        high_water_price=74000.0, state=PositionState.TP1_LOCKED, strategy_id="S01_orb",
+        high_water_price=74000.0, state=PositionState.TP1_LOCKED, strategy_id="S04_swing_breakout",
     )
-    book.positions[make_position_key(_SYM, "S01_orb")] = ShadowPosition(
+    book.positions[make_position_key(_SYM, "S04_swing_breakout")] = ShadowPosition(
         position=pos, trade_id="t1", entry_decision_ts=_TS)
     book.consider_manage(_SYM, _snap(75000.0), now=_NOW)  # ADD 후보이나 gross cap(0.0001%) 초과
     pos1 = _shadow_pos(book, _SYM).position
@@ -601,7 +604,7 @@ def test_deserialize_old_book_without_pyramid_fields_graceful(tmp_path):
     d = {
         "run_id": _RUN, "symbol": _SYM, "entry_price": 100.0, "initial_stop": 90.0,
         "per_share_risk": 10.0, "qty_initial": 100, "qty_open": 100, "current_stop": 90.0,
-        "high_water_price": 100.0, "state": "initial_risk", "strategy_id": "S01_orb",
+        "high_water_price": 100.0, "state": "initial_risk", "strategy_id": "S04_swing_breakout",
     }
     pos = ShadowBook._deserialize_position(d)
     assert pos.qty_added_total == 0 and pos.pyramid_count == 0 and pos.last_add_qty == 0

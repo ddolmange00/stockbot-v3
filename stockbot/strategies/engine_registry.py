@@ -258,11 +258,11 @@ ENGINE_REGISTRY: tuple[EngineSpec, ...] = (
     EngineSpec("news_velocity", EngineCategory.ENRICH, EngineRole.CONTEXT,
                "뉴스 발행 속도 surge(이벤트 관심도)",
                emits_playbooks=()),
-    EngineSpec("intraday_signals", EngineCategory.ENRICH, EngineRole.ENTRY_SETUP,
-               "분봉 ORB 5분 레인지 / VWAP 리클레임 / 모멘텀 추격(세션 신고가 근접) / 눌림 리테스트"
-               "(VWAP 지지 유지 되돌림) 진입권한 — S01·S02·S05·S03d 배선",
-               emits_playbooks=("INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM", "INTRADAY_MOMENTUM_CHASE",
-                                "INTRADAY_PULLBACK_RETEST")),
+    # STR-3(2026-09-15): 단타 4행(S01·S02·S05·S03d) 삭제 → 진입권한 0. 분봉 ORB/VWAP 관측 태그와
+    # 구조 레벨(orb_*·vwap·intraday_swing_low·premarket_low)만 남는 CONTEXT 엔진이다.
+    EngineSpec("intraday_signals", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "분봉 ORB 5분 레인지 / VWAP 리클레임·상회 관측 태그 + 장중 구조 레벨 생산",
+               emits_playbooks=()),
     EngineSpec("order_book_imbalance", EngineCategory.ENRICH, EngineRole.CONTEXT,
                "호가 임밸런스(OFI/OBI, Cont-Kukanov-Stoikov)",
                emits_playbooks=()),

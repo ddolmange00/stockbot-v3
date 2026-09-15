@@ -144,9 +144,9 @@ def test_high_risk_score_no_longer_halves_qty():
 def test_conviction_stamped_on_enter_decision():
     grade = ConvictionGrade(grade="A", score=4, risk_multiplier=1.5,
                             inputs={"confluence": 1, "rvol": 1, "trend": 1, "extension": 1, "regime": 0})
-    d = _decide(EntryDecider(), conviction=grade, strategy_id="S01_orb")
+    d = _decide(EntryDecider(), conviction=grade, strategy_id="S04_swing_breakout")
     assert d.action == EntryAction.ENTER_NOW
-    assert d.conviction_grade == "A" and d.strategy_id == "S01_orb"
+    assert d.conviction_grade == "A" and d.strategy_id == "S04_swing_breakout"
     assert d.reason == "graded_size:A"
 
 

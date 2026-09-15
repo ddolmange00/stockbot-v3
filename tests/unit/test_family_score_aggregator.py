@@ -18,7 +18,7 @@ def _make_candidate(votes: list[SpecialistVote]) -> ScoredCandidate:
         avg_volume_20=1_000_000.0, atr_14=1000.0, rvol=2.0,
     )
     scout = ScoutResult(symbol="005930", bar=bar, scout_score=60.0, rvol_score=20.0, level_proximity_score=30.0)
-    classified = ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM"])
+    classified = ClassifiedCandidate(scout=scout, candidate_types=["SWING_BREAKOUT"])
     return ScoredCandidate(classified=classified, specialist_votes=votes)
 
 

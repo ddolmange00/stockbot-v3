@@ -51,7 +51,7 @@ _FIX = Path(__file__).resolve().parents[1] / "fixtures" / "kis"
 
 # 리테스트 기하(픽스처): 돌파선 78000 > 지지 존 상단 75000 > 하단 72000, ATR 2000
 #   plan_stop = 72000 - 0.4*2000 = 71200 (P0 구조 스톱·눌림 사다리와 동일 버퍼)
-#   min-RR(leg1 기준) = (95000-78000)/(78000-71200) = 2.5 >= MIN_RR_DAY 2.0 통과
+#   min-RR(leg1 기준) = (95000-78000)/(78000-71200) = 2.5 (RR 게이트는 shadow 진입 경로 소관)
 _TRIGGER = 78000.0
 _ZONE_HI = 75000.0
 _ZONE_LO = 72000.0
@@ -62,8 +62,8 @@ _PLAN_STOP = 71200.0
 def _cand(
     symbol: str = "005930",
     *,
-    playbook: str = "INTRADAY_ORB",
-    candidate_types: tuple[str, ...] = ("INTRADAY_MOMENTUM",),
+    playbook: str = "SWING_BREAKOUT",
+    candidate_types: tuple[str, ...] = ("SWING_BREAKOUT",),
     zone_lo: float | None = _ZONE_LO,
     zone_hi: float | None = _ZONE_HI,
     risk_flags: tuple[str, ...] = (),
@@ -93,7 +93,6 @@ def _book(tmp_path, **kw) -> ShadowBook:
 
     dynamic_placement_enabled=False: 이 파일은 고정 trigger/zone_hi 좌표 리테스트 사다리(placement=None·
     byte-identical) 라우팅·체결을 핀한다 — 동적 배치는 test_shadow_ladder_placement.py 가 별도 커버."""
-    kw.setdefault("max_stop_pct_day", 0.49)
     kw.setdefault("max_stop_pct_swing", 0.49)
     kw.setdefault("dynamic_placement_enabled", False)
     return ShadowBook(
@@ -198,7 +197,7 @@ def test_retest_plan_created_for_breakout_queue(tmp_path):
     sp = _plan(book, "005930")
     assert sp.zone_hi == _TRIGGER and sp.zone_lo == _ZONE_HI
     # 계획 stop_basis = 구조(P0) — provenance 각인
-    assert sp.provenance["stop_basis"] == "structure:INTRADAY_ORB"
+    assert sp.provenance["stop_basis"] == "structure:SWING_BREAKOUT"
     assert sp.provenance["structure_lo"] == _ZONE_LO
 
 
@@ -360,9 +359,9 @@ def test_step_pullback_ladder_unaffected_by_switch_off(tmp_path):
     book = _book(tmp_path, breakout_ladder_enabled=False)
     pull = CandidateItem(
         symbol="000660", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
         key_levels=KeyLevels(
             support=_ZONE_LO, support_zone_lo=_ZONE_LO, support_zone_hi=_ZONE_HI,
             resistance=95000.0,
@@ -382,7 +381,7 @@ def test_step_pullback_ladder_unaffected_by_switch_off(tmp_path):
 
 # ─────────────────────────────────────── D. _dry_run_entry 플래그 산출 (observe_once E2E)
 _BOOK_PAYLOAD = {"rt_cd": "0", "output1": {"bidp1": "75900", "askp1": "76000"}}
-# 76000 > orb_high(72000) x 1.03 x 1.005 ≈ 74578(wait_trip) → watcher QUEUE(% chase 초과·리테스트 대기)
+# 76000 > 트리거(72000) x 1.03 x 1.005 ≈ 74578(wait_trip) → watcher QUEUE(% chase 초과·리테스트 대기)
 _PRICE_CHASE = {"rt_cd": "0", "output": {"stck_prpr": "76000", "wghn_avrg_stck_prc": "74000",
                 "stck_hgpr": "76500", "stck_lwpr": "71500", "acml_vol": "1000000"}}
 
@@ -419,13 +418,15 @@ def _runtime(tmp_path):
     return rt, http
 
 
-def _e2e_cand(playbook: str, *, orb_high: float | None = 72000.0) -> CandidateItem:
+def _e2e_cand(playbook: str, *, trigger_level: float | None = 72000.0) -> CandidateItem:
     return CandidateItem(
         symbol="000660", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=(playbook,),
-        key_levels=KeyLevels(orb_high=orb_high, support=72000.0, resistance=80000.0),
+        # 돌파 트리거 = S04 trigger_chain 2순위(prior_high). resistance 는 그 셋업의 stop_source 라
+        # 비워 둔다(값이 있으면 트리거·스톱 기하가 둘 다 그 레벨로 옮겨간다).
+        key_levels=KeyLevels(prior_high=trigger_level, support=72000.0),
         activation_required=(), risk_flags=(), engine_votes=(), market_cap_krw=5.0e11,
     )
 
@@ -436,7 +437,7 @@ def test_dry_run_flags_breakout_chase_queue(tmp_path):
     rt, http = _runtime(tmp_path)
     with http:
         obs = build_observe_runtime(rt)
-        report = observe_once(rt, obs, candidates=[_e2e_cand("INTRADAY_ORB")], now=_NOW)
+        report = observe_once(rt, obs, candidates=[_e2e_cand("SWING_BREAKOUT")], now=_NOW)
     row = report.entry_evals["000660"]
     assert row.trigger_intent == "queue"
     assert row.would_trigger is False
@@ -455,9 +456,9 @@ def test_dry_run_pullback_queue_not_flagged(tmp_path):
         # 아님 → price 76000 은 chase_high 초과라 WATCH. anchor 를 75000 으로 올려 QUEUE 유도.
         cand = CandidateItem(
             symbol="000660", rank=1, context_score=80.0, intraday_potential_score=70.0,
-            swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+            swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
             engine_family_scores=EngineFamilyScores(liquidity=90.0),
-            allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+            allowed_playbooks=("SWING_PULLBACK_BUY",),
             key_levels=KeyLevels(support=75000.0, resistance=80000.0),
             activation_required=(), risk_flags=(), engine_votes=(), market_cap_krw=5.0e11,
         )

@@ -20,14 +20,10 @@ R4 학습 폐회로(system_flow_map §4-A4·flow/11 plan §④ "cohort→04 환�
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from stockbot.learning.exit_attribution.closed_trade_builder import build_closed_trades
 from stockbot.learning.trade_journal_cohort import build_cohort_stats
-from stockbot.position.models import ManageParams
-from stockbot.scenario.thesis_classifier import (
-    _derive_style,  # SSOT union 재사용 — 검수 MAJOR(2026-07-06)
-)
 from stockbot.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 from stockbot.strategies.strategy_spec import STRATEGY_REGISTRY, StrategySpec
 
@@ -84,27 +80,27 @@ def _is_relabel_pending(t: ClosedTrade, *, cutoff: str) -> bool:
     return _entry_date(t) < cutoff and len(_allowed_playbooks(t)) > 1
 
 
-def _manage_to_dict(m: ManageParams | None) -> dict | None:
-    if m is None:
+_MANAGE_PRIOR_FIELDS = (
+    "tp1_r", "tp1_fraction", "tp2_r", "tp2_fraction", "trail_r", "arm_r", "lock_r",
+)
+
+
+def _manage_to_dict(m: Mapping[str, object] | None) -> dict | None:
+    """전략이 **선언한** manage 오버라이드 중 prior 표에 싣는 7필드(미선언은 키 없음 = 글로벌 기본).
+
+    ``StrategySpec.manage`` 는 선언 필드만 담은 dict 다 — 미선언을 기본값으로 채워 표에 실으면
+    "이 전략이 그 값을 선언했다"는 거짓 사실이 리포트에 박힌다(원칙 D)."""
+    if not m:
         return None
-    return {
-        "tp1_r": m.tp1_r,
-        "tp1_fraction": m.tp1_fraction,
-        "tp2_r": m.tp2_r,
-        "tp2_fraction": m.tp2_fraction,
-        "trail_r": m.trail_r,
-        "arm_r": m.arm_r,
-        "lock_r": m.lock_r,
-    }
+    return {k: m[k] for k in _MANAGE_PRIOR_FIELDS if k in m}
 
 
 def _current_prior(spec: StrategySpec) -> dict:
-    """현 레지스트리 prior 값 표(manage 5+2필드·stop_source·grade_risk_mult·eod_flatten). read-only 복사."""
+    """현 레지스트리 prior 값 표(manage 5+2필드·stop_source·grade_risk_mult). read-only 복사."""
     return {
         "manage": _manage_to_dict(spec.manage),
         "stop_source": spec.stop_source,
         "grade_risk_mult": dict(spec.grade_risk_mult) if spec.grade_risk_mult else None,
-        "eod_flatten": spec.eod_flatten,
     }
 
 
@@ -158,36 +154,6 @@ def _divergence(closed: list[ClosedTrade]) -> dict:
                 eligible_n += 1
     return {"count": count, "net_r_total": net_r_total, "eligible_n": eligible_n}
 
-
-def _fallback_shape(closed: list[ClosedTrade]) -> dict:
-    """§9.7-②: style=SWING 인데 primary(setup_archetype)가 SWING_* 아닌 trade 수.
-
-    provenance 에 style 필드 부재(현 sink 미스탬프) → **SSOT `_derive_style`(candidate_types+allowed_playbooks
-    union — S05 검수가 정정한 그 사유)로 재구성**. 검수 MAJOR(2026-07-06): prefix-only 재구성은 확장 스윙
-    (types 에서 SWING 탈락·playbooks 에만 잔존) = 이 진단의 표적 모집단을 무음 탈락시켰다. 양 리스트 모두
-    부재 = 재구성 불가 → '미판정'(unresolved) 카운트(정직·날조 금지). primary 부재도 미판정."""
-    count = 0
-    unresolved = 0
-    for t in closed:
-        style_raw = _feature(t).get("style")
-        if isinstance(style_raw, str) and style_raw:
-            style_is_swing = style_raw == "SWING"
-        else:
-            cts = _candidate_types(t)
-            pbs = _allowed_playbooks(t)
-            if not cts and not pbs:  # 양쪽 다 부재/빈 = 재구성 불가
-                unresolved += 1
-                continue
-            style_is_swing = _derive_style(cts or (), pbs or ()) == "SWING"
-        if not style_is_swing:
-            continue
-        primary = t.entry.setup_archetype
-        if not primary:
-            unresolved += 1
-            continue
-        if not primary.startswith("SWING_"):
-            count += 1
-    return {"count": count, "unresolved": unresolved}
 
 
 def build_calibration_report(
@@ -262,7 +228,6 @@ def build_calibration_report(
             and _t.entry.strategy_id not in {s.strategy_id for s in STRATEGY_REGISTRY}
         ),
         "divergence": _divergence(closed_in_window),
-        "fallback_shape": _fallback_shape(closed_in_window),
         "relabel_pending": {
             "count": len(relabel_pending),
             "note": (

@@ -143,10 +143,12 @@ def _settings(root) -> Settings:
 def _candidate(*, risk_flags: tuple[str, ...] = ()) -> CandidateItem:
     return CandidateItem(
         symbol=TARGET, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        allowed_playbooks=("SWING_BREAKOUT",),
+        # STR-3: 돌파 트리거는 S04 trigger_chain 2순위(prior_high). ``resistance`` 는 그 셋업의
+        # stop_source 라 값이 있으면 사이저가 구조 스톱으로 전환돼 스톱 기하가 갈린다.
+        key_levels=KeyLevels(prior_high=72000.0, support=70000.0),
         activation_required=("rvol_confirm",), risk_flags=risk_flags, engine_votes=(),
     )
 

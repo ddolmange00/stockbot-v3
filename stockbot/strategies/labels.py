@@ -98,7 +98,6 @@ _ARCHETYPE_ENTRY_V0: dict[str, EntryStrategyLabel] = {
     "PULLBACK": EntryStrategyLabel.SUPPORT_WAIT,
 }
 _PLAYBOOK_ENTRY_OVERRIDE_V0: dict[str, EntryStrategyLabel] = {
-    "INTRADAY_PULLBACK_RETEST": EntryStrategyLabel.RETEST_WAIT,
     "VALUE_PULLBACK_BUY": EntryStrategyLabel.REVERSAL_CONFIRM_WAIT,
     # S10(배치2): Wyckoff Spring = 리클레임 확인 후 진입 — 단순 지지 대기가 아니라 spring 실패 시
     # 브레이크다운이므로 반전 확인 대기가 정직한 라벨(S09 동형).

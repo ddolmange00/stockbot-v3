@@ -75,7 +75,7 @@ _EXPECTED_KEYS = {
 def _view() -> CandidateItem:
     return CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(support=90.0), activation_required=(), risk_flags=(),
         engine_votes=(), scenario_entry=100.0, scenario_stop=90.0,
@@ -85,7 +85,7 @@ def _view() -> CandidateItem:
 def _rec(**over) -> ScenarioRecord:
     base = {
         "symbol": "005930",
-        "playbook": "INTRADAY_PULLBACK_RETEST",
+        "playbook": "SWING_PULLBACK_BUY",
         "archetype": Archetype.PULLBACK,
         "entry1": 100.0,
         "entry1_best": 95.0,
@@ -95,7 +95,7 @@ def _rec(**over) -> ScenarioRecord:
         "zone_hi": 101.0,
         "candidate_view": _view(),
         "invalidation": ("support_break_intraday",),
-        "style": "DAY",
+        "style": "SWING",
         "scan_strategy": "RVOL_SPIKE",
         "entry_strategy": "PULLBACK",
         "trading_date": "2026-09-03",
@@ -137,8 +137,8 @@ def test_record_contract_carries_reason_mark_coords_and_cooldown(tmp_path: Path)
     assert (d["entry1"], d["entry1_best"], d["stop"]) == (100.0, 95.0, 90.0)
     assert (d["band_best"], d["band_worst"]) == (95.0, 100.0)
     assert (d["target"], d["zone_lo"], d["zone_hi"]) == (120.0, 94.0, 101.0)
-    assert d["symbol"] == "005930" and d["playbook"] == "INTRADAY_PULLBACK_RETEST"
-    assert d["style"] == "DAY" and d["archetype"] == Archetype.PULLBACK.value
+    assert d["symbol"] == "005930" and d["playbook"] == "SWING_PULLBACK_BUY"
+    assert d["style"] == "SWING" and d["archetype"] == Archetype.PULLBACK.value
     # W2-6: 이 전이가 본 좌표의 지문은 항상 실린다. 계획 지문이 없는(구) 레코드는 갈림 판정이
     # 불가하므로 ``None`` — "안 갈렸다(False)"로 낙하시키면 원장이 거짓 정상을 보고한다.
     assert d["coord_fingerprint"] == plan_coordinate_fingerprint(
@@ -151,7 +151,8 @@ def test_record_contract_carries_reason_mark_coords_and_cooldown(tmp_path: Path)
     assert d["scan_strategy"] == "RVOL_SPIKE" and d["entry_strategy"] == "PULLBACK"
     assert (d["origin"], d["coord_source"]) == ("scan", "scan")
     # DAY 쿨다운 6h 가 이 전이에서 각인됐다는 사실 자체가 원장에 남는다(재적재 차단의 1차 증거).
-    assert d["cooldown_until"] == (_NOW + timedelta(hours=6)).isoformat()
+    # STR-3: DAY 6h 쿨다운 행 삭제 → SWING 24h 단일.
+    assert d["cooldown_until"] == (_NOW + timedelta(hours=24)).isoformat()
     # 평가는 됐고 발화 토큰은 없다 — None(미확인)과 구분된다.
     assert d["invalidation_tokens"] == ["support_break_intraday"]
     assert d["invalidation_fired"] == []
@@ -195,7 +196,8 @@ def test_triggered_state_abort_is_also_recorded(tmp_path: Path):
     assert len(rows) == 1
     assert (rows[0].from_state, rows[0].to_state) == ("TRIGGERED", "ABORTED")
     assert rows[0].reason == "price_stop"
-    assert rows[0].cooldown_until == (_NOW + timedelta(minutes=1, hours=6)).isoformat()
+    # STR-3: DAY 6h 쿨다운 행 삭제 → SWING 24h 단일.
+    assert rows[0].cooldown_until == (_NOW + timedelta(minutes=1, hours=24)).isoformat()
 
 
 def test_non_terminal_transitions_recorded_without_cooldown(tmp_path: Path):

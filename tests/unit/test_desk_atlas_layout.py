@@ -278,7 +278,7 @@ var SCN_EVAL_REJECT_KO={rr_below_floor:'R:R 하한 미달'};
 const ITEMS=[
  {symbol:'005930', rank:1, context_score:82.0, intraday_potential_score:67.31, swing_context_score:100.0,
   scan_strategy:'SCREENER_THEME_LEADER', scan_strategies:['SCREENER_THEME_LEADER','SWING_BREAKOUT'],
-  entry_strategy:'BREAKOUT_WAIT', candidate_types:['INTRADAY_ORB','SWING_BREAKOUT'],
+  entry_strategy:'BREAKOUT_WAIT', candidate_types:['SWING_BREAKOUT','SWING_TREND'],
   sector_rs_flag:'LEADING', key_levels:{support:70000, resistance:75000},
   scenario_match_set:{evaluated_playbooks:['SWING_BREAKOUT']}},
  {symbol:'000660', rank:2, context_score:70.0,
@@ -296,7 +296,7 @@ const SNAP={intake_funnel:{candidates:3, converted:2, skipped_total:1, intake_ra
 const out={};
 out.chips=scanFilterChips(ITEMS,SNAP);
 out.rows=candRowsHtml(ITEMS);
-_scanFilter='ct:INTRADAY_ORB';
+_scanFilter='ct:SWING_BREAKOUT';
 out.byType=ITEMS.filter(candMatchesScanFilter).map(function(i){return i.symbol;});
 _scanFilter='pb:__none__';
 out.noPlaybook=ITEMS.filter(candMatchesScanFilter).map(function(i){return i.symbol;});
@@ -343,7 +343,8 @@ process.stdout.write(JSON.stringify(out));
     assert "scanFilter('ss:SWING_BREAKOUT')" in chips
     # ④ 시나리오가 평가되지 않은 후보를 조용히 지우지 않는다.
     assert "scanFilter('pb:__none__')\">시나리오 평가 없음 1</button>" in chips
-    assert "scanFilter('ct:INTRADAY_ORB')\">INTRADAY ORB 1</button>" in chips
+    assert "scanFilter('ct:SWING_BREAKOUT')\">SWING BREAKOUT 1</button>" in chips
+    assert "scanFilter('ct:SWING_TREND')\">SWING TREND 1</button>" in chips
 
     # ⑤ 필터는 실제로 후보를 고른다(화면 상태만 — 원장 호출 0).
     assert out["byType"] == ["005930"]
@@ -403,7 +404,7 @@ def test_scan_grade_chips_and_screener_receipts_render_in_node_vm(tmp_path) -> N
             {
                 "rank": 1, "symbol": "005930", "context_score": 82.0,
                 "engine_votes": [hit_tag, death_tag],
-                "candidate_types": ["INTRADAY_ORB"], "key_levels": {},
+                "candidate_types": ["SWING_BREAKOUT"], "key_levels": {},
                 "candidate_grade": {
                     "grade": "A",
                     "axes_hit": ["SCREENER_HIT", "CANDIDATE_TYPES", "SUPPORT_CONFLUENCE"],
@@ -494,7 +495,9 @@ function fmtPx(v){ return v==null?'—':String(v); }
     #    같은 표를 그려 같은 사실이 2벌이었다). 후보 화면에는 입구 한 줄만 남는다.
     receipts = out["receipts"]
     assert "검색식 부정 영수증" in chips and "검색식·태그에서 보기" in chips
-    assert "0발화 검색식 14종" in chips   # hit_count 0 인 검색식 수(생산자 행 그대로)
+    # hit_count 0 인 검색식 수(생산자 행 그대로) — STR-3 으로 단타 2행이 삭제돼 13종이 남았고
+    # 이 픽스처는 그중 1종만 발화시킨다.
+    assert "0발화 검색식 12종" in chips
     assert "<table" not in chips.split("검색식 부정 영수증")[1], "후보 칩이 영수증 표를 다시 그린다"
     # 두 후보가 같은 게이트에서 죽었다 → 사유 상위에 건수 2 로 합산된다.
     assert prettyish(death_gate) + " 2" in receipts and prettyish(dead_tag) in receipts
@@ -1416,12 +1419,15 @@ def test_regime_plan_card_renders_sleeve_targets_gap_and_discipline_in_node_vm(t
     # ③ 분해 근거: 실측이 아니라 prior 이고 owner 결정 대기라는 사실이 값 옆에 남는다.
     assert "UNMEASURED_PRIOR" in rendered and "owner 결정 대기" in rendered
     # ④ 규율 표 — 값 + 출처 + 출처 종류(화면 하드코딩 0).
-    day_rules = real["plan"]["sleeve_discipline"]["DAY"]["rules"]
+    # STR-3(2026-09-15): 단타 슬리브 규율 행과 "장마감 강제청산" 규율은 함께 삭제됐다 —
+    # 규율 표는 SWING + CORE 다.
+    swing_rules = real["plan"]["sleeve_discipline"]["SWING"]["rules"]
     assert "최대 손절폭(비율)" in rendered
-    assert str(day_rules["max_stop_pct"]["value"]) in rendered
-    assert day_rules["max_stop_pct"]["source"] in rendered
+    assert str(swing_rules["max_stop_pct"]["value"]) in rendered
+    assert swing_rules["max_stop_pct"]["source"] in rendered
     assert "dataclass_default" in rendered
-    assert "장마감 강제청산" in rendered and "적용" in rendered
+    assert "트리거 대기(거래일)" in rendered
+    assert "장마감 강제청산" not in rendered
     # ⑤ 시장 범위 — 미장은 UNSUPPORTED + 부재 능력(중립 위장 금지).
     assert "UNSUPPORTED" in rendered and "us_regime_board" in rendered
     # ⑥ 구축 계획 브리핑 = 서버 문장 **그대로**(화면 재조립 0).

@@ -32,7 +32,7 @@ def test_position_orb_roundtrip_store():
         entry_price=100.0, initial_stop=95.0, per_share_risk=5.0,
         qty_initial=10, qty_open=10, current_stop=95.0,
         high_water_price=100.0, state=PositionState.INITIAL_RISK,
-        style_at_entry="DAY",
+        style_at_entry="SWING",
         orb_low=98.0, orb_high=102.0,
     )
     d = _position_to_dict(pos)
@@ -61,7 +61,7 @@ def test_open_buy_intent_orb_roundtrip():
 
 
 def test_build_position_stamps_orb_from_decision():
-    dec = _decision(strategy_id="S01_orb")
+    dec = _decision(strategy_id="S04_swing_breakout")
     # EntryDecision is frozen — rebuild with orb
     dec = EntryDecision(
         schema_version=SCHEMA_VERSION,
@@ -80,7 +80,7 @@ def test_build_position_stamps_orb_from_decision():
         risk_score=0.0,
         rr_checked=False,
         hard_block=None,
-        strategy_id="S01_orb",
+        strategy_id="S04_swing_breakout",
         orb_low=99.0,
         orb_high=103.0,
     )
@@ -90,20 +90,19 @@ def test_build_position_stamps_orb_from_decision():
     assert res.position.orb_high == 103.0
 
 
-def test_manage_day_uses_position_orb_as_structure():
-    """단타: ctx.orb_low 가 structure_lo 보다 높으면 structure 상향."""
+def test_manage_intraday_axis_uses_position_orb_as_structure():
+    """지평 미상(일봉 패턴 부재) → 당일 축 폴백: ctx.orb_low 가 structure_lo 보다 높으면 상향."""
     pos = Position(
         run_id="t", symbol="005930",
         entry_price=100.0, initial_stop=95.0, per_share_risk=5.0,
         qty_initial=10, qty_open=10, current_stop=95.0,
         high_water_price=100.0, state=PositionState.INITIAL_RISK,
         strategy_id=None, structure_lo=90.0, target_at_entry=None,
-        style_at_entry="DAY",
+        style_at_entry=None,
         orb_low=96.0, orb_high=105.0,
     )
     pm = PositionManager(ManageParams(
         rescenario_enabled=True,
-        promote_to_swing_enabled=False,
         pyramid_max_adds=0,
         reverse_signal_enabled=False,
         dynamic_tp_enabled=False,
@@ -136,9 +135,10 @@ def test_live_swing_low_wins_when_highest_below_entry():
     assert snap.primary.tag == "SWING_LOW"
 
 
-def test_select_day_routes_orb_and_swing():
+def test_select_unknown_style_routes_orb_and_swing():
+    # STR-3: DAY 라우팅 삭제 — 지평 미상 + 일봉 패턴 부재면 당일 구조로 폴백한다.
     snap = select_rescenario_snapshot(
-        style_at_entry="DAY",
+        style_at_entry=None,
         last_price=104.0,
         entry=100.0,
         day_low=91.0,

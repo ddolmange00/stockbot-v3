@@ -23,7 +23,7 @@ def make_position_key(symbol: str, strategy_id: str) -> str:
 
 
 def split_position_key(key: str) -> tuple[str, str]:
-    """복합키 → (symbol, strategy_id). 첫 '|' 로 분할 — strategy_id 는 밑줄(``S02_vwap_reclaim``)을
+    """복합키 → (symbol, strategy_id). 첫 '|' 로 분할 — strategy_id 는 밑줄(``S04_swing_breakout``)을
     포함할 수 있으나 '|' 는 없으므로 symbol(구분자 이전)은 정확 복원. 구분자 부재(구 symbol-단독 키
     복원 경로가 아닌 오염값)면 strategy_id 빈 문자열(호출부가 판별)."""
     sym, sep, strat = key.partition(_POSITION_KEY_SEP)

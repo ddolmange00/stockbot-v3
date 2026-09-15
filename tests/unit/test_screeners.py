@@ -23,8 +23,6 @@ from stockbot.shared.contracts.scanner_models import (
 from stockbot.strategies.ranking import screeners
 from stockbot.strategies.ranking.candidate_ranker import rank
 from stockbot.strategies.ranking.screeners import (
-    SCREENER_CLOSE_BET_WHIPLASH,
-    SCREENER_DAY_SCALP_VOLATILITY,
     SCREENER_LIMIT_UP_IMMINENT,
     SCREENER_MEGA_MULTIDAY,
     SCREENER_MEGA_MULTIDAY_NEAR,
@@ -37,8 +35,6 @@ from stockbot.strategies.ranking.screeners import (
     ScreenerContext,
     ScreenerThresholds,
     compute_screener_cohorts,
-    matches_close_bet_whiplash,
-    matches_day_scalp_volatility,
     matches_limit_up_imminent,
     matches_mega_multiday,
     matches_mega_multiday_near,
@@ -414,17 +410,15 @@ def test_mpl_neither_leader_axis_fails():
 
 
 # --------------------------------------------------------------------------- #
-# A1~A3: 숫자 게이트 검색식 (ScreenerContext) — 순수 판정
+# 숫자 게이트 검색식 (ScreenerContext) — 순수 판정
 # --------------------------------------------------------------------------- #
 _THR = ScreenerThresholds()
 
 
-def _ctx(*, turnover=None, market_cap=1e12, rvol=8.0, atr_pct=0.05, thr=_THR,
-         day_open=None, day_high=None, day_low=None, day_close=None, prev_low=None):
+def _ctx(*, turnover=None, market_cap=1e12, rvol=8.0, atr_pct=0.05, thr=_THR):
     return ScreenerContext(
         turnover_krw=turnover, market_cap_krw=market_cap, rvol=rvol, atr_pct=atr_pct,
-        day_open=day_open, day_high=day_high, day_low=day_low, day_close=day_close,
-        prev_low=prev_low, thresholds=thr,
+        thresholds=thr,
     )
 
 
@@ -455,23 +449,6 @@ def test_theme_leader_excludes_limit_up_near():
     ctx = _ctx(turnover=6e9)
     votes = [THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE, LIMIT_UP_NEAR]
     assert matches_theme_leader(votes, ctx) is False
-
-
-# ---- A2: SCREENER_DAY_SCALP_VOLATILITY ----
-_DAY_SCALP_VOTES = ["CLOSE_STRONG"]
-
-
-def test_day_scalp_full_match():
-    ctx = _ctx(turnover=4e10, rvol=2.5, atr_pct=0.05)  # ≥300억·rvol≥2·atr%≥3%
-    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, ctx) is True
-
-
-def test_day_scalp_each_condition_fails():
-    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, _ctx(turnover=4e10, rvol=1.9, atr_pct=0.05)) is False  # rvol<2
-    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, _ctx(turnover=1e10, rvol=2.5, atr_pct=0.05)) is False  # turnover<300억
-    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, _ctx(turnover=4e10, rvol=2.5, atr_pct=0.02)) is False  # atr%<3%
-    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, _ctx(turnover=4e10, rvol=2.5, atr_pct=None)) is False  # atr% 산출불가
-    assert matches_day_scalp_volatility([], _ctx(turnover=4e10, rvol=2.5, atr_pct=0.05)) is False               # CLOSE_STRONG 없음
 
 
 # ---- A3: SCREENER_LIMIT_UP_IMMINENT ----
@@ -506,62 +483,6 @@ def test_limit_up_imminent_each_gate_fails():
     assert matches_limit_up_imminent(no_limit, _ctx(market_cap=1e12)) is False
 
 
-# ---- B3: SCREENER_CLOSE_BET_WHIPLASH ----
-def _whip_ctx(**over):
-    # base(4조건 전부 충족): 갭다운 시가 95<전일저 100·중심선 100=(110+90)/2 아래 종가 105 회복·양봉 105>95·
-    # 거래대금 6e9(≥50억 floor). over 로 한 조건씩 깨서 격리 검증.
-    base = {
-        "turnover": 6e9, "day_open": 95.0, "day_high": 110.0, "day_low": 90.0,
-        "day_close": 105.0, "prev_low": 100.0,
-    }
-    base.update(over)
-    return _ctx(**base)
-
-
-def test_close_bet_whiplash_full_match():
-    assert matches_close_bet_whiplash([], _whip_ctx()) is True
-
-
-def test_close_bet_whiplash_ignores_votes():
-    # 순수 OHLC 검색식 — 태그 조합과 무관(임의 votes 여도 판정 동일).
-    assert matches_close_bet_whiplash(["ANYTHING", "CLOSE_STRONG"], _whip_ctx()) is True
-
-
-def test_close_bet_whiplash_each_condition_fails():
-    # ① 갭다운 아님(시가 ≥ 전일저) — 100 < 100 = False.
-    assert matches_close_bet_whiplash([], _whip_ctx(day_open=100.0)) is False
-    # ② 중심선 회복 아님(종가 ≤ 중심선 100) — 99 > 100 = False.
-    assert matches_close_bet_whiplash([], _whip_ctx(day_close=99.0)) is False
-    # ③ 양봉 아님(종가 ≤ 시가). 중심선(=91) 위 종가 93 유지하되 시가 95 아래 = 음봉.
-    assert matches_close_bet_whiplash(
-        [], _whip_ctx(day_open=95.0, day_high=96.0, day_low=88.0, day_close=93.0)
-    ) is False
-    # ④ 거래대금 floor 미달(<50억).
-    assert matches_close_bet_whiplash([], _whip_ctx(turnover=1e9)) is False
-
-
-def test_close_bet_whiplash_missing_fields_honest_skip():
-    # 전일저가/당일 OHLC 결측(None) = 산출 불가 → 불매칭(honest·날조 금지).
-    assert matches_close_bet_whiplash([], _whip_ctx(prev_low=None)) is False
-    assert matches_close_bet_whiplash([], _whip_ctx(day_open=None)) is False
-    assert matches_close_bet_whiplash([], _whip_ctx(day_close=None)) is False
-
-
-def test_close_bet_whiplash_non_finite_or_nonpositive_skip():
-    # 비유한/비양수 = 산출 불가 → 불매칭(A3 mcap 가드와 동형 방어).
-    assert matches_close_bet_whiplash([], _whip_ctx(day_high=float("inf"))) is False
-    assert matches_close_bet_whiplash([], _whip_ctx(day_low=float("nan"))) is False
-    assert matches_close_bet_whiplash([], _whip_ctx(prev_low=0.0)) is False
-
-
-def test_close_bet_whiplash_env_floor_applies():
-    # env 로 turnover floor 를 100억으로 올리면 6e9(60억) 후보는 불매칭(floor 실반영).
-    thr = ScreenerThresholds(close_bet_turnover_floor_krw=1e10)
-    assert matches_close_bet_whiplash([], _whip_ctx(thr=thr)) is False
-    # 기본(50억) prior 에선 매칭.
-    assert matches_close_bet_whiplash([], _whip_ctx()) is True
-
-
 # --------------------------------------------------------------------------- #
 # compute_screener_cohorts — context 게이팅 (미주입 = 숫자 검색식 skip)
 # --------------------------------------------------------------------------- #
@@ -578,8 +499,7 @@ def test_compute_context_emits_numeric_screeners():
 
 
 def test_numeric_screeners_registered_per_stock():
-    for tag in (SCREENER_THEME_LEADER, SCREENER_DAY_SCALP_VOLATILITY, SCREENER_LIMIT_UP_IMMINENT,
-                SCREENER_CLOSE_BET_WHIPLASH):
+    for tag in (SCREENER_THEME_LEADER, SCREENER_LIMIT_UP_IMMINENT):
         assert tag in SCREENER_TAGS
         assert tag in reg.PER_STOCK_TAGS
         assert reg.family_of(tag) == "screener"
@@ -615,7 +535,7 @@ def _scored_bar(symbol, votes, *, turnover_krw=None, market_cap_krw=2e11, rvol=8
     )
     scout = ScoutResult(symbol=symbol, bar=bar, scout_score=70.0, rvol_score=70.0,
                         level_proximity_score=70.0)
-    classified = ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM"])
+    classified = ClassifiedCandidate(scout=scout, candidate_types=["SWING_BREAKOUT"])
     vote = SpecialistVote(
         engine_name="t", family_scores={}, votes=list(votes), key_levels={},
         activation_conditions=[], risk_flags=[], allowed_playbooks=[],
@@ -623,41 +543,10 @@ def _scored_bar(symbol, votes, *, turnover_krw=None, market_cap_krw=2e11, rvol=8
     return ScoredCandidate(classified=classified, specialist_votes=[vote])
 
 
-def test_day_scalp_wiring_end_to_end():
-    # turnover 4e10(≥300억)·rvol 8·atr14 4/close 100=4%(≥3%)·CLOSE_STRONG → SCREENER_DAY_SCALP_VOLATILITY.
-    sc = _scored_bar("X", ["CLOSE_STRONG"], turnover_krw=4e10, rvol=8.0, atr_14=4.0)
-    [r] = rank([sc])
-    assert SCREENER_DAY_SCALP_VOLATILITY in r.engine_votes
-
-
 def test_theme_leader_wiring_end_to_end():
     sc = _scored_bar("X", [THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE], turnover_krw=6e9)
     [r] = rank([sc])
     assert SCREENER_THEME_LEADER in r.engine_votes
-
-
-def test_day_scalp_wiring_below_turnover_no_tag():
-    # turnover 1e5(close*volume proxy)면 floor 미달 → 태그 없음(숫자 게이트 실작동 증명).
-    sc = _scored_bar("X", ["CLOSE_STRONG"], turnover_krw=None, rvol=8.0, atr_14=4.0)
-    [r] = rank([sc])
-    assert SCREENER_DAY_SCALP_VOLATILITY not in r.engine_votes
-
-
-def test_close_bet_whiplash_wiring_end_to_end():
-    # 갭다운 시가 95<전일저 100·중심선 100 위 종가 105·양봉·turnover 6e9(≥50억) → 랭커가 bar OHLC/prev_low
-    # 로 ScreenerContext 구성해 SCREENER_CLOSE_BET_WHIPLASH cohort 태그 부착(실배선 관통).
-    sc = _scored_bar("X", [], open=95.0, high=110.0, low=90.0, close=105.0, prior_low=100.0,
-                     turnover_krw=6e9)
-    [r] = rank([sc])
-    assert SCREENER_CLOSE_BET_WHIPLASH in r.engine_votes
-
-
-def test_close_bet_whiplash_wiring_no_prior_low_no_tag():
-    # 전일저가 미부착(prior_low=None)이면 산출 불가 → 태그 없음(honest-skip 실작동 증명).
-    sc = _scored_bar("X", [], open=95.0, high=110.0, low=90.0, close=105.0, prior_low=None,
-                     turnover_krw=6e9)
-    [r] = rank([sc])
-    assert SCREENER_CLOSE_BET_WHIPLASH not in r.engine_votes
 
 
 # --------------------------------------------------------------------------- #
@@ -808,9 +697,7 @@ def test_gate_table_and_matches_functions_cannot_diverge():
     }
     numeric = {
         SCREENER_THEME_LEADER: matches_theme_leader,
-        SCREENER_DAY_SCALP_VOLATILITY: matches_day_scalp_volatility,
         SCREENER_LIMIT_UP_IMMINENT: matches_limit_up_imminent,
-        SCREENER_CLOSE_BET_WHIPLASH: matches_close_bet_whiplash,
     }
     assert set(matcher) | set(numeric) == set(SCREENER_TAGS)   # 전수 커버(신규 검색식 누락 가드)
 
@@ -824,8 +711,7 @@ def test_gate_table_and_matches_functions_cannot_diverge():
         THEME_LEADER_CANDIDATE, TAG_SUPPLY_STREAK, TAG_SUE_PREMIUM, TAG_SECTOR_LEADING,
     })
     rng = random.Random(7)
-    ctx = _ctx(turnover=6e10, day_open=90.0, day_high=105.0, day_low=88.0,
-               day_close=100.0, prev_low=95.0)
+    ctx = _ctx(turnover=6e10)
     cases = [frozenset(rng.sample(pool, k=rng.randint(0, len(pool)))) for _ in range(400)]
     cases += [frozenset(c) for c in itertools.combinations(pool, 2)][:200]
     for votes in cases:
@@ -878,7 +764,7 @@ def test_death_receipts_are_capped_at_one_per_screener():
     ctx = _ctx(turnover=None)
     tags = screeners.compute_screener_cohorts([], context=ctx, death_receipts=True)
     receipts = [t for t in tags if screeners.SCREENER_DEATH_INFIX in t]
-    assert len(receipts) == len(SCREENER_TAGS) == 15   # 전 검색식 미매칭 = 각 1개
+    assert len(receipts) == len(SCREENER_TAGS) == 13   # 전 검색식 미매칭 = 각 1개
     assert len(receipts) == len(set(receipts))
     assert all(t in screeners.SCREENER_DEATH_TAGS for t in receipts)
 
@@ -897,14 +783,10 @@ def test_context_free_call_emits_no_receipt_for_numeric_screeners():
     """숫자 게이트 검색식은 context 없으면 **평가 자체가 불가** → 영수증도 없다(측정 불가 != 사망)."""
     r = _receipts([])
     assert SCREENER_THEME_LEADER not in r
-    assert SCREENER_DAY_SCALP_VOLATILITY not in r
     assert SCREENER_LIMIT_UP_IMMINENT not in r
-    assert SCREENER_CLOSE_BET_WHIPLASH not in r
     r2 = _receipts([], _ctx(turnover=1.0))
     assert r2[SCREENER_THEME_LEADER] == "THEME_CLUSTER_MEMBER"
-    assert r2[SCREENER_DAY_SCALP_VOLATILITY] == "TURNOVER_FLOOR"   # rvol 8.0 은 통과·대금이 바닥
-    assert _receipts([], _ctx(turnover=1e12, rvol=0.5))[SCREENER_DAY_SCALP_VOLATILITY] == "RVOL_MIN"
-    assert r2[SCREENER_CLOSE_BET_WHIPLASH] == "OHLC_USABLE"   # OHLC 결측 = 산출 불가 게이트
+    assert r2[SCREENER_LIMIT_UP_IMMINENT] == "VOLUME_MONEY_SURGE"
 
 
 def test_death_tag_vocabulary_is_finite_and_disjoint_from_screener_tags():

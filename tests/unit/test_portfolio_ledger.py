@@ -413,7 +413,7 @@ def test_core_sleeve_passes_candidate_schema_vocabulary():
     assert "CORE" in SLEEVES
     assert _target("005930", 0.05, sleeve="CORE").capital_bucket == pl.CAPITAL_BUCKET_CORE
     emitted = set(_derive_eligible_sleeves(
-        ("SWING_BREAKOUT", "INTRADAY_ORB", "EVENT_DRIVEN", "GAP_FOLLOW"),
+        ("SWING_BREAKOUT", "SWING_BREAKOUT", "EVENT_DRIVEN", "GAP_FOLLOW"),
         ("BREAKOUT_RETEST", "ORB_BREAK"),
     ))
     assert emitted <= SLEEVES and "CORE" not in emitted

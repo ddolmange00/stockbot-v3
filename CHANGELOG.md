@@ -2,6 +2,17 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-15 — S3-a 매매 규칙 정합 완료 (STR-3 · STR-6 종결, STR-4·14·16 본체)
+
+- **STR-3 단타 폐기(코드 삭제)**: 플레이북 4행(S01_orb·S02_vwap_reclaim·S03d_pullback_day·S05_momentum_chase)·검색식 2종·후보 유형 INTRADAY 3종·시나리오 템플릿 6가족·`eod_flatten`·DAY 리스크 축(`max_stop_pct_day`·`min_rr_day`)·승격 어휘(`PROMOTE_TO_SWING`·`new_style`)·`context_multipliers` 체인·US `US-S04_VOLUME_SURGE` 삭제. `STYLES={"SWING","ACCUMULATE"}`. 구 후보 파일(52건)은 `DEPRECATED_*` strip 으로 계속 판독(파일 통째 reject 없음).
+- **STR-6 시나리오 완전성**: 7 플레이북 좌표 규칙표(`playbook_coordinate_rules`, stop_source·stop_structure·버퍼 0.4·ATR 하한 1.0·target_policy·무효화 어휘) + import-time 완전성 가드. 눌림 3행의 "구조 스톱"이 존 tie-break 때문에 항상 ATR 스톱이던 결함 수리(`resolve_plan_stop_floor`, 계획↔집행 동일 함수). stop floor provenance 를 시나리오·원장에 각인. 사건 기반 `YES/WATCH/DISCARD` 판정을 진입 원장에 각인.
+- **STR-4**: 스타터(1/3, 등급 A·B)는 이미 `loose_entry` 가 생산 — `ENTER_SMALL` 로 정직 라벨(`starter_tranche:{grade}`, live·shadow 동일). 피라미딩 ADD 직전 미체결 사다리 leg 회수(setup 키 한정, 실패 시 복원). 잔여 = 집행층 leg2/3 resting LIMIT.
+- **STR-14**: `final_size_multiplier` 8축(grade·vol·regime·overheat·rr·market_band·dd·streak) 단일 함수, clamp 0.25~2.0, 분해를 결정 sink 에 각인. allocator 의 DD throttle 제거(단일 감쇠). shadow 에 rsi·rr·dd 축 신규 적용(live 파리티). 잔여 = ACCUMULATE 트랜치·US 사이징 경유, market_band·streak 생산자.
+- **STR-16**: 큐 TTL 거래일(SWING 5·ACCUMULATE 90, env `SCENARIO_TTL_TRADING_DAYS`)·진입 거래일 영속·SWING 60거래일 보유 상한(`holding_limit`, `ExitReason.HOLDING_LIMIT` 별도 코호트, 캘린더 미상 시 거절 원장). `trading_days_between(KR|US)`.
+- 부수 수리: `_params_for` 가 전략 오버라이드로 env `ManageParams` 를 통째로 버리던 결함(선언 dict 로 전환) · 관리 입력 16축 실채움 잠금 · `level_map` 존 tie-break · `regime_plan` TTL 표시 · `kr_is_open_day` 캐시.
+- 검수: quant-reviewer(S1 1·S2 6·S3 14)·code-reviewer(S1 1·S2 5·S3 9) → S1·S2 전부 반영, S3 채택 10. codex 불가(릴레이). 전수 회귀 31배치: 실패 = OPS-11·OPS-12 + 검수 반영 직후 파리티 3건(D3 에서 종결).
+- 지도 `/atlas` 갱신(M-0 "코드가 된 것" 6건·M-1 잔여 6건·표 17종).
+
 ## 2026-09-15 — 큰 그림 확정(PLAN §0 BP-1~8) · OWN-4/5 종결
 
 - 대표님 확정: 완성 = 섀도우만 돌리며 전략 튜닝만 하면 되는 상태. 순서 S3-a → S3-b → S3-d(STR-17 플레이북별 채점·STR-18 LLM 역할 고정) → S3-c → DAT-0 완결성·MEA-12 검산 → 통합 검수 1차 → S4 패밀리 백테스트+민감도 → 통합 검수 2차. STR-7 은 S4 뒤. 단타 폐기 = 코드 삭제. STR-1 은 섀도우 중 명목자본 유지(토스 NAV 는 읽기·표시·대조).

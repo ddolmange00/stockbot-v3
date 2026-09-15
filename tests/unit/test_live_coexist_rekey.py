@@ -28,7 +28,7 @@ from stockbot.position.position_store import (
 )
 from stockbot.shared.kis.order_records import Holding
 
-_STRAT = "S01_orb"
+_STRAT = "S04_swing_breakout"
 _SYM = "005930"
 
 
@@ -89,7 +89,10 @@ def test_new_composite_keyed_state_round_trip(tmp_path):
     state = RuntimeState(
         positions={make_position_key(_SYM, _STRAT): _pos()},
         declared_external=frozenset(),
-        open_buys={make_position_key("000660", "S02_vwap_reclaim"): _intent("000660", strategy_id="S02_vwap_reclaim")},
+        open_buys={
+            make_position_key("000660", "S08_event_continuation"):
+                _intent("000660", strategy_id="S08_event_continuation"),
+        },
         seen_trading_dates={make_position_key(_SYM, _STRAT): {"2026-05-28", "2026-05-29"}},
         ladder_triggers={make_position_key(_SYM, "s0d_swing"): _trigger()},
         pyramid_add_markers={_SYM: _marker()},  # in-flight 주문 마커 = symbol-keyed 유지
@@ -99,7 +102,7 @@ def test_new_composite_keyed_state_round_trip(tmp_path):
     # JSON 키가 복합키로 직렬화되고 load 가 값 필드에서 동일 재구성.
     assert set(loaded.positions) == {make_position_key(_SYM, _STRAT)}
     assert loaded.positions[make_position_key(_SYM, _STRAT)].strategy_id == _STRAT
-    assert set(loaded.open_buys) == {make_position_key("000660", "S02_vwap_reclaim")}
+    assert set(loaded.open_buys) == {make_position_key("000660", "S08_event_continuation")}
     assert set(loaded.ladder_triggers) == {make_position_key(_SYM, "s0d_swing")}
     # seen_trading_dates 는 로드된 position 의 복합키로 정렬(dates 무손실).
     assert loaded.seen_trading_dates[make_position_key(_SYM, _STRAT)] == {"2026-05-28", "2026-05-29"}

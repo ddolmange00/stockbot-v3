@@ -216,7 +216,9 @@ class TestRunUsScanE2E:
         candidate = parse_candidate_file(json.loads(
             (tmp_path / "US_INTRADAY_2026-07-10.json").read_text(encoding="utf-8")
         )).candidates[0]
-        assert candidate.candidate_types == ("GAP_FOLLOW", "INTRADAY_MOMENTUM")
+        # STR-3(2026-09-15): ``INTRADAY_MOMENTUM`` 유형은 단타 폐기와 함께 삭제됐다 —
+        # 장중 코호트 유형은 갭 지속 하나다.
+        assert candidate.candidate_types == ("GAP_FOLLOW",)
         assert candidate.capture_price == 106.0
         assert candidate.key_levels.vwap == 104.5
         assert candidate.key_levels.orb_high == 103.5

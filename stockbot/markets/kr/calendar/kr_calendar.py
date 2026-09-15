@@ -13,6 +13,7 @@ import 할 수 없다(``tests/unit/test_process_boundary.py`` 의 전이 order-p
 from __future__ import annotations
 
 import logging
+from datetime import date, timedelta
 from functools import lru_cache
 
 from stockbot.markets.kr.calendar.market_session import TradingDayCalendar
@@ -68,8 +69,15 @@ def _cached_calendar() -> TradingDayCalendar | None:
     return xkrx_calendar_or_none()
 
 
+@lru_cache(maxsize=4096)
 def kr_is_open_day(yyyymmdd: str) -> bool | None:
     """그 날짜가 KR 개장일인가. **모르면 None**(휴장으로 접지 않는다).
+
+    날짜 키 memo(:func:`functools.lru_cache`): 거래일 축 함수(:func:`trading_days_between`·
+    :func:`add_trading_days`)가 날짜 하나당 이 술어를 1회씩 호출하며 루프를 돈다 — 60 거래일 보유
+    상한 판정이면 포지션·틱마다 ~90 회다. 개장일 여부는 같은 날짜에 대해 프로세스 수명 동안 불변
+    (달력 자체가 ``_cached_calendar`` 로 이미 프로세스-단일)이라 memo 는 값 계약을 바꾸지 않는다.
+    미상(None)도 캐시된다 — 캘린더가 프로세스 중간에 생기지 않기 때문이다.
 
     W3-T2/T3 의 기대 세션 계산(:func:`trade.shared.quant.bar_integrity.expected_sessions_between`)
     이 쓰는 술어다. 캘린더 부재·범위 밖·구현 예외는 전부 ``None`` = 미상이며, 그것을 "휴장"으로
@@ -84,3 +92,106 @@ def kr_is_open_day(yyyymmdd: str) -> bool | None:
     except Exception as exc:  # 범위 밖 날짜·구현 예외 — 지어내지 않는다
         log.debug("kr_is_open_day unavailable for %s: %r", yyyymmdd, exc)
         return None
+
+
+# ── 거래일 축(STR-16, 2026-09-15) ────────────────────────────────────────────────────────────────
+# 시나리오 TTL·보유 상한·time-stop 은 전부 **거래일**로 세야 한다(``STRATEGY.md`` §4 큐 TTL 5 거래일 ·
+# §7-1 SWING 보유 상한 60 거래일). 달력시간(24h/120h)으로 세면 금요일에 적재된 시나리오가 주말 이틀을
+# 수명으로 까먹고, 연휴가 낀 주에는 한 세션도 못 보고 만료된다. 아래 두 함수가 그 축의 SSOT 다 —
+# 시나리오 큐(만료)와 포지션 관리(보유 거래일 수)가 **같은 캘린더·같은 산식**을 쓴다.
+KR_MARKET = "KR"
+
+#: ``add_trading_days`` 의 달력일 스캔 상한. KR 최장 연휴(설·추석 + 임시공휴일)로도 한 주를 넘지
+#: 않으므로 60 거래일을 더해도 120 달력일이면 충분하지만, 캘린더가 범위 밖을 미상(None)으로
+#: 돌려주는 구간에 들어가면 루프가 끝나지 않는다 — 상한에 닿으면 **날조 대신 None**.
+_MAX_CALENDAR_SCAN_DAYS = 400
+
+
+def _parse_iso_date(value: str) -> date | None:
+    """``YYYY-MM-DD`` → date. 형식 불일치·비문자열 = None(호출부가 fail-loud).
+
+    ``date.fromisoformat`` 은 ISO basic 형(``YYYYMMDD``)도 받는다 — 같은 날짜로 해석되므로
+    거부하지 않는다(값이 틀릴 수 없는 관대함). 계약 표기는 확장형 ``YYYY-MM-DD`` 다.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def _assert_market(market: str) -> None:
+    if not isinstance(market, str) or market.strip().upper() != KR_MARKET:
+        raise ValueError(
+            f"kr_calendar.trading_days_between: market must be {KR_MARKET!r}, got {market!r} "
+            "(US 는 stockbot.markets.us.calendar.us_calendar 의 동명 함수를 쓴다)"
+        )
+
+
+def trading_days_between(market: str, start_date: str, end_date: str) -> int | None:
+    """``start_date`` **다음** 거래일부터 ``end_date`` 까지의 KR 거래일 수 (휴장일 건너뜀).
+
+    계약(포지션 보유 거래일 수 = ``ManageContext.trading_days_held`` 의 산식):
+      - 두 날짜 모두 ``YYYY-MM-DD``. ``market`` 은 ``"KR"`` 만 허용(오배선 fail-loud).
+      - **start 는 세지 않는다** — 진입 당일은 보유 0 거래일이다. 진입 다음 거래일이 1.
+      - ``end_date`` 자체가 거래일이면 센다(반열림 ``(start, end]``).
+      - ``end_date == start_date`` → 0.
+
+    반환 ``None`` = **미상**(XKRX 캘린더 미탑재·판정 불가 구간). 0 으로 강등하지 않는다 — 미상을
+    "보유 0일"로 접으면 보유 상한·time-stop 이 영원히 발화하지 않는다(원칙 D).
+
+    ``end_date < start_date`` 는 ``ValueError`` — 진입 이전에 보유할 수 없다(시계 역행은 결함이지
+    정상 입력이 아니다).
+    """
+    _assert_market(market)
+    start = _parse_iso_date(start_date)
+    end = _parse_iso_date(end_date)
+    if start is None or end is None:
+        raise ValueError(
+            f"trading_days_between: dates must be YYYY-MM-DD "
+            f"(start={start_date!r}, end={end_date!r})"
+        )
+    if end < start:
+        raise ValueError(
+            f"trading_days_between: end_date {end_date!r} precedes start_date {start_date!r}"
+        )
+    count = 0
+    cursor = start + timedelta(days=1)
+    while cursor <= end:
+        verdict = kr_is_open_day(cursor.strftime("%Y%m%d"))
+        if verdict is None:
+            return None  # 미상 1건이면 전체 미상(부분 계수는 사실이 아니다)
+        if verdict:
+            count += 1
+        cursor += timedelta(days=1)
+    return count
+
+
+def add_trading_days(market: str, start_date: str, days: int) -> str | None:
+    """``start_date`` 에서 KR 거래일 ``days`` 개를 더한 날짜(``YYYY-MM-DD``).
+
+    :func:`trading_days_between` 의 역함수 — ``trading_days_between(m, s, add_trading_days(m, s, n))
+    == n`` 이 성립한다(start 는 안 세고 도착일은 센다). ``days <= 0`` → ``start_date`` 그대로.
+    캘린더 미상·스캔 상한(:data:`_MAX_CALENDAR_SCAN_DAYS`) 초과 = **None**(날조 금지).
+    """
+    _assert_market(market)
+    start = _parse_iso_date(start_date)
+    if start is None:
+        raise ValueError(f"add_trading_days: start_date must be YYYY-MM-DD (got {start_date!r})")
+    if not isinstance(days, int) or isinstance(days, bool):
+        raise ValueError(f"add_trading_days: days must be an int (got {days!r})")
+    if days <= 0:
+        return start.isoformat()
+    remaining = days
+    cursor = start
+    for _ in range(_MAX_CALENDAR_SCAN_DAYS):
+        cursor += timedelta(days=1)
+        verdict = kr_is_open_day(cursor.strftime("%Y%m%d"))
+        if verdict is None:
+            return None
+        if verdict:
+            remaining -= 1
+            if remaining == 0:
+                return cursor.isoformat()
+    return None

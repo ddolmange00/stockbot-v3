@@ -2,7 +2,7 @@
 
 순수 판정(윈도우 시각·break 버퍼) + shadow book-level sweep: 마감 윈도우(15:20+) 이후 스윙 보유의
 구조(structure_lo) 이탈을 종가 근사(윈도우 관측가)로 최종 판정 → 전량 청산(CLOSE_CONFIRM_BREAK·FINAL)
-+ 스윙 대기주문 reap. eod_flatten(단타)는 제외(consider_eod 담당). structure_lo None = fail-open.
++ 대기주문 reap. STR-3 이후 지평별 제외 게이트 없음. structure_lo None = fail-open.
 anticipatory(D1)와 병행(먼저 잡으면 무대상).
 """
 from __future__ import annotations
@@ -86,8 +86,7 @@ def _book(tmp_path, **kw) -> ShadowBook:
     # DAY 상한 3% 는 스윙 픽스처엔 무관하나 진입 안정 위해 넓게).
     return ShadowBook(
         tmp_path, run_id="counterfactual-20260707-m8",
-        session_date=market_trading_date("KR", datetime(2026, 7, 7, 5, 0, tzinfo=UTC)),
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+        session_date=market_trading_date("KR", datetime(2026, 7, 7, 5, 0, tzinfo=UTC)), max_stop_pct_swing=0.49,
         **kw,
     )
 
@@ -150,12 +149,13 @@ def test_close_confirm_noop_before_window(tmp_path):
     assert _has_pos(book, "000660")
 
 
-def test_close_confirm_skips_day_strategy(tmp_path):
-    # eod_flatten(단타)는 consider_eod 가 15:19 에 정리 — M-8 은 명시 제외(스윙만).
+def test_close_confirm_has_no_horizon_exclusion_after_str3(tmp_path):
+    """STR-3(단타 폐기): 구 ``eod_flatten`` style 제외 게이트가 사라져 **전 보유**가 같은 종가확정
+    판정을 받는다(구 거동은 단타를 15:19 consider_eod 에 넘기고 여기서 제외했다)."""
     book = _book(tmp_path)
-    assert _enter(book, "005930", "INTRADAY_ORB")  # S01_orb eod_flatten=True
+    assert _enter(book, "005930", "SWING_BREAKOUT")
     book.consider_close_confirm_break(_WIN_NOW, {"005930": _snap("005930", 67000.0)})
-    assert _has_pos(book, "005930")  # 단타는 M-8 무접촉(eod 담당)
+    assert not _has_pos(book, "005930")  # 제외 없음 → 구조 이탈이면 청산
 
 
 def test_close_confirm_fail_open_no_structure(tmp_path):

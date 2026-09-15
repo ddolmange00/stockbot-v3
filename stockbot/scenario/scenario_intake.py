@@ -118,7 +118,7 @@ def _finite_pos(v: Any) -> bool:
 def _horizon_style(primary_playbook: str | None) -> str | None:
     """W2-3 지평 1축 — 이 시나리오가 하루짜리인가 며칠짜리인가(레코드 ``style`` 의 **유일한** 산식).
 
-    값 = 실제 부착된 셋업(``primary_playbook`` -> ``StrategySpec.eod_flatten``)뿐이다. 후보의
+    값 = 실제 부착된 셋업(``primary_playbook`` -> ``StrategySpec``)뿐이다. 후보의
     ``style`` 로 폴백하지 **않는다**: 그 값은 candidate_types + allowed_playbooks 의 union(SWING
     우선)이라 스캐너의 sleeve 라우팅·primary 선택 축이지 보유 지평이 아니며, 폴백으로 두면 축이
     다시 둘이 된다(9/4 실측 근거 = :func:`~trade.strategy.strategy_spec.resolve_horizon` docstring).
@@ -264,7 +264,7 @@ def _convert(
             entry2 = None
     target = item.scenario_target if _finite_pos(item.scenario_target) else None
     # W2-3(2026-09-05) **지평 1축 단일 스탬프 지점**. 시나리오의 지평은 실제로 부착된 셋업
-    # (primary playbook → StrategySpec.eod_flatten)이 정한다 — 후보의 ``style`` 은 candidate_types +
+    # (primary playbook → StrategySpec)이 정한다 — 후보의 ``style`` 은 candidate_types +
     # allowed_playbooks 의 **union**(SWING 우선)이라 스캐너 sleeve 라우팅·primary 선택 축이지 이
     # 시나리오의 보유 지평이 아니다. 9/4 KR 큐 479건 전부 style="SWING" 이었고 그중 107건(22.3%)의
     # primary 는 단타 셋업이었다 → 그 107건이 스윙 TTL(120h)·스윙 쿨다운으로 관리됐다.

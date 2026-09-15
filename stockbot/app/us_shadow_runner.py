@@ -501,7 +501,7 @@ def _sleeve_reason(candidate_types: Sequence[str]) -> str:
         for name, tags in (
             ("swing", {"SWING_TREND", "SWING_BREAKOUT"}),
             ("event", {"EVENT_DRIVEN"}),
-            ("intraday", {"GAP_FOLLOW", "INTRADAY_MOMENTUM"}),
+            ("intraday", {"GAP_FOLLOW"}),  # STR-3: INTRADAY_MOMENTUM 유형 폐기
         )
         if tags & types
     ]

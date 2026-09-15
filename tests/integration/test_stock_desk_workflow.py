@@ -362,7 +362,7 @@ def test_same_symbol_bot_and_manual_positions_remain_separate_end_to_end(tmp_pat
         "originating_scenario_revision": request.scenario_revision,
         "bar_revision": request.bar_revision,
     })
-    _write_shadow_book(tmp_path, positions={"005930|S01_orb": bot_record})
+    _write_shadow_book(tmp_path, positions={"005930|S04_swing_breakout": bot_record})
 
     write_json(external_broker_snapshot_path(state_dir), {
         "schema_version": "external_broker_snapshot.v1",

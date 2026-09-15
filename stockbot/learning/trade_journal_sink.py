@@ -73,10 +73,11 @@ _EXIT_SUBMIT_ACTIONS: frozenset[str] = frozenset(
 
 # 강제청산(governor)류 reason 문자열 → typed ExitReason. _submit_market_sell 은 action="full_exit"
 # 공용이라 stale 처럼 action 으로 구분 불가 → reason 문자열로 매핑(원칙 A·string 미발명·map_exit_reason
-# 의 governor 우선 경로로 흘려 UNKNOWN fallthrough 차단). S0D-D1 anticipatory·S01-Q2 EOD.
+# 의 governor 우선 경로로 흘려 UNKNOWN fallthrough 차단). S0D-D1 anticipatory.
+# STR-3(2026-09-15): ``session_forced_flat`` 행은 그 생산자(EOD 강제청산)와 함께 삭제됐다 —
+# ``ExitReason.SESSION_FORCED_FLAT`` 자체는 구 원장 레코드 판독을 위해 어휘로 남는다.
 _FORCED_EXIT_GOVERNOR: dict[str, ExitReason] = {
     "anticipatory_stop": ExitReason.ANTICIPATORY_STOP,
-    "session_forced_flat": ExitReason.SESSION_FORCED_FLAT,
     # S0D M-6(live 배선 s2): 보유 중 DART 악재공시 즉시청산. action="full_exit" 공용이라 reason 으로
     # 구분(anticipatory 와 동형) — map_exit_reason 도 "news_invalidation"→NEWS_INVALIDATION FINAL 등록.
     "news_invalidation": ExitReason.NEWS_INVALIDATION,
@@ -147,7 +148,7 @@ class TradeJournalSink:
         # 1) 제출된 청산 SELL 의 사유를 order_id 로 운반(완전청산 fill 시 ClosedOutcome 가 읽음).
         for row in exit_submissions.values():
             if row.submitted and row.osm_order_id and row.action in _EXIT_SUBMIT_ACTIONS:
-                # governor(typed ExitReason 우선): stale=action 기반, anticipatory/EOD=reason 기반
+                # governor(typed ExitReason 우선): stale=action 기반, anticipatory=reason 기반
                 # (동일 action="full_exit" 이라 reason 으로 구분). None 이면 map_exit_reason 이 manage
                 # reason(stop_hit/tp)으로 분류. 미매핑 강제청산이 UNKNOWN 으로 새는 것 차단(S1 수정).
                 governor = (

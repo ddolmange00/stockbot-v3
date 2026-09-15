@@ -15,12 +15,21 @@ Decision precedence (architecture rule H -- enumerate before computing):
   4. trigger == QUEUE                 -> QUEUE_PULLBACK  (live pullback queue; needs target)
   5. sizing not sizable (qty < 1)     -> REJECT  (sizer reason carried)
   6. trigger == PULLBACK_LIMIT        -> ENTER_LIMIT_PULLBACK (needs limit_price)
-  7. trigger == IMMEDIATE             -> ENTER_NOW
+  7. trigger == IMMEDIATE ∧ 스타터    -> ENTER_SMALL  (계획 1R 의 1/3 · STRATEGY.md §5-2)
+  8. trigger == IMMEDIATE             -> ENTER_NOW
 
 P2(flow/13 S00, 2026-07-02): (구) ENTER_NOW/ENTER_SMALL 동적 임계·rr_checked=False 반감은 폐기 —
 사이즈 차등은 graded conviction 이 사이저 risk_multiplier(등급 x 컨텍스트 체인)로 담당하고,
-decider 는 이미 등급-사이징된 qty 를 그대로 낸다(등급=사이즈 tier·차단 아님). ENTER_SMALL 은
-스키마 하위호환으로만 잔존(생산 경로 없음). conviction/strategy_id 는 결정 스탬프(측정·저널용).
+decider 는 이미 등급-사이징된 qty 를 그대로 낸다(등급=사이즈 tier·차단 아님).
+conviction/strategy_id 는 결정 스탬프(측정·저널용).
+
+STR-4(2026-09-15) **스타터 액션 복원**: ``ENTER_SMALL`` 은 "생산 경로 없음"이 아니라 **잘못 라벨링
+돼 있었다**. ``STRATEGY.md`` §5-2 의 스타터(계획 1R 의 1/3 을 자리 도달 전에 담그는 leg 0)는
+``loose_entry.apply_loose_entry`` 가 이미 생산하고 있고(WATCH → IMMEDIATE 승격 + 1차 트랜치 1/3),
+그 수량 축소는 사이저 결과에 ``capped_by == STARTER_CAPPED_BY`` 로 각인돼 이 함수까지 흘러온다.
+그런데 decider 가 그것을 ``ENTER_NOW`` 로 내보내 **원장에서 전량 진입과 스타터가 구분되지 않았다**
+(R6 §2-8 "ENTER_SMALL 생성 지점 미발견"의 실체). 이제 그 각인을 읽어 ``ENTER_SMALL`` 로 낸다 —
+수량·가격·리스크는 그대로이고 **라벨만** 정직해진다(진입 능력 변화 0).
 """
 from __future__ import annotations
 
@@ -45,6 +54,14 @@ from stockbot.shared.utils.logging import get_logger
 from stockbot.shared.utils.time_utils import utc_now_iso
 
 log = get_logger(__name__)
+
+#: 사이저 결과가 "이 수량은 **스타터 1차 트랜치**(계획 1R 의 1/3)로 줄인 것"임을 각인하는
+#: ``SizingResult.capped_by`` 값 (STRATEGY.md §5-2 leg 0). 생산자 = loose/starter 승격 경로가
+#: ``build_loose_tranche_plan`` 으로 1차 수량을 확정한 뒤 사이저 결과에 찍는다.
+#: 소비자 = :meth:`EntryDecider.decide` (액션을 ``ENTER_SMALL`` 로 라벨) · 원장 사후 집계.
+#: 어휘를 여기 두는 이유: ``loose_entry`` 는 이 모듈을 import 하므로(TriggerIntent) 역방향 import
+#: 가 순환이 된다 — 두 모듈의 공통 상류가 이 모듈이다.
+STARTER_CAPPED_BY = "loose_first_tranche"
 
 
 @dataclass(frozen=True)
@@ -133,6 +150,15 @@ class TriggerIntent(StrEnum):
     PULLBACK_LIMIT = "pullback_limit"  # enter via resting limit on a pullback
     QUEUE = "queue"                  # not triggered; keep a live pullback queue
     WATCH = "watch"                  # armed, no trigger yet; keep watching
+
+
+#: 이번 틱에 **자리에 도달한** intent 집합(= would_trigger). QUEUE/WATCH 는 대기다.
+#: 두 집행 루프(``app.runtime.order_loop`` 라이브 · ``app.runtime.observe_loop`` shadow)가 이 한
+#: 집합을 공유한다 — 각자 리터럴로 들고 있으면 한쪽만 바뀌어 같은 틱이 두 판정을 갖는다.
+#: ``TriggerIntent`` 소유 모듈에 두는 이유 = 두 루프의 공통 하위 레이어(순환 import 0).
+TRIGGERING_INTENTS: frozenset[TriggerIntent] = frozenset(
+    {TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT}
+)
 
 
 class EntryDecider:
@@ -235,24 +261,33 @@ class EntryDecider:
                 activation=activation, hard_block=None,
             )
 
-        # 6/7. ENTER — 사이즈 차등은 graded conviction(P2)이 사이저 risk_multiplier 로 이미
+        # 6/7/8. ENTER — 사이즈 차등은 graded conviction(P2)이 사이저 risk_multiplier 로 이미
         # qty 에 반영됐다. (구) risk_score>동적p50 / rr_checked=False → 0.5x 이진 반감은 폐기:
         # rr_ratio 미배선으로 모든 진입이 상시 반토막이던 구조 편향(2026-07-02 감사 S1)의 근원.
-        # 등급=사이즈 tier(차단 아님) — ENTER_SMALL 액션은 스키마에 잔존하나 생산 경로 없음.
         qty = sizing.qty
         realized_risk = qty * sizing.per_share_risk
+        # STR-4: 이 수량이 스타터 1차 트랜치(계획 1R 의 1/3)인가 — 사이저가 찍은 각인이 유일 출처다
+        # (decider 가 등급·비율로 재판정하면 loose 경로와 이원화된다). 스타터 승격은 자리 도달 전
+        # 즉시 진입이므로 IMMEDIATE 로만 온다; PULLBACK_LIMIT(지정가 대기)은 스타터가 아니다.
+        is_starter = sizing.capped_by == STARTER_CAPPED_BY
         if trigger == TriggerIntent.PULLBACK_LIMIT:
             if limit_price is None:
                 raise ValueError("PULLBACK_LIMIT trigger requires a limit_price")
             action = EntryAction.ENTER_LIMIT_PULLBACK
         elif trigger == TriggerIntent.IMMEDIATE:
-            action = EntryAction.ENTER_NOW
+            action = EntryAction.ENTER_SMALL if is_starter else EntryAction.ENTER_NOW
         else:
             # fail-CLOSED: WATCH/QUEUE are handled above and a new TriggerIntent must never
             # fall through to a live market entry by default. Currently unreachable (defense in
             # depth) — a mis-added trigger raises here instead of silently entering at market.
             raise ValueError(f"unhandled trigger {trigger!r}")
-        reason = f"graded_size:{conviction.grade}" if conviction is not None else "full_size"
+        if is_starter and action is EntryAction.ENTER_SMALL:
+            reason = (
+                f"starter_tranche:{conviction.grade}" if conviction is not None
+                else "starter_tranche"
+            )
+        else:
+            reason = f"graded_size:{conviction.grade}" if conviction is not None else "full_size"
 
         return self._build(
             run_id, decided_at, trading_date, symbol, action,

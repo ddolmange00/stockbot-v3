@@ -1,8 +1,8 @@
-"""ScenarioTemplate — 스캔/playbook → 시나리오 전투 양식 12가족 (ST1).
+"""ScenarioTemplate — 스캔/playbook → 시나리오 전투 양식 6가족 + 보수 기본 (ST1).
 
 현재 설계 계약 = ``flow_V2/strategy/plan.md``.
 - 스캔 전략은 늘릴 수 있음 → 새 검색식은 **기존 템플릿에 매핑**.
-- 템플릿 12 = 고정 골격(1·2·3차 정책 · 익절 정책 · 게이트 성격).
+- 템플릿 = 고정 골격(1·2·3차 정책 · 익절 정책 · 게이트 성격). STR-3 단타 폐기로 단타 6가족 삭제.
 - 손절 레벨 자체는 StrategySpec.stop_source(+W2-5 stop_structure) / trade_plan.
   resolve_structure_stop_floor (Claude e3a2e5a · W2-5 2026-09-05).
 - EntryGateProfile(RR hard) 과 정합: open_upside 가족 = trail 목표 · fixed = nearest.
@@ -18,8 +18,6 @@ from dataclasses import dataclass, replace
 from stockbot.shared.contracts.candidate_schema import CANDIDATE_TYPES, PLAYBOOKS
 from stockbot.strategies.ranking.screeners import (
     SCREENER_52W_HIGH_LEADER,
-    SCREENER_CLOSE_BET_WHIPLASH,
-    SCREENER_DAY_SCALP_VOLATILITY,
     SCREENER_EARNINGS_SURPRISE_DRIFT,
     SCREENER_LIMIT_UP_IMMINENT,
     SCREENER_MEGA_MULTIDAY,
@@ -45,7 +43,6 @@ LEG3_STRUCTURE_ONLY = "structure_only"
 
 TARGET_TRAIL = "trail"
 TARGET_NEAREST = "nearest_resistance"
-TARGET_SESSION = "session_close"
 # W2-S1(2026-07-17): situation 이 지배하는 신규 목표 정책. 템플릿엔 직접 등장하지 않고(어휘만 확장)
 # situation override(trade_plan.resolve_target_policy)가 공급 — _finish_plan 이 이 값으로 분기.
 TARGET_MEASURED_MOVE_CAPPED = "measured_move_capped"  # impulse: measured-move 투영(recent-legx3 캡)
@@ -54,42 +51,13 @@ TARGET_OPPOSITE_BAND = "opposite_band"               # mean_revert: 반대 밴�
 GATE_OPEN = "open_upside"
 GATE_FIXED = "fixed_target"
 
-# W2-3(2026-09-05) 지평-구속 목표 정책: **그 지평에서만 의미가 성립하는** target_policy.
-# ``session_close`` = "오늘 장 끝에 정리한다"는 단타 전용 청산 의도라 오버나이트(SWING) 셋업에
-# 얹히면 *단타 목표 + 스윙 관리* 라는 모순 좌표가 된다(9/4 KR 실측 3건 — SCREENER_DAY_SCALP_VOLATILITY
-# 검색식이 SWING_BREAKOUT 셋업 위에 T08 을 씌운 조합). 나머지 정책(trail/nearest/measured_move/
-# opposite_band)은 지평 중립이라 이 집합에 넣지 않는다 — 과적용 금지(§3-K 경계).
-HORIZON_BOUND_TARGET_POLICIES: dict[str, str] = {TARGET_SESSION: "DAY"}
-# 지평 위반 시 강등 대상(보수 = 고정 최근접 저항). 정책을 지우지 않고 **가장 보수적인 이웃**으로 옮긴다.
-HORIZON_COERCED_TARGET_POLICY = TARGET_NEAREST
-
-
-def coerce_target_policy_to_horizon(
-    target_policy: str, horizon: str | None
-) -> tuple[str, str | None]:
-    """지평-구속 목표 정책을 셋업 지평에 맞춘다 (W2-3 · 순수·결정론).
-
-    반환 = ``(effective_policy, coerced_reason|None)``. ``horizon`` 미상(None)이면 **무변경**
-    (지평을 모른다는 이유로 정책을 흔들지 않는다 — honest). 구속 정책이 아니거나 지평이 맞으면 무변경.
-    """
-    required = HORIZON_BOUND_TARGET_POLICIES.get(target_policy)
-    if required is None or horizon is None or horizon == required:
-        return target_policy, None
-    return (
-        HORIZON_COERCED_TARGET_POLICY,
-        f"target_policy_{target_policy}_requires_{required}_horizon",
-    )
-
+# STR-3(2026-09-15): 단타 폐기로 ``session_close``(= "오늘 장 끝에 정리한다") 목표 정책과 그것을 쓰던
+# 가족(T08 IMMEDIATE_SCALP·T09 IMMEDIATE_CLOSE)·지평 강등기(``coerce_target_policy_to_horizon``)가
+# 전부 삭제됐다. 남은 정책은 모두 지평 중립이다.
 
 FAMILY_OPEN = "OPEN_UPSIDE"
-FAMILY_ORB = "ORB"
-FAMILY_CHASE = "CHASE"
-FAMILY_RECLAIM = "RECLAIM"
 FAMILY_SUPPORT = "FIXED_SUPPORT"
-FAMILY_RETEST = "RETEST"
 FAMILY_REVERSAL = "REVERSAL"
-FAMILY_SCALP = "IMMEDIATE_SCALP"
-FAMILY_CLOSE = "IMMEDIATE_CLOSE"
 FAMILY_GAP = "GAP"
 FAMILY_EVENT = "EVENT"
 FAMILY_TREND = "TREND"
@@ -97,8 +65,10 @@ FAMILY_DEFAULT = "DEFAULT_CONSERVATIVE"
 
 _LEG2_POLICIES = frozenset({LEG2_OFF, LEG2_RANGE_MID, LEG2_STRUCTURE})
 _LEG3_POLICIES = frozenset({LEG3_OFF, LEG3_STRUCTURE_ONLY})
-_TARGET_POLICIES = frozenset({
-    TARGET_TRAIL, TARGET_NEAREST, TARGET_SESSION,
+#: 목표 정책 어휘 전수. STR-6 좌표 규칙 가드(``trade_plan._validate_swing_coordinate_completeness``)가
+#: 플레이북별 effective target_policy 가 이 어휘 안인지 확인하므로 **공개**(구 ``_TARGET_POLICIES``).
+TARGET_POLICIES = frozenset({
+    TARGET_TRAIL, TARGET_NEAREST,
     TARGET_MEASURED_MOVE_CAPPED, TARGET_OPPOSITE_BAND,
 })
 _GATE_POLICIES = frozenset({GATE_OPEN, GATE_FIXED})
@@ -114,17 +84,14 @@ class ScenarioTemplate:
     leg3_policy: str
     target_policy: str
     entry_gate_policy: str
-    # ⚠️ **권위 아님**(W2-3, 2026-09-05): 지평의 SSOT 는 ``strategy_spec.resolve_horizon``(셋업의
-    # ``eod_flatten``)이다. 이 힌트는 "이 가족이 통상 어느 지평에서 쓰인다"는 문서 값이며, SCREENER
-    # 오버라이드가 걸리면 실제 셋업 지평과 어긋날 수 있다(9/4 실측 39/479). 어긋남의 처리 규칙 =
-    # :func:`coerce_target_policy_to_horizon`(지평-구속 정책만 셋업 지평으로 강제) — playbook 행의
-    # 힌트↔셋업 지평 일치는 ``trade_plan`` import-time 가드가 기계 강제한다.
-    style_hint: str | None = None  # DAY | SWING | None
+    # ⚠️ **권위 아님**(W2-3): 지평의 SSOT 는 ``strategy_spec.resolve_horizon``(셋업 레지스트리)이다.
+    # 이 힌트는 "이 가족이 통상 어느 지평에서 쓰인다"는 문서 값이며, playbook 행의 힌트↔셋업 지평
+    # 일치는 ``trade_plan`` import-time 가드가 기계 강제한다(단타 폐기 후 전 행 SWING).
+    style_hint: str | None = None  # SWING | None
     # range_mid 일 때 entry1 아래 깊이 비율(0~1). 클수록 깊은 2차. prior — shadow 보정.
     leg2_range_frac: float = 0.5
     # ST5 SCREENER 오버라이드 — None = 소비자 글로벌 기본 유지.
     chase_cap_pct: float | None = None       # watcher IMMEDIATE 밴드(%, 예: 1.5)
-    stale_pct_day: float | None = None       # ST4 단타 임계 fraction override
     stale_pct_swing: float | None = None     # ST4 스윙 임계 fraction override
     limit_up_near_pct: float | None = None   # 상한가 NEAR 강등 임계(% override)
 
@@ -135,7 +102,7 @@ class ScenarioTemplate:
             raise ValueError(f"leg2_policy unknown: {self.leg2_policy!r}")
         if self.leg3_policy not in _LEG3_POLICIES:
             raise ValueError(f"leg3_policy unknown: {self.leg3_policy!r}")
-        if self.target_policy not in _TARGET_POLICIES:
+        if self.target_policy not in TARGET_POLICIES:
             raise ValueError(f"target_policy unknown: {self.target_policy!r}")
         if self.entry_gate_policy not in _GATE_POLICIES:
             raise ValueError(f"entry_gate_policy unknown: {self.entry_gate_policy!r}")
@@ -148,48 +115,23 @@ class ScenarioTemplate:
             v = getattr(self, name)
             if v is not None and not (lo < float(v) < hi):
                 raise ValueError(f"{name} must be in ({lo},{hi}), got {v!r}")
-        for name in ("stale_pct_day", "stale_pct_swing"):
-            v = getattr(self, name)
-            if v is not None and not (0.0 < float(v) < 1.0):
-                raise ValueError(f"{name} must be in (0,1), got {v!r}")
+        v = self.stale_pct_swing
+        if v is not None and not (0.0 < float(v) < 1.0):
+            raise ValueError(f"stale_pct_swing must be in (0,1), got {v!r}")
 
 
-# ── 12 가족 상수 ─────────────────────────────────────────────────────────────
+# ── 가족 상수 ─────────────────────────────────────────────────────────────
 T01_OPEN_UPSIDE = ScenarioTemplate(
     "T01", FAMILY_OPEN, LEG2_RANGE_MID, LEG3_STRUCTURE_ONLY,
     TARGET_TRAIL, GATE_OPEN, style_hint="SWING", leg2_range_frac=0.5,
-)
-T02_ORB = ScenarioTemplate(
-    "T02", FAMILY_ORB, LEG2_RANGE_MID, LEG3_OFF,
-    TARGET_TRAIL, GATE_OPEN, style_hint="DAY", leg2_range_frac=0.5,
-)
-T03_CHASE = ScenarioTemplate(
-    "T03", FAMILY_CHASE, LEG2_RANGE_MID, LEG3_OFF,
-    TARGET_TRAIL, GATE_OPEN, style_hint="DAY", leg2_range_frac=0.35,  # 얕은 되돌림
-)
-T04_RECLAIM = ScenarioTemplate(
-    "T04", FAMILY_RECLAIM, LEG2_RANGE_MID, LEG3_OFF,
-    TARGET_NEAREST, GATE_FIXED, style_hint="DAY", leg2_range_frac=0.45,
 )
 T05_SUPPORT = ScenarioTemplate(
     "T05", FAMILY_SUPPORT, LEG2_RANGE_MID, LEG3_STRUCTURE_ONLY,
     TARGET_NEAREST, GATE_FIXED, style_hint="SWING", leg2_range_frac=0.5,
 )
-T06_RETEST = ScenarioTemplate(
-    "T06", FAMILY_RETEST, LEG2_RANGE_MID, LEG3_OFF,
-    TARGET_NEAREST, GATE_FIXED, style_hint="DAY", leg2_range_frac=0.5,
-)
 T07_REVERSAL = ScenarioTemplate(
     "T07", FAMILY_REVERSAL, LEG2_RANGE_MID, LEG3_OFF,
     TARGET_NEAREST, GATE_FIXED, style_hint="SWING", leg2_range_frac=0.5,
-)
-T08_SCALP = ScenarioTemplate(
-    "T08", FAMILY_SCALP, LEG2_OFF, LEG3_OFF,
-    TARGET_SESSION, GATE_OPEN, style_hint="DAY", leg2_range_frac=0.5,
-)
-T09_CLOSE_BET = ScenarioTemplate(
-    "T09", FAMILY_CLOSE, LEG2_OFF, LEG3_OFF,
-    TARGET_SESSION, GATE_FIXED, style_hint="DAY", leg2_range_frac=0.5,
 )
 T10_GAP = ScenarioTemplate(
     "T10", FAMILY_GAP, LEG2_RANGE_MID, LEG3_OFF,
@@ -212,19 +154,14 @@ T_DEFAULT = ScenarioTemplate(
 TEMPLATE_BY_ID: dict[str, ScenarioTemplate] = {
     t.template_id: t
     for t in (
-        T01_OPEN_UPSIDE, T02_ORB, T03_CHASE, T04_RECLAIM, T05_SUPPORT, T06_RETEST,
-        T07_REVERSAL, T08_SCALP, T09_CLOSE_BET, T10_GAP, T11_EVENT, T12_TREND, T_DEFAULT,
+        T01_OPEN_UPSIDE, T05_SUPPORT, T07_REVERSAL, T10_GAP, T11_EVENT, T12_TREND, T_DEFAULT,
     )
 }
 
-# ── 키 → 템플릿 매핑 (playbook 11 + SCREENER 15 + candidate_type 대표) ────────
+# ── 키 → 템플릿 매핑 (playbook 7 + SCREENER 13 + candidate_type 대표) ────────
 _PLAYBOOK_TEMPLATE: dict[str, ScenarioTemplate] = {
     "SWING_BREAKOUT": T01_OPEN_UPSIDE,
-    "INTRADAY_ORB": T02_ORB,
-    "INTRADAY_MOMENTUM_CHASE": T03_CHASE,
-    "INTRADAY_VWAP_RECLAIM": T04_RECLAIM,
     "SWING_PULLBACK_BUY": T05_SUPPORT,
-    "INTRADAY_PULLBACK_RETEST": T06_RETEST,
     "VALUE_PULLBACK_BUY": T07_REVERSAL,
     "WYCKOFF_SPRING": T07_REVERSAL,
     "SWING_TREND_FOLLOW": T12_TREND,
@@ -239,7 +176,6 @@ _T01_MEGA_NEAR = replace(
 _T01_LIMIT_UP = replace(
     T01_OPEN_UPSIDE,
     chase_cap_pct=1.0,
-    stale_pct_day=0.03,
     stale_pct_swing=0.05,
     limit_up_near_pct=8.0,  # 상한가 8% 이내면 chase 강등 강화(글로벌 5%보다 넓게 NEAR 판정)
 )
@@ -254,8 +190,6 @@ _SCREENER_TEMPLATE: dict[str, ScenarioTemplate] = {
     SCREENER_PULLBACK_MOMENTUM_LEADER: T05_SUPPORT,
     SCREENER_THEME_LEADER: _T01_THEME,
     SCREENER_LIMIT_UP_IMMINENT: _T01_LIMIT_UP,
-    SCREENER_DAY_SCALP_VOLATILITY: T08_SCALP,
-    SCREENER_CLOSE_BET_WHIPLASH: T09_CLOSE_BET,
     SCREENER_SUPPLY_LEADER: T05_SUPPORT,
     SCREENER_SHORT_SQUEEZE_SETUP: T01_OPEN_UPSIDE,
     SCREENER_EARNINGS_SURPRISE_DRIFT: T05_SUPPORT,
@@ -265,9 +199,6 @@ _SCREENER_TEMPLATE: dict[str, ScenarioTemplate] = {
 
 # coarse candidate_type → 대표 템플릿 (derive_scan_strategy ③ fallback)
 _CANDIDATE_TYPE_TEMPLATE: dict[str, ScenarioTemplate] = {
-    "INTRADAY_ORB": T02_ORB,
-    "INTRADAY_VWAP": T04_RECLAIM,
-    "INTRADAY_MOMENTUM": T03_CHASE,
     "SWING_BREAKOUT": T01_OPEN_UPSIDE,
     "SWING_PULLBACK": T05_SUPPORT,
     "SWING_TREND": T12_TREND,
@@ -317,9 +248,8 @@ def resolve_scenario_template(
 
 # ── ST4 stale breakout (가짜 깊은 돌파 대기) ─────────────────────────────────
 # 현재가가 돌파 진입 레벨보다 유의미히 위 = 레벨 이미 깨진 뒤 "깊은 대기"로 위장된 좌표.
-# prior: 단타 5% · 스윙 10% (현재 계약: flow_V2/strategy/plan.md · shadow 보정).
+# prior: 스윙 10% (shadow 보정 대상). 단타 임계 5% 는 STR-3 단타 폐기로 삭제됐다.
 # 분모 = price (설계 verbatim). price<=entry → 아직 대기/정타 = 스테이블 아님.
-STALE_BREAKOUT_PCT_DAY = 0.05
 STALE_BREAKOUT_PCT_SWING = 0.10
 GAP_STALE_BREAKOUT = "stale_breakout"
 
@@ -332,7 +262,6 @@ GAP_STALE_BREAKOUT = "stale_breakout"
 # 차단이지 경계(5~7 ATR) 대기의 검열이 아니다. 세션 수 = scenario_queue style TTL(단타 1일·스윙
 # 5일) 미러 · 값은 shadow forward 보정 대상.
 REACH_ATR_PER_SESSION = 1.5
-REACH_SESSIONS_DAY = 1.0
 REACH_SESSIONS_SWING = 5.0
 # 가격 대비 절대 상한(ATR 지평과 min 결합): 급등주는 ATR 이 10~21%(2026-07-21 당일 후보 실측:
 # 039030 14%·126340 21%)로 부풀어 ATR-지평만으론 -55% 대기도 통과한다. 그 깊이는 ATR 상 "도달
@@ -364,29 +293,22 @@ def is_stale_breakout(
     price: float | None,
     entry: float | None,
     *,
-    eod_flatten: bool,
-    day_pct: float = STALE_BREAKOUT_PCT_DAY,
     swing_pct: float = STALE_BREAKOUT_PCT_SWING,
     template: ScenarioTemplate | None = None,
 ) -> bool:
     """돌파 진입 레벨이 현재가 대비 임계 초과로 이미 아래에 있으면 True (ST4).
 
-    ``eod_flatten=True``(단타) → day_pct, 아니면 swing_pct.
-    ``template`` ST5 override: stale_pct_day / stale_pct_swing 이 있으면 기본 임계 대체.
+    ``template`` ST5 override: ``stale_pct_swing`` 이 있으면 기본 임계 대체.
     price/entry 부재·비유한 → False(판정 불능 = 폐기 안 함·fail-open).
     """
     excess = stale_breakout_excess(price, entry)
     if excess is None:
         return False
-    if template is not None:
-        if eod_flatten and template.stale_pct_day is not None:
-            day_pct = float(template.stale_pct_day)
-        if not eod_flatten and template.stale_pct_swing is not None:
-            swing_pct = float(template.stale_pct_swing)
-    thr = day_pct if eod_flatten else swing_pct
-    if not (0.0 < thr < 1.0):
+    if template is not None and template.stale_pct_swing is not None:
+        swing_pct = float(template.stale_pct_swing)
+    if not (0.0 < swing_pct < 1.0):
         return False
-    return excess > thr
+    return excess > swing_pct
 
 
 def chase_cap_pct_for(

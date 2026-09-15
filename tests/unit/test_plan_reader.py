@@ -295,7 +295,9 @@ class TestRealRepositoryDocuments:
     def test_slices_and_open_items(self, doc: dict) -> None:
         assert len(doc["slices"]) >= 7
         assert {s["status"] for s in doc["slices"]} <= {"done", "in_progress", "open"}
-        assert any(s["status"] == "in_progress" for s in doc["slices"])
+        # 슬라이스 사이(하나 완료·다음 미착수)에는 in_progress 가 0 일 수 있다 — 존재를 강제하지 않는다.
+        assert any(s["status"] == "done" for s in doc["slices"])
+        assert any(s["status"] == "open" for s in doc["slices"])
         for section in ("STR", "DAT", "MEA", "OPS", "LIVE"):
             assert doc["open_items"][section], section
         assert doc["totals"]["open"] > 0
@@ -313,9 +315,9 @@ class TestRealRepositoryDocuments:
         assert doc["source_commit"] and len(doc["source_commit"]) >= 7
 
     def test_only_known_parse_gaps_remain(self, doc: dict) -> None:
-        """실 문서 판독 오류는 "관련 ID 표기가 PLAN ID 가 아닌 칸"(현재 BP-7 = STRATEGY §15) 뿐이다.
+        """실 문서는 판독 오류 0 이어야 한다(BP 표의 관련 ID 는 전부 PLAN ID).
 
-        파일 부재·표 부재·ID 미발견이 섞이면 즉시 red — 그것들은 화면이 계획을 조용히 빼먹는 경로다.
+        파일 부재·표 부재·ID 미발견·관련 ID 파싱 0건이 하나라도 생기면 즉시 red — 그것들은 화면이
+        계획을 조용히 빼먹는 경로다.
         """
-        assert all("관련 ID 파싱 0건" in e for e in doc["errors"]), doc["errors"]
-        assert any("BP-7" in e for e in doc["errors"]), doc["errors"]
+        assert doc["errors"] == [], doc["errors"]

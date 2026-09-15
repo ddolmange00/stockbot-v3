@@ -16,6 +16,7 @@ from stockbot.structure.level_map import (
     _zones_from_raws,
     build_level_map,
     nearest_support_zone_below,
+    select_pullback_support_zone,
     zone_entry_price,
 )
 
@@ -382,3 +383,35 @@ def test_default_params_drift_guard() -> None:
     assert p.diversity_bonus == 0.5        # §7 Step3
     assert p.zone_min_width_atr == 0.25    # W3-2 존폭 하한 kxATR(점 레벨 밴드화)
     assert _K_TARGET_MIN_DIST_ATR == 0.25  # T-1 진입앵커 자기참조 배제 eps
+
+
+# ── STR-3 근본 수리: C4 tie-break 은 W3-2 패딩 **전** hi 로 한다 ──────────────────────────────
+def test_pullback_zone_tiebreak_uses_prepadding_hi_not_the_widened_band() -> None:
+    """선언된 ``support_zone_lo/hi`` 존이 flat ``support`` 패딩 존에 지지 않는다.
+
+    형상: flat ``support``=95,000 하나로 이뤄진 degenerate 존은 W3-2 존폭 하한(0.25xATR)으로
+    [94,875, 95,125] 로 **부풀고**, 그 패딩 후 ``hi``(95,125)가 선언 존의 ``hi``(95,000)보다 커서
+    ``max(hi)`` tie-break 을 항상 이겼다 — 셋업이 선언한 구조(존 하단 94,000)가 좌표에서 탈락하고
+    스톱이 ``support - 0.525 ATR`` 로 고정되던 근본(STRATEGY §4 가 STR-6 으로 지목한 형상).
+    수리 후 tie-break 키는 패딩 전 hi(= 실재 레벨)라 선언 존이 이긴다.
+    """
+    atr = 1_000.0
+    kl = KeyLevels(
+        support=95_000.0,            # degenerate 단일 레벨 → 패딩 대상
+        support_zone_hi=95_000.0,    # 선언 존 상단(= 같은 레벨)
+        support_zone_lo=94_000.0,    # 선언 존 하단 = 눌림 논지가 죽는 자리
+        resistance=100_000.0,
+    )
+    zone = select_pullback_support_zone(kl, None, price=95_200.0, daily_atr=atr)
+    assert zone is not None
+    assert zone.lo == 94_000.0, "선언 존 하단이 floor 로 살아야 한다(패딩 존에 밀리지 않음)"
+    assert zone.hi == 95_000.0     # 패딩으로 부푼 95,125 가 아니다
+    assert zone.authority.endswith(".explicit")
+    # 패딩 자체는 보존된다(표시·포함 판정용) — 맵 존은 여전히 부푼 밴드이고, 그 부푼 hi(95,125)가
+    # 선언 존을 이기던 것이 구 결함이었다.
+    padded = [z for z in build_level_map(kl, price=95_200.0, daily_atr=atr).zones
+              if "support" in z.sources]
+    assert padded
+    assert padded[0].hi == 95_125.0
+    assert padded[0].raw_hi == 95_000.0
+    assert padded[0].hi > padded[0].raw_hi

@@ -347,17 +347,6 @@ def _kr_playbooks() -> dict[str, Any]:
                     "stockbot.strategies.signals.enrich.intraday:_ORB_QUALIFY_ABOVE_PCT",
             },
         },
-        "vwap": {
-            "source": "stockbot.strategies.signals.enrich.intraday",
-            "chase_near_high_pct": enrich_intraday._CHASE_NEAR_HIGH_PCT,
-            "pullback_near_vwap_pct": enrich_intraday._PULLBACK_NEAR_VWAP_PCT,
-            "private_sources": {
-                "chase_near_high_pct":
-                    "stockbot.strategies.signals.enrich.intraday:_CHASE_NEAR_HIGH_PCT",
-                "pullback_near_vwap_pct":
-                    "stockbot.strategies.signals.enrich.intraday:_PULLBACK_NEAR_VWAP_PCT",
-            },
-        },
         "momentum_pullback": {
             "source": "stockbot.strategies.signals.specialists.momentum_pullback"
             ":MomentumPullbackParams",
@@ -508,15 +497,18 @@ def _kr_scan() -> dict[str, Any]:
 
 
 def _kr_entry() -> dict[str, Any]:
-    from stockbot.entry.conviction import ContextMultParams, ConvictionParams
+    from stockbot.entry.conviction import ConvictionParams
     from stockbot.risk.models import HardBlockCode, SoftPenaltyCode
     from stockbot.risk.risk_engine import RiskParams
+    from stockbot.shared.quant.risk_sizer import SizeMultParams
 
     risk = RiskParams()
     return {
         "conviction": _params("stockbot.entry.conviction:ConvictionParams", ConvictionParams()),
-        "context_multiplier": _params(
-            "stockbot.entry.conviction:ContextMultParams", ContextMultParams(),
+        # STR-14(2026-09-15): 사이징 곱수 체인은 ``shared/quant/risk_sizer.final_size_multiplier``
+        # 단일 함수가 소유한다(구 ``entry.conviction.ContextMultParams`` 체인 삭제).
+        "size_multiplier": _params(
+            "stockbot.shared.quant.risk_sizer:SizeMultParams", SizeMultParams(),
         ),
         "hard_blocks": {
             "source": "stockbot.risk.models:HardBlockCode",
@@ -531,9 +523,7 @@ def _kr_entry() -> dict[str, Any]:
         "sleeve_limits": {
             "source": "stockbot.risk.risk_engine:RiskParams",
             "source_kind": "dataclass_default",
-            "max_stop_pct_day": risk.max_stop_pct_day,
             "max_stop_pct_swing": risk.max_stop_pct_swing,
-            "min_rr_day": risk.min_rr_day,
             "min_rr_swing": risk.min_rr_swing,
             "min_rr_absolute_floor": risk.min_rr_ratio,
             "blocks": {

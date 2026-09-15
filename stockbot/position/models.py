@@ -51,8 +51,6 @@ class PositionAction(StrEnum):
     TIGHTEN_SL = "tighten_sl"      # discrete stop raise (breakeven at TP1)
     TRAIL = "trail"                # continuous stop raise while running
     ADD = "add"                    # M-4 pyramiding: add to a winner (BUY add_qty), raise whole stop
-    # #20: 수익 단타 → 스윙 승격 제안(qty/stop 무변·caller 가 style/eod 정책 적용)
-    PROMOTE_TO_SWING = "promote_to_swing"
     # P-RS: 보유 중 패턴 재판정 → 시나리오 재작성(재진입 0·target/structure 상향만)
     RESCENARIO = "rescenario"
 
@@ -179,12 +177,6 @@ class ManageParams:
     reverse_signal_min_mfe_r: float = 0.5  # time_stop_min_mfe 와 동형 prior
     # #16/#17 동적 TP: lean 으로 tp1/tp2 거리·부분비율 변조. True=기본 ON.
     dynamic_tp_enabled: bool = True
-    # #20 스타일 승격: 수익 단타 + ADD lean → PROMOTE_TO_SWING 제안. True=기본 ON.
-    promote_to_swing_enabled: bool = True
-    promote_min_mfe_r: float = 1.0
-    # 진입일 bars_held=0 (seen_dates-1). 기본 0 = **당일 승격 허용**(단타 EOD 前 밤넘김).
-    # 구 기본 1 은 진입일 종일 실패 → EOD 컷에 가로채져 단타 승격 사실상 불발.
-    promote_min_bars_held: int = 0
     # P-RS 재시나리오(패턴 재판정): ManageContext.pattern_snapshot 주입 시에만 발화.
     # snapshot None = inert(byte-identical). 기본 ON(prior-first·shadow 보정).
     rescenario_enabled: bool = True
@@ -224,6 +216,14 @@ class ManageParams:
     # r_multiple 폴백(fail-open). min-결합이라 항상 기존과 같거나 빠른 익절(보수 방향·EXIT 하향/스탑 완화 아님).
     # TP2/trail 은 무변경(TP1 만 조정·최소 슬라이스). 허용값 밖 = __post_init__ fail-loud(P3-1 env fail-loud 동형).
     tp1_anchor: str = "r_multiple"
+    # STR-16(`STRATEGY.md` §7-1 "보유 상한"): SWING 지평의 **거래일 기준 보유 상한**. 진입 거래일부터
+    # 센 보유 거래일 수가 이 값 이상이면 FULL_EXIT(reason ``holding_limit``) — 모멘텀은 12개월 후
+    # 반전하고 스윙 지평은 "1일~수주"로 정의됐다. 달력일이 아니라 **거래일**이라 연휴가 보유를
+    # 소모하지 않는다. 입력(``ManageContext.trading_days_held``)이 None(캘린더 미상·진입 거래일
+    # 미스탬프)이면 **미발화**(honest-absent — 미상을 "오래 보유"로 날조하지 않는다).
+    # ACCUMULATE 태그 포지션은 대상 아님(§7-2 의 12개월 재심사가 그 지평의 상한이다).
+    # 0 = 기능 off(상한 없음). env HOLDING_LIMIT_TRADING_DAYS.
+    holding_limit_trading_days: int = 60
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이라 잘못된 값을 boot에서 fail-loud로 거부한다(음수 R→음수 target,
@@ -287,6 +287,16 @@ class ManageParams:
                 or self.pyramid_max_adds < 0:
             raise ValueError(
                 f"ManageParams.pyramid_max_adds must be an int >= 0, got {self.pyramid_max_adds!r}"
+            )
+        # STR-16 보유 상한(거래일): int >= 0(0 = off·bool footgun 배제). 음수/비int = boot fail-loud.
+        if (
+            type(self.holding_limit_trading_days) is bool
+            or not isinstance(self.holding_limit_trading_days, int)
+            or self.holding_limit_trading_days < 0
+        ):
+            raise ValueError(
+                "ManageParams.holding_limit_trading_days must be an int >= 0, got "
+                f"{self.holding_limit_trading_days!r}"
             )
         if not (math.isfinite(self.pyramid_size_ratio) and 0.0 < self.pyramid_size_ratio < 1.0):
             raise ValueError(
@@ -414,7 +424,7 @@ class Position:
     current_stop: float
     high_water_price: float
     state: PositionState
-    # P1(flow/13 S00): 이 포지션을 연 전략 id(STRATEGY_REGISTRY·예 "S01_orb"). None = 미상(구
+    # P1(flow/13 S00): 이 포지션을 연 전략 id(STRATEGY_REGISTRY·예 "S04_swing_breakout"). None = 미상(구
     # 포지션/미배선 경로) — P4 전략별 관리 오버라이드의 조인 키(None=글로벌 ManageParams).
     strategy_id: str | None = None
     # S0D-D1(flow/13, 2026-07-03): 선제 손절 기준 구조(지지) 레벨 — 진입 시점 동결(stop_source 레벨·
@@ -455,8 +465,13 @@ class Position:
     # None = 미추적(구 포지션·미배선 경로) → MAE None(honest·excursions None 유지). 진입 시 fill 가로 init·
     # 매 tick min(prev, price) 갱신(caller-side·position_manager 무접촉). raise-only 등 불변식과 무관.
     low_water_price: float | None = None
-    # #20: 진입 시점 스타일("DAY"/"INTRADAY"/"SWING"). None=미상(승격 게이트 fail-closed).
+    # 진입 시점 지평 태그("SWING"/"ACCUMULATE" — `STRATEGY.md` §1 지평 태그). None=미상.
     style_at_entry: str | None = None
+    # STR-16: **진입 거래일**(``YYYY-MM-DD`` KST). 보유 거래일 수의 기준점 — 체결 시 1회 각인되고
+    # 그 뒤 불변(leg2·피라미딩이 덮어쓰지 않는다: 보유 지평의 시작은 최초 진입이다). 시나리오
+    # 원장의 같은 이름 필드(``ScenarioRecord.entry_trading_date``)와 같은 계약. None = 미스탬프
+    # (구 포지션·미배선 경로) → ``trading_days_held`` 도 None → 보유 상한 미발화(honest).
+    entry_trading_date: str | None = None
     # P-RS-day-b: 진입 시점 ORB 동결(후보 key_levels). 단타 당일 구조 재판정 입력.
     # None = 미스탬프(구 포지션·ORB 미생산). finite>0 만 스탬프(소비 측 _pos 가드).
     orb_low: float | None = None
@@ -591,6 +606,11 @@ class ManageContext:
     # None = 미배선(live 경로) → compute_time_stop 이 REASON_NO_HOLDING_DATA 로 HOLD(절대 유령 청산
     # 안 함, time_stop.py None-계약). manage() 는 mfe_r 을 Position(high_water/entry/R)에서 자체 산출.
     bars_held: int | None = None
+    # STR-16 보유 상한 입력. **거래일** 기준 보유 일수 = ``kr_calendar.trading_days_between("KR",
+    # position.entry_trading_date, 오늘 거래일)`` (진입 당일 = 0). caller-computed(decider fetch 0).
+    # None = 미상(진입 거래일 미스탬프·XKRX 캘린더 미탑재) → 보유 상한 분기 **미발화**. bars_held
+    # (완료 관측 세션 수)와 다른 축이다: bars_held 는 "봇이 실제로 본 세션", 이건 "시장이 연 세션".
+    trading_days_held: int | None = None
     # ── 다요인 exit-forecast 축 입력(flow_V2/manage/plan.md §4) ────────────────────────────────
     # 순수 decider 의 결정면을 얇은 price/data_ok/bars_held 에서 4 무상관 축으로 넓히는 caller-computed
     # 입력. **red line 보존**: decider 는 이 값들을 소비만 할 뿐 절대 fetch 하지 않는다(feed/IO 무접촉) —
@@ -611,8 +631,6 @@ class ManageContext:
     anticipatory_below_streak: int | None = None
     # anticipatory_confirm_polls: 선제손절 확정 문턱(progress = streak/confirm). prior 3.
     anticipatory_confirm_polls: int = 3
-    # close_confirm_break: 종가확정 지지 이탈(호출부가 윈도우+decide_support_lost 로 판정). True=강 slam.
-    close_confirm_break: bool = False
     # P-RS 이중축:
     # · pattern_snapshot = 스윙 홀딩용 **완료 일봉** 차트패턴(reeval_patterns). None=일봉 축 inert.
     # · 단타/당일 축 = day_low/high·vwap + 아래 ORB/분봉 스윙(decider 가 reeval_intraday_structure).
@@ -691,9 +709,7 @@ class ManageResult:
     # M-4 피라미딩: ADD 액션일 때만 > 0 (추가 매수 수량). 다른 액션은 0 (add 없음). new_qty_open 은 ADD
     # 여도 이 틱에 즉시 갱신하지 않는다(집행이 별도 leg 체결로 qty 를 늘림·PARTIAL_EXIT 의 deferred 와 대칭).
     add_qty: int = 0
-    # #20: PROMOTE_TO_SWING 일 때 "SWING". 그 외 None.
-    new_style: str | None = None
-    # #20: PROMOTE 시 동족 스윙 strategy_id 주입(manage 프로파일 전환). None = style-only.
+    # RESCENARIO 시 패턴 재매핑 strategy_id. None = 변경 없음.
     new_strategy_id: str | None = None
     # P-RS: RESCENARIO 시 target/structure 상향(None=해당 필드 무변경).
     new_target_at_entry: float | None = None
@@ -720,7 +736,6 @@ class ManageResult:
             "new_high_water": self.new_high_water,
             "new_state": self.new_state.value,
             "add_qty": self.add_qty,
-            "new_style": self.new_style,
             "new_strategy_id": self.new_strategy_id,
             "new_target_at_entry": self.new_target_at_entry,
             "new_structure_lo": self.new_structure_lo,
@@ -757,6 +772,10 @@ def load_manage_params(settings) -> ManageParams:
         giveback_frac=settings.get_float("GIVEBACK_FRAC", d.giveback_frac),
         time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", d.time_stop_stall_bars),
         time_stop_min_mfe_r=settings.get_float("TIME_STOP_MIN_MFE_R", d.time_stop_min_mfe_r),
+        # STR-16 보유 상한(거래일). 0 = off.
+        holding_limit_trading_days=settings.get_int(
+            "HOLDING_LIMIT_TRADING_DAYS", d.holding_limit_trading_days
+        ),
         # W2-1: 구조 트레일 arm 문턱(ON/OFF 실험 축 — 이 키가 바뀌면 public_config_hash 가 바뀌어
         # policy_version/policy_trial_id 로 코호트가 갈린다 = 저널 원장에 arm 신원이 자동 각인).
         structure_lo_raise_arm_r=settings.get_float(

@@ -29,9 +29,9 @@ _NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
 def _cand() -> CandidateItem:
     return CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
         activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=70000.0,
     )
@@ -82,9 +82,9 @@ def test_main_stdout_only_no_env_file(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "[SHADOW] 일일 요약 2026-06-26" in out
     assert "청산 1" in out
-    assert "S01_orb" in out  # 전략별 라인(strategy_id)
+    assert "S04_swing_breakout" in out  # 전략별 라인(strategy_id)
     assert "종목별 복기(원장 측정값)" in out
-    assert "005930 · S01_orb · PROTECTIVE_STOP_HIT" in out
+    assert "005930 · S04_swing_breakout · PROTECTIVE_STOP_HIT" in out
     assert "거버너:" in out
 
 

@@ -17,7 +17,7 @@ import math
 from dataclasses import dataclass
 from enum import StrEnum
 
-from stockbot.position.intraday_reeval import is_day_style, reeval_intraday_structure
+from stockbot.position.intraday_reeval import reeval_intraday_structure
 from stockbot.position.pattern_reeval import PatternReevalSnapshot
 
 __all__ = [
@@ -65,23 +65,11 @@ def select_rescenario_snapshot(
     live_swing_low: float | None = None,
     daily_pattern: PatternReevalSnapshot | None = None,
 ) -> PatternReevalSnapshot | None:
-    """스타일 → P-RS 축 선택.
+    """지평 → P-RS 축 선택 (STR-3: 단타 라우팅 삭제).
 
-    - DAY/INTRADAY → 항상 당일 구조 스냅샷(레벨 전부 None 이면 빈 스냅샷 → decide HOLD)
     - SWING → 완료 일봉 패턴만(None 이면 inert)
-    - style 미상 → 일봉 있으면 일봉, 없으면 당일 구조(구 포지션 fail-soft)
+    - 지평 미상 → 일봉 있으면 일봉, 없으면 당일 구조(구 포지션 fail-soft)
     """
-    if is_day_style(style_at_entry):
-        return reeval_intraday_structure(
-            last_price=last_price,
-            entry=entry,
-            day_low=day_low,
-            day_high=day_high,
-            vwap=vwap,
-            orb_low=orb_low,
-            orb_high=orb_high,
-            live_swing_low=live_swing_low,
-        )
     st = (style_at_entry or "").strip().upper()
     if st == "SWING":
         return daily_pattern

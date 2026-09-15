@@ -238,7 +238,7 @@ def _ladder_candidate(
 def _wide_stop_rp():
     """P0-4 손절폭 상한을 넓게(사다리 zone 폭이 3% 초과라 기본 DAY 상한에 걸림 — 조립 로직 격리)."""
     from stockbot.risk.risk_engine import RiskParams
-    return RiskParams(max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    return RiskParams( max_stop_pct_swing=0.49)
 
 
 def _rt_wide(tmp_path, *, rows=(), price=None, indicators=None, equity=_EQ):
@@ -303,8 +303,7 @@ def test_grow_ladder_returns_none_on_contract_violation():
 
 def _shadow_book(tmp_path, *, dynamic=False):
     return ShadowBook(
-        tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), apply_slippage=False,
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49, dynamic_placement_enabled=dynamic,
+        tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), apply_slippage=False, max_stop_pct_swing=0.49, dynamic_placement_enabled=dynamic,
     )
 
 
@@ -946,20 +945,24 @@ def test_boot_disarms_trigger_when_leg1_gone(tmp_path):
 
 
 def test_non_ladder_candidate_single_entry_unchanged(tmp_path):
-    """C6: 비사다리 후보(INTRADAY_ORB IMMEDIATE)는 사다리 라우팅 미발화 → 단일 MARKET BUY(거동 불변)·
+    """C6: 비사다리 후보(SWING_BREAKOUT IMMEDIATE)는 사다리 라우팅 미발화 → 단일 MARKET BUY(거동 불변)·
     ladder_triggers 무생성·ladder_submissions 빈값."""
-    orb_cand = CandidateItem(
+    breakout_cand = CandidateItem(
         symbol=SYM, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        allowed_playbooks=("SWING_BREAKOUT",),
+        # 트리거 = S04 trigger_chain 2순위(prior_high). resistance 는 그 셋업의 stop_source 라
+        # 비워 둔다(값이 있으면 사이저가 구조 스톱으로 전환된다).
+        key_levels=KeyLevels(prior_high=72000.0, support=70000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         market_cap_krw=5.0e11,
     )
     runtime, rt, _box, _price_box = _rt_wide(tmp_path, price=72600.0)
     ledger = LoopLedger()
-    r = order_tick(runtime, rt, {}, candidates=[orb_cand], account_equity=_EQ, now=_FRI, ledger=ledger)
+    r = order_tick(
+        runtime, rt, {}, candidates=[breakout_cand], account_equity=_EQ, now=_FRI, ledger=ledger,
+    )
     sub = r.submissions.get(SYM)
     assert sub is not None and sub.submitted is True
     assert sub.action == "ENTER_NOW"  # single market entry (not a ladder)

@@ -136,9 +136,8 @@ def test_report_empty_events_has_meta_and_zero_summary():
     assert rep["relabel_cutoff"] == "2026-07-05"
     assert rep["summary"]["total_trades"] == 0
     assert rep["divergence"] == {"count": 0, "net_r_total": 0.0, "eligible_n": 0}
-    assert rep["fallback_shape"] == {"count": 0, "unresolved": 0}
-    # 전략은 레지스트리 전량 등재(표본 0 = HOLD).
-    assert len(rep["strategies"]) >= 8
+    # 전략은 레지스트리 전량 등재(표본 0 = HOLD). STR-3 후 스윙 7행.
+    assert len(rep["strategies"]) == 7
     assert all(row["verdict"].startswith("HOLD") for row in rep["strategies"])
     assert all(row["closed_n"] == 0 for row in rep["strategies"])
 
@@ -147,16 +146,16 @@ def test_report_empty_events_has_meta_and_zero_summary():
 
 
 def test_sample_min_verdict_hold_vs_review():
-    # S01_orb: SAMPLE_MIN 미만 → HOLD, S04_swing_breakout: SAMPLE_MIN 이상 → REVIEW.
+    # S06_trend_follow: SAMPLE_MIN 미만 → HOLD, S04_swing_breakout: SAMPLE_MIN 이상 → REVIEW.
     events: list[TradeEvent] = []
     for i in range(SAMPLE_MIN - 1):
-        events += _trade(f"orb{i}", setup="INTRADAY_ORB", strategy_id="S01_orb", r=1.0)
+        events += _trade(f"tf{i}", setup="SWING_TREND_FOLLOW", strategy_id="S06_trend_follow", r=1.0)
     for i in range(SAMPLE_MIN):
         events += _trade(f"sw{i}", setup="SWING_BREAKOUT", strategy_id="S04_swing_breakout", r=0.5)
     rep = build_calibration_report(events, **_META)
     by = {row["strategy_id"]: row for row in rep["strategies"]}
-    assert by["S01_orb"]["closed_n"] == SAMPLE_MIN - 1
-    assert by["S01_orb"]["verdict"].startswith("HOLD")
+    assert by["S06_trend_follow"]["closed_n"] == SAMPLE_MIN - 1
+    assert by["S06_trend_follow"]["verdict"].startswith("HOLD")
     assert by["S04_swing_breakout"]["closed_n"] == SAMPLE_MIN
     assert by["S04_swing_breakout"]["verdict"].startswith("REVIEW")
     # net-R 집계 정합 + 현 prior 값 표 존재(자동 조정 값 없음 — verdict 라벨만).
@@ -164,9 +163,10 @@ def test_sample_min_verdict_hold_vs_review():
     assert by["S04_swing_breakout"]["net_r_avg"] == 0.5
     assert by["S04_swing_breakout"]["win_rate"] == 1.0
     assert by["S04_swing_breakout"]["current_prior"]["manage"]["tp1_r"] == 1.0
-    assert by["S04_swing_breakout"]["current_prior"]["eod_flatten"] is False
-    assert by["S01_orb"]["current_prior"]["stop_source"] == "orb_low"
-    assert by["S01_orb"]["current_prior"]["eod_flatten"] is True
+    assert by["S04_swing_breakout"]["current_prior"]["stop_source"] == "resistance"
+    assert by["S06_trend_follow"]["current_prior"]["stop_source"] == "support"
+    # STR-3: ``eod_flatten`` prior 열은 필드와 함께 삭제됐다.
+    assert "eod_flatten" not in by["S04_swing_breakout"]["current_prior"]
     # evidence-only: 조정 제안 키가 없어야 함.
     for row in rep["strategies"]:
         assert "suggested" not in json.dumps(row)
@@ -179,16 +179,16 @@ def test_sample_min_verdict_hold_vs_review():
 def test_divergence_count_and_net_r():
     # divergent: primary(setup) != allowed[0]. non-divergent: primary == allowed[0].
     events = (
-        # SWING primary but allowed[0]=INTRADAY_MOMENTUM_CHASE → divergence, r=2.0
+        # SWING primary but allowed[0]=SWING_BREAKOUT → divergence, r=2.0
         _trade(
             "d1", setup="SWING_BREAKOUT", strategy_id="S04_swing_breakout", r=2.0,
-            allowed_playbooks=["INTRADAY_MOMENTUM_CHASE", "SWING_BREAKOUT"],
+            allowed_playbooks=["SWING_PULLBACK_BUY", "SWING_BREAKOUT"],
             candidate_types=["SWING_BREAKOUT"], entry_ts="2026-07-06T00:00:00Z",
         )
         # aligned: primary == allowed[0]
         + _trade(
-            "a1", setup="INTRADAY_ORB", strategy_id="S01_orb", r=-1.0,
-            allowed_playbooks=["INTRADAY_ORB"], candidate_types=["INTRADAY_ORB"],
+            "a1", setup="SWING_BREAKOUT", strategy_id="S06_trend_follow", r=-1.0,
+            allowed_playbooks=["SWING_BREAKOUT"], candidate_types=["SWING_BREAKOUT"],
             entry_ts="2026-07-06T00:00:00Z",
         )
     )
@@ -196,44 +196,6 @@ def test_divergence_count_and_net_r():
     assert rep["divergence"]["count"] == 1
     assert rep["divergence"]["net_r_total"] == 2.0
     assert rep["divergence"]["eligible_n"] == 1
-
-
-# ----------------------------------------------------------------------------- §9.7 fallback shape
-
-
-def test_fallback_shape_count_and_unresolved():
-    events = (
-        # SWING style(candidate_types) 인데 primary=INTRADAY_* → fallback shape
-        _trade(
-            "f1", setup="INTRADAY_MOMENTUM_CHASE", strategy_id="S05_momentum_chase", r=1.0,
-            allowed_playbooks=["INTRADAY_MOMENTUM_CHASE"], candidate_types=["SWING_BREAKOUT"],
-        )
-        # SWING style + SWING primary → 정상(카운트 아님)
-        + _trade(
-            "f2", setup="SWING_BREAKOUT", strategy_id="S04_swing_breakout", r=1.0,
-            allowed_playbooks=["SWING_BREAKOUT"], candidate_types=["SWING_BREAKOUT"],
-        )
-        # 양 리스트 모두 부재 → 미판정 (union 재구성 불가만 unresolved — 검수 MAJOR 반영)
-        + _trade(
-            "f3", setup="INTRADAY_ORB", strategy_id="S01_orb", r=1.0,
-            allowed_playbooks=None, candidate_types=None,
-        )
-        # ★ 확장 스윙 회귀(검수 MAJOR 표적 모집단): types 에서 SWING 탈락·playbooks 에만 SWING 잔존
-        #   — prefix-only 재구성은 이 케이스를 무음 탈락시켰다. union(_derive_style SSOT)이면 카운트.
-        + _trade(
-            "f4", setup="INTRADAY_MOMENTUM_CHASE", strategy_id="S05_momentum_chase", r=1.0,
-            allowed_playbooks=["INTRADAY_MOMENTUM_CHASE", "SWING_BREAKOUT"],
-            candidate_types=["INTRADAY_MOMENTUM"],
-        )
-        # types 부재·playbooks 만 존재(비스윙) → union 으로 해결 가능(DAY) = 미판정 아님·카운트 아님
-        + _trade(
-            "f5", setup="INTRADAY_ORB", strategy_id="S01_orb", r=1.0,
-            allowed_playbooks=["INTRADAY_ORB"], candidate_types=None,
-        )
-    )
-    rep = build_calibration_report(events, **_META)
-    assert rep["fallback_shape"]["count"] == 2  # f1 + f4(확장 스윙)
-    assert rep["fallback_shape"]["unresolved"] == 1  # f3 만(양 리스트 부재)
 
 
 # ----------------------------------------------------------------------------- 재라벨 필터 버킷
@@ -244,20 +206,20 @@ def test_relabel_filter_separates_pre_cutoff_multi_playbook():
         # pre-cutoff(2026-07-04) ∧ 복수-playbook → relabel_pending(main 제외)
         _trade(
             "old_multi", setup="SWING_BREAKOUT", strategy_id="S04_swing_breakout", r=5.0,
-            allowed_playbooks=["INTRADAY_ORB", "SWING_BREAKOUT"],
+            allowed_playbooks=["SWING_BREAKOUT", "SWING_BREAKOUT"],
             candidate_types=["SWING_BREAKOUT"],
             entry_ts="2026-07-04T00:00:00Z",
         )
         # pre-cutoff ∧ 단일-playbook → main(재라벨 위험 없음)
         + _trade(
-            "old_single", setup="INTRADAY_ORB", strategy_id="S01_orb", r=1.0,
-            allowed_playbooks=["INTRADAY_ORB"], candidate_types=["INTRADAY_ORB"],
+            "old_single", setup="SWING_BREAKOUT", strategy_id="S06_trend_follow", r=1.0,
+            allowed_playbooks=["SWING_BREAKOUT"], candidate_types=["SWING_BREAKOUT"],
             entry_ts="2026-07-04T00:00:00Z",
         )
         # post-cutoff ∧ 복수-playbook → main(sleeve-aware primary 신뢰)
         + _trade(
             "new_multi", setup="SWING_BREAKOUT", strategy_id="S04_swing_breakout", r=2.0,
-            allowed_playbooks=["INTRADAY_ORB", "SWING_BREAKOUT"],
+            allowed_playbooks=["SWING_BREAKOUT", "SWING_BREAKOUT"],
             candidate_types=["SWING_BREAKOUT"], entry_ts="2026-07-06T00:00:00Z",
         )
     )
@@ -269,41 +231,41 @@ def test_relabel_filter_separates_pre_cutoff_multi_playbook():
     # old_multi(r=5.0) 는 S04 캘리브레이션에서 제외 → S04 는 new_multi(r=2.0) 만.
     assert by["S04_swing_breakout"]["closed_n"] == 1
     assert by["S04_swing_breakout"]["net_r_total"] == 2.0
-    assert by["S01_orb"]["closed_n"] == 1
+    assert by["S06_trend_follow"]["closed_n"] == 1
 
 
 def test_window_start_excludes_older_entries():
     events = (
-        _trade("old", setup="INTRADAY_ORB", strategy_id="S01_orb", r=1.0,
-               allowed_playbooks=["INTRADAY_ORB"], entry_ts="2026-06-01T00:00:00Z")
-        + _trade("new", setup="INTRADAY_ORB", strategy_id="S01_orb", r=2.0,
-                 allowed_playbooks=["INTRADAY_ORB"], entry_ts="2026-07-06T00:00:00Z")
+        _trade("old", setup="SWING_BREAKOUT", strategy_id="S06_trend_follow", r=1.0,
+               allowed_playbooks=["SWING_BREAKOUT"], entry_ts="2026-06-01T00:00:00Z")
+        + _trade("new", setup="SWING_BREAKOUT", strategy_id="S06_trend_follow", r=2.0,
+                 allowed_playbooks=["SWING_BREAKOUT"], entry_ts="2026-07-06T00:00:00Z")
     )
     rep = build_calibration_report(events, window_start="2026-06-30", **_META)
     assert rep["summary"]["total_trades"] == 2
     assert rep["summary"]["in_window_trades"] == 1
     assert rep["summary"]["out_of_window_trades"] == 1
     by = {row["strategy_id"]: row for row in rep["strategies"]}
-    assert by["S01_orb"]["closed_n"] == 1
-    assert by["S01_orb"]["net_r_total"] == 2.0
+    assert by["S06_trend_follow"]["closed_n"] == 1
+    assert by["S06_trend_follow"]["net_r_total"] == 2.0
 
 
 # ----------------------------------------------------------------------------- no-op / 결정론
 
 
 def test_report_open_trade_excluded_from_strategy_but_counted():
-    events = _trade("o1", setup=None, strategy_id="S01_orb", r=None,
-                    allowed_playbooks=["INTRADAY_ORB"])  # ENTRY 만 → OPEN
+    events = _trade("o1", setup=None, strategy_id="S06_trend_follow", r=None,
+                    allowed_playbooks=["SWING_BREAKOUT"])  # ENTRY 만 → OPEN
     rep = build_calibration_report(events, **_META)
     assert rep["summary"]["open_trades"] == 1
     assert rep["summary"]["closed_trades"] == 0
     by = {row["strategy_id"]: row for row in rep["strategies"]}
-    assert by["S01_orb"]["closed_n"] == 0
+    assert by["S06_trend_follow"]["closed_n"] == 0
 
 
 def test_report_deterministic():
-    events = _trade("a1", setup="INTRADAY_ORB", strategy_id="S01_orb", r=1.5,
-                    allowed_playbooks=["INTRADAY_ORB"], candidate_types=["INTRADAY_ORB"])
+    events = _trade("a1", setup="SWING_BREAKOUT", strategy_id="S06_trend_follow", r=1.5,
+                    allowed_playbooks=["SWING_BREAKOUT"], candidate_types=["SWING_BREAKOUT"])
     r1 = build_calibration_report(events, run_id="rid", git_sha="abc1234", **_META)
     r2 = build_calibration_report(events, run_id="rid", git_sha="abc1234", **_META)
     assert r1 == r2
@@ -333,8 +295,8 @@ def test_script_writes_report_for_counterfactual(tmp_path: Path):
     log_dir = log_root / "counterfactual"
     log_dir.mkdir(parents=True)
     writer = TradeJournalWriter(log_dir)
-    for ev in _trade("a1", setup="INTRADAY_ORB", strategy_id="S01_orb", r=2.0,
-                     allowed_playbooks=["INTRADAY_ORB"], candidate_types=["INTRADAY_ORB"]):
+    for ev in _trade("a1", setup="SWING_BREAKOUT", strategy_id="S06_trend_follow", r=2.0,
+                     allowed_playbooks=["SWING_BREAKOUT"], candidate_types=["SWING_BREAKOUT"]):
         writer.emit(ev)
 
     rc = mod.main([
@@ -351,7 +313,7 @@ def test_script_writes_report_for_counterfactual(tmp_path: Path):
     assert report["mode"] == "counterfactual"
     assert report["window_start"] == "2026-06-30"
     by = {row["strategy_id"]: row for row in report["strategies"]}
-    assert by["S01_orb"]["closed_n"] == 1
+    assert by["S06_trend_follow"]["closed_n"] == 1
 
 
 def test_script_noop_when_no_trade_events(tmp_path: Path):

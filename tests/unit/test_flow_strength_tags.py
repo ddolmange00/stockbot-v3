@@ -303,7 +303,7 @@ def _scored(symbol: str, scout_score: float, votes: list[SpecialistVote]) -> Sco
     scout = ScoutResult(symbol=symbol, bar=_bar(symbol), scout_score=scout_score,
                         rvol_score=scout_score, level_proximity_score=scout_score)
     return ScoredCandidate(
-        classified=ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM"]),
+        classified=ClassifiedCandidate(scout=scout, candidate_types=["SWING_BREAKOUT"]),
         specialist_votes=votes,
     )
 

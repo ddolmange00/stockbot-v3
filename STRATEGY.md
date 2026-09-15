@@ -56,7 +56,7 @@
 | 소스 태그 | 정의 | 진입 대기 라벨 |
 |---|---|---|
 | `CHART_SETUP` | 엔진 ENTRY_SETUP 24종(VCP·컵핸들·플래그·쌍바닥·역H&S·모멘텀 돌파·BB/TTM 스퀴즈 등 → SWING_BREAKOUT / 볼륨 드라이업·52주 눌림·과매도 반전 → SWING_PULLBACK_BUY / 대금 급증 → SWING_TREND_FOLLOW / 갭다운 리클레임 → EVENT_GAP_FILL) [코드 engine_registry] | BREAKOUT_WAIT · SUPPORT_WAIT · RETEST_WAIT · REVERSAL_CONFIRM_WAIT |
-| `SCREENER` | 검색식 유지 12종: SWING_QUALITY · SEPA_STAGE2 · MEGA_MULTIDAY(+NEAR 2) · PULLBACK_MOMENTUM_LEADER · THEME_LEADER · LIMIT_UP_IMMINENT · SUPPLY_LEADER · SHORT_SQUEEZE_SETUP · EARNINGS_SURPRISE_DRIFT · 52W_HIGH_LEADER · SECTOR_ROTATION_LEADER. **폐기 2종**: DAY_SCALP_VOLATILITY · CLOSE_BET_WHIPLASH(단타) | 검색식별 [코드 screeners.py] |
+| `SCREENER` | 검색식 유지 12종: SWING_QUALITY · SEPA_STAGE2 · MEGA_MULTIDAY(+NEAR 2) · PULLBACK_MOMENTUM_LEADER · THEME_LEADER · LIMIT_UP_IMMINENT · SUPPLY_LEADER · SHORT_SQUEEZE_SETUP · EARNINGS_SURPRISE_DRIFT · 52W_HIGH_LEADER · SECTOR_ROTATION_LEADER. **폐기 2종**: DAY_SCALP_VOLATILITY · CLOSE_BET_WHIPLASH(단타) | 검색식별 [코드 screeners.py — 폐기 2종 **삭제 완료** 2026-09-15 STR-3, `SCREENER_TAGS` 13종] |
 | `HIDDEN_GEM` | 꿀종목 4조건 교집합(3-2) | SUPPORT_WAIT 또는 즉시 스타터(§5-2) |
 | `WATCHLIST` | 전일 유효 시나리오 잔존·수동 등록 | 원 시나리오 라벨 |
 
@@ -84,7 +84,7 @@
 | S10 | WYCKOFF_SPRING | PULLBACK(거짓이탈 리클레임) | support_zone_lo | 1.0R·60% / 1.5R·50% / 1.0R + time-stop 4봉 | **유지** |
 | S07 | EVENT_GAP_FILL | PULLBACK(갭다운 리클레임 지속) | support(`premarket_low` 미생산) | 1.0R·50% / 2.0R / 1.0R | 유지, 표본 0 → 과설계 금지 |
 | S08 | EVENT_CONTINUATION | BREAKOUT(형상∧뉴스급증∧신선∧레벨∧비공시차단, 랭커 부여) | resistance | 무주입(유형별 cohort 후) | 유지 |
-| S01 / S02 / S03d / S05 | INTRADAY_ORB / VWAP_RECLAIM / PULLBACK_RETEST / MOMENTUM_CHASE | 장중 | orb_low / vwap / support_zone_lo / prior_high | eod_flatten | **폐기**(단타) — 실측 6주 발화 편중: SWING_BREAKOUT 75%+, INTRADAY_ORB 48회는 표본 손실 없이 지운다 |
+| S01 / S02 / S03d / S05 | INTRADAY_ORB / VWAP_RECLAIM / PULLBACK_RETEST / MOMENTUM_CHASE | 장중 | orb_low / vwap / support_zone_lo / prior_high | eod_flatten | **폐기**(단타) — 실측 6주 발화 편중: SWING_BREAKOUT 75%+, INTRADAY_ORB 48회는 진입 어휘에서 지운다(구 DAY 표본은 사라지지 않고 성과 판독에서 UNKNOWN 코호트로 남는다 — `shadow_perf_reader` DAY 행은 "구 표본" 라벨). [코드 **삭제 완료** 2026-09-15 STR-3: 카탈로그·StrategySpec 4행 · 검색식 2종(DAY_SCALP_VOLATILITY·CLOSE_BET_WHIPLASH) · 후보 유형 3종(INTRADAY_ORB/VWAP/MOMENTUM) · 템플릿 6가족 · `eod_flatten`·DAY 슬리브 지평·승격 어휘 전부. 분봉 태그는 진입권한 없는 관측 태그로 잔존] |
 
 전략 추가 3스텝(카탈로그 1행·StrategySpec 1행·firewall 핀 same-commit) [코드]. 새 엔진은 격리 운영으로 표본 ≥ 30 후 승급(Mark Douglas 메커닉 원칙, aibrain).
 
@@ -102,11 +102,11 @@
 
 | 항목 | 규칙 | 상태 |
 |---|---|---|
-| 좌표 6축 | entry · stop · target · invalidation(가격+어휘) · wait 라벨 · expiry. 전부 **진입 전** 결정 가능해야 큐 적재 | 11 플레이북 전부 PARTIAL(stop 이 spec stop_source 가 아니라 ATR-floor) [코드] → PLAN STR-6 |
+| 좌표 6축 | entry · stop · target · invalidation(가격+어휘) · wait 라벨 · expiry. 전부 **진입 전** 결정 가능해야 큐 적재 | 스윙 7행 stop·target 이 플레이북 구조에서 나온다 [코드 `trade_plan.playbook_coordinate_rules` + import-time 완전성 가드 — 구조 스톱 선언 ∧ 진입 앵커와 분리 ∧ ATR 은 widen-only 하한]. S06·S07 대체 구조(base_low) 배선·눌림 3행은 C4 존 하단과 선언 구조 중 깊은 쪽(`resolve_plan_stop_floor`). 판정 YES/WATCH/DISCARD = `invalidation.ScenarioVerdict` [코드]. 단타 4행 삭제(STR-3) 후 이 가드는 **전 playbook 을 덮는다** [코드] |
 | 큐 적재 hard gate | playbook grant + entry + stop 필수. skip 사유 4종(no_primary_playbook·unregistered_playbook·no_entry_or_stop_coords·degenerate_geometry). target 부재 허용(trail_mode) [코드] | 유지 |
 | stop 소유 | 셋업이 소유: ORB=orb_low · 눌림=support_zone_lo · 돌파=base_low(멀티TF 최근접 지지존 하단), ATR 하한 widen-only [코드 W2-4/5] | 유지. 계획 스톱 거리 p50 1.25 ATR |
 | 무효화 어휘 | 셋업 소유 11행 분기표, `structure_break_intraday` 기준선 = 셋업 구조 레벨 [코드] | 유지 |
-| TTL | 큐 TTL = **5 거래일**(현행 120h 달력시간 [코드 scenario_queue] → 거래일 기준으로 전환, STR-16). TTL 은 **미체결 시나리오에만** 적용되고 체결 후 포지션은 §7 보유 상한만 따른다. ACCUMULATE 시나리오는 재평가 기한 90일(ExitThesis) [코드] | DAY 24h 폐기 |
+| TTL | 큐 TTL = **5 거래일**(거래일 캘린더 기준·휴장 건너뜀 [코드 `scenario_queue._TTL_TRADING_DAYS_BY_STYLE` = {SWING: 5} · env `SCENARIO_TTL_TRADING_DAYS`]). TTL 은 **미체결 시나리오에만** 적용되고 체결 후 포지션은 §7 보유 상한만 따른다. ACCUMULATE 시나리오는 재평가 기한 90일(ExitThesis) [코드] | DAY 1 거래일 행은 STR-3 과 함께 삭제됨 [코드] |
 | 추격 금지 | `EntryZone` 상방 = 트리거 ~ 트리거×(1+chase_cap). BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% [코드, prior → STR-7 재교정] | 유지 |
 | 워치리스트 | 자리 안 온 유효 시나리오는 잔존. **만료 = 논지 무효화 ∨ TTL ∨ 등급 C 강등**. 만료 사유 영속 | 유지 |
 | rescue | 장중 재산출은 match-set REJECTED 셋업 제외 [코드 2026-09-08 수리] | 유지 |
@@ -125,9 +125,9 @@
 
 | 단계 | 조건 | 크기 | 근거 |
 |---|---|---|---|
-| 스타터(leg 0) | 후보 등급 A ∧ HIDDEN_GEM 또는 SWING_QUALITY/SEPA/MEGA 검색식 ∧ 비과열(EntryZone 안) → **즉시** | 계획 1R 의 **1/3** | 놓치지 않기 + 추격 안 하기 동시 성립. 실측 loose entry(grade A/B·비과열·근접밴드) 트랜치 1/3 [코드] |
+| 스타터(leg 0) | 후보 등급 A ∧ HIDDEN_GEM 또는 SWING_QUALITY/SEPA/MEGA 검색식 ∧ 비과열(EntryZone 안) → **즉시** | 계획 1R 의 **1/3** | 놓치지 않기 + 추격 안 하기 동시 성립. loose entry(grade A/B·비과열·근접밴드) 트랜치 1/3 [코드 `loose_entry`], 결정 액션 = `ENTER_SMALL`(사이저 각인 `capped_by="loose_first_tranche"` → `EntryDecider`) [코드] |
 | 본 진입(leg 1) | 시나리오 트리거 도달(돌파 확인 또는 지지 리테스트) | 1R 잔여의 2/3 → 합계 1R | 터틀: 추가는 직전 **실제 체결가** 기준 [C] |
-| 계획 2차(leg 2) | 사전 계획된 하위 구조 레벨(`structures_below`)에서 **resting LIMIT(계획가)**. 가격 DESCEND ∧ 수량 NON-INCREASING(q1≥q2≥q3), 전 트랜치 **단일 plan-level stop**, 총 리스크 1R 사전 고정 [코드 tranche_plan]. 갭이 계획가를 관통하면 체결을 발명하지 않고 leg 를 폐기(plan_stop 이탈 = 미체결 leg 즉시 회수). [코드 현행 = leg2 를 가격 터치 후 MARKET 제출 → LIMIT 로 일치시킴, STR-4] | 계획 안 | "계획된 사다리만 허용, 충동 물타기 금지" 원칙. 사전 계획 유무를 원장에 기록해야 Odean 처분효과와 구분 가능 [C] |
+| 계획 2차(leg 2) | 사전 계획된 하위 구조 레벨(`structures_below`)에서 **resting LIMIT(계획가)**. 가격 DESCEND ∧ 수량 NON-INCREASING(q1≥q2≥q3), 전 트랜치 **단일 plan-level stop**, 총 리스크 1R 사전 고정 [코드 tranche_plan]. 갭이 계획가를 관통하면 체결을 발명하지 않고 leg 를 폐기(plan_stop 이탈 = 미체결 leg 즉시 회수). [코드 계획 층 = leg2·3 이 `TrancheTrigger.PULLBACK_LIMIT`(resting LIMIT)로 선언됨 `tranche_plan`. **집행 층은 아직 가격 터치 후 MARKET** — `app/runtime/order_loop._submit_ladder_leg2`, STR-4 잔여] | 계획 안 | "계획된 사다리만 허용, 충동 물타기 금지" 원칙. 사전 계획 유무를 원장에 기록해야 Odean 처분효과와 구분 가능 [C] |
 | 3차 | **MAX_TRANCHES=3** [코드]. 3차는 leg 2 와 같은 규약, 총 1R 불변 | | |
 
 즉시 진입 판단은 **규칙**이지 재량이 아니다. 스타터 후 시나리오가 무효화되면 스타터도 같은 stop 으로 청산된다(1/3 R 손실).
@@ -136,7 +136,7 @@
 
 ### 5-3. 사이징 곱수 체인 (곱, 절벽 없음)
 
-`qty = floor( NAV × risk% × final_mult / (entry − stop) )`, `final_mult = clamp(grade_mult × vol_mult × regime_mult × overheat_mult, 0.25, 2.0)` [코드 conviction.py] 에 이 문서가 추가하는 곱수 = rr_mult(§5-1) · market_band_mult(§1) · dd_mult·streak_mult(§8). **추가 4곱수는 현행 코드에 없다** → 모든 진입 경로(스타터·leg·피라미딩·ACCUMULATE 트랜치)가 하나의 최종배수 함수를 거치도록 배선(STR-14). 그 전까지 문서 곱수는 적용되지 않는 것으로 읽는다. 그 뒤 참여율 1% ADV clip → notional 20% 캡 → 포트 heat 6% 잔여 → Allocator drawdown throttle(축소만) [코드]. ADV 결손 = NaN 스탬프·clip 미적용·1주 미만 = 무진입 [코드]. **곱수는 0 이 될 수 없다**(하드 차단은 A계열만).
+`qty = floor( NAV × risk% × final_mult / (entry − stop) )`, `final_mult = clamp(grade_mult × vol_mult × regime_mult × overheat_mult, 0.25, 2.0)` 에 이 문서가 추가하는 곱수 = rr_mult(§5-1) · market_band_mult(§1) · dd_mult·streak_mult(§8). [코드 `shared/quant/risk_sizer.final_size_multiplier` — 8축 단일 함수로 통합됨(STR-14 관리·진입 측 배선 완료): live `order_loop`·shadow `observe_loop` 진입 경로가 이 함수만 경유하고 분해(breakdown)가 진입 원장 `entry_meta.size_multiplier`·`EntryEvalRow.context_mults` 로 각인된다. **rr 은 계획 좌표 R:R·dd 는 틱 누적 DD 로 배선**, **market_band·loss_streak 은 생산자 미배선 → None(중립)** = 아직 적용 안 됨(STR-2·측정 잔여). ACCUMULATE 트랜치 경로는 `portfolio/core_rebalance` 소관 미배선.] 그 뒤 참여율 1% ADV clip → notional 20% 캡 → 포트 heat 6% 잔여 → Allocator drawdown throttle(축소만) [코드]. ADV 결손 = NaN 스탬프·clip 미적용·1주 미만 = 무진입 [코드]. **곱수는 0 이 될 수 없다**(하드 차단은 A계열만).
 
 ## 6. 사이징·예산
 
@@ -158,7 +158,7 @@
 
 ### 7-1. SWING (구조 스탑 · 1일~수주)
 
-분기 우선순위 [코드 position_manager]: ①EXITED ②데이터 불량→HOLD ③가격 ≤ stop → FULL_EXIT ③.4 giveback ③.5 본절 arm ④TP1 ⑤TP2 ⑥트레일 ⑥.5 피라미딩 ⑦time-stop.
+분기 우선순위 [코드 position_manager]: ①EXITED ②데이터 불량→HOLD ③가격 ≤ stop → FULL_EXIT ③.4 giveback ③.42 역신호 ③.43 구조 트레일 ③.5 본절 arm ④TP1 ⑤TP2 ⑥트레일 ⑥.5 피라미딩 ⑥.6 재시나리오 ⑦**보유 상한** ⑧time-stop.
 
 | 규칙 | 값 | 근거 |
 |---|---|---|
@@ -170,9 +170,9 @@
 | 트레일 | max(고정 1.0R, 고점 − 3.0 × ATR(진입 시), 확정 스윙 저 − 0.3 ATR) raise-only [코드] | 재평가는 일간이 아니라 **확정 봉**(분봉 스윙 저 SSOT, MFE ≥ 0.5R arm) — W2-1 실사고(진입 +87초에 −2.51% 이동) 수리 [코드] |
 | giveback | MFE ≥ 1.0R 후 40% 반납 시 청산 [코드] | |
 | time-stop | 5봉 정체 ∧ MFE < 0.5R 이면 청산(최하위 우선순위) [코드, prior] | "N일 내 미진행 청산" 학술 근거 [U] → 리플레이 측정 |
-| 보유 상한 | SWING 최대 **60거래일**(거래일 캘린더 기준, 진입 거래일 영속). 넘기면 ACCUMULATE 승격 조건 미충족 시 청산. [코드 현행 = 미구현, time-stop 은 dead-money 조건만 → STR-16] | 모멘텀 12개월 후 반전 [C], 스윙 지평 정의 |
-| **당일 청산 3경우**(단타 아님) | ① 무효화 어휘 발화(구조 이탈·rvol 붕괴·악재 공시) ② 목표 도달(TP1/TP2) ③ 본절 stop 히트. 그 외 당일 청산 없음(eod_flatten 폐기) | 대표님 "하루 안에 청산할 경우도 싹 정해두기" |
-| 불타기(피라미딩) | MFE ≥ 1.0R arm · 최대 3회 · 직전 leg × 0.5 축소 · conviction ≥ 1.2 게이트 · 추가 후 stop = new_avg − 총1R/new_qty(총손실 ≤ 최초 1R) [코드 order_loop ADD 페이즈 6게이트·멱등 마커 배선됨, `pyramid_add_unwired` 는 legacy 호출 경로에서만 기록]. **피라미딩 arm 시 미체결 사다리 leg 를 먼저 전량 회수**한다 — 하단 rung 잔여 리스크와 상단 추가 리스크가 동시에 커밋되면 총 리스크가 1R 을 넘는다(계획 리스크는 포지션당 단일 원장으로 예약) | 피라미딩은 수익 분포를 복권형으로 바꾼다(IRR 12.8→20%, MDD 48.7%, 중앙값 −13.6bp) [S] → **상한·리스크 예산 고정이 규칙의 본체**, 총 1R 불변 |
+| 보유 상한 | SWING 최대 **60거래일**(거래일 캘린더 기준, 진입 거래일 영속). 넘기면 ACCUMULATE 승격 조건 미충족 시 청산. [코드 거래일 축 커널 = `markets/kr|us/calendar.trading_days_between(market, start, end)`·진입 거래일 영속 = `ScenarioRecord.entry_trading_date`(leg1 발주 커밋 각인)·`ScenarioTransition` 운반. **집행 배선 완료**: `Position.entry_trading_date`(shadow `_open`·live 체결 적용 지점 각인·영속 round-trip) → `position/time_stop.resolve_trading_days_held`(live/shadow 단일 소스) → `ManageContext.trading_days_held` → `position_manager` 분기 ⑦ `FULL_EXIT` reason `holding_limit` (`ManageParams.holding_limit_trading_days` 기본 60·env `HOLDING_LIMIT_TRADING_DAYS`·0=off). 입력 None (캘린더 미상·미스탬프) = 미발화, ACCUMULATE 제외. **§7-3 승격 조건 판정은 ManageContext 입력 부재** → "승격 미충족"을 기본값으로 보고 청산(STR-10 잔여). US 는 거래일 축 미주입] | 모멘텀 12개월 후 반전 [C], 스윙 지평 정의 |
+| **당일 청산 3경우**(단타 아님) | ① 무효화 어휘 발화(구조 이탈·rvol 붕괴·악재 공시) ② 목표 도달(TP1/TP2) ③ 본절 stop 히트. 그 외 당일 청산 없음 [코드 — `position/eod_flatten.py`·15:19 강제청산 경로(live `order_tick` EOD 분기·shadow `consider_eod`)·`StrategySpec.eod_flatten` 필드·`eod_flatten_enabled` 정책 함수 삭제 완료] | 대표님 "하루 안에 청산할 경우도 싹 정해두기" |
+| 불타기(피라미딩) | MFE ≥ 1.0R arm · 최대 3회 · 직전 leg × 0.5 축소 · conviction ≥ 1.2 게이트 · 추가 후 stop = new_avg − 총1R/new_qty(총손실 ≤ 최초 1R) [코드 order_loop ADD 페이즈 6게이트·멱등 마커 배선됨. 구 단일 `pyramid_add_unwired` 로그는 원인 2종(`pyramid_add_sink_unwired` = 호출부 미배선 · `pyramid_add_qty_below_one` = 계약 위반)으로 분리]. **피라미딩 arm 시 미체결 사다리 leg 를 먼저 전량 회수**한다 — 하단 rung 잔여 리스크와 상단 추가 리스크가 동시에 커밋되면 총 리스크가 1R 을 넘는다(계획 리스크는 포지션당 단일 원장으로 예약) [코드 배선됨 — live `_tick_pyramid_add`(회수를 멱등 마커와 같은 persist 로 durable)·shadow `_apply_pyramid_add`] | 피라미딩은 수익 분포를 복권형으로 바꾼다(IRR 12.8→20%, MDD 48.7%, 중앙값 −13.6bp) [S] → **상한·리스크 예산 고정이 규칙의 본체**, 총 1R 불변 |
 | 물타기 | **계획 사다리(§5-2 leg 2/3) 외 금지**. 사후 판단 추가매수 0 | Odean [C]. 예외는 ACCUMULATE 7-2 만 |
 | 조기청산 6종 | ① 선제손절: 연속 3폴 관측가 < 구조 레벨 ∧ RVOL ≥ 1.5(둘 다 AND) ② giveback(위) ③ 종가확정 이탈: 15:20~15:30 종가 < 구조 하단×(1−0.5%) ④ time-stop(위) ⑤ 악재공시 즉시 전량청산: DART 카테고리 화이트리스트 7종(감사거절·횡령·상폐·부도·거래정지 = block / 감자·유증 = warn), 폴 300초, assessment 없음 = 절대 발동 안 함 ⑥ 부분 손절(M-9): 손실이 R 의 60% 침투 시 잔량 50% 1회 청산, **기본 OFF**(합의 약함, A/B 후 결정) [코드] | "조기청산은 승자를 절단한다"는 반대 실증 존재 → cohort(선제손절 net R vs 보호 stop 히트 net R)가 판정 |
 | 불타기 수학 | `new_stop = raise_only(current, new_avg − 총1R/new_qty)` → 추가 후에도 총손실 ≤ 최초 1R. 추가는 신고가 갱신 ∧ MFE ≥ 1R ∧ count < 3 (전부 AND), 손실 중 추가 구조적 불가 [코드] | |

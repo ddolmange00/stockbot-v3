@@ -25,9 +25,9 @@ from stockbot.strategies.strategy_spec import resolve_strategy, resolve_strategy
 
 def test_breakout_specs_open_upside():
     for pb in (
-        "INTRADAY_ORB",
         "SWING_BREAKOUT",
-        "INTRADAY_MOMENTUM_CHASE",
+        "SWING_BREAKOUT",
+        "SWING_BREAKOUT",
         "EVENT_CONTINUATION",
     ):
         g = resolve_entry_gate(playbook=pb)
@@ -37,10 +37,11 @@ def test_breakout_specs_open_upside():
         assert g.policy_id == POLICY_OPEN_UPSIDE
 
 
-def test_pullback_fixed_target_reclaim_separate():
+def test_pullback_family_is_fixed_target():
+    # STR-3(2026-09-15): RECLAIM 아키타입 셋업(S02)이 삭제돼 playbook→GATE_RECLAIM 경로는
+    # 없어졌다(프로파일 자체는 wait_family 문자열 매퍼에 남는다 — 구 원장 라벨 판독용).
     for pb in (
         "SWING_PULLBACK_BUY",
-        "INTRADAY_PULLBACK_RETEST",
         "VALUE_PULLBACK_BUY",
         "WYCKOFF_SPRING",
     ):
@@ -49,14 +50,6 @@ def test_pullback_fixed_target_reclaim_separate():
         assert g.enforce_min_rr is True
         assert g.chase_rr_gate is True
         assert g.policy_id == POLICY_FIXED_TARGET
-    # EB-4: RECLAIM archetype → GATE_RECLAIM (wait_family 차등)
-    from stockbot.strategies.entry_gate import GATE_RECLAIM
-
-    g_rc = resolve_entry_gate(playbook="INTRADAY_VWAP_RECLAIM")
-    assert g_rc == GATE_RECLAIM
-    assert g_rc.enforce_min_rr is True
-    assert g_rc.chase_rr_gate is True
-    assert g_rc.policy_id == POLICY_FIXED_TARGET
 
 
 def test_unknown_defaults_conservative():
@@ -92,7 +85,7 @@ def test_w2s1_gate_byte_identical_except_s06():
     def old_archetype_gate(spec):
         if spec.archetype == "BREAKOUT":
             return GATE_OPEN_UPSIDE
-        if spec.archetype == "RECLAIM":
+        if spec.archetype == "RECLAIM":   # STR-3 후 출하 레지스트리엔 없음(어휘만 잔존)
             return GATE_RECLAIM
         return GATE_FIXED_TARGET  # PULLBACK
 
@@ -104,16 +97,16 @@ def test_w2s1_gate_byte_identical_except_s06():
 
 
 def test_rr_too_low_enforce_false_exempt():
-    # 동일 기하: DAY rr 1.6 < 2.0 → enforce True 차단, False 면제.
+    # 동일 기하: rr 1.6 < 3.0 → enforce True 차단, False 면제.
     assert rr_too_low(
-        10_000.0, 9_500.0, 10_800.0, style="DAY", min_rr_day=2.0, min_rr_swing=3.0, enforce=True
+        10_000.0, 9_500.0, 10_800.0, min_rr=3.0, enforce=True
     )
     assert not rr_too_low(
-        10_000.0, 9_500.0, 10_800.0, style="DAY", min_rr_day=2.0, min_rr_swing=3.0, enforce=False
+        10_000.0, 9_500.0, 10_800.0, min_rr=3.0, enforce=False
     )
 
 
-def _risk_ctx(*, strategy_id=None, style="DAY", target=10_320.0):
+def _risk_ctx(*, strategy_id=None, style="SWING", target=10_320.0):
     # entry 10000 stop 9800 R=200 target 10320 → rr 1.6 < DAY 2.0
     return RiskContext(
         symbol="005930",
@@ -165,21 +158,21 @@ def test_risk_engine_pullback_strategy_still_blocks_min_rr():
 
 def test_risk_engine_no_strategy_id_still_blocks_min_rr_conservative():
     engine = RiskEngine()
-    r = engine.evaluate(_risk_ctx(strategy_id=None, style="DAY", target=10_320.0), _portfolio())
+    r = engine.evaluate(_risk_ctx(strategy_id=None, style="SWING", target=10_320.0), _portfolio())
     assert r.hard_block == HardBlockCode.RR_TOO_LOW
 
 
-def _orb_cand(*, scenario_target, scenario_stop, orb_high=100.0) -> CandidateItem:
+def _breakout_cand(*, scenario_target, scenario_stop, trigger=100.0) -> CandidateItem:
     return CandidateItem(
         symbol="005930",
         rank=1,
         context_score=80.0,
         intraday_potential_score=70.0,
         swing_context_score=60.0,
-        candidate_types=("INTRADAY_ORB",),
+        candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
-        key_levels=KeyLevels(orb_high=orb_high),
+        allowed_playbooks=("SWING_BREAKOUT",),
+        key_levels=KeyLevels(resistance=trigger),   # STR-3: 돌파 트리거 = resistance(ORB 폐기)
         activation_required=("rvol_confirm",),
         risk_flags=(),
         engine_votes=(),
@@ -190,13 +183,13 @@ def _orb_cand(*, scenario_target, scenario_stop, orb_high=100.0) -> CandidateIte
 
 def test_watcher_breakout_low_rr_stays_immediate_open_upside():
     """돌파: 낮은 고정-TP RR 이어도 % chase 밴드 안이면 IMMEDIATE (chase_rr_gate OFF)."""
-    c = _orb_cand(scenario_target=105.0, scenario_stop=98.0)  # rr at 103 = 0.4
+    c = _breakout_cand(scenario_target=105.0, scenario_stop=98.0)  # rr at 103 = 0.4
     r = Watcher().evaluate(c, PriceSnapshot(symbol="005930", ts_iso="2026-07-15T01:00:00+00:00", price=103.0))
     assert r.intent is TriggerIntent.IMMEDIATE
 
 
 def test_watcher_breakout_pct_cap_still_demotes():
     """open upside 여도 % chase cap 초과는 QUEUE (품질 게이트 유지)."""
-    c = _orb_cand(scenario_target=200.0, scenario_stop=98.0)  # healthy target
+    c = _breakout_cand(scenario_target=200.0, scenario_stop=98.0)  # healthy target
     r = Watcher().evaluate(c, PriceSnapshot(symbol="005930", ts_iso="2026-07-15T01:00:00+00:00", price=103.6))
     assert r.intent is TriggerIntent.QUEUE

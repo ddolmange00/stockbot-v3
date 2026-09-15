@@ -46,7 +46,7 @@ _RUN_ID = "counterfactual-20260626010000-ab12"
 def _cand(
     symbol: str = "005930",
     *,
-    allowed_playbooks: tuple[str, ...] = ("INTRADAY_ORB",),
+    allowed_playbooks: tuple[str, ...] = ("SWING_BREAKOUT",),
     scenario_stop: float | None = 70000.0,
     scenario_entry: float | None = 72000.0,
     scenario_target: float | None = 80000.0,
@@ -54,10 +54,10 @@ def _cand(
 ) -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=allowed_playbooks,
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        key_levels=KeyLevels(prior_high=72000.0, support=70000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         market_cap_krw=market_cap_krw,
         scenario_entry=scenario_entry, scenario_stop=scenario_stop, scenario_target=scenario_target,
@@ -76,20 +76,22 @@ def _cand_with_lineage() -> CandidateItem:
     hypothesis = ScenarioHypothesis(
         scenario_id="scenario-1", revision="scenario.rev1",
         candidate_id=evidence.candidate_id, scan_run_id=evidence.scan_run_id,
-        symbol="005930", playbook="INTRADAY_ORB", strategy_id="S01_orb",
+        symbol="005930", playbook="SWING_BREAKOUT", strategy_id="S04_swing_breakout",
         strategy_revision="strategy.rev1", template_id="T01",
         status=ScenarioMatchStatus.SUPPORTED,
-        confirmation=(PredicateRef("orb_hold", "activation_policy"),),
-        invalidation=(PredicateRef("orb_lost", "price_lte_orb_low"),),
+        # STR-3(2026-09-15): orb_hold/orb_lost 는 삭제된 단타 셋업(S01)의 어휘였다 — 생존 돌파
+        # 셋업(S04)의 활성화·무효화 어휘로 교체(activation_policy rvol_confirm · 구조 이탈).
+        confirmation=(PredicateRef("rvol_confirm", "activation_policy"),),
+        invalidation=(PredicateRef("structure_break_intraday", "price_lte_structure"),),
         timeout=PredicateRef("timeout", "valid_until"), freshness=(predicate,),
-        entry=72000.0, stop=70000.0, target=80000.0, rr=4.0, basis="orb",
+        entry=72000.0, stop=70000.0, target=80000.0, rr=4.0, basis="prior_high",
         legs=(ScenarioLeg(1, 72000.0, "scenario"),), evidence_keys=(evidence.bar_revision,),
         pit_cutoff=lineage_pit, valid_until="2026-06-26T06:00:00+00:00",
     )
     match_set = ScenarioMatchSet(
         match_set_id="match-1", candidate_id=evidence.candidate_id,
         scan_run_id=evidence.scan_run_id, symbol="005930",
-        evaluated_playbooks=("INTRADAY_ORB",), outcomes=(hypothesis,),
+        evaluated_playbooks=("SWING_BREAKOUT",), outcomes=(hypothesis,),
     )
     return replace(_cand(), candidate_evidence=evidence, scenario_match_set=match_set)
 
@@ -269,7 +271,7 @@ def test_loose_immediate_leg_fills_at_the_observed_price_not_the_tick_rounded_pl
     )
     assert book.consider_loose_plan_entry(
         candidate, _snap(price=72_651.0), now=_NOW, tranche_fraction=1.0 / 3.0,
-        atr=1_000.0, setup_playbook="INTRADAY_ORB",
+        atr=1_000.0, setup_playbook="SWING_BREAKOUT",
     )
     plan = next(iter(book.plans.values())).plan
     assert plan.legs[0].trigger_price == 72_700.0        # 계획 좌표는 정렬가 그대로
@@ -306,7 +308,7 @@ def test_loose_shadow_uses_existing_plan_for_remaining_tranches_and_persists_met
         now=_NOW,
         tranche_fraction=1.0 / 3.0,
         atr=1_000.0,
-        setup_playbook="INTRADAY_ORB",
+        setup_playbook="SWING_BREAKOUT",
         entry_meta=entry_meta,
     )
     assert opened is True
@@ -359,7 +361,7 @@ def test_entry_emits_entry_snapshot_and_fill(tmp_path):
     snap_ev = next(e for e in evs if e["event_type"] == "ENTRY_SNAPSHOT")
     p = snap_ev["payload"]
     # D1 native stamp: setup_archetype = allowed_playbooks[0]
-    assert p["setup_archetype"] == "INTRADAY_ORB"
+    assert p["setup_archetype"] == "SWING_BREAKOUT"
     assert p["entry_avg_fill_price_krw"] == 72000.0
     assert p["initial_stop_price_krw"] == 70000.0
     assert p["initial_risk_per_share_krw"] == 2000.0
@@ -393,7 +395,7 @@ def test_entry_snapshot_stamps_orb_geometry(tmp_path):
     )["payload"]["feature_snapshot"]
     assert fs["orb_range_pct"] == pytest.approx((72000.0 - 70000.0) / 70000.0 * 100.0)
     assert fs["vs_orb15"] == pytest.approx((72000.0 - 69000.0) / (73000.0 - 69000.0))
-    assert fs["gap"] is False  # candidate_types = ("INTRADAY_MOMENTUM",) — GAP_FOLLOW 부재
+    assert fs["gap"] is False  # candidate_types = ("SWING_BREAKOUT",) — GAP_FOLLOW 부재
 
 
 def test_entry_snapshot_orb_geometry_degenerate_none(tmp_path):
@@ -448,7 +450,7 @@ def test_entry_snapshot_gap_tag_reuse(tmp_path):
     """S01-Q3: gap = 기존 candidate_type 'GAP_FOLLOW' 재사용(신규 태그 발명 금지)."""
     from dataclasses import replace
 
-    cand = replace(_cand(), candidate_types=("INTRADAY_MOMENTUM", "GAP_FOLLOW"))
+    cand = replace(_cand(), candidate_types=("SWING_BREAKOUT", "GAP_FOLLOW"))
     book = _book(tmp_path)
     book.consider_entry(cand, _snap(price=72000.0), would_trigger=True, now=_NOW)
     fs = next(
@@ -458,14 +460,14 @@ def test_entry_snapshot_gap_tag_reuse(tmp_path):
 
 
 def test_entry_snapshot_stamps_strategy_id_first_class(tmp_path):
-    """R1: shadow ENTRY_SNAPSHOT 에 strategy_id 1급 필드 존재(INTRADAY_ORB → S01_orb).
+    """R1: shadow ENTRY_SNAPSHOT 에 strategy_id 1급 필드 존재(SWING_BREAKOUT → S04_swing_breakout).
     _open 에서 None 진입은 이미 거부되므로 항상 non-None(날조 없이 있는 값 그대로 전달)."""
     book = _book(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     snap_ev = next(e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT")
     p = snap_ev["payload"]
-    assert p["strategy_id"] == "S01_orb"  # 1급 필드
-    assert p["feature_snapshot"]["strategy_id"] == "S01_orb"  # 기존 병존
+    assert p["strategy_id"] == "S04_swing_breakout"  # 1급 필드
+    assert p["feature_snapshot"]["strategy_id"] == "S04_swing_breakout"  # 기존 병존
 
 
 def test_entry_snapshot_stamps_market_regime(tmp_path):
@@ -755,11 +757,12 @@ def test_exit_fill_price_is_observed_not_target(tmp_path):
 
 
 def test_tp1_partial_raises_stop_and_keeps_managing(tmp_path):
+    # 관리 프로파일 = S04_swing_breakout override(tp1_r 1.0·tp1_fraction 0.25·tp2_r 3.0·trail_r 2.0).
     book = _entered(tmp_path)
-    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1
+    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1(1.0R = 74000)
     sp = _pos(book, "005930")  # 아직 보유(부분청산)
     pos = sp.position
-    assert pos.qty_open == 30  # 50 - floor(50*0.4)=20
+    assert pos.qty_open == 38  # 50 - floor(50*0.25)=12
     assert pos.current_stop == 72000.0  # breakeven raise
     assert pos.state.value == "tp1_locked"
     evs = _events(tmp_path)
@@ -767,35 +770,38 @@ def test_tp1_partial_raises_stop_and_keeps_managing(tmp_path):
     sig = next(e for e in evs if e["event_type"] == "EXIT_SIGNAL")
     assert sig["payload"]["exit_reason"] == "TAKE_PROFIT"
     assert sig["payload"]["exit_tier"] == "TP1"
-    assert sig["payload"]["exit_qty"] == 20
+    assert sig["payload"]["exit_qty"] == 12
 
 
 def test_trail_raise_emits_stop_moved_only(tmp_path):
     book = _entered(tmp_path)
-    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1 → TP1_LOCKED
-    book.consider_manage("005930", _snap(price=76500.0), now=_NOW)  # tp2 → RUNNER, stop trail
+    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1(1.0R) → TP1_LOCKED
+    book.consider_manage("005930", _snap(price=78500.0), now=_NOW)  # tp2(3.0R = 78000) → RUNNER, stop trail
     assert _has_pos(book, "005930")
     n_before = len(_events(tmp_path))
-    book.consider_manage("005930", _snap(price=78000.0), now=_NOW)  # RUNNER trail raise
+    book.consider_manage("005930", _snap(price=80000.0), now=_NOW)  # RUNNER trail raise
     new_evs = _events(tmp_path)[n_before:]
     assert [e["event_type"] for e in new_evs] == ["MANAGE_DECISION", "STOP_MOVED"]
     assert _pos(book, "005930").position.state.value == "runner"
 
 
 def test_multi_leg_full_close_accumulates_all_legs(tmp_path):
-    """TP1(20)→TP2(15)→trailing stop(15) = closed_qty 50·exit VWAP 전 leg 누적(winner ~0R 왜곡 차단)."""
+    """TP1(12)→TP2(12)→trailing stop(26) = closed_qty 50·exit VWAP 전 leg 누적(winner ~0R 왜곡 차단).
+
+    수량 분해는 S04_swing_breakout 관리 프로파일(tp1_fraction 0.25·tp2_fraction 0.33)이 낸다."""
     book = _entered(tmp_path)
-    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1: 20 @ 74500
-    book.consider_manage("005930", _snap(price=76500.0), now=_NOW)  # tp2: 15 @ 76500, RUNNER, stop→74500
-    book.consider_manage("005930", _snap(price=74000.0), now=_NOW)  # 74000<74500 trailing stop → FULL_EXIT 15 @ 74000
+    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1: 12 @ 74500
+    book.consider_manage("005930", _snap(price=78500.0), now=_NOW)  # tp2: 12 @ 78500, RUNNER, stop→74500
+    book.consider_manage("005930", _snap(price=80000.0), now=_NOW)  # RUNNER trail raise → stop 76000
+    book.consider_manage("005930", _snap(price=76000.0), now=_NOW)  # stop(76000) hit → FULL_EXIT 26 @ 76000
     assert not _has_pos(book, "005930")
     closed = next(e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED")
     p = closed["payload"]
-    assert p["closed_qty"] == 50  # 20+15+15
-    # exit VWAP = (20*74500 + 15*76500 + 15*74000)/50
-    expected_vwap = (20 * 74500 + 15 * 76500 + 15 * 74000) / 50
+    assert p["closed_qty"] == 50  # 12+12+26
+    # exit VWAP = (12*74500 + 12*78500 + 26*76000)/50
+    expected_vwap = (12 * 74500 + 12 * 78500 + 26 * 76000) / 50
     assert p["exit_avg_fill_price_krw"] == pytest.approx(expected_vwap)
-    assert p["exit_reason"] == "TRAILING_STOP_HIT"  # current_stop(74500) > initial(70000)
+    assert p["exit_reason"] == "TRAILING_STOP_HIT"  # current_stop(76000) > initial(70000)
     # realized_gross = (vwap - 72000)*50
     assert p["pnl"]["realized_gross_pnl_krw"] == pytest.approx((expected_vwap - 72000.0) * 50)
 
@@ -854,7 +860,7 @@ def test_round_trip_events_to_closed_trade(tmp_path):
     assert len(trades) == 1
     ct = trades[0]
     assert ct.entry.symbol == "005930"
-    assert ct.entry.setup_archetype == "INTRADAY_ORB"  # D1 native stamp 보존
+    assert ct.entry.setup_archetype == "SWING_BREAKOUT"  # D1 native stamp 보존
     assert ct.outcome is not None
     assert ct.outcome.exit_reason.value == "PROTECTIVE_STOP_HIT"
     assert ct.outcome.closed_qty == 50
@@ -1710,41 +1716,13 @@ def test_sizer_not_injected_uses_scenario_stop(tmp_path):
     assert _pos(book, "005930").position.initial_stop == 70000.0   # scenario_stop
 
 
-# ---- W2-S5b: min-floor style wiring (eod_flatten → size_long) ----
-# 단타(eod_flatten) 구조 스톱 min-floor 하한 0.5ATR(DAY) vs 1.0ATR(SWING) 이 consider_entry →
-# _resolve_stop_qty → size_long 으로 흘러 실제 stop 을 바꾸는지(order_loop parity 배선).
+# ---- W2-S5b: min-floor 배선(consider_entry → _resolve_stop_qty → size_long) ----
+# 구조 스톱 min-floor 하한이 shadow 진입 stop 까지 흘러 실제 값을 바꾸는지(order_loop parity 배선).
+# STR-3 이후 style split(단타 0.5ATR)은 없다 — 하한 1.0ATR 단일.
 
-def _eod_flatten_stop(tmp_path, *, eod_flatten: bool) -> float:
-    from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
-    sp = SizingParams()
-    sub = tmp_path / ("day" if eod_flatten else "swing")
-    book = ShadowBook(sub, run_id=_RUN_ID, sizing_params=sp)
-    book.consider_entry(
-        _cand(scenario_stop=70000.0, market_cap_krw=5.0e11), _snap(price=72000.0),
-        would_trigger=True, now=_NOW, atr=500.0,
-        structure_stop=71990.0,  # 진입가 초근접 → min-floor 발동
-        eod_flatten=eod_flatten,
-    )
-    stop = _pos(book, "005930").position.initial_stop
-    expect = RiskSizer(sp).size_long(
-        entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
-        tier=classify_market_cap_tier(5.0e11), structure_stop=71990.0, eod_flatten=eod_flatten,
-    )
-    assert stop == expect.stop_loss  # size_long(eod_flatten) 과 동일 stop(배선 확인)
-    return stop
-
-
-def test_immediate_eod_flatten_tightens_min_floor_stop(tmp_path):
-    """DAY(eod_flatten=True) 0.5ATR 하한 → SWING(1.0ATR)보다 타이트한 stop(진입가에 근접)."""
-    day_stop = _eod_flatten_stop(tmp_path, eod_flatten=True)
-    swing_stop = _eod_flatten_stop(tmp_path, eod_flatten=False)
-    assert day_stop == 71750.0   # 72000 - 0.5*500 (DAY min-floor)
-    assert swing_stop == 71500.0  # 72000 - 1.0*500 (SWING min-floor)
-    assert day_stop > swing_stop  # eod_flatten 이 실제 거동을 바꿈(파리티 no-op 아님)
-
-
-def test_immediate_eod_flatten_default_false_is_swing(tmp_path):
-    """eod_flatten 미지정(default False) = SWING 하한 = byte-identical(하위호환)."""
+def test_immediate_min_floor_is_single_swing_floor(tmp_path):
+    """STR-3(단타 폐기): 사이저 min-floor 의 style split 삭제 — 하한은 1.0ATR 단일이고 shadow 진입
+    stop 이 ``size_long`` 과 동일(배선 확인)."""
     from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
@@ -1757,24 +1735,6 @@ def test_immediate_eod_flatten_default_false_is_swing(tmp_path):
         tier=classify_market_cap_tier(5.0e11), structure_stop=71990.0,
     )
     assert _pos(book, "005930").position.initial_stop == expect.stop_loss
-
-
-def test_pullback_arm_eod_flatten_flows_to_sizer(tmp_path):
-    """PULLBACK_LIMIT(consider_arm_limit) 경로도 eod_flatten → size_long 배선(DAY 하한 타이트)."""
-    from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
-    sp = SizingParams()
-    book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
-    book.consider_entry(
-        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
-        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=500.0,
-        structure_stop=71990.0, eod_flatten=True,
-    )
-    pl = _pend(book, "005930")
-    expect = RiskSizer(sp).size_long(
-        entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
-        tier=classify_market_cap_tier(5.0e11), structure_stop=71990.0, eod_flatten=True,
-    )
-    assert pl.stop == expect.stop_loss  # DAY 0.5ATR 하한이 ARM stop 에 반영
 
 
 def test_pullback_arm_uses_atr_sizer_stop(tmp_path):

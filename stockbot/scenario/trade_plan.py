@@ -24,19 +24,21 @@ from stockbot.scenario.scenario_template import (
     GAP_STALE_BREAKOUT,
     REACH_ATR_PER_SESSION,
     REACH_MAX_FRACTION_OF_PRICE,
-    REACH_SESSIONS_DAY,
     REACH_SESSIONS_SWING,
     TARGET_MEASURED_MOVE_CAPPED,
     TARGET_NEAREST,
     TARGET_OPPOSITE_BAND,
-    TARGET_SESSION,
+    TARGET_POLICIES,
     TARGET_TRAIL,
     ScenarioTemplate,
-    coerce_target_policy_to_horizon,
     is_stale_breakout,
     resolve_scenario_template,
 )
-from stockbot.shared.contracts.candidate_schema import PLAYBOOKS, KeyLevels
+from stockbot.shared.contracts.candidate_schema import (
+    PLAYBOOKS,
+    SCENARIO_STOP_FLOOR_SOURCES,
+    KeyLevels,
+)
 from stockbot.shared.quant.setup_geometry import apply_stop_atr_floor
 from stockbot.shared.quant.slippage import DEFAULT_MAX_PARTICIPATION_PCT
 from stockbot.strategies.strategy_spec import (
@@ -85,11 +87,8 @@ _ARCHETYPE_BASIS: dict[str, str] = {
 # downstream 차이)이 성립하도록 P0-3 min-floor 도 여기 미러한다.
 _K_STOP_ATR = 0.4
 _K_STOP_MIN_ATR = 1.0   # P0-3 min-floor(SWING) = risk_sizer.DEFAULT_STOP_MIN_ATR(드리프트 가드 강제)
-# W2-S5(2026-07-17) min-floor style split(A-5): 단타(eod_flatten)는 타이트 구조 논지라 하한을 0.5ATR 로
-# 완화(스톱 과확대→qty 축소→RR 악화 = 빈도억제 완화). SWING 1.0 불변(whipsaw 방어 존치). risk_sizer.
-# DEFAULT_STOP_MIN_ATR_DAY 미러 — test_p0_2_buffer_ssot_drift_guard 가 두 곳 동일을 기계 강제(SSOT).
-# 이론 prior·shadow forward 보정(원칙 G). env STOP_MIN_ATR_DAY(risk_sizer 소비·2키).
-_K_STOP_MIN_ATR_DAY = 0.5
+# STR-3(2026-09-15): 단타 전용 완화 하한(W2-S5 style split 0.5ATR)은 단타 폐기와 함께 삭제됐다 —
+# 전 셋업이 SWING 1.0 하한을 쓴다(whipsaw 방어).
 # S0D Phase2 T-1(2026-07-07): 1차 목표가는 entry x (1+eps) **위** 최근접 레벨 존에서 찾는다. eps =
 # _K_TARGET_MIN_DIST_ATR x ATR = 진입앵커 자기참조 배제(진입 저항 == 목표 저항 소스 충돌로 target 이
 # entry 바로 위에서 잡혀 rr<1 인 감사 축3 결함 차단). prior 0.25 x ATR — 문헌 확정값 없음(§7 근접도
@@ -102,7 +101,7 @@ _K_TARGET_MIN_DIST_ATR = 0.25
 # W2-S2(2026-07-17): gross RR geometry 결격 floor. stop·target 이 전부 산출됐는데 gross RR < 이 값이면
 # 좌표는 유지하되 gap_reason=rr_below_floor 로 결격 강등(scenario_intake 가 큐 미적재 = honest-skip).
 # **1.0 고정 = gross geometry 결격만**(RR<1 = 손익비 뒤집힌 binary 구조 결격·크립토 04_scenario §5.4).
-# ⚠️ 경계 lock: DAY 2.0/SWING 3.0 등 style 최소 RR 임계는 **하류 risk_engine._chk_min_rr 소관(기존)**
+# ⚠️ 경계 lock: SWING 3.0 등 sleeve 최소 RR 임계는 **하류 risk_engine._chk_min_rr 소관(기존)**
 # 이며 시나리오 층에서 중복 구현하지 않는다(이중게이트 = §3-J latent coupling). 여기선 gross geometry
 # 결격 1.0 만 판정한다.
 _RR_FLOOR = 1.0
@@ -133,26 +132,21 @@ def resolve_target_policy(
 ) -> str:
     """effective target_policy = situation override(있으면) 아니면 template.target_policy (원칙 H 단일표).
 
-    - session_close 는 스캔-컨텍스트 청산 정책(scalp/close-bet)이라 **템플릿 우선**(situation 무시) —
-      상황보다 구체적인 세션 청산 의도 보존. 단 **지평 1축이 그 위에 있다**(아래).
     - impulse/mean_revert/trend_continuation 은 situation 이 지배(measured-move·opposite_band·trail 러너).
     - 그 외 상황(breakout_retest·pullback_ladder·bounce_retest·sweep_reclaim·gap_fill)·situation 미상 →
       template.target_policy 유지(기존 거동 byte-identical).
 
-    **W2-3 지평 게이트(2026-09-05)**: ``horizon``(셋업의 ``resolve_horizon``)이 주어지면 지평-구속
-    정책(:data:`HORIZON_BOUND_TARGET_POLICIES` = session_close/DAY)이 그 지평에서만 살아남는다 —
-    스윙 셋업 위에 검색식이 씌운 단타 청산 목표(9/4 KR 3건)를 ``nearest_resistance`` 로 강등한다.
-    ``horizon=None``(미주입·미등록 playbook) → 무변경(byte-identical)."""
-    if template.target_policy == TARGET_SESSION:
-        coerced, _reason = coerce_target_policy_to_horizon(TARGET_SESSION, horizon)
-        return coerced
+    ``horizon`` 은 STR-3(단타 폐기) 이후 **남겨진 계약 인자**다: 지평-구속 목표 정책
+    (구 ``session_close``)이 사라져 현재 어떤 정책도 지평으로 갈리지 않으므로 값은 결과에 영향을
+    주지 않는다. 인자를 지우지 않는 이유 = ``ACCUMULATE``(§7-2)가 들어오면 다시 갈릴 축이고,
+    호출부(``build_trade_plan``·``playbook_coordinate_rules``)가 이미 지평을 손에 쥐고 있다."""
     override = _SITUATION_TARGET_OVERRIDE.get(situation or "")
     return override if override is not None else template.target_policy
 
 
 # ── W2-5(2026-09-05) 돌파 base_low 구조 스톱 ──────────────────────────────────────────────────────
 # 병: 돌파 셋업의 ``stop_source`` 는 돌파레벨(=트리거) 그 자체라 stop floor 가 진입 앵커와 겹치고,
-# 그러면 ``_finish_plan`` 의 min-floor(SWING 1.0·DAY 0.5 xATR)가 **항상** 구속해 스톱이 오로지
+# 그러면 ``_finish_plan`` 의 min-floor(1.0 xATR)가 **항상** 구속해 스톱이 오로지
 # "진입가 - k x ATR" 이 된다 — 구조(어디까지 밀리면 이 셋업이 죽나)가 좌표에서 완전히 소거된다.
 # 9/4 KR 실측(read-only probe, ``data/observe/candidates/KR_{PREMARKET,INTRADAY}_2026-09-04.json``
 # 대체구조 선언 셋업 264건): 전건이 이 경로였고, 멀티TF 최근접 지지존 하단(=베이스 저점)까지의
@@ -181,6 +175,39 @@ FLOOR_SOURCE_BASE_LOW = "base_low"                 # 베이스 저점 채택(W2-
 FLOOR_SOURCE_BASE_LOW_ABSENT = "base_low_absent"   # 진입 앵커 아래 존 부재 → 선언값 폴백
 FLOOR_SOURCE_BASE_LOW_TOO_DEEP = "base_low_too_deep"  # 깊이 상한 초과 → 선언값 폴백
 FLOOR_SOURCE_BASE_LOW_NO_INPUT = "base_low_no_input"  # 앵커/ATR 부재 → 선언값 폴백
+#: STR-6(2026-09-15) 눌림 경로 floor provenance — C4 존 하단 vs 셋업 선언 구조 중 **깊은 쪽**.
+FLOOR_SOURCE_ZONE_LO = "pullback_zone_lo"              # 존 하단이 더 깊음(또는 선언 구조 부재)
+FLOOR_SOURCE_DECLARED_DEEPER = "declared_deeper_than_zone"  # 선언 구조가 더 깊음 → 채택
+FLOOR_SOURCE_DECLARED_TOO_DEEP = "declared_too_deep"   # 선언 구조가 깊이 상한 밖 → 존 하단 유지
+# 앵커/ATR 부재로 **깊이를 잴 수 없어** 보수적으로 존 하단을 유지. ``declared_too_deep`` 과 다르다 —
+# 그건 "재봤더니 너무 깊다"이고 이건 "못 쟀다"다(원칙 D — 미상을 판정으로 강등 금지).
+FLOOR_SOURCE_DEPTH_UNMEASURABLE = "declared_depth_unmeasurable"
+
+# resolver 가 값을 못 내 호출부가 지지 레벨로 폴백한 경우(setup 경로)·generic 경로의 지지 하단.
+FLOOR_SOURCE_FALLBACK_SUPPORT = "fallback_support"
+FLOOR_SOURCE_GENERIC_SUPPORT = "generic_support"
+
+#: 스톱 floor provenance 어휘 전수(후보 계약 화이트리스트가 이 집합을 참조 — 리터럴 이원화 차단).
+FLOOR_SOURCES: frozenset[str] = frozenset({
+    FLOOR_SOURCE_DECLARED,
+    FLOOR_SOURCE_BASE_LOW,
+    FLOOR_SOURCE_BASE_LOW_ABSENT,
+    FLOOR_SOURCE_BASE_LOW_TOO_DEEP,
+    FLOOR_SOURCE_BASE_LOW_NO_INPUT,
+    FLOOR_SOURCE_ZONE_LO,
+    FLOOR_SOURCE_DECLARED_DEEPER,
+    FLOOR_SOURCE_DECLARED_TOO_DEEP,
+    FLOOR_SOURCE_DEPTH_UNMEASURABLE,
+    FLOOR_SOURCE_FALLBACK_SUPPORT,
+    FLOOR_SOURCE_GENERIC_SUPPORT,
+})
+if FLOOR_SOURCES != SCENARIO_STOP_FLOOR_SOURCES:
+    raise RuntimeError(
+        "FLOOR_SOURCES must equal candidate_schema.SCENARIO_STOP_FLOOR_SOURCES — provenance 어휘가 "
+        "갈리면 스캐너가 쓴 값을 계약이 거부해 후보 파일 전체가 죽는다: "
+        f"missing={sorted(SCENARIO_STOP_FLOOR_SOURCES - FLOOR_SOURCES)} "
+        f"extra={sorted(FLOOR_SOURCES - SCENARIO_STOP_FLOOR_SOURCES)}"
+    )
 
 
 def breakout_base_max_atr() -> float:
@@ -235,6 +262,50 @@ def resolve_structure_stop_floor(
     return base_lo, FLOOR_SOURCE_BASE_LOW
 
 
+def resolve_plan_stop_floor(
+    spec: StrategySpec | None,
+    key_levels: KeyLevels,
+    *,
+    entry_anchor: float | None,
+    daily_atr: float | None,
+    zone_floor: float | None,
+) -> tuple[float | None, str]:
+    """계획 스톱 floor = C4 눌림 존 하단과 셋업 **선언 구조** 중 **깊은 쪽** (STR-6 · 순수·SSOT).
+
+    **왜 이 함수가 생겼나**(9/15 실측): 눌림 경로는 ``select_pullback_support_zone`` 이 고른 존
+    하단(``authoritative_zone_floor``)을 floor 로 썼고, 그 존은 flat ``support`` 를 ±0.125 ATR 로
+    패딩한 단일 레벨 존이 **선언된 ``support_zone_lo`` 존보다 hi 가 패딩만큼 높아** 항상 tie-break 을
+    이긴다(``max(hi)``). 결과: 셋업이 선언한 구조(지지존 하단 = 눌림 논지가 죽는 자리)가 좌표에서
+    빠지고 스톱 거리가 ``support - 0.525 ATR`` 로 고정돼, 1.0 ATR 하한이 **항상** 구속했다 =
+    "구조 스톱"이라는 이름의 ATR 스톱(``STRATEGY.md`` §4 가 STR-6 으로 지목한 바로 그 형상).
+
+    처방: **진입 앵커는 그대로 존이 정한다**(2026-07-21 217590 실사고 수리 = 존이 현재가를 걸치면
+    즉시 진입 — 그 판단은 앵커 축이고 손절 축이 아니다). 손절 floor 만 둘 중 깊은 쪽을 택한다 —
+    선언 구조보다 위에서 손절되면 **논지가 아직 살아 있는데** 털리는 것이고, 깊어지면 1R 예산이
+    수량을 줄인다(대표님 "SL 폭이 넓어지면 수량 줄임").
+
+    깊이 상한: 선언 구조가 앵커에서 :func:`breakout_base_max_atr` x ATR 보다 깊으면 채택하지 않고
+    존 하단을 유지한다(사유 각인) — 먼 파동 저점을 "이 셋업의 구조"로 쓰면 R 이 무의미해진다.
+    앵커/ATR 부재로 상한을 못 재면 **존 하단 유지**(보수 — 상한 없이 깊은 값을 채택하지 않는다).
+
+    반환 ``(floor|None, source)``. ``zone_floor`` None(돌파·리클레임·generic) = 기존
+    :func:`resolve_structure_stop_floor` 결과 그대로(거동 불변).
+    """
+    declared, declared_source = resolve_structure_stop_floor(
+        spec, key_levels, entry_anchor=entry_anchor, daily_atr=daily_atr,
+    )
+    if zone_floor is None or not _finite_pos_num(zone_floor):
+        return declared, declared_source
+    if declared is None or not _finite_pos_num(declared) or declared >= float(zone_floor):
+        return float(zone_floor), FLOOR_SOURCE_ZONE_LO
+    if not (_finite_pos_num(entry_anchor) and _finite_pos_num(daily_atr)):
+        # 깊이를 못 잰 것이지 "너무 깊다"고 판정한 게 아니다 — 사유를 분리한다(측정 2-arm 오염 차단).
+        return float(zone_floor), FLOOR_SOURCE_DEPTH_UNMEASURABLE
+    if (float(entry_anchor) - float(declared)) > breakout_base_max_atr() * float(daily_atr):
+        return float(zone_floor), FLOOR_SOURCE_DECLARED_TOO_DEEP
+    return float(declared), FLOOR_SOURCE_DECLARED_DEEPER
+
+
 def _finite_pos_num(x: float | None) -> bool:
     if x is None or isinstance(x, bool) or not isinstance(x, (int, float)):
         return False
@@ -246,12 +317,9 @@ def _validate_playbook_template_horizon() -> None:
     """W2-3 import-time 드리프트 가드: **playbook 행** 템플릿의 ``style_hint`` == 셋업 지평.
 
     playbook → 템플릿 매핑(``_PLAYBOOK_TEMPLATE``)과 playbook → 전략(``STRATEGY_REGISTRY``)은 서로
-    다른 손편집 테이블이라, 한쪽만 바꾸면 "단타 셋업에 스윙 목표/사다리" 조합이 조용히 태어난다.
-    두 테이블이 어긋나는 순간 boot fail-loud 로 잡는다(SCREENER 행 오버라이드는 이 가드 밖 —
-    그쪽 어긋남은 :func:`resolve_target_policy` 의 지평 게이트가 런타임에 처리한다).
-
-    이 가드가 있기에 ``coerce_target_policy_to_horizon`` 의 폴백(=playbook 템플릿 성격)이 항상
-    지평과 정합한다는 것이 구조로 보장된다."""
+    다른 손편집 테이블이라, 한쪽만 바꾸면 지평이 어긋난 조합(예: 스윙 셋업에 단타 가족)이 조용히
+    태어난다. 두 테이블이 어긋나는 순간 boot fail-loud 로 잡는다(SCREENER 행 오버라이드는 이 가드
+    밖이고, STR-3 단타 폐기 후 전 행이 SWING 이라 현재 어긋남은 0 이다)."""
     for pb in sorted(PLAYBOOKS):
         tmpl = resolve_scenario_template(primary_playbook=pb)
         horizon = resolve_horizon(pb)
@@ -263,6 +331,144 @@ def _validate_playbook_template_horizon() -> None:
 
 
 _validate_playbook_template_horizon()
+
+
+# ── STR-6(2026-09-15) 플레이북 좌표 규칙 테이블 ──────────────────────────────────────────────────
+# 병: "이 셋업의 손절·목표는 어느 구조에서 나오나"가 4곳에 흩어져 있었다 — stop 레벨은
+# ``StrategySpec``, 버퍼·하한은 이 모듈 상수, target 정책은 ``scenario_template`` + situation
+# 오버라이드 dict, 무효화 어휘는 또 레지스트리. 그래서 ①지도·데스크가 "플레이북별 좌표 규칙"을
+# 한 곳에서 읽을 수 없었고 ②새 셋업이 구조 스톱 없이 들어와도(= 좌표가 ATR 배수 1개로 퇴화) 아무도
+# 안 막았다. 아래 투영은 **새 권위를 만들지 않는다** — 기존 SSOT 들을 그대로 읽어 플레이북 1행으로
+# 합치고, 그 위에 전수 완전성을 import-time 으로 강제한다.
+@dataclass(frozen=True)
+class PlaybookCoordinateRule:
+    """플레이북 1개의 좌표 규칙 1행(순수 투영·trade-inert). 값의 출처는 필드별 주석 참조."""
+
+    playbook: str
+    strategy_id: str
+    archetype: str                      # breakout/reclaim/pullback (진입 앵커 기하)
+    situation: str                      # SITUATIONS (목표·게이트 성격)
+    horizon: str | None                 # strategy_spec.resolve_horizon (SWING · 미등록 None)
+    #: 진입 앵커 소스 체인(첫 유한 레벨이 진입가) — ``StrategySpec.trigger_chain``.
+    entry_anchor_sources: tuple[str, ...]
+    #: 선언된 구조 스톱 레벨 필드명(``KeyLevels`` 속성) — ``StrategySpec.stop_source``.
+    stop_source: str | None
+    #: ``stop_source`` 가 자기 트리거 레벨일 때의 대체 구조 — ``StrategySpec.stop_structure``.
+    stop_structure: str | None
+    #: 구조 floor 아래로 빼는 버퍼(ATR 배수) — ``_K_STOP_ATR`` = risk_sizer.DEFAULT_STOP_BUFFER_ATR.
+    stop_buffer_atr: float
+    #: 스톱거리 ATR **하한**(widen-only). 구조가 이보다 얕으면 ATR 이 이긴다(구조 대체가 아니라 하한).
+    stop_min_atr: float
+    #: 대체 구조로 인정할 최대 깊이(ATR 배수). 없으면 None(대체 구조 미선언).
+    stop_structure_max_atr: float | None
+    #: 목표 정책 — ``resolve_target_policy`` (situation override → 템플릿 → 지평 강등) 결과.
+    target_policy: str
+    #: gross RR 결격 floor(미달 = 큐 미적재).
+    rr_floor: float
+    #: 이 셋업의 무효화 어휘 — ``StrategySpec.invalidation``.
+    invalidation: tuple[str, ...]
+    #: 템플릿 id·가족(전투 양식) 및 추격 상한 override(None = watcher 글로벌).
+    template_id: str
+    template_family: str
+    chase_cap_pct: float | None
+    #: 구조 스톱 기준선이 진입 앵커와 **분리**됐는가. False = 좌표가 ATR 배수 1개로 퇴화하는 형상.
+    stop_anchor_separated: bool
+
+
+def playbook_coordinate_rules() -> dict[str, PlaybookCoordinateRule]:
+    """playbook → 좌표 규칙 1행 (기존 SSOT 투영·재선언 0).
+
+    ``breakout_base_max_atr()`` 는 env 를 읽으므로 **호출 시점**에 재평가한다(모듈 상수로 동결하면
+    env 오버라이드가 표에만 반영되지 않아 표와 실제 좌표가 갈린다).
+    """
+    rules: dict[str, PlaybookCoordinateRule] = {}
+    for pb in sorted(PLAYBOOKS):
+        spec = resolve_strategy(pb)
+        if spec is None:  # 레지스트리 커버 가드(_BY_PLAYBOOK == PLAYBOOKS)가 이미 막지만 방어.
+            continue
+        tmpl = resolve_scenario_template(primary_playbook=pb)
+        horizon = resolve_horizon(spec=spec)
+        anchored = (
+            spec.stop_source is not None
+            and spec.stop_source in {
+                src.rsplit(".", 1)[-1] for src in spec.trigger_chain
+            }
+        )
+        rules[pb] = PlaybookCoordinateRule(
+            playbook=pb,
+            strategy_id=spec.strategy_id,
+            archetype=spec.archetype.lower(),
+            situation=spec.situation,
+            horizon=horizon,
+            entry_anchor_sources=spec.trigger_chain,
+            stop_source=spec.stop_source,
+            stop_structure=spec.stop_structure,
+            stop_buffer_atr=_K_STOP_ATR,
+            stop_min_atr=_K_STOP_MIN_ATR,
+            stop_structure_max_atr=(
+                breakout_base_max_atr() if spec.stop_structure is not None else None
+            ),
+            target_policy=resolve_target_policy(tmpl, spec.situation, horizon=horizon),
+            rr_floor=_RR_FLOOR,
+            invalidation=spec.invalidation,
+            template_id=tmpl.template_id,
+            template_family=tmpl.family,
+            chase_cap_pct=tmpl.chase_cap_pct,
+            stop_anchor_separated=(spec.stop_source is not None
+                                   and (not anchored or spec.stop_structure is not None)),
+        )
+    return rules
+
+
+#: 무효화 어휘 중 **구조·레벨 이탈**을 표현하는 토큰(= "이 자리가 깨지면 논지 사망"). 셋업마다 어느
+#: 레벨을 보는지는 다르지만(구조존/트리거/VWAP), 하나는 반드시 있어야 한다 — 전부 없으면 그 셋업은
+#: 가격 구조로는 죽지 않고 거래량·섹터 같은 2차 신호로만 죽는다.
+_STRUCTURAL_INVALIDATION_TOKENS = frozenset({
+    "structure_break_intraday", "trigger_level_break_intraday", "vwap_loss_intraday",
+    "support_break_intraday",
+})
+
+
+def _validate_swing_coordinate_completeness() -> None:
+    """STR-6 import-time 완전성 가드 — **스윙 셋업**의 좌표가 구조에서 나오는가.
+
+    ``STRATEGY.md`` §3-2b 가 유지하는 행(= ``resolve_horizon`` 이 SWING 인 셋업)마다 다음을 강제한다:
+
+      ① ``stop_source`` 선언(없으면 tier-ATR 배수 단독 = 구조 소거)
+      ② 구조 기준선이 **진입 앵커와 분리**(``stop_source`` 가 자기 트리거 레벨이면 ``stop_structure``
+         필수) — 겹치면 하류 min-floor 가 항상 구속해 "구조 스톱"이 실질 ATR 스톱이 된다
+      ③ 목표 정책이 어휘 안
+      ④ 무효화 어휘에 구조·레벨 이탈 토큰 1개 이상
+
+    STR-3(2026-09-15) 단타 4행 삭제 후 출하 레지스트리의 전 셋업이 SWING 지평이므로 이 가드는
+    **전 playbook 을 덮는다**(스코프 = PLAYBOOKS ∩ SWING = PLAYBOOKS). 미등록 playbook(horizon=None)은
+    ``_BY_PLAYBOOK == PLAYBOOKS`` 가드가 먼저 막는다.
+    """
+    failures: list[str] = []
+    for pb, rule in sorted(playbook_coordinate_rules().items()):
+        if rule.horizon != "SWING":
+            continue
+        if rule.stop_source is None:
+            failures.append(f"{pb}: no stop_source (tier-ATR only)")
+        elif not rule.stop_anchor_separated:
+            failures.append(
+                f"{pb}: stop_source {rule.stop_source!r} is its own entry anchor "
+                f"(trigger_chain={rule.entry_anchor_sources}) and no stop_structure is declared"
+            )
+        if rule.target_policy not in TARGET_POLICIES:
+            failures.append(f"{pb}: unknown target_policy {rule.target_policy!r}")
+        if not (set(rule.invalidation) & _STRUCTURAL_INVALIDATION_TOKENS):
+            failures.append(
+                f"{pb}: invalidation {rule.invalidation} has no structural-break token "
+                f"(one of {sorted(_STRUCTURAL_INVALIDATION_TOKENS)})"
+            )
+    if failures:
+        raise RuntimeError(
+            "STR-6 swing coordinate completeness violated: " + " | ".join(failures)
+        )
+
+
+_validate_swing_coordinate_completeness()
 
 
 @dataclass(frozen=True)
@@ -279,6 +485,10 @@ class TradePlan:
     target: float | None
     rr: float | None
     basis: str | None
+    # STR-6: 이 계획의 스톱 floor 가 **어디서 왔나**(∈ FLOOR_SOURCES·floor None 이면 None). 계획과
+    # 집행이 같은 값을 쓰는지, '선언 구조'와 '존 하단' 중 무엇이 스톱을 정했는지를 원장에서 읽는
+    # 측정 2-arm 키다. 구 코드는 이 값을 지역변수(_floor_source)로 버렸다.
+    stop_floor_source: str | None = None
     # S3 SL4·D3-6(2026-07-11): 좌표 미산출 사유(honest-None). entry/stop/target 중 None 이 있으면 왜
     # None 인지 스탬프(∈ candidate_schema.SCENARIO_GAP_REASONS). 전부 산출되면 None. "빈칸 무설명" 제거
     # 하되 좌표는 날조하지 않는다. default None = 기존 구성 지점 하위호환(6번째 필드 옵셔널).
@@ -472,18 +682,17 @@ def _finish_plan(
     *,
     target_policy: str = TARGET_NEAREST,
     min_stop_atr: float = _K_STOP_MIN_ATR,
+    floor_source: str | None = None,
 ) -> TradePlan:
     """진입 앵커·스톱 floor 가 확정된 뒤 stop/target/rr 을 계산해 TradePlan 을 완성(순수·honest-None).
 
     setup 경로(build_trade_plan)와 generic 경로(structure_generic)가 **동일** stop 산식을 공유한다
     (이원화 방지·원칙 D). 스톱 = floor - _K_STOP_ATR x ATR(P0-3 min-floor·round-down·저가주
-    degenerate 가드). ``min_stop_atr`` (W2-S5 style split) = min-floor 하한 배수 — setup 경로가 단타
-    (eod_flatten)면 _K_STOP_MIN_ATR_DAY(0.5)·스윙/generic 이면 기본 _K_STOP_MIN_ATR(1.0)을 넘긴다
-    (risk_sizer.size_long eod_flatten 미러). 값은 SWING·generic byte-identical.
+    degenerate 가드). ``min_stop_atr`` = min-floor 하한 배수(전 셋업 _K_STOP_MIN_ATR=1.0 — STR-3 단타
+    폐기로 style split 삭제).
 
     **ST2/W2-S1 target_policy** (_resolve_scenario_target 단일표):
-    - ``nearest_resistance`` / ``session_close``: 멀티TF 최근접 저항(기존 _scenario_target).
-      session_close 도 스캔 시점엔 구조 맵으로 근사(별도 시가 청산은 manage 층).
+    - ``nearest_resistance``: 멀티TF 최근접 저항(기존 _scenario_target).
     - ``trail``: 고정 목표가 없음(open upside 돌파 — nearest-TP RR 왜곡 제거). target=None·
       gap trail_mode. EntryGateProfile.open_upside 와 정합.
     - ``measured_move_capped`` (impulse): measured-move 투영(recent-legx3 캡)·nearest 보수.
@@ -536,7 +745,12 @@ def _finish_plan(
     gap_reason = _coord_gap_reason(entry, stop, target)
     if gap_reason is None and rr is not None and rr < _RR_FLOOR:
         gap_reason = "rr_below_floor"
-    return TradePlan(entry, stop, target, rr, basis, gap_reason=gap_reason)
+    return TradePlan(
+        entry, stop, target, rr, basis,
+        # floor 가 스톱을 만들지 못했으면 provenance 도 없다(값 없는 사유를 싣지 않는다).
+        stop_floor_source=floor_source if stop is not None else None,
+        gap_reason=gap_reason,
+    )
 
 
 def build_trade_plan(
@@ -559,10 +773,7 @@ def build_trade_plan(
 
     스톱 = 지지 하단 - _K_STOP_ATR x ATR(스캐너 경로 verbatim). ``prefer_stop_source=True`` (트레이더
     경로)면 D0 구조 스톱(spec.stop_source → key_levels 레벨)이 존재할 때 그 값을 floor 로 우선 사용하고,
-    없으면 스캐너와 동일 폴백. **F2②(2026-07-14 표시 파리티)**: ``prefer_stop_source=False``(스캐너) 경로도
-    **단타(eod_flatten)xdaily-scale 후보에 한해** 진입 TF ``intraday_swing_low`` 를 floor 로 우선한다(spec 은
-    primary_playbook 으로 해석) — executor 와 표시 stop 정합(daily -37% 표시 ↔ intraday -9% 실행 발산 해소).
-    그 외 후보(비-단타·비-daily-scale·intraday 부재)는 override=None → 지지 하단 폴백 = scenario_* byte-identical.
+    없으면 스캐너와 동일 폴백.
 
     ``price`` (S0D S3 + SL4 D3-6, generic 탈종속·상위 N 시나리오 보장): 셋업-독립 generic 지지-눌림
     시나리오를 산출한다 — 멀티TF 레벨 맵(build_level_map)의 price 아래 최근접 지지 존 상단(hi)을 진입
@@ -633,16 +844,12 @@ def build_trade_plan(
     )
     # ST4: 돌파 계열만 — 현재가가 진입 레벨보다 임계 초과로 위면 "이미 달린 뒤 깊은 대기" 가짜 시나리오
     # → 좌표 전 None + stale_breakout(큐 미적재·표시 honest). 눌림/리클레임은 price>entry 가 정상 대기.
-    # 임계 = eod_flatten(단타 5% / 스윙 10% prior) · ST5 template stale_pct_* 오버라이드.
+    # 임계 = 스윙 10% prior · ST5 template stale_pct_swing 오버라이드.
     # price 부재 → 판정 skip(fail-open).
     if (
         archetype == "breakout"
         and price is not None
-        and is_stale_breakout(
-            price, entry,
-            eod_flatten=bool(_spec is not None and _spec.eod_flatten),
-            template=tmpl,
-        )
+        and is_stale_breakout(price, entry, template=tmpl)
     ):
         return TradePlan(
             None, None, None, None, None, gap_reason=GAP_STALE_BREAKOUT,
@@ -651,57 +858,50 @@ def build_trade_plan(
     # 시나리오(011070: 현재가 592k·support 앵커 340k) → 좌표 전 None + entry_unreachable(큐 미적재·
     # 워치리스트 라우팅). archetype 분기 없음 — 조건은 기하(entry<price·깊이)뿐이며 돌파 계열은 위
     # stale 게이트(5~10%)가 항상 먼저 걸려 실질 눌림/리클레임/지지 대기 전용. price/ATR 부재 → skip.
-    if _entry_unreachable(
-        price, entry, daily_atr,
-        eod_flatten=bool(_spec is not None and _spec.eod_flatten),
-    ):
+    if _entry_unreachable(price, entry, daily_atr):
         return TradePlan(
             None, None, None, None, None, gap_reason=GAP_ENTRY_UNREACHABLE,
         )
 
     # 손절 = 전략별 구조 floor(resolve_structure_stop_floor: stop_structure 대체 구조 → stop_source)
     # - K x ATR. 전략마다 시나리오가 달라야 한다(owner 2026-07-15
-    # "고정 SL 통일 금지"): 돌파=resistance 재이탈·눌림=support_zone_lo·단타=intraday_swing_low(진입 TF)
-    # 를 spec 이 선언하고 resolve_stop_source_level 이 candidate.key_levels 에서 뽑는다 — **스캐너 표시
-    # 시나리오 stop 도 실행(order_loop/observe_loop resolve_stop_source_level)과 동일 소스**로 정렬
-    # (구 F2② 는 단타xdaily 만 정렬 → 스윙 돌파는 먼 주요지지로 폴백해 R:R 왜곡·watcher chase 게이트 오판.
-    # 이제 전 archetype 정렬 = 표시-실행 §3-J 이원화 해소). spec 부재/stop_source 부재만 support 폴백.
-    floor: float | None = authoritative_zone_floor
-    if floor is None:
-        # W2-5: 셋업이 대체 구조(base_low)를 선언했으면 그 값 — 아니면 선언된 stop_source(기존).
-        # 앵커는 **계획 진입 앵커**(entry) — executor 도 같은 앵커를 넘겨 값 parity 를 유지한다.
-        floor, _floor_source = resolve_structure_stop_floor(
-            _spec, kl, entry_anchor=entry, daily_atr=daily_atr,
-        )
+    # "고정 SL 통일 금지"): 돌파=resistance 재이탈·눌림=support_zone_lo 를 spec 이 선언하고
+    # resolve_stop_source_level 이 candidate.key_levels 에서 뽑는다 — **스캐너 표시 시나리오 stop 도
+    # 실행(order_loop/observe_loop resolve_stop_source_level)과 동일 소스**로 정렬(표시-실행 §3-J
+    # 이원화 해소). spec 부재/stop_source 부재만 support 폴백.
+    # W2-5: 셋업이 대체 구조(base_low)를 선언했으면 그 값 — 아니면 선언된 stop_source.
+    # STR-6: 눌림 C4 존이 선택됐으면 그 존 하단과 선언 구조 중 **깊은 쪽**(진입 앵커는 존이 소유·
+    # 손절 축만 깊은 쪽). 앵커는 **계획 진입 앵커**(entry) — executor 도 같은 앵커를 넘겨 parity 유지.
+    floor, floor_source = resolve_plan_stop_floor(
+        _spec, kl, entry_anchor=entry, daily_atr=daily_atr,
+        zone_floor=authoritative_zone_floor,
+    )
     if floor is None:
         floor = support_floor if support_floor is not None else _first_finite(
             kl.support_zone_lo, kl.support
         )
+        floor_source = FLOOR_SOURCE_FALLBACK_SUPPORT if floor is not None else None
     # ST2/W2-S1: effective target_policy = situation override(impulse/mean_revert/trend_continuation)
-    # 아니면 template.target_policy(session 은 스캔-컨텍스트 우선). situation 은 _spec 에서 해석
+    # 아니면 template.target_policy. situation 은 _spec 에서 해석
     # (미등록/부재 → None → 템플릿 유지 byte-identical).
     situation = _spec.situation if _spec is not None else None
-    # W2-S5: min-floor style split — 단타(eod_flatten) 셋업은 0.5ATR 하한(타이트 구조), 스윙은 1.0(불변).
-    # spec 부재(playbook 미해석)면 SWING 하한(보수·byte-identical). risk_sizer.size_long(eod_flatten) 미러.
-    min_stop_atr = (
-        _K_STOP_MIN_ATR_DAY if (_spec is not None and _spec.eod_flatten) else _K_STOP_MIN_ATR
-    )
-    # W2-3: 지평 1축 — 목표 정책은 셋업 지평(eod_flatten)에 종속. 템플릿 style_hint 는 권위가 아니다.
+    # W2-3: 지평 1축(표시·계약). 템플릿 style_hint 는 권위가 아니다.
     horizon = resolve_horizon(spec=_spec)
     return _finish_plan(
         kl, entry, floor, daily_atr, basis,
         target_policy=resolve_target_policy(tmpl, situation, horizon=horizon),
-        min_stop_atr=min_stop_atr,
+        min_stop_atr=_K_STOP_MIN_ATR,
+        floor_source=floor_source,
     )
 
 
 def _entry_unreachable(
-    price: float | None, entry: float, daily_atr: float | None, *, eod_flatten: bool
+    price: float | None, entry: float, daily_atr: float | None
 ) -> bool:
     """아래-대기 진입(entry < price)이 도달성 지평 밖인가 (SH-3.1a — stale_breakout 자매 게이트).
 
-    지평 = min(REACH_ATR_PER_SESSION x daily_atr x TTL 세션, REACH_MAX_FRACTION_OF_PRICE x price) —
-    ATR 항은 종목 변동성 적응(단타 1·스윙 5세션 = scenario_queue style TTL 미러), 가격 상한 항은
+    지평 = min(REACH_ATR_PER_SESSION x daily_atr x TTL 거래일, REACH_MAX_FRACTION_OF_PRICE x price) —
+    ATR 항은 종목 변동성 적응(스윙 5거래일 = scenario_queue TTL 미러), 가격 상한 항은
     급등주 ATR 부풀림(당일 실측 14~21%) 하에서도 "도달하면 논지가 파괴되는 깊이"를 차단하는 보수 상한.
     ATR 부재·비유한·<=0 → ATR 항 생략(가격 상한만 적용). price 부재 → False(판정 skip·fail-open).
     entry >= price(돌파 대기)는 이 게이트 무관(그쪽은 is_stale_breakout 소관)."""
@@ -712,8 +912,9 @@ def _entry_unreachable(
         return False
     horizon = REACH_MAX_FRACTION_OF_PRICE * price
     if daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0.0:
-        sessions = REACH_SESSIONS_DAY if eod_flatten else REACH_SESSIONS_SWING
-        horizon = min(horizon, REACH_ATR_PER_SESSION * daily_atr * sessions)
+        horizon = min(
+            horizon, REACH_ATR_PER_SESSION * daily_atr * REACH_SESSIONS_SWING
+        )
     return gap > horizon
 
 
@@ -753,10 +954,13 @@ def _build_generic_plan(
     if entry <= 0.0:
         return TradePlan(None, None, None, None, None, gap_reason="degenerate_entry")
     # SH-3.1a: 최근접 지지 존이 도달성 지평 밖(예: 039030 capture 317k → 최근접 존 142k = -55%)이면
-    # "폭락 대기" 좌표를 만들지 않는다(honest-None). generic 은 style 미상 → 관대한 스윙 지평 적용.
-    if _entry_unreachable(price, entry, daily_atr, eod_flatten=False):
+    # "폭락 대기" 좌표를 만들지 않는다(honest-None). generic 은 셋업 미상 → 스윙 지평 적용.
+    if _entry_unreachable(price, entry, daily_atr):
         return TradePlan(None, None, None, None, None, gap_reason=GAP_ENTRY_UNREACHABLE)
-    return _finish_plan(kl, entry, lo, daily_atr, "structure_generic")
+    return _finish_plan(
+        kl, entry, lo, daily_atr, "structure_generic",
+        floor_source=FLOOR_SOURCE_GENERIC_SUPPORT if lo is not None else None,
+    )
 
 
 # ── S0D 동적 사다리 leg 배치 (구조-앵커 + ATR 폴백 + 되돌림 통계 캘리브레이션) ──────────────────────

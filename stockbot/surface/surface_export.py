@@ -846,8 +846,8 @@ def build_performance_section(
 def _sleeve_of(style_at_entry: Any) -> tuple[str, str]:
     """진입 시점 style → ``(sleeve, sleeve_source)``. 어휘 SSOT = ``candidate_schema.SLEEVES``.
 
-    슬리브는 **진입 시점** 라벨(``trade/strategy/strategy_spec.py`` ``entry_style_label`` =
-    eod_flatten 이면 ``DAY``, 아니면 ``SWING``)이 소유한다. ``Position.strategy_id`` 는 승격 후
+    슬리브는 **진입 시점** 라벨(``stockbot/strategies/strategy_spec.py`` ``resolve_horizon`` =
+    등록 셋업이면 ``SWING``)이 소유한다. ``Position.strategy_id`` 는 보유 중 리맵 후
     값이라 슬리브 대용으로 쓰지 않는다(스윙 승격된 단타를 처음부터 스윙이었던 것으로 위조한다).
 
     - 부재(``None``) → ``("UNKNOWN", "MISSING")``. ``DAY`` 로 접지 않는다 — 모르는 것을 단타로
@@ -3050,8 +3050,9 @@ def _thesis_view(c: dict[str, Any]) -> dict[str, Any]:
     - ``expected_path``/``invalidation``/``do_not_chase_above`` — 기대 시나리오·무효 조건·추격 상한가.
     - ``ladder_leg1``/``ladder_leg2``/``ladder_leg_source`` — 계획된 2-leg 사다리 좌표(leg1 > leg2).
     - ``eligible_sleeves`` — 이 후보를 다룰 수 있는 sleeve 집합(``SLEEVES``). ``style`` 과 **별 축**이다:
-      ``style`` 은 단일 primary 셋업 분류라 실측(2026-09-03 후보 173건)에서 173/173 이 ``SWING`` 이었고,
-      단타/스윙 분리는 이 집합(``["DAY","SWING"]`` 95건 · ``["SWING"]`` 78건)이 소유한다.
+      ``style`` 은 단일 primary 셋업 분류이고 이쪽은 집합이다. STR-3(단타 폐기) 이후 스캐너 생산자
+      (``thesis_classifier._derive_eligible_sleeves``)는 ``["SWING"]`` 단일 산출이며, ``DAY`` 를 담은
+      값은 구 후보파일 판독에서만 나온다(``SLEEVES`` 어휘는 그 판독을 위해 남아 있다).
 
     trade-inert — 표시·측정용 사실 투영이며 랭킹/사이징/진입 가중에 쓰이지 않는다(원칙 G).
     """

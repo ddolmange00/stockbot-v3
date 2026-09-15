@@ -598,6 +598,7 @@ def _to_candidate_item(
         scenario_target=thesis.scenario_target,
         scenario_rr=thesis.scenario_rr,
         scenario_basis=thesis.scenario_basis,
+        scenario_stop_floor_source=thesis.scenario_stop_floor_source,
         scenario_gap_reason=thesis.scenario_gap_reason,
         # ST6: ScenarioTemplate id 스탬프(표시·관측). 해석=scan+primary playbook(ST1 동형).
         scenario_template_id=resolve_scenario_template(

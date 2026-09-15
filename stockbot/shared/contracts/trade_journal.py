@@ -71,13 +71,17 @@ class ExitReason(StrEnum):
     BREAKEVEN_STOP_HIT = "BREAKEVEN_STOP_HIT"          # 선제 breakeven arm(INITIAL_RISK, pre-TP1 giveback) stop 발화
     TAKE_PROFIT = "TAKE_PROFIT"                        # 사전 target/R 도달(exit_tier로 leg 구분)
     TIME_STOP = "TIME_STOP"                            # max bars/days 초과·MFE 미달 dead money(M-7 time-stop)
+    # STR-16 보유 상한(거래일) 초과. ``TIME_STOP`` 과 **별 사유**다 — time-stop 은 "한 번도 안 움직였다"
+    # (정체 ∧ MFE 미달 조건부)이고 이쪽은 "SWING 지평이 만료됐다"(무조건 달력 상한)로, 두 축을 한
+    # 어휘로 접으면 코호트에서 구분이 불가능해진다(``position/time_stop.py`` 모듈 선언과 정합).
+    HOLDING_LIMIT = "HOLDING_LIMIT"
     GIVEBACK_EXIT = "GIVEBACK_EXIT"                    # MFE 도달 후 고점 대비 반납률 초과 이익보호 청산(M-3)
     PARTIAL_RISK_CUT = "PARTIAL_RISK_CUT"              # S0D M-9: 미실현 손실 중 스탑 침투 → 수량 축소(리스크 예산 고정·부분 청산)
     SIGNAL_INVALIDATION = "SIGNAL_INVALIDATION"        # thesis 무효화(flow/09 invalidation 연계)
     ANTICIPATORY_STOP = "ANTICIPATORY_STOP"            # S0D-D1: 구조(지지) 확정 붕괴 → 스톱 前 선제청산
     CLOSE_CONFIRM_BREAK = "CLOSE_CONFIRM_BREAK"        # S0D M-8: 구조(지지) 세션 마감 확정가 이탈 → 전량 청산(override)
     NEWS_INVALIDATION = "NEWS_INVALIDATION"            # S0D M-6: 보유 중 DART 악재공시 → 즉시 전량 청산(override)
-    SESSION_FORCED_FLAT = "SESSION_FORCED_FLAT"        # 장 마감 강제청산(DAY 스타일)
+    SESSION_FORCED_FLAT = "SESSION_FORCED_FLAT"        # 구 원장 판독 전용(STR-3 로 생산자 삭제)
     RISK_GOVERNOR_FLATTEN = "RISK_GOVERNOR_FLATTEN"    # kill-switch/daily-loss/gross cap/DD breaker
     DATA_STALE_FORCED_EXIT = "DATA_STALE_FORCED_EXIT"  # quote/bar age > threshold
     MANUAL_OVERRIDE = "MANUAL_OVERRIDE"                # 사람 명령 — 모델 성과 오염
@@ -126,9 +130,9 @@ class TradeEventType(StrEnum):
 
 # setup alpha 랭킹에서 제외할 청산 사유(setup edge 오염 차단, research §5). risk/data/manual/unknown은
 # 셋업 신호가 아니라 portfolio/system/사람 이벤트 → cohort 통계에서 빼거나 별도 cohort.
-# ⚠️ SESSION_FORCED_FLAT(장 마감 강제청산)은 §5 verbatim 제외 목록엔 없어 여기 미포함(DAY 스타일 표본을
-# 죽이지 않기 위함) — 그러나 setup의 자연 결말이 아닌 정책 청산이므로 slice 4 cohort 레이어에서 별도
-# "policy exit" cohort로 stratify 권장(Codex MINOR-2).
+# ⚠️ SESSION_FORCED_FLAT(구 원장의 장 마감 강제청산)은 §5 verbatim 제외 목록엔 없어 여기 미포함 —
+# STR-3 이후 새 표본은 생기지 않고, 남은 구 표본은 setup 의 자연 결말이 아닌 정책 청산이므로 cohort
+# 레이어에서 별도 "policy exit" 로 stratify 권장(Codex MINOR-2).
 ALPHA_EXCLUDED_EXIT_REASONS: frozenset[ExitReason] = frozenset(
     {
         ExitReason.RISK_GOVERNOR_FLATTEN,

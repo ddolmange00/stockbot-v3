@@ -123,10 +123,12 @@ def test_counts_setup_keys_when_wired():
     symbol 축으로 세면 캡이 과소집계된다.
     """
     r = _engine(2).evaluate(
-        _ctx(symbol="000660", strategy_id="S01_orb"),
+        _ctx(symbol="000660", strategy_id="S04_swing_breakout"),
         _portfolio(
             open_symbols=frozenset({"005930"}),
-            open_setup_keys=frozenset({"005930|S01_orb", "005930|S04_swing_breakout"}),
+            open_setup_keys=frozenset(
+                {"005930|S04_swing_breakout", "005930|S08_event_continuation"}
+            ),
         ),
     )
     assert r.hard_block == HardBlockCode.MAX_POSITIONS_REACHED

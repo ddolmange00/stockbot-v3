@@ -56,9 +56,9 @@ def _pb_cand(
 ) -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
         key_levels=KeyLevels(
             support=zone_lo, support_zone_lo=zone_lo, support_zone_hi=zone_hi,
             ma_support=ma_support, resistance=90000.0,
@@ -87,13 +87,13 @@ def _rt_cand(
     ma_support: float | None = 77800.0,
     weekly_support: float | None = 77600.0,
 ) -> CandidateItem:
-    # candidate_types=INTRADAY_MOMENTUM(breakout-family SSOT·candidate_is_breakout True)·
-    # playbook=INTRADAY_ORB(등록 breakout playbook) — test_shadow_breakout_retest_ladder 픽스처와 동일 축.
+    # candidate_types=SWING_BREAKOUT(breakout-family SSOT·candidate_is_breakout True)·
+    # playbook=SWING_BREAKOUT(등록 breakout playbook) — test_shadow_breakout_retest_ladder 픽스처와 동일 축.
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(
             support_zone_hi=75000.0, support_zone_lo=72000.0,
             ma_support=ma_support, weekly_support=weekly_support,
@@ -194,7 +194,7 @@ def test_retest_placement_active_places_structure_legs(tmp_path):
 
     max_stop 넓게(0.49): OFF 경로(zone_lo 스톱=7.95%)와 동일 게이트로 비교 — 손절폭 게이트가 아니라
     placement 배선을 핀한다(게이트 자체는 test_shadow_stop_width 계열 커버)."""
-    book = _book(tmp_path, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)  # dynamic default True
+    book = _book(tmp_path, max_stop_pct_swing=0.49)  # dynamic default True
     created = book.consider_breakout_retest_plan(
         _rt_cand(), _snap(symbol="000660", price=79000.0), now=_NOW,
         breakout_trigger=_RT_TRIGGER, atr=_RT_ATR,
@@ -215,7 +215,7 @@ def test_retest_placement_off_is_byte_identical_old_coords(tmp_path):
 
     max_stop 넓게(0.49): 구 좌표의 zone_lo 스톱은 7.95%(zone 폭 넓음)라 기본 3% 캡에 걸린다 — 게이트가
     아니라 좌표 byte-identity 를 핀하므로 캡을 열어 조립 로직만 검증(ON 테스트와 동일 조건)."""
-    book = _book(tmp_path, dynamic_placement_enabled=False, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    book = _book(tmp_path, dynamic_placement_enabled=False, max_stop_pct_swing=0.49)
     created = book.consider_breakout_retest_plan(
         _rt_cand(), _snap(symbol="000660", price=79000.0), now=_NOW,
         breakout_trigger=_RT_TRIGGER, atr=_RT_ATR,
@@ -286,9 +286,9 @@ _PB_STOP_3LEG = 74100.0
 def _pb3_cand(symbol: str = "005930") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
         key_levels=KeyLevels(
             support=74600.0, support_zone_lo=74600.0, support_zone_hi=75000.0,
             ma_support=74800.0, weekly_support=_PB_LEG3_DYN, resistance=90000.0,

@@ -1,9 +1,9 @@
 """추출된 전략 후보 ↔ 기존 카탈로그 자동 대조(KN-1) — 순수 함수·부수효과 0.
 
 카탈로그 SSOT 3개를 **런타임에서 직접** 읽는다(사본 금지): 엔진
-:data:`~trade.strategy.engine_registry.ENGINE_REGISTRY`(58) · 검색식
-:data:`~trade.strategy.ranking.screeners.SCREENER_TAGS`(15) · 전략/playbook
-:data:`~trade.strategy.strategy_spec.STRATEGY_REGISTRY`(11).
+:data:`~stockbot.strategies.engine_registry.ENGINE_REGISTRY` · 검색식
+:data:`~stockbot.strategies.ranking.screeners.SCREENER_TAGS` · 전략/playbook
+:data:`~stockbot.strategies.strategy_spec.STRATEGY_REGISTRY`.
 
 **왜 개념 사전인가**: 문서는 "전고점을 뚫을 때 거래량이 실리면 산다"라고 쓰고 카탈로그는
 ``momentum_breakout_engine`` / ``SWING_BREAKOUT`` 이라고 쓴다. 둘을 잇는 어휘 다리가 없으면 모든
@@ -72,17 +72,18 @@ CONCEPTS: tuple[Concept, ...] = (
          "pullback_52w_engine", "SCREENER_PULLBACK_MOMENTUM_LEADER"),
         entry_grade=True,
     ),
+    # STR-3(2026-09-15): 단타 폐기로 이 두 축의 **진입 규칙**(INTRADAY_VWAP_RECLAIM·INTRADAY_ORB)이
+    # 카탈로그에서 사라졌다 — 남은 카탈로그 키는 관측 엔진뿐이라 ``entry_grade=False``(맥락 축).
+    # 이 어휘가 든 제안은 이제 "진입 규칙은 아직 없음"으로 판정된다(보수·정직).
     Concept(
         "vwap", "VWAP 리클레임",
         ("vwap", "거래량가중평균", "거래량 가중평균"),
-        ("INTRADAY_VWAP_RECLAIM", "anchored_vwap_engine", "intraday_signals"),
-        entry_grade=True,
+        ("anchored_vwap_engine", "intraday_signals"),
     ),
     Concept(
         "opening_range", "시가 레인지 돌파(ORB)",
         ("시가 레인지", "시초가 레인지", "오프닝 레인지", "장 시작 5분", "orb", "opening range"),
-        ("INTRADAY_ORB", "intraday_signals"),
-        entry_grade=True,
+        ("intraday_signals",),
     ),
     Concept(
         "gap", "갭(갭업 지속·갭 채움)",
@@ -95,7 +96,7 @@ CONCEPTS: tuple[Concept, ...] = (
         "volume_surge", "거래량·거래대금 급증",
         ("거래량 급증", "거래량이 실", "거래량 확인", "거래량 증가", "거래대금 급증", "대금 급증",
          "rvol", "volume surge", "거래량 폭증"),
-        ("volume_money_surge_engine", "SCREENER_DAY_SCALP_VOLATILITY", "SWING_TREND_FOLLOW"),
+        ("volume_money_surge_engine", "SWING_TREND_FOLLOW"),
     ),
     Concept(
         "volume_dryup", "거래량 고갈(수축)",
@@ -155,7 +156,7 @@ CONCEPTS: tuple[Concept, ...] = (
     Concept(
         "close_bet", "종가 배팅·종가 강도",
         ("종가 배팅", "종가배팅", "종가 매수", "종가에 매수", "마감 직전"),
-        ("close_strength_engine", "SCREENER_CLOSE_BET_WHIPLASH"),
+        ("close_strength_engine",),
     ),
     Concept(
         "false_break_reclaim", "거짓 이탈·스프링(shakeout)",
@@ -195,11 +196,12 @@ CONCEPTS: tuple[Concept, ...] = (
          "falling_wedge_engine"),
         entry_grade=True,
     ),
+    # STR-3: 장중 모멘텀 추격 진입 규칙(INTRADAY_MOMENTUM_CHASE)은 삭제됐다 — 관측 엔진만 남아
+    # 맥락 축이다(entry_grade=False).
     Concept(
         "momentum_chase", "장중 모멘텀 추격",
         ("모멘텀 추격", "추격 매수", "급등 추격", "momentum chase"),
-        ("INTRADAY_MOMENTUM_CHASE", "intraday_signals"),
-        entry_grade=True,
+        ("intraday_signals",),
     ),
     Concept(
         "order_book", "호가·체결 미시구조",

@@ -187,15 +187,15 @@ def _position(symbol="005930", qty=10, *, entry=70000.0, stop=69000.0) -> Positi
     )
 
 
-def _candidate(symbol="000660", *, orb_high=72000.0) -> CandidateItem:
-    """INTRADAY_ORB candidate: orb_high below the live price makes the watcher fire IMMEDIATE;
+def _candidate(symbol="000660", *, trigger_level=72000.0) -> CandidateItem:
+    """SWING_BREAKOUT candidate: 트리거 레벨(prior_high)이 라이브 가격 아래면 watcher IMMEDIATE;
     above it leaves WATCH. rvol_confirm is the only activation gate (no live producer)."""
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
-        key_levels=KeyLevels(orb_high=orb_high, support=70000.0, resistance=80000.0),
+        allowed_playbooks=("SWING_BREAKOUT",),
+        key_levels=KeyLevels(prior_high=trigger_level, support=70000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
     )
 
@@ -320,7 +320,7 @@ def test_session_gate_closed_outside_session_blocks_entry(tmp_path):
     """Weekend -> session closed -> the entry dry-run's gate is closed, would_trigger False."""
     runtime, rt = _rt(tmp_path, price=72600.0)
     report = order_tick(
-        runtime, rt, {}, candidates=[_candidate(orb_high=72000.0)], now=_SAT_MIDDAY
+        runtime, rt, {}, candidates=[_candidate(trigger_level=72000.0)], now=_SAT_MIDDAY
     )
     assert report.session_open is False
     ev = report.entry_evals["000660"]
@@ -349,7 +349,7 @@ def test_entry_dry_run_recorded_with_no_order(tmp_path):
     price, but no live RVOL producer -> not activated -> never would_trigger, and no order."""
     runtime, rt = _rt(tmp_path, price=72600.0)
     report = order_tick(
-        runtime, rt, {}, candidates=[_candidate(orb_high=72000.0)], now=_FRI_MIDDAY
+        runtime, rt, {}, candidates=[_candidate(trigger_level=72000.0)], now=_FRI_MIDDAY
     )
     row = report.entry_evals["000660"]
     assert row.trigger_intent == "immediate"   # watcher fired on live price
@@ -687,7 +687,7 @@ def test_run_order_loop_restart_recovers_latest_candidates(tmp_path):
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
     # The reloader serves the tick the candidate_view embedded in each active scenario record (S4-6c1).
     _rec = ScenarioRecord(
-        symbol="000660", playbook="INTRADAY_ORB", archetype=Archetype.BREAKOUT,
+        symbol="000660", playbook="SWING_BREAKOUT", archetype=Archetype.BREAKOUT,
         entry1=72000.0, stop=70000.0, candidate_view=_candidate("000660"),
     )
     reloader = ScenarioQueueReloader(settings, records_fn=lambda: [_rec])
@@ -1494,7 +1494,7 @@ def test_boot_recovery_caps_qty_at_intent(tmp_path):
 
 
 def _many_candidates(n: int):
-    """n distinct INTRADAY candidates (6-digit symbols). orb_high 72000 < the test price 72600 so the
+    """n distinct 돌파 candidates (6-digit symbols). 트리거 72000 < the test price 72600 so the
     watcher fires IMMEDIATE → poll-tier HOT; activation never fires (no rvol producer) so no order."""
     return [_candidate(f"00{i:04d}") for i in range(n)]
 
@@ -1559,11 +1559,11 @@ def test_order_tick_expired_candidate_not_polled_or_scheduled(tmp_path):
 
 def test_order_tick_records_polled_candidate_tier(tmp_path):
     """A polled candidate's poll-tier is recorded so the scheduler re-prioritises its next poll. price
-    72600 > orb_high 72000 → watcher IMMEDIATE → actionable intent → HOT, scheduled forward."""
+    72600 > 트리거 72000 → watcher IMMEDIATE → actionable intent → HOT, scheduled forward."""
     runtime, rt = _rt(tmp_path, price=72600.0)
     sched = ObserveScheduler(SchedulerParams(calls_per_tick=4))
     report = order_tick(
-        runtime, rt, {}, candidates=[_candidate("000660", orb_high=72000.0)],
+        runtime, rt, {}, candidates=[_candidate("000660", trigger_level=72000.0)],
         now=_FRI_MIDDAY, scheduler=sched, now_mono=100.0,
     )
     assert "000660" in report.snapshots
@@ -1579,7 +1579,9 @@ def test_order_tick_fetch_failure_backs_off_only_polled(tmp_path):
     as a failure it didn't have. price=None → every snapshot is a None (no-price) gap."""
     runtime, rt = _rt(tmp_path, price=None)  # inquire-price returns empty → snapshot None
     sched = ObserveScheduler(SchedulerParams(calls_per_tick=2))
-    cands = _many_candidates(6)
+    cands = [
+        _dc_replace(c, candidate_types=("EVENT_DRIVEN",)) for c in _many_candidates(6)
+    ]
     report = order_tick(
         runtime, rt, {}, candidates=cands, now=_FRI_MIDDAY, scheduler=sched, now_mono=100.0,
     )
@@ -1587,6 +1589,8 @@ def test_order_tick_fetch_failure_backs_off_only_polled(tmp_path):
     assert len(polled) == 2  # budget
     for sym in polled:  # polled-but-priceless → recorded fetch_ok=False → backed off
         e = sched.entry(sym)
+        # backoff 배수 상한 = stale_cap(60s)/cadence. 빠른 폴 family(EVENT_DRIVEN·COLD 30s)라야
+        # 배수가 1.0 을 넘는다 — 스윙 family(COLD 90s)는 이미 상한보다 길어 1.0 고정이다.
         assert e is not None and e.stale_mult > 1.0
     for sym in {c.symbol for c in cands} - polled:  # unpolled → schedule untouched (no entry created)
         assert sched.entry(sym) is None

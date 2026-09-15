@@ -338,7 +338,9 @@ def test_sleeve_split_conserves_closed_count_and_separates_horizons(tmp_path):
         _entry_event("t2", "BBB", strategy="US-S02_52W_HIGH_PULLBACK"),        # SWING
         _closed_event("t2", net_usd=-200.0, exit_price=8.0,
                       reason="PROTECTIVE_STOP_HIT"),                           # -1.0R
-        _entry_event("t3", "CCC", strategy="US-S04_VOLUME_SURGE"),             # DAY
+        # STR-3: US-S04_VOLUME_SURGE 시드는 INTRADAY_MOMENTUM 후보 유형과 함께 삭제됐다 —
+        # DAY 슬리브 표본은 남은 GAP 시드(US-S01)가 낸다.
+        _entry_event("t3", "CCC", strategy="US-S01_GAP_CONTINUATION"),         # DAY
         _closed_event("t3", net_usd=-100.0, exit_price=9.0,
                       reason="PROTECTIVE_STOP_HIT"),                           # -0.5R
     ]
@@ -649,7 +651,7 @@ def test_sleeve_turnover_and_promotion_are_unknown_not_zero(tmp_path):
     assert "monthly_turnover_from_closed_trades" in turnover["blank_reason"]
     assert "us_cash_ledger" in turnover["blank_reason"]
     assert day["promoted_n"] is None                      # 0(관측)이 아니라 축 부재
-    assert "PROMOTE_TO_SWING" in day["promoted_blank_reason"]
+    assert "STR-3" in day["promoted_blank_reason"]   # 승격 축 자체가 삭제됐다
     assert day["realized_net_usd_total"] is None          # book running total 은 슬리브로 분해 불가
     assert "분해되지 않는다" in day["realized_blank_reason"]
 
@@ -680,12 +682,17 @@ def test_no_promotion_producer_exists_in_us_layer():
     assert offenders == [], (
         f"미장에 승격/관리판정 생산자가 생겼다 — promoted_n 을 축 부재로 두면 안 된다: {offenders}"
     )
-    # 관리 위임(S2-B) 뒤에도 승격은 파라미터로 원천 차단된다 — KR PositionManager 가 US 포지션에
-    # PROMOTE 를 낼 수 없어야 promoted_n "축 부재" 주장이 코드 사실이다.
-    from stockbot.execution.us_shadow_book import us_manage_params
+    # STR-3(단타 폐기) 이후 승격 경로는 **생산자 자체가 없다** — US 만의 차단 파라미터가 아니라
+    # KR ManageParams 에 노브가 존재하지 않는다(구 ``promote_to_swing_enabled=False`` 위임축 삭제).
+    # 이게 promoted_n "축 부재" 주장의 현 코드 근거다(US·KR 공통).
     from stockbot.position.models import ManageParams
+    from stockbot.position.position_manager import PositionManager
 
-    assert us_manage_params(ManageParams()).promote_to_swing_enabled is False
+    assert not hasattr(ManageParams(), "promote_to_swing_enabled")
+    assert not hasattr(PositionManager, "_maybe_promote")
+    from stockbot.position import dynamic_manage
+
+    assert not hasattr(dynamic_manage, "should_promote_to_swing")
 
 
 def test_sleeve_decision_contract_is_pre_registered_and_matches_kr(tmp_path):

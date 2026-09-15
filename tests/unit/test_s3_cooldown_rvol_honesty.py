@@ -114,7 +114,7 @@ def test_same_evidence_rechurn_is_still_blocked(tmp_path):
 def test_anchor_removes_style_derivation_drift(tmp_path):
     """DAY(6h) 각인 뒤 SWING(24h) 재적재: 역산이면 기준선이 18h 어긋나 무조건 통과했다."""
     store = ScenarioQueueStore(tmp_path / "q.json")
-    store.enqueue(_pullback("2026-09-02T22:00:00+00:00", style="DAY"), now=_NOW - timedelta(seconds=1))
+    store.enqueue(_pullback("2026-09-02T22:00:00+00:00", style="SWING"), now=_NOW - timedelta(seconds=1))
     store.advance_band(lambda _s: 8000.0, now=_NOW)  # DAY → 6h 쿨다운, 앵커 _NOW
     # 증거가 abort 이전인 SWING 레코드는 style 이 달라도 차단돼야 한다.
     blocked = store.enqueue(
@@ -125,9 +125,10 @@ def test_anchor_removes_style_derivation_drift(tmp_path):
 
 def test_expired_cooldown_anchors_at_expiry_not_now(tmp_path):
     p = tmp_path / "q.json"
-    store = ScenarioQueueStore(p, ttl_hours_by_style={"SWING": 1.0})
+    store = ScenarioQueueStore(p)
     store.enqueue(_pullback("2026-09-02T22:00:00+00:00"), now=_NOW)
-    expired_at = _NOW + timedelta(hours=1)
+    # TTL 축 = 거래일 하나(STR-16) — 만료 시각은 store 가 정한다(시간 축 주입 폐기).
+    expired_at = datetime.fromisoformat(store._compute_expires(_NOW, "SWING"))
     store.advance_all(lambda _s: None, now=expired_at + timedelta(hours=3))
     raw = json.loads(p.read_text(encoding="utf-8"))
     key = "000370|SWING_PULLBACK_BUY"
@@ -158,28 +159,28 @@ def _classifier(tmp_path) -> RvolBandClassifier:
 
 
 def test_missing_rvol_is_unknown_not_weak(tmp_path):
-    r = _classifier(tmp_path).classify(None, "INTRADAY_ORB")
+    r = _classifier(tmp_path).classify(None, "SWING_BREAKOUT")
     assert r.band is RvolBand.UNKNOWN
     assert r.raw_rvol is None and r.normalized_rvol is None
     assert r.measurable is False
 
 
 def test_pre_open_zero_rvol_is_unknown_not_weak(tmp_path):
-    r = _classifier(tmp_path).classify(0.0, "INTRADAY_ORB")
+    r = _classifier(tmp_path).classify(0.0, "SWING_BREAKOUT")
     assert r.band is RvolBand.UNKNOWN
 
 
 def test_real_low_rvol_is_still_weak(tmp_path):
-    r = _classifier(tmp_path).classify(0.4, "INTRADAY_ORB")
+    r = _classifier(tmp_path).classify(0.4, "SWING_BREAKOUT")
     assert r.band is RvolBand.WEAK
 
 
 def test_unmeasurable_rvol_is_not_recorded_in_the_sample_pool(tmp_path):
     c = _classifier(tmp_path)
-    assert c.record(0.0, "INTRADAY_ORB", "000370", "2026-09-03") is False
-    assert c.record(None, "INTRADAY_ORB", "000370", "2026-09-03") is False
+    assert c.record(0.0, "SWING_BREAKOUT", "000370", "2026-09-03") is False
+    assert c.record(None, "SWING_BREAKOUT", "000370", "2026-09-03") is False
     assert c.sample_count() == 0
-    assert c.record(2.5, "INTRADAY_ORB", "000370", "2026-09-03") is True
+    assert c.record(2.5, "SWING_BREAKOUT", "000370", "2026-09-03") is True
     assert c.sample_count() == 1
 
 
@@ -188,13 +189,13 @@ def test_dedup_is_consumed_only_after_a_real_recording(tmp_path):
     c = _classifier(tmp_path)
     engine = ActivationEngine(c, {}, {}, trading_date_fn=lambda: "2026-09-03")
     ctx_pre = ActivationContext(
-        symbol="000370", candidate_type="INTRADAY_ORB",
+        symbol="000370", candidate_type="SWING_BREAKOUT",
         activation_required=("rvol_confirm",), raw_rvol=0.0,
     )
     engine.evaluate(ctx_pre)          # 장전 0 → 미적재
     assert c.sample_count() == 0
     ctx_live = ActivationContext(
-        symbol="000370", candidate_type="INTRADAY_ORB",
+        symbol="000370", candidate_type="SWING_BREAKOUT",
         activation_required=("rvol_confirm",), raw_rvol=3.1,
     )
     engine.evaluate(ctx_live)         # 그날 첫 실측 → 적재
@@ -214,7 +215,7 @@ def test_unknown_rvol_is_na_not_fail_and_still_blocks(tmp_path):
         _classifier(tmp_path), {}, {}, trading_date_fn=lambda: "2026-09-03"
     )
     res = engine.evaluate(ActivationContext(
-        symbol="000370", candidate_type="INTRADAY_ORB",
+        symbol="000370", candidate_type="SWING_BREAKOUT",
         activation_required=("rvol_confirm",), raw_rvol=None,
     ))
     # 정직한 라벨: '확인 못함'(NA)이지 '확인했고 미달'(FAIL)이 아니다.
@@ -232,11 +233,11 @@ def test_weak_and_unknown_are_distinguishable_outcomes(tmp_path):
         _classifier(tmp_path), {}, {}, trading_date_fn=lambda: "2026-09-03"
     )
     unknown = engine.evaluate(ActivationContext(
-        symbol="000370", candidate_type="INTRADAY_ORB",
+        symbol="000370", candidate_type="SWING_BREAKOUT",
         activation_required=("rvol_confirm",), raw_rvol=0.0,
     ))
     weak = engine.evaluate(ActivationContext(
-        symbol="000371", candidate_type="INTRADAY_ORB",
+        symbol="000371", candidate_type="SWING_BREAKOUT",
         activation_required=("rvol_confirm",), raw_rvol=0.4,
     ))
     assert unknown.rvol_band == RvolBand.UNKNOWN.value
@@ -250,7 +251,7 @@ def test_weak_rvol_still_hard_blocks(tmp_path):
         _classifier(tmp_path), {}, {}, trading_date_fn=lambda: "2026-09-03"
     )
     res = engine.evaluate(ActivationContext(
-        symbol="000370", candidate_type="INTRADAY_ORB",
+        symbol="000370", candidate_type="SWING_BREAKOUT",
         activation_required=("rvol_confirm",), raw_rvol=0.4,
     ))
     assert res.unmet == ("rvol_confirm",)
@@ -263,7 +264,7 @@ def test_blank_candidate_type_normalizes_to_explicit_label():
     assert normalize_candidate_type("") == UNCLASSIFIED_TYPE
     assert normalize_candidate_type("   ") == UNCLASSIFIED_TYPE
     assert normalize_candidate_type(None) == UNCLASSIFIED_TYPE
-    assert normalize_candidate_type("INTRADAY_ORB") == "INTRADAY_ORB"
+    assert normalize_candidate_type("SWING_BREAKOUT") == "SWING_BREAKOUT"
 
 
 def test_unclassified_type_records_with_identity_coefficient(tmp_path):

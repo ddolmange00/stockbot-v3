@@ -489,8 +489,7 @@ def test_g9_gate_holds_after_durable_roundtrip(tmp_path):
 
 def _shadow_book(tmp_path) -> ShadowBook:
     return ShadowBook(
-        tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), apply_slippage=False,
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49, dynamic_placement_enabled=False,
+        tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), apply_slippage=False, max_stop_pct_swing=0.49, dynamic_placement_enabled=False,
     )
 
 

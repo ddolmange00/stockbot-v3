@@ -53,14 +53,16 @@ _NOW = datetime(2026, 5, 29, 4, 0, 0, tzinfo=UTC)
 _C1B_GRADE_A = ConvictionParams(grade_a_min=1, grade_b_min=0)
 
 def _holding_candidate(symbol: str = _SYM) -> CandidateItem:
-    """A schema-valid, scenario-HOLDING INTRADAY_ORB candidate: orb_high (72000) below the live
+    """A schema-valid, scenario-HOLDING SWING_BREAKOUT candidate: orb_high (72000) below the live
     price (72600) fires the watcher IMMEDIATE, and the scenario_* coords make it queue-eligible."""
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        allowed_playbooks=("SWING_BREAKOUT",),
+        # STR-3: 돌파 트리거는 S04 trigger_chain 2순위(prior_high). ``resistance`` 는 그 셋업의
+        # stop_source 라 값이 있으면 사이저가 구조 스톱으로 전환돼 스톱 기하가 갈린다.
+        key_levels=KeyLevels(prior_high=72000.0, support=70000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
     )
@@ -181,7 +183,7 @@ def _scenario_less_candidate(symbol: str = "005930") -> CandidateItem:
     """진입 좌표(scenario_*)·playbook 없는 후보 — 파일 경로엔 실렸으나 큐엔 미적재(honest-skip)."""
     return CandidateItem(
         symbol=symbol, rank=2, context_score=50.0, intraday_potential_score=40.0,
-        swing_context_score=40.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=40.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
     )
@@ -388,7 +390,11 @@ def test_fire_entry_refire_blocked_fail_closed(tmp_path):
 
 def test_advance_expires_stale_record_via_reloader(tmp_path):
     store, reloader, _recs = _ledger(tmp_path, _holding_candidate("000660"))
-    reloader.advance(lambda _s: None, now=_NOW + timedelta(hours=48))   # past 24h DAY TTL
+    # STR-16: TTL 축이 달력시간 → **거래일**. _NOW = 2026-05-29(금)이고 SWING TTL = 5 거래일이므로
+    # 만료 시각은 2026-06-08T04:00Z(휴장일 포함 5 거래일 뒤 같은 시각) — +48h(일요일)는 만료 전이다.
+    reloader.advance(lambda _s: None, now=_NOW + timedelta(hours=48))
+    assert [r.symbol for r in store.records_watching()] == ["000660"]   # 주말 = 미만료
+    reloader.advance(lambda _s: None, now=_NOW + timedelta(days=12))    # past 5 trading-day TTL
     assert store.records_watching() == []                              # EXPIRED evicted
 
 
@@ -396,9 +402,12 @@ def test_handoff_managed_evicts_entered(tmp_path):
     store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
     pb = recs["000660"].playbook
     reloader.fire_entry("000660", pb, "leg1", now=_NOW)                # → ENTERED_LEG1
-    assert reloader.handoff_managed("000660", pb, now=_NOW) is True    # → MANAGED evict
+    # STR-16: handoff_managed 는 전이(ScenarioTransition)를 돌려준다 — 진입 거래일을 포지션으로
+    # 나르는 축이라 bool 로는 그 값을 실을 수 없다. 없으면 None(no-op).
+    tr = reloader.handoff_managed("000660", pb, now=_NOW)              # → MANAGED evict
+    assert tr is not None and tr.entry_trading_date is not None
     assert store.records_pending_reconcile() == []
-    assert reloader.handoff_managed("000660", pb, now=_NOW) is False   # already gone (no-op)
+    assert reloader.handoff_managed("000660", pb, now=_NOW) is None    # already gone (no-op)
 
 
 def test_reconcile_pending_handoff_matches_and_voids_orphan(tmp_path):

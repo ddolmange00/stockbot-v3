@@ -76,21 +76,22 @@ def test_extract_stop_map_reproduces_execution_stop_with_atr(tmp_path):
     assert m[("005930", "20260707")] == 9420.0   # 실행 stop, 8000 아님
 
 
-def test_extract_stop_map_intraday_swing_low_preferred_for_eod_flatten(tmp_path):
-    """단타(eod_flatten) 후보는 intraday_swing_low(있으면) 우선 재현 = S-U2 실행경로 정합(F2 핵심)."""
+def test_extract_stop_map_ignores_intraday_swing_low_for_swing_setups(tmp_path):
+    """STR-3(2026-09-15): 단타xdaily-scale 후보에 ``intraday_swing_low`` 를 우선하던 S-U2 override 는
+    그 셋업과 함께 삭제됐다 — 스윙 셋업은 선언된 ``stop_source`` 만 읽는다(실행경로 정합)."""
     f = tmp_path / "KR_PREMARKET_2026-07-07.json"
     f.write_text(json.dumps({
         "trading_date": "2026-07-07",
         "candidates": [{
             "symbol": "005930", "scenario_stop": 8000.0,
             "scenario_entry": 10000.0, "atr_at_scan": 200.0,
-            "allowed_playbooks": ["INTRADAY_PULLBACK_RETEST"], "style": "DAY",
+            "allowed_playbooks": ["SWING_PULLBACK_BUY"], "style": "SWING",
             "key_levels": {"support_zone_lo": 8000.0, "intraday_swing_low": 9700.0},
         }],
     }), encoding="utf-8")
     m = extract_stop_map(str(f))
-    # S03d(eod_flattenxdaily-scale) → intraday_swing_low(9700) 우선 - 0.4*200 = 9620.
-    assert m[("005930", "20260707")] == 9620.0
+    # support_zone_lo(8000) - 0.4*200 = 7920 → intraday_swing_low(9700) 는 소비되지 않는다.
+    assert m[("005930", "20260707")] == 7920.0
 
 
 def test_extract_stop_map_falls_back_without_atr(tmp_path):

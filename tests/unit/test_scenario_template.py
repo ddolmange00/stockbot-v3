@@ -8,14 +8,10 @@ from stockbot.scenario.scenario_template import (
     GAP_STALE_BREAKOUT,
     GATE_FIXED,
     GATE_OPEN,
-    LEG2_OFF,
     LEG2_RANGE_MID,
-    STALE_BREAKOUT_PCT_DAY,
     STALE_BREAKOUT_PCT_SWING,
     T01_OPEN_UPSIDE,
     T05_SUPPORT,
-    T08_SCALP,
-    T09_CLOSE_BET,
     T_DEFAULT,
     TARGET_NEAREST,
     TARGET_TRAIL,
@@ -56,11 +52,11 @@ def test_all_candidate_types_mapped():
 def test_screener_overrides_playbook_family():
     # SCREENER primary 가 가족 선택, playbook 은 좌표 앵커용(해석 우선순위).
     t = resolve_scenario_template(
-        scan_strategy="SCREENER_DAY_SCALP_VOLATILITY",
+        scan_strategy="SCREENER_SWING_QUALITY",
         primary_playbook="SWING_BREAKOUT",
     )
-    assert t is T08_SCALP
-    assert t.leg2_policy == LEG2_OFF
+    assert t is T05_SUPPORT          # 검색식 가족이 이긴다(playbook 행 T01 아님)
+    assert t.leg2_policy == LEG2_RANGE_MID
 
 
 def test_breakout_playbook_is_open_upside_trail():
@@ -129,32 +125,6 @@ def test_resolve_entry2_respects_frac():
     assert shallow is not None and shallow[0] > 95.0 and shallow[1] == "range_frac"
 
 
-def test_intake_leg2_off_for_day_scalp_screener():
-    """ST3: DAY_SCALP template → entry2 None."""
-    item = CandidateItem(
-        symbol="005930",
-        rank=1,
-        context_score=80.0,
-        intraday_potential_score=70.0,
-        swing_context_score=60.0,
-        candidate_types=("INTRADAY_MOMENTUM",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_MOMENTUM_CHASE",),
-        key_levels=KeyLevels(prior_high=100.0, resistance=100.0),
-        activation_required=("rvol_confirm",),
-        risk_flags=(),
-        engine_votes=(),
-        scenario_entry=100.0,
-        scenario_stop=95.0,
-        scenario_target=None,
-        scan_strategy="SCREENER_DAY_SCALP_VOLATILITY",
-        style="DAY",
-    )
-    rec = candidate_to_scenario(item)
-    assert rec is not None
-    assert rec.entry2 is None
-
-
 def test_intake_leg2_on_for_pullback():
     item = CandidateItem(
         symbol="005930",
@@ -180,12 +150,6 @@ def test_intake_leg2_on_for_pullback():
     assert 90.0 < rec.entry2 < 100.0
 
 
-def test_close_bet_leg2_off():
-    t = resolve_scenario_template(scan_strategy="SCREENER_CLOSE_BET_WHIPLASH")
-    assert t is T09_CLOSE_BET
-    assert t.leg2_policy == LEG2_OFF
-
-
 # ── ST4 stale breakout ──────────────────────────────────────────────────────
 
 def test_stale_excess_formula():
@@ -197,13 +161,10 @@ def test_stale_excess_formula():
 
 def test_is_stale_breakout_thresholds():
     # 스윙 10%: (112-100)/112≈10.7% → True · (111-100)/111≈9.9% → False · 5% → False
-    assert is_stale_breakout(112.0, 100.0, eod_flatten=False) is True
-    assert is_stale_breakout(111.0, 100.0, eod_flatten=False) is False
-    assert is_stale_breakout(105.0, 100.0, eod_flatten=False) is False
-    # 단타 5%: (106-100)/106≈5.7% → True · (104-100)/104≈3.8% → False
-    assert is_stale_breakout(106.0, 100.0, eod_flatten=True) is True
-    assert is_stale_breakout(104.0, 100.0, eod_flatten=True) is False
-    assert STALE_BREAKOUT_PCT_DAY == 0.05
+    # STR-3: 단타 임계(5%)는 단타 폐기와 함께 삭제 — 임계는 스윙 하나다.
+    assert is_stale_breakout(112.0, 100.0) is True
+    assert is_stale_breakout(111.0, 100.0) is False
+    assert is_stale_breakout(105.0, 100.0) is False
     assert STALE_BREAKOUT_PCT_SWING == 0.10
 
 
@@ -265,8 +226,8 @@ def test_limit_up_stale_and_chase_overrides():
     assert t.stale_pct_swing == 0.05
     assert t.limit_up_near_pct == 8.0
     # 스윙 6% excess: 기본 10%면 fresh, LIMIT_UP override 5%면 stale
-    assert is_stale_breakout(106.0, 100.0, eod_flatten=False, template=None) is False
-    assert is_stale_breakout(106.0, 100.0, eod_flatten=False, template=t) is True
+    assert is_stale_breakout(106.0, 100.0, template=None) is False
+    assert is_stale_breakout(106.0, 100.0, template=t) is True
 
 
 def test_chase_cap_pct_for_helper():
@@ -280,9 +241,9 @@ def test_chase_cap_pct_for_helper():
     assert chase_cap_pct_for(
         plain, default_chase=3.0, default_reclaim=1.5, is_reclaim=False,
     ) == 3.0
-    reclaim = resolve_scenario_template(primary_playbook="INTRADAY_VWAP_RECLAIM")
+    # 리클레임 계열 셋업 행은 STR-3 로 사라졌다 — 글로벌 reclaim 기본을 쓰는 경로만 남는다.
     assert chase_cap_pct_for(
-        reclaim, default_chase=3.0, default_reclaim=1.5, is_reclaim=True,
+        plain, default_chase=3.0, default_reclaim=1.5, is_reclaim=True,
     ) == 1.5
 
 

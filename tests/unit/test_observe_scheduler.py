@@ -31,7 +31,7 @@ def _watch(archetype, trigger, *, intent=TriggerIntent.WATCH, limit=None) -> Wat
     )
 
 
-def _cand(symbol, *, ctype="INTRADAY_ORB") -> CandidateItem:
+def _cand(symbol, *, ctype="SWING_BREAKOUT") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=(ctype,),
@@ -44,8 +44,9 @@ def _cand(symbol, *, ctype="INTRADAY_ORB") -> CandidateItem:
 # --------------------------- family ---------------------------
 
 def test_candidate_family():
-    assert candidate_family(_cand("A", ctype="INTRADAY_ORB")) == INTRADAY
-    assert candidate_family(_cand("A", ctype="INTRADAY_MOMENTUM")) == INTRADAY
+    # STR-3(2026-09-15): INTRADAY_* 유형 폐기 → 장중 cadence family 는 GAP/EVENT 접두만 남는다.
+    assert candidate_family(_cand("A", ctype="GAP_FOLLOW")) == INTRADAY
+    assert candidate_family(_cand("A", ctype="EVENT_DRIVEN")) == INTRADAY
     assert candidate_family(_cand("A", ctype="SWING_BREAKOUT")) == SWING
     assert candidate_family(_cand("A", ctype="SWING_PULLBACK")) == SWING
     # unknown / empty -> conservative SWING (fewer calls)

@@ -113,8 +113,10 @@ def test_expected_family_counts():
     assert len(reg.TREND_TEMPLATE_TAGS) == 3    # Minervini Trend Template PASS/NEAR/FAIL
     assert len(reg.MPL_TAGS) == 3               # 급등일-되돌림 눌림 T1/T2/T3
     assert len(reg.THEME_TAGS) == 2             # 뉴스 테마 멤버/대장주(THEME_CLUSTER_MEMBER·THEME_LEADER_CANDIDATE)
-    assert len(reg.SCREENER_TAGS) == 15         # 6 + A1~A3·B3 (4) + 배치2 (5: SUPPLY·SQUEEZE·PEAD·52W·SECTOR_ROT)
-    assert len(reg.PER_STOCK_TAGS) == 101       # 87 + 역행 강도 2(S9-b) + 수급/공매도 6(S12-c) + 거버넌스 6(S12-e)
+    # STR-3(2026-09-15): 단타 검색식 2종(DAY_SCALP_VOLATILITY·CLOSE_BET_WHIPLASH) 삭제 → 13.
+    assert len(reg.SCREENER_TAGS) == 13
+    # STR-3: 단타 검색식 2종 삭제로 101 → 99.
+    assert len(reg.PER_STOCK_TAGS) == 99
 
 
 # ── drift guard for the detector tags (no adapter constant → verified against parsed source) ──────────

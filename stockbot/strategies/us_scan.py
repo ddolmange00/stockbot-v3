@@ -262,7 +262,8 @@ def _select_strategy_top_k(results, config: UsScanConfig) -> UsSleeveSelection:
         (r for r in results if "EVENT_DRIVEN" in r.candidate_types),
         key=lambda r: (-r.event_score, -r.context_score, r.symbol),
     )[: config.event_top_n]
-    intraday_types = {"GAP_FOLLOW", "INTRADAY_MOMENTUM"}
+    # STR-3(2026-09-15): ``INTRADAY_MOMENTUM`` 폐기 후 장중 코호트는 갭 지속(GAP_FOLLOW) 하나다.
+    intraday_types = {"GAP_FOLLOW"}
     intraday = sorted(
         (r for r in results if intraday_types & set(r.candidate_types)),
         key=lambda r: (-r.intraday_score, -r.context_score, r.symbol),

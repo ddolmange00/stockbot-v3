@@ -73,8 +73,8 @@ SUPPORTED_MARKETS: tuple[str, ...] = ("KR", "US")
 #: "못 채운 자리"라 분자에서 빠지고 사유(blank_reason)와 함께 분모에 남는다(숨김 금지).
 NARRATIVE_COVERAGE_BASIS = "VALID_SECTIONS"
 
-#: ``Position.style_at_entry`` 어휘(``stockbot/strategies/strategy_spec.py`` ``entry_style_label`` =
-#: eod_flatten 참이면 ``DAY``, 아니면 ``SWING``) + CORE 장부(``candidate_schema.SLEEVES`` 와 동일 어휘).
+#: ``Position.style_at_entry`` 어휘(``stockbot/strategies/strategy_spec.py`` ``resolve_horizon`` =
+#: 등록 셋업이면 ``SWING``) + CORE 장부(``candidate_schema.SLEEVES`` 와 동일 어휘).
 #: 표면 행에는 A3(커밋 29f6fbe4)부터 ``style_at_entry``·``sleeve``·``sleeve_source`` 가 실린다 — 이 모듈은
 #: 원본 ``style_at_entry`` 에서 자체 파생한다(표면 ``sleeve_source`` 어휘와는 독립). 부재는 ``UNKNOWN`` —
 #: ``DAY`` 로 접지 않는다(모르는 것을 단타로 강등하면 관리 사다리 해석이 통째로 틀어진다).

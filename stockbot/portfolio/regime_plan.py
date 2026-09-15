@@ -42,7 +42,6 @@ from stockbot.shared.contracts.portfolio_ledger import (
     EXIT_THESIS_ACTIONS,
     SLEEVE_CAPITAL_BUCKET,
 )
-from stockbot.strategies.strategy_spec import eod_flatten_enabled
 
 REGIME_PLAN_SCHEMA = "regime_plan.v1"
 PLAYBOOK_ID = "aggressive_mix_v1"
@@ -72,9 +71,11 @@ _VOL_BAND = {"calm": "normal", "normal": "normal", "elevated": "elevated", "pani
 #     총수익을 지배한다 → 단타 지평에 예산 다수를 싣는 것은 문헌 근거가 없다.
 #   · Jegadeesh-Titman(1993) 횡단면 모멘텀 · Moskowitz-Ooi-Pedersen(2012) TSMOM: 반복 검증된 모멘텀
 #     엣지의 보유 지평은 수일~수개월(= SWING 쪽)이다.
-#   · 코드 내적 정합: 리스크 계약이 이미 SWING 에 더 넓은 손절폭(RiskParams.max_stop_pct_swing 8% vs
-#     day 3%)과 더 긴 트리거 창(scenario_queue TTL 120h vs 24h)을 허용한다 — 같은 1R 예산에서 SWING 이
-#     더 오래·더 크게 실린다.
+#   · 코드 내적 정합: 리스크 계약이 SWING 손절폭 8%·트리거 창 5 거래일을 허용한다 — 같은 1R
+#     예산에서 SWING 이 더 오래·더 크게 실린다.
+# ⚠️ STR-3(2026-09-15) 단타 폐기 후 **DAY 지평 셋업은 없다**. 이 DAY *자본 슬리브* 분해는
+#     ``portfolio_ledger.SLEEVE_CAPITAL_BUCKET`` 어휘를 지평 태그로 통합하는 PLAN STR-2 소관이라
+#     아직 남아 있다(표시·ADVISORY 계층 · 집행 경로 아님).
 # 국면 조건화(예: panic 이면 DAY 축소)는 **채택하지 않는다** — 측정 없는 두 번째 축을 만들지 않는다.
 ATTACK_DAY_SHARE = 1.0 / 3.0
 ATTACK_DAY_SHARE_ENV = "REGIME_ATTACK_DAY_SHARE"
@@ -365,45 +366,46 @@ def sleeve_discipline() -> dict[str, Any]:
     # (``desk_methodology.build_methodology`` 가 RiskParams 를 함수 안에서 import 하는 것과 같은 관례).
     from stockbot.risk.models import HardBlockCode
     from stockbot.risk.risk_engine import RiskParams
-    from stockbot.scenario.scenario_queue import _COOLDOWN_HOURS_BY_STYLE, _TTL_HOURS_BY_STYLE
+    from stockbot.scenario.scenario_queue import (
+        _COOLDOWN_HOURS_BY_STYLE,
+        _TTL_TRADING_DAYS_BY_STYLE,
+    )
 
     risk = RiskParams()
     stop_required = "MISSING_STOP_LOSS" in HardBlockCode.__members__
     out: dict[str, Any] = {}
+    # STR-3(2026-09-15): 단타 슬리브 행 삭제 — 지평 규율 표는 SWING + CORE 다.
     for style, stop_cap, min_rr in (
-        ("DAY", risk.max_stop_pct_day, risk.min_rr_day),
         ("SWING", risk.max_stop_pct_swing, risk.min_rr_swing),
     ):
-        ttl = _TTL_HOURS_BY_STYLE[style]
+        # STR-16: 권위 TTL 축 = **거래일**(시간 축은 캘린더 미상 폴백). 표시도 권위 축을 읽는다.
+        ttl_days = _TTL_TRADING_DAYS_BY_STYLE[style]
         cooldown = _COOLDOWN_HOURS_BY_STYLE[style]
-        flatten = eod_flatten_enabled(None, style_at_entry=style)
         out[style] = {
             "capital_bucket": SLEEVE_CAPITAL_BUCKET[style],
             "horizon": (
-                f"트리거 대기 {ttl:.0f}h · 재무장 쿨다운 {cooldown:.0f}h · "
-                + ("장마감 강제청산" if flatten else "오버나이트 보유")
+                f"트리거 대기 {ttl_days} 거래일 · 재무장 쿨다운 {cooldown:.0f}h · 오버나이트 보유"
             ),
             "rules": {
-                "eod_flatten": _rule(
-                    flatten, "stockbot.strategies.strategy_spec:eod_flatten_enabled", "policy_function",
-                ),
-                "scenario_ttl_hours": _rule(
-                    ttl, "stockbot.scenario.scenario_queue:_TTL_HOURS_BY_STYLE", "module_constant",
-                    "큐 구성자가 주입하면 달라질 수 있다(코드 기본값)",
+                "scenario_ttl_trading_days": _rule(
+                    ttl_days,
+                    "stockbot.scenario.scenario_queue:_TTL_TRADING_DAYS_BY_STYLE",
+                    "module_constant",
+                    "env SCENARIO_TTL_TRADING_DAYS·큐 구성자 주입으로 달라질 수 있다(코드 기본값)",
                 ),
                 "scenario_cooldown_hours": _rule(
                     cooldown, "stockbot.scenario.scenario_queue:_COOLDOWN_HOURS_BY_STYLE",
                     "module_constant",
-                    "env SCENARIO_COOLDOWN_HOURS_DAY/SWING 로 재정의 가능(코드 기본값)",
+                    "env SCENARIO_COOLDOWN_HOURS_SWING 로 재정의 가능(코드 기본값)",
                 ),
                 "max_stop_pct": _rule(
                     stop_cap, "stockbot.risk.risk_engine:RiskParams", "dataclass_default",
-                    "env MAX_STOP_PCT_DAY/SWING 로 재정의 가능 · 초과 시 "
+                    "env MAX_STOP_PCT_SWING 로 재정의 가능 · 초과 시 "
                     f"{HardBlockCode.STOP_TOO_WIDE.name}",
                 ),
                 "min_rr": _rule(
                     min_rr, "stockbot.risk.risk_engine:RiskParams", "dataclass_default",
-                    f"env MIN_RR_DAY/SWING 로 재정의 가능 · 미달 시 {HardBlockCode.RR_TOO_LOW.name}",
+                    f"env MIN_RR_SWING 로 재정의 가능 · 미달 시 {HardBlockCode.RR_TOO_LOW.name}",
                 ),
                 "per_symbol_stop": _rule(
                     stop_required, "stockbot.risk.models:HardBlockCode", "enum_member",

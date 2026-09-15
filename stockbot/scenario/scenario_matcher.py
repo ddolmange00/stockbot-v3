@@ -18,8 +18,9 @@ from stockbot.shared.contracts.scenario_match import (
 )
 from stockbot.strategies.labels import derive_entry_strategy_v0
 from stockbot.strategies.strategy_spec import (
-    entry_style_label,
+    resolve_horizon,
     resolve_strategy,
+    resolve_strategy_id,
     select_primary_playbook,
 )
 from stockbot.structure.level_map import build_structures_below
@@ -54,7 +55,7 @@ def project_candidate_for_playbook(
     outcome = matches[0]
     leg1 = outcome.legs[0]
     leg2 = outcome.legs[1] if len(outcome.legs) > 1 else None
-    style = entry_style_label(outcome.strategy_id)
+    style = resolve_horizon(spec=resolve_strategy_id(outcome.strategy_id))
     original_primary = select_primary_playbook(item.allowed_playbooks, style=item.style)
     paired_levels = (
         {playbook: item.playbook_levels[playbook]}
@@ -74,6 +75,7 @@ def project_candidate_for_playbook(
         scenario_target=outcome.target,
         scenario_rr=outcome.rr,
         scenario_basis=outcome.basis,
+        scenario_stop_floor_source=outcome.stop_floor_source,
         scenario_gap_reason=None,
         scenario_template_id=outcome.template_id,
         ladder_leg1=leg1.entry_price,
@@ -219,6 +221,7 @@ def build_scenario_match_set(
             valid_until=expires_at,
             rejection_reason=rejection_reason,
             rejection_evidence=(f"thesis_type:{thesis_type}",) if rejection_reason else (),
+            stop_floor_source=plan.stop_floor_source if plan is not None else None,
         ))
     return ScenarioMatchSet(
         match_set_id=_stable_id(

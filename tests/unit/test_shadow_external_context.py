@@ -182,7 +182,7 @@ def test_ladder_plan_entry_keeps_both_loose_meta_and_the_stamp(tmp_path):
 
     assert book.consider_loose_plan_entry(
         _ladder_candidate(), _snap(price=72_600.0), now=_NOW, tranche_fraction=1.0 / 3.0,
-        atr=1_000.0, setup_playbook="INTRADAY_ORB", entry_meta=loose_meta,
+        atr=1_000.0, setup_playbook="SWING_BREAKOUT", entry_meta=loose_meta,
     )
 
     meta = _entry_meta(log_dir)

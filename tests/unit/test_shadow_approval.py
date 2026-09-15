@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -41,8 +40,8 @@ def _identity(**changes) -> ShadowScenarioIdentity:
         scan_run_id="scan-1",
         match_set_id="match-1",
         symbol="005930",
-        playbook="INTRADAY_ORB",
-        strategy_id="S01_orb",
+        playbook="SWING_BREAKOUT",
+        strategy_id="S04_swing_breakout",
         bar_revision="bars_aaaaaaaaaaaaaaaaaaaaaaaa",
         valid_until=VALID_UNTIL,
     )
@@ -213,7 +212,7 @@ def test_unknown_selection_source_is_fail_closed(tmp_path) -> None:
 
 
 def test_candidate_identity_is_derived_without_recreating_lineage() -> None:
-    identity = shadow_identity_for_candidate(_cand_with_lineage(), "INTRADAY_ORB")
+    identity = shadow_identity_for_candidate(_cand_with_lineage(), "SWING_BREAKOUT")
 
     assert identity == _identity()
 
@@ -324,7 +323,7 @@ def _seed_real_stores(tmp_path) -> None:
         match_set_id="match-1",
         scenario_id="scenario-1",
         scenario_revision="scenario.rev1",
-        playbook="INTRADAY_ORB",
+        playbook="SWING_BREAKOUT",
         bar_revision="bars_aaaaaaaaaaaaaaaaaaaaaaaa",
         valid_until=VALID_UNTIL,
         created_at=NOW.isoformat(),

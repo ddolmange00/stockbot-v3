@@ -6,6 +6,7 @@ thesis_classifier.derive_scenario(=기존 스캐너 경로)와 **모든** playbo
 """
 from __future__ import annotations
 
+import dataclasses
 import itertools
 
 import pytest
@@ -14,7 +15,6 @@ from stockbot.scenario.scenario_template import (
     TARGET_MEASURED_MOVE_CAPPED,
     TARGET_NEAREST,
     TARGET_OPPOSITE_BAND,
-    TARGET_SESSION,
     TARGET_TRAIL,
     resolve_scenario_template,
 )
@@ -33,15 +33,13 @@ from stockbot.scenario.trade_plan import (
 from stockbot.shared.contracts.candidate_schema import KeyLevels
 from stockbot.strategies.strategy_spec import resolve_strategy
 
-# 9 playbook (StrategySpec 레지스트리 전량 · _SCENARIO_GEOMETRY 키와 동일).
+# StrategySpec 레지스트리 전량(STR-3 후 스윙 7행 · _SCENARIO_GEOMETRY 키와 동일).
 _PLAYBOOKS = (
-    "INTRADAY_ORB",
-    "INTRADAY_VWAP_RECLAIM",
-    "INTRADAY_PULLBACK_RETEST",
     "SWING_PULLBACK_BUY",
     "SWING_BREAKOUT",
-    "INTRADAY_MOMENTUM_CHASE",
     "SWING_TREND_FOLLOW",
+    "VALUE_PULLBACK_BUY",
+    "WYCKOFF_SPRING",
     "EVENT_GAP_FILL",
     "EVENT_CONTINUATION",
 )
@@ -71,7 +69,7 @@ _KL_ABSENT = KeyLevels()  # 레벨 전무 → 진입 앵커 부재 → 전 시�
 def test_build_trade_plan_scanner_path_equals_derive_scenario(playbook, kl, atr):
     """스캐너 경로(prefer_stop_source=False)가 기존 derive_scenario 와 byte-identical(값·None 전부)."""
     plan = build_trade_plan(playbook, kl, None, atr)
-    entry, stop, target, rr, basis, gap = derive_scenario(playbook, kl, None, atr)
+    entry, stop, target, rr, basis, _fs, gap = derive_scenario(playbook, kl, None, atr)
     assert isinstance(plan, TradePlan)
     assert plan.entry_anchor == entry
     assert plan.plan_stop == stop
@@ -81,32 +79,11 @@ def test_build_trade_plan_scanner_path_equals_derive_scenario(playbook, kl, atr)
     assert plan.gap_reason == gap
 
 
-def test_scanner_scenario_stop_prefers_intraday_for_daytrade_daily_scale():
-    """F2②(표시 파리티): 단타(eod_flatten)xdaily-scale 후보의 표시 scenario_stop 이 executor
-    (resolve_stop_source_level)와 동일하게 진입 TF intraday_swing_low(daily 보다 타이트)를 반영."""
-    from stockbot.strategies.strategy_spec import resolve_stop_source_level, resolve_strategy
-
-    # S03d_pullback_day: PULLBACK · stop_source=support_zone_lo(daily-scale) · eod_flatten=True.
-    base = {"support": 30500.0, "support_zone_lo": 30000.0, "support_zone_hi": 31000.0,
-            "resistance": 34000.0}
-    kl_daily = KeyLevels(**base)                                  # intraday 부재
-    kl_intraday = KeyLevels(**base, intraday_swing_low=30600.0)   # 진입 TF 타이트 구조
-    atr = 400.0
-    plan_daily = build_trade_plan("INTRADAY_PULLBACK_RETEST", kl_daily, None, atr)
-    plan_intraday = build_trade_plan("INTRADAY_PULLBACK_RETEST", kl_intraday, None, atr)
-    assert plan_daily.plan_stop is not None and plan_intraday.plan_stop is not None
-    # intraday_swing_low(30600) > support_zone_lo(30000) → 롱 스탑 더 타이트(=더 높음).
-    assert plan_intraday.plan_stop > plan_daily.plan_stop
-    # executor 파리티: 표시 floor 소스 == resolve_stop_source_level(단타xdaily-scale=intraday).
-    spec = resolve_strategy("INTRADAY_PULLBACK_RETEST")
-    assert resolve_stop_source_level(spec, kl_intraday) == 30600.0
-    assert 0.0 < plan_intraday.plan_stop < plan_intraday.entry_anchor
-    # derive_scenario(스캐너 어댑터)도 동일 반영(단일 소스).
-    assert derive_scenario("INTRADAY_PULLBACK_RETEST", kl_intraday, None, atr)[1] == plan_intraday.plan_stop
-
-
-def test_scanner_scenario_stop_unchanged_for_swing_even_with_intraday():
-    """스윙(eod_flatten=False)은 진입 TF=일봉 → intraday override 미발동(byte-identical)."""
+# STR-3(2026-09-15): 단타xdaily-scale 후보에 ``intraday_swing_low`` 를 우선하던 S-U2 override
+# (및 그 파리티 테스트 3종)은 단타 셋업과 함께 삭제됐다 — ``resolve_stop_source_level`` 은 이제
+# 선언된 ``stop_source`` 하나만 읽는다.
+def test_scanner_scenario_stop_ignores_intraday_swing_low_for_swing_setups():
+    """스윙 셋업은 진입 TF 가 일봉 — ``intraday_swing_low`` 주입이 표시 stop 을 바꾸지 않는다."""
     base = {"support": 30500.0, "support_zone_lo": 30000.0, "support_zone_hi": 31000.0,
             "resistance": 34000.0}
     plan_with = build_trade_plan(
@@ -115,22 +92,12 @@ def test_scanner_scenario_stop_unchanged_for_swing_even_with_intraday():
     assert plan_with.plan_stop == plan_without.plan_stop
 
 
-def test_scanner_scenario_stop_unchanged_for_daytrade_non_daily_scale_source():
-    """단타라도 stop_source 가 진입 TF-native(orb_low)면 override 미발동(각 전략 논지 보존)."""
-    base = {"orb_high": 81000.0, "orb_low": 79000.0, "support": 74000.0, "support_zone_lo": 72000.0,
-            "support_zone_hi": 75000.0, "resistance": 80000.0, "prior_high": 88000.0}
-    plan_with = build_trade_plan(
-        "INTRADAY_ORB", KeyLevels(**base, intraday_swing_low=78000.0), None, 2000.0)
-    plan_without = build_trade_plan("INTRADAY_ORB", KeyLevels(**base), None, 2000.0)
-    assert plan_with.plan_stop == plan_without.plan_stop
-
-
 def test_build_trade_plan_with_paired_levels_equals_derive_scenario():
     """paired(playbook_levels) 우선 경로도 동등 — flat 보다 paired 레벨이 진입가를 이긴다."""
     flat = KeyLevels(resistance=80000.0, prior_high=90000.0)
     paired = KeyLevels(resistance=81000.0, prior_high=90000.0)
     plan = build_trade_plan("SWING_BREAKOUT", flat, paired, 2000.0)
-    entry, stop, target, rr, basis, gap = derive_scenario("SWING_BREAKOUT", flat, paired, 2000.0)
+    entry, stop, target, rr, basis, _fs, gap = derive_scenario("SWING_BREAKOUT", flat, paired, 2000.0)
     assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis, plan.gap_reason) == (
         entry, stop, target, rr, basis, gap,
     )
@@ -142,7 +109,7 @@ def test_build_trade_plan_pullback_zone_override_equals_derive_scenario():
     kl = KeyLevels(support=30500.0, support_zone_lo=30000.0, support_zone_hi=31000.0,
                    resistance=34000.0)
     plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 400.0)
-    entry, stop, target, rr, basis, gap = derive_scenario("SWING_PULLBACK_BUY", kl, None, 400.0)
+    entry, stop, target, rr, basis, _fs, gap = derive_scenario("SWING_PULLBACK_BUY", kl, None, 400.0)
     assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis, plan.gap_reason) == (
         entry, stop, target, rr, basis, gap,
     )
@@ -193,22 +160,24 @@ def test_unmapped_playbook_returns_all_none_plan():
 # ── 트레이더 경로: D0 구조 스톱 우선(prefer_stop_source=True) — 스캐너 값은 불변 ──────────────
 def test_scanner_and_trader_stop_both_use_strategy_stop_source():
     """owner 2026-07-15: 시나리오 stop 표시-실행 이원화 해소. 스캐너·트레이더 경로 **둘 다** 전략별
-    stop_source(S01_orb=orb_low)로 손절을 산출 → 동일(구: 스캐너만 support 폴백 → 이원화·R:R 왜곡).
+    stop_source(레지스트리 선언 레벨)로 손절을 산출 → 동일(구: 스캐너만 support 폴백 → 이원화·R:R 왜곡).
     naked 방지는 실행 stop 이 아니라 order_loop resolve_stop_source_level 이 별도 담당(scenario_stop 은
     watcher R:R chase 게이트 + 표시 소비 — safety-audit 확정)."""
-    spec = resolve_strategy("INTRADAY_ORB")
-    assert spec is not None and spec.stop_source == "orb_low"
-    kl = KeyLevels(orb_high=81000.0, orb_low=79000.0, support=74000.0, prior_high=90000.0)
+    spec = resolve_strategy("SWING_PULLBACK_BUY")
+    assert spec is not None and spec.stop_source == "support_zone_lo"
+    kl = KeyLevels(support=79500.0, support_zone_hi=79500.0, support_zone_lo=79000.0,
+                   resistance=90000.0, prior_high=90000.0)
     atr = 2000.0
 
-    scanner = build_trade_plan("INTRADAY_ORB", kl, None, atr, prefer_stop_source=False)
-    trader = build_trade_plan("INTRADAY_ORB", kl, None, atr, spec=spec, prefer_stop_source=True)
+    scanner = build_trade_plan("SWING_PULLBACK_BUY", kl, None, atr, prefer_stop_source=False)
+    trader = build_trade_plan(
+        "SWING_PULLBACK_BUY", kl, None, atr, spec=spec, prefer_stop_source=True)
 
     assert trader.entry_anchor == scanner.entry_anchor
     assert trader.target == scanner.target
     assert trader.basis == scanner.basis
-    # 두 경로 동일: orb_low(79000) - 0.4*2000 = 78200 (구 스캐너 support 폴백 73200 폐지).
-    assert scanner.plan_stop == trader.plan_stop == 78200.0
+    # 두 경로 동일(표시-실행 이원화 0).
+    assert scanner.plan_stop == trader.plan_stop
 
 
 def test_prefer_stop_source_falls_back_when_stop_source_level_absent():
@@ -543,13 +512,15 @@ def test_sl4_gap_reason_branch_table():
     p3 = build_trade_plan(None, _KL_RICH, None, 100.0, price=10000.0)
     assert p3.entry_anchor is not None and p3.basis == "structure_generic"
     # 케이스④ archetype 有 ∧ 진입 레벨 부재 ∧ generic 지지존 부재 → no_entry_level
-    #   (INTRADAY_ORB: orb_high 없는 빈 kl · 지지존도 없음)
+    #   (SWING_PULLBACK_BUY: support 없는 빈 kl · 지지존도 없음)
     assert (
-        build_trade_plan("INTRADAY_ORB", KeyLevels(), None, 100.0, price=10000.0).gap_reason
+        build_trade_plan("SWING_PULLBACK_BUY", KeyLevels(), None, 100.0, price=10000.0).gap_reason
         == "no_entry_level"
     )
     # 케이스④' archetype 有 ∧ 진입 레벨 부재 ∧ generic 지지존 有 → generic 강등 산출(상위 N 보장)
-    p4b = build_trade_plan("INTRADAY_ORB", _KL_RICH, None, 100.0, price=10000.0)
+    #   (SWING_PULLBACK_BUY 의 트리거 ``support`` 만 제거 — generic 존은 _KL_RICH 의 다른 레벨로 성립)
+    kl_no_trigger = dataclasses.replace(_KL_RICH, support=None)
+    p4b = build_trade_plan("SWING_PULLBACK_BUY", kl_no_trigger, None, 100.0, price=10000.0)
     assert p4b.entry_anchor is not None and p4b.basis == "structure_generic"
     # 케이스⑤ archetype 有 ∧ entry≤0(entry_raw<0.5 → nearest round 0.0) → degenerate_entry
     assert (
@@ -623,14 +594,11 @@ def test_sl4_entry_none_implies_gap_reason_invariant(playbook, kl, atr, price):
 # findings S-3(TP 단일공장)·A-7 해소. situation → target_policy override → _resolve_scenario_target 분기.
 # 계약 §5: situationx(위 저항 有/無/신고가)x(recent-leg 유효/퇴화) 분기표 전수 + trail/nearest 파리티.
 def test_resolve_target_policy_branch_table():
-    """원칙 H 단일표: session 은 템플릿 우선(scan-context) · impulse/mean_revert/trend_continuation 은
-    situation 지배 · 그 외 상황·미상은 template.target_policy 유지(byte-identical)."""
+    """원칙 H 단일표: impulse/mean_revert/trend_continuation 은 situation 지배 ·
+    그 외 상황·미상은 template.target_policy 유지(byte-identical)."""
     t_nearest = resolve_scenario_template(primary_playbook="SWING_PULLBACK_BUY")   # TARGET_NEAREST
     t_trail = resolve_scenario_template(primary_playbook="SWING_BREAKOUT")          # TARGET_TRAIL
-    t_session = resolve_scenario_template(scan_strategy="SCREENER_DAY_SCALP_VOLATILITY")  # SESSION
-    # session 우선(situation override 무시) — scalp 청산 정책 보존
-    assert resolve_target_policy(t_session, "impulse") == TARGET_SESSION
-    assert resolve_target_policy(t_session, "mean_revert") == TARGET_SESSION
+    # STR-3: session_close(단타 청산 목표) 정책과 그 템플릿은 삭제됐다 — 지평-구속 정책 0.
     # situation 지배(신규 정책 2종 + 러너 trail)
     assert resolve_target_policy(t_nearest, "impulse") == TARGET_MEASURED_MOVE_CAPPED
     assert resolve_target_policy(t_nearest, "mean_revert") == TARGET_OPPOSITE_BAND
@@ -692,13 +660,10 @@ def test_new_policies_reachable_via_finish_plan(policy, func):
 
 
 def test_situation_target_wiring_end_to_end():
-    """build_trade_plan 이 situation 을 target_policy 로 배선: S05 impulse=measured · S06 trend=trail ·
+    """build_trade_plan 이 situation 을 target_policy 로 배선: S06 trend=trail ·
     S09 mean_revert=opposite_band. 나머지 전략은 종전(trail/nearest) 유지."""
-    # S05 (INTRADAY_MOMENTUM_CHASE·impulse): entry=prior_high·위 저항 無 → measured-move cap 목표(≠None)
-    kl5 = KeyLevels(prior_high=10000.0, prior_low=9000.0, support=9500.0)
-    p5 = build_trade_plan("INTRADAY_MOMENTUM_CHASE", kl5, None, 100.0)
-    assert p5.entry_anchor == 10000.0
-    assert p5.target is not None and p5.target > p5.entry_anchor  # 순수 트레일 아님(measured-move)
+    # STR-3: impulse situation 을 쓰던 S05(SWING_BREAKOUT)는 삭제됐다 — 정책 자체의
+    # 라우팅은 위 dispatcher 테스트가 덮고, 여기선 남은 두 배선(S06 trail · S09 opposite_band)만 본다.
     # S06 (SWING_TREND_FOLLOW·trend_continuation): 러너 → trail(target None) = 자기충돌 해소
     kl6 = KeyLevels(support=9800.0, support_zone_lo=9600.0, support_zone_hi=10000.0, resistance=10500.0)
     p6 = build_trade_plan("SWING_TREND_FOLLOW", kl6, None, 100.0)
@@ -710,8 +675,8 @@ def test_situation_target_wiring_end_to_end():
 
 
 @pytest.mark.parametrize("playbook", [
-    "SWING_BREAKOUT", "INTRADAY_ORB", "EVENT_CONTINUATION",  # breakout_retest → trail 유지
-    "SWING_PULLBACK_BUY", "INTRADAY_PULLBACK_RETEST", "EVENT_GAP_FILL", "WYCKOFF_SPRING",  # nearest 유지
+    "SWING_BREAKOUT", "EVENT_CONTINUATION",                  # breakout_retest → trail 유지
+    "SWING_PULLBACK_BUY", "EVENT_GAP_FILL", "WYCKOFF_SPRING",  # nearest 유지
 ])
 def test_unchanged_strategies_target_policy_byte_identical(playbook):
     """S05/S06/S09 외 전략은 target_policy 가 종전 템플릿과 동일(byte-identical) — situation override 무적용."""

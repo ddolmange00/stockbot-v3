@@ -1,8 +1,12 @@
-"""P-RS 당일 구조 재판정 (단타/당일 축 · pure · trade-inert).
+"""P-RS 당일 구조 재판정 (장중 구조 축 · pure · trade-inert).
 
 완료 일봉 차트패턴(``pattern_reeval``)과 **분리**:
 - 이 모듈 = 장중 가용 구조(day_low/high · VWAP · ORB · 분봉 swing_low)
 - ``pattern_reeval`` = 스윙 홀딩용 완료 일봉 패턴
+
+STR-3(2026-09-15): 단타 폐기로 "DAY 스타일이면 장중 축" 라우팅(``is_day_style``)은 삭제됐다 —
+스윙 포지션은 일봉 패턴을 쓰고, 일봉 패턴이 없을 때만 이 장중 구조로 폴백한다
+(``rescenario.select_rescenario_snapshot``).
 
 현재 설계 계약 = ``flow_V2/manage/plan.md``의 Rescenario 절.
 발주/IO 0. 입력은 caller 가 이미 손에 쥔 스칼라(틱 스냅샷·진입 동결 ORB·분봉 산출물).
@@ -18,15 +22,8 @@ from stockbot.position.pattern_reeval import (
 )
 
 __all__ = [
-    "is_day_style",
     "reeval_intraday_structure",
 ]
-
-
-def is_day_style(style_at_entry: str | None) -> bool:
-    """단타/당일 축 여부. None/미상 = False(스윙·일봉 축 우선 라우팅)."""
-    st = (style_at_entry or "").strip().upper()
-    return st in ("DAY", "INTRADAY")
 
 
 def _pos(v: float | None) -> float | None:

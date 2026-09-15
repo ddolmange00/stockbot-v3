@@ -236,7 +236,7 @@ def test_multi_leg_anti_martingale_leg2_cap():
 def _view() -> CandidateItem:
     return CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
     )
@@ -245,7 +245,7 @@ def _view() -> CandidateItem:
 def test_rescale_for_scenario_leg1_favorable():
     rec = ScenarioRecord(
         symbol="005930",
-        playbook="INTRADAY_PULLBACK_RETEST",
+        playbook="SWING_PULLBACK_BUY",
         archetype=Archetype.PULLBACK,
         entry1=100.0,
         entry1_best=95.0,
@@ -266,7 +266,7 @@ def test_rescale_for_scenario_leg1_favorable():
 def test_rescale_for_scenario_leg2_anti_martingale_default():
     rec = ScenarioRecord(
         symbol="005930",
-        playbook="INTRADAY_PULLBACK_RETEST",
+        playbook="SWING_PULLBACK_BUY",
         archetype=Archetype.PULLBACK,
         entry1=100.0,
         entry2=95.0,

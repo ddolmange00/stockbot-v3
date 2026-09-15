@@ -295,12 +295,10 @@ def intraday_candidate_types(
         return ()
     if hits["gap_up"] and hits["above_prior_high"] and hits["gap_hold"]:
         types.append("GAP_FOLLOW")
-    if (
-        hits["momentum_from_open"]
-        and hits["projected_rvol"]
-        and hits["near_session_high"]
-    ):
-        types.append("INTRADAY_MOMENTUM")
+    # STR-3(2026-09-15): ``INTRADAY_MOMENTUM`` 타입과 그 시드(US-S04_VOLUME_SURGE)는 단타 폐기로
+    # 삭제됐다. ``momentum_from_open``/``projected_rvol``/``near_session_high`` 임계 히트는 계속
+    # 산출·원장에 적재되지만(관측·임계 재교정 원료 = ``intraday_threshold_hits``) 후보 유형을
+    # 부여하지 않는다.
     return tuple(types)
 
 

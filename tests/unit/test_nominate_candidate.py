@@ -48,14 +48,14 @@ def _candidate(*, price_stale: bool = False) -> dict:
             "candidate_id": "scan-1:005930",
             "scan_run_id": "scan-1",
             "symbol": "005930",
-            "evaluated_playbooks": ["INTRADAY_MOMENTUM_CHASE"],
+            "evaluated_playbooks": ["SWING_BREAKOUT"],
             "outcomes": [{
                 "scenario_id": "scenario-1",
                 "revision": "scenario.rev1",
                 "candidate_id": "scan-1:005930",
                 "scan_run_id": "scan-1",
                 "symbol": "005930",
-                "playbook": "INTRADAY_MOMENTUM_CHASE",
+                "playbook": "SWING_BREAKOUT",
                 "strategy_id": "strategy-1",
                 "strategy_revision": "strategy.rev1",
                 "template_id": "T01",
@@ -346,8 +346,8 @@ def test_intake_attaches_request_to_exact_queue_revision_then_marks_ready(tmp_pa
     raw_candidate = {
         "symbol": "005930", "rank": 1, "context_score": 80.0,
         "intraday_potential_score": 70.0, "swing_context_score": 60.0,
-        "candidate_types": ["INTRADAY_MOMENTUM"], "engine_family_scores": {},
-        "allowed_playbooks": ["INTRADAY_MOMENTUM_CHASE"], "key_levels": {},
+        "candidate_types": ["SWING_BREAKOUT"], "engine_family_scores": {},
+        "allowed_playbooks": ["SWING_BREAKOUT"], "key_levels": {},
         "activation_required": [], "risk_flags": [], "engine_votes": [],
     }
     item = parse_candidate_item(raw_candidate)

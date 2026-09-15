@@ -390,7 +390,7 @@ VALID_CANDIDATE_DOC: dict[str, Any] = {
             "context_score": 75.0,
             "intraday_potential_score": 70.0,
             "swing_context_score": 65.0,
-            "candidate_types": ["INTRADAY_MOMENTUM"],
+            "candidate_types": ["SWING_BREAKOUT"],
             "engine_family_scores": {
                 "liquidity": 80.0,
                 "volume": 75.0,
@@ -401,7 +401,7 @@ VALID_CANDIDATE_DOC: dict[str, Any] = {
                 "risk": 20.0,
                 "playbook": 65.0,
             },
-            "allowed_playbooks": ["INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM"],
+            "allowed_playbooks": ["SWING_BREAKOUT", "SWING_PULLBACK_BUY"],
             "key_levels": {
                 "prior_high": 100.0,
                 "prior_low": 95.0,

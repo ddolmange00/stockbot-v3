@@ -74,12 +74,12 @@ class TestDeriveScanStrategy:
         assert all_s == ("SWING_BREAKOUT",)
 
     def test_multiple_specialist_tags_ordered_by_playbook_order(self):
-        # VWAP reclaim(intraday) 은 PLAYBOOK_ORDER 상 SWING_BREAKOUT 보다 앞 → 결정론 primary.
+        # SWING_BREAKOUT 은 PLAYBOOK_ORDER 상 SWING_PULLBACK_BUY 보다 앞 → 결정론 primary.
         primary, all_s = derive_scan_strategy(
-            ["VCP_DETECTED", "INTRADAY_VWAP_RECLAIM"], ["SWING_BREAKOUT"]
+            ["VCP_DETECTED", "OVERSOLD_REVERSAL_DETECTED"], ["SWING_TREND"]
         )
-        assert primary == "INTRADAY_VWAP_RECLAIM"
-        assert all_s == ("INTRADAY_VWAP_RECLAIM", "SWING_BREAKOUT")
+        assert primary == "SWING_BREAKOUT"
+        assert all_s == ("SWING_BREAKOUT", "SWING_PULLBACK_BUY")
 
     def test_same_playbook_multiple_tags_dedup_once(self):
         # 두 태그가 같은 playbook(SWING_BREAKOUT)을 grant → tuple 에 1회만.
@@ -95,21 +95,21 @@ class TestDeriveScanStrategy:
         assert all_s == ("SWING_PULLBACK",)
 
     def test_candidate_type_fallback_when_no_cohort_or_specialist(self):
-        primary, all_s = derive_scan_strategy([], ["INTRADAY_ORB", "SWING_BREAKOUT"])
-        assert primary == "INTRADAY_ORB"  # [0]
-        assert all_s == ("INTRADAY_ORB",)
+        primary, all_s = derive_scan_strategy([], ["SWING_BREAKOUT", "SWING_BREAKOUT"])
+        assert primary == "SWING_BREAKOUT"  # [0]
+        assert all_s == ("SWING_BREAKOUT",)
 
     def test_empty_everything_is_none(self):
         assert derive_scan_strategy([], []) == (None, ())
 
     def test_deterministic_across_iteration_order(self):
         # set 입력 순서 무관 결정론(내부 sorted PLAYBOOK_ORDER 키).
-        a = derive_scan_strategy(["INTRADAY_VWAP_RECLAIM", "VCP_DETECTED"], ["SWING_TREND"])
-        b = derive_scan_strategy(["VCP_DETECTED", "INTRADAY_VWAP_RECLAIM"], ["SWING_TREND"])
+        a = derive_scan_strategy(["SWING_PULLBACK_BUY", "VCP_DETECTED"], ["SWING_TREND"])
+        b = derive_scan_strategy(["VCP_DETECTED", "SWING_PULLBACK_BUY"], ["SWING_TREND"])
         assert a == b
 
     def test_input_not_mutated(self):
-        votes = ["VCP_DETECTED", "INTRADAY_VWAP_RECLAIM"]
+        votes = ["VCP_DETECTED", "SWING_PULLBACK_BUY"]
         types = ["SWING_BREAKOUT"]
         votes_copy, types_copy = list(votes), list(types)
         derive_scan_strategy(votes, types)
@@ -123,20 +123,8 @@ class TestDeriveEntryStrategyV0:
     def test_breakout_archetype(self):
         assert derive_entry_strategy_v0(["SWING_BREAKOUT"]) == EntryStrategyLabel.BREAKOUT_WAIT.value
 
-    def test_reclaim_archetype(self):
-        assert (
-            derive_entry_strategy_v0(["INTRADAY_VWAP_RECLAIM"])
-            == EntryStrategyLabel.VWAP_RECLAIM_WAIT.value
-        )
-
     def test_pullback_archetype(self):
         assert derive_entry_strategy_v0(["SWING_PULLBACK_BUY"]) == EntryStrategyLabel.SUPPORT_WAIT.value
-
-    def test_retest_override(self):
-        assert (
-            derive_entry_strategy_v0(["INTRADAY_PULLBACK_RETEST"])
-            == EntryStrategyLabel.RETEST_WAIT.value
-        )
 
     def test_reversal_confirm_override(self):
         assert (
@@ -147,8 +135,8 @@ class TestDeriveEntryStrategyV0:
     def test_primary_is_first_playbook(self):
         # allowed_playbooks[0] = ranker canonical primary. override 우선.
         assert (
-            derive_entry_strategy_v0(["INTRADAY_PULLBACK_RETEST", "SWING_BREAKOUT"])
-            == EntryStrategyLabel.RETEST_WAIT.value
+            derive_entry_strategy_v0(["VALUE_PULLBACK_BUY", "SWING_BREAKOUT"])
+            == EntryStrategyLabel.REVERSAL_CONFIRM_WAIT.value
         )
 
     def test_empty_is_none(self):
@@ -275,12 +263,12 @@ def _vote(votes: list[str], allowed_playbooks: list[str]) -> SpecialistVote:
 
 class TestRankerLabelWiring:
     def test_vote_only_candidate_fills_candidate_type_fallback(self):
-        # cohort/specialist grant 태그·playbook 없음 → scan_strategy=candidate_types[0]("INTRADAY_MOMENTUM"·
+        # cohort/specialist grant 태그·playbook 없음 → scan_strategy=candidate_types[0]("SWING_BREAKOUT"·
         # _scored 고정). SL1b: 2차 라벨은 매트릭스가 candidate_type coarse 행으로도 resolve(종전 v0 는 None) —
-        # INTRADAY_MOMENTUM = 모멘텀 추격(BREAKOUT) → BREAKOUT_WAIT(scan-strategy 조건부·부여 0).
+        # SWING_BREAKOUT = 모멘텀 추격(BREAKOUT) → BREAKOUT_WAIT(scan-strategy 조건부·부여 0).
         [r] = rank([_scored("X", 70.0, [_vote(["STUB"], [])])])
-        assert r.scan_strategy == "INTRADAY_MOMENTUM"
-        assert r.scan_strategies == ("INTRADAY_MOMENTUM",)
+        assert r.scan_strategy == "SWING_BREAKOUT"
+        assert r.scan_strategies == ("SWING_BREAKOUT",)
         assert r.entry_strategy == EntryStrategyLabel.BREAKOUT_WAIT.value
         assert r.allowed_playbooks == []  # candidate_type fallback 은 부여 0(reconstruction 전용)
 

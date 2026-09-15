@@ -375,8 +375,8 @@ _SH_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
 _SH_FRESH = "2026-06-26T00:59:58+00:00"   # 2s 전
 _SH_STALE = "2026-06-26T00:55:00+00:00"   # 300s 전
 _SH_SYM = "005930"
-_SH_PB = "INTRADAY_ORB"
-_SH_STRAT = "S01_orb"
+_SH_PB = "SWING_BREAKOUT"
+_SH_STRAT = "S04_swing_breakout"
 _SH_STOP = 70000.0
 
 
@@ -403,10 +403,12 @@ def _sh_book(tmp_path, *, max_snapshot_age_sec: float | None = 120.0):
     )
     cand = CandidateItem(
         symbol=_SH_SYM, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=(_SH_PB,),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        # STR-3: 돌파 트리거는 S04 trigger_chain 2순위(prior_high). ``resistance`` 는 그 셋업의
+        # stop_source 라 값이 있으면 사이저가 구조 스톱으로 전환돼 스톱 기하가 갈린다.
+        key_levels=KeyLevels(prior_high=72000.0, support=70000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         market_cap_krw=5.0e11, style=None,
         scenario_entry=72000.0, scenario_stop=_SH_STOP, scenario_target=80000.0,

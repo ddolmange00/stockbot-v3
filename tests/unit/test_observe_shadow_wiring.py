@@ -94,14 +94,14 @@ class _FakeIndicators:
 
 # ============================================================ (A) _run_shadow_step
 def _cand(
-    symbol="000660", *, scenario_stop=70000.0, allowed=("INTRADAY_ORB",), activation_required=(),
+    symbol="000660", *, scenario_stop=70000.0, allowed=("SWING_BREAKOUT",), activation_required=(),
 ) -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=allowed,
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        key_levels=KeyLevels(prior_high=72000.0, support=70000.0),
         activation_required=activation_required, risk_flags=(), engine_votes=(),
         scenario_stop=scenario_stop,
     )
@@ -125,8 +125,7 @@ def _snap(symbol="000660", *, price=72000.0) -> PriceSnapshot:
 def _book(tmp_path) -> ShadowBook:
     # P0-4: 배선 로직 검증 — 손절폭 상한을 넓게(0.49) 열어 픽스처 wide-stop 이 게이트를 안 건드리게
     # (손절폭 게이트는 test_shadow_stop_width.py 별도).
-    return ShadowBook(tmp_path, run_id="counterfactual-x",
-                      max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+    return ShadowBook(tmp_path, run_id="counterfactual-x", max_stop_pct_swing=0.49)
 
 
 def test_step_enters_on_would_trigger(tmp_path):
@@ -317,37 +316,37 @@ def test_step_held_position_managed_when_candidate_dropped(tmp_path):
 def test_step_coexists_two_setups_via_setup_evals(tmp_path):
     """③-b: 후보 1개가 setup_evals(2차 setup)로 같은 종목 2 setup 동시 진입(공존)."""
     book = _book(tmp_path)
-    cand = _cand(allowed=("INTRADAY_ORB", "SWING_BREAKOUT"))
-    # primary=INTRADAY_ORB(S01_orb) + 2차 setup=SWING_BREAKOUT(S04_swing_breakout).
+    cand = _cand(allowed=("SWING_BREAKOUT", "EVENT_CONTINUATION"))
+    # primary=SWING_BREAKOUT(S04_swing_breakout) + 2차 setup=EVENT_CONTINUATION(S08_event_continuation).
     _run_shadow_step(
         book, [cand], {"000660": _ev()},
         {"000660": _snap(price=72000.0)}, _NOW,
-        setup_evals={"000660": [("SWING_BREAKOUT", _ev())]},
+        setup_evals={"000660": [("EVENT_CONTINUATION", _ev())]},
     )
-    assert make_position_key("000660", "S01_orb") in book.positions
     assert make_position_key("000660", "S04_swing_breakout") in book.positions
+    assert make_position_key("000660", "S08_event_continuation") in book.positions
     assert len(book.positions) == 2
 
 
 def test_step_both_coexisting_managed_v3_homework(tmp_path):
     """③-b V-3 숙제: 공존 2 포지션이 매 틱 **둘 다** 관리(첫 매치 누락 없음)."""
     book = _book(tmp_path)
-    # 한 candidate 의 primary(S01_orb) + 2차 setup(S04_swing_breakout) 공존. 진입 price 72000.
-    cand = _cand(scenario_stop=68000.0, allowed=("INTRADAY_ORB", "SWING_BREAKOUT"))
+    # 한 candidate 의 primary(S04_swing_breakout) + 2차 setup(S08_event_continuation) 공존. 진입 price 72000.
+    cand = _cand(scenario_stop=68000.0, allowed=("SWING_BREAKOUT", "EVENT_CONTINUATION"))
     _run_shadow_step(
         book, [cand], {"000660": _ev()},
         {"000660": _snap(price=72000.0)}, _NOW,
-        setup_evals={"000660": [("SWING_BREAKOUT", _ev())]},
+        setup_evals={"000660": [("EVENT_CONTINUATION", _ev())]},
     )
     # 두 setup 이 같은 candidate 를 공유하므로 stop 은 동일(scenario_stop 68000). 별개 스톱·독립 청산 검증은
     # test_shadow_multi_setup 이 커버 — 여기선 **둘 다 관리 평가됨(첫 매치 누락 0)**을 검증.
-    day_key = make_position_key("000660", "S01_orb")
-    swing_key = make_position_key("000660", "S04_swing_breakout")
-    assert day_key in book.positions and swing_key in book.positions
+    primary_key = make_position_key("000660", "S04_swing_breakout")
+    second_key = make_position_key("000660", "S08_event_continuation")
+    assert primary_key in book.positions and second_key in book.positions
     # 다음 패스: price 78000 HOLD·상승 → 두 포지션 모두 high_water 갱신(둘 다 관리됨 = 첫 매치 누락 없음).
     _run_shadow_step(book, [], {}, {"000660": _snap(price=78000.0)}, _NOW)
-    assert book.positions[day_key].position.high_water_price >= 78000.0
-    assert book.positions[swing_key].position.high_water_price >= 78000.0
+    assert book.positions[primary_key].position.high_water_price >= 78000.0
+    assert book.positions[second_key].position.high_water_price >= 78000.0
 
 
 class _NewsProvider:
@@ -368,7 +367,7 @@ def test_step_news_invalidation_exits_all_coexisting_setups_one_pass(tmp_path):
     결함 기전: news_monitor.check 는 심볼당 stateful interval-gate(_last_attempt) — key별 직접 호출은
     첫 호출이 앵커를 갱신해 같은 틱 2번째 호출이 None(no_data) → 첫 순회 setup 만 청산·공존 setup 은
     악재 종목을 다음 interval(기본 300s)까지 계속 보유. 수정 = 패스당 심볼당 1회 폴 + 캐시 공유
-    (_check_news_once). 검수관 재현 시나리오(000660 S01_orb+S04_swing_breakout + delisting) 그대로 박제."""
+    (_check_news_once). 검수관 재현 시나리오(000660 두 setup 공존 + delisting) 그대로 박제."""
     from stockbot.markets.kr.signals.dart_disclosure import (
         DisclosureRecord,
         assess_recent_disclosures,
@@ -376,16 +375,16 @@ def test_step_news_invalidation_exits_all_coexisting_setups_one_pass(tmp_path):
     from stockbot.position.news_invalidation import NewsDisclosureMonitor
 
     book = _book(tmp_path)
-    # 공존 확립: 000660 에 S01_orb(primary) + S04_swing_breakout(2차 setup).
-    cand = _cand(allowed=("INTRADAY_ORB", "SWING_BREAKOUT"))
+    # 공존 확립: 000660 에 S04_swing_breakout(primary) + S08_event_continuation(2차 setup).
+    cand = _cand(allowed=("SWING_BREAKOUT", "EVENT_CONTINUATION"))
     _run_shadow_step(
         book, [cand], {"000660": _ev()},
         {"000660": _snap(price=72000.0)}, _NOW,
-        setup_evals={"000660": [("SWING_BREAKOUT", _ev())]},
+        setup_evals={"000660": [("EVENT_CONTINUATION", _ev())]},
     )
-    day_key = make_position_key("000660", "S01_orb")
-    swing_key = make_position_key("000660", "S04_swing_breakout")
-    assert day_key in book.positions and swing_key in book.positions
+    primary_key = make_position_key("000660", "S04_swing_breakout")
+    second_key = make_position_key("000660", "S08_event_continuation")
+    assert primary_key in book.positions and second_key in book.positions
     # block-grade 악재(상장폐지) — 실 분류기 통과 fixture(분류 계약 드리프트 0)·실 monitor(interval-gate 실물).
     assessment = assess_recent_disclosures(
         [DisclosureRecord(report_nm="상장폐지 결정", rcept_dt="20260629")], as_of="20260629"
@@ -398,8 +397,8 @@ def test_step_news_invalidation_exits_all_coexisting_setups_one_pass(tmp_path):
     _run_shadow_step(
         book, [], {}, {"000660": _snap(price=72000.0)}, _NOW, news_monitor=monitor,
     )
-    assert day_key not in book.positions, "첫 순회 setup 청산(기존 거동)"
-    assert swing_key not in book.positions, "F-1: 공존 setup 도 같은 패스에 청산(interval-gate None 누락 회귀)"
+    assert primary_key not in book.positions, "첫 순회 setup 청산(기존 거동)"
+    assert second_key not in book.positions, "F-1: 공존 setup 도 같은 패스에 청산(interval-gate None 누락 회귀)"
     assert book.positions == {}
     # 폴 횟수 핀: 패스당 심볼당 정확 1회(추가 API 콜 0 — 캐시 공유가 재폴이 아님을 기계 증명).
     assert len(provider.calls) == 1
@@ -485,7 +484,7 @@ def test_observe_once_boots_counterfactual_and_enters(tmp_path):
         assert rt.mode is RunMode.COUNTERFACTUAL
         assert rt.run_id.startswith("counterfactual-")
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49)
         report = observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)
     # read-only report 정상(주문 0)
     assert report.orders_submitted == 0
@@ -496,7 +495,7 @@ def test_observe_once_boots_counterfactual_and_enters(tmp_path):
     types = {e["event_type"] for e in evs}
     assert {"ENTRY_SNAPSHOT", "FILL"} <= types
     snap_ev = next(e for e in evs if e["event_type"] == "ENTRY_SNAPSHOT")
-    assert snap_ev["payload"]["setup_archetype"] == "INTRADAY_ORB"  # D1 native stamp
+    assert snap_ev["payload"]["setup_archetype"] == "SWING_BREAKOUT"  # D1 native stamp
     # L1-3: 유동성 상한 스탬프가 저널까지 흐른다(생산자 observe → ShadowBook → ENTRY_SNAPSHOT).
     # 이 하네스의 지표 feed 는 완료봉 seam 이 없어 분모가 없다 — 그 사실이 계보로 남는 것이 계약이다
     # (스탬프 자체가 빠지면 세션 감사의 '주문 크기 유동성 상한' 항목이 근거 없이 통과한다).
@@ -540,8 +539,7 @@ def test_observe_once_stamps_the_official_adv_basis_when_the_ledger_has_it(tmp_p
             # per-date 원장이 그 세션 공식 체결대금을 갖고 있는 상태.
             official_turnover_lookup=lambda _symbol, _date: 2.0e8,
         )
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id,
-                          max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49)
         observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)
 
     snap_ev = next(
@@ -559,7 +557,7 @@ def test_observe_once_e2e_entry_then_exit_round_trip(tmp_path):
     rt, http = _runtime(tmp_path, price)
     with http:
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49)
         observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)  # 진입(72600)
         assert _has_pos(book, "000660")
         price[0] = _PRICE_LO  # 다음 패스 가격 69000 < stop 70000 → stop_hit 청산
@@ -590,8 +588,7 @@ def test_observe_once_runs_abstained_baseline_and_not_selected_with_independent_
     price = [_PRICE_HI]
     rt, http = _runtime(tmp_path, price)
     selected_book = ShadowBook(
-        rt.partition.log_dir, run_id=rt.run_id,
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+        rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49,
     )
     comparison: list[ShadowComparisonRuntime] = []
     for arm in ("DETERMINISTIC_BASELINE", "ELIGIBLE_NOT_SELECTED"):
@@ -599,8 +596,7 @@ def test_observe_once_runs_abstained_baseline_and_not_selected_with_independent_
         comparison.append(ShadowComparisonRuntime(
             arm=ShadowComparisonGate(state_root, arm=arm, claims_dir=arm_dir).arm,
             book=ShadowBook(
-                arm_dir, run_id=f"{rt.run_id}-{arm.lower()}",
-                max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+                arm_dir, run_id=f"{rt.run_id}-{arm.lower()}", max_stop_pct_swing=0.49,
             ),
             approval_gate=ShadowComparisonGate(state_root, arm=arm, claims_dir=arm_dir),
         ))
@@ -636,7 +632,6 @@ def test_observe_once_runs_abstained_baseline_and_not_selected_with_independent_
     restarted = ShadowBook(
         selected_book._book_path.parent,
         run_id=f"{rt.run_id}-restart",
-        max_stop_pct_day=0.49,
         max_stop_pct_swing=0.49,
     )
     assert restarted.has_symbol("005930")
@@ -650,7 +645,7 @@ def test_observe_once_notify_transition_emits_on_shadow_fill(tmp_path):
     seen: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49)
         observe_once(
             rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW,
             notify_transition=seen.append,
@@ -663,12 +658,12 @@ def test_observe_once_notify_transition_emits_on_shadow_fill(tmp_path):
 
 def test_observe_once_notify_transition_silent_on_calm_pass(tmp_path):
     """R7-D1: 포지션 변화 없는 calm 패스는 무발송(전이 즉시만 — order_loop calm=조용 정책 미러)."""
-    price = [_PRICE_LO]  # 69000 < orb_high 72000 → would_trigger False → 진입 없음
+    price = [_PRICE_LO]  # 69000 < 트리거 72000 → would_trigger False → 진입 없음
     rt, http = _runtime(tmp_path, price)
     seen: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49)
         observe_once(
             rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW,
             notify_transition=seen.append,
@@ -695,7 +690,7 @@ def test_observe_once_shadow_failure_does_not_kill_pass(tmp_path):
     rt, http = _runtime(tmp_path, price)
     with http:
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_swing=0.49)
 
         def _boom(*a, **k):
             raise RuntimeError("shadow blew up")
@@ -786,7 +781,7 @@ def test_shadow_enters_only_with_live_rvol(tmp_path):
     rt1, http1 = _runtime(tmp_path / "null", [_PRICE_HI])
     with http1:
         obs1 = build_observe_runtime(rt1)
-        book1 = ShadowBook(rt1.partition.log_dir, run_id=rt1.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        book1 = ShadowBook(rt1.partition.log_dir, run_id=rt1.run_id, max_stop_pct_swing=0.49)
         rep1 = observe_once(rt1, obs1, candidates=[cand], shadow_book=book1, now=_NOW)
     assert book1.positions == {}
     assert rep1.entry_evals["000660"].rvol_unavailable is True
@@ -794,7 +789,7 @@ def test_shadow_enters_only_with_live_rvol(tmp_path):
     rt2, http2 = _runtime(tmp_path / "live", [_PRICE_HI])
     with http2:
         obs2 = build_observe_runtime(rt2, indicators=_FakeIndicators(rvol=2.0))
-        book2 = ShadowBook(rt2.partition.log_dir, run_id=rt2.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
+        book2 = ShadowBook(rt2.partition.log_dir, run_id=rt2.run_id, max_stop_pct_swing=0.49)
         observe_once(rt2, obs2, candidates=[cand], shadow_book=book2, now=_NOW)
     assert _has_pos(book2, "000660")
 
@@ -910,8 +905,7 @@ def _sizer_book(tmp_path) -> ShadowBook:
     # dynamic_placement_enabled=False: 이 배선 테스트는 고정 zone 좌표(75000/72000) 체결을 핀한다 —
     # 동적 배치 배선은 test_shadow_ladder_placement.py 가 별도 커버.
     return ShadowBook(
-        tmp_path, run_id="counterfactual-x", sizing_params=SizingParams(), apply_slippage=False,
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49, dynamic_placement_enabled=False,
+        tmp_path, run_id="counterfactual-x", sizing_params=SizingParams(), apply_slippage=False, max_stop_pct_swing=0.49, dynamic_placement_enabled=False,
     )
 
 
@@ -919,9 +913,9 @@ def _pullback_cand(symbol="000660") -> CandidateItem:
     """zone 유효 눌림 후보(S03d) — _run_shadow_step 가 사다리 경로로 라우팅."""
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
         key_levels=KeyLevels(
             support=72000.0, support_zone_lo=72000.0, support_zone_hi=75000.0, resistance=90000.0,
         ),
@@ -988,7 +982,7 @@ def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
         obs = build_observe_runtime(rt)
         book = ShadowBook(
             rt.partition.log_dir, run_id=rt.run_id, sizing_params=SizingParams(),
-            apply_slippage=False, max_stop_pct_day=0.49, max_stop_pct_swing=0.49,  # P0-4 격리
+            apply_slippage=False, max_stop_pct_swing=0.49,  # P0-4 격리
         )
         # 000660 에 leg 미체결 사다리 생성(관측가 76000 은 leg1[75000] 위 → 미체결).
         assert book.consider_plan_entry(
@@ -1015,8 +1009,7 @@ def test_observe_once_force_polls_comparison_book_position(tmp_path):
         rt.partition.log_dir, "DETERMINISTIC_BASELINE",
     )
     book = ShadowBook(
-        arm_dir, run_id=f"{rt.run_id}-baseline",
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+        arm_dir, run_id=f"{rt.run_id}-baseline", max_stop_pct_swing=0.49,
     )
     book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW)
     comparison = ShadowComparisonRuntime(

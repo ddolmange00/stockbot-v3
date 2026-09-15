@@ -114,7 +114,7 @@ def _position_to_dict(p: Position) -> dict[str, object]:
         "target_at_entry": p.target_at_entry,
         # M-excursions: 보유 중 최저가(MAE 산출축). 구 파일(부재) = None 폴백(미추적·하위호환).
         "low_water_price": p.low_water_price,
-        # #20: 진입 스타일(DAY/SWING) — 승격 게이트. 구 파일 부재 = None(승격 fail-closed).
+        # 진입 시점 지평 태그(SWING/ACCUMULATE) — 보유 상한·패턴 재매핑 게이트. 구 파일 = None(미상).
         "style_at_entry": p.style_at_entry,
         # P-RS-day-b: 진입 ORB 동결. 구 파일 부재 = None.
         "orb_low": p.orb_low,
@@ -123,6 +123,8 @@ def _position_to_dict(p: Position) -> dict[str, object]:
         "originating_scenario_revision": p.originating_scenario_revision,
         "bar_revision": p.bar_revision,
         "journal_trade_id": p.journal_trade_id,
+        # STR-16: 진입 거래일(보유 상한 기준점). None 이면 그대로 None 으로 저장된다(미상 보존).
+        "entry_trading_date": p.entry_trading_date,
     }
 
 
@@ -162,6 +164,10 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
             ),
             style_at_entry=(
                 str(d["style_at_entry"]) if d.get("style_at_entry") is not None else None
+            ),
+            # STR-16: 구 파일 부재 = None(미상 — "오늘 진입"으로 강등하지 않는다·보유 상한 미발화).
+            entry_trading_date=(
+                str(d["entry_trading_date"]) if d.get("entry_trading_date") is not None else None
             ),
             orb_low=(float(d["orb_low"]) if d.get("orb_low") is not None else None),
             orb_high=(float(d["orb_high"]) if d.get("orb_high") is not None else None),

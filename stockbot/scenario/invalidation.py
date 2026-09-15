@@ -172,6 +172,58 @@ class InvalidationReport:
         )
 
 
+# ── STR-6(2026-09-15) 사건 기반 시나리오 판정 ────────────────────────────────────────────────────
+# 대표님 어휘: 시나리오는 매일 재평가돼 **YES(간다) / WATCH(자리 기다린다) / DISCARD(치운다)** 중
+# 하나다. 세 값의 근거는 전부 이미 있는 사실이고 여기서 새 임계를 만들지 않는다:
+#   DISCARD = ①논지 무효화 발화(구조 이탈·rvol 붕괴·악재 공시 → :data:`INVALIDATION_CONDITIONS`)
+#             ②TTL 만료(거래일 5일·STR-16) ③등급 C 강등  — ``STRATEGY.md`` §4 워치리스트 만료 3사유
+#   YES     = 논지 유효 ∧ 자리 도달(큐 상태가 TRIGGERED 이상 = 발주 후보/진입 진행)
+#   WATCH   = 논지 유효 ∧ 자리 미도달 → 워치리스트 잔존
+# **SKIPPED(평가 불가)는 DISCARD 가 아니다** — 데이터 부재로 시나리오를 지우면 그 종목은 생산자
+# 장애가 나는 날마다 조용히 사라진다(원칙 D).
+class ScenarioVerdict(StrEnum):
+    """시나리오 1건의 일일 재평가 판정(3값)."""
+
+    YES = "YES"          # 자리 도달 — 진입 후보(발주 권위는 risk·decider 소관)
+    WATCH = "WATCH"      # 논지 유효·자리 미도달 — 워치리스트 잔존
+    DISCARD = "DISCARD"  # 논지 무효 또는 TTL 또는 등급 C 강등 — 목록에서 치움
+
+
+#: DISCARD 사유 어휘(영속·집계용). 무효화 발화는 **발화 토큰 이름 그대로**를 사유로 쓴다.
+VERDICT_REASON_TTL = "ttl_expired"
+VERDICT_REASON_GRADE_C = "grade_demoted_c"
+VERDICT_REASON_ZONE_REACHED = "zone_reached"
+VERDICT_REASON_AWAITING_ZONE = "awaiting_zone"
+
+
+def decide_scenario_verdict(
+    report: InvalidationReport | None,
+    *,
+    reached_zone: bool,
+    expired: bool,
+    grade: str | None = None,
+) -> tuple[ScenarioVerdict, str]:
+    """(무효화 리포트 + 도달 여부 + TTL + 등급) → ``(verdict, reason)`` (순수·결정론).
+
+    우선순위(원칙 H — 계산 전 열거): 무효화 > TTL > 등급 C > 도달 > 대기. 무효화가 TTL 보다 앞인
+    이유 = 사후 집계에서 "왜 사라졌나"를 물을 때 **논지가 깨진 것**과 **시간이 다 된 것**은 전혀
+    다른 사건이고, 둘이 겹칠 때 더 많은 정보를 담은 쪽이 사유로 남아야 한다.
+
+    ``report=None``(평가 미수행)은 "무효 아님"이 아니라 **무효화 축 미판정**이다 — 그 경우 이 함수는
+    TTL·등급·도달만 본다(평가 안 한 것을 통과로 바꾸지 않는다; 호출부가 그 사실을 안다).
+    ``grade`` None = 등급 미상 → 등급 사유 미적용(C 로 날조하지 않는다).
+    """
+    if report is not None and report.invalidated:
+        return ScenarioVerdict.DISCARD, report.fired[0]
+    if expired:
+        return ScenarioVerdict.DISCARD, VERDICT_REASON_TTL
+    if grade is not None and grade.strip().upper() == "C":
+        return ScenarioVerdict.DISCARD, VERDICT_REASON_GRADE_C
+    if reached_zone:
+        return ScenarioVerdict.YES, VERDICT_REASON_ZONE_REACHED
+    return ScenarioVerdict.WATCH, VERDICT_REASON_AWAITING_ZONE
+
+
 def _finite_pos(x: float | None) -> float | None:
     """유한 양수면 그 값, 아니면 None(레벨/가격은 양수만 의미 있음)."""
     if x is None or isinstance(x, bool):

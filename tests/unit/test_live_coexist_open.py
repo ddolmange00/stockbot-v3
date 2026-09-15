@@ -10,7 +10,7 @@
   ⓓ dedup: 같은 (symbol, strategy) 재진입 거부·종목 cap.
   ⓔ SELL sidecar 복합키 귀속: 각 setup 청산이 정확한 setup 포지션만 줄임.
   ⓕ 뉴스 F-1: 공존 + 악재 → 한 틱에 두 setup 모두 청산(패스당 심볼 1회 폴 캐시).
-  ⓖ EOD: day+swing 공존 시 day(eod_flatten)만 15:19 청산·swing 무접촉.
+  ⓖ EOD: STR-3(단타 폐기) 이후 마감 시각만으로 청산되는 setup 은 없다(두 setup 모두 무접촉).
   ⓗ 크래시 매트릭스: setup A 보유 + setup B in-flight 재시작 귀속·이중매수 0.
 """
 from __future__ import annotations
@@ -64,10 +64,13 @@ _EQUITY = 10_000_000.0
 _FRI_MIDDAY = datetime(2026, 5, 29, 5, 0, tzinfo=UTC)  # Fri 14:00 KST — continuous session
 _FRI_EOD = datetime(2026, 5, 29, 6, 20, tzinfo=UTC)    # Fri 15:20 KST — after EOD cutoff (15:19)
 
-_DAY_PB = "INTRADAY_ORB"
-_SWING_PB = "SWING_BREAKOUT"
-_DAY_STRAT = "S01_orb"
-_SWING_STRAT = "S04_swing_breakout"
+# STR-3(2026-09-15): 단타 셋업 폐기 후 "한 심볼 두 setup 공존" 축은 스윙 7행 안에서 잡는다 —
+# primary(PLAYBOOK_ORDER 앞) = SWING_BREAKOUT(S04) · 2차 = EVENT_CONTINUATION(S08). 둘 다
+# BREAKOUT 아키타입이라 trigger_chain(resistance/prior_high)이 같아 픽스처 하나로 둘 다 발화한다.
+_PRIMARY_PB = "SWING_BREAKOUT"
+_SECOND_PB = "EVENT_CONTINUATION"
+_PRIMARY_STRAT = "S04_swing_breakout"
+_SECOND_STRAT = "S08_event_continuation"
 
 
 
@@ -174,11 +177,11 @@ def _coexist_candidate(symbol: str = SYM) -> CandidateItem:
     scenario_target/stop 은 두 setup 의 chase R:R(X-2)·최소 R:R(T-3)를 통과하게 넉넉히."""
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=(_DAY_PB, _SWING_PB),
-        key_levels=KeyLevels(orb_high=72000.0, orb_low=71000.0, resistance=72200.0,
-                             support=70000.0, prior_high=72200.0),
+        allowed_playbooks=(_PRIMARY_PB, _SECOND_PB),
+        key_levels=KeyLevels(resistance=72200.0, support=70000.0, prior_high=72200.0,
+                             catalyst_age_sec=60.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         scenario_entry=72200.0, scenario_stop=68000.0, scenario_target=90000.0,
     )
@@ -200,46 +203,45 @@ def test_eligible_setups_shared_enumeration_matches_observe():
     from stockbot.strategies.strategy_spec import eligible_setup_playbooks
     assert _eligible_setup_playbooks is eligible_setup_playbooks
     out = eligible_setup_playbooks(_coexist_candidate())
-    assert out == [_DAY_PB, _SWING_PB]  # PLAYBOOK_ORDER canonical(INTRADAY_ORB 앞)
+    assert out == [_PRIMARY_PB, _SECOND_PB]  # PLAYBOOK_ORDER canonical(SWING_BREAKOUT 앞)
 
 
 # ------------------------------------------------------------------ ⓒ 공존 진입(다른 setup)
 def test_second_setup_enters_when_first_already_held(tmp_path):
-    """setup A(S04) 보유(체결 완료·working 없음) + 후보 순회 → setup A(S04)는 dedup skip·setup B(S01)는
-    공존 진입. 두 setup 별개 (symbol, strategy) 복합키 포지션."""
+    """setup A(S04·primary) 보유(체결 완료·working 없음) + 후보 순회 → A 는 dedup skip·
+    setup B(S08)는 공존 진입. 두 setup 별개 (symbol, strategy) 복합키 포지션."""
     runtime, rt, _ = _rt(tmp_path, holdings_box={"rows": [_balance_row(SYM, 10, 72600.0)]})
-    managed = {make_position_key(SYM, _SWING_STRAT): _pos(strategy_id=_SWING_STRAT)}
+    managed = {make_position_key(SYM, _PRIMARY_STRAT): _pos(strategy_id=_PRIMARY_STRAT)}
     report = order_tick(
         runtime, rt, managed, candidates=[_coexist_candidate()],
         account_equity=_EQUITY, now=_FRI_MIDDAY,
     )
-    # setup B(S01_orb·primary·PLAYBOOK_ORDER 앞)가 공존 진입(1 실주문)·S04 는 이미 보유라 dedup skip.
+    # setup B(S08)가 공존 진입(1 실주문)·S04 는 이미 보유라 dedup skip.
     assert report.orders_submitted == 1
     assert SYM in report.submissions and report.submissions[SYM].submitted is True
     # 보유 중이던 S04 무접촉.
-    assert managed[make_position_key(SYM, _SWING_STRAT)].strategy_id == _SWING_STRAT
+    assert managed[make_position_key(SYM, _PRIMARY_STRAT)].strategy_id == _PRIMARY_STRAT
 
 
 def test_same_setup_reentry_blocked_coexist(tmp_path):
-    """같은 (symbol, strategy) 재진입 거부 — 후보 primary(S01) 가 이미 보유면 그 setup skip(2차 setup 만 진입)."""
+    """같은 (symbol, strategy) 재진입 거부 — 2차 setup(S08)이 이미 보유면 그 setup skip(primary 만 진입)."""
     runtime, rt, _ = _rt(tmp_path, holdings_box={"rows": [_balance_row(SYM, 10, 72600.0)]})
-    managed = {make_position_key(SYM, _DAY_STRAT): _pos(strategy_id=_DAY_STRAT)}
+    managed = {make_position_key(SYM, _SECOND_STRAT): _pos(strategy_id=_SECOND_STRAT)}
     report = order_tick(
         runtime, rt, managed, candidates=[_coexist_candidate()],
         account_equity=_EQUITY, now=_FRI_MIDDAY,
     )
-    # S01(primary) 이미 보유 → skip. S04(2차) 는 공존 진입(1 실주문).
+    # S08(2차) 이미 보유 → skip. S04(primary) 는 공존 진입(1 실주문).
     assert report.orders_submitted == 1
-    # 재진입한 실주문의 strategy 는 S04(S01 아님).
     sidecars = [sc for sc in rt.sidecar.all_sidecars() if sc.side is Side.BUY]
     assert len(sidecars) == 1
-    assert sidecars[0].decision.strategy_id == _SWING_STRAT
+    assert sidecars[0].decision.strategy_id == _PRIMARY_STRAT
 
 
 # ------------------------------------------------------------------ ⓑ 직렬화(심볼당 in-flight 1)
 def test_serialization_only_one_order_per_symbol_per_tick(tmp_path):
     """공존 개방 첫 진입 틱(둘 다 미보유): 두 setup 모두 would_trigger 이나 직렬화(symbol working 게이트)로
-    첫 setup(S01·primary)만 제출·두 번째(S04)는 심볼 in-flight 로 대기(다음 틱). orders_submitted==1."""
+    첫 setup(S04·primary)만 제출·두 번째(S08)는 심볼 in-flight 로 대기(다음 틱). orders_submitted==1."""
     runtime, rt, _ = _rt(tmp_path)
     ledger = LoopLedger()
     report = order_tick(
@@ -247,35 +249,34 @@ def test_serialization_only_one_order_per_symbol_per_tick(tmp_path):
         account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
     )
     assert report.orders_submitted == 1  # 직렬화 — 심볼당 1주문
-    # 제출된 실주문 = primary(S01_orb·PLAYBOOK_ORDER 앞).
+    # 제출된 실주문 = primary(S04_swing_breakout·PLAYBOOK_ORDER 앞).
     buys = [sc for sc in rt.sidecar.all_sidecars() if sc.side is Side.BUY]
     assert len(buys) == 1
-    assert buys[0].decision.strategy_id == _DAY_STRAT
-    # open_buys 에도 S01 복합키만(S04 는 심볼 in-flight 직렬화로 대기).
-    assert make_position_key(SYM, _DAY_STRAT) in ledger.open_buys
-    assert make_position_key(SYM, _SWING_STRAT) not in ledger.open_buys
+    assert buys[0].decision.strategy_id == _PRIMARY_STRAT
+    # open_buys 에도 S04 복합키만(S08 은 심볼 in-flight 직렬화로 대기).
+    assert make_position_key(SYM, _PRIMARY_STRAT) in ledger.open_buys
+    assert make_position_key(SYM, _SECOND_STRAT) not in ledger.open_buys
 
 
 # ------------------------------------------------------------------ ⓖ EOD per-setup 격리
-def test_eod_flattens_day_setup_only(tmp_path):
-    """day setup(S01·eod_flatten)만 15:19 강제청산·swing setup(S04) 무접촉(복합키 per-position 격리)."""
+def test_no_session_forced_flat_after_str3(tmp_path):
+    """STR-3(단타 폐기): 15:19 EOD 강제청산 경로가 삭제됐다 — 어떤 setup 도 마감 시각만으로 청산되지
+    않는다. 당일 청산은 스윙 관리 3경우(무효화·목표·본절)뿐이다(`STRATEGY.md` §7-1)."""
     runtime, rt, _ = _rt(
         tmp_path, holdings_box={"rows": [_balance_row(SYM, 20, 72600.0)]},
     )
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     managed = {
-        day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10),
-        swing_key: _pos(strategy_id=_SWING_STRAT, qty_open=10),
+        day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10),
+        swing_key: _pos(strategy_id=_PRIMARY_STRAT, qty_open=10),
     }
     report = order_tick(
         runtime, rt, managed, candidates=[], account_equity=_EQUITY, now=_FRI_EOD,
     )
-    # day setup 만 EOD SELL 제출(1건)·swing 은 무접촉.
-    assert report.exits_submitted == 1
-    assert report.exit_submissions[SYM].reason == "session_forced_flat"
-    # swing 은 여전히 managed(복합키 유지).
-    assert swing_key in managed
+    assert report.exits_submitted == 0
+    assert all(r.reason != "session_forced_flat" for r in report.exit_submissions.values())
+    assert day_key in managed and swing_key in managed
 
 
 # ------------------------------------------------------------------ ⓒ 독립 스톱(한쪽 무접촉)
@@ -283,11 +284,11 @@ def test_one_setup_stop_hit_leaves_other_untouched(tmp_path):
     """공존 두 setup 이 서로 다른 stop: day stop(72500) hit·swing stop(69000) 미hit. 관측가 72000 →
     day 만 합성스톱 FULL_EXIT SELL·swing 은 무접촉(복합키 per-position 독립 관리·shadow ③-b 미러)."""
     runtime, rt, _ = _rt(tmp_path, holdings_box={"rows": [_balance_row(SYM, 20, 72600.0)]})
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     managed = {
-        day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10, entry=73000.0, stop=72500.0),
-        swing_key: _pos(strategy_id=_SWING_STRAT, qty_open=10, entry=73000.0, stop=69000.0),
+        day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10, entry=73000.0, stop=72500.0),
+        swing_key: _pos(strategy_id=_PRIMARY_STRAT, qty_open=10, entry=73000.0, stop=69000.0),
     }
     ledger = LoopLedger()
     snap = PriceSnapshot(symbol=SYM, ts_iso=NOW, price=72000.0)  # day stop hit·swing 안 hit
@@ -308,11 +309,11 @@ def test_one_setup_stop_hit_leaves_other_untouched(tmp_path):
 def test_exit_fill_attributes_to_sidecar_position_key(tmp_path):
     """_apply_exit_fills 가 sidecar.position_key 로 정확한 setup 포지션만 줄인다(1:1 resolver 아님)."""
     runtime, rt, _ = _rt(tmp_path, holdings_box={"rows": [_balance_row(SYM, 20, 72600.0)]})
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     managed = {
-        day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10),
-        swing_key: _pos(strategy_id=_SWING_STRAT, qty_open=10),
+        day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10),
+        swing_key: _pos(strategy_id=_PRIMARY_STRAT, qty_open=10),
     }
     ledger = LoopLedger()
     # swing setup 의 SELL 을 등록(sidecar.position_key = swing 복합키). FILLED 10주.
@@ -362,11 +363,11 @@ def test_news_invalidation_flattens_both_coexisting_setups(tmp_path):
     """공존 + block-grade 악재 → 한 틱에 두 setup 모두 청산(패스당 심볼 1회 폴 캐시·red→green).
     캐시 없으면 interval-gate 로 2번째 setup 이 None 을 받아 청산 누락(F-1)."""
     runtime, rt, _ = _rt(tmp_path, holdings_box={"rows": [_balance_row(SYM, 20, 72600.0)]})
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     managed = {
-        day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10),
-        swing_key: _pos(strategy_id=_SWING_STRAT, qty_open=10),
+        day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10),
+        swing_key: _pos(strategy_id=_PRIMARY_STRAT, qty_open=10),
     }
     ledger = LoopLedger()
     snap = PriceSnapshot(symbol=SYM, ts_iso=NOW, price=72600.0)
@@ -390,31 +391,31 @@ def test_news_invalidation_flattens_both_coexisting_setups(tmp_path):
 # ------------------------------------------------------------------ ⓗ 크래시 매트릭스(rehydrate)
 def test_rehydrate_readopts_all_setups_when_balance_matches_sum(tmp_path):
     """setup A 보유 + setup B 보유(공존): balance == Σ(복합키 qty_open)면 전 setup re_adopt(정확 귀속)."""
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     state = RuntimeState(
         positions={
-            day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10),
-            swing_key: _pos(strategy_id=_SWING_STRAT, qty_open=15),
+            day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10),
+            swing_key: _pos(strategy_id=_PRIMARY_STRAT, qty_open=15),
         },
         declared_external=frozenset(),
     )
     holdings = (Holding(symbol=SYM, qty=25, avg_price=72600.0, current_price=72600.0),)  # 10 + 15 == balance
     plan = build_rehydrate_plan(state, holdings)
     assert not plan.requires_halt
-    assert {p.strategy_id for p in plan.re_adopt} == {_DAY_STRAT, _SWING_STRAT}
+    assert {p.strategy_id for p in plan.re_adopt} == {_SECOND_STRAT, _PRIMARY_STRAT}
     assert not plan.clamp_and_block and not plan.surplus_block
 
 
 def test_rehydrate_multi_setup_deficit_goes_to_clamp(tmp_path):
     """공존 deficit(bq < Σ·intent 무관): clamp_and_block(심볼) — boot 이 순서 클램프 배분으로 durable
     setup 스톱을 보존 재입양·부족분만 절삭·심볼 차단(F-1 R4)."""
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     state = RuntimeState(
         positions={
-            day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10),
-            swing_key: _pos(strategy_id=_SWING_STRAT, qty_open=15),
+            day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10),
+            swing_key: _pos(strategy_id=_PRIMARY_STRAT, qty_open=15),
         },
         declared_external=frozenset(),
     )
@@ -428,19 +429,19 @@ def test_rehydrate_multi_setup_deficit_goes_to_clamp(tmp_path):
 def test_rehydrate_multi_setup_surplus_readopts_durable_and_blocks_remainder(tmp_path):
     """공존 surplus(bq > Σ·unbuilt intent 없음): durable 전 setup 은 re_adopt(스톱 보존이 본질)·
     unexplained 잔여만 surplus_block(심볼 차단·naked 표면 — F-1 R3 n>=2)."""
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     state = RuntimeState(
         positions={
-            day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10),
-            swing_key: _pos(strategy_id=_SWING_STRAT, qty_open=15),
+            day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10),
+            swing_key: _pos(strategy_id=_PRIMARY_STRAT, qty_open=15),
         },
         declared_external=frozenset(),
     )
     holdings = (Holding(symbol=SYM, qty=30, avg_price=72600.0, current_price=72600.0),)  # 30 > 25 (+5 잔여)
     plan = build_rehydrate_plan(state, holdings)
     assert not plan.requires_halt
-    assert {p.strategy_id for p in plan.re_adopt} == {_DAY_STRAT, _SWING_STRAT}  # 스톱 보존
+    assert {p.strategy_id for p in plan.re_adopt} == {_SECOND_STRAT, _PRIMARY_STRAT}  # 스톱 보존
     assert plan.surplus_block == ((SYM, 30),)  # 잔여 unexplained → 차단·naked 표면
     assert not plan.clamp_and_block
 
@@ -449,7 +450,7 @@ def _swing_intent(qty: int = 15, *, stop: float = 68000.0) -> OpenBuyIntent:
     return OpenBuyIntent(
         order_id="buy-swing-1", symbol=SYM, qty=qty, stop_loss=stop,
         run_id="r", created_at_utc="2026-05-29T06:00:00+00:00",
-        commit_price=72200.0, strategy_id=_SWING_STRAT,
+        commit_price=72200.0, strategy_id=_PRIMARY_STRAT,
     )
 
 
@@ -457,17 +458,17 @@ def test_rehydrate_recovers_second_setup_buy_fill(tmp_path):
     """F-1 크래시-윈도우(검수 probe): A(10) durable + B BUY 체결 후 빌드 前 크래시(open_buy durable) →
     bq=25 > Σ10 이나 잔여(15)=B intent 의 체결분 → **A re_adopt(스톱 재무장 필수) + B recover_buy_fill**.
     구버그: 심볼 전체 surplus_block → A 합성스톱 미재무장 + B recover 미도달."""
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     state = RuntimeState(
-        positions={day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10)},
+        positions={day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10)},
         declared_external=frozenset(),
         open_buys={swing_key: _swing_intent(15)},
     )
     holdings = (Holding(symbol=SYM, qty=25, avg_price=72200.0, current_price=72200.0),)
     plan = build_rehydrate_plan(state, holdings)
     assert not plan.requires_halt
-    assert [p.strategy_id for p in plan.re_adopt] == [_DAY_STRAT]  # A 정확 re_adopt(스톱 보존)
+    assert [p.strategy_id for p in plan.re_adopt] == [_SECOND_STRAT]  # A 정확 re_adopt(스톱 보존)
     assert plan.recover_buy_fill == (SYM,)                          # B = 크래시-윈도우 체결 회복
     assert not plan.surplus_block and not plan.clamp_and_block      # 차단 0(전량 귀속)
 
@@ -482,10 +483,10 @@ def test_boot_recovers_second_setup_and_rearms_first_stop(tmp_path):
     """F-1 boot E2E(검수 probe 재현): A(10·stop 71000) durable + B intent(15·stop 68000) 체결 후 크래시 →
     boot managed = A(스톱 그대로 재무장) + B(잔여 15주·intent 스톱으로 회복)·차단 0·이중매수 벡터 0."""
     _runtime, rt, _ = _rt(tmp_path)
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     state = RuntimeState(
-        positions={day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10)},  # entry 72600·stop 71000
+        positions={day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10)},  # entry 72600·stop 71000
         declared_external=frozenset(),
         open_buys={swing_key: _swing_intent(15)},
     )
@@ -509,10 +510,10 @@ def test_boot_partial_second_setup_fill_recovers_remainder(tmp_path):
     """F-1 부분체결 재시작: B intent(15) 중 8주만 크래시-윈도우 체결(bq=18) → A re_adopt + B 잔여 8주만
     회복(intent qty 15 아님 — phantom 7주 과관리 차단)."""
     _runtime, rt, _ = _rt(tmp_path)
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     state = RuntimeState(
-        positions={day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10)},
+        positions={day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10)},
         declared_external=frozenset(),
         open_buys={swing_key: _swing_intent(15)},
     )
@@ -530,12 +531,12 @@ def test_boot_multi_setup_deficit_clamp_allocation(tmp_path):
     """F-1 R4 boot: A(10)+B(15) durable·bq=20(deficit 5) → 순서 클램프 배분(A=10·B=10) 재입양 —
     보유 전량 스톱 보존 + 부족분만 절삭·심볼 차단(fail-safe)."""
     _runtime, rt, _ = _rt(tmp_path)
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     state = RuntimeState(
         positions={
-            day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10),
-            swing_key: _pos(strategy_id=_SWING_STRAT, qty_open=15),
+            day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10),
+            swing_key: _pos(strategy_id=_PRIMARY_STRAT, qty_open=15),
         },
         declared_external=frozenset(),
     )
@@ -554,9 +555,9 @@ def _coexist_candidate_low(symbol: str = SYM) -> CandidateItem:
     """price 72000 틱용 후보(orb_high/resistance 를 관측가 아래로) — 두 setup IMMEDIATE·chase R:R 통과."""
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=(_DAY_PB, _SWING_PB),
+        allowed_playbooks=(_PRIMARY_PB, _SECOND_PB),
         key_levels=KeyLevels(orb_high=71500.0, orb_low=70500.0, resistance=71800.0,
                              support=70000.0, prior_high=71800.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
@@ -571,14 +572,14 @@ def test_cross_phase_serialization_exactly_one_order(tmp_path):
     runtime, rt, box = _rt(
         tmp_path, holdings_box={"rows": [_balance_row(SYM, 42, 73500.0)]}, price=72000.0,
     )
-    _pyr_key = make_position_key(SYM, _SWING_STRAT)
+    _pyr_key = make_position_key(SYM, _PRIMARY_STRAT)
     _lad_strat = "s0d_swing_pullback"
     _lad_key = make_position_key(SYM, _lad_strat)
     managed = {
         _pyr_key: Position(
             run_id="r", symbol=SYM, entry_price=75000.0, initial_stop=71200.0,
             per_share_risk=3800.0, qty_initial=21, qty_open=21, current_stop=71200.0,
-            high_water_price=75000.0, state=PositionState.INITIAL_RISK, strategy_id=_SWING_STRAT,
+            high_water_price=75000.0, state=PositionState.INITIAL_RISK, strategy_id=_PRIMARY_STRAT,
         ),
         _lad_key: Position(
             run_id="r", symbol=SYM, entry_price=75000.0, initial_stop=71200.0,
@@ -600,7 +601,7 @@ def test_cross_phase_serialization_exactly_one_order(tmp_path):
     pyr = _tick_pyramid_add(
         runtime, rt,
         pyramid_adds={SYM: PyramidAddIntent(symbol=SYM, add_qty=5, price=72000.0,
-                                            strategy_id=_SWING_STRAT)},
+                                            strategy_id=_PRIMARY_STRAT)},
         managed=managed, holdings=holdings, external=frozenset(), blocked=frozenset(),
         snapshots=snapshots, ledger=ledger, kill_switch_active=False, session_open=True,
         daily_loss_breached_flag=False, dd_breached=False, account_equity=_EQUITY,
@@ -631,7 +632,8 @@ def test_cross_phase_serialization_exactly_one_order(tmp_path):
         session_open=True, trading_disarmed=False, managed=managed,
         working_order_symbols=frozenset(), holdings=holdings, ledger=ledger,
         account_equity=_EQUITY, mtm_daily_pnl_pct=0.0, data_quality_status="OK",
-        trading_date="2026-05-29", cumulative_drawdown_pct=0.0, equity_stale=False,
+        trading_date="2026-05-29", cumulative_drawdown_pct=0.0,
+        cumulative_drawdown_measurable=True, equity_stale=False,
         alert=None, ordered_symbols=ordered,
     )
     assert not any(r.submitted for r in entry.submissions.values())  # entry BUY 0
@@ -648,8 +650,8 @@ def test_protect_sell_blocks_same_tick_entry(tmp_path):
     )
     # setup A(S04) 보유 — stop 72500 > price 72000 → 이번 틱 합성스톱 FULL_EXIT.
     managed = {
-        make_position_key(SYM, _SWING_STRAT): _pos(
-            strategy_id=_SWING_STRAT, qty_open=10, entry=73000.0, stop=72500.0,
+        make_position_key(SYM, _PRIMARY_STRAT): _pos(
+            strategy_id=_PRIMARY_STRAT, qty_open=10, entry=73000.0, stop=72500.0,
         ),
     }
     report = order_tick(
@@ -671,11 +673,11 @@ def test_coexist_deferred_escalation_survives_row_overwrite(tmp_path, caplog):
     runtime, rt, _ = _rt(
         tmp_path, holdings_box={"rows": [_balance_row(SYM, 20, 73000.0)]}, price=72000.0,
     )
-    day_key = make_position_key(SYM, _DAY_STRAT)
-    swing_key = make_position_key(SYM, _SWING_STRAT)
+    day_key = make_position_key(SYM, _SECOND_STRAT)
+    swing_key = make_position_key(SYM, _PRIMARY_STRAT)
     managed = {
-        day_key: _pos(strategy_id=_DAY_STRAT, qty_open=10, entry=73000.0, stop=72500.0),
-        swing_key: _pos(strategy_id=_SWING_STRAT, qty_open=10, entry=73000.0, stop=72500.0),
+        day_key: _pos(strategy_id=_SECOND_STRAT, qty_open=10, entry=73000.0, stop=72500.0),
+        swing_key: _pos(strategy_id=_PRIMARY_STRAT, qty_open=10, entry=73000.0, stop=72500.0),
     }
     ledger = LoopLedger()
     snap = PriceSnapshot(symbol=SYM, ts_iso=NOW, price=72000.0)

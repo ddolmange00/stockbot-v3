@@ -259,12 +259,12 @@ _SAMPLE: dict = {
         {
             "symbol": "NVDA", "rank": 1, "context_score": 82.5,
             "intraday_potential_score": 78.0, "swing_context_score": 60.0,
-            "candidate_types": ["INTRADAY_ORB"],
+            "candidate_types": ["SWING_BREAKOUT"],
             "engine_family_scores": {
                 "liquidity": 90.0, "volume": 85.0, "trend": 70.0, "level": 75.0,
                 "event": 40.0, "regime": 65.0, "risk": 20.0, "playbook": 80.0,
             },
-            "allowed_playbooks": ["INTRADAY_ORB"],
+            "allowed_playbooks": ["SWING_BREAKOUT"],
             "key_levels": {"prior_high": 128.4, "support": 121.0, "resistance": 130.0},
             "activation_required": ["rvol_confirm"],
             "risk_flags": [], "engine_votes": [],

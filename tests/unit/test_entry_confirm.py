@@ -299,7 +299,7 @@ def test_params_reject_non_positive_or_non_finite(kwargs):
 def test_breakout_family_membership():
     # X-1 은 이 집합의 candidate_type 에만 적용
     assert "SWING_BREAKOUT" in BREAKOUT_FAMILY_TYPES
-    assert "INTRADAY_ORB" in BREAKOUT_FAMILY_TYPES
+    assert "SWING_BREAKOUT" in BREAKOUT_FAMILY_TYPES
     assert "SWING_PULLBACK" not in BREAKOUT_FAMILY_TYPES
 
 

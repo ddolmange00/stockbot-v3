@@ -916,6 +916,26 @@ def test_intraday_provider_threads_tag_to_candidate(tmp_path: Path):
     assert "INTRADAY_ORB_BREAKOUT" in votes
 
 
+# STR-3(2026-09-15): 이 관통 테스트들의 시나리오 생산자였던 단타 셋업(분봉 ORB·모멘텀 추격)이
+# 삭제됐다 — 스캔 경로가 실제로 큐를 채우려면 **스윙 셋업**을 내는 일봉 히스토리가 필요하다.
+# 아래 히스토리(40일 하락 후 반등봉)는 패턴 엔진이 SWING_BREAKOUT 을 emit 하는 최소 형상이다.
+def _swing_history() -> tuple[DailyBar, ...]:
+    bars: list[DailyBar] = []
+    px = 12_000.0
+    for i in range(40):
+        px *= 0.99
+        bars.append(DailyBar(
+            f"202604{(i % 28) + 1:02d}", px * 1.005, px * 1.01, px * 0.99, px, 900_000,
+        ))
+    bars.append(DailyBar("20260529", 9900, 10100, 9800, 10000, 1_500_000))
+    return tuple(bars)
+
+
+class _SwingHistory:
+    def get_daily_history(self, _symbol, _trading_date, *, lookback_days=None):
+        return _swing_history()
+
+
 def test_scan_path_stamps_scenario_plan_sizing(tmp_path: Path):
     """실제 scan funnel→writer→intake→queue 경로가 계획 수량/리스크를 스탬프한다."""
     from stockbot.scenario.scenario_queue import ScenarioQueueStore
@@ -923,18 +943,16 @@ def test_scan_path_stamps_scenario_plan_sizing(tmp_path: Path):
     queue = ScenarioQueueStore(tmp_path / "state" / "scenario_queue.json")
     run_scan(
         FakeProvider({"005930": _bar("005930")}),
-        "KR", "INTRADAY", TDATE, tmp_path / "candidates",
-        now_iso=NOW_ISO,
+        "KR", "PREMARKET", TDATE, tmp_path / "candidates",
+        now_iso=NOW_ISO, scan_profile="premarket_daily",
         scenario_queue=queue,
-        intraday_provider=_FakeIntradayProvider({"005930": _orb_minute_bars()}),
+        daily_history_provider=_SwingHistory(),
         risk_budget_krw=100_000.0,
         account_equity=20_000_000.0,
     )
 
     records = queue.records_watching()
-    assert {record.playbook for record in records} == {
-        "INTRADAY_ORB", "INTRADAY_MOMENTUM_CHASE"
-    }
+    assert {record.playbook for record in records} == {"SWING_BREAKOUT"}
     assert all(record.plan_qty_leg1 is not None and record.plan_qty_leg1 >= 1 for record in records)
     assert all(record.plan_qty_leg2 is not None and record.plan_qty_leg2 >= 1 for record in records)
     assert all(
@@ -951,17 +969,17 @@ def test_scan_path_reports_risk_budget_infeasible(tmp_path: Path, caplog):
     with caplog.at_level("INFO"):
         run_scan(
             FakeProvider({"005930": _bar("005930")}),
-            "KR", "INTRADAY", TDATE, tmp_path / "candidates",
-            now_iso=NOW_ISO,
+            "KR", "PREMARKET", TDATE, tmp_path / "candidates",
+            now_iso=NOW_ISO, scan_profile="premarket_daily",
             scenario_queue=queue,
-            intraday_provider=_FakeIntradayProvider({"005930": _orb_minute_bars()}),
+            daily_history_provider=_SwingHistory(),
             risk_budget_krw=1.0,
             account_equity=100.0,
         )
 
     summary = next(r for r in caplog.records if r.msg == "scenario_intake_summary")
-    assert summary.scenario_attempts == 2
-    assert summary.skipped_by_reason == {"risk_budget_infeasible": 2}
+    assert summary.scenario_attempts == 1
+    assert summary.skipped_by_reason == {"risk_budget_infeasible": 1}
     assert queue.records_watching() == []
 
 
@@ -971,22 +989,24 @@ def test_plan_projection_does_not_change_entry_sizer_result(tmp_path: Path):
     from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams
 
     sizer = RiskSizer(SizingParams())
-    before = sizer.size_long(entry_price=10_100.0, atr=200.0, account_equity=20_000_000.0)
     queue = ScenarioQueueStore(tmp_path / "state" / "scenario_queue.json")
     run_scan(
         FakeProvider({"005930": _bar("005930")}),
-        "KR", "INTRADAY", TDATE, tmp_path / "candidates",
-        now_iso=NOW_ISO,
+        "KR", "PREMARKET", TDATE, tmp_path / "candidates",
+        now_iso=NOW_ISO, scan_profile="premarket_daily",
         scenario_queue=queue,
-        intraday_provider=_FakeIntradayProvider({"005930": _orb_minute_bars()}),
+        daily_history_provider=_SwingHistory(),
         risk_budget_krw=100_000.0,
         account_equity=20_000_000.0,
     )
     record = next(
-        record for record in queue.records_watching() if record.playbook == "INTRADAY_ORB"
+        record for record in queue.records_watching() if record.playbook == "SWING_BREAKOUT"
     )
     entry_candidate = record.to_candidate_view()
     assert not hasattr(entry_candidate, "plan_qty_leg1")
+    before = sizer.size_long(
+        entry_price=record.entry1, atr=200.0, account_equity=20_000_000.0,
+    )
     after = sizer.size_long(
         entry_price=entry_candidate.scenario_entry,
         atr=200.0,
@@ -2226,7 +2246,7 @@ def test_approach_facts_coverage_counter():
     def _item(af: ApproachFacts) -> CandidateItem:
         return CandidateItem(
             symbol="X", rank=1, context_score=50.0, intraday_potential_score=50.0,
-            swing_context_score=50.0, candidate_types=("INTRADAY_ORB",),
+            swing_context_score=50.0, candidate_types=("SWING_BREAKOUT",),
             engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
             key_levels=KeyLevels(), activation_required=(), risk_flags=(),
             engine_votes=(), approach_facts=af,
@@ -2260,7 +2280,7 @@ def _basis_item(basis):
     )
     return CandidateItem(
         symbol="X", rank=1, context_score=50.0, intraday_potential_score=50.0,
-        swing_context_score=50.0, candidate_types=("INTRADAY_ORB",),
+        swing_context_score=50.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(),
         engine_votes=(), scenario_basis=basis,

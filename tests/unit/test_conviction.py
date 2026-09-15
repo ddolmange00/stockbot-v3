@@ -19,13 +19,13 @@ from ._shadow_keys import _pos
 
 def _cand(
     *,
-    playbook: str = "INTRADAY_ORB",
+    playbook: str = "SWING_BREAKOUT",
     support_zone_count: int | None = None,
     engine_votes: tuple = (),
 ) -> CandidateItem:
     return CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=(playbook,),
         key_levels=KeyLevels(
@@ -102,53 +102,6 @@ def test_extension_axis():
     assert _grade(entry_price=73200.0, trigger_level=72000.0).inputs["extension"] == 0
     assert _grade(entry_price=72500.0, trigger_level=None).inputs["extension"] == 0
     assert _grade(entry_price=72500.0, trigger_level=0.0).inputs["extension"] == 0
-
-
-def test_context_multipliers_regime_and_vol():
-    # P3: 레짐은 grade 축이 아니라 컨텍스트 연속 배수 한 곳(이중계상 금지). BREAKOUT: bear 0.6 /
-    # sideways 0.8 / bull 1.0. R4(2026-07-19): PULLBACK/RECLAIM 도 완만 감쇠(bear 0.8·sideways 0.9
-    # — 구 1.0 폐기·감쇠만 = 순수 위험 감소). playbook 미상 = 1.0 유지.
-    from stockbot.entry.conviction import ContextMultParams, context_multipliers
-
-    b = _grade(rvol_band="rvol_confirmed")  # B급(1.0x)
-    ctx = context_multipliers(
-        b, playbook="INTRADAY_ORB", kospi_regime_state="bear",
-        realized_vol_annual_pct=None,
-    )
-    assert ctx.regime_mult == 0.6 and ctx.vol_mult == 1.0
-    assert ctx.final_multiplier == 0.6
-    assert context_multipliers(
-        b, playbook="INTRADAY_ORB", kospi_regime_state="sideways", realized_vol_annual_pct=None,
-    ).regime_mult == 0.8
-    # R4: 비-BREAKOUT 완만 감쇠(bear 0.8·sideways 0.9)·미상 playbook = 1.0(정직 중립).
-    assert context_multipliers(
-        b, playbook="SWING_PULLBACK_BUY", kospi_regime_state="bear", realized_vol_annual_pct=None,
-    ).regime_mult == 0.8
-    assert context_multipliers(
-        b, playbook="SWING_PULLBACK_BUY", kospi_regime_state="sideways", realized_vol_annual_pct=None,
-    ).regime_mult == 0.9
-    assert context_multipliers(
-        b, playbook=None, kospi_regime_state="bear", realized_vol_annual_pct=None,
-    ).regime_mult == 1.0
-    # vol-targeting: target 12% / realized 24% = 0.5(하한 클램프) · 6% = 2.0→상한 1.5
-    assert context_multipliers(
-        b, playbook=None, kospi_regime_state=None, realized_vol_annual_pct=24.0,
-    ).vol_mult == 0.5
-    assert context_multipliers(
-        b, playbook=None, kospi_regime_state=None, realized_vol_annual_pct=6.0,
-    ).vol_mult == 1.5
-    # 체인 클램프: A급 1.5 x vol 1.5 x regime 1.0 = 2.25 → 2.0 캡
-    a = _grade(_cand(support_zone_count=2, engine_votes=("STOCK_TREND_UPTREND",)),
-               rvol_band="rvol_confirmed")
-    assert a.grade == "A"
-    capped = context_multipliers(
-        a, playbook="SWING_PULLBACK_BUY", kospi_regime_state=None, realized_vol_annual_pct=6.0,
-    )
-    assert capped.final_multiplier == 2.0
-    # params 검증: 레짐 감쇠 하한 0.5(소프트 전용 — 하드 게이트化 금지)
-    import pytest as _pt
-    with _pt.raises(ValueError):
-        ContextMultParams(regime_mult_bear_breakout=0.3)
 
 
 # ----------------------------------------------------------------- 등급 경계·배수
@@ -252,16 +205,16 @@ def test_grade_cohort_axis_composite_key():
         return ClosedTrade(entry=entry, status=TradeStatus.CLOSED, outcome=outcome)
 
     trades = [
-        _trade("INTRADAY_ORB", "A", 2.0, 0), _trade("INTRADAY_ORB", "A", 1.0, 1),
-        _trade("INTRADAY_ORB", "C", -0.5, 2), _trade("INTRADAY_ORB", None, 9.9, 3),
+        _trade("SWING_BREAKOUT", "A", 2.0, 0), _trade("SWING_BREAKOUT", "A", 1.0, 1),
+        _trade("SWING_BREAKOUT", "C", -0.5, 2), _trade("SWING_BREAKOUT", None, 9.9, 3),
     ]
     by_grade = {s.setup_archetype: s for s in build_cohort_stats(trades, shrinkage_k=0.0, by_grade=True)}
-    assert by_grade["INTRADAY_ORB|grade=A"].n == 2
-    assert by_grade["INTRADAY_ORB|grade=C"].n == 1
-    assert "INTRADAY_ORB|grade=None" not in by_grade  # 등급 미스탬프 = grade 축 제외(부재 날조 금지)
+    assert by_grade["SWING_BREAKOUT|grade=A"].n == 2
+    assert by_grade["SWING_BREAKOUT|grade=C"].n == 1
+    assert "SWING_BREAKOUT|grade=None" not in by_grade  # 등급 미스탬프 = grade 축 제외(부재 날조 금지)
     # 기본 축은 불변(등급 무관 4건 전부)
     base = {s.setup_archetype: s for s in build_cohort_stats(trades, shrinkage_k=0.0)}
-    assert base["INTRADAY_ORB"].n == 4
+    assert base["SWING_BREAKOUT"].n == 4
 
 
 # ----------------------------------------------------------------- deep-review r1 보강 테스트
@@ -290,27 +243,11 @@ def test_realized_vol_computation():
     assert 20.0 < reg2.realized_vol_annual_pct < 45.0
 
 
-def test_chain_clamp_floor_branch():
-    from stockbot.entry.conviction import context_multipliers
-
-    c = _grade()  # C급 0.5x
-    # 0.5 x vol 0.5 x bear-breakout 0.6 = 0.15 → floor 0.25 클램프
-    floored = context_multipliers(
-        c, playbook="INTRADAY_ORB", kospi_regime_state="bear", realized_vol_annual_pct=24.0,
-    )
-    assert floored.final_multiplier == 0.25
-
-
-def test_sideways_regime_floor_enforced():
-    from stockbot.entry.conviction import ContextMultParams
-
-    with pytest.raises(ValueError):
-        ContextMultParams(regime_mult_sideways_breakout=0.3)
-
-
 def test_env_loader_key_names():
     # env 키 오타 = 조용한 기본값 → 키 철자 자체를 핀(로더가 실제로 읽는 키).
-    from stockbot.entry.conviction import load_context_mult_params, load_conviction_params
+    # STR-3/STR-14: 사이징 곱수 env 는 ``risk_sizer.load_size_mult_params`` 가 소유한다.
+    from stockbot.entry.conviction import load_conviction_params
+    from stockbot.shared.quant.risk_sizer import load_size_mult_params
 
     class _S:
         def __init__(self, d):
@@ -327,7 +264,7 @@ def test_env_loader_key_names():
         "CONVICTION_EXT_BONUS_MAX_PCT": 0.8, "CONVICTION_EXT_PENALTY_MIN_PCT": 3.0,
     }))
     assert (cp.grade_a_min, cp.risk_mult_a, cp.confluence_min_count) == (2, 1.2, 3)
-    xp = load_context_mult_params(_S({
+    xp = load_size_mult_params(_S({
         "VOL_TARGET_ANNUAL_PCT": 10.0, "VOL_MULT_LO": 0.6, "VOL_MULT_HI": 1.4,
         "REGIME_MULT_BEAR_BREAKOUT": 0.7, "REGIME_MULT_SIDEWAYS_BREAKOUT": 0.9,
         "SIZING_MULT_CLAMP_LO": 0.3, "SIZING_MULT_CLAMP_HI": 1.8,
@@ -382,9 +319,9 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
     now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(orb_high=72000.0, orb_low=70000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
         market_cap_krw=5.0e11,
@@ -410,41 +347,6 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
     assert snap_ev["payload"]["feature_snapshot"]["stop_basis"] == "structure"
 
 
-# ----------------------------------------------------------------- I5 과열도(RSI) 사이징 배수
-def test_overheat_mult_rsi():
-    from stockbot.entry.conviction import context_multipliers
-    b = _grade(rvol_band="rvol_confirmed")  # B급 1.0x
-
-    def _oh(rsi):
-        return context_multipliers(
-            b, playbook=None, kospi_regime_state=None, realized_vol_annual_pct=None, rsi_14=rsi,
-        ).overheat_mult
-
-    assert _oh(None) == 1.0            # 부재=중립
-    assert _oh(65.0) == 1.0            # start(70) 미만=중립
-    assert _oh(70.0) == 1.0            # 경계=중립
-    assert _oh(85.0) == pytest.approx(0.6)   # full=floor
-    assert _oh(95.0) == pytest.approx(0.6)   # full 초과=floor(클램프)
-    # 중간(77.5 = start~full 중앙) = 1.0 - 0.5*(1-0.6) = 0.8
-    assert _oh(77.5) == pytest.approx(0.8)
-
-
-def test_overheat_mult_folds_into_final():
-    from stockbot.entry.conviction import context_multipliers
-    a = _grade(_cand(support_zone_count=2,
-                     engine_votes=("STOCK_TREND_UPTREND", "SECTOR_LEADING")))  # A급 1.5x
-    # 과매수(RSI 85) → overheat 0.6 → final = clamp(1.5*1*1*0.6)=0.9(과열 진입 축소)
-    m = context_multipliers(a, playbook=None, kospi_regime_state=None,
-                            realized_vol_annual_pct=None, rsi_14=85.0)
-    assert m.overheat_mult == pytest.approx(0.6)
-    assert m.final_multiplier == pytest.approx(0.9)
-
-
-def test_overheat_params_validation():
-    from stockbot.entry.conviction import ContextMultParams
-    with pytest.raises(ValueError):
-        ContextMultParams(rsi_overheat_start=85.0, rsi_overheat_full=70.0)  # start >= full
-    with pytest.raises(ValueError):
-        ContextMultParams(overheat_mult_floor=0.0)   # 0 = 차단
-    with pytest.raises(ValueError):
-        ContextMultParams(overheat_mult_floor=1.5)   # >1 = 과열이 확대(모순)
+# I5 과열도(RSI)·레짐·vol-targeting 사이징 배수는 STR-14 로 ``shared/quant/risk_sizer.
+# final_size_multiplier`` 단일 함수가 소유한다 — 그 축의 계약 테스트는
+# ``tests/unit/test_s3a_sizing_and_holding_limit.py`` 가 갖는다(여기 있던 4종은 그리로 이관).

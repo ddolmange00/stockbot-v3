@@ -6641,7 +6641,7 @@ var RP_VOL_KO={calm:'저변동', normal:'보통', elevated:'고변동', panic:'�
 var RP_SLEEVE_KO={DAY:'단타', SWING:'스윙', CORE:'장투(코어)', CASH:'현금', UNKNOWN:'슬리브 미상'};
 // 규율 행 이름(표시 전용). 값·출처는 전부 payload 소유이며 화면은 임계를 적어 넣지 않는다.
 var RP_RULE_KO={
-  eod_flatten:'장마감 강제청산', scenario_ttl_hours:'트리거 대기(시간)',
+  scenario_ttl_trading_days:'트리거 대기(거래일)',
   scenario_cooldown_hours:'재무장 쿨다운(시간)', max_stop_pct:'최대 손절폭(비율)',
   min_rr:'최소 손익비(R:R)', per_symbol_stop:'종목별 하드 스탑',
   review_horizon_days:'재평가 기한(일)', planned_exit_actions:'계획 청산 행동'
@@ -10736,7 +10736,8 @@ function usScreenCard(){
 // US 청산 사유·티어 — 이 레인이 실제로 emit 하는 값만 통역한다(없는 사유를 지어내지 않는다).
 var US_EXIT_KO={
   TAKE_PROFIT:'목표·TP 도달', PROTECTIVE_STOP_HIT:'보호 스톱', BREAKEVEN_STOP_HIT:'본전 스톱',
-  TRAILING_STOP_HIT:'트레일 스톱', TIME_STOP:'시간 손절', DATA_STALE_FORCED_EXIT:'데이터 낡음 강제청산'
+  TRAILING_STOP_HIT:'트레일 스톱', TIME_STOP:'시간 손절', HOLDING_LIMIT:'보유 상한(거래일) 만료',
+  DATA_STALE_FORCED_EXIT:'데이터 낡음 강제청산'
 };
 var US_EXIT_TIER_KO={
   TP1:'TP1 부분익절에서 종결', TP2:'TP2 부분익절에서 종결',

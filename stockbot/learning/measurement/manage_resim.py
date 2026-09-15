@@ -245,20 +245,6 @@ def resim_campaign(
                     ),
                 )
                 continue
-            if action is PositionAction.PROMOTE_TO_SWING:
-                pos = replace(
-                    pos,
-                    current_stop=res.new_stop_loss,
-                    high_water_price=res.new_high_water,
-                    state=res.new_state,
-                    style_at_entry=res.new_style or "SWING",
-                    strategy_id=(
-                        res.new_strategy_id
-                        if res.new_strategy_id is not None
-                        else pos.strategy_id
-                    ),
-                )
-                continue
 
             # HOLD / TRAIL: 무체결. high_water 래칫 + stop 상향(raise-only) + state 전이만 반영.
             pos = replace(

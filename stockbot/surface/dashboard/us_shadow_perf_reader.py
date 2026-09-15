@@ -137,7 +137,7 @@ _STRATEGY_REVISION_KEY = "strategy_revision"
 _SLEEVE_ATTRIBUTION_NOTE = (
     "슬리브 귀속 = EntrySnapshot.strategy_id(진입 시점 동결)를 US 시드 선언(stockbot/shared/strategy/"
     "us_catalog.py::seed_sleeve)에 대조한 값이다. 보유 중 값이 바뀔 여지가 없다 — 미장에는 국장의 "
-    "보유 중 전략 승격(PROMOTE_TO_SWING) 경로 자체가 없다(us_shadow_book 상태축 = initial_risk/"
+    "보유 중 전략 승격 경로 자체가 없다(us_shadow_book 상태축 = initial_risk/"
     "tp1_locked/runner). 미등록 strategy_id 는 SWING 으로 추정하지 않고 UNKNOWN 으로 남긴다."
 )
 
@@ -217,9 +217,9 @@ _CORE_R_BLANK_REASON = (
 )
 
 _US_PROMOTED_AXIS_ABSENT_REASON = (
-    "미장에는 보유 중 전략 승격 축이 없다(us_trade 전역에 PROMOTE_TO_SWING·MANAGE_DECISION 생산자 "
-    "0건 — us_shadow_runner 의 'promoted' 는 관심종목 등록 승격이라 다른 축이다). 0 은 '승격이 "
-    "없었다'는 관측이므로 쓰지 않고, 축 부재는 None 으로 표기한다."
+    "보유 중 전략 승격(단타→스윙) 축은 STR-3(2026-09-15 단타 폐기)으로 저장소 전역에서 삭제됐다 "
+    "— 어휘·생산자·관리 판정이 모두 없다(us_shadow_runner 의 'promoted' 는 관심종목 등록 승격이라 "
+    "다른 축이다). 0 은 '승격이 없었다'는 관측이므로 쓰지 않고, 축 부재는 None 으로 표기한다."
 )
 
 _SLEEVE_TURNOVER_BLANK_REASON = (
@@ -1042,8 +1042,8 @@ class UsShadowPerfReader:
                 "risk_metric": "max_drawdown_r",
                 "core_axis": ["period_return", "turnover"],
                 "cross_sleeve_note": (
-                    "CORE 는 R 축이 없어 DAY/SWING 과 같은 자로 크기 비교하지 않는다 — 세 슬리브를 한 "
-                    "순위표에 세우지 말고 CORE 는 기간수익률·회전율 축으로만 읽는다."
+                    "CORE 는 R 축이 없어 지평 행들과 같은 자로 크기 비교하지 않는다 — 한 순위표에 "
+                    "세우지 말고 CORE 는 기간수익률·회전율 축으로만 읽는다."
                 ),
             },
         }

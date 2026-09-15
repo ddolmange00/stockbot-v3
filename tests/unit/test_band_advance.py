@@ -35,7 +35,7 @@ _LOOSE_ALWAYS = WaitBetterPolicy(family="X", signal_ids=(), weights=(), thr=0.5)
 def _view(symbol: str = "005930") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
     )
@@ -44,13 +44,13 @@ def _view(symbol: str = "005930") -> CandidateItem:
 def _rec(**over) -> ScenarioRecord:
     base = {
         "symbol": "005930",
-        "playbook": "INTRADAY_PULLBACK_RETEST",
+        "playbook": "SWING_PULLBACK_BUY",
         "archetype": Archetype.PULLBACK,
         "entry1": 100.0,  # worst
         "entry1_best": 95.0,
         "stop": 90.0,
         "candidate_view": _view(),
-        "style": "DAY",
+        "style": "SWING",
     }
     base.update(over)
     return ScenarioRecord(**base)
@@ -201,8 +201,6 @@ def test_in_band_legal_transitions():
 def _store(tmp_path) -> ScenarioQueueStore:
     return ScenarioQueueStore(
         tmp_path / "scenario_queue.json",
-        ttl_hours_by_style={"DAY": 24.0, "SWING": 120.0},
-        default_ttl_hours=24.0,
         cooldown_hours=24.0,
         approach_pct=0.01,
     )
@@ -320,8 +318,6 @@ def _s10a_rec(archetype: Archetype = Archetype.BREAKOUT, **over) -> ScenarioReco
 def _s10a_store(tmp_path) -> ScenarioQueueStore:
     return ScenarioQueueStore(
         tmp_path / "scenario_queue.json",
-        ttl_hours_by_style={"DAY": 24.0, "SWING": 120.0},
-        default_ttl_hours=24.0,
         cooldown_hours=24.0,
         approach_pct=0.01,
     )
@@ -415,7 +411,7 @@ def test_s10a_reclaim_uses_the_tighter_reclaim_chase_cap(tmp_path):
 
     bo = scenario_entry_zone(_s10a_rec(Archetype.BREAKOUT))
     rc = scenario_entry_zone(
-        _s10a_rec(Archetype.RECLAIM, playbook="INTRADAY_VWAP_RECLAIM",
+        _s10a_rec(Archetype.RECLAIM, playbook="SWING_PULLBACK_BUY",
                   entry_strategy="VWAP_RECLAIM_WAIT", scan_strategy=None),
     )
     assert bo is not None and rc is not None
@@ -428,7 +424,7 @@ def test_s10a_pullback_zone_is_byte_identical_to_the_legacy_geometry():
     """하방 터치 뮤테이션 락: 눌림 구간은 구 ``mark_in_entry_zone`` 과 전 격자에서 동일."""
     from stockbot.scenario.scenario_queue import scenario_entry_zone
 
-    rec = _s10a_rec(Archetype.PULLBACK, playbook="INTRADAY_PULLBACK_RETEST",
+    rec = _s10a_rec(Archetype.PULLBACK, playbook="SWING_PULLBACK_BUY",
                     entry_strategy="SUPPORT_WAIT", entry1_best=6400.0)
     zone = scenario_entry_zone(rec)
     assert zone is not None

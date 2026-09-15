@@ -120,8 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         f"calibration report written: {out_path} "
         f"(window>={window_start} in_window={s['in_window_trades']} "
         f"main={s['main_bucket_trades']} relabel_pending={s['relabel_pending_trades']} "
-        f"divergence={report['divergence']['count']} "
-        f"fallback={report['fallback_shape']['count']}/{report['fallback_shape']['unresolved']})"
+        f"divergence={report['divergence']['count']})"
     )
     return 0
 

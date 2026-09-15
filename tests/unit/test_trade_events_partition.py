@@ -103,14 +103,14 @@ def test_legacy_not_matched_by_dated_glob():
 def test_writer_default_writes_legacy_byte_identical(tmp_path: Path):
     # session_date 미주입 = 전환 前 동작(legacy 파일·byte-identical).
     writer = TradeJournalWriter(tmp_path)
-    writer.emit(_entry_ev("t1", "INTRADAY_ORB", "2026-06-29T01:00:00Z"))
+    writer.emit(_entry_ev("t1", "SWING_BREAKOUT", "2026-06-29T01:00:00Z"))
     assert (tmp_path / "trade_events.jsonl").exists()
     assert not list(tmp_path.glob("trade_events-*.jsonl"))
 
 
 def test_writer_session_date_writes_partition(tmp_path: Path):
     writer = TradeJournalWriter(tmp_path, session_date="2026-06-29")
-    writer.emit(_entry_ev("t1", "INTRADAY_ORB", "2026-06-29T01:00:00Z"))
+    writer.emit(_entry_ev("t1", "SWING_BREAKOUT", "2026-06-29T01:00:00Z"))
     assert (tmp_path / "trade_events-2026-06-29.jsonl").exists()
     assert not (tmp_path / "trade_events.jsonl").exists()  # legacy 미생성
 
@@ -156,7 +156,7 @@ def test_partition_paths_ordering_legacy_then_dated_sorted(tmp_path: Path):
 
 def test_span_reads_legacy_and_dated_and_sums_malformed(tmp_path: Path):
     (tmp_path / "trade_events.jsonl").write_text(
-        json.dumps(_entry_ev("t1", "INTRADAY_ORB", "2026-06-28T01:00:00Z").to_dict()) + "\n"
+        json.dumps(_entry_ev("t1", "SWING_BREAKOUT", "2026-06-28T01:00:00Z").to_dict()) + "\n"
         + json.dumps({"event_id": "x", "trade_id": "t9", "ts": "z"}) + "\n",  # malformed
         encoding="utf-8",
     )
@@ -183,17 +183,17 @@ def test_span_empty_dir_returns_empty(tmp_path: Path):
 
 def test_comparison_arm_events_are_opt_in_and_known_arms_only(tmp_path: Path):
     TradeJournalWriter(tmp_path).emit(
-        _entry_ev("selected", "INTRADAY_ORB", "2026-06-29T01:00:00Z")
+        _entry_ev("selected", "SWING_BREAKOUT", "2026-06-29T01:00:00Z")
     )
     for arm, trade_id in (
         ("DETERMINISTIC_BASELINE", "baseline"),
         ("ELIGIBLE_NOT_SELECTED", "not-selected"),
     ):
         TradeJournalWriter(shadow_comparison_book_dir(tmp_path, arm)).emit(
-            _entry_ev(trade_id, "INTRADAY_ORB", "2026-06-29T01:00:00Z")
+            _entry_ev(trade_id, "SWING_BREAKOUT", "2026-06-29T01:00:00Z")
         )
     TradeJournalWriter(tmp_path / "comparison_arms" / "unknown").emit(
-        _entry_ev("unknown", "INTRADAY_ORB", "2026-06-29T01:00:00Z")
+        _entry_ev("unknown", "SWING_BREAKOUT", "2026-06-29T01:00:00Z")
     )
 
     operational, _ = read_trade_events_span(tmp_path)
@@ -230,7 +230,7 @@ def test_cross_day_pairing_entry_day1_close_day2(tmp_path: Path):
 def test_round_trip_partition_writer_to_span_reader(tmp_path: Path):
     # writer 날짜파티션 → span reader → build_closed_trades CLOSED(학습루프 물리 경로·byte 동작 보존).
     w = TradeJournalWriter(tmp_path, session_date="2026-06-29")
-    w.emit(_entry_ev("t1", "INTRADAY_ORB", "2026-06-29T01:00:00Z"))
+    w.emit(_entry_ev("t1", "SWING_BREAKOUT", "2026-06-29T01:00:00Z"))
     w.emit(_closed_ev("t1", 1.5, "2026-06-29T03:00:00Z"))
     events, _ = read_trade_events_span(tmp_path)
     trades = build_closed_trades(events)
@@ -243,13 +243,13 @@ def test_round_trip_partition_writer_to_span_reader(tmp_path: Path):
 def test_sink_session_date_writes_partition(tmp_path: Path):
     # TradeJournalSink(session_date=...) 가 writer 로 전달 → 날짜파티션. emit/페어링 로직 무변경(가산).
     sink = TradeJournalSink(tmp_path, session_date="2026-06-29")
-    sink._writer.emit(_entry_ev("t1", "INTRADAY_ORB", "2026-06-29T01:00:00Z"))
+    sink._writer.emit(_entry_ev("t1", "SWING_BREAKOUT", "2026-06-29T01:00:00Z"))
     assert (tmp_path / "trade_events-2026-06-29.jsonl").exists()
 
 
 def test_sink_default_legacy_byte_identical(tmp_path: Path):
     sink = TradeJournalSink(tmp_path)
-    sink._writer.emit(_entry_ev("t1", "INTRADAY_ORB", "2026-06-29T01:00:00Z"))
+    sink._writer.emit(_entry_ev("t1", "SWING_BREAKOUT", "2026-06-29T01:00:00Z"))
     assert (tmp_path / "trade_events.jsonl").exists()
     assert not list(tmp_path.glob("trade_events-*.jsonl"))
 
@@ -285,7 +285,7 @@ _RUN2 = "counterfactual-20260630010000-bb22"
 def _cand(symbol: str = "005930") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),

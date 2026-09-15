@@ -50,9 +50,9 @@ def _shadow_closed_partition(tmp_path: Path) -> Path:
     now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
         activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=70000.0,
     )

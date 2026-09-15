@@ -37,7 +37,7 @@ _RUN_ID = "counterfactual-20260626010000-ab12"
 def _cand(
     symbol: str = "005930",
     *,
-    playbook: str = "INTRADAY_PULLBACK_RETEST",
+    playbook: str = "SWING_PULLBACK_BUY",
     zone_lo: float | None = 72000.0,
     zone_hi: float | None = 75000.0,
     support: float | None = 72000.0,
@@ -46,7 +46,7 @@ def _cand(
 ) -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=(playbook,),
         key_levels=KeyLevels(
@@ -73,7 +73,6 @@ def _book(tmp_path, **kw) -> ShadowBook:
     dynamic_placement_enabled=False: 이 파일은 고정 zone 좌표 사다리(placement=None·byte-identical) 조립·
     체결·reap·앞당김 로직을 핀한다 — 동적 배치는 test_shadow_ladder_placement.py 가 별도 커버. 여기서
     placement 를 켜면 leg 좌표가 종목별로 바뀌어 고정 좌표 어서션이 무의미해진다."""
-    kw.setdefault("max_stop_pct_day", 0.49)
     kw.setdefault("max_stop_pct_swing", 0.49)
     kw.setdefault("dynamic_placement_enabled", False)
     return ShadowBook(
@@ -385,7 +384,7 @@ def test_row2_zone_absent_or_degenerate_no_plan(tmp_path, zone_lo, zone_hi):
 def test_row2_non_pullback_playbook_no_plan(tmp_path):
     book = _book(tmp_path)
     created = book.consider_plan_entry(
-        _cand(playbook="INTRADAY_ORB"), _snap(price=76000.0), now=_NOW, atr=2000.0,
+        _cand(playbook="SWING_BREAKOUT"), _snap(price=76000.0), now=_NOW, atr=2000.0,
     )
     assert created is False
 
@@ -785,7 +784,7 @@ def test_entry_snapshot_target_qty_is_plan_total(tmp_path):
     assert len(snaps) == 1
     p = snaps[0]["payload"]
     assert p["target_qty"] == total_planned          # 계획 총량(leg1 qty 아님)
-    assert p["strategy_id"] == "S03d_pullback_day"    # R1 1급 스탬프(INTRADAY_PULLBACK_RETEST)
+    assert p["strategy_id"] == "S03s_pullback_swing"    # R1 1급 스탬프(SWING_PULLBACK_BUY)
 
 
 def test_leg2_fill_same_trade_id(tmp_path):
@@ -929,7 +928,7 @@ def test_r4a3_manage_not_starved_by_plan_reorder(tmp_path):
     # plan 이 아닌 단일 진입(consider_entry) 포지션 1건. atr 주입 = ATR sizer stop(sizing_params 경로).
     from stockbot.entry.entry_decider import TriggerIntent
     assert book.consider_entry(
-        _cand(playbook="INTRADAY_ORB"), _snap(price=75000.0), would_trigger=True,
+        _cand(playbook="SWING_BREAKOUT"), _snap(price=75000.0), would_trigger=True,
         now=_SESSION_NOW, intent=TriggerIntent.IMMEDIATE, atr=2000.0,
     ) is True
     assert _has_pos(book, "005930") and not _has_plan(book, "005930")

@@ -179,7 +179,7 @@ def test_without_wait_policy_in_band_stays_compat():
 def _view() -> CandidateItem:
     return CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
     )
@@ -188,13 +188,13 @@ def _view() -> CandidateItem:
 def _rec(**over) -> ScenarioRecord:
     base = {
         "symbol": "005930",
-        "playbook": "INTRADAY_PULLBACK_RETEST",
+        "playbook": "SWING_PULLBACK_BUY",
         "archetype": Archetype.PULLBACK,
         "entry1": 100.0,
         "entry1_best": 95.0,
         "stop": 90.0,
         "candidate_view": _view(),
-        "style": "DAY",
+        "style": "SWING",
     }
     base.update(over)
     return ScenarioRecord(**base)

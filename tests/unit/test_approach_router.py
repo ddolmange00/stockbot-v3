@@ -101,9 +101,9 @@ def test_env_threshold_override(monkeypatch):
 # ── 재정렬(재정렬만·grant 확대 0·byte-parity) ────────────────────────────────────
 def test_reorder_break_puts_breakout_family_first():
     r = route_allowed_playbooks(
-        ("SWING_PULLBACK_BUY", "SWING_BREAKOUT", "INTRADAY_ORB"), APPROACH_ROUTE_BREAK_LEAN,
+        ("SWING_PULLBACK_BUY", "SWING_BREAKOUT", "EVENT_CONTINUATION"), APPROACH_ROUTE_BREAK_LEAN,
     )
-    assert r == ("SWING_BREAKOUT", "INTRADAY_ORB", "SWING_PULLBACK_BUY")
+    assert r == ("SWING_BREAKOUT", "EVENT_CONTINUATION", "SWING_PULLBACK_BUY")
 
 
 def test_reorder_hold_puts_hold_family_first():
@@ -114,7 +114,7 @@ def test_reorder_hold_puts_hold_family_first():
 
 
 def test_reorder_neutral_and_conflict_are_identity():
-    pbs = ("SWING_BREAKOUT", "SWING_PULLBACK_BUY", "INTRADAY_ORB")
+    pbs = ("SWING_BREAKOUT", "SWING_PULLBACK_BUY", "EVENT_CONTINUATION")
     assert route_allowed_playbooks(pbs, APPROACH_ROUTE_NEUTRAL) == pbs
     assert route_allowed_playbooks(pbs, APPROACH_ROUTE_CONFLICT) == pbs
 
@@ -132,16 +132,16 @@ def test_reorder_single_playbook_unchanged():
     )
     # 단일 family(둘 다 돌파) 도 무변경
     assert route_allowed_playbooks(
-        ("SWING_BREAKOUT", "INTRADAY_ORB"), APPROACH_ROUTE_HOLD_LEAN,
-    ) == ("SWING_BREAKOUT", "INTRADAY_ORB")
+        ("SWING_BREAKOUT", "EVENT_CONTINUATION"), APPROACH_ROUTE_HOLD_LEAN,
+    ) == ("SWING_BREAKOUT", "EVENT_CONTINUATION")
 
 
 def test_reorder_stable_within_family():
     # HOLD_LEAN: 유지 family(PULLBACK 계열) 상대순서 보존.
     r = route_allowed_playbooks(
-        ("INTRADAY_ORB", "SWING_PULLBACK_BUY", "VALUE_PULLBACK_BUY"), APPROACH_ROUTE_HOLD_LEAN,
+        ("EVENT_CONTINUATION", "SWING_PULLBACK_BUY", "VALUE_PULLBACK_BUY"), APPROACH_ROUTE_HOLD_LEAN,
     )
-    assert r == ("SWING_PULLBACK_BUY", "VALUE_PULLBACK_BUY", "INTRADAY_ORB")
+    assert r == ("SWING_PULLBACK_BUY", "VALUE_PULLBACK_BUY", "EVENT_CONTINUATION")
 
 
 # ── classify_thesis 통합: 발화 영향(어떤 후보의 primary 가 바뀌나) ────────────────

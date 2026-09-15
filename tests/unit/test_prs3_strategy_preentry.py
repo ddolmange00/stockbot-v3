@@ -69,8 +69,8 @@ def test_decide_remap_swing_winner_only():
     ) is None
     # 단타 style 거부
     assert decide_pattern_strategy_remap(
-        current_strategy_id="S01_orb",
-        style_at_entry="DAY",
+        current_strategy_id="S04_swing_breakout",
+        style_at_entry="SWING",
         pattern_tag="BULL_FLAG",
         mfe_r=1.0,
     ) is None
@@ -98,7 +98,6 @@ def test_manage_rescenario_strategy_remap():
         rescenario_enabled=True,
         strategy_remap_enabled=True,
         strategy_remap_min_mfe_r=0.5,
-        promote_to_swing_enabled=False,
         pyramid_max_adds=0,
         reverse_signal_enabled=False,
         dynamic_tp_enabled=False,
@@ -152,7 +151,7 @@ def test_preentry_decide_abort_bearish():
 def _candidate(symbol: str = "005930") -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
     )
@@ -169,7 +168,7 @@ def test_queue_rewrite_and_abort_preentry(tmp_path: Path):
         stop=90.0,
         candidate_view=_candidate(),
         target=110.0,
-        style="DAY",
+        style="SWING",
     )
     enq = store.enqueue(rec, data_quality="OK", now=now)
     assert enq is not None
@@ -201,7 +200,7 @@ def test_rewrite_preentry_pass_integration(tmp_path: Path):
         stop=90.0,
         candidate_view=_candidate(),
         target=110.0,
-        style="DAY",
+        style="SWING",
     )
     store.enqueue(rec, data_quality="OK", now=now)
 
@@ -234,7 +233,7 @@ def _ladder_rec(symbol: str = "005930", **over) -> ScenarioRecord:
         "plan_qty_leg1": 10,
         "plan_qty_leg2": 10,
         "plan_risk_krw": 100000.0,
-        "style": "DAY",
+        "style": "SWING",
     }
     base.update(over)
     return ScenarioRecord(**base)

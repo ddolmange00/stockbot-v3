@@ -107,9 +107,10 @@ class TestKrScan:
 
         params = ClassifierParams()
         block = doc["kr_scan"]["classifier"]
+        # STR-3: 단타 유형 임계 3종(rvol_momentum_min·rvol_orb_min·vwap_tolerance_pct)은 삭제됐다.
         for field in (
-            "rvol_momentum_min", "rvol_orb_min", "gap_pct_threshold", "rvol_event_min",
-            "level_proximity_min", "vwap_tolerance_pct", "near_level_atr_mult",
+            "gap_pct_threshold", "rvol_event_min",
+            "level_proximity_min", "near_level_atr_mult",
         ):
             assert block[field] == getattr(params, field), field
         assert block["rvol_event_min"] == 5.0
@@ -149,7 +150,7 @@ class TestKrScan:
         from stockbot.strategies.labels import EntryStrategyLabel
         from stockbot.strategies.ranking.screeners import SCREENER_TAGS
 
-        assert doc["kr_scan"]["screener_count"] == len(SCREENER_TAGS) == 15
+        assert doc["kr_scan"]["screener_count"] == len(SCREENER_TAGS) == 13
         labels = doc["kr_scan"]["entry_strategy_labels"]
         assert labels == [label.value for label in EntryStrategyLabel]
         assert labels[0] == "SUPPORT_WAIT" and "TRENDLINE_WAIT" in labels
@@ -173,7 +174,7 @@ class TestKrPlaybookParams:
         assert supply["min_streak_days"] == SupplyFlowParams().min_streak == 3
         assert supply["streak_cap_days"] == SupplyFlowParams().streak_cap == 5
 
-    def test_orb_and_vwap_bands_match_the_engine_owners(self, doc):
+    def test_orb_bands_match_the_engine_owners(self, doc):
         from stockbot.strategies.signals.enrich import intraday as enrich_intraday
         from stockbot.strategies.signals.specialists.intraday_signals import IntradayParams
 
@@ -188,9 +189,8 @@ class TestKrPlaybookParams:
         assert orb["min_turnover_krw"] == params.orb_min_turnover_krw == 5_000_000_000.0
         assert orb["qualify_above_pct"] == enrich_intraday._ORB_QUALIFY_ABOVE_PCT == 3.5
 
-        vwap = doc["kr_scan"]["playbooks"]["vwap"]
-        assert vwap["chase_near_high_pct"] == enrich_intraday._CHASE_NEAR_HIGH_PCT == 1.0
-        assert vwap["pullback_near_vwap_pct"] == enrich_intraday._PULLBACK_NEAR_VWAP_PCT == 2.0
+        # STR-3: VWAP 추격/눌림 자격 밴드는 그 셋업(S05·S03d)과 함께 삭제됐다 — 해설 블록도 없다.
+        assert "vwap" not in doc["kr_scan"]["playbooks"]
 
     def test_the_two_turnover_thresholds_are_labelled_apart(self, doc):
         """L1-6: 같은 이름의 두 "거래대금 임계"를 라벨·사유로 분리한다.
@@ -230,10 +230,11 @@ class TestKrPlaybookParams:
 
 
 class TestKrEntry:
-    def test_conviction_and_context_multipliers_match_the_defaults(self, doc):
-        from stockbot.entry.conviction import ContextMultParams, ConvictionParams
+    def test_conviction_and_size_multipliers_match_the_defaults(self, doc):
+        from stockbot.entry.conviction import ConvictionParams
+        from stockbot.shared.quant.risk_sizer import SizeMultParams
 
-        conviction, context = ConvictionParams(), ContextMultParams()
+        conviction, context = ConvictionParams(), SizeMultParams()
         block = doc["kr_entry"]["conviction"]
         assert block["grade_a_min"] == conviction.grade_a_min == 3
         assert block["grade_b_min"] == conviction.grade_b_min == 1
@@ -242,7 +243,8 @@ class TestKrEntry:
         assert block["extension_bonus_max_pct"] == conviction.extension_bonus_max_pct
         assert block["extension_penalty_min_pct"] == conviction.extension_penalty_min_pct
 
-        ctx = doc["kr_entry"]["context_multiplier"]
+        # STR-14: 곱수 체인 블록의 소유자는 risk_sizer.SizeMultParams 다(구 context_multiplier 폐기).
+        ctx = doc["kr_entry"]["size_multiplier"]
         assert ctx["vol_target_annual_pct"] == context.vol_target_annual_pct == 12.0
         assert ctx["regime_mult_bear_breakout"] == context.regime_mult_bear_breakout
         assert (ctx["chain_clamp_lo"], ctx["chain_clamp_hi"]) == (0.25, 2.0)
@@ -263,9 +265,9 @@ class TestKrEntry:
         risk = RiskParams()
         block = doc["kr_entry"]["sleeve_limits"]
         assert block["source_kind"] == "dataclass_default"
-        assert block["max_stop_pct_day"] == risk.max_stop_pct_day == 0.03
+        assert "max_stop_pct_day" not in block      # STR-3: 단타 상한 삭제
         assert block["max_stop_pct_swing"] == risk.max_stop_pct_swing == 0.08
-        assert block["min_rr_day"] == risk.min_rr_day == 2.0
+        assert "min_rr_day" not in block            # STR-3: 단타 최소 R:R 삭제
         assert block["min_rr_swing"] == risk.min_rr_swing == 3.0
         assert block["min_rr_absolute_floor"] == risk.min_rr_ratio == 1.5
         assert doc["kr_entry"]["portfolio_limits"]["portfolio_heat_limit_pct"] == (
@@ -417,9 +419,9 @@ class TestManageAndUs:
         assert block["us"]["tp1_r"] == us_profile.tp1_r == kr.tp1_r
         assert block["us"]["tp2_r"] == kr.tp2_r
         assert block["us"]["parity_with_kr"] is False
+        # STR-3(단타 폐기)으로 승격 축 자체가 사라져 위임 off 목록은 3종이다.
         assert block["us"]["diverged_fields"] == [
-            "promote_to_swing_enabled", "pyramid_max_adds",
-            "rescenario_enabled", "strategy_remap_enabled",
+            "pyramid_max_adds", "rescenario_enabled", "strategy_remap_enabled",
         ]
 
     def test_us_scan_thresholds_weights_and_active_seed_count(self, doc):
@@ -463,10 +465,11 @@ class TestManageAndUs:
         assert intraday["opening_bar_required"] is True
 
         seeds = doc["us_scan"]["strategy_seeds"]
-        assert seeds["total"] == len(US_STRATEGY_SEEDS) == 4  # DK-18 S11 U-C: US-S05_EVENT_CONTINUATION
+        # STR-3(2026-09-15): INTRADAY_MOMENTUM 을 먹던 US-S04_VOLUME_SURGE 시드 삭제 → 3종.
+        assert seeds["total"] == len(US_STRATEGY_SEEDS) == 3
         assert seeds["active_count"] == sum(
             1 for seed in US_STRATEGY_SEEDS if seed.authority == "SHADOW_ELIGIBLE"
-        ) == 4
+        ) == 3
         first = seeds["seeds"][0]
         assert {"strategy_id", "playbook", "authority", "target_r", "time_stop_sessions"} <= set(first)
         assert sorted(first["match_types"]) == first["match_types"]  # 집합은 결정론적으로 편다

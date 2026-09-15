@@ -9,14 +9,10 @@ import json
 import pytest
 
 from stockbot.shared.contracts.watchlist import (
-    LLM_WATCHLIST_ACTOR,
     WatchlistRegistrationProvenance,
 )
 from stockbot.shared.paths import watchlist_requests_dir
 from stockbot.surface.operator_commands import (
-    BASELINE_WATCHLIST_ACTOR,
-    BASELINE_WATCHLIST_REQUEST_PREFIX,
-    PROPOSAL_ONLY_DETAIL,
     submit_watchlist_command,
 )
 from stockbot.surface.surface_command_receipts import (

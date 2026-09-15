@@ -32,12 +32,12 @@ _SAMPLE_TEMPLATE: dict = {
             "context_score": 82.5,
             "intraday_potential_score": 78.0,
             "swing_context_score": 60.0,
-            "candidate_types": ["INTRADAY_ORB"],
+            "candidate_types": ["SWING_BREAKOUT"],
             "engine_family_scores": {
                 "liquidity": 90.0, "volume": 85.0, "trend": 70.0, "level": 75.0,
                 "event": 40.0, "regime": 65.0, "risk": 20.0, "playbook": 80.0,
             },
-            "allowed_playbooks": ["INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM"],
+            "allowed_playbooks": ["SWING_BREAKOUT", "SWING_PULLBACK_BUY"],
             "key_levels": {
                 "prior_high": 128.4, "prior_low": 119.1, "support": 121.0,
                 "resistance": 130.0, "vwap": 124.5, "orb_high": 126.0, "orb_low": 123.0,
@@ -52,12 +52,12 @@ _SAMPLE_TEMPLATE: dict = {
             "context_score": 71.0,
             "intraday_potential_score": 66.0,
             "swing_context_score": 55.0,
-            "candidate_types": ["INTRADAY_MOMENTUM"],
+            "candidate_types": ["SWING_BREAKOUT"],
             "engine_family_scores": {
                 "liquidity": 80.0, "volume": 78.0, "trend": 60.0, "level": 62.0,
                 "event": 30.0, "regime": 65.0, "risk": 25.0, "playbook": 70.0,
             },
-            "allowed_playbooks": ["INTRADAY_MOMENTUM_CHASE"],
+            "allowed_playbooks": ["SWING_BREAKOUT"],
             "key_levels": {"prior_high": 168.0, "vwap": 162.0},
             "activation_required": ["rvol_confirm"],
             "risk_flags": [],
@@ -305,7 +305,7 @@ class TestHappyPath:
         assert c.symbol == "NVDA"
         assert c.rank == 1
         assert 0.0 <= c.context_score <= 100.0
-        assert "INTRADAY_ORB" in c.allowed_playbooks
+        assert "SWING_BREAKOUT" in c.allowed_playbooks
         assert c.key_levels.prior_high == 128.4
 
     def test_roundtrip(self):
@@ -604,18 +604,18 @@ class TestPlaybookLevels:
     def test_roundtrip_paired_levels(self):
         raw = _sample()
         raw["candidates"][0]["playbook_levels"] = {
-            "INTRADAY_ORB": {"orb_high": 126.0, "support": 121.0},
+            "SWING_BREAKOUT": {"orb_high": 126.0, "support": 121.0},
         }
         cf = parse_candidate_file(raw)
-        paired = cf.candidates[0].playbook_levels["INTRADAY_ORB"]
+        paired = cf.candidates[0].playbook_levels["SWING_BREAKOUT"]
         assert paired.orb_high == 126.0 and paired.support == 121.0
         out = cf.to_dict()
         assert out["candidates"][0]["playbook_levels"] == {
-            "INTRADAY_ORB": {"orb_high": 126.0, "support": 121.0},
+            "SWING_BREAKOUT": {"orb_high": 126.0, "support": 121.0},
         }
         # 재파싱도 동일(계약 안정)
         assert parse_candidate_file(out).candidates[0].playbook_levels[
-            "INTRADAY_ORB"
+            "SWING_BREAKOUT"
         ].orb_high == 126.0
 
     def test_empty_omitted_from_serialization(self):
@@ -630,14 +630,14 @@ class TestPlaybookLevels:
 
     def test_playbook_not_in_allowed_rejected(self):
         raw = _sample()
-        # SWING_BREAKOUT은 화이트리스트엔 있으나 이 후보의 allowed_playbooks엔 없음
-        raw["candidates"][0]["playbook_levels"] = {"SWING_BREAKOUT": {"resistance": 130.0}}
+        # EVENT_CONTINUATION 은 화이트리스트엔 있으나 이 후보의 allowed_playbooks 엔 없음
+        raw["candidates"][0]["playbook_levels"] = {"EVENT_CONTINUATION": {"resistance": 130.0}}
         with pytest.raises(CandidateSchemaError):
             parse_candidate_file(raw)
 
     def test_invalid_level_value_rejected(self):
         raw = _sample()
-        raw["candidates"][0]["playbook_levels"] = {"INTRADAY_ORB": {"support": -5.0}}
+        raw["candidates"][0]["playbook_levels"] = {"SWING_BREAKOUT": {"support": -5.0}}
         with pytest.raises(CandidateSchemaError):
             parse_candidate_file(raw)
 
@@ -884,10 +884,10 @@ class TestTradingLogicMeta:
         assert c2.eligible_sleeves == ("DAY", "SWING")
 
     def test_empty_eligible_sleeves_omitted(self):
-        raw = self._with_meta(eligible_sleeves=[], style="DAY")
+        raw = self._with_meta(eligible_sleeves=[], style="SWING")
         out = parse_candidate_file(raw).to_dict()["candidates"][0]
         assert "eligible_sleeves" not in out       # 빈 tuple → 생략(byte 안정)
-        assert out["style"] == "DAY"
+        assert out["style"] == "SWING"
 
     def test_unknown_eligible_sleeve_rejected(self):
         with pytest.raises(CandidateSchemaError, match="eligible_sleeves"):
@@ -1217,3 +1217,93 @@ class TestCandidateGradeContract:
         }
         base = parse_candidate_file(_sample()).to_dict()["candidates"][0]
         assert {k: v for k, v in item.items() if k != "candidate_grade"} == base
+
+
+# ---------------------------------------------------------------------------
+# STR-3(2026-09-15) 단타 폐기: 폐기된 candidate_type / style 토큰 strip(legacy 후보 무파손)
+# ---------------------------------------------------------------------------
+
+class TestDeprecatedCandidateTypeStrip:
+    """INTRADAY_* candidate_types 와 style="DAY"는 폐기된 단타 축의 잔재. 생산자는 제거됐지만
+    data/observe/candidates/KR_INTRADAY_*.json 등 이미 기록된 파일이 들고 있다. 화이트리스트에서
+    하드 제거하면 그 파일이 CandidateSchemaError -> scenario_intake schema_violation -> 당일 후보
+    전체 무시 + 측정 reader '손상' 오라벨이 되므로 activation_required 와 같은 규율로 strip 한다."""
+
+    def _raw(self, types: list[str], style: str | None = None) -> dict:
+        raw = _sample()
+        raw["candidates"][0]["candidate_types"] = types
+        if style is not None:
+            raw["candidates"][0]["style"] = style
+        return raw
+
+    def test_legacy_intraday_file_shape_parses(self):
+        # 실 파일 형상(KR_INTRADAY_2026-09-15.json): candidate_types 에 INTRADAY_ORB,
+        # style="DAY" 가 공존한다.
+        cf = parse_candidate_file(
+            self._raw(["INTRADAY_ORB", "SWING_PULLBACK", "INTRADAY_MOMENTUM"], style="DAY")
+        )
+        item = cf.candidates[0]
+        assert item.candidate_types == ("SWING_PULLBACK",)  # 폐기 타입 drop, 순서보존
+        assert item.style is None                            # 폐기 지평 → 미태깅
+
+    def test_only_deprecated_types_yields_empty(self):
+        cf = parse_candidate_file(self._raw(["INTRADAY_ORB", "INTRADAY_VWAP"]))
+        assert cf.candidates[0].candidate_types == ()
+
+    def test_strip_is_counted_in_log(self, caplog):
+        import logging
+
+        with caplog.at_level(logging.INFO):
+            parse_candidate_file(self._raw(["INTRADAY_ORB", "SWING_TREND"], style="DAY"))
+        msgs = [r.getMessage() for r in caplog.records]
+        assert "candidate_types_deprecated_stripped" in msgs
+        assert "style_deprecated_stripped" in msgs
+
+    def test_genuinely_unknown_type_still_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="unknown value"):
+            parse_candidate_file(self._raw(["SWING_TREND", "NOT_A_REAL_TYPE"]))
+
+    def test_genuinely_unknown_style_still_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="unknown value"):
+            parse_candidate_file(self._raw(["SWING_TREND"], style="SCALP"))
+
+
+class TestDeprecatedPlaybookStrip:
+    """INTRADAY_* 플레이북도 같은 폐기 축(STR-3). allowed_playbooks·playbook_levels 양쪽에서 strip
+    하지 않으면 구 후보파일이 그대로 CandidateSchemaError 라 candidate_types strip 만으로는
+    '파일 통째 무시'가 안 풀린다(KR_INTRADAY_2026-09-15.json 실측)."""
+
+    def _raw(self, playbooks: list[str], levels: dict | None = None) -> dict:
+        raw = _sample()
+        raw["candidates"][0]["allowed_playbooks"] = playbooks
+        if levels is not None:
+            raw["candidates"][0]["playbook_levels"] = levels
+        return raw
+
+    def test_deprecated_playbook_and_its_levels_stripped(self):
+        cf = parse_candidate_file(
+            self._raw(
+                ["INTRADAY_ORB", "SWING_BREAKOUT", "INTRADAY_VWAP_RECLAIM"],
+                levels={
+                    "INTRADAY_ORB": {"orb_high": 126.0},
+                    "SWING_BREAKOUT": {"prior_high": 128.4},
+                },
+            )
+        )
+        item = cf.candidates[0]
+        assert item.allowed_playbooks == ("SWING_BREAKOUT",)
+        assert set(item.playbook_levels) == {"SWING_BREAKOUT"}
+
+    def test_all_deprecated_yields_empty_not_error(self):
+        cf = parse_candidate_file(self._raw(["INTRADAY_ORB", "INTRADAY_MOMENTUM_CHASE"]))
+        assert cf.candidates[0].allowed_playbooks == ()
+
+    def test_unknown_playbook_still_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="unknown value"):
+            parse_candidate_file(self._raw(["SWING_BREAKOUT", "NOT_A_PLAYBOOK"]))
+
+    def test_live_playbook_levels_key_outside_allowed_still_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="not in allowed_playbooks"):
+            parse_candidate_file(
+                self._raw(["SWING_BREAKOUT"], levels={"WYCKOFF_SPRING": {"support": 1.0}})
+            )

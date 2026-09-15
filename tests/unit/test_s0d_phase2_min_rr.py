@@ -28,53 +28,41 @@ from ._shadow_keys import _has_pos
 
 
 # ═══════════════════════════════════════ 공유 판정식 rr_too_low (branch table)
-def test_rr_too_low_blocks_below_min_day():
-    # DAY 최소 2.0. entry 10000·stop 9500(R=500)·target 10800(rr=1.6) → 1.6<2.0 → True(REJECT).
-    assert rr_too_low(10_000.0, 9_500.0, 10_800.0, style="DAY", min_rr_day=2.0, min_rr_swing=3.0)
-    # target 11000 → rr=2.0 정확히 최소 = 통과(< 판정, 등호 미포함).
-    assert not rr_too_low(10_000.0, 9_500.0, 11_000.0, style="DAY", min_rr_day=2.0, min_rr_swing=3.0)
-
-
-def test_rr_too_low_swing_stricter_than_day():
-    # 같은 rr=2.0 이 DAY(2.0) 는 통과·SWING(3.0) 은 미달 REJECT.
-    assert not rr_too_low(10_000.0, 9_500.0, 11_000.0, style="DAY", min_rr_day=2.0, min_rr_swing=3.0)
-    assert rr_too_low(10_000.0, 9_500.0, 11_000.0, style="SWING", min_rr_day=2.0, min_rr_swing=3.0)
-
-
-def test_rr_too_low_none_style_uses_day_min_conservative():
-    # style None/기타 → DAY 최소(더 엄격 = unknown 이 느슨한 3.0 을 못 탐).
-    assert rr_too_low(10_000.0, 9_500.0, 10_800.0, style=None, min_rr_day=2.0, min_rr_swing=3.0)  # 1.6<2
-    assert rr_too_low(10_000.0, 9_500.0, 10_800.0, style="FOO", min_rr_day=2.0, min_rr_swing=3.0)
+# STR-3(2026-09-15): 단타 폐기로 sleeve(DAY/SWING) 분기가 사라져 최소 R:R 은 호출부가 넘기는
+# 단일 값(``RiskParams.min_rr_swing``)이다 — style 인자·DAY 최소값도 함께 삭제됐다.
+def test_rr_too_low_blocks_below_min():
+    # 최소 3.0. entry 10000·stop 9500(R=500)·target 11000(rr=2.0) → 2.0<3.0 → True(REJECT).
+    assert rr_too_low(10_000.0, 9_500.0, 11_000.0, min_rr=3.0)
+    # target 11500 → rr=3.0 정확히 최소 = 통과(< 판정, 등호 미포함).
+    assert not rr_too_low(10_000.0, 9_500.0, 11_500.0, min_rr=3.0)
 
 
 def test_rr_too_low_trail_mode_exempt():
     # target None = 트레일 모드 → 면제(fail-open·명시). 아무리 stop 이 넓어도 REJECT 안 함.
-    assert not rr_too_low(10_000.0, 5_000.0, None, style="DAY", min_rr_day=2.0, min_rr_swing=3.0)
+    assert not rr_too_low(10_000.0, 5_000.0, None, min_rr=3.0)
 
 
 def test_rr_too_low_no_op_on_invalid_inputs():
     # 판정 불가 no-op(False): entry<=0 · stop None · stop>=entry · target<=entry · target 비유한.
-    assert not rr_too_low(0.0, 9_500.0, 11_000.0, style="DAY", min_rr_day=2.0, min_rr_swing=3.0)
-    assert not rr_too_low(10_000.0, None, 11_000.0, style="DAY", min_rr_day=2.0, min_rr_swing=3.0)
-    assert not rr_too_low(10_000.0, 10_500.0, 11_000.0, style="DAY", min_rr_day=2.0, min_rr_swing=3.0)
-    assert not rr_too_low(10_000.0, 9_500.0, 9_800.0, style="DAY", min_rr_day=2.0, min_rr_swing=3.0)  # target<entry
-    assert not rr_too_low(10_000.0, 9_500.0, float("inf"), style="DAY", min_rr_day=2.0, min_rr_swing=3.0)
-    assert not rr_too_low(10_000.0, 9_500.0, float("nan"), style="DAY", min_rr_day=2.0, min_rr_swing=3.0)
+    assert not rr_too_low(0.0, 9_500.0, 11_000.0, min_rr=3.0)
+    assert not rr_too_low(10_000.0, None, 11_000.0, min_rr=3.0)
+    assert not rr_too_low(10_000.0, 10_500.0, 11_000.0, min_rr=3.0)
+    assert not rr_too_low(10_000.0, 9_500.0, 9_800.0, min_rr=3.0)   # target<entry
+    assert not rr_too_low(10_000.0, 9_500.0, float("inf"), min_rr=3.0)
+    assert not rr_too_low(10_000.0, 9_500.0, float("nan"), min_rr=3.0)
 
 
 # ═══════════════════════════════════════ RiskParams env fail-loud
 def test_min_rr_params_fail_loud_out_of_range():
     for bad in (0.0, -1.0, 20.0, 25.0, float("nan"), float("inf")):
         with pytest.raises(ValueError):
-            RiskParams(min_rr_day=bad)
-        with pytest.raises(ValueError):
             RiskParams(min_rr_swing=bad)
 
 
 def test_min_rr_params_defaults():
     p = RiskParams()
-    assert p.min_rr_day == 2.0
     assert p.min_rr_swing == 3.0
+    assert not hasattr(p, "min_rr_day")   # STR-3: 단타 최소 R:R 삭제
 
 
 # ═══════════════════════════════════════ RiskEngine _chk_min_rr 체인
@@ -97,15 +85,15 @@ def _portfolio():
 
 def test_chk_min_rr_blocks_low_rr():
     engine = RiskEngine()
-    # entry 10000·stop 9800(R=200)·target 10320 → rr 1.6 < DAY 2.0 → RR_TOO_LOW.
-    r = engine.evaluate(_ctx(target=10_320.0, style="DAY"), _portfolio())
+    # entry 10000·stop 9800(R=200)·target 10320 → rr 1.6 < SWING 3.0 → RR_TOO_LOW.
+    r = engine.evaluate(_ctx(target=10_320.0, style="SWING"), _portfolio())
     assert r.hard_block == HardBlockCode.RR_TOO_LOW
 
 
 def test_chk_min_rr_passes_sufficient_rr():
     engine = RiskEngine()
-    # target 10600 → rr 3.0 > DAY 2.0 → RR_TOO_LOW 아님.
-    r = engine.evaluate(_ctx(target=10_600.0, style="DAY"), _portfolio())
+    # target 10600 → rr 3.0 >= SWING 3.0 → RR_TOO_LOW 아님(경계 통과).
+    r = engine.evaluate(_ctx(target=10_600.0, style="SWING"), _portfolio())
     assert r.hard_block != HardBlockCode.RR_TOO_LOW
 
 
@@ -116,13 +104,12 @@ def test_chk_min_rr_trail_mode_target_none_exempt():
     assert r.hard_block != HardBlockCode.RR_TOO_LOW
 
 
-def test_chk_min_rr_swing_stricter():
+def test_chk_min_rr_below_swing_floor_blocks():
+    """STR-3(2026-09-15): DAY(2.0) vs SWING(3.0) 이원화가 삭제돼 하한은 SWING 단일이다 —
+    구 테스트가 잡던 '두 축 비교' 자리에 **경계 아래 1건**(rr 2.5 < 3.0) 차단을 남긴다."""
     engine = RiskEngine()
-    # rr 2.5(target 10500·R=200): DAY 통과·SWING(3.0) 미달.
-    day = engine.evaluate(_ctx(target=10_500.0, style="DAY"), _portfolio())
-    assert day.hard_block != HardBlockCode.RR_TOO_LOW
-    swing = engine.evaluate(_ctx(target=10_500.0, style="SWING"), _portfolio())
-    assert swing.hard_block == HardBlockCode.RR_TOO_LOW
+    r = engine.evaluate(_ctx(target=10_500.0, style="SWING"), _portfolio())
+    assert r.hard_block == HardBlockCode.RR_TOO_LOW
 
 
 def test_chk_min_rr_default_none_target_backward_compat():
@@ -155,21 +142,21 @@ _SNOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
 def _shadow_cand(
     scenario_target: float | None,
     *,
-    playbook: str = "INTRADAY_PULLBACK_RETEST",
+    playbook: str = "SWING_PULLBACK_BUY",
 ) -> CandidateItem:
     """min-RR 미러 픽스처. 기본 = 눌림(fixed_target·RR enforce ON).
 
-    돌파(INTRADAY_ORB 등)는 EntryGateProfile.open_upside 로 min RR hard 면제 —
+    돌파(SWING_BREAKOUT 등)는 EntryGateProfile.open_upside 로 min RR hard 면제 —
     RR 차단 검증은 눌림 playbook 으로 격리(돌파 면제는 별도 테스트).
     """
     return CandidateItem(
         symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=(playbook,),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
-        market_cap_krw=5.0e11, style="DAY",
+        market_cap_krw=5.0e11, style="SWING",
         scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=scenario_target,
     )
 
@@ -177,9 +164,7 @@ def _shadow_cand(
 def _shadow_book(tmp_path) -> ShadowBook:
     return ShadowBook(
         tmp_path, run_id="min-rr-mirror", sizing_params=SizingParams(),
-        session_date=market_trading_date("KR", _SNOW),
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,  # min-RR 격리(손절폭 게이트 넓게)
-        min_rr_day=2.0, min_rr_swing=3.0,
+        session_date=market_trading_date("KR", _SNOW), max_stop_pct_swing=0.49,  # min-RR 격리(손절폭 게이트 넓게) min_rr_swing=3.0,
     )
 
 
@@ -211,5 +196,5 @@ def test_shadow_min_rr_breakout_open_upside_exempt(tmp_path):
     # 돌파 ORB: 낮은 RR 이어도 EntryGateProfile.open_upside → min RR hard 면제 → 진입 허용.
     book = _shadow_book(tmp_path)
     assert _shadow_enter(
-        book, _shadow_cand(75_000.0, playbook="INTRADAY_ORB")
+        book, _shadow_cand(75_000.0, playbook="SWING_BREAKOUT")
     ) is True

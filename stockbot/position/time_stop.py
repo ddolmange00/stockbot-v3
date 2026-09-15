@@ -9,9 +9,14 @@ better setup. The time-stop frees it.
 
 This is the LIVE-position analogue of the vertical (time) barrier in ``engine/shared/quant/triple_barrier.py``
 (Lopez de Prado triple-barrier), but made CONDITIONAL: the time horizon fires ONLY for dead money
-(a sub-threshold max-favorable-excursion), never for a position that actually moved. A pure
-calendar cap that flushes a position regardless of excursion is deliberately NOT implemented -- it
-would cut winners short, the opposite of the high-return goal. Methodology + adversarial design
+(a sub-threshold max-favorable-excursion), never for a position that actually moved.
+
+STR-16 (2026-09-15, `STRATEGY.md` §7-1 "보유 상한"): the UNCONDITIONAL calendar cap now exists, but
+it lives in ``position_manager`` as a SEPARATE branch (60 **trading** days, reason ``holding_limit``,
+ACCUMULATE excluded) one rung ABOVE this module in the precedence lattice. The two are distinct
+exits and must stay distinct in the cohort: this one = "never moved" (stall ∧ low MFE), that one =
+"the SWING horizon expired" (1일~수주 정의 + 모멘텀 12개월 후 반전). This module still refuses to
+flush on a calendar alone — its own MFE gate is unchanged. Methodology + adversarial design
 review (Codex GPT-5.5 + deep-review, verified against real code) live in
 ``flow/09_position_management/research/00_time_stop_methodology.md``.
 
@@ -45,8 +50,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from stockbot.markets.kr.calendar.kr_calendar import trading_days_between
 from stockbot.position.models import PositionState
 from stockbot.shared.contracts.trade_journal import ExitReason
+from stockbot.shared.utils.logging import get_logger
+
+log = get_logger(__name__)
 
 
 class TimeStopError(ValueError):
@@ -184,3 +193,41 @@ def compute_time_stop(ctx: TimeStopContext, params: TimeStopParams) -> TimeStopD
 
     # 8. Moved past the dead-money threshold -> let the trail/stop own it.
     return hold(REASON_MAKING_PROGRESS)
+
+
+# ----------------------------------------------------------------------------------------------
+# STR-16 보유 거래일 수 — 보유 상한(`ManageContext.trading_days_held`)의 단일 산출 지점
+# ----------------------------------------------------------------------------------------------
+def resolve_trading_days_held(
+    entry_trading_date: str | None,
+    today_trading_date: str | None,
+    *,
+    market: str = "KR",
+) -> int | None:
+    """``Position.entry_trading_date`` + 오늘 거래일 → 보유 **거래일** 수. 미상은 ``None``.
+
+    live(order_loop)·shadow(shadow_lifecycle) 양 관리 틱의 **단일 소스** — 두 경로가 같은 숫자를
+    쓰지 않으면 보유 상한이 장부마다 다른 날에 발화한다. 산식 SSOT 는
+    :func:`stockbot.markets.kr.calendar.kr_calendar.trading_days_between` (진입 당일 = 0).
+
+    ``None`` 반환 = **미상**이고 그때 보유 상한 분기는 미발화한다(honest-absent):
+      · 진입 거래일 미스탬프(구 포지션·미배선 생산자) 또는 오늘 거래일 미상
+      · XKRX 캘린더 미탑재 구간(``trading_days_between`` 자체가 None)
+      · 날짜 형식 오류·시계 역행(end < start) = **결함**이라 경고 로그 + None(0 으로 강등하면 상한이
+        영원히 안 걸리고, 큰 수로 날조하면 정상 자리를 조기 청산한다)
+    """
+    if not entry_trading_date or not today_trading_date:
+        return None
+    try:
+        return trading_days_between(market, entry_trading_date, today_trading_date)
+    except ValueError as exc:
+        log.warning(
+            "trading_days_held_unresolvable",
+            extra={
+                "entry_trading_date": entry_trading_date,
+                "today_trading_date": today_trading_date,
+                "market": market,
+                "error": repr(exc),
+            },
+        )
+        return None

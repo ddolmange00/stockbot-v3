@@ -220,20 +220,23 @@ def test_order_runtime_threads_env_resolved_paths(tmp_path):
 
 
 def _candidate(
-    symbol: str = TARGET, *, orb_high: float = 72000.0, loose_ladder: bool = False,
+    symbol: str = TARGET, *, trigger_level: float = 72000.0, loose_ladder: bool = False,
 ) -> CandidateItem:
-    """INTRADAY_ORB candidate: orb_high below the live price (72600) makes the watcher fire
-    IMMEDIATE. rvol_confirm is the only activation gate."""
+    """SWING_BREAKOUT candidate: 돌파 트리거 레벨(``prior_high`` = S04 trigger_chain 2순위)이 라이브
+    가격(72600) 아래면 watcher 가 IMMEDIATE 로 발화한다. rvol_confirm 이 유일한 activation 게이트.
+
+    ``resistance`` 는 **비운다**: S04 의 ``stop_source`` 가 resistance 라 값이 있으면 사이저가 구조
+    스톱으로 전환돼(stop_basis=structure) ATR-tier 축 테스트의 관측 대상이 가려진다. 트리거는
+    체인 2순위(prior_high)로 잡아 스톱 기하를 ATR 로 고정한다."""
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
+        allowed_playbooks=("SWING_BREAKOUT",),
         key_levels=KeyLevels(
-            orb_high=orb_high,
+            prior_high=trigger_level,
             support=(71800.0 if loose_ladder else 70000.0),
             prior_low=(71200.0 if loose_ladder else None),
-            resistance=80000.0,
         ),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
     )
@@ -393,14 +396,14 @@ def test_stub_indicator_submits_one_market_buy(tmp_path):
 def test_loose_watch_becomes_immediate_with_one_third_qty_and_one_r_cap(tmp_path):
     full_runtime, full_rt, _ = _rt(tmp_path / "full")
     order_tick(
-        full_runtime, full_rt, {}, candidates=[_candidate(orb_high=72000.0)],
+        full_runtime, full_rt, {}, candidates=[_candidate(trigger_level=72000.0)],
         account_equity=_EQUITY, now=_FRI_MIDDAY,
     )
     loose_runtime, loose_rt, _ = _rt(tmp_path / "loose")
     loose_ledger = LoopLedger()
     loose = order_tick(
         loose_runtime, loose_rt, {},
-        candidates=[_candidate(orb_high=73000.0, loose_ladder=True)],
+        candidates=[_candidate(trigger_level=73000.0, loose_ladder=True)],
         account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=loose_ledger,
     )
 
@@ -418,7 +421,9 @@ def test_loose_watch_becomes_immediate_with_one_third_qty_and_one_r_cap(tmp_path
     }
     # L1-3: 평가행에는 결정 시점 유동성 분모·계보만 실린다(사이징 결과는 저널·deny 원장 소관 —
     # 평가행에 섞으면 shadow 평가행과 파리티가 깨진다).
-    assert set(_loose_meta) == {"loose_entry", "liquidity"}
+    # STR-6: 스톱 floor provenance(``stop_floor``)와 라이브 축 판정(``scenario_verdict``)이 키 집합에
+    # 추가됐다 — 둘 다 결정 시점 관측 스탬프이고 두 루프가 **같은 계약**으로 각인한다(파리티 유지).
+    assert set(_loose_meta) == {"loose_entry", "liquidity", "stop_floor", "scenario_verdict"}
     assert set(_loose_meta["liquidity"]) == {
         "avg_daily_turnover_krw", "adv_basis", "adv_official_days", "adv_proxy_days",
     }
@@ -448,7 +453,7 @@ def test_loose_entry_order_observe_parity_and_risk_engine_traversal(tmp_path):
             return real_risk_engine.evaluate(ctx, portfolio, rr_ratio)
 
     rt = replace(rt, risk_engine=_RiskSpy())
-    candidate = _candidate(orb_high=73000.0, loose_ladder=True)
+    candidate = _candidate(trigger_level=73000.0, loose_ladder=True)
     snapshot = PriceSnapshot(
         symbol=TARGET, ts_iso=NOW, price=72600.0, volume=1_000_000.0,
         vwap=72600.0, bid=72550.0, ask=72650.0,
@@ -491,7 +496,7 @@ def test_loose_live_gross_gate_uses_whole_plan_not_only_first_leg(tmp_path):
         runtime,
         rt,
         {},
-        candidates=[_candidate(orb_high=73000.0, loose_ladder=True)],
+        candidates=[_candidate(trigger_level=73000.0, loose_ladder=True)],
         account_equity=_EQUITY,
         now=_FRI_MIDDAY,
     )
@@ -504,7 +509,7 @@ def test_loose_live_gross_gate_uses_whole_plan_not_only_first_leg(tmp_path):
 
 def test_loose_entry_is_blocked_by_existing_risk_engine_and_persists_meta(tmp_path):
     runtime, rt, _ = _rt(tmp_path)
-    candidate = _candidate(orb_high=73000.0, loose_ladder=True)
+    candidate = _candidate(trigger_level=73000.0, loose_ladder=True)
     snapshot = PriceSnapshot(
         symbol=TARGET, ts_iso=NOW, price=72600.0, volume=1_000_000.0,
         vwap=72600.0, bid=72550.0, ask=72650.0,
@@ -549,7 +554,7 @@ def test_order_reject_records_deny_ledger(tmp_path):
     r = rows[0]
     assert r["source"] == "order" and r["action"] == "REJECT"
     assert r["symbol"] == TARGET and r["would_trigger"] is True
-    assert r["playbook"] == "INTRADAY_ORB" and r["situation"] == "breakout_retest"
+    assert r["playbook"] == "SWING_BREAKOUT" and r["situation"] == "breakout_retest"
 
 
 def test_order_successful_entry_records_no_deny(tmp_path):
@@ -737,10 +742,10 @@ def test_submit_sell_auth_error_marks_unknown_no_escape(tmp_path, monkeypatch):
 
 def test_already_managed_symbol_is_not_re_entered(tmp_path):
     """공존 B: 같은 (symbol, strategy) setup 이 이미 관리 중이면 재진입 skip — no double-entry.
-    managed 는 **후보와 같은 setup(S01_orb)** 복합키로 시딩(managed 게이트가 setup 단위)."""
+    managed 는 **후보와 같은 setup(S04_swing_breakout)** 복합키로 시딩(managed 게이트가 setup 단위)."""
     runtime, rt, _ = _rt(tmp_path)
-    same = replace(_position(), strategy_id="S01_orb")  # 후보 primary(INTRADAY_ORB→S01_orb)와 동일 setup
-    managed = {make_position_key(TARGET, "S01_orb"): same}
+    same = replace(_position(), strategy_id="S04_swing_breakout")  # 후보 primary(SWING_BREAKOUT)와 동일 setup
+    managed = {make_position_key(TARGET, "S04_swing_breakout"): same}
     report = order_tick(
         runtime, rt, managed, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
     )
@@ -750,13 +755,13 @@ def test_already_managed_symbol_is_not_re_entered(tmp_path):
 
 
 def test_different_setup_same_symbol_coexists_after_first_fills(tmp_path):
-    """공존 B 개방: managed 가 **다른 setup**(S04)로 그 심볼을 관리 중이면, 후보(다른 setup=S01_orb)는
+    """공존 B 개방: managed 가 **다른 setup**(S08)으로 그 심볼을 관리 중이면, 후보(setup=S04)는
     공존 진입(같은 종목 서로 다른 전략 setup 별개 포지션). dedup 은 (symbol, strategy) 단위 — 직렬화는
     working_order 축이라 첫 setup 이 in-flight/보유(체결 완료)면 두 번째 setup 진입 가능(shadow ③-b 미러)."""
     runtime, rt, _ = _rt(tmp_path)
-    # 다른 setup(S04)로 그 심볼을 관리 중 — 복합키로 시딩(프로덕션 managed 형상·체결 완료·working 없음).
-    other = replace(_position(), strategy_id="S04_swing_breakout")
-    managed = {make_position_key(TARGET, "S04_swing_breakout"): other}
+    # 다른 setup(S08)으로 그 심볼을 관리 중 — 복합키로 시딩(프로덕션 managed 형상·체결 완료·working 없음).
+    other = replace(_position(), strategy_id="S08_event_continuation")
+    managed = {make_position_key(TARGET, "S08_event_continuation"): other}
     report = order_tick(
         runtime, rt, managed, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
     )
@@ -765,7 +770,9 @@ def test_different_setup_same_symbol_coexists_after_first_fills(tmp_path):
     assert report.submissions[TARGET].submitted is True
     assert report.orders_submitted == 1
     # 관리 중이던 다른 setup 포지션은 무접촉(복합키 유지).
-    assert managed[make_position_key(TARGET, "S04_swing_breakout")].strategy_id == "S04_swing_breakout"
+    assert managed[
+        make_position_key(TARGET, "S08_event_continuation")
+    ].strategy_id == "S08_event_continuation"
 
 
 def test_zero_atr_is_not_sizable_no_submit(tmp_path):
@@ -800,11 +807,11 @@ def test_zero_account_equity_is_not_sizable_no_submit(tmp_path):
 
 
 def test_non_immediate_trigger_does_not_submit(tmp_path):
-    """orb_high ABOVE the live price -> watcher WATCH (not IMMEDIATE). would_trigger is False
+    """트리거 레벨이 라이브 가격 위 -> watcher WATCH (not IMMEDIATE). would_trigger is False
     so the submission loop never calls the entry path."""
     runtime, rt, _ = _rt(tmp_path)
     report = order_tick(
-        runtime, rt, {}, candidates=[_candidate(orb_high=99000.0)],
+        runtime, rt, {}, candidates=[_candidate(trigger_level=99000.0)],
         account_equity=_EQUITY, now=_FRI_MIDDAY,
     )
     assert report.entry_evals[TARGET].trigger_intent != "immediate"
@@ -1038,7 +1045,7 @@ def test_duplicate_candidate_rows_submit_once(tmp_path):
     double-submit. The working-order set is read once before the submission loop, so without an
     intra-tick dedup the second row would pass skip_submit and place a second BUY."""
     runtime, rt, _ = _rt(tmp_path)  # StubIndicators -> the ENTER submission path is reachable
-    cand = _candidate(orb_high=72000.0)
+    cand = _candidate(trigger_level=72000.0)
     report = order_tick(
         runtime, rt, {}, candidates=[cand, cand], account_equity=_EQUITY, now=_FRI_MIDDAY
     )
@@ -1153,9 +1160,13 @@ def test_resting_open_buy_risk_counts_toward_heat_cap(tmp_path):
 
 
 def test_c3_deep_drawdown_stops_new_entries(tmp_path):
-    """C3(owner 승인 2026-07-12): 누적 DD 25%(>=20% = Bridgewater stop 버킷) → allocator throttle 0
-    → 신규 진입 예산 0 → REJECT(allocator_budget_exhausted). dd 생산자(ledger.peak_equity_krw →
-    cumulative_drawdown_pct) → 어댑터 부호 변환(-pct/100) → throttle 관통을 order_tick 레벨에서 검증."""
+    """누적 DD 25% → 신규 진입 차단. **차단 주체는 RiskEngine 한도**(cumulative_drawdown_limit_pct
+    8%)이지 배분층 감쇠가 아니다.
+
+    ``STRATEGY.md`` §8 의 DD 규칙은 "DD 8% 초과 → 사이징 0.5x" **하나**이고 그 적용 지점은
+    ``risk_sizer.final_size_multiplier`` 의 dd 축이다. 배분층이 Bridgewater 버킷(0.70/0.50/0.25)을
+    또 곱하던 이중 감쇠는 제거됐다 — 한도 자체의 집행은 감쇠가 아니라 hard block 이므로 이 깊이에서
+    막는 것은 RiskEngine 이고, allocator 는 heat 예산만 본다."""
     runtime, rt, _ = _rt(tmp_path)
     ledger = LoopLedger()
     ledger.peak_equity_krw = _EQUITY / 0.75  # (peak-eq)/peak = 정확히 25% drawdown
@@ -1165,7 +1176,9 @@ def test_c3_deep_drawdown_stops_new_entries(tmp_path):
     )
     sub = report.submissions[TARGET]
     assert sub.submitted is False
-    assert "allocator_budget" in (sub.reason or "").lower()
+    reason = (sub.reason or "").lower()
+    assert "cumulative drawdown" in reason and "breached limit" in reason
+    assert "allocator_budget" not in reason  # 배분층 DD throttle 은 삭제됐다(이중 감쇠 0)
     assert report.orders_submitted == 0
 
 
@@ -1297,7 +1310,7 @@ def test_tier_derived_from_market_cap_reaches_sizer(tmp_path):
     P0-4: micro 2.5xATR stop = 3.44% > DAY 3% 상한 → 이 tier-derivation 검증만 하려 손절폭 상한을
     넓게(0.49) 연 runtime 사용(손절폭 게이트 자체는 test_order_loop_entry 별도 케이스에서 검증)."""
     from stockbot.risk.risk_engine import RiskParams
-    runtime, rt, _ = _rt(tmp_path, risk_params=RiskParams(max_stop_pct_day=0.49))
+    runtime, rt, _ = _rt(tmp_path, risk_params=RiskParams())
     ledger = LoopLedger()
     cand = _candidate()
     cand = replace(cand, market_cap_krw=200_000_000_000.0)  # 2000억 -> micro
@@ -1372,7 +1385,7 @@ def test_kill_switch_alerts_on_resting_buy(tmp_path):
 
 
 def test_registered_strategy_candidate_submits_and_carries_strategy_id(tmp_path):
-    """R1 positive control: INTRADAY_ORB → S01_orb (registered) → the gate does NOT fire; the
+    """R1 positive control: SWING_BREAKOUT → S04_swing_breakout (registered) → the gate does NOT fire; the
     entry submits and the decision carried a non-None strategy_id (그 외 경로 diff 0)."""
     runtime, rt, _ = _rt(tmp_path)
     report = order_tick(
@@ -1384,7 +1397,7 @@ def test_registered_strategy_candidate_submits_and_carries_strategy_id(tmp_path)
     # the decision persisted in the sidecar carried the resolved strategy_id
     rec = rt.observe.osm.all_orders()[0]
     sidecar = rt.sidecar.get(rec.order_id)
-    assert sidecar.decision.strategy_id == "S01_orb"
+    assert sidecar.decision.strategy_id == "S04_swing_breakout"
 
 
 def test_entry_rejected_when_decision_has_no_strategy_id(tmp_path, monkeypatch):

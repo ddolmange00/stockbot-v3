@@ -29,7 +29,6 @@ from stockbot.shared.contracts.strategy_catalog import STRATEGY_CATALOG
 from stockbot.shared.quant.risk_sizer import SizingParams, SizingResult
 from stockbot.strategies.ranking.candidate_ranker import rank
 from stockbot.strategies.signals.enrich.fundamentals import disclosure_vote, fundamentals_vote
-from stockbot.strategies.signals.enrich.intraday import intraday_vote
 from stockbot.strategies.signals.enrich.momentum import rs_rating_vote
 from stockbot.strategies.signals.enrich.news import news_velocity_vote
 from stockbot.strategies.signals.event.news_velocity import NewsArticleRow, compute_news_velocity
@@ -50,7 +49,6 @@ from tests.unit.test_fundamentals_enrichment import _strong_by_label
 from tests.unit.test_gapdown_specialist import _reclaim_bar, _uptrend
 from tests.unit.test_gapup_continuation_specialist import _bars as _gapup_bars
 from tests.unit.test_pullback_specialist import _pullback_bars
-from tests.unit.test_signal_enrichment import _mb, _orb_breakout_bars
 from tests.unit.test_vcp_specialist import _clean_vcp
 from tests.unit.test_volume_surge_specialist import _bars as _volume_surge_bars
 from tests.unit.test_wyckoff_spring import _bar as _wyckoff_bar
@@ -118,17 +116,13 @@ def _ranked(row, idx: int):
         symbol=bar.symbol, bar=bar, scout_score=80.0,
         rvol_score=80.0, level_proximity_score=80.0,
     )
-    candidate_type = "INTRADAY_MOMENTUM" if playbook.startswith("INTRADAY_") else "SWING_SETUP"
+    candidate_type = "SWING_SETUP"
     classified = ClassifiedCandidate(scout=scout, candidate_types=[candidate_type])
     trigger = row.grant_trigger_tags[0] if row.grant_trigger_tags else None
     return rank([ScoredCandidate(classified, [_grant_vote(playbook, trigger)])])[0]
 
 
 _CANDIDATE_TYPE_BY_PLAYBOOK = {
-    "INTRADAY_ORB": "INTRADAY_ORB",
-    "INTRADAY_VWAP_RECLAIM": "INTRADAY_VWAP",
-    "INTRADAY_PULLBACK_RETEST": "SWING_PULLBACK",
-    "INTRADAY_MOMENTUM_CHASE": "INTRADAY_MOMENTUM",
     "SWING_BREAKOUT": "SWING_BREAKOUT",
     "SWING_PULLBACK_BUY": "SWING_PULLBACK",
     "VALUE_PULLBACK_BUY": "SWING_PULLBACK",
@@ -140,7 +134,7 @@ _CANDIDATE_TYPE_BY_PLAYBOOK = {
 
 
 def _classified_with_history(
-    history, *, symbol: str = "005930", candidate_type: str = "INTRADAY_MOMENTUM",
+    history, *, symbol: str = "005930", candidate_type: str = "SWING_BREAKOUT",
 ) -> ClassifiedCandidate:
     bar = BarData(
         symbol=symbol, trading_date="2026-07-21", open=99.0, high=101.0, low=94.0,
@@ -156,24 +150,6 @@ def _classified_with_history(
 
 def _actual_producer_votes(playbook: str) -> list[SpecialistVote]:
     """Invoke real producer adapters; no detector tag is authored by this test."""
-    if playbook in {
-        "INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM", "INTRADAY_PULLBACK_RETEST",
-        "INTRADAY_MOMENTUM_CHASE",
-    }:
-        if playbook == "INTRADAY_ORB":
-            bars = _orb_breakout_bars()
-        elif playbook == "INTRADAY_VWAP_RECLAIM":
-            bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(5)]
-            bars += [_mb(9, 10, 95.0, high=100.0, low=90.0), _mb(9, 30, 108.0, high=108.0, low=100.0)]
-        elif playbook == "INTRADAY_PULLBACK_RETEST":
-            bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
-            bars += [_mb(9, 20, 110.0, high=110.0, low=100.0), _mb(9, 40, 101.5, high=102.0, low=100.5)]
-        else:
-            bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
-            bars.append(_mb(9, 30, 110.0, high=110.0, low=100.0))
-        vote = intraday_vote(bars)
-        assert vote is not None
-        return [vote]
     if playbook == "SWING_BREAKOUT":
         return [vcp_engine(_classified_with_history(_clean_vcp()))]
     if playbook == "SWING_PULLBACK_BUY":
@@ -252,9 +228,9 @@ def test_watch_decision_preserves_resolved_strategy_identity():
         risk=RiskResult.passed((), rr_checked=False),
         sizing=_sizing(),
         entry_price=100.0,
-        strategy_id="S01_orb",
+        strategy_id="S04_swing_breakout",
     )
-    assert decision.strategy_id == "S01_orb"
+    assert decision.strategy_id == "S04_swing_breakout"
 
 
 @pytest.mark.parametrize("row", STRATEGY_CATALOG, ids=lambda r: f"producer:{r.strategy_id}")
@@ -286,9 +262,7 @@ def test_pullback_strategy_ladder_keeps_identity_through_both_legs_and_close(tmp
         log_dir,
         run_id=_RUN,
         sizing_params=SizingParams(),
-        max_stop_pct_day=0.49,
         max_stop_pct_swing=0.49,
-        min_rr_day=0.1,
         min_rr_swing=0.1,
         dynamic_placement_enabled=False,
     )
@@ -314,62 +288,9 @@ def test_pullback_strategy_ladder_keeps_identity_through_both_legs_and_close(tmp
     assert closed.entry.strategy_id == row.strategy_id
 
 
-def test_s02_real_producer_crosses_observe_runtime_without_queue_rewrite(tmp_path):
-    """A real reclaim producer reaches observe IMMEDIATE; QUEUE is never rewritten by the test."""
-    from tests.unit.test_observe_loop import (
-        _no_holdings_balance,
-        _router,
-        _runtime,
-        build_observe_runtime,
-    )
-
-    row = next(r for r in STRATEGY_CATALOG if r.strategy_id == "S02_vwap_reclaim")
-    classified = _classified_with_history(None, symbol="000002")
-    [ranked] = rank([ScoredCandidate(classified, _actual_producer_votes(row.playbooks[0]))])
-    candidate, _ = _to_candidate_item(ranked)
-    assert candidate is not None
-    trigger = candidate.key_levels.vwap
-    assert trigger is not None
-
-    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
-    with http:
-        obs = build_observe_runtime(rt)
-
-    class _Indicators:
-        @staticmethod
-        def get_rvol(_symbol, *, today_volume=None):
-            return 10.0
-
-        @staticmethod
-        def get_rsi(_symbol):
-            return None
-
-        @staticmethod
-        def get_atr(_symbol):
-            return candidate.atr_at_scan
-
-    obs = replace(obs, indicators=_Indicators())
-    snap = PriceSnapshot(
-        candidate.symbol, _NOW.isoformat(), trigger * 1.001,
-        bid=trigger * 0.999, ask=trigger * 1.001, vwap=trigger, volume=100_000_000,
-    )
-    ev = _dry_run_entry(obs, candidate, snap, True, now=_NOW)
-    assert ev.would_trigger is True
-    assert ev.trigger_intent == TriggerIntent.IMMEDIATE.value
-
-    log_dir = tmp_path / "counterfactual"
-    book = ShadowBook(
-        log_dir, run_id=_RUN, sizing_params=SizingParams(),
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
-        min_rr_day=0.1, min_rr_swing=0.1,
-    )
-    _run_shadow_step(
-        book, [candidate], {candidate.symbol: ev}, {candidate.symbol: snap}, _NOW,
-        indicators=obs.indicators,
-    )
-    assert book.has_setup(candidate.symbol, row.strategy_id)
-    position = next(iter(book.positions.values())).position
-    assert book._manager._params_for(position) == resolve_strategy(row.playbooks[0]).manage
+# STR-3(2026-09-15): S02_vwap_reclaim 관통 테스트는 그 셋업과 함께 삭제됐다 — "실 producer →
+# observe IMMEDIATE → shadow 진입 → manage 프로파일" 관통은 아래 전략별 파라미터 매트릭스가
+# 생존 7행 전수로 덮는다(중복 0).
 
 
 def test_shadow_loose_plan_failure_falls_back_to_original_pullback_limit(tmp_path):
@@ -381,9 +302,9 @@ def test_shadow_loose_plan_failure_falls_back_to_original_pullback_limit(tmp_pat
         build_observe_runtime,
     )
 
-    row = next(r for r in STRATEGY_CATALOG if r.strategy_id == "S03d_pullback_day")
+    row = next(r for r in STRATEGY_CATALOG if r.strategy_id == "S03s_pullback_swing")
     classified = _classified_with_history(
-        None, symbol="000003", candidate_type="SWING_PULLBACK",
+        _pullback_bars(), symbol="000003", candidate_type="SWING_PULLBACK",
     )
     [ranked] = rank([ScoredCandidate(classified, _actual_producer_votes(row.playbooks[0]))])
     candidate, _ = _to_candidate_item(ranked)
@@ -430,9 +351,7 @@ def test_shadow_loose_plan_failure_falls_back_to_original_pullback_limit(tmp_pat
     assert ev.entry_meta["loose_entry"]["loose"] is True
 
     book = ShadowBook(
-        tmp_path / "counterfactual", run_id=_RUN, sizing_params=SizingParams(),
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
-        min_rr_day=0.1, min_rr_swing=0.1,
+        tmp_path / "counterfactual", run_id=_RUN, sizing_params=SizingParams(), max_stop_pct_swing=0.49, min_rr_swing=0.1,
     )
     _run_shadow_step(
         book, [candidate], {candidate.symbol: ev}, {candidate.symbol: snap}, _NOW,
@@ -459,8 +378,7 @@ def test_shadow_loose_plan_failure_falls_back_to_original_pullback_limit(tmp_pat
         )
         guarded_book = ShadowBook(
             tmp_path / non_firing.value, run_id=f"{_RUN}-{non_firing.value}",
-            sizing_params=SizingParams(), max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
-            min_rr_day=0.1, min_rr_swing=0.1,
+            sizing_params=SizingParams(), max_stop_pct_swing=0.49, min_rr_swing=0.1,
         )
         _run_shadow_step(
             guarded_book, [candidate], {candidate.symbol: guarded},
@@ -584,8 +502,7 @@ def test_each_kr_strategy_crosses_grant_writer_watcher_decision_shadow_and_measu
 
     log_dir = tmp_path / "counterfactual"
     book = ShadowBook(
-        log_dir, run_id=_RUN, max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
-        min_rr_day=0.1, min_rr_swing=0.1, sizing_params=SizingParams(),
+        log_dir, run_id=_RUN, max_stop_pct_swing=0.49, min_rr_swing=0.1, sizing_params=SizingParams(),
     )
     _run_shadow_step(
         book, [candidate], {candidate.symbol: ev}, {candidate.symbol: snap}, _NOW,
@@ -603,10 +520,13 @@ def test_each_kr_strategy_crosses_grant_writer_watcher_decision_shadow_and_measu
     assert book.has_setup(candidate.symbol, row.strategy_id)
     position = next(iter(book.positions.values())).position
     selected_manage = book._manager._params_for(position)
-    assert selected_manage == (spec.manage if spec.manage is not None else book._manager._p)
-    if spec.manage is not None:
+    # spec.manage = **선언한 필드만** 담은 dict → 선택된 파라미터는 주입 기본에 그 선언을 얹은 값.
+    assert selected_manage == (
+        replace(book._manager._p, **dict(spec.manage)) if spec.manage else book._manager._p
+    )
+    if spec.manage:
         qty_before_tp1 = position.qty_open
-        tp1_price = position.entry_price + spec.manage.tp1_r * position.per_share_risk
+        tp1_price = position.entry_price + selected_manage.tp1_r * position.per_share_risk
         book.consider_manage(
             candidate.symbol,
             PriceSnapshot(
@@ -616,7 +536,7 @@ def test_each_kr_strategy_crosses_grant_writer_watcher_decision_shadow_and_measu
         )
         position = next(iter(book.positions.values())).position
         assert position.qty_open == qty_before_tp1 - int(
-            qty_before_tp1 * spec.manage.tp1_fraction
+            qty_before_tp1 * selected_manage.tp1_fraction
         )
         assert position.qty_open < qty_before_tp1
     book.consider_manage(

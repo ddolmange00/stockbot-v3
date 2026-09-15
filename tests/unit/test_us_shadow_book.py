@@ -149,17 +149,13 @@ def _scenario(
 class TestCatalog:
     def test_all_seed_playbooks_in_shared_vocab(self):
         # __post_init__ 이 이미 강제 — 레지스트리가 임포트만으로 유효함을 재확인
-        assert len(US_STRATEGY_SEEDS) == 4  # DK-18 S11 U-C: US-S05_EVENT_CONTINUATION
+        # STR-3(2026-09-15): INTRADAY_MOMENTUM 을 먹던 US-S04_VOLUME_SURGE 는 그 후보 타입과 함께 삭제.
+        assert len(US_STRATEGY_SEEDS) == 3
 
     def test_match_priority_first_wins(self):
         # U7-a actual-open provider가 GAP_FOLLOW를 생산하므로 S01이 기본 우선순위를 갖는다.
         seed = match_seed(["SWING_TREND", "GAP_FOLLOW"])
         assert seed is not None and seed.strategy_id == "US-S01_GAP_CONTINUATION"
-        assert seed.authority == "SHADOW_ELIGIBLE"
-
-    def test_intraday_momentum_seed_is_shadow_eligible_after_real_provider_wiring(self):
-        seed = match_seed(["INTRADAY_MOMENTUM"])
-        assert seed is not None and seed.strategy_id == "US-S04_VOLUME_SURGE"
         assert seed.authority == "SHADOW_ELIGIBLE"
 
     def test_no_match_is_none(self):
@@ -664,9 +660,9 @@ class TestManageParity:
         diverged = {
             name for name in vars(kr) if getattr(kr, name) != getattr(us, name)
         }
+        # STR-3: ``promote_to_swing_enabled`` 축은 승격 어휘와 함께 삭제됐다.
         assert diverged == {
-            "pyramid_max_adds", "promote_to_swing_enabled",
-            "rescenario_enabled", "strategy_remap_enabled",
+            "pyramid_max_adds", "rescenario_enabled", "strategy_remap_enabled",
         }
         assert us.pyramid_max_adds == 0
         # KR 상태머신 불변식(models.py:250) — armed 스톱이 TP1 을 선점하지 않는다.
@@ -721,7 +717,6 @@ class TestManageDelegation:
     def test_us_manage_params_disables_actions_the_book_cannot_execute(self):
         p = usb.us_manage_params(ManageParams())
         assert p.pyramid_max_adds == 0
-        assert p.promote_to_swing_enabled is False
         assert p.rescenario_enabled is False
         assert p.strategy_remap_enabled is False
         # 파리티 축(giveback·역신호·구조 raise·트레일 보류·동적 TP)은 KR 기본 그대로다.
@@ -1572,6 +1567,11 @@ class TestRunTick:
 
         settings = Settings({
             "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+            # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
             # 실 저장소 data/state 유출 차단 — 진입 보류 게이트(G10)가 읽는 us_market_brief 캐시가
             # 테스트 결과를 좌우하면 안 된다(실 캐시엔 미래 지표 일정이 실려 있다).
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),
@@ -1664,6 +1664,11 @@ class TestRunTick:
 
         settings = Settings({
             "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+            # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),
         }, source="<test>")
         events = []
@@ -1722,6 +1727,11 @@ class TestRunTick:
         )
         settings = Settings({
             "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+            # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
             # 실 저장소 data/state 유출 차단 — 진입 보류 게이트(G10)가 읽는 us_market_brief 캐시가
             # 테스트 결과를 좌우하면 안 된다(실 캐시엔 미래 지표 일정이 실려 있다).
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),
@@ -1754,6 +1764,11 @@ class TestRunTick:
 
         settings = Settings({
             "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+            # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
             # 실 저장소 data/state 유출 차단 — 진입 보류 게이트(G10)가 읽는 us_market_brief 캐시가
             # 테스트 결과를 좌우하면 안 된다(실 캐시엔 미래 지표 일정이 실려 있다).
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),
@@ -1782,6 +1797,11 @@ class TestRunTick:
 
         settings = Settings({
             "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+            # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
             # 실 저장소 data/state 유출 차단 — 진입 보류 게이트(G10)가 읽는 us_market_brief 캐시가
             # 테스트 결과를 좌우하면 안 된다(실 캐시엔 미래 지표 일정이 실려 있다).
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),
@@ -1831,6 +1851,11 @@ class TestRunTick:
 
         settings = Settings({
             "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+            # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),
         }, source="<test>")
         summary = run_tick(
@@ -1889,6 +1914,11 @@ class TestRunTick:
 
         settings = Settings({
             "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+            # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
             # 실 저장소 data/state 유출 차단 — 진입 보류 게이트(G10)가 읽는 us_market_brief 캐시가
             # 테스트 결과를 좌우하면 안 된다(실 캐시엔 미래 지표 일정이 실려 있다).
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),
@@ -2211,6 +2241,10 @@ class TestOffSessionManageGate:
 
         settings = Settings({
             "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),   # 후보 파일 없음 = 등록 0
+            # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)은 env 미주입 시 실 경로로 쓴다.
+            "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+            "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+            "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
             "DATA_STATE_DIR": str(tmp_path / "kr-state"),       # 실 state 유출 차단(G10 캐시)
         }, source="<test>")
         events.clear()
@@ -2609,6 +2643,11 @@ def _registrable_tick(
     book = _mk_book(state / "us_shadow_book.json", emit=events.append)
     settings = Settings({
         "US_DATA_OBSERVE_DIR": str(tmp_path / "observe"),
+        # 실 저장소 US 4계층 유출 차단 — CORE 레인(us_core_status)·deny 원장은 env 미주입 시
+        # 실 경로 기본값으로 폴백한다(conftest 저장소 오염 가드가 잡는 자리).
+        "US_DATA_LEDGER_DIR": str(tmp_path / "us_data_ledger_dir"),
+        "US_DATA_STATE_DIR": str(tmp_path / "us_data_state_dir"),
+        "US_DATA_LEARNING_DIR": str(tmp_path / "us_data_learning_dir"),
         "DATA_OBSERVE_DIR": str(tmp_path / "kr-observe"),
         # 실 저장소 data/state 유출 차단(브리핑 캐시가 테스트 결과를 좌우하면 안 된다)
         "DATA_STATE_DIR": str(tmp_path / "kr-state"),
@@ -2660,10 +2699,16 @@ class TestEntryHoldGates:
         settings, book, _events, analysis, _state = self._registrable(tmp_path)
         summary = self._run(settings, book, analysis)
         assert summary["entry_gate"] == {
-            "kill_active": False, "event_soon": False, "event_gate_readable": True,
+            "kill_active": False, "kill_kr_active": False, "kill_us_active": False,
+            "event_soon": False, "event_gate_readable": True,
             "plan_gate_error": None,   # 계획 게이트 env 정상 판독(오설정 = 진입 fail-safe 보류)
             "holds": [], "new_entries_allowed": True,
             "entry_size_mult": 1.0, "size_dials": {},  # G10 다이얼 — 무이벤트 = 미적용
+            # S2-B 단일 장부 NAV 분모(KRW 환산) — 이 대조군은 KR 장부가 비어 US_ONLY.
+            "nav_basis": "US_ONLY", "nav_krw": 135_000_000.0,
+            "fx_rate": 1350.0, "fx_as_of": "2026-07-10T18:00:00+00:00",
+            "gross_krw": 0.0, "open_risk_krw": 0.0,
+            "daily_pnl_pct": 0.0, "drawdown_pct": 0.0,
         }
         assert summary["registered"] == 1 and summary["fills"]
         assert "NVDA" in book.positions
@@ -4020,9 +4065,12 @@ class TestEntryBandStateMachine:
         )
 
     def test_seeds_without_a_usable_sensor_declare_the_gap_instead_of_pretending(self, tmp_path):
-        """S04 의 진짜 무효화(거래량 급증 소멸)는 관측 축이 없다 — 이름만 붙이지 않고 각인한다."""
-        sc = _scenario(types=("INTRADAY_MOMENTUM",))
-        assert sc.strategy_id == "US-S04_VOLUME_SURGE"
+        """S05 의 진짜 무효화(거래량 급증 소멸)는 관측 축이 없다 — 이름만 붙이지 않고 각인한다.
+
+        STR-3(2026-09-15): 이 축을 들고 있던 US-S04_VOLUME_SURGE(INTRADAY_MOMENTUM)는 그 후보
+        유형과 함께 삭제됐다 — 같은 미관측 토큰을 선언한 US-S05(EVENT_DRIVEN)로 축을 옮긴다."""
+        sc = _scenario(types=("EVENT_DRIVEN",))
+        assert sc.strategy_id == "US-S05_EVENT_CONTINUATION"
         assert sc.invalidation_token is None
         assert sc.invalidation_unsupported == ("volume_surge_collapse",)
         events = []
@@ -4233,7 +4281,7 @@ class TestEntryBandStateMachine:
 
     def test_scenario_band_worst_is_exactly_the_first_rung(self):
         """밴드 마지노선 = 사이징 앵커. 두 값이 갈리면 대기·무장 판정이 계획과 어긋난다."""
-        for types in (("SWING_TREND",), ("GAP_FOLLOW",), ("INTRADAY_MOMENTUM",)):
+        for types in (("SWING_TREND",), ("GAP_FOLLOW",), ("EVENT_DRIVEN",)):
             sc = _scenario(types=types, capture=110.0, hi=102.0, lo=94.0, atr=2.0)
             assert sc.band_worst == sc.plan.legs[0].trigger_price
             assert sc.band_best == (

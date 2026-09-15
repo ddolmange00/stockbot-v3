@@ -16,8 +16,8 @@ from stockbot.shared.contracts.candidate_schema import (
 )
 from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
 
-_PULLBACK_PB = "INTRADAY_PULLBACK_RETEST"   # PULLBACK archetype
-_BREAKOUT_PB = "INTRADAY_ORB"               # BREAKOUT archetype
+_PULLBACK_PB = "SWING_PULLBACK_BUY"   # PULLBACK archetype
+_BREAKOUT_PB = "SWING_BREAKOUT"               # BREAKOUT archetype
 _NOW = datetime(2026, 7, 11, 4, 0, 0, tzinfo=UTC)
 
 
@@ -29,7 +29,7 @@ def _cand(
     stop=90.0,
     target=130.0,
     ladder_leg2=None,
-    style="DAY",
+    style="SWING",
     scan_strategy="SCREENER_X",
     entry_strategy="PULLBACK_WAIT",
     gap_reason=None,
@@ -42,7 +42,7 @@ def _cand(
         context_score=80.0,
         intraday_potential_score=70.0,
         swing_context_score=80.0,
-        candidate_types=("INTRADAY_MOMENTUM",),
+        candidate_types=("SWING_BREAKOUT",),
         engine_family_scores=EngineFamilyScores(),
         allowed_playbooks=tuple(playbooks),
         key_levels=KeyLevels(support=90.0),
@@ -425,7 +425,7 @@ def test_pullback_full_scenario():
     assert rec.stop == 90.0
     assert rec.target == 130.0
     assert rec.entry2 == 95.0            # 구조 leg2 부재 → range (90,100) 중앙 동적 배치(휩쏘 방지)
-    assert rec.style == "DAY"
+    assert rec.style == "SWING"          # STR-3 이후 등록 셋업의 지평은 SWING 단일
     assert rec.scan_strategy == "SCREENER_X"
     assert rec.entry_strategy == "PULLBACK_WAIT"
     assert rec.scan_profile == "premarket_daily"
@@ -525,23 +525,23 @@ def test_other_gap_reasons_do_not_skip():
 
 
 def test_record_style_is_setup_horizon_not_candidate_style():
-    """W2-3(2026-09-05): 레코드 ``style`` = **셋업 지평**(primary playbook 의 eod_flatten)이다.
+    """W2-3(2026-09-05): 레코드 ``style`` = **셋업 지평**(primary playbook 의 ``resolve_horizon``)이다.
 
-    구 계약은 후보 ``style`` 을 그대로 복사하고 STYLES 밖이면 None 으로 떨궜다 — 그래서 9/4 큐
-    479건이 전량 SWING(후보 union 값)이었고 그중 107건의 실제 셋업은 단타였다(TTL 120h 오배정).
-    이제 후보가 어떤 style 을 들고 오든(어휘 밖 값 포함) 레코드 지평은 셋업이 정한다.
+    구 계약은 후보 ``style`` 을 그대로 복사하고 STYLES 밖이면 None 으로 떨궜다 — 후보 union 값이
+    TTL·쿨다운을 정하는 구조라 셋업 지평과 어긋났다. 이제 후보가 어떤 style 을 들고 오든(어휘 밖
+    값 포함) 레코드 지평은 셋업이 정한다(STR-3 이후 등록 셋업은 전부 SWING 지평).
     """
     rec = candidate_to_scenario(_cand(style="WEEKLY"))  # STYLES 밖 — 무시된다
     assert rec is not None
-    assert rec.playbook == _PULLBACK_PB == "INTRADAY_PULLBACK_RETEST"
-    assert rec.style == "DAY"          # 단타 셋업 = 하루 지평
-    assert rec.sleeve == "DAY"         # 슬리브도 같은 축에서 파생
-    # 후보 union style(SWING)이 지평을 흔들지 못한다 — 같은 셋업이면 값이 같다.
-    assert candidate_to_scenario(_cand(style="SWING")).style == "DAY"
+    assert rec.playbook == _PULLBACK_PB == "SWING_PULLBACK_BUY"
+    assert rec.style == "SWING"        # 셋업 지평
+    assert rec.sleeve == "SWING"       # 슬리브도 같은 축에서 파생
+    # 후보 union style 이 지평을 흔들지 못한다 — 같은 셋업이면 값이 같다.
+    assert candidate_to_scenario(_cand(style="SWING")).style == "SWING"
 
 
 def test_record_style_swing_setup_stays_swing():
-    rec = candidate_to_scenario(_cand(playbooks=("SWING_PULLBACK_BUY",), style="DAY"))
+    rec = candidate_to_scenario(_cand(playbooks=("SWING_PULLBACK_BUY",), style="SWING"))
     assert rec is not None and rec.style == "SWING" and rec.sleeve == "SWING"
 
 
@@ -740,7 +740,7 @@ def test_reintake_cooldown_symbol_refused_then_readmitted(tmp_path):
     from stockbot.scenario.scenario_intake import reintake_from_candidate_file
 
     store = ScenarioQueueStore(
-        path=tmp_path / "q.json", cooldown_hours=24.0, default_ttl_hours=24.0,
+        path=tmp_path / "q.json", cooldown_hours=24.0,
     )
     # A 를 적재 → abort_preentry 로 쿨다운 등록(ABORTED = terminal + 쿨다운).
     enq = store.enqueue(candidate_to_scenario(_cand("A")), data_quality="OK", now=_NOW)
@@ -917,4 +917,7 @@ def test_rescue_skips_a_setup_the_match_set_already_rejected() -> None:
     assert _match_set_rejects(_cand([("SWING_BREAKOUT", "SUPPORTED")]), "SWING_BREAKOUT") is False
     # match-set 이 없거나 그 playbook 의 outcome 이 없는 후보 = 진짜 '시나리오 없음' → rescue 대상 유지
     assert _match_set_rejects(_cand(None), "SWING_BREAKOUT") is False
-    assert _match_set_rejects(_cand([("INTRADAY_ORB", "REJECTED")]), "SWING_BREAKOUT") is False
+    # 다른 셋업의 REJECTED 는 이 셋업을 막지 않는다(판정은 playbook 단위).
+    assert _match_set_rejects(
+        _cand([("EVENT_CONTINUATION", "REJECTED")]), "SWING_BREAKOUT"
+    ) is False
