@@ -25,7 +25,7 @@
 
 Universe → DataQualityGate → LiquidityFilter → CheapScoutEngines
 → CandidateTypeClassifier → EngineRouter → SpecialistEngines
-→ PlaybookScorer(플레이북별 채점) → CandidateRanker → CandidateWriter
+→ PlaybookScorer → CandidateRanker → CandidateWriter
 
 엔진 분류:
 - FILTER: 데이터 품질, 유동성, 스프레드
