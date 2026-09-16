@@ -47,7 +47,9 @@ START_HEALTH_WAIT_S = 2.0
 GRACEFUL_WAIT_S = 10.0
 
 # name → (module, env path resolver key, extra argv)
-_DAEMON_ORDER = ("discord_bot", "trade_runner")
+# 대표님 2026-09-16: discord 표면 폐기(운영 표면 = 대시보드 + 텔레그램). 기동 경로에서 뺀다.
+# 모듈·env 해석기는 남겨 두어 `start discord_bot` 을 이름으로 지정하면 아직 뜬다(되돌리기용).
+_DAEMON_ORDER = ("trade_runner",)
 _MODULES = {
     "discord_bot": "stockbot.surface.discord.main",
     "trade_runner": "stockbot.app.runner",
@@ -304,7 +306,7 @@ def usage() -> None:
   python scripts/restart_bot.py --force     stop then start
   python scripts/restart_bot.py restart     same
   python scripts/restart_bot.py --stop      stop all launcher-owned daemons
-  python scripts/restart_bot.py stop NAME   stop one (discord_bot | trade_runner)
+  python scripts/restart_bot.py stop NAME   stop one (trade_runner | discord_bot[폐기])
   python scripts/restart_bot.py sweep       ⚠️ global same-module kill
   python scripts/restart_bot.py --status    status
   python scripts/restart_bot.py scan MODE   premarket | intraday | measurement

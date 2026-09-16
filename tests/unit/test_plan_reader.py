@@ -114,7 +114,12 @@ def plan_root(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def reader(plan_root: Path) -> PlanReader:
-    return PlanReader(plan_root, atlas_template=plan_root / "atlas.html")
+    # learning_dir 를 tmp 루트로 고정한다 — 기본값이 저장소 DATA_LEARNING_DIR 라서, 실제
+    # 완결성 리포트가 생기면 픽스처 기반 기대값에 `progress.data_gaps` 가 섞여 들어온다
+    # (실측 2026-09-16: BP-2 progress 가 {done,total} 외에 data_gaps 를 달고 실패).
+    return PlanReader(
+        plan_root, atlas_template=plan_root / "atlas.html", learning_dir=plan_root / "data" / "learning"
+    )
 
 
 # ── 순수 파서 ──────────────────────────────────────────────────────────────────────

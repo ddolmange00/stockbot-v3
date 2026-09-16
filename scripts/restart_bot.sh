@@ -8,7 +8,8 @@
 #    • trade tick(shadow=observe | live=order, env TRADE_MODE 게이트)
 #    • 스캔(SCAN_SLOTS 스케줄러)이 러너 **in-process 스레드**로 흡수됨 — 별도 scan 프로세스/
 #      bash scheduler 없음. 러너가 같은 프로세스라 스캔↔트레이드가 같은 DATA_STATE_DIR 공유.
-#  운영 표면(discord 봇)은 **무키** 별도 프로세스(env/discord.env = DISCORD_TOKEN 만).
+#  운영 표면 = 대시보드 + 텔레그램(코어 in-process 알림 sink). discord 봇은 대표님 2026-09-16
+#  지시로 폐기 — 기동 목록에서 뺐다(코드는 남아 있고 이름을 지정할 때만 뜬다).
 #
 # ── 안전 기본값 ──────────────────────────────────────────────────────────────
 #  • TRADE_ENV = env/trade.env → 기본 TRADE_MODE=shadow(관측·주문 0). 라이브 전환은 operator 가
@@ -18,7 +19,7 @@
 #  • env 비밀값을 출력/로깅하지 않는다 — 파일 **경로**만 인자로 전달.
 #
 # ── 관리 대상 ────────────────────────────────────────────────────────────────
-#  discord 봇 + trade 러너(단일). 로그인 자동 시동(launchd com.stockbot.v3.boot)은 대표님 지시로
+#  trade 러너(단일). 로그인 자동 시동(launchd com.stockbot.v3.boot)은 대표님 지시로
 #  2026-08-03 해제됨(plist → .disabled) — 러너 기동 경로 = 데스크 ON 토글(/api/control/bot) 또는
 #  이 스크립트 수동 실행뿐. 수동 start/stop/force 는 그대로 이 스크립트.
 #
@@ -46,8 +47,9 @@ LOG_DIR="$ROOT/logs"
 
 # 상주 데몬 정의: "name|module|env-file|extra args". 매매 모드는 이제 env TRADE_MODE 가 결정한다
 # (구 MODE=shadow|paper 프로세스 스위치 폐기 — shadow|live 한 러너 내부 게이트).
+# 대표님 2026-09-16: discord 표면 폐기(운영 표면 = 대시보드 + 텔레그램). 기동 목록에서 뺀다.
+# 이름으로 지정하면(`start discord_bot`) 아직 뜬다 — ALL_NAMES 에 남겨 둔 이유(되돌리기·정리용).
 DAEMONS=(
-  "discord_bot|stockbot.surface.discord.main|$DISCORD_ENV|--log-json"
   "trade_runner|stockbot.app.runner|$TRADE_ENV|"
 )
 

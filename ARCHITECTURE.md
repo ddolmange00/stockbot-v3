@@ -23,7 +23,7 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 | 대시보드 | `stockbot.surface.dashboard.app` (uvicorn :9101) | export 스냅샷 직독 표시 | 무키 |
 | 분석 워커 | `scripts/ops/stock_analysis_worker.py` | 종목 분석·keyless 요청 드레인(워치리스트·포폴 편입·리포트 인박스) + US 스캔 one-shot 호출(REGULAR/AFTER 슬롯 + PRE 러너-OFF 폴백 21:45 KST~, `stockbot.app.us_scan_runner`, yfinance) | 무키 |
 | US 주문 러너 | `python -m stockbot.app.us_order_runner` | US live 주문 루프(REGULAR 세션 게이트). 별도 프로세스, 현재 미기동 | KIS 해외 |
-| discord 표면 | `stockbot.surface.discord.main` | 명령·브리핑 표시 | 무키(`KIS_*` 전부 금지) |
+| ~~discord 표면~~ | `stockbot.surface.discord.main` | **폐기 2026-09-16**(대표님 지시) — 운영 표면 = 대시보드 + 텔레그램. 코드·경계 테스트는 남아 있고 `scripts/restart_bot.*` 기동 목록에서 빠져 자동 기동되지 않는다 | 무키(`KIS_*` 전부 금지) |
 | 토스 폴러 | `scripts/ops/toss_position_poller.py` | 계좌·보유 GET 전용 스냅샷 | `env/toss-readonly.env` |
 | EOD 배치 | `scripts/run_*.py` (launchd/스케줄러) | 다이제스트·판정·코호트·보존 | 읽기 위주 |
 

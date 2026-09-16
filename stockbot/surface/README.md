@@ -21,7 +21,12 @@
 - 앱: `app.py`(`create_app()`·`project_surface_sections()`·`derive_alerts()`·`main()`) — 기동 `scripts/ops/stock_desk.py`.
 - 스냅샷·운영: `surface_reader.py`·`ops_reader.py`·`dev_reader.py`·`progress_reader.py`·`account_reader.py`·`auto_desk_reader.py`.
 - S3-c 판독 3라우트(reader 클래스 없음 — producer 산출 JSON 직독): `/api/capital`(STR-1 실계좌 NAV vs 명목자본 괴리 + 입금 원장) · `/api/weekly_review`(STR-8 주간 회고, `?date=<주 끝날짜>` — `YYYY-MM-DD` 형식 + 산출 목록 대조 통과분만, 위반 400/미존재 404) · `/api/holding_events`(STR-9 보유 이벤트 캘린더 — 배당락 축은 `ABSENT` · 산출 `trading_date` 가 1 거래일보다 오래면 `STALE` + `freshness`). 셋 다 GET 전용이고 화면 배선은 아직 없다(JSON 노출까지).
-- 계획 페이지: `plan_reader.py`(`plan.v1`) — `/plan` 셸 + `/api/plan` 이 `PLAN.md` §0/§1/§2~§7 · `aibrain/state/STATUS.md` 커서 · `CHANGELOG.md` 최근 절 · `templates/atlas.html` h2 를 직독한다(계획 내용 복제 0 · 60s TTL + mtime 지문 · 파일 부재·파싱 0건은 `errors`).
+- 계획 페이지: `plan_reader.py`(`plan.v1`) — `/plan` 셸 + `/api/plan` 이 `PLAN.md` §0/§1/§2~§7(체크박스 아래 들여쓴 불릿 = `substeps`) · `aibrain/state/STATUS.md` 커서 · `CHANGELOG.md` 최근 절 · `templates/atlas.html` h2 · `stockbot/**/*.py` 전수 인벤토리(`code_inventory` — 경로 규칙으로 정답지 11단 또는 `common` 에 귀속, 파일 내용은 읽지 않고 크기만)를 직독한다(계획 내용 복제 0 · 60s TTL + mtime 지문 · 파일 부재·파싱 0건은 `errors`).
+- 계획 화면 `templates/stockbotplan.html` 은 4개 화면(정답지 · 계획 · 진행 상황 · 완료·코드)으로 나뉜다.
+  **정답지**만 이 파일 안에 본문을 갖는다 — `<script type="application/json" id="pipeline-data">` 가 파이프라인 11단 ×
+  세부 70단의 한국어 매매 논리·예시·전수 표·흐름도·근거 등급·구현 상태를 싣는다(수치 정본 = `STRATEGY.md`).
+  파이프라인 도해 칸 → 단계 팝업(흐름도) → 흐름도 칸 → 세부 논리 2단 드릴다운이고, `#stage-<id>` 해시로 직접 열린다.
+  코드 경로는 본문이 아니라 접힌 참조로만 둔다(대표님 2026-09-16: 화면 본문은 트레이더가 읽는 문장).
 - 포트폴리오·성과: `portfolio_reader.py`·`shadow_perf_reader.py`·`shadow_reader.py`·`position_narrative_reader.py`·`regime_plan_reader.py`.
 - 측정·판정: `cohort_reader.py`·`improvement_reader.py`·`observation_reader.py`·`eod_review_reader.py`·`direction_grade_reader.py`·`candidate_grade_forward_reader.py`·`core_screen_reader.py`.
 - 리서치·표시 보조: `broker_report_reader.py`·`stock_chart_reader.py`·`universe_reader.py`·`ticker_names.py`·`thesis_prefill.py`.

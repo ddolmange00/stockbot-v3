@@ -66,6 +66,8 @@ _SECTION_TOKEN_RE = re.compile(r"^(?P<token>[A-Z]{2,})\b")
 _CHECKBOX_RE = re.compile(
     r"^-\s\[(?P<mark>[ xX])\]\s+(?P<id>[A-Z]{2,}-\d+[a-z]?)\s+(?P<title>.+?)\s*$"
 )
+#: 체크박스 항목 아래 들여쓴 불릿 = 그 항목의 세부 작업(잔여·분기). 2칸 이상 들여쓰기만 받는다.
+_SUBITEM_RE = re.compile(r"^\s{2,}-\s+(?P<text>\S.*?)\s*$")
 _BP_ROW_RE = re.compile(r"^\|\s*(?P<id>BP-\d+)\s*\|")
 _SLICE_ROW_RE = re.compile(r"^\|\s*(?P<id>[A-Za-z0-9/\-]+)\s*\|")
 _CHANGELOG_SECTION_RE = re.compile(
@@ -222,7 +224,15 @@ def parse_plan(text: str) -> dict[str, Any]:
                 "title": item.group("title"),
                 "status": "done" if item.group("mark") in ("x", "X") else "open",
                 "section": section_token,
+                "substeps": [],
             })
+            continue
+
+        # 항목 아래 들여쓴 불릿 = 그 항목의 세부(예: `  - 잔여(S2-B 후): …`).
+        # 화면의 계획 계층 3단(큰 그림 → 항목 → 세부)이 이 줄을 쓴다. 본문을 그대로 싣는다.
+        sub = _SUBITEM_RE.match(raw)
+        if sub and section_token in _SECTION_ORDER and open_items.get(section_token):
+            open_items[section_token][-1]["substeps"].append(sub.group("text"))
 
     if not big_picture:
         errors.append("PLAN §0 큰 그림 표를 찾지 못함(`| BP-n |` 행 0건)")
