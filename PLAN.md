@@ -60,7 +60,7 @@
 - [ ] DAT-4 MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-date PIT). 통과 전 보조 배점만(구 SH-9.3).
 - [ ] DAT-5 공매도 금지 4구간(`STRATEGY.md` §2) 레짐 단절 표기를 측정 산출물에 명시(구 SH-5.6).
 - [ ] DAT-6 KR 일봉 백필 잔여 34세션(381/415, KRX 서버측 장애 재시도).
-- [ ] DAT-7 SC-2 잔여: raw_factors momentum 3키 부활·스냅샷 1.7MB/일 retention 등록.
+- [ ] DAT-7 SC-2 잔여: raw_factors momentum 3키 부활·스냅샷 retention 등록.
 - [ ] DAT-8 US 실적·추정·애널리스트·감성 축(Bigdata·Alpaca 실측 = `STRATEGY.md` §9): CONTEXT_ONLY, UNKNOWN≠0, `BIGDATA_API_KEY` 필요. 승인 2026-09-14.
 - [ ] DAT-15 섹터→종목 전파 맵(§9, BP-10): 일봉 원장으로 `empirical_transmission` 산출, `business_relationship` 과 분리, KR↔US 방향 edge. U14 전 가중 0.
 - [ ] DAT-16 US 옵션·short flow 역할 검증(U13) — 가설 있는 feature 만. **DAT-17** 원천×온도×역할 배정 = `STRATEGY.md` §9 반영 완료(결정 a~f 2026-09-19); 잔여 = Form 4·FINRA 스캔 경로 승격 · 백업 키 5종 배선(`docs/research/2026-09-19-data-plane/providers-backup.md`).
