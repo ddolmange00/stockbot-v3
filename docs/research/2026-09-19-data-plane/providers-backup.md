@@ -37,11 +37,11 @@ source: 공식 가격 페이지 WebFetch(2026-09-19) + `inventory.md` 결손 목
 
 | 원천 | 붙일 결손 | 용도 | 온도 | 역할(주 원천 상속) | 일 호출 예산(무료 한도 안) | 판정 |
 |---|---|---|---|---|---|---|
-| **Tiingo News** | G3 US 뉴스 | US `news_velocity`·`catalyst_age` 생산자(주 원천) → S08 뉴스급증 축·Event Sentinel US triage 입력 | WARM 스캔 + HOT 보유 | CONTEXT_ONLY 기본 · S08 만 CONFIRMATORY(KR Naver 와 동일 규칙) | 후보+보유 ≤ 60종목 × 15회 ≈ 900/일(한도 1,000) — 심볼 500/월 안 | **1순위 배선** — 무료로 유일하게 뉴스 제공 |
+| **Tiingo News** | G3 US 뉴스 | US `news_velocity`·`catalyst_age` 생산자(주 원천) → S08 뉴스급증 축·Event Sentinel US triage 입력 | WARM 스캔 + HOT 보유 | CONTEXT_ONLY 기본 · S08 만 CONFIRMATORY(KR Naver 와 동일 규칙) | **시간당 50 이 구속 조건**(일 1,000 아님)이고 EOD·IEX·News 가 **같은 예산을 공유**: 뉴스 엔드포인트가 `tickers` 복수 지정을 지원하면(미확인) 1콜 = 여러 종목 → 시간당 ≤ 40 콜로 후보+보유 ≤ 30종목을 15분 주기(장중 6.5h × 4 = 26콜) + EOD 폴백 여유. 복수 지정 불가면 뉴스는 보유 종목만(≤ 10) | **1순위 배선(예산 재계산 후)** — 무료로 유일하게 뉴스 제공. 아스트라 ⑥ |
 | **Tiingo EOD** | G1 US 일봉 백업 | yfinance 실패·WARN 세션의 **후보·보유 종목만** 재조회 + 월 1회 파리티 표본 검증 | COLD(폴백) | REQUIRED 상속 | 500 심볼/월 캡 → 전 유니버스 6,000 불가, 폴백 전용 | 2순위 |
 | **Tiingo IEX** | G2 US spread 2순위 | Alpaca 스냅샷(1순위) 실패 시 IEX top-of-book 으로 `entry.spread_bps` | HOT(발화 틱) | REQUIRED 상속 | 발화 틱만(수십/일) | 대기(Alpaca 검증 뒤) |
 | **Massive Corporate Actions** | G4 US 배당·분할 | `holding_events.v1` US 배당락·분할 축 생산자 + 일봉 조정 검증 | COLD 일 1회 | EVENT_TRIGGERED(보유 이벤트 캘린더) | 보유·후보만, 5/분 → 야간 배치 | **1순위 배선**(US 결손 축) |
-| **Massive Minute Aggregates** | G6 US 분봉 백업 | KIS US 분봉 결측·재기동 백필 | WARM(백필) | REQUIRED 상속 | 5/분 = 300/시 → 후보만 | 2순위 |
+| **Massive Minute Aggregates** | G6 US 분봉 백업 | KIS US 분봉 결측 **익일 백필**(Basic = End of Day 상품, 당일 라이브 아님) | **COLD**(익일) | REQUIRED 상속(리플레이·검증용) | 5/분 = 300/시 → 후보만, 야간 배치 | 2순위 — HOT 판단용 아님(아스트라 ⑥) |
 | **SimFin Fundamentals** | G5 US 재무 대조 | SEC companyfacts 파싱 결과와 **월 1회 bulk 대조**(품질 축 HIDDEN_GEM ① 2원천 일치율) | COLD 월 1회 bulk CSV | CONFIRMATORY 상속(가중 0) | bulk 1회/월 | 3순위(검증용) |
 | **Twelve Data US 실시간** | G6·G2 백업 | KIS US 시세 장애 시 후보·보유 현재가 폴백(호가는 미확인) | HOT(폴백) | REQUIRED 상속 | 800/일 → 보유 ≤ 20종목 × 40회 | 대기 — Capability Degradation 폴백 체인의 US 시세 2순위 |
 | **Twelve Data KR** | G7·KR 일봉 백업 | 계정 = **Basic(무료) 확정**(대표님 2026-09-19). Basic 3거래소에 KRX 포함 여부는 미확인 — 미포함이면 KR 백업은 유료(Grow 27거래소) 사안 | — | — | — | **보류** — 배선 시점(S7 뒤)에 `exchanges` 엔드포인트 1회 호출로 확인 |
@@ -50,7 +50,7 @@ source: 공식 가격 페이지 WebFetch(2026-09-19) + `inventory.md` 결손 목
 ## 3. 배선 계약 (공통)
 
 - 위치: `stockbot/markets/us/sources/{tiingo_client,massive_client,simfin_client,twelvedata_client}.py` + `markets/kr/sources/newsapi_client.py`(표면 전용). 폴백 체인은 `app/scan/live_providers.py` 의 기존 패턴(키 없으면 정직 omit, 1차 실패 시 2차) 그대로 — 새 게이트 0.
-- 모든 응답에 `fetched_at`·`available_at`(뉴스 `publishedDate`·배당 `ex_date`·`declaration_date`)·`source` 스탬프. 백업 값이 주 원천과 다르면 **덮어쓰지 않고 `source_mismatch` 관측** 기록(Cost/Data Truth).
+- 모든 응답에 PIT 시각을 **역할별로 분리** 스탬프: `occurred_at`(사건일 — 배당 `ex_date`·실적 발표일) · `available_at`(우리가 알 수 있었던 시각 — 뉴스 `publishedDate`·배당 `declaration_date`·공시 접수 시각) · `ingested_at`(수집) · `source`. 판단·리플레이는 `available_at ≤ decision_at` 만(아스트라 ④). 백업 값이 주 원천과 다르면 **덮어쓰지 않고 `source_mismatch` 관측** 기록(Cost/Data Truth).
 - 예산 원장: Alpha Vantage 25콜/일 예산 원장 패턴을 5종에 복제(일·시간 카운터, 초과 = `BUDGET_EXHAUSTED` 상태, 0 대체 금지).
 - 약관: NewsAPI Developer = 비상업·개발용 — 개인 데스크 비배포 범위 안. 상업 전환 시 재검토.
 - 검증(E-후보, 각 1회): 백업 vs 주 원천 **파리티 표본**(일봉 100종목×20세션 OHLCV 일치율 · 뉴스 pubDate 정합 · 배당락 일자 vs KIS/EDGAR) → 일치율 < 99% 면 폴백 사용 금지·원인 기록.

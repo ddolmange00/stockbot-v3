@@ -26,8 +26,8 @@
 
 | 규칙 | 값 | 근거 |
 |---|---|---|
-| 장부 | **시장별 계좌 각자** — KR 계좌·US 계좌가 각자 자기 자본 안에서 매매한다. 교차·합산 NAV·환전 분모 없음. **조건부**(대표님 2026-09-19): 토스 API 로 계좌 간 시드 재배분(이체·환전)이 자율적으로 가능하면 "시드 분배" 모델로 전환(밴드 축 부활), 불가하면 각자 시드 확정 — API 확인 = PLAN OWN-10. 시장 안에서는 칸막이 없음(CORE 별도 원장·3슬리브·장투/집중 레인 전부 폐지). 섀도우 = 시장별 명목자본 1개(목적 = 승률·정합성 판정) | 대표님 결정 2026-09-19("국장 미장 따로 분리해서 생각해") · 2026-09-14("퍼센트 나눠서 그 안에서만 놀게 하면 기회비용 손실"). [코드 현행 = 단일 장부·합산 NAV → PLAN STR-2 로 정렬] |
-| 자본 수명 [목표] | `FREE → PLANNED → CONDITIONAL_RESERVE(2·3차 예약금) → DEPLOYED → RELEASING → FREE`. 예약·조건부·배치·유휴를 분리해 N차 진입 자본수요를 숨기지 않되 필요 이상 현금을 묶지 않는다. 좋은 기회가 없을 때 현금은 정상 포지션 | Brain `12_CAPITAL_PORTFOLIO` · 정답지 v2 "2·3차 예약금 잠금" |
+| 장부 | **KR 계좌·US 계좌 완전 독립**(OWN-10 종결 2026-09-20). 각 계좌는 자기 총액(예수금+평가액) + 외부 유입(매월 시드 투입)만 파악해 그 안에서 매매한다. 국장은 미장 잔액을, 미장은 국장 잔액을 모른다. 시장 배분 비율·교차 게이트·합산 NAV·환전 분모 없음, **리스크 규칙은 두 계좌 동일**. 시장 안에서는 칸막이 없음(CORE 별도 원장·3슬리브·장투/집중 레인 전부 폐지). 섀도우 = 시장별 명목자본 1개(목적 = 승률·정합성 판정) | 대표님 원문 2026-09-20: "국장은 미장 계좌에 얼마 있는지 모르고 미장도 국장 계좌에 얼마 있는지 모르고 그냥 서로 독립 … 매달 내가 일정 비율 시드 투입해줄 거니까 각 계좌에. 시스템은 외부 유입 자본 파악하고 전체 시드 파악해서 그 안에서 매매". [코드 현행 = 단일 장부·합산 NAV → PLAN STR-2 로 정렬] |
+| 자본 수명 [목표] | `FREE → PLANNED → CONDITIONAL_RESERVE(2·3차 예약금) → DEPLOYED → RELEASING → FREE`. 예약은 **조건부 청구권 3단**: `HARD_RESERVED`(주문·체결 직전, 현금 잠금) / `CONDITIONAL_CLAIM`(조건 충족 시 우선권 — 현금 완전 잠금 아님) / `OPPORTUNISTIC`(남으면 사용). Capital Brain 은 `free cash − hard_reserved` 를 보호하고 conditional claims 의 **동시 발생 stress** 를 계산한다(후보 20개가 전부 2·3차를 예약해 현금이 0 처럼 보이는 상황 방지). 표시 = committed capital · conditional demand · stressed conditional demand · idle deployable cash · capital occupancy time · denied-opportunity cost. 배정은 **2단계 커밋**(`PREPARE`: 청구권 검사·가예약 → `COMMIT`: 주문 제출 직전 hard 전환, 실패·만료 시 `ABORT` 로 자동 해제) — 여러 전략이 같은 틱에 자본을 요청해도 이중 배정이 구조적으로 불가(반증 검증 "부분 체결·취소 중 자본 중복 배정 0" 의 구현 근거). 좋은 기회가 없을 때 현금은 정상 포지션 | Brain `12_CAPITAL_PORTFOLIO` · 정답지 v2 "2·3차 예약금 잠금"(= HARD_RESERVED 는 체결 직전만) · GPT 2차 감사 §8 |
 | 자본 SSOT | 토스 실계좌 예수금 + 보유 평가액을 **시장별 계좌 NAV**(KR KRW · US USD)로 각각 본다(원화 환산 합계는 표시용). 일별 GET 샘플(`toss_pnl_samples`) [코드] · 일 1회 `capital_snapshot.v1`(NAV = 예수금 + USD 예수금 환산 + 보유 평가) + 명목자본 괴리 `/api/capital` [코드 STR-1] | shadow 명목자본(현 2,000만원 자본곡선)은 **그대로 사이징 분모**다(대표님 2026-09-15). 실계좌 NAV 는 읽기·표시·대조 전용 → 교체는 PLAN STR-1 잔여 |
 | 입금 사건 | 예수금이 매매 외 사유로 증가 → `CAPITAL_DEPOSIT` 원장 1건. 분배 규칙 없음(입금된 계좌의 가용 현금). **입금·출금은 자본곡선·고점(HWM)·P&L 에서 flow-adjusted(시간가중)** — 적립금이 수익으로 잡혀 DD 가 낮아지는 오류 금지. [코드 = 원장까지. 전일 스냅샷 대비 순입금(결제일 기준 매매 정산 차감)으로 `CAPITAL_DEPOSIT`/`CAPITAL_WITHDRAWAL` 1건, 결제일 결측이면 판정 보류. **자본곡선 flow 조정은 미구현** → STR-1 잔여] | 대표님 "월에 적립식으로" |
 | 섀도우 분모 | 시장별 명목자본 1개씩(KR KRW · US USD). 시장 안의 게이트·한도는 자기 계좌 자본만 본다. 환율은 표시·대조 전용 | 대표님 2026-09-19. [코드 현행 = 합산 NAV(KRW) 분모: `portfolio/capital_accounting.compose_shadow_nav_krw` · KR `shadow_lifecycle.apply_us_side` 오버레이 · US `UsEntryRiskGate` 가 `us_sizing_equity_usd`(NAV×0.30/FX) 소비 → **폐기 대상**, PLAN STR-2] |
@@ -48,10 +48,11 @@
 | 데이터 품질 | STALE/CORRUPT 병렬 판정, 둘 다 보고, dirty 심볼 scout 제외 [코드] | yfinance 벌크는 구조적 WARN [코드] |
 | 생존편향 | 백테스트·리플레이 유니버스는 **상장폐지 종목 포함**, 유동성 필터는 거래 시점 기준 [S]. 2026 당국 저가·부실주 약 150사 상장폐지 예고 [S] → 소외 소형주 유니버스의 구조적 리스크로 명시 | 동일 |
 | 공매도 데이터 단절 | 금지 4구간(2008-10~2009-05·2011-08~2011-11·2020-03~2021-05·2023-11~2025-03)은 결측이 아니라 레짐 더미 [C] | 해당 없음 |
+| 종목 식별·기업 행위 [목표] | 전략은 ticker 문자열이 아니라 **영구 `instrument_id`** 를 소비. venue_symbol 이력 · 상장/상폐 · 액면 분할/병합 · 배당 · 합병/분할 · 사명 변경 · 달력 revision · raw/adjusted 가격 정책을 provenance 와 함께 보존(백테스트 유니버스 = 상폐 포함, §2 생존편향 행과 결합) | 동일 — US corporate actions 원천 = Massive(DAT-13) |
 
 ## 3. 스캔 전략 (후보 생성)
 
-**원칙**: 스캔은 전략을 모른다. 종목을 "볼 만하다"고 발굴만 하고, 전략은 시나리오가 붙인다. 점수 통합은 전체 평균 금지 — **부착된 플레이북이 선언한 축만** available-weight 로 통합한다(§3-3 · 구 family 대표 점수는 생산자 부재로 STR-17 에서 폐기 [코드]). **하드 게이트 → 점수 → 등급 → 등급별 접근** 순서이며 단일 점수로 판단하지 않는다(aibrain PIPELINE).
+**원칙**: Scanner Core 는 **전략의 내부 의미론을 모른다**(하드코딩하지 않는다) — 활성화된 전략 플러그인을 실행해 Hit 를 모으고 Candidate Registry 에 넘길 뿐이며, 어느 자리를 사고 어디서 자를지는 Hit 한 전략의 Scenario Factory 가 정한다(§3-5 패키지 계약). 점수 통합은 전체 평균 금지 — **부착된 플레이북이 선언한 축만** available-weight 로 통합한다(§3-3 · 구 family 대표 점수는 생산자 부재로 STR-17 에서 폐기 [코드]). **하드 게이트 → 점수 → 등급 → 등급별 접근** 순서이며 단일 점수로 판단하지 않는다(aibrain PIPELINE).
 
 ### 3-1. 후보 소스 4갈래 (태그 분리 저장 = 어느 소스가 돈을 버는지 측정)
 
@@ -60,7 +61,8 @@
 | `CHART_SETUP` | 엔진 ENTRY_SETUP 24종(VCP·컵핸들·플래그·쌍바닥·역H&S·모멘텀 돌파·BB/TTM 스퀴즈 등 → SWING_BREAKOUT / 볼륨 드라이업·52주 눌림·과매도 반전 → SWING_PULLBACK_BUY / 대금 급증 → SWING_TREND_FOLLOW / 갭다운 리클레임 → EVENT_GAP_FILL) [코드 engine_registry] | BREAKOUT_WAIT · SUPPORT_WAIT · RETEST_WAIT · REVERSAL_CONFIRM_WAIT |
 | `SCREENER` | 검색식 유지 12종: SWING_QUALITY · SEPA_STAGE2 · MEGA_MULTIDAY(+NEAR 2) · PULLBACK_MOMENTUM_LEADER · THEME_LEADER · LIMIT_UP_IMMINENT · SUPPLY_LEADER · SHORT_SQUEEZE_SETUP · EARNINGS_SURPRISE_DRIFT · 52W_HIGH_LEADER · SECTOR_ROTATION_LEADER. **폐기 2종**: DAY_SCALP_VOLATILITY · CLOSE_BET_WHIPLASH(단타) | 검색식별 [코드 screeners.py — 폐기 2종 **삭제 완료** 2026-09-15 STR-3, `SCREENER_TAGS` 13종] |
 | `HIDDEN_GEM` | 꿀종목 4조건 교집합(3-2) | SUPPORT_WAIT 또는 즉시 스타터(§5-2) |
-| `WATCHLIST` | 전일 유효 시나리오 잔존·수동 등록. [목표: Candidate Registry 의 WATCHLIST 수명 — `symbol+candidate_id+thesis` 단위, `WATCHLIST ⇄ CANDIDATE → POSITION`, 포지션 종료 후 논지 유효하면 WATCHLIST 복귀. 후보 파일은 Registry 의 export 스냅샷] | 원 시나리오 라벨 |
+| `WATCHLIST` | 전일 유효 시나리오 잔존·수동 등록. [목표: Candidate Registry 의 WATCHLIST 수명 — Candidate = 살아 있는 Opportunity 인스턴스(`symbol + candidate_id` + 발화 전략·Scenario 참조, thesis 는 플레이북 필드), `WATCHLIST ⇄ CANDIDATE → POSITION`, 포지션 종료 후 논지 유효하면 WATCHLIST 복귀. 후보 파일은 Registry 의 export 스냅샷] | 원 시나리오 라벨 |
+| `THEME_SCREEN` [목표] | **테마 검색식 = 유니버스 입력**(§3-6): 시장 맵·taxonomy 에서 `해양+우주`, `AI 인프라 ∧ 시총 < 1조 ∧ RS 상위` 같은 집합 연산으로 뽑은 종목 집합을 Scanner Core 에 Universe 로 넣는다. 플레이북·채점·등급·HARD_GATE 는 **무변경** — 검색이 종목을 고르고, 스캔이 자리를 고른다. 태그를 분리 저장해 어느 테마 유니버스가 돈을 버는지 §11 로 측정(U15) | 원 시나리오 라벨(발화한 플레이북이 정함) |
 
 검색식은 현재 **측정축(family={}·trade-inert)** 이며 단독으로 큐 적재 불가 [코드]. 랭킹 가중은 forward 유의(§11) 후에만. 실측: "꿀종목" 검색식 5종이 11일 중 9일 0발화 — 근본 = RS provider self-sourcing 파싱 실패 [코드 `krx_rs_provider.py`] → **RS 맵 복원이 스캔 슬라이스 선행 조건**(PLAN DAT-2 와 동근).
 
@@ -113,7 +115,7 @@
 - TF 역할: 각 플레이북은 `PRIMARY_TF / CONTEXT_TF / TRIGGER_TF` 를 가진다(예: 스윙 = 60분 Primary · 1D/1W Context · 15/30분 Trigger — 4시간봉은 정답지 v2 에서 폐기). 상위 TF 구조는 해당 종가·주요 이벤트 때만, 하위 TF 는 봉 마감마다 재계산하고 구조가 안 바뀌면 거리·관계만 DELTA 갱신.
 - 원칙: 새 패턴·맥락·근거가 생겨도 새 전략·Family 를 자동 생성하지 않는다. **Family 는 적고 안정적으로, Context 는 풍부하게, Evidence 는 원본 그대로.**
 
-**8 Core Family** = `TREND_CONTINUATION · BREAKOUT_CONTINUATION · BREAKOUT_FAILURE · PULLBACK_CONTINUATION · STRUCTURAL_BREAKDOWN · REVERSAL · RANGE_STATE · RECLAIM_RECOVERY`. Family 는 전략 개수가 아니다. 플레이북(§3-2b)은 Family 위의 교체 가능한 **플러그인**(Discovery 계약 + Scenario Factory + Entry 정책 + Invalidation + PM 정책 + Exit 정책)이며 Scanner Core 는 플러그인 의미론을 하드코딩하지 않는다.
+**8 Core Family** = `F01 TREND_CONTINUATION · F02 BREAKOUT_CONTINUATION · F03 BREAKOUT_FAILURE · F04 PULLBACK_CONTINUATION · F05 STRUCTURAL_BREAKDOWN · F06 REVERSAL · F07 RANGE_STATE · F08 RECLAIM_RECOVERY` + **`UNRESOLVED`**(= `TRANSITIONAL / MIXED / INSUFFICIENT_STRUCTURE / SHOCK_UNRESOLVED` — 애매한 시장을 억지로 8개에 넣지 않는다, 9번째 Family 아님). **Family 불변식**: ① 한 symbol × 구조 범위 × horizon 의 Primary Family 는 하나 ② 다른 TF 에서 다른 Family 는 정상 ③ BREAK 같은 사건 발생 ≠ 즉시 Family 변경 — ACCEPT/HOLD 등 새 상태가 성립해야 전환 ④ 새 Family 는 8개로 설명되지 않고 독립 행동·결과 특성이 Lab 에서 검증될 때만 승격. **경계**: F01 vs F02 = 기존 영역 지속 vs 새 Boundary 확보 · F02 vs F08 = 처음 얻는 영역 vs 잃었던 영역 회복 · F03 vs F05 = 새 영역 확보 실패 vs 원래 영역 상실 · F04 vs F08 = 구조 유지 조정 vs 상실 후 회복 · F06 = 단일 사건이 아니라 방향성 자체의 전환. (GPT handoff 2026-09-20 §3) Family 는 전략 개수가 아니다. 플레이북(§3-2b)은 Family 위의 교체 가능한 **플러그인**(Discovery 계약 + Scenario Factory + Entry 정책 + Invalidation + PM 정책 + Exit 정책)이며 Scanner Core 는 플러그인 의미론을 하드코딩하지 않는다.
 
 | 플레이북 | Family 귀속 [prior — Lab 확정 전] |
 |---|---|
@@ -126,6 +128,57 @@
 
 Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래량·RVOL·변동성·갭·이벤트 충격)는 진입 권한이 없고 원인 해소 후 기존 후보를 강화하거나 새 구조 후보를 만든다. 자동 전체시장·워치리스트·사용자 지정 종목은 별도 모드가 아니라 같은 Scanner Core 에 `Universe` 와 `Enabled Strategy Set` 만 다르게 넣는다.
 
+**전략 패키지 계약(Strategy Package, 아스트라 2026-09-20 채택)** — 전략 = 매매 함수가 아니라 **스캔·시나리오·진입·자본·관리·청산·집행·검증·데이터 요구를 한 단위로 선언한 패키지**. 패키지를 꽂으면 필요한 데이터 구독·재계산 사건·상태 전이·검증 항목·화면 설명이 함께 연결된다. Family : Strategy = 1 : N.
+
+| 구성 | 선언 내용 |
+|---|---|
+| 식별·버전 = **Semantic ABI v1** | `schema_version · strategy_id/strategy_version · grammar_version · feature_contract_version · scenario_factory_version · pm_policy_version · capital_policy_compatibility · execution_semantics_version · unknown_policy · numeric_semantics(틱/고정소수점/반올림) · time_semantics(occurred/available/ingested/decision) · **ordering_key**(동일 timestamp 충돌 순서 = `decision_time → event_time → source_priority → sequence_no → stable_tie_breaker`; 동일 Event Tape + 동일 ABI + 동일 seed = 동일 intent 순서) · **clocks 3종**(EVENT = 시장 사건 발생 · KNOWLEDGE = Brain 이 알 수 있게 된 시각 · ENGINE = 런타임 처리 순서) · **decision_deadline_ms**(전략이 선언한 판단 시간 예산 — 초과 시 엔진이 `ABSTAIN(deadline)` 으로 종결, SLA 를 ABI 에 결속)` + **`decision_semantic_fingerprint.v1`**(Strategy+Grammar+Feature+PM+Capital+Execution+Data revision 을 묶은 의미 지문 — 코드 해시가 아님). **계약의 SSOT 는 산문이 아니라 코드**: `stockbot/shared/contracts/semantic_abi`(enum·dataclass, import-time 가드 — 현행 `StrategySpec` 완전성 가드와 같은 방식)에서 이 표와 `ARCHITECTURE.md` 표를 **생성**하고, 문서 grep 린터는 보조 |
+| 데이터 계약 = **Capability Manifest** | provider 를 직접 import 하지 않고 능력으로 요구: `required[]`(예 `OHLCV.D1`, `STRUCTURE.ZONES`) · `optional[]`(예 `SECTOR_RS`, `EVENT_NEWS`) · `forbidden[]`(예 `BROKER_ORDER_WRITE`) + TF·준비 기간·허용 지연·**결손 시 행동**(`unknown_policy`: REQUIRED 결손 = 보류/등급 하향 중 무엇, optional 결손 = 선언된 행동 밖 금지) |
+| 탐색 규칙 | 어떤 구조×사건 조합에서 후보를 만드나 |
+| 시나리오 생성 | 진입·무효화·목표·유효기간·분할 좌표 |
+| 진입 정책 | 즉시·확인 대기·리테스트 횟수·분할 주문의 상태 전이 |
+| 자본 요청 | 손절폭 기반 수량(§5-3) 인지 목표비중 트랜치(§7-2) 인지 + planned tranches·invalidation·loss-at-invalidation·horizon·자본 점유·노출 — 승인·축소·보류는 **계좌 단위 Capital Brain**(§1 계좌 독립, "전략은 자기 Scenario 를 알고 Capital Brain 은 그 계좌의 모든 전략을 안다"). Scenario 를 risk budget 에 맞춰 왜곡하지 않는다 |
+| 포지션 정책 | 유지·추가·축소·트레일·정책 전환 조건, 증액·축소 동시 성립 시 우선순위 |
+| 청산 정책 | 논지 무효화·구조 이탈·시간·목표 도달의 우선순위 |
+| 집행 요구 | 주문 유형·가격 제한·취소 조건·부분 체결 처리 |
+| 검증 계약 | 비교 기준·검증할 가설·실패 사례·허용 백테스트 정밀도 |
+
+- **정의 ≠ 인스턴스**: 패키지는 규칙, 인스턴스는 특정 후보·포지션의 상태(같은 버전이라도 종목마다 좌표·상태가 다르다).
+- **모듈 조립**: 같은 스캔에 진입 정책만, 같은 진입에 PM 만, 같은 전략에 자본 정책만 교체 가능. 단 실행·검증 시엔 **모듈 버전을 고정한 완성 패키지**로 취급 — PM 하나만 바꿔도 새 실험이며 기존 검증 결과를 승계하지 않는다.
+- **전략 상태 3단**: `활성`(신규 허용·해당 버전 관리) / `신규 중단`(신규 금지·기존 포지션은 기존 버전으로 계속) / `종료`(잔여 포지션·주문 0 일 때만). **포지션은 진입 당시 전략·시나리오·PM 버전에 고정**되고, 새 PM 으로 옮기려면 명시적 정책 전환 이벤트로 남긴다 — 배포 때문에 지난달 포지션이 다른 전략으로 바뀌는 일이 없어야 한다.
+- **동일 종목 다중 전략 = lot 당 관리자 1, 조언자 N**: 논리 노출은 전략별 attribution, 브로커 포지션은 계좌×종목 net, **lot/트랜치마다 `management_owner_strategy` 하나**(`originating_scenario_id/revision` 귀속, LIVE-7). 다른 전략은 `ADVISORY_INTENT` 만 내고, Central Position Coordinator 가 브로커 행동을 합성한다(예: W01 이 70주 HOLD·W07 이 자기 30주 EXIT → 브로커 SELL 30, attribution W07). 같은 lot 을 두 PM 이 동시에 수정하는 것은 구조적으로 불가능.
+- **Candidate 상태 ≠ Entry 상태 ≠ 주문 상태**: Candidate = `DISCOVERED → OBSERVING → SCENARIO_READY → Entry 인계`. ARMED/TRIGGERED 는 Entry 소유, 주문 상태는 Execution 소유 — 한 필드에 섞지 않는다.
+- **Scenario = 불변 판단 스냅샷**: `scenario_id` = 논리적 기회, `scenario_revision` = 새 정보로 갱신된 판단. 각 revision 불변, 최신 포인터만 가변. rev1 에서 진입한 포지션은 `originating_scenario_revision=1` 영구 보존, rev3 PM 으로 바꾸려면 policy migration 이벤트(현재 시나리오를 과거 판단에 덮어쓰는 회고 오류 차단).
+- **Family 히스테리시스**: BREAK 발생 → `PROVISIONAL: BREAKING_UP`(F07 유지) → ACCEPT 계약 성립 시에만 `COMMIT F02`. 실패하면 F07 유지 + 전이 이력에 FAIL 만 기록. 임계는 Family 공통 상수로 굽지 않고 TF/구조/전략 또는 Lab 검증으로.
+- **Context 규율**: namespace = `structure.* · momentum.* · volume_flow.* · relative.* · event.* · valuation.* · quality.* · special.*`(예 `momentum.bullish_divergence`, `volume_flow.contraction`, `relative.sector_leader`) — 동의어 난립 금지. 모든 Context 는 `context_id · version · producer · observed_at · available_at · evidence_refs[] · confidence/quality`. **Context 는 해석, Evidence 가 정답지** — 해석기가 바뀌어도 당시 Evidence 로 재구성 가능. **승격 사다리**: `OBSERVATION →(반복성) CONTEXT_CANDIDATE →(L1 증분 가치) VALIDATED_CONTEXT →(L2 ablation) STRATEGY_INPUT →(L3 포트 효과) CAPITAL_RELEVANT`. 실패한 Context 도 archive(재발굴 비용 방지).
+- **전략 컴파일러(제한 문법 → 검증 → 실행 계획)**: 전략을 자유 Python 함수가 아니라 제한된 선언(예: "60분봉 돌파 확정 → 15분봉 리테스트 관찰 → 지지 유지 시 진입 → 구조 이탈 시 무효화 → 승인 PM")으로 쓰고, 컴파일러가 ① 필요 데이터·피처 ② 피처 의존 관계 ③ 후보·시나리오·주문 상태 전이 ④ 재계산 트리거 사건 ⑤ 과거 검증 가능 범위 ⑥ 판단 기록 항목을 생성한다. **컴파일 시 거부(정적 검사 = Architecture Firewall)**: TF 없는 `5 bars` · 미확정 스윙 저점을 확정처럼 사용 · stop 없는 ACCUMULATE 에 손절폭 수량식 · 상위 TF 미완성 봉을 확정 봉처럼 · REQUIRED unknown 을 숫자로 계산 · 서로 다른 가격 조정 기준의 entry/stop 비교 · 미래 timestamp 참조 · 미선언 capability 사용 · broker write 호출 · `unknown_policy` 미선언 REQUIRED 입력 · PM owner 미정 · invalidation 없음 · horizon 없음 · 수치 단위 불일치 · 미지원 execution semantic · 순환 의존 · 버전 없는 패키지. 등록 시 상속·기본값을 펼친 **최종 적용 정책**을 출력한다(값이 숨지 않게). 문법은 현재 플레이북을 정확히 표현하는 범위에서 출발, 표현 불가 전략이 나올 때만 명시적으로 확장. = DDOL-X 로드맵 M3(Strategy IR + native VM).
+- **실행 엔진 하나, 환경만 교체**: `이전 상태 + 이번 사건 + 당시 볼 수 있었던 데이터 → 다음 상태 + 행동 요청 + 판단 근거`. 전략 내부에서 **현재 시각 읽기·외부 API 호출·타 전략 상태 수정 금지**(시간·데이터는 엔진이 공급, 주문은 요청으로만 반환). 백테스트·섀도우·실전에서 바뀌는 것 = 사건 입구·시간 진행·집행 어댑터·체결 생성자. 순수 계산은 병렬, **계좌 상태 확정만 순서 보장**(읽은 데이터 판본 기록 · 자본 배정 시점에 계좌가 바뀌었으면 재평가 · 체결 통지 후에만 보유 변경 · unknown 은 대조 후). 계좌 독립(§1) 그대로 — 시장 데이터·계산은 공유, 자본·예약금·주문·포지션은 계좌별.
+- **첫 설계 검증(S7 acceptance)**: S04 SWING_BREAKOUT 과 ACCUMULATE 를 **같은 계약**으로 억지 예외 없이 표현하고 ① 스캔~청산이 백테스트·섀도우에서 같은 패키지로 실행 ② PM 만 교체 시 별도 실험으로 기록되고 최초 차이 지점을 설명 ③ 비활성화해도 기존 포지션은 원래 정책 ④ 부분 체결·재시작·중복 사건에도 수량·자본 일관 ⑤ 데이터 부족 구간은 검증 가능 범위를 표시 — 5건 통과. **Plug-and-Play 검사(새 전략 W_NEW 추가 시 PASS 조건)**: Scanner Core·Candidate Registry·Capital Brain·Execution 소스 diff = 0 · 기존 전략 Golden 출력 변화 = 0 · W_NEW disable 후 추가 전과 의미 동치 · optional 데이터 결손 시 선언된 `unknown_policy` 밖 행동 = 0.
+
+### 3-6. 시장 맵 · 테마 taxonomy · 협력사 발견 경로 [목표 — 대표님 2026-09-19]
+
+**목적(대표님 원문)**: "어떤 종목이 어떤 섹터와 연관되어 있는지 파악 … 유망한 섹터와 연관된 종목 … 잘나가는 섹터·실적 좋은 종목들과 협력하는 소형 회사들 분석 … 시총 큰 애들보다 시총 작은 성장하는 회사들이 수익 극대화하기엔 더 좋으니까". §0 엣지 표(기관이 못 들어가는 크기·소외주·무커버리지)와 같은 방향이다.
+
+**taxonomy 3층**(`data/knowledge/theme_taxonomy.v1`, Brain KG `business_relationship` 층):
+
+| 층 | 내용 | 규모 | 생산 | 갱신 |
+|---|---|---|---|---|
+| T2 섹터 | 전 종목 섹터·업종 | ≈8,500 | 자동(KIS 마스터·NASDAQ 12섹터) | 마스터 신선화와 동일 |
+| T1 테마·역할 | 가치사슬 테마 ≈30(메모리·HBM·데이터센터·AI 인프라·전력·전력기기·원전·해양·우주·방산·로봇·바이오 …) × 종목별 **역할**("HBM 공급"·"변압기"·"발사체") | ≈3,000 멤버십 | 조사원 + LLM 추출(DART 사업보고서·EDGAR 10-K business 절 → 구조화, LLM = CONTEXT_ONLY 생산자, lead 검증) | 월 1회 + 공시·뉴스 트리거 |
+| T0 관계 간선 | 공급사↔고객·경쟁·동일 가치사슬(엔비디아–SK하이닉스–한미반도체) | 수백 | 공시·10-K 실명 고객/공급사 + 산업 리포트. KR 공시는 주요 매출처를 "A사"로 익명화하는 경우가 많아 부분 커버 | 공시 트리거 |
+
+- 모든 멤버십·간선에 PIT 4시각 + 승인 + 판본: `occurred_at`(관계가 성립한 시점, 예: 공급계약 체결일) · `available_at`(공개된 시점, 공시 접수 시각) · `ingested_at`(우리가 수집) · `approved_at`(대표님 확정) · `revision` · `confidence` · `source`. **리플레이 2모드**(아스트라 ⑦): `운영 재현`("그날 우리 시스템은 왜 그렇게 판단했나") = `approved_at ≤ decision_at` 인 판본만 · `과거 전략 연구`("이 규칙을 당시 공개 정보로 돌렸다면") = `available_at ≤ decision_at` 인 **공개 판본** + 명시적 가용 시각 가정 — 결과에 "오늘 설계한 규칙을 과거 공개 정보에 적용한 연구" 라벨을 붙이고, 과거 공개 판본을 확보 못 한 구간은 검증 불가로 표시한다. 승인 시각을 과거로 조작하지 않는다. (`occurred_at` 은 어느 모드에서도 판단 기준이 아니다 — 성립했어도 몰랐으면 없는 것.) 두 모드 모두 다시 `IDEAL_PIT_REPLAY`(available_at 기준 이상적 도착) 와 `DELIVERY_REPLAY`(실제 ingest 지연·순서를 재현) 로 나뉜다 — 후자가 없으면 "알 수 있었지만 늦게 받은" 사건이 판단을 바꾼 사고를 재현 못 한다(GPT 3차 §4). 공시로 새 관계가 확인되면 간선은 `GRAPH_EDGE_CREATED/REVISED` 이벤트로 새 revision 이 되고 이전 판을 덮어쓰지 않는다.
+- 재분류는 자동 확정하지 않는다: 공시·뉴스 → "재분류 후보" 큐 → 대표님 한 번 확정(= Human Decision Ledger 와 같은 원장). 시장 반응으로 학습하는 `empirical_transmission`(§9 전파 맵·DAT-15)은 이 층과 분리 저장.
+- **검색식** = 멤버십 집합의 교집합·합집합 + 시총·거래대금·RS·등급·보유 여부 필터. 8,500 행이면 클라이언트(DuckDB-WASM)에서 10ms 미만. 결과는 `THEME_SCREEN` 유니버스(§3-1)이거나 화면 탐색용.
+- **줌 = 시총순 기본**(줌아웃 = 테마별 시총 상위 N, 줌인할수록 N 증가), 정렬 토글 = 시총 / RS / 거래대금 / 후보 등급 — 소형 주도주가 묻히지 않게.
+
+**협력사 발견 → 행동 경로(대표님 2026-09-19)**: `맵에서 "협력사네?" → 클릭 → 사이드 패널(품질·수급·공시·차트) → 판단` 뒤 세 갈래뿐이다.
+1. 괜찮다 → **WATCHLIST**(Registry, 논지·재검토 시점 기록)
+2. 셋업이 형성되고 시나리오가 생성된다 → **후보**(플레이북 발화·채점·등급·HARD_GATE 전부 통과해야) → 진입은 §5 규칙
+3. 자리는 아니지만 탄탄하다 → **ACCUMULATE 편입 자격 심사**(HIDDEN_GEM 4조건 §3-2 + 시장 방향 게이트 §7-2) → 모아가기
+
+**금지**: "리더의 협력사라는 이유만으로 매수" — 테마 추격. 유동성 바닥·HARD_GATE·등급은 그래프와 무관하게 그대로이고, §0 반증(커버리지가 붙는 순간을 노리기 금지·tipping)도 그대로다. 그래프는 **찾는 속도**를 올리는 도구이지 근거가 아니다.
+
 ## 4. 시나리오
 
 | 항목 | 규칙 | 상태 |
@@ -134,7 +187,7 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 | 큐 적재 hard gate | playbook grant + entry + stop 필수. skip 사유 4종(no_primary_playbook·unregistered_playbook·no_entry_or_stop_coords·degenerate_geometry). target 부재 허용(trail_mode) [코드] | 유지 |
 | stop 소유 | 셋업이 소유: ORB=orb_low · 눌림=support_zone_lo · 돌파=base_low(멀티TF 최근접 지지존 하단), ATR 하한 widen-only [코드 W2-4/5] | 유지. 계획 스톱 거리 p50 1.25 ATR |
 | 무효화 어휘 | 셋업 소유 11행 분기표, `structure_break_intraday` 기준선 = 셋업 구조 레벨 [코드] | 유지 |
-| TTL | 큐 TTL = **5 거래일**(거래일 캘린더 기준·휴장 건너뜀 [코드 `scenario_queue._TTL_TRADING_DAYS_BY_STYLE` = {SWING: 5} · env `SCENARIO_TTL_TRADING_DAYS`]). TTL 은 **미체결 시나리오에만** 적용되고 체결 후 포지션은 §7 보유 상한만 따른다. ACCUMULATE 시나리오는 재평가 기한 90일(ExitThesis) [코드] | DAY 1 거래일 행은 STR-3 과 함께 삭제됨 [코드] |
+| TTL → Horizon | 큐 TTL = **5 거래일**(거래일 캘린더 기준·휴장 건너뜀 [코드 `scenario_queue._TTL_TRADING_DAYS_BY_STYLE` = {SWING: 5} · env `SCENARIO_TTL_TRADING_DAYS`]). TTL 은 **미체결 시나리오에만** 적용되고 체결 후 포지션은 §7 보유 상한만 따른다. ACCUMULATE 시나리오는 재평가 기한 90일(ExitThesis) [코드]. [목표: 이 값은 골격 상수가 아니라 **SWING 플레이북 패키지가 선언하는 Scenario Horizon 기본값**이다(§3-5 시나리오 생성 항). Candidate 종료 = Horizon 만료 ∨ 구조/기회 유효성 상실 ∨ 근거 신선도 상실이며, Horizon 도달 시 사후 연장 없이 새 근거면 새 인스턴스] | DAY 1 거래일 행은 STR-3 과 함께 삭제됨 [코드] |
 | 추격 금지 | `EntryZone` 상방 = 트리거 ~ 트리거×(1+chase_cap). BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% [코드, prior → STR-7 재교정] | 유지 |
 | 워치리스트 | 자리 안 온 유효 시나리오는 잔존. **만료 = 논지 무효화 ∨ TTL ∨ 등급 C 강등**. 만료 사유 영속. [목표: Registry WATCHLIST 수명(§3-1) — Horizon 종료 시 기존 시나리오를 사후 연장하지 않고, 새 근거가 있으면 새 Scenario 인스턴스를 만들어 provenance 를 끊는다] | 유지 |
 | rescue | 장중 재산출은 match-set REJECTED 셋업 제외 [코드 2026-09-08 수리] | 유지 |
@@ -167,7 +220,7 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 
 ### 5-3. 사이징 곱수 체인 (곱, 절벽 없음)
 
-`qty = floor( 계좌자본 × risk% × final_mult / (entry − stop) )`, `final_mult = clamp(grade_mult × vol_mult × regime_mult × overheat_mult × rr_mult, 0.25, 2.0)` — **가동 5축**(정답지 v2 의 6축 중 시장 배분 밴드는 계좌 각자 모델에서 정의 불가 → 삭제. 단 토스 API 로 시드 재배분이 가능하면 6축으로 복귀 — PLAN OWN-10 결과에 따름). 손실 제한 성격의 2축(누적 DD 감쇠·연패 감쇠)은 **폐지 확정**이라 체인에 없다(정답지 v2). [코드 `shared/quant/risk_sizer.final_size_multiplier` — 현행 8축(rr·dd 배선, market_band·loss_streak 는 None 중립): live `order_loop`·shadow `observe_loop` 진입 경로가 이 함수만 경유하고 분해가 진입 원장 `entry_meta.size_multiplier`·`EntryEvalRow.context_mults` 로 각인된다. **dd·streak·market_band 축 제거 = PLAN STR-22.** ACCUMULATE 트랜치 경로는 `portfolio/core_rebalance` 소관 미배선.] 그 뒤 참여율 1% ADV clip → notional 20% 캡 [코드]. [코드 현행에 남은 heat 6% 잔여 clip·Allocator drawdown throttle 은 손실 한도 폐지(§8)에 따라 제거 대상 → STR-22, heat 는 경고선]. ADV 결손 = NaN 스탬프·clip 미적용·1주 미만 = 무진입 [코드]. **곱수는 0 이 될 수 없다**(하드 차단은 §5-1 HARD_GATE 만).
+`qty = floor( 계좌자본 × risk% × final_mult / (entry − stop) )`, `final_mult = clamp(grade_mult × vol_mult × regime_mult × overheat_mult × rr_mult, 0.25, 2.0)` — **가동 5축 확정**(OWN-10 2026-09-20: 계좌 독립이라 정답지 v2 의 "시장 배분 밴드" 축은 정의 불가 → 삭제. 이체 API 가능 여부와 무관). 손실 제한 성격의 2축(누적 DD 감쇠·연패 감쇠)은 **폐지 확정**이라 체인에 없다(정답지 v2). [코드 `shared/quant/risk_sizer.final_size_multiplier` — 현행 8축(rr·dd 배선, market_band·loss_streak 는 None 중립): live `order_loop`·shadow `observe_loop` 진입 경로가 이 함수만 경유하고 분해가 진입 원장 `entry_meta.size_multiplier`·`EntryEvalRow.context_mults` 로 각인된다. **dd·streak·market_band 축 제거 = PLAN STR-22.** ACCUMULATE 트랜치 경로는 `portfolio/core_rebalance` 소관 미배선.] 그 뒤 참여율 1% ADV clip → notional 20% 캡 [코드]. [코드 현행에 남은 heat 6% 잔여 clip·Allocator drawdown throttle 은 손실 한도 폐지(§8)에 따라 제거 대상 → STR-22, heat 는 경고선]. ADV 결손 = NaN 스탬프·clip 미적용·1주 미만 = 무진입 [코드]. **곱수는 0 이 될 수 없다**(하드 차단은 §5-1 HARD_GATE 만).
 
 ## 6. 사이징·예산
 
@@ -177,14 +230,15 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 | 포지션 notional 캡 | 20% 계좌자본 [코드] | |
 | 참여율 | 주문 notional ≤ ADV × 1.0%(초과분 수량 축소) [코드] | 시장충격 [C] |
 | 포트 총 오픈 리스크(heat) | 6% 계좌자본 = **경고선**(차단·Allocator 축소 폐지, 정답지 v2). 대시보드 상시·일일 보고·주간 회고에 표시 [코드 현행 = A13 차단 + Allocator throttle → PLAN STR-22] | Elder 6% 월 손실 규칙과 같은 자릿수 [S] |
-| 상관 클러스터 | 60~120일 상관 ρ≈0.7 클러스터별 노출 25% 상한(GICS 아님) | KP 설계 [S] → 배선은 STR-2 |
+| 상관 클러스터 | 60~120일 상관 ρ≈0.7 클러스터별 노출 25% = **표시·회고 의제 경고선**(상한·차단·곱수 아님, §8) | KP 설계 [S] → 집계 배선은 MEA-14 |
 | 변동성 곱수 | 기존 `vol_mult = clamp(12% / 실현 연변동성, 0.5, 1.5)` 유지 [코드 conviction.py, Barroso–Santa-Clara prior]. 추가 정교화는 안 함 — 30년·50시장·2,750트레이드에서 정적 대비 위험조정수익 유의차 없음 [S] | 사이징 방식 최적화는 기대값 낮음 |
-| 초기 stop 거리(tier ATR 폴백) | mega 1.0 · large 1.2 · mid 1.5 · small 2.0 · micro 2.5 · unknown 2.0 ATR [코드]. 구조 stop 있으면 구조 − 0.4 ATR, 최소 1.0 ATR floor | 소형주일수록 넓은 stop = 작은 수량 |
+| 초기 stop 거리(tier ATR 폴백) | mega 1.0 · large 1.2 · mid 1.5 · small 2.0 · micro 2.5 · unknown 2.0 ATR [코드]. 구조 stop 있으면 구조 − **0.4 ATR**, 최소 1.0 ATR floor [코드 사이저]. **§7-1 은 구조 하단 − 0.5 ATR 버퍼** — 두 값이 다른 코드 경로(사이저 vs 포지션 관리)인지 같은 값의 드리프트인지 코드 대조 후 하나로(MEA-12, 아스트라 ③) | 소형주일수록 넓은 stop = 작은 수량 |
 | stop 폭 상한 | SWING 8% [코드]. 넘으면 REJECT(STOP_TOO_WIDE) — R 임계 미달 셋업은 버린다 | 오닐·미너비니 −7~8% [S] |
 | Kelly | 채택 안 함. 승률·페이오프 추정 오차에 극도로 민감, 파산확률 1차 출처 미확보 [U] | 엣지 측정(§11) 후 재검토 |
 | ACCUMULATE 비중 | 종목 목표비중 방식: 단일 ≤ 10% 계좌자본, 5% 초과 합 ≤ 40%, 12분할 트랜치 매수(리밸런스 타이밍 운 분산), 신규 현금은 최대 언더웨이트 먼저 [코드 core_rebalance 승계] | DeMiguel 2009 1/N [C]·UCITS 5/10/40 앵커 |
 | 스타터 | 계획 1R 의 1/3 | §5-2 |
-| 2·3차 예약금 | 계획 사다리 leg2·3 의 금액은 `CONDITIONAL_RESERVE` 로 잠근다: 가용현금 = 계좌 현금 − 예약분. leg 폐기·무효화 시 즉시 FREE 로 복귀 | 정답지 v2 · Brain 자본 수명(§1) |
+| 2·3차 예약금 | 계획 사다리 leg2·3 = `CONDITIONAL_CLAIM`(우선권), 주문 제출 직전 `HARD_RESERVED` 로 승격 — 가용현금 = 계좌 현금 − hard_reserved, 조건부 청구권은 stress 로 계산(§1). leg 폐기·무효화 시 즉시 FREE | 정답지 v2 · §1 자본 수명 |
+| Scenario 위험 제출(Risk Geometry) [목표] | 시나리오는 자본 요청에 `planned_loss_at_invalidation · gap_loss_estimate · liquidity_exit_cost · event_tail_exposure · time_at_risk · conditional_additional_capital` 을 싣는다 — 차단값이 아니라 **배분 입력 + 대시보드 노출**(§8 "막지 않되 숨기지 않는다") | GPT 2차 감사 §9 |
 
 ## 7. 포지션 관리
 
@@ -207,7 +261,7 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 | 불타기(피라미딩) | MFE ≥ 1.0R arm · 최대 3회 · 직전 leg × 0.5 축소 · conviction ≥ 1.2 게이트 · 추가 후 stop = new_avg − 총1R/new_qty(총손실 ≤ 최초 1R) [코드 order_loop ADD 페이즈 6게이트·멱등 마커 배선됨. 구 단일 `pyramid_add_unwired` 로그는 원인 2종(`pyramid_add_sink_unwired` = 호출부 미배선 · `pyramid_add_qty_below_one` = 계약 위반)으로 분리]. **피라미딩 arm 시 미체결 사다리 leg 를 먼저 전량 회수**한다 — 하단 rung 잔여 리스크와 상단 추가 리스크가 동시에 커밋되면 총 리스크가 1R 을 넘는다(계획 리스크는 포지션당 단일 원장으로 예약) [코드 배선됨 — live `_tick_pyramid_add`(회수를 멱등 마커와 같은 persist 로 durable)·shadow `_apply_pyramid_add`] | 피라미딩은 수익 분포를 복권형으로 바꾼다(IRR 12.8→20%, MDD 48.7%, 중앙값 −13.6bp) [S] → **상한·리스크 예산 고정이 규칙의 본체**, 총 1R 불변 |
 | 물타기 | **계획 사다리(§5-2 leg 2/3) 외 금지**. 사후 판단 추가매수 0 | Odean [C]. 예외는 ACCUMULATE 7-2 만 |
 | 조기청산 6종 | ① 선제손절: 연속 3폴 관측가 < 구조 레벨 ∧ RVOL ≥ 1.5(둘 다 AND) ② giveback(위) ③ 종가확정 이탈: 15:20~15:30 종가 < 구조 하단×(1−0.5%) ④ time-stop(위) ⑤ 악재공시 즉시 전량청산: DART 카테고리 화이트리스트 7종(감사거절·횡령·상폐·부도·거래정지 = block / 감자·유증 = warn), 폴 300초, assessment 없음 = 절대 발동 안 함 ⑥ 부분 손절(M-9): 손실이 R 의 60% 침투 시 잔량 50% 1회 청산, **기본 OFF**(합의 약함, A/B 후 결정) [코드] | "조기청산은 승자를 절단한다"는 반대 실증 존재 → cohort(선제손절 net R vs 보호 stop 히트 net R)가 판정 |
-| 불타기 수학 | `new_stop = raise_only(current, new_avg − 총1R/new_qty)` → 추가 후에도 총손실 ≤ 최초 1R. 추가는 신고가 갱신 ∧ MFE ≥ 1R ∧ count < 3 (전부 AND), 손실 중 추가 구조적 불가 [코드] | |
+| 불타기 수학 | `new_stop = raise_only(current, new_avg − 총1R/new_qty)` → 추가 후에도 **계획 stop 기준** 총손실 ≤ 최초 1R(갭·체결 오차를 포함한 실체결 손실은 보장이 아니라 측정 대상 — 계획 손실과 실현 손실을 분리 기록). 추가는 신고가 갱신 ∧ MFE ≥ 1R ∧ count < 3 (전부 AND), 손실 중 추가 구조적 불가 [코드] | |
 | attended 게이트 | 실자본 첫 ADD·첫 news 청산·첫 time-stop 은 사람이 지켜보는 관측 후 무인 전환 | aibrain 05 잔여 승계 |
 | 세션 창 | 관리 09:00~15:40 KST / US REGULAR [코드]. 장외 합성 청산 금지(2026-08-03 자정 TIME_STOP 사고) | 유지 |
 | US 관리 | 같은 `PositionManager` 격자에 위임(US 장부가 집행 못 하는 피라미딩·스윙 승격·재시나리오·전략 리맵만 off). US 고유 단 = 계획 target 도달 전량청산 · 보유 **세션** 수 time-stop(분봉 부재 → 완료봉 축 미적용) [코드] | 파이프라인 단계 일치(S2-B) |
@@ -221,7 +275,8 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 | 재평가 스케줄 | 편입 시 `next_review_at`(90일)과 `hard_review_at`(12개월)을 원장에 영속. 주간 회고(§13)가 만료 항목을 강제 의제로 올리고, 미처리 시 신규 트랜치 매수 정지. [코드 현행 = 필드만, 실행 스케줄 없음 → STR-10] | |
 | 청산 사유 | ① 논지 무효화(재무 악화·촉매 소멸·지배구조 사건) ② 계획 익절 도달(TRIM_TO_HALF / FULL_EXIT, 1회 실행·갱신 시 재무장) [코드] ③ 재평가 기한 경과 + 랭킹 이탈 ④ 보유 상한 **12개월** 후 강제 재심사 | 12개월 이후 반전 [C] |
 | 매도 하드 차단 입력 | 포폴 내 수익률 순위·평단 대비 [코드 FORBIDDEN_REMOVE_INPUTS] | 현저성 매도 −80bp/년(Akepanidtaworn 2023) [C] |
-| 추가매수 | 목표비중까지 `(목표−현재)×NAV`, 12분할, 평단 함수 금지 [코드] | |
+| 추가매수 | 목표비중까지 `(목표−현재)×계좌자본`, 12분할, 평단 함수 금지 [코드] | |
+| **ACCUMULATE 사이징 계약** | stop 이 없으므로 §5-3 `1R ÷ 손절폭` 식을 쓰지 않는다. **편입 시 버전 있는 매수 계획을 생성**: 목표액 = 목표비중 × 계좌자본(편입 시점 고정), 회차 12 = 목표액 ÷ 12 **균등**(잔여액을 매회 ÷12 하는 방식은 12회 후 64.8% 만 채우므로 금지 — 아스트라 ⑩). 회차마다 `예정액·실행액·보류액` 기록, **미체결 매수 주문도 현재비중에 포함**해 중복 요청 방지. 회차 실행액 = 예정액 × clamp(grade_mult × regime_mult, 0.25, 2.0), 순서 = ① 시장 방향 게이트(통과/보류/unknown 보류) → ② HIDDEN_GEM 등급 곱수(A 1.5 / B 1.0) → ③ 레짐 곱수(§3-4, 하한 0.5) → ④ 참여율 1% ADV clip → ⑤ 종목 ≤ 10%·5% 초과 합 ≤ 40% 캡. 보류 회차를 뒤에 몰아 사는지는 별도 정책(기본 = 몰아 사지 않음, 계획 재발행). 목표비중·계좌자본이 바뀌면 계획 revision. rr·overheat·vol 곱수 미적용, 손실 한도 곱수 없음(§8). 성과 단위 = net R 이 아니라 **자본 수익 지표**(§11) | 아스트라 ③·⑩ 2026-09-20 · [코드 현행 = `core_rebalance` 별도 경로, 곱수 미경유 → STR-14 잔여] |
 | 물타기 예외(양의 기대값 조건만) | (A) 하락 원인이 **강제(비정보) 매도**로 판정될 때 · (B) 자사주 직접취득 공시 + 내부자 지분 증가 결합 | Coval-Stafford +7.74% [C] · KCMI 결합 조건 +30.56%/6개월 [C]. 단 분산 극단(직접취득 564건 중 285건 −43.92%p) → 단일 종목 집중 근거로 금지, 목표비중 캡 안에서만 |
 | 수익 중 트림 | 평가익 성장분 15% 초과 시만 10% 로(승자 강제매도 금지) [코드] | |
 | 논지 영향 4단 [목표] | 악재는 자동 SELL 신호가 아니다. Event Sentinel(`cheap triage → MATERIAL_EVENT_DETECTED → 원문·구조화 파서 → 필요 시만 LLM → 재평가`)이 영향을 `TEMPORARY_WEAKNESS`(논지 유지·SELL 없음·자본 계획 재검토) / `THESIS_WEAKENING`(추가 편입 보수화·연기) / `THESIS_BREAK`(편입 중단·Reduce/Exit 평가) / `CATASTROPHIC`(safety·PM 즉시 재평가) 로 나눠 PM 에 전달. LLM 은 단독 청산 권한 없음 | Brain `11_EVENT_INTELLIGENCE` · §7-1 ⑤ 화이트리스트와 병행 |
@@ -241,7 +296,7 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 | 누적 DD | 고점 대비 손실을 대시보드·주간 회고에 표시 + 다음 주 회고 강제 의제. **사이징 감쇠 0.5× 폐지** | [코드 = 경고 fan-out + `risk_sizer` dd 곱수 + `risk/review_agenda.py` → 곱수 제거] · 8% 는 σ연 20% 가정 시 3개월 E[MDD] 12.5% 보다 작아 참 엣지도 조기 차단(SH-4.2c) |
 | 총위험(heat) | 오픈 리스크 합을 계좌자본 대비 표시. 경고선 6% [prior]. 차단·Allocator 축소 폐지 | [코드 = A13 `PORTFOLIO_HEAT` 차단 + Allocator throttle → 제거] |
 | 유효 베팅 수 · 섹터 합산 노출 | 명목 종목 수와 나란히 유효 베팅 수(섹터·팩터 클러스터) 표시. 섹터 합산 경고선 40%·반도체 계열 30% [prior]. 차단 아님 | [코드 = 섹터 라벨만 있음, 합산 집계 미배선 → PLAN MEA-14] · 정답지 v2 "적립 1종목이 집중매매 5건과 맞먹는다는 사실이 화면에 나와야 한다" |
-| kill switch | fail-SAFE(부재=inactive, 판독불가=ACTIVE), 매 틱 재읽기, **해제 수동**[코드 `deactivate()` 수동만]. 발동 경로 = 사람이 직접 걸 때 + 판독 실패 안전측 실패만(**손실 자동 트립 폐지**). KR·US 스위치 파일은 각자 루트, **교차 판독** — 어느 하나 ACTIVE 면 US 신규 진입 차단 [코드]. **청산·보호 SELL 은 kill 게이트 밖** [코드]. **kill 발동 시 미체결 BUY(resting LIMIT·사다리 leg) 전량 취소, 취소 확인 전 신규 상태 전이 금지** [코드 live `order_loop._cancel_resting_buys_on_halt` = 취소 요청 후 `PENDING_CANCEL`(비종결)·취소 불가분은 `UNKNOWN` 고정 · KR shadow `ShadowBook.reap_open_entries_on_halt` = 즉시 회수 · US shadow 는 kill 중 leg 을 남겨 armed-but-denied 를 측정하고 D-day 경계에서 회수] | Pending exposure 계약(`ARCHITECTURE.md` §5-8) |
+| kill switch | fail-SAFE(부재=inactive, 판독불가=ACTIVE), 매 틱 재읽기, **해제 수동**[코드 `deactivate()` 수동만]. 발동 경로 = 사람이 직접 걸 때 + 판독 실패 안전측 실패만(**손실 자동 트립 폐지**). KR·US 스위치 파일은 각자 루트 [코드 현행 = 교차 판독(어느 하나 ACTIVE 면 US 신규 진입 차단) → **목표: 계좌 독립(§1)이라 교차 판독 폐지, 각자 자기 스위치만**, STR-2]. **청산·보호 SELL 은 kill 게이트 밖** [코드]. **kill 발동 시 미체결 BUY(resting LIMIT·사다리 leg) 전량 취소, 취소 확인 전 신규 상태 전이 금지** [코드 live `order_loop._cancel_resting_buys_on_halt` = 취소 요청 후 `PENDING_CANCEL`(비종결)·취소 불가분은 `UNKNOWN` 고정 · KR shadow `ShadowBook.reap_open_entries_on_halt` = 즉시 회수 · US shadow 는 kill 중 leg 을 남겨 armed-but-denied 를 측정하고 D-day 경계에서 회수] | Pending exposure 계약(`ARCHITECTURE.md` §5-8) |
 | 시세 stale | 보유 포지션은 stale 틱에 HOLD(상태 무변경) [코드]. **stale ≥ 5분 지속 → 경고, ≥ 15분 → 신규 진입·피라미딩 정지, ≥ 30분 → 운영자 호출** [코드 `risk/stale_guard.py` 임계 SSOT · 피드 나이 축 · 청산 무접촉]. 15분 단계만 차단(정합성 = 데이터 신선도). 브로커 측 보호 주문 사용 여부는 S5 에서 결정(PLAN LIVE-11) | [prior] · 피라미딩 포지션의 시세 단절 = 스탑 신호 부재 |
 | 기능 저하 [목표] | 고장 난 의존성과 직접 관련된 후보·전략·포지션만 fail-closed. CONFIRMATORY/CONTEXT 장애 = UNKNOWN/DEGRADED 표시, 경로 유지. 가격·브로커·계좌 truth 불신 = 신규 위험노출 즉시 금지. 장애를 이유로 무관 포지션 자동청산 금지 | Brain `01_SYSTEM_CONTRACT` Capability Degradation |
 | entry pause | 데스크 토글 소유 [코드] | |
@@ -268,9 +323,10 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 | 매크로 이벤트(BEA·ForexFactory·KR 캘린더) | 발표 직후 슬리피지 회피 | 이벤트 창 사이징 다이얼 0.5 | LIVE(ON) | 효과는 `entry_deny` stage 로 측정 |
 | **제외** | AAII·SPDR holdings·뉴스 감성(Alpha Vantage)·Polymarket·인물 레이더 확장·틱 오더플로 | | 수집 중인 것은 표시 전용 유지, 신호 가중 0 | 가설 약함 또는 단타 폐기 |
 | 섹터→종목 전파 맵 [목표] | 어떤 섹터가 오르면 영향받는 종목 전부(KR+US ≈ 6,000)를 매핑·기록. `business_relationship_strength`(사업 관계) ≠ `empirical_market_transmission_strength`(실제 시장 반응 전파), KR→US·US→KR 방향 edge 별도 | DAT-2 섹터 RS · Event→이웃 DELTA 스캔 · 포트 집중도 · 대시보드 섹터 드릴다운 | **MISSING** — empirical transmission 은 기존 일봉 원장으로 산출 가능(신규 수집 불요) | PLAN DAT-15 · 예측력 **[U14]** 통과 전 가중 0 |
+| 테마·관계 taxonomy [목표] | 리더 종목과 연결된 소형 협력사·가치사슬 종목을 **찾는 속도**(§3-6). 예측력 가설은 없음 — 유니버스 입력·탐색 도구 | `THEME_SCREEN` 유니버스 · 시장 맵 캔버스(ARCHITECTURE §2-c) · 사이드 패널 | **MISSING** — `data/knowledge/theme_taxonomy.v1` 신설(PLAN DAT-18), T2 는 마스터에서 즉시 | 가중 0. 테마 유니버스별 net R 은 **[U15]** — 소스 태그 분리 측정 |
 | US 실적·추정·애널리스트·뉴스 감성(Bigdata MCP) · 호가·옵션 체인(Alpaca) | Research Gate 라우팅 근거(정보 이벤트·모순·논지 잠재·논지 갱신) | `research/mcp_research_poc` 섀도우 라우터(839 후보 보존, 후보 삭제·순위·사이징 변경 0) | 실측: Bigdata 100 엔티티 bulk PASS·200 FAIL(안전 batch 100)·483 엔티티 ≈26.4s · Alpaca 100종목 스냅샷 ≈1s · 옵션 5,000계약 ≈1.64s · 3축 병렬 8.89s. `.mcp.json` bigdata 는 `BIGDATA_API_KEY` env 필요 | 역할 = **CONTEXT_ONLY**. UNKNOWN/timeout 은 0·악재·탈락으로 변환 금지. 옵션 역할(HARD/SCORE/INFO)은 **[U13]** |
 
-**데이터 역할·온도 [목표 Brain `01`·`DATA/00`]**: 위 표의 각 축은 전략별로 역할 하나를 가진다 — `REQUIRED`(판단 필수) / `CONFIRMATORY`(증분 가치 검증 후 점수) / `RISK_ONLY`(차단 근거만) / `CONTEXT_ONLY`(표시만, authority 0) / `EVENT_TRIGGERED`(사건 때만 수집) / `OFF`. 현행 대응: 봉·호가·유동성 = REQUIRED · 수급·공매도·신용·DART 촉매 = CONFIRMATORY([U] 통과 전 가중 0) · 공시 화이트리스트 = RISK_ONLY · 뉴스·리포트·Research Gate = CONTEXT_ONLY · 실적발표·매크로 캘린더 = EVENT_TRIGGERED. 온도 = COLD(전 유니버스 저비용) / WARM(스캔 통과) / HOT(후보·보유·주문 대기) / ON-DEMAND HOT(대시보드 검색). 관심도(Attention)와 온도는 독립축 — 관심이 높아졌다고 불필요한 데이터를 자동 호출하지 않는다. 데이터 선택 순서 = Relevance → Freshness → Cost. **More data is not more truth.**
+**데이터 역할·온도 [목표 Brain `01`·`DATA/00`]**: 위 표의 각 축은 전략별로 **두 필드**를 가진다 — **판단 권한** `REQUIRED`(판단 필수, 결손 행동은 전략별 선언) / `CONFIRMATORY`(증분 가치 검증 후 점수) / `RISK_ONLY`(차단 근거만) / `CONTEXT_ONLY`(표시만, authority 0) / `OFF` 중 하나 + **수집 계기** `SCHEDULED`(슬롯·주기) / `EVENT`(사건 때만) 중 하나. (Brain 원문의 `EVENT_TRIGGERED` 는 권한이 아니라 계기 — 아스트라 ②.) 현행 대응: 봉·호가·유동성 = REQUIRED · 수급·공매도·신용·DART 촉매 = CONFIRMATORY([U] 통과 전 가중 0) · 공시 화이트리스트 = RISK_ONLY · 뉴스·리포트·Research Gate = CONTEXT_ONLY · 실적발표·매크로 캘린더 = EVENT_TRIGGERED. 온도 = COLD(전 유니버스 저비용) / WARM(스캔 통과) / HOT(후보·보유·주문 대기) / ON-DEMAND HOT(대시보드 검색). 관심도(Attention)와 온도는 독립축 — 관심이 높아졌다고 불필요한 데이터를 자동 호출하지 않는다. 데이터 선택 순서 = Relevance → Freshness → Cost. **More data is not more truth.**
 
 **원천 × 온도 × 역할 배정(DAT-17, 대표님 2026-09-19 승인 — 원천별 근거·모듈·주기 = `docs/research/2026-09-19-data-plane/`)**:
 - REQUIRED: KR/US 일봉(완료 세션, COLD→WARM) · 유니버스·유동성 바닥(COLD 일 1회) · 섹터 마스터·RS·팩터·시장폭·레짐(COLD→WARM, 결측 = `NA`) · KIS 분봉·호가·US KIS 시세(HOT — 후보 대기·보유·주문만, 전 유니버스 금지) · 마켓 클락·비용 모델.
@@ -290,7 +346,7 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 |---|---|---|
 | 세금 | 매도 **0.20%**(KOSPI 거래세 0.05%+농특세 0.15% / KOSDAQ 0.20%, 2025-12-31 개정 시행령) [C] | SEC Section 31 $20.60/백만(0.00206%, 2026-04-04~, 매도) [C] · FINRA TAF $0.000195/주(캡 $9.79) [코드] |
 | 수수료 | 0.015% × 양측 [코드, 토스 실요율 **[U]** 확인 필요] | 0.25% × 양측(KIS US 온라인) [코드, 토스 US 요율 [U]] |
-| 슬리피지 | 5bp/측 MARKET [코드]. 소형주 실측 [U] → 리플레이에서 체결 모델 `kr_l1_counterfactual.v3` 로 재측정 | 5bp/측 |
+| 슬리피지 | 5bp/측 MARKET [코드]. 소형주 실측 [U] → 리플레이에서 체결 모델 `kr_l1_counterfactual.v3` 로 재측정. [목표: 호가 스트림(§14)으로 실측 대체 — 호가 기반 지정가면 이 항목이 0 에 가까워지고 대신 미체결률을 측정] | 5bp/측 |
 | 환전 | 스프레드 [U] | |
 | 왕복 손익분기 | KR **MARKET 양측 0.33%**(0.015×2 + 0.20 + 0.05×2) · **LIMIT 양측 0.23%** [코드 cost_model `round_trip_pct`]. 월 2회 왕복이면 세금만 연 4.8% → **매매 횟수 자체가 비용**. 리플레이·net R 은 문서 상수가 아니라 체결 유형별로 코드 함수에서 산출 | US 관측 왕복 평균 0.60%(usdg, MARKET 진입 포함 실차감) [코드]. limit 진입·분할매도·TAF(주당 정액) 때문에 거래마다 다르므로 문서 상수로 쓰지 않는다 |
 | PDT | 해당 없음 | **폐지**(FINRA Notice 26-10, 2026-06-04 시행, 회원사 2027-10-20 까지 유예 가능) [C] → 실제 브로커 정책 [U] |
@@ -302,17 +358,22 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 |---|---|---|
 | prior-first vs 측정-후-가중 | **파라미터**(임계·배수·stop 거리)는 문헌 prior 로 즉시 채우고 shadow 에서 조정(빈 값·0 으로 묵히는 것이 금지 상태). **신호의 랭킹·사이징 가중**은 forward 유의 후에만(검색식 family={}·이벤트 창 기록만). 둘을 섞지 않는다 | aibrain 07 prior-first + PITFALLS "측정 없는 가중" |
 | evidence-only | 측정 도구는 판정 라벨(HOLD n<30 / REVIEW n≥30)만 내고 **자동 조정 값을 만들지 않는다**. 레지스트리 갱신은 owner 수동. 제안 diff 는 초안으로 병기 가능 | aibrain 07 |
-| 권한 승격 | 축·전략은 OBSERVE_ONLY → SHADOW_DECISION → PAPER_DECISION → LIVE_DECISION, 단계마다 PIT 리플레이·누설 검사·coverage·calibration·비용후 성과·DD 가드 통과. 미달 축은 삭제하지 않고 낮은 authority 로 계속 관측. **확률 예측 모델(DDOL-X M 확률 격자, 행동 조건부 outcome 분포)도 같은 사다리** — 초기 = `SHADOW_PROBABILITY_SURFACE`(authority 0, calibration 만 검증) → 통과 후 사이징 곱수 1축 → 진입 권한은 마지막. 확률 단독으로 Entry 결정 금지. **출력 계약** = `model_id · model_version · feature_version · train_cutoff(≤ decision_at 불변) · decision_at · horizon · p(target-before-stop) · 기대 R · σ̂ · p(stop 도달) · confidence`. confidence = calibration bin 의 표본 n 과 \|예측 p − 실현 빈도\| 로 산출하고 곱수는 그만큼 감쇠한다. **신뢰도 미달 = 곱수 1.0(중립)이 아니라 관망 표시** | aibrain atlas 계약 · Brain `16` TODO · DDOL-X 로드맵 M5→M6 |
+| 권한 승격 | 축·전략은 OBSERVE_ONLY → SHADOW_DECISION → PAPER_DECISION → LIVE_DECISION, 단계마다 PIT 리플레이·누설 검사·coverage·calibration·비용후 성과·DD 가드 통과. 미달 축은 삭제하지 않고 낮은 authority 로 계속 관측. **확률 예측 모델(DDOL-X M 확률 격자, 행동 조건부 outcome 분포)도 같은 사다리** — 초기 = `SHADOW_PROBABILITY_SURFACE`(authority 0, calibration 만 검증) → 통과 후 사이징 곱수 1축 → 진입 권한은 마지막. 확률 단독으로 Entry 결정 금지. **출력 계약** = `model_id · model_version · feature_version · train_cutoff(≤ decision_at 불변) · label_available_at(학습에 쓴 결과가 확정된 시각 — 20거래일 뒤 결과는 그 20일이 지난 뒤에만 학습 가능, ≤ train_cutoff) · decision_at · horizon · p(target-before-stop) · 기대 R · σ̂ · p(stop 도달) · 경로 분위수(horizon 별 가격 p10/p50/p90 — 화면 밴드용, 판단 입력 아님; 시점별 가격 분포로는 목표·stop 선후를 계산할 수 없으므로 p(target-before-stop) 와 별개) · 행동별 이후 경로(즉시 진입 / 리테스트 대기 / 깊은 눌림 대기 / 추가매수 / 관망 각각의 비용·도달 순서·보유 시간·자본 점유·놓칠 확률) · confidence`. confidence = calibration bin 의 표본 n 과 \|예측 p − 실현 빈도\| 로 산출하고 곱수는 그만큼 감쇠한다. **신뢰도 미달 = 곱수 1.0(중립)이 아니라 관망 표시** | aibrain atlas 계약 · Brain `16` TODO · DDOL-X 로드맵 M5→M6 |
 | 가설 태그 의무 | 모든 진입에 `source_tag`(§3-1) · `setup` · `catalyst` · `horizon_tag` · `grade` 스탬프. 태그 없는 진입은 측정 모집단 제외 | |
 | 측정 모집단 | `alpha_eligible` = CLOSED ∧ outcome 존재 ∧ 비-제외 청산사유(RISK_GOVERNOR_FLATTEN·DATA_STALE_FORCED_EXIT·MANUAL_OVERRIDE·UNKNOWN_RECONCILED_EXIT·EVICTED_NO_STRATEGY 제외) [코드] | 실측: 포함 시 −0.05R FAIL → 제외 시 +0.255R |
 | cohort 3축 (+Human/Brain) | setup · `setup|grade`(A>B>C 단조 체크포인트) · strategy_id. shrinkage k=10, 승격 관문 n_closed ≥ 50 ∧ disjoint cohort ≥ 2 ∧ top trade share < 30% [코드]. [목표 4축째 = actor: Human-only / Brain-only / 일치 / 불일치 / Brain 포지션의 Human 조기청산·증액·축소 — 수동 개입의 증분 효과를 분리. Decision Quality(당시 판단) 와 Outcome Quality(사후 결과) 를 따로 기록, PLAN MEA-13] | Brain `13_HUMAN_BRAIN` |
 | 검증 3층 [목표] | **L1 Micro Lab** = 구조·관계·전이·근거의 개별·증분 edge(시장 문장 → forward 분포, MFE/MAE, time-to-target/invalidation, ablation) · **L2 Weapon Lab** = 플레이북 전체 수명(Discovery → Scanner → Scenario Factory → Entry → Invalidation → PM → Exit → Outcome, Scanner 만 좋아도 불합격) · **L3 Portfolio Brain Replay** = 여러 플레이북을 동일 시점·동일 계좌·공유 자본에서 동시 실행(독립 전략 수익 단순 합산 금지, 자본 경쟁·집중·기회비용 재현). 속도는 L1 > L2 > L3, 생존자만 다음 층 | Brain `16_BACKTEST_REPLAY_LAB` · PLAN S4 · 계산 = DDOL-X M |
 | 버전 축 7 [목표] | 플레이북 · 시장 문법/Scanner · Scenario Factory · PM 정책 · Capital 정책 · 집행/비용 모델 · 데이터/피처 revision. 한 축만 바꾸는 surgical ablation 을 지원하고 실패 실험도 prereg·결과·사유와 함께 보존. 리플레이 입력에 입금·출금·환전 = `CAPITAL_FLOW_EVENT`(P&L 과 분리) | Brain `16` §5 · trial 정의(위 행)와 같은 registry |
-| primary 지표 | 가설별 **net R 기대값**(비용 차감, size-aware 왕복) + 표본 n + CI. 중앙값·p10/p90 병기, 평균 헤드라인 금지 [코드 SC-2 규약] | |
+| primary 지표 | SWING = 가설별 **net R 기대값**(비용 차감, size-aware 왕복) + 표본 n + CI. 중앙값·p10/p90 병기, 평균 헤드라인 금지 [코드 SC-2 규약]. **ACCUMULATE = R 이 없으므로 자본 수익 지표**(시간가중 수익률·capital-time·MDD·목표비중 달성률, 매수 계획 대비 실행률) 로 분리 평가 — net R 코호트에 섞지 않는다(아스트라 ⑩) | |
 | 대조군 3종 | ① 같은 청산 규칙 + 무작위 진입 ② 유니버스 등가중 보유 ③ 지수. 셋 중 하나라도 못 이기면 해당 축 정보 없음 | 사후 선택 편의 차단 |
 | 룩어헤드 | reject_time 이후 봉만 · 스캔일 ≤ 거래일 · 공시는 **정보 가용일** 정렬 · 모멘텀 formation 후 1개월 skip [코드 + C] | |
 | 과적합 게이트 | 시행 수 N 을 원장에 기록(미기록 백테스트 = 채택 금지). **MinBTL: 5년 데이터 → 독립 구성 ≤ 45개, 2년 → ≤ 7개**. 선택 전략은 DSR 로 디플레이트·PBO 보고 | Bailey-Borwein-López de Prado-Zhu 2014 [C] |
-| trial 정의 | trial 1건 = 고유 (파라미터 벡터, 유니버스, 기간) 조합의 리플레이 실행 1회. 불변 trial registry(append-only, 해시 키)에 등록되지 않은 실행은 존재하지 않는 것으로 본다. 주간 회고의 제안은 trial 이 아니다(등록만). 같은 조합 재실행은 N 을 늘리지 않는다 | |
+| trial 정의 | trial 1건 = 고유 **실행 명세**(파라미터 벡터 · 유니버스 · 기간 + 버전 축 7: 전략 패키지·PM·자본 정책·체결/비용 모델·데이터 판본·피처 정의 판본·확률 모델 판본) 의 리플레이 1회. 불변 trial registry(append-only, 해시 키)에 등록되지 않은 실행은 존재하지 않는 것으로 본다. 주간 회고의 제안은 trial 이 아니다(등록만). 같은 명세 재실행은 N 을 늘리지 않는다. **실험 계보(overfitting 계보)** 필드: `hypothesis_id · parent_strategy_version · preregistered_change_axis · number_of_variants_tested · data_window · holdout_id · feature_revision · selection_reason · failed_siblings[]` — 최종 W27 만 남기지 않고 W27 전에 죽은 500개도 multiplicity 다(MinBTL/DSR 에 계보를 붙임). 결과에는 **엔진 정밀도와 증거 정밀도를 따로 표시**(봉 내 목표·stop 동시 도달 = 모호 거래로 표시하고 가정별 결과 범위, 지정가는 미체결·부분 체결·체결 후 불리한 이동까지 평가, 과거 호가 없는 구간은 시뮬레이터로 대체해 "정확"이라 부르지 않음) | 아스트라 ⑥·⑩ |
+| 분기 리플레이 [목표] | 특정 시점에서 **계좌 상태를 복제해 분기**: A 즉시 진입 / B 리테스트 대기 / C 같은 진입에 다른 PM / D 미진입 — 이후 시장 데이터는 동일, 현금·예약금·보유·다음 기회 선택은 분기별 독립. 답하는 질문 = "안 했으면 남은 자본으로 다음 기회를 잡았나", "PM 을 바꿔 오래 보유한 것이 다음 후보 성과까지 바꿨나". 공통 피처는 재사용, 체결·포지션·자본 의존 계산은 분기별 재실행, 체결 난수는 통제. 결과는 체결·유동성 가정 아래의 비교이지 인과 증명이 아니다 | 아스트라 ⑧ · L3 의 기본 기능 |
+| 반증·property 검증(수익 전에) [목표] | 미래 데이터를 뒤에 붙여도 과거 판단 불변 · 사건 중복 도착에 주문 중복 0 · 중간 저장 후 재시작 = 연속 실행과 동일 · 일괄 계산과 사건별 계산에서 같은 조건이 같은 순간 성립 · 부분 체결·취소 중 자본 중복 배정 0 · 전략 버전 교체에 기존 포지션 정책 불변 · 무관한 Context 추가가 전략 intent 를 바꾸지 않음 · 공유자본 경쟁 없는 fixture 에서 전략 disable 이 타 전략 결과를 바꾸지 않음 · 비용 증가 시 net P&L 이 이유 없이 개선되지 않음 · 동일 event tape + semantic fingerprint → 동일 intent/order 순서 · Candidate 만료 후 과거 Scenario 재활성 없음 · kill/entry pause 가 보호 SELL 을 막지 않음 · UNKNOWN 을 0/neutral 로 바꾸는 경로 = 실패. 수익성 보장이 아니라 "의도한 전략을 일관되게 실행한다"는 증거. Python↔Rust 일치만으로 부족 — 사람이 계산 가능한 작은 사례와 독립 기대값 필수 | 아스트라 ⑨-③ · GPT 2차 §12 · S4·S7 acceptance |
+| Golden Decision Tape [목표] | terminal equity 비교가 아니라 시점별 `market fact ids → candidate transition → scenario revision → entry/PM intent → capital decision → order intent → fill → position mutation → outcome` 순서를 저장하고 ① 정확한 event 수 ② 정확한 순서 ③ semantic fingerprint ④ 허용 수치 오차 ⑤ terminal accounting 불변식으로 검사. DDOL-X parity 도 이 Tape 로(lifecycle shortcut 즉시 검출). **replay_hash = H(event tape ids + semantic fingerprint + seed + ordering_key)** 를 모든 run 에 각인 — 같은 hash 는 재실행 없이 결과 캐시(Lab 속도), 다른 결과가 나오면 결정론 위반 검출. **Semantic Parity**: Backtest/Shadow/Live 는 Strategy·Scenario Factory·Capital 정책이 SAME 이고 시계(모의/실)·사실(PIT/라이브)·집행 어댑터(시뮬/반사실/브로커)·체결 생성자·reconcile 만 다르다 — 동일 input tape 에서 동일 intent 순서가 Golden | GPT 2차 §10·§11 |
+| No-Trade 반사실 기억 [목표] | 미진입도 당시 이유와 함께 저장: `candidate_id · strategy/version · why_not · missing_condition · data_quality · capital_denial · competing_opportunity`. **반사실 3종으로 분류**: `POLICY_COUNTERFACTUAL`(전략 조건 때문에 안 삼) / `CAPITAL_COUNTERFACTUAL`(전략은 샀어야 하나 자본 경쟁 탈락) / `EXECUTION_COUNTERFACTUAL`(주문했으나 미체결·부분 체결) → Discovery / Strategy / Capital / Execution 품질을 따로 측정. outcome label 은 나중에 별도 생성("왜 안 샀냐" 회고의 hindsight 과적합 차단) | GPT 2차 §15·3차 §14 · 현행 deny 원장 확장 |
+| 학습 row 가용성·calibration 등록부 [목표] | 모든 학습 row 에 `feature_available_at_max · label_window_start · label_window_end · label_available_at · training_cutoff` 보존, 겹치는 forward horizon 누설 검사(purge/embargo 를 써도 availability 메타가 정본). **Calibration Registry**: `model/version · feature revision · horizon · action · regime/context slice · calibration window · n · Brier · log loss · reliability error · sharpness · tail calibration · valid_from/valid_until` — 사이징 소비자는 raw p 가 아니라 **`calibrated_distribution_id`** 를 받고, 표본 부족은 parent calibration shrink 또는 ABSTAIN | GPT 3차 §12·§13 · U12 |
 | 월간 변경 창 | frozen cutoff = 판정 창 개시 전 마지막 거래일 종가. 채택 규칙의 `effective_at` = 다음 거래일 07:00 스캔부터. cutoff 이후 데이터로 채택 판정을 바꾸지 않는다 | |
 | 판정 시점 | 월 단위 독립 관측 12개 후 t ≥ 2. 그 전에는 PENDING(방향 언급 금지) [코드 SC-2] | |
 | 승격 Tier | Tier 1(Phase 1 졸업) n≥30·net≥0·MDD k≤1.5·편중≤50% / Tier 2(실자본) CI 하한>0·Sharpe≥0.4·MDD k≤1.2·편중≤40%·DSR 0.95·PBO 0.20 [코드 risk/plan 계약] | |
@@ -357,6 +418,12 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 - Live 게이트 = `PLAN.md` §6 전부 + 대표님 명시 승인.
 - **부분 체결·재시작 복구**: 스타터·leg·피라미딩 주문마다 order_id·계획 rung id·누적 체결량·잔여 예약 리스크를 포지션 원장에 영속한다. 재시작 시 rung 귀속은 잔고 차분이 아니라 order_id 로만 판정하고, 귀속 불가 체결은 `UNKNOWN_RECONCILED`(신규 진입 차단·보호 청산 허용) [코드 현행 = position-level 잔고 기준 → STR-12 확장].
 - **집행 권한 모드 [목표]**: `REPLAY / SHADOW / LIVE_DRY_RUN / LIMITED_LIVE / PRODUCTION_LIVE`. 초기 목표는 전 전략 SHADOW. 승격은 운영 게이트(무인 안정성·parity)와 전략 게이트(§11 Tier)를 분리해 독립 판정(PLAN LIVE-3). Execution 만 broker submit/cancel/reconcile 과 실제 fill 의 authoritative state 를 소유하고 Entry/PM/LLM/Graph 는 broker 상태를 직접 진실로 확정하지 않는다. 상태 = `INTENT → PREFLIGHT → SUBMITTED → ACK → PARTIAL → FILLED | CANCELLED | REJECTED | UNKNOWN_RECOVERY`, unknown 은 재발사 전 reconcile.
+- **호가 기반 지정가 집행 [목표, 대표님 2026-09-19]**: HOT 스트림(`ARCHITECTURE.md` §2-b STREAM)의 호가 잔량·스프레드를 보고 스타터·본진입·사다리 leg·TP 의 지정가를 **어느 호가에 걸지** 정한다(시장가는 §5-1 확인 게이트 통과 후 돌파 즉시 진입과 보호 청산에만). 이득 = 슬리피지(KR 왕복 0.33% → 0.23%, §10) · 코인은 메이커 수수료. 대가 = 미체결 → 정책: 지정가 유효 창(트리거 밴드·시간) 밖이면 회수하고 체결을 발명하지 않는다(§5-2 갭 규칙과 동일), 미체결 leg 는 `PENDING`·`UNKNOWN` 상태로 원장에.
+- **Intent Netting [목표]**: `전략 intents → Position Coordinator(lot owner) → 계좌 Capital Brain → Intent Netter → Execution`. Netter 는 동일 종목 BUY/SELL 상쇄·self-cross 방지·중복 cancel/replace 병합·**lot attribution 보존**·브로커 주문 최소화(예: W01 ADD +20, W07 EXIT −30 → 브로커 delta SELL 10, 내부 귀속 +20/−30 전부 보존).
+- **Fill Attribution Ledger [목표]**: `BROKER_FILL`(계좌×종목 net 진실)과 전략 귀속을 분리 — `VIRTUAL_FILL_ALLOCATION[] = strategy_id · scenario_revision · lot_id · allocated_qty · allocated_fee · allocated_slippage · allocation_rule_version`. L2(전략) 성과와 L3(포트) 성과가 이것으로 갈린다.
+- **Reconciliation FSM [목표]**: `EXPECTED_STATE` vs `BROKER_OBSERVED_STATE` 상태 = `MATCHED / LAGGING / DIVERGED_KNOWN / DIVERGED_UNKNOWN / RECOVERING / MANUAL_INTERVENTION_REQUIRED`. UNKNOWN 에서 재발사 금지, 재시작 시 브로커 truth(보유·미체결)로 reconcile 후 resume.
+- **Shadow 2종 [목표]**: `DECISION_SHADOW`(라이브 데이터·주문 0·intent 까지) → `EXECUTION_SHADOW`(같은 intent + 호가·체결로 반사실 fill) → Broker paper/dry → Live. 전략 판단 오류와 fill 시뮬레이터 오류를 분리한다. 현행 shadow 는 두 번째에 해당(`kr_l1_counterfactual.v3`).
+- **스캘핑 재검토 조건**: 과거 실패는 스캘핑을 스윙처럼 다룬 규칙 실패(익절 없음·손절까지 방치·본절 청산)였으나, §0 반증(데이트레이더 지속 수익 1% 미만 [C])과 KR 지정가 왕복 0.23% 비용 벽 때문에 **주식에서는 부활하지 않는다**. 재검토 경로 = 코인 격리 랩(메이커 수수료 ≈1/5~1/10, 24시간, 스트림 무료; 규칙 = 고정 TP 사다리·초/분 time-stop·본절 대기 금지·1R 극소)에서 비용 차감 net R CI 하한 > 0 을 12개월 관측한 뒤 이 문서 5단 절차로. 그 전까지 주식 STREAM 은 집행·보호에만.
 - **Human Decision Ledger [목표]**: 토스에서 대표님이 수동 집행한 BUY/SELL/ADD/REDUCE 는 `HUMAN_DECISION_EVENT` 로 귀속하고 당시 Brain 상태(후보·시나리오·포지션·시장·이벤트 맥락·Brain intent)와 함께 영속한다. 봇 포지션을 사람이 바꾸면 Brain 판단으로 위장하지 않고 `BRAIN=HOLD, HUMAN=SELL` 처럼 둘 다 남겨 `HUMAN_BRAIN_DIVERGENCE` 를 만든다. Human action 도 즉시 규칙을 바꾸지 않고 §11 승격 절차를 탄다(PLAN MEA-13 · LIVE-4).
 
 ## 15. 자체 검증 없이는 채택 금지([U] 목록)
@@ -377,6 +444,7 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 | U12 | 확률 격자(state × horizon × barrier) calibration — DDOL-X M `dxm.rs` v0 는 BTC 5분봉 빈도표 | `SHADOW_PROBABILITY_SURFACE` 로 KR/US 일봉에서 reliability(예측 확률 vs 실현 빈도) 12개월, bin 별 n·오차 기록 · `train_cutoff ≤ decision_at` 룩어헤드 검사 · 곱수 1축 A/B(있음/없음, §11 출력 계약). 통과 전 authority 0 |
 | U13 | US 옵션 축(유동성·방향·IV·포지셔닝·이벤트) 의 전략별 역할 HARD_GATE / SCORE_MODIFIER / INFO_ONLY | feature 개별 섀도우 → 합성 score 는 prereg 후. 임의 가중 금지(Brain `DATA/05`) |
 | U14 | 섹터→종목 empirical transmission 의 예측력(§9 전파 맵) | 리플레이: 섹터 충격 → 종목 지연 반응 rank-IC, 12개월 t≥2. 통과 전 가중 0 |
+| U15 | `THEME_SCREEN` 유니버스(§3-1·§3-6)에서 나온 후보의 net R 이 전체 유니버스 후보와 다른가 — 테마별·소형(시총 하위 절반)별 cohort | §11 소스 태그 분리 측정, n_closed ≥ 50, 대조군 3종. `valid_from` PIT 준수 확인 |
 
 ## 16. 감사 기록 (2단 codex 계획 감사)
 
@@ -385,6 +453,9 @@ TP1 도달(+1R 실현) ∧ HIDDEN_GEM 조건 ≥ 3 ∧ 시장 방향 게이트 �
 - 기각 0건. 감사 로그 원문 = 세션 scratchpad `codex_plan_audit_out.md`(5.9MB, findings 블록만 `*.findings.txt`).
 - **3단 구현 전 2회차 감사 필요**: S3 전략 배선 착수 시 이 문서 diff 로 재감사.
 - **2026-09-19 개정(대표님 승인)**: 정답지 v2 정본 반영(§1 계좌 분리·§5-1 HARD_GATE 17종·§5-3 곱수 5축·§7-1 본절 구조 우선·§8 손실 한도 표시화) + Brain 골격 `[목표]` 이식(§3-5 시장 문법·§4 revision·§5-2 상태·§7-2 논지 영향·§9 역할/온도/전파 맵·§11 검증 3층·§12 세션 프로파일·§14 권한 모드/Human 원장·§15 U11~U14). 코드 정렬 = PLAN STR-2·STR-20·STR-22. 2회차 감사는 이 개정 diff 로.
+- **2026-09-20 코덱스 아스트라 계획 감사(문서 읽기, 코드 무수정)**: 7건 중 6 채택·1 부분 채택 — ① HARD_GATE 6종/17종 불일치·상관 §6 상한 잔재 ② REQUIRED 결손 행동 혼재(전략별 열로 분리) ③ ACCUMULATE 사이징 계약 신설(§7-2) ④ taxonomy 시각을 PIT 4시각+`approved_at`+revision 으로 ⑤ 결정 스냅샷 보존 계약(ARCH §2-b) ⑥ 백업 예산 시간당·공유 재계산·Massive 라벨 ⑦ §11 경로 분위수·성능 목표 측정 조건. OWN-10(계좌 완전 독립·5축)·OWN-11(규칙 정렬 먼저) 종결.
+- **2026-09-20 아스트라 2차(전략 플러그인 심화) 채택**: §3-5 전략 패키지 계약(구성 10항·정의≠인스턴스·모듈 조립+버전 고정·상태 3단·포지션 버전 고정·관리 책임자 1·컴파일러·단일 실행 엔진·S7 acceptance 5건) · §3-6 리플레이 2모드 · §6 초기 stop 0.4/0.5 ATR 대조 항목 · §7-1 계획 손실 vs 실현 손실 · §7-2 ACCUMULATE 매수 계획(균등 12·예정/실행/보류·미체결 포함) · §9 권한 5 + 계기 2 · §11 trial 실행 명세·정밀도 표시·분기 리플레이·반증 검증·ACCUMULATE 자본 수익 지표·`label_available_at`·행동별 경로. PLAN S7 재정의(패밀리 1:1:1 → Family 1:N Strategy).
+- **2026-09-20 GPT 2차·3차 감사 채택**: 2차 P0(스캔 원칙 문장·BP-5·STR-21 구형 제거) · P1(Semantic ABI+fingerprint·Capability Manifest·Plug-and-Play 7·정적 검사 17·Scenario 불변 revision·lot owner 1) · P2(Golden Decision Tape·Semantic Parity·property 13·No-Trade 기억·Context 사다리) · P3(Family 히스테리시스·Capability Registry·조건부 청구권 3단·Risk Geometry·의미 지표) · 3차(ordering_key·clocks 3종·IDEAL_PIT/DELIVERY 리플레이·Intent Netting·Fill Attribution·Reconciliation FSM·instrument_id·Arrow 벤치 분리·실험 계보·label 가용성·Calibration Registry·반사실 3종·Shadow 2종). 3차 §0 "정본 미반영" 은 **작업 트리 vs HEAD** 차이(미커밋)로 판정 — read-after-write 규칙을 `DEVELOPMENT.md` §2 에 추가. Claude 추가 제안: 계약 코드 SSOT+import-time 가드 · 문서↔코드 참조 테스트 · `decision_deadline_ms` · 자본 2단계 커밋 · `replay_hash` 캐시 키.
 
 ## 참고 (1차 출처만)
 

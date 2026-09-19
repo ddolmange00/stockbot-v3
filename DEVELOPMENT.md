@@ -16,7 +16,7 @@ git status --short && git log --oneline -3
 
 | 변경 분류 | 필수 |
 |---|---|
-| 문서만 | 링크·삭제 참조 0 검색(`rg -n "<지운 경로>"`)·`git diff --check` |
+| 문서만 | 링크·삭제 참조 0 검색(`rg -n "<지운 경로>"`)·`git diff --check` · **read-after-write**(편집 직후 디스크를 다시 읽어 신형 문구 실재 확인) · **폐기 문구 grep**(`1:1:1`·`symbol+thesis`·`HARD 6종`·`7:3`·`합산 NAV`·`단일 장부` 등 구형 계약이 `ARCHITECTURE`·`STRATEGY`·`PLAN` 세 곳 어디에도 0건) · 같은 개념의 **교차 문서 대조** 뒤에만 "반영 완료". 반영 완료 선언에는 grep 출력 첨부 · 미커밋 상태면 "작업 트리 반영, HEAD 미반영" 이라고 쓴다 |
 | 일반 로직 | 영향 pytest + ruff + import 검사 |
 | 신호·측정·학습 | 위 + look-ahead·NaN·비용·표본·provenance 점검 + `quant-reviewer` |
 | 주문·리스크·kill·복구 | 위 + `safety-auditor` + 적대 검수 |
@@ -34,6 +34,7 @@ git diff --check
 
 - 실행하지 않은 검증을 통과했다고 쓰지 않는다. 실패는 환경 원인과 코드 원인을 분리해 보고한다.
 - 문서 의도 · 정적 registry · 테스트 wiring · 실제 runtime composition 을 구분해 보고한다.
+- **계약 불변식은 코드가 SSOT** [목표, S7]: `stockbot/shared/contracts/semantic_abi`(Family 8+UNRESOLVED · Candidate 상태 · 데이터 권한 5/계기 2 · ABI 필드 · 자본 범위 = 계좌 · lot owner = 1 · scenario revision 불변 · execution 유일 · 보호 SELL 은 kill 밖)를 enum/dataclass 로 두고 import-time 가드로 검사하며 `STRATEGY.md`·`ARCHITECTURE.md` 의 계약 표는 거기서 생성한다. 산문 grep 린터는 보조. **문서↔코드 참조 테스트**: 루트 문서의 `[코드]` 태그가 가리키는 심볼·경로가 저장소에 실재하는지 `tests/unit/test_doc_code_refs.py` 가 검사(태그를 검증 가능한 주장으로).
 
 ## 3. 문서 규칙 (2026-09-14 재편)
 

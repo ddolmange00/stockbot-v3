@@ -13,11 +13,11 @@ source: researcher(opus) 인벤토리 `inventory.md`(read-only 조사, 코드 �
 
 ## 0. 배정 원칙 (STRATEGY §9 · §5-1 · §11 에서 도출)
 
-1. **REQUIRED** = 없으면 그 판단 자체가 성립하지 않는 축(봉·유동성·종목 상태·구조 레벨·레짐 라벨). 결측 = `NA`(PASS 아님) → 해당 신규 진입 보류.
+1. **REQUIRED** = 없으면 그 판단 자체가 성립하지 않는 축(봉·유동성·종목 상태·구조 레벨·레짐 라벨). 결측 = `NA`(PASS 아님). **결손 행동은 축·전략별로 다르다** — 표의 "근거·조건" 열이 SWING / ACCUMULATE 각각의 행동을 적는다(예: RS 결측 → SWING 은 등급 축 분모 제외로 진행·ACCUMULATE 는 보류, 레짐 unknown → SWING 곱수 하한 0.5 로 진행·ACCUMULATE 보류, 봉·유동성·종목 상태 결측 → 둘 다 보류). (아스트라 감사 ② 2026-09-20)
 2. **CONFIRMATORY** = 가설은 있으나 forward 유의 전(`[U]`)이라 **가중 0** 으로 관측만 하는 축(수급·재무·내부자·실적 서프라이즈). 통과 시 플레이북 점수 축으로 승격.
 3. **RISK_ONLY** = 진입 점수에 더하지 않고 차단·보호 근거로만(공시 화이트리스트 7종·종목 상태).
 4. **CONTEXT_ONLY** = 표시·해설·Research Gate 라우팅만, trading authority 0(뉴스·매크로·심리·예측시장·PoC 외부 데이터).
-5. **EVENT_TRIGGERED** = 사건이 있을 때만 수집·평가(실적일·매크로 발표·공시 도착) — 이벤트 창 사이징 다이얼·재평가 의제.
+5. **EVENT_TRIGGERED** = 사건이 있을 때만 수집·평가(실적일·매크로 발표·공시 도착) — 이벤트 창 사이징 다이얼·재평가 의제. **주의: 이것은 판단 권한 축이 아니라 수집 계기 축**(SCHEDULED / EVENT)이다. 권한은 REQUIRED·CONFIRMATORY·RISK_ONLY·CONTEXT_ONLY·OFF 다섯 값 중 하나를 따로 가진다(예: 8-K 인덱스 = 수집 EVENT × 권한 CONTEXT_ONLY, 실적 캘린더 = 수집 SCHEDULED × 권한 RISK_ONLY(이벤트 창 다이얼)). 표에서 `EVENT_TRIGGERED` 로 적은 행은 이 두 축을 함께 읽는다.
 6. 온도 = **관심도와 독립**. COLD = 전 유니버스 저비용 일 1회 · WARM = 스캔 통과 후보(일 1회~슬롯) · HOT = 후보 대기·보유·주문(초~분) · ON-DEMAND = 대시보드 검색·분석 큐(심볼별 1회, TTL 후 하향).
 7. 같은 원천이 시장별로 역할이 다를 수 있다(예: 뉴스 급증은 S08 EVENT_CONTINUATION 에서만 CONFIRMATORY, 나머지 CONTEXT_ONLY).
 
@@ -26,7 +26,7 @@ source: researcher(opus) 인벤토리 `inventory.md`(read-only 조사, 코드 �
 | 원천(inventory 행) | 온도 | 역할 | 근거·조건 | 현재 상태 |
 |---|---|---|---|---|
 | KRX 일봉(OpenAPI → `krx_ohlcv` → 로컬 아카이브 폴백) · KIS 일봉 폴백 | COLD(전 유니버스 일 1회) → WARM(후보) | **REQUIRED** | 완료 세션 봉만(`FRESH_COMPLETED_SESSION`), `pit_cutoff` 가 PIT 기제 | LIVE(조립) |
-| 전시장 per-date OHLCV 캐시 · KRX RS 레이팅 · 팩터 모멘텀 · 시장폭 | COLD → WARM | **REQUIRED**(등급 4축·레짐 스케일러 입력) | RS provider 파싱 실패 실측(STRATEGY §3-1 "꿀종목 5종 0발화") → 결측 시 `NA`, 등급 축 분모 제외 | LIVE(조립) — DAT-2 잔여 |
+| 전시장 per-date OHLCV 캐시 · KRX RS 레이팅 · 팩터 모멘텀 · 시장폭 | COLD → WARM | **REQUIRED**(등급 4축·레짐 스케일러 입력) | RS provider 파싱 실패 실측(STRATEGY §3-1 "꿀종목 5종 0발화") → 결측 `NA`: **SWING** = 등급 축 분모 제외로 진행(등급 하향) · **ACCUMULATE** = 편입 보류 | LIVE(조립) — DAT-2 잔여 |
 | KIS 유니버스(시총·거래대금) · 유동성 바닥 원장 | COLD 일 1회 / 월 재교정 | **REQUIRED**(하드 필터) | 참여율 1%·5거래일 청산 가능 기준 | LIVE(조립) |
 | KIS 종목 상태(정지·관리) | COLD → HOT(보유) | **RISK_ONLY** | A16 종목 상태 차단 | LIVE(조립) |
 | KIS 분봉(`kis_quote_feed`·`kis_intraday_provider`) | **HOT**(후보 대기·보유·주문, TTL 90s) — 전 유니버스 금지 | **REQUIRED**(진입 확인 게이트 RVOL·VI·트리거) | 완료 분봉만, `fetched_at` 기준 확정 | LIVE(조립) |
@@ -40,7 +40,7 @@ source: researcher(opus) 인벤토리 `inventory.md`(read-only 조사, 코드 �
 | DART 지배구조 이벤트 | WARM(콜 예산 상한) | **CONFIRMATORY**(HIDDEN_GEM ③ 촉매: 자사주 직접취득·내부자) | KCMI [C] · 목적 필터 필수 · 일자 해상도 | PARTIAL(키) |
 | Naver 뉴스(`news_velocity`·`catalyst_age`) | WARM 스캔 + 데스크 300s | **CONTEXT_ONLY** 기본 · S08 EVENT_CONTINUATION 만 **CONFIRMATORY**(뉴스급증 축) | STRATEGY §9 "기사 속도는 관측 라벨, 감성 오탐은 판정 제외" · `pubDate` 시각 보유 | PARTIAL(키) |
 | KRX 섹터 마스터·보드 컨텍스트·시장 투자자 플로우 | COLD 일 1회 + 08:30 신선화 | **REQUIRED**(섹터 RS·레짐 입력) | 섹터→종목 전파 맵(DAT-15)의 노드 SSOT | LIVE(조립) |
-| KOSPI 레짐 · 시장 컨텍스트 빌더 · 지수 히스토리 캐시 | WARM 60s cadence / 300s 폴백 | **REQUIRED**(레짐 곱수 §3-4 · ACCUMULATE 시장 방향 게이트) | unknown → ACCUMULATE 보류, SWING 곱수 하한 0.5 | LIVE / PARTIAL(KRX 키) |
+| KOSPI 레짐 · 시장 컨텍스트 빌더 · 지수 히스토리 캐시 | WARM 60s cadence / 300s 폴백 | **REQUIRED**(레짐 곱수 §3-4 · ACCUMULATE 시장 방향 게이트) | unknown: **SWING** = 곱수 하한 0.5 로 진행 · **ACCUMULATE** = 신규 편입 보류(§7-2 진리표) | LIVE / PARTIAL(KRX 키) |
 | KIS 실시간 지수·섹터(표면 `index_live`) | HOT 10s(표면 데몬) | CONTEXT_ONLY(표시) | 판단 입력은 레짐 캐시가 담당 | LIVE(조립) |
 | 섹터 플로우(EOD) | COLD EOD 배치 | CONTEXT_ONLY → DAT-15 승격 후보 | 전파 맵의 KR 측 원자료 | LIVE(조립) |
 | 한국 실적 캘린더 | WARM 300s + 08:30 강제 | **EVENT_TRIGGERED**(실적일 강제 재평가·이벤트 창 다이얼 0.5) | STR-10 | LIVE(조립) |

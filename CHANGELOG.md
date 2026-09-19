@@ -2,6 +2,13 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-20 — OWN-10·OWN-11 결정 + 코덱스 아스트라 계획 감사 반영 (문서만)
+
+- **OWN-10 종결**: KR 계좌·US 계좌 **완전 독립** — 각 러너는 자기 계좌 총액 + 외부 유입(매월 시드 투입)만 파악해 그 안에서 매매, 상대 계좌 잔액 무지, 배분 비율·교차 게이트·환전 분모 없음, 리스크 규칙 동일. 곱수 **5축 확정**(시장 배분 밴드 축 삭제, 이체 API 가능 여부와 무관). 코드 정렬 = STR-2.
+- **OWN-11 종결**: 순서 = STR-2·22(규칙 정렬) → DAT-11·12·14·MEA-12(시점·입력·판단 기록·검산) → STR-20 → S7(Strategy Package·Registry·Golden fixture, HOT 스트림은 하위 분리) → S4. 코드 착수 = 시스템 언어·도구 확정 후. S6·DAT-18 첫 범위 = 정적 맵 + 사이드 패널 + 워치리스트 연결.
+- GPT 2차·3차 감사 반영(`STRATEGY.md` §16 2줄): 전략 패키지 계약 = Semantic ABI·Capability Manifest·정적 검사 17·lot owner 1·Scenario 불변 revision · §11 Golden Decision Tape·property 13·반사실 3종·Calibration Registry·실험 계보 · §14 Intent Netting·Fill Attribution·Reconciliation FSM·Shadow 2종 · ARCH §5-9 Capability Registry·§7 typed impact·§8 의미 지표·event sourcing · DEVELOPMENT §2 read-after-write 규칙. 3차 §0 "정본 미반영" = HEAD(미커밋) 판독으로 판정, 답신 2건 `research/lab/GPT_FEEDBACK/CLAUDE_REPLY*_2026-09-20.md`. 용량 실측 정정: `observe` 13GB = SEC 세대 중복 5.7GB·DART 캐시 3.7GB·차트 캐시 2.4GB(JSON 스냅샷 아님), 크립토 82GB.
+- 아스트라 감사 7건 반영(`STRATEGY.md` §16): HARD_GATE 17종 통일·상관 표시화·ACCUMULATE 사이징 계약(§7-2)·taxonomy PIT 4시각+`approved_at`·결정 스냅샷 보존(ARCH §2-b)·백업 예산 시간당/공유·§11 경로 분위수·성능 목표 측정 조건. PLAN: STR-1 잔여 복구, BP-1·7·10 귀속 갱신, S4·S7 병행 표기.
+
 ## 2026-09-19 — Stock Market Brain 골격 합본 + 정답지 v2 정본 반영 (문서만, 코드 무변경)
 
 - 대표님 목표 전환: 기존 매매 규칙 유지 + ddol-XM(DDOL-X M, Rust) 런타임 이관 + 확률 예측 모델 + 섹터→종목 전파 맵(≈8,500). Brain 설계(대표님·GPT, `research/lab/GPT_FEEDBACK/GPT_GOAL/` 34문서) 채택 — 골격·계약은 `[목표]` 태그로 `ARCHITECTURE.md`(§1-1 4루프·§2-b 런타임·§3 Single Writer·§5 8~10·§6 기억/온도·§7 Semantic·§8 관측 신설)·`STRATEGY.md`(§3-5 시장 문법·8 Family·§4 revision·§5-2 상태·§7-2 논지 영향·§9 역할/온도/전파 맵·§11 검증 3층·출력 계약·§12 세션 프로파일·§14 권한 모드·Human 원장·§15 U11~U14)에 이식. `PLAN.md` BP-9·10, S7, STR-20·21·22, DAT-15·16·17, MEA-13·14, OPS-15, LIVE-11 신설.
