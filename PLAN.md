@@ -3,9 +3,9 @@
 > 규칙: 열린 항목만 둔다. 닫히면 줄을 지우고 `CHANGELOG.md` 로 옮긴다. 상한 16KB. 우선순위는 이 파일 하나로만 읽는다.
 > 전략 규칙의 정본은 `STRATEGY.md`. 여기의 STR 항목은 그 규칙을 코드에 배선하는 작업이다.
 
-## 0. 큰 그림 (대표님 2026-09-15 확정 — 완성 = 섀도우만 돌리며 전략 튜닝만 하면 되는 상태)
+## 0. 큰 그림 (대표님 2026-09-15 · 09-19 — 완성 = ddol-XM 위에서 섀도우만 돌리며 전략 튜닝만 하는 상태)
 
-모드 Shadow. 현재 커서 = `aibrain/state/STATUS.md`. 계획 페이지 = 대시보드 `/plan`(`stockbotplan.html`, 이 표를 직독).
+모드 Shadow. 현재 커서 = `aibrain/state/STATUS.md`. 계획 페이지 = 대시보드 `/plan`(`stockbotplan.html`, 이 표를 직독). 골격 = Brain(`ARCHITECTURE.md` §1-1), 규칙 = 정답지 v2 → `STRATEGY.md`.
 
 | BP | 목표 | 완성 기준 | 관련 ID |
 |---|---|---|---|
@@ -17,6 +17,8 @@
 | BP-6 | 파라미터 민감도: 수치가 바뀔 때 결과 변화를 표로 | 스윕 축 = 단일 배수 함수·좌표 규칙표 | S4, STR-14, STR-6 |
 | BP-7 | 이론값 정리: 지표·임계마다 이론값·출처·현행값·측정값 4열(prior 표, STRATEGY §15 [U] 10건) | STRATEGY prior 표 완성 | MEA-12, STR-7 |
 | BP-8 | LLM 역할 고정: 공시·뉴스 해석 → 보유 포지션 가중치 + 데스크 해석 표시만, 선정·진입·사이징 관여 0, 환각 금지 | 경계 테스트 통과 · US 비교 arm 삭제 | STR-18 |
+| BP-9 | DDOL-X M 런타임 이관(ARCH §2-b): 계산 = Rust, I/O·집행·표면 = Python. 접점 = Strategy Package | 플레이북 7행 Package 화 · DDOL-X Golden parity | S7, S4 |
+| BP-10 | Brain 데이터: 섹터→종목 전파 맵(≈6,000)·Candidate Registry·Human Decision Ledger | 전파 맵 U14 · Registry 객체 · divergence 기록 | DAT-15·17, STR-21, MEA-13 |
 
 ## 1. 슬라이스 순서
 
@@ -30,14 +32,17 @@
 | S3-d | 채점·LLM 역할 | **완료 2026-09-15**(STR-17·18 본체; 자연어 서술 제거는 S6) | 승인 2026-09-15 |
 | S3-c | 자본·일과·회고 + STR-19 | **완료 2026-09-15**(STR-1·13·8·9·10·19 본체, `CHANGELOG.md`; 잔여는 STR-10·19·2) | 승인 2026-09-15 |
 | DAT/MEA | 데이터 완결·검산 | DAT-0 완결성 감사 · MEA-12 지표 검산 → 통합 검수 1차 | S3 후 |
-| S4 | 패밀리 백테스트 하네스 | 이벤트 리플레이(구 SB-6) + 패밀리 레지스트리(플레이북→템플릿→관리 프로파일 1:1:1) + 패밀리별 리플레이·홀드아웃 + 대조군 3종 + 가설별 net R + **파라미터 스윕 민감도 표** + MinBTL/DSR → 통합 검수 2차 → 섀도우 튜닝 모드 | S3·DAT 후 |
-| S6 | LLM 축소·자연어 알고리즘화·데스크/UI | 매매 원장·판정 데이터의 자연어 서술을 규칙 템플릿으로 산출(LLM 0), LLM 잔여 호출 전수 제거(공시·뉴스 위험 수치화만), Ollama 상시 종료, 데스크 최적화·UI 개선(섹터 드릴다운 등) | 대표님 2026-09-15: 파이프라인 완성(S3~S4) 뒤 |
+| S4 | 검증 3층 하네스 | 패밀리 레지스트리 1:1:1 + L1 Micro → L2 Weapon(리플레이·홀드아웃) → L3 Portfolio(공유자본) + 버전 축 7 + 대조군 3종 + net R + 스윕 표 + MinBTL/DSR(§11). Python = Golden oracle, 계산 = DDOL-X M → 통합 검수 2차 → 섀도우 튜닝 | S3·DAT 후 |
+| S7 | Brain 이관 설계 | Strategy Package producer(`TradePlan`·`LadderPlacement`·`ManageParams`·PIT → JSON) + 섀도우 원장 → Golden fixture + Family 귀속(§3-5) + STR-21 | S4 병행 |
+| S6 | LLM 축소·자연어 알고리즘화·데스크/UI | 자연어 서술 규칙 템플릿화(LLM 0)·LLM 잔여 호출 제거·Ollama 종료. 데스크 = decision-first 화면 6 family + ON-DEMAND HOT + 섹터 드릴다운 | S3~S4 뒤 |
 | S5 | 토스 주문 경로 | 브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§6) 전제 | 대표님 2026-09-14 "실거래 들어갈 때" — S4 뒤 |
 
 ## 2. STR — 전략 배선 (`STRATEGY.md` 규칙 → 코드)
 
-- [ ] STR-2 단일 장부: CORE 별도 원장·3슬리브 예산·`SLEEVE_CAPITAL_BUCKET` 을 지평 태그(`SWING`/`ACCUMULATE`)로 통합. KR:US 7:3 목표 배분 + 밴드. (구 W7 US CORE·KP-5 적립 가속 대체)
-  - 잔여: 밴드(KR 55~85%) 이탈 사이징 곱수 `market_band` 생산자 · 상관 클러스터 25% 캡 · CORE 레인(`us_core_rebalance` 고정 `US_CORE_EQUITY_USD`·`core_rebalance`)을 합산 NAV 분모에 배선 · 지평 태그 통합 · US 장부 세션별 실현 이력(ET 자정 롤 뒤 KR 일손실 축이 지난 밤 US 실현을 잃는 구조 한계). · OWN-9 정리 청산 실현분이 US 일손실 분자(`realized_net_usd_today`)에 남음 — 게이트가 `ALPHA_EXCLUDED` 류 사유를 분자에서 제외할지 판정 필요.
+- [ ] STR-2 자본 = KR/US 계좌 각자(`STRATEGY.md` §1 에 코드 지점): 합산 NAV 분모·7:3·`market_band`·HWM 환율 재평가 제거 → 시장별 명목자본이 분모. CORE 레인·`SLEEVE_CAPITAL_BUCKET` 은 지평 태그로 통합. 잔여: US 세션별 실현 이력 · OWN-9 정리 청산분의 일손실 표시 분자 제외.
+- [ ] STR-20 본절 구조 우선(§7-1): 구조 본절 사다리 1순위 · 0.75R 폴백 · 0.35R 고정 폐지(`position_manager` ③.5). 설계 승인 2026-09-19, 집행은 설계 완성 후 순서대로.
+- [ ] STR-21 Candidate Registry 객체(§3-1·§4): 큐 키 `(symbol, playbook)` → `candidate_id+thesis+horizon+revision`, 후보 파일 = Registry export.
+- [ ] STR-22 손실 한도 표시화(§8): A8·A9·A13 차단·`AUTO_KILL_ON_BREACH` 제거, `risk_sizer` dd·loss_streak·market_band 축 삭제(5축), Allocator throttle·heat clip 제거.
 - [ ] STR-4 잔여: leg2/3 **집행층** resting LIMIT(계획층은 PULLBACK_LIMIT 완료, `order_loop._submit_ladder_leg2` 는 터치 후 MARKET) · 스타터만 체결된 포지션의 `total_1r`=1/3R 로 피라미딩 스톱 과타이트(측정 후 판정) · reader net-R 분모 이원(진입 스냅샷 psr vs 재앵커 psr).
 - [ ] STR-14 잔여: `final_size_multiplier` 를 ACCUMULATE 트랜치·US 사이징도 경유 · `market_band_ok`·`loss_streak` 생산자 부재(2축 중립) · rr 축이 `min_rr_swing` 3.0 뒤라 거의 미발화(섀도우 측정).
 - [ ] STR-16 잔여: US 관리 경로 `trading_days_held` 미주입(보유 상한 US 미발화) · §7-3 승격 조건(TP1 실현 ∧ HIDDEN_GEM≥3 ∧ 시장 방향) 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 는 진입 원장 각인만(큐 상태 전이 미소비).
@@ -55,7 +60,10 @@
 - [ ] DAT-5 공매도 금지 4구간(2008-10~2009-05·2011-08~2011-11·2020-03~2021-05·2023-11~2025-03) 레짐 단절 표기를 측정 산출물에 명시(구 SH-5.6).
 - [ ] DAT-6 KR 일봉 백필 잔여 34세션(381/415, KRX 서버측 장애 재시도)(구 SC-1①).
 - [ ] DAT-7 SC-2 잔여: raw_factors momentum 3키 부활·스냅샷 1.7MB/일 retention 등록.
-- [ ] DAT-8 US SU-6b β 축(무료: surprise 이력·peer 밸류·sector 상대). 외부 호출 대표님 승인 2026-09-14.
+- [ ] DAT-8 US 실적·추정·애널리스트·감성 축(Bigdata·Alpaca 실측 = `STRATEGY.md` §9): CONTEXT_ONLY, UNKNOWN≠0, `BIGDATA_API_KEY` 필요. 승인 2026-09-14.
+- [ ] DAT-15 섹터→종목 전파 맵(§9, BP-10): 기존 일봉 원장으로 `empirical_transmission` 산출, `business_relationship` 과 분리, KR↔US 방향 edge. U14 전 가중 0. DAT-2 동근.
+- [ ] DAT-16 US 옵션·short flow 역할 검증(U13) — 가설 있는 feature 만.
+- [ ] DAT-17 KR+US 원천 온도·역할 표(KIS·DART·KRX·yfinance·EDGAR·Bigdata·Alpaca) — 초안 진행(2026-09-19 승인).
 - [ ] DAT-9 KIS 벌크 다중종목 시세 구분 검증(구 SH-2.5).
 - [ ] DAT-10 데이터 신선도 임계 실분포 보정·live 경로(구 SH-2.4).
 - [ ] DAT-11 DART 공시 `available_at`: 접수 시각 없는 당일 공시를 00:00 으로 stamp 하는 룩어헤드 수리 → `available_at ≤ decision_at` 필터, 시각 없으면 다음 세션부터(codex S0).
@@ -76,12 +84,14 @@
 - [ ] MEA-10 SB-4 MAJOR 4: replay 산출 라이브 덮어쓰기 가드·resim n=0 위장·"LIVE funnel" 라벨 정직화·`/api/shadow` 소비자 0. S4 선행.
 - [ ] MEA-11 DK-8 잔여: shadow deny 원장 스탬프·us_shadow_book 무배선·order 사다리 스탬프 누락·번들 2-writer TOCTOU.
 - [ ] MEA-12 지표 검산(대표님 2026-09-15): 지표마다 기준값 fixture(수작업 계산·문헌 예제)로 단위 테스트 + look-ahead 감사(완료봉·as_of)를 quant-reviewer 가 1회 전수. 결과 = STRATEGY prior 표(BP-7) 의 "현행값" 열.
+- [ ] MEA-13 Human/Brain cohort(`STRATEGY.md` §11·§14): 토스 수동 체결 → `HUMAN_DECISION_EVENT` + Brain intent 스냅샷 + divergence, Decision/Outcome Quality 분리(`manual_positions`·`toss_account_ledger` 확장).
+- [ ] MEA-14 관측 5축(`ARCHITECTURE.md` §8) + 유효 베팅 수·섹터 합산 노출 표시(§8 표) — `gate_funnel.v1`·`data_completeness.v1` 확장.
 
 ## 5. OPS — 운영·표면
 
-- [ ] OPS-1 실가동 잔여: typed verdict·정책 계보 지문 vs 장중 하한 변경·fixed 모드 재판독·match-set 동결 어휘·US perf reader 팔 파티션 대조·why-not 참여율 표시.
+- [ ] OPS-1 실가동 잔여: typed verdict·정책 계보 지문·fixed 모드 재판독·match-set 동결 어휘·US perf reader 파티션 대조·why-not 참여율.
 - [ ] OPS-2 관측 배선 잔여: US approval/scenario gaps 출력·job submit 실패 사유·`candidate_file_expired` 노이즈.
-- [ ] OPS-3 잔여: operator 마커 TTL·bars_held 과소계상·close-confirm 스킵 마커·자본곡선 장외 기록·KIS 휴장 달력 prod 실작동.
+- [ ] OPS-3 잔여: operator 마커 TTL·bars_held 과소계상·close-confirm 스킵 마커·자본곡선 장외 기록·KIS 휴장 달력 prod.
 - [ ] OPS-4 DK 실가동 확인: 즉시 드레인·실 job 렌더·toss 폴러 주말 판정·sessionChip(LLM 항목은 S6).
 - [ ] OPS-5 S10 잔여: `_PremarketPlanPublisher` 연속 실패 통지·salt 원천 보류(by_id 8,843).
 - [ ] OPS-6 소형 수리 묶음: 체결/미체결 UX 라벨·`improvement_loop` 도움말·SB-4 티켓 5건·미장 축 blank_reason·`test_surface_export:3592` stub·`/api/improvement` 미소비.
@@ -91,20 +101,23 @@
 - [ ] OPS-13 US shadow 테스트 실원장 폴백: run_tick 계열이 `US_DATA_*_DIR` 미주입으로 실 원장에 쓰려다 conftest 가드에 걸림 — tmp 주입 수리.
 - [ ] OPS-14 S2-A 후속: SPLIT_LATER 19파일 분리(`surface_export` 의 app 참조·`core_rebalance` 러너 루프·재수출 `__init__`), 역행 간선(106건/28쌍) 목록화 후 `test_layer_boundary` 확장, 주석·docstring 구 경로 포인터 제거(OPS-9 통합).
 - [ ] OPS-10 낡은 docstring 수리(`shared/contracts/candidate_schema` 등 구 계약 서술) — OPS-14 와 함께.
+- [ ] OPS-15 런타임 SLA 계측(`ARCHITECTURE.md` §2-b): 관리 틱이 풀스캔에 막히는지 POSITION/REACTION/THROUGHPUT 지연 → 우선순위·세션 엔진 입력.
 
 ## 6. LIVE — 실거래 게이트 (전부 통과 + 대표님 명시 승인 전 실주문 0)
 
 - [ ] LIVE-1 발주 TR_ID 현행화(`TTTC0802U` → `TTTC0012U` + `EXCG_ID_DVSN_CD`) KIS 문서 대조.
 - [ ] LIVE-2 두 장부 명목 현금 이중 계산 → 현금 예약(STR-2 로 구조 해소 여부 확인) · core 집행기 kill_switch 연동.
 - [ ] LIVE-10 US 실주문 러너(`us_order_runner`)의 open-risk 집계가 현재 스톱 기준(섀도우는 S2-B 에서 진입 동결 R 로 통일) · 일손실/DD 임계 3%/10% 를 `RiskParams` SSOT(2%/8%)로 정렬 · US kill 경로가 cwd 상대(`book.path.parent`) → 절대화.
-- [ ] LIVE-3 `shadow / live_dry_run / live` 모드·쓰기 파티션·부트 가드 계약(현재 live/counterfactual 2종).
-- [ ] LIVE-4 실잔고·주문가능현금·미체결·체결·취소 조회 + would-submit intent 영속 + shadow parity(입력·수량·가격·거절 사유).
+- [ ] LIVE-3 집행 권한 모드 5종(`STRATEGY.md` §14)·쓰기 파티션·부트 가드 계약(현재 live/counterfactual 2종). 운영·전략 게이트 분리 승격.
+- [ ] LIVE-4 실잔고·주문가능현금·미체결·체결·취소 조회 + would-submit intent 영속 + shadow parity + 수동 체결의 Human Ledger 귀속(MEA-13).
+- [ ] LIVE-11 가격·브로커 truth 단절 시 보호 정책(S5 전): 신규 진입 금지 + 브로커측 보호주문 검증(stop-market vs market·갭·장외), 복구 후 PM 복원.
 - [ ] LIVE-5 부분체결·응답유실·중복응답·재시작·unknown fail-closed 실증 · env 전환 preflight·rollback.
 - [ ] LIVE-6 live 관리루프 세션 게이트 전면화.
 - [ ] LIVE-7 포지션 ↔ `originating_scenario_id/revision` 단일 귀속 · confirmation/block/invalidation/expiry 분리 fail-closed 검증.
-- [ ] LIVE-8 사전 고정 기준 통과: Shadow 표본·국면·net 성과·MDD(Tier 2 계약 = CI 하한>0·Sharpe≥0.4·MDD k≤1.2·편중≤40%·DSR 0.95·PBO 0.20) · 무인운영 안정성(가용성≥99%·heartbeat 단절 0) · live-dry-run parity.
+- [ ] LIVE-8 사전 고정 기준 통과: Shadow 표본·국면·net 성과·MDD(Tier 2 = `STRATEGY.md` §11) · 무인운영 안정성(가용성≥99%·heartbeat 단절 0) · live-dry-run parity.
 - [ ] LIVE-9 점화 직전 safety-auditor + 외부 모델 교차 검수 + 최소 시드·종목당 한도·일손실·DD·동시 포지션 확정 + 대표님 승인.
 
 ## 7. OWN — 대표님 결정 대기 (각 "내가 못 하는 이유")
 
-(열린 결정 없음 — OWN-1~9 결정 기록은 `CHANGELOG.md`.)
+- [ ] OWN-10 토스 API 로 KR↔US 시드 재배분(이체·환전) 자율 가능? 가능 = 시드 분배(곱수 6축) / 불가 = 계좌 각자 확정(`STRATEGY.md` §1·§5-3). 이체 API 는 계정·약관 확인 필요.
+- [ ] OWN-11 슬라이스 순서(STR-2·22·20·S7·MEA-12·S4) = 대표님 문서 검토 후 확정. 코드 변경은 설계 완성 뒤 순서대로.

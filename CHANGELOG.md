@@ -2,6 +2,12 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-19 — Stock Market Brain 골격 합본 + 정답지 v2 정본 반영 (문서만, 코드 무변경)
+
+- 대표님 목표 전환: 기존 매매 규칙 유지 + ddol-XM(DDOL-X M, Rust) 런타임 이관 + 확률 예측 모델 + 섹터→종목 전파 맵(≈8,500). Brain 설계(대표님·GPT, `research/lab/GPT_FEEDBACK/GPT_GOAL/` 34문서) 채택 — 골격·계약은 `[목표]` 태그로 `ARCHITECTURE.md`(§1-1 4루프·§2-b 런타임·§3 Single Writer·§5 8~10·§6 기억/온도·§7 Semantic·§8 관측 신설)·`STRATEGY.md`(§3-5 시장 문법·8 Family·§4 revision·§5-2 상태·§7-2 논지 영향·§9 역할/온도/전파 맵·§11 검증 3층·출력 계약·§12 세션 프로파일·§14 권한 모드·Human 원장·§15 U11~U14)에 이식. `PLAN.md` BP-9·10, S7, STR-20·21·22, DAT-15·16·17, MEA-13·14, OPS-15, LIVE-11 신설.
+- 정답지 v2(`stockbotplan.html` e267414e) 정본 확정: 손실 한도 5종 차단·감쇠 → 표시(§8 전면), A계열 20종 중 A8·A9·A13 만 폐지, 곱수 8축 → 5축(시장 배분 밴드는 OWN-10 토스 API 확인 후), 본절 = 구조 우선·0.75R 폴백(0.35R 폐지). 자본 = KR/US 계좌 각자(조건부, OWN-10) — 단일 장부·7:3·합산 NAV·FX 분모 폐기 예정(STR-2 재정의). 감사(`00_MASTER_AUDIT`) 잠금 전 결정 7건 중 5건 닫힘(Scenario 복원·Risk/Capital 독립·HARD 6종·계좌 분리·TTL≠보유상한).
+- DDOL-X 연구 폴더에 환경 후보 조사 `00_CORE/research/ENVIRONMENT_CANDIDATES_2026-09-19.md`(M1 = RTX 5070 Ti 12GB·nvcc 없음 실측, 후보/보류/기각 + 실험 9건). GPT 범용 기획안 3건 판정: 채택 8건(전부 문구 계약) · 충돌(손실한도 차단·단일 점수·q=f(p) 사이징·공분산 한도·분산 플랫폼·C++·Julia) 기각.
+
 ## 2026-09-16 — OWN-9 결정: US 섀도우 legacy 포지션 전량 정리 청산 (대표님 "전부 청산 승인")
 
 - 구 `US_SHADOW_EQUITY_USD=100k` 기준 보유 9건(gross ≈ $75k)·pending 은 `nav_basis_version` 마이그레이션 첫 정규장 틱에서 실시세로 전량 청산(`ExitReason.NAV_BASIS_MIGRATION`, 사유 각인) — 단일 분모(NAV×0.30/FX) 위에서 gross 캡이 신규 진입을 막지 않게.

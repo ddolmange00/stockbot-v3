@@ -294,7 +294,7 @@ class TestRealRepositoryDocuments:
         return PlanReader(_REPO_ROOT).report()
 
     def test_big_picture_rows(self, doc: dict) -> None:
-        assert [bp["id"] for bp in doc["big_picture"]] == [f"BP-{n}" for n in range(1, 9)]
+        assert [bp["id"] for bp in doc["big_picture"]] == [f"BP-{n}" for n in range(1, 11)]
         assert all(bp["goal"] and bp["done_when"] for bp in doc["big_picture"])
 
     def test_slices_and_open_items(self, doc: dict) -> None:
