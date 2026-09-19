@@ -52,7 +52,7 @@
 
 ## 3. DAT — 데이터 (가설이 있는 것만)
 
-- [ ] DAT-14 완결성 리포트 결손 해소(DAT-0 산출 `data_completeness.v1`, KR 96축 중 actionable 54·US 63축 중 25): ① `MANAGE_DECISION` payload 에 `ManageContext` 22축 미각인(관리 단계 측정 불가, `shadow_lifecycle` 원장 emit) ② 시나리오 `target/rr` 90% null(`resolve_target_policy` 실패 사유 미각인) ③ `entry.rvol_band`·`spread_bps` 축 단위 각인 부재 ④ `premarket_low` 는 INTRADAY 40% 실채움 — S07 `ScoreAxis(absent=True)` 재판정(STR-17) ⑤ US 후보에 `scenario_*` 각인 없음(US 시나리오 산출물 위치 확인).
+- [ ] DAT-14 완결성 리포트 결손 해소(`data_completeness.v1`, KR actionable 54/96·US 25/63): ① `MANAGE_DECISION` 에 `ManageContext` 22축 미각인 ② 시나리오 `target/rr` 90% null 사유 미각인 ③ `entry.rvol_band`·`spread_bps` 각인 부재 ④ `premarket_low` INTRADAY 40% 실채움 — S07 `absent` 재판정(STR-17) ⑤ US 후보 `scenario_*` 각인 없음.
 - [ ] DAT-1 외국인·기관 순매수의 **종목 단면** 예측력 자체 검증(외부 문헌 부재). 통과 전 가중 0(구 AB-0002·S12-c).
 - [ ] DAT-2 섹터 RS 수치축: **대표님 2026-09-15 방식** = 종목→섹터 사전 매칭 후 섹터별 구성종목 수익률 평균(KRX 지수 불요, 일변화율 추적). UI 드릴다운은 파이프라인 확정 뒤. 대조용 소스 = 아카이브 index_bars·KIS `FHPUP02140000`.
 - [ ] DAT-3 KIS 신용잔고 일별추이 provider(구 RD-8.11①). 반대매매 압력 가설. 나머지 4종(ETF NAV·배당일정·체결강도·우선주 괴리)은 STR-9 배당일정만 취함.
@@ -62,13 +62,12 @@
 - [ ] DAT-7 SC-2 잔여: raw_factors momentum 3키 부활·스냅샷 1.7MB/일 retention 등록.
 - [ ] DAT-8 US 실적·추정·애널리스트·감성 축(Bigdata·Alpaca 실측 = `STRATEGY.md` §9): CONTEXT_ONLY, UNKNOWN≠0, `BIGDATA_API_KEY` 필요. 승인 2026-09-14.
 - [ ] DAT-15 섹터→종목 전파 맵(§9, BP-10): 기존 일봉 원장으로 `empirical_transmission` 산출, `business_relationship` 과 분리, KR↔US 방향 edge. U14 전 가중 0. DAT-2 동근.
-- [ ] DAT-16 US 옵션·short flow 역할 검증(U13) — 가설 있는 feature 만.
-- [ ] DAT-17 KR+US 원천 온도·역할 표(KIS·DART·KRX·yfinance·EDGAR·Bigdata·Alpaca) — 초안 진행(2026-09-19 승인).
+- [ ] DAT-16 US 옵션·short flow 역할 검증(U13) — 가설 있는 feature 만. **DAT-17** 원천×온도×역할 배정 = `STRATEGY.md` §9 반영 완료(결정 a~f 2026-09-19); 잔여 = Form 4·FINRA 스캔 경로 승격 · 백업 키 5종 배선(`docs/research/2026-09-19-data-plane/providers-backup.md`).
 - [ ] DAT-9 KIS 벌크 다중종목 시세 구분 검증(구 SH-2.5).
 - [ ] DAT-10 데이터 신선도 임계 실분포 보정·live 경로(구 SH-2.4).
-- [ ] DAT-11 DART 공시 `available_at`: 접수 시각 없는 당일 공시를 00:00 으로 stamp 하는 룩어헤드 수리 → `available_at ≤ decision_at` 필터, 시각 없으면 다음 세션부터(codex S0).
+- [ ] DAT-11 이벤트성 원천 `available_at` 계약(공시·뉴스·실적·매크로·8-K, 봉은 `pit_cutoff` 유지): DART 접수 시각 없는 당일 공시 00:00 stamp 룩어헤드 수리 → `available_at ≤ decision_at`, 시각 없으면 다음 세션부터(codex S0) · SEC `acceptance` = `available_at`.
 - [ ] DAT-13 배당락일 provider 부재(STR-9 이벤트 캘린더의 배당락 축 = ABSENT): KRX 배당 기준일 또는 DART 현금·현물배당결정 공시 파싱 → `holding_events.v1` 축 채움.
-- [ ] DAT-12 US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인(spread·liquidity 게이트)을 US 에 적용 못 함(S2-B 는 `portfolio_gates` 4판정식만). US 후보 파일에 결정 시점 spread/RVOL 을 싣는 생산자 필요.
+- [ ] DAT-12 US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인을 US 에 적용 못 함(S2-B 는 `portfolio_gates` 4판정식만). 생산자 후보 = Alpaca 스냅샷(호가 포함, 100종목 ≈1s) — 검증 시작(2026-09-19).
 
 ## 4. MEA — 측정
 
