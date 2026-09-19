@@ -39,6 +39,7 @@ git diff --check
 ## 3. 문서 규칙 (2026-09-14 재편)
 
 - 루트 문서 6개(`README` · `ARCHITECTURE` · `STRATEGY` · `DEVELOPMENT` · `PLAN` · `CHANGELOG`) + 패키지별 `README.md` 1개. **이 밖에 계획·설계·체크리스트 파일을 만들지 않는다.**
+- **권위 2층**(2026-09-20): 루트 6문서 = **Canonical Operational Spec** · `research/lab/GPT_FEEDBACK/GPT_GOAL/` 등 연구 문서 = **Research Design Workspace**. 파일명이 MASTER 여도 권위가 생기지 않는다. 연구 문서는 frontmatter 에 `authority_level · promoted_to · promoted_at · superseded_by` 를 두고, 루트로 승격된 항목은 그 메타로만 추적한다.
 - 문서에는 **현재 사실만** 남긴다. 완료·폐기·사고 경위는 `CHANGELOG.md` 한 줄 + git 이력이 담당한다. "구 경로", "예전에는" 서술을 남기지 않는다.
 - `PLAN.md` 는 열린 항목만 담는다. 닫힌 항목은 줄을 지우고 `CHANGELOG.md` 로 옮긴다. 상한 16KB. 넘기면 먼저 닫거나 폐기한다.
 - 새 작업·발견·잔여는 `PLAN.md` 의 해당 절에 ID 를 붙여 추가한다. 세부 설계는 소유 패키지 `README.md` 가 아니라 `STRATEGY.md`(전략) 또는 `ARCHITECTURE.md`(구조)에 절로 넣는다.
