@@ -59,12 +59,12 @@
 - [ ] DAT-3 KIS 신용잔고 일별추이 provider(구 RD-8.11①). 반대매매 압력 가설. 나머지 4종(ETF NAV·배당일정·체결강도·우선주 괴리)은 STR-9 배당일정만 취함.
 - [ ] DAT-4 MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-date PIT). 통과 전 보조 배점만(구 SH-9.3).
 - [ ] DAT-5 공매도 금지 4구간(`STRATEGY.md` §2) 레짐 단절 표기를 측정 산출물에 명시(구 SH-5.6).
-- [ ] DAT-6 KR 일봉 백필 잔여 34세션(381/415, KRX 서버측 장애 재시도)(구 SC-1①).
+- [ ] DAT-6 KR 일봉 백필 잔여 34세션(381/415, KRX 서버측 장애 재시도).
 - [ ] DAT-7 SC-2 잔여: raw_factors momentum 3키 부활·스냅샷 1.7MB/일 retention 등록.
 - [ ] DAT-8 US 실적·추정·애널리스트·감성 축(Bigdata·Alpaca 실측 = `STRATEGY.md` §9): CONTEXT_ONLY, UNKNOWN≠0, `BIGDATA_API_KEY` 필요. 승인 2026-09-14.
 - [ ] DAT-15 섹터→종목 전파 맵(§9, BP-10): 일봉 원장으로 `empirical_transmission` 산출, `business_relationship` 과 분리, KR↔US 방향 edge. U14 전 가중 0.
 - [ ] DAT-16 US 옵션·short flow 역할 검증(U13) — 가설 있는 feature 만. **DAT-17** 원천×온도×역할 배정 = `STRATEGY.md` §9 반영 완료(결정 a~f 2026-09-19); 잔여 = Form 4·FINRA 스캔 경로 승격 · 백업 키 5종 배선(`docs/research/2026-09-19-data-plane/providers-backup.md`).
-- [ ] DAT-18 테마·관계 taxonomy v1(`STRATEGY.md` §3-6, `data/knowledge/theme_taxonomy.v1`): T2 섹터(자동) → T1 테마 ≈30×역할(테마 목록 초안 대표님 검토 → 조사원+LLM 추출, lead 검증) → T0 간선. `valid_from` PIT · 월 1회+공시 트리거 재분류 큐 · `THEME_SCREEN` 태그 · U15.
+- [ ] DAT-18 테마·관계 taxonomy v1(`STRATEGY.md` §3-6, `data/knowledge/theme_taxonomy.v1`): T2 섹터(자동) → T1 테마 seed ≈30(lock 아님, `theme_id` 안정·registry ≠ ABI; 초안 대표님 검토 → 조사원+LLM 추출) → T0 간선. `valid_from` PIT · 월 1회+공시 트리거 재분류 큐 · `THEME_SCREEN` 태그 · U15.
 - [ ] DAT-9 KIS 벌크 다중종목 시세 구분 검증.
 - [ ] DAT-10 데이터 신선도 임계 실분포 보정·live 경로.
 - [ ] DAT-11 이벤트성 원천 `available_at` 계약(공시·뉴스·실적·매크로·8-K, 봉은 `pit_cutoff` 유지): DART 접수 시각 없는 당일 공시 00:00 stamp 룩어헤드 수리 → `available_at ≤ decision_at`, 시각 없으면 다음 세션부터(codex S0) · SEC `acceptance` = `available_at`.
