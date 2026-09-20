@@ -1,0 +1,18 @@
+{"_meta":"SOURCE: OpenDART list.json DS001/2019001; VALUES: 가상값; rcept_dt is date-only and must NOT become 00:00 available_at",
+  "raw": {
+    "corp_code": "00126380",
+    "corp_name": "가상전자",
+    "stock_code": "005930",
+    "corp_cls": "Y",
+    "report_nm": "주요사항보고서(가상)",
+    "rcept_no": "20260921000001",
+    "flr_nm": "가상전자",
+    "rcept_dt": "20260921",
+    "rm": ""
+  },
+  "expected_normalization": {
+    "available_at": null,
+    "availability_policy": "NEXT_SESSION_OR_EXACT_TIME_ENRICHMENT",
+    "quality": "MISSING_TIME_COMPONENT"
+  }
+}
