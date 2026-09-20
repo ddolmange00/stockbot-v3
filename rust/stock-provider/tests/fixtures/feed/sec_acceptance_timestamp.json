@@ -1,0 +1,15 @@
+{"_meta":"SOURCE: SEC EDGAR complete-submission header <ACCEPTANCE-DATETIME>; VALUES: 가상값; winter date chosen so documented EST maps unambiguously to -05:00",
+  "raw": {
+    "accession_number": "0000123456-26-000789",
+    "form_type": "8-K",
+    "filed_as_of_date": "20260115",
+    "acceptance_datetime": "20260115093415",
+    "cik": "0000123456",
+    "company_name": "Example Holdings, Inc."
+  },
+  "expected_normalization": {
+    "available_at": "2026-01-15T09:34:15-05:00",
+    "timestamp_semantics": "EDGAR_ACCEPTANCE_DATETIME_EST_PER_SPEC",
+    "revision": 1
+  }
+}
