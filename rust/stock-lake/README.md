@@ -89,7 +89,7 @@ crash 직후·recover 직후 모두 불변**임을 단언한다.
 | 5 | `AfterManifestTmp` | `gen-N/` + `_manifests/gen-N.json.tmp` | generation N-1 | `removed_partial_files`=[`gen-…N.json.tmp`], `removed_orphan_generations`=[N] | 새로 commit → N |
 | 6 | `AfterManifestRename` | `gen-N/` + `gen-N.json`, CURRENT=N-1 | generation N-1 | `removed_uncommitted_generations`=[N] (데이터+manifest) | 새로 commit → N |
 | 7 | `AfterCurrentTmp` | 위 + `CURRENT.tmp`, CURRENT=N-1 | generation N-1 | `removed_partial_files`=[`CURRENT.tmp`], `removed_uncommitted_generations`=[N] | 새로 commit → N |
-| 8 | `AfterCurrentRename` | **커밋 완료**, CURRENT=N | generation **N** | `is_clean()` — 지울 것 없음 | **같은 N 을 멱등 반환**, N+1 을 찍지 않음 |
+| 8 | `AfterCurrentRename` | **커밋 완료**, CURRENT=N | generation **N** | `is_clean()` — 지울 것 없음 | **provenance 까지 동일할 때만** 같은 N 을 멱등 반환, N+1 을 찍지 않음(아래 표) |
 | 9 | `MaintenanceFailPoint::AfterNewGenCommit` (compact) | 압축 generation 커밋 완료 | 새 generation | `is_clean()` | 재압축 = 다음 generation, 같은 sha256 |
 | 10 | `MaintenanceFailPoint::AfterTombstoneRename` (gc) | manifest 는 `.tombstone`, 데이터는 남음 | CURRENT 불변 | `removed_tombstoned_generations`=[g] | gc 재실행 = 남은 대상만 |
 
@@ -98,14 +98,18 @@ crash 직후·recover 직후 모두 불변**임을 단언한다.
 나머지 7행은 전부 "직전 generation 그대로 + 재시도 = N".
 
 `AfterCurrentRename` 의 재시도는 `expected_prev = N-1` 로 들어와 `CURRENT == N` 을 만난다. 이때
-manifest(writer_id·schema_version·files 의 path/sha256/rows/bytes)와 **디스크 파일의 sha256 재계산**이
-모두 일치할 때만 "이미 커밋됨"으로 답한다. 결과는 세 갈래로 분리된다:
+① manifest 의 writer_id·schema_version ② files 의 path/sha256/rows/bytes ③ **`source_revisions`
+(provenance) 순서 포함 정확 일치** ④ **디스크 파일의 sha256 재계산**이 **전부** 맞을 때만 "이미
+커밋됨"으로 답한다. 바이트가 같아도 provenance 가 다르면 그것은 같은 행에 대한 **다른 계보 주장**이므로
+거부한다 — 받아주면 디스크에는 첫 계보가 남고 호출자가 건넨 계보는 조용히 버려진다.
+어느 갈래에서도 durable manifest 는 다시 쓰이지 않는다(거부이지 조정이 아니다):
 
 | 상황 | 오류 | 산출물 |
 |---|---|---|
-| 같은 writer·같은 바이트 | 없음(Ok) | temp 삭제, 기존 manifest 반환 |
+| 같은 writer·같은 바이트·같은 provenance | 없음(Ok) | temp 삭제, 기존 manifest 반환 |
 | **다른 writer** | `GenerationConflict { single_writer_violation: true }` | `_quarantine/` 보존 |
 | **같은 writer·다른 바이트** | `RetryContentMismatch` | `_quarantine/` 보존 |
+| **같은 바이트·다른 provenance**(순서 차이 포함) | `RetryProvenanceMismatch { recorded, requested }` | `_quarantine/` 보존, durable manifest 불변 |
 | manifest 는 맞는데 파일이 깨짐 | `DamagedGeneration` | temp 유지(호출자 판단) |
 
 recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 건드리지 않고, 이 crate 가
@@ -164,8 +168,9 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
 7. **`_lock` 은 최대 `LOCK_WAIT`(5초) 대기 후 `PartitionLocked`.** 즉시 실패가 아니라 짧게 기다리는 이유는,
    동시에 들어온 두 writer 를 직렬화해서 패자가 "락 충돌"이 아니라 자기 문제인 `GenerationConflict` 를
    받게 하기 위해서다.
-8. **워크스페이스 미등록** — 부모 `rust/Cargo.toml` members 에 아직 없으므로 자체 빈 `[workspace]` 로
-   독립 빌드한다. 등록은 lead 판단.
+8. **provenance 는 커밋의 일부다.** `source_revisions` 는 manifest 에 기록된 **순서 있는 시퀀스**이고,
+   lost-ack 재시도 검증에서 집합 동등이 아니라 정확 일치로 비교한다. 같은 바이트·다른 계보는
+   `RetryProvenanceMismatch` 다.
 
 ## 금지·범위
 
@@ -176,8 +181,8 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
 ## 검증
 
 ```bash
-cd rust/stock-lake
-cargo test                                  # 53 (commit 16 · compaction 14 · crash 11 · manifest 12)
+cd rust
+cargo test -p stock-lake                    # 54 (commit 16 · compaction 14 · crash 12 · manifest 12)
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```

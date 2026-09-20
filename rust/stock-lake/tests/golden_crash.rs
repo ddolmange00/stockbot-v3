@@ -295,6 +295,89 @@ fn same_writer_different_bytes_is_a_retry_content_mismatch() {
     assert_eq!(closes(&outcome.batches), vec![71_000]);
 }
 
+/// Identical bytes are not enough to answer a retry: the lineage has to match
+/// too.
+///
+/// A generation committed from `["r1"]` and a retry claiming `["r2"]` produce
+/// the same Parquet file, so every byte-level check passes. Accepting it would
+/// keep `["r1"]` on disk and throw the caller's `["r2"]` away — the partition
+/// would then claim a provenance nobody asked for. Both arms are checked: the
+/// mismatched retry is refused with the durable manifest untouched, and the
+/// matching retry is idempotent.
+#[test]
+fn a_retry_with_different_provenance_is_refused() {
+    let root = TempRoot::new("crash-provenance");
+    let seed = baseline();
+    commit_partition(&request(root.path(), &seed, 0, "ingest-kr", &NO_REVISIONS))
+        .expect("generation 1");
+
+    let r1 = vec!["krx:rev-1".to_string()];
+    let r2 = vec!["krx:rev-2".to_string()];
+    let rows = [bars_batch(&[bar("KRX:005930", 2, 71_000, 0)])];
+    let landed =
+        commit_partition(&request(root.path(), &rows, 1, "ingest-kr", &r1)).expect("generation 2");
+    assert_eq!(landed.source_revisions(), r1);
+    let durable = manifest_bytes(root.path(), 2);
+
+    // Arm 1: same rows, same writer, different provenance -> refused.
+    let err = commit_partition(&request(root.path(), &rows, 1, "ingest-kr", &r2))
+        .expect_err("a different lineage is not a retry");
+    let LakeError::RetryProvenanceMismatch {
+        generation,
+        recorded,
+        requested,
+        quarantined,
+    } = &err
+    else {
+        panic!("expected RetryProvenanceMismatch, got {err}");
+    };
+    assert_eq!(*generation, 2);
+    assert_eq!(*recorded, r1);
+    assert_eq!(*requested, r2);
+    assert!(quarantined.is_some(), "the refused bytes are kept");
+    assert!(
+        err.to_string().contains("krx:rev-1") && err.to_string().contains("krx:rev-2"),
+        "both revision sets are in the message: {err}"
+    );
+
+    // The durable manifest did not move, in bytes.
+    assert_eq!(manifest_bytes(root.path(), 2), durable);
+    assert_eq!(
+        stock_lake::reader::read_manifest_at(root.path(), DATASET, PARTITION, 2)
+            .expect("manifest")
+            .source_revisions(),
+        r1
+    );
+    assert_eq!(current(root.path()), Some(2));
+    assert_eq!(generation_dirs(root.path()), vec!["gen-1", "gen-2"]);
+
+    // Arm 2: the same retry with the provenance that actually landed.
+    let retried =
+        commit_partition(&request(root.path(), &rows, 1, "ingest-kr", &r1)).expect("idempotent");
+    assert_eq!(retried, landed, "the very same manifest comes back");
+    assert_eq!(manifest_bytes(root.path(), 2), durable);
+    assert_eq!(
+        generation_dirs(root.path()),
+        vec!["gen-1", "gen-2"],
+        "no generation 3"
+    );
+    assert!(temp_entries(root.path()).is_empty());
+
+    // Order is part of the comparison, not a set: the same two revisions in the
+    // other order is a different lineage.
+    let both = vec!["krx:rev-1".to_string(), "krx:rev-2".to_string()];
+    let reversed = vec!["krx:rev-2".to_string(), "krx:rev-1".to_string()];
+    let third = [bars_batch(&[bar("KRX:005930", 3, 72_000, 0)])];
+    commit_partition(&request(root.path(), &third, 2, "ingest-kr", &both)).expect("generation 3");
+    let err = commit_partition(&request(root.path(), &third, 2, "ingest-kr", &reversed))
+        .expect_err("reordered provenance is a different lineage");
+    assert!(
+        matches!(&err, LakeError::RetryProvenanceMismatch { recorded, requested, .. }
+            if *recorded == both && *requested == reversed),
+        "{err}"
+    );
+}
+
 /// A generation directory left by a crash blocks the next commit rather than
 /// being silently overwritten; `recover()` is the explicit way through.
 #[test]

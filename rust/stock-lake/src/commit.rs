@@ -307,6 +307,26 @@ fn run_commit(
                     quarantined: Some(quarantined),
                 })
             }
+            Err(VerifyMiss::Provenance {
+                recorded,
+                requested,
+            }) => {
+                let quarantined = quarantine(
+                    partition_dir,
+                    &temp_dir,
+                    &format!(
+                        "generation {generation} records provenance {recorded:?}, \
+                         the retry supplied {requested:?}"
+                    ),
+                )?;
+                trace.temp_dir = None;
+                Err(LakeError::RetryProvenanceMismatch {
+                    generation,
+                    recorded,
+                    requested,
+                    quarantined: Some(quarantined),
+                })
+            }
         };
     }
     let previous = plan.previous();
@@ -486,6 +506,11 @@ enum VerifyMiss {
     OtherWriter(String),
     /// The same writer wrote it, but with different bytes.
     SameWriterDifferentBytes(String),
+    /// Same writer, same bytes, different upstream lineage.
+    Provenance {
+        recorded: Vec<String>,
+        requested: Vec<String>,
+    },
     /// The committed generation matches the manifest but the bytes on disk do
     /// not match their recorded digests.
     Damaged(LakeError),
@@ -494,11 +519,17 @@ enum VerifyMiss {
 /// Byte-level idempotency check: is the committed generation exactly what this
 /// call was asked to write?
 ///
-/// Both halves are required. The manifest comparison proves the *intent* is the
-/// same (same writer, same schema version, same files with the same digests);
-/// re-hashing the files on disk proves the *bytes* are still those. Returning
-/// "already committed" on the strength of a manifest alone would hand the caller
-/// a success for a generation that had since been corrupted.
+/// All three checks are required. The manifest comparison proves the *intent* is
+/// the same (same writer, same schema version, same files with the same
+/// digests); the `source_revisions` comparison proves the *lineage* is the same,
+/// because identical bytes derived from different upstream revisions are two
+/// different facts; re-hashing the files on disk proves the *bytes* are still
+/// those. Returning "already committed" on the strength of a manifest alone
+/// would hand the caller a success for a generation that had since been
+/// corrupted.
+///
+/// The durable manifest is never rewritten by this path — a mismatch is refused,
+/// not reconciled.
 fn verify_existing(
     partition_dir: &Path,
     generation: u64,
@@ -533,6 +564,15 @@ fn verify_existing(
             describe(manifest.files()),
             describe(files)
         )));
+    }
+    // Ordered, exact comparison — not set equality. `source_revisions` is a
+    // recorded sequence, and a retry that reorders or substitutes it is claiming
+    // a different lineage for the same rows.
+    if manifest.source_revisions() != request.source_revisions {
+        return Err(VerifyMiss::Provenance {
+            recorded: manifest.source_revisions().to_vec(),
+            requested: request.source_revisions.to_vec(),
+        });
     }
 
     let generation_dir = layout::generation_dir(partition_dir, generation);

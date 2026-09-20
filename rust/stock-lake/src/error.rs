@@ -150,6 +150,30 @@ pub enum LakeError {
         quarantined: Option<String>,
     },
 
+    /// The same writer retried a commit that already landed, with the same
+    /// bytes but different provenance.
+    ///
+    /// `source_revisions` is the upstream lineage of the rows, and it is part of
+    /// the commit, not decoration: two runs that produce identical bytes from
+    /// different upstream revisions are two different facts about where the data
+    /// came from. Answering "already committed" would silently keep the first
+    /// lineage and throw the second away.
+    #[error(
+        "retry of generation {generation} carries different provenance: committed {recorded:?}, \
+         retried with {requested:?}{}",
+        match quarantined { Some(dir) => format!("; output quarantined at {dir}"), None => String::new() }
+    )]
+    RetryProvenanceMismatch {
+        /// Generation that is already committed.
+        generation: u64,
+        /// `source_revisions` recorded in the durable manifest, in order.
+        recorded: Vec<String>,
+        /// `source_revisions` the retry supplied, in order.
+        requested: Vec<String>,
+        /// Where the retry's output was parked.
+        quarantined: Option<String>,
+    },
+
     /// A manifest claims a generation that is not ahead of the committed one.
     /// Publishing it would move the partition backwards in time.
     #[error("generation {generation} does not supersede the committed generation {current:?}")]
