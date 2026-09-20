@@ -5,25 +5,27 @@ and the rest of the engine. **No network, no async runtime, no clock read, no
 environment read**: every instant arrives as an explicit `now_ns` argument, so
 live and replay run the identical code and produce the identical result.
 
-Build: independent workspace (`[workspace]` is empty in `Cargo.toml`), edition
-2024, toolchain 1.97.1. Dependencies: `stock-domain` (path), `serde`,
-`serde_json`, `toml = "=1.1.6"`, `sha2 0.10`, `hex 0.4`, `thiserror 2`.
+Build: workspace member of `rust/`, edition 2024, toolchain 1.97.1.
+Dependencies: `stock-domain` and `stock-data` (path), `serde`, `serde_json`,
+`toml`, `sha2`, `hex`, `thiserror`.
 
 ```bash
-cd rust/stock-provider
-cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
+cd rust
+cargo test -p stock-provider \
+  && cargo clippy -p stock-provider --all-targets -- -D warnings \
+  && cargo fmt -p stock-provider --check
 ```
 
 ## Modules
 
 | module | question it answers | canon | golden |
 |---|---|---|---|
-| `kis::fields` + `kis::frame` | what exactly did this KIS realtime line say | `plan/S8.md` §E (HOT 스트림 `H0STCNT0`·`H0STASP0`), GPT-PROPOSAL-0001 §5 | `tests/golden_frame.rs` (22) |
+| `kis::fields` + `kis::frame` | what exactly did this KIS realtime line say | `plan/S8.md` §E (HOT 스트림 `H0STCNT0`·`H0NXCNT0`·`HDFSCNT0`·`H0STASP0`), GPT-PROPOSAL-0001 §5, GPT-PROPOSAL-0002 §1~§6 | `tests/golden_frame.rs` (29) |
 | `quote` | is this book normal, locked, crossed, one-sided, empty or stale | `plan/DAT.md` IN-0056, `plan/impl/IMP-50-DATA.md` §12, GPT-PROPOSAL-0001 §5 | `tests/golden_quote.rs` (17) |
-| `aggregate` | which bars closed, which were revised, which had no feed | `plan/impl/IMP-50-DATA.md` §8·§9, `plan/S8.md` §B IN-0055 | `tests/golden_aggregate.rs` (21) |
-| `orchestrator` | which provider may be called, and what is each capability worth | `plan/DAT.md` IN-0018·IN-0046·IN-0091, `plan/impl/IMP-50-DATA.md` §3·§15·§16, `STRATEGY.md` §9, GPT-PROPOSAL-0001 §4 | `tests/golden_orchestrator.rs` (46) |
+| `aggregate` | which bars closed, which were revised, which had no feed, which were out of session | `plan/impl/IMP-50-DATA.md` §8·§9, `plan/S8.md` §B IN-0055 | `tests/golden_aggregate.rs` (24), `tests/golden_session_parity.rs` (4) |
+| `orchestrator` | which provider may be called, and what is each capability worth | `plan/DAT.md` IN-0018·IN-0046·IN-0091, `plan/impl/IMP-50-DATA.md` §3·§15·§16, `STRATEGY.md` §9, GPT-PROPOSAL-0001 §4 | `tests/golden_orchestrator.rs` (48) |
 
-106 golden assertions in total.
+122 golden assertions in total.
 
 ## Canon this crate binds to
 
@@ -39,15 +41,24 @@ cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
   `Equivalence` is a required registry field: `EXACT` may carry the capability,
   `PARTIAL` can never restore `HEALTHY`, and a `NONE` route may not list a
   fallback at all.
-- `plan/DAT.md` IN-0046 — "budget priority(REQUIRED live truth > active
-  enrichment > optional research) … 비용 초과 예상 시 optional 부터 degrade".
-  Every route declares a `budget_priority`, and the ledger refuses the lower
-  classes above `OPTIONAL_RESEARCH_CEILING_PCT` (70) and
-  `ACTIVE_ENRICHMENT_CEILING_PCT` (90) consumption.
+- `plan/DAT.md` IN-0046 — "req/sec·concurrent·**일/월 quota**·월 비용 + budget
+  priority(REQUIRED live truth > active enrichment > optional research) …
+  비용 초과 예상 시 optional 부터 degrade". The daily call quota, the **monthly
+  call quota** and the monthly cost cap are three separate ceilings; every
+  route declares a `budget_priority`, and the ledger refuses the lower classes
+  above `OPTIONAL_RESEARCH_CEILING_PCT` (70) and
+  `ACTIVE_ENRICHMENT_CEILING_PCT` (90) consumption of whichever ceiling is
+  furthest along.
 - `plan/DAT.md` IN-0056 — "locked/crossed·zero size·stale 은 별도 quality
   state, spread 기준(mid/last) 고정·0 분모 금지".
 - `plan/impl/IMP-50-DATA.md` §8 — "NO_TRADE: feed 정상, 거래 없음 / MISSING:
   feed/coverage 결손 … 같은 값으로 처리 금지".
+- `plan/S8.md` §B (IN-0055) — "auction/after-hours 포함 여부 명시 … 같은 tick
+  tape 에서 live 집계 ↔ replay resample 동일 finalized bar/revision". The live
+  aggregator takes `stock_data::resample::{SessionPolicy, SessionContext}`
+  **verbatim** and classifies with
+  `stock_data::calendar::session::session_state_at`, so there is exactly one
+  definition of "in session" (`tests/golden_session_parity.rs`).
 - `plan/impl/IMP-50-DATA.md` §15 — `EquivalentWithinTolerance /
   MaterialConflict / Malformed`, "winner 자동 선택 금지".
 - GPT-PROPOSAL-0001 §4 — the `provider x fault kind` expectation table, shipped
@@ -73,14 +84,28 @@ explicitly virtual; what they pin is the delimiter layout and the column order.
 | `dart_date_only_disclosure.json` | copied for completeness; PIT event normalization is E-4/E-5, not this crate |
 | `sec_acceptance_timestamp.json` | same |
 
+### Four schemas, four decoders
+
+| TR | columns | decoded as | note |
+|---|---|---|---|
+| `H0STCNT0` | 46 | `KisTradeFrame` | idx 21 `CCLD_DVSN` -> `TradeSide` |
+| `H0NXCNT0` | 46 | `NxtTradeFrame` | same layout, idx 21 is `CNTG_CLS_CODE` — **kept as a raw string**, never aliased to the KRX enum, because no official value table exists |
+| `H0STASP0` | 59 | `KisQuoteFrame` | |
+| `HDFSCNT0` | 25 | `OverseasTradeFrame` | prices at the frame's own `ZDIV` scale; the legacy **26**-column form is refused as `UnsupportedSchema{schema:"HDFSCNT0-legacy-26"}` rather than index-shifted |
+
+Dispatch is by TR id **and** observed column count. `CCLD_DVSN` accepts the
+three codes the official sample documents (`1`/`3`/`5`); exhaustiveness is
+**unconfirmed** (GPT-PROPOSAL-0002 §1·§9), so a fourth code fails honest with
+the raw value in the message rather than widening the enum on a guess.
+
 ### How the `H0STCNT0` / `H0STASP0` column indices are established
 
-`src/kis/fields.rs` holds the official column **names** in wire order
-(`koreainvestment/open-trading-api`,
-`examples_user/domestic_stock/domestic_stock_functions_ws.py`). Every typed
-index in `frame.rs` is `index_of(&TRADE_FIELDS, "STCK_PRPR")` — a `const fn`,
-so a mistyped or renamed column is a **build failure**, not a silent read of
-the neighbouring field.
+`src/kis/fields.rs` holds the official column **names** in wire order, verified
+1:1 against the `GPT-PROPOSAL-0002` transcription of
+`koreainvestment/open-trading-api` (all source URLs are in that module's
+docs). Every typed index in `frame.rs` is
+`index_of(&TRADE_FIELDS, "STCK_PRPR")` — a `const fn`, so a mistyped or renamed
+column is a **build failure**, not a silent read of the neighbouring field.
 
 The arrays themselves are checked against the wire by four assertions in
 `golden_frame.rs`:
@@ -112,7 +137,25 @@ The arrays themselves are checked against the wire by four assertions in
   rather than folded into either meaning.
 - **An empty book is a quote, not an error.** `QuoteQuality::Empty` is a real
   published state (pre-open, halt). **The consumer folds `Empty` into
-  capability `MISSING`** — there is no price to act on.
+  capability `MISSING`** — there is no price to act on. No official capture
+  proves a both-sides-zero `H0STASP0` frame exists
+  (GPT-PROPOSAL-0002 §5·§9), so `Empty` is what we do **if** one arrives, not a
+  claim that one does.
+- **The session policy is `stock-data`'s.** `TickAggregator::new(..., rules)`
+  takes `SessionPolicy` and `SessionContext` unchanged; a refused print is
+  `BarEvent::OutsideSession` and a refused interval emits no bar and increments
+  `TickAggregator::excluded_by_policy`, mirroring
+  `stock_data::resample::Resampled::excluded_by_policy`. Nothing here re-decides
+  what a trading session is.
+- **Coverage is not retroactive.** `start_session(t0)` followed by a first
+  signal at `t0 + 3s` leaves `[t0, t0+3s)` `MISSING` with `coverage_gap`, not a
+  quiet live market.
+- **Encrypted market data is refused, by policy.** The official legacy
+  dispatcher shows flag `1` only on the **account execution/notice** TRs, which
+  are a separate encrypted channel with a separate owner. Flag `1` on a
+  market-data TR is `UNSUPPORTED_ENCRYPTED_MARKET_DATA`; this crate holds no key
+  material. That is our conservative boundary, not proof KIS can never encrypt
+  those TRs (GPT-PROPOSAL-0002 §6).
 - **Liveness is judged in event time.** `heartbeat(event_ns, now_ns)` and every
   push carry both clocks. A delayed batch moves the ingest clock but proves
   nothing about the market, so NO_TRADE can never be forged from arrival time.
@@ -132,7 +175,8 @@ The arrays themselves are checked against the wire by four assertions in
   gate that refused. It refuses to let a caller ask for a more privileged
   budget class than the route declares.
 - **Budget periods roll explicitly.** `begin_day` / `begin_month`: this crate
-  owns no calendar, and forgetting to roll fails closed. A permit that is never
+  owns no calendar, and forgetting to roll fails closed. `begin_month` resets
+  both the monthly call counter and the monthly spend. A permit that is never
   released is swept by `expire(now_ns, ttl_ns)`, which **reports** the leak
   instead of silently freeing the slot.
 - **`monthly_cost_cap` needs `cost_per_request`.** A cap with no price is
@@ -149,4 +193,12 @@ The arrays themselves are checked against the wire by four assertions in
 KIS websocket session management: connect, approval key, subscribe/unsubscribe,
 `PINGPONG`, and **reconnect backoff `1, 2, 4, 8, 16, 30s` (our policy)**.
 Nothing in this crate opens a socket or reads a clock, so none of it can be
-implemented here.
+implemented here. The **account execution/notice channel** (`H0STCNI0` and
+friends, envelope flag `1`, AES key from the subscription reply) is a different
+decoder with a different owner and is not in this crate at all.
+
+Also deferred: the `H0STASP0` auction sub-record
+(`ANTC_CNPR`/`ANTC_CNQN`/`ANTC_VOL`). GPT-PROPOSAL-0002 §2 is explicit that it
+must be retained **separately** and never projected into best bid/ask; it is
+kept verbatim in `KisQuoteFrame::raw()` today and gets a typed home when a
+consumer exists.

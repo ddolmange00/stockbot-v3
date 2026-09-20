@@ -9,10 +9,13 @@ use stock_domain::error::DomainError;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_provider::error::ProviderError;
-use stock_provider::kis::fields::{QUOTE_FIELDS, TRADE_FIELDS, index_of};
+use stock_provider::kis::fields::{
+    NXT_TRADE_FIELDS, OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT,
+    OVERSEAS_TRADE_LEGACY_SCHEMA, QUOTE_FIELDS, TRADE_FIELDS, index_of,
+};
 use stock_provider::kis::frame::{
-    KisRecord, QUOTE_FIELD_COUNT, SessionClock, TRADE_FIELD_COUNT, TimeOfDay, TradeSide,
-    parse_frame,
+    KisRecord, NXT_TRADE_FIELD_COUNT, OVERSEAS_TRADE_FIELD_COUNT, QUOTE_FIELD_COUNT, SessionClock,
+    TRADE_FIELD_COUNT, TimeOfDay, TradeSide, VENUE_KRX, VENUE_NXT, VENUE_OVERSEAS, parse_frame,
 };
 
 /// `2026-09-21 00:00:00 +09:00` — the session the fixtures carry in `BSOP_DATE`.
@@ -408,7 +411,10 @@ fn an_encrypted_frame_is_unsupported_not_decoded() {
     match parse_frame(&encrypted, clock()) {
         Err(ProviderError::Unsupported { tr, reason }) => {
             assert_eq!(tr, "H0STCNT0");
-            assert!(reason.contains("encrypted"), "{reason}");
+            assert!(
+                reason.contains("UNSUPPORTED_ENCRYPTED_MARKET_DATA"),
+                "the refusal must name the policy code: {reason}"
+            );
         }
         other => panic!("flag 1 must be unsupported, got {other:?}"),
     }
@@ -469,5 +475,189 @@ fn a_zero_record_count_is_refused() {
     match parse_frame(&empty, clock()) {
         Err(ProviderError::Malformed { field, .. }) => assert_eq!(field, "data_count"),
         other => panic!("count 0 must be refused, got {other:?}"),
+    }
+}
+
+// --- the other three schemas ----------------------------------------------
+
+/// Builds an `H0NXCNT0` line from the KRX fixture payload, with the venue's
+/// own value in the column KRX calls `CCLD_DVSN`.
+fn nxt_line(trade_class: &str) -> String {
+    let mut payload: Vec<String> = lines("kis_h0stcnt0_5.txt")[0]
+        .splitn(4, '|')
+        .nth(3)
+        .expect("payload")
+        .split('^')
+        .map(str::to_string)
+        .collect();
+    payload[index_of(&NXT_TRADE_FIELDS, "CNTG_CLS_CODE")] = trade_class.to_string();
+    format!("0|H0NXCNT0|1|{}", payload.join("^"))
+}
+
+#[test]
+fn the_nxt_layout_matches_krx_everywhere_except_column_21() {
+    assert_eq!(NXT_TRADE_FIELD_COUNT, TRADE_FIELD_COUNT);
+    for (index, (krx, nxt)) in TRADE_FIELDS.iter().zip(NXT_TRADE_FIELDS.iter()).enumerate() {
+        if index == 21 {
+            assert_eq!(*krx, "CCLD_DVSN");
+            assert_eq!(*nxt, "CNTG_CLS_CODE");
+        } else {
+            assert_eq!(krx, nxt, "column {index} must be positionally identical");
+        }
+    }
+}
+
+#[test]
+fn an_nxt_frame_keeps_its_own_trade_class_code_unparsed() {
+    // A value the KRX enum would reject outright; NXT publishes no value table,
+    // so the parser must neither map it nor refuse it.
+    let record = parse_frame(&nxt_line("7"), clock())
+        .expect("NXT frame parses")
+        .pop();
+    let frame = match record {
+        Some(KisRecord::NxtTrade(frame)) => *frame,
+        other => panic!("expected an NXT record, got {other:?}"),
+    };
+    assert_eq!(frame.instrument_id().as_str(), "005930");
+    assert_eq!(frame.price(), won(70_000));
+    assert_eq!(frame.trade_volume(), won(12));
+    assert_eq!(frame.accumulated_volume(), won(150_012));
+    assert_eq!(
+        frame.trade_class_code(),
+        "7",
+        "CNTG_CLS_CODE is preserved verbatim, never mapped onto CCLD_DVSN"
+    );
+    assert_eq!(frame.venue(), VENUE_NXT);
+    assert_eq!(frame.raw().len(), NXT_TRADE_FIELD_COUNT);
+
+    // The KRX value `1` is equally uninterpreted here.
+    let record = parse_frame(&nxt_line("1"), clock()).expect("parses").pop();
+    match record {
+        Some(KisRecord::NxtTrade(frame)) => assert_eq!(frame.trade_class_code(), "1"),
+        other => panic!("expected an NXT record, got {other:?}"),
+    }
+
+    // A blank one is refused: an empty code is not a value.
+    assert!(matches!(
+        parse_frame(&nxt_line(" "), clock()),
+        Err(ProviderError::Malformed { .. })
+    ));
+}
+
+#[test]
+fn the_same_payload_decodes_to_different_types_per_tr_id() {
+    let krx = parse_frame(&lines("kis_h0stcnt0_5.txt")[0], clock()).expect("parses");
+    let nxt = parse_frame(&nxt_line("1"), clock()).expect("parses");
+    assert!(matches!(krx[0], KisRecord::Trade(_)));
+    assert!(matches!(nxt[0], KisRecord::NxtTrade(_)));
+    match (&krx[0], &nxt[0]) {
+        (KisRecord::Trade(krx), KisRecord::NxtTrade(nxt)) => {
+            assert_eq!(krx.venue(), VENUE_KRX);
+            assert_eq!(nxt.venue(), VENUE_NXT);
+            assert_eq!(krx.price(), nxt.price(), "the wire shape really is shared");
+        }
+        other => panic!("unexpected pair {other:?}"),
+    }
+}
+
+/// Builds a current-schema `HDFSCNT0` line.
+fn overseas_line(zdiv: &str, last: &str, evol: &str, tvol: &str, xhms: &str) -> String {
+    let mut payload = vec!["0".to_string(); OVERSEAS_TRADE_FIELD_COUNT];
+    payload[index_of(&OVERSEAS_TRADE_FIELDS, "SYMB")] = "DNASAAPL".to_string();
+    payload[index_of(&OVERSEAS_TRADE_FIELDS, "ZDIV")] = zdiv.to_string();
+    payload[index_of(&OVERSEAS_TRADE_FIELDS, "TYMD")] = "20260921".to_string();
+    payload[index_of(&OVERSEAS_TRADE_FIELDS, "XYMD")] = "20260921".to_string();
+    payload[index_of(&OVERSEAS_TRADE_FIELDS, "XHMS")] = xhms.to_string();
+    payload[index_of(&OVERSEAS_TRADE_FIELDS, "LAST")] = last.to_string();
+    payload[index_of(&OVERSEAS_TRADE_FIELDS, "EVOL")] = evol.to_string();
+    payload[index_of(&OVERSEAS_TRADE_FIELDS, "TVOL")] = tvol.to_string();
+    format!("0|HDFSCNT0|1|{}", payload.join("^"))
+}
+
+#[test]
+fn an_overseas_frame_is_priced_at_the_scale_the_frame_declares() {
+    let line = overseas_line("2", "193.45", "100", "5000", "093000");
+    let frame = match parse_frame(&line, clock()).expect("parses").pop() {
+        Some(KisRecord::OverseasTrade(frame)) => *frame,
+        other => panic!("expected an overseas record, got {other:?}"),
+    };
+    assert_eq!(frame.instrument_id().as_str(), "DNASAAPL");
+    assert_eq!(frame.venue(), VENUE_OVERSEAS);
+    assert_eq!(frame.market(), stock_domain::market::MarketId::Us);
+    assert_eq!(frame.price_scale(), 2);
+    assert_eq!(
+        frame.price(),
+        Fixed::new(19_345, 2).expect("scale 2"),
+        "193.45 at ZDIV 2, never 193 at the KRX whole-won scale"
+    );
+    assert_eq!(frame.trade_volume(), won(100));
+    assert_eq!(frame.accumulated_volume(), won(5_000));
+    assert_eq!(frame.business_date(), "20260921");
+    assert_eq!(frame.local_date(), "20260921");
+    assert_eq!(frame.raw().len(), OVERSEAS_TRADE_FIELD_COUNT);
+
+    // A different ZDIV really changes the value, so the header is being read.
+    let four = overseas_line("4", "1.2345", "1", "1", "093000");
+    match parse_frame(&four, clock()).expect("parses").pop() {
+        Some(KisRecord::OverseasTrade(frame)) => {
+            assert_eq!(frame.price_scale(), 4);
+            assert_eq!(frame.price(), Fixed::new(12_345, 4).expect("scale 4"));
+        }
+        other => panic!("expected an overseas record, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_overseas_price_that_disagrees_with_its_own_zdiv_is_refused() {
+    // Three fraction digits where the frame declared two.
+    let line = overseas_line("2", "193.456", "1", "1", "093000");
+    match parse_frame(&line, clock()) {
+        Err(ProviderError::Malformed { field, reason, .. }) => {
+            assert_eq!(field, "LAST");
+            assert!(reason.contains("fraction digits"), "{reason}");
+        }
+        other => panic!("a header/body mismatch must be refused, got {other:?}"),
+    }
+    // A negative price is malformed here too.
+    assert!(matches!(
+        parse_frame(&overseas_line("2", "-1.00", "1", "1", "093000"), clock()),
+        Err(ProviderError::Malformed { .. })
+    ));
+    // An absurd ZDIV is a corrupt header, not a currency.
+    assert!(matches!(
+        parse_frame(&overseas_line("30", "1", "1", "1", "093000"), clock()),
+        Err(ProviderError::Malformed { .. })
+    ));
+}
+
+#[test]
+fn the_legacy_overseas_schema_is_refused_by_name_not_index_shifted() {
+    let mut payload = vec!["0".to_string(); OVERSEAS_TRADE_LEGACY_FIELD_COUNT];
+    payload[0] = "RTSYMB".to_string();
+    payload[1] = "DNASAAPL".to_string();
+    let line = format!("0|HDFSCNT0|1|{}", payload.join("^"));
+    match parse_frame(&line, clock()) {
+        Err(ProviderError::UnsupportedSchema { tr, schema, reason }) => {
+            assert_eq!(tr, "HDFSCNT0");
+            assert_eq!(schema, OVERSEAS_TRADE_LEGACY_SCHEMA);
+            assert!(reason.contains("26"), "{reason}");
+        }
+        other => panic!("the legacy 26-column schema must be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn every_schema_has_its_own_column_count() {
+    assert_eq!(TRADE_FIELD_COUNT, 46);
+    assert_eq!(NXT_TRADE_FIELD_COUNT, 46);
+    assert_eq!(QUOTE_FIELD_COUNT, 59);
+    assert_eq!(OVERSEAS_TRADE_FIELD_COUNT, 25);
+    assert_eq!(OVERSEAS_TRADE_LEGACY_FIELD_COUNT, 26);
+    for names in [
+        OVERSEAS_TRADE_FIELDS.as_slice(),
+        NXT_TRADE_FIELDS.as_slice(),
+    ] {
+        let unique: std::collections::BTreeSet<&&str> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "column names must be unique");
     }
 }

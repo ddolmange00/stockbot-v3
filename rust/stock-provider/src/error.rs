@@ -49,6 +49,20 @@ pub enum ProviderError {
         reason: String,
     },
 
+    /// The TR is known but this build decodes a different schema version of it
+    /// (the overseas feed's legacy 26-column form). Reported by schema id so a
+    /// KIS layout change surfaces as UNSUPPORTED rather than shifted data
+    /// (GPT-PROPOSAL-0002 §4·§8-5).
+    #[error("unsupported {tr} schema {schema}: {reason}")]
+    UnsupportedSchema {
+        /// TR id.
+        tr: String,
+        /// Schema identifier this build refuses.
+        schema: String,
+        /// Why it is refused.
+        reason: String,
+    },
+
     /// A timestamp lay outside the day it claims to belong to, or an instant
     /// arrived before one already observed. Elapsed-time judgements (staleness,
     /// grace windows, token refill) are wrong rather than merely imprecise when

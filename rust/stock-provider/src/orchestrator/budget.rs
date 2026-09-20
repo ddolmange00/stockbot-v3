@@ -1,8 +1,11 @@
 //! Provider call budget (`plan/DAT.md` IN-0046).
 //!
-//! Four ceilings guard every provider — requests per second, concurrency, a
-//! daily call quota and a monthly cost cap — plus a fifth gate that is a
-//! *policy*, not a ceiling: **budget priority**. IN-0046 requires the
+//! Five ceilings guard every provider — requests per second, concurrency, a
+//! daily call quota, a **monthly call quota** and a monthly cost cap — plus a
+//! sixth gate that is a *policy*, not a ceiling: **budget priority**. IN-0046
+//! names 일/월 quota **and** 월 비용 separately, so a provider whose monthly
+//! call allowance runs out before its spend cap does is refused on the
+//! allowance, with that reason. IN-0046 requires the
 //! remaining budget to be reserved for `REQUIRED live truth` before
 //! `active enrichment`, and both before `optional research`, so optional work
 //! is refused while headroom is still nominally available.
@@ -60,6 +63,8 @@ provider_enum! {
         Concurrent => "CONCURRENT",
         /// Daily call quota is spent.
         DailyQuota => "DAILY_QUOTA",
+        /// Monthly call quota is spent.
+        MonthlyQuota => "MONTHLY_QUOTA",
         /// Monthly cost cap is reached.
         MonthlyCost => "MONTHLY_COST",
     }
@@ -115,6 +120,9 @@ pub struct Budget {
     pub concurrent: u32,
     /// Calls allowed per day.
     pub daily_quota: u64,
+    /// Calls allowed per billing month. Independent of the cost cap: a free
+    /// provider can still have a hard call allowance.
+    pub monthly_quota: u64,
     /// Spend ceiling per month, in money minor units.
     pub monthly_cost_cap: Fixed,
     /// Price of one call, in the same units as `monthly_cost_cap`.
@@ -133,6 +141,8 @@ pub struct BudgetWire {
     pub concurrent: u32,
     /// Calls allowed per day.
     pub daily_quota: u64,
+    /// Calls allowed per billing month.
+    pub monthly_quota: u64,
     /// Spend ceiling per month.
     pub monthly_cost_cap: Fixed,
     /// Price of one call.
@@ -147,6 +157,7 @@ impl TryFrom<BudgetWire> for Budget {
             req_per_sec: wire.req_per_sec,
             concurrent: wire.concurrent,
             daily_quota: wire.daily_quota,
+            monthly_quota: wire.monthly_quota,
             monthly_cost_cap: wire.monthly_cost_cap,
             cost_per_request: wire.cost_per_request,
         };
@@ -171,6 +182,15 @@ impl Budget {
         }
         if self.daily_quota == 0 {
             return Err(invalid("daily_quota", "0 can never acquire"));
+        }
+        if self.monthly_quota == 0 {
+            return Err(invalid("monthly_quota", "0 can never acquire"));
+        }
+        if self.monthly_quota < self.daily_quota {
+            return Err(invalid(
+                "monthly_quota",
+                "a month cannot allow fewer calls than a single day",
+            ));
         }
         if self.monthly_cost_cap.raw() < 0 {
             return Err(invalid("monthly_cost_cap", "a negative cap is not a cap"));
@@ -247,6 +267,7 @@ struct ProviderState {
     /// Outstanding permit sequence -> grant instant.
     in_flight: BTreeMap<u64, i64>,
     calls_today: u64,
+    calls_this_month: u64,
     spent_this_month: Fixed,
 }
 
@@ -276,6 +297,7 @@ impl BudgetLedger {
                     refilled_at_ns: started_at_ns,
                     in_flight: BTreeMap::new(),
                     calls_today: 0,
+                    calls_this_month: 0,
                     spent_this_month: zero,
                 },
             );
@@ -331,6 +353,7 @@ impl BudgetLedger {
                     state.in_flight.len() as u64 >= u64::from(state.budget.concurrent)
                 }
                 BudgetKind::DailyQuota => state.calls_today >= state.budget.daily_quota,
+                BudgetKind::MonthlyQuota => state.calls_this_month >= state.budget.monthly_quota,
                 BudgetKind::MonthlyCost => {
                     projected_spend.raw() > state.budget.monthly_cost_cap.raw()
                 }
@@ -345,6 +368,7 @@ impl BudgetLedger {
 
         state.tokens_milli -= MILLI;
         state.calls_today += 1;
+        state.calls_this_month += 1;
         state.spent_this_month = projected_spend;
         state.in_flight.insert(seq, now_ns);
         self.next_seq += 1;
@@ -431,9 +455,11 @@ impl BudgetLedger {
         }
     }
 
-    /// Starts a new billing month for every provider.
+    /// Starts a new billing month for every provider: both the call counter
+    /// and the spend counter.
     pub fn begin_month(&mut self) -> Result<(), ProviderError> {
         for state in self.providers.values_mut() {
+            state.calls_this_month = 0;
             state.spent_this_month = Fixed::new(0, state.budget.monthly_cost_cap.scale())?;
         }
         Ok(())
@@ -442,6 +468,11 @@ impl BudgetLedger {
     /// Calls charged to `provider` in the current quota day.
     pub fn calls_today(&self, provider: &ProviderId) -> Result<u64, ProviderError> {
         Ok(self.state(provider)?.calls_today)
+    }
+
+    /// Calls charged to `provider` in the current billing month.
+    pub fn calls_this_month(&self, provider: &ProviderId) -> Result<u64, ProviderError> {
+        Ok(self.state(provider)?.calls_this_month)
     }
 
     /// Spend charged to `provider` in the current billing month.
@@ -463,17 +494,22 @@ impl BudgetLedger {
 
 impl ProviderState {
     /// Consumption of the **tightest** period budget, in percent, as it would
-    /// stand after this call.
+    /// stand after this call: daily calls, monthly calls and monthly spend.
     ///
     /// A free provider (`monthly_cost_cap == 0` with a `0` price) has no cost
-    /// dimension, so only the call quota counts; a priced one takes whichever
-    /// of the two is further along.
+    /// dimension, so only the call quotas count.
     fn consumption_pct(&self, projected_spend: &Fixed) -> Result<u64, ProviderError> {
-        let calls = u128::from(self.calls_today)
+        let daily = u128::from(self.calls_today)
             .checked_add(1)
             .ok_or(ProviderError::Overflow("budget consumption"))?;
-        let quota_pct = u64::try_from(calls * 100 / u128::from(self.budget.daily_quota))
+        let monthly = u128::from(self.calls_this_month)
+            .checked_add(1)
+            .ok_or(ProviderError::Overflow("budget consumption"))?;
+        let daily_pct = u64::try_from(daily * 100 / u128::from(self.budget.daily_quota))
             .map_err(|_| ProviderError::Overflow("budget consumption"))?;
+        let monthly_pct = u64::try_from(monthly * 100 / u128::from(self.budget.monthly_quota))
+            .map_err(|_| ProviderError::Overflow("budget consumption"))?;
+        let quota_pct = daily_pct.max(monthly_pct);
         let cap = self.budget.monthly_cost_cap.raw();
         if cap <= 0 {
             return Ok(quota_pct);

@@ -65,6 +65,7 @@ retention = "provider_contract_v3"
 req_per_sec = 2
 concurrent = 8
 daily_quota = 4
+monthly_quota = 8
 monthly_cost_cap = { raw = 0, scale = 2 }
 cost_per_request = { raw = 0, scale = 2 }
 
@@ -72,6 +73,7 @@ cost_per_request = { raw = 0, scale = 2 }
 req_per_sec = 10
 concurrent = 1
 daily_quota = 100
+monthly_quota = 1000
 monthly_cost_cap = { raw = 0, scale = 2 }
 cost_per_request = { raw = 0, scale = 2 }
 
@@ -79,6 +81,7 @@ cost_per_request = { raw = 0, scale = 2 }
 req_per_sec = 10
 concurrent = 10
 daily_quota = 100
+monthly_quota = 1000
 monthly_cost_cap = { raw = 0, scale = 2 }
 cost_per_request = { raw = 0, scale = 2 }
 
@@ -86,6 +89,7 @@ cost_per_request = { raw = 0, scale = 2 }
 req_per_sec = 10
 concurrent = 10
 daily_quota = 100
+monthly_quota = 1000
 monthly_cost_cap = { raw = 1000, scale = 2 }
 cost_per_request = { raw = 300, scale = 2 }
 "#;
@@ -292,7 +296,7 @@ fn a_routed_provider_without_a_budget_is_refused() {
 fn a_budget_no_route_uses_is_refused() {
     let orphan = format!(
         "{REGISTRY_TOML}\n[budget.YFINANCE]\nreq_per_sec = 1\nconcurrent = 1\n\
-         daily_quota = 1\nmonthly_cost_cap = {{ raw = 0, scale = 2 }}\n\
+         daily_quota = 1\nmonthly_quota = 1\nmonthly_cost_cap = {{ raw = 0, scale = 2 }}\n\
          cost_per_request = {{ raw = 0, scale = 2 }}\n"
     );
     match ProviderRegistry::from_toml(&orphan) {
@@ -320,6 +324,7 @@ fn a_ceiling_that_can_never_grant_is_refused_at_deserialization() {
                 "req_per_sec": 0,
                 "concurrent": 1,
                 "daily_quota": 1,
+                "monthly_quota": 1,
                 "monthly_cost_cap": {"raw": 0, "scale": 2},
                 "cost_per_request": {"raw": 0, "scale": 2},
             }
@@ -467,6 +472,62 @@ fn the_monthly_cost_cap_stops_spending_until_the_month_rolls() {
     ledger
         .try_acquire(&finnhub, REQUIRED, 4 * NS)
         .expect("new month");
+}
+
+#[test]
+fn the_monthly_call_quota_is_separate_from_the_cost_cap() {
+    let mut ledger = ledger();
+    let kis = provider("KIS_WS");
+    // KIS_WS: 4 calls a day, 8 a month, free. Two full days exhaust the month
+    // while the cost cap (0 spend against a 0 cap) never binds.
+    for day in 0..2 {
+        ledger.begin_day();
+        for step in 0..4 {
+            let permit = ledger
+                .try_acquire(&kis, REQUIRED, (day * 10 + step) * NS)
+                .unwrap_or_else(|err| panic!("day {day} call {step}: {err}"));
+            // Hand each slot straight back so concurrency is not what bites.
+            ledger.release(&permit).expect("release");
+        }
+    }
+    assert_eq!(ledger.calls_this_month(&kis).expect("counter"), 8);
+    ledger.begin_day();
+    match ledger.try_acquire(&kis, REQUIRED, 30 * NS) {
+        Err(ProviderError::Exhausted { kind, .. }) => assert_eq!(
+            kind,
+            BudgetKind::MonthlyQuota,
+            "the day rolled but the month did not"
+        ),
+        other => panic!("the monthly allowance must stop the ninth call, got {other:?}"),
+    }
+    ledger.begin_month().expect("roll month");
+    assert_eq!(
+        ledger.calls_this_month(&kis).expect("counter"),
+        0,
+        "begin_month resets the call counter, not only the spend"
+    );
+    ledger
+        .try_acquire(&kis, REQUIRED, 31 * NS)
+        .expect("new billing month");
+}
+
+#[test]
+fn a_zero_monthly_quota_is_refused_at_deserialization() {
+    let zero = REGISTRY_TOML.replacen("monthly_quota = 8", "monthly_quota = 0", 1);
+    match ProviderRegistry::from_toml(&zero) {
+        Err(ProviderError::ConfigParse(message)) => {
+            assert!(message.contains("monthly_quota"), "{message}");
+        }
+        other => panic!("monthly_quota 0 must be refused, got {other:?}"),
+    }
+    // And a month that allows fewer calls than a single day is incoherent.
+    let smaller = REGISTRY_TOML.replacen("monthly_quota = 8", "monthly_quota = 2", 1);
+    match ProviderRegistry::from_toml(&smaller) {
+        Err(ProviderError::ConfigParse(message)) => {
+            assert!(message.contains("monthly_quota"), "{message}");
+        }
+        other => panic!("monthly_quota < daily_quota must be refused, got {other:?}"),
+    }
 }
 
 #[test]

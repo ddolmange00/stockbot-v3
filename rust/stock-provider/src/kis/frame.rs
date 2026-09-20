@@ -1,12 +1,25 @@
-//! KIS realtime frame parser — `H0STCNT0` (KRX trade) and `H0STASP0` (KRX book).
+//! KIS realtime frame parser — `H0STCNT0` (KRX trade), `H0NXCNT0` (NXT trade),
+//! `H0STASP0` (KRX book) and `HDFSCNT0` (overseas trade).
 //!
 //! # Wire shape
 //!
 //! One line is `encryption_flag|tr_id|data_count|payload`. `payload` is
-//! `^`-separated and holds `data_count` consecutive records of exactly
-//! [`TRADE_FIELD_COUNT`] / [`QUOTE_FIELD_COUNT`] columns each. Only
-//! `encryption_flag == 0` is decoded; `1` is [`ProviderError::Unsupported`]
-//! because this crate holds no key material (and must not).
+//! `^`-separated and holds `data_count` consecutive records of exactly the
+//! column count that TR declares. Dispatch is by **TR id + observed column
+//! count**, never by TR id alone: `H0NXCNT0` has the same 46-column shape as
+//! `H0STCNT0` but a different meaning at index 21, and `HDFSCNT0` exists in a
+//! current 25-column and a legacy 26-column form whose indices are shifted by
+//! one (GPT-PROPOSAL-0002 §3·§4).
+//!
+//! # Encryption flag
+//!
+//! Only `encryption_flag == 0` is decoded. The official legacy dispatcher
+//! shows flag `1` on the **account execution/notice** TRs (`H0STCNI0` and
+//! friends), which are decrypted with the subscription-returned AES key — a
+//! separate channel with a separate owner. A market-data frame arriving
+//! encrypted is therefore [`ProviderError::Unsupported`]
+//! (`UNSUPPORTED_ENCRYPTED_MARKET_DATA`): this crate holds no key material,
+//! and parsing ciphertext as carets would invent data.
 //!
 //! # Field indices
 //!
@@ -23,8 +36,17 @@
 //! A frame carries `HHMMSS` and nothing else, so `occurred_at_ns` is composed
 //! from a [`SessionClock`] the caller supplies. The caller owns the calendar
 //! (`stock-data::calendar`, S8 B); this module only does integer arithmetic.
+//! For `HDFSCNT0` the local time is `XHMS` and the [`SessionClock`] must carry
+//! **that venue's** local midnight, not KST.
 //! `available_at_ns == ingested_at_ns` for a stream: a tick becomes knowable at
 //! the instant it reaches us.
+//!
+//! # Price scale
+//!
+//! KRX and NXT quote whole won ([`KRX_PRICE_SCALE`] = 0). The overseas feed
+//! carries its own decimal-place count in `ZDIV`, so every price on an
+//! [`OverseasTradeFrame`] is [`Fixed`] at that scale — reusing scale 0 there
+//! would silently multiply every price by `10^ZDIV`.
 
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
@@ -32,16 +54,31 @@ use stock_domain::numeric::Fixed;
 use stock_domain::time::Pit4;
 
 use crate::error::ProviderError;
-use crate::kis::fields::{QUOTE_FIELDS, TRADE_FIELDS, index_of};
+use crate::kis::fields::{
+    NXT_TRADE_FIELDS, OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT,
+    OVERSEAS_TRADE_LEGACY_SCHEMA, QUOTE_FIELDS, TRADE_FIELDS, index_of,
+};
 
 /// KRX trade (체결) TR id.
 pub const TRADE_TR_ID: &str = "H0STCNT0";
+/// NXT trade (체결) TR id — same 46-column shape, different venue.
+pub const NXT_TRADE_TR_ID: &str = "H0NXCNT0";
 /// KRX order book (호가) TR id.
 pub const QUOTE_TR_ID: &str = "H0STASP0";
+/// Overseas trade (해외주식 체결) TR id.
+pub const OVERSEAS_TRADE_TR_ID: &str = "HDFSCNT0";
 /// Columns in one `H0STCNT0` record.
 pub const TRADE_FIELD_COUNT: usize = TRADE_FIELDS.len();
+/// Columns in one `H0NXCNT0` record.
+pub const NXT_TRADE_FIELD_COUNT: usize = NXT_TRADE_FIELDS.len();
 /// Columns in one `H0STASP0` record.
 pub const QUOTE_FIELD_COUNT: usize = QUOTE_FIELDS.len();
+/// Columns in one current-schema `HDFSCNT0` record.
+pub const OVERSEAS_TRADE_FIELD_COUNT: usize = OVERSEAS_TRADE_FIELDS.len();
+/// Largest `ZDIV` (decimal places) this parser will honour on the overseas
+/// feed. `Fixed` allows 18; anything beyond that is a corrupt header, not a
+/// currency.
+pub const MAX_OVERSEAS_SCALE: u8 = 8;
 /// Book depth published by `H0STASP0` on each side.
 pub const DEPTH_LEVELS: usize = 10;
 
@@ -71,6 +108,25 @@ const T_TRADE_VOLUME: usize = index_of(&TRADE_FIELDS, "CNTG_VOL");
 const T_ACC_VOLUME: usize = index_of(&TRADE_FIELDS, "ACML_VOL");
 const T_SIDE: usize = index_of(&TRADE_FIELDS, "CCLD_DVSN");
 
+// --- H0NXCNT0 column indices, derived by name at compile time --------------
+const N_SYMBOL: usize = index_of(&NXT_TRADE_FIELDS, "MKSC_SHRN_ISCD");
+const N_TIME: usize = index_of(&NXT_TRADE_FIELDS, "STCK_CNTG_HOUR");
+const N_PRICE: usize = index_of(&NXT_TRADE_FIELDS, "STCK_PRPR");
+const N_TRADE_VOLUME: usize = index_of(&NXT_TRADE_FIELDS, "CNTG_VOL");
+const N_ACC_VOLUME: usize = index_of(&NXT_TRADE_FIELDS, "ACML_VOL");
+/// NXT's own name for the column KRX calls `CCLD_DVSN`. Kept as a raw string.
+const N_TRADE_CLASS: usize = index_of(&NXT_TRADE_FIELDS, "CNTG_CLS_CODE");
+
+// --- HDFSCNT0 column indices, derived by name at compile time --------------
+const O_SYMBOL: usize = index_of(&OVERSEAS_TRADE_FIELDS, "SYMB");
+const O_SCALE: usize = index_of(&OVERSEAS_TRADE_FIELDS, "ZDIV");
+const O_BUSINESS_DATE: usize = index_of(&OVERSEAS_TRADE_FIELDS, "TYMD");
+const O_LOCAL_DATE: usize = index_of(&OVERSEAS_TRADE_FIELDS, "XYMD");
+const O_LOCAL_TIME: usize = index_of(&OVERSEAS_TRADE_FIELDS, "XHMS");
+const O_LAST: usize = index_of(&OVERSEAS_TRADE_FIELDS, "LAST");
+const O_TRADE_VOLUME: usize = index_of(&OVERSEAS_TRADE_FIELDS, "EVOL");
+const O_ACC_VOLUME: usize = index_of(&OVERSEAS_TRADE_FIELDS, "TVOL");
+
 // --- H0STASP0 column indices, derived by name at compile time --------------
 const Q_SYMBOL: usize = index_of(&QUOTE_FIELDS, "MKSC_SHRN_ISCD");
 const Q_TIME: usize = index_of(&QUOTE_FIELDS, "BSOP_HOUR");
@@ -84,11 +140,18 @@ const Q_TOTAL_BID_SIZE: usize = index_of(&QUOTE_FIELDS, "TOTAL_BIDP_RSQN");
 const NS_PER_SEC: i64 = 1_000_000_000;
 
 provider_enum! {
-    /// `CCLD_DVSN` — which side initiated the trade.
+    /// `CCLD_DVSN` — which side initiated the KRX trade.
     ///
-    /// The three codes KIS documents for this column. An unknown code is
-    /// [`ProviderError::Malformed`]: guessing the aggressor side would corrupt
-    /// every buy/sell imbalance measure built on it.
+    /// The official legacy KIS sample documents exactly these three codes for
+    /// `H0STCNT0`. **Exhaustiveness is unconfirmed**: that is a sample, not an
+    /// API guarantee that no fourth code can ever appear
+    /// (GPT-PROPOSAL-0002 §1·§9). An unknown code is therefore
+    /// [`ProviderError::Malformed`] with the raw value in the message —
+    /// fail-honest, widen only on an official update or a live capture.
+    ///
+    /// This enum is **KRX-only**. NXT's index 21 is `CNTG_CLS_CODE`, a
+    /// different id with no published value table, and aliasing it here would
+    /// assert a meaning nobody has published.
     pub enum TradeSide {
         /// `1` — buy-initiated (체결가 상승 방향).
         Buy => "1",
@@ -301,6 +364,11 @@ impl KisTradeFrame {
         self.market
     }
 
+    /// Execution venue, preserved so an identical field shape does not erase it.
+    pub const fn venue(&self) -> &'static str {
+        VENUE_KRX
+    }
+
     /// `STCK_CNTG_HOUR` as published.
     pub const fn time_of_day(&self) -> TimeOfDay {
         self.time_of_day
@@ -411,13 +479,182 @@ impl KisQuoteFrame {
     }
 }
 
+/// One decoded `H0NXCNT0` record — an NXT trade.
+///
+/// The wire layout is positionally identical to [`KisTradeFrame`], but this is
+/// a **separate type on purpose**: index 21 is `CNTG_CLS_CODE`, not
+/// `CCLD_DVSN`, and the official repository publishes no value table for it.
+/// Decoding it into [`TradeSide`] would assert a meaning nobody has published,
+/// and folding NXT prints into a `KisTradeFrame` would erase the execution
+/// venue (GPT-PROPOSAL-0002 §3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NxtTradeFrame {
+    instrument_id: InstrumentId,
+    market: MarketId,
+    time_of_day: TimeOfDay,
+    price: Fixed,
+    trade_volume: Fixed,
+    accumulated_volume: Fixed,
+    trade_class_code: String,
+    pit: StreamPit,
+    raw: Vec<String>,
+}
+
+impl NxtTradeFrame {
+    /// Permanent instrument identity.
+    pub const fn instrument_id(&self) -> &InstrumentId {
+        &self.instrument_id
+    }
+
+    /// Always [`MarketId::Kr`]; the venue is NXT, not KRX.
+    pub const fn market(&self) -> MarketId {
+        self.market
+    }
+
+    /// Execution venue, preserved so an identical field shape does not erase it.
+    pub const fn venue(&self) -> &'static str {
+        VENUE_NXT
+    }
+
+    /// `STCK_CNTG_HOUR` as published.
+    pub const fn time_of_day(&self) -> TimeOfDay {
+        self.time_of_day
+    }
+
+    /// `STCK_PRPR` — trade price, scale [`KRX_PRICE_SCALE`].
+    pub const fn price(&self) -> Fixed {
+        self.price
+    }
+
+    /// `CNTG_VOL` — size of this trade.
+    pub const fn trade_volume(&self) -> Fixed {
+        self.trade_volume
+    }
+
+    /// `ACML_VOL` — session cumulative volume as of this trade.
+    pub const fn accumulated_volume(&self) -> Fixed {
+        self.accumulated_volume
+    }
+
+    /// `CNTG_CLS_CODE` **verbatim**. Deliberately not parsed: no official
+    /// value table exists, so any mapping would be invented.
+    pub fn trade_class_code(&self) -> &str {
+        &self.trade_class_code
+    }
+
+    /// The three stream clocks.
+    pub const fn pit(&self) -> StreamPit {
+        self.pit
+    }
+
+    /// All 46 columns verbatim.
+    pub fn raw(&self) -> &[String] {
+        &self.raw
+    }
+}
+
+/// One decoded current-schema `HDFSCNT0` record — an overseas trade.
+///
+/// Prices are quoted at the `ZDIV` decimal-place count the frame itself
+/// carries, so every [`Fixed`] here is at [`OverseasTradeFrame::price_scale`],
+/// not at the KRX whole-won scale.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverseasTradeFrame {
+    instrument_id: InstrumentId,
+    market: MarketId,
+    price_scale: u8,
+    business_date: String,
+    local_date: String,
+    time_of_day: TimeOfDay,
+    price: Fixed,
+    trade_volume: Fixed,
+    accumulated_volume: Fixed,
+    pit: StreamPit,
+    raw: Vec<String>,
+}
+
+impl OverseasTradeFrame {
+    /// `SYMB` — the venue symbol as published.
+    pub const fn instrument_id(&self) -> &InstrumentId {
+        &self.instrument_id
+    }
+
+    /// Always [`MarketId::Us`] for this feed.
+    pub const fn market(&self) -> MarketId {
+        self.market
+    }
+
+    /// Execution venue tag.
+    pub const fn venue(&self) -> &'static str {
+        VENUE_OVERSEAS
+    }
+
+    /// `ZDIV` — decimal places every price on this frame is quoted with.
+    pub const fn price_scale(&self) -> u8 {
+        self.price_scale
+    }
+
+    /// `TYMD` — local business date, `YYYYMMDD`, verbatim.
+    pub fn business_date(&self) -> &str {
+        &self.business_date
+    }
+
+    /// `XYMD` — local date, `YYYYMMDD`, verbatim.
+    pub fn local_date(&self) -> &str {
+        &self.local_date
+    }
+
+    /// `XHMS` — local time of the print.
+    pub const fn time_of_day(&self) -> TimeOfDay {
+        self.time_of_day
+    }
+
+    /// `LAST` — trade price at [`OverseasTradeFrame::price_scale`].
+    pub const fn price(&self) -> Fixed {
+        self.price
+    }
+
+    /// `EVOL` — size of this trade.
+    pub const fn trade_volume(&self) -> Fixed {
+        self.trade_volume
+    }
+
+    /// `TVOL` — session cumulative volume.
+    pub const fn accumulated_volume(&self) -> Fixed {
+        self.accumulated_volume
+    }
+
+    /// The three stream clocks. `occurred_at_ns` is `XHMS` composed with the
+    /// [`SessionClock`], which the caller must anchor to **this venue's** local
+    /// midnight.
+    pub const fn pit(&self) -> StreamPit {
+        self.pit
+    }
+
+    /// All 25 columns verbatim.
+    pub fn raw(&self) -> &[String] {
+        &self.raw
+    }
+}
+
+/// Venue tag of a KRX frame.
+pub const VENUE_KRX: &str = "KRX";
+/// Venue tag of an NXT frame.
+pub const VENUE_NXT: &str = "NXT";
+/// Venue tag of the overseas feed.
+pub const VENUE_OVERSEAS: &str = "OVERSEAS";
+
 /// A decoded realtime record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KisRecord {
-    /// `H0STCNT0` trade.
+    /// `H0STCNT0` trade (KRX).
     Trade(Box<KisTradeFrame>),
-    /// `H0STASP0` book snapshot.
+    /// `H0NXCNT0` trade (NXT).
+    NxtTrade(Box<NxtTradeFrame>),
+    /// `H0STASP0` book snapshot (KRX).
     Quote(Box<KisQuoteFrame>),
+    /// `HDFSCNT0` trade (overseas, current 25-column schema).
+    OverseasTrade(Box<OverseasTradeFrame>),
 }
 
 /// Decodes one realtime line into its `data_count` records.
@@ -445,7 +682,9 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
         "1" => {
             return Err(ProviderError::Unsupported {
                 tr: tr.to_string(),
-                reason: "encrypted payload (flag 1); this crate holds no key material".to_string(),
+                reason: "UNSUPPORTED_ENCRYPTED_MARKET_DATA: flag 1 is the account \
+                         execution/notice channel, which has its own key material and owner"
+                    .to_string(),
             });
         }
         other => {
@@ -457,7 +696,9 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
 
     let field_count = match tr {
         TRADE_TR_ID => TRADE_FIELD_COUNT,
+        NXT_TRADE_TR_ID => NXT_TRADE_FIELD_COUNT,
         QUOTE_TR_ID => QUOTE_FIELD_COUNT,
+        OVERSEAS_TRADE_TR_ID => OVERSEAS_TRADE_FIELD_COUNT,
         other => {
             return Err(ProviderError::Unsupported {
                 tr: other.to_string(),
@@ -483,6 +724,25 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
     let expected = count
         .checked_mul(field_count)
         .ok_or(ProviderError::Overflow("parse_frame::expected_fields"))?;
+
+    // Schema drift is reported by name, never absorbed by shifting indices:
+    // the legacy overseas sample carries an extra leading 실시간종목코드.
+    if tr == OVERSEAS_TRADE_TR_ID
+        && fields.len()
+            == count
+                .checked_mul(OVERSEAS_TRADE_LEGACY_FIELD_COUNT)
+                .ok_or(ProviderError::Overflow("parse_frame::legacy_fields"))?
+    {
+        return Err(ProviderError::UnsupportedSchema {
+            tr: tr.to_string(),
+            schema: OVERSEAS_TRADE_LEGACY_SCHEMA.to_string(),
+            reason: format!(
+                "{OVERSEAS_TRADE_LEGACY_FIELD_COUNT} columns per record; this build decodes the \
+                 current {OVERSEAS_TRADE_FIELD_COUNT}-column schema and will not shift indices"
+            ),
+        });
+    }
+
     if fields.len() != expected {
         return Err(ProviderError::Malformed {
             tr: tr.to_string(),
@@ -498,7 +758,11 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
     for chunk in fields.chunks_exact(field_count) {
         records.push(match tr {
             TRADE_TR_ID => KisRecord::Trade(Box::new(parse_trade(chunk, clock)?)),
+            NXT_TRADE_TR_ID => KisRecord::NxtTrade(Box::new(parse_nxt_trade(chunk, clock)?)),
             QUOTE_TR_ID => KisRecord::Quote(Box::new(parse_quote(chunk, clock)?)),
+            OVERSEAS_TRADE_TR_ID => {
+                KisRecord::OverseasTrade(Box::new(parse_overseas_trade(chunk, clock)?))
+            }
             // `field_count` was resolved from the same match above.
             other => {
                 return Err(ProviderError::Unsupported {
@@ -549,6 +813,153 @@ fn parse_trade(fields: &[&str], clock: SessionClock) -> Result<KisTradeFrame, Pr
         pit: StreamPit::stream(occurred_at_ns, clock.ingested_at_ns()),
         raw: fields.iter().map(|f| (*f).to_string()).collect(),
     })
+}
+
+fn parse_nxt_trade(fields: &[&str], clock: SessionClock) -> Result<NxtTradeFrame, ProviderError> {
+    let tr = NXT_TRADE_TR_ID;
+    let instrument_id = instrument(tr, fields[N_SYMBOL])?;
+    let time_of_day = TimeOfDay::parse(tr, "STCK_CNTG_HOUR", fields[N_TIME])?;
+    let price = fixed(tr, "STCK_PRPR", fields[N_PRICE], SignPolicy::NonNegative)?;
+    let trade_volume = fixed(
+        tr,
+        "CNTG_VOL",
+        fields[N_TRADE_VOLUME],
+        SignPolicy::NonNegative,
+    )?;
+    let accumulated_volume = fixed(
+        tr,
+        "ACML_VOL",
+        fields[N_ACC_VOLUME],
+        SignPolicy::NonNegative,
+    )?;
+    let trade_class_code = fields[N_TRADE_CLASS].to_string();
+    if trade_class_code.trim().is_empty() {
+        return Err(ProviderError::Malformed {
+            tr: tr.to_string(),
+            field: "CNTG_CLS_CODE".to_string(),
+            reason: "trade class code is blank".to_string(),
+        });
+    }
+    let occurred_at_ns = clock.occurred_at_ns(tr, time_of_day)?;
+
+    Ok(NxtTradeFrame {
+        instrument_id,
+        market: MarketId::Kr,
+        time_of_day,
+        price,
+        trade_volume,
+        accumulated_volume,
+        trade_class_code,
+        pit: StreamPit::stream(occurred_at_ns, clock.ingested_at_ns()),
+        raw: fields.iter().map(|f| (*f).to_string()).collect(),
+    })
+}
+
+fn parse_overseas_trade(
+    fields: &[&str],
+    clock: SessionClock,
+) -> Result<OverseasTradeFrame, ProviderError> {
+    let tr = OVERSEAS_TRADE_TR_ID;
+    let instrument_id = instrument(tr, fields[O_SYMBOL])?;
+    let price_scale = overseas_scale(tr, fields[O_SCALE])?;
+    let time_of_day = TimeOfDay::parse(tr, "XHMS", fields[O_LOCAL_TIME])?;
+    let business_date = date_string(tr, "TYMD", fields[O_BUSINESS_DATE])?;
+    let local_date = date_string(tr, "XYMD", fields[O_LOCAL_DATE])?;
+    let price = decimal(tr, "LAST", fields[O_LAST], price_scale)?;
+    // Quantities are counts, not money: they carry no ZDIV scaling.
+    let trade_volume = decimal(tr, "EVOL", fields[O_TRADE_VOLUME], 0)?;
+    let accumulated_volume = decimal(tr, "TVOL", fields[O_ACC_VOLUME], 0)?;
+    let occurred_at_ns = clock.occurred_at_ns(tr, time_of_day)?;
+
+    Ok(OverseasTradeFrame {
+        instrument_id,
+        market: MarketId::Us,
+        price_scale,
+        business_date,
+        local_date,
+        time_of_day,
+        price,
+        trade_volume,
+        accumulated_volume,
+        pit: StreamPit::stream(occurred_at_ns, clock.ingested_at_ns()),
+        raw: fields.iter().map(|f| (*f).to_string()).collect(),
+    })
+}
+
+/// `ZDIV` — decimal places, bounded so a corrupt header cannot ask for a scale
+/// outside the `Fixed` contract.
+fn overseas_scale(tr: &str, raw: &str) -> Result<u8, ProviderError> {
+    let scale: u8 = raw.parse().map_err(|_| ProviderError::Malformed {
+        tr: tr.to_string(),
+        field: "ZDIV".to_string(),
+        reason: format!("{raw:?} is not a decimal-place count"),
+    })?;
+    if scale > MAX_OVERSEAS_SCALE {
+        return Err(ProviderError::Malformed {
+            tr: tr.to_string(),
+            field: "ZDIV".to_string(),
+            reason: format!(
+                "{scale} decimal places exceeds the {MAX_OVERSEAS_SCALE} this feed supports"
+            ),
+        });
+    }
+    Ok(scale)
+}
+
+/// A `YYYYMMDD` field, kept verbatim. Turning it into an instant needs the
+/// venue calendar, which is `stock-data`'s, not this module's.
+fn date_string(tr: &str, field: &str, raw: &str) -> Result<String, ProviderError> {
+    if raw.len() != 8 || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ProviderError::Malformed {
+            tr: tr.to_string(),
+            field: field.to_string(),
+            reason: format!("{raw:?} is not YYYYMMDD"),
+        });
+    }
+    Ok(raw.to_string())
+}
+
+/// Parses a non-negative decimal string onto `scale`.
+///
+/// More fraction digits than `scale` is an error, not a rounding: the frame
+/// declared its own precision in `ZDIV`, so a mismatch means the header and the
+/// body disagree.
+fn decimal(tr: &str, field: &str, raw: &str, scale: u8) -> Result<Fixed, ProviderError> {
+    let malformed = |reason: String| ProviderError::Malformed {
+        tr: tr.to_string(),
+        field: field.to_string(),
+        reason,
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(malformed("empty numeric field".to_string()));
+    }
+    if trimmed.starts_with('-') {
+        return Err(malformed(format!(
+            "{trimmed:?} is negative; a price or a traded size cannot be"
+        )));
+    }
+    let (integer, fraction) = match trimmed.split_once('.') {
+        Some((integer, fraction)) => (integer, fraction),
+        None => (trimmed, ""),
+    };
+    if integer.is_empty() || !integer.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(malformed(format!("{trimmed:?} is not a decimal number")));
+    }
+    if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(malformed(format!("{trimmed:?} is not a decimal number")));
+    }
+    if fraction.len() > usize::from(scale) {
+        return Err(malformed(format!(
+            "{trimmed:?} carries {} fraction digits, but the frame declares {scale}",
+            fraction.len()
+        )));
+    }
+    let padded = format!("{integer}{fraction:0<width$}", width = usize::from(scale));
+    let value: i64 = padded
+        .parse()
+        .map_err(|_| malformed(format!("{trimmed:?} does not fit an i64 at scale {scale}")))?;
+    Ok(Fixed::new(value, scale)?)
 }
 
 fn parse_quote(fields: &[&str], clock: SessionClock) -> Result<KisQuoteFrame, ProviderError> {

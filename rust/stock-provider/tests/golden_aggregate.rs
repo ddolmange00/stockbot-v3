@@ -15,11 +15,15 @@
 //! The four `review_*` cases at the end are the counterexamples from the
 //! adversarial review: each one used to pass with the wrong answer.
 
+use stock_data::calendar::session::SessionState;
+use stock_data::resample::{SessionContext, SessionPolicy};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
-use stock_provider::aggregate::{BarEvent, BarStatus, LiveBar, TickAggregator, Trade};
+use stock_provider::aggregate::{
+    BarEvent, BarStatus, LiveBar, SessionRules, TickAggregator, Trade,
+};
 use stock_provider::error::ProviderError;
 use stock_provider::kis::frame::{KRX_PRICE_SCALE, KisRecord, SessionClock, parse_frame};
 
@@ -35,12 +39,32 @@ fn won(raw: i64) -> Fixed {
     Fixed::new(raw, 0).expect("scale 0")
 }
 
+/// The whole fixture tape sits at 09:30 KST, inside KR continuous matching, so
+/// every test below runs under the strictest policy without special-casing.
+fn rules() -> SessionRules {
+    SessionRules {
+        policy: SessionPolicy::RegularOnly,
+        session: SessionContext {
+            market: MarketId::Kr,
+            is_trading_day: true,
+            early_close: false,
+        },
+    }
+}
+
 fn s1() -> TickAggregator {
-    TickAggregator::new(Timeframe::S1, GRACE_NS, FEED_SLA_NS, KRX_PRICE_SCALE).expect("S1")
+    TickAggregator::new(
+        Timeframe::S1,
+        GRACE_NS,
+        FEED_SLA_NS,
+        KRX_PRICE_SCALE,
+        rules(),
+    )
+    .expect("S1")
 }
 
 fn m1() -> TickAggregator {
-    TickAggregator::new(Timeframe::M1, GRACE_NS, 60 * NS, KRX_PRICE_SCALE).expect("M1")
+    TickAggregator::new(Timeframe::M1, GRACE_NS, 60 * NS, KRX_PRICE_SCALE, rules()).expect("M1")
 }
 
 /// The five fixture prints, lifted into aggregator input.
@@ -432,7 +456,7 @@ fn higher_timeframes_are_not_aggregated_here() {
     for tf in [Timeframe::M5, Timeframe::M15, Timeframe::H1, Timeframe::D1] {
         assert!(
             matches!(
-                TickAggregator::new(tf, GRACE_NS, FEED_SLA_NS, KRX_PRICE_SCALE),
+                TickAggregator::new(tf, GRACE_NS, FEED_SLA_NS, KRX_PRICE_SCALE, rules()),
                 Err(ProviderError::UnsupportedTimeframe(_))
             ),
             "{tf} must be refused; resample owns it"
@@ -443,14 +467,14 @@ fn higher_timeframes_are_not_aggregated_here() {
 #[test]
 fn a_negative_grace_or_non_positive_feed_sla_is_refused() {
     assert!(matches!(
-        TickAggregator::new(Timeframe::S1, -1, FEED_SLA_NS, KRX_PRICE_SCALE),
+        TickAggregator::new(Timeframe::S1, -1, FEED_SLA_NS, KRX_PRICE_SCALE, rules()),
         Err(ProviderError::NegativeWindow {
             what: "late_grace_ns",
             ..
         })
     ));
     assert!(matches!(
-        TickAggregator::new(Timeframe::S1, GRACE_NS, 0, KRX_PRICE_SCALE),
+        TickAggregator::new(Timeframe::S1, GRACE_NS, 0, KRX_PRICE_SCALE, rules()),
         Err(ProviderError::NegativeWindow { .. })
     ));
 }
@@ -553,7 +577,7 @@ fn review_delayed_delivery_does_not_forge_no_trade() {
 fn review_thirty_seconds_of_silence_makes_the_minute_missing() {
     // Heartbeat period 5s: a 30s silence is six periods of nothing.
     let mut aggregator =
-        TickAggregator::new(Timeframe::M1, GRACE_NS, 5 * NS, KRX_PRICE_SCALE).expect("M1");
+        TickAggregator::new(Timeframe::M1, GRACE_NS, 5 * NS, KRX_PRICE_SCALE, rules()).expect("M1");
     aggregator
         .start_session(
             InstrumentId::new("005930").expect("id"),
@@ -580,7 +604,7 @@ fn review_thirty_seconds_of_silence_makes_the_minute_missing() {
 #[test]
 fn review_a_traded_bar_that_overlapped_an_outage_is_flagged() {
     let mut aggregator =
-        TickAggregator::new(Timeframe::M1, GRACE_NS, 5 * NS, KRX_PRICE_SCALE).expect("M1");
+        TickAggregator::new(Timeframe::M1, GRACE_NS, 5 * NS, KRX_PRICE_SCALE, rules()).expect("M1");
     aggregator
         .push(&synthetic(70_000, 10, OPEN_NS), OPEN_NS)
         .expect("push");
@@ -632,6 +656,119 @@ fn review_a_rejected_frame_moves_no_clock() {
     assert_eq!(
         statuses(&events),
         vec![BarStatus::Traded, BarStatus::Missing, BarStatus::Missing]
+    );
+}
+
+/// GPT-AUTO-CHECK-0003 P0-3: coverage is not retroactive. A session declared
+/// at `t0` whose first signal only arrives at `t0 + 3s` has three unobserved
+/// seconds, and they are `MISSING` — not a quiet, live market.
+#[test]
+fn a_delayed_first_signal_leaves_the_opening_intervals_missing() {
+    let mut aggregator = s1();
+    aggregator
+        .start_session(
+            InstrumentId::new("005930").expect("id"),
+            MarketId::Kr,
+            OPEN_NS,
+        )
+        .expect("session opens");
+    // Nothing at all for three seconds, then a live feed.
+    for second in 3..=6 {
+        let at = OPEN_NS + second * NS;
+        aggregator.heartbeat(at, at).expect("heartbeat");
+    }
+    let events = aggregator.close_until(OPEN_NS + 6 * NS).expect("close");
+    assert_eq!(
+        statuses(&events),
+        vec![
+            BarStatus::Missing,
+            BarStatus::Missing,
+            BarStatus::Missing,
+            BarStatus::NoTrade,
+            BarStatus::NoTrade,
+            BarStatus::NoTrade
+        ],
+        "the three seconds before the first signal were never observed"
+    );
+    assert!(
+        finalized(&events[0]).coverage_gap(),
+        "and they are flagged as a coverage gap, not merely empty"
+    );
+    assert!(!finalized(&events[3]).coverage_gap());
+}
+
+/// A print in a session state the policy refuses never enters a bar.
+#[test]
+fn an_out_of_session_print_is_reported_and_never_aggregated() {
+    let mut aggregator = m1();
+    // 08:55 KST = KR opening auction; the aggregator runs RegularOnly.
+    let auction_ns = SESSION_MIDNIGHT_NS + (8 * 3600 + 55 * 60 + 10) * NS;
+    let events = aggregator
+        .push(&synthetic(70_000, 10, auction_ns), auction_ns)
+        .expect("push");
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        BarEvent::OutsideSession {
+            instrument_id,
+            tf,
+            occurred_at_ns,
+            state,
+            arrived_at_ns,
+        } => {
+            assert_eq!(instrument_id.as_str(), "005930");
+            assert_eq!(*tf, Timeframe::M1);
+            assert_eq!(*occurred_at_ns, auction_ns);
+            assert_eq!(*state, SessionState::OpenAuction);
+            assert_eq!(*arrived_at_ns, auction_ns);
+        }
+        other => panic!("expected OutsideSession, got {other:?}"),
+    }
+    assert_eq!(aggregator.excluded_by_policy(), 1);
+
+    // The regular session then aggregates normally, and the auction print is
+    // in no bar.
+    let regular = SESSION_MIDNIGHT_NS + (9 * 3600 + 1) * NS;
+    aggregator
+        .push(&synthetic(71_000, 4, regular), regular)
+        .expect("push");
+    let closed = aggregator
+        .close_until(SESSION_MIDNIGHT_NS + (9 * 3600 + 60) * NS)
+        .expect("close");
+    assert_eq!(closed.len(), 1);
+    let bar = finalized(&closed[0]);
+    assert_eq!(
+        bar.volume(),
+        Some(won(4)),
+        "only the regular print is in it"
+    );
+    assert_eq!(bar.open(), Some(won(71_000)));
+}
+
+/// An interval whose label falls outside the policy emits no bar at all, and
+/// is counted the way `stock_data::resample` counts an excluded source bar.
+#[test]
+fn out_of_session_intervals_emit_no_bar_and_are_counted() {
+    let mut aggregator = m1();
+    // First print at 15:19 (still continuous), then close past 15:25.
+    let last_regular = SESSION_MIDNIGHT_NS + (15 * 3600 + 19 * 60 + 30) * NS;
+    aggregator
+        .push(&synthetic(70_000, 10, last_regular), last_regular)
+        .expect("push");
+    let events = aggregator
+        .close_until(SESSION_MIDNIGHT_NS + (15 * 3600 + 25 * 60) * NS)
+        .expect("close");
+    // 15:19 is the only admitted minute; 15:20..15:24 are the closing auction.
+    assert_eq!(statuses(&events), vec![BarStatus::Traded]);
+    assert_eq!(
+        aggregator.excluded_by_policy(),
+        5,
+        "15:20, 15:21, 15:22, 15:23 and 15:24 are CLOSE_AUCTION under RegularOnly"
+    );
+    assert_eq!(
+        aggregator
+            .rules()
+            .session_state_at_ns(SESSION_MIDNIGHT_NS + (15 * 3600 + 22 * 60) * NS),
+        SessionState::CloseAuction
     );
 }
 

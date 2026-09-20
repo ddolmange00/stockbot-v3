@@ -1,10 +1,20 @@
 //! Official KIS realtime column **names**, in wire order.
 //!
-//! Source: `koreainvestment/open-trading-api`,
-//! `examples_user/domestic_stock/domestic_stock_functions_ws.py`
-//! (<https://github.com/koreainvestment/open-trading-api>), which lists the
-//! column order for each realtime TR, and the legacy receive sample that
-//! splits a frame on `|` and its payload on `^`.
+//! Verified 1:1 against `GPT-PROPOSAL-0002` §1·§2·§3·§4, which transcribes the
+//! Korea Investment official repository. Sources:
+//!
+//! * current column lists (H0STCNT0 / H0STASP0 / H0NXCNT0):
+//!   <https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/domestic_stock/domestic_stock_functions_ws.py>
+//! * H0STCNT0 Korean mapping + wire envelope:
+//!   <https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/ccnl_krx/chk_ccnl_krx.py>
+//! * H0STASP0 Korean mapping + wire envelope:
+//!   <https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/asking_price_krx/chk_asking_price_krx.py>
+//! * H0NXCNT0 (NXT):
+//!   <https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_stock/ccnl_nxt/ccnl_nxt.py>
+//! * HDFSCNT0 (overseas), current 25-field list:
+//!   <https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/overseas_stock/overseas_stock_functions_ws.py>
+//! * legacy dispatcher (envelope flag behaviour, legacy overseas 26-field list):
+//!   <https://github.com/koreainvestment/open-trading-api/blob/main/legacy/websocket/python/ws_domestic%2Boverseas_stock.py>
 //!
 //! Only **names and their order** are checked in here — no values, no fixture
 //! data. Every typed column index in [`crate::kis::frame`] is derived from
@@ -13,6 +23,15 @@
 //! field. `golden_frame.rs` then proves the arrays themselves match the wire
 //! with fixture evidence (ratio columns, `TRHT_YN`, `BSOP_DATE`, and a
 //! synthetic line whose price and best bid differ).
+//!
+//! # Four schemas, never one parser
+//!
+//! | TR | columns | note |
+//! |---|---|---|
+//! | `H0STCNT0` (KRX trade) | 46 | idx 21 = `CCLD_DVSN` |
+//! | `H0NXCNT0` (NXT trade) | 46 | same layout, idx 21 = **`CNTG_CLS_CODE`** — a different id with no published value table, so it is never aliased to the KRX enum |
+//! | `H0STASP0` (KRX book) | 59 | |
+//! | `HDFSCNT0` (overseas trade) | 25 | the legacy official sample lists **26** (an extra leading 실시간종목코드); that count is refused, not index-shifted |
 
 /// The 46 columns of `H0STCNT0` (KRX 체결), in wire order.
 pub const TRADE_FIELDS: [&str; 46] = [
@@ -126,6 +145,39 @@ pub const QUOTE_FIELDS: [&str; 59] = [
     "OVTM_TOTAL_BIDP_ICDC",
     "STCK_DEAL_CLS_CODE",
 ];
+
+/// The 46 columns of `H0NXCNT0` (NXT 체결), in wire order.
+///
+/// Positionally identical to [`TRADE_FIELDS`] except index 21, which KIS names
+/// `CNTG_CLS_CODE` rather than `CCLD_DVSN`. No exhaustive value table for it
+/// exists in the official repository, so [`crate::kis::frame::NxtTradeFrame`]
+/// keeps that column as a raw string and interprets nothing
+/// (GPT-PROPOSAL-0002 §3).
+pub const NXT_TRADE_FIELDS: [&str; 46] = {
+    let mut fields = TRADE_FIELDS;
+    fields[21] = "CNTG_CLS_CODE";
+    fields
+};
+
+/// The 25 columns of the current `HDFSCNT0` (해외주식 체결), in wire order.
+///
+/// `ZDIV` is the decimal-place count every price column on this feed is quoted
+/// with — the overseas feed does **not** share the KRX whole-won scale.
+pub const OVERSEAS_TRADE_FIELDS: [&str; 25] = [
+    "SYMB", "ZDIV", "TYMD", "XYMD", "XHMS", "KYMD", "KHMS", "OPEN", "HIGH", "LOW", "LAST", "SIGN",
+    "DIFF", "RATE", "PBID", "PASK", "VBID", "VASK", "EVOL", "TVOL", "TAMT", "BIVL", "ASVL", "STRN",
+    "MTYP",
+];
+
+/// Column count of the **legacy** official `HDFSCNT0` sample.
+///
+/// It carries an extra leading 실시간종목코드 before 종목코드, so every index
+/// shifts by one. A frame with this many columns is refused by schema id
+/// rather than parsed with the current layout (GPT-PROPOSAL-0002 §4).
+pub const OVERSEAS_TRADE_LEGACY_FIELD_COUNT: usize = 26;
+
+/// Schema id reported when a legacy 26-column overseas frame arrives.
+pub const OVERSEAS_TRADE_LEGACY_SCHEMA: &str = "HDFSCNT0-legacy-26";
 
 /// Byte-wise `&str` equality usable in a `const fn`.
 const fn str_eq(left: &str, right: &str) -> bool {

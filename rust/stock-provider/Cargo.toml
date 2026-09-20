@@ -11,6 +11,10 @@ path = "src/lib.rs"
 
 [dependencies]
 stock-domain = { path = "../stock-domain" }
+# Session policy/classification is the S8 B pure kernel's; this crate reuses
+# `resample::{SessionPolicy, SessionContext}` and `calendar::session_state_at`
+# rather than re-deciding what a trading session is (GPT-AUTO-CHECK-0003 P0-2).
+stock-data = { path = "../stock-data" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

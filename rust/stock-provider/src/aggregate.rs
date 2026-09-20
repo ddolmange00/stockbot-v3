@@ -32,11 +32,26 @@
 //! genuinely backwards receiver clock; it is **not** a close watermark, so a
 //! late frame is late, not an error.
 //!
+//! # The session policy is `stock-data`'s, not ours
+//!
+//! Which session states may enter a bar is
+//! [`stock_data::resample::SessionPolicy`], read against
+//! [`stock_data::resample::SessionContext`], and an instant is classified with
+//! [`stock_data::calendar::session::session_state_at`]. Nothing here re-decides
+//! what a trading session is — that is the S8 B pure kernel's judgement, and a
+//! second implementation is exactly the live/replay drift IN-0055 forbids. A
+//! print the policy refuses is reported as [`BarEvent::OutsideSession`] and
+//! never enters a bar; an interval the policy refuses emits no bar at all and
+//! is counted in [`TickAggregator::excluded_by_policy`], mirroring
+//! [`stock_data::resample::Resampled::excluded_by_policy`].
+//!
 //! Only `S1` and `M1` are aggregated here. Every higher timeframe has one
 //! source of truth — `stock-data::resample` — and is never produced twice.
 
 use std::collections::BTreeMap;
 
+use stock_data::calendar::session::{SessionState, local_minute, market_tz, session_state_at};
+use stock_data::resample::{SessionContext, SessionPolicy};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
@@ -127,6 +142,36 @@ impl TryFrom<&KisTradeFrame> for Trade {
             frame.trade_volume(),
             frame.pit().occurred_at_ns(),
         )
+    }
+}
+
+/// The session contract a live aggregator runs under.
+///
+/// A parameter record over the two `stock-data` types, so live aggregation and
+/// `stock_data::resample` can be handed the **same values** and cannot drift.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionRules {
+    /// Which session states may enter a bar.
+    pub policy: SessionPolicy,
+    /// Market and day verdict the policy is read against.
+    pub session: SessionContext,
+}
+
+impl SessionRules {
+    /// Session state at `ts_ns`, via `stock-data`'s own classifier.
+    pub fn session_state_at_ns(&self, ts_ns: i64) -> SessionState {
+        let tz = market_tz(self.session.market);
+        session_state_at(
+            self.session.market,
+            local_minute(ts_ns, tz),
+            self.session.is_trading_day,
+            self.session.early_close,
+        )
+    }
+
+    /// May a print (or a bar labelled) at `ts_ns` enter a bucket?
+    pub fn admits_ns(&self, ts_ns: i64) -> bool {
+        self.policy.admits(self.session_state_at_ns(ts_ns))
     }
 }
 
@@ -253,6 +298,21 @@ pub enum BarEvent {
     Finalized(Box<LiveBar>),
     /// A closed bar was corrected by a late tick inside the grace window.
     Revised(Box<LiveBar>),
+    /// A print landed in a session state the policy does not admit. It is
+    /// **not** in any bar; the caller decides whether the auction/after-hours
+    /// tape matters to it.
+    OutsideSession {
+        /// Instrument the print belongs to.
+        instrument_id: InstrumentId,
+        /// Timeframe this aggregator produces.
+        tf: Timeframe,
+        /// Event time of the refused print.
+        occurred_at_ns: i64,
+        /// Session state `stock-data` classified that instant as.
+        state: SessionState,
+        /// Instant the print reached the aggregator.
+        arrived_at_ns: i64,
+    },
     /// A tick arrived for a bar whose grace window had already expired. The
     /// bar is **not** rewritten; the caller decides whether to open a new data
     /// generation (`plan/impl/IMP-50-DATA.md` §9).
@@ -352,6 +412,12 @@ pub struct TickAggregator {
     feed_sla_ns: i64,
     /// Scale used for a `NO_TRADE` zero before anything has been observed.
     price_scale: u8,
+    /// Session contract, shared verbatim with `stock_data::resample`.
+    rules: SessionRules,
+    /// Instant the caller declared coverage to start at, if any.
+    session_start_ns: Option<i64>,
+    /// Prints and intervals the session policy refused.
+    excluded_by_policy: u64,
     /// Scale of the most recent observed print, if any.
     observed_scale: Option<u8>,
     instrument: Option<(InstrumentId, MarketId)>,
@@ -379,11 +445,15 @@ impl TickAggregator {
     ///   as a live feed — the heartbeat period. A larger gap is an outage.
     /// * `price_scale` is the venue scale used for a `NO_TRADE` zero before
     ///   any print has been observed (KRX won = 0).
+    /// * `rules` are the **same** `stock-data` session values a replay
+    ///   `ResampleSpec` would carry, so the two paths cannot disagree about
+    ///   what is in session.
     pub fn new(
         tf: Timeframe,
         late_grace_ns: i64,
         feed_sla_ns: i64,
         price_scale: u8,
+        rules: SessionRules,
     ) -> Result<TickAggregator, ProviderError> {
         let interval_ns = match tf {
             Timeframe::S1 => NS_PER_SEC,
@@ -411,6 +481,9 @@ impl TickAggregator {
             late_grace_ns,
             feed_sla_ns,
             price_scale,
+            rules,
+            session_start_ns: None,
+            excluded_by_policy: 0,
             observed_scale: None,
             instrument: None,
             current_start_ns: None,
@@ -433,6 +506,20 @@ impl TickAggregator {
         self.interval_ns
     }
 
+    /// The session contract in force.
+    pub const fn rules(&self) -> SessionRules {
+        self.rules
+    }
+
+    /// How many prints and intervals the session policy has refused.
+    ///
+    /// The live counterpart of
+    /// [`stock_data::resample::Resampled::excluded_by_policy`]: positive means
+    /// the policy cut tape, not that the feed was thin.
+    pub const fn excluded_by_policy(&self) -> u64 {
+        self.excluded_by_policy
+    }
+
     /// Opens the session frame at `session_start_ns`.
     ///
     /// Without it the aggregator emits nothing until the first print, so a
@@ -450,8 +537,15 @@ impl TickAggregator {
                 interval_start_ns: existing,
             });
         }
+        if market != self.rules.session.market {
+            return Err(ProviderError::InstrumentMismatch {
+                bound: self.rules.session.market.code().to_string(),
+                received: market.code().to_string(),
+            });
+        }
         self.bind(instrument_id, market)?;
         self.next_close_start_ns = Some(self.bucket_of(session_start_ns)?);
+        self.session_start_ns = Some(session_start_ns);
         Ok(())
     }
 
@@ -471,7 +565,21 @@ impl TickAggregator {
         // S2-④). `bind` is checked before `observe` for exactly that reason.
         self.bind(trade.instrument_id.clone(), trade.market)?;
         let bucket = self.bucket_of(trade.occurred_at_ns)?;
+        let state = self.rules.session_state_at_ns(trade.occurred_at_ns);
+        // An out-of-session frame still proves the transport is alive, so it
+        // advances liveness — it just never enters a bar.
         self.observe(trade.occurred_at_ns, now_ns)?;
+
+        if !self.rules.policy.admits(state) {
+            self.excluded_by_policy = self.excluded_by_policy.saturating_add(1);
+            return Ok(vec![BarEvent::OutsideSession {
+                instrument_id: trade.instrument_id.clone(),
+                tf: self.tf,
+                occurred_at_ns: trade.occurred_at_ns,
+                state,
+                arrived_at_ns: now_ns,
+            }]);
+        }
         self.observed_scale = Some(trade.price.scale());
 
         let mut events = Vec::new();
@@ -559,7 +667,22 @@ impl TickAggregator {
         self.ingest_watermark_ns = Some(now_ns);
 
         match self.last_event_ns {
-            None => self.last_event_ns = Some(event_ns),
+            None => {
+                // Coverage is not retroactive: nothing was observed between the
+                // declared start of the session (or, absent one, the start of
+                // the first bar) and the first signal, so that span is an
+                // outage rather than a quietly live market.
+                let anchor = match self.session_start_ns {
+                    Some(start) => Some(start),
+                    None => self.bucket_of(event_ns).ok(),
+                };
+                if let Some(anchor) = anchor
+                    && anchor < event_ns
+                {
+                    self.outages.push((anchor, event_ns));
+                }
+                self.last_event_ns = Some(event_ns);
+            }
             Some(previous) if event_ns > previous => {
                 let gap = event_ns
                     .checked_sub(previous)
@@ -630,6 +753,17 @@ impl TickAggregator {
             let end = start
                 .checked_add(self.interval_ns)
                 .ok_or(ProviderError::Overflow("close_through"))?;
+            // The bar is labelled by its interval start, so the policy is read
+            // at exactly the instant `resample` would read it for the same bar.
+            if !self.rules.admits_ns(start) {
+                self.excluded_by_policy = self.excluded_by_policy.saturating_add(1);
+                if self.current_start_ns == Some(start) {
+                    self.current_start_ns = None;
+                    self.current = None;
+                }
+                start = end;
+                continue;
+            }
             let accumulator = if self.current_start_ns == Some(start) {
                 self.current_start_ns = None;
                 self.current.take()
