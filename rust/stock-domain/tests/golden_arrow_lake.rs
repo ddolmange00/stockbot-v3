@@ -40,6 +40,7 @@ fn bars_schema_snapshot() {
             ("pit_available_at_ns".into(), DataType::Int64, false),
             ("quality".into(), DataType::Utf8, false),
             ("source_id".into(), DataType::Utf8, false),
+            ("revision".into(), DataType::UInt32, false),
         ]
     );
 }

@@ -58,6 +58,11 @@ pub fn bars_schema(tf: Timeframe) -> Schema {
         Field::new("pit_available_at_ns", DataType::Int64, false),
         Field::new("quality", DataType::Utf8, false),
         Field::new("source_id", DataType::Utf8, false),
+        // Bar identity = instrument/market/tf/interval/revision (IMP-50 §8): a late
+        // tick inside the grace window re-issues the same interval as revision+1;
+        // the same `ts_ns` can therefore carry more than one row and readers pick
+        // the highest revision. Never overwrite a row that a decision already read.
+        Field::new("revision", DataType::UInt32, false),
     ];
     let metadata = HashMap::from([("timeframe".to_string(), tf.code().to_string())]);
     Schema::new_with_metadata(fields, metadata)
