@@ -27,6 +27,12 @@
   세부 70단의 한국어 매매 논리·예시·전수 표·흐름도·근거 등급·구현 상태를 싣는다(수치 정본 = `STRATEGY.md`).
   파이프라인 도해 칸 → 단계 팝업(흐름도) → 흐름도 칸 → 세부 논리 2단 드릴다운이고, `#stage-<id>` 해시로 직접 열린다.
   코드 경로는 본문이 아니라 접힌 참조로만 둔다(대표님 2026-09-16: 화면 본문은 트레이더가 읽는 문장).
+- 데스크 v2(`ARCHITECTURE.md` §2-c, 1단계 = Command Center 정적 맵): 소스 `dashboard/v2/`(Svelte 5 + TypeScript +
+  deck.gl + Motion, pnpm) → `pnpm build` 가 **단일 HTML 번들** `templates/v2_desk.html` 을 쓴다(정적 파일 서버 없이
+  다른 템플릿과 같은 `HTMLResponse` 서빙). `/v2` = 셸(번들 부재 503 + 빌드 명령) · `/api/v2/map` = `market_map_reader.py`
+  (`market_map.v1`) — `kis_sector_master`+`kis_sector_names`+`kis_value_master`(KR 섹터·시총) + `us_universe_master`
+  (US 거래소 멤버십만)를 섹터→종목 2레벨로 투영, 마스터 mtime 변경 시만 재조립, 5분 캐시. 없는 축은 `null` +
+  `*_quality: MISSING`(US 섹터·시총은 DAT-18 T2 전까지 MISSING). 실시간·Parquet·예측 밴드는 2단계 이후(PLAN S6).
 - 포트폴리오·성과: `portfolio_reader.py`·`shadow_perf_reader.py`·`shadow_reader.py`·`position_narrative_reader.py`·`regime_plan_reader.py`.
 - 측정·판정: `cohort_reader.py`·`improvement_reader.py`·`observation_reader.py`·`eod_review_reader.py`·`direction_grade_reader.py`·`candidate_grade_forward_reader.py`·`core_screen_reader.py`.
 - 리서치·표시 보조: `broker_report_reader.py`·`stock_chart_reader.py`·`universe_reader.py`·`ticker_names.py`·`thesis_prefill.py`.

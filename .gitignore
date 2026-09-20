@@ -11,6 +11,10 @@ build/
 .venv/
 venv/
 
+# 데스크 v2 프런트(stockbot/surface/dashboard/v2) — 산출물은 templates/v2_desk.html 로 커밋, 소스 의존성·픽스처는 제외
+stockbot/surface/dashboard/v2/node_modules/
+stockbot/surface/dashboard/v2/fixtures/
+
 # Env files — examples are committed, actuals are not
 env/*.env
 env/*.env.*

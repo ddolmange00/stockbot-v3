@@ -207,6 +207,7 @@ from stockbot.surface.dashboard.core_screen_reader import CoreScreenReader
 from stockbot.surface.dashboard.direction_grade_reader import DirectionGradeReader
 from stockbot.surface.dashboard.eod_review_reader import EodReviewReader
 from stockbot.surface.dashboard.improvement_reader import ImprovementReader
+from stockbot.surface.dashboard.market_map_reader import MarketMapReader
 from stockbot.surface.dashboard.observation_reader import ObservationReader
 from stockbot.surface.dashboard.ops_reader import OpsReader
 from stockbot.surface.dashboard.plan_reader import PlanReader
@@ -281,6 +282,9 @@ _ATLAS_TEMPLATE = Path(__file__).parent / "templates" / "atlas.html"
 # 계획 페이지(대표님 2026-09-15) — 큰 계획→세부→완성 목표→현재 위치. 내용 SSOT 는 PLAN.md·
 # aibrain/state/STATUS.md·CHANGELOG.md 세 파일이고 화면은 /api/plan(plan_reader) 만 읽는다.
 _PLAN_TEMPLATE = Path(__file__).parent / "templates" / "stockbotplan.html"
+# 데스크 v2(ARCHITECTURE §2-c) — Svelte+deck.gl 단일 HTML 번들. 소스 = dashboard/v2/, 빌드 산출물이
+# 이 파일이다(`pnpm build`). 다른 템플릿과 같은 방식(정적 파일 서버 없이 HTMLResponse)으로 서빙한다.
+_V2_TEMPLATE = Path(__file__).parent / "templates" / "v2_desk.html"
 # 수동 보유 판정이 쓰는 로컬 시세의 신선도 경계(초). 소스가 일봉/분석 스냅샷이라 장중 15분을 넘으면
 # "지금 값"으로 볼 수 없다 — 임계를 넘겨도 값을 숨기지 않고 stale 사실과 나이를 함께 반환한다.
 MANUAL_PRICE_STALE_AFTER_SECONDS = 900
@@ -968,6 +972,8 @@ def create_app(
     shadow = ShadowReader(log_dir, verdict_dir)
     # 전 종목 검색(스캔 후보 아님) — kis_sector_master.json 캐시 직독(keyless).
     universe = UniverseReader(state_dir)
+    # 데스크 v2 시장 맵 — 같은 마스터 캐시(+밸류 마스터·US 유니버스)를 섹터→종목으로 투영(keyless).
+    market_map = MarketMapReader(state_dir)
     # 코드→한글명 resolver(RD-8.9: 소스 = universe 와 **같은** KIS 종목 마스터 · 네트워크 0 · 시크릿 0).
     # stockbot/surface/shadow_perf/observation 이 공유한다 — 오픈 포지션·후보·시나리오·청산 피드가 6자리 코드
     # 대신 한글명으로 표시된다. 디스크 캐시는 마스터에 없는 코드(상폐 등)의 이름 영속층으로 유지.
@@ -1239,6 +1245,31 @@ def create_app(
     def plan_status() -> JSONResponse:
         """`plan.v1` — PLAN.md §0/§1/§2~§7 · STATUS 커서 · CHANGELOG 최근 절 · 지도 목차 직독."""
         return JSONResponse(plan.report())
+
+    @app.get("/v2", response_class=HTMLResponse)
+    def v2_page() -> HTMLResponse:
+        """데스크 v2 — Command Center 시장 맵(섹터→종목, 시총 LOD, 사이드 패널). 셸만 서빙한다.
+
+        번들이 없으면 503 + 빌드 명령으로 정직하게 알린다(빈 화면으로 숨기지 않는다).
+        """
+        try:
+            html = _V2_TEMPLATE.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:  # 부재·권한·반쯤 깨진 산출물 전부 사유와 함께
+            return HTMLResponse(
+                f"데스크 v2 번들을 읽지 못했습니다: {_V2_TEMPLATE} ({exc.__class__.__name__}: {exc})\n"
+                "빌드: cd stockbot/surface/dashboard/v2 && pnpm build\n"
+                "데이터 API 는 /api/v2/map 에서 그대로 동작합니다.",
+                status_code=503,
+            )
+        return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate"})
+
+    @app.get("/api/v2/map")
+    def v2_market_map() -> JSONResponse:
+        """`market_map.v1` — 전 상장 종목(KR 분류·시총 + US 멤버십)을 섹터→종목으로 투영. 판독 전용.
+
+        마스터 캐시 mtime 이 바뀔 때만 재조립하므로 응답을 5분 캐시해도 화면이 낡지 않는다.
+        """
+        return JSONResponse(market_map.report(), headers={"Cache-Control": "max-age=300"})
 
     @app.get("/api/desk/methodology")
     def desk_methodology() -> JSONResponse:
