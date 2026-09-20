@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["stock-domain", "stock-data", "stock-py"]
+members = ["stock-domain", "stock-py"]
 
 [workspace.package]
 edition = "2024"
@@ -28,10 +28,3 @@ hex = "0.4"
 toml = "=1.1.6"
 # stock-py binding (verified build = 0.27.2).
 pyo3 = { version = "0.27", features = ["abi3-py312"] }
-# Calendar/session kernel (S8 B): `chrono` supplies the proleptic Gregorian
-# date math and `chrono-tz` the IANA zone data, so KST/ET wall-clock boundaries
-# resolve their UTC offset per date exactly as Python `zoneinfo` does.
-# `clock` is deliberately OFF: without it `Utc::now()`/`Local` do not exist, so the
-# pure kernel cannot read a wall clock even by accident (IMP-CODE-RULES §12).
-chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }
-chrono-tz = "0.10.4"
