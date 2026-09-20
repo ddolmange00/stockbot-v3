@@ -84,6 +84,7 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _ID_TOKEN_RE = re.compile(
     r"(?P<range>(?P<rprefix>[A-Z]{2,}|S\d+)-(?P<rstart>\d+)~(?P<rend>\d+))"
     r"|(?P<letters>(?P<lprefix>S\d+)-(?P<lfirst>[A-Za-z])(?P<lrest>(?:·[A-Za-z])+))"
+    r"|(?P<numlist>(?P<nprefix>[A-Z]{2,})-(?P<nfirst>\d+)(?P<nrest>(?:·\d+)+))"
     r"|(?P<single>(?:[A-Z]{2,})-\d+[a-z]?|S\d+-[A-Za-z])"
     r"|(?P<slice>S\d+)(?![\w\-])"
 )
@@ -92,7 +93,7 @@ _ID_TOKEN_RE = re.compile(
 def expand_related_ids(cell: str) -> list[str]:
     """PLAN §0 `관련 ID` 칸 문자열을 개별 ID 목록으로 전개한다(중복 제거·등장 순서 유지).
 
-    `STR-3~18` → STR-3 … STR-18 · `S3-a·b·c·d` → S3-a·S3-b·S3-c·S3-d · `S4` → S4.
+    `STR-3~18` → STR-3 … STR-18 · `S3-a·b·c·d` → S3-a·S3-b·S3-c·S3-d · `DAT-6·7·9` → DAT-6·DAT-7·DAT-9 · `S4` → S4.
     ID 표기가 하나도 없으면 빈 목록을 돌려준다(호출자가 errors 에 싣는다).
     """
     out: list[str] = []
@@ -111,6 +112,12 @@ def expand_related_ids(cell: str) -> list[str]:
             prefix = m.group("lprefix")
             push(f"{prefix}-{m.group('lfirst')}")
             for suffix in m.group("lrest").split("·"):
+                if suffix:
+                    push(f"{prefix}-{suffix}")
+        elif m.group("numlist"):
+            prefix = m.group("nprefix")
+            push(f"{prefix}-{m.group('nfirst')}")
+            for suffix in m.group("nrest").split("·"):
                 if suffix:
                     push(f"{prefix}-{suffix}")
         elif m.group("single"):
@@ -139,8 +146,16 @@ def _status_from_note(note: str) -> str:
     return "open"
 
 
-def parse_plan(text: str) -> dict[str, Any]:
-    """PLAN.md 전문 → `{"big_picture": [...], "slices": [...], "open_items": {...}, "errors": [...]}`.
+PLAN_TOPICS_REL = "plan"
+#: 루트 `PLAN.md` 는 색인·큰 그림·사다리·슬라이스, 세부 열린 항목은 `plan/<주제>.md`(설계 원문 보존, 대표님 2026-09-20).
+#: 주제 문서는 §0/§1 표 없이 `## N. TOKEN` 절 + 체크박스만 가지므로 `require_tables=False` 로 읽는다.
+
+
+def parse_plan(text: str, *, require_tables: bool = True) -> dict[str, Any]:
+    """PLAN.md(또는 `plan/*.md` 주제 문서) 전문 → `{"big_picture": [...], "slices": [...], "open_items": {...}, "errors": [...]}`.
+
+    ``require_tables=False`` = 주제 문서: §0 큰 그림·§1 슬라이스 표가 없어도 오류가 아니고 체크박스 0건도
+    호출자가 병합 뒤 판정한다.
 
     `big_picture` 항목의 `related_ids` 는 전개된 ID 목록이고, 항목 해소(제목·상태)는
     :func:`PlanReader._resolve` 가 슬라이스·열린 항목·CHANGELOG 를 대조해 채운다.
@@ -234,12 +249,13 @@ def parse_plan(text: str) -> dict[str, Any]:
         if sub and section_token in _SECTION_ORDER and open_items.get(section_token):
             open_items[section_token][-1]["substeps"].append(sub.group("text"))
 
-    if not big_picture:
-        errors.append("PLAN §0 큰 그림 표를 찾지 못함(`| BP-n |` 행 0건)")
-    if not slices:
-        errors.append("PLAN §1 슬라이스 표를 찾지 못함")
-    if not any(open_items.values()):
-        errors.append("PLAN §2~§7 체크박스 항목 0건")
+    if require_tables:
+        if not big_picture:
+            errors.append("PLAN §0 큰 그림 표를 찾지 못함(`| BP-n |` 행 0건)")
+        if not slices:
+            errors.append("PLAN §1 슬라이스 표를 찾지 못함")
+        if not any(open_items.values()):
+            errors.append("PLAN §2~§7 체크박스 항목 0건")
 
     ordered = {token: open_items[token] for token in _SECTION_ORDER if token in open_items}
     ordered.update({k: v for k, v in open_items.items() if k not in ordered})
@@ -249,6 +265,35 @@ def parse_plan(text: str) -> dict[str, Any]:
         "open_items": ordered,
         "errors": errors,
     }
+
+
+def merge_plan_topics(plan: dict[str, Any], topics: list[tuple[str, str]]) -> dict[str, Any]:
+    """루트 PLAN 판독 결과에 `plan/*.md` 주제 문서의 체크박스 항목을 절(STR/DAT/…)별로 이어 붙인다.
+
+    ``topics`` = ``[(상대경로, 본문), ...]``(경로순). 같은 ID 가 두 문서에 있으면 오류로 싣는다(조용히 덮어쓰지 않는다).
+    루트 + 주제 문서를 합쳐도 체크박스가 0건이면 그때 오류다.
+    """
+    merged: dict[str, list[dict[str, Any]]] = {k: list(v) for k, v in plan["open_items"].items()}
+    # 루트 단독 판독의 "체크박스 0건" 은 주제 문서를 합친 뒤에만 판정한다(아래에서 다시 검사).
+    errors = [e for e in plan["errors"] if e != "PLAN §2~§7 체크박스 항목 0건"]
+    seen: dict[str, str] = {
+        row["id"]: PLAN_REL for rows in merged.values() for row in rows
+    }
+    for rel, text in topics:
+        parsed = parse_plan(text, require_tables=False)
+        errors.extend(f"{rel}: {err}" for err in parsed["errors"])
+        for token, rows in parsed["open_items"].items():
+            for row in rows:
+                if row["id"] in seen:
+                    errors.append(f"{rel}: {row['id']} 가 {seen[row['id']]} 에도 있음(중복 ID)")
+                    continue
+                seen[row["id"]] = rel
+                merged.setdefault(token, []).append({**row, "source": rel})
+    if not any(merged.values()):
+        errors.append("PLAN §2~§7 + plan/*.md 체크박스 항목 0건")
+    ordered = {token: merged[token] for token in _SECTION_ORDER if token in merged}
+    ordered.update({k: v for k, v in merged.items() if k not in ordered})
+    return {**plan, "open_items": ordered, "errors": errors}
 
 
 def parse_status_cursor(text: str) -> dict[str, Any]:
@@ -458,9 +503,16 @@ class PlanReader:
             self._atlas,
         )
 
+    def _topic_paths(self) -> list[Path]:
+        """`plan/*.md` 를 경로순으로. 디렉터리가 없으면 빈 목록(주제 문서는 선택)."""
+        topics = self._root / PLAN_TOPICS_REL
+        if not topics.is_dir():
+            return []
+        return sorted(path for path in topics.glob("*.md") if path.is_file())
+
     def _fingerprint(self) -> tuple[tuple[str, int, float], ...]:
         out: list[tuple[str, int, float]] = []
-        for path in self._sources():
+        for path in (*self._sources(), *self._topic_paths()):
             try:
                 st = path.stat()
             except OSError:
@@ -478,6 +530,13 @@ class PlanReader:
             parse_plan(plan_text) if plan_text is not None
             else {"big_picture": [], "slices": [], "open_items": {}, "errors": []}
         )
+        topics: list[tuple[str, str]] = []
+        for path in self._topic_paths():
+            rel = path.relative_to(self._root).as_posix()
+            text = _read_text(path, rel, errors)
+            if text is not None:
+                topics.append((rel, text))
+        plan = merge_plan_topics(plan, topics)
         errors.extend(plan["errors"])
 
         status_text = _read_text(status_path, STATUS_REL, errors)

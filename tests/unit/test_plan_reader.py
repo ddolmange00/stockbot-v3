@@ -127,6 +127,7 @@ class TestIdRangeExpansion:
     """관련 ID 칸의 축약 표기를 개별 항목으로 전개한다 — 전개 실패는 진행률 분모를 조용히 줄인다."""
 
     @pytest.mark.parametrize(("cell", "expected"), [
+        ("DAT-6·7·9", ["DAT-6", "DAT-7", "DAT-9"]),
         ("STR-3~6", ["STR-3", "STR-4", "STR-5", "STR-6"]),
         ("DAT-0~2", ["DAT-0", "DAT-1", "DAT-2"]),
         ("S3-a·b·c·d", ["S3-a", "S3-b", "S3-c", "S3-d"]),
@@ -326,3 +327,46 @@ class TestRealRepositoryDocuments:
         계획을 조용히 빼먹는 경로다.
         """
         assert doc["errors"] == [], doc["errors"]
+
+
+class TestPlanTopics:
+    """`plan/<주제>.md` 병합 — 세부 열린 항목이 주제 문서에 있어도 계획 페이지가 같은 계층으로 읽는다."""
+
+    def test_topic_items_merge_and_resolve_big_picture(self, plan_root: Path) -> None:
+        from stockbot.surface.dashboard.plan_reader import merge_plan_topics, parse_plan
+
+        topic = "\n".join([
+            "# plan/STR",
+            "",
+            "## 2. STR — 배선",
+            "",
+            "- [ ] STR-90 `[100·C]` 주제 문서 항목",
+            "  - 40 D: 단계 세부",
+            "",
+        ])
+        plan = parse_plan((plan_root / "PLAN.md").read_text(encoding="utf-8"))
+        merged = merge_plan_topics(plan, [("plan/STR.md", topic)])
+        rows = {row["id"]: row for row in merged["open_items"]["STR"]}
+        assert "STR-90" in rows
+        assert rows["STR-90"]["source"] == "plan/STR.md"
+        assert rows["STR-90"]["substeps"] == ["40 D: 단계 세부"]
+        assert not [e for e in merged["errors"] if "체크박스 항목 0건" in e]
+
+    def test_duplicate_id_across_documents_is_an_error(self, plan_root: Path) -> None:
+        from stockbot.surface.dashboard.plan_reader import merge_plan_topics, parse_plan
+
+        plan = parse_plan((plan_root / "PLAN.md").read_text(encoding="utf-8"))
+        first_id = next(iter(plan["open_items"].values()))[0]["id"]
+        dup = "\n".join(["## 2. STR — x", "", f"- [ ] {first_id} 중복", ""])
+        merged = merge_plan_topics(plan, [("plan/DUP.md", dup)])
+        assert any("중복 ID" in e for e in merged["errors"])
+
+    def test_reader_reads_topic_directory(self, plan_root: Path) -> None:
+        (plan_root / "plan").mkdir()
+        (plan_root / "plan" / "DAT.md").write_text(
+            "\n".join(["## 3. DAT — 데이터", "", "- [ ] DAT-77 `[R]` 주제 문서 데이터 항목", ""]),
+            encoding="utf-8",
+        )
+        doc = PlanReader(plan_root, atlas_template=plan_root / "atlas.html").report()
+        ids = {row["id"] for rows in doc["open_items"].values() for row in rows}
+        assert "DAT-77" in ids

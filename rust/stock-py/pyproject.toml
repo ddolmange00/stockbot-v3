@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.15,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "stockcore"
+description = "PyO3 binding for the Rust stock-domain canonical trading semantics (STOCKBOT V3 S8 A)"
+requires-python = ">=3.12"
+dynamic = ["version"]
+classifiers = [
+  "Private :: Do Not Upload",
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: 3.12",
+]
+
+[tool.maturin]
+module-name = "stockcore"
+features = ["pyo3/extension-module"]

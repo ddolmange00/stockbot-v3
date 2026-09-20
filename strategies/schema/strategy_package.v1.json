@@ -1,0 +1,338 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stockbot.local/schema/strategy_package.v1.json",
+  "title": "strategy_package.v1",
+  "description": "strategies/packages/<STRATEGY_ID>/<VERSION>/strategy.toml 최상위 10절 구조 (STRATEGY.md §3-5 · ARCHITECTURE.md §5 · aibrain/intake/IN-0011.md §5). 이 스키마는 ① Authoring Weapon Spec 원본을 검증하며 정규화 IR·spkg.pb 는 S8 C 컴파일러 산출물이다. 값 어휘는 $defs 한 곳에만 두고 semantic_abi.v1.json 과 conformance 가 대조한다(중복 정의 금지).",
+  "type": "object",
+  "required": [
+    "identity",
+    "data_contract",
+    "discovery",
+    "scenario",
+    "entry",
+    "capital_policy",
+    "position_policy",
+    "exit_policy",
+    "execution_requirements",
+    "validation_contract"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "identity": { "$ref": "#/$defs/identity" },
+    "data_contract": { "$ref": "#/$defs/data_contract" },
+    "discovery": { "$ref": "#/$defs/discovery" },
+    "scenario": { "$ref": "#/$defs/scenario" },
+    "entry": { "$ref": "#/$defs/entry" },
+    "capital_policy": { "$ref": "#/$defs/capital_policy" },
+    "position_policy": { "$ref": "#/$defs/open_policy_section" },
+    "exit_policy": { "$ref": "#/$defs/open_policy_section" },
+    "execution_requirements": { "$ref": "#/$defs/open_policy_section" },
+    "validation_contract": { "$ref": "#/$defs/open_policy_section" }
+  },
+  "$defs": {
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "policy_ref": {
+      "description": "typed policy 라이브러리 참조. 금액·수량 같은 인스턴스 값을 여기 적지 않는다.",
+      "type": "string",
+      "minLength": 1
+    },
+    "family": {
+      "$comment": "값 SSOT = semantic_abi.v1.json family.enum (STRATEGY.md §3-5)",
+      "type": "string",
+      "enum": [
+        "F01_TREND_CONTINUATION",
+        "F02_BREAKOUT_CONTINUATION",
+        "F03_BREAKOUT_FAILURE",
+        "F04_PULLBACK_CONTINUATION",
+        "F05_STRUCTURAL_BREAKDOWN",
+        "F06_REVERSAL",
+        "F07_RANGE_STATE",
+        "F08_RECLAIM_RECOVERY",
+        "UNRESOLVED"
+      ]
+    },
+    "timeframe": {
+      "$comment": "값 SSOT = semantic_abi.v1.json timeframe.enum (STRATEGY.md §3-5, 4시간봉 폐기)",
+      "type": "string",
+      "enum": ["S1", "M1", "M5", "M15", "M30", "H1", "D1", "W1"]
+    },
+    "data_authority": {
+      "$comment": "값 SSOT = semantic_abi.v1.json data_authority.enum (STRATEGY.md §9)",
+      "type": "string",
+      "enum": ["REQUIRED", "CONFIRMATORY", "RISK_ONLY", "CONTEXT_ONLY", "OFF"]
+    },
+    "data_trigger": {
+      "$comment": "값 SSOT = semantic_abi.v1.json data_trigger.enum (STRATEGY.md §9)",
+      "type": "string",
+      "enum": ["SCHEDULED", "EVENT"]
+    },
+    "discovery_axis": {
+      "$comment": "값 SSOT = semantic_abi.v1.json discovery_axis.enum (STRATEGY.md §3-5)",
+      "type": "string",
+      "enum": ["STRUCTURAL", "QUALITY", "ANOMALY"]
+    },
+    "horizon": {
+      "$comment": "값 SSOT = semantic_abi.v1.json scenario.envelope.horizon_values",
+      "type": "string",
+      "enum": ["INTRADAY", "DAYS", "WEEKS", "MONTHS"]
+    },
+    "invalidation_kind": {
+      "$comment": "값 SSOT = semantic_abi.v1.json scenario.envelope.invalidation_kind_values",
+      "type": "string",
+      "enum": ["PRICE_STOP", "THESIS", "CAPITAL_PLAN", "DATA_VALIDITY"]
+    },
+    "identity": {
+      "description": "STRATEGY.md §3-5 식별·버전. 버전 없는 패키지는 컴파일 거부.",
+      "type": "object",
+      "required": ["strategy_id", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "strategy_id": { "$ref": "#/$defs/non_empty_string" },
+        "version": { "$ref": "#/$defs/non_empty_string" }
+      }
+    },
+    "data_contract": {
+      "description": "Capability Manifest (STRATEGY.md §3-5). provider 를 직접 import 하지 않고 능력으로 요구하며, REQUIRED 입력은 unknown_policy 미선언 시 컴파일 거부.",
+      "type": "object",
+      "required": ["required", "unknown_policy"],
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/capability_requirement" }
+        },
+        "optional": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/capability_requirement" }
+        },
+        "forbidden": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/non_empty_string" }
+        },
+        "unknown_policy": {
+          "description": "REQUIRED 결손 시 행동과 optional 결손 시 행동. 선언된 행동 밖 동작 금지.",
+          "type": "object",
+          "required": ["on_required_missing"],
+          "additionalProperties": false,
+          "properties": {
+            "on_required_missing": { "$ref": "#/$defs/non_empty_string" },
+            "on_optional_missing": { "$ref": "#/$defs/non_empty_string" }
+          }
+        }
+      }
+    },
+    "capability_requirement": {
+      "description": "capability id + TF·준비 기간·허용 지연·판단 권한 (STRATEGY.md §3-5 · §9)",
+      "type": "object",
+      "required": ["capability"],
+      "additionalProperties": false,
+      "properties": {
+        "capability": { "$ref": "#/$defs/non_empty_string" },
+        "timeframe": { "$ref": "#/$defs/timeframe" },
+        "warmup_bars": { "type": "integer", "minimum": 0 },
+        "max_staleness_ms": { "type": "integer", "minimum": 0 },
+        "authority": { "$ref": "#/$defs/data_authority" },
+        "trigger": { "$ref": "#/$defs/data_trigger" }
+      }
+    },
+    "discovery": {
+      "description": "탐색 규칙 — 어떤 구조x사건 조합에서 후보를 만드나 (STRATEGY.md §3-5). discovery_axis 는 family 와 다른 필드이며 QUALITY 는 Family enum 에 없다.",
+      "type": "object",
+      "required": ["discovery_axis", "primary_tf"],
+      "additionalProperties": false,
+      "properties": {
+        "discovery_axis": { "$ref": "#/$defs/discovery_axis" },
+        "primary_tf": { "$ref": "#/$defs/timeframe" },
+        "context_tf": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/timeframe" }
+        },
+        "trigger_tf": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/timeframe" }
+        }
+      }
+    },
+    "scenario": {
+      "description": "시나리오 생성 (STRATEGY.md §3-5 · §4). horizon 없음·invalidation 없음·policy_version 없음은 컴파일 거부. 좌표 6축(entry · stop · target · invalidation · wait 라벨 · expiry)은 전부 진입 전에 정해질 수 있어야 큐에 적재된다.",
+      "type": "object",
+      "required": ["horizon", "coordinates", "invalidation", "policy_version"],
+      "additionalProperties": false,
+      "properties": {
+        "horizon": { "$ref": "#/$defs/horizon" },
+        "coordinates": { "$ref": "#/$defs/scenario_coordinates" },
+        "entry_opportunities": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/non_empty_string" }
+        },
+        "invalidation": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/invalidation" }
+        },
+        "policy_refs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/policy_ref" }
+        },
+        "policy_version": { "$ref": "#/$defs/non_empty_string" }
+      }
+    },
+    "scenario_coordinates": {
+      "description": "좌표 도출 규칙 (STRATEGY.md §4). 패키지는 '어느 구조에서 좌표를 뽑는가'를 선언하고 구체 가격은 runtime ScenarioCoordinates 가 갖는다 — 셋업이 stop 을 소유한다(ORB=orb_low · 눌림=support_zone_lo · 돌파=base_low). stop 은 null 일 수 있고(trail_mode·ACCUMULATE) 그때는 invalidation 에 PRICE_STOP 아닌 종류가 >=1 있어야 한다. target 도 null 허용(trail_mode).",
+      "type": "object",
+      "required": ["entry", "stop", "target", "wait_label", "expiry"],
+      "additionalProperties": false,
+      "properties": {
+        "entry": { "$ref": "#/$defs/non_empty_string" },
+        "stop": {
+          "oneOf": [{ "$ref": "#/$defs/non_empty_string" }, { "type": "null" }]
+        },
+        "target": {
+          "oneOf": [{ "$ref": "#/$defs/non_empty_string" }, { "type": "null" }]
+        },
+        "wait_label": { "$ref": "#/$defs/non_empty_string" },
+        "expiry": { "$ref": "#/$defs/non_empty_string" }
+      }
+    },
+    "invalidation": {
+      "type": "object",
+      "required": ["kind", "spec"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "$ref": "#/$defs/invalidation_kind" },
+        "spec": { "$ref": "#/$defs/non_empty_string" }
+      }
+    },
+    "entry": {
+      "description": "진입 정책 — Weapon 은 guard 만 소유하고 상태 전이는 Runtime 의 공통 Entry FSM (STRATEGY.md §3-5).",
+      "type": "object",
+      "required": ["can_arm", "can_trigger"],
+      "additionalProperties": false,
+      "properties": {
+        "can_arm": { "$ref": "#/$defs/non_empty_string" },
+        "can_trigger": { "$ref": "#/$defs/non_empty_string" },
+        "invalidate": { "$ref": "#/$defs/non_empty_string" },
+        "trigger_tf": { "$ref": "#/$defs/timeframe" },
+        "eligible_families": {
+          "description": "선언 시 Entry 직전 현재 Primary Family 가 이 집합에 있어야 한다. 미선언이면 Family 게이트 없음. UNRESOLVED 는 명시 포함할 때만 허용.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/family" }
+        }
+      }
+    },
+    "capital_policy": {
+      "description": "자본 정책 선언 (STRATEGY.md §3-5 · aibrain/intake/IN-0012.md P0-3). 패키지는 '어떻게 크기를 정하는가'만 참조로 선언한다 — 구체 손실액·수량·금액은 진입가·무효화 기하·계좌 상태에 따라 인스턴스마다 달라지므로 runtime CapitalRequest 의 몫이고 여기 적으면 안 된다.",
+      "type": "object",
+      "oneOf": [
+        {
+          "title": "RISK_BASED",
+          "type": "object",
+          "required": ["kind", "risk_budget_policy_ref", "loss_definition_ref"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "RISK_BASED" },
+            "risk_budget_policy_ref": { "$ref": "#/$defs/policy_ref" },
+            "tranche_policy_ref": { "$ref": "#/$defs/policy_ref" },
+            "loss_definition_ref": { "$ref": "#/$defs/policy_ref" }
+          }
+        },
+        {
+          "title": "TARGET_WEIGHT",
+          "type": "object",
+          "required": ["kind", "target_weight_bps"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "TARGET_WEIGHT" },
+            "target_weight_bps": { "type": "integer", "minimum": 0, "maximum": 10000 },
+            "accumulation_plan_ref": { "$ref": "#/$defs/policy_ref" }
+          }
+        },
+        {
+          "title": "FIXED_NOTIONAL",
+          "type": "object",
+          "required": ["kind", "notional_policy_ref"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "FIXED_NOTIONAL" },
+            "notional_policy_ref": { "$ref": "#/$defs/policy_ref" }
+          }
+        }
+      ]
+    },
+    "open_policy_section": {
+      "description": "position_policy · exit_policy · execution_requirements · validation_contract. 모듈 버전을 고정한 완성 패키지로만 실행·검증한다 (STRATEGY.md §3-5). 세부 키는 아직 정본이 확정하지 않아 열려 있다.",
+      "x-open-until": "S8 C",
+      "type": "object",
+      "required": ["version"],
+      "minProperties": 2,
+      "additionalProperties": true,
+      "properties": {
+        "version": { "$ref": "#/$defs/non_empty_string" }
+      }
+    },
+    "manifest": {
+      "description": "manifest.json (ARCHITECTURE.md §5 · aibrain/intake/IN-0011.md §5). created_at 은 Rust PackageManifest 와 1:1 로 맞춰 created_at_ns(Int64 epoch ns) 로 고정한다.",
+      "type": "object",
+      "required": [
+        "package_id",
+        "strategy_id",
+        "version",
+        "compiler_version",
+        "source_hash",
+        "config_hash",
+        "feature_revision",
+        "engine_compatibility",
+        "created_at_ns"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "package_id": { "$ref": "#/$defs/non_empty_string" },
+        "strategy_id": { "$ref": "#/$defs/non_empty_string" },
+        "version": { "$ref": "#/$defs/non_empty_string" },
+        "compiler_version": { "$ref": "#/$defs/non_empty_string" },
+        "source_hash": { "$ref": "#/$defs/sha256_hex" },
+        "config_hash": { "$ref": "#/$defs/sha256_hex" },
+        "feature_revision": { "$ref": "#/$defs/non_empty_string" },
+        "engine_compatibility": { "$ref": "#/$defs/non_empty_string" },
+        "created_at_ns": { "type": "integer" }
+      }
+    },
+    "sha256_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "position_pin": {
+      "description": "포지션 개시 시 고정 (STRATEGY.md §3-5 · ARCHITECTURE.md §5). explicit migration event 없이 mutation 금지.",
+      "type": "object",
+      "required": [
+        "strategy_package_id",
+        "package_hash",
+        "package_version",
+        "scenario_id",
+        "scenario_revision",
+        "position_policy_version",
+        "entry_decision_id",
+        "management_owner_strategy"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "strategy_package_id": { "$ref": "#/$defs/non_empty_string" },
+        "package_hash": { "$ref": "#/$defs/sha256_hex" },
+        "package_version": { "$ref": "#/$defs/non_empty_string" },
+        "scenario_id": { "$ref": "#/$defs/non_empty_string" },
+        "scenario_revision": { "type": "integer", "minimum": 0 },
+        "position_policy_version": { "$ref": "#/$defs/non_empty_string" },
+        "entry_decision_id": { "$ref": "#/$defs/non_empty_string" },
+        "management_owner_strategy": {
+          "description": "lot 당 관리자 1 (STRATEGY.md §3-5). 다른 전략은 ADVISORY_INTENT 만 낸다.",
+          "$ref": "#/$defs/non_empty_string"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,754 @@
+{
+  "schema_version": "contract_trace.v1",
+  "purpose": "정본 문장 → 구현 심볼 → 테스트 추적행렬(IN-0049). quote 는 원문 그대로여야 하고(정본이 바뀌면 여기가 깨진다), IMPLEMENTED 항목의 symbols 는 rust/stock-domain 소스에 실재해야 한다. tests/unit/test_contract_trace.py 가 강제한다.",
+  "sources": {
+    "STRATEGY": "STRATEGY.md",
+    "ARCH": "ARCHITECTURE.md"
+  },
+  "items": [
+    {
+      "id": "family.enum",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`F01 TREND_CONTINUATION · F02 BREAKOUT_CONTINUATION · F03 BREAKOUT_FAILURE · F04 PULLBACK_CONTINUATION · F05 STRUCTURAL_BREAKDOWN · F06 REVERSAL · F07 RANGE_STATE · F08 RECLAIM_RECOVERY`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/family.rs",
+          "pattern": "F08ReclaimRecovery"
+        },
+        {
+          "file": "src/family.rs",
+          "pattern": "Unresolved"
+        }
+      ],
+      "tests": [
+        "golden_contract"
+      ]
+    },
+    {
+      "id": "abi.v1",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`schema_version · strategy_id/strategy_version · grammar_version · feature_contract_version · scenario_factory_version · pm_policy_version · capital_policy_compatibility · execution_semantics_version · unknown_policy · numeric_semantics",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/abi.rs",
+          "pattern": "pub struct SemanticAbiV1"
+        },
+        {
+          "file": "src/abi.rs",
+          "pattern": "capital_policy_compatibility"
+        },
+        {
+          "file": "src/abi.rs",
+          "pattern": "transition_commit_policy_version"
+        }
+      ],
+      "tests": [
+        "golden_fingerprint"
+      ]
+    },
+    {
+      "id": "ordering_key",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "동일 seq tie-break = `priority_class → source_seq → stable_id`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/time.rs",
+          "pattern": "pub struct OrderingKey"
+        },
+        {
+          "file": "src/time.rs",
+          "pattern": "engine_delivery_seq"
+        }
+      ],
+      "tests": [
+        "golden_time"
+      ]
+    },
+    {
+      "id": "clocks",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "**clocks 3종**(EVENT = 시장 사건 발생 · KNOWLEDGE = Brain 이 알 수 있게 된 시각 · ENGINE = 런타임 처리 순서)",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/time.rs",
+          "pattern": "pub enum Clock"
+        }
+      ],
+      "tests": [
+        "golden_contract"
+      ]
+    },
+    {
+      "id": "deadline",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`deadline_ms · deadline_class · miss_policy`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/time.rs",
+          "pattern": "pub struct Deadline"
+        },
+        {
+          "file": "src/time.rs",
+          "pattern": "FallbackProtection"
+        }
+      ],
+      "tests": [
+        "golden_time"
+      ]
+    },
+    {
+      "id": "pit4",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "time_semantics(occurred/available/ingested/decision)",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/time.rs",
+          "pattern": "pub struct Pit4"
+        }
+      ],
+      "tests": [
+        "golden_time"
+      ]
+    },
+    {
+      "id": "capability_manifest",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`required[]`(예 `OHLCV.D1`, `STRUCTURE.ZONES`) · `optional[]`(예 `SECTOR_RS`, `EVENT_NEWS`) · `forbidden[]`(예 `BROKER_ORDER_WRITE`)",
+      "status": "LOCKED_TARGET",
+      "symbols": [],
+      "tests": [],
+      "owner": "S8 C"
+    },
+    {
+      "id": "capital_request",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "planned tranches·invalidation·loss-at-invalidation·horizon·자본 점유·노출",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/capital.rs",
+          "pattern": "pub struct CapitalRequest"
+        },
+        {
+          "file": "src/capital.rs",
+          "pattern": "loss_at_invalidation"
+        },
+        {
+          "file": "src/capital.rs",
+          "pattern": "planned_tranches"
+        },
+        {
+          "file": "src/capital.rs",
+          "pattern": "horizon"
+        },
+        {
+          "file": "src/capital.rs",
+          "pattern": "requested_capital"
+        },
+        {
+          "file": "src/capital.rs",
+          "pattern": "exposure_notional"
+        },
+        {
+          "file": "src/capital.rs",
+          "pattern": "pub fn validate(&self)"
+        },
+        {
+          "file": "src/capital.rs",
+          "pattern": "enum CapitalRequestBodyWire"
+        }
+      ],
+      "tests": [
+        "golden_capital"
+      ]
+    },
+    {
+      "id": "capital_request.union",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`RiskBased{loss_at_invalidation!, planned_tranches} | TargetWeight{target_weight, accumulation_plan}`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/capital.rs",
+          "pattern": "RiskBased"
+        },
+        {
+          "file": "src/capital.rs",
+          "pattern": "TargetWeight"
+        },
+        {
+          "file": "src/capital.rs",
+          "pattern": "MissingLossDefinition"
+        }
+      ],
+      "tests": [
+        "golden_capital"
+      ]
+    },
+    {
+      "id": "capital_policy",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "Weapon 이 소유하는 것은 **Capital Policy(선언: 방식·리스크 예산·트랜치·손실 정의 참조)**",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/capital.rs",
+          "pattern": "pub enum CapitalPolicy"
+        }
+      ],
+      "tests": [
+        "golden_capital"
+      ]
+    },
+    {
+      "id": "package.artifacts",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`strategy.spkg.pb`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/package.rs",
+          "pattern": "pub struct StrategyPackageV1"
+        },
+        {
+          "file": "src/package.rs",
+          "pattern": "pub struct PackageManifest"
+        },
+        {
+          "file": "src/package.rs",
+          "pattern": "NORMALIZER_VERSION"
+        }
+      ],
+      "tests": [
+        "golden_fingerprint"
+      ]
+    },
+    {
+      "id": "package.pin",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`strategy_package_id/hash/version · scenario_id/revision · position_policy_version · entry_decision_id`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/package.rs",
+          "pattern": "pub struct PositionPin"
+        },
+        {
+          "file": "src/package.rs",
+          "pattern": "entry_decision_id"
+        },
+        {
+          "file": "src/package.rs",
+          "pattern": "management_owner_strategy"
+        }
+      ],
+      "tests": [
+        "golden_fingerprint"
+      ]
+    },
+    {
+      "id": "lot.owner",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "lot/트랜치마다 `management_owner_strategy` 하나",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/package.rs",
+          "pattern": "management_owner_strategy"
+        },
+        {
+          "file": "proto/stock_ipc.v1.proto",
+          "pattern": "management_owner_strategy"
+        },
+        {
+          "file": "migrations/runtime.sql",
+          "pattern": "management_owner"
+        }
+      ],
+      "tests": [
+        "golden_ipc_domain"
+      ]
+    },
+    {
+      "id": "candidate.fsm",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "Candidate = `DISCOVERED → OBSERVING → SCENARIO_READY → Entry 인계`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/candidate.rs",
+          "pattern": "pub enum CandidateState"
+        },
+        {
+          "file": "src/candidate.rs",
+          "pattern": "ScenarioReady"
+        }
+      ],
+      "tests": [
+        "golden_candidate"
+      ]
+    },
+    {
+      "id": "candidate.identity",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "**Candidate identity** = `instrument_id + strategy_id/version + structural_scope + horizon + discovery_epoch`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/candidate.rs",
+          "pattern": "pub struct CandidateId"
+        },
+        {
+          "file": "src/candidate.rs",
+          "pattern": "strategy_version"
+        },
+        {
+          "file": "src/candidate.rs",
+          "pattern": "structural_scope"
+        },
+        {
+          "file": "src/candidate.rs",
+          "pattern": "horizon"
+        },
+        {
+          "file": "src/candidate.rs",
+          "pattern": "discovery_epoch"
+        },
+        {
+          "file": "src/arrow_schema.rs",
+          "pattern": "structural_scope"
+        }
+      ],
+      "tests": [
+        "golden_candidate"
+      ]
+    },
+    {
+      "id": "candidate.terminal",
+      "source": "STRATEGY",
+      "section": "§4",
+      "quote": "Candidate 종료 = Horizon 만료 ∨ 구조/기회 유효성 상실 ∨ 근거 신선도 상실",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/candidate.rs",
+          "pattern": "Closed"
+        },
+        {
+          "file": "src/candidate.rs",
+          "pattern": "pub enum CandidateTerminalReason"
+        },
+        {
+          "file": "src/candidate.rs",
+          "pattern": "HorizonExpired"
+        },
+        {
+          "file": "src/arrow_schema.rs",
+          "pattern": "ended_at_engine_ns"
+        }
+      ],
+      "tests": [
+        "golden_candidate"
+      ]
+    },
+    {
+      "id": "candidate.expiry_reason",
+      "source": "STRATEGY",
+      "section": "§4",
+      "quote": "만료 사유 영속",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/arrow_schema.rs",
+          "pattern": "terminal_reason"
+        }
+      ],
+      "tests": [
+        "golden_arrow_lake"
+      ]
+    },
+    {
+      "id": "scenario.immutable",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`scenario_id` = 논리적 기회, `scenario_revision` = 새 정보로 갱신된 판단",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/scenario.rs",
+          "pattern": "pub struct ScenarioEnvelope"
+        },
+        {
+          "file": "src/scenario.rs",
+          "pattern": "revision"
+        }
+      ],
+      "tests": [
+        "golden_scenario"
+      ]
+    },
+    {
+      "id": "scenario.envelope",
+      "source": "STRATEGY",
+      "section": "§4",
+      "quote": "`scenario_id · revision · originating candidate_id · horizon(intraday/days/weeks/months) · 좌표 6축 · policy_version`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/scenario.rs",
+          "pattern": "pub enum Horizon"
+        },
+        {
+          "file": "src/scenario.rs",
+          "pattern": "pub struct ScenarioCoordinates"
+        },
+        {
+          "file": "src/scenario.rs",
+          "pattern": "wait_label"
+        },
+        {
+          "file": "src/scenario.rs",
+          "pattern": "expiry_at_ns"
+        },
+        {
+          "file": "src/scenario.rs",
+          "pattern": "policy_version"
+        }
+      ],
+      "tests": [
+        "golden_scenario"
+      ]
+    },
+    {
+      "id": "scenario.invalidation_min1",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`price_stop: NONE` 일 수 있어도 무효화는 `≥1` 필수",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/scenario.rs",
+          "pattern": "EmptyInvalidation"
+        },
+        {
+          "file": "src/scenario.rs",
+          "pattern": "pub enum InvalidationKind"
+        }
+      ],
+      "tests": [
+        "golden_scenario"
+      ]
+    },
+    {
+      "id": "scenario.revision_kind",
+      "source": "STRATEGY",
+      "section": "§4",
+      "quote": "`SCENARIO_STRENGTHENED/WEAKENED/INVALIDATED`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/scenario.rs",
+          "pattern": "pub enum ScenarioRevisionKind"
+        },
+        {
+          "file": "src/ipc_domain.rs",
+          "pattern": "SCENARIO"
+        }
+      ],
+      "tests": [
+        "golden_scenario",
+        "golden_ipc_domain"
+      ]
+    },
+    {
+      "id": "entry.fsm",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "`WATCH→ARMED→TRIGGERED→ORDER_PENDING→ACTIVE`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/entry.rs",
+          "pattern": "pub enum EntryState"
+        },
+        {
+          "file": "src/entry.rs",
+          "pattern": "OrderPending"
+        }
+      ],
+      "tests": [
+        "golden_execution"
+      ]
+    },
+    {
+      "id": "execution.fsm",
+      "source": "STRATEGY",
+      "section": "§14",
+      "quote": "`INTENT → PREFLIGHT → SUBMITTED → ACK → PARTIAL → FILLED | CANCELLED | REJECTED | UNKNOWN_RECOVERY`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/execution.rs",
+          "pattern": "pub enum OrderState"
+        },
+        {
+          "file": "src/execution.rs",
+          "pattern": "UnknownRecovery"
+        }
+      ],
+      "tests": [
+        "golden_execution"
+      ]
+    },
+    {
+      "id": "exec_mode",
+      "source": "STRATEGY",
+      "section": "§14",
+      "quote": "`REPLAY / SHADOW / LIVE_DRY_RUN / LIMITED_LIVE / PRODUCTION_LIVE`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/exec_mode.rs",
+          "pattern": "pub enum ExecutionMode"
+        },
+        {
+          "file": "src/exec_mode.rs",
+          "pattern": "LiveDryRun"
+        }
+      ],
+      "tests": [
+        "golden_contract"
+      ]
+    },
+    {
+      "id": "reconcile.fsm",
+      "source": "STRATEGY",
+      "section": "§14",
+      "quote": "`MATCHED / LAGGING / DIVERGED_KNOWN / DIVERGED_UNKNOWN / RECOVERING / MANUAL_INTERVENTION_REQUIRED`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/reconcile.rs",
+          "pattern": "pub enum ReconcileState"
+        },
+        {
+          "file": "src/reconcile.rs",
+          "pattern": "ManualInterventionRequired"
+        }
+      ],
+      "tests": [
+        "golden_contract"
+      ]
+    },
+    {
+      "id": "intent_netting",
+      "source": "STRATEGY",
+      "section": "§14",
+      "quote": "**Intent Netting [목표]**",
+      "status": "LOCKED_TARGET",
+      "symbols": [],
+      "tests": [],
+      "owner": "S8 D"
+    },
+    {
+      "id": "fill_attribution",
+      "source": "STRATEGY",
+      "section": "§14",
+      "quote": "**Fill Attribution Ledger [목표]**",
+      "status": "LOCKED_TARGET",
+      "symbols": [],
+      "tests": [],
+      "owner": "S8 D"
+    },
+    {
+      "id": "family.transition",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "BREAK 발생 → `PROVISIONAL: BREAKING_UP`(F07 유지) → ACCEPT 계약 성립 시에만 `COMMIT F02`",
+      "status": "LOCKED_TARGET",
+      "symbols": [],
+      "tests": [],
+      "owner": "S8 C"
+    },
+    {
+      "id": "quality.enum",
+      "source": "STRATEGY",
+      "section": "§9",
+      "quote": "`HEALTHY / DEGRADED / STALE / MISSING / UNSUPPORTED / CONFLICTED`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/quality.rs",
+          "pattern": "pub enum Quality"
+        },
+        {
+          "file": "src/quality.rs",
+          "pattern": "Conflicted"
+        }
+      ],
+      "tests": [
+        "golden_contract"
+      ]
+    },
+    {
+      "id": "data_authority.enum",
+      "source": "STRATEGY",
+      "section": "§9",
+      "quote": "`REQUIRED`(판단 필수, 결손 행동은 전략별 선언) / `CONFIRMATORY`(증분 가치 검증 후 점수) / `RISK_ONLY`(차단 근거만) / `CONTEXT_ONLY`(표시만, authority 0) / `OFF`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/data_role.rs",
+          "pattern": "pub enum DataAuthority"
+        },
+        {
+          "file": "src/data_role.rs",
+          "pattern": "pub enum DataTrigger"
+        }
+      ],
+      "tests": [
+        "golden_contract"
+      ]
+    },
+    {
+      "id": "numeric.fixed",
+      "source": "ARCH",
+      "section": "§2-b",
+      "quote": "가격·수량·금액 = 정수 틱/고정소수점, 확률·통계 = f64",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/numeric.rs",
+          "pattern": "pub struct Fixed"
+        },
+        {
+          "file": "src/numeric.rs",
+          "pattern": "MAX_SCALE"
+        },
+        {
+          "file": "src/numeric.rs",
+          "pattern": "pub struct Prob"
+        }
+      ],
+      "tests": [
+        "golden_numeric"
+      ]
+    },
+    {
+      "id": "sqlite.single_writer",
+      "source": "ARCH",
+      "section": "§6",
+      "quote": "single writer = stock-runtime · stock-execd · stock-surface",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/sqlite.rs",
+          "pattern": "pub enum WriterId"
+        },
+        {
+          "file": "src/sqlite.rs",
+          "pattern": "pub fn write_transaction"
+        },
+        {
+          "file": "src/sqlite.rs",
+          "pattern": "LeaseLost"
+        }
+      ],
+      "tests": [
+        "golden_sqlite"
+      ]
+    },
+    {
+      "id": "sqlite.files",
+      "source": "ARCH",
+      "section": "§6",
+      "quote": "runtime.sqlite · execution.sqlite · human.sqlite",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "migrations/runtime.sql",
+          "pattern": "CREATE TABLE"
+        },
+        {
+          "file": "migrations/execution.sql",
+          "pattern": "CREATE TABLE"
+        },
+        {
+          "file": "migrations/human.sql",
+          "pattern": "CREATE TABLE"
+        }
+      ],
+      "tests": [
+        "golden_sqlite"
+      ]
+    },
+    {
+      "id": "lake.partition",
+      "source": "ARCH",
+      "section": "§6",
+      "quote": "파티션 = `market/tf/date`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/lake.rs",
+          "pattern": "pub fn bars_partition"
+        },
+        {
+          "file": "src/lake.rs",
+          "pattern": "pub fn bars_partition_bucketed"
+        }
+      ],
+      "tests": [
+        "golden_arrow_lake"
+      ]
+    },
+    {
+      "id": "execd.write_authority",
+      "source": "ARCH",
+      "section": "§2",
+      "quote": "`OrderIntent` 만 생성, 주문 능력 0",
+      "status": "LOCKED_TARGET",
+      "symbols": [
+        {
+          "file": "src/ipc_domain.rs",
+          "pattern": "pub struct OrderIntentV1"
+        }
+      ],
+      "tests": [
+        "golden_ipc_domain"
+      ],
+      "owner": "S8 D"
+    },
+    {
+      "id": "risk_geometry",
+      "source": "STRATEGY",
+      "section": "§5",
+      "quote": "planned_loss_at_invalidation · gap_loss_estimate · liquidity_exit_cost",
+      "status": "LOCKED_TARGET",
+      "symbols": [],
+      "tests": [],
+      "owner": "S8 D"
+    }
+  ]
+}

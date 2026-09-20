@@ -10,7 +10,7 @@
 Brain Core 하나(KR/US 를 관찰·연결·기억·가설·검증·행동)를 두고 자동매매·대시보드·지식그래프·리서치는 그 소비자다. 현행 11단은 아래 루프 안의 단계로 귀속되며 규칙·수치는 `STRATEGY.md` 그대로다.
 
 ```
-DATA LOOP      Provider → Orchestrator → State(온도 COLD/WARM/HOT/ON-DEMAND · 역할 6종 · PIT 4시각)          ← 현행 데이터 수집
+DATA LOOP      Provider → Orchestrator → State(온도 COLD/WARM/HOT/ON-DEMAND · 판단 권한 5 + 수집 계기 2 · PIT 4시각)          ← 현행 데이터 수집
 SCANNER LOOP   F0 자격 → F1 유동성 마스크 → 공유 피처 → F2 전략 마스크 → Candidate Registry → F3 고비용 보강 → Scenario   ← 현행 스캔·후보·시나리오
 POSITION LOOP  HOT 관찰 · Event Sentinel · Thesis Impact → HOLD/ADD/REDUCE/EXIT intent → Capital lifecycle → Safety → Execution   ← 현행 진입·사이징·관리·리스크·집행
 HUMAN LOOP     decision-first 화면 · Human Decision Ledger · ON-DEMAND HOT 검색 · 토스 수동 집행               ← 현행 대시보드·회고·일과
@@ -71,7 +71,7 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 - 작업 모드 4종: FULL(스캔 범위 reconciliation) · DELTA(변경 심볼·피처만) · EVENT(사건이 의존 대상을 깨움) · STREAM(포지션·진입 임계 대상 상시 관찰).
 - 우선순위 P0 SAFETY → P1 EXECUTION_ENTRY → P2 POSITION_CRITICAL → P3 MARKET_DELTA → P4 FULL_SCAN → P5 RESEARCH. 긴 저순위 작업은 chunk·선점 가능. CPU·네트워크·provider 예산·브로커·LLM 은 독립 자원 풀.
 - SLA 3축: THROUGHPUT(전 유니버스 처리) · REACTION(변화 → 후보 재평가) · POSITION(포지션 변화 → intent, 풀스캔보다 우선). 숫자는 벤치마크 뒤 확정.
-- **언어·소유권 확정(IN-0011 · 대표님 승인 2026-09-20)**: production trading semantics 의 단일 소유자 = **Rust**(runtime core · Strategy Package compiler/runtime · scanner/structure/feature 핵심 계산 · scenario/entry/capital/safety/position · execution FSM/KIS 주문 · replay/backtest). **Python 3.12** = 외부 provider/ETL · 연구/통계/보고서 · 뉴스·공시·LLM semantic 해석 · Toss read-only thin adapter. **TypeScript + Svelte 5** = 데스크 UI, **Rust + Axum** = 대시보드 backend. 전략 source = **TOML**, 프로세스 간 소형 계약 = **Protocol Buffers**, 대량 표형 전송·저장 = **Arrow / Parquet**. 언어는 Rust·Python·TypeScript 셋으로 고정(SQL 은 DuckDB/DataFusion 질의 표현이지 runtime 언어 축이 아님). 라이브·shadow·replay·backtest 는 같은 Rust state transition/strategy semantics 를 쓰고, **같은 규칙을 Python 으로 재구현하지 않는다** — Rust `stock-core` 라이브러리 하나를 `stock-runtime`·`stock-replay` 가 직접 링크하고 `stock-py`(PyO3/maturin, `stockcore` wheel)로 Python 연구자에게 노출(`compute_structure()`·`evaluate_strategy()`·`replay()`). 대형 배열 경계는 PyArrow/Arrow buffer 호환 우선, zero-copy 는 같은 프로세스·호환 buffer 일 때만 그렇게 부른다. 접점 = Strategy Package(시나리오 좌표 6축 + 관리 프로파일 + 사이징 입력 + PIT 4시각 `occurred/available/ingested/decision`) 직렬화. 수치 표현 계약: 가격·수량·금액 = 정수 틱/고정소수점, 확률·통계 = f64(현행 DDOL-X `lib.rs` 는 f64 만 — 대조 항목). 영속 = Parquet(ZSTD, market/symbol/tf/date 파티션) · mutable 운영 상태 = SQLite WAL single-writer(§6) · Lance 는 §6 knowledge 전용 후보(DDOL-X E-M-U1 벤치마크는 형식 확정이 아니라 경계별 copy/allocation 측정용).
+- **언어·소유권 확정(IN-0011 · 대표님 승인 2026-09-20)**: production trading semantics 의 단일 소유자 = **Rust**(runtime core · Strategy Package compiler/runtime · scanner/structure/feature 핵심 계산 · scenario/entry/capital/safety/position · execution FSM/KIS 주문 · replay/backtest). **Python 3.12** = 외부 provider/ETL · 연구/통계/보고서 · 뉴스·공시·LLM semantic 해석 · Toss read-only thin adapter. **TypeScript + Svelte 5** = 데스크 UI, **Rust + Axum** = 대시보드 backend. 전략 source = **TOML**, 프로세스 간 소형 계약 = **Protocol Buffers**, 대량 표형 전송·저장 = **Arrow / Parquet**. 언어는 Rust·Python·TypeScript 셋으로 고정(SQL 은 DuckDB/DataFusion 질의 표현이지 runtime 언어 축이 아님). 라이브·shadow·replay·backtest 는 같은 Rust state transition/strategy semantics 를 쓰고, **같은 규칙을 Python 으로 재구현하지 않는다** — Rust `stock-core` 라이브러리 하나를 `stock-runtime`·`stock-replay` 가 직접 링크하고 `stock-py`(PyO3/maturin, `stockcore` wheel)로 Python 연구자에게 노출(`compute_structure()`·`evaluate_strategy()`·`replay()`). 대형 배열 경계는 PyArrow/Arrow buffer 호환 우선, zero-copy 는 같은 프로세스·호환 buffer 일 때만 그렇게 부른다. 접점 = Strategy Package(시나리오 좌표 6축 + 관리 프로파일 + 사이징 입력 + PIT 4시각 `occurred/available/ingested/decision`) 직렬화. 수치 표현 계약: 가격·수량·금액 = 정수 틱/고정소수점, 확률·통계 = f64(현행 DDOL-X `lib.rs` 는 f64 만 — 대조 항목). 영속 = Parquet(ZSTD, 파티션 = `market/tf/date`(+intraday `bucket=NN` 해시 버킷) — symbol 디렉터리 없음, instrument_id 는 컬럼 + row-group 통계로 거른다; 8,500 종목 × 거래일 tiny-file 재발 방지) · mutable 운영 상태 = SQLite WAL single-writer(§6) · Lance 는 §6 knowledge 전용 후보(DDOL-X E-M-U1 벤치마크는 형식 확정이 아니라 경계별 copy/allocation 측정용).
 - **성능 우선 원칙(대표님 2026-09-20)**: 간편·편리함을 이유로 성능을 죽이는 선택은 금지. 더 좋은 언어·도구가 나오면 수용하고 복잡성은 회피 대상이 아니라 관리 대상이다. 단 도구 채택 근거는 profiling·벤치마크 수치이며, 아래 표의 v1 제외 항목(⑦·⑩·Pixi·Redis/Kafka/NATS)은 그 근거가 생길 때 해제한다.
 - **도구 확정(IN-0011 · 대표님 승인 2026-09-20)** — Rust: 2024 edition·toolchain pin·`Cargo.lock` 고정 · Tokio · Serde · Prost · Arrow/Parquet · DataFusion · PyO3+maturin · Axum · Reqwest · tokio-tungstenite · rusqlite · tracing. Python: 3.12 + uv · PyArrow · Polars · DuckDB · Pydantic · httpx · pytest/ruff/mypy · `stockcore` wheel(maturin) · pandas 는 legacy/provider 호환에만(신규 core 계산 금지). UI: TypeScript · Svelte 5 · deck.gl · Lightweight Charts · Arrow IPC · DuckDB-WASM · Web Worker · OPFS(v1 시장맵은 deck.gl 하나, Pixi 병행 없음). **역할을 섞지 않는다**: Arrow = in-memory canonical columnar · Arrow IPC = 프로세스/브라우저 대량 전송 · Parquet = immutable/append 이력 · SQLite WAL = mutable runtime 상태(주문·포지션·idempotency) · DataFusion = Rust 운영 질의 · DuckDB = 연구/ad-hoc SQL · Polars = Python 연구/ETL dataframe · PyO3 = Rust canonical engine 호출 binding. Rust workspace = `rust/{{stock-domain, stock-data, stock-strategy, stock-position, stock-execution, stock-replay, stock-runtime, stock-py, stock-surface}}`(stock-position 안에 capital/safety/PM/portfolio 하위 모듈 허용, 과도한 crate 분할 금지).
 - 모든 판단은 `decision_at` 당시 상태로 재구성·재실행 가능해야 한다(replay 계약). Backtest/Shadow/Live 는 같은 판단 경로를 쓰고 미래 outcome 은 당시 입력과 분리한다.
@@ -150,6 +150,8 @@ stockbot/
   surface/{dashboard,discord,telegram}   export·요청 마커·알림 sink·무키 표면
   integrations/toss/             조회 전용 격리 어댑터(주문 그래프와 상호 import 0)
   app/           러너·루프·스케줄러·워치독·env 가드·절전
+rust/{stock-domain,stock-py}   [S8 A 현행] 계약 crate(타입·enum·FSM 전이표·Arrow 스키마·lake 파티션·SQLite DDL+lease·Protobuf IPC·ABI/fingerprint/package hash, 40 항목 + 정본 문장 추적행렬 `strategies/schema/contract_trace.v1.json`) + PyO3 바인딩 `stockcore` — `rust/README.md`
+strategies/schema/             [S8 A 현행] semantic_abi.v1.json(계약 52 = IMPLEMENTED 40 + 목표 12) · strategy_package.v1.json(strategy.toml JSON Schema 2020-12)
   ▲ data/{state,ledger,learning,observe,inbox}  경로 SSOT = stockbot/shared/paths.py
 ```
 **목표 저장소 형태 [IN-0011 · 대표님 승인 2026-09-20 — 전역 `PROJECT_LAYOUT.md` §1 "코드 패키지 = 언어별 1개" 로 개정]**
@@ -245,7 +247,7 @@ tests/
 **목표 레이아웃 [IN-0011 · 대표님 승인 2026-09-20 §12]** — tiny-file/JSON 스냅샷 폭증(실측 2026-09-20: `observe` 12.83GB/86,946 파일 · `us` 1.15GB/7,056 · `state` 0.47GB/26,373 · `ledger` 0.086GB/39,874)은 구조적 제거 대상.
 
 ```
-data/lake/raw/ · lake/canonical/{bars,fundamentals,events,corporate_actions}/ · lake/features/     Parquet(ZSTD, market/symbol/tf/date 파티션)
+data/lake/raw/ · lake/canonical/{bars,fundamentals,events,corporate_actions}/ · lake/features/     Parquet(ZSTD, market/tf/date[/bucket] 파티션 — `rust/stock-domain` lake 상수: row-group 1,048,576행·최소 파일 8MiB·intraday 기본 16버킷, 실측 벤치 = S8 E)
 data/state/runtime.sqlite · execution.sqlite · human.sqlite        SQLite WAL, single writer = stock-runtime · stock-execd · stock-surface
 data/decisions/year=YYYY/month=MM/*.parquet · data/outcomes/…     판정·결과 이력
 data/strategy_registry/<id>/<version>/ · data/knowledge/ · data/archive/legacy_json/
@@ -258,7 +260,7 @@ data/strategy_registry/<id>/<version>/ · data/knowledge/ · data/archive/legacy
 Outcome = `outcomes/` · Knowledge = `knowledge/`(테마·관계 taxonomy `theme_taxonomy.v1` = `business_relationship` 층, `STRATEGY.md` §3-6) + Graph 저장소(예정 — 섹터→종목 전파 맵 `empirical_transmission`, 두 층 분리, `PLAN.md` BP-10·DAT-15·DAT-18).
 과거 판단을 사후 결과로 덮어쓰지 않는다. 벡터 저장소(공시·뉴스 semantic 검색)는 예정. 모든 저장소는 canonical `entity_id` 를 공유한다.
 
-온도 모델 [목표]: COLD(전 유니버스 저비용 스냅샷) → WARM(스캔 통과) → HOT(보유·주문 대기·**진입 임계 근접 후보만** — 일반 후보는 WARM, IN-0011 §13) → ON-DEMAND HOT(대시보드 검색, TTL 후 하향).
+온도 모델 [목표] — 세 축을 섞지 않는다: **온도**(이 줄) · **작업 모드**(§2-b FULL/DELTA/EVENT/STREAM) · **수집 계기**(`STRATEGY.md` §9 SCHEDULED/EVENT). ON-DEMAND HOT 은 온도, STREAM 은 작업 모드다. COLD(전 유니버스 저비용 스냅샷) → WARM(스캔 통과) → HOT(보유·주문 대기·**진입 임계 근접 후보만** — 일반 후보는 WARM, IN-0011 §13) → ON-DEMAND HOT(대시보드 검색, TTL 후 하향).
 표면·스캐너·트레이더는 provider 를 직접 부르지 않고 Orchestrator(예산·TTL·재시도·우선순위 중앙) 를 경유하고, provider 선택은 Provider Registry(canonical field 별 primary/fallback/UNSUPPORTED, `STRATEGY.md` §9)를 따른다. 원칙: **저장은 전체, 계산은 필요한 것만, 화면은 보이는 것만.**
 
 보존·아카이브 계약 [목표 — 대표님 2026-09-20 "한 달마다 과거 데이터는 수치 요약만 대시보드에 남기고 압축해 Google Drive 로 자동 전송"; 실측 = `data/observe` JSON 13GB, 크립토 데이터 ≈70GB]:
@@ -283,3 +285,28 @@ provider·fallback·PIT·**늦게 도착한 이벤트 비율·재처리 시간**
 **의미 단위 지표(지연보다 먼저)**: `decision_age_ms · evidence_age_ms · scenario_revision_age · candidate_churn_rate · family_flip_rate · unknown_rate_by_capability · capital_denial_reason 분포 · strategy_hit→candidate→entry funnel · reconciliation_lag · semantic_fingerprint drift` — 빠른데 틀린 시스템보다 느려도 어디서 틀렸는지 보이는 시스템이 먼저다.
 **Event sourcing = 모든 틱이 아니라 모든 결정 전이 저장**: durable 대상 = `CandidateCreated · ScenarioRevised · CapitalReserved · EntryIntent · OrderSubmitted · FillObserved · PMIntent · PositionClosed · HumanOverride · CapabilityDegraded`. 상태는 이 이벤트 로그에서 재구성 가능해야 하며 대시보드 스냅샷은 캐시이지 authoritative history 가 아니다(§6 보존 계약과 동일). 목표 = "왜 스캔이 느렸나 · 왜 이 종목이 빠졌나 · 왜 이 데이터가 비었나"를
 로그 탐정 없이 화면·기록으로 답한다(`PLAN.md` MEA-14).
+
+## 9. 종결 게이트 PLATFORM-100 [목표 — IN-0013 대표님 승인 2026-09-20, `PLAN.md` §0-1 사다리]
+
+플랫폼은 유한하게 끝난다. 아래가 전부 green 일 때만 **PLATFORM-100 = SHADOW_COMPLETE + LIVE_READY_DRY** 를 선언하고, 그 뒤에는 Strategy Package 를 꽂아 backtest → holdout → shadow → tuning → promotion 만 반복한다. 100 이후 연구·시각화 항목(`PLAN.md` `[R]`)은 플랫폼 미완성으로 집계하지 않는다.
+
+### 9-1. SHADOW_COMPLETE (7 조건)
+1. KR/US cold boot → data → scan → candidate → scenario → entry → capital → safety → shadow execution/fill → PM → exit → outcome/journal E2E 가 무인으로 돈다.
+2. restart/resume 뒤 상태·자본·수량·strategy pin 이 복원된다.
+3. 동일 Event Tape + 동일 ABI/seed → 동일 decision/intent hash(`STRATEGY.md` §11 replay_hash).
+4. 구 Python trading path 의 신규 decision/write = 0(재부팅 뒤 구 daemon 자동 기동 = FAIL).
+5. 새 전략은 core source 수정 없이 package compile/register 만으로 설치·비활성·버전업된다(Plug-and-Play 7) — 범위는 **Tier A**(기존 primitive 만). Tier B(새 feature/policy/provider)는 stable plugin ABI 로 extension module 추가(core orchestration diff 0), Tier C(새 execution/market/broker semantics)는 platform change(`plan/S8.md` C). 활성화·승격·rollback 은 ActiveSet revision 의 원자적 교체.
+6. required capability 결손은 해당 전략만 `NOT_READY`, 무관한 전략·포지션은 계속 동작한다(Capability readiness: 활성 패키지 required 결손 0 + 공통 truth 결손 0 — 모든 연구 데이터 100% 가 아니다).
+7. Human 표면에서 decision provenance·reason·data quality·package version 을 확인할 수 있다.
+
+### 9-2. LIVE_READY_DRY
+live broker write 는 잠겨 있되 auth/read/preflight/would-submit/reconcile/dry-run 까지 검증 완료. production 전환은 소스 변경이 아니라 config/approval 이벤트. LIVE 엔지니어링(`PLAN.md` LIVE-1~7·10·11)은 100 이전 dry-run 으로 끝내고, 100 이후에는 성과 표본(LIVE-8)과 대표님 승인·micro-live 사이즈(LIVE-9)만 남긴다.
+
+### 9-3. E2E 골든 매트릭스 (사다리 90 — Backtest/Replay/Shadow/Live-Dry 에서 같은 semantic fingerprint, 허용된 adapter 차이만)
+KR swing risk-based 정상 진입→부분체결→TP/stop · US swing 세션 종료/재개 · ACCUMULATE target-weight 12 tranche + deferred/reissue + remaining cap · duplicate event/order response · lost broker ack → UNKNOWN_RECOVERY → reconcile · pending order 중 restart · stale price 5/15/30분 · required provider missing vs optional missing · corporate action revision · Human override before/after entry · package upgrade while old position open · strategy disable while old position open · kill switch + resting BUY cancel + protective SELL continuity · data conflict primary/fallback(`CONFLICTED`) · no-trade/deny path. 운영 장애 축 = provider down/stale·중복·순서 역전·ack 유실·partial·lease takeover·SQLite lock·재접속·process crash·restore replay + 5일 soak.
+
+### 9-4. 운영 완성 목록 (`PLAN.md` OPS-17, 100 전 명시적으로 닫는다)
+Process Supervisor + child lease/heartbeat + orphan reaper · config/schema migration + rollback · secrets/credential 소유·회전 실패 동작 · disk quota/Parquet compaction/저용량 알람 · clock/timezone/calendar revision · provider rate-limit/backoff/circuit breaker · 기동 의존 순서 · graceful shutdown 이 pending order/capital reservation 을 깨지 않음 · backup/checksum/restore-test · observability retention/alert routing · RSS/CPU/IO/network 회귀 예산 · hidden manual step 0 runbook.
+
+### 9-5. 종결 증거의 SSOT — `verify_platform_100` + ReleaseBundle (IN-0014 P0-1·P0-2, `plan/OPS.md` OPS-18·19)
+PLATFORM-100 은 사람이 문서를 조합해 선언하지 않는다. `verify_repo`(전 단계 공통 검증 진입점, NOT_RUN ≠ PASS) 위에 `verify_platform_100` 이 gate 마다 PASS/FAIL/NOT_RUN + evidence path + artifact/version + timestamp 를 `platform_acceptance.v1.json` 으로 내고, green 일 때만 선언한다. Shadow soak·Live-Dry·승격은 같은 **ReleaseBundle**(commit/tree hash·`Cargo.lock`·toolchain·`uv.lock`·`pnpm-lock.yaml`·schema hash·Package set hash·binary/wheel/asset checksum)로 묶이며 rebuild 가 아니라 검증된 artifact 를 promote 한다. rollback = 이전 ReleaseBundle id. Semantic fingerprint(§3-5)는 의미 지문이고 ReleaseBundle 은 빌드 identity — 둘 다 원장에 각인한다.

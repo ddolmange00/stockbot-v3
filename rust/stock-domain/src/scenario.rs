@@ -1,0 +1,368 @@
+//! Scenario envelope — one shape for every weapon (`STRATEGY.md` §3-5, §4).
+//!
+//! `STRATEGY.md:195`: a scenario is an immutable, versioned object carrying
+//! `scenario_id · revision · originating candidate_id · horizon · 좌표 6축 ·
+//! policy_version`, and strengthen/weaken/invalidate are recorded as revision
+//! events ([`ScenarioRevisionKind`]) rather than overwrites. A position entered
+//! on rev1 keeps `originating_scenario_revision = 1` forever, so today's
+//! scenario can never be backdated over yesterday's decision.
+//!
+//! `STRATEGY.md:187` names the six coordinates: **entry · stop · target ·
+//! invalidation (price + vocabulary) · wait label · expiry**, all decidable
+//! before entry. Five of them live in [`ScenarioCoordinates`]; the invalidation
+//! axis is [`ScenarioEnvelope::invalidation`], because it is a list of typed
+//! clauses rather than a single price and the rest of the system already reads
+//! it there.
+
+use crate::candidate::CandidateId;
+use crate::error::DomainError;
+use crate::numeric::Price;
+
+code_enum! {
+    /// Intended holding horizon.
+    pub enum Horizon {
+        /// Within one session.
+        Intraday => "INTRADAY",
+        /// Days.
+        Days => "DAYS",
+        /// Weeks.
+        Weeks => "WEEKS",
+        /// Months (ACCUMULATE territory).
+        Months => "MONTHS",
+    }
+}
+
+code_enum! {
+    /// Why a new scenario revision exists (`STRATEGY.md:195`).
+    ///
+    /// A revision is appended, never an overwrite: the previous judgement stays
+    /// readable so a position pinned to it can still be explained.
+    pub enum ScenarioRevisionKind {
+        /// New evidence supports the thesis.
+        Strengthened => "SCENARIO_STRENGTHENED",
+        /// Evidence erodes but the thesis stands.
+        Weakened => "SCENARIO_WEAKENED",
+        /// The thesis is dead; no further entry on this scenario.
+        Invalidated => "SCENARIO_INVALIDATED",
+    }
+}
+
+code_enum! {
+    /// What kind of fact invalidates the scenario.
+    pub enum InvalidationKind {
+        /// Structural price stop.
+        PriceStop => "PRICE_STOP",
+        /// The thesis itself is contradicted.
+        Thesis => "THESIS",
+        /// The capital / accumulation plan no longer holds.
+        CapitalPlan => "CAPITAL_PLAN",
+        /// Listing, coverage or data validity failed.
+        DataValidity => "DATA_VALIDITY",
+    }
+}
+
+/// One invalidation clause.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Invalidation {
+    /// Which axis invalidates.
+    pub kind: InvalidationKind,
+    /// Machine-checkable specification owned by the strategy package.
+    pub spec: String,
+}
+
+/// Five of the six scenario coordinates (`STRATEGY.md:187`); the sixth,
+/// invalidation, is [`ScenarioEnvelope::invalidation`].
+///
+/// All of them must be decidable *before* entry, which is what makes a scenario
+/// queueable at all. `target` may be absent (trail mode) and `stop` may be
+/// absent (ACCUMULATE has no price stop) — but an absent stop shifts the burden
+/// onto the invalidation clauses, which [`ScenarioEnvelope::new`] enforces.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "ScenarioCoordinatesWire")]
+pub struct ScenarioCoordinates {
+    entry: Price,
+    stop: Option<Price>,
+    target: Option<Price>,
+    wait_label: String,
+    expiry_at_ns: i64,
+}
+
+/// Untrusted on-the-wire shape of [`ScenarioCoordinates`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioCoordinatesWire {
+    entry: Price,
+    stop: Option<Price>,
+    target: Option<Price>,
+    wait_label: String,
+    expiry_at_ns: i64,
+}
+
+impl TryFrom<ScenarioCoordinatesWire> for ScenarioCoordinates {
+    type Error = DomainError;
+
+    fn try_from(wire: ScenarioCoordinatesWire) -> Result<Self, Self::Error> {
+        ScenarioCoordinates::new(
+            wire.entry,
+            wire.stop,
+            wire.target,
+            wire.wait_label,
+            wire.expiry_at_ns,
+        )
+    }
+}
+
+fn positive_price(field: &str, price: Price) -> Result<Price, DomainError> {
+    if price.raw() <= 0 {
+        return Err(DomainError::InvalidField {
+            field: field.to_string(),
+            reason: "must be greater than zero".to_string(),
+        });
+    }
+    Ok(price)
+}
+
+impl ScenarioCoordinates {
+    /// Builds validated coordinates.
+    ///
+    /// A zero or negative price is not a "missing" coordinate — it is a broken
+    /// one, and it would size a position against a nonsensical distance. Absence
+    /// is expressed by `None`.
+    pub fn new(
+        entry: Price,
+        stop: Option<Price>,
+        target: Option<Price>,
+        wait_label: String,
+        expiry_at_ns: i64,
+    ) -> Result<ScenarioCoordinates, DomainError> {
+        let entry = positive_price("scenario.coordinates.entry", entry)?;
+        let stop = stop
+            .map(|price| positive_price("scenario.coordinates.stop", price))
+            .transpose()?;
+        let target = target
+            .map(|price| positive_price("scenario.coordinates.target", price))
+            .transpose()?;
+        if wait_label.trim().is_empty() {
+            return Err(DomainError::InvalidField {
+                field: "scenario.coordinates.wait_label".to_string(),
+                reason: "must not be blank".to_string(),
+            });
+        }
+        if expiry_at_ns <= 0 {
+            return Err(DomainError::InvalidField {
+                field: "scenario.coordinates.expiry_at_ns".to_string(),
+                reason: "must be a positive timestamp".to_string(),
+            });
+        }
+        Ok(ScenarioCoordinates {
+            entry,
+            stop,
+            target,
+            wait_label,
+            expiry_at_ns,
+        })
+    }
+
+    /// Planned entry price.
+    pub const fn entry(&self) -> Price {
+        self.entry
+    }
+
+    /// Structural stop; `None` for ACCUMULATE.
+    pub const fn stop(&self) -> Option<Price> {
+        self.stop
+    }
+
+    /// Target; `None` in trail mode.
+    pub const fn target(&self) -> Option<Price> {
+        self.target
+    }
+
+    /// What the scenario is waiting for.
+    pub fn wait_label(&self) -> &str {
+        &self.wait_label
+    }
+
+    /// When the scenario expires (ns since unix epoch).
+    pub const fn expiry_at_ns(&self) -> i64 {
+        self.expiry_at_ns
+    }
+}
+
+/// Common scenario envelope. Weapons compose policies into it instead of
+/// subclassing it.
+///
+/// Fields are private and serde routes through [`ScenarioEnvelope::new`], so an
+/// envelope that violates an invariant cannot exist — not from a struct literal,
+/// not from a stored JSON revision.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "ScenarioEnvelopeWire")]
+pub struct ScenarioEnvelope {
+    scenario_id: String,
+    revision: u32,
+    candidate_id: CandidateId,
+    horizon: Horizon,
+    market_sentence: String,
+    entry_opportunities: Vec<String>,
+    coordinates: ScenarioCoordinates,
+    invalidation: Vec<Invalidation>,
+    policy_version: String,
+    policy_refs: Vec<String>,
+}
+
+/// Untrusted on-the-wire shape of [`ScenarioEnvelope`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioEnvelopeWire {
+    scenario_id: String,
+    revision: u32,
+    candidate_id: CandidateId,
+    horizon: Horizon,
+    market_sentence: String,
+    entry_opportunities: Vec<String>,
+    coordinates: ScenarioCoordinates,
+    invalidation: Vec<Invalidation>,
+    policy_version: String,
+    policy_refs: Vec<String>,
+}
+
+impl TryFrom<ScenarioEnvelopeWire> for ScenarioEnvelope {
+    type Error = DomainError;
+
+    fn try_from(wire: ScenarioEnvelopeWire) -> Result<Self, Self::Error> {
+        ScenarioEnvelope::new(
+            wire.scenario_id,
+            wire.revision,
+            wire.candidate_id,
+            wire.horizon,
+            wire.market_sentence,
+            wire.entry_opportunities,
+            wire.coordinates,
+            wire.invalidation,
+            wire.policy_version,
+            wire.policy_refs,
+        )
+    }
+}
+
+impl ScenarioEnvelope {
+    /// Builds a validated envelope.
+    ///
+    /// Invariants:
+    ///
+    /// * at least one invalidation clause — `price_stop: NONE` is legal, "no
+    ///   invalidation at all" is not;
+    /// * if the coordinates carry no stop, at least one clause must be something
+    ///   other than `PRICE_STOP`, otherwise the scenario invalidates on nothing;
+    /// * `policy_version` is present, because a revision that cannot say which
+    ///   policy produced it cannot be replayed.
+    ///
+    /// The ten parameters are the envelope's own versioned identity, narrative,
+    /// coordinates and policy lists; bundling them further would hide the
+    /// contract that `strategy_package.v1.json` mirrors field for field.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        scenario_id: String,
+        revision: u32,
+        candidate_id: CandidateId,
+        horizon: Horizon,
+        market_sentence: String,
+        entry_opportunities: Vec<String>,
+        coordinates: ScenarioCoordinates,
+        invalidation: Vec<Invalidation>,
+        policy_version: String,
+        policy_refs: Vec<String>,
+    ) -> Result<ScenarioEnvelope, DomainError> {
+        if invalidation.is_empty() {
+            return Err(DomainError::EmptyInvalidation);
+        }
+        if invalidation
+            .iter()
+            .any(|clause| clause.spec.trim().is_empty())
+        {
+            // A clause with no specification can never be evaluated, so it would
+            // satisfy the >= 1 rule while invalidating nothing.
+            return Err(DomainError::MissingField(
+                "scenario.invalidation.spec".to_string(),
+            ));
+        }
+        if coordinates.stop().is_none()
+            && !invalidation
+                .iter()
+                .any(|clause| clause.kind != InvalidationKind::PriceStop)
+        {
+            return Err(DomainError::InvalidField {
+                field: "scenario.invalidation".to_string(),
+                reason: "without a price stop at least one non-PRICE_STOP clause is required"
+                    .to_string(),
+            });
+        }
+        if policy_version.trim().is_empty() {
+            return Err(DomainError::MissingField(
+                "scenario.policy_version".to_string(),
+            ));
+        }
+        Ok(ScenarioEnvelope {
+            scenario_id,
+            revision,
+            candidate_id,
+            horizon,
+            market_sentence,
+            entry_opportunities,
+            coordinates,
+            invalidation,
+            policy_version,
+            policy_refs,
+        })
+    }
+
+    /// Logical opportunity id, stable across revisions.
+    pub fn scenario_id(&self) -> &str {
+        &self.scenario_id
+    }
+
+    /// Immutable revision number of this judgement.
+    pub const fn revision(&self) -> u32 {
+        self.revision
+    }
+
+    /// Candidate this scenario was built from.
+    pub const fn candidate_id(&self) -> &CandidateId {
+        &self.candidate_id
+    }
+
+    /// Intended horizon.
+    pub const fn horizon(&self) -> Horizon {
+        self.horizon
+    }
+
+    /// Market sentence (grammar of `STRATEGY.md` §3-5).
+    pub fn market_sentence(&self) -> &str {
+        &self.market_sentence
+    }
+
+    /// Declared entry opportunities.
+    pub fn entry_opportunities(&self) -> &[String] {
+        &self.entry_opportunities
+    }
+
+    /// Entry / stop / target / wait label / expiry.
+    pub const fn coordinates(&self) -> &ScenarioCoordinates {
+        &self.coordinates
+    }
+
+    /// The invalidation axis. At least one clause, always.
+    pub fn invalidation(&self) -> &[Invalidation] {
+        &self.invalidation
+    }
+
+    /// Version of the policy set that produced this revision.
+    pub fn policy_version(&self) -> &str {
+        &self.policy_version
+    }
+
+    /// References into the typed policy library.
+    pub fn policy_refs(&self) -> &[String] {
+        &self.policy_refs
+    }
+}

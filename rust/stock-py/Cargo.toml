@@ -1,0 +1,19 @@
+[package]
+name = "stock-py"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stockcore"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+stock-domain = { path = "../stock-domain" }
+pyo3 = { workspace = true }
+# arrow is required to pattern-match `DataType` when mapping Arrow schemas to the
+# contract strings; it must stay on the same version as stock-domain's arrow.
+arrow = { workspace = true }
+serde_json = { workspace = true }

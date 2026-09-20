@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+// Cross-process small-message contract (ARCHITECTURE.md 2-b / IN-0011 6).
+// Transport = local named pipe. Bulk tabular data uses Arrow IPC instead.
+package stock.ipc.v1;
+
+// Point-in-time four clocks (STRATEGY.md 3-5 time_semantics).
+// Every clock is `optional`: on the wire, "0" means 1970 and would sort before
+// every real event, so an omitted clock must stay distinguishable from a zero.
+message Pit4 {
+  optional int64 occurred_at_ns = 1;
+  optional int64 available_at_ns = 2;
+  optional int64 ingested_at_ns = 3;
+  optional int64 decision_at_ns = 4;
+}
+
+// Causal ordering key. Timestamps are metadata, not sort keys.
+message OrderingKey {
+  uint64 engine_delivery_seq = 1;
+  uint32 priority_class = 2;
+  uint64 source_seq = 3;
+  string stable_id = 4;
+}
+
+// Fixed point value: value = raw / 10^scale.
+// Both fields are `optional` so a genuinely absent quantity is distinguishable
+// from a legitimate 0 tick.
+message Fixed {
+  optional int64 raw = 1;
+  optional uint32 scale = 2;
+}
+
+enum Side {
+  SIDE_UNSPECIFIED = 0;
+  SIDE_BUY = 1;
+  SIDE_SELL = 2;
+}
+
+enum OrderKind {
+  ORDER_KIND_UNSPECIFIED = 0;
+  ORDER_KIND_MARKET = 1;
+  ORDER_KIND_LIMIT = 2;
+}
+
+// stock-runtime -> stock-execd. Runtime never submits to a broker itself.
+message OrderIntent {
+  string intent_id = 1;
+  string idempotency_key = 2;
+  string account_id = 3;
+  string market = 4;
+  string instrument_id = 5;
+  Side side = 6;
+  OrderKind kind = 7;
+  Fixed qty = 8;
+  optional Fixed limit_price = 9;
+  string scenario_id = 10;
+  uint32 scenario_revision = 11;
+  string strategy_package_id = 12;
+  string package_hash = 13;
+  string entry_decision_id = 14;
+  string execution_mode = 15;
+  Pit4 pit = 16;
+  OrderingKey ordering = 17;
+}
+
+// stock-execd -> stock-runtime. Broker fill truth.
+message FillEvent {
+  string fill_id = 1;
+  string order_id = 2;
+  string intent_id = 3;
+  string account_id = 4;
+  string instrument_id = 5;
+  Side side = 6;
+  Fixed qty = 7;
+  Fixed price = 8;
+  Fixed fee = 9;
+  string order_state = 10;
+  Pit4 pit = 11;
+  OrderingKey ordering = 12;
+}
+
+// Position ledger change notice.
+message PositionEvent {
+  string position_id = 1;
+  string account_id = 2;
+  string instrument_id = 3;
+  Fixed qty = 4;
+  Fixed avg_price = 5;
+  string management_owner_strategy = 6;
+  string originating_scenario_id = 7;
+  uint32 originating_scenario_revision = 8;
+  Pit4 pit = 9;
+  OrderingKey ordering = 10;
+}
+
+// Human intake (durable-before-action, stock-surface owned).
+message HumanCommand {
+  string command_id = 1;
+  string kind = 2;
+  string issued_by = 3;
+  int64 issued_at_ns = 4;
+  string payload_json = 5;
+  OrderingKey ordering = 6;
+}
+
+message Heartbeat {
+  string writer = 1;
+  uint32 pid = 2;
+  int64 sent_at_ns = 3;
+  uint64 sequence = 4;
+  string execution_mode = 5;
+}
+
+// Durable decision transition (ARCHITECTURE.md 8 event sourcing).
+message StateTransition {
+  string entity_kind = 1;
+  string entity_id = 2;
+  string from_state = 3;
+  string to_state = 4;
+  string reason = 5;
+  string fingerprint = 6;
+  Pit4 pit = 7;
+  OrderingKey ordering = 8;
+}

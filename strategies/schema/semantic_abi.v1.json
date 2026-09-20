@@ -1,0 +1,838 @@
+{
+  "schema_version": "semantic_abi.v1",
+  "title": "Semantic ABI v1 target contract schema",
+  "description": "schema-first 3층 ① 기계 판독 target contract schema (STRATEGY.md §3-5). status IMPLEMENTED 이상만 runtime enum 에 존재하고, 미구현 목표 계약은 이 파일에만 존재한다. items[].values 는 rust/stock-domain 의 code() 문자열과 1:1 이며 items[].id 는 stock_domain::abi::contract_items() 의 id 와 1:1 이다.",
+  "status_values": [
+    "PROPOSED",
+    "LOCKED_TARGET",
+    "IMPLEMENTED",
+    "VERIFIED",
+    "DEPRECATED"
+  ],
+  "items": [
+    {
+      "id": "market.enum",
+      "status": "IMPLEMENTED",
+      "title": "시장 식별자",
+      "source": "ARCHITECTURE.md §4",
+      "values": [
+        "KR",
+        "US"
+      ],
+      "notes": "KR/US 는 같은 엔진에 market adapter 만 다르다 — 전략 코드 복제 금지(ARCHITECTURE.md §3)."
+    },
+    {
+      "id": "instrument.id",
+      "status": "IMPLEMENTED",
+      "title": "InstrumentId · VenueSymbol",
+      "source": "ARCHITECTURE.md §6",
+      "fields": [
+        "instrument_id",
+        "market",
+        "symbol",
+        "valid_from_ns",
+        "valid_to_ns"
+      ],
+      "notes": "instrument_id = 영구 id(빈 문자열 거부), 거래소 심볼은 유효기간을 갖는 VenueSymbol 로 분리한다 — 모든 저장소가 canonical entity_id 를 공유한다."
+    },
+    {
+      "id": "family.enum",
+      "status": "IMPLEMENTED",
+      "title": "8 Core Family + UNRESOLVED",
+      "source": "STRATEGY.md §3-5",
+      "values": [
+        "F01_TREND_CONTINUATION",
+        "F02_BREAKOUT_CONTINUATION",
+        "F03_BREAKOUT_FAILURE",
+        "F04_PULLBACK_CONTINUATION",
+        "F05_STRUCTURAL_BREAKDOWN",
+        "F06_REVERSAL",
+        "F07_RANGE_STATE",
+        "F08_RECLAIM_RECOVERY",
+        "UNRESOLVED"
+      ],
+      "notes": "UNRESOLVED 는 9번째 Family 가 아니라 미해결 표시. QUALITY 는 Family enum 에 없다(discovery.axis 소속)."
+    },
+    {
+      "id": "family.transition",
+      "status": "LOCKED_TARGET",
+      "title": "Family 히스테리시스 (PROVISIONAL → COMMIT/FAIL)",
+      "source": "STRATEGY.md §3-5",
+      "values": [
+        "PROVISIONAL",
+        "COMMIT",
+        "FAIL"
+      ],
+      "notes": "BREAK 발생만으로 Family 를 바꾸지 않는다: BREAK → PROVISIONAL(예 BREAKING_UP, 기존 Family 유지) → ACCEPT 계약 성립 시에만 COMMIT, 실패하면 기존 Family 유지 + 전이 이력에 FAIL 기록. 임계는 Family 공통 상수로 굽지 않고 TF/구조/전략 또는 Lab 검증으로 정한다. 구현 = S8 D."
+    },
+    {
+      "id": "quality.enum",
+      "status": "IMPLEMENTED",
+      "title": "datum 품질 어휘 6종",
+      "source": "STRATEGY.md §9",
+      "values": [
+        "HEALTHY",
+        "DEGRADED",
+        "STALE",
+        "MISSING",
+        "UNSUPPORTED",
+        "CONFLICTED"
+      ],
+      "notes": "CONFLICTED = primary/fallback provider 불일치를 한쪽 채택으로 숨기지 않고 표시."
+    },
+    {
+      "id": "discovery_axis.enum",
+      "status": "IMPLEMENTED",
+      "title": "Discovery 3축",
+      "source": "STRATEGY.md §3-5",
+      "values": [
+        "STRUCTURAL",
+        "QUALITY",
+        "ANOMALY"
+      ]
+    },
+    {
+      "id": "data_authority.enum",
+      "status": "IMPLEMENTED",
+      "title": "데이터 판단 권한 5종",
+      "source": "STRATEGY.md §9",
+      "values": [
+        "REQUIRED",
+        "CONFIRMATORY",
+        "RISK_ONLY",
+        "CONTEXT_ONLY",
+        "OFF"
+      ]
+    },
+    {
+      "id": "data_trigger.enum",
+      "status": "IMPLEMENTED",
+      "title": "데이터 수집 계기 2종",
+      "source": "STRATEGY.md §9",
+      "values": [
+        "SCHEDULED",
+        "EVENT"
+      ],
+      "notes": "Brain 원문 EVENT_TRIGGERED 는 권한이 아니라 계기."
+    },
+    {
+      "id": "candidate.fsm",
+      "status": "IMPLEMENTED",
+      "title": "Candidate 상태 (Entry·Order 상태와 분리)",
+      "source": "STRATEGY.md §3-5",
+      "values": [
+        "DISCOVERED",
+        "OBSERVING",
+        "SCENARIO_READY",
+        "CLOSED"
+      ],
+      "notes": "전진 + 어느 상태에서나 CLOSED. CLOSED 가 유일한 terminal 이고 나가는 전이는 0(fail-close) — 만료된 Candidate 를 지우지 않고 남겨 replay·no-trade provenance 를 보존하되 재사용은 기계적으로 막는다. 새 근거는 새 discovery_epoch 의 새 candidate_id."
+    },
+    {
+      "id": "candidate.terminal_reason.enum",
+      "status": "IMPLEMENTED",
+      "title": "Candidate 종료 사유 (FSM 상태와 분리)",
+      "source": "STRATEGY.md §4 · aibrain/intake/IN-0013.md P0",
+      "values": [
+        "HORIZON_EXPIRED",
+        "STRUCTURE_LOST",
+        "EVIDENCE_STALE",
+        "THESIS_INVALIDATED",
+        "GRADE_DEMOTED",
+        "SUPERSEDED"
+      ],
+      "notes": "사유를 상태로 승격시키면 FSM 이 폭증한다 — 종료 상태는 CLOSED 하나고 이유만 이 어휘로 영속한다(STRATEGY.md §4 WATCHLIST '만료 사유 영속')."
+    },
+    {
+      "id": "candidate.identity",
+      "status": "IMPLEMENTED",
+      "title": "Candidate identity 6요소",
+      "source": "STRATEGY.md §3-5",
+      "fields": [
+        "instrument_id",
+        "strategy_id",
+        "strategy_version",
+        "structural_scope",
+        "horizon",
+        "discovery_epoch"
+      ],
+      "format": "{instrument_id}:{strategy_id}@{strategy_version}:{structural_scope}:{horizon}:{discovery_epoch}",
+      "example": "KRX:005930:S04_SWING_BREAKOUT@0.1.0:base_2026W38:DAYS:3",
+      "notes": "같은 종목·전략이라도 구조 범위·horizon·discovery epoch 가 다르면 다른 후보다 — 새 돌파 사이클은 새 candidate_id 이고 만료된 후보의 revive 는 금지다. instrument_id 만 ':' 를 포함할 수 있어 오른쪽부터 분해하며, 나머지 요소는 ':' 와 '@' 를 포함할 수 없다. horizon 값은 scenario.envelope.horizon_values 와 같은 어휘다."
+    },
+    {
+      "id": "pit4",
+      "status": "IMPLEMENTED",
+      "title": "PIT 4시각 (time_semantics)",
+      "source": "STRATEGY.md §3-5",
+      "fields": [
+        "occurred_at_ns",
+        "available_at_ns",
+        "ingested_at_ns",
+        "decision_at_ns"
+      ],
+      "invariant": "occurred_at_ns <= available_at_ns <= ingested_at_ns <= decision_at_ns",
+      "notes": "EVENT/KNOWLEDGE/ENGINE clock 은 별도 항목 clock.enum. 어느 시각도 정렬 키가 아니다(ordering_key 참조)."
+    },
+    {
+      "id": "clock.enum",
+      "status": "IMPLEMENTED",
+      "title": "clock 3종 (EVENT·KNOWLEDGE·ENGINE)",
+      "source": "STRATEGY.md §3-5",
+      "values": [
+        "EVENT",
+        "KNOWLEDGE",
+        "ENGINE"
+      ],
+      "notes": "EVENT = 시장 사건 발생 · KNOWLEDGE = Brain 이 알 수 있게 된 시각 · ENGINE = 런타임 처리 순서. stock_domain::time::Clock."
+    },
+    {
+      "id": "ordering_key",
+      "status": "IMPLEMENTED",
+      "title": "인과 순서 정렬 키",
+      "source": "STRATEGY.md §3-5",
+      "fields": [
+        "engine_delivery_seq",
+        "priority_class",
+        "source_seq",
+        "stable_id"
+      ],
+      "notes": "timestamp 는 정렬 키가 아니라 메타데이터. tie-break = priority_class -> source_seq -> stable_id."
+    },
+    {
+      "id": "deadline",
+      "status": "IMPLEMENTED",
+      "title": "deadline_ms · deadline_class · miss_policy",
+      "source": "STRATEGY.md §3-5",
+      "fields": [
+        "deadline_ms",
+        "class",
+        "miss_policy"
+      ],
+      "class_values": [
+        "DISCOVERY",
+        "CANDIDATE",
+        "ENTRY",
+        "PM_PROTECTION",
+        "RECONCILIATION"
+      ],
+      "miss_policy_values": [
+        "SKIP",
+        "DEFER",
+        "STALE",
+        "ABSTAIN",
+        "ABSTAIN_ENTRY",
+        "FALLBACK_PROTECTION",
+        "NEW_RISK_BLOCK_ESCALATE"
+      ],
+      "notes": "class 마다 허용 miss_policy 가 고정이다: DISCOVERY={SKIP,DEFER} · CANDIDATE={STALE,ABSTAIN} · ENTRY={ABSTAIN_ENTRY} · PM_PROTECTION={FALLBACK_PROTECTION} · RECONCILIATION={NEW_RISK_BLOCK_ESCALATE}. 보호 판단은 기권할 수 없다."
+    },
+    {
+      "id": "scenario.envelope",
+      "status": "IMPLEMENTED",
+      "title": "공통 Scenario envelope (Weapon 마다 Scenario class 증식 금지)",
+      "source": "STRATEGY.md §3-5 · §4",
+      "fields": [
+        "scenario_id",
+        "revision",
+        "candidate_id",
+        "horizon",
+        "market_sentence",
+        "entry_opportunities",
+        "coordinates",
+        "invalidation",
+        "policy_refs",
+        "policy_version"
+      ],
+      "horizon_values": [
+        "INTRADAY",
+        "DAYS",
+        "WEEKS",
+        "MONTHS"
+      ],
+      "invalidation_kind_values": [
+        "PRICE_STOP",
+        "THESIS",
+        "CAPITAL_PLAN",
+        "DATA_VALIDITY"
+      ],
+      "notes": "각 revision 은 불변이고 최신 포인터만 가변. 좌표 6축(STRATEGY.md §4) = entry · stop · target · invalidation(가격+어휘) · wait 라벨 · expiry 이며 전부 진입 전에 정해져야 큐에 적재된다. stop/target 은 없을 수 있지만(trail_mode·ACCUMULATE) stop 이 없으면 invalidation 에 PriceStop 아닌 종류가 >=1 필요하다 — price_stop 이 NONE 이어도 무효화는 반드시 있어야 한다. policy_version 은 이 판단이 어느 정책 판본으로 만들어졌는지 고정한다(포지션 귀속의 근거).",
+      "coordinate_fields": [
+        "entry",
+        "stop",
+        "target",
+        "wait_label",
+        "expiry_at_ns"
+      ]
+    },
+    {
+      "id": "scenario.revision_kind.enum",
+      "status": "IMPLEMENTED",
+      "title": "Scenario revision 이벤트 종류",
+      "source": "STRATEGY.md §4",
+      "values": [
+        "SCENARIO_STRENGTHENED",
+        "SCENARIO_WEAKENED",
+        "SCENARIO_INVALIDATED"
+      ],
+      "notes": "강화·약화·무효화는 기존 판단을 덮어쓰지 않고 새 revision 이벤트로 남긴다 — 과거 판단을 현재 시나리오로 회고 수정하면 무엇을 보고 들어갔는지 재구성할 수 없다. StateTransitionV1.entity_kind = CANDIDATE·SCENARIO·ENTRY·ORDER·RECONCILE·POSITION·CAPITAL 중 SCENARIO 일 때 from/to 가 이 어휘 또는 revision 번호 문자열이다."
+    },
+    {
+      "id": "capital_policy",
+      "status": "IMPLEMENTED",
+      "title": "CapitalPolicy — 패키지가 선언하는 자본 정책 (참조만)",
+      "source": "STRATEGY.md §3-5 · aibrain/intake/IN-0012.md P0-3",
+      "values": [
+        "RISK_BASED",
+        "TARGET_WEIGHT",
+        "FIXED_NOTIONAL"
+      ],
+      "notes": "전략은 '어떻게 크기를 정하는가'를 typed policy 참조로 선언하고 금액은 갖지 않는다 — RISK_BASED = risk_budget_policy_ref·tranche_policy_ref·loss_definition_ref · TARGET_WEIGHT = target_weight_bps·accumulation_plan_ref · FIXED_NOTIONAL = notional_policy_ref. 빈 참조는 오류. 구조 정의 = strategies/schema/strategy_package.v1.json 의 capital_policy 절."
+    },
+    {
+      "id": "capital_request",
+      "status": "IMPLEMENTED",
+      "title": "CapitalRequest — runtime 인스턴스 (authoring 정책과 분리)",
+      "source": "STRATEGY.md §3-5 · aibrain/intake/IN-0012.md P0-3",
+      "values": [
+        "RISK_BASED",
+        "TARGET_WEIGHT",
+        "FIXED_NOTIONAL"
+      ],
+      "notes": "values = body 의 tagged union kind. 실제 손실액은 진입가·무효화 기하·수량·계좌 상태에 따라 인스턴스마다 달라지므로 구체 금액은 runtime 요청에만 있고 패키지 선언에는 없다(그쪽은 capital_policy). RISK_BASED 는 손실 정의 없이 생성 불가, loss_at_invalidation > 0, planned_tranches >= 1. TARGET_WEIGHT 는 remaining_bps(<= target_weight_bps)·pending_qty(>= 0) 를 포함하고 accumulation_plan 은 비어 있을 수 없다. FIXED_NOTIONAL 은 notional > 0. 이 불변식은 생성자·serde 역직렬화(wire type + try_from)·CapitalRequest 결합 세 경로 모두에서 같은 validate 로 강제된다(GPT-AUTO-CHECK-0001). horizon·requested_capital(자본 점유)·exposure_notional(노출)은 계좌 단위 Capital Brain 이 승인·축소·보류를 판단하는 공통 입력이다(STRATEGY.md §3-5 자본 요청 행).",
+      "fields": [
+        "scenario_id",
+        "scenario_revision",
+        "horizon",
+        "requested_capital",
+        "exposure_notional",
+        "body"
+      ]
+    },
+    {
+      "id": "entry.fsm",
+      "status": "IMPLEMENTED",
+      "title": "공통 Entry FSM (Runtime 소유)",
+      "source": "STRATEGY.md §3-5",
+      "values": [
+        "WATCH",
+        "ARMED",
+        "TRIGGERED",
+        "ORDER_PENDING",
+        "ACTIVE"
+      ]
+    },
+    {
+      "id": "execution.fsm",
+      "status": "IMPLEMENTED",
+      "title": "주문 상태 (Execution 소유)",
+      "source": "STRATEGY.md §14",
+      "values": [
+        "INTENT",
+        "PREFLIGHT",
+        "SUBMITTED",
+        "ACK",
+        "PARTIAL",
+        "FILLED",
+        "CANCELLED",
+        "REJECTED",
+        "UNKNOWN_RECOVERY"
+      ],
+      "notes": "UNKNOWN_RECOVERY 에서 재발사 전 reconcile — SUBMITTED 직접 전이 금지."
+    },
+    {
+      "id": "reconcile.fsm",
+      "status": "IMPLEMENTED",
+      "title": "Reconciliation FSM",
+      "source": "STRATEGY.md §14",
+      "values": [
+        "MATCHED",
+        "LAGGING",
+        "DIVERGED_KNOWN",
+        "DIVERGED_UNKNOWN",
+        "RECOVERING",
+        "MANUAL_INTERVENTION_REQUIRED"
+      ]
+    },
+    {
+      "id": "exec_mode",
+      "status": "IMPLEMENTED",
+      "title": "집행 권한 모드",
+      "source": "STRATEGY.md §14",
+      "values": [
+        "REPLAY",
+        "SHADOW",
+        "LIVE_DRY_RUN",
+        "LIMITED_LIVE",
+        "PRODUCTION_LIVE"
+      ]
+    },
+    {
+      "id": "numeric.fixed",
+      "status": "IMPLEMENTED",
+      "title": "정수 틱/고정소수점 수치 계약",
+      "source": "ARCHITECTURE.md §2-b · aibrain/intake/IN-0012.md P1-1",
+      "fields": [
+        "raw",
+        "scale"
+      ],
+      "round_modes": [
+        "DOWN",
+        "UP",
+        "NEAREST"
+      ],
+      "notes": "가격·수량·금액 = Fixed(raw, scale), 확률·통계만 f64(Prob 은 NaN/Inf/범위 밖 거부). scale 은 0..=18 이고 그 밖은 오류 — 스키마와 Rust 가 같은 상한을 쓴다. 서로 다른 scale 의 비교는 정수 배수 변환(normalize_to)으로만 하고 손실이 나면 오류다.",
+      "max_scale": 18
+    },
+    {
+      "id": "abi.v1",
+      "status": "IMPLEMENTED",
+      "title": "Semantic ABI v1 식별·버전 필드",
+      "source": "STRATEGY.md §3-5",
+      "fields": [
+        "schema_version",
+        "strategy_id",
+        "strategy_version",
+        "grammar_version",
+        "feature_contract_version",
+        "scenario_factory_version",
+        "pm_policy_version",
+        "capital_policy_compatibility",
+        "execution_semantics_version",
+        "unknown_policy",
+        "numeric_semantics",
+        "time_semantics",
+        "ordering_key_spec",
+        "family_classifier_version",
+        "transition_commit_policy_version"
+      ]
+    },
+    {
+      "id": "fingerprint.v1",
+      "status": "IMPLEMENTED",
+      "title": "decision_semantic_fingerprint.v1",
+      "source": "STRATEGY.md §3-5",
+      "notes": "abi.v1 필드 + data_revision 의 sha256 hex. 코드 해시가 아니라 의미 지문 — family_classifier_version·transition_commit_policy_version 이 독립 축이라 surgical ablation 가능."
+    },
+    {
+      "id": "package.v1",
+      "status": "IMPLEMENTED",
+      "title": "StrategyPackageV1 · manifest · package_hash · PositionPin",
+      "source": "STRATEGY.md §3-5 · aibrain/intake/IN-0011.md §5",
+      "sections": [
+        "identity",
+        "data_contract",
+        "discovery",
+        "scenario",
+        "entry",
+        "capital_policy",
+        "position_policy",
+        "exit_policy",
+        "execution_requirements",
+        "validation_contract"
+      ],
+      "notes": "구조 정의 = strategies/schema/strategy_package.v1.json. hash = normalized source + dependency versions + compiler version 의 SHA-256. position_pin 은 진입 시점 패키지·시나리오·정책 판본과 lot 관리자를 고정한다 — 같은 lot 을 두 PM 이 수정하지 못하도록 management_owner_strategy 가 하나여야 한다(STRATEGY.md §3-5 lot 당 관리자 1·조언자 N).",
+      "position_pin_fields": [
+        "strategy_package_id",
+        "package_hash",
+        "package_version",
+        "scenario_id",
+        "scenario_revision",
+        "position_policy_version",
+        "entry_decision_id",
+        "management_owner_strategy"
+      ]
+    },
+    {
+      "id": "ipc.v1",
+      "status": "IMPLEMENTED",
+      "title": "stock.ipc.v1 프로세스 간 소형 계약 (Protobuf)",
+      "source": "ARCHITECTURE.md §2-b · aibrain/intake/IN-0011.md §6",
+      "messages": [
+        "OrderIntent",
+        "FillEvent",
+        "PositionEvent",
+        "HumanCommand",
+        "Heartbeat",
+        "StateTransition"
+      ]
+    },
+    {
+      "id": "ipc.domain.v1",
+      "status": "IMPLEMENTED",
+      "title": "검증된 IPC 도메인 타입 6종",
+      "source": "ARCHITECTURE.md §2-b · aibrain/intake/IN-0012.md P0-4",
+      "messages": [
+        "OrderIntentV1",
+        "FillEventV1",
+        "PositionEventV1",
+        "HumanCommandV1",
+        "HeartbeatV1",
+        "StateTransitionV1"
+      ],
+      "notes": "wire round-trip 이 통과해도 의미가 맞는다는 뜻은 아니다 — 실행 경로는 prost 원시 struct 를 직접 쓰지 않고 이 검증 타입으로만 받는다. TryFrom 이 빈 id·미지의 code·UNSPECIFIED enum·비양수 수량·형식 틀린 package_hash·결측 Pit4/OrderingKey 를 전부 거부한다."
+    },
+    {
+      "id": "timeframe.enum",
+      "status": "IMPLEMENTED",
+      "title": "봉 주기",
+      "source": "STRATEGY.md §3-5 · aibrain/intake/IN-0012.md P0-2",
+      "values": [
+        "S1",
+        "M1",
+        "M5",
+        "M15",
+        "M30",
+        "H1",
+        "D1",
+        "W1"
+      ],
+      "notes": "S1 = HOT 스트림 1초 집계. 스윙 정본(STRATEGY.md §3-5)의 60분 Primary · 1D/1W Context · 15/30분 Trigger 를 표현할 수 있어야 하고, 4시간봉은 정답지 v2 에서 폐기돼 넣지 않는다. bars 필드 배치는 주기와 무관하게 같고 주기는 schema metadata 의 timeframe 키에 들어간다."
+    },
+    {
+      "id": "arrow.bars",
+      "status": "IMPLEMENTED",
+      "title": "canonical bars Arrow schema",
+      "source": "ARCHITECTURE.md §6",
+      "fields": [
+        "instrument_id",
+        "market",
+        "ts_ns",
+        "open",
+        "high",
+        "low",
+        "close",
+        "price_scale",
+        "volume",
+        "turnover",
+        "pit_available_at_ns",
+        "quality",
+        "source_id"
+      ],
+      "field_types": [
+        "Utf8",
+        "Utf8",
+        "Int64",
+        "Int64",
+        "Int64",
+        "Int64",
+        "Int64",
+        "UInt8",
+        "Int64",
+        "Int64",
+        "Int64",
+        "Utf8",
+        "Utf8"
+      ],
+      "notes": "가격 4축은 틱 raw Int64 + price_scale 이며 Float64 금지."
+    },
+    {
+      "id": "feature.value_kind.enum",
+      "status": "IMPLEMENTED",
+      "title": "피처 값의 의미 종류",
+      "source": "ARCHITECTURE.md §6 · aibrain/intake/IN-0012.md P1-3",
+      "values": [
+        "RATIO",
+        "STAT",
+        "PROB",
+        "PRICE",
+        "MONEY",
+        "QTY"
+      ],
+      "notes": "PRICE/MONEY/QTY 는 고정소수점(value_raw+value_scale), RATIO/STAT/PROB 만 f64. 임의의 f64 피처가 주문 가격·손실액 계산으로 직접 흘러가는 경로를 막는다. feature_id -> value_kind 레지스트리 type-check 는 S8 C."
+    },
+    {
+      "id": "arrow.features",
+      "status": "IMPLEMENTED",
+      "title": "features Arrow schema",
+      "source": "ARCHITECTURE.md §6 · aibrain/intake/IN-0012.md P1-3",
+      "fields": [
+        "instrument_id",
+        "ts_ns",
+        "feature_id",
+        "feature_version",
+        "value_kind",
+        "value",
+        "value_raw",
+        "value_scale",
+        "sample_n",
+        "confidence",
+        "available_at_ns",
+        "quality"
+      ],
+      "field_types": [
+        "Utf8",
+        "Int64",
+        "Utf8",
+        "Utf8",
+        "Utf8",
+        "Float64",
+        "Int64",
+        "UInt8",
+        "Int32",
+        "Float64",
+        "Int64",
+        "Utf8"
+      ],
+      "notes": "계산 불가 피처는 NULL + quality MISSING/UNSUPPORTED 이며 0.0 으로 강등하지 않는다. PRICE/MONEY/QTY 피처는 value_raw+value_scale 로 저장하고 value 는 NULL — 가격 단위 피처를 f64 로 두면 live/replay parity 에 반올림 드리프트가 생긴다. 그 외(RATIO/STAT/PROB)는 value 필수, value_raw/value_scale NULL."
+    },
+    {
+      "id": "arrow.candidates",
+      "status": "IMPLEMENTED",
+      "title": "candidates Arrow schema",
+      "source": "ARCHITECTURE.md §6 · STRATEGY.md §3-5 · §4 · aibrain/intake/IN-0013.md P0",
+      "fields": [
+        "candidate_id",
+        "instrument_id",
+        "market",
+        "strategy_id",
+        "strategy_version",
+        "structural_scope",
+        "horizon",
+        "discovery_epoch",
+        "state",
+        "family",
+        "discovery_axis",
+        "created_at_ns",
+        "revision",
+        "terminal_reason",
+        "ended_at_engine_ns"
+      ],
+      "field_types": [
+        "Utf8",
+        "Utf8",
+        "Utf8",
+        "Utf8",
+        "Utf8",
+        "Utf8",
+        "Utf8",
+        "UInt32",
+        "Utf8",
+        "Utf8",
+        "Utf8",
+        "Int64",
+        "UInt32",
+        "Utf8",
+        "Int64"
+      ],
+      "notes": "terminal_reason·ended_at_engine_ns 는 CLOSED 가 아닌 행에서 NULL 이다. ended_at_engine_ns 는 ENGINE clock(판정 시각)이지 시장 사건 시각이 아니다. discovery_epoch 는 candidate_id 의 구성요소이며 새 돌파 사이클마다 증가한다."
+    },
+    {
+      "id": "arrow.decisions",
+      "status": "IMPLEMENTED",
+      "title": "decisions Arrow schema",
+      "source": "ARCHITECTURE.md §6",
+      "fields": [
+        "decision_id",
+        "kind",
+        "instrument_id",
+        "scenario_id",
+        "scenario_revision",
+        "ordering_seq",
+        "pit_occurred_at_ns",
+        "pit_available_at_ns",
+        "pit_ingested_at_ns",
+        "pit_decision_at_ns",
+        "fingerprint",
+        "payload_json"
+      ],
+      "field_types": [
+        "Utf8",
+        "Utf8",
+        "Utf8",
+        "Utf8",
+        "UInt32",
+        "UInt64",
+        "Int64",
+        "Int64",
+        "Int64",
+        "Int64",
+        "Utf8",
+        "Utf8"
+      ],
+      "notes": "ordering_seq 가 인과 순서이고 pit_* 4열은 메타데이터다(정렬 키 아님)."
+    },
+    {
+      "id": "lake.layout",
+      "status": "IMPLEMENTED",
+      "title": "data lake 목표 레이아웃 경로 상수",
+      "source": "ARCHITECTURE.md §6 · aibrain/intake/IN-0011.md §12",
+      "paths": [
+        "lake/raw",
+        "lake/canonical",
+        "lake/features",
+        "decisions",
+        "outcomes",
+        "state",
+        "strategy_registry",
+        "knowledge",
+        "archive/legacy_json"
+      ],
+      "notes": "bars 파티션 = market/tf/date (symbol 디렉터리 없음 — instrument_id 는 컬럼 + row-group 통계) · intraday 기본 = .../date=YYYY-MM-DD/bucket=NN (fnv1a64(instrument_id) % buckets, 기본 16, 최대 256). IN-0012 P0-1. 상수 = row-group 1,048,576 행 · 최소 파일 8 MiB(실측 벤치 = S8 E).",
+      "partition": {
+        "bars": "lake/canonical/bars/market={market}/tf={tf}/date={date_iso}",
+        "bars_bucketed": "lake/canonical/bars/market={market}/tf={tf}/date={date_iso}/bucket={bucket:02}",
+        "example": {
+          "market": "KR",
+          "tf": "D1",
+          "date_iso": "2026-09-20",
+          "bars": "lake/canonical/bars/market=KR/tf=D1/date=2026-09-20"
+        },
+        "forbidden_segments": [
+          "symbol="
+        ],
+        "intraday_default_buckets": 16,
+        "max_buckets": 256,
+        "target_row_group_rows": 1048576,
+        "min_file_bytes": 8388608
+      }
+    },
+    {
+      "id": "sqlite.writer_lease",
+      "status": "IMPLEMENTED",
+      "title": "single-writer lease (3개 SQLite 공통)",
+      "source": "ARCHITECTURE.md §3 · §6",
+      "fields": [
+        "lease_id",
+        "writer",
+        "pid",
+        "lease_token",
+        "acquired_at_unix_s",
+        "heartbeat_unix_s"
+      ],
+      "notes": "authoritative state 는 owner 하나만 쓴다 — 같은 역할의 중복 기동은 lease 로 차단하고, 획득마다 +1 되는 lease_token(펜싱 토큰)으로 뒤늦게 깨어난 옛 writer 의 쓰기를 거른다. 쓰기는 BEGIN IMMEDIATE 후 토큰을 재확인하고 다르면 롤백한다."
+    },
+    {
+      "id": "human_command.fsm",
+      "status": "IMPLEMENTED",
+      "title": "HumanCommand 상태 (durable-before-action)",
+      "source": "STRATEGY.md §14 · ARCHITECTURE.md §2",
+      "values": [
+        "RECEIVED",
+        "DISPATCHED",
+        "APPLIED",
+        "REJECTED"
+      ],
+      "notes": "명령은 무엇이 작동하기 전에 RECEIVED 로 영속된다 — '눌렀는데 됐는지 모르는' 구간을 없앤다. human.sqlite human_commands.state CHECK 와 같은 집합."
+    },
+    {
+      "id": "sqlite.runtime",
+      "status": "IMPLEMENTED",
+      "title": "runtime.sqlite DDL (single writer = stock-runtime)",
+      "source": "ARCHITECTURE.md §6 · aibrain/intake/IN-0011.md §12",
+      "tables": [
+        "open_positions",
+        "open_orders",
+        "capital_reservations",
+        "pending_buys",
+        "strategy_instance_ownership",
+        "idempotency_keys",
+        "runtime_heartbeat",
+        "kill_switch",
+        "writer_lease"
+      ]
+    },
+    {
+      "id": "sqlite.execution",
+      "status": "IMPLEMENTED",
+      "title": "execution.sqlite DDL (single writer = stock-execd)",
+      "source": "ARCHITECTURE.md §6 · STRATEGY.md §14",
+      "tables": [
+        "orders",
+        "fills",
+        "execution_reconcile",
+        "idempotency_keys",
+        "writer_lease"
+      ]
+    },
+    {
+      "id": "sqlite.human",
+      "status": "IMPLEMENTED",
+      "title": "human.sqlite DDL (single writer = stock-surface)",
+      "source": "ARCHITECTURE.md §6 · STRATEGY.md §14",
+      "tables": [
+        "human_commands",
+        "human_decision_events",
+        "writer_lease"
+      ],
+      "notes": "human_commands = durable-before-action."
+    },
+    {
+      "id": "runtime_profile",
+      "status": "LOCKED_TARGET",
+      "title": "Runtime Profile — IR 옆에 결합되는 실행환경 계약",
+      "source": "STRATEGY.md §3-5",
+      "notes": "clock/ordering · numeric · execution FSM · reconciliation · safety(kill) · capability enforcement · fill truth · revision 기계. Weapon 이 override 할 수 없다. A 에서 개별 축(clocks·ordering_key·numeric.fixed·execution.fsm·reconcile.fsm·exec_mode)은 구현했으나 profile 결합 객체는 미구현."
+    },
+    {
+      "id": "capability_manifest",
+      "status": "LOCKED_TARGET",
+      "title": "데이터 계약 = Capability Manifest",
+      "source": "STRATEGY.md §3-5",
+      "notes": "required[]·optional[]·forbidden[] + TF·준비 기간·허용 지연·unknown_policy. A 에서는 strategy_package.v1.json 의 data_contract 절로만 선언되고 Rust capability check 는 S8 C."
+    },
+    {
+      "id": "eligible_families",
+      "status": "LOCKED_TARGET",
+      "title": "Entry 직전 Primary Family 게이트",
+      "source": "STRATEGY.md §3-5",
+      "notes": "모든 Weapon 이 선택적으로 선언하는 범용 계약. 불일치 = WAIT/NO_ENTRY, UNRESOLVED 는 명시 허용 없으면 Entry 금지. A 에서는 package schema 필드로만 존재."
+    },
+    {
+      "id": "strategy_ir",
+      "status": "LOCKED_TARGET",
+      "title": "Normalized Strategy IR (패키지 3층 ②)",
+      "source": "STRATEGY.md §3-5 · aibrain/intake/IN-0011.md §5",
+      "notes": "SAME_AS·상속·숨은 기본값·미해결 참조 = 0 인 완전 전개본. 컴파일러 pass 는 S8 C."
+    },
+    {
+      "id": "management_owner",
+      "status": "LOCKED_TARGET",
+      "title": "lot 당 관리자 1 · 조언자 N",
+      "source": "STRATEGY.md §3-5",
+      "notes": "lot/트랜치마다 management_owner_strategy 하나, 다른 전략은 ADVISORY_INTENT 만. Central Position Coordinator 는 S8 D."
+    },
+    {
+      "id": "intent_netting",
+      "status": "LOCKED_TARGET",
+      "title": "Intent Netting + 귀속 2층 분리",
+      "source": "STRATEGY.md §14",
+      "notes": "INTENT_ATTRIBUTION != EXECUTED_ALLOCATION, 내부 상쇄분 = INTERNAL_NETTED(브로커 비용 0)."
+    },
+    {
+      "id": "fill_attribution",
+      "status": "LOCKED_TARGET",
+      "title": "Fill Attribution Ledger",
+      "source": "STRATEGY.md §14",
+      "notes": "BROKER_FILL(계좌x종목 net 진실)과 VIRTUAL_FILL_ALLOCATION[] 분리."
+    },
+    {
+      "id": "human_decision_ledger",
+      "status": "LOCKED_TARGET",
+      "title": "HUMAN_DECISION_EVENT · HUMAN_BRAIN_DIVERGENCE",
+      "source": "STRATEGY.md §14",
+      "notes": "A 에서는 human.sqlite 테이블 자리만 있고 이벤트 계약은 미정."
+    },
+    {
+      "id": "decision_memory",
+      "status": "LOCKED_TARGET",
+      "title": "결정 스냅샷 최소 보존 계약",
+      "source": "ARCHITECTURE.md §2-b",
+      "notes": "주문·보호 판단이 참조한 호가·체결 프레임(시각·순서 번호·bid/ask/size)과 결정 결과를 판단 이벤트에 각인. 틱 원본 미보관."
+    },
+    {
+      "id": "replay_hash",
+      "status": "PROPOSED",
+      "title": "동일 Event Tape + 동일 ABI + 동일 seed = 동일 intent 순서 증명",
+      "source": "STRATEGY.md §3-5 · §3-6",
+      "notes": "리플레이 4조합(운영 재현/과거 전략 연구 x IDEAL_PIT_REPLAY/DELIVERY_REPLAY)의 결정 시퀀스 해시. 형식 미정."
+    },
+    {
+      "id": "calibration_registry",
+      "status": "PROPOSED",
+      "title": "확률 격자 calibration 등록·검증",
+      "source": "STRATEGY.md §15 U12",
+      "notes": "state x horizon x barrier reliability, bin 별 n·오차, train_cutoff <= decision_at 룩어헤드 검사. 통과 전 authority 0."
+    }
+  ]
+}

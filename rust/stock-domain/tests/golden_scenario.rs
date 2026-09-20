@@ -1,0 +1,326 @@
+//! Golden 4 (S8A spec §3, §8-2.1, §10-1 scenario): the scenario envelope.
+//!
+//! `STRATEGY.md:195` makes a scenario an immutable, versioned object carrying
+//! `scenario_id · revision · originating candidate_id · horizon · 좌표 6축 ·
+//! policy_version`, with strengthen/weaken/invalidate recorded as revision
+//! events. `STRATEGY.md:187` names the six coordinates: entry, stop, target,
+//! invalidation (price + vocabulary), wait label, expiry — target may be absent
+//! (trail mode) and ACCUMULATE has no price stop.
+
+use stock_domain::candidate::CandidateId;
+use stock_domain::error::DomainError;
+use stock_domain::numeric::Fixed;
+use stock_domain::scenario::{
+    Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+    ScenarioRevisionKind,
+};
+
+fn price(raw: i64) -> Fixed {
+    Fixed::new(raw, 0).expect("scale 0")
+}
+
+fn candidate() -> CandidateId {
+    CandidateId::new(
+        "KRX:005930",
+        "S04_SWING_BREAKOUT",
+        "1.0.0",
+        "DAILY_BASE",
+        Horizon::Weeks,
+        1,
+    )
+    .expect("valid identity")
+}
+
+fn coordinates(stop: Option<i64>, target: Option<i64>) -> ScenarioCoordinates {
+    ScenarioCoordinates::new(
+        price(71_500),
+        stop.map(price),
+        target.map(price),
+        "AWAIT_RETEST_HOLD".to_string(),
+        1_800_000_000_000_000_000,
+    )
+    .expect("valid coordinates")
+}
+
+fn envelope(
+    coordinates: ScenarioCoordinates,
+    invalidation: Vec<Invalidation>,
+) -> Result<ScenarioEnvelope, DomainError> {
+    ScenarioEnvelope::new(
+        "SCN-1".to_string(),
+        1,
+        candidate(),
+        Horizon::Weeks,
+        "ENTITY 005930 HORIZON WEEKS STRUCTURE RANGE_STATE".to_string(),
+        vec!["RETEST_HOLD".to_string()],
+        coordinates,
+        invalidation,
+        "pm.swing.v1".to_string(),
+        vec!["pm.swing.v1".to_string()],
+    )
+}
+
+fn price_stop_invalidation() -> Vec<Invalidation> {
+    vec![Invalidation {
+        kind: InvalidationKind::PriceStop,
+        spec: "close below base_low".to_string(),
+    }]
+}
+
+fn acc_invalidations() -> Vec<Invalidation> {
+    vec![
+        Invalidation {
+            kind: InvalidationKind::Thesis,
+            spec: "HBM capex guidance cut".to_string(),
+        },
+        Invalidation {
+            kind: InvalidationKind::CapitalPlan,
+            spec: "tranche budget exhausted".to_string(),
+        },
+        Invalidation {
+            kind: InvalidationKind::DataValidity,
+            spec: "delisting or bar coverage loss".to_string(),
+        },
+    ]
+}
+
+// ------------------------------------------------------------- coordinates
+
+#[test]
+fn coordinates_carry_the_six_axes() {
+    let coords = coordinates(Some(68_000), Some(79_000));
+    assert_eq!(coords.entry().raw(), 71_500);
+    assert_eq!(coords.stop().expect("stop").raw(), 68_000);
+    assert_eq!(coords.target().expect("target").raw(), 79_000);
+    assert_eq!(coords.wait_label(), "AWAIT_RETEST_HOLD");
+    assert_eq!(coords.expiry_at_ns(), 1_800_000_000_000_000_000);
+
+    // The sixth axis (invalidation) lives on the envelope, because a revision
+    // owns the whole invalidation vocabulary, not one price.
+    let env = envelope(coords, price_stop_invalidation()).expect("valid");
+    assert_eq!(env.invalidation().len(), 1);
+}
+
+/// `target` absent is trail mode, which the queue gate explicitly allows.
+#[test]
+fn target_may_be_absent_for_trail_mode() {
+    let coords = coordinates(Some(68_000), None);
+    assert!(coords.target().is_none());
+    assert!(envelope(coords, price_stop_invalidation()).is_ok());
+}
+
+/// One broken-coordinate case; a named struct keeps the table readable.
+#[derive(Debug)]
+struct BadCoords {
+    entry: i64,
+    stop: Option<i64>,
+    target: Option<i64>,
+    wait: &'static str,
+    expiry_at_ns: i64,
+    why: &'static str,
+}
+
+#[test]
+fn coordinates_reject_non_positive_or_blank_axes() {
+    const EXPIRY: i64 = 1_800_000_000_000_000_000;
+    let good = BadCoords {
+        entry: 71_500,
+        stop: Some(68_000),
+        target: None,
+        wait: "AWAIT",
+        expiry_at_ns: EXPIRY,
+        why: "baseline",
+    };
+    let cases = [
+        BadCoords {
+            entry: 0,
+            why: "entry must be positive",
+            ..good
+        },
+        BadCoords {
+            entry: -1,
+            why: "entry must not be negative",
+            ..good
+        },
+        BadCoords {
+            stop: Some(0),
+            why: "a declared stop must be positive",
+            ..good
+        },
+        BadCoords {
+            target: Some(0),
+            why: "a declared target must be positive",
+            ..good
+        },
+        BadCoords {
+            wait: "   ",
+            why: "wait label must not be blank",
+            ..good
+        },
+        BadCoords {
+            expiry_at_ns: 0,
+            why: "expiry is one of the six axes",
+            ..good
+        },
+    ];
+    for case in cases {
+        assert!(
+            ScenarioCoordinates::new(
+                price(case.entry),
+                case.stop.map(price),
+                case.target.map(price),
+                case.wait.to_string(),
+                case.expiry_at_ns,
+            )
+            .is_err(),
+            "{}: {case:?}",
+            case.why
+        );
+    }
+}
+
+// ---------------------------------------------------------------- envelope
+
+#[test]
+fn empty_invalidation_is_rejected() {
+    assert!(matches!(
+        envelope(coordinates(Some(68_000), None), vec![]),
+        Err(DomainError::EmptyInvalidation)
+    ));
+}
+
+/// A clause whose `spec` is blank is not machine-checkable, so it must not count
+/// toward the ">= 1 invalidation" rule — on construction or on the wire.
+#[test]
+fn blank_invalidation_spec_is_rejected() {
+    let blank = vec![Invalidation {
+        kind: InvalidationKind::PriceStop,
+        spec: "   ".to_string(),
+    }];
+    assert!(matches!(
+        envelope(coordinates(Some(68_000), None), blank),
+        Err(DomainError::MissingField(field)) if field == "scenario.invalidation.spec"
+    ));
+    let valid =
+        envelope(coordinates(Some(68_000), None), price_stop_invalidation()).expect("valid");
+    let smuggled = serde_json::to_string(&valid)
+        .expect("serializable")
+        .replace("close below base_low", "");
+    assert!(serde_json::from_str::<ScenarioEnvelope>(&smuggled).is_err());
+}
+
+/// ACCUMULATE: `price_stop: NONE` is legal, but then the thesis / capital-plan /
+/// data-validity axes must carry the invalidation instead.
+#[test]
+fn no_price_stop_requires_another_invalidation_axis() {
+    let env =
+        envelope(coordinates(None, None), acc_invalidations()).expect("ACC needs no price stop");
+    assert!(env.coordinates().stop().is_none());
+    assert_eq!(env.invalidation().len(), 3);
+    assert!(
+        !env.invalidation()
+            .iter()
+            .any(|i| i.kind == InvalidationKind::PriceStop)
+    );
+}
+
+/// A scenario with no stop *and* only a price-stop clause invalidates on nothing.
+#[test]
+fn no_price_stop_with_only_a_price_stop_clause_is_refused() {
+    assert!(matches!(
+        envelope(coordinates(None, None), price_stop_invalidation()),
+        Err(DomainError::InvalidField { .. })
+    ));
+}
+
+#[test]
+fn policy_version_is_required() {
+    let result = ScenarioEnvelope::new(
+        "SCN-1".to_string(),
+        1,
+        candidate(),
+        Horizon::Weeks,
+        "ENTITY 005930".to_string(),
+        vec![],
+        coordinates(Some(68_000), None),
+        price_stop_invalidation(),
+        "  ".to_string(),
+        vec![],
+    );
+    assert!(matches!(result, Err(DomainError::MissingField(_))));
+}
+
+#[test]
+fn envelope_exposes_every_versioned_field() {
+    let env = envelope(
+        coordinates(Some(68_000), Some(79_000)),
+        price_stop_invalidation(),
+    )
+    .expect("valid");
+    assert_eq!(env.scenario_id(), "SCN-1");
+    assert_eq!(env.revision(), 1);
+    assert_eq!(
+        env.candidate_id().as_str(),
+        "KRX:005930:S04_SWING_BREAKOUT@1.0.0:DAILY_BASE:WEEKS:1"
+    );
+    assert_eq!(env.horizon(), Horizon::Weeks);
+    assert!(env.market_sentence().starts_with("ENTITY 005930"));
+    assert_eq!(env.entry_opportunities(), ["RETEST_HOLD"]);
+    assert_eq!(env.policy_version(), "pm.swing.v1");
+    assert_eq!(env.policy_refs(), ["pm.swing.v1"]);
+}
+
+#[test]
+fn an_invalid_envelope_cannot_be_deserialized() {
+    let valid =
+        envelope(coordinates(Some(68_000), None), price_stop_invalidation()).expect("valid");
+    let json = serde_json::to_string(&valid).expect("serializable");
+    let round: ScenarioEnvelope = serde_json::from_str(&json).expect("round trip");
+    assert_eq!(round, valid);
+
+    let no_invalidation = json.replace(
+        &serde_json::to_string(valid.invalidation()).expect("serializable"),
+        "[]",
+    );
+    assert!(
+        serde_json::from_str::<ScenarioEnvelope>(&no_invalidation).is_err(),
+        "serde must not build an envelope with zero invalidation clauses"
+    );
+
+    let blank_policy = json.replace("\"pm.swing.v1\",\"policy_refs\"", "\"\",\"policy_refs\"");
+    assert_ne!(blank_policy, json, "the replacement must actually apply");
+    assert!(serde_json::from_str::<ScenarioEnvelope>(&blank_policy).is_err());
+}
+
+// ---------------------------------------------------------- revision events
+
+#[test]
+fn revision_event_vocabulary_is_pinned() {
+    assert_eq!(
+        ScenarioRevisionKind::ALL
+            .iter()
+            .map(|k| k.code())
+            .collect::<Vec<_>>(),
+        vec![
+            "SCENARIO_STRENGTHENED",
+            "SCENARIO_WEAKENED",
+            "SCENARIO_INVALIDATED",
+        ]
+    );
+    assert_eq!(
+        ScenarioRevisionKind::from_code("SCENARIO_WEAKENED").expect("known"),
+        ScenarioRevisionKind::Weakened
+    );
+    assert!(matches!(
+        ScenarioRevisionKind::from_code("SCENARIO_UPDATED"),
+        Err(DomainError::UnknownCode(_))
+    ));
+}
+
+#[test]
+fn horizon_and_invalidation_codes_are_stable() {
+    assert_eq!(Horizon::Intraday.code(), "INTRADAY");
+    assert_eq!(Horizon::Months.code(), "MONTHS");
+    assert_eq!(InvalidationKind::PriceStop.code(), "PRICE_STOP");
+    assert_eq!(InvalidationKind::DataValidity.code(), "DATA_VALIDITY");
+}

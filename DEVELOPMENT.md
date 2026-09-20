@@ -11,6 +11,9 @@ git status --short && git log --oneline -3
 1. `aibrain/state/STATUS.md` 커서와 `PLAN.md` 열린 항목을 읽는다.
 2. 건드릴 패키지의 `README.md` 와 실제 코드를 대조한다. 문서≠코드면 코드가 사실이고 문서를 고친다.
 3. 작업 트리의 기존 미커밋 변경은 다른 작업자 소유로 보고 보존한다.
+4. 현재 사다리 단계의 plan/impl/IMP-*.md를 읽고 입력·출력·owner·invariant·acceptance·금지 6개를 작업 시작 전에 적는다.
+5. plan/impl/의 예시와 다른 구조로 구현해야 하면 코드부터 바꾸지 말고 SPEC_CONFLICT를 보고한다. 성능 최적화도 의미를 바꾸면 동일하다.
+6. accepted [100] 경로에 TODO/placeholder/default-on-error를 남기지 않는다. 미구현이면 NOT_RUN/NOT_IMPLEMENTED로 남기고 완료 처리 금지.
 
 ## 2. 검증 명령 (Windows = `.venv/Scripts/python.exe` · macOS/Linux = `.venv/bin/python` · 시스템 Python 금지)
 
@@ -22,6 +25,7 @@ git status --short && git log --oneline -3
 | 주문·리스크·kill·복구 | 위 + `safety-auditor` + 적대 검수 |
 | 전략 규칙·임계·사이징 | `STRATEGY.md` 개정 = 전략 연구 5단 절차(§4) |
 | Live 점화 | 게이트 전부 + 대표님 승인 + rollback 증거 |
+| post-100 변경(IN-0050) | 분류 = STRATEGY / TIER-B EXTENSION / HOTFIX / PLATFORM REVISION + change gate(change_reason·affected checks·migration·rollback·evidence invalidation). hotfix 도 targeted test + live-dry 없이 promote 금지 |
 
 ```bash
 .venv/Scripts/python.exe -m pytest tests/unit/test_x.py -q --basetemp=C:\Users\ddolm\AppData\Local\Temp\bt1   # 부분 실행은 짧은 basetemp 필수(MAX_PATH·%TEMP% 권한 오탐)
@@ -30,13 +34,17 @@ git status --short && git log --oneline -3
 python scripts/aibrain/validate_state.py
 python scripts/aibrain/sync_claude_cursor.py --check
 git diff --check
+cd rust && cargo build --workspace && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --check   # Rust 계약 crate(S8 A)
+cd rust/stock-py && VIRTUAL_ENV=<repo>/.venv maturin develop --release   # stockcore wheel 재설치 — 스냅샷 설치라 stock-domain 변경 뒤 반드시(안 하면 conformance 가 옛 바이너리를 본다)
+.venv/Scripts/python.exe -m pytest tests/unit/test_stockcore_conformance.py -q --basetemp=C:/Users/ddolm/AppData/Local/Temp/bt2   # schema ↔ stockcore conformance(미설치면 명시 skip)
+.venv/Scripts/python.exe -m pytest tests/unit/test_contract_trace.py -q --basetemp=C:/Users/ddolm/AppData/Local/Temp/bt3   # 정본 문장 ↔ 심볼 ↔ golden 추적행렬(계약 완료 선언의 전제)
 ```
 
 - 실행하지 않은 검증을 통과했다고 쓰지 않는다. 실패는 환경 원인과 코드 원인을 분리해 보고한다.
 - 문서 의도 · 정적 registry · 테스트 wiring · 실제 runtime composition 을 구분해 보고한다.
 - **계약 불변식은 코드가 SSOT** [목표, S7·S8 A — 2단: 목표 계약 = `strategies/schema/`(항목 상태 PROPOSED…DEPRECATED, `STRATEGY.md` §3-5 schema-first) · 구현된 계약 = `rust/stock-domain`(IMPLEMENTED 이상만 enum) · conformance report 가 둘을 대조 · Python 은 PyO3 type/generated protobuf 만 소비 · `stockbot/shared/contracts/semantic_abi` 는 미구현 예정 자리](Family 8+UNRESOLVED · Candidate 상태 · 데이터 권한 5/계기 2 · ABI 필드 · 자본 범위 = 계좌 · lot owner = 1 · scenario revision 불변 · execution 유일 · 보호 SELL 은 kill 밖)를 enum/dataclass 로 두고 import-time 가드로 검사하며 `STRATEGY.md`·`ARCHITECTURE.md` 의 계약 표는 schema 에서 생성한다. 산문 grep 린터는 보조. **문서↔코드 참조 테스트**: 루트 문서의 `[코드]` 태그가 가리키는 심볼·경로가 저장소에 실재하는지 `tests/unit/test_doc_code_refs.py` 가 검사(태그를 검증 가능한 주장으로).
 
-- **도구 확정(IN-0011 · 대표님 승인 2026-09-20, `ARCHITECTURE.md` §2-b)**: Rust = cargo(toolchain pin·`Cargo.lock`)·maturin, Python = uv, UI = pnpm. 설치·배선 전에는 이 절에 명령을 적지 않는다(손으로 실행하는 것만). Rust 검증 명령은 S8 A 에서 `cargo test`·`cargo clippy`·parity fixture 형태로 추가한다.
+- **도구 확정(IN-0011 · 대표님 승인 2026-09-20, `ARCHITECTURE.md` §2-b)**: Rust = cargo(`rust/rust-toolchain.toml` 1.97.1·`Cargo.lock` 커밋)·maturin 1.15, Python = uv 0.12 + `.venv`, UI = pnpm. Rust 검증 명령은 위 블록(S8 A 배선 완료). PyO3 parity fixture 는 S8 B 에서 추가.
 
 ## 3. 문서 규칙 (2026-09-14 재편)
 
