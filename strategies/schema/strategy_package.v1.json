@@ -276,7 +276,7 @@
       }
     },
     "manifest": {
-      "description": "manifest.json (ARCHITECTURE.md §5 · aibrain/intake/IN-0011.md §5). created_at 은 Rust PackageManifest 와 1:1 로 맞춰 created_at_ns(Int64 epoch ns) 로 고정한다.",
+      "description": "manifest.json (ARCHITECTURE.md §5 · aibrain/intake/IN-0011.md §5). created_at 은 Rust PackageManifest 와 1:1 로 맞춰 created_at_ns(Int64 epoch ns) 로 고정한다. 필드 13 = stock-domain `PackageManifest` 9 필드(package_id~created_at_ns) ⊂ 이 정의 + lowering 소유 4 필드(normalized_hash·dependency_versions·runtime_compatibility·ir_hash). 뒤 4 필드의 근거는 IN-0075 P0 이다 — 컴파일러/런타임 ABI·feature·execution 호환성을 기계 판독 계약에 담아야 activation 이 불일치를 NOT_READY 로 거부할 수 있다. 정의가 산출물보다 좁으면 방금 컴파일한 정상 패키지가 거부되므로(GPT-AUTO-CHECK-0009) 이 목록은 `lower.rs::manifest()` 산출 키 집합과 정확히 같아야 한다.",
       "type": "object",
       "required": [
         "package_id",
@@ -287,7 +287,11 @@
         "config_hash",
         "feature_revision",
         "engine_compatibility",
-        "created_at_ns"
+        "created_at_ns",
+        "normalized_hash",
+        "dependency_versions",
+        "runtime_compatibility",
+        "ir_hash"
       ],
       "additionalProperties": false,
       "properties": {
@@ -299,7 +303,41 @@
         "config_hash": { "$ref": "#/$defs/sha256_hex" },
         "feature_revision": { "$ref": "#/$defs/non_empty_string" },
         "engine_compatibility": { "$ref": "#/$defs/non_empty_string" },
-        "created_at_ns": { "type": "integer" }
+        "created_at_ns": { "type": "integer" },
+        "normalized_hash": {
+          "description": "네 번째 산출물 `normalized_ir.json` 의 SHA-256. 매니페스트가 어느 정규화 IR 을 보증하는지 고정한다.",
+          "$ref": "#/$defs/sha256_hex"
+        },
+        "dependency_versions": {
+          "description": "package_hash 가 계산된 고정 의존 판본(compiler·engine·feature_contract·normalizer·stock_domain_abi). 빈 맵은 '고정한 판본이 없다'는 뜻이라 거부한다.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "runtime_compatibility": {
+          "description": "IN-0075 호환성 매트릭스 (proto `RuntimeCompatibility` 1:1). 로더가 실행 중에 발견하는 대신 적재 전에 거절할 수 있도록 네 축을 모두 이름으로 적는다.",
+          "type": "object",
+          "required": [
+            "min_runtime_abi",
+            "max_runtime_abi",
+            "required_feature_contract",
+            "execution_semantics"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "min_runtime_abi": { "$ref": "#/$defs/non_empty_string" },
+            "max_runtime_abi": { "$ref": "#/$defs/non_empty_string" },
+            "required_feature_contract": { "$ref": "#/$defs/non_empty_string" },
+            "execution_semantics": {
+              "description": "런타임이 지켜야 할 `execution_requirements.version` (proto 상 문자열).",
+              "$ref": "#/$defs/non_empty_string"
+            }
+          }
+        },
+        "ir_hash": {
+          "description": "이 매니페스트가 함께 산출된 패키지의 `StrategyPackage.ir_hash`. 매니페스트를 먼저 읽는 로더가 본문을 해독하기 전에 다른 본문을 거절할 수 있다.",
+          "$ref": "#/$defs/sha256_hex"
+        }
       }
     },
     "sha256_hex": {

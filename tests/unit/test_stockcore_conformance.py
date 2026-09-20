@@ -23,6 +23,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_DIR = REPO_ROOT / "strategies" / "schema"
 ABI_SCHEMA_PATH = SCHEMA_DIR / "semantic_abi.v1.json"
 PACKAGE_SCHEMA_PATH = SCHEMA_DIR / "strategy_package.v1.json"
+DOMAIN_PACKAGE_RS = REPO_ROOT / "rust" / "stock-domain" / "src" / "package.rs"
+# lowering 이 도메인 9 필드 위에 얹는 필드 (IN-0075 호환성 매트릭스 포함).
+_LOWERING_OWNED_MANIFEST_FIELDS = {
+    "normalized_hash",
+    "dependency_versions",
+    "runtime_compatibility",
+    "ir_hash",
+}
 
 # semantic_abi.v1.json 의 enum 항목 id. 전부 stockcore.enum_values(id) 로 런타임 대조한다.
 _ENUM_ITEM_IDS = (
@@ -176,6 +184,29 @@ def test_package_schema_top_level_sections() -> None:
     }
     # price_stop 없이도 invalidation >= 1 (STRATEGY.md §3-5).
     assert package_schema["$defs"]["scenario"]["properties"]["invalidation"]["minItems"] == 1
+
+
+def test_domain_manifest_fields_are_a_subset_of_the_schema_manifest() -> None:
+    """stock-domain `PackageManifest`(9) ⊂ `$defs/manifest`(13) (GPT-AUTO-CHECK-0009).
+
+    두 계약은 같지 않다 — lowering 이 정규화 IR·본문 다이제스트·고정 의존 판본·IN-0075 호환성
+    매트릭스를 더 얹는다. 같다고 고정하면 스키마가 산출물을 거부하고, 부분집합조차 아니면 도메인
+    필드가 기계 판독 계약 밖으로 빠진 것이다. 그래서 '부분집합 + 차집합은 lowering 소유 4 필드'로
+    양쪽을 다 막는다.
+    """
+    source = DOMAIN_PACKAGE_RS.read_text(encoding="utf-8")
+    body = re.search(r"pub struct PackageManifest \{(.*?)\n\}", source, flags=re.DOTALL)
+    assert body, f"{DOMAIN_PACKAGE_RS} 에서 PackageManifest 정의를 찾지 못했다"
+    domain_fields = re.findall(r"^\s*pub (\w+): ", body.group(1), flags=re.MULTILINE)
+    assert len(domain_fields) == len(set(domain_fields)) == 9, domain_fields
+
+    manifest = _load(PACKAGE_SCHEMA_PATH)["$defs"]["manifest"]
+    properties = set(manifest["properties"])
+    assert set(domain_fields) <= properties, set(domain_fields) - properties
+    assert properties - set(domain_fields) == _LOWERING_OWNED_MANIFEST_FIELDS
+    # 선언된 필드는 전부 필수이고, 선언 밖 필드는 통과하지 못한다.
+    assert sorted(manifest["required"]) == sorted(properties)
+    assert manifest["additionalProperties"] is False
 
 
 def test_package_schema_closed_and_open_sections() -> None:

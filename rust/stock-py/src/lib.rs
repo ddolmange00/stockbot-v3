@@ -4,6 +4,8 @@
 //! 다시 구현하지 않고 노출만 한다. 여기서 값을 계산하거나 기본값을 채우면 안 된다 —
 //! `DomainError` 는 전부 `ValueError` 로 올린다(UNKNOWN 을 정상값으로 위장 금지).
 
+mod kernel;
+
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
@@ -360,5 +362,6 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(round_to_tick, m)?)?;
     m.add_function(wrap_pyfunction!(arrow_schema_json, m)?)?;
     m.add_function(wrap_pyfunction!(bars_schema_json, m)?)?;
+    kernel::register(m)?;
     Ok(())
 }

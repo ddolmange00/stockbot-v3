@@ -1,0 +1,33 @@
+//! Price-structure kernels: causal zigzag swings and the greedy level cluster
+//! primitive.
+//!
+//! Both are pure over completed bars — no clock, no provider, no strategy
+//! judgement (`plan/impl/IMP-20-KERNEL.md` §9). The Python originals are
+//! `stockbot/structure/swings.py` and `stockbot/structure/cluster.py`.
+
+//! On top of those two primitives sit the multi-timeframe confluence level map
+//! ([`level_map`], from `stockbot/structure/level_map.py`) and the diagonal
+//! trendline producer ([`trendline`], from `stockbot/structure/trendline.py`).
+//! Both consume the swing detector and the cluster primitive rather than
+//! re-deriving pivots or zones of their own.
+
+pub mod cluster;
+pub mod level_map;
+pub mod swings;
+pub mod trendline;
+
+pub use cluster::cluster_levels;
+pub use level_map::{
+    AuthoritySource, KeyLevels, LevelFamily, LevelMap, LevelMapParams, LevelSource, LevelZone,
+    RawLevel, SupportZoneSelection, Timeframe, ZoneAuthority, ZoneRole, ZoneSide, build_level_map,
+    build_structures_below, nearest_support_zone, nearest_support_zone_below,
+    select_pullback_support_zone, zone_entry_price,
+};
+pub use swings::{
+    Swing, SwingKind, SwingParams, contraction_depths, detect_swings, nearest_swing_levels,
+    reversal_threshold,
+};
+pub use trendline::{
+    TRENDLINE_LEVEL_ABSENT, TRENDLINE_LEVEL_PRESENT, TRENDLINE_LEVEL_TAGS, TrendlineFit,
+    TrendlineParams, TrendlineResult, TrendlineSide, compute_trendlines,
+};

@@ -21,6 +21,8 @@ dependencies = [
     "websockets>=13",
     # Schema / validation
     "pydantic>=2.0",
+    # strategy_package.v1.json(JSON Schema 2020-12) ↔ Rust stage-2 동치 테스트(S8 C, 2026-09-21 lead 설치 — owner 포괄 승인 2026-09-06)
+    "jsonschema>=4.23",
     # Data
     "pandas>=2.0",
     "numpy>=1.26",

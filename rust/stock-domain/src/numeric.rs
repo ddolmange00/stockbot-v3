@@ -6,8 +6,10 @@
 
 use crate::error::DomainError;
 
-/// Largest legal decimal scale, matching `money.scale` in
-/// `strategies/schema/strategy_package.v1.json`.
+/// Largest legal decimal scale, matching `numeric_semantics.max_scale` in
+/// `strategies/schema/semantic_abi.v1.json` (exposed to Python as
+/// `stockcore.max_scale()`). The authoring schema carries no money object
+/// (IN-0012 P0-3), so the bound is not in `strategy_package.v1.json`.
 ///
 /// 18 is the point where `10^scale` still fits in `i64`, so every value in
 /// contract can be rescaled to any other in-contract scale without a wider type.

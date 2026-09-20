@@ -1,0 +1,37 @@
+//! `stock-data` — STOCKBOT V3 **pure kernel** crate (S8 B, PLAN ladder 20 PURE KERNEL).
+//!
+//! Every function here is `input slice -> output value`: no provider call, no
+//! filesystem, no clock, no strategy judgement, no capital sizing. The crate
+//! carries the legacy Python math (`stockbot/shared/quant`, `stockbot/market_data`,
+//! `stockbot/structure`, `stockbot/markets/{kr,us}`) into Rust **without changing
+//! its meaning**; parity fixtures pin each port against the Python original.
+//!
+//! Contract carried over from `stock-domain`:
+//!
+//! * prices/quantities/money are integer ticks ([`stock_domain::numeric::Fixed`]);
+//!   `f64` appears only in ratios and statistics;
+//! * insufficient data is `Ok(None)` (warmup / MISSING), malformed input is
+//!   `Err(KernelError)`; neither is ever `0`;
+//! * session logic takes calendar facts as inputs — no hard-coded "09:00".
+//!
+//! Sources: `plan/impl/IMP-20-KERNEL.md`, `plan/S8.md` §B, `ARCHITECTURE.md` §3.
+
+#![forbid(unsafe_code)]
+
+pub mod bar;
+pub mod breadth;
+pub mod calendar;
+pub mod cost;
+pub mod error;
+pub mod event_windows;
+pub mod factor;
+pub mod feature_registry;
+pub mod indicators;
+pub mod integrity;
+pub mod quality;
+pub mod quant;
+pub mod regime;
+pub mod resample;
+pub mod sector_rs;
+pub mod structure;
+pub mod tick;

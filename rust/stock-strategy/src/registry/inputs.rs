@@ -1,0 +1,232 @@
+//! Guard-expression input bindings: **identifier → the capability that produces
+//! it** (`STRATEGY.md:155` static reject 미선언 capability 사용).
+//!
+//! `entry.can_arm` / `can_trigger` / `invalidate` are guard expressions over an
+//! open grammar: the compiler does not interpret their operators, and S8 D owns
+//! closing that grammar. What the compiler *can* decide today is narrower and is
+//! exactly the frozen reject: **every name a guard reads must be data the
+//! platform produces, declared by this package's `data_contract`.** This table
+//! is the only place where a name becomes such data.
+//!
+//! Three rules keep the table from becoming an invented vocabulary:
+//!
+//! 1. every entry names a producer in `rust/stock-data` with its `file:line`,
+//!    the same standard [`crate::registry::capability`] holds itself to;
+//! 2. the identifier is spelled after the producer's own output (a `Bar` field,
+//!    a `compute_*` result, a `LevelZone` field), lower_snake_case;
+//! 3. a feature is *not* listed here. A feature id is already a registry key,
+//!    so an identifier equal to one binds to `FEATURE.<id>` by lookup
+//!    ([`bind`]) and the feature registry stays the single source of truth.
+//!
+//! An identifier that is in neither place is [`Binding::Unbound`] and stage 4
+//! refuses the package with [`crate::error::CompileError::UndeclaredInput`].
+//! Inventing an entry to make a package compile is the failure this table
+//! exists to prevent.
+
+use stock_domain::arrow_schema::Timeframe;
+
+use crate::registry::capability::{CapabilityId, CapabilityRegistry, FEATURE_FAMILY, OHLCV_FAMILY};
+
+/// Expression words that are grammar, not data. Compared case-insensitively
+/// because the canonical packages write `AND` / `OR` in upper case
+/// (`strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml` `entry.can_arm`).
+pub const RESERVED_WORDS: [&str; 5] = ["and", "or", "not", "true", "false"];
+
+/// What a bound identifier reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputSource {
+    /// A field of the OHLCV bar. The capability is `OHLCV.<TF>` for the
+    /// timeframe the expression is evaluated on, never a fixed timeframe.
+    Bar,
+    /// A capability id that fixes its own producer.
+    Capability(&'static str),
+}
+
+/// Outcome of binding one identifier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Binding {
+    /// The identifier reads this capability, which the package must declare.
+    Capability(CapabilityId),
+    /// A bar field in an expression whose timeframe the package did not
+    /// declare. Stage 4 cannot name a capability here, and it does not invent
+    /// one: `EXPAND_DEFAULTS` already refuses an undeclared `entry.trigger_tf`
+    /// ([`crate::expand`]), so such a package cannot compile either way.
+    BarWithoutTimeframe,
+    /// No producer answers to this name.
+    Unbound,
+}
+
+/// Identifiers that name data a registered capability produces.
+///
+/// | identifier(s) | capability | producer |
+/// |---|---|---|
+/// | `open` `high` `low` `close` `volume` `turnover` | `OHLCV.<TF>` | `stock-data/src/bar.rs:20` `Bar` |
+/// | `swing_high` `swing_low` | `STRUCTURE.SWINGS` | `structure/swings.rs:134` `detect_swings`, `:24` `SwingKind` |
+/// | `zone_lo` `zone_hi` `zone_role` | `STRUCTURE.ZONES` | `structure/level_map.rs:1169` `build_level_map`, `:769` `LevelZone`, `:746` `ZoneRole` |
+/// | `trendline` | `STRUCTURE.TRENDLINES` | `structure/trendline.rs:382` `compute_trendlines` |
+/// | `trend_state` | `REGIME.TREND` | `regime.rs:809` `compute_trend_state`, `:108` `TrendState` |
+/// | `market_posture` | `REGIME.POSTURE` | `regime.rs:885` `compute_market_posture`, `:185` `Posture` |
+/// | `volatility_state` | `REGIME.VOLATILITY` | `regime.rs:1146` `compute_volatility_state`, `:285` `VolatilityState` |
+/// | `composite_regime` | `REGIME.COMPOSITE` | `regime.rs:1230` `compute_composite_regime` |
+/// | `kr_flow_state` | `REGIME.KR_FLOW` | `regime.rs:1305` `compute_kr_flow_state`, `:333` `FlowState` |
+/// | `session_state` | `CALENDAR.SESSION` | `calendar/session.rs:410` `session_state_at` |
+/// | `trading_days` | `CALENDAR.TRADING_DAYS` | `calendar/trading_days.rs:71` `trading_days_between` |
+/// | `breadth_internals` | `BREADTH.INTERNALS` | `breadth.rs:1091` `compute_breadth_internals` |
+/// | `sector_rs` | `SECTOR_RS.MAP` | `sector_rs.rs:251` `compute_sector_rs_map` |
+/// | `residual_momentum` | `FACTOR.RESIDUAL_MOMENTUM` | `factor.rs:1179` `compute_residual_momentum_map` |
+/// | `dynamic_momentum` | `FACTOR.DYNAMIC_MOMENTUM` | `factor.rs:1328` `compute_dynamic_momentum_map` |
+/// | `market_risk` | `FACTOR.MARKET_RISK` | `factor.rs:1392` `compute_market_risk` |
+/// | `event_window` | `EVENT.WINDOWS` | `event_windows.rs:984` `active_event_windows` |
+/// | `bar_quality` | `QUALITY.BARS` | `quality.rs:309` `check_quality` |
+/// | `daily_series_integrity` | `INTEGRITY.DAILY_SERIES` | `integrity.rs:417` `daily_series_integrity` |
+///
+/// Sorted by identifier so a reader can find a name and a duplicate is visible.
+pub const BINDINGS: [(&str, InputSource); 27] = [
+    ("bar_quality", InputSource::Capability("QUALITY.BARS")),
+    (
+        "breadth_internals",
+        InputSource::Capability("BREADTH.INTERNALS"),
+    ),
+    ("close", InputSource::Bar),
+    (
+        "composite_regime",
+        InputSource::Capability("REGIME.COMPOSITE"),
+    ),
+    (
+        "daily_series_integrity",
+        InputSource::Capability("INTEGRITY.DAILY_SERIES"),
+    ),
+    (
+        "dynamic_momentum",
+        InputSource::Capability("FACTOR.DYNAMIC_MOMENTUM"),
+    ),
+    ("event_window", InputSource::Capability("EVENT.WINDOWS")),
+    ("high", InputSource::Bar),
+    ("kr_flow_state", InputSource::Capability("REGIME.KR_FLOW")),
+    ("low", InputSource::Bar),
+    ("market_posture", InputSource::Capability("REGIME.POSTURE")),
+    ("market_risk", InputSource::Capability("FACTOR.MARKET_RISK")),
+    ("open", InputSource::Bar),
+    (
+        "residual_momentum",
+        InputSource::Capability("FACTOR.RESIDUAL_MOMENTUM"),
+    ),
+    ("sector_rs", InputSource::Capability("SECTOR_RS.MAP")),
+    ("session_state", InputSource::Capability("CALENDAR.SESSION")),
+    ("swing_high", InputSource::Capability("STRUCTURE.SWINGS")),
+    ("swing_low", InputSource::Capability("STRUCTURE.SWINGS")),
+    (
+        "trading_days",
+        InputSource::Capability("CALENDAR.TRADING_DAYS"),
+    ),
+    ("trend_state", InputSource::Capability("REGIME.TREND")),
+    ("trendline", InputSource::Capability("STRUCTURE.TRENDLINES")),
+    ("turnover", InputSource::Bar),
+    (
+        "volatility_state",
+        InputSource::Capability("REGIME.VOLATILITY"),
+    ),
+    ("volume", InputSource::Bar),
+    ("zone_hi", InputSource::Capability("STRUCTURE.ZONES")),
+    ("zone_lo", InputSource::Capability("STRUCTURE.ZONES")),
+    ("zone_role", InputSource::Capability("STRUCTURE.ZONES")),
+];
+
+/// Whether `word` is grammar rather than a data name (case-insensitive).
+pub fn is_reserved(word: &str) -> bool {
+    RESERVED_WORDS
+        .iter()
+        .any(|reserved| word.eq_ignore_ascii_case(reserved))
+}
+
+/// The table entry for `identifier`, if there is one.
+pub fn source(identifier: &str) -> Option<InputSource> {
+    BINDINGS
+        .iter()
+        .find(|(name, _)| *name == identifier)
+        .map(|(_, source)| *source)
+}
+
+/// Binds one identifier to the capability it reads.
+///
+/// `timeframe` is the timeframe the expression is evaluated on; `None` means the
+/// package did not declare one, which is [`Binding::BarWithoutTimeframe`] for a
+/// bar field and irrelevant for everything else.
+///
+/// The `FEATURE.<id>` fallback is a registry lookup, not a second table: the
+/// feature registry decides what feature ids exist
+/// (`crate::registry::capability::BUILTIN_FEATURES`), so this function cannot
+/// bind a feature the platform does not produce.
+pub fn bind(
+    identifier: &str,
+    timeframe: Option<Timeframe>,
+    registry: &CapabilityRegistry,
+) -> Binding {
+    match source(identifier) {
+        Some(InputSource::Bar) => match timeframe {
+            Some(tf) => Binding::Capability(CapabilityId(format!("{OHLCV_FAMILY}.{}", tf.code()))),
+            None => Binding::BarWithoutTimeframe,
+        },
+        Some(InputSource::Capability(id)) => Binding::Capability(CapabilityId(id.to_owned())),
+        None => {
+            let feature = CapabilityId(format!("{FEATURE_FAMILY}.{identifier}"));
+            if registry.get(&feature).is_some() {
+                Binding::Capability(feature)
+            } else {
+                Binding::Unbound
+            }
+        }
+    }
+}
+
+/// Every identifier in `expression`, in source order, duplicates included.
+///
+/// This is lexing, not parsing: the compiler still does not interpret the
+/// grammar's operators. Skipped are string literals (`'…'`, `"…"`), numbers —
+/// including an exponent or a unit suffix, so `2.0` and `1e5` contribute
+/// nothing — and the [`RESERVED_WORDS`]. Everything else that looks like a name
+/// is a name.
+pub fn identifiers(expression: &str) -> Vec<&str> {
+    let bytes = expression.as_bytes();
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match byte {
+            b'\'' | b'"' => {
+                let quote = byte;
+                index += 1;
+                while index < bytes.len() && bytes[index] != quote {
+                    index += 1;
+                }
+                // Past the closing quote, or at the end for an unterminated one.
+                index = index.saturating_add(1);
+            }
+            b'0'..=b'9' => {
+                // A numeric literal owns its whole alphanumeric run, so no
+                // exponent or suffix is mistaken for a name.
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric()
+                        || bytes[index] == b'_'
+                        || bytes[index] == b'.')
+                {
+                    index += 1;
+                }
+            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
+                let start = index;
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                {
+                    index += 1;
+                }
+                let word = &expression[start..index];
+                if !is_reserved(word) {
+                    found.push(word);
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    found
+}

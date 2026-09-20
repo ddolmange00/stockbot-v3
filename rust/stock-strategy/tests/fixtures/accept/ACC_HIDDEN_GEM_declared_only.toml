@@ -1,0 +1,171 @@
+# ACC_HIDDEN_GEM declared-only — 테스트 전용 변형 (정본 아님).
+#
+# 정본 strategies/packages/ACC_HIDDEN_GEM/1.0.0/strategy.toml 과 **entry 의 세 guard**,
+# FEATURE.sma_20 선언, 그리고 **정본 시장 방향 게이트 선언의 부재**만 다르다. 정본 guard 는
+# 생산자 없는 이름(hidden_gem_grade …)을 읽어 거부되므로, S8 C acceptance 는 이 변형으로 증명한다.
+# **정본 ACC 의 MA50/200 기준지수 게이트(BENCHMARK.MA50_MA200)는 의도적으로 제외(선언 전용 변형)** —
+# 생산자가 없어 선언하면 UNKNOWN_CAPABILITY 로 거부된다. 이 변형은 문법 수용만 증명하며
+# 시장 방향 게이트를 대신하지 않는다. 어떤 capability 도 그 게이트의 대역이 아니다.
+# guard 식별자 바인딩 = rust/stock-strategy/src/registry/inputs.rs.
+#   close -> OHLCV.D1 (entry.trigger_tf) · sma_20 -> FEATURE.sma_20
+#   trading_days -> CALENDAR.TRADING_DAYS (모두 선언됨)
+# ACCUMULATE / HIDDEN_GEM — Authoring Weapon Spec (STRATEGY.md §3-5 ① 층).
+#
+# 정본의 컴파일 결과 = **결정론 거부**(CAPABILITY_CHECK / UNKNOWN_CAPABILITY:
+#   data_contract.required `BENCHMARK.MA50_MA200`, 이어서 UNDECLARED_INPUT
+#   entry.can_arm `hidden_gem_grade` · entry.can_trigger `market_direction_gate` ·
+#   entry.invalidate `thesis_invalidation`).
+# §3-2 조건① 품질(KIS 재무 5종·DART TTM)의 생산자가 rust/stock-data 에 없어
+# registry/inputs.rs 에 등록할 수 없다(임의 producer·임의 바인딩 금지). 정본 의미를 바꾸지 않고
+# 그대로 두며, 생산자가 생기는 **S8 E** 에서 capability 등록 + data_contract.required 승격으로
+# 풀린다. 문법 수용 증명은 rust/stock-strategy/tests/fixtures/accept/ 의 declared-only 변형이 한다.
+#
+# S04 와 같은 10절·같은 키로 표현된다. 차이는 전부 값이다: discovery_axis(QUALITY) ·
+# capital_policy.kind(TARGET_WEIGHT) · coordinates.stop(가격 스탑 없음) · invalidation 3축.
+# 값 출처는 줄마다 표기하고, 근거 없는 수치는 넣지 않는다. 파생 규칙은 S04 패키지와 동일:
+#   (S) max_staleness_ms = 선언 TF 봉 간격 x 1.5 (plan/impl/IMP-30-STRATEGY.md §1 예시 비율)
+#   (W) warmup_bars = 선언 TF 당 200봉 (STRATEGY.md §3-4·§7-2 200일선)
+# (S)·(W) 는 **이 fixture 의 파생값**이고 플랫폼 상수가 아니다. 런타임 readiness 는 활성
+# feature/capability 요구(가장 엄격한 warmup)에서 도출한다 — 대표님 결정, GPT-AUTO-CHECK-0010 §3.
+# capability id 는 rust/stock-strategy/src/registry/capability.rs 에 생산자와 함께 등록된 것만 쓴다.
+
+[identity]
+strategy_id = "ACC_HIDDEN_GEM"   # 미확인: 정본은 슬리브명 "ACCUMULATE" 와 후보 정의 "HIDDEN_GEM"(§3-2·§7-2) 을 따로 쓴다
+version = "1.0.0"
+
+[data_contract]
+forbidden = ["BROKER_ORDER_WRITE"]   # STRATEGY.md §3-5 Capability Manifest forbidden 예시
+
+[[data_contract.required]]
+capability = "OHLCV.D1"              # STRATEGY.md §3-5 capability 예시 · 등록 = capability.rs OHLCV.<TF>
+timeframe = "D1"
+warmup_bars = 200                    # 규칙 (W) — fixture 파생값 (STRATEGY.md §3-4 SMA200 라벨러)
+max_staleness_ms = 129600000         # 규칙 (S): 1440분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.required]]
+capability = "OHLCV.W1"              # STRATEGY.md §3-2 조건④ "장기 베이스(>= 8주 박스)" — discovery.context_tf 의 W1 봉
+timeframe = "W1"
+warmup_bars = 200                    # 규칙 (W)
+max_staleness_ms = 907200000         # 규칙 (S): 10080분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+# 정본의 시장 방향 게이트 선언(BENCHMARK.MA50_MA200)은 여기 없다 — 위 머리말 참조.
+
+[[data_contract.required]]
+capability = "CALENDAR.TRADING_DAYS" # §7-2 재평가 90일·이연 회차 재계획은 거래일 축이 있어야 판정된다 · 생산자 = calendar/trading_days.rs:71
+max_staleness_ms = 129600000         # 규칙 (S): 캘린더는 일 단위 사실이므로 D1 과 같은 예산
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+# timeframe 없음 = 봉 TF 에 묶이지 않는 데이터(추정 금지, 뒤 단계에서 채우지 않는다)
+
+# §3-2 HIDDEN_GEM 조건① 품질(KIS 재무 5종·DART TTM)의 재무 capability 는 선언하지 않는다 —
+# rust/stock-data 에 생산자가 없어 등록되지 않았다. 조건은 can_arm 표현식(hidden_gem_grade)에
+# 남아 있고, 생산자가 생기면 required 로 승격한다.
+
+[[data_contract.required]]
+capability = "FEATURE.sma_20"        # 변형 전용 선언 — guard 의 sma_20 이 읽는 등록 feature (capability.rs FEATURE.<id>)
+timeframe = "D1"
+warmup_bars = 200
+max_staleness_ms = 129600000
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.optional]]
+capability = "SECTOR_RS.MAP"         # STRATEGY.md §3-5 optional 예시 "SECTOR_RS" 의 등록 id · 생산자 = sector_rs.rs:251
+timeframe = "D1"
+warmup_bars = 200                    # 규칙 (W)
+max_staleness_ms = 129600000         # 규칙 (S): 1440분 x 1.5
+authority = "CONTEXT_ONLY"           # STRATEGY.md §3-5 "설명·표시 전용, 판단 권한 0"
+trigger = "SCHEDULED"
+
+[data_contract.unknown_policy]
+on_required_missing = "HOLD_NEW_ENTRY"    # STRATEGY.md §7-2 "지수 데이터 unknown -> 보류(기존 보유 무행동)". 미확인: 행동 어휘 enum 부재
+on_optional_missing = "CONTINUE_WITHOUT"  # 미확인: 행동 어휘 enum 부재. 규칙 근거 = §3-5 "CONTEXT 장애는 경로를 막지 않는다"
+
+[discovery]
+discovery_axis = "QUALITY"           # STRATEGY.md §3-5 "HIDDEN_GEM … discovery_axis = QUALITY"
+primary_tf = "D1"                    # STRATEGY.md §3-2 조건④ 차트 = 일봉 원장
+context_tf = ["W1"]                  # STRATEGY.md §3-2 조건④ "장기 베이스(>= 8주 박스)"
+
+[scenario]
+horizon = "MONTHS"                   # STRATEGY.md §7-2 표제 "모아가기 · 수개월"
+policy_version = "1.0.0"
+entry_opportunities = ["planned_tranche"]     # 미확인: 라벨 어휘 부재. 규칙 근거 = §7-2 12분할 트랜치
+policy_refs = ["ACC_SCENARIO_FACTORY_V1"]     # 등록 = rust/stock-strategy/src/registry/policy.rs (Scenario, 1.0.0)
+
+[scenario.coordinates]
+entry = "plan_tranche_price"         # STRATEGY.md §7-2 "회차 12 = 목표액 / 12 균등"
+stop = "NONE"                        # STRATEGY.md §7-2 "종목별 하드 스탑 없음". "NONE" = 가격 스탑 부재 센티널(JSON null)
+target = "exit_thesis_target"        # STRATEGY.md §7-2 ExitThesis 목표가
+wait_label = "await_market_direction_gate"    # 미확인: 라벨 어휘 부재. 규칙 근거 = §7-2 "시장 방향 게이트 먼저 평가"
+expiry = "review_90_days"            # STRATEGY.md §7-2 재평가 `next_review_at` 90일
+
+# STRATEGY.md §3-5 "ACC 는 thesis_invalidation · capital_plan_invalidation · data_validity 세 축 REQUIRED".
+[[scenario.invalidation]]
+kind = "THESIS"
+spec = "thesis_invalidation"         # STRATEGY.md §7-2 청산 사유① 논지 무효화(재무 악화·촉매 소멸·지배구조 사건)
+
+[[scenario.invalidation]]
+kind = "CAPITAL_PLAN"
+spec = "capital_plan_invalidation"   # STRATEGY.md §7-2 "목표비중·계좌자본이 바뀌면 계획 revision"
+
+[[scenario.invalidation]]
+kind = "DATA_VALIDITY"
+spec = "listing_or_data_validity"    # STRATEGY.md §3-5 "data_validity(상장·데이터)"
+
+[entry]
+can_arm = "close > sma_20"                     # 변형: 선언된 입력만 (close -> OHLCV.D1, sma_20 -> FEATURE.sma_20). 시장 방향 게이트 아님
+can_trigger = "close > sma_20 AND trading_days"  # 변형: 선언된 입력만. 정본 can_trigger 의 market_direction_gate 를 대신하지 않는다
+invalidate = "close < sma_20"                  # 변형: 선언된 입력만
+trigger_tf = "D1"                                                  # 이 패키지가 선언한 유일한 봉 TF(= discovery.primary_tf, §3-2 조건④ 일봉 원장) — 하위 TF capability 를 선언하지 않았으므로 D1 밖 트리거는 미선언 데이터가 된다
+eligible_families = [
+  "F01_TREND_CONTINUATION",
+  "F04_PULLBACK_CONTINUATION",
+  "F07_RANGE_STATE",
+  "F08_RECLAIM_RECOVERY",
+]   # STRATEGY.md §3-5 "ACC v1 = QUALITY 축 + eligible [F01, F04, F07, F08]"
+
+[capital_policy]
+kind = "TARGET_WEIGHT"                          # STRATEGY.md §7-2 "stop 이 없으므로 §5-3 1R / 손절폭 식을 쓰지 않는다"
+target_weight_bps = 1000                        # STRATEGY.md §6 ACCUMULATE 비중 "단일 <= 10% 계좌자본"
+accumulation_plan_ref = "EQUAL_12_TRANCHE_V1"   # 규칙 = §7-2 "회차 12 = 목표액 / 12 균등" · 등록 = rust/stock-strategy/src/registry/policy.rs
+
+# ---- 아래 4절 = open_policy_section(x-open-until "S8 C"): version + 불투명 본문. runtime 해석 금지 ----
+
+[position_policy]
+version = "1.0.0"
+policy_ref = "ACC_PM_V1"             # 등록 = rust/stock-strategy/src/registry/policy.rs (Position, 1.0.0)
+stop_rule = "NONE"                   # STRATEGY.md §7-2 "종목별 하드 스탑 없음"
+review_days = 90                     # STRATEGY.md §7-2 `next_review_at` 90일
+hard_review_months = 12              # STRATEGY.md §7-2 `hard_review_at` 12개월
+trim_growth_threshold_pct = 15       # STRATEGY.md §7-2 "평가익 성장분 15% 초과 시만"
+trim_to_pct = 10                     # STRATEGY.md §7-2 "10% 로"
+forbidden_sell_inputs = ["PORTFOLIO_RANK", "AVG_PRICE"]   # STRATEGY.md §7-2 매도 하드 차단 입력 = 포폴 내 수익률 순위·평단 대비
+deferred_tranche_catchup = "NONE_REPLAN"                  # STRATEGY.md §7-2 "이연분을 자동 합산 매수하지 않고 … 자본 계획을 다시 계산"
+
+[exit_policy]
+version = "1.0.0"
+policy_ref = "ACC_EXIT_V1"           # 등록 = rust/stock-strategy/src/registry/policy.rs (Exit, 1.0.0)
+# STRATEGY.md §7-2 청산 사유 1~4 순서 그대로.
+priority_order = [
+  "THESIS_BREAK",
+  "EXIT_THESIS_TARGET",
+  "REVIEW_EXPIRED_AND_RANK_EXIT",
+  "HARD_REVIEW_12M",
+]
+
+[execution_requirements]
+version = "1.0.0"
+order_types = ["RESTING_LIMIT"]           # STRATEGY.md §5-2 계획 회차 = resting LIMIT · §14 "시장가는 돌파 즉시 진입과 보호 청산에만"
+include_open_buy_orders_in_weight = true   # STRATEGY.md §7-2 "미체결 매수 주문도 현재비중에 포함해 중복 요청 방지"
+participation_adv_pct = 1.0                # STRATEGY.md §6 참여율 "주문 notional <= ADV x 1.0%"
+position_cap_pct = 10                      # STRATEGY.md §6 "단일 <= 10% 계좌자본"
+over5pct_sum_cap_pct = 40                  # STRATEGY.md §6 "5% 초과 합 <= 40%"
+
+[validation_contract]
+version = "1.0.0"
+metric = "CAPITAL_RETURN"            # STRATEGY.md §7-2 "성과 단위 = net R 이 아니라 자본 수익 지표"
+# 미확인: golden_cases — 사례 id 어휘 부재

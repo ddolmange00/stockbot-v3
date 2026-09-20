@@ -12,8 +12,14 @@ crate-type = ["cdylib"]
 
 [dependencies]
 stock-domain = { path = "../stock-domain" }
+# S8 B 순수 커널. 계산 의미의 정본은 이 crate 이고 stock-py 는 값 변환만 한다.
+stock-data = { path = "../stock-data" }
 pyo3 = { workspace = true }
 # arrow is required to pattern-match `DataType` when mapping Arrow schemas to the
 # contract strings; it must stay on the same version as stock-domain's arrow.
 arrow = { workspace = true }
+# `Serialize` 경계 — 커널 값 객체를 Rust 계약 그대로 Python dict 로 옮긴다.
+serde = { workspace = true }
 serde_json = { workspace = true }
+# 커널 바인딩의 ISO 날짜 파싱(캘린더 인자). stock-data 와 같은 버전이어야 NaiveDate 가 호환된다.
+chrono = { workspace = true }

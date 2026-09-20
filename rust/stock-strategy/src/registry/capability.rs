@@ -1,0 +1,336 @@
+//! Builtin capability registry for the strategy compiler (`plan/S8.md` §C).
+//!
+//! A capability is a **name for data the platform can actually produce today**.
+//! Every entry below cites the producer that makes it (`file:line`); nothing is
+//! registered because a document mentions it. `STRATEGY.md:136` lists
+//! `OHLCV.D1`, `STRUCTURE.ZONES`, `SECTOR_RS`, `EVENT_NEWS` and
+//! `BROKER_ORDER_WRITE` as *examples*, not as the vocabulary — `EVENT_NEWS` has
+//! no producer in `rust/stock-data` and is therefore absent here, and
+//! `BROKER_ORDER_WRITE` is absent by design ([`FORBIDDEN_CAPABILITIES`]).
+//!
+//! Scope boundary (`plan/S8.md` §E): this table carries **no provider binding,
+//! no failure class, no degraded behavior, no recovery probe and no escalation**
+//! — the six `ARCHITECTURE.md:229` Capability Registry fields are the ladder-50
+//! (S8 E) deliverable that layers provider wiring on top of these ids. S8 C owns
+//! the id / timeframe / authority table only, so that a package can be refused
+//! at compile time for naming data nobody produces.
+//!
+//! Timeframe notation (lead code map §6 S14): the timeframe part of an id is
+//! always [`Timeframe::code`]. `OHLCV.H1` is the id; `OHLCV.M60` is not a
+//! capability and not a timeframe (`arrow_schema.rs:21` has no `M60`).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::data_role::DataAuthority;
+
+/// Capability id: either a bare family (`EVENT.WINDOWS`) or a
+/// `FAMILY.MEMBER` pair whose member is a [`Timeframe::code`] ([`OHLCV_FAMILY`])
+/// or a feature id ([`FEATURE_FAMILY`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CapabilityId(pub String);
+
+impl CapabilityId {
+    /// The id as written in `data_contract`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// `(family, member)` split on the first `.`; a bare family has no member.
+    pub fn split(&self) -> (&str, Option<&str>) {
+        match self.0.split_once('.') {
+            Some((family, member)) => (family, Some(member)),
+            None => (self.0.as_str(), None),
+        }
+    }
+}
+
+impl core::fmt::Display for CapabilityId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Bar family: the member **must** parse as a [`Timeframe`], so an unsupported
+/// bar interval fails at the source stage (`plan/S8.md` §C acceptance).
+pub const OHLCV_FAMILY: &str = "OHLCV";
+
+/// Feature family: the member is a `stock_data::feature_registry::FeatureId`.
+pub const FEATURE_FAMILY: &str = "FEATURE";
+
+/// Capabilities that exist as a platform concept but can never be granted to a
+/// package, provider plugin or feature plugin (`plan/S8.md` §C IN-0034:
+/// "provider plugin 은 broker write capability 획득 불가").
+///
+/// They are deliberately **not** registry entries: requesting one is
+/// [`crate::error::CompileError::ForbiddenCapabilityRequested`], never
+/// "unknown". Listing one in `data_contract.forbidden` stays legal — that is
+/// exactly how `STRATEGY.md:136` shows `BROKER_ORDER_WRITE` being used.
+pub const FORBIDDEN_CAPABILITIES: [&str; 1] = ["BROKER_ORDER_WRITE"];
+
+/// One registered capability.
+///
+/// `authority` is a **ceiling, not a default**: the most decision authority a
+/// package may claim for this data (`STRATEGY.md:330` five-value ladder). A
+/// package still declares its own `authority` per requirement and may declare
+/// less; it may not declare more. `timeframe` is a **pin**: `Some(tf)` means the
+/// id itself fixes the bar timeframe, `None` means the capability is not tied to
+/// one and the package chooses (e.g. structure zones over H1 bars).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilitySpec {
+    pub id: CapabilityId,
+    /// None means the capability is not tied to a bar timeframe.
+    pub timeframe: Option<Timeframe>,
+    /// Maximum authority this capability may be granted, never a default.
+    pub authority: DataAuthority,
+    /// Always `false`. Kept as an explicit field so that a future edit that
+    /// tries to grant broker write through a capability fails the compiler
+    /// instead of passing silently (IN-0034).
+    pub grants_broker_write: bool,
+    /// Bars the producer needs before it can emit a value at all, when the
+    /// producer states one. `None` = the registry pins no minimum.
+    ///
+    /// Enforcement is **not** this stage's: `WarmupUnsatisfiable` belongs to
+    /// `TYPE_CHECK` (`error.rs:210`), which reads the same numbers off
+    /// `stock_data::feature_registry`. The value is carried in the manifest so
+    /// that stage does not have to re-derive it.
+    pub min_warmup_bars: Option<u32>,
+}
+
+/// Compile-time capability table. Ordering is irrelevant by construction
+/// (`BTreeMap`), which is what makes registration order permutation-invariant
+/// (`STRATEGY.md:157` hidden-coupling check 1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CapabilityRegistry {
+    pub specs: BTreeMap<CapabilityId, CapabilitySpec>,
+}
+
+impl CapabilityRegistry {
+    /// Registered spec for `id`, or `None`. Never a fabricated entry.
+    pub fn get(&self, id: &CapabilityId) -> Option<&CapabilitySpec> {
+        self.specs.get(id)
+    }
+
+    /// Whether `id` is a platform-denied capability ([`FORBIDDEN_CAPABILITIES`]).
+    pub fn is_platform_forbidden(id: &CapabilityId) -> bool {
+        FORBIDDEN_CAPABILITIES.contains(&id.as_str())
+    }
+}
+
+/// `(feature id, min_observations)` of every spec in
+/// `stock_data::feature_registry::builtin_registry`
+/// (`rust/stock-data/src/feature_registry.rs:523`), all on `D1`.
+///
+/// Mirrored as a constant rather than read at run time because [`builtin`] is
+/// infallible while `builtin_registry` returns `Result`, and a silent
+/// `unwrap_or_default` would hide a registry that failed to build.
+/// `tests/golden_capability.rs` pins this table against the feature registry, so
+/// the two cannot drift.
+const BUILTIN_FEATURES: [(&str, u32); 13] = [
+    // indicators.rs:139 `wilder_atr(bars, 14)`.
+    ("atr_14", 15),
+    // indicators.rs:172 `avg_volume(bars, 20)`.
+    ("avg_volume_20", 20),
+    // indicators.rs:263 `bollinger_bands(closes, 20, 2.0)`.
+    ("bb_lower_20_2", 20),
+    ("bb_mid_20_2", 20),
+    ("bb_upper_20_2", 20),
+    // regime.rs:1146 `compute_volatility_state` percentile rank.
+    ("market_rv20_pctile", 264),
+    // regime.rs:809 `compute_trend_state` 200-day average.
+    ("market_trend_vote", 200),
+    // indicators.rs:198 `wilder_rsi(closes, 14)`.
+    ("rsi_14", 15),
+    // indicators.rs:241 `sma(closes, w)`.
+    ("sma_120", 120),
+    ("sma_20", 20),
+    ("sma_240", 240),
+    ("sma_5", 5),
+    ("sma_60", 60),
+];
+
+/// Capabilities the current code actually produces.
+///
+/// | family | producer |
+/// |---|---|
+/// | `OHLCV.<TF>` | `stock-data/src/bar.rs:20` `Bar`, resampled by `resample.rs:425` |
+/// | `STRUCTURE.*` | `structure/swings.rs:134`, `structure/level_map.rs:1169`, `structure/trendline.rs:382` |
+/// | `FEATURE.*` | `feature_registry.rs:523` (13 specs) |
+/// | `CALENDAR.*` | `calendar/session.rs:410`, `calendar/trading_days.rs:71` |
+/// | `REGIME.*` | `regime.rs:809/885/1146/1230/1305` |
+/// | `BREADTH.INTERNALS` | `breadth.rs:1091` |
+/// | `SECTOR_RS.MAP` | `sector_rs.rs:251` |
+/// | `FACTOR.*` | `factor.rs:1179/1328/1392` |
+/// | `EVENT.WINDOWS` | `event_windows.rs:984` |
+/// | `QUALITY.BARS` | `quality.rs:309` |
+/// | `INTEGRITY.DAILY_SERIES` | `integrity.rs:417` |
+///
+/// Authority ceilings are `REQUIRED` (unrestricted) unless a canonical sentence
+/// caps them; each cap cites its source at the call site below.
+pub fn builtin() -> CapabilityRegistry {
+    use DataAuthority::{Confirmatory, Required, RiskOnly};
+
+    let mut registry = CapabilityRegistry::default();
+    let mut add = |id: String,
+                   timeframe: Option<Timeframe>,
+                   authority: DataAuthority,
+                   min_warmup_bars: Option<u32>| {
+        registry.specs.insert(
+            CapabilityId(id.clone()),
+            CapabilitySpec {
+                id: CapabilityId(id),
+                timeframe,
+                authority,
+                grants_broker_write: false,
+                min_warmup_bars,
+            },
+        );
+    };
+
+    // Bars, one id per supported timeframe. `Timeframe::ALL` is the source of
+    // the suffix, so an id can never name an interval the schema dropped
+    // (`arrow_schema.rs:21`; H4 was retired, `semantic_abi.v1.json:476`).
+    // `STRATEGY.md:330`: 봉 = REQUIRED.
+    for tf in Timeframe::ALL {
+        add(
+            format!("{OHLCV_FAMILY}.{}", tf.code()),
+            Some(tf),
+            Required,
+            None,
+        );
+    }
+
+    // Price structure. Not timeframe-pinned: the same detector runs on whatever
+    // completed-bar series the package points it at.
+    // `structure/swings.rs:134` detect_swings.
+    add("STRUCTURE.SWINGS".to_owned(), None, Required, None);
+    // `structure/level_map.rs:1169` build_level_map (multi-timeframe zones).
+    add("STRUCTURE.ZONES".to_owned(), None, Required, None);
+    // `structure/trendline.rs:382` compute_trendlines.
+    add("STRUCTURE.TRENDLINES".to_owned(), None, Required, None);
+
+    // Registry-defined features; the feature registry owns kind/unit/warmup.
+    for (id, min_observations) in BUILTIN_FEATURES {
+        add(
+            format!("{FEATURE_FAMILY}.{id}"),
+            Some(Timeframe::D1),
+            Required,
+            Some(min_observations),
+        );
+    }
+
+    // Calendar facts. Session state and the trading-day axis are inputs the
+    // kernel refuses to invent (`breadth.rs:11-20`), so a package must declare
+    // them rather than assume "09:00".
+    // `calendar/session.rs:410` session_state_at.
+    add("CALENDAR.SESSION".to_owned(), None, Required, None);
+    // `calendar/trading_days.rs:71` trading_days_between / `:143` TradingDaySet.
+    add("CALENDAR.TRADING_DAYS".to_owned(), None, Required, None);
+
+    // Market regime, daily. Warmups are the producers' own public constants.
+    // `regime.rs:809` compute_trend_state, `regime.rs:42` MIN_TREND_BARS.
+    add(
+        "REGIME.TREND".to_owned(),
+        Some(Timeframe::D1),
+        Required,
+        Some(stock_data::regime::MIN_TREND_BARS as u32),
+    );
+    // `regime.rs:885` compute_market_posture, `regime.rs:63` MIN_POSTURE_BARS.
+    add(
+        "REGIME.POSTURE".to_owned(),
+        Some(Timeframe::D1),
+        Required,
+        Some(stock_data::regime::MIN_POSTURE_BARS as u32),
+    );
+    // `regime.rs:1146` compute_volatility_state, `regime.rs:76` MIN_HISTORY_PCTILE
+    // (the percentile rank, not the 61-bar realized vol, is the binding window).
+    add(
+        "REGIME.VOLATILITY".to_owned(),
+        Some(Timeframe::D1),
+        Required,
+        Some(stock_data::regime::MIN_HISTORY_PCTILE as u32),
+    );
+    // `regime.rs:1230` compute_composite_regime — takes the two states as
+    // arguments, so it has no bar window of its own. `regime.rs:1227`: "a soft
+    // measurement axis, never a hard gate" → ceiling CONFIRMATORY.
+    add(
+        "REGIME.COMPOSITE".to_owned(),
+        Some(Timeframe::D1),
+        Confirmatory,
+        None,
+    );
+    // `regime.rs:1305` compute_kr_flow_state, `regime.rs:93` KR_FLOW_WINDOW.
+    // `STRATEGY.md:334`: KR 수급 = CONFIRMATORY (가중 0 until [U] passes).
+    add(
+        "REGIME.KR_FLOW".to_owned(),
+        Some(Timeframe::D1),
+        Confirmatory,
+        Some(stock_data::regime::KR_FLOW_WINDOW as u32),
+    );
+
+    // `breadth.rs:1091` compute_breadth_internals. `breadth.rs:8`: "never a
+    // label, never a ranking, never an entry gate" → ceiling CONFIRMATORY.
+    add(
+        "BREADTH.INTERNALS".to_owned(),
+        Some(Timeframe::D1),
+        Confirmatory,
+        None,
+    );
+
+    // `sector_rs.rs:251` compute_sector_rs_map. `STRATEGY.md:136` shows
+    // SECTOR_RS as an `optional[]` example and `STRATEGY.md:67` holds ranking
+    // weight at zero until forward significance → ceiling CONFIRMATORY.
+    add(
+        "SECTOR_RS.MAP".to_owned(),
+        Some(Timeframe::D1),
+        Confirmatory,
+        None,
+    );
+
+    // `factor.rs:1179` compute_residual_momentum_map.
+    add(
+        "FACTOR.RESIDUAL_MOMENTUM".to_owned(),
+        Some(Timeframe::D1),
+        Required,
+        None,
+    );
+    // `factor.rs:1328` compute_dynamic_momentum_map.
+    add(
+        "FACTOR.DYNAMIC_MOMENTUM".to_owned(),
+        Some(Timeframe::D1),
+        Required,
+        None,
+    );
+    // `factor.rs:1392` compute_market_risk. `factor.rs:20`: "for display and
+    // risk reading only" → ceiling RISK_ONLY.
+    add(
+        "FACTOR.MARKET_RISK".to_owned(),
+        Some(Timeframe::D1),
+        RiskOnly,
+        None,
+    );
+
+    // `event_windows.rs:984` active_event_windows — event windows, not news.
+    add("EVENT.WINDOWS".to_owned(), None, Required, None);
+
+    // Data honesty inputs (`STRATEGY.md:343` ABSTAIN_DATA_QUALITY): a package
+    // that wants to abstain on bad data must be able to require the verdict.
+    // `quality.rs:309` check_quality.
+    add(
+        "QUALITY.BARS".to_owned(),
+        Some(Timeframe::D1),
+        Required,
+        None,
+    );
+    // `integrity.rs:417` daily_series_integrity.
+    add(
+        "INTEGRITY.DAILY_SERIES".to_owned(),
+        Some(Timeframe::D1),
+        Required,
+        None,
+    );
+
+    registry
+}

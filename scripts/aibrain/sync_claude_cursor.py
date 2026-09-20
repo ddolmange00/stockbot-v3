@@ -166,4 +166,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Windows cp949 콘솔에서 ✅/❌ 출력이 UnicodeEncodeError 로 죽어 "성공한 쓰기"가 실패로
+    # 보고되는 것을 막는다(GPT-AUTO-CHECK-0010 tooling note). 지원하지 않는 스트림이면 무시.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main())

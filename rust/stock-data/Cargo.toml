@@ -1,0 +1,24 @@
+[package]
+name = "stock-data"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stock_data"
+path = "src/lib.rs"
+
+[dependencies]
+stock-domain = { path = "../stock-domain" }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+# sha2 + hex back the plan-coordinate fingerprint (`quant::setup_geometry`),
+# which must reproduce the Python sha256 hex byte for byte.
+hex = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

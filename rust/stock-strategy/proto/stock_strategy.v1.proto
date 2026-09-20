@@ -1,0 +1,285 @@
+syntax = "proto3";
+
+// Compiled strategy package artifact (STRATEGY.md 3-5 layer 3, IN-0011 5).
+//
+// `strategy.spkg.pb` is the canonical runtime artifact; `strategy.spkg.json` is
+// the same content projected to JSON for human audit, and `manifest.json` is
+// the compatibility record a loader reads before it opens the package at all.
+//
+// Enum-valued fields are carried as their stable `code()` contract string
+// (`stock_domain` lib doc: "Every contract string (`code()`) is stable: the JSON
+// schema, the Parquet columns, the Protobuf payloads and the Python `stockcore`
+// wheel all bind to it"), not as proto enums: a proto enum would add a second
+// vocabulary that can drift from `code()`, and an unknown value would decode to
+// `_UNSPECIFIED` instead of being refused.
+//
+// Presence follows the `stock_ipc.v1.proto` convention: a field is `optional`
+// exactly when its absence must stay distinguishable from a legal zero or empty
+// value. Strings the schema already refuses when empty (ids, versions, hashes,
+// contract codes) are therefore plain.
+package stock.strategy.v1;
+
+// `[identity]`.
+message Identity {
+  string strategy_id = 1;
+  string version = 2;
+}
+
+// A resolved policy pin: exact id + exact version, never a range.
+message PolicyRef {
+  string id = 1;
+  string version = 2;
+  // `stock_strategy::registry::policy::PolicyKind::code()`.
+  string kind = 3;
+}
+
+// One `[[data_contract.required]]` / `[[data_contract.optional]]` entry.
+message CapabilityRequirement {
+  string capability = 1;
+  // Absent means non-bar data. An empty string would read as "some timeframe
+  // whose name is blank", which is what the normalized IR refuses to produce.
+  optional string timeframe = 2;
+  // `0` is a legal declared warmup (non-bar data), so absence is explicit.
+  optional uint32 warmup_bars = 3;
+  // `strategies/schema/strategy_package.v1.json` types this with `minimum: 0`,
+  // so `0` is authorable and must not collide with "not carried".
+  optional uint64 max_staleness_ms = 4;
+  // `stock_domain::data_role::DataAuthority::code()`.
+  string authority = 5;
+  // `stock_domain::data_role::DataTrigger::code()`.
+  string trigger = 6;
+}
+
+// `[data_contract.unknown_policy]`, both branches expanded.
+message UnknownPolicy {
+  string on_required_missing = 1;
+  string on_optional_missing = 2;
+}
+
+// `[data_contract]` — the capability manifest the compiler verified.
+message DataContract {
+  repeated CapabilityRequirement required = 1;
+  // Named `optional_requirements` because `optional` is a proto3 field label.
+  repeated CapabilityRequirement optional_requirements = 2;
+  repeated string forbidden = 3;
+  UnknownPolicy unknown_policy = 4;
+}
+
+// `[discovery]`.
+message Discovery {
+  // `stock_domain::discovery::DiscoveryAxis::code()`.
+  string discovery_axis = 1;
+  // `stock_domain::arrow_schema::Timeframe::code()`.
+  string primary_tf = 2;
+  repeated string context_tf = 3;
+  repeated string trigger_tf = 4;
+}
+
+// `[scenario.coordinates]` — coordinate expressions, never prices.
+message Coordinates {
+  string entry = 1;
+  // Absent is an explicitly absent price stop (ACCUMULATE), not a default.
+  optional string stop = 2;
+  optional string target = 3;
+  string wait_label = 4;
+  string expiry = 5;
+}
+
+// One `[[scenario.invalidation]]` entry.
+message Invalidation {
+  // `stock_domain::scenario::InvalidationKind::code()`.
+  string kind = 1;
+  string spec = 2;
+}
+
+// `[scenario]`.
+message Scenario {
+  // `stock_domain::scenario::Horizon::code()`.
+  string horizon = 1;
+  Coordinates coordinates = 2;
+  repeated string entry_opportunities = 3;
+  repeated Invalidation invalidation = 4;
+  repeated PolicyRef policy_refs = 5;
+  string policy_version = 6;
+}
+
+// A declared family gate. The wrapper exists so that "declared, and empty" stays
+// distinguishable from "not declared" — a bare `repeated` field cannot.
+message FamilyGate {
+  // `stock_domain::family::Family::code()`.
+  repeated string families = 1;
+}
+
+// `[entry]` — guards only; the entry FSM is runtime-owned.
+message Entry {
+  string can_arm = 1;
+  string can_trigger = 2;
+  // Absent is `InvalidationGuard::Absent`: no guard was declared.
+  optional string invalidate = 3;
+  string trigger_tf = 4;
+  optional FamilyGate eligible_families = 5;
+}
+
+// `[capital_policy] kind = "RISK_BASED"`.
+message RiskBased {
+  string risk_budget_policy_ref = 1;
+  string tranche_policy_ref = 2;
+  string loss_definition_ref = 3;
+}
+
+// `[capital_policy] kind = "TARGET_WEIGHT"`.
+message TargetWeight {
+  optional uint32 target_weight_bps = 1;
+  string accumulation_plan_ref = 2;
+}
+
+// `[capital_policy] kind = "FIXED_NOTIONAL"`.
+message FixedNotional {
+  string notional_policy_ref = 1;
+}
+
+// Sizing *declaration*. A package never names an amount — that is
+// `stock_domain::capital::CapitalRequest`, built per scenario instance.
+//
+// The `oneof` is what keeps "RISK_BASED without a loss definition" and
+// "TARGET_WEIGHT carrying R-unit fields" unrepresentable on the wire.
+message CapitalPolicy {
+  oneof policy {
+    RiskBased risk_based = 1;
+    TargetWeight target_weight = 2;
+    FixedNotional fixed_notional = 3;
+  }
+}
+
+// One of the four open sections (`position_policy`, `exit_policy`,
+// `execution_requirements`, `validation_contract`).
+//
+// The body stays opaque canonical TOML text: its grammar is not closed yet
+// (S8 D), so decoding it into typed fields here would invent a contract. A
+// loader may hash it and show it; it may not interpret it as runtime policy.
+message OpenSection {
+  string version = 1;
+  // Key-sorted TOML of the section body, `version` excluded.
+  string body_toml = 2;
+}
+
+// One bound feature input, as `TYPE_CHECK` resolved it.
+message FeatureRequirement {
+  // `stock_data::feature_registry::FeatureId`.
+  string id = 1;
+  // `major.minor.patch`.
+  string version = 2;
+  // `stock_domain::feature::FeatureValueKind::code()`.
+  string kind = 3;
+  // `stock_strategy::units::unit_code`.
+  string unit = 4;
+  // `stock_domain::arrow_schema::Timeframe::code()`.
+  string timeframe = 5;
+  // `0` is a legal bound (non-bar input), so absence is explicit.
+  optional uint32 available_bars = 6;
+}
+
+// `stock_domain::abi::SemanticAbiV1`, field for field and in the same order the
+// fingerprint hashes them. Carried so a loader can recompute the fingerprint
+// from the artifact alone instead of trusting the value stored next to it.
+message SemanticAbi {
+  string schema_version = 1;
+  string strategy_id = 2;
+  string strategy_version = 3;
+  string grammar_version = 4;
+  string feature_contract_version = 5;
+  string scenario_factory_version = 6;
+  string pm_policy_version = 7;
+  string capital_policy_compatibility = 8;
+  string execution_semantics_version = 9;
+  string unknown_policy = 10;
+  string numeric_semantics = 11;
+  string time_semantics = 12;
+  string ordering_key_spec = 13;
+  string family_classifier_version = 14;
+  string transition_commit_policy_version = 15;
+}
+
+// IN-0075 compatibility matrix, machine-readable so that activation can refuse
+// a mismatch as NOT_READY instead of discovering it mid-run.
+message RuntimeCompatibility {
+  // Oldest semantic ABI schema this artifact may be loaded under.
+  string min_runtime_abi = 1;
+  // Newest semantic ABI schema this artifact may be loaded under.
+  string max_runtime_abi = 2;
+  // Feature-contract revision the package was type-checked against.
+  string required_feature_contract = 3;
+  // `execution_requirements.version` the runtime must honour.
+  string execution_semantics = 4;
+}
+
+// `manifest.json`.
+//
+// The first nine fields are `stock_domain::package::PackageManifest` 1:1. The
+// last three are lowering-owned additions: the normalized-IR digest, the frozen
+// dependency versions and the IN-0075 compatibility matrix.
+message PackageManifest {
+  string package_id = 1;
+  string strategy_id = 2;
+  string version = 3;
+  string compiler_version = 4;
+  string source_hash = 5;
+  string config_hash = 6;
+  string feature_revision = 7;
+  string engine_compatibility = 8;
+  // `0` is 1970, a legal instant, so absence stays distinguishable.
+  optional int64 created_at_ns = 9;
+  // SHA-256 of `normalized_ir.json`, the fourth emitted artifact.
+  string normalized_hash = 10;
+  map<string, string> dependency_versions = 11;
+  RuntimeCompatibility runtime_compatibility = 12;
+  // `StrategyPackage.ir_hash` of the package this manifest was emitted with.
+  // A loader that reads the manifest first can therefore refuse a package whose
+  // body digest is not the one the manifest was written for, before it decodes
+  // the package at all.
+  string ir_hash = 13;
+}
+
+// `strategy.spkg.pb` — the canonical compiled artifact.
+//
+// Every field of the normalized IR is present except the raw-byte
+// `source_hash`, which records *which authoring bytes arrived* rather than what
+// they resolved to. The artifact is addressed by `package_hash`, and that hash
+// is comment- and key-order-invariant by contract, so carrying a
+// comment-variant field would make two byte-different artifacts share one
+// content address. `stock_strategy::fingerprint`'s `config_hash` removes the
+// same field for the same reason; the value stays on the in-memory IR for the
+// registry to record as provenance.
+//
+// A runtime reads this and never re-applies an authoring default.
+message StrategyPackage {
+  Identity identity = 1;
+  DataContract data_contract = 2;
+  Discovery discovery = 3;
+  Scenario scenario = 4;
+  Entry entry = 5;
+  CapitalPolicy capital_policy = 6;
+  OpenSection position_policy = 7;
+  OpenSection exit_policy = 8;
+  OpenSection execution_requirements = 9;
+  OpenSection validation_contract = 10;
+  // Keyed by the authored spelling of the reference, as the IR keys it.
+  map<string, PolicyRef> policy_refs = 11;
+  repeated FeatureRequirement features = 12;
+  // Key-sorted TOML source; the package hash is computed over exactly this.
+  string canonical_source = 13;
+  map<string, string> dependency_versions = 14;
+  string feature_revision = 15;
+  SemanticAbi abi = 16;
+  string fingerprint = 17;
+  string package_hash = 18;
+  // Digest of this message's own runtime body — every field above except the
+  // three digests themselves (`ir_hash`, `fingerprint`, `package_hash`).
+  //
+  // `fingerprint` digests the declared ABI axes and `package_hash` digests the
+  // authoring source plus frozen dependencies; neither reads the wire fields a
+  // runtime actually executes. Without this field a forged `capital_policy` or
+  // an emptied `data_contract.required[]` keeps the accepted identity
+  // (`GPT-AUTO-CHECK-0007`). `stock_strategy::lower::ir_hash` defines the rule.
+  string ir_hash = 19;
+}

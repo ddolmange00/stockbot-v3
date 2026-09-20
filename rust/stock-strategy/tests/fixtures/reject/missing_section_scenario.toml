@@ -1,0 +1,51 @@
+# expect: MISSING_SECTION
+# 필수 10절 중 `scenario` 절이 없다 (strategy_package.v1.json required).
+# 최소 유효 문서(필수 10절)에서 이 한 가지만 바꾼 거부 fixture다. 생성 = W1.
+
+[identity]
+strategy_id = "FIXTURE"
+version = "1.0.0"
+
+[data_contract]
+forbidden = ["BROKER_ORDER_WRITE"]
+
+[[data_contract.required]]
+capability = "OHLCV.D1"
+timeframe = "D1"
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[data_contract.unknown_policy]
+on_required_missing = "HOLD_NEW_ENTRY"
+
+[discovery]
+discovery_axis = "STRUCTURAL"
+primary_tf = "H1"
+context_tf = ["D1", "W1"]
+
+[entry]
+can_arm = "level_respect AND rvol_confirm"
+can_trigger = "break_of(resistance)"
+eligible_families = ["F02_BREAKOUT_CONTINUATION"]
+
+[capital_policy]
+kind = "RISK_BASED"
+risk_budget_policy_ref = "NAV_RISK_0P5PCT_V1"
+tranche_policy_ref = "SWING_3_TRANCHE_V1"
+loss_definition_ref = "STRUCTURAL_INVALIDATION_V1"
+
+[position_policy]
+version = "1.0.0"
+policy_ref = "SWING_PM_V1"
+
+[exit_policy]
+version = "1.0.0"
+policy_ref = "STRUCTURE_FIRST_V1"
+
+[execution_requirements]
+version = "1.0.0"
+cancel_on_kill = "CANCEL_ALL_RESTING_BUYS"
+
+[validation_contract]
+version = "1.0.0"
+metric = "NET_R"
