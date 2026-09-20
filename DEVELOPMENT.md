@@ -34,7 +34,9 @@ git diff --check
 
 - 실행하지 않은 검증을 통과했다고 쓰지 않는다. 실패는 환경 원인과 코드 원인을 분리해 보고한다.
 - 문서 의도 · 정적 registry · 테스트 wiring · 실제 runtime composition 을 구분해 보고한다.
-- **계약 불변식은 코드가 SSOT** [목표, S7]: `stockbot/shared/contracts/semantic_abi`(Family 8+UNRESOLVED · Candidate 상태 · 데이터 권한 5/계기 2 · ABI 필드 · 자본 범위 = 계좌 · lot owner = 1 · scenario revision 불변 · execution 유일 · 보호 SELL 은 kill 밖)를 enum/dataclass 로 두고 import-time 가드로 검사하며 `STRATEGY.md`·`ARCHITECTURE.md` 의 계약 표는 거기서 생성한다. 산문 grep 린터는 보조. **문서↔코드 참조 테스트**: 루트 문서의 `[코드]` 태그가 가리키는 심볼·경로가 저장소에 실재하는지 `tests/unit/test_doc_code_refs.py` 가 검사(태그를 검증 가능한 주장으로).
+- **계약 불변식은 코드가 SSOT** [목표, S7·S8 A — 2단: 목표 계약 = `strategies/schema/`(항목 상태 PROPOSED…DEPRECATED, `STRATEGY.md` §3-5 schema-first) · 구현된 계약 = `rust/stock-domain`(IMPLEMENTED 이상만 enum) · conformance report 가 둘을 대조 · Python 은 PyO3 type/generated protobuf 만 소비 · `stockbot/shared/contracts/semantic_abi` 는 미구현 예정 자리](Family 8+UNRESOLVED · Candidate 상태 · 데이터 권한 5/계기 2 · ABI 필드 · 자본 범위 = 계좌 · lot owner = 1 · scenario revision 불변 · execution 유일 · 보호 SELL 은 kill 밖)를 enum/dataclass 로 두고 import-time 가드로 검사하며 `STRATEGY.md`·`ARCHITECTURE.md` 의 계약 표는 schema 에서 생성한다. 산문 grep 린터는 보조. **문서↔코드 참조 테스트**: 루트 문서의 `[코드]` 태그가 가리키는 심볼·경로가 저장소에 실재하는지 `tests/unit/test_doc_code_refs.py` 가 검사(태그를 검증 가능한 주장으로).
+
+- **도구 확정(IN-0011 · 대표님 승인 2026-09-20, `ARCHITECTURE.md` §2-b)**: Rust = cargo(toolchain pin·`Cargo.lock`)·maturin, Python = uv, UI = pnpm. 설치·배선 전에는 이 절에 명령을 적지 않는다(손으로 실행하는 것만). Rust 검증 명령은 S8 A 에서 `cargo test`·`cargo clippy`·parity fixture 형태로 추가한다.
 
 ## 3. 문서 규칙 (2026-09-14 재편)
 

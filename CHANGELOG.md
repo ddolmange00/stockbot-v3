@@ -4,6 +4,7 @@
 
 ## 2026-09-20 — OWN-10·OWN-11 결정 + 코덱스 아스트라 계획 감사 반영 (문서만)
 
+- **IN-0011 언어·도구·저장·프로세스·이관 확정안 반영(대표님 결정 5건)**: 저장소 = 언어별 패키지(전역 `PROJECT_LAYOUT.md` §1 개정, 성능 우선 원칙) · OWN-11 순서를 이관 A~H(S8)로 대체(STR-2·20·22 는 Rust 사양으로 흡수) · 패키지 3층 유지(strategy.toml → IR → spkg.pb) · GPU·증분 엔진·Pixi·Redis/Kafka/NATS v1 제외 · 토스 read-only thin. 정본 = ARCH §2·§2-b·§2-c·§3·§6, STRATEGY §3-5·§14·§16, PLAN BP-9·S4·S8·STR, DEVELOPMENT §2, CLAUDE §3. 인테이크 applied.
 - **GPT 데이터 handoff 채택 4건(대표님 위임)**: 품질 어휘 6종(`CONFLICTED` 신설) · Provider Registry(조사 8항목·primary/fallback/UNSUPPORTED) · 재무 restatement revision · Options Intelligence v1 = U13 가설 목록(가중 0). Failed Evidence Registry 신설은 기각(trial registry 실패 보존과 중복). 정본 = `STRATEGY.md` §9·§15·§16, `ARCHITECTURE.md` §5·§6, PLAN DAT-11·16·17.
 - **S6 ① 데스크 v2 정적 시장 맵 구현**(대표님 지시 "렉 안 먹게 새 언어·도구로"): `stockbot/surface/dashboard/v2/`(Svelte 5·TS·deck.gl 9·Motion, pnpm) → 단일 번들 `templates/v2_desk.html` = `/v2`; `/api/v2/map`(`market_map.v1`, `market_map_reader.py` — KR 2,718 섹터·시총 + US 6,179 거래소 멤버십, US 섹터·시총 `MISSING`). 테스트 `tests/unit/test_market_map_reader.py` 5건. 브라우저 실측(FPS·모션)은 대표님 확인 항목.
 - **OWN-10 종결**: KR 계좌·US 계좌 **완전 독립** — 각 러너는 자기 계좌 총액 + 외부 유입(매월 시드 투입)만 파악해 그 안에서 매매, 상대 계좌 잔액 무지, 배분 비율·교차 게이트·환전 분모 없음, 리스크 규칙 동일. 곱수 **5축 확정**(시장 배분 밴드 축 삭제, 이체 API 가능 여부와 무관). 코드 정렬 = STR-2.

@@ -52,37 +52,52 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 러너 수명은 데스크 화면 ON/OFF 토글이 공식 런처에 위임해 소유한다. 데스크 기동은 러너를 켜지 않는다.
 대시보드는 provider 를 직접 부르지 않는다(export 직독). [목표: 임의 종목 검색은 ON-DEMAND HOT — Orchestrator 경유 refresh → 임시 HOT → TTL 후 하향]
 
+**목표 프로세스 모델 [IN-0011 · 대표님 승인 2026-09-20]** — 상시 프로세스는 Rust 3개로 최소화하고 Python 장기 daemon 은 없앤다.
+
+| 프로세스 | 소유 | 비고 |
+|---|---|---|
+| `stock-runtime.exe` (Rust) | Session Engine · DATA/SCANNER/POSITION 루프 · capital/safety · 우선순위 스케줄러 · event bus · replay hook · 관측 | `OrderIntent` 만 생성, 주문 능력 0 |
+| `stock-execd.exe` (Rust) | **broker credential 단독 소유** · submit/cancel/replace · idempotency · reconcile · partial fill · 집행 안전 재검증 | 메모리보다 권한 격리가 목적이라 별도 프로세스 |
+| `stock-surface.exe` (Rust/Axum) | HUMAN read model/API · Svelte 자산 서빙 · Arrow WS 델타 · `HumanCommand` durable intake | 현행 FastAPI 대시보드·`surface_export` JSON 스냅샷 리더는 퇴역(S8 F) |
+| Python job (one-shot) | provider ingestion·ETL·enrichment·연구·semantic 해석 | `spawn → 필요한 provider 만 load → Arrow/Parquet 출력 → manifest → exit`. `stock_analysis_worker` 류 장기 daemon 은 제거 방향 |
+| 토스 thin adapter (Python) | read-only 조회·동기화 | 전체 `stockbot` import 0(httpx·pydantic·pyarrow 수준), RSS 예산 초과가 지속되면 Rust 이식 검토 |
+
+- 프로세스 간 계약: 소형(`OrderIntent · FillEvent · PositionEvent · HumanCommand · Heartbeat · StateTransition`) = **Protobuf + 로컬 Named Pipe** · 대량(피처 배치·봉·시장 맵) = **Arrow RecordBatch / Arrow IPC**. Redis·Kafka·NATS 는 v1 에 넣지 않는다.
+- 구 Python 경로와 신 Rust 경로를 장기간 병렬 상주시키지 않는다 — slice acceptance 통과 즉시 구 daemon·경로를 완전 종료(S8 G→H). Discord/Telegram 은 Python event sink 로 남을 수 있으나 core import 0.
+
 ### 2-b. 런타임 모델 [목표 — 현행은 `_SCAN_SLOTS` 시각 슬롯 FIFO]
 
 - Session Engine(KRX·NXT·US)이 거래 가능 상태를 소유한다. 고정 시각(KR 07:00 · US 21:00 · 일요일 10:00, `STRATEGY.md` §12)은 세션 프로파일의 체크포인트이지 로직 상수가 아니다.
 - 작업 모드 4종: FULL(스캔 범위 reconciliation) · DELTA(변경 심볼·피처만) · EVENT(사건이 의존 대상을 깨움) · STREAM(포지션·진입 임계 대상 상시 관찰).
 - 우선순위 P0 SAFETY → P1 EXECUTION_ENTRY → P2 POSITION_CRITICAL → P3 MARKET_DELTA → P4 FULL_SCAN → P5 RESEARCH. 긴 저순위 작업은 chunk·선점 가능. CPU·네트워크·provider 예산·브로커·LLM 은 독립 자원 풀.
 - SLA 3축: THROUGHPUT(전 유니버스 처리) · REACTION(변화 → 후보 재평가) · POSITION(포지션 변화 → intent, 풀스캔보다 우선). 숫자는 벤치마크 뒤 확정.
-- 워크로드 분류: `RUST_COMPUTE`(스캔·상태·outcome 질의·리플레이 = DDOL-X M, `~/orca/DDOL-X/01_MARKET`, `PLAN.md` BP-9) · `PY_IO_EXEC`(provider I/O·브로커·표면, DDOL-X M6 전) · `UNDECIDED`. 접점 = Strategy Package(시나리오 좌표 6축 + 관리 프로파일 + 사이징 입력 + PIT 4시각 `occurred/available/ingested/decision`) 직렬화. 수치 표현 계약: 가격·수량·금액 = 정수 틱/고정소수점, 확률·통계 = f64(현행 DDOL-X `lib.rs` 는 f64 만 — 대조 항목). 파일 형식 후보 = Parquet/Lance(DDOL-X `ENVIRONMENT_CANDIDATES_2026-09-19` E-M-U1 벤치마크 후 확정).
+- **언어·소유권 확정(IN-0011 · 대표님 승인 2026-09-20)**: production trading semantics 의 단일 소유자 = **Rust**(runtime core · Strategy Package compiler/runtime · scanner/structure/feature 핵심 계산 · scenario/entry/capital/safety/position · execution FSM/KIS 주문 · replay/backtest). **Python 3.12** = 외부 provider/ETL · 연구/통계/보고서 · 뉴스·공시·LLM semantic 해석 · Toss read-only thin adapter. **TypeScript + Svelte 5** = 데스크 UI, **Rust + Axum** = 대시보드 backend. 전략 source = **TOML**, 프로세스 간 소형 계약 = **Protocol Buffers**, 대량 표형 전송·저장 = **Arrow / Parquet**. 언어는 Rust·Python·TypeScript 셋으로 고정(SQL 은 DuckDB/DataFusion 질의 표현이지 runtime 언어 축이 아님). 라이브·shadow·replay·backtest 는 같은 Rust state transition/strategy semantics 를 쓰고, **같은 규칙을 Python 으로 재구현하지 않는다** — Rust `stock-core` 라이브러리 하나를 `stock-runtime`·`stock-replay` 가 직접 링크하고 `stock-py`(PyO3/maturin, `stockcore` wheel)로 Python 연구자에게 노출(`compute_structure()`·`evaluate_strategy()`·`replay()`). 대형 배열 경계는 PyArrow/Arrow buffer 호환 우선, zero-copy 는 같은 프로세스·호환 buffer 일 때만 그렇게 부른다. 접점 = Strategy Package(시나리오 좌표 6축 + 관리 프로파일 + 사이징 입력 + PIT 4시각 `occurred/available/ingested/decision`) 직렬화. 수치 표현 계약: 가격·수량·금액 = 정수 틱/고정소수점, 확률·통계 = f64(현행 DDOL-X `lib.rs` 는 f64 만 — 대조 항목). 영속 = Parquet(ZSTD, market/symbol/tf/date 파티션) · mutable 운영 상태 = SQLite WAL single-writer(§6) · Lance 는 §6 knowledge 전용 후보(DDOL-X E-M-U1 벤치마크는 형식 확정이 아니라 경계별 copy/allocation 측정용).
+- **성능 우선 원칙(대표님 2026-09-20)**: 간편·편리함을 이유로 성능을 죽이는 선택은 금지. 더 좋은 언어·도구가 나오면 수용하고 복잡성은 회피 대상이 아니라 관리 대상이다. 단 도구 채택 근거는 profiling·벤치마크 수치이며, 아래 표의 v1 제외 항목(⑦·⑩·Pixi·Redis/Kafka/NATS)은 그 근거가 생길 때 해제한다.
+- **도구 확정(IN-0011 · 대표님 승인 2026-09-20)** — Rust: 2024 edition·toolchain pin·`Cargo.lock` 고정 · Tokio · Serde · Prost · Arrow/Parquet · DataFusion · PyO3+maturin · Axum · Reqwest · tokio-tungstenite · rusqlite · tracing. Python: 3.12 + uv · PyArrow · Polars · DuckDB · Pydantic · httpx · pytest/ruff/mypy · `stockcore` wheel(maturin) · pandas 는 legacy/provider 호환에만(신규 core 계산 금지). UI: TypeScript · Svelte 5 · deck.gl · Lightweight Charts · Arrow IPC · DuckDB-WASM · Web Worker · OPFS(v1 시장맵은 deck.gl 하나, Pixi 병행 없음). **역할을 섞지 않는다**: Arrow = in-memory canonical columnar · Arrow IPC = 프로세스/브라우저 대량 전송 · Parquet = immutable/append 이력 · SQLite WAL = mutable runtime 상태(주문·포지션·idempotency) · DataFusion = Rust 운영 질의 · DuckDB = 연구/ad-hoc SQL · Polars = Python 연구/ETL dataframe · PyO3 = Rust canonical engine 호출 binding. Rust workspace = `rust/{{stock-domain, stock-data, stock-strategy, stock-position, stock-execution, stock-replay, stock-runtime, stock-py, stock-surface}}`(stock-position 안에 capital/safety/PM/portfolio 하위 모듈 허용, 과도한 crate 분할 금지).
 - 모든 판단은 `decision_at` 당시 상태로 재구성·재실행 가능해야 한다(replay 계약). Backtest/Shadow/Live 는 같은 판단 경로를 쓰고 미래 outcome 은 당시 입력과 분리한다.
 - **계층별 도구 배치(세부 구현 기준, 대표님 2026-09-20 확정 — GPT/DDOL-X 배치안, 조사 = DDOL-X `ENVIRONMENT_CANDIDATES_2026-09-19`)**. 판단 기준 = 계산 두 종류: **열 단위 일괄 계산**(지표·라벨·집계·스크리닝) → 열 지향 엔진 / **경로 의존 계산**(lifecycle·체결 순서·쿨다운·kill) → Rust 네이티브 루프. "전부 Rust" 도 "전부 DuckDB" 도 아님.
 
 | 층 | 도구 | 하는 일 | 주의 |
 |---|---|---|---|
-| ① 원본 저장 | Parquet(+버전 필요 시 Lance) | 일봉·5분봉·체결·판정 스냅샷. 1차 대상 = 일봉 원장 1.2GB + `observe` 캐시류(§6 실측: 세대 중복·캐시가 대부분이라 형식 전환보다 삭제 정책이 먼저) | 아래 모든 엔진이 같은 파일을 읽는다 |
+| ① 원본 저장 | Parquet(ZSTD) — mutable 운영 상태는 SQLite WAL(§6) | 일봉·5분봉·체결·판정 스냅샷. 1차 대상 = 일봉 원장 1.2GB + `observe` 캐시류(§6 실측: 세대 중복·캐시가 대부분이라 형식 전환보다 삭제 정책이 먼저) | 아래 모든 엔진이 같은 파일을 읽는다 |
 | ② 언어 간 교환 | Arrow(pyarrow ↔ arrow-rs) | Python 연구·ML ↔ Rust 엔진 ↔ 크립토 봇 복사 없이 공유 | |
 | ③ 연구·분석 SQL | DuckDB | 매매 로그·백테스트 분석, 8,500 단면 스크리닝, ASOF JOIN 으로 PIT 공시·재무 결합 | 기동 ≈1.3s → **라이브 경로 제외**. C++ 코어 = HYBRID |
 | ④ Rust 안의 질의 | DataFusion | 라이브 런타임 안 유니버스 필터·집계(스캐너) | Rust 단일 환경(P0) 호환 |
 | ⑤ 피처·라벨 | Polars | 지표·triple-barrier 라벨·ML 학습 테이블 | 희소 집계는 정렬 배열·bincount 가 더 빠름(DDOL-X T004) |
 | ⑥ 경로 의존 실행 | **Rust**(직접 작성) | 전략 VM·체결 시뮬레이터·라이브 상태 갱신·상태 조건부 확률 단일 조회 | M-001 parity 로 검증된 엔진만 |
-| ⑦ 증분 유지 | Feldera / Differential Dataflow(비교군), Salsa(의존성 memo) | 8,500 롤링 지표·스크리닝 뷰를 새 봉마다 변화분만 갱신 | 매매 의미가 들어가는 부분만 직접 구현 |
+| ⑦ 증분 유지 | Feldera / Differential Dataflow(비교군), Salsa(의존성 memo) — **v1 제외**(IN-0011 §14, profiling 이 필요성을 증명한 뒤) | 8,500 롤링 지표·스크리닝 뷰를 새 봉마다 변화분만 갱신 | 매매 의미가 들어가는 부분만 직접 구현 |
 | ⑧ 셋업 검출 | CEP 패턴(NFA, 개념만) | 돌파→리테스트→진입 순서 패턴 | 검출기 층만, 체결은 ⑥ |
-| ⑨ 텍스트·벡터 | LanceDB | 공시·뉴스·리포트 임베딩+원문 한 테이블, "무엇이 바뀌었나" 검색 | 임베디드, 서버 없음 |
-| ⑩ 대량 배치 | wgpu → CUDA | 파라미터 스윕·몬테카를로 낙폭·8,500×8,500 지연 상관 | wgpu 는 툴킷 없이 RTX 5070 Ti 즉시. 라이브 단건에는 안 씀 |
+| ⑨ 텍스트·벡터 | LanceDB | 공시·뉴스·리포트 임베딩+원문 한 테이블, "무엇이 바뀌었나" 검색 | 임베디드, 서버 없음. Knowledge/HUMAN 전용 — scanner·trading authority 0, 필요할 때만 실행 |
+| ⑩ 대량 배치 | wgpu → CUDA — **v1 제외**(IN-0011 §14) | 파라미터 스윕·몬테카를로 낙폭·8,500×8,500 지연 상관 | profiling 이 필요성을 증명한 뒤. DDOL-X M 환경 연구(RTX 5070 Ti·nvcc)는 그 벤치마크 근거 확보용으로 범위 한정 |
 | ⑪ 대시보드 | Arrow IPC + DuckDB-WASM | 8,500 필터·드릴다운을 브라우저에서 | §2-c |
 
 기각: Spark·Flink·ClickHouse·Julia·C++·RisingWave(규모 ≈1GB·단일 환경 원칙). 흐름 = `원천 → Parquet① ─┬→ DuckDB③ → DuckDB-WASM⑪ / ├→ Polars⑤ → ML / └→ Arrow② → Rust VM⑥ ← 증분⑦·CEP⑧` · `공시·뉴스 → LanceDB⑨ → 변화 감지 → 영향 종목만 ⑥ 재계산` · `스윕·몬테카를로 → ⑩`.
-  도구가 늘수록 **계산 의미의 정본은 하나**: 피처 정의(결손 처리·최소 관측 수·세션 경계·봉 종료 시각·가격 조정 기준·반올림)와 전략 규칙은 `STRATEGY.md`·전략 패키지가 소유하고 각 엔진(Polars·DataFusion·DuckDB·Rust)은 그것을 **구현**한다 — 엔진 간 일치는 사람이 계산한 작은 사례로 검증하며 "여러 엔진을 연결했다"를 일관성 증거로 쓰지 않는다. Arrow "복사 없이 공유"의 범위 = **같은 프로세스 안**(C Data Interface); 프로세스 간·브라우저는 IPC/Flight 로 전달하고 IPC zero-copy 도 source·alignment·압축·endian 조건에 따라 copy/allocation 이 생긴다 — "Arrow 니까 zero-copy" 단정 금지. 벤치마크는 `in-process C Data Interface / mmap IPC / IPC stream / compressed IPC / Python↔Rust 경계` 로 나눠 copy bytes·allocation 수·지연을 각각 측정(DDOL-X E-M-U1 부속). 실행 엔진은 하나(`STRATEGY.md` §3-5 전략 패키지 계약)이고 백테스트·섀도우·실전은 사건 입구·시간 진행·집행 어댑터·체결 생성자만 바꾼다.
+  도구가 늘수록 **계산 의미의 정본은 하나**: 피처 정의(결손 처리·최소 관측 수·세션 경계·봉 종료 시각·가격 조정 기준·반올림)와 전략 규칙은 `STRATEGY.md`·전략 패키지가 소유하고 canonical 구현은 Rust `stock-core` 하나다 — Polars·DuckDB·DataFusion 은 `stockcore`(PyO3) 출력을 소비하거나 연구 전용 재계산(fixture parity 필수, 매매 authority 0)만 하고 같은 규칙을 다시 구현하지 않는다(IN-0011 §1-8). 엔진 간 일치는 사람이 계산한 작은 사례로 검증하며 "여러 엔진을 연결했다"를 일관성 증거로 쓰지 않는다. Arrow "복사 없이 공유"의 범위 = **같은 프로세스 안**(C Data Interface); 프로세스 간·브라우저는 IPC/Flight 로 전달하고 IPC zero-copy 도 source·alignment·압축·endian 조건에 따라 copy/allocation 이 생긴다 — "Arrow 니까 zero-copy" 단정 금지. 벤치마크는 `in-process C Data Interface / mmap IPC / IPC stream / compressed IPC / Python↔Rust 경계` 로 나눠 copy bytes·allocation 수·지연을 각각 측정(DDOL-X E-M-U1 부속). 실행 엔진은 하나(`STRATEGY.md` §3-5 전략 패키지 계약)이고 백테스트·섀도우·실전은 사건 입구·시간 진행·집행 어댑터·체결 생성자만 바꾼다.
 - **STREAM 모드 = HOT 스트림(1초봉·호가)**(대표님 2026-09-19): 기반은 이미 있는 KIS WebSocket 체결 클라이언트 `market_data/bars/kis_live_chart_stream.py`(KR `H0STCNT0`·NXT `H0NXCNT0`·US `HDFSCNT0`, 재접속 백오프, `LiveChartBook` 1분봉 집계 — 현재 소비자 = scripts·대시보드, 러너 배선 미확인). 추가 = ① `LiveChartBook` 1초 버킷 ② 호가 스트림 `H0STASP0` ③ 구독 대상 = **HOT 심볼만**(후보 대기·보유, 세션당 구독 한도는 KIS 문서로 확인 후 숫자 기재 — 전 유니버스 금지) ④ 소비 4곳 = 트리거 터치 확인(entry watcher) · 호가 기반 지정가 배치·체결 확인(execution) · 선제손절 연속 관측·stale 초 단위·VI(position/risk) · Anomaly Radar ⑤ 데스크 v2 실시간 맥동·차트 델타·호가창도 같은 스트림(수집 1회, 소비 다수) ⑥ 틱 원장은 보관하지 않고 **1초봉 Parquet 압축**만(`data/observe` JSON 13GB 재발 방지, PIT = 프레임 시각) — 단 **결정 스냅샷 최소 보존 계약**: 주문·보호 판단(지정가 배치·선제손절·VI·stale)이 참조한 호가·체결 프레임(시각·순서 번호·bid/ask/size)과 결정 결과를 그 판단 이벤트에 각인해 원장에 남긴다(Decision Memory, 전량 틱과 별개 — 재현은 이 스냅샷으로). 단 이것만 저장하면 새 전략의 평가 표본이 기존 전략의 HOT 선택에 종속되므로(아스트라 ⑦) ⑦ **전 유니버스 공통 저비용 기준 데이터**(완료 일봉·분봉)는 항상 보존 · 정밀 검증할 후보 전략은 미리 등록해 필요한 데이터를 전향 수집 · 일부 관측 대상은 기존 전략 선택과 독립으로 뽑아 선택 편향을 측정. **판단 주기는 봉·구조 그대로(§7-1 W2-1 사고: 분봉 노이즈로 +87초 스톱 이동) — 스트림은 집행·보호 정밀도에만.** 코인은 거래소 WS 가 무료·무제한이라 같은 계약을 `~/orca/crypto` 에서 먼저 적용할 수 있다(대표님 지정 시).
 
 ### 2-c. 데스크 v2 — 시장 맵 캔버스 [목표 — 대표님 2026-09-19, PLAN S6]
 
-**현행(1단계 구현)**: `stockbot/surface/dashboard/v2/`(Svelte 5 + TS + deck.gl + Motion, pnpm) → 단일 HTML 번들 `templates/v2_desk.html` 을 `/v2` 가 다른 템플릿과 같은 방식(`HTMLResponse`, 정적 파일 서버 없음)으로 서빙. 데이터 = `/api/v2/map`(`market_map.v1`, `market_map_reader.py`: KR 섹터·시총 + US 거래소 멤버십, 없는 축은 `null`+`MISSING`). 레이아웃은 클라이언트 동기 1회(8,897 노드 25ms 실측), 시맨틱 줌 = 섹터 원 → 시총순 해바라기 배치, 라벨 예산 ≤220. 아래 표의 Parquet·DuckDB-WASM·Arrow WS·예측 밴드·오프라인 레이아웃은 2단계 이후.
+**현행(1단계 구현)**: `stockbot/surface/dashboard/v2/`(Svelte 5 + TS + deck.gl + Motion, pnpm) → 단일 HTML 번들 `templates/v2_desk.html` 을 `/v2` 가 다른 템플릿과 같은 방식(`HTMLResponse`, 정적 파일 서버 없음)으로 서빙 [목표: 자산 서빙·Arrow WS = `stock-surface`(Rust/Axum), 소스는 `ui/desk/` 로 이동 — §2 목표 프로세스 모델, S8 F]. 데이터 = `/api/v2/map`(`market_map.v1`, `market_map_reader.py`: KR 섹터·시총 + US 거래소 멤버십, 없는 축은 `null`+`MISSING`). 레이아웃은 클라이언트 동기 1회(8,897 노드 25ms 실측), 시맨틱 줌 = 섹터 원 → 시총순 해바라기 배치, 라벨 예산 ≤220. 아래 표의 Parquet·DuckDB-WASM·Arrow WS·예측 밴드·오프라인 레이아웃은 2단계 이후.
 
 **목적**: "화려함이 아니라 체계적인 정보 탐색 … 실시간 데이터를 렉·끊김 없이". 원칙 = 사용자 결정 → 필요한 정보 → 최소 위젯(Brain `06`). 모션은 **선택·전환·값 변화** 세 가지에만 붙고 장식 모션은 없다.
 
@@ -100,7 +115,7 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 | 캔버스 | deck.gl(대안 PixiJS v8) — 줌·팬·피킹·뷰포트 컬링 | 6,000 노드 여유. 좌표는 오프라인 계산(Rust 포스 레이아웃·전파 행렬 임베딩 → Parquet), **증분 레이아웃**(간선 추가 시 영향 이웃만 스프링 이동, 전체 재계산 아님), 대표님이 끌어 옮긴 배치는 오버라이드 레이어로 별도 영속(재계산에 안 지워짐) |
 | 차트 | lightweight-charts 유지 + 예측 밴드(horizon 별 가격 경로 분위수 p10/p50/p90 — `STRATEGY.md` §11 출력 계약의 "경로 분위수" 항목, 라벨 "SHADOW · authority 0" 고정) | 기존 데스크 투자 보존 |
 | 데이터 | Parquet 스냅샷(OPFS 캐시) + DuckDB-WASM(Web Worker) + WebSocket Arrow 델타(HOT 심볼만) | 10초 JSON 폴링 폐지. 검색식·필터는 클라이언트 — 성능 목표는 측정 조건 포함: **M1 장비 · 8,500 노드 · 델타 ≤ 200 심볼/초에서 검색식 p95 < 10ms, 프레임 p95 ≤ 16ms**(DDOL-X E-S-D1 실측 후 확정, 그 전엔 목표) |
-| 서빙 | 정적 SPA + 파일 + WS 엔드포인트 | Python 러너가 Parquet·델타를 내는 것으로 시작 → Rust axum 으로 교체해도 화면 무변경 |
+| 서빙 | 정적 SPA + 파일 + WS 엔드포인트 | `stock-surface`(Rust/Axum, S8 F)가 Parquet 스냅샷·Arrow WS 델타를 낸다. 그 전 현행 FastAPI 는 정적 번들 서빙만(델타 생산 없음, JSON 스냅샷 리더는 퇴역) — 화면은 무변경 |
 
 **렉 없음 4원칙**: ① 메인 스레드에서 데이터 작업 금지(디코드·질의·레이아웃 = Worker) ② 전체 재렌더 금지, 델타만 ③ 뷰포트 컬링 + LOD(보이는 200개만 그림) ④ 프레임 예산 16ms(무거운 갱신은 프레임 사이로 분할).
 
@@ -137,6 +152,40 @@ stockbot/
   app/           러너·루프·스케줄러·워치독·env 가드·절전
   ▲ data/{state,ledger,learning,observe,inbox}  경로 SSOT = stockbot/shared/paths.py
 ```
+**목표 저장소 형태 [IN-0011 · 대표님 승인 2026-09-20 — 전역 `PROJECT_LAYOUT.md` §1 "코드 패키지 = 언어별 1개" 로 개정]**
+
+```
+Cargo.toml · rust/            Rust workspace(§2-b 도구 확정)
+python/stockbot_io/           providers · semantic · integrations (provider ETL·LLM 해석·Toss thin)
+python/stockbot_research/     experiments · statistics · reports (DuckDB + Polars + stockcore)
+strategies/{schema,packages}  strategy.toml 원본 + 컴파일 산출물(`STRATEGY.md` §3-5)
+ui/desk/                      Svelte 5 데스크(현행 `stockbot/surface/dashboard/v2` 이동)
+data/{lake,state,decisions,outcomes,strategy_registry,knowledge,archive}   §6 목표 레이아웃
+tests/
+```
+
+현행 `stockbot/` 은 이관 source/reference 로 유지하고 slice acceptance(S8)를 통과한 부분부터 구 경로를 retire 한다. `.claude/`·`aibrain/`·`research/` 는 development/control-plane 이며 production 프로세스가 읽거나 import 하지 않는다. broker write authority 는 `stock-execd` 하나.
+
+**현행 패키지 → 4루프 이관표 [IN-0011 · 대표님 승인 2026-09-20 §7~§11]**
+
+| 현행 | 새 소속 | 처리 |
+|---|---|---|
+| `shared` | 공통 domain | contracts → `rust/stock-domain`(cross-process 계약만 `.proto`, Python 은 generated protobuf 또는 PyO3 type) · quant(등급·사이저·리스크 지표·슬리피지·귀속·limit reaper·setup geometry·numeric guard) → Rust + PyO3 · KIS(auth·transport·rate limiter·주문 파싱·휴일·세션) → Rust, parity 뒤 Python KIS 퇴역 · `atomic_json` = legacy importer 전용(신규 runtime 상태 저장 금지) |
+| `market_data` | DATA | bar_integrity·data_quality·resample·daily_indicators·regime·breadth·sector_rs·factor·event-window 시간 로직·KIS 라이브 스트림·1s→1m 집계 → Rust · 텍스트/뉴스 테마·semantic → Python CONTEXT 생산자 |
+| `markets/{kr,us}` | DATA | calendar·session·market-clock·tick·cost·eligibility·KIS 라이브·broker contract → Rust · DART/KRX/ECOS/관세청/Naver/SEC/EDGAR/FRED/Finnhub/yfinance/AAII/FINRA/AlphaVantage provider → Python(raw → normalize → Arrow schema → Parquet 까지, 판단 권한 0) |
+| `structure` | SCANNER | 전부 Rust pure kernel |
+| `strategies` | SCANNER | matrix·engine_registry·entry_gate·catalog·ranking·`us_*` 공통 semantics → Rust Package Runtime. KR/US 전략 코드 복제 금지 — `MarketId` 와 market adapter 만 다르고 엔진은 하나 |
+| `scenario` | SCANNER | template·matcher·queue·intake·trade_plan·invalidation·rescenario·rescue → Rust · 자연어 thesis 저장/해석 → HUMAN/Python(Rust 는 구조화된 `ThesisImpact` 만 수신) |
+| `entry` | SCANNER→POSITION | activation·conditions·conviction·bands·retest·loose_entry·tranche·wait·watch·confirm → Rust(정의는 Package, 충족 시점·상태는 runtime 소유) |
+| `risk` | POSITION/SAFETY | HARD_GATE·stale·capital availability·concentration·liquidity·account validity·kill·trading arm → Rust · 권한이 제거된 daily-loss auto-stop·DD/loss-streak 곱수·market-band throttle 은 차단에서 빼고 표시·측정만(STR-22) |
+| `execution` | EXECUTION | order_state_machine·reconcile·ownership·fill·churn·broker·shadow → Rust `stock-execd`(broker write authority 유일) |
+| `position` | POSITION | position_manager·stop·TP·chandelier·time_stop·dynamic_manage·rescenario·pattern_reeval·trail_defer → Rust. 계약 = `이전 상태 + 이벤트 + 알 수 있던 데이터 → 다음 상태 + action intent + reason` · 뉴스 무효화 = Python semantic 이 evidence/confidence/ThesisImpact, Rust 결정론 정책이 HOLD/ADD/REDUCE/EXIT(LLM 직접 authority 0) |
+| `portfolio` | POSITION/CAPITAL | capital accounting·rebalance·cash ledger·regime plan·core book → Rust(KR/US `CapitalAccount` 완전 독립) · 외부 annotation·리포트 helper → Python |
+| `learning` | VALIDATION | backtest 실행·full-chain replay·manage resim·fill simulator·공유자본 시뮬·path metrics → Rust · cross-validation·multiple-testing·IC·overfitting·cohort·calibration·승격 리포트 → Python(DuckDB + Polars + stockcore) |
+| `analysis` | HUMAN/SEMANTIC | company·filing·news·macro·public-figure·knowledge·advisor·narrative·brief → Python 유지(출력 = facts/evidence/confidence/counter-case/thesis-impact/explanation, action authority 0) · `quote_poll` → DATA WS 대체 후 삭제 · `nominate_candidate` 류 후보 선정은 제거/설명 전용 |
+| `surface` | HUMAN | `surface_export` + 대량 JSON 스냅샷 리더 퇴역 → `stock-surface`(Axum) → Arrow WS 델타 → Svelte Web Worker → UI 상태 · `HumanCommand` durable-before-action · Discord/Telegram = Python event sink(core import 0) |
+| `integrations/toss` | DATA/HUMAN | 독립 thin adapter(전체 `stockbot` import 금지) |
+| `app` | orchestration | runner·observe·order·orchestrator·scheduler·scan·supervisor → Rust `stock-runtime` 으로 대체 후 삭제 · `us_*` 별도 러너는 `MarketId::KR/US` 공통 엔진으로 흡수 |
 
 - trade 코어 ↛ stockbot.surface.discord(러너는 headless 가동). surface ↛ execute·risk·infra.runtime·runner·scan_runner(무주문 능력).
 - 표면→코어 = 요청 마커 파일만(`stockbot.surface.surface_requests`). 코어→표면 = export 스냅샷만(`stockbot.surface.surface_export`).
@@ -163,7 +212,7 @@ stockbot/
 2. kill switch(fail-safe) · entry pause(운영자 진입 정지) · daily loss 서킷. kill 은 **시장 교차 판독**이다 —
    파일은 KR·US state 루트에 하나씩(각 러너가 자기 루트에서 auto-trip) 두되 US 섀도우 진입은 둘 중 하나라도
    ACTIVE/손상이면 보류한다(구현 = `stockbot/risk/kill_switch.py` 단일 모듈, 경로 해석 = `resolve_kill_switch_path`).
-   [목표: 계좌 완전 독립(§4)에 따라 교차 판독 폐지 — 각 러너는 자기 kill 파일만 본다, STR-2]
+   [목표: 계좌 완전 독립(§4)에 따라 교차 판독 폐지 — kill 상태는 계좌별 행으로 `state/runtime.sqlite`(§6, single writer = `stock-runtime`)가 소유하고 각 계좌 루프는 자기 행만 본다. 현행 kill 파일은 이관 전까지만, STR-2]
    [목표(정답지 v2): 차단은 HARD_GATE **17종**(정합성 6종 = 손절선 존재·데이터 신선도·중복 진입·유동성 하한·공시 하드블록·비상정지 + 운영 안전 11종,
    `STRATEGY.md` §5-1) 만. 손실 한도 성격 3종(A8 일손실·A9 누적 DD·A13 총위험)은 표시·경고로 강등, daily-loss auto-kill·DD/연패/상관 곱수 폐지(§8)]
 3. 섀도우 진입 한도의 판정식·env 임계는 KR/US 공통이다(`risk/portfolio_gates.py` + `load_portfolio_risk_limits`).
@@ -193,11 +242,23 @@ stockbot/
 | `data/observe` | 스캔 산출·표면 스냅샷·감사 | candidates, surface snapshot, live_session_audit |
 | `data/inbox` | owner 원본 자산 | 증권사 리포트 PDF |
 
-기억 5종 대응 [목표]: Live State = `data/state` · Event = `data/observe`(공시·뉴스·이벤트 창) · Decision = `data/ledger` 의 진입·관리 판정 스냅샷 ·
-Outcome = `data/learning` · Knowledge = `data/knowledge`(테마·관계 taxonomy `theme_taxonomy.v1` = `business_relationship` 층, `STRATEGY.md` §3-6) + Graph 저장소(예정 — 섹터→종목 전파 맵 `empirical_transmission`, 두 층 분리, `PLAN.md` BP-10·DAT-15·DAT-18).
+**목표 레이아웃 [IN-0011 · 대표님 승인 2026-09-20 §12]** — tiny-file/JSON 스냅샷 폭증(실측 2026-09-20: `observe` 12.83GB/86,946 파일 · `us` 1.15GB/7,056 · `state` 0.47GB/26,373 · `ledger` 0.086GB/39,874)은 구조적 제거 대상.
+
+```
+data/lake/raw/ · lake/canonical/{bars,fundamentals,events,corporate_actions}/ · lake/features/     Parquet(ZSTD, market/symbol/tf/date 파티션)
+data/state/runtime.sqlite · execution.sqlite · human.sqlite        SQLite WAL, single writer = stock-runtime · stock-execd · stock-surface
+data/decisions/year=YYYY/month=MM/*.parquet · data/outcomes/…     판정·결과 이력
+data/strategy_registry/<id>/<version>/ · data/knowledge/ · data/archive/legacy_json/
+```
+
+- Parquet 대상 = OHLCV·1s 봉·피처·candidate/scenario/decision/outcome 이력·측정·provider 스냅샷·공개 이벤트 이력. SQLite WAL 대상 = open position·open order·capital reservation·pending buy·strategy-instance ownership·idempotency key·runtime heartbeat·human command·kill switch·execution reconcile·lease.
+- 이관 = 기존 `observe` JSON/JSONL → converter → Parquet → row/schema/checksum 검증 → replay 표본 검증 → legacy read-only archive → 보존 기간 뒤 삭제. 새 runtime 은 migration 완료 후 `observe` JSON 을 쓰지 않는다. 경로 SSOT 는 현행 `stockbot/shared/paths.py` 에서 `rust/stock-domain` 으로 옮기되 두 곳에 동시에 두지 않는다. §6 보존·아카이브 계약(월간 요약·Drive)은 이 레이아웃 위에서 그대로.
+
+기억 5종 대응 [목표 — 위 목표 레이아웃 기준]: Live State = `state/*.sqlite` · Event = `lake/canonical/events` · Decision = `decisions/`(진입·관리 판정, Decision Memory 스냅샷 포함) ·
+Outcome = `outcomes/` · Knowledge = `knowledge/`(테마·관계 taxonomy `theme_taxonomy.v1` = `business_relationship` 층, `STRATEGY.md` §3-6) + Graph 저장소(예정 — 섹터→종목 전파 맵 `empirical_transmission`, 두 층 분리, `PLAN.md` BP-10·DAT-15·DAT-18).
 과거 판단을 사후 결과로 덮어쓰지 않는다. 벡터 저장소(공시·뉴스 semantic 검색)는 예정. 모든 저장소는 canonical `entity_id` 를 공유한다.
 
-온도 모델 [목표]: COLD(전 유니버스 저비용 스냅샷) → WARM(스캔 통과) → HOT(후보·보유·주문 대기) → ON-DEMAND HOT(대시보드 검색, TTL 후 하향).
+온도 모델 [목표]: COLD(전 유니버스 저비용 스냅샷) → WARM(스캔 통과) → HOT(보유·주문 대기·**진입 임계 근접 후보만** — 일반 후보는 WARM, IN-0011 §13) → ON-DEMAND HOT(대시보드 검색, TTL 후 하향).
 표면·스캐너·트레이더는 provider 를 직접 부르지 않고 Orchestrator(예산·TTL·재시도·우선순위 중앙) 를 경유하고, provider 선택은 Provider Registry(canonical field 별 primary/fallback/UNSUPPORTED, `STRATEGY.md` §9)를 따른다. 원칙: **저장은 전체, 계산은 필요한 것만, 화면은 보이는 것만.**
 
 보존·아카이브 계약 [목표 — 대표님 2026-09-20 "한 달마다 과거 데이터는 수치 요약만 대시보드에 남기고 압축해 Google Drive 로 자동 전송"; 실측 = `data/observe` JSON 13GB, 크립토 데이터 ≈70GB]:

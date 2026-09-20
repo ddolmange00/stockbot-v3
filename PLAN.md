@@ -1,7 +1,7 @@
 # PLAN — 열린 작업만
 
-> 규칙: 열린 항목만 둔다. 닫히면 줄을 지우고 `CHANGELOG.md` 로 옮긴다. 상한 16KB. 우선순위는 이 파일 하나로만 읽는다.
-> 전략 규칙의 정본은 `STRATEGY.md`. 여기의 STR 항목은 그 규칙을 코드에 배선하는 작업이다.
+> 열린 항목만. 닫히면 지우고 `CHANGELOG.md` 로. 상한 16KB. 우선순위는 이 파일 하나로만 읽는다.
+> 전략 정본은 `STRATEGY.md`; STR 항목은 그 규칙의 코드 배선이다.
 
 ## 0. 큰 그림 (대표님 2026-09-15 · 09-19 — 완성 = ddol-XM 위에서 섀도우만 돌리며 전략 튜닝만 하는 상태)
 
@@ -17,7 +17,7 @@
 | BP-6 | 파라미터 민감도: 수치가 바뀔 때 결과 변화를 표로 | 스윕 축 = 단일 배수 함수·좌표 규칙표 | S4, STR-14, STR-6 |
 | BP-7 | 이론값 정리: 지표·임계마다 이론값·출처·현행값·측정값 4열(prior 표, STRATEGY §15 [U] 15건) | STRATEGY prior 표 완성 | MEA-12, STR-7 |
 | BP-8 | LLM 역할 고정: 공시·뉴스 해석 → 보유 포지션 가중치 + 데스크 해석 표시만, 선정·진입·사이징 관여 0, 환각 금지 | 경계 테스트 통과 · US 비교 arm 삭제 | STR-18 |
-| BP-9 | DDOL-X M 런타임 이관(ARCH §2-b): 계산 = Rust, I/O·집행·표면 = Python. 접점 = Strategy Package | 플레이북 7행 Package 화 · DDOL-X Golden parity | S7, S4 |
+| BP-9 | Rust 이관(ARCH §2·§3, IN-0011): 매매 의미론 = Rust 단독, Python = provider·연구·semantic, UI = TS/Svelte+Axum | A~H acceptance(§18) · Golden parity | S8, S7, S4 |
 | BP-10 | Brain 데이터: 테마 taxonomy·섹터→종목 전파 맵(≈8,500)·Candidate Registry·Human Decision Ledger | 전파 맵 U14 · taxonomy T1 · Registry 객체 · divergence 기록 | DAT-15·17·18, STR-21, MEA-13 |
 
 ## 1. 슬라이스 순서
@@ -27,23 +27,24 @@
 | S1 | 문서 재편 + `STRATEGY.md` | **완료 2026-09-14** | 승인 2026-09-14 |
 | S2-A | 코드 트리 개편 | **완료 2026-09-15**(잔여 = OPS-14) | 승인 2026-09-14 |
 | S2-B | US 파이프라인 단계 일치 | **완료 2026-09-15**(`CHANGELOG.md`). 잔여 = STR-2·DAT-12·LIVE-10 | 승인 2026-09-15 |
-| S3-a | 매매 규칙 정합 | **완료 2026-09-15**(`CHANGELOG.md`; 잔여는 각 STR ID) | 승인 2026-09-15 |
+| S3-a | 매매 규칙 정합 | **완료 2026-09-15**(`CHANGELOG.md`) | 승인 2026-09-15 |
 | S3-b | 서킷·안전 | **완료 2026-09-15**(`CHANGELOG.md`) | 승인 2026-09-15 |
 | S3-d | 채점·LLM 역할 | **완료 2026-09-15**(STR-17·18 본체; 자연어 서술 제거는 S6) | 승인 2026-09-15 |
 | S3-c | 자본·일과·회고 + STR-19 | **완료 2026-09-15**(`CHANGELOG.md`; 잔여 STR-10·19·2) | 승인 2026-09-15 |
 | DAT/MEA | 데이터 완결·검산 | DAT-0 완결성 감사 · MEA-12 지표 검산 → 통합 검수 1차 | S3 후 |
-| S4 | 검증 3층 하네스 | Family 1:N 레지스트리 + L1 Micro → L2 Weapon(리플레이·홀드아웃) → L3 Portfolio(공유자본) + 버전 축 7·대조군 3종·net R·스윕 표·MinBTL/DSR(§11). Python = Golden oracle, 계산 = DDOL-X M → 통합 검수 2차 → 섀도우 튜닝 | S7 병행. 순서(OWN-11): STR-2·22 → DAT-11·12·14·MEA-12 → STR-20 → S7 → S4. 착수 = 언어·도구 확정 후 |
-| S7 | 전략 패키지 계약 + 컴파일러 | `STRATEGY.md` §3-5 패키지 계약 전체 + 계약 코드 SSOT(`shared/contracts/semantic_abi`, import-time 가드) + 제한 문법 컴파일러 + Registry(STR-21) + Golden fixture. acceptance = **S04 + ACCUMULATE 같은 계약 5사례** + Plug-and-Play 7. HOT 스트림은 하위 분리 | S4 병행 |
-| S6 | 데스크 v2 시장 맵 캔버스 + LLM 축소 | `ARCHITECTURE.md` §2-c 스택, 6단계(정적 맵 ①구현 09-20 `/v2` → 실시간 → 테마 계층·끌어놓기 → 전파 간선 → 예측 밴드 → 화면 family 흡수). 자연어 서술 템플릿화(LLM 0)·Ollama 종료 | S3~S4 뒤(①② 먼저 가능) |
+| S4 | 검증 3층 하네스 | Family 1:N 레지스트리 + L1 Micro → L2 Weapon(리플레이·홀드아웃) → L3 Portfolio(공유자본) + 버전 축 7·대조군 3종·net R·스윕 표·MinBTL/DSR(§11). 현행 Python = G 패리티 기준선, 계산 = Rust → 통합 검수 2차 → 섀도우 튜닝 | S8 D 뒤 |
+| S7 | 전략 패키지 계약 + 컴파일러 | `STRATEGY.md` §3-5 패키지 계약 + 계약 코드 SSOT(`rust/stock-domain`) + 컴파일러 + Registry(STR-21) + Golden fixture. acceptance = 같은 계약 5사례(S04·ACCUMULATE) + Plug-and-Play 7. HOT 스트림 분리 | = S8 A·C, acceptance 는 D 뒤 |
+| S8 | Rust 이관 A~H(IN-0011) | A 도메인·계약 → B 순수 커널(PyO3 parity) → C 전략 Package Runtime → D 라이프사이클 → E 데이터 루프 → F 휴먼 루프 → G 섀도우 패리티 → H 구 경로 OFF(세부 = ARCH §3 이관표). 완료 = parity + IN-0011 §18. DSL/VM 선행 금지 | 승인 09-20. S7 = A·C, S4 = D 뒤 |
+| S6 | 데스크 v2 시장 맵 캔버스 + LLM 축소 | `ARCHITECTURE.md` §2-c 스택, 6단계(① 정적 맵 완료 09-20 `/v2` → 실시간 → 테마 계층 → 전파 간선 → 예측 밴드 → 화면 family 흡수). 자연어 템플릿화(LLM 0)·Ollama 종료 | 대시보드 작업 시(S8 F) |
 | S5 | 토스 주문 경로 | 브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§6) 전제 | 대표님 2026-09-14 "실거래 들어갈 때" — S4 뒤 |
 
 ## 2. STR — 전략 배선 (`STRATEGY.md` 규칙 → 코드)
 
 - [ ] STR-1 잔여: 입출금 flow-adjusted 자본곡선·HWM(§1, 원장까지만 구현) · 계좌별 외부 유입(매월 시드) → 계좌 총액 분모 갱신.
-- [ ] STR-2 자본 = KR/US 계좌 완전 독립(OWN-10, `STRATEGY.md` §1 에 코드 지점): 합산 NAV 분모·7:3·`market_band`·HWM 환율 재평가·교차 kill 판독 제거 → 계좌 총액이 분모, 상대 계좌 무지. CORE 레인·`SLEEVE_CAPITAL_BUCKET` 지평 태그 통합. 잔여: US 세션별 실현 이력·OWN-9 청산분 표시 분자 제외.
-- [ ] STR-20 본절 구조 우선(§7-1): 구조 본절 사다리 1순위 · 0.75R 폴백 · 0.35R 고정 폐지(`position_manager` ③.5). 설계 승인 2026-09-19, 집행은 설계 완성 후 순서대로.
+- [ ] STR-2 자본 = KR/US 계좌 완전 독립(OWN-10, §1; S8 A·D Rust 로 흡수, Python 수정 없음): 합산 NAV 분모·7:3·`market_band`·HWM 환율 재평가·교차 kill 판독 제거 → 계좌 총액이 분모, 상대 계좌 무지. CORE 레인·`SLEEVE_CAPITAL_BUCKET` 지평 태그 통합. 잔여: US 세션별 실현 이력·OWN-9 청산분 분자 제외.
+- [ ] STR-20 본절 구조 우선(§7-1): 구조 본절 사다리 1순위 · 0.75R 폴백 · 0.35R 고정 폐지(`position_manager` ③.5). 설계 승인 09-19, 구현 = S8 D.
 - [ ] STR-21 Candidate Registry 객체(§3-1·§4): 큐 키 `(symbol, playbook)` → `candidate_id·opportunity_reason·originating_strategy_id/version·scenario_ref·horizon·revision`(thesis 객체 없음), 상태 `DISCOVERED→OBSERVING→SCENARIO_READY`, 후보 파일 = export.
-- [ ] STR-22 손실 한도 표시화(§8): A8·A9·A13 차단·`AUTO_KILL_ON_BREACH` 제거, `risk_sizer` dd·loss_streak·market_band 축 삭제(5축), Allocator throttle·heat clip 제거.
+- [ ] STR-22 손실 한도 표시화(§8, S8 D): A8·A9·A13 차단·`AUTO_KILL_ON_BREACH` 제거, `risk_sizer` dd·loss_streak·market_band 축 삭제(5축), Allocator throttle·heat clip 제거.
 - [ ] STR-4 잔여: leg2/3 집행층 resting LIMIT(`_submit_ladder_leg2` 는 터치 후 MARKET) · 스타터만 체결 시 `total_1r`=1/3R 피라미딩 스톱 과타이트(측정 후) · reader net-R 분모 이원(진입 psr vs 재앵커 psr).
 - [ ] STR-14 잔여: US 사이징도 `final_size_multiplier` 경유 · ACCUMULATE 는 별도 계약(§7-2 매수 계획, grade×regime 2축만) · rr 축 `min_rr_swing` 3.0 뒤라 거의 미발화. market_band·loss_streak 는 STR-22.
 - [ ] STR-16 잔여: US `trading_days_held` 미주입(보유 상한 US 미발화) · §7-3 승격 조건 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 큐 상태 전이 미소비.
@@ -53,7 +54,7 @@
 
 ## 3. DAT — 데이터 (가설이 있는 것만)
 
-- [ ] DAT-14 완결성 리포트 결손 해소(`data_completeness.v1`, KR actionable 54/96·US 25/63), 미각인 5건: ① `MANAGE_DECISION` 의 `ManageContext` 22축 ② 시나리오 `target/rr` 90% null 사유 ③ `entry.rvol_band`·`spread_bps` ④ `premarket_low` INTRADAY 40% 실채움(S07 `absent` 재판정, STR-17) ⑤ US 후보 `scenario_*`.
+- [ ] DAT-14 완결성 리포트 결손 해소(`data_completeness.v1`, KR 54/96·US 25/63) 미각인 5건: ① `MANAGE_DECISION` 의 `ManageContext` 22축 ② 시나리오 `target/rr` 90% null 사유 ③ `entry.rvol_band`·`spread_bps` ④ `premarket_low` INTRADAY 40% 실채움(S07 `absent` 재판정, STR-17) ⑤ US 후보 `scenario_*`.
 - [ ] DAT-1 외국인·기관 순매수의 **종목 단면** 예측력 자체 검증. 통과 전 가중 0.
 - [ ] DAT-2 섹터 RS 수치축(대표님 2026-09-15): 종목→섹터 매칭 후 섹터별 구성종목 수익률 평균(KRX 지수 불요, 일변화율). 대조 소스 = 아카이브 index_bars·KIS `FHPUP02140000`.
 - [ ] DAT-3 KIS 신용잔고 일별추이 provider(구 RD-8.11①). 반대매매 압력 가설. 나머지 4종은 STR-9 배당일정만.
@@ -66,10 +67,10 @@
 - [ ] DAT-16 US 옵션·short flow 역할 검증(U13 가설 목록 §15) — 가설 있는 feature 만.
 - [ ] DAT-17 원천×온도×역할 배정 = `STRATEGY.md` §9 반영 완료(결정 a~f 2026-09-19); 잔여 = Form 4·FINRA 스캔 경로 승격 · 백업 키 5종 배선(`docs/research/2026-09-19-data-plane`) · Provider Registry(§9).
 - [ ] DAT-18 테마·관계 taxonomy v1(`STRATEGY.md` §3-6, `data/knowledge/theme_taxonomy.v1`): T2 섹터(자동) → T1 테마 seed ≈30(seed·lock 아님, registry ≠ ABI; 초안 대표님 검토 → 조사원+LLM) → T0 간선. `valid_from` PIT · 월 1회+공시 트리거 재분류 큐 · `THEME_SCREEN` 태그 · U15.
-- [ ] DAT-19~21 `instrument_profile.v1`(`ARCHITECTURE.md` §2-c)의 빈 원천: **19** 종목→테마 가중 간선 3축(사업·테마·모멘텀 + 출처·PIT) · **20** 기업 관계 그래프(관계 유형 6 + 페어 상관) · **21** 이벤트 taxonomy 태깅. 배선 S6 ②~③.
+- [ ] DAT-19~21 `instrument_profile.v1`(`ARCHITECTURE.md` §2-c)의 빈 원천: **19** 종목→테마 가중 간선 3축(사업·테마·모멘텀, 출처·PIT) · **20** 기업 관계 그래프(유형 6 + 페어 상관) · **21** 이벤트 taxonomy. 배선 S6 ②~③.
 - [ ] DAT-9 KIS 벌크 다중종목 시세 구분 검증.
 - [ ] DAT-10 데이터 신선도 임계 실분포 보정·live 경로.
-- [ ] DAT-11 이벤트성 원천 `available_at` 계약(공시·뉴스·실적·매크로·8-K, 봉은 `pit_cutoff` 유지): DART 당일 공시 00:00 stamp 룩어헤드 수리(`available_at ≤ decision_at`, 시각 없으면 다음 세션 — codex S0) · SEC `acceptance` = `available_at` · 재무 restatement `revision`(§9).
+- [ ] DAT-11 이벤트성 원천 `available_at` 계약(공시·뉴스·실적·매크로·8-K, 봉은 `pit_cutoff` 유지): DART 당일 공시 00:00 stamp 룩어헤드 수리(`available_at ≤ decision_at`, 시각 없으면 다음 세션) · SEC `acceptance` = `available_at` · 재무 restatement `revision`(§9).
 - [ ] DAT-13 배당락일 provider 부재(`holding_events.v1` 배당락 = ABSENT): KR = KRX 기준일·DART 배당결정 공시 파싱, US = Massive corporate actions.
 - [ ] DAT-12 US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인을 US 에 적용 못 함(S2-B 는 `portfolio_gates` 4판정식만). 생산자 후보 = Alpaca 스냅샷(호가 포함) — 검증 중.
 
