@@ -19,7 +19,7 @@
 **계획 파일 신설 금지 (대표님 2026-07-19 확정 · 2026-09-14 재편):**
 
 - 계획·설계의 전 계층 = 루트 6문서(`README`·`ARCHITECTURE`·`STRATEGY`·`DEVELOPMENT`·`PLAN`·`CHANGELOG`) +
-  `plan/<주제>.md`(PLAN 의 세부, 대표님 2026-09-20) + 패키지 `README.md`. **이 밖에 계획·설계·체크리스트·캠페인·리포트 파일을 새로 만들지 않는다.**
+  `plan/<주제>.md`(PLAN 의 세부, 대표님 2026-09-20) + **`plan/impl/IMP-*.md`(S8 단계별 구현 가이드, 대표님 2026-09-21 정식 허용)** + 패키지 `README.md`. `plan/impl/`은 새 독립 계획 계층이 아니라 `plan/S8.md`의 구현 상세를 단계별로 분리한 하위 문서다. **이 밖에 계획·설계·체크리스트·캠페인·리포트 파일을 새로 만들지 않는다.**
   조사·감사 보고서(계획 아님)만 `docs/research/YYYY-MM-DD-<slug>/` 에 frontmatter 와 함께 적재한다
   (전역 `PROJECT_LAYOUT.md` §4). 진행상황 표면 = 커맨더센터가 `PLAN.md §1`·`aibrain/state/STATUS.md` 를 직게시.
 - 새 작업·발견·잔여는 `plan/<주제>.md` 해당 절에 ID 를 붙여 추가한다(루트 PLAN 은 색인·큰 그림·슬라이스만). 전략 본문은 `STRATEGY.md`, 구조 본문은
