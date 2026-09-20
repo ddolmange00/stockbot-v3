@@ -82,6 +82,8 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 
 ### 2-c. 데스크 v2 — 시장 맵 캔버스 [목표 — 대표님 2026-09-19, PLAN S6]
 
+**현행(1단계 구현)**: `stockbot/surface/dashboard/v2/`(Svelte 5 + TS + deck.gl + Motion, pnpm) → 단일 HTML 번들 `templates/v2_desk.html` 을 `/v2` 가 다른 템플릿과 같은 방식(`HTMLResponse`, 정적 파일 서버 없음)으로 서빙. 데이터 = `/api/v2/map`(`market_map.v1`, `market_map_reader.py`: KR 섹터·시총 + US 거래소 멤버십, 없는 축은 `null`+`MISSING`). 레이아웃은 클라이언트 동기 1회(8,897 노드 25ms 실측), 시맨틱 줌 = 섹터 원 → 시총순 해바라기 배치, 라벨 예산 ≤220. 아래 표의 Parquet·DuckDB-WASM·Arrow WS·예측 밴드·오프라인 레이아웃은 2단계 이후.
+
 **목적**: "화려함이 아니라 체계적인 정보 탐색 … 실시간 데이터를 렉·끊김 없이". 원칙 = 사용자 결정 → 필요한 정보 → 최소 위젯(Brain `06`). 모션은 **선택·전환·값 변화** 세 가지에만 붙고 장식 모션은 없다.
 
 ```
@@ -104,6 +106,21 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 
 **순서(각 단계가 쓸 수 있는 화면)**: ① 정적 맵(섹터→종목 2레벨·클릭 → 사이드 패널) ② WS 델타로 실시간 ③ 테마 계층·끌어놓기·오버라이드 원장 ④ 전파 맵 간선(DAT-15) + 공시 트리거 간선 추가 ⑤ 예측 밴드 ⑥ 나머지 화면 family(Scanner·Positions·Stock Analysis·Validation·Data Health)를 같은 캔버스의 모드로.
 
+**종목 프로필 화면 계약 `instrument_profile.v1`** [목표 — 대표님 UI 시안 2026-09-20: 종목 헤더 + 탭(종합·차트·시나리오·재무·수급·옵션·뉴스/이벤트·섹터/비교·AI 인사이트), 섹터/비교는 OVERVIEW 요약 → 클릭 시 전용 페이지 5종(섹터맵·노출도·연관 기업/공급망·영향 관계·섹터 순위). 화면은 이 계약만 읽고, 없는 축은 `MISSING` 으로 자리를 비워 둔다(빈칸 숨김 금지). 필드마다 `as_of`·`available_at`·`quality` 동반.]
+
+| 패널 | 필드 | 원천(생산자) | 현재 |
+|---|---|---|---|
+| 헤더 시세 | `last`·`change`·`mcap`·`volume`·`hi52`·`lo52`·미니 차트 | KIS 시세 폴러 · `ChartSeriesStore` | 있음 — v2 배선만 |
+| AI 종합 판단 | `decision`(WATCH/WAIT/ENTER…)·`confidence`·한 줄 사유 | 시나리오 큐 결정 + §11 확률 출력(`label_available_at`) | 결정 있음 · 확률·신뢰도 = S4 |
+| 멀티 섹터 노출도 | 테마별 `business_exposure`(매출 기안)·`theme_relevance`(키워드)·`momentum`(상대강도) % + 출처·PIT | taxonomy T0 가중 간선(DAT-19) | 없음 |
+| 연관 기업 | `relation`(CUSTOMER·SUPPLIER·PARTNER·COMPETITOR·STAKE·OTHER)·`correlation`(창·기간 명시)·근거(공시/IR) | 관계 그래프(DAT-20) · 상관 = 일봉 원장 | 없음 |
+| 섹터 상대강도 vs 모멘텀 | 섹터별 `rs_3m`·`momentum_3m`, 해당 종목 좌표 | `sector_rs`·`sector_flow_snapshot` | 있음 — 투영만 |
+| 최근 이벤트 | `event_type`(taxonomy)·`materiality`·`available_at`·종목/테마 귀속 | 공시·뉴스 수집 + 이벤트 taxonomy 태깅(DAT-21) | 수집 있음 · 태깅 없음 |
+| 관련 테마·키워드 | `theme_id`·`score` | T1 seed(DAT-18) | 없음 |
+| 영향 관계 | 페어 `correlation`·이벤트 스터디 `T+1..T+5` 반응 | 일봉 원장 + 이벤트 taxonomy | 없음 |
+| 섹터 히트맵·순위 | 섹터 수익률 1D/1W/1M/3M·섹터 내 순위 | `sector_rs`·일봉 | 부분 |
+| 좌측 관심종목·섹터 지수·뉴스 | 워치리스트 + 시세 · 섹터 지수 · 뉴스 피드 | 기존 surface 섹션 | 있음 |
+
 ## 3. 경계 (테스트로 강제: `tests/unit/test_process_boundary.py`)
 
 ```
@@ -125,7 +142,7 @@ stockbot/
 - 표면→코어 = 요청 마커 파일만(`stockbot.surface.surface_requests`). 코어→표면 = export 스냅샷만(`stockbot.surface.surface_export`).
 - `stockbot.surface.telegram` 은 프로세스가 아니라 코어가 주입받는 알림 sink(durable-before-notify).
 - `data/inbox/` 는 owner 가 넣은 원본(리포트 PDF)이라 봇이 지우지 않는다(처리 후 `processed/` 이동만).
-- Single Writer [목표 — 현행은 패키지 경계만]: authoritative state 는 owner 하나만 쓴다. Candidate = Registry · Scenario = `scenario` 큐 · Capital = `portfolio` · Position = `position` store · Order/fill = `execution` 원장 · Human = Human Decision Ledger · Validation = `learning`. 다른 모듈은 event/intent 로 요청한다. 모든 변경은 actor·source·시각·revision 을 보존하고 UNKNOWN/MISSING/STALE 을 정상값으로 위장하지 않는다.
+- Single Writer [목표 — 현행은 패키지 경계만]: authoritative state 는 owner 하나만 쓴다. Candidate = Registry · Scenario = `scenario` 큐 · Capital = `portfolio` · Position = `position` store · Order/fill = `execution` 원장 · Human = Human Decision Ledger · Validation = `learning`. 다른 모듈은 event/intent 로 요청한다. 모든 변경은 actor·source·시각·revision 을 보존하고 UNKNOWN/MISSING/STALE 을 정상값으로 위장하지 않는다(datum 품질 어휘 = `STRATEGY.md` §9 6종, provider 불일치 = `CONFLICTED`).
 
 ## 4. KR / US
 
@@ -181,7 +198,7 @@ Outcome = `data/learning` · Knowledge = `data/knowledge`(테마·관계 taxonom
 과거 판단을 사후 결과로 덮어쓰지 않는다. 벡터 저장소(공시·뉴스 semantic 검색)는 예정. 모든 저장소는 canonical `entity_id` 를 공유한다.
 
 온도 모델 [목표]: COLD(전 유니버스 저비용 스냅샷) → WARM(스캔 통과) → HOT(후보·보유·주문 대기) → ON-DEMAND HOT(대시보드 검색, TTL 후 하향).
-표면·스캐너·트레이더는 provider 를 직접 부르지 않고 Orchestrator(예산·TTL·재시도·우선순위 중앙) 를 경유한다. 원칙: **저장은 전체, 계산은 필요한 것만, 화면은 보이는 것만.**
+표면·스캐너·트레이더는 provider 를 직접 부르지 않고 Orchestrator(예산·TTL·재시도·우선순위 중앙) 를 경유하고, provider 선택은 Provider Registry(canonical field 별 primary/fallback/UNSUPPORTED, `STRATEGY.md` §9)를 따른다. 원칙: **저장은 전체, 계산은 필요한 것만, 화면은 보이는 것만.**
 
 보존·아카이브 계약 [목표 — 대표님 2026-09-20 "한 달마다 과거 데이터는 수치 요약만 대시보드에 남기고 압축해 Google Drive 로 자동 전송"; 실측 = `data/observe` JSON 13GB, 크립토 데이터 ≈70GB]:
 - 누적 원인은 언어가 아니라 **저장 정책**. 실측(2026-09-20 `du`, `data/observe` 13GB 구성): **SEC 벌크 인덱스의 세대(generation) 중복** — N-PORT sqlite 1.3GB×2 + zip 420MB, 13F 685MB×2, FTD 200MB×5 ≈ 5.7GB(이전 세대를 지우지 않음) · `dart_analysis_cache` 3.7GB(종목별 분석 캐시, TTL 없음) · `chart_series` 2.4GB(표시용 차트 캐시 = 파생, 재계산 가능) · `reject_records` 324MB · 후보·팩터·분석 ≈ 200MB. 즉 원본 시세가 아니라 **이전 세대 미삭제 + 캐시 무기한 보존**이 원인. 규칙: ① 벌크 인덱스는 **최신 세대 1 + 직전 1** 만 보존, 나머지 삭제 ② 보존 등급 3단 — 원본 진실(봉·체결·공시) = Parquet zstd 콜드 · 판단·주문·사람 개입 스냅샷(Decision Memory) = 영구·소형 · 파생·표면·분석 캐시 = TTL 후 삭제(재계산 가능) ③ 스냅샷 대신 이벤트·델타(전체는 세션 경계 1회) ④ 틱 원본 미보관(1초봉 + 결정 스냅샷만) ⑤ 저장소 텔레메트리(§8)로 주간 증가량·30/90/365일 예상. 크립토 실측 82GB = `auto_trade_runtime` 50GB · `replay` 24GB · `replay_archive` 8GB — 같은 유형(런타임 산출·리플레이 원본 무기한).

@@ -4,6 +4,8 @@
 
 ## 2026-09-20 — OWN-10·OWN-11 결정 + 코덱스 아스트라 계획 감사 반영 (문서만)
 
+- **GPT 데이터 handoff 채택 4건(대표님 위임)**: 품질 어휘 6종(`CONFLICTED` 신설) · Provider Registry(조사 8항목·primary/fallback/UNSUPPORTED) · 재무 restatement revision · Options Intelligence v1 = U13 가설 목록(가중 0). Failed Evidence Registry 신설은 기각(trial registry 실패 보존과 중복). 정본 = `STRATEGY.md` §9·§15·§16, `ARCHITECTURE.md` §5·§6, PLAN DAT-11·16·17.
+- **S6 ① 데스크 v2 정적 시장 맵 구현**(대표님 지시 "렉 안 먹게 새 언어·도구로"): `stockbot/surface/dashboard/v2/`(Svelte 5·TS·deck.gl 9·Motion, pnpm) → 단일 번들 `templates/v2_desk.html` = `/v2`; `/api/v2/map`(`market_map.v1`, `market_map_reader.py` — KR 2,718 섹터·시총 + US 6,179 거래소 멤버십, US 섹터·시총 `MISSING`). 테스트 `tests/unit/test_market_map_reader.py` 5건. 브라우저 실측(FPS·모션)은 대표님 확인 항목.
 - **OWN-10 종결**: KR 계좌·US 계좌 **완전 독립** — 각 러너는 자기 계좌 총액 + 외부 유입(매월 시드 투입)만 파악해 그 안에서 매매, 상대 계좌 잔액 무지, 배분 비율·교차 게이트·환전 분모 없음, 리스크 규칙 동일. 곱수 **5축 확정**(시장 배분 밴드 축 삭제, 이체 API 가능 여부와 무관). 코드 정렬 = STR-2.
 - **OWN-11 종결**: 순서 = STR-2·22(규칙 정렬) → DAT-11·12·14·MEA-12(시점·입력·판단 기록·검산) → STR-20 → S7(Strategy Package·Registry·Golden fixture, HOT 스트림은 하위 분리) → S4. 코드 착수 = 시스템 언어·도구 확정 후. S6·DAT-18 첫 범위 = 정적 맵 + 사이드 패널 + 워치리스트 연결.
 - GPT 2차·3차 감사 반영(`STRATEGY.md` §16 2줄): 전략 패키지 계약 = Semantic ABI·Capability Manifest·정적 검사 17·lot owner 1·Scenario 불변 revision · §11 Golden Decision Tape·property 13·반사실 3종·Calibration Registry·실험 계보 · §14 Intent Netting·Fill Attribution·Reconciliation FSM·Shadow 2종 · ARCH §5-9 Capability Registry·§7 typed impact·§8 의미 지표·event sourcing · DEVELOPMENT §2 read-after-write 규칙. 3차 §0 "정본 미반영" = HEAD(미커밋) 판독으로 판정, 답신 2건 `research/lab/GPT_FEEDBACK/CLAUDE_REPLY*_2026-09-20.md`. 용량 실측 정정: `observe` 13GB = SEC 세대 중복 5.7GB·DART 캐시 3.7GB·차트 캐시 2.4GB(JSON 스냅샷 아님), 크립토 82GB.

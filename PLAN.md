@@ -26,15 +26,15 @@
 |---|---|---|---|
 | S1 | 문서 재편 + `STRATEGY.md` | **완료 2026-09-14** | 승인 2026-09-14 |
 | S2-A | 코드 트리 개편 | **완료 2026-09-15**(잔여 = OPS-14) | 승인 2026-09-14 |
-| S2-B | US 파이프라인 단계 일치 | **완료 2026-09-15**(관리 위임·단일 NAV 게이트·kill 교차·21:00 러너 슬롯). 잔여 = STR-2·DAT-12·LIVE-10 | 승인 2026-09-15 |
-| S3-a | 매매 규칙 정합 | **완료 2026-09-15**(`CHANGELOG.md`): STR-3 삭제 · STR-6 · STR-14·4·16 본체(잔여는 각 ID) | 승인 2026-09-15 |
-| S3-b | 서킷·안전 | **완료 2026-09-15**(STR-5·15·12·11, `CHANGELOG.md`) | 승인 2026-09-15 |
+| S2-B | US 파이프라인 단계 일치 | **완료 2026-09-15**(`CHANGELOG.md`). 잔여 = STR-2·DAT-12·LIVE-10 | 승인 2026-09-15 |
+| S3-a | 매매 규칙 정합 | **완료 2026-09-15**(`CHANGELOG.md`; 잔여는 각 STR ID) | 승인 2026-09-15 |
+| S3-b | 서킷·안전 | **완료 2026-09-15**(`CHANGELOG.md`) | 승인 2026-09-15 |
 | S3-d | 채점·LLM 역할 | **완료 2026-09-15**(STR-17·18 본체; 자연어 서술 제거는 S6) | 승인 2026-09-15 |
-| S3-c | 자본·일과·회고 + STR-19 | **완료 2026-09-15**(STR-1·13·8·9·10·19 본체, `CHANGELOG.md`; 잔여는 STR-10·19·2) | 승인 2026-09-15 |
+| S3-c | 자본·일과·회고 + STR-19 | **완료 2026-09-15**(`CHANGELOG.md`; 잔여 STR-10·19·2) | 승인 2026-09-15 |
 | DAT/MEA | 데이터 완결·검산 | DAT-0 완결성 감사 · MEA-12 지표 검산 → 통합 검수 1차 | S3 후 |
-| S4 | 검증 3층 하네스 | Family 1:N Strategy 레지스트리 + L1 Micro → L2 Weapon(리플레이·홀드아웃) → L3 Portfolio(공유자본) + 버전 축 7 + 대조군 3종 + net R + 스윕 표 + MinBTL/DSR(§11). Python = Golden oracle, 계산 = DDOL-X M → 통합 검수 2차 → 섀도우 튜닝 | S7 병행. 순서(OWN-11): STR-2·22 → DAT-11·12·14·MEA-12 → STR-20 → S7 → S4. 착수 = 언어·도구 확정 후 |
+| S4 | 검증 3층 하네스 | Family 1:N 레지스트리 + L1 Micro → L2 Weapon(리플레이·홀드아웃) → L3 Portfolio(공유자본) + 버전 축 7·대조군 3종·net R·스윕 표·MinBTL/DSR(§11). Python = Golden oracle, 계산 = DDOL-X M → 통합 검수 2차 → 섀도우 튜닝 | S7 병행. 순서(OWN-11): STR-2·22 → DAT-11·12·14·MEA-12 → STR-20 → S7 → S4. 착수 = 언어·도구 확정 후 |
 | S7 | 전략 패키지 계약 + 컴파일러 | `STRATEGY.md` §3-5 패키지 계약 전체 + 계약 코드 SSOT(`shared/contracts/semantic_abi`, import-time 가드) + 제한 문법 컴파일러 + Registry(STR-21) + Golden fixture. acceptance = **S04 + ACCUMULATE 같은 계약 5사례** + Plug-and-Play 7. HOT 스트림은 하위 분리 | S4 병행 |
-| S6 | 데스크 v2 시장 맵 캔버스 + LLM 축소 | `ARCHITECTURE.md` §2-c: Svelte 5·Motion·deck.gl·DuckDB-WASM·Arrow WS 스택, 6단계(정적 맵 → 실시간 → 테마 계층·끌어놓기 → 전파 간선 → 예측 밴드 → 화면 family 흡수). 자연어 서술 템플릿화(LLM 0)·Ollama 종료 | S3~S4 뒤(①② 먼저 가능) |
+| S6 | 데스크 v2 시장 맵 캔버스 + LLM 축소 | `ARCHITECTURE.md` §2-c 스택, 6단계(정적 맵 ①구현 09-20 `/v2` → 실시간 → 테마 계층·끌어놓기 → 전파 간선 → 예측 밴드 → 화면 family 흡수). 자연어 서술 템플릿화(LLM 0)·Ollama 종료 | S3~S4 뒤(①② 먼저 가능) |
 | S5 | 토스 주문 경로 | 브로커 중립 주문표 → 토스 주문 API 어댑터. safety 감사·Live 게이트(§6) 전제 | 대표님 2026-09-14 "실거래 들어갈 때" — S4 뒤 |
 
 ## 2. STR — 전략 배선 (`STRATEGY.md` 규칙 → 코드)
@@ -42,7 +42,7 @@
 - [ ] STR-1 잔여: 입출금 flow-adjusted 자본곡선·HWM(§1, 원장까지만 구현) · 계좌별 외부 유입(매월 시드) → 계좌 총액 분모 갱신.
 - [ ] STR-2 자본 = KR/US 계좌 완전 독립(OWN-10, `STRATEGY.md` §1 에 코드 지점): 합산 NAV 분모·7:3·`market_band`·HWM 환율 재평가·교차 kill 판독 제거 → 계좌 총액이 분모, 상대 계좌 무지. CORE 레인·`SLEEVE_CAPITAL_BUCKET` 지평 태그 통합. 잔여: US 세션별 실현 이력·OWN-9 청산분 표시 분자 제외.
 - [ ] STR-20 본절 구조 우선(§7-1): 구조 본절 사다리 1순위 · 0.75R 폴백 · 0.35R 고정 폐지(`position_manager` ③.5). 설계 승인 2026-09-19, 집행은 설계 완성 후 순서대로.
-- [ ] STR-21 Candidate Registry 객체(§3-1·§4): 큐 키 `(symbol, playbook)` → `candidate_id + opportunity_reason + originating_strategy_id/version + scenario_ref + horizon + revision`(thesis 객체 없음), 상태 `DISCOVERED→OBSERVING→SCENARIO_READY`, 후보 파일 = Registry export.
+- [ ] STR-21 Candidate Registry 객체(§3-1·§4): 큐 키 `(symbol, playbook)` → `candidate_id·opportunity_reason·originating_strategy_id/version·scenario_ref·horizon·revision`(thesis 객체 없음), 상태 `DISCOVERED→OBSERVING→SCENARIO_READY`, 후보 파일 = export.
 - [ ] STR-22 손실 한도 표시화(§8): A8·A9·A13 차단·`AUTO_KILL_ON_BREACH` 제거, `risk_sizer` dd·loss_streak·market_band 축 삭제(5축), Allocator throttle·heat clip 제거.
 - [ ] STR-4 잔여: leg2/3 집행층 resting LIMIT(`_submit_ladder_leg2` 는 터치 후 MARKET) · 스타터만 체결 시 `total_1r`=1/3R 피라미딩 스톱 과타이트(측정 후) · reader net-R 분모 이원(진입 psr vs 재앵커 psr).
 - [ ] STR-14 잔여: US 사이징도 `final_size_multiplier` 경유 · ACCUMULATE 는 별도 계약(§7-2 매수 계획, grade×regime 2축만) · rr 축 `min_rr_swing` 3.0 뒤라 거의 미발화. market_band·loss_streak 는 STR-22.
@@ -53,23 +53,25 @@
 
 ## 3. DAT — 데이터 (가설이 있는 것만)
 
-- [ ] DAT-14 완결성 리포트 결손 해소(`data_completeness.v1`, KR actionable 54/96·US 25/63): ① `MANAGE_DECISION` 에 `ManageContext` 22축 미각인 ② 시나리오 `target/rr` 90% null 사유 미각인 ③ `entry.rvol_band`·`spread_bps` 각인 부재 ④ `premarket_low` INTRADAY 40% 실채움 — S07 `absent` 재판정(STR-17) ⑤ US 후보 `scenario_*` 각인 없음.
-- [ ] DAT-1 외국인·기관 순매수의 **종목 단면** 예측력 자체 검증(외부 문헌 부재). 통과 전 가중 0(구 AB-0002·S12-c).
+- [ ] DAT-14 완결성 리포트 결손 해소(`data_completeness.v1`, KR actionable 54/96·US 25/63), 미각인 5건: ① `MANAGE_DECISION` 의 `ManageContext` 22축 ② 시나리오 `target/rr` 90% null 사유 ③ `entry.rvol_band`·`spread_bps` ④ `premarket_low` INTRADAY 40% 실채움(S07 `absent` 재판정, STR-17) ⑤ US 후보 `scenario_*`.
+- [ ] DAT-1 외국인·기관 순매수의 **종목 단면** 예측력 자체 검증. 통과 전 가중 0.
 - [ ] DAT-2 섹터 RS 수치축(대표님 2026-09-15): 종목→섹터 매칭 후 섹터별 구성종목 수익률 평균(KRX 지수 불요, 일변화율). 대조 소스 = 아카이브 index_bars·KIS `FHPUP02140000`.
-- [ ] DAT-3 KIS 신용잔고 일별추이 provider(구 RD-8.11①). 반대매매 압력 가설. 나머지 4종(ETF NAV·배당일정·체결강도·우선주 괴리)은 STR-9 배당일정만 취함.
-- [ ] DAT-4 MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-date PIT). 통과 전 보조 배점만(구 SH-9.3).
+- [ ] DAT-3 KIS 신용잔고 일별추이 provider(구 RD-8.11①). 반대매매 압력 가설. 나머지 4종은 STR-9 배당일정만.
+- [ ] DAT-4 MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-date PIT). 통과 전 보조 배점만.
 - [ ] DAT-5 공매도 금지 4구간(`STRATEGY.md` §2) 레짐 단절 표기를 측정 산출물에 명시(구 SH-5.6).
-- [ ] DAT-6 KR 일봉 백필 잔여 34세션(381/415, KRX 서버측 장애 재시도).
+- [ ] DAT-6 KR 일봉 백필 잔여 34세션(381/415).
 - [ ] DAT-7 SC-2 잔여: raw_factors momentum 3키 부활·스냅샷 retention 등록.
-- [ ] DAT-8 US 실적·추정·애널리스트·감성 축(Bigdata·Alpaca 실측 = `STRATEGY.md` §9): CONTEXT_ONLY, UNKNOWN≠0, `BIGDATA_API_KEY` 필요. 승인 2026-09-14.
+- [ ] DAT-8 US 실적·추정·애널리스트·감성 축(`STRATEGY.md` §9): CONTEXT_ONLY, UNKNOWN≠0. 승인 09-14.
 - [ ] DAT-15 섹터→종목 전파 맵(§9, BP-10): 일봉 원장으로 `empirical_transmission` 산출, `business_relationship` 과 분리, KR↔US 방향 edge. U14 전 가중 0.
-- [ ] DAT-16 US 옵션·short flow 역할 검증(U13) — 가설 있는 feature 만. **DAT-17** 원천×온도×역할 배정 = `STRATEGY.md` §9 반영 완료(결정 a~f 2026-09-19); 잔여 = Form 4·FINRA 스캔 경로 승격 · 백업 키 5종 배선(`docs/research/2026-09-19-data-plane/providers-backup.md`).
-- [ ] DAT-18 테마·관계 taxonomy v1(`STRATEGY.md` §3-6, `data/knowledge/theme_taxonomy.v1`): T2 섹터(자동) → T1 테마 seed ≈30(lock 아님, `theme_id` 안정·registry ≠ ABI; 초안 대표님 검토 → 조사원+LLM 추출) → T0 간선. `valid_from` PIT · 월 1회+공시 트리거 재분류 큐 · `THEME_SCREEN` 태그 · U15.
+- [ ] DAT-16 US 옵션·short flow 역할 검증(U13 가설 목록 §15) — 가설 있는 feature 만.
+- [ ] DAT-17 원천×온도×역할 배정 = `STRATEGY.md` §9 반영 완료(결정 a~f 2026-09-19); 잔여 = Form 4·FINRA 스캔 경로 승격 · 백업 키 5종 배선(`docs/research/2026-09-19-data-plane`) · Provider Registry(§9).
+- [ ] DAT-18 테마·관계 taxonomy v1(`STRATEGY.md` §3-6, `data/knowledge/theme_taxonomy.v1`): T2 섹터(자동) → T1 테마 seed ≈30(seed·lock 아님, registry ≠ ABI; 초안 대표님 검토 → 조사원+LLM) → T0 간선. `valid_from` PIT · 월 1회+공시 트리거 재분류 큐 · `THEME_SCREEN` 태그 · U15.
+- [ ] DAT-19~21 `instrument_profile.v1`(`ARCHITECTURE.md` §2-c)의 빈 원천: **19** 종목→테마 가중 간선 3축(사업·테마·모멘텀 + 출처·PIT) · **20** 기업 관계 그래프(관계 유형 6 + 페어 상관) · **21** 이벤트 taxonomy 태깅. 배선 S6 ②~③.
 - [ ] DAT-9 KIS 벌크 다중종목 시세 구분 검증.
 - [ ] DAT-10 데이터 신선도 임계 실분포 보정·live 경로.
-- [ ] DAT-11 이벤트성 원천 `available_at` 계약(공시·뉴스·실적·매크로·8-K, 봉은 `pit_cutoff` 유지): DART 접수 시각 없는 당일 공시 00:00 stamp 룩어헤드 수리 → `available_at ≤ decision_at`, 시각 없으면 다음 세션부터(codex S0) · SEC `acceptance` = `available_at`.
+- [ ] DAT-11 이벤트성 원천 `available_at` 계약(공시·뉴스·실적·매크로·8-K, 봉은 `pit_cutoff` 유지): DART 당일 공시 00:00 stamp 룩어헤드 수리(`available_at ≤ decision_at`, 시각 없으면 다음 세션 — codex S0) · SEC `acceptance` = `available_at` · 재무 restatement `revision`(§9).
 - [ ] DAT-13 배당락일 provider 부재(`holding_events.v1` 배당락 = ABSENT): KR = KRX 기준일·DART 배당결정 공시 파싱, US = Massive corporate actions.
-- [ ] DAT-12 US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인을 US 에 적용 못 함(S2-B 는 `portfolio_gates` 4판정식만). 생산자 후보 = Alpaca 스냅샷(호가 포함, 100종목 ≈1s) — 검증 시작(2026-09-19).
+- [ ] DAT-12 US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인을 US 에 적용 못 함(S2-B 는 `portfolio_gates` 4판정식만). 생산자 후보 = Alpaca 스냅샷(호가 포함) — 검증 중.
 
 ## 4. MEA — 측정
 

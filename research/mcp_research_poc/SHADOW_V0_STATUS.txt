@@ -1,0 +1,9 @@
+Research Gate Shadow v0
+- Existing technical scanner axes inventoried.
+- Coverage Matrix written.
+- Gate is routing-only; never drops trading candidates.
+- Missing external data remains UNKNOWN.
+- GPT/MCP failure is fail-open for baseline trading.
+- First shadow router uses existing zero-weight SEC 8-K observation only.
+- External earnings/revision/financial/news axes intentionally pending complete enrichment.
+- No arbitrary top-N cap.

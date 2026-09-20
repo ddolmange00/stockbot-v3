@@ -1,0 +1,770 @@
+--- 스캔 ---\n         
+             
+
+             
+                
+               데이터 수집 — 봉 · 호가 · 수급 · 공시 · 뉴스 · 캘린더 · FX 
+             
+              
+              
+              
+
+             
+                
+               스캔 
+               유니버스 → 후보 
+             
+             
+                
+               채점 · 등급 
+               플레이북별 점수 · A/B/C 
+             
+             
+                
+               시나리오 
+               트리거 · 스톱 · 목표 
+             
+             
+                
+               진입 
+               상태기계 · 스타터 
+             
+             
+                
+               사이징 
+               단일 최종배수 · 1R 
+             
+
+              
+              
+              
+              
+            \net R · 주간 
+             
+
+             
+                
+               일과 · 브리핑 
+               07시 · 21시 · 일요일 
+             
+
+              
+              
+              
+              
+              
+             다음 스캔으로 
+           
+           칸을 누르면 그 단계의  흐름도 가 팝업으로 열리고, 흐름도의 칸을 다시 누르면
+            그 대목의 매매 논리·예시·근거가 나온다. 
+         
+
+          
+          
+
+         매매 전략 8종 — 무엇을 어떻게 사고파나 
+         파이프라인이 "어떻게 흐르나"라면 여기는  "무슨 자리를 사고 어디서 자르나" 다.
+          전략을 누르면 왜 그 자리가 돈이 되는지 · 1·2·3차를 어디에 까는지 · 어느 구조가 깨지면 무효인지 ·
+          그때 무엇을 하는지(추가 보류 · 관망 · 부분청산 · 전량청산) · 상황별 대응이 나온다. 
+          
+         
+
+         
+         계획 
+         정답지에 도달하기 위한 큰 그림(BP)과 실행 순서(슬라이스). 정본은  PLAN.md  §0·§1. 
+
+         큰 그림 
+   \n  "source_commit": "6591923c",
+  "cursor": {
+    "now": "**2026-09-15 KST — S2-B US 파이프라인 단계 일치 완료(커밋 5d2c108b·1c19dae3)**: US 관리 = KR PositionManager 위임, US 등록 게이트 = 단일 장부 NAV(KRW, FX 환산) + KR 동일 판정식, kill 교차, US 21:00 스캔 = 러너 슬롯. 검수 2채널 채택분 반영, 전수 회귀 = 기존 결함 OPS-11·12·13 만 실패, 05:5x 재기동 완료·diagnosis OK",
+    "running": "러너(PID 34164)·discord·대시보드·워커 재기동 완료(토스 폴러는 코드 무변경 유지). 첫 21:00 US 슬롯 실기동은 오늘 밤 관측 대상.",
+    "next": "① 대표님 OK → Agent OS 원장 완료(S2-B·구조/지도)·교훈 기록 ② 오늘 밤 21:00 US 슬롯 첫 실기동 관측 ③ S3 전략 배선(STR-1~16) ④ S4 리플레이 하네스. 구조·연동·지도(`/atlas` 심화 14절)는 완료(`CHANGELOG.md`).",
+    "decisions": "`PLAN.md` §7 OWN-4·OWN-5."
+  },
+  "big_picture": [
+    {
+      "id": "BP-1",
+      "goal": "전략·시나리오·포지션 관리 = STRATEGY 규\n선(STR-1~16) ④ S4 리플레이 하네스. 구조·연동·지도(`/atlas` 심화 14절)는 완료(`CHANGELOG.md`).",
+    "decisions": "`PLAN.md` §7 OWN-4·OWN-5."
+  },
+  "big_picture": [
+    {
+      "id": "BP-1",
+      "goal": "전략·시나리오·포지션 관리 = STRATEGY 규칙 그대로. 스캔 전략 성격이 시나리오에, 관리는 시나리오북 + 시장·공시 입력으로 적응",
+      "done_when": "지도 M절 \"[계획·미구현]\" 0 · 플레이북별 채점→등급→사이징",
+      "related_ids": ["S3-a", "S3-b", "S3-c", "S3-d", "STR-3~18"],
+      "progress": {"done": 0, "total": 20},
+      "items": [
+        {"id": "S3-a", "title": "매매 규칙 정합", "status": "in_progress", "section": "슬라이스"},
+        {"id": "S3-b", "title": "서킷·안전", "status": "open", "section": "슬라이스"},
+        {"id": "S3-d", "title": "채점·LLM 역할", "status": "open", "section": "슬라이스"},
+        {"id": \nn", "section": "LIVE"},
+        {"id": "LIVE-10", "title": "US 실주문 러너 open-risk 기준·임계 `RiskParams` SSOT 정렬 · kill 경로 절대화", "status": "open", "section": "LIVE"}
+      ]
+    },
+    {
+      "id": "BP-5",
+      "goal": "패밀리(스캔 전략+시나리오+관리 세트)별 백테스트 하네스",
+      "done_when": "패밀리 레지스트리 1:1:1 · 리플레이 · 홀드아웃",
+      "related_ids": ["S4", "MEA-10"],
+      "progress": {"done": 0, "total": 2},
+      "items": [
+        {"id": "S4", "title": "패밀리 백테스트 하네스", "status": "open", "section": "슬라이스"},
+        {"id": "MEA-10", "title": "SB-4 MAJOR 4: replay 덮어쓰기 가드·resim n=0 위장·LIVE funnel 라벨·`/api/shadow` 소비자 0", "status": "open", "section": "MEA"}
+      ]
+    },
+    {
+      "id": "BP-6",
+      "goal": "파라미터 민감도: 수치가 바뀔 때 결과 변화를 표로"\n--- 진입 ---\n      
+               채점 · 등급 
+               플레이북별 점수 · A/B/C 
+             
+             
+                
+               시나리오 
+               트리거 · 스톱 · 목표 
+             
+             
+                
+               진입 
+               상태기계 · 스타터 
+             
+             
+                
+               사이징 
+               단일 최종배수 · 1R 
+             
+
+              
+              
+              
+              
+              
+
+             
+                
+               관리 
+               스톱 상향 · 사다리 · TP 
+             
+             
+                
+               리스크 · 서킷 
+               단일 장부 NAV · kill 
+             
+             
+                
+               집행 · 비용 
+               주문표 · 체결 · 왕복비\n자동 트립", "status": "open", "section": "STR"},
+        {"id": "STR-6", "title": "시나리오 완전성: 11 플레이북 `stop_source` 배선 · 사건 기반 YES/WATCH/DISCARD", "status": "in_progress", "section": "STR"},
+        {"id": "STR-7", "title": "진입 밴드 재교정: BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% prior 실측", "status": "open", "section": "STR"},
+        {"id": "STR-8", "title": "주간 회고 배치(일요일): 손실 3분류·가설별 net R·규칙 준수율", "status": "open", "section": "STR"},
+        {"id": "STR-9", "title": "보유 종목 이벤트 캘린더: 배당락·관리종목·거래정지 일 1회 producer", "status": "open", "section": "STR"},
+        {"id": "STR-10", "title": "실적발표일 강제 재평가 · ACCUMULATE `next_review_at`/`hard_review_at` 영속", "status": "open", "section": "STR"},
+        {"id": "STR-11", "title": "\nrogress", "section": "STR"},
+        {"id": "STR-17", "title": "플레이북별 채점기: 7 플레이북 자기 신호 → 등급 A/B/C → §5-3 곱수", "status": "open", "section": "STR"},
+        {"id": "STR-18", "title": "LLM 역할 고정: 원문 → severity·방향·신뢰도 · 선정·진입·사이징 import 0", "status": "open", "section": "STR"}
+      ]
+    },
+    {
+      "id": "BP-2",
+      "goal": "데이터 수집 완결: 플레이북×지표 요구 입력 전축 생산자·신선도·채움률 100%",
+      "done_when": "완결성 리포트 결손 0",
+      "related_ids": ["DAT-0~12"],
+      "progress": {"done": 0, "total": 13},
+      "items": [
+        {"id": "DAT-0", "title": "데이터 완결성 감사(\"미완성 0\"): 축마다 생산자·신선도·채움률 자동 리포트", "status": "open", "section": "DAT"},
+        {"id": "DAT-1", "title": "외국인·기관 순매수의 종목 단면 예측력 자체 검증 · 통과 전 가중 0", "status": "open",\n, "status": "open", "section": "DAT"},
+        {"id": "DAT-11", "title": "DART 공시 `available_at` 룩어헤드 수리 → `available_at ≤ decision_at` 필터", "status": "open", "section": "DAT"},
+        {"id": "DAT-12", "title": "US 섀도우 진입 시점 spread·RVOL 입력 부재 → RiskEngine 전체 체인 미적용", "status": "open", "section": "DAT"}
+      ]
+    },
+    {
+      "id": "BP-3",
+      "goal": "데이터 계산 정밀: 지표마다 검산 fixture·look-ahead 감사",
+      "done_when": "지표 검산 테스트 전수 통과",
+      "related_ids": ["MEA-12", "MEA-4"],
+      "progress": {"done": 0, "total": 2},
+      "items": [
+        {"id": "MEA-12", "title": "지표 검산: 기준값 fixture 단위 테스트 + look-ahead 감사 전수(quant-reviewer)", "status": "open", "section": "MEA"},
+        {"id": "MEA-4", "title": "ASOF 태그\n   {"id": "U10", "title": "Minervini/O'Neil \"2~3% 상승 시 추가\" 원저 확인", "status": "open", "section": "STRATEGY §15"}
+      ]
+    },
+    {
+      "id": "BP-8",
+      "goal": "LLM 역할 고정: 공시·뉴스 해석 → 보유 포지션 가중치 + 데스크 해석 표시만, 선정·진입·사이징 관여 0, 환각 금지",
+      "done_when": "경계 테스트 통과 · US 비교 arm 삭제",
+      "related_ids": ["STR-18"],
+      "progress": {"done": 0, "total": 1},
+      "items": [
+        {"id": "STR-18", "title": "LLM 역할 고정 · `UsShadowComparisonRuntime` LLM 비교 arm 삭제 · 경계 테스트", "status": "open", "section": "STR"}
+      ]
+    }
+  ],
+  "slices": [
+    {"id": "S1", "title": "문서 재편 + `STRATEGY.md`", "status": "done", "note": "**완료 2026-09-14**", "approval": "승인 2026-09-14"},
+    {"id": "S2-A", "title": "코드 트리 개편", "s\n--- 포지션 ---\n0 US 슬롯 첫 실기동 관측 ③ S3 전략 배선(STR-1~16) ④ S4 리플레이 하네스. 구조·연동·지도(`/atlas` 심화 14절)는 완료(`CHANGELOG.md`).",
+    "decisions": "`PLAN.md` §7 OWN-4·OWN-5."
+  },
+  "big_picture": [
+    {
+      "id": "BP-1",
+      "goal": "전략·시나리오·포지션 관리 = STRATEGY 규칙 그대로. 스캔 전략 성격이 시나리오에, 관리는 시나리오북 + 시장·공시 입력으로 적응",
+      "done_when": "지도 M절 \"[계획·미구현]\" 0 · 플레이북별 채점→등급→사이징",
+      "related_ids": ["S3-a", "S3-b", "S3-c", "S3-d", "STR-3~18"],
+      "progress": {"done": 0, "total": 20},
+      "items": [
+        {"id": "S3-a", "title": "매매 규칙 정합", "status": "in_progress", "section": "슬라이스"},
+        {"id": "S3-b", "title": "서킷·안전", "status": "open", "section": "슬라이스"},
+        {"id": "S3-d", "title": "채점·LLM 역할", "status": "open", "section"\n·재시작·unknown fail-closed 실증 · preflight·rollback", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-6", "title": "live 관리루프 세션 게이트 전면화", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-7", "title": "포지션 ↔ `originating_scenario_id/revision` 단일 귀속 · fail-closed 검증", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-8", "title": "사전 고정 기준 통과: Tier 2 계약(CI 하한>0·Sharpe≥0.4·MDD k≤1.2·DSR 0.95·PBO 0.20)", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-9", "title": "점화 직전 safety-auditor + 외부 교차 검수 + 한도 확정 + 대표님 승인", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-10", "title": "US 실주문 러너 open-risk 기준·임계 `RiskParams` SSOT 정렬 · kill 경로 절대화", "status": "open", "section"\n": "STRATEGY §15"},
+        {"id": "U10", "title": "Minervini/O'Neil \"2~3% 상승 시 추가\" 원저 확인", "status": "open", "section": "STRATEGY §15"}
+      ]
+    },
+    {
+      "id": "BP-8",
+      "goal": "LLM 역할 고정: 공시·뉴스 해석 → 보유 포지션 가중치 + 데스크 해석 표시만, 선정·진입·사이징 관여 0, 환각 금지",
+      "done_when": "경계 테스트 통과 · US 비교 arm 삭제",
+      "related_ids": ["STR-18"],
+      "progress": {"done": 0, "total": 1},
+      "items": [
+        {"id": "STR-18", "title": "LLM 역할 고정 · `UsShadowComparisonRuntime` LLM 비교 arm 삭제 · 경계 테스트", "status": "open", "section": "STR"}
+      ]
+    }
+  ],
+  "slices": [
+    {"id": "S1", "title": "문서 재편 + `STRATEGY.md`", "status": "done", "note": "**완료 2026-09-14**", "approval": "승인 2026-09-14"},
+    {"id": "S2-A"\n "LIVE-5", "title": "부분체결·응답유실·중복응답·재시작·unknown fail-closed 실증 · env 전환 preflight·rollback", "status": "open"},
+      {"id": "LIVE-6", "title": "live 관리루프 세션 게이트 전면화", "status": "open"},
+      {"id": "LIVE-7", "title": "포지션 ↔ `originating_scenario_id/revision` 단일 귀속 · confirmation/block/invalidation/expiry 분리 fail-closed 검증", "status": "open"},
+      {"id": "LIVE-8", "title": "사전 고정 기준 통과: Shadow 표본·국면·net 성과·MDD(Tier 2 = CI 하한>0·Sharpe≥0.4·MDD k≤1.2·편중≤40%·DSR 0.95·PBO 0.20) · 무인운영 안정성 · live-dry-run parity", "status": "open"},
+      {"id": "LIVE-9", "title": "점화 직전 safety-auditor + 외부 모델 교차 검수 + 최소 시드·종목당 한도·일손실·DD·동시 포지션 확정 + 대표님 승인", "status": "open"},
+      {"id": "LIVE-10", "title": "`us_order_runner` ope\nt 성과·MDD(Tier 2 = CI 하한>0·Sharpe≥0.4·MDD k≤1.2·편중≤40%·DSR 0.95·PBO 0.20) · 무인운영 안정성 · live-dry-run parity", "status": "open"},
+      {"id": "LIVE-9", "title": "점화 직전 safety-auditor + 외부 모델 교차 검수 + 최소 시드·종목당 한도·일손실·DD·동시 포지션 확정 + 대표님 승인", "status": "open"},
+      {"id": "LIVE-10", "title": "`us_order_runner` open-risk 집계가 현재 스톱 기준 · 일손실/DD 3%/10% → `RiskParams` SSOT(2%/8%) 정렬 · US kill 경로 절대화", "status": "open"}
+    ],
+    "OWN": []
+  },
+  "recent_done": [
+    {"date": "2026-09-15", "title": "큰 그림 확정(PLAN §0 BP-1~8) · OWN-4/5 종결 · 계획 페이지 `stockbotplan.html` 신설 결정"},
+    {"date": "2026-09-15", "title": "프로젝트 표준 구조 · 커맨더센터 진행상황 연동 · 지도 페이지 알고리즘 전수(심화 14절·SVG 6)"},
+    {"date": "2026-09-15", "title": "S2-B US 파이프라인\n--- 체결 ---\n         스톱 상향 · 사다리 · TP 
+             
+             
+                
+               리스크 · 서킷 
+               단일 장부 NAV · kill 
+             
+             
+                
+               집행 · 비용 
+               주문표 · 체결 · 왕복비용 
+             
+             
+                
+               측정 · 회고 
+               가설별 net R · 주간 
+             
+
+             
+                
+               일과 · 브리핑 
+               07시 · 21시 · 일요일 
+             
+
+              
+              
+              
+              
+              
+             다음 스캔으로 
+           
+           칸을 누르면 그 단계의  흐름도 가 팝업으로 열리고, 흐름도의 칸을 다시 누르면
+            그 대목의 매매 논리·예시·근거가 나온다. 
+         
+
+          
+          
+
+         매매 전략 8종 — 무엇을 어떻게 사고파나 
+ \n: "슬라이스"},
+        {"id": "STR-3", "title": "단타 폐기: DAY 슬리브·INTRADAY 플레이북·`eod_flatten` 경로 제거", "status": "in_progress", "section": "STR"},
+        {"id": "STR-4", "title": "스타터 + 사다리: leg2/3 resting LIMIT · 피라미딩 arm 시 미체결 leg 회수", "status": "in_progress", "section": "STR"},
+        {"id": "STR-5", "title": "서킷 경고화: 누적 DD 차단 → 경고 + 사이징 0.5× · 일손실 자동 트립", "status": "open", "section": "STR"},
+        {"id": "STR-6", "title": "시나리오 완전성: 11 플레이북 `stop_source` 배선 · 사건 기반 YES/WATCH/DISCARD", "status": "in_progress", "section": "STR"},
+        {"id": "STR-7", "title": "진입 밴드 재교정: BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% prior 실측", "status": "open", "section": "STR"},
+        {"id": "STR-8", "title": "주간 회고 배치(일요일): 손실\nard_review_at` 영속", "status": "open", "section": "STR"},
+        {"id": "STR-11", "title": "shadow/live parity 잔여: loose 사다리 실패 시 복원 vs no_submit", "status": "open", "section": "STR"},
+        {"id": "STR-12", "title": "체결 defer 상태머신 ↔ 상·하한가 lock 계약 대조", "status": "open", "section": "STR"},
+        {"id": "STR-13", "title": "일과표 재배치: KR 07:00 + 08:30 catch-up · US 21:00 KST · 일요일 10:00 회고", "status": "open", "section": "STR"},
+        {"id": "STR-14", "title": "단일 최종배수 함수: rr·market_band·dd·streak 를 `context_multipliers` 하나로", "status": "in_progress", "section": "STR"},
+        {"id": "STR-15", "title": "kill·일손실 발동 시 미체결 BUY 전량 취소 · 시세 stale 5/15/30분 단계 보호", "status": "open", "section": "STR"},
+        {"id": \nen", "section": "STR"},
+        {"id": "STR-14", "title": "단일 최종배수 함수: rr·market_band·dd·streak 를 `context_multipliers` 하나로", "status": "in_progress", "section": "STR"},
+        {"id": "STR-15", "title": "kill·일손실 발동 시 미체결 BUY 전량 취소 · 시세 stale 5/15/30분 단계 보호", "status": "open", "section": "STR"},
+        {"id": "STR-16", "title": "거래일 기준 큐 TTL(5거래일) · SWING 60거래일 보유 상한 hard exit", "status": "in_progress", "section": "STR"},
+        {"id": "STR-17", "title": "플레이북별 채점기: 7 플레이북 자기 신호 → 등급 A/B/C → §5-3 곱수", "status": "open", "section": "STR"},
+        {"id": "STR-18", "title": "LLM 역할 고정: 원문 → severity·방향·신뢰도 · 선정·진입·사이징 import 0", "status": "open", "section": "STR"}
+      ]
+    },
+    {
+      "id": "BP-2",
+      \nitch 연동", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-3", "title": "`shadow / live_dry_run / live` 모드·쓰기 파티션·부트 가드 계약", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-4", "title": "실잔고·주문가능현금·미체결·체결·취소 조회 + would-submit intent 영속 + parity", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-5", "title": "부분체결·응답유실·중복응답·재시작·unknown fail-closed 실증 · preflight·rollback", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-6", "title": "live 관리루프 세션 게이트 전면화", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-7", "title": "포지션 ↔ `originating_scenario_id/revision` 단일 귀속 · fail-closed 검증", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-8", "title": "사전 고정 \n--- 대시보드 ---\n 관리 = KR PositionManager 위임, US 등록 게이트 = 단일 장부 NAV(KRW, FX 환산) + KR 동일 판정식, kill 교차, US 21:00 스캔 = 러너 슬롯. 검수 2채널 채택분 반영, 전수 회귀 = 기존 결함 OPS-11·12·13 만 실패, 05:5x 재기동 완료·diagnosis OK",
+    "running": "러너(PID 34164)·discord·대시보드·워커 재기동 완료(토스 폴러는 코드 무변경 유지). 첫 21:00 US 슬롯 실기동은 오늘 밤 관측 대상.",
+    "next": "① 대표님 OK → Agent OS 원장 완료(S2-B·구조/지도)·교훈 기록 ② 오늘 밤 21:00 US 슬롯 첫 실기동 관측 ③ S3 전략 배선(STR-1~16) ④ S4 리플레이 하네스. 구조·연동·지도(`/atlas` 심화 14절)는 완료(`CHANGELOG.md`).",
+    "decisions": "`PLAN.md` §7 OWN-4·OWN-5."
+  },
+  "big_picture": [
+    {
+      "id": "BP-1",
+      "goal": "전략·시나리오·포지션 관리 = STRATEGY 규칙 그대로. 스캔 전략 성격이 시나리오에, 관리는 시나리오북 + 시장·공시 입력으로 적응",
+      "done_when": "지도 M절 \"[계획·미구현]\" 0 · 플레이북별 채점→등급→사이징",
+      "relate\n계상했다면 총위험은 1.4%로 읽힌다. 그 차이가 이 표시의 이유다 — 적립 1종목이 집중매매 5건과 맞먹는다(통일 기준율 2.0%에서 1건의 기준 1R = 40만원)는 사실이 화면에 나와야 '적립은 안전하다'는 착각이 깨진다.","반도체 4종목에 집중매매 레인의 47%가 몰려 있고 또 좋은 돌파가 나왔다면, 경고 구간이지 차단 구간이 아니다. 진입은 집행하고 동시에 '섹터 합산 47%'를 대시보드와 회고 의제에 근거와 함께 띄운다 — 그 4종목은 평시에 4베팅이지만 급락일에는 1베팅이다.","5연패를 해도 다음 진입 크기가 줄지 않는다. 연패 수는 회고에 숫자로만 남는다.","정지 스위치는 여전히 있다. 다만 이제는 사람이 직접 걸 때와 판독 실패로 안전측 실패할 때만 걸리고, 손실 때문에 자동으로 걸리는 경로는 사라졌다."],"note":"실제 체결 기록이 아니라 개정된 확정값으로 구성한 설명용 사례다. 기준 수치 = 명목자본 2,000만원(집중매매 레인) · 적립 레인 1,000만원 · 총 가상자본 3,000만원 · 종목당 위험 2.0% · 진입 12,000원 · 초기 손절 11,100원 · 444주 · 한 단위(1R) 399,600원. 당일 2%·고점 대비 8%·총위험 6%·5연패·상관 25%는 전부 폐지 확정이다. 적립 스트레스 손실률 50%와 섹터 경고선 40%는 전략 정답지 확정값이고 미배선이며 튜닝 대상이다."},"tables":[{"title":"폐지된\ntitle":"남은 표시·경고 장치 전량 — 무엇을 보여주고 무엇을 막나","headers":["장치","기준선(수치까지)","차단인가","어디에 나가나","상태"],"rows":[["장부 총위험","집중매매 오픈 위험 + 적립 스트레스 위험. 레인별 경고선 = 집중매매 레인 자본 20% · 적립 레인 자본 50%. 총자본 기준 합산은 기본 파라미터에서 최대 30%","아니오 — 경고선","대시보드 상시 · 일일 보고 · 주간 회고","적립 스트레스 계상 미배선(현재 0으로 찍힌다) · 계상 규약은 전략 정답지 확정값"],["당일 손익","기준선 없음(폐지)","아니오","대시보드 · 일일 보고","배선됨 — 정지 경로만 제거"],["고점 대비 손실","기준선 없음(폐지)","아니오","대시보드 · 주간 회고","배선됨 — 감쇠 경로만 제거"],["섹터·팩터 합산 노출","집중매매 레인 자본 40% · 적립 레인 동일 섹터 40% · 반도체 계열 30%. 초과 시 적립은 같은 섹터 신규 편입에 크기 배수 0.5","아니오 — 경고","대시보드 · 주간 회고 의제","생산자 부분 배선(섹터 라벨은 있음) · 합산 집계 미배선 · 경고선 [prior]"],["유효 베팅 수","명목 종목 수와 나란히 표시. 섹터·팩터 라벨 클러스터링","아니오","대시보드 · 주간 회고","미배선 — 섹터 축이 이미 있어 난도는 낮다"],["비상정지","사람이 직접 걸거나 판독 실패로 안전\n부 총위험","집중매매 오픈 위험 + 적립 스트레스 위험. 레인별 경고선 = 집중매매 레인 자본 20% · 적립 레인 자본 50%. 총자본 기준 합산은 기본 파라미터에서 최대 30%","아니오 — 경고선","대시보드 상시 · 일일 보고 · 주간 회고","적립 스트레스 계상 미배선(현재 0으로 찍힌다) · 계상 규약은 전략 정답지 확정값"],["당일 손익","기준선 없음(폐지)","아니오","대시보드 · 일일 보고","배선됨 — 정지 경로만 제거"],["고점 대비 손실","기준선 없음(폐지)","아니오","대시보드 · 주간 회고","배선됨 — 감쇠 경로만 제거"],["섹터·팩터 합산 노출","집중매매 레인 자본 40% · 적립 레인 동일 섹터 40% · 반도체 계열 30%. 초과 시 적립은 같은 섹터 신규 편입에 크기 배수 0.5","아니오 — 경고","대시보드 · 주간 회고 의제","생산자 부분 배선(섹터 라벨은 있음) · 합산 집계 미배선 · 경고선 [prior]"],["유효 베팅 수","명목 종목 수와 나란히 표시. 섹터·팩터 라벨 클러스터링","아니오","대시보드 · 주간 회고","미배선 — 섹터 축이 이미 있어 난도는 낮다"],["비상정지","사람이 직접 걸거나 판독 실패로 안전측 실패","예 — 안전 차단 6종의 하나","경고 전송 · 원장","배선됨. 손실 자동 트립 경로는 폐지로 사라졌다"],["시세 늙음 3단","5분 경고 / 15분 신규 진입·증량 정지\n 자본 50%. 총자본 기준 합산은 기본 파라미터에서 최대 30%","아니오 — 경고선","대시보드 상시 · 일일 보고 · 주간 회고","적립 스트레스 계상 미배선(현재 0으로 찍힌다) · 계상 규약은 전략 정답지 확정값"],["당일 손익","기준선 없음(폐지)","아니오","대시보드 · 일일 보고","배선됨 — 정지 경로만 제거"],["고점 대비 손실","기준선 없음(폐지)","아니오","대시보드 · 주간 회고","배선됨 — 감쇠 경로만 제거"],["섹터·팩터 합산 노출","집중매매 레인 자본 40% · 적립 레인 동일 섹터 40% · 반도체 계열 30%. 초과 시 적립은 같은 섹터 신규 편입에 크기 배수 0.5","아니오 — 경고","대시보드 · 주간 회고 의제","생산자 부분 배선(섹터 라벨은 있음) · 합산 집계 미배선 · 경고선 [prior]"],["유효 베팅 수","명목 종목 수와 나란히 표시. 섹터·팩터 라벨 클러스터링","아니오","대시보드 · 주간 회고","미배선 — 섹터 축이 이미 있어 난도는 낮다"],["비상정지","사람이 직접 걸거나 판독 실패로 안전측 실패","예 — 안전 차단 6종의 하나","경고 전송 · 원장","배선됨. 손실 자동 트립 경로는 폐지로 사라졌다"],["시세 늙음 3단","5분 경고 / 15분 신규 진입·증량 정지 / 30분 운영자 호출","15분 단계만 예 — 안전 차단 6종의 하나","경고 전송 · 원장","배선됨 · 임계는\n--- LLM ---\n5.2:1 (#71717a = 3.7:1 미달) */
+    --accent: #d6b36a; --accent-soft: #292313; --accent-line: #b99854;
+    --ok: #46b98a; --ok-soft:#0f2019; --warn: #e0a23a; --warn-soft: #2a2110; --err: #e0703f; --err-soft:#2b150d;
+    --llm: #8b7cf6; --llm-soft: #1c1833;
+    --radius: 14px;
+    --z-rail: 10; --z-sticky: 20;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"]{
+    --bg-app:#f4f6f9;--bg-surface:#fff;--bg-surface-2:#eef1f6;--bg-surface-3:#f6f8fb;--bg-rail:#eef1f5;
+    --border:#d8dde5;--border-strong:#c3cad4;--hairline:rgba(20,28,40,0.09);
+    --text:#171b23;--text-2:rgba(30,38,52,0.72);--text-3:rgba(30,38,52,0.66);
+    --accent:#7e5a14;--accent-soft:#f2e7cc;--accent-line:#cba648; /* accent = 링크·칩 글자 → 6.3:1 (\n 3.7:1 미달) */
+    --accent: #d6b36a; --accent-soft: #292313; --accent-line: #b99854;
+    --ok: #46b98a; --ok-soft:#0f2019; --warn: #e0a23a; --warn-soft: #2a2110; --err: #e0703f; --err-soft:#2b150d;
+    --llm: #8b7cf6; --llm-soft: #1c1833;
+    --radius: 14px;
+    --z-rail: 10; --z-sticky: 20;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"]{
+    --bg-app:#f4f6f9;--bg-surface:#fff;--bg-surface-2:#eef1f6;--bg-surface-3:#f6f8fb;--bg-rail:#eef1f5;
+    --border:#d8dde5;--border-strong:#c3cad4;--hairline:rgba(20,28,40,0.09);
+    --text:#171b23;--text-2:rgba(30,38,52,0.72);--text-3:rgba(30,38,52,0.66);
+    --accent:#7e5a14;--accent-soft:#f2e7cc;--accent-line:#cba648; /* accent = 링크·칩 글자 → 6.3:1 (#a6791f = 3.9:1 \ncent:#7e5a14;--accent-soft:#f2e7cc;--accent-line:#cba648; /* accent = 링크·칩 글자 → 6.3:1 (#a6791f = 3.9:1 미달) */
+    --ok:#226e51;--ok-soft:#e2f2ec;--warn:#8e5606;--warn-soft:#fbeed3;--err:#9d3d16;--err-soft:#fbe5dc;
+    --llm:#4f43c4;--llm-soft:#ece9ff; color-scheme: light;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg-app);color:var(--text);
+    font-family:var(--font-ui);font-size:var(--fs-base);line-height:1.55;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+  .app{display:flex;flex-direction:column;height:100vh}
+  .t\n-accent-soft:#f2e7cc;--accent-line:#cba648; /* accent = 링크·칩 글자 → 6.3:1 (#a6791f = 3.9:1 미달) */
+    --ok:#226e51;--ok-soft:#e2f2ec;--warn:#8e5606;--warn-soft:#fbeed3;--err:#9d3d16;--err-soft:#fbe5dc;
+    --llm:#4f43c4;--llm-soft:#ece9ff; color-scheme: light;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg-app);color:var(--text);
+    font-family:var(--font-ui);font-size:var(--fs-base);line-height:1.55;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+  .app{display:flex;flex-direction:column;height:100vh}
+  .titlebar{height\nlor:color-mix(in srgb,var(--warn) 42%,var(--border));background:var(--warn-soft)}
+  .gr.U{color:var(--err);border-color:color-mix(in srgb,var(--err) 45%,var(--border));background:var(--err-soft)}
+  .gr.owner{color:var(--llm);border-color:color-mix(in srgb,var(--llm) 42%,var(--border));background:var(--llm-soft)}
+  .stt3{display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:var(--bg-surface-3);
+    border:1px solid var(--hairline);border-radius:10px;padding:8px 11px}
+  .stt3 .sg{font-size:var(--fs-xs);color:var(--text-2);flex:1 1 240px;min-width:0}
+  .mopen{border-top:1px solid var(--hairline);background:var(--bg-surface-3);padding:10px 16px 12px}
+  .mopen .oh{font-size:10px;font-weight:700;letter-sp\n--- 검증 ---\n"done": 0, "total": 13},
+      "items": [
+        {"id": "DAT-0", "title": "데이터 완결성 감사(\"미완성 0\"): 축마다 생산자·신선도·채움률 자동 리포트", "status": "open", "section": "DAT"},
+        {"id": "DAT-1", "title": "외국인·기관 순매수의 종목 단면 예측력 자체 검증 · 통과 전 가중 0", "status": "open", "section": "DAT"},
+        {"id": "DAT-2", "title": "섹터 RS 수치축: 종목→섹터 매칭 후 구성종목 수익률 평균(일변화율 추적)", "status": "open", "section": "DAT"},
+        {"id": "DAT-3", "title": "KIS 신용잔고 일별추이 provider (반대매매 압력 가설)", "status": "open", "section": "DAT"},
+        {"id": "DAT-4", "title": "MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-date PIT)", "status": "open", "section": "DAT"},
+        {"id": "DAT-5", "title": "공매도 금지 4구간 레짐 단절 표기를 측정 산출물에 명시", "status": "open", "section": "\ntion 등록", "status": "open", "section": "DAT"},
+        {"id": "DAT-8", "title": "US SU-6b β 축(무료: surprise 이력·peer 밸류·sector 상대)", "status": "open", "section": "DAT"},
+        {"id": "DAT-9", "title": "KIS 벌크 다중종목 시세 구분 검증", "status": "open", "section": "DAT"},
+        {"id": "DAT-10", "title": "데이터 신선도 임계 실분포 보정 · live 경로", "status": "open", "section": "DAT"},
+        {"id": "DAT-11", "title": "DART 공시 `available_at` 룩어헤드 수리 → `available_at ≤ decision_at` 필터", "status": "open", "section": "DAT"},
+        {"id": "DAT-12", "title": "US 섀도우 진입 시점 spread·RVOL 입력 부재 → RiskEngine 전체 체인 미적용", "status": "open", "section": "DAT"}
+      ]
+    },
+    {
+      "id": "BP-3",
+      "goal": "데이터 계산 정밀: 지표마다 검산 fixture·look-ah\n"open", "section": "LIVE"},
+        {"id": "LIVE-6", "title": "live 관리루프 세션 게이트 전면화", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-7", "title": "포지션 ↔ `originating_scenario_id/revision` 단일 귀속 · fail-closed 검증", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-8", "title": "사전 고정 기준 통과: Tier 2 계약(CI 하한>0·Sharpe≥0.4·MDD k≤1.2·DSR 0.95·PBO 0.20)", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-9", "title": "점화 직전 safety-auditor + 외부 교차 검수 + 한도 확정 + 대표님 승인", "status": "open", "section": "LIVE"},
+        {"id": "LIVE-10", "title": "US 실주문 러너 open-risk 기준·임계 `RiskParams` SSOT 정렬 · kill 경로 절대화", "status": "open", "section": "LIVE"}
+      ]
+    },
+    {
+      "id": "BP-5",
+      "goa\nogress"},
+      {"id": "STR-17", "title": "플레이북별 채점기: 7 플레이북 각각 자기 신호로 점수 → 등급 A/B/C → §5-3 곱수. 현행 공통 `context_score`·빈 family 8축 대체", "status": "open"},
+      {"id": "STR-18", "title": "LLM 역할 고정: 입력 = 원문 그대로, 출력 = 스키마 검증된 severity·방향·신뢰도, 소비자 = `ManageContext` + 데스크 해설. 선정·진입·사이징 LLM import 0", "status": "open"}
+    ],
+    "DAT": [
+      {"id": "DAT-0", "title": "데이터 완결성 감사(\"미완성 0\"): 플레이북×지표 요구 입력표를 코드로, 축마다 생산자·신선도·채움률 자동 리포트", "status": "open"},
+      {"id": "DAT-1", "title": "외국인·기관 순매수의 종목 단면 예측력 자체 검증(외부 문헌 부재). 통과 전 가중 0", "status": "open"},
+      {"id": "DAT-2", "title": "섹터 RS 수치축: 종목→섹터 사전 매칭 후 섹터별 구성종목 수익률 평균(일변화율 추적)", "status": "open"},
+      {"id": "DAT-3", "title": "KIS 신용잔고 일별추이 provider. 반대매\n 0", "status": "open"}
+    ],
+    "DAT": [
+      {"id": "DAT-0", "title": "데이터 완결성 감사(\"미완성 0\"): 플레이북×지표 요구 입력표를 코드로, 축마다 생산자·신선도·채움률 자동 리포트", "status": "open"},
+      {"id": "DAT-1", "title": "외국인·기관 순매수의 종목 단면 예측력 자체 검증(외부 문헌 부재). 통과 전 가중 0", "status": "open"},
+      {"id": "DAT-2", "title": "섹터 RS 수치축: 종목→섹터 사전 매칭 후 섹터별 구성종목 수익률 평균(일변화율 추적)", "status": "open"},
+      {"id": "DAT-3", "title": "KIS 신용잔고 일별추이 provider. 반대매매 압력 가설", "status": "open"},
+      {"id": "DAT-4", "title": "MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-date PIT). 통과 전 보조 배점만", "status": "open"},
+      {"id": "DAT-5", "title": "공매도 금지 4구간 레짐 단절 표기를 측정 산출물에 명시", "status": "open"},
+      {"id": "DAT-6", "title": "KR 일봉 백필 잔여 34세션(381/415, KRX 서\n--- 관측 ---\n 환산) + KR 동일 판정식, kill 교차, US 21:00 스캔 = 러너 슬롯. 검수 2채널 채택분 반영, 전수 회귀 = 기존 결함 OPS-11·12·13 만 실패, 05:5x 재기동 완료·diagnosis OK",
+    "running": "러너(PID 34164)·discord·대시보드·워커 재기동 완료(토스 폴러는 코드 무변경 유지). 첫 21:00 US 슬롯 실기동은 오늘 밤 관측 대상.",
+    "next": "① 대표님 OK → Agent OS 원장 완료(S2-B·구조/지도)·교훈 기록 ② 오늘 밤 21:00 US 슬롯 첫 실기동 관측 ③ S3 전략 배선(STR-1~16) ④ S4 리플레이 하네스. 구조·연동·지도(`/atlas` 심화 14절)는 완료(`CHANGELOG.md`).",
+    "decisions": "`PLAN.md` §7 OWN-4·OWN-5."
+  },
+  "big_picture": [
+    {
+      "id": "BP-1",
+      "goal": "전략·시나리오·포지션 관리 = STRATEGY 규칙 그대로. 스캔 전략 성격이 시나리오에, 관리는 시나리오북 + 시장·공시 입력으로 적응",
+      "done_when": "지도 M절 \"[계획·미구현]\" 0 · 플레이북별 채점→등급→사이징",
+      "related_ids": ["S3-a", "S3-b", "S3-c", "S3-d", "STR-3~18"],
+    \n 실패, 05:5x 재기동 완료·diagnosis OK",
+    "running": "러너(PID 34164)·discord·대시보드·워커 재기동 완료(토스 폴러는 코드 무변경 유지). 첫 21:00 US 슬롯 실기동은 오늘 밤 관측 대상.",
+    "next": "① 대표님 OK → Agent OS 원장 완료(S2-B·구조/지도)·교훈 기록 ② 오늘 밤 21:00 US 슬롯 첫 실기동 관측 ③ S3 전략 배선(STR-1~16) ④ S4 리플레이 하네스. 구조·연동·지도(`/atlas` 심화 14절)는 완료(`CHANGELOG.md`).",
+    "decisions": "`PLAN.md` §7 OWN-4·OWN-5."
+  },
+  "big_picture": [
+    {
+      "id": "BP-1",
+      "goal": "전략·시나리오·포지션 관리 = STRATEGY 규칙 그대로. 스캔 전략 성격이 시나리오에, 관리는 시나리오북 + 시장·공시 입력으로 적응",
+      "done_when": "지도 M절 \"[계획·미구현]\" 0 · 플레이북별 채점→등급→사이징",
+      "related_ids": ["S3-a", "S3-b", "S3-c", "S3-d", "STR-3~18"],
+      "progress": {"done": 0, "total": 20},
+      "items": [
+        {"id": "S3-a", "title": "매\npen"}
+    ],
+    "OPS": [
+      {"id": "OPS-1", "title": "실가동 잔여: typed verdict·정책 계보 지문·fixed 모드 재판독·match-set 동결 어휘·US perf reader 대조·이벤트 창 코호트 카드·KR why-not 참여율", "status": "open"},
+      {"id": "OPS-2", "title": "S2 관측 배선 ②~⑤: US approval/scenario gaps 출력·비교장부 손익·job submit 실패 사유·`candidate_file_expired` 노이즈", "status": "open"},
+      {"id": "OPS-3", "title": "SH-10.5 잔여: 테스트 기준일 이동·operator 마커 TTL·bars_held 과소계상·close-confirm 스킵 마커·자본곡선 장외 기록·KIS 휴장 달력 prod 실작동", "status": "open"},
+      {"id": "OPS-4", "title": "DK-1/2/3/7 실가동 확인: 즉시 드레인·실 job 렌더·분석 심도 6회·Ollama 스키마 통과율·PromptBudgetExceeded 빈도·toss 폴러 주말 판정·sessionChip", "status": "open"},
+      {"id": "OPS-5", "title": "S10 잔여: `_PremarketPlanPublisher` \n후 당일 일봉 확정"],["거래소 유니버스","스캔 시","시가총액 하한 1,000억원"],["국내 유동성 하한 재교정","월 경계","원장 수정시각 감시로 장중에도 다시 읽는다"],["전자공시","심볼당 300초 · 패스당 심볼당 1회 캐시","접수 시각 없는 당일 공시를 0시로 찍어 미래 정보 누출이 남아 있다(미수리)"],["네이버 뉴스","300초 폴","기사 속도는 트리거가 아니라 관측 라벨. 텍스트 감성 오탐을 판정에 넣지 않는다"],["한국은행 거시","일 1회 08:00 전수 재조회 + 발표 캘린더 시각 T+5분 즉시 [prior] — 발표 지연 실측 20건 수집 후 재교정","추가만 하는 시점 보존 방식 — 관측 이후 값으로 과거를 덮어쓰지 않는다. 컨센서스 원천이 없어 서프라이즈는 발표 후 5분 지수선물 절대반응을 대용치로 쓴다(예측이 아니라 확인 신호) [C]"],["국내 시장 컨텍스트 폴백","300초","지문 비교로 실질 변화가 있을 때만 갱신"],["야후 미국 일봉","밤 9시 별도 프로세스(제한시간 2400초)","비공식 API라 구조적 경고. 미래 봉 컷이 미국 품질 관문의 일부"],["미국 상장 유니버스","스캔 시","종가 1달러 이상 · 20일 평균 거래대금 1,000만 달러 이상"],["증권사 미국 시세","기본 10초","정규장 관측만 판정에 쓴다. 장외 폴은 평가가격만 갱신"],["미국 증권거래위원회 공시 12종","최소 호출 간\n캐시","접수 시각 없는 당일 공시를 0시로 찍어 미래 정보 누출이 남아 있다(미수리)"],["네이버 뉴스","300초 폴","기사 속도는 트리거가 아니라 관측 라벨. 텍스트 감성 오탐을 판정에 넣지 않는다"],["한국은행 거시","일 1회 08:00 전수 재조회 + 발표 캘린더 시각 T+5분 즉시 [prior] — 발표 지연 실측 20건 수집 후 재교정","추가만 하는 시점 보존 방식 — 관측 이후 값으로 과거를 덮어쓰지 않는다. 컨센서스 원천이 없어 서프라이즈는 발표 후 5분 지수선물 절대반응을 대용치로 쓴다(예측이 아니라 확인 신호) [C]"],["국내 시장 컨텍스트 폴백","300초","지문 비교로 실질 변화가 있을 때만 갱신"],["야후 미국 일봉","밤 9시 별도 프로세스(제한시간 2400초)","비공식 API라 구조적 경고. 미래 봉 컷이 미국 품질 관문의 일부"],["미국 상장 유니버스","스캔 시","종가 1달러 이상 · 20일 평균 거래대금 1,000만 달러 이상"],["증권사 미국 시세","기본 10초","정규장 관측만 판정에 쓴다. 장외 폴은 평가가격만 갱신"],["미국 증권거래위원회 공시 12종","최소 호출 간격 0.10초","별도 규칙 없음"],["미국 공식 거시","일 1회 07:00 전수 재조회 + 발표 캘린더 시각 T+5분 즉시 [prior] — 발표 지연 실측 20건 수집 후 재교정","추가만 하는 시점 보존 방식. 개정판은 덮어쓰지 \n--- 데이터 ---\n     매매 논리가 본문이고, 코드는 그 논리를 구현한 증거로 아래에 붙는다.
+          수치 정본은  STRATEGY.md , 열린 항목은  PLAN.md  다. 
+
+         파이프라인 11단 
+         완성 = 아래 11단이 한 줄로 이어지고 각 단의 열린 항목이 0이 된 상태. 단을 누르면 팝업이 열리고,
+          팝업 안에서 세부 단계를 누르면  어떤 데이터를 어디서 받아 · 어떻게 계산하고 · 무슨 기준으로 판정하며 ·
+          어느 코드가 그것을 하고 · 근거가 무엇이며 · 지금 어디까지 됐는지 가 나온다.
+          수치 정본은  STRATEGY.md , 열린 항목은  PLAN.md  다. 
+
+         
+           
+             
+               
+                  
+               
+               
+                  
+               
+             
+
+             
+                
+               데이터 수집 — 봉 · 호가 · 수급 · 공시 · 뉴스 · 캘린더 · FX 
+             
+              
+              
+              
+
+             
+                
+               스캔\n린 항목은  PLAN.md  다. 
+
+         
+           
+             
+               
+                  
+               
+               
+                  
+               
+             
+
+             
+                
+               데이터 수집 — 봉 · 호가 · 수급 · 공시 · 뉴스 · 캘린더 · FX 
+             
+              
+              
+              
+
+             
+                
+               스캔 
+               유니버스 → 후보 
+             
+             
+                
+               채점 · 등급 
+               플레이북별 점수 · A/B/C 
+             
+             
+                
+               시나리오 
+               트리거 · 스톱 · 목표 
+             
+             
+                
+               진입 
+               상태기계 · 스타터 
+             
+             
+    \n "status": "open", "section": "STR"},
+        {"id": "STR-18", "title": "LLM 역할 고정: 원문 → severity·방향·신뢰도 · 선정·진입·사이징 import 0", "status": "open", "section": "STR"}
+      ]
+    },
+    {
+      "id": "BP-2",
+      "goal": "데이터 수집 완결: 플레이북×지표 요구 입력 전축 생산자·신선도·채움률 100%",
+      "done_when": "완결성 리포트 결손 0",
+      "related_ids": ["DAT-0~12"],
+      "progress": {"done": 0, "total": 13},
+      "items": [
+        {"id": "DAT-0", "title": "데이터 완결성 감사(\"미완성 0\"): 축마다 생산자·신선도·채움률 자동 리포트", "status": "open", "section": "DAT"},
+        {"id": "DAT-1", "title": "외국인·기관 순매수의 종목 단면 예측력 자체 검증 · 통과 전 가중 0", "status": "open", "section": "DAT"},
+        {"id": "DAT-2", "title": "섹터 RS 수치축: 종목→섹터 매칭 후 구성종목 수익률 평균(일변화율 추적)", "status": "\ngoal": "데이터 수집 완결: 플레이북×지표 요구 입력 전축 생산자·신선도·채움률 100%",
+      "done_when": "완결성 리포트 결손 0",
+      "related_ids": ["DAT-0~12"],
+      "progress": {"done": 0, "total": 13},
+      "items": [
+        {"id": "DAT-0", "title": "데이터 완결성 감사(\"미완성 0\"): 축마다 생산자·신선도·채움률 자동 리포트", "status": "open", "section": "DAT"},
+        {"id": "DAT-1", "title": "외국인·기관 순매수의 종목 단면 예측력 자체 검증 · 통과 전 가중 0", "status": "open", "section": "DAT"},
+        {"id": "DAT-2", "title": "섹터 RS 수치축: 종목→섹터 매칭 후 구성종목 수익률 평균(일변화율 추적)", "status": "open", "section": "DAT"},
+        {"id": "DAT-3", "title": "KIS 신용잔고 일별추이 provider (반대매매 압력 가설)", "status": "open", "section": "DAT"},
+        {"id": "DAT-4", "title": "MOTIE/관세청 수출 → 섹터 지수 선행 상관 백테스트(release-dat\n": "US SU-6b β 축(무료: surprise 이력·peer 밸류·sector 상대)", "status": "open", "section": "DAT"},
+        {"id": "DAT-9", "title": "KIS 벌크 다중종목 시세 구분 검증", "status": "open", "section": "DAT"},
+        {"id": "DAT-10", "title": "데이터 신선도 임계 실분포 보정 · live 경로", "status": "open", "section": "DAT"},
+        {"id": "DAT-11", "title": "DART 공시 `available_at` 룩어헤드 수리 → `available_at ≤ decision_at` 필터", "status": "open", "section": "DAT"},
+        {"id": "DAT-12", "title": "US 섀도우 진입 시점 spread·RVOL 입력 부재 → RiskEngine 전체 체인 미적용", "status": "open", "section": "DAT"}
+      ]
+    },
+    {
+      "id": "BP-3",
+      "goal": "데이터 계산 정밀: 지표마다 검산 fixture·look-ahead 감사",
+      "done_when": "지표 검산 테스트 전수 통과",
+      "related_ids": ["MEA-12"\n--- 뉴스 ---\n  
+           
+             
+               
+                  
+               
+               
+                  
+               
+             
+
+             
+                
+               데이터 수집 — 봉 · 호가 · 수급 · 공시 · 뉴스 · 캘린더 · FX 
+             
+              
+              
+              
+
+             
+                
+               스캔 
+               유니버스 → 후보 
+             
+             
+                
+               채점 · 등급 
+               플레이북별 점수 · A/B/C 
+             
+             
+                
+               시나리오 
+               트리거 · 스톱 · 목표 
+             
+             
+                
+               진입 
+               상태기계 · 스타터 
+             
+             
+                
+               \n", "section": "STRATEGY §15"},
+        {"id": "U10", "title": "Minervini/O'Neil \"2~3% 상승 시 추가\" 원저 확인", "status": "open", "section": "STRATEGY §15"}
+      ]
+    },
+    {
+      "id": "BP-8",
+      "goal": "LLM 역할 고정: 공시·뉴스 해석 → 보유 포지션 가중치 + 데스크 해석 표시만, 선정·진입·사이징 관여 0, 환각 금지",
+      "done_when": "경계 테스트 통과 · US 비교 arm 삭제",
+      "related_ids": ["STR-18"],
+      "progress": {"done": 0, "total": 1},
+      "items": [
+        {"id": "STR-18", "title": "LLM 역할 고정 · `UsShadowComparisonRuntime` LLM 비교 arm 삭제 · 경계 테스트", "status": "open", "section": "STR"}
+      ]
+    }
+  ],
+  "slices": [
+    {"id": "S1", "title": "문서 재편 + `STRATEGY.md`", "status": "done", "note": "**완료 2026-09-14**", "approval": "승인 2026-09-14"},
+    {"\n할 봉이 있나'를 정합 검사로 판정. 15시 30분 이후 당일 일봉 확정"],["거래소 유니버스","스캔 시","시가총액 하한 1,000억원"],["국내 유동성 하한 재교정","월 경계","원장 수정시각 감시로 장중에도 다시 읽는다"],["전자공시","심볼당 300초 · 패스당 심볼당 1회 캐시","접수 시각 없는 당일 공시를 0시로 찍어 미래 정보 누출이 남아 있다(미수리)"],["네이버 뉴스","300초 폴","기사 속도는 트리거가 아니라 관측 라벨. 텍스트 감성 오탐을 판정에 넣지 않는다"],["한국은행 거시","일 1회 08:00 전수 재조회 + 발표 캘린더 시각 T+5분 즉시 [prior] — 발표 지연 실측 20건 수집 후 재교정","추가만 하는 시점 보존 방식 — 관측 이후 값으로 과거를 덮어쓰지 않는다. 컨센서스 원천이 없어 서프라이즈는 발표 후 5분 지수선물 절대반응을 대용치로 쓴다(예측이 아니라 확인 신호) [C]"],["국내 시장 컨텍스트 폴백","300초","지문 비교로 실질 변화가 있을 때만 갱신"],["야후 미국 일봉","밤 9시 별도 프로세스(제한시간 2400초)","비공식 API라 구조적 경고. 미래 봉 컷이 미국 품질 관문의 일부"],["미국 상장 유니버스","스캔 시","종가 1달러 이상 · 20일 평균 거래대금 1,000만 달러 이상"],["증권사 미국 시세","기본 10초","정규장 관측만 판정에 쓴다. 장외 폴은 평가가격만 갱신"]\n00초 폴 · 패스당 심볼당 1콜 캐시"},{"what":"외국인·기관 일별 순매수","source":"KIS 투자자별 매매동향(`kis_market_investor_flow`)","freshness":"일별"},{"what":"공매도 순보유잔고","source":"KRX MDC 인박스(`krx_short_balance_inbox`)","freshness":"T+2 공표"},{"what":"뉴스","source":"Naver 뉴스 API(`naver_news`)","freshness":"300초 폴 · velocity는 관측 라벨이며 트리거가 아니다"},{"what":"매크로","source":"ECOS(한국은행)·FRED·관세청 4서비스","freshness":"append-only point-in-time — 관측 이후 값으로 과거를 덮어쓰지 않는다"}],"compute":["수급 streak = 연속 순매수 일수, 최소 3일 · 상한 5","공매도 = 5일 누적 잔고 변화, 커버 −30% · 급증 +30%","신용잔고 급감 = −5%, streak 상한 5","뉴스 velocity = 3시간 창 기사 수 ÷ 시간, ≥ 5.0 = surge","촉매 신선도 = 기사 나이 ≤ 23,400초(6.5시간 = 1세션, `playbook_score.CATALYST_MAX_AGE_SEC`)","외국계 거래원 = 최근 5행, 최소 표본 3, 우세도 ≥ 0.6 · 순매수 브로커 \n시"},{"what":"외국인·기관 일별 순매수","source":"KIS 투자자별 매매동향(`kis_market_investor_flow`)","freshness":"일별"},{"what":"공매도 순보유잔고","source":"KRX MDC 인박스(`krx_short_balance_inbox`)","freshness":"T+2 공표"},{"what":"뉴스","source":"Naver 뉴스 API(`naver_news`)","freshness":"300초 폴 · velocity는 관측 라벨이며 트리거가 아니다"},{"what":"매크로","source":"ECOS(한국은행)·FRED·관세청 4서비스","freshness":"append-only point-in-time — 관측 이후 값으로 과거를 덮어쓰지 않는다"}],"compute":["수급 streak = 연속 순매수 일수, 최소 3일 · 상한 5","공매도 = 5일 누적 잔고 변화, 커버 −30% · 급증 +30%","신용잔고 급감 = −5%, streak 상한 5","뉴스 velocity = 3시간 창 기사 수 ÷ 시간, ≥ 5.0 = surge","촉매 신선도 = 기사 나이 ≤ 23,400초(6.5시간 = 1세션, `playbook_score.CATALYST_MAX_AGE_SEC`)","외국계 거래원 = 최근 5행, 최소 표본 3, 우세도 ≥ 0.6 · 순매수 브로커 수 ≥ 2","섹터 상대강도 = 종목\n--- 공시 ---\n       
+           
+             
+               
+                  
+               
+               
+                  
+               
+             
+
+             
+                
+               데이터 수집 — 봉 · 호가 · 수급 · 공시 · 뉴스 · 캘린더 · FX 
+             
+              
+              
+              
+
+             
+                
+               스캔 
+               유니버스 → 후보 
+             
+             
+                
+               채점 · 등급 
+               플레이북별 점수 · A/B/C 
+             
+             
+                
+               시나리오 
+               트리거 · 스톱 · 목표 
+             
+             
+                
+               진입 
+               상태기계 · 스타터 
+             
+             
+                
+          \n·지도(`/atlas` 심화 14절)는 완료(`CHANGELOG.md`).",
+    "decisions": "`PLAN.md` §7 OWN-4·OWN-5."
+  },
+  "big_picture": [
+    {
+      "id": "BP-1",
+      "goal": "전략·시나리오·포지션 관리 = STRATEGY 규칙 그대로. 스캔 전략 성격이 시나리오에, 관리는 시나리오북 + 시장·공시 입력으로 적응",
+      "done_when": "지도 M절 \"[계획·미구현]\" 0 · 플레이북별 채점→등급→사이징",
+      "related_ids": ["S3-a", "S3-b", "S3-c", "S3-d", "STR-3~18"],
+      "progress": {"done": 0, "total": 20},
+      "items": [
+        {"id": "S3-a", "title": "매매 규칙 정합", "status": "in_progress", "section": "슬라이스"},
+        {"id": "S3-b", "title": "서킷·안전", "status": "open", "section": "슬라이스"},
+        {"id": "S3-d", "title": "채점·LLM 역할", "status": "open", "section": "슬라이스"},
+        {"id": "S3-c", "title": "자본·일과·회고", "st\nDAT-9", "title": "KIS 벌크 다중종목 시세 구분 검증", "status": "open", "section": "DAT"},
+        {"id": "DAT-10", "title": "데이터 신선도 임계 실분포 보정 · live 경로", "status": "open", "section": "DAT"},
+        {"id": "DAT-11", "title": "DART 공시 `available_at` 룩어헤드 수리 → `available_at ≤ decision_at` 필터", "status": "open", "section": "DAT"},
+        {"id": "DAT-12", "title": "US 섀도우 진입 시점 spread·RVOL 입력 부재 → RiskEngine 전체 체인 미적용", "status": "open", "section": "DAT"}
+      ]
+    },
+    {
+      "id": "BP-3",
+      "goal": "데이터 계산 정밀: 지표마다 검산 fixture·look-ahead 감사",
+      "done_when": "지표 검산 테스트 전수 통과",
+      "related_ids": ["MEA-12", "MEA-4"],
+      "progress": {"done": 0, "total": 2},
+      "items": [
+        {"id": "MEA-12", "title": "\npen", "section": "STRATEGY §15"},
+        {"id": "U10", "title": "Minervini/O'Neil \"2~3% 상승 시 추가\" 원저 확인", "status": "open", "section": "STRATEGY §15"}
+      ]
+    },
+    {
+      "id": "BP-8",
+      "goal": "LLM 역할 고정: 공시·뉴스 해석 → 보유 포지션 가중치 + 데스크 해석 표시만, 선정·진입·사이징 관여 0, 환각 금지",
+      "done_when": "경계 테스트 통과 · US 비교 arm 삭제",
+      "related_ids": ["STR-18"],
+      "progress": {"done": 0, "total": 1},
+      "items": [
+        {"id": "STR-18", "title": "LLM 역할 고정 · `UsShadowComparisonRuntime` LLM 비교 arm 삭제 · 경계 테스트", "status": "open", "section": "STR"}
+      ]
+    }
+  ],
+  "slices": [
+    {"id": "S1", "title": "문서 재편 + `STRATEGY.md`", "status": "done", "note": "**완료 2026-09-14**", "approval": "승인 2026-09-14"},
+   \n9-14", "status": "open"},
+      {"id": "DAT-9", "title": "KIS 벌크 다중종목 시세 구분 검증", "status": "open"},
+      {"id": "DAT-10", "title": "데이터 신선도 임계 실분포 보정 · live 경로", "status": "open"},
+      {"id": "DAT-11", "title": "DART 공시 `available_at`: 당일 공시 00:00 stamp 룩어헤드 수리 → `available_at ≤ decision_at` 필터", "status": "open"},
+      {"id": "DAT-12", "title": "US 섀도우 진입 시점 spread·RVOL 입력 부재 → `RiskEngine` 전체 체인 US 미적용. 결정 시점 spread/RVOL 생산자 필요", "status": "open"}
+    ],
+    "MEA": [
+      {"id": "MEA-1", "title": "conviction A등급 도달률 실측", "status": "open"},
+      {"id": "MEA-2", "title": "강등·loose 사유 디스크 영속", "status": "open"},
+      {"id": "MEA-3", "title": "슬리피지 분해 영속", "status": "open"},
+      {"id": "MEA-4", "title": \n--- 리스크 ---\n
+              
+              
+              
+              
+              
+
+             
+                
+               관리 
+               스톱 상향 · 사다리 · TP 
+             
+             
+                
+               리스크 · 서킷 
+               단일 장부 NAV · kill 
+             
+             
+                
+               집행 · 비용 
+               주문표 · 체결 · 왕복비용 
+             
+             
+                
+               측정 · 회고 
+               가설별 net R · 주간 
+             
+
+             
+                
+               일과 · 브리핑 
+               07시 · 21시 · 일요일 
+             
+
+              
+              
+              
+              
+              
+             다음 스캔으로 
+           
+           칸을 누르면 그 단계의  흐름도 \ntle": "H. 진입 상태기계", "url": "/atlas#entry"},
+    {"id": "sizing", "title": "I. 사이징 곱수 체인", "url": "/atlas#sizing"},
+    {"id": "manage", "title": "J. 포지션 관리 18분기", "url": "/atlas#manage"},
+    {"id": "risk", "title": "K. 리스크 · 서킷 · 단일 장부", "url": "/atlas#risk"},
+    {"id": "execution", "title": "L. 집행 · 비용 · 측정", "url": "/atlas#execution"},
+    {"id": "lifecycle", "title": "운용과 측정 · 회고", "url": "/atlas#lifecycle"},
+    {"id": "gaps", "title": "M. 없는 것 · 부족한 것", "url": "/atlas#gaps"},
+    {"id": "goal", "title": "N. 완성됐을 때의 목표", "url": "/atlas#goal"}
+  ],
+  "totals": {"open": 67, "done_recent": 5},
+  "errors": [
+    "STATUS 커서 '결정 대기' = OWN-4·OWN-5, PLAN §7 = '열린 결정 없음(2026-09-15 BP-8/STR-18 로 종결)' — 두 문서 드리프트."
+\n],["공급원 신뢰도","거래소 아카이브·증권사 시세 = 공식","야후 벌크는 비공식 API라 구조적 경고 표기를 유지","비공식 공급원을 공식과 같은 신뢰로 쓰면 장애가 성과로 둔갑한다"],["생존편향","백테스트·리플레이 유니버스에 상장폐지 종목을 포함하고, 유동성 필터는 거래 시점 기준으로 적용. 2026년 당국의 저가·부실주 약 150사 상장폐지 예고는 소외 소형주 유니버스의 구조적 리스크로 명시","동일","살아남은 종목만으로 백테스트하면 소외 소형주 전략이 실제보다 좋아 보인다"],["공매도 데이터 단절","금지 4구간(2008-10~2009-05 · 2011-08~2011-11 · 2020-03~2021-05 · 2023-11~2025-03)은 결측이 아니라 국면 더미로 취급","해당 없음","결측으로 두면 그 구간의 공매도 신호가 0으로 들어가 신호가 있었던 것처럼 계산된다"]],"note":"전략 정본 §2 전 행과 현재 코드 상수를 대조해 채웠다. 28.07억원은 2026-09-06 산출 실적용값이다."}]},{"id":"collect-liquidity-floor","title":"유동성 하한 월 재교정","one_line":"절대 50억을 상대 분위로 다시 계산해 넓히기만 한다","input":[{"what":"최근 20 완료 거래일의 시총적격 코호트별 공식 체결대금 횡단면","source":"`krx_ohlcv_cache` 아카이브 per-date\n 리플레이 순위상관 12개월 통계량 2 이상 전까지 가중치 0"],["국내 공매도 순보유잔고","저잔고+고거래는 롱 프리미엄, 급증은 가격 발견이라 추세에 역행한다","거래소 공표 파일 인박스(T+2)","숏스퀴즈 셋업 검색식 · 롱 필터","가동 중","미국 실증은 있으나 국내 단면은 자체 검증 전"],["국내 신용잔고","반대매매 압력이 하방 꼬리를 만든다","증권사 조회(보유 중)","리스크 배수","미배선","실증 없음. 배선 자체가 열린 항목. 이론 출발값 = 5일 누적 신용잔고 −5% 급감이면 반대매매 압력 소진으로 보고 사이징 유지, +15% 급증이면 0.8배 [prior] — 반대매매 실측 30건 후 재교정"],["전자공시 자사주 취득·내부자 거래","직접취득과 내부자 지분 증가가 결합하면 6~12개월 초과수익","금융감독원 전자공시","꿀종목 촉매 조건 · 모아가기 물타기 예외","가동 중","목적 필터(임직원 인센티브 제외) 필수. 접수 시각 없는 당일 공시를 0시로 찍는 미래 정보 누출이 미수리"],["국내 실적·추정치","서프라이즈 프리미엄과 추정 상향이 실적 발표 후 표류를 만든다","실적 캘린더(추정 라벨 포함)","실적 서프라이즈 표류 검색식 · 꿀종목 품질 조건","가동 중","미국 실증은 있으나 국내는 자체 검증 전"],["수출입 동향(관세청·산업부)","품목 수출이 섹터 지수를 선행한다","관세청 4개 서비스","채점표 보조 배점만","\nlabel":"보조축","kind":"main"},{"from":"n4","to":"n5","label":"","kind":"main"},{"from":"n5","to":"n6","label":"등급 배수","kind":"main"},{"from":"n5","to":"n8","label":"C 즉시금지","kind":"reject"},{"from":"n6","to":"n7","label":"리스크 배수","kind":"main"},{"from":"n7","to":"n9","label":"곱수 체인","kind":"main"}]},"table":{"title":"시장 국면 × 플레이북 — 국면은 거르지 않고 크기만 줄인다","headers":["플레이북","상승","횡보","하락","근거"],"rows":[["돌파 (SWING_BREAKOUT)","1.0×","0.8×","0.6×","돌파 셋업은 시장이 받쳐주지 않으면 가짜 돌파 비중이 커진다. 유일하게 더 깊게 줄이는 계열"],["이벤트 지속 (EVENT_CONTINUATION)","1.0×","0.8×","0.6×","형상 판정이 돌파 계열이라 같은 감쇠를 쓴다. 촉매가 있어도 시장 역풍에서는 추격이 된다"],["눌림 매수 (SWING_PULLBACK_BUY)","1.0×","0.9×","0.8×","지지에서 받는 자리라 역풍 민감도가 낮다. 고승률·저손익비 성격이라 크기를 크게 흔들지 않는다"],["추세 추종 (S
