@@ -1,0 +1,445 @@
+//! Compaction and garbage collection.
+//!
+//! `plan/impl/IMP-50-DATA.md` §7: *old generation + deltas -> new generation; 새
+//! generation commit 전 old 삭제 금지; commit 후 grace period/tombstone 뒤 old
+//! delete; retry 가 duplicate row 를 만들지 않게 primary key uniqueness 검증.*
+//!
+//! Determinism is the whole point. Two compactions of the same input must
+//! produce byte-identical Parquet, otherwise "did compaction change anything?"
+//! can only be answered by comparing rows, and a retry after a crash looks like
+//! a data change. The resolution rule is therefore explicit
+//! ([`TieBreak`]) rather than implied by row order, and the output row order is
+//! fixed: **a key keeps the position of its first row.**
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::Path;
+
+use arrow::array::{RecordBatch, UInt32Array};
+use arrow::compute::{concat_batches, take_record_batch};
+use arrow::row::{RowConverter, Rows, SortField};
+use stock_domain::lake::MIN_FILE_BYTES;
+
+use crate::commit::{self, CommitRequest};
+use crate::error::LakeError;
+use crate::layout::{self, PartitionLock};
+use crate::manifest::GenerationManifest;
+use crate::reader::{self, Verify};
+
+/// How compaction picks the surviving row when a key appears more than once.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TieBreak<'a> {
+    /// The last row in input order wins.
+    LastRow,
+    /// The row with the greatest value in this column wins; equal values fall
+    /// back to the last row in input order.
+    ///
+    /// This is what a bar revision needs: `bars` re-issues the same
+    /// `instrument_id + ts_ns` as `revision + 1` when a late tick lands inside
+    /// the grace window, and the effective bar is the highest revision — not
+    /// whichever row the writer happened to append last.
+    MaxColumn(&'a str),
+}
+
+/// Where compaction or gc is asked to stop, simulating a crash at that point.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MaintenanceFailPoint {
+    /// Run to completion.
+    #[default]
+    None,
+    /// The compacted generation is committed and durable; the caller never got
+    /// the report.
+    AfterNewGenCommit,
+    /// gc renamed a manifest to `.tombstone` and died before deleting its data.
+    AfterTombstoneRename,
+}
+
+impl fmt::Display for MaintenanceFailPoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            MaintenanceFailPoint::None => "None",
+            MaintenanceFailPoint::AfterNewGenCommit => "AfterNewGenCommit",
+            MaintenanceFailPoint::AfterTombstoneRename => "AfterTombstoneRename",
+        })
+    }
+}
+
+/// What [`compact`] produced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompactionReport {
+    /// Manifest of the generation compaction wrote.
+    pub manifest: GenerationManifest,
+    /// Rows read from the generation that was compacted.
+    pub rows_in: u64,
+    /// Rows written after duplicate keys collapsed.
+    pub rows_out: u64,
+    /// True when the compacted output is still under
+    /// [`stock_domain::lake::MIN_FILE_BYTES`], i.e. this partition is a
+    /// small-file offender that merging alone cannot fix — the caller has to
+    /// widen the partition, not compact it again.
+    pub below_min_file_bytes: bool,
+}
+
+/// What [`gc`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GcReport {
+    /// Generation `CURRENT` points at; never collected.
+    pub current: Option<u64>,
+    /// Generations whose data was deleted and whose manifest was tombstoned.
+    pub collected: Vec<u64>,
+    /// Generations still inside the grace window.
+    pub retained_in_grace: Vec<u64>,
+    /// Generations kept because the caller pinned them for replay.
+    pub retained_pinned: Vec<u64>,
+    /// Generations ahead of `CURRENT`; recovery owns those, not gc.
+    pub skipped_uncommitted: Vec<u64>,
+    /// Generations whose manifest could not be read. Reported and stepped over
+    /// so one bad file does not stop the sweep, never deleted blind.
+    pub skipped_corrupt: Vec<u64>,
+    /// `_quarantine/*` directories deleted (past `quarantine_grace_ns`).
+    pub collected_quarantine: Vec<String>,
+    /// `_quarantine/*` directories kept — inside the grace window, or with
+    /// evidence this build could not date.
+    pub retained_quarantine: Vec<String>,
+}
+
+/// Everything [`gc`] needs.
+#[derive(Debug, Clone, Copy)]
+pub struct GcRequest<'a> {
+    /// Lake root.
+    pub root: &'a Path,
+    /// Dataset directory.
+    pub dataset: &'a str,
+    /// Partition below the dataset.
+    pub partition: &'a str,
+    /// How long a superseded generation is kept after its commit.
+    pub grace_ns: i64,
+    /// How long a quarantined writer's output is kept.
+    pub quarantine_grace_ns: i64,
+    /// Clock the grace windows are measured against.
+    pub now_ns: i64,
+    /// Generations a replay still points at. Never collected, grace or not.
+    pub pinned: &'a [u64],
+}
+
+/// Rewrites the current generation as a single deduplicated file and commits it
+/// as the next generation.
+///
+/// The old generation is left on disk — [`gc`] removes it after its grace
+/// window, never this function.
+pub fn compact(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    key_columns: &[&str],
+    tie_break: TieBreak<'_>,
+    writer_id: &str,
+) -> Result<CompactionReport, LakeError> {
+    compact_with(
+        root,
+        dataset,
+        partition,
+        key_columns,
+        tie_break,
+        writer_id,
+        MaintenanceFailPoint::None,
+    )
+}
+
+/// [`compact`] with a crash injected at `fail_point`.
+pub fn compact_with(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    key_columns: &[&str],
+    tie_break: TieBreak<'_>,
+    writer_id: &str,
+    fail_point: MaintenanceFailPoint,
+) -> Result<CompactionReport, LakeError> {
+    if fail_point == MaintenanceFailPoint::AfterTombstoneRename {
+        return Err(LakeError::InvalidArgument {
+            field: "fail_point".to_string(),
+            reason: "AfterTombstoneRename belongs to gc_with, not compact_with".to_string(),
+        });
+    }
+    let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    // Held across read + dedupe + commit: compaction reads the generation it is
+    // about to supersede, and a writer landing in between would be compacted
+    // away.
+    let _lock = PartitionLock::acquire(&partition_dir, writer_id, layout::LOCK_WAIT)?;
+
+    let current = layout::read_current(&partition_dir)?.ok_or_else(|| LakeError::NotCommitted {
+        dataset: dataset.to_string(),
+        partition: partition.to_string(),
+    })?;
+    let source = reader::read_manifest_at(root, dataset, partition, current)?;
+
+    // Sha256 verification is mandatory here: compaction rewrites the partition,
+    // so a file that silently failed to verify would be dropped permanently.
+    let outcome = reader::read_partition(root, dataset, partition, Verify::Sha256)?;
+    if !outcome.quarantined.is_empty() {
+        return Err(LakeError::CompactionBlocked {
+            generation: current,
+            quarantined: outcome.quarantined,
+        });
+    }
+    if outcome.batches.is_empty() {
+        return Err(LakeError::EmptyCommit);
+    }
+
+    let rows_in = outcome.num_rows() as u64;
+    let deduplicated = deduplicate(&outcome.batches, key_columns, tie_break)?;
+    let source_revisions = source.source_revisions().to_vec();
+    let request = CommitRequest {
+        root,
+        dataset,
+        partition,
+        batches: std::slice::from_ref(&deduplicated),
+        schema_version: source.schema_version(),
+        key_columns,
+        expected_prev: current,
+        writer_id,
+        source_revisions: &source_revisions,
+    };
+    let manifest = commit::commit_locked(&request, commit::FailPoint::None, &partition_dir)?;
+
+    if fail_point == MaintenanceFailPoint::AfterNewGenCommit {
+        return Err(LakeError::MaintenanceFailPointTriggered(
+            MaintenanceFailPoint::AfterNewGenCommit,
+        ));
+    }
+
+    Ok(CompactionReport {
+        rows_in,
+        rows_out: manifest.total_rows(),
+        below_min_file_bytes: manifest.total_bytes() < MIN_FILE_BYTES,
+        manifest,
+    })
+}
+
+/// Collapses duplicate keys.
+///
+/// Row position comes from the key's first occurrence; the surviving values come
+/// from [`TieBreak`]. The full input is never concatenated — each batch is
+/// `take`n down to its winners first, so the only materialised copy is the
+/// deduplicated result.
+fn deduplicate(
+    batches: &[RecordBatch],
+    key_columns: &[&str],
+    tie_break: TieBreak<'_>,
+) -> Result<RecordBatch, LakeError> {
+    let keys = commit::row_keys(batches, key_columns)?;
+    let ranks = match tie_break {
+        TieBreak::LastRow => None,
+        TieBreak::MaxColumn(column) => Some(rank_column(batches, column)?),
+    };
+
+    // slot = output position (first occurrence order); chosen[slot] = the global
+    // row index that currently wins that slot.
+    let mut slot_of: HashMap<&str, usize> = HashMap::with_capacity(keys.len());
+    let mut chosen: Vec<usize> = Vec::with_capacity(keys.len());
+    for (index, key) in keys.iter().enumerate() {
+        match slot_of.get(key.as_str()) {
+            Some(&slot) => {
+                let incumbent = chosen[slot];
+                let wins = match &ranks {
+                    None => true,
+                    Some(ranks) => ranks.row(index) >= ranks.row(incumbent),
+                };
+                if wins {
+                    chosen[slot] = index;
+                }
+            }
+            None => {
+                slot_of.insert(key.as_str(), chosen.len());
+                chosen.push(index);
+            }
+        }
+    }
+
+    // Global index -> (batch, row in batch).
+    let mut offsets = Vec::with_capacity(batches.len() + 1);
+    let mut running = 0_usize;
+    offsets.push(0_usize);
+    for batch in batches {
+        running += batch.num_rows();
+        offsets.push(running);
+    }
+
+    // (row within its batch, output slot) for every winner, grouped by batch.
+    let mut per_batch: Vec<Vec<(u32, u32)>> = vec![Vec::new(); batches.len()];
+    for (slot, &global) in chosen.iter().enumerate() {
+        let batch_index = offsets.partition_point(|start| *start <= global) - 1;
+        let local = global - offsets[batch_index];
+        per_batch[batch_index].push((index_u32(local, keys.len())?, index_u32(slot, keys.len())?));
+    }
+
+    let mut taken = Vec::with_capacity(batches.len());
+    let mut emitted_slots: Vec<u32> = Vec::with_capacity(chosen.len());
+    for (batch, entries) in batches.iter().zip(per_batch.iter()) {
+        if entries.is_empty() {
+            continue;
+        }
+        let indices =
+            UInt32Array::from(entries.iter().map(|(local, _)| *local).collect::<Vec<_>>());
+        taken.push(take_record_batch(batch, &indices)?);
+        emitted_slots.extend(entries.iter().map(|(_, slot)| *slot));
+    }
+
+    let schema = batches[0].schema();
+    let merged = concat_batches(&schema, &taken)?;
+
+    // Restore first-occurrence order: `emitted_slots[i]` is the output slot of
+    // merged row `i`, so sorting positions by slot is the permutation to take.
+    let mut permutation: Vec<u32> = (0..merged.num_rows() as u32).collect();
+    permutation.sort_by_key(|position| emitted_slots[*position as usize]);
+    Ok(take_record_batch(&merged, &UInt32Array::from(permutation))?)
+}
+
+/// Type-aware comparable encoding of one column across every batch, so
+/// `MaxColumn` orders `UInt32` numerically rather than lexicographically.
+fn rank_column(batches: &[RecordBatch], column: &str) -> Result<Rows, LakeError> {
+    let field = batches[0]
+        .schema()
+        .field_with_name(column)
+        .map_err(|_| LakeError::UnknownKeyColumn {
+            column: column.to_string(),
+        })?
+        .clone();
+    let converter = RowConverter::new(vec![SortField::new(field.data_type().clone())])?;
+    let mut rows = converter.empty_rows(0, 0);
+    for batch in batches {
+        let array = batch
+            .column_by_name(column)
+            .ok_or_else(|| LakeError::UnknownKeyColumn {
+                column: column.to_string(),
+            })?;
+        converter.append(&mut rows, std::slice::from_ref(array))?;
+    }
+    Ok(rows)
+}
+
+fn index_u32(value: usize, total: usize) -> Result<u32, LakeError> {
+    u32::try_from(value).map_err(|_| LakeError::InvalidArgument {
+        field: "batches".to_string(),
+        reason: format!("partition has {total} rows; arrow take indices are u32"),
+    })
+}
+
+/// Deletes generations that nothing can reach any more.
+///
+/// A generation is collected only when all four hold: it is not `CURRENT`, it is
+/// older than `CURRENT`, its `committed_at_ns + grace_ns` is in the past, and it
+/// is not in `pinned`. The manifest is renamed to `.json.tombstone` **before**
+/// the data is deleted, so a crash in the middle leaves a manifest that no
+/// reader follows rather than a manifest pointing at deleted files.
+pub fn gc(request: &GcRequest<'_>) -> Result<GcReport, LakeError> {
+    gc_with(request, MaintenanceFailPoint::None)
+}
+
+/// [`gc`] with a crash injected at `fail_point`.
+pub fn gc_with(
+    request: &GcRequest<'_>,
+    fail_point: MaintenanceFailPoint,
+) -> Result<GcReport, LakeError> {
+    if fail_point == MaintenanceFailPoint::AfterNewGenCommit {
+        return Err(LakeError::InvalidArgument {
+            field: "fail_point".to_string(),
+            reason: "AfterNewGenCommit belongs to compact_with, not gc_with".to_string(),
+        });
+    }
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let _lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+
+    let current = layout::read_current(&partition_dir)?;
+    let mut report = GcReport {
+        current,
+        ..GcReport::default()
+    };
+
+    let manifest_dir = partition_dir.join(layout::MANIFEST_DIR);
+    let mut generations: Vec<u64> = layout::list_dir(&manifest_dir)?
+        .into_iter()
+        .filter(|(name, is_dir)| !is_dir && !name.ends_with(layout::TOMBSTONE_SUFFIX))
+        .filter_map(|(name, _)| layout::parse_manifest_file(&name))
+        .collect();
+    generations.sort_unstable();
+
+    for generation in generations {
+        if current == Some(generation) {
+            continue;
+        }
+        if current.is_none_or(|current| generation > current) {
+            report.skipped_uncommitted.push(generation);
+            continue;
+        }
+        if request.pinned.contains(&generation) {
+            report.retained_pinned.push(generation);
+            continue;
+        }
+
+        let manifest_path = layout::manifest_path(&partition_dir, generation);
+        let manifest = match crate::manifest::read_manifest(&manifest_path) {
+            Ok(manifest) => manifest,
+            // A manifest this build cannot read has no readable age, so its data
+            // cannot be shown to be unreachable. Reported and stepped over.
+            Err(_) => {
+                report.skipped_corrupt.push(generation);
+                continue;
+            }
+        };
+        if manifest.committed_at_ns().saturating_add(request.grace_ns) >= request.now_ns {
+            report.retained_in_grace.push(generation);
+            continue;
+        }
+
+        layout::rename(
+            &manifest_path,
+            &layout::tombstone_path(&partition_dir, generation),
+        )?;
+        if fail_point == MaintenanceFailPoint::AfterTombstoneRename {
+            return Err(LakeError::MaintenanceFailPointTriggered(
+                MaintenanceFailPoint::AfterTombstoneRename,
+            ));
+        }
+        layout::remove_dir_all(&layout::generation_dir(&partition_dir, generation))?;
+        report.collected.push(generation);
+    }
+
+    collect_quarantine(&partition_dir, request, &mut report)?;
+    Ok(report)
+}
+
+/// Quarantined output is evidence, so it is only removed once it is older than
+/// its own grace window — and never when its age cannot be established.
+fn collect_quarantine(
+    partition_dir: &Path,
+    request: &GcRequest<'_>,
+    report: &mut GcReport,
+) -> Result<(), LakeError> {
+    let quarantine_root = partition_dir.join(layout::QUARANTINE_DIR);
+    for (name, is_dir) in layout::list_dir(&quarantine_root)? {
+        let path = quarantine_root.join(&name);
+        if !is_dir {
+            report.retained_quarantine.push(name);
+            continue;
+        }
+        let evidence = path.join(layout::QUARANTINE_EVIDENCE);
+        let quarantined_at = std::fs::read_to_string(&evidence)
+            .ok()
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+            .and_then(|value| {
+                value
+                    .get("quarantined_at_ns")
+                    .and_then(serde_json::Value::as_i64)
+            });
+        match quarantined_at {
+            Some(at) if at.saturating_add(request.quarantine_grace_ns) < request.now_ns => {
+                layout::remove_dir_all(&path)?;
+                report.collected_quarantine.push(name);
+            }
+            _ => report.retained_quarantine.push(name),
+        }
+    }
+    Ok(())
+}

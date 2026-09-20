@@ -1,0 +1,498 @@
+//! Golden: manifest validation.
+//!
+//! The corpus in `tests/fixtures/manifest/` was produced by the GPT audit
+//! channel (`aibrain/intake/gpt auto check/samples/s8e/manifest/`) and is read
+//! from disk rather than rebuilt in code, so the verdicts are judged against
+//! bytes this crate did not write. The first `source_revisions` entry of each
+//! fixture is its expected verdict tag; `source_revisions` itself stays an
+//! uninterpreted list of strings at runtime — nothing in `src/` looks at the
+//! `fixture:` prefix.
+//!
+//! Two of the tags (`EXPECT_REJECT_FILE_CHECKSUM`, `EXPECT_REJECT_ROW_COUNT`)
+//! name rules a manifest cannot decide on its own: the manifest is well formed
+//! and only disagrees with the Parquet file it points at. Those are proven by
+//! planting the fixture's own bad value on a real committed generation and
+//! watching the production refusal layers — the reader and the retry verifier —
+//! catch it.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use common::{
+    DATASET, PARTITION, SCHEMA_VERSION, TempRoot, bar, bars_batch, partition_dir, request,
+};
+use stock_lake::commit::commit_partition;
+use stock_lake::error::LakeError;
+use stock_lake::manifest::{FileEntry, GenerationManifest, ManifestDraft};
+use stock_lake::reader::{QuarantineReason, Verify, read_partition};
+use stock_lake::{layout, schema};
+
+const NO_REVISIONS: [String; 0] = [];
+
+fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("manifest")
+}
+
+fn fixture_bytes(name: &str) -> Vec<u8> {
+    fs::read(fixture_dir().join(name)).expect("fixture file")
+}
+
+/// `source_revisions[0]` of a fixture, without the `fixture:` prefix.
+fn verdict_tag(bytes: &[u8]) -> String {
+    let value: serde_json::Value = serde_json::from_slice(bytes).expect("fixture is json");
+    value["source_revisions"][0]
+        .as_str()
+        .expect("verdict tag")
+        .strip_prefix("fixture:")
+        .expect("verdict tag is prefixed with 'fixture:'")
+        .to_string()
+}
+
+fn fixture_hint(bytes: &[u8], key: &str) -> String {
+    let value: serde_json::Value = serde_json::from_slice(bytes).expect("fixture is json");
+    value["source_revisions"]
+        .as_array()
+        .expect("source_revisions")
+        .iter()
+        .filter_map(|entry| entry.as_str())
+        .find_map(|entry| entry.strip_prefix(&format!("fixture:{key}=")))
+        .unwrap_or_else(|| panic!("fixture carries a {key} hint"))
+        .to_string()
+}
+
+/// Every fixture is judged, and the judgement matches its tag.
+#[test]
+fn gpt_fixture_corpus_is_judged_as_tagged() {
+    let mut seen = Vec::new();
+    let mut entries: Vec<_> = fs::read_dir(fixture_dir())
+        .expect("fixture dir")
+        .map(|entry| entry.expect("fixture entry").path())
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        let name = path
+            .file_name()
+            .expect("file name")
+            .to_string_lossy()
+            .into_owned();
+        let bytes = fs::read(&path).expect("fixture file");
+        let tag = verdict_tag(&bytes);
+        let parsed = GenerationManifest::try_from(bytes.as_slice());
+
+        match tag.as_str() {
+            "EXPECT_ACCEPT" => {
+                let manifest = parsed.unwrap_or_else(|err| panic!("{name} must parse: {err}"));
+                assert_eq!(
+                    manifest.source_revisions()[0],
+                    format!("fixture:{tag}"),
+                    "source_revisions survives as plain strings"
+                );
+                manifest
+                    .check_schema_known()
+                    .unwrap_or_else(|err| panic!("{name} schema must be known: {err}"));
+                manifest
+                    .check_supersedes(Some(manifest.generation() - 1))
+                    .unwrap_or_else(|err| panic!("{name} must supersede: {err}"));
+            }
+            "EXPECT_REJECT_DUPLICATE_PATH" => {
+                let err = parsed.expect_err("duplicate path must be refused");
+                assert!(
+                    matches!(&err, LakeError::ManifestJson { reason, .. } if reason.contains("duplicate file path")),
+                    "{name}: {err}"
+                );
+            }
+            "EXPECT_REJECT_UNKNOWN_SCHEMA" => {
+                // Structurally fine; refused by the reader compatibility matrix.
+                let manifest = parsed.unwrap_or_else(|err| panic!("{name} must parse: {err}"));
+                let err = manifest
+                    .check_schema_known()
+                    .expect_err("unknown schema version must be refused");
+                assert!(
+                    matches!(&err, LakeError::UnknownSchemaVersion { schema_version, .. } if schema_version == "bars.v999"),
+                    "{name}: {err}"
+                );
+            }
+            "EXPECT_REJECT_GENERATION_REGRESSION" => {
+                let manifest = parsed.unwrap_or_else(|err| panic!("{name} must parse: {err}"));
+                let current: u64 = fixture_hint(&bytes, "current_committed_generation")
+                    .parse()
+                    .expect("generation hint is numeric");
+                let err = manifest
+                    .check_supersedes(Some(current))
+                    .expect_err("a generation behind CURRENT must be refused");
+                assert!(
+                    matches!(
+                        err,
+                        LakeError::GenerationRegression {
+                            generation: 41,
+                            current: Some(42)
+                        }
+                    ),
+                    "{name}: {err}"
+                );
+            }
+            "EXPECT_REJECT_FILE_CHECKSUM" | "EXPECT_REJECT_ROW_COUNT" => {
+                // Well formed on its own; the disagreement is with the file, and
+                // the dedicated tests below plant these very values on a real
+                // Parquet to show the production layers refusing them.
+                parsed.unwrap_or_else(|err| panic!("{name} must parse: {err}"));
+            }
+            other => panic!("{name}: unhandled verdict tag {other}"),
+        }
+        seen.push(name);
+    }
+
+    assert_eq!(
+        seen.len(),
+        7,
+        "the GPT corpus is 7 fixtures, found {seen:?}"
+    );
+}
+
+/// Re-seals the committed manifest of `generation` with one file entry replaced.
+fn replant(root: &Path, generation: u64, sha256: &str, rows: u64) -> GenerationManifest {
+    let original = stock_lake::reader::read_manifest_at(root, DATASET, PARTITION, generation)
+        .expect("committed manifest");
+    let entry = &original.files()[0];
+    let tampered = GenerationManifest::seal(ManifestDraft {
+        dataset: original.dataset().to_string(),
+        partition: original.partition().to_string(),
+        generation: original.generation(),
+        schema_version: original.schema_version().to_string(),
+        files: vec![FileEntry::new(entry.path(), sha256, rows, entry.bytes()).expect("entry")],
+        committed_at_ns: original.committed_at_ns(),
+        source_revisions: original.source_revisions().to_vec(),
+        writer_id: original.writer_id().to_string(),
+    })
+    .expect("re-seal");
+    tampered
+        .validate()
+        .expect("the tampered manifest is internally valid — that is the point");
+    fs::write(
+        layout::manifest_path(&partition_dir(root), generation),
+        tampered.to_json_bytes().expect("bytes"),
+    )
+    .expect("rewrite manifest");
+    tampered
+}
+
+/// `EXPECT_REJECT_FILE_CHECKSUM`, using the fixture's own digest, against a real
+/// Parquet file.
+#[test]
+fn fixture_file_checksum_is_refused_by_the_production_layers() {
+    let fixture = fixture_bytes("invalid_checksum_mismatch.json");
+    let wrong_sha = GenerationManifest::try_from(fixture.as_slice())
+        .expect("fixture parses")
+        .files()[0]
+        .sha256()
+        .to_string();
+
+    let root = TempRoot::new("manifest-checksum");
+    let batches = [bars_batch(&[bar("KRX:005930", 1, 70_000, 0)])];
+    let committed = commit_partition(&request(
+        root.path(),
+        &batches,
+        0,
+        "ingest-kr",
+        &NO_REVISIONS,
+    ))
+    .expect("commit");
+    let real_rows = committed.files()[0].rows();
+    replant(root.path(), 1, &wrong_sha, real_rows);
+
+    // Reader: the digest on disk is not the one recorded.
+    let outcome = read_partition(root.path(), DATASET, PARTITION, Verify::Sha256).expect("read");
+    assert!(outcome.batches.is_empty());
+    assert_eq!(outcome.quarantined.len(), 1);
+    assert!(
+        matches!(
+            &outcome.quarantined[0].reason,
+            QuarantineReason::ChecksumMismatch { expected, .. } if *expected == wrong_sha
+        ),
+        "{:?}",
+        outcome.quarantined[0]
+    );
+
+    // Retry verifier: the same disagreement blocks "that commit already landed".
+    // The recorded digest is not the one this commit produces, so the retry is
+    // refused and its bytes are kept rather than silently accepted.
+    let err = commit_partition(&request(
+        root.path(),
+        &batches,
+        0,
+        "ingest-kr",
+        &NO_REVISIONS,
+    ))
+    .expect_err("a manifest that disagrees with the file cannot answer a retry");
+    let LakeError::RetryContentMismatch {
+        generation,
+        reason,
+        quarantined,
+    } = &err
+    else {
+        panic!("expected RetryContentMismatch, got {err}");
+    };
+    assert_eq!(*generation, 1);
+    assert!(reason.contains(&wrong_sha), "{reason}");
+    assert!(quarantined.is_some());
+}
+
+/// `EXPECT_REJECT_ROW_COUNT`, using the fixture's own off-by-one, against a real
+/// Parquet file.
+#[test]
+fn fixture_row_count_is_refused_by_the_reader() {
+    let fixture = fixture_bytes("invalid_rows_mismatch.json");
+    let claimed = GenerationManifest::try_from(fixture.as_slice())
+        .expect("fixture parses")
+        .files()[0]
+        .rows();
+    let actual: u64 = fixture_hint(&fixture, "actual_rows")
+        .parse()
+        .expect("numeric");
+    assert_eq!(actual - claimed, 1, "the fixture is an off-by-one");
+
+    let root = TempRoot::new("manifest-rows");
+    let batches = [bars_batch(&[
+        bar("KRX:005930", 1, 70_000, 0),
+        bar("KRX:000660", 1, 180_000, 0),
+    ])];
+    let committed = commit_partition(&request(
+        root.path(),
+        &batches,
+        0,
+        "ingest-kr",
+        &NO_REVISIONS,
+    ))
+    .expect("commit");
+    assert_eq!(committed.total_rows(), 2);
+    let sha = committed.files()[0].sha256().to_string();
+    replant(root.path(), 1, &sha, committed.total_rows() - 1);
+
+    let outcome = read_partition(root.path(), DATASET, PARTITION, Verify::Sha256).expect("read");
+    assert!(outcome.batches.is_empty());
+    assert_eq!(
+        outcome.quarantined[0].reason,
+        QuarantineReason::RowCountMismatch {
+            expected: 1,
+            actual: 2
+        }
+    );
+}
+
+/// An edited manifest body no longer matches its own digest.
+#[test]
+fn tampered_body_fails_the_self_digest() {
+    let text = String::from_utf8(fixture_bytes("valid_bars_d1_gen42.json")).expect("utf8");
+    let tampered = text.replace("\"rows\":8500", "\"rows\":8499");
+    assert_ne!(tampered, text, "the replacement must actually happen");
+
+    let err = GenerationManifest::try_from(tampered.as_bytes())
+        .expect_err("an edited body must not validate");
+    assert!(
+        matches!(&err, LakeError::ManifestJson { reason, .. } if reason.contains("checksum mismatch")),
+        "{err}"
+    );
+}
+
+/// An unknown field is a different contract, not a field to ignore.
+#[test]
+fn unknown_field_is_refused() {
+    let text = String::from_utf8(fixture_bytes("valid_bars_d1_gen42.json")).expect("utf8");
+    let with_extra = text.replace(
+        "{\"source_revisions\"",
+        "{\"compression\":\"zstd\",\"source_revisions\"",
+    );
+    assert_ne!(with_extra, text);
+
+    let err = GenerationManifest::try_from(with_extra.as_bytes()).expect_err("unknown field");
+    assert!(
+        matches!(&err, LakeError::ManifestJson { reason, .. } if reason.contains("compression")),
+        "{err}"
+    );
+}
+
+/// Deserialization goes through `validate()`, so a structurally impossible
+/// manifest cannot be constructed from JSON either.
+#[test]
+fn deserialization_cannot_skip_validation() {
+    let draft = ManifestDraft {
+        dataset: "bars".to_string(),
+        partition: PARTITION.to_string(),
+        generation: 1,
+        schema_version: SCHEMA_VERSION.to_string(),
+        files: vec![FileEntry::new("part-0000.parquet", "a".repeat(64), 5, 9).expect("entry")],
+        committed_at_ns: 1,
+        source_revisions: vec![],
+        writer_id: "ingest-kr".to_string(),
+    };
+    let sealed = GenerationManifest::seal(draft).expect("seal");
+    let json = String::from_utf8(sealed.to_json_bytes().expect("bytes")).expect("utf8");
+
+    // generation 0 in the JSON: the digest no longer matches either, but the
+    // structural rule is what must fire first.
+    let zeroed = json.replace("\"generation\": 1", "\"generation\": 0");
+    assert_ne!(zeroed, json);
+    let err = GenerationManifest::try_from(zeroed.as_bytes()).expect_err("generation 0");
+    assert!(
+        matches!(&err, LakeError::ManifestJson { reason, .. } if reason.contains("generation must be >= 1")),
+        "{err}"
+    );
+
+    // And a file entry with zero rows.
+    let emptied = json.replace("\"rows\": 5", "\"rows\": 0");
+    let err = GenerationManifest::try_from(emptied.as_bytes()).expect_err("zero rows");
+    assert!(
+        matches!(&err, LakeError::ManifestJson { reason, .. } if reason.contains("0 rows")),
+        "{err}"
+    );
+}
+
+/// Generation 0 means "never committed"; it cannot also be a committed
+/// generation.
+#[test]
+fn generation_zero_is_refused() {
+    let draft = ManifestDraft {
+        dataset: "bars".to_string(),
+        partition: PARTITION.to_string(),
+        generation: 0,
+        schema_version: SCHEMA_VERSION.to_string(),
+        files: vec![FileEntry::new("part-0000.parquet", "0".repeat(64), 1, 1).expect("entry")],
+        committed_at_ns: 1,
+        source_revisions: vec![],
+        writer_id: "ingest-kr".to_string(),
+    };
+    let err = GenerationManifest::seal(draft).expect_err("generation 0");
+    assert!(
+        matches!(&err, LakeError::InvalidManifest { reason } if reason.contains("generation must be >= 1")),
+        "{err}"
+    );
+}
+
+/// A committed file with zero rows, zero bytes, a malformed digest or a path
+/// with a separator is refused at construction.
+#[test]
+fn file_entry_contract() {
+    let digest = "a".repeat(64);
+    let ok = FileEntry::new("part-0000.parquet", digest.clone(), 1, 1).expect("valid entry");
+    assert_eq!(ok.path(), "part-0000.parquet");
+    assert_eq!(ok.sha256(), digest);
+    assert_eq!(ok.rows(), 1);
+    assert_eq!(ok.bytes(), 1);
+
+    for (path, sha, rows, bytes, what) in [
+        ("part-0000.parquet", digest.clone(), 0, 1, "zero rows"),
+        ("part-0000.parquet", digest.clone(), 1, 0, "zero bytes"),
+        ("part-0000.parquet", "A".repeat(64), 1, 1, "uppercase hex"),
+        ("part-0000.parquet", "a".repeat(63), 1, 1, "short digest"),
+        ("../escape.parquet", digest.clone(), 1, 1, "path traversal"),
+        ("gen-1/part.parquet", digest.clone(), 1, 1, "path separator"),
+    ] {
+        assert!(
+            FileEntry::new(path, sha, rows, bytes).is_err(),
+            "{what} must be refused"
+        );
+    }
+}
+
+/// A manifest with no files would make "committed" and "empty" the same state.
+#[test]
+fn empty_file_list_is_refused() {
+    let draft = ManifestDraft {
+        dataset: "bars".to_string(),
+        partition: PARTITION.to_string(),
+        generation: 1,
+        schema_version: SCHEMA_VERSION.to_string(),
+        files: vec![],
+        committed_at_ns: 1,
+        source_revisions: vec![],
+        writer_id: "ingest-kr".to_string(),
+    };
+    let err = GenerationManifest::seal(draft).expect_err("empty file list");
+    assert!(
+        matches!(&err, LakeError::InvalidManifest { reason } if reason.contains("at least one file")),
+        "{err}"
+    );
+}
+
+/// Seal -> bytes -> parse is lossless, and the digest is stable across the trip.
+#[test]
+fn seal_round_trips_through_json() {
+    let draft = ManifestDraft {
+        dataset: "bars".to_string(),
+        partition: PARTITION.to_string(),
+        generation: 9,
+        schema_version: SCHEMA_VERSION.to_string(),
+        files: vec![
+            FileEntry::new("part-0000.parquet", "b".repeat(64), 10, 20).expect("entry"),
+            FileEntry::new("part-0001.parquet", "c".repeat(64), 30, 40).expect("entry"),
+        ],
+        committed_at_ns: 1_790_000_000_000_000_000,
+        source_revisions: vec!["krx:rev-1".to_string()],
+        writer_id: "ingest-kr".to_string(),
+    };
+    let sealed = GenerationManifest::seal(draft).expect("seal");
+    let bytes = sealed.to_json_bytes().expect("bytes");
+    let parsed = GenerationManifest::try_from(bytes.as_slice()).expect("parse");
+    assert_eq!(parsed, sealed);
+    assert_eq!(parsed.total_rows(), 40);
+    assert_eq!(parsed.total_bytes(), 60);
+}
+
+/// The digest scheme is the one the GPT corpus was generated against: sha256 of
+/// the compact JSON of the eight body fields in declaration order. If this ever
+/// changes, every manifest already on disk stops validating, so it is pinned.
+#[test]
+fn digest_scheme_matches_the_external_corpus() {
+    let manifest =
+        GenerationManifest::try_from(fixture_bytes("valid_bars_d1_gen42.json").as_slice())
+            .expect("fixture parses");
+    assert_eq!(
+        manifest.manifest_sha256(),
+        "675296df89dc51919cb111c32af87e3e3a744bea8e5819a77ca428eefd81c872"
+    );
+}
+
+/// A `schema_version` is not a label: it resolves to the Arrow schema the data
+/// is compared against.
+#[test]
+fn schema_versions_resolve_to_arrow_schemas() {
+    use stock_domain::arrow_schema::{
+        Timeframe, bars_schema, candidates_schema, decisions_schema, features_schema,
+    };
+
+    for (dataset, version, expected) in [
+        ("bars", schema::BARS_V1, bars_schema(Timeframe::D1)),
+        ("features", schema::FEATURES_V1, features_schema()),
+        ("candidates", schema::CANDIDATES_V1, candidates_schema()),
+        ("decisions", schema::DECISIONS_V1, decisions_schema()),
+    ] {
+        let resolved = schema::expected_schema(dataset, version).expect("known contract");
+        schema::compare_fields(&expected, &resolved, dataset).expect("same fields");
+    }
+
+    // The bar identity column of IMP-50-DATA.md §8 is part of the contract.
+    let bars = schema::expected_schema("bars", schema::BARS_V1).expect("bars.v1");
+    let revision = bars.field_with_name("revision").expect("revision column");
+    assert_eq!(revision.data_type(), &arrow::datatypes::DataType::UInt32);
+    assert!(!revision.is_nullable());
+
+    for (dataset, version) in [
+        ("bars", "bars.v2"),
+        ("bars", "features.v1"),
+        ("quotes", "quotes.v1"),
+    ] {
+        assert!(
+            matches!(
+                schema::expected_schema(dataset, version),
+                Err(LakeError::UnknownSchemaVersion { .. })
+            ),
+            "{dataset}/{version} must be refused"
+        );
+    }
+}

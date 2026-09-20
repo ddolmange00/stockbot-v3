@@ -1,0 +1,74 @@
+//! `stock-lake` — atomic Parquet generation commit for the canonical lake
+//! (S8 E-1, `plan/S8.md` §E · `plan/impl/IMP-50-DATA.md` §5~§7 · IN-0014 P0-5 ·
+//! IN-0068 · IN-0069 · IN-0070).
+//!
+//! # What this crate owns
+//!
+//! One question: **what is the committed content of a partition right now?**
+//! The answer is a single file, `CURRENT`, and the manifest it names. Everything
+//! else on disk — temp output, orphaned generation directories, a generation
+//! from a writer that crashed one rename short of publishing — is invisible by
+//! construction, because a reader never lists directories.
+//!
+//! ```text
+//!  commit_partition ──┐
+//!                     │  _lock → temp parquet → sync → sha256 → reserve gen-<n>
+//!                     │       → gen-<n>/ → manifest → CURRENT
+//!                     ▼
+//!               CURRENT = n        ◀── the only visibility switch
+//!                     │
+//!  read_partition ────┤  CURRENT → manifest → exactly those files
+//!  recover ───────────┤  delete everything CURRENT can never reach
+//!  compact ───────────┤  read current → collapse duplicate keys → commit as n+1
+//!  gc ────────────────┘  tombstone + delete generations past their grace window
+//! ```
+//!
+//! # Five entry points
+//!
+//! | function | question it answers |
+//! |---|---|
+//! | [`commit::commit_partition`] | make these batches the next generation, or change nothing |
+//! | [`reader::read_partition`] | what is committed, and which files could not be trusted |
+//! | [`recover::recover`] | after a crash, what on disk can no longer be reached |
+//! | [`compaction::compact`] | rewrite the current generation with duplicates collapsed |
+//! | [`compaction::gc`] | delete superseded generations that are past their grace window |
+//!
+//! # Invariants
+//!
+//! * A `schema_version` **resolves to an Arrow schema** ([`schema`]); writer and
+//!   reader both compare the data against it, and an unknown version is refused
+//!   rather than read.
+//! * One writer per partition, enforced by `_lock` **and** by an atomic
+//!   `create_new` reservation of the generation number.
+//! * Nothing is deleted that this crate did not write. A refused writer's output
+//!   moves to `_quarantine/`; an unrecognised name is reported, not removed.
+//!
+//! # Non-goals in this slice
+//!
+//! Provider ingestion, the `observe` JSON migration, HOT stream aggregation and
+//! the cache-coherence rules of IN-0068 are the rest of S8 E. This crate has no
+//! async runtime, no background thread and no clock other than the one it reads
+//! for `committed_at_ns` and the lock body.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod commit;
+pub mod compaction;
+pub mod error;
+pub mod layout;
+pub mod manifest;
+pub mod reader;
+pub mod recover;
+pub mod schema;
+
+pub use commit::{CommitRequest, FailPoint, commit_partition, commit_partition_with};
+pub use compaction::{
+    CompactionReport, GcReport, GcRequest, MaintenanceFailPoint, TieBreak, compact, compact_with,
+    gc, gc_with,
+};
+pub use error::LakeError;
+pub use layout::PartitionLock;
+pub use manifest::{FileEntry, GenerationManifest, ManifestDraft};
+pub use reader::{Quarantine, QuarantineReason, ReadOutcome, Verify, read_partition};
+pub use recover::{RecoveryReport, recover};

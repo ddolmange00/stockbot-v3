@@ -1,0 +1,747 @@
+//! Atomic generation commit (`plan/S8.md` §E, IN-0014 P0-5).
+//!
+//! The sequence is fixed and every step is observable by a fail point:
+//!
+//! ```text
+//! acquire _lock -> write temp parquet -> close -> sync_all -> sha256 + read-back verify
+//!   -> reserve _manifests/gen-<n>.json.tmp (create_new) -> rename data into gen-<n>/
+//!   -> write manifest into the reservation -> rename manifest
+//!   -> CURRENT.tmp -> rename CURRENT      <- the only moment anything becomes visible
+//! ```
+//!
+//! Two independent guards keep two writers from producing one broken partition:
+//! the partition lock serialises them, and the `create_new` reservation makes the
+//! generation number itself a thing exactly one writer can win even if the lock
+//! is ever bypassed. Nothing before the last rename changes what a reader sees.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::fs::{File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use arrow::array::RecordBatch;
+use arrow::datatypes::Schema;
+use arrow::util::display::{ArrayFormatter, FormatOptions};
+use parquet::arrow::ArrowWriter;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::basic::{Compression, ZstdLevel};
+use parquet::file::properties::WriterProperties;
+use stock_domain::lake::TARGET_ROW_GROUP_ROWS;
+
+use crate::error::LakeError;
+use crate::layout::{self, PartitionLock};
+use crate::manifest::{FileEntry, GenerationManifest, ManifestDraft};
+use crate::schema;
+
+/// Everything one commit needs.
+///
+/// A struct rather than the positional arguments of the spec sketch: at eight
+/// arguments `clippy::too_many_arguments` fires under `-D warnings`, and
+/// `expected_prev`/`writer_id` next to each other as bare values is exactly the
+/// kind of call site that gets transposed.
+#[derive(Debug, Clone, Copy)]
+pub struct CommitRequest<'a> {
+    /// Lake root, e.g. `data/lake/canonical`.
+    pub root: &'a Path,
+    /// Dataset directory below the root (`bars`, `features`, ...).
+    pub dataset: &'a str,
+    /// Partition below the dataset, `/` separated
+    /// (`market=KR/tf=D1/date=2026-09-20`). Use
+    /// [`crate::layout::from_domain_partition`] to derive it from a
+    /// `stock_domain::lake` path.
+    pub partition: &'a str,
+    /// Rows to commit. One batch becomes one Parquet file.
+    pub batches: &'a [RecordBatch],
+    /// Schema contract version; resolves to an Arrow schema the batches are
+    /// checked against ([`crate::schema::expected_schema`]).
+    pub schema_version: &'a str,
+    /// Columns whose combination must be unique. Must not be empty: an unkeyed
+    /// commit cannot tell a retry from a genuine duplicate.
+    pub key_columns: &'a [&'a str],
+    /// Compare-and-swap guard: the generation the caller believes is committed.
+    /// **0 means "nothing is committed yet"** — there is no "skip the check"
+    /// value, because a blind append is how two writers overwrite each other.
+    pub expected_prev: u64,
+    /// Writer identity; also the prefix of the temp directory and the lock body.
+    pub writer_id: &'a str,
+    /// Upstream revisions this generation is derived from.
+    pub source_revisions: &'a [String],
+}
+
+/// Where a commit is asked to stop, simulating a crash at that exact point.
+///
+/// Public on purpose: the crash matrix in `README.md` is proven by the golden
+/// tests driving these, and an operator reproducing a recovery incident needs
+/// the same lever.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FailPoint {
+    /// Run the commit to completion.
+    #[default]
+    None,
+    /// The Parquet file is truncated before its footer: bytes on disk, no
+    /// readable file. This is what a power loss mid-write looks like.
+    MidTempWrite,
+    /// Parquet footers written and files closed; nothing forced to the device.
+    AfterTempWrite,
+    /// `sync_all` done, digests not computed.
+    AfterSync,
+    /// Digests and read-back verification done, data still only in `_tmp`.
+    AfterChecksum,
+    /// Generation reserved, data renamed into `gen-<n>/`, manifest staged in the
+    /// reservation file.
+    AfterManifestTmp,
+    /// Manifest renamed into place, `CURRENT` still on the previous generation.
+    AfterManifestRename,
+    /// `CURRENT.tmp` written, not yet renamed over `CURRENT`.
+    AfterCurrentTmp,
+    /// `CURRENT` has been replaced — the commit **did** land — but the caller
+    /// never got the acknowledgement. The retry must recognise its own work
+    /// instead of writing a second generation with the same rows.
+    AfterCurrentRename,
+}
+
+impl FailPoint {
+    /// Every injectable point, in the order the commit reaches them.
+    pub const ALL: [FailPoint; 8] = [
+        FailPoint::MidTempWrite,
+        FailPoint::AfterTempWrite,
+        FailPoint::AfterSync,
+        FailPoint::AfterChecksum,
+        FailPoint::AfterManifestTmp,
+        FailPoint::AfterManifestRename,
+        FailPoint::AfterCurrentTmp,
+        FailPoint::AfterCurrentRename,
+    ];
+
+    /// True when the commit is already durable at this point, so a reader sees
+    /// the new generation and recovery has nothing to undo.
+    pub fn is_committed(self) -> bool {
+        self == FailPoint::AfterCurrentRename
+    }
+}
+
+impl fmt::Display for FailPoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            FailPoint::None => "None",
+            FailPoint::MidTempWrite => "MidTempWrite",
+            FailPoint::AfterTempWrite => "AfterTempWrite",
+            FailPoint::AfterSync => "AfterSync",
+            FailPoint::AfterChecksum => "AfterChecksum",
+            FailPoint::AfterManifestTmp => "AfterManifestTmp",
+            FailPoint::AfterManifestRename => "AfterManifestRename",
+            FailPoint::AfterCurrentTmp => "AfterCurrentTmp",
+            FailPoint::AfterCurrentRename => "AfterCurrentRename",
+        };
+        f.write_str(name)
+    }
+}
+
+/// Commits `batches` as the next generation of the partition.
+pub fn commit_partition(request: &CommitRequest<'_>) -> Result<GenerationManifest, LakeError> {
+    commit_partition_with(request, FailPoint::None)
+}
+
+/// [`commit_partition`] with a crash injected at `fail_point`.
+///
+/// On a fail point the partial output is deliberately **not** rolled back — that
+/// is the state [`crate::recover::recover`] has to clean up. On any other error
+/// the commit removes exactly the paths this call created, so a refused commit
+/// leaves no trace.
+pub fn commit_partition_with(
+    request: &CommitRequest<'_>,
+    fail_point: FailPoint,
+) -> Result<GenerationManifest, LakeError> {
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let lock = PartitionLock::acquire(&partition_dir, request.writer_id, layout::LOCK_WAIT)?;
+    let result = commit_locked(request, fail_point, &partition_dir);
+    drop(lock);
+    result
+}
+
+/// The commit body, with the partition lock already held. Shared with
+/// compaction, which holds the lock across read + dedupe + commit.
+pub(crate) fn commit_locked(
+    request: &CommitRequest<'_>,
+    fail_point: FailPoint,
+    partition_dir: &Path,
+) -> Result<GenerationManifest, LakeError> {
+    let mut trace = CommitTrace::default();
+    match run_commit(request, fail_point, partition_dir, &mut trace) {
+        Ok(manifest) => Ok(manifest),
+        Err(err @ LakeError::FailPointTriggered(_)) => Err(err),
+        Err(err) => match trace.rollback() {
+            Ok(()) => Err(err),
+            Err(io) => Err(LakeError::Rollback {
+                cause: err.to_string(),
+                io: io.to_string(),
+            }),
+        },
+    }
+}
+
+/// Paths this commit created with `create_new` (or `create_dir_all` on a path it
+/// had just proven absent), so a refused commit can undo exactly its own work
+/// and nothing else.
+#[derive(Debug, Default)]
+struct CommitTrace {
+    temp_dir: Option<PathBuf>,
+    reservation: Option<PathBuf>,
+    generation_dir: Option<PathBuf>,
+    current_tmp: Option<PathBuf>,
+}
+
+impl CommitTrace {
+    fn rollback(&self) -> Result<(), LakeError> {
+        if let Some(path) = &self.current_tmp {
+            layout::remove_file(path)?;
+        }
+        if let Some(path) = &self.generation_dir {
+            layout::remove_dir_all(path)?;
+        }
+        if let Some(path) = &self.reservation {
+            layout::remove_file(path)?;
+        }
+        if let Some(path) = &self.temp_dir {
+            layout::remove_dir_all(path)?;
+        }
+        Ok(())
+    }
+}
+
+fn run_commit(
+    request: &CommitRequest<'_>,
+    fail_point: FailPoint,
+    partition_dir: &Path,
+    trace: &mut CommitTrace,
+) -> Result<GenerationManifest, LakeError> {
+    let contract = validate_request(request)?;
+    let keys = row_keys(request.batches, request.key_columns)?;
+    reject_duplicate_keys(&keys, request.key_columns)?;
+
+    let plan = plan_commit(partition_dir, request.expected_prev)?;
+    let generation = plan.generation();
+    let generation_dir = layout::generation_dir(partition_dir, generation);
+    if matches!(plan, CommitPlan::Fresh { .. }) && generation_dir.exists() {
+        return Err(LakeError::GenerationDirExists {
+            path: generation_dir.display().to_string(),
+        });
+    }
+
+    // --- temp write -------------------------------------------------------
+    let temp_dir = partition_dir
+        .join(layout::TEMP_DIR)
+        .join(layout::temp_dir_name(request.writer_id)?);
+    layout::create_dir_all(&temp_dir)?;
+    trace.temp_dir = Some(temp_dir.clone());
+
+    let mut written = Vec::with_capacity(request.batches.len());
+    let mut handles = Vec::with_capacity(request.batches.len());
+    for (index, batch) in request.batches.iter().enumerate() {
+        let name = format!("part-{index:04}.parquet");
+        let path = temp_dir.join(&name);
+        handles.push(write_parquet(&path, &contract, batch)?);
+        written.push((name, path));
+    }
+    if fail_point == FailPoint::MidTempWrite {
+        truncate_last_file(&mut handles, &written)?;
+        return Err(LakeError::FailPointTriggered(FailPoint::MidTempWrite));
+    }
+    stop_at(fail_point, FailPoint::AfterTempWrite)?;
+
+    // --- durability -------------------------------------------------------
+    for (handle, (_, path)) in handles.iter().zip(written.iter()) {
+        handle.sync_all().map_err(|err| LakeError::io(path, err))?;
+    }
+    stop_at(fail_point, FailPoint::AfterSync)?;
+    drop(handles);
+
+    // --- checksum + read-back verification --------------------------------
+    let mut files = Vec::with_capacity(written.len());
+    for (name, path) in &written {
+        let (sha256, bytes) = layout::sha256_file(path)?;
+        let rows = verify_written_file(path, &contract)?;
+        files.push(FileEntry::new(name.clone(), sha256, rows, bytes)?);
+    }
+    let claimed: u64 = files.iter().map(FileEntry::rows).sum();
+    let expected = keys.len() as u64;
+    if claimed != expected {
+        return Err(LakeError::RowCountMismatch {
+            path: temp_dir.display().to_string(),
+            expected,
+            actual: claimed,
+        });
+    }
+    stop_at(fail_point, FailPoint::AfterChecksum)?;
+
+    // --- retry of a commit that already landed ----------------------------
+    // `AfterCurrentRename` crashed between the rename and the acknowledgement,
+    // so the caller retries with a stale `expected_prev`. If the committed
+    // generation is byte-for-byte this commit, answer with it instead of
+    // writing the same rows a second time.
+    if let CommitPlan::VerifyExisting { generation } = plan {
+        return match verify_existing(partition_dir, generation, request, &files) {
+            Ok(manifest) => {
+                layout::remove_dir_all(&temp_dir)?;
+                trace.temp_dir = None;
+                Ok(manifest)
+            }
+            Err(VerifyMiss::Damaged(err)) => Err(err),
+            Err(VerifyMiss::OtherWriter(reason)) => {
+                let quarantined = quarantine(partition_dir, &temp_dir, &reason)?;
+                trace.temp_dir = None;
+                Err(LakeError::GenerationConflict {
+                    expected: request.expected_prev,
+                    found: Some(generation),
+                    quarantined: Some(quarantined),
+                    single_writer_violation: true,
+                })
+            }
+            Err(VerifyMiss::SameWriterDifferentBytes(reason)) => {
+                let quarantined = quarantine(partition_dir, &temp_dir, &reason)?;
+                trace.temp_dir = None;
+                Err(LakeError::RetryContentMismatch {
+                    generation,
+                    reason,
+                    quarantined: Some(quarantined),
+                })
+            }
+        };
+    }
+    let previous = plan.previous();
+
+    // Re-read `CURRENT`: another writer may have committed while this one was
+    // encoding, and publishing on a stale generation number would overwrite
+    // their manifest.
+    let now_current = layout::read_current(partition_dir)?;
+    if now_current != previous {
+        let quarantined = quarantine(
+            partition_dir,
+            &temp_dir,
+            &format!("CURRENT moved from {previous:?} to {now_current:?} during encode"),
+        )?;
+        trace.temp_dir = None;
+        return Err(LakeError::GenerationConflict {
+            expected: request.expected_prev,
+            found: now_current,
+            quarantined: Some(quarantined),
+            single_writer_violation: true,
+        });
+    }
+
+    // --- reserve the generation number ------------------------------------
+    // `create_new` is the atomic part: two writers that somehow both reach here
+    // cannot both own generation N, lock or no lock.
+    let reservation = layout::manifest_tmp_path(partition_dir, generation);
+    layout::create_dir_all(&partition_dir.join(layout::MANIFEST_DIR))?;
+    match layout::create_new_sync(&reservation, b"") {
+        Ok(()) => {}
+        Err(LakeError::Io { source, .. }) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+            let quarantined = quarantine(
+                partition_dir,
+                &temp_dir,
+                &format!("generation {generation} was already reserved"),
+            )?;
+            trace.temp_dir = None;
+            return Err(LakeError::GenerationReserved {
+                generation,
+                path: format!(
+                    "{}; output quarantined at {quarantined}",
+                    reservation.display()
+                ),
+            });
+        }
+        Err(err) => return Err(err),
+    }
+    trace.reservation = Some(reservation.clone());
+
+    // --- publish data -----------------------------------------------------
+    layout::create_dir_all(&generation_dir)?;
+    trace.generation_dir = Some(generation_dir.clone());
+    for (name, path) in &written {
+        layout::rename(path, &generation_dir.join(name))?;
+    }
+    layout::remove_dir_all(&temp_dir)?;
+    trace.temp_dir = None;
+
+    // --- publish manifest -------------------------------------------------
+    let manifest = GenerationManifest::seal(ManifestDraft {
+        dataset: request.dataset.to_string(),
+        partition: request.partition.to_string(),
+        generation,
+        schema_version: request.schema_version.to_string(),
+        files,
+        committed_at_ns: layout::now_ns()?,
+        source_revisions: request.source_revisions.to_vec(),
+        writer_id: request.writer_id.to_string(),
+    })?;
+    manifest.check_supersedes(previous)?;
+    crate::manifest::write_manifest_tmp(&reservation, &manifest)?;
+    stop_at(fail_point, FailPoint::AfterManifestTmp)?;
+
+    let manifest_path = layout::manifest_path(partition_dir, generation);
+    layout::rename(&reservation, &manifest_path)?;
+    trace.reservation = None;
+    stop_at(fail_point, FailPoint::AfterManifestRename)?;
+
+    // --- publish CURRENT --------------------------------------------------
+    let current_tmp = partition_dir.join(layout::CURRENT_TMP_FILE);
+    layout::write_sync(&current_tmp, generation.to_string().as_bytes())?;
+    trace.current_tmp = Some(current_tmp.clone());
+    stop_at(fail_point, FailPoint::AfterCurrentTmp)?;
+
+    layout::rename(&current_tmp, &layout::current_path(partition_dir))?;
+    trace.current_tmp = None;
+    stop_at(fail_point, FailPoint::AfterCurrentRename)?;
+
+    Ok(manifest)
+}
+
+fn stop_at(configured: FailPoint, reached: FailPoint) -> Result<(), LakeError> {
+    if configured == reached {
+        Err(LakeError::FailPointTriggered(reached))
+    } else {
+        Ok(())
+    }
+}
+
+/// Cuts the last Parquet file in half so it has data but no footer — the shape a
+/// power loss leaves, and the one a decoder must refuse rather than read short.
+fn truncate_last_file(
+    handles: &mut [File],
+    written: &[(String, PathBuf)],
+) -> Result<(), LakeError> {
+    let Some(handle) = handles.last_mut() else {
+        return Ok(());
+    };
+    let path = &written[written.len() - 1].1;
+    let len = handle
+        .metadata()
+        .map_err(|err| LakeError::io(path, err))?
+        .len();
+    handle
+        .set_len(len / 2)
+        .map_err(|err| LakeError::io(path, err))?;
+    handle.flush().map_err(|err| LakeError::io(path, err))?;
+    Ok(())
+}
+
+/// What this call is going to do, decided from `CURRENT` and `expected_prev`
+/// before anything is encoded.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum CommitPlan {
+    /// Write a new generation after `previous`.
+    Fresh {
+        previous: Option<u64>,
+        generation: u64,
+    },
+    /// `CURRENT` is already one ahead of `expected_prev`: this may be the retry
+    /// of a commit that landed without acknowledgement.
+    VerifyExisting { generation: u64 },
+}
+
+impl CommitPlan {
+    fn generation(self) -> u64 {
+        match self {
+            CommitPlan::Fresh { generation, .. } | CommitPlan::VerifyExisting { generation } => {
+                generation
+            }
+        }
+    }
+
+    fn previous(self) -> Option<u64> {
+        match self {
+            CommitPlan::Fresh { previous, .. } => previous,
+            CommitPlan::VerifyExisting { generation } => Some(generation),
+        }
+    }
+}
+
+fn plan_commit(partition_dir: &Path, expected_prev: u64) -> Result<CommitPlan, LakeError> {
+    let found = layout::read_current(partition_dir)?;
+    let found_number = found.unwrap_or(0);
+    if found_number == expected_prev {
+        return Ok(CommitPlan::Fresh {
+            previous: found,
+            generation: expected_prev + 1,
+        });
+    }
+    if found_number == expected_prev + 1 {
+        return Ok(CommitPlan::VerifyExisting {
+            generation: found_number,
+        });
+    }
+    Err(LakeError::GenerationConflict {
+        expected: expected_prev,
+        found,
+        quarantined: None,
+        single_writer_violation: found_number > expected_prev,
+    })
+}
+
+/// Why a `VerifyExisting` plan could not be answered with "already committed".
+enum VerifyMiss {
+    /// Someone else wrote the generation that is now current.
+    OtherWriter(String),
+    /// The same writer wrote it, but with different bytes.
+    SameWriterDifferentBytes(String),
+    /// The committed generation matches the manifest but the bytes on disk do
+    /// not match their recorded digests.
+    Damaged(LakeError),
+}
+
+/// Byte-level idempotency check: is the committed generation exactly what this
+/// call was asked to write?
+///
+/// Both halves are required. The manifest comparison proves the *intent* is the
+/// same (same writer, same schema version, same files with the same digests);
+/// re-hashing the files on disk proves the *bytes* are still those. Returning
+/// "already committed" on the strength of a manifest alone would hand the caller
+/// a success for a generation that had since been corrupted.
+fn verify_existing(
+    partition_dir: &Path,
+    generation: u64,
+    request: &CommitRequest<'_>,
+    files: &[FileEntry],
+) -> Result<GenerationManifest, VerifyMiss> {
+    let manifest = crate::reader::read_committed_manifest(
+        partition_dir,
+        request.dataset,
+        request.partition,
+        generation,
+    )
+    .map_err(VerifyMiss::Damaged)?;
+
+    if manifest.writer_id() != request.writer_id {
+        return Err(VerifyMiss::OtherWriter(format!(
+            "generation {generation} was written by {}, not {}",
+            manifest.writer_id(),
+            request.writer_id
+        )));
+    }
+    if manifest.schema_version() != request.schema_version {
+        return Err(VerifyMiss::SameWriterDifferentBytes(format!(
+            "generation {generation} is {}, this commit is {}",
+            manifest.schema_version(),
+            request.schema_version
+        )));
+    }
+    if manifest.files() != files {
+        return Err(VerifyMiss::SameWriterDifferentBytes(format!(
+            "generation {generation} lists {:?}, this commit produced {:?}",
+            describe(manifest.files()),
+            describe(files)
+        )));
+    }
+
+    let generation_dir = layout::generation_dir(partition_dir, generation);
+    for entry in manifest.files() {
+        let path = generation_dir.join(entry.path());
+        let (sha256, _) = layout::sha256_file(&path).map_err(VerifyMiss::Damaged)?;
+        if sha256 != entry.sha256() {
+            return Err(VerifyMiss::Damaged(LakeError::DamagedGeneration {
+                generation,
+                reason: format!(
+                    "{} hashes to {sha256}, manifest records {}",
+                    entry.path(),
+                    entry.sha256()
+                ),
+            }));
+        }
+    }
+    Ok(manifest)
+}
+
+fn describe(files: &[FileEntry]) -> Vec<(String, String, u64)> {
+    files
+        .iter()
+        .map(|file| {
+            (
+                file.path().to_string(),
+                file.sha256().to_string(),
+                file.rows(),
+            )
+        })
+        .collect()
+}
+
+/// Moves a refused writer's own output to `_quarantine/<name>` and drops a
+/// `QUARANTINE.json` beside it.
+///
+/// Deleting it would be the convenient thing and the wrong one: the bytes the
+/// loser produced are the only record of what it believed the partition should
+/// contain. A name that is already taken gets a `-2`, `-3`, ... suffix; nothing
+/// in this crate ever overwrites a quarantine directory.
+fn quarantine(partition_dir: &Path, temp_dir: &Path, reason: &str) -> Result<String, LakeError> {
+    let base = temp_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| LakeError::NonUtf8Name {
+            path: temp_dir.display().to_string(),
+        })?
+        .to_string();
+    let quarantine_root = partition_dir.join(layout::QUARANTINE_DIR);
+    layout::create_dir_all(&quarantine_root)?;
+
+    let mut name = base.clone();
+    let mut suffix = 1_u32;
+    while quarantine_root.join(&name).exists() {
+        suffix += 1;
+        name = format!("{base}-{suffix}");
+    }
+    let target = quarantine_root.join(&name);
+    layout::rename(temp_dir, &target)?;
+
+    let evidence = serde_json::json!({
+        "fact": "SingleWriterViolation",
+        "reason": reason,
+        "quarantined_at_ns": layout::now_ns()?,
+    });
+    let bytes = serde_json::to_vec_pretty(&evidence).map_err(|err| LakeError::InvalidArgument {
+        field: "quarantine evidence".to_string(),
+        reason: err.to_string(),
+    })?;
+    layout::write_sync(&target.join(layout::QUARANTINE_EVIDENCE), &bytes)?;
+
+    Ok(format!("{}/{name}", layout::QUARANTINE_DIR))
+}
+
+/// Argument contract, checked before a single byte is written.
+///
+/// Returns the Arrow schema the `schema_version` is contracted to hold; every
+/// batch must already match it field for field.
+fn validate_request(request: &CommitRequest<'_>) -> Result<Schema, LakeError> {
+    layout::check_name("dataset", request.dataset)?;
+    layout::check_relative("partition", request.partition)?;
+    layout::check_name("writer_id", request.writer_id)?;
+    if request.key_columns.is_empty() {
+        return Err(LakeError::InvalidArgument {
+            field: "key_columns".to_string(),
+            reason: "at least one key column is required; without one a retry is \
+                     indistinguishable from a duplicate row"
+                .to_string(),
+        });
+    }
+    if request.batches.is_empty() {
+        return Err(LakeError::EmptyCommit);
+    }
+    let contract = schema::expected_schema(request.dataset, request.schema_version)?;
+
+    for (index, batch) in request.batches.iter().enumerate() {
+        if batch.num_rows() == 0 {
+            return Err(LakeError::InvalidArgument {
+                field: format!("batches[{index}]"),
+                reason: "batch has no rows".to_string(),
+            });
+        }
+        schema::compare_fields(&contract, &batch.schema(), &format!("batches[{index}]"))?;
+    }
+    Ok(contract)
+}
+
+fn write_parquet(path: &Path, contract: &Schema, batch: &RecordBatch) -> Result<File, LakeError> {
+    let properties = WriterProperties::builder()
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .set_max_row_group_row_count(Some(TARGET_ROW_GROUP_ROWS))
+        .build();
+    let file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|err| LakeError::io(path, err))?;
+    let mut writer = ArrowWriter::try_new(file, contract.clone().into(), Some(properties))?;
+    writer.write(batch)?;
+    // `into_inner` writes the footer and hands the handle back, which `close`
+    // does not — and without the handle there is nothing to `sync_all`.
+    Ok(writer.into_inner()?)
+}
+
+/// Reads the file back and checks it against the **schema contract**, not
+/// against whatever the caller handed in.
+///
+/// The batches were already compared to the contract before encoding; this pass
+/// closes the other half of the loop — that the Parquet round trip preserved it
+/// and that the file reports the rows it was given. A writer that re-typed a
+/// column would otherwise be found weeks later by a scanner.
+fn verify_written_file(path: &Path, contract: &Schema) -> Result<u64, LakeError> {
+    let file = File::open(path).map_err(|err| LakeError::io(path, err))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    schema::compare_fields(
+        contract,
+        &builder.schema().clone(),
+        &path.display().to_string(),
+    )?;
+    let rows = builder.metadata().file_metadata().num_rows();
+    u64::try_from(rows).map_err(|_| LakeError::InvalidManifest {
+        reason: format!(
+            "{}: parquet reports a negative row count {rows}",
+            path.display()
+        ),
+    })
+}
+
+/// Rewinds and returns a handle positioned at the start. Used by the verifying
+/// reader so one open handle serves both the digest pass and the decode pass.
+pub(crate) fn rewind(file: &mut File, path: &Path) -> Result<(), LakeError> {
+    file.seek(SeekFrom::Start(0))
+        .map_err(|err| LakeError::io(path, err))?;
+    Ok(())
+}
+
+/// Renders the key of every row, in batch order then row order.
+///
+/// Each component is length prefixed (`10:KRX:005930`) so `("ab", "c")` and
+/// `("a", "bc")` cannot collide into the same key.
+pub(crate) fn row_keys(
+    batches: &[RecordBatch],
+    key_columns: &[&str],
+) -> Result<Vec<String>, LakeError> {
+    let options = FormatOptions::default();
+    let mut keys = Vec::new();
+    for batch in batches {
+        let mut columns = Vec::with_capacity(key_columns.len());
+        for name in key_columns {
+            let array = batch
+                .column_by_name(name)
+                .ok_or_else(|| LakeError::UnknownKeyColumn {
+                    column: (*name).to_string(),
+                })?;
+            let formatter = ArrayFormatter::try_new(array.as_ref(), &options)?;
+            columns.push((*name, array, formatter));
+        }
+        for row in 0..batch.num_rows() {
+            let mut key = String::new();
+            for (name, array, formatter) in &columns {
+                if array.is_null(row) {
+                    return Err(LakeError::NullKey {
+                        column: (*name).to_string(),
+                        row: keys.len(),
+                    });
+                }
+                let value = formatter.value(row).to_string();
+                key.push_str(&value.len().to_string());
+                key.push(':');
+                key.push_str(&value);
+                key.push('|');
+            }
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
+fn reject_duplicate_keys(keys: &[String], key_columns: &[&str]) -> Result<(), LakeError> {
+    let mut seen: HashMap<&str, usize> = HashMap::with_capacity(keys.len());
+    for (index, key) in keys.iter().enumerate() {
+        if let Some(first) = seen.insert(key.as_str(), index) {
+            return Err(LakeError::DuplicateKey {
+                columns: key_columns.join(","),
+                key: key.clone(),
+                first,
+                second: index,
+            });
+        }
+    }
+    Ok(())
+}
