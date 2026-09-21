@@ -210,6 +210,10 @@ struct AllocEntry {
 /// that order in arrival order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FillAllocator {
+    /// The broker order this allocator is the attribution book *of*. A fill
+    /// naming any other order is refused before anything moves
+    /// (`GPT-AUTO-CHECK-0008` P0-1, IN-0024).
+    expected_order: OrderId,
     side: Side,
     entries: Vec<AllocEntry>,
     applied: BTreeMap<FillId, Vec<VirtualFillAllocation>>,
@@ -228,7 +232,10 @@ impl FillAllocator {
     /// (IN-0035). A non-null `lot_id` must also be distinct: two rows on one
     /// lot would divide one broker fill into two applications the lot book
     /// cannot distinguish ([`AttributionError::DuplicateLot`]).
-    pub fn new(allocation: &[ExecutedAllocation]) -> Result<FillAllocator, AttributionError> {
+    pub fn new(
+        allocation: &[ExecutedAllocation],
+        expected_order: OrderId,
+    ) -> Result<FillAllocator, AttributionError> {
         let Some(first) = allocation.first() else {
             return Err(AttributionError::NoAllocation);
         };
@@ -299,11 +306,17 @@ impl FillAllocator {
         entries.sort_by(|a, b| a.ordering.cmp(&b.ordering));
 
         Ok(FillAllocator {
+            expected_order,
             side,
             entries,
             applied: BTreeMap::new(),
             fills: FillLedger::new(),
         })
+    }
+
+    /// Broker order this allocator attributes, fixed at construction.
+    pub const fn expected_order(&self) -> &OrderId {
+        &self.expected_order
     }
 
     /// Side every row of this allocator is on.
@@ -356,12 +369,25 @@ impl FillAllocator {
         reference_price: Option<Price>,
         rule: AllocationRule,
     ) -> Result<Vec<VirtualFillAllocation>, AttributionError> {
+        // Identity before anything else. `STRATEGY.md` §14 attributes a fill
+        // by broker order id and IN-0024 keeps the three identities — intent,
+        // broker order, fill — separate, so this allocator may only ever
+        // divide fills of the one order it was built for. The check is the
+        // first statement in the function, ahead of the body validation, the
+        // duplicate ledger and every quantity, fee, slippage and lot change:
+        // a fill of another order is not a malformed fill of this one.
+        if fill.order_id != self.expected_order {
+            return Err(AttributionError::OrderMismatch {
+                expected: self.expected_order.clone(),
+                got: fill.order_id.clone(),
+            });
+        }
         if fill.fee.scale() != fill.price.scale() {
             return Err(AttributionError::ScaleMismatch("fill.fee"));
         }
         let incoming = FillFacts::new(fill.side, fill.qty, fill.price, fill.fee)?;
 
-        match self.fills.check(&fill.fill_id, incoming) {
+        match self.fills.check(&fill.fill_id, &incoming) {
             FillVerdict::ExactDuplicate => {
                 return match self.applied.get(&fill.fill_id) {
                     Some(rows) => Ok(rows.clone()),
@@ -481,10 +507,11 @@ impl FillAllocator {
 pub fn allocate_fill(
     fill: &BrokerFill,
     allocation: &[ExecutedAllocation],
+    expected_order: OrderId,
     reference_price: Option<Price>,
     rule: AllocationRule,
 ) -> Result<Vec<VirtualFillAllocation>, AttributionError> {
-    let mut allocator = FillAllocator::new(allocation)?;
+    let mut allocator = FillAllocator::new(allocation, expected_order)?;
     allocator.allocate(fill, reference_price, rule)
 }
 
@@ -556,6 +583,24 @@ pub enum AttributionError {
         differs: Vec<&'static str>,
     },
 
+    /// The fill names a different broker order than the one this allocator
+    /// was built for.
+    ///
+    /// Refused before the body is validated and before any quantity, fee,
+    /// slippage or lot changes, so a cross-order fill can never become a
+    /// [`VirtualFillAllocation`] and the allocator is left exactly as it was
+    /// (`GPT-AUTO-CHECK-0008` P0-1). Attribution is by broker order id
+    /// (`STRATEGY.md` §14) and the identities are separate by contract
+    /// (IN-0024), so "the side and the quantity happen to fit" is not an
+    /// attribution.
+    #[error("fill belongs to order {got}, not to this allocator's order {expected}")]
+    OrderMismatch {
+        /// Order this allocator attributes.
+        expected: OrderId,
+        /// Order the fill named.
+        got: OrderId,
+    },
+
     /// The fill is larger than everything still outstanding.
     #[error("fill {fill_id} of {fill_qty} exceeds the outstanding allocation of {outstanding}")]
     OverFill {
@@ -610,6 +655,15 @@ impl From<FillFactsError> for AttributionError {
             },
             FillFactsError::NegativeFee => AttributionError::InvalidField {
                 field: "fill.fee",
+                reason: "must not be negative",
+            },
+            // A broker fill states no remainder — its allocator carries the
+            // outstanding quantity — so these two cannot arise here. Mapped
+            // rather than ignored: a silent catch-all would hide a fact the
+            // ledger started carrying.
+            FillFactsError::RemainingScale => AttributionError::ScaleMismatch("fill.remaining"),
+            FillFactsError::RemainingNegative => AttributionError::InvalidField {
+                field: "fill.remaining",
                 reason: "must not be negative",
             },
         }

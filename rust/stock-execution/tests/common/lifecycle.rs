@@ -334,6 +334,7 @@ pub fn allocation(
             fee: money(fee),
         },
         netted.executed_allocation(),
+        order_id(broker_id),
         None,
         AllocationRule::ProRata,
     )

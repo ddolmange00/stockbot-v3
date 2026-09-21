@@ -1256,7 +1256,7 @@ pub fn reduce_order(
         // second time, and restating it differently is the same contradiction
         // it would be against an applied fill (IN-0053).
         for ledger in [&record.fills, &record.pending_attribution] {
-            match ledger.check(fill_id, incoming) {
+            match ledger.check(fill_id, &incoming) {
                 FillVerdict::ExactDuplicate => {
                     return Ok(Transition::quiet(
                         record.clone(),
@@ -1417,7 +1417,15 @@ fn apply_fill(
 ) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
     let qty = facts.qty();
     let price = facts.price();
-    let fee = facts.fee();
+    // An order fill always states its fee ([`FillFacts::new`]). Refused
+    // rather than defaulted: a settlement that invents a zero fee is a
+    // settlement on numbers the broker never sent (`IMP-CODE-RULES` §10).
+    let Some(fee) = facts.fee() else {
+        return Err(ExecutionError::invalid_field(
+            "fill.fee",
+            "an order fill must state its fee",
+        ));
+    };
 
     if let Some(limit) = record.intent.limit_price()
         && limit.scale() != price.scale()
@@ -1533,6 +1541,7 @@ fn hold_for_attribution(
     }
 
     let mut next = record.advanced(OrderState::UnknownRecovery)?;
+    let qty_raw = facts.qty().raw();
     next.pending_attribution.record(fill.clone(), facts)?;
 
     Ok(Transition {
@@ -1540,7 +1549,7 @@ fn hold_for_attribution(
         effects: vec![ExecutionEffect::RequestReconcile {
             reason: format!(
                 "LATE_FILL_WHILE_UNATTRIBUTED fill_id={fill} qty={} unattributed={}",
-                facts.qty().raw(),
+                qty_raw,
                 record.unattributed_filled.raw()
             ),
         }],
@@ -1686,6 +1695,39 @@ fn adopt_broker_average(
     Ok(())
 }
 
+/// `Σ qty × price` over every named fill — the exact integer the Money
+/// contract calls authoritative.
+///
+/// [`None`] only for an empty ledger, which is a ledger that prices nothing;
+/// the caller keeps "UNKNOWN" rather than turning it into a zero.
+fn exact_named_notional(fills: &FillLedger) -> Result<Option<Money>, ExecutionError> {
+    let mut total: Option<Money> = None;
+    for fill_id in fills.ids() {
+        let Some(facts) = fills.get(fill_id) else {
+            // `ids()` yields the ledger's own keys, so this cannot happen;
+            // refusing beats an `expect` in a pure reducer.
+            return Err(ExecutionError::Conservation("a named fill lost its facts"));
+        };
+        let added = notional_of("reconciled.exact_notional", facts.qty(), facts.price())?;
+        total = Some(match total {
+            None => added,
+            Some(previous) => {
+                if previous.scale() != added.scale() {
+                    return Err(ExecutionError::ScaleMismatch("reconciled.exact_notional"));
+                }
+                Money::new(
+                    previous
+                        .raw()
+                        .checked_add(added.raw())
+                        .ok_or(ExecutionError::Overflow("reconciled.exact_notional"))?,
+                    added.scale(),
+                )?
+            }
+        });
+    }
+    Ok(total)
+}
+
 /// Reconciliation: the only way out of `UNKNOWN_RECOVERY`.
 ///
 /// Broker truth wins, with one thing it may not do: it may not un-fill shares.
@@ -1707,12 +1749,20 @@ fn adopt_broker_average(
 ///
 /// | `delta` | `counted_fill_ids` | what happens |
 /// |---|---|---|
-/// | `0` | not read | the broker's cumulative did not move, so every held fill names shares it already counted: re-attribute. The held fills move into [`OrderRecord::fills`], `unattributed_filled` drops by the same quantity, one [`ExecutionEffect::AttributeFill`] per fill, and no quantity, cost or reservation moves. Refused if the held fills name more shares than were left unattributed |
+/// | `0` | `None`, or `Some` naming every held fill | the broker's cumulative did not move, so every held fill names shares it already counted: re-attribute. The held fills move into [`OrderRecord::fills`], `unattributed_filled` drops by the same quantity, one [`ExecutionEffect::AttributeFill`] per fill, and no quantity or reservation moves. Refused if the held fills name more shares than were left unattributed |
+/// | `0` | `Some`, missing a held fill | **nothing moves.** The broker says its cumulative did not grow *and* names a counted set this fill is not in — quantity it does not report. Neither statement is overturned by inference: the record is returned untouched with a [`ExecutionEffect::RequestReconcile`] carrying `IDENTITY_CONTRADICTION` (`GPT-AUTO-CHECK-8c-0007` P0-1) |
 /// | `> 0` | `None` | **nothing moves.** The order stays in `UNKNOWN_RECOVERY`, the holding pen keeps its fills, `cumulative_filled`, `remaining`, `unattributed_filled` and the cost are untouched, and a [`ExecutionEffect::RequestReconcile`] asks again with `IDENTITY_INCOMPLETE` |
 /// | `> 0` | `Some`, `Σ(held ∖ counted) <= delta` | split by identity: held ∩ counted are re-attributed (`AttributeFill`, no economic effect), held ∖ counted are settled ([`ExecutionEffect::SettleFill`]), and whatever the two do not cover — `delta − Σ(held ∖ counted)` — is booked as [`ExecutionEffect::UnattributedFill`] |
 /// | `> 0` | `Some`, `Σ(held ∖ counted) > delta` | [`ExecutionError::Conservation`]; the record is untouched and reconciliation is asked again |
 ///
-/// The second row is `GPT-AUTO-CHECK-8c-0006` P0-5. `delta == held` used to be
+/// Whatever the row, a reconciliation that leaves `unattributed_filled == 0`
+/// re-derives [`OrderRecord::filled_notional`] as the exact integer
+/// `Σ qty × price` over the whole fill ledger and
+/// [`OrderRecord::avg_fill_price`] as its `ceil_div` quotient. A broker
+/// average is a stand-in for shares nothing names; it does not outlive them
+/// (`GPT-AUTO-CHECK-8c-0007` P0-2).
+///
+/// The third row is `GPT-AUTO-CHECK-8c-0006` P0-5. `delta == held` used to be
 /// read as proof that the held fills *are* the new quantity, and it is not: with
 /// `cumulative = 60` (`F-1 = 40` named, `20` unattributed), a late `F-2 = 20`
 /// that is really the name of those 20, and a genuinely new `F-3 = 20` whose
@@ -1815,6 +1865,41 @@ fn apply_reconciled(
         });
     }
 
+    // Identity-contradiction: the broker's cumulative did not move **and** it
+    // named the held fills it had already counted — and a held fill is not on
+    // that list. The two statements cannot both be true: a fill the broker did
+    // not count is quantity it does not report, and a cumulative that did not
+    // move admits none. Absorbing it anyway would overturn the broker's own
+    // identity statement with a local inference, which is exactly what IN-0024
+    // forbids, so nothing is judged and the broker is asked again
+    // (`GPT-AUTO-CHECK-8c-0007` P0-1). `counted_fill_ids == None` keeps the
+    // quantity-monotonicity reading below: no identity was offered, and a
+    // cumulative that did not move admits no new quantity.
+    if held > 0
+        && delta == 0
+        && let Some(counted) = counted_fill_ids
+    {
+        let uncounted: Vec<&str> = record
+            .pending_attribution
+            .ids()
+            .filter(|held_id| !counted.iter().any(|counted_id| counted_id == *held_id))
+            .map(FillId::as_str)
+            .collect();
+        if !uncounted.is_empty() {
+            return Ok(Transition {
+                next: record.clone(),
+                effects: vec![ExecutionEffect::RequestReconcile {
+                    reason: format!(
+                        "IDENTITY_CONTRADICTION delta=0 uncounted={} unattributed={}",
+                        uncounted.join(","),
+                        record.unattributed_filled.raw()
+                    ),
+                }],
+                reason: ExecutionReason::AwaitingReconcile,
+            });
+        }
+    }
+
     let mut next = record.advanced(observed)?;
     if next.order_id.is_none() {
         next.order_id = observed_order_id.cloned();
@@ -1830,10 +1915,11 @@ fn apply_reconciled(
         if delta == 0 {
             // The broker's cumulative did not move, so the held fills name
             // shares it already reported — the ones `unattributed_filled` has
-            // been counting. Attribution only: no share, no money, no
-            // reservation changes hands, and `filled_notional`/`avg_fill_price`
-            // stay exactly as reconciliation left them, because the same
-            // shares cost the same money whoever names them.
+            // been counting. Attribution only: no share, no reservation and no
+            // new money changes hands. The cost of those shares is restated,
+            // not re-settled: once nothing is unattributed the convergence
+            // step below re-derives the notional from the fills' own prices
+            // (`GPT-AUTO-CHECK-8c-0007` P0-2).
             if record.unattributed_filled.raw() < held {
                 return Err(ExecutionError::Conservation(
                     "the held fills name more shares than reconciliation left unattributed",
@@ -1847,7 +1933,7 @@ fn apply_reconciled(
                     // (`IMP-CODE-RULES` §10).
                     return Err(ExecutionError::Conservation("a held fill lost its facts"));
                 };
-                next.fills.record(fill_id.clone(), facts)?;
+                next.fills.record(fill_id.clone(), facts.clone())?;
                 effects.push(ExecutionEffect::AttributeFill {
                     fill_id: fill_id.clone(),
                     qty: facts.qty(),
@@ -1869,7 +1955,7 @@ fn apply_reconciled(
                 let Some(facts) = record.pending_attribution.get(fill_id) else {
                     return Err(ExecutionError::Conservation("a held fill lost its facts"));
                 };
-                next.fills.record(fill_id.clone(), facts)?;
+                next.fills.record(fill_id.clone(), facts.clone())?;
 
                 if counted.iter().any(|counted_id| counted_id == fill_id) {
                     // Already in the broker's cumulative: attribution only,
@@ -1915,11 +2001,17 @@ fn apply_reconciled(
                         )?)
                     }
                 };
+                let Some(fee) = facts.fee() else {
+                    return Err(ExecutionError::invalid_field(
+                        "fill.fee",
+                        "a held fill must state its fee",
+                    ));
+                };
                 effects.push(ExecutionEffect::SettleFill {
                     fill_id: fill_id.clone(),
                     qty: facts.qty(),
                     price: facts.price(),
-                    fee: facts.fee(),
+                    fee,
                 });
             }
 
@@ -1994,6 +2086,37 @@ fn apply_reconciled(
             qty: shares(delta)?,
         });
         adopt_broker_average(&mut next, observed_filled, observed_avg)?;
+    }
+
+    // Cost provenance converges when identity does.
+    //
+    // While shares are unattributed no set of named facts prices the whole
+    // cumulative, so the broker's rounded average stands in for all of it
+    // ([`adopt_broker_average`]). The moment every share is named again, that
+    // stand-in is no longer the best number available: the authoritative one
+    // is the one this module's Money contract names — the exact integer
+    // `Σ qty × price` over the whole fill ledger — and the displayed average
+    // is its `ceil_div` quotient. Leaving the provisional aggregate in place
+    // would make a broker-rounded number permanently authoritative over facts
+    // that contradict it (`GPT-AUTO-CHECK-8c-0007` P0-2, IN-0053).
+    //
+    // Nothing is re-settled: no quantity, no reservation and no effect. Only
+    // the cost of shares already counted is restated at the price their own
+    // fills stated. The ledger total is compared rather than assumed, so the
+    // restatement happens only when the fills really do cover the cumulative.
+    if next.unattributed_filled.raw() == 0
+        && next.cumulative_filled.raw() > 0
+        && next.fills.total_qty_raw()? == next.cumulative_filled.raw()
+    {
+        let exact = exact_named_notional(&next.fills)?;
+        next.avg_fill_price = match exact {
+            Some(total) => Some(Price::new(
+                ceil_div(total.raw(), next.cumulative_filled.raw()),
+                total.scale(),
+            )?),
+            None => None,
+        };
+        next.filled_notional = exact;
     }
 
     if matches!(observed, OrderState::Cancelled | OrderState::Rejected) {

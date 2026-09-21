@@ -2367,3 +2367,158 @@ fn p0_0007_wire_refuses_a_held_fill_on_a_sealed_order() {
     let err = serde_json::from_str::<OrderRecord>(&tampered).expect_err("sealed and held");
     assert!(err.to_string().contains("conservation"), "got {err}");
 }
+
+// ── P0 (GPT-AUTO-CHECK-8c-0007): identity truth and cost provenance ─────────
+//
+// Two defects with one fixture. The broker reports a cumulative of 60 whose
+// last 20 shares no local fill names, prices them with its own rounded average
+// of 101.00, and a late `F-2` for 20 @ 102.00 then arrives and is held.
+//
+//   P0-1: when the broker's next answer keeps the cumulative at 60 *and* names
+//         the fills it counted, a held fill outside that set is quantity the
+//         broker does not report. Absorbing it regardless overturns the
+//         broker's own identity statement with a local inference (IN-0024).
+//   P0-2: once `F-2` is legitimately attributed, every share is named again —
+//         40 @ 100.00 + 20 @ 102.00 = 6,040.00 exactly — and the provisional
+//         6,060.00 the broker's average produced must not stay authoritative
+//         (`order.rs` Money contract, IN-0053).
+
+/// The reconcile answer the audit's probe sends: cumulative unchanged at 60,
+/// broker average 101.00, and an explicit list of the fills it has counted.
+fn resolved_sixty_counting(counted: Option<&[&str]>) -> OrderEvent {
+    OrderEvent::ReconcileResolved {
+        observed: OrderState::Partial,
+        order_id: None,
+        cumulative_filled: shares(60),
+        avg_fill_price: Some(price(10_100)),
+        counted_fill_ids: counted.map(|ids| {
+            ids.iter()
+                .map(|id| FillId::new(*id).expect("fill id"))
+                .collect()
+        }),
+    }
+}
+
+/// `F-1` 40 @ 100.00 named, the broker reporting 60 @ 101.00, and the late
+/// `F-2` 20 @ 102.00 held for attribution.
+fn probe_8c0007_held() -> OrderRecord {
+    let partial = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let unknown = step(
+        &partial,
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    )
+    .next;
+    let reconciled = step(&unknown, resolved_sixty_counting(None)).next;
+
+    // The provisional state P0-2 is about: 20 shares nothing names, priced by
+    // the broker's average over the whole cumulative.
+    assert_eq!(reconciled.unattributed_filled(), shares(20));
+    assert_eq!(reconciled.filled_notional(), Some(money(606_000)));
+    assert_eq!(reconciled.avg_fill_price(), Some(price(10_100)));
+
+    step(&reconciled, fill("F-2", 20, 10_200)).next
+}
+
+/// P0-1, the probe literally: the broker says its cumulative did not move
+/// **and** that it counted none of the held fills. Those two statements leave
+/// `F-2` as quantity the broker does not report, so nothing is judged — the
+/// record is returned untouched and the broker is asked again.
+#[test]
+fn p0_8c0007_an_explicit_empty_counted_set_is_not_an_absorption() {
+    let held = probe_8c0007_held();
+
+    let answer = step(&held, resolved_sixty_counting(Some(&[])));
+
+    assert_eq!(answer.reason, ExecutionReason::AwaitingReconcile);
+    assert_eq!(
+        answer.effects,
+        vec![ExecutionEffect::RequestReconcile {
+            reason: "IDENTITY_CONTRADICTION delta=0 uncounted=F-2 unattributed=20".to_string(),
+        }]
+    );
+    // Not one number moved, and `F-2` is still held rather than applied.
+    assert_eq!(answer.next, held);
+    assert_eq!(answer.next.state(), OrderState::UnknownRecovery);
+    assert_eq!(answer.next.unattributed_filled(), shares(20));
+    assert_eq!(answer.next.fills().total_qty_raw().expect("total"), 40);
+    assert_eq!(answer.next.pending_attribution().len(), 1);
+    assert_eq!(answer.next.filled_notional(), Some(money(606_000)));
+}
+
+/// The same fixture with the broker naming `F-2` as counted: the ordinary
+/// re-attribution, and — P0-2 — the cost converges on the exact integer the
+/// named fills state. `40 × 100.00 + 20 × 102.00 = 6,040.00`, and the
+/// displayed average is `ceil(604000 / 60) = 100.67`, not the broker's 101.00.
+#[test]
+fn p0_8c0007_naming_the_last_share_restores_the_exact_notional() {
+    let held = probe_8c0007_held();
+
+    let attributed = step(&held, resolved_sixty_counting(Some(&["F-2"])));
+
+    assert_eq!(attributed.reason, ExecutionReason::Reconciled);
+    assert_eq!(
+        attributed.effects,
+        vec![ExecutionEffect::AttributeFill {
+            fill_id: FillId::new("F-2").expect("fill id"),
+            qty: shares(20),
+        }],
+        "re-attribution settles nothing"
+    );
+    // Quantity is untouched by the restatement: 60 filled, 40 working.
+    assert_eq!(attributed.next.cumulative_filled(), shares(60));
+    assert_eq!(attributed.next.remaining(), shares(40));
+    assert_eq!(attributed.next.unattributed_filled(), shares(0));
+    assert_eq!(attributed.next.fills().total_qty_raw().expect("total"), 60);
+    // Cost is: the provisional 6,060.00 is gone.
+    assert_eq!(attributed.next.filled_notional(), Some(money(604_000)));
+    assert_eq!(attributed.next.avg_fill_price(), Some(price(10_067)));
+
+    // The restatement survives a restart — it is a field of the record, not a
+    // view computed on the way out.
+    let json = serde_json::to_string(&attributed.next).expect("serialize");
+    let reloaded = serde_json::from_str::<OrderRecord>(&json).expect("reload");
+    assert_eq!(reloaded, attributed.next);
+    assert_eq!(reloaded.filled_notional(), Some(money(604_000)));
+    assert_eq!(reloaded.avg_fill_price(), Some(price(10_067)));
+}
+
+/// `counted_fill_ids == None` keeps the reading it always had: no identity was
+/// offered, and a cumulative that did not move admits no new quantity, so the
+/// held fill names shares already counted. The cost converges the same way.
+#[test]
+fn p0_8c0007_no_identity_list_still_absorbs_at_an_unmoved_cumulative() {
+    let held = probe_8c0007_held();
+
+    let attributed = step(&held, resolved_sixty_counting(None));
+
+    assert_eq!(attributed.reason, ExecutionReason::Reconciled);
+    assert_eq!(attributed.next.unattributed_filled(), shares(0));
+    assert_eq!(attributed.next.filled_notional(), Some(money(604_000)));
+    assert_eq!(attributed.next.avg_fill_price(), Some(price(10_067)));
+}
+
+/// The other half of P0-2: while shares remain unattributed there is no set of
+/// named facts that prices the whole cumulative, so the broker's average is
+/// still the right answer and is **not** replaced by a total that omits them.
+#[test]
+fn p0_8c0007_the_broker_average_stands_while_shares_stay_unnamed() {
+    let partial = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let unknown = step(
+        &partial,
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    )
+    .next;
+
+    let reconciled = step(&unknown, resolved_sixty_counting(None)).next;
+
+    assert_eq!(reconciled.unattributed_filled(), shares(20));
+    assert_eq!(reconciled.fills().total_qty_raw().expect("total"), 40);
+    // Not 400,000: a total over the named 40 alone would silently drop the 20
+    // shares the broker reports.
+    assert_eq!(reconciled.filled_notional(), Some(money(606_000)));
+    assert_eq!(reconciled.avg_fill_price(), Some(price(10_100)));
+}

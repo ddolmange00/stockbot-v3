@@ -421,6 +421,7 @@ fn strategy_14_example_walks_netting_to_a_matched_reconcile() {
     let rows = allocate_fill(
         &broker_fill,
         netted.executed_allocation(),
+        broker_fill.order_id.clone(),
         None,
         AllocationRule::ProRata,
     )
@@ -476,6 +477,7 @@ fn strategy_14_example_walks_netting_to_a_matched_reconcile() {
             fee: money(0),
         },
         opened.executed_allocation(),
+        OrderId::new("BRK-0").expect("order id"),
         None,
         AllocationRule::ProRata,
     )

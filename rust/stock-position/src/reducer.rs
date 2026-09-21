@@ -38,12 +38,13 @@ use stock_domain::numeric::{Money, Price, Qty};
 use crate::capital::{Reservation, SagaState};
 use crate::error::{Invariant, PositionError};
 use crate::event::{BrokerTruth, ExitReason, PositionEvent};
+use crate::fill::{FillFacts, FillVerdict};
 use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
 use crate::safety::{check_invariants, check_policy_scope, check_state_wellformed};
 use crate::state::{
-    FillId, KillState, OrderId, OrderProgress, PositionPhase, PositionState, RungKind, RungStatus,
-    Sleeve, ceil_div, checked_mul_qty_price,
+    ExitOrder, FillId, KillState, OrderId, OrderProgress, PositionPhase, PositionState, RungKind,
+    RungStatus, Sleeve, ceil_div, checked_mul_qty_price,
 };
 
 /// Applies one event to one position.
@@ -118,16 +119,24 @@ fn apply_mechanical(
         }
         PositionEvent::ExitRequested { reason, .. } => on_exit_requested(state, *reason),
         PositionEvent::SleeveChangeRequested { to, .. } => on_sleeve_change(state, *to, ctx),
+        PositionEvent::ExitOrderSubmitted {
+            order_id,
+            qty,
+            purpose,
+            ..
+        } => on_exit_order_submitted(state, order_id, *qty, *purpose),
         PositionEvent::Fill {
             fill_id,
             order_id,
+            side,
             qty,
             price,
             ..
-        } => on_fill(state, fill_id, order_id.as_ref(), *qty, None, *price),
+        } => on_fill(state, fill_id, order_id, *side, *qty, None, *price),
         PositionEvent::PartialFill {
             fill_id,
             order_id,
+            side,
             filled_qty,
             remaining_qty,
             price,
@@ -135,7 +144,8 @@ fn apply_mechanical(
         } => on_fill(
             state,
             fill_id,
-            order_id.as_ref(),
+            order_id,
+            *side,
             *filled_qty,
             Some(*remaining_qty),
             *price,
@@ -669,27 +679,119 @@ fn on_sleeve_change(
     ))
 }
 
+// ── exit orders ──────────────────────────────────────────────────────────────
+
+/// Registers the broker order a reduce intent became.
+///
+/// The SELL-side mirror of a rung's submitted order. Until an order is here it
+/// cannot reduce the position at all, which is the whole point: the identity
+/// execution already holds is the identity the position book has to hold too
+/// (`GPT-AUTO-CHECK-0010` P0, IN-0024, `STRATEGY.md` §14).
+///
+/// Two conservation rules, both checked before anything is stored:
+///
+/// * The registry may never promise more shares than the position holds —
+///   `Σ outstanding + qty <= position qty`. An exit plan that sells more than
+///   is held is a short, and nothing in this crate opens one.
+/// * Re-registering the same order id is idempotent only when it says the same
+///   thing. Different terms under one id would silently raise or lower a
+///   ceiling that fills are already being judged against.
+fn on_exit_order_submitted(
+    state: &PositionState,
+    order_id: &OrderId,
+    qty: Qty,
+    purpose: Purpose,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    let order = ExitOrder::submitted(qty, purpose)?;
+
+    if let Some(existing) = state.exit_orders().get(order_id) {
+        if existing.qty() == qty && existing.purpose() == purpose {
+            // A replayed submission of the same order: idempotent, and it does
+            // not reset the fills already attributed to it.
+            return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+        }
+        return Err(PositionError::invalid_field(
+            "exit_order",
+            "this order id is already registered with different terms",
+        ));
+    }
+
+    let promised = state
+        .exit_outstanding_raw()
+        .checked_add(qty.raw())
+        .ok_or(PositionError::Overflow("exit_order.outstanding"))?;
+    if promised > state.qty().raw() {
+        return Err(PositionError::ConservationViolated {
+            order: order_id.to_string(),
+            detail: format!(
+                "reduce orders would promise {promised} shares of the {} held",
+                state.qty().raw()
+            ),
+        });
+    }
+
+    Ok((
+        state.with_exit_order(order_id.clone(), order),
+        Vec::new(),
+        ReasonCode::ExitOrderRegistered,
+    ))
+}
+
 // ── fills ────────────────────────────────────────────────────────────────────
 
 /// Applies a fill to the book.
 ///
-/// A fill carrying an order id is a planned buy; a fill without one is a sell
-/// against an exit or reduce intent. Attribution is by id, never by balance
-/// difference (`STRATEGY.md` §14 "rung 귀속은 잔고 차분이 아니라 order_id 로만"),
-/// and the order's own remainder is the ceiling — not the shared reservation.
+/// Every fill names its broker order and states its side. A buy is attributed
+/// to the rung that submitted that order; a sell is attributed to the
+/// [`crate::ExitOrder`] registered under it by
+/// [`PositionEvent::ExitOrderSubmitted`]. Attribution is by order id, never by
+/// balance difference (`STRATEGY.md` §14 "rung 귀속은 잔고 차분이 아니라
+/// order_id 로만"), and the order's own remainder is the ceiling — not the
+/// shared reservation.
+///
+/// # A sell nobody sent does not shrink the book
+///
+/// A sell naming an order this position never registered is not a smaller
+/// position: it is a statement the book cannot attribute. It takes the same
+/// path a lost acknowledgement takes — `UNKNOWN_RECOVERY`, quantity and
+/// reservation frozen, nothing emitted — because the same thing is true in
+/// both cases: broker truth about this position is no longer established
+/// (`GPT-AUTO-CHECK-0010` P0, IN-0024).
+///
+/// # A repeat is judged by what it says
+///
+/// The `fill_id` alone does not decide anything. The lot keeps the facts each
+/// applied fill stated ([`crate::fill::FillLedger`]) and the repeat is judged
+/// against them, because IN-0053 separates the two things a reused id can
+/// mean:
+///
+/// * **exactly the same statement** — the restart replay. Refused with
+///   [`PositionError::DuplicateFill`], which moves quantity and capital by
+///   zero, exactly as before this ledger existed.
+/// * **a different statement** — a late revision or a broker contradiction.
+///   Adopting either number would be a guess, and filing it as a duplicate
+///   would hide the contradiction behind the ordinary replay path
+///   (`GPT-AUTO-CHECK-0008` P1-2). The lot instead goes to
+///   `UNKNOWN_RECOVERY` with its reservation recovery-locked and emits
+///   nothing — the same answer a lost acknowledgement gets, because it is the
+///   same condition: broker truth is no longer known.
+///
+/// The body is validated **before** the ledger is asked, because a malformed
+/// message is not an idempotent replay of a well-formed one
+/// (`IMP-CODE-RULES` §7).
 fn on_fill(
     state: &PositionState,
     fill_id: &FillId,
-    order_id: Option<&OrderId>,
+    order_id: &OrderId,
+    side: Side,
     filled_qty: Qty,
     remaining_qty: Option<Qty>,
     price: Price,
 ) -> Result<Mechanical, PositionError> {
     refuse_if_closed(state)?;
     refuse_if_unknown(state)?;
-    if state.applied_fills().contains(fill_id) {
-        return Err(PositionError::DuplicateFill(fill_id.to_string()));
-    }
     if price.scale() != state.avg_price().scale() {
         return Err(PositionError::ScaleMismatch("fill.price"));
     }
@@ -699,6 +801,31 @@ fn on_fill(
             "must be a positive whole number of shares",
         ));
     }
+    // The side is the broker's own statement, so one id cannot be counted once
+    // as a buy and once as a sell; the order id and the stated remainder are
+    // part of the statement too, so the same id re-attributed to another
+    // broker order is a contradiction rather than a replay — on the sell side
+    // as much as on the buy side.
+    let facts = FillFacts::stated(
+        side,
+        filled_qty,
+        price,
+        None,
+        Some(order_id.clone()),
+        remaining_qty,
+    )?;
+    match state.fills().check(fill_id, &facts) {
+        FillVerdict::ExactDuplicate => {
+            return Err(PositionError::DuplicateFill(fill_id.to_string()));
+        }
+        // Same condition as a lost acknowledgement — broker truth is no
+        // longer known — so it gets the same answer: freeze the book, mark
+        // the reservation unknown (its quantities do not move) and emit
+        // nothing until an attributed `Reconciled` settles which statement
+        // was true.
+        FillVerdict::Conflict { .. } => return on_lost_ack(state),
+        FillVerdict::New => {}
+    }
     let scale = state.avg_price().scale();
     let code = if remaining_qty.is_some_and(|r| r.raw() > 0) {
         ReasonCode::PartialFillApplied
@@ -706,8 +833,25 @@ fn on_fill(
         ReasonCode::FillApplied
     };
 
-    match order_id {
-        None => {
+    match side {
+        Side::Sell => {
+            // Attribution first: only an order this position registered may
+            // reduce it. An unregistered one is refused *before* any
+            // arithmetic, and refused into recovery rather than into an error,
+            // because an unattributable sell means broker truth is no longer
+            // established — the same condition `LostAck` reports.
+            let Some(exit_order) = state.exit_orders().get(order_id) else {
+                return on_lost_ack(state);
+            };
+            let exit_order = exit_order.apply_fill(filled_qty).map_err(|err| match err {
+                PositionError::ConservationViolated { detail, .. } => {
+                    PositionError::ConservationViolated {
+                        order: order_id.to_string(),
+                        detail,
+                    }
+                }
+                other => other,
+            })?;
             // Sell fill: quantity falls, the per-share cost basis does not move.
             if filled_qty.raw() > state.qty().raw() {
                 return Err(PositionError::invalid_field(
@@ -724,7 +868,8 @@ fn on_fill(
             };
             let mut next = state
                 .with_book(new_qty, new_cost, state.avg_price())
-                .with_applied_fill(fill_id.clone());
+                .with_exit_order(order_id.clone(), exit_order)
+                .with_applied_fill(fill_id.clone(), facts)?;
             if new_qty.raw() == 0 {
                 next = next
                     .with_phase(PositionPhase::Closed)
@@ -732,7 +877,8 @@ fn on_fill(
             }
             Ok((next, Vec::new(), code))
         }
-        Some(id) => {
+        Side::Buy => {
+            let id = order_id;
             let (index, rung) = state
                 .ladder()
                 .by_order(id)
@@ -804,7 +950,7 @@ fn on_fill(
                 .with_book(new_qty, new_cost, new_avg)
                 .with_ladder(ladder)
                 .with_reservation(reservation)
-                .with_applied_fill(fill_id.clone());
+                .with_applied_fill(fill_id.clone(), facts)?;
 
             // §7 "불타기 수학": after an add the stop moves to
             // `new_avg − 1R/new_qty` when that is higher than the current stop.

@@ -133,8 +133,11 @@ pub fn check_policy_scope(base: &PositionState, next: &PositionState) -> Result<
     if base.clock_ns() != next.clock_ns() {
         return Err(PositionError::PolicyScopeViolation("clock_ns"));
     }
-    if base.applied_fills() != next.applied_fills() {
-        return Err(PositionError::PolicyScopeViolation("applied_fills"));
+    if base.exit_orders() != next.exit_orders() {
+        return Err(PositionError::PolicyScopeViolation("exit_orders"));
+    }
+    if base.fills() != next.fills() {
+        return Err(PositionError::PolicyScopeViolation("fills"));
     }
     if base.last_event_seq() != next.last_event_seq() {
         return Err(PositionError::PolicyScopeViolation("last_event_seq"));

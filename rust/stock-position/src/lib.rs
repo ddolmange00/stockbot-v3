@@ -117,6 +117,7 @@ macro_rules! code_enum {
 pub mod capital;
 pub mod error;
 pub mod event;
+pub mod fill;
 pub mod intent;
 pub mod policies;
 pub mod policy;
@@ -127,6 +128,9 @@ pub mod state;
 pub use capital::{Reservation, ReservationClass, SagaState};
 pub use error::{Invariant, PositionError};
 pub use event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder};
+pub use fill::{
+    FILL_FACT_FIELDS, FillFacts, FillFactsError, FillLedger, FillLedgerError, FillVerdict,
+};
 pub use intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 pub use policies::{
     ForecastLean, LadderStage, ManageFacts, ManageFactsInput, Proposal, Ratio, Rule,
@@ -135,6 +139,6 @@ pub use policies::{
 pub use policy::{HoldPolicy, PolicyContext, PositionPolicy, PromotionGate};
 pub use reducer::reduce_position;
 pub use state::{
-    FillId, KillState, LadderRung, OrderId, OrderProgress, PlannedLadder, PositionOpen,
+    ExitOrder, FillId, KillState, LadderRung, OrderId, OrderProgress, PlannedLadder, PositionOpen,
     PositionPhase, PositionState, RungId, RungKind, RungStatus, Sleeve,
 };

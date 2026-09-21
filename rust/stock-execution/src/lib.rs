@@ -79,7 +79,9 @@ pub use attribution::{
 };
 pub use broker_error::{BrokerAction, BrokerErrorClass, RetryPolicy, next_action};
 pub use error::ExecutionError;
-pub use fill::{FILL_FACT_FIELDS, FillFacts, FillFactsError, FillLedger, FillVerdict};
+pub use fill::{
+    FILL_FACT_FIELDS, FillFacts, FillFactsError, FillLedger, FillLedgerError, FillVerdict,
+};
 pub use idempotency::{IDEMPOTENCY_RULE_ID, IdempotencyDisposition, IdempotencyKey};
 pub use lot::{LotApplied, LotError, LotId, LotLedger, LotReconcile, PIN_FIELDS, PositionLot};
 pub use netting::{

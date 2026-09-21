@@ -17,6 +17,7 @@
 use stock_domain::numeric::{Price, Qty};
 use stock_domain::time::OrderingKey;
 
+use crate::intent::{Purpose, Side};
 use crate::state::{FillId, OrderId, Sleeve};
 
 code_enum! {
@@ -95,15 +96,24 @@ impl BrokerTruth {
 /// Everything that can move a position.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum PositionEvent {
-    /// An order finished filling. `order_id` is `Some` for a planned add and
-    /// `None` for a reduce/exit fill.
+    /// An order finished filling.
+    ///
+    /// Both the broker order and the side are **stated**, never inferred. An
+    /// earlier shape carried `Option<OrderId>` and read its absence as "this
+    /// is a sell", which threw away the identity of every reduce order: a new
+    /// `fill_id` with a plausible quantity and price was enough to shrink the
+    /// book, and two sells of the same id under different broker orders
+    /// compared as the same statement (`GPT-AUTO-CHECK-0010` P0, IN-0024).
     Fill {
         /// Causal order.
         ordering: OrderingKey,
         /// Broker fill id; a repeat is refused, not re-applied.
         fill_id: FillId,
-        /// Order this fill belongs to. `None` = a sell against an exit intent.
-        order_id: Option<OrderId>,
+        /// Broker order this fill belongs to — a planned rung's order for a
+        /// buy, a registered [`crate::ExitOrder`] for a sell.
+        order_id: OrderId,
+        /// Side as executed, from the order that produced it.
+        side: Side,
         /// Shares filled by this event.
         qty: Qty,
         /// Fill price.
@@ -115,8 +125,10 @@ pub enum PositionEvent {
         ordering: OrderingKey,
         /// Broker fill id.
         fill_id: FillId,
-        /// Order this fill belongs to.
-        order_id: Option<OrderId>,
+        /// Broker order this fill belongs to.
+        order_id: OrderId,
+        /// Side as executed.
+        side: Side,
         /// Shares filled by this event.
         filled_qty: Qty,
         /// Shares still working after it. Checked against the order's own
@@ -125,6 +137,24 @@ pub enum PositionEvent {
         remaining_qty: Qty,
         /// Fill price.
         price: Price,
+    },
+    /// A reduce order was sent to the broker and now has an identity.
+    ///
+    /// The SELL-side counterpart of [`PositionEvent::AddRequested`]: an
+    /// [`PositionEvent::ExitRequested`] (or a policy's take-profit) produces a
+    /// [`crate::PositionIntent::OrderIntent`], the runtime submits it, and
+    /// this event tells the book which broker order that became. Only a
+    /// registered order may reduce the position.
+    ExitOrderSubmitted {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Idempotent broker order id the runtime assigned
+        /// (`IMP-CODE-RULES` §7: stable across a restart).
+        order_id: OrderId,
+        /// Shares the order was sent for; the ceiling its fills may not pass.
+        qty: Qty,
+        /// What the order is for. An `ADD` is refused — a buy has a rung.
+        purpose: Purpose,
     },
     /// The broker acknowledged a cancel. Only now may the unfilled remainder
     /// be released, and only this order's remainder.
@@ -235,6 +265,7 @@ impl PositionEvent {
         match self {
             PositionEvent::Fill { ordering, .. }
             | PositionEvent::PartialFill { ordering, .. }
+            | PositionEvent::ExitOrderSubmitted { ordering, .. }
             | PositionEvent::CancelAck { ordering, .. }
             | PositionEvent::CancelRejected { ordering, .. }
             | PositionEvent::LostAck { ordering, .. }
@@ -255,6 +286,7 @@ impl PositionEvent {
         match self {
             PositionEvent::Fill { .. } => "FILL",
             PositionEvent::PartialFill { .. } => "PARTIAL_FILL",
+            PositionEvent::ExitOrderSubmitted { .. } => "EXIT_ORDER_SUBMITTED",
             PositionEvent::CancelAck { .. } => "CANCEL_ACK",
             PositionEvent::CancelRejected { .. } => "CANCEL_REJECTED",
             PositionEvent::LostAck { .. } => "LOST_ACK",

@@ -225,10 +225,26 @@ fn e2e_01_normal_entry_full_fill_tp1() {
     assert_eq!(reducing.qty(), shares(OPEN_QTY), "nothing has sold yet");
 
     // ── the take-profit sell fills ───────────────────────────────────────
+    //
+    // The runtime submits the reduce intent and tells the position book which
+    // broker order it became — the **same** `BRK-2` the execution side uses
+    // below. Before `GPT-AUTO-CHECK-0010` P0 this row fed the fill with
+    // `order_id: None` and the position book had no way to say which sell
+    // produced it (IN-0024).
+    let reducing = apply(
+        &reducing,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: ordering(3),
+            order_id: order_id("BRK-2"),
+            qty: shares(40),
+            purpose: Purpose::Reduce,
+        },
+    );
     let tp_fill = PositionEvent::Fill {
-        ordering: ordering(3),
+        ordering: ordering(4),
         fill_id: fill_id("F-2"),
-        order_id: None,
+        order_id: order_id("BRK-2"),
+        side: Side::Sell,
         qty: shares(40),
         price: price(TP1_PRICE),
     };
@@ -306,9 +322,10 @@ fn e2e_01_normal_entry_full_fill_tp1() {
             .duplicate_fill(&entry_record, entry_fill)
             .position(&after_tp, OPEN_QTY, 0)
             .duplicate_position_fill(PositionEvent::Fill {
-                ordering: ordering(4),
+                ordering: ordering(5),
                 fill_id: fill_id("F-2"),
-                order_id: None,
+                order_id: order_id("BRK-2"),
+                side: Side::Sell,
                 qty: shares(40),
                 price: price(TP1_PRICE),
             })
@@ -412,7 +429,8 @@ fn e2e_02_partial_fill_cancel_request_releases_nothing() {
         PositionEvent::PartialFill {
             ordering: ordering(3),
             fill_id: fill_id("F-1"),
-            order_id: Some(order_id("BRK-2")),
+            order_id: order_id("BRK-2"),
+            side: Side::Buy,
             filled_qty: shares(40),
             remaining_qty: shares(60),
             price: price(LADDER_PRICE),
@@ -475,7 +493,8 @@ fn e2e_02_partial_fill_cancel_request_releases_nothing() {
             .duplicate_position_fill(PositionEvent::PartialFill {
                 ordering: ordering(6),
                 fill_id: fill_id("F-1"),
-                order_id: Some(order_id("BRK-2")),
+                order_id: order_id("BRK-2"),
+                side: Side::Buy,
                 filled_qty: shares(40),
                 remaining_qty: shares(60),
                 price: price(LADDER_PRICE),
@@ -541,7 +560,8 @@ fn e2e_02_a_cancel_ack_short_of_the_remainder_is_refused_by_both_books() {
         PositionEvent::PartialFill {
             ordering: ordering(3),
             fill_id: fill_id("F-1"),
-            order_id: Some(order_id("BRK-2")),
+            order_id: order_id("BRK-2"),
+            side: Side::Buy,
             filled_qty: shares(40),
             remaining_qty: shares(60),
             price: price(LADDER_PRICE),
@@ -811,12 +831,22 @@ fn e2e_04_duplicate_fill_moves_nothing() {
 
     // ③ the position book
     let opened = tp_lot();
+    let opened = apply(
+        &opened,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: ordering(2),
+            order_id: order_id("BRK-9"),
+            qty: shares(10),
+            purpose: Purpose::Reduce,
+        },
+    );
     let first = apply(
         &opened,
         PositionEvent::Fill {
-            ordering: ordering(2),
+            ordering: ordering(3),
             fill_id: fill_id("F-9"),
-            order_id: None,
+            order_id: order_id("BRK-9"),
+            side: Side::Sell,
             qty: shares(10),
             price: price(TP1_PRICE),
         },
@@ -825,9 +855,10 @@ fn e2e_04_duplicate_fill_moves_nothing() {
     let err = step(
         &first,
         PositionEvent::Fill {
-            ordering: ordering(3),
+            ordering: ordering(4),
             fill_id: fill_id("F-9"),
-            order_id: None,
+            order_id: order_id("BRK-9"),
+            side: Side::Sell,
             qty: shares(10),
             price: price(TP1_PRICE),
         },
@@ -858,9 +889,10 @@ fn e2e_04_duplicate_fill_moves_nothing() {
             .duplicate_fill(&record, event)
             .position(&first, OPEN_QTY, 0)
             .duplicate_position_fill(PositionEvent::Fill {
-                ordering: ordering(4),
+                ordering: ordering(5),
                 fill_id: fill_id("F-9"),
-                order_id: None,
+                order_id: order_id("BRK-9"),
+                side: Side::Sell,
                 qty: shares(10),
                 price: price(TP1_PRICE),
             })
@@ -935,7 +967,8 @@ fn e2e_05_restart_during_pending_order_is_continuous() {
             PositionEvent::PartialFill {
                 ordering: ordering(seq_base + 1),
                 fill_id: fill_id("F-1"),
-                order_id: Some(order_id("BRK-2")),
+                order_id: order_id("BRK-2"),
+                side: Side::Buy,
                 filled_qty: shares(40),
                 remaining_qty: shares(60),
                 price: price(LADDER_PRICE),

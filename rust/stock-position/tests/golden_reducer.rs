@@ -579,7 +579,8 @@ fn pyramid_add_in_profit_is_allowed_and_its_fill_raises_the_stop() {
         PositionEvent::Fill {
             ordering: key(4),
             fill_id: fill("f-P1"),
-            order_id: Some(order("o-P1")),
+            order_id: order("o-P1"),
+            side: Side::Buy,
             qty: shares(40),
             price: price(10_500),
         },
@@ -646,7 +647,8 @@ fn p0_1_kill_requests_cancel_without_terminalizing_the_rung() {
         PositionEvent::PartialFill {
             ordering: key(4),
             fill_id: fill("f-1"),
-            order_id: Some(order("o-L1")),
+            order_id: order("o-L1"),
+            side: Side::Buy,
             filled_qty: shares(20),
             remaining_qty: shares(13),
             price: price(9_800),
@@ -724,7 +726,8 @@ fn p0_2_rung_of_ten_accepts_partial_eight_then_fill_two() {
         PositionEvent::PartialFill {
             ordering: key(3),
             fill_id: fill("f-1"),
-            order_id: Some(order("o-C1")),
+            order_id: order("o-C1"),
+            side: Side::Buy,
             filled_qty: shares(8),
             remaining_qty: shares(2),
             price: price(9_800),
@@ -738,7 +741,8 @@ fn p0_2_rung_of_ten_accepts_partial_eight_then_fill_two() {
         PositionEvent::Fill {
             ordering: key(4),
             fill_id: fill("f-2"),
-            order_id: Some(order("o-C1")),
+            order_id: order("o-C1"),
+            side: Side::Buy,
             qty: shares(2),
             price: price(9_800),
         },
@@ -760,7 +764,8 @@ fn p0_2_rung_of_ten_refuses_a_second_eight_share_fill() {
         PositionEvent::PartialFill {
             ordering: key(3),
             fill_id: fill("f-1"),
-            order_id: Some(order("o-C1")),
+            order_id: order("o-C1"),
+            side: Side::Buy,
             filled_qty: shares(8),
             remaining_qty: shares(2),
             price: price(9_800),
@@ -773,7 +778,8 @@ fn p0_2_rung_of_ten_refuses_a_second_eight_share_fill() {
         PositionEvent::Fill {
             ordering: key(4),
             fill_id: fill("f-2"),
-            order_id: Some(order("o-C1")),
+            order_id: order("o-C1"),
+            side: Side::Buy,
             qty: shares(8),
             price: price(9_800),
         },
@@ -904,7 +910,8 @@ fn p1_8c0006_a_cancel_ack_equal_to_the_remainder_releases_it() {
         PositionEvent::PartialFill {
             ordering: key(3),
             fill_id: fill("f-1"),
-            order_id: Some(order("o-C1")),
+            order_id: order("o-C1"),
+            side: Side::Buy,
             filled_qty: shares(4),
             remaining_qty: shares(6),
             price: price(9_800),
@@ -956,7 +963,8 @@ fn p0_2_duplicate_fill_id_changes_quantity_and_capital_by_zero() {
         PositionEvent::PartialFill {
             ordering: key(3),
             fill_id: fill("f-1"),
-            order_id: Some(order("o-C1")),
+            order_id: order("o-C1"),
+            side: Side::Buy,
             filled_qty: shares(8),
             remaining_qty: shares(2),
             price: price(9_800),
@@ -971,7 +979,8 @@ fn p0_2_duplicate_fill_id_changes_quantity_and_capital_by_zero() {
         PositionEvent::PartialFill {
             ordering: key(4),
             fill_id: fill("f-1"),
-            order_id: Some(order("o-C1")),
+            order_id: order("o-C1"),
+            side: Side::Buy,
             filled_qty: shares(8),
             remaining_qty: shares(2),
             price: price(9_800),
@@ -986,6 +995,497 @@ fn p0_2_duplicate_fill_id_changes_quantity_and_capital_by_zero() {
     assert_eq!(before.reservation(), state.reservation());
 }
 
+// ── sell attribution by broker order (GPT-AUTO-CHECK-0010 P0, IN-0024) ─────
+//
+// A sell used to reach the book carrying `order_id: None`, and the reducer
+// read that absence as "this is a sell". Two things followed: a fill naming no
+// order at all reduced the position, and two sells of the same `fill_id` under
+// different broker orders compared as the same statement. Both are closed by
+// stating the order and the side, and by attributing a sell only to an order
+// this position registered with `ExitOrderSubmitted`.
+
+/// A 100-share lot leaving the position, with its exit order registered under
+/// `o-exit` for `qty` shares.
+fn exiting_with_registered_order(qty: i64) -> (PositionState, PolicyContext) {
+    let ctx = ctx();
+    let exiting = apply(
+        &base(),
+        PositionEvent::ExitRequested {
+            ordering: key(2),
+            reason: ExitReason::TakeProfit,
+        },
+        &ctx,
+    );
+    let registered = apply(
+        &exiting,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(3),
+            order_id: order("o-exit"),
+            qty: shares(qty),
+            purpose: Purpose::Exit,
+        },
+        &ctx,
+    );
+    (registered, ctx)
+}
+
+/// The audit's counterexample: an open position and a well-formed sell naming
+/// a broker order nobody registered. It may not shrink the book — an
+/// unattributable sell means broker truth is no longer established, so it
+/// takes the same path a lost acknowledgement takes.
+#[test]
+fn p0_0010_a_sell_naming_an_unregistered_order_does_not_reduce() {
+    let ctx = ctx();
+    let before = base();
+
+    let transition = step(
+        &before,
+        PositionEvent::Fill {
+            ordering: key(2),
+            fill_id: fill("f-ghost"),
+            order_id: order("o-nobody-sent-this"),
+            side: Side::Sell,
+            qty: shares(40),
+            price: price(10_400),
+        },
+        &ctx,
+    )
+    .expect("an unattributable sell enters recovery");
+
+    assert_eq!(transition.reason, ReasonCode::AwaitingReconcile);
+    assert_eq!(transition.next.phase(), PositionPhase::UnknownRecovery);
+    assert!(transition.intents.is_empty());
+    assert_eq!(transition.next.qty(), before.qty(), "nothing was sold");
+    assert_eq!(transition.next.cost_basis(), before.cost_basis());
+    assert_eq!(
+        transition.next.reservation().reserved_qty(),
+        before.reservation().reserved_qty()
+    );
+    // The fill is not recorded either: it was never applied to anything.
+    assert_eq!(transition.next.fills(), before.fills());
+}
+
+/// The registered order's own fill still reduces the position, exactly once,
+/// and the registry counts it.
+#[test]
+fn p0_0010_a_sell_on_a_registered_exit_order_reduces_once() {
+    let (state, ctx) = exiting_with_registered_order(40);
+    assert_eq!(state.exit_orders().len(), 1);
+    assert_eq!(state.exit_outstanding_raw(), 40);
+
+    let sold = step(
+        &state,
+        PositionEvent::Fill {
+            ordering: key(4),
+            fill_id: fill("f-tp"),
+            order_id: order("o-exit"),
+            side: Side::Sell,
+            qty: shares(40),
+            price: price(10_400),
+        },
+        &ctx,
+    )
+    .expect("the registered order's fill");
+
+    assert_eq!(sold.next.qty(), shares(60));
+    // A sell keeps the per-share basis: 10,000.00 − 40 × 100.00 = 6,000.00.
+    assert_eq!(sold.next.cost_basis(), money(600_000));
+    assert_eq!(sold.next.avg_price(), price(10_000));
+    let registered = sold
+        .next
+        .exit_orders()
+        .get(&order("o-exit"))
+        .expect("order");
+    assert_eq!(registered.filled(), shares(40));
+    assert_eq!(registered.outstanding_raw(), 0);
+    assert!(registered.is_done());
+
+    // The exact replay is the quiet duplicate it is for a buy.
+    let err = step(
+        &sold.next,
+        PositionEvent::Fill {
+            ordering: key(5),
+            fill_id: fill("f-tp"),
+            order_id: order("o-exit"),
+            side: Side::Sell,
+            qty: shares(40),
+            price: price(10_400),
+        },
+        &ctx,
+    )
+    .expect_err("a replayed sell is refused");
+    assert_eq!(err.to_string(), "duplicate fill id: f-tp");
+}
+
+/// The case the old shape could not see at all: the same SELL `fill_id`, the
+/// same quantity and price, restated under a **different** broker order. With
+/// `order_id: None` on both statements the two compared equal and the second
+/// was answered "duplicate"; now it is the contradiction it is.
+#[test]
+fn p0_0010_the_same_sell_fill_id_under_another_order_is_a_conflict() {
+    let (state, ctx) = exiting_with_registered_order(40);
+    let state = apply(
+        &state,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(4),
+            order_id: order("o-exit-2"),
+            qty: shares(30),
+            purpose: Purpose::Reduce,
+        },
+        &ctx,
+    );
+    let before = apply(
+        &state,
+        PositionEvent::Fill {
+            ordering: key(5),
+            fill_id: fill("f-tp"),
+            order_id: order("o-exit"),
+            side: Side::Sell,
+            qty: shares(40),
+            price: price(10_400),
+        },
+        &ctx,
+    );
+    assert_eq!(before.qty(), shares(60));
+
+    let restated = step(
+        &before,
+        PositionEvent::Fill {
+            ordering: key(6),
+            fill_id: fill("f-tp"),
+            order_id: order("o-exit-2"),
+            side: Side::Sell,
+            qty: shares(40),
+            price: price(10_400),
+        },
+        &ctx,
+    )
+    .expect("a conflict enters recovery");
+
+    assert_eq!(restated.reason, ReasonCode::AwaitingReconcile);
+    assert_eq!(restated.next.phase(), PositionPhase::UnknownRecovery);
+    assert!(restated.intents.is_empty());
+    assert_eq!(restated.next.qty(), before.qty(), "nothing sold twice");
+    assert_eq!(restated.next.cost_basis(), before.cost_basis());
+    assert_eq!(restated.next.exit_orders(), before.exit_orders());
+    assert_eq!(restated.next.fills(), before.fills());
+}
+
+/// A registered order is a ceiling as well as a name: the broker may not sell
+/// more under it than it was sent for.
+#[test]
+fn p0_0010_a_sell_beyond_the_registered_order_is_refused() {
+    let (state, ctx) = exiting_with_registered_order(40);
+
+    let err = step(
+        &state,
+        PositionEvent::Fill {
+            ordering: key(4),
+            fill_id: fill("f-too-big"),
+            order_id: order("o-exit"),
+            side: Side::Sell,
+            qty: shares(41),
+            price: price(10_400),
+        },
+        &ctx,
+    )
+    .expect_err("41 sold on a 40-share order");
+
+    match err {
+        PositionError::ConservationViolated { order, detail } => {
+            assert_eq!(order, "o-exit");
+            assert!(detail.contains("41"), "{detail}");
+        }
+        other => panic!("expected a conservation refusal, got {other}"),
+    }
+}
+
+/// The registry may not promise more shares than the position holds: reduce
+/// orders that add up past the book would be a short.
+#[test]
+fn p0_0010_reduce_orders_may_not_promise_more_than_is_held() {
+    let (state, ctx) = exiting_with_registered_order(100);
+
+    let err = step(
+        &state,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(4),
+            order_id: order("o-exit-2"),
+            qty: shares(1),
+            purpose: Purpose::Reduce,
+        },
+        &ctx,
+    )
+    .expect_err("101 promised of 100 held");
+
+    assert!(
+        matches!(err, PositionError::ConservationViolated { .. }),
+        "got {err}"
+    );
+}
+
+/// Restart changes nothing: the registry and the fill facts both survive the
+/// wire, so the restored lot answers an unregistered sell exactly as the lot
+/// that never left memory.
+#[test]
+fn p0_0010_the_exit_registry_survives_the_wire() {
+    let (state, ctx) = exiting_with_registered_order(40);
+    let sold = apply(
+        &state,
+        PositionEvent::Fill {
+            ordering: key(4),
+            fill_id: fill("f-tp"),
+            order_id: order("o-exit"),
+            side: Side::Sell,
+            qty: shares(40),
+            price: price(10_400),
+        },
+        &ctx,
+    );
+
+    let json = serde_json::to_string(&sold).expect("serialize");
+    let restored = serde_json::from_str::<PositionState>(&json).expect("restore");
+    assert_eq!(restored, sold);
+    assert_eq!(
+        restored
+            .exit_orders()
+            .get(&order("o-exit"))
+            .expect("order")
+            .filled(),
+        shares(40)
+    );
+
+    let ghost = PositionEvent::Fill {
+        ordering: key(5),
+        fill_id: fill("f-ghost"),
+        order_id: order("o-nobody-sent-this"),
+        side: Side::Sell,
+        qty: shares(10),
+        price: price(10_400),
+    };
+    assert_eq!(
+        step(&restored, ghost.clone(), &ctx).expect("recovery"),
+        step(&sold, ghost, &ctx).expect("recovery")
+    );
+}
+
+// ── same fill id, different facts (GPT-AUTO-CHECK-0008 P1-2, IN-0053) ───────
+
+/// The lot after `f-1` was applied as `8 @ 98.00` against `o-C1`, leaving 2
+/// working. Every conflict golden below restates exactly one axis of it.
+fn lot_with_f1_applied() -> (PositionState, PolicyContext) {
+    let ctx = ctx();
+    let opened = apply(&ten_share_lot(), add_event(2, 0, "o-C1"), &ctx);
+    let filled = apply(
+        &opened,
+        PositionEvent::PartialFill {
+            ordering: key(3),
+            fill_id: fill("f-1"),
+            order_id: order("o-C1"),
+            side: Side::Buy,
+            filled_qty: shares(8),
+            remaining_qty: shares(2),
+            price: price(9_800),
+        },
+        &ctx,
+    );
+    (filled, ctx)
+}
+
+/// A restated fill is a contradiction, not a replay: the book freezes and
+/// nothing moves. Shared by the four axis goldens so each of them states only
+/// what it changed.
+fn assert_conflict_freezes(before: &PositionState, restated: PositionEvent, ctx: &PolicyContext) {
+    let transition = step(before, restated, ctx).expect("a conflict enters recovery");
+
+    assert_eq!(transition.reason, ReasonCode::AwaitingReconcile);
+    assert_eq!(transition.next.phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(transition.next.reservation().saga(), SagaState::Unknown);
+    assert!(
+        transition.intents.is_empty(),
+        "a frozen book emits no intent"
+    );
+    // Quantity, cost, the reservation's quantities and the ledger itself are
+    // exactly what they were: neither statement was adopted.
+    assert_eq!(transition.next.qty(), before.qty());
+    assert_eq!(transition.next.cost_basis(), before.cost_basis());
+    assert_eq!(transition.next.avg_price(), before.avg_price());
+    assert_eq!(
+        transition.next.reservation().reserved_qty(),
+        before.reservation().reserved_qty()
+    );
+    assert_eq!(
+        transition.next.reservation().committed_qty(),
+        before.reservation().committed_qty()
+    );
+    assert_eq!(transition.next.fills(), before.fills());
+    assert_eq!(remaining_of(&transition.next, "o-C1"), 2);
+}
+
+/// Same id, different quantity — the `40 -> 60` restatement IN-0053 calls a
+/// late revision rather than a duplicate.
+#[test]
+fn p1_0008_same_fill_id_with_a_changed_quantity_is_a_conflict() {
+    let (before, ctx) = lot_with_f1_applied();
+    assert_conflict_freezes(
+        &before,
+        PositionEvent::PartialFill {
+            ordering: key(4),
+            fill_id: fill("f-1"),
+            order_id: order("o-C1"),
+            side: Side::Buy,
+            filled_qty: shares(5),
+            remaining_qty: shares(2),
+            price: price(9_800),
+        },
+        &ctx,
+    );
+}
+
+/// Same id, different price. The shares would cost different money, so the two
+/// statements cannot both be true.
+#[test]
+fn p1_0008_same_fill_id_with_a_changed_price_is_a_conflict() {
+    let (before, ctx) = lot_with_f1_applied();
+    assert_conflict_freezes(
+        &before,
+        PositionEvent::PartialFill {
+            ordering: key(4),
+            fill_id: fill("f-1"),
+            order_id: order("o-C1"),
+            side: Side::Buy,
+            filled_qty: shares(8),
+            remaining_qty: shares(2),
+            price: price(9_900),
+        },
+        &ctx,
+    );
+}
+
+/// Same id, re-attributed to another broker order. Side, quantity and price
+/// all still fit, which is exactly the case a bare id list cannot see: without
+/// the stored `order_id` this lands on the quiet duplicate path and the
+/// cross-order restatement is never reported (`STRATEGY.md` §14).
+#[test]
+fn p1_0008_same_fill_id_re_attributed_to_another_order_is_a_conflict() {
+    let ctx = ctx();
+    let two = apply(&two_ladder_lot(), add_event(2, 0, "o-L1"), &ctx);
+    let two = apply(&two, add_event(3, 1, "o-L2"), &ctx);
+    let before = apply(
+        &two,
+        PositionEvent::PartialFill {
+            ordering: key(4),
+            fill_id: fill("f-1"),
+            order_id: order("o-L1"),
+            side: Side::Buy,
+            filled_qty: shares(10),
+            remaining_qty: shares(40),
+            price: price(9_800),
+        },
+        &ctx,
+    );
+
+    let transition = step(
+        &before,
+        PositionEvent::PartialFill {
+            ordering: key(5),
+            fill_id: fill("f-1"),
+            order_id: order("o-L2"),
+            side: Side::Buy,
+            filled_qty: shares(10),
+            remaining_qty: shares(40),
+            price: price(9_800),
+        },
+        &ctx,
+    )
+    .expect("a conflict enters recovery");
+
+    assert_eq!(transition.reason, ReasonCode::AwaitingReconcile);
+    assert_eq!(transition.next.phase(), PositionPhase::UnknownRecovery);
+    assert!(transition.intents.is_empty());
+    assert_eq!(transition.next.qty(), before.qty());
+    assert_eq!(transition.next.cost_basis(), before.cost_basis());
+    assert_eq!(transition.next.fills(), before.fills());
+    // Neither order moved: the second rung is untouched and the first keeps
+    // the remainder the applied fill left it.
+    assert_eq!(
+        remaining_of(&transition.next, "o-L1"),
+        remaining_of(&before, "o-L1")
+    );
+    assert_eq!(
+        remaining_of(&transition.next, "o-L2"),
+        remaining_of(&before, "o-L2")
+    );
+}
+
+/// Same id, same quantity and price, different stated remainder. The broker is
+/// contradicting itself about what is still working, which decides reserved
+/// capital — so it is a conflict, not a replay.
+#[test]
+fn p1_0008_same_partial_fill_with_a_changed_remainder_is_a_conflict() {
+    let (before, ctx) = lot_with_f1_applied();
+    assert_conflict_freezes(
+        &before,
+        PositionEvent::PartialFill {
+            ordering: key(4),
+            fill_id: fill("f-1"),
+            order_id: order("o-C1"),
+            side: Side::Buy,
+            filled_qty: shares(8),
+            remaining_qty: shares(0),
+            price: price(9_800),
+        },
+        &ctx,
+    );
+}
+
+/// `Fill` and `PartialFill` are two statements about the remainder, so the
+/// same id arriving as the other kind is a conflict even when every number
+/// matches.
+#[test]
+fn p1_0008_the_same_fill_id_as_a_full_fill_is_a_conflict() {
+    let (before, ctx) = lot_with_f1_applied();
+    assert_conflict_freezes(
+        &before,
+        PositionEvent::Fill {
+            ordering: key(4),
+            fill_id: fill("f-1"),
+            order_id: order("o-C1"),
+            side: Side::Buy,
+            qty: shares(8),
+            price: price(9_800),
+        },
+        &ctx,
+    );
+}
+
+/// The other half of the rule: every axis equal is still the quiet duplicate
+/// it always was — `DuplicateFill`, quantity and capital unchanged. Without
+/// this, "distinguish a revision" could be satisfied by calling everything a
+/// conflict.
+#[test]
+fn p1_0008_the_identical_restatement_is_still_an_ordinary_duplicate() {
+    let (before, ctx) = lot_with_f1_applied();
+    let err = step(
+        &before,
+        PositionEvent::PartialFill {
+            ordering: key(4),
+            fill_id: fill("f-1"),
+            order_id: order("o-C1"),
+            side: Side::Buy,
+            filled_qty: shares(8),
+            remaining_qty: shares(2),
+            price: price(9_800),
+        },
+        &ctx,
+    )
+    .expect_err("an exact replay is refused");
+
+    assert_eq!(err.to_string(), "duplicate fill id: f-1");
+    assert_eq!(before.phase(), PositionPhase::Open);
+    assert_ne!(before.reservation().saga(), SagaState::Unknown);
+}
+
 /// A cancel request keeps the exact remainder until the acknowledgement.
 #[test]
 fn p0_2_partial_then_cancel_request_retains_exact_remainder_until_ack() {
@@ -996,7 +1496,8 @@ fn p0_2_partial_then_cancel_request_retains_exact_remainder_until_ack() {
         PositionEvent::PartialFill {
             ordering: key(3),
             fill_id: fill("f-1"),
-            order_id: Some(order("o-L1")),
+            order_id: order("o-L1"),
+            side: Side::Buy,
             filled_qty: shares(20),
             remaining_qty: shares(13),
             price: price(9_800),
@@ -1040,7 +1541,8 @@ fn p0_2_fill_for_an_unknown_order_id_is_unattributed() {
         PositionEvent::Fill {
             ordering: key(2),
             fill_id: fill("f-x"),
-            order_id: Some(order("o-ghost")),
+            order_id: order("o-ghost"),
+            side: Side::Buy,
             qty: shares(5),
             price: price(9_800),
         },
@@ -1166,7 +1668,8 @@ fn unknown_recovery_freezes_the_book() {
         PositionEvent::Fill {
             ordering: key(4),
             fill_id: fill("f-1"),
-            order_id: Some(order("o-L1")),
+            order_id: order("o-L1"),
+            side: Side::Buy,
             qty: shares(10),
             price: price(9_800),
         },
@@ -1845,7 +2348,8 @@ fn row43_same_event_tape_twice_is_identical() {
             PositionEvent::Fill {
                 ordering: key(5),
                 fill_id: fill("f-P1"),
-                order_id: Some(order("o-P1")),
+                order_id: order("o-P1"),
+                side: Side::Buy,
                 qty: shares(40),
                 price: price(10_500),
             },
@@ -1887,12 +2391,26 @@ fn full_exit_fill_closes_the_position() {
     );
     assert_eq!(state.phase(), PositionPhase::Exiting);
 
+    // The runtime submits the exit intent and tells the book which broker
+    // order it became; only then can that order's fill reduce the position.
+    let state = apply(
+        &state,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: key(3),
+            order_id: order("o-exit"),
+            qty: shares(100),
+            purpose: Purpose::Exit,
+        },
+        &ctx,
+    );
+
     let t = step(
         &state,
         PositionEvent::Fill {
-            ordering: key(3),
+            ordering: key(4),
             fill_id: fill("f-exit"),
-            order_id: None,
+            order_id: order("o-exit"),
+            side: Side::Sell,
             qty: shares(100),
             price: price(10_400),
         },

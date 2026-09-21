@@ -10,6 +10,7 @@ use stock_domain::error::DomainError;
 use thiserror::Error;
 
 use crate::capital::SagaState;
+use crate::fill::{FillFactsError, FillLedgerError};
 
 code_enum! {
     /// The named invariant a refused transition would have broken.
@@ -84,10 +85,27 @@ pub enum PositionError {
     #[error("unattributed fill: {0}")]
     UnattributedFill(String),
 
-    /// This fill id was already applied. Returning an error leaves quantity and
-    /// capital untouched, which is the idempotency guarantee for a replay.
+    /// This fill id was already applied **stating exactly the same facts**.
+    /// Returning an error leaves quantity and capital untouched, which is the
+    /// idempotency guarantee for a replay.
     #[error("duplicate fill id: {0}")]
     DuplicateFill(String),
+
+    /// The same `fill_id` arrived stating different facts — a different side,
+    /// quantity, price, fee, order id or remainder ([`crate::fill`], IN-0053).
+    /// A late revision is not a duplicate: neither statement is adopted, and
+    /// the lot goes to [`crate::PositionPhase::UnknownRecovery`] instead of
+    /// quietly keeping the first one (`GPT-AUTO-CHECK-0008` P1-2).
+    ///
+    /// The variant itself is for the boundaries that cannot enter recovery —
+    /// a restored wire document, a lot that is already recovering or closed.
+    #[error("conflicting fill {fill_id}: {} differ from the fill already applied", .differs.join(", "))]
+    FillConflict {
+        /// Fill id both statements claim.
+        fill_id: String,
+        /// Fields that disagree, in [`crate::FILL_FACT_FIELDS`] order.
+        differs: Vec<&'static str>,
+    },
 
     /// The state handed to the reducer is not well formed — for example a
     /// current stop below the initial one, or a quantity carrying a fractional
@@ -153,6 +171,51 @@ pub enum PositionError {
     /// An unknown contract string was parsed.
     #[error("unknown contract code: {0}")]
     UnknownCode(String),
+}
+
+impl From<FillFactsError> for PositionError {
+    /// Maps the shared fill-facts refusals onto this crate's own vocabulary,
+    /// so [`crate::fill`] can be the single definition without either consumer
+    /// inheriting the other's error type. The two quantity causes keep the
+    /// wording the reducer used before the ledger existed.
+    fn from(err: FillFactsError) -> PositionError {
+        match err {
+            FillFactsError::QtyScale | FillFactsError::QtyNotPositive => {
+                PositionError::invalid_field(
+                    "fill.qty",
+                    "must be a positive whole number of shares",
+                )
+            }
+            FillFactsError::PriceNotPositive => {
+                PositionError::invalid_field("fill.price", "must be greater than zero")
+            }
+            FillFactsError::NegativeFee => {
+                PositionError::invalid_field("fill.fee", "must not be negative")
+            }
+            FillFactsError::RemainingScale | FillFactsError::RemainingNegative => {
+                PositionError::invalid_field(
+                    "fill.remaining_qty",
+                    "must be a non-negative whole number of shares",
+                )
+            }
+        }
+    }
+}
+
+impl From<FillLedgerError> for PositionError {
+    fn from(err: FillLedgerError) -> PositionError {
+        match err {
+            FillLedgerError::BlankFillId => {
+                PositionError::invalid_field("fill_ledger.fill_id", "must not be blank")
+            }
+            FillLedgerError::DuplicateFill(id) => PositionError::DuplicateFill(id),
+            FillLedgerError::Facts(facts) => facts.into(),
+            FillLedgerError::Conflict { fill_id, differs } => {
+                PositionError::FillConflict { fill_id, differs }
+            }
+            FillLedgerError::Overflow(field) => PositionError::Overflow(field),
+        }
+    }
 }
 
 impl PositionError {

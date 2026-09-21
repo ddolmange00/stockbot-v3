@@ -1187,7 +1187,7 @@ mod tests {
     use stock_domain::numeric::Qty;
     use stock_domain::package::PositionPin;
     use stock_domain::time::OrderingKey;
-    use stock_position::Side;
+    use stock_position::{OrderId, Side};
 
     use super::{AccountKey, ExecutedAllocation, IntentId, StrategyId};
     use crate::attribution::{AttributionError, FillAllocator};
@@ -1220,7 +1220,8 @@ mod tests {
             },
         };
 
-        let err = FillAllocator::new(&[row]).expect_err("the row credits W07 and pins W01");
+        let err = FillAllocator::new(&[row], OrderId::new("brk-1").expect("order id"))
+            .expect_err("the row credits W07 and pins W01");
         assert_eq!(
             err,
             AttributionError::InvalidField {

@@ -15,6 +15,7 @@
 
 use stock_domain::error::DomainError;
 use stock_domain::execution::OrderState;
+use stock_position::fill::{FillFactsError, FillLedgerError};
 use thiserror::Error;
 
 /// Every way an execution transition can be refused.
@@ -111,6 +112,46 @@ pub enum ExecutionError {
     /// A `stock-domain` contract refused the value.
     #[error(transparent)]
     Domain(#[from] DomainError),
+}
+
+impl From<FillFactsError> for ExecutionError {
+    /// Maps the shared fill-facts refusals onto this crate's vocabulary, so
+    /// [`crate::fill`] can be the single definition without this crate
+    /// inheriting a foreign error type.
+    fn from(err: FillFactsError) -> ExecutionError {
+        match err {
+            FillFactsError::QtyScale => ExecutionError::ScaleMismatch("fill.qty"),
+            FillFactsError::QtyNotPositive => {
+                ExecutionError::invalid_field("fill.qty", "must be greater than zero")
+            }
+            FillFactsError::PriceNotPositive => {
+                ExecutionError::invalid_field("fill.price", "must be greater than zero")
+            }
+            FillFactsError::NegativeFee => {
+                ExecutionError::invalid_field("fill.fee", "must not be negative")
+            }
+            FillFactsError::RemainingScale => ExecutionError::ScaleMismatch("fill.remaining"),
+            FillFactsError::RemainingNegative => {
+                ExecutionError::invalid_field("fill.remaining", "must not be negative")
+            }
+        }
+    }
+}
+
+impl From<FillLedgerError> for ExecutionError {
+    fn from(err: FillLedgerError) -> ExecutionError {
+        match err {
+            FillLedgerError::BlankFillId => {
+                ExecutionError::invalid_field("fill_ledger.fill_id", "must not be blank")
+            }
+            FillLedgerError::DuplicateFill(id) => ExecutionError::DuplicateFill(id),
+            FillLedgerError::Facts(facts) => facts.into(),
+            FillLedgerError::Conflict { fill_id, differs } => {
+                ExecutionError::FillConflict { fill_id, differs }
+            }
+            FillLedgerError::Overflow(field) => ExecutionError::Overflow(field),
+        }
+    }
 }
 
 impl ExecutionError {

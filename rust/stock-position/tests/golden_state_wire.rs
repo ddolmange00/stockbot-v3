@@ -35,8 +35,8 @@ use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey};
 use stock_position::{
     BrokerTruth, ExitReason, FillId, HoldPolicy, KillState, LadderRung, OrderId, PlannedLadder,
     PolicyContext, PositionEvent, PositionOpen, PositionPhase, PositionState, PromotionGate,
-    ReconciledOrder, Reservation, ReservationClass, RungId, RungKind, RungStatus, SagaState,
-    Sleeve, reduce_position,
+    Purpose, ReasonCode, ReconciledOrder, Reservation, ReservationClass, RungId, RungKind,
+    RungStatus, SagaState, Side, Sleeve, reduce_position,
 };
 
 const SCALE: u8 = 2;
@@ -174,7 +174,8 @@ fn partial_cancel_pending() -> PositionState {
         PositionEvent::PartialFill {
             ordering: key(3),
             fill_id: fill("F-1"),
-            order_id: Some(order("BRK-1")),
+            order_id: order("BRK-1"),
+            side: Side::Buy,
             filled_qty: shares(13),
             remaining_qty: shares(20),
             price: price(9_800),
@@ -231,12 +232,22 @@ fn exited() -> PositionState {
             reason: ExitReason::ThesisInvalidated,
         },
     );
-    apply(
+    let submitted = apply(
         &exiting,
-        PositionEvent::Fill {
+        PositionEvent::ExitOrderSubmitted {
             ordering: key(3),
+            order_id: order("BRK-X"),
+            qty: shares(100),
+            purpose: Purpose::Exit,
+        },
+    );
+    apply(
+        &submitted,
+        PositionEvent::Fill {
+            ordering: key(4),
             fill_id: fill("F-X"),
-            order_id: None,
+            order_id: order("BRK-X"),
+            side: Side::Sell,
             qty: shares(100),
             price: price(10_100),
         },
@@ -304,7 +315,7 @@ fn the_six_lots_are_six_different_shapes() {
     );
     assert_eq!(progress.cumulative_filled(), shares(13));
     assert_eq!(progress.remaining_qty(), shares(20));
-    assert_eq!(pending.applied_fills().len(), 1);
+    assert_eq!(pending.fills().len(), 1);
 
     assert_eq!(kill_engaged().kill(), KillState::Engaged);
 
@@ -339,11 +350,12 @@ fn the_serialised_shape_is_unchanged() {
         "mark",
         "clock_ns",
         "protection_due_ns",
-        "applied_fills",
+        "exit_orders",
+        "fills",
         "last_event_seq",
     ];
     // `serde_json::Value` sorts its keys, so the emitted order is read from the
-    // text. None of the eighteen names is reused by a nested object, so the
+    // text. None of the nineteen names is reused by a nested object, so the
     // first occurrence of each is the top-level one.
     let text = serde_json::to_string(&partial_cancel_pending()).expect("serialize");
     let mut previous = 0usize;
@@ -362,7 +374,25 @@ fn the_serialised_shape_is_unchanged() {
         "the document gained or lost a field"
     );
     assert_eq!(doc["instrument_id"], json!("KRX:005930"));
-    assert_eq!(doc["applied_fills"], json!(["F-1"]));
+    // The ledger row is the fill's own statement, not just its id: the
+    // position book judges a reused id by what it says (IN-0053,
+    // `GPT-AUTO-CHECK-0008` P1-2). `fee` is absent because a position event
+    // does not carry one.
+    // A resting ladder leg has sent no reduce order, so the SELL-side registry
+    // is empty; `exited()` below is where it carries one
+    // (`GPT-AUTO-CHECK-0010` P0).
+    assert_eq!(doc["exit_orders"], json!({}));
+    assert_eq!(
+        doc["fills"],
+        json!([{
+            "fill_id": "F-1",
+            "side": "BUY",
+            "qty": {"raw": 13, "scale": 0},
+            "price": {"raw": 9_800, "scale": 2},
+            "order_id": "BRK-1",
+            "remaining": {"raw": 20, "scale": 0},
+        }])
+    );
     assert_eq!(doc["phase"], json!("OPEN"));
     assert_eq!(doc["ladder"]["rungs"][0]["id"], json!("L1"));
     assert_eq!(doc["ladder"]["rungs"][0]["status"], json!("CANCEL_PENDING"));
@@ -432,7 +462,8 @@ fn fill_after_restart_books_the_same_shares() {
         PositionEvent::PartialFill {
             ordering: key(3),
             fill_id: fill("F-1"),
-            order_id: Some(order("BRK-1")),
+            order_id: order("BRK-1"),
+            side: Side::Buy,
             filled_qty: shares(13),
             remaining_qty: shares(20),
             price: price(9_800),
@@ -462,21 +493,59 @@ fn reconcile_after_restart_settles_the_same_capital() {
 }
 
 /// The replay guard survives the wire: a fill already applied before the
-/// restart is still refused after it.
+/// restart, **restated identically**, is still refused after it.
 #[test]
 fn a_fill_applied_before_the_restart_is_still_a_duplicate_after_it() {
     let restored = roundtrip(&partial_cancel_pending());
     let replay = PositionEvent::PartialFill {
         ordering: key(5),
         fill_id: fill("F-1"),
-        order_id: Some(order("BRK-1")),
-        filled_qty: shares(5),
-        remaining_qty: shares(15),
+        order_id: order("BRK-1"),
+        side: Side::Buy,
+        filled_qty: shares(13),
+        remaining_qty: shares(20),
         price: price(9_800),
     };
     let err = reduce_position(&restored, &replay, &ctx(), &HoldPolicy)
         .expect_err("a replayed fill is refused");
     assert_eq!(err.to_string(), "duplicate fill id: F-1");
+}
+
+/// The *facts* survive the wire too, which is the half of the guard a bare id
+/// list could not carry: the restored lot answers a restated `F-1` exactly as
+/// the in-memory lot does — recovery, not "duplicate"
+/// (`GPT-AUTO-CHECK-0008` P1-2, IN-0053).
+#[test]
+fn a_restated_fill_after_the_restart_reaches_recovery_not_duplicate() {
+    let live = partial_cancel_pending();
+    let restored = roundtrip(&live);
+    let restated = PositionEvent::PartialFill {
+        ordering: key(5),
+        fill_id: fill("F-1"),
+        order_id: order("BRK-1"),
+        side: Side::Buy,
+        filled_qty: shares(5),
+        remaining_qty: shares(15),
+        price: price(9_800),
+    };
+
+    let from_memory =
+        reduce_position(&live, &restated, &ctx(), &HoldPolicy).expect("conflict enters recovery");
+    let from_wire = reduce_position(&restored, &restated, &ctx(), &HoldPolicy)
+        .expect("conflict enters recovery");
+
+    assert_eq!(from_memory.reason, ReasonCode::AwaitingReconcile);
+    assert_eq!(from_memory.next.phase(), PositionPhase::UnknownRecovery);
+    assert!(from_memory.intents.is_empty());
+    // Nothing moved: the contradiction is recorded as "unknown", not applied.
+    assert_eq!(from_memory.next.qty(), live.qty());
+    assert_eq!(from_memory.next.cost_basis(), live.cost_basis());
+    assert_eq!(
+        from_memory.next.reservation().reserved_qty(),
+        live.reservation().reserved_qty()
+    );
+    assert_eq!(from_memory.next.fills(), live.fills());
+    assert_eq!(from_wire, from_memory);
 }
 
 // ── 3. refusals ──────────────────────────────────────────────────────────────
@@ -645,9 +714,72 @@ fn wire_rejects_a_reservation_the_saga_forbids() {
 #[test]
 fn wire_rejects_a_duplicated_applied_fill() {
     let message = refuse(&partial_cancel_pending(), |doc| {
-        doc["applied_fills"] = json!(["F-1", "F-1"]);
+        let row = doc["fills"][0].clone();
+        doc["fills"] = json!([row.clone(), row]);
     });
     assert_eq!(message, "duplicate fill id: F-1");
+}
+
+/// The ledger's own invariants hold on the way in, not only at the call site:
+/// a stored fill row that states no shares, a fractional remainder or a
+/// negative one could never have been applied in process
+/// (`GPT-AUTO-CHECK-0008` P1-2).
+#[test]
+fn wire_rejects_a_malformed_fill_row() {
+    let no_shares = refuse(&partial_cancel_pending(), |doc| {
+        doc["fills"][0]["qty"]["raw"] = json!(0);
+    });
+    assert!(
+        no_shares.contains("must be a positive whole number of shares"),
+        "{no_shares}"
+    );
+
+    let fractional_remainder = refuse(&partial_cancel_pending(), |doc| {
+        doc["fills"][0]["remaining"]["scale"] = json!(2);
+    });
+    assert!(
+        fractional_remainder.contains("must be a non-negative whole number of shares"),
+        "{fractional_remainder}"
+    );
+
+    let free_price = refuse(&partial_cancel_pending(), |doc| {
+        doc["fills"][0]["price"]["raw"] = json!(0);
+    });
+    assert!(
+        free_price.contains("must be greater than zero"),
+        "{free_price}"
+    );
+
+    let unknown_axis = refuse(&partial_cancel_pending(), |doc| {
+        doc["fills"][0]["slippage"] = json!({"raw": 1, "scale": 2});
+    });
+    assert!(unknown_axis.contains("unknown field"), "{unknown_axis}");
+}
+
+/// The SELL-side registry is checked on the way in exactly as the rungs are: a
+/// reduce order that has filled more than it was sent for could never have
+/// been reached in process, and a restored one that claims it is a ledger that
+/// lost a sale (`GPT-AUTO-CHECK-0010` P0).
+#[test]
+fn wire_rejects_a_reduce_order_that_overfilled() {
+    let overfilled = refuse(&exited(), |doc| {
+        doc["exit_orders"]["BRK-X"]["filled"]["raw"] = json!(101);
+    });
+    assert!(
+        overfilled.contains("exceeds the 100 shares the order was sent for"),
+        "{overfilled}"
+    );
+
+    let no_shares = refuse(&exited(), |doc| {
+        doc["exit_orders"]["BRK-X"]["qty"]["raw"] = json!(0);
+    });
+    assert!(no_shares.contains("must be positive"), "{no_shares}");
+
+    // A buy has a rung, not an entry here.
+    let buy = refuse(&exited(), |doc| {
+        doc["exit_orders"]["BRK-X"]["purpose"] = json!("ADD");
+    });
+    assert!(buy.contains("an ADD belongs to a rung"), "{buy}");
 }
 
 /// Two rungs with one id make `by_id` attribution ambiguous, which is the same
@@ -696,7 +828,7 @@ fn wire_rejects_blank_identifiers() {
     assert!(blank_order.contains("must not be blank"), "{blank_order}");
 
     let blank_fill = refuse(&partial_cancel_pending(), |doc| {
-        doc["applied_fills"] = json!([""]);
+        doc["fills"][0]["fill_id"] = json!("");
     });
     assert!(blank_fill.contains("must not be blank"), "{blank_fill}");
 }

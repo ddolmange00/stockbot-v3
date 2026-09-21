@@ -78,6 +78,9 @@ code_enum! {
         StopRaised => "STOP_RAISED",
         /// A planned rung was taken.
         TrancheAdded => "TRANCHE_ADDED",
+        /// A reduce order was registered against the position, so its fills
+        /// can be attributed to it (`GPT-AUTO-CHECK-0010` P0).
+        ExitOrderRegistered => "EXIT_ORDER_REGISTERED",
         /// A working rung was cancelled.
         TrancheReaped => "TRANCHE_REAPED",
         /// The kill switch engaged: new risk is blocked and a cancel was

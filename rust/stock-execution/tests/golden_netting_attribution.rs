@@ -547,7 +547,7 @@ fn p0_8c0006_the_allocator_alone_refuses_two_rows_on_one_lot() {
         2,
     ));
 
-    let err = FillAllocator::new(&rows).expect_err("one lot, two rows");
+    let err = FillAllocator::new(&rows, order_id("ord-1")).expect_err("one lot, two rows");
     assert_eq!(
         err,
         AttributionError::DuplicateLot {
@@ -581,7 +581,7 @@ fn p0_8c0006_the_allocator_accepts_two_rows_on_two_lots() {
         2,
     ));
 
-    let allocator = FillAllocator::new(&rows).expect("two lots, two rows");
+    let allocator = FillAllocator::new(&rows, order_id("ord-1")).expect("two lots, two rows");
     assert_eq!(allocator.target_total_raw(), 10);
 }
 
@@ -799,6 +799,7 @@ fn a_fill_conserves_quantity_and_fee_to_the_minor_unit() {
     let rows = allocate_fill(
         &broker_fill,
         &allocation,
+        order_id("ord-1"),
         Some(price(10_000)),
         AllocationRule::ProRata,
     )
@@ -827,6 +828,7 @@ fn slippage_is_signed_so_positive_is_always_cost() {
     let rows = allocate_fill(
         &fill("f-1", Side::Sell, 10, 9_950, 0),
         &allocation,
+        order_id("ord-1"),
         Some(price(10_000)),
         AllocationRule::ProRata,
     )
@@ -843,6 +845,7 @@ fn slippage_is_signed_so_positive_is_always_cost() {
     let buy_rows = allocate_fill(
         &fill("f-2", Side::Buy, 20, 10_050, 0),
         &buy_allocation,
+        order_id("ord-1"),
         Some(price(10_000)),
         AllocationRule::ProRata,
     )
@@ -856,6 +859,7 @@ fn a_missing_reference_price_leaves_slippage_unknown_not_zero() {
     let rows = allocate_fill(
         &fill("f-1", Side::Sell, 10, 9_950, 0),
         &allocation,
+        order_id("ord-1"),
         None,
         AllocationRule::ProRata,
     )
@@ -866,7 +870,7 @@ fn a_missing_reference_price_leaves_slippage_unknown_not_zero() {
 #[test]
 fn partial_fills_accumulate_in_order_and_end_on_the_target() {
     let allocation = three_way_allocation();
-    let mut allocator = FillAllocator::new(&allocation).expect("allocator");
+    let mut allocator = FillAllocator::new(&allocation, order_id("ord-1")).expect("allocator");
     assert_eq!(allocator.target_total_raw(), 10);
 
     let first = allocator
@@ -908,7 +912,7 @@ fn partial_fills_accumulate_in_order_and_end_on_the_target() {
 #[test]
 fn a_replayed_fill_id_returns_the_stored_rows_and_changes_nothing() {
     let allocation = three_way_allocation();
-    let mut allocator = FillAllocator::new(&allocation).expect("allocator");
+    let mut allocator = FillAllocator::new(&allocation, order_id("ord-1")).expect("allocator");
     let broker_fill = fill("f-1", Side::Sell, 4, 10_000, 100);
 
     let first = allocator
@@ -927,7 +931,7 @@ fn a_replayed_fill_id_returns_the_stored_rows_and_changes_nothing() {
 #[test]
 fn a_fill_beyond_the_outstanding_allocation_is_refused() {
     let allocation = three_way_allocation();
-    let mut allocator = FillAllocator::new(&allocation).expect("allocator");
+    let mut allocator = FillAllocator::new(&allocation, order_id("ord-1")).expect("allocator");
     let err = allocator
         .allocate(
             &fill("f-1", Side::Sell, 11, 10_000, 0),
@@ -953,7 +957,7 @@ fn a_fill_beyond_the_outstanding_allocation_is_refused() {
 #[test]
 fn a_fill_on_the_other_side_is_refused() {
     let allocation = three_way_allocation();
-    let mut allocator = FillAllocator::new(&allocation).expect("allocator");
+    let mut allocator = FillAllocator::new(&allocation, order_id("ord-1")).expect("allocator");
     let err = allocator
         .allocate(
             &fill("f-1", Side::Buy, 4, 10_000, 0),
@@ -975,6 +979,7 @@ fn internally_netted_quantity_produces_no_fill_allocation() {
     let rows = allocate_fill(
         &fill("f-1", Side::Sell, 10, 9_900, 500),
         result.executed_allocation(),
+        order_id("ord-1"),
         None,
         AllocationRule::ProRata,
     )
@@ -998,9 +1003,142 @@ fn internally_netted_quantity_produces_no_fill_allocation() {
     );
 }
 
+// ── broker order identity (GPT-AUTO-CHECK-0008 P0-1, IN-0024) ──────────────
+
+/// A `BrokerFill` of `order`, otherwise identical to the file's fixture fill.
+fn fill_of(
+    order: &str,
+    id: &str,
+    side: Side,
+    qty: i64,
+    price_raw: i64,
+    fee_raw: i64,
+) -> BrokerFill {
+    BrokerFill {
+        fill_id: fill_id(id),
+        order_id: order_id(order),
+        side,
+        qty: shares(qty),
+        price: price(price_raw),
+        fee: money(fee_raw),
+    }
+}
+
+/// The allocator is the attribution book of **one** broker order. A fill of
+/// another order that happens to fit — same side, same instrument, a quantity
+/// inside the outstanding allocation — is refused before anything moves.
+///
+/// `STRATEGY.md` §14 attributes a fill by broker order id and IN-0024 keeps
+/// intent, broker order and fill identities separate; without the binding this
+/// fill produces ordinary `VIRTUAL_FILL_ALLOCATION` rows and the lot book,
+/// which never sees a broker order id, cannot catch it.
+#[test]
+fn p0_0008_a_fill_of_another_order_is_refused_with_the_allocator_unchanged() {
+    let allocation = three_way_allocation();
+    let mut allocator = FillAllocator::new(&allocation, order_id("ord-1")).expect("allocator");
+    let before = allocator.clone();
+
+    let err = allocator
+        .allocate(
+            &fill_of("ord-2", "f-1", Side::Sell, 4, 10_000, 100),
+            None,
+            AllocationRule::ProRata,
+        )
+        .expect_err("a fill of another broker order");
+
+    assert_eq!(
+        err,
+        AttributionError::OrderMismatch {
+            expected: order_id("ord-1"),
+            got: order_id("ord-2"),
+        }
+    );
+    assert_eq!(allocator, before, "the refusal moved nothing");
+    assert_eq!(allocator.remaining_total_raw(), 10);
+    assert!(allocator.applied(&fill_id("f-1")).is_none());
+
+    // The same fill under its own order is attributed normally, so the gate
+    // refuses the identity and nothing else.
+    let rows = allocator
+        .allocate(
+            &fill_of("ord-1", "f-1", Side::Sell, 4, 10_000, 100),
+            None,
+            AllocationRule::ProRata,
+        )
+        .expect("the allocator's own order");
+    assert_eq!(rows.iter().map(|r| r.allocated_qty().raw()).sum::<i64>(), 4);
+    assert_eq!(allocator.remaining_total_raw(), 6);
+}
+
+/// Identity is checked **first**: a cross-order fill is refused as a cross-order
+/// fill, not as a malformed one, so the reason a reader gets is the real one
+/// and no body validation runs against another order's numbers.
+#[test]
+fn p0_0008_the_order_gate_runs_before_the_body_is_validated() {
+    let allocation = three_way_allocation();
+    let mut allocator = FillAllocator::new(&allocation, order_id("ord-1")).expect("allocator");
+
+    // Zero quantity *and* a mismatched fee scale — both would be refused on
+    // their own — carried by a fill of another order.
+    let mut malformed = fill_of("ord-2", "f-1", Side::Sell, 4, 10_000, 0);
+    malformed.qty = Qty::new(0, 0).expect("qty");
+    malformed.fee = Money::new(0, 4).expect("fee");
+
+    let err = allocator
+        .allocate(&malformed, None, AllocationRule::ProRata)
+        .expect_err("identity first");
+    assert!(matches!(err, AttributionError::OrderMismatch { .. }));
+}
+
+/// Restart: the allocator is rebuilt from the persisted executed allocation
+/// and the same broker order, and the replayed tape lands on the same numbers
+/// — including the same refusal of the same cross-order fill. The binding is
+/// not an in-memory nicety that a restart loses.
+#[test]
+fn p0_0008_the_order_binding_survives_a_rebuild_from_the_stored_allocation() {
+    let allocation = three_way_allocation();
+    let mut live = FillAllocator::new(&allocation, order_id("ord-1")).expect("allocator");
+    let first = live
+        .allocate(
+            &fill_of("ord-1", "f-1", Side::Sell, 4, 10_000, 100),
+            None,
+            AllocationRule::ProRata,
+        )
+        .expect("first fill");
+
+    // The restart: same stored rows, same broker order, same tape.
+    let mut rebuilt = FillAllocator::new(&allocation, order_id("ord-1")).expect("rebuilt");
+    let replayed = rebuilt
+        .allocate(
+            &fill_of("ord-1", "f-1", Side::Sell, 4, 10_000, 100),
+            None,
+            AllocationRule::ProRata,
+        )
+        .expect("replayed fill");
+    assert_eq!(first, replayed);
+    assert_eq!(rebuilt, live, "the rebuilt book equals the continuous one");
+    assert_eq!(rebuilt.expected_order(), &order_id("ord-1"));
+
+    let err = rebuilt
+        .allocate(
+            &fill_of("ord-2", "f-2", Side::Sell, 4, 10_000, 100),
+            None,
+            AllocationRule::ProRata,
+        )
+        .expect_err("still bound after the rebuild");
+    assert_eq!(
+        err,
+        AttributionError::OrderMismatch {
+            expected: order_id("ord-1"),
+            got: order_id("ord-2"),
+        }
+    );
+    assert_eq!(rebuilt.remaining_total_raw(), 6);
+}
+
 #[test]
 fn an_empty_executed_allocation_is_refused() {
-    let err = FillAllocator::new(&[]).expect_err("empty");
+    let err = FillAllocator::new(&[], order_id("ord-1")).expect_err("empty");
     assert_eq!(err, AttributionError::NoAllocation);
 }
 
@@ -1025,10 +1163,31 @@ fn sell_allocation(
     qty: i64,
     price_raw: i64,
 ) -> VirtualFillAllocation {
+    sell_allocation_pinned(
+        fill_name,
+        strategy,
+        &pin(strategy, "1.0.0"),
+        lot,
+        qty,
+        price_raw,
+    )
+}
+
+/// The same row under a chosen pin, for the ownership refusals: the pin an
+/// allocation carries is the only thing the lot book is given, so a hostile
+/// case has to be built by netting a real intent under that pin.
+fn sell_allocation_pinned(
+    fill_name: &str,
+    strategy: &str,
+    owner: &PositionPin,
+    lot: &str,
+    qty: i64,
+    price_raw: i64,
+) -> VirtualFillAllocation {
     let allocation = allocation_of(
         &format!("i-{fill_name}"),
         strategy,
-        &pin(strategy, "1.0.0"),
+        owner,
         Some(lot_id(lot)),
         Side::Sell,
         qty,
@@ -1037,6 +1196,7 @@ fn sell_allocation(
     allocate_fill(
         &fill(fill_name, Side::Sell, qty, price_raw, 0),
         &allocation,
+        order_id("ord-1"),
         None,
         AllocationRule::ProRata,
     )
@@ -1067,6 +1227,7 @@ fn apply_buy(
     let rows = allocate_fill(
         &fill(buy.fill, Side::Buy, buy.qty, buy.price_raw, buy.fee_raw),
         &allocation,
+        order_id("ord-1"),
         None,
         AllocationRule::ProRata,
     )
@@ -1298,6 +1459,7 @@ fn an_allocation_without_a_lot_id_cannot_be_booked() {
     let rows = allocate_fill(
         &fill("f-1", Side::Buy, 10, 10_000, 0),
         &allocation,
+        order_id("ord-1"),
         None,
         AllocationRule::ProRata,
     )
@@ -1368,6 +1530,7 @@ fn a_lot_cannot_be_opened_with_zero_shares() {
     let rows = allocate_fill(
         &fill("f-1", Side::Sell, 10, 9_900, 0),
         netted.executed_allocation(),
+        order_id("ord-1"),
         None,
         AllocationRule::ProRata,
     )
@@ -1399,7 +1562,8 @@ fn hundred_share_allocation() -> Vec<ExecutedAllocation> {
 /// Applies `F-1` as 40 @ 100.00 with a 0.15 fee and hands back the allocator
 /// holding it.
 fn allocator_with_forty() -> FillAllocator {
-    let mut allocator = FillAllocator::new(&hundred_share_allocation()).expect("allocator");
+    let mut allocator =
+        FillAllocator::new(&hundred_share_allocation(), order_id("ord-1")).expect("allocator");
     allocator
         .allocate(
             &fill("F-1", Side::Buy, 40, 10_000, 15),
@@ -1561,6 +1725,7 @@ fn w07_allocation(owner: &PositionPin, fill_name: &str, qty: i64) -> VirtualFill
     allocate_fill(
         &fill(fill_name, Side::Buy, qty, 9_000, 0),
         &allocation,
+        order_id("ord-1"),
         None,
         AllocationRule::ProRata,
     )
@@ -1692,6 +1857,7 @@ fn p0_8c0004_the_pin_reaches_the_fill_row_unchanged() {
     let rows = allocate_fill(
         &fill("f-1", Side::Sell, 10, 9_900, 500),
         result.executed_allocation(),
+        order_id("ord-1"),
         None,
         AllocationRule::ProRata,
     )
@@ -1865,6 +2031,105 @@ fn p0_8c0005_a_replayed_sell_allocation_does_not_reduce_twice() {
         .reduce_lot(&restated, price(10_500))
         .expect_err("s-1 already said 4");
     assert!(matches!(err, LotError::FillConflict { .. }), "got {err}");
+    assert_eq!(ledger, after_one);
+}
+
+// ── one lot, one manager — on the way down (GPT-AUTO-CHECK-0009 P0) ────────
+
+/// A lot of 10 shares opened under W01, for the reduce-ownership goldens.
+fn w01_lot_of_ten() -> LotLedger {
+    let mut ledger = LotLedger::new(instrument());
+    apply_buy(
+        &mut ledger,
+        Buy {
+            lot: "lot-1",
+            strategy: "W01",
+            qty: 10,
+            price_raw: 10_000,
+            fee_raw: 0,
+            fill: "f-1",
+        },
+        &pin("W01", "1.0.0"),
+    )
+    .expect("open");
+    ledger
+}
+
+/// The audit's counterexample: a perfectly well-formed W07 SELL allocation —
+/// `StrategyIntent::new` only binds a pin to its own intent's strategy, so
+/// netting and attribution produce it without complaint — naming a lot that
+/// belongs to W01. Reducing it would be a second manager taking shares out of
+/// another strategy's lot (IN-0025, `STRATEGY.md` §14).
+#[test]
+fn p0_0009_a_foreign_strategy_cannot_reduce_another_strategys_lot() {
+    let mut ledger = w01_lot_of_ten();
+    let before = ledger.clone();
+
+    let foreign = sell_allocation("s-1", "W07", "lot-1", 5, 10_500);
+    let err = ledger
+        .reduce_lot(&foreign, price(10_500))
+        .expect_err("W07 may not sell W01's lot");
+
+    match err {
+        LotError::OwnerPinImmutable {
+            ref lot_owner,
+            ref requested_owner,
+            ..
+        } => {
+            assert_eq!(lot_owner, "W01");
+            assert_eq!(requested_owner, "W07");
+        }
+        other => panic!("expected an ownership refusal, got {other}"),
+    }
+    assert_eq!(ledger, before, "the refusal moved nothing");
+    assert_eq!(ledger.lot(&lot_id("lot-1")).expect("lot").qty(), shares(10));
+}
+
+/// Same strategy, newer provenance. `STRATEGY.md` §14 forbids an implicit pin
+/// migration on an open position, so a W01 sell carrying a different package
+/// hash or scenario revision is refused on the way down exactly as it is on
+/// the way up — the caller opens a new lot id instead.
+#[test]
+fn p0_0009_the_same_strategy_with_a_different_pin_cannot_reduce_the_lot() {
+    for (label, moved) in [
+        ("package version", pin("W01", "2.0.0")),
+        ("package hash", pin_at("W01", "1.0.0", 3, "c")),
+        ("scenario revision", pin_at("W01", "1.0.0", 4, "b")),
+    ] {
+        let mut ledger = w01_lot_of_ten();
+        let before = ledger.clone();
+        let sell = sell_allocation_pinned("s-1", "W01", &moved, "lot-1", 5, 10_500);
+
+        let err = ledger
+            .reduce_lot(&sell, price(10_500))
+            .expect_err("a migrated pin may not reduce the lot");
+        assert!(
+            matches!(err, LotError::OwnerPinImmutable { .. }),
+            "{label}: got {err}"
+        );
+        assert_eq!(ledger, before, "{label}: the refusal moved nothing");
+    }
+}
+
+/// The gate is ownership, not immobility: the lot's own owner under its own
+/// pin still reduces it, and the replay of that reduce is still the quiet
+/// no-op `GPT-AUTO-CHECK-8c-0005` P0-2 requires.
+#[test]
+fn p0_0009_the_owner_still_reduces_its_own_lot_and_the_replay_stays_quiet() {
+    let mut ledger = w01_lot_of_ten();
+    let sell = sell_allocation("s-1", "W01", "lot-1", 4, 10_500);
+
+    assert_eq!(
+        ledger.reduce_lot(&sell, price(10_500)).expect("reduce"),
+        LotApplied::Applied
+    );
+    assert_eq!(ledger.lot(&lot_id("lot-1")).expect("lot").qty(), shares(6));
+    let after_one = ledger.clone();
+
+    assert_eq!(
+        ledger.reduce_lot(&sell, price(10_500)).expect("replay"),
+        LotApplied::Replayed
+    );
     assert_eq!(ledger, after_one);
 }
 

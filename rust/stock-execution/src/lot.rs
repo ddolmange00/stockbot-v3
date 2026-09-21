@@ -375,7 +375,7 @@ impl LotLedger {
         // Before the closed-lot guard: replaying the fill that built a lot
         // which has since been sold out must stay a no-op, not become a
         // refusal that a restart cannot get past.
-        match existing.fills.check(alloc.fill_id(), facts) {
+        match existing.fills.check(alloc.fill_id(), &facts) {
             FillVerdict::ExactDuplicate => return Ok(LotApplied::Replayed),
             FillVerdict::Conflict { differs, .. } => {
                 return Err(LotError::FillConflict {
@@ -435,6 +435,24 @@ impl LotLedger {
     /// asked before the quantity moves, and `price` is the execution price the
     /// broker stated — it is part of the fill's identity, not of the reduce
     /// arithmetic, which removes `qty × avg_cost` exactly as before.
+    ///
+    /// # One lot, one manager — on the way down as well
+    ///
+    /// A reduce is asked exactly what [`LotLedger::open_lot`] asks, in the
+    /// same order and before anything moves: the allocation's own two
+    /// statements about who is acting must agree, and the pin must equal the
+    /// lot's on all eight axes ([`PositionPin::differences`]).
+    ///
+    /// `StrategyIntent::new` only binds a pin to *its own* intent's strategy,
+    /// so netting and attribution will legitimately produce a well-formed W07
+    /// SELL allocation naming a `lot_id` that belongs to W01. Selling it would
+    /// be a second manager taking shares out of another strategy's lot, which
+    /// IN-0025 forbids and which no later check would catch — the quantity is
+    /// gone and the lot still reads as W01's (`GPT-AUTO-CHECK-0009` P0).
+    /// `STRATEGY.md` §14 gives the same rule for the pin as a whole: an open
+    /// position's provenance never migrates implicitly, so a same-strategy
+    /// allocation carrying a newer package or scenario is refused here too and
+    /// the caller opens a new lot instead.
     pub fn reduce_lot(
         &mut self,
         alloc: &VirtualFillAllocation,
@@ -444,12 +462,37 @@ impl LotLedger {
             return Err(LotError::MissingLotId);
         };
         let facts = fill_facts(alloc, price, Side::Sell)?;
+        if alloc.pin().management_owner_strategy() != alloc.strategy_id().as_str() {
+            return Err(LotError::OwnerStrategyMismatch {
+                lot_id,
+                pin_owner: alloc.pin().management_owner_strategy().to_string(),
+                allocation_strategy: alloc.strategy_id().as_str().to_string(),
+            });
+        }
         let qty = alloc.allocated_qty();
         let Some(index) = self.lots.iter().position(|lot| lot.lot_id == lot_id) else {
             return Err(LotError::UnknownLot(lot_id));
         };
         let existing = &self.lots[index];
-        match existing.fills.check(alloc.fill_id(), facts) {
+        // Ownership first, exactly as on the way up: a foreign pin must be
+        // refused rather than answered by the fill ledger, which compares the
+        // fill's facts and knows nothing about who owns the lot.
+        let differs = existing.management_owner.differences(alloc.pin());
+        if !differs.is_empty() {
+            return Err(LotError::OwnerPinImmutable {
+                lot_id,
+                lot_owner: existing
+                    .management_owner
+                    .management_owner_strategy()
+                    .to_string(),
+                requested_owner: alloc.pin().management_owner_strategy().to_string(),
+                differs,
+            });
+        }
+        if existing.avg_cost.scale() != price.scale() {
+            return Err(LotError::ScaleMismatch("lot.avg_cost"));
+        }
+        match existing.fills.check(alloc.fill_id(), &facts) {
             FillVerdict::ExactDuplicate => return Ok(LotApplied::Replayed),
             FillVerdict::Conflict { differs, .. } => {
                 return Err(LotError::FillConflict {
@@ -715,6 +758,13 @@ impl From<FillFactsError> for LotError {
             },
             FillFactsError::NegativeFee => LotError::InvalidField {
                 field: "allocation.allocated_fee",
+                reason: "must not be negative",
+            },
+            // An allocation row states no remainder, so these two cannot
+            // arise here; mapped rather than swallowed by a catch-all.
+            FillFactsError::RemainingScale => LotError::ScaleMismatch("allocation.remaining"),
+            FillFactsError::RemainingNegative => LotError::InvalidField {
+                field: "allocation.remaining",
                 reason: "must not be negative",
             },
         }

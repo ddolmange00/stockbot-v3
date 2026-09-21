@@ -32,6 +32,8 @@
 //!
 //! A mismatch is [`PositionError::ScaleMismatch`], never a silent rescale.
 
+use std::collections::BTreeMap;
+
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::{Fixed, Money, Price, Qty};
 use stock_domain::package::PositionPin;
@@ -39,6 +41,8 @@ use stock_domain::time::OrderingKey;
 
 use crate::capital::Reservation;
 use crate::error::PositionError;
+use crate::fill::{FillFacts, FillLedger};
+use crate::intent::Purpose;
 
 /// `STRATEGY.md` §7 "불타기": at most three pyramid adds per position.
 pub const MAX_PYRAMID_ADDS: usize = 3;
@@ -713,6 +717,148 @@ impl LadderRung {
     }
 }
 
+/// One broker order this position sent to *reduce* itself — a take-profit, a
+/// planned trim, a protective exit or a discretionary one.
+///
+/// It is the SELL-side counterpart of a rung's [`OrderProgress`], and it
+/// exists for the same reason: `STRATEGY.md` §14 attributes a fill by broker
+/// order id, never by balance difference. Before this registry a SELL fill
+/// reached the book carrying no order at all, so a new `fill_id` with a
+/// plausible quantity and price was enough to reduce the position — the
+/// execution side knew which broker order sold the shares and the position
+/// side had thrown that identity away (`GPT-AUTO-CHECK-0010` P0, IN-0024).
+///
+/// A registered order is a ceiling as well as a name: `filled` may never pass
+/// `qty`, so a broker that reports more sold than was ever asked for is a
+/// reconciliation question rather than a smaller position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "ExitOrderWire", try_from = "ExitOrderWire")]
+pub struct ExitOrder {
+    qty: Qty,
+    filled: Qty,
+    purpose: Purpose,
+}
+
+/// Untrusted shape of [`ExitOrder`]; only reachable through `TryFrom`.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExitOrderWire {
+    qty: Qty,
+    filled: Qty,
+    purpose: Purpose,
+}
+
+impl From<ExitOrder> for ExitOrderWire {
+    fn from(order: ExitOrder) -> ExitOrderWire {
+        ExitOrderWire {
+            qty: order.qty,
+            filled: order.filled,
+            purpose: order.purpose,
+        }
+    }
+}
+
+impl TryFrom<ExitOrderWire> for ExitOrder {
+    type Error = PositionError;
+
+    fn try_from(wire: ExitOrderWire) -> Result<ExitOrder, PositionError> {
+        let order = ExitOrder::submitted(wire.qty, wire.purpose)?;
+        order.with_fill(wire.filled)
+    }
+}
+
+impl ExitOrder {
+    /// Registers a submitted reduce order, nothing filled yet.
+    ///
+    /// An `ADD` is refused: this registry is what a SELL fill is attributed
+    /// against, and a buy has a rung ([`LadderRung`]) instead.
+    pub fn submitted(qty: Qty, purpose: Purpose) -> Result<ExitOrder, PositionError> {
+        whole_shares("exit_order.qty", qty)?;
+        if qty.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "exit_order.qty",
+                "must be positive",
+            ));
+        }
+        if purpose == Purpose::Add {
+            return Err(PositionError::invalid_field(
+                "exit_order.purpose",
+                "an exit order reduces the position; an ADD belongs to a rung",
+            ));
+        }
+        Ok(ExitOrder {
+            qty,
+            filled: Qty::new(0, 0)?,
+            purpose,
+        })
+    }
+
+    /// Shares this order was sent for.
+    pub const fn qty(&self) -> Qty {
+        self.qty
+    }
+
+    /// Shares it has filled so far.
+    pub const fn filled(&self) -> Qty {
+        self.filled
+    }
+
+    /// What the order is for.
+    pub const fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+
+    /// Shares still working at the broker.
+    pub fn outstanding_raw(&self) -> i64 {
+        self.qty.raw() - self.filled.raw()
+    }
+
+    /// Whether the whole order has filled.
+    pub const fn is_done(&self) -> bool {
+        self.filled.raw() == self.qty.raw()
+    }
+
+    /// Replaces the cumulative filled quantity, refusing a total the order was
+    /// never sent for — the SELL-side form of the rung conservation equation.
+    fn with_fill(&self, filled: Qty) -> Result<ExitOrder, PositionError> {
+        whole_shares("exit_order.filled", filled)?;
+        if filled.raw() < 0 {
+            return Err(PositionError::invalid_field(
+                "exit_order.filled",
+                "must not be negative",
+            ));
+        }
+        if filled.raw() > self.qty.raw() {
+            return Err(PositionError::ConservationViolated {
+                order: "exit_order".to_string(),
+                detail: format!(
+                    "filled {} exceeds the {} shares the order was sent for",
+                    filled.raw(),
+                    self.qty.raw()
+                ),
+            });
+        }
+        Ok(ExitOrder { filled, ..*self })
+    }
+
+    /// Adds one fill to the cumulative, refusing an overfill.
+    pub fn apply_fill(&self, qty: Qty) -> Result<ExitOrder, PositionError> {
+        whole_shares("exit_order.fill", qty)?;
+        if qty.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "exit_order.fill",
+                "must be positive",
+            ));
+        }
+        let total = self
+            .filled
+            .raw()
+            .checked_add(qty.raw())
+            .ok_or(PositionError::Overflow("exit_order.filled"))?;
+        self.with_fill(Qty::new(total, 0)?)
+    }
+}
+
 /// The frozen add plan for one position.
 ///
 /// Geometry is validated once, here, so the reducer never has to re-derive
@@ -964,7 +1110,8 @@ pub struct PositionState {
     mark: Option<Price>,
     clock_ns: i64,
     protection_due_ns: Option<i64>,
-    applied_fills: Vec<FillId>,
+    exit_orders: BTreeMap<OrderId, ExitOrder>,
+    fills: FillLedger,
     last_event_seq: OrderingKey,
 }
 
@@ -991,7 +1138,8 @@ struct PositionStateWire {
     mark: Option<Price>,
     clock_ns: i64,
     protection_due_ns: Option<i64>,
-    applied_fills: Vec<FillId>,
+    exit_orders: BTreeMap<OrderId, ExitOrder>,
+    fills: FillLedger,
     last_event_seq: OrderingKey,
 }
 
@@ -1014,7 +1162,8 @@ impl From<PositionState> for PositionStateWire {
             mark: state.mark,
             clock_ns: state.clock_ns,
             protection_due_ns: state.protection_due_ns,
-            applied_fills: state.applied_fills,
+            exit_orders: state.exit_orders,
+            fills: state.fills,
             last_event_seq: state.last_event_seq,
         }
     }
@@ -1041,7 +1190,8 @@ impl TryFrom<PositionStateWire> for PositionState {
             mark: wire.mark,
             clock_ns: wire.clock_ns,
             protection_due_ns: wire.protection_due_ns,
-            applied_fills: wire.applied_fills,
+            exit_orders: wire.exit_orders,
+            fills: wire.fills,
             last_event_seq: wire.last_event_seq,
         };
         state.check_restored()?;
@@ -1055,10 +1205,11 @@ impl PositionState {
     ///
     /// * Every price on the lot lives on one grid. `open` fixes that grid by
     ///   refusing a mismatched stop or ladder; a wire document has to be told.
-    /// * `applied_fills` is the replay guard
-    ///   ([`crate::PositionError::DuplicateFill`]). A list that already
-    ///   contains the same id twice is a ledger that lost count, and carrying
-    ///   it forward would make "have I seen this fill" unanswerable.
+    /// * The applied-fill ledger is the replay guard
+    ///   ([`crate::fill::FillLedger`]). Its own `TryFrom` refuses a document
+    ///   that repeats a fill id or carries a malformed row, because a ledger
+    ///   that lost count makes "have I seen this fill" unanswerable — so
+    ///   nothing is re-checked here.
     /// * Everything else — quantity, cost basis, the frozen budget, the
     ///   stop floor, per-order conservation, the 1R ceiling — is
     ///   [`crate::safety::check_state_wellformed`], which is also what the
@@ -1078,11 +1229,6 @@ impl PositionState {
             && first.trigger_price().scale() != scale
         {
             return Err(PositionError::ScaleMismatch("position.ladder"));
-        }
-        for (position, fill_id) in self.applied_fills.iter().enumerate() {
-            if self.applied_fills[..position].contains(fill_id) {
-                return Err(PositionError::DuplicateFill(fill_id.to_string()));
-            }
         }
         crate::safety::check_state_wellformed(self)
     }
@@ -1159,7 +1305,8 @@ impl PositionState {
             mark: None,
             clock_ns,
             protection_due_ns: None,
-            applied_fills: Vec::new(),
+            exit_orders: BTreeMap::new(),
+            fills: FillLedger::new(),
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -1248,9 +1395,26 @@ impl PositionState {
         self.protection_due_ns
     }
 
-    /// Fill ids already applied, so a replayed fill is a no-op.
-    pub fn applied_fills(&self) -> &[FillId] {
-        &self.applied_fills
+    /// Reduce orders this position has sent, by broker order id — the SELL
+    /// side of "attribution is by order id" ([`ExitOrder`],
+    /// `GPT-AUTO-CHECK-0010` P0).
+    pub const fn exit_orders(&self) -> &BTreeMap<OrderId, ExitOrder> {
+        &self.exit_orders
+    }
+
+    /// Shares still working across every registered reduce order.
+    pub fn exit_outstanding_raw(&self) -> i64 {
+        self.exit_orders
+            .values()
+            .map(ExitOrder::outstanding_raw)
+            .sum()
+    }
+
+    /// Fills already applied, with the facts each one stated, so a replayed
+    /// fill is a no-op and a *restated* one is a contradiction rather than a
+    /// duplicate ([`crate::fill::FillLedger`], IN-0053).
+    pub const fn fills(&self) -> &FillLedger {
+        &self.fills
     }
 
     /// Ordering key of the last applied event.
@@ -1454,12 +1618,31 @@ impl PositionState {
         }
     }
 
-    pub(crate) fn with_applied_fill(&self, fill_id: FillId) -> PositionState {
-        let mut applied_fills = self.applied_fills.clone();
-        applied_fills.push(fill_id);
+    /// Registers or replaces one reduce order in the exit registry.
+    pub(crate) fn with_exit_order(&self, order_id: OrderId, order: ExitOrder) -> PositionState {
+        let mut exit_orders = self.exit_orders.clone();
+        exit_orders.insert(order_id, order);
         PositionState {
-            applied_fills,
+            exit_orders,
             ..self.clone()
         }
+    }
+
+    /// Records an applied fill and the facts it stated.
+    ///
+    /// The caller has already asked [`FillLedger::check`] and acted on the
+    /// verdict, so the only failure left is the ledger refusing what it just
+    /// judged new — surfaced rather than swallowed.
+    pub(crate) fn with_applied_fill(
+        &self,
+        fill_id: FillId,
+        facts: FillFacts,
+    ) -> Result<PositionState, PositionError> {
+        let mut fills = self.fills.clone();
+        fills.record(fill_id, facts)?;
+        Ok(PositionState {
+            fills,
+            ..self.clone()
+        })
     }
 }
