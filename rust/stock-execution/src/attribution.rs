@@ -126,6 +126,17 @@ impl AllocationRule {
 ///     ..todo!()
 /// };
 /// ```
+///
+/// And no document either. [`FillAllocator`] restores its rows as part of
+/// itself, taking each row's strategy, pin and lot from the allocation it was
+/// built from; the row type has no `Deserialize` of its own, so a hand-written
+/// JSON row is no more a `VIRTUAL_FILL_ALLOCATION` than a hand-written struct
+/// literal is.
+///
+/// ```compile_fail
+/// # use stock_execution::attribution::VirtualFillAllocation;
+/// let forged: VirtualFillAllocation = serde_json::from_str("{}").unwrap();
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct VirtualFillAllocation {
     fill_id: FillId,
@@ -208,7 +219,22 @@ struct AllocEntry {
 ///
 /// Built once from the order's `EXECUTED_ALLOCATION`, then fed every fill of
 /// that order in arrival order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// # It survives a restart
+///
+/// An order that arrives as several fills is allocated across several
+/// deliveries, and a process that stops between two of them must come back
+/// holding the same book — the same outstanding quantity per intent, the same
+/// rows already produced, and the same fill ledger that decides duplicate from
+/// contradiction. Serde carries all four through this type's own wire shape,
+/// and the restore path is not a deserialization but a **reconstruction**: the
+/// rows go back through [`FillAllocator::new`], so a restored allocator
+/// satisfies every rule a freshly built one does, and the part a document
+/// could otherwise choose — a row's pin, strategy and lot — is taken from the
+/// allocator's own entries rather than from the row
+/// (`GPT-AUTO-CHECK-8c-0005` P0-1).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "FillAllocatorWire", try_from = "FillAllocatorWire")]
 pub struct FillAllocator {
     /// The broker order this allocator is the attribution book *of*. A fill
     /// naming any other order is refused before anything moves
@@ -513,6 +539,340 @@ pub fn allocate_fill(
 ) -> Result<Vec<VirtualFillAllocation>, AttributionError> {
     let mut allocator = FillAllocator::new(allocation, expected_order)?;
     allocator.allocate(fill, reference_price, rule)
+}
+
+// ── the wire shape ───────────────────────────────────────────────────────────
+
+/// Untrusted shape of [`FillAllocator`]; only reachable through `TryFrom`.
+///
+/// It is the allocator's four moving parts and nothing else: the order it
+/// attributes, the rows it was built from with what each one still has
+/// outstanding, the rows it has already produced, and the fill ledger that
+/// judged them. Everything derivable is derived on the way back in rather than
+/// restated, so a document has no second place to disagree with itself.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FillAllocatorWire {
+    expected_order: OrderId,
+    side: Side,
+    entries: Vec<AllocEntryWire>,
+    applied: Vec<AppliedFillWire>,
+    fills: FillLedger,
+}
+
+/// One intent's row of the executed allocation, plus what it still has
+/// outstanding.
+///
+/// Ids travel as plain strings so a blank one is refused by this module's own
+/// error rather than by the id type's, exactly as [`FillLedger`]'s rows do.
+/// The two quantities travel as the whole-share integers [`AllocEntry`] holds;
+/// [`Qty`] is rebuilt — and its scale therefore fixed at zero — on the way in.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllocEntryWire {
+    intent_id: String,
+    strategy_id: String,
+    pin: PositionPin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lot_id: Option<String>,
+    ordering: OrderingKey,
+    target_raw: i64,
+    remaining_raw: i64,
+}
+
+/// The rows one applied fill produced.
+///
+/// The fill id is stated once, on the group, so a row cannot claim a different
+/// one than the group it is filed under.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppliedFillWire {
+    fill_id: FillId,
+    rows: Vec<AllocatedRowWire>,
+}
+
+/// One [`VirtualFillAllocation`], minus everything the allocator already
+/// knows: the fill id comes from the group, and the strategy, the pin and the
+/// lot come from the entry the `intent_id` names. What is left is what the
+/// apportionment computed.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllocatedRowWire {
+    intent_id: String,
+    allocated_qty: Qty,
+    allocated_fee: Money,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allocated_slippage: Option<Money>,
+    allocation_rule_version: String,
+}
+
+impl From<FillAllocator> for FillAllocatorWire {
+    fn from(allocator: FillAllocator) -> FillAllocatorWire {
+        FillAllocatorWire {
+            expected_order: allocator.expected_order,
+            side: allocator.side,
+            entries: allocator
+                .entries
+                .iter()
+                .map(|entry| AllocEntryWire {
+                    intent_id: entry.intent_id.to_string(),
+                    strategy_id: entry.strategy_id.to_string(),
+                    pin: entry.pin.clone(),
+                    lot_id: entry.lot_id.as_ref().map(LotId::to_string),
+                    ordering: entry.ordering.clone(),
+                    target_raw: entry.target_raw,
+                    remaining_raw: entry.remaining_raw,
+                })
+                .collect(),
+            applied: allocator
+                .applied
+                .iter()
+                .map(|(fill_id, rows)| AppliedFillWire {
+                    fill_id: fill_id.clone(),
+                    rows: rows
+                        .iter()
+                        .map(|row| AllocatedRowWire {
+                            intent_id: row.intent_id.to_string(),
+                            allocated_qty: row.allocated_qty,
+                            allocated_fee: row.allocated_fee,
+                            allocated_slippage: row.allocated_slippage,
+                            allocation_rule_version: row.allocation_rule_version.to_string(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            fills: allocator.fills,
+        }
+    }
+}
+
+/// The `allocation_rule_version` of a known rule, or `None` for a string no
+/// rule in this crate ever wrote.
+fn known_rule_version(code: &str) -> Option<&'static str> {
+    [AllocationRule::ProRata]
+        .into_iter()
+        .map(AllocationRule::version)
+        .find(|version| *version == code)
+}
+
+impl TryFrom<FillAllocatorWire> for FillAllocator {
+    type Error = AttributionError;
+
+    /// Rebuilds the allocator, then checks that the document's three books
+    /// tell one story.
+    ///
+    /// 1. The entries go back through [`FillAllocator::new`], which re-applies
+    ///    every rule the netting produced them under — one side, positive
+    ///    whole shares, distinct intent, ordering and lot, and a pin naming
+    ///    the row's own strategy.
+    /// 2. `applied` and `fills` must name exactly the same fills. Rows without
+    ///    their facts are an attribution nothing judged; facts without rows
+    ///    are a fill that moved the outstanding quantity and left no trace of
+    ///    where the shares went.
+    /// 3. Per fill, `Σ allocated_qty == fill.qty` and `Σ allocated_fee ==
+    ///    fill.fee` — the conservation equation this ledger exists to keep.
+    /// 4. Per entry, `target − Σ allocated == remaining`. This one rule binds
+    ///    the outstanding quantity to the rows, which makes a remainder above
+    ///    the target, a remainder that forgot a fill and a remainder that
+    ///    counted one twice all the same refusal.
+    fn try_from(wire: FillAllocatorWire) -> Result<FillAllocator, AttributionError> {
+        let mut rows: Vec<ExecutedAllocation> = Vec::with_capacity(wire.entries.len());
+        for entry in &wire.entries {
+            let intent_id = IntentId::new(entry.intent_id.clone()).map_err(|_| {
+                AttributionError::InvalidField {
+                    field: "fill_allocator.entries.intent_id",
+                    reason: "must not be blank",
+                }
+            })?;
+            let strategy_id = StrategyId::new(entry.strategy_id.clone()).map_err(|_| {
+                AttributionError::InvalidField {
+                    field: "fill_allocator.entries.strategy_id",
+                    reason: "must not be blank",
+                }
+            })?;
+            let lot_id =
+                match &entry.lot_id {
+                    None => None,
+                    Some(id) => Some(LotId::new(id.clone()).map_err(|_| {
+                        AttributionError::InvalidField {
+                            field: "fill_allocator.entries.lot_id",
+                            reason: "must not be blank",
+                        }
+                    })?),
+                };
+            rows.push(ExecutedAllocation::restored(
+                intent_id,
+                strategy_id,
+                entry.pin.clone(),
+                lot_id,
+                wire.side,
+                Qty::new(entry.target_raw, 0)?,
+                entry.ordering.clone(),
+            ));
+        }
+        let mut allocator = FillAllocator::new(&rows, wire.expected_order)?;
+
+        // 2 — the two ledgers name the same fills.
+        let mut seen: Vec<&FillId> = Vec::with_capacity(wire.applied.len());
+        for group in &wire.applied {
+            if seen.contains(&&group.fill_id) {
+                return Err(AttributionError::InvalidField {
+                    field: "fill_allocator.applied",
+                    reason: "one fill id carries two sets of allocation rows",
+                });
+            }
+            seen.push(&group.fill_id);
+        }
+        if wire.fills.len() != wire.applied.len() || !wire.fills.ids().all(|id| seen.contains(&id))
+        {
+            return Err(AttributionError::InvalidField {
+                field: "fill_allocator.applied",
+                reason: "every applied fill states its facts and every stated fill its rows",
+            });
+        }
+
+        // 3 — per fill, the rows conserve what the fill stated.
+        let mut allocated_by_intent: BTreeMap<IntentId, i64> = BTreeMap::new();
+        let mut applied: BTreeMap<FillId, Vec<VirtualFillAllocation>> = BTreeMap::new();
+        for group in &wire.applied {
+            let facts = wire
+                .fills
+                .get(&group.fill_id)
+                .ok_or(AttributionError::InvalidField {
+                    field: "fill_allocator.applied",
+                    reason: "every applied fill states its facts and every stated fill its rows",
+                })?;
+            if facts.side() != allocator.side {
+                return Err(AttributionError::SideMismatch {
+                    fill: facts.side(),
+                    allocation: allocator.side,
+                });
+            }
+            let fee = facts.fee().ok_or(AttributionError::InvalidField {
+                field: "fill_allocator.fills.fee",
+                reason: "a broker fill states its fee",
+            })?;
+
+            let mut rebuilt: Vec<VirtualFillAllocation> = Vec::with_capacity(group.rows.len());
+            let mut qty_total: i64 = 0;
+            let mut fee_total: i64 = 0;
+            // Rebuilt in the allocator's own row order rather than the
+            // document's, so a shuffled document restores the canonical book.
+            for entry in &allocator.entries {
+                let mut found = group
+                    .rows
+                    .iter()
+                    .filter(|row| row.intent_id == *entry.intent_id.as_str());
+                let Some(row) = found.next() else {
+                    continue;
+                };
+                if found.next().is_some() {
+                    return Err(AttributionError::DuplicateIntent(entry.intent_id.clone()));
+                }
+                if row.allocated_qty.scale() != 0 {
+                    return Err(AttributionError::ScaleMismatch("allocation.qty"));
+                }
+                if row.allocated_qty.raw() <= 0 {
+                    return Err(AttributionError::InvalidField {
+                        field: "fill_allocator.applied.allocated_qty",
+                        reason: "must be strictly positive",
+                    });
+                }
+                if row.allocated_fee.scale() != fee.scale() {
+                    return Err(AttributionError::ScaleMismatch("allocation.fee"));
+                }
+                if row
+                    .allocated_slippage
+                    .is_some_and(|slippage| slippage.scale() != facts.price().scale())
+                {
+                    return Err(AttributionError::ScaleMismatch("allocation.slippage"));
+                }
+                let version = known_rule_version(&row.allocation_rule_version).ok_or(
+                    AttributionError::InvalidField {
+                        field: "fill_allocator.applied.allocation_rule_version",
+                        reason: "names no allocation rule this crate produces",
+                    },
+                )?;
+                qty_total = qty_total
+                    .checked_add(row.allocated_qty.raw())
+                    .ok_or(AttributionError::Overflow("fill_allocator.allocated_qty"))?;
+                fee_total = fee_total
+                    .checked_add(row.allocated_fee.raw())
+                    .ok_or(AttributionError::Overflow("fill_allocator.allocated_fee"))?;
+                let running = allocated_by_intent
+                    .entry(entry.intent_id.clone())
+                    .or_insert(0);
+                *running = running
+                    .checked_add(row.allocated_qty.raw())
+                    .ok_or(AttributionError::Overflow("fill_allocator.allocated_qty"))?;
+                rebuilt.push(VirtualFillAllocation {
+                    fill_id: group.fill_id.clone(),
+                    intent_id: entry.intent_id.clone(),
+                    strategy_id: entry.strategy_id.clone(),
+                    pin: entry.pin.clone(),
+                    lot_id: entry.lot_id.clone(),
+                    allocated_qty: row.allocated_qty,
+                    allocated_fee: row.allocated_fee,
+                    allocated_slippage: row.allocated_slippage,
+                    allocation_rule_version: version,
+                });
+            }
+            if rebuilt.len() != group.rows.len() {
+                return Err(AttributionError::InvalidField {
+                    field: "fill_allocator.applied.intent_id",
+                    reason: "names an intent this allocation does not carry",
+                });
+            }
+            if qty_total != facts.qty().raw() {
+                return Err(AttributionError::InvalidField {
+                    field: "fill_allocator.applied.allocated_qty",
+                    reason: "the rows of a fill must sum to the quantity the fill stated",
+                });
+            }
+            if fee_total != fee.raw() {
+                return Err(AttributionError::InvalidField {
+                    field: "fill_allocator.applied.allocated_fee",
+                    reason: "the rows of a fill must sum to the fee the fill stated",
+                });
+            }
+            applied.insert(group.fill_id.clone(), rebuilt);
+        }
+
+        // 4 — the outstanding quantity is what the rows leave, not what the
+        // document says it is.
+        for entry in &mut allocator.entries {
+            let stated = wire
+                .entries
+                .iter()
+                .find(|wire_entry| wire_entry.intent_id == *entry.intent_id.as_str())
+                .ok_or(AttributionError::InvalidField {
+                    field: "fill_allocator.entries",
+                    reason: "an entry lost its remaining quantity",
+                })?
+                .remaining_raw;
+            if stated < 0 {
+                return Err(AttributionError::InvalidField {
+                    field: "fill_allocator.entries.remaining_raw",
+                    reason: "must not be negative",
+                });
+            }
+            let allocated = allocated_by_intent
+                .get(&entry.intent_id)
+                .copied()
+                .unwrap_or(0);
+            if entry.target_raw - allocated != stated {
+                return Err(AttributionError::InvalidField {
+                    field: "fill_allocator.entries.remaining_raw",
+                    reason: "target minus everything already allocated is what remains",
+                });
+            }
+            entry.remaining_raw = stated;
+        }
+
+        allocator.applied = applied;
+        allocator.fills = wire.fills;
+        Ok(allocator)
+    }
 }
 
 // ── errors ───────────────────────────────────────────────────────────────────

@@ -31,7 +31,10 @@
 //! D ④-c held open (`GPT-AUTO-CHECK-8c-0007` P1): a broker that cancels part
 //! of a working order and goes on working the rest, which neither book could
 //! state until `observed_cancelled` and
-//! [`stock_position::PositionEvent::ExitOrderCancelled`] existed.
+//! [`stock_position::PositionEvent::ExitOrderCancelled`] existed. Row 13b is
+//! the same situation reached through the recovery path — the acknowledgement
+//! is lost first — which is the half `GPT-AUTO-CHECK-0012` P0 found the
+//! position book had no legal transition for.
 //!
 //! # What is composed, and what is not
 //!
@@ -758,6 +761,7 @@ fn e2e_03_lost_ack_reconciles_into_attributed_truth() {
                     cumulative_filled: shares(100),
                     remaining: shares(0),
                     cancelled: shares(0),
+                    counted_fill_ids: None,
                 }],
             },
         },
@@ -1807,6 +1811,155 @@ fn e2e_13_partial_broker_cancel_keeps_both_books_conserved() {
                 qty: shares(20),
                 price: price(TP1_PRICE),
             })
+            .pin_stable("position", pin_at_open, settled.pin().clone()),
+    );
+}
+
+/// Row 13 again, with the acknowledgement lost (`GPT-AUTO-CHECK-0012` P0).
+///
+/// The same broker answer — 100 sent, 20 sold, 30 cancelled, 50 working —
+/// reaches both books through the recovery path instead of through the
+/// ordinary events: execution goes `UNKNOWN_RECOVERY -> ReconcileResolved`,
+/// and the position goes `LostAck -> UNKNOWN_RECOVERY -> Reconciled`, with the
+/// exit order named in the allocation. Before reconciliation attributed
+/// registered reduce orders, that second half had no legal transition at all:
+/// `ExitOrderCancelled` is refused while recovery is open, and an allocation
+/// naming a SELL order was an unattributed fill — so the lot stayed frozen
+/// with its split unstated.
+#[test]
+fn e2e_13b_partial_cancel_after_lost_ack_reconciles_both_books() {
+    // ── execution ────────────────────────────────────────────────────────
+    let batch = solo(
+        "i-tp",
+        "W01",
+        pin("W01"),
+        "lot-W01",
+        Side::Sell,
+        OPEN_QTY,
+        Some(price(TP1_PRICE)),
+    );
+    let record = resting(order_intent(&batch, "i-tp", 1), "BRK-X");
+    let sold = fill_event("F-1", 20, TP1_PRICE, 30);
+    let (record, _) = advance(&record, &sold);
+    let (record, _) = advance(
+        &record,
+        &OrderEvent::Unknown {
+            reason: "ACK_LOST".to_string(),
+        },
+    );
+    assert_eq!(record.state(), OrderState::UnknownRecovery);
+
+    let resolved = stock_execution::order::reduce_order(
+        &record,
+        &reconciled_event(OrderState::Partial, 20, TP1_PRICE, Some(30)),
+    )
+    .expect("the broker's cancelled/working split");
+    assert_eq!(resolved.reason, ExecutionReason::Reconciled);
+    assert_eq!(released_qty(&resolved.effects), 30);
+    let record = resolved.next;
+    assert_eq!(record.cumulative_filled(), shares(20));
+    assert_eq!(record.cancelled(), shares(30));
+    assert_eq!(record.remaining(), shares(50));
+
+    // ── position: the same answer, through the same recovery ─────────────
+    let opened = tp_lot();
+    let pin_at_open = opened.pin().clone();
+    let exiting = apply(
+        &opened,
+        PositionEvent::ExitRequested {
+            ordering: ordering(2),
+            reason: ExitReason::TakeProfit,
+        },
+    );
+    let registered = apply(
+        &exiting,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: ordering(3),
+            order_id: order_id("BRK-X"),
+            qty: shares(OPEN_QTY),
+            purpose: Purpose::Exit,
+        },
+    );
+    let lost = apply(
+        &registered,
+        PositionEvent::LostAck {
+            ordering: ordering(4),
+            order_id: Some(order_id("BRK-X")),
+        },
+    );
+    assert_eq!(lost.phase(), PositionPhase::UnknownRecovery);
+
+    // The other way out stays closed: only reconciliation may speak here.
+    let refused = step(
+        &lost,
+        PositionEvent::ExitOrderCancelled {
+            ordering: ordering(5),
+            order_id: order_id("BRK-X"),
+            cancelled_qty: shares(30),
+        },
+    )
+    .expect_err("broker truth is unknown");
+    assert_eq!(
+        refused,
+        PositionError::InvariantViolated(Invariant::UnknownRecoveryFrozen)
+    );
+
+    let reconciled = step(
+        &lost,
+        PositionEvent::Reconciled {
+            ordering: ordering(5),
+            broker_truth: BrokerTruth {
+                qty: shares(80),
+                avg_price: price(ENTRY),
+                orders: vec![ReconciledOrder {
+                    order_id: order_id("BRK-X"),
+                    cumulative_filled: shares(20),
+                    remaining: shares(50),
+                    cancelled: shares(30),
+                    counted_fill_ids: None,
+                }],
+            },
+        },
+    )
+    .expect("an attributed truth naming the reduce order");
+    assert_eq!(reconciled.reason, ReasonCode::Reconciled);
+    assert!(reconciled.intents.is_empty());
+    let settled = reconciled.next;
+    assert_ne!(settled.phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(settled.qty(), shares(80), "100 held − 20 sold");
+
+    // ── the two books state the same three numbers ───────────────────────
+    let registry = exit_order(&settled, "BRK-X");
+    assert_eq!(registry.qty(), record.submitted_qty());
+    assert_eq!(registry.filled(), record.cumulative_filled());
+    assert_eq!(registry.cancelled(), record.cancelled());
+    assert_eq!(registry.outstanding_raw(), record.remaining().raw());
+    assert_eq!(settled.exit_outstanding_raw(), 50);
+
+    // The 30 the broker released are exit capacity again, against the 80 now
+    // held: 50 still working + 30 new.
+    let replaced = step(
+        &settled,
+        PositionEvent::ExitOrderSubmitted {
+            ordering: ordering(6),
+            order_id: order_id("BRK-Y"),
+            qty: shares(30),
+            purpose: Purpose::Reduce,
+        },
+    )
+    .expect("the cancelled shares can be sold again");
+    assert_eq!(replaced.next.exit_outstanding_raw(), 80);
+
+    // A reduce order owns no capital, so leaving recovery settled no
+    // reservation: the lot's claim is exactly the one it opened with.
+    assert_eq!(settled.reservation(), opened.reservation());
+    assert_eq!(roundtrip_position(&settled), settled);
+
+    assert_acceptance(
+        &Acceptance::row("13b partial broker cancel after a lost ack")
+            .orders(std::slice::from_ref(&record))
+            .duplicate_fill(&record, sold)
+            .position(&settled, OPEN_QTY, 0)
             .pin_stable("position", pin_at_open, settled.pin().clone()),
     );
 }

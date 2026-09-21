@@ -79,9 +79,11 @@ pub enum PositionError {
         detail: String,
     },
 
-    /// A fill named an order id that belongs to no submitted rung.
+    /// A fill or a reconciled allocation named an order id that belongs to
+    /// neither a submitted rung nor a registered [`crate::ExitOrder`].
     /// `STRATEGY.md` §14: attribution is by order id, never by balance
-    /// difference, so an unattributable fill is refused rather than guessed at.
+    /// difference, so an unattributable quantity is refused rather than
+    /// guessed at.
     #[error("unattributed fill: {0}")]
     UnattributedFill(String),
 

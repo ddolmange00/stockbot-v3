@@ -397,10 +397,11 @@ fn the_serialised_shape_is_unchanged() {
         "protection_due_ns",
         "exit_orders",
         "fills",
+        "pending",
         "last_event_seq",
     ];
     // `serde_json::Value` sorts its keys, so the emitted order is read from the
-    // text. None of the nineteen names is reused by a nested object, so the
+    // text. None of the twenty names is reused by a nested object, so the
     // first occurrence of each is the top-level one.
     let text = serde_json::to_string(&partial_cancel_pending()).expect("serialize");
     let mut previous = 0usize;
@@ -439,6 +440,7 @@ fn the_serialised_shape_is_unchanged() {
                 "qty": {"raw": 100, "scale": 0},
                 "filled": {"raw": 60, "scale": 0},
                 "cancelled": {"raw": 30, "scale": 0},
+                "unnamed_filled": {"raw": 0, "scale": 0},
                 "purpose": "EXIT",
             }
         })
@@ -553,6 +555,7 @@ fn reconcile_after_restart_settles_the_same_capital() {
                 cumulative_filled: shares(33),
                 remaining: shares(0),
                 cancelled: shares(0),
+                counted_fill_ids: None,
             }],
         },
     };
@@ -968,4 +971,61 @@ fn wire_rejects_unknown_fields_at_every_level() {
             "{pointer}: {message}"
         );
     }
+}
+
+/// P1-2 (`GPT-AUTO-CHECK-8c-0008`): the exit registry's ceiling is a property
+/// of the whole registry, so a document whose rows are each legal can still
+/// promise more shares than the lot holds.
+///
+/// `on_exit_order_submitted` checks `Σ outstanding ≤ qty` on the way in and
+/// the reconciliation guard checks it when broker truth moves both sides; the
+/// restart boundary reached neither, so a duplicated — individually valid —
+/// reduce order was accepted and the lot came back promising to sell shares it
+/// did not have. The check now lives in the shared well-formedness gate, which
+/// is the one `open`, the reducer and the wire all come through.
+#[test]
+fn p1_8c0008_wire_rejects_exit_orders_that_promise_more_than_is_held() {
+    let lot = partly_cancelled_exit();
+    assert_eq!(lot.qty(), shares(40));
+    assert_eq!(lot.exit_outstanding_raw(), 10);
+
+    let message = refuse(&lot, |doc| {
+        // A second reduce order that is perfectly well formed on its own.
+        doc["exit_orders"]["BRK-Y"] = json!({
+            "qty": {"raw": 100, "scale": 0},
+            "filled": {"raw": 0, "scale": 0},
+            "cancelled": {"raw": 0, "scale": 0},
+            "unnamed_filled": {"raw": 0, "scale": 0},
+            "purpose": "EXIT",
+        });
+    });
+    assert!(
+        message.contains("reduce orders promise 110 shares of the 40 held"),
+        "{message}"
+    );
+}
+
+/// The other half of the same gate: `Σ named + unnamed == filled`. A document
+/// that inflates the unnamed count is claiming shares were counted twice —
+/// once by a fill that names them and once by a reconciliation that did not.
+#[test]
+fn p1_8c0008_wire_rejects_an_unnamed_count_that_contradicts_the_named_fills() {
+    let lot = partly_cancelled_exit();
+    let message = refuse(&lot, |doc| {
+        doc["exit_orders"]["BRK-X"]["unnamed_filled"] = json!({"raw": 10, "scale": 0});
+    });
+    assert!(
+        message.contains("60 shares named by fills + 10 counted without one"),
+        "{message}"
+    );
+
+    // And the row's own rule still holds underneath it: the unnamed part of a
+    // quantity cannot be larger than the quantity.
+    let message = refuse(&lot, |doc| {
+        doc["exit_orders"]["BRK-X"]["unnamed_filled"] = json!({"raw": 90, "scale": 0});
+    });
+    assert!(
+        message.contains("counted without a fill id exceed the 60 filled"),
+        "{message}"
+    );
 }

@@ -81,6 +81,43 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
         }
     }
 
+    // Per-reduce-order conservation, and the promise the registry makes the
+    // position as a whole. `on_exit_order_submitted` and the reconciliation
+    // guard check the ceiling on the way in; a restored document reached
+    // neither, so a lot whose individually legal exit rows promise more shares
+    // than it holds was accepted at the restart boundary
+    // (`GPT-AUTO-CHECK-8c-0008` P1-2). One definition, three doors: `open`,
+    // the reducer and the wire all come through here.
+    let mut promised: i64 = 0;
+    for (order_id, order) in state.exit_orders() {
+        let named = state.named_exit_filled_raw(order_id)?;
+        let accounted = named
+            .checked_add(order.unnamed_filled().raw())
+            .ok_or(PositionError::Overflow("exit_order.accounted"))?;
+        if accounted != order.filled().raw() {
+            return Err(PositionError::ConservationViolated {
+                order: order_id.to_string(),
+                detail: format!(
+                    "{named} shares named by fills + {} counted without one must equal the {} filled",
+                    order.unnamed_filled().raw(),
+                    order.filled().raw()
+                ),
+            });
+        }
+        promised = promised
+            .checked_add(order.outstanding_raw())
+            .ok_or(PositionError::Overflow("exit_orders.outstanding"))?;
+    }
+    if promised > state.qty().raw() {
+        return Err(PositionError::ConservationViolated {
+            order: "exit_orders".to_string(),
+            detail: format!(
+                "reduce orders promise {promised} shares of the {} held",
+                state.qty().raw()
+            ),
+        });
+    }
+
     if state.total_committed_risk()?.raw() > state.initial_risk_1r().raw() {
         return Err(PositionError::InvariantViolated(Invariant::RiskBudgetFixed));
     }
@@ -138,6 +175,9 @@ pub fn check_policy_scope(base: &PositionState, next: &PositionState) -> Result<
     }
     if base.fills() != next.fills() {
         return Err(PositionError::PolicyScopeViolation("fills"));
+    }
+    if base.pending_fills() != next.pending_fills() {
+        return Err(PositionError::PolicyScopeViolation("pending_fills"));
     }
     if base.last_event_seq() != next.last_event_seq() {
         return Err(PositionError::PolicyScopeViolation("last_event_seq"));

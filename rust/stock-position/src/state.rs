@@ -42,7 +42,7 @@ use stock_domain::time::OrderingKey;
 use crate::capital::Reservation;
 use crate::error::PositionError;
 use crate::fill::{FillFacts, FillLedger};
-use crate::intent::Purpose;
+use crate::intent::{Purpose, Side};
 
 /// `STRATEGY.md` §7 "불타기": at most three pyramid adds per position.
 pub const MAX_PYRAMID_ADDS: usize = 3;
@@ -90,6 +90,30 @@ pub(crate) fn checked_mul_qty_price(
         .checked_mul(qty.raw())
         .ok_or(PositionError::Overflow(field))?;
     Ok(Money::new(raw, price.scale())?)
+}
+
+/// `Σ qty` over the SELL fills of one ledger that name `order_id`.
+///
+/// The named half of an [`ExitOrder`]'s filled quantity. Kept as one function
+/// so the reducer, the invariant gate and the goldens all ask the question the
+/// same way.
+pub(crate) fn sum_sell_fills(
+    ledger: &FillLedger,
+    order_id: &OrderId,
+) -> Result<i64, PositionError> {
+    let mut total: i64 = 0;
+    for fill_id in ledger.ids() {
+        let Some(facts) = ledger.get(fill_id) else {
+            continue;
+        };
+        if facts.side() != Side::Sell || facts.order_id() != Some(order_id) {
+            continue;
+        }
+        total = total
+            .checked_add(facts.qty().raw())
+            .ok_or(PositionError::Overflow("exit_order.named_filled"))?;
+    }
+    Ok(total)
 }
 
 /// `ceil(num / den)` for a positive denominator, correct for a negative
@@ -743,12 +767,28 @@ impl LadderRung {
 /// rather than removed when the order resolves, so the identity a fill is
 /// judged against survives the cancel and the order id cannot be re-registered
 /// under different terms.
+///
+/// # Named and unnamed fills
+///
+/// `filled` has two parts. Fills that arrived as
+/// [`crate::PositionEvent::Fill`] carry a [`FillId`] and are in the lot's
+/// [`crate::PositionState::fills`] ledger; shares that arrived as a broker
+/// **cumulative** through reconciliation carry no identity at all, and
+/// [`ExitOrder::unnamed_filled`] counts them. The two always add up —
+/// `Σ named + unnamed == filled`, enforced in
+/// [`crate::safety::check_state_wellformed`] — which is what lets a late fill
+/// naming shares reconciliation already counted be recognised as the name of
+/// a sale rather than a second one (`GPT-AUTO-CHECK-8c-0008` P0-1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(into = "ExitOrderWire", try_from = "ExitOrderWire")]
 pub struct ExitOrder {
     qty: Qty,
     filled: Qty,
     cancelled: Qty,
+    /// Of `filled`, the shares reconciliation counted **without** a
+    /// [`FillId`]: economically applied, but with no fill identity behind
+    /// them. See the type documentation.
+    unnamed_filled: Qty,
     purpose: Purpose,
 }
 
@@ -764,6 +804,7 @@ struct ExitOrderWire {
     qty: Qty,
     filled: Qty,
     cancelled: Qty,
+    unnamed_filled: Qty,
     purpose: Purpose,
 }
 
@@ -773,6 +814,7 @@ impl From<ExitOrder> for ExitOrderWire {
             qty: order.qty,
             filled: order.filled,
             cancelled: order.cancelled,
+            unnamed_filled: order.unnamed_filled,
             purpose: order.purpose,
         }
     }
@@ -784,7 +826,8 @@ impl TryFrom<ExitOrderWire> for ExitOrder {
     fn try_from(wire: ExitOrderWire) -> Result<ExitOrder, PositionError> {
         let order = ExitOrder::submitted(wire.qty, wire.purpose)?;
         let order = order.with_cancelled(wire.cancelled)?;
-        order.with_fill(wire.filled)
+        let order = order.with_fill(wire.filled)?;
+        order.with_unnamed_filled(wire.unnamed_filled)
     }
 }
 
@@ -811,6 +854,7 @@ impl ExitOrder {
             qty,
             filled: Qty::new(0, 0)?,
             cancelled: Qty::new(0, 0)?,
+            unnamed_filled: Qty::new(0, 0)?,
             purpose,
         })
     }
@@ -828,6 +872,20 @@ impl ExitOrder {
     /// Shares the broker confirmed will never fill on it.
     pub const fn cancelled(&self) -> Qty {
         self.cancelled
+    }
+
+    /// Of [`ExitOrder::filled`], the shares no [`FillId`] accounts for.
+    ///
+    /// Reconciliation states a broker **cumulative**, not a list of fills, so
+    /// the shares it adds are economically applied with no identity behind
+    /// them. The count is kept because the fills that explain them can still
+    /// arrive: a later named SELL on this order is not a second sale, it is
+    /// the name of a sale already counted, and without this witness the
+    /// reducer had no way to tell the two apart — it applied the quantity a
+    /// second time (`GPT-AUTO-CHECK-8c-0008` P0-1). It is the SELL-side form
+    /// of `stock_execution`'s `unattributed_filled`.
+    pub const fn unnamed_filled(&self) -> Qty {
+        self.unnamed_filled
     }
 
     /// What the order is for.
@@ -873,7 +931,45 @@ impl ExitOrder {
                 ),
             });
         }
+        if self.unnamed_filled.raw() > filled.raw() {
+            return Err(PositionError::ConservationViolated {
+                order: "exit_order".to_string(),
+                detail: format!(
+                    "{} shares are counted without a fill id, which is more than the {} filled",
+                    self.unnamed_filled.raw(),
+                    filled.raw()
+                ),
+            });
+        }
         Ok(ExitOrder { filled, ..*self })
+    }
+
+    /// Replaces the count of filled shares no fill id accounts for.
+    ///
+    /// Bounded by [`ExitOrder::filled`] on the way in, because the unnamed
+    /// part of a quantity cannot be larger than the quantity.
+    pub fn with_unnamed_filled(&self, unnamed_filled: Qty) -> Result<ExitOrder, PositionError> {
+        whole_shares("exit_order.unnamed_filled", unnamed_filled)?;
+        if unnamed_filled.raw() < 0 {
+            return Err(PositionError::invalid_field(
+                "exit_order.unnamed_filled",
+                "must not be negative",
+            ));
+        }
+        if unnamed_filled.raw() > self.filled.raw() {
+            return Err(PositionError::ConservationViolated {
+                order: "exit_order".to_string(),
+                detail: format!(
+                    "{} shares counted without a fill id exceed the {} filled",
+                    unnamed_filled.raw(),
+                    self.filled.raw()
+                ),
+            });
+        }
+        Ok(ExitOrder {
+            unnamed_filled,
+            ..*self
+        })
     }
 
     /// Replaces the cumulative cancelled quantity.
@@ -932,6 +1028,82 @@ impl ExitOrder {
             .checked_add(qty.raw())
             .ok_or(PositionError::Overflow("exit_order.filled"))?;
         self.with_fill(Qty::new(total, 0)?)
+    }
+
+    /// Replaces the order's split with the one execution reconciled.
+    ///
+    /// The SELL-side form of [`OrderProgress::reconciled`], and the only way a
+    /// registered reduce order leaves
+    /// [`crate::PositionPhase::UnknownRecovery`]: a lost acknowledgement on an
+    /// exit order is answered by broker truth naming that order, never by an
+    /// event the position originates for itself (`STRATEGY.md` §14, IN-0024,
+    /// `GPT-AUTO-CHECK-0012` P0).
+    ///
+    /// Three rules, all checked here rather than trusted:
+    ///
+    /// * The equation `filled + remaining + cancelled == qty` — the same one
+    ///   an [`OrderProgress`] enforces in its own construction on the buy
+    ///   side.
+    /// * `filled` and `cancelled` are cumulative, so neither may fall. A
+    ///   reconciliation that un-sells or un-cancels shares is a contradiction,
+    ///   not a correction.
+    /// * No component is negative.
+    ///
+    /// Every refusal is [`PositionError::ConservationViolated`] naming
+    /// `exit_order`; the reducer relabels it with the broker order id.
+    pub fn reconciled(
+        &self,
+        cumulative_filled: Qty,
+        remaining: Qty,
+        cancelled: Qty,
+    ) -> Result<ExitOrder, PositionError> {
+        let violated = |detail: String| PositionError::ConservationViolated {
+            order: "exit_order".to_string(),
+            detail,
+        };
+        for (field, value) in [
+            ("cumulative_filled", cumulative_filled),
+            ("remaining", remaining),
+            ("cancelled", cancelled),
+        ] {
+            whole_shares("exit_order.reconciled", value)?;
+            if value.raw() < 0 {
+                return Err(violated(format!("{field} must not be negative")));
+            }
+        }
+        if cumulative_filled.raw() < self.filled.raw() {
+            return Err(violated(format!(
+                "filled is cumulative: {} may not fall below the {} already applied",
+                cumulative_filled.raw(),
+                self.filled.raw()
+            )));
+        }
+        if cancelled.raw() < self.cancelled.raw() {
+            return Err(violated(format!(
+                "cancelled is cumulative: {} may not fall below the {} already confirmed",
+                cancelled.raw(),
+                self.cancelled.raw()
+            )));
+        }
+        let accounted = cumulative_filled
+            .raw()
+            .checked_add(remaining.raw())
+            .and_then(|sum| sum.checked_add(cancelled.raw()))
+            .ok_or(PositionError::Overflow("exit_order.reconciled"))?;
+        if accounted != self.qty.raw() {
+            return Err(violated(format!(
+                "filled {} + remaining {} + cancelled {} must equal the {} shares the order was sent for",
+                cumulative_filled.raw(),
+                remaining.raw(),
+                cancelled.raw(),
+                self.qty.raw()
+            )));
+        }
+        Ok(ExitOrder {
+            filled: cumulative_filled,
+            cancelled,
+            ..*self
+        })
     }
 }
 
@@ -1188,6 +1360,11 @@ pub struct PositionState {
     protection_due_ns: Option<i64>,
     exit_orders: BTreeMap<OrderId, ExitOrder>,
     fills: FillLedger,
+    /// Fills that named an order whose `filled` already counts unnamed
+    /// shares. Held, not applied: only reconciliation can say whether they
+    /// are the names of shares already counted or a further sale
+    /// (`GPT-AUTO-CHECK-8c-0008` P0-1).
+    pending: FillLedger,
     last_event_seq: OrderingKey,
 }
 
@@ -1216,6 +1393,7 @@ struct PositionStateWire {
     protection_due_ns: Option<i64>,
     exit_orders: BTreeMap<OrderId, ExitOrder>,
     fills: FillLedger,
+    pending: FillLedger,
     last_event_seq: OrderingKey,
 }
 
@@ -1240,6 +1418,7 @@ impl From<PositionState> for PositionStateWire {
             protection_due_ns: state.protection_due_ns,
             exit_orders: state.exit_orders,
             fills: state.fills,
+            pending: state.pending,
             last_event_seq: state.last_event_seq,
         }
     }
@@ -1268,6 +1447,7 @@ impl TryFrom<PositionStateWire> for PositionState {
             protection_due_ns: wire.protection_due_ns,
             exit_orders: wire.exit_orders,
             fills: wire.fills,
+            pending: wire.pending,
             last_event_seq: wire.last_event_seq,
         };
         state.check_restored()?;
@@ -1383,6 +1563,7 @@ impl PositionState {
             protection_due_ns: None,
             exit_orders: BTreeMap::new(),
             fills: FillLedger::new(),
+            pending: FillLedger::new(),
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -1491,6 +1672,31 @@ impl PositionState {
     /// duplicate ([`crate::fill::FillLedger`], IN-0053).
     pub const fn fills(&self) -> &FillLedger {
         &self.fills
+    }
+
+    /// Fills received but **not** applied, because the order they named
+    /// already carries shares reconciliation counted without an identity
+    /// ([`ExitOrder::unnamed_filled`]).
+    ///
+    /// They move nothing while they are here. The next attributed
+    /// [`crate::PositionEvent::Reconciled`] decides which they are: the names
+    /// of shares already counted, in which case they move into
+    /// [`PositionState::fills`] and the unnamed count falls by their
+    /// quantity, or a further sale the broker's own cumulative proves
+    /// (`GPT-AUTO-CHECK-8c-0008` P0-1).
+    pub const fn pending_fills(&self) -> &FillLedger {
+        &self.pending
+    }
+
+    /// `Σ` shares of the fills already applied against one registered reduce
+    /// order — the *named* half of [`ExitOrder::filled`].
+    pub fn named_exit_filled_raw(&self, order_id: &OrderId) -> Result<i64, PositionError> {
+        sum_sell_fills(&self.fills, order_id)
+    }
+
+    /// The same sum over the fills being held for that order.
+    pub fn pending_exit_filled_raw(&self, order_id: &OrderId) -> Result<i64, PositionError> {
+        sum_sell_fills(&self.pending, order_id)
     }
 
     /// Ordering key of the last applied event.
@@ -1702,6 +1908,46 @@ impl PositionState {
             exit_orders,
             ..self.clone()
         }
+    }
+
+    /// Replaces the whole exit registry, for the one caller that resolves
+    /// several reduce orders in a single step (reconciliation).
+    pub(crate) fn with_exit_orders(
+        &self,
+        exit_orders: BTreeMap<OrderId, ExitOrder>,
+    ) -> PositionState {
+        PositionState {
+            exit_orders,
+            ..self.clone()
+        }
+    }
+
+    /// Replaces both fill ledgers at once — the one step that moves a held
+    /// fill into the applied ledger (reconciliation).
+    pub(crate) fn with_fill_ledgers(
+        &self,
+        fills: FillLedger,
+        pending: FillLedger,
+    ) -> PositionState {
+        PositionState {
+            fills,
+            pending,
+            ..self.clone()
+        }
+    }
+
+    /// Holds a fill without applying it.
+    pub(crate) fn with_pending_fill(
+        &self,
+        fill_id: FillId,
+        facts: FillFacts,
+    ) -> Result<PositionState, PositionError> {
+        let mut pending = self.pending.clone();
+        pending.record(fill_id, facts)?;
+        Ok(PositionState {
+            pending,
+            ..self.clone()
+        })
     }
 
     /// Records an applied fill and the facts it stated.

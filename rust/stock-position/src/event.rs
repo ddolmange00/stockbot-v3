@@ -52,6 +52,17 @@ pub struct ReconciledOrder {
     pub remaining: Qty,
     /// Shares the broker says were cancelled.
     pub cancelled: Qty,
+    /// The fills that make up `cumulative_filled`, when execution knows them.
+    ///
+    /// The same axis `stock_execution`'s `ReconcileResolved` carries and for
+    /// the same reason: a cumulative quantity says *how many* shares are
+    /// accounted for and nothing about *which*. That difference decides what
+    /// a fill held in [`crate::PositionState::pending_fills`] is — a name for
+    /// shares this figure already counts, or a sale it does not — so a truth
+    /// that omits it (`None`) can settle an order whose count is unchanged
+    /// but may not resolve one whose count grew
+    /// (`GPT-AUTO-CHECK-8c-0008` P0-1).
+    pub counted_fill_ids: Option<Vec<FillId>>,
 }
 
 /// What the broker says we hold, used to leave

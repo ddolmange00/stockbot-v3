@@ -9,6 +9,7 @@
 //! `MarketId::Kr`, instrument `KR:005930`, strategies `W01` and `W07`. Prices
 //! and money are on the scale-2 grid; quantities are whole shares (scale 0).
 
+use serde_json::{Value, json};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Money, Price, Qty};
@@ -2243,4 +2244,236 @@ fn p0_8c0005_ownership_is_asked_before_the_fill_ledger() {
         "got {err}"
     );
     assert_eq!(ledger, before);
+}
+
+// ── the allocator survives a restart (plan/S8.md D ④-c) ─────────────────────
+//
+// An order that arrives as several fills is allocated across several
+// deliveries. Until the allocator had a wire shape, a process that stopped
+// between two of them came back with `FillAllocator::new`'s book — every
+// intent outstanding in full, no rows, an empty fill ledger — so the next
+// fill was apportioned against the whole target again and the fill already
+// applied looked new. These goldens pin the four things the document has to
+// carry, and the refusals that keep a hand-written one from inventing a fifth.
+
+/// One allocator through the wire shape and back.
+fn roundtrip_allocator(allocator: &FillAllocator) -> FillAllocator {
+    let text = serde_json::to_string(allocator).expect("serialize allocator");
+    serde_json::from_str(&text).expect("deserialize allocator")
+}
+
+/// Serialises `allocator`, lets `mutate` corrupt the document, and returns the
+/// refusal message. A document that parses is a test failure.
+fn refuse_allocator(allocator: &FillAllocator, mutate: impl FnOnce(&mut Value)) -> String {
+    let mut doc = serde_json::to_value(allocator).expect("serialize allocator");
+    mutate(&mut doc);
+    serde_json::from_value::<FillAllocator>(doc)
+        .expect_err("a malformed allocator document must be refused")
+        .to_string()
+}
+
+/// The three-way sell allocation with `f-1` (4 shares, 10.01 of fee, a 100.50
+/// reference) already attributed: 2/1/1 shares and 51/25/25 of fee, 6 shares
+/// still outstanding.
+fn allocator_mid_allocation() -> (FillAllocator, Vec<VirtualFillAllocation>) {
+    let allocation = three_way_allocation();
+    let mut allocator = FillAllocator::new(&allocation, order_id("ord-1")).expect("allocator");
+    let rows = allocator
+        .allocate(
+            &fill("f-1", Side::Sell, 4, 10_000, 1_001),
+            Some(price(10_050)),
+            AllocationRule::ProRata,
+        )
+        .expect("first fill");
+    (allocator, rows)
+}
+
+/// The restart is continuous: the restored allocator is the same value, it
+/// recognises the fill it already applied, it still refuses a fill of another
+/// broker order, and the next fill lands exactly where it would have without
+/// the restart.
+#[test]
+fn p2_0410_allocator_survives_the_wire_mid_allocation() {
+    let (allocator, first) = allocator_mid_allocation();
+    assert_eq!(allocator.remaining_total_raw(), 6);
+
+    let restored = roundtrip_allocator(&allocator);
+    assert_eq!(restored, allocator, "every moving part came back");
+    assert_eq!(restored.remaining(&intent_id("i-s1")), Some(shares(2)));
+    assert_eq!(restored.expected_order(), &order_id("ord-1"));
+    assert_eq!(restored.side(), Side::Sell);
+    assert_eq!(
+        restored.applied(&fill_id("f-1")),
+        Some(first.as_slice()),
+        "the rows it already produced, pin and lot included"
+    );
+
+    // The fill ledger came back too, so the replay is a replay.
+    let mut replayed = restored.clone();
+    let again = replayed
+        .allocate(
+            &fill("f-1", Side::Sell, 4, 10_000, 1_001),
+            Some(price(10_050)),
+            AllocationRule::ProRata,
+        )
+        .expect("a replayed fill returns its stored rows");
+    assert_eq!(again, first);
+    assert_eq!(replayed, restored, "and moves nothing");
+
+    // Identity is still the allocator's own order.
+    let mut foreign = restored.clone();
+    let err = foreign
+        .allocate(
+            &BrokerFill {
+                fill_id: fill_id("f-9"),
+                order_id: order_id("ord-2"),
+                side: Side::Sell,
+                qty: shares(2),
+                price: price(10_000),
+                fee: money(0),
+            },
+            None,
+            AllocationRule::ProRata,
+        )
+        .expect_err("a fill of another order is not this allocator's");
+    assert_eq!(
+        err,
+        AttributionError::OrderMismatch {
+            expected: order_id("ord-1"),
+            got: order_id("ord-2"),
+        }
+    );
+    assert_eq!(foreign, restored, "and nothing moved");
+
+    // And the next fill is apportioned against what is left, not the target.
+    let mut live = allocator;
+    let mut from_wire = restored;
+    let second = fill("f-2", Side::Sell, 6, 10_000, 0);
+    let in_memory = live
+        .allocate(&second, Some(price(10_050)), AllocationRule::ProRata)
+        .expect("second fill");
+    let after_restart = from_wire
+        .allocate(&second, Some(price(10_050)), AllocationRule::ProRata)
+        .expect("second fill");
+    assert_eq!(after_restart, in_memory);
+    assert_eq!(from_wire, live);
+    assert!(from_wire.is_complete());
+}
+
+/// The outstanding quantity is not a number the document gets to choose: it is
+/// the target minus the rows already produced. A remainder above the target —
+/// the shape that would let a restored allocator absorb a second full fill —
+/// is refused by that one equation.
+#[test]
+fn p2_0410_allocator_wire_refuses_a_remaining_above_its_target() {
+    let (allocator, _) = allocator_mid_allocation();
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["entries"][0]["remaining_raw"] = json!(99);
+    });
+    assert!(
+        message.contains("target minus everything already allocated is what remains"),
+        "{message}"
+    );
+
+    // The same equation catches the quieter version: a remainder that forgot
+    // the fill that was applied.
+    let message = refuse_allocator(&allocator, |doc| {
+        let target = doc["entries"][0]["target_raw"].clone();
+        doc["entries"][0]["remaining_raw"] = target;
+    });
+    assert!(
+        message.contains("target minus everything already allocated is what remains"),
+        "{message}"
+    );
+}
+
+/// `applied` and `fills` are written in one step and must come back in one
+/// step. Rows without their facts are an attribution nothing judged; facts
+/// without rows are a fill whose shares went nowhere; and rows that do not sum
+/// to what the fill stated are not an attribution of that fill at all.
+#[test]
+fn p2_0410_allocator_wire_refuses_applied_rows_that_contradict_the_fill_ledger() {
+    let (allocator, _) = allocator_mid_allocation();
+
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["applied"] = json!([]);
+    });
+    assert!(
+        message.contains("every applied fill states its facts and every stated fill its rows"),
+        "{message}"
+    );
+
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["fills"] = json!([]);
+    });
+    assert!(
+        message.contains("every applied fill states its facts and every stated fill its rows"),
+        "{message}"
+    );
+
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["applied"][0]["rows"][0]["allocated_qty"]["raw"] = json!(1);
+    });
+    assert!(
+        message.contains("must sum to the quantity the fill stated"),
+        "{message}"
+    );
+
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["applied"][0]["rows"][0]["allocated_fee"]["raw"] = json!(1);
+    });
+    assert!(
+        message.contains("must sum to the fee the fill stated"),
+        "{message}"
+    );
+
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["applied"][0]["rows"][0]["allocation_rule_version"] = json!("hand_written.v1");
+    });
+    assert!(
+        message.contains("names no allocation rule this crate produces"),
+        "{message}"
+    );
+}
+
+/// Attribution by a blank string is no attribution at all, on the way in from
+/// a document as much as in process.
+#[test]
+fn p2_0410_allocator_wire_refuses_a_blank_order_or_intent() {
+    let (allocator, _) = allocator_mid_allocation();
+
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["expected_order"] = json!("   ");
+    });
+    assert!(message.contains("must not be blank"), "{message}");
+
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["entries"][0]["intent_id"] = json!("");
+    });
+    assert!(message.contains("must not be blank"), "{message}");
+}
+
+/// One lot, one manager (`STRATEGY.md`:150). The rule that
+/// `GPT-AUTO-CHECK-8c-0006` P0-1 closed at the netter and at the allocator
+/// closes on the wire too, because the restore path *is* the allocator's own
+/// constructor rather than a second way in.
+#[test]
+fn p2_0410_allocator_wire_refuses_a_duplicate_lot() {
+    let (allocator, _) = allocator_mid_allocation();
+
+    let message = refuse_allocator(&allocator, |doc| {
+        let first = doc["entries"][0]["lot_id"].clone();
+        doc["entries"][1]["lot_id"] = first;
+    });
+    assert!(message.contains("one lot has one manager"), "{message}");
+
+    // And so does the pin rule: a document cannot credit one strategy while
+    // pinning the lot to another.
+    let message = refuse_allocator(&allocator, |doc| {
+        doc["entries"][0]["strategy_id"] = json!("S99");
+    });
+    assert!(
+        message.contains("must name the allocation's own strategy"),
+        "{message}"
+    );
 }

@@ -432,6 +432,39 @@ pub struct ExecutedAllocation {
 }
 
 impl ExecutedAllocation {
+    /// Re-assembles a row that was already produced by [`net_intents`] and
+    /// then persisted — the restore half of
+    /// [`crate::attribution::FillAllocator`]'s wire shape.
+    ///
+    /// Crate-private and deliberately unvalidated: the one caller hands the
+    /// rows straight to [`crate::attribution::FillAllocator::new`], which
+    /// re-applies every rule `net_intents` applied (one side, positive whole
+    /// shares, distinct intent, ordering and lot, pin naming the row's own
+    /// strategy). Validating here as well would mean two definitions of a
+    /// well-formed row; leaving it to the constructor means the restored
+    /// allocator is exactly as trustworthy as a freshly built one, and no
+    /// caller outside this crate can reach either path
+    /// (`GPT-AUTO-CHECK-8c-0005` P0-1).
+    pub(crate) fn restored(
+        intent_id: IntentId,
+        strategy_id: StrategyId,
+        pin: PositionPin,
+        lot_id: Option<LotId>,
+        side: Side,
+        qty: Qty,
+        ordering: OrderingKey,
+    ) -> ExecutedAllocation {
+        ExecutedAllocation {
+            intent_id,
+            strategy_id,
+            pin,
+            lot_id,
+            side,
+            qty,
+            ordering,
+        }
+    }
+
     /// Intent id.
     pub const fn intent_id(&self) -> &IntentId {
         &self.intent_id
