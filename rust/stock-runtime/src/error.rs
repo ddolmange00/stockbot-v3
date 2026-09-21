@@ -403,6 +403,55 @@ pub enum TrialError {
         changed_axes: Vec<&'static str>,
     },
 
+    /// A promotion evidence bundle cited a trial the registry does not hold
+    /// (`STRATEGY.md` §11: *불변 trial registry … 에 등록되지 않은 실행은 존재하지
+    /// 않는 것으로 본다*).
+    ///
+    /// Refused rather than registered on the spot: the registry is the record of
+    /// how many experiments were run, and a promotion that could add rows to it
+    /// while citing them would be a search that counts itself.
+    #[error("{field} cites trial {hash}, which is not registered")]
+    UnregisteredTrial {
+        /// Dotted field path of the list the hash arrived in.
+        field: &'static str,
+        /// The row hash the registry does not hold.
+        hash: String,
+    },
+
+    /// One trial was listed both as ancestry and as a failed sibling
+    /// (`IMP-70` §16 `trial_lineage` / `failed_siblings`).
+    ///
+    /// Refused rather than de-duplicated: the two lists answer different
+    /// questions — what this package descends from, and what died beside it —
+    /// and a row in both makes the multiplicity count and the lineage disagree
+    /// about the same experiment.
+    #[error("trial lineage and failed siblings share {}", .hashes.join(", "))]
+    LineageOverlap {
+        /// The shared row hashes, in hash order.
+        hashes: Vec<String>,
+    },
+
+    /// A challenger was put forward without all four `IMP-70` §17 passes.
+    ///
+    /// §17 makes the four a precondition of *replacement*, not a scoring input,
+    /// so the missing ones are named and the champion keeps its slot.
+    #[error("promotion blocked: missing {}", .missing.join(", "))]
+    PromotionBlocked {
+        /// Contract codes of the passes that are absent, in §17 order.
+        missing: Vec<&'static str>,
+    },
+
+    /// The champion slot holds no challenger for this package.
+    ///
+    /// The same rule [`RuntimeError::UnknownAlert`] applies to the alert ledger:
+    /// promoting a package the slot never saw registered would hide a wiring
+    /// fault behind a successful-looking promotion.
+    #[error("unknown challenger: {package}")]
+    UnknownChallenger {
+        /// The package id the slot does not hold.
+        package: String,
+    },
+
     /// Two prices that must be compared are expressed at different scales.
     ///
     /// Refused rather than rescaled: `stock_domain::numeric::Fixed` compares

@@ -46,7 +46,7 @@ fn row(draft: RowAvailabilityDraft) -> RowAvailability {
 /// The happy row: everything it states was knowable by the cutoff.
 #[test]
 fn a_knowable_row_is_trainable() {
-    assert_eq!(row(draft()).check(CUTOFF), Ok(()));
+    assert_eq!(row(draft()).check(), Ok(()));
 }
 
 /// `feature_available_at_max <= training_cutoff` is inclusive at the boundary
@@ -57,15 +57,13 @@ fn feature_boundary_is_the_cutoff_itself() {
         feature_available_at_max_ns: CUTOFF,
         ..draft()
     });
-    assert_eq!(at_cutoff.check(CUTOFF), Ok(()));
+    assert_eq!(at_cutoff.check(), Ok(()));
 
     let one_ns_late = row(RowAvailabilityDraft {
         feature_available_at_max_ns: CUTOFF + 1,
         ..draft()
     });
-    let violation = one_ns_late
-        .check(CUTOFF)
-        .expect_err("one ns past the cutoff");
+    let violation = one_ns_late.check().expect_err("one ns past the cutoff");
     assert_eq!(
         violation.breaches(),
         [AvailabilityBreach::FeatureAfterCutoff {
@@ -85,13 +83,13 @@ fn label_boundary_is_the_cutoff_itself() {
         label_available_at_ns: CUTOFF,
         ..draft()
     });
-    assert_eq!(at_cutoff.check(CUTOFF), Ok(()));
+    assert_eq!(at_cutoff.check(), Ok(()));
 
     let one_ns_late = row(RowAvailabilityDraft {
         label_available_at_ns: CUTOFF + 1,
         ..draft()
     });
-    let violation = one_ns_late.check(CUTOFF).expect_err("immature label");
+    let violation = one_ns_late.check().expect_err("immature label");
     assert_eq!(
         violation.breaches(),
         [AvailabilityBreach::LabelAfterCutoff {
@@ -113,7 +111,7 @@ fn both_conditions_are_reported_together() {
         training_cutoff_ns: CUTOFF,
     });
 
-    let violation = late.check(CUTOFF).expect_err("both conditions");
+    let violation = late.check().expect_err("both conditions");
     assert_eq!(
         violation.codes(),
         vec!["FEATURE_AFTER_CUTOFF", "LABEL_IMMATURE"]
@@ -132,17 +130,71 @@ fn both_conditions_are_reported_together() {
     );
 }
 
-/// The row carries §3's fifth axis, and `check` answers about the cutoff it was
-/// handed — the row's own value is provenance, never a silent substitute.
+/// GPT-AUTO-CHECK-0022 P0: the recorded cutoff is the only cutoff. A row that
+/// was illegal for its own fold (100) stays illegal when a later fold (200) is
+/// asked about — the mismatch is refused before either §3 condition is read,
+/// and asking about the recorded fold reports both conditions.
 #[test]
-fn the_row_carries_its_own_cutoff_and_check_uses_the_one_it_is_given() {
-    let prepared = row(draft());
-    assert_eq!(prepared.training_cutoff_ns(), CUTOFF);
-    assert_eq!(prepared.check(prepared.training_cutoff_ns()), Ok(()));
+fn a_later_fold_cutoff_cannot_launder_a_row_its_own_fold_refused() {
+    let stale_fold = row(RowAvailabilityDraft {
+        feature_available_at_max_ns: 150,
+        label_window_start_ns: 120,
+        label_window_end_ns: 140,
+        label_available_at_ns: 150,
+        training_cutoff_ns: 100,
+    });
+    assert_eq!(stale_fold.training_cutoff_ns(), 100);
+    assert_eq!(
+        stale_fold
+            .check()
+            .expect_err("illegal for its own fold")
+            .codes(),
+        vec!["FEATURE_AFTER_CUTOFF", "LABEL_IMMATURE"]
+    );
+    assert_eq!(
+        stale_fold
+            .check_for_fold(100)
+            .expect_err("same fold")
+            .codes(),
+        vec!["FEATURE_AFTER_CUTOFF", "LABEL_IMMATURE"]
+    );
 
-    let earlier_fold = days(995);
-    let violation = prepared.check(earlier_fold).expect_err("earlier fold");
-    assert_eq!(violation.codes(), vec!["LABEL_IMMATURE"]);
+    let later = stale_fold.check_for_fold(200).expect_err("another fold");
+    assert_eq!(later.codes(), vec!["CUTOFF_MISMATCH"]);
+    assert_eq!(
+        later.breaches(),
+        [AvailabilityBreach::CutoffMismatch {
+            recorded_cutoff_ns: 100,
+            requested_cutoff_ns: 200,
+        }]
+    );
+    assert_eq!(later.breaches()[0].overshoot_ns(), 100);
+
+    let selection = select_trainable(&[stale_fold], 200);
+    assert!(selection.kept().is_empty(), "a later cutoff admits nothing");
+    assert_eq!(
+        selection.violation(0).expect("rejected").codes(),
+        vec!["CUTOFF_MISMATCH"]
+    );
+    // An earlier fold cannot claim it either.
+    assert_eq!(
+        stale_fold
+            .check_for_fold(50)
+            .expect_err("earlier fold")
+            .codes(),
+        vec!["CUTOFF_MISMATCH"]
+    );
+    // A knowable row is still refused by a fold that is not its own.
+    let knowable = row(draft());
+    assert_eq!(knowable.check(), Ok(()));
+    assert_eq!(knowable.check_for_fold(CUTOFF), Ok(()));
+    assert_eq!(
+        knowable
+            .check_for_fold(CUTOFF + 1)
+            .expect_err("not its fold")
+            .codes(),
+        vec!["CUTOFF_MISMATCH"]
+    );
 }
 
 // ── constructor invariants ───────────────────────────────────────────────────
@@ -232,7 +284,7 @@ fn a_cutoff_before_the_label_window_is_constructable_and_refused_by_check() {
 
     assert_eq!(future_label.training_cutoff_ns(), days(900));
     assert_eq!(
-        future_label.check(days(900)).expect_err("immature").codes(),
+        future_label.check().expect_err("immature").codes(),
         vec!["LABEL_IMMATURE"]
     );
 }

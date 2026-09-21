@@ -150,24 +150,25 @@ impl RowAvailability {
 
     /// The cutoff of the split this row was prepared for (§3's fifth axis).
     ///
-    /// Carried on the row because §3 requires it there, and it is the cutoff
-    /// [`select_trainable`] is normally called with. Passing a different one to
-    /// [`RowAvailability::check`] is how the same row is re-evaluated for
-    /// another fold — the row's own value stays the provenance of the split it
-    /// was prepared for, and is never silently substituted for the one the
-    /// caller asked about.
+    /// Carried on the row because §3 requires it there, and it is the **only**
+    /// cutoff this row is ever judged against: [`RowAvailability::check`] reads
+    /// it, and a fold cutoff handed to [`RowAvailability::check_for_fold`] or
+    /// [`select_trainable`] must equal it. A later cutoff cannot turn a row that
+    /// was illegal for its recorded fold into a trainable one without minting
+    /// a new row (GPT-AUTO-CHECK-0022 P0).
     pub const fn training_cutoff_ns(self) -> i64 {
         self.training_cutoff_ns
     }
 
-    /// Whether this row may be fitted on, against the given cutoff
+    /// Whether this row may be fitted on, against the cutoff it records
     /// (`IMP-70` §3).
     ///
     /// # Errors
     ///
     /// [`AvailabilityViolation`] carrying every §3 condition the row breaks —
     /// both of them when both are broken.
-    pub fn check(self, training_cutoff_ns: i64) -> Result<(), AvailabilityViolation> {
+    pub fn check(self) -> Result<(), AvailabilityViolation> {
+        let training_cutoff_ns = self.training_cutoff_ns;
         let mut breaches = Vec::new();
         if self.feature_available_at_max_ns > training_cutoff_ns {
             breaches.push(AvailabilityBreach::FeatureAfterCutoff {
@@ -185,6 +186,31 @@ impl RowAvailability {
             return Ok(());
         }
         Err(AvailabilityViolation { breaches })
+    }
+
+    /// [`RowAvailability::check`] for a caller that names the fold it is
+    /// assembling: the fold's cutoff must be the one the row records.
+    ///
+    /// A row is prepared for one split. Judging it against another cutoff is
+    /// not a re-evaluation but a different row, so the mismatch is refused
+    /// before either §3 condition is looked at, and the two instants are
+    /// carried in the breach so the audit shows which fold asked.
+    ///
+    /// # Errors
+    ///
+    /// [`AvailabilityViolation`] with [`AvailabilityBreach::CutoffMismatch`]
+    /// when `fold_cutoff_ns != self.training_cutoff_ns()`, else whatever
+    /// [`RowAvailability::check`] refuses.
+    pub fn check_for_fold(self, fold_cutoff_ns: i64) -> Result<(), AvailabilityViolation> {
+        if fold_cutoff_ns != self.training_cutoff_ns {
+            return Err(AvailabilityViolation {
+                breaches: vec![AvailabilityBreach::CutoffMismatch {
+                    recorded_cutoff_ns: self.training_cutoff_ns,
+                    requested_cutoff_ns: fold_cutoff_ns,
+                }],
+            });
+        }
+        self.check()
     }
 }
 
@@ -212,6 +238,14 @@ pub enum AvailabilityBreach {
         /// The cutoff it was checked against.
         training_cutoff_ns: i64,
     },
+    /// The fold asked about a cutoff other than the one the row records: the
+    /// row belongs to another split and cannot be laundered into this one.
+    CutoffMismatch {
+        /// The cutoff the row was prepared for.
+        recorded_cutoff_ns: i64,
+        /// The cutoff the caller asked about.
+        requested_cutoff_ns: i64,
+    },
 }
 
 impl AvailabilityBreach {
@@ -220,11 +254,13 @@ impl AvailabilityBreach {
         match self {
             AvailabilityBreach::FeatureAfterCutoff { .. } => "FEATURE_AFTER_CUTOFF",
             AvailabilityBreach::LabelAfterCutoff { .. } => "LABEL_IMMATURE",
+            AvailabilityBreach::CutoffMismatch { .. } => "CUTOFF_MISMATCH",
         }
     }
 
     /// How far past the cutoff the row reaches, in nanoseconds — always
-    /// positive, since a breach is what constructed it.
+    /// positive for the two §3 conditions, since a breach is what constructed
+    /// it; for a cutoff mismatch, `requested - recorded` (signed).
     pub const fn overshoot_ns(self) -> i64 {
         match self {
             AvailabilityBreach::FeatureAfterCutoff {
@@ -235,6 +271,10 @@ impl AvailabilityBreach {
                 label_available_at_ns: at_ns,
                 training_cutoff_ns,
             } => at_ns.saturating_sub(training_cutoff_ns),
+            AvailabilityBreach::CutoffMismatch {
+                recorded_cutoff_ns,
+                requested_cutoff_ns,
+            } => requested_cutoff_ns.saturating_sub(recorded_cutoff_ns),
         }
     }
 }
@@ -306,17 +346,23 @@ impl Selection {
     }
 }
 
-/// Splits rows into the ones a model may be fitted on and the ones §3 forbids.
+/// Splits rows into the ones a model may be fitted on and the ones §3 forbids,
+/// for the fold whose cutoff is `fold_cutoff_ns`.
+///
+/// Each row is judged by [`RowAvailability::check_for_fold`]: a row prepared
+/// for another cutoff is rejected as `CUTOFF_MISMATCH`, never re-read under
+/// this fold's cutoff (GPT-AUTO-CHECK-0022 P0 — a later cutoff must not admit
+/// a row its own fold refused).
 ///
 /// Deterministic and order-preserving: the rows are visited in the order given
 /// and each index lands in exactly one list, so two callers holding the same
 /// rows in the same order get the same selection, and a row's fate never depends
 /// on its neighbours.
-pub fn select_trainable(rows: &[RowAvailability], training_cutoff_ns: i64) -> Selection {
+pub fn select_trainable(rows: &[RowAvailability], fold_cutoff_ns: i64) -> Selection {
     let mut kept = Vec::new();
     let mut rejected = Vec::new();
     for (index, row) in rows.iter().enumerate() {
-        match row.check(training_cutoff_ns) {
+        match row.check_for_fold(fold_cutoff_ns) {
             Ok(()) => kept.push(index),
             Err(violation) => rejected.push((index, violation)),
         }

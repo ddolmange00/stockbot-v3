@@ -24,6 +24,8 @@
 //! - [`availability`] — §3 row availability: what was knowable by the training cutoff
 //! - [`lifecycle`] — service states, evidence-backed readiness, §10 graceful shutdown
 //! - [`reaper`]   — the orphan reaper's three-condition rule, by ownership not by name
+//! - [`uncertainty`] — §14 effective n, clustering, CI, DSR, PBO over one cohort
+//! - [`promotion`] — §16 evidence bundle, §11 tier/cohort/MinBTL gates, §17 champion slot
 //! - [`alert`]    — durable alert rows with fingerprint dedup, and the incident review gate
 //! - [`error`]    — the refusal types: `RuntimeError` for the live kernel,
 //!   `TapeError` for tape/replay, `TrialError` for trial registration, purge
@@ -49,12 +51,14 @@ pub mod event;
 pub mod holdout;
 pub mod lifecycle;
 pub mod pressure;
+pub mod promotion;
 pub mod queue;
 pub mod reaper;
 pub mod replay;
 pub mod schedule;
 pub mod tape;
 pub mod trial;
+pub mod uncertainty;
 
 pub use availability::{
     AvailabilityBreach, AvailabilityViolation, RowAvailability, RowAvailabilityDraft, Selection,
@@ -64,6 +68,14 @@ pub use error::{RuntimeError, TapeError, TrialError};
 pub use holdout::{
     AccessPurpose, Actor, HoldoutAccess, HoldoutLedger, HoldoutStatus, OpenBudget, ResultRef,
     VERSION_AXES, VersionTuple,
+};
+pub use promotion::{
+    COHORT_MAX_TOP_TRADE_SHARE, COHORT_MIN_CLOSED, COHORT_MIN_DISJOINT, CalibrationRef,
+    ChampionSlot, ChampionState, CohortGate, DataCoverage, FillModelCalibration, GateAxis,
+    MINBTL_FIVE_YEAR_MAX_CONFIGS, MINBTL_TWO_YEAR_MAX_CONFIGS, MinBtl, PassSet, PromotionEvidence,
+    PromotionEvidenceParts, ReleaseBundleId, RiskMetrics, ShadowArm, ShadowSummary,
+    TIER1_MAX_MDD_K, TIER1_MIN_CLOSED, TIER2_MAX_PBO, TIER2_MIN_DSR, TIER2_MIN_SHARPE, TierGate,
+    TierVerdict, UntouchedResult, Withheld,
 };
 pub use replay::{
     DeterminismFailure, DeterminismVerdict, NotComparableReason, ReplayHash, ReplayHashDraft,
@@ -79,4 +91,8 @@ pub use trial::{
     PackagePin, PurgeEmbargoSpec, PurgeReason, PurgeResult, Registered, RngAlgorithmVersion,
     StreamPartitionVersion, TimeRange, TrialId, TrialRegistry, TrialSpec, TrialSpecDraft,
     TrialSpecHash, label, purge,
+};
+pub use uncertainty::{
+    CI_Z_95, ClusterProfile, DsrInput, EULER_MASCHERONI, Pbo, SHRINKAGE_K, SectorId, TradeSample,
+    TradeSampleDraft, UncertaintyReport, standard_normal_cdf, standard_normal_quantile,
 };
