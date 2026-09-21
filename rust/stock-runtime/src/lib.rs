@@ -51,6 +51,7 @@ pub mod availability;
 pub mod error;
 pub mod event;
 pub mod holdout;
+pub mod ipc;
 pub mod lifecycle;
 pub mod no_trade;
 pub mod pressure;
@@ -67,6 +68,7 @@ pub use availability::{
     AvailabilityBreach, AvailabilityViolation, RowAvailability, RowAvailabilityDraft, Selection,
     select_trainable,
 };
+pub use error::IpcError;
 pub use error::{RuntimeError, TapeError, TrialError};
 pub use holdout::{
     AccessPurpose, Actor, HoldoutAccess, HoldoutLedger, HoldoutStatus, OpenBudget, ResultRef,
