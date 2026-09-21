@@ -796,6 +796,79 @@ fn lineage_without_a_holdout_is_accepted() {
     PromotionEvidence::new(parts, &registry, &ledger()).expect("a holdout-less row binds");
 }
 
+/// GPT-AUTO-CHECK-8c-0014 P0: a *real* ledger opening under another version
+/// tuple must not serve as this trial's untouched evidence. Each tuple member
+/// is spliced on its own, with the ledger genuinely opened under the wrong
+/// tuple so the holdout gate itself passes and only the cross-binding refuses.
+#[test]
+fn an_untouched_result_from_another_version_tuple_is_refused() {
+    let cases: [(&str, VersionTuple); 4] = [
+        (
+            "untouched.strategy_version",
+            VersionTuple::new(
+                StrategyVersion::new("9.9.9").expect("v"),
+                FeatureRevision::new("feat-r12").expect("f"),
+                PolicyVersion::new("pm-2.0").expect("p"),
+                CostModelVersion::new("cost-1.1").expect("c"),
+            ),
+        ),
+        (
+            "untouched.feature_revision",
+            VersionTuple::new(
+                StrategyVersion::new("3.1.0").expect("v"),
+                FeatureRevision::new("feat-r99").expect("f"),
+                PolicyVersion::new("pm-2.0").expect("p"),
+                CostModelVersion::new("cost-1.1").expect("c"),
+            ),
+        ),
+        (
+            "untouched.pm_policy_version",
+            VersionTuple::new(
+                StrategyVersion::new("3.1.0").expect("v"),
+                FeatureRevision::new("feat-r12").expect("f"),
+                PolicyVersion::new("pm-9.9").expect("p"),
+                CostModelVersion::new("cost-1.1").expect("c"),
+            ),
+        ),
+        (
+            "untouched.cost_model_version",
+            VersionTuple::new(
+                StrategyVersion::new("3.1.0").expect("v"),
+                FeatureRevision::new("feat-r12").expect("f"),
+                PolicyVersion::new("pm-2.0").expect("p"),
+                CostModelVersion::new("cost-9.9").expect("c"),
+            ),
+        ),
+    ];
+    for (axis, wrong) in cases {
+        let mut ledger = HoldoutLedger::new();
+        ledger
+            .open(
+                HoldoutAccess::new(
+                    holdout(),
+                    days(1_500),
+                    Actor::new("owner").expect("actor"),
+                    wrong.clone(),
+                    AccessPurpose::new("promotion check under another tuple").expect("purpose"),
+                    ResultRef::new(UNTOUCHED_REF).expect("result ref"),
+                ),
+                OpenBudget::new(1).expect("budget"),
+            )
+            .expect("a legitimate opening under the wrong tuple");
+        let mut parts = parts();
+        parts.untouched_result = UntouchedResult::new(
+            holdout(),
+            wrong,
+            UntouchedResultRef::new(UNTOUCHED_REF).expect("untouched result ref"),
+        );
+        let refused = PromotionEvidence::new(parts, &registry(), &ledger)
+            .expect_err("the opening is real but under another tuple");
+        assert_lineage_mismatch(refused, &hash("trial-0001"), axis);
+    }
+    // The matching tuple, opened for real, still binds.
+    PromotionEvidence::new(parts(), &registry(), &ledger()).expect("consistent tuple");
+}
+
 #[test]
 fn failed_sibling_from_another_package_is_refused() {
     let mut trial = draft("foreign-sibling");

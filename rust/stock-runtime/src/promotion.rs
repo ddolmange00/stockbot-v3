@@ -846,7 +846,10 @@ impl TryFrom<PromotionEvidenceWire> for PromotionEvidenceParts {
 ///    order: `package_id`, `package_hash`, `package_version`, `data_generations`,
 ///    `feature_revision`, `data_window`, `execution_model_version`,
 ///    `cost_model_version`, `holdout_id` (only when the row opened a holdout —
-///    a row that opened none contradicts nothing). Each model axis checks
+///    a row that opened none contradicts nothing), then the untouched result's
+///    version tuple against the row (`untouched.strategy_version` = package
+///    version, `untouched.feature_revision`, `untouched.pm_policy_version`,
+///    `untouched.cost_model_version`). Each model axis checks
 ///    calibration, realistic shadow, then stressed shadow. The first
 ///    contradiction wins.
 ///    Every failed sibling is then re-read and checked for the same package id.
@@ -1040,6 +1043,48 @@ impl PromotionEvidence {
                 "promotion_evidence.untouched_result.result_ref",
                 "no recorded opening of this holdout produced it",
             ));
+        }
+        // After the ledger has vouched for the opening (a burned or exhausted
+        // holdout reports as such first), the tuple it was opened under must be
+        // the promoted trial's own axes.
+        for hash in &parts.trial_lineage {
+            let spec = registry
+                .get(hash)
+                .ok_or_else(|| TrialError::UnregisteredTrial {
+                    field: "promotion_evidence.trial_lineage",
+                    hash: hash.as_str().to_string(),
+                })?;
+            // The untouched result was produced under a version tuple; that
+            // tuple must be the promoted trial's own axes, or a legitimate
+            // opening under another strategy/feature/PM/cost version could be
+            // spliced in as this candidate's untouched evidence
+            // (GPT-AUTO-CHECK-8c-0014 P0, `STRATEGY.md` §11 "holdout 을 본 뒤
+            // 전략·피처·PM·비용모델이 바뀌면 그 holdout 은 더 이상 untouched 가 아니다").
+            let tuple = parts.untouched_result.versions();
+            check_lineage_axis(
+                hash,
+                "untouched.strategy_version",
+                spec.strategy_package().package_version(),
+                tuple.strategy_version().as_str(),
+            )?;
+            check_lineage_axis(
+                hash,
+                "untouched.feature_revision",
+                spec.feature_revision(),
+                tuple.feature_revision(),
+            )?;
+            check_lineage_axis(
+                hash,
+                "untouched.pm_policy_version",
+                spec.pm_policy_version(),
+                tuple.pm_policy_version(),
+            )?;
+            check_lineage_axis(
+                hash,
+                "untouched.cost_model_version",
+                spec.cost_model_version(),
+                tuple.cost_model_version(),
+            )?;
         }
 
         for (field, summary, expected) in [
