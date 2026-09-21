@@ -61,8 +61,20 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
         ));
     }
 
-    // Per-order conservation: every submitted rung order balances, and no
-    // order was ever submitted for more than the plan declared.
+    // Per-order conservation: every submitted rung order balances, no order
+    // was ever submitted for more than the plan declared, and every filled
+    // share of it is either named by an applied BUY fill or counted without a
+    // name.
+    //
+    // That last equation is the SELL side's, asked of the BUY side. Without
+    // it the rung's own `filled + remaining + cancelled == submitted` was the
+    // only thing a restored document had to satisfy, and that equation says
+    // nothing about the fill ledger: deleting the `F` row of a part-filled
+    // rung left the document balanced, the deleted fill came back as `New` on
+    // the next delivery, and 120 shares became 140
+    // (`ASTRA-f82168f4` P1-1). `open`, the reducer and the wire all
+    // come through here, so the BUY and SELL halves of the book are now
+    // judged by one statement.
     for rung in state.ladder().rungs() {
         let Some(order) = rung.order() else {
             continue;
@@ -77,6 +89,20 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
             return Err(PositionError::ConservationViolated {
                 order: order.order_id().to_string(),
                 detail: "submitted quantity exceeds the planned rung quantity".to_string(),
+            });
+        }
+        let named = state.named_rung_filled_raw(order.order_id())?;
+        let accounted = named
+            .checked_add(order.unnamed_filled().raw())
+            .ok_or(PositionError::Overflow("rung_order.accounted"))?;
+        if accounted != order.cumulative_filled().raw() {
+            return Err(PositionError::ConservationViolated {
+                order: order.order_id().to_string(),
+                detail: format!(
+                    "{named} shares named by fills + {} counted without one must equal the {} filled",
+                    order.unnamed_filled().raw(),
+                    order.cumulative_filled().raw()
+                ),
             });
         }
     }

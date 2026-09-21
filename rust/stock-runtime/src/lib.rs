@@ -44,8 +44,8 @@ pub mod tape;
 
 pub use error::{RuntimeError, TapeError};
 pub use replay::{
-    DeterminismFailure, DeterminismVerdict, ReplayHash, ReplayHashDraft, ReplayHashInput,
-    ReplayMode, ReproCapsule, ReproCapsuleDraft,
+    DeterminismFailure, DeterminismVerdict, NotComparableReason, ReplayHash, ReplayHashDraft,
+    ReplayHashInput, ReplayMode, ReproCapsule, ReproCapsuleDraft,
 };
 pub use tape::{
     CapitalOpening, DecisionStep, DecisionTape, NumericObservation, NumericTolerance, StepItem,

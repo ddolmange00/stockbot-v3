@@ -1189,6 +1189,12 @@ struct Attribution {
 /// quantity of record already moved — the broker's own cumulative on the
 /// order, and `truth.qty` on the position — so naming a share does not sell or
 /// buy it a second time.
+///
+/// Only the *held* fills are judged here. A `Some` list that leaves out a fill
+/// already **applied** never reaches this function: [`on_reconciled`] refuses
+/// the whole answer first, because a broker whose cumulative excludes a share
+/// this book has counted is contradicting the book's identity rather than
+/// resolving it (`ASTRA-f82168f4` P1-4).
 fn judge_held_fills(
     state: &PositionState,
     order_id: &OrderId,
@@ -1399,6 +1405,48 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
                     allocation.order_id
                 ),
             ));
+        }
+    }
+
+    // Identity, before any of it is believed. `counted_fill_ids` states the
+    // fills the broker's **current** cumulative includes, so a list that
+    // leaves out a fill this book has already *applied* says the broker's
+    // cumulative does not count shares the book has already counted. The two
+    // statements cannot both be true, and the field's own definition gives no
+    // third reading: `Some([])` after `F` was applied, or `Some([G])` naming
+    // somebody else's 20 shares, are both the broker contradicting the local
+    // identity rather than confirming it. Adopting the answer kept `F`
+    // applied, left the unnamed pool at zero, and let `G` arrive afterwards as
+    // new quantity — 20 broker shares booked as 40
+    // (`ASTRA-f82168f4` P1-4). The honest answer is the one a lost
+    // acknowledgement gets: freeze the book, change nothing, and ask again.
+    //
+    // `None` is not an empty list — it is a broker that carried no fill
+    // identity at all — so it says nothing about the applied fills and is not
+    // checked here.
+    for allocation in &truth.orders {
+        let Some(counted) = allocation.counted_fill_ids.as_deref() else {
+            continue;
+        };
+        let side = if state.ladder().by_order(&allocation.order_id).is_some() {
+            Side::Buy
+        } else if state.exit_orders().contains_key(&allocation.order_id) {
+            Side::Sell
+        } else {
+            // In neither book; the allocation loop below refuses it as
+            // unattributable rather than judging its identity here.
+            continue;
+        };
+        for fill_id in state.fills().ids() {
+            let Some(facts) = state.fills().get(fill_id) else {
+                continue;
+            };
+            if facts.side() != side || facts.order_id() != Some(&allocation.order_id) {
+                continue;
+            }
+            if !counted.contains(fill_id) {
+                return on_lost_ack(state);
+            }
         }
     }
 

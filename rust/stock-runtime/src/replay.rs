@@ -644,20 +644,43 @@ pub struct DeterminismFailure {
     pub diff: TapeDiff,
 }
 
-/// The outcome of comparing two replays.
+/// Why two runs could not be compared as a determinism claim.
+///
+/// Reported rather than swallowed: a determinism suite that quietly compared
+/// two different experiments, or two runs that never finished, would report
+/// success for the wrong reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeterminismVerdict {
-    /// Same replay hash, and the tapes agree within tolerance.
-    Reproduced,
+pub enum NotComparableReason {
     /// The replay hashes differ, so the two runs were not the same experiment
-    /// and their tapes are not expected to agree. Reported rather than
-    /// swallowed: a determinism suite that quietly compared two different
-    /// experiments would report success for the wrong reason.
-    NotComparable {
+    /// and their tapes are not expected to agree.
+    DifferentReplayHash {
         /// Hash of the left run.
         left: ReplayHash,
         /// Hash of the right run.
         right: ReplayHash,
+    },
+    /// At least one run never closed its books
+    /// (`GPT-AUTO-CHECK-0016` P0-2, IN-0023). An unsealed tape carries no
+    /// proved terminal accounting, so §10's fifth axis has nothing to compare
+    /// and "the decisions matched" is not a reproduction.
+    Unsealed {
+        /// Whether the left run was sealed.
+        left: bool,
+        /// Whether the right run was sealed.
+        right: bool,
+    },
+}
+
+/// The outcome of comparing two replays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeterminismVerdict {
+    /// Same replay hash, both runs closed, and the tapes agree within
+    /// tolerance.
+    Reproduced,
+    /// The two runs are not a determinism claim at all.
+    NotComparable {
+        /// Which precondition was missing.
+        reason: NotComparableReason,
     },
     /// Same replay hash, different result — §11's determinism failure.
     Failure(DeterminismFailure),
@@ -666,8 +689,17 @@ pub enum DeterminismVerdict {
 impl DeterminismVerdict {
     /// Applies §11's rule to two runs.
     ///
-    /// The tapes are compared on all five §10 axes; `tolerance` is what axis 4
-    /// allows. For a determinism check that tolerance is normally
+    /// Two preconditions come before the comparison, and neither can be
+    /// satisfied by the comparison itself:
+    ///
+    /// 1. the replay hashes must be equal — otherwise the two runs are
+    ///    different experiments;
+    /// 2. both tapes must be sealed — otherwise at least one run never closed
+    ///    its books, and an unfinished run cannot be reproduced
+    ///    (`GPT-AUTO-CHECK-0016` P0-2, IN-0023).
+    ///
+    /// Only then are the tapes compared on all five §10 axes; `tolerance` is
+    /// what axis 4 allows. For a determinism check that tolerance is normally
     /// [`NumericTolerance::exact`] — a tolerance exists for comparing a Rust
     /// run against the Python one (`PLAN.md` S8 §G divergence tracking), not
     /// for comparing a build against itself.
@@ -680,8 +712,18 @@ impl DeterminismVerdict {
     ) -> DeterminismVerdict {
         if left_hash != right_hash {
             return DeterminismVerdict::NotComparable {
-                left: left_hash.clone(),
-                right: right_hash.clone(),
+                reason: NotComparableReason::DifferentReplayHash {
+                    left: left_hash.clone(),
+                    right: right_hash.clone(),
+                },
+            };
+        }
+        if !left_tape.is_sealed() || !right_tape.is_sealed() {
+            return DeterminismVerdict::NotComparable {
+                reason: NotComparableReason::Unsealed {
+                    left: left_tape.is_sealed(),
+                    right: right_tape.is_sealed(),
+                },
             };
         }
         let diff = left_tape.compare(right_tape, tolerance);

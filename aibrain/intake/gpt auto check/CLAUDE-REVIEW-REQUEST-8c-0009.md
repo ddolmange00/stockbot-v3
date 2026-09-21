@@ -40,3 +40,8 @@ cargo clippy (3 crates) -D warnings 0 · cargo fmt (3 crates) --check 0
 
 ## 5. 요청 형식
 findings 는 frozen 매핑 + file:line + 재현 골든 스케치. 새 IN id·아키텍처 항목 금지. 회신은 `GPT-AUTO-CHECK-8c-0010`.
+
+## Addendum (15:35 KST) — Astra(codex) 적대 검수 결과(커밋 f82168f4, GPT-0015 규율)
+호출: `codex exec -s read-only -c model_reasoning_effort=medium -`(stdin 프롬프트 = frozen 계약 + hostile 축 목록, 9분). 결과 = **P1 4건** + 11축 "no counterexample found"(정상 wire 왕복·allocator/lot replay·부분취소·same fill_id/다른 order·rung/exit id 충돌·exit outstanding·Err 원자성·tape causal hash/push·ReplayHash 주입·ReproCapsule 필수·numeric tolerance 은폐·pin/UNKNOWN re-fire).
+- P1-1 BUY fill ledger 행 삭제 wire 통과(BUY 에 `named + unnamed == filled` 없음) · P1-2 OrderRecord wire 가 producer 불가능 optional 축(`order_id`/`remaining`) 수용 → 재전달 verdict 변경 · P1-3 전량 체결 스냅샷 선도착(Filled·unattributed 100) 뒤 late named fill 귀속 경로 없음(terminal guard) → 전달 순서별 최종 귀속 상이 · P1-4 `Some(ids)` 검사가 pending 만 보고 applied 는 안 봄(`Some([])` 수용 → G 도착 시 누적 40).
+- lead 재대조: 4건 전부 타당 → 수정 워커 진행 중(terminal 은 attribution-only 허용, applied ⊆ counted 강제, wire producer 축 강제, BUY well-formedness 대칭). 다음 커밋 뒤 GPT 최종 감사 요청.

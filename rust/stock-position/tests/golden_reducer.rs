@@ -4059,3 +4059,136 @@ fn p1_8c0009_reconcile_derives_open_and_closed_from_the_registry() {
     );
     assert_eq!(closed.phase(), PositionPhase::Closed);
 }
+
+// ── P1-4 (ASTRA-f82168f4): a list that omits an applied fill is a ───────────
+// contradiction
+//
+// `counted_fill_ids` states the fills the broker's **current** cumulative is
+// made of. A fill this book has already applied is part of that cumulative by
+// the book's own conservation equation, so an answer that carries identity and
+// does not name it says the broker's cumulative excludes a share the book has
+// counted. The judgment used to look only at the held fills, so `Some([])`
+// after `F-1` was applied was read as "nothing to promote" and adopted — and
+// when `F-2`, the identity the broker had just given those same 20 shares,
+// arrived afterwards, the unnamed pool was zero and it was booked as a further
+// sale.
+
+/// The audit's counterexample: `Some([])` against an applied fill freezes the
+/// book instead of confirming it.
+#[test]
+fn p1_astra_a_counted_list_that_omits_an_applied_fill_freezes_the_book() {
+    let (registered, ctx) = exiting_with_registered_order(100);
+    let sold = apply(
+        &registered,
+        PositionEvent::Fill {
+            ordering: key(4),
+            fill_id: fill("F-1"),
+            order_id: order("o-exit"),
+            side: Side::Sell,
+            qty: shares(20),
+            price: price(10_400),
+        },
+        &ctx,
+    );
+    assert_eq!(sold.qty(), shares(80));
+    assert_eq!(
+        sold.named_exit_filled_raw(&order("o-exit")).expect("named"),
+        20
+    );
+
+    let lost = apply(
+        &sold,
+        PositionEvent::LostAck {
+            ordering: key(5),
+            order_id: Some(order("o-exit")),
+        },
+        &ctx,
+    );
+
+    let contradiction = |seq: u64, counted: Vec<FillId>| PositionEvent::Reconciled {
+        ordering: key(seq),
+        broker_truth: BrokerTruth {
+            qty: shares(80),
+            avg_price: price(10_000),
+            orders: vec![ReconciledOrder {
+                order_id: order("o-exit"),
+                cumulative_filled: shares(20),
+                remaining: shares(80),
+                cancelled: shares(0),
+                counted_fill_ids: Some(counted),
+            }],
+        },
+    };
+
+    // ① An empty list: the broker's 20 contains none of the fills it knows,
+    //    and the book has applied one of them.
+    let refused = step(&lost, contradiction(6, Vec::new()), &ctx).expect("frozen, not errored");
+    assert_eq!(refused.reason, ReasonCode::AwaitingReconcile);
+    assert_eq!(refused.next.phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(refused.next.qty(), shares(80), "nothing moved");
+    assert_eq!(
+        refused
+            .next
+            .exit_orders()
+            .get(&order("o-exit"))
+            .expect("order"),
+        lost.exit_orders().get(&order("o-exit")).expect("order"),
+        "and the registry did not move either"
+    );
+    assert!(refused.next.fills().contains(&fill("F-1")));
+    assert!(refused.intents.is_empty());
+
+    // ② A list naming somebody else's 20 shares says the same thing.
+    let renamed = step(&lost, contradiction(7, vec![fill("F-2")]), &ctx).expect("frozen");
+    assert_eq!(renamed.reason, ReasonCode::AwaitingReconcile);
+    assert_eq!(renamed.next.qty(), shares(80));
+    assert_eq!(
+        renamed
+            .next
+            .exit_orders()
+            .get(&order("o-exit"))
+            .expect("order")
+            .unnamed_filled(),
+        shares(0),
+        "no unnamed pool was opened for a later fill to fall into"
+    );
+
+    // ③ The honest answer names the fill the book applied, and settles.
+    let named = step(&lost, contradiction(8, vec![fill("F-1")]), &ctx).expect("settled");
+    assert_eq!(named.reason, ReasonCode::Reconciled);
+    assert_ne!(named.next.phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(named.next.qty(), shares(80));
+    assert_eq!(
+        named
+            .next
+            .exit_orders()
+            .get(&order("o-exit"))
+            .expect("order")
+            .unnamed_filled(),
+        shares(0)
+    );
+
+    // ④ `None` is not an empty list: a broker that carried no identity at all
+    //    says nothing about the applied fills and is not a contradiction.
+    let silent = step(
+        &lost,
+        PositionEvent::Reconciled {
+            ordering: key(9),
+            broker_truth: BrokerTruth {
+                qty: shares(80),
+                avg_price: price(10_000),
+                orders: vec![ReconciledOrder {
+                    order_id: order("o-exit"),
+                    cumulative_filled: shares(20),
+                    remaining: shares(80),
+                    cancelled: shares(0),
+                    counted_fill_ids: None,
+                }],
+            },
+        },
+        &ctx,
+    )
+    .expect("settled");
+    assert_eq!(silent.reason, ReasonCode::Reconciled);
+    assert_ne!(silent.next.phase(), PositionPhase::UnknownRecovery);
+}

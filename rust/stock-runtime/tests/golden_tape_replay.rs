@@ -20,8 +20,8 @@ use stock_domain::time::OrderingKey;
 use stock_runtime::error::TapeError;
 use stock_runtime::event::EventId;
 use stock_runtime::replay::{
-    DeterminismVerdict, ORDERING_RULE_V1, REPLAY_HASH_RULE_ID, ReplayHash, ReplayHashDraft,
-    ReplayHashInput, ReplayMode, ReproCapsule, ReproCapsuleDraft,
+    DeterminismVerdict, NotComparableReason, ORDERING_RULE_V1, REPLAY_HASH_RULE_ID, ReplayHash,
+    ReplayHashDraft, ReplayHashInput, ReplayMode, ReproCapsule, ReproCapsuleDraft,
 };
 use stock_runtime::tape::{
     CapitalOpening, DecisionStep, DecisionTape, NumericDivergenceKind, NumericObservation,
@@ -114,11 +114,23 @@ fn terminal() -> TerminalAccounting {
     TerminalAccounting::new(8_000, 1_000, 1_100, 0, -20, -80, 2).expect("terminal accounting")
 }
 
+/// Balances [`terminal`] exactly: 8,000 + 1,000 + 1,100 + 0 - 20 - 80 = 10,000.
+fn opening() -> CapitalOpening {
+    CapitalOpening::new(10_000, 0, 0, 2).expect("capital opening")
+}
+
+/// The opening that balances a terminal accounting whose six axes sum to
+/// `total`, with no external flows. Written as a call rather than a literal so
+/// each golden states the total it means.
+fn opening_of(total: i128) -> CapitalOpening {
+    CapitalOpening::new(total, 0, 0, 2).expect("capital opening")
+}
+
 fn tape() -> DecisionTape {
     let mut tape = DecisionTape::new();
     tape.push(full_step(10)).expect("push first");
     tape.push(full_step(30)).expect("push second");
-    tape.seal(terminal()).expect("seal");
+    tape.seal(terminal(), &opening()).expect("seal");
     tape
 }
 
@@ -570,7 +582,9 @@ fn a_sealed_tape_takes_no_further_step_or_seal() {
         TapeError::Sealed
     );
     assert_eq!(
-        sealed.seal(terminal()).expect_err("second seal"),
+        sealed
+            .seal(terminal(), &opening())
+            .expect_err("second seal"),
         TapeError::Sealed
     );
 }
@@ -611,7 +625,7 @@ fn fingerprint_change_is_located_exactly() {
     )
     .expect("step");
     right.push(mutated).expect("push");
-    right.seal(terminal()).expect("seal");
+    right.seal(terminal(), &opening()).expect("seal");
 
     let diff = left.compare(&right, &NumericTolerance::exact());
     assert_eq!(diff.event_count_mismatch, None, "{diff:?}");
@@ -785,7 +799,7 @@ fn a_shorter_tape_is_reported_as_a_step_count_divergence() {
     let long = tape();
     let mut short = DecisionTape::new();
     short.push(full_step(10)).expect("push");
-    short.seal(terminal()).expect("seal");
+    short.seal(terminal(), &opening()).expect("seal");
 
     let diff = long.compare(&short, &NumericTolerance::exact());
     assert_eq!(diff.event_count_mismatch, Some((16, 8)));
@@ -880,6 +894,9 @@ fn numeric_pair(
         .expect("step");
         let mut tape = DecisionTape::new();
         tape.push(step).expect("push");
+        // Both runs are closed: the numeric axis is what these goldens are
+        // about, and an unsealed pair would diverge on axis 5 instead.
+        tape.seal(terminal(), &opening()).expect("seal");
         tape
     };
     (build(left_raw, left_scale), build(right_raw, right_scale))
@@ -1031,7 +1048,11 @@ fn terminal_accounting_divergence_names_every_axis_that_moved() {
     right.push(full_step(10)).expect("push");
     right.push(full_step(30)).expect("push");
     right
-        .seal(TerminalAccounting::new(8_000, 1_000, 1_100, 0, -21, -79, 2).expect("terminal"))
+        .seal(
+            TerminalAccounting::new(8_000, 1_000, 1_100, 0, -21, -79, 2).expect("terminal"),
+            // Same total, moved between the fee and P&L axes.
+            &opening_of(10_000),
+        )
         .expect("seal");
 
     let diff = left.compare(&right, &NumericTolerance::exact());
@@ -1062,6 +1083,88 @@ fn an_unsealed_tape_is_not_zero_books() {
         })
     );
     assert!(!diff.is_identical());
+
+    // `GPT-AUTO-CHECK-0016` P0-2: two unclosed runs are not agreement either.
+    let mut other_unsealed = DecisionTape::new();
+    other_unsealed.push(full_step(10)).expect("push");
+    other_unsealed.push(full_step(30)).expect("push");
+    let diff = unsealed.compare(&other_unsealed, &NumericTolerance::exact());
+    assert_eq!(
+        diff.terminal_accounting,
+        Err(TerminalAccountingDivergence::Presence {
+            left_sealed: false,
+            right_sealed: false,
+        })
+    );
+    assert!(
+        !diff.is_identical(),
+        "an unfinished run is not a reproduced run"
+    );
+    assert_eq!(diff.event_count_mismatch, None);
+    assert_eq!(diff.first_causal_divergence, None);
+}
+
+#[test]
+fn a_broken_terminal_accounting_cannot_be_sealed() {
+    // `GPT-AUTO-CHECK-0016` P0-1 / IN-0023: 8,000 + 1,000 + 1,100 + 0 - 20 - 80
+    // is 10,000, so an opening of 9,000 does not balance and the run may not
+    // become a completed one.
+    let mut direct = DecisionTape::new();
+    direct.push(full_step(10)).expect("push");
+    assert_eq!(
+        direct
+            .seal(terminal(), &opening_of(9_000))
+            .expect_err("conservation violated"),
+        TapeError::TerminalAccountingViolated
+    );
+    assert!(!direct.is_sealed(), "a refused seal leaves the tape open");
+    assert_eq!(direct.terminal(), None);
+    assert_eq!(direct.opening(), None);
+
+    // A scale that disagrees fails closed rather than rescaling.
+    assert_eq!(
+        direct
+            .seal(
+                terminal(),
+                &CapitalOpening::new(10_000, 0, 0, 0).expect("opening")
+            )
+            .expect_err("scale mismatch"),
+        TapeError::TerminalAccountingViolated
+    );
+
+    // External flows are part of the equation: 9,500 + 700 - 200 == 10,000.
+    let mut flows = DecisionTape::new();
+    flows.push(full_step(10)).expect("push");
+    flows
+        .seal(
+            terminal(),
+            &CapitalOpening::new(9_500, 700, 200, 2).expect("opening"),
+        )
+        .expect("inflow and outflow balance the equation");
+    assert!(flows.is_sealed());
+
+    // The wire goes through the same proof: a hand-written document cannot
+    // become a completed run by being syntactically valid.
+    let json = serde_json::to_string(&tape()).expect("serialize");
+    let unbalanced = json.replacen(
+        "\"opening\":{\"opening_cash\":10000",
+        "\"opening\":{\"opening_cash\":9000",
+        1,
+    );
+    assert_ne!(unbalanced, json, "the opening must be on the wire");
+    let err = serde_json::from_str::<DecisionTape>(&unbalanced).expect_err("wire conservation");
+    assert!(
+        err.to_string().contains("capital conservation"),
+        "got {err}"
+    );
+
+    // A terminal accounting with no opening is not a proof, and an opening with
+    // no terminal accounting seals nothing.
+    let no_opening = json.replacen(",\"opening\":{", ",\"unused\":{", 1);
+    assert!(serde_json::from_str::<DecisionTape>(&no_opening).is_err());
+    let hand_written = r#"{"steps":[],"terminal":null,"opening":{"opening_cash":0,"external_inflows":0,"external_outflows":0,"scale":2}}"#;
+    let err = serde_json::from_str::<DecisionTape>(hand_written).expect_err("opening without seal");
+    assert!(err.to_string().contains("seals nothing"), "got {err}");
 }
 
 #[test]
@@ -1186,7 +1289,10 @@ fn repro_capsule_matches_only_its_own_tape() {
     different_books.push(full_step(10)).expect("push");
     different_books.push(full_step(30)).expect("push");
     different_books
-        .seal(TerminalAccounting::new(8_001, 1_000, 1_100, 0, -20, -80, 2).expect("terminal"))
+        .seal(
+            TerminalAccounting::new(8_001, 1_000, 1_100, 0, -20, -80, 2).expect("terminal"),
+            &opening_of(10_001),
+        )
         .expect("seal");
     assert!(
         !capsule.matches(&different_books),
@@ -1531,7 +1637,10 @@ fn same_replay_hash_with_a_different_tape_is_a_determinism_failure() {
     drifted.push(full_step(10)).expect("push");
     drifted.push(full_step(30)).expect("push");
     drifted
-        .seal(TerminalAccounting::new(7_999, 1_000, 1_100, 0, -20, -80, 2).expect("terminal"))
+        .seal(
+            TerminalAccounting::new(7_999, 1_000, 1_100, 0, -20, -80, 2).expect("terminal"),
+            &opening_of(9_999),
+        )
         .expect("seal");
 
     let verdict =
@@ -1562,9 +1671,57 @@ fn different_replay_hashes_are_not_a_determinism_claim() {
     assert_eq!(
         verdict,
         DeterminismVerdict::NotComparable {
-            left: left.clone(),
-            right,
+            reason: NotComparableReason::DifferentReplayHash {
+                left: left.clone(),
+                right,
+            },
         }
     );
     assert!(!verdict.is_reproduced());
+}
+
+#[test]
+fn two_unsealed_runs_are_not_a_determinism_claim() {
+    // `GPT-AUTO-CHECK-0016` P0-2: same replay hash, byte-identical decisions,
+    // but neither run closed its books — that is not a reproduction.
+    let hash = ReplayHash::derive(&replay_input(replay_draft()));
+    let unsealed = || {
+        let mut tape = DecisionTape::new();
+        tape.push(full_step(10)).expect("push");
+        tape.push(full_step(30)).expect("push");
+        tape
+    };
+    let left = unsealed();
+    let right = unsealed();
+    assert_eq!(
+        left.causal_hash(),
+        right.causal_hash(),
+        "the decisions really are identical"
+    );
+
+    let verdict =
+        DeterminismVerdict::check(&hash, &left, &hash, &right, &NumericTolerance::exact());
+    assert_eq!(
+        verdict,
+        DeterminismVerdict::NotComparable {
+            reason: NotComparableReason::Unsealed {
+                left: false,
+                right: false,
+            },
+        }
+    );
+    assert!(!verdict.is_reproduced());
+
+    // One side closed is still not comparable.
+    let verdict =
+        DeterminismVerdict::check(&hash, &tape(), &hash, &right, &NumericTolerance::exact());
+    assert_eq!(
+        verdict,
+        DeterminismVerdict::NotComparable {
+            reason: NotComparableReason::Unsealed {
+                left: true,
+                right: false,
+            },
+        }
+    );
 }

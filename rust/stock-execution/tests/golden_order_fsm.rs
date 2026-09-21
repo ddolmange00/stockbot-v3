@@ -1724,8 +1724,13 @@ fn resolved_partial(filled: i64) -> OrderEvent {
 }
 
 /// The same snapshot, with the broker's order detail naming the fills it has
-/// **already counted** in `filled` (`GPT-AUTO-CHECK-8c-0006` P0-5). An empty
-/// list is a real answer — "none of the held fills is among them".
+/// **already counted** in `filled` (`GPT-AUTO-CHECK-8c-0006` P0-5).
+///
+/// The list is what it says it is: *every* fill the broker's cumulative is
+/// made of, the ones this record already applied as much as any held one it
+/// counted. A list that leaves an applied fill out is the broker contradicting
+/// the record's identity, not an answer about the held fills
+/// (`ASTRA-f82168f4` P1-4), so the goldens below name the applied ids too.
 fn resolved_partial_with_identity(filled: i64, counted: &[&str]) -> OrderEvent {
     OrderEvent::ReconcileResolved {
         observed: OrderState::Partial,
@@ -1820,7 +1825,10 @@ fn p0_0007_gpt_repro_late_fill_after_reconcile_does_not_settle_twice() {
     // Broker truth, asked again: still 60, and its order detail names `F-2`
     // among the fills that 60 is made of. So `F-2` is one of the shares the
     // snapshot already reported.
-    let attributed = step(&held.next, resolved_partial_with_identity(60, &["F-2"]));
+    let attributed = step(
+        &held.next,
+        resolved_partial_with_identity(60, &["F-1", "F-2"]),
+    );
     assert_eq!(attributed.reason, ExecutionReason::Reconciled);
     assert_eq!(attributed.next.state(), OrderState::Partial);
     assert_eq!(attributed.next.cumulative_filled(), shares(60));
@@ -1870,7 +1878,7 @@ fn p0_0007_delivery_order_does_not_change_the_final_accounting() {
     // The snapshot before F-2.
     let late = step(
         &late_fill_held(),
-        resolved_partial_with_identity(60, &["F-2"]),
+        resolved_partial_with_identity(60, &["F-1", "F-2"]),
     )
     .next;
 
@@ -1986,7 +1994,7 @@ fn p0_8c0006_broker_identity_promotes_only_the_counted_fill() {
     assert_eq!(held.cumulative_filled(), shares(60));
     assert_eq!(held.unattributed_filled(), shares(20));
 
-    let resolved = step(&held, resolved_partial_with_identity(80, &["F-2"]));
+    let resolved = step(&held, resolved_partial_with_identity(80, &["F-1", "F-2"]));
     assert_eq!(resolved.reason, ExecutionReason::Reconciled);
     assert_eq!(resolved.next.cumulative_filled(), shares(80));
     assert_eq!(resolved.next.remaining(), shares(20));
@@ -2057,7 +2065,7 @@ fn p0_8c0006_the_counterexample_converges_instead_of_deadlocking() {
     assert_eq!(held.unattributed_filled(), shares(20));
 
     // ① The broker reports 80 and names F-2 among the shares it had counted.
-    let resolved = step(&held, resolved_partial_with_identity(80, &["F-2"]));
+    let resolved = step(&held, resolved_partial_with_identity(80, &["F-1", "F-2"]));
     assert_eq!(resolved.reason, ExecutionReason::Reconciled);
     assert_eq!(resolved.next.state(), OrderState::Partial);
     assert_eq!(resolved.next.cumulative_filled(), shares(80));
@@ -2095,7 +2103,7 @@ fn p0_8c0006_the_counterexample_converges_instead_of_deadlocking() {
     //    already counted.
     let converged = step(
         &held_again.next,
-        resolved_partial_with_identity(80, &["F-3"]),
+        resolved_partial_with_identity(80, &["F-1", "F-2", "F-3"]),
     );
     assert_eq!(converged.reason, ExecutionReason::Reconciled);
     assert_eq!(converged.next.state(), OrderState::Partial);
@@ -2131,7 +2139,7 @@ fn p0_8c0009_uncounted_held_fills_stay_held() {
     let held = two_fills_held();
     assert_eq!(held.pending_attribution().len(), 2);
 
-    let resolved = step(&held, resolved_partial_with_identity(80, &[]));
+    let resolved = step(&held, resolved_partial_with_identity(80, &["F-1"]));
     assert_eq!(resolved.reason, ExecutionReason::Reconciled);
     assert_eq!(resolved.next.cumulative_filled(), shares(80));
     assert_eq!(
@@ -2151,12 +2159,16 @@ fn p0_8c0009_uncounted_held_fills_stay_held() {
 /// not among the counted ones.
 ///
 /// The old reading made `F-2` the new quantity and settled it at its own
-/// price. `Some([])` says the broker's 80 does not contain `F-2`, so settling
-/// it would book shares the broker excluded: it stays held, all 40 filled
-/// shares are unnamed, and the broker's average keeps pricing them.
+/// price. A list that names `F-1` and stops there says the broker's 80 does
+/// not contain `F-2`, so settling it would book shares the broker excluded: it
+/// stays held, all 40 filled shares are unnamed, and the broker's average
+/// keeps pricing them.
 #[test]
 fn p0_8c0009_an_uncounted_held_fill_is_not_promoted() {
-    let resolved = step(&late_fill_held(), resolved_partial_with_identity(80, &[]));
+    let resolved = step(
+        &late_fill_held(),
+        resolved_partial_with_identity(80, &["F-1"]),
+    );
 
     assert_eq!(resolved.next.cumulative_filled(), shares(80));
     assert_eq!(resolved.next.remaining(), shares(20));
@@ -2183,7 +2195,7 @@ fn p0_8c0009_an_uncounted_held_fill_is_not_promoted() {
 fn p0_8c0009_a_smaller_delta_than_the_held_fill_is_not_a_contradiction() {
     let held = late_fill_held();
 
-    let resolved = step(&held, resolved_partial_with_identity(70, &[]));
+    let resolved = step(&held, resolved_partial_with_identity(70, &["F-1"]));
     assert_eq!(resolved.reason, ExecutionReason::Reconciled);
     assert_eq!(resolved.next.cumulative_filled(), shares(70));
     assert_eq!(
@@ -2203,7 +2215,10 @@ fn p0_8c0009_a_smaller_delta_than_the_held_fill_is_not_a_contradiction() {
 /// `F-2` might be.
 #[test]
 fn p0_8c0009_a_delta_beside_a_held_fill_is_all_unnamed() {
-    let resolved = step(&late_fill_held(), resolved_partial_with_identity(90, &[]));
+    let resolved = step(
+        &late_fill_held(),
+        resolved_partial_with_identity(90, &["F-1"]),
+    );
 
     assert_eq!(resolved.next.cumulative_filled(), shares(90));
     assert_eq!(resolved.next.remaining(), shares(10));
@@ -2239,7 +2254,7 @@ fn p0_8c0009_promoting_more_than_the_pool_is_refused() {
     assert_eq!(held.pending_attribution().len(), 1);
 
     assert_eq!(
-        reduce_order(&held, &resolved_partial_with_identity(60, &["F-2"]))
+        reduce_order(&held, &resolved_partial_with_identity(60, &["F-1", "F-2"]))
             .expect_err("30 named against a pool of 20"),
         ExecutionError::Conservation(
             "the held fills the broker counted name more shares than reconciliation left unattributed"
@@ -2385,11 +2400,12 @@ fn p0_0007_wire_refuses_a_held_fill_that_is_also_applied() {
     assert!(err.to_string().contains("duplicate fill id"), "got {err}");
 }
 
-/// Only reconciliation empties the holding pen and a sealed order accepts no
-/// reconciliation, so a terminal record carrying a held fill could never
-/// resolve it. Refused on load rather than kept forever.
+/// A sealed order that still carries shares nobody named **may** hold a fill,
+/// because the attribution-only reconciliation can still name it
+/// (`ASTRA-f82168f4` P1-3). What keeps that from being a fill nothing can ever
+/// resolve is the rule above: holding one requires an unattributed share.
 #[test]
-fn p0_0007_wire_refuses_a_held_fill_on_a_sealed_order() {
+fn p1_astra_wire_accepts_a_held_fill_on_a_sealed_order_with_unnamed_shares() {
     let unknown = step(
         &step(&resting(100), fill("F-1", 40, 10_000)).next,
         OrderEvent::Unknown {
@@ -2413,8 +2429,31 @@ fn p0_0007_wire_refuses_a_held_fill_on_a_sealed_order() {
     assert_eq!(sealed.unattributed_filled(), shares(60));
 
     let tampered = with_held_row(&sealed, &held_row("F-9", 20));
-    let err = serde_json::from_str::<OrderRecord>(&tampered).expect_err("sealed and held");
-    assert!(err.to_string().contains("conservation"), "got {err}");
+    let reloaded = serde_json::from_str::<OrderRecord>(&tampered).expect("sealed and held");
+    assert!(reloaded.state().is_terminal());
+    assert_eq!(reloaded.pending_attribution().len(), 1);
+    assert_eq!(reloaded.unattributed_filled(), shares(60));
+
+    // And it is not a dead end: the broker naming both fills empties the pen
+    // without moving a share.
+    let named = step(
+        &reloaded,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: None,
+            cumulative_filled: shares(100),
+            avg_fill_price: Some(price(10_000)),
+            observed_cancelled: None,
+            counted_fill_ids: Some(vec![
+                FillId::new("F-1").expect("fill id"),
+                FillId::new("F-9").expect("fill id"),
+            ]),
+        },
+    );
+    assert_eq!(named.next.state(), OrderState::Filled);
+    assert_eq!(named.next.cumulative_filled(), shares(100));
+    assert_eq!(named.next.unattributed_filled(), shares(40));
+    assert!(named.next.pending_attribution().is_empty());
 }
 
 // ── P0 (GPT-AUTO-CHECK-8c-0007): identity truth and cost provenance ─────────
@@ -2477,10 +2516,10 @@ fn probe_8c0007_held() -> OrderRecord {
 /// quantity was in doubt, the record still advances on the broker's own
 /// numbers. The unnamed count and the cost stay exactly where they were.
 #[test]
-fn p0_8c0007_an_explicit_empty_counted_set_promotes_nothing() {
+fn p0_8c0007_a_counted_set_without_the_held_fill_promotes_nothing() {
     let held = probe_8c0007_held();
 
-    let answer = step(&held, resolved_sixty_counting(Some(&[])));
+    let answer = step(&held, resolved_sixty_counting(Some(&["F-1"])));
 
     assert_eq!(answer.reason, ExecutionReason::Reconciled);
     assert!(answer.effects.is_empty(), "no delta, nothing promoted");
@@ -2501,7 +2540,7 @@ fn p0_8c0007_an_explicit_empty_counted_set_promotes_nothing() {
 fn p0_8c0007_naming_the_last_share_restores_the_exact_notional() {
     let held = probe_8c0007_held();
 
-    let attributed = step(&held, resolved_sixty_counting(Some(&["F-2"])));
+    let attributed = step(&held, resolved_sixty_counting(Some(&["F-1", "F-2"])));
 
     assert_eq!(attributed.reason, ExecutionReason::Reconciled);
     assert_eq!(
@@ -2807,4 +2846,368 @@ fn p1_8c0007_no_split_reported_keeps_the_answer_it_always_gave() {
         sealed.effects,
         vec![ExecutionEffect::ReleaseReservation { qty: shares(80) }]
     );
+}
+
+// ── P1-2 (ASTRA-f82168f4): the axes this record's producer never states ─────
+//
+// `reduce_order` writes every ledger row with `FillFacts::new`, which leaves
+// `order_id` and `remaining` unstated. A stored row carrying either is a row
+// no serializer of this type could have written — and because fill identity is
+// compared literally (IN-0053), a ledger that holds an axis the producer does
+// not state turns the *replay* of that fill from a duplicate into a conflict:
+// the restart no longer equals the run it resumed.
+
+/// The honest document is the control: `F-1` re-delivered after a restart is
+/// still the quiet duplicate it was before it.
+#[test]
+fn p1_astra_an_honest_ledger_still_replays_as_a_duplicate() {
+    let record = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let json = serde_json::to_string(&record).expect("serialize");
+    let reloaded = serde_json::from_str::<OrderRecord>(&json).expect("reload");
+
+    let replay = step(&reloaded, fill("F-1", 40, 10_000));
+    assert_eq!(replay.reason, ExecutionReason::DuplicateFillIgnored);
+    assert_eq!(replay.next, reloaded);
+    assert!(replay.effects.is_empty());
+}
+
+/// An injected `order_id` is refused on load, rather than reloaded into a
+/// record whose next delivery of `F-1` is a `FillConflict`.
+#[test]
+fn p1_astra_wire_rejects_a_fill_row_that_states_an_order_id() {
+    let record = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let json = serde_json::to_string(&record).expect("serialize");
+    let tampered = json.replace(
+        "\"fill_id\":\"F-1\"",
+        "\"fill_id\":\"F-1\",\"order_id\":\"BRK-1\"",
+    );
+    assert_ne!(tampered, json, "fixture did not match the serialized shape");
+
+    let err = serde_json::from_str::<OrderRecord>(&tampered).expect_err("producer axis");
+    assert!(
+        err.to_string().contains("never states an order id"),
+        "got {err}"
+    );
+}
+
+/// The same for an injected remainder — `Some(0)` included, which is the one
+/// that looks most like a fact the record already knows.
+#[test]
+fn p1_astra_wire_rejects_a_fill_row_that_states_a_remainder() {
+    let record = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let json = serde_json::to_string(&record).expect("serialize");
+    let tampered = json.replace(
+        "\"fill_id\":\"F-1\"",
+        "\"fill_id\":\"F-1\",\"remaining\":{\"raw\":0,\"scale\":0}",
+    );
+    assert_ne!(tampered, json, "fixture did not match the serialized shape");
+
+    let err = serde_json::from_str::<OrderRecord>(&tampered).expect_err("producer axis");
+    assert!(
+        err.to_string().contains("never states a remainder"),
+        "got {err}"
+    );
+}
+
+/// The holding pen is the same ledger and gets the same rule.
+#[test]
+fn p1_astra_wire_rejects_a_held_row_that_states_a_producer_axis() {
+    let held = late_fill_held();
+    let json = serde_json::to_string(&held).expect("serialize");
+    let tampered = json.replace(
+        "\"fill_id\":\"F-2\"",
+        "\"fill_id\":\"F-2\",\"order_id\":\"BRK-1\"",
+    );
+    assert_ne!(tampered, json, "fixture did not match the serialized shape");
+
+    let err = serde_json::from_str::<OrderRecord>(&tampered).expect_err("producer axis");
+    assert!(
+        err.to_string().contains("pending_attribution")
+            && err.to_string().contains("never states an order id"),
+        "got {err}"
+    );
+}
+
+// ── P1-3 (ASTRA-f82168f4): a sealed order still answers about identity ──────
+//
+// A snapshot can seal an order before the fills it is made of arrive. The
+// terminal guard used to refuse the late fill *and* every reconciliation after
+// it, so the same two broker messages produced a different final attribution
+// depending only on which one arrived first — and in the snapshot-first order
+// the fill could never be applied at all.
+
+/// The whole quantity, reported by a snapshot, and the fill that names it
+/// arriving afterwards: the record ends where the fill-first delivery ends.
+#[test]
+fn p1_astra_a_snapshot_that_seals_an_order_still_names_the_late_fill() {
+    // Delivery order A — the fill first: 100 shares, named, `FILLED`.
+    let fill_first = step(&resting(100), fill("F-1", 100, 10_000)).next;
+    assert_eq!(fill_first.state(), OrderState::Filled);
+    assert_eq!(fill_first.unattributed_filled(), shares(0));
+    assert_eq!(fill_first.fills().total_qty_raw().expect("total"), 100);
+
+    // Delivery order B — the snapshot first: `FILLED`, 100 shares, nothing
+    // naming any of them.
+    let unknown = step(
+        &resting(100),
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    )
+    .next;
+    let sealed = step(
+        &unknown,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: None,
+            cumulative_filled: shares(100),
+            avg_fill_price: Some(price(10_000)),
+            observed_cancelled: None,
+            counted_fill_ids: None,
+        },
+    )
+    .next;
+    assert_eq!(sealed.state(), OrderState::Filled);
+    assert_eq!(sealed.unattributed_filled(), shares(100));
+
+    // The late fill. It is held: the quantity of record does not move, the
+    // state does not move, and nothing settles.
+    let held = step(&sealed, fill("F-1", 100, 10_000));
+    assert_eq!(held.reason, ExecutionReason::AwaitingReconcile);
+    assert_eq!(held.next.state(), OrderState::Filled);
+    assert_eq!(held.next.cumulative_filled(), shares(100));
+    assert_eq!(held.next.remaining(), shares(0));
+    assert_eq!(held.next.unattributed_filled(), shares(100));
+    assert_eq!(held.next.pending_attribution().len(), 1);
+    assert_eq!(held.next.revision(), sealed.revision() + 1);
+    assert_eq!(
+        held.effects,
+        vec![ExecutionEffect::RequestReconcile {
+            reason: "ATTRIBUTION_ONLY fill_id=F-1 qty=100 unattributed=100".to_string(),
+        }]
+    );
+
+    // A restart in the middle of the question: the document is legal and the
+    // answer is the same on either side of it.
+    let json = serde_json::to_string(&held.next).expect("serialize");
+    let restored = serde_json::from_str::<OrderRecord>(&json).expect("reload");
+    assert_eq!(restored, held.next);
+
+    // Broker truth names it. Attribution only: the state, the cumulative and
+    // the remainder are exactly what they were.
+    let named = step(
+        &restored,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: None,
+            cumulative_filled: shares(100),
+            avg_fill_price: Some(price(10_000)),
+            observed_cancelled: None,
+            counted_fill_ids: Some(vec![FillId::new("F-1").expect("fill id")]),
+        },
+    );
+    assert_eq!(named.reason, ExecutionReason::Reconciled);
+    assert_eq!(
+        named.effects,
+        vec![ExecutionEffect::AttributeFill {
+            fill_id: FillId::new("F-1").expect("fill id"),
+            qty: shares(100),
+        }]
+    );
+    assert_eq!(named.next.state(), OrderState::Filled);
+    assert_eq!(named.next.cumulative_filled(), shares(100));
+    assert_eq!(named.next.unattributed_filled(), shares(0));
+    assert!(named.next.pending_attribution().is_empty());
+
+    // The two delivery orders now agree on everything that is not a counter.
+    assert_eq!(named.next.state(), fill_first.state());
+    assert_eq!(
+        named.next.cumulative_filled(),
+        fill_first.cumulative_filled()
+    );
+    assert_eq!(named.next.remaining(), fill_first.remaining());
+    assert_eq!(
+        named.next.unattributed_filled(),
+        fill_first.unattributed_filled()
+    );
+    assert_eq!(named.next.fills(), fill_first.fills());
+    assert_eq!(named.next.filled_notional(), fill_first.filled_notional());
+    assert_eq!(named.next.avg_fill_price(), fill_first.avg_fill_price());
+}
+
+/// A sealed order with every share named answers nothing: the terminal guard
+/// is exactly as closed as it was.
+#[test]
+fn p1_astra_a_fully_named_terminal_order_still_refuses_everything() {
+    let sealed = step(&resting(100), fill("F-1", 100, 10_000)).next;
+    assert_eq!(sealed.unattributed_filled(), shares(0));
+
+    for event in [
+        fill("F-2", 10, 10_000),
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Filled,
+            order_id: None,
+            cumulative_filled: shares(100),
+            avg_fill_price: None,
+            observed_cancelled: None,
+            counted_fill_ids: Some(vec![FillId::new("F-1").expect("fill id")]),
+        },
+        OrderEvent::CancelRequested,
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    ] {
+        let err = reduce_order(&sealed, &event).expect_err("a sealed order moves no share");
+        assert!(
+            matches!(err, ExecutionError::IllegalTransition { .. }),
+            "got {err:?}"
+        );
+    }
+}
+
+/// And the attribution-only answer may not smuggle a quantity in: a sealed
+/// order's shares are gone from the venue, so a different cumulative is a
+/// divergence rather than a number to write over a terminal record.
+#[test]
+fn p1_astra_a_terminal_reconciliation_may_not_change_the_quantity() {
+    let unknown = step(
+        &resting(100),
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    )
+    .next;
+    let sealed = step(
+        &unknown,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Cancelled,
+            order_id: None,
+            cumulative_filled: shares(40),
+            avg_fill_price: Some(price(10_000)),
+            observed_cancelled: None,
+            counted_fill_ids: None,
+        },
+    )
+    .next;
+    assert_eq!(sealed.state(), OrderState::Cancelled);
+    assert_eq!(sealed.unattributed_filled(), shares(40));
+
+    let err = reduce_order(
+        &sealed,
+        &OrderEvent::ReconcileResolved {
+            observed: OrderState::Cancelled,
+            order_id: None,
+            cumulative_filled: shares(60),
+            avg_fill_price: Some(price(10_000)),
+            observed_cancelled: None,
+            counted_fill_ids: None,
+        },
+    )
+    .expect_err("a sealed order's quantity is settled");
+    assert!(
+        matches!(err, ExecutionError::Conservation(_)),
+        "got {err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "order conservation violated: reconciling a terminal order may name its shares, \
+         not change how many filled"
+    );
+}
+
+// ── P1-4 (ASTRA-f82168f4): applied fills are part of the answer ─────────────
+//
+// `counted_fill_ids` names the fills the broker's current cumulative is made
+// of. An applied fill is part of that cumulative by this record's own
+// conservation equation, so an answer that carries identity and leaves it out
+// contradicts the record instead of resolving it. Reading only the held fills
+// let `Some([])` and `Some([G])` through: `F` stayed applied, the unnamed pool
+// stayed at zero, and `G` — the identity the broker had just given those same
+// 20 shares — arrived afterwards as new quantity.
+
+/// The record the four answers are asked of: `F-1` applied, 20 shares, and the
+/// broker's own cumulative agreeing at 20.
+fn applied_twenty_in_recovery() -> OrderRecord {
+    let partial = step(&resting(100), fill("F-1", 20, 10_000)).next;
+    assert_eq!(partial.fills().total_qty_raw().expect("total"), 20);
+    step(
+        &partial,
+        OrderEvent::Unknown {
+            reason: "LOST_ACK".to_string(),
+        },
+    )
+    .next
+}
+
+fn resolved_twenty_counting(counted: &[&str]) -> OrderEvent {
+    OrderEvent::ReconcileResolved {
+        observed: OrderState::Partial,
+        order_id: None,
+        cumulative_filled: shares(20),
+        avg_fill_price: Some(price(10_000)),
+        observed_cancelled: None,
+        counted_fill_ids: Some(
+            counted
+                .iter()
+                .map(|id| FillId::new(*id).expect("fill id"))
+                .collect(),
+        ),
+    }
+}
+
+/// The audit's counterexample, both halves: an empty list and a list naming
+/// somebody else both leave the record exactly as it was.
+#[test]
+fn p1_astra_a_counted_list_that_omits_an_applied_fill_is_a_contradiction() {
+    let record = applied_twenty_in_recovery();
+
+    for counted in [Vec::new(), vec!["F-2"]] {
+        let answer = step(&record, resolved_twenty_counting(&counted));
+        assert_eq!(answer.reason, ExecutionReason::AwaitingReconcile);
+        assert_eq!(answer.next, record, "the record is untouched");
+        assert_eq!(
+            answer.effects,
+            vec![ExecutionEffect::RequestReconcile {
+                reason: "IDENTITY_CONTRADICTION applied=F-1".to_string(),
+            }]
+        );
+    }
+
+    // The 20 shares are still named by `F-1` and the unnamed pool was never
+    // opened, so a later `F-2` cannot be booked as new quantity behind it: the
+    // order is still in recovery and refuses everything but reconciliation.
+    let err = reduce_order(&record, &fill("F-2", 20, 10_000))
+        .expect_err("UNKNOWN_RECOVERY is left only by reconciliation");
+    assert!(matches!(err, ExecutionError::Refused(_)), "got {err:?}");
+}
+
+/// The honest answers still settle: naming the applied fill alone, and naming
+/// it alongside a held one that the answer promotes.
+#[test]
+fn p1_astra_an_answer_that_names_the_applied_fill_settles() {
+    let record = applied_twenty_in_recovery();
+
+    let named = step(&record, resolved_twenty_counting(&["F-1"]));
+    assert_eq!(named.reason, ExecutionReason::Reconciled);
+    assert_eq!(named.next.state(), OrderState::Partial);
+    assert_eq!(named.next.cumulative_filled(), shares(20));
+    assert_eq!(named.next.unattributed_filled(), shares(0));
+    assert!(named.effects.is_empty());
+
+    // The same rule with a held fill on top of it: the answer names both, and
+    // only the held one is promoted.
+    let held = step(
+        &late_fill_held(),
+        resolved_partial_with_identity(60, &["F-1", "F-2"]),
+    );
+    assert_eq!(held.reason, ExecutionReason::Reconciled);
+    assert_eq!(
+        held.effects,
+        vec![ExecutionEffect::AttributeFill {
+            fill_id: FillId::new("F-2").expect("fill id"),
+            qty: shares(20),
+        }]
+    );
+    assert_eq!(held.next.unattributed_filled(), shares(0));
+    assert!(held.next.pending_attribution().is_empty());
 }

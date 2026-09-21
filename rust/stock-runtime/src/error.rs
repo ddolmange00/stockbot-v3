@@ -156,6 +156,20 @@ pub enum TapeError {
         pushed: OrderingKey,
     },
 
+    /// A terminal accounting failed `IMP-40` §8 capital conservation against
+    /// the opening it was sealed with (`GPT-AUTO-CHECK-0016` P0-1, IN-0023).
+    ///
+    /// Refused at the seal boundary rather than reported later: a sealed tape
+    /// is a completed run, and a completed run whose books do not balance is
+    /// not evidence of anything. `IMP-70` §10 makes the accounting invariant
+    /// one of the five comparison axes, so a tape that could be sealed with
+    /// impossible books would be hashed, compared and promoted as if it were a
+    /// real run.
+    #[error(
+        "terminal accounting violates capital conservation against the declared opening (IMP-40 §8)"
+    )]
+    TerminalAccountingViolated,
+
     /// The tape's books are closed: no further step, no second seal.
     #[error("tape is sealed: its terminal accounting is already recorded")]
     Sealed,

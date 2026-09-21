@@ -1239,8 +1239,9 @@ pub struct TerminalFieldDivergence {
 /// How the terminal accounting of two runs failed to agree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalAccountingDivergence {
-    /// One run sealed a terminal accounting and the other did not. An unsealed
-    /// tape is not "zero"; it is a run whose books were never closed.
+    /// At least one run did not seal a terminal accounting. An unsealed tape is
+    /// not "zero", and two unsealed tapes are not agreement; both are runs
+    /// whose books were never closed (`GPT-AUTO-CHECK-0016` P0-2).
     Presence {
         /// Whether the left tape was sealed.
         left_sealed: bool,
@@ -1267,7 +1268,8 @@ pub struct TapeDiff {
     /// Axis 4 — numeric labels whose gap exceeds the allowed tolerance. Labels
     /// inside tolerance are absent.
     pub numeric_divergences: Vec<NumericDivergence>,
-    /// Axis 5 — terminal accounting agreement.
+    /// Axis 5 — terminal accounting agreement. Two *unsealed* runs are a
+    /// divergence, not agreement: an unfinished run is not evidence.
     pub terminal_accounting: Result<(), TerminalAccountingDivergence>,
 }
 
@@ -1307,6 +1309,10 @@ pub struct DecisionTape {
     steps: Vec<DecisionStep>,
     /// Terminal accounting, once the run's books are closed.
     terminal: Option<TerminalAccounting>,
+    /// The opening the terminal accounting was proved against. Present exactly
+    /// when `terminal` is: the proof travels with the claim, so a restored tape
+    /// re-proves conservation instead of trusting the document.
+    opening: Option<CapitalOpening>,
 }
 
 /// Untrusted shape of [`DecisionTape`]; only reachable through `TryFrom`.
@@ -1317,6 +1323,8 @@ struct DecisionTapeWire {
     steps: Vec<DecisionStep>,
     #[serde(default)]
     terminal: Option<TerminalAccounting>,
+    #[serde(default)]
+    opening: Option<CapitalOpening>,
 }
 
 impl TryFrom<DecisionTapeWire> for DecisionTape {
@@ -1330,8 +1338,24 @@ impl TryFrom<DecisionTapeWire> for DecisionTape {
         for step in wire.steps {
             tape.push(step)?;
         }
-        if let Some(terminal) = wire.terminal {
-            tape.seal(terminal)?;
+        // The seal goes through the same proof a live run does
+        // (`GPT-AUTO-CHECK-0016` P0-1): a hand-written document cannot become a
+        // completed run merely by being syntactically well-formed.
+        match (wire.terminal, wire.opening) {
+            (None, None) => {}
+            (Some(terminal), Some(opening)) => tape.seal(terminal, &opening)?,
+            (Some(_), None) => {
+                return Err(TapeError::invalid(
+                    "decision_tape.opening",
+                    "a sealed tape must carry the opening its accounting was proved against",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(TapeError::invalid(
+                    "decision_tape.terminal",
+                    "an opening without a terminal accounting seals nothing",
+                ));
+            }
         }
         Ok(tape)
     }
@@ -1377,17 +1401,36 @@ impl DecisionTape {
         Ok(())
     }
 
-    /// Records the terminal accounting and closes the tape.
+    /// Proves `IMP-40` §8 capital conservation, records the terminal accounting
+    /// and closes the tape.
+    ///
+    /// The opening is a parameter rather than an assumption: conservation is a
+    /// relation between what the run started with and what it ended with, so
+    /// the tape stores both and a restored tape re-proves the same relation.
     ///
     /// # Errors
     ///
     /// [`TapeError::Sealed`] if it was already sealed. Overwriting it would let
     /// a second pass restate the books of a run that already ended.
-    pub fn seal(&mut self, terminal: TerminalAccounting) -> Result<(), TapeError> {
+    ///
+    /// [`TapeError::TerminalAccountingViolated`] if
+    /// [`TerminalAccounting::invariant_holds`] is false against `opening` —
+    /// including a scale that disagrees or an arithmetic overflow, both of
+    /// which fail closed. A run whose books do not balance may not become a
+    /// completed run (`GPT-AUTO-CHECK-0016` P0-1, IN-0023).
+    pub fn seal(
+        &mut self,
+        terminal: TerminalAccounting,
+        opening: &CapitalOpening,
+    ) -> Result<(), TapeError> {
         if self.terminal.is_some() {
             return Err(TapeError::Sealed);
         }
+        if !terminal.invariant_holds(opening) {
+            return Err(TapeError::TerminalAccountingViolated);
+        }
         self.terminal = Some(terminal);
+        self.opening = Some(*opening);
         Ok(())
     }
 
@@ -1412,6 +1455,17 @@ impl DecisionTape {
     /// The terminal accounting, if the tape was sealed.
     pub const fn terminal(&self) -> Option<&TerminalAccounting> {
         self.terminal.as_ref()
+    }
+
+    /// The opening the terminal accounting was proved against. `Some` exactly
+    /// when [`Self::terminal`] is.
+    pub const fn opening(&self) -> Option<&CapitalOpening> {
+        self.opening.as_ref()
+    }
+
+    /// Whether the run's books were closed and proved.
+    pub const fn is_sealed(&self) -> bool {
+        self.terminal.is_some()
     }
 
     /// Lower-case sha256 hex chaining every step into one digest.
@@ -1644,11 +1698,14 @@ fn compare_terminal(
     right: Option<&TerminalAccounting>,
 ) -> Result<(), TerminalAccountingDivergence> {
     match (left, right) {
-        (None, None) => Ok(()),
-        (Some(_), None) | (None, Some(_)) => Err(TerminalAccountingDivergence::Presence {
-            left_sealed: left.is_some(),
-            right_sealed: right.is_some(),
-        }),
+        // Two unclosed runs are not two matching runs (`GPT-AUTO-CHECK-0016`
+        // P0-2): an absent accounting is an unfinished run, not agreement.
+        (None, None) | (Some(_), None) | (None, Some(_)) => {
+            Err(TerminalAccountingDivergence::Presence {
+                left_sealed: left.is_some(),
+                right_sealed: right.is_some(),
+            })
+        }
         (Some(left), Some(right)) => {
             let fields: Vec<TerminalFieldDivergence> = TERMINAL_ACCOUNTING_FIELDS
                 .into_iter()

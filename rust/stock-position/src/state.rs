@@ -92,26 +92,28 @@ pub(crate) fn checked_mul_qty_price(
     Ok(Money::new(raw, price.scale())?)
 }
 
-/// `Σ qty` over the SELL fills of one ledger that name `order_id`.
+/// `Σ qty` over the fills of one ledger that name `order_id` on `side`.
 ///
-/// The named half of an [`ExitOrder`]'s filled quantity. Kept as one function
-/// so the reducer, the invariant gate and the goldens all ask the question the
-/// same way.
-pub(crate) fn sum_sell_fills(
+/// The named half of an order's filled quantity, on either side of the book:
+/// an [`ExitOrder`]'s for `SELL`, a rung [`OrderProgress`]'s for `BUY`. Kept
+/// as one function so the reducer, the invariant gate and the goldens all ask
+/// the question the same way.
+pub(crate) fn sum_named_fills(
     ledger: &FillLedger,
     order_id: &OrderId,
+    side: Side,
 ) -> Result<i64, PositionError> {
     let mut total: i64 = 0;
     for fill_id in ledger.ids() {
         let Some(facts) = ledger.get(fill_id) else {
             continue;
         };
-        if facts.side() != Side::Sell || facts.order_id() != Some(order_id) {
+        if facts.side() != side || facts.order_id() != Some(order_id) {
             continue;
         }
         total = total
             .checked_add(facts.qty().raw())
-            .ok_or(PositionError::Overflow("exit_order.named_filled"))?;
+            .ok_or(PositionError::Overflow("order.named_filled"))?;
     }
     Ok(total)
 }
@@ -1777,12 +1779,19 @@ impl PositionState {
     /// `Σ` shares of the fills already applied against one registered reduce
     /// order — the *named* half of [`ExitOrder::filled`].
     pub fn named_exit_filled_raw(&self, order_id: &OrderId) -> Result<i64, PositionError> {
-        sum_sell_fills(&self.fills, order_id)
+        sum_named_fills(&self.fills, order_id, Side::Sell)
     }
 
     /// The same sum over the fills being held for that order.
     pub fn pending_exit_filled_raw(&self, order_id: &OrderId) -> Result<i64, PositionError> {
-        sum_sell_fills(&self.pending, order_id)
+        sum_named_fills(&self.pending, order_id, Side::Sell)
+    }
+
+    /// `Σ` shares of the BUY fills already applied against one rung order —
+    /// the *named* half of [`OrderProgress::cumulative_filled`], and the
+    /// mirror of [`PositionState::named_exit_filled_raw`].
+    pub fn named_rung_filled_raw(&self, order_id: &OrderId) -> Result<i64, PositionError> {
+        sum_named_fills(&self.fills, order_id, Side::Buy)
     }
 
     /// Ordering key of the last applied event.

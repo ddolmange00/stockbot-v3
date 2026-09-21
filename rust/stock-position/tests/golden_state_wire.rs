@@ -1029,3 +1029,82 @@ fn p1_8c0008_wire_rejects_an_unnamed_count_that_contradicts_the_named_fills() {
         "{message}"
     );
 }
+
+/// P1-1 (`ASTRA-f82168f4`): the same equation, asked of the BUY side.
+///
+/// A part-filled rung's own `filled + remaining + cancelled == submitted` says
+/// nothing about the fill ledger, so deleting the row that names the 13 shares
+/// left a balanced document: it reloaded as a lot holding 113 shares whose
+/// rung had filled 13 that no fill named, and re-delivering `F-1` under a new
+/// ordering key was judged `New` and bought them a second time.
+#[test]
+fn p1_astra_wire_rejects_a_deleted_buy_fill_row() {
+    let lot = partial_cancel_pending();
+    assert_eq!(lot.fills().len(), 1);
+    assert_eq!(
+        lot.ladder()
+            .rung(0)
+            .expect("L1")
+            .order()
+            .expect("submitted")
+            .cumulative_filled(),
+        shares(13)
+    );
+
+    let message = refuse(&lot, |doc| {
+        doc["fills"] = json!([]);
+    });
+    assert!(
+        message.contains("0 shares named by fills + 0 counted without one must equal the 13"),
+        "{message}"
+    );
+}
+
+/// The legitimate shape the same equation has to keep accepting: a rung whose
+/// filled shares came from reconciliation and are therefore named by nothing.
+///
+/// `unnamed_filled` is the witness that says so. The document below is the one
+/// `reconcile_after_restart_settles_the_same_capital` produces — 33 shares
+/// filled, 0 named, 33 counted without a name — and it round-trips.
+#[test]
+fn p1_astra_wire_accepts_a_rung_filled_only_by_reconciliation() {
+    let reconciled = apply(
+        &recovery_locked(),
+        PositionEvent::Reconciled {
+            ordering: key(5),
+            broker_truth: BrokerTruth {
+                qty: shares(133),
+                avg_price: price(9_950),
+                orders: vec![ReconciledOrder {
+                    order_id: order("BRK-1"),
+                    cumulative_filled: shares(33),
+                    remaining: shares(0),
+                    cancelled: shares(0),
+                    counted_fill_ids: None,
+                }],
+            },
+        },
+    );
+    let progress = reconciled
+        .ladder()
+        .rung(0)
+        .expect("L1")
+        .order()
+        .expect("submitted")
+        .clone();
+    assert_eq!(progress.cumulative_filled(), shares(33));
+    assert_eq!(progress.unnamed_filled(), shares(33));
+    assert!(reconciled.fills().is_empty());
+
+    assert_eq!(roundtrip(&reconciled), reconciled);
+
+    // And the witness is load-bearing: a document that keeps the 33 filled but
+    // drops the count of what nothing names is the deleted-row shape again.
+    let message = refuse(&reconciled, |doc| {
+        doc["ladder"]["rungs"][0]["order"]["unnamed_filled"] = json!({"raw": 0, "scale": 0});
+    });
+    assert!(
+        message.contains("0 shares named by fills + 0 counted without one must equal the 33"),
+        "{message}"
+    );
+}

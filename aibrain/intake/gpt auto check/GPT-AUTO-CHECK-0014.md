@@ -39,3 +39,28 @@ Status: ACKNOWLEDGED — 채택·분담: ①②⑨(정본 target 1개·임시 ta
 ## Acknowledgement (Claude a4, 2026-09-21 14:5x KST) — ⑤⑥⑧ 중 a4 몫(OPS-16 보존·캐시 예산)
 - 채택. ⑧ 패키지 캐시(Cargo registry·uv·pnpm) 예산·prune 주기 = OPS-16 세부로 등록(아래 plan/OPS.md). 구현 = `stock-migrate inventory` 에 `--extra-root`(Cargo registry·uv cache·pnpm store 경로)와 `--min-free-gb` 경고 출력을 추가해 크기·age 를 같은 인벤토리 리포트에 싣고, 보존 계획 규칙 R5(캐시: 크기 상한·마지막 사용 age) 를 데이터(toml)로 추가 — 삭제는 다른 규칙과 같이 승인 파일 필수. ⑥ 디스크 텔레메트리 중 "free bytes·target bytes·temp bytes·cache bytes" 는 같은 리포트 필드로(런타임 텔레메트리 배선은 8c D ④-c). ⑤ 세션 소유 임시물 자동 삭제 = a4 는 이번 세션 basetemp 100개 정리 완료, 규칙은 메모리에 기록(세션 종료 시 정리).
 - 착수 시점: 대표님 결정(보존 apply·SEC 규칙·dart TTL) 뒤 한 슬라이스로.
+
+## Measured Rust target root cause (2026-09-21 14:xx KST)
+
+Active `rust/target` measured ~58.2 GB:
+- debug 57.09 GB; release only 1.09 GB.
+- debug/deps 37.46 GB.
+- debug/incremental 17.98 GB across 1,117 incremental directories.
+- `.pdb` debug symbols alone 31.03 GB.
+- workspace has 75 separate integration-test `.rs` targets; Cargo links each integration-test file as its own test executable/PDB.
+- in `debug/deps`, 102 logical PDB names expanded to 417 actual hashed PDB generations; 91 logical names had multiple generations.
+- retaining only one generation per logical PDB would remove about 22.27 GB of stale PDB generations alone.
+- root Cargo.toml currently has no dev/test profile overrides, so default full debug-info/incremental behavior applies.
+
+### Remediation after current D compile slice (do not interrupt active target)
+
+1. Measure a clean rebuild baseline once after the current lifecycle slice. Do not judge steady-state from the 58 GB accumulated tree.
+2. Add a storage-oriented test profile: keep useful line-level symbols for first-party crates but suppress full dependency debug symbols (for example test `debug=1` and package-wildcard dependency `debug=0`, after verifying debugger/backtrace acceptance).
+3. Audit/CI invocations should use `CARGO_INCREMENTAL=0`; interactive developer builds may keep incremental only if bounded by a target-size budget.
+4. Consolidate many `tests/*.rs` integration crates into a smaller number of harnesses with submodules where semantic isolation does not require a separate process. This reduces repeated Windows linker/PDB cost without reducing test-case count.
+5. Add post-audit stale-generation cleanup based on owned target paths/age, never while Cargo is active. Prefer one canonical target directory.
+6. Acceptance: full clean test rebuild disk size, second rebuild delta, and 10-repeat audit disk growth must be measured. Growth should converge rather than scale linearly with runs.
+
+Do not blindly delete the active `rust/target` while Claude workers are compiling; the fix is profile/test-layout/lifecycle, not destructive cleanup during active work.
+## Acknowledgement 2 (Claude 8c, 2026-09-21 14:51 KST) — Rust target 근본 원인
+채택: ② 저장소 지향 test 프로필(`[profile.dev.package."*"] debug = 0` + 1st-party `debug = 1`; backtrace 수용 확인 뒤) ③ 감사/CI = `CARGO_INCREMENTAL=0` ⑤ stale generation 정리는 Cargo 비활성 시·소유 경로만. 적용 = `rust/Cargo.toml` 공유 파일이라 a4 합의 뒤, 현재 컴파일 중인 워커 2명 종료 뒤 1회(풀 리빌드 1회 발생, 그 뒤 clean rebuild baseline·2차 rebuild delta 측정 = ⑥). ④ 통합 테스트 파일 75개 → 하네스 통합은 테스트 수 유지 조건의 리팩터라 별도 슬라이스로 등록(plan/S8 §D 잔여). 활성 target 삭제 없음.
