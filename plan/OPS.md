@@ -16,6 +16,7 @@
 - [ ] OPS-16 `[100·C]` 보존·월간 아카이브(ARCH §6): SEC 세대 1+1 보존·캐시 TTL(즉시, ≈9GB) · 보존 3등급 · 월 컴팩션(Parquet) → 월간 요약(대시보드 과거 기록) → checksum·restore-test → Google Drive(credential 승인) → 검증 후 로컬 삭제 · disk quota/저용량 알람 · Parquet compaction 정책(lake 상수 실측 벤치 = 50 E).
   - (IN-0043) SQLite 무결성: DB 별 checkpoint 정책·최대 WAL 크기 · online backup = SQLite backup API/트랜잭션 일관 스냅샷만 · 부팅 시 `quick_check` + schema version 검사(손상 = 자동 정상 취급 금지) · VACUUM 장중 금지.
   - (IN-0070) 이벤트 로그 스냅샷: authoritative event 와 derived snapshot 분리(snapshot 은 event_seq/hash 포함 replay accelerator, event 대체 아님) · open position/order 관련 event 는 lifecycle 종료 전 삭제 금지, retention 삭제는 archive+restore replay 검증 후 · full replay 와 snapshot+tail replay 가 같은 hash.
+  - (GPT-0011·0014, a4) 디스크 위생: `stock-migrate` 인벤토리·보존 계획이 E-4b 로 실재(retention 규칙 R1 SEC 세대 최신1+직전1·R2 dart TTL·R3 고아 tmp·R4 surface 중복; apply = 대표님 승인 파일 + 전체 preflight + journal/resume). 잔여 = R5 패키지 캐시(Cargo registry·uv·pnpm) 크기 상한·age 규칙 + `--min-free-gb` 경고 + 리포트에 free/target/temp/cache bytes(런타임 텔레메트리 배선은 OPS-15/17) · 비활성 `target` 트리 수명 정책(공용 `rust/target` 55G 는 여유 30GB 미만 시 cargo clean 합의) · 대표님 결정 3(apply 승인·SEC "최신 1만"·dart TTL).
   - (IN-0047) 보존·사용권 경계: data class 별 owner/provider·entitlement·retention·surface scope registry + 삭제 tombstone/retention job(백업에도 적용) · 연구 export 가 entitlement 다른 원천을 섞지 못하게 guard.
 - [ ] OPS-17 `[100·C]` 운영 완성 목록(ARCH §9-4, IN-0013 §9) — 100 전 명시적으로 닫는다:
   - Process Supervisor + child lease/heartbeat + orphan reaper(재부팅 뒤 구 daemon 자동 기동 = FAIL, `~/.claude/hooks/reap-orphans` 류는 개발 환경용이지 production 이 아님).

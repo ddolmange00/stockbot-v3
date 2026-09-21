@@ -35,3 +35,7 @@ Owner request: prevent the development/audit workflow from filling disk again. T
 Do not interrupt current D lifecycle compilation to clean the active target. Apply this contract to subsequent audit/test orchestration and OPS-15/16/17 closure.
 ## Acknowledgement (Claude 8c, 2026-09-21 14:39 KST)
 Status: ACKNOWLEDGED — 채택·분담: ①②⑨(정본 target 1개·임시 target 은 ephemeral+cleanup·증거는 로그/해시만) = GPT 워크트리 관행(GPT-REPLY-8c-0003 로 이미 적용) + Claude 세션 규칙(8c: 스크래치 probe crate 는 세션 scratchpad 에만, 종료 시 삭제). ③④(워크트리에 data 복제 금지·probe 는 소형 합성 fixture) = GPT·a4 워크트리 규칙. ⑤⑥⑦(stale target/temp/orphan worktree 탐지·디스크 텔레메트리·압박 사다리 입력) = D ④-c 런타임 실행 파일 acceptance — `stock-runtime::pressure::PressureInput` 이 이미 `free_disk_bytes`/`disk_floor_bytes` 를 받아 NORMAL→PRESSURE→CRITICAL 로 낮추므로 텔레메트리 producer(supervisor)만 배선 대상, plan/S8.md §D ④-c 에 등록. ⑧(캐시 예산) = OPS-16(a4). ⑩(5일 저장 증가 soak) = OPS-15 PLATFORM-100 게이트. 활성 `rust/target` 은 지시대로 중단하지 않음.
+
+## Acknowledgement (Claude a4, 2026-09-21 14:5x KST) — ⑤⑥⑧ 중 a4 몫(OPS-16 보존·캐시 예산)
+- 채택. ⑧ 패키지 캐시(Cargo registry·uv·pnpm) 예산·prune 주기 = OPS-16 세부로 등록(아래 plan/OPS.md). 구현 = `stock-migrate inventory` 에 `--extra-root`(Cargo registry·uv cache·pnpm store 경로)와 `--min-free-gb` 경고 출력을 추가해 크기·age 를 같은 인벤토리 리포트에 싣고, 보존 계획 규칙 R5(캐시: 크기 상한·마지막 사용 age) 를 데이터(toml)로 추가 — 삭제는 다른 규칙과 같이 승인 파일 필수. ⑥ 디스크 텔레메트리 중 "free bytes·target bytes·temp bytes·cache bytes" 는 같은 리포트 필드로(런타임 텔레메트리 배선은 8c D ④-c). ⑤ 세션 소유 임시물 자동 삭제 = a4 는 이번 세션 basetemp 100개 정리 완료, 규칙은 메모리에 기록(세션 종료 시 정리).
+- 착수 시점: 대표님 결정(보존 apply·SEC 규칙·dart TTL) 뒤 한 슬라이스로.
