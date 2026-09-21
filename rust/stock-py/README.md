@@ -64,14 +64,18 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 한다. 모듈 이름이 `lake` 가 아닌 것은 `src/lib.rs` 가 계약 쪽 `stock_domain::lake` 를 같은
 이름으로 쓰기 때문이다.
 
-함수(4):
+함수(9):
 
 | 함수 | 답하는 질문 |
 |---|---|
 | `lake_commit_bars(root, market, tf, date_iso, rows, *, writer_id, source_revisions, expected_prev, buckets=None)` | 이 행들을 다음 generation 으로 커밋해라 (반환 = manifest 요약: `generation·partition·rows·bytes·files[{path,sha256,rows,bytes}]·source_revisions·manifest_sha256·writer_id·schema_version·committed_at_ns`) |
-| `lake_read_bars(root, market, tf, date_iso, *, buckets=None, bucket_of=None, verify="sha256")` | 지금 커밋된 행은 무엇이고 신뢰할 수 없는 파일은 무엇인가 (`{generation, rows, quarantined}`) |
+| `lake_read_bars(root, market, tf, date_iso, *, buckets=None, bucket_of=None, verify="sha256")` | 지금 커밋된 행은 무엇이고 신뢰할 수 없는 파일은 무엇인가 (`{generation, rows, quarantined, source_revisions}`) |
+| `lake_commit_rows(root, dataset, partition, rows, *, writer_id, source_revisions, expected_prev)` | canonical source 3종(`fundamentals·events·corporate_actions`) 커밋 (S8 E-5c, 반환 = bars 와 같은 manifest 요약) |
+| `lake_read_rows(root, dataset, partition, *, verify="sha256")` | 같은 3종 읽기 (`lake_read_bars` 와 같은 모양, 날짜 = ISO 문자열·다이제스트 = hex) |
+| `canonical_partition(dataset, date_iso, *, market=None)` | 그 3종의 파티션 경로 (`market=None` = 시장 전체 공지, `events` 전용) |
 | `lake_current_generation(root, dataset, partition)` | 이 파티션에 커밋된 generation (없으면 `None`) |
 | `lake_recover(root, dataset, partition, stale_lock_after_ns)` | 재기동 후 `CURRENT` 가 도달할 수 없게 된 것 (`RecoveryReport` dict) |
+| `lake_gc(root, dataset, partition, *, grace_ns, quarantine_grace_ns, now_ns, pinned)` | 이제 아무도 도달할 수 없는 generation·격리물을 지워라 (`GcReport` dict 1:1: `current·collected·retained_in_grace·retained_pinned·skipped_uncommitted·skipped_corrupt·collected_quarantine·retained_quarantine`) |
 | `symbol_resolve(root, market, symbols, *, provider, at_ns, venue=None)` | 이 provider 심볼들은 그 시각에 어느 종목인가 (입력 순서 리스트, 각 `{symbol, status(RESOLVED\|AMBIGUOUS\|UNKNOWN), instrument_id, candidates[], reason}`) — UNKNOWN·AMBIGUOUS 는 오류가 아니라 판정이고 발급은 하지 않는다 |
 
 - `rows` 의 dict 키는 `bars_schema` 14 열과 **정확히** 같다. 누락·타입 불일치(bool 포함)·미지 키·
@@ -83,8 +87,18 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 - 파티션은 `stock_domain::lake::bars_partition`/`bars_partition_bucketed` 가 정한다. `buckets` 는
   버킷 **개수**이며 커밋 하나는 파티션 하나이므로 모든 행이 같은 버킷이어야 하고(아니면 위치를
   담은 거부), 읽기는 `bucket_of`(instrument_id)로 그 종목이 있는 버킷을 찾는다.
+- `lake_gc` 의 `pinned` 은 **기본값이 없다**(생략 = `TypeError`). replay·trial 이 이름한 세대
+  (`TrialSpec.data_generations` · `ReproCapsule.dataset_generation_ids`)를 조회하지 않고 부르면
+  재생 중인 세대가 수거된다. 빈 리스트 `[]` 는 "pin 이 없음을 확인했다"는 **명시 선언**이고
+  생략과 다르다.
+- `lake_gc` 의 reader-safety 바닥은 `stock_lake::DEFAULT_MIN_GRACE_NS`(60s) **고정**이고 호출자가
+  낮출 수 없다 — 그 아래 `grace_ns` 는 `ValueError`. 세대 수거 조건 네 가지(`CURRENT` 아님 ·
+  `CURRENT` 보다 오래됨 · grace 경과 · `pinned` 아님)와 tombstone-then-delete 순서는 전부
+  `stock_lake::compaction::gc` 소유이고, 파티션 락도 그쪽이 owner `"gc"` 로 직접 잡는다(살아 있는
+  writer 가 쥐고 있으면 `RuntimeError`). 읽을 수 없는 manifest 는 나이를 알 수 없으므로 지우지
+  않고 `skipped_corrupt` 로 드러난다.
 - 디스크 I/O 는 `Python::detach`(GIL 해제) 안에서 한다.
-- 이 4 함수는 `contract_items` 합집합·conformance 대상이 아니다(`stock-lake` 는 계약 id 를 선언하지
+- 이 함수들은 `contract_items` 합집합·conformance 대상이 아니다(`stock-lake` 는 계약 id 를 선언하지
   않는다). 대조 = `tests/unit/test_stockbot_io_lake_bindings.py`.
 
 ## 빌드·검증

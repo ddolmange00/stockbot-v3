@@ -3,6 +3,13 @@
 Exit 0: success/dry-run; 2: provider/normalization; 3: lake/storage failure.
 Dry-run manifests are emitted to stdout; commit manifests use the sibling jobs directory.
 --since filters filingDate inclusively. Only submissions.filings.recent is fetched.
+
+A generation is a snapshot, not a delta, so a commit supersedes the previous generation of that
+partition. gc after a durable commit is what keeps those from piling up (24h grace by default,
+``--gc-grace-hours``, ``--no-gc``). gc only runs with an explicit ``--pin-registry``: a replay
+names old generations, and gc that has not read that list can delete one out from under it. The
+report, or the reason it was skipped, goes in the manifest ``gc`` field; neither a skip nor a gc
+failure flips the exit code. Dry-run runs no gc.
 """
 
 from __future__ import annotations
@@ -21,7 +28,13 @@ from typing import Any
 import httpx
 import stockcore
 
-from ..manifest import JobManifest, write_manifest
+from ..manifest import (
+    JobManifest,
+    add_gc_arguments,
+    gc_grace_ns_of,
+    run_partition_gc,
+    write_manifest,
+)
 from ..providers.base import ProviderError, RawRequest
 from ..providers.us.sec_events import NormalizedEvents, SecEventsProvider
 
@@ -41,6 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
     mode.add_argument("--commit", dest="dry_run", action="store_false")
     parser.set_defaults(dry_run=True)
+    add_gc_arguments(parser)
     return parser
 
 
@@ -81,7 +95,7 @@ def main(
     report = NormalizedEvents()
     secret = os.environ.get(args.user_agent_env, "")
 
-    def emit(code, rows, partition="", *, generation=None, error=None):
+    def emit(code, rows, partition="", *, generation=None, gc=None, error=None):
         manifest = JobManifest(
             job_id=f"sec-events-{started}-{uuid.uuid4().hex}",
             provider="sec",
@@ -102,6 +116,7 @@ def main(
             degraded_rows=sum(row["quality"] == "DEGRADED" for row in rows),
             id_scheme="canonical",
             unresolved_symbols=report.unresolved_symbols,
+            gc=gc,
             error=error,
         )
         if args.dry_run:
@@ -197,7 +212,22 @@ def main(
                     current = int(result["generation"])
             except (ValueError, RuntimeError, OSError):
                 return emit(EXIT_LAKE, rows, partition, error="SEC lake commit/read failed")
-            code = emit(EXIT_OK, rows, partition, generation=current)
+            # Only once the commit is durable, and outside the try: gc cannot fail this run.
+            # Without a commit nothing was superseded, so there is nothing for gc to reach.
+            gc_report = (
+                run_partition_gc(
+                    lake_root,
+                    DATASET,
+                    partition,
+                    label="ingest_events",
+                    grace_ns=gc_grace_ns_of(args.gc_grace_hours),
+                    now_ns=now_ns(),
+                    pin_registry=Path(args.pin_registry) if args.pin_registry else None,
+                )
+                if added and not args.no_gc
+                else None
+            )
+            code = emit(EXIT_OK, rows, partition, generation=current, gc=gc_report)
             if code:
                 return code
         return EXIT_OK

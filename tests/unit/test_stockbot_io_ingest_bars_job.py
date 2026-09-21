@@ -10,6 +10,8 @@
 * API 키 env 부재 = 종료코드 2, 키 값은 어디에도 남지 않는다
 * 재실행 = generation 불변(첫 관측 `pit_available_at_ns` 유지)
 * 같은 달 다음 거래일 = 같은 파티션의 다음 generation, 앞선 날 행 불변(누적 스냅샷)
+* 커밋 뒤 gc = 밀려난 세대 수거. `--pin-registry` 없이는 돌지 않고(pin 불명 = 보존),
+  `--no-gc` 로 끄며, dry-run 도 돌지 않는다
 * provider 오류 = 2 · lake 거부·커밋된 봉과 충돌 = 3
 """
 
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +32,7 @@ if str(_PYTHON_ROOT) not in sys.path:
 
 import stockcore  # noqa: E402
 from stockbot_io.jobs.ingest_bars import EXIT_LAKE, EXIT_OK, EXIT_PROVIDER, main  # noqa: E402
-from stockbot_io.manifest import SCHEMA  # noqa: E402
+from stockbot_io.manifest import PIN_REGISTRY_SCHEMA, SCHEMA  # noqa: E402
 
 DATE = "2026-09-19"
 BAS_DD = "20260919"
@@ -42,6 +45,9 @@ EXPECTED_TS_NS = 20_715 * 86_400 * 1_000_000_000
 DATE_18 = "2026-09-18"
 BAS_DD_18 = "20260918"
 TS_NS_18 = 20_714 * 86_400 * 1_000_000_000
+#: 같은 달의 셋째 거래일. 세 번 커밋해야 gc 가 지울 세대(1·2)가 둘 생긴다.
+DATE_17 = "2026-09-17"
+BAS_DD_17 = "20260917"
 #: 다음 달 — 다른 파티션이다.
 DATE_10 = "2026-10-01"
 BAS_DD_10 = "20261001"
@@ -90,6 +96,34 @@ class Clock:
     def __call__(self) -> int:
         self.now += 1_000_000
         return self.now
+
+
+class FutureClock:
+    """실시계 + offset.
+
+    lake 의 `committed_at_ns` 는 `SystemTime::now` 라 주입할 수 없다. gc 의 유예 창(기본 24h)을
+    넘긴 상태를 만들려면 job 이 gc 에 주는 `now_ns` 가 그 실시계보다 뒤여야 하므로, 이 테스트만
+    고정 시각(`Clock`) 대신 실시계 + 2일을 쓴다.
+    """
+
+    def __init__(self, offset_ns: int = 2 * 86_400 * 10**9) -> None:
+        self.offset = offset_ns
+
+    def __call__(self) -> int:
+        return time.time_ns() + self.offset
+
+
+def generation_dirs(lake_root: Path) -> list[str]:
+    """파티션에 남아 있는 세대 디렉터리 이름(`gen-<n>`), 세대 순."""
+    partition_dir = lake_root / "bars" / PARTITION
+    return sorted(
+        (
+            path.name
+            for path in partition_dir.iterdir()
+            if path.is_dir() and path.name.startswith("gen-")
+        ),
+        key=lambda name: int(name.removeprefix("gen-")),
+    )
 
 
 def client_for(
@@ -406,6 +440,218 @@ def test_a_new_month_starts_a_new_partition(lake_root) -> None:
     assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
     assert stockcore.lake_current_generation(str(lake_root), "bars", october) == 1
     assert len(stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE_10)["rows"]) == 3
+
+
+# ── 커밋 뒤 gc (S8 E 잔여) ──────────────────────────────────────────────────
+
+
+def pin_registry(tmp_path: Path, *entries: dict[str, Any], schema: str = PIN_REGISTRY_SCHEMA) -> Path:
+    """`lake_pins.v1` 레지스트리 파일을 쓰고 경로를 돌려준다."""
+    path = tmp_path / "pins.json"
+    path.write_text(
+        json.dumps({"schema_version": schema, "entries": list(entries)}), encoding="utf-8"
+    )
+    return path
+
+
+def pin_entry(*generations: int, dataset: str = "bars", partition: str = PARTITION) -> dict[str, Any]:
+    return {
+        "dataset": dataset,
+        "partition": partition,
+        "pinned_generations": list(generations),
+    }
+
+
+def ingest_three_days(lake_root: Path, *extra: str, clock: Any) -> None:
+    """같은 달 세 거래일을 순서대로 수집한다 — 파티션 하나에 세대 셋."""
+    for date, bas_dd in ((DATE_17, BAS_DD_17), (DATE_18, BAS_DD_18), (DATE, BAS_DD)):
+        with client_for(boards_for(bas_dd)) as client:
+            assert main(argv(lake_root, *extra, date=date), client=client, now_ns=clock) == EXIT_OK
+
+
+def test_gc_after_each_commit_leaves_only_the_current_generation(lake_root, tmp_path) -> None:
+    """월 파티션은 커밋마다 그 달 전체를 다시 쓰므로(세대 = 스냅샷) gc 가 없으면 세대가
+    거래일 수만큼 남는다 — 실측 16.9×(`docs/research/2026-09-21-lake-partition-bench/`)."""
+    registry = pin_registry(tmp_path, pin_entry())
+    ingest_three_days(lake_root, "--pin-registry", str(registry), clock=FutureClock())
+
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 3
+    assert generation_dirs(lake_root) == ["gen-3"]
+    # 데이터는 그대로다 — 세 날 × 세 종목.
+    outcome = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
+    assert outcome["generation"] == 3
+    assert len(outcome["rows"]) == 9
+
+    by_date = {m["date"]: m for m in manifests(lake_root)}
+    # 첫 커밋 시점에는 밀려난 세대가 없다. 이후 매 커밋이 직전 세대를 수거한다.
+    assert by_date[DATE_17]["gc"]["collected"] == []
+    assert by_date[DATE_17]["gc"]["current"] == 1
+    assert by_date[DATE_18]["gc"]["collected"] == [1]
+    assert by_date[DATE]["gc"]["collected"] == [2]
+    assert by_date[DATE]["gc"]["current"] == 3
+    # 격리물은 수집 job 이 지우지 않는다(사건 증거 · 운영 grace 미결정).
+    assert by_date[DATE]["gc"]["collected_quarantine"] == []
+    assert by_date[DATE]["gc"]["skipped_corrupt"] == []
+    # 레지스트리가 무엇을 붙잡으라 했는지도 남는다 — 여기서는 "pin 없음"의 명시 선언.
+    assert by_date[DATE]["gc"]["pinned"] == []
+
+
+def test_no_gc_keeps_every_superseded_generation(lake_root, tmp_path) -> None:
+    registry = pin_registry(tmp_path, pin_entry())
+    ingest_three_days(lake_root, "--no-gc", "--pin-registry", str(registry), clock=FutureClock())
+
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 3
+    assert generation_dirs(lake_root) == ["gen-1", "gen-2", "gen-3"]
+    assert all(m["gc"] is None for m in manifests(lake_root))
+
+
+def test_gc_grace_hours_keeps_generations_inside_the_window(lake_root, tmp_path) -> None:
+    """기본 24h 보다 넓은 창을 주면 밀려난 세대가 남고, 남은 이유가 드러난다."""
+    registry = pin_registry(tmp_path, pin_entry())
+    ingest_three_days(
+        lake_root, "--gc-grace-hours", "72", "--pin-registry", str(registry), clock=FutureClock()
+    )
+
+    assert generation_dirs(lake_root) == ["gen-1", "gen-2", "gen-3"]
+    last = {m["date"]: m for m in manifests(lake_root)}[DATE]["gc"]
+    assert last["collected"] == []
+    assert last["retained_in_grace"] == [1, 2]
+
+
+# ── pin 레지스트리 게이트 (GPT-AUTO-CHECK-0027 P0-1) ────────────────────────
+
+
+def test_a_pinned_generation_survives_while_the_rest_is_collected(lake_root, tmp_path) -> None:
+    """hostile 통합: gen2 를 pin 한 레지스트리 + gen3 = CURRENT + grace 만료.
+    gen1 만 사라지고 재생이 이름한 gen2 는 남는다."""
+    registry = pin_registry(tmp_path, pin_entry(2))
+    ingest_three_days(lake_root, "--pin-registry", str(registry), clock=FutureClock())
+
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 3
+    assert generation_dirs(lake_root) == ["gen-2", "gen-3"]
+    last = {m["date"]: m for m in manifests(lake_root)}[DATE]["gc"]
+    assert last["pinned"] == [2]
+    assert last["retained_pinned"] == [2]
+    assert last["collected"] == []
+    # gen1 은 gen2 가 CURRENT 였던 둘째 날 수집에서 수거됐다.
+    assert {m["date"]: m for m in manifests(lake_root)}[DATE_18]["gc"]["collected"] == [1]
+
+
+def test_without_a_pin_registry_nothing_is_collected(lake_root, capsys) -> None:
+    """레지스트리가 없으면 pin 상태를 모른다 — 모르면 지우지 않는다."""
+    ingest_three_days(lake_root, clock=FutureClock())
+
+    assert generation_dirs(lake_root) == ["gen-1", "gen-2", "gen-3"]
+    assert all(m["gc"] == {"skipped": "no_pin_registry"} for m in manifests(lake_root))
+    assert all(m["exit_code"] == EXIT_OK for m in manifests(lake_root))
+    assert "no_pin_registry" in capsys.readouterr().err
+
+
+def test_a_registry_without_this_partition_collects_nothing(lake_root, tmp_path, capsys) -> None:
+    """항목이 없는 것은 "pin 이 없다"가 아니라 **모른다**이다 — 보존."""
+    registry = pin_registry(tmp_path, pin_entry(1, partition="market=KR/tf=D1/period=2026-10"))
+    ingest_three_days(lake_root, "--pin-registry", str(registry), clock=FutureClock())
+
+    assert generation_dirs(lake_root) == ["gen-1", "gen-2", "gen-3"]
+    assert all(m["gc"] == {"skipped": "no_pin_entry"} for m in manifests(lake_root))
+    assert "no_pin_entry" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("{ not json", id="parse_error"),
+        pytest.param(
+            json.dumps({"schema_version": "lake_pins.v2", "entries": []}), id="schema_mismatch"
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "schema_version": PIN_REGISTRY_SCHEMA,
+                    "entries": [pin_entry(1), pin_entry(2)],
+                }
+            ),
+            id="duplicate_entry",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "schema_version": PIN_REGISTRY_SCHEMA,
+                    # `pinned_generation` 오타. 느슨하게 읽으면 "pin 없음"이 되고 재생 중인
+                    # 세대가 지워진다.
+                    "entries": [
+                        {"dataset": "bars", "partition": PARTITION, "pinned_generation": [2]}
+                    ],
+                }
+            ),
+            id="unknown_key",
+        ),
+        pytest.param(
+            json.dumps(
+                {
+                    "schema_version": PIN_REGISTRY_SCHEMA,
+                    "entries": [
+                        {
+                            "dataset": "bars",
+                            "partition": PARTITION,
+                            "pinned_generations": ["2"],
+                        }
+                    ],
+                }
+            ),
+            id="generation_not_an_integer",
+        ),
+    ],
+)
+def test_an_untrustworthy_registry_skips_gc_without_failing_the_ingest(
+    lake_root, tmp_path, capsys, body: str
+) -> None:
+    path = tmp_path / "pins.json"
+    path.write_text(body, encoding="utf-8")
+    ingest_three_days(lake_root, "--pin-registry", str(path), clock=FutureClock())
+
+    assert generation_dirs(lake_root) == ["gen-1", "gen-2", "gen-3"]
+    for manifest in manifests(lake_root):
+        assert manifest["exit_code"] == EXIT_OK
+        assert manifest["committed"] is True
+        assert manifest["gc"]["skipped"] == "registry_invalid"
+        assert manifest["gc"]["error"]
+    assert "registry_invalid" in capsys.readouterr().err
+
+
+def test_dry_run_runs_no_gc(lake_root) -> None:
+    with client_for() as client:
+        assert main(argv(lake_root, "--dry-run"), client=client, now_ns=Clock()) == EXIT_OK
+
+    assert not lake_root.exists()
+    (manifest,) = manifests(lake_root)
+    assert manifest["gc"] is None
+
+
+def test_gc_failure_does_not_undo_a_durable_commit(lake_root, tmp_path, monkeypatch, capsys) -> None:
+    """청소 실패로 종료코드를 바꾸면 스케줄러가 멀쩡히 들어간 하루치를 다시 넣으려 한다.
+    그래도 조용히 삼키지 않는다 — manifest 와 stderr 양쪽에 남는다."""
+
+    def boom(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("partition is locked by writer 'other'")
+
+    monkeypatch.setattr(stockcore, "lake_gc", boom)
+    registry = pin_registry(tmp_path, pin_entry())
+    with client_for() as client:
+        code = main(
+            argv(lake_root, "--pin-registry", str(registry)),
+            client=client,
+            now_ns=FutureClock(),
+        )
+    assert code == EXIT_OK
+
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
+    (manifest,) = manifests(lake_root)
+    assert manifest["exit_code"] == EXIT_OK
+    assert manifest["committed"] is True
+    assert manifest["error"] is None
+    assert manifest["gc"] == {"error": "RuntimeError: partition is locked by writer 'other'"}
+    assert "lake gc 실패" in capsys.readouterr().err
 
 
 # ── S8 E-5b: symbol master 어댑터 ────────────────────────────────────────────

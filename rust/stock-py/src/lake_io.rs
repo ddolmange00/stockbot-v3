@@ -41,7 +41,9 @@ use stock_lake::error::LakeError;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{ReadOutcome, Verify};
 use stock_lake::recover::RecoveryReport;
-use stock_lake::{CommitRequest, layout, schema as lake_schema};
+use stock_lake::{
+    CommitRequest, DEFAULT_MIN_GRACE_NS, GcReport, GcRequest, layout, schema as lake_schema,
+};
 use stock_symbol::resolver::{Resolution, ResolveQuery, Resolver};
 
 /// bars 데이터셋 이름. `stock_lake::schema::KNOWN` 의 항목과 같아야 `bars.v1` 이 해석된다.
@@ -78,6 +80,20 @@ fn lake_err(err: LakeError) -> PyErr {
 
 fn arg_err<E: std::fmt::Display>(err: E) -> PyErr {
     PyValueError::new_err(err.to_string())
+}
+
+/// `LakeError::InvalidArgument` 만 호출자 잘못으로 되돌린다.
+///
+/// 이 모듈의 두 갈래(`ValueError` = 내 인자가 틀렸다 · `RuntimeError` = lake 가 거부했다)를
+/// 유지하기 위한 것이다. 인자 검사를 lake 가 하는 함수(`gc` 의 grace 바닥)는 거부가 `LakeError`
+/// 로 나오지만 고칠 쪽은 호출자다.
+fn lake_arg_err(err: LakeError) -> PyErr {
+    match err {
+        LakeError::InvalidArgument { field, reason } => {
+            PyValueError::new_err(format!("{field}: {reason}"))
+        }
+        other => lake_err(other),
+    }
 }
 
 fn row_err(index: usize, detail: impl std::fmt::Display) -> PyErr {
@@ -507,6 +523,19 @@ fn recovery_dict(py: Python<'_>, report: &RecoveryReport) -> PyResult<Py<PyDict>
     Ok(out.unbind())
 }
 
+fn gc_dict(py: Python<'_>, report: &GcReport) -> PyResult<Py<PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("current", report.current)?;
+    out.set_item("collected", report.collected.clone())?;
+    out.set_item("retained_in_grace", report.retained_in_grace.clone())?;
+    out.set_item("retained_pinned", report.retained_pinned.clone())?;
+    out.set_item("skipped_uncommitted", report.skipped_uncommitted.clone())?;
+    out.set_item("skipped_corrupt", report.skipped_corrupt.clone())?;
+    out.set_item("collected_quarantine", report.collected_quarantine.clone())?;
+    out.set_item("retained_quarantine", report.retained_quarantine.clone())?;
+    Ok(out.unbind())
+}
+
 fn verify_of(code: &str) -> PyResult<Verify> {
     match code.to_ascii_lowercase().as_str() {
         "sha256" => Ok(Verify::Sha256),
@@ -713,6 +742,76 @@ fn lake_recover(
     recovery_dict(py, &report)
 }
 
+/// 도달할 수 없게 된 generation 과 유예가 끝난 격리물을 지운다.
+///
+/// 기간 파티션(`D1` = 월)은 커밋마다 그 달 전체를 **다시 쓴다** — lake 세대는 델타가 아니라
+/// 스냅샷이다. 그래서 gc 없이 한 달을 수집하면 같은 달의 세대가 거래일 수만큼 쌓인다
+/// (실측 16.9×, `docs/research/2026-09-21-lake-partition-bench/`). 이 함수는 그 잔류를 지우는
+/// 유일한 지점이다.
+///
+/// 수거 조건 네 가지는 전부 `stock_lake::compaction::gc` 가 소유한다: `CURRENT` 가 아니고,
+/// `CURRENT` 보다 오래됐고, `committed_at_ns + grace_ns` 가 과거이며, `pinned` 에 없다.
+/// 여기서 다시 판정하지 않는다.
+///
+/// * `grace_ns` — 세대가 밀려난 뒤 남아 있는 시간. reader-safety 바닥은
+///   `stock_lake::DEFAULT_MIN_GRACE_NS`(60s)로 **고정**이고 호출자가 낮출 수 없다. reader 는
+///   `CURRENT` 를 읽은 다음 그 manifest 가 지목한 파일을 여는데, 그 사이를 gc 가 비우면 이미
+///   결정을 내린 reader 밑에서 파일이 사라진다. 바닥 아래 값은 `ValueError` 다.
+/// * `pinned` — 재생이 아직 가리키는 generation. grace 와 무관하게 남는다. **기본값이 없다**:
+///   trial/repro 가 이름한 세대(`TrialSpec.data_generations`·`ReproCapsule.dataset_generation_ids`)를
+///   호출자가 조회하지 않고 부르면 재생이 가리키는 세대가 수거된다. 빈 리스트는 "pin 이 없음을
+///   확인했다"는 **명시 선언**이고, 모르는 상태에서 부르는 것과 다르다.
+/// * `quarantine_grace_ns` — `_quarantine/*` 은 사건 증거다. 제 유예를 넘긴 것만, 그리고
+///   시각을 읽을 수 있는 것만 지운다.
+/// * `now_ns` — grace 창을 재는 시계. 호출자가 준다(이 층이 시계를 숨기지 않는다).
+///
+/// 반환은 `GcReport` 1:1 이다. 수거되지 않은 것은 **왜** 남았는지가 갈라져 있다
+/// (`retained_in_grace`·`retained_pinned`·`skipped_uncommitted`·`skipped_corrupt`) — 읽을 수
+/// 없는 manifest 는 나이를 알 수 없으니 지우지 않고 드러내고, `CURRENT` 앞선 것은 recover 의
+/// 소관이라 gc 가 손대지 않는다.
+///
+/// 파티션 락은 `gc` 가 직접 잡는다(owner `"gc"`). 살아 있는 writer 가 쥐고 있으면
+/// `PartitionLocked` = `RuntimeError` 이고, 이 함수는 기다리지 않고 그대로 올린다.
+#[pyfunction]
+#[pyo3(signature = (
+    root,
+    dataset,
+    partition,
+    *,
+    grace_ns,
+    quarantine_grace_ns,
+    now_ns,
+    pinned,
+))]
+// 인자 8개 = Python 쪽 키워드 인자 계약이다(`lake_commit_bars` 와 같은 이유). 구조체로 묶으면
+// Python 호출자가 dict 를 만들어야 하고, 그 dict 가 다시 검증 대상이 된다.
+#[allow(clippy::too_many_arguments)]
+fn lake_gc(
+    py: Python<'_>,
+    root: &str,
+    dataset: &str,
+    partition: &str,
+    grace_ns: i64,
+    quarantine_grace_ns: i64,
+    now_ns: i64,
+    pinned: Vec<u64>,
+) -> PyResult<Py<PyDict>> {
+    let request = GcRequest {
+        root: Path::new(root),
+        dataset,
+        partition,
+        grace_ns,
+        min_grace_ns: DEFAULT_MIN_GRACE_NS,
+        quarantine_grace_ns,
+        now_ns,
+        pinned: &pinned,
+    };
+    let report = py
+        .detach(|| stock_lake::gc(&request))
+        .map_err(lake_arg_err)?;
+    gc_dict(py, &report)
+}
+
 /// provider 심볼 목록을 커밋된 symbol master 로 판정한다 (S8 E-5b).
 ///
 /// 반환 = 입력 **순서 그대로**의 리스트, 각 항목 =
@@ -856,12 +955,7 @@ fn validate_canonical(dataset: &str, partition: &str, batches: &[RecordBatch]) -
     // (`stock_domain::canonical`)·파티션 대조·payload 정규형까지 전부 소유하고, 여기서는
     // 그 거부를 호출자 잘못(`ValueError`)으로 옮기기만 한다. 커밋 경로가 같은 검사를 다시
     // 하지만 그것은 이 바인딩을 거치지 않는 writer 를 위한 것이다.
-    lake_schema::validate_rows(dataset, partition, batches).map_err(|err| match err {
-        LakeError::InvalidArgument { field, reason } => {
-            PyValueError::new_err(format!("{field}: {reason}"))
-        }
-        other => lake_err(other),
-    })
+    lake_schema::validate_rows(dataset, partition, batches).map_err(lake_arg_err)
 }
 
 /// 한 열의 값들. Arrow 배열 생성을 열 타입 하나당 한 곳에서만 한다.
@@ -1297,6 +1391,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;
     m.add_function(wrap_pyfunction!(lake_current_generation, m)?)?;
     m.add_function(wrap_pyfunction!(lake_recover, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_gc, m)?)?;
     m.add_function(wrap_pyfunction!(symbol_resolve, m)?)?;
     Ok(())
 }

@@ -23,7 +23,7 @@ providers/base.py            ProviderAdapter Protocol · RawRequest/RawBatch/Raw
 providers/kr/krx_daily.py    KRX Open API 일봉(sto/stk_bydd_trd · sto/ksq_bydd_trd)
 normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_ns = 개장 · PIT) + 기간 파티션 병합
 jobs/ingest_bars.py          one-shot CLI
-manifest.py                  ingest_job.v1 job manifest (atomic write)
+manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 뒤 gc(세 job 공통)
 ```
 
 ## 실행
@@ -31,8 +31,34 @@ manifest.py                  ingest_job.v1 job manifest (atomic write)
 ```bash
 KRX_OPENAPI_KEY=<키> .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_bars \
   --provider krx --market KR --date 2026-09-19 --lake-root data/lake/canonical [--dry-run] \
-  [--symbols 005930,000660] [--api-key-env KRX_OPENAPI_KEY] [--allow-empty]   [--symbol-master data/lake/canonical] [--symbol-provider kis]
+  [--symbols 005930,000660] [--api-key-env KRX_OPENAPI_KEY] [--allow-empty]   [--symbol-master data/lake/canonical] [--symbol-provider kis] \
+  [--pin-registry data/lake/pins.json] [--gc-grace-hours 24] [--no-gc]
 ```
+
+### pin 레지스트리 (`lake_pins.v1`)
+
+**`--pin-registry` 없이는 gc 가 돌지 않는다.** replay·trial 은 옛 generation 을 이름으로 붙잡고
+있고(`TrialSpec.data_generations` · `ReproCapsule.dataset_generation_ids`), 그 목록을 읽지 않은
+gc 는 재생 중인 세대를 지울 수 있다. 정본 생산자(TrialRegistry·ReproCapsule)는 **8c 소유이고 아직
+배선되지 않았다** — 그때까지는 **운영자가 이 파일을 명시적으로 작성**한다.
+
+```json
+{
+  "schema_version": "lake_pins.v1",
+  "entries": [
+    {"dataset": "bars", "partition": "market=KR/tf=D1/period=2026-09", "pinned_generations": [2]}
+  ]
+}
+```
+
+판정은 전부 보존 쪽으로 기운다 (manifest `gc` 필드에 남고 종료코드는 0 그대로):
+
+| 상태 | manifest `gc` | 결과 |
+|---|---|---|
+| `--pin-registry` 미지정 | `{"skipped": "no_pin_registry"}` | 아무것도 지우지 않는다 |
+| 해당 dataset+partition 항목 없음 | `{"skipped": "no_pin_entry"}` | pin 상태 불명 = 보존 |
+| 파싱 실패·`schema_version` 불일치·중복 항목·미지 키·세대가 음이 아닌 정수 아님 | `{"skipped": "registry_invalid", "error": …}` | 레지스트리를 못 믿으면 보존 |
+| 항목 있음 | `GcReport` + `pinned` | `pinned_generations` 를 `GcRequest.pinned` 로 넘기고 gc 실행. **빈 목록 = "pin 없음" 명시 선언** |
 
 `python/` 이 `sys.path` 에 있어야 한다(`PYTHONPATH=python` 또는 테스트처럼 경로 주입).
 
@@ -66,6 +92,10 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 | `source_revisions` 합집합 | 기존 세대의 계보 ∪ 이번 응답의 계보 | 한 세대의 행이 여러 실행에서 왔으므로 출처도 전부 남아야 하고, lake 의 재시도 검증이 계보를 정확 비교한다 |
 | 이미 커밋된 봉과 값 충돌 | `BarConflictError` → 종료코드 3 | 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지 않는다. 이 검사가 조용한 덮어쓰기를 막는 유일한 지점이고, 정정은 `revision` 을 올린 새 행이다 |
 | `expected_prev` | 새 파티션 0 · 새 행 없음(재실행) `CURRENT - 1` · 새 행 있음(누적) `CURRENT` | 재실행은 lake 의 멱등 경로로 들어가 같은 generation 을 돌려받고, 누적은 CAS 로 다음 세대를 발행한다. `rust/stock-migrate/src/bars.rs` 이관기와 같은 규칙 |
+| 커밋 뒤 gc | 커밋이 durable 해지면 같은 파티션에 `stockcore.lake_gc`(기본 유예 24h · `--gc-grace-hours` · `--no-gc`). dry-run 은 돌지 않는다 | 세대는 스냅샷이라 커밋마다 직전 세대가 도달 불가가 되고, gc 가 없으면 그대로 남는다 — 월 파티션 실측 16.9× 잔류(`docs/research/2026-09-21-lake-partition-bench/` §결론 4) |
+| pin 게이트 | `--pin-registry`(`lake_pins.v1`) 가 그 dataset+partition 을 이름하지 않으면 gc 를 돌리지 않는다(위 표) | replay·trial 이 이름한 세대를 모르는 채로 지우면 재생이 깨진다. 모르면 보존이 fail-safe 다 |
+| gc 실패 | 종료코드를 바꾸지 않는다(0 유지). manifest `gc` = `{"error": …}` + stderr | 커밋은 이미 durable 하다. 청소 실패로 실패를 보고하면 스케줄러가 멀쩡히 들어간 하루치를 다시 넣으려 한다. 그렇다고 삼키지도 않는다 |
+| `_quarantine/*` | 수집 job 은 지우지 않는다(`QUARANTINE_RETAIN_NS`) | 격리물은 "이 파일을 믿을 수 없다"는 사건 증거다. 운영 grace 기본값은 아직 미결정(`plan/S8.md` §E 잔여)이라 결정 전까지 증거를 지우는 주체가 되지 않는다 |
 
 ## 알려진 한계
 
@@ -77,8 +107,9 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
   job 은 D1 만 수집한다. 저빈도 tf 에 `buckets` 를 주면 `ValueError` 다(기간 파티션은 이미
   경계가 잡혀 있다).
 - 월 파티션은 커밋마다 **그 달 전체를 다시 쓴다**(세대 = 스냅샷). 전 종목 한 달이면 약
-  8,500 × 21 ≈ 18만 행이고, 매 거래일 read-back + 재작성 비용이 그만큼 늘어난다. 실측 벤치는
-  S8 E 잔여다.
+  8,500 × 21 ≈ 18만 행이고, 매 거래일 read-back + 재작성 비용이 그만큼 늘어난다. 실측 =
+  하루 77ms, 월 누적 재작성 30.7 MiB/월(`docs/research/2026-09-21-lake-partition-bench/`).
+  디스크 잔류는 커밋 뒤 gc 가 지운다.
 
 ## 검증
 

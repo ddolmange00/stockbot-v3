@@ -2,7 +2,7 @@
 
 대조 대상 = bars 전용 `lake_commit_bars` · `lake_read_bars`, canonical source 일반 함수
 `lake_commit_rows` · `lake_read_rows` · `canonical_partition`(S8 E-5c), 그리고
-`lake_current_generation` · `lake_recover`. 커밋 원자성·crash 매트릭스는 `rust/stock-lake` 의
+`lake_current_generation` · `lake_recover` · `lake_gc`. 커밋 원자성·crash 매트릭스는 `rust/stock-lake` 의
 골든이, 행 규칙 전수는 `rust/stock-domain/tests/golden_canonical.rs` 가 증명하므로 여기서는
 **Python 경계**만 본다 — 행 dict 가 열 계약을 정확히 지키는지, 위반이 조용한 기본값 대신
 위치를 담은 `ValueError` 로 올라오는지, CAS 와 멱등 재시도가 Python 에서 그대로 보이는지.
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -240,6 +241,153 @@ def test_recover_removes_writer_leftovers_but_not_the_committed_generation(tmp_p
     assert report["current"] == 1
     assert not stray.exists()
     assert len(stockcore.lake_read_bars(str(tmp_path), MARKET, TF, DATE)["rows"]) == 3
+
+
+# ── gc ──────────────────────────────────────────────────────────────────────
+
+
+def generation_dirs(root: Path) -> list[str]:
+    """파티션에 남아 있는 세대 디렉터리 이름(`gen-<n>`), 세대 순."""
+    partition_dir = root / "bars" / PARTITION
+    return sorted(
+        (path.name for path in partition_dir.iterdir() if path.is_dir() and path.name.startswith("gen-")),
+        key=lambda name: int(name.removeprefix("gen-")),
+    )
+
+
+def test_gc_collects_superseded_generations_but_not_current_or_pinned(tmp_path) -> None:
+    """월 파티션은 커밋마다 그 달 전체를 다시 쓴다 — gc 가 없으면 세대가 그대로 쌓인다
+    (실측 16.9×, `docs/research/2026-09-21-lake-partition-bench/` §결론 4)."""
+    # 세대 3개. 행이 늘어야 바이트가 달라져 다음 세대가 발행된다.
+    rows = [bar("005930")]
+    commit(tmp_path, rows, expected_prev=0)
+    rows = [*rows, bar("000660", base=180_000)]
+    commit(tmp_path, rows, expected_prev=1)
+    rows = [*rows, bar("035720", turnover=None)]
+    commit(tmp_path, rows, expected_prev=2)
+    assert generation_dirs(tmp_path) == ["gen-1", "gen-2", "gen-3"]
+    assert stockcore.lake_current_generation(str(tmp_path), "bars", PARTITION) == 3
+
+    # grace 0 = "즉시 삭제"는 유예가 아니다. reader 가 CURRENT 를 읽고 파일을 열기까지의 창
+    # (60s)이 바닥이고 호출자가 낮출 수 없다.
+    with pytest.raises(ValueError, match="grace_ns"):
+        stockcore.lake_gc(
+            str(tmp_path),
+            "bars",
+            PARTITION,
+            grace_ns=0,
+            quarantine_grace_ns=0,
+            now_ns=0,
+            pinned=[],
+        )
+    assert generation_dirs(tmp_path) == ["gen-1", "gen-2", "gen-3"]
+
+    # `committed_at_ns` 는 lake 가 실시계로 찍으므로, 유예를 넘기려면 now 를 미래로 준다.
+    future = time.time_ns() + 2 * 86_400 * 10**9
+    pinned_run = stockcore.lake_gc(
+        str(tmp_path),
+        "bars",
+        PARTITION,
+        grace_ns=61 * 10**9,
+        quarantine_grace_ns=61 * 10**9,
+        now_ns=future,
+        pinned=[1],
+    )
+    # pin 은 grace 와 무관하다 — 재생이 아직 그 세대를 가리키고 있다는 진술이다.
+    assert pinned_run["current"] == 3
+    assert pinned_run["collected"] == [2]
+    assert pinned_run["retained_pinned"] == [1]
+    assert pinned_run["retained_in_grace"] == []
+    assert pinned_run["skipped_uncommitted"] == []
+    assert pinned_run["skipped_corrupt"] == []
+    assert pinned_run["collected_quarantine"] == []
+    assert generation_dirs(tmp_path) == ["gen-1", "gen-3"]
+
+    # pin 을 놓으면 같은 세대가 수거된다. CURRENT 는 어느 쪽에서도 대상이 아니다.
+    second = stockcore.lake_gc(
+        str(tmp_path),
+        "bars",
+        PARTITION,
+        grace_ns=61 * 10**9,
+        quarantine_grace_ns=61 * 10**9,
+        now_ns=future,
+        pinned=[],
+    )
+    assert second["collected"] == [1]
+    assert generation_dirs(tmp_path) == ["gen-3"]
+
+    # 수거된 세대의 manifest 는 지워지지 않고 tombstone 으로 남는다 — 데이터 삭제 전에
+    # 이름을 바꾸므로 중간에 죽어도 reader 가 없는 파일을 가리키는 manifest 를 따라가지 않는다.
+    manifests = sorted(p.name for p in (tmp_path / "bars" / PARTITION / "_manifests").iterdir())
+    assert manifests == [
+        "gen-0000000001.json.tombstone",
+        "gen-0000000002.json.tombstone",
+        "gen-0000000003.json",
+    ]
+    # CURRENT 는 그대로 읽힌다.
+    outcome = stockcore.lake_read_bars(str(tmp_path), MARKET, TF, DATE)
+    assert outcome["generation"] == 3
+    assert len(outcome["rows"]) == 3
+
+
+def test_gc_keeps_everything_inside_the_grace_window(tmp_path, rows) -> None:
+    """유예 안이면 CURRENT 보다 오래됐어도 남는다 — 이유가 `retained_in_grace` 로 드러난다."""
+    commit(tmp_path, [rows[0]], expected_prev=0)
+    commit(tmp_path, rows[:2], expected_prev=1)
+
+    report = stockcore.lake_gc(
+        str(tmp_path),
+        "bars",
+        PARTITION,
+        grace_ns=86_400 * 10**9,
+        quarantine_grace_ns=86_400 * 10**9,
+        now_ns=time.time_ns(),
+        pinned=[],
+    )
+    assert report["current"] == 2
+    assert report["collected"] == []
+    assert report["retained_in_grace"] == [1]
+    assert generation_dirs(tmp_path) == ["gen-1", "gen-2"]
+
+
+def test_gc_refuses_to_run_while_a_writer_holds_the_partition(tmp_path, rows) -> None:
+    """살아 있는 `_lock` 은 기다리지 않고 `RuntimeError` 다 — 쓰고 있는 writer 의 디렉터리를
+    청소가 치우면 crash 가 데이터 손실이 된다."""
+    commit(tmp_path, rows)
+    lock = tmp_path / "bars" / PARTITION / "_lock"
+    lock.write_text(
+        json.dumps({"writer_id": "other", "pid": 1, "acquired_at_ns": time.time_ns()}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError):
+        stockcore.lake_gc(
+            str(tmp_path),
+            "bars",
+            PARTITION,
+            grace_ns=61 * 10**9,
+            quarantine_grace_ns=61 * 10**9,
+            now_ns=time.time_ns(),
+            pinned=[],
+        )
+    lock.unlink()
+    assert generation_dirs(tmp_path) == ["gen-1"]
+
+
+def test_gc_requires_an_explicit_pinned_list(tmp_path, rows) -> None:
+    """`pinned` 에 기본값이 없다 — replay·trial 이 이름한 세대(`TrialSpec.data_generations` ·
+    `ReproCapsule.dataset_generation_ids`)를 조회하지 않고 부르면 재생 중인 세대가 지워진다.
+    빈 리스트는 "pin 이 없음을 확인했다"는 명시 선언이라 생략과 다르다."""
+    commit(tmp_path, rows)
+    with pytest.raises(TypeError, match="pinned"):
+        stockcore.lake_gc(
+            str(tmp_path),
+            "bars",
+            PARTITION,
+            grace_ns=61 * 10**9,
+            quarantine_grace_ns=61 * 10**9,
+            now_ns=time.time_ns(),
+        )
+    assert generation_dirs(tmp_path) == ["gen-1"]
 
 
 def test_bucketed_commit_requires_one_partition_per_call(tmp_path) -> None:

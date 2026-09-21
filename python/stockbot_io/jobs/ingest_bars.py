@@ -14,6 +14,13 @@
 달의 이전 거래일이 이미 커밋돼 있으므로 커밋은 누적 스냅샷이다: 기존 세대를 읽어 이번 행과 합친
 뒤(`snapshot_for_commit`) 전체를 다음 세대로 쓴다. lake 세대는 델타가 아니다.
 
+그래서 커밋이 durable 해지면 같은 파티션에 gc 를 돌린다(`manifest.run_partition_gc`, 기본 유예
+24h · `--gc-grace-hours` · `--no-gc`). 돌리지 않으면 밀려난 세대가 거래일 수만큼 남는다 —
+실측 16.9×(`docs/research/2026-09-21-lake-partition-bench/` §결론 4). 단 **`--pin-registry`
+없이는 gc 가 돌지 않는다** — replay·trial 이 이름한 세대를 모르는 채로 지우지 않기 위해서다.
+gc 결과·건너뛴 사유는 manifest 의 `gc` 필드에 남고, **gc 실패는 수집 성공을 뒤집지 않는다**
+(데이터는 이미 durable, 종료코드 0 유지).
+
 멱등: 같은 거래일을 다시 돌리면 새 행이 0개이므로 `expected_prev = CURRENT - 1` 로 커밋해 lake 의
 재시도 경로에 들어간다. 바이트와 계보가 같으면 **같은 generation** 이 돌아오고 새 세대는 생기지
 않는다. 이미 커밋된 봉이 다른 값으로 다시 오면 `BarConflictError` 로 거부한다(정정은 revision 을
@@ -44,7 +51,13 @@ from typing import Any
 import httpx
 import stockcore
 
-from ..manifest import JobManifest, write_manifest
+from ..manifest import (
+    JobManifest,
+    add_gc_arguments,
+    gc_grace_ns_of,
+    run_partition_gc,
+    write_manifest,
+)
 from ..normalize.bars import BarConflictError, merge_with_committed
 from ..providers.base import ProviderAdapter, ProviderError, RawRequest, source_revisions
 
@@ -123,6 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="행 0개를 정상 종료로 본다(휴장일처럼 호출자가 0행을 예상할 때만)",
     )
+    add_gc_arguments(parser)
     return parser
 
 
@@ -328,6 +342,7 @@ def main(
         degraded_rows: int = 0,
         carried_pit_rows: int = 0,
         unresolved_symbols: list[str] | None = None,
+        gc: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> int:
         manifest = JobManifest(
@@ -352,6 +367,7 @@ def main(
             carried_pit_rows=carried_pit_rows,
             id_scheme=id_scheme,
             unresolved_symbols=unresolved_symbols or [],
+            gc=gc,
             error=error,
         )
         path = write_manifest(lake_root, manifest)
@@ -471,11 +487,28 @@ def main(
             return finish(exit_code=EXIT_PROVIDER, error=f"행 계약 위반: {exc}", **common)
         except RuntimeError as exc:  # LakeError
             return finish(exit_code=EXIT_LAKE, error=f"lake 거부: {exc}", **common)
+
+        # 커밋이 durable 해진 뒤에만. 기간 파티션은 매 거래일 그 달 전체를 다시 쓰므로
+        # (세대 = 스냅샷) 이 호출이 없으면 세대가 거래일 수만큼 남는다(실측 16.9×).
+        gc_report = (
+            None
+            if args.no_gc
+            else run_partition_gc(
+                lake_root,
+                DATASET,
+                partition,
+                label="ingest_bars",
+                grace_ns=gc_grace_ns_of(args.gc_grace_hours),
+                now_ns=now_ns(),
+                pin_registry=Path(args.pin_registry) if args.pin_registry else None,
+            )
+        )
         return finish(
             exit_code=EXIT_OK,
             generation=int(summary["generation"]),
             committed=True,
             carried_pit_rows=snapshot.carried_pit_rows,
+            gc=gc_report,
             **common,
         )
     finally:

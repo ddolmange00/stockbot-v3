@@ -1,7 +1,14 @@
-"""One-shot fundamentals ingest: fetch, normalize, snapshot commit, job manifest.
+"""One-shot fundamentals ingest: fetch, normalize, snapshot commit, gc, job manifest.
 
 Exit 0: success/dry-run; 2: provider/normalization; 3: lake/storage failure.
 Dry-run emits a sibling jobs manifest, but never creates/writes the lake.
+
+A generation is a snapshot, not a delta, so every commit rewrites the whole period and
+supersedes the previous generation. gc after a durable commit is what keeps those from piling
+up (24h grace by default, ``--gc-grace-hours``, ``--no-gc``). gc only runs with an explicit
+``--pin-registry``: a replay names old generations, and gc that has not read that list can
+delete one out from under it. The report, or the reason it was skipped, goes in the manifest
+``gc`` field; neither a skip nor a gc failure flips the exit code.
 """
 
 from __future__ import annotations
@@ -18,7 +25,13 @@ from typing import Any
 import httpx
 import stockcore
 
-from ..manifest import JobManifest, write_manifest
+from ..manifest import (
+    JobManifest,
+    add_gc_arguments,
+    gc_grace_ns_of,
+    run_partition_gc,
+    write_manifest,
+)
 from ..providers.base import ProviderError, RawRequest
 from ..providers.kr.dart_fundamentals import (
     PERIODS,
@@ -42,6 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--symbol-provider", default="kis")
     parser.add_argument("--api-key-env", default="DART_API_KEY")
     parser.add_argument("--dry-run", action="store_true")
+    add_gc_arguments(parser)
     return parser
 
 
@@ -109,7 +123,13 @@ def main(
     revisions: list[str] = []
     degraded = 0
 
-    def finish(code: int, *, error: str | None = None, generation: int | None = None) -> int:
+    def finish(
+        code: int,
+        *,
+        error: str | None = None,
+        generation: int | None = None,
+        gc: dict[str, Any] | None = None,
+    ) -> int:
         manifest = JobManifest(
             job_id=f"dart-fundamentals-{args.corp_code}-{started}-{os.getpid()}",
             provider="dart",
@@ -129,6 +149,7 @@ def main(
             source_revisions=revisions,
             degraded_rows=degraded,
             id_scheme="canonical",
+            gc=gc,
             error=error,
         )
         try:
@@ -210,7 +231,22 @@ def main(
             )
         except (ValueError, RuntimeError, OSError) as exc:
             return finish(EXIT_LAKE, error=str(exc).replace(api_key, "[REDACTED]"))
-        return finish(EXIT_OK, generation=int(summary["generation"]))
+        # Only once the commit is durable: a generation is a snapshot, so the previous one is
+        # now unreachable and stays on disk until gc removes it.
+        gc_report = (
+            None
+            if args.no_gc
+            else run_partition_gc(
+                lake_root,
+                DATASET,
+                partition,
+                label="ingest_fundamentals",
+                grace_ns=gc_grace_ns_of(args.gc_grace_hours),
+                now_ns=now_ns(),
+                pin_registry=Path(args.pin_registry) if args.pin_registry else None,
+            )
+        )
+        return finish(EXIT_OK, generation=int(summary["generation"]), gc=gc_report)
     finally:
         if owned:
             http_client.close()
