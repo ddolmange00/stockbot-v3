@@ -40,17 +40,22 @@ pub mod inventory;
 pub mod retention;
 
 use std::fs::{self, Metadata};
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 pub use error::MigrateError;
 
 /// Writer identity recorded in every lake manifest this crate commits, and the
 /// prefix of every report file name.
 pub const TOOL_ID: &str = "stock-migrate";
+
+/// Chunk size of a streaming digest, matching `stock_lake::layout`.
+pub const DIGEST_CHUNK_BYTES: usize = 64 * 1024;
 
 /// One file found under a scanned root.
 ///
@@ -140,6 +145,63 @@ pub fn tree_bytes(root: &Path) -> Result<u64, MigrateError> {
 /// Newest modification time below `root`, or `None` when it holds no file.
 pub fn newest_mtime_ns(root: &Path) -> Result<Option<i64>, MigrateError> {
     Ok(walk_files(root)?.iter().map(|file| file.mtime_ns).max())
+}
+
+/// Size, newest modification time and content digest of one file.
+///
+/// The digest streams in [`DIGEST_CHUNK_BYTES`] chunks, so a multi-GiB index
+/// never lands in memory.
+pub fn file_identity(path: &Path) -> Result<(u64, i64, String), MigrateError> {
+    let meta = fs::symlink_metadata(path).map_err(|err| MigrateError::io(path, err))?;
+    let mtime = mtime_ns(path, &meta)?;
+    let mut file = fs::File::open(path).map_err(|err| MigrateError::io(path, err))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; DIGEST_CHUNK_BYTES];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|err| MigrateError::io(path, err))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok((meta.len(), mtime, hex::encode(hasher.finalize())))
+}
+
+/// Size, newest modification time and content digest of a whole directory.
+///
+/// The digest covers every file's relative path, size, modification time **and
+/// content digest**, in sorted order — so a file added, removed, renamed,
+/// re-stamped or edited all change it. An empty directory digests as the empty
+/// list rather than as an error.
+pub fn tree_identity(root: &Path) -> Result<(u64, i64, String), MigrateError> {
+    let files = walk_files(root)?;
+    let mut hasher = Sha256::new();
+    let mut bytes = 0_u64;
+    let mut newest = i64::MIN;
+    for file in &files {
+        let (_, _, digest) =
+            file_identity(&root.join(file.rel_path.replace('/', MAIN_SEPARATOR_STR)))?;
+        hasher.update(file.rel_path.as_bytes());
+        hasher.update([0]);
+        hasher.update(file.bytes.to_string().as_bytes());
+        hasher.update([0]);
+        hasher.update(file.mtime_ns.to_string().as_bytes());
+        hasher.update([0]);
+        hasher.update(digest.as_bytes());
+        hasher.update(*b"\n");
+        bytes += file.bytes;
+        newest = newest.max(file.mtime_ns);
+    }
+    Ok((bytes, newest, hex::encode(hasher.finalize())))
+}
+
+/// Digest of a byte string, for the plan fingerprint a journal carries.
+pub fn bytes_sha256(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
 }
 
 /// Modification time of `meta` as nanoseconds since the Unix epoch.

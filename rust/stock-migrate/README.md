@@ -59,6 +59,7 @@ stock-migrate bars --observe-root <dir> --lake-root <dir> --out <dir>
 stock-migrate retention --observe-root <dir> --out <dir> [--archive-root <dir>]
                         [--dart-ttl-days N] [--tmp-age-days N] [--keep-generations N]
                         [--as-of <RFC3339>] [--apply --approval-file <file>]
+stock-migrate retention --resume <journal> --approval-file <file>
 ```
 
 `<out>/retention_plan.v1.json` 을 쓴다. `--as-of` 를 주지 않으면 시스템 시각을 **한 번** 읽어
@@ -78,6 +79,50 @@ R1 보호 규칙: `sec_*/` 바로 아래 모든 `*.json`(`current.json`·`_manif
 generation 은 순위와 무관하게 절대 후보가 아니다. 그 json 중 하나라도 읽기·파싱에 실패하면 그
 `sec_*` 디렉터리는 **후보 0건**이 되고 `blockers[]` 에 사유가 남는다(보호를 증명 못 하면 허가가
 아니다). 경계는 keep 쪽 포함: `mtime == cutoff` 는 후보가 아니고 1ns 더 오래된 것부터 후보다.
+
+**후보 identity**: 모든 후보는 계획 시점의 `bytes`·`mtime_ns`·**`sha256`** 를 함께 기록한다.
+파일은 내용 digest, 디렉터리는 정렬된 `(상대경로, bytes, mtime_ns, 파일 digest)` 목록의 digest다
+(파일 추가·삭제·개명·재스탬프·수정이 전부 값을 바꾼다). 이 때문에 계획 작성이 후보 바이트만큼
+읽는다 — 실측 1.086GB 후보 = 19.4s(debug 빌드). 보호 대상은 해싱하지 않는다.
+
+### apply = 전량 preflight → 저널 → 필요 시 resume
+
+후보를 돌면서 바로 지우는 루프는 **half-apply** 를 만든다(N번째에서 실패하면 1..N-1 은 이미 변형,
+계획도 트리도 결과를 설명하지 못함). 그래서 순서를 고정했다:
+
+```
+preflight (read-only, 계획 전량)  ── 1건이라도 실패 ──▶ 변형 0건, 사유 전부 나열, exit 2
+     │ 실패 0
+     ▼
+계획 순서대로: journal "planned"+fsync ─▶ 변형 ─▶ journal "done"+fsync
+     │ 중단되면
+     ▼
+stock-migrate retention --resume <journal> --approval-file <file>   ← 남은 후보만 결정론 재개
+```
+
+preflight 가 검사하는 것(하나도 short-circuit 하지 않고 전부 모아서 정렬 보고):
+
+- 계획 `schema_version` · 모든 `rule_id` 가 이 빌드가 아는 4종인가
+- 어떤 rule 에도 `blockers` 가 없는가 (판정 불완전 = 판정된 부분을 지울 허가가 아니다)
+- 계획의 `observe_root`·`archive_root` 가 지금 적용 대상과 같은가
+- 모든 source 가 존재하고, 파일/디렉터리 구분과 `bytes`·`mtime_ns`·`sha256` 이 계획과 일치하는가
+- 모든 archive 대상이 비어 있는가 (**바이트가 같아도 충돌** — 점유된 목적지는 지름길이 아니다),
+  두 후보가 같은 대상을 주장하지 않는가, `ARCHIVE_MOVE` 에 target 이 있는가
+
+저널 `<out>/retention_apply.journal.jsonl`(jsonl, 줄마다 fsync):
+
+```
+{"event":"begin",...,"approval":...,"observe_root":...,"archive_root":...,"plan_path":...,"plan_sha256":...,"candidates":N}
+{"event":"planned","rule_id":...,"path":...,"action":...,"bytes":...,"sha256":...}
+{"event":"done","rule_id":...,"path":...,...,"moved_to":...}
+{"event":"complete","applied":N,"bytes":B}
+```
+
+`--resume` 는 begin 줄에서 roots·plan 경로·plan digest 를 읽는다. **승인 줄이 다르거나 계획
+문서가 바뀌었으면 거부**한다(같은 계획을 끝내거나, 아무것도 하지 않거나). `done` 이 있는 후보는
+건너뛰고, `planned` 만 있고 `done` 이 없는 후보(= 변형 직후 크래시)는 파일시스템으로 판정한다:
+DELETE 는 source 부재 = 완료, `ARCHIVE_MOVE` 는 (source 없음 ∧ target 있음) = 완료 ·
+(source 있음 ∧ target 없음) = 재시도 · 둘 다 있거나 둘 다 없으면 **사람이 볼 일**로 거부한다.
 
 ---
 
@@ -116,13 +161,22 @@ schema_version  "retention_plan.v1"
 observe_root · archive_root · as_of_utc
 params        as_of_ns · dart_ttl_days · tmp_age_days · keep_generations
 rules[]       rule_id · description · count · bytes
-  candidates[] path · is_dir · action(DELETE|ARCHIVE_MOVE) · bytes · mtime_ns/_utc · reason
-               · archive_target
+  candidates[] path · is_dir · action(DELETE|ARCHIVE_MOVE) · bytes · mtime_ns/_utc · sha256
+               · reason · archive_target
   protected[]  path · bytes · reason
   blockers[]   판정 불가 사유 (비어있지 않으면 후보 집합이 의도적으로 불완전하다는 뜻)
   notes[]      후보가 아닌 관측 (R4 가 여기 산다)
 total_candidates · total_bytes
 ```
+
+`retention_plan.v1.json` 은 읽기도 된다(`retention::read_plan`, `deny_unknown_fields`) — resume 이
+저널의 `plan_sha256` 과 대조해 같은 계획만 재개하기 때문이다.
+
+### `retention_apply.journal.jsonl` / `ApplyReport`
+
+저널 줄 = 위 §1 참조. `apply`/`resume` 반환값은
+`schema_version("retention_apply.v1") · approval · journal · applied[]{rule_id, path, action,
+bytes, moved_to, already_done} · bytes(이번 실행이 비운 바이트) · resumed(이미 done 이던 수)`.
 
 ---
 
@@ -137,8 +191,9 @@ APPROVED-BY-OWNER 2026-09-21
 
 거부 대상: 파일 없음 · 빈 파일 · 두 줄 이상 · 다른 문구(`APPROVED BY OWNER`) · 날짜 없음 ·
 `YYYY-MM-DD` 아닌 날짜 · 존재하지 않는 날짜(`2026-02-30`). 거부는 `ApprovalRefused` 전용 오류이며
-파일을 하나도 건드리지 않는다. 계획이 트리와 어긋나면(경로가 이미 사라졌거나 아카이브 대상이 이미
-있으면) 부분 실행하지 않고 오류로 멈춘다 — 낡은 계획은 다시 만들어야 한다.
+파일을 하나도 건드리지 않는다. 계획이 트리와 어긋나면(경로 소실·identity 변화·아카이브 충돌)
+**preflight 단계에서 변형 0건으로** 멈춘다 — 낡은 계획은 다시 만들어야 한다. resume 은 저널을
+연 것과 **같은 승인 줄**을 요구한다.
 
 `bars --apply` 는 lake 에 **추가만** 하므로 승인 파일을 요구하지 않는다(사용자 데이터 삭제 아님).
 대신 재실행 시 generation 을 늘리지 않는다 — 아래 §4.
@@ -219,7 +274,7 @@ inventory  86,880 files / 13.77 GB   (6.1s)
 
 bars --dry-run  files_ok=1155 files_skipped=0 partitions=1774 rows=794,854 mismatches=0 (22s)
 
-retention --as-of 2026-09-21T09:00+09:00  candidates=18 / 1.086GB
+retention --as-of 2026-09-21T09:00+09:00  candidates=18 / 1.086GB (19.4s — 후보 digest 계산 포함)
   R1 3 / 0.632GB (sec_ftd 구세대 3) · protected 6 (세 sec 디렉터리 각각 최신 1 + pointer 1) · blockers 0
   R2 0            (dart 캐시 mtime 이 전부 2026-08-09 이후 — 90일 TTL 로는 해당 없음.
                    `--dart-ttl-days 30` 이면 3,502건 / 203MB)
@@ -240,7 +295,7 @@ cargo clippy -p stock-migrate --all-targets -- -D warnings
 cargo fmt -p stock-migrate --check
 ```
 
-골든 3종(30 테스트):
+골든 3종(39 테스트):
 
 - `tests/golden_inventory.rs` — 8클래스 합성 트리, 클래스·바이트·rule 분해, UNMAPPED 그룹, 빈
   클래스 0 유지, 결정론(2회 동일 + 디스크 바이트 동일), 규칙 문서 검증(중복 id·미지 클래스·잘못된
@@ -249,6 +304,15 @@ cargo fmt -p stock-migrate --check
   gap>0 DEGRADED · 5자리 SKIP, apply → VERIFIED + 재읽기 ts 대조, **재실행 generation 불변 + 파일
   추가 0**, 원본 변경 시 MISMATCH(덮어쓰기 없음), 필터 3종, 이름/내용 불일치·`as_of` 부재·JSON
   파손 SKIP, 리포트 파일명.
-- `tests/golden_retention.rs` — 세대 4개 중 후보 2, pointer 가 가리키면 최고령도 보호, 파싱 실패 =
-  디렉터리 전체 차단, TTL·tmp 경계 1ns, R4 보고 전용, 결정론, 승인 파일 6종 거부, 승인 후 apply
-  (삭제·아카이브 이동·보호 세대 생존·낡은 계획 재실행 거부), 바이너리 `--apply` 승인 없음 → exit 2.
+- `tests/golden_retention.rs`(20) — 계획: 세대 4개 중 후보 2, pointer 가 가리키면 최고령도 보호,
+  파싱 실패 = 디렉터리 전체 차단, TTL·tmp 경계 1ns, R4 보고 전용, 결정론, 승인 파일 6종 거부.
+  적대(half-apply 방지): `later_archive_collision_leaves_every_source_untouched` ·
+  `an_identical_file_already_in_the_archive_is_still_a_collision` ·
+  `later_missing_source_leaves_every_source_untouched` ·
+  `a_changed_candidate_is_refused_before_any_mutation`(size·content·mtime 3종 — content 는 길이와
+  mtime 을 유지한 채 바이트만 바꿔 digest 만이 잡는 경우) · `preflight_failure_lists_every_reason`
+  (동시 3건 전부 열거) · `a_blocked_rule_refuses_the_apply_...`.
+  저널·재개: `a_resumed_apply_skips_done_and_finishes_the_rest`(중단 후 done 2 skip, done 줄 총 4,
+  begin 1) · `a_resume_reconciles_a_candidate_that_was_announced_but_never_confirmed` ·
+  `a_resume_refuses_a_different_approval_or_an_edited_plan`. 바이너리: `--apply` 승인 없음 → exit 2,
+  dry-run 계획 작성.

@@ -26,6 +26,11 @@ arrow = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Candidate identity in the retention plan. A preflight that compares only size
+# and mtime would pass a file whose bytes changed under a preserved stamp, and
+# the apply would then delete something the plan never judged.
+sha2 = { workspace = true }
+hex = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

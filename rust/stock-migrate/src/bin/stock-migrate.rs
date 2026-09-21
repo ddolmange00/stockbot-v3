@@ -7,6 +7,7 @@
 //! stock-migrate retention --observe-root <dir> --out <dir>
 //!                         [--archive-root <dir>] [--dart-ttl-days N] [--tmp-age-days N]
 //!                         [--as-of <RFC3339>] [--apply --approval-file <file>]
+//! stock-migrate retention --resume <journal> --approval-file <file>
 //! ```
 //!
 //! Dry run is the default everywhere: without `--apply` the tools read and write
@@ -34,9 +35,12 @@ stock-migrate — data/observe JSON retirement tools (S8 E-4b)
   stock-migrate retention --observe-root <dir> --out <dir> [--archive-root <dir>]
                           [--dart-ttl-days N] [--tmp-age-days N] [--as-of <RFC3339>]
                           [--apply --approval-file <file>]
+  stock-migrate retention --resume <journal> --approval-file <file>
 
 Dry run is the default. --apply writes; `retention --apply` also needs an owner
-approval file containing exactly `APPROVED-BY-OWNER <YYYY-MM-DD>`.
+approval file containing exactly `APPROVED-BY-OWNER <YYYY-MM-DD>`, runs a
+read-only preflight over the whole plan first, and journals every candidate so
+an interrupted run can be finished with --resume.
 ";
 
 fn main() -> ExitCode {
@@ -236,8 +240,12 @@ fn run_retention(args: &Args) -> Result<ExitCode, MigrateError> {
         "as-of",
         "apply",
         "approval-file",
+        "resume",
         "dry-run",
     ])?;
+    if let Some(journal) = args.value("resume")? {
+        return resume_retention(args, Path::new(journal));
+    }
     let observe_root = args.path("observe-root")?;
     let out = args.path("out")?;
     let archive_root = match args.value("archive-root")? {
@@ -280,20 +288,52 @@ fn run_retention(args: &Args) -> Result<ExitCode, MigrateError> {
     if !apply_requested(args)? {
         return Ok(ExitCode::SUCCESS);
     }
-    let approval_path =
-        args.value("approval-file")?
-            .ok_or_else(|| MigrateError::ApprovalRefused {
-                reason: "--apply needs --approval-file <path>".to_string(),
-            })?;
-    let approval = retention::read_approval(Path::new(approval_path))?;
-    let applied = retention::apply_plan(&plan, &observe_root, &archive_root, &approval)?;
+    let approval = read_approval_arg(args)?;
+    let applied = retention::apply_plan(&retention::ApplyRequest {
+        plan: &plan,
+        plan_path: &written,
+        observe_root: &observe_root,
+        archive_root: &archive_root,
+        approval: &approval,
+        out_dir: &out,
+    })?;
+    report_applied(&applied);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Finishes an interrupted apply. The roots, the plan and its digest come from
+/// the journal, so a resume cannot be aimed at a different tree by accident.
+fn resume_retention(args: &Args, journal: &Path) -> Result<ExitCode, MigrateError> {
+    if args.switch("dry-run")? {
+        return Err(MigrateError::invalid(
+            "argument",
+            "--resume finishes an apply that already started; --dry-run contradicts it",
+        ));
+    }
+    let approval = read_approval_arg(args)?;
+    let applied = retention::resume_apply(journal, &approval)?;
+    report_applied(&applied);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn read_approval_arg(args: &Args) -> Result<retention::ApprovalToken, MigrateError> {
+    let path = args
+        .value("approval-file")?
+        .ok_or_else(|| MigrateError::ApprovalRefused {
+            reason: "applying needs --approval-file <path>".to_string(),
+        })?;
+    retention::read_approval(Path::new(path))
+}
+
+fn report_applied(applied: &retention::ApplyReport) {
     tracing::warn!(
         approval = %applied.approval,
         entries = applied.applied.len(),
+        resumed = applied.resumed,
         bytes = applied.bytes,
+        journal = %applied.journal,
         "retention plan applied"
     );
-    Ok(ExitCode::SUCCESS)
 }
 
 /// `--apply` turns the dry run off; `--dry-run` is accepted so a script can say

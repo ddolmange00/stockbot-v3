@@ -69,6 +69,37 @@ pub enum MigrateError {
         reason: String,
     },
 
+    /// The retention preflight found reasons not to execute the plan.
+    ///
+    /// Every reason is carried, not just the first: an operator who fixes one
+    /// and re-runs only to hit the next has been told the truth one line at a
+    /// time. Nothing has been mutated when this is returned.
+    #[error("preflight refused the plan ({} problem(s)):\n  {}", failures.len(), failures.join("\n  "))]
+    PreflightFailed {
+        /// Every reason, sorted.
+        failures: Vec<String>,
+    },
+
+    /// An apply journal cannot be used to resume.
+    #[error("{path}: journal unusable: {reason}")]
+    JournalInvalid {
+        /// Journal path.
+        path: String,
+        /// Why it cannot be trusted.
+        reason: String,
+    },
+
+    /// An injected stop point ended the apply after `index`.
+    ///
+    /// Only reachable through `retention::ApplyStop`, which exists so the resume
+    /// path can be tested against a real half-applied tree.
+    #[error("apply stopped after candidate {index} by an injected stop point")]
+    ApplyStopped {
+        /// Zero-based index of the last candidate that was applied and
+        /// journalled.
+        index: usize,
+    },
+
     /// The lake refused a commit or a read.
     #[error(transparent)]
     Lake(#[from] stock_lake::error::LakeError),

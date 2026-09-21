@@ -14,9 +14,10 @@ use std::path::Path;
 use common::{TempRoot, list_files, set_mtime};
 use stock_migrate::error::MigrateError;
 use stock_migrate::retention::{
-    CandidateAction, DAY_NS, REPORT_FILE, RULE_DART_TTL, RULE_ORPHAN_TMP, RULE_SEC_GENERATIONS,
-    RULE_SURFACE_DUP, RetentionParams, RetentionPlan, apply_plan, build_plan, default_archive_root,
-    read_approval, write_plan,
+    ApplyRequest, ApplyStop, ApprovalToken, CandidateAction, DAY_NS, JOURNAL_FILE, REPORT_FILE,
+    RULE_DART_TTL, RULE_ORPHAN_TMP, RULE_SEC_GENERATIONS, RULE_SURFACE_DUP, RetentionParams,
+    RetentionPlan, apply_plan, apply_plan_with, build_plan, default_archive_root, read_approval,
+    resume_apply, write_plan,
 };
 
 /// 2026-09-21T00:00:00Z, the instant every age in this suite is measured from.
@@ -273,54 +274,405 @@ fn apply_refuses_without_a_well_formed_approval() {
     assert_eq!(plan.total_candidates, 2);
 }
 
+/// A tree with all four candidate kinds, plus the plan, approval and roots an
+/// apply needs. Returned together because every apply test needs all of them.
+struct ApplyFixture {
+    root: TempRoot,
+    out: TempRoot,
+    archive: std::path::PathBuf,
+    plan: RetentionPlan,
+    plan_path: std::path::PathBuf,
+    approval: ApprovalToken,
+}
+
+impl ApplyFixture {
+    /// Two generations (R1 delete), one cache entry and one temp file
+    /// (R2/R3 archive moves) — four candidates in a fixed order.
+    fn new(tag: &str) -> ApplyFixture {
+        let root = sec_tree(tag);
+        root.write_at(
+            "dart_analysis_cache/old.json",
+            "{\"d\":1}",
+            AS_OF_NS - 400 * DAY_NS,
+        );
+        let stale_tmp = root.write("tmpstale.tmp", "half-written");
+        set_mtime(&stale_tmp, AS_OF_NS - 10 * DAY_NS);
+        let out = TempRoot::new("retention-apply-out");
+        let archive = root.join("archive");
+        let plan = build_plan(root.path(), &archive, params()).expect("plan");
+        let plan_path = write_plan(&plan, out.path()).expect("write plan");
+        let approval_path = root.write("approval.txt", "APPROVED-BY-OWNER 2026-09-21\n");
+        let approval = read_approval(&approval_path).expect("a well-formed token is accepted");
+        ApplyFixture {
+            root,
+            out,
+            archive,
+            plan,
+            plan_path,
+            approval,
+        }
+    }
+
+    fn request(&self) -> ApplyRequest<'_> {
+        ApplyRequest {
+            plan: &self.plan,
+            plan_path: &self.plan_path,
+            observe_root: self.root.path(),
+            archive_root: &self.archive,
+            approval: &self.approval,
+            out_dir: self.out.path(),
+        }
+    }
+
+    /// Every source path the plan proposes to remove or move.
+    fn sources(&self) -> Vec<std::path::PathBuf> {
+        self.plan
+            .rules
+            .iter()
+            .flat_map(|rule| rule.candidates.iter())
+            .map(|candidate| self.root.join(&candidate.path))
+            .collect()
+    }
+
+    fn all_sources_present(&self) -> bool {
+        self.sources().iter().all(|path| path.exists())
+    }
+
+    fn journal(&self) -> std::path::PathBuf {
+        self.out.join(JOURNAL_FILE)
+    }
+}
+
 #[test]
 fn apply_with_an_owner_approval_deletes_generations_and_archives_caches() {
-    let root = sec_tree("ftd_d");
-    root.write_at(
-        "dart_analysis_cache/old.json",
-        "{\"d\":1}",
-        AS_OF_NS - 400 * DAY_NS,
-    );
-    let stale_tmp = root.write("tmpstale.tmp", "half-written");
-    set_mtime(&stale_tmp, AS_OF_NS - 10 * DAY_NS);
-    let archive = root.join("archive");
-
-    let plan = build_plan(root.path(), &archive, params()).expect("plan");
+    let fixture = ApplyFixture::new("ftd_d");
     assert_eq!(
-        plan.total_candidates, 4,
+        fixture.plan.total_candidates, 4,
         "two generations, one cache, one tmp"
     );
-
-    let approval_path = root.write("approval.txt", "APPROVED-BY-OWNER 2026-09-21\n");
-    let approval = read_approval(&approval_path).expect("a well-formed token is accepted");
-    assert_eq!(approval.date.to_string(), "2026-09-21");
-
-    let applied = apply_plan(&plan, root.path(), &archive, &approval).expect("apply");
-    assert_eq!(applied.applied.len(), 4);
-    assert_eq!(applied.bytes, plan.total_bytes);
-
-    assert!(!root.join("sec_ftd/generations/ftd_a").exists());
-    assert!(!root.join("sec_ftd/generations/ftd_b").exists());
+    assert_eq!(fixture.approval.date.to_string(), "2026-09-21");
     assert!(
-        root.join("sec_ftd/generations/ftd_c/index.sqlite").exists(),
+        fixture
+            .plan
+            .rules
+            .iter()
+            .flat_map(|rule| rule.candidates.iter())
+            .all(|candidate| candidate.sha256.len() == 64),
+        "every candidate carries a content digest, directories included"
+    );
+
+    let applied = apply_plan(&fixture.request()).expect("apply");
+    assert_eq!(applied.applied.len(), 4);
+    assert_eq!(applied.resumed, 0);
+    assert_eq!(applied.bytes, fixture.plan.total_bytes);
+
+    assert!(!fixture.root.join("sec_ftd/generations/ftd_a").exists());
+    assert!(!fixture.root.join("sec_ftd/generations/ftd_b").exists());
+    assert!(
+        fixture
+            .root
+            .join("sec_ftd/generations/ftd_c/index.sqlite")
+            .exists(),
         "a protected generation survives an apply"
     );
-    assert!(!root.join("dart_analysis_cache/old.json").exists());
+    assert!(!fixture.root.join("dart_analysis_cache/old.json").exists());
     assert!(
-        archive
+        fixture
+            .archive
             .join("dart_analysis_cache")
             .join("old.json")
             .exists(),
         "an archive move is a move, not a delete: {:?}",
-        list_files(&archive)
+        list_files(&fixture.archive)
     );
-    assert!(archive.join("orphan_tmp").join("tmpstale.tmp").exists());
+    assert!(
+        fixture
+            .archive
+            .join("orphan_tmp")
+            .join("tmpstale.tmp")
+            .exists()
+    );
 
-    // The plan no longer describes the tree, so replaying it is refused rather
-    // than half-executed.
-    let err = apply_plan(&plan, root.path(), &archive, &approval)
-        .expect_err("a stale plan must not be replayed");
-    assert!(err.to_string().contains("no longer on disk"), "{err}");
+    // The journal accounts for every candidate twice plus its two bookends.
+    let journal = std::fs::read_to_string(fixture.journal()).expect("journal on disk");
+    let lines: Vec<&str> = journal.lines().collect();
+    assert_eq!(lines.len(), 2 + 4 * 2);
+    assert!(lines[0].contains("\"event\":\"begin\""));
+    assert!(lines[1].contains("\"event\":\"planned\""));
+    assert!(lines[2].contains("\"event\":\"done\""));
+    assert!(lines[lines.len() - 1].contains("\"event\":\"complete\""));
+
+    // The plan no longer describes the tree, so replaying it is refused whole.
+    let err = apply_plan(&fixture.request()).expect_err("a stale plan must not be replayed");
+    assert!(err.to_string().contains("not on disk"), "{err}");
+}
+
+#[test]
+fn later_archive_collision_leaves_every_source_untouched() {
+    let fixture = ApplyFixture::new("ftd_d");
+    // Occupy the archive destination of the *last* candidate in plan order.
+    let occupied = fixture.archive.join("orphan_tmp").join("tmpstale.tmp");
+    std::fs::create_dir_all(occupied.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&occupied, "something already here").expect("write");
+
+    let err = apply_plan(&fixture.request()).expect_err("a collision must refuse the whole plan");
+    let MigrateError::PreflightFailed { failures } = &err else {
+        panic!("expected a preflight refusal, got {err}");
+    };
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("already exists"), "{failures:?}");
+    assert!(
+        fixture.all_sources_present(),
+        "the earlier candidates must not have been deleted first"
+    );
+    assert!(
+        !fixture.journal().exists() || {
+            let text = std::fs::read_to_string(fixture.journal()).expect("journal");
+            !text.contains("\"event\":\"planned\"")
+        },
+        "no candidate may be announced when preflight refused"
+    );
+}
+
+#[test]
+fn an_identical_file_already_in_the_archive_is_still_a_collision() {
+    let fixture = ApplyFixture::new("ftd_d");
+    let occupied = fixture.archive.join("orphan_tmp").join("tmpstale.tmp");
+    std::fs::create_dir_all(occupied.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&occupied, "half-written").expect("write the same bytes");
+
+    let err = apply_plan(&fixture.request()).expect_err("identical bytes are not permission");
+    assert!(err.to_string().contains("not a shortcut"), "{err}");
+    assert!(fixture.all_sources_present());
+}
+
+#[test]
+fn later_missing_source_leaves_every_source_untouched() {
+    let fixture = ApplyFixture::new("ftd_d");
+    // Remove the last candidate's source behind the plan's back.
+    std::fs::remove_file(fixture.root.join("tmpstale.tmp")).expect("remove");
+    let remaining: Vec<std::path::PathBuf> = fixture
+        .sources()
+        .into_iter()
+        .filter(|path| path.file_name().and_then(|n| n.to_str()) != Some("tmpstale.tmp"))
+        .collect();
+
+    let err = apply_plan(&fixture.request()).expect_err("a missing source refuses the plan");
+    assert!(err.to_string().contains("not on disk"), "{err}");
+    assert!(
+        remaining.iter().all(|path| path.exists()),
+        "the three candidates that were still there must be untouched"
+    );
+}
+
+#[test]
+fn a_changed_candidate_is_refused_before_any_mutation() {
+    /// A tamper case: what it is called, and how it changes the tree behind the
+    /// plan's back.
+    type Tamper = (&'static str, fn(&ApplyFixture));
+    let cases: [Tamper; 3] = [
+        ("size", |fixture| {
+            let path = fixture.root.join("dart_analysis_cache/old.json");
+            std::fs::write(&path, "{\"d\":1,\"grew\":true}").expect("write");
+            set_mtime(&path, AS_OF_NS - 400 * DAY_NS);
+        }),
+        ("content", |fixture| {
+            let path = fixture.root.join("dart_analysis_cache/old.json");
+            // Same length, same stamp, different bytes: only the digest sees it.
+            std::fs::write(&path, "{\"d\":2}").expect("write");
+            set_mtime(&path, AS_OF_NS - 400 * DAY_NS);
+        }),
+        ("mtime", |fixture| {
+            set_mtime(
+                &fixture.root.join("dart_analysis_cache/old.json"),
+                AS_OF_NS - 399 * DAY_NS,
+            );
+        }),
+    ];
+    for (label, tamper) in cases {
+        let fixture = ApplyFixture::new("ftd_d");
+        tamper(&fixture);
+        let err = apply_plan(&fixture.request())
+            .err()
+            .unwrap_or_else(|| panic!("{label}: a changed candidate must be refused"));
+        let MigrateError::PreflightFailed { failures } = &err else {
+            panic!("{label}: expected a preflight refusal, got {err}");
+        };
+        assert!(
+            failures
+                .iter()
+                .any(|reason| reason.contains("changed since the plan was built")),
+            "{label}: {failures:?}"
+        );
+        assert!(
+            fixture.all_sources_present(),
+            "{label}: a refused apply mutates nothing"
+        );
+        assert!(
+            !fixture.journal().exists()
+                || !std::fs::read_to_string(fixture.journal())
+                    .expect("journal")
+                    .contains("\"event\":\"planned\""),
+            "{label}: no candidate may be announced"
+        );
+    }
+}
+
+#[test]
+fn preflight_failure_lists_every_reason() {
+    let fixture = ApplyFixture::new("ftd_d");
+    // Three independent problems at once.
+    std::fs::remove_file(fixture.root.join("tmpstale.tmp")).expect("remove");
+    let changed = fixture.root.join("dart_analysis_cache/old.json");
+    std::fs::write(&changed, "{\"d\":9}").expect("write");
+    set_mtime(&changed, AS_OF_NS - 400 * DAY_NS);
+    std::fs::remove_dir_all(fixture.root.join("sec_ftd/generations/ftd_a")).expect("remove");
+
+    let err = apply_plan(&fixture.request()).expect_err("three problems refuse the plan");
+    let MigrateError::PreflightFailed { failures } = &err else {
+        panic!("expected a preflight refusal, got {err}");
+    };
+    assert_eq!(failures.len(), 3, "{failures:?}");
+    let rendered = err.to_string();
+    for needle in [
+        "sec_ftd/generations/ftd_a",
+        "dart_analysis_cache/old.json",
+        "tmpstale.tmp",
+        "sha256 changed",
+    ] {
+        assert!(
+            rendered.contains(needle),
+            "{needle} missing from:\n{rendered}"
+        );
+    }
+    assert!(
+        fixture
+            .root
+            .join("sec_ftd/generations/ftd_b/index.sqlite")
+            .exists(),
+        "the one healthy candidate is still on disk"
+    );
+}
+
+#[test]
+fn a_blocked_rule_refuses_the_apply_even_though_the_plan_was_written() {
+    let root = sec_tree("ftd_d");
+    root.write("sec_ftd/broken.json", "{ not json");
+    let out = TempRoot::new("retention-blocked-out");
+    let archive = root.join("archive");
+    let plan = build_plan(root.path(), &archive, params()).expect("plan");
+    let plan_path = write_plan(&plan, out.path()).expect("write plan");
+    let approval_path = root.write("approval.txt", "APPROVED-BY-OWNER 2026-09-21");
+    let approval = read_approval(&approval_path).expect("token");
+
+    let err = apply_plan(&ApplyRequest {
+        plan: &plan,
+        plan_path: &plan_path,
+        observe_root: root.path(),
+        archive_root: &archive,
+        approval: &approval,
+        out_dir: out.path(),
+    })
+    .expect_err("a knowingly incomplete judgement is not a licence to delete");
+    assert!(err.to_string().contains("could not judge"), "{err}");
+}
+
+#[test]
+fn a_resumed_apply_skips_done_and_finishes_the_rest() {
+    let fixture = ApplyFixture::new("ftd_d");
+    let sources = fixture.sources();
+
+    // Crash after the second candidate has been applied and journalled.
+    let err = apply_plan_with(&fixture.request(), ApplyStop::AfterCandidate(1))
+        .expect_err("the stop point ends the run");
+    assert!(
+        matches!(err, MigrateError::ApplyStopped { index: 1 }),
+        "{err}"
+    );
+    assert!(!sources[0].exists() && !sources[1].exists());
+    assert!(
+        sources[2].exists() && sources[3].exists(),
+        "the rest of the plan is untouched"
+    );
+
+    let resumed = resume_apply(&fixture.journal(), &fixture.approval).expect("resume");
+    assert_eq!(resumed.applied.len(), 4, "every candidate is accounted for");
+    assert_eq!(resumed.resumed, 2, "the first two were already done");
+    assert!(
+        resumed.applied[0].already_done && resumed.applied[1].already_done,
+        "a resumed entry says so instead of claiming fresh work"
+    );
+    assert!(!resumed.applied[2].already_done && !resumed.applied[3].already_done);
+    assert!(
+        sources.iter().all(|path| !path.exists()),
+        "the plan is finished"
+    );
+    assert!(
+        fixture
+            .archive
+            .join("orphan_tmp")
+            .join("tmpstale.tmp")
+            .exists()
+    );
+
+    let journal = std::fs::read_to_string(fixture.journal()).expect("journal");
+    assert_eq!(
+        journal.matches("\"event\":\"done\"").count(),
+        4,
+        "each candidate is confirmed exactly once across both runs"
+    );
+    assert_eq!(journal.matches("\"event\":\"begin\"").count(), 1);
+}
+
+#[test]
+fn a_resume_reconciles_a_candidate_that_was_announced_but_never_confirmed() {
+    let fixture = ApplyFixture::new("ftd_d");
+    let sources = fixture.sources();
+    apply_plan_with(&fixture.request(), ApplyStop::AfterCandidate(0))
+        .expect_err("the stop point ends the run");
+
+    // Simulate the narrower crash: the mutation landed, the `done` line did not.
+    let journal = std::fs::read_to_string(fixture.journal()).expect("journal");
+    let truncated: Vec<&str> = journal
+        .lines()
+        .filter(|line| !line.contains("\"event\":\"done\""))
+        .collect();
+    std::fs::write(fixture.journal(), format!("{}\n", truncated.join("\n"))).expect("rewrite");
+    assert!(!sources[0].exists(), "the first candidate really is gone");
+
+    let resumed = resume_apply(&fixture.journal(), &fixture.approval).expect("resume");
+    assert_eq!(
+        resumed.resumed, 1,
+        "the unconfirmed candidate is settled as done"
+    );
+    assert_eq!(resumed.applied.len(), 4);
+    assert!(sources.iter().all(|path| !path.exists()));
+}
+
+#[test]
+fn a_resume_refuses_a_different_approval_or_an_edited_plan() {
+    let fixture = ApplyFixture::new("ftd_d");
+    apply_plan_with(&fixture.request(), ApplyStop::AfterCandidate(0))
+        .expect_err("the stop point ends the run");
+
+    let other_path = fixture
+        .root
+        .write("approval2.txt", "APPROVED-BY-OWNER 2026-09-22");
+    let other = read_approval(&other_path).expect("token");
+    let err =
+        resume_apply(&fixture.journal(), &other).expect_err("a different approval is refused");
+    assert!(matches!(err, MigrateError::ApprovalRefused { .. }), "{err}");
+
+    let mut text = std::fs::read_to_string(&fixture.plan_path).expect("plan");
+    text.push(' ');
+    std::fs::write(&fixture.plan_path, text).expect("edit the plan");
+    let err =
+        resume_apply(&fixture.journal(), &fixture.approval).expect_err("an edited plan is refused");
+    assert!(matches!(err, MigrateError::JournalInvalid { .. }), "{err}");
+    assert!(
+        fixture.sources()[1].exists(),
+        "a refused resume mutates nothing"
+    );
 }
 
 #[test]

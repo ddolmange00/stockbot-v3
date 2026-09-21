@@ -26,13 +26,35 @@
 //!   file whose content is exactly `APPROVED-BY-OWNER <YYYY-MM-DD>`
 //!   (`.claude/rules/workflow.md` §7). Without it the call fails with
 //!   [`MigrateError::ApprovalRefused`] and nothing is touched.
+//!
+//! # Apply is all-or-refused, then journalled
+//!
+//! A loop that deletes as it walks is a half-apply waiting to happen: candidate
+//! N turns out to be impossible and candidates 1..N-1 are already gone, with
+//! neither the plan nor the tree describing the result. So the order is fixed:
+//!
+//! ```text
+//! preflight (read-only, whole plan)  ── one failure ──▶ 0 mutations, every reason listed
+//!      │ no failures
+//!      ▼
+//! for each candidate, in plan order:
+//!      journal "planned" + fsync ──▶ mutate ──▶ journal "done" + fsync
+//!      │
+//!      ▼ interrupted?
+//! retention --resume <journal>   finishes exactly the candidates that are left
+//! ```
+//!
+//! [`preflight`] compares each candidate against **size, modification time and
+//! content digest** recorded at plan time, so a file that changed between the
+//! plan and the apply is refused instead of deleted on an outdated judgement.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
 use chrono::NaiveDate;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use stock_domain::lake::ARCHIVE_LEGACY_JSON;
 
 use crate::error::MigrateError;
@@ -42,6 +64,14 @@ use crate::{newest_mtime_ns, sorted_dir, tree_bytes, utc_string, walk_files};
 pub const REPORT_SCHEMA: &str = "retention_plan.v1";
 /// File name [`write_plan`] writes.
 pub const REPORT_FILE: &str = "retention_plan.v1.json";
+/// Contract name of the apply record.
+pub const APPLY_SCHEMA: &str = "retention_apply.v1";
+/// Contract name of the journal's opening record.
+pub const JOURNAL_SCHEMA: &str = "retention_apply_journal.v1";
+/// File name of the apply journal, inside the `--out` directory.
+pub const JOURNAL_FILE: &str = "retention_apply.journal.jsonl";
+/// Archive subdirectory orphaned temp files move into.
+pub const ORPHAN_TMP_ARCHIVE_DIR: &str = "orphan_tmp";
 
 /// Rule id: SEC bulk-index generations, keep newest 1 + previous 1.
 pub const RULE_SEC_GENERATIONS: &str = "R1_SEC_GENERATION_KEEP_2";
@@ -51,6 +81,14 @@ pub const RULE_DART_TTL: &str = "R2_DART_CACHE_TTL";
 pub const RULE_ORPHAN_TMP: &str = "R3_ORPHAN_TMP";
 /// Rule id: duplicate surface snapshot (report only).
 pub const RULE_SURFACE_DUP: &str = "R4_SURFACE_SNAPSHOT_DUPLICATE";
+/// Every rule id this build can execute. A plan naming anything else is refused
+/// by [`preflight`] rather than partially understood.
+pub const KNOWN_RULES: [&str; 4] = [
+    RULE_SEC_GENERATIONS,
+    RULE_DART_TTL,
+    RULE_ORPHAN_TMP,
+    RULE_SURFACE_DUP,
+];
 
 /// Directory prefix of the SEC bulk caches.
 pub const SEC_PREFIX: &str = "sec_";
@@ -79,7 +117,7 @@ pub const APPROVAL_PREFIX: &str = "APPROVED-BY-OWNER";
 pub const DAY_NS: i64 = 86_400 * 1_000_000_000;
 
 /// What the plan proposes for one candidate.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CandidateAction {
     /// Remove it. Reserved for regenerable bulk-index generations.
     #[serde(rename = "DELETE")]
@@ -91,7 +129,8 @@ pub enum CandidateAction {
 }
 
 /// One proposed removal or move.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Candidate {
     /// Path relative to the observe root, `/` separated.
     pub path: String,
@@ -105,6 +144,14 @@ pub struct Candidate {
     pub mtime_ns: i64,
     /// RFC 3339 rendering of [`Candidate::mtime_ns`].
     pub mtime_utc: String,
+    /// Content digest at plan time — [`crate::file_identity`] for a file,
+    /// [`crate::tree_identity`] for a directory.
+    ///
+    /// The third element of the identity, and the one that cannot be forged by
+    /// an editor that preserves size and timestamp. [`preflight`] recomputes it
+    /// and refuses the whole apply on any difference: what gets deleted must be
+    /// exactly what was judged.
+    pub sha256: String,
     /// Why it qualifies.
     pub reason: String,
     /// Destination for [`CandidateAction::ArchiveMove`], relative to the archive
@@ -113,7 +160,8 @@ pub struct Candidate {
 }
 
 /// One path the plan deliberately keeps, and why.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Protected {
     /// Path relative to the observe root.
     pub path: String,
@@ -124,10 +172,11 @@ pub struct Protected {
 }
 
 /// One rule's section of the plan.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleSection {
-    /// Stable rule id.
-    pub rule_id: &'static str,
+    /// Stable rule id; one of [`KNOWN_RULES`].
+    pub rule_id: String,
     /// What the rule does, in one line.
     pub description: String,
     /// Candidates, sorted by path.
@@ -147,7 +196,8 @@ pub struct RuleSection {
 }
 
 /// Knobs of the plan, echoed into the document so a plan explains itself.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionParams {
     /// Instant the ages are measured against. An argument, never a clock read
     /// inside a rule: the same tree and the same `as_of` must give the same
@@ -174,10 +224,11 @@ impl RetentionParams {
 }
 
 /// The plan document.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetentionPlan {
     /// Contract name, [`REPORT_SCHEMA`].
-    pub schema_version: &'static str,
+    pub schema_version: String,
     /// Root that was scanned.
     pub observe_root: String,
     /// Where [`CandidateAction::ArchiveMove`] would move files.
@@ -227,7 +278,7 @@ pub fn build_plan(
     let total_candidates = rules.iter().map(|rule| rule.count).sum();
     let total_bytes = rules.iter().map(|rule| rule.bytes).sum();
     Ok(RetentionPlan {
-        schema_version: REPORT_SCHEMA,
+        schema_version: REPORT_SCHEMA.to_string(),
         observe_root: observe_root.display().to_string(),
         archive_root: archive_root.display().to_string(),
         params,
@@ -240,7 +291,7 @@ pub fn build_plan(
 
 fn section(rule_id: &'static str, description: &str) -> RuleSection {
     RuleSection {
-        rule_id,
+        rule_id: rule_id.to_string(),
         description: description.to_string(),
         candidates: Vec::new(),
         protected: Vec::new(),
@@ -336,13 +387,19 @@ fn sec_generations(
                 });
                 continue;
             }
+            // The digest is computed for candidates only: a protected
+            // generation is never compared against anything, and hashing five
+            // gigabytes to say "kept" would be work nobody reads.
+            let (bytes, mtime_ns, sha256) =
+                crate::tree_identity(&generations_dir.join(&generation.name))?;
             rule.candidates.push(Candidate {
                 path: generation.rel_path.clone(),
                 is_dir: true,
                 action: CandidateAction::Delete,
-                bytes: generation.bytes,
-                mtime_ns: generation.mtime_ns,
-                mtime_utc: utc_string(generation.mtime_ns),
+                bytes,
+                mtime_ns,
+                mtime_utc: utc_string(mtime_ns),
+                sha256,
                 reason: format!(
                     "rank {rank} by modification time, outside the newest {}; regenerable from \
                      the source payload",
@@ -426,14 +483,17 @@ fn dart_cache(observe_root: &Path, params: RetentionParams) -> Result<RuleSectio
         if file.mtime_ns >= cutoff {
             continue;
         }
+        let (bytes, mtime_ns, sha256) =
+            crate::file_identity(&root.join(file.rel_path.replace('/', MAIN_SEPARATOR_STR)))?;
         rule.candidates.push(Candidate {
             archive_target: Some(rel.clone()),
             path: rel,
             is_dir: false,
             action: CandidateAction::ArchiveMove,
-            bytes: file.bytes,
-            mtime_ns: file.mtime_ns,
-            mtime_utc: utc_string(file.mtime_ns),
+            bytes,
+            mtime_ns,
+            mtime_utc: utc_string(mtime_ns),
+            sha256,
             reason: format!(
                 "last modified {}, older than the {}-day TTL",
                 utc_string(file.mtime_ns),
@@ -467,18 +527,19 @@ fn orphan_tmp(observe_root: &Path, params: RetentionParams) -> Result<RuleSectio
         if meta.is_dir() {
             continue;
         }
-        let mtime_ns = crate::mtime_ns(&path, &meta)?;
-        if mtime_ns >= cutoff {
+        if crate::mtime_ns(&path, &meta)? >= cutoff {
             continue;
         }
+        let (bytes, mtime_ns, sha256) = crate::file_identity(&path)?;
         rule.candidates.push(Candidate {
-            archive_target: Some(format!("orphan_tmp/{name}")),
+            archive_target: Some(format!("{ORPHAN_TMP_ARCHIVE_DIR}/{name}")),
             path: name,
             is_dir: false,
             action: CandidateAction::ArchiveMove,
-            bytes: meta.len(),
+            bytes,
             mtime_ns,
             mtime_utc: utc_string(mtime_ns),
+            sha256,
             reason: format!(
                 "last modified {}, older than {} day(s)",
                 utc_string(mtime_ns),
@@ -591,100 +652,678 @@ pub struct AppliedEntry {
     pub bytes: u64,
     /// Where it went, for a move.
     pub moved_to: Option<String>,
+    /// True when the journal showed the work had already landed, so this run
+    /// only reconciled the record.
+    pub already_done: bool,
 }
 
 /// Result of executing a plan.
 #[derive(Clone, Debug, Serialize)]
 pub struct ApplyReport {
-    /// Contract name.
+    /// Contract name, [`APPLY_SCHEMA`].
     pub schema_version: &'static str,
     /// The approval line that authorised the run.
     pub approval: String,
-    /// Everything that was done, in plan order.
+    /// Journal this run appended to.
+    pub journal: String,
+    /// Everything the plan asked for, in plan order.
     pub applied: Vec<AppliedEntry>,
-    /// Bytes removed from the observe tree.
+    /// Bytes removed from the observe tree by **this** run.
     pub bytes: u64,
+    /// Entries this run found already done and skipped.
+    pub resumed: u64,
+}
+
+/// One reason the plan may not be executed. Every reason is collected before
+/// anything is touched; the apply never starts with one outstanding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PreflightFailure {
+    /// Rule the candidate belongs to, or `plan` for a document-level problem.
+    pub rule_id: String,
+    /// Candidate path, or the offending field.
+    pub path: String,
+    /// What is wrong.
+    pub reason: String,
+}
+
+impl std::fmt::Display for PreflightFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}: {}", self.rule_id, self.path, self.reason)
+    }
+}
+
+/// Where an apply is asked to stop, simulating a crash at that exact point.
+///
+/// Public on purpose, like `stock_lake::commit::FailPoint`: the resume path is
+/// only trustworthy if a test can produce the half-applied state it exists for,
+/// and an operator reproducing an incident needs the same lever.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ApplyStop {
+    /// Run the plan to completion.
+    #[default]
+    None,
+    /// Stop once this many candidates have been applied **and journalled**.
+    AfterCandidate(usize),
+}
+
+/// Everything one apply needs.
+#[derive(Clone, Copy, Debug)]
+pub struct ApplyRequest<'a> {
+    /// The plan to execute.
+    pub plan: &'a RetentionPlan,
+    /// Where the plan document lives; its digest goes into the journal so a
+    /// resume cannot be pointed at a different plan.
+    pub plan_path: &'a Path,
+    /// Observe root the plan was built against.
+    pub observe_root: &'a Path,
+    /// Archive root the plan was built against.
+    pub archive_root: &'a Path,
+    /// Validated owner approval.
+    pub approval: &'a ApprovalToken,
+    /// Directory the journal is written into.
+    pub out_dir: &'a Path,
+}
+
+/// Read-only check of the **whole** plan against the tree as it is now.
+///
+/// This is the fix for the half-apply hazard: a loop that deletes as it goes
+/// leaves candidates 1..N-1 gone when candidate N turns out to be impossible,
+/// and at that point neither the plan nor the tree describes what happened.
+/// Every reason is collected, nothing short-circuits, and an empty result is the
+/// only thing that lets a mutation start.
+///
+/// Checked here:
+///
+/// * the plan's schema and every `rule_id` is one this build knows;
+/// * no rule carries a blocker (a knowingly incomplete judgement is not a
+///   licence to delete the part it did judge);
+/// * the plan's roots are the roots it is being applied to;
+/// * every source exists, is still a file/directory as recorded, and still has
+///   the recorded size, modification time **and digest**;
+/// * every archive move names a target, no two candidates name the same target,
+///   and no target already exists — an identical file already in the archive is
+///   a collision, not a shortcut.
+///
+/// `done` names candidates a journal already recorded as applied; their sources
+/// are legitimately gone and are not checked.
+pub fn preflight(
+    request: &ApplyRequest<'_>,
+    done: &BTreeSet<String>,
+) -> Result<Vec<PreflightFailure>, MigrateError> {
+    let mut failures = Vec::new();
+    let plan = request.plan;
+    if plan.schema_version != REPORT_SCHEMA {
+        failures.push(PreflightFailure {
+            rule_id: "plan".to_string(),
+            path: "schema_version".to_string(),
+            reason: format!("{:?} is not {REPORT_SCHEMA}", plan.schema_version),
+        });
+    }
+    for (field, planned, actual) in [
+        ("observe_root", &plan.observe_root, request.observe_root),
+        ("archive_root", &plan.archive_root, request.archive_root),
+    ] {
+        if planned != &actual.display().to_string() {
+            failures.push(PreflightFailure {
+                rule_id: "plan".to_string(),
+                path: field.to_string(),
+                reason: format!(
+                    "the plan was built for {planned:?} but is being applied to {:?}",
+                    actual.display()
+                ),
+            });
+        }
+    }
+
+    let mut targets: BTreeMap<String, String> = BTreeMap::new();
+    for rule in &plan.rules {
+        if !KNOWN_RULES.contains(&rule.rule_id.as_str()) {
+            failures.push(PreflightFailure {
+                rule_id: rule.rule_id.clone(),
+                path: "rule_id".to_string(),
+                reason: format!("unknown rule; this build knows {}", KNOWN_RULES.join(", ")),
+            });
+        }
+        for blocker in &rule.blockers {
+            failures.push(PreflightFailure {
+                rule_id: rule.rule_id.clone(),
+                path: "blockers".to_string(),
+                reason: format!("the rule could not judge part of the tree: {blocker}"),
+            });
+        }
+        for candidate in &rule.candidates {
+            if done.contains(&candidate.path) {
+                continue;
+            }
+            check_source(request, rule, candidate, &mut failures)?;
+            check_target(request, rule, candidate, &mut targets, &mut failures);
+        }
+    }
+    failures
+        .sort_by(|a, b| (&a.rule_id, &a.path, &a.reason).cmp(&(&b.rule_id, &b.path, &b.reason)));
+    Ok(failures)
+}
+
+fn check_source(
+    request: &ApplyRequest<'_>,
+    rule: &RuleSection,
+    candidate: &Candidate,
+    failures: &mut Vec<PreflightFailure>,
+) -> Result<(), MigrateError> {
+    let source = source_path(request.observe_root, candidate);
+    let refuse = |reason: String, failures: &mut Vec<PreflightFailure>| {
+        failures.push(PreflightFailure {
+            rule_id: rule.rule_id.clone(),
+            path: candidate.path.clone(),
+            reason,
+        });
+    };
+    let Ok(meta) = fs::symlink_metadata(&source) else {
+        refuse(
+            format!("{} is in the plan but not on disk", source.display()),
+            failures,
+        );
+        return Ok(());
+    };
+    if meta.is_dir() != candidate.is_dir {
+        refuse(
+            format!(
+                "the plan recorded is_dir={} but {} is a {}",
+                candidate.is_dir,
+                source.display(),
+                if meta.is_dir() { "directory" } else { "file" }
+            ),
+            failures,
+        );
+        return Ok(());
+    }
+    let (bytes, mtime_ns, sha256) = if candidate.is_dir {
+        crate::tree_identity(&source)?
+    } else {
+        crate::file_identity(&source)?
+    };
+    for (field, planned, actual) in [
+        ("bytes", candidate.bytes.to_string(), bytes.to_string()),
+        (
+            "mtime_ns",
+            candidate.mtime_ns.to_string(),
+            mtime_ns.to_string(),
+        ),
+        ("sha256", candidate.sha256.clone(), sha256),
+    ] {
+        if planned != actual {
+            refuse(
+                format!(
+                    "{field} changed since the plan was built: planned {planned}, found {actual}"
+                ),
+                failures,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn check_target(
+    request: &ApplyRequest<'_>,
+    rule: &RuleSection,
+    candidate: &Candidate,
+    targets: &mut BTreeMap<String, String>,
+    failures: &mut Vec<PreflightFailure>,
+) {
+    if candidate.action != CandidateAction::ArchiveMove {
+        return;
+    }
+    let mut refuse = |reason: String| {
+        failures.push(PreflightFailure {
+            rule_id: rule.rule_id.clone(),
+            path: candidate.path.clone(),
+            reason,
+        });
+    };
+    let Some(relative) = candidate.archive_target.as_deref() else {
+        refuse("an archive move with no archive_target".to_string());
+        return;
+    };
+    if let Some(first) = targets.insert(relative.to_string(), candidate.path.clone()) {
+        refuse(format!(
+            "archive target {relative} is also claimed by {first}"
+        ));
+        return;
+    }
+    let target = target_path(request.archive_root, relative);
+    if target.exists() {
+        refuse(format!(
+            "archive target {} already exists; an occupied destination is a collision, \
+             not a shortcut",
+            target.display()
+        ));
+    }
+}
+
+fn source_path(observe_root: &Path, candidate: &Candidate) -> PathBuf {
+    observe_root.join(candidate.path.replace('/', MAIN_SEPARATOR_STR))
+}
+
+fn target_path(archive_root: &Path, relative: &str) -> PathBuf {
+    archive_root.join(relative.replace('/', MAIN_SEPARATOR_STR))
 }
 
 /// Executes a plan. **Requires** a token from [`read_approval`].
 ///
-/// A move is a rename; a rename that fails (a different volume, for instance) is
-/// an error, not a silent copy — the operator has to know the archive is not
-/// where the plan said it would be. Candidates whose path has since disappeared
-/// are also an error: the plan no longer describes the tree, and a stale plan
-/// must not be executed piecemeal.
-pub fn apply_plan(
-    plan: &RetentionPlan,
-    observe_root: &Path,
-    archive_root: &Path,
+/// Order: [`preflight`] the whole plan, then mutate in plan order, journalling
+/// `planned` before and `done` after each candidate with an `fsync` on both, so
+/// an interrupted run can be finished by [`resume_apply`] instead of being
+/// guessed at.
+pub fn apply_plan(request: &ApplyRequest<'_>) -> Result<ApplyReport, MigrateError> {
+    apply_plan_with(request, ApplyStop::None)
+}
+
+/// [`apply_plan`] with a crash injected after `stop`'s candidate.
+pub fn apply_plan_with(
+    request: &ApplyRequest<'_>,
+    stop: ApplyStop,
+) -> Result<ApplyReport, MigrateError> {
+    let plan_bytes =
+        fs::read(request.plan_path).map_err(|err| MigrateError::io(request.plan_path, err))?;
+    let mut journal = Journal::begin(request, &crate::bytes_sha256(&plan_bytes))?;
+    run_apply(request, &mut journal, &BTreeSet::new(), stop)
+}
+
+/// Finishes an interrupted apply from its journal.
+///
+/// The journal names the plan and its digest, so the resume executes **the same
+/// plan** or nothing. Candidates already recorded `done` are skipped; a
+/// candidate recorded `planned` without a `done` is the genuinely unknown case
+/// and is reconciled from the filesystem — the work either landed (source gone,
+/// archive target present) or it did not (source still there, target absent).
+/// Anything else, such as both the source and its archive copy existing, is
+/// refused for a human to look at.
+pub fn resume_apply(
+    journal_path: &Path,
     approval: &ApprovalToken,
 ) -> Result<ApplyReport, MigrateError> {
-    let mut applied = Vec::new();
-    let mut bytes = 0_u64;
+    resume_apply_with(journal_path, approval, ApplyStop::None)
+}
+
+/// [`resume_apply`] with a crash injected after `stop`'s candidate.
+pub fn resume_apply_with(
+    journal_path: &Path,
+    approval: &ApprovalToken,
+    stop: ApplyStop,
+) -> Result<ApplyReport, MigrateError> {
+    let invalid = |reason: String| MigrateError::JournalInvalid {
+        path: journal_path.display().to_string(),
+        reason,
+    };
+    let text =
+        fs::read_to_string(journal_path).map_err(|err| MigrateError::io(journal_path, err))?;
+    let mut events = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let event: JournalEvent = serde_json::from_str(line)
+            .map_err(|err| invalid(format!("line {}: {err}", index + 1)))?;
+        events.push(event);
+    }
+    let Some(JournalEvent::Begin(begin)) = events.first().cloned() else {
+        return Err(invalid("the first line is not a `begin` event".to_string()));
+    };
+    if begin.approval != approval.line {
+        return Err(MigrateError::ApprovalRefused {
+            reason: format!(
+                "{}: the journal was opened with {:?}; a resume must carry the same approval",
+                journal_path.display(),
+                begin.approval
+            ),
+        });
+    }
+
+    let plan_path = PathBuf::from(&begin.plan_path);
+    let plan_bytes = fs::read(&plan_path).map_err(|err| MigrateError::io(&plan_path, err))?;
+    let digest = crate::bytes_sha256(&plan_bytes);
+    if digest != begin.plan_sha256 {
+        return Err(invalid(format!(
+            "{} has changed since the journal was opened (sha256 {} != {})",
+            plan_path.display(),
+            digest,
+            begin.plan_sha256
+        )));
+    }
+    let plan: RetentionPlan =
+        serde_json::from_slice(&plan_bytes).map_err(|err| MigrateError::json(&plan_path, err))?;
+
+    let observe_root = PathBuf::from(&begin.observe_root);
+    let archive_root = PathBuf::from(&begin.archive_root);
+    let request = ApplyRequest {
+        plan: &plan,
+        plan_path: &plan_path,
+        observe_root: &observe_root,
+        archive_root: &archive_root,
+        approval,
+        out_dir: journal_path
+            .parent()
+            .ok_or_else(|| invalid("the journal has no parent directory".to_string()))?,
+    };
+
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    let mut started: BTreeSet<String> = BTreeSet::new();
+    for event in &events {
+        match event {
+            JournalEvent::Planned(entry) => {
+                started.insert(entry.path.clone());
+            }
+            JournalEvent::Done(entry) => {
+                done.insert(entry.path.clone());
+            }
+            JournalEvent::Begin(_) | JournalEvent::Complete(_) => {}
+        }
+    }
+    // A candidate that was announced but never confirmed is the only genuinely
+    // unknown state; settle it from the filesystem before anything is checked.
     for rule in &plan.rules {
         for candidate in &rule.candidates {
-            let source =
-                observe_root.join(candidate.path.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if !source.exists() {
-                return Err(MigrateError::invalid(
-                    "plan",
-                    format!(
-                        "{} is in the plan but no longer on disk; rebuild the plan",
-                        source.display()
-                    ),
-                ));
+            if !started.contains(&candidate.path) || done.contains(&candidate.path) {
+                continue;
             }
-            let moved_to = match candidate.action {
-                CandidateAction::Delete => {
-                    if candidate.is_dir {
-                        fs::remove_dir_all(&source)
-                            .map_err(|err| MigrateError::io(&source, err))?;
-                    } else {
-                        fs::remove_file(&source).map_err(|err| MigrateError::io(&source, err))?;
-                    }
-                    None
-                }
-                CandidateAction::ArchiveMove => {
-                    let relative = candidate.archive_target.as_deref().ok_or_else(|| {
-                        MigrateError::invalid(
-                            "plan",
-                            format!("{} is an archive move with no target", candidate.path),
-                        )
-                    })?;
-                    let target =
-                        archive_root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
-                    if let Some(parent) = target.parent() {
-                        fs::create_dir_all(parent).map_err(|err| MigrateError::io(parent, err))?;
-                    }
-                    if target.exists() {
-                        return Err(MigrateError::invalid(
-                            "plan",
-                            format!("{} already exists in the archive", target.display()),
-                        ));
-                    }
-                    fs::rename(&source, &target).map_err(|err| MigrateError::io(&target, err))?;
-                    Some(relative.to_string())
-                }
+            if landed(&request, candidate)? {
+                done.insert(candidate.path.clone());
+            }
+        }
+    }
+
+    let mut journal = Journal::append(journal_path)?;
+    run_apply(&request, &mut journal, &done, stop)
+}
+
+/// Did an announced-but-unconfirmed candidate's mutation actually happen?
+fn landed(request: &ApplyRequest<'_>, candidate: &Candidate) -> Result<bool, MigrateError> {
+    let source = source_path(request.observe_root, candidate);
+    match candidate.action {
+        CandidateAction::Delete => Ok(!source.exists()),
+        CandidateAction::ArchiveMove => {
+            let Some(relative) = candidate.archive_target.as_deref() else {
+                return Ok(false);
             };
+            let target = target_path(request.archive_root, relative);
+            match (source.exists(), target.exists()) {
+                (false, true) => Ok(true),
+                (true, false) => Ok(false),
+                (true, true) => Err(MigrateError::invalid(
+                    "journal",
+                    format!(
+                        "{} and its archive copy {} both exist; the interrupted move cannot be \
+                         judged automatically",
+                        source.display(),
+                        target.display()
+                    ),
+                )),
+                (false, false) => Err(MigrateError::invalid(
+                    "journal",
+                    format!(
+                        "neither {} nor its archive copy {} exists; the file is unaccounted for",
+                        source.display(),
+                        target.display()
+                    ),
+                )),
+            }
+        }
+    }
+}
+
+fn run_apply(
+    request: &ApplyRequest<'_>,
+    journal: &mut Journal,
+    done: &BTreeSet<String>,
+    stop: ApplyStop,
+) -> Result<ApplyReport, MigrateError> {
+    let failures = preflight(request, done)?;
+    if !failures.is_empty() {
+        return Err(MigrateError::PreflightFailed {
+            failures: failures.iter().map(ToString::to_string).collect(),
+        });
+    }
+
+    let mut applied = Vec::new();
+    let mut bytes = 0_u64;
+    let mut resumed = 0_u64;
+    let mut index = 0_usize;
+    for rule in &request.plan.rules {
+        for candidate in &rule.candidates {
+            if done.contains(&candidate.path) {
+                resumed += 1;
+                applied.push(AppliedEntry {
+                    rule_id: rule.rule_id.clone(),
+                    path: candidate.path.clone(),
+                    action: candidate.action,
+                    bytes: candidate.bytes,
+                    moved_to: candidate.archive_target.clone(),
+                    already_done: true,
+                });
+                continue;
+            }
+            journal.planned(&rule.rule_id, candidate)?;
+            let moved_to = mutate(request, candidate)?;
+            journal.done(&rule.rule_id, candidate, moved_to.as_deref())?;
             bytes += candidate.bytes;
             applied.push(AppliedEntry {
-                rule_id: rule.rule_id.to_string(),
+                rule_id: rule.rule_id.clone(),
                 path: candidate.path.clone(),
                 action: candidate.action,
                 bytes: candidate.bytes,
                 moved_to,
+                already_done: false,
             });
+            index += 1;
+            if stop == ApplyStop::AfterCandidate(index - 1) {
+                return Err(MigrateError::ApplyStopped { index: index - 1 });
+            }
         }
     }
+    journal.complete(applied.len() as u64, bytes)?;
     Ok(ApplyReport {
-        schema_version: "retention_apply.v1",
-        approval: approval.line.clone(),
+        schema_version: APPLY_SCHEMA,
+        approval: request.approval.line.clone(),
+        journal: journal.path.display().to_string(),
         applied,
         bytes,
+        resumed,
     })
+}
+
+/// The one place this crate removes or moves anything.
+fn mutate(
+    request: &ApplyRequest<'_>,
+    candidate: &Candidate,
+) -> Result<Option<String>, MigrateError> {
+    let source = source_path(request.observe_root, candidate);
+    match candidate.action {
+        CandidateAction::Delete => {
+            if candidate.is_dir {
+                fs::remove_dir_all(&source).map_err(|err| MigrateError::io(&source, err))?;
+            } else {
+                fs::remove_file(&source).map_err(|err| MigrateError::io(&source, err))?;
+            }
+            Ok(None)
+        }
+        CandidateAction::ArchiveMove => {
+            // Preflight proved the target is named and free; anything else here
+            // is a race, and a rename that fails is reported, never replaced by
+            // a silent copy.
+            let relative = candidate.archive_target.as_deref().ok_or_else(|| {
+                MigrateError::invalid(
+                    "plan",
+                    format!("{} is an archive move with no target", candidate.path),
+                )
+            })?;
+            let target = target_path(request.archive_root, relative);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|err| MigrateError::io(parent, err))?;
+            }
+            fs::rename(&source, &target).map_err(|err| MigrateError::io(&target, err))?;
+            Ok(Some(relative.to_string()))
+        }
+    }
+}
+
+// ── journal ─────────────────────────────────────────────────────────────────
+
+/// Opening record of an apply journal.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalBegin {
+    /// Contract name, [`JOURNAL_SCHEMA`].
+    pub schema_version: String,
+    /// Approval line that authorised the run; a resume must match it.
+    pub approval: String,
+    /// Observe root of the run.
+    pub observe_root: String,
+    /// Archive root of the run.
+    pub archive_root: String,
+    /// Plan document this journal executes.
+    pub plan_path: String,
+    /// Digest of the plan document's bytes.
+    pub plan_sha256: String,
+    /// Candidates the plan carries.
+    pub candidates: u64,
+}
+
+/// One candidate's record in the journal.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalEntry {
+    /// Rule that proposed it.
+    pub rule_id: String,
+    /// Candidate path, relative to the observe root.
+    pub path: String,
+    /// Action.
+    pub action: CandidateAction,
+    /// Bytes.
+    pub bytes: u64,
+    /// Identity the plan recorded, repeated so the journal is self-contained.
+    pub sha256: String,
+    /// Archive destination, for a move that completed.
+    #[serde(default)]
+    pub moved_to: Option<String>,
+}
+
+/// Closing record.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalComplete {
+    /// Candidates accounted for.
+    pub applied: u64,
+    /// Bytes freed by the run that wrote this line.
+    pub bytes: u64,
+}
+
+/// One line of the journal.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum JournalEvent {
+    /// Opening record.
+    Begin(JournalBegin),
+    /// About to mutate this candidate.
+    Planned(JournalEntry),
+    /// The mutation returned.
+    Done(JournalEntry),
+    /// Every candidate is accounted for.
+    Complete(JournalComplete),
+}
+
+/// Append-only apply journal, fsynced line by line.
+struct Journal {
+    path: PathBuf,
+    file: fs::File,
+}
+
+impl Journal {
+    fn begin(request: &ApplyRequest<'_>, plan_sha256: &str) -> Result<Journal, MigrateError> {
+        fs::create_dir_all(request.out_dir)
+            .map_err(|err| MigrateError::io(request.out_dir, err))?;
+        let path = request.out_dir.join(JOURNAL_FILE);
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|err| MigrateError::io(&path, err))?;
+        let mut journal = Journal { path, file };
+        journal.write(&JournalEvent::Begin(JournalBegin {
+            schema_version: JOURNAL_SCHEMA.to_string(),
+            approval: request.approval.line.clone(),
+            observe_root: request.observe_root.display().to_string(),
+            archive_root: request.archive_root.display().to_string(),
+            plan_path: request.plan_path.display().to_string(),
+            plan_sha256: plan_sha256.to_string(),
+            candidates: request.plan.total_candidates,
+        }))?;
+        Ok(journal)
+    }
+
+    fn append(path: &Path) -> Result<Journal, MigrateError> {
+        let file = fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .map_err(|err| MigrateError::io(path, err))?;
+        Ok(Journal {
+            path: path.to_path_buf(),
+            file,
+        })
+    }
+
+    fn planned(&mut self, rule_id: &str, candidate: &Candidate) -> Result<(), MigrateError> {
+        self.write(&JournalEvent::Planned(entry(rule_id, candidate, None)))
+    }
+
+    fn done(
+        &mut self,
+        rule_id: &str,
+        candidate: &Candidate,
+        moved_to: Option<&str>,
+    ) -> Result<(), MigrateError> {
+        self.write(&JournalEvent::Done(entry(rule_id, candidate, moved_to)))
+    }
+
+    fn complete(&mut self, applied: u64, bytes: u64) -> Result<(), MigrateError> {
+        self.write(&JournalEvent::Complete(JournalComplete { applied, bytes }))
+    }
+
+    /// One line, flushed and fsynced before the caller continues. Without the
+    /// `sync_all` the journal could be the thing that is missing after the crash
+    /// it exists to survive.
+    fn write(&mut self, event: &JournalEvent) -> Result<(), MigrateError> {
+        let mut line = serde_json::to_vec(event).map_err(|err| MigrateError::Json {
+            path: self.path.display().to_string(),
+            detail: err.to_string(),
+        })?;
+        line.push(b'\n');
+        self.file
+            .write_all(&line)
+            .map_err(|err| MigrateError::io(&self.path, err))?;
+        self.file
+            .sync_all()
+            .map_err(|err| MigrateError::io(&self.path, err))
+    }
+}
+
+fn entry(rule_id: &str, candidate: &Candidate, moved_to: Option<&str>) -> JournalEntry {
+    JournalEntry {
+        rule_id: rule_id.to_string(),
+        path: candidate.path.clone(),
+        action: candidate.action,
+        bytes: candidate.bytes,
+        sha256: candidate.sha256.clone(),
+        moved_to: moved_to.map(ToString::to_string),
+    }
 }
 
 /// Writes the plan into `out_dir` as [`REPORT_FILE`].
 pub fn write_plan(plan: &RetentionPlan, out_dir: &Path) -> Result<PathBuf, MigrateError> {
     crate::write_report(out_dir, REPORT_FILE, plan)
+}
+
+/// Loads a plan document written by [`write_plan`].
+pub fn read_plan(path: &Path) -> Result<RetentionPlan, MigrateError> {
+    let bytes = fs::read(path).map_err(|err| MigrateError::io(path, err))?;
+    serde_json::from_slice(&bytes).map_err(|err| MigrateError::json(path, err))
 }
