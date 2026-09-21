@@ -105,9 +105,17 @@ preflight 가 검사하는 것(하나도 short-circuit 하지 않고 전부 모�
 - 계획 `schema_version` · 모든 `rule_id` 가 이 빌드가 아는 4종인가
 - 어떤 rule 에도 `blockers` 가 없는가 (판정 불완전 = 판정된 부분을 지울 허가가 아니다)
 - 계획의 `observe_root`·`archive_root` 가 지금 적용 대상과 같은가
+- **`--out` 의 plan 문서가 지금 실행 중인 계획과 바이트 동일한가** — 저널 digest 가 메모리 위
+  계획이 아니라 파일에서만 계산되면, 계획 A 를 실행하면서 저널엔 B 의 digest 가 남고 resume 이 B 를
+  마저 끝낸다. 그래서 in-memory 계획을 `write_plan` 과 같은 canonical 바이트로 직렬화해 대조한다.
 - 모든 source 가 존재하고, 파일/디렉터리 구분과 `bytes`·`mtime_ns`·`sha256` 이 계획과 일치하는가
 - 모든 archive 대상이 비어 있는가 (**바이트가 같아도 충돌** — 점유된 목적지는 지름길이 아니다),
-  두 후보가 같은 대상을 주장하지 않는가, `ARCHIVE_MOVE` 에 target 이 있는가
+  두 후보가 같은 대상을 주장하지 않는가, `ARCHIVE_MOVE` 에 target 이 있는가,
+  **대상 경로의 조상 중 일반 파일이 없는가**(`create_dir_all` 이 apply 도중에 실패하면 그 앞
+  후보들은 이미 변형된 뒤다)
+
+**preflight 통과 전에는 파일시스템을 전혀 건드리지 않는다** — `--out` 디렉터리도, 저널도 만들지
+않는다. 거부된 apply 뒤의 트리는 실행 전과 바이트 단위로 같다.
 
 저널 `<out>/retention_apply.journal.jsonl`(jsonl, 줄마다 fsync):
 
@@ -118,11 +126,23 @@ preflight 가 검사하는 것(하나도 short-circuit 하지 않고 전부 모�
 {"event":"complete","applied":N,"bytes":B}
 ```
 
+저널은 **apply 당 하나**다. 이미 저널이 있으면 새 apply 는 `create_new` 로 거부한다(끝내려면
+`--resume`, 새로 하려면 옮겨라) — `begin` 이 두 개 쌓이는 경로를 원천에서 막는다.
+
+저널을 읽을 때 거부하는 두 가지:
+
+- **torn tail** — 이 도구가 쓰는 모든 레코드는 `\n` 으로 끝나고 fsync 된다. 마지막 줄에 `\n` 이
+  없으면 끝나지 않은 write 다. `lines()` 는 그것도 온전한 레코드로 넘겨주므로, 반쪽짜리 `done` 을
+  `done` 으로 읽는 최악의 답이 나온다 → `JournalInvalid{torn}`.
+- **`begin` 2개 이상** — 한 파일에 두 apply 가 쓴 것이고 "이건 어느 계획인가"에 답이 하나가 아니다.
+  첫 번째를 고르는 것은 두 진실 사이의 조용한 선택이다 → `JournalInvalid{ambiguous}`.
+
 `--resume` 는 begin 줄에서 roots·plan 경로·plan digest 를 읽는다. **승인 줄이 다르거나 계획
-문서가 바뀌었으면 거부**한다(같은 계획을 끝내거나, 아무것도 하지 않거나). `done` 이 있는 후보는
-건너뛰고, `planned` 만 있고 `done` 이 없는 후보(= 변형 직후 크래시)는 파일시스템으로 판정한다:
-DELETE 는 source 부재 = 완료, `ARCHIVE_MOVE` 는 (source 없음 ∧ target 있음) = 완료 ·
-(source 있음 ∧ target 없음) = 재시도 · 둘 다 있거나 둘 다 없으면 **사람이 볼 일**로 거부한다.
+문서가 바뀌었으면 거부**한다(같은 계획을 끝내거나, 아무것도 하지 않거나). resume 도 남은 후보에
+대해 preflight 를 먼저 통과해야 한다. `done` 이 있는 후보는 건너뛰고, `planned` 만 있고 `done` 이
+없는 후보(= 변형 직후 크래시)는 파일시스템으로 판정한다: DELETE 는 source 부재 = 완료,
+`ARCHIVE_MOVE` 는 (source 없음 ∧ target 있음) = 완료 · (source 있음 ∧ target 없음) = 재시도 ·
+둘 다 있거나 둘 다 없으면 **사람이 볼 일**로 거부한다.
 
 ---
 
@@ -295,7 +315,7 @@ cargo clippy -p stock-migrate --all-targets -- -D warnings
 cargo fmt -p stock-migrate --check
 ```
 
-골든 3종(39 테스트):
+골든 3종(44 테스트):
 
 - `tests/golden_inventory.rs` — 8클래스 합성 트리, 클래스·바이트·rule 분해, UNMAPPED 그룹, 빈
   클래스 0 유지, 결정론(2회 동일 + 디스크 바이트 동일), 규칙 문서 검증(중복 id·미지 클래스·잘못된
@@ -304,15 +324,20 @@ cargo fmt -p stock-migrate --check
   gap>0 DEGRADED · 5자리 SKIP, apply → VERIFIED + 재읽기 ts 대조, **재실행 generation 불변 + 파일
   추가 0**, 원본 변경 시 MISMATCH(덮어쓰기 없음), 필터 3종, 이름/내용 불일치·`as_of` 부재·JSON
   파손 SKIP, 리포트 파일명.
-- `tests/golden_retention.rs`(20) — 계획: 세대 4개 중 후보 2, pointer 가 가리키면 최고령도 보호,
+- `tests/golden_retention.rs`(25) — 계획: 세대 4개 중 후보 2, pointer 가 가리키면 최고령도 보호,
   파싱 실패 = 디렉터리 전체 차단, TTL·tmp 경계 1ns, R4 보고 전용, 결정론, 승인 파일 6종 거부.
   적대(half-apply 방지): `later_archive_collision_leaves_every_source_untouched` ·
   `an_identical_file_already_in_the_archive_is_still_a_collision` ·
   `later_missing_source_leaves_every_source_untouched` ·
   `a_changed_candidate_is_refused_before_any_mutation`(size·content·mtime 3종 — content 는 길이와
   mtime 을 유지한 채 바이트만 바꿔 digest 만이 잡는 경우) · `preflight_failure_lists_every_reason`
-  (동시 3건 전부 열거) · `a_blocked_rule_refuses_the_apply_...`.
+  (동시 3건 전부 열거) · `a_blocked_rule_refuses_the_apply_...` ·
+  `a_refused_preflight_creates_nothing_at_all`(out 디렉터리에 새 파일 0, 없던 out 은 생성조차 안 됨) ·
+  `an_archive_parent_that_is_a_file_is_caught_before_any_mutation` ·
+  `applying_a_plan_that_is_not_the_document_on_disk_is_refused`.
   저널·재개: `a_resumed_apply_skips_done_and_finishes_the_rest`(중단 후 done 2 skip, done 줄 총 4,
   begin 1) · `a_resume_reconciles_a_candidate_that_was_announced_but_never_confirmed` ·
-  `a_resume_refuses_a_different_approval_or_an_edited_plan`. 바이너리: `--apply` 승인 없음 → exit 2,
-  dry-run 계획 작성.
+  `a_resume_refuses_a_different_approval_or_an_edited_plan` ·
+  `a_journal_with_two_begin_records_is_ambiguous_and_refused`(기존 저널 = apply 거부 + 수작업 2 begin =
+  ambiguous) · `a_journal_whose_last_record_is_torn_is_refused`(개행 절단 → torn, 복구하면 재개 가능).
+  바이너리: `--apply` 승인 없음 → exit 2, dry-run 계획 작성.

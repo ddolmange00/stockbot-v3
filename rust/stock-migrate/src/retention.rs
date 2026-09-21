@@ -741,8 +741,11 @@ pub struct ApplyRequest<'a> {
 /// * every source exists, is still a file/directory as recorded, and still has
 ///   the recorded size, modification time **and digest**;
 /// * every archive move names a target, no two candidates name the same target,
-///   and no target already exists — an identical file already in the archive is
-///   a collision, not a shortcut.
+///   no target already exists — an identical file already in the archive is a
+///   collision, not a shortcut — and no ancestor of a target is a regular file,
+///   which would make `create_dir_all` fail halfway through the apply;
+/// * `plan_path` holds byte for byte the plan that is being applied, so the
+///   journal's digest binds the in-memory plan and the document a resume reloads.
 ///
 /// `done` names candidates a journal already recorded as applied; their sources
 /// are legitimately gone and are not checked.
@@ -774,6 +777,8 @@ pub fn preflight(
             });
         }
     }
+
+    check_plan_binding(request, &mut failures);
 
     let mut targets: BTreeMap<String, String> = BTreeMap::new();
     for rule in &plan.rules {
@@ -897,6 +902,73 @@ fn check_target(
              not a shortcut",
             target.display()
         ));
+        return;
+    }
+    // `create_dir_all` fails when any ancestor of the destination is a regular
+    // file, and it fails *during* the apply — after earlier candidates are
+    // already gone. The whole chain is therefore proven buildable here.
+    if let Some(blocker) = file_in_path(&target) {
+        refuse(format!(
+            "archive target {} cannot be created: {} is a file, not a directory",
+            target.display(),
+            blocker.display()
+        ));
+    }
+}
+
+/// First ancestor of `target` that exists and is **not** a directory.
+///
+/// `target` itself is excluded: its existence is the collision check above.
+fn file_in_path(target: &Path) -> Option<PathBuf> {
+    let mut chain: Vec<&Path> = target.ancestors().skip(1).collect();
+    chain.reverse();
+    chain
+        .into_iter()
+        .filter(|ancestor| !ancestor.as_os_str().is_empty())
+        .find(|ancestor| fs::symlink_metadata(ancestor).is_ok_and(|meta| !meta.is_dir()))
+        .map(Path::to_path_buf)
+}
+
+/// The plan exactly as [`write_plan`] would write it.
+///
+/// The apply is authorised for the plan **in memory**, and the resume reloads
+/// the plan **from disk**; binding the journal's digest to these bytes is what
+/// makes those two the same document. Without it a caller could execute plan A
+/// while the journal recorded the digest of plan B, and the resume would then
+/// happily finish B.
+fn plan_canonical_bytes(plan: &RetentionPlan) -> Result<Vec<u8>, MigrateError> {
+    let mut bytes = serde_json::to_vec_pretty(plan).map_err(|err| MigrateError::Json {
+        path: REPORT_FILE.to_string(),
+        detail: err.to_string(),
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Is `plan_path` the document this apply is executing?
+fn check_plan_binding(request: &ApplyRequest<'_>, failures: &mut Vec<PreflightFailure>) {
+    let mut refuse = |reason: String| {
+        failures.push(PreflightFailure {
+            rule_id: "plan".to_string(),
+            path: request.plan_path.display().to_string(),
+            reason,
+        });
+    };
+    let canonical = match plan_canonical_bytes(request.plan) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            refuse(format!("the plan cannot be serialised: {err}"));
+            return;
+        }
+    };
+    match fs::read(request.plan_path) {
+        Ok(on_disk) if on_disk == canonical => {}
+        Ok(on_disk) => refuse(format!(
+            "does not hold the plan being applied (file sha256 {}, plan sha256 {})",
+            crate::bytes_sha256(&on_disk),
+            crate::bytes_sha256(&canonical)
+        )),
+        Err(err) => refuse(format!("cannot be read: {err}")),
     }
 }
 
@@ -919,14 +991,34 @@ pub fn apply_plan(request: &ApplyRequest<'_>) -> Result<ApplyReport, MigrateErro
 }
 
 /// [`apply_plan`] with a crash injected after `stop`'s candidate.
+///
+/// Nothing at all — not even the `--out` directory or the journal — is created
+/// before [`preflight`] has passed: a refused apply leaves the filesystem
+/// exactly as it found it.
 pub fn apply_plan_with(
     request: &ApplyRequest<'_>,
     stop: ApplyStop,
 ) -> Result<ApplyReport, MigrateError> {
-    let plan_bytes =
-        fs::read(request.plan_path).map_err(|err| MigrateError::io(request.plan_path, err))?;
-    let mut journal = Journal::begin(request, &crate::bytes_sha256(&plan_bytes))?;
-    run_apply(request, &mut journal, &BTreeSet::new(), stop)
+    let done = BTreeSet::new();
+    let canonical = require_preflight(request, &done)?;
+    let mut journal = Journal::begin(request, &crate::bytes_sha256(&canonical))?;
+    run_mutations(request, &mut journal, &done, stop)
+}
+
+/// Runs [`preflight`] and returns the canonical plan bytes it proved are also on
+/// disk. Any failure comes back as [`MigrateError::PreflightFailed`], before the
+/// caller has touched anything.
+fn require_preflight(
+    request: &ApplyRequest<'_>,
+    done: &BTreeSet<String>,
+) -> Result<Vec<u8>, MigrateError> {
+    let failures = preflight(request, done)?;
+    if !failures.is_empty() {
+        return Err(MigrateError::PreflightFailed {
+            failures: failures.iter().map(ToString::to_string).collect(),
+        });
+    }
+    plan_canonical_bytes(request.plan)
 }
 
 /// Finishes an interrupted apply from its journal.
@@ -955,17 +1047,7 @@ pub fn resume_apply_with(
         path: journal_path.display().to_string(),
         reason,
     };
-    let text =
-        fs::read_to_string(journal_path).map_err(|err| MigrateError::io(journal_path, err))?;
-    let mut events = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let event: JournalEvent = serde_json::from_str(line)
-            .map_err(|err| invalid(format!("line {}: {err}", index + 1)))?;
-        events.push(event);
-    }
+    let events = read_journal(journal_path)?;
     let Some(JournalEvent::Begin(begin)) = events.first().cloned() else {
         return Err(invalid("the first line is not a `begin` event".to_string()));
     };
@@ -1032,8 +1114,53 @@ pub fn resume_apply_with(
         }
     }
 
+    require_preflight(&request, &done)?;
     let mut journal = Journal::append(journal_path)?;
-    run_apply(&request, &mut journal, &done, stop)
+    run_mutations(&request, &mut journal, &done, stop)
+}
+
+/// Every record of a journal, with the two ways a journal stops being evidence
+/// refused up front.
+///
+/// * **Torn tail.** Every record this crate writes ends in `\n` and is fsynced,
+///   so a last line without one is a write that did not finish. `lines()` would
+///   hand it over as a complete record; a half-written `done` read as a `done`
+///   is exactly the wrong answer.
+/// * **More than one `begin`.** Two opening records mean two applies wrote into
+///   one file, and "which plan is this" no longer has a single answer. Picking
+///   the first is a silent choice between two truths.
+fn read_journal(path: &Path) -> Result<Vec<JournalEvent>, MigrateError> {
+    let invalid = |reason: String| MigrateError::JournalInvalid {
+        path: path.display().to_string(),
+        reason,
+    };
+    let text = fs::read_to_string(path).map_err(|err| MigrateError::io(path, err))?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        return Err(invalid(
+            "the last record is not newline terminated: torn write, the record never completed"
+                .to_string(),
+        ));
+    }
+    let mut events = Vec::new();
+    let mut begins = 0_usize;
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let event: JournalEvent = serde_json::from_str(line)
+            .map_err(|err| invalid(format!("line {}: {err}", index + 1)))?;
+        if matches!(event, JournalEvent::Begin(_)) {
+            begins += 1;
+        }
+        events.push(event);
+    }
+    if begins > 1 {
+        return Err(invalid(format!(
+            "ambiguous: {begins} `begin` records, so the journal does not name one plan; \
+             split it or start a new apply"
+        )));
+    }
+    Ok(events)
 }
 
 /// Did an announced-but-unconfirmed candidate's mutation actually happen?
@@ -1071,19 +1198,14 @@ fn landed(request: &ApplyRequest<'_>, candidate: &Candidate) -> Result<bool, Mig
     }
 }
 
-fn run_apply(
+/// The mutation loop. [`require_preflight`] has already passed when this runs —
+/// it is never called directly.
+fn run_mutations(
     request: &ApplyRequest<'_>,
     journal: &mut Journal,
     done: &BTreeSet<String>,
     stop: ApplyStop,
 ) -> Result<ApplyReport, MigrateError> {
-    let failures = preflight(request, done)?;
-    if !failures.is_empty() {
-        return Err(MigrateError::PreflightFailed {
-            failures: failures.iter().map(ToString::to_string).collect(),
-        });
-    }
-
     let mut applied = Vec::new();
     let mut bytes = 0_u64;
     let mut resumed = 0_u64;
@@ -1242,11 +1364,26 @@ impl Journal {
         fs::create_dir_all(request.out_dir)
             .map_err(|err| MigrateError::io(request.out_dir, err))?;
         let path = request.out_dir.join(JOURNAL_FILE);
+        // `create_new`: a journal that already exists belongs to another apply.
+        // Appending a second `begin` to it is what makes a journal ambiguous
+        // later, so the ambiguity is refused at the source instead of being
+        // detected at resume time.
         let file = fs::OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .append(true)
             .open(&path)
-            .map_err(|err| MigrateError::io(&path, err))?;
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    MigrateError::JournalInvalid {
+                        path: path.display().to_string(),
+                        reason: "a journal from an earlier apply is already here; finish it with \
+                                 --resume or move it aside"
+                            .to_string(),
+                    }
+                } else {
+                    MigrateError::io(&path, err)
+                }
+            })?;
         let mut journal = Journal { path, file };
         journal.write(&JournalEvent::Begin(JournalBegin {
             schema_version: JOURNAL_SCHEMA.to_string(),

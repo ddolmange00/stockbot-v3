@@ -578,6 +578,158 @@ fn a_blocked_rule_refuses_the_apply_even_though_the_plan_was_written() {
 }
 
 #[test]
+fn a_refused_preflight_creates_nothing_at_all() {
+    let fixture = ApplyFixture::new("ftd_d");
+    let before = list_files(fixture.out.path());
+    std::fs::remove_file(fixture.root.join("tmpstale.tmp")).expect("remove");
+
+    apply_plan(&fixture.request()).expect_err("a missing source refuses the plan");
+    assert_eq!(
+        list_files(fixture.out.path()),
+        before,
+        "the out directory must not gain a journal — or anything else — from a refused apply"
+    );
+    assert!(!fixture.journal().exists());
+
+    // The same holds when the out directory does not exist yet: a refused apply
+    // does not even create it.
+    let fresh = TempRoot::new("retention-no-out");
+    let missing_out = fresh.join("never_created");
+    let err = apply_plan(&ApplyRequest {
+        out_dir: &missing_out,
+        ..fixture.request()
+    })
+    .expect_err("still refused");
+    assert!(matches!(err, MigrateError::PreflightFailed { .. }), "{err}");
+    assert!(
+        !missing_out.exists(),
+        "the --out directory was created anyway"
+    );
+}
+
+#[test]
+fn an_archive_parent_that_is_a_file_is_caught_before_any_mutation() {
+    let fixture = ApplyFixture::new("ftd_d");
+    // `archive_root/orphan_tmp` is a regular file, so `create_dir_all` for the
+    // last candidate would fail — after the first three had been applied.
+    std::fs::create_dir_all(&fixture.archive).expect("mkdir archive root");
+    std::fs::write(fixture.archive.join("orphan_tmp"), "not a directory").expect("write");
+
+    let err = apply_plan(&fixture.request()).expect_err("an unbuildable target path is refused");
+    let MigrateError::PreflightFailed { failures } = &err else {
+        panic!("expected a preflight refusal, got {err}");
+    };
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0].contains("is a file, not a directory"),
+        "{failures:?}"
+    );
+    assert!(
+        fixture.all_sources_present(),
+        "the three candidates before it must be untouched"
+    );
+    assert!(!fixture.journal().exists());
+}
+
+#[test]
+fn applying_a_plan_that_is_not_the_document_on_disk_is_refused() {
+    let fixture = ApplyFixture::new("ftd_d");
+    // A second, different plan document: same tree, a knob that changes the
+    // candidate set.
+    let mut other_params = params();
+    other_params.keep_generations = 3;
+    let other_plan = build_plan(fixture.root.path(), &fixture.archive, other_params).expect("plan");
+    let other_out = TempRoot::new("retention-other-plan");
+    let other_path = write_plan(&other_plan, other_out.path()).expect("write");
+    assert_ne!(
+        other_plan.total_candidates, fixture.plan.total_candidates,
+        "the two plans must really differ"
+    );
+
+    // Execute plan A while pointing the journal at document B.
+    let err = apply_plan(&ApplyRequest {
+        plan_path: &other_path,
+        ..fixture.request()
+    })
+    .expect_err("the journal's digest must bind the plan actually being applied");
+    let MigrateError::PreflightFailed { failures } = &err else {
+        panic!("expected a preflight refusal, got {err}");
+    };
+    assert!(
+        failures
+            .iter()
+            .any(|reason| reason.contains("does not hold the plan being applied")),
+        "{failures:?}"
+    );
+    assert!(fixture.all_sources_present());
+    assert!(!fixture.journal().exists());
+}
+
+#[test]
+fn a_journal_with_two_begin_records_is_ambiguous_and_refused() {
+    // An apply never appends a second `begin`: the journal of an earlier apply
+    // is refused outright, even when the plan itself is applicable.
+    let blocked = ApplyFixture::new("ftd_d");
+    std::fs::create_dir_all(blocked.out.path()).expect("mkdir");
+    std::fs::write(blocked.journal(), "").expect("leave a journal behind");
+    let err = apply_plan(&blocked.request())
+        .expect_err("an existing journal belongs to an earlier apply");
+    let MigrateError::JournalInvalid { reason, .. } = &err else {
+        panic!("expected a journal refusal, got {err}");
+    };
+    assert!(reason.contains("--resume"), "{reason}");
+    assert!(
+        blocked.all_sources_present(),
+        "a refused apply mutates nothing"
+    );
+
+    // A journal assembled by hand is refused rather than silently resolved to
+    // whichever plan its first `begin` names.
+    let fixture = ApplyFixture::new("ftd_d");
+    apply_plan_with(&fixture.request(), ApplyStop::AfterCandidate(0))
+        .expect_err("the stop point ends the run");
+    let text = std::fs::read_to_string(fixture.journal()).expect("journal");
+    let begin = text.lines().next().expect("begin line").to_string();
+    std::fs::write(fixture.journal(), format!("{text}{begin}\n")).expect("rewrite");
+
+    let err = resume_apply(&fixture.journal(), &fixture.approval)
+        .expect_err("two begin records name two plans");
+    let MigrateError::JournalInvalid { reason, .. } = &err else {
+        panic!("expected a journal refusal, got {err}");
+    };
+    assert!(reason.contains("ambiguous"), "{reason}");
+    assert!(
+        fixture.sources()[1].exists(),
+        "a refused resume mutates nothing"
+    );
+}
+
+#[test]
+fn a_journal_whose_last_record_is_torn_is_refused() {
+    let fixture = ApplyFixture::new("ftd_d");
+    apply_plan_with(&fixture.request(), ApplyStop::AfterCandidate(0))
+        .expect_err("the stop point ends the run");
+
+    // Chop the trailing newline: the last record never finished being written.
+    let text = std::fs::read_to_string(fixture.journal()).expect("journal");
+    let torn = text.trim_end_matches('\n');
+    std::fs::write(fixture.journal(), torn).expect("rewrite");
+
+    let err = resume_apply(&fixture.journal(), &fixture.approval)
+        .expect_err("a torn tail is not a record");
+    let MigrateError::JournalInvalid { reason, .. } = &err else {
+        panic!("expected a journal refusal, got {err}");
+    };
+    assert!(reason.contains("torn"), "{reason}");
+    assert!(fixture.sources()[1].exists());
+
+    // Restoring the terminator makes it a record again.
+    std::fs::write(fixture.journal(), format!("{torn}\n")).expect("rewrite");
+    let resumed = resume_apply(&fixture.journal(), &fixture.approval).expect("resume");
+    assert_eq!(resumed.applied.len(), 4);
+}
+
+#[test]
 fn a_resumed_apply_skips_done_and_finishes_the_rest() {
     let fixture = ApplyFixture::new("ftd_d");
     let sources = fixture.sources();
