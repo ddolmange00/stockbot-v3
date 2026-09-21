@@ -335,6 +335,74 @@ pub enum TrialError {
         found: DataRole,
     },
 
+    /// A `FINAL_UNTOUCHED` interval was opened more times than it was allowed
+    /// to be (`IMP-70` §2 *승격 직전 제한 개봉*, `STRATEGY.md` §11 *제한 횟수만
+    /// 개봉*).
+    ///
+    /// Refused rather than recorded with a warning: the limit is what makes the
+    /// holdout final, and a ledger that accepted the opening past it would be a
+    /// record of an unlimited search. The rows already recorded are untouched by
+    /// the refusal — the one thing the ledger must never do is lose an opening
+    /// that happened.
+    #[error(
+        "holdout {holdout_id} is spent: {recorded} of {max_opens} permitted opening(s) are already recorded"
+    )]
+    HoldoutExhausted {
+        /// The holdout that refused.
+        holdout_id: String,
+        /// Openings the budget permits.
+        max_opens: u32,
+        /// Openings already on record.
+        recorded: u32,
+    },
+
+    /// An opening arrived stamped before the last one already recorded.
+    ///
+    /// The same rule [`RuntimeError::ClockRegression`] applies to the writer
+    /// lease, restated for the holdout ledger: an append-only usage record whose
+    /// instants run backwards cannot answer "what did we know when", which is
+    /// the only question it exists for.
+    #[error("holdout {holdout_id} access at {opened_at_ns} precedes the recorded {previous_ns}")]
+    HoldoutAccessRegression {
+        /// The holdout that refused.
+        holdout_id: String,
+        /// The instant that arrived.
+        opened_at_ns: i64,
+        /// The instant already on record.
+        previous_ns: i64,
+    },
+
+    /// A promotion cited a holdout that was never opened (`IMP-70` §16
+    /// `untouched_result`).
+    ///
+    /// An untouched holdout is the healthy state of a holdout and a refusal for
+    /// a promotion at the same time: it has produced no result, and promoting on
+    /// one would mean the evidence bundle's untouched slot was filled by
+    /// something that never ran.
+    #[error("holdout {holdout_id} was never opened: there is no untouched result to promote on")]
+    HoldoutUntouched {
+        /// The holdout the promotion cited.
+        holdout_id: String,
+    },
+
+    /// A watched axis moved after the holdout was opened, so its result no
+    /// longer describes what is being promoted (`IMP-70` §2: *FINAL_UNTOUCHED
+    /// 본 뒤 코드/feature/PM/cost가 바뀌면 더 이상 untouched라고 부르지 않는다*).
+    ///
+    /// Refused rather than downgraded to a caveat: `STRATEGY.md` §11 makes the
+    /// new version a new validation path, and the `IMP-70` 금지 list names
+    /// "holdout 본 뒤 같은 version 그대로 untouched" outright.
+    #[error(
+        "holdout {holdout_id} is no longer untouched: {} changed after it was opened",
+        .changed_axes.join(", ")
+    )]
+    HoldoutBurned {
+        /// The holdout the promotion cited.
+        holdout_id: String,
+        /// The axes that moved, in `crate::holdout::VERSION_AXES` order.
+        changed_axes: Vec<&'static str>,
+    },
+
     /// Two prices that must be compared are expressed at different scales.
     ///
     /// Refused rather than rescaled: `stock_domain::numeric::Fixed` compares

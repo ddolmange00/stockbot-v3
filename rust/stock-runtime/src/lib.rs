@@ -20,6 +20,8 @@
 //! - [`tape`]     — Golden Decision Tape: causal step chain, chained hash, five-axis compare
 //! - [`replay`]   — replay modes, the §11 replay hash, `ReproCapsule`, determinism verdict
 //! - [`trial`]    — `TrialSpec`/registry, purge/embargo, target-before-stop labelling
+//! - [`holdout`]  — the `FINAL_UNTOUCHED` open ledger and what still counts as untouched
+//! - [`availability`] — §3 row availability: what was knowable by the training cutoff
 //! - [`lifecycle`] — service states, evidence-backed readiness, §10 graceful shutdown
 //! - [`reaper`]   — the orphan reaper's three-condition rule, by ownership not by name
 //! - [`alert`]    — durable alert rows with fingerprint dedup, and the incident review gate
@@ -41,8 +43,10 @@
 #![deny(missing_docs)]
 
 pub mod alert;
+pub mod availability;
 pub mod error;
 pub mod event;
+pub mod holdout;
 pub mod lifecycle;
 pub mod pressure;
 pub mod queue;
@@ -52,7 +56,15 @@ pub mod schedule;
 pub mod tape;
 pub mod trial;
 
+pub use availability::{
+    AvailabilityBreach, AvailabilityViolation, RowAvailability, RowAvailabilityDraft, Selection,
+    select_trainable,
+};
 pub use error::{RuntimeError, TapeError, TrialError};
+pub use holdout::{
+    AccessPurpose, Actor, HoldoutAccess, HoldoutLedger, HoldoutStatus, OpenBudget, ResultRef,
+    VERSION_AXES, VersionTuple,
+};
 pub use replay::{
     DeterminismFailure, DeterminismVerdict, NotComparableReason, ReplayHash, ReplayHashDraft,
     ReplayHashInput, ReplayMode, ReproCapsule, ReproCapsuleDraft,
