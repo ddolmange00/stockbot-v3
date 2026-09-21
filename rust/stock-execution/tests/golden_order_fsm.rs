@@ -2848,14 +2848,15 @@ fn p1_8c0007_no_split_reported_keeps_the_answer_it_always_gave() {
     );
 }
 
-// ── P1-2 (ASTRA-f82168f4): the axes this record's producer never states ─────
+// ── P1-2 (ASTRA-f82168f4): the axes this record's producer is pinned to ─────
 //
-// `reduce_order` writes every ledger row with `FillFacts::new`, which leaves
-// `order_id` and `remaining` unstated. A stored row carrying either is a row
-// no serializer of this type could have written — and because fill identity is
-// compared literally (IN-0053), a ledger that holds an axis the producer does
-// not state turns the *replay* of that fill from a duplicate into a conflict:
-// the restart no longer equals the run it resumed.
+// `reduce_order` writes every ledger row with `FillFacts::new`, which states
+// `fee` and leaves `order_id` and `remaining` unstated. A stored row that
+// carries either of the two or drops the one is a row no serializer of this
+// type could have written — and because fill identity is compared literally
+// (IN-0053), a ledger whose axes differ from the producer's turns the *replay*
+// of that fill from a duplicate into a conflict: the restart no longer equals
+// the run it resumed.
 
 /// The honest document is the control: `F-1` re-delivered after a restart is
 /// still the quiet duplicate it was before it.
@@ -2924,6 +2925,60 @@ fn p1_astra_wire_rejects_a_held_row_that_states_a_producer_axis() {
     assert!(
         err.to_string().contains("pending_attribution")
             && err.to_string().contains("never states an order id"),
+        "got {err}"
+    );
+}
+
+/// Removes the `fee` written on one ledger row, leaving every other row's
+/// intact — the document a restart would see if the axis had been dropped.
+fn without_the_fee_of(json: &str, fill_id: &str) -> String {
+    let row = format!("\"fill_id\":\"{fill_id}\"");
+    let at = json
+        .find(&row)
+        .expect("fixture did not match the row shape");
+    let fee = ",\"fee\":{\"raw\":15,\"scale\":2}";
+    let offset = at
+        + json[at..]
+            .find(fee)
+            .expect("fixture did not match the serialized fee");
+    let mut tampered = json.to_string();
+    tampered.replace_range(offset..offset + fee.len(), "");
+    tampered
+}
+
+/// The third axis, the one stated rather than withheld: a row that drops its
+/// fee is refused on load. Accepting it is the same defect by the mirror
+/// route — the producer restates `F-1` *with* its fee, the ledger holds none,
+/// and `DuplicateFillIgnored` becomes a `FillConflict`.
+#[test]
+fn p1_astra_wire_rejects_a_fill_row_without_a_fee() {
+    let record = step(&resting(100), fill("F-1", 40, 10_000)).next;
+    let json = serde_json::to_string(&record).expect("serialize");
+    let tampered = without_the_fee_of(&json, "F-1");
+    assert_ne!(tampered, json, "fixture did not match the serialized shape");
+
+    let err = serde_json::from_str::<OrderRecord>(&tampered).expect_err("producer axis");
+    assert!(
+        err.to_string().contains("order_record.fills")
+            && err.to_string().contains("always states a fee"),
+        "got {err}"
+    );
+}
+
+/// The holding pen is the same ledger and gets the same rule, and the fills
+/// beside it keep their own fee — so the refusal names `pending_attribution`
+/// rather than passing on the first ledger's account.
+#[test]
+fn p1_astra_wire_rejects_a_held_row_without_a_fee() {
+    let held = late_fill_held();
+    let json = serde_json::to_string(&held).expect("serialize");
+    let tampered = without_the_fee_of(&json, "F-2");
+    assert_ne!(tampered, json, "fixture did not match the serialized shape");
+
+    let err = serde_json::from_str::<OrderRecord>(&tampered).expect_err("producer axis");
+    assert!(
+        err.to_string().contains("pending_attribution")
+            && err.to_string().contains("always states a fee"),
         "got {err}"
     );
 }

@@ -940,29 +940,43 @@ struct OrderRecordWire {
     revision: u64,
 }
 
-/// The two axes this record's fill ledgers never state.
+/// The three axes this record's fill ledgers are pinned to — all of them, in
+/// one place, because the refusal is one rule: a row the producer could not
+/// have written.
 ///
 /// [`reduce_order`] builds every row of [`OrderRecord::fills`] and
-/// [`OrderRecord::pending_attribution`] with [`FillFacts::new`], which leaves
-/// `order_id` and `remaining` unstated: the broker order is
+/// [`OrderRecord::pending_attribution`] with [`FillFacts::new`], which states
+/// `fee` and leaves `order_id` and `remaining` unstated: the fee is the
+/// broker's own charge on that execution, the broker order is
 /// [`OrderRecord::order_id`], the same one for every row, and the remainder is
-/// [`OrderRecord::remaining`]. A restored row carrying either is therefore a
-/// row no serializer of this type could have written, and accepting it changed
-/// what a re-delivered fill *means*: the producer restates the fill with both
-/// axes unset, the ledger holds them set, and the literal comparison
-/// ([`crate::fill`]) turns what was a [`FillVerdict::ExactDuplicate`] into a
-/// [`FillVerdict::Conflict`] — a restart that does not equal the run it
-/// resumed (`ASTRA-f82168f4` P1-2, IN-0023, IN-0053).
+/// [`OrderRecord::remaining`]. A restored row that carries either of the two
+/// or drops the one is therefore a row no serializer of this type could have
+/// written, and accepting it changed what a re-delivered fill *means*: the
+/// producer restates the fill with the same three axes, the ledger holds a
+/// different set, and the literal comparison ([`crate::fill`]) turns what was
+/// a [`FillVerdict::ExactDuplicate`] into a [`FillVerdict::Conflict`] — a
+/// restart that does not equal the run it resumed (`ASTRA-f82168f4` P1-2 and
+/// its `fee` axis, IN-0023, IN-0053).
+///
+/// A missing `fee` is refused here rather than at settlement for the same
+/// reason [`apply_fill`] refuses it: a ledger that lets the axis go absent
+/// prices the restart on numbers the broker never sent.
 ///
 /// [`FillLedger`] is one definition shared by several producers — the position
-/// book *does* state both axes — so the rule belongs to the consumer's wire,
-/// exactly as `FillAllocator`'s own wire carries it
+/// book states the other two axes and no fee — so the rule belongs to the
+/// consumer's wire, exactly as `FillAllocator`'s own wire carries it
 /// (`GPT-AUTO-CHECK-8c-0009` P1-5).
 fn check_producer_axes(field: &'static str, ledger: &FillLedger) -> Result<(), ExecutionError> {
     for fill_id in ledger.ids() {
         let Some(facts) = ledger.get(fill_id) else {
             continue;
         };
+        if facts.fee().is_none() {
+            return Err(ExecutionError::invalid_field(
+                field,
+                "this ledger's producer always states a fee",
+            ));
+        }
         if facts.order_id().is_some() {
             return Err(ExecutionError::invalid_field(
                 field,
