@@ -9,19 +9,28 @@
 //! still cannot move without an authenticated actor, and that every refused
 //! call leaves the book exactly as it was.
 //!
-//! The last section is the hostile half: the TTL elapsing and the target moving
-//! *after* intake wrote the durable row, a confirmation collected from another
-//! actor, and evidence stamped in the future or before the command it claims to
-//! authorise. Each of those passed before the checks existed, so each is pinned
-//! by the outcome *and* by the absence of a `DISPATCHED` entry — a refusal that
-//! still handed the command to the runtime would satisfy the outcome alone.
+//! The last sections are the hostile half: the TTL elapsing and the target
+//! moving *after* intake wrote the durable row, a confirmation collected from
+//! another actor, and evidence stamped in the future or before the command it
+//! claims to authorise. Each of those passed before the checks existed, so each
+//! is pinned by the outcome *and* by the absence of a `DISPATCHED` entry — a
+//! refusal that still handed the command to the runtime would satisfy the
+//! outcome alone.
+//!
+//! "A stale revision is answered per class" pins the other direction, which is
+//! the dangerous one: IN-0037 requires protection commands to be handled
+//! fail-safe under stale state, so every kill, pause, reconcile, exit and trim
+//! is asserted to *survive* a revision that moved, against a fixture per
+//! command, and to leave the [`StaleObserved`] audit behind when it does.
+//! Refusing a brake because the screen aged is the failure mode those fixtures
+//! exist to catch.
 
 use stock_domain::human::HumanCommandState;
 use stock_surface::command::{
     ActorAuth, ActorId, ApprovalEvent, ApprovalId, AuthMethod, CommandId, CommandLedger,
-    CommandOutcome, EntityId, EntityKind, EntityRef, ExplicitConfirm, HumanCommand,
+    CommandOutcome, CommandRecord, EntityId, EntityKind, EntityRef, ExplicitConfirm, HumanCommand,
     HumanCommandKind, HumanPayload, NeutralCommand, RejectReason, Rejection, RiskApproval,
-    RiskClass, RiskIncreasing, RiskReducing, StateRefresh, authorize,
+    RiskClass, RiskIncreasing, RiskReducing, StaleObserved, StaleStage, StateRefresh, authorize,
 };
 use stock_surface::error::SurfaceError;
 
@@ -164,23 +173,12 @@ fn intake_rejects_an_expired_command() {
 }
 
 #[test]
-fn intake_rejects_a_stale_revision() {
-    let mut ledger = CommandLedger::new();
-    let verdict = ledger
-        .intake(reduce_command(), ISSUED_AT + SECOND, REVISION + 1)
-        .expect("intake");
-
-    assert_eq!(
-        verdict.outcome().rejection().map(Rejection::reason),
-        Some(RejectReason::StaleCommand)
-    );
-}
-
-#[test]
 fn expiry_is_checked_before_revision() {
     // Both wrong. §3 runs expiry first, so the operator is told the command
     // timed out rather than being sent to re-read a screen that would not have
-    // helped.
+    // helped. The command is a REDUCE, so the order is load-bearing twice
+    // over: IN-0037 waives the revision check for it, and a dead TTL refuses
+    // it anyway.
     let mut ledger = CommandLedger::new();
     let verdict = ledger
         .intake(reduce_command(), ISSUED_AT + TTL + 1, REVISION + 99)
@@ -845,9 +843,11 @@ fn a_handoff_at_the_expiry_instant_is_still_live() {
 
 #[test]
 fn a_target_that_moves_between_intake_and_the_handoff_is_stale() {
-    // IN-0037: the revision the runtime would act against is not the one the
-    // operator read, and re-interpreting the command against the new state is
-    // exactly what is forbidden.
+    // A risk-increasing command (ADD). IN-0037: the revision the runtime would
+    // act against is not the one the operator read, and re-interpreting the
+    // command against the new state is exactly what is forbidden. The waiver
+    // the protection commands get does not reach this class — see
+    // `the_handoff_waives_a_stale_revision_for_every_protection_command`.
     let (mut ledger, id) = received_add();
 
     let outcome = ledger
@@ -1013,8 +1013,442 @@ fn evidence_inside_the_causal_window_dispatches() {
     );
 }
 
+// ── a stale revision is answered per class (IN-0037) ─────────────────────────
+
+/// The commands IN-0037's fail-safe clause covers: *"보호/축소 명령은 stale
+/// 상황에서도 가능한 범위에서 fail-safe 처리하되 결과를 명확히 기록한다"*.
+const PROTECTION: [RiskReducing; 5] = [
+    RiskReducing::Reduce,
+    RiskReducing::Exit,
+    RiskReducing::KillActivate,
+    RiskReducing::PauseNewRisk,
+    RiskReducing::RequestReconcile,
+];
+
+/// The commands that add exposure or remove a brake — no waiver.
+const INCREASING: [RiskIncreasing; 4] = [
+    RiskIncreasing::Add,
+    RiskIncreasing::NewEntry,
+    RiskIncreasing::KillRelease,
+    RiskIncreasing::LiveEnable,
+];
+
+/// The commands that move no risk — nothing to be fail-safe about.
+const NEUTRAL: [NeutralCommand; 2] = [NeutralCommand::Note, NeutralCommand::Acknowledge];
+
+/// The revision the target actually carries while the operator's screen still
+/// shows `REVISION`.
+const MOVED: u64 = REVISION + 1;
+
+/// The audit anchor a risk-reducing command needs, and nothing else.
+fn audit_only() -> RiskApproval {
+    evidence([false, false, false, true, false], REVISION)
+}
+
+/// The id every fixture in this section uses.
+fn stale_id() -> CommandId {
+    CommandId::new("cmd-stale").expect("id")
+}
+
+/// A ledger holding one `RECEIVED` command of `kind`, taken in against the
+/// revision it expected.
+fn received(kind: HumanCommandKind) -> CommandLedger {
+    let mut ledger = CommandLedger::new();
+    ledger
+        .intake(
+            command_with("cmd-stale", kind, REVISION),
+            ISSUED_AT + SECOND,
+            REVISION,
+        )
+        .expect("intake");
+    ledger
+}
+
+#[test]
+fn the_waived_set_is_exactly_the_risk_reducing_class() {
+    // The predicate the two revision checks read. Pinning it here means a new
+    // command cannot join or leave the fail-safe set unnoticed.
+    for kind in HumanCommandKind::ALL {
+        assert_eq!(
+            kind.fail_safe_when_stale(),
+            kind.risk_class() == RiskClass::Reducing,
+            "{kind} disagrees with its own risk class"
+        );
+    }
+    assert!(HumanCommandKind::RiskReducing(RiskReducing::KillActivate).fail_safe_when_stale());
+    assert!(!HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease).fail_safe_when_stale());
+}
+
+#[test]
+fn intake_waives_a_stale_revision_for_every_protection_command() {
+    // The safety-critical direction: a harmless revision change between the
+    // screen read and the click must not turn a brake into a refusal.
+    for kind in PROTECTION {
+        let kind = HumanCommandKind::RiskReducing(kind);
+        let mut ledger = CommandLedger::new();
+        let verdict = ledger
+            .intake(
+                command_with("cmd-stale", kind, REVISION),
+                ISSUED_AT + SECOND,
+                MOVED,
+            )
+            .expect("intake");
+
+        assert_eq!(
+            verdict.state(),
+            HumanCommandState::Received,
+            "{kind} was refused because the target had moved"
+        );
+        assert_eq!(verdict.outcome().rejection(), None, "{kind}");
+
+        let stale = verdict
+            .stale()
+            .expect("the waiver must be recorded")
+            .clone();
+        assert_eq!(stale.stage(), StaleStage::Intake);
+        assert_eq!(stale.expected_revision(), REVISION);
+        assert_eq!(stale.current_revision(), MOVED);
+        assert_eq!(stale.at_ns(), ISSUED_AT + SECOND);
+        assert_eq!(
+            verdict.outcome(),
+            &CommandOutcome::AcceptedStale {
+                state: HumanCommandState::Received,
+                stale: stale.clone(),
+            }
+        );
+
+        // The audit is on the row and on the append-only entry, not only in
+        // the value handed back to the caller.
+        let record = ledger.record(&stale_id()).expect("record");
+        assert_eq!(record.stale_observed(), std::slice::from_ref(&stale));
+        assert_eq!(ledger.entries()[0].stale.as_ref(), Some(&stale));
+        assert_eq!(ledger.entries()[0].reason, None);
+    }
+}
+
+#[test]
+fn intake_refuses_a_stale_revision_for_every_risk_increasing_command() {
+    // IN-0037's own sentence, unchanged for the class it was written about.
+    for kind in INCREASING {
+        let kind = HumanCommandKind::RiskIncreasing(kind);
+        let mut ledger = CommandLedger::new();
+        let verdict = ledger
+            .intake(
+                command_with("cmd-stale", kind, REVISION),
+                ISSUED_AT + SECOND,
+                MOVED,
+            )
+            .expect("intake");
+
+        assert_eq!(
+            verdict.outcome().rejection().map(Rejection::reason),
+            Some(RejectReason::StaleCommand),
+            "{kind} was waived through a revision it never saw"
+        );
+        assert_eq!(verdict.state(), HumanCommandState::Rejected);
+        assert_eq!(verdict.stale(), None, "a refusal is not a waiver");
+        assert!(
+            ledger
+                .record(&stale_id())
+                .expect("record")
+                .stale_observed()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn intake_refuses_a_stale_revision_for_a_neutral_command() {
+    // A note or an acknowledgement protects nothing, so the fail-safe clause
+    // does not reach it and the plain §3 refusal stands.
+    for kind in NEUTRAL {
+        let kind = HumanCommandKind::Neutral(kind);
+        let mut ledger = CommandLedger::new();
+        let verdict = ledger
+            .intake(
+                command_with("cmd-stale", kind, REVISION),
+                ISSUED_AT + SECOND,
+                MOVED,
+            )
+            .expect("intake");
+
+        assert_eq!(
+            verdict.outcome().rejection().map(Rejection::reason),
+            Some(RejectReason::StaleCommand),
+            "{kind}"
+        );
+        assert_eq!(verdict.stale(), None);
+    }
+}
+
+#[test]
+fn the_handoff_waives_a_stale_revision_for_every_protection_command() {
+    // Same waiver at the second check: the target moved while the RECEIVED row
+    // waited, and the brake still reaches the runtime.
+    for kind in PROTECTION {
+        let kind = HumanCommandKind::RiskReducing(kind);
+        let mut ledger = received(kind);
+
+        let outcome = ledger
+            .dispatch(&stale_id(), &audit_only(), DISPATCH_AT, MOVED)
+            .expect("dispatch");
+
+        assert_eq!(
+            outcome,
+            CommandOutcome::AcceptedStale {
+                state: HumanCommandState::Dispatched,
+                stale: StaleObserved::new(StaleStage::Dispatch, REVISION, MOVED, DISPATCH_AT)
+                    .expect("stale"),
+            },
+            "{kind} was blocked at the handoff by a revision that moved"
+        );
+        assert!(ever_dispatched(&ledger), "{kind} never reached the runtime");
+
+        let record = ledger.record(&stale_id()).expect("record");
+        assert_eq!(record.stale_observed().len(), 1, "{kind}");
+        assert_eq!(
+            record.stale_observed()[0].stage(),
+            StaleStage::Dispatch,
+            "intake saw the revision it expected; only the handoff waived one"
+        );
+        assert_eq!(ledger.entries()[0].stale, None);
+        assert_eq!(ledger.entries()[1].stale.as_ref(), outcome.stale());
+    }
+}
+
+#[test]
+fn the_handoff_refuses_a_stale_revision_for_a_neutral_command() {
+    let mut ledger = received(HumanCommandKind::Neutral(NeutralCommand::Acknowledge));
+
+    let outcome = ledger
+        .dispatch(&stale_id(), &audit_only(), DISPATCH_AT, MOVED)
+        .expect("dispatch");
+
+    assert_eq!(
+        outcome.rejection().map(Rejection::reason),
+        Some(RejectReason::StaleCommand)
+    );
+    assert!(!ever_dispatched(&ledger));
+    assert_eq!(outcome.stale(), None);
+}
+
+#[test]
+fn an_expired_protection_command_is_expired_even_when_it_is_also_stale() {
+    // Order preserved at both checks. IN-0037 waives *stale* state; it names no
+    // command that may still run after its own TTL closed, so the waiver never
+    // rescues a dead window.
+    let mut ledger = CommandLedger::new();
+    let verdict = ledger
+        .intake(
+            command_with(
+                "cmd-stale",
+                HumanCommandKind::RiskReducing(RiskReducing::KillActivate),
+                REVISION,
+            ),
+            ISSUED_AT + TTL + 1,
+            MOVED,
+        )
+        .expect("intake");
+    assert_eq!(
+        verdict.outcome().rejection().map(Rejection::reason),
+        Some(RejectReason::Expired)
+    );
+    assert_eq!(verdict.stale(), None);
+
+    let mut ledger = received(HumanCommandKind::RiskReducing(RiskReducing::KillActivate));
+    let outcome = ledger
+        .dispatch(&stale_id(), &audit_only(), ISSUED_AT + TTL + 1, MOVED)
+        .expect("dispatch");
+    assert_eq!(
+        outcome.rejection().map(Rejection::reason),
+        Some(RejectReason::Expired)
+    );
+    assert!(!ever_dispatched(&ledger));
+    assert!(
+        ledger
+            .record(&stale_id())
+            .expect("record")
+            .stale_observed()
+            .is_empty(),
+        "an expired command's revision was never compared, so nothing was waived"
+    );
+}
+
+#[test]
+fn a_waived_kill_still_needs_its_authenticated_actor() {
+    // §4 is untouched by the waiver: the revision check is relaxed, the audit
+    // anchor is not (`IMP-60` §4 "audit 필수"). And the waiver that was granted
+    // on the way to the refusal is still recorded — both facts, not one.
+    let mut ledger = received(HumanCommandKind::RiskReducing(RiskReducing::KillActivate));
+
+    let outcome = ledger
+        .dispatch(&stale_id(), &RiskApproval::none(), DISPATCH_AT, MOVED)
+        .expect("dispatch");
+
+    assert_eq!(
+        outcome.rejection().map(Rejection::reason),
+        Some(RejectReason::MissingActorAuth)
+    );
+    assert!(!ever_dispatched(&ledger));
+
+    let record = ledger.record(&stale_id()).expect("record");
+    assert_eq!(record.state(), HumanCommandState::Rejected);
+    assert_eq!(record.stale_observed().len(), 1);
+    assert_eq!(record.stale_observed()[0].stage(), StaleStage::Dispatch);
+    assert_eq!(
+        ledger.entries()[1].reason,
+        Some(RejectReason::MissingActorAuth)
+    );
+    assert!(
+        ledger.entries()[1].stale.is_some(),
+        "the entry that refused the command hid the waiver it granted first"
+    );
+}
+
+#[test]
+fn a_double_clicked_stale_brake_replays_the_first_verdict() {
+    // The target keeps moving under every resend. The answer is the one
+    // already recorded — numbers included — and the book gains no second
+    // waiver row.
+    let kill = || {
+        command_with(
+            "cmd-stale",
+            HumanCommandKind::RiskReducing(RiskReducing::KillActivate),
+            REVISION,
+        )
+    };
+    let mut ledger = CommandLedger::new();
+    let first = ledger
+        .intake(kill(), ISSUED_AT + SECOND, MOVED)
+        .expect("first intake");
+
+    for attempt in 1..10u64 {
+        let repeat = ledger
+            .intake(kill(), ISSUED_AT + SECOND + attempt as i64, MOVED + attempt)
+            .expect("resend");
+        assert!(!repeat.is_first(), "resend {attempt} was treated as new");
+        assert_eq!(repeat.outcome(), first.outcome());
+        assert_eq!(
+            repeat.stale().map(StaleObserved::current_revision),
+            Some(MOVED),
+            "resend {attempt} re-evaluated the revision instead of replaying"
+        );
+    }
+
+    assert_eq!(ledger.entries().len(), 1);
+    assert_eq!(
+        ledger
+            .record(&stale_id())
+            .expect("record")
+            .stale_observed()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_twice_waived_command_keeps_both_waivers_through_apply() {
+    // The target moved before the click and again before the handoff. The
+    // command is carried out, and the finished APPLIED row still carries the
+    // two revisions it ran against (IN-0037 "결과를 명확히 기록").
+    let mut ledger = CommandLedger::new();
+    ledger
+        .intake(
+            command_with(
+                "cmd-stale",
+                HumanCommandKind::RiskReducing(RiskReducing::Exit),
+                REVISION,
+            ),
+            ISSUED_AT + SECOND,
+            MOVED,
+        )
+        .expect("intake");
+    ledger
+        .dispatch(&stale_id(), &audit_only(), DISPATCH_AT, MOVED + 1)
+        .expect("dispatch");
+    ledger
+        .apply(&stale_id(), ISSUED_AT + 3 * SECOND)
+        .expect("apply");
+
+    let record = ledger.record(&stale_id()).expect("record");
+    assert_eq!(record.state(), HumanCommandState::Applied);
+    assert_eq!(
+        record.applied_at_ns(),
+        Some(ISSUED_AT + 3 * SECOND),
+        "the waiver did not cost the command its apply stamp"
+    );
+    let stages: Vec<StaleStage> = record
+        .stale_observed()
+        .iter()
+        .map(StaleObserved::stage)
+        .collect();
+    assert_eq!(stages, vec![StaleStage::Intake, StaleStage::Dispatch]);
+    assert_eq!(
+        record.stale_observed()[1].current_revision(),
+        MOVED + 1,
+        "the second waiver recorded the revision intake saw"
+    );
+    assert_eq!(ledger.entries().len(), 3);
+    assert_eq!(
+        ledger.entries()[2].stale,
+        None,
+        "apply waives nothing of its own"
+    );
+
+    // The audit survives the wire: a row read back out of `human_commands`
+    // still says the command ran on a revision nobody had looked at.
+    let json = serde_json::to_string(record).expect("serialize");
+    let back: CommandRecord = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back.stale_observed(), record.stale_observed());
+    assert_eq!(back.state(), HumanCommandState::Applied);
+}
+
+#[test]
+fn a_waived_outcome_round_trips_through_json() {
+    let outcome = CommandOutcome::AcceptedStale {
+        state: HumanCommandState::Received,
+        stale: StaleObserved::new(StaleStage::Intake, REVISION, MOVED, ISSUED_AT).expect("stale"),
+    };
+    let json = serde_json::to_string(&outcome).expect("serialize");
+    assert!(json.contains("\"stage\":\"INTAKE\""), "{json}");
+
+    let back: CommandOutcome = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, outcome);
+}
+
+#[test]
+fn a_stale_row_that_waived_nothing_is_refused_at_the_boundary() {
+    // A waiver record whose two revisions agree would put an exception in the
+    // audit trail where none happened, and one stamped at the epoch is an
+    // unset field wearing a timestamp.
+    assert!(StaleObserved::new(StaleStage::Intake, REVISION, REVISION, ISSUED_AT).is_err());
+    assert!(StaleObserved::new(StaleStage::Dispatch, REVISION, MOVED, 0).is_err());
+    assert!(StaleObserved::new(StaleStage::Dispatch, REVISION, MOVED, ISSUED_AT).is_ok());
+
+    let forged = format!(
+        "{{\"stage\":\"DISPATCH\",\"expected_revision\":{REVISION},\
+         \"current_revision\":{REVISION},\"at_ns\":{ISSUED_AT}}}"
+    );
+    assert!(serde_json::from_str::<StaleObserved>(&forged).is_err());
+}
+
+#[test]
+fn stale_stage_codes_are_stable() {
+    let codes: Vec<&str> = StaleStage::ALL.iter().map(|stage| stage.code()).collect();
+    assert_eq!(codes, vec!["INTAKE", "DISPATCH"]);
+    for stage in StaleStage::ALL {
+        assert_eq!(StaleStage::from_code(stage.code()), Ok(stage));
+    }
+    assert!(matches!(
+        StaleStage::from_code("APPLY"),
+        Err(SurfaceError::UnknownCode(_))
+    ));
+}
+
 #[test]
 fn reject_reason_codes_are_stable() {
+    // The class-aware stale handling added no reason: a waived command is not
+    // refused, and a refused one still says STALE_COMMAND.
     let codes: Vec<&str> = RejectReason::ALL
         .iter()
         .map(|reason| reason.code())

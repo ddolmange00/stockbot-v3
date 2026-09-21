@@ -6,9 +6,12 @@
 //! empty why-not list is a fact rather than an absence, and an empty
 //! capability report is an absence rather than a clean bill of health.
 //!
-//! The last test closes the loop with `IMP-60` §3/IN-0037: the revision an
-//! operator's command must echo comes from the card they were looking at, and
-//! a command built from a card of the previous revision is `STALE_COMMAND`.
+//! The last tests close the loop with `IMP-60` §3/IN-0037: the revision an
+//! operator's command must echo comes from the card they were looking at. A
+//! command built from a card of the previous revision is `STALE_COMMAND` — and
+//! an *exit* built from that same superseded card is carried out anyway, with
+//! the waiver recorded, because IN-0037 handles protection commands fail-safe
+//! under stale state.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +28,7 @@ use stock_surface::card::{
 use stock_surface::command::{
     ActorId, CommandId, CommandLedger, CommandOutcome, EntityId, EntityKind, EntityRef,
     HumanCommand, HumanCommandKind, HumanPayload, NeutralCommand, RejectReason, Rejection,
+    RiskReducing, StaleStage,
 };
 use stock_surface::error::SurfaceError;
 
@@ -448,6 +452,36 @@ fn a_command_built_from_the_card_on_screen_is_current() {
         .intake(command, RENDERED_AT + SECOND, REVISION)
         .expect("intake");
     assert_eq!(verdict.state(), HumanCommandState::Received);
+}
+
+#[test]
+fn an_exit_built_from_a_superseded_card_is_still_carried_out() {
+    // Same superseded screen, a command that reduces risk. Refusing it because
+    // the card aged is the failure IN-0037's fail-safe clause forbids, so the
+    // command is received and the revision it actually ran against is recorded.
+    let card = HumanCard::new(draft()).expect("card");
+    let command = HumanCommand::new(
+        CommandId::new("exit-from-stale-card").expect("id"),
+        ActorId::new("owner").expect("actor"),
+        HumanCommandKind::RiskReducing(RiskReducing::Exit),
+        card.subject().clone(),
+        card.expected_revision().expect("revision"),
+        RENDERED_AT,
+        RENDERED_AT + 30 * SECOND,
+        HumanPayload::empty(),
+    )
+    .expect("command");
+
+    let mut ledger = CommandLedger::new();
+    let verdict = ledger
+        .intake(command, RENDERED_AT + SECOND, REVISION + 1)
+        .expect("intake");
+
+    assert_eq!(verdict.state(), HumanCommandState::Received);
+    let stale = verdict.stale().expect("the waiver must be recorded");
+    assert_eq!(stale.stage(), StaleStage::Intake);
+    assert_eq!(stale.expected_revision(), REVISION);
+    assert_eq!(stale.current_revision(), REVISION + 1);
 }
 
 #[test]

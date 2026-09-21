@@ -7,8 +7,9 @@
 //! sequence:
 //!
 //! ```text
-//! now > expires_at            -> reject(EXPIRED)
-//! current_revision != expected -> reject(STALE_COMMAND)
+//! now > expires_at             -> reject(EXPIRED)
+//! current_revision != expected -> risk-increasing / neutral: reject(STALE_COMMAND)
+//!                                 risk-reducing: proceed, record StaleObserved
 //! persist(command, RECEIVED)
 //! runtime.evaluate(command)      <- CommandLedger::dispatch
 //! persist(final_state, reason)   <- CommandLedger::apply / ::reject
@@ -17,21 +18,48 @@
 //! The order matters on its own: an expired command that also names a stale
 //! revision is `EXPIRED`, not `STALE_COMMAND`, so an operator reading the
 //! ledger sees the first thing that was wrong rather than whichever check a
-//! later refactor happened to run first.
+//! later refactor happened to run first. A dead TTL refuses every class:
+//! IN-0037 grants its fail-safe waiver to *stale* state and names no command
+//! that may still run after its own window closed.
 //!
-//! Both refusals are *recorded*: `human.sql` keeps `REJECTED` rows with a
-//! `reject_reason`, and "nothing happened" is not an answer to a click.
+//! # A moved revision is not one answer for every command
+//!
+//! IN-0037: *"보호/축소 명령은 stale 상황에서도 가능한 범위에서 fail-safe
+//! 처리하되 결과를 명확히 기록한다"*; `IMP-60` §4: *"위험 축소/kill activate는
+//! 더 fail-safe하게 허용 가능하되 audit 필수"*. The revision check therefore
+//! asks [`HumanCommandKind::fail_safe_when_stale`] before it refuses: a kill
+//! switch, a new-risk pause, a reconcile request, an exit or a trim still goes
+//! through when the target moved under the operator's screen, and the waiver
+//! is written down — a [`StaleObserved`] on the row and on the append-only
+//! entry, carrying both revisions and the instant they disagreed.
+//!
+//! Nothing is re-interpreted here, which is the IN-0037 prohibition this
+//! waiver has to survive: the payload the operator sent is the payload the
+//! runtime receives. What the waiver buys is that the runtime gets to judge it
+//! against the state as it *now* is — outside this crate, in
+//! `runtime.evaluate` — and a brake can only ever be applied to the present
+//! state. A runtime that cannot carry the command out says so through
+//! [`CommandLedger::reject`], and that refusal lands on the same row.
+//!
+//! Risk-increasing commands keep the flat refusal. So do neutral ones: a note
+//! or an acknowledgement protects nothing, so it has no claim on a waiver
+//! granted to brakes.
+//!
+//! Refusals and waivers are both *recorded*: `human.sql` keeps `REJECTED` rows
+//! with a `reject_reason`, and "nothing happened" is not an answer to a click.
 //!
 //! # The same two checks run again at the handoff
 //!
 //! Durable-before-action puts a persisted `RECEIVED` row between the checks and
 //! the act, so the checks alone decide nothing: the TTL can elapse and the
 //! target can move while the row waits. [`CommandLedger::dispatch`] therefore
-//! re-runs expiry and current revision in the same order, against the instant
-//! and the revision at the handoff (IN-0037: expected entity revision + TTL,
-//! `REJECT_STALE_COMMAND`, no automatic re-interpretation). Intake keeps its
-//! own copy of the checks — a command that is already dead should never cost a
-//! runtime evaluation — and neither check substitutes for the other.
+//! re-runs expiry and the class-aware revision check in the same order,
+//! against the instant and the revision at the handoff (IN-0037: expected
+//! entity revision + TTL, `REJECT_STALE_COMMAND` with no automatic
+//! re-interpretation, fail-safe handling for protection commands, the result
+//! recorded either way). Intake keeps its own copy of the checks — a command
+//! that is already dead should never cost a runtime evaluation — and neither
+//! check substitutes for the other.
 //!
 //! `apply` needs no third copy: it can only follow a `DISPATCHED` row, and the
 //! runtime has acted by then. Withdrawing a command that is already in flight
@@ -260,6 +288,28 @@ impl HumanCommandKind {
             HumanCommandKind::RiskReducing(_) => RiskClass::Reducing,
             HumanCommandKind::Neutral(_) => RiskClass::Neutral,
         }
+    }
+
+    /// Whether a target revision that moved under the operator still lets this
+    /// command through, with the mismatch recorded as a [`StaleObserved`].
+    ///
+    /// IN-0037: *"보호/축소 명령은 stale 상황에서도 가능한 범위에서 fail-safe
+    /// 처리하되 결과를 명확히 기록한다"*. The waived set is exactly
+    /// [`RiskClass::Reducing`] — every command in it either removes exposure
+    /// ([`RiskReducing::Reduce`], [`RiskReducing::Exit`]) or engages a
+    /// monotone brake ([`RiskReducing::KillActivate`],
+    /// [`RiskReducing::PauseNewRisk`]) or asks for broker truth
+    /// ([`RiskReducing::RequestReconcile`]), and none of them can make the
+    /// position larger than the operator's stale screen showed, whichever
+    /// revision the runtime applies it to. "가능한 범위" is the runtime's half:
+    /// a trim for more than is still held is not silently re-interpreted here,
+    /// it is a command the runtime refuses when it evaluates it.
+    ///
+    /// Risk-increasing and neutral commands are refused — `REJECT_STALE_COMMAND`
+    /// in IN-0037's own words for the first, and nothing to protect for the
+    /// second.
+    pub const fn fail_safe_when_stale(self) -> bool {
+        matches!(self.risk_class(), RiskClass::Reducing)
     }
 
     /// Parses a command code.
@@ -536,8 +586,11 @@ code_enum! {
         /// handoff (`IMP-60` §3).
         Expired => "EXPIRED",
         /// The target moved since the operator looked at it — at intake or
-        /// between intake and the handoff (`IMP-60` §3, IN-0037: no automatic
-        /// re-interpretation).
+        /// between intake and the handoff — and the command is not one of the
+        /// protection commands IN-0037 waives the check for (`IMP-60` §3,
+        /// IN-0037: no automatic re-interpretation). The waived ones carry a
+        /// [`StaleObserved`] instead of this reason; see
+        /// [`HumanCommandKind::fail_safe_when_stale`].
         StaleCommand => "STALE_COMMAND",
         /// A risk-increasing command arrived without the latest read-model
         /// refresh (`IMP-60` §4).
@@ -624,6 +677,128 @@ impl Rejection {
 impl core::fmt::Display for Rejection {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}: {}", self.reason, self.detail)
+    }
+}
+
+// ── the waived revision ──────────────────────────────────────────────────────
+
+code_enum! {
+    /// Which of the two revision checks waived a mismatch.
+    ///
+    /// Both can fire on the same command: the target may already have moved
+    /// when the operator clicked, and move again while the `RECEIVED` row waits
+    /// for the handoff.
+    pub enum StaleStage {
+        /// [`CommandLedger::intake`].
+        Intake => "INTAKE",
+        /// [`CommandLedger::dispatch`], the runtime handoff.
+        Dispatch => "DISPATCH",
+    }
+}
+
+/// A revision mismatch that was **waived rather than refused**, with the two
+/// revisions that disagreed.
+///
+/// This is the *"결과를 명확히 기록"* half of IN-0037's fail-safe clause. It is
+/// recorded only where the check was waived — a command refused with
+/// [`RejectReason::StaleCommand`] carries its refusal instead — so a non-empty
+/// [`CommandRecord::stale_observed`] means exactly one thing: this command was
+/// handed on against a revision the operator never saw, because refusing a
+/// brake was the more dangerous answer.
+///
+/// It is not a re-interpretation and it is not an approval. The runtime
+/// evaluates the waived command against the state as it is *at evaluation
+/// time* — outside this crate — and remains free to refuse it there
+/// ([`CommandLedger::reject`]), which is where "가능한 범위" is decided.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "StaleObservedWire")]
+pub struct StaleObserved {
+    stage: StaleStage,
+    expected_revision: u64,
+    current_revision: u64,
+    at_ns: i64,
+}
+
+/// Untrusted wire shape of [`StaleObserved`]; only reachable through `TryFrom`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StaleObservedWire {
+    stage: StaleStage,
+    expected_revision: u64,
+    current_revision: u64,
+    at_ns: i64,
+}
+
+impl TryFrom<StaleObservedWire> for StaleObserved {
+    type Error = SurfaceError;
+
+    fn try_from(wire: StaleObservedWire) -> Result<StaleObserved, SurfaceError> {
+        StaleObserved::new(
+            wire.stage,
+            wire.expected_revision,
+            wire.current_revision,
+            wire.at_ns,
+        )
+    }
+}
+
+impl StaleObserved {
+    /// Records a waived mismatch.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::InvalidField`] when the two revisions are equal — a
+    /// stored row claiming a command ran "despite" the revision it expected
+    /// would put a waiver in the audit trail where none happened — or when the
+    /// instant is not a positive epoch-nanosecond timestamp.
+    pub fn new(
+        stage: StaleStage,
+        expected_revision: u64,
+        current_revision: u64,
+        at_ns: i64,
+    ) -> Result<StaleObserved, SurfaceError> {
+        if expected_revision == current_revision {
+            return Err(SurfaceError::invalid_field(
+                "stale_observed.current_revision",
+                "must differ from expected_revision; nothing was waived otherwise",
+            ));
+        }
+        Ok(StaleObserved {
+            stage,
+            expected_revision,
+            current_revision,
+            at_ns: positive_ns("stale_observed.at_ns", at_ns)?,
+        })
+    }
+
+    /// Which check waived it.
+    pub const fn stage(&self) -> StaleStage {
+        self.stage
+    }
+
+    /// The revision the operator's screen showed.
+    pub const fn expected_revision(&self) -> u64 {
+        self.expected_revision
+    }
+
+    /// The revision the target actually carried at that moment.
+    pub const fn current_revision(&self) -> u64 {
+        self.current_revision
+    }
+
+    /// When the two were compared.
+    pub const fn at_ns(&self) -> i64 {
+        self.at_ns
+    }
+}
+
+impl core::fmt::Display for StaleObserved {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{} waived stale revision: expected {}, current {} at {}ns",
+            self.stage, self.expected_revision, self.current_revision, self.at_ns
+        )
     }
 }
 
@@ -1057,8 +1232,21 @@ fn rejection(reason: RejectReason, detail: &'static str) -> Rejection {
 /// What the ledger did with a command.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CommandOutcome {
-    /// The command moved to this state.
+    /// The command moved to this state, against the revision it expected.
     Accepted(HumanCommandState),
+    /// The command moved to this state although the target had moved: one of
+    /// the protection commands IN-0037 waives the revision check for.
+    ///
+    /// A separate variant rather than a flag, because the waiver is part of
+    /// the answer: a caller that matched [`CommandOutcome::Accepted`] alone
+    /// would carry a brake out on a moved target and log it as an ordinary
+    /// success, which is the "결과를 명확히 기록" this clause exists for.
+    AcceptedStale {
+        /// The state the command moved to.
+        state: HumanCommandState,
+        /// The mismatch that was waived.
+        stale: StaleObserved,
+    },
     /// The command was refused and the reason persisted.
     Rejected(Rejection),
 }
@@ -1067,7 +1255,7 @@ impl CommandOutcome {
     /// The lifecycle state the command is now in.
     pub const fn state(&self) -> HumanCommandState {
         match self {
-            CommandOutcome::Accepted(state) => *state,
+            CommandOutcome::Accepted(state) | CommandOutcome::AcceptedStale { state, .. } => *state,
             CommandOutcome::Rejected(_) => HumanCommandState::Rejected,
         }
     }
@@ -1075,8 +1263,16 @@ impl CommandOutcome {
     /// The refusal, if this outcome is one.
     pub const fn rejection(&self) -> Option<&Rejection> {
         match self {
-            CommandOutcome::Accepted(_) => None,
+            CommandOutcome::Accepted(_) | CommandOutcome::AcceptedStale { .. } => None,
             CommandOutcome::Rejected(rejection) => Some(rejection),
+        }
+    }
+
+    /// The waived mismatch, if this outcome was reached on a stale revision.
+    pub const fn stale(&self) -> Option<&StaleObserved> {
+        match self {
+            CommandOutcome::AcceptedStale { stale, .. } => Some(stale),
+            CommandOutcome::Accepted(_) | CommandOutcome::Rejected(_) => None,
         }
     }
 }
@@ -1103,6 +1299,12 @@ impl IntakeVerdict {
         self.outcome.state()
     }
 
+    /// The mismatch intake waived, if it let a protection command through on a
+    /// revision that had already moved.
+    pub const fn stale(&self) -> Option<&StaleObserved> {
+        self.outcome.stale()
+    }
+
     /// Whether this call is the one that wrote the row.
     pub const fn is_first(&self) -> bool {
         self.first
@@ -1122,6 +1324,12 @@ pub struct CommandEntry {
     pub to: HumanCommandState,
     /// Why, for a refusal.
     pub reason: Option<RejectReason>,
+    /// The revision mismatch waived at this transition, if any.
+    ///
+    /// Present whenever the check was waived — including when the same call
+    /// went on to refuse the command for a different reason, because the
+    /// waiver still happened and the audit trail says so.
+    pub stale: Option<StaleObserved>,
     /// When the transition was recorded.
     pub at_ns: i64,
 }
@@ -1138,6 +1346,7 @@ pub struct CommandRecord {
     intake: CommandOutcome,
     state: HumanCommandState,
     rejection: Option<Rejection>,
+    stale_observed: Vec<StaleObserved>,
     received_at_ns: i64,
     applied_at_ns: Option<i64>,
 }
@@ -1162,6 +1371,17 @@ impl CommandRecord {
     /// (`human_commands.reject_reason`).
     pub const fn rejection(&self) -> Option<&Rejection> {
         self.rejection.as_ref()
+    }
+
+    /// Every revision mismatch this command was waived through, in the order
+    /// they were observed (IN-0037 *"결과를 명확히 기록"*).
+    ///
+    /// Kept beside the final `APPLIED`/`REJECTED` state rather than consumed by
+    /// it: a brake that ran against a target the operator had not seen is
+    /// exactly the row someone has to be able to find afterwards. Empty for
+    /// every command that matched the revision it expected.
+    pub fn stale_observed(&self) -> &[StaleObserved] {
+        &self.stale_observed
     }
 
     /// When the row was first written.
@@ -1211,7 +1431,13 @@ impl CommandLedger {
         CommandLedger::default()
     }
 
-    /// Runs `IMP-60` §3 intake: expiry, then revision, then persist.
+    /// Runs `IMP-60` §3 intake: expiry, then the class-aware revision check,
+    /// then persist.
+    ///
+    /// A moved revision refuses a risk-increasing or neutral command
+    /// (`STALE_COMMAND`) and is *waived* for a protection command, which is
+    /// persisted `RECEIVED` with a [`StaleObserved`] on its row and on its
+    /// entry ([`HumanCommandKind::fail_safe_when_stale`], IN-0037).
     ///
     /// Resending the same command returns the first verdict with
     /// [`IntakeVerdict::is_first`] `false` and appends nothing.
@@ -1254,21 +1480,33 @@ impl CommandLedger {
                 RejectReason::Expired,
                 "command TTL elapsed before intake",
             ))
-        } else if current_revision != command.expected_revision() {
+        } else if current_revision == command.expected_revision() {
+            CommandOutcome::Accepted(HumanCommandState::Received)
+        } else if command.kind().fail_safe_when_stale() {
+            CommandOutcome::AcceptedStale {
+                state: HumanCommandState::Received,
+                stale: Self::waived(
+                    StaleStage::Intake,
+                    command.expected_revision(),
+                    current_revision,
+                    now_ns,
+                ),
+            }
+        } else {
             CommandOutcome::Rejected(rejection(
                 RejectReason::StaleCommand,
                 "target revision moved since the operator read it",
             ))
-        } else {
-            CommandOutcome::Accepted(HumanCommandState::Received)
         };
 
+        let stale = outcome.stale().cloned();
         let command_id = command.command_id().clone();
         self.entries.push(CommandEntry {
             command_id: command_id.clone(),
             from: None,
             to: outcome.state(),
             reason: outcome.rejection().map(Rejection::reason),
+            stale: stale.clone(),
             at_ns: now_ns,
         });
         self.records.insert(
@@ -1278,6 +1516,7 @@ impl CommandLedger {
                 intake: outcome.clone(),
                 state: outcome.state(),
                 rejection: outcome.rejection().cloned(),
+                stale_observed: stale.into_iter().collect(),
                 received_at_ns: now_ns,
                 applied_at_ns: None,
             },
@@ -1294,11 +1533,21 @@ impl CommandLedger {
     /// The handoff, not intake, is the moment that matters, so §3's two checks
     /// run here again in §3's order against `now_ns` and `current_revision` —
     /// the *current* revision of the target, read at the handoff, not the one
-    /// intake saw. A command whose TTL elapsed while it sat in `RECEIVED`, or
-    /// whose target moved in the meantime, is refused here (IN-0037). Then the
+    /// intake saw. A command whose TTL elapsed while it sat in `RECEIVED` is
+    /// refused here whatever it asks for; one whose target moved in the
+    /// meantime is refused unless it is a protection command, which is handed
+    /// over with the mismatch recorded as a [`StaleObserved`] (IN-0037
+    /// fail-safe clause, [`HumanCommandKind::fail_safe_when_stale`]). Then the
     /// class has the axes it needs ([`authorize`]) and the evidence is checked
     /// to be about this command — the same actor, the same revision, and
     /// gathered at a time that had already happened.
+    ///
+    /// A waived command is handed over exactly as the operator sent it. What it
+    /// means against the state as it now is belongs to `runtime.evaluate`,
+    /// outside this crate; a runtime that cannot carry it out records that
+    /// through [`CommandLedger::reject`] on the same row. The waiver relaxes
+    /// the revision check and nothing else — §4 evidence, the authenticated
+    /// actor included, is still required in full.
     ///
     /// Every one of those failures is a durable `REJECTED` row on the same
     /// command and the same audit ledger (IN-0093: *"모든 명령은 동일
@@ -1334,28 +1583,64 @@ impl CommandLedger {
         }
 
         let command = record.command();
+        let moved = current_revision != command.expected_revision();
+        let mut stale = None;
         let refusal = if now_ns > command.expires_at_ns() {
             Some(rejection(
                 RejectReason::Expired,
                 "command TTL elapsed before the runtime handoff",
             ))
-        } else if current_revision != command.expected_revision() {
+        } else if moved && !command.kind().fail_safe_when_stale() {
             Some(rejection(
                 RejectReason::StaleCommand,
                 "target revision moved between intake and the runtime handoff",
             ))
         } else {
+            if moved {
+                stale = Some(Self::waived(
+                    StaleStage::Dispatch,
+                    command.expected_revision(),
+                    current_revision,
+                    now_ns,
+                ));
+            }
             match authorize(command.kind(), evidence) {
                 Err(rejection) => Some(rejection),
                 Ok(()) => Self::evidence_binding(command, evidence, now_ns),
             }
         };
-        let outcome = match refusal {
-            Some(rejection) => CommandOutcome::Rejected(rejection),
-            None => CommandOutcome::Accepted(HumanCommandState::Dispatched),
+        let outcome = match (refusal, stale.clone()) {
+            (Some(rejection), _) => CommandOutcome::Rejected(rejection),
+            (None, Some(stale)) => CommandOutcome::AcceptedStale {
+                state: HumanCommandState::Dispatched,
+                stale,
+            },
+            (None, None) => CommandOutcome::Accepted(HumanCommandState::Dispatched),
         };
-        self.record_transition(command_id, &outcome, now_ns);
+        self.record_transition(command_id, &outcome, stale, now_ns);
         Ok(outcome)
+    }
+
+    /// Builds the record of a mismatch this ledger has just waived.
+    ///
+    /// Both [`StaleObserved`] invariants are established by the call sites: the
+    /// two revisions were compared unequal one line earlier, and `now_ns` was
+    /// validated positive on entry. Building the value from its parts rather
+    /// than calling the fallible constructor keeps an impossible `Err` from
+    /// turning into either an `unwrap` or a silently dropped audit record
+    /// (`IMP-CODE-RULES` §10).
+    const fn waived(
+        stage: StaleStage,
+        expected_revision: u64,
+        current_revision: u64,
+        at_ns: i64,
+    ) -> StaleObserved {
+        StaleObserved {
+            stage,
+            expected_revision,
+            current_revision,
+            at_ns,
+        }
     }
 
     /// Checks that the evidence is about *this* command, at a time that had
@@ -1508,6 +1793,7 @@ impl CommandLedger {
         self.record_transition(
             command_id,
             &CommandOutcome::Accepted(HumanCommandState::Applied),
+            None,
             now_ns,
         );
         Ok(())
@@ -1537,21 +1823,41 @@ impl CommandLedger {
                 to: HumanCommandState::Rejected,
             });
         }
-        self.record_transition(command_id, &CommandOutcome::Rejected(rejection), now_ns);
+        self.record_transition(
+            command_id,
+            &CommandOutcome::Rejected(rejection),
+            None,
+            now_ns,
+        );
         Ok(())
     }
 
-    /// Writes one transition: the row's new state plus the append-only entry.
+    /// Writes one transition: the row's new state, any waived mismatch, and the
+    /// append-only entry.
+    ///
+    /// `stale` is passed in rather than read off `outcome` because the two can
+    /// differ: a protection command waived through the revision check and then
+    /// refused by §4 ends as [`CommandOutcome::Rejected`], and the waiver it
+    /// was granted on the way there is still part of what happened.
     ///
     /// Only called after the transition has been checked, so a missing record
     /// here would be a bug in this module rather than bad input; the `if let`
     /// keeps that impossible case from becoming a panic
     /// (`IMP-CODE-RULES` §10).
-    fn record_transition(&mut self, command_id: &CommandId, outcome: &CommandOutcome, now_ns: i64) {
+    fn record_transition(
+        &mut self,
+        command_id: &CommandId,
+        outcome: &CommandOutcome,
+        stale: Option<StaleObserved>,
+        now_ns: i64,
+    ) {
         if let Some(record) = self.records.get_mut(command_id) {
             let from = record.state;
             record.state = outcome.state();
             record.rejection = outcome.rejection().cloned();
+            if let Some(stale) = stale.clone() {
+                record.stale_observed.push(stale);
+            }
             if outcome.state() == HumanCommandState::Applied {
                 record.applied_at_ns = Some(now_ns);
             }
@@ -1560,6 +1866,7 @@ impl CommandLedger {
                 from: Some(from),
                 to: outcome.state(),
                 reason: outcome.rejection().map(Rejection::reason),
+                stale,
                 at_ns: now_ns,
             });
         }

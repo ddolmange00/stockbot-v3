@@ -43,7 +43,11 @@ Surface는 broker client를 가지지 않는다.
 apply:
 
     if now > expires_at { reject(EXPIRED); }
-    if current_revision != expected_revision { reject(STALE_COMMAND); }
+    if current_revision != expected_revision {
+        // 위험 증가·중립 = reject(STALE_COMMAND). 보호/축소(§4, IN-0037 요구4) = 통과하되
+        // StaleObserved{stage, expected, current, at} 를 같은 원장 행에 기록(자동 재해석 0).
+        if !kind.fail_safe_when_stale() { reject(STALE_COMMAND); } else { record_stale(); }
+    }
     persist(command, RECEIVED);
     runtime.evaluate(command);
     persist(final_state, reason);

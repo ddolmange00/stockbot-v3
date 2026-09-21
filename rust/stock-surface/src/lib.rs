@@ -4,7 +4,10 @@
 //! socket, a database or a clock:
 //!
 //! * [`command`] — the §3 [`HumanCommand`] and its durable intake order
-//!   (expired → stale → persist `RECEIVED` → evaluate → final), the §4
+//!   (expired → stale → persist `RECEIVED` → evaluate → final), where "stale"
+//!   reads the command's class: a protection command is waived through a
+//!   revision that moved and the waiver is recorded as a [`StaleObserved`]
+//!   (IN-0037), everything else is refused. Plus the §4
 //!   five-axis evidence a risk-increasing command needs, and
 //!   [`CommandLedger`], the append-only book where the same `command_id`
 //!   resent by a double click or a reconnect returns the first judgement and
@@ -189,8 +192,8 @@ pub use command::{
     ActorAuth, ActorId, ApprovalEvent, ApprovalId, AuthMethod, CommandEntry, CommandId,
     CommandLedger, CommandOutcome, CommandRecord, EntityId, EntityKind, EntityRef, ExplicitConfirm,
     HumanCommand, HumanCommandKind, HumanPayload, IntakeVerdict, NeutralCommand, PayloadValue,
-    RejectReason, Rejection, RiskApproval, RiskClass, RiskIncreasing, RiskReducing, StateRefresh,
-    authorize,
+    RejectReason, Rejection, RiskApproval, RiskClass, RiskIncreasing, RiskReducing, StaleObserved,
+    StaleStage, StateRefresh, authorize,
 };
 pub use error::SurfaceError;
 pub use ledger::{
