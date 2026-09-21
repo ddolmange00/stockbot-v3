@@ -406,6 +406,37 @@ fn a_fenced_writer_can_no_longer_write() {
     assert_eq!(actor, "stock-runtime");
 }
 
+#[test]
+fn stale_holder_cannot_release_successor_and_release_preserves_fencing_generation() {
+    let scratch = Scratch::new("releasefence");
+    let mut stale_holder = scratch.open(WriterId::StockRuntime).expect("first open");
+    let stale_token = stale_holder.token();
+    let mut current_holder = scratch.open(WriterId::StockRuntime).expect("successor");
+    let current_token = current_holder.token();
+    assert!(current_token > stale_token);
+
+    assert!(matches!(
+        stale_holder.release_lease(),
+        Err(DomainError::LeaseLost)
+    ));
+    current_holder
+        .renew_lease()
+        .expect("stale release must not affect successor");
+
+    current_holder
+        .release_lease()
+        .expect("current fenced release");
+    assert!(matches!(
+        current_holder.renew_lease(),
+        Err(DomainError::LeaseLost)
+    ));
+
+    let next_holder = scratch
+        .open(WriterId::StockRuntime)
+        .expect("immediate reacquire");
+    assert!(next_holder.token() > current_token);
+}
+
 /// A takeover that happens while the old holder sleeps (heartbeat expiry) must
 /// have the same effect as an explicit one.
 #[test]

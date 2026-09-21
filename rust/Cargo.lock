@@ -2267,6 +2267,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "stock-host"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "stock-domain",
+ "stock-runtime",
+]
+
+[[package]]
 name = "stock-ipc"
 version = "0.1.0"
 dependencies = [

@@ -236,6 +236,8 @@ pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 pub const SELF_FENCE_MISSED_HEARTBEATS: i64 = 3;
 
 const LEASE_ID: &str = "singleton";
+// A released row retains the fencing generation but names no writer process.
+const RELEASED_PID: i64 = 0;
 
 /// Source of `now_ns` for lease decisions.
 ///
@@ -482,6 +484,27 @@ impl WriterConnection {
         Ok(value)
     }
 
+    /// Relinquishes this writer's authority without resetting the fencing token.
+    ///
+    /// The ownership check (role, current process and token) and release share
+    /// `BEGIN IMMEDIATE`. A superseded or already released connection gets
+    /// [`DomainError::LeaseLost`] and cannot release a successor's lease.
+    /// The retained row has no owner (`pid = 0`); the next claim increments its
+    /// token, so even an older connection in the same process stays fenced.
+    ///
+    /// Call explicitly at the lifecycle's release step, after draining and
+    /// persisting work. Drop does not release: closing a handle is not evidence
+    /// that shutdown work finished. SQLite failures propagate to the caller.
+    pub fn release_lease(&mut self) -> Result<(), DomainError> {
+        self.write_transaction(|tx| {
+            tx.execute(
+                "UPDATE writer_lease SET pid = ?2 WHERE lease_id = ?1",
+                params![LEASE_ID, RELEASED_PID],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Refreshes the heartbeat at the host clock's instant.
     ///
     /// Convenience wrapper over [`renew_lease_at`](Self::renew_lease_at) for
@@ -720,7 +743,12 @@ fn claim_locked(
             // role: two `stock-execd` instances are exactly as dangerous as one
             // `stock-execd` plus one `stock-runtime`. `is_live` is also where a
             // backwards clock becomes an error rather than an eviction.
-            if held.pid != my_pid && policy.is_live(held.heartbeat_ns, now_ns)? {
+            // An explicitly released row carries only the token high-water
+            // mark. It cannot block an immediate restart in another process.
+            if held.pid != RELEASED_PID
+                && held.pid != my_pid
+                && policy.is_live(held.heartbeat_ns, now_ns)?
+            {
                 return Err(DomainError::LeaseHeld);
             }
             // Our own row is still checked against the clock, so a claim can

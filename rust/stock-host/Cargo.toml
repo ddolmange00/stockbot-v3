@@ -1,0 +1,24 @@
+[package]
+name = "stock-host"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+autobins = false
+
+# Process composition lives above the semantic libraries. Future execution
+# dependencies belong here, never in stock-runtime just to support a bin.
+[[bin]]
+name = "stock-runtime"
+path = "src/bin/stock-runtime.rs"
+
+[[bin]]
+name = "stock-execd"
+path = "src/bin/stock-execd.rs"
+
+[dependencies]
+stock-domain = { path = "../stock-domain" }
+stock-runtime = { path = "../stock-runtime" }
+
+[dev-dependencies]
+rusqlite = { workspace = true }
