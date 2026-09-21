@@ -7,6 +7,8 @@
 -- lease_token is a fencing token. It increments on every acquisition, so a
 -- writer that was paused long enough to be taken over discovers it on its next
 -- renew instead of writing with stale authority.
+-- A fenced release sets pid = 0 (no process owner), retaining the row so the
+-- next acquisition increments the token instead of reusing an old generation.
 --
 -- Times are unix **nanoseconds**, not seconds. The owner boundary is exact —
 -- 30.000s still holds the lease and only >30.000s may be taken over — and a

@@ -492,9 +492,140 @@ fn a_reconnect_by_the_same_process_bumps_the_token() {
     assert!(matches!(blocked, Err(DomainError::LeaseLost)));
 }
 
+#[test]
+fn release_preserves_tokens_and_stale_connections_cannot_release_successors() {
+    let scratch = Scratch::new("release-successor");
+    let mut old = scratch.open_at(WriterId::StockRuntime, T0).unwrap();
+    let mut successor = scratch.open_at(WriterId::StockRuntime, T0).unwrap();
+    let owned = lease_row(&successor);
+    assert!(matches!(old.release_lease(), Err(DomainError::LeaseLost)));
+    assert_eq!(lease_row(&successor), owned);
+
+    successor.release_lease().unwrap();
+    let released = lease_row(&successor);
+    assert_eq!(released, (owned.0, 0, owned.2, owned.3));
+    assert!(matches!(old.release_lease(), Err(DomainError::LeaseLost)));
+    assert!(matches!(
+        successor.lease_health_at(T0),
+        Err(DomainError::LeaseLost)
+    ));
+    assert!(matches!(
+        successor.renew_lease_at(T0),
+        Err(DomainError::LeaseLost)
+    ));
+    assert!(matches!(
+        successor.write_transaction::<()>(|_| panic!("released writer must not run writes")),
+        Err(DomainError::LeaseLost)
+    ));
+
+    // Same role, pid and instant: only the retained token prevents ABA.
+    let mut latest = scratch.open_at(WriterId::StockRuntime, T0).unwrap();
+    assert_eq!(latest.token(), successor.token() + 1);
+    let owned = lease_row(&latest);
+    for stale in [&mut old, &mut successor] {
+        assert!(matches!(stale.release_lease(), Err(DomainError::LeaseLost)));
+        assert!(matches!(
+            stale.renew_lease_at(T0),
+            Err(DomainError::LeaseLost)
+        ));
+        assert!(matches!(
+            stale.write_transaction::<()>(|_| panic!("stale writer must not run writes")),
+            Err(DomainError::LeaseLost)
+        ));
+        assert_eq!(lease_row(&latest), owned);
+    }
+    drop(old);
+    drop(successor);
+    assert_eq!(lease_row(&latest), owned);
+    latest.renew_lease_at(T0 + S).unwrap();
+    latest.write_transaction(|_| Ok(())).unwrap();
+    latest.release_lease().unwrap();
+    assert!(matches!(
+        latest.release_lease(),
+        Err(DomainError::LeaseLost)
+    ));
+}
+
+#[test]
+fn release_requires_matching_writer_process_and_token_independently() {
+    let pid = i64::from(std::process::id());
+    for (writer, owner_pid, token) in [
+        (WriterId::StockExecd, pid, 1),
+        (WriterId::StockRuntime, pid + 1, 1),
+        (WriterId::StockRuntime, pid, 2),
+    ] {
+        let scratch = Scratch::new("release-ownership");
+        let mut old = scratch.open_at(WriterId::StockRuntime, T0).unwrap();
+        assert_eq!(old.token(), 1);
+        old.write_transaction(|tx| {
+            tx.execute(
+                "UPDATE writer_lease SET writer = ?1, pid = ?2, lease_token = ?3",
+                params![writer.code(), owner_pid, token],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let before = lease_row(&old);
+        assert!(matches!(old.release_lease(), Err(DomainError::LeaseLost)));
+        assert_eq!(lease_row(&old), before);
+    }
+}
+
+#[test]
+fn release_of_a_missing_lease_fails_closed() {
+    let scratch = Scratch::new("release-missing");
+    let mut db = scratch.open_at(WriterId::StockRuntime, T0).unwrap();
+    db.write_transaction(|tx| {
+        tx.execute("DELETE FROM writer_lease", [])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(matches!(db.release_lease(), Err(DomainError::LeaseLost)));
+    let count: i64 = db
+        .read(|conn| Ok(conn.query_row("SELECT count(*) FROM writer_lease", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn release_does_not_reset_the_clock_regression_guard() {
+    let scratch = Scratch::new("release-clock");
+    let mut db = scratch.open_at(WriterId::StockRuntime, T0).unwrap();
+    db.release_lease().unwrap();
+    let released = lease_row(&db);
+    assert!(matches!(
+        scratch.open_at(WriterId::StockRuntime, T0 - 1),
+        Err(DomainError::SystemClock(_))
+    ));
+    assert_eq!(lease_row(&db), released);
+    let successor = scratch.open_at(WriterId::StockRuntime, T0).unwrap();
+    assert_eq!(successor.token(), db.token() + 1);
+}
+
 // ---------------------------------------------------------------------------
 // 3. Busy is not takeover
 // ---------------------------------------------------------------------------
+
+#[test]
+fn a_busy_release_retains_authority_and_rechecks_ownership_on_retry() {
+    let scratch = Scratch::new("release-busy");
+    let policy = LeasePolicy::new(sqlite::LEASE_TTL_NS, sqlite::LEASE_HEARTBEAT_NS, 50).unwrap();
+    let mut old = scratch
+        .open_with(WriterId::StockRuntime, T0, policy)
+        .unwrap();
+    let before = lease_row(&old);
+    let blocker = Connection::open(scratch.path()).unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(matches!(old.release_lease(), Err(DomainError::Sqlite(_))));
+    assert_eq!(lease_row(&old), before);
+    blocker.execute_batch("ROLLBACK").unwrap();
+
+    let mut successor = scratch.open_at(WriterId::StockRuntime, T0).unwrap();
+    let before = lease_row(&successor);
+    assert!(matches!(old.release_lease(), Err(DomainError::LeaseLost)));
+    assert_eq!(lease_row(&successor), before);
+    successor.release_lease().unwrap();
+}
 
 /// Row 13: an expired TTL does not preempt a live `BEGIN IMMEDIATE`.
 ///
