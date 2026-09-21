@@ -52,8 +52,9 @@ use stock_execution::fill_model::{
 };
 use stock_execution::order::TimeInForce;
 use stock_execution::shadow::{
-    DecisionSide, DivergenceAxis, DivergenceLedger, DivergenceReason, DivergenceVerdict, Engine,
-    ModelVersions, ShadowDivergence, ShadowError, ShadowTradeResult, classify_divergence,
+    AxisDetail, DecisionSide, DivergenceAxis, DivergenceLedger, DivergenceReason,
+    DivergenceVerdict, Engine, ModelVersions, ShadowDivergence, ShadowError, ShadowTradeResult,
+    classify_divergence,
 };
 use stock_position::Side;
 
@@ -289,6 +290,27 @@ fn side_for(engine: Engine, decision_id: &str, decision_hash: &str) -> DecisionS
         pin(PACKAGE_HASH, 3),
     )
     .expect("side")
+}
+
+/// One detail that differs on `axis`, for goldens about ordering alone.
+fn detail(axis: DivergenceAxis) -> AxisDetail {
+    match axis {
+        DivergenceAxis::DecisionHash => AxisDetail::DecisionHash {
+            legacy: "d-hash-a".to_string(),
+            rust: "d-hash-b".to_string(),
+        },
+        DivergenceAxis::IntentHash => AxisDetail::IntentHash {
+            legacy: "i-hash-a".to_string(),
+            rust: "i-hash-b".to_string(),
+        },
+        DivergenceAxis::WhyNot => AxisDetail::WhyNot {
+            legacy: vec!["WAIT_TRIGGER".to_string()],
+            rust: Vec::new(),
+        },
+        DivergenceAxis::PackagePin => AxisDetail::PackagePin {
+            fields: vec!["package_hash".to_string()],
+        },
+    }
 }
 
 fn legacy() -> DecisionSide {
@@ -656,6 +678,111 @@ fn a_negative_mfe_and_a_positive_mae_are_refused() {
     }
 }
 
+/// Astra(codex) 2026-09-21: fills at scale 0 and a mark at scale 2 — the same
+/// number, `100` and `100.00` — must not read as a 9,900 gain.
+#[test]
+fn a_mark_at_another_scale_than_the_fills_is_refused() {
+    let intent = market_buy(1);
+    let outcome = outcome_of(
+        1,
+        vec![sim_fill(t(1), Side::Buy, 100, 1)],
+        Remainder::Filled,
+        Arm::Realistic,
+    );
+    let scaled_mark = MarketPoint::new(
+        t(2),
+        None,
+        Some(
+            Trade::new(
+                Price::new(10_000, 2).expect("price"),
+                shares(1),
+                TradeOrigin::Tick,
+            )
+            .expect("trade"),
+        ),
+        SessionPhase::Regular,
+        None,
+        None,
+        None,
+    )
+    .expect("point");
+    let error = ShadowTradeResult::from_outcome(
+        &outcome,
+        &intent,
+        DECISION,
+        INTENT,
+        &versions(),
+        &path(vec![scaled_mark]),
+        evidence(),
+    )
+    .expect_err("a mark at another scale is refused, not rescaled");
+    assert!(
+        matches!(
+            error,
+            ShadowError::MixedScale("shadow_result.mark_path.price")
+        ),
+        "unexpected error {error}"
+    );
+
+    // The same mark at the fills' scale is the honest zero it looks like.
+    let result = result_of(&outcome, &intent, &path(vec![print_only(t(2), 100, 1)]));
+    let fee = sim_fill(t(1), Side::Buy, 100, 1).fee().raw();
+    assert_eq!(money_row(&result), (1, Some(100), fee, -fee, 0, 0));
+}
+
+/// Astra(codex) 2026-09-21: `pnl = last mark − fees` and that mark lies between
+/// the excursions, so `pnl + fees ∉ [mae, mfe]` was not produced by
+/// `from_outcome` and is refused by the constructor (and so by the wire).
+#[test]
+fn a_result_whose_pnl_plus_fees_leaves_the_excursion_band_is_refused() {
+    for (fees, pnl, mfe, mae) in [
+        (money(1, 0), money(100, 0), money(0, 0), money(0, 0)),
+        (money(0, 0), money(-5, 0), money(10, 0), money(-4, 0)),
+        (money(0, 0), money(11, 0), money(10, 0), money(-4, 0)),
+    ] {
+        let error = ShadowTradeResult::new(
+            DECISION,
+            INTENT,
+            Arm::Realistic,
+            &versions(),
+            shares(1),
+            Some(won(100)),
+            fees,
+            pnl,
+            mfe,
+            mae,
+            PrecisionTier::Quote,
+            evidence(),
+        )
+        .expect_err("pnl + fees outside [mae, mfe]");
+        assert!(
+            matches!(error, ShadowError::Conservation(_)),
+            "unexpected error {error}"
+        );
+    }
+    // The band's edges are legal: the last mark may be the best or the worst.
+    for (pnl, mfe, mae) in [
+        (money(9, 0), money(10, 0), money(-4, 0)),
+        (money(-5, 0), money(10, 0), money(-4, 0)),
+    ] {
+        ShadowTradeResult::new(
+            DECISION,
+            INTENT,
+            Arm::Realistic,
+            &versions(),
+            shares(1),
+            Some(won(100)),
+            money(1, 0),
+            pnl,
+            mfe,
+            mae,
+            PrecisionTier::Quote,
+            evidence(),
+        )
+        .expect("on the band edge");
+    }
+}
+
 #[test]
 fn money_fields_at_different_scales_are_refused() {
     let error = ShadowTradeResult::new(
@@ -868,12 +995,30 @@ fn all_four_axes_report_in_declaration_order() {
     let divergence = classify_divergence(&legacy(), &other).expect("classified");
 
     assert_eq!(divergence.axes(), DivergenceAxis::ALL);
+    let verdict = divergence.verdict();
+    assert!(verdict.is_divergent());
+    assert_eq!(verdict.axes(), DivergenceAxis::ALL);
+    assert_eq!(verdict.reason(), None);
+    // The record says what differed, not only where.
     assert_eq!(
-        divergence.verdict(),
-        DivergenceVerdict::Divergent {
-            axes: DivergenceAxis::ALL.to_vec(),
-            reason: None,
-        }
+        divergence.details(),
+        [
+            AxisDetail::DecisionHash {
+                legacy: "d-hash-a".to_string(),
+                rust: "d-hash-b".to_string()
+            },
+            AxisDetail::IntentHash {
+                legacy: "i-hash-a".to_string(),
+                rust: "i-hash-b".to_string()
+            },
+            AxisDetail::WhyNot {
+                legacy: vec!["WAIT_TRIGGER".to_string()],
+                rust: Vec::new()
+            },
+            AxisDetail::PackagePin {
+                fields: vec!["package_hash".to_string(), "scenario_revision".to_string()]
+            },
+        ]
     );
 }
 
@@ -966,15 +1111,97 @@ fn a_blank_side_field_is_refused() {
 
 #[test]
 fn out_of_order_or_repeated_axes_are_refused() {
-    for axes in [
-        vec![DivergenceAxis::IntentHash, DivergenceAxis::DecisionHash],
-        vec![DivergenceAxis::WhyNot, DivergenceAxis::WhyNot],
+    for details in [
+        vec![
+            detail(DivergenceAxis::IntentHash),
+            detail(DivergenceAxis::DecisionHash),
+        ],
+        vec![
+            detail(DivergenceAxis::WhyNot),
+            detail(DivergenceAxis::WhyNot),
+        ],
     ] {
         assert!(
-            ShadowDivergence::new(TAPE, DECISION, axes.clone()).is_err(),
-            "axes {axes:?}"
+            ShadowDivergence::new(TAPE, DECISION, details.clone()).is_err(),
+            "details {details:?}"
         );
     }
+}
+
+/// A detail that describes no difference is not a divergence and cannot be
+/// filed as one — through the constructor or the wire.
+#[test]
+fn a_detail_whose_two_sides_are_equal_is_refused() {
+    for detail in [
+        AxisDetail::DecisionHash {
+            legacy: "same".to_string(),
+            rust: "same".to_string(),
+        },
+        AxisDetail::IntentHash {
+            legacy: "same".to_string(),
+            rust: "same".to_string(),
+        },
+        AxisDetail::WhyNot {
+            legacy: vec!["WAIT_TRIGGER".to_string()],
+            rust: vec!["WAIT_TRIGGER".to_string()],
+        },
+        AxisDetail::PackagePin { fields: Vec::new() },
+        AxisDetail::PackagePin {
+            fields: vec![" ".to_string()],
+        },
+        AxisDetail::DecisionHash {
+            legacy: " ".to_string(),
+            rust: "b".to_string(),
+        },
+    ] {
+        assert!(
+            matches!(
+                ShadowDivergence::new(TAPE, DECISION, vec![detail.clone()]),
+                Err(ShadowError::InvalidField { .. })
+            ),
+            "detail {detail:?}"
+        );
+    }
+    assert!(
+        serde_json::from_str::<ShadowDivergence>(
+            "{\"tape_id\":\"t\",\"decision_id\":\"d\",\"details\":[{\"DECISION_HASH\":{\"legacy\":\"x\",\"rust\":\"x\"}}]}"
+        )
+        .is_err()
+    );
+}
+
+/// A `DIVERGENT` verdict with no axes is a contradiction; the enum cannot be
+/// built with one outside the crate and the wire refuses it too.
+#[test]
+fn a_divergent_verdict_with_no_axes_is_refused_on_the_wire() {
+    assert!(
+        serde_json::from_str::<DivergenceVerdict>("{\"DIVERGENT\":{\"axes\":[],\"reason\":null}}")
+            .is_err()
+    );
+    assert!(
+        serde_json::from_str::<DivergenceVerdict>(
+            "{\"DIVERGENT\":{\"axes\":[\"INTENT_HASH\",\"DECISION_HASH\"],\"reason\":null}}"
+        )
+        .is_err(),
+        "axes out of declaration order"
+    );
+    assert_eq!(
+        serde_json::from_str::<DivergenceVerdict>("\"IDENTICAL\"").expect("identical"),
+        DivergenceVerdict::Identical
+    );
+    let verdict = serde_json::from_str::<DivergenceVerdict>(
+        "{\"DIVERGENT\":{\"axes\":[\"WHY_NOT\"],\"reason\":\"RUST_BUG\"}}",
+    )
+    .expect("divergent");
+    assert_eq!(verdict.axes(), [DivergenceAxis::WhyNot]);
+    assert_eq!(verdict.reason(), Some(DivergenceReason::RustBug));
+    assert_eq!(
+        serde_json::from_str::<DivergenceVerdict>(
+            &serde_json::to_string(&verdict).expect("serialize")
+        )
+        .expect("round trip"),
+        verdict
+    );
 }
 
 // ───────────────────────────────────────────── §12 the ledger
@@ -1047,12 +1274,11 @@ fn a_divergence_is_unexplained_until_a_reason_is_registered() {
         "사유 없는 divergence 0 (IMP-80 §12)"
     );
 
+    let verdict = ledger.verdict_for(TAPE, DECISION).expect("recorded");
+    assert_eq!(verdict.axes(), [DivergenceAxis::DecisionHash]);
     assert_eq!(
-        ledger.verdict_for(TAPE, DECISION),
-        Some(DivergenceVerdict::Divergent {
-            axes: vec![DivergenceAxis::DecisionHash],
-            reason: Some(DivergenceReason::ExpectedAdapterDiff),
-        })
+        verdict.reason(),
+        Some(DivergenceReason::ExpectedAdapterDiff)
     );
     assert_eq!(
         ledger.verdict_for(TAPE, "dec-0003"),
@@ -1133,6 +1359,92 @@ fn recording_the_same_comparison_twice_is_idempotent_and_contradiction_is_refuse
     ));
 }
 
+/// Astra(codex) 2026-09-21: the pins differ on `package_version`, the caller
+/// explains that, and a later comparison of the same decision finds the pins
+/// differ on `management_owner_strategy` instead. Same axis, another fact — it
+/// must not inherit the first explanation.
+#[test]
+fn a_same_axis_divergence_with_other_content_is_another_fact() {
+    let version_pin = PositionPin::new(
+        "pkg.kr.swing".to_string(),
+        PACKAGE_HASH.to_string(),
+        "1.5.0".to_string(),
+        "scn-0007".to_string(),
+        3,
+        "pm-2026.09".to_string(),
+        DECISION.to_string(),
+        "kr.swing".to_string(),
+    )
+    .expect("pin");
+    let owner_pin = PositionPin::new(
+        "pkg.kr.swing".to_string(),
+        PACKAGE_HASH.to_string(),
+        "1.4.0".to_string(),
+        "scn-0007".to_string(),
+        3,
+        "pm-2026.09".to_string(),
+        DECISION.to_string(),
+        "kr.momentum".to_string(),
+    )
+    .expect("pin");
+    let rust_with = |pin: PositionPin| {
+        DecisionSide::new(
+            Engine::Rust,
+            TAPE,
+            DECISION,
+            "d-hash-a",
+            "i-hash-a",
+            vec!["WAIT_TRIGGER".to_string()],
+            pin,
+        )
+        .expect("side")
+    };
+
+    let first = classify_divergence(&legacy(), &rust_with(version_pin)).expect("classified");
+    let second = classify_divergence(&legacy(), &rust_with(owner_pin)).expect("classified");
+    assert_eq!(first.axes(), second.axes(), "same axis");
+    assert_eq!(
+        first.details(),
+        [AxisDetail::PackagePin {
+            fields: vec!["package_version".to_string()]
+        }]
+    );
+    assert_eq!(
+        second.details(),
+        [AxisDetail::PackagePin {
+            fields: vec!["management_owner_strategy".to_string()]
+        }]
+    );
+
+    let mut ledger = DivergenceLedger::new();
+    ledger.record(first.clone()).expect("record");
+    ledger
+        .explain(
+            TAPE,
+            DECISION,
+            DivergenceReason::ExpectedAdapterDiff,
+            "legacy prints the version without the patch level",
+        )
+        .expect("explain");
+    ledger
+        .record(first)
+        .expect("the same fact again is idempotent");
+
+    assert!(matches!(
+        ledger.record(second),
+        Err(ShadowError::ContradictoryRecord { .. })
+    ));
+    assert_eq!(ledger.records().count(), 1);
+    assert_eq!(
+        ledger
+            .verdict_for(TAPE, DECISION)
+            .expect("recorded")
+            .reason(),
+        Some(DivergenceReason::ExpectedAdapterDiff),
+        "the first fact keeps its reason; the second was never filed"
+    );
+}
+
 // ───────────────────────────────────────────── §12 wire
 
 #[test]
@@ -1173,7 +1485,7 @@ fn divergence_and_side_wire_round_trip_and_refuse_unknown_fields() {
     // A blank id cannot arrive through the wire either.
     assert!(
         serde_json::from_str::<ShadowDivergence>(
-            "{\"tape_id\":\" \",\"decision_id\":\"d\",\"axes\":[]}"
+            "{\"tape_id\":\" \",\"decision_id\":\"d\",\"details\":[]}"
         )
         .is_err()
     );

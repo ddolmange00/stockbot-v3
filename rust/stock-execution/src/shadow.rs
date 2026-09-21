@@ -249,8 +249,8 @@ pub enum ShadowError {
         existing: DivergenceReason,
     },
 
-    /// The same comparison was recorded twice with different axes.
-    #[error("tape {tape_id:?} decision {decision_id:?} was already recorded with other axes")]
+    /// The same comparison was recorded twice with different details.
+    #[error("tape {tape_id:?} decision {decision_id:?} was already recorded with other details")]
     ContradictoryRecord {
         /// Tape named by the record.
         tape_id: String,
@@ -482,7 +482,8 @@ impl ShadowTradeResult {
     /// fractional quantity or four money fields that disagree on scale;
     /// [`ShadowError::Conservation`] for a negative quantity, a negative fee, a
     /// zero fill that still carries a price, fee, P&L or excursion, a non-zero
-    /// fill with no price, or `mfe < 0` / `mae > 0`.
+    /// fill with no price, `mfe < 0` / `mae > 0`, or `pnl + fees` outside
+    /// `[mae, mfe]`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         decision_id: impl Into<String>,
@@ -540,6 +541,19 @@ impl ShadowTradeResult {
         if mae.raw() > 0 {
             return Err(ShadowError::Conservation(
                 "mae is an adverse excursion and must not be positive",
+            ));
+        }
+        // `pnl` is the last mark-to-market less fees, and that last mark is
+        // one of the excursions the extremes were taken over, so `pnl + fees`
+        // can only lie in `[mae, mfe]`. A document outside that band was not
+        // produced by [`ShadowTradeResult::from_outcome`].
+        let gross = pnl
+            .raw()
+            .checked_add(fees.raw())
+            .ok_or(ShadowError::Overflow("shadow_result.pnl"))?;
+        if gross < mae.raw() || gross > mfe.raw() {
+            return Err(ShadowError::Conservation(
+                "pnl + fees is the last mark-to-market and must lie within [mae, mfe]",
             ));
         }
 
@@ -619,7 +633,8 @@ impl ShadowTradeResult {
     /// # Errors
     ///
     /// [`ShadowError::MixedScale`] when the fills disagree on price or fee
-    /// scale, [`ShadowError::Overflow`] when any product or sum leaves range,
+    /// scale or a priced tape point states its mark at another scale than the
+    /// fills, [`ShadowError::Overflow`] when any product or sum leaves range,
     /// [`ShadowError::Conservation`] when the outcome filled more than the
     /// intent ordered, and whatever [`ShadowTradeResult::new`] refuses.
     pub fn from_outcome(
@@ -708,6 +723,12 @@ impl ShadowTradeResult {
                 let Some(mark) = mark_of(*point)? else {
                     continue;
                 };
+                // A mark at another scale than the fills is not "the same
+                // number at another precision" — `10000@2` against `100@0`
+                // would read as a 9,900 gain. Refused, never rescaled.
+                if mark.scale() != price_scale {
+                    return Err(ShadowError::MixedScale("shadow_result.mark_path.price"));
+                }
                 let marked = i128::from(mark.raw())
                     .checked_mul(i128::from(filled_raw))
                     .ok_or(ShadowError::Overflow("shadow_result.mark_value"))?;
@@ -1007,18 +1028,59 @@ impl DecisionSide {
 /// A [`DivergenceVerdict::Divergent`] carries `reason: None` everywhere except
 /// as returned by [`DivergenceLedger::verdict_for`], which fills in the reason a
 /// caller registered. Nothing infers one.
+///
+/// The `Divergent` variant is `#[non_exhaustive]`, so it can only be built by
+/// this module — from a [`ShadowDivergence`] that has at least one axis — and
+/// the wire goes through the same check: a `DIVERGENT` with no axes is a
+/// contradiction, not a value.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(
+    rename_all = "SCREAMING_SNAKE_CASE",
+    try_from = "DivergenceVerdictWire"
+)]
 pub enum DivergenceVerdict {
     /// Both engines agree on all four axes.
     Identical,
     /// The engines differ on the axes named.
+    #[non_exhaustive]
     Divergent {
-        /// Axes that differ, in [`DivergenceAxis::ALL`] order.
+        /// Axes that differ, in [`DivergenceAxis::ALL`] order; never empty.
         axes: Vec<DivergenceAxis>,
         /// Registered reason, when one was registered.
         reason: Option<DivergenceReason>,
     },
+}
+
+/// Untrusted on-the-wire shape of [`DivergenceVerdict`]; only reachable through
+/// `TryFrom`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+enum DivergenceVerdictWire {
+    Identical,
+    Divergent {
+        axes: Vec<DivergenceAxis>,
+        reason: Option<DivergenceReason>,
+    },
+}
+
+impl TryFrom<DivergenceVerdictWire> for DivergenceVerdict {
+    type Error = ShadowError;
+
+    fn try_from(wire: DivergenceVerdictWire) -> Result<Self, Self::Error> {
+        match wire {
+            DivergenceVerdictWire::Identical => Ok(DivergenceVerdict::Identical),
+            DivergenceVerdictWire::Divergent { axes, reason } => {
+                if axes.is_empty() {
+                    return Err(ShadowError::invalid_field(
+                        "verdict.axes",
+                        "a DIVERGENT verdict names at least one axis",
+                    ));
+                }
+                check_axis_order("verdict.axes", &axes)?;
+                Ok(DivergenceVerdict::Divergent { axes, reason })
+            }
+        }
+    }
 }
 
 impl DivergenceVerdict {
@@ -1026,14 +1088,148 @@ impl DivergenceVerdict {
     pub const fn is_divergent(&self) -> bool {
         matches!(self, DivergenceVerdict::Divergent { .. })
     }
+
+    /// Axes that differ; empty for [`DivergenceVerdict::Identical`].
+    pub fn axes(&self) -> &[DivergenceAxis] {
+        match self {
+            DivergenceVerdict::Identical => &[],
+            DivergenceVerdict::Divergent { axes, .. } => axes,
+        }
+    }
+
+    /// The registered reason, when the verdict is divergent and one was
+    /// registered.
+    pub const fn reason(&self) -> Option<DivergenceReason> {
+        match self {
+            DivergenceVerdict::Identical => None,
+            DivergenceVerdict::Divergent { reason, .. } => *reason,
+        }
+    }
+}
+
+/// Refuses an axis list that is not in [`DivergenceAxis::ALL`] order or
+/// repeats an axis.
+///
+/// The ordering rule is enforced rather than sorted into place: a document
+/// that lists the axes in another order was produced by something that does
+/// not share this contract, and silently reordering it would hide that.
+fn check_axis_order(field: &str, axes: &[DivergenceAxis]) -> Result<(), ShadowError> {
+    let mut previous: Option<usize> = None;
+    for axis in axes {
+        let rank = DivergenceAxis::ALL
+            .iter()
+            .position(|candidate| candidate == axis)
+            .ok_or_else(|| ShadowError::invalid_field(field, format!("unknown axis {axis}")))?;
+        if previous.is_some_and(|seen| seen >= rank) {
+            return Err(ShadowError::invalid_field(
+                field,
+                "must be in declaration order and carry each axis at most once",
+            ));
+        }
+        previous = Some(rank);
+    }
+    Ok(())
+}
+
+/// What differed on one axis: the two engines' values, not just the axis name.
+///
+/// A ledger that kept only the axis would treat "the pins differ on
+/// `package_version`" and "the pins differ on `management_owner_strategy`" as
+/// one fact, and a reason registered for the first would silently cover the
+/// second. The values are what a caller explains, so they are what the record
+/// carries and what [`DivergenceLedger::record`] compares.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum AxisDetail {
+    /// The decision digests, verbatim.
+    DecisionHash {
+        /// Legacy engine's digest.
+        legacy: String,
+        /// Rust engine's digest.
+        rust: String,
+    },
+    /// The intent digests, verbatim.
+    IntentHash {
+        /// Legacy engine's digest.
+        legacy: String,
+        /// Rust engine's digest.
+        rust: String,
+    },
+    /// The two `why_not` sequences, in emission order.
+    WhyNot {
+        /// Legacy engine's codes.
+        legacy: Vec<String>,
+        /// Rust engine's codes.
+        rust: Vec<String>,
+    },
+    /// The pin fields that differ ([`PositionPin::differences`] names).
+    PackagePin {
+        /// Field names, in the order the pin declares them.
+        fields: Vec<String>,
+    },
+}
+
+impl AxisDetail {
+    /// The axis this detail is about.
+    pub const fn axis(&self) -> DivergenceAxis {
+        match self {
+            AxisDetail::DecisionHash { .. } => DivergenceAxis::DecisionHash,
+            AxisDetail::IntentHash { .. } => DivergenceAxis::IntentHash,
+            AxisDetail::WhyNot { .. } => DivergenceAxis::WhyNot,
+            AxisDetail::PackagePin { .. } => DivergenceAxis::PackagePin,
+        }
+    }
+
+    /// A detail must describe a difference: equal sides, a blank digest, a
+    /// blank code or an empty pin field list is not one.
+    fn check(&self) -> Result<(), ShadowError> {
+        match self {
+            AxisDetail::DecisionHash { legacy, rust } | AxisDetail::IntentHash { legacy, rust } => {
+                required_text("divergence.details[].legacy", legacy.clone())?;
+                required_text("divergence.details[].rust", rust.clone())?;
+                if legacy == rust {
+                    return Err(ShadowError::invalid_field(
+                        "divergence.details[]",
+                        "the two digests are equal; that axis did not diverge",
+                    ));
+                }
+            }
+            AxisDetail::WhyNot { legacy, rust } => {
+                for code in legacy.iter().chain(rust.iter()) {
+                    required_text("divergence.details[].why_not[]", code.clone())?;
+                }
+                if legacy == rust {
+                    return Err(ShadowError::invalid_field(
+                        "divergence.details[]",
+                        "the two why_not sequences are equal; that axis did not diverge",
+                    ));
+                }
+            }
+            AxisDetail::PackagePin { fields } => {
+                if fields.is_empty() {
+                    return Err(ShadowError::invalid_field(
+                        "divergence.details[]",
+                        "a pin divergence names at least one field",
+                    ));
+                }
+                for field in fields {
+                    required_text("divergence.details[].fields[]", field.clone())?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One recorded comparison of the same decision on the two engines.
 ///
-/// It keeps the identity of the comparison and the axes that differed, and not
-/// the two sides: the sides are the caller's inputs, and copying them here
-/// would give a report a second place to disagree with the ledger about what
-/// was compared.
+/// It keeps the identity of the comparison and, per differing axis, the two
+/// values that differed ([`AxisDetail`]) — not the two whole sides: the sides
+/// are the caller's inputs, and copying them here would give a report a second
+/// place to disagree with the ledger about what was compared. The details are
+/// the fact a reason is registered against, so a later comparison that differs
+/// on the same axis for another reason is another fact
+/// ([`DivergenceLedger::record`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "ShadowDivergenceWire")]
 pub struct ShadowDivergence {
@@ -1041,9 +1237,9 @@ pub struct ShadowDivergence {
     tape_id: String,
     /// Decision that was compared.
     decision_id: String,
-    /// Axes that differed, in [`DivergenceAxis::ALL`] order; empty means the
-    /// two engines agreed.
-    axes: Vec<DivergenceAxis>,
+    /// What differed, one entry per axis in [`DivergenceAxis::ALL`] order;
+    /// empty means the two engines agreed.
+    details: Vec<AxisDetail>,
 }
 
 /// Untrusted on-the-wire shape of [`ShadowDivergence`]; only reachable through
@@ -1053,54 +1249,40 @@ pub struct ShadowDivergence {
 struct ShadowDivergenceWire {
     tape_id: String,
     decision_id: String,
-    axes: Vec<DivergenceAxis>,
+    details: Vec<AxisDetail>,
 }
 
 impl TryFrom<ShadowDivergenceWire> for ShadowDivergence {
     type Error = ShadowError;
 
     fn try_from(wire: ShadowDivergenceWire) -> Result<Self, Self::Error> {
-        ShadowDivergence::new(wire.tape_id, wire.decision_id, wire.axes)
+        ShadowDivergence::new(wire.tape_id, wire.decision_id, wire.details)
     }
 }
 
 impl ShadowDivergence {
-    /// Builds a record, refusing a blank id and an axis list that is not in
-    /// [`DivergenceAxis::ALL`] order or repeats an axis.
-    ///
-    /// The ordering rule is enforced rather than sorted into place: a document
-    /// that lists the axes in another order was produced by something that does
-    /// not share this contract, and silently reordering it would hide that.
+    /// Builds a record, refusing a blank id, a detail list whose axes are not
+    /// in [`DivergenceAxis::ALL`] order or repeat an axis, and a detail that
+    /// does not describe a difference.
     ///
     /// # Errors
     ///
-    /// [`ShadowError::InvalidField`] for a blank tape or decision id, or for a
-    /// repeated or out-of-order axis.
+    /// [`ShadowError::InvalidField`] for a blank tape or decision id, a
+    /// repeated or out-of-order axis, or a detail whose two sides are equal.
     pub fn new(
         tape_id: impl Into<String>,
         decision_id: impl Into<String>,
-        axes: Vec<DivergenceAxis>,
+        details: Vec<AxisDetail>,
     ) -> Result<ShadowDivergence, ShadowError> {
-        let mut previous: Option<usize> = None;
-        for axis in &axes {
-            let rank = DivergenceAxis::ALL
-                .iter()
-                .position(|candidate| candidate == axis)
-                .ok_or_else(|| {
-                    ShadowError::invalid_field("divergence.axes", format!("unknown axis {axis}"))
-                })?;
-            if previous.is_some_and(|seen| seen >= rank) {
-                return Err(ShadowError::invalid_field(
-                    "divergence.axes",
-                    "must be in declaration order and carry each axis at most once",
-                ));
-            }
-            previous = Some(rank);
+        let axes: Vec<DivergenceAxis> = details.iter().map(AxisDetail::axis).collect();
+        check_axis_order("divergence.details", &axes)?;
+        for detail in &details {
+            detail.check()?;
         }
         Ok(ShadowDivergence {
             tape_id: required_text("divergence.tape_id", tape_id)?,
             decision_id: required_text("divergence.decision_id", decision_id)?,
-            axes,
+            details,
         })
     }
 
@@ -1114,9 +1296,15 @@ impl ShadowDivergence {
         &self.decision_id
     }
 
-    /// Axes that differed; empty means the engines agreed.
-    pub fn axes(&self) -> &[DivergenceAxis] {
-        &self.axes
+    /// Axes that differed, in declaration order; empty means the engines
+    /// agreed.
+    pub fn axes(&self) -> Vec<DivergenceAxis> {
+        self.details.iter().map(AxisDetail::axis).collect()
+    }
+
+    /// What differed on each axis.
+    pub fn details(&self) -> &[AxisDetail] {
+        &self.details
     }
 
     /// The verdict, with no reason attached.
@@ -1128,11 +1316,11 @@ impl ShadowDivergence {
 
     /// The verdict, with `reason` attached when this record is divergent.
     fn verdict_with(&self, reason: Option<DivergenceReason>) -> DivergenceVerdict {
-        if self.axes.is_empty() {
+        if self.details.is_empty() {
             DivergenceVerdict::Identical
         } else {
             DivergenceVerdict::Divergent {
-                axes: self.axes.clone(),
+                axes: self.axes(),
                 reason,
             }
         }
@@ -1184,30 +1372,33 @@ pub fn classify_divergence(
         });
     }
 
-    let differs = [
-        (
-            DivergenceAxis::DecisionHash,
-            legacy.decision_hash() != rust.decision_hash(),
-        ),
-        (
-            DivergenceAxis::IntentHash,
-            legacy.intent_hash() != rust.intent_hash(),
-        ),
-        (DivergenceAxis::WhyNot, legacy.why_not() != rust.why_not()),
-        (
-            DivergenceAxis::PackagePin,
-            !legacy
-                .package_pin()
-                .differences(rust.package_pin())
-                .is_empty(),
-        ),
-    ];
-    let axes = differs
-        .into_iter()
-        .filter_map(|(axis, differs)| differs.then_some(axis))
-        .collect();
+    let mut details = Vec::with_capacity(DivergenceAxis::ALL.len());
+    if legacy.decision_hash() != rust.decision_hash() {
+        details.push(AxisDetail::DecisionHash {
+            legacy: legacy.decision_hash().to_string(),
+            rust: rust.decision_hash().to_string(),
+        });
+    }
+    if legacy.intent_hash() != rust.intent_hash() {
+        details.push(AxisDetail::IntentHash {
+            legacy: legacy.intent_hash().to_string(),
+            rust: rust.intent_hash().to_string(),
+        });
+    }
+    if legacy.why_not() != rust.why_not() {
+        details.push(AxisDetail::WhyNot {
+            legacy: legacy.why_not().to_vec(),
+            rust: rust.why_not().to_vec(),
+        });
+    }
+    let pin_fields = legacy.package_pin().differences(rust.package_pin());
+    if !pin_fields.is_empty() {
+        details.push(AxisDetail::PackagePin {
+            fields: pin_fields.into_iter().map(str::to_string).collect(),
+        });
+    }
 
-    ShadowDivergence::new(legacy.tape_id(), legacy.decision_id(), axes)
+    ShadowDivergence::new(legacy.tape_id(), legacy.decision_id(), details)
 }
 
 /// A registered reason for one divergence.
@@ -1261,28 +1452,29 @@ impl DivergenceLedger {
 
     /// Files a comparison.
     ///
-    /// Recording the same comparison twice with the same axes is idempotent —
-    /// a replay that re-derives an identical fact is not an error
-    /// (`IMP-CODE-RULES.md` §7). Recording it with **different** axes is
-    /// refused: two contradictory answers about one decision cannot both stand,
-    /// and picking one silently is how a parity report starts lying.
+    /// Recording the same comparison twice with the same details is idempotent
+    /// — a replay that re-derives an identical fact is not an error
+    /// (`IMP-CODE-RULES.md` §7). Recording it with **different** details is
+    /// refused, even when the axes are the same: a pin that now differs on
+    /// another field is another divergence, and the reason registered for the
+    /// first must not cover it. Two contradictory answers about one decision
+    /// cannot both stand, and picking one silently is how a parity report
+    /// starts lying.
     ///
     /// # Errors
     ///
     /// [`ShadowError::ContradictoryRecord`] when the same `(tape, decision)` was
-    /// already recorded with different axes.
+    /// already recorded with different details.
     pub fn record(&mut self, divergence: ShadowDivergence) -> Result<(), ShadowError> {
         let key = (
             divergence.tape_id().to_string(),
             divergence.decision_id().to_string(),
         );
         match self.entries.get(&key) {
-            Some(existing) if existing.axes() != divergence.axes() => {
-                Err(ShadowError::ContradictoryRecord {
-                    tape_id: key.0,
-                    decision_id: key.1,
-                })
-            }
+            Some(existing) if *existing != divergence => Err(ShadowError::ContradictoryRecord {
+                tape_id: key.0,
+                decision_id: key.1,
+            }),
             Some(_) => Ok(()),
             None => {
                 self.entries.insert(key, divergence);
@@ -1323,7 +1515,7 @@ impl DivergenceLedger {
                 decision_id: key.1,
             });
         };
-        if entry.axes().is_empty() {
+        if entry.details().is_empty() {
             return Err(ShadowError::NotDivergent {
                 tape_id: key.0,
                 decision_id: key.1,
@@ -1358,7 +1550,7 @@ impl DivergenceLedger {
         self.entries
             .iter()
             .filter(|(key, entry)| {
-                !entry.axes().is_empty() && !self.explanations.contains_key(*key)
+                !entry.details().is_empty() && !self.explanations.contains_key(*key)
             })
             .map(|(_, entry)| entry)
             .collect()
