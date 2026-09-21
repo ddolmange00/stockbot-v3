@@ -16,9 +16,23 @@ path = "src/bin/stock-runtime.rs"
 name = "stock-execd"
 path = "src/bin/stock-execd.rs"
 
+[[bin]]
+name = "verify_platform_100"
+path = "src/bin/verify_platform_100.rs"
+
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-runtime = { path = "../stock-runtime" }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+# Already locked in this workspace; supplies atomic directory rename without replacement.
+rustix = { version = "=1.1.5", features = ["fs"] }
 
 [dev-dependencies]
 rusqlite = { workspace = true }

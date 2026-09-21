@@ -20,3 +20,90 @@
 명령(`DEVELOPMENT.md` §2): `cd rust && cargo build --workspace && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --check`. 툴체인 = `rust-toolchain.toml`(1.97.1) · 의존성 pin = `Cargo.toml` `[workspace.dependencies]`(arrow 58 = DDOL-X `runtime` 과 동일 계열, parquet 은 S8 E 에서) · `Cargo.lock` 커밋.
 
 계약의 SSOT 2단(`DEVELOPMENT.md` §2): 목표 계약 = `strategies/schema/semantic_abi.v1.json`(항목 상태 PROPOSED…DEPRECATED) · 구현된 계약 = 이 crate(`IMPLEMENTED` 이상만 enum) · conformance 테스트가 둘을 대조한다. `stockcore` 는 스냅샷 설치라 `stock-domain` 을 바꾸면 `maturin develop` 을 다시 돌려야 테스트가 현행을 본다.
+
+## PLATFORM-100 verification CLI
+
+`stock-host` owns the offline `verify_platform_100` executable. All evaluation
+lives in `stock-runtime::release` and `release::verification`; the host only
+reads inputs, hashes bytes, formats reports and publishes files. It does not
+start services, run broker probes, enable live mode or modify a release.
+
+From `rust/`:
+
+```text
+cargo run --locked -p stock-host --bin verify_platform_100 -- --bundle release.json --init-registry
+cargo run --locked -p stock-host --bin verify_platform_100 -- --release rb-example --bundle release.json --registry registry.json --evidence-root evidence --output-dir acceptance-run-001
+```
+
+The first command prints an unexecuted `platform_check_registry.v1` template
+to stdout. Save it as UTF-8 JSON. Every row starts `NOT_RUN`, with
+`external:unassigned` owner/test placeholders. Assign actual owners, requirement
+references, implementation paths and test IDs before supplying evidence.
+The mandatory declarations are generated from the existing eleven ladder
+stages and the §10/11/14 enums. They cannot be omitted, made optional or moved
+to another stage. Additional traceability checks may be included. The canonical
+registry is a trusted release input: approving/changing its declarations is an
+external responsibility, not an action performed by this CLI.
+
+Each `CheckRecordDraft.evidence_refs` value is `sha256/<64 lowercase hex>`.
+The exact bytes live at `<evidence-root>/sha256/<digest>`, using the same layout
+as `verify_repo` supply-chain objects. Copy existing immutable objects without
+reserializing them. A check evidence object has this strict shape:
+
+```json
+{
+  "schema": "platform_check.v1",
+  "check_id": "P100.PLATFORM_100.FIVE_DAY_SOAK_PASS",
+  "release_bundle_identity": "<ReleaseBundle::identity() digest>",
+  "status": "PASS",
+  "owner": "<actual producer or approving owner>",
+  "verified_at_ns": 123,
+  "attachments": ["sha256/<digest of the original observation>"]
+}
+```
+
+The identity, status, owner and timestamp must match the registry row. A PASS
+requires original attachment bytes and cannot use the unassigned owner. Hashes
+provide integrity and binding, not authentication: external/manual attestations
+remain trusted observations from the identified producer, not independently
+performed tests. Soak duration, owner approval, live-dry/shadow observations,
+legacy retirement and the physical broker lock must actually be evidenced by
+their owners. Test fixture attestations are never operational evidence.
+
+`P100.PLATFORM_100.LIVE_READY_DRY_PASS` additionally requires the attestation's
+`real_submit_count: 0`; all eleven dry items remain separately required.
+`P100.PLATFORM_100.VERIFY_REPO_PASS` requires exactly one attachment: the raw
+`verify_repo.v1` JSON report. Rust checks all eight unique step IDs and statuses,
+the aggregate, clean source commit and the identical supply-chain binding.
+Report prose is never interpreted. The outer attestation binds that report to
+the complete release identity, which `verify_repo.v1` itself does not contain.
+An old report without this binding is not sufficient evidence. No Python wrapper
+or second acceptance evaluator is introduced.
+
+Valid input with missing evidence publishes a FAIL report with NOT_RUN checks;
+tampered bytes yield FAIL, pre-build evidence yields STALE, and another manifest
+identity yields NOT_RUN with foreign evidence removed. Dirty releases and missing
+or invalid supply-chain evidence cannot pass. Malformed/unknown/duplicate fields,
+invalid registry declarations and I/O errors refuse publication (exit 2).
+The archived manifest and evidence describe the release under verification;
+the verifier's own checkout is not used as a substitute for that build's source.
+
+The output directory must be new and its parent must exist. Three files are
+written and synced in a private sibling directory, then published by one rename:
+`platform_acceptance.v1.json`, `platform_acceptance.txt`, and
+`platform_verification_inputs.v1.json`. The receipt records hashes of the exact
+manifest, registry, evidence object set and both reports, plus the observation
+timestamp. Existing output directories are never overwritten. Interrupted staging
+directories are unpublished; choose a fresh run directory after an interrupted run.
+Publication uses a no-replace directory rename (Windows, Linux/Android and Apple
+targets); other targets refuse publication. Even an empty destination created
+during publication is preserved. Filesystems lacking the operation fail closed.
+This is atomic visibility, not a cross-platform power-loss durability guarantee.
+
+Exit 0 means canonical PASS; exit 1 means a published FAIL; exit 2 means no new
+report was published. `--verify-report <prior/platform_acceptance.v1.json>` also
+re-derives and compares every stored acceptance field against the current exact
+inputs before publishing. A JSON PASS by itself is never acceptance authority.
+
+Validation: `cargo test -p stock-host --bin verify_platform_100 --test platform_100`
+and `cargo test -p stock-runtime --test golden_release --test golden_supply_chain`.

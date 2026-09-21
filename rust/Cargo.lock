@@ -2283,9 +2283,14 @@ dependencies = [
 name = "stock-host"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "rusqlite",
+ "rustix",
+ "serde_json",
+ "sha2",
  "stock-domain",
  "stock-runtime",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

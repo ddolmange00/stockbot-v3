@@ -108,6 +108,8 @@ use crate::error::ReleaseError;
 use crate::promotion::ReleaseBundleId;
 use crate::supply_chain::{self, SupplyChainBinding, SupplyChainStatus};
 
+pub mod verification;
+
 /// Schema id of the §6 acceptance document.
 ///
 /// Carried by the file name and by whatever writes it, not by a field: §6's
@@ -1544,7 +1546,7 @@ pub struct CheckRecord {
 }
 
 /// Untrusted on-the-wire shape of [`CheckRecord`].
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckRecordDraft {
     /// §7 `check_id`.
@@ -2425,6 +2427,26 @@ impl PlatformAcceptanceWire {
         }
         Ok(evaluated)
     }
+
+    /// Verifies an audit report, including a refusal caused by missing evidence.
+    ///
+    /// # Errors
+    /// Rejects any field that differs from the canonical audit evaluation.
+    pub fn verify_report(
+        self,
+        release: &ReleaseBundle,
+        registry: &CheckRegistry,
+    ) -> Result<PlatformAcceptance, ReleaseError> {
+        let claimed = self.into_report()?;
+        let (evaluated, _) = PlatformAcceptance::report(release, registry);
+        if claimed != evaluated {
+            return Err(ReleaseError::invalid(
+                "platform_acceptance",
+                "stored report differs from canonical evaluation",
+            ));
+        }
+        Ok(evaluated)
+    }
 }
 
 impl PlatformAcceptance {
@@ -2479,7 +2501,21 @@ impl PlatformAcceptance {
         release: &ReleaseBundle,
         registry: &CheckRegistry,
     ) -> Result<PlatformAcceptance, ReleaseError> {
-        release.promotable()?;
+        let (report, errors) = Self::report(release, registry);
+        match errors.into_iter().next() {
+            Some(error) => Err(error),
+            None => Ok(report),
+        }
+    }
+
+    /// Evaluates the same rules as [`Self::evaluate`], retaining a FAIL document
+    /// and refusal reasons when promotion or group coverage is unavailable.
+    /// This never upgrades a refusal into a promotable report.
+    pub fn report(
+        release: &ReleaseBundle,
+        registry: &CheckRegistry,
+    ) -> (PlatformAcceptance, Vec<ReleaseError>) {
+        let mut errors: Vec<_> = release.promotable().err().into_iter().collect();
         let release_bundle_id = release.release_bundle_id();
         let release_bundle_identity = release.identity();
         for stage in LadderStage::ALL {
@@ -2490,13 +2526,17 @@ impl PlatformAcceptance {
                     && !record.evidence_refs.is_empty()
             });
             if !covered {
-                return Err(ReleaseError::MissingGroupEvidence {
+                errors.push(ReleaseError::MissingGroupEvidence {
                     stage: stage.code(),
                 });
             }
         }
         let mut checks = Vec::with_capacity(registry.len());
-        let mut status = AcceptanceStatus::Pass;
+        let mut status = if errors.is_empty() {
+            AcceptanceStatus::Pass
+        } else {
+            AcceptanceStatus::Fail
+        };
         for record in registry.records() {
             let own = record.release_bundle_identity == release_bundle_identity;
             let effective = if own
@@ -2529,12 +2569,15 @@ impl PlatformAcceptance {
                 artifact,
             });
         }
-        Ok(PlatformAcceptance {
-            release_bundle_id: release_bundle_id.clone(),
-            release_bundle_identity: Some(release_bundle_identity),
-            status,
-            checks,
-        })
+        (
+            PlatformAcceptance {
+                release_bundle_id: release_bundle_id.clone(),
+                release_bundle_identity: Some(release_bundle_identity),
+                status,
+                checks,
+            },
+            errors,
+        )
     }
 }
 
