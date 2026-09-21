@@ -1,0 +1,932 @@
+//! `reduce_position` — the one entry point.
+//!
+//! ```text
+//! check_state_wellformed        the incoming ledger is sound
+//!   -> ordering gate            duplicate / out-of-order events are refused
+//!   -> mechanical transition    book, stop, plan, reservation, kill, clock
+//!   -> policy.reduce            discretionary: stop and phase only
+//!   -> check_policy_scope       the policy stayed in its half
+//!   -> check_invariants         the seven rules hold on the finished result
+//! ```
+//!
+//! The order matters. The mechanical step runs first so a policy sees the
+//! post-fill book rather than a stale one, and the invariants run last so a
+//! policy cannot slip past them by being clever about ordering. Every gate is
+//! a `match` inside the reducer, never an `if` the caller is trusted to write
+//! (`.claude/rules/architecture.md` "게이트를 reducer 안 match 로").
+//!
+//! # Cancellation is not cancellation until the broker says so
+//!
+//! Asking to cancel moves a rung to [`RungStatus::CancelPending`] and emits a
+//! [`PositionIntent::ReapRung`]. Nothing is released and nothing is terminal:
+//! more fills may still arrive, a refusal puts the rung back to `Working`, and
+//! only [`PositionEvent::CancelAck`] reaps the rung and returns its remainder
+//! (owner decision 1, GPT-REPLY-8c-0002; GPT-AUTO-CHECK-8c-0002 P0-1).
+//!
+//! # Attribution is by order id
+//!
+//! Fills and cancels name an [`OrderId`]. A fill for an unknown order is
+//! [`PositionError::UnattributedFill`], never a guess from the balance
+//! difference (`STRATEGY.md` §14), and a replayed [`FillId`] is
+//! [`PositionError::DuplicateFill`], which leaves quantity and capital exactly
+//! where they were.
+
+use stock_data::quant::limit_reaper::ReapTrigger;
+use stock_data::quant::risk_sizer::NoEntryReason;
+use stock_domain::numeric::{Money, Price, Qty};
+
+use crate::capital::{Reservation, SagaState};
+use crate::error::{Invariant, PositionError};
+use crate::event::{BrokerTruth, ExitReason, PositionEvent};
+use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
+use crate::policy::{PolicyContext, PositionPolicy};
+use crate::safety::{check_invariants, check_policy_scope, check_state_wellformed};
+use crate::state::{
+    FillId, KillState, OrderId, OrderProgress, PositionPhase, PositionState, RungKind, RungStatus,
+    Sleeve, ceil_div, checked_mul_qty_price,
+};
+
+/// Applies one event to one position.
+///
+/// The argument order is `IMP-40` §16's (`state, event, context, policy`); the
+/// return type is `IMP-CODE-RULES` §4's `Transition`, per the lead decision in
+/// `plan/S8.md` §D.
+///
+/// # Errors
+///
+/// Every refusal leaves the caller's state untouched, which is what makes a
+/// duplicate delivery safe: [`PositionError::NonMonotonicEvent`] or
+/// [`PositionError::DuplicateFill`] and nothing else happens.
+pub fn reduce_position(
+    state: &PositionState,
+    event: &PositionEvent,
+    ctx: &PolicyContext,
+    policy: &dyn PositionPolicy,
+) -> Result<Transition<PositionState, PositionIntent>, PositionError> {
+    check_state_wellformed(state)?;
+
+    if event.ordering() <= state.last_event_seq() {
+        return Err(PositionError::NonMonotonicEvent {
+            got: event.ordering().stable_id.clone(),
+            last: state.last_event_seq().stable_id.clone(),
+        });
+    }
+
+    let (base, mut intents, mechanical_reason) = apply_mechanical(state, event, ctx)?;
+
+    let proposed = policy.reduce(&base, event, ctx)?;
+    check_policy_scope(&base, &proposed.next)?;
+
+    let reason = if proposed.reason == ReasonCode::NoChange {
+        mechanical_reason
+    } else {
+        proposed.reason
+    };
+    intents.extend(proposed.intents);
+
+    let next = proposed.next.with_seq(event.ordering().clone());
+    check_invariants(state, &next, &intents)?;
+
+    Ok(Transition {
+        next,
+        intents,
+        reason,
+    })
+}
+
+// ── mechanical transition ────────────────────────────────────────────────────
+
+type Mechanical = (PositionState, Vec<PositionIntent>, ReasonCode);
+
+fn apply_mechanical(
+    state: &PositionState,
+    event: &PositionEvent,
+    ctx: &PolicyContext,
+) -> Result<Mechanical, PositionError> {
+    match event {
+        PositionEvent::Clock { now_ns, .. } => on_clock(state, *now_ns),
+        PositionEvent::MarketData { last, .. } => on_market_data(state, *last, ctx),
+        PositionEvent::Kill { engaged, .. } => on_kill(state, *engaged),
+        PositionEvent::StopUpdateRequested { new_stop, .. } => on_stop_update(state, *new_stop),
+        PositionEvent::AddRequested {
+            tranche_idx,
+            order_id,
+            ..
+        } => on_add_requested(state, *tranche_idx, order_id),
+        PositionEvent::CancelRequested { order_id, .. } => {
+            on_cancel_requested(state, order_id, ReapTrigger::PlanInvalidated)
+        }
+        PositionEvent::ExitRequested { reason, .. } => on_exit_requested(state, *reason),
+        PositionEvent::SleeveChangeRequested { to, .. } => on_sleeve_change(state, *to, ctx),
+        PositionEvent::Fill {
+            fill_id,
+            order_id,
+            qty,
+            price,
+            ..
+        } => on_fill(state, fill_id, order_id.as_ref(), *qty, None, *price),
+        PositionEvent::PartialFill {
+            fill_id,
+            order_id,
+            filled_qty,
+            remaining_qty,
+            price,
+            ..
+        } => on_fill(
+            state,
+            fill_id,
+            order_id.as_ref(),
+            *filled_qty,
+            Some(*remaining_qty),
+            *price,
+        ),
+        PositionEvent::CancelAck {
+            order_id,
+            released_qty,
+            ..
+        } => on_cancel_ack(state, order_id, *released_qty),
+        PositionEvent::CancelRejected { order_id, .. } => on_cancel_rejected(state, order_id),
+        PositionEvent::LostAck { .. } => on_lost_ack(state),
+        PositionEvent::Reconciled { broker_truth, .. } => on_reconciled(state, broker_truth),
+    }
+}
+
+fn refuse_if_closed(state: &PositionState) -> Result<(), PositionError> {
+    if state.phase().is_terminal() {
+        return Err(PositionError::CorruptState(
+            "a closed position accepts no further management",
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_if_unknown(state: &PositionState) -> Result<(), PositionError> {
+    if state.phase() == PositionPhase::UnknownRecovery {
+        return Err(PositionError::InvariantViolated(
+            Invariant::UnknownRecoveryFrozen,
+        ));
+    }
+    Ok(())
+}
+
+// ── clock and marks ──────────────────────────────────────────────────────────
+
+/// `PM_PROTECTION` misses fall back to protection; they never abstain.
+///
+/// `stock_domain::time::Deadline` only allows `FALLBACK_PROTECTION` for this
+/// class, and [`crate::PolicyContext::new`] refuses anything else, so the miss
+/// branch below has exactly one shape: emit the protective exit. There is no
+/// "deadline missed, do nothing" path to write.
+fn on_clock(state: &PositionState, now_ns: i64) -> Result<Mechanical, PositionError> {
+    if now_ns < state.clock_ns() {
+        return Err(PositionError::ClockWentBackward {
+            from: state.clock_ns(),
+            to: now_ns,
+        });
+    }
+    let next = state.with_clock(now_ns);
+
+    let Some(due) = state.protection_due_ns() else {
+        return Ok((next, Vec::new(), ReasonCode::ClockAdvanced));
+    };
+    if now_ns <= due {
+        return Ok((next, Vec::new(), ReasonCode::ClockAdvanced));
+    }
+    if state.phase() == PositionPhase::UnknownRecovery {
+        // Broker truth is unknown: the protective path is execution's, and this
+        // reducer must not invent an order against a book it cannot trust.
+        return Ok((next, Vec::new(), ReasonCode::AwaitingReconcile));
+    }
+    if state.qty().raw() == 0 {
+        return Ok((
+            next.with_protection_due(None),
+            Vec::new(),
+            ReasonCode::ClockAdvanced,
+        ));
+    }
+    let intent =
+        PositionIntent::order(Side::Sell, state.qty(), None, Purpose::ProtectiveExit, None)?;
+    Ok((
+        next.with_protection_due(None)
+            .with_phase(PositionPhase::Exiting),
+        vec![intent],
+        ReasonCode::ProtectionDeadlineMissed,
+    ))
+}
+
+fn on_market_data(
+    state: &PositionState,
+    last: Price,
+    ctx: &PolicyContext,
+) -> Result<Mechanical, PositionError> {
+    if last.scale() != state.avg_price().scale() {
+        return Err(PositionError::ScaleMismatch("market_data.last"));
+    }
+    let mut next = state.with_mark(last);
+
+    // Arm the protection budget the moment the mark breaches the stop. The
+    // action itself is the policy's or execution's; the deadline is what makes
+    // "we noticed but nothing happened" impossible to leave silent.
+    let breached = match state.stop() {
+        Some(stop) => last.raw() <= stop.raw(),
+        None => false,
+    };
+    if breached
+        && state.protection_due_ns().is_none()
+        && state.qty().raw() > 0
+        && !state.phase().is_terminal()
+    {
+        let due = state
+            .clock_ns()
+            .checked_add(ctx.protection_budget_ns())
+            .ok_or(PositionError::Overflow("protection_due_ns"))?;
+        next = next.with_protection_due(Some(due));
+    }
+    Ok((next, Vec::new(), ReasonCode::MarkUpdated))
+}
+
+// ── kill and cancels ─────────────────────────────────────────────────────────
+
+/// Engaging the kill *asks* to cancel every working buy and blocks new risk; it
+/// does not touch protective exits (`STRATEGY.md` §8: "청산·보호 SELL 은 kill
+/// 게이트 밖") and it does not pretend the cancels have happened.
+fn on_kill(state: &PositionState, engaged: bool) -> Result<Mechanical, PositionError> {
+    if !engaged {
+        return Ok((
+            state.with_kill(KillState::Clear),
+            Vec::new(),
+            ReasonCode::KillCleared,
+        ));
+    }
+    let working: Vec<usize> = state.ladder().open().map(|(index, _)| index).collect();
+
+    let mut ladder = state.ladder().clone();
+    let mut intents = Vec::with_capacity(working.len());
+    for index in working {
+        let rung = ladder
+            .rung(index)
+            .ok_or(PositionError::CorruptState("rung vanished from the plan"))?
+            .clone();
+        ladder = ladder.replace(index, rung.with_status(RungStatus::CancelPending))?;
+        intents.push(PositionIntent::ReapRung {
+            rung: rung.id().clone(),
+            trigger: ReapTrigger::PlanInvalidated,
+        });
+    }
+    Ok((
+        state.with_kill(KillState::Engaged).with_ladder(ladder),
+        intents,
+        ReasonCode::KillRequested,
+    ))
+}
+
+/// Requests a cancel for one working rung order. Non-terminal by construction.
+fn on_cancel_requested(
+    state: &PositionState,
+    order_id: &OrderId,
+    trigger: ReapTrigger,
+) -> Result<Mechanical, PositionError> {
+    let (index, rung) = state
+        .ladder()
+        .by_order(order_id)
+        .ok_or_else(|| PositionError::UnattributedFill(order_id.to_string()))?;
+    match rung.status() {
+        RungStatus::Working => {}
+        RungStatus::CancelPending => {
+            // The cancel is already in flight; asking twice changes nothing.
+            return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+        }
+        other => {
+            return Err(PositionError::UnplannedAdd(format!(
+                "order {order_id} is {other} and has nothing to cancel"
+            )));
+        }
+    }
+    let intent = PositionIntent::ReapRung {
+        rung: rung.id().clone(),
+        trigger,
+    };
+    let ladder = state
+        .ladder()
+        .replace(index, rung.with_status(RungStatus::CancelPending))?;
+    Ok((
+        state.with_ladder(ladder),
+        vec![intent],
+        ReasonCode::CancelRequested,
+    ))
+}
+
+/// The broker acknowledged the cancel. Only now is anything released, and only
+/// **this order's** remainder — an acknowledgement for one rung can never free
+/// capital attributable to another (GPT-AUTO-CHECK-8c-0002 P0-2).
+fn on_cancel_ack(
+    state: &PositionState,
+    order_id: &OrderId,
+    released_qty: Qty,
+) -> Result<Mechanical, PositionError> {
+    let (index, rung) = state
+        .ladder()
+        .by_order(order_id)
+        .ok_or_else(|| PositionError::UnattributedFill(order_id.to_string()))?;
+    if !rung.status().is_open() {
+        return Err(PositionError::UnplannedAdd(format!(
+            "order {order_id} is {} and has nothing to cancel",
+            rung.status()
+        )));
+    }
+    let order = rung
+        .order()
+        .ok_or(PositionError::CorruptState("open rung without an order"))?;
+    let progress = order.apply_cancel(released_qty)?;
+    let status = if progress.is_done() {
+        RungStatus::Reaped
+    } else {
+        rung.status()
+    };
+    let reservation = state.reservation().release_remainder(released_qty)?;
+    let ladder = state
+        .ladder()
+        .replace(index, rung.with_order(progress, status))?;
+    Ok((
+        state.with_ladder(ladder).with_reservation(reservation),
+        Vec::new(),
+        ReasonCode::CancelReleased,
+    ))
+}
+
+/// The broker refused the cancel and confirmed the order is still working, so
+/// the rung goes back to `Working`. Inferring `Cancelled` from a cancel
+/// *request* is exactly what owner decision 1 forbids.
+fn on_cancel_rejected(
+    state: &PositionState,
+    order_id: &OrderId,
+) -> Result<Mechanical, PositionError> {
+    let (index, rung) = state
+        .ladder()
+        .by_order(order_id)
+        .ok_or_else(|| PositionError::UnattributedFill(order_id.to_string()))?;
+    if rung.status() != RungStatus::CancelPending {
+        return Err(PositionError::UnplannedAdd(format!(
+            "order {order_id} is {} and has no cancel in flight",
+            rung.status()
+        )));
+    }
+    let ladder = state
+        .ladder()
+        .replace(index, rung.with_status(RungStatus::Working))?;
+    Ok((
+        state.with_ladder(ladder),
+        Vec::new(),
+        ReasonCode::CancelRefused,
+    ))
+}
+
+// ── stop ─────────────────────────────────────────────────────────────────────
+
+fn on_stop_update(state: &PositionState, new_stop: Price) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    if new_stop.scale() != state.avg_price().scale() {
+        return Err(PositionError::ScaleMismatch("stop_update.new_stop"));
+    }
+    if new_stop.raw() <= 0 {
+        return Err(PositionError::invalid_field(
+            "stop_update.new_stop",
+            "must be positive",
+        ));
+    }
+    if let Some(current) = state.stop() {
+        if new_stop.raw() < current.raw() {
+            return Err(PositionError::InvariantViolated(Invariant::StopRaiseOnly));
+        }
+        if new_stop.raw() == current.raw() {
+            return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+        }
+    }
+    let intent = PositionIntent::StopMoved {
+        from: state.stop(),
+        to: new_stop,
+    };
+    Ok((
+        state.with_stop(new_stop),
+        vec![intent],
+        ReasonCode::StopRaised,
+    ))
+}
+
+// ── planned adds ─────────────────────────────────────────────────────────────
+
+/// Takes one pre-declared rung.
+///
+/// The quantity is not simply the planned one. For a ladder leg it is capped by
+/// the frozen 1R budget, solved exactly in integers:
+///
+/// ```text
+/// committed = cost_basis − qty·stop + Σ_resting_ladder remaining·(price − stop)
+/// n_max     = floor( (1R − committed) / (this price − stop) )
+/// ```
+///
+/// which is `risk_sizer`'s `qty = floor(risk_amount / per_share_risk)` with the
+/// already-committed risk removed from the numerator. The `Σ` term is
+/// GPT-AUTO-CHECK-8c-0002 P1: a resting ladder leg is committed risk from the
+/// moment it is submitted, so two concurrent legs are sized against each other
+/// and cannot both fill past the frozen plan.
+///
+/// It is written out here rather than calling `RiskSizer::size_long`, because
+/// that function is the *entry* sizer: it needs ATR, equity and a cap tier to
+/// derive a stop, and it works in `f64`, which `IMP-CODE-RULES` §3 forbids for
+/// an order quantity.
+///
+/// A pyramid leg is not capped this way. `STRATEGY.md` §7 pays for it with a
+/// mandatory stop raise — `new_stop = new_avg − 1R / new_qty` — which the
+/// reducer applies on the fill, so the budget holds by construction.
+fn on_add_requested(
+    state: &PositionState,
+    tranche_idx: usize,
+    order_id: &OrderId,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    if state.kill() == KillState::Engaged {
+        return Err(PositionError::InvariantViolated(
+            Invariant::KillNewRiskBlocked,
+        ));
+    }
+    if state.ladder().by_order(order_id).is_some() {
+        return Err(PositionError::invalid_field(
+            "add.order_id",
+            "this order id is already attached to a rung",
+        ));
+    }
+
+    let rung = state.ladder().rung(tranche_idx).ok_or_else(|| {
+        PositionError::UnplannedAdd(format!("rung index {tranche_idx} is not in the plan"))
+    })?;
+    if rung.status() != RungStatus::Planned {
+        return Err(PositionError::UnplannedAdd(format!(
+            "rung {} is already {}",
+            rung.id(),
+            rung.status()
+        )));
+    }
+    if !state.ladder().is_next_of_kind(tranche_idx) {
+        return Err(PositionError::UnplannedAdd(format!(
+            "rung {} would be taken out of plan order",
+            rung.id()
+        )));
+    }
+
+    let price = rung.trigger_price();
+    let add_qty = match rung.kind() {
+        RungKind::Pyramid => {
+            let in_profit = match state.mark() {
+                Some(mark) => mark.raw() > state.avg_price().raw(),
+                None => false,
+            };
+            if !in_profit {
+                return Err(PositionError::InvariantViolated(
+                    Invariant::PyramidWhileLosing,
+                ));
+            }
+            let doubled = rung
+                .planned_qty()
+                .raw()
+                .checked_mul(2)
+                .ok_or(PositionError::Overflow("add.pyramid_qty"))?;
+            if doubled > state.qty().raw() {
+                return Err(PositionError::invalid_field(
+                    "add.qty",
+                    "a pyramid leg is at most half the position it adds to",
+                ));
+            }
+            rung.planned_qty()
+        }
+        RungKind::Ladder => {
+            let stop = state.stop().ok_or_else(|| {
+                PositionError::invalid_field(
+                    "add.ladder",
+                    "a ladder leg needs a plan stop to size against",
+                )
+            })?;
+            if price.raw() <= stop.raw() {
+                return Err(PositionError::invalid_field(
+                    "add.trigger_price",
+                    "a ladder leg at or below the plan stop carries no positive risk geometry",
+                ));
+            }
+            let committed = state.total_committed_risk()?.raw();
+            let headroom = state
+                .initial_risk_1r()
+                .raw()
+                .checked_sub(committed)
+                .ok_or(PositionError::Overflow("add.headroom"))?;
+            if headroom <= 0 {
+                return Err(PositionError::NoAddQuantity(
+                    NoEntryReason::RiskBudgetBelowOneShare,
+                ));
+            }
+            let n_max = headroom / (price.raw() - stop.raw());
+            if n_max < 1 {
+                return Err(PositionError::NoAddQuantity(
+                    NoEntryReason::RiskBudgetBelowOneShare,
+                ));
+            }
+            Qty::new(n_max.min(rung.planned_qty().raw()), 0)?
+        }
+    };
+
+    let progress = OrderProgress::submitted(order_id.clone(), add_qty)?;
+    let ladder = state
+        .ladder()
+        .replace(tranche_idx, rung.with_order(progress, RungStatus::Working))?;
+    let reservation = arm_reservation(state.reservation())?;
+    let intent = PositionIntent::order(
+        Side::Buy,
+        add_qty,
+        Some(price),
+        Purpose::Add,
+        Some(rung.id().clone()),
+    )?;
+    Ok((
+        state.with_ladder(ladder).with_reservation(reservation),
+        vec![intent],
+        ReasonCode::TrancheAdded,
+    ))
+}
+
+/// Walks the reservation up to `SUBMITTING`; emitting the order intent is the
+/// submit step. Already-submitted reservations are left where they are.
+fn arm_reservation(reservation: &Reservation) -> Result<Reservation, PositionError> {
+    let mut armed = reservation.clone();
+    if armed.saga() == SagaState::Requested {
+        armed = armed.transition(SagaState::Prepared)?;
+    }
+    if armed.saga() == SagaState::Prepared {
+        armed = armed.transition(SagaState::Submitting)?;
+    }
+    Ok(armed)
+}
+
+// ── exits ────────────────────────────────────────────────────────────────────
+
+fn on_exit_requested(
+    state: &PositionState,
+    reason: ExitReason,
+) -> Result<Mechanical, PositionError> {
+    // Under unknown broker truth an exit request does not become an order: we
+    // do not know what to sell. It locks the reservation for recovery instead
+    // (owner decision, GPT-REPLY-8c-0002 §2 — release is forbidden here).
+    if state.phase() == PositionPhase::UnknownRecovery {
+        let reservation = if state
+            .reservation()
+            .saga()
+            .can_transition(SagaState::RecoveryLock)
+        {
+            state.reservation().transition(SagaState::RecoveryLock)?
+        } else {
+            state.reservation().clone()
+        };
+        return Ok((
+            state.with_reservation(reservation),
+            Vec::new(),
+            ReasonCode::AwaitingReconcile,
+        ));
+    }
+    if state.phase().is_terminal() || state.qty().raw() == 0 {
+        return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+    }
+
+    let (purpose, code) = match reason {
+        ExitReason::Protective => (Purpose::ProtectiveExit, ReasonCode::ProtectiveExit),
+        _ => (Purpose::Exit, ReasonCode::ExitEmitted),
+    };
+    let intent = PositionIntent::order(Side::Sell, state.qty(), None, purpose, None)?;
+    Ok((
+        state
+            .with_phase(PositionPhase::Exiting)
+            .with_protection_due(None),
+        vec![intent],
+        code,
+    ))
+}
+
+// ── sleeve ───────────────────────────────────────────────────────────────────
+
+fn on_sleeve_change(
+    state: &PositionState,
+    to: Sleeve,
+    ctx: &PolicyContext,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    if to == state.sleeve() {
+        return Ok((state.clone(), Vec::new(), ReasonCode::NoChange));
+    }
+    if state.sleeve() == Sleeve::Accumulate && to == Sleeve::Swing {
+        return Err(PositionError::InvariantViolated(Invariant::SleeveDowngrade));
+    }
+
+    // §7-3: promotion carries the remaining lot forward. An unknown mark blocks
+    // it the same way a losing one does — "모르면 보류".
+    match state.mark() {
+        Some(mark) if mark.raw() < state.avg_price().raw() => {
+            return Err(PositionError::InvariantViolated(
+                Invariant::PromotionWhileLosing,
+            ));
+        }
+        None => {
+            return Err(PositionError::PromotionGateNotMet("mark unknown"));
+        }
+        Some(_) => {}
+    }
+    let gate = ctx.promotion_gate();
+    if !gate.allows_promotion() {
+        return Err(PositionError::PromotionGateNotMet(gate.first_unmet()));
+    }
+    let intent = PositionIntent::SleevePromoted {
+        from: state.sleeve(),
+        to,
+    };
+    Ok((
+        state.with_sleeve(to),
+        vec![intent],
+        ReasonCode::SleevePromoted,
+    ))
+}
+
+// ── fills ────────────────────────────────────────────────────────────────────
+
+/// Applies a fill to the book.
+///
+/// A fill carrying an order id is a planned buy; a fill without one is a sell
+/// against an exit or reduce intent. Attribution is by id, never by balance
+/// difference (`STRATEGY.md` §14 "rung 귀속은 잔고 차분이 아니라 order_id 로만"),
+/// and the order's own remainder is the ceiling — not the shared reservation.
+fn on_fill(
+    state: &PositionState,
+    fill_id: &FillId,
+    order_id: Option<&OrderId>,
+    filled_qty: Qty,
+    remaining_qty: Option<Qty>,
+    price: Price,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    if state.applied_fills().contains(fill_id) {
+        return Err(PositionError::DuplicateFill(fill_id.to_string()));
+    }
+    if price.scale() != state.avg_price().scale() {
+        return Err(PositionError::ScaleMismatch("fill.price"));
+    }
+    if filled_qty.scale() != 0 || filled_qty.raw() <= 0 {
+        return Err(PositionError::invalid_field(
+            "fill.qty",
+            "must be a positive whole number of shares",
+        ));
+    }
+    let scale = state.avg_price().scale();
+    let code = if remaining_qty.is_some_and(|r| r.raw() > 0) {
+        ReasonCode::PartialFillApplied
+    } else {
+        ReasonCode::FillApplied
+    };
+
+    match order_id {
+        None => {
+            // Sell fill: quantity falls, the per-share cost basis does not move.
+            if filled_qty.raw() > state.qty().raw() {
+                return Err(PositionError::invalid_field(
+                    "fill.qty",
+                    "sell fill exceeds the position",
+                ));
+            }
+            let new_qty = Qty::new(state.qty().raw() - filled_qty.raw(), 0)?;
+            let new_cost = if new_qty.raw() == 0 {
+                Money::new(0, scale)?
+            } else {
+                let sold = checked_mul_qty_price("fill.sold_cost", filled_qty, state.avg_price())?;
+                Money::new((state.cost_basis().raw() - sold.raw()).max(0), scale)?
+            };
+            let mut next = state
+                .with_book(new_qty, new_cost, state.avg_price())
+                .with_applied_fill(fill_id.clone());
+            if new_qty.raw() == 0 {
+                next = next
+                    .with_phase(PositionPhase::Closed)
+                    .with_protection_due(None);
+            }
+            Ok((next, Vec::new(), code))
+        }
+        Some(id) => {
+            let (index, rung) = state
+                .ladder()
+                .by_order(id)
+                .ok_or_else(|| PositionError::UnattributedFill(id.to_string()))?;
+            if !rung.status().is_open() {
+                return Err(PositionError::UnplannedAdd(format!(
+                    "order {id} is {} and cannot take a fill",
+                    rung.status()
+                )));
+            }
+            let order = rung
+                .order()
+                .ok_or(PositionError::CorruptState("open rung without an order"))?;
+
+            // The order's own conservation equation, checked rather than
+            // trusted: `filled + remaining == remaining before`.
+            let before = order.remaining_qty().raw();
+            let claimed = match remaining_qty {
+                Some(rest) => filled_qty.raw() + rest.raw(),
+                None => filled_qty.raw(),
+            };
+            if claimed != before {
+                return Err(PositionError::ConservationViolated {
+                    order: id.to_string(),
+                    detail: format!(
+                        "filled {} + remaining {} must equal the outstanding {before}",
+                        filled_qty.raw(),
+                        claimed - filled_qty.raw()
+                    ),
+                });
+            }
+            let progress = order.apply_fill(filled_qty)?;
+            // A cancel in flight survives a partial fill: the intent does not
+            // disappear because the broker filled part of the order first
+            // (owner decision 1).
+            let status = if progress.is_done() {
+                RungStatus::Filled
+            } else {
+                rung.status()
+            };
+
+            let new_qty = Qty::new(
+                state
+                    .qty()
+                    .raw()
+                    .checked_add(filled_qty.raw())
+                    .ok_or(PositionError::Overflow("fill.qty"))?,
+                0,
+            )?;
+            let add_cost = checked_mul_qty_price("fill.add_cost", filled_qty, price)?;
+            let new_cost = Money::new(
+                state
+                    .cost_basis()
+                    .raw()
+                    .checked_add(add_cost.raw())
+                    .ok_or(PositionError::Overflow("fill.cost_basis"))?,
+                scale,
+            )?;
+            // The displayed average rounds **up**; risk is computed from the
+            // exact cost, so the rounding cannot drift the budget.
+            let new_avg = Price::new(ceil_div(new_cost.raw(), new_qty.raw()), scale)?;
+
+            let ladder = state
+                .ladder()
+                .replace(index, rung.with_order(progress, status))?;
+            let reservation = state.reservation().commit_filled(filled_qty)?;
+
+            let mut next = state
+                .with_book(new_qty, new_cost, new_avg)
+                .with_ladder(ladder)
+                .with_reservation(reservation)
+                .with_applied_fill(fill_id.clone());
+
+            // §7 "불타기 수학": after an add the stop moves to
+            // `new_avg − 1R/new_qty` when that is higher than the current stop.
+            // Raise-only, so a ladder leg that lowers the required stop leaves
+            // the stop where it is.
+            let mut intents = Vec::new();
+            if state.stop().is_some()
+                && let Some(required) = next.required_stop_for(new_qty, new_cost, scale)?
+                && next.stop().is_some_and(|s| required.raw() > s.raw())
+            {
+                intents.push(PositionIntent::StopMoved {
+                    from: next.stop(),
+                    to: required,
+                });
+                next = next.with_stop(required);
+            }
+            Ok((next, intents, code))
+        }
+    }
+}
+
+// ── recovery ─────────────────────────────────────────────────────────────────
+
+/// Broker truth was lost. The book freezes: no quantity change, no release, no
+/// intent. Only an **attributed** [`PositionEvent::Reconciled`] leaves it.
+fn on_lost_ack(state: &PositionState) -> Result<Mechanical, PositionError> {
+    let reservation = if state
+        .reservation()
+        .saga()
+        .can_transition(SagaState::Unknown)
+    {
+        state.reservation().transition(SagaState::Unknown)?
+    } else {
+        state.reservation().clone()
+    };
+    Ok((
+        state
+            .with_phase(PositionPhase::UnknownRecovery)
+            .with_reservation(reservation),
+        Vec::new(),
+        ReasonCode::AwaitingReconcile,
+    ))
+}
+
+/// Settles recovery from execution's reconciliation.
+///
+/// A net position snapshot is **observation**, not allocation: two different
+/// in-flight orders can produce the same net quantity, so a net figure cannot
+/// say which reservation filled. Without a per-order allocation the capital
+/// stays recovery-locked and the phase stays `UNKNOWN_RECOVERY`
+/// (GPT-AUTO-CHECK-8c-0002 P0-3, `STRATEGY.md` §14).
+fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanical, PositionError> {
+    let scale = state.avg_price().scale();
+    if truth.qty.scale() != 0 || truth.qty.raw() < 0 {
+        return Err(PositionError::invalid_field(
+            "reconciled.qty",
+            "must be a non-negative whole number of shares",
+        ));
+    }
+    if truth.avg_price.scale() != scale {
+        return Err(PositionError::ScaleMismatch("reconciled.avg_price"));
+    }
+    if truth.avg_price.raw() <= 0 {
+        return Err(PositionError::invalid_field(
+            "reconciled.avg_price",
+            "must be positive",
+        ));
+    }
+
+    let mut reservation = state.reservation().clone();
+    if reservation.saga() == SagaState::Unknown {
+        reservation = reservation.transition(SagaState::RecoveryLock)?;
+    }
+
+    if !truth.is_attributed() {
+        // Observation recorded, ownership untouched.
+        return Ok((
+            state.with_reservation(reservation),
+            Vec::new(),
+            ReasonCode::AwaitingReconcile,
+        ));
+    }
+
+    let mut ladder = state.ladder().clone();
+    let mut reserved_total: i64 = 0;
+    let mut committed_total: i64 = 0;
+    for allocation in &truth.orders {
+        let (index, rung) = ladder
+            .by_order(&allocation.order_id)
+            .ok_or_else(|| PositionError::UnattributedFill(allocation.order_id.to_string()))?;
+        let rung = rung.clone();
+        let order = rung
+            .order()
+            .ok_or(PositionError::CorruptState("attributed rung has no order"))?;
+        let progress = order.reconciled(
+            allocation.cumulative_filled,
+            allocation.remaining,
+            allocation.cancelled,
+        )?;
+        let status = if allocation.remaining.raw() > 0 {
+            RungStatus::Working
+        } else if allocation.cumulative_filled.raw() > 0 {
+            RungStatus::Filled
+        } else {
+            RungStatus::Reaped
+        };
+        reserved_total += allocation.remaining.raw();
+        committed_total += allocation.cumulative_filled.raw();
+        ladder = ladder.replace(index, rung.with_order(progress, status))?;
+    }
+
+    if reservation.saga() == SagaState::RecoveryLock {
+        reservation =
+            reservation.settle(Qty::new(reserved_total, 0)?, Qty::new(committed_total, 0)?)?;
+    }
+
+    let cost_basis = checked_mul_qty_price("reconciled.cost_basis", truth.qty, truth.avg_price)?;
+    let phase = if truth.qty.raw() == 0 {
+        PositionPhase::Closed
+    } else {
+        PositionPhase::Open
+    };
+    let mut next = state
+        .with_book(truth.qty, cost_basis, truth.avg_price)
+        .with_ladder(ladder)
+        .with_phase(phase)
+        .with_reservation(reservation);
+    if truth.qty.raw() == 0 {
+        next = next.with_protection_due(None);
+    }
+
+    // Broker truth may be a larger position than we believed. The stop rises to
+    // keep the frozen budget rather than the budget bending to the truth.
+    if state.stop().is_some()
+        && truth.qty.raw() > 0
+        && let Some(required) = next.required_stop_for(truth.qty, cost_basis, scale)?
+        && next.stop().is_some_and(|s| required.raw() > s.raw())
+    {
+        next = next.with_stop(required);
+    }
+    Ok((next, Vec::new(), ReasonCode::Reconciled))
+}

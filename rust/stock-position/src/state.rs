@@ -1,0 +1,1125 @@
+//! Position state — an immutable value, advanced only by the reducer.
+//!
+//! Every transition returns a **new** [`PositionState`]; nothing mutates in
+//! place. That is what makes "run the same event tape twice from the same
+//! state and get the same result" a property the type system helps with rather
+//! than a convention.
+//!
+//! # Two ledgers, not one
+//!
+//! The lot carries an exact [`PositionState::cost_basis`] in money **and** a
+//! displayed [`PositionState::avg_price`]. Risk is always computed from the
+//! exact cost, never from `qty × avg`: the average is a rounded quotient, and
+//! a rounded quotient drifts by a tick per share, which is exactly the size of
+//! the headroom a planned ladder is sized against.
+//!
+//! # Per-order progress
+//!
+//! Each planned rung carries an [`OrderProgress`] once it is submitted
+//! (`STRATEGY.md` §14: "order_id·계획 rung id·누적 체결량·잔여 예약 리스크를
+//! 포지션 원장에 영속"). Every fill and cancel keeps
+//! `cumulative_filled + remaining + cancelled == submitted`, and a cancel
+//! acknowledgement can only release **that order's** remainder — the aggregate
+//! reservation cannot be raided on another rung's behalf.
+//!
+//! # Scale contract
+//!
+//! * `qty` is whole shares: `scale == 0`.
+//! * `avg_price`, `stop` and every rung price share one price scale.
+//! * `cost_basis` and `initial_risk_1r` (money) share the **price** scale, so
+//!   `qty × price` is an exact integer product at that scale — the convention
+//!   `stock_data::quant::risk_sizer` uses for its notional.
+//!
+//! A mismatch is [`PositionError::ScaleMismatch`], never a silent rescale.
+
+use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::{Fixed, Money, Price, Qty};
+use stock_domain::package::PositionPin;
+use stock_domain::time::OrderingKey;
+
+use crate::capital::Reservation;
+use crate::error::PositionError;
+
+/// `STRATEGY.md` §7 "불타기": at most three pyramid adds per position.
+pub const MAX_PYRAMID_ADDS: usize = 3;
+
+// ── numeric helpers ──────────────────────────────────────────────────────────
+
+/// Refuses a quantity that is not a whole number of shares.
+pub(crate) fn whole_shares(field: &'static str, qty: Qty) -> Result<(), PositionError> {
+    if qty.scale() != 0 {
+        return Err(PositionError::ScaleMismatch(field));
+    }
+    Ok(())
+}
+
+/// Refuses a negative quantity.
+pub(crate) fn non_negative_qty(field: &str, qty: Qty) -> Result<(), PositionError> {
+    if qty.raw() < 0 {
+        return Err(PositionError::invalid_field(field, "must not be negative"));
+    }
+    Ok(())
+}
+
+/// `a - b` at a shared scale, refusing a mismatch and an overflow.
+pub(crate) fn sub_fixed(field: &'static str, a: Fixed, b: Fixed) -> Result<Fixed, PositionError> {
+    if a.scale() != b.scale() {
+        return Err(PositionError::ScaleMismatch(field));
+    }
+    let raw = a
+        .raw()
+        .checked_sub(b.raw())
+        .ok_or(PositionError::Overflow(field))?;
+    Ok(Fixed::new(raw, a.scale())?)
+}
+
+/// `qty × price` as money on the price's grid — exact integer arithmetic,
+/// the same product `risk_sizer::notional_of` computes.
+pub(crate) fn checked_mul_qty_price(
+    field: &'static str,
+    qty: Qty,
+    price: Price,
+) -> Result<Money, PositionError> {
+    whole_shares(field, qty)?;
+    let raw = price
+        .raw()
+        .checked_mul(qty.raw())
+        .ok_or(PositionError::Overflow(field))?;
+    Ok(Money::new(raw, price.scale())?)
+}
+
+/// `ceil(num / den)` for a positive denominator, correct for a negative
+/// numerator too (truncation toward zero is already the ceiling there).
+pub(crate) fn ceil_div(num: i64, den: i64) -> i64 {
+    debug_assert!(den > 0);
+    if num > 0 {
+        (num + den - 1) / den
+    } else {
+        num / den
+    }
+}
+
+// ── identifiers ──────────────────────────────────────────────────────────────
+
+macro_rules! string_id {
+    ($(#[$meta:meta])* $name:ident, $field:literal) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+        #[serde(transparent)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Rejects a blank id — attribution by a blank string is no
+            /// attribution at all.
+            pub fn new(id: impl Into<String>) -> Result<$name, PositionError> {
+                let id = id.into();
+                if id.trim().is_empty() {
+                    return Err(PositionError::invalid_field($field, "must not be blank"));
+                }
+                Ok($name(id))
+            }
+
+            /// The validated id.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl core::fmt::Display for $name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+string_id!(
+    /// Stable identifier of a planned rung.
+    RungId,
+    "rung_id"
+);
+string_id!(
+    /// Broker order identifier. The only legal attribution key for a fill
+    /// (`STRATEGY.md` §14) — never a balance difference.
+    OrderId,
+    "order_id"
+);
+string_id!(
+    /// Broker fill identifier, used to make a replayed fill a no-op.
+    FillId,
+    "fill_id"
+);
+
+// ── vocabulary ───────────────────────────────────────────────────────────────
+
+code_enum! {
+    /// Where the position is in its life.
+    ///
+    /// `UnknownRecovery` is not a degraded `Open`: while it holds, quantity,
+    /// cost basis and reservations are frozen and no order intent leaves the
+    /// reducer. The only way out is an **attributed**
+    /// [`crate::PositionEvent::Reconciled`].
+    pub enum PositionPhase {
+        /// Held and managed normally.
+        Open => "OPEN",
+        /// A reduce (TP, partial exit) is working.
+        Reducing => "REDUCING",
+        /// A full exit is working.
+        Exiting => "EXITING",
+        /// Flat (terminal).
+        Closed => "CLOSED",
+        /// Broker truth unknown; reconcile before anything else.
+        UnknownRecovery => "UNKNOWN_RECOVERY",
+    }
+}
+
+impl PositionPhase {
+    /// A closed position accepts no further management.
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, PositionPhase::Closed)
+    }
+}
+
+code_enum! {
+    /// Horizon tag (`STRATEGY.md` §1 "지평 태그"). Capital is not split by
+    /// sleeve; the exit rules are (`STRATEGY.md` §7).
+    pub enum Sleeve {
+        /// Structural stop, one day to a few weeks.
+        Swing => "SWING",
+        /// Accumulate over months; no per-name hard stop.
+        Accumulate => "ACCUMULATE",
+    }
+}
+
+code_enum! {
+    /// Kill-switch latch as this position sees it.
+    ///
+    /// A typed latch rather than a bare `bool`, so "kill engaged" reads the
+    /// same in a log line, a golden name and the state dump.
+    pub enum KillState {
+        /// Trading allowed.
+        Clear => "CLEAR",
+        /// New risk blocked; protective exits still allowed.
+        Engaged => "ENGAGED",
+    }
+}
+
+code_enum! {
+    /// Which kind of pre-declared add a rung is.
+    ///
+    /// The distinction is the anti-martingale boundary: a `Ladder` rung is the
+    /// planned averaging-down leg of `STRATEGY.md` §5-2 and may never expand
+    /// risk; a `Pyramid` rung is the §7 add-into-profit leg and carries a
+    /// mandatory stop raise.
+    pub enum RungKind {
+        /// Planned ladder leg below the entry (descending price, non-increasing size).
+        Ladder => "LADDER",
+        /// Pyramid leg above the entry (ascending price, halving size).
+        Pyramid => "PYRAMID",
+    }
+}
+
+code_enum! {
+    /// Lifecycle of one planned rung.
+    ///
+    /// `CancelPending` is the position-side name for "a cancel was requested
+    /// and the broker has not answered". It is deliberately **not** terminal:
+    /// owner decision 1 (`GPT-REPLY-8c-0002`) says a cancel request never
+    /// becomes a cancellation on its own, and additional fills may still
+    /// arrive while the cancel is in flight. The authoritative order-side
+    /// state is `OrderState::PendingCancel` in `stock-domain`, which a
+    /// separate contract slice is adding; the mapping is one to one.
+    pub enum RungStatus {
+        /// Declared in the plan, nothing submitted.
+        Planned => "PLANNED",
+        /// An order is working at the broker.
+        Working => "WORKING",
+        /// A cancel was requested; the order is still live until the broker
+        /// answers.
+        CancelPending => "CANCEL_PENDING",
+        /// Fully filled (terminal).
+        Filled => "FILLED",
+        /// Cancel acknowledged; the unfilled remainder was released (terminal).
+        Reaped => "REAPED",
+    }
+}
+
+impl RungStatus {
+    /// Whether an order is live at the broker and may still fill.
+    pub const fn is_open(self) -> bool {
+        matches!(self, RungStatus::Working | RungStatus::CancelPending)
+    }
+
+    /// Whether the rung can never change again.
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, RungStatus::Filled | RungStatus::Reaped)
+    }
+}
+
+// ── per-order progress ───────────────────────────────────────────────────────
+
+/// What one submitted order has actually done.
+///
+/// All four quantities are stored, and the conservation equation
+/// `cumulative_filled + remaining + cancelled == submitted` is checked by
+/// `build` on every construction path. Storing `remaining` rather than
+/// recomputing it is deliberate: `STRATEGY.md` §14 requires the remaining
+/// reservation to be persisted per order, and a stored value that is validated
+/// on the way in cannot silently disagree with the other three.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct OrderProgress {
+    order_id: OrderId,
+    submitted: Qty,
+    cumulative_filled: Qty,
+    remaining: Qty,
+    cancelled: Qty,
+}
+
+impl OrderProgress {
+    /// The one construction path: assembles the four quantities and refuses
+    /// anything that does not balance.
+    fn build(
+        order_id: OrderId,
+        submitted: Qty,
+        cumulative_filled: i64,
+        remaining: i64,
+        cancelled: i64,
+    ) -> Result<OrderProgress, PositionError> {
+        if cumulative_filled < 0 || remaining < 0 || cancelled < 0 {
+            return Err(PositionError::ConservationViolated {
+                order: order_id.to_string(),
+                detail: "no component of an order quantity may be negative".to_string(),
+            });
+        }
+        if cumulative_filled + remaining + cancelled != submitted.raw() {
+            return Err(PositionError::ConservationViolated {
+                order: order_id.to_string(),
+                detail: "filled + remaining + cancelled must equal submitted".to_string(),
+            });
+        }
+        Ok(OrderProgress {
+            order_id,
+            submitted,
+            cumulative_filled: Qty::new(cumulative_filled, 0)?,
+            remaining: Qty::new(remaining, 0)?,
+            cancelled: Qty::new(cancelled, 0)?,
+        })
+    }
+
+    /// Records a submitted order with nothing filled or cancelled yet.
+    pub fn submitted(order_id: OrderId, submitted: Qty) -> Result<OrderProgress, PositionError> {
+        whole_shares("order.submitted", submitted)?;
+        if submitted.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "order.submitted",
+                "must be positive",
+            ));
+        }
+        OrderProgress::build(order_id, submitted, 0, submitted.raw(), 0)
+    }
+
+    /// Broker order id this progress belongs to.
+    pub const fn order_id(&self) -> &OrderId {
+        &self.order_id
+    }
+
+    /// Quantity sent to the broker.
+    pub const fn submitted_qty(&self) -> Qty {
+        self.submitted
+    }
+
+    /// Quantity filled so far.
+    pub const fn cumulative_filled(&self) -> Qty {
+        self.cumulative_filled
+    }
+
+    /// Quantity the broker confirmed cancelled.
+    pub const fn cancelled_qty(&self) -> Qty {
+        self.cancelled
+    }
+
+    /// Quantity still live at the broker for this order.
+    pub const fn remaining_qty(&self) -> Qty {
+        self.remaining
+    }
+
+    /// Nothing more can arrive for this order.
+    pub const fn is_done(&self) -> bool {
+        self.remaining.raw() == 0
+    }
+
+    /// Applies a fill, refusing one larger than this order's own remainder.
+    ///
+    /// This is the order-local ceiling the aggregate reservation cannot
+    /// provide: a ten-share order must refuse a second eight-share fill even
+    /// when the position's shared reservation still has room.
+    pub fn apply_fill(&self, filled: Qty) -> Result<OrderProgress, PositionError> {
+        whole_shares("order.fill", filled)?;
+        if filled.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "order.fill",
+                "must be positive",
+            ));
+        }
+        if filled.raw() > self.remaining.raw() {
+            return Err(PositionError::ConservationViolated {
+                order: self.order_id.to_string(),
+                detail: "fill exceeds this order's remaining quantity".to_string(),
+            });
+        }
+        OrderProgress::build(
+            self.order_id.clone(),
+            self.submitted,
+            self.cumulative_filled.raw() + filled.raw(),
+            self.remaining.raw() - filled.raw(),
+            self.cancelled.raw(),
+        )
+    }
+
+    /// Applies an acknowledged cancellation, refusing one larger than this
+    /// order's own remainder.
+    pub fn apply_cancel(&self, cancelled: Qty) -> Result<OrderProgress, PositionError> {
+        whole_shares("order.cancelled", cancelled)?;
+        non_negative_qty("order.cancelled", cancelled)?;
+        if cancelled.raw() > self.remaining.raw() {
+            return Err(PositionError::ConservationViolated {
+                order: self.order_id.to_string(),
+                detail: "cancelled quantity exceeds this order's remaining quantity".to_string(),
+            });
+        }
+        OrderProgress::build(
+            self.order_id.clone(),
+            self.submitted,
+            self.cumulative_filled.raw(),
+            self.remaining.raw() - cancelled.raw(),
+            self.cancelled.raw() + cancelled.raw(),
+        )
+    }
+
+    /// Replaces the progress with an execution-reconciled allocation.
+    ///
+    /// Only reconciliation may rewrite an order's history, and it must still
+    /// balance: the equation is checked here rather than trusted.
+    pub fn reconciled(
+        &self,
+        cumulative_filled: Qty,
+        remaining: Qty,
+        cancelled: Qty,
+    ) -> Result<OrderProgress, PositionError> {
+        for (field, value) in [
+            ("cumulative_filled", cumulative_filled),
+            ("remaining", remaining),
+            ("cancelled", cancelled),
+        ] {
+            whole_shares("order.reconciled", value)?;
+            non_negative_qty(field, value)?;
+        }
+        OrderProgress::build(
+            self.order_id.clone(),
+            self.submitted,
+            cumulative_filled.raw(),
+            remaining.raw(),
+            cancelled.raw(),
+        )
+    }
+
+    /// The conservation equation, exposed so a test and an assertion read the
+    /// same statement.
+    pub fn conservation_holds(&self) -> bool {
+        self.cumulative_filled.raw() + self.remaining.raw() + self.cancelled.raw()
+            == self.submitted.raw()
+            && self.cumulative_filled.raw() >= 0
+            && self.cancelled.raw() >= 0
+            && self.remaining.raw() >= 0
+    }
+}
+
+// ── plan ─────────────────────────────────────────────────────────────────────
+
+/// One pre-declared add, with the price and size the plan froze for it, plus
+/// the progress of the order that was sent for it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LadderRung {
+    id: RungId,
+    kind: RungKind,
+    trigger_price: Price,
+    planned_qty: Qty,
+    status: RungStatus,
+    order: Option<OrderProgress>,
+}
+
+impl LadderRung {
+    /// Declares a rung in [`RungStatus::Planned`].
+    pub fn new(
+        id: RungId,
+        kind: RungKind,
+        trigger_price: Price,
+        planned_qty: Qty,
+    ) -> Result<LadderRung, PositionError> {
+        whole_shares("ladder_rung.qty", planned_qty)?;
+        if planned_qty.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "ladder_rung.qty",
+                "must be positive",
+            ));
+        }
+        if trigger_price.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "ladder_rung.trigger_price",
+                "must be positive",
+            ));
+        }
+        Ok(LadderRung {
+            id,
+            kind,
+            trigger_price,
+            planned_qty,
+            status: RungStatus::Planned,
+            order: None,
+        })
+    }
+
+    /// Stable rung id.
+    pub const fn id(&self) -> &RungId {
+        &self.id
+    }
+
+    /// Ladder or pyramid.
+    pub const fn kind(&self) -> RungKind {
+        self.kind
+    }
+
+    /// Planned price for this leg.
+    pub const fn trigger_price(&self) -> Price {
+        self.trigger_price
+    }
+
+    /// Planned size for this leg — the ceiling a submitted order may not pass.
+    pub const fn planned_qty(&self) -> Qty {
+        self.planned_qty
+    }
+
+    /// Current rung status.
+    pub const fn status(&self) -> RungStatus {
+        self.status
+    }
+
+    /// Progress of the order sent for this rung, once one has been.
+    pub const fn order(&self) -> Option<&OrderProgress> {
+        self.order.as_ref()
+    }
+
+    /// Quantity still live at the broker for this rung.
+    pub fn open_qty(&self) -> i64 {
+        match (&self.order, self.status.is_open()) {
+            (Some(order), true) => order.remaining_qty().raw(),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn with_status(&self, status: RungStatus) -> LadderRung {
+        LadderRung {
+            status,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_order(&self, order: OrderProgress, status: RungStatus) -> LadderRung {
+        LadderRung {
+            order: Some(order),
+            status,
+            ..self.clone()
+        }
+    }
+}
+
+/// The frozen add plan for one position.
+///
+/// Geometry is validated once, here, so the reducer never has to re-derive
+/// whether a leg is "planned": if it is in this list it was planned, and if it
+/// is not, the add is [`crate::Invariant::PlannedLadderOnly`].
+///
+/// * Ladder legs: strictly descending price, non-increasing size
+///   (`STRATEGY.md` §5-2 "가격 DESCEND ∧ 수량 NON-INCREASING").
+/// * Pyramid legs: strictly ascending price, each at most half the previous
+///   one, at most [`MAX_PYRAMID_ADDS`] of them (`STRATEGY.md` §7 "최대 3회 ·
+///   직전 leg × 0.5").
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PlannedLadder {
+    rungs: Vec<LadderRung>,
+}
+
+impl PlannedLadder {
+    /// An empty plan: no add is possible at all.
+    pub fn empty() -> PlannedLadder {
+        PlannedLadder { rungs: Vec::new() }
+    }
+
+    /// Validates and freezes a plan.
+    pub fn new(rungs: Vec<LadderRung>) -> Result<PlannedLadder, PositionError> {
+        let mut seen: Vec<&str> = Vec::with_capacity(rungs.len());
+        for rung in &rungs {
+            if seen.contains(&rung.id.as_str()) {
+                return Err(PositionError::invalid_field(
+                    "planned_ladder.rungs",
+                    "duplicate rung id",
+                ));
+            }
+            seen.push(rung.id.as_str());
+        }
+        if let Some(first) = rungs.first() {
+            let scale = first.trigger_price.scale();
+            if rungs.iter().any(|r| r.trigger_price.scale() != scale) {
+                return Err(PositionError::ScaleMismatch("planned_ladder.trigger_price"));
+            }
+        }
+
+        let ladder: Vec<&LadderRung> = rungs
+            .iter()
+            .filter(|r| r.kind == RungKind::Ladder)
+            .collect();
+        for pair in ladder.windows(2) {
+            if pair[1].trigger_price.raw() >= pair[0].trigger_price.raw() {
+                return Err(PositionError::invalid_field(
+                    "planned_ladder.ladder",
+                    "ladder prices must strictly descend",
+                ));
+            }
+            if pair[1].planned_qty.raw() > pair[0].planned_qty.raw() {
+                return Err(PositionError::invalid_field(
+                    "planned_ladder.ladder",
+                    "ladder quantities must be non-increasing",
+                ));
+            }
+        }
+
+        let pyramid: Vec<&LadderRung> = rungs
+            .iter()
+            .filter(|r| r.kind == RungKind::Pyramid)
+            .collect();
+        if pyramid.len() > MAX_PYRAMID_ADDS {
+            return Err(PositionError::invalid_field(
+                "planned_ladder.pyramid",
+                "at most three pyramid legs",
+            ));
+        }
+        for pair in pyramid.windows(2) {
+            if pair[1].trigger_price.raw() <= pair[0].trigger_price.raw() {
+                return Err(PositionError::invalid_field(
+                    "planned_ladder.pyramid",
+                    "pyramid prices must strictly ascend",
+                ));
+            }
+            let doubled = pair[1]
+                .planned_qty
+                .raw()
+                .checked_mul(2)
+                .ok_or(PositionError::Overflow("planned_ladder.pyramid"))?;
+            if doubled > pair[0].planned_qty.raw() {
+                return Err(PositionError::invalid_field(
+                    "planned_ladder.pyramid",
+                    "each pyramid leg is at most half the previous one",
+                ));
+            }
+        }
+
+        Ok(PlannedLadder { rungs })
+    }
+
+    /// Every rung, in declaration order.
+    pub fn rungs(&self) -> &[LadderRung] {
+        &self.rungs
+    }
+
+    /// The rung at `index`, if the plan has one.
+    pub fn rung(&self, index: usize) -> Option<&LadderRung> {
+        self.rungs.get(index)
+    }
+
+    /// Looks a rung up by id.
+    pub fn by_id(&self, id: &RungId) -> Option<(usize, &LadderRung)> {
+        self.rungs.iter().enumerate().find(|(_, r)| r.id == *id)
+    }
+
+    /// Looks a rung up by the broker order id sent for it — the only legal
+    /// fill-attribution key (`STRATEGY.md` §14).
+    pub fn by_order(&self, order_id: &OrderId) -> Option<(usize, &LadderRung)> {
+        self.rungs
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.order.as_ref().is_some_and(|o| o.order_id == *order_id))
+    }
+
+    /// True when every earlier rung **of the same kind** has already been
+    /// taken or written off, so `index` is the next one in plan order.
+    ///
+    /// Without this a runtime could skip straight to the deepest ladder leg and
+    /// commit the whole plan's risk at once.
+    pub fn is_next_of_kind(&self, index: usize) -> bool {
+        let Some(target) = self.rungs.get(index) else {
+            return false;
+        };
+        self.rungs
+            .iter()
+            .take(index)
+            .filter(|r| r.kind == target.kind)
+            .all(|r| r.status != RungStatus::Planned)
+    }
+
+    pub(crate) fn replace(
+        &self,
+        index: usize,
+        rung: LadderRung,
+    ) -> Result<PlannedLadder, PositionError> {
+        let mut rungs = self.rungs.clone();
+        let slot = rungs.get_mut(index).ok_or_else(|| {
+            PositionError::UnplannedAdd(format!("rung index {index} is not in the plan"))
+        })?;
+        *slot = rung;
+        Ok(PlannedLadder { rungs })
+    }
+
+    /// Rungs with a live broker order — what a kill has to ask to cancel.
+    pub fn open(&self) -> impl Iterator<Item = (usize, &LadderRung)> {
+        self.rungs
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.status == RungStatus::Working)
+    }
+}
+
+// ── state ────────────────────────────────────────────────────────────────────
+
+/// What a caller supplies to open a position.
+///
+/// A parameter struct rather than a sixteen-argument constructor: the fields
+/// are named at the call site, so a price and a stop cannot be swapped by
+/// position.
+#[derive(Clone, Debug)]
+pub struct PositionOpen {
+    /// Immutable provenance pin (`stock_domain::package::PositionPin`).
+    pub pin: PositionPin,
+    /// Instrument the lot is in.
+    pub instrument_id: InstrumentId,
+    /// Shares held after the opening fill.
+    pub qty: Qty,
+    /// Cost basis per share at entry. The exact money cost is `qty × avg`.
+    pub avg_price: Price,
+    /// Structural stop at entry. `None` only for `ACCUMULATE`
+    /// (`STRATEGY.md` §7-2 "종목별 하드 스탑 없음").
+    pub initial_stop: Option<Price>,
+    /// The 1R budget, frozen for the life of the position.
+    pub initial_risk_1r: Money,
+    /// Pre-declared add plan.
+    pub ladder: PlannedLadder,
+    /// Horizon tag.
+    pub sleeve: Sleeve,
+    /// Capital reservation backing the plan.
+    pub reservation: Reservation,
+    /// Ordering key of the event that opened the position.
+    pub opened_at_seq: OrderingKey,
+    /// Engine clock, ns, at open.
+    pub clock_ns: i64,
+}
+
+/// One position lot: immutable, advanced only through
+/// [`crate::reduce_position`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PositionState {
+    pin: PositionPin,
+    instrument_id: InstrumentId,
+    qty: Qty,
+    cost_basis: Money,
+    avg_price: Price,
+    stop: Option<Price>,
+    initial_stop: Option<Price>,
+    initial_risk_1r: Money,
+    ladder: PlannedLadder,
+    phase: PositionPhase,
+    sleeve: Sleeve,
+    kill: KillState,
+    reservation: Reservation,
+    mark: Option<Price>,
+    clock_ns: i64,
+    protection_due_ns: Option<i64>,
+    applied_fills: Vec<FillId>,
+    last_event_seq: OrderingKey,
+}
+
+impl PositionState {
+    /// Opens a position, refusing anything that is already inconsistent.
+    ///
+    /// In particular the opening quantity must already fit the frozen 1R
+    /// budget: a lot that is born over budget can never be brought back inside
+    /// it by a rule that only raises stops.
+    pub fn open(params: PositionOpen) -> Result<PositionState, PositionError> {
+        let PositionOpen {
+            pin,
+            instrument_id,
+            qty,
+            avg_price,
+            initial_stop,
+            initial_risk_1r,
+            ladder,
+            sleeve,
+            reservation,
+            opened_at_seq,
+            clock_ns,
+        } = params;
+
+        whole_shares("position.qty", qty)?;
+        non_negative_qty("position.qty", qty)?;
+        if avg_price.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "position.avg_price",
+                "must be positive",
+            ));
+        }
+        if initial_risk_1r.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "position.initial_risk_1r",
+                "must be positive — it is the 1R denominator",
+            ));
+        }
+        if initial_risk_1r.scale() != avg_price.scale() {
+            return Err(PositionError::ScaleMismatch("position.initial_risk_1r"));
+        }
+        if let Some(stop) = initial_stop {
+            if stop.scale() != avg_price.scale() {
+                return Err(PositionError::ScaleMismatch("position.initial_stop"));
+            }
+            if stop.raw() <= 0 || stop.raw() >= avg_price.raw() {
+                return Err(PositionError::invalid_field(
+                    "position.initial_stop",
+                    "a long stop sits above zero and below the cost basis",
+                ));
+            }
+        }
+        if let Some(first) = ladder.rungs().first()
+            && first.trigger_price().scale() != avg_price.scale()
+        {
+            return Err(PositionError::ScaleMismatch("position.ladder"));
+        }
+
+        let cost_basis = checked_mul_qty_price("position.cost_basis", qty, avg_price)?;
+        let state = PositionState {
+            pin,
+            instrument_id,
+            qty,
+            cost_basis,
+            avg_price,
+            stop: initial_stop,
+            initial_stop,
+            initial_risk_1r,
+            ladder,
+            phase: PositionPhase::Open,
+            sleeve,
+            kill: KillState::Clear,
+            reservation,
+            mark: None,
+            clock_ns,
+            protection_due_ns: None,
+            applied_fills: Vec::new(),
+            last_event_seq: opened_at_seq,
+        };
+        crate::safety::check_state_wellformed(&state)?;
+        Ok(state)
+    }
+
+    /// Immutable provenance pin. A package upgrade never rewrites it
+    /// (`stock_domain::package::PositionPin`).
+    pub const fn pin(&self) -> &PositionPin {
+        &self.pin
+    }
+
+    /// Instrument the lot is in.
+    pub const fn instrument_id(&self) -> &InstrumentId {
+        &self.instrument_id
+    }
+
+    /// Shares held.
+    pub const fn qty(&self) -> Qty {
+        self.qty
+    }
+
+    /// Exact money cost of the shares held. Risk is computed from this, never
+    /// from `qty × avg_price`.
+    pub const fn cost_basis(&self) -> Money {
+        self.cost_basis
+    }
+
+    /// Displayed cost basis per share (`ceil(cost_basis / qty)`).
+    pub const fn avg_price(&self) -> Price {
+        self.avg_price
+    }
+
+    /// Current stop, if the sleeve has one.
+    pub const fn stop(&self) -> Option<Price> {
+        self.stop
+    }
+
+    /// Stop at entry — the floor the current stop may never go back below.
+    pub const fn initial_stop(&self) -> Option<Price> {
+        self.initial_stop
+    }
+
+    /// The frozen 1R budget.
+    pub const fn initial_risk_1r(&self) -> Money {
+        self.initial_risk_1r
+    }
+
+    /// The frozen add plan.
+    pub const fn ladder(&self) -> &PlannedLadder {
+        &self.ladder
+    }
+
+    /// Lifecycle phase.
+    pub const fn phase(&self) -> PositionPhase {
+        self.phase
+    }
+
+    /// Horizon tag.
+    pub const fn sleeve(&self) -> Sleeve {
+        self.sleeve
+    }
+
+    /// Kill latch.
+    pub const fn kill(&self) -> KillState {
+        self.kill
+    }
+
+    /// Capital reservation backing the plan.
+    pub const fn reservation(&self) -> &Reservation {
+        &self.reservation
+    }
+
+    /// Last mark seen, from [`crate::PositionEvent::MarketData`].
+    pub const fn mark(&self) -> Option<Price> {
+        self.mark
+    }
+
+    /// Engine clock, ns. Advanced only by [`crate::PositionEvent::Clock`].
+    pub const fn clock_ns(&self) -> i64 {
+        self.clock_ns
+    }
+
+    /// When the armed protective action must have been emitted by.
+    pub const fn protection_due_ns(&self) -> Option<i64> {
+        self.protection_due_ns
+    }
+
+    /// Fill ids already applied, so a replayed fill is a no-op.
+    pub fn applied_fills(&self) -> &[FillId] {
+        &self.applied_fills
+    }
+
+    /// Ordering key of the last applied event.
+    pub const fn last_event_seq(&self) -> &OrderingKey {
+        &self.last_event_seq
+    }
+
+    // ── derived risk figures ────────────────────────────────────────────────
+
+    /// `avg_price − stop`, or `None` when there is no stop or the stop is at or
+    /// above the cost basis (a break-even-or-better stop carries no planned
+    /// loss, so there is no denominator).
+    pub fn per_share_risk(&self) -> Option<Price> {
+        let stop = self.stop?;
+        if stop.raw() >= self.avg_price.raw() {
+            return None;
+        }
+        Price::new(self.avg_price.raw() - stop.raw(), self.avg_price.scale()).ok()
+    }
+
+    /// Money this lot would lose at its stop, from the **exact** cost basis:
+    /// `cost_basis − qty × stop`, floored at zero.
+    pub fn planned_risk(&self) -> Result<Money, PositionError> {
+        let Some(stop) = self.stop else {
+            return Ok(Money::new(0, self.avg_price.scale())?);
+        };
+        let at_stop = checked_mul_qty_price("position.planned_risk", self.qty, stop)?;
+        let raw = self
+            .cost_basis
+            .raw()
+            .checked_sub(at_stop.raw())
+            .ok_or(PositionError::Overflow("position.planned_risk"))?;
+        Ok(Money::new(raw.max(0), self.avg_price.scale())?)
+    }
+
+    /// Worst-case money committed by ladder orders that are still live.
+    ///
+    /// GPT-AUTO-CHECK-8c-0002 P1: a resting ladder leg is committed risk the
+    /// moment it is submitted, not the moment it fills. Two resting legs that
+    /// both fill must still land inside the frozen 1R, so the later one is
+    /// sized against the earlier one's worst case.
+    ///
+    /// Pyramid legs contribute nothing here: `STRATEGY.md` §7 pays for them
+    /// with the mandatory `new_stop = new_avg − 1R/new_qty` raise the reducer
+    /// applies on their fill, which brings the total back inside the budget by
+    /// construction.
+    pub fn pending_ladder_risk(&self) -> Result<Money, PositionError> {
+        let scale = self.avg_price.scale();
+        let Some(stop) = self.stop else {
+            return Ok(Money::new(0, scale)?);
+        };
+        let mut total: i64 = 0;
+        for rung in self.ladder.rungs() {
+            if rung.kind() != RungKind::Ladder {
+                continue;
+            }
+            let open = rung.open_qty();
+            if open <= 0 {
+                continue;
+            }
+            let per_share = rung.trigger_price().raw() - stop.raw();
+            if per_share <= 0 {
+                continue;
+            }
+            let leg = open
+                .checked_mul(per_share)
+                .ok_or(PositionError::Overflow("position.pending_ladder_risk"))?;
+            total = total
+                .checked_add(leg)
+                .ok_or(PositionError::Overflow("position.pending_ladder_risk"))?;
+        }
+        Ok(Money::new(total, scale)?)
+    }
+
+    /// Filled risk plus resting ladder risk — the figure the frozen 1R bounds.
+    pub fn total_committed_risk(&self) -> Result<Money, PositionError> {
+        let filled = self.planned_risk()?;
+        let pending = self.pending_ladder_risk()?;
+        Ok(Money::new(
+            filled
+                .raw()
+                .checked_add(pending.raw())
+                .ok_or(PositionError::Overflow("position.total_committed_risk"))?,
+            filled.scale(),
+        )?)
+    }
+
+    /// The stop that puts `qty` shares costing `cost` at exactly the frozen
+    /// budget: `ceil((cost − 1R) / qty)`.
+    ///
+    /// This is `STRATEGY.md` §7's `new_stop = new_avg − 총1R / new_qty` in exact
+    /// integers. The ceiling makes the resulting risk land at or below the
+    /// budget, never above it.
+    pub fn required_stop_for(
+        &self,
+        qty: Qty,
+        cost: Money,
+        scale: u8,
+    ) -> Result<Option<Price>, PositionError> {
+        whole_shares("position.required_stop_for", qty)?;
+        if qty.raw() <= 0 {
+            return Ok(None);
+        }
+        let numerator = cost
+            .raw()
+            .checked_sub(self.initial_risk_1r.raw())
+            .ok_or(PositionError::Overflow("position.required_stop_for"))?;
+        let raw = ceil_div(numerator, qty.raw());
+        if raw <= 0 {
+            return Ok(None);
+        }
+        Ok(Some(Price::new(raw, scale)?))
+    }
+
+    // ── policy-visible transitions ──────────────────────────────────────────
+
+    /// Proposes a new stop. Public because a [`crate::PositionPolicy`] must be
+    /// able to trail; a proposal that lowers the stop is refused by
+    /// [`crate::safety::check_invariants`] when the reducer validates it.
+    pub fn with_stop(&self, stop: Price) -> PositionState {
+        PositionState {
+            stop: Some(stop),
+            ..self.clone()
+        }
+    }
+
+    /// Proposes a new phase.
+    pub fn with_phase(&self, phase: PositionPhase) -> PositionState {
+        PositionState {
+            phase,
+            ..self.clone()
+        }
+    }
+
+    // ── reducer-only transitions ────────────────────────────────────────────
+
+    pub(crate) fn with_seq(&self, seq: OrderingKey) -> PositionState {
+        PositionState {
+            last_event_seq: seq,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_clock(&self, clock_ns: i64) -> PositionState {
+        PositionState {
+            clock_ns,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_mark(&self, mark: Price) -> PositionState {
+        PositionState {
+            mark: Some(mark),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_protection_due(&self, due: Option<i64>) -> PositionState {
+        PositionState {
+            protection_due_ns: due,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_kill(&self, kill: KillState) -> PositionState {
+        PositionState {
+            kill,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_sleeve(&self, sleeve: Sleeve) -> PositionState {
+        PositionState {
+            sleeve,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_ladder(&self, ladder: PlannedLadder) -> PositionState {
+        PositionState {
+            ladder,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_reservation(&self, reservation: Reservation) -> PositionState {
+        PositionState {
+            reservation,
+            ..self.clone()
+        }
+    }
+
+    /// Replaces the book. `cost_basis` is authoritative; `avg_price` is the
+    /// rounded view of it.
+    pub(crate) fn with_book(&self, qty: Qty, cost_basis: Money, avg_price: Price) -> PositionState {
+        PositionState {
+            qty,
+            cost_basis,
+            avg_price,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_applied_fill(&self, fill_id: FillId) -> PositionState {
+        let mut applied_fills = self.applied_fills.clone();
+        applied_fills.push(fill_id);
+        PositionState {
+            applied_fills,
+            ..self.clone()
+        }
+    }
+}

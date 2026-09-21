@@ -1,7 +1,7 @@
 {
   "schema_version": "semantic_abi.v1",
   "title": "Semantic ABI v1 target contract schema",
-  "description": "schema-first 3층 ① 기계 판독 target contract schema (STRATEGY.md §3-5). status IMPLEMENTED 이상만 runtime enum 에 존재하고, 미구현 목표 계약은 이 파일에만 존재한다. items[].values 는 rust/stock-domain 의 code() 문자열과 1:1 이며 items[].id 는 stock_domain::abi::contract_items() 의 id 와 1:1 이다.",
+  "description": "schema-first 3층 ① 기계 판독 target contract schema (STRATEGY.md §3-5). status IMPLEMENTED 이상만 runtime enum 에 존재하고, 미구현 목표 계약은 이 파일에만 존재한다. items[].values 는 rust/stock-domain 의 code() 문자열과 1:1 이며 items[].id 는 계약을 선언한 crate 들의 abi::contract_items() 합집합(stockcore.contract_items())과 1:1 이며, 어느 crate 가 구현했는지는 contract_trace.v1.json 의 crate 필드가 기록한다.",
   "status_values": [
     "PROPOSED",
     "LOCKED_TARGET",
@@ -278,6 +278,38 @@
       "notes": "강화·약화·무효화는 기존 판단을 덮어쓰지 않고 새 revision 이벤트로 남긴다 — 과거 판단을 현재 시나리오로 회고 수정하면 무엇을 보고 들어갔는지 재구성할 수 없다. StateTransitionV1.entity_kind = CANDIDATE·SCENARIO·ENTRY·ORDER·RECONCILE·POSITION·CAPITAL 중 SCENARIO 일 때 from/to 가 이 어휘 또는 revision 번호 문자열이다."
     },
     {
+      "id": "capital.reservation_class",
+      "status": "IMPLEMENTED",
+      "title": "자본 예약 class — 현금 청구권 3단 (축 A)",
+      "source": "STRATEGY.md §1 · §6 · GPT-REPLY-8c-0002 Decision 2(대표님 승인 2026-09-21, plan/S8.md §D)",
+      "values": [
+        "HARD_RESERVED",
+        "CONDITIONAL_CLAIM",
+        "OPPORTUNISTIC"
+      ],
+      "notes": "가용현금 차감은 HARD_RESERVED 기준 하나다 — CONDITIONAL_CLAIM 은 동시 발생 stress 수요, OPPORTUNISTIC 은 남는 자본 사용권. 셋을 현금 차감으로 함께 세면 후보 20개가 2·3차 예약만으로 현금을 0 처럼 보이게 만든다(STRATEGY.md §1). class 는 saga 상태와 **다른 축**이며 한 enum 에 섞지 않는다(runtime.sqlite capital_reservations.reservation_class 컬럼). 승격은 CONDITIONAL_CLAIM|OPPORTUNISTIC → HARD_RESERVED 단방향(주문 제출 직전, STRATEGY.md §6); 강등은 브로커 사실 없이 잠긴 현금을 푸는 것이므로 금지."
+    },
+    {
+      "id": "capital.reservation_saga",
+      "status": "IMPLEMENTED",
+      "title": "자본 배정 saga 상태 (축 B)",
+      "source": "STRATEGY.md §1 · GPT-REPLY-8c-0002 Decision 2(대표님 승인 2026-09-21, plan/S8.md §D)",
+      "values": [
+        "REQUESTED",
+        "PREPARED",
+        "SUBMITTING",
+        "BROKER_ACK",
+        "PARTIAL",
+        "REJECT",
+        "UNKNOWN",
+        "COMMITTED",
+        "RELEASED",
+        "EXPIRED",
+        "RECOVERY_LOCK"
+      ],
+      "notes": "브로커는 트랜잭션 참여자가 아니므로 2PC 가 아니라 saga 다(STRATEGY.md §1). 없는 전이가 계약의 핵심: UNKNOWN → RELEASED, RECOVERY_LOCK → RELEASED 금지 — 무엇이 자본을 소비했는지 broker truth 가 말한 뒤에만 반환한다. 부분 체결은 체결분만 COMMITTED 로 가고 미체결 잔량은 예약으로 남는다(PARTIAL self-loop = 추가 체결 1건 1전이). RECOVERY_LOCK 은 terminal 이 아니다(미해결을 해결로 위장 금지). EXPIRED 는 TTL(capital_reservations.expires_at_ns) 만료 terminal 로, §1 saga 문장에는 없고 class 와도 섞지 않는 별도 terminal 로 유지한다(plan/S8.md §D 결정 기록) — '아무도 청구하지 않아 만료' 와 '돌려줌'(RELEASED)은 다른 역사다. runtime.sqlite capital_reservations.state CHECK 와 같은 집합이며, user_version 2 의 4어휘(RESERVED·CONSUMED·RELEASED·EXPIRED)는 조용히 번역하지 않고 거부한다(migrations/runtime.sql MIGRATION RULE)."
+    },
+    {
       "id": "capital_policy",
       "status": "IMPLEMENTED",
       "title": "CapitalPolicy — 패키지가 선언하는 자본 정책 (참조만)",
@@ -326,19 +358,20 @@
       "id": "execution.fsm",
       "status": "IMPLEMENTED",
       "title": "주문 상태 (Execution 소유)",
-      "source": "STRATEGY.md §14",
+      "source": "STRATEGY.md §14 · GPT-REPLY-8c-0002 Decision 1(대표님 승인 2026-09-21, plan/S8.md §D)",
       "values": [
         "INTENT",
         "PREFLIGHT",
         "SUBMITTED",
         "ACK",
         "PARTIAL",
+        "PENDING_CANCEL",
         "FILLED",
         "CANCELLED",
         "REJECTED",
         "UNKNOWN_RECOVERY"
       ],
-      "notes": "UNKNOWN_RECOVERY 에서 재발사 전 reconcile — SUBMITTED 직접 전이 금지."
+      "notes": "UNKNOWN_RECOVERY 에서 재발사 전 reconcile — SUBMITTED 직접 전이 금지. PENDING_CANCEL = cancel 요청을 보냈고 브로커가 아직 확정하지 않은 상태(terminal 아님): 진입 `SUBMITTED|ACK|PARTIAL → PENDING_CANCEL`, 이탈 `PENDING_CANCEL → PENDING_CANCEL`(취소 비행 중 추가 체결 — 누적 체결량만 갱신하고 취소 의도는 유지)·`CANCELLED`(브로커 확정)·`FILLED`(전량 체결)·`ACK|PARTIAL`(브로커가 cancel 을 거부하고 주문이 still-working 임을 명시한 경우만)·`UNKNOWN_RECOVERY`(브로커 truth 불명). cancel 요청을 보냈다는 사실만으로 CANCELLED 를 만들지 않고, PENDING_CANCEL 동안 잔여 수량·자본 예약을 해제하지 않는다(rust/stock-domain src/reservation.rs release_is_allowed_under). ad-hoc bool 로 취소 대기를 표현하는 방식은 승인되지 않았다. STRATEGY.md §14 의 상태 문장은 9종 시절 표기이므로 PENDING_CANCEL 은 정본 개정 대기(SPEC_CONFLICT, owner 소관)."
     },
     {
       "id": "reconcile.fsm",
@@ -507,7 +540,8 @@
         "turnover",
         "pit_available_at_ns",
         "quality",
-        "source_id"
+        "source_id",
+        "revision"
       ],
       "field_types": [
         "Utf8",
@@ -522,9 +556,10 @@
         "Int64",
         "Int64",
         "Utf8",
-        "Utf8"
+        "Utf8",
+        "UInt32"
       ],
-      "notes": "가격 4축은 틱 raw Int64 + price_scale 이며 Float64 금지."
+      "notes": "가격 4축은 틱 raw Int64 + price_scale 이며 Float64 금지. revision(UInt32) = 봉 identity 의 마지막 축(IMP-50 §8): grace 창 안 late tick 은 같은 ts_ns 의 revision+1 행으로 append, 읽기는 최고 revision, 과거 봉 overwrite 금지."
     },
     {
       "id": "feature.value_kind.enum",
@@ -697,8 +732,8 @@
         "writer",
         "pid",
         "lease_token",
-        "acquired_at_unix_s",
-        "heartbeat_unix_s"
+        "acquired_at_ns",
+        "heartbeat_ns"
       ],
       "notes": "authoritative state 는 owner 하나만 쓴다 — 같은 역할의 중복 기동은 lease 로 차단하고, 획득마다 +1 되는 lease_token(펜싱 토큰)으로 뒤늦게 깨어난 옛 writer 의 쓰기를 거른다. 쓰기는 BEGIN IMMEDIATE 후 토큰을 재확인하고 다르면 롤백한다."
     },
@@ -766,10 +801,10 @@
     },
     {
       "id": "capability_manifest",
-      "status": "LOCKED_TARGET",
+      "status": "IMPLEMENTED",
       "title": "데이터 계약 = Capability Manifest",
       "source": "STRATEGY.md §3-5",
-      "notes": "required[]·optional[]·forbidden[] + TF·준비 기간·허용 지연·unknown_policy. A 에서는 strategy_package.v1.json 의 data_contract 절로만 선언되고 Rust capability check 는 S8 C."
+      "notes": "required[]·optional[]·forbidden[] + TF·준비 기간·허용 지연·unknown_policy. 선언은 strategy_package.v1.json 의 data_contract 절이고 검증 구현 = rust/stock-strategy stage 4 capability_check → CapabilityManifest (등록 능력·TF 가족·authority 상한·broker write 금지 대조)."
     },
     {
       "id": "eligible_families",
@@ -780,10 +815,10 @@
     },
     {
       "id": "strategy_ir",
-      "status": "LOCKED_TARGET",
+      "status": "IMPLEMENTED",
       "title": "Normalized Strategy IR (패키지 3층 ②)",
       "source": "STRATEGY.md §3-5 · aibrain/intake/IN-0011.md §5",
-      "notes": "SAME_AS·상속·숨은 기본값·미해결 참조 = 0 인 완전 전개본. 컴파일러 pass 는 S8 C."
+      "notes": "SAME_AS·상속·숨은 기본값·미해결 참조 = 0 인 완전 전개본. 구현 = rust/stock-strategy NormalizedStrategyIr (stage 7 expand_defaults 산출, stage 8~10 이 단위·판본·지문을 얹는다)."
     },
     {
       "id": "management_owner",
@@ -833,6 +868,25 @@
       "title": "확률 격자 calibration 등록·검증",
       "source": "STRATEGY.md §15 U12",
       "notes": "state x horizon x barrier reliability, bin 별 n·오차, train_cutoff <= decision_at 룩어헤드 검사. 통과 전 authority 0."
+    },
+    {
+      "id": "package_record",
+      "status": "IMPLEMENTED",
+      "title": "불변 패키지 레코드 (content address = package_hash)",
+      "source": "STRATEGY.md §3-5 · ARCHITECTURE.md §6",
+      "notes": "package_id = package_hash 인 불변 행(UPDATE/DELETE 트리거 차단), 같은 bytes 재등록 = idempotent, 같은 strategy_id/version 에 다른 hash = 거부. 권위 아티팩트는 spkg_pb BLOB 이고 data/strategy_registry/ 디렉터리는 감사 투영이다. DDL = rust/stock-domain/migrations/registry.sql (runtime.sqlite user_version 2), 등록 입구 = rust/stock-strategy registry::store::register — 저장이 아니라 '검증된 패키지만 활성화' 가 계약이므로 선언 crate 는 stock-strategy 다."
+    },
+    {
+      "id": "deployment_set",
+      "status": "IMPLEMENTED",
+      "title": "불변 배포 revision + 단일행 active pointer (CAS)",
+      "source": "STRATEGY.md §3-5 · ARCHITECTURE.md §6",
+      "values": [
+        "ACTIVE",
+        "NO_NEW",
+        "RETIRED"
+      ],
+      "notes": "전략 상태 3단(활성/신규 중단/종료)을 revision 단위 불변 집합으로 기록하고 active_pointer 한 행의 CAS(UPDATE ... WHERE revision = expected) 로만 바꾼다. rollback 은 새 revision 을 만들지 않고 기존 revision 으로 재지정한다. RETIRED 는 해당 package_id 의 잔여 포지션 0 일 때만 terminal. DDL = rust/stock-domain/migrations/registry.sql, 활성화 입구의 타입 게이트(VerifiedPackage 만 insert 가능) = rust/stock-strategy registry::store::{DeploymentSetDraft, activate, rollback_to}. values 는 deployment_member.runtime_state 이며 rust/stock-domain golden_registry_sqlite 의 runtime_state CHECK 대조가 Rust enum 과 묶는다."
     }
   ]
 }

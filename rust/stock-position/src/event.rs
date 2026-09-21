@@ -1,0 +1,259 @@
+//! What the reducer consumes.
+//!
+//! Every variant carries a [`OrderingKey`]. The reducer refuses a key that is
+//! not strictly after the last one applied, which makes a duplicate delivery
+//! and a replayed-out-of-order delivery the same, harmless thing: the state
+//! comes back unchanged ([`crate::PositionError::NonMonotonicEvent`]).
+//!
+//! Fills and cancels are attributed by [`OrderId`] and deduplicated by
+//! [`FillId`]. `STRATEGY.md` §14 is explicit that rung attribution is "잔고
+//! 차분이 아니라 order_id 로만", so no variant here offers a balance
+//! difference as an alternative.
+//!
+//! Wall-clock time enters only through [`PositionEvent::Clock`]. There is no
+//! `SystemTime::now()` anywhere in this crate, which is what lets the
+//! `PM_PROTECTION` deadline golden be a fixture instead of a `sleep`.
+
+use stock_domain::numeric::{Price, Qty};
+use stock_domain::time::OrderingKey;
+
+use crate::state::{FillId, OrderId, Sleeve};
+
+code_enum! {
+    /// Why an exit was asked for.
+    ///
+    /// `Protective` is the one that survives a kill (`STRATEGY.md` §8:
+    /// "청산·보호 SELL 은 kill 게이트 밖").
+    pub enum ExitReason {
+        /// Stop, kill flatten, VI, data protection — risk reduction.
+        Protective => "PROTECTIVE",
+        /// Take-profit or planned target.
+        TakeProfit => "TAKE_PROFIT",
+        /// Thesis invalidated; leave the position.
+        ThesisInvalidated => "THESIS_INVALIDATED",
+        /// Holding limit / time stop reached.
+        TimeLimit => "TIME_LIMIT",
+    }
+}
+
+/// How execution resolved one order during reconciliation.
+///
+/// This is the attribution a net position snapshot cannot supply. Without at
+/// least one of these the reducer keeps the capital recovery-locked
+/// (GPT-AUTO-CHECK-8c-0002 P0-3).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ReconciledOrder {
+    /// Order the allocation belongs to.
+    pub order_id: OrderId,
+    /// Shares the broker says this order filled.
+    pub cumulative_filled: Qty,
+    /// Shares the broker says are still working.
+    pub remaining: Qty,
+    /// Shares the broker says were cancelled.
+    pub cancelled: Qty,
+}
+
+/// What the broker says we hold, used to leave
+/// [`crate::PositionPhase::UnknownRecovery`].
+///
+/// `qty` and `avg_price` are the net snapshot. `orders` is the per-order
+/// allocation; when it is empty the snapshot is **observation only** and may
+/// not settle any reservation.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct BrokerTruth {
+    /// Shares the broker reports.
+    pub qty: Qty,
+    /// Cost basis the broker reports.
+    pub avg_price: Price,
+    /// Per-order allocation from execution reconciliation. Empty = net
+    /// snapshot only.
+    pub orders: Vec<ReconciledOrder>,
+}
+
+impl BrokerTruth {
+    /// A net snapshot with no per-order allocation.
+    pub fn net_only(qty: Qty, avg_price: Price) -> BrokerTruth {
+        BrokerTruth {
+            qty,
+            avg_price,
+            orders: Vec::new(),
+        }
+    }
+
+    /// Whether this truth can settle reservation ownership.
+    pub fn is_attributed(&self) -> bool {
+        !self.orders.is_empty()
+    }
+}
+
+/// Everything that can move a position.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum PositionEvent {
+    /// An order finished filling. `order_id` is `Some` for a planned add and
+    /// `None` for a reduce/exit fill.
+    Fill {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Broker fill id; a repeat is refused, not re-applied.
+        fill_id: FillId,
+        /// Order this fill belongs to. `None` = a sell against an exit intent.
+        order_id: Option<OrderId>,
+        /// Shares filled by this event.
+        qty: Qty,
+        /// Fill price.
+        price: Price,
+    },
+    /// An order filled partially and is still working.
+    PartialFill {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Broker fill id.
+        fill_id: FillId,
+        /// Order this fill belongs to.
+        order_id: Option<OrderId>,
+        /// Shares filled by this event.
+        filled_qty: Qty,
+        /// Shares still working after it. Checked against the order's own
+        /// remainder rather than trusted (`filled + remaining == remaining
+        /// before`).
+        remaining_qty: Qty,
+        /// Fill price.
+        price: Price,
+    },
+    /// The broker acknowledged a cancel. Only now may the unfilled remainder
+    /// be released, and only this order's remainder.
+    CancelAck {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Order that was cancelled.
+        order_id: OrderId,
+        /// Unfilled quantity the broker returned.
+        released_qty: Qty,
+    },
+    /// The broker refused the cancel and confirmed the order is still working.
+    CancelRejected {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Order whose cancel was refused.
+        order_id: OrderId,
+    },
+    /// The acknowledgement was lost: broker truth is unknown.
+    LostAck {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Order involved, when it is known.
+        order_id: Option<OrderId>,
+    },
+    /// Reconciliation finished. Only an attributed truth settles capital.
+    Reconciled {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Authoritative broker position, with or without allocation.
+        broker_truth: BrokerTruth,
+    },
+    /// Someone asked to move the stop. A lower price is refused.
+    StopUpdateRequested {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Proposed stop.
+        new_stop: Price,
+    },
+    /// Someone asked to take a planned rung, by its index in the frozen plan.
+    AddRequested {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Index into [`crate::PlannedLadder::rungs`].
+        tranche_idx: usize,
+        /// Idempotent order id the runtime assigns to the resulting order
+        /// (`IMP-CODE-RULES` §7: stable across a restart).
+        order_id: OrderId,
+    },
+    /// Someone asked to cancel a working rung order.
+    CancelRequested {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Order to cancel.
+        order_id: OrderId,
+    },
+    /// Someone asked to leave the position.
+    ExitRequested {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Why.
+        reason: ExitReason,
+    },
+    /// Someone asked to change the horizon tag. Only `SWING -> ACCUMULATE`,
+    /// only while not losing (`STRATEGY.md` §7-3).
+    SleeveChangeRequested {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Requested sleeve.
+        to: Sleeve,
+    },
+    /// The kill switch changed.
+    Kill {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// `true` = engaged.
+        engaged: bool,
+    },
+    /// Time advanced. The only clock this crate has.
+    Clock {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Engine time, ns since the unix epoch.
+        now_ns: i64,
+    },
+    /// A new mark and, when one is confirmed, the structural level under it.
+    MarketData {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Last traded price.
+        last: Price,
+        /// Confirmed structural low, for structure-first break-even
+        /// (`STRATEGY.md` §7-1 "본절 arm: 구조 우선").
+        structure_low: Option<Price>,
+    },
+}
+
+impl PositionEvent {
+    /// Causal ordering key, present on every variant.
+    pub const fn ordering(&self) -> &OrderingKey {
+        match self {
+            PositionEvent::Fill { ordering, .. }
+            | PositionEvent::PartialFill { ordering, .. }
+            | PositionEvent::CancelAck { ordering, .. }
+            | PositionEvent::CancelRejected { ordering, .. }
+            | PositionEvent::LostAck { ordering, .. }
+            | PositionEvent::Reconciled { ordering, .. }
+            | PositionEvent::StopUpdateRequested { ordering, .. }
+            | PositionEvent::AddRequested { ordering, .. }
+            | PositionEvent::CancelRequested { ordering, .. }
+            | PositionEvent::ExitRequested { ordering, .. }
+            | PositionEvent::SleeveChangeRequested { ordering, .. }
+            | PositionEvent::Kill { ordering, .. }
+            | PositionEvent::Clock { ordering, .. }
+            | PositionEvent::MarketData { ordering, .. } => ordering,
+        }
+    }
+
+    /// Stable contract string for logs and reason codes.
+    pub const fn kind_code(&self) -> &'static str {
+        match self {
+            PositionEvent::Fill { .. } => "FILL",
+            PositionEvent::PartialFill { .. } => "PARTIAL_FILL",
+            PositionEvent::CancelAck { .. } => "CANCEL_ACK",
+            PositionEvent::CancelRejected { .. } => "CANCEL_REJECTED",
+            PositionEvent::LostAck { .. } => "LOST_ACK",
+            PositionEvent::Reconciled { .. } => "RECONCILED",
+            PositionEvent::StopUpdateRequested { .. } => "STOP_UPDATE_REQUESTED",
+            PositionEvent::AddRequested { .. } => "ADD_REQUESTED",
+            PositionEvent::CancelRequested { .. } => "CANCEL_REQUESTED",
+            PositionEvent::ExitRequested { .. } => "EXIT_REQUESTED",
+            PositionEvent::SleeveChangeRequested { .. } => "SLEEVE_CHANGE_REQUESTED",
+            PositionEvent::Kill { .. } => "KILL",
+            PositionEvent::Clock { .. } => "CLOCK",
+            PositionEvent::MarketData { .. } => "MARKET_DATA",
+        }
+    }
+}

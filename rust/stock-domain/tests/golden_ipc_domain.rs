@@ -381,7 +381,7 @@ fn all_seven_transition_domains_are_accepted() {
         ("ORDER", "SUBMITTED", "ACK"),
         ("RECONCILE", "LAGGING", "MATCHED"),
         ("POSITION", "OPEN", "CLOSED"),
-        ("CAPITAL", "RESERVED", "CONSUMED"),
+        ("CAPITAL", "PREPARED", "COMMITTED"),
     ];
     for (kind, from, to) in cases {
         let mut wire = transition();
@@ -417,6 +417,38 @@ fn negative_14_unknown_transition_states_are_refused() {
     let mut bad_fingerprint = transition();
     bad_fingerprint.fingerprint = "not-a-hash".to_string();
     assert!(StateTransitionV1::try_from(bad_fingerprint).is_err());
+
+    // CAPITAL now has a vocabulary of its own (owner decision GPT-REPLY-8c-0002
+    // Decision 2), so the retired generation-2 word no longer passes as "some
+    // non-blank text" — a tape written with it would be unreadable by the enum
+    // that is supposed to own it.
+    let mut retired = transition();
+    retired.entity_kind = "CAPITAL".to_string();
+    retired.from_state = "RESERVED".to_string();
+    retired.to_state = "CONSUMED".to_string();
+    assert!(matches!(
+        StateTransitionV1::try_from(retired),
+        Err(DomainError::UnknownCode(_))
+    ));
+
+    // A reservation *class* is not a saga state: the two axes stay apart on the
+    // tape as well as in storage.
+    let mut wrong_axis = transition();
+    wrong_axis.entity_kind = "CAPITAL".to_string();
+    wrong_axis.from_state = "PREPARED".to_string();
+    wrong_axis.to_state = "HARD_RESERVED".to_string();
+    assert!(matches!(
+        StateTransitionV1::try_from(wrong_axis),
+        Err(DomainError::UnknownCode(_))
+    ));
+
+    // The order FSM's newest word is accepted on the same tape.
+    let mut cancel_in_flight = transition();
+    cancel_in_flight.entity_kind = "ORDER".to_string();
+    cancel_in_flight.from_state = "ACK".to_string();
+    cancel_in_flight.to_state = "PENDING_CANCEL".to_string();
+    let typed = StateTransitionV1::try_from(cancel_in_flight).expect("PENDING_CANCEL converts");
+    assert_eq!(typed.to_state, "PENDING_CANCEL");
 }
 
 #[test]

@@ -449,6 +449,7 @@ fn state_in_domain(entity_kind: &str, field: &str, state: String) -> Result<Stri
     use crate::candidate::CandidateState;
     use crate::entry::EntryState;
     use crate::reconcile::ReconcileState;
+    use crate::reservation::ReservationSagaState;
     use crate::scenario::ScenarioRevisionKind;
 
     match entity_kind {
@@ -456,6 +457,10 @@ fn state_in_domain(entity_kind: &str, field: &str, state: String) -> Result<Stri
         "ENTRY" => EntryState::from_code(&state).map(|_| state),
         "ORDER" => OrderState::from_code(&state).map(|_| state),
         "RECONCILE" => ReconcileState::from_code(&state).map(|_| state),
+        // Capital moves along the allocation saga axis. The class axis is not a
+        // transition domain: a promotion is a class change on a live
+        // reservation, not a state change of one.
+        "CAPITAL" => ReservationSagaState::from_code(&state).map(|_| state),
         // A scenario moves by revision event, or simply to the next revision.
         "SCENARIO" => {
             if ScenarioRevisionKind::from_code(&state).is_ok() || state.parse::<u32>().is_ok() {
@@ -464,8 +469,9 @@ fn state_in_domain(entity_kind: &str, field: &str, state: String) -> Result<Stri
                 Err(DomainError::UnknownCode(state))
             }
         }
-        // No enum yet (S8 D). Non-blank is all this layer can honestly assert.
-        "POSITION" | "CAPITAL" => required_text(field, state),
+        // No enum yet (S8 D position reducer). Non-blank is all this layer can
+        // honestly assert.
+        "POSITION" => required_text(field, state),
         other => Err(DomainError::UnknownCode(other.to_string())),
     }
 }

@@ -23,7 +23,7 @@ use stock_domain::schema_status::SchemaStatus;
 
 /// The 40 ids `semantic_abi.v1.json` must carry as IMPLEMENTED
 /// (spec §8-1, §9-2.9, §10-1).
-const EXPECTED_IDS: [&str; 40] = [
+const EXPECTED_IDS: [&str; 42] = [
     "abi.v1",
     "arrow.bars",
     "arrow.candidates",
@@ -32,6 +32,8 @@ const EXPECTED_IDS: [&str; 40] = [
     "candidate.fsm",
     "candidate.identity",
     "candidate.terminal_reason.enum",
+    "capital.reservation_class",
+    "capital.reservation_saga",
     "capital_policy",
     "capital_request",
     "clock.enum",
@@ -225,7 +227,7 @@ fn remaining_enum_vocabularies_are_pinned() {
 }
 
 #[test]
-fn contract_items_are_exactly_the_declared_forty() {
+fn contract_items_are_exactly_the_declared_forty_two() {
     let items = abi::contract_items();
     let mut ids: Vec<&str> = items.iter().map(|i| i.id).collect();
     let mut expected: Vec<&str> = EXPECTED_IDS.to_vec();

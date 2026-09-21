@@ -2,9 +2,13 @@
 
 `strategies/schema/contract_trace.v1.json` 의 각 항목에 대해
 ① `quote` 가 정본(STRATEGY.md / ARCHITECTURE.md)에 **원문 그대로** 존재하고(정본이 바뀌면 여기가 깨진다 — 조용한 drift 금지),
-② IMPLEMENTED 항목의 `symbols` 가 `rust/stock-domain` 소스에 실재하며,
-③ 참조한 golden 테스트 파일이 존재하는지 검사한다.
+② IMPLEMENTED 항목의 `symbols` 가 **그 항목이 선언한 crate** 소스에 실재하며,
+③ 참조한 golden 테스트 파일이 같은 crate 의 `tests/` 에 존재하는지 검사한다.
 LOCKED_TARGET 항목은 owner(사다리 단)만 요구한다. 심볼이 이미 있으면 IMPLEMENTED 로 올리라고 경고가 아니라 실패로 알린다(표기 ≠ 상태).
+
+계약은 한 crate 가 독점하지 않는다 — 항목마다 `crate` 필드(기본값 `stock-domain`)가 심볼·테스트를
+찾을 `rust/<crate>/` 를 정한다. 새 crate(`stock-lake`·`stock-feed` …)는 항목에 `crate` 한 줄을 더할
+뿐 이 파일을 고치지 않는다.
 """
 
 from __future__ import annotations
@@ -16,7 +20,13 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 TRACE = REPO / "strategies" / "schema" / "contract_trace.v1.json"
-DOMAIN = REPO / "rust" / "stock-domain"
+RUST = REPO / "rust"
+# 최초 소유 crate. `crate` 를 선언하지 않은 항목은 전부 여기에 있다.
+DEFAULT_CRATE = "stock-domain"
+
+
+def _crate_dir(item: dict) -> Path:
+    return RUST / item.get("crate", DEFAULT_CRATE)
 
 
 def _load() -> dict:
@@ -51,28 +61,43 @@ def test_every_quote_exists_verbatim_in_canonical_doc(trace: dict, sources: dict
     assert not missing, "정본에서 원문을 찾지 못한 항목(정본 개정 시 추적행렬도 갱신):\n" + "\n".join(missing)
 
 
-def test_implemented_symbols_exist_in_domain_crate(trace: dict) -> None:
+def test_declared_crates_exist(trace: dict) -> None:
+    """`crate` 오타는 '심볼 없음'이 아니라 crate 없음으로 드러나야 한다 — 두 실패가 섞이면 원인이 가려진다."""
+    missing = sorted(
+        {
+            item["crate"]
+            for item in trace["items"]
+            if "crate" in item and not (RUST / item["crate"]).is_dir()
+        }
+    )
+    assert not missing, f"선언한 crate 디렉터리가 없다: {missing}"
+
+
+def test_implemented_symbols_exist_in_its_crate(trace: dict) -> None:
     missing: list[str] = []
     for item in trace["items"]:
         if item["status"] != "IMPLEMENTED":
             continue
         assert item["symbols"], f"{item['id']}: IMPLEMENTED 인데 symbols 가 비었다"
+        crate_dir = _crate_dir(item)
         for sym in item["symbols"]:
-            path = DOMAIN / sym["file"]
+            path = crate_dir / sym["file"]
             if not path.is_file():
-                missing.append(f"{item['id']}: 파일 없음 {sym['file']}")
+                missing.append(f"{item['id']}: 파일 없음 {crate_dir.name}/{sym['file']}")
                 continue
             if sym["pattern"] not in path.read_text(encoding="utf-8"):
-                missing.append(f"{item['id']}: {sym['file']} 에 {sym['pattern']!r} 없음")
+                missing.append(
+                    f"{item['id']}: {crate_dir.name}/{sym['file']} 에 {sym['pattern']!r} 없음"
+                )
     assert not missing, "정본 계약이 코드에 없다(구현 누락):\n" + "\n".join(missing)
 
 
 def test_referenced_golden_tests_exist(trace: dict) -> None:
     missing = [
-        f"{i['id']}: tests/{t}.rs"
+        f"{i['id']}: {_crate_dir(i).name}/tests/{t}.rs"
         for i in trace["items"]
         for t in i["tests"]
-        if not (DOMAIN / "tests" / f"{t}.rs").is_file()
+        if not (_crate_dir(i) / "tests" / f"{t}.rs").is_file()
     ]
     assert not missing, "\n".join(missing)
 

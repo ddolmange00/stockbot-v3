@@ -93,6 +93,7 @@ pub mod numeric;
 pub mod package;
 pub mod quality;
 pub mod reconcile;
+pub mod reservation;
 pub mod scenario;
 pub mod schema_status;
 pub mod sqlite;

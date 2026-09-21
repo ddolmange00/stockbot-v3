@@ -1,0 +1,48 @@
+//! Contract items this crate implements (`STRATEGY.md` §3-5 schema-first three
+//! layers, layer ② runtime).
+//!
+//! `stock-domain` owns the domain vocabulary and declares its own ids in
+//! [`stock_domain::abi::contract_items`]; this crate owns the *compiler*
+//! contracts. The two id sets are disjoint and `stock-py` publishes their union
+//! (`rust/stock-py/src/lib.rs`), so a further crate declares its ids in its own
+//! `abi` module instead of being appended to another crate's list — claiming
+//! someone else's contract would make the declaration false.
+//!
+//! An id added here without the matching `IMPLEMENTED` entry in
+//! `strategies/schema/semantic_abi.v1.json` fails
+//! `tests/unit/test_stockcore_conformance.py` in both directions. That is the
+//! point: schema and runtime may not drift apart silently.
+//!
+//! The registry ids belong here rather than to `stock-domain` even though that
+//! crate owns their SQLite tables: the contract is *`VerifiedPackage`-only
+//! activation*, and the type that makes it one lives in
+//! [`crate::registry::store`]. Storage alone would let a caller promise it
+//! verified the bytes.
+
+use stock_domain::schema_status::{ContractItem, SchemaStatus};
+
+/// Contract items this crate implements, all at [`SchemaStatus::Implemented`].
+///
+/// Ids are byte-identical to the corresponding `id` in
+/// `strategies/schema/semantic_abi.v1.json`.
+pub fn contract_items() -> Vec<ContractItem> {
+    const IDS: [&str; 4] = [
+        // `capability_check` (stage 4) returns a verified manifest: every
+        // declaration bound to the timeframe the registry resolved for it.
+        "capability_manifest",
+        // Immutable, content-addressed registration: `registry::store::register`.
+        "package_record",
+        // Immutable revisions behind one compare-and-swapped pointer:
+        // `registry::store::{DeploymentSetDraft, activate, rollback_to}`.
+        "deployment_set",
+        // `expand_defaults` (stage 7) produces the fully expanded IR: no
+        // `SAME_AS`, no inheritance, no hidden defaults, no unresolved refs.
+        "strategy_ir",
+    ];
+    IDS.iter()
+        .map(|id| ContractItem {
+            id,
+            status: SchemaStatus::Implemented,
+        })
+        .collect()
+}

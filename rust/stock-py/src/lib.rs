@@ -1,8 +1,11 @@
-//! `stockcore` — PyO3 binding for `stock-domain`.
+//! `stockcore` — PyO3 binding for `stock-domain`, `stock-data`, `stock-strategy`.
 //!
-//! 계산 의미의 정본은 Rust `stock-domain` 하나다(`ARCHITECTURE.md` §2-b). 이 crate 는 규칙을
+//! 계산 의미의 정본은 Rust 쪽 crate 다(`ARCHITECTURE.md` §2-b). 이 crate 는 규칙을
 //! 다시 구현하지 않고 노출만 한다. 여기서 값을 계산하거나 기본값을 채우면 안 된다 —
 //! `DomainError` 는 전부 `ValueError` 로 올린다(UNKNOWN 을 정상값으로 위장 금지).
+//!
+//! 계약 선언은 crate 마다 자기 `abi::contract_items` 하나이고, 이 crate 는 그것을 합집합으로만
+//! 노출한다([`CONTRACT_CRATES`]) — 합치는 규칙이 한 곳에 있어야 중복 선언이 드러난다.
 
 mod kernel;
 
@@ -35,8 +38,11 @@ use stock_domain::package::{
 };
 use stock_domain::quality::Quality;
 use stock_domain::reconcile::ReconcileState;
+use stock_domain::reservation::{ReservationClass, ReservationSagaState};
 use stock_domain::scenario::ScenarioRevisionKind;
+use stock_domain::schema_status::ContractItem;
 use stock_domain::time::Clock;
+use stock_strategy::abi::contract_items as strategy_contract_items;
 
 /// Semantic ABI v1 필드 순서 — `SemanticAbiV1` 선언 순서와 같아야 fingerprint 가 재현된다.
 const ABI_FIELDS: [&str; 15] = [
@@ -82,6 +88,38 @@ fn qualities() -> Vec<String> {
     Quality::ALL.iter().map(|q| q.to_string()).collect()
 }
 
+/// `enum_values` 가 아는 계약 항목 id 전부(선언 순서).
+///
+/// 단방향 대조로는 스키마에만 있고 런타임에 없는 enum 만 잡힌다 — 런타임이 노출하는데 스키마에
+/// 등재되지 않은 enum 은 계약 SSOT 누락이므로 목록 자체를 내보내 양방향으로 대조한다.
+const ENUM_ITEM_IDS: [&str; 19] = [
+    "family.enum",
+    "quality.enum",
+    "discovery_axis.enum",
+    "data_authority.enum",
+    "data_trigger.enum",
+    "candidate.fsm",
+    "entry.fsm",
+    "execution.fsm",
+    "reconcile.fsm",
+    "exec_mode",
+    "clock.enum",
+    "market.enum",
+    "timeframe.enum",
+    "human_command.fsm",
+    "candidate.terminal_reason.enum",
+    "feature.value_kind.enum",
+    "scenario.revision_kind.enum",
+    "capital.reservation_class",
+    "capital.reservation_saga",
+];
+
+/// [`ENUM_ITEM_IDS`] 그대로. conformance 가 schema ↔ runtime 을 양방향으로 대조한다.
+#[pyfunction]
+fn enum_item_ids() -> Vec<String> {
+    ENUM_ITEM_IDS.iter().map(|id| (*id).to_string()).collect()
+}
+
 /// 계약 enum 의 `code()` 목록을 schema item id 로 조회한다. 미지의 id 는 오류(빈 목록 폴백 금지).
 #[pyfunction]
 fn enum_values(item_id: &str) -> PyResult<Vec<String>> {
@@ -106,6 +144,8 @@ fn enum_values(item_id: &str) -> PyResult<Vec<String>> {
         "candidate.terminal_reason.enum" => codes(&CandidateTerminalReason::ALL),
         "feature.value_kind.enum" => codes(&FeatureValueKind::ALL),
         "scenario.revision_kind.enum" => codes(&ScenarioRevisionKind::ALL),
+        "capital.reservation_class" => codes(&ReservationClass::ALL),
+        "capital.reservation_saga" => codes(&ReservationSagaState::ALL),
         other => {
             return Err(PyValueError::new_err(format!(
                 "enum 계약 항목이 아님: {other}"
@@ -115,17 +155,69 @@ fn enum_values(item_id: &str) -> PyResult<Vec<String>> {
     Ok(values)
 }
 
+/// 한 crate 의 계약 선언 = (crate 이름, 그 crate 의 `abi::contract_items`).
+type ContractSource = (&'static str, fn() -> Vec<ContractItem>);
+
+/// 합집합의 한 행 = (선언한 crate 이름, 항목).
+type OwnedContractItem = (&'static str, ContractItem);
+
+/// 계약 id 를 선언하는 crate 목록. 한 crate 가 자기 계약만 선언하고 합집합은 여기서만 만든다 —
+/// 새 crate(`stock-lake`·`stock-feed` …)는 자기 `abi::contract_items` 를 두고 이 배열에 한 줄을 더한다.
+const CONTRACT_CRATES: [ContractSource; 2] = [
+    ("stock-domain", domain_contract_items),
+    ("stock-strategy", strategy_contract_items),
+];
+
+/// crate 별 선언을 id 순 합집합으로 모은다(중복 없음, 정렬됨).
+///
+/// 같은 id 를 두 crate 가 선언하면 계약 SSOT 가 갈라진 것이다. 빌드 오류로 막을 수 없는
+/// 조건이므로 `ValueError` 로 올려 conformance 테스트가 잡게 한다 — 조용히 하나를 이기게 두면
+/// 어느 crate 가 그 계약의 주인인지 런타임이 거짓을 말하게 된다.
+fn merged_contract_items() -> PyResult<BTreeMap<&'static str, OwnedContractItem>> {
+    let mut merged: BTreeMap<&'static str, OwnedContractItem> = BTreeMap::new();
+    for (crate_name, items) in CONTRACT_CRATES {
+        for item in items() {
+            if let Some((owner, _)) = merged.get(item.id) {
+                return Err(PyValueError::new_err(format!(
+                    "계약 id 를 두 crate 가 동시에 선언: {} ({owner} · {crate_name})",
+                    item.id
+                )));
+            }
+            merged.insert(item.id, (crate_name, item));
+        }
+    }
+    Ok(merged)
+}
+
 #[pyfunction]
-fn contract_items() -> Vec<BTreeMap<String, String>> {
-    domain_contract_items()
-        .into_iter()
-        .map(|item| {
+fn contract_items() -> PyResult<Vec<BTreeMap<String, String>>> {
+    Ok(merged_contract_items()?
+        .into_values()
+        .map(|(_, item)| {
             BTreeMap::from([
                 ("id".to_string(), item.id.to_string()),
                 ("status".to_string(), item.status.to_string()),
             ])
         })
-        .collect()
+        .collect())
+}
+
+/// `contract_items()` 와 같은 합집합에 선언 crate 를 붙인 것. 행 순서·id·status 는 동일하다.
+///
+/// 어느 계약을 어느 crate 가 구현했는지는 추적행렬(`contract_trace.v1.json` 의 `crate` 필드)이
+/// 심볼을 찾는 경로이기도 해서, 런타임이 같은 사실을 말할 수 있어야 대조가 성립한다.
+#[pyfunction]
+fn contract_items_by_crate() -> PyResult<Vec<BTreeMap<String, String>>> {
+    Ok(merged_contract_items()?
+        .into_values()
+        .map(|(crate_name, item)| {
+            BTreeMap::from([
+                ("id".to_string(), item.id.to_string()),
+                ("status".to_string(), item.status.to_string()),
+                ("crate".to_string(), crate_name.to_string()),
+            ])
+        })
+        .collect())
 }
 
 #[pyfunction]
@@ -349,7 +441,9 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(families, m)?)?;
     m.add_function(wrap_pyfunction!(qualities, m)?)?;
     m.add_function(wrap_pyfunction!(enum_values, m)?)?;
+    m.add_function(wrap_pyfunction!(enum_item_ids, m)?)?;
     m.add_function(wrap_pyfunction!(contract_items, m)?)?;
+    m.add_function(wrap_pyfunction!(contract_items_by_crate, m)?)?;
     m.add_function(wrap_pyfunction!(candidate_id_parts, m)?)?;
     m.add_function(wrap_pyfunction!(bars_partition, m)?)?;
     m.add_function(wrap_pyfunction!(bars_partition_bucketed, m)?)?;

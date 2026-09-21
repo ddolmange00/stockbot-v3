@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["stock-domain", "stock-data", "stock-py", "stock-strategy"]
+members = ["stock-domain", "stock-data", "stock-py", "stock-strategy", "stock-position", "stock-lake", "stock-feed", "stock-provider", "stock-stream"]
 
 [workspace.package]
 edition = "2024"
@@ -16,6 +16,8 @@ thiserror = "2"
 # arrow stays on the 58 line to match the DDOL-X `runtime` crate.
 # parquet joins in S8 E, when a crate actually writes Parquet.
 arrow = "58"
+# parquet must move with arrow: its reader/writer take and return `arrow` types.
+parquet = { version = "58", features = ["zstd"] }
 prost = "0.14"
 prost-build = "0.14"
 rusqlite = { version = "0.40", features = ["bundled"] }
@@ -35,3 +37,16 @@ pyo3 = { version = "0.27", features = ["abi3-py312"] }
 # pure kernel cannot read a wall clock even by accident (IMP-CODE-RULES §12).
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde"] }
 chrono-tz = "0.10.4"
+# S8 E-4a (`stock-stream`) — the workspace's first async/network crate. Only that
+# crate may depend on these; every other crate stays clock-free and socket-free.
+# `tokio` carries no `fs`/`process`: the lake writer is synchronous std::fs.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+# ws:// only — the KIS realtime endpoint is plain WebSocket on :21000/:31000, so
+# no TLS feature is enabled here and the crate cannot open a wss:// socket.
+tokio-tungstenite = "0.30"
+# HTTPS POST /oauth2/Approval only. `rustls` (0.13's name for the rustls stack)
+# instead of the OS TLS, so the build does not depend on a system OpenSSL.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }

@@ -2,7 +2,7 @@
 
 `STRATEGY.md` §3-5 schema-first 3층의 ③ conformance report 에 해당한다:
 ① 기계 판독 target contract schema = `strategies/schema/semantic_abi.v1.json`
-② runtime 구현 = `rust/stock-domain` (PyO3 노출 = `rust/stock-py` → `stockcore`)
+② runtime 구현 = 계약을 선언한 crate(`rust/stock-domain` 도메인 어휘 · `rust/stock-strategy` 컴파일러 계약; PyO3 합집합 노출 = `rust/stock-py` → `stockcore`)
 ③ 이 파일 = 둘의 대조.
 
 `stockcore` 는 maturin 으로 빌드해야 존재한다(`rust/stock-py` README). 미설치면 이 모듈 전체가
@@ -51,6 +51,8 @@ _ENUM_ITEM_IDS = (
     "candidate.terminal_reason.enum",
     "feature.value_kind.enum",
     "scenario.revision_kind.enum",
+    "capital.reservation_class",
+    "capital.reservation_saga",
 )
 _BOUND_ENUMS = {"family.enum": "families", "quality.enum": "qualities"}
 _ARROW_ITEM_IDS = ("arrow.bars", "arrow.features", "arrow.candidates", "arrow.decisions")
@@ -77,6 +79,10 @@ _CLOSED_PACKAGE_DEFS = (
 )
 # 정본이 아직 세부 키를 정하지 않은 절만 열어 둔다.
 _OPEN_PACKAGE_DEFS = ("open_policy_section",)
+
+# `stockcore.contract_items()` 합집합에 기여하는 crate. 새 crate 가 계약을 선언하면 여기에
+# 더하고, 여기 없는 이름이 나오면 합집합 구성이 바뀐 것이므로 실패해야 한다.
+_CONTRACT_CRATES = {"stock-domain", "stock-strategy"}
 
 _STATUS_ORDER = {
     "PROPOSED": 0,
@@ -129,7 +135,7 @@ def test_schema_files_parse_and_declare_sources(abi_schema: dict[str, Any]) -> N
 
 
 def test_schema_enum_items_are_well_formed(abi_items: dict[str, Any]) -> None:
-    """계약 enum 17종이 모두 존재하고 값이 대문자 스네이크·중복 없음."""
+    """계약 enum 19종이 모두 존재하고 값이 대문자 스네이크·중복 없음."""
     for item_id in _ENUM_ITEM_IDS:
         item = abi_items[item_id]
         values = item["values"]
@@ -230,7 +236,7 @@ def test_a_abi_version(stockcore) -> None:
 
 
 def test_b_enum_values_match_schema(stockcore, abi_items: dict[str, Any]) -> None:
-    assert len(_ENUM_ITEM_IDS) == 17
+    assert len(_ENUM_ITEM_IDS) == 19
     for item_id in _ENUM_ITEM_IDS:
         runtime_values = list(stockcore.enum_values(item_id))
         assert runtime_values == abi_items[item_id]["values"], (
@@ -242,6 +248,56 @@ def test_b_enum_values_match_schema(stockcore, abi_items: dict[str, Any]) -> Non
         stockcore.enum_values("not.an.enum")
 
 
+def test_b2_enum_item_ids_are_the_same_set_in_both_directions(
+    stockcore, abi_items: dict[str, Any]
+) -> None:
+    """schema ↔ runtime enum 목록 양방향 (S8 D 계약 승격).
+
+    단방향 대조는 '스키마가 선언했는데 런타임에 없는' enum 만 잡는다. 런타임이 `enum_values` 로
+    노출하는데 `semantic_abi.v1.json` 에 없는 enum 은 계약 SSOT 누락이고, 그쪽이 더 조용하다 —
+    아무도 모르는 사이에 어휘가 둘로 갈린다. 그래서 런타임이 자기 목록을 내놓고 집합으로 맞춘다.
+    """
+    runtime_ids = list(stockcore.enum_item_ids())
+    assert len(runtime_ids) == len(set(runtime_ids)), "runtime enum id 중복"
+    assert set(runtime_ids) == set(_ENUM_ITEM_IDS), (
+        "runtime enum 목록과 테스트 목록 불일치: "
+        f"{sorted(set(runtime_ids) ^ set(_ENUM_ITEM_IDS))}"
+    )
+    # 런타임이 아는 enum 은 전부 스키마 항목이어야 한다(값까지 test_b 가 대조).
+    missing = sorted(item_id for item_id in runtime_ids if item_id not in abi_items)
+    assert not missing, f"runtime enum 인데 semantic_abi.v1.json 에 없는 id: {missing}"
+    # 반대 방향: `.enum`/`.fsm` 로 선언된 IMPLEMENTED 항목은 전부 런타임이 노출해야 한다.
+    # (`capital_policy`·`capital_request` 처럼 tagged union 의 kind 를 values 로 적은 항목은
+    #  enum 계약이 아니므로 이름 규약으로 갈라 본다.)
+    schema_enums = {
+        item_id
+        for item_id, item in abi_items.items()
+        if item["status"] == "IMPLEMENTED"
+        and isinstance(item.get("values"), list)
+        and (item_id.endswith(".enum") or item_id.endswith(".fsm"))
+    }
+    unexposed = sorted(schema_enums - set(runtime_ids))
+    assert not unexposed, f"schema 가 값을 선언했는데 enum_values 가 모르는 id: {unexposed}"
+
+
+def test_b3_cancel_and_capital_vocabularies_are_promoted(stockcore) -> None:
+    """S8 D 계약 승격 — PENDING_CANCEL + 자본 예약 2축 (GPT-REPLY-8c-0002 ①②)."""
+    order_states = list(stockcore.enum_values("execution.fsm"))
+    assert "PENDING_CANCEL" in order_states
+    # cancel 요청은 terminal 이 아니므로 CANCELLED 를 대체하지 않는다 — 둘 다 존재해야 한다.
+    assert "CANCELLED" in order_states
+    assert list(stockcore.enum_values("capital.reservation_class")) == [
+        "HARD_RESERVED",
+        "CONDITIONAL_CLAIM",
+        "OPPORTUNISTIC",
+    ]
+    saga = list(stockcore.enum_values("capital.reservation_saga"))
+    # class 어휘가 saga 축에 섞이지 않는다(두 축 분리 = 대표님 결정 ②).
+    assert not set(saga) & set(stockcore.enum_values("capital.reservation_class"))
+    # user_version 2 의 옛 4어휘 중 재사용하지 않는 두 단어는 saga 에 없다.
+    assert "RESERVED" not in saga and "CONSUMED" not in saga
+
+
 def test_c_implemented_items_exist_in_runtime(stockcore, abi_items: dict[str, Any]) -> None:
     runtime = {row["id"]: row["status"] for row in stockcore.contract_items()}
     schema_implemented = {
@@ -249,7 +305,7 @@ def test_c_implemented_items_exist_in_runtime(stockcore, abi_items: dict[str, An
     }
     missing = sorted(schema_implemented - set(runtime))
     assert not missing, (
-        "schema 가 IMPLEMENTED 로 선언했는데 stock_domain::abi::contract_items() 에 없는 id: "
+        "schema 가 IMPLEMENTED 로 선언했는데 stockcore.contract_items() 합집합에 없는 id: "
         f"{missing}"
     )
     too_low = sorted(
@@ -264,6 +320,25 @@ def test_c_implemented_items_exist_in_runtime(stockcore, abi_items: dict[str, An
         "contract_items() 에 있는데 semantic_abi.v1.json 에 IMPLEMENTED 로 없는 id: "
         f"{unregistered}"
     )
+
+
+def test_c2_contract_items_are_a_crate_union(stockcore) -> None:
+    """`contract_items()` = crate 별 선언의 합집합 (S8 C 2차 ②).
+
+    계약은 한 crate 가 독점하지 않는다 — 도메인 어휘는 `stock-domain`, 컴파일러 계약은
+    `stock-strategy` 가 선언하고 `stockcore` 가 합친다. 두 crate 가 같은 id 를 선언하면 주인이
+    둘이 되므로 합집합에 중복이 없어야 하고, 어느 crate 가 무엇을 구현했는지 런타임이 말할 수
+    있어야 추적행렬(`contract_trace.v1.json` 의 `crate`)과 대조가 성립한다.
+    """
+    plain = stockcore.contract_items()
+    by_crate = stockcore.contract_items_by_crate()
+    assert [row["id"] for row in by_crate] == [row["id"] for row in plain]
+    assert [row["status"] for row in by_crate] == [row["status"] for row in plain]
+    ids = [row["id"] for row in by_crate]
+    assert len(ids) == len(set(ids)), "합집합에 중복 id"
+    assert ids == sorted(ids), "합집합이 id 순이 아니다(출력 비결정)"
+    crates = {row["crate"] for row in by_crate}
+    assert crates == _CONTRACT_CRATES, sorted(crates ^ _CONTRACT_CRATES)
 
 
 def _abi_dict() -> dict[str, str]:

@@ -22,9 +22,13 @@ CREATE TABLE IF NOT EXISTS orders (
   limit_price_raw   INTEGER,                       -- NULL for MARKET
   price_scale       INTEGER NOT NULL,
   filled_qty_raw    INTEGER NOT NULL,
+  -- PENDING_CANCEL (user_version 1 -> 2) = a cancel was sent and the broker has
+  -- not resolved it. filled_qty_raw keeps moving while it holds; leaving the
+  -- state is what needs broker truth, not receiving another fill.
   state             TEXT    NOT NULL CHECK (state IN (
                       'INTENT', 'PREFLIGHT', 'SUBMITTED', 'ACK', 'PARTIAL',
-                      'FILLED', 'CANCELLED', 'REJECTED', 'UNKNOWN_RECOVERY')),
+                      'PENDING_CANCEL', 'FILLED', 'CANCELLED', 'REJECTED',
+                      'UNKNOWN_RECOVERY')),
   execution_mode    TEXT    NOT NULL CHECK (execution_mode IN (
                       'REPLAY', 'SHADOW', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE')),
   scenario_id       TEXT    NOT NULL,

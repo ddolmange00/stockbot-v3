@@ -14,6 +14,8 @@ crate-type = ["cdylib"]
 stock-domain = { path = "../stock-domain" }
 # S8 B 순수 커널. 계산 의미의 정본은 이 crate 이고 stock-py 는 값 변환만 한다.
 stock-data = { path = "../stock-data" }
+# S8 C 전략 컴파일러. 계약 선언(`abi::contract_items`)을 합집합에 넣기 위해서만 쓴다.
+stock-strategy = { path = "../stock-strategy" }
 pyo3 = { workspace = true }
 # arrow is required to pattern-match `DataType` when mapping Arrow schemas to the
 # contract strings; it must stay on the same version as stock-domain's arrow.

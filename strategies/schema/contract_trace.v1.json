@@ -1,6 +1,6 @@
 {
   "schema_version": "contract_trace.v1",
-  "purpose": "정본 문장 → 구현 심볼 → 테스트 추적행렬(IN-0049). quote 는 원문 그대로여야 하고(정본이 바뀌면 여기가 깨진다), IMPLEMENTED 항목의 symbols 는 rust/stock-domain 소스에 실재해야 한다. tests/unit/test_contract_trace.py 가 강제한다.",
+  "purpose": "정본 문장 → 구현 심볼 → 테스트 추적행렬(IN-0049). quote 는 원문 그대로여야 하고(정본이 바뀌면 여기가 깨진다), IMPLEMENTED 항목의 symbols 는 items[].crate 가 가리키는 crate(rust/<crate>/, 기본값 stock-domain) 소스에 실재해야 하며 tests 는 그 crate 의 tests/ 에 있어야 한다. tests/unit/test_contract_trace.py 가 강제한다.",
   "sources": {
     "STRATEGY": "STRATEGY.md",
     "ARCH": "ARCHITECTURE.md"
@@ -127,10 +127,25 @@
       "source": "STRATEGY",
       "section": "§3-5",
       "quote": "`required[]`(예 `OHLCV.D1`, `STRUCTURE.ZONES`) · `optional[]`(예 `SECTOR_RS`, `EVENT_NEWS`) · `forbidden[]`(예 `BROKER_ORDER_WRITE`)",
-      "status": "LOCKED_TARGET",
-      "symbols": [],
-      "tests": [],
-      "owner": "S8 C"
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/capability.rs",
+          "pattern": "pub struct CapabilityManifest"
+        },
+        {
+          "file": "src/capability.rs",
+          "pattern": "pub fn capability_check"
+        },
+        {
+          "file": "src/registry/capability.rs",
+          "pattern": "pub struct CapabilityRegistry"
+        }
+      ],
+      "tests": [
+        "golden_capability"
+      ],
+      "crate": "stock-strategy"
     },
     {
       "id": "capital_request",
@@ -194,6 +209,58 @@
         {
           "file": "src/capital.rs",
           "pattern": "MissingLossDefinition"
+        }
+      ],
+      "tests": [
+        "golden_capital"
+      ]
+    },
+    {
+      "id": "capital.reservation_class",
+      "source": "STRATEGY",
+      "section": "§1",
+      "quote": "예약은 **조건부 청구권 3단**: `HARD_RESERVED`(주문·체결 직전, 현금 잠금) / `CONDITIONAL_CLAIM`(조건 충족 시 우선권 — 현금 완전 잠금 아님) / `OPPORTUNISTIC`(남으면 사용)",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/reservation.rs",
+          "pattern": "pub enum ReservationClass"
+        },
+        {
+          "file": "src/reservation.rs",
+          "pattern": "pub const fn locks_cash(self) -> bool"
+        },
+        {
+          "file": "src/reservation.rs",
+          "pattern": "pub const fn can_promote_to"
+        },
+        {
+          "file": "migrations/runtime.sql",
+          "pattern": "reservation_class TEXT    NOT NULL CHECK"
+        }
+      ],
+      "tests": [
+        "golden_capital"
+      ]
+    },
+    {
+      "id": "capital.reservation_saga",
+      "source": "STRATEGY",
+      "section": "§1",
+      "quote": "`REQUESTED → PREPARED(청구권 검사·가예약) → SUBMITTING → BROKER_ACK | PARTIAL | REJECT | UNKNOWN → COMMITTED | RELEASED | RECOVERY_LOCK`",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/reservation.rs",
+          "pattern": "pub enum ReservationSagaState"
+        },
+        {
+          "file": "src/reservation.rs",
+          "pattern": "RecoveryLock => \"RECOVERY_LOCK\""
+        },
+        {
+          "file": "src/reservation.rs",
+          "pattern": "pub const fn release_is_allowed_under"
         }
       ],
       "tests": [
@@ -717,6 +784,10 @@
         {
           "file": "src/lake.rs",
           "pattern": "pub fn bars_partition_bucketed"
+        },
+        {
+          "file": "src/arrow_schema.rs",
+          "pattern": "Field::new(\"revision\", DataType::UInt32, false)"
         }
       ],
       "tests": [
@@ -749,6 +820,73 @@
       "symbols": [],
       "tests": [],
       "owner": "S8 D"
+    },
+    {
+      "id": "strategy_ir",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "② **Normalized Strategy IR**(완전 전개, `SAME_AS`·상속·숨은 기본값·미해결 참조 = 0)",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/ir.rs",
+          "pattern": "pub struct NormalizedStrategyIr"
+        },
+        {
+          "file": "src/expand.rs",
+          "pattern": "pub fn expand_defaults"
+        }
+      ],
+      "tests": [
+        "golden_typecheck"
+      ],
+      "crate": "stock-strategy"
+    },
+    {
+      "id": "package_record",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "새 package 배포 뒤에도 기존 포지션은 entry 시점 package 에 pinned — explicit migration event 없이 mutation 금지",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/registry/store.rs",
+          "pattern": "pub fn register"
+        },
+        {
+          "file": "src/registry/store.rs",
+          "pattern": "pub fn load_active"
+        }
+      ],
+      "tests": [
+        "golden_registry_activation"
+      ],
+      "crate": "stock-strategy"
+    },
+    {
+      "id": "deployment_set",
+      "source": "STRATEGY",
+      "section": "§3-5",
+      "quote": "**전략 상태 3단**: `활성`(신규 허용·해당 버전 관리) / `신규 중단`(신규 금지·기존 포지션은 기존 버전으로 계속) / `종료`(잔여 포지션·주문 0 일 때만)",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/registry/store.rs",
+          "pattern": "pub struct DeploymentSetDraft"
+        },
+        {
+          "file": "src/registry/store.rs",
+          "pattern": "pub fn activate"
+        },
+        {
+          "file": "src/registry/store.rs",
+          "pattern": "pub fn rollback_to"
+        }
+      ],
+      "tests": [
+        "golden_registry_activation"
+      ],
+      "crate": "stock-strategy"
     }
   ]
 }

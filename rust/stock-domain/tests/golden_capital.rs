@@ -7,7 +7,9 @@
 
 use stock_domain::capital::{CapitalPolicy, CapitalRequest, CapitalRequestBody};
 use stock_domain::error::DomainError;
+use stock_domain::execution::OrderState;
 use stock_domain::numeric::Fixed;
+use stock_domain::reservation::{ReservationClass, ReservationSagaState, release_is_allowed_under};
 use stock_domain::scenario::Horizon;
 
 fn money(raw: i64) -> Fixed {
@@ -270,4 +272,179 @@ fn directly_built_invalid_body_is_refused_by_request_new() {
         CapitalRequestBody::risk_based(Some(money(0)), 3),
         Err(DomainError::InvalidField { .. })
     ));
+}
+
+// ------------------------------------------------- reservation: two axes
+//
+// Owner decision GPT-REPLY-8c-0002 Decision 2 (`plan/S8.md` §D): the class of a
+// claim on cash and the step of the allocation saga are two independent axes,
+// not one enum.
+
+/// `STRATEGY.md` §1: available cash is protected as `free cash − hard_reserved`,
+/// and conditional claims are a *stress* calculation. If every class deducted
+/// cash, twenty candidates reserving their second and third ladder legs would
+/// make the account look empty.
+#[test]
+fn only_hard_reserved_deducts_available_cash() {
+    assert!(ReservationClass::HardReserved.locks_cash());
+    assert!(!ReservationClass::ConditionalClaim.locks_cash());
+    assert!(!ReservationClass::Opportunistic.locks_cash());
+    assert!(ReservationClass::ConditionalClaim.is_stress_demand());
+    assert!(!ReservationClass::HardReserved.is_stress_demand());
+    assert_eq!(ReservationClass::HardReserved.code(), "HARD_RESERVED");
+    assert_eq!(
+        ReservationClass::ALL.map(|c| c.code()),
+        ["HARD_RESERVED", "CONDITIONAL_CLAIM", "OPPORTUNISTIC"]
+    );
+}
+
+/// `STRATEGY.md` §6: a planned ladder's leg 2/3 is a `CONDITIONAL_CLAIM` and is
+/// promoted to `HARD_RESERVED` immediately before submission. The reverse would
+/// free locked cash with no broker fact behind it.
+#[test]
+fn class_promotes_toward_hard_reserved_and_never_back() {
+    assert_eq!(
+        ReservationClass::ConditionalClaim.promote(ReservationClass::HardReserved),
+        Ok(ReservationClass::HardReserved)
+    );
+    assert_eq!(
+        ReservationClass::Opportunistic.promote(ReservationClass::HardReserved),
+        Ok(ReservationClass::HardReserved)
+    );
+    for to in ReservationClass::ALL {
+        assert!(
+            matches!(
+                ReservationClass::HardReserved.promote(to),
+                Err(DomainError::InvalidTransition)
+            ),
+            "HARD_RESERVED must not be demoted to {to}"
+        );
+    }
+    assert!(matches!(
+        ReservationClass::Opportunistic.promote(ReservationClass::ConditionalClaim),
+        Err(DomainError::InvalidTransition)
+    ));
+}
+
+/// The two axes share no word, so one column can never answer both questions.
+#[test]
+fn class_and_saga_vocabularies_do_not_overlap() {
+    for class in ReservationClass::ALL {
+        assert!(
+            ReservationSagaState::from_code(class.code()).is_err(),
+            "{class} is a class, not a saga state"
+        );
+    }
+    for state in ReservationSagaState::ALL {
+        assert!(ReservationClass::from_code(state.code()).is_err());
+    }
+    // And the retired generation-2 words are not silently accepted as either.
+    for retired in ["RESERVED", "CONSUMED"] {
+        assert!(matches!(
+            ReservationSagaState::from_code(retired),
+            Err(DomainError::UnknownCode(_))
+        ));
+        assert!(matches!(
+            ReservationClass::from_code(retired),
+            Err(DomainError::UnknownCode(_))
+        ));
+    }
+}
+
+/// `STRATEGY.md` §1: `REQUESTED → PREPARED → SUBMITTING → BROKER_ACK | PARTIAL |
+/// REJECT | UNKNOWN → COMMITTED | RELEASED | RECOVERY_LOCK`.
+#[test]
+fn saga_walks_the_canonical_path() {
+    use ReservationSagaState as S;
+    assert!(S::Requested.can_transition(S::Prepared));
+    assert!(S::Prepared.can_transition(S::Submitting));
+    for to in [S::BrokerAck, S::Partial, S::Reject, S::Unknown] {
+        assert!(S::Submitting.can_transition(to), "SUBMITTING -> {to}");
+    }
+    assert!(S::BrokerAck.can_transition(S::Committed));
+    assert!(S::BrokerAck.can_transition(S::Released));
+    assert!(S::Unknown.can_transition(S::RecoveryLock));
+    // No skipping the claim check, and no going back up the saga.
+    assert!(!S::Requested.can_transition(S::Submitting));
+    assert!(!S::Submitting.can_transition(S::Prepared));
+    assert_eq!(
+        S::Requested.transition(S::Submitting),
+        Err(DomainError::InvalidTransition)
+    );
+}
+
+/// The missing edges are the contract: `STRATEGY.md` §1 "**UNKNOWN 이면 예약
+/// 해제 금지**". Capital goes back only after broker truth says what consumed it.
+#[test]
+fn unknown_and_recovery_lock_can_never_release() {
+    use ReservationSagaState as S;
+    for frozen in [S::Unknown, S::RecoveryLock] {
+        assert!(
+            !frozen.can_transition(S::Released),
+            "{frozen} -> RELEASED would hand back capital with no broker truth"
+        );
+        assert!(
+            !frozen.can_transition(S::Expired),
+            "{frozen} -> EXPIRED would use a TTL to do the same thing"
+        );
+        assert!(!frozen.is_terminal(), "{frozen} is unresolved, not settled");
+        assert!(frozen.is_truth_unknown());
+        // Reconciliation outcomes are the only way out.
+        assert!(frozen.can_transition(S::Committed));
+        assert!(frozen.can_transition(S::Reject));
+        assert!(frozen.can_transition(S::Partial));
+    }
+    // Once truth is known again, release is legal.
+    assert!(S::BrokerAck.can_transition(S::Released));
+    assert!(S::Partial.can_transition(S::Released));
+}
+
+/// Partial fill: only the filled portion is committed, the remainder stays
+/// reserved (`STRATEGY.md` §1, `plan/impl/IMP-40-LIFECYCLE.md` §13).
+#[test]
+fn partial_fill_commits_the_filled_part_and_keeps_the_rest_reserved() {
+    use ReservationSagaState as S;
+    // One transition per additional fill; the remainder is still held.
+    assert!(S::Partial.can_transition(S::Partial));
+    assert!(S::Partial.can_transition(S::Committed));
+    // The remainder may expire or be released, but never while truth is unknown.
+    assert!(S::Partial.can_transition(S::Expired));
+    assert!(S::Partial.can_transition(S::Unknown));
+    assert!(!S::Partial.can_transition(S::Requested));
+    assert!(!S::Partial.can_transition(S::Submitting));
+}
+
+/// `EXPIRED` is a terminal of the saga axis only, kept because "nobody ever
+/// claimed it" and "it was handed back" are different histories (`plan/S8.md`
+/// §D — it is not part of the `STRATEGY.md` §1 saga sentence).
+#[test]
+fn terminals_are_reject_committed_released_expired() {
+    use ReservationSagaState as S;
+    for terminal in [S::Reject, S::Committed, S::Released, S::Expired] {
+        assert!(terminal.is_terminal(), "{terminal} must be terminal");
+        for to in S::ALL {
+            assert!(
+                !terminal.can_transition(to),
+                "{terminal} -> {to} must be forbidden"
+            );
+        }
+    }
+    assert!(!S::Requested.is_terminal());
+    assert!(!S::Prepared.is_terminal());
+    // EXPIRED is reached from the states that actually hold capital under a TTL.
+    assert!(S::Prepared.can_transition(S::Expired));
+    assert!(!S::Requested.can_transition(S::Expired));
+    assert_eq!(S::RecoveryLock.code(), "RECOVERY_LOCK");
+    assert_eq!(
+        serde_json::to_string(&S::BrokerAck).expect("serializable"),
+        "\"BROKER_ACK\""
+    );
+}
+
+/// The bridge to the order FSM: a cancel request does not free capital
+/// (GPT-REPLY-8c-0002 Decision 1).
+#[test]
+fn a_cancel_request_alone_never_frees_capital() {
+    assert!(!release_is_allowed_under(OrderState::PendingCancel));
+    assert!(release_is_allowed_under(OrderState::Cancelled));
 }

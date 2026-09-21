@@ -43,7 +43,7 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 |---|---|---|---|
 | trade 러너(단일) | `python -m stockbot.app.runner` (`scripts/restart_bot.py`) | KR 스캔 슬롯(06:30·08:00·09:06·10:00·11:30·16:10) + **US 주 스캔 슬롯 21:00**(NYSE 개장일만·`stockbot.app.us_scan_runner` 자식 프로세스로 격리 실행·산출 검증 후 done) + 시나리오 큐 + 진입·집행·관리·측정 + US shadow 계획 합성(in-process) + 표면 export | KIS(`env/trade.env`) + 시세 전용 2번째 앱키(계좌 없음) |
 | 대시보드 | `stockbot.surface.dashboard.app` (uvicorn :9101) | export 스냅샷 직독 표시 | 무키 |
-| 분석 워커 | `scripts/ops/stock_analysis_worker.py` | 종목 분석·keyless 요청 드레인(워치리스트·포폴 편입·리포트 인박스) + US 스캔 one-shot 호출(REGULAR/AFTER 슬롯 + PRE 러너-OFF 폴백 21:45 KST~, `stockbot.app.us_scan_runner`, yfinance) | 무키 |
+| 분석 워커 | `scripts/ops/stock_analysis_worker.py` | 종목 분석·keyless 요청 드레인(워치리스트·포폴 편입·리포트 인박스) + US 스캔 one-shot 호출(REGULAR/AFTER 슬롯 + PRE 러너-OFF 폴백 21:45 KST~, `stockbot.app.us_scan_runner`, yfinance) + KIS 실시간 차트 WS 스트림(read-only daemon thread) | KIS 시세 앱키(`_start_live_chart_stream`, 계좌·주문 없음) — E-4 one-shot 대체 전까지 |
 | US 주문 러너 | `python -m stockbot.app.us_order_runner` | US live 주문 루프(REGULAR 세션 게이트). 별도 프로세스, 현재 미기동 | KIS 해외 |
 | ~~discord 표면~~ | `stockbot.surface.discord.main` | **폐기 2026-09-16**(대표님 지시) — 운영 표면 = 대시보드 + 텔레그램. 코드·경계 테스트는 남아 있고 `scripts/restart_bot.*` 기동 목록에서 빠져 자동 기동되지 않는다 | 무키(`KIS_*` 전부 금지) |
 | 토스 폴러 | `scripts/ops/toss_position_poller.py` | 계좌·보유 GET 전용 스냅샷 | `env/toss-readonly.env` |
@@ -248,7 +248,7 @@ tests/
 
 ```
 data/lake/raw/ · lake/canonical/{bars,fundamentals,events,corporate_actions}/ · lake/features/     Parquet(ZSTD, market/tf/date[/bucket] 파티션 — `rust/stock-domain` lake 상수: row-group 1,048,576행·최소 파일 8MiB·intraday 기본 16버킷, 실측 벤치 = S8 E)
-data/state/runtime.sqlite · execution.sqlite · human.sqlite        SQLite WAL, single writer = stock-runtime · stock-execd · stock-surface
+data/state/runtime.sqlite · execution.sqlite · human.sqlite        SQLite WAL, single writer = stock-runtime · stock-execd · stock-surface (runtime.sqlite `user_version` 2 = 기존 runtime 테이블 + Strategy Registry 5: `package_record`(불변)·`package_research_event`(append-only)·`deployment_set`·`deployment_member`(불변)·`active_pointer`(단일행 CAS) — `rust/stock-domain/migrations/registry.sql`, S8 C 2차 ②)
 data/decisions/year=YYYY/month=MM/*.parquet · data/outcomes/…     판정·결과 이력
 data/strategy_registry/<id>/<version>/ · data/knowledge/ · data/archive/legacy_json/
 ```

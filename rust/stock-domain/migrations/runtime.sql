@@ -13,6 +13,7 @@
 
 -- Open positions. The pin columns freeze the package/scenario a position was
 -- entered under; a redeploy must never mutate them without a migration event.
+-- The trigger below that follows this table is what makes that true.
 CREATE TABLE IF NOT EXISTS open_positions (
   position_id                   TEXT    NOT NULL PRIMARY KEY,
   account_id                    TEXT    NOT NULL,
@@ -36,6 +37,34 @@ CREATE TABLE IF NOT EXISTS open_positions (
 CREATE INDEX IF NOT EXISTS ix_open_positions_account
   ON open_positions (account_id, instrument_id);
 
+-- The pin is frozen at the storage boundary, not by convention.
+--
+-- "the registry never writes those columns" is a property of one module; this
+-- is a property of the database, so a management path, a repair script or a
+-- future writer cannot re-point an open lot at the package that replaced the
+-- one it was entered under. qty/avg_price/scales/updated_at stay writable —
+-- they are what a position does while it is open.
+--
+-- The eight columns are the PositionPin axes (stock-domain package.rs): the
+-- package identity (id/hash/version), the scenario that originated the lot
+-- (id/revision), the position-policy version, the entry decision, and the
+-- single management owner (STRATEGY.md 3-5: one owner per lot).
+--
+-- The message is registry.sql's convention verbatim, '<table> is immutable',
+-- because error.rs maps exactly that suffix to DomainError::ImmutableRecord;
+-- what is immutable here is the pin, and the trigger fires on nothing else.
+CREATE TRIGGER IF NOT EXISTS open_positions_pin_is_immutable
+  BEFORE UPDATE ON open_positions
+  WHEN NEW.management_owner_strategy     IS NOT OLD.management_owner_strategy
+    OR NEW.strategy_package_id           IS NOT OLD.strategy_package_id
+    OR NEW.package_hash                  IS NOT OLD.package_hash
+    OR NEW.package_version               IS NOT OLD.package_version
+    OR NEW.originating_scenario_id       IS NOT OLD.originating_scenario_id
+    OR NEW.originating_scenario_revision IS NOT OLD.originating_scenario_revision
+    OR NEW.position_policy_version       IS NOT OLD.position_policy_version
+    OR NEW.entry_decision_id             IS NOT OLD.entry_decision_id
+  BEGIN SELECT RAISE(ABORT, 'open_positions is immutable'); END;
+
 -- Runtime's view of in-flight orders. Broker truth lives in execution.sqlite;
 -- this table only tracks what the runtime believes it asked for.
 CREATE TABLE IF NOT EXISTS open_orders (
@@ -49,9 +78,13 @@ CREATE TABLE IF NOT EXISTS open_orders (
   qty_scale         INTEGER NOT NULL,
   limit_price_raw   INTEGER,          -- NULL for MARKET, never 0 as a stand-in
   price_scale       INTEGER NOT NULL,
+  -- PENDING_CANCEL = a cancel was sent and the broker has not resolved it.
+  -- It is a state and not a boolean beside the state on purpose: a flag can
+  -- disagree with the state, and "cancel requested" is not "cancelled".
   state             TEXT    NOT NULL CHECK (state IN (
                       'INTENT', 'PREFLIGHT', 'SUBMITTED', 'ACK', 'PARTIAL',
-                      'FILLED', 'CANCELLED', 'REJECTED', 'UNKNOWN_RECOVERY')),
+                      'PENDING_CANCEL', 'FILLED', 'CANCELLED', 'REJECTED',
+                      'UNKNOWN_RECOVERY')),
   scenario_id       TEXT    NOT NULL,
   scenario_revision INTEGER NOT NULL,
   rung_id           TEXT,             -- NULL when the order is not a ladder leg
@@ -63,6 +96,33 @@ CREATE INDEX IF NOT EXISTS ix_open_orders_account_state
 
 -- Capital held for a scenario before the order exists. KR and US accounts are
 -- fully independent (STRATEGY.md 1).
+--
+-- Two independent axes, two columns (STRATEGY.md 1, owner decision
+-- GPT-REPLY-8c-0002 Decision 2 recorded in plan/S8.md D):
+--
+--   reservation_class = how hard the claim on cash is. Available cash is
+--     account cash minus HARD_RESERVED only; CONDITIONAL_CLAIM is stress demand
+--     and OPPORTUNISTIC is a right to spare capital. Folding these into `state`
+--     would make "a hard reservation that is still only REQUESTED" unwritable.
+--   state = where the allocation saga is. The broker is not a transaction
+--     participant, so this is a saga, not two-phase commit.
+--
+-- Both sets are stock-domain code() strings (src/reservation.rs), so a typo
+-- fails at write time.
+--
+-- MIGRATION RULE (user_version 2 -> 3, no silent translation).
+--   Generation 2 of this file constrained `state` to
+--   ('RESERVED', 'CONSUMED', 'RELEASED', 'EXPIRED') and had no
+--   reservation_class column. Those four words are NOT renamed into the new
+--   vocabulary, because the mapping is not decidable from a stored row:
+--   'RESERVED' spans REQUESTED / PREPARED / SUBMITTING / BROKER_ACK and says
+--   nothing about which class the claim was, and inventing HARD_RESERVED for
+--   every old row would lock cash that was never locked.
+--   There is no migration runner. sqlite::open_with_wal compares PRAGMA
+--   user_version and refuses a generation-2 file (SchemaVersionMismatch); it
+--   never rewrites one. Whoever needs an existing generation-2 file carried
+--   forward writes an explicit, reviewed migration that decides each row's
+--   class from the order it backs -- that work does not exist yet.
 CREATE TABLE IF NOT EXISTS capital_reservations (
   reservation_id    TEXT    NOT NULL PRIMARY KEY,
   account_id        TEXT    NOT NULL,
@@ -72,13 +132,21 @@ CREATE TABLE IF NOT EXISTS capital_reservations (
   amount_raw        INTEGER NOT NULL,
   amount_scale      INTEGER NOT NULL,
   currency          TEXT    NOT NULL,
-  state             TEXT    NOT NULL
-                      CHECK (state IN ('RESERVED', 'CONSUMED', 'RELEASED', 'EXPIRED')),
+  reservation_class TEXT    NOT NULL CHECK (reservation_class IN (
+                      'HARD_RESERVED', 'CONDITIONAL_CLAIM', 'OPPORTUNISTIC')),
+  state             TEXT    NOT NULL CHECK (state IN (
+                      'REQUESTED', 'PREPARED', 'SUBMITTING', 'BROKER_ACK',
+                      'PARTIAL', 'REJECT', 'UNKNOWN', 'COMMITTED', 'RELEASED',
+                      'EXPIRED', 'RECOVERY_LOCK')),
   created_at_ns     INTEGER NOT NULL,
   expires_at_ns     INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_capital_reservations_account
   ON capital_reservations (account_id, state);
+-- Available cash is read as "sum of HARD_RESERVED, live states only", so the
+-- class leads this index.
+CREATE INDEX IF NOT EXISTS ix_capital_reservations_class
+  ON capital_reservations (reservation_class, account_id, state);
 
 -- Buys decided but not yet handed to execution (restart-safe queue).
 CREATE TABLE IF NOT EXISTS pending_buys (

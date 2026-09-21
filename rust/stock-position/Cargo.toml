@@ -1,0 +1,19 @@
+[package]
+name = "stock-position"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stock_position"
+path = "src/lib.rs"
+
+[dependencies]
+stock-domain = { path = "../stock-domain" }
+stock-data = { path = "../stock-data" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

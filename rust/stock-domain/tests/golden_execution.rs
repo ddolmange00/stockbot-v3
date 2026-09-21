@@ -4,6 +4,7 @@
 use stock_domain::entry::EntryState;
 use stock_domain::execution::OrderState;
 use stock_domain::reconcile::ReconcileState;
+use stock_domain::reservation::{ReservationSagaState, release_is_allowed_under};
 
 #[test]
 fn unknown_recovery_must_reconcile_before_resubmit() {
@@ -46,6 +47,98 @@ fn terminal_states_never_transition() {
     }
     assert!(!OrderState::UnknownRecovery.is_terminal());
     assert!(!OrderState::Partial.is_terminal());
+}
+
+/// Cancel requested is not cancelled (GPT-REPLY-8c-0002 Decision 1).
+#[test]
+fn pending_cancel_is_entered_from_every_live_broker_state() {
+    for from in [OrderState::Submitted, OrderState::Ack, OrderState::Partial] {
+        assert!(
+            from.can_transition(OrderState::PendingCancel),
+            "{from} -> PENDING_CANCEL must be legal"
+        );
+    }
+    // Before the broker has the order there is nothing to cancel; after a
+    // terminal there is nothing left either.
+    assert!(!OrderState::Intent.can_transition(OrderState::PendingCancel));
+    assert!(!OrderState::Preflight.can_transition(OrderState::PendingCancel));
+    assert!(!OrderState::Filled.can_transition(OrderState::PendingCancel));
+    assert!(!OrderState::Cancelled.can_transition(OrderState::PendingCancel));
+    assert!(!OrderState::Rejected.can_transition(OrderState::PendingCancel));
+
+    assert!(OrderState::PendingCancel.is_cancel_in_flight());
+    assert!(!OrderState::Partial.is_cancel_in_flight());
+    assert_eq!(OrderState::PendingCancel.code(), "PENDING_CANCEL");
+}
+
+#[test]
+fn pending_cancel_is_not_terminal_and_resolves_only_on_broker_truth() {
+    assert!(
+        !OrderState::PendingCancel.is_terminal(),
+        "a cancel request is not an outcome"
+    );
+    // A fill arriving mid-cancel updates cumulative quantity and keeps the
+    // cancel intent — the state does not move.
+    assert!(OrderState::PendingCancel.can_transition(OrderState::PendingCancel));
+    // Broker-confirmed outcomes.
+    assert!(OrderState::PendingCancel.can_transition(OrderState::Cancelled));
+    assert!(OrderState::PendingCancel.can_transition(OrderState::Filled));
+    // Only on an explicit "cancel refused, still working".
+    assert!(OrderState::PendingCancel.can_transition(OrderState::Ack));
+    assert!(OrderState::PendingCancel.can_transition(OrderState::Partial));
+    // Broker truth unavailable.
+    assert!(OrderState::PendingCancel.can_transition(OrderState::UnknownRecovery));
+    // Never back to the pre-broker states, and never a re-submit.
+    assert!(!OrderState::PendingCancel.can_transition(OrderState::Intent));
+    assert!(!OrderState::PendingCancel.can_transition(OrderState::Preflight));
+    assert!(!OrderState::PendingCancel.can_transition(OrderState::Submitted));
+    assert!(!OrderState::PendingCancel.can_transition(OrderState::Rejected));
+}
+
+/// The invariant the state exists for: **no reservation release while a cancel
+/// is in flight** (`plan/impl/IMP-40-LIFECYCLE.md` §13, Decision 1).
+#[test]
+fn no_transition_out_of_pending_cancel_releases_the_reservation() {
+    assert!(
+        !release_is_allowed_under(OrderState::PendingCancel),
+        "the unfilled remainder stays reserved until the broker resolves the cancel"
+    );
+    for to in OrderState::ALL {
+        if !OrderState::PendingCancel.can_transition(to) {
+            continue;
+        }
+        if release_is_allowed_under(to) {
+            assert_eq!(
+                to,
+                OrderState::Cancelled,
+                "{to} released the reservation without the broker confirming the cancel"
+            );
+        }
+    }
+    // Sibling live states hold it for the same reason; the pre-broker states and
+    // the dead-order terminals do not.
+    for held in [
+        OrderState::Submitted,
+        OrderState::Ack,
+        OrderState::Partial,
+        OrderState::UnknownRecovery,
+        OrderState::Filled,
+    ] {
+        assert!(!release_is_allowed_under(held), "{held} must hold capital");
+    }
+    for free in [
+        OrderState::Intent,
+        OrderState::Preflight,
+        OrderState::Cancelled,
+        OrderState::Rejected,
+    ] {
+        assert!(release_is_allowed_under(free), "{free} may release capital");
+    }
+    // A filled order commits its capital; it must not be routed to RELEASED.
+    assert!(
+        ReservationSagaState::Partial.can_transition(ReservationSagaState::Committed),
+        "the filled portion books as COMMITTED"
+    );
 }
 
 #[test]

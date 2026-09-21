@@ -98,7 +98,7 @@ impl SemanticAbiV1 {
 /// schema alone until code exists, per the schema-first three-layer rule — so
 /// this list is the implemented subset, not the whole contract surface.
 pub fn contract_items() -> Vec<ContractItem> {
-    const IDS: [&str; 40] = [
+    const IDS: [&str; 42] = [
         "abi.v1",
         "arrow.bars",
         "arrow.candidates",
@@ -107,6 +107,8 @@ pub fn contract_items() -> Vec<ContractItem> {
         "candidate.fsm",
         "candidate.identity",
         "candidate.terminal_reason.enum",
+        "capital.reservation_class",
+        "capital.reservation_saga",
         "capital_policy",
         "capital_request",
         "clock.enum",

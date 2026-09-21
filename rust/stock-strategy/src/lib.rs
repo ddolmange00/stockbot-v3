@@ -3,8 +3,21 @@
 //! Pure compilation: no I/O, no clock, no environment access. Registries,
 //! versions and creation time are inputs. All eleven stages are implemented,
 //! ending with [`lower`], which returns the artifacts as bytes and text —
-//! *writing* them is the caller's (CLI / registry) job, so this crate still
-//! touches no filesystem.
+//! *writing* them is the caller's job.
+//!
+//! # The one module that is not pure
+//!
+//! [`registry::store`] is this crate's only I/O module: it records compiled
+//! packages and swaps deployment sets in `runtime.sqlite`, through
+//! `stock_domain::sqlite`. Everything reachable from [`compile`], [`lower`],
+//! [`decode_spkg`] and [`load_spkg`] stays pure — the purity is load-bearing,
+//! because it is what lets `load_spkg` recompile an artifact's embedded source
+//! and treat the result as proof.
+//!
+//! The store lives here rather than in `stock-domain` for a reason the type
+//! system enforces: only [`VerifiedPackage`] may be activated, and
+//! `stock-domain` cannot name that type. Placing the activation API there would
+//! turn a compile error into a convention.
 //!
 //! # Decisions pending owner confirmation
 //!
@@ -26,6 +39,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod abi;
 pub mod capability;
 pub mod error;
 pub mod expand;

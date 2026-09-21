@@ -3,7 +3,9 @@
 //! Prices are integer ticks ([`Price`] = `stock_domain::numeric::Fixed`) at one
 //! shared scale; there is no `f64` price anywhere in this type. The column
 //! layout mirrors `stock_domain::arrow_schema::bars_schema` (`open/high/low/close`
-//! + `price_scale`, `volume`, nullable `turnover`).
+//! with `price_scale`, `volume`, nullable `turnover`). The schema's `revision: UInt32`
+//! column is bar *identity* per IMP-50 §8 and lives on the resampled/lake row,
+//! not on this in-memory input type — see `resample::ResampledBar::revision`.
 //!
 //! Construction is the only way in ([`Bar::new`]): an inverted bar, a mixed
 //! scale or a negative volume is refused at the boundary, so no kernel has to

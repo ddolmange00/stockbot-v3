@@ -5,6 +5,10 @@
 //! `execution.sqlite` = `stock-execd`, `human.sqlite` = `stock-surface`.
 //! [`open_with_wal`] is the only sanctioned way in.
 //!
+//! `runtime.sqlite` also carries the strategy registry and deployment sets
+//! ([`registry`]): retiring a package has to count the positions still pinned to
+//! it, and that read and the decision it justifies must share one transaction.
+//!
 //! Open sequence, in this order for a reason:
 //!
 //! 1. open the file and check `PRAGMA user_version` — a database from a different
@@ -22,6 +26,16 @@
 //! another process has taken over. A stale writer therefore cannot write at all,
 //! rather than depending on it to remember to call
 //! [`WriterConnection::renew_lease`] first.
+//!
+//! **The clock is an input, not an ambient fact** (IMP-CODE-RULES §12). Every
+//! expiry decision is made by a function that was handed `now_ns`:
+//! [`open_with_wal_at`], [`WriterConnection::renew_lease_at`],
+//! [`WriterConnection::lease_health_at`] and [`LeasePolicy::is_live`]. The single
+//! place in this crate that reads the host clock is [`SystemClock::now_ns`],
+//! which the convenience wrappers [`open_with_wal`] and
+//! [`WriterConnection::renew_lease`] call on the caller's behalf. That is what
+//! lets 29.999s / 30.000s / 30.001s be tested as themselves instead of being
+//! approximated with a sleep.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,6 +43,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::error::DomainError;
+
+pub mod registry;
 
 code_enum! {
     /// The single authoritative writer of one SQLite file.
@@ -79,35 +95,274 @@ pub const WRITER_LEASE_COLUMNS: [&str; 6] = [
     "writer",
     "pid",
     "lease_token",
-    "acquired_at_unix_s",
-    "heartbeat_unix_s",
+    "acquired_at_ns",
+    "heartbeat_ns",
 ];
 
-/// DDL for `runtime.sqlite`.
-pub const RUNTIME_DDL: &str = include_str!("../migrations/runtime.sql");
+/// `open_positions` columns that `open_positions_pin_is_immutable` freezes.
+///
+/// The `PositionPin` axes: which package entered the lot, which scenario
+/// originated it, which position policy manages it, which decision opened it,
+/// and the one strategy allowed to manage it. Exported for the same reason as
+/// [`WRITER_LEASE_COLUMNS`] — a column added to the pin and forgotten in the
+/// trigger is a silently mutable pin, so the test drives its `UPDATE` attempts
+/// off this array rather than restating the list.
+pub const OPEN_POSITION_PIN_COLUMNS: [&str; 8] = [
+    "management_owner_strategy",
+    "strategy_package_id",
+    "package_hash",
+    "package_version",
+    "originating_scenario_id",
+    "originating_scenario_revision",
+    "position_policy_version",
+    "entry_decision_id",
+];
+
+/// Strategy registry half of [`RUNTIME_DDL`], exported so a test can name its
+/// tables separately from the mutable-state half.
+///
+/// It is not a database of its own: retiring a package has to count the
+/// positions still pinned to it, and SQLite offers no cross-file atomicity.
+pub const REGISTRY_DDL: &str = include_str!("../migrations/registry.sql");
+
+/// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
+pub const RUNTIME_DDL: &str = concat!(
+    include_str!("../migrations/runtime.sql"),
+    include_str!("../migrations/registry.sql"),
+);
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 1;
+///
+/// Generation 2 added the registry tables. The addition is not merely additive:
+/// a generation-1 build opening a generation-2 file would write package and
+/// deployment rows without the immutability triggers it does not know about, so
+/// the older build is refused rather than tolerated. There is no migration
+/// runner — [`open_with_wal`] refuses a mismatch, it never rewrites a file.
+///
+/// Generation 3 is the capital-reservation split and `PENDING_CANCEL` (owner
+/// decision GPT-REPLY-8c-0002, `plan/S8.md` §D): `capital_reservations` gains a
+/// `reservation_class` column and its `state` vocabulary is replaced, and
+/// `open_orders.state` accepts `PENDING_CANCEL`. A generation-2 file is refused
+/// rather than translated — the old four-word `state` does not carry the class,
+/// so any automatic mapping would invent one. The rule is written out in
+/// `migrations/runtime.sql`.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 3;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = include_str!("../migrations/execution.sql");
 /// Schema generation of [`EXECUTION_DDL`].
-pub const EXECUTION_SCHEMA_VERSION: i64 = 1;
+///
+/// Generation 2 added `PENDING_CANCEL` to the `orders.state` CHECK. A
+/// generation-1 build opening a generation-2 file would read an order state its
+/// `OrderState` cannot parse, and a generation-1 file cannot store one this
+/// build may write, so the mismatch is refused in both directions. No migration
+/// runner exists.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 2;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_DDL: &str = include_str!("../migrations/human.sql");
 /// Schema generation of [`HUMAN_DDL`].
 pub const HUMAN_SCHEMA_VERSION: i64 = 1;
 
-/// How long a lease stays valid without a heartbeat refresh.
+/// How long a lease stays valid without a heartbeat refresh: 30.000s.
 ///
 /// A crashed writer must not lock the file forever, but the window has to be
 /// wider than a normal heartbeat interval or a live writer would be evicted.
-pub const LEASE_TTL_SECS: i64 = 30;
+///
+/// The boundary is inclusive and exact (owner decision, GPT-REPLY-8c-0002
+/// Decision 3): an age of exactly 30.000s is **still held**; only a strictly
+/// greater age may be taken over. See [`LeasePolicy::is_live`].
+pub const LEASE_TTL_NS: i64 = 30_000_000_000;
+
+/// How often a live writer refreshes its heartbeat: 5s, one sixth of the TTL.
+///
+/// Six chances to refresh before eviction is what makes a single missed
+/// heartbeat a health signal ([`LeaseHealth`]) rather than a lost lease.
+pub const LEASE_HEARTBEAT_NS: i64 = 5_000_000_000;
 
 /// How long to wait on a locked database before giving up.
 pub const BUSY_TIMEOUT_MS: u64 = 5_000;
 
+/// Missed heartbeats after which a writer should stop taking on new risk.
+///
+/// Advisory, not a transfer of the lease: at 3 × 5s the lease still has 15s of
+/// TTL left and the row still names us (GPT-PROPOSAL-8c-0002 §1 rec. 4).
+pub const SELF_FENCE_MISSED_HEARTBEATS: i64 = 3;
+
 const LEASE_ID: &str = "singleton";
+
+/// Source of `now_ns` for lease decisions.
+///
+/// Exists so the expiry boundary can be tested at the nanosecond it is defined
+/// at. Production uses [`SystemClock`]; nothing else in this crate reads a clock.
+pub trait LeaseClock {
+    /// Unix nanoseconds, or [`DomainError::SystemClock`] if the host clock is
+    /// unusable. It never substitutes a default — a lease decision made on a
+    /// fabricated instant is worse than no decision.
+    fn now_ns(&self) -> Result<i64, DomainError>;
+}
+
+/// The one place in `stock-domain` that reads the host clock.
+///
+/// Every other lease function takes `now_ns` as an argument, so this adapter is
+/// the whole surface a clock fault can enter through (IMP-CODE-RULES §12).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemClock;
+
+impl LeaseClock for SystemClock {
+    fn now_ns(&self) -> Result<i64, DomainError> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|err| DomainError::SystemClock(err.to_string()))?
+            .as_nanos();
+        i64::try_from(nanos).map_err(|err| DomainError::SystemClock(err.to_string()))
+    }
+}
+
+/// Lease timing policy: how long a lease lives, how often it is refreshed, and
+/// how long a contender waits on a locked file.
+///
+/// A struct rather than three loose constants because the three are only correct
+/// relative to each other — a heartbeat interval at or above the TTL evicts the
+/// live writer every time, and a zero of either disables the mechanism. [`new`]
+/// refuses those combinations instead of documenting them.
+///
+/// [`new`]: LeasePolicy::new
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeasePolicy {
+    ttl_ns: i64,
+    heartbeat_ns: i64,
+    busy_timeout_ms: u64,
+}
+
+impl Default for LeasePolicy {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl LeasePolicy {
+    /// TTL 30.000s, heartbeat 5s, busy timeout 5s (owner decision, `plan/S8.md`
+    /// §D). What [`open_with_wal`] uses.
+    pub const DEFAULT: Self = Self {
+        ttl_ns: LEASE_TTL_NS,
+        heartbeat_ns: LEASE_HEARTBEAT_NS,
+        busy_timeout_ms: BUSY_TIMEOUT_MS,
+    };
+
+    /// Builds a policy, refusing one that cannot work.
+    ///
+    /// `heartbeat_ns` must be positive and strictly below `ttl_ns`, and
+    /// `busy_timeout_ms` must be positive: a contender that never waits turns
+    /// every concurrent open into `SQLITE_BUSY`.
+    pub fn new(ttl_ns: i64, heartbeat_ns: i64, busy_timeout_ms: u64) -> Result<Self, DomainError> {
+        if ttl_ns <= 0 || heartbeat_ns <= 0 || busy_timeout_ms == 0 {
+            return Err(DomainError::InvalidField {
+                field: "LeasePolicy".to_owned(),
+                reason: "ttl_ns, heartbeat_ns and busy_timeout_ms must be positive".to_owned(),
+            });
+        }
+        if heartbeat_ns >= ttl_ns {
+            return Err(DomainError::InvalidField {
+                field: "LeasePolicy.heartbeat_ns".to_owned(),
+                reason: "heartbeat interval must be shorter than the lease TTL".to_owned(),
+            });
+        }
+        Ok(Self {
+            ttl_ns,
+            heartbeat_ns,
+            busy_timeout_ms,
+        })
+    }
+
+    /// Lease lifetime without a refresh, in nanoseconds.
+    pub const fn ttl_ns(self) -> i64 {
+        self.ttl_ns
+    }
+
+    /// Heartbeat interval, in nanoseconds.
+    pub const fn heartbeat_ns(self) -> i64 {
+        self.heartbeat_ns
+    }
+
+    /// How long a contender waits on a locked database.
+    pub const fn busy_timeout_ms(self) -> u64 {
+        self.busy_timeout_ms
+    }
+
+    /// Age of a heartbeat, refusing a clock that went backwards.
+    ///
+    /// `now_ns` earlier than the stored heartbeat means the host clock moved
+    /// backwards (or the row was written by a host whose clock is ahead). That is
+    /// a clock incident, not a negative age and never evidence for a takeover
+    /// (GPT-PROPOSAL-8c-0002 §1 rows 18–19).
+    pub fn age_ns(self, heartbeat_ns: i64, now_ns: i64) -> Result<i64, DomainError> {
+        if now_ns < 0 {
+            return Err(DomainError::SystemClock(format!(
+                "now_ns must be a unix instant at or after the epoch, got {now_ns}"
+            )));
+        }
+        now_ns.checked_sub(heartbeat_ns).map_or_else(
+            || Err(DomainError::NumericOverflow),
+            |age| {
+                if age < 0 {
+                    Err(DomainError::SystemClock(format!(
+                        "clock went backwards: now_ns {now_ns} is before heartbeat_ns \
+                         {heartbeat_ns}"
+                    )))
+                } else {
+                    Ok(age)
+                }
+            },
+        )
+    }
+
+    /// Whether a lease with this heartbeat is still held at `now_ns`.
+    ///
+    /// Live **iff** `now_ns - heartbeat_ns <= ttl_ns`. The boundary belongs here
+    /// and nowhere else, so claim and health can never disagree about it
+    /// (GPT-PROPOSAL-8c-0002 §1 rec. 1).
+    pub fn is_live(self, heartbeat_ns: i64, now_ns: i64) -> Result<bool, DomainError> {
+        Ok(self.age_ns(heartbeat_ns, now_ns)? <= self.ttl_ns)
+    }
+
+    /// Health of a lease this process holds.
+    pub fn health(self, heartbeat_ns: i64, now_ns: i64) -> Result<LeaseHealth, DomainError> {
+        let age_ns = self.age_ns(heartbeat_ns, now_ns)?;
+        Ok(LeaseHealth {
+            age_ns,
+            missed_heartbeats: age_ns / self.heartbeat_ns,
+            live: age_ns <= self.ttl_ns,
+        })
+    }
+}
+
+/// What a writer knows about its own lease at one instant.
+///
+/// Reported, not enforced. `stock-domain` cannot tell a protective exit from a
+/// new entry, and the two must not be blocked alike: a self-fenced runtime stops
+/// taking on new risk while its protective and reconcile paths keep writing
+/// (GPT-PROPOSAL-8c-0002 §1 rows 15/22). Classifying a write is the runtime's
+/// job; supplying the fact is this one's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseHealth {
+    /// Time since the last successful heartbeat.
+    pub age_ns: i64,
+    /// Whole heartbeat intervals missed (`age_ns / heartbeat_ns`).
+    pub missed_heartbeats: i64,
+    /// Whether the lease is still held (`age_ns <= ttl_ns`).
+    pub live: bool,
+}
+
+impl LeaseHealth {
+    /// Whether the holder should stop authorizing new risk.
+    ///
+    /// True from [`SELF_FENCE_MISSED_HEARTBEATS`] missed heartbeats on, and it
+    /// stays true once the lease is no longer live. It does not transfer the
+    /// lease; only a successful fenced claim does.
+    pub const fn self_fence_recommended(&self) -> bool {
+        self.missed_heartbeats >= SELF_FENCE_MISSED_HEARTBEATS || !self.live
+    }
+}
 
 /// An open state database whose writes are fenced by a lease token.
 ///
@@ -120,6 +375,7 @@ pub struct WriterConnection {
     conn: Connection,
     token: u64,
     writer: WriterId,
+    policy: LeasePolicy,
 }
 
 impl WriterConnection {
@@ -131,6 +387,11 @@ impl WriterConnection {
     /// Fencing token of the lease this connection acquired.
     pub const fn token(&self) -> u64 {
         self.token
+    }
+
+    /// Timing policy this lease was claimed under.
+    pub const fn policy(&self) -> LeasePolicy {
+        self.policy
     }
 
     /// Runs a read-only closure. No lease check: reading with a stale lease is
@@ -174,45 +435,106 @@ impl WriterConnection {
         Ok(value)
     }
 
+    /// Refreshes the heartbeat at the host clock's instant.
+    ///
+    /// Convenience wrapper over [`renew_lease_at`](Self::renew_lease_at) for
+    /// callers that have no clock of their own.
+    pub fn renew_lease(&self) -> Result<(), DomainError> {
+        self.renew_lease_at(SystemClock.now_ns()?)
+    }
+
     /// Refreshes the heartbeat if we still hold the lease with our token.
     ///
-    /// Returns [`DomainError::LeaseLost`] if the row is gone, held by another
-    /// role or pid, or carries a newer token.
-    pub fn renew_lease(&self) -> Result<(), DomainError> {
-        let now = unix_now_secs()?;
-
+    /// Returns [`DomainError::LeaseLost`] when the row is gone, is held by
+    /// another role or pid, carries a newer token, **or has already aged past the
+    /// TTL**. The last case is the one that keeps a delayed heartbeat from
+    /// reviving authority: a writer that went quiet for longer than the TTL was
+    /// evictable while it slept, so it re-opens (and takes a new token) rather
+    /// than backdating its way out of the gap — even if nobody happened to take
+    /// the lease in the meantime.
+    ///
+    /// A `now_ns` before the stored heartbeat is [`DomainError::SystemClock`],
+    /// never a renewal.
+    pub fn renew_lease_at(&self, now_ns: i64) -> Result<(), DomainError> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        if !lease_is_ours(&self.conn, self.writer, self.token)? {
+        let outcome = self.renew_locked(now_ns);
+        if outcome.is_err() {
             self.conn.execute_batch("ROLLBACK")?;
-            return Err(DomainError::LeaseLost);
+            return outcome;
         }
-        self.conn.execute(
-            "UPDATE writer_lease SET heartbeat_unix_s = ?2 WHERE lease_id = ?1",
-            params![LEASE_ID, now],
-        )?;
         self.conn.execute_batch("COMMIT")?;
         Ok(())
     }
+
+    /// Body of [`renew_lease_at`](Self::renew_lease_at), inside the write lock.
+    fn renew_locked(&self, now_ns: i64) -> Result<(), DomainError> {
+        let held = read_lease(&self.conn)?.ok_or(DomainError::LeaseLost)?;
+        if !held.is_ours(self.writer, self.token) {
+            return Err(DomainError::LeaseLost);
+        }
+        if !self.policy.is_live(held.heartbeat_ns, now_ns)? {
+            return Err(DomainError::LeaseLost);
+        }
+        self.conn.execute(
+            "UPDATE writer_lease SET heartbeat_ns = ?2 WHERE lease_id = ?1",
+            params![LEASE_ID, now_ns],
+        )?;
+        Ok(())
+    }
+
+    /// How healthy our own lease is at `now_ns`.
+    ///
+    /// Returns [`DomainError::LeaseLost`] if the row no longer names us — there
+    /// is no health to report about a lease we do not hold.
+    pub fn lease_health_at(&self, now_ns: i64) -> Result<LeaseHealth, DomainError> {
+        let held = read_lease(&self.conn)?.ok_or(DomainError::LeaseLost)?;
+        if !held.is_ours(self.writer, self.token) {
+            return Err(DomainError::LeaseLost);
+        }
+        self.policy.health(held.heartbeat_ns, now_ns)
+    }
+}
+
+/// The `writer_lease` row as stored.
+#[derive(Clone, Debug)]
+struct LeaseRow {
+    writer: String,
+    pid: i64,
+    token: i64,
+    heartbeat_ns: i64,
+}
+
+impl LeaseRow {
+    /// Whether the row names this role, this process and this token.
+    fn is_ours(&self, writer: WriterId, token: u64) -> bool {
+        self.writer == writer.code()
+            && self.pid == i64::from(std::process::id())
+            && u64::try_from(self.token).is_ok_and(|held| held == token)
+    }
+}
+
+/// Reads the singleton lease row, if there is one.
+fn read_lease(conn: &Connection) -> Result<Option<LeaseRow>, DomainError> {
+    let row = conn
+        .query_row(
+            "SELECT writer, pid, lease_token, heartbeat_ns FROM writer_lease WHERE lease_id = ?1",
+            params![LEASE_ID],
+            |row| {
+                Ok(LeaseRow {
+                    writer: row.get(0)?,
+                    pid: row.get(1)?,
+                    token: row.get(2)?,
+                    heartbeat_ns: row.get(3)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
 }
 
 /// Whether the lease row still names this role, this process and this token.
 fn lease_is_ours(conn: &Connection, writer: WriterId, token: u64) -> Result<bool, DomainError> {
-    let held: Option<(String, i64, i64)> = conn
-        .query_row(
-            "SELECT writer, pid, lease_token FROM writer_lease WHERE lease_id = ?1",
-            params![LEASE_ID],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-
-    Ok(match held {
-        Some((holder, pid, held_token)) => {
-            holder == writer.code()
-                && pid == i64::from(std::process::id())
-                && u64::try_from(held_token).is_ok_and(|held_token| held_token == token)
-        }
-        None => false,
-    })
+    Ok(read_lease(conn)?.is_some_and(|held| held.is_ours(writer, token)))
 }
 
 /// Opens a state database in WAL mode, claims the writer lease, and applies `ddl`.
@@ -226,6 +548,9 @@ fn lease_is_ours(conn: &Connection, writer: WriterId, token: u64) -> Result<bool
 ///   the same role — is [`DomainError::LeaseHeld`];
 /// * the same role in the same process re-acquires (a reconnect), which bumps the
 ///   fencing token and makes the older [`WriterConnection`] unable to write.
+///
+/// Uses [`SystemClock`] and [`LeasePolicy::DEFAULT`]; [`open_with_wal_at`] takes
+/// both explicitly.
 pub fn open_with_wal(
     path: &Path,
     writer: WriterId,
@@ -233,8 +558,40 @@ pub fn open_with_wal(
     schema_version: i64,
     durability: Durability,
 ) -> Result<WriterConnection, DomainError> {
+    open_with_wal_at(
+        path,
+        writer,
+        ddl,
+        schema_version,
+        durability,
+        SystemClock.now_ns()?,
+        LeasePolicy::DEFAULT,
+    )
+}
+
+/// [`open_with_wal`] with the instant and the timing policy supplied by the
+/// caller.
+///
+/// `now_ns` is both the expiry yardstick and the `acquired_at_ns` /
+/// `heartbeat_ns` written to the row, so a caller that drives its own clock gets
+/// a lease whose timeline is entirely its own.
+///
+/// `SQLITE_BUSY` (another connection holds the write lock past
+/// [`LeasePolicy::busy_timeout_ms`]) surfaces as [`DomainError::Sqlite`] and
+/// leaves the lease row untouched. It is a failure to claim, never a takeover —
+/// an expired TTL does not preempt a live `BEGIN IMMEDIATE`
+/// (GPT-PROPOSAL-8c-0001 §4.1).
+pub fn open_with_wal_at(
+    path: &Path,
+    writer: WriterId,
+    ddl: &str,
+    schema_version: i64,
+    durability: Durability,
+    now_ns: i64,
+    policy: LeasePolicy,
+) -> Result<WriterConnection, DomainError> {
     let conn = Connection::open(path)?;
-    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    conn.busy_timeout(Duration::from_millis(policy.busy_timeout_ms()))?;
 
     // PRAGMA journal_mode returns the resulting mode; a refusal must be loud.
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
@@ -256,7 +613,7 @@ pub fn open_with_wal(
     }
 
     conn.execute_batch(LEASE_DDL)?;
-    let token = claim_lease(&conn, writer)?;
+    let token = claim_lease_at(&conn, writer, now_ns, policy)?;
 
     conn.execute_batch(ddl)?;
     if found == 0 {
@@ -268,35 +625,66 @@ pub fn open_with_wal(
         conn,
         token,
         writer,
+        policy,
     })
 }
 
-/// Takes the lease and returns the new fencing token.
-fn claim_lease(conn: &Connection, writer: WriterId) -> Result<u64, DomainError> {
-    let now = unix_now_secs()?;
+/// Takes the lease at `now_ns` and returns the new fencing token.
+///
+/// The read of the current row and the write of the new one share one
+/// `BEGIN IMMEDIATE`, so two contenders cannot both pass the liveness check:
+/// SQLite admits one write transaction at a time, and the loser re-reads a row
+/// that already names the winner.
+fn claim_lease_at(
+    conn: &Connection,
+    writer: WriterId,
+    now_ns: i64,
+    policy: LeasePolicy,
+) -> Result<u64, DomainError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match claim_locked(conn, writer, now_ns, policy) {
+        Ok(token) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(token)
+        }
+        Err(err) => {
+            conn.execute_batch("ROLLBACK")?;
+            Err(err)
+        }
+    }
+}
+
+/// Body of [`claim_lease_at`], inside the write lock.
+fn claim_locked(
+    conn: &Connection,
+    writer: WriterId,
+    now_ns: i64,
+    policy: LeasePolicy,
+) -> Result<u64, DomainError> {
     let my_pid = i64::from(std::process::id());
 
-    conn.execute_batch("BEGIN IMMEDIATE")?;
-    let held: Option<(i64, i64, i64)> = conn
-        .query_row(
-            "SELECT pid, heartbeat_unix_s, lease_token FROM writer_lease WHERE lease_id = ?1",
-            params![LEASE_ID],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-
-    let previous_token = match held {
-        // A live lease owned by a different process is refused regardless of
-        // role: two `stock-execd` instances are exactly as dangerous as one
-        // `stock-execd` plus one `stock-runtime`.
-        Some((pid, heartbeat_unix_s, _))
-            if pid != my_pid && heartbeat_unix_s + LEASE_TTL_SECS > now =>
-        {
-            conn.execute_batch("ROLLBACK")?;
-            return Err(DomainError::LeaseHeld);
+    let previous_token = match read_lease(conn)? {
+        Some(held) => {
+            // A live lease owned by a different process is refused regardless of
+            // role: two `stock-execd` instances are exactly as dangerous as one
+            // `stock-execd` plus one `stock-runtime`. `is_live` is also where a
+            // backwards clock becomes an error rather than an eviction.
+            if held.pid != my_pid && policy.is_live(held.heartbeat_ns, now_ns)? {
+                return Err(DomainError::LeaseHeld);
+            }
+            // Our own row is still checked against the clock, so a claim can
+            // never be granted on the strength of a timestamp from the future.
+            policy.age_ns(held.heartbeat_ns, now_ns)?;
+            held.token
         }
-        Some((_, _, token)) => token,
-        None => 0,
+        None => {
+            if now_ns < 0 {
+                return Err(DomainError::SystemClock(format!(
+                    "now_ns must be a unix instant at or after the epoch, got {now_ns}"
+                )));
+            }
+            0
+        }
     };
 
     let token = previous_token
@@ -305,25 +693,16 @@ fn claim_lease(conn: &Connection, writer: WriterId) -> Result<u64, DomainError> 
 
     conn.execute(
         "INSERT INTO writer_lease
-           (lease_id, writer, pid, lease_token, acquired_at_unix_s, heartbeat_unix_s)
+           (lease_id, writer, pid, lease_token, acquired_at_ns, heartbeat_ns)
          VALUES (?1, ?2, ?3, ?4, ?5, ?5)
          ON CONFLICT (lease_id) DO UPDATE SET
            writer = excluded.writer,
            pid = excluded.pid,
            lease_token = excluded.lease_token,
-           acquired_at_unix_s = excluded.acquired_at_unix_s,
-           heartbeat_unix_s = excluded.heartbeat_unix_s",
-        params![LEASE_ID, writer.code(), my_pid, token, now],
+           acquired_at_ns = excluded.acquired_at_ns,
+           heartbeat_ns = excluded.heartbeat_ns",
+        params![LEASE_ID, writer.code(), my_pid, token, now_ns],
     )?;
-    conn.execute_batch("COMMIT")?;
 
     u64::try_from(token).map_err(|_| DomainError::NumericOverflow)
-}
-
-fn unix_now_secs() -> Result<i64, DomainError> {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|err| DomainError::SystemClock(err.to_string()))?
-        .as_secs();
-    i64::try_from(secs).map_err(|err| DomainError::SystemClock(err.to_string()))
 }

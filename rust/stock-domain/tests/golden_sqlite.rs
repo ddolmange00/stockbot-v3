@@ -53,23 +53,23 @@ impl Drop for Scratch {
     }
 }
 
-fn now_secs() -> i64 {
+fn now_ns() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")
-            .as_secs(),
+            .as_nanos(),
     )
     .expect("fits i64")
 }
 
 /// Rewrites the lease row directly, simulating another process, without going
 /// through the fencing check the API enforces.
-fn forge_lease(db: &mut WriterConnection, pid: i64, heartbeat_unix_s: i64) {
+fn forge_lease(db: &mut WriterConnection, pid: i64, heartbeat_ns: i64) {
     db.write_transaction(|tx| {
         tx.execute(
-            "UPDATE writer_lease SET pid = ?1, heartbeat_unix_s = ?2 WHERE lease_id = 'singleton'",
-            params![pid, heartbeat_unix_s],
+            "UPDATE writer_lease SET pid = ?1, heartbeat_ns = ?2 WHERE lease_id = 'singleton'",
+            params![pid, heartbeat_ns],
         )?;
         Ok(())
     })
@@ -163,8 +163,8 @@ fn writer_lease_columns_match_the_declared_contract() {
             "writer",
             "pid",
             "lease_token",
-            "acquired_at_unix_s",
-            "heartbeat_unix_s",
+            "acquired_at_ns",
+            "heartbeat_ns",
         ]
     );
 
@@ -291,7 +291,7 @@ fn same_writer_same_process_may_reopen_and_bumps_the_token() {
 fn a_second_process_in_the_same_role_is_locked_out() {
     let scratch = Scratch::new("samerole");
     let mut db = scratch.open(WriterId::StockRuntime).expect("first open");
-    forge_lease(&mut db, 999_999, now_secs());
+    forge_lease(&mut db, 999_999, now_ns());
     drop(db);
 
     assert!(matches!(
@@ -304,7 +304,7 @@ fn a_second_process_in_the_same_role_is_locked_out() {
 fn a_different_writer_with_a_live_lease_is_locked_out() {
     let scratch = Scratch::new("otherrole");
     let mut db = scratch.open(WriterId::StockRuntime).expect("first open");
-    forge_lease(&mut db, 999_999, now_secs());
+    forge_lease(&mut db, 999_999, now_ns());
     drop(db);
 
     assert!(matches!(
@@ -318,7 +318,7 @@ fn a_different_writer_with_a_live_lease_is_locked_out() {
 fn an_expired_lease_can_be_taken_over() {
     let scratch = Scratch::new("expired");
     let mut db = scratch.open(WriterId::StockRuntime).expect("first open");
-    forge_lease(&mut db, 999_999, now_secs() - sqlite::LEASE_TTL_SECS - 1);
+    forge_lease(&mut db, 999_999, now_ns() - sqlite::LEASE_TTL_NS - 1);
     drop(db);
 
     let taken = scratch.open(WriterId::StockExecd).expect("expired lease");
@@ -339,21 +339,17 @@ fn an_expired_lease_can_be_taken_over() {
 fn renew_keeps_the_token_and_refreshes_the_heartbeat() {
     let scratch = Scratch::new("renew");
     let mut db = scratch.open(WriterId::StockRuntime).expect("open");
-    db.write_transaction(|tx| {
-        tx.execute(
-            "UPDATE writer_lease SET heartbeat_unix_s = 0 WHERE lease_id = 'singleton'",
-            [],
-        )?;
-        Ok(())
-    })
-    .expect("writable");
+    // One missed heartbeat: stale enough to prove the refresh moved, live enough
+    // that renewing is still legitimate.
+    let stale = now_ns() - 2 * sqlite::LEASE_HEARTBEAT_NS;
+    forge_lease(&mut db, i64::from(std::process::id()), stale);
 
     db.renew_lease().expect("still ours");
 
     let (token, heartbeat): (i64, i64) = db
         .read(|conn| {
             Ok(conn.query_row(
-                "SELECT lease_token, heartbeat_unix_s FROM writer_lease
+                "SELECT lease_token, heartbeat_ns FROM writer_lease
                  WHERE lease_id = 'singleton'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -361,7 +357,7 @@ fn renew_keeps_the_token_and_refreshes_the_heartbeat() {
         })
         .expect("lease row");
     assert_eq!(u64::try_from(token).expect("non-negative"), db.token());
-    assert!(heartbeat > 0, "renew must refresh the heartbeat");
+    assert!(heartbeat > stale, "renew must refresh the heartbeat");
 }
 
 /// The whole point of fencing: after a takeover the stale holder cannot write,
@@ -469,6 +465,123 @@ fn a_file_written_by_another_schema_version_is_refused() {
     }
 }
 
+/// Generation 2 → 3 is a refusal, not a migration (owner decision
+/// GPT-REPLY-8c-0002 Decision 2, `plan/S8.md` §D; rule written out in
+/// `migrations/runtime.sql`).
+///
+/// Generation 2 constrained `capital_reservations.state` to
+/// `RESERVED / CONSUMED / RELEASED / EXPIRED` and had no `reservation_class`
+/// column. Those words are not translated into the saga vocabulary, because the
+/// mapping is not decidable from a stored row — `RESERVED` spans `REQUESTED`,
+/// `PREPARED`, `SUBMITTING` and `BROKER_ACK`, and says nothing about the class,
+/// so an automatic migration would have to invent `HARD_RESERVED` and lock cash
+/// that was never locked. There is no migration runner; `open_with_wal` refuses
+/// the file and never rewrites it.
+#[test]
+fn a_generation_two_runtime_file_is_refused_not_translated() {
+    assert_eq!(
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        3,
+        "the capital reservation split and PENDING_CANCEL are generation 3"
+    );
+
+    let scratch = Scratch::new("gen2");
+    let generation_two = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        2,
+        Durability::Normal,
+    )
+    .expect("a generation-2 file can be created for the test");
+    drop(generation_two);
+
+    match scratch.open(WriterId::StockRuntime) {
+        Err(DomainError::SchemaVersionMismatch { found, expected }) => {
+            assert_eq!(found, 2, "the file on disk is generation 2");
+            assert_eq!(expected, 3, "this build only opens generation 3");
+        }
+        other => panic!("expected SchemaVersionMismatch, got {other:?}"),
+    }
+
+    // Execution moved on the same decision: PENDING_CANCEL widened the
+    // orders.state CHECK, so a generation-1 execution file is refused too.
+    assert_eq!(sqlite::EXECUTION_SCHEMA_VERSION, 2);
+    let exec = Scratch::new("gen1exec");
+    drop(
+        sqlite::open_with_wal(
+            exec.path(),
+            WriterId::StockExecd,
+            sqlite::EXECUTION_DDL,
+            1,
+            Durability::Full,
+        )
+        .expect("a generation-1 execution file can be created"),
+    );
+    match sqlite::open_with_wal(
+        exec.path(),
+        WriterId::StockExecd,
+        sqlite::EXECUTION_DDL,
+        sqlite::EXECUTION_SCHEMA_VERSION,
+        Durability::Full,
+    ) {
+        Err(DomainError::SchemaVersionMismatch { found, expected }) => {
+            assert_eq!(found, 1);
+            assert_eq!(expected, 2);
+        }
+        other => panic!("expected SchemaVersionMismatch, got {other:?}"),
+    }
+}
+
+/// The two reservation axes are two columns, and each is CHECK-constrained to
+/// its own `stock-domain` enum (owner decision GPT-REPLY-8c-0002 Decision 2).
+#[test]
+fn capital_reservation_class_and_saga_are_separate_constrained_columns() {
+    use stock_domain::reservation::{ReservationClass, ReservationSagaState};
+
+    let scratch = Scratch::new("reservation");
+    let mut db = scratch.open(WriterId::StockRuntime).expect("open");
+
+    let mut insert = |id: &str, class: &str, state: &str| {
+        db.write_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO capital_reservations (reservation_id, account_id, strategy_id,
+                   scenario_id, scenario_revision, amount_raw, amount_scale, currency,
+                   reservation_class, state, created_at_ns, expires_at_ns)
+                 VALUES (?1, 'KR-CASH', 'S04_SWING_BREAKOUT', 'SCN-1', 1, 1000000, 0, 'KRW',
+                         ?2, ?3, 0, 30000000000)",
+                params![id, class, state],
+            )?;
+            Ok(())
+        })
+    };
+
+    // Every declared combination of the two axes is writable — that is what
+    // "independent axes" means: a hard reservation that is still only REQUESTED
+    // has to be expressible.
+    for class in ReservationClass::ALL {
+        for state in ReservationSagaState::ALL {
+            insert(
+                &format!("R-{}-{}", class.code(), state.code()),
+                class.code(),
+                state.code(),
+            )
+            .unwrap_or_else(|err| panic!("{class} x {state} must be storable: {err}"));
+        }
+    }
+
+    // The retired generation-2 vocabulary is refused, not translated.
+    for retired in ["RESERVED", "CONSUMED"] {
+        assert!(
+            insert(&format!("R-old-{retired}"), "HARD_RESERVED", retired).is_err(),
+            "{retired} is generation-2 vocabulary and must not be accepted"
+        );
+    }
+    // A class value is not a saga state and vice versa.
+    assert!(insert("R-mix-1", "HARD_RESERVED", "HARD_RESERVED").is_err());
+    assert!(insert("R-mix-2", "PREPARED", "PREPARED").is_err());
+}
+
 #[test]
 fn strict_tables_refuse_a_real_in_an_integer_column() {
     let scratch = Scratch::new("strict");
@@ -528,7 +641,12 @@ fn primary_keys_and_state_columns_are_constrained() {
         insert_order("ORDER_PENDING").is_err(),
         "ORDER_PENDING is an entry state, not an order state"
     );
-    insert_order("SUBMITTED").expect("SUBMITTED is a valid OrderState");
+    // Every OrderState the domain declares must be storable, or a legal
+    // transition would fail at write time instead of at review time.
+    // PENDING_CANCEL is the newest (GPT-REPLY-8c-0002 Decision 1).
+    for state in stock_domain::execution::OrderState::ALL {
+        insert_order(state.code()).unwrap_or_else(|err| panic!("{state} must be storable: {err}"));
+    }
 }
 
 #[test]
