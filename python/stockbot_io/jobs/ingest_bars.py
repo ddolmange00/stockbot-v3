@@ -16,8 +16,8 @@
 
 그래서 커밋이 durable 해지면 같은 파티션에 gc 를 돌린다(`manifest.run_partition_gc`, 기본 유예
 24h · `--gc-grace-hours` · `--no-gc`). 돌리지 않으면 밀려난 세대가 거래일 수만큼 남는다 —
-실측 16.9×(`docs/research/2026-09-21-lake-partition-bench/` §결론 4). 단 **`--pin-registry`
-없이는 gc 가 돌지 않는다** — replay·trial 이 이름한 세대를 모르는 채로 지우지 않기 위해서다.
+실측 16.9×(`docs/research/2026-09-21-lake-partition-bench/` §결론 4). 단 **현재 `--pin-evidence`와 별도 trusted
+`--pin-binding-sha256` 없이는 gc가 돌지 않는다** — replay·trial 이 이름한 세대를 모르는 채로 지우지 않기 위해서다.
 gc 결과·건너뛴 사유는 manifest 의 `gc` 필드에 남고, **gc 실패는 수집 성공을 뒤집지 않는다**
 (데이터는 이미 durable, 종료코드 0 유지).
 
@@ -501,6 +501,8 @@ def main(
                 grace_ns=gc_grace_ns_of(args.gc_grace_hours),
                 now_ns=now_ns(),
                 pin_registry=Path(args.pin_registry) if args.pin_registry else None,
+                pin_evidence=Path(args.pin_evidence) if args.pin_evidence else None,
+                pin_binding_sha256=args.pin_binding_sha256,
             )
         )
         return finish(

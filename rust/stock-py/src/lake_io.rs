@@ -742,6 +742,32 @@ fn lake_recover(
     recovery_dict(py, &report)
 }
 
+/// Serialize authoritative trial/repro evidence through the Rust pin producer.
+/// Returns `(lake_pins.v1 JSON, root-bound evidence SHA-256)`. The authority
+/// owner supplies the complete current snapshot and delivers the digest through
+/// a trusted channel; this function does not authenticate an arbitrary file.
+#[pyfunction]
+fn lake_pins(root: &str, evidence_json: &str) -> PyResult<(String, String)> {
+    let evidence: stock_runtime::lake_pins::LakePinEvidence =
+        serde_json::from_str(evidence_json).map_err(arg_err)?;
+    let pins = evidence.produce().map_err(arg_err)?;
+    let root = canonical_pin_root(root)?;
+    Ok((
+        pins.canonical_json().map_err(arg_err)?,
+        pins.binding_for_root(&root).map_err(arg_err)?,
+    ))
+}
+
+fn canonical_pin_root(root: &str) -> PyResult<String> {
+    let root = Path::new(root).canonicalize().map_err(arg_err)?;
+    if !root.is_dir() {
+        return Err(arg_err("lake root must be an existing directory"));
+    }
+    root.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| arg_err("lake root must be UTF-8"))
+}
+
 /// 도달할 수 없게 된 generation 과 유예가 끝난 격리물을 지운다.
 ///
 /// 기간 파티션(`D1` = 월)은 커밋마다 그 달 전체를 **다시 쓴다** — lake 세대는 델타가 아니라
@@ -757,15 +783,18 @@ fn lake_recover(
 ///   `stock_lake::DEFAULT_MIN_GRACE_NS`(60s)로 **고정**이고 호출자가 낮출 수 없다. reader 는
 ///   `CURRENT` 를 읽은 다음 그 manifest 가 지목한 파일을 여는데, 그 사이를 gc 가 비우면 이미
 ///   결정을 내린 reader 밑에서 파일이 사라진다. 바닥 아래 값은 `ValueError` 다.
-/// * `pinned` — 재생이 아직 가리키는 generation. grace 와 무관하게 남는다. **기본값이 없다**:
-///   trial/repro 가 이름한 세대(`TrialSpec.data_generations`·`ReproCapsule.dataset_generation_ids`)를
-///   호출자가 조회하지 않고 부르면 재생이 가리키는 세대가 수거된다. 빈 리스트는 "pin 이 없음을
-///   확인했다"는 **명시 선언**이고, 모르는 상태에서 부르는 것과 다르다.
+/// * `evidence_json` / `binding_sha256` — complete current trial/capsule evidence
+///   and the root-bound checkpoint received independently from its authority
+///   owner. Rust re-derives pins and verifies the checkpoint before any GC I/O.
+///   The owner must exclude registrations through this call. There is no raw
+///   `pinned=[]` escape hatch. Unknown partitions are preserved.
+/// * `exported_json` — optional `lake_pins.v1` export, compared exactly with the
+///   trusted producer result. Never used as an independent pin authority.
 /// * `quarantine_grace_ns` — `_quarantine/*` 은 사건 증거다. 제 유예를 넘긴 것만, 그리고
 ///   시각을 읽을 수 있는 것만 지운다.
 /// * `now_ns` — grace 창을 재는 시계. 호출자가 준다(이 층이 시계를 숨기지 않는다).
 ///
-/// 반환은 `GcReport` 1:1 이다. 수거되지 않은 것은 **왜** 남았는지가 갈라져 있다
+/// 반환은 `GcReport` + 검증된 `pinned`·`pin_binding_sha256`다. 수거되지 않은 이유는
 /// (`retained_in_grace`·`retained_pinned`·`skipped_uncommitted`·`skipped_corrupt`) — 읽을 수
 /// 없는 manifest 는 나이를 알 수 없으니 지우지 않고 드러내고, `CURRENT` 앞선 것은 recover 의
 /// 소관이라 gc 가 손대지 않는다.
@@ -781,9 +810,11 @@ fn lake_recover(
     grace_ns,
     quarantine_grace_ns,
     now_ns,
-    pinned,
+    evidence_json,
+    binding_sha256,
+    exported_json=None,
 ))]
-// 인자 8개 = Python 쪽 키워드 인자 계약이다(`lake_commit_bars` 와 같은 이유). 구조체로 묶으면
+// Python 쪽 키워드 인자 계약이다(`lake_commit_bars` 와 같은 이유). 구조체로 묶으면
 // Python 호출자가 dict 를 만들어야 하고, 그 dict 가 다시 검증 대상이 된다.
 #[allow(clippy::too_many_arguments)]
 fn lake_gc(
@@ -794,22 +825,44 @@ fn lake_gc(
     grace_ns: i64,
     quarantine_grace_ns: i64,
     now_ns: i64,
-    pinned: Vec<u64>,
+    evidence_json: &str,
+    binding_sha256: &str,
+    exported_json: Option<&str>,
 ) -> PyResult<Py<PyDict>> {
+    let evidence: stock_runtime::lake_pins::LakePinEvidence =
+        serde_json::from_str(evidence_json).map_err(arg_err)?;
+    let pins = evidence.produce().map_err(arg_err)?;
+    let canonical_root = canonical_pin_root(root)?;
+    pins.verify_binding_for_root(&canonical_root, binding_sha256)
+        .map_err(arg_err)?;
+    if let Some(exported) = exported_json {
+        pins.verify_export(exported, pins.binding_sha256())
+            .map_err(arg_err)?;
+    }
+    let Some(pinned) = pins.pinned(dataset, partition) else {
+        let skipped = PyDict::new(py);
+        skipped.set_item("skipped", "no_pin_entry")?;
+        return Ok(skipped.unbind());
+    };
     let request = GcRequest {
-        root: Path::new(root),
+        root: Path::new(&canonical_root),
         dataset,
         partition,
         grace_ns,
         min_grace_ns: DEFAULT_MIN_GRACE_NS,
         quarantine_grace_ns,
         now_ns,
-        pinned: &pinned,
+        pinned,
     };
     let report = py
         .detach(|| stock_lake::gc(&request))
         .map_err(lake_arg_err)?;
-    gc_dict(py, &report)
+    let result = gc_dict(py, &report)?;
+    result.bind(py).set_item("pinned", pinned)?;
+    result
+        .bind(py)
+        .set_item("pin_binding_sha256", binding_sha256)?;
+    Ok(result)
 }
 
 /// provider 심볼 목록을 커밋된 symbol master 로 판정한다 (S8 E-5b).
@@ -1392,6 +1445,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_current_generation, m)?)?;
     m.add_function(wrap_pyfunction!(lake_recover, m)?)?;
     m.add_function(wrap_pyfunction!(lake_gc, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_pins, m)?)?;
     m.add_function(wrap_pyfunction!(symbol_resolve, m)?)?;
     Ok(())
 }

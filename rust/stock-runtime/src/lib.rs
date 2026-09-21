@@ -20,6 +20,7 @@
 //! - [`tape`]     — Golden Decision Tape: causal step chain, chained hash, five-axis compare
 //! - [`replay`]   — replay modes, the §11 replay hash, `ReproCapsule`, determinism verdict
 //! - [`trial`]    — `TrialSpec`/registry, purge/embargo, target-before-stop labelling
+//! - [`lake_pins`] — deterministic, evidence-bound GC pins from trial/repro references
 //! - [`holdout`]  — the `FINAL_UNTOUCHED` open ledger and what still counts as untouched
 //! - [`availability`] — §3 row availability: what was knowable by the training cutoff
 //! - [`lifecycle`] — service states, evidence-backed readiness, §10 graceful shutdown
@@ -54,6 +55,7 @@ pub mod availability;
 pub mod error;
 pub mod event;
 pub mod holdout;
+pub mod lake_pins;
 pub use stock_ipc as ipc;
 pub mod lifecycle;
 pub mod no_trade;

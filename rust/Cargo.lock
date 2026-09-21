@@ -2381,6 +2381,7 @@ dependencies = [
  "stock-data",
  "stock-domain",
  "stock-lake",
+ "stock-runtime",
  "stock-strategy",
  "stock-symbol",
 ]

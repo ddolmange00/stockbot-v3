@@ -32,15 +32,24 @@ manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 
 KRX_OPENAPI_KEY=<키> .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_bars \
   --provider krx --market KR --date 2026-09-19 --lake-root data/lake/canonical [--dry-run] \
   [--symbols 005930,000660] [--api-key-env KRX_OPENAPI_KEY] [--allow-empty]   [--symbol-master data/lake/canonical] [--symbol-provider kis] \
-  [--pin-registry data/lake/pins.json] [--gc-grace-hours 24] [--no-gc]
+  [--pin-evidence <current-evidence.json> --pin-binding-sha256 <trusted-current-digest>] \
+  [--pin-registry <producer-export.json>] [--gc-grace-hours 24] [--no-gc]
 ```
 
 ### pin 레지스트리 (`lake_pins.v1`)
 
-**`--pin-registry` 없이는 gc 가 돌지 않는다.** replay·trial 은 옛 generation 을 이름으로 붙잡고
-있고(`TrialSpec.data_generations` · `ReproCapsule.dataset_generation_ids`), 그 목록을 읽지 않은
-gc 는 재생 중인 세대를 지울 수 있다. 정본 생산자(TrialRegistry·ReproCapsule)는 **8c 소유이고 아직
-배선되지 않았다** — 그때까지는 **운영자가 이 파일을 명시적으로 작성**한다.
+GC는 `--pin-evidence`와 **권위 소유자가 별도로 전달한 현재 `--pin-binding-sha256`**가
+모두 있어야 실행된다. Rust `stock_runtime::lake_pins`가 `TrialRegistry` 전체와
+`ReproCapsule`을 검증해 생산하며, `stockcore.lake_pins(root, evidence_json)`은 같은 생산자의
+JSON과 canonical root에 결합된 digest를 전달한다. `--pin-registry`는 그 출력의 선택적 검증용
+파일이다. 운영자가 쓴 pin 목록이나 파일 자체의 해시로는 GC를 허용하지 않는다.
+
+권위 소유자는 snapshot 생성부터 GC 종료까지 trial 등록을 배제하고, 전체·최신 snapshot의
+binding을 신뢰 경로로 전달해야 한다. digest는 서명이나 최신성 서비스가 아니다. 현재 ingest
+CLI에는 권위 저장소를 자동 조회하는 배선이 없으므로 이 계약을 충족하지 못하면 GC를 끈다.
+Python은 파일 전달·보고만 하며 pin 판정과 검증은 Rust 한 곳에서 한다.
+
+출력 형식은 기존 `lake_pins.v1` 그대로다:
 
 ```json
 {
@@ -55,10 +64,16 @@ gc 는 재생 중인 세대를 지울 수 있다. 정본 생산자(TrialRegistry
 
 | 상태 | manifest `gc` | 결과 |
 |---|---|---|
-| `--pin-registry` 미지정 | `{"skipped": "no_pin_registry"}` | 아무것도 지우지 않는다 |
+| evidence·export 모두 미지정 | `{"skipped": "no_pin_registry"}` | 보존 |
+| evidence 또는 별도 trusted binding 누락 | `{"skipped": "no_pin_authority"}` | 수동 빈 pin 목록도 보존 |
 | 해당 dataset+partition 항목 없음 | `{"skipped": "no_pin_entry"}` | pin 상태 불명 = 보존 |
-| 파싱 실패·`schema_version` 불일치·중복 항목·미지 키·세대가 음이 아닌 정수 아님 | `{"skipped": "registry_invalid", "error": …}` | 레지스트리를 못 믿으면 보존 |
-| 항목 있음 | `GcReport` + `pinned` | `pinned_generations` 를 `GcRequest.pinned` 로 넘기고 gc 실행. **빈 목록 = "pin 없음" 명시 선언** |
+| stale·foreign root·변조·미지 schema/field·상충 증거 | `{"skipped": "registry_invalid", "error": …}` | 보존 |
+| 현재 binding 검증 성공 | `GcReport` + `pinned` + `pin_binding_sha256` | Rust가 생산한 pin으로 GC |
+
+`lake_generation.v1` 주소는 실제 읽은 dataset·partition·generation을 trial/capsule 양쪽에
+기록해야 한다. opaque legacy ID를 역추정하지 않는다. 생산자는 partition과 세대를 정렬하고
+동일 증거를 중복 제거한다. 알 수 없는 partition을 빈 pin 목록으로 내보내지 않으며, restore
+location/checksum만으로 pin을 해제하지 않는다.
 
 `python/` 이 `sys.path` 에 있어야 한다(`PYTHONPATH=python` 또는 테스트처럼 경로 주입).
 
@@ -93,7 +108,7 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 | 이미 커밋된 봉과 값 충돌 | `BarConflictError` → 종료코드 3 | 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지 않는다. 이 검사가 조용한 덮어쓰기를 막는 유일한 지점이고, 정정은 `revision` 을 올린 새 행이다 |
 | `expected_prev` | 새 파티션 0 · 새 행 없음(재실행) `CURRENT - 1` · 새 행 있음(누적) `CURRENT` | 재실행은 lake 의 멱등 경로로 들어가 같은 generation 을 돌려받고, 누적은 CAS 로 다음 세대를 발행한다. `rust/stock-migrate/src/bars.rs` 이관기와 같은 규칙 |
 | 커밋 뒤 gc | 커밋이 durable 해지면 같은 파티션에 `stockcore.lake_gc`(기본 유예 24h · `--gc-grace-hours` · `--no-gc`). dry-run 은 돌지 않는다 | 세대는 스냅샷이라 커밋마다 직전 세대가 도달 불가가 되고, gc 가 없으면 그대로 남는다 — 월 파티션 실측 16.9× 잔류(`docs/research/2026-09-21-lake-partition-bench/` §결론 4) |
-| pin 게이트 | `--pin-registry`(`lake_pins.v1`) 가 그 dataset+partition 을 이름하지 않으면 gc 를 돌리지 않는다(위 표) | replay·trial 이 이름한 세대를 모르는 채로 지우면 재생이 깨진다. 모르면 보존이 fail-safe 다 |
+| pin 게이트 | 현재 root-bound 권위 검증과 dataset+partition 매핑이 모두 있어야 gc를 실행한다(위 표) | replay·trial 이 이름한 세대를 모르는 채로 지우면 재생이 깨진다. 모르면 보존이 fail-safe 다 |
 | gc 실패 | 종료코드를 바꾸지 않는다(0 유지). manifest `gc` = `{"error": …}` + stderr | 커밋은 이미 durable 하다. 청소 실패로 실패를 보고하면 스케줄러가 멀쩡히 들어간 하루치를 다시 넣으려 한다. 그렇다고 삼키지도 않는다 |
 | `_quarantine/*` | 수집 job 은 지우지 않는다(`QUARANTINE_RETAIN_NS`) | 격리물은 "이 파일을 믿을 수 없다"는 사건 증거다. 운영 grace 기본값은 아직 미결정(`plan/S8.md` §E 잔여)이라 결정 전까지 증거를 지우는 주체가 되지 않는다 |
 

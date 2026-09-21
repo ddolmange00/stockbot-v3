@@ -107,3 +107,21 @@ inputs before publishing. A JSON PASS by itself is never acceptance authority.
 
 Validation: `cargo test -p stock-host --bin verify_platform_100 --test platform_100`
 and `cargo test -p stock-runtime --test golden_release --test golden_supply_chain`.
+## Trial/repro lake pins
+
+`stock-runtime/src/lake_pins.rs` owns the deterministic `lake_pins.v1` producer.
+`LakeGenerationRef` records the complete lake address in the existing trial/capsule
+IDs before trial hashing; unmapped historical IDs refuse production. `LakePinEvidence`
+transports the whole `TrialRegistry` and its capsules. Identical duplicates collapse;
+conflicting trial IDs or capsules for one trial/replay mode fail closed. Capsule
+reference and restore ordering does not change the binding. Trial hashing is unchanged.
+
+`LakePins` cannot be deserialized from a pin list. Its existing-schema export and full
+evidence digest are checked by `stock-py::lake_gc`, which requires an independent
+current checkpoint bound to the host's canonical lake root. The authority owner must
+exclude registrations from snapshot capture through GC and supply the checkpoint
+through a trusted channel. A self-hash proves neither completeness nor freshness;
+there is no automatic authoritative registry store hookup in the ingest CLI.
+Unknown partitions, absent authority, foreign/stale/tampered evidence preserve data.
+Restore metadata alone never releases a pin. Tests use synthetic evidence and temporary
+lake roots; no live data or configuration is required.

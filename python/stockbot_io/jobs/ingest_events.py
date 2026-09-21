@@ -6,7 +6,7 @@ Dry-run manifests are emitted to stdout; commit manifests use the sibling jobs d
 
 A generation is a snapshot, not a delta, so a commit supersedes the previous generation of that
 partition. gc after a durable commit is what keeps those from piling up (24h grace by default,
-``--gc-grace-hours``, ``--no-gc``). gc only runs with an explicit ``--pin-registry``: a replay
+``--gc-grace-hours``, ``--no-gc``). gc requires current ``--pin-evidence`` and an independently trusted ``--pin-binding-sha256``: a replay
 names old generations, and gc that has not read that list can delete one out from under it. The
 report, or the reason it was skipped, goes in the manifest ``gc`` field; neither a skip nor a gc
 failure flips the exit code. Dry-run runs no gc.
@@ -223,6 +223,8 @@ def main(
                     grace_ns=gc_grace_ns_of(args.gc_grace_hours),
                     now_ns=now_ns(),
                     pin_registry=Path(args.pin_registry) if args.pin_registry else None,
+                    pin_evidence=Path(args.pin_evidence) if args.pin_evidence else None,
+                    pin_binding_sha256=args.pin_binding_sha256,
                 )
                 if added and not args.no_gc
                 else None

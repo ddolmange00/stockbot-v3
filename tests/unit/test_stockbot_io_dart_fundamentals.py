@@ -293,6 +293,24 @@ def pin_entry(*generations: int, partition: str, dataset: str = "fundamentals") 
     return {"dataset": dataset, "partition": partition, "pinned_generations": list(generations)}
 
 
+def trusted_pin_args(tmp_path: Path, partition: str, generation: int = 1) -> list[str]:
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "rust/stock-runtime/tests/fixtures/lake_pin_evidence.json"
+    )
+    evidence = json.loads(fixture.read_text(encoding="utf-8"))
+    ref = json.loads(evidence["trials"][0]["data_generations"][0])
+    ref.update(dataset="fundamentals", partition=partition, generation=generation)
+    evidence["trials"][0]["data_generations"] = [json.dumps(ref, separators=(",", ":"))]
+    encoded = json.dumps(evidence)
+    path = tmp_path / "authority.json"
+    path.write_text(encoded, encoding="utf-8")
+    lake_root = tmp_path / "lake"
+    lake_root.mkdir(exist_ok=True)
+    _, binding = stockcore.lake_pins(str(lake_root), encoded)
+    return ["--pin-evidence", str(path), "--pin-binding-sha256", binding]
+
+
 def latest_manifest(tmp_path: Path) -> dict[str, Any]:
     return json.loads(sorted((tmp_path / "jobs").glob("*.json"))[-1].read_text())
 
@@ -312,29 +330,29 @@ def test_gc_without_pin_registry_keeps_every_generation(body, tmp_path):
     assert gen_dirs(tmp_path, partition) == ["gen-1", "gen-2"]
 
 
-def test_gc_collects_unpinned_generations_once_a_registry_is_present(body, tmp_path):
+def test_gc_uses_trusted_evidence_to_collect_unreferenced_generation(body, tmp_path):
     """레지스트리가 생기고 grace 가 지나면 pin 안 된 이전 세대가 수거된다."""
     partition = partition_of(tmp_path)
     with client_for(body) as client:
         assert main(argv(tmp_path), client=client, now_ns=lambda: NOW) == 0
     with client_for(bumped(body, "123,456,790")) as client:
         assert main(argv(tmp_path), client=client, now_ns=lambda: NOW + 1) == 0
-    registry = pin_registry(tmp_path, pin_entry(partition=partition))
+    authority = trusted_pin_args(tmp_path, partition, 2)
     with client_for(bumped(body, "123,456,791")) as client:
         assert (
             main(
-                [*argv(tmp_path), "--pin-registry", str(registry)],
+                [*argv(tmp_path), *authority],
                 client=client,
                 now_ns=lambda: NOW + 2,
             )
             == 0
         )
     gc = latest_manifest(tmp_path)["gc"]
-    assert gc["collected"] == [1, 2]
+    assert gc["collected"] == [1]
     assert gc["current"] == 3
-    assert gc["pinned"] == []
-    assert gc["retained_pinned"] == []
-    assert gen_dirs(tmp_path, partition) == ["gen-3"]
+    assert gc["pinned"] == [2]
+    assert gc["retained_pinned"] == [2]
+    assert gen_dirs(tmp_path, partition) == ["gen-2", "gen-3"]
 
 
 def test_gc_preserves_a_pinned_generation_while_collecting_the_rest(body, tmp_path):
@@ -344,11 +362,11 @@ def test_gc_preserves_a_pinned_generation_while_collecting_the_rest(body, tmp_pa
         assert main(argv(tmp_path), client=client, now_ns=lambda: NOW) == 0
     with client_for(bumped(body, "123,456,790")) as client:
         assert main(argv(tmp_path), client=client, now_ns=lambda: NOW + 1) == 0
-    registry = pin_registry(tmp_path, pin_entry(1, partition=partition))
+    authority = trusted_pin_args(tmp_path, partition, 1)
     with client_for(bumped(body, "123,456,791")) as client:
         assert (
             main(
-                [*argv(tmp_path), "--pin-registry", str(registry)],
+                [*argv(tmp_path), *authority],
                 client=client,
                 now_ns=lambda: NOW + 2,
             )
@@ -400,12 +418,13 @@ def test_dry_run_never_calls_gc_even_with_a_pin_registry(body, tmp_path):
 
 def test_registry_parse_failure_skips_gc_without_failing_the_commit(body, tmp_path, capsys):
     """레지스트리를 못 믿으면 gc 만 건너뛰고 이미 durable 한 커밋은 그대로 유지된다."""
+    authority = trusted_pin_args(tmp_path, partition_of(tmp_path))
     bad = tmp_path / "bad_pins.json"
     bad.write_text("{not valid json", encoding="utf-8")
     with client_for(body) as client:
         assert (
             main(
-                [*argv(tmp_path), "--pin-registry", str(bad)],
+                [*argv(tmp_path), "--pin-registry", str(bad), *authority],
                 client=client,
                 now_ns=lambda: NOW,
             )
@@ -416,6 +435,8 @@ def test_registry_parse_failure_skips_gc_without_failing_the_commit(body, tmp_pa
     assert gc["error"]
     assert "registry_invalid" in capsys.readouterr().err
     assert (
-        stockcore.lake_current_generation(str(tmp_path / "lake"), "fundamentals", partition_of(tmp_path))
+        stockcore.lake_current_generation(
+            str(tmp_path / "lake"), "fundamentals", partition_of(tmp_path)
+        )
         == 1
     )

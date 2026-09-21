@@ -1,0 +1,398 @@
+//! Evidence-derived `lake_pins.v1` (S8 E/G). Pure: no filesystem or providers.
+//!
+//! Historical generation ids are opaque; guessing a partition from `gen-bars-7`
+//! is unsafe. New lake reads record [`LakeGenerationRef::generation_id`] in BOTH
+//! the trial and capsule. This binds the full address into the existing trial
+//! hash without changing historical trial identities. Unmapped legacy ids fail.
+//!
+//! The caller supplies a complete, current registry for ONE lake root and its
+//! capsules, under the same exclusion as trial registration/GC. A digest binds
+//! the snapshot; it is not a signature or proof of freshness/completeness.
+//! Restore locations alone do not prove a restore drill, so even archived refs
+//! remain pinned. This producer never emits an explicit empty partition entry.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{ReproCapsule, TrialRegistry, TrialSpec, TrialSpecHash};
+
+/// Existing consumer schema. No evidence fields may be added to this document.
+pub const LAKE_PINS_SCHEMA: &str = "lake_pins.v1";
+/// Typed generation id encoding carried by the existing trial/capsule fields.
+pub const LAKE_GENERATION_SCHEMA: &str = "lake_generation.v1";
+/// Transport of authoritative trial rows and capsules, not a pin mapping table.
+pub const LAKE_PIN_EVIDENCE_SCHEMA: &str = "lake_pin_evidence.v1";
+
+/// Refusal to produce or trust pins; callers must skip GC on every error.
+#[derive(Debug, thiserror::Error)]
+pub enum LakePinsError {
+    /// Malformed or unknown wire fields/types.
+    #[error("invalid lake pin JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    /// Incomplete or conflicting authoritative evidence.
+    #[error("invalid lake pin evidence: {0}")]
+    Evidence(String),
+}
+
+fn refuse(reason: impl Into<String>) -> LakePinsError {
+    LakePinsError::Evidence(reason.into())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenerationWire {
+    schema_version: String,
+    dataset: String,
+    partition: String,
+    generation: NonZeroU64,
+}
+
+/// A complete partition-scoped lake address, recorded as evidence before hashing
+/// a trial. Private fields prevent a mapping from changing after validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LakeGenerationRef(GenerationWire);
+
+impl LakeGenerationRef {
+    /// Makes a reference to an actual read. The caller must supply its address;
+    /// no dataset, partition or generation is inferred.
+    ///
+    /// # Errors
+    /// Rejects generation zero, missing mappings and nonportable path segments.
+    pub fn new(dataset: &str, partition: &str, generation: u64) -> Result<Self, LakePinsError> {
+        // A deliberately narrow, portable address grammar. No glob, traversal,
+        // separator aliases, drive names, reserved lake paths or whitespace.
+        fn segment(value: &str) -> bool {
+            let stem = value
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            !value.is_empty()
+                && value != "."
+                && value != ".."
+                && !value.ends_with('.')
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_=-.".contains(&b))
+                && ![
+                    "CURRENT",
+                    "_lock",
+                    "_lock.tmp",
+                    "_manifests",
+                    "_tmp",
+                    "_quarantine",
+                ]
+                .iter()
+                .any(|name| value.eq_ignore_ascii_case(name))
+                && !value.to_ascii_lowercase().starts_with("gen-")
+                && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                && !((stem.starts_with("COM") || stem.starts_with("LPT"))
+                    && stem.len() == 4
+                    && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+        }
+        if !segment(dataset)
+            || !partition.split('/').all(segment)
+            || partition.split('/').next() == Some(dataset)
+        {
+            return Err(refuse("missing or unsafe dataset/partition mapping"));
+        }
+        Ok(Self(GenerationWire {
+            schema_version: LAKE_GENERATION_SCHEMA.into(),
+            dataset: dataset.into(),
+            partition: partition.into(),
+            generation: NonZeroU64::new(generation)
+                .ok_or_else(|| refuse("generation must be positive"))?,
+        }))
+    }
+
+    /// Strictly reads a recorded generation id. Opaque legacy ids are rejected.
+    ///
+    /// # Errors
+    /// Rejects unknown fields/schema, malformed numbers and noncanonical ids.
+    pub fn parse(id: &str) -> Result<Self, LakePinsError> {
+        let wire: GenerationWire = serde_json::from_str(id)?;
+        if wire.schema_version != LAKE_GENERATION_SCHEMA {
+            return Err(refuse("unknown lake generation schema"));
+        }
+        let reference = Self::new(&wire.dataset, &wire.partition, wire.generation.get())?;
+        if reference.generation_id()? != id {
+            return Err(refuse("generation id must use canonical serialization"));
+        }
+        Ok(reference)
+    }
+
+    /// Canonical id to put into `TrialSpecDraft.data_generations` and
+    /// `ReproCapsuleDraft.dataset_generation_ids` before registering the trial.
+    ///
+    /// # Errors
+    /// Propagates serialization errors.
+    pub fn generation_id(&self) -> Result<String, LakePinsError> {
+        Ok(serde_json::to_string(&self.0)?)
+    }
+}
+
+/// Serialization/copy boundary for a complete authoritative snapshot. All
+/// semantic validation is in [`produce_lake_pins`], also used by native callers.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LakePinEvidence {
+    schema_version: String,
+    trials: Vec<TrialSpec>,
+    capsules: Vec<ReproCapsule>,
+}
+
+impl LakePinEvidence {
+    /// Copies the entire registry, never a selected subset of its rows.
+    pub fn new(registry: &TrialRegistry, capsules: Vec<ReproCapsule>) -> Self {
+        Self {
+            schema_version: LAKE_PIN_EVIDENCE_SCHEMA.into(),
+            trials: registry.iter().map(|(_, spec)| spec.clone()).collect(),
+            capsules,
+        }
+    }
+
+    /// Reconstitutes the registry and calls the canonical typed producer.
+    ///
+    /// # Errors
+    /// Rejects unknown schemas or invalid/conflicting/missing evidence.
+    pub fn produce(&self) -> Result<LakePins, LakePinsError> {
+        if self.schema_version != LAKE_PIN_EVIDENCE_SCHEMA {
+            return Err(refuse("unknown lake pin evidence schema"));
+        }
+        let mut registry = TrialRegistry::new();
+        for trial in &self.trials {
+            registry.register(trial.clone());
+        }
+        produce_lake_pins(&registry, &self.capsules)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinEntry {
+    dataset: String,
+    partition: String,
+    pinned_generations: Vec<u64>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinRegistry {
+    schema_version: String,
+    entries: Vec<PinEntry>,
+}
+
+/// A producer result bound to the complete trial/repro evidence snapshot.
+/// Cannot be deserialized or constructed from an operator-authored pin list.
+#[derive(Debug)]
+pub struct LakePins {
+    registry: PinRegistry,
+    binding_sha256: String,
+}
+
+impl LakePins {
+    /// Existing `lake_pins.v1` bytes: fixed field order, sorted partitions and
+    /// numerically sorted, deduplicated generations. No trailing newline.
+    ///
+    /// # Errors
+    /// Propagates serialization errors.
+    pub fn canonical_json(&self) -> Result<String, LakePinsError> {
+        Ok(serde_json::to_string(&self.registry)?)
+    }
+
+    /// SHA-256 of the domain-separated output AND full authoritative evidence.
+    /// Retain this alongside exported bytes; a file's own hash is not authority.
+    pub fn binding_sha256(&self) -> &str {
+        &self.binding_sha256
+    }
+
+    /// Binds the snapshot to the host's canonical lake root. The authority
+    /// owner must deliver this checkpoint independently of untrusted exports,
+    /// while excluding trial registration through GC. A self-supplied digest
+    /// cannot establish freshness or completeness.
+    ///
+    /// # Errors
+    /// Refuses a missing root identity.
+    pub fn binding_for_root(&self, canonical_root: &str) -> Result<String, LakePinsError> {
+        if canonical_root.trim().is_empty() {
+            return Err(refuse("missing lake root identity"));
+        }
+        let bytes = serde_json::to_vec(&(
+            "lake_pins_root_binding.v1",
+            canonical_root,
+            &self.binding_sha256,
+        ))?;
+        Ok(hex::encode(Sha256::digest(bytes)))
+    }
+
+    /// Checks a separately trusted, current authority checkpoint before GC.
+    ///
+    /// # Errors
+    /// Refuses foreign roots, stale snapshots and tampering, including changes
+    /// that leave the resulting generation list unchanged.
+    pub fn verify_binding_for_root(
+        &self,
+        canonical_root: &str,
+        expected_binding: &str,
+    ) -> Result<(), LakePinsError> {
+        if self.binding_for_root(canonical_root)? != expected_binding {
+            return Err(refuse(
+                "stale, foreign or tampered lake pin evidence binding",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Compares an export with pins freshly produced from current authority.
+    ///
+    /// # Errors
+    /// Rejects unknown fields/schema, tampering, noncanonical output, or stale
+    /// evidence even when the old and new snapshots happen to pin the same data.
+    pub fn verify_export(&self, json: &str, binding_sha256: &str) -> Result<(), LakePinsError> {
+        let wire: PinRegistry = serde_json::from_str(json)?;
+        if wire != self.registry
+            || json != self.canonical_json()?
+            || binding_sha256 != self.binding_sha256
+        {
+            return Err(refuse(
+                "pin export does not match current trial/repro evidence",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Pins for exactly one partition. `None` means unknown; never treat it as
+    /// an empty pin list or permission to GC another partition.
+    pub fn pinned(&self, dataset: &str, partition: &str) -> Option<&[u64]> {
+        self.registry
+            .entries
+            .iter()
+            .find(|entry| entry.dataset == dataset && entry.partition == partition)
+            .map(|entry| entry.pinned_generations.as_slice())
+    }
+}
+
+/// The sole pin semantics: all registered trial references, checked against
+/// every supplied capsule. Registration order and duplicate identical refs or
+/// capsules do not affect the output. Distinct generations of one partition
+/// are all retained; the same number in different partitions is independent.
+///
+/// # Errors
+/// Fails closed on empty authority, unmapped refs, foreign/stale capsules,
+/// mismatched reference sets or shared replay axes. No partial output escapes.
+pub fn produce_lake_pins(
+    registry: &TrialRegistry,
+    capsules: &[ReproCapsule],
+) -> Result<LakePins, LakePinsError> {
+    if registry.rows() == 0 {
+        return Err(refuse(
+            "empty trial registry is not evidence of unpinned partitions",
+        ));
+    }
+    let mut pins: BTreeMap<(String, String), BTreeSet<u64>> = BTreeMap::new();
+    let mut portable_paths = BTreeMap::new();
+    let mut trial_evidence = Vec::new();
+    let mut trial_ids = BTreeMap::new();
+    for (hash, trial) in registry.iter() {
+        if trial_ids.insert(trial.trial_id().as_str(), hash).is_some() {
+            return Err(refuse("conflicting specifications for one trial id"));
+        }
+        for id in trial.data_generations() {
+            let reference = LakeGenerationRef::parse(id.as_str())?.0;
+            let path = (reference.dataset.clone(), reference.partition.clone());
+            let folded = (
+                reference.dataset.to_ascii_lowercase(),
+                reference.partition.to_ascii_lowercase(),
+            );
+            if portable_paths
+                .insert(folded, path.clone())
+                .is_some_and(|seen| seen != path)
+            {
+                return Err(refuse("conflicting case aliases for one lake partition"));
+            }
+            pins.entry((reference.dataset, reference.partition))
+                .or_default()
+                .insert(reference.generation.get());
+        }
+        trial_evidence.push((hash.as_str(), trial));
+    }
+    let mut capsule_evidence = BTreeMap::new();
+    for capsule in capsules {
+        let hash = TrialSpecHash::parse(capsule.trial_spec_hash())
+            .map_err(|err| refuse(err.to_string()))?;
+        let trial = registry
+            .get(&hash)
+            .ok_or_else(|| refuse("foreign or stale capsule trial hash"))?;
+        let trial_refs: BTreeSet<_> = trial
+            .data_generations()
+            .iter()
+            .map(|id| id.as_str())
+            .collect();
+        let capsule_refs: BTreeSet<_> = capsule
+            .dataset_generation_ids()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        if trial_refs != capsule_refs {
+            return Err(refuse(
+                "capsule dataset/partition/generation references conflict with trial",
+            ));
+        }
+        if trial.universe_snapshot().as_str() != capsule.universe_snapshot_id()
+            || trial.calendar_revision().as_str() != capsule.calendar_revision()
+            || trial.corporate_action_revision().as_str() != capsule.corporate_action_revision()
+            || trial.cost_model_version().as_str() != capsule.cost_model_version()
+            || trial
+                .random_seed()
+                .is_some_and(|seed| seed != capsule.seed())
+            || trial
+                .rng_algorithm_version()
+                .is_some_and(|rng| rng.as_str() != capsule.rng_algorithm_version())
+            || trial
+                .stream_partition_version()
+                .is_some_and(|stream| stream.as_str() != capsule.stream_partition_version())
+        {
+            return Err(refuse("capsule shared replay axes conflict with trial"));
+        }
+        // The entire capsule (including restore evidence, release, config and
+        // both tape hashes) participates, even axes not present in TrialSpec.
+        // Reference/restore order is not capsule identity. Keep every other
+        // axis, including future serialized fields, in the binding.
+        let mut normalized = serde_json::to_value(capsule)?;
+        normalized["dataset_generation_ids"] = serde_json::to_value(capsule_refs)?;
+        let mut restores: Vec<_> = capsule.dataset_restores().iter().collect();
+        restores.sort_by_key(|restore| restore.generation_id());
+        normalized["dataset_restores"] = serde_json::to_value(restores)?;
+        let encoded = serde_json::to_string(&normalized)?;
+        let key = (capsule.trial_spec_hash(), capsule.replay_mode());
+        if let Some(previous) = capsule_evidence.insert(key, encoded.clone())
+            && previous != encoded
+        {
+            return Err(refuse("conflicting capsules for one trial and replay mode"));
+        }
+    }
+    let document = PinRegistry {
+        schema_version: LAKE_PINS_SCHEMA.into(),
+        entries: pins
+            .into_iter()
+            .map(|((dataset, partition), generations)| PinEntry {
+                dataset,
+                partition,
+                pinned_generations: generations.into_iter().collect(),
+            })
+            .collect(),
+    };
+    let binding = serde_json::to_vec(&(
+        "lake_pins_binding.v1",
+        &document,
+        trial_evidence,
+        capsule_evidence.into_values().collect::<Vec<_>>(),
+    ))?;
+    Ok(LakePins {
+        registry: document,
+        binding_sha256: hex::encode(Sha256::digest(binding)),
+    })
+}

@@ -1,0 +1,32 @@
+{
+  "schema_version": "lake_pin_evidence.v1",
+  "trials": [{
+    "trial_id": "trial-pins-1",
+    "hypothesis_id": "hyp-pins",
+    "parent_strategy_version": null,
+    "strategy_package": {
+      "strategy_package_id": "pkg-pins",
+      "package_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "package_version": "1.0.0"
+    },
+    "universe_snapshot": "univ-1",
+    "data_generations": ["{\"schema_version\":\"lake_generation.v1\",\"dataset\":\"bars\",\"partition\":\"market=KR/tf=D1/period=2026-09\",\"generation\":1}"],
+    "calendar_revision": "cal-1",
+    "corporate_action_revision": "ca-1",
+    "feature_revision": "feature-1",
+    "label_generator_version": "label-pins.v1",
+    "label_price_basis": "ADJUSTED",
+    "pm_policy_version": "pm-1",
+    "capital_policy_version": "capital-1",
+    "execution_model_version": "execution-1",
+    "cost_model_version": "cost-1",
+    "random_seed": 42,
+    "rng_algorithm_version": "chacha20.v1",
+    "stream_partition_version": "stream.v1",
+    "data_window": {"start_ns": 1, "end_ns": 2},
+    "holdout_id": null,
+    "preregistered_change_axis": "pin-test",
+    "variants_tested": 1
+  }],
+  "capsules": []
+}

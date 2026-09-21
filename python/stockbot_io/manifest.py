@@ -36,11 +36,6 @@ DEFAULT_GC_GRACE_NS = 24 * 60 * 60 * 1_000_000_000
 #: pin 레지스트리 파일의 스키마 이름. 다르면 읽지 않는다.
 PIN_REGISTRY_SCHEMA = "lake_pins.v1"
 
-#: 레지스트리 항목 하나의 키 집합. 미지 키는 거부한다 — `pinned_generation` 처럼 오타 난 키를
-#: 무시하면 "pin 이 없다"로 읽히고, 그 순간 재생이 가리키는 세대가 수거 대상이 된다.
-_PIN_ENTRY_KEYS = frozenset({"dataset", "partition", "pinned_generations"})
-_PIN_REGISTRY_KEYS = frozenset({"schema_version", "entries"})
-
 #: `_quarantine/*` 은 수집 job 이 지우지 않는다.
 #:
 #: 격리물은 "이 파일을 믿을 수 없다"는 **사건 증거**이고 운영 grace 기본값은 아직 결정되지
@@ -100,14 +95,23 @@ class JobManifest:
 
 
 def add_gc_arguments(parser: argparse.ArgumentParser) -> None:
-    """세 job 이 같은 gc CLI 계약을 갖게 한다 — `--pin-registry` · `--gc-grace-hours` · `--no-gc`."""
+    """세 job의 GC 증거·binding·export·유예 인자 계약을 공유한다."""
     parser.add_argument(
         "--pin-registry",
         default=None,
         help=(
-            f"pin 레지스트리 JSON 경로({PIN_REGISTRY_SCHEMA}). 없으면 gc 를 돌리지 않는다 — "
-            "재생이 가리키는 세대를 모르는 채로 지우지 않기 위해서다"
+            f"검증할 Rust 생산자 출력({PIN_REGISTRY_SCHEMA}). evidence와 현재 binding이 별도로 필요하다"
         ),
+    )
+    parser.add_argument(
+        "--pin-evidence",
+        default=None,
+        help="현재 전체 TrialRegistry/ReproCapsule 증거(lake_pin_evidence.v1). Rust가 GC 직전에 pin을 계산한다",
+    )
+    parser.add_argument(
+        "--pin-binding-sha256",
+        default=None,
+        help="권위 소유자가 별도로 전달한 현재 root-bound digest. 파일 자체의 해시는 권위가 아니다",
     )
     parser.add_argument(
         "--gc-grace-hours",
@@ -133,72 +137,6 @@ def gc_grace_ns_of(hours: float | None) -> int:
     return round(hours * 3_600 * 1_000_000_000)
 
 
-class PinRegistryError(Exception):
-    """pin 레지스트리를 **믿을 수 없다**. 이 예외가 나면 gc 는 돌지 않는다."""
-
-
-def load_pin_registry(path: Path) -> dict[tuple[str, str], list[int]]:
-    """pin 레지스트리 JSON → `(dataset, partition) → pinned_generations`.
-
-    형식::
-
-        {"schema_version": "lake_pins.v1",
-         "entries": [{"dataset": "bars",
-                      "partition": "market=KR/tf=D1/period=2026-09",
-                      "pinned_generations": [2]}]}
-
-    전부 엄격하다 — 미지 키·중복 항목·타입 불일치·음수 세대는 전부
-    [`PinRegistryError`] 다. 느슨하게 읽으면 오타 하나가 "pin 없음"으로 읽히고, 그 순간
-    `TrialSpec.data_generations`·`ReproCapsule.dataset_generation_ids` 가 이름한 세대가 수거
-    대상이 된다. 레지스트리를 못 믿으면 지우지 않는 쪽이 fail-safe 다.
-    """
-    try:
-        body = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise PinRegistryError(f"{path}: {type(exc).__name__}: {exc}") from exc
-    if not isinstance(body, dict):
-        raise PinRegistryError(f"{path}: 최상위가 object 가 아니다")
-    unknown = sorted(set(body) - _PIN_REGISTRY_KEYS)
-    if unknown:
-        raise PinRegistryError(f"{path}: 미지 키 {unknown}")
-    if body.get("schema_version") != PIN_REGISTRY_SCHEMA:
-        raise PinRegistryError(
-            f"{path}: schema_version 이 {PIN_REGISTRY_SCHEMA} 가 아니다: "
-            f"{body.get('schema_version')!r}"
-        )
-    entries = body.get("entries")
-    if not isinstance(entries, list):
-        raise PinRegistryError(f"{path}: entries 가 리스트가 아니다")
-
-    out: dict[tuple[str, str], list[int]] = {}
-    for index, entry in enumerate(entries):
-        if not isinstance(entry, dict):
-            raise PinRegistryError(f"{path}: entries[{index}] 가 object 가 아니다")
-        missing = sorted(_PIN_ENTRY_KEYS - set(entry))
-        extra = sorted(set(entry) - _PIN_ENTRY_KEYS)
-        if missing or extra:
-            raise PinRegistryError(f"{path}: entries[{index}] 누락 {missing} · 미지 키 {extra}")
-        dataset, partition = entry["dataset"], entry["partition"]
-        if not isinstance(dataset, str) or not isinstance(partition, str):
-            raise PinRegistryError(f"{path}: entries[{index}] dataset·partition 은 문자열이다")
-        generations = entry["pinned_generations"]
-        if not isinstance(generations, list):
-            raise PinRegistryError(f"{path}: entries[{index}] pinned_generations 가 리스트가 아니다")
-        pinned: list[int] = []
-        for position, generation in enumerate(generations):
-            if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
-                raise PinRegistryError(
-                    f"{path}: entries[{index}].pinned_generations[{position}] 가 "
-                    f"음이 아닌 정수가 아니다: {generation!r}"
-                )
-            pinned.append(generation)
-        key = (dataset, partition)
-        if key in out:
-            raise PinRegistryError(f"{path}: entries 에 {dataset} {partition} 항목이 둘 이상이다")
-        out[key] = pinned
-    return out
-
-
 def run_partition_gc(
     lake_root: Path,
     dataset: str,
@@ -208,50 +146,39 @@ def run_partition_gc(
     grace_ns: int,
     now_ns: int,
     pin_registry: Path | None,
+    pin_evidence: Path | None = None,
+    pin_binding_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """커밋 뒤 그 파티션의 도달 불가 세대를 지우고, manifest `gc` 필드에 넣을 dict 를 돌려준다.
+    """Rust가 현재 권위 binding을 검증한 뒤 GC한 결과를 기록한다.
 
-    기간 파티션은 커밋마다 그 달 전체를 다시 쓰므로(lake 세대 = 델타가 아니라 스냅샷) gc 를
-    돌리지 않으면 같은 달의 세대가 거래일 수만큼 남는다 — 실측 16.9×
-    (`docs/research/2026-09-21-lake-partition-bench/` §결론 4). 수거 조건은 전부
-    `stock_lake::compaction::gc` 가 판정하고 여기서는 부르기만 한다.
-
-    **pin 을 모르면 지우지 않는다.** replay·trial 은 옛 generation 을 이름으로 붙잡고 있고
-    (`TrialSpec.data_generations` · `ReproCapsule.dataset_generation_ids`), 그 목록을 조회하지
-    않은 gc 는 재생 중인 세대를 지울 수 있다. 그래서 세 갈래 전부 **보존**으로 떨어진다:
-
-    * `--pin-registry` 미지정 → `{"skipped": "no_pin_registry"}`
-    * 레지스트리에 이 dataset+partition 항목 없음 = pin 상태 불명 → `{"skipped": "no_pin_entry"}`
-    * 레지스트리를 믿을 수 없음 → `{"skipped": "registry_invalid", "error": …}`
-
-    항목이 있으면 그 목록이 `GcRequest.pinned` 다. **빈 목록은 "pin 이 없음을 확인했다"는 명시
-    선언**이고 위 세 경우와 다르다.
-
-    **실패해도 예외를 올리지 않는다.** 이 함수가 도는 시점에 커밋은 이미 durable 하다. 청소
-    실패로 종료코드를 2·3 으로 바꾸면 스케줄러가 멀쩡히 들어간 하루치를 실패로 보고 다시
-    넣으려 한다. 대신 삼키지도 않는다: 건너뛴 이유와 실패는 반환 dict 에 남고 stderr 로도 나간다.
+    Python은 evidence/export 파일을 전달하고 실패를 보고할 뿐, pin을 해석하지 않는다.
+    권위 소유자는 전체 현재 TrialRegistry/capsule snapshot의 root-bound digest를
+    별도로 전달하고, GC 종료까지 trial 등록을 배제해야 한다. 이 계약이 없으면 GC 금지.
+    증거/binding 없는 수동 pin 목록, 미지 partition, 낡거나 변조된 자료는 보존한다.
+    GC 실패는 이미 durable한 커밋의 종료코드를 바꾸지 않는다.
     """
+
     import stockcore  # 지연 import — 이 모듈의 나머지는 확장 없이도 읽힌다
 
     def skip(reason: str, detail: str, **extra: Any) -> dict[str, Any]:
         print(f"[{label}] lake gc 건너뜀({reason}): {detail}", file=sys.stderr)
         return {"skipped": reason, **extra}
 
-    if pin_registry is None:
+    if pin_registry is None and pin_evidence is None:
         return skip(
             "no_pin_registry",
-            f"--pin-registry 가 없다 — {dataset} {partition} 의 세대를 그대로 둔다",
+            f"pin 증거가 없다 — {dataset} {partition} 의 세대를 그대로 둔다",
+        )
+    if pin_evidence is None or pin_binding_sha256 is None:
+        return skip(
+            "no_pin_authority",
+            "현재 전체 evidence와 권위 소유자가 전달한 binding이 필요하다 — 보존한다",
         )
     try:
-        registry = load_pin_registry(pin_registry)
-    except PinRegistryError as exc:
+        evidence = pin_evidence.read_text(encoding="utf-8")
+        exported = pin_registry.read_text(encoding="utf-8") if pin_registry is not None else None
+    except (OSError, UnicodeError) as exc:
         return skip("registry_invalid", str(exc), error=str(exc))
-    pinned = registry.get((dataset, partition))
-    if pinned is None:
-        return skip(
-            "no_pin_entry",
-            f"{pin_registry} 에 {dataset} {partition} 항목이 없다 — pin 상태 불명이라 보존한다",
-        )
 
     try:
         report = stockcore.lake_gc(
@@ -261,15 +188,19 @@ def run_partition_gc(
             grace_ns=grace_ns,
             quarantine_grace_ns=QUARANTINE_RETAIN_NS,
             now_ns=now_ns,
-            pinned=pinned,
+            evidence_json=evidence,
+            binding_sha256=pin_binding_sha256,
+            exported_json=exported,
         )
-    except (ValueError, RuntimeError, OSError) as exc:
+    except ValueError as exc:
+        return skip("registry_invalid", str(exc), error=str(exc))
+    except (RuntimeError, OSError) as exc:
         message = f"{type(exc).__name__}: {exc}"
         print(f"[{label}] lake gc 실패(커밋은 유지): {message}", file=sys.stderr)
         return {"error": message}
-    # 레지스트리가 무엇을 붙잡으라 했는지까지 남긴다 — `retained_pinned` 는 실제로 살아남은
-    # 것이라 "pin 했는데 이미 CURRENT 였다" 같은 경우에 요청과 결과가 다르다.
-    return {**report, "pinned": pinned}
+    if report.get("skipped") == "no_pin_entry":
+        return skip("no_pin_entry", f"{dataset} {partition} pin 상태 불명 — 보존한다")
+    return report
 
 
 def manifest_path(lake_root: Path, job_id: str) -> Path:
@@ -304,10 +235,8 @@ __all__ = [
     "QUARANTINE_RETAIN_NS",
     "SCHEMA",
     "JobManifest",
-    "PinRegistryError",
     "add_gc_arguments",
     "gc_grace_ns_of",
-    "load_pin_registry",
     "manifest_path",
     "run_partition_gc",
     "write_manifest",

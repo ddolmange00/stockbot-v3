@@ -255,6 +255,29 @@ def generation_dirs(root: Path) -> list[str]:
     )
 
 
+def pin_authority(root: Path, *generations: int) -> dict[str, str]:
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "rust/stock-runtime/tests/fixtures/lake_pin_evidence.json"
+    )
+    evidence = json.loads(fixture.read_text(encoding="utf-8"))
+    evidence["trials"][0]["data_generations"] = [
+        json.dumps(
+            {
+                "schema_version": "lake_generation.v1",
+                "dataset": "bars",
+                "partition": PARTITION,
+                "generation": generation,
+            },
+            separators=(",", ":"),
+        )
+        for generation in generations
+    ]
+    encoded = json.dumps(evidence)
+    _, binding = stockcore.lake_pins(str(root), encoded)
+    return {"evidence_json": encoded, "binding_sha256": binding}
+
+
 def test_gc_collects_superseded_generations_but_not_current_or_pinned(tmp_path) -> None:
     """월 파티션은 커밋마다 그 달 전체를 다시 쓴다 — gc 가 없으면 세대가 그대로 쌓인다
     (실측 16.9×, `docs/research/2026-09-21-lake-partition-bench/` §결론 4)."""
@@ -278,7 +301,7 @@ def test_gc_collects_superseded_generations_but_not_current_or_pinned(tmp_path) 
             grace_ns=0,
             quarantine_grace_ns=0,
             now_ns=0,
-            pinned=[],
+            **pin_authority(tmp_path, 1),
         )
     assert generation_dirs(tmp_path) == ["gen-1", "gen-2", "gen-3"]
 
@@ -291,7 +314,7 @@ def test_gc_collects_superseded_generations_but_not_current_or_pinned(tmp_path) 
         grace_ns=61 * 10**9,
         quarantine_grace_ns=61 * 10**9,
         now_ns=future,
-        pinned=[1],
+        **pin_authority(tmp_path, 1),
     )
     # pin 은 grace 와 무관하다 — 재생이 아직 그 세대를 가리키고 있다는 진술이다.
     assert pinned_run["current"] == 3
@@ -303,7 +326,7 @@ def test_gc_collects_superseded_generations_but_not_current_or_pinned(tmp_path) 
     assert pinned_run["collected_quarantine"] == []
     assert generation_dirs(tmp_path) == ["gen-1", "gen-3"]
 
-    # pin 을 놓으면 같은 세대가 수거된다. CURRENT 는 어느 쪽에서도 대상이 아니다.
+    # 같은 권위를 재사용해도 재생이 붙잡은 세대는 남는다.
     second = stockcore.lake_gc(
         str(tmp_path),
         "bars",
@@ -311,16 +334,17 @@ def test_gc_collects_superseded_generations_but_not_current_or_pinned(tmp_path) 
         grace_ns=61 * 10**9,
         quarantine_grace_ns=61 * 10**9,
         now_ns=future,
-        pinned=[],
+        **pin_authority(tmp_path, 1),
     )
-    assert second["collected"] == [1]
-    assert generation_dirs(tmp_path) == ["gen-3"]
+    assert second["collected"] == []
+    assert second["retained_pinned"] == [1]
+    assert generation_dirs(tmp_path) == ["gen-1", "gen-3"]
 
     # 수거된 세대의 manifest 는 지워지지 않고 tombstone 으로 남는다 — 데이터 삭제 전에
     # 이름을 바꾸므로 중간에 죽어도 reader 가 없는 파일을 가리키는 manifest 를 따라가지 않는다.
     manifests = sorted(p.name for p in (tmp_path / "bars" / PARTITION / "_manifests").iterdir())
     assert manifests == [
-        "gen-0000000001.json.tombstone",
+        "gen-0000000001.json",
         "gen-0000000002.json.tombstone",
         "gen-0000000003.json",
     ]
@@ -342,7 +366,7 @@ def test_gc_keeps_everything_inside_the_grace_window(tmp_path, rows) -> None:
         grace_ns=86_400 * 10**9,
         quarantine_grace_ns=86_400 * 10**9,
         now_ns=time.time_ns(),
-        pinned=[],
+        **pin_authority(tmp_path, 2),
     )
     assert report["current"] == 2
     assert report["collected"] == []
@@ -367,17 +391,24 @@ def test_gc_refuses_to_run_while_a_writer_holds_the_partition(tmp_path, rows) ->
             grace_ns=61 * 10**9,
             quarantine_grace_ns=61 * 10**9,
             now_ns=time.time_ns(),
-            pinned=[],
+            **pin_authority(tmp_path, 1),
         )
     lock.unlink()
     assert generation_dirs(tmp_path) == ["gen-1"]
 
 
-def test_gc_requires_an_explicit_pinned_list(tmp_path, rows) -> None:
-    """`pinned` 에 기본값이 없다 — replay·trial 이 이름한 세대(`TrialSpec.data_generations` ·
-    `ReproCapsule.dataset_generation_ids`)를 조회하지 않고 부르면 재생 중인 세대가 지워진다.
-    빈 리스트는 "pin 이 없음을 확인했다"는 명시 선언이라 생략과 다르다."""
+def test_gc_requires_current_authority_instead_of_raw_pins(tmp_path, rows) -> None:
+    """Missing authority and raw empty pins both fail before GC."""
     commit(tmp_path, rows)
+    with pytest.raises(TypeError, match="evidence_json"):
+        stockcore.lake_gc(
+            str(tmp_path),
+            "bars",
+            PARTITION,
+            grace_ns=61 * 10**9,
+            quarantine_grace_ns=61 * 10**9,
+            now_ns=time.time_ns(),
+        )
     with pytest.raises(TypeError, match="pinned"):
         stockcore.lake_gc(
             str(tmp_path),
@@ -386,6 +417,7 @@ def test_gc_requires_an_explicit_pinned_list(tmp_path, rows) -> None:
             grace_ns=61 * 10**9,
             quarantine_grace_ns=61 * 10**9,
             now_ns=time.time_ns(),
+            pinned=[],
         )
     assert generation_dirs(tmp_path) == ["gen-1"]
 
