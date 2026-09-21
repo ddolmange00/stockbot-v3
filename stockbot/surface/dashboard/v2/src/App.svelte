@@ -4,7 +4,7 @@
   import MapCanvas from './lib/MapCanvas.svelte';
   import SearchBox from './lib/SearchBox.svelte';
   import SidePanel from './lib/SidePanel.svelte';
-  import { fetchBadgeSets, fetchMarketMap, MAP_URL } from './lib/api';
+  import { fetchBadgeSets, fetchMarketMap, fetchStockRelations, MAP_URL, type RelationKind } from './lib/api';
   import { buildLayout, type MapLayout } from './lib/layout';
   import { EMPTY_SEARCH, runSearch, type SearchResult } from './lib/search';
   import type { BadgeState, MarketMap } from './lib/types';
@@ -24,6 +24,9 @@
   let fps = $state(0);
   let reduceMotion = $state(false);
   let mapRef = $state<ReturnType<typeof MapCanvas> | undefined>(undefined);
+  type RelationHighlight = { index: number; kind: RelationKind };
+  let relationHighlights = $state.raw<RelationHighlight[]>([]);
+  let relationRequest = 0;
 
   let debounceTimer = 0;
 
@@ -45,6 +48,60 @@
     mapRef?.flyToNode(index);
   }
 
+  function relationFitIndices(): number[] {
+    const out = new Set<number>();
+    if (selected !== null) out.add(selected);
+    for (const row of relationHighlights) out.add(row.index);
+    return [...out];
+  }
+
+  $effect(() => {
+    const current = selectedNode;
+    const currentMap = map;
+    if (!current || !currentMap) {
+      relationHighlights = [];
+      relationRequest += 1;
+      return;
+    }
+    const request = ++relationRequest;
+    relationHighlights = [];
+    void fetchStockRelations(current.symbol, current.analysis_market)
+      .then((data) => {
+        if (request !== relationRequest || !map) return;
+        const bySymbol = new Map<string, number>();
+        map.nodes.forEach((row, index) => bySymbol.set(row.symbol.toUpperCase(), index));
+        const out: RelationHighlight[] = [];
+        const seen = new Set<string>();
+        const add = (symbol: string | undefined, kind: RelationKind): void => {
+          const key = String(symbol || '').trim().toUpperCase();
+          if (!key || key === current.symbol.toUpperCase()) return;
+          const index = bySymbol.get(key);
+          if (index === undefined) return;
+          const dedupe = kind + ':' + index;
+          if (seen.has(dedupe)) return;
+          seen.add(dedupe);
+          out.push({ index, kind });
+        };
+        // KR HEALTHY sector peers are already drawn directly from map layout.
+        // US / weak-map sector classification uses the verified server fallback.
+        if (current.sector_quality !== 'HEALTHY') {
+          for (const peer of data.sector?.peers ?? []) add(peer.symbol, 'sector');
+        }
+        for (const peer of data.ownership?.peers ?? []) add(peer.symbol, 'ownership');
+        for (const peer of data.news?.peers ?? []) add(peer.symbol, 'news');
+        for (const membership of data.etf?.memberships ?? []) {
+          for (const peer of membership.peers ?? []) add(peer.symbol, 'etf');
+        }
+        relationHighlights = out.slice(0, 24);
+      })
+      .catch(() => {
+        if (request === relationRequest) relationHighlights = [];
+      });
+    return () => {
+      if (request === relationRequest) relationRequest += 1;
+    };
+  });
+
   onMount(() => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
     reduceMotion = mq.matches;
@@ -63,6 +120,18 @@
         source = res.source;
         const built = buildLayout(res.map);
         layout = built;
+        try {
+          const requested = new URLSearchParams(window.location.search).get('symbol')?.trim().toUpperCase();
+          if (requested) {
+            const idx = res.map.nodes.findIndex((row) => row.symbol.toUpperCase() === requested);
+            if (idx >= 0) {
+              selected = idx;
+              window.setTimeout(() => mapRef?.flyToNode(idx), 0);
+            }
+          }
+        } catch {
+          // URL query is optional. The map remains fully usable without it.
+        }
         // 대표님이 직접 확인할 수 있게 콘솔에 실측값을 남긴다.
         console.info(
           `[market-map] layout ${built.ms.toFixed(1)}ms · nodes ${built.n} · sectors ${built.sectors.length} · source ${res.source}`,
@@ -110,6 +179,7 @@
       nodes={map.nodes}
       matched={search.matched}
       {selected}
+      {relationHighlights}
       {reduceMotion}
       onselect={(i) => (selected = i)}
       onfps={(v) => (fps = v)}
@@ -134,6 +204,7 @@
     />
     <SidePanel
       {layout}
+      nodes={map.nodes}
       node={selectedNode}
       nodeIndex={selected}
       {badges}
@@ -142,6 +213,13 @@
       onclose={() => (selected = null)}
       onzoom={() => {
         if (selected !== null) mapRef?.flyToNode(selected);
+      }}
+      onrelations={() => {
+        mapRef?.flyToRelationNodes(relationFitIndices());
+      }}
+      onselect={(i) => {
+        selected = i;
+        mapRef?.flyToNode(i);
       }}
     />
     <p class="hint-bar">클릭 = 선택 · 섹터 클릭 = 확대 · 더블클릭 = 전체 · Esc = 패널 닫기 &nbsp;|&nbsp; 원 크기 = 시총(KR) · US·미수집 = 고정 소형 · "미분류" = 업종 미부여</p>

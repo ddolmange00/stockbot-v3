@@ -1290,6 +1290,585 @@ def create_app(
         """
         return JSONResponse(market_map.report(), headers={"Cache-Control": "max-age=300"})
 
+    @app.get("/api/symbol/presentation")
+    def symbol_presentation(symbols: str = "") -> JSONResponse:
+        """UI 공통 종목 표시계약 — 이름/시장/섹터/아이콘 메타를 배치 반환한다."""
+        requested: list[str] = []
+        seen: set[str] = set()
+        for token in str(symbols or "").split(","):
+            code = token.strip().upper()
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            requested.append(code)
+            if len(requested) >= 100:
+                break
+        if not requested:
+            return JSONResponse({
+                "ok": True, "schema_version": "symbol_presentation.v1",
+                "authority": "READ_ONLY_PRESENTATION", "items": [], "count": 0,
+            })
+
+        map_doc = market_map.report()
+        map_nodes = map_doc.get("nodes") if isinstance(map_doc, dict) else []
+        map_nodes = map_nodes if isinstance(map_nodes, list) else []
+        node_by_symbol: dict[str, dict] = {}
+        for row in map_nodes:
+            if not isinstance(row, dict):
+                continue
+            code = str(row.get("symbol") or "").upper()
+            if code and code not in node_by_symbol:
+                node_by_symbol[code] = row
+
+        surf = surface.state()
+        surf = surf if isinstance(surf, dict) else {}
+        analysis_sec = surf.get("company_analysis")
+        analysis_items = (
+            analysis_sec.get("items") if isinstance(analysis_sec, dict) else []
+        )
+        analysis_items = analysis_items if isinstance(analysis_items, list) else []
+        identity_by_symbol: dict[str, dict] = {}
+        for row in analysis_items:
+            if not isinstance(row, dict):
+                continue
+            code = str(row.get("symbol") or "").upper()
+            full = row.get("full") if isinstance(row.get("full"), dict) else {}
+            identity = full.get("identity") if isinstance(full.get("identity"), dict) else None
+            if code and isinstance(identity, dict):
+                identity_by_symbol[code] = identity
+
+        sector_by_id = {
+            row.get("id"): row
+            for row in (map_doc.get("sectors") or [])
+            if isinstance(row, dict) and row.get("id")
+        }
+
+        items: list[dict] = []
+        for code in requested:
+            node = node_by_symbol.get(code) or {}
+            identity = identity_by_symbol.get(code) or {}
+            display_name = (
+                str(node.get("name") or "").strip()
+                or str(identity.get("name") or "").strip()
+                or code
+            )
+            market = str(
+                node.get("analysis_market")
+                or identity.get("market")
+                or node.get("market")
+                or ""
+            ).strip()
+            raw_exchange = str(identity.get("corp_class") or node.get("market") or "").strip()
+            # market_map의 KR board 내부코드(K/Y)는 사용자 표면에서 KOSDAQ/KOSPI로 표시한다.
+            # 검증 표본: 119850(K)=KOSDAQ, 005930(Y)=KOSPI. US는 NASDAQ/NYSE/AMEX 문자열 유지.
+            exchange = (
+                "KOSDAQ" if market == "KR" and raw_exchange == "K"
+                else "KOSPI" if market == "KR" and raw_exchange == "Y"
+                else raw_exchange
+            )
+            sector = str(identity.get("sector") or "").strip()
+            if not sector:
+                sec = sector_by_id.get(node.get("sector_id"))
+                if isinstance(sec, dict):
+                    sector = str(sec.get("name") or "").strip()
+
+            homepage = str(identity.get("homepage_url") or "").strip()
+            logo_url = str(identity.get("logo_url") or "").strip()
+            favicon_url = ""
+            favicon_fallback_url = ""
+            if homepage.startswith(("https://", "http://")):
+                parts = homepage.split("/")
+                if len(parts) >= 3 and parts[2]:
+                    # 회사 공식 홈페이지 도메인을 기준으로 안정적인 favicon proxy를 우선 사용한다.
+                    # proxy가 실패하면 동일 공식 도메인의 /favicon.ico로 한 번 더 시도한다.
+                    # hidden Toss endpoint나 추측 로고 URL은 사용하지 않는다.
+                    host = parts[2].split("@")[-1].split(":")[0]
+                    favicon_url = (
+                        "https://www.google.com/s2/favicons?domain="
+                        + host
+                        + "&sz=128"
+                    )
+                    favicon_fallback_url = "/".join(parts[:3]) + "/favicon.ico"
+
+            # UI 전용 로고 fallback. 거래/분석 provider가 아니며 값 판단에는 사용하지 않는다.
+            # 이미지가 404/실패하면 클라이언트가 즉시 monogram으로 폴백한다.
+            external_logo_url = (
+                f"https://img.loadlogo.com/ticker/{code}"
+                if market == "US" and not logo_url and not favicon_url
+                else ""
+            )
+            if external_logo_url:
+                logo_url = external_logo_url
+
+            icon_source = (
+                "LOGO_URL" if identity.get("logo_url")
+                else "OFFICIAL_HOMEPAGE_FAVICON" if favicon_url
+                else "LOADLOGO_TICKER" if external_logo_url
+                else "MONOGRAM"
+            )
+            items.append({
+                "symbol": code,
+                "display_name": display_name,
+                "market": market,
+                "exchange": exchange,
+                "sector": sector or None,
+                "industry": identity.get("industry"),
+                "homepage_url": homepage or None,
+                "logo_url": logo_url or None,
+                "favicon_url": favicon_url or None,
+                "favicon_fallback_url": favicon_fallback_url or None,
+                "icon_source": icon_source,
+                "monogram": (display_name[:1] or code[:2]).upper(),
+                "name_source": (
+                    "MARKET_MAP" if node.get("name")
+                    else "COMPANY_ANALYSIS" if identity.get("name")
+                    else "SYMBOL_FALLBACK"
+                ),
+            })
+
+        return JSONResponse({
+            "ok": True,
+            "schema_version": "symbol_presentation.v1",
+            "authority": "READ_ONLY_PRESENTATION",
+            "items": items,
+            "count": len(items),
+        })
+
+    @app.get("/api/stock/relations")
+    def stock_relations(symbol: str = "", market: str = "KR") -> JSONResponse:
+        """종목 관계지도 read model — 검증된 관계축만 투영하고 관계를 추론·합성하지 않는다.
+
+        관계축:
+        - sector: KR = market_map.v1 HEALTHY 섹터, US = US core screen의 실제 sector 라벨.
+        - ownership: stock_ownership_radar의 **동일 reporter 관측**. 사업관계·지배관계로 확대해석 금지.
+        - news: watchlist_news에서 **동일 원문 URL**이 둘 이상의 종목에 귀속된 경우만.
+        - ETF: durable SPDR sector ETF holdings 원장의 실제 보유종목/weight. decision_weight=0 관측축.
+        - linked_ideas: 생산자가 낸 행만 전달; 빈 원장은 EMPTY 그대로다.
+
+        이 라우트는 read-only다. 관계선은 매매 신호도 인과 판정도 아니며 주문 능력은 0이다.
+        """
+        code = str(symbol or "").strip().upper()
+        mkt = str(market or "KR").strip().upper()
+        if not code:
+            return JSONResponse(
+                {"ok": False, "schema_version": "stock_relations.v1",
+                 "error": "symbol required"},
+                status_code=400,
+            )
+        if mkt not in {"KR", "US"}:
+            return JSONResponse(
+                {"ok": False, "schema_version": "stock_relations.v1",
+                 "error": "market must be KR or US"},
+                status_code=400,
+            )
+
+        # 1) sector membership / peers
+        map_doc = market_map.report()
+        map_nodes = map_doc.get("nodes") if isinstance(map_doc, dict) else []
+        map_nodes = map_nodes if isinstance(map_nodes, list) else []
+        center = next(
+            (row for row in map_nodes
+             if isinstance(row, dict)
+             and str(row.get("symbol") or "").upper() == code
+             and str(row.get("analysis_market") or row.get("market") or "").upper() == mkt),
+            None,
+        )
+        if center is None:
+            center = next(
+                (row for row in map_nodes
+                 if isinstance(row, dict)
+                 and str(row.get("symbol") or "").upper() == code),
+                None,
+            )
+        center_public = {
+            "symbol": code,
+            "name": (center or {}).get("name") or code,
+            "market": mkt,
+            "sector_quality": (center or {}).get("sector_quality") or "MISSING",
+            "mcap_quality": (center or {}).get("mcap_quality") or "MISSING",
+        }
+        sector = {
+            "status": "MISSING",
+            "source": None,
+            "label": None,
+            "peers": [],
+            "blank_reason": "검증된 섹터 멤버십을 찾지 못했습니다.",
+        }
+        if isinstance(center, dict) and center.get("sector_quality") == "HEALTHY":
+            sector_id = center.get("sector_id")
+            sector_row = next(
+                (row for row in (map_doc.get("sectors") or [])
+                 if isinstance(row, dict) and row.get("id") == sector_id),
+                None,
+            )
+            peers = [
+                row for row in map_nodes
+                if isinstance(row, dict)
+                and row.get("sector_id") == sector_id
+                and row.get("sector_quality") == "HEALTHY"
+                and str(row.get("symbol") or "").upper() != code
+            ]
+            peers.sort(key=lambda row: float(row.get("mcap_100m") or 0), reverse=True)
+            sector = {
+                "status": "LIVE",
+                "source": "market_map.v1",
+                "label": (sector_row or {}).get("name") or sector_id,
+                "peers": [
+                    {
+                        "symbol": row.get("symbol"), "name": row.get("name"),
+                        "market": row.get("analysis_market") or row.get("market"),
+                        "mcap_100m": row.get("mcap_100m"),
+                    }
+                    for row in peers[:8]
+                ],
+                "blank_reason": None,
+            }
+        elif mkt == "US":
+            screen = us_core_screen.state()
+            rows = screen.get("rows") if isinstance(screen, dict) else []
+            rows = rows if isinstance(rows, list) else []
+            me = next(
+                (row for row in rows
+                 if isinstance(row, dict)
+                 and str(row.get("symbol") or "").upper() == code),
+                None,
+            )
+            sec_label = str((me or {}).get("sector") or "").strip()
+            sector_identity_source = "US_CORE_SCREEN" if sec_label else None
+            if not sec_label:
+                from stockbot.shared.paths import company_analysis_path
+
+                try:
+                    raw_analysis = read_json_or_none(
+                        company_analysis_path(observe_dir, "US", code)
+                    )
+                except (OSError, ValueError):
+                    raw_analysis = None
+                if isinstance(raw_analysis, dict):
+                    analysis_view = (
+                        raw_analysis.get("full")
+                        or raw_analysis.get("quick")
+                        or raw_analysis
+                    )
+                    identity = (
+                        analysis_view.get("identity")
+                        if isinstance(analysis_view, dict) else None
+                    )
+                    if isinstance(identity, dict):
+                        sec_label = str(identity.get("sector") or "").strip()
+                        if sec_label:
+                            sector_identity_source = "COMPANY_ANALYSIS_IDENTITY"
+            if sec_label:
+                peers = [
+                    row for row in rows
+                    if isinstance(row, dict)
+                    and str(row.get("sector") or "").strip() == sec_label
+                    and str(row.get("symbol") or "").upper() != code
+                ]
+                peers.sort(
+                    key=lambda row: float(row.get("market_cap_usd") or 0),
+                    reverse=True,
+                )
+                sector = {
+                    "status": "LIVE",
+                    "source": (
+                        "us_core_screen"
+                        if sector_identity_source == "US_CORE_SCREEN"
+                        else "company_analysis.identity + us_core_screen peers"
+                    ),
+                    "identity_source": sector_identity_source,
+                    "label": sec_label,
+                    "peers": [
+                        {
+                            "symbol": row.get("symbol"), "name": row.get("name"),
+                            "market": "US",
+                            "market_cap_usd": row.get("market_cap_usd"),
+                            "composite_score": row.get("composite_score"),
+                        }
+                        for row in peers[:8]
+                    ],
+                    "blank_reason": None,
+                }
+
+        full_surface = surface.state()
+        full_surface = full_surface if isinstance(full_surface, dict) else {}
+
+        # 2) ownership/reporting relationships — exact shared reporter only.
+        ownership_sec = full_surface.get("stock_ownership_radar")
+        ownership_rows = (
+            ownership_sec.get("rows")
+            if isinstance(ownership_sec, dict) else []
+        )
+        ownership_rows = ownership_rows if isinstance(ownership_rows, list) else []
+        own_center = next(
+            (row for row in ownership_rows
+             if isinstance(row, dict)
+             and str(row.get("symbol") or "").upper() == code),
+            None,
+        )
+        reporters: set[str] = set()
+        if isinstance(own_center, dict):
+            for event in own_center.get("underlying_events") or []:
+                if not isinstance(event, dict):
+                    continue
+                reporter = str(event.get("reporter") or "").strip()
+                if reporter:
+                    reporters.add(reporter)
+        owner_peers: list[dict] = []
+        if reporters:
+            for row in ownership_rows:
+                if not isinstance(row, dict):
+                    continue
+                peer_symbol = str(row.get("symbol") or "").upper()
+                if not peer_symbol or peer_symbol == code:
+                    continue
+                peer_reporters = {
+                    str(event.get("reporter") or "").strip()
+                    for event in (row.get("underlying_events") or [])
+                    if isinstance(event, dict) and str(event.get("reporter") or "").strip()
+                }
+                shared = sorted(reporters & peer_reporters)
+                if shared:
+                    owner_peers.append({
+                        "symbol": peer_symbol,
+                        "name": row.get("name") or peer_symbol,
+                        "market": row.get("market") or "KR",
+                        "shared_reporters": shared[:4],
+                        "shared_count": len(shared),
+                    })
+            owner_peers.sort(
+                key=lambda row: (-int(row.get("shared_count") or 0),
+                                 str(row.get("symbol") or "")),
+            )
+        ownership = {
+            "status": "LIVE" if isinstance(own_center, dict) else "MISSING",
+            "source": "stock_ownership_radar",
+            "relation_rule": "EXACT_SHARED_REPORTER",
+            "center_reporter_count": len(reporters),
+            "peers": owner_peers[:8],
+            "blank_reason": (
+                None if owner_peers else
+                "공통 공시 reporter로 연결되는 다른 종목이 없습니다."
+            ),
+        }
+
+        # 3) news relationship — exact shared article URL only.
+        news_sec = full_surface.get("watchlist_news")
+        news_rows = news_sec.get("rows") if isinstance(news_sec, dict) else []
+        news_rows = news_rows if isinstance(news_rows, list) else []
+        news_source = "watchlist_news"
+        relation_news_rows = news_rows
+        news_center = next(
+            (row for row in relation_news_rows
+             if isinstance(row, dict)
+             and str(row.get("symbol") or "").upper() == code),
+            None,
+        )
+        center_urls: dict[str, dict] = {}
+        if isinstance(news_center, dict):
+            for item in news_center.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                url = str(item.get("url") or "").strip()
+                if url:
+                    center_urls[url] = item
+
+        # US/미수집 watchlist lane은 회사분석 뉴스 원장이 더 완전할 수 있다.
+        # 이 fallback도 제목 유사도 추론이 아니라 **동일 URL**만 관계로 인정한다.
+        if not center_urls:
+            analysis_sec = full_surface.get("company_analysis")
+            analysis_items = (
+                analysis_sec.get("items")
+                if isinstance(analysis_sec, dict) else []
+            )
+            analysis_items = analysis_items if isinstance(analysis_items, list) else []
+            normalized_analysis_rows: list[dict] = []
+            for row in analysis_items:
+                if not isinstance(row, dict):
+                    continue
+                full = row.get("full") if isinstance(row.get("full"), dict) else {}
+                normalized_analysis_rows.append({
+                    "symbol": row.get("symbol"),
+                    "name": ((full.get("identity") or {}).get("name")
+                             if isinstance(full.get("identity"), dict) else None)
+                            or row.get("symbol"),
+                    "market": row.get("market"),
+                    "items": full.get("news") if isinstance(full.get("news"), list) else [],
+                })
+            analysis_center = next(
+                (row for row in normalized_analysis_rows
+                 if str(row.get("symbol") or "").upper() == code),
+                None,
+            )
+            if isinstance(analysis_center, dict):
+                for item in analysis_center.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    url = str(item.get("url") or "").strip()
+                    if url:
+                        center_urls[url] = item
+            if center_urls:
+                relation_news_rows = normalized_analysis_rows
+                news_center = analysis_center
+                news_source = "company_analysis.news"
+
+        news_peers: list[dict] = []
+        if center_urls:
+            for row in relation_news_rows:
+                if not isinstance(row, dict):
+                    continue
+                peer_symbol = str(row.get("symbol") or "").upper()
+                if not peer_symbol or peer_symbol == code:
+                    continue
+                shared_articles = []
+                for item in row.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    url = str(item.get("url") or "").strip()
+                    if url and url in center_urls:
+                        src = center_urls[url]
+                        shared_articles.append({
+                            "url": url,
+                            "title": src.get("title") or item.get("title"),
+                            "published_at": src.get("published_at") or item.get("published_at"),
+                            "source": src.get("source") or item.get("source"),
+                        })
+                if shared_articles:
+                    news_peers.append({
+                        "symbol": peer_symbol,
+                        "name": row.get("name") or peer_symbol,
+                        "market": row.get("market") or mkt,
+                        "shared_count": len(shared_articles),
+                        "articles": shared_articles[:3],
+                    })
+            news_peers.sort(
+                key=lambda row: (-int(row.get("shared_count") or 0),
+                                 str(row.get("symbol") or "")),
+            )
+        news = {
+            "status": "LIVE" if isinstance(news_center, dict) else "MISSING",
+            "source": news_source,
+            "relation_rule": "EXACT_SHARED_URL_ONLY",
+            "peers": news_peers[:8],
+            "blank_reason": (
+                None if news_peers else
+                "동일 원문 URL로 함께 귀속된 다른 종목이 없습니다."
+            ),
+        }
+
+        # 4) US sector ETF memberships — durable raw holdings, observation only.
+        etf = {
+            "status": "NOT_APPLICABLE" if mkt != "US" else "MISSING",
+            "source": "SPDR sector ETF holdings",
+            "decision_weight": 0,
+            "memberships": [],
+            "blank_reason": (
+                "국장 종목에는 US sector ETF 관계를 적용하지 않습니다."
+                if mkt != "US" else
+                "US sector ETF holdings 원장이 없습니다."
+            ),
+        }
+        if mkt == "US":
+            from stockbot.shared.paths import us_sector_etf_holdings_path
+
+            raw_path = us_sector_etf_holdings_path(resolved_us_state_dir)
+            raw = read_json_or_none(raw_path) if raw_path.exists() else None
+            funds = raw.get("funds") if isinstance(raw, dict) else []
+            funds = funds if isinstance(funds, list) else []
+            memberships = []
+            for fund in funds:
+                if not isinstance(fund, dict):
+                    continue
+                holdings = fund.get("holdings")
+                holdings = holdings if isinstance(holdings, list) else []
+                mine = next(
+                    (row for row in holdings
+                     if isinstance(row, dict)
+                     and str(row.get("symbol") or "").upper() == code),
+                    None,
+                )
+                if mine is None:
+                    continue
+                peer_holdings = [
+                    row for row in holdings
+                    if isinstance(row, dict)
+                    and str(row.get("symbol") or "").upper() != code
+                ]
+                peer_holdings.sort(
+                    key=lambda row: float(row.get("weight_pct") or 0),
+                    reverse=True,
+                )
+                memberships.append({
+                    "fund_ticker": fund.get("fund_ticker"),
+                    "fund_name": fund.get("fund_name"),
+                    "as_of": fund.get("as_of"),
+                    "center_weight_pct": mine.get("weight_pct"),
+                    "peers": [
+                        {
+                            "symbol": row.get("symbol"),
+                            "name": row.get("name") or row.get("symbol"),
+                            "market": "US",
+                            "weight_pct": row.get("weight_pct"),
+                        }
+                        for row in peer_holdings[:8]
+                    ],
+                })
+            etf = {
+                "status": "LIVE" if memberships else (
+                    str((raw or {}).get("health", {}).get("status") or "EMPTY")
+                    if isinstance(raw, dict) else "MISSING"
+                ),
+                "source": "SPDR sector ETF holdings",
+                "decision_weight": 0,
+                "memberships": memberships,
+                "blank_reason": (
+                    None if memberships else
+                    "현재 11개 섹터 ETF 원장에 이 종목 보유관계가 없습니다."
+                ),
+            }
+
+        linked_sec = full_surface.get("linked_ideas")
+        linked_rows = linked_sec.get("rows") if isinstance(linked_sec, dict) else []
+        linked_rows = linked_rows if isinstance(linked_rows, list) else []
+        linked_for_symbol = [
+            row for row in linked_rows
+            if isinstance(row, dict)
+            and code in {
+                str(row.get("symbol") or "").upper(),
+                str(row.get("source_symbol") or "").upper(),
+                str(row.get("target_symbol") or "").upper(),
+            }
+        ]
+
+        return JSONResponse({
+            "ok": True,
+            "schema_version": "stock_relations.v1",
+            "authority": "READ_ONLY_RELATION_PROJECTION",
+            "center": center_public,
+            "sector": sector,
+            "ownership": ownership,
+            "news": news,
+            "etf": etf,
+            "linked_ideas": {
+                "status": (
+                    str(linked_sec.get("status") or "UNKNOWN")
+                    if isinstance(linked_sec, dict) else "MISSING"
+                ),
+                "count": len(linked_for_symbol),
+                "rows": linked_for_symbol[:8],
+                "blank_reason": (
+                    linked_sec.get("blank_reason")
+                    if isinstance(linked_sec, dict) else
+                    "linked_ideas 구획이 없습니다."
+                ),
+            },
+            "caveats": [
+                "같은 섹터/ETF/기사/보고자 관계는 인과관계나 매매신호가 아닙니다.",
+                "뉴스 관계는 동일 원문 URL이 여러 종목에 귀속된 경우만 표시합니다.",
+                "ETF 관계는 관측축이며 decision_weight=0입니다.",
+            ],
+        })
+
     @app.get("/api/desk/methodology")
     def desk_methodology() -> JSONResponse:
         """지도 해설이 읽는 방법론 라이브 계약 — 임계·가중·어휘를 **실코드에서** 조립한다.
@@ -3141,6 +3720,467 @@ def create_app(
             "annotation": event["annotation"],
             # 표면 반영은 재투영 producer 소관 — "저장됐지만 화면은 아직"을 숨기지 않는다.
             "snapshot_refresh": "PENDING_PRODUCER",
+        })
+
+    @app.get("/api/stock/relations_legacy")
+    def stock_relations_legacy(symbol: str = "", market: str = "KR") -> JSONResponse:
+        """LEGACY 진단용 종목 관계 그래프 — V108 정본은 /api/stock/relations 를 사용한다.
+
+        KR sector = market_map.v1 HEALTHY membership.
+        US sector = US core screen sector (exchange group을 섹터로 쓰지 않음).
+        ownership = stock_ownership_radar에서 동일 reporter가 실제 등장한 종목.
+        주문·쓰기·외부 네트워크 호출 0.
+        """
+        code = str(symbol or "").strip().upper()
+        board = str(market or "KR").strip().upper()
+        if not code:
+            return JSONResponse({"ok": False, "error": "symbol required"}, status_code=400)
+        if board not in {"KR", "US"}:
+            return JSONResponse({"ok": False, "error": "market must be KR or US"}, status_code=400)
+
+        mp = market_map.report()
+        nodes = mp.get("nodes") if isinstance(mp, dict) else []
+        nodes = nodes if isinstance(nodes, list) else []
+        center = next(
+            (
+                row for row in nodes
+                if isinstance(row, dict)
+                and str(row.get("symbol") or "").upper() == code
+                and str(row.get("analysis_market") or "").upper() == board
+            ),
+            None,
+        )
+        if center is None:
+            center = next(
+                (row for row in nodes if isinstance(row, dict)
+                 and str(row.get("symbol") or "").upper() == code),
+                None,
+            )
+
+        sector = {
+            "status": "MISSING",
+            "label": None,
+            "source": None,
+            "peers": [],
+            "blank_reason": "시장 지도에서 종목을 찾지 못했습니다.",
+        }
+        if isinstance(center, dict):
+            quality = str(center.get("sector_quality") or "").upper()
+            if quality == "HEALTHY":
+                sid = center.get("sector_id")
+                sectors = mp.get("sectors") if isinstance(mp, dict) else []
+                sectors = sectors if isinstance(sectors, list) else []
+                meta = next(
+                    (row for row in sectors if isinstance(row, dict) and row.get("id") == sid),
+                    None,
+                )
+                members = [
+                    row for row in nodes
+                    if isinstance(row, dict)
+                    and row.get("sector_id") == sid
+                    and str(row.get("symbol") or "").upper() != code
+                    and str(row.get("sector_quality") or "").upper() == "HEALTHY"
+                ]
+                members.sort(
+                    key=lambda row: (
+                        -(float(row.get("mcap_100m"))
+                          if row.get("mcap_100m") is not None else -1.0),
+                        str(row.get("symbol") or ""),
+                    )
+                )
+                sector = {
+                    "status": "LIVE",
+                    "label": (
+                        meta.get("name") if isinstance(meta, dict) else None
+                    ) or str(sid or ""),
+                    "source": "market_map.v1",
+                    "peers": [
+                        {
+                            "symbol": row.get("symbol"),
+                            "name": row.get("name"),
+                            "market": row.get("analysis_market") or row.get("market"),
+                            "mcap_100m": row.get("mcap_100m"),
+                        }
+                        for row in members[:8]
+                    ],
+                    "blank_reason": None,
+                }
+            elif board == "US":
+                # US screen은 수천 행짜리 일중/일별 횡단면이다. 관계 탭에서 종목을 옮길 때마다
+                # 같은 파일을 다시 파싱하지 않고 60초 동안 symbol/sector 인덱스를 재사용한다.
+                # 캐시는 데이터 의미를 바꾸지 않고 같은 reader 결과의 검색 비용만 줄인다.
+                now_mono = time.monotonic()
+                us_relation_cache = getattr(stock_relations, "_us_screen_relation_cache", None)
+                if (
+                    not isinstance(us_relation_cache, dict)
+                    or now_mono - float(us_relation_cache.get("loaded_mono") or 0.0) > 60.0
+                ):
+                    us = us_core_screen.state()
+                    rows = us.get("rows") if isinstance(us, dict) else []
+                    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+                    by_symbol: dict[str, dict] = {}
+                    by_sector: dict[str, list[dict]] = {}
+                    for row in rows:
+                        sym = str(row.get("symbol") or "").strip().upper()
+                        if sym:
+                            by_symbol.setdefault(sym, row)
+                        sec = str(row.get("sector") or "").strip()
+                        if sec:
+                            by_sector.setdefault(sec, []).append(row)
+                    for sector_rows in by_sector.values():
+                        sector_rows.sort(
+                            key=lambda row: (
+                                -(float(row.get("market_cap_usd"))
+                                  if row.get("market_cap_usd") is not None else -1.0),
+                                str(row.get("symbol") or ""),
+                            )
+                        )
+                    us_relation_cache = {
+                        "loaded_mono": now_mono,
+                        "by_symbol": by_symbol,
+                        "by_sector": by_sector,
+                    }
+                    setattr(stock_relations, "_us_screen_relation_cache", us_relation_cache)
+                by_symbol = us_relation_cache.get("by_symbol") or {}
+                by_sector = us_relation_cache.get("by_sector") or {}
+                current = by_symbol.get(code)
+                label = str(current.get("sector") or "").strip() if isinstance(current, dict) else ""
+                label_source = "us_core_screen"
+                if not label:
+                    # 추적종목이 screen 행에 없으면 저장 CompanyAnalysis의 sector 라벨만 사용한다.
+                    # 같은 60초 screen cache 안에서는 그 fallback 라벨도 종목별로 재사용해 디스크 재판독을 막는다.
+                    fallback_sectors = us_relation_cache.setdefault("analysis_sector_by_symbol", {})
+                    cached_fallback = fallback_sectors.get(code)
+                    if isinstance(cached_fallback, str):
+                        label = cached_fallback
+                    else:
+                        try:
+                            stored_analysis = company_analyses.load("US", code)
+                        except (CompanyAnalysisContractError, OSError, ValueError):
+                            stored_analysis = None
+                        if stored_analysis is not None:
+                            stored_full = build_full_analysis_view(stored_analysis).to_dict()
+                            stored_identity = stored_full.get("identity")
+                            if isinstance(stored_identity, dict):
+                                label = str(stored_identity.get("sector") or "").strip()
+                        fallback_sectors[code] = label
+                    if label:
+                        label_source = "company_analysis.identity+us_core_screen"
+                if label:
+                    peers = [
+                        row for row in (by_sector.get(label) or [])
+                        if str(row.get("symbol") or "").upper() != code
+                    ]
+                    sector = {
+                        "status": "LIVE",
+                        "label": label,
+                        "source": label_source,
+                        "peers": [
+                            {
+                                "symbol": row.get("symbol"),
+                                "name": row.get("name"),
+                                "market": "US",
+                                "market_cap_usd": row.get("market_cap_usd"),
+                                "composite_score": row.get("composite_score"),
+                            }
+                            for row in peers[:8]
+                        ],
+                        "blank_reason": None,
+                    }
+                else:
+                    sector["blank_reason"] = (
+                        "US market-map exchange group은 섹터가 아니며 "
+                        "US screen에도 sector 라벨이 없습니다."
+                    )
+            else:
+                sector["blank_reason"] = "검증된 HEALTHY 섹터 멤버십이 없습니다."
+
+        # ownership radar는 큰 surface snapshot 안에 있으므로 매 종목 클릭마다 전체를 다시 순회하지
+        # 않는다. snapshot mtime을 revision으로 삼아 reporter→symbol compact index를 한 번만 만든다.
+        # 캐시는 판정이 아니라 동일 원장의 검색 인덱스이며 mtime이 바뀌면 전량 폐기한다.
+        try:
+            relation_revision = Path(surface_snapshot_path).stat().st_mtime_ns
+        except OSError:
+            relation_revision = None
+        relation_cache = getattr(stock_relations, "_surface_relation_cache", None)
+        if not isinstance(relation_cache, dict) or relation_cache.get("revision") != relation_revision:
+            snapshot = surface.state()
+            radar = snapshot.get("stock_ownership_radar") if isinstance(snapshot, dict) else None
+            radar_rows = radar.get("rows") if isinstance(radar, dict) else []
+            radar_rows = radar_rows if isinstance(radar_rows, list) else []
+            owner_meta: dict[str, dict] = {}
+            reporters_by_symbol: dict[str, set[str]] = {}
+            reporter_members: dict[str, set[str]] = {}
+            for row in radar_rows:
+                if not isinstance(row, dict):
+                    continue
+                sym = str(row.get("symbol") or "").strip().upper()
+                if not sym:
+                    continue
+                owner_meta[sym] = {
+                    "symbol": row.get("symbol"),
+                    "name": row.get("name"),
+                    "market": row.get("market"),
+                }
+                rs = {
+                    str(event.get("reporter") or "").strip()
+                    for event in (row.get("underlying_events") or [])
+                    if isinstance(event, dict) and str(event.get("reporter") or "").strip()
+                }
+                reporters_by_symbol[sym] = rs
+                for reporter in rs:
+                    reporter_members.setdefault(reporter, set()).add(sym)
+
+            linked = snapshot.get("linked_ideas") if isinstance(snapshot, dict) else None
+            linked_rows = linked.get("rows") if isinstance(linked, dict) else []
+            linked_rows = linked_rows if isinstance(linked_rows, list) else []
+            linked_counts: dict[str, int] = {}
+            for row in linked_rows:
+                if not isinstance(row, dict):
+                    continue
+                seen_symbols = {
+                    str(row.get(key) or "").strip().upper()
+                    for key in ("symbol", "source_symbol", "target_symbol")
+                    if str(row.get(key) or "").strip()
+                }
+                for sym in seen_symbols:
+                    linked_counts[sym] = linked_counts.get(sym, 0) + 1
+
+            # 뉴스 관계는 의미 유사도 추정이 아니라 **완전히 동일한 기사 URL이 여러 종목 행에
+            # 실제로 붙은 경우만** 만든다. 그래서 "제목이 비슷하니 관련주" 같은 합성 관계가 없다.
+            news_section = snapshot.get("watchlist_news") if isinstance(snapshot, dict) else None
+            news_rows = news_section.get("rows") if isinstance(news_section, dict) else []
+            news_rows = news_rows if isinstance(news_rows, list) else []
+            news_symbol_meta: dict[str, dict] = {}
+            news_symbol_urls: dict[str, set[str]] = {}
+            news_url_members: dict[str, set[str]] = {}
+            news_url_meta: dict[str, dict] = {}
+            for news_row in news_rows:
+                if not isinstance(news_row, dict):
+                    continue
+                sym = str(news_row.get("symbol") or "").strip().upper()
+                if not sym:
+                    continue
+                news_symbol_meta[sym] = {
+                    "symbol": news_row.get("symbol"),
+                    "name": news_row.get("name"),
+                    "market": news_row.get("market"),
+                }
+                for item in news_row.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    url = str(item.get("url") or "").strip()
+                    if not url:
+                        continue
+                    news_symbol_urls.setdefault(sym, set()).add(url)
+                    news_url_members.setdefault(url, set()).add(sym)
+                    news_url_meta.setdefault(url, {
+                        "url": url,
+                        "title": item.get("title"),
+                        "source": item.get("source"),
+                        "published_at": item.get("published_at"),
+                    })
+            relation_cache = {
+                "revision": relation_revision,
+                "owner_meta": owner_meta,
+                "reporters_by_symbol": reporters_by_symbol,
+                "reporter_members": reporter_members,
+                "linked_counts": linked_counts,
+                "linked_status": (
+                    str(linked.get("status") or "MISSING") if isinstance(linked, dict) else "MISSING"
+                ),
+                "linked_blank_reason": (
+                    linked.get("blank_reason") if isinstance(linked, dict) else "linked_ideas 없음"
+                ),
+                "news_symbol_meta": news_symbol_meta,
+                "news_symbol_urls": news_symbol_urls,
+                "news_url_members": news_url_members,
+                "news_url_meta": news_url_meta,
+                "news_status": (
+                    str(news_section.get("status") or "MISSING")
+                    if isinstance(news_section, dict) else "MISSING"
+                ),
+                "news_blank_reason": (
+                    news_section.get("blank_reason")
+                    if isinstance(news_section, dict) else "watchlist_news 없음"
+                ),
+            }
+            setattr(stock_relations, "_surface_relation_cache", relation_cache)
+
+        owner_meta = relation_cache.get("owner_meta") or {}
+        reporters_by_symbol = relation_cache.get("reporters_by_symbol") or {}
+        reporter_members = relation_cache.get("reporter_members") or {}
+        reporters = reporters_by_symbol.get(code) or set()
+        own_center = owner_meta.get(code)
+        shared_by_symbol: dict[str, list[str]] = {}
+        for reporter in reporters:
+            for sym in reporter_members.get(reporter) or set():
+                if sym == code:
+                    continue
+                shared_by_symbol.setdefault(sym, []).append(reporter)
+        owner_peers: list[dict] = []
+        for sym, shared in shared_by_symbol.items():
+            meta = owner_meta.get(sym) or {}
+            unique_shared = sorted(set(shared))
+            owner_peers.append({
+                "symbol": meta.get("symbol") or sym,
+                "name": meta.get("name"),
+                "market": meta.get("market"),
+                "shared_reporters": unique_shared[:4],
+                "shared_count": len(unique_shared),
+            })
+        owner_peers.sort(
+            key=lambda row: (-int(row.get("shared_count") or 0), str(row.get("symbol") or ""))
+        )
+        owner_peers = owner_peers[:6]
+        linked_count = int((relation_cache.get("linked_counts") or {}).get(code, 0))
+        linked_status = str(relation_cache.get("linked_status") or "MISSING")
+        linked_blank_reason = relation_cache.get("linked_blank_reason")
+
+        news_symbol_meta = relation_cache.get("news_symbol_meta") or {}
+        news_symbol_urls = relation_cache.get("news_symbol_urls") or {}
+        news_url_members = relation_cache.get("news_url_members") or {}
+        news_url_meta = relation_cache.get("news_url_meta") or {}
+        news_links_by_peer: dict[str, list[str]] = {}
+        for url in news_symbol_urls.get(code) or set():
+            members = news_url_members.get(url) or set()
+            if len(members) < 2:
+                continue
+            for sym in members:
+                if sym != code:
+                    news_links_by_peer.setdefault(sym, []).append(url)
+        news_peers: list[dict] = []
+        for sym, urls in news_links_by_peer.items():
+            meta = news_symbol_meta.get(sym) or {}
+            unique_urls = sorted(set(urls))
+            news_peers.append({
+                "symbol": meta.get("symbol") or sym,
+                "name": meta.get("name"),
+                "market": meta.get("market"),
+                "shared_count": len(unique_urls),
+                "articles": [
+                    news_url_meta[url]
+                    for url in unique_urls[:3]
+                    if url in news_url_meta
+                ],
+            })
+        news_peers.sort(
+            key=lambda row: (-int(row.get("shared_count") or 0), str(row.get("symbol") or ""))
+        )
+        news_peers = news_peers[:6]
+        news_row_present = code in news_symbol_meta
+        news_status = "LIVE" if news_peers else ("EMPTY" if news_row_present else "MISSING")
+        news_blank_reason = (
+            None if news_peers
+            else (
+                "이 종목과 동일 기사 URL을 공유한 다른 종목이 없습니다."
+                if news_row_present else relation_cache.get("news_blank_reason") or "watchlist_news 행 없음"
+            )
+        )
+
+        # W11-A durable ETF 원장은 전체 holdings를 보존하지만 일반 API는 응답 비대화를 막기 위해
+        # fund별 건수만 낸다. 관계 화면에서는 **선택 종목 하나**에 필요한 membership/co-holdings만
+        # 작게 투영한다. 이 축은 관찰용(decision_weight=0)이며 섹터 소속 SSOT를 대체하지 않는다.
+        etf_memberships: list[dict] = []
+        etf_status = "NOT_APPLICABLE" if board != "US" else "MISSING"
+        etf_blank_reason = None if board != "US" else "US sector ETF holdings 원장 없음"
+        if board == "US":
+            from stockbot.shared.paths import us_sector_etf_holdings_path
+
+            etf_path = us_sector_etf_holdings_path(resolved_us_state_dir)
+            try:
+                etf_payload = read_json_or_none(etf_path)
+            except (OSError, ValueError):
+                etf_payload = None
+            if isinstance(etf_payload, dict) and etf_payload.get("schema") == "us_sector_etf_holdings.v1":
+                for fund in etf_payload.get("funds") or []:
+                    if not isinstance(fund, dict):
+                        continue
+                    holdings = [row for row in (fund.get("holdings") or []) if isinstance(row, dict)]
+                    own_holding = next(
+                        (
+                            row for row in holdings
+                            if str(row.get("symbol") or "").strip().upper() == code
+                        ),
+                        None,
+                    )
+                    if own_holding is None:
+                        continue
+                    peers = [
+                        row for row in holdings
+                        if str(row.get("symbol") or "").strip().upper() != code
+                    ]
+                    peers.sort(
+                        key=lambda row: (
+                            -(float(row.get("weight_pct"))
+                              if row.get("weight_pct") is not None else -1.0),
+                            str(row.get("symbol") or ""),
+                        )
+                    )
+                    etf_memberships.append({
+                        "fund_ticker": fund.get("fund_ticker"),
+                        "fund_name": fund.get("fund_name"),
+                        "as_of": fund.get("as_of"),
+                        "weight_pct": own_holding.get("weight_pct"),
+                        "peers": [
+                            {
+                                "symbol": row.get("symbol"),
+                                "name": row.get("name"),
+                                "market": "US",
+                                "weight_pct": row.get("weight_pct"),
+                            }
+                            for row in peers[:6]
+                        ],
+                    })
+                etf_status = "LIVE" if etf_memberships else "EMPTY"
+                etf_blank_reason = (
+                    None if etf_memberships
+                    else "수집된 11개 sector ETF holdings에 선택 종목이 없습니다."
+                )
+            elif etf_path.exists():
+                etf_status = "BROKEN"
+                etf_blank_reason = "US sector ETF holdings 원장을 계약으로 읽을 수 없습니다."
+
+        return JSONResponse({
+            "ok": True,
+            "schema_version": "stock_relations.v1",
+            "generated_at_utc": datetime.now(UTC).isoformat(),
+            "symbol": code,
+            "market": board,
+            "center": None if center is None else {
+                "symbol": center.get("symbol"),
+                "name": center.get("name"),
+                "market": center.get("analysis_market") or center.get("market"),
+                "sector_quality": center.get("sector_quality"),
+            },
+            "sector": sector,
+            "ownership": {
+                "status": "LIVE" if own_center is not None else "MISSING",
+                "source": "stock_ownership_radar",
+                "center_reporter_count": len(reporters),
+                "peers": owner_peers,
+                "blank_reason": None if own_center is not None else "ownership radar row 없음",
+            },
+            "news": {
+                "status": news_status,
+                "source": "watchlist_news.exact_url",
+                "relation_rule": "EXACT_SHARED_URL_ONLY",
+                "peers": news_peers,
+                "blank_reason": news_blank_reason,
+            },
+            "etf": {
+                "status": etf_status,
+                "source": "us_sector_etf_holdings.v1" if board == "US" else None,
+                "decision_weight": 0,
+                "memberships": etf_memberships,
+                "blank_reason": etf_blank_reason,
+            },
+            "linked_ideas": {
+                "status": linked_status,
+                "count": linked_count,
+                "blank_reason": linked_blank_reason,
+            },
+            "authority": "READ_ONLY_RELATION_PROJECTION",
         })
 
     @app.get("/api/stock/analysis")

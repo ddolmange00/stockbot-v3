@@ -83,3 +83,63 @@ export async function fetchBadgeSets(): Promise<BadgeSets> {
   const positions = collectSymbols(section('positions').rows);
   return { candidates, watchlist, positions };
 }
+
+
+export interface SymbolPresentation {
+  symbol: string;
+  display_name: string;
+  market: string;
+  exchange: string;
+  sector: string | null;
+  industry?: string | null;
+  homepage_url?: string | null;
+  logo_url?: string | null;
+  favicon_url?: string | null;
+  favicon_fallback_url?: string | null;
+  icon_source: 'LOGO_URL' | 'OFFICIAL_HOMEPAGE_FAVICON' | 'LOADLOGO_TICKER' | 'MONOGRAM';
+  monogram: string;
+  name_source: string;
+}
+
+export async function fetchSymbolPresentations(symbols: string[]): Promise<Record<string, SymbolPresentation>> {
+  const unique = [...new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))].slice(0, 100);
+  if (unique.length === 0) return {};
+  const url = '/api/symbol/presentation?symbols=' + encodeURIComponent(unique.join(','));
+  const res = await fetch(url, { headers: { accept: 'application/json' }, cache: 'no-store' });
+  if (!res.ok) throw new Error(url + ' → HTTP ' + res.status + ' ' + res.statusText);
+  const body = (await res.json()) as { items?: SymbolPresentation[] };
+  const out: Record<string, SymbolPresentation> = {};
+  for (const row of body.items ?? []) {
+    if (!row || !row.symbol) continue;
+    out[row.symbol.toUpperCase()] = row;
+  }
+  return out;
+}
+
+
+export type RelationKind = 'sector' | 'ownership' | 'news' | 'etf';
+export interface RelationPeerLite {
+  symbol: string;
+  name?: string;
+  market?: string;
+}
+export interface StockRelationPayload {
+  ok?: boolean;
+  sector?: { peers?: RelationPeerLite[] };
+  ownership?: { peers?: RelationPeerLite[] };
+  news?: { peers?: RelationPeerLite[] };
+  etf?: { memberships?: { peers?: RelationPeerLite[] }[] };
+}
+
+export async function fetchStockRelations(symbol: string, market: string): Promise<StockRelationPayload> {
+  const url =
+    '/api/stock/relations?symbol=' +
+    encodeURIComponent(symbol.trim().toUpperCase()) +
+    '&market=' +
+    encodeURIComponent(market.trim().toUpperCase());
+  const res = await fetch(url, { headers: { accept: 'application/json' }, cache: 'no-store' });
+  if (!res.ok) throw new Error(url + ' → HTTP ' + res.status + ' ' + res.statusText);
+  const body = (await res.json()) as StockRelationPayload;
+  if (body.ok === false) throw new Error('relation payload rejected');
+  return body;
+}

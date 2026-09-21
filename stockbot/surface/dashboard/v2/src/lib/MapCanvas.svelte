@@ -8,7 +8,7 @@
     type OrthographicViewState,
     type PickingInfo,
   } from '@deck.gl/core';
-  import { ScatterplotLayer, TextLayer } from '@deck.gl/layers';
+  import { LineLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers';
   import type { MapLayout, SectorLayout } from './layout';
   import type { MapNode } from './types';
   import { fmtMcap } from './format';
@@ -18,12 +18,13 @@
     nodes: MapNode[];
     matched: Set<number> | null;
     selected: number | null;
+    relationHighlights: { index: number; kind: 'sector' | 'ownership' | 'news' | 'etf' }[];
     reduceMotion: boolean;
     onselect: (index: number | null) => void;
     onfps: (fps: number) => void;
   }
 
-  let { layout, nodes, matched, selected, reduceMotion, onselect, onfps }: Props = $props();
+  let { layout, nodes, matched, selected, relationHighlights, reduceMotion, onselect, onfps }: Props = $props();
 
   // 라벨 글자 집합을 1회 고정한다 — `characterSet:'auto'` 는 새 음절이 나올 때마다 폰트 아틀라스를
   // 다시 굽는다(팬 중 최대 10회/초). 종목명·섹터명·라벨 접미 문자 전부를 미리 넣는다.
@@ -286,6 +287,83 @@
 
     if (selected !== null && selected >= 0 && selected < layout.n) {
       const si = selected;
+      const relationPeers: number[] = [];
+      if (nodes[si]?.sector_quality === 'HEALTHY') {
+        const sectorIndex = layout.sectorOf[si];
+        for (const raw of layout.orderByMcap) {
+          const i = Number(raw);
+          if (i === si || layout.sectorOf[i] !== sectorIndex) continue;
+          relationPeers.push(i);
+          if (relationPeers.length >= 8) break;
+        }
+      }
+      if (relationPeers.length) {
+        layers.push(
+          new LineLayer<number>({
+            id: 'relation-lines',
+            data: relationPeers,
+            getSourcePosition: () => [layout.positions[si * 2], layout.positions[si * 2 + 1], 0],
+            getTargetPosition: (i) => [layout.positions[i * 2], layout.positions[i * 2 + 1], 0],
+            getColor: [36, 125, 141, 145],
+            getWidth: 1.4,
+            widthUnits: 'pixels',
+            pickable: false,
+          }),
+          new ScatterplotLayer<number>({
+            id: 'relation-peers',
+            data: relationPeers,
+            radiusUnits: 'common',
+            getPosition: (i) => [layout.positions[i * 2], layout.positions[i * 2 + 1], 0],
+            getRadius: (i) => layout.radii[i] * 1.15 + layout.sectors[layout.sectorOf[i]].spacing * 0.16,
+            radiusMinPixels: 6,
+            filled: false,
+            stroked: true,
+            lineWidthUnits: 'pixels',
+            getLineWidth: 1.2,
+            getLineColor: [36, 125, 141, 180],
+            pickable: false,
+          }),
+        );
+      }
+      const relationStyles = [
+        // server-fallback sector relationship (main KR healthy sector line stays the original layer)
+        { kind: 'sector' as const, color: [36, 125, 141, 175] as [number, number, number, number] },
+        { kind: 'ownership' as const, color: [128, 89, 190, 190] as [number, number, number, number] },
+        { kind: 'news' as const, color: [214, 126, 46, 190] as [number, number, number, number] },
+        { kind: 'etf' as const, color: [64, 107, 210, 190] as [number, number, number, number] },
+      ];
+      for (const style of relationStyles) {
+        const rows = relationHighlights.filter((row) => row.kind === style.kind && row.index !== si);
+        if (!rows.length) continue;
+        layers.push(
+          new LineLayer<(typeof rows)[number]>({
+            id: 'relation-lines-' + style.kind,
+            data: rows,
+            getSourcePosition: () => [layout.positions[si * 2], layout.positions[si * 2 + 1], 0],
+            getTargetPosition: (row) => [layout.positions[row.index * 2], layout.positions[row.index * 2 + 1], 0],
+            getColor: style.color,
+            getWidth: style.kind === 'ownership' ? 1.8 : 1.4,
+            widthUnits: 'pixels',
+            pickable: false,
+          }),
+          new ScatterplotLayer<(typeof rows)[number]>({
+            id: 'relation-peers-' + style.kind,
+            data: rows,
+            radiusUnits: 'common',
+            getPosition: (row) => [layout.positions[row.index * 2], layout.positions[row.index * 2 + 1], 0],
+            getRadius: (row) =>
+              layout.radii[row.index] * 1.15 + layout.sectors[layout.sectorOf[row.index]].spacing * 0.16,
+            radiusMinPixels: 6,
+            filled: false,
+            stroked: true,
+            lineWidthUnits: 'pixels',
+            getLineWidth: 1.25,
+            getLineColor: style.color,
+            pickable: false,
+          }),
+        );
+      }
+
       layers.push(
         new ScatterplotLayer<number>({
           id: 'selection',
@@ -298,7 +376,7 @@
           stroked: true,
           lineWidthUnits: 'pixels',
           getLineWidth: 2,
-          getLineColor: [255, 255, 255, 235],
+          getLineColor: [36, 125, 141, 235],
           pickable: false,
           updateTriggers: { getPosition: si, getRadius: si },
         }),
@@ -313,7 +391,7 @@
         getText: (d) => `${d.name} · ${d.count}`,
         getSize: 13,
         sizeUnits: 'pixels',
-        getColor: [232, 238, 248, 236],
+        getColor: [32, 49, 60, 238],
         getTextAnchor: 'middle',
         getAlignmentBaseline: 'bottom',
         getPixelOffset: [0, -5],
@@ -322,7 +400,7 @@
         characterSet: charSet,
         fontSettings: { fontSize: 34, buffer: 4, sdf: false },
         background: true,
-        getBackgroundColor: [11, 14, 21, 176],
+        getBackgroundColor: [255, 255, 255, 222],
         backgroundPadding: [7, 3, 7, 3],
         pickable: false,
       }),
@@ -333,7 +411,7 @@
         getText: (d) => d.text,
         getSize: 11.5,
         sizeUnits: 'pixels',
-        getColor: [223, 230, 243, 242],
+        getColor: [35, 52, 63, 242],
         getTextAnchor: 'middle',
         getAlignmentBaseline: 'top',
         getPixelOffset: [0, 7],
@@ -342,7 +420,7 @@
         characterSet: charSet,
         fontSettings: { fontSize: 30, buffer: 3, sdf: false },
         background: true,
-        getBackgroundColor: [10, 13, 20, 158],
+        getBackgroundColor: [255, 255, 255, 212],
         backgroundPadding: [4, 2, 4, 2],
         pickable: false,
       }),
@@ -398,10 +476,10 @@
     return {
       text: `${nd.name} (${nd.symbol})\n${nd.market} · ${sector ? sector.name : '미상'}\n시총 ${fmtMcap(nd.mcap_100m)}`,
       style: {
-        background: 'rgba(12,15,22,0.92)',
-        border: '1px solid rgba(255,255,255,0.14)',
-        borderRadius: '8px',
-        color: '#e8eef8',
+        background: 'rgba(255,255,255,0.96)',
+        border: '1px solid rgba(32,52,64,0.16)',
+        borderRadius: '6px',
+        color: '#16212a',
         font: '12px/1.5 "Pretendard","Noto Sans KR",system-ui,sans-serif',
         padding: '8px 10px',
         whiteSpace: 'pre',
@@ -456,6 +534,33 @@
     const desired = Math.log2((0.32 * Math.min(width, height)) / Math.max(s ? s.spacing * 6 : 1, 1e-6));
     vs = { ...vs, target, zoom: clamp(Math.max(desired, fitZoom + 2.2), vs.minZoom, vs.maxZoom) };
     beginTransition(820);
+  }
+
+  export function flyToRelationNodes(indices: number[]): void {
+    const valid = [...new Set(indices)].filter((i) => i >= 0 && i < layout.n);
+    if (valid.length === 0) return;
+    if (valid.length === 1) {
+      flyToNode(valid[0]);
+      return;
+    }
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const i of valid) {
+      const x = layout.positions[i * 2], y = layout.positions[i * 2 + 1];
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+    }
+    const spanX = Math.max(maxX - minX, 1);
+    const spanY = Math.max(maxY - minY, 1);
+    const target: [number, number, number] = [(minX + maxX) / 2, (minY + maxY) / 2, 0];
+    const usableW = width * 0.76;
+    const usableH = height * 0.56;
+    const zoom = clamp(
+      Math.log2(Math.min(usableW / (spanX * 1.25), usableH / (spanY * 1.25))),
+      vs.minZoom,
+      vs.maxZoom,
+    );
+    vs = { ...vs, target, zoom };
+    beginTransition(760);
   }
 
   export function resetView(): void {
@@ -525,9 +630,19 @@
     void selected;
     layersDirty = true;
   });
+
+  $effect(() => {
+    void relationHighlights;
+    layersDirty = true;
+  });
 </script>
 
-<div class="map" bind:this={container}></div>
+<div
+  class="map"
+  bind:this={container}
+  data-relation-highlights={relationHighlights.length}
+  data-relation-kinds={[...new Set(relationHighlights.map((row) => row.kind))].join(',')}
+></div>
 
 <style>
   .map {
