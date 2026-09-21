@@ -19,3 +19,50 @@ code_enum! {
         Rejected => "REJECTED",
     }
 }
+
+code_enum! {
+    /// Immutable economic ownership. An action never transfers a position's book.
+    pub enum EconomicBook {
+        /// Simulated positions; never part of a live account.
+        Shadow => "SHADOW",
+        /// Observed manual Toss positions; never merged with live execution.
+        ManualToss => "MANUAL_TOSS",
+        /// Positions originated and capitalized by autonomous execution.
+        AutoLive => "AUTO_LIVE",
+        /// Positions originated and capitalized by a human.
+        ManualLive => "MANUAL_LIVE",
+    }
+}
+
+code_enum! {
+    /// Who requested an action, independently of the position's economic owner.
+    pub enum ActionActor {
+        /// An autonomous action, including management of a manual-origin lot.
+        Auto => "AUTO",
+        /// A human action, including management of an auto-origin lot.
+        Human => "HUMAN",
+    }
+}
+
+code_enum! {
+    /// Whether an auto-origin position's actual path contains human actions.
+    pub enum InterventionStatus {
+        /// No human action has changed this auto-origin lot.
+        Autonomous => "AUTONOMOUS",
+        /// At least one human action changed it; sticky through subsequent auto fills.
+        HumanIntervened => "HUMAN_INTERVENED",
+        /// Not an auto-origin lot, or legacy provenance is unstated.
+        NotApplicable => "NOT_APPLICABLE",
+    }
+}
+
+/// Attribution carried from intent to fill, not inferred from a strategy name.
+/// The pin names the originating owner; `actor` names this particular action.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionProvenance {
+    /// Book the target lot belongs to, fixed by its opening allocation.
+    pub book: EconomicBook,
+    /// Requesting actor. The intent id identifies the individual action.
+    pub actor: ActionActor,
+}

@@ -55,6 +55,7 @@
 use std::collections::BTreeMap;
 
 use stock_domain::error::DomainError;
+use stock_domain::human::ActionProvenance;
 use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::package::PositionPin;
 use stock_domain::time::OrderingKey;
@@ -139,6 +140,8 @@ impl AllocationRule {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct VirtualFillAllocation {
+    provenance: Option<ActionProvenance>,
+    side: Side,
     fill_id: FillId,
     /// Broker order the fill was executed on, copied from
     /// [`FillAllocator::expected_order`]. See the accessor.
@@ -154,6 +157,16 @@ pub struct VirtualFillAllocation {
 }
 
 impl VirtualFillAllocation {
+    /// Economic book and action actor, preserved by allocator restart.
+    pub const fn provenance(&self) -> Option<ActionProvenance> {
+        self.provenance
+    }
+
+    /// Executed side; callers may not reinterpret an exit as an entry.
+    pub const fn side(&self) -> Side {
+        self.side
+    }
+
     /// Broker fill this row came from.
     pub const fn fill_id(&self) -> &FillId {
         &self.fill_id
@@ -224,6 +237,7 @@ impl VirtualFillAllocation {
 /// One intent's outstanding share of a broker order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AllocEntry {
+    provenance: Option<ActionProvenance>,
     intent_id: IntentId,
     strategy_id: StrategyId,
     pin: PositionPin,
@@ -287,6 +301,8 @@ impl FillAllocator {
 
         let mut entries: Vec<AllocEntry> = Vec::with_capacity(allocation.len());
         for row in allocation {
+            // One broker delta may carry several economic books. Preserve each
+            // row's provenance; only the downstream lot ledger is book-specific.
             if row.side() != side {
                 return Err(AttributionError::MixedSides);
             }
@@ -338,6 +354,7 @@ impl FillAllocator {
                 });
             }
             entries.push(AllocEntry {
+                provenance: row.provenance(),
                 intent_id: row.intent_id().clone(),
                 strategy_id: row.strategy_id().clone(),
                 pin: row.pin().clone(),
@@ -515,6 +532,8 @@ impl FillAllocator {
                 }
             };
             rows.push(VirtualFillAllocation {
+                provenance: entry.provenance,
+                side: self.side,
                 fill_id: fill.fill_id.clone(),
                 order_id: self.expected_order.clone(),
                 intent_id: entry.intent_id.clone(),
@@ -589,6 +608,8 @@ struct FillAllocatorWire {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AllocEntryWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provenance: Option<ActionProvenance>,
     intent_id: String,
     strategy_id: String,
     pin: PositionPin,
@@ -634,6 +655,7 @@ impl From<FillAllocator> for FillAllocatorWire {
                 .entries
                 .iter()
                 .map(|entry| AllocEntryWire {
+                    provenance: entry.provenance,
                     intent_id: entry.intent_id.to_string(),
                     strategy_id: entry.strategy_id.to_string(),
                     pin: entry.pin.clone(),
@@ -730,6 +752,7 @@ impl TryFrom<FillAllocatorWire> for FillAllocator {
                 wire.side,
                 Qty::new(entry.target_raw, 0)?,
                 entry.ordering.clone(),
+                entry.provenance,
             ));
         }
         let mut allocator = FillAllocator::new(&rows, wire.expected_order)?;
@@ -849,6 +872,8 @@ impl TryFrom<FillAllocatorWire> for FillAllocator {
                     .checked_add(row.allocated_qty.raw())
                     .ok_or(AttributionError::Overflow("fill_allocator.allocated_qty"))?;
                 rebuilt.push(VirtualFillAllocation {
+                    provenance: entry.provenance,
+                    side: allocator.side,
                     fill_id: group.fill_id.clone(),
                     // The order is the allocator's, never the document's:
                     // a row cannot name a broker order this allocator was not

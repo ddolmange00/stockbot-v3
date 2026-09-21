@@ -681,7 +681,7 @@ impl FillContext {
 // ───────────────────────────────────────────────────────────── outputs
 
 /// One simulated fill.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SimFill {
     at_ns: i64,
     qty: Qty,
@@ -742,7 +742,7 @@ impl SimFill {
 }
 
 /// What a fill model concluded.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct FillOutcome {
     filled: Qty,
     fills: Vec<SimFill>,

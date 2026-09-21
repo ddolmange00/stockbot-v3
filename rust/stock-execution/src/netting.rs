@@ -22,6 +22,10 @@
 //!   fill allocation is ever produced for it: a virtual +20/−30 recorded as a
 //!   real fill would fabricate turnover and cost.
 //!
+//! Economic books are attribution, not broker partitions. All intents for one
+//! account × instrument offset together, including AUTO_LIVE and MANUAL_LIVE;
+//! each surviving allocation retains its original book and action actor.
+//!
 //! # Provenance travels, it is never re-supplied
 //!
 //! Each [`StrategyIntent`] carries one [`PositionPin`] — package id, package
@@ -66,6 +70,7 @@
 use core::cmp::Ordering;
 
 use stock_domain::error::DomainError;
+use stock_domain::human::ActionProvenance;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Money, Price, Qty};
@@ -175,8 +180,9 @@ impl AccountKey {
 /// [`StrategyIntent::new`] is the only way in, which is what makes
 /// `strategy_id == pin.management_owner_strategy` an invariant rather than a
 /// convention (`IMP-CODE-RULES` §2).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct StrategyIntent {
+    provenance: Option<ActionProvenance>,
     intent_id: IntentId,
     strategy_id: StrategyId,
     pin: PositionPin,
@@ -190,6 +196,18 @@ pub struct StrategyIntent {
 }
 
 impl StrategyIntent {
+    /// Declares the immutable target book and the independent action actor.
+    /// Legacy `new` intents remain explicitly unclassified until this is called.
+    pub fn with_provenance(mut self, provenance: ActionProvenance) -> Self {
+        self.provenance = Some(provenance);
+        self
+    }
+
+    /// Attribution of this action; `None` is legacy/unknown, never AUTO by default.
+    pub const fn provenance(&self) -> Option<ActionProvenance> {
+        self.provenance
+    }
+
     /// The one construction path.
     ///
     /// Refuses a quantity that is not strictly positive whole shares and — the
@@ -240,6 +258,7 @@ impl StrategyIntent {
             });
         }
         Ok(StrategyIntent {
+            provenance: None,
             intent_id,
             strategy_id,
             pin,
@@ -258,7 +277,7 @@ impl StrategyIntent {
         &self.intent_id
     }
 
-    /// Strategy that issued it, equal to the pin's management owner.
+    /// Origin management owner, equal to the pin. The action actor is separate.
     pub const fn strategy_id(&self) -> &StrategyId {
         &self.strategy_id
     }
@@ -366,6 +385,7 @@ impl BrokerOrder {
 /// statement about what netting saw, not a shape a caller fills in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntentAttribution {
+    provenance: Option<ActionProvenance>,
     intent_id: IntentId,
     strategy_id: StrategyId,
     side: Side,
@@ -373,6 +393,11 @@ pub struct IntentAttribution {
 }
 
 impl IntentAttribution {
+    /// Actor and target economic book, even when an intent nets out without a fill.
+    pub const fn provenance(&self) -> Option<ActionProvenance> {
+        self.provenance
+    }
+
     /// Intent id.
     pub const fn intent_id(&self) -> &IntentId {
         &self.intent_id
@@ -422,6 +447,7 @@ impl IntentAttribution {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutedAllocation {
+    provenance: Option<ActionProvenance>,
     intent_id: IntentId,
     strategy_id: StrategyId,
     pin: PositionPin,
@@ -432,6 +458,11 @@ pub struct ExecutedAllocation {
 }
 
 impl ExecutedAllocation {
+    /// Book and actor copied unchanged from the originating intent.
+    pub const fn provenance(&self) -> Option<ActionProvenance> {
+        self.provenance
+    }
+
     /// Re-assembles a row that was already produced by [`net_intents`] and
     /// then persisted — the restore half of
     /// [`crate::attribution::FillAllocator`]'s wire shape.
@@ -445,6 +476,7 @@ impl ExecutedAllocation {
     /// allocator is exactly as trustworthy as a freshly built one, and no
     /// caller outside this crate can reach either path
     /// (`GPT-AUTO-CHECK-8c-0005` P0-1).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn restored(
         intent_id: IntentId,
         strategy_id: StrategyId,
@@ -453,8 +485,10 @@ impl ExecutedAllocation {
         side: Side,
         qty: Qty,
         ordering: OrderingKey,
+        provenance: Option<ActionProvenance>,
     ) -> ExecutedAllocation {
         ExecutedAllocation {
+            provenance,
             intent_id,
             strategy_id,
             pin,
@@ -984,6 +1018,7 @@ pub fn net_intents(
     let intent_attribution: Vec<IntentAttribution> = sorted
         .iter()
         .map(|intent| IntentAttribution {
+            provenance: intent.provenance,
             intent_id: intent.intent_id.clone(),
             strategy_id: intent.strategy_id.clone(),
             side: intent.side,
@@ -1022,6 +1057,7 @@ pub fn net_intents(
                 continue;
             }
             executed_allocation.push(ExecutedAllocation {
+                provenance: intent.provenance,
                 intent_id: intent.intent_id.clone(),
                 strategy_id: intent.strategy_id.clone(),
                 pin: intent.pin.clone(),
@@ -1229,6 +1265,7 @@ mod tests {
     #[test]
     fn an_allocation_pinned_to_another_strategy_is_refused() {
         let row = ExecutedAllocation {
+            provenance: None,
             intent_id: IntentId::new("i-w07").expect("intent id"),
             strategy_id: StrategyId::new("W07").expect("strategy id"),
             pin: PositionPin::new(

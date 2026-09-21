@@ -300,7 +300,7 @@ fn required_text(field: &str, value: impl Into<String>) -> Result<String, Shadow
 /// with one of them missing is not attributable to a build: `STRATEGY.md` §11
 /// makes the fill model and the cost model two of the seven version axes a
 /// trial is keyed by.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ModelVersions {
     fill_model_version: String,
     cost_model_version: String,

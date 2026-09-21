@@ -35,6 +35,19 @@
 //! package opens a **new lot** under a new id, side by side with the old one.
 //! That is the whole of "no auto-migrate": not a policy, an absent function.
 //!
+//! # Economic ownership and intervention
+//!
+//! `for_book` isolates SHADOW, MANUAL_TOSS, AUTO_LIVE and MANUAL_LIVE.
+//! Action actor travels independently on allocations. An AUTO_LIVE human fill
+//! freezes the pre-fill lot as an autonomous continuation; actual AUTO fills
+//! after that point do not advance it. The pinned policy must be replayed with
+//! the continuation inventory and original decision tape, then its realistic
+//! shadow fills are applied through the same allocator and lot arithmetic.
+//! `strategy_realized_pnl` refuses to call an uncontinued human exit autonomous.
+//! Actual P&L belongs only to `lots`; continuations are comparison-only. Their
+//! difference is reported only after both paths close, never posted as cash.
+//! Legacy `new` ledgers remain unclassified and cannot publish book P&L.
+//!
 //! # Rounding
 //!
 //! `cost_basis` is the exact integer sum of `allocated_qty × price` and is the
@@ -74,15 +87,21 @@
 //! cannot tell that case from a tampered replay, and refusing is the side that
 //! moves no shares.
 
+use std::collections::BTreeMap;
+
 use stock_domain::error::DomainError;
+use stock_domain::human::{ActionActor, EconomicBook, InterventionStatus};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::package::PositionPin;
-use stock_position::{FillId, Side};
+use stock_position::{FillId, OrderId, Side};
 use thiserror::Error;
 
-use crate::attribution::VirtualFillAllocation;
+use crate::attribution::{AllocationRule, BrokerFill, FillAllocator, VirtualFillAllocation};
 use crate::fill::{FillFacts, FillFactsError, FillLedger, FillVerdict};
+use crate::fill_model::{Arm, FillOutcome};
+use crate::netting::{StrategyIntent, net_intents};
+use crate::shadow::ModelVersions;
 
 /// Stable lot identifier.
 ///
@@ -126,6 +145,9 @@ pub struct PositionLot {
     cost_basis: Money,
     avg_cost: Price,
     accrued_fee: Money,
+    entry_fee_basis: Money,
+    realized_pnl: Money,
+    actions: Vec<VirtualFillAllocation>,
     management_owner: PositionPin,
     opened_by_fill_ids: Vec<FillId>,
     /// Every broker fill already applied to this lot, with the facts it
@@ -135,6 +157,56 @@ pub struct PositionLot {
 }
 
 impl PositionLot {
+    /// Economic book fixed by the opening allocation. Legacy rows remain unknown.
+    pub fn economic_book(&self) -> Option<EconomicBook> {
+        self.actions
+            .first()
+            .and_then(|a| a.provenance())
+            .map(|p| p.book)
+    }
+
+    /// Every applied action, including its actor and intent/order/fill identities.
+    /// Duplicate deliveries add no row. A late fill retains the order's actor.
+    pub fn actions(&self) -> &[VirtualFillAllocation] {
+        &self.actions
+    }
+
+    /// Sticky actual-path status, independent of who made the last exit.
+    pub fn intervention_status(&self) -> InterventionStatus {
+        if self.economic_book() != Some(EconomicBook::AutoLive) {
+            InterventionStatus::NotApplicable
+        } else if self.actions.iter().any(|a| {
+            a.provenance()
+                .is_some_and(|p| p.actor == ActionActor::Human)
+        }) {
+            InterventionStatus::HumanIntervened
+        } else {
+            InterventionStatus::Autonomous
+        }
+    }
+
+    /// Realized P&L net of exit fees and the entry fees released with sold shares.
+    /// On a full exit every cost/fee minor unit has been released exactly once.
+    pub const fn realized_pnl(&self) -> Money {
+        self.realized_pnl
+    }
+
+    fn check_action(&self, alloc: &VirtualFillAllocation) -> Result<(), LotError> {
+        for previous in &self.actions {
+            if previous.fill_id() == alloc.fill_id() && previous != alloc {
+                return Err(LotError::ActionConflict);
+            }
+            if previous.order_id() == alloc.order_id()
+                && (previous.intent_id() != alloc.intent_id()
+                    || previous.provenance() != alloc.provenance()
+                    || previous.side() != alloc.side())
+            {
+                return Err(LotError::ActionConflict);
+            }
+        }
+        Ok(())
+    }
+
     /// Opens a lot from one fill allocation.
     ///
     /// There is **no** public constructor and no pin parameter: a lot's
@@ -170,6 +242,9 @@ impl PositionLot {
             cost_basis,
             avg_cost: price,
             accrued_fee: alloc.allocated_fee(),
+            entry_fee_basis: alloc.allocated_fee(),
+            realized_pnl: Money::new(0, price.scale())?,
+            actions: vec![alloc.clone()],
             management_owner: alloc.pin().clone(),
             opened_by_fill_ids: vec![alloc.fill_id().clone()],
             fills,
@@ -260,7 +335,77 @@ pub enum LotApplied {
     Replayed,
 }
 
-/// The lots of one instrument for one account.
+/// A strategy-only branch anchored immediately before the first human fill.
+/// It uses the same lot arithmetic and pin as the actual path, but is never
+/// included in net holdings, reconciliation or actual-account P&L.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AutonomousContinuation {
+    fork_fill_id: FillId,
+    lot: PositionLot,
+    steps: Vec<AutonomousStep>,
+}
+
+/// Evidence for one terminal simulated order on the independent strategy path.
+/// Partial fills belong to one outcome; OPEN outcomes must finish before filing.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AutonomousStep {
+    intent: StrategyIntent,
+    outcome: FillOutcome,
+    versions: ModelVersions,
+    evidence_refs: Vec<String>,
+}
+
+impl AutonomousContinuation {
+    /// Actual fill whose human action caused the fork; not a simulated fill.
+    pub const fn fork_fill_id(&self) -> &FillId {
+        &self.fork_fill_id
+    }
+
+    /// Preserved inventory, basis, fees, pin and strategy-only realized outcome.
+    pub const fn lot(&self) -> &PositionLot {
+        &self.lot
+    }
+
+    /// Model results and original evidence; restart replays the same inputs.
+    pub fn steps(&self) -> &[AutonomousStep] {
+        &self.steps
+    }
+}
+
+impl AutonomousStep {
+    /// Autonomous intent, sized against the continuation's inventory.
+    pub const fn intent(&self) -> &StrategyIntent {
+        &self.intent
+    }
+
+    /// Exact per-fill prices/fees from the existing shadow model, never its MTM P&L.
+    pub const fn outcome(&self) -> &FillOutcome {
+        &self.outcome
+    }
+
+    /// Frozen fill/cost model versions.
+    pub const fn versions(&self) -> &ModelVersions {
+        &self.versions
+    }
+
+    /// References to the decision tape and simulation evidence.
+    pub fn evidence_refs(&self) -> &[String] {
+        &self.evidence_refs
+    }
+}
+
+/// Comparable, fully realized outcomes. This is a report, never a ledger entry.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct InterventionComparison {
+    /// Actual net realized P&L, already counted in the origin economic book.
+    pub actual: Money,
+    /// Independently continued strategy net outcome, excluded from actual P&L.
+    pub autonomous: Money,
+    /// `actual - autonomous`; positive means the intervention improved outcome.
+    pub intervention_delta: Money,
+}
+
+/// The actual lots of one instrument, one account and one economic book.
 ///
 /// Each lot carries its own [`FillLedger`], so a broker fill is applied to a
 /// lot exactly once however many times it is delivered. The allocator
@@ -273,14 +418,276 @@ pub enum LotApplied {
 pub struct LotLedger {
     instrument_id: InstrumentId,
     lots: Vec<PositionLot>,
+    book: Option<EconomicBook>,
+    autonomous: BTreeMap<LotId, AutonomousContinuation>,
 }
 
 impl LotLedger {
-    /// An empty ledger for one instrument.
+    /// Settled pure strategy outcome. Human-intervened lots require an independently
+    /// settled continuation; manual/legacy books and still-open paths return None.
+    pub fn strategy_realized_pnl(&self, lot_id: &LotId) -> Result<Option<Money>, LotError> {
+        let actual = self
+            .lot(lot_id)
+            .ok_or_else(|| LotError::UnknownLot(lot_id.clone()))?;
+        if self.book != Some(EconomicBook::AutoLive) {
+            return Ok(None);
+        }
+        let strategy = match self.autonomous.get(lot_id) {
+            Some(branch) if !branch.steps.is_empty() => &branch.lot,
+            Some(_) => return Ok(None),
+            None => actual,
+        };
+        Ok(strategy.is_closed().then_some(strategy.realized_pnl))
+    }
+
+    /// Strategy-only branch, absent until an AUTO_LIVE lot is human-intervened.
+    pub fn autonomous_continuation(&self, lot_id: &LotId) -> Option<&AutonomousContinuation> {
+        self.autonomous.get(lot_id)
+    }
+
+    /// Final comparison is unavailable while either path still holds inventory.
+    /// Missing continuation evidence is never replaced by the human exit price.
+    pub fn intervention_comparison(
+        &self,
+        lot_id: &LotId,
+    ) -> Result<Option<InterventionComparison>, LotError> {
+        let actual = self
+            .lot(lot_id)
+            .ok_or_else(|| LotError::UnknownLot(lot_id.clone()))?;
+        let Some(continuation) = self.autonomous.get(lot_id) else {
+            return Ok(None);
+        };
+        if !actual.is_closed() || !continuation.lot.is_closed() || continuation.steps.is_empty() {
+            return Ok(None);
+        }
+        let scale = actual
+            .realized_pnl
+            .scale()
+            .max(continuation.lot.realized_pnl.scale());
+        let actual = actual.realized_pnl.normalize_to(scale)?;
+        let autonomous = continuation.lot.realized_pnl.normalize_to(scale)?;
+        Ok(Some(InterventionComparison {
+            actual,
+            autonomous,
+            intervention_delta: checked_sub("intervention.delta", actual, autonomous)?,
+        }))
+    }
+
+    /// Continues the preserved strategy path with a terminal realistic shadow
+    /// outcome. Callers run the pinned strategy against this branch's inventory
+    /// and its original decision tape, not against the human-modified actual lot.
+    /// No actual AUTO action is copied implicitly after the fork: even its size
+    /// may depend on the human intervention. Pending/late orders likewise need
+    /// their independent continuation on the same tape.
+    ///
+    /// Exact order replays are no-ops; changed evidence under the same intent id
+    /// is a conflict. Every fill passes through existing netting, allocation and
+    /// lot reducers. A failed multi-fill outcome changes neither branch. Restore
+    /// actual allocations through `FillAllocator` and replay delivery order, then
+    /// replay these steps (re-derive outcomes from the recorded shadow tape).
+    pub fn continue_autonomous(
+        &mut self,
+        intent: &StrategyIntent,
+        outcome: &FillOutcome,
+        versions: &ModelVersions,
+        evidence_refs: &[String],
+    ) -> Result<LotApplied, LotError> {
+        use crate::fill_model::Remainder;
+
+        let provenance = intent.provenance().ok_or(LotError::BookMismatch)?;
+        if self.book != Some(EconomicBook::AutoLive)
+            || provenance.book != EconomicBook::AutoLive
+            || provenance.actor != ActionActor::Auto
+            || intent.instrument_id() != &self.instrument_id
+        {
+            return Err(LotError::Counterfactual(
+                "requires an AUTO intent in the originating book",
+            ));
+        }
+        let lot_id = intent.lot_id().ok_or(LotError::MissingLotId)?;
+        let branch = self
+            .autonomous
+            .get(lot_id)
+            .ok_or(LotError::Counterfactual("no human-intervention anchor"))?;
+        if branch.lot.management_owner != *intent.pin() {
+            return Err(LotError::Counterfactual("origin pin must remain unchanged"));
+        }
+        if outcome.arm() != Arm::Realistic
+            || matches!(outcome.remainder(), Remainder::Open)
+            || outcome.filled().raw() > intent.qty().raw()
+            || (outcome.remainder() == Remainder::Filled && outcome.filled() != intent.qty())
+            || evidence_refs.is_empty()
+            || evidence_refs
+                .iter()
+                .any(|reference| reference.trim().is_empty())
+        {
+            return Err(LotError::Counterfactual(
+                "requires terminal realistic fills and nonblank evidence",
+            ));
+        }
+        let step = AutonomousStep {
+            intent: intent.clone(),
+            outcome: outcome.clone(),
+            versions: versions.clone(),
+            evidence_refs: evidence_refs.to_vec(),
+        };
+        if let Some(previous) = branch
+            .steps
+            .iter()
+            .find(|s| s.intent.intent_id() == intent.intent_id())
+        {
+            return if previous == &step {
+                Ok(LotApplied::Replayed)
+            } else {
+                Err(LotError::Counterfactual("conflicting continuation intent"))
+            };
+        }
+        if let Some(previous) = branch.steps.last()
+            && (previous.versions != *versions || previous.intent.ordering() >= intent.ordering())
+        {
+            return Err(LotError::Counterfactual(
+                "model versions or causal order changed",
+            ));
+        }
+        // Synthetic identities live only in this isolated branch. Length-prefixed
+        // intent plus fill index is injective; no wall clock or random id enters.
+        let id = format!(
+            "cf:{}:{}",
+            intent.intent_id().as_str().len(),
+            intent.intent_id()
+        );
+        let order_id = OrderId::new(&id).map_err(|e| LotError::Execution(e.to_string()))?;
+        let netted = net_intents(
+            intent.account(),
+            intent.instrument_id(),
+            std::slice::from_ref(intent),
+        )
+        .map_err(|e| LotError::Execution(e.to_string()))?;
+        let mut allocator = FillAllocator::new(netted.executed_allocation(), order_id.clone())
+            .map_err(|e| LotError::Execution(e.to_string()))?;
+        let mut isolated = LotLedger::for_book(self.instrument_id.clone(), EconomicBook::AutoLive);
+        isolated.lots.push(branch.lot.clone());
+        // Shadow fee models can carry finer precision than exchange prices.
+        // Widen the isolated balance exactly; never round fees or actual cash.
+        let scale = outcome
+            .fills()
+            .iter()
+            .fold(branch.lot.avg_cost.scale(), |scale, fill| {
+                scale.max(fill.price().scale()).max(fill.fee().scale())
+            });
+        let balance = &mut isolated.lots[0];
+        balance.avg_cost = balance.avg_cost.normalize_to(scale)?;
+        balance.cost_basis = balance.cost_basis.normalize_to(scale)?;
+        balance.accrued_fee = balance.accrued_fee.normalize_to(scale)?;
+        balance.entry_fee_basis = balance.entry_fee_basis.normalize_to(scale)?;
+        balance.realized_pnl = balance.realized_pnl.normalize_to(scale)?;
+        for (index, fill) in outcome.fills().iter().enumerate() {
+            if index > 0 && outcome.fills()[index - 1].at_ns() > fill.at_ns() {
+                return Err(LotError::Counterfactual("fills must preserve tape order"));
+            }
+            let fill_id = FillId::new(format!("{id}:{index}"))
+                .map_err(|e| LotError::Execution(e.to_string()))?;
+            let price = fill.price().normalize_to(scale)?;
+            if let Some(limit) = intent.limit() {
+                let common = scale.max(limit.scale());
+                let price_raw = price.normalize_to(common)?.raw();
+                let limit_raw = limit.normalize_to(common)?.raw();
+                if match intent.side() {
+                    Side::Buy => price_raw > limit_raw,
+                    Side::Sell => price_raw < limit_raw,
+                } {
+                    return Err(LotError::Counterfactual(
+                        "fill violates the autonomous intent limit",
+                    ));
+                }
+            }
+            let rows = allocator
+                .allocate(
+                    &BrokerFill {
+                        fill_id,
+                        order_id: order_id.clone(),
+                        side: intent.side(),
+                        qty: fill.qty(),
+                        price,
+                        fee: fill.fee().normalize_to(scale)?,
+                    },
+                    None,
+                    AllocationRule::ProRata,
+                )
+                .map_err(|e| LotError::Execution(e.to_string()))?;
+            for row in &rows {
+                match row.side() {
+                    Side::Buy => isolated.open_lot(row, price)?,
+                    Side::Sell => isolated.reduce_lot(row, price)?,
+                };
+            }
+        }
+        let mut completed = branch.clone();
+        completed.lot = isolated.lots.remove(0);
+        completed.steps.push(step);
+        self.autonomous.insert(lot_id.clone(), completed);
+        Ok(LotApplied::Applied)
+    }
+
+    /// One instrument in exactly one economic book. No action can change this.
+    pub fn for_book(instrument_id: InstrumentId, book: EconomicBook) -> Self {
+        Self {
+            book: Some(book),
+            ..Self::new(instrument_id)
+        }
+    }
+
+    /// Economic book, or explicitly unclassified for the legacy constructor.
+    pub const fn economic_book(&self) -> Option<EconomicBook> {
+        self.book
+    }
+
+    /// Actual realized P&L for this book only. Counterfactuals never participate.
+    /// An empty book has no money grid yet; legacy/unknown ownership is refused.
+    pub fn actual_realized_pnl(&self) -> Result<Option<Money>, LotError> {
+        if self.book.is_none() {
+            return Err(LotError::BookMismatch);
+        }
+        self.lots.iter().try_fold(None, |total, lot| {
+            Ok(Some(match total {
+                None => lot.realized_pnl,
+                Some(total) => checked_add("ledger.realized_pnl", total, lot.realized_pnl)?,
+            }))
+        })
+    }
+
+    fn check_book(&self, alloc: &VirtualFillAllocation) -> Result<(), LotError> {
+        if self.book != alloc.provenance().map(|p| p.book) {
+            return Err(LotError::BookMismatch);
+        }
+        Ok(())
+    }
+
+    fn fork_before(&mut self, index: usize, alloc: &VirtualFillAllocation) {
+        if alloc
+            .provenance()
+            .is_some_and(|p| p.book == EconomicBook::AutoLive && p.actor == ActionActor::Human)
+        {
+            let lot = &self.lots[index];
+            self.autonomous
+                .entry(lot.lot_id.clone())
+                .or_insert_with(|| AutonomousContinuation {
+                    fork_fill_id: alloc.fill_id().clone(),
+                    lot: lot.clone(),
+                    steps: Vec::new(),
+                });
+        }
+    }
+
+    /// An unclassified legacy ledger for one instrument. It cannot consume an
+    /// explicitly attributed book or report economic performance. New callers
+    /// use `for_book`; an actor/book is never guessed for old tapes.
     pub fn new(instrument_id: InstrumentId) -> LotLedger {
         LotLedger {
             instrument_id,
             lots: Vec::new(),
+            book: None,
+            autonomous: BTreeMap::new(),
         }
     }
 
@@ -333,6 +740,7 @@ impl LotLedger {
         alloc: &VirtualFillAllocation,
         price: Price,
     ) -> Result<LotApplied, LotError> {
+        self.check_book(alloc)?;
         let Some(lot_id) = alloc.lot_id().cloned() else {
             return Err(LotError::MissingLotId);
         };
@@ -348,6 +756,15 @@ impl LotLedger {
         }
 
         let Some(index) = self.lots.iter().position(|lot| lot.lot_id == lot_id) else {
+            if alloc.provenance().is_some_and(|p| match p.book {
+                EconomicBook::AutoLive => p.actor != ActionActor::Auto,
+                EconomicBook::ManualLive | EconomicBook::ManualToss => {
+                    p.actor != ActionActor::Human
+                }
+                EconomicBook::Shadow => false,
+            }) {
+                return Err(LotError::OriginActorMismatch);
+            }
             let lot = PositionLot::open(lot_id, self.instrument_id.clone(), alloc, price, facts)?;
             self.lots.push(lot);
             return Ok(LotApplied::Applied);
@@ -376,7 +793,10 @@ impl LotLedger {
         // which has since been sold out must stay a no-op, not become a
         // refusal that a restart cannot get past.
         match existing.fills.check(alloc.fill_id(), &facts) {
-            FillVerdict::ExactDuplicate => return Ok(LotApplied::Replayed),
+            FillVerdict::ExactDuplicate => {
+                existing.check_action(alloc)?;
+                return Ok(LotApplied::Replayed);
+            }
             FillVerdict::Conflict { differs, .. } => {
                 return Err(LotError::FillConflict {
                     lot_id,
@@ -386,7 +806,12 @@ impl LotLedger {
             }
             FillVerdict::New => {}
         }
-        if existing.is_closed() {
+        existing.check_action(alloc)?;
+        if existing.is_closed()
+            && !existing.actions.iter().any(|previous| {
+                previous.order_id() == alloc.order_id() && previous.side() == Side::Buy
+            })
+        {
             return Err(LotError::ReopenClosedLot(lot_id));
         }
 
@@ -407,10 +832,18 @@ impl LotLedger {
             alloc.allocated_fee(),
         )?;
 
+        let new_entry_fee = checked_add(
+            "lot.entry_fee_basis",
+            existing.entry_fee_basis,
+            alloc.allocated_fee(),
+        )?;
+        self.fork_before(index, alloc);
         let lot = &mut self.lots[index];
         lot.qty = new_qty;
         lot.cost_basis = new_cost;
         lot.avg_cost = new_avg;
+        lot.entry_fee_basis = new_entry_fee;
+        lot.actions.push(alloc.clone());
         lot.accrued_fee = new_fee;
         lot.opened_by_fill_ids.push(alloc.fill_id().clone());
         lot.fills
@@ -458,6 +891,7 @@ impl LotLedger {
         alloc: &VirtualFillAllocation,
         price: Price,
     ) -> Result<LotApplied, LotError> {
+        self.check_book(alloc)?;
         let Some(lot_id) = alloc.lot_id().cloned() else {
             return Err(LotError::MissingLotId);
         };
@@ -493,7 +927,10 @@ impl LotLedger {
             return Err(LotError::ScaleMismatch("lot.avg_cost"));
         }
         match existing.fills.check(alloc.fill_id(), &facts) {
-            FillVerdict::ExactDuplicate => return Ok(LotApplied::Replayed),
+            FillVerdict::ExactDuplicate => {
+                existing.check_action(alloc)?;
+                return Ok(LotApplied::Replayed);
+            }
             FillVerdict::Conflict { differs, .. } => {
                 return Err(LotError::FillConflict {
                     lot_id,
@@ -503,6 +940,7 @@ impl LotLedger {
             }
             FillVerdict::New => {}
         }
+        existing.check_action(alloc)?;
         if qty.raw() > existing.qty.raw() {
             return Err(LotError::ReduceExceedsLot {
                 lot_id,
@@ -511,20 +949,49 @@ impl LotLedger {
             });
         }
 
-        let sold = mul_qty_price("reduce.sold_cost", qty, existing.avg_cost)?;
+        // Keep the existing conservative average-cost rule, but release the exact
+        // residual on the final exit: rounded display averages cannot create P&L.
         let new_qty = Qty::new(existing.qty.raw() - qty.raw(), 0)?;
-        let new_cost = if new_qty.raw() == 0 {
-            Money::new(0, existing.cost_basis.scale())?
+        let removed_cost = if new_qty.raw() == 0 {
+            existing.cost_basis
         } else {
+            let raw = (i128::from(qty.raw()) * i128::from(existing.avg_cost.raw()))
+                .min(i128::from(existing.cost_basis.raw()));
             Money::new(
-                (existing.cost_basis.raw() - sold.raw()).max(0),
-                existing.cost_basis.scale(),
+                i64::try_from(raw).map_err(|_| LotError::Overflow("reduce.cost"))?,
+                price.scale(),
             )?
         };
+        let entry_fee = Money::new(
+            i64::try_from(
+                i128::from(existing.entry_fee_basis.raw()) * i128::from(qty.raw())
+                    / i128::from(existing.qty.raw()),
+            )
+            .map_err(|_| LotError::Overflow("reduce.entry_fee"))?,
+            price.scale(),
+        )?;
+        let proceeds = mul_qty_price("reduce.proceeds", qty, price)?;
+        let pnl = checked_sub("reduce.pnl", proceeds, removed_cost)?;
+        let pnl = checked_sub("reduce.pnl", pnl, entry_fee)?;
+        let pnl = checked_sub("reduce.pnl", pnl, alloc.allocated_fee())?;
+        let new_realized = checked_add("lot.realized_pnl", existing.realized_pnl, pnl)?;
+        let new_cost = checked_sub("lot.cost_basis", existing.cost_basis, removed_cost)?;
+        let new_entry_fee =
+            checked_sub("lot.entry_fee_basis", existing.entry_fee_basis, entry_fee)?;
+        let new_fee = checked_add(
+            "lot.accrued_fee",
+            existing.accrued_fee,
+            alloc.allocated_fee(),
+        )?;
 
+        self.fork_before(index, alloc);
         let lot = &mut self.lots[index];
         lot.qty = new_qty;
         lot.cost_basis = new_cost;
+        lot.entry_fee_basis = new_entry_fee;
+        lot.accrued_fee = new_fee;
+        lot.realized_pnl = new_realized;
+        lot.actions.push(alloc.clone());
         lot.fills
             .record(alloc.fill_id().clone(), facts)
             .map_err(|_| LotError::InvalidField {
@@ -545,7 +1012,9 @@ impl LotLedger {
         Ok(Qty::new(total, 0)?)
     }
 
-    /// Compares the lot book against broker truth without touching either.
+    /// Compares this book's actual lots against the caller's book-attributed
+    /// broker quantity without touching either. Do not supply an account-wide
+    /// net containing other economic books; reconciliation must retain ownership.
     pub fn reconcile_net(&self, broker_net: Qty) -> Result<LotReconcile, LotError> {
         if broker_net.scale() != 0 {
             return Err(LotError::ScaleMismatch("reconcile.broker_net"));
@@ -588,6 +1057,12 @@ fn fill_facts(
     price: Price,
     side: Side,
 ) -> Result<FillFacts, LotError> {
+    if alloc.side() != side {
+        return Err(LotError::InvalidField {
+            field: "allocation.side",
+            reason: "must match the executed side",
+        });
+    }
     let facts = FillFacts::stated(
         side,
         alloc.allocated_qty(),
@@ -639,6 +1114,17 @@ fn checked_add(field: &'static str, a: Money, b: Money) -> Result<Money, LotErro
     Ok(Money::new(raw, a.scale())?)
 }
 
+fn checked_sub(field: &'static str, a: Money, b: Money) -> Result<Money, LotError> {
+    if a.scale() != b.scale() {
+        return Err(LotError::ScaleMismatch(field));
+    }
+    let raw = a
+        .raw()
+        .checked_sub(b.raw())
+        .ok_or(LotError::Overflow(field))?;
+    Ok(Money::new(raw, a.scale())?)
+}
+
 /// `ceil(num / den)` for a positive denominator.
 fn ceil_div(num: i64, den: i64) -> i64 {
     if den <= 0 {
@@ -646,7 +1132,7 @@ fn ceil_div(num: i64, den: i64) -> i64 {
     }
     // Truncation toward zero is already the ceiling for a negative numerator.
     if num > 0 {
-        (num + den - 1) / den
+        num / den + i64::from(num % den != 0)
     } else {
         num / den
     }
@@ -657,6 +1143,26 @@ fn ceil_div(num: i64, den: i64) -> i64 {
 /// Every way the lot ledger refuses. A refusal never mutates the ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LotError {
+    /// The allocation names a different book, or leaves a required book unknown.
+    #[error("economic book mismatch or unstated ownership")]
+    BookMismatch,
+
+    /// Opening actor does not match the declared origin book.
+    #[error("opening actor contradicts the origin book")]
+    OriginActorMismatch,
+
+    /// An already known fill/action changed actor or attribution.
+    #[error("action provenance conflicts with the recorded order/fill")]
+    ActionConflict,
+
+    /// A counterfactual continuation lacks its anchor or has contradictory evidence.
+    #[error("invalid autonomous continuation: {0}")]
+    Counterfactual(&'static str),
+
+    /// Netting or allocation refused a counterfactual fill.
+    #[error("counterfactual execution: {0}")]
+    Execution(String),
+
     /// A required identifier was blank.
     #[error("{0} must not be blank")]
     BlankField(&'static str),
@@ -721,7 +1227,9 @@ pub enum LotError {
         allocation_strategy: String,
     },
 
-    /// A closed lot cannot take new shares; open a new lot id.
+    /// A closed lot cannot take a new buy order; open a new lot id.
+    /// Late fills on a buy order already attributed to this lot remain receipts,
+    /// not a new entry authorization, and are applied exactly once.
     #[error("lot {0} is closed")]
     ReopenClosedLot(LotId),
 

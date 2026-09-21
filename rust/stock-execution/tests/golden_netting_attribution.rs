@@ -1194,10 +1194,11 @@ fn sell_allocation_pinned(
         qty,
         9,
     );
+    let order = format!("ord-i-{fill_name}");
     allocate_fill(
-        &fill(fill_name, Side::Sell, qty, price_raw, 0),
+        &fill_of(&order, fill_name, Side::Sell, qty, price_raw, 0),
         &allocation,
-        order_id("ord-1"),
+        order_id(&order),
         None,
         AllocationRule::ProRata,
     )
@@ -1225,10 +1226,19 @@ fn apply_buy(
         buy.qty,
         1,
     );
+    // Each fixture intent is a separate order; replaying it retains that id.
+    let order = format!("ord-i-{}", buy.fill);
     let rows = allocate_fill(
-        &fill(buy.fill, Side::Buy, buy.qty, buy.price_raw, buy.fee_raw),
+        &fill_of(
+            &order,
+            buy.fill,
+            Side::Buy,
+            buy.qty,
+            buy.price_raw,
+            buy.fee_raw,
+        ),
         &allocation,
-        order_id("ord-1"),
+        order_id(&order),
         None,
         AllocationRule::ProRata,
     )
@@ -2180,10 +2190,10 @@ fn p0_8c0005_replaying_the_opening_fill_of_a_closed_lot_is_still_quiet() {
     assert_eq!(ledger, closed);
 }
 
-/// A *new* fill on a closed lot is still refused: the quiet path above is the
-/// replay, not a reopening.
+/// A new buy order on a closed lot is still refused. Late fills on an already
+/// attributed buy order have separate coverage in `golden_mixed_provenance`.
 #[test]
-fn p0_8c0005_a_new_fill_still_cannot_reopen_a_closed_lot() {
+fn p0_8c0005_a_new_buy_order_still_cannot_reopen_a_closed_lot() {
     let owner = pin("W01", "1.0.0");
     let mut ledger = LotLedger::new(instrument());
     apply_buy(
