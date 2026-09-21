@@ -32,6 +32,13 @@
 //! [`crate::promotion`]'s evidence bundle and [`crate::no_trade`]'s memory of
 //! what was never entered — because both are read by the same promotion
 //! decision as the trial registry itself.
+//!
+//! [`ReleaseError`] is the release half ([`crate::release`]): a manifest that
+//! does not identify a build, a rollback run out of order, a traceability row
+//! that contradicts itself, an acceptance document assembled from evidence that
+//! is not there. It is separate for the same reason again — a caller promoting
+//! a build matches on [`ReleaseError::DirtyBuild`] and never on a tape's causal
+//! order.
 
 use thiserror::Error;
 
@@ -574,6 +581,134 @@ impl TrialError {
         }
     }
 }
+
+/// Every way a release bundle, a rollback, the traceability registry or a
+/// platform-100 gate refuses (`plan/impl/IMP-95-100-RELEASE.md`, ladder 95/100).
+///
+/// A separate enum for the reason the three above are separate: a caller
+/// promoting a build must be able to match on [`ReleaseError::DirtyBuild`]
+/// without also handling queue, tape and trial variants that no manifest can
+/// produce. Every variant here is a refusal to *declare something verified* —
+/// none of them is recoverable by substituting a default, because the default
+/// would be the "NOT_RUN 을 PASS 처리" the section's 금지 list forbids.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ReleaseError {
+    /// A field failed its own validation — a blank id, a hash that is not a
+    /// digest, a negative instant, a `PASS` with no evidence.
+    #[error("invalid field {field}: {reason}")]
+    InvalidField {
+        /// Dotted field path.
+        field: String,
+        /// Why it was refused.
+        reason: String,
+    },
+
+    /// The manifest was built from a dirty tree (`IMP-95-100` §1 *dirty build는
+    /// promotion 불가*, 금지 *dirty tree artifact promote*).
+    ///
+    /// Refused rather than warned: a dirty build's bytes correspond to no
+    /// commit, so no evidence taken against it can ever be re-derived.
+    #[error(
+        "release bundle {release_bundle_id} was built from a dirty tree and cannot be promoted"
+    )]
+    DirtyBuild {
+        /// The manifest that refused.
+        release_bundle_id: String,
+    },
+
+    /// A rollback step was attempted out of the §3 order.
+    ///
+    /// Covers skipping ahead, repeating a completed step and attempting
+    /// anything after `READY` (`expected` is then `"NONE"`). The same wording
+    /// [`RuntimeError::ShutdownOrder`] uses, for the same reason: the order is
+    /// the safety property itself — an active pointer swapped before the
+    /// checksum is a swap onto bytes nobody verified.
+    #[error("rollback order: expected {expected}, attempted {attempted}")]
+    RollbackOrder {
+        /// The step that must come next.
+        expected: &'static str,
+        /// The step that was attempted.
+        attempted: &'static str,
+    },
+
+    /// The old artifact's recorded digest and the observed digest differ
+    /// (`IMP-95-100` §3 *old artifact 존재/checksum*).
+    #[error("artifact {artifact} checksum mismatch: expected {expected}, observed {observed}")]
+    ChecksumMismatch {
+        /// Which artifact was checked.
+        artifact: String,
+        /// The digest the previous deployment recorded.
+        expected: String,
+        /// The digest actually observed on disk.
+        observed: String,
+    },
+
+    /// The rollback was handed an artifact belonging to a different release
+    /// bundle (`IMP-95-100` §3 *새 build를 만들어 "rollback"하지 않는다*).
+    #[error("rollback must restore release bundle {previous}, not {attempted}")]
+    ForeignBundle {
+        /// The bundle the previous deployment shipped.
+        previous: String,
+        /// The bundle the supplied artifact belongs to.
+        attempted: String,
+    },
+
+    /// The traceability registry already holds this `check_id`
+    /// (`IMP-95-100` §7).
+    ///
+    /// Refused rather than overwritten: two rows under one id is one row whose
+    /// history was silently discarded.
+    #[error("check {0} is already registered")]
+    DuplicateCheck(String),
+
+    /// The registry holds no row with this `check_id`.
+    ///
+    /// Refused rather than created on the spot, for the reason
+    /// [`RuntimeError::UnknownAlert`] gives: a result for a check nobody
+    /// registered is a wiring fault, and inventing the row would hide it.
+    #[error("unknown check: {0}")]
+    UnknownCheck(String),
+
+    /// A verification stamped before the one already on the row.
+    ///
+    /// The same rule [`RuntimeError::ClockRegression`] applies, restated for
+    /// the registry: `last_verified_at` is what "PASS 영구 아님" (§8) is
+    /// measured against, and a row whose instants run backwards cannot answer
+    /// *was this checked before or after the change*.
+    #[error("check {check_id} verified at {verified_at_ns} precedes the recorded {previous_ns}")]
+    VerificationRegression {
+        /// The check that refused.
+        check_id: String,
+        /// The instant that arrived.
+        verified_at_ns: i64,
+        /// The instant already on record.
+        previous_ns: i64,
+    },
+
+    /// A ladder stage has no required check carrying canonical evidence under
+    /// this release bundle (`IMP-95-100` §9 *각 그룹 최소 하나의 canonical
+    /// evidence artifact*).
+    #[error("ladder stage {stage} has no required check with canonical evidence")]
+    MissingGroupEvidence {
+        /// Contract code of the stage that is empty.
+        stage: &'static str,
+    },
+
+    /// A contract string did not name a known variant.
+    #[error("unknown code: {0}")]
+    UnknownCode(String),
+}
+
+impl ReleaseError {
+    /// Shorthand for [`ReleaseError::InvalidField`].
+    pub(crate) fn invalid(field: &str, reason: &str) -> ReleaseError {
+        ReleaseError::InvalidField {
+            field: field.to_string(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
 /// Pure IPC construction, framing, session and queue refusals (IN-0052).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IpcError {

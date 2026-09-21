@@ -30,6 +30,8 @@
 //!   §11's three counterfactual classes, the evidence a refusal preserves and
 //!   the one-shot forward outcome
 //! - [`alert`]    — durable alert rows with fingerprint dedup, and the incident review gate
+//! - [`release`]  — §1 release bundle identity, §3 rollback, §6~§9 traceability
+//!   and platform-100 acceptance, §10/§11/§14 gates
 //! - [`error`]    — the refusal types: `RuntimeError` for the live kernel,
 //!   `TapeError` for tape/replay, `TrialError` for trial registration, purge
 //!   and labelling
@@ -59,6 +61,7 @@ pub mod pressure;
 pub mod promotion;
 pub mod queue;
 pub mod reaper;
+pub mod release;
 pub mod replay;
 pub mod schedule;
 pub mod tape;
@@ -70,7 +73,7 @@ pub use availability::{
     select_trainable,
 };
 pub use error::IpcError;
-pub use error::{RuntimeError, TapeError, TrialError};
+pub use error::{ReleaseError, RuntimeError, TapeError, TrialError};
 pub use holdout::{
     AccessPurpose, Actor, HoldoutAccess, HoldoutLedger, HoldoutStatus, OpenBudget, ResultRef,
     VERSION_AXES, VersionTuple,
@@ -87,9 +90,19 @@ pub use promotion::{
     TIER1_MAX_MDD_K, TIER1_MIN_CLOSED, TIER2_MAX_PBO, TIER2_MIN_DSR, TIER2_MIN_SHARPE, TierGate,
     TierVerdict, UntouchedResult, Withheld,
 };
+pub use release::{
+    AcceptanceCheck, AcceptanceStatus, ArtifactEvidence, ArtifactName, ChangeKind, CheckId,
+    CheckOutcome, CheckOwner, CheckRecord, CheckRecordDraft, CheckRegistry, CheckStatus,
+    DeploymentRevision, EvidenceRef, GateItem, GateReport, ImpactAxis, ImpactGraph, ImpactSet,
+    ImplementationPath, LadderStage, LiveReadyDryFailure, LiveReadyDryItem,
+    PLATFORM_ACCEPTANCE_SCHEMA_ID, Platform100Item, PlatformAcceptance, PlatformAcceptanceWire,
+    ROLLBACK_STEPS, ReleaseBundle, ReleaseBundleDraft, RequirementRef, RollbackAction,
+    RollbackPlan, RollbackProgress, RollbackStep, ShadowCompleteItem, TestId,
+};
 pub use replay::{
-    DeterminismFailure, DeterminismVerdict, NotComparableReason, ReplayHash, ReplayHashDraft,
-    ReplayHashInput, ReplayMode, ReproCapsule, ReproCapsuleDraft,
+    DatasetRestore, DatasetRestoreDraft, DeterminismFailure, DeterminismVerdict, InputSnapshot,
+    NotComparableReason, ReplayHash, ReplayHashDraft, ReplayHashInput, ReplayMode, ReproCapsule,
+    ReproCapsuleDraft,
 };
 pub use tape::{
     CapitalOpening, DecisionStep, DecisionTape, NumericObservation, NumericTolerance, StepItem,
