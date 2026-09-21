@@ -33,6 +33,9 @@
 //! (ideal / realistic / stressed). It has no broker either; it stands beside
 //! the chain above rather than inside it, because in Shadow it *replaces* the
 //! broker adapter and in live it does not run at all (`IMP-80` §2).
+//! [`shadow`] is that module's consumer: the `IMP-80` §13 result schema a
+//! [`fill_model::FillOutcome`] becomes, and the §12 old-Python-vs-Rust
+//! divergence ledger whose acceptance is "사유 없는 divergence 0".
 //!
 //! # How the modules join up
 //!
@@ -80,6 +83,7 @@ pub mod netting;
 pub mod order;
 pub mod preflight;
 pub mod reconcile;
+pub mod shadow;
 
 pub use attribution::{
     AllocationRule, AttributionError, BrokerFill, FillAllocator, VirtualFillAllocation,
@@ -118,4 +122,9 @@ pub use reconcile::{
     HoldingOwnership, LagBudget, LocalLot, MismatchCause, OrderKey, OwnershipReport,
     OwnershipStatus, ReconcileAction, ReconcileActionKind, ReconcileError, ReconcileEvidence,
     ReconcileFinding, classify, classify_holdings,
+};
+pub use shadow::{
+    DecisionSide, DivergenceAxis, DivergenceExplanation, DivergenceLedger, DivergenceReason,
+    DivergenceVerdict, Engine, ModelVersions, ShadowDivergence, ShadowError, ShadowTradeResult,
+    classify_divergence,
 };

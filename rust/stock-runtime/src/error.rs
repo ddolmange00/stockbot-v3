@@ -17,10 +17,19 @@
 //! separate enum because a caller comparing two runs must be able to match on
 //! [`TapeError::CausalOrder`] without also handling queue and priority variants
 //! that no tape can ever produce.
+//!
+//! [`TrialError`] is the same split applied once more. [`crate::trial`] refuses
+//! what happens *before* a run: an under-specified experiment, an interval used
+//! in a role it was not assigned, a price comparison across two scales. By the
+//! reasoning above, a caller registering a trial must be able to match on
+//! [`TrialError::RoleMismatch`] without also handling `Sealed` or
+//! `CausalOrder`, which no `TrialSpec` can ever produce.
 
 use thiserror::Error;
 
 use stock_domain::time::OrderingKey;
+
+use crate::trial::DataRole;
 
 /// Every way the runtime kernel refuses to build or configure something.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -183,6 +192,79 @@ impl TapeError {
     /// Shorthand for [`TapeError::InvalidField`].
     pub(crate) fn invalid(field: &str, reason: &str) -> TapeError {
         TapeError::InvalidField {
+            field: field.to_string(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+/// Every way a trial registration, a purge/embargo request or a label is
+/// refused (`plan/impl/IMP-70-VALIDATION.md` §1, §2, §4, §13).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TrialError {
+    /// A field failed its own validation — a blank id, an empty dataset
+    /// generation list, `variants_tested == 0`, a level on the wrong side of
+    /// the entry.
+    #[error("invalid field {field}: {reason}")]
+    InvalidField {
+        /// Dotted field path.
+        field: String,
+        /// Why it was refused.
+        reason: String,
+    },
+
+    /// A window that does not run forwards.
+    ///
+    /// Refused rather than normalised: a reversed data window names no data at
+    /// all, and `IMP-70` §1 would still hash it into a distinct trial that the
+    /// overfitting gate counts.
+    #[error("invalid range: end_ns {end_ns} is not after start_ns {start_ns}")]
+    InvalidRange {
+        /// Start of the refused window.
+        start_ns: i64,
+        /// End of the refused window.
+        end_ns: i64,
+    },
+
+    /// An interval was handed to [`crate::trial::purge`] on a side its
+    /// [`crate::trial::DataRole`] does not permit.
+    ///
+    /// Refused rather than computed: role confusion is exactly the failure
+    /// `IMP-70` §2 is built to stop, and a purge that accepted the holdout as
+    /// training data would return a clean-looking answer for a leaked
+    /// experiment.
+    #[error("data role mismatch: the {side} side cannot hold a {found} interval")]
+    RoleMismatch {
+        /// Which side of the purge the interval arrived on.
+        side: &'static str,
+        /// The role it actually carried.
+        found: DataRole,
+    },
+
+    /// Two prices that must be compared are expressed at different scales.
+    ///
+    /// Refused rather than rescaled: `stock_domain::numeric::Fixed` compares
+    /// `(raw, scale)` literally, and rescaling inside a label would introduce
+    /// exactly the rounding that decides a target-before-stop verdict.
+    #[error("scale mismatch at {field}: expected {expected}, found {found}")]
+    ScaleMismatch {
+        /// Dotted field path of the value that disagreed.
+        field: String,
+        /// The scale the comparison is anchored on.
+        expected: u8,
+        /// The scale that arrived.
+        found: u8,
+    },
+
+    /// A contract string did not name a known variant.
+    #[error("unknown code: {0}")]
+    UnknownCode(String),
+}
+
+impl TrialError {
+    /// Shorthand for [`TrialError::InvalidField`].
+    pub(crate) fn invalid(field: &str, reason: &str) -> TrialError {
+        TrialError::InvalidField {
             field: field.to_string(),
             reason: reason.to_string(),
         }

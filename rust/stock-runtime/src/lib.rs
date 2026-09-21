@@ -19,7 +19,10 @@
 //! - [`pressure`] — NORMAL → PRESSURE → CRITICAL ladder and what each level permits
 //! - [`tape`]     — Golden Decision Tape: causal step chain, chained hash, five-axis compare
 //! - [`replay`]   — replay modes, the §11 replay hash, `ReproCapsule`, determinism verdict
-//! - [`error`]    — the refusal types: `RuntimeError` for the live kernel, `TapeError` for tape/replay
+//! - [`trial`]    — `TrialSpec`/registry, purge/embargo, target-before-stop labelling
+//! - [`error`]    — the refusal types: `RuntimeError` for the live kernel,
+//!   `TapeError` for tape/replay, `TrialError` for trial registration, purge
+//!   and labelling
 //!
 //! Queue admission failures are not in [`error`]: they carry the refused
 //! envelope with them ([`queue::Overload`]), because the one thing this crate
@@ -41,8 +44,9 @@ pub mod queue;
 pub mod replay;
 pub mod schedule;
 pub mod tape;
+pub mod trial;
 
-pub use error::{RuntimeError, TapeError};
+pub use error::{RuntimeError, TapeError, TrialError};
 pub use replay::{
     DeterminismFailure, DeterminismVerdict, NotComparableReason, ReplayHash, ReplayHashDraft,
     ReplayHashInput, ReplayMode, ReproCapsule, ReproCapsuleDraft,
@@ -50,4 +54,9 @@ pub use replay::{
 pub use tape::{
     CapitalOpening, DecisionStep, DecisionTape, NumericObservation, NumericTolerance, StepItem,
     StepKind, TapeDiff, TerminalAccounting,
+};
+pub use trial::{
+    BarStatus, CensorReason, DataRole, IntervalMeta, LabelBar, LabelOutcome, LabelSide, PackagePin,
+    PurgeEmbargoSpec, PurgeReason, PurgeResult, Registered, TimeRange, TrialId, TrialRegistry,
+    TrialSpec, TrialSpecDraft, TrialSpecHash, label, purge,
 };
