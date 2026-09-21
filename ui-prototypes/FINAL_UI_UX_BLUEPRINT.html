@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>KAIVROS Final Desk Blueprint</title>
+<style>
+:root{--bg:#0a0b0d;--bg2:#0f1114;--line:#292c32;--line2:#3a3e46;--text:#eff1f4;--muted:#9ba1aa;--dim:#686e78;--gold:#d2ad62;--green:#4cbb8d;--red:#df7658;--orange:#da9a40;--blue:#6f9ff2;--violet:#978ae9;--sans:"Segoe UI Variable Text","Pretendard","Apple SD Gothic Neo",Inter,sans-serif;--mono:"JetBrains Mono","Cascadia Code",ui-monospace,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:12px/1.45 var(--sans)}button{font:inherit}.top{height:50px;display:flex;align-items:center;border-bottom:1px solid var(--line);padding:0 20px;position:sticky;top:0;background:#0a0b0df2;z-index:10}.brand{font-size:10px;font-weight:800;letter-spacing:.14em;color:var(--muted)}.brand b{color:var(--gold)}.nav{display:flex;gap:2px;margin-left:22px}.nav button{border:0;background:none;color:var(--dim);padding:7px 10px;font-size:9px;cursor:pointer}.nav button.active{color:var(--text);background:#15171b}.sp{flex:1}.meta{font:9px var(--mono);color:var(--dim)}
+.page{max-width:1500px;margin:auto;padding:18px 22px 70px}.title{display:flex;align-items:flex-end;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}.title h1{margin:0;font-size:23px;letter-spacing:-.03em}.title p{margin:0 0 2px;color:var(--muted);font-size:9px}.grid{display:grid;grid-template-columns:1.35fr .8fr .8fr;gap:18px;padding-top:16px}.col+.col{border-left:1px solid var(--line);padding-left:18px}.head{height:26px;display:flex;align-items:center}.head h2{font-size:11px;margin:0}.head small{margin-left:8px;color:var(--dim);font-size:8px}.rows{border-top:1px solid var(--line)}.row{min-height:36px;display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;border-bottom:1px solid #1c1f23}.row b{font-size:9px}.row small{display:block;color:var(--dim);font-size:7px}.tag{border:1px solid var(--line2);padding:2px 5px;font:7px var(--mono);color:var(--muted)}.tag.g{color:var(--green)}.tag.a{color:var(--orange)}.tag.r{color:var(--red)}.module{padding:9px 0;border-top:1px solid var(--line)}.module:first-of-type{border-top:0}.module h3{font-size:10px;margin:0 0 5px}.module p{font-size:8px;color:var(--muted);margin:0}.mini{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-left:1px solid var(--line);margin-top:7px}.mini div{padding:7px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}.mini small{display:block;color:var(--dim);font-size:7px}.mini b{font:700 9px var(--mono)}.flow{display:grid;grid-template-columns:135px 1fr 55px;gap:9px;align-items:center;height:34px;border-bottom:1px solid #1c1f23}.flow b{font-size:8px}.bar{height:5px;background:#24272c}.bar i{display:block;height:100%;background:var(--gold)}.flow span{font:8px var(--mono);text-align:right}.lower{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding-top:16px;margin-top:14px;border-top:1px solid var(--line)}.screenlist{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.screen{border:1px solid var(--line);padding:9px;min-height:68px}.screen b{font-size:9px}.screen p{margin:5px 0 0;color:var(--dim);font-size:7px}.flowmap{font:9px var(--mono);color:var(--muted);white-space:pre-line;border-left:2px solid var(--gold);padding-left:12px}.up{color:var(--green)}.down{color:var(--red)}.hidden{display:none}
+@media(max-width:950px){.nav{overflow:auto}.grid{grid-template-columns:1fr}.col+.col{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:10px}.screenlist{grid-template-columns:1fr 1fr}.lower{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header class="top"><div class="brand">KAIV<b>ROS</b> · FINAL DESK BLUEPRINT</div><div class="nav" id="nav"></div><div class="sp"></div><div class="meta">UI/UX TARGET · S8 HUMAN</div></header>
+<main class="page">
+<div class="title"><h1 id="pageTitle"></h1><p id="pageSub"></p></div>
+<div id="content"></div>
+</main>
+<script>
+const PAGES={
+briefing:{label:'브리핑',title:'Briefing · Command Brief',sub:'지금 무엇이 중요하고, 어디에 돈이 몰리고, 엔진이 무엇을 보고 있는가',html:`
+<div class="grid">
+ <section class="col"><div class="head"><h2>Decision headline</h2><small>summary once</small></div>
+  <div class="module"><h3>미장 반도체 강세 → KR HBM/전력 전이. CPI 전까지 리테스트 우선.</h3><div class="mini"><div><small>Risk appetite</small><b>62</b></div><div><small>KR foreign</small><b class="up">+3,420억</b></div><div><small>Candidates</small><b>37</b></div><div><small>Warnings</small><b class="down">3</b></div></div></div>
+  <div class="head"><h2>Sector flow</h2><small>primary module</small></div>
+  <div class="rows"><div class="flow"><b>HBM · 반도체</b><div class="bar"><i style="width:91%"></i></div><span>91</span></div><div class="flow"><b>전력기기</b><div class="bar"><i style="width:83%"></i></div><span>83</span></div><div class="flow"><b>조선·방산</b><div class="bar"><i style="width:68%"></i></div><span>68</span></div></div>
+ </section>
+ <section class="col"><div class="head"><h2>Event radar</h2></div><div class="rows"><div class="row"><div><b>US CPI</b><small>오늘 21:30 · impact high</small></div><span class="tag a">12h</span></div><div class="row"><div><b>FOMC</b><small>D+2 · point plot</small></div><span class="tag a">HIGH</span></div><div class="row"><div><b>삼성전자 실적</b><small>내일 장전</small></div><span class="tag">MED</span></div></div>
+ <div class="head"><h2>Top candidates</h2></div><div class="rows"><div class="row"><div><b>SK하이닉스</b><small>PULLBACK · SOX+외인+구조</small></div><span class="tag g">92</span></div><div class="row"><div><b>한미반도체</b><small>BREAKOUT · RVOL</small></div><span class="tag g">89</span></div></div></section>
+ <section class="col"><div class="head"><h2>Automation</h2></div><div class="mini"><div><small>Scenarios</small><b>7</b></div><div><small>Orders</small><b>2</b></div><div><small>Positions</small><b>7</b></div><div><small>Quality</small><b class="up">97%</b></div></div><div class="module"><h3>Alert stream</h3><p>Candidate state · Scenario revision · Order partial · PendingCancel · UnknownRecovery · Data degraded · Human override</p></div></section>
+</div>`},
+market:{label:'시장',title:'Market · Cross-market Intelligence',sub:'KR/US 시장, 섹터, 수급, 관계, 이벤트를 깊게 본다',html:`
+<div class="screenlist"><div class="screen"><b>Overview</b><p>compact index matrix · breadth · rates/FX · regime</p></div><div class="screen"><b>Market Map</b><p>deck.gl · sector→instrument · semantic zoom · badges</p></div><div class="screen"><b>Sectors</b><p>RS · flow · leaders · US↔KR linkage</p></div><div class="screen"><b>Flows</b><p>foreign · institution · ETF · concentration</p></div><div class="screen"><b>Events</b><p>agenda/week/month · affected assets</p></div><div class="screen"><b>Options</b><p>IV · skew · OI · gamma · CONTEXT_ONLY</p></div></div><div class="lower"><div class="flowmap">Market
+→ Sector
+→ Theme
+→ Instrument
+→ Relationship edge
+→ Candidate / Position overlay</div><div class="module"><h3>Rule</h3><p>Indices are compact context. Main visual weight belongs to sector flow, relationships and event transmission. Business relationship strength and empirical transmission strength stay separate.</p></div></div>`},
+discover:{label:'탐색',title:'Discover · Opportunity Registry',sub:'후보가 왜 생겼고 무엇을 기다리며 왜 진입하지 않는지 추적한다',html:`
+<div class="screenlist"><div class="screen"><b>Candidates</b><p>candidate_id · strategy · family · scenario · why now</p></div><div class="screen"><b>Watchlist</b><p>reason watched · next review · change since watched</p></div><div class="screen"><b>Scenarios</b><p>revision · entry · invalidation · horizon · policy refs</p></div><div class="screen"><b>Anomaly Radar</b><p>price/volume/gap/event shock · authority 0</p></div></div><div class="lower"><div class="flowmap">Universe / Event / Anomaly
+→ Candidate
+→ Scenario
+→ Entry state
+→ Capital request
+→ Trade</div><div class="module"><h3>Critical UX</h3><p>No Candidate→Buy shortcut. Candidate drawer exposes evidence, missing condition, invalidation, package version, capital eligibility and canonical why-not.</p></div></div>`},
+trade:{label:'매매',title:'Trade · Position / Execution / Capital',sub:'실제 노출·주문·자본·보호 상태를 한 화면 계층에서 추적한다',html:`
+<div class="screenlist"><div class="screen"><b>Positions</b><p>pinned package · scenario · PM · thesis impact</p></div><div class="screen"><b>Orders</b><p>PARTIAL · PendingCancel · UNKNOWN_RECOVERY</p></div><div class="screen"><b>Capital</b><p>reservation class × saga lifecycle</p></div><div class="screen"><b>Automation</b><p>FULL/DELTA/EVENT/STREAM · HOT · intent</p></div><div class="screen"><b>Safety</b><p>HARD_GATE · stale ladder · kill · protection</p></div></div><div class="lower"><div class="flowmap">Scenario
+→ Capital
+→ Safety
+→ Intent
+→ Execution
+→ Fill
+→ Position
+→ PM
+→ Close</div><div class="module"><h3>Never hide operational uncertainty</h3><p>PendingCancel is non-terminal. UnknownRecovery has no blind retry. KR and US capital remain independent. Protective SELL continues through kill.</p></div></div>`},
+research:{label:'리서치',title:'Research · Evidence & Instrument Workspace',sub:'사실, 해석, 재무, 공시, 관계, 인물, 옵션을 종목 논지에 연결한다',html:`
+<div class="screenlist"><div class="screen"><b>Instrument Workspace</b><p>Overview · Chart · Scenario · Fundamentals · Flow · News · Options · Relations · People · Journal</p></div><div class="screen"><b>News & Filings</b><p>FACT vs INTERPRETATION · Event Sentinel impact</p></div><div class="screen"><b>Fundamentals</b><p>PIT · revisions · restatement history</p></div><div class="screen"><b>People / Ownership</b><p>major holder · insider · management events</p></div><div class="screen"><b>Knowledge</b><p>LanceDB evidence search · provenance</p></div><div class="screen"><b>Reports</b><p>generated briefs · uploads · strategy research</p></div></div><div class="module"><h3>Authority rule</h3><p>LLM, people radar, options and graph are visibly labeled with authority. Interpretation never looks like a raw fact and never gains order authority through presentation.</p></div>`},
+review:{label:'회고',title:'Review · Journal / Replay / Counterfactual',sub:'왜 했고, 왜 안 했고, 재현했을 때 같은 결정이 나오는지 검증한다',html:`
+<div class="screenlist"><div class="screen"><b>Journal</b><p>decision event ledger</p></div><div class="screen"><b>EOD / Weekly</b><p>changes · pnl · incidents · next review</p></div><div class="screen"><b>Shadow</b><p>strategy attribution · parity</p></div><div class="screen"><b>Replay</b><p>event / knowledge / engine clocks</p></div><div class="screen"><b>Counterfactual</b><p>POLICY · CAPITAL · EXECUTION why-not</p></div><div class="screen"><b>Performance</b><p>strategy · family · regime · package cohorts</p></div></div><div class="flowmap" style="margin-top:16px">CandidateCreated → ScenarioRevised → CapitalReserved → EntryIntent → OrderSubmitted → FillObserved → PMIntent → PositionClosed → Review / Replay</div>`},
+system:{label:'시스템',title:'System · Runtime / Data Trust / Human Control',sub:'런타임·provider·전략 package·HumanCommand가 신뢰 가능한지 확인한다',html:`
+<div class="screenlist"><div class="screen"><b>Runtime</b><p>runtime · execd · surface · lease · heartbeat</p></div><div class="screen"><b>Data Health</b><p>HEALTHY · DEGRADED · STALE · MISSING · UNSUPPORTED · CONFLICTED</p></div><div class="screen"><b>Providers</b><p>primary · fallback · PIT · freshness</p></div><div class="screen"><b>Strategies</b><p>package · fingerprint · active set · pinned positions</p></div><div class="screen"><b>Human Ledger</b><p>durable command receipts · override history</p></div><div class="screen"><b>Ops</b><p>WS lag · WAL · storage · restart · shutdown</p></div></div><div class="module"><h3>Control zone</h3><p>Kill, live arm, cancel-all, override, strategy activation/rollback and restart are isolated at the bottom of their relevant pages. Confirmation + durable receipt + ledger link are mandatory.</p></div>`}
+};
+const nav=document.getElementById('nav'), content=document.getElementById('content'), title=document.getElementById('pageTitle'), sub=document.getElementById('pageSub');
+function show(key){[...nav.children].forEach(b=>b.classList.toggle('active',b.dataset.key===key));const p=PAGES[key];title.textContent=p.title;sub.textContent=p.sub;content.innerHTML=p.html;history.replaceState(null,'','#'+key)}
+Object.entries(PAGES).forEach(([k,p])=>{const b=document.createElement('button');b.textContent=p.label;b.dataset.key=k;b.onclick=()=>show(k);nav.appendChild(b)});
+show(location.hash.slice(1) in PAGES?location.hash.slice(1):'briefing');
+</script></body></html>
