@@ -6,7 +6,8 @@
 //! eight §15 codes survive the round trip a shadow comparison puts them
 //! through, that a refusal without evidence or without a reason cannot be
 //! stored at all, that a `DATA_NOT_READY` claim carries the quality axis it is
-//! claimed on, that the forward outcome can only ever be attached once and
+//! claimed on, that the pinned package is the strategy the candidate id names,
+//! that the forward outcome can only ever be attached once and
 //! only after the decision it follows, that a replayed run rebuilds the same
 //! memory while a contradicting one is refused by name, and that every refusal
 //! leaves the memory exactly as it was.
@@ -32,9 +33,23 @@ const PACKAGE_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123
 const SAMSUNG: &str = "KRX:005930";
 const HYNIX: &str = "KRX:000660";
 
+/// The one strategy identity in this file: it is both the candidate's
+/// `strategy_id`/`strategy_version` and the pin's
+/// `strategy_package_id`/`package_version`, because the record requires them to
+/// be the same fact.
+const STRATEGY_ID: &str = "orb";
+const STRATEGY_VERSION: &str = "v1.2.0";
+
 fn candidate(instrument: &str, epoch: u32) -> CandidateId {
-    CandidateId::new(instrument, "orb", "v1.2.0", "range-a", Horizon::Days, epoch)
-        .expect("candidate id")
+    CandidateId::new(
+        instrument,
+        STRATEGY_ID,
+        STRATEGY_VERSION,
+        "range-a",
+        Horizon::Days,
+        epoch,
+    )
+    .expect("candidate id")
 }
 
 fn instrument(instrument: &str) -> InstrumentId {
@@ -53,8 +68,10 @@ fn pit(decision_ns: i64) -> Pit4 {
     .expect("pit4")
 }
 
+/// The package the fixture candidate belongs to: `STRATEGY.md` §3-5 identity
+/// (`strategy_id` + `version`) spelled exactly as `candidate` carries it.
 fn package() -> PackagePin {
-    PackagePin::new("pkg-W27", PACKAGE_HASH, "1.0.0").expect("package pin")
+    PackagePin::new(STRATEGY_ID, PACKAGE_HASH, STRATEGY_VERSION).expect("package pin")
 }
 
 /// A refusal of `instrument`'s candidate at `decision_ns`, with the given
@@ -108,9 +125,9 @@ const RECORD_JSON: &str = r#"{
   "evidence_refs": ["tape://run-1/step-42"],
   "data_quality": "HEALTHY",
   "strategy_package": {
-    "strategy_package_id": "pkg-W27",
+    "strategy_package_id": "orb",
     "package_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    "package_version": "1.0.0"
+    "package_version": "v1.2.0"
   },
   "forward_outcome": null
 }"#;
@@ -311,6 +328,75 @@ fn the_instrument_must_be_the_one_the_candidate_names() {
         refused,
         Err(TrialError::InvalidField { ref field, .. }) if field == "no_trade_record.instrument_id"
     ));
+}
+
+/// The candidate id carries `strategy_id`/`strategy_version`, which
+/// `STRATEGY.md` §3-5 makes the package identity. A pin naming another package
+/// would let one package's refusal be read back as another's, so both axes are
+/// checked and a match is what a record needs to exist at all.
+#[test]
+fn the_package_must_be_the_strategy_the_candidate_names() {
+    let refused_id = NoTradeRecord::new(
+        candidate(SAMSUNG, 7),
+        instrument(SAMSUNG),
+        pit(100_000),
+        vec![NoTradeReason::EntryNotTriggered],
+        vec!["tape://run-1/step-42".to_string()],
+        Quality::Healthy,
+        PackagePin::new("pkg-W27", PACKAGE_HASH, STRATEGY_VERSION).expect("package pin"),
+    );
+    match refused_id {
+        Err(TrialError::InvalidField {
+            ref field,
+            ref reason,
+        }) => {
+            assert_eq!(
+                field,
+                "no_trade_record.strategy_package.strategy_package_id"
+            );
+            assert!(
+                reason.contains("candidate orb") && reason.contains("package pkg-W27"),
+                "unexpected reason: {reason}"
+            );
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+
+    let refused_version = NoTradeRecord::new(
+        candidate(SAMSUNG, 7),
+        instrument(SAMSUNG),
+        pit(100_000),
+        vec![NoTradeReason::EntryNotTriggered],
+        vec!["tape://run-1/step-42".to_string()],
+        Quality::Healthy,
+        PackagePin::new(STRATEGY_ID, PACKAGE_HASH, "1.0.0").expect("package pin"),
+    );
+    match refused_version {
+        Err(TrialError::InvalidField {
+            ref field,
+            ref reason,
+        }) => {
+            assert_eq!(field, "no_trade_record.strategy_package.package_version");
+            assert!(
+                reason.contains("candidate v1.2.0") && reason.contains("package 1.0.0"),
+                "unexpected reason: {reason}"
+            );
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+
+    // The agreeing pin is the only accepted one, and it is preserved verbatim.
+    let accepted = record(SAMSUNG, 100_000);
+    assert_eq!(accepted.strategy_package().strategy_package_id(), "orb");
+    assert_eq!(accepted.strategy_package().package_version(), "v1.2.0");
+    assert_eq!(
+        accepted.candidate_id().strategy_id(),
+        accepted.strategy_package().strategy_package_id()
+    );
+    assert_eq!(
+        accepted.candidate_id().strategy_version(),
+        accepted.strategy_package().package_version()
+    );
 }
 
 /// `DATA_NOT_READY` is claimed on the quality axis. Claimed against `HEALTHY`
@@ -676,8 +762,8 @@ fn an_unknown_wire_field_is_refused() {
     assert!(serde_json::from_str::<NoTradeRecord>(&with_extra).is_err());
 
     let nested = RECORD_JSON.replace(
-        "\"package_version\": \"1.0.0\"",
-        "\"package_version\": \"1.0.0\", \"extra\": 1",
+        "\"package_version\": \"v1.2.0\"",
+        "\"package_version\": \"v1.2.0\", \"extra\": 1",
     );
     assert!(serde_json::from_str::<NoTradeRecord>(&nested).is_err());
 
@@ -715,6 +801,38 @@ fn a_stored_row_cannot_smuggle_an_invariant_past_the_constructor() {
 
     let unready = RECORD_JSON.replace("[\"ENTRY_NOT_TRIGGERED\"]", "[\"DATA_NOT_READY\"]");
     assert!(serde_json::from_str::<NoTradeRecord>(&unready).is_err());
+}
+
+/// The stored row is where an unbound package would actually arrive, so the
+/// §3-5 binding is refused on the way in on both axes — not only at the
+/// in-process constructor.
+#[test]
+fn a_stored_row_cannot_pin_another_strategys_package() {
+    let foreign_id = RECORD_JSON.replace(
+        "\"strategy_package_id\": \"orb\"",
+        "\"strategy_package_id\": \"pkg-W27\"",
+    );
+    let error = serde_json::from_str::<NoTradeRecord>(&foreign_id).expect_err("foreign package id");
+    assert!(
+        error.to_string().contains("candidate orb")
+            && error.to_string().contains("package pkg-W27"),
+        "unexpected error: {error}"
+    );
+
+    let foreign_version = RECORD_JSON.replace(
+        "\"package_version\": \"v1.2.0\"",
+        "\"package_version\": \"1.0.0\"",
+    );
+    let error =
+        serde_json::from_str::<NoTradeRecord>(&foreign_version).expect_err("foreign version");
+    assert!(
+        error.to_string().contains("candidate v1.2.0")
+            && error.to_string().contains("package 1.0.0"),
+        "unexpected error: {error}"
+    );
+
+    // The agreeing payload is the one that parses.
+    assert!(serde_json::from_str::<NoTradeRecord>(RECORD_JSON).is_ok());
 }
 
 /// The memory is a record list in key order, and reading it back replays every

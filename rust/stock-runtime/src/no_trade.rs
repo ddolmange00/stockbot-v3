@@ -37,6 +37,11 @@
 //! the same key is [`TrialError::NoTradeContradiction`], with the disagreeing
 //! axis named.
 //!
+//! The package pin is *bound* to the candidate rather than stored beside it:
+//! `STRATEGY.md` §3-5 makes `strategy_id` + `version` the package identity, and
+//! a candidate id already carries both, so a pin naming any other package is
+//! refused — otherwise one package's refusal would be readable as another's.
+//!
 //! Purity matches the rest of the crate: no clock, no I/O, no floating point.
 //! Every instant is an `i64` argument, never a reading.
 
@@ -374,7 +379,10 @@ impl TryFrom<NoTradeRecordWire> for NoTradeRecord {
 ///   preserves the record for.
 /// * `strategy_package` — which package did not enter. Without it, a later
 ///   run of a different package would inherit this refusal as if it were its
-///   own.
+///   own — so its `strategy_package_id` and `package_version` must be the
+///   `strategy_id`/`strategy_version` the candidate id names (`STRATEGY.md`
+///   §3-5 identity), the same "two fields that must agree" rule the instrument
+///   axis gets.
 /// * `forward_outcome` — absent at construction, attached at most once and
 ///   only strictly after `decision_at_ns`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -397,9 +405,10 @@ impl NoTradeRecord {
     /// # Errors
     ///
     /// [`TrialError::InvalidField`] when `instrument_id` is not the
-    /// candidate's instrument, when `reasons` is empty, when `evidence_refs`
-    /// is empty or holds a blank entry, or when `DATA_NOT_READY` is claimed
-    /// against `HEALTHY` data.
+    /// candidate's instrument, when `strategy_package` does not name the
+    /// candidate's strategy id or version, when `reasons` is empty, when
+    /// `evidence_refs` is empty or holds a blank entry, or when
+    /// `DATA_NOT_READY` is claimed against `HEALTHY` data.
     ///
     /// [`TrialError::DuplicateNoTradeReason`] when one reason is listed twice.
     pub fn new(
@@ -415,6 +424,26 @@ impl NoTradeRecord {
             return Err(TrialError::invalid(
                 "no_trade_record.instrument_id",
                 "must be the instrument the candidate id names",
+            ));
+        }
+        if strategy_package.strategy_package_id() != candidate_id.strategy_id() {
+            return Err(TrialError::invalid(
+                "no_trade_record.strategy_package.strategy_package_id",
+                &format!(
+                    "must be the strategy the candidate id names: candidate {}, package {}",
+                    candidate_id.strategy_id(),
+                    strategy_package.strategy_package_id()
+                ),
+            ));
+        }
+        if strategy_package.package_version() != candidate_id.strategy_version() {
+            return Err(TrialError::invalid(
+                "no_trade_record.strategy_package.package_version",
+                &format!(
+                    "must be the strategy version the candidate id names: candidate {}, package {}",
+                    candidate_id.strategy_version(),
+                    strategy_package.package_version()
+                ),
             ));
         }
         if reasons.is_empty() {
