@@ -47,7 +47,22 @@ fn python_artifact_is_verified_from_bytes_before_promotion() {
         identity,
         "verification is not a material manifest change"
     );
-    assert_eq!(bundle.supply_chain().unwrap().summary.component_count, 4);
+    let artifact = fixture.artifact();
+    let component_count: u64 = artifact["inventories"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|sha| {
+            fixture.document(sha.as_str().unwrap())["components"]
+                .as_array()
+                .unwrap()
+                .len() as u64
+        })
+        .sum();
+    assert_eq!(
+        bundle.supply_chain().unwrap().summary.component_count,
+        component_count
+    );
     let wire = serde_json::to_value(&bundle).unwrap();
     assert!(wire["supply_chain"].get("inventories").is_none());
     assert!(serde_json::to_vec(&wire["supply_chain"]).unwrap().len() < 250);
@@ -122,9 +137,58 @@ fn failed_reverification_revokes_previous_permission() {
 }
 
 #[test]
-fn missing_inventory_license_scanner_or_scan_is_not_verified() {
+fn declared_license_expression_does_not_skip_referenced_text_verification() {
     for ecosystem in ["cargo", "python", "pnpm"] {
-        for missing in ["inventory", "license", "tool", "report"] {
+        for failure in ["missing", "tampered", "invalid digest"] {
+            let mut fixture = Fixture::new();
+            let mut artifact = fixture.artifact();
+            let mut inventory =
+                fixture.document(artifact["inventories"][ecosystem].as_str().unwrap());
+            let sha = fixture.put_bytes(b"supplemental license text".to_vec());
+            inventory["components"][0]["license"]["text"] = sha.clone().into();
+            artifact["inventories"][ecosystem] = fixture.put(inventory.clone()).into();
+            fixture.set_artifact(artifact.clone());
+            let mut bundle = fixture.bundle();
+            fixture.verify(&mut bundle).unwrap();
+            assert_eq!(bundle.promotable(), Ok(()));
+            let reason = match failure {
+                "missing" => {
+                    fixture.objects.remove(&sha);
+                    "required evidence object missing"
+                }
+                "tampered" => {
+                    fixture.objects.get_mut(&sha).unwrap().push(b' ');
+                    "artifact/object hash mismatch"
+                }
+                "invalid digest" => {
+                    inventory["components"][0]["license"]["text"] = "invalid".into();
+                    artifact["inventories"][ecosystem] = fixture.put(inventory).into();
+                    fixture.set_artifact(artifact);
+                    bundle = fixture.bundle();
+                    "invalid object reference"
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                fixture.verify(&mut bundle),
+                Err(ReleaseError::InvalidField {
+                    field: "release_bundle.supply_chain".into(),
+                    reason: reason.into(),
+                }),
+                "{ecosystem}/{failure}"
+            );
+            assert_eq!(
+                bundle.promotable(),
+                Err(ReleaseError::SupplyChainNotVerified)
+            );
+        }
+    }
+}
+
+#[test]
+fn missing_inventory_license_provenance_scanner_or_scan_is_not_verified() {
+    for ecosystem in ["cargo", "python", "pnpm"] {
+        for missing in ["inventory", "license", "provenance", "tool", "report"] {
             let mut fixture = Fixture::new();
             let mut artifact = fixture.artifact();
             if missing == "inventory" {
@@ -133,10 +197,10 @@ fn missing_inventory_license_scanner_or_scan_is_not_verified() {
                 fixture.binding.summary.component_count -=
                     inventory["components"].as_array().unwrap().len() as u64;
                 artifact["inventories"][ecosystem] = Value::Null;
-            } else if missing == "license" {
+            } else if matches!(missing, "license" | "provenance") {
                 let mut inventory =
                     fixture.document(artifact["inventories"][ecosystem].as_str().unwrap());
-                inventory["components"][0]["license"] = Value::Null;
+                inventory["components"][0][missing] = Value::Null;
                 artifact["inventories"][ecosystem] = fixture.put(inventory).into();
             } else {
                 let mut scan = fixture.document(artifact["scans"][ecosystem].as_str().unwrap());
@@ -165,31 +229,101 @@ fn missing_inventory_license_scanner_or_scan_is_not_verified() {
 }
 
 #[test]
+fn malformed_inventory_license_provenance_and_scanner_cannot_verify() {
+    for ecosystem in ["cargo", "python", "pnpm"] {
+        for malformed in ["inventory", "license", "provenance", "scan"] {
+            let mut fixture = Fixture::new();
+            let mut artifact = fixture.artifact();
+            match malformed {
+                "inventory" | "license" => {
+                    let mut inventory =
+                        fixture.document(artifact["inventories"][ecosystem].as_str().unwrap());
+                    if malformed == "inventory" {
+                        inventory["components"] = json!({});
+                    } else {
+                        inventory["components"][0]["license"]["expression"] = json!([]);
+                    }
+                    artifact["inventories"][ecosystem] = fixture.put(inventory).into();
+                }
+                "provenance" => {
+                    let mut provenance = fixture.document(artifact["provenance"].as_str().unwrap());
+                    provenance["source"]["git_commit"] = json!([]);
+                    artifact["provenance"] = fixture.put(provenance).into();
+                }
+                "scan" => {
+                    let mut scan = fixture.document(artifact["scans"][ecosystem].as_str().unwrap());
+                    scan["exit_code"] = "0".into();
+                    artifact["scans"][ecosystem] = fixture.put(scan).into();
+                }
+                _ => unreachable!(),
+            }
+            fixture.set_artifact(artifact);
+            // Even rehashed, canonical bytes and a claimed VERIFIED summary
+            // cannot substitute for the typed evidence the Rust verifier needs.
+            let mut bundle = fixture.bundle();
+            assert_eq!(
+                fixture.verify(&mut bundle),
+                Err(ReleaseError::InvalidField {
+                    field: "release_bundle.supply_chain".into(),
+                    reason: "invalid evidence schema".into(),
+                }),
+                "{ecosystem}/{malformed}"
+            );
+            assert_eq!(
+                bundle.promotable(),
+                Err(ReleaseError::SupplyChainNotVerified)
+            );
+        }
+    }
+}
+
+#[test]
 fn critical_result_blocks_even_with_exit_zero_and_report_is_auditable() {
-    let mut fixture = Fixture::new();
-    let mut artifact = fixture.artifact();
-    let mut scan = fixture.document(artifact["scans"]["pnpm"].as_str().unwrap());
-    let mut report = fixture.document(scan["stdout"].as_str().unwrap());
-    report["metadata"]["vulnerabilities"]["critical"] = 1.into();
-    report["advisories"] =
-        json!({"CVE-fixture": {"severity": "critical", "detail": "x".repeat(8000)}});
-    let report_sha = fixture.put(report);
-    let exact_report = fixture.objects[&report_sha].clone();
-    scan["stdout"] = report_sha.clone().into();
-    artifact["scans"]["pnpm"] = fixture.put(scan).into();
-    fixture.set_artifact(artifact);
-    let mut forged = fixture.bundle();
-    assert!(fixture.verify(&mut forged).is_err());
-    fixture.binding.summary.status = SupplyChainStatus::Blocked;
-    fixture.binding.summary.vulnerability_count = 1;
-    let mut bundle = fixture.bundle();
-    fixture.verify(&mut bundle).unwrap();
-    assert_eq!(
-        bundle.promotable(),
-        Err(ReleaseError::SupplyChainVulnerabilities { count: 1 })
-    );
-    assert_eq!(fixture.objects[&report_sha], exact_report);
-    assert_eq!(hex::encode(Sha256::digest(&exact_report)), report_sha);
+    for ecosystem in ["cargo", "python", "pnpm"] {
+        let mut fixture = Fixture::new();
+        let mut artifact = fixture.artifact();
+        let mut scan = fixture.document(artifact["scans"][ecosystem].as_str().unwrap());
+        assert_eq!(scan["exit_code"], 0);
+        let mut report = fixture.document(scan["stdout"].as_str().unwrap());
+        let finding = json!({
+            "id": "CVE-fixture", "severity": "critical", "detail": "x".repeat(8000)
+        });
+        match ecosystem {
+            "cargo" => {
+                report["vulnerabilities"] = json!({
+                    "count": 1, "found": true,
+                    "list": [{"advisory": finding, "package": {"name": "dep"}}]
+                });
+            }
+            "python" => report["dependencies"][0]["vulns"] = json!([finding]),
+            "pnpm" => {
+                report["metadata"]["vulnerabilities"]["critical"] = 1.into();
+                report["advisories"] = json!({"CVE-fixture": finding});
+            }
+            _ => unreachable!(),
+        }
+        let report_sha = fixture.put(report);
+        let exact_report = fixture.objects[&report_sha].clone();
+        scan["stdout"] = report_sha.clone().into();
+        artifact["scans"][ecosystem] = fixture.put(scan).into();
+        fixture.set_artifact(artifact);
+        let mut forged = fixture.bundle();
+        assert!(fixture.verify(&mut forged).is_err(), "{ecosystem}");
+        assert_eq!(
+            forged.promotable(),
+            Err(ReleaseError::SupplyChainNotVerified)
+        );
+        fixture.binding.summary.status = SupplyChainStatus::Blocked;
+        fixture.binding.summary.vulnerability_count = 1;
+        let mut bundle = fixture.bundle();
+        fixture.verify(&mut bundle).unwrap();
+        assert_eq!(
+            bundle.promotable(),
+            Err(ReleaseError::SupplyChainVulnerabilities { count: 1 })
+        );
+        assert_eq!(fixture.objects[&report_sha], exact_report);
+        assert_eq!(hex::encode(Sha256::digest(&exact_report)), report_sha);
+    }
 }
 
 #[test]
@@ -217,12 +351,28 @@ fn every_evidence_axis_changes_release_identity_with_same_label() {
             "inventory" | "license" => {
                 let mut inv = fixture.document(artifact["inventories"]["cargo"].as_str().unwrap());
                 if axis == "inventory" {
-                    inv["components"][0]["hashes"] = json!([format!("sha256:{}", "f".repeat(64))]);
+                    // A local source change must update its provenance and
+                    // inventory hash together, without changing the lock.
+                    let component = &mut inv["components"][1];
+                    let mut local = fixture.document(component["provenance"].as_str().unwrap());
+                    let source_sha = local["files"]["rust/local/src/lib.rs"].as_str().unwrap();
+                    let mut source = fixture.objects[source_sha].clone();
+                    source.extend_from_slice(b"\n// changed local source\n");
+                    local["files"]["rust/local/src/lib.rs"] = fixture.put_bytes(source).into();
+                    let sha = fixture.put(local);
+                    component["hashes"] = json!([format!("sha256:{sha}")]);
+                    component["provenance"] = sha.into();
                 } else {
-                    inv["components"][0]["license"]["expression"] = "Apache-2.0".into();
-                    inv["components"][0]["license"]["evidence"] = fixture
-                        .put_bytes(b"Apache-2.0 license evidence".to_vec())
-                        .into();
+                    // The license claim must match the native package metadata.
+                    let component = &mut inv["components"][0];
+                    let sha = component["provenance"].as_str().unwrap();
+                    let metadata = std::str::from_utf8(&fixture.objects[sha]).unwrap();
+                    let changed = metadata.replace("license=\"MIT\"", "license=\"Apache-2.0\"");
+                    assert_ne!(changed, metadata);
+                    let sha = fixture.put_bytes(changed.into_bytes());
+                    component["license"]["expression"] = "Apache-2.0".into();
+                    component["license"]["evidence"] = sha.clone().into();
+                    component["provenance"] = sha.into();
                 }
                 artifact["inventories"]["cargo"] = fixture.put(inv).into();
             }
@@ -240,10 +390,81 @@ fn every_evidence_axis_changes_release_identity_with_same_label() {
         }
         fixture.set_artifact(artifact);
         let mut changed = fixture.bundle();
-        fixture.verify(&mut changed).unwrap();
+        fixture
+            .verify(&mut changed)
+            .unwrap_or_else(|error| panic!("{axis}: {error:?}"));
         assert_eq!(changed.promotable(), Ok(()));
+        assert_eq!(
+            changed.supply_chain().unwrap().summary,
+            original.supply_chain().unwrap().summary
+        );
         assert_eq!(changed.release_bundle_id(), original.release_bundle_id());
         assert_ne!(changed.identity(), original.identity(), "{axis}");
+    }
+}
+
+#[test]
+fn rehashed_inventory_claims_must_match_native_evidence() {
+    let original = Fixture::new().bundle();
+    for ecosystem in ["cargo", "python", "pnpm"] {
+        for axis in [
+            "hashes",
+            "license expression",
+            "license evidence",
+            "provenance",
+        ] {
+            let mut fixture = Fixture::new();
+            let mut artifact = fixture.artifact();
+            let mut inventory =
+                fixture.document(artifact["inventories"][ecosystem].as_str().unwrap());
+            let component = &mut inventory["components"][0];
+            match axis {
+                "hashes" => component["hashes"] = json!([format!("sha256:{}", "f".repeat(64))]),
+                "license expression" => component["license"]["expression"] = "Apache-2.0".into(),
+                "license evidence" | "provenance" => {
+                    let sha = component["provenance"].as_str().unwrap();
+                    let mut metadata = fixture.objects[sha].clone();
+                    metadata.push(b'\n');
+                    let sha = fixture.put_bytes(metadata);
+                    if axis == "license evidence" {
+                        component["license"]["evidence"] = sha.into();
+                    } else {
+                        component["provenance"] = sha.into();
+                    }
+                }
+                _ => unreachable!(),
+            }
+            artifact["inventories"][ecosystem] = fixture.put(inventory).into();
+            fixture.set_artifact(artifact);
+            let mut forged = fixture.bundle();
+            assert_eq!(forged.release_bundle_id(), original.release_bundle_id());
+            assert_ne!(forged.identity(), original.identity(), "{ecosystem}/{axis}");
+            let identity = forged.identity();
+            assert_eq!(
+                fixture.verify(&mut forged),
+                Err(ReleaseError::InvalidField {
+                    field: "release_bundle.supply_chain".into(),
+                    reason: "summary differs from verified evidence".into(),
+                }),
+                "{ecosystem}/{axis}"
+            );
+            assert_eq!(forged.identity(), identity);
+            assert_eq!(
+                forged.promotable(),
+                Err(ReleaseError::SupplyChainNotVerified)
+            );
+
+            fixture.binding.summary.status = SupplyChainStatus::NotVerified;
+            let mut unverified = fixture.bundle();
+            fixture
+                .verify(&mut unverified)
+                .unwrap_or_else(|error| panic!("{ecosystem}/{axis}: {error:?}"));
+            assert_ne!(unverified.identity(), identity);
+            assert_eq!(
+                unverified.promotable(),
+                Err(ReleaseError::SupplyChainNotVerified)
+            );
+        }
     }
 }
 

@@ -87,6 +87,27 @@ def test_raw_evidence_tamper_or_missing_fails_closed(tmp_path, ecosystem, field,
     assert evidence.summarize(artifact, inputs.store)["status"] == evidence.NOT_VERIFIED
 
 
+@pytest.mark.parametrize("ecosystem", evidence.LOCKS)
+@pytest.mark.parametrize("failure", ["missing", "tampered", "invalid digest"])
+def test_declared_license_expression_still_verifies_referenced_text(tmp_path, ecosystem, failure):
+    inputs = make_inputs(tmp_path)
+    original = inputs.produce()
+    artifact = inputs.artifact(original)
+    inventory = evidence.read_json(inputs.store.get(artifact["inventories"][ecosystem]))
+    sha = inputs.store.put(b"supplemental license text")
+    inventory["components"][0]["license"]["text"] = sha
+    artifact["inventories"][ecosystem] = inputs.store.json(inventory)
+    assert evidence.summarize(artifact, inputs.store) == original["summary"]
+    if failure == "missing":
+        (inputs.store.directory / sha).unlink()
+    elif failure == "tampered":
+        (inputs.store.directory / sha).write_bytes(b"tampered license text")
+    else:
+        inventory["components"][0]["license"]["text"] = "invalid"
+        artifact["inventories"][ecosystem] = inputs.store.json(inventory)
+    assert evidence.summarize(artifact, inputs.store)["status"] == evidence.NOT_VERIFIED
+
+
 @pytest.mark.parametrize("field,value", [
     ("source", "registry+https://different.example"), ("hashes", ["sha256:" + "c" * 64]),
     ("name", "different"), ("version", "9.0.0"), ("license", None), ("provenance", None),

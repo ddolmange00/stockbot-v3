@@ -12,6 +12,9 @@ use sha2::{Digest, Sha256};
 use crate::error::ReleaseError;
 use crate::release::ReleaseBundle;
 
+mod authoritative;
+mod scanner;
+
 const SCHEMA: &str = "stockbot.supply-chain.v1";
 const ECOSYSTEMS: [&str; 3] = ["cargo", "python", "pnpm"];
 const LOCKS: [&str; 3] = [
@@ -24,11 +27,11 @@ const LOCKS: [&str; 3] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SupplyChainStatus {
-    /// Complete inventory, licenses, provenance and successful clean scans.
+    /// Complete inventory, licenses, provenance and classified, successful scans.
     Verified,
     /// At least one required evidence item is missing or unavailable.
     NotVerified,
-    /// At least one scanner reports a vulnerability (including critical).
+    /// At least one scanner reports a critical vulnerability.
     Blocked,
 }
 
@@ -51,7 +54,8 @@ pub struct SupplyChainSummary {
     pub status: SupplyChainStatus,
     /// Number of locked components, including transitive packages.
     pub component_count: u64,
-    /// Findings across all scanners; all severities conservatively block.
+    /// Findings across all scanners. Only critical severity blocks this summary;
+    /// the producer's separate scan gate fails on any finding.
     pub vulnerability_count: u64,
 }
 
@@ -249,11 +253,17 @@ fn json<T: de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ReleaseError> {
 }
 
 fn normalized_name(name: &str) -> String {
-    name.to_ascii_lowercase()
-        .split(['-', '_', '.'])
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
+    let mut normalized = String::new();
+    for character in name.to_lowercase().chars() {
+        if matches!(character, '-' | '_' | '.') {
+            if !normalized.ends_with('-') {
+                normalized.push('-');
+            }
+        } else {
+            normalized.push(character);
+        }
+    }
+    normalized
 }
 
 fn package_hash_valid(value: &str) -> bool {
@@ -275,67 +285,6 @@ fn package_hash_valid(value: &str) -> bool {
             .take(length - padding)
             .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
         && encoded.bytes().skip(length - padding).all(|b| b == b'=')
-}
-
-fn license_expression_present(value: &str) -> bool {
-    !matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "" | "unknown" | "noassertion" | "none" | "n/a"
-    )
-}
-
-fn scan_count(ecosystem: &str, bytes: &[u8]) -> Option<u64> {
-    let UniqueJson(value) = serde_json::from_slice(bytes).ok()?;
-    let report = value.as_object()?;
-    if report.contains_key("error") {
-        return None;
-    }
-    match ecosystem {
-        "cargo" => {
-            let vulns = &value["vulnerabilities"];
-            let count = vulns["count"].as_u64()?;
-            let entries = vulns["list"].as_array()?;
-            if count != entries.len() as u64 || vulns["found"].as_bool()? != (count > 0) {
-                return None;
-            }
-            for entry in entries {
-                if entry["advisory"]["id"].as_str()?.is_empty()
-                    || entry["package"]["name"].as_str()?.is_empty()
-                {
-                    return None;
-                }
-            }
-            Some(count)
-        }
-        "python" => {
-            let dependencies = value["dependencies"].as_array()?;
-            if dependencies.is_empty() {
-                return None;
-            }
-            let mut count = 0u64;
-            for package in dependencies {
-                if package.get("skip_reason").is_some()
-                    || package["name"].as_str()?.is_empty()
-                    || package["version"].as_str()?.is_empty()
-                {
-                    return None;
-                }
-                for vuln in package["vulns"].as_array()? {
-                    if vuln["id"].as_str()?.is_empty() {
-                        return None;
-                    }
-                    count = count.checked_add(1)?;
-                }
-            }
-            Some(count)
-        }
-        "pnpm" => ["info", "low", "moderate", "high", "critical"]
-            .iter()
-            .try_fold(0u64, |sum, key| {
-                sum.checked_add(value["metadata"]["vulnerabilities"][key].as_u64()?)
-            }),
-        _ => None,
-    }
 }
 
 pub(crate) fn verify<'a>(
@@ -379,6 +328,7 @@ pub(crate) fn verify<'a>(
     ];
     let mut components = 0u64;
     let mut findings = 0u64;
+    let mut blocked = false;
     for (index, ecosystem) in ECOSYSTEMS.iter().enumerate() {
         let inventory = artifact
             .inventories
@@ -391,81 +341,7 @@ pub(crate) fn verify<'a>(
             complete &= inv.lock == expected_locks[index]
                 && provenance.materials.get(LOCKS[index]) == Some(&inv.lock)
                 && !inv.components.is_empty();
-            let mut identities = BTreeSet::new();
-            for component in &inv.components {
-                complete &= !component.name.trim().is_empty()
-                    && !component.version.trim().is_empty()
-                    && !component.source.trim().is_empty()
-                    && !component.hashes.is_empty()
-                    && component.hashes.iter().all(|hash| package_hash_valid(hash))
-                    && identities.insert((&component.name, &component.version, &component.source));
-                complete &= component
-                    .version
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_digit)
-                    && component
-                        .version
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b".!+_-".contains(&b));
-                if component.origin == "first-party" {
-                    if let Some(sha) = &component.provenance {
-                        let local: LocalProvenance = json(object(sha, &resolve)?)?;
-                        complete &=
-                            local.files.contains_key(&local.manifest) && !component.audit_required;
-                        for (path, sha) in &local.files {
-                            complete &= !path.starts_with(['/', '\\'])
-                                && !path.contains(':')
-                                && !path.split(['/', '\\']).any(|part| part == "..");
-                            object(sha, &resolve)?;
-                        }
-                        complete &= (*ecosystem == "cargo"
-                            && component.source == format!("workspace:{}", local.manifest)
-                            && component.hashes == [format!("sha256:{sha}")])
-                            || (*ecosystem == "python"
-                                && matches!(
-                                    component.source.as_str(),
-                                    "{\"editable\":\".\"}\n" | "{\"virtual\":\".\"}\n"
-                                ));
-                    } else {
-                        complete = false;
-                    }
-                    continue;
-                }
-                complete &= component.origin == "third-party" && component.audit_required;
-                if let Some(sha) = &component.provenance {
-                    object(sha, &resolve)?;
-                } else {
-                    complete = false;
-                }
-                complete &= match *ecosystem {
-                    "cargo" => {
-                        component.source.starts_with("registry+")
-                            || component.source.starts_with("git+")
-                    }
-                    "python" | "pnpm" => {
-                        let value: Value = serde_json::from_str(&component.source)
-                            .map_err(|_| invalid("invalid package source"))?;
-                        value[if *ecosystem == "python" {
-                            "registry"
-                        } else {
-                            "integrity"
-                        }]
-                        .as_str()
-                        .is_some_and(|s| !s.is_empty())
-                    }
-                    _ => false,
-                };
-                if let Some(license) = &component.license {
-                    object(&license.evidence, &resolve)?;
-                    if let Some(text) = &license.text {
-                        object(text, &resolve)?;
-                    }
-                    complete &= license_expression_present(&license.expression);
-                } else {
-                    complete = false;
-                }
-            }
+            complete &= authoritative::inventory_verified(inv, ecosystem, &resolve)?;
             components += inv.components.len() as u64;
         } else {
             complete = false;
@@ -485,11 +361,12 @@ pub(crate) fn verify<'a>(
             && inventory
                 .as_ref()
                 .is_some_and(|inv| scan.input.as_ref() == Some(&inv.lock));
-        if let Some(count) = scan_count(ecosystem, stdout) {
+        if let Some(report) = scanner::report(ecosystem, stdout, scan.exit_code) {
             findings = findings
-                .checked_add(count)
+                .checked_add(report.total)
                 .ok_or_else(|| invalid("finding count overflow"))?;
-            complete &= scan.exit_code == Some(0);
+            blocked |= report.status == SupplyChainStatus::Blocked;
+            complete &= report.status == SupplyChainStatus::Verified;
             if *ecosystem == "python"
                 && let Some(inv) = &inventory
             {
@@ -516,7 +393,7 @@ pub(crate) fn verify<'a>(
             complete = false;
         }
     }
-    let status = if findings > 0 {
+    let status = if blocked {
         SupplyChainStatus::Blocked
     } else if complete {
         SupplyChainStatus::Verified

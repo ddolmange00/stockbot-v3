@@ -37,6 +37,10 @@ SEVERITIES = ("critical", "high", "medium", "low", "info", "unknown")
 
 
 def canonical(value: object) -> bytes:
+    """Evidence JSON: sorted keys, compact UTF-8 and exactly one trailing LF.
+
+    Native scanner output is stored with Objects.put, preserving its exact bytes.
+    """
     return (json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
                        allow_nan=False) + "\n").encode("utf-8")
 
@@ -574,6 +578,8 @@ def summarize(artifact: dict, store: Objects) -> dict:
                 if license_evidence is None:
                     complete = False
                 else:
+                    if license_evidence.get("text") is not None:
+                        store.get(license_evidence["text"])
                     complete &= component["provenance"] == license_evidence["evidence"]
                     expression, license_file = _license_metadata(
                         store.get(license_evidence["evidence"]), component["name"],
