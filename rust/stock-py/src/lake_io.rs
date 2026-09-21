@@ -32,7 +32,6 @@ use pyo3::types::{PyBool, PyDict, PyList};
 use stock_data::bar::Bar;
 use stock_domain::arrow_schema::{Timeframe, bars_schema};
 use stock_domain::canonical as domain_canonical;
-use stock_domain::error::DomainError;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::lake as domain_lake;
 use stock_domain::market::MarketId;
@@ -851,26 +850,17 @@ fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
 /// dataset 별 행 규칙(`stock_domain::canonical`). 커밋 전에 여기서 한 번, lake 가 다시 한 번
 /// 본다 — 앞의 것은 위치를 담은 `ValueError` 를 주고, 뒤의 것은 이 바인딩을 거치지 않은 writer
 /// 까지 막는다.
-fn validate_canonical(dataset: &str, batch: &RecordBatch) -> PyResult<()> {
-    let checked = match dataset {
-        domain_canonical::FUNDAMENTALS_DATASET => {
-            domain_canonical::validate_fundamentals_batch(batch)
-        }
-        domain_canonical::EVENTS_DATASET => domain_canonical::validate_events_batch(batch),
-        domain_canonical::CORPORATE_ACTIONS_DATASET => {
-            domain_canonical::validate_corporate_actions_batch(batch)
-        }
-        other => {
-            return Err(PyValueError::new_err(format!(
-                "행 규칙이 선언되지 않은 dataset: {other}"
-            )));
-        }
-    };
-    checked.map_err(|err| match err {
-        DomainError::InvalidField { field, reason } => {
+fn validate_canonical(dataset: &str, partition: &str, batches: &[RecordBatch]) -> PyResult<()> {
+    canonical_binding(dataset)?;
+    // 규칙은 한 곳에만 있다 — `stock_lake::schema::validate_rows` 가 dataset 별 행 규칙
+    // (`stock_domain::canonical`)·파티션 대조·payload 정규형까지 전부 소유하고, 여기서는
+    // 그 거부를 호출자 잘못(`ValueError`)으로 옮기기만 한다. 커밋 경로가 같은 검사를 다시
+    // 하지만 그것은 이 바인딩을 거치지 않는 writer 를 위한 것이다.
+    lake_schema::validate_rows(dataset, partition, batches).map_err(|err| match err {
+        LakeError::InvalidArgument { field, reason } => {
             PyValueError::new_err(format!("{field}: {reason}"))
         }
-        other => PyValueError::new_err(other.to_string()),
+        other => lake_err(other),
     })
 }
 
@@ -1125,12 +1115,13 @@ fn batch_to_rows(py: Python<'_>, batch: &RecordBatch, out: &Bound<'_, PyList>) -
                 DataType::UInt32 => {
                     row.set_item(name, downcast::<UInt32Array>(array, name)?.value(index))?
                 }
-                DataType::Date32 => row.set_item(
-                    name,
-                    domain_canonical::date32_to_iso(
-                        downcast::<Date32Array>(array, name)?.value(index),
-                    ),
-                )?,
+                DataType::Date32 => {
+                    let days = downcast::<Date32Array>(array, name)?.value(index);
+                    let iso = domain_canonical::date32_to_iso(days).map_err(|err| {
+                        PyRuntimeError::new_err(format!("{name}[{index}] = {days}: {err}"))
+                    })?;
+                    row.set_item(name, iso)?
+                }
                 DataType::FixedSizeBinary(DIGEST_BYTES) => row.set_item(
                     name,
                     encode_digest(downcast::<FixedSizeBinaryArray>(array, name)?.value(index)),
@@ -1226,9 +1217,11 @@ fn lake_commit_rows(
     let (schema_version, key_column) = canonical_binding(dataset)?;
     let contract = lake_schema::expected_schema(dataset, schema_version).map_err(lake_err)?;
     let batch = rows_to_batch(&contract, rows)?;
-    validate_canonical(dataset, &batch)?;
+    // 커밋이 실제로 쓸 행으로 먼저 접는다 — ack 유실 재전송이 보낸 완전 동일 행은 같은 사실의
+    // 재진술이고, 접기 전 목록을 검증하면 그 재전송이 "한 사실에 두 행"으로 거부된다.
+    let batches = stock_lake::commit::collapse_identical_rows(&[batch]).map_err(lake_err)?;
+    validate_canonical(dataset, partition, &batches)?;
 
-    let batches = [batch];
     let key_columns = [key_column];
     let root = Path::new(root);
     let request = CommitRequest {

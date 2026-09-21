@@ -185,8 +185,8 @@ fn fundamentals_rows_are_validated_before_anything_is_encoded() {
 fn events_rows() -> RecordBatch {
     let payload = r#"{"form":"8-K","item":"2.02","summary":"fictional earnings release"}"#;
     let digest = Sha256::digest(payload.as_bytes()).to_vec();
-    let marketwide_payload = r#"{"notice":"fictional market holiday"}"#;
-    let marketwide_digest = Sha256::digest(marketwide_payload.as_bytes()).to_vec();
+    let second_payload = r#"{"form":"8-K","item":"5.02","summary":"fictional officer change"}"#;
+    let second_digest = Sha256::digest(second_payload.as_bytes()).to_vec();
 
     let filing = EventRow {
         event_id: "event:fictional-sec-0000123456-26-000001:r0",
@@ -206,17 +206,41 @@ fn events_rows() -> RecordBatch {
         payload_sha256: &digest,
         quality: "HEALTHY",
     };
-    let marketwide = EventRow {
+    let second = EventRow {
+        event_id: "event:fictional-sec-0000123456-26-000002:r0",
+        source_event_id: "0000123456-26-000002",
+        source_event_kind: Some("8-K:5.02"),
+        payload_json: second_payload,
+        payload_sha256: &second_digest,
+        ..filing.clone()
+    };
+    events_batch(&[filing, second]).expect("valid event rows")
+}
+
+/// A notice that affects no single security: `instrument_id` NULL, and therefore
+/// `market=GLOBAL` — the one partition a KR or US scan does not have to open.
+fn marketwide_rows() -> RecordBatch {
+    let payload = r#"{"notice":"fictional market holiday"}"#;
+    let digest = Sha256::digest(payload.as_bytes()).to_vec();
+    let notice = EventRow {
         event_id: "event:fictional-market-notice:r0",
         instrument_id: None,
+        source_id: "EXCHANGE_NOTICE:fictional-v1",
         source_event_id: "fictional-notice-1",
         event_kind: "MARKET_NOTICE",
         source_event_kind: None,
-        payload_json: marketwide_payload,
-        payload_sha256: &marketwide_digest,
-        ..filing.clone()
+        occurred_at_ns: Some(1_784_743_200_000_000_000),
+        available_at_ns: Some(1_784_744_100_000_000_000),
+        available_date: Some(day("2026-07-22")),
+        availability_policy: "EXACT",
+        ingested_at_ns: 1_784_744_115_000_000_000,
+        revision: 0,
+        supersedes: None,
+        payload_json: payload,
+        payload_sha256: &digest,
+        quality: "HEALTHY",
     };
-    events_batch(&[filing, marketwide]).expect("valid event rows")
+    events_batch(&[notice]).expect("valid marketwide row")
 }
 
 #[test]
@@ -406,6 +430,293 @@ fn the_three_datasets_resolve_to_their_arrow_contracts() {
 #[test]
 fn datasets_without_row_rules_are_untouched() {
     let bars = common::bars_batch(&[common::bar("KRX:005930", 1, 70_000, 0)]);
-    schema::validate_rows("bars", &bars).expect("bars has no canonical row rules");
-    schema::validate_rows("features", &bars).expect("no rules declared for features either");
+    let partition = "market=KR/tf=D1/date=2026-09-20";
+    schema::validate_rows("bars", partition, std::slice::from_ref(&bars))
+        .expect("bars has no canonical row rules");
+    schema::validate_rows("features", partition, &[bars])
+        .expect("no rules declared for features either");
+}
+
+// ── codex(astra) 검수 반영 ──────────────────────────────────────────────────
+
+/// A marketwide notice commits to `market=GLOBAL`, and only there.
+#[test]
+fn marketwide_events_round_trip_in_their_own_partition() {
+    let root = TempRoot::new("canonical-events-global");
+    let partition = "market=GLOBAL/period=2026";
+    let batch = marketwide_rows();
+
+    let generation = commit(
+        root.path(),
+        "events",
+        partition,
+        schema::EVENTS_V1,
+        &["event_id"],
+        &batch,
+    )
+    .expect("commit");
+    assert_eq!(generation, 1);
+    let outcome = read_partition(root.path(), "events", partition, Verify::Sha256).expect("read");
+    assert_eq!(outcome.batches[0], batch);
+
+    // The same rows addressed to a market partition are refused: `market=US`
+    // claims every row inside it is a US instrument.
+    refused(
+        commit(
+            root.path(),
+            "events",
+            "market=US/period=2026",
+            schema::EVENTS_V1,
+            &["event_id"],
+            &batch,
+        ),
+        "events.rows[0].available_date",
+    );
+}
+
+/// A partition path is a claim about the rows inside it. Nothing downstream
+/// re-derives the market or the year, so a mis-addressed commit would hide the
+/// rows in a directory that market's reader never opens.
+#[test]
+fn rows_must_belong_to_the_partition_they_are_addressed_to() {
+    let root = TempRoot::new("canonical-partition");
+    let cases: [(&str, &str, &str, &RecordBatch, &str); 3] = [
+        (
+            "fundamentals",
+            schema::FUNDAMENTALS_V1,
+            "fact_id",
+            &fundamentals_rows(),
+            "market=US/period=2025",
+        ),
+        (
+            "events",
+            schema::EVENTS_V1,
+            "event_id",
+            &events_rows(),
+            "market=US/period=2025",
+        ),
+        (
+            "corporate_actions",
+            schema::CORPORATE_ACTIONS_V1,
+            "action_row_id",
+            &corporate_action_rows(),
+            "market=KR/period=2026",
+        ),
+    ];
+    for (dataset, version, key, batch, wrong) in cases {
+        refused(
+            commit(root.path(), dataset, wrong, version, &[key], batch),
+            &format!("{dataset}.rows[0]"),
+        );
+        assert_eq!(
+            committed_generation(root.path(), dataset, wrong),
+            None,
+            "{dataset}"
+        );
+    }
+}
+
+/// IN-0053 dedup is a property of the **commit**, not of one batch: a writer
+/// that puts the two conflicting rows in different batches must not slip past.
+#[test]
+fn the_event_dedup_key_spans_every_batch_of_one_commit() {
+    let root = TempRoot::new("canonical-events-cross-batch");
+    let partition = "market=US/period=2026";
+
+    let payload = r#"{"form":"8-K","item":"2.02","summary":"fictional earnings release"}"#;
+    let digest = Sha256::digest(payload.as_bytes()).to_vec();
+    let other = r#"{"form":"8-K","item":"2.02","summary":"different"}"#;
+    let other_digest = Sha256::digest(other.as_bytes()).to_vec();
+
+    let first = EventRow {
+        event_id: "event:fictional-sec-0000123456-26-000001:r0",
+        instrument_id: Some("US-000000456"),
+        source_id: "SEC_EDGAR:fictional-v1",
+        source_event_id: "0000123456-26-000001",
+        event_kind: "MATERIAL_EVENT",
+        source_event_kind: Some("8-K:2.02"),
+        occurred_at_ns: Some(1_784_743_200_000_000_000),
+        available_at_ns: Some(1_784_744_100_000_000_000),
+        available_date: Some(day("2026-07-22")),
+        availability_policy: "EXACT",
+        ingested_at_ns: 1_784_744_115_000_000_000,
+        revision: 0,
+        supersedes: None,
+        payload_json: payload,
+        payload_sha256: &digest,
+        quality: "HEALTHY",
+    };
+    let conflicting = EventRow {
+        event_id: "event:fictional-sec-0000123456-26-000001:r0:dup",
+        payload_json: other,
+        payload_sha256: &other_digest,
+        ..first.clone()
+    };
+
+    let batches = [
+        events_batch(&[first]).expect("valid"),
+        events_batch(&[conflicting]).expect("valid on its own"),
+    ];
+    let request = CommitRequest {
+        root: root.path(),
+        dataset: "events",
+        partition,
+        batches: &batches,
+        schema_version: schema::EVENTS_V1,
+        key_columns: &["event_id"],
+        expected_prev: 0,
+        writer_id: WRITER,
+        source_revisions: &NO_REVISIONS,
+        heartbeat_rows: None,
+    };
+    // Row positions are counted across the request, so the second batch's first
+    // row is `rows[1]`.
+    refused(
+        commit_partition(&request).map(|manifest| manifest.generation()),
+        "events.rows[1].payload_sha256",
+    );
+    assert_eq!(committed_generation(root.path(), "events", partition), None);
+}
+
+/// A re-sent row is a restatement of the same fact, not a conflict: an exact
+/// repeat is collapsed so a lost acknowledgement can be retried, while a row
+/// that shares the key and differs anywhere is still a refused disagreement.
+#[test]
+fn exactly_identical_rows_collapse_and_differing_ones_do_not() {
+    let root = TempRoot::new("canonical-collapse");
+    let partition = "market=US/period=2026";
+    let single = corporate_action_rows().slice(0, 1);
+
+    let batches = [single.clone(), single.clone()];
+    let request = CommitRequest {
+        root: root.path(),
+        dataset: "corporate_actions",
+        partition,
+        batches: &batches,
+        schema_version: schema::CORPORATE_ACTIONS_V1,
+        key_columns: &["action_row_id"],
+        expected_prev: 0,
+        writer_id: WRITER,
+        source_revisions: &NO_REVISIONS,
+        heartbeat_rows: None,
+    };
+    let manifest = commit_partition(&request).expect("an exact repeat is idempotent");
+    assert_eq!(
+        manifest.total_rows(),
+        1,
+        "the repeat is collapsed, not stored"
+    );
+
+    let outcome =
+        read_partition(root.path(), "corporate_actions", partition, Verify::Sha256).expect("read");
+    assert_eq!(outcome.batches[0].num_rows(), 1);
+
+    // Same identity, different content: nothing says which one is true. On a
+    // canonical dataset the logical-fact rule names it first, which is the more
+    // specific reason.
+    let mut columns = single.columns().to_vec();
+    let quality = single.schema().index_of("quality").expect("column");
+    columns[quality] = Arc::new(StringArray::from(vec!["DEGRADED"]));
+    let altered = RecordBatch::try_new(single.schema(), columns).expect("batch");
+    let conflicting = [single, altered];
+    let request = CommitRequest {
+        batches: &conflicting,
+        ..request
+    };
+    refused(
+        commit_partition(&request).map(|manifest| manifest.generation()),
+        "corporate_actions.rows[1].revision",
+    );
+
+    // On a dataset without row rules the generic key check is what refuses it,
+    // so the collapse did not weaken the duplicate guard.
+    let bars_root = TempRoot::new("canonical-collapse-bars");
+    let bars_partition = "market=KR/tf=D1/date=2026-09-20";
+    let bar_batch = common::bars_batch(&[common::bar("KRX:005930", 1, 70_000, 0)]);
+    let other_close = common::bars_batch(&[common::bar("KRX:005930", 1, 70_500, 0)]);
+    let repeated = [bar_batch.clone(), bar_batch];
+    let bars_request = CommitRequest {
+        root: bars_root.path(),
+        dataset: "bars",
+        partition: bars_partition,
+        batches: &repeated,
+        schema_version: schema::BARS_V1,
+        key_columns: &["instrument_id", "ts_ns", "revision"],
+        expected_prev: 0,
+        writer_id: WRITER,
+        source_revisions: &NO_REVISIONS,
+        heartbeat_rows: None,
+    };
+    assert_eq!(
+        commit_partition(&bars_request)
+            .expect("an exact repeat is idempotent")
+            .total_rows(),
+        1
+    );
+    let differing = [repeated[0].clone(), other_close];
+    let bars_request = CommitRequest {
+        batches: &differing,
+        expected_prev: 1,
+        ..bars_request
+    };
+    match commit_partition(&bars_request) {
+        Err(LakeError::DuplicateKey { first, second, .. }) => {
+            assert_eq!((first, second), (0, 1));
+        }
+        other => panic!("expected DuplicateKey, got {other:?}"),
+    }
+}
+
+/// The digest proves the payload was not edited; it says nothing about what the
+/// payload *is*. A payload that is not canonical compact JSON hashes differently
+/// from the same content written by another adapter, and then one event is two.
+#[test]
+fn event_payloads_must_be_canonical_compact_json() {
+    let root = TempRoot::new("canonical-events-json");
+    let partition = "market=US/period=2026";
+
+    for (label, payload) in [
+        ("not json", "8-K item 2.02"),
+        ("not an object", r#"["8-K","2.02"]"#),
+        ("pretty printed", "{\n  \"form\": \"8-K\"\n}"),
+        ("unsorted keys", r#"{"item":"2.02","form":"8-K"}"#),
+    ] {
+        let digest = Sha256::digest(payload.as_bytes()).to_vec();
+        let row = EventRow {
+            event_id: "event:fictional-json:r0",
+            instrument_id: Some("US-000000456"),
+            source_id: "SEC_EDGAR:fictional-v1",
+            source_event_id: "0000123456-26-000009",
+            event_kind: "MATERIAL_EVENT",
+            source_event_kind: None,
+            occurred_at_ns: None,
+            available_at_ns: Some(1_784_744_100_000_000_000),
+            available_date: Some(day("2026-07-22")),
+            availability_policy: "EXACT",
+            ingested_at_ns: 1_784_744_115_000_000_000,
+            revision: 0,
+            supersedes: None,
+            payload_json: payload,
+            payload_sha256: &digest,
+            quality: "HEALTHY",
+        };
+        // The contract crate accepts it — the digest does match these bytes.
+        let batch = events_batch(&[row]).expect("digest is consistent");
+        refused(
+            commit(
+                root.path(),
+                "events",
+                partition,
+                schema::EVENTS_V1,
+                &["event_id"],
+                &batch,
+            ),
+            "events.rows[0].payload_json",
+        );
+        assert_eq!(
+            committed_generation(root.path(), "events", partition),
+            None,
+            "{label}"
+        );
+    }
 }

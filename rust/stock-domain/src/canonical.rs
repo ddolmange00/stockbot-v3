@@ -164,21 +164,59 @@ pub fn date32_from_iso(value: &str) -> Result<i32, DomainError> {
     Ok(days_from_civil(year, month, day))
 }
 
-/// Days since the Unix epoch → `YYYY-MM-DD`.
-pub fn date32_to_iso(days: i32) -> String {
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}")
+/// Days since the Unix epoch → `YYYY-MM-DD`, for a four-digit year.
+///
+/// Checked, and the range is the four-digit calendar this format can spell:
+/// `Date32` is any `i32`, but `9999-12-31` is the last day `YYYY-MM-DD` can
+/// state, and `i32::MAX` days is year 5,881,580 — a value that could only be
+/// garbage. The arithmetic runs in `i64` so an out-of-range input is *reported*
+/// rather than silently wrapping into a plausible-looking date.
+pub fn date32_to_iso(days: i32) -> Result<String, DomainError> {
+    let (year, month, day) = civil_from_days(i64::from(days));
+    if !(1..=9999).contains(&year) {
+        return Err(DomainError::InvalidDate);
+    }
+    Ok(format!("{year:04}-{month:02}-{day:02}"))
 }
 
-/// The UTC calendar date a nanosecond instant falls on.
+/// The calendar year of a `Date32`, for partition placement.
+pub fn date32_year(days: i32) -> Result<i32, DomainError> {
+    let (year, _, _) = civil_from_days(i64::from(days));
+    if !(1..=9999).contains(&year) {
+        return Err(DomainError::InvalidDate);
+    }
+    i32::try_from(year).map_err(|_| DomainError::InvalidDate)
+}
+
+/// Same date, rendered for a *rejection message*. The row is already refused, so
+/// an unprintable day count is shown as the raw number instead of hiding the
+/// reason behind a second error.
+fn date_label(days: i32) -> String {
+    match date32_to_iso(days) {
+        Ok(iso) => iso,
+        Err(_) => format!("date32:{days}"),
+    }
+}
+
+/// Refuses a `Date32` this build cannot state as a calendar date.
+fn require_date(field: &str, days: i32) -> Result<(), DomainError> {
+    date32_to_iso(days).map(|_| ()).map_err(|_| {
+        invalid(
+            field,
+            format!("day count {days} is outside the four-digit calendar (0001-01-01..9999-12-31)"),
+        )
+    })
+}
+
+/// The UTC calendar day a nanosecond instant falls on, as a day count.
 ///
-/// UTC, not a market-local calendar: this is used to compare a date column with
-/// an instant column of the *same* row (ex-date against announcement), and a
-/// second timezone rule here would be a second calendar the trading-day
-/// calendar does not own.
-fn date32_of_instant(ns: i64) -> i32 {
+/// UTC, not a market-local calendar: this compares a date column with an instant
+/// column of the *same* row (ex-date against announcement, available_date
+/// against ingest), and a second timezone rule here would be a second calendar
+/// that the trading-day calendar — not this module — owns.
+fn utc_day_of_instant(ns: i64) -> i64 {
     // Floor division: instants before 1970 must round down, not toward zero.
-    (ns.div_euclid(NS_PER_DAY)) as i32
+    ns.div_euclid(NS_PER_DAY)
 }
 
 fn is_leap(year: i32) -> bool {
@@ -208,8 +246,9 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i32 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// Inverse of [`days_from_civil`].
-fn civil_from_days(days: i32) -> (i32, u32, u32) {
+/// Inverse of [`days_from_civil`], in `i64` so that no `i32` input can overflow
+/// the `+ 719_468` shift and wrap into a different millennium.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let day_of_era = z - era * 146_097;
@@ -472,11 +511,15 @@ fn codes(all: &[&str]) -> String {
     all.join("|")
 }
 
+/// ISO-4217 shape: exactly three uppercase ASCII letters.
+fn looks_like_currency(value: &str) -> bool {
+    value.len() == 3 && value.bytes().all(|b| b.is_ascii_uppercase())
+}
+
 /// ISO-4217: exactly three uppercase ASCII letters. A lowercase or padded code
 /// would compare unequal to the same currency elsewhere in the lake.
 fn require_currency(field: &str, value: &str) -> Result<(), DomainError> {
-    let ok = value.len() == 3 && value.bytes().all(|b| b.is_ascii_uppercase());
-    if !ok {
+    if !looks_like_currency(value) {
         return Err(invalid(
             field,
             format!("{value:?} is not an ISO-4217 code (three uppercase letters)"),
@@ -527,6 +570,9 @@ fn validate_availability(av: &Availability<'_>) -> Result<(), DomainError> {
                      source gave no instant",
                 ));
             }
+            if let Some(date) = date {
+                require_date("available_date", date)?;
+            }
             if date.is_some() && instant.rem_euclid(NS_PER_DAY) == 0 {
                 return Err(invalid(
                     "available_at_ns",
@@ -558,7 +604,7 @@ fn validate_availability(av: &Availability<'_>) -> Result<(), DomainError> {
                 ));
             }
         }
-        (None, Some(_)) => {
+        (None, Some(date)) => {
             if policy != AvailabilityPolicy::NextSession {
                 return Err(invalid(
                     "availability_policy",
@@ -566,16 +612,47 @@ fn validate_availability(av: &Availability<'_>) -> Result<(), DomainError> {
                      instant the source never gave",
                 ));
             }
-            if let Some(occurred) = av.occurred_at_ns
-                && occurred > av.ingested_at_ns
-            {
+            require_date("available_date", date)?;
+            // The instant columns are absent, so the ordering has to be checked
+            // on the coarsest grain both sides share: the UTC day. Without it a
+            // date-only row is the one shape where `occurred > available` and
+            // `available > ingested` pass unexamined.
+            let day = i64::from(date);
+            let ingested_day = utc_day_of_instant(av.ingested_at_ns);
+            if day > ingested_day {
                 return Err(invalid(
-                    av.occurred_field,
+                    "available_date",
                     format!(
-                        "{} {occurred} is after ingested_at_ns {}",
-                        av.occurred_field, av.ingested_at_ns
+                        "available_date {} is after the ingest day {} — a row cannot be public \
+                         after we received it",
+                        date_label(date),
+                        date_label(ingested_day as i32)
                     ),
                 ));
+            }
+            if let Some(occurred) = av.occurred_at_ns {
+                let occurred_day = utc_day_of_instant(occurred);
+                if occurred_day > day {
+                    return Err(invalid(
+                        av.occurred_field,
+                        format!(
+                            "{} falls on {}, after available_date {} — PIT order is \
+                             occurred <= available <= ingested",
+                            av.occurred_field,
+                            date_label(occurred_day as i32),
+                            date_label(date)
+                        ),
+                    ));
+                }
+                if occurred > av.ingested_at_ns {
+                    return Err(invalid(
+                        av.occurred_field,
+                        format!(
+                            "{} {occurred} is after ingested_at_ns {}",
+                            av.occurred_field, av.ingested_at_ns
+                        ),
+                    ));
+                }
             }
         }
         (None, None) => {
@@ -651,12 +728,18 @@ fn same_ratio(a_num: i64, a_den: i64, b_num: i64, b_den: i64) -> bool {
 /// Validates one `fundamentals.v1` row (GPT-PROPOSAL-0004 §1 rules, §5
 /// machine-invalid list).
 ///
+/// The metric registry that would declare which metrics are monetary is not
+/// frozen (`UNKNOWN-METRIC-VOCAB`), so while it is missing the **unit itself**
+/// answers the question: a `unit` shaped like an ISO-4217 code (`^[A-Z]{3}$`)
+/// is a monetary unit and therefore requires a `currency` equal to it. The
+/// consequence is deliberate — a non-monetary unit may not be spelled as three
+/// uppercase letters until the registry exists, because `KRW` with no currency
+/// and `PCT` with no currency are indistinguishable from outside.
+///
 /// What is **not** checked here, because a single row does not carry the
 /// evidence: whether a `TTM` row's inputs were public at its own availability
-/// instant (needs the input facts), and whether `unit` is monetary according to
-/// a metric registry that the frozen documents have not yet fixed
-/// (`UNKNOWN-METRIC-VOCAB`). The half that is decidable from the row — a
-/// currency that does not agree with the unit — is enforced.
+/// instant (needs the input facts), and whether two rows state the same logical
+/// fact (see [`validate_fundamentals_batches`]).
 pub fn validate_fundamentals_row(row: &FundamentalsRow<'_>) -> Result<(), DomainError> {
     require_text("fact_id", row.fact_id)?;
     require_instrument_id("instrument_id", row.instrument_id)?;
@@ -681,17 +764,19 @@ pub fn validate_fundamentals_row(row: &FundamentalsRow<'_>) -> Result<(), Domain
     })?;
     require_quality("quality", row.quality)?;
 
-    if let Some(start) = row.fiscal_start
-        && start > row.fiscal_end
-    {
-        return Err(invalid(
-            "fiscal_start",
-            format!(
-                "fiscal_start {} is after fiscal_end {}",
-                date32_to_iso(start),
-                date32_to_iso(row.fiscal_end)
-            ),
-        ));
+    require_date("fiscal_end", row.fiscal_end)?;
+    if let Some(start) = row.fiscal_start {
+        require_date("fiscal_start", start)?;
+        if start > row.fiscal_end {
+            return Err(invalid(
+                "fiscal_start",
+                format!(
+                    "fiscal_start {} is after fiscal_end {}",
+                    date_label(start),
+                    date_label(row.fiscal_end)
+                ),
+            ));
+        }
     }
 
     validate_scaled_value("value_raw", "value_scale", row.value_raw, row.value_scale)?;
@@ -703,18 +788,33 @@ pub fn validate_fundamentals_row(row: &FundamentalsRow<'_>) -> Result<(), Domain
         ));
     }
 
-    if let Some(currency) = row.currency {
-        require_currency("currency", currency)?;
-        if currency != row.unit {
-            return Err(invalid(
-                "currency",
-                format!(
-                    "currency {currency:?} does not agree with unit {:?} — a monetary fact \
-                     states its currency as its unit, and provider units are never silently \
-                     coerced",
-                    row.unit
-                ),
-            ));
+    match row.currency {
+        Some(currency) => {
+            require_currency("currency", currency)?;
+            if currency != row.unit {
+                return Err(invalid(
+                    "currency",
+                    format!(
+                        "currency {currency:?} does not agree with unit {:?} — a monetary fact \
+                         states its currency as its unit, and provider units are never silently \
+                         coerced",
+                        row.unit
+                    ),
+                ));
+            }
+        }
+        None => {
+            if looks_like_currency(row.unit) {
+                return Err(invalid(
+                    "currency",
+                    format!(
+                        "unit {:?} is an ISO-4217 code, so the fact is monetary and must state \
+                         its currency — a money amount whose currency is only implied is not a \
+                         fact anyone can add up",
+                        row.unit
+                    ),
+                ));
+            }
         }
     }
 
@@ -830,6 +930,16 @@ pub fn validate_corporate_action_row(row: &CorporateActionRow<'_>) -> Result<(),
         )
     })?;
     let quality = require_quality("quality", row.quality)?;
+
+    for (field, date) in [
+        ("ex_date", row.ex_date),
+        ("record_date", row.record_date),
+        ("pay_date", row.pay_date),
+    ] {
+        if let Some(date) = date {
+            require_date(field, date)?;
+        }
+    }
 
     validate_ratio(row)?;
     validate_cash(row)?;
@@ -967,8 +1077,18 @@ fn validate_layers(
             if matches!(
                 action_kind,
                 CorporateActionKind::Split | CorporateActionKind::ReverseSplit
-            ) && let (Some(num), Some(den)) = (row.ratio_num, row.ratio_den)
-            {
+            ) {
+                // The terms are copied onto the factor row, not optional: without
+                // them the exactness check below has nothing to compare against
+                // and a split factor of any value would be accepted as
+                // "deterministic".
+                let (Some(num), Some(den)) = (row.ratio_num, row.ratio_den) else {
+                    return Err(invalid(
+                        "ratio_num",
+                        "a split/reverse-split ADJUSTMENT_FACTOR must carry the parent ratio — \
+                         the factor is an exact function of it and cannot be audited without it",
+                    ));
+                };
                 // The share ratio is the quantity factor and the price factor is
                 // its reciprocal (frozen chart convention, GPT-PROPOSAL-0004 §3).
                 if let Some((qty_num, qty_den)) = qty_factor
@@ -1039,7 +1159,8 @@ fn validate_action_dates(
     let (Some(ex_date), Some(announced)) = (row.ex_date, row.announced_at_ns) else {
         return Ok(());
     };
-    if ex_date >= date32_of_instant(announced) {
+    let announced_day = utc_day_of_instant(announced);
+    if i64::from(ex_date) >= announced_day {
         return Ok(());
     }
     if matches!(quality, Quality::Degraded | Quality::Conflicted) {
@@ -1050,8 +1171,8 @@ fn validate_action_dates(
         format!(
             "ex_date {} precedes the announcement on {} — the evidence is kept, but it cannot be \
              asserted as {}; record it DEGRADED or CONFLICTED",
-            date32_to_iso(ex_date),
-            date32_to_iso(date32_of_instant(announced)),
+            date_label(ex_date),
+            date_label(announced_day as i32),
             quality.code()
         ),
     ))
@@ -1102,236 +1223,693 @@ fn opt_number<T: ArrowPrimitiveType>(array: &PrimitiveArray<T>, index: usize) ->
         Some(array.value(index))
     }
 }
+/// Column handles of one `fundamentals.v1` batch, resolved once per batch
+/// instead of once per row.
+struct FundamentalsColumns<'a> {
+    fact_id: &'a StringArray,
+    instrument_id: &'a StringArray,
+    fiscal_start: &'a Date32Array,
+    fiscal_end: &'a Date32Array,
+    fiscal_kind: &'a StringArray,
+    metric_id: &'a StringArray,
+    source_metric_id: &'a StringArray,
+    value_raw: &'a Int64Array,
+    value_scale: &'a UInt8Array,
+    unit: &'a StringArray,
+    currency: &'a StringArray,
+    source_id: &'a StringArray,
+    source_revision: &'a StringArray,
+    occurred_at_ns: &'a Int64Array,
+    available_at_ns: &'a Int64Array,
+    available_date: &'a Date32Array,
+    availability_policy: &'a StringArray,
+    ingested_at_ns: &'a Int64Array,
+    quality: &'a StringArray,
+    revision: &'a UInt32Array,
+    supersedes: &'a StringArray,
+    source_filing_id: &'a StringArray,
+    source_form: &'a StringArray,
+    source_fy: &'a Int32Array,
+    source_fp: &'a StringArray,
+}
+
+impl<'a> FundamentalsColumns<'a> {
+    fn new(batch: &'a RecordBatch) -> Result<Self, DomainError> {
+        Ok(FundamentalsColumns {
+            fact_id: column(batch, "fact_id")?,
+            instrument_id: column(batch, "instrument_id")?,
+            fiscal_start: column(batch, "fiscal_start")?,
+            fiscal_end: column(batch, "fiscal_end")?,
+            fiscal_kind: column(batch, "fiscal_kind")?,
+            metric_id: column(batch, "metric_id")?,
+            source_metric_id: column(batch, "source_metric_id")?,
+            value_raw: column(batch, "value_raw")?,
+            value_scale: column(batch, "value_scale")?,
+            unit: column(batch, "unit")?,
+            currency: column(batch, "currency")?,
+            source_id: column(batch, "source_id")?,
+            source_revision: column(batch, "source_revision")?,
+            occurred_at_ns: column(batch, "occurred_at_ns")?,
+            available_at_ns: column(batch, "available_at_ns")?,
+            available_date: column(batch, "available_date")?,
+            availability_policy: column(batch, "availability_policy")?,
+            ingested_at_ns: column(batch, "ingested_at_ns")?,
+            quality: column(batch, "quality")?,
+            revision: column(batch, "revision")?,
+            supersedes: column(batch, "supersedes")?,
+            source_filing_id: column(batch, "source_filing_id")?,
+            source_form: column(batch, "source_form")?,
+            source_fy: column(batch, "source_fy")?,
+            source_fp: column(batch, "source_fp")?,
+        })
+    }
+
+    fn row(&self, index: usize) -> Result<FundamentalsRow<'a>, DomainError> {
+        Ok(FundamentalsRow {
+            fact_id: text(self.fact_id, index, "fact_id")?,
+            instrument_id: text(self.instrument_id, index, "instrument_id")?,
+            fiscal_start: opt_number(self.fiscal_start, index),
+            fiscal_end: number(self.fiscal_end, index, "fiscal_end")?,
+            fiscal_kind: text(self.fiscal_kind, index, "fiscal_kind")?,
+            metric_id: text(self.metric_id, index, "metric_id")?,
+            source_metric_id: text(self.source_metric_id, index, "source_metric_id")?,
+            value_raw: opt_number(self.value_raw, index),
+            value_scale: opt_number(self.value_scale, index),
+            unit: text(self.unit, index, "unit")?,
+            currency: opt_text(self.currency, index),
+            source_id: text(self.source_id, index, "source_id")?,
+            source_revision: text(self.source_revision, index, "source_revision")?,
+            occurred_at_ns: opt_number(self.occurred_at_ns, index),
+            available_at_ns: opt_number(self.available_at_ns, index),
+            available_date: opt_number(self.available_date, index),
+            availability_policy: text(self.availability_policy, index, "availability_policy")?,
+            ingested_at_ns: number(self.ingested_at_ns, index, "ingested_at_ns")?,
+            quality: text(self.quality, index, "quality")?,
+            revision: number(self.revision, index, "revision")?,
+            supersedes: opt_text(self.supersedes, index),
+            source_filing_id: text(self.source_filing_id, index, "source_filing_id")?,
+            source_form: opt_text(self.source_form, index),
+            source_fy: opt_number(self.source_fy, index),
+            source_fp: opt_text(self.source_fp, index),
+        })
+    }
+}
+
+/// Column handles of one `events.v1` batch.
+struct EventColumns<'a> {
+    event_id: &'a StringArray,
+    instrument_id: &'a StringArray,
+    source_id: &'a StringArray,
+    source_event_id: &'a StringArray,
+    event_kind: &'a StringArray,
+    source_event_kind: &'a StringArray,
+    occurred_at_ns: &'a Int64Array,
+    available_at_ns: &'a Int64Array,
+    available_date: &'a Date32Array,
+    availability_policy: &'a StringArray,
+    ingested_at_ns: &'a Int64Array,
+    revision: &'a UInt32Array,
+    supersedes: &'a StringArray,
+    payload_json: &'a StringArray,
+    payload_sha256: &'a FixedSizeBinaryArray,
+    quality: &'a StringArray,
+}
+
+impl<'a> EventColumns<'a> {
+    fn new(batch: &'a RecordBatch) -> Result<Self, DomainError> {
+        Ok(EventColumns {
+            event_id: column(batch, "event_id")?,
+            instrument_id: column(batch, "instrument_id")?,
+            source_id: column(batch, "source_id")?,
+            source_event_id: column(batch, "source_event_id")?,
+            event_kind: column(batch, "event_kind")?,
+            source_event_kind: column(batch, "source_event_kind")?,
+            occurred_at_ns: column(batch, "occurred_at_ns")?,
+            available_at_ns: column(batch, "available_at_ns")?,
+            available_date: column(batch, "available_date")?,
+            availability_policy: column(batch, "availability_policy")?,
+            ingested_at_ns: column(batch, "ingested_at_ns")?,
+            revision: column(batch, "revision")?,
+            supersedes: column(batch, "supersedes")?,
+            payload_json: column(batch, "payload_json")?,
+            payload_sha256: column(batch, "payload_sha256")?,
+            quality: column(batch, "quality")?,
+        })
+    }
+
+    fn row(&self, index: usize) -> Result<EventRow<'a>, DomainError> {
+        if self.payload_sha256.is_null(index) {
+            return Err(invalid("payload_sha256", "NULL in a non-nullable column"));
+        }
+        Ok(EventRow {
+            event_id: text(self.event_id, index, "event_id")?,
+            instrument_id: opt_text(self.instrument_id, index),
+            source_id: text(self.source_id, index, "source_id")?,
+            source_event_id: text(self.source_event_id, index, "source_event_id")?,
+            event_kind: text(self.event_kind, index, "event_kind")?,
+            source_event_kind: opt_text(self.source_event_kind, index),
+            occurred_at_ns: opt_number(self.occurred_at_ns, index),
+            available_at_ns: opt_number(self.available_at_ns, index),
+            available_date: opt_number(self.available_date, index),
+            availability_policy: text(self.availability_policy, index, "availability_policy")?,
+            ingested_at_ns: number(self.ingested_at_ns, index, "ingested_at_ns")?,
+            revision: number(self.revision, index, "revision")?,
+            supersedes: opt_text(self.supersedes, index),
+            payload_json: text(self.payload_json, index, "payload_json")?,
+            payload_sha256: self.payload_sha256.value(index),
+            quality: text(self.quality, index, "quality")?,
+        })
+    }
+}
+
+/// Column handles of one `corporate_actions.v1` batch.
+struct CorporateActionColumns<'a> {
+    action_row_id: &'a StringArray,
+    action_id: &'a StringArray,
+    record_kind: &'a StringArray,
+    instrument_id: &'a StringArray,
+    action_kind: &'a StringArray,
+    ex_date: &'a Date32Array,
+    record_date: &'a Date32Array,
+    pay_date: &'a Date32Array,
+    ratio_num: &'a Int64Array,
+    ratio_den: &'a Int64Array,
+    cash_amount_raw: &'a Int64Array,
+    cash_amount_scale: &'a UInt8Array,
+    currency: &'a StringArray,
+    announced_at_ns: &'a Int64Array,
+    effective_at_ns: &'a Int64Array,
+    available_at_ns: &'a Int64Array,
+    available_date: &'a Date32Array,
+    availability_policy: &'a StringArray,
+    ingested_at_ns: &'a Int64Array,
+    factor_price_num: &'a Int64Array,
+    factor_price_den: &'a Int64Array,
+    factor_qty_num: &'a Int64Array,
+    factor_qty_den: &'a Int64Array,
+    factor_policy_version: &'a StringArray,
+    derived_from_action_id: &'a StringArray,
+    source_id: &'a StringArray,
+    source_revision: &'a StringArray,
+    revision: &'a UInt32Array,
+    supersedes: &'a StringArray,
+    quality: &'a StringArray,
+}
+
+impl<'a> CorporateActionColumns<'a> {
+    fn new(batch: &'a RecordBatch) -> Result<Self, DomainError> {
+        Ok(CorporateActionColumns {
+            action_row_id: column(batch, "action_row_id")?,
+            action_id: column(batch, "action_id")?,
+            record_kind: column(batch, "record_kind")?,
+            instrument_id: column(batch, "instrument_id")?,
+            action_kind: column(batch, "action_kind")?,
+            ex_date: column(batch, "ex_date")?,
+            record_date: column(batch, "record_date")?,
+            pay_date: column(batch, "pay_date")?,
+            ratio_num: column(batch, "ratio_num")?,
+            ratio_den: column(batch, "ratio_den")?,
+            cash_amount_raw: column(batch, "cash_amount_raw")?,
+            cash_amount_scale: column(batch, "cash_amount_scale")?,
+            currency: column(batch, "currency")?,
+            announced_at_ns: column(batch, "announced_at_ns")?,
+            effective_at_ns: column(batch, "effective_at_ns")?,
+            available_at_ns: column(batch, "available_at_ns")?,
+            available_date: column(batch, "available_date")?,
+            availability_policy: column(batch, "availability_policy")?,
+            ingested_at_ns: column(batch, "ingested_at_ns")?,
+            factor_price_num: column(batch, "factor_price_num")?,
+            factor_price_den: column(batch, "factor_price_den")?,
+            factor_qty_num: column(batch, "factor_qty_num")?,
+            factor_qty_den: column(batch, "factor_qty_den")?,
+            factor_policy_version: column(batch, "factor_policy_version")?,
+            derived_from_action_id: column(batch, "derived_from_action_id")?,
+            source_id: column(batch, "source_id")?,
+            source_revision: column(batch, "source_revision")?,
+            revision: column(batch, "revision")?,
+            supersedes: column(batch, "supersedes")?,
+            quality: column(batch, "quality")?,
+        })
+    }
+
+    fn row(&self, index: usize) -> Result<CorporateActionRow<'a>, DomainError> {
+        Ok(CorporateActionRow {
+            action_row_id: text(self.action_row_id, index, "action_row_id")?,
+            action_id: text(self.action_id, index, "action_id")?,
+            record_kind: text(self.record_kind, index, "record_kind")?,
+            instrument_id: text(self.instrument_id, index, "instrument_id")?,
+            action_kind: text(self.action_kind, index, "action_kind")?,
+            ex_date: opt_number(self.ex_date, index),
+            record_date: opt_number(self.record_date, index),
+            pay_date: opt_number(self.pay_date, index),
+            ratio_num: opt_number(self.ratio_num, index),
+            ratio_den: opt_number(self.ratio_den, index),
+            cash_amount_raw: opt_number(self.cash_amount_raw, index),
+            cash_amount_scale: opt_number(self.cash_amount_scale, index),
+            currency: opt_text(self.currency, index),
+            announced_at_ns: opt_number(self.announced_at_ns, index),
+            effective_at_ns: opt_number(self.effective_at_ns, index),
+            available_at_ns: opt_number(self.available_at_ns, index),
+            available_date: opt_number(self.available_date, index),
+            availability_policy: text(self.availability_policy, index, "availability_policy")?,
+            ingested_at_ns: number(self.ingested_at_ns, index, "ingested_at_ns")?,
+            factor_price_num: opt_number(self.factor_price_num, index),
+            factor_price_den: opt_number(self.factor_price_den, index),
+            factor_qty_num: opt_number(self.factor_qty_num, index),
+            factor_qty_den: opt_number(self.factor_qty_den, index),
+            factor_policy_version: opt_text(self.factor_policy_version, index),
+            derived_from_action_id: opt_text(self.derived_from_action_id, index),
+            source_id: text(self.source_id, index, "source_id")?,
+            source_revision: text(self.source_revision, index, "source_revision")?,
+            revision: number(self.revision, index, "revision")?,
+            supersedes: opt_text(self.supersedes, index),
+            quality: text(self.quality, index, "quality")?,
+        })
+    }
+}
+
+// ── cross-row rules ────────────────────────────────────────────────────────
+
+/// Length-framed join, so that two different field lists can never produce the
+/// same key (`("ab","c")` and `("a","bc")` are different strings here).
+fn logical_key(parts: &[&str]) -> String {
+    let mut key = String::new();
+    for part in parts {
+        key.push_str(&part.len().to_string());
+        key.push(':');
+        key.push_str(part);
+        key.push('|');
+    }
+    key
+}
+
+/// The logical fact a `fundamentals` row states, independent of its revision
+/// (GPT-PROPOSAL-0004 §1 *"Suggested logical identity before revision"*, minus
+/// `source_filing_id`: a restatement arrives under a **new** filing id, so
+/// including it would make every correction a different logical fact).
+fn fundamentals_logical_key(row: &FundamentalsRow<'_>) -> String {
+    let fiscal_start = row.fiscal_start.map_or(String::new(), |d| d.to_string());
+    logical_key(&[
+        row.instrument_id,
+        row.source_id,
+        row.metric_id,
+        &fiscal_start,
+        &row.fiscal_end.to_string(),
+        row.fiscal_kind,
+        row.unit,
+    ])
+}
+
+/// IN-0053 event identity, without the revision.
+fn event_logical_key(row: &EventRow<'_>) -> String {
+    logical_key(&[row.source_id, row.source_event_id, row.event_kind])
+}
+
+/// One layer of one corporate action.
+fn corporate_action_logical_key(row: &CorporateActionRow<'_>) -> String {
+    logical_key(&[row.action_id, row.record_kind])
+}
+
+/// Append-only lineage across the rows of one commit request.
+///
+/// `supersedes` names a **row id**, and the row it names may well live in an
+/// already-committed generation; this build can only check the part that is in
+/// front of it. Within the request the rule is exact: the target must state the
+/// same logical fact and be exactly one revision older. A `supersedes` pointing
+/// outside the request is **not** verified here — proving that would mean
+/// reading the committed ledger back, which is a lake-layer concern and is
+/// recorded as residual work rather than silently treated as checked.
+struct Lineage<'a> {
+    /// Row id → (logical key, revision, row position).
+    by_id: HashMap<&'a str, (String, u32, usize)>,
+    /// (logical key, revision) → row position. One logical fact has one row per
+    /// revision; two rows claiming the same one disagree about a fact.
+    by_logical: HashMap<(String, u32), usize>,
+    /// (row position, own id, target id, own logical key, own revision).
+    references: Vec<(usize, String, u32, &'a str)>,
+}
+
+impl<'a> Lineage<'a> {
+    fn new() -> Lineage<'a> {
+        Lineage {
+            by_id: HashMap::new(),
+            by_logical: HashMap::new(),
+            references: Vec::new(),
+        }
+    }
+
+    /// Records one row. `unique_logical` is false for datasets whose duplicate
+    /// rule is stated differently (events: same key, same payload is idempotent).
+    fn observe(
+        &mut self,
+        index: usize,
+        id: &'a str,
+        logical: String,
+        revision: u32,
+        supersedes: Option<&'a str>,
+        unique_logical: bool,
+    ) -> Result<(), DomainError> {
+        if unique_logical
+            && let Some(first) = self.by_logical.insert((logical.clone(), revision), index)
+        {
+            return Err(at_row(
+                index,
+                invalid(
+                    "revision",
+                    format!(
+                        "rows[{first}] already states this logical fact at revision {revision} — \
+                         two rows for one fact and revision cannot both be true; a correction is \
+                         revision {} with supersedes",
+                        revision + 1
+                    ),
+                ),
+            ));
+        }
+        self.by_id.insert(id, (logical.clone(), revision, index));
+        if let Some(target) = supersedes {
+            self.references.push((index, logical, revision, target));
+        }
+        Ok(())
+    }
+
+    /// Checks every in-request `supersedes` reference.
+    fn resolve(&self, id_column: &str) -> Result<(), DomainError> {
+        for (index, logical, revision, target) in &self.references {
+            let Some((target_logical, target_revision, target_index)) = self.by_id.get(target)
+            else {
+                // Outside this request: unverifiable here, on purpose.
+                continue;
+            };
+            if target_logical != logical {
+                return Err(at_row(
+                    *index,
+                    invalid(
+                        "supersedes",
+                        format!(
+                            "rows[{target_index}] ({id_column} {target:?}) states a different \
+                             logical fact — a revision may only supersede an earlier revision of \
+                             the same one"
+                        ),
+                    ),
+                ));
+            }
+            if *target_revision + 1 != *revision {
+                return Err(at_row(
+                    *index,
+                    invalid(
+                        "supersedes",
+                        format!(
+                            "revision {revision} supersedes {target:?}, which is revision \
+                             {target_revision} — lineage is one step at a time \
+                             (expected revision {})",
+                            revision.saturating_sub(1)
+                        ),
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+// ── batch validation ───────────────────────────────────────────────────────
 
 /// Validates every row of a `fundamentals.v1` batch.
 pub fn validate_fundamentals_batch(batch: &RecordBatch) -> Result<(), DomainError> {
-    let fact_id: &StringArray = column(batch, "fact_id")?;
-    let instrument_id: &StringArray = column(batch, "instrument_id")?;
-    let fiscal_start: &Date32Array = column(batch, "fiscal_start")?;
-    let fiscal_end: &Date32Array = column(batch, "fiscal_end")?;
-    let fiscal_kind: &StringArray = column(batch, "fiscal_kind")?;
-    let metric_id: &StringArray = column(batch, "metric_id")?;
-    let source_metric_id: &StringArray = column(batch, "source_metric_id")?;
-    let value_raw: &Int64Array = column(batch, "value_raw")?;
-    let value_scale: &UInt8Array = column(batch, "value_scale")?;
-    let unit: &StringArray = column(batch, "unit")?;
-    let currency: &StringArray = column(batch, "currency")?;
-    let source_id: &StringArray = column(batch, "source_id")?;
-    let source_revision: &StringArray = column(batch, "source_revision")?;
-    let occurred_at_ns: &Int64Array = column(batch, "occurred_at_ns")?;
-    let available_at_ns: &Int64Array = column(batch, "available_at_ns")?;
-    let available_date: &Date32Array = column(batch, "available_date")?;
-    let availability_policy: &StringArray = column(batch, "availability_policy")?;
-    let ingested_at_ns: &Int64Array = column(batch, "ingested_at_ns")?;
-    let quality: &StringArray = column(batch, "quality")?;
-    let revision: &UInt32Array = column(batch, "revision")?;
-    let supersedes: &StringArray = column(batch, "supersedes")?;
-    let source_filing_id: &StringArray = column(batch, "source_filing_id")?;
-    let source_form: &StringArray = column(batch, "source_form")?;
-    let source_fy: &Int32Array = column(batch, "source_fy")?;
-    let source_fp: &StringArray = column(batch, "source_fp")?;
-
-    for index in 0..batch.num_rows() {
-        let row = FundamentalsRow {
-            fact_id: text(fact_id, index, "fact_id").map_err(|e| at_row(index, e))?,
-            instrument_id: text(instrument_id, index, "instrument_id")
-                .map_err(|e| at_row(index, e))?,
-            fiscal_start: opt_number(fiscal_start, index),
-            fiscal_end: number(fiscal_end, index, "fiscal_end").map_err(|e| at_row(index, e))?,
-            fiscal_kind: text(fiscal_kind, index, "fiscal_kind").map_err(|e| at_row(index, e))?,
-            metric_id: text(metric_id, index, "metric_id").map_err(|e| at_row(index, e))?,
-            source_metric_id: text(source_metric_id, index, "source_metric_id")
-                .map_err(|e| at_row(index, e))?,
-            value_raw: opt_number(value_raw, index),
-            value_scale: opt_number(value_scale, index),
-            unit: text(unit, index, "unit").map_err(|e| at_row(index, e))?,
-            currency: opt_text(currency, index),
-            source_id: text(source_id, index, "source_id").map_err(|e| at_row(index, e))?,
-            source_revision: text(source_revision, index, "source_revision")
-                .map_err(|e| at_row(index, e))?,
-            occurred_at_ns: opt_number(occurred_at_ns, index),
-            available_at_ns: opt_number(available_at_ns, index),
-            available_date: opt_number(available_date, index),
-            availability_policy: text(availability_policy, index, "availability_policy")
-                .map_err(|e| at_row(index, e))?,
-            ingested_at_ns: number(ingested_at_ns, index, "ingested_at_ns")
-                .map_err(|e| at_row(index, e))?,
-            quality: text(quality, index, "quality").map_err(|e| at_row(index, e))?,
-            revision: number(revision, index, "revision").map_err(|e| at_row(index, e))?,
-            supersedes: opt_text(supersedes, index),
-            source_filing_id: text(source_filing_id, index, "source_filing_id")
-                .map_err(|e| at_row(index, e))?,
-            source_form: opt_text(source_form, index),
-            source_fy: opt_number(source_fy, index),
-            source_fp: opt_text(source_fp, index),
-        };
-        validate_fundamentals_row(&row).map_err(|err| at_row(index, err))?;
-    }
-    Ok(())
+    validate_fundamentals_batches(std::slice::from_ref(batch))
 }
 
-/// The IN-0053 event dedup key: `(source_id, source_event_id, revision,
-/// event_kind)`. Source-scoped on purpose — two providers may publish the same
-/// filing and both statements are kept.
-type DedupKey<'a> = (&'a str, &'a str, u32, &'a str);
+/// Validates every row of every `fundamentals.v1` batch of one commit request,
+/// plus the two rules that need more than one row: one row per (logical fact,
+/// revision), and in-request `supersedes` lineage.
+///
+/// Row positions in the messages are counted **across the whole request**, in
+/// batch order, because that is the sequence the caller handed in.
+pub fn validate_fundamentals_batches(batches: &[RecordBatch]) -> Result<(), DomainError> {
+    let mut lineage = Lineage::new();
+    let mut index = 0;
+    for batch in batches {
+        let columns = FundamentalsColumns::new(batch)?;
+        for position in 0..batch.num_rows() {
+            let row = columns.row(position).map_err(|err| at_row(index, err))?;
+            validate_fundamentals_row(&row).map_err(|err| at_row(index, err))?;
+            lineage.observe(
+                index,
+                row.fact_id,
+                fundamentals_logical_key(&row),
+                row.revision,
+                row.supersedes,
+                true,
+            )?;
+            index += 1;
+        }
+    }
+    lineage.resolve("fact_id")
+}
 
-/// Validates every row of an `events.v1` batch, then the IN-0053 dedup rule
-/// across the batch.
+/// Validates every row of an `events.v1` batch.
+pub fn validate_events_batch(batch: &RecordBatch) -> Result<(), DomainError> {
+    validate_events_batches(std::slice::from_ref(batch))
+}
+
+/// Validates every row of every `events.v1` batch of one commit request, then
+/// the IN-0053 dedup rule and the lineage rule across all of them.
 ///
 /// The dedup key is source-scoped — `(source_id, source_event_id, revision,
 /// event_kind)`. Two rows that share it and disagree on `payload_sha256` are a
 /// conflict, not a last-write-wins: the second one is refused so the
 /// disagreement is resolved upstream (as a new revision, or as `CONFLICTED`
-/// evidence) instead of disappearing into the partition.
-pub fn validate_events_batch(batch: &RecordBatch) -> Result<(), DomainError> {
-    let event_id: &StringArray = column(batch, "event_id")?;
-    let instrument_id: &StringArray = column(batch, "instrument_id")?;
-    let source_id: &StringArray = column(batch, "source_id")?;
-    let source_event_id: &StringArray = column(batch, "source_event_id")?;
-    let event_kind: &StringArray = column(batch, "event_kind")?;
-    let source_event_kind: &StringArray = column(batch, "source_event_kind")?;
-    let occurred_at_ns: &Int64Array = column(batch, "occurred_at_ns")?;
-    let available_at_ns: &Int64Array = column(batch, "available_at_ns")?;
-    let available_date: &Date32Array = column(batch, "available_date")?;
-    let availability_policy: &StringArray = column(batch, "availability_policy")?;
-    let ingested_at_ns: &Int64Array = column(batch, "ingested_at_ns")?;
-    let revision: &UInt32Array = column(batch, "revision")?;
-    let supersedes: &StringArray = column(batch, "supersedes")?;
-    let payload_json: &StringArray = column(batch, "payload_json")?;
-    let payload_sha256: &FixedSizeBinaryArray = column(batch, "payload_sha256")?;
-    let quality: &StringArray = column(batch, "quality")?;
+/// evidence) instead of disappearing into the partition. Identical content
+/// under the same key stays idempotent.
+///
+/// The check spans the **whole request**: one commit writes several batches into
+/// one partition, so a per-batch check would let the conflict through by putting
+/// the two rows in different batches.
+pub fn validate_events_batches(batches: &[RecordBatch]) -> Result<(), DomainError> {
+    let mut lineage = Lineage::new();
+    let mut seen: HashMap<(String, u32), (&[u8], usize)> = HashMap::new();
+    let mut index = 0;
+    for batch in batches {
+        let columns = EventColumns::new(batch)?;
+        for position in 0..batch.num_rows() {
+            let row = columns.row(position).map_err(|err| at_row(index, err))?;
+            validate_event_row(&row).map_err(|err| at_row(index, err))?;
 
-    let mut seen: HashMap<DedupKey<'_>, (&[u8], usize)> = HashMap::new();
-    for index in 0..batch.num_rows() {
-        if payload_sha256.is_null(index) {
-            return Err(at_row(
-                index,
-                invalid("payload_sha256", "NULL in a non-nullable column"),
-            ));
-        }
-        let row = EventRow {
-            event_id: text(event_id, index, "event_id").map_err(|e| at_row(index, e))?,
-            instrument_id: opt_text(instrument_id, index),
-            source_id: text(source_id, index, "source_id").map_err(|e| at_row(index, e))?,
-            source_event_id: text(source_event_id, index, "source_event_id")
-                .map_err(|e| at_row(index, e))?,
-            event_kind: text(event_kind, index, "event_kind").map_err(|e| at_row(index, e))?,
-            source_event_kind: opt_text(source_event_kind, index),
-            occurred_at_ns: opt_number(occurred_at_ns, index),
-            available_at_ns: opt_number(available_at_ns, index),
-            available_date: opt_number(available_date, index),
-            availability_policy: text(availability_policy, index, "availability_policy")
-                .map_err(|e| at_row(index, e))?,
-            ingested_at_ns: number(ingested_at_ns, index, "ingested_at_ns")
-                .map_err(|e| at_row(index, e))?,
-            revision: number(revision, index, "revision").map_err(|e| at_row(index, e))?,
-            supersedes: opt_text(supersedes, index),
-            payload_json: text(payload_json, index, "payload_json")
-                .map_err(|e| at_row(index, e))?,
-            payload_sha256: payload_sha256.value(index),
-            quality: text(quality, index, "quality").map_err(|e| at_row(index, e))?,
-        };
-        validate_event_row(&row).map_err(|err| at_row(index, err))?;
-
-        let key = (
-            row.source_id,
-            row.source_event_id,
-            row.revision,
-            row.event_kind,
-        );
-        if let Some((digest, first)) = seen.get(&key)
-            && *digest != row.payload_sha256
-        {
-            return Err(at_row(
-                index,
-                invalid(
-                    "payload_sha256",
-                    format!(
-                        "dedup key (source_id, source_event_id, revision, event_kind) = \
-                         ({:?}, {:?}, {}, {:?}) already appears at rows[{first}] with a \
-                         different payload — a correction is a new revision, never a rewrite",
-                        row.source_id, row.source_event_id, row.revision, row.event_kind
+            let logical = event_logical_key(&row);
+            if let Some((digest, first)) = seen.get(&(logical.clone(), row.revision))
+                && *digest != row.payload_sha256
+            {
+                return Err(at_row(
+                    index,
+                    invalid(
+                        "payload_sha256",
+                        format!(
+                            "dedup key (source_id, source_event_id, revision, event_kind) = \
+                             ({:?}, {:?}, {}, {:?}) already appears at rows[{first}] with a \
+                             different payload — a correction is a new revision, never a rewrite",
+                            row.source_id, row.source_event_id, row.revision, row.event_kind
+                        ),
                     ),
-                ),
-            ));
+                ));
+            }
+            seen.insert((logical.clone(), row.revision), (row.payload_sha256, index));
+            lineage.observe(
+                index,
+                row.event_id,
+                logical,
+                row.revision,
+                row.supersedes,
+                false,
+            )?;
+            index += 1;
         }
-        seen.insert(key, (row.payload_sha256, index));
     }
-    Ok(())
+    lineage.resolve("event_id")
 }
 
 /// Validates every row of a `corporate_actions.v1` batch.
 pub fn validate_corporate_actions_batch(batch: &RecordBatch) -> Result<(), DomainError> {
-    let action_row_id: &StringArray = column(batch, "action_row_id")?;
-    let action_id: &StringArray = column(batch, "action_id")?;
-    let record_kind: &StringArray = column(batch, "record_kind")?;
-    let instrument_id: &StringArray = column(batch, "instrument_id")?;
-    let action_kind: &StringArray = column(batch, "action_kind")?;
-    let ex_date: &Date32Array = column(batch, "ex_date")?;
-    let record_date: &Date32Array = column(batch, "record_date")?;
-    let pay_date: &Date32Array = column(batch, "pay_date")?;
-    let ratio_num: &Int64Array = column(batch, "ratio_num")?;
-    let ratio_den: &Int64Array = column(batch, "ratio_den")?;
-    let cash_amount_raw: &Int64Array = column(batch, "cash_amount_raw")?;
-    let cash_amount_scale: &UInt8Array = column(batch, "cash_amount_scale")?;
-    let currency: &StringArray = column(batch, "currency")?;
-    let announced_at_ns: &Int64Array = column(batch, "announced_at_ns")?;
-    let effective_at_ns: &Int64Array = column(batch, "effective_at_ns")?;
-    let available_at_ns: &Int64Array = column(batch, "available_at_ns")?;
-    let available_date: &Date32Array = column(batch, "available_date")?;
-    let availability_policy: &StringArray = column(batch, "availability_policy")?;
-    let ingested_at_ns: &Int64Array = column(batch, "ingested_at_ns")?;
-    let factor_price_num: &Int64Array = column(batch, "factor_price_num")?;
-    let factor_price_den: &Int64Array = column(batch, "factor_price_den")?;
-    let factor_qty_num: &Int64Array = column(batch, "factor_qty_num")?;
-    let factor_qty_den: &Int64Array = column(batch, "factor_qty_den")?;
-    let factor_policy_version: &StringArray = column(batch, "factor_policy_version")?;
-    let derived_from_action_id: &StringArray = column(batch, "derived_from_action_id")?;
-    let source_id: &StringArray = column(batch, "source_id")?;
-    let source_revision: &StringArray = column(batch, "source_revision")?;
-    let revision: &UInt32Array = column(batch, "revision")?;
-    let supersedes: &StringArray = column(batch, "supersedes")?;
-    let quality: &StringArray = column(batch, "quality")?;
+    validate_corporate_actions_batches(std::slice::from_ref(batch))
+}
 
-    for index in 0..batch.num_rows() {
-        let row = CorporateActionRow {
-            action_row_id: text(action_row_id, index, "action_row_id")
-                .map_err(|e| at_row(index, e))?,
-            action_id: text(action_id, index, "action_id").map_err(|e| at_row(index, e))?,
-            record_kind: text(record_kind, index, "record_kind").map_err(|e| at_row(index, e))?,
-            instrument_id: text(instrument_id, index, "instrument_id")
-                .map_err(|e| at_row(index, e))?,
-            action_kind: text(action_kind, index, "action_kind").map_err(|e| at_row(index, e))?,
-            ex_date: opt_number(ex_date, index),
-            record_date: opt_number(record_date, index),
-            pay_date: opt_number(pay_date, index),
-            ratio_num: opt_number(ratio_num, index),
-            ratio_den: opt_number(ratio_den, index),
-            cash_amount_raw: opt_number(cash_amount_raw, index),
-            cash_amount_scale: opt_number(cash_amount_scale, index),
-            currency: opt_text(currency, index),
-            announced_at_ns: opt_number(announced_at_ns, index),
-            effective_at_ns: opt_number(effective_at_ns, index),
-            available_at_ns: opt_number(available_at_ns, index),
-            available_date: opt_number(available_date, index),
-            availability_policy: text(availability_policy, index, "availability_policy")
-                .map_err(|e| at_row(index, e))?,
-            ingested_at_ns: number(ingested_at_ns, index, "ingested_at_ns")
-                .map_err(|e| at_row(index, e))?,
-            factor_price_num: opt_number(factor_price_num, index),
-            factor_price_den: opt_number(factor_price_den, index),
-            factor_qty_num: opt_number(factor_qty_num, index),
-            factor_qty_den: opt_number(factor_qty_den, index),
-            factor_policy_version: opt_text(factor_policy_version, index),
-            derived_from_action_id: opt_text(derived_from_action_id, index),
-            source_id: text(source_id, index, "source_id").map_err(|e| at_row(index, e))?,
-            source_revision: text(source_revision, index, "source_revision")
-                .map_err(|e| at_row(index, e))?,
-            revision: number(revision, index, "revision").map_err(|e| at_row(index, e))?,
-            supersedes: opt_text(supersedes, index),
-            quality: text(quality, index, "quality").map_err(|e| at_row(index, e))?,
-        };
-        validate_corporate_action_row(&row).map_err(|err| at_row(index, err))?;
+/// Validates every row of every `corporate_actions.v1` batch of one commit
+/// request, plus one row per (action layer, revision) and in-request lineage.
+pub fn validate_corporate_actions_batches(batches: &[RecordBatch]) -> Result<(), DomainError> {
+    let mut lineage = Lineage::new();
+    let mut index = 0;
+    for batch in batches {
+        let columns = CorporateActionColumns::new(batch)?;
+        for position in 0..batch.num_rows() {
+            let row = columns.row(position).map_err(|err| at_row(index, err))?;
+            validate_corporate_action_row(&row).map_err(|err| at_row(index, err))?;
+            lineage.observe(
+                index,
+                row.action_row_id,
+                corporate_action_logical_key(&row),
+                row.revision,
+                row.supersedes,
+                true,
+            )?;
+            index += 1;
+        }
+    }
+    lineage.resolve("action_row_id")
+}
+
+// ── partition placement ────────────────────────────────────────────────────
+
+/// Checks that every row belongs in `partition`.
+///
+/// A partition path is a **claim about the rows inside it** — `market=KR` says
+/// every row is a KR instrument, `period=2025` says every row belongs to that
+/// year. Nothing else in the commit re-derives those from the data, so a
+/// mis-addressed write would land rows in a directory no reader of that market
+/// or year ever opens, and the loss would look like missing data years later.
+///
+/// `partition` is the dataset-relative path (`market=KR/period=2025`). The two
+/// axes are:
+///
+/// * **market** — the namespace of `instrument_id` (`KR-…`/`US-…`), or
+///   [`crate::lake::MARKETWIDE`] for an `events` row with no instrument.
+/// * **period** — the year of the dataset's own time axis
+///   (GPT-PROPOSAL-0004 §4): `fiscal_end` for a fact, availability for an event,
+///   ex/effective date for an action. These are the axes the readers of each
+///   dataset filter on, and they are what [`crate::lake::fundamentals_partition`]
+///   and its siblings build the path from.
+pub fn validate_partition(
+    dataset: &str,
+    partition: &str,
+    batches: &[RecordBatch],
+) -> Result<(), DomainError> {
+    let mut index = 0;
+    for batch in batches {
+        match dataset {
+            FUNDAMENTALS_DATASET => {
+                let columns = FundamentalsColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    let market = market_of(row.instrument_id).map_err(|err| at_row(index, err))?;
+                    check_partition(index, partition, market, row.fiscal_end, "fiscal_end")?;
+                    index += 1;
+                }
+            }
+            EVENTS_DATASET => {
+                let columns = EventColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    let market = match row.instrument_id {
+                        None => crate::lake::MARKETWIDE,
+                        Some(id) => market_of(id).map_err(|err| at_row(index, err))?,
+                    };
+                    let (day, axis) = availability_day(row.available_date, row.available_at_ns)
+                        .ok_or_else(|| {
+                            at_row(
+                                index,
+                                invalid("available_date", "row states no availability"),
+                            )
+                        })?;
+                    check_partition(index, partition, market, day, axis)?;
+                    index += 1;
+                }
+            }
+            CORPORATE_ACTIONS_DATASET => {
+                let columns = CorporateActionColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    let market = market_of(row.instrument_id).map_err(|err| at_row(index, err))?;
+                    // Ex-date first: it is the day the action changes prices and
+                    // quantities, which is the day a backtest and a live position
+                    // both look it up by. An action with neither ex nor effective
+                    // date (a rename) is placed by when it became knowable.
+                    let (day, axis) = match (row.ex_date, row.effective_at_ns) {
+                        (Some(ex_date), _) => (ex_date, "ex_date"),
+                        (None, Some(effective)) => (
+                            day_as_date32(utc_day_of_instant(effective))
+                                .map_err(|err| at_row(index, err))?,
+                            "effective_at_ns",
+                        ),
+                        (None, None) => availability_day(row.available_date, row.available_at_ns)
+                            .ok_or_else(|| {
+                            at_row(
+                                index,
+                                invalid("available_date", "row states no availability"),
+                            )
+                        })?,
+                    };
+                    check_partition(index, partition, market, day, axis)?;
+                    index += 1;
+                }
+            }
+            other => {
+                return Err(invalid(
+                    "dataset",
+                    format!("{other} has no canonical partition rule"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Availability as a `Date32`: the source's own date when it gave one, otherwise
+/// the UTC day of the exact instant.
+fn availability_day(
+    available_date: Option<i32>,
+    available_at_ns: Option<i64>,
+) -> Option<(i32, &'static str)> {
+    match (available_date, available_at_ns) {
+        (Some(date), _) => Some((date, "available_date")),
+        (None, Some(instant)) => day_as_date32(utc_day_of_instant(instant))
+            .ok()
+            .map(|day| (day, "available_at_ns")),
+        (None, None) => None,
+    }
+}
+
+fn day_as_date32(day: i64) -> Result<i32, DomainError> {
+    i32::try_from(day).map_err(|_| DomainError::InvalidDate)
+}
+
+/// The market segment a canonical instrument id belongs to.
+fn market_of(instrument_id: &str) -> Result<&'static str, DomainError> {
+    // `require_instrument_id` already proved the shape when the row was
+    // validated; this is the projection, not a second parser.
+    match instrument_id.get(..2) {
+        Some("KR") => Ok("KR"),
+        Some("US") => Ok("US"),
+        _ => Err(invalid(
+            "instrument_id",
+            format!("{instrument_id:?} has no market namespace"),
+        )),
+    }
+}
+
+fn check_partition(
+    index: usize,
+    partition: &str,
+    market: &str,
+    day: i32,
+    axis: &str,
+) -> Result<(), DomainError> {
+    let year = date32_year(day).map_err(|_| {
+        at_row(
+            index,
+            invalid(axis, format!("day count {day} has no calendar year")),
+        )
+    })?;
+    let expected = crate::lake::canonical_partition_segment(market, &format!("{year:04}"));
+    if partition != expected {
+        return Err(at_row(
+            index,
+            invalid(
+                axis,
+                format!(
+                    "row belongs in partition {expected:?} ({axis} = {}, market = {market}) but \
+                     the commit addresses {partition:?}",
+                    date_label(day)
+                ),
+            ),
+        ));
     }
     Ok(())
 }
@@ -1376,7 +1954,11 @@ pub fn fundamentals_batch(rows: &[FundamentalsRow<'_>]) -> Result<RecordBatch, D
         opt_i32(rows.iter().map(|row| row.source_fy)),
         opt_utf8(rows.iter().map(|row| row.source_fp)),
     ];
-    batch(fundamentals_schema(), columns)
+    let encoded = batch(fundamentals_schema(), columns)?;
+    // One logical fact per revision, and in-request lineage: rules that need
+    // more than one row, so they run once over the finished batch.
+    validate_fundamentals_batch(&encoded)?;
+    Ok(encoded)
 }
 
 /// Validates `rows` (including the IN-0053 dedup rule) and encodes them as one
@@ -1452,7 +2034,9 @@ pub fn corporate_actions_batch(
         opt_utf8(rows.iter().map(|row| row.supersedes)),
         utf8(rows.iter().map(|row| row.quality)),
     ];
-    batch(corporate_actions_schema(), columns)
+    let encoded = batch(corporate_actions_schema(), columns)?;
+    validate_corporate_actions_batch(&encoded)?;
+    Ok(encoded)
 }
 
 fn require_rows(len: usize) -> Result<(), DomainError> {

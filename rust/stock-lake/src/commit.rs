@@ -14,13 +14,14 @@
 //! generation number itself a thing exactly one writer can win even if the lock
 //! is ever bypassed. Nothing before the last rename changes what a reader sees.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use arrow::array::RecordBatch;
+use arrow::array::{BooleanArray, RecordBatch};
+use arrow::compute::filter_record_batch;
 use arrow::datatypes::Schema;
 use arrow::util::display::{ArrayFormatter, FormatOptions};
 use parquet::arrow::ArrowWriter;
@@ -261,7 +262,15 @@ fn run_commit(
     trace: &mut CommitTrace,
 ) -> Result<GenerationManifest, LakeError> {
     let contract = validate_request(request)?;
-    let keys = row_keys(request.batches, request.key_columns)?;
+    // A retry that re-sends a row it already sent states the same fact twice,
+    // not a conflict; collapsing it here is what makes the commit idempotent at
+    // row grain. Rows that share the key but differ in any column are a real
+    // disagreement and still fail below.
+    let batches = collapse_identical_rows(request.batches)?;
+    // Dataset row rules run over the whole request, and against the partition
+    // it is addressed to, before anything is encoded.
+    schema::validate_rows(request.dataset, request.partition, &batches)?;
+    let keys = row_keys(&batches, request.key_columns)?;
     reject_duplicate_keys(&keys, request.key_columns)?;
 
     let plan = plan_commit(partition_dir, request.expected_prev)?;
@@ -282,9 +291,9 @@ fn run_commit(
     trace.temp_dir = Some(temp_dir.clone());
 
     let rows_per_group = request.heartbeat_rows.unwrap_or(HEARTBEAT_ROWS);
-    let mut written = Vec::with_capacity(request.batches.len());
-    let mut handles = Vec::with_capacity(request.batches.len());
-    for (index, batch) in request.batches.iter().enumerate() {
+    let mut written = Vec::with_capacity(batches.len());
+    let mut handles = Vec::with_capacity(batches.len());
+    for (index, batch) in batches.iter().enumerate() {
         let name = format!("part-{index:04}.parquet");
         let path = temp_dir.join(&name);
         // One beat per row group, inside `write_parquet`: a single 8,500-symbol
@@ -770,18 +779,71 @@ fn validate_request(request: &CommitRequest<'_>) -> Result<Schema, LakeError> {
             });
         }
         schema::compare_fields(&contract, &batch.schema(), &format!("batches[{index}]"))?;
-        // The field list says the column exists; the dataset's row rules say the
-        // value in it is a fact. Checked before anything is encoded, so a
-        // refused batch leaves no bytes behind.
-        schema::validate_rows(request.dataset, batch).map_err(|err| match err {
-            LakeError::InvalidArgument { field, reason } => LakeError::InvalidArgument {
-                field: format!("batches[{index}].{field}"),
-                reason,
-            },
-            other => other,
-        })?;
     }
     Ok(contract)
+}
+
+/// Drops rows that repeat an earlier row of the request **in every column**.
+///
+/// A commit is retried whenever an acknowledgement is lost, and a producer that
+/// re-sends an overlapping window is restating facts, not asserting new ones.
+/// Refusing that as a duplicate key would make the safe action (re-send) look
+/// like corruption, while silently keeping both copies would double every
+/// aggregate. Only an exact repeat is collapsed: two rows with the same key and
+/// any differing column disagree, and the duplicate-key check still refuses
+/// them.
+///
+/// Public because a caller that validates rows before handing them over — the
+/// `stockcore` binding does — has to check the rows this commit will actually
+/// write, not the ones it was handed.
+pub fn collapse_identical_rows(batches: &[RecordBatch]) -> Result<Vec<RecordBatch>, LakeError> {
+    let options = FormatOptions::default();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(batches.len());
+    for batch in batches {
+        let mut formatters = Vec::with_capacity(batch.num_columns());
+        for column in batch.columns() {
+            formatters.push((
+                column.as_ref(),
+                ArrayFormatter::try_new(column.as_ref(), &options)?,
+            ));
+        }
+        let mut keep = Vec::with_capacity(batch.num_rows());
+        let mut dropped = false;
+        for row in 0..batch.num_rows() {
+            let mut signature = String::new();
+            for (array, formatter) in &formatters {
+                // NULL and the empty string are different facts, so the marker
+                // has to distinguish them before the length framing.
+                if array.is_null(row) {
+                    signature.push_str("~|");
+                    continue;
+                }
+                let value = formatter.value(row).to_string();
+                signature.push_str(&value.len().to_string());
+                signature.push(':');
+                signature.push_str(&value);
+                signature.push('|');
+            }
+            let fresh = seen.insert(signature);
+            keep.push(fresh);
+            dropped |= !fresh;
+        }
+        drop(formatters);
+        if dropped {
+            let mask = BooleanArray::from(keep);
+            let filtered = filter_record_batch(batch, &mask)?;
+            if filtered.num_rows() > 0 {
+                out.push(filtered);
+            }
+        } else {
+            out.push(batch.clone());
+        }
+    }
+    if out.is_empty() {
+        return Err(LakeError::EmptyCommit);
+    }
+    Ok(out)
 }
 
 /// Encodes one batch as one Parquet file, in row groups of `rows_per_group`,

@@ -532,21 +532,41 @@ def test_events_round_trip_and_payload_digest(tmp_path) -> None:
     rows = [
         event_row(),
         event_row(
-            event_id="event:fictional-market-notice:r0",
-            instrument_id=None,
-            source_event_id="fictional-notice-1",
-            event_kind="MARKET_NOTICE",
-            source_event_kind=None,
-            payload_json='{"notice":"fictional market holiday"}',
+            event_id="event:fictional-sec-0000123456-26-000002:r0",
+            source_event_id="0000123456-26-000002",
+            source_event_kind="8-K:5.02",
+            payload_json='{"form":"8-K","item":"5.02","summary":"fictional officer change"}',
         ),
     ]
     summary = commit_rows(tmp_path, "events", EVENTS_PARTITION, rows)
     assert summary["generation"] == 1
 
     outcome = stockcore.lake_read_rows(str(tmp_path), "events", EVENTS_PARTITION)
-    # 다이제스트는 64 자 hex 로 왕복하고, 시장 전체 공지의 instrument_id 는 None 으로 남는다.
+    # 다이제스트는 64 자 hex 로 왕복한다.
     assert outcome["rows"] == rows
-    assert outcome["rows"][1]["instrument_id"] is None
+
+    # 시장 전체 공지는 종목이 없고, 그래서 market=GLOBAL 이다 — KR/US 스캔이 열지 않는
+    # 파티션이고, 종목 시장 파티션에 넣으면 거부된다.
+    notice = [
+        event_row(
+            event_id="event:fictional-market-notice:r0",
+            instrument_id=None,
+            source_id="EXCHANGE_NOTICE:fictional-v1",
+            source_event_id="fictional-notice-1",
+            event_kind="MARKET_NOTICE",
+            source_event_kind=None,
+            payload_json='{"notice":"fictional market holiday"}',
+        )
+    ]
+    global_partition = stockcore.canonical_partition("events", "2026-07-22")
+    assert global_partition == "market=GLOBAL/period=2026"
+    commit_rows(tmp_path / "global", "events", global_partition, notice)
+    assert (
+        stockcore.lake_read_rows(str(tmp_path / "global"), "events", global_partition)["rows"]
+        == notice
+    )
+    with pytest.raises(ValueError, match=r"rows\[0\]"):
+        commit_rows(tmp_path / "misplaced", "events", EVENTS_PARTITION, notice)
 
     # payload 를 고치고 옛 다이제스트를 남기면 증거가 증거가 아니게 된다.
     forged = [
@@ -621,4 +641,114 @@ def test_corporate_actions_round_trip_and_layer_rules(tmp_path) -> None:
             str(tmp_path / "ratio"), "corporate_actions", CA_PARTITION
         )
         is None
+    )
+
+
+def test_rows_must_belong_to_the_partition_they_are_committed_to(tmp_path) -> None:
+    """파티션 경로는 안에 든 행에 대한 진술이다 (codex S2).
+
+    market 은 `instrument_id` 네임스페이스(종목 없는 공지는 GLOBAL), period 는 그 데이터셋의
+    시간축 연도(fundamentals = fiscal_end · events = 가용 시각 · corporate_actions =
+    ex/effective)다. 어긋난 커밋은 아무 리더도 열지 않는 디렉터리에 행을 묻는다.
+    """
+    for dataset, partition, rows in [
+        ("fundamentals", "market=US/period=2025", [fundamentals_row()]),
+        ("fundamentals", "market=KR/period=2026", [fundamentals_row()]),
+        ("events", "market=KR/period=2026", [event_row()]),
+        ("corporate_actions", "market=US/period=2025", [action_row()]),
+    ]:
+        with pytest.raises(ValueError, match=r"rows\[0\]"):
+            commit_rows(tmp_path / dataset / partition.replace("/", "_"), dataset, partition, rows)
+
+
+def test_event_payload_must_be_canonical_compact_json(tmp_path) -> None:
+    """다이제스트는 '고쳐지지 않았다'만 증명한다 — 바이트가 무엇인지는 말하지 않는다.
+
+    같은 내용을 공백·키 순서만 다르게 쓴 payload 는 다른 해시가 되고, 그러면 같은 사건이
+    두 사건이 되어 IN-0053 dedup 이 영원히 걸리지 않는다.
+    """
+    for payload in (
+        "8-K item 2.02",
+        '["8-K","2.02"]',
+        '{\n  "form": "8-K"\n}',
+        '{"item":"2.02","form":"8-K"}',
+    ):
+        with pytest.raises(ValueError, match=r"rows\[0\].payload_json"):
+            commit_rows(
+                tmp_path / str(abs(hash(payload))),
+                "events",
+                EVENTS_PARTITION,
+                [event_row(payload_json=payload)],
+            )
+
+
+def test_restatement_lineage_is_checked_within_the_commit(tmp_path) -> None:
+    """정정은 같은 논리 사실의 직전 revision 을 가리켜야 한다 (codex S2)."""
+    first = fundamentals_row()
+    skipped = fundamentals_row(
+        fact_id="fact:fictional-dart-2025-fy-revenue:r2",
+        revision=2,
+        supersedes=first["fact_id"],
+    )
+    with pytest.raises(ValueError, match=r"rows\[1\].supersedes"):
+        commit_rows(tmp_path / "skipped", "fundamentals", FUNDAMENTALS_PARTITION, [first, skipped])
+
+    # 같은 논리 사실 + 같은 revision 을 두 행이 주장할 수 없다.
+    clash = fundamentals_row(fact_id="fact:other-filing:r0", value_raw=999)
+    with pytest.raises(ValueError, match=r"rows\[1\].revision"):
+        commit_rows(tmp_path / "clash", "fundamentals", FUNDAMENTALS_PARTITION, [first, clash])
+
+
+def test_identical_rows_collapse_so_a_retry_is_not_a_conflict(tmp_path) -> None:
+    """ack 유실 재전송 = 같은 사실의 재진술. 전 열이 같으면 한 행으로 접힌다 (codex S2)."""
+    row = action_row()
+    summary = commit_rows(tmp_path, "corporate_actions", CA_PARTITION, [row, dict(row)])
+    assert summary["rows"] == 1
+    assert stockcore.lake_read_rows(str(tmp_path), "corporate_actions", CA_PARTITION)["rows"] == [
+        row
+    ]
+
+
+def test_date_only_availability_must_precede_ingest(tmp_path) -> None:
+    """날짜만 있는 가용성도 순서가 있다 — 비교 단위는 두 쪽이 공유하는 UTC 날짜다."""
+    before_ingest = 20_542 * 86_400 * 10**9  # 2026-03-30, available_date 하루 전
+    with pytest.raises(ValueError, match=r"rows\[0\].available_date"):
+        commit_rows(
+            tmp_path / "ingest",
+            "fundamentals",
+            FUNDAMENTALS_PARTITION,
+            [fundamentals_row(ingested_at_ns=before_ingest)],
+        )
+    with pytest.raises(ValueError, match=r"rows\[0\].occurred_at_ns"):
+        commit_rows(
+            tmp_path / "occurred",
+            "fundamentals",
+            FUNDAMENTALS_PARTITION,
+            [fundamentals_row(occurred_at_ns=20_544 * 86_400 * 10**9)],
+        )
+
+
+def test_a_currency_shaped_unit_requires_its_currency(tmp_path) -> None:
+    """metric registry 가 없는 동안 화폐성 판정은 unit 이 한다 (codex S2)."""
+    with pytest.raises(ValueError, match=r"rows\[0\].currency"):
+        commit_rows(
+            tmp_path / "implied",
+            "fundamentals",
+            FUNDAMENTALS_PARTITION,
+            [fundamentals_row(currency=None)],
+        )
+    # 화폐 형태가 아닌 단위는 currency 없이 그대로 사실이다.
+    commit_rows(
+        tmp_path / "shares",
+        "fundamentals",
+        FUNDAMENTALS_PARTITION,
+        [
+            fundamentals_row(
+                fact_id="fact:fictional-dart-2025-fy-shares:r0",
+                metric_id="FS.SHARES_OUTSTANDING",
+                source_metric_id="ifrs-full_NumberOfSharesOutstanding",
+                unit="SHARES",
+                currency=None,
+            )
+        ],
     )

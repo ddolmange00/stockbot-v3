@@ -15,8 +15,8 @@ use serde_json::Value;
 use stock_domain::canonical::{
     AvailabilityPolicy, CorporateActionKind, CorporateActionRecordKind, CorporateActionRow,
     EventRow, FiscalKind, FundamentalsRow, corporate_actions_batch, date32_from_iso, date32_to_iso,
-    events_batch, fundamentals_batch, validate_corporate_action_row, validate_event_row,
-    validate_events_batch, validate_fundamentals_row,
+    date32_year, events_batch, fundamentals_batch, validate_corporate_action_row,
+    validate_event_row, validate_events_batch, validate_fundamentals_row, validate_partition,
 };
 use stock_domain::error::DomainError;
 
@@ -220,7 +220,7 @@ fn canonical_codes_are_pinned() {
 fn date32_conversion_is_calendar_exact() {
     assert_eq!(date32_from_iso("1970-01-01").expect("epoch"), 0);
     assert_eq!(date32_from_iso("2026-03-31").expect("iso"), 20_543);
-    assert_eq!(date32_to_iso(20_543), "2026-03-31");
+    assert_eq!(date32_to_iso(20_543).expect("in range"), "2026-03-31");
     for iso in [
         "1969-12-31",
         "2000-02-29",
@@ -230,8 +230,30 @@ fn date32_conversion_is_calendar_exact() {
         "2026-08-17",
     ] {
         let days = date32_from_iso(iso).expect("iso");
-        assert_eq!(date32_to_iso(days), iso, "{iso}");
+        assert_eq!(date32_to_iso(days).expect("in range"), iso, "{iso}");
+        assert_eq!(
+            date32_year(days).expect("in range"),
+            iso[..4].parse::<i32>().expect("year"),
+            "{iso}"
+        );
     }
+
+    // A `Date32` is any i32, but `YYYY-MM-DD` can only state a four-digit year:
+    // `i32::MAX` days is year 5,881,580, and the era shift used to convert it
+    // overflowed i32 before this was checked (codex S3).
+    for out_of_range in [i32::MAX, i32::MIN, 3_000_000, -800_000] {
+        assert!(
+            matches!(date32_to_iso(out_of_range), Err(DomainError::InvalidDate)),
+            "{out_of_range} must be refused, not wrapped"
+        );
+        assert!(date32_year(out_of_range).is_err(), "{out_of_range}");
+    }
+    // The boundaries themselves round-trip.
+    for edge in ["0001-01-01", "9999-12-31"] {
+        let days = date32_from_iso(edge).expect("iso");
+        assert_eq!(date32_to_iso(days).expect("in range"), edge);
+    }
+    assert!(date32_to_iso(date32_from_iso("9999-12-31").expect("iso") + 1).is_err());
     // 2026 is not a leap year and February never has 30 days: a shape-only
     // check would accept both and silently shift the period.
     for bad in [
@@ -764,4 +786,255 @@ fn corporate_action_batch_names_the_offending_row() {
         corporate_actions_batch(&[raw, factor]).map(|_| ()),
         "rows[1].factor_policy_version",
     );
+}
+
+// ── codex(astra) 검수 반영 ──────────────────────────────────────────────────
+
+/// The metric registry is not frozen, so the unit carries the answer: a unit
+/// shaped like an ISO-4217 code makes the fact monetary, and a monetary amount
+/// whose currency is only implied is not something anyone can add up.
+#[test]
+fn a_currency_shaped_unit_requires_its_currency() {
+    let value = dart();
+
+    let mut row = fundamentals_row(&value);
+    row.currency = None;
+    refused(validate_fundamentals_row(&row), "currency");
+
+    let mut row = fundamentals_row(&value);
+    row.unit = "USD";
+    row.currency = Some("USD");
+    validate_fundamentals_row(&row).expect("a stated currency that matches its unit");
+
+    // Units that are not currency-shaped stay currency-free.
+    for unit in ["SHARES", "PURE", "RATIO", "COUNT"] {
+        let mut row = fundamentals_row(&value);
+        row.unit = unit;
+        row.currency = None;
+        validate_fundamentals_row(&row)
+            .unwrap_or_else(|err| panic!("{unit} needs no currency: {err}"));
+    }
+}
+
+/// A date-only row has no instants to order, so the ordering has to be checked
+/// on the day both sides share. Without this the one shape that skips the PIT
+/// check is exactly the shape DART produces.
+#[test]
+fn date_only_availability_is_still_ordered() {
+    let value = dart();
+    let base = fundamentals_row(&value);
+    let available = base.available_date.expect("fixture is date-only");
+
+    // Public after we received it.
+    let mut row = base.clone();
+    row.ingested_at_ns = i64::from(available - 1) * 86_400 * 1_000_000_000;
+    refused(validate_fundamentals_row(&row), "available_date");
+
+    // Ingested later the same day is fine — the grain is the day, not the hour.
+    let mut row = base.clone();
+    row.ingested_at_ns = i64::from(available) * 86_400 * 1_000_000_000;
+    validate_fundamentals_row(&row).expect("same day");
+
+    // Occurred after it was public.
+    let mut row = base.clone();
+    row.occurred_at_ns = Some(i64::from(available + 1) * 86_400 * 1_000_000_000);
+    refused(validate_fundamentals_row(&row), "occurred_at_ns");
+
+    let mut row = base.clone();
+    row.occurred_at_ns = Some(i64::from(available - 3) * 86_400 * 1_000_000_000);
+    validate_fundamentals_row(&row).expect("filed before it became public");
+}
+
+/// Two rows may not both claim to be the same logical fact at the same
+/// revision: one of them is wrong and nothing in the file says which.
+#[test]
+fn one_logical_fact_has_one_row_per_revision() {
+    let value = dart();
+    let first = fundamentals_row(&value);
+
+    let mut clash = fundamentals_row(&value);
+    clash.fact_id = "fact:fictional-dart-2025-fy-revenue:r0:other-filing";
+    clash.value_raw = Some(999);
+    clash.source_filing_id = "20999999999998";
+    refused(
+        fundamentals_batch(&[first.clone(), clash]).map(|_| ()),
+        "rows[1].revision",
+    );
+
+    // A different metric of the same filing is a different logical fact.
+    let mut sibling = fundamentals_row(&value);
+    sibling.fact_id = "fact:fictional-dart-2025-fy-opinc:r0";
+    sibling.metric_id = "FS.OPERATING_INCOME";
+    sibling.source_metric_id = "ifrs-full_OperatingIncomeLoss";
+    fundamentals_batch(&[first, sibling]).expect("two metrics, two facts");
+}
+
+/// `supersedes` names a row, and when that row is in the same request the claim
+/// is checkable: same logical fact, exactly one revision older.
+#[test]
+fn supersedes_must_point_at_the_previous_revision_of_the_same_fact() {
+    let value = dart();
+    let first = fundamentals_row(&value);
+
+    // Right shape: r1 supersedes r0 of the same fact.
+    let mut second = fundamentals_row(&value);
+    second.fact_id = "fact:fictional-dart-2025-fy-revenue:r1";
+    second.value_raw = Some(123_400_000_000);
+    second.revision = 1;
+    second.supersedes = Some(first.fact_id);
+    fundamentals_batch(&[first.clone(), second.clone()]).expect("a restatement");
+
+    // Different logical fact: a revenue revision may not supersede an income row.
+    let mut other_fact = fundamentals_row(&value);
+    other_fact.fact_id = "fact:fictional-dart-2025-fy-opinc:r0";
+    other_fact.metric_id = "FS.OPERATING_INCOME";
+    other_fact.source_metric_id = "ifrs-full_OperatingIncomeLoss";
+    let mut wrong_parent = second.clone();
+    wrong_parent.supersedes = Some(other_fact.fact_id);
+    refused(
+        fundamentals_batch(&[other_fact, wrong_parent]).map(|_| ()),
+        "rows[1].supersedes",
+    );
+
+    // Skipped revision: r2 may not supersede r0.
+    let mut skipped = second.clone();
+    skipped.fact_id = "fact:fictional-dart-2025-fy-revenue:r2";
+    skipped.revision = 2;
+    skipped.supersedes = Some(first.fact_id);
+    refused(
+        fundamentals_batch(&[first, skipped]).map(|_| ()),
+        "rows[1].supersedes",
+    );
+
+    // A target outside the request is not verifiable here and is not guessed at.
+    let mut orphan = fundamentals_row(&value);
+    orphan.fact_id = "fact:fictional-dart-2025-fy-revenue:r1";
+    orphan.revision = 1;
+    orphan.supersedes = Some("fact:committed-last-year:r0");
+    fundamentals_batch(&[orphan]).expect("lineage outside the request is a lake-layer question");
+}
+
+/// The same lineage rule on the other two datasets.
+#[test]
+fn lineage_holds_for_events_and_corporate_actions() {
+    let value = sec();
+    let digest = digest_of(&value);
+    let first = event_row(&value, &digest);
+    let other_payload = r#"{"form":"8-K","item":"2.02","summary":"amended"}"#;
+    let other_digest = <sha2::Sha256 as sha2::Digest>::digest(other_payload.as_bytes()).to_vec();
+    let mut amended = event_row(&value, &other_digest);
+    amended.event_id = "event:fictional-sec-0000123456-26-000001:r1";
+    amended.payload_json = other_payload;
+    amended.revision = 1;
+    amended.supersedes = Some(first.event_id);
+    events_batch(&[first.clone(), amended.clone()]).expect("an amended filing");
+
+    let mut wrong_kind = amended.clone();
+    wrong_kind.event_kind = "OTHER_EVENT";
+    refused(
+        events_batch(&[first, wrong_kind]).map(|_| ()),
+        "rows[1].supersedes",
+    );
+
+    let raw_value = split_raw();
+    let raw = action_row(&raw_value);
+    let mut corrected = action_row(&raw_value);
+    corrected.action_row_id = "ca-row:fictional-split:r1:raw";
+    corrected.revision = 1;
+    corrected.supersedes = Some(raw.action_row_id);
+    corrected.ex_date = Some(date32_from_iso("2026-08-18").expect("iso"));
+    corporate_actions_batch(&[raw.clone(), corrected.clone()]).expect("a corrected ex-date");
+
+    // The factor layer is a different logical row than the raw layer.
+    let mut cross_layer = corrected;
+    cross_layer.record_kind = "ADJUSTMENT_FACTOR";
+    cross_layer.derived_from_action_id = Some("ca:fictional-split-2026");
+    cross_layer.factor_policy_version = Some("split-rational-v1");
+    cross_layer.factor_qty_num = Some(2);
+    cross_layer.factor_qty_den = Some(1);
+    cross_layer.factor_price_num = Some(1);
+    cross_layer.factor_price_den = Some(2);
+    refused(
+        corporate_actions_batch(&[raw, cross_layer]).map(|_| ()),
+        "rows[1].supersedes",
+    );
+}
+
+/// A split factor row without the parent ratio cannot be audited: the exactness
+/// check has nothing to compare against and any factor would pass.
+#[test]
+fn a_split_factor_row_must_carry_its_parent_ratio() {
+    let value = split_factor();
+
+    let mut row = action_row(&value);
+    row.ratio_num = None;
+    row.ratio_den = None;
+    refused(validate_corporate_action_row(&row), "ratio_num");
+
+    // A non-split factor (a merger under a frozen policy) has no ratio rule.
+    let mut row = action_row(&value);
+    row.action_kind = "MERGER";
+    row.ratio_num = None;
+    row.ratio_den = None;
+    validate_corporate_action_row(&row).expect("only split factors are ratio-derived");
+}
+
+/// A partition path claims what is inside it. Nothing else re-derives the market
+/// or the year from the rows, so a mis-addressed commit would hide them in a
+/// directory that market's reader never opens.
+#[test]
+fn rows_must_belong_to_the_partition_they_are_committed_to() {
+    let fundamentals = fundamentals_batch(&[fundamentals_row(&dart())]).expect("valid");
+    validate_partition(
+        "fundamentals",
+        "market=KR/period=2025",
+        std::slice::from_ref(&fundamentals),
+    )
+    .expect("KR fact, fiscal year 2025");
+    for wrong in [
+        "market=US/period=2025",
+        "market=KR/period=2026",
+        "market=GLOBAL/period=2025",
+    ] {
+        assert!(
+            validate_partition("fundamentals", wrong, std::slice::from_ref(&fundamentals)).is_err(),
+            "{wrong}"
+        );
+    }
+
+    let sec_value = sec();
+    let digest = digest_of(&sec_value);
+    let events = events_batch(&[event_row(&sec_value, &digest)]).expect("valid");
+    validate_partition(
+        "events",
+        "market=US/period=2026",
+        std::slice::from_ref(&events),
+    )
+    .expect("US event, availability year 2026");
+    assert!(validate_partition("events", "market=GLOBAL/period=2026", &[events]).is_err());
+
+    // A marketwide notice has no instrument, so it belongs to GLOBAL — and only
+    // there.
+    let mut notice = event_row(&sec_value, &digest);
+    notice.event_id = "event:fictional-market-notice:r0";
+    notice.instrument_id = None;
+    notice.source_event_id = "fictional-notice-1";
+    let marketwide = events_batch(&[notice]).expect("valid");
+    validate_partition(
+        "events",
+        "market=GLOBAL/period=2026",
+        std::slice::from_ref(&marketwide),
+    )
+    .expect("marketwide");
+    assert!(validate_partition("events", "market=US/period=2026", &[marketwide]).is_err());
+
+    let raw_value = split_raw();
+    let actions = corporate_actions_batch(&[action_row(&raw_value)]).expect("valid");
+    validate_partition(
+        "corporate_actions",
+        "market=US/period=2026",
+        std::slice::from_ref(&actions),
+    )
+    .expect("ex-date year");
+    assert!(validate_partition("corporate_actions", "market=US/period=2025", &[actions]).is_err());
 }

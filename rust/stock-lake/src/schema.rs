@@ -29,7 +29,7 @@
 //! single place this crate binds a dataset to them, exactly as
 //! [`expected_schema`] binds it to a field list.
 
-use arrow::array::RecordBatch;
+use arrow::array::{RecordBatch, StringArray};
 use arrow::datatypes::Schema;
 use stock_domain::arrow_schema::{
     Timeframe, bars_schema, candidates_schema, corporate_actions_schema, decisions_schema,
@@ -120,7 +120,8 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
     }
 }
 
-/// Row rules a `dataset` declares beyond its field list.
+/// Row rules a `dataset` declares beyond its field list, over **all batches of
+/// one commit** and against the partition they are addressed to.
 ///
 /// Returns `Ok(())` for a dataset that has none — `bars` geometry is owned by
 /// `stock_data::bar::Bar` at the producer, and `features`/`candidates`/
@@ -129,16 +130,38 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// different: their rows come from outside, so the boundary that writes them is
 /// where a violation has to stop.
 ///
+/// The whole request is checked at once, not batch by batch: a commit writes
+/// every batch into one partition, so a duplicate-identity rule applied per
+/// batch would be satisfied by splitting the two offending rows across two
+/// batches. Row positions in the message are counted across the request.
+///
 /// A violation is an [`LakeError::InvalidArgument`] naming the row and the
-/// column (`rows[7].available_at_ns`), never a dropped row.
-pub fn validate_rows(dataset: &str, batch: &RecordBatch) -> Result<(), LakeError> {
+/// column (`events.rows[7].available_at_ns`), never a dropped row.
+pub fn validate_rows(
+    dataset: &str,
+    partition: &str,
+    batches: &[RecordBatch],
+) -> Result<(), LakeError> {
     let checked = match dataset {
-        canonical::FUNDAMENTALS_DATASET => canonical::validate_fundamentals_batch(batch),
-        canonical::EVENTS_DATASET => canonical::validate_events_batch(batch),
-        canonical::CORPORATE_ACTIONS_DATASET => canonical::validate_corporate_actions_batch(batch),
+        canonical::FUNDAMENTALS_DATASET => canonical::validate_fundamentals_batches(batches),
+        canonical::EVENTS_DATASET => canonical::validate_events_batches(batches),
+        canonical::CORPORATE_ACTIONS_DATASET => {
+            canonical::validate_corporate_actions_batches(batches)
+        }
         _ => return Ok(()),
-    };
-    checked.map_err(|err| match err {
+    }
+    .and_then(|()| canonical::validate_partition(dataset, partition, batches))
+    .map_err(|err| domain_err(dataset, err));
+
+    checked?;
+    if dataset == canonical::EVENTS_DATASET {
+        validate_event_payloads(batches)?;
+    }
+    Ok(())
+}
+
+fn domain_err(dataset: &str, err: stock_domain::error::DomainError) -> LakeError {
+    match err {
         stock_domain::error::DomainError::InvalidField { field, reason } => {
             LakeError::InvalidArgument {
                 field: format!("{dataset}.{field}"),
@@ -149,7 +172,68 @@ pub fn validate_rows(dataset: &str, batch: &RecordBatch) -> Result<(), LakeError
             field: dataset.to_string(),
             reason: other.to_string(),
         },
-    })
+    }
+}
+
+/// `payload_json` must be a JSON **object** in canonical compact form.
+///
+/// `stock_domain` proves the digest matches the bytes; that makes the payload
+/// tamper-evident but says nothing about what the bytes *are*. A payload that is
+/// not JSON, or that is the same JSON with different whitespace or key order,
+/// hashes differently — so two adapters emitting the same event would produce
+/// two "different" events and the IN-0053 dedup rule would never fire. The
+/// canonical form is `serde_json`'s compact serialization of the parsed value,
+/// and the check is here because `serde_json` is this crate's dependency, not
+/// the contract crate's.
+fn validate_event_payloads(batches: &[RecordBatch]) -> Result<(), LakeError> {
+    let mut index = 0;
+    for batch in batches {
+        let column =
+            batch
+                .column_by_name("payload_json")
+                .ok_or_else(|| LakeError::InvalidArgument {
+                    field: "events.payload_json".to_string(),
+                    reason: "column is missing".to_string(),
+                })?;
+        let payloads = column
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or_else(|| LakeError::InvalidArgument {
+                field: "events.payload_json".to_string(),
+                reason: "column is not Utf8".to_string(),
+            })?;
+        for row in 0..batch.num_rows() {
+            let payload = payloads.value(row);
+            let parsed: serde_json::Value =
+                serde_json::from_str(payload).map_err(|err| LakeError::InvalidArgument {
+                    field: format!("events.rows[{index}].payload_json"),
+                    reason: format!("is not JSON: {err}"),
+                })?;
+            if !parsed.is_object() {
+                return Err(LakeError::InvalidArgument {
+                    field: format!("events.rows[{index}].payload_json"),
+                    reason: "canonical payload projection must be a JSON object".to_string(),
+                });
+            }
+            let canonical =
+                serde_json::to_string(&parsed).map_err(|err| LakeError::InvalidArgument {
+                    field: format!("events.rows[{index}].payload_json"),
+                    reason: format!("cannot be re-serialized: {err}"),
+                })?;
+            if canonical != payload {
+                return Err(LakeError::InvalidArgument {
+                    field: format!("events.rows[{index}].payload_json"),
+                    reason: format!(
+                        "is not the canonical compact serialization of its own content \
+                         (expected {canonical:?}) — whitespace or key order that only this \
+                         adapter produces makes the same event hash two ways"
+                    ),
+                });
+            }
+            index += 1;
+        }
+    }
+    Ok(())
 }
 
 /// Fail-closed compatibility check used wherever the data itself is not at hand.

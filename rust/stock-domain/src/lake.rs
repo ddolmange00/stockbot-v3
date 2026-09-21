@@ -251,6 +251,17 @@ pub fn canonical_period(date_iso: &str) -> Result<PartitionPeriod, DomainError> 
     })
 }
 
+/// The two path segments a canonical source partition is made of:
+/// `market=<M>/period=<YYYY>`.
+///
+/// One place, because the writer builds the path and the row validator rebuilds
+/// it to check that the rows belong there
+/// ([`crate::canonical::validate_partition`]). Two spellings of the same
+/// partition would make that check compare a string with itself-but-different.
+pub fn canonical_partition_segment(market: &str, year_label: &str) -> String {
+    format!("market={market}/period={year_label}")
+}
+
 /// Partition directory for one market and fiscal year of `fundamentals.v1`.
 ///
 /// ```text
@@ -266,10 +277,9 @@ pub fn fundamentals_partition(
 ) -> Result<String, DomainError> {
     let period = canonical_period(fiscal_end_iso)?;
     Ok(format!(
-        "{LAKE_CANONICAL}/{}/market={}/{}",
+        "{LAKE_CANONICAL}/{}/{}",
         crate::canonical::FUNDAMENTALS_DATASET,
-        market.code(),
-        period.segment()
+        canonical_partition_segment(market.code(), &period.label)
     ))
 }
 
@@ -291,10 +301,9 @@ pub fn fundamentals_partition(
 pub fn events_partition(market: Option<MarketId>, date_iso: &str) -> Result<String, DomainError> {
     let period = canonical_period(date_iso)?;
     Ok(format!(
-        "{LAKE_CANONICAL}/{}/market={}/{}",
+        "{LAKE_CANONICAL}/{}/{}",
         crate::canonical::EVENTS_DATASET,
-        market.map_or(MARKETWIDE, MarketId::code),
-        period.segment()
+        canonical_partition_segment(market.map_or(MARKETWIDE, MarketId::code), &period.label)
     ))
 }
 
@@ -314,10 +323,9 @@ pub fn corporate_actions_partition(
 ) -> Result<String, DomainError> {
     let period = canonical_period(date_iso)?;
     Ok(format!(
-        "{LAKE_CANONICAL}/{}/market={}/{}",
+        "{LAKE_CANONICAL}/{}/{}",
         crate::canonical::CORPORATE_ACTIONS_DATASET,
-        market.code(),
-        period.segment()
+        canonical_partition_segment(market.code(), &period.label)
     ))
 }
 
