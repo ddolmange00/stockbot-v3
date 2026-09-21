@@ -2249,6 +2249,7 @@ dependencies = [
  "stock-data",
  "stock-domain",
  "stock-position",
+ "stock-runtime",
  "thiserror",
 ]
 

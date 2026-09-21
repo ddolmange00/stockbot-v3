@@ -10,7 +10,7 @@
 //! consumes it. Everything here is a pure transition: no broker client, no
 //! filesystem, no clock (`IMP-CODE-RULES` §4).
 //!
-//! # The four rules that make this worth having
+//! # The five rules that make this worth having
 //!
 //! 1. **Conservation.** Two equations hold after every transition and on every
 //!    record read back from storage ([`OrderRecord::check`]):
@@ -19,6 +19,8 @@
 //!    is either named by a fill id or counted as an `UNKNOWN_RECONCILED` one,
 //!    never neither. A fill larger than the remainder is
 //!    [`ExecutionError::Conservation`] rather than an invented share.
+//!    [`OrderRecord::pending_attribution`] is deliberately outside both
+//!    equations — see rule 5.
 //! 2. **A cancel request releases nothing.** `IMP-40` §13: sending a cancel for
 //!    the unfilled 60 of a 100-share order does not free the 60. Only
 //!    [`OrderEvent::CancelAck`], [`OrderEvent::Rejected`] and a reconciled
@@ -35,6 +37,21 @@
 //!    from it back to `SUBMITTED`; re-firing before broker truth is how
 //!    duplicate live orders happen (`IMP-40` Acceptance: "UnknownRecovery blind
 //!    retry 0").
+//! 5. **A fill that arrives while shares are unattributed settles nothing
+//!    until the broker says so.** Reconciliation absorbs the exposure it finds
+//!    into `unattributed_filled` (IN-0024: broker truth first, then the local
+//!    ledger catches up). A named fill arriving afterwards is either one of
+//!    those already-counted shares reaching a reconnected stream late, or new
+//!    quantity on top of them, and the message itself does not say which.
+//!    Settling it regardless is how 60 broker shares became 80 local ones
+//!    (`GPT-AUTO-CHECK-0007` P0). So it is held in
+//!    [`OrderRecord::pending_attribution`], the order returns to
+//!    `UNKNOWN_RECOVERY` carrying a [`ExecutionEffect::RequestReconcile`], and
+//!    the next [`OrderEvent::ReconcileResolved`] decides by comparing its own
+//!    cumulative against the held quantity — equal means re-attribute
+//!    ([`ExecutionEffect::AttributeFill`], no economic effect), higher by
+//!    exactly the held quantity means settle, anything else is refused
+//!    (IN-0053: one event, one accounting; never a guessed offset).
 //!
 //! # Money
 //!
@@ -726,6 +743,22 @@ pub enum ExecutionEffect {
         /// Shares that appeared without a local fill record.
         qty: Qty,
     },
+    /// Reconciliation proved a fill held in
+    /// [`OrderRecord::pending_attribution`] names shares already booked as
+    /// [`ExecutionEffect::UnattributedFill`] — the broker's cumulative did not
+    /// move, so neither does anything here.
+    ///
+    /// Attribution only: the position and cost ledgers already hold these
+    /// shares, and `unattributed_filled` merely stops counting them as unnamed.
+    /// A consumer that books this like a [`ExecutionEffect::SettleFill`] would
+    /// commit exactly the double-count this variant exists to prevent
+    /// (`GPT-AUTO-CHECK-0007` P0, IN-0053).
+    AttributeFill {
+        /// Broker fill id that now names the shares.
+        fill_id: FillId,
+        /// Shares it names, moved out of `unattributed_filled`.
+        qty: Qty,
+    },
 }
 
 /// The result of one pure transition: the next record, what it wants done, and
@@ -775,6 +808,7 @@ pub struct OrderRecord {
     filled_notional: Option<Money>,
     avg_fill_price: Option<Price>,
     fills: FillLedger,
+    pending_attribution: FillLedger,
     unattributed_filled: Qty,
     revision: u64,
 }
@@ -787,10 +821,13 @@ pub struct OrderRecord {
 /// [`OrderRecord::check`], which is what makes a persisted record that does not
 /// balance a refusal rather than a silently accepted ledger.
 ///
-/// `unattributed_filled` has no `serde` default on purpose: a record written
-/// before the field existed cannot be told apart from one whose ledger row was
-/// deleted, and defaulting it to zero would be the caller choosing which
-/// (`GPT-AUTO-CHECK-8c-0005` P0-3).
+/// Neither `unattributed_filled` nor `pending_attribution` has a `serde`
+/// default, for the same reason: a record written before the field existed
+/// cannot be told apart from one whose rows were deleted, and defaulting to
+/// empty would be the caller choosing which (`GPT-AUTO-CHECK-8c-0005` P0-3).
+/// A dropped `pending_attribution` would additionally release a held fill back
+/// into the settle path across a restart, which is `GPT-AUTO-CHECK-0007` P0 by
+/// another route.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OrderRecordWire {
@@ -804,6 +841,7 @@ struct OrderRecordWire {
     filled_notional: Option<Money>,
     avg_fill_price: Option<Price>,
     fills: FillLedger,
+    pending_attribution: FillLedger,
     unattributed_filled: Qty,
     revision: u64,
 }
@@ -827,6 +865,7 @@ impl TryFrom<OrderRecordWire> for OrderRecord {
             filled_notional: wire.filled_notional,
             avg_fill_price: wire.avg_fill_price,
             fills: wire.fills,
+            pending_attribution: wire.pending_attribution,
             unattributed_filled: wire.unattributed_filled,
             revision: wire.revision,
         };
@@ -851,6 +890,7 @@ impl OrderRecord {
             filled_notional: None,
             avg_fill_price: None,
             fills: FillLedger::new(),
+            pending_attribution: FillLedger::new(),
             unattributed_filled: shares(0)?,
             revision: 0,
         };
@@ -911,6 +951,22 @@ impl OrderRecord {
     /// only if it still says the same thing ([`crate::fill`], IN-0053).
     pub const fn fills(&self) -> &FillLedger {
         &self.fills
+    }
+
+    /// Fills the broker named while reconciliation was still holding shares
+    /// nobody named — not applied, not discarded, waiting for broker truth
+    /// (`GPT-AUTO-CHECK-0007` P0).
+    ///
+    /// These name **no** share of [`OrderRecord::cumulative_filled`] and
+    /// appear in neither conservation equation: a held fill has not been
+    /// judged yet, so counting it either way would be the inference the
+    /// reducer refused to make. The next
+    /// [`OrderEvent::ReconcileResolved`] empties this ledger, into
+    /// [`OrderRecord::fills`] with an [`ExecutionEffect::AttributeFill`] when
+    /// the broker's cumulative already counts the shares, or through the
+    /// ordinary settle path when it does not.
+    pub const fn pending_attribution(&self) -> &FillLedger {
+        &self.pending_attribution
     }
 
     /// Shares reconciliation found at the broker that no local fill explains —
@@ -1051,6 +1107,41 @@ impl OrderRecord {
             ));
         }
 
+        // Fills held for attribution sit outside that equation on purpose:
+        // they are statements the broker has not yet confirmed as new shares
+        // or as names for shares already counted. Three things must still
+        // hold, and each closes a way the holding pen could hide a fill
+        // forever (`GPT-AUTO-CHECK-0007` P0).
+        //
+        // There is deliberately **no** `Σ pending <= unattributed_filled`
+        // bound: a held fill may turn out to be new quantity, in which case it
+        // never was an unattributed share, and a bound would refuse the legal
+        // reading of a record before reconciliation had a chance to pick one.
+        // `apply_reconciled` enforces the relation once the broker has stated
+        // which reading is true.
+        for fill_id in self.pending_attribution.ids() {
+            // One id, one meaning. A fill cannot be both applied and awaiting
+            // a verdict on whether to apply it.
+            if self.fills.contains(fill_id) {
+                return Err(ExecutionError::DuplicateFill(fill_id.to_string()));
+            }
+        }
+        if self.unattributed_filled.raw() == 0 && !self.pending_attribution.is_empty() {
+            // Nothing is unattributed, so there is nothing for a held fill to
+            // possibly be a name for: it is simply a fill that never settled.
+            return Err(ExecutionError::Conservation(
+                "a fill is held for attribution although no share is unattributed",
+            ));
+        }
+        if self.state.is_terminal() && !self.pending_attribution.is_empty() {
+            // Only reconciliation empties this ledger, and a terminal order
+            // accepts no reconciliation ([`reduce_order`]), so a sealed record
+            // carrying a held fill could never resolve it.
+            return Err(ExecutionError::Conservation(
+                "a terminal order holds no fill for attribution",
+            ));
+        }
+
         Ok(())
     }
 
@@ -1105,17 +1196,24 @@ pub fn reduce_order(
         // attribution ledger compares the broker's stated side. One definition
         // of fill identity, asked the same way in both places.
         let incoming = FillFacts::new(record.intent.side(), *qty, *price, *fee)?;
-        match record.fills.check(fill_id, incoming) {
-            FillVerdict::ExactDuplicate => {
-                return Ok(Transition::quiet(
-                    record.clone(),
-                    ExecutionReason::DuplicateFillIgnored,
-                ));
+        // Both ledgers are asked the same question with the same definition of
+        // identity. A fill already held for attribution is, for dedup, as
+        // decided as one that settled: re-announcing it must not queue it a
+        // second time, and restating it differently is the same contradiction
+        // it would be against an applied fill (IN-0053).
+        for ledger in [&record.fills, &record.pending_attribution] {
+            match ledger.check(fill_id, incoming) {
+                FillVerdict::ExactDuplicate => {
+                    return Ok(Transition::quiet(
+                        record.clone(),
+                        ExecutionReason::DuplicateFillIgnored,
+                    ));
+                }
+                FillVerdict::Conflict { differs, .. } => {
+                    return conflicting_fill(record, fill_id, &differs);
+                }
+                FillVerdict::New => {}
             }
-            FillVerdict::Conflict { differs, .. } => {
-                return conflicting_fill(record, fill_id, &differs);
-            }
-            FillVerdict::New => {}
         }
     }
 
@@ -1252,7 +1350,10 @@ fn conflicting_fill(
 /// share that was never ordered is a divergence, not a fill.
 ///
 /// The facts arrive already validated ([`FillFacts::new`]); what is left is
-/// the two checks that need the order itself.
+/// the checks that need the order itself — and the one question that is not a
+/// check at all: whether this order is currently carrying shares
+/// reconciliation counted but could not name. If it is, the fill is held
+/// rather than settled ([`hold_for_attribution`], rule 5).
 fn apply_fill(
     record: &OrderRecord,
     fill: &FillId,
@@ -1267,6 +1368,14 @@ fn apply_fill(
     {
         return Err(ExecutionError::ScaleMismatch("fill.price"));
     }
+
+    // Unnamed shares are outstanding, so this fill's meaning is undecided.
+    // Everything below this line assumes the fill is new quantity; that
+    // assumption is exactly what `GPT-AUTO-CHECK-0007` P0 falsified.
+    if record.unattributed_filled.raw() > 0 {
+        return hold_for_attribution(record, fill, facts);
+    }
+
     if qty.raw() > record.remaining.raw() {
         return Err(ExecutionError::Conservation(
             "a fill may not exceed the order's own remainder",
@@ -1323,6 +1432,63 @@ fn apply_fill(
         } else {
             ExecutionReason::PartialFillApplied
         },
+    })
+}
+
+/// A named fill arrived while reconciliation is still holding shares nobody
+/// named. It is kept, not applied and not discarded.
+///
+/// Settling it would be a guess. The broker's cumulative already counts
+/// `unattributed_filled` shares, and this fill is either *some of them* —
+/// arriving late on a stream that reconnected after the snapshot — or new
+/// quantity on top of them. The message states neither, and IN-0024 puts
+/// broker truth above local inference, so the reducer refuses to pick: the
+/// fill goes into [`OrderRecord::pending_attribution`], the order returns to
+/// `UNKNOWN_RECOVERY`, and a [`ExecutionEffect::RequestReconcile`] asks the
+/// broker whose cumulative decides it ([`apply_reconciled`]).
+///
+/// Nothing else moves — not `cumulative_filled`, not `remaining`, not the
+/// cost, not a reservation. The only economic effect a held fill can ever have
+/// is the one the next reconciliation authorizes, which is what makes the
+/// audit's `60 -> 80` impossible rather than merely unlikely.
+///
+/// Only [`reduce_order`]'s fill branch reaches this, and it does so from a
+/// working state: `UNKNOWN_RECOVERY` refuses every non-reconcile event above,
+/// and a terminal order refuses the fill outright, so the edge to
+/// `UNKNOWN_RECOVERY` always exists ([`OrderState::can_transition`]).
+fn hold_for_attribution(
+    record: &OrderRecord,
+    fill: &FillId,
+    facts: FillFacts,
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    // The most this order could ever account for: the shares still working
+    // (if the fill is new quantity) plus the unnamed ones (if it is naming
+    // them). A fill larger than both fits no reconciliation outcome at all, so
+    // it is a divergence exactly as an overfill is.
+    let accountable = record
+        .remaining
+        .raw()
+        .checked_add(record.unattributed_filled.raw())
+        .ok_or(ExecutionError::Overflow("fill.accountable"))?;
+    if facts.qty().raw() > accountable {
+        return Err(ExecutionError::Conservation(
+            "a held fill may not exceed the order's remainder plus its unattributed shares",
+        ));
+    }
+
+    let mut next = record.advanced(OrderState::UnknownRecovery)?;
+    next.pending_attribution.record(fill.clone(), facts)?;
+
+    Ok(Transition {
+        next,
+        effects: vec![ExecutionEffect::RequestReconcile {
+            reason: format!(
+                "LATE_FILL_WHILE_UNATTRIBUTED fill_id={fill} qty={} unattributed={}",
+                facts.qty().raw(),
+                record.unattributed_filled.raw()
+            ),
+        }],
+        reason: ExecutionReason::AwaitingReconcile,
     })
 }
 
@@ -1442,6 +1608,22 @@ fn retire(
 /// When unattributed shares arrive and the broker reports no average, the cost
 /// of the position is genuinely unknown, so the average and the notional are
 /// cleared rather than left showing a number that is now wrong.
+///
+/// # Fills held for attribution
+///
+/// This is also where [`hold_for_attribution`]'s question is answered, and the
+/// broker's own cumulative answers it (`GPT-AUTO-CHECK-0007` P0). With `held`
+/// shares waiting and `delta = observed - cumulative`:
+///
+/// | `delta` | what the broker is saying | what happens |
+/// |---|---|---|
+/// | `0` | it already counted them — they *are* the unattributed shares | re-attribute: the held fills move into [`OrderRecord::fills`], `unattributed_filled` drops by the same quantity, [`ExecutionEffect::AttributeFill`] per fill, and no quantity, cost or reservation moves |
+/// | `held` | they are new quantity on top of the snapshot | settle them, once, through the ordinary [`ExecutionEffect::SettleFill`] path |
+/// | anything else | the two accounts cannot be made to agree | [`ExecutionError::Conservation`]; the record is untouched and reconciliation is asked again |
+///
+/// The third row is the whole point: an offset that only *partly* explains the
+/// held fills would have to be split by inference, and IN-0024 forbids
+/// inferring what the broker can be asked.
 fn apply_reconciled(
     record: &OrderRecord,
     observed: OrderState,
@@ -1503,7 +1685,92 @@ fn apply_reconciled(
     next.remaining = shares(record.remaining.raw() - delta)?;
 
     let mut effects = Vec::new();
-    if delta > 0 {
+    let held = record.pending_attribution.total_qty_raw()?;
+    if held > 0 {
+        // Whatever the verdict, the holding pen empties here: these fills have
+        // been judged, and a fill judged twice is the defect itself.
+        next.pending_attribution = FillLedger::new();
+        if delta == 0 {
+            // The broker's cumulative did not move, so the held fills name
+            // shares it already reported — the ones `unattributed_filled` has
+            // been counting. Attribution only: no share, no money, no
+            // reservation changes hands, and `filled_notional`/`avg_fill_price`
+            // stay exactly as reconciliation left them, because the same
+            // shares cost the same money whoever names them.
+            if record.unattributed_filled.raw() < held {
+                return Err(ExecutionError::Conservation(
+                    "the held fills name more shares than reconciliation left unattributed",
+                ));
+            }
+            next.unattributed_filled = shares(record.unattributed_filled.raw() - held)?;
+            for fill_id in record.pending_attribution.ids() {
+                let Some(facts) = record.pending_attribution.get(fill_id) else {
+                    // `ids()` yields the ledger's own keys, so this cannot
+                    // happen; refusing beats an `expect` in a pure reducer
+                    // (`IMP-CODE-RULES` §10).
+                    return Err(ExecutionError::Conservation("a held fill lost its facts"));
+                };
+                next.fills.record(fill_id.clone(), facts)?;
+                effects.push(ExecutionEffect::AttributeFill {
+                    fill_id: fill_id.clone(),
+                    qty: facts.qty(),
+                });
+            }
+        } else if delta == held {
+            // The broker counts these fills *on top of* the snapshot, so they
+            // are ordinary fills that simply arrived out of order. They settle
+            // once, here, with their own exact integer notional — the named
+            // facts are a better number than the broker's rounded average, and
+            // `avg_fill_price` stays the quotient the settle path defines.
+            let mut notional = record.filled_notional;
+            for fill_id in record.pending_attribution.ids() {
+                let Some(facts) = record.pending_attribution.get(fill_id) else {
+                    return Err(ExecutionError::Conservation("a held fill lost its facts"));
+                };
+                next.fills.record(fill_id.clone(), facts)?;
+                notional = match notional {
+                    // The cost of this order is already UNKNOWN — earlier
+                    // reconciliation found shares with no reported average.
+                    // Naming one fill does not price the unnamed ones, so
+                    // UNKNOWN it stays rather than becoming a total that
+                    // silently omits them.
+                    None => None,
+                    Some(previous) => {
+                        let added =
+                            notional_of("reconciled.fill_notional", facts.qty(), facts.price())?;
+                        if previous.scale() != added.scale() {
+                            return Err(ExecutionError::ScaleMismatch("reconciled.fill_notional"));
+                        }
+                        Some(Money::new(
+                            previous
+                                .raw()
+                                .checked_add(added.raw())
+                                .ok_or(ExecutionError::Overflow("reconciled.fill_notional"))?,
+                            added.scale(),
+                        )?)
+                    }
+                };
+                effects.push(ExecutionEffect::SettleFill {
+                    fill_id: fill_id.clone(),
+                    qty: facts.qty(),
+                    price: facts.price(),
+                    fee: facts.fee(),
+                });
+            }
+            next.filled_notional = notional;
+            next.avg_fill_price = match notional {
+                Some(total) => Some(Price::new(
+                    ceil_div(total.raw(), observed_filled.raw()),
+                    total.scale(),
+                )?),
+                None => None,
+            };
+        } else {
+            return Err(ExecutionError::Conservation(
+                "reconciled cumulative neither counts nor excludes the fills held for attribution",
+            ));
+        }
+    } else if delta > 0 {
         // The effect tells the caller; this field is what survives a restart.
         // Without it the gap between the fill ledger and `cumulative_filled`
         // would be unexplained on reload, and an unexplained gap is

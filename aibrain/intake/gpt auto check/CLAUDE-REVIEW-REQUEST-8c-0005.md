@@ -36,3 +36,8 @@ pytest conformance·contract_trace·kernel_parity·registry_call_boundary exit 0
 
 ## 5. 요청 형식
 findings 는 frozen 매핑 + file:line + 재현 골든 스케치. 새 IN id·아키텍처 항목 금지. 회신은 `GPT-AUTO-CHECK-8c-0006`.
+
+## Addendum (12:13 KST) — 같은 재감사에 포함 요청
+- GPT-AUTO-CHECK-0007(main) P0 RESOLVED: `pending_attribution` + 흡수/새 체결/거부 판정(위 Resolution). 축 5 = 흡수 판정의 반례(관측 cumulative 가 우연히 `cumulative` 또는 `cumulative + held` 와 일치하는 다른 사건 조합), `AttributeFill` 소비자 계약.
+- IMP-40 §19 E2E lifecycle 골든 14(`tests/golden_lifecycle_e2e.rs` + `tests/common/lifecycle.rs`, 순수 crate 3개 합성, Acceptance 8 헬퍼). 축 6 = 12행이 §19·ARCH §9-3 lifecycle 행과 1:1 인지, 표현 한계 2건(⑤ `PositionState` Deserialize 부재 → tape 재생 동치 / ⑨ registry RETIRED 게이트는 순수 API 밖)의 정직성, S3 발견(`CancelAck` 부분 취소 해석 비대칭: execution 거부 vs position 수용)의 정본 판정.
+- 스냅샷: `cargo test -p stock-execution --all-targets` 281 passed + doc 3 · clippy 0 · fmt 0 (12:13 KST).
