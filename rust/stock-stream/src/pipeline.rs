@@ -168,6 +168,10 @@ pub struct PipelineConfig {
     pub provider_id: String,
     /// Symbol master, when this pipeline writes canonical ids.
     ///
+    /// Fixed for the life of the [`Pipeline`]: `Pipeline::new` takes the config
+    /// by value and exposes no way back to it, so a session cannot toggle the
+    /// scheme half way through and leave one partition holding both spellings.
+    ///
     /// `None` (the default) keeps the raw provider symbol as the
     /// `instrument_id`, exactly as every generation on disk holds it today.
     /// `Some` turns every print through
@@ -451,6 +455,26 @@ impl BarRow {
             source_id: SOURCE_ID.to_string(),
             revision: bar.revision(),
         })
+    }
+}
+
+/// The `id-scheme:` entry of a lineage list, when it carries exactly one.
+///
+/// `None` means the generation predates the marker — it is a raw-symbol
+/// generation by construction, because the marker was added with the canonical
+/// path. More than one is a generation that already mixed the schemes, which is
+/// the thing this check exists to stop, so it is reported rather than resolved.
+fn id_scheme_of(revisions: &[String]) -> Result<Option<String>, String> {
+    let mut found: Vec<&str> = revisions
+        .iter()
+        .filter_map(|entry| entry.strip_prefix(stock_symbol::ID_SCHEME_MARKER_PREFIX))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).to_string())),
+        many => Err(many.join(" + ")),
     }
 }
 
@@ -1297,6 +1321,9 @@ struct PartitionState {
     generation: u64,
     rows: BTreeMap<(String, i64, u32), BarRow>,
     source_revisions: BTreeSet<String>,
+    /// `id-scheme:` value of the generation this state was seeded from, when
+    /// the committed generation declared one.
+    committed_id_scheme: Option<String>,
 }
 
 impl PartitionState {
@@ -1374,6 +1401,7 @@ impl LakeWriter {
     /// Merges a unit into its partition and commits the whole partition.
     pub fn commit(&mut self, unit: &CommitUnit) -> Result<GenerationManifest, StreamError> {
         self.load(&unit.partition)?;
+        self.check_id_scheme(unit)?;
         let Some(state) = self.partitions.get_mut(&unit.partition) else {
             return Err(StreamError::BarRow {
                 reason: format!("partition {} vanished after load", unit.partition),
@@ -1449,6 +1477,44 @@ impl LakeWriter {
         Ok(manifest)
     }
 
+    /// Refuses a merge that would put two id spellings in one generation.
+    ///
+    /// The writer's whole job is to merge the committed rows with the session's,
+    /// so this has to run **before** the merge: afterwards the two are one map
+    /// and the mixture is already made.
+    fn check_id_scheme(&self, unit: &CommitUnit) -> Result<(), StreamError> {
+        let Some(state) = self.partitions.get(&unit.partition) else {
+            return Ok(());
+        };
+        let Some(committed) = &state.committed_id_scheme else {
+            // Either nothing is committed, or the committed generation predates
+            // the marker. A generation without the marker is raw by
+            // construction, and `load` has already recorded that as `raw`.
+            return Ok(());
+        };
+        let current = id_scheme_of(&unit.source_revisions).map_err(|mixed| {
+            StreamError::IdSchemeMismatch {
+                partition: unit.partition.clone(),
+                generation: state.generation,
+                committed: committed.clone(),
+                current: mixed,
+            }
+        })?;
+        // A unit always carries the marker (`Pipeline::take_ready` adds it), so
+        // its absence means the caller built the unit by hand; treat that as the
+        // default spelling rather than as permission to skip the check.
+        let current = current.unwrap_or_else(|| IdScheme::Raw.code().to_string());
+        if &current != committed {
+            return Err(StreamError::IdSchemeMismatch {
+                partition: unit.partition.clone(),
+                generation: state.generation,
+                committed: committed.clone(),
+                current,
+            });
+        }
+        Ok(())
+    }
+
     /// Seeds a partition from the committed generation, once.
     fn load(&mut self, partition: &str) -> Result<(), StreamError> {
         if self.partitions.contains_key(partition) {
@@ -1483,6 +1549,15 @@ impl LakeWriter {
             for revision in manifest.source_revisions() {
                 state.source_revisions.insert(revision.clone());
             }
+            // A committed generation with no marker predates the canonical path
+            // and therefore holds raw provider symbols; that is a fact about the
+            // bytes, not a default being filled in. A generation that already
+            // declares two is reported by `check_id_scheme`.
+            state.committed_id_scheme = Some(
+                id_scheme_of(manifest.source_revisions())
+                    .unwrap_or_else(Some)
+                    .unwrap_or_else(|| IdScheme::Raw.code().to_string()),
+            );
             state.generation = generation;
             tracing::info!(
                 partition = %partition,

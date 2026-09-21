@@ -439,3 +439,163 @@ fn the_bootstrap_is_deterministic() {
     };
     assert_eq!(render(&replayed), render(&first_master));
 }
+
+// ── codex(astra) S1-c: a second bootstrap does not re-issue ─────────────────
+
+/// The 2027 snapshot of the same universe. Only the two stamps move; the
+/// securities are the same ones, plus one genuinely new listing.
+fn kr_universe_next_year() -> String {
+    kr_universe()
+        .replace(
+            "\"fetched_at_utc\": \"2026-09-20T15:04:00.562137+00:00\"",
+            "\"fetched_at_utc\": \"2027-09-20T15:04:00.562137+00:00\"",
+        )
+        .replace("\"asof\": \"20260921\"", "\"asof\": \"20270921\"")
+        .replace(
+            "\"000250\": [\"삼천당제약\", \"ST\", \"1009\", \"1024\", \"0000\"]",
+            "\"000250\": [\"삼천당제약\", \"ST\", \"1009\", \"1024\", \"0000\"],\n      \
+             \"900000\": [\"신규상장\", \"ST\", \"1009\", \"0000\", \"0000\"]",
+        )
+}
+
+/// A bootstrap of a later period reads **every** committed period before it
+/// mints. Without that the counter restarts at 0 and next year's run hands
+/// `KR-000000000` to a second security — a permanent id pointing at two things.
+#[test]
+fn a_later_bootstrap_carries_the_counter_forward_and_reuses_nothing() {
+    let root = TempRoot::new("symbols-carry");
+    let ledger = TempRoot::new("symbols-carry-ledger");
+    root.write("approval.txt", "APPROVED-BY-OWNER 2026-09-21\n");
+    let approval =
+        stock_migrate::retention::read_approval(&root.join("approval.txt")).expect("approval");
+
+    // 2026 first.
+    let mut options = bootstrap(&root, "kis_2026.json", &kr_universe(), MarketId::Kr);
+    options.apply = true;
+    options.lake_root = Some(ledger.path().to_path_buf());
+    let (first, _) = symbols::run(&options, Some(&approval)).expect("2026 applies");
+    assert_eq!(first.period, "2026");
+    assert_eq!(
+        first.resumed_after, None,
+        "an empty ledger resumes after nothing"
+    );
+    assert_eq!(first.minted, 3);
+    let issued_2026: Vec<&str> = first
+        .assignments
+        .iter()
+        .map(|a| a.instrument_id.as_str())
+        .collect();
+    assert_eq!(
+        issued_2026,
+        vec!["KR-000000000", "KR-000000001", "KR-000000002"]
+    );
+
+    // 2027 over the same ledger.
+    let mut options = bootstrap(
+        &root,
+        "kis_2027.json",
+        &kr_universe_next_year(),
+        MarketId::Kr,
+    );
+    options.apply = true;
+    options.lake_root = Some(ledger.path().to_path_buf());
+    let (second, master) = symbols::run(&options, Some(&approval)).expect("2027 applies");
+
+    assert_eq!(second.period, "2027");
+    assert_eq!(
+        second.resumed_after.as_deref(),
+        Some("KR-000000002"),
+        "minting resumes after the highest id the ledger ever handed out"
+    );
+    // Only the genuinely new listing gets an id.
+    let issued_2027: Vec<(&str, &str)> = second
+        .assignments
+        .iter()
+        .map(|a| (a.symbol.as_str(), a.instrument_id.as_str()))
+        .collect();
+    assert_eq!(issued_2027, vec![("900000", "KR-000000003")]);
+    assert_eq!(second.minted, 1);
+
+    // The three already-mapped tickers are reported skips, naming their id.
+    let reused: Vec<&str> = second
+        .skipped
+        .iter()
+        .filter(|entry| entry.reason.contains("already maps"))
+        .map(|entry| entry.symbol.as_str())
+        .collect();
+    assert_eq!(reused, vec!["000020", "000250", "005930"]);
+    assert!(
+        second
+            .skipped
+            .iter()
+            .any(|entry| entry.reason.contains("KR-000000000")),
+        "{:?}",
+        second.skipped
+    );
+
+    // No id was handed out twice, across both runs.
+    let mut all: Vec<&str> = issued_2026;
+    all.push("KR-000000003");
+    let unique: std::collections::BTreeSet<&str> = all.iter().copied().collect();
+    assert_eq!(unique.len(), all.len(), "an id is never reused");
+    assert_eq!(
+        master
+            .highest_issued(MarketId::Kr)
+            .map(|id| id.as_str().to_string()),
+        Some("KR-000000003".to_string())
+    );
+
+    // Each period is its own partition and its own generation; 2026 did not
+    // move when 2027 was written.
+    let periods = symbols::committed_periods(ledger.path(), MarketId::Kr).expect("periods");
+    assert_eq!(periods, vec!["2026".to_string(), "2027".to_string()]);
+    let reloaded = symbols::load_master(ledger.path(), MarketId::Kr).expect("loads");
+    assert_eq!(reloaded.events().len(), 4);
+    assert_eq!(
+        reloaded
+            .highest_issued(MarketId::Kr)
+            .map(|id| id.as_str().to_string()),
+        Some("KR-000000003".to_string())
+    );
+    let ids: Vec<String> = reloaded
+        .records()
+        .map(|record| record.instrument().as_str().to_string())
+        .collect();
+    let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "one live record per id");
+}
+
+/// Re-running the **same** period is idempotent: nothing new is minted and the
+/// commit goes down the lake's retry path instead of publishing a rewrite.
+#[test]
+fn re_running_the_same_period_mints_nothing() {
+    let root = TempRoot::new("symbols-rerun");
+    let ledger = TempRoot::new("symbols-rerun-ledger");
+    root.write("approval.txt", "APPROVED-BY-OWNER 2026-09-21\n");
+    let approval =
+        stock_migrate::retention::read_approval(&root.join("approval.txt")).expect("approval");
+
+    let mut options = bootstrap(
+        &root,
+        "kis_sector_master.json",
+        &kr_universe(),
+        MarketId::Kr,
+    );
+    options.apply = true;
+    options.lake_root = Some(ledger.path().to_path_buf());
+
+    let (first, _) = symbols::run(&options, Some(&approval)).expect("first apply");
+    assert_eq!(first.minted, 3);
+    assert_eq!(first.generation, Some(1));
+
+    let (again, _) = symbols::run(&options, Some(&approval)).expect("second apply");
+    assert_eq!(again.minted, 0, "everything is already mapped");
+    assert_eq!(again.resumed_after.as_deref(), Some("KR-000000002"));
+    assert_eq!(
+        again.generation,
+        Some(1),
+        "identical bytes and lineage return the committed generation"
+    );
+    let reloaded = symbols::load_master(ledger.path(), MarketId::Kr).expect("loads");
+    assert_eq!(reloaded.events().len(), 3);
+}

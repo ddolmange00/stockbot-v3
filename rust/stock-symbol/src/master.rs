@@ -28,11 +28,22 @@
 //! advances it past every id it observes, so a master rebuilt from a committed
 //! generation cannot re-issue an id that a previous process handed out.
 //!
-//! # Replay is deterministic
+//! # Replay is deterministic, and it is two passes
 //!
-//! [`SymbolMaster::replay`] sorts by [`ListingEvent::ledger_key`] before
-//! folding, so the same event set in any file order, any batch order and any
-//! partition order rebuilds the identical master.
+//! [`SymbolMaster::replay`] sorts by [`ListingEvent::ledger_key`]
+//! (`(ingested_at_ns, revision, event_id)`) before folding, so the same event
+//! set in any file order, any batch order and any partition order rebuilds the
+//! identical master.
+//!
+//! Sorting alone is not enough. Two events can share an ingestion instant, and
+//! the id that breaks that tie is arbitrary with respect to *meaning*: a
+//! correction `a` that supersedes `z` sorts **before** its own target. A
+//! one-pass fold would then refuse the whole ledger with
+//! [`SymbolError::BadSupersedes`] for a ledger that is perfectly well formed.
+//! So replay loads every event first and resolves the supersede links
+//! afterwards, in the ledger order of the superseding events. Incremental
+//! [`SymbolMaster::append`] keeps the strict rule — a live writer that names a
+//! target it has not seen really is out of order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -157,38 +168,51 @@ impl SymbolMaster {
     /// The input order does not matter: the events are sorted by
     /// [`ListingEvent::ledger_key`] first, so a generation read back from the
     /// lake rebuilds the same master whatever order its files were read in.
+    ///
+    /// Two passes — see the module docs. Pass one installs every record; pass
+    /// two applies the supersede links, so a correction that happens to sort
+    /// before its own target is not mistaken for one that names a target the
+    /// ledger does not hold.
     pub fn replay(events: Vec<ListingEvent>) -> Result<SymbolMaster, SymbolError> {
         let mut ordered = events;
         ordered.sort_by(|left, right| left.ledger_key().cmp(&right.ledger_key()));
+
         let mut master = SymbolMaster::new();
+        let mut links: Vec<(String, String)> = Vec::new();
         for event in ordered {
-            master.append(event)?;
+            if let Some(target) = event.supersedes() {
+                links.push((event.event_id().to_string(), target.to_string()));
+            }
+            master.install(event, Supersede::Defer)?;
+        }
+        for (event_id, target) in links {
+            master.apply_supersede(&event_id, &target)?;
         }
         Ok(master)
     }
 
     /// Appends one event and updates the derived indexes.
+    ///
+    /// Strict: an event that supersedes something this master has not seen is
+    /// [`SymbolError::BadSupersedes`]. A live writer appends in the order it
+    /// learns things, so naming an unknown target means the caller is out of
+    /// order — only a whole-ledger [`SymbolMaster::replay`] may defer the link.
     pub fn append(&mut self, event: ListingEvent) -> Result<(), SymbolError> {
+        self.install(event, Supersede::Now)
+    }
+
+    /// The body of [`SymbolMaster::append`], with the supersede link either
+    /// applied now or left to the second pass.
+    fn install(&mut self, event: ListingEvent, when: Supersede) -> Result<(), SymbolError> {
         if self.event_ids.contains(event.event_id()) {
             return Err(SymbolError::DuplicateEvent {
                 event_id: event.event_id().to_string(),
             });
         }
-        if let Some(target) = event.supersedes() {
-            if !self.event_ids.contains(target) {
-                return Err(SymbolError::BadSupersedes {
-                    event_id: event.event_id().to_string(),
-                    supersedes: target.to_string(),
-                    reason: "is not in the ledger",
-                });
-            }
-            if self.superseded.contains(target) {
-                return Err(SymbolError::BadSupersedes {
-                    event_id: event.event_id().to_string(),
-                    supersedes: target.to_string(),
-                    reason: "was already superseded",
-                });
-            }
+        if when == Supersede::Now
+            && let Some(target) = event.supersedes()
+        {
+            self.check_supersedable(event.event_id(), target)?;
         }
 
         let listing = Listing {
@@ -216,7 +240,9 @@ impl SymbolMaster {
         // Ordering matters: the superseded record goes first, so a correction
         // that moves a mapping to a different alias does not leave the wrong
         // one behind.
-        if let Some(target) = event.supersedes() {
+        if when == Supersede::Now
+            && let Some(target) = event.supersedes()
+        {
             self.remove_record_of(target);
             self.superseded.insert(target.to_string());
         }
@@ -233,6 +259,34 @@ impl SymbolMaster {
 
         self.event_ids.insert(event.event_id().to_string());
         self.events.push(event);
+        Ok(())
+    }
+
+    /// Second replay pass: the supersede link of one already-loaded event.
+    fn apply_supersede(&mut self, event_id: &str, target: &str) -> Result<(), SymbolError> {
+        self.check_supersedable(event_id, target)?;
+        self.remove_record_of(target);
+        self.superseded.insert(target.to_string());
+        Ok(())
+    }
+
+    /// Whether `target` is an event this master holds and has not already
+    /// replaced.
+    fn check_supersedable(&self, event_id: &str, target: &str) -> Result<(), SymbolError> {
+        if !self.event_ids.contains(target) {
+            return Err(SymbolError::BadSupersedes {
+                event_id: event_id.to_string(),
+                supersedes: target.to_string(),
+                reason: "is not in the ledger",
+            });
+        }
+        if self.superseded.contains(target) {
+            return Err(SymbolError::BadSupersedes {
+                event_id: event_id.to_string(),
+                supersedes: target.to_string(),
+                reason: "was already superseded",
+            });
+        }
         Ok(())
     }
 
@@ -259,11 +313,32 @@ impl SymbolMaster {
     }
 
     /// Next sequence `market` would mint. `0` before anything was issued.
-    pub fn next_sequence(&self, market: MarketId) -> u32 {
+    ///
+    /// `pub(crate)`: a bare sequence number is the input the crate-private
+    /// [`CanonicalId::mint`](crate::id::CanonicalId::mint) takes, and publishing
+    /// the pair would reassemble the allocator outside the master. Callers that
+    /// need to say where the counter stands ask
+    /// [`SymbolMaster::highest_issued`], which answers with an id that already
+    /// exists instead of the next one that does not.
+    pub(crate) fn next_sequence(&self, market: MarketId) -> u32 {
         self.next_sequence
             .get(market.code())
             .copied()
             .unwrap_or_default()
+    }
+
+    /// The highest id this master has ever seen or issued for `market`, or
+    /// `None` when the market has issued nothing.
+    ///
+    /// The public way to state where the counter stands. It hands back an id
+    /// the ledger already holds, so it reports history rather than handing out
+    /// the next number — a bootstrap can say "resumed after `KR-000000002`"
+    /// without being able to allocate `KR-000000003` itself.
+    pub fn highest_issued(&self, market: MarketId) -> Option<CanonicalId> {
+        match self.next_sequence(market) {
+            0 => None,
+            next => CanonicalId::mint(market, next - 1).ok(),
+        }
     }
 
     /// Every event, in ledger order.
@@ -444,6 +519,15 @@ impl Resolver for SymbolMaster {
     ) -> Vec<CanonicalId> {
         SymbolMaster::issuer_instruments(self, provider_id, scheme, issuer_code, at_ns)
     }
+}
+
+/// When [`SymbolMaster::install`] resolves an event's supersede link.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Supersede {
+    /// Immediately — the incremental path, where out-of-order is an error.
+    Now,
+    /// In the second replay pass, once every event is loaded.
+    Defer,
 }
 
 /// Every kind that opens or reopens a window, for report vocabulary.

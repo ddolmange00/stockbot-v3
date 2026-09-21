@@ -57,10 +57,9 @@ fn canonical_ids_accept_only_the_declared_shape() {
             "{bad:?} must be refused"
         );
     }
-    assert!(matches!(
-        CanonicalId::mint(MarketId::Kr, MAX_SEQUENCE + 1),
-        Err(SymbolError::SequenceExhausted { .. })
-    ));
+    // The sequence ceiling is enforced where the number is chosen — inside the
+    // master, because the numeric constructor is not public.
+    assert_eq!(MAX_SEQUENCE, 999_999_999);
 }
 
 /// A raw provider symbol must not deserialize as a canonical id
@@ -335,7 +334,11 @@ fn replay_is_deterministic_whatever_order_the_events_arrive_in() {
 #[test]
 fn minting_is_monotonic_per_market_and_never_reuses() {
     let mut master = SymbolMaster::new();
-    assert_eq!(master.next_sequence(MarketId::Kr), 0);
+    assert_eq!(
+        master.highest_issued(MarketId::Kr),
+        None,
+        "a market that has issued nothing has no highest id"
+    );
 
     let first = master
         .mint(MarketId::Kr, "new KR listing", "universe-1")
@@ -375,12 +378,17 @@ fn minting_is_monotonic_per_market_and_never_reuses() {
     restarted
         .append(Draft::listed("seed", &id(MarketId::Kr, 41), Venue::Krx, "005930", day(0)).build())
         .expect("seed event");
-    assert_eq!(restarted.next_sequence(MarketId::Kr), 42);
+    assert_eq!(
+        restarted
+            .highest_issued(MarketId::Kr)
+            .map(|id| id.as_str().to_string()),
+        Some("KR-000000041".to_string())
+    );
     let minted = restarted
         .mint(MarketId::Kr, "next", "universe-2")
         .expect("mint");
     assert_eq!(minted.as_str(), "KR-000000042");
-    assert_eq!(restarted.next_sequence(MarketId::Us), 0);
+    assert_eq!(restarted.highest_issued(MarketId::Us), None);
 }
 
 /// The reverse lookup a HOT subscription needs: which ticker did this
@@ -421,4 +429,172 @@ fn venue_symbol_is_the_reverse_direction_and_refuses_to_guess() {
         master.venue_symbol_at(ISSUER_PROVIDER, Venue::Nas, &us, day(10)),
         None
     );
+}
+
+// ── codex(astra) S1-d / S2-f / S2-g ─────────────────────────────────────────
+
+/// A correction that shares its target's ingestion instant and sorts **before**
+/// it must still replay. The ledger order is a total order over `(ingested_at,
+/// revision, event_id)`, and `event_id` is arbitrary with respect to meaning —
+/// so the supersede links are resolved in a second pass, after every event is
+/// loaded. A one-pass fold refused this ledger.
+#[test]
+fn a_correction_replays_even_when_it_sorts_before_its_own_target() {
+    let kr = id(MarketId::Kr, 1);
+    let same_instant = day(0);
+    // "a" supersedes "z" and both arrived at the same instant, so "a" sorts first.
+    let target = Draft::listed("z", &kr, Venue::Krx, "005931", day(0))
+        .ingested(same_instant)
+        .build();
+    // The correction moves the mapping to a different alias, so it installs a
+    // *different* record key and needs no higher revision — which is what lets
+    // its id decide the order and puts it in front of its own target.
+    let correction = Draft::listed("a", &kr, Venue::Krx, "005930", day(0))
+        .kind(EventKind::MappingCorrected)
+        .ingested(same_instant)
+        .supersedes("z")
+        .build();
+    assert!(
+        correction.ledger_key() < target.ledger_key(),
+        "the fixture only tests what it claims if the correction really sorts first"
+    );
+
+    // Two passes: load everything, then resolve the links.
+    let master = SymbolMaster::replay(vec![correction.clone(), target.clone()])
+        .expect("a well-formed ledger replays whatever the ids sort like");
+    assert!(master.is_superseded("z"));
+    let live: Vec<&str> = master.records().map(|record| record.symbol()).collect();
+    assert_eq!(
+        live,
+        vec!["005930"],
+        "the corrected mapping is the only one live"
+    );
+    // Input order still does not matter.
+    let other_way = SymbolMaster::replay(vec![target, correction]).expect("replays");
+    assert_eq!(
+        other_way
+            .records()
+            .map(|r| r.symbol().to_string())
+            .collect::<Vec<_>>(),
+        vec!["005930".to_string()]
+    );
+
+    // The incremental path keeps the strict rule: a live writer that names a
+    // target it has not seen is out of order, and that is an error.
+    let mut incremental = SymbolMaster::new();
+    let err = incremental
+        .append(
+            Draft::listed("a2", &kr, Venue::Krx, "005930", day(0))
+                .kind(EventKind::MappingCorrected)
+                .supersedes("not-yet")
+                .build(),
+        )
+        .expect_err("append is strict");
+    assert!(matches!(err, SymbolError::BadSupersedes { .. }));
+}
+
+/// The ledger key orders revisions inside one instant, so a correction never
+/// installs before the record it restates.
+#[test]
+fn equal_instants_order_by_revision_before_id() {
+    let kr = id(MarketId::Kr, 1);
+    let instant = day(0);
+    // Same record key (same alias, same valid_from); the correction is revision 1
+    // and its id sorts first.
+    let original = Draft::listed("zz", &kr, Venue::Krx, "005930", day(0))
+        .ingested(instant)
+        .build();
+    let restated = Draft::listed("aa", &kr, Venue::Krx, "005930", day(0))
+        .kind(EventKind::Delisted)
+        .revision(1)
+        .until(day(10))
+        .ingested(instant)
+        .build();
+    assert!(original.ledger_key() < restated.ledger_key());
+
+    let master = SymbolMaster::replay(vec![restated, original]).expect("replays");
+    let window: Vec<Option<i64>> = master.records().map(|r| r.valid_to_ns()).collect();
+    assert_eq!(
+        window,
+        vec![Some(day(10))],
+        "the revision-1 window is the live one"
+    );
+}
+
+/// Padding is refused, never trimmed: a trimmed value is not the value the
+/// producer sent, and the Arrow round trip would stop being a round trip.
+#[test]
+fn padded_contract_strings_are_refused_not_normalised() {
+    let kr = id(MarketId::Kr, 1);
+    for padded in [" 005930", "005930 ", "\t005930", "005930\n"] {
+        let err = Draft::listed("e", &kr, Venue::Krx, padded, day(0))
+            .try_build()
+            .expect_err("a padded alias is refused");
+        assert!(
+            matches!(&err, SymbolError::InvalidField { field, reason }
+                if *field == "alias" && reason.contains("padded")),
+            "{padded:?}: {err:?}"
+        );
+    }
+    // Whitespace-only is blank, and blank is its own refusal.
+    for blank in ["", "   ", "\t"] {
+        assert!(
+            Draft::listed("e", &kr, Venue::Krx, blank, day(0))
+                .try_build()
+                .is_err(),
+            "{blank:?} must be refused"
+        );
+    }
+    // The wire path refuses the same way rather than silently trimming.
+    assert!(matches!(
+        Alias::from_wire(RecordKind::Listing, "KRX", " 005930 "),
+        Err(SymbolError::InvalidField { field, .. }) if field == "alias"
+    ));
+    // And the same rule covers every contract string on the event.
+    let ok = Draft::listed("e", &kr, Venue::Krx, "005930", day(0));
+    assert!(ok.try_build().is_ok());
+    let padded_id = Draft::listed(" e ", &kr, Venue::Krx, "005930", day(0));
+    assert!(matches!(
+        padded_id.try_build(),
+        Err(SymbolError::InvalidField { field, .. }) if field == "event_id"
+    ));
+    let padded_supersedes = Draft::listed("e", &kr, Venue::Krx, "005930", day(0))
+        .kind(EventKind::MappingCorrected)
+        .supersedes(" other ");
+    assert!(matches!(
+        padded_supersedes.try_build(),
+        Err(SymbolError::InvalidField { field, .. }) if field == "supersedes"
+    ));
+}
+
+/// A correction has to name what it corrects. Without `supersedes` it installs
+/// its own window and leaves the wrong one beside it — two live records for one
+/// ticker, which the resolver then reports as `AMBIGUOUS`.
+#[test]
+fn a_correction_without_a_target_is_refused() {
+    let kr = id(MarketId::Kr, 1);
+    assert!(EventKind::MappingCorrected.requires_supersedes());
+    let err = Draft::listed("fix", &kr, Venue::Krx, "005930", day(0))
+        .kind(EventKind::MappingCorrected)
+        .try_build()
+        .expect_err("a correction with no target is refused");
+    assert!(
+        matches!(&err, SymbolError::InvalidField { field, reason }
+            if *field == "supersedes" && reason.contains("MAPPING_CORRECTED")),
+        "{err:?}"
+    );
+    // With a target it builds, and no other kind is forced to carry one.
+    assert!(
+        Draft::listed("fix", &kr, Venue::Krx, "005930", day(0))
+            .kind(EventKind::MappingCorrected)
+            .supersedes("old")
+            .try_build()
+            .is_ok()
+    );
+    for kind in EventKind::ALL {
+        if kind == EventKind::MappingCorrected {
+            continue;
+        }
+        assert!(!kind.requires_supersedes(), "{}", kind.code());
+    }
 }

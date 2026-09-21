@@ -79,6 +79,13 @@ stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir
 파일 모두 "지금 상장된 것"의 스냅샷이고 상장일을 담지 않으므로 모든 창은 문서 자신의
 `fetched_at_utc` 에서 열린다. 실제 상장일 채우기는 같은 원장의 나중 revision 이다.
 
+**발급 전에 그 시장의 커밋된 기간을 전부 읽는다.** 두 가지가 따라온다: ① 카운터가 원장이 이제껏
+내준 최고 id 다음에서 시작하므로 내년 실행이 `KR-000000000` 을 두 번째 종목에 주지 못한다(보고서
+`resumed_after` 가 어디서 이어받았는지 말한다) ② 스냅샷 시각에 원장이 이미 매핑하고 있는 티커는
+그 id 를 사유에 적고 **skip** 한다 — 이미 영구 id 가 있는 종목에 두 번째 id 를 주는 것이 이 원장이
+막으려는 실패 자체다. 같은 기간을 다시 돌리면 새 이벤트가 0 이라 lake 의 멱등 경로(`CURRENT - 1`)로
+들어가 **같은 generation** 이 돌아온다.
+
 번호는 **정렬된 provider 심볼 순**이라 같은 파일은 언제 누가 돌려도 같은 종목에 같은 id 를 준다.
 KR 은 `ST`(보통주)만 발급하고 나머지 유형·미지 거래소는 `skipped[]` 에 사유와 함께 남는다(조용한
 누락 0). 기본 = dry-run. `--apply` 는 `--lake-root` 와 **승인 파일**이 둘 다 필요하다 — 발급은
@@ -216,6 +223,7 @@ v3 = `id_scheme`·`symbol_master`·`files[].instrument_id`·`unresolved_files` �
 ```
 schema_version  "symbols_bootstrap_report.v1"
 source · source_id · source_revision · market · provider_id · period · dry_run · valid_from_ns
+resumed_after  이 실행 전에 원장이 이미 갖고 있던 최고 id(없으면 null)
 assignments[] instrument_id · venue · symbol · name · event_id      (정렬된 심볼 순)
 skipped[]     symbol · reason
 minted · skipped_count · generation · lake_root

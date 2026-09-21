@@ -83,7 +83,11 @@
   GPT-PROPOSAL-0003 §1). 해외 피드는 venue 태그가 `OVERSEAS`(채널이지 거래소가 아님)라 venue 없이
   묻고, 두 거래소가 한 티커를 다른 종목에 쓰면 그게 `AMBIGUOUS` 다. 어느 표기인지는
   `CommitUnit::source_revisions` 의 `id-scheme:raw|canonical` 항목이 말하고, dedup 스냅샷도 같은
-  `IdScheme` 을 들고 있어 다른 표기로 복원되지 않는다.
+  `IdScheme` 을 들고 있어 다른 표기로 복원되지 않는다. `LakeWriter` 는 세대가 스냅샷이라 커밋된
+  행과 이번 세션 행을 **합치므로**, read-back 한 세대의 표기가 지금 표기와 다르면 합치기 전에
+  `IdSchemeMismatch` 로 거부한다 — 한 세대가 두 표기를 담으면 아무도 구분할 수 없다. 표기는
+  `Pipeline` 수명 동안 고정이다(`PipelineConfig` 는 `Pipeline::new` 가 값으로 가져가고 되돌려
+  주지 않는다).
 - **canonical id 는 tr_key 가 아니다.** KIS 는 티커로 구독한다. `HotConfig.resolver` 가 있으면 HOT 는
   역방향(`venue_symbol`)으로 "그 시각 그 종목이 찍힌 티커"를 찾아 구독하고, 마스터가 이름을 대지
   못하면 `unsupported` 로 격리한다 — 틀린 tr_key 는 다른 종목을 구독하면서 지켜야 할 포지션을
@@ -167,7 +171,7 @@ cargo clippy -p stock-stream -p stock-feed --all-targets -- -D warnings
 cargo fmt -p stock-stream -p stock-feed --check
 ```
 
-골든: `tests/golden_session.rs`(20) · `tests/golden_pipeline.rs`(22) · `tests/golden_hot.rs`(20) ·
-`tests/golden_env.rs`(20) = 82. 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
+골든: `tests/golden_session.rs`(20) · `tests/golden_pipeline.rs`(24) · `tests/golden_hot.rs`(20) ·
+`tests/golden_env.rs`(20) = 84. 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
 (`tests/common::capture_logs`). 프레임 fixture 는 `stock-provider/tests/fixtures/feed/` 를 **읽기만** 한다
 (복사본 금지). 해외 프레임은 fixture 팩에 없어 골든이 25컬럼 라인을 직접 조립한다.

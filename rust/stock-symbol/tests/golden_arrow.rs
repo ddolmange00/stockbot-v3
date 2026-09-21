@@ -10,6 +10,7 @@ use arrow::datatypes::{DataType, Schema};
 use common::{Draft, TempRoot, day, id};
 use stock_domain::arrow_schema::symbol_master_schema;
 use stock_domain::market::MarketId;
+use stock_symbol::SymbolError;
 use stock_symbol::arrow_io::{self, CommitLedger};
 use stock_symbol::event::{EventKind, ListingEvent};
 use stock_symbol::master::SymbolMaster;
@@ -248,5 +249,125 @@ fn a_committed_generation_rebuilds_the_same_master() {
     let master = arrow_io::load_master(root.path(), MarketId::Kr, &["2026".to_string()])
         .expect("loads the ledger");
     assert_eq!(master.events().len(), grown.len());
-    assert_eq!(master.next_sequence(MarketId::Kr), 4);
+    assert_eq!(
+        master
+            .highest_issued(MarketId::Kr)
+            .map(|id| id.as_str().to_string()),
+        Some("KR-000000003".to_string()),
+        "the reloaded ledger knows which ids are already permanent"
+    );
+}
+
+// ── codex(astra) S1-e: the ledger commit enforces append-only ───────────────
+
+/// A generation is the whole ledger, so a commit can quietly rewrite or drop a
+/// committed event and the lake would not notice: the new generation is well
+/// formed, `event_id` is still unique and the CAS still holds. The commit reads
+/// the committed generation back and refuses unless it is a byte-identical
+/// prefix.
+#[test]
+fn a_commit_that_rewrites_or_drops_a_committed_event_is_refused() {
+    let root = TempRoot::new("append-only");
+    let events = fixture_events();
+    let revisions = vec![stock_symbol::id_scheme_marker("canonical")];
+    let commit = |events: &[ListingEvent], expected_prev: u64| {
+        arrow_io::commit(&CommitLedger {
+            root: root.path(),
+            market: MarketId::Kr,
+            period: "2026",
+            events,
+            writer_id: "golden-append-only",
+            source_revisions: &revisions,
+            expected_prev,
+        })
+    };
+
+    assert_eq!(
+        arrow_io::current_generation(root.path(), MarketId::Kr, "2026").expect("readable"),
+        None,
+        "nothing is committed yet, so nothing constrains the first commit"
+    );
+    commit(&events, 0).expect("first generation commits");
+    assert_eq!(
+        arrow_io::current_generation(root.path(), MarketId::Kr, "2026").expect("readable"),
+        Some(1)
+    );
+
+    // Growing the ledger is exactly what append means.
+    let mut grown = events.clone();
+    grown.push(
+        Draft::listed(
+            "krx-035720",
+            &id(MarketId::Kr, 3),
+            Venue::Krx,
+            "035720",
+            day(60),
+        )
+        .ingested(day(60))
+        .build(),
+    );
+    commit(&grown, 1).expect("appending commits");
+
+    // Dropping one is not.
+    let mut shortened = grown.clone();
+    shortened.retain(|event| event.event_id() != "krx-005930");
+    let err = commit(&shortened, 2).expect_err("a dropped event is refused");
+    assert!(
+        matches!(&err, SymbolError::LedgerNotAppendOnly { .. }),
+        "{err:?}"
+    );
+    assert_eq!(err.code(), "LEDGER_NOT_APPEND_ONLY");
+
+    // Rewriting one is not.
+    let mut rewritten = grown.clone();
+    rewritten[0] = Draft::listed(
+        "krx-005930",
+        &id(MarketId::Kr, 1),
+        Venue::Krx,
+        "005931",
+        day(0),
+    )
+    .build();
+    let err = commit(&rewritten, 2).expect_err("a rewritten event is refused");
+    match &err {
+        SymbolError::LedgerNotAppendOnly { reason } => {
+            assert!(reason.contains("krx-005930"), "{reason}");
+            assert!(reason.contains("rewritten"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // And neither is inserting an event *before* the committed ones: a real
+    // late arrival has a later `ingested_at_ns` and sorts after them.
+    let mut back_dated = grown.clone();
+    back_dated.push(
+        Draft::listed(
+            "krx-000001",
+            &id(MarketId::Kr, 4),
+            Venue::Krx,
+            "000001",
+            day(-10),
+        )
+        .ingested(day(-10))
+        .build(),
+    );
+    let err = commit(&back_dated, 2).expect_err("a back-dated insert is refused");
+    assert!(
+        matches!(&err, SymbolError::LedgerNotAppendOnly { .. }),
+        "{err:?}"
+    );
+
+    // Every refusal left the committed generation exactly where it was.
+    assert_eq!(
+        arrow_io::current_generation(root.path(), MarketId::Kr, "2026").expect("readable"),
+        Some(2)
+    );
+    let read = arrow_io::read(root.path(), MarketId::Kr, "2026").expect("reads back");
+    assert_eq!(read.generation, 2);
+    assert_eq!(read.events.len(), grown.len());
+    assert!(
+        read.events
+            .iter()
+            .any(|event| event.event_id() == "krx-005930")
+    );
 }

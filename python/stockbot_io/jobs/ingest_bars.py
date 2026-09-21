@@ -59,6 +59,23 @@ ID_SCHEME_RAW = "raw"
 ID_SCHEME_CANONICAL = "canonical"
 #: generation 계보에 남기는 표기 항목의 접두(`stock_symbol::ID_SCHEME_MARKER_PREFIX`).
 ID_SCHEME_MARKER_PREFIX = "id-scheme:"
+
+
+def id_scheme_of(source_revisions: list[str]) -> str | None:
+    """계보가 선언한 id 표기. 항목이 없으면 `None`, 둘 이상이면 그 목록을 그대로 돌려준다.
+
+    표기 항목이 없는 세대는 canonical 경로가 생기기 전에 쓰인 것이므로 **raw** 다 —
+    호출자가 그렇게 해석한다. 둘 이상이면 이미 섞인 세대이고, 그건 이 검사가 막으려는
+    상태 자체라 조용히 하나를 고르지 않고 드러낸다.
+    """
+    found = sorted(
+        {rev[len(ID_SCHEME_MARKER_PREFIX) :] for rev in source_revisions if rev.startswith(ID_SCHEME_MARKER_PREFIX)}
+    )
+    if not found:
+        return None
+    if len(found) == 1:
+        return found[0]
+    return " + ".join(found)
 #: `stock_domain::lake::bars_partition` 이 돌려주는 domain 경로의 접두. lake API 는 dataset
 #: 아래의 상대 파티션을 받으므로 여기서 떼어낸다(접두가 바뀌면 조용히 통과하지 않고 오류다).
 _DOMAIN_PREFIX = f"lake/canonical/{DATASET}/"
@@ -208,6 +225,7 @@ def snapshot_for_commit(
     rows: list[dict[str, Any]],
     revisions: list[str],
     current: int | None,
+    id_scheme: str = ID_SCHEME_RAW,
 ) -> LakeSnapshot:
     """커밋할 스냅샷을 만든다 — 기간 파티션이라 기존 세대를 읽어 합쳐야 한다.
 
@@ -224,6 +242,12 @@ def snapshot_for_commit(
 
     격리된 파일이 있으면 read-back 이 짧다는 뜻이고, 짧은 스냅샷에 합치면 그 행들이 다음 세대에서
     사라진다. 그래서 병합하지 않고 오류다.
+
+    `id_scheme` 이 커밋된 세대의 표기와 다르면 **합치지 않고 오류**다. 누적 커밋은 기존 행과
+    이번 행을 한 세대에 담으므로, 표기가 다르면 그 세대가 provider 심볼과 불투명 영구 id 를
+    동시에 갖게 된다. 둘은 생긴 게 같고 뜻이 다르므로 나중 reader 가 구분할 방법이 없다 —
+    컷오버는 명시적인 세대 마이그레이션 한 번이지 옵션 바뀐 재실행이 아니다
+    (GPT-PROPOSAL-0003 §1).
     """
     if current is None:
         merged = merge_with_committed([], rows)
@@ -242,6 +266,15 @@ def snapshot_for_commit(
         raise RuntimeError(
             f"generation {outcome['generation']} 에 격리된 파일이 있다 — 짧아진 스냅샷 위에 "
             f"누적하면 그 행들이 사라진다: {outcome['quarantined']}"
+        )
+    committed_scheme = id_scheme_of(outcome["source_revisions"])
+    # 표기 항목이 없는 세대 = canonical 경로 이전에 쓰인 것 = raw. 기본값을 채우는 게
+    # 아니라 바이트에 대한 사실이다.
+    committed_scheme = ID_SCHEME_RAW if committed_scheme is None else committed_scheme
+    if committed_scheme != id_scheme:
+        raise RuntimeError(
+            f"generation {outcome['generation']} 은 {committed_scheme} instrument_id 를 담고 "
+            f"이번 실행은 {id_scheme} 로 쓴다 — 한 세대가 두 표기를 섞을 수 없다"
         )
     merged = merge_with_committed(outcome["rows"], rows)
     return LakeSnapshot(
@@ -405,7 +438,14 @@ def main(
         try:
             current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
             snapshot = snapshot_for_commit(
-                lake_root, market, timeframe, args.date, rows, revisions, current
+                lake_root,
+                market,
+                timeframe,
+                args.date,
+                rows,
+                revisions,
+                current,
+                id_scheme=id_scheme,
             )
         except BarConflictError as exc:
             # 이미 커밋된 봉을 다른 값으로 덮으려는 시도. 누적 커밋은 새 바이트라 lake 의

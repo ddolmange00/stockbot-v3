@@ -22,6 +22,19 @@
 //! ([`SymbolMaster::append`](crate::master::SymbolMaster::append)), and a
 //! correction is a *new* event that supersedes the old one rather than a second
 //! row under the same id.
+//!
+//! # Append-only is checked, not assumed
+//!
+//! A generation is a snapshot, so every commit hands over the **whole** ledger
+//! of the partition. That makes it trivially possible to publish a generation
+//! in which a committed event has different bytes, or is gone. The lake cannot
+//! catch it: the new generation is well formed, its key column is still unique
+//! and the CAS still holds. So [`commit`] reads the committed generation back
+//! first and refuses unless its events are a byte-identical **prefix** of the
+//! batch being written ([`SymbolError::LedgerNotAppendOnly`]). A late-arriving
+//! event has a later `ingested_at_ns` and therefore sorts after everything
+//! committed; one that does not is a rewrite of history, which is exactly what
+//! the check is for.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -274,11 +287,14 @@ pub fn from_batch(batch: &RecordBatch) -> Result<Vec<ListingEvent>, SymbolError>
 /// partition.
 ///
 /// A lake generation is a **snapshot**, not a delta: the caller passes the whole
-/// ledger of that partition, exactly as the bars writers do.
+/// ledger of that partition, exactly as the bars writers do. The committed
+/// generation is read back first and has to be a byte-identical prefix of it
+/// (see the module docs).
 pub fn commit(request: &CommitLedger<'_>) -> Result<GenerationManifest, SymbolError> {
     let partition = partition(request.market, request.period)?;
     let mut ordered: Vec<ListingEvent> = request.events.to_vec();
     ordered.sort_by(|left, right| left.ledger_key().cmp(&right.ledger_key()));
+    check_append_only(request, &ordered)?;
     let batch = to_batch(&ordered)?;
     let batches = [batch];
     Ok(commit_partition(&CommitRequest {
@@ -293,6 +309,70 @@ pub fn commit(request: &CommitLedger<'_>) -> Result<GenerationManifest, SymbolEr
         source_revisions: request.source_revisions,
         heartbeat_rows: None,
     })?)
+}
+
+/// Refuses a commit that would change or drop a committed event.
+///
+/// Compares by the **wire row**, not by the in-memory struct: the wire row is
+/// what the generation actually holds, so a difference here is a difference a
+/// reader would see.
+fn check_append_only(
+    request: &CommitLedger<'_>,
+    ordered: &[ListingEvent],
+) -> Result<(), SymbolError> {
+    let Some(generation) = current_generation(request.root, request.market, request.period)? else {
+        return Ok(());
+    };
+    let committed = read(request.root, request.market, request.period)?;
+    if !committed.quarantined.is_empty() {
+        return Err(SymbolError::LedgerNotAppendOnly {
+            reason: format!(
+                "generation {generation} has {} unreadable file(s), so the committed events \
+                 cannot be compared; recover the partition before writing over it",
+                committed.quarantined.len()
+            ),
+        });
+    }
+    if committed.events.len() > ordered.len() {
+        return Err(SymbolError::LedgerNotAppendOnly {
+            reason: format!(
+                "generation {generation} holds {} event(s) and the commit carries {}; a \
+                 generation is the whole ledger, so events may not be dropped",
+                committed.events.len(),
+                ordered.len()
+            ),
+        });
+    }
+    for (index, committed_event) in committed.events.iter().enumerate() {
+        let candidate = &ordered[index];
+        if candidate == committed_event {
+            continue;
+        }
+        let detail = if candidate.event_id() == committed_event.event_id() {
+            format!("event {} was rewritten", committed_event.event_id())
+        } else {
+            format!(
+                "event {} of generation {generation} is at position {index}, where the commit \
+                 puts {} — a new event must sort after every committed one",
+                committed_event.event_id(),
+                candidate.event_id()
+            )
+        };
+        return Err(SymbolError::LedgerNotAppendOnly { reason: detail });
+    }
+    Ok(())
+}
+
+/// Generation currently committed for one `(market, period)` partition, or
+/// `None` when the partition holds nothing yet.
+pub fn current_generation(
+    root: &Path,
+    market: MarketId,
+    period: &str,
+) -> Result<Option<u64>, SymbolError> {
+    let partition = partition(market, period)?;
+    let dir = layout::partition_dir(root, DATASET, &partition)?;
+    Ok(layout::read_current(&dir)?)
 }
 
 /// Everything one ledger commit needs.

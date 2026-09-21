@@ -87,6 +87,17 @@ impl EventKind {
         }
     }
 
+    /// Whether this kind is a correction, and therefore must name the event it
+    /// replaces.
+    ///
+    /// A `MAPPING_CORRECTED` with no `supersedes` says "something was wrong"
+    /// and leaves the wrong record in the index — the correction installs its
+    /// own window and nothing removes the one it was meant to replace, so both
+    /// resolve and the lookup turns `AMBIGUOUS` at best.
+    pub const fn requires_supersedes(self) -> bool {
+        matches!(self, EventKind::MappingCorrected)
+    }
+
     /// Whether this kind must close its window (`valid_to_ns` present).
     ///
     /// "The security stopped trading" with an open-ended window says the
@@ -168,18 +179,18 @@ impl Alias {
     }
 
     /// Rebuilds an alias from its wire pair.
+    ///
+    /// Padding is **refused, not trimmed**: the alias is the resolver key and a
+    /// constructor that silently rewrote `" 005930 "` to `"005930"` would make
+    /// the value that comes back out of Arrow different from the value that
+    /// went in, so a round trip would stop being a round trip and two spellings
+    /// of one ticker would resolve to one record.
     pub fn from_wire(
         record_kind: RecordKind,
         namespace: &str,
         value: &str,
     ) -> Result<Alias, SymbolError> {
-        let value = value.trim();
-        if value.is_empty() {
-            return Err(SymbolError::field(
-                "alias",
-                "is blank; a nameless mapping cannot resolve anything",
-            ));
-        }
+        exact("alias", value)?;
         match record_kind {
             RecordKind::Listing => Ok(Alias::Venue {
                 venue: Venue::from_code(namespace).map_err(|_| {
@@ -329,16 +340,11 @@ pub struct NewListingEvent {
 impl ListingEvent {
     /// Validates and builds one ledger entry.
     pub fn new(draft: NewListingEvent) -> Result<ListingEvent, SymbolError> {
-        let event_id = non_blank("event_id", draft.event_id)?;
-        let provider_id = non_blank("provider_id", draft.provider_id)?;
-        let source_id = non_blank("source_id", draft.source_id)?;
-        let source_revision = non_blank("source_revision", draft.source_revision)?;
-        if draft.alias.value().trim().is_empty() {
-            return Err(SymbolError::field(
-                "alias",
-                "is blank; a nameless mapping cannot resolve anything",
-            ));
-        }
+        let event_id = exact("event_id", &draft.event_id)?;
+        let provider_id = exact("provider_id", &draft.provider_id)?;
+        let source_id = exact("source_id", &draft.source_id)?;
+        let source_revision = exact("source_revision", &draft.source_revision)?;
+        exact("alias", draft.alias.value())?;
 
         if let Some(declared) = draft.kind.record_kind()
             && declared != draft.alias.record_kind()
@@ -397,8 +403,18 @@ impl ListingEvent {
                 "an event cannot supersede itself",
             ));
         }
+        if draft.kind.requires_supersedes() && draft.supersedes.is_none() {
+            return Err(SymbolError::field(
+                "supersedes",
+                format!(
+                    "{} is a correction and has to name the event it replaces; without it the \
+                     wrong record stays in the index beside the right one",
+                    draft.kind.code()
+                ),
+            ));
+        }
         let supersedes = match draft.supersedes {
-            Some(value) => Some(non_blank("supersedes", value)?),
+            Some(value) => Some(exact("supersedes", &value)?),
             None => None,
         };
 
@@ -525,19 +541,50 @@ impl ListingEvent {
         }
     }
 
-    /// Ledger order: the instant we received the event, then its id.
+    /// Ledger order: the instant we received the event, then its revision, then
+    /// its id.
     ///
     /// **Ingestion**, not occurrence: a correction can claim an earlier
     /// `occurred_at_ns` than the event it fixes, and replaying it first would
     /// apply the correction before the thing it corrects.
-    pub fn ledger_key(&self) -> (i64, &str) {
-        (self.pit.ingested_at_ns(), &self.event_id)
+    ///
+    /// `revision` sits between the two because two events can share an instant.
+    /// When they also share a record key, the higher revision is the one that
+    /// replaces the other, and installing it first would make the original look
+    /// like a stale restatement of its own correction
+    /// ([`SymbolError::StaleRevision`](crate::error::SymbolError::StaleRevision)).
+    /// `event_id` breaks the remaining ties so the order is total and the same
+    /// in every process.
+    pub fn ledger_key(&self) -> (i64, u32, &str) {
+        (self.pit.ingested_at_ns(), self.revision, &self.event_id)
     }
 }
 
-fn non_blank(field: &'static str, value: String) -> Result<String, SymbolError> {
-    if value.trim().is_empty() {
+/// A contract string that is neither blank nor padded.
+///
+/// Both halves matter. Blank is refused because a nameless mapping resolves
+/// nothing; padded is refused rather than trimmed because trimming is a silent
+/// rewrite — the stored value would differ from the value the producer sent,
+/// and `" AAPL"` and `"AAPL"` would collapse into one record without anyone
+/// being told which spelling the ledger now holds.
+fn exact(field: &'static str, value: &str) -> Result<String, SymbolError> {
+    if value.is_empty() {
         return Err(SymbolError::field(field, "is blank"));
     }
-    Ok(value)
+    if value.trim().is_empty() {
+        return Err(SymbolError::field(
+            field,
+            "is whitespace; a nameless mapping cannot resolve anything",
+        ));
+    }
+    if value.trim() != value {
+        return Err(SymbolError::field(
+            field,
+            format!(
+                "{value:?} is padded; padding is refused rather than trimmed, because a trimmed \
+                 value is not the value the producer sent"
+            ),
+        ));
+    }
+    Ok(value.to_string())
 }

@@ -81,6 +81,21 @@ pub enum SymbolError {
         committed: u32,
     },
 
+    /// A commit would change or drop an event the committed generation already
+    /// holds.
+    ///
+    /// The ledger is append-only, and a lake generation is a *snapshot*: the
+    /// next generation carries the whole ledger, so "append" means the
+    /// committed events are still there, byte for byte, in the same ledger
+    /// order, as a prefix of what is being written. A rewritten or reordered
+    /// event would publish quietly — the new generation is well formed and
+    /// nothing else would notice.
+    #[error("symbol_master ledger is append-only: {reason}")]
+    LedgerNotAppendOnly {
+        /// Which event, and how it differs.
+        reason: String,
+    },
+
     /// A committed `symbol_master.v1` batch does not hold the columns the
     /// contract names, or holds a null in a non-nullable column.
     #[error("symbol_master.v1 batch: {reason}")]
@@ -112,6 +127,7 @@ impl SymbolError {
             SymbolError::DuplicateEvent { .. } => "DUPLICATE_EVENT",
             SymbolError::BadSupersedes { .. } => "BAD_SUPERSEDES",
             SymbolError::StaleRevision { .. } => "STALE_REVISION",
+            SymbolError::LedgerNotAppendOnly { .. } => "LEDGER_NOT_APPEND_ONLY",
             SymbolError::Batch { .. } => "BATCH",
             SymbolError::Domain(_) => "DOMAIN",
             SymbolError::Lake(_) => "LAKE",

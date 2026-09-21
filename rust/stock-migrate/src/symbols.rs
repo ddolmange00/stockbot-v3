@@ -19,6 +19,21 @@
 //! however many times. Nothing here reads a clock: every instant comes from the
 //! document.
 //!
+//! # A second bootstrap does not re-issue
+//!
+//! `--lake-root` is read **before** anything is minted, across *every*
+//! committed period of that market, not just the one this snapshot lands in.
+//! Two things follow, and both are the point:
+//!
+//! * the counter starts past the highest id the ledger has ever handed out, so
+//!   next year's bootstrap cannot give `KR-000000000` to a second security;
+//! * a ticker the ledger already maps at the snapshot instant is **skipped**
+//!   with that mapping named, instead of getting a second permanent id for a
+//!   security that already has one.
+//!
+//! Without the load a 2027 run over a 2026 ledger restarts at sequence 0 and
+//! silently duplicates every id in the file.
+//!
 //! # Dry run is the default
 //!
 //! Without `--apply` the tool parses, mints into an in-memory master, and
@@ -35,6 +50,7 @@ use stock_domain::market::MarketId;
 use stock_symbol::arrow_io::{self, CommitLedger};
 use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
 use stock_symbol::master::SymbolMaster;
+use stock_symbol::resolver::{Resolution, ResolveQuery, Resolver};
 use stock_symbol::venue::Venue;
 
 use crate::error::MigrateError;
@@ -173,6 +189,13 @@ pub struct BootstrapReport {
     pub dry_run: bool,
     /// Instant every window opens at, from the document's `fetched_at_utc`.
     pub valid_from_ns: i64,
+    /// Highest id the ledger already held when this run started, so new ids
+    /// resume after it. `None` on a market that has never been bootstrapped.
+    ///
+    /// An id rather than a bare counter: `stock-symbol` keeps the numeric
+    /// allocator to itself, and an already-issued id is the honest way to say
+    /// where the ledger stands without handing anyone the next number.
+    pub resumed_after: Option<String>,
     /// Ids that would be (or were) minted, in sorted symbol order.
     pub assignments: Vec<Assignment>,
     /// Universe rows that produced no event, with the reason.
@@ -227,8 +250,8 @@ impl BootstrapOptions {
 /// Parses the universe, mints one id per security, and reports.
 ///
 /// `approval` is required by `--apply` and ignored on a dry run. Returns the
-/// report and, when applied, the master that was committed — the caller keeps
-/// it so a follow-up step does not re-read the lake.
+/// report and the master the run worked against — the committed ledger of every
+/// period plus this run's new events, so a caller does not re-read the lake.
 pub fn run(
     options: &BootstrapOptions,
     approval: Option<&ApprovalToken>,
@@ -239,10 +262,22 @@ pub fn run(
         MarketId::Us => parse_us(&options.from, &text)?,
     };
 
-    let mut master = SymbolMaster::new();
+    // The whole ledger first, every period of it. Minting against a partial
+    // ledger re-issues ids that are already permanent.
+    let committed = load_committed(options)?;
+    let mut master = SymbolMaster::replay(
+        committed
+            .values()
+            .flat_map(|events| events.iter().cloned())
+            .collect(),
+    )
+    .map_err(|err| MigrateError::invalid("symbol-master", err.to_string()))?;
+    let resumed_after = master.highest_issued(options.market);
+
     let mut assignments = Vec::with_capacity(universe.entries.len());
     let mut skipped = universe.skipped.clone();
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut minted_events: Vec<ListingEvent> = Vec::new();
 
     // Sorted order is the whole determinism guarantee: the same file always
     // hands the same id to the same security.
@@ -256,6 +291,49 @@ pub fn run(
             });
             continue;
         }
+        // Already mapped is already mapped. Minting a second permanent id for a
+        // security that has one is the failure this whole ledger exists to
+        // prevent, so it is a reported skip rather than a new number.
+        let query = ResolveQuery::at_venue(
+            &options.provider_id,
+            entry.venue,
+            &entry.symbol,
+            universe.fetched_at_ns,
+        );
+        match master.resolve(&query) {
+            Resolution::Resolved { instrument, .. } => {
+                skipped.push(SkippedEntry {
+                    symbol: entry.symbol.clone(),
+                    reason: format!(
+                        "the ledger already maps {}/{} to {instrument} at {}; a second id would \
+                         give one security two permanent identities",
+                        entry.venue.code(),
+                        entry.symbol,
+                        universe.fetched_at_ns
+                    ),
+                });
+                continue;
+            }
+            Resolution::Ambiguous(ids) => {
+                skipped.push(SkippedEntry {
+                    symbol: entry.symbol.clone(),
+                    reason: format!(
+                        "the ledger already maps {}/{} to {} instruments ({}); resolve the \
+                         contradiction before minting",
+                        entry.venue.code(),
+                        entry.symbol,
+                        ids.len(),
+                        ids.iter()
+                            .map(stock_symbol::CanonicalId::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                });
+                continue;
+            }
+            Resolution::Unknown => {}
+        }
+
         let instrument = master
             .mint(options.market, MINT_REASON, &universe.source_revision)
             .map_err(|err| MigrateError::invalid("mint", err.to_string()))?;
@@ -273,6 +351,7 @@ pub fn run(
             name: entry.name.clone(),
             event_id,
         });
+        minted_events.push(event.clone());
         master
             .append(event)
             .map_err(|err| MigrateError::invalid("event", err.to_string()))?;
@@ -289,6 +368,7 @@ pub fn run(
         period: universe.period.clone(),
         dry_run: !options.apply,
         valid_from_ns: universe.fetched_at_ns,
+        resumed_after: resumed_after.map(|id| id.as_str().to_string()),
         minted: assignments.len() as u64,
         skipped_count: skipped.len() as u64,
         assignments,
@@ -311,14 +391,41 @@ pub fn run(
         format!("{SOURCE_ID}@{}", universe.source_revision),
         stock_symbol::id_scheme_marker("canonical"),
     ];
+    // A generation is the whole ledger **of its own partition**, so the commit
+    // carries that period's committed events plus this run's new ones — not the
+    // other periods, which have their own partitions and their own generations.
+    let mut for_period: Vec<ListingEvent> =
+        committed.get(&universe.period).cloned().unwrap_or_default();
+    for_period.extend(minted_events.iter().cloned());
+    // Three CAS positions, the same three the bars converter uses:
+    //   nothing committed          -> 0, the first generation;
+    //   nothing new to add         -> CURRENT - 1, the lake's retry path, which
+    //                                 verifies the committed bytes and returns
+    //                                 the *existing* generation instead of
+    //                                 publishing an identical one;
+    //   new events                 -> CURRENT, publish the next generation.
+    let expected_prev =
+        match arrow_io::current_generation(lake_root, options.market, &universe.period)
+            .map_err(|err| MigrateError::invalid("symbol-master", err.to_string()))?
+        {
+            None => 0,
+            Some(0) => {
+                return Err(MigrateError::invalid(
+                    "symbol-master",
+                    "CURRENT holds generation 0, which no commit writes",
+                ));
+            }
+            Some(current) if minted_events.is_empty() => current - 1,
+            Some(current) => current,
+        };
     let manifest = arrow_io::commit(&CommitLedger {
         root: lake_root,
         market: options.market,
         period: &universe.period,
-        events: master.events(),
+        events: &for_period,
         writer_id: crate::TOOL_ID,
         source_revisions: &revisions,
-        expected_prev: 0,
+        expected_prev,
     })
     .map_err(|err| MigrateError::invalid("commit", err.to_string()))?;
     tracing::warn!(
@@ -332,6 +439,38 @@ pub fn run(
     report.generation = Some(manifest.generation());
     report.lake_root = Some(lake_root.display().to_string());
     Ok((report, master))
+}
+
+/// Every committed period of this market, keyed by period.
+///
+/// Empty when no `--lake-root` was given (a dry run that is not pointed at a
+/// ledger has nothing to carry forward) or when the market has never been
+/// bootstrapped.
+fn load_committed(
+    options: &BootstrapOptions,
+) -> Result<BTreeMap<String, Vec<ListingEvent>>, MigrateError> {
+    let Some(root) = &options.lake_root else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = BTreeMap::new();
+    for period in committed_periods(root, options.market)? {
+        let read = arrow_io::read(root, options.market, &period)
+            .map_err(|err| MigrateError::invalid("symbol-master", err.to_string()))?;
+        if !read.quarantined.is_empty() {
+            return Err(MigrateError::invalid(
+                "symbol-master",
+                format!(
+                    "market={} period={period} generation {} has {} unreadable file(s); minting \
+                     against a short ledger re-issues ids that are already permanent",
+                    options.market.code(),
+                    read.generation,
+                    read.quarantined.len()
+                ),
+            ));
+        }
+        out.insert(period, read.events);
+    }
+    Ok(out)
 }
 
 /// Ledger partitions already committed for `market`, sorted.

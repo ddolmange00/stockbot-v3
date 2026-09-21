@@ -105,6 +105,31 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// The partition already holds rows under a different instrument-id
+    /// spelling.
+    ///
+    /// A lake generation is a snapshot, so the writer merges the committed rows
+    /// with the session's own. If the committed generation is `raw` and this
+    /// pipeline resolves `canonical`, that merge would publish one generation
+    /// holding both spellings — and nothing downstream could tell which row is
+    /// which, because the two look the same and mean different securities. The
+    /// cutover is one explicit data-generation migration, not something a
+    /// restart with a different config does by accident (GPT-PROPOSAL-0003 §1).
+    #[error(
+        "partition {partition} generation {generation} holds {committed} instrument ids and \
+         this pipeline writes {current}; a generation may not mix the two"
+    )]
+    IdSchemeMismatch {
+        /// Partition below the dataset.
+        partition: String,
+        /// Generation that was read back.
+        generation: u64,
+        /// Scheme the committed generation declares.
+        committed: String,
+        /// Scheme this pipeline writes.
+        current: String,
+    },
+
     /// Arrow rejected the record batch.
     #[error("arrow: {reason}")]
     Arrow {
@@ -161,6 +186,7 @@ impl StreamError {
             StreamError::UnsupportedTarget { .. } => "UNSUPPORTED_TARGET",
             StreamError::EventChannelClosed => "EVENT_CHANNEL_CLOSED",
             StreamError::BarRow { .. } => "BAR_ROW",
+            StreamError::IdSchemeMismatch { .. } => "ID_SCHEME_MISMATCH",
             StreamError::Arrow { .. } => "ARROW",
             StreamError::Provider(_) => "PROVIDER",
             StreamError::Feed(_) => "FEED",

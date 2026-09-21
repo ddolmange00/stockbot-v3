@@ -33,11 +33,19 @@ pub const CANONICAL_SHAPE: &str = "^(KR|US)-[0-9]{9}$";
 
 /// A permanent, opaque instrument id.
 ///
-/// New numbers come from
-/// [`SymbolMaster::mint`](crate::master::SymbolMaster::mint) only; the two
-/// constructors here build the value object, and both validate. The fields are
-/// private and serde routes through `TryFrom<String>`, so a raw ticker cannot
-/// enter as a canonical id from a JSON payload or a struct literal.
+/// **There is exactly one public way to obtain a new id**:
+/// [`SymbolMaster::mint`](crate::master::SymbolMaster::mint). The numeric
+/// constructor below is `pub(crate)` precisely so that it is not a second one —
+/// a caller who can turn a bare `u32` into a `CanonicalId` can hand the same
+/// permanent id to two securities without the ledger ever hearing about it,
+/// which is the failure GPT-PROPOSAL-0003 §1 names ("Otherwise two processes
+/// can assign different permanent ids to the same security"). Outside this
+/// crate the only entry point is [`CanonicalId::parse`], which *restores* an id
+/// that was already issued and cannot invent one.
+///
+/// The fields are private and serde routes through `TryFrom<String>`, so a raw
+/// ticker cannot enter as a canonical id from a JSON payload or a struct
+/// literal either.
 ///
 /// The domain [`InstrumentId`] is built **once**, at construction, so handing
 /// the id to a downstream store is an infallible clone rather than a conversion
@@ -53,11 +61,14 @@ pub struct CanonicalId {
 impl CanonicalId {
     /// Builds the id for `market` and `sequence`.
     ///
-    /// Public so a replay can rebuild an id it already saw; the *choice* of a
-    /// new number belongs to the master's per-market counter, because two
-    /// processes choosing their own numbers is how one security ends up with
-    /// two permanent ids.
-    pub fn mint(market: MarketId, sequence: u32) -> Result<CanonicalId, SymbolError> {
+    /// `pub(crate)`: the *choice* of a number belongs to the master's per-market
+    /// counter. Two callers choosing their own numbers is how one security ends
+    /// up with two permanent ids, and a `pub` constructor taking a raw `u32` is
+    /// exactly that capability. Inside the crate it has two users —
+    /// [`SymbolMaster::mint`](crate::master::SymbolMaster::mint), which owns the
+    /// counter, and [`CanonicalId::parse`], which restores an id that already
+    /// exists.
+    pub(crate) fn mint(market: MarketId, sequence: u32) -> Result<CanonicalId, SymbolError> {
         if sequence > MAX_SEQUENCE {
             return Err(SymbolError::SequenceExhausted {
                 market: market.code(),

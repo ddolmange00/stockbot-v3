@@ -515,3 +515,64 @@ def test_resolve_rows_rewrites_ids_at_each_bars_own_instant(monkeypatch) -> None
         (TS_NS_18, ("000660", "005930")),
         (EXPECTED_TS_NS, ("005930", "035720")),
     ]
+
+
+def test_a_canonical_run_refuses_to_merge_into_a_raw_generation(lake_root, monkeypatch) -> None:
+    """codex(astra) S1-b. 누적 커밋은 기존 세대와 이번 행을 한 세대에 담는다. 표기가 다르면
+    그 세대가 provider 심볼과 영구 id 를 동시에 갖게 되고, 둘은 생긴 게 같고 뜻이 다르다.
+    exit 3 이고 커밋은 0 이다."""
+    from stockbot_io.jobs import ingest_bars
+
+    # 먼저 raw 로 한 세대.
+    with client_for() as client:
+        assert main(argv(lake_root), client=client, now_ns=Clock()) == EXIT_OK
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
+    before = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
+    assert "id-scheme:raw" in before["source_revisions"]
+
+    # 같은 달 다음 거래일을 canonical 로. symbol master 는 모든 심볼을 풀어 준다.
+    def fake_resolve(root, market, symbols, *, provider, at_ns, venue=None):
+        return [
+            {
+                "symbol": symbol,
+                "status": "RESOLVED",
+                "instrument_id": f"KR-00000{1000 + index}",
+                "candidates": [],
+                "reason": "",
+            }
+            for index, symbol in enumerate(symbols)
+        ]
+
+    monkeypatch.setattr(ingest_bars.stockcore, "symbol_resolve", fake_resolve)
+    with client_for(boards_for(BAS_DD_18)) as client:
+        code = main(
+            argv(lake_root, "--symbol-master", str(lake_root), date=DATE_18),
+            client=client,
+            now_ns=Clock(),
+        )
+    assert code == EXIT_LAKE
+
+    # manifest 는 job_id 순이고 09-18 이 09-19 보다 앞이라, 위치가 아니라 날짜로 고른다.
+    manifest = next(m for m in manifests(lake_root) if m["date"] == DATE_18)
+    assert manifest["id_scheme"] == "canonical"
+    assert manifest["committed"] is False
+    assert manifest["generation"] is None
+    assert "두 표기를 섞을 수 없다" in (manifest["error"] or "")
+
+    # 기존 세대는 글자 하나 바뀌지 않았다.
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
+    after = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
+    assert after["rows"] == before["rows"]
+    assert after["source_revisions"] == before["source_revisions"]
+
+
+def test_id_scheme_of_reads_the_lineage_and_reports_a_mixture(lake_root) -> None:
+    """표기 항목이 없는 세대는 canonical 경로 이전 것이므로 raw 이고(호출자가 그렇게 읽는다),
+    둘 이상이면 이미 섞인 세대라 조용히 하나를 고르지 않는다."""
+    from stockbot_io.jobs.ingest_bars import id_scheme_of
+
+    assert id_scheme_of([]) is None
+    assert id_scheme_of(["krx_openapi:2026-09-19:sto/stk_bydd_trd:abc"]) is None
+    assert id_scheme_of(["id-scheme:raw", "krx_openapi:x"]) == "raw"
+    assert id_scheme_of(["id-scheme:canonical"]) == "canonical"
+    assert id_scheme_of(["id-scheme:canonical", "id-scheme:raw"]) == "canonical + raw"

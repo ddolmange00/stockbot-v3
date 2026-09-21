@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use stock_domain::market::MarketId;
 use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
 use stock_symbol::id::CanonicalId;
+use stock_symbol::master::SymbolMaster;
 use stock_symbol::venue::{IssuerScheme, Venue};
 
 /// One second in nanoseconds.
@@ -169,9 +170,24 @@ impl Draft {
     }
 }
 
-/// `KR-0000000<n>` / `US-0000000<n>` without going through a master.
+/// `KR-0000000<n>` / `US-0000000<n>`, **through a master** like everything else.
+///
+/// There is no other way to get one, and that is the point: the numeric
+/// constructor is crate-private, so even a fixture has to go through the single
+/// issuer. Sequences here are small, so walking the counter up to `sequence` is
+/// cheaper than any alternative and keeps the test honest about where ids come
+/// from.
 pub fn id(market: MarketId, sequence: u32) -> CanonicalId {
-    CanonicalId::mint(market, sequence).expect("sequence is in range")
+    let mut master = SymbolMaster::new();
+    let mut issued = None;
+    for _ in 0..=sequence {
+        issued = Some(
+            master
+                .mint(market, "fixture", "fixture")
+                .expect("sequence is in range"),
+        );
+    }
+    issued.expect("at least one id is minted")
 }
 
 /// A self-cleaning temp directory for lake commits.

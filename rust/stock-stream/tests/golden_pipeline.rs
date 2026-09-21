@@ -1107,8 +1107,27 @@ fn listed(
     .expect("fixture event is valid")
 }
 
-fn canonical(sequence: u32) -> CanonicalId {
-    CanonicalId::mint(MarketId::Kr, sequence).expect("sequence in range")
+/// A master that has issued one id per `(symbol, venue)` and opened a window
+/// for each, plus the ids it issued, in the order given.
+///
+/// Ids come **out of the master**, never out of a number: the numeric
+/// constructor is crate-private to `stock-symbol` precisely so that a consumer
+/// — including a test — cannot invent a permanent id beside the single issuer
+/// (GPT-PROPOSAL-0003 §1). So the fixture is the real shape: mint, append the
+/// listing, hand the master over as the resolver.
+fn symbol_master(listings: &[(&str, SymbolVenue)]) -> (SymbolMaster, Vec<CanonicalId>) {
+    let mut master = SymbolMaster::new();
+    let mut issued = Vec::with_capacity(listings.len());
+    for (index, (symbol, venue)) in listings.iter().enumerate() {
+        let instrument = master
+            .mint(MarketId::Kr, "golden fixture listing", "universe-1")
+            .expect("the master issues");
+        master
+            .append(listed(&format!("e{index}"), &instrument, *venue, symbol))
+            .expect("the listing appends");
+        issued.push(instrument);
+    }
+    (master, issued)
 }
 
 /// A pipeline that resolves through `master` instead of trusting the raw ticker.
@@ -1124,13 +1143,18 @@ fn canonical_pipeline(master: SymbolMaster) -> Pipeline {
 #[test]
 fn a_resolver_writes_canonical_ids_and_tags_the_generation() {
     let root = TempRoot::new("canonical-ids");
-    let samsung = canonical(1);
-    let hynix = canonical(2);
-    let master = SymbolMaster::replay(vec![
-        listed("e1", &samsung, SymbolVenue::Krx, "005930"),
-        listed("e2", &hynix, SymbolVenue::Krx, "000660"),
-    ])
-    .expect("replay");
+    let (master, issued) =
+        symbol_master(&[("005930", SymbolVenue::Krx), ("000660", SymbolVenue::Krx)]);
+    let expected: std::collections::BTreeSet<String> =
+        issued.iter().map(|id| id.as_str().to_string()).collect();
+    assert_eq!(
+        expected,
+        ["KR-000000000", "KR-000000001"]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<std::collections::BTreeSet<_>>(),
+        "the master issues from zero, in listing order"
+    );
 
     let mut pipeline = canonical_pipeline(master);
     let lines = feed_trades(&mut pipeline);
@@ -1165,18 +1189,13 @@ fn a_resolver_writes_canonical_ids_and_tags_the_generation() {
 
     let mut writer = LakeWriter::new(root.path(), "golden-canonical");
     commit_units(&mut writer, &units);
-    let committed: Vec<String> = read_rows(root.path(), &units)
+    let committed: std::collections::BTreeSet<String> = read_rows(root.path(), &units)
         .into_iter()
         .map(|row| row.0)
         .collect();
     assert_eq!(
-        committed
-            .iter()
-            .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>(),
-        ["KR-000000001", "KR-000000002"]
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>()
+        committed, expected,
+        "the rows carry the ids the master issued"
     );
 
     // The bucket a canonical id lands in does not depend on the ticker, which
@@ -1189,13 +1208,8 @@ fn a_resolver_writes_canonical_ids_and_tags_the_generation() {
 #[test]
 fn an_unresolved_symbol_produces_no_bar_and_a_counter() {
     // Only Samsung is mapped; the fixture also prints SK hynix.
-    let master = SymbolMaster::replay(vec![listed(
-        "e1",
-        &canonical(1),
-        SymbolVenue::Krx,
-        "005930",
-    )])
-    .expect("replay");
+    let (master, issued) = symbol_master(&[("005930", SymbolVenue::Krx)]);
+    let samsung = issued[0].as_str().to_string();
     let mut pipeline = canonical_pipeline(master);
 
     let (_, logs) = capture_logs(|| {
@@ -1217,14 +1231,16 @@ fn an_unresolved_symbol_produces_no_bar_and_a_counter() {
         "the refusal names the query: {logs}"
     );
 
-    let instruments: std::collections::BTreeSet<&str> = units
+    let instruments: std::collections::BTreeSet<String> = units
         .iter()
         .flat_map(|unit| unit.rows.iter())
-        .map(|row| row.instrument_id.as_str())
+        .map(|row| row.instrument_id.clone())
         .collect();
     assert_eq!(
         instruments,
-        ["KR-000000001"].into_iter().collect(),
+        [samsung]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
         "the unmapped symbol has no row at all — not a row of zeros"
     );
 }
@@ -1239,11 +1255,7 @@ fn an_ambiguous_symbol_is_dropped_rather_than_attributed() {
     // one ticker on KRX and the other security on NXT under the same ticker,
     // then asking without a venue — which is what `resolve` does for the
     // overseas feed.
-    let master = SymbolMaster::replay(vec![
-        listed("e1", &canonical(1), SymbolVenue::Krx, "005930"),
-        listed("e2", &canonical(2), SymbolVenue::Nxt, "005930"),
-    ])
-    .expect("replay");
+    let (master, _) = symbol_master(&[("005930", SymbolVenue::Krx), ("005930", SymbolVenue::Nxt)]);
     let query = stock_symbol::ResolveQuery::any_venue(
         stock_stream::pipeline::PROVIDER_ID,
         "005930",
@@ -1291,5 +1303,120 @@ fn without_a_resolver_the_raw_symbol_path_is_unchanged() {
             "{:?}",
             unit.source_revisions
         );
+    }
+}
+
+/// codex(astra) S1-a. A lake generation is a snapshot, so `LakeWriter` merges
+/// the committed rows with the session's. Merging a canonical session into a
+/// raw generation would publish one generation holding both spellings — the
+/// strings look alike and mean different securities, and nothing downstream
+/// could tell them apart. The commit is refused and the committed generation is
+/// left exactly as it was.
+///
+/// The bucket is `fnv1a64(instrument_id) % 16`, so a raw ticker and its
+/// canonical id usually land in *different* buckets and never meet. "Usually"
+/// is not an invariant: sixteen buckets and two spellings collide often enough
+/// that the guard has to exist, so the canonical unit here is aimed at the
+/// partition the raw generation actually occupies instead of waiting for the
+/// hash to arrange it.
+#[test]
+fn a_canonical_commit_is_refused_on_a_raw_partition() {
+    let root = TempRoot::new("scheme-mix");
+
+    // A raw session commits first, through the real path.
+    let mut raw = pipeline();
+    feed_trades(&mut raw);
+    raw.close_bars_until(at(5), ingest(5)).expect("tail closes");
+    let raw_units = raw.take_ready(ingest(5), true).expect("flush");
+    assert!(!raw_units.is_empty());
+    let mut writer = LakeWriter::new(root.path(), "golden-scheme-raw");
+    commit_units(&mut writer, &raw_units);
+    let before = read_rows(root.path(), &raw_units);
+    assert!(!before.is_empty());
+    assert!(before.iter().all(|row| !row.0.starts_with("KR-")));
+
+    // A canonical session's rows, aimed at a partition the raw generation owns.
+    let (master, _) = symbol_master(&[("005930", SymbolVenue::Krx), ("000660", SymbolVenue::Krx)]);
+    let mut canonical_pipe = canonical_pipeline(master);
+    feed_trades(&mut canonical_pipe);
+    canonical_pipe
+        .close_bars_until(at(5), ingest(5))
+        .expect("tail closes");
+    let canonical_units = canonical_pipe.take_ready(ingest(5), true).expect("flush");
+    assert!(!canonical_units.is_empty());
+    let target = raw_units[0].partition.clone();
+    let colliding = CommitUnit {
+        partition: target.clone(),
+        rows: canonical_units[0].rows.clone(),
+        source_revisions: canonical_units[0].source_revisions.clone(),
+    };
+    assert!(
+        colliding
+            .source_revisions
+            .contains(&"id-scheme:canonical".to_string())
+    );
+    assert!(
+        colliding
+            .rows
+            .iter()
+            .all(|row| row.instrument_id.starts_with("KR-"))
+    );
+
+    // A fresh writer over the same root is what a restart with a changed config
+    // looks like.
+    let mut writer = LakeWriter::new(root.path(), "golden-scheme-canonical");
+    let err = writer
+        .commit(&colliding)
+        .expect_err("a canonical merge into a raw generation must be refused");
+    assert_eq!(err.code(), "ID_SCHEME_MISMATCH", "{err}");
+    let text = err.to_string();
+    assert!(text.contains("raw") && text.contains("canonical"), "{text}");
+    assert!(text.contains(&target), "{text}");
+
+    // The raw generation is untouched: same rows, same generation.
+    let after = read_rows(root.path(), &raw_units);
+    assert_eq!(after, before);
+    let outcome =
+        stock_lake::reader::read_partition(root.path(), BARS_DATASET, &target, Verify::Sha256)
+            .expect("still readable");
+    assert_eq!(outcome.generation, 1, "no second generation was published");
+
+    // A matching scheme still commits into the same partition.
+    let matching = CommitUnit {
+        partition: target,
+        rows: raw_units[0].rows.clone(),
+        source_revisions: raw_units[0].source_revisions.clone(),
+    };
+    writer
+        .commit(&matching)
+        .expect("the committed scheme keeps committing");
+}
+
+/// The scheme is fixed for the life of a pipeline: `Pipeline::new` takes the
+/// config by value and hands back no way to reach it, so a session cannot
+/// switch half way through and leave one partition holding both spellings.
+#[test]
+fn a_pipelines_id_scheme_cannot_be_toggled_mid_session() {
+    let mut config = PipelineConfig::for_session(session());
+    assert_eq!(config.id_scheme(), stock_feed::IdScheme::Raw);
+    let (master, _) = symbol_master(&[("005930", SymbolVenue::Krx)]);
+    config.resolver = Some(std::sync::Arc::new(master) as std::sync::Arc<dyn Resolver>);
+    assert_eq!(config.id_scheme(), stock_feed::IdScheme::Canonical);
+
+    // Once the pipeline owns the config, every unit it emits carries the one
+    // marker it was built with.
+    let mut pipeline = Pipeline::new(config).expect("pipeline builds");
+    feed_trades(&mut pipeline);
+    pipeline
+        .close_bars_until(at(5), ingest(5))
+        .expect("tail closes");
+    let units = pipeline.take_ready(ingest(5), true).expect("flush");
+    for unit in &units {
+        let markers: Vec<&String> = unit
+            .source_revisions
+            .iter()
+            .filter(|entry| entry.starts_with("id-scheme:"))
+            .collect();
+        assert_eq!(markers, vec![&"id-scheme:canonical".to_string()]);
     }
 }

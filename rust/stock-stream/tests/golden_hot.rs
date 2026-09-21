@@ -458,6 +458,38 @@ fn venue_codes_match_the_kis_spelling() {
 
 // ── S8 E-5b: canonical demands still have to reach a KIS tr_key ─────────────
 
+/// A master that issues one id and opens the windows given for it.
+///
+/// The id comes out of the master, never out of a number: `stock-symbol` keeps
+/// the numeric constructor crate-private so the single issuer stays single
+/// (GPT-PROPOSAL-0003 §1), and the fixture follows the same path a producer
+/// would.
+fn issued_with_windows(
+    windows: &[(&str, stock_symbol::Venue, i64, Option<i64>)],
+) -> (stock_symbol::SymbolMaster, stock_symbol::CanonicalId) {
+    let mut master = stock_symbol::SymbolMaster::new();
+    let instrument = master
+        .mint(
+            stock_domain::market::MarketId::Kr,
+            "golden fixture listing",
+            "universe-1",
+        )
+        .expect("the master issues");
+    for (index, (symbol, venue, from, to)) in windows.iter().enumerate() {
+        master
+            .append(listing(
+                &format!("w{index}"),
+                &instrument,
+                *venue,
+                symbol,
+                *from,
+                *to,
+            ))
+            .expect("the listing appends");
+    }
+    (master, instrument)
+}
+
 /// One `LISTED` window under the KIS provider id.
 fn listing(
     event_id: &str,
@@ -493,28 +525,12 @@ fn listing(
 /// printed as at that instant** — an opaque id is not a KIS tr_key.
 #[test]
 fn a_canonical_demand_subscribes_under_its_provider_ticker() {
-    let samsung =
-        stock_symbol::CanonicalId::mint(stock_domain::market::MarketId::Kr, 1).expect("id");
-    let master = stock_symbol::SymbolMaster::replay(vec![
-        listing(
-            "old",
-            &samsung,
-            stock_symbol::Venue::Krx,
-            "005930",
-            0,
-            Some(10 * SECOND),
-        ),
-        // A ticker change: after 10s the same security prints as 005931.
-        listing(
-            "new",
-            &samsung,
-            stock_symbol::Venue::Krx,
-            "005931",
-            10 * SECOND,
-            None,
-        ),
-    ])
-    .expect("replay");
+    // A ticker change: after 10s the same security prints as 005931.
+    let (master, samsung) = issued_with_windows(&[
+        ("005930", stock_symbol::Venue::Krx, 0, Some(10 * SECOND)),
+        ("005931", stock_symbol::Venue::Krx, 10 * SECOND, None),
+    ]);
+    let demand_id = samsung.as_str().to_string();
 
     let config = HotConfig {
         resolver: Some(std::sync::Arc::new(master) as std::sync::Arc<dyn stock_symbol::Resolver>),
@@ -525,7 +541,7 @@ fn a_canonical_demand_subscribes_under_its_provider_ticker() {
     let mut hot = HotSet::new(config, 8, 0).expect("allocator builds");
     let update = hot
         .apply(
-            &[demand("KR-000000001", DemandReason::OpenPosition, SECOND)],
+            &[demand(&demand_id, DemandReason::OpenPosition, SECOND)],
             SECOND,
         )
         .expect("the cycle completes");
@@ -541,11 +557,7 @@ fn a_canonical_demand_subscribes_under_its_provider_ticker() {
     // subscription is dropped rather than left dangling.
     let update = hot
         .apply(
-            &[demand(
-                "KR-000000001",
-                DemandReason::OpenPosition,
-                20 * SECOND,
-            )],
+            &[demand(&demand_id, DemandReason::OpenPosition, 20 * SECOND)],
             20 * SECOND,
         )
         .expect("the cycle completes");
@@ -562,17 +574,19 @@ fn a_canonical_demand_subscribes_under_its_provider_ticker() {
 /// tr_key subscribes to another security while the position goes unwatched.
 #[test]
 fn an_unnameable_canonical_demand_is_unsupported_not_guessed() {
-    let mapped =
-        stock_symbol::CanonicalId::mint(stock_domain::market::MarketId::Kr, 1).expect("id");
-    let master = stock_symbol::SymbolMaster::replay(vec![listing(
-        "known",
-        &mapped,
-        stock_symbol::Venue::Krx,
-        "005930",
-        0,
-        None,
-    )])
-    .expect("replay");
+    let (mut master, mapped) =
+        issued_with_windows(&[("005930", stock_symbol::Venue::Krx, 0, None)]);
+    // A second id the master issued but never gave a window to: it is a real
+    // canonical id, and the HOT set still cannot name it on the wire.
+    let unmapped = master
+        .mint(
+            stock_domain::market::MarketId::Kr,
+            "issued, not yet listed",
+            "universe-1",
+        )
+        .expect("the master issues");
+    let mapped_id = mapped.as_str().to_string();
+    let unmapped_id = unmapped.as_str().to_string();
     let config = HotConfig {
         resolver: Some(std::sync::Arc::new(master) as std::sync::Arc<dyn stock_symbol::Resolver>),
         ..HotConfig::kr()
@@ -582,8 +596,8 @@ fn an_unnameable_canonical_demand_is_unsupported_not_guessed() {
     let update = hot
         .apply(
             &[
-                demand("KR-000000001", DemandReason::OpenPosition, SECOND),
-                demand("KR-000000002", DemandReason::OpenPosition, SECOND),
+                demand(&mapped_id, DemandReason::OpenPosition, SECOND),
+                demand(&unmapped_id, DemandReason::OpenPosition, SECOND),
                 // A raw ticker under a canonical HOT set is a scheme mix-up, and
                 // it is refused rather than passed through as a tr_key.
                 demand("005930", DemandReason::EntryNearCandidate, SECOND),
@@ -615,7 +629,7 @@ fn an_unnameable_canonical_demand_is_unsupported_not_guessed() {
         .collect();
     assert_eq!(
         unsupported,
-        vec![("005930", true), ("KR-000000002", true)],
+        vec![("005930", true), (unmapped_id.as_str(), true)],
         "{:?}",
         update.unsupported
     );
