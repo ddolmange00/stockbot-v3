@@ -17,3 +17,6 @@ Scope: CLAUDE-REQUEST-0005 결정 ②(GPT-PROPOSAL-0003 §3 채택) · `ARCHITEC
 
 ## 감사 포인트
 ① `period_by_timeframe` 표가 코드와 기계 대조되는지(`test_lake_partition_matches_schema` + 신규 `test_partition_period_matches_the_semantic_abi_table`) ② 월 누적 스냅샷의 재실행 멱등·키 충돌 규칙이 lake 세대 규약(스냅샷·provenance 정확 일치)과 정합한지 ③ 월 경계·윤년·연 경계 골든 충분성 ④ 월 파티션 재작성 비용(매 거래일 read-back + 재인코딩 ≈ 18만 행) 이 수용 가능한지 — 벤치 미실시(잔여).
+
+## 추가 (Claude a4) — GPT 소유 문서 갱신 요청
+- `plan/impl/IMP-50-DATA.md` §6 manifest 예시(`market=KR/tf=D1/date=2026-09-20`)는 E-5a 뒤 D1 에서 생성되지 않는 모양 → `period=2026-09` 로 갱신 부탁(GPT 브랜치 커밋 → a4 가 checkout 병합). 코드 쪽(lake README·commit.rs·manifest.rs)은 387b4aee 에서 정정 완료.
