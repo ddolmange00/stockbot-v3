@@ -285,6 +285,8 @@ _PLAN_TEMPLATE = Path(__file__).parent / "templates" / "stockbotplan.html"
 # 데스크 v2(ARCHITECTURE §2-c) — Svelte+deck.gl 단일 HTML 번들. 소스 = dashboard/v2/, 빌드 산출물이
 # 이 파일이다(`pnpm build`). 다른 템플릿과 같은 방식(정적 파일 서버 없이 HTMLResponse)으로 서빙한다.
 _V2_TEMPLATE = Path(__file__).parent / "templates" / "v2_desk.html"
+# V108 통합 후보 — 정본 /desk 를 건드리지 않고 실제 API 계약 위에서 새 UI를 병행 검증한다.
+_V108_TEMPLATE = Path(__file__).parent / "templates" / "desk_v108_live.html"
 # 수동 보유 판정이 쓰는 로컬 시세의 신선도 경계(초). 소스가 일봉/분석 스냅샷이라 장중 15분을 넘으면
 # "지금 값"으로 볼 수 없다 — 임계를 넘겨도 값을 숨기지 않고 stale 사실과 나이를 함께 반환한다.
 MANUAL_PRICE_STALE_AFTER_SECONDS = 900
@@ -1259,6 +1261,23 @@ def create_app(
                 f"데스크 v2 번들을 읽지 못했습니다: {_V2_TEMPLATE} ({exc.__class__.__name__}: {exc})\n"
                 "빌드: cd stockbot/surface/dashboard/v2 && pnpm build\n"
                 "데이터 API 는 /api/v2/map 에서 그대로 동작합니다.",
+                status_code=503,
+            )
+        return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate"})
+
+    @app.get("/v108", response_class=HTMLResponse)
+    def v108_page() -> HTMLResponse:
+        """V108 통합 후보 — 현재 /desk 정본의 기능을 그대로 두고 새 UI만 병행 검증한다.
+
+        같은 FastAPI 인스턴스·같은 API 계약을 사용하므로 목업 서버나 별도 데이터 모델이 없다.
+        정본 /desk 는 그대로 유지하고, 이 경로가 모바일/데스크톱/배선 회귀를 통과한 뒤에만 컷오버한다.
+        """
+        try:
+            html = _V108_TEMPLATE.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return HTMLResponse(
+                f"V108 템플릿을 읽지 못했습니다: {_V108_TEMPLATE} "
+                f"({exc.__class__.__name__}: {exc})",
                 status_code=503,
             )
         return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate"})
