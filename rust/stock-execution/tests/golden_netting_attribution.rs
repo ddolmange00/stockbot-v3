@@ -15,7 +15,8 @@ use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::package::PositionPin;
 use stock_domain::time::OrderingKey;
 use stock_execution::attribution::{
-    AllocationRule, AttributionError, BrokerFill, FillAllocator, allocate_fill,
+    AllocationRule, AttributionError, BrokerFill, FillAllocator, VirtualFillAllocation,
+    allocate_fill,
 };
 use stock_execution::lot::{LotError, LotId, LotLedger, LotReconcile, PositionLot};
 use stock_execution::netting::{
@@ -81,7 +82,8 @@ fn instrument() -> InstrumentId {
     InstrumentId::new("KR:005930").expect("instrument")
 }
 
-/// One intent. `seq` is both the ordering key and the tie-break.
+/// One intent on the batch's own account and instrument. `seq` is both the
+/// ordering key and the tie-break.
 fn intent(
     id: &str,
     strategy: &str,
@@ -90,20 +92,35 @@ fn intent(
     limit: Option<Price>,
     seq: u64,
 ) -> StrategyIntent {
-    StrategyIntent {
-        intent_id: intent_id(id),
-        strategy_id: strategy_id(strategy),
-        scenario_id: format!("scn-{strategy}"),
-        scenario_revision: 3,
-        package_hash: "a".repeat(64),
-        lot_id: Some(lot_id(&format!("lot-{strategy}"))),
-        account: account(),
-        instrument_id: instrument(),
+    intent_in(id, strategy, side, qty, limit, seq, account(), instrument())
+}
+
+/// The same intent placed on a chosen account and instrument, for the scope
+/// refusals.
+#[allow(clippy::too_many_arguments)]
+fn intent_in(
+    id: &str,
+    strategy: &str,
+    side: Side,
+    qty: i64,
+    limit: Option<Price>,
+    seq: u64,
+    account: AccountKey,
+    instrument: InstrumentId,
+) -> StrategyIntent {
+    StrategyIntent::new(
+        intent_id(id),
+        strategy_id(strategy),
+        pin(strategy, "1.0.0"),
+        Some(lot_id(&format!("lot-{strategy}"))),
+        account,
+        instrument,
         side,
-        qty: shares(qty),
+        shares(qty),
         limit,
-        ordering: key(seq),
-    }
+        key(seq),
+    )
+    .expect("intent")
 }
 
 /// `W01 ADD +20`, `W07 EXIT −30` — `IMP-40-LIFECYCLE.md` §15.
@@ -114,13 +131,22 @@ fn strategy_example() -> Vec<StrategyIntent> {
     ]
 }
 
+/// The provenance one strategy's intents carry: package `pkg-<strategy>` at
+/// `version`, scenario `scn-<strategy>` revision 3, decision `dec-<strategy>`,
+/// managed by `<strategy>` itself.
 fn pin(strategy: &str, version: &str) -> PositionPin {
+    pin_at(strategy, version, 3, "b")
+}
+
+/// The same pin with the two axes a hostile caller would want to move: the
+/// scenario `revision` and the package hash `fill` character.
+fn pin_at(strategy: &str, version: &str, revision: u32, fill: &str) -> PositionPin {
     PositionPin::new(
         format!("pkg-{strategy}"),
-        "b".repeat(64),
+        fill.repeat(64),
         version.to_string(),
         format!("scn-{strategy}"),
-        3,
+        revision,
         "pm.v1".to_string(),
         format!("dec-{strategy}"),
         strategy.to_string(),
@@ -295,10 +321,23 @@ fn duplicate_intent_id_is_refused() {
     assert_eq!(err, NettingError::DuplicateIntent(intent_id("i-a")));
 }
 
+/// A quantity that is not strictly positive whole shares cannot reach a batch
+/// at all: it is refused where the intent is built.
 #[test]
 fn non_positive_quantity_is_refused() {
-    let intents = vec![intent("i-a", "S01", Side::Buy, 0, None, 1)];
-    let err = net_intents(&account(), &instrument(), &intents).expect_err("qty");
+    let err = StrategyIntent::new(
+        intent_id("i-a"),
+        strategy_id("S01"),
+        pin("S01", "1.0.0"),
+        Some(lot_id("lot-S01")),
+        account(),
+        instrument(),
+        Side::Buy,
+        shares(0),
+        None,
+        key(1),
+    )
+    .expect_err("qty");
     assert!(matches!(err, NettingError::InvalidQty { .. }));
 }
 
@@ -312,8 +351,19 @@ fn empty_batch_is_refused_rather_than_returning_an_empty_result() {
 
 #[test]
 fn an_intent_for_another_instrument_is_refused() {
-    let mut intents = strategy_example();
-    intents[1].instrument_id = InstrumentId::new("KR:000660").expect("instrument");
+    let intents = vec![
+        intent("i-w01", "W01", Side::Buy, 20, Some(price(10_000)), 1),
+        intent_in(
+            "i-w07",
+            "W07",
+            Side::Sell,
+            30,
+            Some(price(9_900)),
+            2,
+            account(),
+            InstrumentId::new("KR:000660").expect("instrument"),
+        ),
+    ];
     let err = net_intents(&account(), &instrument(), &intents).expect_err("instrument");
     assert!(matches!(err, NettingError::InstrumentMismatch { .. }));
 }
@@ -322,8 +372,19 @@ fn an_intent_for_another_instrument_is_refused() {
 /// account id, other market — still a different account.
 #[test]
 fn an_intent_from_the_other_market_is_refused() {
-    let mut intents = strategy_example();
-    intents[1].account = us_account();
+    let intents = vec![
+        intent("i-w01", "W01", Side::Buy, 20, Some(price(10_000)), 1),
+        intent_in(
+            "i-w07",
+            "W07",
+            Side::Sell,
+            30,
+            Some(price(9_900)),
+            2,
+            us_account(),
+            instrument(),
+        ),
+    ];
     let err = net_intents(&account(), &instrument(), &intents).expect_err("market");
     match err {
         NettingError::AccountMismatch {
@@ -689,14 +750,17 @@ struct Buy<'a> {
     fill: &'a str,
 }
 
-/// Runs `buy` through the attribution ledger and books the row on `ledger`.
+/// Runs `buy` through the attribution ledger under `owner`'s provenance and
+/// books the resulting row on `ledger`.
+///
+/// `owner` is the pin the *executed allocation* carries, not a second value
+/// handed to the lot book: `open_lot` has no pin argument, so the only way to
+/// book a lot under a given pin is to have the fill carry it.
 fn apply_buy(ledger: &mut LotLedger, buy: Buy<'_>, owner: &PositionPin) -> Result<(), LotError> {
-    let strategy = buy.strategy;
     let allocation = vec![ExecutedAllocation {
         intent_id: intent_id(&format!("i-{}", buy.fill)),
-        strategy_id: strategy_id(strategy),
-        scenario_id: format!("scn-{strategy}"),
-        scenario_revision: 3,
+        strategy_id: strategy_id(buy.strategy),
+        pin: owner.clone(),
         lot_id: Some(lot_id(buy.lot)),
         side: Side::Buy,
         qty: shares(buy.qty),
@@ -709,7 +773,7 @@ fn apply_buy(ledger: &mut LotLedger, buy: Buy<'_>, owner: &PositionPin) -> Resul
         AllocationRule::ProRata,
     )
     .expect("allocate");
-    ledger.open_lot(&rows[0], price(buy.price_raw), owner)
+    ledger.open_lot(&rows[0], price(buy.price_raw))
 }
 
 #[test]
@@ -927,8 +991,7 @@ fn an_allocation_without_a_lot_id_cannot_be_booked() {
     let allocation = vec![ExecutedAllocation {
         intent_id: intent_id("i-1"),
         strategy_id: strategy_id("W01"),
-        scenario_id: "scn-W01".to_string(),
-        scenario_revision: 3,
+        pin: owner.clone(),
         lot_id: None,
         side: Side::Buy,
         qty: shares(10),
@@ -942,50 +1005,58 @@ fn an_allocation_without_a_lot_id_cannot_be_booked() {
     )
     .expect("allocate");
     let err = ledger
-        .open_lot(&rows[0], price(10_000), &owner)
+        .open_lot(&rows[0], price(10_000))
         .expect_err("no lot id");
     assert_eq!(err, LotError::MissingLotId);
     assert!(ledger.lots().is_empty());
 }
 
+/// A lot names the fill that opened it because it is *built from* that fill —
+/// the fill id is read off the allocation, so a lot with no opening fill has no
+/// way to exist.
 #[test]
 fn a_lot_must_name_the_fill_that_opened_it() {
-    let err = PositionLot::new(
-        lot_id("lot-1"),
-        instrument(),
-        shares(10),
-        price(10_000),
-        pin("W01", "1.0.0"),
-        Vec::new(),
+    let mut ledger = LotLedger::new(instrument());
+    apply_buy(
+        &mut ledger,
+        Buy {
+            lot: "lot-1",
+            strategy: "W01",
+            qty: 10,
+            price_raw: 10_000,
+            fee_raw: 0,
+            fill: "f-1",
+        },
+        &pin("W01", "1.0.0"),
     )
-    .expect_err("no fill");
-    assert!(matches!(
-        err,
-        LotError::InvalidField {
-            field: "lot.opened_by_fill_ids",
-            ..
-        }
-    ));
+    .expect("open");
+    let lot: &PositionLot = ledger.lot(&lot_id("lot-1")).expect("lot");
+    assert_eq!(lot.opened_by_fill_ids(), &[fill_id("f-1")]);
 }
 
 #[test]
 fn a_lot_cannot_be_opened_with_zero_shares() {
-    let err = PositionLot::new(
-        lot_id("lot-1"),
-        instrument(),
-        shares(0),
-        price(10_000),
-        pin("W01", "1.0.0"),
-        vec![fill_id("f-1")],
-    )
-    .expect_err("zero qty");
+    let mut ledger = LotLedger::new(instrument());
+    let zero = VirtualFillAllocation {
+        fill_id: fill_id("f-1"),
+        intent_id: intent_id("i-1"),
+        strategy_id: strategy_id("W01"),
+        pin: pin("W01", "1.0.0"),
+        lot_id: Some(lot_id("lot-1")),
+        allocated_qty: shares(0),
+        allocated_fee: money(0),
+        allocated_slippage: None,
+        allocation_rule_version: AllocationRule::ProRata.version(),
+    };
+    let err = ledger.open_lot(&zero, price(10_000)).expect_err("zero qty");
     assert!(matches!(
         err,
         LotError::InvalidField {
-            field: "lot.qty",
+            field: "allocation.allocated_qty",
             ..
         }
     ));
+    assert!(ledger.lots().is_empty());
 }
 
 // ── P0 (GPT-AUTO-CHECK-0005): the attribution ledger uses the same rule ──────
@@ -1145,4 +1216,194 @@ fn p0_0005_a_malformed_replay_is_refused_rather_than_answered_from_the_store() {
         "got {err}"
     );
     assert_eq!(allocator, before, "a refusal changed nothing");
+}
+
+// ── P0 (GPT-AUTO-CHECK-8c-0004): provenance is carried, never supplied ───────
+//
+// `GPT-AUTO-CHECK-8c-0004` P0-2: a filled lot used to be pinned by an
+// externally supplied `PositionPin` that was only compared on the strategy
+// *name*, so a real W07 fill on scenario revision 3 could be pinned — for the
+// life of the lot — to `WRONG-SCENARIO`, another package and another decision,
+// and every later "owner immutable" check would agree with the wrong owner.
+//
+// The fix is structural: `open_lot` has no pin argument. These goldens pin the
+// three things that follow.
+
+/// The `STRATEGY.md` §14 W07 allocation, at scenario revision 3, ready to open
+/// `lot-W07`.
+fn w07_allocation(owner: &PositionPin, fill_name: &str, qty: i64) -> VirtualFillAllocation {
+    let allocation = vec![ExecutedAllocation {
+        intent_id: intent_id("i-w07"),
+        strategy_id: strategy_id("W07"),
+        pin: owner.clone(),
+        lot_id: Some(lot_id("lot-W07")),
+        side: Side::Buy,
+        qty: shares(qty),
+        ordering: key(2),
+    }];
+    allocate_fill(
+        &fill(fill_name, Side::Buy, qty, 9_000, 0),
+        &allocation,
+        None,
+        AllocationRule::ProRata,
+    )
+    .expect("allocate")
+    .remove(0)
+}
+
+/// The lot's owner **is** the allocation's pin, field for field. There is no
+/// second value to disagree with: the only pin `open_lot` can see is the one
+/// the fill carried out of netting.
+#[test]
+fn p0_8c0004_a_lot_is_pinned_to_the_provenance_its_fill_carried() {
+    let owner = pin("W07", "1.0.0");
+    let alloc = w07_allocation(&owner, "f-1", 30);
+    let mut ledger = LotLedger::new(instrument());
+    ledger.open_lot(&alloc, price(9_000)).expect("open");
+
+    let lot = ledger.lot(&lot_id("lot-W07")).expect("lot");
+    assert_eq!(lot.management_owner(), &alloc.pin);
+    assert_eq!(lot.management_owner(), &owner);
+    assert_eq!(lot.management_owner().scenario_revision, 3);
+    assert_eq!(lot.management_owner().scenario_id, "scn-W07");
+    assert_eq!(lot.management_owner().strategy_package_id, "pkg-W07");
+    assert_eq!(lot.management_owner().entry_decision_id, "dec-W07");
+}
+
+/// The audited hostile fixture: the same strategy name, `WRONG-SCENARIO`-style
+/// revision 999 and another package hash. Because the pin can only arrive on
+/// the allocation, the mismatch is visible at the seam it matters — the second
+/// application to an already-open lot — and it names every field that differs
+/// rather than only the (matching) strategy.
+#[test]
+fn p0_8c0004_a_wrong_scenario_or_package_pin_cannot_take_over_an_open_lot() {
+    let right = pin("W07", "1.0.0");
+    let mut ledger = LotLedger::new(instrument());
+    ledger
+        .open_lot(&w07_allocation(&right, "f-1", 30), price(9_000))
+        .expect("open");
+    let before = ledger.clone();
+
+    let wrong = pin_at("W07", "9.9.9", 999, "c");
+    let err = ledger
+        .open_lot(&w07_allocation(&wrong, "f-2", 5), price(9_500))
+        .expect_err("a wrong scenario/package pin may not take the lot over");
+
+    match err {
+        LotError::OwnerPinImmutable {
+            lot_id: id,
+            lot_owner,
+            requested_owner,
+            differs,
+        } => {
+            assert_eq!(id, lot_id("lot-W07"));
+            assert_eq!(lot_owner, "W07");
+            assert_eq!(
+                requested_owner, "W07",
+                "the strategy name matches — which is exactly why matching it was never enough"
+            );
+            assert_eq!(
+                differs,
+                vec!["package_hash", "package_version", "scenario_revision"]
+            );
+        }
+        other => panic!("expected OwnerPinImmutable, got {other}"),
+    }
+
+    assert_eq!(ledger, before, "a refusal changed nothing");
+    let lot = ledger.lot(&lot_id("lot-W07")).expect("lot");
+    assert_eq!(lot.qty(), shares(30));
+    assert_eq!(lot.management_owner(), &right);
+}
+
+/// The matching pin is the ordinary path and still accumulates.
+#[test]
+fn p0_8c0004_an_exactly_matching_pin_still_accumulates_on_the_lot() {
+    let owner = pin("W07", "1.0.0");
+    let mut ledger = LotLedger::new(instrument());
+    ledger
+        .open_lot(&w07_allocation(&owner, "f-1", 30), price(9_000))
+        .expect("open");
+    ledger
+        .open_lot(&w07_allocation(&owner, "f-2", 10), price(9_500))
+        .expect("accumulate");
+
+    let lot = ledger.lot(&lot_id("lot-W07")).expect("lot");
+    assert_eq!(lot.qty(), shares(40));
+    // 30 × 90.00 + 10 × 95.00 = 3,650.00.
+    assert_eq!(lot.cost_basis(), money(365_000));
+    assert_eq!(lot.management_owner(), &owner);
+    assert_eq!(lot.opened_by_fill_ids().len(), 2);
+}
+
+/// Upstream of the lot book, the same rule: an allocation that credits one
+/// strategy while pinning another is refused where the allocator is built, so
+/// the contradiction never reaches a fill row.
+#[test]
+fn p0_8c0004_an_allocation_pinned_to_another_strategy_is_refused() {
+    let err = FillAllocator::new(&[ExecutedAllocation {
+        intent_id: intent_id("i-w07"),
+        strategy_id: strategy_id("W07"),
+        pin: pin("W01", "1.0.0"),
+        lot_id: Some(lot_id("lot-W07")),
+        side: Side::Buy,
+        qty: shares(30),
+        ordering: key(2),
+    }])
+    .expect_err("the row credits W07 and pins W01");
+    assert_eq!(
+        err,
+        AttributionError::InvalidField {
+            field: "allocation.pin.management_owner_strategy",
+            reason: "must name the allocation's own strategy",
+        }
+    );
+}
+
+/// And upstream of *that*: an intent cannot be built at all if its
+/// `strategy_id` and its pin's management owner disagree, so no netting batch
+/// can produce such a row in the first place.
+#[test]
+fn p0_8c0004_an_intent_pinned_to_another_strategy_cannot_be_built() {
+    let err = StrategyIntent::new(
+        intent_id("i-w07"),
+        strategy_id("W07"),
+        pin("W01", "1.0.0"),
+        Some(lot_id("lot-W07")),
+        account(),
+        instrument(),
+        Side::Sell,
+        shares(30),
+        Some(price(9_900)),
+        key(2),
+    )
+    .expect_err("owner mismatch");
+    assert_eq!(
+        err,
+        NettingError::OwnerMismatch {
+            intent_id: intent_id("i-w07"),
+            strategy_id: "W07".to_string(),
+            pin_owner: "W01".to_string(),
+        }
+    );
+}
+
+/// The pin survives netting and attribution unchanged — this is what makes the
+/// lot's owner the authoritative one rather than a nearby copy.
+#[test]
+fn p0_8c0004_the_pin_reaches_the_fill_row_unchanged() {
+    let result = net_intents(&account(), &instrument(), &strategy_example()).expect("netting");
+    assert_eq!(result.executed_allocation.len(), 1);
+    assert_eq!(result.executed_allocation[0].pin, pin("W07", "1.0.0"));
+
+    let rows = allocate_fill(
+        &fill("f-1", Side::Sell, 10, 9_900, 500),
+        &result.executed_allocation,
+        None,
+        AllocationRule::ProRata,
+    )
+    .expect("allocate");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].pin, pin("W07", "1.0.0"));
+    assert_eq!(rows[0].pin, result.executed_allocation[0].pin);
 }

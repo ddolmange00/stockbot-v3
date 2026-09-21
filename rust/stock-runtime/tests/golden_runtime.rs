@@ -17,8 +17,8 @@ use stock_runtime::pressure::{
 };
 use stock_runtime::queue::{
     Admit, BackpressureReason, BoundedQueue, CAPACITY_EXECUTION, CAPACITY_HOT_MARKET,
-    CAPACITY_POSITION, CAPACITY_SAFETY, CAPACITY_SCAN, CoalesceIdentity, Overload, OverloadPolicy,
-    PriorityClass, QueuePolicy,
+    CAPACITY_POSITION, CAPACITY_SAFETY, CAPACITY_SCAN, CoalesceIdentity, DuplicateKind, Overload,
+    OverloadPolicy, PriorityClass, QueuePolicy,
 };
 use stock_runtime::schedule::{Scheduler, StarvationBudget};
 
@@ -45,6 +45,10 @@ fn ordering(class: PriorityClass, seq: u64, stable_id: &str) -> OrderingKey {
     }
 }
 
+/// Builds an envelope whose ordering key depends on `seq` **only**. The event
+/// id is deliberately kept out of the key: `IN-0021` freezes the schedule to
+/// the ordering key, so a fixture that derived one from the other could not
+/// tell the two apart.
 fn event(
     kind: EventPayloadKind,
     seq: u64,
@@ -55,7 +59,7 @@ fn event(
     EngineEvent::new(
         EventId::new(id).expect("event id"),
         kind,
-        ordering(kind.priority_class(), seq, id),
+        ordering(kind.priority_class(), seq, &format!("SEQ-{seq:06}")),
         pit(),
         SourceRevision::new(revision),
         payload,
@@ -226,7 +230,11 @@ fn envelope_exposes_every_declared_field() {
     assert_eq!(envelope.source_revision(), SourceRevision::new(9));
     assert_eq!(envelope.payload(), &1234);
     assert_eq!(envelope.priority_class(), PriorityClass::Position);
-    assert_eq!(envelope.sequence_key().event_id.as_str(), "S-42");
+    assert_eq!(envelope.ordering().stable_id, "SEQ-000042");
+    assert_eq!(
+        envelope.ordering().priority_class,
+        PriorityClass::Position.as_u8()
+    );
     assert_eq!(envelope.into_payload(), 1234);
 }
 
@@ -364,6 +372,7 @@ fn full_safety_queue_backpressures_and_loses_nothing() {
     let stats = queue.stats();
     assert_eq!(stats.dropped, 0, "P0 must never discard");
     assert_eq!(stats.coalesced, 0);
+    assert_eq!(stats.stale_dropped, 0);
     assert_eq!(stats.deferred, 0);
     assert_eq!(stats.backpressured, 32);
     assert_eq!(stats.high_water, CAPACITY_SAFETY);
@@ -408,6 +417,7 @@ fn execution_and_position_queues_backpressure_without_dropping() {
         ));
         assert_eq!(queue.stats().dropped, 0);
         assert_eq!(queue.stats().coalesced, 0);
+        assert_eq!(queue.stats().stale_dropped, 0);
         assert_eq!(drain_ids(&mut queue).len(), capacity);
     }
 }
@@ -457,14 +467,107 @@ fn an_envelope_of_another_class_is_refused() {
 }
 
 #[test]
-fn a_duplicate_sequence_key_is_refused_not_merged() {
+fn an_identical_event_is_refused_as_a_replay() {
     let mut queue = BoundedQueue::<Payload>::for_class(PriorityClass::Position).expect("queue");
     assert_eq!(queue.push(position(7), 0), Ok(Admit::Queued));
     let refused = queue.push(position(7), 0).expect_err("duplicate");
-    assert!(matches!(refused, Overload::Duplicate { .. }));
+    match refused {
+        Overload::Duplicate { event, kind } => {
+            assert_eq!(kind, DuplicateKind::Replay);
+            assert_eq!(event.event_id().as_str(), "T-000007");
+        }
+        other => panic!("expected Duplicate, got {other:?}"),
+    }
     assert_eq!(queue.len(), 1);
     assert_eq!(queue.stats().duplicate, 1);
     assert_eq!(queue.stats().dropped, 0);
+}
+
+#[test]
+fn two_events_at_one_ordering_key_are_refused_as_ambiguous() {
+    // `IN-0021`: the same-priority order is the ordering key alone. A second
+    // event at one causal position therefore has no defined place, and giving
+    // it one from the event id would both invent a second scheduler axis and
+    // let an upstream duplicate through as two ordinary events.
+    let mut queue = BoundedQueue::<Payload>::for_class(PriorityClass::Position).expect("queue");
+    let first = event(EventPayloadKind::Timer, 7, "T-A", 1, 10);
+    let second = event(EventPayloadKind::Timer, 7, "T-B", 1, 20);
+    assert_eq!(first.ordering(), second.ordering());
+    assert_ne!(first.event_id(), second.event_id());
+
+    assert_eq!(queue.push(first, 0), Ok(Admit::Queued));
+    let refused = queue.push(second, 0).expect_err("ambiguous ordering key");
+    match refused {
+        Overload::Duplicate { event, kind } => {
+            assert_eq!(kind, DuplicateKind::Ambiguous);
+            assert_eq!(event.event_id().as_str(), "T-B", "handed back unchanged");
+            assert_eq!(*event.payload(), 20);
+        }
+        other => panic!("expected Duplicate, got {other:?}"),
+    }
+    assert_eq!(queue.len(), 1, "queue length is unchanged");
+    assert_eq!(queue.stats().duplicate, 1);
+    assert_eq!(queue.stats().dropped, 0);
+    assert_eq!(*queue.peek().expect("head").payload(), 10);
+}
+
+#[test]
+fn pop_order_follows_the_ordering_key_only() {
+    // The event ids sort the exact opposite way to the ordering keys, and they
+    // are pushed in a third order again.
+    let mut queue = BoundedQueue::<Payload>::for_class(PriorityClass::Position).expect("queue");
+    for (seq, id, payload) in [(20u64, "T-mmm", 2u64), (30, "T-aaa", 3), (10, "T-zzz", 1)] {
+        assert_eq!(
+            queue.push(event(EventPayloadKind::Timer, seq, id, 1, payload), 0),
+            Ok(Admit::Queued)
+        );
+    }
+    let mut served = Vec::new();
+    while let Some(event) = queue.pop() {
+        served.push((*event.payload(), event.event_id().as_str().to_string()));
+    }
+    assert_eq!(
+        served,
+        vec![
+            (1, "T-zzz".to_string()),
+            (2, "T-mmm".to_string()),
+            (3, "T-aaa".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn changing_only_the_event_id_cannot_change_the_schedule() {
+    // Same tape, same ordering keys, different identity strings — and the rows
+    // are pushed in the reverse order on the third run.
+    fn drain_payloads(ids: [&str; 4], reversed: bool) -> Vec<Payload> {
+        let mut queue = BoundedQueue::<Payload>::for_class(PriorityClass::Position).expect("queue");
+        let mut rows: Vec<(u64, &str)> = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| ((index as u64 + 1) * 10, *id))
+            .collect();
+        if reversed {
+            rows.reverse();
+        }
+        for (seq, id) in rows {
+            assert_eq!(
+                queue.push(event(EventPayloadKind::Timer, seq, id, 1, seq), 0),
+                Ok(Admit::Queued)
+            );
+        }
+        let mut payloads = Vec::new();
+        while let Some(event) = queue.pop() {
+            payloads.push(*event.payload());
+        }
+        payloads
+    }
+
+    let expected = vec![10, 20, 30, 40];
+    assert_eq!(drain_payloads(["a", "b", "c", "d"], false), expected);
+    assert_eq!(drain_payloads(["z", "y", "x", "w"], false), expected);
+    assert_eq!(drain_payloads(["z", "y", "x", "w"], true), expected);
+    assert_eq!(drain_payloads(["0", "ZZZ", "aaa", "~"], true), expected);
 }
 
 // ── P3: coalesce ─────────────────────────────────────────────────────────────
@@ -549,6 +652,178 @@ fn hot_market_coalesce_preserves_a_pinned_revision() {
         Ok(Admit::Coalesced)
     );
     assert_eq!(queue.stats().dropped, 1);
+}
+
+#[test]
+fn hot_market_coalesce_refuses_to_replace_a_newer_value_with_a_stale_one() {
+    // GPT-AUTO-CHECK-0006 repro: capacity 1, a fresh tick queued, an older one
+    // delivered late by a reconnect. "최신값 coalesce" means the latest value
+    // survives, not the last one to arrive.
+    let mut queue =
+        BoundedQueue::<Payload>::with_capacity(PriorityClass::HotMarket, 1, None).expect("queue");
+    let samsung = identity("KRX:005930", "TRADE");
+    assert_eq!(
+        queue.push_coalescible(market(20, 2, 2_000), 0, samsung.clone()),
+        Ok(Admit::Queued)
+    );
+    assert_eq!(
+        queue.push_coalescible(market(10, 1, 1_000), 0, samsung),
+        Ok(Admit::Superseded),
+        "a stale tick must not overwrite a newer one"
+    );
+
+    let stats = queue.stats();
+    assert_eq!(stats.coalesced, 0);
+    assert_eq!(stats.stale_dropped, 1);
+    assert_eq!(stats.dropped, 1);
+    assert_eq!(stats.backpressured, 0);
+    assert_eq!(queue.len(), 1);
+
+    let head = queue.pop().expect("head");
+    assert_eq!(head.source_revision(), SourceRevision::new(2));
+    assert_eq!(*head.payload(), 2_000);
+    assert_eq!(head.ordering().engine_delivery_seq, 20);
+}
+
+#[test]
+fn hot_market_coalesce_breaks_a_revision_tie_by_ordering_key() {
+    let samsung = identity("KRX:005930", "TRADE");
+
+    // same revision, lower ordering key: still stale
+    let mut queue =
+        BoundedQueue::<Payload>::with_capacity(PriorityClass::HotMarket, 1, None).expect("queue");
+    assert_eq!(
+        queue.push_coalescible(market(20, 5, 2_000), 0, samsung.clone()),
+        Ok(Admit::Queued)
+    );
+    assert_eq!(
+        queue.push_coalescible(market(10, 5, 1_000), 0, samsung.clone()),
+        Ok(Admit::Superseded)
+    );
+    assert_eq!(*queue.peek().expect("head").payload(), 2_000);
+    assert_eq!(queue.stats().stale_dropped, 1);
+
+    // same revision, higher ordering key: fresher, so it replaces
+    assert_eq!(
+        queue.push_coalescible(market(30, 5, 3_000), 0, samsung),
+        Ok(Admit::Coalesced)
+    );
+    assert_eq!(*queue.peek().expect("head").payload(), 3_000);
+    assert_eq!(queue.stats().coalesced, 1);
+    assert_eq!(queue.stats().dropped, 2);
+}
+
+#[test]
+fn hot_market_coalesce_survives_a_reconnect_storm() {
+    // Whatever order the ticks arrive in, the one value left is the newest.
+    let samsung = identity("KRX:005930", "TRADE");
+    for seed in 1..=50u64 {
+        let mut rng = Rng(seed);
+        let mut revisions: Vec<u64> = (1..=8).collect();
+        rng.shuffle(&mut revisions);
+
+        let mut queue = BoundedQueue::<Payload>::with_capacity(PriorityClass::HotMarket, 1, None)
+            .expect("queue");
+        for revision in &revisions {
+            let outcome = queue.push_coalescible(
+                market(revision * 10, *revision, revision * 1_000),
+                0,
+                samsung.clone(),
+            );
+            assert!(
+                matches!(
+                    outcome,
+                    Ok(Admit::Queued) | Ok(Admit::Coalesced) | Ok(Admit::Superseded)
+                ),
+                "seed {seed}: {outcome:?}"
+            );
+        }
+
+        let stats = queue.stats();
+        assert_eq!(stats.backpressured, 0, "seed {seed}");
+        assert_eq!(stats.coalesced + stats.stale_dropped, 7, "seed {seed}");
+        assert_eq!(stats.dropped, stats.coalesced + stats.stale_dropped);
+        assert_eq!(queue.len(), 1);
+        let head = queue.pop().expect("head");
+        assert_eq!(
+            head.source_revision(),
+            SourceRevision::new(8),
+            "seed {seed}: the newest revision must be the survivor"
+        );
+        assert_eq!(*head.payload(), 8_000);
+    }
+}
+
+#[test]
+fn a_stale_tick_is_dropped_before_the_pin_is_consulted() {
+    // The pin protects a queued revision from being *replaced*. A stale
+    // incoming tick was never going to replace it, so it is discarded quietly
+    // rather than reported as backpressure the producer should retry.
+    let mut queue =
+        BoundedQueue::<Payload>::with_capacity(PriorityClass::HotMarket, 1, None).expect("queue");
+    let samsung = identity("KRX:005930", "TRADE");
+    assert_eq!(
+        queue.push_coalescible(market(20, 77, 2_000), 0, samsung.clone()),
+        Ok(Admit::Queued)
+    );
+    queue.pin_revision(&instrument("KRX:005930"), SourceRevision::new(77));
+
+    assert_eq!(
+        queue.push_coalescible(market(10, 76, 1_000), 0, samsung.clone()),
+        Ok(Admit::Superseded),
+        "stale incoming: dropped quietly, not backpressured"
+    );
+    assert_eq!(queue.stats().backpressured, 0);
+    assert_eq!(queue.stats().stale_dropped, 1);
+
+    // A genuinely newer tick still hits the pin.
+    let refused = queue
+        .push_coalescible(market(30, 78, 3_000), 0, samsung)
+        .expect_err("the pinned revision still cannot be replaced");
+    assert!(matches!(
+        refused,
+        Overload::Backpressure {
+            reason: BackpressureReason::PinnedRevision,
+            ..
+        }
+    ));
+    assert_eq!(*queue.peek().expect("head").payload(), 2_000);
+}
+
+#[test]
+fn an_older_tick_queued_alongside_does_not_become_the_coalesce_victim() {
+    // With room to spare nothing is discarded, so two ticks of one stream can
+    // sit in the queue at once. The later coalesce must give way from the
+    // freshest of them, not from whichever was indexed last.
+    let mut queue =
+        BoundedQueue::<Payload>::with_capacity(PriorityClass::HotMarket, 2, None).expect("queue");
+    let samsung = identity("KRX:005930", "TRADE");
+    assert_eq!(
+        queue.push_coalescible(market(30, 3, 3_000), 0, samsung.clone()),
+        Ok(Admit::Queued)
+    );
+    assert_eq!(
+        queue.push_coalescible(market(10, 1, 1_000), 0, samsung.clone()),
+        Ok(Admit::Queued),
+        "there is room, so the out-of-order tick is simply kept"
+    );
+
+    // Now full. An older tick than the freshest queued one is refused as stale.
+    assert_eq!(
+        queue.push_coalescible(market(20, 2, 2_000), 0, samsung.clone()),
+        Ok(Admit::Superseded)
+    );
+    // A newer one gives way from revision 3, leaving revision 1 untouched.
+    assert_eq!(
+        queue.push_coalescible(market(40, 4, 4_000), 0, samsung),
+        Ok(Admit::Coalesced)
+    );
+
+    let mut payloads = Vec::new();
+    while let Some(event) = queue.pop() {
+        payloads.push(*event.payload());
+    }
+    assert_eq!(payloads, vec![1_000, 4_000]);
 }
 
 #[test]
@@ -672,6 +947,7 @@ fn queue_metrics_are_exact() {
     assert_eq!(stats.bytes_depth, 14);
     assert_eq!(stats.bytes_high_water, 14);
     assert_eq!(stats.coalesced, 1);
+    assert_eq!(stats.stale_dropped, 0);
     assert_eq!(stats.dropped, 1);
     assert_eq!(stats.deferred, 0);
     assert_eq!(stats.backpressured, 1);
@@ -681,7 +957,7 @@ fn queue_metrics_are_exact() {
 // ── determinism ──────────────────────────────────────────────────────────────
 
 #[test]
-fn pop_order_is_the_sequence_key_whatever_the_push_order_was() {
+fn pop_order_is_the_ordering_key_whatever_the_push_order_was() {
     let build = || {
         (0..64u64)
             .map(|i| position(1_000 - i * 7))
@@ -695,7 +971,7 @@ fn pop_order_is_the_sequence_key_whatever_the_push_order_was() {
     assert_eq!(expected.len(), 64);
     assert!(
         expected.windows(2).all(|pair| pair[0] < pair[1]),
-        "pop order must be ascending by sequence key"
+        "pop order must be ascending by ordering key"
     );
 
     for seed in 1..=100u64 {

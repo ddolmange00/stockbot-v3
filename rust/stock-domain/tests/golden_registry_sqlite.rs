@@ -19,7 +19,7 @@ use stock_domain::error::DomainError;
 use stock_domain::sqlite::registry::{
     self, DeploymentDraftRow, DeploymentMemberRow, PackageRecordRow, ResearchEventRow,
 };
-use stock_domain::sqlite::{self, Durability, WriterConnection, WriterId};
+use stock_domain::sqlite::{self, WriterConnection, WriterId};
 
 /// Session-scoped scratch file; removed on drop (including -wal/-shm siblings).
 struct Scratch(PathBuf);
@@ -524,17 +524,18 @@ fn a_fenced_writer_cannot_activate() {
     );
 }
 
-/// ⑧ Generation 2 is the generation that has the registry. A generation-1 file
-/// is refused rather than migrated, because there is no migration runner and an
-/// older build would write these tables without their immutability triggers.
+/// ⑧ The registry tables arrived in schema generation 2, and every file this
+/// build opens has them: a fresh file gets them from the DDL, and a
+/// generation-1 file gets them from the same DDL right after its migration
+/// commits (`golden_migrate.rs` owns that path and its fixtures).
 ///
 /// The current generation is read from [`sqlite::RUNTIME_SCHEMA_VERSION`] rather
 /// than written out again: a literal here would have to be edited by every
 /// later generation, and an assert that has to be edited is an assert that gets
-/// edited to whatever makes it pass. The refusal, not the number, is what this
-/// golden owns (generation 3 = capital reservation split + `PENDING_CANCEL`).
+/// edited to whatever makes it pass. The declaration, not the number, is what
+/// this golden owns (generation 3 = capital reservation split + `PENDING_CANCEL`).
 #[test]
-fn a_runtime_file_from_schema_version_one_is_refused() {
+fn the_registry_tables_are_declared_strict_on_a_current_file() {
     const {
         assert!(
             sqlite::RUNTIME_SCHEMA_VERSION >= 2,
@@ -542,26 +543,6 @@ fn a_runtime_file_from_schema_version_one_is_refused() {
         )
     };
 
-    let scratch = Scratch::new("schemagen");
-    let old_generation = sqlite::open_with_wal(
-        scratch.path(),
-        WriterId::StockRuntime,
-        sqlite::RUNTIME_DDL,
-        1,
-        Durability::Normal,
-    )
-    .expect("a generation-1 file can be created for the test");
-    drop(old_generation);
-
-    match scratch_open_current(&scratch) {
-        Err(DomainError::SchemaVersionMismatch { found, expected }) => {
-            assert_eq!(found, 1);
-            assert_eq!(expected, sqlite::RUNTIME_SCHEMA_VERSION);
-        }
-        other => panic!("expected SchemaVersionMismatch, got {other:?}"),
-    }
-
-    // And on a file this build did create, the registry tables are declared and
     // STRICT, so a REAL can never land in a revision column.
     let fresh = Scratch::new("schemagen-fresh");
     let db = fresh.open();
@@ -587,16 +568,6 @@ fn a_runtime_file_from_schema_version_one_is_refused() {
         Ok(())
     })
     .expect("readable");
-}
-
-fn scratch_open_current(scratch: &Scratch) -> Result<WriterConnection, DomainError> {
-    sqlite::open_with_wal(
-        scratch.path(),
-        WriterId::StockRuntime,
-        sqlite::RUNTIME_DDL,
-        sqlite::RUNTIME_SCHEMA_VERSION,
-        sqlite::durability_for(WriterId::StockRuntime),
-    )
 }
 
 /// ⑩ An open lot's pin is frozen by the database.

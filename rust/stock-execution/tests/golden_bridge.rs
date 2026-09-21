@@ -16,6 +16,10 @@
 //!    negative control so the difference is visible rather than asserted.
 //! 3. [`bridge_derives_the_pinned_idempotency_digest`] runs the W1 golden's
 //!    exact inputs through the bridge path and lands on the same pinned digest.
+//! 4. The `p0_8c0004_*` block pins the seam's *binding*: which intent may name
+//!    a netted delta's submission, and where that submission's scenario,
+//!    package and decision come from. The lot half of the same rule is in
+//!    `golden_netting_attribution.rs`.
 //!
 //! Fixture: account `KR-ACCT-1` on `MarketId::Kr`, instrument `KR-005930`,
 //! strategies `W01` and `W07`. Prices and money are on the scale-2 grid
@@ -32,12 +36,12 @@ use stock_domain::quality::Quality;
 use stock_domain::reconcile::ReconcileState;
 use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::attribution::{AllocationRule, BrokerFill, allocate_fill};
-use stock_execution::bridge::IntentIds;
 use stock_execution::error::ExecutionError;
 use stock_execution::idempotency::IdempotencyKey;
 use stock_execution::lot::{LotId, LotLedger};
 use stock_execution::netting::{
-    AccountKey, BrokerOrder, ExecutedAllocation, IntentId, StrategyId, StrategyIntent, net_intents,
+    AccountKey, BrokerOrder, ExecutedAllocation, IntentId, NettingResult, StrategyId,
+    StrategyIntent, net_intents,
 };
 use stock_execution::order::{
     ExecutionReason, OrderEvent, OrderIntent, OrderKind, OrderRecord, PackagePin, ScenarioPin,
@@ -98,14 +102,26 @@ fn intent_id(id: &str) -> IntentId {
     IntentId::new(id).expect("intent id")
 }
 
-fn ids(intent: &str, revision: u32) -> IntentIds {
-    IntentIds {
-        intent_id: intent_id(intent),
-        intent_revision: revision,
-        scenario_pin: ScenarioPin::new("SC-1", 2).expect("scenario pin"),
-        package_pin: PackagePin::new("PKG-1", PACKAGE_HASH).expect("package pin"),
-        entry_decision_id: "DEC-1".to_string(),
-    }
+/// The provenance a strategy's intents carry, and the only source the bridge
+/// and the lot book have for it.
+fn pin(strategy: &str) -> PositionPin {
+    pin_with(strategy, PACKAGE_HASH, 3)
+}
+
+/// The same pin with the package hash and scenario revision a hostile caller
+/// would want to move.
+fn pin_with(strategy: &str, package_hash: &str, scenario_revision: u32) -> PositionPin {
+    PositionPin::new(
+        format!("pkg-{strategy}"),
+        package_hash.to_string(),
+        "1.0.0".to_string(),
+        format!("scn-{strategy}"),
+        scenario_revision,
+        "pm.v1".to_string(),
+        format!("dec-{strategy}"),
+        strategy.to_string(),
+    )
+    .expect("position pin")
 }
 
 /// One strategy intent of the §14 example.
@@ -117,34 +133,64 @@ fn strategy_intent(
     limit: i64,
     seq: u64,
 ) -> StrategyIntent {
-    StrategyIntent {
-        intent_id: intent_id(id),
-        strategy_id: StrategyId::new(strategy).expect("strategy id"),
-        scenario_id: format!("scn-{strategy}"),
-        scenario_revision: 3,
-        package_hash: "a".repeat(64),
-        lot_id: Some(LotId::new(format!("lot-{strategy}")).expect("lot id")),
-        account: account(),
-        instrument_id: instrument(),
+    limited_intent(
+        id,
+        strategy,
         side,
-        qty: shares(qty),
-        limit: Some(price(limit)),
-        ordering: ordering(seq),
-    }
+        qty,
+        Some(price(limit)),
+        seq,
+        instrument(),
+    )
 }
 
-fn owner_pin(strategy: &str) -> PositionPin {
-    PositionPin::new(
-        format!("pkg-{strategy}"),
-        "b".repeat(64),
-        "1.0.0".to_string(),
-        format!("scn-{strategy}"),
-        3,
-        "pm.v1".to_string(),
-        format!("dec-{strategy}"),
-        strategy.to_string(),
+/// The same intent with an explicit limit and instrument, for the deltas the
+/// later goldens need.
+#[allow(clippy::too_many_arguments)]
+fn limited_intent(
+    id: &str,
+    strategy: &str,
+    side: Side,
+    qty: i64,
+    limit: Option<Price>,
+    seq: u64,
+    instrument_id: InstrumentId,
+) -> StrategyIntent {
+    StrategyIntent::new(
+        intent_id(id),
+        StrategyId::new(strategy).expect("strategy id"),
+        pin(strategy),
+        Some(LotId::new(format!("lot-{strategy}")).expect("lot id")),
+        account(),
+        instrument_id,
+        side,
+        shares(qty),
+        limit,
+        ordering(seq),
     )
-    .expect("position pin")
+    .expect("strategy intent")
+}
+
+/// One intent, netted on its own, so the batch's broker delta is exactly that
+/// intent's request and the intent is its only carrier.
+fn solo_netting(
+    id: &str,
+    strategy: &str,
+    side: Side,
+    qty: i64,
+    limit: Option<Price>,
+    instrument_id: InstrumentId,
+) -> NettingResult {
+    let intents = vec![limited_intent(
+        id,
+        strategy,
+        side,
+        qty,
+        limit,
+        1,
+        instrument_id.clone(),
+    )];
+    net_intents(&account(), &instrument_id, &intents).expect("netting")
 }
 
 /// Runs the eleven checks against a healthy KR snapshot set. A LIMIT order
@@ -243,10 +289,29 @@ fn strategy_14_example_walks_netting_to_a_matched_reconcile() {
     assert_eq!(netted.internal_netted_qty_raw(), 20);
 
     // ── hop 2: broker delta → order intent ───────────────────────────────
-    let ids = ids("i-w07", 1);
-    let intent = OrderIntent::from_broker_order(delta, &ids, POSITION_REVISION, TimeInForce::Day)
-        .expect("order intent");
+    // The carrier is proven, not asserted: `i-w07` is the only executed
+    // allocation of this delta, and its pin is where the order's provenance
+    // comes from.
+    let intent = OrderIntent::from_broker_order(
+        delta,
+        &netted,
+        &intent_id("i-w07"),
+        1,
+        POSITION_REVISION,
+        TimeInForce::Day,
+    )
+    .expect("order intent");
     assert_eq!(intent.intent_id(), "i-w07");
+    assert_eq!(
+        intent.scenario_pin(),
+        &ScenarioPin::new("scn-W07", 3).expect("scenario pin"),
+        "the scenario the carrying intent was authorized by"
+    );
+    assert_eq!(
+        intent.package_pin(),
+        &PackagePin::new("pkg-W07", PACKAGE_HASH).expect("package pin")
+    );
+    assert_eq!(intent.entry_decision_id(), "dec-W07");
     assert_eq!(intent.account_id(), ACCOUNT_ID);
     assert_eq!(intent.instrument_id(), &instrument());
     assert_eq!(intent.side(), Side::Sell);
@@ -346,7 +411,11 @@ fn strategy_14_example_walks_netting_to_a_matched_reconcile() {
     assert_eq!(rows.len(), 1, "W01 was internally netted, so it has no row");
     assert_eq!(rows[0].intent_id, intent_id("i-w07"));
     assert_eq!(rows[0].strategy_id.as_str(), "W07");
-    assert_eq!(rows[0].scenario_revision, 3);
+    assert_eq!(
+        rows[0].pin,
+        pin("W07"),
+        "provenance survives netting and attribution unchanged"
+    );
     assert_eq!(
         rows[0].lot_id.as_ref().map(LotId::as_str),
         Some("lot-W07"),
@@ -361,7 +430,6 @@ fn strategy_14_example_walks_netting_to_a_matched_reconcile() {
     );
 
     // ── hop 6: allocation → lot ledger ───────────────────────────────────
-    let owner = owner_pin("W07");
     let mut ledger = LotLedger::new(instrument());
     let opening = allocate_fill(
         &BrokerFill {
@@ -375,8 +443,7 @@ fn strategy_14_example_walks_netting_to_a_matched_reconcile() {
         &[ExecutedAllocation {
             intent_id: intent_id("i-open"),
             strategy_id: StrategyId::new("W07").expect("strategy id"),
-            scenario_id: "scn-W07".to_string(),
-            scenario_revision: 3,
+            pin: pin("W07"),
             lot_id: Some(LotId::new("lot-W07").expect("lot id")),
             side: Side::Buy,
             qty: shares(30),
@@ -387,9 +454,14 @@ fn strategy_14_example_walks_netting_to_a_matched_reconcile() {
     )
     .expect("opening allocation");
     ledger
-        .open_lot(&opening[0], price(9_000), &owner)
+        .open_lot(&opening[0], price(9_000))
         .expect("open lot");
     let lot_id = LotId::new("lot-W07").expect("lot id");
+    assert_eq!(
+        ledger.lot(&lot_id).expect("lot").management_owner(),
+        &pin("W07"),
+        "the lot is pinned to the provenance its own fill carried"
+    );
     // 30 × 90.00 = 2,700.00.
     assert_eq!(
         ledger.lot(&lot_id).expect("lot").cost_basis(),
@@ -447,15 +519,19 @@ fn strategy_14_example_walks_netting_to_a_matched_reconcile() {
 
 /// A 100-share order that filled 40 and had its unfilled 60 cancelled.
 fn partially_filled_then_cancelled() -> OrderRecord {
+    let netted = solo_netting(
+        "i-w07",
+        "W07",
+        Side::Sell,
+        100,
+        Some(price(9_900)),
+        instrument(),
+    );
     let intent = OrderIntent::from_broker_order(
-        &BrokerOrder {
-            account: account(),
-            instrument_id: instrument(),
-            side: Side::Sell,
-            qty: shares(100),
-            limit: Some(price(9_900)),
-        },
-        &ids("i-w07", 1),
+        netted.broker_delta.as_ref().expect("delta"),
+        &netted,
+        &intent_id("i-w07"),
+        1,
         POSITION_REVISION,
         TimeInForce::Day,
     )
@@ -598,22 +674,26 @@ fn a_cancelled_record_against_a_filled_broker_is_a_terminal_contradiction() {
 // ── 3. the idempotency key survives the bridge path ──────────────────────────
 
 /// The W1 golden derives its key straight from the four inputs and pins the
-/// digest. The same four inputs arriving as a [`BrokerOrder`] plus
-/// [`IntentIds`] must land on that identical digest — otherwise a restart that
-/// rebuilt the intent from netting would submit under a second key and the
-/// duplicate-submit guard would be blind.
+/// digest. The same four inputs arriving as a netted delta must land on that
+/// identical digest — otherwise a restart that rebuilt the intent from netting
+/// would submit under a second key and the duplicate-submit guard would be
+/// blind.
 #[test]
 fn bridge_derives_the_pinned_idempotency_digest() {
     let w1_instrument = InstrumentId::new("KRX:005930").expect("instrument");
+    let netted = solo_netting(
+        "INT-0001",
+        "W01",
+        Side::Buy,
+        100,
+        Some(price(10_000)),
+        w1_instrument.clone(),
+    );
     let intent = OrderIntent::from_broker_order(
-        &BrokerOrder {
-            account: AccountKey::new("KR-ACCT-1", MarketId::Kr).expect("account"),
-            instrument_id: w1_instrument.clone(),
-            side: Side::Buy,
-            qty: shares(100),
-            limit: Some(price(10_000)),
-        },
-        &ids("INT-0001", 7),
+        netted.broker_delta.as_ref().expect("delta"),
+        &netted,
+        &intent_id("INT-0001"),
+        7,
         3,
         TimeInForce::Day,
     )
@@ -635,15 +715,12 @@ fn bridge_derives_the_pinned_idempotency_digest() {
 /// shape `OrderIntent::new` would refuse if the two disagreed.
 #[test]
 fn a_limitless_delta_becomes_a_market_order() {
+    let netted = solo_netting("i-w07", "W07", Side::Sell, 10, None, instrument());
     let intent = OrderIntent::from_broker_order(
-        &BrokerOrder {
-            account: account(),
-            instrument_id: instrument(),
-            side: Side::Sell,
-            qty: shares(10),
-            limit: None,
-        },
-        &ids("i-w07", 1),
+        netted.broker_delta.as_ref().expect("delta"),
+        &netted,
+        &intent_id("i-w07"),
+        1,
         POSITION_REVISION,
         TimeInForce::Ioc,
     )
@@ -705,4 +782,336 @@ fn only_a_fill_event_becomes_a_broker_fill() {
             "expected a refusal for {event:?}, got {err:?}"
         );
     }
+}
+
+// ── 5. P0 (GPT-AUTO-CHECK-8c-0004): the submit identity is bound ─────────────
+//
+// `GPT-AUTO-CHECK-8c-0004` P0-1: the netted broker delta used to be paired with
+// a caller-supplied bag of ids, so `SELL 10` authorized by `W07` on scenario
+// `scn-W07` revision 3 could be submitted as `totally-unbound-carrier` pinned
+// to an unrelated scenario, package and decision — and `intent_id` is an input
+// to the restart-stable idempotency digest.
+//
+// The fix is that `from_broker_order` takes the whole `NettingResult`. The
+// hostile carrier of the audit's probe is no longer a refusal path but an
+// absent one: there is no parameter through which a scenario revision, a
+// package hash or a decision id can be supplied at all. What remains to pin is
+// the refusals and the digest.
+
+/// The §14 example: `W01 ADD +20`, `W07 EXIT −30` → one broker `SELL 10`
+/// carried by `i-w07` alone.
+fn strategy_14_netting() -> NettingResult {
+    let batch = vec![
+        strategy_intent("i-w01", "W01", Side::Buy, 20, 10_000, 1),
+        strategy_intent("i-w07", "W07", Side::Sell, 30, 9_900, 2),
+    ];
+    net_intents(&account(), &instrument(), &batch).expect("netting")
+}
+
+/// The audit's probe carrier. `totally-unbound-carrier` is in no attribution
+/// layer of this batch, so it carries none of the delta and cannot name the
+/// submission.
+#[test]
+fn p0_8c0004_an_unbound_intent_id_cannot_carry_the_netted_delta() {
+    let netted = strategy_14_netting();
+    let err = OrderIntent::from_broker_order(
+        netted.broker_delta.as_ref().expect("delta"),
+        &netted,
+        &intent_id("totally-unbound-carrier"),
+        1,
+        POSITION_REVISION,
+        TimeInForce::Day,
+    )
+    .expect_err("an unrelated intent id may not carry this delta");
+    assert_eq!(
+        err,
+        ExecutionError::UnboundProvenance {
+            intent_id: "totally-unbound-carrier".to_string(),
+            reason: "names no executed allocation carrying this delta",
+        }
+    );
+}
+
+/// `i-w01` is a real intent of this very batch — it is in `INTENT_ATTRIBUTION`
+/// — but its whole +20 was netted internally, so it reached the broker with
+/// nothing and has no `EXECUTED_ALLOCATION` row. Being in the batch is not
+/// being a carrier.
+#[test]
+fn p0_8c0004_an_internally_netted_intent_is_not_a_carrier() {
+    let netted = strategy_14_netting();
+    assert!(
+        netted
+            .intent_attribution
+            .iter()
+            .any(|row| row.intent_id == intent_id("i-w01")),
+        "i-w01 is in layer 1"
+    );
+    assert!(
+        !netted
+            .executed_allocation
+            .iter()
+            .any(|row| row.intent_id == intent_id("i-w01")),
+        "and in no row of layer 2"
+    );
+
+    let err = OrderIntent::from_broker_order(
+        netted.broker_delta.as_ref().expect("delta"),
+        &netted,
+        &intent_id("i-w01"),
+        1,
+        POSITION_REVISION,
+        TimeInForce::Day,
+    )
+    .expect_err("an internally netted intent carries none of the delta");
+    assert!(
+        matches!(err, ExecutionError::UnboundProvenance { .. }),
+        "got {err}"
+    );
+}
+
+/// The order and the provenance must describe the same delta. A quantity, a
+/// limit, a side, an instrument or an account that is not the batch's own is
+/// refused rather than submitted under this batch's pins.
+#[test]
+fn p0_8c0004_an_order_that_is_not_the_netted_delta_is_refused() {
+    let netted = strategy_14_netting();
+    let delta = netted.broker_delta.as_ref().expect("delta");
+
+    let mut bigger = delta.clone();
+    bigger.qty = shares(11);
+    let mut repriced = delta.clone();
+    repriced.limit = Some(price(9_800));
+    let mut flipped = delta.clone();
+    flipped.side = Side::Buy;
+    let mut elsewhere = delta.clone();
+    elsewhere.instrument_id = InstrumentId::new("KR-000660").expect("instrument");
+    let mut other_account = delta.clone();
+    other_account.account = AccountKey::new("KR-ACCT-2", MarketId::Kr).expect("account");
+
+    for order in [bigger, repriced, flipped, elsewhere, other_account] {
+        let err = OrderIntent::from_broker_order(
+            &order,
+            &netted,
+            &intent_id("i-w07"),
+            1,
+            POSITION_REVISION,
+            TimeInForce::Day,
+        )
+        .expect_err("this is not the batch's broker delta");
+        assert_eq!(
+            err,
+            ExecutionError::UnboundProvenance {
+                intent_id: "i-w07".to_string(),
+                reason: "the order handed in is not this batch's broker delta",
+            },
+            "for {order:?}"
+        );
+    }
+}
+
+/// A batch that nets exactly flat asks the broker for nothing, so no identity
+/// can be bound to it.
+#[test]
+fn p0_8c0004_a_flat_batch_has_no_delta_to_carry() {
+    let batch = vec![
+        strategy_intent("i-w01", "W01", Side::Buy, 30, 10_000, 1),
+        strategy_intent("i-w07", "W07", Side::Sell, 30, 9_900, 2),
+    ];
+    let netted = net_intents(&account(), &instrument(), &batch).expect("netting");
+    assert!(netted.broker_delta.is_none());
+    assert_eq!(netted.submit_identity(), None);
+
+    let err = OrderIntent::from_broker_order(
+        &BrokerOrder {
+            account: account(),
+            instrument_id: instrument(),
+            side: Side::Sell,
+            qty: shares(10),
+            limit: Some(price(9_900)),
+        },
+        &netted,
+        &intent_id("i-w07"),
+        1,
+        POSITION_REVISION,
+        TimeInForce::Day,
+    )
+    .expect_err("no delta");
+    assert_eq!(
+        err,
+        ExecutionError::UnboundProvenance {
+            intent_id: "i-w07".to_string(),
+            reason: "the netted batch produced no broker order",
+        }
+    );
+}
+
+/// With several carriers, `submit_identity` is the causally first one and any
+/// other carrier is accepted too — the rule refuses non-contributors, it does
+/// not pick a winner for the caller. Whichever is chosen, the pins are that
+/// carrier's own.
+#[test]
+fn p0_8c0004_any_contributing_carrier_is_accepted_and_the_default_is_deterministic() {
+    let batch = vec![
+        strategy_intent("i-buy", "B00", Side::Buy, 20, 10_000, 1),
+        strategy_intent("i-s1", "S01", Side::Sell, 10, 9_900, 2),
+        strategy_intent("i-s2", "S02", Side::Sell, 10, 9_900, 3),
+        strategy_intent("i-s3", "S03", Side::Sell, 10, 9_900, 4),
+    ];
+    let netted = net_intents(&account(), &instrument(), &batch).expect("netting");
+    let delta = netted.broker_delta.as_ref().expect("delta");
+    assert_eq!(delta.qty, shares(10), "30 sold − 20 bought");
+    assert_eq!(
+        netted.submit_identity(),
+        Some(&intent_id("i-s1")),
+        "the causally first contributor"
+    );
+
+    for (carrier, strategy) in [("i-s1", "S01"), ("i-s2", "S02"), ("i-s3", "S03")] {
+        let intent = OrderIntent::from_broker_order(
+            delta,
+            &netted,
+            &intent_id(carrier),
+            1,
+            POSITION_REVISION,
+            TimeInForce::Day,
+        )
+        .expect("a contributing carrier");
+        assert_eq!(intent.intent_id(), carrier);
+        assert_eq!(
+            intent.scenario_pin(),
+            &ScenarioPin::new(format!("scn-{strategy}"), 3).expect("scenario pin"),
+            "each carrier submits under its own provenance"
+        );
+        assert_eq!(intent.entry_decision_id(), format!("dec-{strategy}"));
+    }
+
+    // The fully netted buyer is still not a carrier.
+    assert!(
+        OrderIntent::from_broker_order(
+            delta,
+            &netted,
+            &intent_id("i-buy"),
+            1,
+            POSITION_REVISION,
+            TimeInForce::Day,
+        )
+        .is_err()
+    );
+}
+
+/// Restart safety, end to end: re-running netting from the same intents and
+/// re-deriving the intent, then round-tripping that intent through its own wire
+/// form, lands on one digest. A carrier substituted on replay would move it —
+/// which is why the substitution has no API.
+#[test]
+fn p0_8c0004_a_restart_and_a_wire_round_trip_reproduce_one_digest() {
+    let first = strategy_14_netting();
+    let intent = OrderIntent::from_broker_order(
+        first.broker_delta.as_ref().expect("delta"),
+        &first,
+        &intent_id("i-w07"),
+        1,
+        POSITION_REVISION,
+        TimeInForce::Day,
+    )
+    .expect("order intent");
+
+    // Restart: the same intents netted again, the same carrier bound again.
+    let replayed = strategy_14_netting();
+    assert_eq!(replayed, first, "netting is deterministic");
+    let rebuilt = OrderIntent::from_broker_order(
+        replayed.broker_delta.as_ref().expect("delta"),
+        &replayed,
+        &intent_id("i-w07"),
+        1,
+        POSITION_REVISION,
+        TimeInForce::Day,
+    )
+    .expect("order intent");
+    assert_eq!(rebuilt, intent);
+
+    // Wire: persisted and read back through the validating `TryFrom`.
+    let json = serde_json::to_string(&intent).expect("serialize");
+    let restored: OrderIntent = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(restored, intent);
+    assert_eq!(restored.idempotency_key(), intent.idempotency_key());
+    assert_eq!(
+        restored.idempotency_key(),
+        &IdempotencyKey::derive(ACCOUNT_ID, &instrument(), "i-w07", 1).expect("key")
+    );
+    assert_eq!(restored.scenario_pin(), intent.scenario_pin());
+    assert_eq!(restored.package_pin(), intent.package_pin());
+    assert_eq!(restored.entry_decision_id(), "dec-W07");
+}
+
+/// The other half of the audit's sketch: a carrier for `i-w07` with a
+/// mismatched scenario revision, package hash or decision id. It cannot be
+/// *supplied*, so the only way to get one is to change the intent itself — and
+/// that changes who the fill is attributed to and what the lot is pinned to, in
+/// every layer at once, which is the property the fix is for.
+#[test]
+fn p0_8c0004_a_mismatched_pin_has_to_change_the_intent_it_cannot_be_attached() {
+    let authoritative = strategy_14_netting();
+    let bound = OrderIntent::from_broker_order(
+        authoritative.broker_delta.as_ref().expect("delta"),
+        &authoritative,
+        &intent_id("i-w07"),
+        1,
+        POSITION_REVISION,
+        TimeInForce::Day,
+    )
+    .expect("order intent");
+    assert_eq!(bound.scenario_pin().scenario_revision(), 3);
+    assert_eq!(bound.package_pin().package_hash(), PACKAGE_HASH);
+
+    // A batch whose W07 intent really is on revision 999 and another package.
+    let hostile_batch = vec![
+        strategy_intent("i-w01", "W01", Side::Buy, 20, 10_000, 1),
+        StrategyIntent::new(
+            intent_id("i-w07"),
+            StrategyId::new("W07").expect("strategy id"),
+            pin_with("W07", &"c".repeat(64), 999),
+            Some(LotId::new("lot-W07").expect("lot id")),
+            account(),
+            instrument(),
+            Side::Sell,
+            shares(30),
+            Some(price(9_900)),
+            ordering(2),
+        )
+        .expect("strategy intent"),
+    ];
+    let hostile = net_intents(&account(), &instrument(), &hostile_batch).expect("netting");
+
+    // The broker delta is byte-identical — the difference is only provenance.
+    assert_eq!(hostile.broker_delta, authoritative.broker_delta);
+    assert_ne!(
+        hostile.executed_allocation,
+        authoritative.executed_allocation
+    );
+
+    let rebound = OrderIntent::from_broker_order(
+        hostile.broker_delta.as_ref().expect("delta"),
+        &hostile,
+        &intent_id("i-w07"),
+        1,
+        POSITION_REVISION,
+        TimeInForce::Day,
+    )
+    .expect("order intent");
+    assert_eq!(
+        rebound.scenario_pin().scenario_revision(),
+        999,
+        "the order reports the revision its own intent carried"
+    );
+    assert_eq!(rebound.package_pin().package_hash(), "c".repeat(64));
+
+    // Which is the point: the two orders are distinguishable, and the delta
+    // authorized by revision 3 can never be recorded as revision 999.
+    assert_ne!(rebound, bound);
+    assert_eq!(
+        rebound.idempotency_key(),
+        bound.idempotency_key(),
+        "the submit key is account × instrument × intent × revision, which did not change"
+    );
 }

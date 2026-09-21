@@ -56,6 +56,7 @@ use std::collections::BTreeMap;
 
 use stock_domain::error::DomainError;
 use stock_domain::numeric::{Money, Price, Qty};
+use stock_domain::package::PositionPin;
 use stock_domain::time::OrderingKey;
 use stock_position::{FillId, OrderId, Side};
 use thiserror::Error;
@@ -118,8 +119,13 @@ pub struct VirtualFillAllocation {
     pub intent_id: IntentId,
     /// Strategy credited.
     pub strategy_id: StrategyId,
-    /// Immutable scenario revision credited.
-    pub scenario_revision: u32,
+    /// Provenance credited, copied unchanged from
+    /// [`ExecutedAllocation::pin`] — package, scenario, policy version, entry
+    /// decision and management owner in one value. It is what
+    /// [`crate::lot::LotLedger::open_lot`] pins a lot to, so a fill can only
+    /// ever open or extend a lot under the strategy state that authorized the
+    /// order.
+    pub pin: PositionPin,
     /// Lot the share belongs to, when the intent named one.
     pub lot_id: Option<LotId>,
     /// Shares credited; `Σ == fill.qty` exactly.
@@ -137,7 +143,7 @@ pub struct VirtualFillAllocation {
 struct AllocEntry {
     intent_id: IntentId,
     strategy_id: StrategyId,
-    scenario_revision: u32,
+    pin: PositionPin,
     lot_id: Option<LotId>,
     ordering: OrderingKey,
     target_raw: i64,
@@ -194,10 +200,21 @@ impl FillAllocator {
                     row.ordering.stable_id.clone(),
                 ));
             }
+            // The pin is what the lot book will be pinned to, and a row whose
+            // pin names a different owner than the row's own strategy would
+            // credit one strategy and pin another. `StrategyIntent::new`
+            // already refuses that upstream; re-checked here because an
+            // `ExecutedAllocation` is a plain record a caller can also build.
+            if row.pin.management_owner_strategy != row.strategy_id.as_str() {
+                return Err(AttributionError::InvalidField {
+                    field: "allocation.pin.management_owner_strategy",
+                    reason: "must name the allocation's own strategy",
+                });
+            }
             entries.push(AllocEntry {
                 intent_id: row.intent_id.clone(),
                 strategy_id: row.strategy_id.clone(),
-                scenario_revision: row.scenario_revision,
+                pin: row.pin.clone(),
                 lot_id: row.lot_id.clone(),
                 ordering: row.ordering.clone(),
                 target_raw: row.qty.raw(),
@@ -356,7 +373,7 @@ impl FillAllocator {
                 fill_id: fill.fill_id.clone(),
                 intent_id: entry.intent_id.clone(),
                 strategy_id: entry.strategy_id.clone(),
-                scenario_revision: entry.scenario_revision,
+                pin: entry.pin.clone(),
                 lot_id: entry.lot_id.clone(),
                 allocated_qty: Qty::new(*qty_raw, 0)?,
                 allocated_fee: Money::new(*fee_raw, scale)?,

@@ -46,13 +46,30 @@ pub enum DomainError {
     #[error("sqlite writer lease was taken over; fencing token is stale")]
     LeaseLost,
 
-    /// The database on disk was written by a different schema generation.
+    /// The database on disk changed generation underneath a migration: the
+    /// `PRAGMA user_version` read inside `BEGIN IMMEDIATE` was not the one the
+    /// plan was built for, so another process migrated the file first and its
+    /// steps are not ours to redo.
     #[error("sqlite schema version mismatch: found {found}, expected {expected}")]
     SchemaVersionMismatch {
         /// `PRAGMA user_version` read from the file.
         found: i64,
         /// Version this build of the DDL expects.
         expected: i64,
+    },
+
+    /// The file names a schema generation this build cannot migrate from, so it
+    /// is left exactly as it is: newer than this build, or a generation that was
+    /// never released and therefore has no written migration
+    /// (GPT-PROPOSAL-8c-0001 §4.3).
+    #[error("sqlite schema generation {found} cannot be migrated to {expected}: {reason}")]
+    SchemaMigrationUnavailable {
+        /// `PRAGMA user_version` read from the file.
+        found: i64,
+        /// Generation this build's DDL is.
+        expected: i64,
+        /// Why no path exists, in words an operator can act on.
+        reason: String,
     },
 
     /// `planned_tranches` was zero, so the plan can never place an order.

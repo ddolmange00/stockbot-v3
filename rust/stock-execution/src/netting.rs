@@ -22,6 +22,19 @@
 //!   fill allocation is ever produced for it: a virtual +20/−30 recorded as a
 //!   real fill would fabricate turnover and cost.
 //!
+//! # Provenance travels, it is never re-supplied
+//!
+//! Each [`StrategyIntent`] carries one [`PositionPin`] — package id, package
+//! hash, package version, scenario id, scenario revision, position-policy
+//! version, entry decision and management owner (`IMP-40-LIFECYCLE.md` §9/§14).
+//! That pin is copied verbatim onto every [`ExecutedAllocation`] it carries,
+//! from there onto every
+//! [`VirtualFillAllocation`](crate::attribution::VirtualFillAllocation), and
+//! from there onto the [`PositionLot`](crate::lot::PositionLot) the fill opens.
+//! Nothing downstream takes a pin as an argument, so no seam can pair a broker
+//! delta or a filled lot with a strategy state that did not authorize it
+//! (`GPT-AUTO-CHECK-8c-0004` P0-1/P0-2).
+//!
 //! The worked example of §15 is the first golden: `W01 ADD +20` and
 //! `W07 EXIT −30` produce one broker order `SELL 10`, an intent attribution of
 //! `+20 / −30`, an executed allocation of `W07 → 10`, and an internal netted
@@ -56,6 +69,7 @@ use stock_domain::error::DomainError;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Money, Price, Qty};
+use stock_domain::package::PositionPin;
 use stock_domain::time::OrderingKey;
 use stock_position::{OrderId, Side};
 use thiserror::Error;
@@ -153,34 +167,146 @@ impl AccountKey {
 /// record the execution layer builds afterwards: the netter runs *before* an
 /// order exists. Transport types (`ipc_domain::*V1`) are never used here
 /// (`IMP-CODE-RULES` §1).
+///
+/// Provenance is the whole [`PositionPin`] rather than a handful of loose
+/// strings, so the origin of an intent is one value that travels intact to
+/// [`ExecutedAllocation`], [`crate::attribution::VirtualFillAllocation`] and
+/// finally [`crate::lot::PositionLot`]. Fields are private and
+/// [`StrategyIntent::new`] is the only way in, which is what makes
+/// `strategy_id == pin.management_owner_strategy` an invariant rather than a
+/// convention (`IMP-CODE-RULES` §2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StrategyIntent {
+    intent_id: IntentId,
+    strategy_id: StrategyId,
+    pin: PositionPin,
+    lot_id: Option<LotId>,
+    account: AccountKey,
+    instrument_id: InstrumentId,
+    side: Side,
+    qty: Qty,
+    limit: Option<Price>,
+    ordering: OrderingKey,
+}
+
+impl StrategyIntent {
+    /// The one construction path.
+    ///
+    /// Refuses a quantity that is not strictly positive whole shares, a pin
+    /// with a blank scenario id or package hash, and — the reason this
+    /// constructor exists — a pin whose
+    /// [`PositionPin::management_owner_strategy`] is not the `strategy_id` that
+    /// issued the intent. `STRATEGY.md` §14 gives a lot exactly one management
+    /// owner; an intent that says one strategy and pins another would carry
+    /// that contradiction all the way to the lot book.
+    ///
+    /// # Errors
+    ///
+    /// [`NettingError::InvalidQty`], [`NettingError::BlankField`] or
+    /// [`NettingError::OwnerMismatch`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        intent_id: IntentId,
+        strategy_id: StrategyId,
+        pin: PositionPin,
+        lot_id: Option<LotId>,
+        account: AccountKey,
+        instrument_id: InstrumentId,
+        side: Side,
+        qty: Qty,
+        limit: Option<Price>,
+        ordering: OrderingKey,
+    ) -> Result<StrategyIntent, NettingError> {
+        if qty.scale() != 0 {
+            return Err(NettingError::InvalidQty {
+                intent_id,
+                reason: "must be whole shares (scale 0)",
+            });
+        }
+        if qty.raw() <= 0 {
+            return Err(NettingError::InvalidQty {
+                intent_id,
+                reason: "must be strictly positive",
+            });
+        }
+        if pin.scenario_id.trim().is_empty() {
+            return Err(NettingError::BlankField("strategy_intent.pin.scenario_id"));
+        }
+        if pin.package_hash.trim().is_empty() {
+            return Err(NettingError::BlankField("strategy_intent.pin.package_hash"));
+        }
+        if pin.management_owner_strategy != strategy_id.as_str() {
+            return Err(NettingError::OwnerMismatch {
+                intent_id,
+                strategy_id: strategy_id.as_str().to_string(),
+                pin_owner: pin.management_owner_strategy,
+            });
+        }
+        Ok(StrategyIntent {
+            intent_id,
+            strategy_id,
+            pin,
+            lot_id,
+            account,
+            instrument_id,
+            side,
+            qty,
+            limit,
+            ordering,
+        })
+    }
+
     /// Stable intent id, unique inside the batch.
-    pub intent_id: IntentId,
-    /// Strategy that issued it.
-    pub strategy_id: StrategyId,
-    /// Scenario that produced it.
-    pub scenario_id: String,
-    /// Immutable scenario revision.
-    pub scenario_revision: u32,
-    /// Content address of the strategy package that produced it.
-    pub package_hash: String,
+    pub const fn intent_id(&self) -> &IntentId {
+        &self.intent_id
+    }
+
+    /// Strategy that issued it, equal to the pin's management owner.
+    pub const fn strategy_id(&self) -> &StrategyId {
+        &self.strategy_id
+    }
+
+    /// Everything about where the intent came from (`IMP-40` §9 provenance).
+    pub const fn pin(&self) -> &PositionPin {
+        &self.pin
+    }
+
     /// Lot this intent manages, when it manages an existing one. `None` for an
     /// intent that would open a new lot.
-    pub lot_id: Option<LotId>,
+    pub fn lot_id(&self) -> Option<&LotId> {
+        self.lot_id.as_ref()
+    }
+
     /// Account the intent is for; must equal the batch account.
-    pub account: AccountKey,
+    pub const fn account(&self) -> &AccountKey {
+        &self.account
+    }
+
     /// Instrument; must equal the batch instrument.
-    pub instrument_id: InstrumentId,
+    pub const fn instrument_id(&self) -> &InstrumentId {
+        &self.instrument_id
+    }
+
     /// Buy or sell.
-    pub side: Side,
+    pub const fn side(&self) -> Side {
+        self.side
+    }
+
     /// Whole shares, strictly positive.
-    pub qty: Qty,
+    pub const fn qty(&self) -> Qty {
+        self.qty
+    }
+
     /// Limit price; `None` means the execution layer chooses
     /// (`STRATEGY.md` §14 "호가 기반 지정가 집행").
-    pub limit: Option<Price>,
+    pub const fn limit(&self) -> Option<Price> {
+        self.limit
+    }
+
     /// Causal order. The only ordering input the netter reads.
-    pub ordering: OrderingKey,
+    pub const fn ordering(&self) -> &OrderingKey {
+        &self.ordering
+    }
 }
 
 /// A cancel request, before duplicate merging.
@@ -226,20 +352,26 @@ pub struct IntentAttribution {
 
 /// `EXECUTED_ALLOCATION`: the share of the broker delta an intent carries.
 ///
-/// Only these rows may receive a fill. The strategy/scenario/lot axes travel
+/// Only these rows may receive a fill. The strategy/provenance/lot axes travel
 /// with the row so [`crate::attribution`] can build a
 /// `VIRTUAL_FILL_ALLOCATION` without a second lookup — lot attribution is
 /// preserved through netting (`STRATEGY.md` §14).
+///
+/// [`ExecutedAllocation::pin`] is the [`StrategyIntent`]'s own pin, copied
+/// verbatim. It is also the *only* authority downstream: the bridge reads the
+/// submitted order's provenance off one of these rows
+/// ([`crate::order::OrderIntent::from_broker_order`]) and the lot book reads a
+/// lot's owner off the allocation derived from it, so neither can be handed a
+/// pin that names a strategy state which did not authorize the broker delta.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutedAllocation {
     /// Intent id.
     pub intent_id: IntentId,
     /// Strategy that issued it.
     pub strategy_id: StrategyId,
-    /// Scenario that produced it.
-    pub scenario_id: String,
-    /// Immutable scenario revision.
-    pub scenario_revision: u32,
+    /// Where the intent came from, copied unchanged from
+    /// [`StrategyIntent::pin`].
+    pub pin: PositionPin,
     /// Lot the fill belongs to, when the intent named one.
     pub lot_id: Option<LotId>,
     /// Side of the broker delta (identical for every row).
@@ -325,6 +457,27 @@ impl NettingResult {
     pub fn internal_netted_qty_raw(&self) -> i64 {
         self.internal_netted.iter().map(|n| n.qty.raw()).sum()
     }
+
+    /// The intent id the broker delta is submitted under, when there is a delta.
+    ///
+    /// A netted order is carried by one or more [`ExecutedAllocation`] rows and
+    /// exactly one of them names the submission ([`crate::idempotency`] keys a
+    /// submit on `intent_id` + `intent_revision`). Which one is a *choice*, and
+    /// a choice that changes across a restart would change the idempotency
+    /// digest of the very same delta — so it is made here, by the same rule the
+    /// rest of this module orders by: the causally first contributor
+    /// ([`OrderingKey`] ascending, and `net_intents` has already refused a
+    /// batch whose keys tie).
+    ///
+    /// Any other contributing row is a legitimate carrier too; the bridge
+    /// accepts whichever contributor the caller names and refuses everything
+    /// else. This is the answer for a caller that has no reason to prefer one.
+    pub fn submit_identity(&self) -> Option<&IntentId> {
+        self.executed_allocation
+            .iter()
+            .min_by(|a, b| a.ordering.cmp(&b.ordering))
+            .map(|row| &row.intent_id)
+    }
 }
 
 // ── errors ───────────────────────────────────────────────────────────────────
@@ -388,6 +541,20 @@ pub enum NettingError {
         intent_id: IntentId,
         /// What was wrong.
         reason: &'static str,
+    },
+
+    /// The intent's `strategy_id` and its pin's
+    /// [`PositionPin::management_owner_strategy`] name different strategies.
+    /// `STRATEGY.md` §14 gives a lot one management owner, so the two cannot
+    /// disagree at the point the provenance enters the chain.
+    #[error("intent {intent_id} is issued by {strategy_id} but pinned to owner {pin_owner}")]
+    OwnerMismatch {
+        /// Offending intent.
+        intent_id: IntentId,
+        /// Strategy on the intent.
+        strategy_id: String,
+        /// Owner named by the pin.
+        pin_owner: String,
     },
 
     /// Two values that must live on one grid had different scales.
@@ -515,8 +682,10 @@ pub fn net_intents(
         return Err(NettingError::NoIntents);
     }
 
-    // Validate every intent before anything is computed, so a refusal never
-    // leaves a half-built result.
+    // Scope: the per-intent invariants (quantity, provenance, owner) are
+    // already guaranteed by `StrategyIntent::new`, so only what the *batch*
+    // decides is checked here. Validated before anything is computed, so a
+    // refusal never leaves a half-built result.
     for intent in intents {
         if intent.account != *account {
             return Err(NettingError::AccountMismatch {
@@ -533,24 +702,6 @@ pub fn net_intents(
                 found: intent.instrument_id.as_str().to_string(),
                 expected: instrument.as_str().to_string(),
             });
-        }
-        if intent.qty.scale() != 0 {
-            return Err(NettingError::InvalidQty {
-                intent_id: intent.intent_id.clone(),
-                reason: "must be whole shares (scale 0)",
-            });
-        }
-        if intent.qty.raw() <= 0 {
-            return Err(NettingError::InvalidQty {
-                intent_id: intent.intent_id.clone(),
-                reason: "must be strictly positive",
-            });
-        }
-        if intent.scenario_id.trim().is_empty() {
-            return Err(NettingError::BlankField("strategy_intent.scenario_id"));
-        }
-        if intent.package_hash.trim().is_empty() {
-            return Err(NettingError::BlankField("strategy_intent.package_hash"));
         }
     }
 
@@ -630,8 +781,7 @@ pub fn net_intents(
             executed_allocation.push(ExecutedAllocation {
                 intent_id: intent.intent_id.clone(),
                 strategy_id: intent.strategy_id.clone(),
-                scenario_id: intent.scenario_id.clone(),
-                scenario_revision: intent.scenario_revision,
+                pin: intent.pin.clone(),
                 lot_id: intent.lot_id.clone(),
                 side,
                 qty: Qty::new(*share, 0)?,

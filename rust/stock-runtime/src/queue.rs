@@ -8,7 +8,7 @@
 //! | [`P0 safety`](PriorityClass::Safety) | [`CAPACITY_SAFETY`] | [`Backpressure`](OverloadPolicy::Backpressure) | no |
 //! | [`P1 execution`](PriorityClass::Execution) | [`CAPACITY_EXECUTION`] | [`Backpressure`](OverloadPolicy::Backpressure) | no |
 //! | [`P2 position`](PriorityClass::Position) | [`CAPACITY_POSITION`] | [`Backpressure`](OverloadPolicy::Backpressure) | no |
-//! | [`P3 hot-market`](PriorityClass::HotMarket) | [`CAPACITY_HOT_MARKET`] | [`Coalesce`](OverloadPolicy::Coalesce) | yes — a superseded tick, never a pinned revision |
+//! | [`P3 hot-market`](PriorityClass::HotMarket) | [`CAPACITY_HOT_MARKET`] | [`Coalesce`](OverloadPolicy::Coalesce) | yes — whichever of the two ticks is older, never a pinned revision |
 //! | [`P4 scan`](PriorityClass::Scan) | [`CAPACITY_SCAN`] | [`Defer`](OverloadPolicy::Defer) | no — the deferred event is handed back |
 //! | [`P5 research`](PriorityClass::Research) | — | — | no in-process queue at all |
 //!
@@ -35,18 +35,29 @@
 //! fidelity under normal load and degrades only under pressure, which is the
 //! same shape as the [`crate::pressure`] ladder.
 //!
+//! Coalescing keeps the **latest** value, and which of the two is latest is
+//! decided rather than assumed from arrival order: `source_revision` first,
+//! then the ordering key. A reconnect or an out-of-order delivery that presents
+//! an older tick does not overwrite a newer queued one — the older tick is the
+//! one that goes ([`Admit::Superseded`], counted in
+//! [`QueueStats::stale_dropped`]). Without that comparison "최신값 coalesce"
+//! would hold only when the network happened to deliver in order.
+//!
 //! The one thing coalescing may never touch is a revision a decision snapshot
 //! is standing on (`IMP-40` §3 "decision snapshot 에 사용된 revision 은 보존").
 //! Those are registered with [`BoundedQueue::pin_revision`]; a pinned entry is
-//! never replaced and the incoming tick gets
-//! [`BackpressureReason::PinnedRevision`] instead.
+//! never replaced and a *newer* incoming tick gets
+//! [`BackpressureReason::PinnedRevision`] instead. A *stale* incoming tick is
+//! discarded before the pin is consulted at all: it was never going to replace
+//! anything.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use stock_domain::instrument::InstrumentId;
+use stock_domain::time::OrderingKey;
 
 use crate::error::RuntimeError;
-use crate::event::{EngineEvent, SequenceKey, SourceRevision};
+use crate::event::{EngineEvent, SourceRevision};
 
 /// P0 safety queue capacity (`IMP-40` §3).
 pub const CAPACITY_SAFETY: usize = 256;
@@ -331,6 +342,42 @@ impl PinnedRevisions {
     }
 }
 
+/// Which kind of collision an [`Overload::Duplicate`] was.
+///
+/// Both are refused — the queue holds one entry per ordering key either way —
+/// but they mean different things to the caller: a replay is what a restart
+/// re-reading its own tape looks like, while an ambiguity is a producer that
+/// issued two distinct events at one causal position and needs to be escalated,
+/// not retried.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum DuplicateKind {
+    /// Same ordering key, same event id: the identical event, seen twice.
+    #[serde(rename = "REPLAY")]
+    Replay,
+    /// Same ordering key, different event id: two distinct events claiming one
+    /// causal position.
+    #[serde(rename = "AMBIGUOUS")]
+    Ambiguous,
+}
+
+impl DuplicateKind {
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            DuplicateKind::Replay => "REPLAY",
+            DuplicateKind::Ambiguous => "AMBIGUOUS",
+        }
+    }
+}
+
+impl core::fmt::Display for DuplicateKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
 /// Why an admission was refused with backpressure.
 #[derive(
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
@@ -380,6 +427,14 @@ pub enum Admit<P> {
     /// superseded market tick is discarded — that is the point of coalescing —
     /// and counted in both [`QueueStats::coalesced`] and [`QueueStats::dropped`].
     Coalesced,
+    /// Not queued: the queue already holds a **newer** value for this
+    /// [`CoalesceIdentity`], so the incoming tick is the one discarded
+    /// ([`QueueStats::stale_dropped`]).
+    ///
+    /// An `Ok` outcome, not a refusal. There is nothing for the caller to retry
+    /// and nothing to escalate: what it wanted — the latest value being in the
+    /// queue — is already true.
+    Superseded,
     /// Queued after evicting the oldest scan entry, which is handed back here
     /// so the caller can retry it later. Nothing is lost.
     Deferred(EngineEvent<P>),
@@ -402,12 +457,21 @@ pub enum Overload<P> {
         /// The refused envelope, unchanged.
         event: EngineEvent<P>,
     },
-    /// An envelope with this exact [`SequenceKey`] is already queued. Refused
-    /// rather than merged: two events that share a sequence key are a producer
-    /// bug, and silently keeping one of them would hide it.
+    /// An envelope with this exact [`OrderingKey`] is already queued.
+    ///
+    /// Refused rather than merged or re-sorted. `IN-0021` freezes the
+    /// same-priority order to the ordering key alone, so a second event at one
+    /// causal position has no defined place: ordering it by anything else —
+    /// arrival, event id — would invent the second scheduler axis the contract
+    /// forbids, and would let an upstream duplicate or replay through as two
+    /// ordinary events.
     Duplicate {
         /// The refused envelope, unchanged.
         event: EngineEvent<P>,
+        /// Whether the queued envelope is the same event
+        /// ([`DuplicateKind::Replay`]) or a different one
+        /// ([`DuplicateKind::Ambiguous`]).
+        kind: DuplicateKind,
     },
     /// The envelope's class is not this queue's class.
     WrongClass {
@@ -429,7 +493,7 @@ impl<P> Overload<P> {
         match self {
             Overload::Backpressure { event, .. }
             | Overload::Deferred { event }
-            | Overload::Duplicate { event }
+            | Overload::Duplicate { event, .. }
             | Overload::WrongClass { event, .. }
             | Overload::OutOfProcess { event } => event,
         }
@@ -440,7 +504,7 @@ impl<P> Overload<P> {
         match self {
             Overload::Backpressure { event, .. }
             | Overload::Deferred { event }
-            | Overload::Duplicate { event }
+            | Overload::Duplicate { event, .. }
             | Overload::WrongClass { event, .. }
             | Overload::OutOfProcess { event } => event,
         }
@@ -453,7 +517,9 @@ impl<P> Overload<P> {
 /// custody without handing them either to a consumer ([`BoundedQueue::pop`]) or
 /// back to the caller. Only [`OverloadPolicy::Coalesce`] has such a path, so on
 /// a P0/P1/P2 queue the counter is structurally zero — there is no API that can
-/// raise it.
+/// raise it. It splits exactly two ways, and the split is what an operator
+/// needs in order to read a reconnect storm:
+/// `dropped == coalesced + stale_dropped`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueueStats {
     /// Envelopes currently queued.
@@ -464,11 +530,15 @@ pub struct QueueStats {
     pub bytes_depth: u64,
     /// Highest `bytes_depth` ever observed.
     pub bytes_high_water: u64,
-    /// Envelopes discarded by the queue. Non-zero only under
-    /// [`OverloadPolicy::Coalesce`].
+    /// Envelopes discarded by the queue, from either coalesce path. Non-zero
+    /// only under [`OverloadPolicy::Coalesce`].
     pub dropped: u64,
-    /// Admissions that replaced a superseded entry.
+    /// Admissions that replaced an older queued entry with a newer one.
     pub coalesced: u64,
+    /// Incoming ticks discarded because the queue already held a newer value
+    /// for the same [`CoalesceIdentity`] — out-of-order or reconnect delivery.
+    /// P3 only: no other class has a code path that can raise it.
+    pub stale_dropped: u64,
     /// Envelopes handed back for the caller to retry under
     /// [`OverloadPolicy::Defer`] — whether the evicted one or the incoming one.
     pub deferred: u64,
@@ -476,6 +546,27 @@ pub struct QueueStats {
     pub backpressured: u64,
     /// Admissions refused because the sequence key was already queued.
     pub duplicate: u64,
+}
+
+/// Whether `incoming` is a fresher value than `queued` for one coalesce
+/// identity.
+///
+/// `IMP-40` §3 keys freshness on "symbol/revision", so the source revision
+/// decides first and the ordering key breaks a tie — two ticks at one revision
+/// are still causally ordered. Arrival order is deliberately not consulted:
+/// that is precisely what a reconnect scrambles.
+///
+/// Equality is unreachable from the admission path: an identical ordering key
+/// is refused as [`Overload::Duplicate`] before coalescing is considered.
+fn is_fresher(
+    incoming: (SourceRevision, &OrderingKey),
+    queued: (SourceRevision, &OrderingKey),
+) -> bool {
+    match incoming.0.cmp(&queued.0) {
+        core::cmp::Ordering::Greater => true,
+        core::cmp::Ordering::Less => false,
+        core::cmp::Ordering::Equal => incoming.1 > queued.1,
+    }
 }
 
 struct Entry<P> {
@@ -486,10 +577,11 @@ struct Entry<P> {
 
 /// One bounded, deterministically ordered queue.
 ///
-/// Entries are kept in a `BTreeMap` keyed by [`SequenceKey`], so [`pop`] always
-/// returns the minimum of `(OrderingKey, EventId)` regardless of the order
-/// things were pushed in. That, and nothing else, is what makes
-/// "같은 입력 = 같은 순서" true (`IN-0021`).
+/// Entries are kept in a `BTreeMap` keyed by [`OrderingKey`], so [`pop`] always
+/// returns the minimum ordering key regardless of the order things were pushed
+/// in, and a second entry at one ordering key cannot exist at all. That, and
+/// nothing else, is what makes "같은 priority 내부 ordering 은 OrderingKey 로만
+/// 결정" true (`IN-0021`).
 ///
 /// [`pop`]: BoundedQueue::pop
 pub struct BoundedQueue<P> {
@@ -497,8 +589,8 @@ pub struct BoundedQueue<P> {
     capacity_messages: usize,
     capacity_bytes: Option<u64>,
     overload: OverloadPolicy,
-    items: BTreeMap<SequenceKey, Entry<P>>,
-    coalesce_index: BTreeMap<CoalesceIdentity, SequenceKey>,
+    items: BTreeMap<OrderingKey, Entry<P>>,
+    coalesce_index: BTreeMap<CoalesceIdentity, OrderingKey>,
     pinned: PinnedRevisions,
     stats: QueueStats,
 }
@@ -660,10 +752,15 @@ impl<P> BoundedQueue<P> {
                 expected: self.class,
             });
         }
-        let key = event.sequence_key();
-        if self.items.contains_key(&key) {
+        let key = event.ordering().clone();
+        if let Some(queued) = self.items.get(&key) {
+            let kind = if queued.event.event_id() == event.event_id() {
+                DuplicateKind::Replay
+            } else {
+                DuplicateKind::Ambiguous
+            };
             self.stats.duplicate += 1;
-            return Err(Overload::Duplicate { event });
+            return Err(Overload::Duplicate { event, kind });
         }
         if let Some(budget) = self.capacity_bytes
             && bytes > budget
@@ -683,7 +780,7 @@ impl<P> BoundedQueue<P> {
 
     fn admit_by_coalesce(
         &mut self,
-        key: SequenceKey,
+        key: OrderingKey,
         event: EngineEvent<P>,
         bytes: u64,
         identity: Option<CoalesceIdentity>,
@@ -701,6 +798,18 @@ impl<P> BoundedQueue<P> {
         else {
             return Err(self.backpressure(event, self.bound_reason()));
         };
+        // "최신값 coalesce" (OPS-15, `IMP-40` §3): the queued value gives way to
+        // a newer one and to nothing else. A reconnect that replays an older
+        // tick would otherwise regress the queue to a stale fact and hand it to
+        // the runtime as the current one.
+        if !is_fresher(
+            (event.source_revision(), &key),
+            (victim_revision, &victim_key),
+        ) {
+            self.stats.stale_dropped += 1;
+            self.stats.dropped += 1;
+            return Ok(Admit::Superseded);
+        }
         if self.pinned.contains(identity.instrument(), victim_revision) {
             return Err(self.backpressure(event, BackpressureReason::PinnedRevision));
         }
@@ -718,7 +827,7 @@ impl<P> BoundedQueue<P> {
 
     fn admit_by_defer(
         &mut self,
-        key: SequenceKey,
+        key: OrderingKey,
         event: EngineEvent<P>,
         bytes: u64,
         identity: Option<CoalesceIdentity>,
@@ -786,13 +895,30 @@ impl<P> BoundedQueue<P> {
 
     fn insert(
         &mut self,
-        key: SequenceKey,
+        key: OrderingKey,
         event: EngineEvent<P>,
         bytes: u64,
         identity: Option<CoalesceIdentity>,
     ) {
         if let Some(identity) = identity.as_ref() {
-            self.coalesce_index.insert(identity.clone(), key.clone());
+            // The index names the entry a later tick would supersede, so it has
+            // to name the freshest one. If an older tick was queued alongside
+            // (there was room, so nothing had to give way) it must not become
+            // the victim and push the fresher value out.
+            let indexed = self.coalesce_index.get(identity).cloned();
+            let supersedes = match indexed {
+                Some(indexed_key) => match self.items.get(&indexed_key) {
+                    Some(entry) => is_fresher(
+                        (event.source_revision(), &key),
+                        (entry.event.source_revision(), &indexed_key),
+                    ),
+                    None => true,
+                },
+                None => true,
+            };
+            if supersedes {
+                self.coalesce_index.insert(identity.clone(), key.clone());
+            }
         }
         self.items.insert(
             key,
@@ -808,7 +934,7 @@ impl<P> BoundedQueue<P> {
         self.stats.bytes_high_water = self.stats.bytes_high_water.max(self.stats.bytes_depth);
     }
 
-    fn remove(&mut self, key: &SequenceKey) -> Option<Entry<P>> {
+    fn remove(&mut self, key: &OrderingKey) -> Option<Entry<P>> {
         let entry = self.items.remove(key)?;
         self.stats.depth = self.items.len();
         self.stats.bytes_depth = self.stats.bytes_depth.saturating_sub(entry.bytes);
@@ -818,7 +944,7 @@ impl<P> BoundedQueue<P> {
 
     /// Drops the coalesce index entry, but only while it still points at the
     /// key being removed — a newer entry may already own that identity.
-    fn forget_coalesce(&mut self, identity: Option<&CoalesceIdentity>, key: &SequenceKey) {
+    fn forget_coalesce(&mut self, identity: Option<&CoalesceIdentity>, key: &OrderingKey) {
         if let Some(identity) = identity
             && self.coalesce_index.get(identity) == Some(key)
         {

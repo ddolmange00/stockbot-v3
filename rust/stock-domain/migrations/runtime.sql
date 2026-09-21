@@ -110,19 +110,23 @@ CREATE INDEX IF NOT EXISTS ix_open_orders_account_state
 -- Both sets are stock-domain code() strings (src/reservation.rs), so a typo
 -- fails at write time.
 --
--- MIGRATION RULE (user_version 2 -> 3, no silent translation).
---   Generation 2 of this file constrained `state` to
+-- MIGRATION RULE (user_version 1 -> 3, no silent translation).
+--   Generation 1 of this file constrained `state` to
 --   ('RESERVED', 'CONSUMED', 'RELEASED', 'EXPIRED') and had no
---   reservation_class column. Those four words are NOT renamed into the new
---   vocabulary, because the mapping is not decidable from a stored row:
---   'RESERVED' spans REQUESTED / PREPARED / SUBMITTING / BROKER_ACK and says
---   nothing about which class the claim was, and inventing HARD_RESERVED for
---   every old row would lock cash that was never locked.
---   There is no migration runner. sqlite::open_with_wal compares PRAGMA
---   user_version and refuses a generation-2 file (SchemaVersionMismatch); it
---   never rewrites one. Whoever needs an existing generation-2 file carried
---   forward writes an explicit, reviewed migration that decides each row's
---   class from the order it backs -- that work does not exist yet.
+--   reservation_class column. sqlite/migrate.rs migrates it in one transaction
+--   and translates only what is decidable from a stored row:
+--     CONSUMED -> COMMITTED, RELEASED -> RELEASED, EXPIRED -> EXPIRED
+--     (three terminals, same meaning, same history);
+--     RESERVED -> refused. It spans REQUESTED / PREPARED / SUBMITTING /
+--     BROKER_ACK, so picking one would invent a fact about live capital. A
+--     file holding such a row is left untouched and needs a human decision.
+--   Every carried row gets reservation_class = 'HARD_RESERVED': generation 1
+--   had no class and every reservation deducted cash, so this can only
+--   over-state the lock, never under-state it -- and it is inert, because
+--   available cash counts HARD_RESERVED in live states only and the three
+--   values that survive are all terminal.
+--   Generation 2 (the registry tables) was never committed, so no file is of
+--   that generation; open_with_wal refuses one and says so.
 CREATE TABLE IF NOT EXISTS capital_reservations (
   reservation_id    TEXT    NOT NULL PRIMARY KEY,
   account_id        TEXT    NOT NULL,

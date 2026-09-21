@@ -444,6 +444,12 @@ fn a_failing_write_transaction_rolls_back() {
     assert_eq!(rows, 0, "a failed transaction must leave no rows");
 }
 
+/// A generation this build has no path for is refused at the door, before the
+/// lease or any DDL. Here the file is *older* than the caller's constant, which
+/// is the shape an unknown generation always has.
+///
+/// Migrated generations, and the refusals that name why they cannot move, are
+/// `golden_migrate.rs`.
 #[test]
 fn a_file_written_by_another_schema_version_is_refused() {
     let scratch = Scratch::new("schemaver");
@@ -457,28 +463,25 @@ fn a_file_written_by_another_schema_version_is_refused() {
         Durability::Normal,
     );
     match mismatch {
-        Err(DomainError::SchemaVersionMismatch { found, expected }) => {
+        Err(DomainError::SchemaMigrationUnavailable {
+            found, expected, ..
+        }) => {
             assert_eq!(found, sqlite::RUNTIME_SCHEMA_VERSION);
             assert_eq!(expected, sqlite::RUNTIME_SCHEMA_VERSION + 1);
         }
-        other => panic!("expected SchemaVersionMismatch, got {other:?}"),
+        other => panic!("expected SchemaMigrationUnavailable, got {other:?}"),
     }
 }
 
-/// Generation 2 → 3 is a refusal, not a migration (owner decision
-/// GPT-REPLY-8c-0002 Decision 2, `plan/S8.md` §D; rule written out in
-/// `migrations/runtime.sql`).
+/// Generation 2 of `runtime.sqlite` is refused because it was never released —
+/// it existed in a working tree and no commit carries it, so no file can be of
+/// that generation and no migration is written for it.
 ///
-/// Generation 2 constrained `capital_reservations.state` to
-/// `RESERVED / CONSUMED / RELEASED / EXPIRED` and had no `reservation_class`
-/// column. Those words are not translated into the saga vocabulary, because the
-/// mapping is not decidable from a stored row — `RESERVED` spans `REQUESTED`,
-/// `PREPARED`, `SUBMITTING` and `BROKER_ACK`, and says nothing about the class,
-/// so an automatic migration would have to invent `HARD_RESERVED` and lock cash
-/// that was never locked. There is no migration runner; `open_with_wal` refuses
-/// the file and never rewrites it.
+/// Generation 1 → 3 (runtime) and 1 → 2 (execution) are migrations now, not
+/// refusals, and they live with their fixtures in `golden_migrate.rs`; the
+/// vocabulary those migrations must not invent is the next golden below.
 #[test]
-fn a_generation_two_runtime_file_is_refused_not_translated() {
+fn an_unreleased_runtime_generation_is_refused_not_translated() {
     assert_eq!(
         sqlite::RUNTIME_SCHEMA_VERSION,
         3,
@@ -493,43 +496,20 @@ fn a_generation_two_runtime_file_is_refused_not_translated() {
         2,
         Durability::Normal,
     )
-    .expect("a generation-2 file can be created for the test");
+    .expect("a file can be stamped generation 2 for the test");
     drop(generation_two);
 
     match scratch.open(WriterId::StockRuntime) {
-        Err(DomainError::SchemaVersionMismatch { found, expected }) => {
-            assert_eq!(found, 2, "the file on disk is generation 2");
-            assert_eq!(expected, 3, "this build only opens generation 3");
+        Err(DomainError::SchemaMigrationUnavailable {
+            found,
+            expected,
+            reason,
+        }) => {
+            assert_eq!(found, 2, "the file on disk claims generation 2");
+            assert_eq!(expected, 3, "this build is generation 3");
+            assert!(reason.contains("unreleased"), "{reason}");
         }
-        other => panic!("expected SchemaVersionMismatch, got {other:?}"),
-    }
-
-    // Execution moved on the same decision: PENDING_CANCEL widened the
-    // orders.state CHECK, so a generation-1 execution file is refused too.
-    assert_eq!(sqlite::EXECUTION_SCHEMA_VERSION, 2);
-    let exec = Scratch::new("gen1exec");
-    drop(
-        sqlite::open_with_wal(
-            exec.path(),
-            WriterId::StockExecd,
-            sqlite::EXECUTION_DDL,
-            1,
-            Durability::Full,
-        )
-        .expect("a generation-1 execution file can be created"),
-    );
-    match sqlite::open_with_wal(
-        exec.path(),
-        WriterId::StockExecd,
-        sqlite::EXECUTION_DDL,
-        sqlite::EXECUTION_SCHEMA_VERSION,
-        Durability::Full,
-    ) {
-        Err(DomainError::SchemaVersionMismatch { found, expected }) => {
-            assert_eq!(found, 1);
-            assert_eq!(expected, 2);
-        }
-        other => panic!("expected SchemaVersionMismatch, got {other:?}"),
+        other => panic!("expected SchemaMigrationUnavailable, got {other:?}"),
     }
 }
 

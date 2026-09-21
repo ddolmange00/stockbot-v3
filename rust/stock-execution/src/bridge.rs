@@ -17,6 +17,14 @@
 //! rule is stated here; a rule that is not in one of the six modules is not in
 //! the chain.
 //!
+//! "Copies" is meant strictly. Where a consumer needs provenance the producer
+//! already holds — which strategy intent, which scenario revision, which
+//! package build authorized a broker delta — the adapter takes the producer's
+//! whole result and reads it, instead of taking the values from the caller.
+//! An adapter that accepted them would be a place to substitute them, and a
+//! substituted `intent_id` changes the idempotency digest of the same delta
+//! (`GPT-AUTO-CHECK-8c-0004` P0-1).
+//!
 //! # What is deliberately absent
 //!
 //! There is no `run()`, no `submit()`, no end-to-end function. Sequencing the
@@ -45,7 +53,7 @@ use stock_position::{OrderId, Purpose, Side};
 use crate::attribution::BrokerFill;
 use crate::error::ExecutionError;
 use crate::idempotency::IdempotencyKey;
-use crate::netting::{BrokerOrder, IntentId};
+use crate::netting::{BrokerOrder, IntentId, NettingResult};
 use crate::order::{
     OrderEvent, OrderIntent, OrderKind, OrderRecord, PackagePin, ScenarioPin, TimeInForce,
 };
@@ -90,35 +98,6 @@ impl From<PreflightOrderKind> for OrderKind {
 
 // ── netting → order ──────────────────────────────────────────────────────────
 
-/// The identity a netted [`BrokerOrder`] needs before it can become an
-/// [`OrderIntent`].
-///
-/// Account and instrument are **not** fields here: they are read off the
-/// [`BrokerOrder`] itself, so the order that reaches the broker and the key it
-/// is submitted under can never disagree about which account or which
-/// instrument they mean. Only what netting does not know is carried.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IntentIds {
-    /// Intent the broker order is submitted under.
-    ///
-    /// A netted order is carried by one or more `EXECUTED_ALLOCATION` rows and
-    /// the runtime chooses which intent id names the submission; the
-    /// per-strategy split stays in [`crate::netting::NettingResult`] and is
-    /// re-joined at fill time by [`crate::attribution`], never by this id.
-    pub intent_id: IntentId,
-    /// Revision of that intent — the fourth input of the idempotency key
-    /// (`IMP-CODE-RULES` §7). Bumping it is the only sanctioned way to re-send
-    /// after a terminal failure
-    /// ([`crate::idempotency::IdempotencyDisposition::NewRevisionRequired`]).
-    pub intent_revision: u32,
-    /// Scenario revision that authorized the order.
-    pub scenario_pin: ScenarioPin,
-    /// Strategy package build that produced it.
-    pub package_pin: PackagePin,
-    /// Entry decision the intent came from.
-    pub entry_decision_id: String,
-}
-
 impl OrderIntent {
     /// Builds the intent for the one broker order netting produced.
     ///
@@ -126,6 +105,31 @@ impl OrderIntent {
     /// intents collapse to at most one [`BrokerOrder`], and that delta becomes
     /// exactly one [`OrderIntent`]. Quantity, side, limit, account and
     /// instrument are copied; nothing is re-derived.
+    ///
+    /// # Provenance is bound, not supplied
+    ///
+    /// The whole [`NettingResult`] is the argument, not a bag of ids. Three
+    /// things follow, and together they are the fix for
+    /// `GPT-AUTO-CHECK-8c-0004` P0-1:
+    ///
+    /// 1. `order` must **be** `result.broker_delta` — same account, instrument,
+    ///    side, quantity and limit. Otherwise the pins would describe one delta
+    ///    while the broker is asked for another.
+    /// 2. `submit_as` must name a row of `result.executed_allocation`: an
+    ///    intent that actually carries part of this delta. An intent that was
+    ///    fully netted internally, an intent from another batch, or an invented
+    ///    id is [`ExecutionError::UnboundProvenance`]. `intent_id` is an input
+    ///    to the idempotency digest, so a delta re-bound to a different carrier
+    ///    on replay would submit under a second key and the duplicate-submit
+    ///    guard would be blind to it.
+    /// 3. `scenario_pin`, `package_pin` and `entry_decision_id` are **read off
+    ///    that row's [`crate::netting::ExecutedAllocation::pin`]**. There is no
+    ///    parameter for them, so the persisted audit trail can only name the
+    ///    strategy state that authorized the delta.
+    ///
+    /// When several intents carry the delta, any one of them is a legitimate
+    /// carrier; [`NettingResult::submit_identity`] is the deterministic choice
+    /// for a caller with no preference.
     ///
     /// `kind` follows the limit 1:1 — a delta that carries a limit is a `LIMIT`
     /// order, one that does not is `MARKET`. That is the same rule
@@ -140,15 +144,44 @@ impl OrderIntent {
     ///
     /// # Errors
     ///
+    /// [`ExecutionError::UnboundProvenance`] when the batch produced no delta,
+    /// when `order` is not that delta, or when `submit_as` carries none of it.
     /// [`ExecutionError`] when the netted order does not satisfy
-    /// [`OrderIntent::new`] — a blank id, a non-positive or fractional
-    /// quantity, or a non-positive limit price.
+    /// [`OrderIntent::new`], or when the carrier's pin does not satisfy
+    /// [`ScenarioPin::new`]/[`PackagePin::new`] — a blank scenario id or a
+    /// package hash that is not 64 lower-case hex characters is refused here
+    /// rather than written into an order record.
     pub fn from_broker_order(
         order: &BrokerOrder,
-        ids: &IntentIds,
+        result: &NettingResult,
+        submit_as: &IntentId,
+        intent_revision: u32,
         expected_position_revision: u64,
         tif: TimeInForce,
     ) -> Result<OrderIntent, ExecutionError> {
+        let Some(delta) = result.broker_delta.as_ref() else {
+            return Err(ExecutionError::UnboundProvenance {
+                intent_id: submit_as.as_str().to_string(),
+                reason: "the netted batch produced no broker order",
+            });
+        };
+        if delta != order {
+            return Err(ExecutionError::UnboundProvenance {
+                intent_id: submit_as.as_str().to_string(),
+                reason: "the order handed in is not this batch's broker delta",
+            });
+        }
+        let Some(carrier) = result
+            .executed_allocation
+            .iter()
+            .find(|row| row.intent_id == *submit_as)
+        else {
+            return Err(ExecutionError::UnboundProvenance {
+                intent_id: submit_as.as_str().to_string(),
+                reason: "names no executed allocation carrying this delta",
+            });
+        };
+
         let kind = match order.limit {
             Some(_) => OrderKind::Limit,
             None => OrderKind::Market,
@@ -156,11 +189,19 @@ impl OrderIntent {
         let idempotency_key = IdempotencyKey::derive(
             order.account.account_id(),
             &order.instrument_id,
-            ids.intent_id.as_str(),
-            ids.intent_revision,
+            submit_as.as_str(),
+            intent_revision,
+        )?;
+        let scenario_pin = ScenarioPin::new(
+            carrier.pin.scenario_id.as_str(),
+            carrier.pin.scenario_revision,
+        )?;
+        let package_pin = PackagePin::new(
+            carrier.pin.strategy_package_id.as_str(),
+            carrier.pin.package_hash.as_str(),
         )?;
         OrderIntent::new(
-            ids.intent_id.as_str(),
+            submit_as.as_str(),
             idempotency_key,
             order.account.account_id(),
             order.instrument_id.clone(),
@@ -170,9 +211,9 @@ impl OrderIntent {
             order.qty,
             order.limit,
             expected_position_revision,
-            ids.scenario_pin.clone(),
-            ids.package_pin.clone(),
-            ids.entry_decision_id.as_str(),
+            scenario_pin,
+            package_pin,
+            carrier.pin.entry_decision_id.as_str(),
         )
     }
 }

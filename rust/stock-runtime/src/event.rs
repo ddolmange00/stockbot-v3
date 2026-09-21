@@ -24,25 +24,44 @@
 //!
 //! # Ordering
 //!
-//! Determinism comes from [`SequenceKey`] = `(OrderingKey, EventId)`, a total
-//! order (`aibrain/intake/IN-0021.md`: "같은 priority 내부 ordering 은
-//! OrderingKey 로만 결정하고 OS thread wake-up 순서에 맡기지 않는다").
-//! [`stock_domain::time::OrderingKey`] is already a total order on
-//! `engine_delivery_seq → priority_class → source_seq → stable_id`; the event id
-//! is appended as the final tie-break so that two producers that somehow emit
-//! the same ordering key still sort in one fixed way instead of by insertion
-//! order. Timestamps are metadata and take no part in the order.
+//! `aibrain/intake/IN-0021.md` freezes this: "같은 priority 내부 ordering 은
+//! **OrderingKey 로만** 결정하고 OS thread wake-up 순서에 맡기지 않는다."
+//!
+//! So [`stock_domain::time::OrderingKey`] is the sole scheduling key, and this
+//! crate adds no second axis to it. It is already a total order on
+//! `engine_delivery_seq → priority_class → source_seq → stable_id`, and
+//! timestamps are metadata that take no part in it.
+//!
+//! [`EventId`] is **not** a tie-break. It is identity: audit, correlation and
+//! telling a replay apart from a genuinely new event. Sorting by it would mean
+//! that renaming an id could change the processing order while the frozen
+//! scheduler key stayed the same.
+//!
+//! The consequence is deliberate. Two events that arrive at one queue with the
+//! same `OrderingKey` are an **ambiguity**, not something to order by a hidden
+//! rule: the queue refuses the second one
+//! ([`crate::queue::Overload::Duplicate`]) whether or not the event ids differ,
+//! so an upstream duplicate or replay fails closed instead of being silently
+//! sequenced. Two events that legitimately need a stable order get it from
+//! their producer, which issues distinct `engine_delivery_seq` / `source_seq` /
+//! `stable_id` values under the contract `stock-domain` already froze.
 
 use stock_domain::time::{OrderingKey, Pit4};
 
 use crate::error::RuntimeError;
 use crate::queue::PriorityClass;
 
-/// Identity of one engine event.
+/// Identity of one engine event — audit, correlation, replay detection.
 ///
-/// A blank id is refused: the id is the last tie-break of [`SequenceKey`], so an
-/// empty one would make two distinct events collide and the drain order would
-/// depend on which arrived first.
+/// It is **not** part of the scheduling order (see the module docs): the queue
+/// sorts and deduplicates on [`stock_domain::time::OrderingKey`] alone. What
+/// the id decides is whether a refused admission was a replay of the same event
+/// or two different events landing on one causal position
+/// ([`crate::queue::DuplicateKind`]).
+///
+/// A blank id is refused: without it that distinction cannot be made, and an
+/// unnamed event cannot be traced through the correlation chain (OPS-15
+/// IN-0039).
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -215,20 +234,6 @@ impl core::fmt::Display for EventPayloadKind {
     }
 }
 
-/// The total order every queue and the scheduler sort by.
-///
-/// It is a separate type rather than an `Ord` impl on [`EngineEvent`] on
-/// purpose: an `Ord`/`Eq` on the envelope would have to ignore the payload
-/// (which is not `Ord`), and an equality that ignores the payload would make
-/// `assert_eq!` on two events with different payloads pass.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SequenceKey {
-    /// Causal order (`stock_domain::time::OrderingKey`).
-    pub ordering: OrderingKey,
-    /// Final tie-break.
-    pub event_id: EventId,
-}
-
 /// The runtime event envelope of `IMP-40` §2.
 ///
 /// Fields are private and reachable only through [`EngineEvent::new`], so an
@@ -291,7 +296,7 @@ impl<P> EngineEvent<P> {
         self.kind
     }
 
-    /// Causal ordering key.
+    /// Causal ordering key — the only key a queue sorts and deduplicates by.
     pub fn ordering(&self) -> &OrderingKey {
         &self.ordering
     }
@@ -319,13 +324,5 @@ impl<P> EngineEvent<P> {
     /// The scheduling class, derived from the payload kind.
     pub const fn priority_class(&self) -> PriorityClass {
         self.kind.priority_class()
-    }
-
-    /// The total-order key this event sorts by.
-    pub fn sequence_key(&self) -> SequenceKey {
-        SequenceKey {
-            ordering: self.ordering.clone(),
-            event_id: self.event_id.clone(),
-        }
     }
 }

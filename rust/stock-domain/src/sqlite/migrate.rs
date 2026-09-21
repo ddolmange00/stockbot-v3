@@ -1,0 +1,535 @@
+//! Atomic `PRAGMA user_version` migration for the state databases
+//! (GPT-PROPOSAL-8c-0001 §4.3, `plan/S8.md` §D).
+//!
+//! SQLite owns `user_version` as an opaque application integer and defines no
+//! migration protocol for it, so the protocol is here:
+//!
+//! 1. `BEGIN IMMEDIATE`;
+//! 2. re-read `PRAGMA user_version` **inside** the transaction and refuse if it
+//!    is no longer the generation the plan was built for;
+//! 3. run every step of every migration on the path, in order;
+//! 4. `PRAGMA foreign_key_check`;
+//! 5. `PRAGMA user_version = <target>`;
+//! 6. `COMMIT`.
+//!
+//! Failure at any point rolls the whole thing back, so schema, rows **and**
+//! version all stay at the old generation — never a file that claims a
+//! generation it does not have. [`Transaction`](rusqlite::Transaction) rolls back
+//! on drop, so an early `return` is as safe as an explicit `ROLLBACK`.
+//!
+//! **Only known generations move.** An unreleased generation (one that existed
+//! in a working tree and was never committed) and a generation newer than this
+//! build are refused with [`DomainError::SchemaMigrationUnavailable`], which is
+//! the same outcome as before this module existed: the file is left exactly as
+//! it is.
+//!
+//! **Nothing here is additive.** `CREATE TABLE / INDEX / TRIGGER IF NOT EXISTS`
+//! is applied by [`super::open_with_wal`] on every open, so a table, index or
+//! trigger that a later generation only *adds* needs no step: the DDL creates it
+//! whether or not a migration ran. The steps are therefore exactly the changes
+//! `IF NOT EXISTS` cannot make — a `CHECK` widened, a column added to an existing
+//! table, a column renamed — and each of those is a table rewrite, because SQLite
+//! `ALTER TABLE` cannot change a `CHECK`.
+//!
+//! That split is also what makes a crash between `COMMIT` and the DDL harmless:
+//! the file is at the new generation but may be missing an additive object, and
+//! the next open applies the idempotent DDL and completes it.
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::error::DomainError;
+
+code_enum! {
+    /// Which state database a migration path belongs to.
+    ///
+    /// One kind per file, because the three files version independently:
+    /// `runtime.sqlite` is at generation 3 while the other two are at 2.
+    pub enum DbKind {
+        /// `data/state/runtime.sqlite` ([`super::RUNTIME_DDL`]).
+        Runtime => "RUNTIME",
+        /// `data/state/execution.sqlite` ([`super::EXECUTION_DDL`]).
+        Execution => "EXECUTION",
+        /// `data/state/human.sqlite` ([`super::HUMAN_DDL`]).
+        Human => "HUMAN",
+    }
+}
+
+impl DbKind {
+    /// The file the single writer `writer` owns.
+    ///
+    /// The mapping is total and fixed (`ARCHITECTURE.md` §6): one writer, one
+    /// file. It is how [`super::open_with_wal_at`] picks a migration path without
+    /// taking a fourth "which schema is this" argument that a caller could set
+    /// inconsistently with `ddl`.
+    pub const fn for_writer(writer: super::WriterId) -> Self {
+        match writer {
+            super::WriterId::StockRuntime => DbKind::Runtime,
+            super::WriterId::StockExecd => DbKind::Execution,
+            super::WriterId::StockSurface => DbKind::Human,
+        }
+    }
+
+    /// Every migration this build can apply to this file, in no particular order.
+    pub const fn migrations(self) -> &'static [Migration] {
+        match self {
+            DbKind::Runtime => RUNTIME_MIGRATIONS,
+            DbKind::Execution => EXECUTION_MIGRATIONS,
+            DbKind::Human => HUMAN_MIGRATIONS,
+        }
+    }
+}
+
+/// One generation step: the SQL that turns a `from` file into a `to` file.
+///
+/// `steps` is a list of `execute_batch` units rather than one blob so that a
+/// failure names the step that failed and a test can splice a failing step into
+/// the middle of a real migration.
+#[derive(Debug)]
+pub struct Migration {
+    /// Generation this migration reads.
+    pub from: i64,
+    /// Generation this migration writes.
+    pub to: i64,
+    /// SQL applied in order, each as one `execute_batch`.
+    pub steps: &'static [&'static str],
+}
+
+/// What a migration did. `steps_applied == 0` means the file was already at the
+/// target generation and nothing was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MigrationReport {
+    /// Generation found on disk.
+    pub from: i64,
+    /// Generation the file is at now.
+    pub to: i64,
+    /// Steps executed across every migration on the path.
+    pub steps_applied: usize,
+    /// Rows inserted by the table rewrites (`sqlite3_total_changes` delta).
+    ///
+    /// `DROP TABLE` does not report row changes, so this counts copies, not
+    /// deletions.
+    pub rows_rewritten: u64,
+}
+
+/// `writer_lease` seconds → nanoseconds.
+///
+/// `migrations/lease.sql` is applied to all three files *before* their own DDL
+/// and is not versioned by a constant of its own, so its generation is the
+/// generation of the file it lives in. Generation 1 stored `acquired_at_unix_s`
+/// / `heartbeat_unix_s`; the current file stores `*_ns` with a `>= 0` CHECK
+/// (GPT-REPLY-8c-0002 Decision 3 — a whole-second column cannot represent the
+/// 29.999 / 30.000 / 30.001 boundary at all).
+///
+/// This is **step 1 of every generation-1 migration**, and it is why the
+/// migration runs before the lease is claimed rather than after: `read_lease`
+/// selects `heartbeat_ns`, so on an unmigrated generation-1 file the lease
+/// cannot be read, let alone claimed. See [`super::open_with_wal_at`].
+///
+/// A second multiplied past `i64` becomes a REAL, which a STRICT INTEGER column
+/// refuses; a negative second fails the `>= 0` CHECK. Both abort the migration
+/// rather than storing a wrong instant.
+const LEASE_1_TO_NS: &str = "\
+CREATE TABLE writer_lease_migrated (
+  lease_id        TEXT    NOT NULL PRIMARY KEY,
+  writer          TEXT    NOT NULL
+                    CHECK (writer IN ('STOCK_RUNTIME', 'STOCK_EXECD', 'STOCK_SURFACE')),
+  pid             INTEGER NOT NULL,
+  lease_token     INTEGER NOT NULL,
+  acquired_at_ns  INTEGER NOT NULL CHECK (acquired_at_ns >= 0),
+  heartbeat_ns    INTEGER NOT NULL CHECK (heartbeat_ns >= 0)
+) STRICT;
+INSERT INTO writer_lease_migrated
+  (lease_id, writer, pid, lease_token, acquired_at_ns, heartbeat_ns)
+  SELECT lease_id, writer, pid, lease_token,
+         acquired_at_unix_s * 1000000000,
+         heartbeat_unix_s * 1000000000
+  FROM writer_lease;
+DROP TABLE writer_lease;
+ALTER TABLE writer_lease_migrated RENAME TO writer_lease;
+";
+
+/// `open_orders.state` gains `PENDING_CANCEL` (owner decision GPT-REPLY-8c-0002
+/// Decision 1).
+///
+/// Purely widening: every generation-1 value is still legal, so the rows are
+/// copied column for column with no translation. The rewrite exists only because
+/// SQLite `ALTER TABLE` cannot change a `CHECK`.
+const RUNTIME_OPEN_ORDERS_1_TO_3: &str = "\
+CREATE TABLE open_orders_migrated (
+  intent_id         TEXT    NOT NULL PRIMARY KEY,
+  idempotency_key   TEXT    NOT NULL UNIQUE,
+  account_id        TEXT    NOT NULL,
+  instrument_id     TEXT    NOT NULL,
+  side              TEXT    NOT NULL CHECK (side IN ('BUY', 'SELL')),
+  order_kind        TEXT    NOT NULL CHECK (order_kind IN ('MARKET', 'LIMIT')),
+  qty_raw           INTEGER NOT NULL,
+  qty_scale         INTEGER NOT NULL,
+  limit_price_raw   INTEGER,
+  price_scale       INTEGER NOT NULL,
+  state             TEXT    NOT NULL CHECK (state IN (
+                      'INTENT', 'PREFLIGHT', 'SUBMITTED', 'ACK', 'PARTIAL',
+                      'PENDING_CANCEL', 'FILLED', 'CANCELLED', 'REJECTED',
+                      'UNKNOWN_RECOVERY')),
+  scenario_id       TEXT    NOT NULL,
+  scenario_revision INTEGER NOT NULL,
+  rung_id           TEXT,
+  created_at_ns     INTEGER NOT NULL,
+  updated_at_ns     INTEGER NOT NULL
+) STRICT;
+INSERT INTO open_orders_migrated
+  (intent_id, idempotency_key, account_id, instrument_id, side, order_kind,
+   qty_raw, qty_scale, limit_price_raw, price_scale, state, scenario_id,
+   scenario_revision, rung_id, created_at_ns, updated_at_ns)
+  SELECT intent_id, idempotency_key, account_id, instrument_id, side, order_kind,
+         qty_raw, qty_scale, limit_price_raw, price_scale, state, scenario_id,
+         scenario_revision, rung_id, created_at_ns, updated_at_ns
+  FROM open_orders;
+DROP TABLE open_orders;
+ALTER TABLE open_orders_migrated RENAME TO open_orders;
+CREATE INDEX IF NOT EXISTS ix_open_orders_account_state
+  ON open_orders (account_id, state);
+";
+
+/// Refuses a generation-1 `capital_reservations` row whose `state` has no
+/// generation-3 meaning, **before** anything is rewritten.
+///
+/// Generation 1 constrained `state` to `RESERVED / CONSUMED / RELEASED /
+/// EXPIRED`. Three of those carry over (see
+/// [`RUNTIME_CAPITAL_RESERVATIONS_1_TO_3`]); `RESERVED` does not. It spans
+/// `REQUESTED`, `PREPARED`, `SUBMITTING` and `BROKER_ACK` and says nothing about
+/// which of them a row is in, so picking one would be inventing a fact about
+/// live capital. Such a row needs a human to decide it from the order it backs.
+///
+/// The refusal is a named CHECK so the SQLite error carries the rule instead of
+/// `NOT NULL constraint failed`: the `SELECT` produces a row only when an
+/// undecidable row exists, and that row fails the constraint by construction.
+const RUNTIME_CAPITAL_GUARD_1_TO_3: &str = "\
+CREATE TABLE capital_reservations_migration_guard (
+  undecidable TEXT NOT NULL
+    CONSTRAINT \"capital_reservations.state = 'RESERVED' spans REQUESTED/PREPARED/SUBMITTING/BROKER_ACK and cannot be migrated automatically\"
+    CHECK (undecidable IS NULL)
+) STRICT;
+INSERT INTO capital_reservations_migration_guard (undecidable)
+  SELECT reservation_id FROM capital_reservations WHERE state = 'RESERVED' LIMIT 1;
+DROP TABLE capital_reservations_migration_guard;
+";
+
+/// `capital_reservations` gains `reservation_class` and a new `state` vocabulary
+/// (owner decision GPT-REPLY-8c-0002 Decision 2).
+///
+/// **Class.** Generation 1 had no class column and every reservation deducted
+/// cash, so each carried-over row becomes `HARD_RESERVED`. That is the
+/// conservative direction — it can only over-state how much cash was locked,
+/// never under-state it — and it is also inert here, because available cash is
+/// read as "`HARD_RESERVED` in a live state" and the only `state` values that
+/// survive this migration are terminal.
+///
+/// **State.** The mapping is decidable only because the undecidable value is
+/// refused first ([`RUNTIME_CAPITAL_GUARD_1_TO_3`]):
+///
+/// | generation 1 | generation 3 | why |
+/// |---|---|---|
+/// | `CONSUMED` | `COMMITTED` | the capital was deployed into a position; both are that single terminal |
+/// | `RELEASED` | `RELEASED` | same word, same terminal: the capital was given back |
+/// | `EXPIRED` | `EXPIRED` | same word, same terminal: the TTL elapsed unclaimed |
+/// | `RESERVED` | — | refused by the guard step |
+///
+/// `CASE` has no `ELSE`, so any other stored string — a value written by a build
+/// that is not generation 1 at all — becomes `NULL` and fails `NOT NULL`. There
+/// is no default branch and no silent translation.
+const RUNTIME_CAPITAL_RESERVATIONS_1_TO_3: &str = "\
+CREATE TABLE capital_reservations_migrated (
+  reservation_id    TEXT    NOT NULL PRIMARY KEY,
+  account_id        TEXT    NOT NULL,
+  strategy_id       TEXT    NOT NULL,
+  scenario_id       TEXT    NOT NULL,
+  scenario_revision INTEGER NOT NULL,
+  amount_raw        INTEGER NOT NULL,
+  amount_scale      INTEGER NOT NULL,
+  currency          TEXT    NOT NULL,
+  reservation_class TEXT    NOT NULL CHECK (reservation_class IN (
+                      'HARD_RESERVED', 'CONDITIONAL_CLAIM', 'OPPORTUNISTIC')),
+  state             TEXT    NOT NULL CHECK (state IN (
+                      'REQUESTED', 'PREPARED', 'SUBMITTING', 'BROKER_ACK',
+                      'PARTIAL', 'REJECT', 'UNKNOWN', 'COMMITTED', 'RELEASED',
+                      'EXPIRED', 'RECOVERY_LOCK')),
+  created_at_ns     INTEGER NOT NULL,
+  expires_at_ns     INTEGER NOT NULL
+) STRICT;
+INSERT INTO capital_reservations_migrated
+  (reservation_id, account_id, strategy_id, scenario_id, scenario_revision,
+   amount_raw, amount_scale, currency, reservation_class, state,
+   created_at_ns, expires_at_ns)
+  SELECT reservation_id, account_id, strategy_id, scenario_id, scenario_revision,
+         amount_raw, amount_scale, currency,
+         'HARD_RESERVED',
+         CASE state
+           WHEN 'CONSUMED' THEN 'COMMITTED'
+           WHEN 'RELEASED' THEN 'RELEASED'
+           WHEN 'EXPIRED'  THEN 'EXPIRED'
+         END,
+         created_at_ns, expires_at_ns
+  FROM capital_reservations;
+DROP TABLE capital_reservations;
+ALTER TABLE capital_reservations_migrated RENAME TO capital_reservations;
+CREATE INDEX IF NOT EXISTS ix_capital_reservations_account
+  ON capital_reservations (account_id, state);
+CREATE INDEX IF NOT EXISTS ix_capital_reservations_class
+  ON capital_reservations (reservation_class, account_id, state);
+";
+
+/// `orders.state` gains `PENDING_CANCEL` (owner decision GPT-REPLY-8c-0002
+/// Decision 1).
+///
+/// `fills.order_id` references `orders`, which is why [`migrate`] runs with
+/// `foreign_keys = OFF` and checks `PRAGMA foreign_key_check` before it commits:
+/// with enforcement on, `DROP TABLE orders` would be refused while fills exist,
+/// and renaming `orders` out of the way first would silently re-point the
+/// `fills` foreign key at the renamed table.
+const EXECUTION_ORDERS_1_TO_2: &str = "\
+CREATE TABLE orders_migrated (
+  order_id          TEXT    NOT NULL PRIMARY KEY,
+  broker_order_id   TEXT,
+  intent_id         TEXT    NOT NULL,
+  idempotency_key   TEXT    NOT NULL UNIQUE,
+  account_id        TEXT    NOT NULL,
+  market            TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
+  instrument_id     TEXT    NOT NULL,
+  side              TEXT    NOT NULL CHECK (side IN ('BUY', 'SELL')),
+  order_kind        TEXT    NOT NULL CHECK (order_kind IN ('MARKET', 'LIMIT')),
+  qty_raw           INTEGER NOT NULL,
+  qty_scale         INTEGER NOT NULL,
+  limit_price_raw   INTEGER,
+  price_scale       INTEGER NOT NULL,
+  filled_qty_raw    INTEGER NOT NULL,
+  state             TEXT    NOT NULL CHECK (state IN (
+                      'INTENT', 'PREFLIGHT', 'SUBMITTED', 'ACK', 'PARTIAL',
+                      'PENDING_CANCEL', 'FILLED', 'CANCELLED', 'REJECTED',
+                      'UNKNOWN_RECOVERY')),
+  execution_mode    TEXT    NOT NULL CHECK (execution_mode IN (
+                      'REPLAY', 'SHADOW', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE')),
+  scenario_id       TEXT    NOT NULL,
+  scenario_revision INTEGER NOT NULL,
+  rung_id           TEXT,
+  submitted_at_ns   INTEGER,
+  updated_at_ns     INTEGER NOT NULL
+) STRICT;
+INSERT INTO orders_migrated
+  (order_id, broker_order_id, intent_id, idempotency_key, account_id, market,
+   instrument_id, side, order_kind, qty_raw, qty_scale, limit_price_raw,
+   price_scale, filled_qty_raw, state, execution_mode, scenario_id,
+   scenario_revision, rung_id, submitted_at_ns, updated_at_ns)
+  SELECT order_id, broker_order_id, intent_id, idempotency_key, account_id, market,
+         instrument_id, side, order_kind, qty_raw, qty_scale, limit_price_raw,
+         price_scale, filled_qty_raw, state, execution_mode, scenario_id,
+         scenario_revision, rung_id, submitted_at_ns, updated_at_ns
+  FROM orders;
+DROP TABLE orders;
+ALTER TABLE orders_migrated RENAME TO orders;
+CREATE INDEX IF NOT EXISTS ix_orders_state ON orders (state, account_id);
+CREATE INDEX IF NOT EXISTS ix_orders_broker_id ON orders (broker_order_id);
+";
+
+/// `runtime.sqlite` generation 1 → 3.
+///
+/// Generation 2 is skipped because no generation-2 file can exist: it added the
+/// registry tables and lived in a working tree only — `git` has generation 1
+/// (commit `54812cd8`) and generation 3 (current), never 2. The registry tables
+/// themselves need no step, because they are additive and
+/// `migrations/registry.sql` creates them with `IF NOT EXISTS` on every open; so
+/// does the `open_positions_pin_is_immutable` trigger.
+pub const RUNTIME_MIGRATIONS: &[Migration] = &[Migration {
+    from: 1,
+    to: 3,
+    steps: &[
+        LEASE_1_TO_NS,
+        RUNTIME_OPEN_ORDERS_1_TO_3,
+        RUNTIME_CAPITAL_GUARD_1_TO_3,
+        RUNTIME_CAPITAL_RESERVATIONS_1_TO_3,
+    ],
+}];
+
+/// `execution.sqlite` generation 1 → 2.
+pub const EXECUTION_MIGRATIONS: &[Migration] = &[Migration {
+    from: 1,
+    to: 2,
+    steps: &[LEASE_1_TO_NS, EXECUTION_ORDERS_1_TO_2],
+}];
+
+/// `human.sqlite` generation 1 → 2: the lease columns and nothing else.
+///
+/// `migrations/human.sql` is byte-identical across the two generations
+/// (`git show 54812cd8:rust/stock-domain/migrations/human.sql` matches the
+/// current file exactly), so this path exists only because the lease conversion
+/// step applies to every state file. The generation number was
+/// raised to 2 when that became true; without the bump a generation-1
+/// `human.sqlite` would read `found == target`, skip the migration and then fail
+/// on `no such column: heartbeat_ns`.
+pub const HUMAN_MIGRATIONS: &[Migration] = &[Migration {
+    from: 1,
+    to: 2,
+    steps: &[LEASE_1_TO_NS],
+}];
+
+/// Migrations that lead from `found` to `target`, or `None` if this build knows
+/// no such path.
+///
+/// Each step must start where the previous one ended and none may overshoot
+/// `target`, so a path is either exact or absent — there is no "closest"
+/// generation.
+fn path(kind: DbKind, found: i64, target: i64) -> Option<Vec<&'static Migration>> {
+    let known = kind.migrations();
+    let mut chain = Vec::new();
+    let mut at = found;
+    while at != target {
+        let next = known
+            .iter()
+            .find(|migration| migration.from == at && migration.to <= target)?;
+        chain.push(next);
+        at = next.to;
+        if chain.len() > known.len() {
+            // A cycle in the table; refuse rather than loop.
+            return None;
+        }
+    }
+    Some(chain)
+}
+
+/// Why `found` cannot be migrated to `target`, in words the operator can act on.
+fn refusal_reason(kind: DbKind, found: i64, target: i64) -> String {
+    if found > target {
+        return format!(
+            "generation {found} is newer than this build's generation {target}; \
+             a newer file is never opened by an older build"
+        );
+    }
+    match (kind, found) {
+        (DbKind::Runtime, 2) => "generation 2 of runtime.sqlite is an unreleased generation: it \
+             existed only in a working tree and was never committed, so no file \
+             can be of that generation and no migration is written for it"
+            .to_owned(),
+        _ => format!("this build has no migration from generation {found} to generation {target}"),
+    }
+}
+
+/// Migrates an open state database from `found` to `target`, atomically.
+///
+/// `found` is the `PRAGMA user_version` the caller read. It is re-read inside the
+/// transaction and a change between the two reads is
+/// [`DomainError::SchemaVersionMismatch`] — someone else migrated the file while
+/// we were deciding what to do, and their steps are not ours to redo.
+///
+/// `found == target` is a no-op that reports `steps_applied: 0`, so calling this
+/// on an already-current file is safe and costs one `BEGIN IMMEDIATE`-free read.
+///
+/// Returns [`DomainError::SchemaMigrationUnavailable`] — and touches nothing —
+/// when there is no known path.
+///
+/// **Foreign keys are off for the duration.** A table rewrite drops and recreates
+/// the table, which an enforced foreign key refuses; SQLite's own recipe is to
+/// disable enforcement around the transaction (the pragma is a no-op *inside*
+/// one) and to run `PRAGMA foreign_key_check` before committing, which is what
+/// happens here. Enforcement is restored on both the success and the failure
+/// path.
+pub fn migrate(
+    conn: &mut Connection,
+    kind: DbKind,
+    found: i64,
+    target: i64,
+) -> Result<MigrationReport, DomainError> {
+    if found == target {
+        return Ok(MigrationReport {
+            from: found,
+            to: target,
+            steps_applied: 0,
+            rows_rewritten: 0,
+        });
+    }
+
+    let plan =
+        path(kind, found, target).ok_or_else(|| DomainError::SchemaMigrationUnavailable {
+            found,
+            expected: target,
+            reason: refusal_reason(kind, found, target),
+        })?;
+
+    apply_plan(conn, &plan, found, target)
+}
+
+/// Applies an explicitly supplied plan, with the atomicity [`migrate`] promises.
+///
+/// [`migrate`] *is* this function with the plan looked up from [`DbKind`]. It is
+/// separate because the property GPT-PROPOSAL-8c-0001 §4.3 asks to pin — a
+/// failure leaves schema, data **and** version at the old generation — can only
+/// be observed on a plan that fails partway through, on this exact rusqlite /
+/// SQLite build. Production code calls [`migrate`]: a plan that is not in the
+/// tables above is not a generation this build knows about.
+pub fn apply_plan(
+    conn: &mut Connection,
+    plan: &[&Migration],
+    found: i64,
+    target: i64,
+) -> Result<MigrationReport, DomainError> {
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let outcome = apply(conn, found, target, plan);
+    let restored = conn.pragma_update(None, "foreign_keys", "ON");
+    // A failed migration is the more important fact; the restore error is only
+    // reported when there is nothing else to report.
+    let report = outcome?;
+    restored?;
+    Ok(report)
+}
+
+/// Body of [`apply_plan`], with foreign-key enforcement already disabled.
+fn apply(
+    conn: &mut Connection,
+    found: i64,
+    target: i64,
+    plan: &[&Migration],
+) -> Result<MigrationReport, DomainError> {
+    let before = conn.total_changes();
+
+    let steps_applied = {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let on_disk: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if on_disk != found {
+            // `tx` rolls back on drop: nothing has been written yet anyway.
+            return Err(DomainError::SchemaVersionMismatch {
+                found: on_disk,
+                expected: found,
+            });
+        }
+
+        let mut applied = 0usize;
+        for migration in plan {
+            for step in migration.steps {
+                tx.execute_batch(step)?;
+                applied += 1;
+            }
+        }
+
+        let violations: i64 =
+            tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })?;
+        if violations != 0 {
+            return Err(DomainError::Sqlite(format!(
+                "migration {found} -> {target} left {violations} foreign key violations; \
+                 rolled back"
+            )));
+        }
+
+        // `user_version` takes no bound parameter; `target` is an i64.
+        tx.execute_batch(&format!("PRAGMA user_version = {target}"))?;
+        tx.commit()?;
+        applied
+    };
+
+    Ok(MigrationReport {
+        from: found,
+        to: target,
+        steps_applied,
+        rows_rewritten: conn.total_changes().saturating_sub(before),
+    })
+}

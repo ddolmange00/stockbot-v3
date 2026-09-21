@@ -1,0 +1,969 @@
+//! Golden: atomic `PRAGMA user_version` migration (GPT-PROPOSAL-8c-0001 §4.3,
+//! `plan/S8.md` §D).
+//!
+//! Every generation-1 file here is built from the DDL as it was **committed** —
+//! `tests/fixtures/{lease,runtime,execution}_v1.sql` are `git show
+//! 54812cd8:rust/stock-domain/migrations/*.sql` verbatim — rather than from the
+//! current DDL with an older number stamped on it. A file stamped 1 but shaped
+//! like generation 3 would let a migration that translates nothing pass.
+//!
+//! What these goldens own:
+//!
+//! * a generation-1 file opens as generation 3 / 2 with its rows intact and its
+//!   vocabulary translated only where the translation is decidable;
+//! * a failure anywhere in the plan leaves schema, rows **and** `user_version` at
+//!   the old generation — the property SQLite's `user_version` page does not
+//!   itself promise, pinned on this rusqlite / SQLite build;
+//! * an unreleased or newer generation is still refused, untouched.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::Connection;
+use stock_domain::error::DomainError;
+use stock_domain::sqlite::migrate::{self, DbKind, Migration};
+use stock_domain::sqlite::{self, Durability, LeasePolicy, WriterId};
+
+const LEASE_V1: &str = include_str!("fixtures/lease_v1.sql");
+const RUNTIME_V1: &str = include_str!("fixtures/runtime_v1.sql");
+const EXECUTION_V1: &str = include_str!("fixtures/execution_v1.sql");
+/// Byte-identical to `migrations/human.sql` apart from a comment: generation 1
+/// → 2 of `human.sqlite` is the lease column rename and nothing else.
+const HUMAN_V1: &str = include_str!("fixtures/human_v1.sql");
+
+/// The generation-1 lease heartbeat used by every fixture, in whole seconds.
+///
+/// Far enough in the past that the lease is long expired at any real `now`, so
+/// the claim after the migration is never refused for a reason this golden did
+/// not arrange.
+const LEASE_SECONDS: i64 = 1_700_000_000;
+
+/// Session-scoped scratch file; removed on drop (including -wal/-shm siblings).
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        Scratch(std::env::temp_dir().join(format!(
+            "stock-domain-migrate-{tag}-{}-{nanos}.sqlite",
+            std::process::id()
+        )))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = self.0.clone().into_os_string();
+            name.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(name));
+        }
+    }
+}
+
+fn now_ns() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos(),
+    )
+    .expect("fits i64")
+}
+
+/// Writes a generation-1 file: committed DDL, the rows a real file would hold,
+/// a lease row in seconds, and `user_version = 1`.
+fn write_generation_one(path: &Path, ddl: &str, rows: &str) {
+    let conn = Connection::open(path).expect("create the fixture file");
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .expect("wal");
+    assert_eq!(mode.to_lowercase(), "wal");
+    conn.execute_batch(LEASE_V1)
+        .expect("generation-1 lease DDL");
+    conn.execute_batch(ddl).expect("generation-1 DDL");
+    conn.execute(
+        "INSERT INTO writer_lease
+           (lease_id, writer, pid, lease_token, acquired_at_unix_s, heartbeat_unix_s)
+         VALUES ('singleton', 'STOCK_RUNTIME', ?1, 1, ?2, ?2)",
+        rusqlite::params![i64::from(std::process::id()), LEASE_SECONDS],
+    )
+    .expect("generation-1 lease row");
+    conn.execute_batch(rows).expect("generation-1 rows");
+    conn.execute_batch("PRAGMA user_version = 1")
+        .expect("stamp generation 1");
+}
+
+/// Rows a generation-1 `runtime.sqlite` would hold. `{states}` is spliced in so
+/// one fixture serves both the decidable and the undecidable case.
+fn runtime_rows(reservation_states: &[&str]) -> String {
+    let reservations = reservation_states
+        .iter()
+        .enumerate()
+        .map(|(index, state)| {
+            format!(
+                "INSERT INTO capital_reservations (reservation_id, account_id, strategy_id,
+                   scenario_id, scenario_revision, amount_raw, amount_scale, currency, state,
+                   created_at_ns, expires_at_ns)
+                 VALUES ('R-{index}', 'KR-CASH', 'S04_SWING_BREAKOUT', 'SCN-1', 1,
+                         {amount}, 0, 'KRW', '{state}', 100, 30000000000);",
+                amount = 1_000_000 + index
+            )
+        })
+        .collect::<String>();
+
+    format!(
+        "INSERT INTO open_positions (position_id, account_id, market, instrument_id, qty_raw,
+           qty_scale, avg_price_raw, price_scale, management_owner_strategy, strategy_package_id,
+           package_hash, package_version, originating_scenario_id, originating_scenario_revision,
+           position_policy_version, entry_decision_id, opened_at_ns, updated_at_ns)
+         VALUES ('POS-1', 'KR-CASH', 'KR', 'KRX:005930', 10, 0, 71000, 0,
+                 'S04_SWING_BREAKOUT', 'PKG-A', 'abc123', '1.0.0', 'SCN-1', 1, 'PP-1', 'DEC-1',
+                 100, 200);
+
+         INSERT INTO open_orders (intent_id, idempotency_key, account_id, instrument_id, side,
+           order_kind, qty_raw, qty_scale, limit_price_raw, price_scale, state, scenario_id,
+           scenario_revision, rung_id, created_at_ns, updated_at_ns)
+         VALUES ('INT-1', 'IDEM-1', 'KR-CASH', 'KRX:005930', 'BUY', 'LIMIT', 10, 0, 71000, 0,
+                 'ACK', 'SCN-1', 1, 'RUNG-1', 100, 200),
+                ('INT-2', 'IDEM-2', 'KR-CASH', 'KRX:000660', 'SELL', 'MARKET', 5, 0, NULL, 0,
+                 'FILLED', 'SCN-2', 1, NULL, 300, 400);
+
+         INSERT INTO pending_buys (pending_id, account_id, instrument_id, intent_id,
+           reservation_id, qty_raw, qty_scale, rung_id, created_at_ns)
+         VALUES ('PB-1', 'KR-CASH', 'KRX:005930', 'INT-1', 'R-0', 10, 0, 'RUNG-1', 100);
+
+         INSERT INTO strategy_instance_ownership (lot_id, position_id, account_id, instrument_id,
+           management_owner_strategy, originating_scenario_id, originating_scenario_revision,
+           assigned_at_ns)
+         VALUES ('LOT-1', 'POS-1', 'KR-CASH', 'KRX:005930', 'S04_SWING_BREAKOUT', 'SCN-1', 1, 100);
+
+         INSERT INTO idempotency_keys (idempotency_key, scope, request_hash, outcome,
+           created_at_ns, settled_at_ns)
+         VALUES ('IDEM-1', 'ORDER', 'hash-1', NULL, 100, NULL);
+
+         INSERT INTO runtime_heartbeat (writer, pid, sequence, execution_mode, sent_at_ns)
+         VALUES ('STOCK_RUNTIME', 4242, 7, 'SHADOW', 100);
+
+         INSERT INTO kill_switch (account_id, engaged, reason, engaged_at_unix_s, actor)
+         VALUES ('KR-CASH', 0, 'none', 0, 'owner');
+
+         {reservations}"
+    )
+}
+
+/// Rows a generation-1 `execution.sqlite` would hold, including a `fills` row so
+/// the `fills.order_id -> orders.order_id` foreign key is exercised by the
+/// `orders` rewrite.
+const EXECUTION_ROWS: &str = "
+INSERT INTO orders (order_id, broker_order_id, intent_id, idempotency_key, account_id, market,
+  instrument_id, side, order_kind, qty_raw, qty_scale, limit_price_raw, price_scale,
+  filled_qty_raw, state, execution_mode, scenario_id, scenario_revision, rung_id,
+  submitted_at_ns, updated_at_ns)
+VALUES ('ORD-1', 'BRK-1', 'INT-1', 'IDEM-1', 'KR-CASH', 'KR', 'KRX:005930', 'BUY', 'LIMIT',
+        10, 0, 71000, 0, 4, 'PARTIAL', 'SHADOW', 'SCN-1', 1, 'RUNG-1', 150, 200),
+       ('ORD-2', NULL, 'INT-2', 'IDEM-2', 'KR-CASH', 'KR', 'KRX:000660', 'SELL', 'MARKET',
+        5, 0, NULL, 0, 0, 'INTENT', 'SHADOW', 'SCN-2', 1, NULL, NULL, 300);
+
+INSERT INTO fills (fill_id, order_id, broker_fill_id, account_id, instrument_id, side, qty_raw,
+  qty_scale, price_raw, price_scale, fee_raw, fee_scale, attribution, occurred_at_ns,
+  ingested_at_ns)
+VALUES ('FILL-1', 'ORD-1', 'BFILL-1', 'KR-CASH', 'KRX:005930', 'BUY', 4, 0, 71000, 0, 15, 0,
+        'ORDER_ID', 160, 170);
+
+INSERT INTO execution_reconcile (reconcile_id, account_id, instrument_id, order_id, state,
+  expected_json, observed_json, detail, opened_at_ns, resolved_at_ns)
+VALUES ('REC-1', 'KR-CASH', 'KRX:005930', 'ORD-1', 'LAGGING', '{}', '{}', 'waiting', 180, NULL);
+
+INSERT INTO idempotency_keys (idempotency_key, scope, request_hash, order_id, outcome,
+  created_at_ns, settled_at_ns)
+VALUES ('IDEM-1', 'ORDER', 'hash-1', 'ORD-1', NULL, 150, NULL);
+";
+
+/// Rows a generation-1 `human.sqlite` would hold.
+const HUMAN_ROWS: &str = "
+INSERT INTO human_commands (command_id, kind, issued_by, payload_json, state, reject_reason,
+  issued_at_ns, applied_at_ns)
+VALUES ('CMD-1', 'WATCH_ADD', 'owner', '{}', 'APPLIED', NULL, 100, 200);
+
+INSERT INTO human_decision_events (event_id, account_id, instrument_id, human_action,
+  brain_intent, divergence, qty_raw, qty_scale, price_raw, price_scale, scenario_id,
+  scenario_revision, brain_context_json, note, occurred_at_ns, ingested_at_ns)
+VALUES ('EV-1', 'KR-CASH', 'KRX:005930', 'SELL', 'HOLD', 1, 10, 0, 71000, 0, 'SCN-1', 1,
+        '{}', 'owner overrode the hold', 150, 160);
+";
+
+fn user_version(path: &Path) -> i64 {
+    let conn = Connection::open(path).expect("open");
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("user_version")
+}
+
+fn columns(conn: &Connection, table: &str) -> Vec<String> {
+    let mut stmt = conn
+        .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+        .expect("prepare");
+    stmt.query_map([table], |row| row.get::<_, String>(0))
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect")
+}
+
+fn table_sql(conn: &Connection, table: &str) -> String {
+    conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |row| row.get(0),
+    )
+    .expect("table exists")
+}
+
+fn count(conn: &Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })
+    .expect("count")
+}
+
+// ---------------------------------------------------------------------------
+// ① happy path
+// ---------------------------------------------------------------------------
+
+/// A committed generation-1 `runtime.sqlite` opens as generation 3, keeps every
+/// row, and translates only the values whose meaning carries over.
+#[test]
+fn a_generation_one_runtime_file_is_migrated_in_place() {
+    let scratch = Scratch::new("runtime-1-to-3");
+    write_generation_one(
+        scratch.path(),
+        RUNTIME_V1,
+        &runtime_rows(&["CONSUMED", "RELEASED", "EXPIRED"]),
+    );
+
+    let mut db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+    )
+    .expect("a generation-1 runtime file migrates and opens");
+
+    db.read(|conn| {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, 3, "the file is generation 3 now");
+
+        // Nothing was dropped on the way.
+        assert_eq!(count(conn, "open_positions"), 1);
+        assert_eq!(count(conn, "open_orders"), 2);
+        assert_eq!(count(conn, "capital_reservations"), 3);
+        assert_eq!(count(conn, "pending_buys"), 1);
+        assert_eq!(count(conn, "strategy_instance_ownership"), 1);
+        assert_eq!(count(conn, "idempotency_keys"), 1);
+        assert_eq!(count(conn, "runtime_heartbeat"), 1);
+        assert_eq!(count(conn, "kill_switch"), 1);
+
+        // open_orders carried over column for column; the CHECK widened.
+        let (side, state, limit): (String, String, Option<i64>) = conn.query_row(
+            "SELECT side, state, limit_price_raw FROM open_orders WHERE intent_id = 'INT-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(
+            (side.as_str(), state.as_str(), limit),
+            ("BUY", "ACK", Some(71000))
+        );
+        let market_limit: Option<i64> = conn.query_row(
+            "SELECT limit_price_raw FROM open_orders WHERE intent_id = 'INT-2'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(market_limit, None, "NULL is not translated into a 0 price");
+
+        // Class is the conservative HARD_RESERVED, saga states are the decidable
+        // three, and both columns are present and CHECK-constrained.
+        let mut stmt = conn.prepare(
+            "SELECT reservation_id, reservation_class, state FROM capital_reservations
+             ORDER BY reservation_id",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "R-0".to_owned(),
+                    "HARD_RESERVED".to_owned(),
+                    "COMMITTED".to_owned()
+                ),
+                (
+                    "R-1".to_owned(),
+                    "HARD_RESERVED".to_owned(),
+                    "RELEASED".to_owned()
+                ),
+                (
+                    "R-2".to_owned(),
+                    "HARD_RESERVED".to_owned(),
+                    "EXPIRED".to_owned()
+                ),
+            ]
+        );
+
+        // The lease table is in nanoseconds, so the claim could read it at all.
+        assert!(columns(conn, "writer_lease").contains(&"heartbeat_ns".to_owned()));
+
+        // Additive generation-2/3 objects are created by the idempotent DDL the
+        // open applies after the migration commits.
+        for table in [
+            "package_record",
+            "package_research_event",
+            "deployment_set",
+            "deployment_member",
+            "active_pointer",
+        ] {
+            assert_eq!(count(conn, table), 0, "{table} must exist");
+        }
+        let triggers: i64 = conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'trigger'
+             AND name = 'open_positions_pin_is_immutable'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(triggers, 1);
+
+        // Both indexes the generation-3 table declares are back after the rewrite.
+        let indexes: i64 = conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index'
+             AND name IN ('ix_capital_reservations_account', 'ix_capital_reservations_class',
+                          'ix_open_orders_account_state')",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(indexes, 3);
+        Ok(())
+    })
+    .expect("readable");
+
+    // The generation-3 vocabulary is writable on the migrated file.
+    db.write_transaction(|tx| {
+        tx.execute(
+            "UPDATE open_orders SET state = 'PENDING_CANCEL' WHERE intent_id = 'INT-1'",
+            [],
+        )?;
+        Ok(())
+    })
+    .expect("PENDING_CANCEL is legal after the migration");
+
+    // And the pin trigger that arrived with generation 2 is live on the rows the
+    // migration carried forward, not only on rows written afterwards.
+    let refused = db.write_transaction(|tx| {
+        tx.execute(
+            "UPDATE open_positions SET strategy_package_id = 'PKG-B' WHERE position_id = 'POS-1'",
+            [],
+        )?;
+        Ok(())
+    });
+    assert!(
+        matches!(refused, Err(DomainError::ImmutableRecord { ref table }) if table == "open_positions"),
+        "the pin must be frozen on a migrated row too, got {refused:?}"
+    );
+}
+
+/// A committed generation-1 `execution.sqlite` opens as generation 2 with its
+/// orders, fills and the foreign key between them intact.
+#[test]
+fn a_generation_one_execution_file_is_migrated_in_place() {
+    let scratch = Scratch::new("execution-1-to-2");
+    write_generation_one(scratch.path(), EXECUTION_V1, EXECUTION_ROWS);
+    // The lease row names the runtime writer in the shared helper; execution
+    // claims its own role, and the same-pid reconnect path allows that.
+    let mut db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockExecd,
+        sqlite::EXECUTION_DDL,
+        sqlite::EXECUTION_SCHEMA_VERSION,
+        Durability::Full,
+    )
+    .expect("a generation-1 execution file migrates and opens");
+
+    db.read(|conn| {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, 2);
+        assert_eq!(count(conn, "orders"), 2);
+        assert_eq!(count(conn, "fills"), 1);
+        assert_eq!(count(conn, "execution_reconcile"), 1);
+        assert_eq!(count(conn, "idempotency_keys"), 1);
+
+        let (filled, state): (i64, String) = conn.query_row(
+            "SELECT filled_qty_raw, state FROM orders WHERE order_id = 'ORD-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!((filled, state.as_str()), (4, "PARTIAL"));
+
+        // The rewrite must not have re-pointed the fills foreign key at the
+        // scratch table name, and must not have left a violation behind.
+        assert!(
+            table_sql(conn, "fills").contains("REFERENCES orders (order_id)"),
+            "fills must still reference orders"
+        );
+        let violations: i64 =
+            conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(violations, 0);
+        Ok(())
+    })
+    .expect("readable");
+
+    db.write_transaction(|tx| {
+        tx.execute(
+            "UPDATE orders SET state = 'PENDING_CANCEL' WHERE order_id = 'ORD-1'",
+            [],
+        )?;
+        Ok(())
+    })
+    .expect("PENDING_CANCEL is legal after the migration");
+
+    // Foreign keys are enforced again after the migration turned them off.
+    let orphan = db.write_transaction(|tx| {
+        tx.execute(
+            "INSERT INTO fills (fill_id, order_id, broker_fill_id, account_id, instrument_id,
+               side, qty_raw, qty_scale, price_raw, price_scale, fee_raw, fee_scale,
+               attribution, occurred_at_ns, ingested_at_ns)
+             VALUES ('FILL-X', 'ORD-MISSING', 'BFILL-X', 'KR-CASH', 'KRX:005930', 'BUY', 1, 0,
+                     100, 0, 0, 0, 'ORDER_ID', 1, 2)",
+            [],
+        )?;
+        Ok(())
+    });
+    assert!(
+        orphan.is_err(),
+        "foreign key enforcement must be restored after the migration"
+    );
+}
+
+/// The lease row is carried forward, converted, not cleared — which is why the
+/// claim that runs straight after the migration still sees a foreign holder.
+#[test]
+fn the_lease_row_is_carried_forward_in_nanoseconds() {
+    let scratch = Scratch::new("lease-seconds");
+    write_generation_one(
+        scratch.path(),
+        RUNTIME_V1,
+        &runtime_rows(&["CONSUMED", "RELEASED", "EXPIRED"]),
+    );
+
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    let report = migrate::migrate(&mut conn, DbKind::Runtime, 1, 3).expect("migrates");
+    assert_eq!(report.from, 1);
+    assert_eq!(report.to, 3);
+    assert_eq!(
+        report.steps_applied,
+        migrate::RUNTIME_MIGRATIONS[0].steps.len()
+    );
+    // 1 lease + 2 orders + 3 reservations copied.
+    assert_eq!(report.rows_rewritten, 6);
+
+    let (acquired, heartbeat): (i64, i64) = conn
+        .query_row(
+            "SELECT acquired_at_ns, heartbeat_ns FROM writer_lease WHERE lease_id = 'singleton'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the lease row survived");
+    assert_eq!(acquired, LEASE_SECONDS * 1_000_000_000);
+    assert_eq!(heartbeat, LEASE_SECONDS * 1_000_000_000);
+}
+
+/// Documented residual: the migration runs **before** the lease is claimed
+/// (a generation-1 lease row cannot be read otherwise), so a file held by a live
+/// foreign writer is migrated and *then* refused. The refusal is what matters —
+/// no second writer is admitted — and the converted heartbeat is what preserves
+/// it.
+#[test]
+fn a_live_foreign_lease_still_blocks_the_open_after_the_migration() {
+    let scratch = Scratch::new("foreign-lease");
+    write_generation_one(
+        scratch.path(),
+        RUNTIME_V1,
+        &runtime_rows(&["CONSUMED", "RELEASED", "EXPIRED"]),
+    );
+
+    let now = now_ns();
+    let heartbeat_s = now / 1_000_000_000;
+    let foreign_pid = i64::from(std::process::id()) + 1;
+    {
+        let conn = Connection::open(scratch.path()).expect("open");
+        conn.execute(
+            "UPDATE writer_lease SET pid = ?1, acquired_at_unix_s = ?2, heartbeat_unix_s = ?2",
+            rusqlite::params![foreign_pid, heartbeat_s],
+        )
+        .expect("forge a live generation-1 lease");
+    }
+
+    let blocked = sqlite::open_with_wal_at(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+        now,
+        LeasePolicy::DEFAULT,
+    );
+    assert!(
+        matches!(blocked, Err(DomainError::LeaseHeld)),
+        "a live foreign lease must refuse the open, got {blocked:?}"
+    );
+    assert_eq!(
+        user_version(scratch.path()),
+        3,
+        "the file was migrated first"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// ② failure injection
+// ---------------------------------------------------------------------------
+
+/// A step that fails after real steps already rewrote real tables leaves schema,
+/// rows and `user_version` exactly at generation 1.
+///
+/// The plan is the committed 1 → 3 migration followed by a step that cannot
+/// execute, so the rollback has genuine DDL and genuine copies to undo — a
+/// failure on the first step would prove nothing.
+#[test]
+fn a_failing_step_rolls_the_whole_generation_back() {
+    let scratch = Scratch::new("failure-injection");
+    write_generation_one(
+        scratch.path(),
+        RUNTIME_V1,
+        &runtime_rows(&["CONSUMED", "RELEASED", "EXPIRED"]),
+    );
+
+    let doomed = Migration {
+        from: 3,
+        to: 3,
+        steps: &["INSERT INTO a_table_that_does_not_exist (x) VALUES (1);"],
+    };
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    let failed = migrate::apply_plan(&mut conn, &[&migrate::RUNTIME_MIGRATIONS[0], &doomed], 1, 3);
+    assert!(
+        matches!(failed, Err(DomainError::Sqlite(_))),
+        "the injected step must fail, got {failed:?}"
+    );
+
+    // Version, schema and rows are all still generation 1.
+    assert_eq!(user_version(scratch.path()), 1);
+    assert_eq!(
+        columns(&conn, "writer_lease"),
+        vec![
+            "lease_id",
+            "writer",
+            "pid",
+            "lease_token",
+            "acquired_at_unix_s",
+            "heartbeat_unix_s",
+        ],
+        "the lease rewrite must be undone"
+    );
+    assert!(
+        !table_sql(&conn, "open_orders").contains("PENDING_CANCEL"),
+        "the open_orders CHECK must be undone"
+    );
+    assert!(
+        !columns(&conn, "capital_reservations").contains(&"reservation_class".to_owned()),
+        "the reservation split must be undone"
+    );
+    assert_eq!(count(&conn, "open_orders"), 2);
+    assert_eq!(count(&conn, "capital_reservations"), 3);
+    assert_eq!(count(&conn, "writer_lease"), 1);
+    for table in ["open_orders_migrated", "capital_reservations_migrated"] {
+        let leftovers: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("query");
+        assert_eq!(leftovers, 0, "{table} must not survive the rollback");
+    }
+
+    // And the file still opens as what it is: a generation-1 file, migrated on
+    // the next attempt because the failure changed nothing.
+    drop(conn);
+    let db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+    )
+    .expect("the retry migrates");
+    drop(db);
+    assert_eq!(user_version(scratch.path()), 3);
+}
+
+/// `capital_reservations.state = 'RESERVED'` has no generation-3 meaning, so the
+/// whole migration fails and the file is left at generation 1 — it is never
+/// translated into a guessed saga state.
+#[test]
+fn an_undecidable_reservation_state_refuses_the_whole_migration() {
+    let scratch = Scratch::new("undecidable");
+    write_generation_one(
+        scratch.path(),
+        RUNTIME_V1,
+        &runtime_rows(&["CONSUMED", "RESERVED", "EXPIRED"]),
+    );
+
+    let refused = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+    );
+    let message = match refused {
+        Err(DomainError::Sqlite(message)) => message,
+        other => panic!("expected a refused migration, got {other:?}"),
+    };
+    assert!(
+        message.contains("RESERVED"),
+        "the refusal must name the value it cannot decide: {message}"
+    );
+
+    assert_eq!(user_version(scratch.path()), 1, "nothing moved");
+    let conn = Connection::open(scratch.path()).expect("open");
+    assert!(!columns(&conn, "capital_reservations").contains(&"reservation_class".to_owned()));
+    assert_eq!(count(&conn, "capital_reservations"), 3);
+    let states: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM capital_reservations WHERE state = 'RESERVED'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("query");
+    assert_eq!(states, 1, "the undecidable row is untouched");
+    assert!(
+        !table_sql(&conn, "open_orders").contains("PENDING_CANCEL"),
+        "a step that ran before the guard must be rolled back too"
+    );
+}
+
+/// A `state` that is not generation-1 vocabulary at all has no `CASE` branch, so
+/// it becomes NULL and fails `NOT NULL`. There is no default branch and no
+/// "closest" value.
+///
+/// The generation-1 `CHECK` makes such a row unwritable through the DDL, so it
+/// is planted with `ignore_check_constraints` — the shape of a hand-edited or
+/// damaged file, which is exactly the input a migration must not paper over.
+#[test]
+fn an_unknown_reservation_state_has_no_default_branch() {
+    let scratch = Scratch::new("unknown-state");
+    write_generation_one(
+        scratch.path(),
+        RUNTIME_V1,
+        &runtime_rows(&["CONSUMED", "RELEASED", "EXPIRED"]),
+    );
+
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    conn.execute_batch(
+        "PRAGMA ignore_check_constraints = ON;
+         UPDATE capital_reservations SET state = 'PENDING_MAGIC' WHERE reservation_id = 'R-1';
+         PRAGMA ignore_check_constraints = OFF;",
+    )
+    .expect("plant a value no generation ever defined");
+
+    let refused = migrate::migrate(&mut conn, DbKind::Runtime, 1, 3);
+    assert!(
+        matches!(refused, Err(DomainError::Sqlite(_))),
+        "an unmapped value must fail, got {refused:?}"
+    );
+    assert_eq!(user_version(scratch.path()), 1);
+}
+
+/// While another connection holds the write lock, the migration cannot start —
+/// it is `SQLITE_BUSY`, not a second migration running beside the first.
+#[test]
+fn a_concurrent_write_lock_blocks_the_migration_entirely() {
+    let scratch = Scratch::new("busy");
+    write_generation_one(
+        scratch.path(),
+        RUNTIME_V1,
+        &runtime_rows(&["CONSUMED", "RELEASED", "EXPIRED"]),
+    );
+
+    let blocker = Connection::open(scratch.path()).expect("open");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("take the write lock");
+
+    let mut mine = Connection::open(scratch.path()).expect("open");
+    let busy = migrate::migrate(&mut mine, DbKind::Runtime, 1, 3);
+    assert!(
+        matches!(busy, Err(DomainError::Sqlite(_))),
+        "a held write lock must fail the migration, got {busy:?}"
+    );
+    assert_eq!(user_version(scratch.path()), 1, "nothing moved");
+
+    blocker.execute_batch("ROLLBACK").expect("release");
+    let report = migrate::migrate(&mut mine, DbKind::Runtime, 1, 3).expect("migrates once free");
+    assert_eq!(report.to, 3);
+}
+
+// ---------------------------------------------------------------------------
+// ③ refusals and idempotence
+// ---------------------------------------------------------------------------
+
+/// A file already at the target generation applies no steps and writes nothing.
+#[test]
+fn a_current_file_applies_no_steps() {
+    let scratch = Scratch::new("idempotent");
+    write_generation_one(
+        scratch.path(),
+        RUNTIME_V1,
+        &runtime_rows(&["CONSUMED", "RELEASED", "EXPIRED"]),
+    );
+
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 3).expect("first migration");
+
+    let again = migrate::migrate(&mut conn, DbKind::Runtime, 3, 3).expect("no-op");
+    assert_eq!(
+        again,
+        migrate::MigrationReport {
+            from: 3,
+            to: 3,
+            steps_applied: 0,
+            rows_rewritten: 0,
+        }
+    );
+    assert_eq!(user_version(scratch.path()), 3);
+}
+
+/// Generation 2 of `runtime.sqlite` was never committed, so there is no file to
+/// migrate and no migration for it. The refusal says so instead of reporting a
+/// bare number mismatch.
+#[test]
+fn runtime_generation_two_is_refused_as_unreleased() {
+    let mut conn = Connection::open_in_memory().expect("open");
+    match migrate::migrate(&mut conn, DbKind::Runtime, 2, 3) {
+        Err(DomainError::SchemaMigrationUnavailable {
+            found,
+            expected,
+            reason,
+        }) => {
+            assert_eq!((found, expected), (2, 3));
+            assert!(
+                reason.contains("unreleased"),
+                "the refusal must say why: {reason}"
+            );
+        }
+        other => panic!("expected SchemaMigrationUnavailable, got {other:?}"),
+    }
+
+    // The same refusal through the door production uses, on a real file.
+    let scratch = Scratch::new("gen2");
+    {
+        let file = Connection::open(scratch.path()).expect("open");
+        file.execute_batch("PRAGMA user_version = 2")
+            .expect("stamp");
+    }
+    let refused = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(DomainError::SchemaMigrationUnavailable { found: 2, .. })
+        ),
+        "got {refused:?}"
+    );
+    assert_eq!(user_version(scratch.path()), 2, "the file is untouched");
+}
+
+/// A generation newer than this build is refused in every file. An older build
+/// never rewrites a file a newer one wrote.
+#[test]
+fn a_future_generation_is_refused_untouched() {
+    for (kind, writer, ddl, version) in [
+        (
+            DbKind::Runtime,
+            WriterId::StockRuntime,
+            sqlite::RUNTIME_DDL,
+            sqlite::RUNTIME_SCHEMA_VERSION,
+        ),
+        (
+            DbKind::Execution,
+            WriterId::StockExecd,
+            sqlite::EXECUTION_DDL,
+            sqlite::EXECUTION_SCHEMA_VERSION,
+        ),
+        (
+            DbKind::Human,
+            WriterId::StockSurface,
+            sqlite::HUMAN_DDL,
+            sqlite::HUMAN_SCHEMA_VERSION,
+        ),
+    ] {
+        let future = version + 1;
+        let mut conn = Connection::open_in_memory().expect("open");
+        match migrate::migrate(&mut conn, kind, future, version) {
+            Err(DomainError::SchemaMigrationUnavailable { reason, .. }) => assert!(
+                reason.contains("newer"),
+                "{kind} refusal must say the file is newer: {reason}"
+            ),
+            other => panic!("{kind}: expected SchemaMigrationUnavailable, got {other:?}"),
+        }
+
+        let scratch = Scratch::new(&format!("future-{kind}"));
+        {
+            let file = Connection::open(scratch.path()).expect("open");
+            file.execute_batch(&format!("PRAGMA user_version = {future}"))
+                .expect("stamp");
+        }
+        let refused = sqlite::open_with_wal(
+            scratch.path(),
+            writer,
+            ddl,
+            version,
+            sqlite::durability_for(writer),
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(DomainError::SchemaMigrationUnavailable { expected, .. }) if expected == version
+            ),
+            "{kind}: got {refused:?}"
+        );
+        assert_eq!(user_version(scratch.path()), future, "{kind} is untouched");
+    }
+}
+
+/// A generation-1 `human.sqlite` is migrated too, and its one step is the lease
+/// table: `migrations/human.sql` never changed, but `lease.sql` did, and
+/// `LEASE_DDL` is applied to all three files.
+///
+/// Without this path the file would read `found == target`, skip the migration
+/// and fail on `no such column: heartbeat_ns` at the claim — the number, not the
+/// file, was the thing that was wrong.
+#[test]
+fn a_generation_one_human_file_is_migrated_in_place() {
+    let scratch = Scratch::new("human-1-to-2");
+    write_generation_one(scratch.path(), HUMAN_V1, HUMAN_ROWS);
+
+    // The lease row is converted, not cleared, exactly as for the other two.
+    {
+        let mut conn = Connection::open(scratch.path()).expect("open");
+        let report = migrate::migrate(&mut conn, DbKind::Human, 1, 2).expect("migrates");
+        assert_eq!(
+            report.steps_applied, 1,
+            "the lease table is the whole step list"
+        );
+        assert_eq!(report.rows_rewritten, 1, "one lease row copied");
+        let heartbeat: i64 = conn
+            .query_row(
+                "SELECT heartbeat_ns FROM writer_lease WHERE lease_id = 'singleton'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the lease row survived");
+        assert_eq!(heartbeat, LEASE_SECONDS * 1_000_000_000);
+    }
+    assert_eq!(user_version(scratch.path()), 2);
+
+    // And the same file opens through the door production uses, rows intact.
+    let db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockSurface,
+        sqlite::HUMAN_DDL,
+        sqlite::HUMAN_SCHEMA_VERSION,
+        Durability::Normal,
+    )
+    .expect("a generation-1 human file migrates and opens");
+    db.read(|conn| {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, 2);
+        assert_eq!(count(conn, "human_commands"), 1);
+        assert_eq!(count(conn, "human_decision_events"), 1);
+        Ok(())
+    })
+    .expect("readable");
+}
+
+/// `human.sqlite` declares the lease generation and nothing else: a target it has
+/// no path to is refused rather than approximated by the path it does have.
+#[test]
+fn human_declares_only_the_lease_generation_and_invents_nothing() {
+    assert_eq!(
+        migrate::HUMAN_MIGRATIONS
+            .iter()
+            .map(|m| (m.from, m.to))
+            .collect::<Vec<_>>(),
+        vec![(1, sqlite::HUMAN_SCHEMA_VERSION)]
+    );
+    let mut conn = Connection::open_in_memory().expect("open");
+    match migrate::migrate(&mut conn, DbKind::Human, 1, 3) {
+        Err(DomainError::SchemaMigrationUnavailable { reason, .. }) => {
+            assert!(reason.contains("no migration"), "{reason}");
+        }
+        other => panic!("expected SchemaMigrationUnavailable, got {other:?}"),
+    }
+}
+
+/// The declared paths are the committed ones: runtime 1 → 3 (generation 2 was
+/// never released) and execution 1 → 2. A table edited without a fixture to
+/// match it fails here first.
+#[test]
+fn the_declared_paths_match_the_committed_generations() {
+    let runtime: Vec<(i64, i64)> = migrate::RUNTIME_MIGRATIONS
+        .iter()
+        .map(|m| (m.from, m.to))
+        .collect();
+    assert_eq!(runtime, vec![(1, sqlite::RUNTIME_SCHEMA_VERSION)]);
+
+    let execution: Vec<(i64, i64)> = migrate::EXECUTION_MIGRATIONS
+        .iter()
+        .map(|m| (m.from, m.to))
+        .collect();
+    assert_eq!(execution, vec![(1, sqlite::EXECUTION_SCHEMA_VERSION)]);
+
+    let human: Vec<(i64, i64)> = migrate::HUMAN_MIGRATIONS
+        .iter()
+        .map(|m| (m.from, m.to))
+        .collect();
+    assert_eq!(human, vec![(1, sqlite::HUMAN_SCHEMA_VERSION)]);
+
+    // The fixtures are the generation-1 files, not the current DDL renamed: the
+    // lease columns are the ones this migration exists to convert.
+    assert!(LEASE_V1.contains("heartbeat_unix_s"));
+    assert!(!RUNTIME_V1.contains("PENDING_CANCEL"));
+    assert!(!RUNTIME_V1.contains("reservation_class"));
+    assert!(!EXECUTION_V1.contains("PENDING_CANCEL"));
+    // human.sql itself never changed; its generation moved with lease.sql alone.
+    assert!(HUMAN_V1.contains("human_decision_events"));
+    assert!(!HUMAN_V1.contains("heartbeat"));
+
+    // And every writer maps to exactly one file.
+    assert_eq!(DbKind::for_writer(WriterId::StockRuntime), DbKind::Runtime);
+    assert_eq!(DbKind::for_writer(WriterId::StockExecd), DbKind::Execution);
+    assert_eq!(DbKind::for_writer(WriterId::StockSurface), DbKind::Human);
+}

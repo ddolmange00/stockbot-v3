@@ -25,6 +25,11 @@ CREATE TABLE IF NOT EXISTS orders (
   -- PENDING_CANCEL (user_version 1 -> 2) = a cancel was sent and the broker has
   -- not resolved it. filled_qty_raw keeps moving while it holds; leaving the
   -- state is what needs broker truth, not receiving another fill.
+  -- The 1 -> 2 widening is migrated in place by sqlite/migrate.rs: every
+  -- generation-1 value stays legal, so the rows are copied unchanged and only
+  -- this CHECK moves. The rewrite exists because ALTER TABLE cannot change a
+  -- CHECK, and it runs with foreign_keys OFF (fills.order_id references this
+  -- table) plus a foreign_key_check before COMMIT.
   state             TEXT    NOT NULL CHECK (state IN (
                       'INTENT', 'PREFLIGHT', 'SUBMITTED', 'ACK', 'PARTIAL',
                       'PENDING_CANCEL', 'FILLED', 'CANCELLED', 'REJECTED',

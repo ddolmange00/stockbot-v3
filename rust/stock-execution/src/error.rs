@@ -69,6 +69,23 @@ pub enum ExecutionError {
         differs: Vec<&'static str>,
     },
 
+    /// A submit identity could not be bound to the provenance that authorized
+    /// the order.
+    ///
+    /// Raised where a netted broker delta becomes an
+    /// [`crate::order::OrderIntent`]: the batch produced no delta, the order
+    /// handed in is not that delta, or the named intent carries none of it.
+    /// Pairing a delta with an unrelated carrier would both change its
+    /// restart-stable idempotency key and record an audit trail naming a
+    /// strategy state that authorized nothing (`GPT-AUTO-CHECK-8c-0004` P0-1).
+    #[error("intent {intent_id} cannot carry this broker delta: {reason}")]
+    UnboundProvenance {
+        /// Identity the submission was asked to be made under.
+        intent_id: String,
+        /// What could not be proven.
+        reason: &'static str,
+    },
+
     /// A broker message named an order id that belongs to no known order.
     /// `STRATEGY.md` §14: attribution is by order id, never by a balance
     /// difference, so an unattributable report is refused rather than guessed.

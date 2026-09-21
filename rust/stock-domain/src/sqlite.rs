@@ -11,14 +11,36 @@
 //!
 //! Open sequence, in this order for a reason:
 //!
-//! 1. open the file and check `PRAGMA user_version` — a database from a different
-//!    schema generation is refused before anything touches it;
-//! 2. apply [`LEASE_DDL`] (the lease table only);
-//! 3. claim the lease;
-//! 4. only then apply the caller's DDL.
+//! 1. open the file and read `PRAGMA user_version`. A generation this build has
+//!    no migration for — unreleased, or newer than this build — is refused
+//!    before anything touches the file
+//!    ([`DomainError::SchemaMigrationUnavailable`]);
+//! 2. a known older generation is migrated in one transaction
+//!    ([`migrate::migrate`]): schema, rows and `user_version` move together or
+//!    not at all;
+//! 3. apply [`LEASE_DDL`] (the lease table only);
+//! 4. claim the lease;
+//! 5. only then apply the caller's DDL.
 //!
-//! A process that loses the lease race therefore never migrates tables it does
-//! not own.
+//! A process that loses the lease race therefore never applies DDL to tables it
+//! does not own.
+//!
+//! **Why the migration precedes the lease.** Claiming the lease means reading
+//! `writer_lease.heartbeat_ns`, and generation 1 of `migrations/lease.sql` named
+//! that column `heartbeat_unix_s` — so on an unmigrated generation-1 file the
+//! lease cannot be read at all, and converting it is the first step of every
+//! generation-1 migration ([`migrate::RUNTIME_MIGRATIONS`]). Exclusion during the
+//! migration comes from `BEGIN IMMEDIATE`, which SQLite grants to one connection
+//! at a time, plus the `user_version` re-read inside that transaction: a
+//! contender either waits and then finds nothing left to do, or fails to open.
+//! Because the migration *carries the lease row forward* instead of clearing it,
+//! the claim that follows still sees a live foreign lease and still refuses with
+//! [`DomainError::LeaseHeld`].
+//!
+//! Residual, accepted while `data/state/` holds no file: a **live** writer from
+//! the older generation has its file rewritten under it and fails on its next
+//! heartbeat. That is loud and not a torn write, but it is a stop, so an
+//! in-place upgrade still belongs in a maintenance window.
 //!
 //! **Fencing is enforced, not advised.** The connection is private: every write
 //! goes through [`WriterConnection::write_transaction`], which re-reads the lease
@@ -44,7 +66,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::error::DomainError;
 
+pub mod migrate;
 pub mod registry;
+
+use migrate::DbKind;
 
 code_enum! {
     /// The single authoritative writer of one SQLite file.
@@ -132,18 +157,20 @@ pub const RUNTIME_DDL: &str = concat!(
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
-/// Generation 2 added the registry tables. The addition is not merely additive:
-/// a generation-1 build opening a generation-2 file would write package and
-/// deployment rows without the immutability triggers it does not know about, so
-/// the older build is refused rather than tolerated. There is no migration
-/// runner — [`open_with_wal`] refuses a mismatch, it never rewrites a file.
+/// Generation 2 added the registry tables. It was never released: it existed in
+/// a working tree and no commit carries it, so no file can be of that generation
+/// and [`migrate::RUNTIME_MIGRATIONS`] holds no path for it. A file that claims
+/// generation 2 is refused, and the refusal says why.
 ///
 /// Generation 3 is the capital-reservation split and `PENDING_CANCEL` (owner
 /// decision GPT-REPLY-8c-0002, `plan/S8.md` §D): `capital_reservations` gains a
 /// `reservation_class` column and its `state` vocabulary is replaced, and
-/// `open_orders.state` accepts `PENDING_CANCEL`. A generation-2 file is refused
-/// rather than translated — the old four-word `state` does not carry the class,
-/// so any automatic mapping would invent one. The rule is written out in
+/// `open_orders.state` accepts `PENDING_CANCEL`.
+///
+/// Generation 1 → 3 is migrated in place, atomically, and refuses the one value
+/// it cannot decide (`capital_reservations.state = 'RESERVED'`) instead of
+/// translating it. The mapping table is in
+/// [`migrate::RUNTIME_MIGRATIONS`] and the rule is written out in
 /// `migrations/runtime.sql`.
 pub const RUNTIME_SCHEMA_VERSION: i64 = 3;
 
@@ -153,15 +180,25 @@ pub const EXECUTION_DDL: &str = include_str!("../migrations/execution.sql");
 ///
 /// Generation 2 added `PENDING_CANCEL` to the `orders.state` CHECK. A
 /// generation-1 build opening a generation-2 file would read an order state its
-/// `OrderState` cannot parse, and a generation-1 file cannot store one this
-/// build may write, so the mismatch is refused in both directions. No migration
-/// runner exists.
+/// `OrderState` cannot parse, so the newer file is still refused by the older
+/// build. The other direction is migrated: the widening is purely additive, so
+/// [`migrate::EXECUTION_MIGRATIONS`] copies the rows unchanged and only the
+/// `CHECK` moves.
 pub const EXECUTION_SCHEMA_VERSION: i64 = 2;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_DDL: &str = include_str!("../migrations/human.sql");
 /// Schema generation of [`HUMAN_DDL`].
-pub const HUMAN_SCHEMA_VERSION: i64 = 1;
+///
+/// Generation 2 is the lease column rename alone — `migrations/human.sql` itself
+/// is byte-identical to generation 1. [`LEASE_DDL`] is applied to all three files
+/// and has no version constant of its own, so a file's lease shape is the
+/// generation of the file it lives in; when `acquired_at_unix_s` /
+/// `heartbeat_unix_s` became `*_ns`, `human.sqlite` changed with the other two
+/// and only its number was left behind. The number is corrected here, and
+/// [`migrate::HUMAN_MIGRATIONS`] carries a generation-1 file forward rather than
+/// letting it open into a `no such column: heartbeat_ns`.
+pub const HUMAN_SCHEMA_VERSION: i64 = 2;
 
 /// How long a lease stays valid without a heartbeat refresh: 30.000s.
 ///
@@ -543,7 +580,9 @@ fn lease_is_ours(conn: &Connection, writer: WriterId, token: u64) -> Result<bool
 /// * `synchronous` follows `durability`; use [`durability_for`] unless you have a
 ///   measured reason not to.
 /// * `schema_version` must be the constant that belongs to `ddl`
-///   ([`RUNTIME_SCHEMA_VERSION`] with [`RUNTIME_DDL`], and so on).
+///   ([`RUNTIME_SCHEMA_VERSION`] with [`RUNTIME_DDL`], and so on), and `writer`
+///   the role that owns that file — the migration path is chosen by
+///   [`DbKind::for_writer`], so a mismatched pair migrates the wrong file.
 /// * a live lease held by **any other process** — including another instance of
 ///   the same role — is [`DomainError::LeaseHeld`];
 /// * the same role in the same process re-acquires (a reconnect), which bumps the
@@ -590,7 +629,7 @@ pub fn open_with_wal_at(
     now_ns: i64,
     policy: LeasePolicy,
 ) -> Result<WriterConnection, DomainError> {
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_millis(policy.busy_timeout_ms()))?;
 
     // PRAGMA journal_mode returns the resulting mode; a refusal must be loud.
@@ -603,13 +642,15 @@ pub fn open_with_wal_at(
     conn.pragma_update(None, "synchronous", durability.code())?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
 
-    // Before any DDL: an unexpected generation is refused, never migrated blind.
+    // Before any DDL: a known older generation is migrated in one transaction,
+    // and anything else is refused. Never migrated blind, never rewritten by a
+    // build that does not know what the file holds.
+    //
+    // The migration precedes the lease because the lease row itself is part of
+    // what a generation-1 file has in the wrong shape — see the module header.
     let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if found != 0 && found != schema_version {
-        return Err(DomainError::SchemaVersionMismatch {
-            found,
-            expected: schema_version,
-        });
+        migrate::migrate(&mut conn, DbKind::for_writer(writer), found, schema_version)?;
     }
 
     conn.execute_batch(LEASE_DDL)?;

@@ -22,10 +22,15 @@
 //!   (`IMP-40` §18): assigning a stray share to a strategy here would be the
 //!   forbidden "임의 strategy owner 할당".
 //!
-//! # The owner never moves
+//! # The owner never moves, and is never chosen
 //!
-//! There is no API that rewrites [`PositionLot::management_owner`]. Applying an
-//! allocation whose pin differs from the lot's is
+//! There is no API that rewrites [`PositionLot::management_owner`], and none
+//! that *supplies* it either: a lot is opened from a
+//! [`VirtualFillAllocation`] alone and pinned to the provenance that
+//! allocation carries, which came unchanged from the
+//! [`crate::netting::StrategyIntent`] the broker delta was authorized by.
+//! Applying an allocation whose pin differs from the lot's — in any of the
+//! eight [`PIN_FIELDS`], not just the strategy name — is
 //! [`LotError::OwnerPinImmutable`] and the ledger is left untouched; a new
 //! package opens a **new lot** under a new id, side by side with the old one.
 //! That is the whole of "no auto-migrate": not a policy, an absent function.
@@ -99,51 +104,35 @@ pub struct PositionLot {
 }
 
 impl PositionLot {
-    /// Opens a lot, refusing the three shapes that must not exist: no shares,
-    /// no cost, and no fill to point at.
+    /// Opens a lot from one fill allocation.
     ///
-    /// `cost_basis` is computed as `qty × avg_cost`; a later accumulation keeps
+    /// There is **no** public constructor and no pin parameter: a lot's
+    /// `management_owner`, its id and the fill that opened it all come from
+    /// `alloc`, so a lot cannot be created under a pin the fill did not carry
+    /// (`GPT-AUTO-CHECK-8c-0004` P0-2). [`LotLedger::open_lot`] is the only
+    /// caller and has already validated the quantity, the price and the
+    /// allocation's own owner consistency, which is why nothing is re-checked
+    /// here.
+    ///
+    /// `cost_basis` is computed as `qty × price`; a later accumulation keeps
     /// the exact sum and re-derives `avg_cost` from it.
-    pub fn new(
+    fn open(
         lot_id: LotId,
         instrument_id: InstrumentId,
-        qty: Qty,
-        avg_cost: Price,
-        management_owner: PositionPin,
-        opened_by_fill_ids: Vec<FillId>,
+        alloc: &VirtualFillAllocation,
+        price: Price,
     ) -> Result<PositionLot, LotError> {
-        if qty.scale() != 0 {
-            return Err(LotError::ScaleMismatch("lot.qty"));
-        }
-        if qty.raw() <= 0 {
-            return Err(LotError::InvalidField {
-                field: "lot.qty",
-                reason: "must be strictly positive",
-            });
-        }
-        if avg_cost.raw() <= 0 {
-            return Err(LotError::InvalidField {
-                field: "lot.avg_cost",
-                reason: "must be strictly positive",
-            });
-        }
-        if opened_by_fill_ids.is_empty() {
-            return Err(LotError::InvalidField {
-                field: "lot.opened_by_fill_ids",
-                reason: "a lot must name the fill that opened it",
-            });
-        }
-        let cost_basis = mul_qty_price("lot.cost_basis", qty, avg_cost)?;
-        let accrued_fee = Money::new(0, avg_cost.scale())?;
+        let qty = alloc.allocated_qty;
+        let cost_basis = mul_qty_price("lot.cost_basis", qty, price)?;
         Ok(PositionLot {
             lot_id,
             instrument_id,
             qty,
             cost_basis,
-            avg_cost,
-            accrued_fee,
-            management_owner,
-            opened_by_fill_ids,
+            avg_cost: price,
+            accrued_fee: alloc.allocated_fee,
+            management_owner: alloc.pin.clone(),
+            opened_by_fill_ids: vec![alloc.fill_id.clone()],
         })
     }
 
@@ -251,14 +240,25 @@ impl LotLedger {
     /// nowhere to attribute itself is exactly the "net position only" book
     /// `IMP-40` §14 forbids.
     ///
-    /// On an existing lot the pin must match exactly. A different pin is
-    /// [`LotError::OwnerPinImmutable`] and nothing changes; the caller opens a
-    /// new lot id instead, which is what a package upgrade must do.
+    /// # The pin is read, never supplied
+    ///
+    /// The lot is pinned to [`VirtualFillAllocation::pin`] — the provenance the
+    /// broker delta was actually authorized under, carried here unchanged from
+    /// the [`crate::netting::StrategyIntent`]. There is no `owner_pin`
+    /// argument, so a real filled lot cannot be pinned to a scenario revision
+    /// or package build that did not produce the fill
+    /// (`GPT-AUTO-CHECK-8c-0004` P0-2); matching the strategy *name* was never
+    /// enough, because the wrong owner would then be immutable for the life of
+    /// the lot.
+    ///
+    /// On an existing lot every pin field must match. Any difference is
+    /// [`LotError::OwnerPinImmutable`], which names the fields that differ, and
+    /// nothing changes; the caller opens a new lot id instead, which is what a
+    /// package upgrade must do.
     pub fn open_lot(
         &mut self,
         alloc: &VirtualFillAllocation,
         price: Price,
-        owner_pin: &PositionPin,
     ) -> Result<(), LotError> {
         let Some(lot_id) = alloc.lot_id.clone() else {
             return Err(LotError::MissingLotId);
@@ -281,34 +281,30 @@ impl LotLedger {
         if alloc.allocated_fee.scale() != price.scale() {
             return Err(LotError::ScaleMismatch("allocation.allocated_fee"));
         }
-        if owner_pin.management_owner_strategy != alloc.strategy_id.as_str() {
+        // The allocation's own two statements about who is acting must agree
+        // before either is written into a lot.
+        if alloc.pin.management_owner_strategy != alloc.strategy_id.as_str() {
             return Err(LotError::OwnerStrategyMismatch {
                 lot_id,
-                pin_owner: owner_pin.management_owner_strategy.clone(),
+                pin_owner: alloc.pin.management_owner_strategy.clone(),
                 allocation_strategy: alloc.strategy_id.as_str().to_string(),
             });
         }
 
         let Some(index) = self.lots.iter().position(|lot| lot.lot_id == lot_id) else {
-            let mut lot = PositionLot::new(
-                lot_id,
-                self.instrument_id.clone(),
-                alloc.allocated_qty,
-                price,
-                owner_pin.clone(),
-                vec![alloc.fill_id.clone()],
-            )?;
-            lot.accrued_fee = alloc.allocated_fee;
+            let lot = PositionLot::open(lot_id, self.instrument_id.clone(), alloc, price)?;
             self.lots.push(lot);
             return Ok(());
         };
 
         let existing = &self.lots[index];
-        if existing.management_owner != *owner_pin {
+        let differs = pin_differences(&existing.management_owner, &alloc.pin);
+        if !differs.is_empty() {
             return Err(LotError::OwnerPinImmutable {
                 lot_id,
                 lot_owner: existing.management_owner.management_owner_strategy.clone(),
-                requested_owner: owner_pin.management_owner_strategy.clone(),
+                requested_owner: alloc.pin.management_owner_strategy.clone(),
+                differs,
             });
         }
         if existing.is_closed() {
@@ -416,6 +412,61 @@ impl LotLedger {
     }
 }
 
+// ── pin comparison ───────────────────────────────────────────────────────────
+
+/// Every field of a [`PositionPin`], in the order
+/// [`LotError::OwnerPinImmutable`] reports them.
+///
+/// The list is exhaustive on purpose: a pin field added to `stock-domain` and
+/// forgotten here would silently become migratable, which is the exact failure
+/// `IMP-40` §14 forbids. The comparison destructures the pin, so the compiler
+/// refuses to build until the new field is placed.
+pub const PIN_FIELDS: [&str; 8] = [
+    "strategy_package_id",
+    "package_hash",
+    "package_version",
+    "scenario_id",
+    "scenario_revision",
+    "position_policy_version",
+    "entry_decision_id",
+    "management_owner_strategy",
+];
+
+/// The pin fields on which `lot` and `incoming` disagree, in [`PIN_FIELDS`]
+/// order. Empty means the two pins are the same fact.
+fn pin_differences(lot: &PositionPin, incoming: &PositionPin) -> Vec<&'static str> {
+    let PositionPin {
+        strategy_package_id,
+        package_hash,
+        package_version,
+        scenario_id,
+        scenario_revision,
+        position_policy_version,
+        entry_decision_id,
+        management_owner_strategy,
+    } = lot;
+
+    let mut differs = Vec::new();
+    for (index, same) in [
+        *strategy_package_id == incoming.strategy_package_id,
+        *package_hash == incoming.package_hash,
+        *package_version == incoming.package_version,
+        *scenario_id == incoming.scenario_id,
+        *scenario_revision == incoming.scenario_revision,
+        *position_policy_version == incoming.position_policy_version,
+        *entry_decision_id == incoming.entry_decision_id,
+        *management_owner_strategy == incoming.management_owner_strategy,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !same {
+            differs.push(PIN_FIELDS[index]);
+        }
+    }
+    differs
+}
+
 // ── arithmetic ───────────────────────────────────────────────────────────────
 
 /// `qty × price` on the price grid — exact integer product, whole shares only.
@@ -491,7 +542,15 @@ pub enum LotError {
 
     /// The applied pin differs from the lot's. The lot is untouched: an open
     /// position is never migrated to a newer package (`IMP-40` 금지).
-    #[error("lot {lot_id} is owned by {lot_owner}; {requested_owner} may not take it over")]
+    ///
+    /// `differs` names every pin field that disagrees, because the dangerous
+    /// case is the one where the two owners read the same — same strategy,
+    /// other scenario revision or other package build
+    /// (`GPT-AUTO-CHECK-8c-0004` P0-2).
+    #[error(
+        "lot {lot_id} is owned by {lot_owner}; {requested_owner} may not take it over ({} differ)",
+        .differs.join(", ")
+    )]
     OwnerPinImmutable {
         /// Lot that was left unchanged.
         lot_id: LotId,
@@ -499,6 +558,8 @@ pub enum LotError {
         lot_owner: String,
         /// Strategy that tried to apply.
         requested_owner: String,
+        /// Pin fields that disagree, in [`PIN_FIELDS`] order.
+        differs: Vec<&'static str>,
     },
 
     /// The pin and the allocation disagree about which strategy is acting.

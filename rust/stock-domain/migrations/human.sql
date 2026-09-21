@@ -2,6 +2,11 @@
 -- ARCHITECTURE.md 2 (HumanCommand durable intake) / STRATEGY.md 14 (Human Decision Ledger).
 --
 -- writer_lease lives in migrations/lease.sql and is applied before this file.
+--
+-- user_version 2 is that lease table, not this one: these tables are unchanged
+-- since generation 1, and the generation moved only because lease.sql renamed
+-- acquired_at_unix_s / heartbeat_unix_s to *_ns. sqlite/migrate.rs carries a
+-- generation-1 file forward with that one step.
 
 -- Durable-before-action: a command is persisted here before anything acts on it,
 -- so a crash between "clicked" and "done" is recoverable rather than ambiguous.

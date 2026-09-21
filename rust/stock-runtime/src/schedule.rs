@@ -4,10 +4,11 @@
 //! # The order
 //!
 //! Strict priority, highest class first: P0 → P1 → P2 → P3 → P4. Inside a class
-//! the order is [`crate::event::SequenceKey`] and nothing else, so the same
-//! event tape drains in the same order whether it was pushed in sequence,
-//! shuffled, or produced by several threads — "같은 priority 내부 ordering 은
-//! OrderingKey 로만 결정하고 OS thread wake-up 순서에 맡기지 않는다".
+//! the order is `stock_domain::time::OrderingKey` and nothing else — not the
+//! event id, not arrival — so the same event tape drains in the same order
+//! whether it was pushed in sequence, shuffled, or produced by several threads:
+//! "같은 priority 내부 ordering 은 OrderingKey 로만 결정하고 OS thread wake-up
+//! 순서에 맡기지 않는다" (`IN-0021`).
 //!
 //! # The starvation budget
 //!
