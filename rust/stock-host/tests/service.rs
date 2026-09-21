@@ -1,0 +1,673 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rusqlite::Connection;
+use stock_domain::sqlite::LeasePolicy;
+use stock_host::service::{
+    Clock, HostService, ReadinessSource, Request, StopSource, Time, Wire, may_reap,
+};
+use stock_ipc::{Handshake, PROTOCOL_VERSION, encode};
+use stock_runtime::alert::EvidenceRef;
+use stock_runtime::lifecycle::{
+    ConditionStatement, ConditionStatus, ReadyCondition as C, ServiceKind as K, ServiceState as S,
+    ShutdownStep,
+};
+use stock_runtime::reaper::{ChildRecord, CommandHash, LeaseId, Pid};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "stock-host-service-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn open(&self, kind: K, time: i64) -> HostService {
+        HostService::open(&self.0, kind, "test-session", now(time), policy(), 80).unwrap()
+    }
+    fn db(&self, kind: K) -> Connection {
+        Connection::open(self.0.join(if kind == K::Runtime {
+            "runtime.sqlite"
+        } else {
+            "execution.sqlite"
+        }))
+        .unwrap()
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        assert_eq!(self.0.parent(), Some(std::env::temp_dir().as_path()));
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn policy() -> LeasePolicy {
+    LeasePolicy::new(1_000, 100, 10).unwrap()
+}
+fn now(n: i64) -> Time {
+    Time {
+        monotonic_ns: n,
+        unix_ns: 1_000_000 + n,
+    }
+}
+fn evidence(conditions: &[C], time: i64) -> Vec<ConditionStatement> {
+    conditions
+        .iter()
+        .map(|c| {
+            ConditionStatement::new(
+                *c,
+                ConditionStatus::Met,
+                EvidenceRef::new("test-only observed evidence").unwrap(),
+                now(time).unix_ns,
+            )
+            .unwrap()
+        })
+        .collect()
+}
+fn connect(a: &mut HostService, b: &mut HostService, time: i64) {
+    let ah = a.begin_connection(now(time)).unwrap();
+    let bh = b.begin_connection(now(time)).unwrap();
+    a.receive_frame(bh, now(time)).unwrap();
+    b.receive_frame(ah, now(time)).unwrap();
+}
+fn enqueue(host: &mut HostService, id: &str, time: i64) {
+    host.request(
+        Request::Reconcile {
+            request_id: id.into(),
+        },
+        now(time),
+    )
+    .unwrap();
+}
+fn stop(host: &mut HostService, start: i64) {
+    for time in start..start + 6 {
+        host.tick(now(time), Vec::new(), true).unwrap();
+        if host.snapshot().lifecycle_state == S::Stopped {
+            return;
+        }
+    }
+    panic!("did not stop: {:?}", host.snapshot());
+}
+fn lease_pid(db: &Connection) -> i64 {
+    db.query_row("SELECT pid FROM writer_lease", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn randomized_startup_order_never_fabricates_runtime_or_execd_readiness() {
+    for seed in 1_u64..=32 {
+        let dir = Temp::new();
+        let mut runtime = dir.open(K::Runtime, 0);
+        let mut execd = dir.open(K::Execd, 0);
+        let mut actions = [0, 1, 2, 3, 4, 5, 6];
+        let mut rng = seed;
+        for i in (1..actions.len()).rev() {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            actions.swap(i, (rng as usize) % (i + 1));
+        }
+        let mut rt = Vec::new();
+        let mut ex = Vec::new();
+        let mut handshake = false;
+        for (index, action) in actions.into_iter().enumerate() {
+            let time = index as i64 + 1;
+            match action {
+                0 => {
+                    connect(&mut runtime, &mut execd, time);
+                    handshake = true;
+                }
+                1 => rt.push(C::CalendarLoaded),
+                2 => rt.push(C::CommonTruthHealth),
+                3 => ex.push(C::CredentialHealth),
+                4 => ex.push(C::BrokerRead),
+                5 => ex.push(C::Reconcile),
+                6 => ex.push(C::ExecutionModeLoaded),
+                _ => unreachable!(),
+            }
+            let a = runtime.tick(now(time), evidence(&rt, time), false).unwrap();
+            let b = execd.tick(now(time), evidence(&ex, time), false).unwrap();
+            assert_eq!(a.lifecycle_state == S::Ready, rt.len() == 2 && handshake);
+            assert_eq!(b.lifecycle_state == S::Ready, ex.len() == 4);
+            assert!(a.new_risk_blocked && b.new_risk_blocked);
+            assert!(!a.broker_write_capable && !b.broker_write_capable);
+        }
+    }
+}
+
+#[test]
+fn runtime_without_execd_stays_non_ready_and_rejects_injected_handshake() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    let snapshot = runtime
+        .tick(
+            now(1),
+            evidence(
+                &[C::CalendarLoaded, C::CommonTruthHealth, C::StateRecovered],
+                1,
+            ),
+            false,
+        )
+        .unwrap();
+    assert_ne!(snapshot.lifecycle_state, S::Ready);
+    assert!(!snapshot.broker_truth_healthy);
+    assert!(
+        runtime
+            .tick(now(2), evidence(&[C::ExecdHandshake], 2), false)
+            .is_err()
+    );
+    assert!(runtime.snapshot().fenced);
+}
+
+#[test]
+fn nonempty_domain_requires_actual_recovery_evidence() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    dir.db(K::Runtime)
+        .execute(
+            "INSERT INTO pending_buys VALUES ('p','a','i','intent','reserve',1,0,NULL,0)",
+            [],
+        )
+        .unwrap();
+    let snapshot = runtime.tick(now(1), Vec::new(), false).unwrap();
+    assert!(
+        snapshot
+            .missing
+            .iter()
+            .any(|m| m.condition == C::StateRecovered)
+    );
+}
+
+#[test]
+fn missing_credentials_never_promote_execd_and_submit_vocabulary_is_absent() {
+    let dir = Temp::new();
+    let mut execd = dir.open(K::Execd, 0);
+    let snapshot = execd
+        .tick(now(1), evidence(&[C::ExecutionModeLoaded], 1), false)
+        .unwrap();
+    assert_ne!(snapshot.lifecycle_state, S::Ready);
+    assert!(!snapshot.broker_write_capable);
+    for raw in [
+        r#"{"type":"SUBMIT","order":{}}"#,
+        r#"{"type":"LIVE_ENABLE"}"#,
+        r#"{"request":"LIVE_ENABLE"}"#,
+    ] {
+        assert!(serde_json::from_str::<Wire>(raw).is_err());
+        assert!(serde_json::from_str::<Request>(raw).is_err());
+    }
+}
+
+#[test]
+fn protocol_session_and_role_mismatches_isolate_until_new_connection() {
+    for case in 0..3 {
+        let dir = Temp::new();
+        let mut host = dir.open(K::Runtime, 0);
+        host.begin_connection(now(1)).unwrap();
+        let hello = Wire::Hello {
+            service: if case == 2 { K::Runtime } else { K::Execd },
+            handshake: Handshake::new(
+                if case == 1 { "wrong" } else { "test-session" },
+                0,
+                PROTOCOL_VERSION,
+            )
+            .unwrap(),
+        }
+        .control_frame()
+        .unwrap();
+        let mut bytes = encode(&hello);
+        if case == 0 {
+            bytes[5] = 99;
+        }
+        assert!(host.receive_bytes(&bytes, now(2)).is_err());
+        assert!(!host.snapshot().execution_connected);
+        let valid = Wire::Hello {
+            service: K::Execd,
+            handshake: Handshake::new("test-session", 0, PROTOCOL_VERSION).unwrap(),
+        }
+        .control_frame()
+        .unwrap();
+        assert!(host.receive_frame(valid, now(3)).is_err());
+    }
+}
+
+#[test]
+fn crash_after_enqueue_recovers_unacked_once_with_logical_dedup() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    let mut execd = dir.open(K::Execd, 0);
+    connect(&mut runtime, &mut execd, 1);
+    enqueue(&mut runtime, "request-one", 2);
+    let original = runtime.replay(now(2)).unwrap();
+    assert_eq!(original.len(), 1);
+    drop(runtime); // abrupt: no ACK, drain or lease release
+    let mut runtime = dir.open(K::Runtime, 3);
+    assert!(runtime.snapshot().dirty_restart);
+    connect(&mut runtime, &mut execd, 4);
+    let replay = runtime.replay(now(4)).unwrap();
+    assert_eq!(replay, original);
+    let ack = execd
+        .receive_frame(replay[0].clone(), now(5))
+        .unwrap()
+        .unwrap();
+    // An ACK-loss retry never delivers the logical request a second time.
+    execd.receive_frame(replay[0].clone(), now(5)).unwrap();
+    assert_eq!(execd.snapshot().reconcile_requests, 1);
+    runtime.receive_frame(ack, now(6)).unwrap();
+    assert!(runtime.replay(now(6)).unwrap().is_empty());
+    enqueue(&mut runtime, "request-one", 7);
+    assert!(runtime.replay(now(7)).unwrap().is_empty());
+    let count: i64 = dir
+        .db(K::Execd)
+        .query_row("SELECT count(*) FROM idempotency_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn persisted_ack_is_not_replayed_after_restart() {
+    let dir = Temp::new();
+    let mut a = dir.open(K::Runtime, 0);
+    let mut b = dir.open(K::Execd, 0);
+    connect(&mut a, &mut b, 1);
+    enqueue(&mut a, "acked", 2);
+    let ack = b
+        .receive_frame(a.replay(now(2)).unwrap().remove(0), now(3))
+        .unwrap()
+        .unwrap();
+    a.receive_frame(ack, now(4)).unwrap();
+    drop(a);
+    drop(b);
+    let mut a = dir.open(K::Runtime, 5);
+    let mut b = dir.open(K::Execd, 5);
+    connect(&mut a, &mut b, 6);
+    assert!(a.replay(now(6)).unwrap().is_empty());
+    assert_eq!(b.snapshot().reconcile_requests, 1);
+}
+
+#[test]
+fn consumer_crash_before_ack_delivery_recovers_checkpoint_and_suppresses_replay() {
+    let dir = Temp::new();
+    let mut a = dir.open(K::Runtime, 0);
+    let mut b = dir.open(K::Execd, 0);
+    connect(&mut a, &mut b, 1);
+    enqueue(&mut a, "received", 2);
+    let frame = a.replay(now(2)).unwrap().remove(0);
+    b.receive_frame(frame.clone(), now(3)).unwrap(); // returned ACK deliberately lost
+    drop(b);
+    let mut b = dir.open(K::Execd, 4);
+    connect(&mut a, &mut b, 5); // durable receive ACK returned by handshake
+    assert!(a.replay(now(5)).unwrap().is_empty());
+    b.receive_frame(frame, now(6)).unwrap(); // ambiguous duplicate must verify receipt
+    assert_eq!(b.snapshot().reconcile_requests, 1);
+}
+
+#[test]
+fn commit_failure_does_not_ack_or_advance_consumer_checkpoint() {
+    let dir = Temp::new();
+    let mut a = dir.open(K::Runtime, 0);
+    let mut b = dir.open(K::Execd, 0);
+    connect(&mut a, &mut b, 1);
+    enqueue(&mut a, "rollback", 2);
+    let db = dir.db(K::Execd);
+    db.execute_batch("CREATE TRIGGER deny_inbound BEFORE UPDATE ON ipc_session_state BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
+    assert!(
+        b.receive_frame(a.replay(now(2)).unwrap().remove(0), now(3))
+            .is_err()
+    );
+    assert!(b.snapshot().fenced);
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM idempotency_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(a.snapshot().unacked_frames, 1);
+}
+
+#[test]
+fn partial_frame_timeout_and_poison_preserve_durable_execution() {
+    let dir = Temp::new();
+    let mut a = dir.open(K::Runtime, 0);
+    let mut b = dir.open(K::Execd, 0);
+    connect(&mut a, &mut b, 1);
+    enqueue(&mut a, "partial", 2);
+    let frame = a.replay(now(2)).unwrap().remove(0);
+    let bytes = encode(&frame);
+    assert!(b.receive_bytes(&bytes[..8], now(3)).unwrap().is_empty());
+    assert_eq!(b.snapshot().reconcile_requests, 0);
+    assert!(b.receive_bytes(&bytes[8..], now(83)).is_err());
+    assert!(b.receive_bytes(&bytes, now(84)).is_err());
+    assert_eq!(b.snapshot().reconcile_requests, 0);
+    connect(&mut a, &mut b, 85);
+    let mut corrupt = bytes.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    assert!(b.receive_bytes(&corrupt, now(86)).is_err());
+    connect(&mut a, &mut b, 87);
+    let ack = b.receive_bytes(&bytes, now(88)).unwrap().remove(0);
+    a.receive_frame(ack, now(89)).unwrap();
+    assert_eq!(b.snapshot().reconcile_requests, 1);
+}
+
+#[test]
+fn heartbeat_cadence_and_missed_heartbeat_permanently_fence_before_renewal() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Runtime, 0);
+    let db = dir.db(K::Runtime);
+    host.tick(now(99), Vec::new(), false).unwrap();
+    let heartbeat = || {
+        db.query_row("SELECT heartbeat_ns FROM writer_lease", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(heartbeat(), now(0).unix_ns);
+    host.tick(now(100), Vec::new(), false).unwrap();
+    assert_eq!(heartbeat(), now(100).unix_ns);
+    assert!(host.tick(now(400), Vec::new(), false).is_err());
+    assert_eq!(heartbeat(), now(100).unix_ns);
+    db.execute(
+        "UPDATE writer_lease SET heartbeat_ns=?1",
+        [now(401).unix_ns],
+    )
+    .unwrap();
+    assert!(host.tick(now(401), Vec::new(), false).is_err());
+    assert!(host.snapshot().fenced && host.snapshot().new_risk_blocked);
+    assert_ne!(lease_pid(&db), 0);
+}
+
+#[test]
+fn writer_owner_or_token_loss_and_clock_jumps_fail_closed() {
+    for case in 0..4 {
+        let dir = Temp::new();
+        let mut host = dir.open(K::Runtime, 10);
+        let db = dir.db(K::Runtime);
+        let time = match case {
+            0 => {
+                db.execute("UPDATE writer_lease SET writer='STOCK_EXECD'", [])
+                    .unwrap();
+                now(11)
+            }
+            1 => {
+                db.execute("UPDATE writer_lease SET lease_token=lease_token+1", [])
+                    .unwrap();
+                now(11)
+            }
+            2 => Time {
+                monotonic_ns: 11,
+                unix_ns: now(9).unix_ns,
+            },
+            _ => Time {
+                monotonic_ns: 11,
+                unix_ns: now(1_500).unix_ns,
+            },
+        };
+        assert!(host.tick(time, Vec::new(), false).is_err());
+        assert!(host.snapshot().fenced);
+    }
+}
+
+#[test]
+fn pid_reuse_cannot_bypass_process_lock_and_reaper_checks_start_and_owner() {
+    let dir = Temp::new();
+    let _owner = dir.open(K::Runtime, 0);
+    // Even an expired SQLite lease or the identical PID cannot override a live OS owner.
+    assert!(
+        HostService::open(&dir.0, K::Runtime, "test-session", now(2_000), policy(), 80).is_err()
+    );
+    let pid = Pid::new(123).unwrap();
+    let child = ChildRecord::new(
+        K::Runtime,
+        pid,
+        1,
+        LeaseId::new("lease").unwrap(),
+        2,
+        CommandHash::new("hash").unwrap(),
+    )
+    .unwrap();
+    assert!(!may_reap(&child, K::Runtime, pid, 3, false, 100, 10).unwrap());
+    assert!(!may_reap(&child, K::Execd, pid, 1, false, 100, 10).unwrap());
+    assert!(
+        !may_reap(
+            &child,
+            K::Runtime,
+            Pid::new(124).unwrap(),
+            1,
+            false,
+            100,
+            10
+        )
+        .unwrap()
+    );
+    assert!(may_reap(&child, K::Runtime, pid, 1, false, 100, 10).unwrap());
+}
+
+#[test]
+fn runtime_shutdown_waits_for_pending_execution_and_outbox_handoff() {
+    let dir = Temp::new();
+    let mut a = dir.open(K::Runtime, 0);
+    let mut b = dir.open(K::Execd, 0);
+    connect(&mut a, &mut b, 1);
+    enqueue(&mut a, "handoff", 2);
+    let db = dir.db(K::Runtime);
+    db.execute(
+        "INSERT INTO pending_buys VALUES ('p','a','i','intent','reserve',1,0,NULL,0)",
+        [],
+    )
+    .unwrap();
+    for time in 3..9 {
+        a.tick(now(time), Vec::new(), true).unwrap();
+    }
+    assert_eq!(
+        a.snapshot().next_shutdown_step,
+        Some(ShutdownStep::HandoffPendingExecution)
+    );
+    assert_ne!(lease_pid(&db), 0);
+    db.execute("DELETE FROM pending_buys", []).unwrap();
+    a.tick(now(9), Vec::new(), true).unwrap();
+    assert_ne!(lease_pid(&db), 0); // unacked durable handoff remains
+    let ack = b
+        .receive_frame(a.replay(now(10)).unwrap().remove(0), now(10))
+        .unwrap()
+        .unwrap();
+    a.receive_frame(ack, now(11)).unwrap();
+    stop(&mut a, 12);
+    assert_eq!(lease_pid(&db), 0);
+}
+
+#[test]
+fn execd_shutdown_needs_pending_broker_safety_and_real_reconcile_evidence() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    let db = dir.db(K::Execd);
+    db.execute("INSERT INTO execution_reconcile VALUES ('r','a','i',NULL,'RECOVERING','{}','{}','pending',0,NULL)", []).unwrap();
+    for time in 1..5 {
+        host.tick(now(time), Vec::new(), true).unwrap();
+    }
+    assert_eq!(
+        host.snapshot().next_shutdown_step,
+        Some(ShutdownStep::ReconcilePendingBroker)
+    );
+    db.execute("UPDATE execution_reconcile SET resolved_at_ns=1", [])
+        .unwrap();
+    host.tick(now(5), Vec::new(), true).unwrap();
+    assert_ne!(lease_pid(&db), 0); // resolved local row is not proof of broker truth
+    for time in 6..10 {
+        host.tick(
+            now(time),
+            evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time),
+            true,
+        )
+        .unwrap();
+    }
+    assert_eq!(host.snapshot().lifecycle_state, S::Stopped);
+    assert_eq!(lease_pid(&db), 0);
+}
+
+#[test]
+fn execd_loss_degrades_truth_and_preserves_state_without_surface_dependency() {
+    let dir = Temp::new();
+    let mut a = dir.open(K::Runtime, 0);
+    let mut b = dir.open(K::Execd, 0);
+    connect(&mut a, &mut b, 1);
+    let ready = a
+        .tick(
+            now(2),
+            evidence(&[C::CalendarLoaded, C::CommonTruthHealth], 2),
+            false,
+        )
+        .unwrap();
+    assert_eq!(ready.lifecycle_state, S::Ready);
+    enqueue(&mut a, "preserve", 3);
+    a.disconnect(now(4), "EXECUTION_PEER_UNAVAILABLE").unwrap();
+    let snapshot = a
+        .tick(
+            now(5),
+            evidence(&[C::CalendarLoaded, C::CommonTruthHealth], 5),
+            false,
+        )
+        .unwrap();
+    assert_eq!(snapshot.lifecycle_state, S::Degraded);
+    assert!(!snapshot.broker_truth_healthy);
+    assert_eq!(snapshot.unacked_frames, 1);
+    assert!(!dir.0.join("human.sqlite").exists());
+    connect(&mut a, &mut b, 6);
+    assert_eq!(a.replay(now(6)).unwrap().len(), 1);
+}
+
+#[test]
+fn execution_backpressure_is_bounded_without_sequence_gaps() {
+    let dir = Temp::new();
+    let mut a = dir.open(K::Runtime, 0);
+    let mut b = dir.open(K::Execd, 0);
+    connect(&mut a, &mut b, 1);
+    for i in 0..64 {
+        enqueue(&mut a, &format!("r-{i}"), 2);
+    }
+    assert!(
+        a.request(
+            Request::Reconcile {
+                request_id: "overflow".into()
+            },
+            now(2)
+        )
+        .is_err()
+    );
+    assert_eq!(a.replay(now(2)).unwrap().len(), 64);
+    assert!(!a.snapshot().fenced);
+}
+
+#[test]
+fn injected_clock_stop_and_failing_readiness_sources_drive_the_same_service() {
+    struct ScriptClock(i64);
+    impl Clock for ScriptClock {
+        fn sample(&mut self) -> stock_host::service::Result<Time> {
+            self.0 += 1;
+            Ok(now(self.0))
+        }
+    }
+    struct ScriptStop;
+    impl StopSource for ScriptStop {
+        fn stop_requested(&mut self) -> bool {
+            true
+        }
+    }
+    struct Failed;
+    impl ReadinessSource for Failed {
+        fn observe(
+            &mut self,
+            _: K,
+            _: Time,
+        ) -> stock_host::service::Result<Vec<ConditionStatement>> {
+            Err(stock_host::service::HostError::Contract(
+                "evidence unavailable",
+            ))
+        }
+    }
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    let mut clock = ScriptClock(0);
+    for _ in 0..5 {
+        host.step(&mut clock, &mut ScriptStop, &mut Failed).unwrap();
+    }
+    assert_eq!(host.snapshot().lifecycle_state, S::Stopped);
+    assert_eq!(host.snapshot().fault, Some("READINESS_SOURCE_FAILED"));
+}
+
+#[test]
+fn telemetry_flood_never_enters_host_execution_queue() {
+    use stock_ipc::{ChannelTransport, Telemetry};
+    let dir = Temp::new();
+    let mut a = dir.open(K::Runtime, 0);
+    let mut b = dir.open(K::Execd, 0);
+    connect(&mut a, &mut b, 1);
+    let mut telemetry = ChannelTransport::<Telemetry>::new("telemetry", 1, 80).unwrap();
+    telemetry.connect(&telemetry.handshake()).unwrap();
+    telemetry.enqueue(b"full").unwrap();
+    for _ in 0..1000 {
+        assert!(telemetry.enqueue(b"flood").is_err());
+    }
+    enqueue(&mut a, "execution", 2);
+    let ack = b
+        .receive_frame(a.replay(now(2)).unwrap().remove(0), now(2))
+        .unwrap()
+        .unwrap();
+    a.receive_frame(ack, now(2)).unwrap();
+    assert_eq!(a.snapshot().unacked_frames, 0);
+}
+
+#[test]
+fn unsupported_session_reopen_does_not_reset_durable_state() {
+    let dir = Temp::new();
+    drop(dir.open(K::Runtime, 0));
+    assert!(HostService::open(&dir.0, K::Runtime, "different", now(1), policy(), 80).is_err());
+    let session: String = dir
+        .db(K::Runtime)
+        .query_row("SELECT session_id FROM ipc_session_state", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(session, "test-session");
+}
+
+#[test]
+fn wrong_durable_writer_owner_cannot_be_taken_over_even_after_expiry() {
+    let dir = Temp::new();
+    drop(dir.open(K::Runtime, 0));
+    let db = dir.db(K::Runtime);
+    db.execute("UPDATE writer_lease SET writer='STOCK_EXECD'", [])
+        .unwrap();
+    assert!(
+        HostService::open(&dir.0, K::Runtime, "test-session", now(2_000), policy(), 80).is_err()
+    );
+    let owner: String = db
+        .query_row("SELECT writer FROM writer_lease", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(owner, "STOCK_EXECD");
+}
+
+#[test]
+fn handshake_deadline_is_enforced_even_when_peer_never_sends_any_bytes() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Runtime, 0);
+    host.begin_connection(now(1)).unwrap();
+    let snapshot = host.tick(now(81), Vec::new(), false).unwrap();
+    assert!(!snapshot.execution_connected);
+    assert_eq!(snapshot.fault, Some("EXECUTION_PEER_TIMEOUT"));
+    let hello = Wire::Hello {
+        service: K::Execd,
+        handshake: Handshake::new("test-session", 0, PROTOCOL_VERSION).unwrap(),
+    }
+    .control_frame()
+    .unwrap();
+    assert!(host.receive_frame(hello, now(82)).is_err());
+}
+
+#[test]
+fn clean_shutdown_restarts_without_dirty_marker() {
+    let dir = Temp::new();
+    for kind in [K::Runtime, K::Execd] {
+        let mut host = dir.open(kind, 0);
+        stop(&mut host, 1);
+        drop(host);
+        let host = dir.open(kind, 10);
+        assert!(!host.snapshot().dirty_restart);
+        assert_eq!(host.snapshot().lease_token, 2);
+    }
+}

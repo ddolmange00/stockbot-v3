@@ -1,0 +1,381 @@
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use sha2::{Digest, Sha256};
+use stock_domain::error::DomainError;
+use stock_domain::sqlite::{self, LeaseHealth, LeasePolicy, WriterConnection, ipc};
+use stock_ipc::session::SessionCheckpoint;
+use stock_ipc::{
+    Channel, Execution, Frame, FrameHeader, HEADER_BYTES, Handshake, Health, Session, SessionEvent,
+};
+use stock_runtime::lifecycle::{PendingWork, ServiceKind};
+
+use super::{HostError, Result, Time, Wire};
+
+const CHANNEL: ipc::Channel = ipc::Channel::Execution;
+const SCOPE: &str = "stock-host.reconcile.v1";
+/// Bound outstanding execution memory and durable admission independently of
+/// telemetry. Historical ACK evidence is retained by the existing store.
+const MAX_UNACKED: u64 = 64;
+
+pub(super) struct DurableExecution {
+    writer: WriterConnection,
+    session: Session<Execution>,
+    kind: ServiceKind,
+}
+
+impl DurableExecution {
+    pub fn open(
+        directory: &Path,
+        kind: ServiceKind,
+        id: &str,
+        now: Time,
+        policy: LeasePolicy,
+    ) -> Result<(Self, bool)> {
+        let (filename, ddl, version) = match kind {
+            ServiceKind::Runtime => (
+                "runtime.sqlite",
+                sqlite::RUNTIME_DDL,
+                sqlite::RUNTIME_SCHEMA_VERSION,
+            ),
+            ServiceKind::Execd => (
+                "execution.sqlite",
+                sqlite::EXECUTION_DDL,
+                sqlite::EXECUTION_SCHEMA_VERSION,
+            ),
+            ServiceKind::Surface => return Err(HostError::Contract("unsupported host")),
+        };
+        let path = directory.join(filename);
+        let dirty = if path.exists() {
+            let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(DomainError::from)?;
+            let has_lease: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='writer_lease')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(DomainError::from)?;
+            if has_lease {
+                let owner: Option<String> = conn
+                    .query_row(
+                        "SELECT writer FROM writer_lease WHERE lease_id='singleton'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(DomainError::from)?;
+                if owner
+                    .as_deref()
+                    .is_some_and(|owner| owner != kind.writer_id().code())
+                {
+                    return Err(HostError::Contract("database writer ownership mismatch"));
+                }
+                conn.query_row(
+                    "SELECT pid != 0 FROM writer_lease WHERE lease_id='singleton'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(DomainError::from)?
+                .unwrap_or(false)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let mut writer = sqlite::open_with_wal_at(
+            &path,
+            kind.writer_id(),
+            ddl,
+            version,
+            sqlite::durability_for(kind.writer_id()),
+            now.unix_ns,
+            policy,
+        )?;
+        writer.read(|conn| {
+            let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if check != "ok" {
+                return Err(invalid("SQLite quick_check failed"));
+            }
+            Ok(())
+        })?;
+        let state = writer.write_transaction(|tx| ipc::initialize(tx, CHANNEL, id, now.unix_ns))?;
+        let session = Session::restore(SessionCheckpoint::new(
+            Channel::Execution,
+            state.session_id(),
+            state.last_sent_seq(),
+            state.last_acked_seq(),
+            state.peer_last_acked(),
+            state.last_received_seq(),
+        )?)?;
+        let host = Self {
+            writer,
+            session,
+            kind,
+        };
+        if host.counts()?.1 > MAX_UNACKED {
+            return Err(HostError::Contract("recovered outbox exceeds host bound"));
+        }
+        Ok((host, dirty))
+    }
+
+    pub fn token(&self) -> u64 {
+        self.writer.token()
+    }
+    pub fn policy(&self) -> LeasePolicy {
+        self.writer.policy()
+    }
+    pub fn lease_health(&self, now: Time) -> Result<LeaseHealth> {
+        Ok(self.writer.lease_health_at(now.unix_ns)?)
+    }
+    pub fn heartbeat(&self, now: Time) -> Result<()> {
+        Ok(self.writer.renew_lease_at(now.unix_ns)?)
+    }
+    pub fn release(&mut self) -> Result<()> {
+        Ok(self.writer.release_lease()?)
+    }
+    pub fn session_id(&self) -> &str {
+        self.session.session_id()
+    }
+    pub fn connected(&self) -> bool {
+        self.session.health() == Health::Connected
+    }
+    pub fn handshake(&self) -> Handshake {
+        self.session.handshake()
+    }
+    pub fn disconnected(&mut self, now_ns: i64) {
+        self.session.disconnected(now_ns);
+    }
+
+    pub fn connect(&mut self, peer: &Handshake, now: Time) -> Result<()> {
+        let mut staged = self.session.clone();
+        staged.connect(peer)?;
+        self.writer.write_transaction(|tx| {
+            ipc::acknowledge_peer(
+                tx,
+                CHANNEL,
+                staged.session_id(),
+                staged.peer_last_acked(),
+                now.unix_ns,
+            )
+        })?;
+        self.session = staged;
+        Ok(())
+    }
+
+    pub fn acknowledge_peer(&mut self, seq: u64, now: Time) -> Result<()> {
+        let mut staged = self.session.clone();
+        staged.acknowledge_peer(seq)?;
+        self.writer.write_transaction(|tx| {
+            ipc::acknowledge_peer(tx, CHANNEL, staged.session_id(), seq, now.unix_ns)
+        })?;
+        self.session = staged;
+        Ok(())
+    }
+
+    pub fn enqueue_reconcile(&mut self, request_id: &str, now: Time) -> Result<()> {
+        validate_id(request_id)?;
+        let body = serde_json::to_vec(&Wire::Reconcile {
+            request_id: request_id.into(),
+        })?;
+        // Semantic retries do not allocate another transport sequence.
+        if self
+            .writer
+            .read(|conn| already_recorded(conn, request_id, &body))?
+        {
+            return Ok(());
+        }
+        if self.counts()?.1 >= MAX_UNACKED {
+            return Err(HostError::Contract("execution outbox backpressure"));
+        }
+        let mut staged = self.session.clone();
+        let frame = staged.send(&body)?;
+        self.writer.write_transaction(|tx| {
+            record(tx, request_id, &body, now.unix_ns)?;
+            ipc::enqueue(
+                tx,
+                CHANNEL,
+                staged.session_id(),
+                frame.header().seq,
+                &stock_ipc::encode(&frame),
+                now.unix_ns,
+            )
+        })?;
+        self.session = staged;
+        Ok(())
+    }
+
+    pub fn local_reconcile(&mut self, request_id: &str, now: Time) -> Result<()> {
+        validate_id(request_id)?;
+        let body = serde_json::to_vec(&Wire::Reconcile {
+            request_id: request_id.into(),
+        })?;
+        self.writer
+            .write_transaction(|tx| record(tx, request_id, &body, now.unix_ns))?;
+        Ok(())
+    }
+
+    pub fn receive(&mut self, frame: Frame, now: Time) -> Result<u64> {
+        let body = frame.payload().to_vec();
+        let Wire::Reconcile { request_id } = serde_json::from_slice(&body)? else {
+            return Err(HostError::Contract("unsupported execution operation"));
+        };
+        validate_id(&request_id)?;
+        let canonical = serde_json::to_vec(&Wire::Reconcile {
+            request_id: request_id.clone(),
+        })?;
+        let seq = frame.header().seq;
+        let mut staged = self.session.clone();
+        if let SessionEvent::Reject(reason) = staged.receive(frame) {
+            return Err(reason.into());
+        }
+        // Includes Duplicate and AmbiguousReplay. Neither is authorization to
+        // repeat an effect: verify the durable logical key and request hash.
+        staged.ack(staged.last_acked_seq().max(seq))?;
+        let checkpoint = ipc::SessionState::new(
+            CHANNEL,
+            staged.session_id(),
+            staged.last_sent_seq(),
+            staged.last_acked_seq(),
+            staged.peer_last_acked(),
+            staged.last_received_seq(),
+            now.unix_ns,
+        )?;
+        self.writer.write_transaction(|tx| {
+            // A replay below the durable receive watermark must already have
+            // its semantic receipt. Missing evidence is corruption, not a retry.
+            if seq <= self.session.last_acked_seq()
+                && !already_recorded(tx, &request_id, &canonical)?
+            {
+                return Err(invalid("replayed sequence changed its logical identity"));
+            }
+            record(tx, &request_id, &canonical, now.unix_ns)?;
+            ipc::persist_inbound(tx, &checkpoint)
+        })?;
+        self.session = staged;
+        Ok(self.session.last_acked_seq())
+    }
+
+    pub fn replay(&self) -> Result<Vec<Frame>> {
+        if !self.connected() {
+            return Err(HostError::Contract("replay requires handshake"));
+        }
+        self.writer
+            .read(|conn| ipc::load_unacked(conn, CHANNEL, self.session_id()))?
+            .into_iter()
+            .map(|row| {
+                let header = FrameHeader::decode_exact(Channel::Execution, &row.frame)?;
+                Ok(Frame::new(
+                    Channel::Execution,
+                    header.seq,
+                    &row.frame[HEADER_BYTES..],
+                )?)
+            })
+            .collect()
+    }
+
+    pub fn counts(&self) -> Result<(PendingWork, u64, u64)> {
+        Ok(self.writer.read(|conn| {
+            let (orders, reservations): (u32, u32) = match self.kind {
+                ServiceKind::Runtime => (
+                    conn.query_row("SELECT (SELECT count(*) FROM open_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) + (SELECT count(*) FROM pending_buys)", [], |r| r.get(0))?,
+                    conn.query_row("SELECT count(*) FROM capital_reservations WHERE state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED')", [], |r| r.get(0))?),
+                ServiceKind::Execd => (
+                    conn.query_row("SELECT (SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) + (SELECT count(*) FROM execution_reconcile WHERE resolved_at_ns IS NULL)", [], |r| r.get(0))?, 0),
+                ServiceKind::Surface => return Err(invalid("unsupported service")),
+            };
+            let unacked: u32 = conn.query_row("SELECT count(*) FROM ipc_outbox WHERE channel='EXECUTION' AND acked_at_ns IS NULL", [], |r| r.get(0))?;
+            let requests: u32 = conn.query_row("SELECT count(*) FROM idempotency_keys WHERE scope=?1", [SCOPE], |r| r.get(0))?;
+            Ok((PendingWork::new(orders, reservations), u64::from(unacked), u64::from(requests)))
+        })?)
+    }
+
+    pub fn empty_domain(&self) -> Result<bool> {
+        Ok(self.writer.read(|conn| {
+            let sql = match self.kind {
+                ServiceKind::Runtime => "SELECT (SELECT count(*) FROM open_positions) + (SELECT count(*) FROM open_orders) + (SELECT count(*) FROM capital_reservations) + (SELECT count(*) FROM pending_buys)",
+                ServiceKind::Execd => "SELECT (SELECT count(*) FROM orders) + (SELECT count(*) FROM fills) + (SELECT count(*) FROM execution_reconcile)",
+                ServiceKind::Surface => return Err(invalid("unsupported service")),
+            };
+            Ok(conn.query_row(sql, [], |r| r.get::<_, i64>(0))? == 0)
+        })?)
+    }
+
+    pub fn flush(&mut self) -> Result<()> {
+        // All domain/IPC effects already committed. SQLite's FULL checkpoint
+        // proves the WAL flush; a busy checkpoint is a blocked drain, not success.
+        self.writer.write_transaction(|_| Ok(()))?;
+        self.writer.read(|conn| {
+            let (busy, log, done): (i64, i64, i64) =
+                conn.query_row("PRAGMA wal_checkpoint(FULL)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+            if busy != 0 || log != done {
+                return Err(invalid("durable checkpoint incomplete"));
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+}
+
+fn invalid(reason: &str) -> DomainError {
+    DomainError::InvalidField {
+        field: "host durable execution".into(),
+        reason: reason.into(),
+    }
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b))
+    {
+        return Err(HostError::Contract("invalid reconcile request id"));
+    }
+    Ok(())
+}
+
+fn key(id: &str) -> String {
+    format!("{SCOPE}:{id}")
+}
+
+fn already_recorded(
+    conn: &Connection,
+    id: &str,
+    body: &[u8],
+) -> std::result::Result<bool, DomainError> {
+    let old: Option<(String, String)> = conn
+        .query_row(
+            "SELECT scope, request_hash FROM idempotency_keys WHERE idempotency_key=?1",
+            [key(id)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match old {
+        Some((scope, hash)) if scope == SCOPE && hash == hex::encode(Sha256::digest(body)) => {
+            Ok(true)
+        }
+        Some(_) => Err(invalid("logical request conflicts with durable receipt")),
+        None => Ok(false),
+    }
+}
+
+fn record(
+    tx: &Transaction<'_>,
+    id: &str,
+    body: &[u8],
+    now: i64,
+) -> std::result::Result<(), DomainError> {
+    if !already_recorded(tx, id, body)? {
+        // A durable request is not a successful broker read/reconcile. No
+        // settled timestamp is invented; the health surface exposes the queue.
+        tx.execute("INSERT INTO idempotency_keys (idempotency_key,scope,request_hash,outcome,created_at_ns) VALUES (?1,?2,?3,'RECONCILE_REQUESTED',?4)",
+            params![key(id), SCOPE, hex::encode(Sha256::digest(body)), now])?;
+    }
+    Ok(())
+}

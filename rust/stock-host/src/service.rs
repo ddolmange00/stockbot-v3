@@ -1,0 +1,678 @@
+//! IMP-60 composition; time, stop and readiness are explicit inputs.
+//! Transport receipt is never evidence of broker reconciliation.
+mod durable;
+
+use std::fs::{File, OpenOptions};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use stock_domain::{error::DomainError, sqlite::LeasePolicy};
+use stock_ipc::{Channel, DecodeEvent, Execution, Frame, FrameDecoder, Handshake};
+use stock_runtime::alert::EvidenceRef;
+use stock_runtime::lifecycle::{
+    ConditionStatement, ConditionStatus, MissingCondition, PendingWork, ReadyCondition,
+    ReadyEvidence, ServiceFsm, ServiceKind, ServiceState, ShutdownStep,
+};
+
+use durable::DurableExecution;
+
+#[derive(Debug, thiserror::Error)]
+pub enum HostError {
+    #[error(transparent)]
+    Domain(#[from] DomainError),
+    #[error(transparent)]
+    Ipc(#[from] stock_ipc::IpcError),
+    #[error(transparent)]
+    Lifecycle(#[from] stock_runtime::error::RuntimeError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("host contract: {0}")]
+    Contract(&'static str),
+    #[error("host writer is permanently fenced")]
+    Fenced,
+}
+
+pub type Result<T> = std::result::Result<T, HostError>;
+
+/// One OS-boundary sample. Durations use monotonic time, SQLite uses Unix time.
+#[derive(Clone, Copy, Debug)]
+pub struct Time {
+    pub monotonic_ns: i64,
+    pub unix_ns: i64,
+}
+
+pub trait Clock {
+    fn sample(&mut self) -> Result<Time>;
+}
+
+/// Complete current snapshot, not accumulated flags. Producers must withdraw
+/// expired evidence. Host-owned schema/handshake statements cannot be injected.
+pub trait ReadinessSource {
+    fn observe(&mut self, kind: ServiceKind, now: Time) -> Result<Vec<ConditionStatement>>;
+}
+
+pub trait StopSource {
+    fn stop_requested(&mut self) -> bool;
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "request",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+pub enum Request {
+    Health,
+    Drain,
+    Stop,
+    Reconcile { request_id: String },
+}
+
+/// Only read/safety control traffic exists in this slice. There is no order
+/// submit variant, broker adapter, credential loader or live-mode switch.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum Wire {
+    Hello {
+        service: ServiceKind,
+        handshake: Handshake,
+    },
+    Ack {
+        session_id: String,
+        seq: u64,
+    },
+    Ping {
+        session_id: String,
+    },
+    Pong {
+        session_id: String,
+    },
+    Reconcile {
+        request_id: String,
+    },
+}
+
+impl Wire {
+    /// Control frames do not consume durable data sequences. Their envelope
+    /// distinguishes them before Session::receive; data goes through the session.
+    pub fn control_frame(&self) -> Result<Frame> {
+        if matches!(self, Self::Reconcile { .. }) {
+            return Err(HostError::Contract("data must be durably enqueued"));
+        }
+        Ok(Frame::new(
+            Channel::Execution,
+            1,
+            &serde_json::to_vec(self)?,
+        )?)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Snapshot {
+    pub service: ServiceKind,
+    pub lifecycle_state: ServiceState,
+    pub missing: Vec<MissingCondition>,
+    pub fenced: bool,
+    pub fault: Option<&'static str>,
+    pub broker_write_capable: bool,
+    pub new_risk_blocked: bool,
+    pub execution_connected: bool,
+    pub broker_truth_healthy: bool,
+    pub dirty_restart: bool,
+    pub lease_token: u64,
+    pub next_shutdown_step: Option<ShutdownStep>,
+    pub pending: PendingWork,
+    pub unacked_frames: u64,
+    pub reconcile_requests: u64,
+}
+
+pub struct HostService {
+    // Exclusive OS file ownership supplements (does not replace) the SQLite
+    // fencing token. PID reuse cannot bypass it; a crash releases the OS lock.
+    _process_lock: File,
+    durable: DurableExecution,
+    fsm: ServiceFsm,
+    evidence: ReadyEvidence,
+    decoder: FrameDecoder<Execution>,
+    timeout_ns: i64,
+    last_time: Time,
+    last_heartbeat_mono: i64,
+    peer_seen_mono: Option<i64>,
+    connection_open: bool,
+    fenced: bool,
+    fault: Option<&'static str>,
+    dirty_restart: bool,
+    pending: PendingWork,
+    unacked_frames: u64,
+    reconcile_requests: u64,
+}
+
+impl HostService {
+    pub fn open(
+        directory: &Path,
+        kind: ServiceKind,
+        session_id: &str,
+        now: Time,
+        policy: LeasePolicy,
+        timeout_ns: i64,
+    ) -> Result<Self> {
+        if kind == ServiceKind::Surface || now.monotonic_ns < 0 || now.unix_ns < 0 {
+            return Err(HostError::Contract("invalid service or clock"));
+        }
+        let decoder = FrameDecoder::new(timeout_ns)?;
+        Handshake::new(session_id, 0, stock_ipc::PROTOCOL_VERSION)?;
+        std::fs::create_dir_all(directory)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(format!("{}.lock", kind.code())))?;
+        lock.try_lock()
+            .map_err(|_| HostError::Contract("service directory is already owned"))?;
+        let (durable, dirty_restart) =
+            DurableExecution::open(directory, kind, session_id, now, policy)?;
+        let mut host = Self {
+            _process_lock: lock,
+            durable,
+            fsm: ServiceFsm::new(kind),
+            evidence: ReadyEvidence::new(kind),
+            decoder,
+            timeout_ns,
+            last_time: now,
+            last_heartbeat_mono: now.monotonic_ns,
+            peer_seen_mono: None,
+            connection_open: false,
+            fenced: false,
+            fault: None,
+            dirty_restart,
+            pending: PendingWork::NONE,
+            unacked_frames: 0,
+            reconcile_requests: 0,
+        };
+        host.refresh_counts()?;
+        host.observe(Vec::new(), now)?;
+        Ok(host)
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            service: self.fsm.kind(),
+            lifecycle_state: self.fsm.state(),
+            missing: self.evidence.missing(),
+            fenced: self.fenced,
+            fault: self.fault,
+            broker_write_capable: false,
+            new_risk_blocked: true,
+            execution_connected: !self.fenced && self.durable.connected(),
+            broker_truth_healthy: !self.fenced
+                && self.durable.connected()
+                && self.met(if self.fsm.kind() == ServiceKind::Runtime {
+                    ReadyCondition::CommonTruthHealth
+                } else {
+                    ReadyCondition::BrokerRead
+                })
+                && (self.fsm.kind() != ServiceKind::Execd || self.met(ReadyCondition::Reconcile)),
+            dirty_restart: self.dirty_restart,
+            lease_token: self.durable.token(),
+            next_shutdown_step: self.fsm.plan().and_then(|p| p.next_step()),
+            pending: self.pending,
+            unacked_frames: self.unacked_frames,
+            reconcile_requests: self.reconcile_requests,
+        }
+    }
+
+    /// Deterministic driver; the OS loop supplies implementations, tests supply
+    /// scripted clocks/evidence/stop sources. Source failure withdraws evidence.
+    pub fn step(
+        &mut self,
+        clock: &mut impl Clock,
+        stop: &mut impl StopSource,
+        readiness: &mut impl ReadinessSource,
+    ) -> Result<Snapshot> {
+        let now = match clock.sample() {
+            Ok(now) => now,
+            Err(e) => {
+                self.fence("CLOCK_SOURCE_FAILED");
+                return Err(e);
+            }
+        };
+        let observations = match readiness.observe(self.fsm.kind(), now) {
+            Ok(evidence) => evidence,
+            Err(_) => {
+                self.fault = Some("READINESS_SOURCE_FAILED");
+                Vec::new()
+            }
+        };
+        self.tick(now, observations, stop.stop_requested())
+    }
+
+    pub fn tick(
+        &mut self,
+        now: Time,
+        observations: Vec<ConditionStatement>,
+        stop: bool,
+    ) -> Result<Snapshot> {
+        if self.fsm.state() == ServiceState::Stopped {
+            return Ok(self.snapshot());
+        }
+        self.guard(now)?;
+        if let Some(seen) = self.peer_seen_mono
+            && now.monotonic_ns - seen >= self.timeout_ns
+        {
+            self.disconnect(now, "EXECUTION_PEER_TIMEOUT")?;
+        }
+        // Also drives half-frame timeout when no bytes arrive.
+        if self
+            .decoder
+            .push(&[], now.monotonic_ns)
+            .iter()
+            .any(|e| matches!(e, DecodeEvent::Reject(_)))
+        {
+            self.disconnect(now, "EXECUTION_FRAME_REJECTED")?;
+        }
+        if let Err(error) = self.observe(observations, now) {
+            self.fence("READINESS_OBSERVATION_FAILED");
+            return Err(error);
+        }
+        self.refresh_counts_or_fence()?;
+        if stop {
+            self.begin_drain(now)?;
+        }
+        if self.fsm.state() == ServiceState::Draining {
+            self.advance_shutdown(now)?;
+        }
+        Ok(self.snapshot())
+    }
+
+    pub fn request(&mut self, request: Request, now: Time) -> Result<Snapshot> {
+        self.guard(now)?;
+        match request {
+            Request::Health => {}
+            Request::Drain | Request::Stop => self.begin_drain(now)?,
+            Request::Reconcile { request_id } => {
+                if self.fsm.state() == ServiceState::Draining {
+                    return Err(HostError::Contract("service is draining"));
+                }
+                let result = if self.fsm.kind() == ServiceKind::Runtime {
+                    self.durable.enqueue_reconcile(&request_id, now)
+                } else {
+                    self.durable.local_reconcile(&request_id, now)
+                };
+                self.storage_result(result)?;
+            }
+        }
+        self.refresh_counts_or_fence()?;
+        Ok(self.snapshot())
+    }
+
+    /// Called only for a newly authenticated local connection. Poison cannot
+    /// be reset by supplying a late tail on the old connection.
+    pub fn begin_connection(&mut self, now: Time) -> Result<Frame> {
+        self.guard(now)?;
+        self.disconnect(now, "AWAITING_EXECUTION_HANDSHAKE")?;
+        self.decoder.reset();
+        self.connection_open = true;
+        self.peer_seen_mono = Some(now.monotonic_ns);
+        Wire::Hello {
+            service: self.fsm.kind(),
+            handshake: self.durable.handshake(),
+        }
+        .control_frame()
+    }
+
+    pub fn ping(&self) -> Result<Frame> {
+        Wire::Ping {
+            session_id: self.durable.session_id().into(),
+        }
+        .control_frame()
+    }
+
+    pub fn receive_bytes(&mut self, bytes: &[u8], now: Time) -> Result<Vec<Frame>> {
+        self.guard(now)?;
+        let events = self.decoder.push(bytes, now.monotonic_ns);
+        let mut replies = Vec::new();
+        for event in events {
+            match event {
+                DecodeEvent::Frame(frame) => {
+                    if let Some(reply) = self.receive_frame(frame, now)? {
+                        replies.push(reply);
+                    }
+                }
+                DecodeEvent::Reject(error) => {
+                    self.disconnect(now, "EXECUTION_FRAME_REJECTED")?;
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(replies)
+    }
+
+    pub fn receive_frame(&mut self, frame: Frame, now: Time) -> Result<Option<Frame>> {
+        self.guard(now)?;
+        if !self.connection_open {
+            return Err(HostError::Contract("execution connection isolated"));
+        }
+        let result = self.receive_inner(frame, now);
+        if result.is_err() {
+            self.durable.disconnected(now.monotonic_ns);
+            self.peer_seen_mono = None;
+            self.connection_open = false;
+            self.fault = Some("EXECUTION_PROTOCOL_REJECTED");
+            self.withdraw_peer(now)?;
+        }
+        result
+    }
+
+    fn receive_inner(&mut self, frame: Frame, now: Time) -> Result<Option<Frame>> {
+        if frame.header().channel != Channel::Execution {
+            return Err(HostError::Contract("execution channel required"));
+        }
+        let wire: Wire = serde_json::from_slice(frame.payload())?;
+        let reply = match wire {
+            Wire::Hello { service, handshake } => {
+                if service == self.fsm.kind() || service == ServiceKind::Surface {
+                    return Err(HostError::Contract("wrong execution peer role"));
+                }
+                let result = self.durable.connect(&handshake, now);
+                self.storage_result(result)?;
+                None
+            }
+            Wire::Ack { session_id, seq } => {
+                self.check_peer(&session_id)?;
+                let result = self.durable.acknowledge_peer(seq, now);
+                self.storage_result(result)?;
+                None
+            }
+            Wire::Ping { session_id } => {
+                self.check_peer(&session_id)?;
+                Some(Wire::Pong { session_id }.control_frame()?)
+            }
+            Wire::Pong { session_id } => {
+                self.check_peer(&session_id)?;
+                None
+            }
+            Wire::Reconcile { .. } => {
+                if self.fsm.kind() != ServiceKind::Execd {
+                    return Err(HostError::Contract(
+                        "runtime cannot consume reconcile requests",
+                    ));
+                }
+                let result = self.durable.receive(frame, now);
+                let seq = self.storage_result(result)?;
+                Some(
+                    Wire::Ack {
+                        session_id: self.durable.session_id().into(),
+                        seq,
+                    }
+                    .control_frame()?,
+                )
+            }
+        };
+        self.peer_seen_mono = Some(now.monotonic_ns);
+        if self.fsm.kind() == ServiceKind::Runtime
+            && self.fsm.state().accepts_readiness_observation()
+        {
+            self.evidence.record(statement(
+                ReadyCondition::ExecdHandshake,
+                true,
+                "authenticated execution session",
+                now,
+            )?)?;
+            self.fsm.observe(&self.evidence, now.monotonic_ns)?;
+        }
+        self.refresh_counts_or_fence()?;
+        Ok(reply)
+    }
+
+    /// Exact committed bytes only; peer ACK is persisted before replay narrows.
+    pub fn replay(&mut self, now: Time) -> Result<Vec<Frame>> {
+        self.guard(now)?;
+        let result = self.durable.replay();
+        self.storage_result(result)
+    }
+
+    pub fn disconnect(&mut self, now: Time, reason: &'static str) -> Result<()> {
+        self.durable.disconnected(now.monotonic_ns);
+        self.peer_seen_mono = None;
+        self.connection_open = false;
+        self.fault = Some(reason);
+        self.withdraw_peer(now)
+    }
+
+    fn withdraw_peer(&mut self, now: Time) -> Result<()> {
+        if self.fsm.kind() == ServiceKind::Runtime {
+            self.evidence.record(statement(
+                ReadyCondition::ExecdHandshake,
+                false,
+                "execution peer unavailable",
+                now,
+            )?)?;
+            self.evidence.record(statement(
+                ReadyCondition::CommonTruthHealth,
+                false,
+                "broker truth unavailable",
+                now,
+            )?)?;
+        }
+        if self.fsm.state().accepts_readiness_observation() {
+            self.fsm.observe(&self.evidence, now.monotonic_ns)?;
+        }
+        Ok(())
+    }
+
+    fn check_peer(&self, id: &str) -> Result<()> {
+        if !self.durable.connected() || id != self.durable.session_id() {
+            return Err(HostError::Contract("unconnected or mismatched session"));
+        }
+        Ok(())
+    }
+
+    fn met(&self, condition: ReadyCondition) -> bool {
+        self.evidence
+            .statement(condition)
+            .is_some_and(|s| s.status() == ConditionStatus::Met)
+    }
+
+    fn observe(&mut self, observations: Vec<ConditionStatement>, now: Time) -> Result<()> {
+        let mut evidence = ReadyEvidence::new(self.fsm.kind());
+        for observation in observations {
+            if matches!(
+                observation.condition(),
+                ReadyCondition::SchemaMigrationDone | ReadyCondition::ExecdHandshake
+            ) || observation.observed_at_ns() > now.unix_ns
+            {
+                self.fence("INVALID_READINESS_EVIDENCE");
+                return Err(HostError::Contract(
+                    "invalid or host-owned readiness condition",
+                ));
+            }
+            evidence.record(observation)?;
+        }
+        if self.fsm.kind() == ServiceKind::Runtime {
+            evidence.record(statement(
+                ReadyCondition::SchemaMigrationDone,
+                true,
+                "SQLite migrated and quick_check ok",
+                now,
+            )?)?;
+            // Empty local domain state is fully recovered by reading it; existing
+            // positions/orders require a real recovery producer's assertion.
+            if self.durable.empty_domain()? {
+                evidence.record(statement(
+                    ReadyCondition::StateRecovered,
+                    true,
+                    "empty domain; durable IPC checkpoint restored",
+                    now,
+                )?)?;
+            }
+            evidence.record(statement(
+                ReadyCondition::ExecdHandshake,
+                self.durable.connected(),
+                "execution session health",
+                now,
+            )?)?;
+            if !self.durable.connected() {
+                evidence.record(statement(
+                    ReadyCondition::CommonTruthHealth,
+                    false,
+                    "execd unavailable",
+                    now,
+                )?)?;
+            }
+        }
+        self.evidence = evidence;
+        if self.fsm.state().accepts_readiness_observation() {
+            self.fsm.observe(&self.evidence, now.monotonic_ns)?;
+        }
+        Ok(())
+    }
+
+    fn guard(&mut self, now: Time) -> Result<()> {
+        if self.fenced {
+            return Err(HostError::Fenced);
+        }
+        if self.fsm.state() == ServiceState::Stopped {
+            return Err(HostError::Contract("service stopped"));
+        }
+        if now.monotonic_ns < self.last_time.monotonic_ns || now.unix_ns < self.last_time.unix_ns {
+            self.fence("CLOCK_REGRESSION");
+            return Err(HostError::Fenced);
+        }
+        let policy = self.durable.policy();
+        let monotonic_health = policy.health(self.last_heartbeat_mono, now.monotonic_ns)?;
+        let health = self.durable.lease_health(now);
+        if monotonic_health.self_fence_recommended()
+            || !matches!(health, Ok(h) if !h.self_fence_recommended())
+        {
+            self.fence("LEASE_HEALTH_FAILED");
+            return Err(HostError::Fenced);
+        }
+        if monotonic_health.age_ns >= policy.heartbeat_ns() {
+            if self.durable.heartbeat(now).is_err() {
+                self.fence("LEASE_HEARTBEAT_FAILED");
+                return Err(HostError::Fenced);
+            }
+            self.last_heartbeat_mono = now.monotonic_ns;
+        }
+        self.last_time = now;
+        Ok(())
+    }
+
+    fn fence(&mut self, reason: &'static str) {
+        self.fenced = true;
+        self.fault = Some(reason);
+        self.durable.disconnected(self.last_time.monotonic_ns);
+        if self.fsm.state().accepts_readiness_observation() {
+            // Last accepted time cannot regress. No lease release on fencing.
+            let _ = self.fsm.begin_drain(self.last_time.monotonic_ns);
+        }
+    }
+
+    fn storage_result<T>(&mut self, result: Result<T>) -> Result<T> {
+        if matches!(&result, Err(HostError::Domain(_))) {
+            self.fence("DURABLE_STATE_FAILED");
+        }
+        result
+    }
+
+    fn refresh_counts(&mut self) -> Result<()> {
+        let (pending, unacked, requests) = self.durable.counts()?;
+        self.pending = pending;
+        self.unacked_frames = unacked;
+        self.reconcile_requests = requests;
+        Ok(())
+    }
+
+    fn refresh_counts_or_fence(&mut self) -> Result<()> {
+        let result = self.refresh_counts();
+        self.storage_result(result)
+    }
+
+    fn begin_drain(&mut self, now: Time) -> Result<()> {
+        if self.fsm.state().accepts_readiness_observation() {
+            self.fsm.begin_drain(now.monotonic_ns)?;
+        }
+        Ok(())
+    }
+
+    fn advance_shutdown(&mut self, now: Time) -> Result<()> {
+        let Some(step) = self.fsm.plan().and_then(|p| p.next_step()) else {
+            return Ok(());
+        };
+        if (step.clears_pending_orders() || step == ShutdownStep::ReleaseLease)
+            && (!self.pending.is_clear() || self.unacked_frames != 0)
+        {
+            return Ok(());
+        }
+        if self.fsm.kind() == ServiceKind::Execd
+            && matches!(
+                step,
+                ShutdownStep::ReconcilePendingBroker
+                    | ShutdownStep::PersistState
+                    | ShutdownStep::ReleaseLease
+            )
+            && !self.durable.empty_domain()?
+            && !(self.met(ReadyCondition::CredentialHealth)
+                && self.met(ReadyCondition::BrokerRead)
+                && self.met(ReadyCondition::Reconcile))
+        {
+            return Ok(());
+        }
+        match step {
+            ShutdownStep::FlushDurable | ShutdownStep::PersistState => {
+                let result = self.durable.flush();
+                self.storage_result(result)?;
+            }
+            ShutdownStep::ReleaseLease => {
+                let result = self.durable.release();
+                self.storage_result(result)?;
+            }
+            _ => {}
+        }
+        self.fsm
+            .complete_step(step, self.pending, now.monotonic_ns)?;
+        // Stop is pure; complete it immediately after release so the next tick
+        // never tries to renew a lease which we deliberately relinquished.
+        if step == ShutdownStep::ReleaseLease {
+            self.fsm
+                .complete_step(ShutdownStep::Stop, self.pending, now.monotonic_ns)?;
+        }
+        Ok(())
+    }
+}
+
+fn statement(
+    condition: ReadyCondition,
+    met: bool,
+    reference: &str,
+    now: Time,
+) -> Result<ConditionStatement> {
+    Ok(ConditionStatement::new(
+        condition,
+        if met {
+            ConditionStatus::Met
+        } else {
+            ConditionStatus::NotMet
+        },
+        EvidenceRef::new(reference)?,
+        now.unix_ns,
+    )?)
+}
+
+/// Optional supervisor predicate only. No process killing is implemented here.
+/// PID/start identity must match before invoking the canonical owner/lease rule.
+pub fn may_reap(
+    child: &stock_runtime::reaper::ChildRecord,
+    owner: ServiceKind,
+    pid: stock_runtime::reaper::Pid,
+    start_ns: i64,
+    parent_alive: bool,
+    now_ns: i64,
+    ttl_ns: i64,
+) -> Result<bool> {
+    Ok(child.matches_observed(pid, start_ns)
+        && stock_runtime::reaper::decide(child, owner, parent_alive, now_ns, ttl_ns)?.is_reap())
+}

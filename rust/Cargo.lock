@@ -2286,10 +2286,14 @@ dependencies = [
  "hex",
  "rusqlite",
  "rustix",
+ "serde",
  "serde_json",
  "sha2",
  "stock-domain",
+ "stock-ipc",
  "stock-runtime",
+ "thiserror",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 
