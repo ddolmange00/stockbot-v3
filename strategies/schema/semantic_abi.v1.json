@@ -689,7 +689,7 @@
     },
     {
       "id": "arrow.symbol_master",
-      "status": "LOCKED_TARGET",
+      "status": "IMPLEMENTED",
       "title": "symbol master 원장 Arrow 스키마",
       "source": "STRATEGY.md §2 · aibrain/intake/IN-0018 · GPT-PROPOSAL-0003 §1·§2",
       "fields": [
