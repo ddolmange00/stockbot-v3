@@ -124,7 +124,8 @@ pub use reconcile::{
     ReconcileFinding, classify, classify_holdings,
 };
 pub use shadow::{
-    AxisDetail, DecisionSide, DivergenceAxis, DivergenceExplanation, DivergenceLedger,
-    DivergenceReason, DivergenceVerdict, Engine, ModelVersions, ShadowDivergence, ShadowError,
-    ShadowTradeResult, classify_divergence,
+    AxisDetail, DIVERGENCE_LEDGER_RULE_ID, DecisionSide, DivergenceAxis, DivergenceExplanation,
+    DivergenceLedger, DivergenceLedgerRecord, DivergenceReason, DivergenceVerdict, Engine,
+    ExplanationRow, ModelVersions, ShadowDivergence, ShadowError, ShadowTradeResult,
+    classify_divergence, shadow_acceptance,
 };

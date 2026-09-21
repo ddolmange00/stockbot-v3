@@ -40,6 +40,13 @@
 //! refusals that stop two incomparable sides being called parity; and the
 //! ledger rule the S8 §G acceptance rests on — a divergence is unexplained
 //! until somebody registers a reason for it.
+//!
+//! The last section is that ledger's **durable document**: it round-trips
+//! through `record_document` / `restore`, the restore replays the same two
+//! registrations the live book uses (so an orphan reason, a reason on an
+//! identical entry, two contradictory entries, another `rule_id` and an
+//! unknown field are each refused), a refused document restores nothing, and
+//! `shadow_acceptance` — not `promotion_eligible` — is the §G gate.
 
 use stock_data::cost::KrCostModel;
 use stock_domain::numeric::{Money, Price, Qty};
@@ -52,9 +59,10 @@ use stock_execution::fill_model::{
 };
 use stock_execution::order::TimeInForce;
 use stock_execution::shadow::{
-    AxisDetail, DecisionSide, DivergenceAxis, DivergenceLedger, DivergenceReason,
-    DivergenceVerdict, Engine, ModelVersions, ShadowDivergence, ShadowError, ShadowTradeResult,
-    classify_divergence,
+    AxisDetail, DIVERGENCE_LEDGER_RULE_ID, DecisionSide, DivergenceAxis, DivergenceLedger,
+    DivergenceLedgerRecord, DivergenceReason, DivergenceVerdict, Engine, ExplanationRow,
+    ModelVersions, ShadowDivergence, ShadowError, ShadowTradeResult, classify_divergence,
+    shadow_acceptance,
 };
 use stock_position::Side;
 
@@ -1553,4 +1561,436 @@ fn divergence_and_side_wire_round_trip_and_refuse_unknown_fields() {
         )
         .is_err()
     );
+}
+
+// ────────────────────────────────── §12 the ledger document (persistence)
+
+const ADAPTER_NOTE: &str = "legacy rounds the KRX tick at the adapter";
+
+/// The Rust side that disagrees with [`legacy`] on the decision hash.
+fn diverging_rust() -> DecisionSide {
+    side_of(Engine::Rust, "d-hash-b", "i-hash-a", &["WAIT_TRIGGER"])
+}
+
+/// The ledger the document goldens are written against: `dec-0001` and
+/// `dec-0002` diverge and carry a reason each, `dec-0003` agrees.
+fn explained_ledger() -> DivergenceLedger {
+    let mut ledger = DivergenceLedger::new();
+    ledger
+        .record(classify_divergence(&legacy(), &diverging_rust()).expect("divergent"))
+        .expect("record");
+    ledger
+        .record(
+            classify_divergence(
+                &side_for(Engine::Legacy, "dec-0002", "d-hash-a"),
+                &side_for(Engine::Rust, "dec-0002", "d-hash-b"),
+            )
+            .expect("divergent"),
+        )
+        .expect("record");
+    ledger
+        .record(
+            classify_divergence(
+                &side_for(Engine::Legacy, "dec-0003", "d-hash-a"),
+                &side_for(Engine::Rust, "dec-0003", "d-hash-a"),
+            )
+            .expect("identical"),
+        )
+        .expect("record");
+    ledger
+        .explain(
+            TAPE,
+            DECISION,
+            DivergenceReason::ExpectedAdapterDiff,
+            ADAPTER_NOTE,
+        )
+        .expect("explain");
+    ledger
+        .explain(
+            TAPE,
+            "dec-0002",
+            DivergenceReason::KnownLegacyBug,
+            "legacy skips the stale check on the first bar",
+        )
+        .expect("explain");
+    ledger
+}
+
+/// A document as JSON, for goldens that must state something
+/// `record_document` would never write.
+fn document_value(ledger: &DivergenceLedger) -> serde_json::Value {
+    serde_json::to_value(ledger.record_document()).expect("document value")
+}
+
+/// Parses a document this build must still accept as *well-formed*, then
+/// replays it. The restore refusals below are about content, not syntax.
+fn restored_from(value: serde_json::Value) -> Result<DivergenceLedger, ShadowError> {
+    let record =
+        serde_json::from_value::<DivergenceLedgerRecord>(value).expect("a parseable document");
+    DivergenceLedger::restore(&record)
+}
+
+/// The §12 persistence contract: a ledger survives a restart as a document and
+/// comes back through `record` + `explain`, with the same acceptance.
+#[test]
+fn ledger_document_round_trips_through_restore() {
+    let ledger = explained_ledger();
+    let document = ledger.record_document();
+
+    assert_eq!(document.rule_id(), DIVERGENCE_LEDGER_RULE_ID);
+    assert_eq!(
+        document
+            .entries()
+            .iter()
+            .map(ShadowDivergence::decision_id)
+            .collect::<Vec<_>>(),
+        [DECISION, "dec-0002", "dec-0003"],
+        "entries are emitted in key order"
+    );
+    assert_eq!(
+        document
+            .explanations()
+            .iter()
+            .map(ExplanationRow::decision_id)
+            .collect::<Vec<_>>(),
+        [DECISION, "dec-0002"],
+        "explanations are emitted in key order"
+    );
+    let row = document.explanations().first().expect("row");
+    assert_eq!(row.tape_id(), TAPE);
+    assert_eq!(row.reason(), DivergenceReason::ExpectedAdapterDiff);
+    assert_eq!(row.note(), ADAPTER_NOTE);
+
+    let text = serde_json::to_string(&document).expect("serialize");
+    assert!(text.contains("\"divergence_ledger.v1\""), "wire {text}");
+    assert!(text.contains("\"EXPECTED_ADAPTER_DIFF\""), "wire {text}");
+    let parsed = serde_json::from_str::<DivergenceLedgerRecord>(&text).expect("deserialize");
+    assert_eq!(parsed, document);
+
+    let restored = DivergenceLedger::restore(&parsed).expect("restore");
+    assert_eq!(restored, ledger, "the book itself, not a lookalike");
+    assert_eq!(restored.records().count(), 3);
+    assert_eq!(
+        restored.verdict_for(TAPE, DECISION),
+        ledger.verdict_for(TAPE, DECISION)
+    );
+    assert_eq!(
+        restored.verdict_for(TAPE, "dec-0003"),
+        Some(DivergenceVerdict::Identical)
+    );
+    assert!(restored.unexplained().is_empty());
+    assert_eq!(shadow_acceptance(&restored), Ok(()));
+    assert_eq!(
+        restored.record_document(),
+        document,
+        "restore then write is the identity"
+    );
+}
+
+/// A reason for a comparison the document never files is an orphan: there is
+/// no fact in the restored book to attach it to.
+#[test]
+fn a_document_whose_reason_names_an_unfiled_comparison_is_refused() {
+    let mut value = document_value(&explained_ledger());
+    value["explanations"]
+        .as_array_mut()
+        .expect("rows")
+        .push(serde_json::json!({
+            "tape_id": TAPE,
+            "decision_id": "dec-0099",
+            "reason": "RUST_BUG",
+            "note": "a reason for a comparison nothing recorded",
+        }));
+
+    assert_eq!(
+        restored_from(value),
+        Err(ShadowError::UnknownDivergence {
+            tape_id: TAPE.to_string(),
+            decision_id: "dec-0099".to_string(),
+        })
+    );
+}
+
+/// `dec-0003` found no difference. A document that explains it anyway claims a
+/// divergence its own entries do not carry.
+#[test]
+fn a_document_that_explains_an_identical_entry_is_refused() {
+    let mut value = document_value(&explained_ledger());
+    value["explanations"]
+        .as_array_mut()
+        .expect("rows")
+        .push(serde_json::json!({
+            "tape_id": TAPE,
+            "decision_id": "dec-0003",
+            "reason": "SPEC_CONFLICT",
+            "note": "nothing to explain",
+        }));
+
+    assert_eq!(
+        restored_from(value),
+        Err(ShadowError::NotDivergent {
+            tape_id: TAPE.to_string(),
+            decision_id: "dec-0003".to_string(),
+        })
+    );
+}
+
+/// Two entries for one `(tape, decision)`: the same fact twice is one fact,
+/// two different facts are a book that cannot be restored, because the reason
+/// filed for the first must not cover the second.
+#[test]
+fn a_document_that_files_one_comparison_twice_is_idempotent_or_refused() {
+    let base = document_value(&explained_ledger());
+
+    let mut duplicate = base.clone();
+    let repeated = duplicate["entries"][0].clone();
+    duplicate["entries"]
+        .as_array_mut()
+        .expect("entries")
+        .push(repeated);
+    let restored = restored_from(duplicate).expect("the same fact twice is one fact");
+    assert_eq!(restored, explained_ledger());
+
+    let mut contradiction = base;
+    let other = classify_divergence(
+        &legacy(),
+        &side_of(Engine::Rust, "d-hash-a", "i-hash-b", &["WAIT_TRIGGER"]),
+    )
+    .expect("divergent");
+    contradiction["entries"]
+        .as_array_mut()
+        .expect("entries")
+        .push(serde_json::to_value(&other).expect("entry"));
+    assert_eq!(
+        restored_from(contradiction),
+        Err(ShadowError::ContradictoryRecord {
+            tape_id: TAPE.to_string(),
+            decision_id: DECISION.to_string(),
+        })
+    );
+}
+
+/// A document written under another rule is not read as this one
+/// (`GPT-AUTO-CHECK-8c-0013`: no implicit version reading).
+#[test]
+fn a_document_under_another_rule_id_is_refused() {
+    let mut value = document_value(&explained_ledger());
+    value["rule_id"] = serde_json::Value::from("divergence_ledger.v2");
+
+    let refused = restored_from(value).expect_err("another rule");
+    assert!(
+        matches!(&refused, ShadowError::InvalidField { field, .. }
+            if field == "divergence_ledger.rule_id"),
+        "{refused:?}"
+    );
+}
+
+/// Every level of the document refuses a field this build does not know: a
+/// silently dropped fact is the one way a restored acceptance could be weaker
+/// than the live one.
+#[test]
+fn a_document_with_an_unknown_field_is_refused() {
+    let base = document_value(&explained_ledger());
+
+    for pointer in ["", "/entries/0", "/explanations/0"] {
+        let mut value = base.clone();
+        let target = if pointer.is_empty() {
+            &mut value
+        } else {
+            value.pointer_mut(pointer).expect("node")
+        };
+        target
+            .as_object_mut()
+            .expect("object")
+            .insert("surprise".to_string(), serde_json::Value::from(1));
+        assert!(
+            serde_json::from_value::<DivergenceLedgerRecord>(value).is_err(),
+            "an unknown field at {pointer:?} must be refused"
+        );
+    }
+}
+
+/// A restored ledger is a ledger: the registration rules that guard the live
+/// book guard it too, and a refusal leaves it exactly as it was.
+#[test]
+fn a_restored_ledger_keeps_the_live_registration_rules() {
+    let document = explained_ledger().record_document();
+    let mut restored = DivergenceLedger::restore(&document).expect("restore");
+
+    restored
+        .explain(
+            TAPE,
+            DECISION,
+            DivergenceReason::ExpectedAdapterDiff,
+            ADAPTER_NOTE,
+        )
+        .expect("re-registering the same fact is idempotent");
+    assert!(matches!(
+        restored.explain(TAPE, DECISION, DivergenceReason::RustBug, "another story"),
+        Err(ShadowError::AlreadyExplained {
+            existing: DivergenceReason::ExpectedAdapterDiff,
+            ..
+        })
+    ));
+    assert!(matches!(
+        restored.explain(TAPE, "dec-0003", DivergenceReason::RustBug, "note"),
+        Err(ShadowError::NotDivergent { .. })
+    ));
+    assert!(matches!(
+        restored.explain(TAPE, "dec-0099", DivergenceReason::RustBug, "note"),
+        Err(ShadowError::UnknownDivergence { .. })
+    ));
+
+    restored
+        .record(classify_divergence(&legacy(), &diverging_rust()).expect("divergent"))
+        .expect("the same fact again is idempotent");
+    assert!(matches!(
+        restored.record(classify_divergence(&legacy(), &rust()).expect("identical")),
+        Err(ShadowError::ContradictoryRecord { .. })
+    ));
+
+    assert_eq!(
+        restored.record_document(),
+        document,
+        "the refusals changed nothing"
+    );
+}
+
+/// Restore is all-or-nothing: a document with one bad row yields an error and
+/// no ledger at all, not the prefix that had already replayed.
+#[test]
+fn a_refused_document_restores_nothing() {
+    let good = explained_ledger().record_document();
+    let mut value = serde_json::to_value(&good).expect("value");
+    value["explanations"]
+        .as_array_mut()
+        .expect("rows")
+        .push(serde_json::json!({
+            "tape_id": TAPE,
+            "decision_id": "dec-0002",
+            "reason": "KNOWN_LEGACY_BUG",
+            "note": "   ",
+        }));
+    let bad = serde_json::from_value::<DivergenceLedgerRecord>(value).expect("parseable");
+
+    let refused = DivergenceLedger::restore(&bad).expect_err("blank note");
+    assert!(
+        matches!(&refused, ShadowError::InvalidField { field, .. } if field == "explain.note"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        DivergenceLedger::restore(&bad).expect_err("still refused"),
+        refused,
+        "a refused replay accumulates nothing"
+    );
+
+    // The rows that did replay left nothing behind: the good document still
+    // restores to exactly the book it came from.
+    assert_eq!(
+        DivergenceLedger::restore(&good).expect("restore"),
+        explained_ledger()
+    );
+}
+
+/// `plan/S8.md` §G — *divergence 0 또는 사유 설명 100%* — as one call, across a
+/// restart.
+#[test]
+fn shadow_acceptance_is_the_s8_g_gate() {
+    let mut ledger = DivergenceLedger::new();
+    assert_eq!(shadow_acceptance(&ledger), Ok(()), "no comparison, no gap");
+
+    ledger
+        .record(
+            classify_divergence(
+                &side_for(Engine::Legacy, "dec-0003", "d-hash-a"),
+                &side_for(Engine::Rust, "dec-0003", "d-hash-a"),
+            )
+            .expect("identical"),
+        )
+        .expect("record");
+    assert_eq!(
+        shadow_acceptance(&ledger),
+        Ok(()),
+        "divergence 0 passes on its own"
+    );
+
+    ledger
+        .record(classify_divergence(&legacy(), &diverging_rust()).expect("divergent"))
+        .expect("record");
+    let failing = shadow_acceptance(&ledger).expect_err("사유 없는 divergence");
+    assert_eq!(
+        failing
+            .iter()
+            .map(|entry| entry.decision_id())
+            .collect::<Vec<_>>(),
+        [DECISION],
+        "the gate names the divergences, not a count"
+    );
+
+    ledger
+        .explain(
+            TAPE,
+            DECISION,
+            DivergenceReason::ExpectedAdapterDiff,
+            ADAPTER_NOTE,
+        )
+        .expect("explain");
+    assert_eq!(shadow_acceptance(&ledger), Ok(()), "사유 설명 100%");
+    assert_eq!(
+        shadow_acceptance(&DivergenceLedger::restore(&ledger.record_document()).expect("restore")),
+        Ok(()),
+        "the acceptance survives the document"
+    );
+}
+
+/// `GPT-AUTO-CHECK-0017`: `promotion_eligible` is a necessary condition. A
+/// realistic-arm result can answer `true` while the run it belongs to fails the
+/// §G gate, so a consumer that checks the arm alone is checking the wrong
+/// thing.
+#[test]
+fn promotion_eligible_is_necessary_not_sufficient() {
+    let intent = market_buy(100);
+    let book = deep_book();
+    let outcome = RealisticFillModel::new()
+        .evaluate(&intent, &book, &ctx())
+        .expect("outcome");
+    let result = result_of(&outcome, &intent, &book);
+    assert!(result.promotion_eligible(), "the arm is not IDEAL");
+
+    let mut ledger = DivergenceLedger::new();
+    ledger
+        .record(classify_divergence(&legacy(), &diverging_rust()).expect("divergent"))
+        .expect("record");
+
+    // Necessary, not sufficient: the arm still says yes, the run still fails.
+    assert!(result.promotion_eligible());
+    assert_eq!(
+        shadow_acceptance(&ledger)
+            .expect_err("§G fails")
+            .iter()
+            .map(|entry| entry.decision_id())
+            .collect::<Vec<_>>(),
+        [DECISION]
+    );
+
+    ledger
+        .explain(
+            TAPE,
+            DECISION,
+            DivergenceReason::ExpectedAdapterDiff,
+            ADAPTER_NOTE,
+        )
+        .expect("explain");
+    assert_eq!(shadow_acceptance(&ledger), Ok(()));
+    assert!(result.promotion_eligible());
+
+    // And the ban on the ideal arm holds whatever the ledger says.
+    let ideal = result_of(
+        &IdealFillModel::new()
+            .evaluate(&intent, &book, &ctx())
+            .expect("outcome"),
+        &intent,
+        &book,
+    );
+    assert!(!ideal.promotion_eligible());
 }

@@ -14,7 +14,12 @@
 //!    engine reached the same decision on the same input tape, on the four axes
 //!    `IMP-80` §12 lists, and [`DivergenceLedger`], which holds the one
 //!    acceptance `plan/S8.md` §G states: *divergence 0 또는 사유 설명 100%*,
-//!    i.e. [`DivergenceLedger::unexplained`] is empty.
+//!    i.e. [`DivergenceLedger::unexplained`] is empty — [`shadow_acceptance`]
+//!    is that sentence as a call. The ledger survives a restart as a
+//!    [`DivergenceLedgerRecord`] and comes back through
+//!    [`DivergenceLedger::restore`], which replays `record` and `explain`
+//!    rather than deserializing the books, so a stored acceptance was checked
+//!    by the same code that checked the live one.
 //!
 //! Everything is pure: no clock, no filesystem, no network, no `f64` anywhere
 //! near money (`IMP-CODE-RULES.md` §3, §4, §12). Every instant read below is a
@@ -868,9 +873,13 @@ impl ShadowTradeResult {
     /// something a consumer can be written against and a golden can assert,
     /// instead of a sentence in a document.
     ///
-    /// It is a necessary condition, not a sufficient one: `IMP-80` §8
+    /// It is a **necessary condition, not a sufficient one**, and checking it
+    /// alone is not a promotion decision (`GPT-AUTO-CHECK-0017`): `IMP-80` §8
     /// calibration and the `PLAN.md` §6 LIVE gates are separate, and neither is
-    /// evaluated here.
+    /// evaluated here. The gate that *is* stated in this module is
+    /// [`shadow_acceptance`], which reads the divergence ledger; a realistic
+    /// arm result can be `promotion_eligible` while the two engines disagree on
+    /// decisions nobody has explained, and that run fails `plan/S8.md` §G.
     pub const fn promotion_eligible(&self) -> bool {
         !matches!(self.arm, Arm::Ideal)
     }
@@ -1601,5 +1610,193 @@ impl DivergenceLedger {
                     .map(DivergenceExplanation::reason),
             ),
         )
+    }
+
+    /// The durable document of this ledger (`DIVERGENCE_LEDGER_RULE_ID`).
+    ///
+    /// Both lists are emitted in `(tape_id, decision_id)` order, because both
+    /// books are [`BTreeMap`]s: the same ledger produces the same bytes, so a
+    /// document written before a restart can be diffed against one written
+    /// after it.
+    ///
+    /// This is the only serialization direction. [`DivergenceLedger::restore`]
+    /// is the only way back, and it re-runs the two registrations rather than
+    /// deserializing the maps, so a document cannot install a state the
+    /// live API refuses.
+    pub fn record_document(&self) -> DivergenceLedgerRecord {
+        DivergenceLedgerRecord {
+            rule_id: DIVERGENCE_LEDGER_RULE_ID.to_string(),
+            entries: self.entries.values().cloned().collect(),
+            explanations: self
+                .explanations
+                .iter()
+                .map(|((tape_id, decision_id), explanation)| ExplanationRow {
+                    tape_id: tape_id.clone(),
+                    decision_id: decision_id.clone(),
+                    reason: explanation.reason,
+                    note: explanation.note.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Rebuilds a ledger from a document by **replaying it**.
+    ///
+    /// Every entry goes back through [`DivergenceLedger::record`] and every row
+    /// through [`DivergenceLedger::explain`], in the order the document lists
+    /// them. There is no other door: [`DivergenceLedger`] has no
+    /// `Deserialize`, and [`DivergenceExplanation`] does not have one either,
+    /// so a restored ledger has passed exactly the checks a live one passed.
+    /// A stored acceptance is therefore evidence — restoring a book whose
+    /// divergences lost their reasons on the way to disk is a refusal, not a
+    /// quiet pass.
+    ///
+    /// It is all-or-nothing: the ledger is built locally and only returned once
+    /// the whole document has been replayed, so a refused document leaves no
+    /// half-restored book anywhere.
+    ///
+    /// # Errors
+    ///
+    /// [`ShadowError::InvalidField`] when `rule_id` is not
+    /// [`DIVERGENCE_LEDGER_RULE_ID`] — a document written under another rule is
+    /// not read as this one (`GPT-AUTO-CHECK-8c-0013`) — or when a row carries
+    /// a blank id or note; [`ShadowError::ContradictoryRecord`] when two
+    /// entries state different details for one `(tape, decision)`;
+    /// [`ShadowError::UnknownDivergence`] for a row whose comparison the
+    /// document never filed; [`ShadowError::NotDivergent`] for a row on an
+    /// entry that found no difference; [`ShadowError::AlreadyExplained`] when
+    /// two rows give one comparison different stories.
+    pub fn restore(record: &DivergenceLedgerRecord) -> Result<DivergenceLedger, ShadowError> {
+        if record.rule_id != DIVERGENCE_LEDGER_RULE_ID {
+            return Err(ShadowError::invalid_field(
+                "divergence_ledger.rule_id",
+                format!(
+                    "expected {DIVERGENCE_LEDGER_RULE_ID:?}, got {:?}",
+                    record.rule_id
+                ),
+            ));
+        }
+        let mut ledger = DivergenceLedger::new();
+        for entry in &record.entries {
+            ledger.record(entry.clone())?;
+        }
+        for row in &record.explanations {
+            ledger.explain(&row.tape_id, &row.decision_id, row.reason, row.note.clone())?;
+        }
+        Ok(ledger)
+    }
+}
+
+/// The rule a [`DivergenceLedgerRecord`] is written and read under.
+///
+/// A stored document states it, and [`DivergenceLedger::restore`] refuses any
+/// other value rather than guessing that an older or newer shape means the same
+/// thing (`GPT-AUTO-CHECK-8c-0013`: a persisted identity travels with its rule
+/// id, and an implicit version reading is banned).
+pub const DIVERGENCE_LEDGER_RULE_ID: &str = "divergence_ledger.v1";
+
+/// One registered reason, keyed by the comparison it belongs to.
+///
+/// [`DivergenceExplanation`] deliberately has no `Deserialize` and no key; this
+/// row is the wire form, and it is inert — owning one proves nothing, because
+/// [`DivergenceLedger::restore`] hands it to [`DivergenceLedger::explain`],
+/// which is where the blank note, the orphan and the identical-entry refusals
+/// live.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExplanationRow {
+    /// Tape of the comparison this reason is registered for.
+    tape_id: String,
+    /// Decision of that comparison.
+    decision_id: String,
+    /// One of the four `IMP-80` §12 codes.
+    reason: DivergenceReason,
+    /// What the caller established, in their own words.
+    note: String,
+}
+
+impl ExplanationRow {
+    /// Tape of the comparison this reason is registered for.
+    pub fn tape_id(&self) -> &str {
+        &self.tape_id
+    }
+
+    /// Decision of that comparison.
+    pub fn decision_id(&self) -> &str {
+        &self.decision_id
+    }
+
+    /// The registered reason.
+    pub const fn reason(&self) -> DivergenceReason {
+        self.reason
+    }
+
+    /// The note registered with it.
+    pub fn note(&self) -> &str {
+        &self.note
+    }
+}
+
+/// The durable shape of a [`DivergenceLedger`] (`IMP-80` §12 persistence).
+///
+/// It is the ledger's two books plus the rule they are written under, and
+/// nothing derived: the unexplained list is recomputed by
+/// [`DivergenceLedger::unexplained`] after a restore, so a document cannot
+/// claim an acceptance its own contents contradict.
+///
+/// Unknown fields are refused on every level of the document, here and in
+/// [`ShadowDivergence`], so a field this build does not understand is a refusal
+/// rather than a silently dropped fact.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DivergenceLedgerRecord {
+    /// Always [`DIVERGENCE_LEDGER_RULE_ID`] on a document this build wrote.
+    rule_id: String,
+    /// Every comparison filed, including the identical ones.
+    entries: Vec<ShadowDivergence>,
+    /// Every registered reason, keyed by its comparison.
+    explanations: Vec<ExplanationRow>,
+}
+
+impl DivergenceLedgerRecord {
+    /// The rule this document declares.
+    pub fn rule_id(&self) -> &str {
+        &self.rule_id
+    }
+
+    /// Every comparison the document files.
+    pub fn entries(&self) -> &[ShadowDivergence] {
+        &self.entries
+    }
+
+    /// Every reason the document registers.
+    pub fn explanations(&self) -> &[ExplanationRow] {
+        &self.explanations
+    }
+}
+
+/// The `plan/S8.md` §G acceptance, as one call: *divergence 0 또는 사유 설명
+/// 100%*.
+///
+/// [`Ok`] when every divergent comparison in `ledger` carries a registered
+/// reason; otherwise the divergences that do not, so a report can name them
+/// instead of stating a count.
+///
+/// This is the gate a shadow run is judged by, and it is **not**
+/// [`ShadowTradeResult::promotion_eligible`]: that method answers a question
+/// about one result's arm and knows nothing about the parity book. A consumer
+/// that checks the arm alone can pass while the two engines disagree on
+/// decisions nobody has explained.
+///
+/// # Errors
+///
+/// The unexplained divergences, in `(tape_id, decision_id)` order, when there
+/// is at least one.
+pub fn shadow_acceptance(ledger: &DivergenceLedger) -> Result<(), Vec<&ShadowDivergence>> {
+    let unexplained = ledger.unexplained();
+    if unexplained.is_empty() {
+        Ok(())
+    } else {
+        Err(unexplained)
     }
 }
