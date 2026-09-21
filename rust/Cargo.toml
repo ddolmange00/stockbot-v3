@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["stock-domain", "stock-data", "stock-py", "stock-strategy", "stock-position", "stock-lake", "stock-feed", "stock-provider", "stock-stream", "stock-execution", "stock-migrate", "stock-runtime"]
+members = ["stock-domain", "stock-data", "stock-py", "stock-strategy", "stock-position", "stock-lake", "stock-feed", "stock-provider", "stock-stream", "stock-execution", "stock-migrate", "stock-runtime", "stock-surface"]
 
 [workspace.package]
 edition = "2024"
@@ -50,3 +50,18 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
+
+# Build profile (8c·a4 합의 2026-09-21): dev/test 는 워크스페이스 crate 만 line-table
+# debug(=1), 의존성은 debug 0 — 공용 `rust/target` 크기·링크 시간을 줄인다. release 는
+# 손대지 않는다. 감사·CI 러너는 `CARGO_INCREMENTAL=0` 으로 실행한다.
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.test]
+debug = 1
+
+[profile.test.package."*"]
+debug = 0
