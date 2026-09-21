@@ -2391,12 +2391,15 @@ name = "stock-runtime"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",
  "sha2",
  "stock-domain",
+ "stock-execution",
  "stock-ipc",
+ "stock-provider",
  "thiserror",
  "toml",
 ]

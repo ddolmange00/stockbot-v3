@@ -23,3 +23,9 @@ hex = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 serde_yaml = "=0.9.34"
+
+[dev-dependencies]
+# Offline IMP-90 compositions exercise the existing semantic owners.
+stock-provider = { path = "../stock-provider" }
+stock-execution = { path = "../stock-execution" }
+rusqlite = { workspace = true }
