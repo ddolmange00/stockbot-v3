@@ -139,6 +139,13 @@ pub enum PositionError {
         stable_id: String,
     },
 
+    /// A stored allocation disagrees with a replay of its supplied inputs.
+    #[error("forged allocation: {axis} differs from arbitration")]
+    AllocationForged {
+        /// Mismatch axis: `input_digest`, `allocation_hash`, or `grants`.
+        axis: &'static str,
+    },
+
     /// A reservation release was attempted while broker truth was `UNKNOWN`.
     /// Owner decision (GPT-REPLY-8c-0002 §2): release under `UNKNOWN` is
     /// forbidden, full stop.

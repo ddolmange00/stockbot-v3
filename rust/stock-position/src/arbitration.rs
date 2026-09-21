@@ -42,6 +42,8 @@
 //!   API that applies one row, so a caller cannot commit half a batch. An
 //!   [`Err`] from [`arbitrate`] returns no `Allocation` at all and the snapshot
 //!   it borrowed is unchanged — refusal is total.
+//!   Stored documents are non-authoritative [`AllocationRecord`] values;
+//!   only [`Allocation::verify`] can restore the whole atomic `Allocation`.
 //!
 //! # Denial axes and the No-Trade code
 //!
@@ -62,9 +64,12 @@
 //! [`framed`] re-implements the same rule. `stock-runtime`'s `tape` module did
 //! the same for the identical reason.
 //!
-//! The hash input is the whole decided batch in decided order: the snapshot
-//! identity and money, the limits, and for every request its ordering axes,
-//! instrument, sector, scenario pin, sizing-mode tag, amounts and outcome.
+//! [`AllocationRecord::input_digest`] uses rule id
+//! [`CAPITAL_ARBITRATION_INPUT_RULE_ID`] and covers the snapshot identity and
+//! money, the limits, and every request (including its complete sizing body)
+//! in [`OrderingKey`] order. The allocation hash covers that input digest and
+//! every grant in decided order. Verification recomputes both from the supplied
+//! inputs and compares the complete grants before returning authority.
 //! Permutation invariance is therefore structural — the input order never
 //! reaches the buffer.
 //!
@@ -98,7 +103,7 @@
 use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
-use stock_domain::capital::CapitalRequest;
+use stock_domain::capital::{CapitalRequest, CapitalRequestBody};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Money;
 use stock_domain::time::OrderingKey;
@@ -107,6 +112,9 @@ use crate::error::PositionError;
 
 /// Contract id of the allocation-hash rule implemented by [`arbitrate`].
 pub const CAPITAL_ALLOCATION_HASH_RULE_ID: &str = "capital_allocation_hash.v1";
+
+/// Contract id for the digest of all framed arbitration inputs.
+pub const CAPITAL_ARBITRATION_INPUT_RULE_ID: &str = "capital_arbitration_input.v1";
 
 /// Denominator of every limit in [`ConcentrationLimits`]. A limit equal to this
 /// is 100% of the capital base, i.e. non-binding.
@@ -693,7 +701,8 @@ impl DenialReason {
 /// Granted is all or nothing (see the module's all-or-nothing SPEC_CONFLICT):
 /// `denial.is_some()` implies `granted == 0`, and `denial.is_none()` means the
 /// full [`ArbitrationRequest::requested`] was granted — which may itself be zero
-/// for a claim that only reserves.
+/// for a claim that only reserves. These guarantees apply inside a verified
+/// [`Allocation`]; a deserialized grant in an [`AllocationRecord`] is untrusted.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {
@@ -728,62 +737,63 @@ impl Grant {
 ///
 /// There is no API that applies, extracts or amends a single [`Grant`]: a caller
 /// either commits this value or commits nothing. The fields are private and the
-/// only constructor is [`arbitrate`] (plus the serde path, which re-validates
-/// the same invariants), so a hand-built `Allocation` whose grants disagree with
-/// its hash cannot enter from a stored document either.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "AllocationWire")]
+/// only creation paths are [`arbitrate`] and [`Allocation::verify`]. A stored
+/// document cannot become authoritative without replay against its inputs.
+///
+/// ```compile_fail,E0277
+/// use stock_position::Allocation;
+/// let _ = serde_json::from_str::<Allocation>("{}");
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Allocation {
     account_id: AccountId,
     snapshot_revision: u64,
     grants: Vec<Grant>,
     allocation_hash: String,
+    input_digest: String,
 }
 
-/// Untrusted shape of [`Allocation`]; only reachable through `TryFrom`.
-#[derive(serde::Deserialize)]
+/// Non-authoritative stored/wire document for an entire allocation.
+///
+/// Deserialization and [`AllocationRecord::validate`] check only shape, never
+/// whether these grants were produced by arbitration. Call [`Allocation::verify`]
+/// with the original inputs to obtain authority; this document is not a commit.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AllocationWire {
-    account_id: AccountId,
-    snapshot_revision: u64,
-    grants: Vec<Grant>,
-    allocation_hash: String,
+pub struct AllocationRecord {
+    /// Claimed account identity, checked against the supplied snapshot.
+    pub account_id: AccountId,
+    /// Claimed snapshot revision, checked against the supplied snapshot.
+    pub snapshot_revision: u64,
+    /// Claimed outcomes in decided order; untrusted until verification.
+    pub grants: Vec<Grant>,
+    /// Claimed `capital_allocation_hash.v1` digest.
+    pub allocation_hash: String,
+    /// Claimed `capital_arbitration_input.v1` digest of the complete inputs.
+    pub input_digest: String,
 }
 
-impl TryFrom<AllocationWire> for Allocation {
-    type Error = PositionError;
-
-    fn try_from(wire: AllocationWire) -> Result<Self, Self::Error> {
-        let allocation = Allocation {
-            account_id: wire.account_id,
-            snapshot_revision: wire.snapshot_revision,
-            grants: wire.grants,
-            allocation_hash: wire.allocation_hash,
-        };
-        allocation.validate()?;
-        Ok(allocation)
-    }
-}
-
-impl Allocation {
-    /// Shape invariants every construction path satisfies.
+impl AllocationRecord {
+    /// Checks document shape only; success is NON-authoritative.
     ///
-    /// The hash itself cannot be recomputed from the result alone — its input
-    /// is the snapshot and the requests, which a restored allocation no longer
-    /// carries — so what is checked is that it is a well-formed sha256 hex
-    /// digest, that no request appears twice, that money shares one scale and
-    /// that the all-or-nothing rule holds.
+    /// Checks digest syntax, unique request ids, a common money scale,
+    /// non-negative grants and zero grants on denials. It cannot establish
+    /// that a grant matches the request or either digest matches its inputs.
     pub fn validate(&self) -> Result<(), PositionError> {
-        if self.allocation_hash.len() != 64
-            || !self
-                .allocation_hash
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(PositionError::invalid_field(
-                "allocation.allocation_hash",
-                "must be a lower-case sha256 hex digest",
-            ));
+        for (field, digest) in [
+            ("allocation.allocation_hash", &self.allocation_hash),
+            ("allocation.input_digest", &self.input_digest),
+        ] {
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return Err(PositionError::invalid_field(
+                    field,
+                    "must be a lower-case sha256 hex digest",
+                ));
+            }
         }
         let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
         let mut scale: Option<u8> = None;
@@ -815,6 +825,52 @@ impl Allocation {
             }
         }
         Ok(())
+    }
+}
+
+impl Allocation {
+    /// Verifies a non-authoritative record by replaying the complete batch.
+    ///
+    /// Mismatches are checked in order: input digest (including the claimed
+    /// account/revision), allocation hash, then grants. Shape checks alone
+    /// never authorize a record. Invalid arbitration inputs retain their
+    /// normal errors. Every error returns no allocation and mutates no input.
+    pub fn verify(
+        record: AllocationRecord,
+        snapshot: &AccountSnapshot,
+        requests: &[ArbitrationRequest],
+        limits: &ConcentrationLimits,
+    ) -> Result<Allocation, PositionError> {
+        let ordered = ordered_requests(snapshot, requests)?;
+        if record.input_digest != hash_inputs(snapshot, limits, &ordered)
+            || record.account_id != snapshot.account_id
+            || record.snapshot_revision != snapshot.snapshot_revision
+        {
+            return Err(PositionError::AllocationForged {
+                axis: "input_digest",
+            });
+        }
+        let allocation = arbitrate(snapshot, requests, limits)?;
+        if record.allocation_hash != allocation.allocation_hash {
+            return Err(PositionError::AllocationForged {
+                axis: "allocation_hash",
+            });
+        }
+        if record.grants != allocation.grants {
+            return Err(PositionError::AllocationForged { axis: "grants" });
+        }
+        Ok(allocation)
+    }
+
+    /// Copies the complete allocation into a non-authoritative wire document.
+    pub fn record(&self) -> AllocationRecord {
+        AllocationRecord {
+            account_id: self.account_id.clone(),
+            snapshot_revision: self.snapshot_revision,
+            grants: self.grants.clone(),
+            allocation_hash: self.allocation_hash.clone(),
+            input_digest: self.input_digest.clone(),
+        }
     }
 
     /// Account the allocation belongs to.
@@ -884,30 +940,8 @@ pub fn arbitrate(
     limits: &ConcentrationLimits,
 ) -> Result<Allocation, PositionError> {
     let scale = snapshot.scale();
-    let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
-    for request in requests {
-        if request.requested().scale() != scale || request.exposure().scale() != scale {
-            return Err(PositionError::ScaleMismatch(
-                "arbitrate.request.money_scale",
-            ));
-        }
-        if seen.insert(request.request_id.as_str(), ()).is_some() {
-            return Err(PositionError::invalid_field(
-                "arbitrate.requests.request_id",
-                "must appear once per batch",
-            ));
-        }
-    }
-
-    let mut ordered: Vec<&ArbitrationRequest> = requests.iter().collect();
-    ordered.sort_by(|left, right| left.ordering_key.cmp(&right.ordering_key));
-    for pair in ordered.windows(2) {
-        if pair[0].ordering_key == pair[1].ordering_key {
-            return Err(PositionError::AmbiguousOrdering {
-                stable_id: pair[0].ordering_key.stable_id.clone(),
-            });
-        }
-    }
+    let ordered = ordered_requests(snapshot, requests)?;
+    let input_digest = hash_inputs(snapshot, limits, &ordered);
 
     let base = snapshot.capital_base()?.raw();
     let instrument_cap = ppm_of(
@@ -940,7 +974,7 @@ pub fn arbitrate(
     }
 
     let zero = Money::new(0, scale)?;
-    let mut decided: Vec<(&ArbitrationRequest, Grant)> = Vec::with_capacity(ordered.len());
+    let mut grants = Vec::with_capacity(ordered.len());
     for request in ordered {
         let want_cash = request.requested().raw();
         let want_exposure = request.exposure().raw();
@@ -984,25 +1018,54 @@ pub fn arbitrate(
                 request.requested()
             }
         };
-        decided.push((
-            request,
-            Grant {
-                request_id: request.request_id.clone(),
-                granted,
-                denial,
-            },
-        ));
+        grants.push(Grant {
+            request_id: request.request_id.clone(),
+            granted,
+            denial,
+        });
     }
 
-    let allocation_hash = hash_allocation(snapshot, limits, &decided);
-    let allocation = Allocation {
+    let allocation_hash = hash_allocation(&input_digest, &grants);
+    Ok(Allocation {
         account_id: snapshot.account_id.clone(),
         snapshot_revision: snapshot.snapshot_revision,
-        grants: decided.into_iter().map(|(_, grant)| grant).collect(),
+        grants,
         allocation_hash,
-    };
-    allocation.validate()?;
-    Ok(allocation)
+        input_digest,
+    })
+}
+
+/// Validates batch invariants and applies the sole IN-0021 ordering rule.
+fn ordered_requests<'a>(
+    snapshot: &AccountSnapshot,
+    requests: &'a [ArbitrationRequest],
+) -> Result<Vec<&'a ArbitrationRequest>, PositionError> {
+    let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
+    for request in requests {
+        if request.requested().scale() != snapshot.scale()
+            || request.exposure().scale() != snapshot.scale()
+        {
+            return Err(PositionError::ScaleMismatch(
+                "arbitrate.request.money_scale",
+            ));
+        }
+        if seen.insert(request.request_id.as_str(), ()).is_some() {
+            return Err(PositionError::invalid_field(
+                "arbitrate.requests.request_id",
+                "must appear once per batch",
+            ));
+        }
+    }
+    let mut ordered: Vec<&ArbitrationRequest> = requests.iter().collect();
+    ordered.sort_by(|left, right| left.ordering_key.cmp(&right.ordering_key));
+    for pair in ordered.windows(2) {
+        if pair[0].ordering_key == pair[1].ordering_key {
+            return Err(PositionError::AmbiguousOrdering {
+                stable_id: pair[0].ordering_key.stable_id.clone(),
+            });
+        }
+    }
+    Ok(ordered)
 }
 
 /// `floor(base * ppm / 1_000_000)` in `i128`, for a non-negative `base`.
@@ -1036,18 +1099,18 @@ fn field(buf: &mut String, key: &str, value: &str) {
     buf.push('\n');
 }
 
-/// Builds the `capital_allocation_hash.v1` input and digests it.
+/// Builds the `capital_arbitration_input.v1` digest from the complete inputs.
 ///
 /// The input contains the snapshot identity and money, the limits, and every
-/// decided row in decided order. The caller's input order is never written, so
+/// request in validated OrderingKey order. The caller's order is never written, so
 /// permutation invariance is a property of the framing rather than of a test.
-fn hash_allocation(
+fn hash_inputs(
     snapshot: &AccountSnapshot,
     limits: &ConcentrationLimits,
-    decided: &[(&ArbitrationRequest, Grant)],
+    ordered: &[&ArbitrationRequest],
 ) -> String {
     let mut buf = String::new();
-    buf.push_str(CAPITAL_ALLOCATION_HASH_RULE_ID);
+    buf.push_str(CAPITAL_ARBITRATION_INPUT_RULE_ID);
     buf.push('\n');
     field(&mut buf, "account_id", snapshot.account_id.as_str());
     field(
@@ -1090,7 +1153,7 @@ fn hash_allocation(
         "pending_exposure_ppm",
         &limits.pending_exposure_ppm.to_string(),
     );
-    for (request, grant) in decided {
+    for request in ordered {
         let key = &request.ordering_key;
         field(&mut buf, "grant.request_id", request.request_id.as_str());
         field(
@@ -1129,7 +1192,68 @@ fn hash_allocation(
             "grant.exposure",
             &request.exposure().raw().to_string(),
         );
-        field(&mut buf, "grant.granted", &grant.granted.raw().to_string());
+        match &request.request.body {
+            CapitalRequestBody::RiskBased {
+                loss_at_invalidation,
+                planned_tranches,
+            } => {
+                amount_field(
+                    &mut buf,
+                    "request.loss_at_invalidation",
+                    *loss_at_invalidation,
+                );
+                field(
+                    &mut buf,
+                    "request.planned_tranches",
+                    &planned_tranches.to_string(),
+                );
+            }
+            CapitalRequestBody::TargetWeight {
+                target_weight_bps,
+                accumulation_plan,
+                remaining_bps,
+                pending_qty,
+            } => {
+                field(
+                    &mut buf,
+                    "request.target_weight_bps",
+                    &target_weight_bps.to_string(),
+                );
+                field(&mut buf, "request.accumulation_plan", accumulation_plan);
+                field(
+                    &mut buf,
+                    "request.remaining_bps",
+                    &remaining_bps.to_string(),
+                );
+                amount_field(&mut buf, "request.pending_qty", *pending_qty);
+            }
+            CapitalRequestBody::FixedNotional { notional } => {
+                amount_field(&mut buf, "request.notional", *notional);
+            }
+        }
+    }
+    hex::encode(Sha256::digest(buf.as_bytes()))
+}
+
+/// Frames an amount with its scale, including request-body money and quantity.
+fn amount_field(buf: &mut String, key: &str, amount: Money) {
+    buf.push_str(key);
+    buf.push('=');
+    framed(buf, &amount.raw().to_string());
+    buf.push('=');
+    framed(buf, &amount.scale().to_string());
+    buf.push('\n');
+}
+
+/// Binds every decided grant to the digest of the complete arbitration inputs.
+fn hash_allocation(input_digest: &str, grants: &[Grant]) -> String {
+    let mut buf = String::new();
+    buf.push_str(CAPITAL_ALLOCATION_HASH_RULE_ID);
+    buf.push('\n');
+    field(&mut buf, "input_digest", input_digest);
+    for grant in grants {
+        field(&mut buf, "grant.request_id", grant.request_id.as_str());
+        amount_field(&mut buf, "grant.granted", grant.granted);
         field(
             &mut buf,
             "grant.denial",

@@ -23,10 +23,13 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Money;
 use stock_domain::scenario::Horizon;
 use stock_domain::time::OrderingKey;
-use stock_position::arbitration::{CAPITAL_ALLOCATION_HASH_RULE_ID, PPM_DENOMINATOR};
+use stock_position::arbitration::{
+    CAPITAL_ALLOCATION_HASH_RULE_ID, CAPITAL_ARBITRATION_INPUT_RULE_ID, PPM_DENOMINATOR,
+};
 use stock_position::{
-    AccountId, AccountSnapshot, Allocation, ArbitrationRequest, ConcentrationLimits, DenialReason,
-    PositionError, PositionExposure, RequestId, SectorId, arbitrate,
+    AccountId, AccountSnapshot, Allocation, AllocationRecord, ArbitrationRequest,
+    ConcentrationLimits, DenialReason, PositionError, PositionExposure, RequestId, SectorId,
+    arbitrate,
 };
 
 const SCALE: u8 = 2;
@@ -157,6 +160,10 @@ fn the_hash_rule_and_denominator_are_pinned() {
         "capital_allocation_hash.v1"
     );
     assert_eq!(PPM_DENOMINATOR, 1_000_000);
+    assert_eq!(
+        CAPITAL_ARBITRATION_INPUT_RULE_ID,
+        "capital_arbitration_input.v1"
+    );
 }
 
 /// IMP-70 §15 freezes the No-Trade vocabulary; all four arbitration causes map
@@ -568,8 +575,8 @@ fn a_limit_above_one_hundred_percent_is_refused() {
 
 // ── wire ─────────────────────────────────────────────────────────────────────
 
-/// An allocation, the snapshot and a request all round-trip through serde
-/// unchanged, and the restored allocation carries the same hash.
+/// A record and the inputs round-trip through serde; only verification restores
+/// an authoritative allocation, equal to the original on repeated verification.
 #[test]
 fn the_inputs_and_the_allocation_round_trip_through_serde() {
     let snapshot = snapshot();
@@ -590,14 +597,27 @@ fn the_inputs_and_the_allocation_round_trip_through_serde() {
         serde_json::from_str(&limits_json).expect("limits back");
     assert_eq!(restored_limits, limits());
 
-    let allocation_json = serde_json::to_string(&allocation).expect("allocation json");
-    let restored: Allocation = serde_json::from_str(&allocation_json).expect("allocation back");
-    assert_eq!(restored, allocation);
-    assert_eq!(restored.allocation_hash(), allocation.allocation_hash());
+    let allocation_json = serde_json::to_string(&allocation.record()).expect("record json");
+    assert_eq!(
+        allocation_json,
+        serde_json::to_string(&allocation).expect("allocation json")
+    );
+    let record: AllocationRecord = serde_json::from_str(&allocation_json).expect("record back");
+    record.validate().expect("shape only");
+    assert_eq!(record, allocation.record());
+    for _ in 0..2 {
+        let restored = Allocation::verify(
+            record.clone(),
+            &restored_snapshot,
+            &batch(),
+            &restored_limits,
+        )
+        .expect("verified allocation");
+        assert_eq!(restored, allocation);
+    }
 }
 
-/// A stored allocation that grants a denied request is refused on the way in —
-/// the all-or-nothing rule is not only enforced at decision time.
+/// A stored record that grants a denied request fails the shape-only check.
 #[test]
 fn a_wire_allocation_that_grants_a_denied_request_is_refused() {
     let document = r#"{
@@ -607,9 +627,11 @@ fn a_wire_allocation_that_grants_a_denied_request_is_refused() {
             {"request_id": "R1", "granted": {"raw": 10, "scale": 2},
              "denial": "INSUFFICIENT_CASH"}
         ],
-        "allocation_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        "allocation_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "input_digest": "0000000000000000000000000000000000000000000000000000000000000000"
     }"#;
-    let err = serde_json::from_str::<Allocation>(document).expect_err("granted denial");
+    let record: AllocationRecord = serde_json::from_str(document).expect("record");
+    let err = record.validate().expect_err("granted denial");
     assert!(err.to_string().contains("granted nothing"), "{err}");
 }
 
@@ -619,9 +641,11 @@ fn a_wire_allocation_with_a_malformed_hash_is_refused() {
     for hash in ["", "NOTHEX", &"F".repeat(64)] {
         let document = format!(
             r#"{{"account_id":"KR-MAIN","snapshot_revision":1,"grants":[],
-                 "allocation_hash":"{hash}"}}"#
+                 "allocation_hash":"{hash}","input_digest":"{}"}}"#,
+            "a".repeat(64)
         );
-        let err = serde_json::from_str::<Allocation>(&document).expect_err("bad hash");
+        let record: AllocationRecord = serde_json::from_str(&document).expect("record");
+        let err = record.validate().expect_err("bad hash");
         assert!(err.to_string().contains("sha256 hex digest"), "{err}");
     }
 }
@@ -636,10 +660,12 @@ fn a_wire_allocation_with_a_repeated_request_is_refused() {
                {{"request_id":"R1","granted":{{"raw":0,"scale":2}},"denial":null}},
                {{"request_id":"R1","granted":{{"raw":0,"scale":2}},"denial":null}}
              ],
-             "allocation_hash":"{}"}}"#,
+             "allocation_hash":"{}","input_digest":"{}"}}"#,
+        "a".repeat(64),
         "a".repeat(64)
     );
-    let err = serde_json::from_str::<Allocation>(&document).expect_err("repeated request");
+    let record: AllocationRecord = serde_json::from_str(&document).expect("record");
+    let err = record.validate().expect_err("repeated request");
     assert!(err.to_string().contains("once per allocation"), "{err}");
 }
 
@@ -660,10 +686,20 @@ fn the_wire_shapes_reject_unknown_fields() {
         r#"{{"account_id":"KR-MAIN","snapshot_revision":1,
              "grants":[{{"request_id":"R1","granted":{{"raw":0,"scale":2}},
                         "denial":null,"partial":true}}],
-             "allocation_hash":"{}"}}"#,
+             "allocation_hash":"{}","input_digest":"{}"}}"#,
+        "a".repeat(64),
         "a".repeat(64)
     );
-    assert!(serde_json::from_str::<Allocation>(&grant_json).is_err());
+    assert!(serde_json::from_str::<AllocationRecord>(&grant_json).is_err());
+    let mut record = serde_json::to_value(
+        arbitrate(&snapshot(), &batch(), &limits())
+            .expect("allocation")
+            .record(),
+    )
+    .expect("record json");
+    record["verified"] = serde_json::json!(true);
+    let err = serde_json::from_value::<AllocationRecord>(record).expect_err("unknown field");
+    assert!(err.to_string().contains("unknown field"), "{err}");
 }
 
 // ── atomicity ────────────────────────────────────────────────────────────────
@@ -691,4 +727,401 @@ fn a_refused_batch_yields_no_allocation_and_leaves_the_snapshot_alone() {
     let result = arbitrate(&book, &requests, &limits());
     assert!(result.is_err(), "{result:?}");
     assert_eq!(serde_json::to_string(&book).expect("after"), before);
+}
+
+// ── verified restore (GPT-AUTO-CHECK-0025 P0) ─────────────────────────────────
+
+fn baseline_record() -> AllocationRecord {
+    arbitrate(&snapshot(), &batch(), &limits())
+        .expect("allocation")
+        .record()
+}
+
+fn assert_forged(result: Result<Allocation, PositionError>, axis: &'static str) {
+    assert_eq!(
+        result.expect_err("forged document"),
+        PositionError::AllocationForged { axis }
+    );
+}
+
+#[test]
+fn gpt_probe_forged_grant_and_zero_hash_are_refused() {
+    let document = serde_json::json!({
+        "account_id": "KR-MAIN",
+        "snapshot_revision": 42,
+        "grants": [{"request_id": "R1", "granted": {"raw": 12345, "scale": 2}, "denial": null}],
+        "allocation_hash": "0".repeat(64),
+        "input_digest": baseline_record().input_digest,
+    });
+    let record: AllocationRecord = serde_json::from_value(document).expect("untrusted record");
+    record
+        .validate()
+        .expect("a plausible shape is not authority");
+    assert_forged(
+        Allocation::verify(record, &snapshot(), &batch(), &limits()),
+        "allocation_hash",
+    );
+}
+
+#[test]
+fn altered_grants_are_refused_on_the_grants_axis() {
+    let original = baseline_record();
+    for (path, value) in [
+        ("/grants/0/granted/raw", serde_json::json!(12345)),
+        ("/grants/0/granted/scale", serde_json::json!(3)),
+        ("/grants/0/request_id", serde_json::json!("FORGED")),
+        ("/grants/1/denial", serde_json::json!("INSUFFICIENT_CASH")),
+        ("/grants/1/denial", serde_json::Value::Null),
+    ] {
+        let mut document = serde_json::to_value(&original).expect("document");
+        *document.pointer_mut(path).expect("existing field") = value;
+        let record: AllocationRecord = serde_json::from_value(document).expect("record");
+        assert_forged(
+            Allocation::verify(record, &snapshot(), &batch(), &limits()),
+            "grants",
+        );
+    }
+    let mut reordered = original.clone();
+    reordered.grants.swap(0, 1);
+    let mut removed = original.clone();
+    removed.grants.pop();
+    let mut added = original.clone();
+    added.grants.push(original.grants[0].clone());
+    for record in [reordered, removed, added] {
+        assert_forged(
+            Allocation::verify(record, &snapshot(), &batch(), &limits()),
+            "grants",
+        );
+    }
+}
+
+#[test]
+fn an_altered_hash_is_refused_on_the_allocation_hash_axis() {
+    for hash in ["0".repeat(64), "f".repeat(64), "NOTHEX".to_string()] {
+        let mut record = baseline_record();
+        record.allocation_hash = hash;
+        assert_forged(
+            Allocation::verify(record, &snapshot(), &batch(), &limits()),
+            "allocation_hash",
+        );
+    }
+}
+
+#[test]
+fn an_altered_input_digest_is_refused_on_the_input_digest_axis() {
+    for digest in ["0".repeat(64), "f".repeat(64), "NOTHEX".to_string()] {
+        let mut record = baseline_record();
+        record.input_digest = digest;
+        assert_forged(
+            Allocation::verify(record, &snapshot(), &batch(), &limits()),
+            "input_digest",
+        );
+    }
+}
+
+#[test]
+fn every_snapshot_field_is_bound_to_the_input_digest() {
+    let original = snapshot();
+    for (path, value) in [
+        ("/snapshot_revision", serde_json::json!(43)),
+        ("/account_id", serde_json::json!("KR-OTHER")),
+        ("/cash_available/raw", serde_json::json!(1_000_001)),
+        ("/pending_exposure/raw", serde_json::json!(200_001)),
+        ("/positions/0/instrument", serde_json::json!("KRX:ZZZ")),
+        ("/positions/0/sector", serde_json::json!("ENERGY")),
+        ("/positions/0/notional/raw", serde_json::json!(300_001)),
+        ("/positions", serde_json::json!([])),
+    ] {
+        let mut document = serde_json::to_value(&original).expect("snapshot json");
+        *document.pointer_mut(path).expect("existing field") = value;
+        let changed: AccountSnapshot = serde_json::from_value(document).expect("valid snapshot");
+        assert_forged(
+            Allocation::verify(baseline_record(), &changed, &batch(), &limits()),
+            "input_digest",
+        );
+    }
+    let scaled = AccountSnapshot::new(
+        original.account_id().clone(),
+        original.snapshot_revision(),
+        Money::new(original.cash_available().raw(), SCALE + 1).expect("cash"),
+        Money::new(original.pending_exposure().raw(), SCALE + 1).expect("pending"),
+        original
+            .positions()
+            .iter()
+            .map(|row| {
+                PositionExposure::new(
+                    row.instrument().clone(),
+                    row.sector().clone(),
+                    Money::new(row.notional().raw(), SCALE + 1).expect("notional"),
+                )
+                .expect("exposure")
+            })
+            .collect(),
+    )
+    .expect("scaled snapshot");
+    let record = arbitrate(&original, &[], &limits())
+        .expect("empty allocation")
+        .record();
+    assert_forged(
+        Allocation::verify(record, &scaled, &[], &limits()),
+        "input_digest",
+    );
+}
+
+#[test]
+fn different_limits_are_refused_on_the_input_digest_axis() {
+    for changed in [
+        ConcentrationLimits::new(200_001, 400_000, 500_000),
+        ConcentrationLimits::new(200_000, 400_001, 500_000),
+        ConcentrationLimits::new(200_000, 400_000, 500_001),
+    ] {
+        let changed = changed.expect("limits");
+        assert_forged(
+            Allocation::verify(baseline_record(), &snapshot(), &batch(), &changed),
+            "input_digest",
+        );
+    }
+}
+
+#[test]
+fn every_request_field_is_bound_to_the_input_digest() {
+    let original = batch();
+    for (path, value) in [
+        ("/request_id", serde_json::json!("OTHER")),
+        ("/ordering_key/engine_delivery_seq", serde_json::json!(9)),
+        ("/ordering_key/priority_class", serde_json::json!(2)),
+        ("/ordering_key/source_seq", serde_json::json!(9)),
+        ("/ordering_key/stable_id", serde_json::json!("OTHER")),
+        ("/instrument", serde_json::json!("KRX:ZZZ")),
+        ("/sector", serde_json::json!("ENERGY")),
+        ("/request/scenario_id", serde_json::json!("SCN-OTHER")),
+        ("/request/scenario_revision", serde_json::json!(8)),
+        ("/request/horizon", serde_json::json!("WEEKS")),
+        ("/request/requested_capital/raw", serde_json::json!(100_001)),
+        ("/request/exposure_notional/raw", serde_json::json!(100_001)),
+    ] {
+        let mut document = serde_json::to_value(&original[0]).expect("request json");
+        *document.pointer_mut(path).expect("existing field") = value;
+        let mut changed = original.clone();
+        changed[0] = serde_json::from_value(document).expect("valid request");
+        assert_forged(
+            Allocation::verify(baseline_record(), &snapshot(), &changed, &limits()),
+            "input_digest",
+        );
+    }
+}
+
+/// Even body changes that do not change grants must invalidate the input pin.
+#[test]
+fn every_sizing_body_field_is_bound_to_the_input_digest() {
+    let bodies = [
+        serde_json::json!({"kind": "RISK_BASED", "loss_at_invalidation": {"raw": 10000, "scale": 2}, "planned_tranches": 3}),
+        serde_json::json!({"kind": "TARGET_WEIGHT", "target_weight_bps": 2000, "accumulation_plan": "PLAN-1", "remaining_bps": 1000, "pending_qty": {"raw": 5, "scale": 0}}),
+        serde_json::json!({"kind": "FIXED_NOTIONAL", "notional": {"raw": 10000, "scale": 2}}),
+    ];
+    for (body_index, path, value) in [
+        (0, "/loss_at_invalidation/raw", serde_json::json!(10001)),
+        (0, "/loss_at_invalidation/scale", serde_json::json!(3)),
+        (0, "/planned_tranches", serde_json::json!(4)),
+        (1, "/target_weight_bps", serde_json::json!(2001)),
+        (1, "/accumulation_plan", serde_json::json!("PLAN-2=\n한글")),
+        (1, "/remaining_bps", serde_json::json!(999)),
+        (1, "/pending_qty/raw", serde_json::json!(6)),
+        (1, "/pending_qty/scale", serde_json::json!(1)),
+        (2, "/notional/raw", serde_json::json!(10001)),
+        (2, "/notional/scale", serde_json::json!(3)),
+        (0, "", bodies[1].clone()),
+        (0, "", bodies[2].clone()),
+    ] {
+        let mut document = serde_json::to_value(&batch()[0]).expect("request json");
+        document["request"]["body"] = bodies[body_index].clone();
+        let original: ArbitrationRequest =
+            serde_json::from_value(document.clone()).expect("request");
+        *document["request"]["body"]
+            .pointer_mut(path)
+            .expect("body field") = value;
+        let changed: ArbitrationRequest =
+            serde_json::from_value(document).expect("changed request");
+        let allocation = arbitrate(&snapshot(), &[original], &limits()).expect("original");
+        let changed_allocation =
+            arbitrate(&snapshot(), std::slice::from_ref(&changed), &limits()).expect("changed");
+        assert_eq!(allocation.grants(), changed_allocation.grants());
+        assert_ne!(
+            allocation.allocation_hash(),
+            changed_allocation.allocation_hash()
+        );
+        assert_forged(
+            Allocation::verify(allocation.record(), &snapshot(), &[changed], &limits()),
+            "input_digest",
+        );
+    }
+}
+
+#[test]
+fn a_removed_request_is_refused_on_the_input_digest_axis() {
+    // Removing a denied request still changes the complete input set.
+    let mut requests = batch();
+    requests.pop();
+    assert_forged(
+        Allocation::verify(baseline_record(), &snapshot(), &requests, &limits()),
+        "input_digest",
+    );
+}
+
+#[test]
+fn an_added_request_is_refused_on_the_input_digest_axis() {
+    let mut requests = batch();
+    requests.push(request("R6", 6, "KRX:FFF", "BIO", 1));
+    assert_forged(
+        Allocation::verify(baseline_record(), &snapshot(), &requests, &limits()),
+        "input_digest",
+    );
+}
+
+#[test]
+fn every_request_permutation_verifies_the_same_record() {
+    let expected = arbitrate(&snapshot(), &batch(), &limits()).expect("allocation");
+    for requests in permutations(&batch()) {
+        let actual = Allocation::verify(expected.record(), &snapshot(), &requests, &limits())
+            .expect("permutation verifies");
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn snapshot_position_permutation_verifies_the_same_record() {
+    let original = snapshot();
+    let reversed = AccountSnapshot::new(
+        original.account_id().clone(),
+        original.snapshot_revision(),
+        original.cash_available(),
+        original.pending_exposure(),
+        original.positions().iter().rev().cloned().collect(),
+    )
+    .expect("reversed snapshot");
+    let expected = arbitrate(&original, &batch(), &limits()).expect("allocation");
+    assert_eq!(
+        Allocation::verify(expected.record(), &reversed, &batch(), &limits()).expect("verify"),
+        expected
+    );
+}
+
+#[test]
+fn forged_record_account_and_revision_are_refused() {
+    let mut account = baseline_record();
+    account.account_id = AccountId::new("OTHER").expect("account");
+    let mut revision = baseline_record();
+    revision.snapshot_revision += 1;
+    for record in [account, revision] {
+        record.validate().expect("plausible shape");
+        assert_forged(
+            Allocation::verify(record, &snapshot(), &batch(), &limits()),
+            "input_digest",
+        );
+    }
+}
+
+#[test]
+fn a_wire_record_requires_a_well_formed_input_digest() {
+    let mut document = serde_json::to_value(baseline_record()).expect("document");
+    document
+        .as_object_mut()
+        .expect("object")
+        .remove("input_digest");
+    let err = serde_json::from_value::<AllocationRecord>(document).expect_err("missing digest");
+    assert!(
+        err.to_string().contains("missing field `input_digest`"),
+        "{err}"
+    );
+    for digest in ["", "NOTHEX", &"F".repeat(64)] {
+        let mut record = baseline_record();
+        record.input_digest = digest.to_string();
+        assert_eq!(
+            record.validate().expect_err("malformed digest"),
+            PositionError::invalid_field(
+                "allocation.input_digest",
+                "must be a lower-case sha256 hex digest"
+            )
+        );
+    }
+}
+
+#[test]
+fn an_allocation_hash_cannot_be_transplanted_between_inputs() {
+    let original = baseline_record();
+    let changed_limits = ConcentrationLimits::new(200_001, 400_000, 500_000).expect("limits");
+    let changed = arbitrate(&snapshot(), &batch(), &changed_limits)
+        .expect("allocation")
+        .record();
+    assert_eq!(original.grants, changed.grants);
+    assert_ne!(original.input_digest, changed.input_digest);
+    let mut transplanted = changed.clone();
+    transplanted.allocation_hash = original.allocation_hash;
+    assert_forged(
+        Allocation::verify(transplanted, &snapshot(), &batch(), &changed_limits),
+        "allocation_hash",
+    );
+}
+
+#[test]
+fn a_forged_record_yields_no_allocation_and_leaves_inputs_alone() {
+    let book = snapshot();
+    let requests = batch();
+    let limits = limits();
+    let expected = arbitrate(&book, &requests, &limits).expect("allocation");
+    let before = serde_json::to_string(&(&book, &requests, limits, &expected)).expect("before");
+    let mut digest = expected.record();
+    digest.input_digest = "0".repeat(64);
+    let mut hash = expected.record();
+    hash.allocation_hash = "0".repeat(64);
+    let mut grants = expected.record();
+    grants.grants.pop();
+    for (record, axis) in [
+        (digest, "input_digest"),
+        (hash, "allocation_hash"),
+        (grants, "grants"),
+    ] {
+        assert_forged(Allocation::verify(record, &book, &requests, &limits), axis);
+        assert_eq!(
+            serde_json::to_string(&(&book, &requests, limits, &expected)).expect("after"),
+            before
+        );
+        assert_eq!(
+            Allocation::verify(expected.record(), &book, &requests, &limits).expect("valid replay"),
+            expected
+        );
+    }
+}
+
+#[test]
+fn verification_preserves_arbitration_input_errors() {
+    let first = batch()[0].clone();
+    let clash = ArbitrationRequest::new(
+        RequestId::new("CLASH").expect("id"),
+        first.ordering_key().clone(),
+        instrument("KRX:FFF"),
+        sector("TECH"),
+        capital_request(1, 1),
+    )
+    .expect("request");
+    for requests in [vec![first.clone(), first.clone()], vec![first, clash]] {
+        let expected = arbitrate(&snapshot(), &requests, &limits()).expect_err("invalid batch");
+        assert_eq!(
+            Allocation::verify(baseline_record(), &snapshot(), &requests, &limits())
+                .expect_err("invalid replay"),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_empty_record_round_trip_is_verified() {
+    let expected = arbitrate(&snapshot(), &[], &limits()).expect("empty batch");
+    let document = serde_json::to_string(&expected.record()).expect("record json");
+    let record: AllocationRecord = serde_json::from_str(&document).expect("record");
+    record.validate().expect("shape");
+    assert_eq!(
+        Allocation::verify(record, &snapshot(), &[], &limits()).expect("verified"),
+        expected
+    );
 }

@@ -127,8 +127,8 @@ pub mod safety;
 pub mod state;
 
 pub use arbitration::{
-    AccountId, AccountSnapshot, Allocation, ArbitrationRequest, ConcentrationLimits, DenialReason,
-    Grant, PositionExposure, RequestId, SectorId, arbitrate,
+    AccountId, AccountSnapshot, Allocation, AllocationRecord, ArbitrationRequest,
+    ConcentrationLimits, DenialReason, Grant, PositionExposure, RequestId, SectorId, arbitrate,
 };
 pub use capital::{Reservation, ReservationClass, SagaState};
 pub use error::{Invariant, PositionError};
