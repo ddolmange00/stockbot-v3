@@ -21,6 +21,32 @@
 //! [`NoTradeReason::from_code`] reads it back, so the two crates cannot drift
 //! into two vocabularies.
 //!
+//! `STRATEGY.md` §11 asks for one split on top of the reasons: every refusal is
+//! one of three **counterfactuals** — *`POLICY_COUNTERFACTUAL`(전략 조건 때문에
+//! 안 삼) / `CAPITAL_COUNTERFACTUAL`(전략은 샀어야 하나 자본 경쟁 탈락) /
+//! `EXECUTION_COUNTERFACTUAL`(주문했으나 미체결·부분 체결)* — because that is
+//! what makes *Discovery / Strategy / Capital / Execution 품질을 따로 측정* a
+//! query rather than an interpretation. [`Counterfactual`] is that
+//! classification and [`NoTradeMemory::by_counterfactual`] is the aggregate it
+//! exists for.
+//!
+//! Each class owes a different piece of evidence, and owing it is the whole
+//! point: a class is a claim, and a claim with nothing behind it is the free
+//! text §11 bans. The constructor therefore requires exactly one axis per class
+//! and refuses the other two, so that no record can claim one cause while
+//! carrying another's evidence:
+//!
+//! | class | required axis | refused axes |
+//! |---|---|---|
+//! | `POLICY_COUNTERFACTUAL` | `missing_condition` | `capital_denial`, `order_ref` |
+//! | `CAPITAL_COUNTERFACTUAL` | `capital_denial` | `missing_condition`, `order_ref` |
+//! | `EXECUTION_COUNTERFACTUAL` | `order_ref` | `missing_condition`, `capital_denial` |
+//!
+//! `competing_opportunity` is bound to the reason rather than to the class:
+//! [`NoTradeReason::CompetingOpportunity`] *is* the statement that capital went
+//! to another candidate, so a refusal carrying it must name that candidate (and
+//! not itself), and a refusal not carrying it may not name one.
+//!
 //! The forward outcome is deliberately not a constructor argument.
 //! `STRATEGY.md` §11 puts it plainly — *outcome label 은 나중에 별도 생성("왜 안
 //! 샀냐" 회고의 hindsight 과적합 차단)* — so it arrives through
@@ -42,14 +68,53 @@
 //! a candidate id already carries both, so a pin naming any other package is
 //! refused — otherwise one package's refusal would be readable as another's.
 //!
+//! # SPEC_CONFLICT — class ↔ reason
+//!
+//! §11 names the three classes and `IMP-70` §15 names the eight reasons;
+//! neither document maps one onto the other. Writing the full table here would
+//! freeze a contract this module does not author, so only the two implications
+//! §11's own wording carries are enforced: a capital counterfactual is *자본
+//! 경쟁 탈락*, so it must carry [`NoTradeReason::CapitalDeny`] or
+//! [`NoTradeReason::CompetingOpportunity`]; an execution counterfactual is
+//! *주문했으나 미체결·부분 체결*, so it must name the order. Every other
+//! combination is accepted — a `SAFETY_DENY` policy counterfactual, for
+//! instance — and the complete table stays an open §11 question. The
+//! alternative, refusing everything not in a table invented here, would drop
+//! refusals that really happened, which is the one thing this memory may not
+//! do.
+//!
+//! # SPEC_CONFLICT — the shape of `capital_denial`
+//!
+//! The precise capital refusal vocabulary is owned by `stock-position`'s
+//! `arbitration::DenialReason` (`INSUFFICIENT_CASH`, `PENDING_EXPOSURE_LIMIT`,
+//! `INSTRUMENT_CONCENTRATION`, `SECTOR_CONCENTRATION` — each of which reports
+//! `CAPITAL_DENY` as its §15 reason). This crate does not depend on that one,
+//! and copying the four strings here would mint exactly the second vocabulary
+//! that module refuses to mint. [`CapitalDenial::reason_code`] therefore keeps
+//! the code as text and checks its *shape* — an upper-case contract code — not
+//! its membership. The rejected alternative was a closed enum duplicated here:
+//! the two copies would disagree the first time §8 gains a fifth denial, and a
+//! stored refusal would then be unreadable by the crate that wrote it.
+//!
+//! # SPEC_CONFLICT — four qualities, three classes
+//!
+//! §11 measures *Discovery / Strategy / Capital / Execution* but names three
+//! classes. Discovery is not a missing fourth class: a candidate that was never
+//! surfaced leaves no record at all, so discovery quality is read off the
+//! reason axis of the policy class ([`NoTradeReason::FamilyMismatch`],
+//! [`NoTradeReason::DataNotReady`]) rather than off a class of its own.
+//!
 //! Purity matches the rest of the crate: no clock, no I/O, no floating point.
-//! Every instant is an `i64` argument, never a reading.
+//! Every instant is an `i64` argument, never a reading. Money is
+//! [`stock_domain::numeric::Money`] integers, for the reason `IMP-CODE-RULES`
+//! §3 gives.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use stock_domain::candidate::CandidateId;
 use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::Money;
 use stock_domain::quality::Quality;
 use stock_domain::time::Pit4;
 
@@ -160,6 +225,200 @@ impl NoTradeReason {
 impl core::fmt::Display for NoTradeReason {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.code())
+    }
+}
+
+// ── counterfactual class ─────────────────────────────────────────────────────
+
+/// Which of `STRATEGY.md` §11's three counterfactuals a refusal is.
+///
+/// The reason says *what* refused; the class says *whose quality the refusal
+/// measures*. They are not the same question, which is why §11 asks for both:
+/// a strategy that never triggers and a strategy that triggers and loses the
+/// capital auction are the same `why_not` list to a reader and two different
+/// engineering problems.
+///
+/// Like [`NoTradeReason`], the three strings are the contract — a stored row, a
+/// report and a research query all bind to them — and the list is closed. A
+/// refusal that fits none of the three is a gap in §11 to be raised, not a
+/// fourth code minted here.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum Counterfactual {
+    /// *전략 조건 때문에 안 삼* — the package's own rules refused. The evidence
+    /// axis is [`NoTradeRecord::missing_condition`].
+    #[serde(rename = "POLICY_COUNTERFACTUAL")]
+    Policy,
+    /// *전략은 샀어야 하나 자본 경쟁 탈락* — the package wanted the trade and
+    /// the capital was not there. The evidence axis is
+    /// [`NoTradeRecord::capital_denial`].
+    #[serde(rename = "CAPITAL_COUNTERFACTUAL")]
+    Capital,
+    /// *주문했으나 미체결·부분 체결* — an order existed and the market did not
+    /// fill it. The evidence axis is [`NoTradeRecord::order_ref`].
+    #[serde(rename = "EXECUTION_COUNTERFACTUAL")]
+    Execution,
+}
+
+impl Counterfactual {
+    /// Every class, in `STRATEGY.md` §11 declaration order.
+    ///
+    /// The order is part of the contract for the same reason
+    /// [`NoTradeReason::ALL`]'s is: reports and goldens iterate it.
+    pub const ALL: [Counterfactual; 3] = [
+        Counterfactual::Policy,
+        Counterfactual::Capital,
+        Counterfactual::Execution,
+    ];
+
+    /// Stable contract string. This crate is where it is defined.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Counterfactual::Policy => "POLICY_COUNTERFACTUAL",
+            Counterfactual::Capital => "CAPITAL_COUNTERFACTUAL",
+            Counterfactual::Execution => "EXECUTION_COUNTERFACTUAL",
+        }
+    }
+
+    /// Parses a contract string. Unknown input is an error, never a default.
+    ///
+    /// # Errors
+    ///
+    /// [`TrialError::UnknownCode`] for a string that names no class.
+    pub fn from_code(code: &str) -> Result<Counterfactual, TrialError> {
+        Counterfactual::ALL
+            .into_iter()
+            .find(|class| class.code() == code)
+            .ok_or_else(|| TrialError::UnknownCode(code.to_string()))
+    }
+}
+
+impl core::fmt::Display for Counterfactual {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+// ── capital denial ───────────────────────────────────────────────────────────
+
+/// Untrusted on-the-wire shape of [`CapitalDenial`]; only reachable through
+/// `TryFrom`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapitalDenialWire {
+    reason_code: String,
+    requested: Money,
+    granted: Money,
+}
+
+impl TryFrom<CapitalDenialWire> for CapitalDenial {
+    type Error = TrialError;
+
+    fn try_from(wire: CapitalDenialWire) -> Result<Self, Self::Error> {
+        CapitalDenial::new(wire.reason_code, wire.requested, wire.granted)
+    }
+}
+
+/// §11's `capital_denial` axis: what was asked of the account and what it gave.
+///
+/// The `reason_code` is the arbitration's own precise refusal
+/// (`INSUFFICIENT_CASH`, `PENDING_EXPOSURE_LIMIT`, `INSTRUMENT_CONCENTRATION`,
+/// `SECTOR_CONCENTRATION` today), kept as text for the reason the module's
+/// *shape of `capital_denial`* `SPEC_CONFLICT` gives. The two amounts are what
+/// make the refusal measurable rather than merely named: *how much capital did
+/// this strategy not get* is the Capital-quality question §11 asks, and it
+/// cannot be answered from a code alone.
+///
+/// Both amounts are [`stock_domain::numeric::Money`] — integer minor units, one
+/// shared scale. A denial that granted the full request is refused: that is a
+/// grant, and recording it here would put a trade that happened into the memory
+/// of trades that did not.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "CapitalDenialWire")]
+pub struct CapitalDenial {
+    reason_code: String,
+    requested: Money,
+    granted: Money,
+}
+
+impl CapitalDenial {
+    /// The one construction path.
+    ///
+    /// # Errors
+    ///
+    /// [`TrialError::InvalidField`] when `reason_code` is blank or is not an
+    /// upper-case contract code, when `requested` is not positive, when
+    /// `granted` is negative, or when `granted` is not less than `requested`.
+    ///
+    /// [`TrialError::ScaleMismatch`] when the two amounts are expressed at
+    /// different scales — `Money` compares `(raw, scale)` literally, so a
+    /// shortfall taken across two scales would be a number nobody can read.
+    pub fn new(
+        reason_code: impl Into<String>,
+        requested: Money,
+        granted: Money,
+    ) -> Result<CapitalDenial, TrialError> {
+        let reason_code = non_blank("capital_denial.reason_code", reason_code.into())?;
+        let mut characters = reason_code.chars();
+        let shaped = characters
+            .next()
+            .is_some_and(|first| first.is_ascii_uppercase())
+            && characters.all(|character| {
+                character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
+            });
+        if !shaped {
+            return Err(TrialError::invalid(
+                "capital_denial.reason_code",
+                "must be an upper-case contract code, e.g. INSUFFICIENT_CASH",
+            ));
+        }
+        if requested.scale() != granted.scale() {
+            return Err(TrialError::ScaleMismatch {
+                field: "capital_denial.granted".to_string(),
+                expected: requested.scale(),
+                found: granted.scale(),
+            });
+        }
+        if requested.raw() <= 0 {
+            return Err(TrialError::invalid(
+                "capital_denial.requested",
+                "must be positive: a request for nothing cannot be denied",
+            ));
+        }
+        if granted.raw() < 0 {
+            return Err(TrialError::invalid(
+                "capital_denial.granted",
+                "must not be negative",
+            ));
+        }
+        if granted.raw() >= requested.raw() {
+            return Err(TrialError::invalid(
+                "capital_denial.granted",
+                "must be less than requested: a full grant is not a denial",
+            ));
+        }
+        Ok(CapitalDenial {
+            reason_code,
+            requested,
+            granted,
+        })
+    }
+
+    /// The arbitration's precise refusal code.
+    pub fn reason_code(&self) -> &str {
+        &self.reason_code
+    }
+
+    /// Capital the strategy asked for.
+    pub const fn requested(&self) -> Money {
+        self.requested
+    }
+
+    /// Capital it actually received — strictly less than [`Self::requested`],
+    /// and zero under an all-or-nothing arbitration.
+    pub const fn granted(&self) -> Money {
+        self.granted
     }
 }
 
@@ -322,12 +581,24 @@ struct NoTradeRecordWire {
     candidate_id: CandidateId,
     instrument_id: InstrumentId,
     decided_at: Pit4,
+    counterfactual: Counterfactual,
     reasons: Vec<NoTradeReason>,
     evidence_refs: Vec<String>,
     data_quality: Quality,
     /// `PackagePin` itself is serialize-only, so the wire carries its own
     /// untrusted shape and is rebuilt through `PackagePin::new`.
     strategy_package: PackagePinWire,
+    /// The three class axes are absent on every row that is not of their
+    /// class, so each is optional *on the wire* and required *by the class* —
+    /// the constructor, not serde, decides which.
+    #[serde(default)]
+    missing_condition: Option<String>,
+    #[serde(default)]
+    capital_denial: Option<CapitalDenial>,
+    #[serde(default)]
+    competing_opportunity: Option<CandidateId>,
+    #[serde(default)]
+    order_ref: Option<String>,
     #[serde(default)]
     forward_outcome: Option<ForwardOutcome>,
 }
@@ -339,20 +610,68 @@ impl TryFrom<NoTradeRecordWire> for NoTradeRecord {
     /// [`NoTradeRecord::with_forward_outcome`] when the payload carries one —
     /// so a stored row cannot carry an outcome that precedes its own decision.
     fn try_from(wire: NoTradeRecordWire) -> Result<Self, Self::Error> {
-        let record = NoTradeRecord::new(
-            wire.candidate_id,
-            wire.instrument_id,
-            wire.decided_at,
-            wire.reasons,
-            wire.evidence_refs,
-            wire.data_quality,
-            PackagePin::try_from(wire.strategy_package)?,
-        )?;
+        let record = NoTradeRecord::new(NoTradeRecordDraft {
+            candidate_id: wire.candidate_id,
+            instrument_id: wire.instrument_id,
+            decided_at: wire.decided_at,
+            counterfactual: wire.counterfactual,
+            reasons: wire.reasons,
+            evidence_refs: wire.evidence_refs,
+            data_quality: wire.data_quality,
+            strategy_package: PackagePin::try_from(wire.strategy_package)?,
+            missing_condition: wire.missing_condition,
+            capital_denial: wire.capital_denial,
+            competing_opportunity: wire.competing_opportunity,
+            order_ref: wire.order_ref,
+        })?;
         match wire.forward_outcome {
             Some(outcome) => record.with_forward_outcome(outcome),
             None => Ok(record),
         }
     }
+}
+
+/// The axes [`NoTradeRecord::new`] validates, as a named list.
+///
+/// A struct rather than a twelve-argument constructor, for the reason
+/// [`crate::promotion::PromotionEvidenceParts`] gives — and here with a second
+/// one: three of the axes are `Option<String>`-shaped, so a positional
+/// constructor would accept `missing_condition` and `order_ref` swapped without
+/// a word from the compiler.
+///
+/// The three class axes are `Option` because a row of another class must not
+/// carry them, not because they are optional: see the class table in the module
+/// documentation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoTradeRecordDraft {
+    /// The candidate that was not entered.
+    pub candidate_id: CandidateId,
+    /// Its instrument, which must be the one the candidate id names.
+    pub instrument_id: InstrumentId,
+    /// The four PIT clocks of the refusal.
+    pub decided_at: Pit4,
+    /// §11's counterfactual class.
+    pub counterfactual: Counterfactual,
+    /// The `IMP-70` §15 reasons, in emission order.
+    pub reasons: Vec<NoTradeReason>,
+    /// What was seen. At least one, none blank.
+    pub evidence_refs: Vec<String>,
+    /// Quality of the data the refusal was decided on.
+    pub data_quality: Quality,
+    /// The package that did not enter.
+    pub strategy_package: PackagePin,
+    /// §11 `missing_condition` — required by, and only by,
+    /// [`Counterfactual::Policy`].
+    pub missing_condition: Option<String>,
+    /// §11 `capital_denial` — required by, and only by,
+    /// [`Counterfactual::Capital`].
+    pub capital_denial: Option<CapitalDenial>,
+    /// §11 `competing_opportunity` — required by, and only by, a refusal
+    /// carrying [`NoTradeReason::CompetingOpportunity`].
+    pub competing_opportunity: Option<CandidateId>,
+    /// The order §11's *주문했으나 미체결·부분 체결* refers to — required by,
+    /// and only by, [`Counterfactual::Execution`].
+    pub order_ref: Option<String>,
 }
 
 /// One refusal, preserved so that it can be studied later (`IMP-70` §15).
@@ -369,6 +688,9 @@ impl TryFrom<NoTradeRecordWire> for NoTradeRecord {
 ///   instant. `decision_at_ns` is when we refused; `available_at_ns` is what a
 ///   later study needs to avoid asking the record a question it could not have
 ///   answered at the time.
+/// * `counterfactual` — `STRATEGY.md` §11's class of the refusal, and with it
+///   the one evidence axis the class owes (`missing_condition`,
+///   `capital_denial` or `order_ref`; the module's class table).
 /// * `reasons` — an ordered, duplicate-free, non-empty sequence of
 ///   [`NoTradeReason`]. Order is a fact (it is the order the engine emitted,
 ///   the same sequence semantics the shadow comparison uses); a repeat is not.
@@ -383,6 +705,10 @@ impl TryFrom<NoTradeRecordWire> for NoTradeRecord {
 ///   `strategy_id`/`strategy_version` the candidate id names (`STRATEGY.md`
 ///   §3-5 identity), the same "two fields that must agree" rule the instrument
 ///   axis gets.
+/// * `competing_opportunity` — the candidate that took the capital, required
+///   exactly when [`NoTradeReason::CompetingOpportunity`] is claimed. Naming
+///   itself is refused: a candidate cannot outrank itself, and a record that
+///   said so would report a competition that never took place.
 /// * `forward_outcome` — absent at construction, attached at most once and
 ///   only strictly after `decision_at_ns`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -391,10 +717,15 @@ pub struct NoTradeRecord {
     candidate_id: CandidateId,
     instrument_id: InstrumentId,
     decided_at: Pit4,
+    counterfactual: Counterfactual,
     reasons: Vec<NoTradeReason>,
     evidence_refs: Vec<String>,
     data_quality: Quality,
     strategy_package: PackagePin,
+    missing_condition: Option<String>,
+    capital_denial: Option<CapitalDenial>,
+    competing_opportunity: Option<CandidateId>,
+    order_ref: Option<String>,
     forward_outcome: Option<ForwardOutcome>,
 }
 
@@ -410,16 +741,30 @@ impl NoTradeRecord {
     /// `evidence_refs` is empty or holds a blank entry, or when
     /// `DATA_NOT_READY` is claimed against `HEALTHY` data.
     ///
+    /// [`TrialError::InvalidField`] is also how every class rule refuses: a
+    /// class without the axis it owes, or an axis without the class that owes
+    /// it (the module's class table), a `CAPITAL_COUNTERFACTUAL` that carries
+    /// neither `CAPITAL_DENY` nor `COMPETING_OPPORTUNITY`, and a
+    /// `competing_opportunity` that is absent, unexpected, or the record's own
+    /// candidate.
+    ///
     /// [`TrialError::DuplicateNoTradeReason`] when one reason is listed twice.
-    pub fn new(
-        candidate_id: CandidateId,
-        instrument_id: InstrumentId,
-        decided_at: Pit4,
-        reasons: Vec<NoTradeReason>,
-        evidence_refs: Vec<String>,
-        data_quality: Quality,
-        strategy_package: PackagePin,
-    ) -> Result<NoTradeRecord, TrialError> {
+    pub fn new(draft: NoTradeRecordDraft) -> Result<NoTradeRecord, TrialError> {
+        let NoTradeRecordDraft {
+            candidate_id,
+            instrument_id,
+            decided_at,
+            counterfactual,
+            reasons,
+            evidence_refs,
+            data_quality,
+            strategy_package,
+            missing_condition,
+            capital_denial,
+            competing_opportunity,
+            order_ref,
+        } = draft;
+
         if instrument_id.as_str() != candidate_id.instrument_id() {
             return Err(TrialError::invalid(
                 "no_trade_record.instrument_id",
@@ -476,14 +821,110 @@ impl NoTradeRecord {
             .map(|reference| non_blank("no_trade_record.evidence_refs[]", reference))
             .collect::<Result<Vec<String>, TrialError>>()?;
 
+        // Each class owes exactly one axis and may carry no other class's.
+        let missing_condition = match (counterfactual, missing_condition) {
+            (Counterfactual::Policy, Some(condition)) => {
+                Some(non_blank("no_trade_record.missing_condition", condition)?)
+            }
+            (Counterfactual::Policy, None) => {
+                return Err(TrialError::invalid(
+                    "no_trade_record.missing_condition",
+                    "POLICY_COUNTERFACTUAL must name the strategy condition that did not hold",
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(TrialError::invalid(
+                    "no_trade_record.missing_condition",
+                    &format!(
+                        "only POLICY_COUNTERFACTUAL names a missing condition, not {counterfactual}"
+                    ),
+                ));
+            }
+            (_, None) => None,
+        };
+        let capital_denial = match (counterfactual, capital_denial) {
+            (Counterfactual::Capital, Some(denial)) => Some(denial),
+            (Counterfactual::Capital, None) => {
+                return Err(TrialError::invalid(
+                    "no_trade_record.capital_denial",
+                    "CAPITAL_COUNTERFACTUAL must record what was requested and what was granted",
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(TrialError::invalid(
+                    "no_trade_record.capital_denial",
+                    &format!(
+                        "only CAPITAL_COUNTERFACTUAL records a capital denial, not {counterfactual}"
+                    ),
+                ));
+            }
+            (_, None) => None,
+        };
+        let order_ref = match (counterfactual, order_ref) {
+            (Counterfactual::Execution, Some(reference)) => {
+                Some(non_blank("no_trade_record.order_ref", reference)?)
+            }
+            (Counterfactual::Execution, None) => {
+                return Err(TrialError::invalid(
+                    "no_trade_record.order_ref",
+                    "EXECUTION_COUNTERFACTUAL must name the order that was placed and not filled",
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(TrialError::invalid(
+                    "no_trade_record.order_ref",
+                    &format!("only EXECUTION_COUNTERFACTUAL names an order, not {counterfactual}"),
+                ));
+            }
+            (_, None) => None,
+        };
+        if counterfactual == Counterfactual::Capital
+            && !reasons.contains(&NoTradeReason::CapitalDeny)
+            && !reasons.contains(&NoTradeReason::CompetingOpportunity)
+        {
+            return Err(TrialError::invalid(
+                "no_trade_record.reasons",
+                "CAPITAL_COUNTERFACTUAL must carry CAPITAL_DENY or COMPETING_OPPORTUNITY",
+            ));
+        }
+        match (
+            &competing_opportunity,
+            reasons.contains(&NoTradeReason::CompetingOpportunity),
+        ) {
+            (Some(other), true) if *other == candidate_id => {
+                return Err(TrialError::invalid(
+                    "no_trade_record.competing_opportunity",
+                    "must name another candidate: a candidate cannot outrank itself",
+                ));
+            }
+            (None, true) => {
+                return Err(TrialError::invalid(
+                    "no_trade_record.competing_opportunity",
+                    "COMPETING_OPPORTUNITY must name the candidate that took the capital",
+                ));
+            }
+            (Some(_), false) => {
+                return Err(TrialError::invalid(
+                    "no_trade_record.competing_opportunity",
+                    "only a COMPETING_OPPORTUNITY refusal names a competing candidate",
+                ));
+            }
+            (Some(_), true) | (None, false) => {}
+        }
+
         Ok(NoTradeRecord {
             candidate_id,
             instrument_id,
             decided_at,
+            counterfactual,
             reasons,
             evidence_refs,
             data_quality,
             strategy_package,
+            missing_condition,
+            capital_denial,
+            competing_opportunity,
+            order_ref,
             forward_outcome: None,
         })
     }
@@ -506,6 +947,35 @@ impl NoTradeRecord {
     /// Shorthand for `decided_at().decision_at_ns()`, the identifying instant.
     pub const fn decided_at_ns(&self) -> i64 {
         self.decided_at.decision_at_ns()
+    }
+
+    /// Which of `STRATEGY.md` §11's three counterfactuals this refusal is.
+    pub const fn counterfactual(&self) -> Counterfactual {
+        self.counterfactual
+    }
+
+    /// The strategy condition that did not hold, on a
+    /// [`Counterfactual::Policy`] row and nowhere else.
+    pub fn missing_condition(&self) -> Option<&str> {
+        self.missing_condition.as_deref()
+    }
+
+    /// What was requested and what was granted, on a
+    /// [`Counterfactual::Capital`] row and nowhere else.
+    pub const fn capital_denial(&self) -> Option<&CapitalDenial> {
+        self.capital_denial.as_ref()
+    }
+
+    /// The candidate that took the capital, on a `COMPETING_OPPORTUNITY`
+    /// refusal and nowhere else.
+    pub const fn competing_opportunity(&self) -> Option<&CandidateId> {
+        self.competing_opportunity.as_ref()
+    }
+
+    /// The order that was placed and not filled, on a
+    /// [`Counterfactual::Execution`] row and nowhere else.
+    pub fn order_ref(&self) -> Option<&str> {
+        self.order_ref.as_deref()
     }
 
     /// The reasons, in emission order.
@@ -602,6 +1072,9 @@ impl NoTradeRecord {
         if self.decided_at != other.decided_at {
             return Some("decided_at");
         }
+        if self.counterfactual != other.counterfactual {
+            return Some("counterfactual");
+        }
         if self.reasons != other.reasons {
             return Some("reasons");
         }
@@ -613,6 +1086,18 @@ impl NoTradeRecord {
         }
         if self.strategy_package != other.strategy_package {
             return Some("strategy_package");
+        }
+        if self.missing_condition != other.missing_condition {
+            return Some("missing_condition");
+        }
+        if self.capital_denial != other.capital_denial {
+            return Some("capital_denial");
+        }
+        if self.competing_opportunity != other.competing_opportunity {
+            return Some("competing_opportunity");
+        }
+        if self.order_ref != other.order_ref {
+            return Some("order_ref");
         }
         if self.forward_outcome != other.forward_outcome {
             return Some("forward_outcome");
@@ -652,10 +1137,10 @@ impl TryFrom<NoTradeMemoryWire> for NoTradeMemory {
 /// Keyed by [`NoTradeKey`], iterated in key order, and offering no way to
 /// remove or rewrite a row. The two reads it exists for are
 /// [`NoTradeMemory::unresolved`] — which refusals still have no forward
-/// outcome, i.e. what research still owes an answer — and
-/// [`NoTradeMemory::by_reason`], which splits the refusals by cause so that
-/// discovery, strategy, capital and execution quality can be measured apart
-/// (`STRATEGY.md` §11).
+/// outcome, i.e. what research still owes an answer — and the two aggregates
+/// `STRATEGY.md` §11 measures with: [`NoTradeMemory::by_reason`], which groups
+/// refusals by cause, and [`NoTradeMemory::by_counterfactual`], which
+/// partitions them by whose quality they measure.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(try_from = "NoTradeMemoryWire")]
 pub struct NoTradeMemory {
@@ -776,6 +1261,22 @@ impl NoTradeMemory {
         self.rows
             .values()
             .filter(|record| record.has_reason(reason))
+            .collect()
+    }
+
+    /// Every refusal of one [`Counterfactual`] class, in key order.
+    ///
+    /// This is the read `STRATEGY.md` §11 asks for — *Discovery / Strategy /
+    /// Capital / Execution 품질을 따로 측정* — and unlike
+    /// [`NoTradeMemory::by_reason`] it is a genuine partition: each row has
+    /// exactly one class, so the three results are disjoint and their lengths
+    /// sum to [`NoTradeMemory::len`]. That is what makes "how much of our
+    /// non-participation was the strategy, and how much was the account?" a
+    /// question with one answer.
+    pub fn by_counterfactual(&self, counterfactual: Counterfactual) -> Vec<&NoTradeRecord> {
+        self.rows
+            .values()
+            .filter(|record| record.counterfactual() == counterfactual)
             .collect()
     }
 }

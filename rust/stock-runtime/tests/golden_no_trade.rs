@@ -11,16 +11,25 @@
 //! only after the decision it follows, that a replayed run rebuilds the same
 //! memory while a contradicting one is refused by name, and that every refusal
 //! leaves the memory exactly as it was.
+//!
+//! The second half pins `STRATEGY.md` §11's counterfactual classification: the
+//! three class codes, the one evidence axis each class owes and the two it may
+//! not carry (`missing_condition` / `capital_denial` / `order_ref`), the
+//! candidate a `COMPETING_OPPORTUNITY` must name and may not be, and the
+//! partition `by_counterfactual` reports Discovery / Strategy / Capital /
+//! Execution quality from.
 
 use stock_domain::candidate::CandidateId;
 use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::Money;
 use stock_domain::quality::Quality;
 use stock_domain::scenario::Horizon;
 use stock_domain::time::Pit4;
 
 use stock_runtime::error::TrialError;
 use stock_runtime::no_trade::{
-    ForwardOutcome, NoTradeKey, NoTradeMemory, NoTradeReason, NoTradeRecord, R_MULTIPLE_BP_PER_R,
+    CapitalDenial, Counterfactual, ForwardOutcome, NoTradeKey, NoTradeMemory, NoTradeReason,
+    NoTradeRecord, NoTradeRecordDraft, R_MULTIPLE_BP_PER_R,
 };
 use stock_runtime::trial::PackagePin;
 
@@ -74,8 +83,47 @@ fn package() -> PackagePin {
     PackagePin::new(STRATEGY_ID, PACKAGE_HASH, STRATEGY_VERSION).expect("package pin")
 }
 
-/// A refusal of `instrument`'s candidate at `decision_ns`, with the given
-/// reasons and quality axis.
+/// The strategy condition a `POLICY_COUNTERFACTUAL` names.
+const MISSING_CONDITION: &str = "orb.range_break_confirmed";
+
+/// The order an `EXECUTION_COUNTERFACTUAL` names.
+const ORDER_REF: &str = "order://run-1/ord-7";
+
+/// Money at the fixture's one scale: two decimals, integer minor units.
+fn money(raw: i64) -> Money {
+    Money::new(raw, 2).expect("money")
+}
+
+/// The capital refusal a `CAPITAL_COUNTERFACTUAL` records: the precise code is
+/// `stock-position`'s, carried here as text (module `SPEC_CONFLICT`).
+fn denial() -> CapitalDenial {
+    CapitalDenial::new("INSUFFICIENT_CASH", money(1_000_000), money(0)).expect("capital denial")
+}
+
+/// The baseline draft: a policy counterfactual of `instrument_code`'s
+/// candidate, refused at `decision_ns` because entry never triggered.
+///
+/// Every other fixture in this file is this draft with the axes under test
+/// replaced, so a test reads as exactly the difference it is about.
+fn draft(instrument_code: &str, epoch: u32, decision_ns: i64) -> NoTradeRecordDraft {
+    NoTradeRecordDraft {
+        candidate_id: candidate(instrument_code, epoch),
+        instrument_id: instrument(instrument_code),
+        decided_at: pit(decision_ns),
+        counterfactual: Counterfactual::Policy,
+        reasons: vec![NoTradeReason::EntryNotTriggered],
+        evidence_refs: vec!["tape://run-1/step-42".to_string()],
+        data_quality: Quality::Healthy,
+        strategy_package: package(),
+        missing_condition: Some(MISSING_CONDITION.to_string()),
+        capital_denial: None,
+        competing_opportunity: None,
+        order_ref: None,
+    }
+}
+
+/// A policy refusal of `instrument`'s candidate at `decision_ns`, with the
+/// given reasons and quality axis.
 fn record_with(
     instrument_code: &str,
     epoch: u32,
@@ -83,16 +131,45 @@ fn record_with(
     reasons: Vec<NoTradeReason>,
     data_quality: Quality,
 ) -> NoTradeRecord {
-    NoTradeRecord::new(
-        candidate(instrument_code, epoch),
-        instrument(instrument_code),
-        pit(decision_ns),
+    NoTradeRecord::new(NoTradeRecordDraft {
         reasons,
-        vec!["tape://run-1/step-42".to_string()],
         data_quality,
-        package(),
-    )
+        ..draft(instrument_code, epoch, decision_ns)
+    })
     .expect("record")
+}
+
+/// A capital counterfactual: the strategy wanted the trade, the account did
+/// not fund it.
+fn capital_draft(instrument_code: &str, epoch: u32, decision_ns: i64) -> NoTradeRecordDraft {
+    NoTradeRecordDraft {
+        counterfactual: Counterfactual::Capital,
+        reasons: vec![NoTradeReason::CapitalDeny],
+        missing_condition: None,
+        capital_denial: Some(denial()),
+        ..draft(instrument_code, epoch, decision_ns)
+    }
+}
+
+fn capital_record(instrument_code: &str, epoch: u32, decision_ns: i64) -> NoTradeRecord {
+    NoTradeRecord::new(capital_draft(instrument_code, epoch, decision_ns)).expect("capital record")
+}
+
+/// An execution counterfactual: an order existed and the market did not fill
+/// it before the candidate's window closed.
+fn execution_draft(instrument_code: &str, epoch: u32, decision_ns: i64) -> NoTradeRecordDraft {
+    NoTradeRecordDraft {
+        counterfactual: Counterfactual::Execution,
+        reasons: vec![NoTradeReason::Expired],
+        missing_condition: None,
+        order_ref: Some(ORDER_REF.to_string()),
+        ..draft(instrument_code, epoch, decision_ns)
+    }
+}
+
+fn execution_record(instrument_code: &str, epoch: u32, decision_ns: i64) -> NoTradeRecord {
+    NoTradeRecord::new(execution_draft(instrument_code, epoch, decision_ns))
+        .expect("execution record")
 }
 
 /// The baseline refusal: entry never triggered, data healthy.
@@ -121,6 +198,7 @@ const RECORD_JSON: &str = r#"{
     "ingested_at_ns": 99000,
     "decision_at_ns": 100000
   },
+  "counterfactual": "POLICY_COUNTERFACTUAL",
   "reasons": ["ENTRY_NOT_TRIGGERED"],
   "evidence_refs": ["tape://run-1/step-42"],
   "data_quality": "HEALTHY",
@@ -129,6 +207,41 @@ const RECORD_JSON: &str = r#"{
     "package_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "package_version": "v1.2.0"
   },
+  "missing_condition": "orb.range_break_confirmed",
+  "capital_denial": null,
+  "competing_opportunity": null,
+  "order_ref": null,
+  "forward_outcome": null
+}"#;
+
+/// The wire shape of a capital counterfactual, written out by hand for the
+/// same reason: the three §11 axes and the money shape are the contract.
+const CAPITAL_RECORD_JSON: &str = r#"{
+  "candidate_id": "KRX:005930:orb@v1.2.0:range-a:DAYS:7",
+  "instrument_id": "KRX:005930",
+  "decided_at": {
+    "occurred_at_ns": 97000,
+    "available_at_ns": 98000,
+    "ingested_at_ns": 99000,
+    "decision_at_ns": 100000
+  },
+  "counterfactual": "CAPITAL_COUNTERFACTUAL",
+  "reasons": ["CAPITAL_DENY", "COMPETING_OPPORTUNITY"],
+  "evidence_refs": ["tape://run-1/step-42"],
+  "data_quality": "HEALTHY",
+  "strategy_package": {
+    "strategy_package_id": "orb",
+    "package_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "package_version": "v1.2.0"
+  },
+  "missing_condition": null,
+  "capital_denial": {
+    "reason_code": "INSUFFICIENT_CASH",
+    "requested": {"raw": 1000000, "scale": 2},
+    "granted": {"raw": 0, "scale": 2}
+  },
+  "competing_opportunity": "KRX:000660:orb@v1.2.0:range-a:DAYS:7",
+  "order_ref": null,
   "forward_outcome": null
 }"#;
 
@@ -196,7 +309,12 @@ fn why_not_codes_are_the_strings_the_shadow_comparison_carries() {
         NoTradeReason::CapitalDeny,
         NoTradeReason::CompetingOpportunity,
     ];
-    let row = record_with(SAMSUNG, 7, 100_000, reasons.clone(), Quality::Healthy);
+    let row = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: reasons.clone(),
+        competing_opportunity: Some(candidate(HYNIX, 7)),
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    })
+    .expect("record");
 
     assert_eq!(row.why_not(), vec!["CAPITAL_DENY", "COMPETING_OPPORTUNITY"]);
 
@@ -236,15 +354,10 @@ fn the_reason_order_is_preserved_as_emitted() {
 /// A refusal with no named reason is the free text §11 bans from this record.
 #[test]
 fn a_record_needs_at_least_one_reason() {
-    let refused = NoTradeRecord::new(
-        candidate(SAMSUNG, 7),
-        instrument(SAMSUNG),
-        pit(100_000),
-        Vec::new(),
-        vec!["tape://run-1/step-42".to_string()],
-        Quality::Healthy,
-        package(),
-    );
+    let refused = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: Vec::new(),
+        ..draft(SAMSUNG, 7, 100_000)
+    });
     assert!(matches!(
         refused,
         Err(TrialError::InvalidField { ref field, .. }) if field == "no_trade_record.reasons"
@@ -255,19 +368,14 @@ fn a_record_needs_at_least_one_reason() {
 /// disagree about how many causes there were.
 #[test]
 fn a_repeated_reason_is_refused_by_name() {
-    let refused = NoTradeRecord::new(
-        candidate(SAMSUNG, 7),
-        instrument(SAMSUNG),
-        pit(100_000),
-        vec![
+    let refused = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![
             NoTradeReason::CapitalDeny,
             NoTradeReason::SafetyDeny,
             NoTradeReason::CapitalDeny,
         ],
-        vec!["tape://run-1/step-42".to_string()],
-        Quality::Healthy,
-        package(),
-    );
+        ..draft(SAMSUNG, 7, 100_000)
+    });
     assert!(matches!(
         refused,
         Err(TrialError::DuplicateNoTradeReason { code }) if code == "CAPITAL_DENY"
@@ -277,15 +385,10 @@ fn a_repeated_reason_is_refused_by_name() {
 /// §15 preserves *evidence*; a refusal citing none answers no later question.
 #[test]
 fn a_record_needs_evidence() {
-    let refused = NoTradeRecord::new(
-        candidate(SAMSUNG, 7),
-        instrument(SAMSUNG),
-        pit(100_000),
-        vec![NoTradeReason::EntryNotTriggered],
-        Vec::new(),
-        Quality::Healthy,
-        package(),
-    );
+    let refused = NoTradeRecord::new(NoTradeRecordDraft {
+        evidence_refs: Vec::new(),
+        ..draft(SAMSUNG, 7, 100_000)
+    });
     assert!(matches!(
         refused,
         Err(TrialError::InvalidField { ref field, .. }) if field == "no_trade_record.evidence_refs"
@@ -295,15 +398,10 @@ fn a_record_needs_evidence() {
 /// A blank reference is a missing reference wearing a string.
 #[test]
 fn a_blank_evidence_reference_is_refused() {
-    let refused = NoTradeRecord::new(
-        candidate(SAMSUNG, 7),
-        instrument(SAMSUNG),
-        pit(100_000),
-        vec![NoTradeReason::EntryNotTriggered],
-        vec!["tape://run-1/step-42".to_string(), "   ".to_string()],
-        Quality::Healthy,
-        package(),
-    );
+    let refused = NoTradeRecord::new(NoTradeRecordDraft {
+        evidence_refs: vec!["tape://run-1/step-42".to_string(), "   ".to_string()],
+        ..draft(SAMSUNG, 7, 100_000)
+    });
     assert!(matches!(
         refused,
         Err(TrialError::InvalidField { ref field, .. })
@@ -315,15 +413,10 @@ fn a_blank_evidence_reference_is_refused() {
 /// constructor refuses instead of trusting one of them.
 #[test]
 fn the_instrument_must_be_the_one_the_candidate_names() {
-    let refused = NoTradeRecord::new(
-        candidate(SAMSUNG, 7),
-        instrument(HYNIX),
-        pit(100_000),
-        vec![NoTradeReason::EntryNotTriggered],
-        vec!["tape://run-1/step-42".to_string()],
-        Quality::Healthy,
-        package(),
-    );
+    let refused = NoTradeRecord::new(NoTradeRecordDraft {
+        instrument_id: instrument(HYNIX),
+        ..draft(SAMSUNG, 7, 100_000)
+    });
     assert!(matches!(
         refused,
         Err(TrialError::InvalidField { ref field, .. }) if field == "no_trade_record.instrument_id"
@@ -336,15 +429,11 @@ fn the_instrument_must_be_the_one_the_candidate_names() {
 /// checked and a match is what a record needs to exist at all.
 #[test]
 fn the_package_must_be_the_strategy_the_candidate_names() {
-    let refused_id = NoTradeRecord::new(
-        candidate(SAMSUNG, 7),
-        instrument(SAMSUNG),
-        pit(100_000),
-        vec![NoTradeReason::EntryNotTriggered],
-        vec!["tape://run-1/step-42".to_string()],
-        Quality::Healthy,
-        PackagePin::new("pkg-W27", PACKAGE_HASH, STRATEGY_VERSION).expect("package pin"),
-    );
+    let refused_id = NoTradeRecord::new(NoTradeRecordDraft {
+        strategy_package: PackagePin::new("pkg-W27", PACKAGE_HASH, STRATEGY_VERSION)
+            .expect("package pin"),
+        ..draft(SAMSUNG, 7, 100_000)
+    });
     match refused_id {
         Err(TrialError::InvalidField {
             ref field,
@@ -362,15 +451,10 @@ fn the_package_must_be_the_strategy_the_candidate_names() {
         other => panic!("unexpected result: {other:?}"),
     }
 
-    let refused_version = NoTradeRecord::new(
-        candidate(SAMSUNG, 7),
-        instrument(SAMSUNG),
-        pit(100_000),
-        vec![NoTradeReason::EntryNotTriggered],
-        vec!["tape://run-1/step-42".to_string()],
-        Quality::Healthy,
-        PackagePin::new(STRATEGY_ID, PACKAGE_HASH, "1.0.0").expect("package pin"),
-    );
+    let refused_version = NoTradeRecord::new(NoTradeRecordDraft {
+        strategy_package: PackagePin::new(STRATEGY_ID, PACKAGE_HASH, "1.0.0").expect("package pin"),
+        ..draft(SAMSUNG, 7, 100_000)
+    });
     match refused_version {
         Err(TrialError::InvalidField {
             ref field,
@@ -403,15 +487,10 @@ fn the_package_must_be_the_strategy_the_candidate_names() {
 /// data it is unfalsifiable, which is the inverse of what §15 stores.
 #[test]
 fn data_not_ready_cannot_be_claimed_against_healthy_data() {
-    let refused = NoTradeRecord::new(
-        candidate(SAMSUNG, 7),
-        instrument(SAMSUNG),
-        pit(100_000),
-        vec![NoTradeReason::DataNotReady],
-        vec!["tape://run-1/step-42".to_string()],
-        Quality::Healthy,
-        package(),
-    );
+    let refused = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::DataNotReady],
+        ..draft(SAMSUNG, 7, 100_000)
+    });
     assert!(matches!(
         refused,
         Err(TrialError::InvalidField { ref field, .. }) if field == "no_trade_record.data_quality"
@@ -870,4 +949,576 @@ fn a_wire_memory_with_two_contradictory_rows_is_refused() {
     let duplicated = format!("{{\"records\": [{RECORD_JSON}, {RECORD_JSON}]}}");
     let parsed: NoTradeMemory = serde_json::from_str(&duplicated).expect("idempotent");
     assert_eq!(parsed.len(), 1);
+}
+
+// ── §11 counterfactual classification ────────────────────────────────────────
+
+/// The three class codes are the record's identity on the wire and in every
+/// §11 report; each must survive `code -> enum -> code` unchanged.
+#[test]
+fn the_three_counterfactual_codes_round_trip() {
+    for class in Counterfactual::ALL {
+        assert_eq!(
+            Counterfactual::from_code(class.code()).expect("known code"),
+            class
+        );
+        assert_eq!(class.to_string(), class.code());
+        let json = serde_json::to_string(&class).expect("serialize");
+        assert_eq!(json, format!("\"{}\"", class.code()));
+        assert_eq!(
+            serde_json::from_str::<Counterfactual>(&json).expect("deserialize"),
+            class
+        );
+    }
+}
+
+/// §11 lists the three in one order and the quality report is read in it.
+#[test]
+fn counterfactual_all_pins_the_section_11_order() {
+    let codes: Vec<&str> = Counterfactual::ALL
+        .into_iter()
+        .map(Counterfactual::code)
+        .collect();
+    assert_eq!(
+        codes,
+        vec![
+            "POLICY_COUNTERFACTUAL",
+            "CAPITAL_COUNTERFACTUAL",
+            "EXECUTION_COUNTERFACTUAL",
+        ]
+    );
+    assert_eq!(Counterfactual::ALL.len(), 3);
+}
+
+/// A fourth class is not absorbed; §11's list is closed.
+#[test]
+fn an_unknown_counterfactual_code_is_refused() {
+    assert!(matches!(
+        Counterfactual::from_code("DISCOVERY_COUNTERFACTUAL"),
+        Err(TrialError::UnknownCode(code)) if code == "DISCOVERY_COUNTERFACTUAL"
+    ));
+    assert!(serde_json::from_str::<Counterfactual>("\"POLICY\"").is_err());
+}
+
+/// *전략 조건 때문에 안 삼* with no condition named is the claim without the
+/// evidence, which is what §11 stores the record to prevent.
+#[test]
+fn a_policy_counterfactual_must_name_the_missing_condition() {
+    let absent = NoTradeRecord::new(NoTradeRecordDraft {
+        missing_condition: None,
+        ..draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        absent,
+        Err(TrialError::InvalidField { ref field, .. })
+            if field == "no_trade_record.missing_condition"
+    ));
+
+    let blank = NoTradeRecord::new(NoTradeRecordDraft {
+        missing_condition: Some("   ".to_string()),
+        ..draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        blank,
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "no_trade_record.missing_condition" && reason == "must not be blank"
+    ));
+
+    let accepted = record(SAMSUNG, 100_000);
+    assert_eq!(accepted.counterfactual(), Counterfactual::Policy);
+    assert_eq!(accepted.missing_condition(), Some(MISSING_CONDITION));
+    assert_eq!(accepted.capital_denial(), None);
+    assert_eq!(accepted.order_ref(), None);
+}
+
+/// A class that carries another class's evidence would report its cause under
+/// the wrong quality, so each foreign axis is refused by name.
+#[test]
+fn a_class_may_not_carry_another_classs_evidence() {
+    let capital_with_condition = NoTradeRecord::new(NoTradeRecordDraft {
+        missing_condition: Some(MISSING_CONDITION.to_string()),
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    });
+    match capital_with_condition {
+        Err(TrialError::InvalidField {
+            ref field,
+            ref reason,
+        }) => {
+            assert_eq!(field, "no_trade_record.missing_condition");
+            assert!(
+                reason.contains("CAPITAL_COUNTERFACTUAL"),
+                "unexpected reason: {reason}"
+            );
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+
+    let execution_with_condition = NoTradeRecord::new(NoTradeRecordDraft {
+        missing_condition: Some(MISSING_CONDITION.to_string()),
+        ..execution_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        execution_with_condition,
+        Err(TrialError::InvalidField { ref field, .. })
+            if field == "no_trade_record.missing_condition"
+    ));
+
+    let policy_with_denial = NoTradeRecord::new(NoTradeRecordDraft {
+        capital_denial: Some(denial()),
+        ..draft(SAMSUNG, 7, 100_000)
+    });
+    match policy_with_denial {
+        Err(TrialError::InvalidField {
+            ref field,
+            ref reason,
+        }) => {
+            assert_eq!(field, "no_trade_record.capital_denial");
+            assert!(
+                reason.contains("POLICY_COUNTERFACTUAL"),
+                "unexpected reason: {reason}"
+            );
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+
+    let execution_with_denial = NoTradeRecord::new(NoTradeRecordDraft {
+        capital_denial: Some(denial()),
+        ..execution_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        execution_with_denial,
+        Err(TrialError::InvalidField { ref field, .. })
+            if field == "no_trade_record.capital_denial"
+    ));
+
+    let policy_with_order = NoTradeRecord::new(NoTradeRecordDraft {
+        order_ref: Some(ORDER_REF.to_string()),
+        ..draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        policy_with_order,
+        Err(TrialError::InvalidField { ref field, .. }) if field == "no_trade_record.order_ref"
+    ));
+
+    let capital_with_order = NoTradeRecord::new(NoTradeRecordDraft {
+        order_ref: Some(ORDER_REF.to_string()),
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        capital_with_order,
+        Err(TrialError::InvalidField { ref field, .. }) if field == "no_trade_record.order_ref"
+    ));
+}
+
+/// *자본 경쟁 탈락* with no record of what was asked and what was given cannot
+/// answer the Capital-quality question §11 asks it.
+#[test]
+fn a_capital_counterfactual_must_record_the_denial() {
+    let refused = NoTradeRecord::new(NoTradeRecordDraft {
+        capital_denial: None,
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        refused,
+        Err(TrialError::InvalidField { ref field, .. })
+            if field == "no_trade_record.capital_denial"
+    ));
+
+    let accepted = capital_record(SAMSUNG, 7, 100_000);
+    assert_eq!(accepted.counterfactual(), Counterfactual::Capital);
+    assert_eq!(accepted.missing_condition(), None);
+    let recorded = accepted.capital_denial().expect("denial");
+    assert_eq!(recorded.reason_code(), "INSUFFICIENT_CASH");
+    assert_eq!(recorded.requested(), money(1_000_000));
+    assert_eq!(recorded.granted(), money(0));
+}
+
+/// §11's own wording binds the class to the reason: a capital counterfactual
+/// that names neither capital cause is a class nobody can trace to a refusal.
+#[test]
+fn a_capital_counterfactual_must_carry_a_capital_reason() {
+    let refused = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::EntryNotTriggered],
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        refused,
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "no_trade_record.reasons"
+                && reason.contains("CAPITAL_DENY or COMPETING_OPPORTUNITY")
+    ));
+
+    // Either of the two is enough.
+    let competing = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::CompetingOpportunity],
+        competing_opportunity: Some(candidate(HYNIX, 7)),
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    })
+    .expect("competing-opportunity capital record");
+    assert_eq!(competing.counterfactual(), Counterfactual::Capital);
+}
+
+/// The other two classes stay unconstrained on the reason axis: §11 and §15
+/// publish no table, and refusing a combination neither document forbids would
+/// drop refusals that really happened (module `SPEC_CONFLICT`).
+#[test]
+fn an_uncontracted_class_reason_pair_is_accepted() {
+    let safety_policy = record_with(
+        SAMSUNG,
+        7,
+        100_000,
+        vec![NoTradeReason::SafetyDeny, NoTradeReason::CapitalDeny],
+        Quality::Healthy,
+    );
+    assert_eq!(safety_policy.counterfactual(), Counterfactual::Policy);
+    assert!(safety_policy.has_reason(NoTradeReason::CapitalDeny));
+
+    let liquidity_execution = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::LiquidityDeny],
+        ..execution_draft(SAMSUNG, 7, 100_000)
+    })
+    .expect("liquidity execution record");
+    assert_eq!(
+        liquidity_execution.counterfactual(),
+        Counterfactual::Execution
+    );
+}
+
+/// *주문했으나 미체결·부분 체결* is a statement about an order, so the order is
+/// what makes it checkable.
+#[test]
+fn an_execution_counterfactual_must_name_the_order() {
+    let absent = NoTradeRecord::new(NoTradeRecordDraft {
+        order_ref: None,
+        ..execution_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        absent,
+        Err(TrialError::InvalidField { ref field, .. }) if field == "no_trade_record.order_ref"
+    ));
+
+    let blank = NoTradeRecord::new(NoTradeRecordDraft {
+        order_ref: Some("  ".to_string()),
+        ..execution_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        blank,
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "no_trade_record.order_ref" && reason == "must not be blank"
+    ));
+
+    let accepted = execution_record(SAMSUNG, 7, 100_000);
+    assert_eq!(accepted.counterfactual(), Counterfactual::Execution);
+    assert_eq!(accepted.order_ref(), Some(ORDER_REF));
+    assert_eq!(accepted.missing_condition(), None);
+    assert_eq!(accepted.capital_denial(), None);
+}
+
+/// The competing candidate is bound to the reason, not to the class: claiming
+/// `COMPETING_OPPORTUNITY` without naming the winner, or naming one without
+/// claiming it, are both refused.
+#[test]
+fn a_competing_opportunity_is_required_exactly_when_it_is_claimed() {
+    let unnamed = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::CompetingOpportunity],
+        competing_opportunity: None,
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        unnamed,
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "no_trade_record.competing_opportunity"
+                && reason.contains("took the capital")
+    ));
+
+    let unexpected = NoTradeRecord::new(NoTradeRecordDraft {
+        competing_opportunity: Some(candidate(HYNIX, 7)),
+        ..draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        unexpected,
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "no_trade_record.competing_opportunity"
+                && reason.contains("only a COMPETING_OPPORTUNITY")
+    ));
+
+    let accepted = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![
+            NoTradeReason::CapitalDeny,
+            NoTradeReason::CompetingOpportunity,
+        ],
+        competing_opportunity: Some(candidate(HYNIX, 7)),
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    })
+    .expect("record");
+    assert_eq!(
+        accepted.competing_opportunity().map(CandidateId::as_str),
+        Some(candidate(HYNIX, 7).as_str())
+    );
+}
+
+/// A candidate cannot outrank itself; a record that said so would report a
+/// competition that never took place.
+#[test]
+fn a_competing_opportunity_may_not_be_the_record_itself() {
+    let refused = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::CompetingOpportunity],
+        competing_opportunity: Some(candidate(SAMSUNG, 7)),
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    });
+    assert!(matches!(
+        refused,
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "no_trade_record.competing_opportunity"
+                && reason.contains("cannot outrank itself")
+    ));
+
+    // The same instrument at a different epoch is a different candidate, so it
+    // is a legal competitor.
+    let other_epoch = NoTradeRecord::new(NoTradeRecordDraft {
+        reasons: vec![NoTradeReason::CompetingOpportunity],
+        competing_opportunity: Some(candidate(SAMSUNG, 8)),
+        ..capital_draft(SAMSUNG, 7, 100_000)
+    })
+    .expect("record");
+    assert_eq!(
+        other_epoch.competing_opportunity().map(CandidateId::as_str),
+        Some(candidate(SAMSUNG, 8).as_str())
+    );
+}
+
+/// The denial must be a code and two comparable amounts, or the Capital
+/// measurement is a number nobody can read back.
+#[test]
+fn a_capital_denial_needs_a_code_and_two_comparable_amounts() {
+    assert!(matches!(
+        CapitalDenial::new("   ", money(100), money(0)),
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "capital_denial.reason_code" && reason == "must not be blank"
+    ));
+    assert!(matches!(
+        CapitalDenial::new("insufficient cash", money(100), money(0)),
+        Err(TrialError::InvalidField { ref field, .. }) if field == "capital_denial.reason_code"
+    ));
+    assert!(matches!(
+        CapitalDenial::new("1ST_LIMIT", money(100), money(0)),
+        Err(TrialError::InvalidField { ref field, .. }) if field == "capital_denial.reason_code"
+    ));
+
+    assert!(matches!(
+        CapitalDenial::new(
+            "INSUFFICIENT_CASH",
+            money(100),
+            Money::new(0, 4).expect("money")
+        ),
+        Err(TrialError::ScaleMismatch { ref field, expected: 2, found: 4 })
+            if field == "capital_denial.granted"
+    ));
+
+    assert!(matches!(
+        CapitalDenial::new("INSUFFICIENT_CASH", money(0), money(0)),
+        Err(TrialError::InvalidField { ref field, .. }) if field == "capital_denial.requested"
+    ));
+    assert!(matches!(
+        CapitalDenial::new("INSUFFICIENT_CASH", money(100), money(-1)),
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "capital_denial.granted" && reason == "must not be negative"
+    ));
+    assert!(matches!(
+        CapitalDenial::new("INSUFFICIENT_CASH", money(100), money(100)),
+        Err(TrialError::InvalidField { ref field, ref reason })
+            if field == "capital_denial.granted" && reason.contains("full grant is not a denial")
+    ));
+
+    // A partial grant is a denial of the rest, and the two amounts say how much.
+    let partial =
+        CapitalDenial::new("PENDING_EXPOSURE_LIMIT", money(100), money(40)).expect("partial");
+    assert_eq!(partial.reason_code(), "PENDING_EXPOSURE_LIMIT");
+    assert_eq!(partial.requested().raw(), 100);
+    assert_eq!(partial.granted().raw(), 40);
+    assert_eq!(partial.requested().scale(), partial.granted().scale());
+}
+
+/// The §11 read: each row has exactly one class, so the three results are
+/// disjoint and together they are the whole memory.
+#[test]
+fn by_counterfactual_partitions_the_memory() {
+    let mut memory = NoTradeMemory::new();
+    memory.record(record(SAMSUNG, 100_000)).expect("policy 1");
+    memory.record(record(SAMSUNG, 200_000)).expect("policy 2");
+    memory
+        .record(capital_record(HYNIX, 7, 150_000))
+        .expect("capital");
+    memory
+        .record(execution_record(HYNIX, 8, 150_000))
+        .expect("execution");
+
+    let policy = memory.by_counterfactual(Counterfactual::Policy);
+    let capital = memory.by_counterfactual(Counterfactual::Capital);
+    let execution = memory.by_counterfactual(Counterfactual::Execution);
+
+    assert_eq!(policy.len(), 2);
+    assert_eq!(capital.len(), 1);
+    assert_eq!(execution.len(), 1);
+    assert_eq!(policy.len() + capital.len() + execution.len(), memory.len());
+
+    // In key order, like every other read.
+    let policy_instants: Vec<i64> = policy.iter().map(|row| row.decided_at_ns()).collect();
+    assert_eq!(policy_instants, vec![100_000, 200_000]);
+
+    assert_eq!(
+        capital[0].candidate_id().as_str(),
+        candidate(HYNIX, 7).as_str()
+    );
+    assert_eq!(
+        execution[0].candidate_id().as_str(),
+        candidate(HYNIX, 8).as_str()
+    );
+
+    // The class partition and the reason grouping answer different questions:
+    // a capital reason can sit on a policy row, so the two are not the same cut.
+    let capital_reason = memory.by_reason(NoTradeReason::CapitalDeny);
+    assert_eq!(capital_reason.len(), 1);
+    assert_eq!(capital_reason, capital);
+}
+
+/// Two rows of one key that disagree about the class or about a class axis are
+/// a contradiction like any other: the axis is named and the stored row stays.
+#[test]
+fn a_contradicting_class_axis_names_itself_and_keeps_the_stored_row() {
+    let mut memory = NoTradeMemory::new();
+    memory.record(record(SAMSUNG, 100_000)).expect("stored");
+    let before = serde_json::to_string(&memory).expect("serialize");
+
+    assert!(matches!(
+        memory.record(capital_record(SAMSUNG, 7, 100_000)),
+        Err(TrialError::NoTradeContradiction { field, .. }) if field == "counterfactual"
+    ));
+
+    let other_condition = NoTradeRecord::new(NoTradeRecordDraft {
+        missing_condition: Some("orb.volume_confirmed".to_string()),
+        ..draft(SAMSUNG, 7, 100_000)
+    })
+    .expect("record");
+    assert!(matches!(
+        memory.record(other_condition),
+        Err(TrialError::NoTradeContradiction { field, .. }) if field == "missing_condition"
+    ));
+
+    assert_eq!(memory.len(), 1);
+    assert_eq!(serde_json::to_string(&memory).expect("serialize"), before);
+    assert_eq!(
+        memory
+            .get(&NoTradeKey::new(candidate(SAMSUNG, 7), 100_000))
+            .expect("row")
+            .missing_condition(),
+        Some(MISSING_CONDITION)
+    );
+}
+
+/// The hand-written capital wire shape is the contract — the class, the three
+/// §11 axes and the money shape — and it must round-trip unchanged.
+#[test]
+fn a_capital_record_round_trips_through_the_hand_written_wire() {
+    let parsed: NoTradeRecord = serde_json::from_str(CAPITAL_RECORD_JSON).expect("deserialize");
+
+    assert_eq!(parsed.counterfactual(), Counterfactual::Capital);
+    assert_eq!(
+        parsed.why_not(),
+        vec!["CAPITAL_DENY", "COMPETING_OPPORTUNITY"]
+    );
+    assert_eq!(
+        parsed.capital_denial().map(CapitalDenial::reason_code),
+        Some("INSUFFICIENT_CASH")
+    );
+    assert_eq!(
+        parsed.capital_denial().map(CapitalDenial::requested),
+        Some(money(1_000_000))
+    );
+    assert_eq!(
+        parsed.competing_opportunity().map(CandidateId::as_str),
+        Some(candidate(HYNIX, 7).as_str())
+    );
+    assert_eq!(parsed.missing_condition(), None);
+    assert_eq!(parsed.order_ref(), None);
+
+    let json = serde_json::to_string(&parsed).expect("serialize");
+    let again: NoTradeRecord = serde_json::from_str(&json).expect("re-deserialize");
+    assert_eq!(again, parsed);
+
+    // The execution class round-trips through the serializer's own output too.
+    let execution = execution_record(SAMSUNG, 7, 100_000);
+    let json = serde_json::to_string(&execution).expect("serialize");
+    let back: NoTradeRecord = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, execution);
+    assert_eq!(back.order_ref(), Some(ORDER_REF));
+}
+
+/// Deserialization goes through the constructor, so the class rules hold on
+/// the way in — which is where a hand-edited or migrated row actually arrives.
+#[test]
+fn a_stored_row_cannot_smuggle_a_class_rule_past_the_constructor() {
+    // A class is required: there is no default counterfactual.
+    let classless = RECORD_JSON.replace("\"counterfactual\": \"POLICY_COUNTERFACTUAL\",", "");
+    assert!(serde_json::from_str::<NoTradeRecord>(&classless).is_err());
+
+    let unknown_class = RECORD_JSON.replace("POLICY_COUNTERFACTUAL", "DISCOVERY_COUNTERFACTUAL");
+    assert!(serde_json::from_str::<NoTradeRecord>(&unknown_class).is_err());
+
+    // A policy row that dropped its condition.
+    let conditionless = RECORD_JSON.replace(
+        "\"missing_condition\": \"orb.range_break_confirmed\"",
+        "\"missing_condition\": null",
+    );
+    let error =
+        serde_json::from_str::<NoTradeRecord>(&conditionless).expect_err("no missing_condition");
+    assert!(
+        error.to_string().contains("missing_condition"),
+        "unexpected error: {error}"
+    );
+
+    // A capital row whose denial granted everything it asked for.
+    let full_grant = CAPITAL_RECORD_JSON.replace(
+        "\"granted\": {\"raw\": 0, \"scale\": 2}",
+        "\"granted\": {\"raw\": 1000000, \"scale\": 2}",
+    );
+    let error = serde_json::from_str::<NoTradeRecord>(&full_grant).expect_err("full grant");
+    assert!(
+        error.to_string().contains("full grant is not a denial"),
+        "unexpected error: {error}"
+    );
+
+    // A capital row naming itself as its own competitor.
+    let self_competing = CAPITAL_RECORD_JSON.replace(
+        "\"competing_opportunity\": \"KRX:000660:orb@v1.2.0:range-a:DAYS:7\"",
+        "\"competing_opportunity\": \"KRX:005930:orb@v1.2.0:range-a:DAYS:7\"",
+    );
+    let error =
+        serde_json::from_str::<NoTradeRecord>(&self_competing).expect_err("self competition");
+    assert!(
+        error.to_string().contains("cannot outrank itself"),
+        "unexpected error: {error}"
+    );
+
+    // A policy row wearing an order reference.
+    let policy_order = RECORD_JSON.replace("\"order_ref\": null", "\"order_ref\": \"order://x\"");
+    let error = serde_json::from_str::<NoTradeRecord>(&policy_order).expect_err("policy order");
+    assert!(
+        error.to_string().contains("order_ref"),
+        "unexpected error: {error}"
+    );
+
+    // The nested denial validates its own fields, and takes no extra ones.
+    let nested_extra = CAPITAL_RECORD_JSON.replace(
+        "\"reason_code\": \"INSUFFICIENT_CASH\"",
+        "\"reason_code\": \"INSUFFICIENT_CASH\", \"note\": \"tight day\"",
+    );
+    assert!(serde_json::from_str::<NoTradeRecord>(&nested_extra).is_err());
+
+    let lower_case = CAPITAL_RECORD_JSON.replace("INSUFFICIENT_CASH", "insufficient_cash");
+    assert!(serde_json::from_str::<NoTradeRecord>(&lower_case).is_err());
+
+    // The agreeing payloads are the ones that parse.
+    assert!(serde_json::from_str::<NoTradeRecord>(RECORD_JSON).is_ok());
+    assert!(serde_json::from_str::<NoTradeRecord>(CAPITAL_RECORD_JSON).is_ok());
 }
