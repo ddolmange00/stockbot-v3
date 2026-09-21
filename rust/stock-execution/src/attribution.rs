@@ -30,14 +30,19 @@
 //! (`crate::netting::apportion`). No rounding residue is left behind and none
 //! is invented.
 //!
-//! # Partial fills and duplicates
+//! # Partial fills, duplicates and contradictions
 //!
 //! [`FillAllocator`] carries `remaining_by_intent` across fills, so a broker
 //! order that arrives as several fills is allocated in order without the caller
-//! tracking anything. A fill id that has already been applied returns its
-//! **stored** rows and changes no state (`IMP-CODE-RULES` §7: an already
-//! successful key returns the existing result). A fill beyond the outstanding
-//! allocation is [`AttributionError::OverFill`] — never a silent extra share.
+//! tracking anything. A fill id that has already been applied **and still says
+//! the same thing** returns its stored rows and changes no state
+//! (`IMP-CODE-RULES` §7: an already successful key returns the existing
+//! result). The same id saying something else is
+//! [`AttributionError::FillConflict`], not a success: this ledger and
+//! [`crate::order::OrderRecord`] share one definition of fill identity
+//! ([`crate::fill`], IN-0053), so neither can launder a contradiction the other
+//! would catch. A fill beyond the outstanding allocation is
+//! [`AttributionError::OverFill`] — never a silent extra share.
 //!
 //! # Slippage
 //!
@@ -55,11 +60,19 @@ use stock_domain::time::OrderingKey;
 use stock_position::{FillId, OrderId, Side};
 use thiserror::Error;
 
+use crate::fill::{FillFacts, FillFactsError, FillLedger, FillVerdict};
 use crate::lot::LotId;
 use crate::netting::{ExecutedAllocation, IntentId, StrategyId, apportion};
 
 /// The broker's own truth about one execution: account × instrument net, with
 /// no strategy in it.
+///
+/// [`BrokerFill::from_fill_event`](crate::attribution::BrokerFill::from_fill_event) is the one path from an
+/// [`crate::order::OrderEvent::Fill`] to this type: it copies `fill_id`, `qty`,
+/// `price` and `fee` unchanged and adds the order's side. That is what makes
+/// the [`FillFacts`] this ledger compares field-for-field the ones the order
+/// ledger compared, so the two cannot reach different verdicts on the same
+/// broker message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrokerFill {
     /// Broker fill id — the idempotency key for this ledger.
@@ -140,6 +153,10 @@ pub struct FillAllocator {
     side: Side,
     entries: Vec<AllocEntry>,
     applied: BTreeMap<FillId, Vec<VirtualFillAllocation>>,
+    /// The facts each applied fill stated, in the shape
+    /// [`crate::order::OrderRecord`] also keeps them. Written in the same step
+    /// as `applied`, and the only thing that decides duplicate vs conflict.
+    fills: FillLedger,
 }
 
 impl FillAllocator {
@@ -193,6 +210,7 @@ impl FillAllocator {
             side,
             entries,
             applied: BTreeMap::new(),
+            fills: FillLedger::new(),
         })
     }
 
@@ -231,46 +249,53 @@ impl FillAllocator {
 
     /// Attributes one broker fill.
     ///
-    /// A repeated `fill_id` returns the stored rows and changes nothing. A fill
-    /// larger than the outstanding allocation is refused and, like every other
-    /// refusal here, leaves the allocator untouched.
+    /// A repeated `fill_id` stating the same facts returns the stored rows and
+    /// changes nothing; stating different facts it is
+    /// [`AttributionError::FillConflict`] and, like every other refusal here,
+    /// leaves the allocator untouched. A fill larger than the outstanding
+    /// allocation is [`AttributionError::OverFill`].
+    ///
+    /// The body is validated **before** the duplicate check, because a
+    /// malformed or contradictory message is not an idempotent replay of a
+    /// successful one (`IMP-CODE-RULES` §7, IN-0053).
     pub fn allocate(
         &mut self,
         fill: &BrokerFill,
         reference_price: Option<Price>,
         rule: AllocationRule,
     ) -> Result<Vec<VirtualFillAllocation>, AttributionError> {
-        if let Some(existing) = self.applied.get(&fill.fill_id) {
-            return Ok(existing.clone());
+        if fill.fee.scale() != fill.price.scale() {
+            return Err(AttributionError::ScaleMismatch("fill.fee"));
         }
+        let incoming = FillFacts::new(fill.side, fill.qty, fill.price, fill.fee)?;
+
+        match self.fills.check(&fill.fill_id, incoming) {
+            FillVerdict::ExactDuplicate => {
+                return match self.applied.get(&fill.fill_id) {
+                    Some(rows) => Ok(rows.clone()),
+                    // `fills` and `applied` are written in one step and never
+                    // pruned, so this pair cannot come apart. Refused rather
+                    // than unwrapped: a ledger that lost its rows must not be
+                    // answered with an empty attribution.
+                    None => Err(AttributionError::InvalidField {
+                        field: "fill_allocator.applied",
+                        reason: "fill facts were recorded without their allocation rows",
+                    }),
+                };
+            }
+            FillVerdict::Conflict { differs, .. } => {
+                return Err(AttributionError::FillConflict {
+                    fill_id: fill.fill_id.clone(),
+                    differs,
+                });
+            }
+            FillVerdict::New => {}
+        }
+
         if fill.side != self.side {
             return Err(AttributionError::SideMismatch {
                 fill: fill.side,
                 allocation: self.side,
-            });
-        }
-        if fill.qty.scale() != 0 {
-            return Err(AttributionError::ScaleMismatch("fill.qty"));
-        }
-        if fill.qty.raw() <= 0 {
-            return Err(AttributionError::InvalidField {
-                field: "fill.qty",
-                reason: "must be strictly positive",
-            });
-        }
-        if fill.price.raw() <= 0 {
-            return Err(AttributionError::InvalidField {
-                field: "fill.price",
-                reason: "must be strictly positive",
-            });
-        }
-        if fill.fee.scale() != fill.price.scale() {
-            return Err(AttributionError::ScaleMismatch("fill.fee"));
-        }
-        if fill.fee.raw() < 0 {
-            return Err(AttributionError::InvalidField {
-                field: "fill.fee",
-                reason: "must not be negative",
             });
         }
         if let Some(reference) = reference_price
@@ -340,7 +365,15 @@ impl FillAllocator {
             });
         }
 
-        // Commit only after every row was built without error.
+        // Commit only after every row was built without error. The facts and
+        // the rows go in together, so the two never disagree about which fills
+        // were applied.
+        self.fills
+            .record(fill.fill_id.clone(), incoming)
+            .map_err(|_| AttributionError::InvalidField {
+                field: "fill_allocator.fills",
+                reason: "the fill ledger refused a fill it had just judged new",
+            })?;
         for (entry, qty_raw) in self.entries.iter_mut().zip(qty_shares.iter()) {
             entry.remaining_raw -= *qty_raw;
         }
@@ -396,6 +429,19 @@ pub enum AttributionError {
     #[error("two allocation rows share ordering key {0}; order would not be deterministic")]
     AmbiguousOrdering(String),
 
+    /// The same `fill_id` was attributed once and has now arrived stating
+    /// different facts ([`crate::fill`], IN-0053). The stored rows are not
+    /// returned and no allocation moves: the two statements cannot both be
+    /// true, and a contradiction is a reconciliation condition rather than an
+    /// idempotent success (`GPT-AUTO-CHECK-0005` P0).
+    #[error("conflicting fill {fill_id}: {} differ from the fill already attributed", .differs.join(", "))]
+    FillConflict {
+        /// Fill id both statements claim.
+        fill_id: FillId,
+        /// Fields that disagree, in [`crate::fill::FILL_FACT_FIELDS`] order.
+        differs: Vec<&'static str>,
+    },
+
     /// The fill is larger than everything still outstanding.
     #[error("fill {fill_id} of {fill_qty} exceeds the outstanding allocation of {outstanding}")]
     OverFill {
@@ -431,4 +477,27 @@ pub enum AttributionError {
     /// A `stock-domain` constructor refused a value.
     #[error("domain: {0}")]
     Domain(#[from] DomainError),
+}
+
+impl From<FillFactsError> for AttributionError {
+    /// Maps the shared fill-facts refusals onto this ledger's own vocabulary,
+    /// so [`crate::fill`] can be the single definition without either caller
+    /// inheriting the other's error type.
+    fn from(err: FillFactsError) -> AttributionError {
+        match err {
+            FillFactsError::QtyScale => AttributionError::ScaleMismatch("fill.qty"),
+            FillFactsError::QtyNotPositive => AttributionError::InvalidField {
+                field: "fill.qty",
+                reason: "must be strictly positive",
+            },
+            FillFactsError::PriceNotPositive => AttributionError::InvalidField {
+                field: "fill.price",
+                reason: "must be strictly positive",
+            },
+            FillFactsError::NegativeFee => AttributionError::InvalidField {
+                field: "fill.fee",
+                reason: "must not be negative",
+            },
+        }
+    }
 }

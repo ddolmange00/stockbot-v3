@@ -5,10 +5,13 @@
 //! replayed or out-of-order broker message safe: the reducer returns an error
 //! and the order ledger is untouched (`IMP-CODE-RULES` §10).
 //!
-//! The one deliberate exception is a replayed *fill*, which is not an error at
-//! all — it is a quiet transition with zero quantity movement
-//! ([`crate::order::reduce_order`]), because a restart that re-reads the same
-//! broker tape must land on the same numbers.
+//! The one deliberate exception is a replayed *fill* that says exactly what it
+//! said the first time, which is not an error at all — it is a quiet
+//! transition with zero quantity movement ([`crate::order::reduce_order`]),
+//! because a restart that re-reads the same broker tape must land on the same
+//! numbers. A replay of the same `fill_id` saying something *else* is
+//! [`ExecutionError::FillConflict`], never a quiet success
+//! ([`crate::fill`], IN-0053).
 
 use stock_domain::error::DomainError;
 use stock_domain::execution::OrderState;
@@ -45,12 +48,26 @@ pub enum ExecutionError {
     #[error("order conservation violated: {0}")]
     Conservation(&'static str),
 
-    /// This fill id was already applied to a *different* order, or to a ledger
-    /// that must not see it twice. The order reducer treats a replay of its own
-    /// fill id as a quiet no-op instead; this variant is for the layers that
-    /// cannot (attribution, lot ledger).
+    /// This fill id was already applied to a *different* order, or appears
+    /// twice in one persisted ledger. The order reducer treats a replay of its
+    /// own fill id **stating the same facts** as a quiet no-op instead; this
+    /// variant is for the layers that cannot (attribution, lot ledger) and for
+    /// a wire whose fill ledger repeats a key.
     #[error("duplicate fill id: {0}")]
     DuplicateFill(String),
+
+    /// The same `fill_id` arrived twice saying different things — a different
+    /// side, quantity, price or fee (`crate::fill`, IN-0053). Neither
+    /// statement is adopted: a contradictory broker message may not move
+    /// quantity, cost or a reservation before broker truth is re-established
+    /// (`GPT-AUTO-CHECK-0005` P0, `plan/LIVE.md` LIVE-5/LIVE-12).
+    #[error("conflicting fill {fill_id}: {} differ from the fill already applied", .differs.join(", "))]
+    FillConflict {
+        /// Fill id both statements claim.
+        fill_id: String,
+        /// Fields that disagree, in [`crate::fill::FILL_FACT_FIELDS`] order.
+        differs: Vec<&'static str>,
+    },
 
     /// A broker message named an order id that belongs to no known order.
     /// `STRATEGY.md` §14: attribution is by order id, never by a balance

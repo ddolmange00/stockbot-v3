@@ -987,3 +987,162 @@ fn a_lot_cannot_be_opened_with_zero_shares() {
         }
     ));
 }
+
+// ── P0 (GPT-AUTO-CHECK-0005): the attribution ledger uses the same rule ──────
+//
+// `GPT-AUTO-CHECK-0005` §P0 required one definition of fill identity across
+// both dedup ledgers, so the fix cannot be half-applied: what `OrderRecord`
+// calls a conflict `FillAllocator` must call a conflict too. The order-side
+// half of this rule is pinned in `golden_order_fsm.rs::p0_0005_*`; these are
+// the same four facts asked of this ledger.
+
+/// A hundred-share buy carried by one intent — the size the
+/// `GPT-AUTO-CHECK-0005` reproduction needs.
+fn hundred_share_allocation() -> Vec<ExecutedAllocation> {
+    net_intents(
+        &account(),
+        &instrument(),
+        &[intent("i-b1", "B01", Side::Buy, 100, None, 1)],
+    )
+    .expect("netting")
+    .executed_allocation
+}
+
+/// Applies `F-1` as 40 @ 100.00 with a 0.15 fee and hands back the allocator
+/// holding it.
+fn allocator_with_forty() -> FillAllocator {
+    let mut allocator = FillAllocator::new(&hundred_share_allocation()).expect("allocator");
+    allocator
+        .allocate(
+            &fill("F-1", Side::Buy, 40, 10_000, 15),
+            None,
+            AllocationRule::ProRata,
+        )
+        .expect("first fill");
+    allocator
+}
+
+/// Asserts that re-sending `F-1` with `incoming` is refused as a conflict on
+/// exactly `differs`, and that the allocator did not move.
+fn assert_conflict(incoming: BrokerFill, differs: &[&str]) {
+    let mut allocator = allocator_with_forty();
+    let before = allocator.clone();
+    let stored = allocator
+        .applied(&fill_id("F-1"))
+        .expect("the first fill is applied")
+        .to_vec();
+
+    let err = allocator
+        .allocate(&incoming, None, AllocationRule::ProRata)
+        .expect_err("a contradictory fill is not an idempotent success");
+
+    match err {
+        AttributionError::FillConflict {
+            fill_id: id,
+            differs: got,
+        } => {
+            assert_eq!(id, fill_id("F-1"));
+            assert_eq!(got, differs);
+        }
+        other => panic!("expected a fill conflict, got {other}"),
+    }
+
+    assert_eq!(allocator, before, "a refusal changed nothing");
+    assert_eq!(allocator.remaining_total_raw(), 60);
+    assert_eq!(
+        allocator.applied(&fill_id("F-1")).expect("still applied"),
+        stored.as_slice(),
+        "the stored rows were neither returned nor rewritten"
+    );
+}
+
+#[test]
+fn p0_0005_same_fill_id_with_a_changed_qty_is_a_conflict() {
+    assert_conflict(fill("F-1", Side::Buy, 60, 10_000, 15), &["qty"]);
+}
+
+#[test]
+fn p0_0005_same_fill_id_with_a_changed_price_is_a_conflict() {
+    assert_conflict(fill("F-1", Side::Buy, 40, 11_000, 15), &["price"]);
+}
+
+#[test]
+fn p0_0005_same_fill_id_with_a_changed_fee_is_a_conflict() {
+    assert_conflict(fill("F-1", Side::Buy, 40, 10_000, 99), &["fee"]);
+}
+
+/// A side flip is a conflict, not `SideMismatch`: the allocator's own
+/// side check would also refuse it, but the reason the caller is given has to
+/// be the one that says "this id already said something else", so the two
+/// ledgers report the same event the same way.
+#[test]
+fn p0_0005_same_fill_id_with_a_changed_side_is_a_conflict() {
+    assert_conflict(fill("F-1", Side::Sell, 40, 10_000, 15), &["side"]);
+}
+
+/// The `GPT-AUTO-CHECK-0005` §P0 reproduction, literally: `F-1` at 40 @ 100.00
+/// fee 0.15, then the same `F-1` at 60 @ 110.00 fee 0.99. The audited
+/// allocator returned the stored rows for it; it now refuses, and the fill's
+/// 40 shares stay attributed exactly once.
+#[test]
+fn p0_0005_gpt_repro_forty_at_100_then_sixty_at_110() {
+    assert_conflict(
+        fill("F-1", Side::Buy, 60, 11_000, 99),
+        &["qty", "price", "fee"],
+    );
+}
+
+/// The exact replay is still the quiet idempotent path (`IMP-CODE-RULES` §7),
+/// and it still returns the stored rows verbatim — the conflict rule narrows
+/// what counts as a duplicate, it does not remove duplicates.
+#[test]
+fn p0_0005_an_identical_replay_is_still_returned_verbatim() {
+    let mut allocator = allocator_with_forty();
+    let before = allocator.clone();
+
+    let replay = allocator
+        .allocate(
+            &fill("F-1", Side::Buy, 40, 10_000, 15),
+            None,
+            AllocationRule::ProRata,
+        )
+        .expect("identical replay");
+
+    assert_eq!(
+        replay,
+        allocator
+            .applied(&fill_id("F-1"))
+            .expect("applied")
+            .to_vec()
+    );
+    assert_eq!(allocator, before, "no state moved");
+}
+
+/// A malformed body is refused even under an already-applied id: validation
+/// now runs before the duplicate lookup, because a message that cannot be
+/// compared cannot be declared identical.
+#[test]
+fn p0_0005_a_malformed_replay_is_refused_rather_than_answered_from_the_store() {
+    let mut allocator = allocator_with_forty();
+    let before = allocator.clone();
+
+    let err = allocator
+        .allocate(
+            &fill("F-1", Side::Buy, 0, 10_000, 15),
+            None,
+            AllocationRule::ProRata,
+        )
+        .expect_err("zero quantity");
+
+    assert!(
+        matches!(
+            err,
+            AttributionError::InvalidField {
+                field: "fill.qty",
+                ..
+            }
+        ),
+        "got {err}"
+    );
+    assert_eq!(allocator, before, "a refusal changed nothing");
+}

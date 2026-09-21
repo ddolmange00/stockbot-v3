@@ -20,9 +20,14 @@
 //!    the unfilled 60 of a 100-share order does not free the 60. Only
 //!    [`OrderEvent::CancelAck`], [`OrderEvent::Rejected`] and a reconciled
 //!    `CANCELLED`/`REJECTED` emit [`ExecutionEffect::ReleaseReservation`].
-//! 3. **A replayed fill moves nothing.** A restart that re-reads the same
-//!    broker tape lands on the same numbers, so a known `fill_id` is a quiet
-//!    transition, not an error and not a second fill.
+//! 3. **A replayed fill moves nothing; a contradictory one reconciles.** A
+//!    restart that re-reads the same broker tape lands on the same numbers, so
+//!    a known `fill_id` restating the same facts is a quiet transition, not an
+//!    error and not a second fill. The same `fill_id` saying something *else*
+//!    is not a duplicate at all ([`crate::fill`], IN-0053): a working order is
+//!    pushed to `UNKNOWN_RECOVERY` with a
+//!    [`ExecutionEffect::RequestReconcile`] and nothing moves, and an order
+//!    that cannot move is [`ExecutionError::FillConflict`].
 //! 4. **`UNKNOWN_RECOVERY` is left only by reconciliation.** There is no path
 //!    from it back to `SUBMITTED`; re-firing before broker truth is how
 //!    duplicate live orders happen (`IMP-40` Acceptance: "UnknownRecovery blind
@@ -49,6 +54,7 @@ use stock_domain::numeric::{Money, Price, Qty};
 use stock_position::{FillId, OrderId, Side};
 
 use crate::error::ExecutionError;
+use crate::fill::{FillFacts, FillLedger, FillVerdict};
 use crate::idempotency::IdempotencyKey;
 
 // ── numeric helpers ──────────────────────────────────────────────────────────
@@ -90,11 +96,6 @@ fn notional_of(field: &'static str, qty: Qty, price: Price) -> Result<Money, Exe
 /// crate's error rather than adding a second id vocabulary.
 fn order_id(field: &'static str, raw: &str) -> Result<OrderId, ExecutionError> {
     OrderId::new(raw).map_err(|_| ExecutionError::invalid_field(field, "must not be blank"))
-}
-
-/// Builds a [`FillId`]; see [`order_id`].
-fn fill_id(field: &'static str, raw: &str) -> Result<FillId, ExecutionError> {
-    FillId::new(raw).map_err(|_| ExecutionError::invalid_field(field, "must not be blank"))
 }
 
 /// Maps the transition table's refusal onto the named edge.
@@ -202,7 +203,10 @@ pub enum ExecutionReason {
     /// A fill left a remainder working.
     #[serde(rename = "PARTIAL_FILL_APPLIED")]
     PartialFillApplied,
-    /// A `fill_id` already applied arrived again; nothing moved.
+    /// A `fill_id` already applied arrived again restating the same facts;
+    /// nothing moved. A restatement that differs is not this — it is
+    /// [`ExecutionReason::AwaitingReconcile`] or
+    /// [`ExecutionError::FillConflict`] ([`crate::fill`]).
     #[serde(rename = "DUPLICATE_FILL_IGNORED")]
     DuplicateFillIgnored,
     /// A cancel was requested; nothing is released until the broker answers.
@@ -767,7 +771,7 @@ pub struct OrderRecord {
     cancelled: Qty,
     filled_notional: Option<Money>,
     avg_fill_price: Option<Price>,
-    fill_ids: Vec<FillId>,
+    fills: FillLedger,
     revision: u64,
 }
 
@@ -790,7 +794,7 @@ struct OrderRecordWire {
     cancelled: Qty,
     filled_notional: Option<Money>,
     avg_fill_price: Option<Price>,
-    fill_ids: Vec<String>,
+    fills: FillLedger,
     revision: u64,
 }
 
@@ -802,10 +806,6 @@ impl TryFrom<OrderRecordWire> for OrderRecord {
             Some(raw) => Some(order_id("order_record.order_id", &raw)?),
             None => None,
         };
-        let mut fill_ids = Vec::with_capacity(wire.fill_ids.len());
-        for raw in &wire.fill_ids {
-            fill_ids.push(fill_id("order_record.fill_ids", raw)?);
-        }
         let record = OrderRecord {
             intent: wire.intent,
             order_id,
@@ -816,7 +816,7 @@ impl TryFrom<OrderRecordWire> for OrderRecord {
             cancelled: wire.cancelled,
             filled_notional: wire.filled_notional,
             avg_fill_price: wire.avg_fill_price,
-            fill_ids,
+            fills: wire.fills,
             revision: wire.revision,
         };
         record.check()?;
@@ -839,7 +839,7 @@ impl OrderRecord {
             cancelled: shares(0)?,
             filled_notional: None,
             avg_fill_price: None,
-            fill_ids: Vec::new(),
+            fills: FillLedger::new(),
             revision: 0,
         };
         record.check()?;
@@ -893,9 +893,12 @@ impl OrderRecord {
         self.avg_fill_price
     }
 
-    /// Fill ids already applied, in arrival order.
-    pub fn fill_ids(&self) -> &[FillId] {
-        &self.fill_ids
+    /// Fills already applied, with the facts each one stated.
+    ///
+    /// The facts are kept, not just the ids: a resent `fill_id` is a duplicate
+    /// only if it still says the same thing ([`crate::fill`], IN-0053).
+    pub const fn fills(&self) -> &FillLedger {
+        &self.fills
     }
 
     /// Transition counter; `+1` per committed transition, unchanged by a quiet
@@ -999,10 +1002,21 @@ impl OrderRecord {
             ));
         }
 
-        for (index, id) in self.fill_ids.iter().enumerate() {
-            if self.fill_ids[..index].contains(id) {
-                return Err(ExecutionError::DuplicateFill(id.to_string()));
-            }
+        // The fill ledger and the cumulative quantity must agree. A ledger
+        // that totals *more* than the order ever filled is a corrupt or
+        // tampered record, not a number to adopt.
+        //
+        // The relation is `<=` rather than `==` because
+        // [`apply_reconciled`] raises `cumulative_filled` by shares the broker
+        // reports and the local tape cannot name — `UNKNOWN_RECONCILED`
+        // (`STRATEGY.md` §14). Those shares are real and are applied, but they
+        // have no `fill_id`, so they are in the cumulative and not in the
+        // ledger. The gap is exactly `Σ UnattributedFill`.
+        let ledger_filled = self.fills.total_qty_raw()?;
+        if ledger_filled > self.cumulative_filled.raw() {
+            return Err(ExecutionError::Conservation(
+                "the fill ledger may not total more than the cumulative filled quantity",
+            ));
         }
 
         Ok(())
@@ -1032,9 +1046,11 @@ impl OrderRecord {
 ///
 /// 1. The incoming record must be well formed — a corrupt persisted ledger is
 ///    refused, not repaired.
-/// 2. A `fill_id` already applied is a quiet no-op **before** the terminal
-///    guard, so replaying the tape that closed an order reproduces the closed
-///    order instead of erroring.
+/// 2. A `fill_id` already applied **stating the same facts** is a quiet no-op
+///    before the terminal guard, so replaying the tape that closed an order
+///    reproduces the closed order instead of erroring. The same id stating
+///    different facts is a conflict, not a duplicate — see
+///    `conflicting_fill`.
 /// 3. A terminal order accepts no new event.
 /// 4. The per-event branch, which consults
 ///    [`OrderState::can_transition`] for every state change.
@@ -1045,13 +1061,30 @@ pub fn reduce_order(
 ) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
     record.check()?;
 
-    if let OrderEvent::Fill { fill_id, .. } = event
-        && record.fill_ids.contains(fill_id)
+    if let OrderEvent::Fill {
+        fill_id,
+        qty,
+        price,
+        fee,
+    } = event
     {
-        return Ok(Transition::quiet(
-            record.clone(),
-            ExecutionReason::DuplicateFillIgnored,
-        ));
+        // The side is the order's own: `OrderEvent::Fill` cannot restate it,
+        // but a persisted ledger written by another writer can, and the
+        // attribution ledger compares the broker's stated side. One definition
+        // of fill identity, asked the same way in both places.
+        let incoming = FillFacts::new(record.intent.side(), *qty, *price, *fee)?;
+        match record.fills.check(fill_id, incoming) {
+            FillVerdict::ExactDuplicate => {
+                return Ok(Transition::quiet(
+                    record.clone(),
+                    ExecutionReason::DuplicateFillIgnored,
+                ));
+            }
+            FillVerdict::Conflict { differs, .. } => {
+                return conflicting_fill(record, fill_id, &differs);
+            }
+            FillVerdict::New => {}
+        }
     }
 
     if record.state.is_terminal() {
@@ -1096,7 +1129,11 @@ pub fn reduce_order(
             qty,
             price,
             fee,
-        } => apply_fill(record, fill_id, *qty, *price, *fee)?,
+        } => apply_fill(
+            record,
+            fill_id,
+            FillFacts::new(record.intent.side(), *qty, *price, *fee)?,
+        )?,
         OrderEvent::CancelRequested => apply_cancel_requested(record)?,
         OrderEvent::CancelAck { cancelled_qty } => apply_cancel_ack(record, *cancelled_qty)?,
         OrderEvent::CancelRejected => apply_cancel_rejected(record)?,
@@ -1143,34 +1180,56 @@ fn apply_submitted(
     Ok(Transition::quiet(next, ExecutionReason::Submitted))
 }
 
+/// The same `fill_id` arrived saying something else.
+///
+/// Neither statement is adopted. A working order is pushed to
+/// `UNKNOWN_RECOVERY` — quantity, cost and reservations frozen, no capital
+/// released, the contradictory numbers not written — and carries a
+/// [`ExecutionEffect::RequestReconcile`]; the ordinary
+/// [`OrderEvent::ReconcileResolved`] path then replaces local belief with
+/// broker truth, which is where the accumulated observation resolves this.
+///
+/// An order that cannot move is refused instead, with the record untouched:
+/// a terminal order has no `UNKNOWN_RECOVERY` edge
+/// ([`OrderState::can_transition`]), and one already in `UNKNOWN_RECOVERY`
+/// has no self-loop and is already carrying the obligation to reconcile.
+fn conflicting_fill(
+    record: &OrderRecord,
+    fill: &FillId,
+    differs: &[&'static str],
+) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    if record.state.is_terminal() || record.state == OrderState::UnknownRecovery {
+        return Err(ExecutionError::FillConflict {
+            fill_id: fill.to_string(),
+            differs: differs.to_vec(),
+        });
+    }
+
+    let next = record.advanced(OrderState::UnknownRecovery)?;
+    next.check()?;
+    Ok(Transition {
+        next,
+        effects: vec![ExecutionEffect::RequestReconcile {
+            reason: format!("FILL_CONFLICT fill_id={fill} differs={}", differs.join(",")),
+        }],
+        reason: ExecutionReason::AwaitingReconcile,
+    })
+}
+
 /// A broker fill. Refuses a fill larger than this order's own remainder — a
 /// share that was never ordered is a divergence, not a fill.
+///
+/// The facts arrive already validated ([`FillFacts::new`]); what is left is
+/// the two checks that need the order itself.
 fn apply_fill(
     record: &OrderRecord,
     fill: &FillId,
-    qty: Qty,
-    price: Price,
-    fee: Money,
+    facts: FillFacts,
 ) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
-    whole_shares("fill.qty", qty)?;
-    if qty.raw() <= 0 {
-        return Err(ExecutionError::invalid_field(
-            "fill.qty",
-            "must be greater than zero",
-        ));
-    }
-    if price.raw() <= 0 {
-        return Err(ExecutionError::invalid_field(
-            "fill.price",
-            "must be greater than zero",
-        ));
-    }
-    if fee.raw() < 0 {
-        return Err(ExecutionError::invalid_field(
-            "fill.fee",
-            "must not be negative",
-        ));
-    }
+    let qty = facts.qty();
+    let price = facts.price();
+    let fee = facts.fee();
+
     if let Some(limit) = record.intent.limit_price()
         && limit.scale() != price.scale()
     {
@@ -1217,7 +1276,7 @@ fn apply_fill(
     next.remaining = remaining;
     next.filled_notional = Some(notional);
     next.avg_fill_price = Some(average);
-    next.fill_ids.push(fill.clone());
+    next.fills.record(fill.clone(), facts)?;
 
     Ok(Transition {
         next,

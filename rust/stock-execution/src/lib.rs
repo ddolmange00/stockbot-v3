@@ -16,6 +16,8 @@
 //!
 //! Module map (`plan/impl/IMP-40-LIFECYCLE.md` §9–§18):
 //! - [`order`]        — `OrderRecord` + `reduce_order` (§11, §13; conservation)
+//! - [`fill`]         — one fill-identity definition, shared by both dedup
+//!   ledgers (IN-0053)
 //! - [`idempotency`]  — stable `IdempotencyKey` (§9, CODE-RULES §7)
 //! - [`broker_error`] — `BrokerErrorClass` and the next-action policy (§12)
 //! - [`mod@preflight`] — `preflight()` permit/deny (§10)
@@ -54,6 +56,7 @@ pub mod attribution;
 pub mod bridge;
 pub mod broker_error;
 pub mod error;
+pub mod fill;
 pub mod idempotency;
 pub mod lot;
 pub mod netting;
@@ -68,6 +71,7 @@ pub use attribution::{
 pub use bridge::IntentIds;
 pub use broker_error::{BrokerAction, BrokerErrorClass, RetryPolicy, next_action};
 pub use error::ExecutionError;
+pub use fill::{FILL_FACT_FIELDS, FillFacts, FillFactsError, FillLedger, FillVerdict};
 pub use idempotency::{IDEMPOTENCY_RULE_ID, IdempotencyDisposition, IdempotencyKey};
 pub use lot::{LotError, LotId, LotLedger, LotReconcile, PositionLot};
 pub use netting::{

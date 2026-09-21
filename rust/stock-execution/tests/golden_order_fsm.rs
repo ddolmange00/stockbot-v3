@@ -1250,3 +1250,249 @@ fn retry_stops_at_the_attempt_bound() {
     );
     assert!(RetryPolicy::new(0).is_err());
 }
+
+// ── P0 (GPT-AUTO-CHECK-0005): a contradictory fill is not a duplicate ────────
+//
+// IN-0053 ("Event Deduplication Ledger"): identity is stable *facts*, and a
+// late revision is not a duplicate. Before this block a resent `fill_id`
+// carrying different numbers was answered `DUPLICATE_FILL_IGNORED` and the
+// broker's contradiction was discarded (`plan/S8.md` D③ residual, `IMP-40`
+// Acceptance "duplicate fill accounting 0").
+//
+// The rule these goldens pin: same id + any different fact ⇒ nothing moves and
+// broker truth is re-established. `stock_execution::fill::FillLedger` is the
+// one place that decides it, so `OrderRecord` and `FillAllocator` cannot
+// disagree.
+
+/// A fill with an explicit fee, for the conflicts that differ only in the fee.
+fn fill_with_fee(id: &str, qty: i64, raw_price: i64, raw_fee: i64) -> OrderEvent {
+    OrderEvent::Fill {
+        fill_id: FillId::new(id).expect("fill id"),
+        qty: shares(qty),
+        price: price(raw_price),
+        fee: money(raw_fee),
+    }
+}
+
+/// The record every conflict golden starts from: `F-1` applied as 40 @ 100.00
+/// with a 0.15 fee, 60 still working.
+fn applied_forty() -> OrderRecord {
+    step(&resting(100), fill_with_fee("F-1", 40, 10_000, 15)).next
+}
+
+/// Asserts that `event` conflicts with what `record` already holds: the order
+/// is pushed to `UNKNOWN_RECOVERY` carrying a reconcile request, and not one
+/// number of the ledger moves.
+fn assert_conflict(
+    record: &OrderRecord,
+    event: OrderEvent,
+    differs: &str,
+) -> Transition<OrderRecord, ExecutionEffect> {
+    let transition =
+        reduce_order(record, &event).expect("a conflict is a transition, not a refusal");
+
+    assert_eq!(transition.reason, ExecutionReason::AwaitingReconcile);
+    assert_eq!(transition.next.state(), OrderState::UnknownRecovery);
+    assert_eq!(
+        transition.effects,
+        vec![ExecutionEffect::RequestReconcile {
+            reason: format!("FILL_CONFLICT fill_id=F-1 differs={differs}"),
+        }]
+    );
+
+    // Nothing the contradictory message said was adopted, and nothing was
+    // released: the reservation, the quantities and the cost are exactly as
+    // they were.
+    assert_eq!(
+        transition.next.cumulative_filled(),
+        record.cumulative_filled()
+    );
+    assert_eq!(transition.next.remaining(), record.remaining());
+    assert_eq!(transition.next.cancelled(), record.cancelled());
+    assert_eq!(transition.next.filled_notional(), record.filled_notional());
+    assert_eq!(transition.next.avg_fill_price(), record.avg_fill_price());
+    assert_eq!(transition.next.fills(), record.fills());
+    assert_eq!(transition.next.revision(), record.revision() + 1);
+    transition
+}
+
+/// Same id, more shares.
+#[test]
+fn p0_0005_same_fill_id_with_a_changed_qty_is_a_conflict() {
+    let record = applied_forty();
+    assert_conflict(&record, fill_with_fee("F-1", 50, 10_000, 15), "qty");
+}
+
+/// Same id, a different price.
+#[test]
+fn p0_0005_same_fill_id_with_a_changed_price_is_a_conflict() {
+    let record = applied_forty();
+    assert_conflict(&record, fill_with_fee("F-1", 40, 10_050, 15), "price");
+}
+
+/// Same id, a different fee. The cheapest fact to get wrong and the one that
+/// silently moves realized cost, so it conflicts like any other.
+#[test]
+fn p0_0005_same_fill_id_with_a_changed_fee_is_a_conflict() {
+    let record = applied_forty();
+    assert_conflict(&record, fill_with_fee("F-1", 40, 10_000, 99), "fee");
+}
+
+/// Same id, the other side.
+///
+/// `OrderEvent::Fill` carries no side — the order's side comes from its intent
+/// — so the only way a side disagreement reaches this ledger is a persisted
+/// record whose stored fill says something the intent does not. That record
+/// loads (the ledger is well formed on its own) and the next replay of `F-1`
+/// is a conflict rather than a quiet no-op.
+#[test]
+fn p0_0005_same_fill_id_with_a_changed_side_is_a_conflict() {
+    let json = serde_json::to_string(&applied_forty()).expect("serialize");
+    let flipped = json.replace(
+        "\"fill_id\":\"F-1\",\"side\":\"BUY\"",
+        "\"fill_id\":\"F-1\",\"side\":\"SELL\"",
+    );
+    assert_ne!(flipped, json, "fixture did not match the serialized shape");
+
+    let record: OrderRecord = serde_json::from_str(&flipped).expect("deserialize");
+    assert_conflict(&record, fill_with_fee("F-1", 40, 10_000, 15), "side");
+}
+
+/// The reproduction from `GPT-AUTO-CHECK-0005` §P0, literally: `F-1` applied as
+/// 40 @ 100.00 fee 0.15, then the same `F-1` resent as 60 @ 110.00 fee 0.99.
+///
+/// The audited reducer answered `DuplicateFillIgnored` with `filled=40
+/// remaining=60 avg=Some(10000) effects=0` and dropped the contradiction. It
+/// now lands in `UNKNOWN_RECOVERY` with the same three numbers and a reconcile
+/// request — and `ReconcileResolved`, the ordinary exit, closes it with the
+/// broker's own accumulated observation.
+#[test]
+fn p0_0005_gpt_repro_forty_at_100_then_sixty_at_110() {
+    let record = applied_forty();
+    assert_eq!(record.cumulative_filled(), shares(40));
+    assert_eq!(record.remaining(), shares(60));
+    assert_eq!(record.avg_fill_price(), Some(price(10_000)));
+
+    let conflict = assert_conflict(
+        &record,
+        fill_with_fee("F-1", 60, 11_000, 99),
+        "qty,price,fee",
+    );
+
+    let resolved = step(
+        &conflict.next,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Partial,
+            order_id: None,
+            cumulative_filled: shares(60),
+            avg_fill_price: Some(price(10_500)),
+        },
+    );
+    assert_eq!(resolved.reason, ExecutionReason::Reconciled);
+    assert_eq!(resolved.next.state(), OrderState::Partial);
+    assert_eq!(resolved.next.cumulative_filled(), shares(60));
+    assert_eq!(resolved.next.remaining(), shares(40));
+    assert_eq!(
+        resolved.effects,
+        vec![ExecutionEffect::UnattributedFill { qty: shares(20) }]
+    );
+    // The 20 shares reconciliation added carry no fill id, so the ledger
+    // totals less than the cumulative — the one gap `OrderRecord::check`
+    // allows, and the reason it is `<=` rather than `==`.
+    assert_eq!(resolved.next.fills().total_qty_raw().expect("total"), 40);
+}
+
+/// A sealed order cannot be pushed anywhere, so a contradictory fill on one is
+/// refused outright and the record is left exactly as it was.
+#[test]
+fn p0_0005_conflict_after_a_terminal_fill_is_refused() {
+    let sealed = step(&resting(100), fill_with_fee("F-1", 100, 10_000, 15)).next;
+    assert_eq!(sealed.state(), OrderState::Filled);
+
+    let err = reduce_order(&sealed, &fill_with_fee("F-1", 60, 11_000, 99))
+        .expect_err("terminal conflict");
+    assert_eq!(
+        err,
+        ExecutionError::FillConflict {
+            fill_id: "F-1".to_string(),
+            differs: vec!["qty", "price", "fee"],
+        }
+    );
+    // A refusal leaves the caller holding the unchanged record.
+    assert_eq!(sealed.state(), OrderState::Filled);
+    assert_eq!(sealed.cumulative_filled(), shares(100));
+    assert_eq!(sealed.fills().total_qty_raw().expect("total"), 100);
+}
+
+/// An order already awaiting reconciliation has no `UNKNOWN_RECOVERY`
+/// self-loop and is already carrying the obligation, so a contradictory fill is
+/// refused rather than re-announced.
+#[test]
+fn p0_0005_conflict_in_unknown_recovery_is_refused() {
+    let unknown = unknown_after_partial();
+    assert_eq!(unknown.state(), OrderState::UnknownRecovery);
+
+    let err = reduce_order(&unknown, &fill_with_fee("F-1", 40, 10_050, 15))
+        .expect_err("conflict while recovering");
+    assert_eq!(
+        err,
+        ExecutionError::FillConflict {
+            fill_id: "F-1".to_string(),
+            differs: vec!["price"],
+        }
+    );
+    assert_eq!(unknown.cumulative_filled(), shares(40));
+}
+
+/// Replay must reach the same verdict as the live run: the facts travel with
+/// the record, so a restart does not forget what `F-1` said.
+#[test]
+fn p0_0005_conflict_verdict_survives_a_restart() {
+    let record = applied_forty();
+    let json = serde_json::to_string(&record).expect("serialize");
+    let reloaded: OrderRecord = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(reloaded, record);
+
+    let continuous = assert_conflict(
+        &record,
+        fill_with_fee("F-1", 60, 11_000, 99),
+        "qty,price,fee",
+    );
+    let after_restart = assert_conflict(
+        &reloaded,
+        fill_with_fee("F-1", 60, 11_000, 99),
+        "qty,price,fee",
+    );
+    assert_eq!(after_restart.next, continuous.next);
+    assert_eq!(after_restart.effects, continuous.effects);
+    assert_eq!(after_restart.reason, continuous.reason);
+}
+
+/// A stored ledger that totals more than the order ever filled is a corrupt
+/// record, not a number to adopt. Deleting the ledger check in
+/// `OrderRecord::check` is the negative control for this test.
+#[test]
+fn p0_0005_wire_refuses_a_fill_ledger_over_the_cumulative_quantity() {
+    let json = serde_json::to_string(&applied_forty()).expect("serialize");
+    let tampered = json.replace(
+        "\"fill_id\":\"F-1\",\"side\":\"BUY\",\"qty\":{\"raw\":40,\"scale\":0}",
+        "\"fill_id\":\"F-1\",\"side\":\"BUY\",\"qty\":{\"raw\":41,\"scale\":0}",
+    );
+    assert_ne!(tampered, json, "fixture did not match the serialized shape");
+
+    let err = serde_json::from_str::<OrderRecord>(&tampered).expect_err("ledger over cumulative");
+    assert!(err.to_string().contains("conservation"), "got {err}");
+}
+
+/// One `fill_id` cannot appear twice in a persisted ledger. A list rather than
+/// a JSON object is what makes this a refusal instead of a silent last-wins.
+#[test]
+fn p0_0005_wire_refuses_a_repeated_fill_id() {
+    let row = "{\"fill_id\":\"F-1\",\"side\":\"BUY\",\"qty\":{\"raw\":40,\"scale\":0},\"price\":{\"raw\":10000,\"scale\":2},\"fee\":{\"raw\":15,\"scale\":2}}";
+    let json = serde_json::to_string(&applied_forty()).expect("serialize");
+    let doubled = json.replace(row, &format!("{row},{row}"));
+    assert_ne!(doubled, json, "fixture did not match the serialized shape");
+
+    let err = serde_json::from_str::<OrderRecord>(&doubled).expect_err("repeated fill id");
+    assert!(err.to_string().contains("duplicate fill id"), "got {err}");
+}
