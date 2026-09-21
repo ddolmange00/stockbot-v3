@@ -1289,6 +1289,8 @@ impl LakeWriter {
             expected_prev: state.generation,
             writer_id: &self.writer_id,
             source_revisions: &revisions,
+            // Default row-group cadence: one heartbeat per HEARTBEAT_ROWS rows.
+            heartbeat_rows: None,
         })?;
         state.generation = manifest.generation();
         tracing::info!(

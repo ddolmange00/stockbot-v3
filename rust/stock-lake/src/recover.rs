@@ -30,6 +30,14 @@ use std::path::Path;
 use crate::error::LakeError;
 use crate::layout::{self, PartitionLock};
 
+/// How long a `_lock`'s heartbeat may be silent before recovery may break it.
+///
+/// The writer beats once per row group ([`crate::commit::HEARTBEAT_ROWS`]) and
+/// once per [`crate::layout::HEARTBEAT_BYTES`] of digest, so the gap between
+/// beats is seconds. Thirty seconds is that bound with an order of magnitude of
+/// headroom.
+pub const DEFAULT_STALE_LOCK_NS: i64 = 30_000_000_000;
+
 /// What [`recover`] removed, by category.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecoveryReport {

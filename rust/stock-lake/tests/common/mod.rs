@@ -165,7 +165,17 @@ pub fn request<'a>(
         expected_prev,
         writer_id,
         source_revisions,
+        heartbeat_rows: None,
     }
+}
+
+/// Builds a batch of `rows` synthetic bars, one instrument, consecutive
+/// intervals — enough rows to make the row-group cadence observable.
+pub fn bars_batch_of(rows: usize) -> RecordBatch {
+    let generated: Vec<BarRow> = (0..rows)
+        .map(|index| bar("KRX:005930", index as i64, 70_000 + index as i64, 0))
+        .collect();
+    bars_batch(&generated)
 }
 
 /// `recover` with the test staleness threshold.

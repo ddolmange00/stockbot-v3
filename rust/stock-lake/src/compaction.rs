@@ -219,6 +219,7 @@ pub fn compact_with(
         expected_prev: current,
         writer_id,
         source_revisions: &source_revisions,
+        heartbeat_rows: None,
     };
     let manifest = commit::commit_locked(&request, commit::FailPoint::None, &partition_dir, &lock)?;
 

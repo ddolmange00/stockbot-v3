@@ -70,10 +70,30 @@ _lock 획득 → temp parquet write → close → sync_all → sha256(64KiB 스�
 
 전 종목 하루치 commit 은 정상적으로 수 분이 걸린다. 따라서 "락을 잡은 지 오래됐다"는 holder 가 죽었다는
 증거가 아니며, 나이로 락을 깨면 **살아 있는 writer 가 채우는 중인 `gen-N/` 을 recover 가 지운다**.
-holder 는 긴 단계 사이(파일 write 마다·digest 마다·compaction 의 read/dedupe 전후)에 `PartitionLock::beat()`
-로 `heartbeat_ns` 를 갱신하고, `recover(.., stale_lock_after_ns)` 는 **heartbeat 침묵 시간**만으로 판정한다.
-`acquired_at_ns` 는 진단용이다. heartbeat 를 읽을 수 없으면(파일 없음·재기록 중 torn read·필드 없음)
-**stale 이 아닌 것으로** 판정한다 — 끊긴 읽기는 죽음의 증거가 아니다.
+`recover(.., stale_lock_after_ns)` 는 **heartbeat 침묵 시간**만으로 판정한다. `acquired_at_ns` 는 진단용이다.
+heartbeat 를 읽을 수 없으면(파일 없음·재기록 중 torn read·필드 없음) **stale 이 아닌 것으로** 판정한다 —
+끊긴 읽기는 죽음의 증거가 아니다.
+
+**heartbeat 간격은 "가끔"이 아니라 행·바이트 단위 상한으로 고정돼 있다.** 인코더가 바쁜 구간은
+`ArrowWriter::write` 호출 하나이므로, commit 은 배치를 `heartbeat_rows` 행짜리 **row group 으로 쪼개 쓰고
+row group 마다** 1회 beat 한다. digest 는 `HEARTBEAT_BYTES`(64 MiB)마다 1회 beat 한다.
+
+| 단계 | beat 주기 | 상수 |
+|---|---|---|
+| parquet 인코딩 | row group 1개마다 | `commit::HEARTBEAT_ROWS` = 131,072 행 (`CommitRequest.heartbeat_rows` 로 재정의, 0 거부) |
+| sha256 digest | 64 MiB 마다 | `layout::HEARTBEAT_BYTES` |
+| 파일 1개 완료 | 1회 | — |
+| compaction read / dedupe | 각 전후 1회 | — |
+| 권장 stale 임계 | — | `recover::DEFAULT_STALE_LOCK_NS` = 30s |
+
+따라서 **beat 간 최악 간격 = row group 1개 인코딩 시간**(bars 131,072 행 = 1초 미만)이고, 30s 임계와
+한 자릿수 이상 여유가 있다. `layout::beat_count()` 로 실제 횟수를 관측할 수 있고
+`golden_commit.rs::encoding_beats_once_per_row_group` 이 100만 행 단일 배치에서
+`beat 수 ≥ 행/heartbeat_rows` 와 **row group 수 = 행/heartbeat_rows** 를 함께 단정한다.
+
+`TARGET_ROW_GROUP_ROWS`(1,048,576)는 writer 에 설정된 **상한**으로 남고, 실제로 방출되는 단위는
+`heartbeat_rows` 다. 작은 group 은 `instrument_id` 서술에 대한 row-group 통계 선택도를 **높이고**
+footer 메타데이터를 늘린다 — 실측 튜닝은 S8 E 벤치 소관.
 
 holder 의 `pid` 는 기록만 하고 **생존 검사에 쓰지 않는다**: std 로는 프로세스 핸들을 열 수 없고,
 `tasklist` 같은 외부 바이너리 출력 형식에 복구 경로를 의존시키지 않는다. liveness 신호는 heartbeat 하나뿐이다.
@@ -164,8 +184,9 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
 
 ## 파티션 크기 지침
 
-- row group = `stock_domain::lake::TARGET_ROW_GROUP_ROWS` = **1,048,576 행**. `instrument_id` 서술 검색은
-  `symbol=` 디렉터리 대신 row-group 통계로 답하므로, 그룹이 이보다 작으면 통계가 많아지고 크면 선택성이 떨어진다.
+- row group = `commit::HEARTBEAT_ROWS` = **131,072 행**(writer 상한은 `TARGET_ROW_GROUP_ROWS` = 1,048,576).
+  `instrument_id` 서술 검색은 `symbol=` 디렉터리 대신 row-group 통계로 답하므로, 작은 그룹은 선택도가
+  높고 footer 가 커진다. 이 값이 heartbeat 주기이기도 하다(위 "liveness" 절).
 - 파일 하한 = `stock_domain::lake::MIN_FILE_BYTES` = **8 MiB**. 압축 후 이보다 작은 partition 은
   `CompactionReport.below_min_file_bytes = true` 로 표면화된다. 이는 "다시 compaction 하라"가 아니라
   **파티션을 더 넓게 잡으라**(날짜 대신 주, 버킷 수 축소)는 신호다.
@@ -216,7 +237,8 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
 
 ```bash
 cd rust
-cargo test -p stock-lake                    # 57 (commit 16 · compaction 16 · crash 13 · manifest 12)
+cargo test -p stock-lake                    # 58 (commit 17 · compaction 16 · crash 13 · manifest 12)
+                                            # commit 는 100만 행 heartbeat 골든 때문에 ~20s
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```

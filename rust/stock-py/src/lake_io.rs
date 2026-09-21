@@ -602,6 +602,8 @@ fn lake_commit_bars(
         expected_prev,
         writer_id,
         source_revisions: &source_revisions,
+        // Default row-group cadence: one heartbeat per HEARTBEAT_ROWS rows.
+        heartbeat_rows: None,
     };
     let manifest = py
         .detach(|| stock_lake::commit_partition(&request))

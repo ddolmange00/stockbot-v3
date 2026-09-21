@@ -60,6 +60,11 @@ pub const GENERATION_PAD: usize = 10;
 /// Chunk size for streaming digests. Large enough to keep syscalls cheap, small
 /// enough that a multi-GiB Parquet file never lands in memory.
 pub const DIGEST_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Bytes hashed between heartbeats. Hashing is the other long stretch of a
+/// commit with no file being created, so the liveness stamp is refreshed every
+/// 64 MiB — a second or two of work on any disk this runs on.
+pub const HEARTBEAT_BYTES: u64 = 64 * 1024 * 1024;
 /// How long a writer waits for the partition lock before giving up. Long enough
 /// that two writers serialise instead of both failing, short enough that a dead
 /// holder is noticed.
@@ -307,9 +312,37 @@ pub fn list_dir(path: &Path) -> Result<Vec<(String, bool)>, LakeError> {
 /// Streams `path` through sha256 in [`DIGEST_CHUNK_BYTES`] chunks and returns
 /// `(hex digest, byte length)`. A whole-file `read` would put a day of M1 bars
 /// in memory just to hash it.
-pub fn sha256_file(path: &Path) -> Result<(String, u64), LakeError> {
+///
+/// `heartbeat` refreshes the lock every [`HEARTBEAT_BYTES`], so a multi-GiB
+/// digest cannot make a live writer look abandoned. `None` is for callers that
+/// hold no lock (the reader).
+pub fn sha256_file(
+    path: &Path,
+    heartbeat: Option<&PartitionLock>,
+) -> Result<(String, u64), LakeError> {
     let mut file = File::open(path).map_err(|err| LakeError::io(path, err))?;
-    sha256_reader(&mut file).map_err(|err| LakeError::io(path, err))
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; DIGEST_CHUNK_BYTES];
+    let mut total: u64 = 0;
+    let mut since_beat: u64 = 0;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|err| LakeError::io(path, err))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        total += read as u64;
+        since_beat += read as u64;
+        if since_beat >= HEARTBEAT_BYTES {
+            if let Some(lock) = heartbeat {
+                lock.beat()?;
+            }
+            since_beat = 0;
+        }
+    }
+    Ok((hex::encode(hasher.finalize()), total))
 }
 
 /// Streams a reader through sha256. Shared with the verifying reader, which
@@ -342,6 +375,16 @@ pub fn now_ns() -> Result<i64, LakeError> {
 /// Process-wide counter that makes two temp directories created in the same
 /// clock tick distinct.
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Process-wide count of heartbeats written, so the liveness contract ("a beat
+/// every row group and every [`HEARTBEAT_BYTES`]") is observable rather than
+/// asserted in prose.
+static BEAT_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// Heartbeats this process has written since start.
+pub fn beat_count() -> u64 {
+    BEAT_COUNT.load(Ordering::Relaxed)
+}
 
 /// `<writer_id>-<pid>-<epoch_ns>-<counter>`: unique per host process, per tick
 /// and per call without pulling in a uuid dependency.
@@ -431,7 +474,9 @@ impl PartitionLock {
     /// Refreshes the liveness stamp to `now_ns`.
     pub fn heartbeat(&self, now_ns: i64) -> Result<(), LakeError> {
         let bytes = lock_body(&self.writer_id, self.pid, self.acquired_at_ns, now_ns)?;
-        write_sync(&self.path, &bytes)
+        write_sync(&self.path, &bytes)?;
+        BEAT_COUNT.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Refreshes the liveness stamp with the current clock.

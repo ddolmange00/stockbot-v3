@@ -734,3 +734,71 @@ fn a_held_lock_refuses_a_second_writer() {
     ))
     .expect("the lock is free again");
 }
+
+/// The liveness contract has a bound, not a hope: **one heartbeat per row
+/// group**, and the row group is `heartbeat_rows` (default
+/// [`stock_lake::HEARTBEAT_ROWS`]).
+///
+/// Without this the encoder is opaque — a single 8,500-symbol batch is one
+/// `write` call, and a recovery running beside it would see a lock that had not
+/// moved since the commit started. Splitting the encode into row groups makes
+/// the worst-case gap between beats "one row group", which is seconds.
+#[test]
+fn encoding_beats_once_per_row_group() {
+    let root = TempRoot::new("commit-heartbeat");
+    const ROWS: usize = 1_000_000;
+    const GROUP: usize = 50_000;
+    let expected_groups = ROWS.div_ceil(GROUP);
+
+    let batches = [common::bars_batch_of(ROWS)];
+    let paced = CommitRequest {
+        heartbeat_rows: Some(GROUP),
+        ..request(root.path(), &batches, 0, "ingest-kr", &NO_REVISIONS)
+    };
+
+    let before = layout::beat_count();
+    let manifest = commit_partition(&paced).expect("commit a million rows");
+    let beats = layout::beat_count() - before;
+
+    assert_eq!(manifest.total_rows(), ROWS as u64);
+    assert!(
+        beats >= expected_groups as u64,
+        "expected at least {expected_groups} heartbeats for {ROWS} rows at {GROUP} per group, saw {beats}"
+    );
+
+    // The row-group count is the noise-free half of the same claim: the beats
+    // are not incidental, they are one per group the encoder closed.
+    let file = std::fs::File::open(
+        layout::generation_dir(&partition_dir(root.path()), 1).join(manifest.files()[0].path()),
+    )
+    .expect("open the parquet");
+    let reader = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+        .expect("parquet metadata");
+    assert_eq!(
+        reader.metadata().num_row_groups(),
+        expected_groups,
+        "one row group per heartbeat"
+    );
+
+    // A zero-row group would mean no progress at all.
+    let bad = CommitRequest {
+        heartbeat_rows: Some(0),
+        ..request(root.path(), &batches, 0, "ingest-kr", &NO_REVISIONS)
+    };
+    assert!(
+        matches!(
+            commit_partition(&bad),
+            Err(LakeError::InvalidArgument { .. })
+        ),
+        "a zero row group is refused"
+    );
+
+    // The default is the documented constant, and it is below the domain cap.
+    assert_eq!(stock_lake::HEARTBEAT_ROWS, 131_072);
+    let (unit, cap) = (
+        stock_lake::HEARTBEAT_ROWS,
+        stock_domain::lake::TARGET_ROW_GROUP_ROWS,
+    );
+    assert!(unit < cap, "the beat unit must fit inside the writer cap");
+    assert_eq!(stock_lake::recover::DEFAULT_STALE_LOCK_NS, 30_000_000_000);
+}

@@ -29,6 +29,21 @@ use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 use stock_domain::lake::TARGET_ROW_GROUP_ROWS;
 
+/// Rows encoded between heartbeats, and therefore the row-group size a commit
+/// writes.
+///
+/// The liveness contract needs an *upper bound on the gap between beats*, and
+/// the only unit the encoder controls is the row group: once `write` is called
+/// the writer is busy until the group is flushed. 131,072 rows of bars encode in
+/// well under a second, which keeps the gap an order of magnitude below the 30 s
+/// `stale_lock_after_ns` default.
+///
+/// [`TARGET_ROW_GROUP_ROWS`] stays the hard cap the writer is configured with;
+/// this is the smaller unit actually emitted. Smaller groups make row-group
+/// statistics *more* selective for the `instrument_id` predicate the lake is
+/// built around, at the cost of more footer metadata.
+pub const HEARTBEAT_ROWS: usize = 131_072;
+
 use crate::error::LakeError;
 use crate::layout::{self, PartitionLock};
 use crate::manifest::{FileEntry, GenerationManifest, ManifestDraft};
@@ -67,6 +82,9 @@ pub struct CommitRequest<'a> {
     pub writer_id: &'a str,
     /// Upstream revisions this generation is derived from.
     pub source_revisions: &'a [String],
+    /// Rows per row group, and therefore the heartbeat cadence while encoding.
+    /// `None` uses [`HEARTBEAT_ROWS`]; `Some(0)` is refused.
+    pub heartbeat_rows: Option<usize>,
 }
 
 /// Where a commit is asked to stop, simulating a crash at that exact point.
@@ -234,16 +252,23 @@ fn run_commit(
     layout::create_dir_all(&temp_dir)?;
     trace.temp_dir = Some(temp_dir.clone());
 
+    let rows_per_group = request.heartbeat_rows.unwrap_or(HEARTBEAT_ROWS);
     let mut written = Vec::with_capacity(request.batches.len());
     let mut handles = Vec::with_capacity(request.batches.len());
     for (index, batch) in request.batches.iter().enumerate() {
         let name = format!("part-{index:04}.parquet");
         let path = temp_dir.join(&name);
-        handles.push(write_parquet(&path, &contract, batch)?);
+        // One beat per row group, inside `write_parquet`: a single 8,500-symbol
+        // batch is one call, and without splitting it there would be no beat
+        // until it finished.
+        handles.push(write_parquet(
+            &path,
+            &contract,
+            batch,
+            rows_per_group,
+            lock,
+        )?);
         written.push((name, path));
-        // Encoding a day of bars is minutes of work; without this the lock would
-        // look abandoned to a recovery running alongside it.
-        lock.beat()?;
     }
     if fail_point == FailPoint::MidTempWrite {
         truncate_last_file(&mut handles, &written)?;
@@ -261,7 +286,8 @@ fn run_commit(
     // --- checksum + read-back verification --------------------------------
     let mut files = Vec::with_capacity(written.len());
     for (name, path) in &written {
-        let (sha256, bytes) = layout::sha256_file(path)?;
+        // `sha256_file` beats every HEARTBEAT_BYTES on its own.
+        let (sha256, bytes) = layout::sha256_file(path, Some(lock))?;
         let rows = verify_written_file(path, &contract)?;
         files.push(FileEntry::new(name.clone(), sha256, rows, bytes)?);
         lock.beat()?;
@@ -606,7 +632,7 @@ fn verify_existing(
     let generation_dir = layout::generation_dir(partition_dir, generation);
     for entry in manifest.files() {
         let path = generation_dir.join(entry.path());
-        let (sha256, _) = layout::sha256_file(&path).map_err(VerifyMiss::Damaged)?;
+        let (sha256, _) = layout::sha256_file(&path, None).map_err(VerifyMiss::Damaged)?;
         if sha256 != entry.sha256() {
             return Err(VerifyMiss::Damaged(LakeError::DamagedGeneration {
                 generation,
@@ -694,6 +720,12 @@ fn validate_request(request: &CommitRequest<'_>) -> Result<Schema, LakeError> {
     if request.batches.is_empty() {
         return Err(LakeError::EmptyCommit);
     }
+    if request.heartbeat_rows == Some(0) {
+        return Err(LakeError::InvalidArgument {
+            field: "heartbeat_rows".to_string(),
+            reason: "must be at least 1 row per group".to_string(),
+        });
+    }
     let contract = schema::expected_schema(request.dataset, request.schema_version)?;
 
     for (index, batch) in request.batches.iter().enumerate() {
@@ -708,7 +740,18 @@ fn validate_request(request: &CommitRequest<'_>) -> Result<Schema, LakeError> {
     Ok(contract)
 }
 
-fn write_parquet(path: &Path, contract: &Schema, batch: &RecordBatch) -> Result<File, LakeError> {
+/// Encodes one batch as one Parquet file, in row groups of `rows_per_group`,
+/// beating the lock after each group.
+///
+/// Chunking is deterministic (same rows, same group size, same bytes), so the
+/// compaction idempotency contract is unaffected.
+fn write_parquet(
+    path: &Path,
+    contract: &Schema,
+    batch: &RecordBatch,
+    rows_per_group: usize,
+    lock: &PartitionLock,
+) -> Result<File, LakeError> {
     let properties = WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::default()))
         .set_max_row_group_row_count(Some(TARGET_ROW_GROUP_ROWS))
@@ -719,7 +762,18 @@ fn write_parquet(path: &Path, contract: &Schema, batch: &RecordBatch) -> Result<
         .open(path)
         .map_err(|err| LakeError::io(path, err))?;
     let mut writer = ArrowWriter::try_new(file, contract.clone().into(), Some(properties))?;
-    writer.write(batch)?;
+
+    let mut offset = 0;
+    while offset < batch.num_rows() {
+        let length = rows_per_group.min(batch.num_rows() - offset);
+        writer.write(&batch.slice(offset, length))?;
+        // Ends the row group, which is the point at which the encoder is idle
+        // long enough to stamp the lock.
+        writer.flush()?;
+        lock.beat()?;
+        offset += length;
+    }
+
     // `into_inner` writes the footer and hands the handle back, which `close`
     // does not — and without the handle there is nothing to `sync_all`.
     Ok(writer.into_inner()?)

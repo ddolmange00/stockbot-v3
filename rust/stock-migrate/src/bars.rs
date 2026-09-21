@@ -797,6 +797,8 @@ fn commit_one(
         expected_prev,
         writer_id: crate::TOOL_ID,
         source_revisions: &source_revisions,
+        // Default row-group cadence: one heartbeat per HEARTBEAT_ROWS rows.
+        heartbeat_rows: None,
     };
     let manifest = match commit_partition(&request) {
         Ok(manifest) => manifest,
