@@ -6,6 +6,7 @@
 
 - **S8 E-1·E-2·E-3 순수 커널 완료(2026-09-21, 사다리 50, a4 세션)**: `rust/stock-lake`(Parquet 원자 커밋·세대 manifest·CAS·파티션 락·recover·compaction/gc·FailPoint 매트릭스, 골든 53) · `rust/stock-feed`(HOT 배분 IN-0065·dedup IN-0053·시퀀스 FSM IN-0022 Conflicted, 골든 52) · `rust/stock-provider`(KIS 프레임·호가 IN-0056·틱→봉 IMP-50 §8·오케스트레이터 IN-0046/0091, 골든 106) · bars Arrow `revision` 열(`927f0692`). lead 사양 3종 + GPT 검수팩(GPT-PROPOSAL-0001) + opus 적대 검수 3회(S0 2·S1 8 채택) 반영. 커밋 `284a0467`·`0008203e`. 네트워크·observe→Parquet 이관·Python provider 이관은 E-4.
 
+- **S8 D 집행 커널 소유권·reconcile → preflight 게이트 배선(2026-09-21)**: `PositionTruth`(External orphan = 전부 Deny, UNKNOWN_RECONCILED = 보호 폴백만, truth 미제공 = 신규 리스크 Deny) + reconcile 상태 게이트(`RECONCILE_PENDING`), 검사 13. 골든 +33(stock-execution 240).
 - **S8 D 집행 커널 provenance 바인딩(2026-09-21; GPT-AUTO-CHECK-8c-0004 P0-1·2)**: `StrategyIntent` 가 `PositionPin` 을 나르고 `OrderIntent::from_broker_order` 는 기여 executed allocation 에서만 pin 을 읽음(자유 `IntentIds` 제거), `open_lot` 은 allocation 의 pin 으로만 lot 을 만들고 8필드 전부 대조. 골든 +13(stock-execution 207).
 - **S8 D ④-b SQLite `user_version` 원자 마이그레이션 러너(2026-09-21; GPT-PROPOSAL-8c-0001 §4.3)**: `stock-domain::sqlite::migrate` runtime 1→3·execution 1→2·human 1→2(`HUMAN_SCHEMA_VERSION` 2), BEGIN IMMEDIATE + 트랜잭션 내 재확인 + failure-injection 롤백 골든, `RESERVED` 번역 거부. 골든 14(stock-domain 195).
 - **S8 D ④-a 런타임 커널 교정(2026-09-21; GPT-AUTO-CHECK-0017·0006 P0)**: 같은 priority 스케줄 키 = `OrderingKey` 단독(EventId tie-break 제거, 같은 키 두 번째 = Duplicate Ambiguous 거부) · P3 coalesce 는 `source_revision`/OrderingKey 로 최신값만 보존(`stale_dropped`). 골든 45.

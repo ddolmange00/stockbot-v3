@@ -48,13 +48,13 @@ use stock_execution::order::{
     TimeInForce, reduce_order,
 };
 use stock_execution::preflight::{
-    ApprovalEvidence, BrokerSnapshot, CapitalAccountSnapshot, CheckId, InstrumentStatus,
-    MarketState, PreflightClock, PreflightIntent, PreflightOrderKind, PreflightPermit, Route,
-    StaleThresholds, preflight,
+    ApprovalEvidence, BrokerSnapshot, CapitalAccountSnapshot, CheckId, DenyReason,
+    InstrumentStatus, MarketState, PositionTruth, PreflightClock, PreflightDeny, PreflightIntent,
+    PreflightOrderKind, PreflightPermit, Route, StaleThresholds, Warn, preflight,
 };
 use stock_execution::reconcile::{
-    BrokerOrderView, BrokerTermination, ExpectedOrder, FillProgress, LagBudget, MismatchCause,
-    OrderKey, classify,
+    BrokerHolding, BrokerOrderView, BrokerTermination, ExpectedOrder, FillProgress, LagBudget,
+    LocalLot, MismatchCause, OrderKey, OwnershipStatus, classify, classify_holdings,
 };
 use stock_position::{FillId, KillState, OrderId, Purpose, Side};
 
@@ -193,9 +193,13 @@ fn solo_netting(
     net_intents(&account(), &instrument_id, &intents).expect("netting")
 }
 
-/// Runs the eleven checks against a healthy KR snapshot set. A LIMIT order
-/// needs no quote (check 11), so none is supplied.
-fn run_preflight(intent: &PreflightIntent) -> PreflightPermit {
+/// Runs the thirteen checks against a healthy KR snapshot set. A LIMIT order
+/// needs no quote (check 13), so none is supplied. `truth` is what
+/// reconciliation says about the instrument (check 3, check 4).
+fn try_preflight(
+    intent: &PreflightIntent,
+    truth: &PositionTruth,
+) -> Result<PreflightPermit, PreflightDeny> {
     preflight(
         intent,
         &BrokerSnapshot::new(
@@ -223,10 +227,21 @@ fn run_preflight(intent: &PreflightIntent) -> PreflightPermit {
             POSITION_REVISION,
         )
         .expect("account snapshot"),
+        Some(truth),
         &ApprovalEvidence::none(),
         PreflightClock::new(NOW_NS),
     )
-    .expect("permit")
+}
+
+/// The same run, for a case that must pass.
+fn run_preflight(intent: &PreflightIntent, truth: &PositionTruth) -> PreflightPermit {
+    try_preflight(intent, truth).expect("permit")
+}
+
+/// A `BOT_OWNED` truth with no open order: the state every hop-3 assertion in
+/// this file is written against.
+fn bot_owned_truth() -> PositionTruth {
+    PositionTruth::new(false, true, None, NOW_NS - SEC_NS).expect("bot-owned truth")
 }
 
 fn pit(base: i64) -> Pit4 {
@@ -353,7 +368,7 @@ fn strategy_14_example_walks_netting_to_a_matched_reconcile() {
     assert_eq!(view.purpose(), Purpose::Exit);
     assert!(!view.adds_risk(), "a discretionary exit adds no risk");
 
-    let permit = run_preflight(&view);
+    let permit = run_preflight(&view, &bot_owned_truth());
     assert_eq!(
         permit.route,
         Route::Shadow,
@@ -1114,4 +1129,125 @@ fn p0_8c0004_a_mismatched_pin_has_to_change_the_intent_it_cannot_be_attached() {
         bound.idempotency_key(),
         "the submit key is account × instrument × intent × revision, which did not change"
     );
+}
+
+// ── 5. ownership report → position truth → preflight ───────────────────
+
+/// One reconciliation pass, two instruments, two opposite verdicts at the gate.
+///
+/// `KR-005930` is ours: our lot and the broker's holding agree, so
+/// [`classify_holdings`] calls it `BOT_OWNED` and a buy passes. `KR-000660` is
+/// on the broker's books and on none of ours — the `OrphanBrokerState` of
+/// IMP-40 §18 — so it is `EXTERNAL`, and the same buy is refused with
+/// `OWNERSHIP_BLOCKED` without the reconciler and the gate sharing a type.
+///
+/// The seam under test is [`PositionTruth::from_ownership`]: both answers are
+/// read off the report's own predicates, per instrument.
+#[test]
+fn an_ownership_report_gates_preflight_per_instrument() {
+    let ours = instrument();
+    let orphan = InstrumentId::new("KR-000660").expect("instrument");
+
+    let report = classify_holdings(
+        &[LocalLot::new(ours.clone(), shares(100), pin("W01")).expect("local lot")],
+        &[
+            BrokerHolding::new(ours.clone(), shares(100)).expect("holding"),
+            BrokerHolding::new(orphan.clone(), shares(40)).expect("holding"),
+        ],
+    )
+    .expect("ownership report");
+    assert_eq!(report.holdings[0].status, OwnershipStatus::BotOwned);
+    assert_eq!(report.holdings[1].status, OwnershipStatus::External);
+    assert_eq!(report.blocked(), vec![&orphan]);
+
+    // ── our own name: not blocked, and the buy passes ─────────────────────
+    let truth = PositionTruth::from_ownership(&report, &ours, NOW_NS - SEC_NS).expect("truth");
+    assert!(!truth.ownership_blocked());
+    assert!(truth.protective_allowed());
+    assert_eq!(
+        truth.reconcile_state(),
+        None,
+        "holdings say nothing about open orders"
+    );
+    assert_eq!(truth.as_of_ns(), NOW_NS - SEC_NS);
+
+    let permit = run_preflight(&buy_view(ours.clone()), &truth);
+    assert_eq!(permit.route, Route::Shadow);
+    assert!(permit.warnings.is_empty());
+
+    // ── the orphan: blocked both ways ─────────────────────────────────────
+    let orphan_truth =
+        PositionTruth::from_ownership(&report, &orphan, NOW_NS - SEC_NS).expect("truth");
+    assert!(orphan_truth.ownership_blocked());
+    assert!(
+        !orphan_truth.protective_allowed(),
+        "IMP-40 §18: the bot never liquidates a holding it did not open"
+    );
+
+    let deny = try_preflight(&buy_view(orphan.clone()), &orphan_truth).expect_err("deny");
+    assert_eq!(deny.reason, DenyReason::OwnershipBlocked);
+    assert_eq!(deny.reason.check(), Some(CheckId::PositionTruth));
+
+    let protective =
+        try_preflight(&protective_view(orphan.clone()), &orphan_truth).expect_err("deny");
+    assert_eq!(protective.reason, DenyReason::OwnershipBlocked);
+
+    // ── a name the report never mentions is a flat position, not missing
+    //    evidence ───────────────────────────────────────────────────────────
+    let untouched = InstrumentId::new("KR-035420").expect("instrument");
+    let untouched_truth =
+        PositionTruth::from_ownership(&report, &untouched, NOW_NS - SEC_NS).expect("truth");
+    assert!(!untouched_truth.ownership_blocked());
+    assert!(untouched_truth.protective_allowed());
+    run_preflight(&buy_view(untouched), &untouched_truth);
+}
+
+/// The other half of the seam: a reconcile finding's state, attached to the
+/// same truth, stops the order the ownership answer alone would have let past.
+#[test]
+fn a_reconcile_finding_state_reaches_the_gate_through_the_same_truth() {
+    let report = classify_holdings(
+        &[LocalLot::new(instrument(), shares(100), pin("W01")).expect("local lot")],
+        &[BrokerHolding::new(instrument(), shares(100)).expect("holding")],
+    )
+    .expect("ownership report");
+    let truth =
+        PositionTruth::from_ownership(&report, &instrument(), NOW_NS - SEC_NS).expect("truth");
+
+    let recovering = truth.with_reconcile(ReconcileState::Recovering);
+    let deny = try_preflight(&buy_view(instrument()), &recovering).expect_err("deny");
+    assert_eq!(deny.reason, DenyReason::ReconcilePending);
+    assert_eq!(deny.reason.check(), Some(CheckId::ReconcileState));
+
+    let lagging = truth.with_reconcile(ReconcileState::Lagging);
+    let permit = run_preflight(&buy_view(instrument()), &lagging);
+    assert_eq!(permit.warnings, vec![Warn::ReconcileLagging]);
+}
+
+/// A buy the healthy fixture permits: 10 shares at 99.00, inside the budget and
+/// on the KR tick grid.
+fn buy_view(instrument_id: InstrumentId) -> PreflightIntent {
+    preflight_view(instrument_id, Side::Buy, Purpose::Add)
+}
+
+/// The protection fallback on the same instrument.
+fn protective_view(instrument_id: InstrumentId) -> PreflightIntent {
+    preflight_view(instrument_id, Side::Sell, Purpose::ProtectiveExit)
+}
+
+fn preflight_view(instrument_id: InstrumentId, side: Side, purpose: Purpose) -> PreflightIntent {
+    PreflightIntent::new(
+        "i-gate",
+        ACCOUNT_ID,
+        MarketId::Kr,
+        instrument_id,
+        side,
+        purpose,
+        PreflightOrderKind::Limit,
+        shares(10),
+        Some(price(9_900)),
+        POSITION_REVISION,
+        ExecutionMode::Shadow,
+    )
+    .expect("preflight intent")
 }

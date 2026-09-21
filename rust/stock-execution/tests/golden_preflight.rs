@@ -12,9 +12,10 @@
 //! Time is a value, never a clock: `NOW_NS` is the decision instant and every
 //! age is written as an offset from it.
 //!
-//! The suite covers each of the eleven checks of `IMP-40` §10 with at least one
-//! deny, both permit routes, the three stale tiers of §17 with their exact
-//! boundaries, the kill/protective carve-outs, the determinism of the check
+//! The suite covers each of the thirteen checks of `IMP-40` §10 with at least
+//! one deny, both permit routes, the three stale tiers of §17 with their exact
+//! boundaries, the kill/protective carve-outs, the ownership and reconcile
+//! gates of `STRATEGY.md` §14 and IMP-40 §18, the determinism of the check
 //! order, and — in [`every_deny_reason_is_produced_by_a_golden`] — every
 //! variant of [`DenyReason`].
 
@@ -23,11 +24,12 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::quality::Quality;
+use stock_domain::reconcile::ReconcileState;
 use stock_execution::preflight::{
     ApprovalEvidence, BrokerSnapshot, CHECK_COUNT, CapitalAccountSnapshot, CheckId, DenyReason,
-    ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PreflightClock,
-    PreflightDeny, PreflightIntent, PreflightOrderKind, PreflightPermit, PreflightQuote, Route,
-    StaleThresholds, WARN_TIER_NS, preflight,
+    ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PositionTruth,
+    PreflightClock, PreflightDeny, PreflightIntent, PreflightOrderKind, PreflightPermit,
+    PreflightQuote, Route, StaleThresholds, WARN_TIER_NS, Warn, preflight,
 };
 use stock_position::{KillState, Purpose, Side};
 
@@ -131,6 +133,7 @@ struct Case {
     market: MarketState,
     quote: Option<PreflightQuote>,
     account: CapitalAccountSnapshot,
+    truth: Option<PositionTruth>,
     approval: ApprovalEvidence,
     now_ns: i64,
 }
@@ -159,6 +162,7 @@ impl Case {
                 7,
             )
             .expect("account"),
+            truth: Some(bot_owned()),
             approval: ApprovalEvidence::none(),
             now_ns: NOW_NS,
         }
@@ -171,6 +175,7 @@ impl Case {
             &self.market,
             self.quote.as_ref(),
             &self.account,
+            self.truth.as_ref(),
             &self.approval,
             PreflightClock::new(self.now_ns),
         )
@@ -204,6 +209,42 @@ fn fresh_quote(quality: Quality, as_of_ns: i64) -> PreflightQuote {
 
 fn full_approval() -> ApprovalEvidence {
     ApprovalEvidence::new(true, true, Some("owner"))
+}
+
+// ───────────────────────────────────────────── position truth (checks 3, 4)
+
+/// When the reconciliation pass behind every `PositionTruth` below ran.
+const TRUTH_AS_OF_NS: i64 = NOW_NS - SEC_NS;
+
+/// `BOT_OWNED`: we opened it and the quantities agree.
+fn bot_owned() -> PositionTruth {
+    PositionTruth::new(false, true, None, TRUTH_AS_OF_NS).expect("bot-owned truth")
+}
+
+/// `UNKNOWN_RECONCILED`: ours, quantity unreconcilable — new entry blocked,
+/// protective exit allowed (`STRATEGY.md` §14).
+fn unknown_reconciled() -> PositionTruth {
+    PositionTruth::new(true, true, None, TRUTH_AS_OF_NS).expect("unknown-reconciled truth")
+}
+
+/// `EXTERNAL`: an orphan holding the bot never opened — blocked both ways
+/// (`IMP-40` §18).
+fn external_orphan() -> PositionTruth {
+    PositionTruth::new(true, false, None, TRUTH_AS_OF_NS).expect("external truth")
+}
+
+/// A bot-owned holding whose open orders are in `state`.
+fn reconciling(state: ReconcileState) -> PositionTruth {
+    bot_owned().with_reconcile(state)
+}
+
+/// One case with the position truth replaced.
+fn case_truth(truth: Option<PositionTruth>, intent: IntentSpec) -> Case {
+    Case {
+        intent,
+        truth,
+        ..Case::base()
+    }
 }
 
 // ───────────────────────────────────────────── deny builders (reused below)
@@ -538,7 +579,267 @@ fn a_snapshot_for_another_account_is_denied_even_for_a_protective_exit() {
     assert_eq!(case.deny().reason, DenyReason::AccountSnapshotMismatch);
 }
 
-// ───────────────────────────── check 3 — execution mode × approval
+// ───────── check 3 — ownership (IMP-40 §18, `STRATEGY.md` §14)
+
+#[test]
+fn a_bot_owned_holding_is_silent() {
+    let permit = case_truth(Some(bot_owned()), IntentSpec::base()).permit();
+    assert!(permit.warnings.is_empty());
+    assert_eq!(permit.route, Route::Shadow);
+}
+
+#[test]
+fn an_external_orphan_denies_a_buy() {
+    let deny = case_truth(Some(external_orphan()), IntentSpec::base()).deny();
+    assert_eq!(deny.reason, DenyReason::OwnershipBlocked);
+    assert_eq!(deny.reason.check(), Some(CheckId::PositionTruth));
+    assert!(!deny.escalate);
+}
+
+/// IMP-40 §18: the bot never liquidates a position it did not open, so the
+/// protective carve-out does not reach an orphan.
+#[test]
+fn an_external_orphan_denies_even_a_protective_exit() {
+    let deny = case_truth(
+        Some(external_orphan()),
+        IntentSpec::sell(Purpose::ProtectiveExit),
+    )
+    .deny();
+    assert_eq!(deny.reason, DenyReason::OwnershipBlocked);
+}
+
+#[test]
+fn an_unknown_reconciled_holding_denies_a_buy() {
+    let deny = case_truth(Some(unknown_reconciled()), IntentSpec::base()).deny();
+    assert_eq!(deny.reason, DenyReason::OwnershipBlocked);
+}
+
+/// `STRATEGY.md` §14 `UNKNOWN_RECONCILED`: new entry blocked, protective exit
+/// allowed.
+#[test]
+fn an_unknown_reconciled_holding_permits_the_protective_fallback() {
+    let permit = case_truth(
+        Some(unknown_reconciled()),
+        IntentSpec::sell(Purpose::ProtectiveExit),
+    )
+    .permit();
+    assert_eq!(permit.warnings, vec![Warn::ProtectiveOverride]);
+    assert_eq!(permit.route, Route::Shadow);
+}
+
+#[test]
+fn an_unknown_reconciled_holding_still_denies_a_planned_reduce() {
+    let deny = case_truth(
+        Some(unknown_reconciled()),
+        IntentSpec::sell(Purpose::Reduce),
+    )
+    .deny();
+    assert_eq!(deny.reason, DenyReason::OwnershipBlocked);
+}
+
+#[test]
+fn an_unknown_reconciled_holding_still_denies_a_discretionary_exit() {
+    let deny = case_truth(Some(unknown_reconciled()), IntentSpec::sell(Purpose::Exit)).deny();
+    assert_eq!(deny.reason, DenyReason::OwnershipBlocked);
+}
+
+#[test]
+fn the_three_ownership_statuses_are_the_three_legal_truths() {
+    for (blocked, protective) in [(false, true), (true, true), (true, false)] {
+        PositionTruth::new(blocked, protective, None, TRUTH_AS_OF_NS).expect("legal truth");
+    }
+}
+
+#[test]
+fn a_truth_that_permits_risk_but_forbids_protection_is_refused() {
+    let err = PositionTruth::new(false, false, None, TRUTH_AS_OF_NS).expect_err("no such status");
+    assert_eq!(err.reason, DenyReason::MalformedSnapshot);
+}
+
+// ───────── check 3 — no position truth at all (fail-closed)
+
+#[test]
+fn missing_position_truth_denies_a_buy() {
+    let deny = case_truth(None, IntentSpec::base()).deny();
+    assert_eq!(deny.reason, DenyReason::PositionTruthMissing);
+    assert_eq!(deny.reason.check(), Some(CheckId::PositionTruth));
+}
+
+#[test]
+fn missing_position_truth_denies_a_discretionary_exit() {
+    let deny = case_truth(None, IntentSpec::sell(Purpose::Exit)).deny();
+    assert_eq!(deny.reason, DenyReason::PositionTruthMissing);
+}
+
+#[test]
+fn missing_position_truth_permits_the_protective_fallback() {
+    let permit = case_truth(None, IntentSpec::sell(Purpose::ProtectiveExit)).permit();
+    assert_eq!(permit.warnings, vec![Warn::ProtectiveOverride]);
+}
+
+// ───────── check 4 — reconcile state (`STRATEGY.md` §14: no re-fire on unknown)
+
+#[test]
+fn no_open_order_is_silent() {
+    assert_eq!(bot_owned().reconcile_state(), None);
+    assert!(
+        case_truth(Some(bot_owned()), IntentSpec::base())
+            .permit()
+            .warnings
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_matched_reconcile_is_silent() {
+    let permit = case_truth(
+        Some(reconciling(ReconcileState::Matched)),
+        IntentSpec::base(),
+    )
+    .permit();
+    assert!(permit.warnings.is_empty());
+}
+
+#[test]
+fn lagging_permits_with_a_reconcile_warning() {
+    let permit = case_truth(
+        Some(reconciling(ReconcileState::Lagging)),
+        IntentSpec::base(),
+    )
+    .permit();
+    assert_eq!(permit.warnings, vec![Warn::ReconcileLagging]);
+}
+
+#[test]
+fn diverged_known_permits_with_a_reconcile_warning() {
+    let permit = case_truth(
+        Some(reconciling(ReconcileState::DivergedKnown)),
+        IntentSpec::base(),
+    )
+    .permit();
+    assert_eq!(permit.warnings, vec![Warn::ReconcileLagging]);
+}
+
+#[test]
+fn recovering_denies_a_planned_add() {
+    let deny = case_truth(
+        Some(reconciling(ReconcileState::Recovering)),
+        IntentSpec::base(),
+    )
+    .deny();
+    assert_eq!(deny.reason, DenyReason::ReconcilePending);
+    assert_eq!(deny.reason.check(), Some(CheckId::ReconcileState));
+    assert!(!deny.escalate);
+}
+
+#[test]
+fn recovering_denies_a_planned_reduce_too() {
+    let deny = case_truth(
+        Some(reconciling(ReconcileState::Recovering)),
+        IntentSpec::sell(Purpose::Reduce),
+    )
+    .deny();
+    assert_eq!(deny.reason, DenyReason::ReconcilePending);
+}
+
+#[test]
+fn recovering_permits_the_protective_fallback() {
+    let permit = case_truth(
+        Some(reconciling(ReconcileState::Recovering)),
+        IntentSpec::sell(Purpose::ProtectiveExit),
+    )
+    .permit();
+    assert_eq!(permit.warnings, vec![Warn::ProtectiveOverride]);
+}
+
+#[test]
+fn diverged_unknown_denies_new_risk() {
+    let deny = case_truth(
+        Some(reconciling(ReconcileState::DivergedUnknown)),
+        IntentSpec::base(),
+    )
+    .deny();
+    assert_eq!(deny.reason, DenyReason::ReconcilePending);
+    assert!(!deny.escalate);
+}
+
+/// The state's own definition is that automation gave up and a human must act,
+/// so the refusal carries the escalation bit.
+#[test]
+fn manual_intervention_required_denies_and_escalates() {
+    let deny = case_truth(
+        Some(reconciling(ReconcileState::ManualInterventionRequired)),
+        IntentSpec::base(),
+    )
+    .deny();
+    assert_eq!(deny.reason, DenyReason::ReconcilePending);
+    assert!(deny.escalate);
+}
+
+#[test]
+fn manual_intervention_required_still_permits_the_protective_fallback() {
+    let permit = case_truth(
+        Some(reconciling(ReconcileState::ManualInterventionRequired)),
+        IntentSpec::sell(Purpose::ProtectiveExit),
+    )
+    .permit();
+    assert_eq!(permit.warnings, vec![Warn::ProtectiveOverride]);
+}
+
+/// An orphan under recovery: the protective exit is refused by ownership, not
+/// permitted by the reconcile carve-out.
+#[test]
+fn an_orphan_under_recovery_denies_the_protective_fallback() {
+    let truth = external_orphan().with_reconcile(ReconcileState::Recovering);
+    let deny = case_truth(Some(truth), IntentSpec::sell(Purpose::ProtectiveExit)).deny();
+    assert_eq!(deny.reason, DenyReason::OwnershipBlocked);
+}
+
+#[test]
+fn every_reconcile_state_is_decided() {
+    for state in ReconcileState::ALL {
+        let case = case_truth(Some(reconciling(state)), IntentSpec::base());
+        match state {
+            ReconcileState::Matched => assert!(
+                case.permit().warnings.is_empty(),
+                "{} should be silent",
+                state.code()
+            ),
+            ReconcileState::Lagging | ReconcileState::DivergedKnown => assert_eq!(
+                case.permit().warnings,
+                vec![Warn::ReconcileLagging],
+                "{} should warn",
+                state.code()
+            ),
+            ReconcileState::DivergedUnknown
+            | ReconcileState::Recovering
+            | ReconcileState::ManualInterventionRequired => assert_eq!(
+                case.deny().reason,
+                DenyReason::ReconcilePending,
+                "{} should deny",
+                state.code()
+            ),
+        }
+    }
+}
+
+#[test]
+fn with_reconcile_replaces_the_state_and_keeps_the_ownership_answer() {
+    let truth = unknown_reconciled().with_reconcile(ReconcileState::Lagging);
+    assert!(truth.ownership_blocked());
+    assert!(truth.protective_allowed());
+    assert_eq!(truth.as_of_ns(), TRUTH_AS_OF_NS);
+    assert_eq!(truth.reconcile_state(), Some(ReconcileState::Lagging));
+    assert_eq!(
+        truth
+            .with_reconcile(ReconcileState::Matched)
+            .reconcile_state(),
+        Some(ReconcileState::Matched),
+        "the last state wins; the caller folds to the worst one"
+    );
+}
+
+// ───────────────────────────── check 5 — execution mode × approval
 
 #[test]
 fn limited_live_without_approval_is_denied() {
@@ -713,7 +1014,6 @@ fn the_escalation_tier_denies_even_a_discretionary_exit() {
 
 #[test]
 fn the_escalation_tier_permits_the_protective_fallback_path() {
-    use stock_execution::preflight::Warn;
     let case = case_stale(ESCALATE_TIER_NS, IntentSpec::sell(Purpose::ProtectiveExit));
     let permit = case.permit();
     assert_eq!(
@@ -729,7 +1029,6 @@ fn the_escalation_tier_permits_the_protective_fallback_path() {
 
 #[test]
 fn the_protective_override_is_recorded_once() {
-    use stock_execution::preflight::Warn;
     // Both the quality branch and the escalation branch want to say it.
     let case = Case {
         intent: IntentSpec::sell(Purpose::ProtectiveExit),
@@ -1017,6 +1316,57 @@ fn account_identity_is_reported_before_a_closed_session() {
 }
 
 #[test]
+fn kill_is_reported_before_ownership() {
+    let case = Case {
+        truth: Some(external_orphan()),
+        ..case_kill_engaged()
+    };
+    assert_eq!(case.deny().reason, DenyReason::KillEngaged);
+}
+
+#[test]
+fn account_identity_is_reported_before_ownership() {
+    let case = Case {
+        truth: Some(external_orphan()),
+        ..case_account_mismatch()
+    };
+    assert_eq!(case.deny().reason, DenyReason::AccountSnapshotMismatch);
+}
+
+#[test]
+fn ownership_is_reported_before_reconcile() {
+    let truth = external_orphan().with_reconcile(ReconcileState::Recovering);
+    let case = case_truth(Some(truth), IntentSpec::base());
+    assert_eq!(case.deny().reason, DenyReason::OwnershipBlocked);
+}
+
+#[test]
+fn missing_truth_is_reported_before_reconcile_can_be_read() {
+    // There is no state to read without a truth, so check 4 is a no-op and the
+    // refusal is check 3's.
+    let case = case_truth(None, IntentSpec::base());
+    assert_eq!(case.deny().reason, DenyReason::PositionTruthMissing);
+}
+
+#[test]
+fn ownership_is_reported_before_a_closed_session() {
+    let case = Case {
+        truth: Some(external_orphan()),
+        ..case_session_closed()
+    };
+    assert_eq!(case.deny().reason, DenyReason::OwnershipBlocked);
+}
+
+#[test]
+fn reconcile_is_reported_before_a_closed_session() {
+    let case = Case {
+        truth: Some(reconciling(ReconcileState::DivergedUnknown)),
+        ..case_session_closed()
+    };
+    assert_eq!(case.deny().reason, DenyReason::ReconcilePending);
+}
+
+#[test]
 fn every_later_failure_yields_to_the_earliest_check() {
     // One case that fails checks 4, 5, 6, 7, 8, 9, 10 and 11 at once.
     let case = Case {
@@ -1045,13 +1395,15 @@ fn every_later_failure_yields_to_the_earliest_check() {
 }
 
 #[test]
-fn check_ids_are_the_eleven_documented_checks_in_order() {
-    assert_eq!(CHECK_COUNT, 11);
+fn check_ids_are_the_thirteen_documented_checks_in_order() {
+    assert_eq!(CHECK_COUNT, 13);
     assert_eq!(
         CheckId::ALL.map(CheckId::code),
         [
             "KILL",
             "ACCOUNT_TRUTH",
+            "POSITION_TRUTH",
+            "RECONCILE_STATE",
             "MODE_APPROVAL",
             "SESSION_CAPABILITY",
             "INSTRUMENT_STATUS",
@@ -1099,6 +1451,12 @@ fn produced_reasons() -> Vec<DenyReason> {
         from_case(case_kill_engaged()),
         from_case(case_account_mismatch()),
         from_case(case_account_truth_degraded()),
+        from_case(case_truth(Some(external_orphan()), IntentSpec::base())),
+        from_case(case_truth(None, IntentSpec::base())),
+        from_case(case_truth(
+            Some(reconciling(ReconcileState::Recovering)),
+            IntentSpec::base(),
+        )),
         from_case(case_limited_live_without_approval()),
         from_case(case_session_closed()),
         from_case(case_order_capability_down()),

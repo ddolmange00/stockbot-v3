@@ -44,7 +44,16 @@
 //!                                      │ ExpectedOrder::from_record
 //!                                      ▼
 //!                                 ExpectedOrder ──classify(·, BrokerOrderView)──▶ ReconcileFinding
+//!
+//! LocalLot + BrokerHolding ──classify_holdings──▶ OwnershipReport
+//!                                      │ PositionTruth::from_ownership
+//!                                      ▼
+//!                                 PositionTruth ─────────────────────────────▶ preflight()
 //! ```
+//!
+//! The second line closes the loop: what reconciliation concluded about a
+//! holding is what the gate refuses to trade over (`STRATEGY.md` §14
+//! `UNKNOWN_RECONCILED`, IMP-40 §18).
 //!
 //! There is deliberately no function here that *runs* that chain: sequencing,
 //! persistence and broker I/O belong to `stock-runtime`/`stock-execd`.
@@ -84,9 +93,9 @@ pub use order::{
 };
 pub use preflight::{
     ApprovalEvidence, BrokerSnapshot, CHECK_COUNT, CapitalAccountSnapshot, CheckId, DenyReason,
-    ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PreflightClock,
-    PreflightDeny, PreflightIntent, PreflightOrderKind, PreflightPermit, PreflightQuote, Route,
-    StaleThresholds, WARN_TIER_NS, Warn, preflight,
+    ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, InstrumentStatus, MarketState, PositionTruth,
+    PreflightClock, PreflightDeny, PreflightIntent, PreflightOrderKind, PreflightPermit,
+    PreflightQuote, Route, StaleThresholds, WARN_TIER_NS, Warn, preflight,
 };
 pub use reconcile::{
     BrokerHolding, BrokerOrderView, BrokerTermination, ExpectedOrder, FillProgress,

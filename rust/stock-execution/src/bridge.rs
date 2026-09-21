@@ -41,11 +41,12 @@
 //! |---|---|
 //! | `execution_mode` | a property of the running profile (`SHADOW` vs `PRODUCTION_LIVE`), not of the intent — the same intent replays under a different mode |
 //! | `market` | [`stock_domain::instrument::InstrumentId`] is an opaque validated string with no venue in it; the [`crate::netting::AccountKey`] is where KR/US lives, so a caller coming from netting passes `order.account.market()` |
-//! | `purpose` | [`stock_position::Purpose`] is the position layer's word for *why* (ADD / REDUCE / EXIT / PROTECTIVE_EXIT). [`OrderIntent`] carries a side and a scenario pin, not a purpose, and inferring "SELL ⇒ exit" would hand a protective-exit carve-out to every sell (`crate::preflight` checks 1 and 6 read `purpose`) |
+//! | `purpose` | [`stock_position::Purpose`] is the position layer's word for *why* (ADD / REDUCE / EXIT / PROTECTIVE_EXIT). [`OrderIntent`] carries a side and a scenario pin, not a purpose, and inferring "SELL ⇒ exit" would hand a protective-exit carve-out to every sell (`crate::preflight` checks 1, 3, 4 and 8 read `purpose`) |
 //! | `intent_revision` | the fourth input of the idempotency key (`IMP-CODE-RULES` §7). It is the runtime's retry counter and is not stored on the record |
 //! | `expected_at_ns` | reconciliation's lag budget needs the instant our record last moved, and nothing in this crate reads a clock (`IMP-CODE-RULES` §4) |
 
 use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Qty;
 use stock_position::{OrderId, Purpose, Side};
@@ -57,8 +58,8 @@ use crate::netting::{BrokerOrder, IntentId, NettingResult};
 use crate::order::{
     OrderEvent, OrderIntent, OrderKind, OrderRecord, PackagePin, ScenarioPin, TimeInForce,
 };
-use crate::preflight::{PreflightIntent, PreflightOrderKind};
-use crate::reconcile::{ExpectedOrder, FillProgress, OrderKey};
+use crate::preflight::{PositionTruth, PreflightIntent, PreflightOrderKind};
+use crate::reconcile::{ExpectedOrder, FillProgress, OrderKey, OwnershipReport};
 
 /// Carries a foreign module's refusal across without losing its wording.
 ///
@@ -261,6 +262,64 @@ impl PreflightIntent {
             execution_mode,
         )
         .map_err(|deny| carried("preflight_intent", deny))
+    }
+}
+
+// ── reconcile → preflight ────────────────────────────────────────────────────
+
+impl PositionTruth {
+    /// Reads one instrument's row out of an [`OwnershipReport`] as the value
+    /// the gate checks.
+    ///
+    /// This adapter is the direction rule made mechanical: [`mod@crate::preflight`]
+    /// never names [`OwnershipReport`], [`crate::reconcile`] never names
+    /// [`PositionTruth`], and the only place the two meet is here. Both answers
+    /// are read off the reconciler's own predicates —
+    /// [`OwnershipReport::blocked`] (which is
+    /// [`crate::reconcile::OwnershipStatus::blocks_new_entry`]) and
+    /// [`crate::reconcile::OwnershipStatus::protective_exit_allowed`] — so no
+    /// classification is restated here.
+    ///
+    /// # An instrument the report does not mention
+    ///
+    /// [`crate::reconcile::classify_holdings`] emits a row per broker holding
+    /// and per local lot, so a name with neither is simply absent. That is a
+    /// flat position, not missing evidence: it is not blocked and there is
+    /// nothing held to protect. Treating absence as a refusal would block every
+    /// first entry the bot ever makes; treating it as *missing* truth
+    /// ([`preflight`](crate::preflight::preflight)'s `None`) would do the same.
+    ///
+    /// `reconcile_state` is left `None` — this report is about holdings, not
+    /// about open orders. A caller that also ran
+    /// [`crate::reconcile::classify`] folds its findings to the worst state for
+    /// this instrument and attaches it with
+    /// [`PositionTruth::with_reconcile`].
+    ///
+    /// `as_of_ns` is a parameter for the same reason every other clock in this
+    /// crate is: nothing here reads one (`IMP-CODE-RULES` §4). It is the
+    /// instant the reconciliation pass that produced `report` ran.
+    ///
+    /// # Errors
+    ///
+    /// [`ExecutionError::InvalidField`] carrying the
+    /// [`crate::preflight::PreflightDeny`] text, when the pair of answers is
+    /// one [`PositionTruth::new`] refuses. No [`OwnershipReport`] produced by
+    /// [`crate::reconcile::classify_holdings`] can reach it — the three
+    /// statuses map onto the three legal pairs — so this is a guard against the
+    /// two predicates drifting apart, not a path a caller is expected to hit.
+    pub fn from_ownership(
+        report: &OwnershipReport,
+        instrument: &InstrumentId,
+        as_of_ns: i64,
+    ) -> Result<PositionTruth, ExecutionError> {
+        let ownership_blocked = report.blocked().contains(&instrument);
+        let protective_allowed = report
+            .holdings
+            .iter()
+            .find(|holding| holding.instrument == *instrument)
+            .is_none_or(|holding| holding.status.protective_exit_allowed());
+        PositionTruth::new(ownership_blocked, protective_allowed, None, as_of_ns)
+            .map_err(|deny| carried("position_truth", deny))
     }
 }
 

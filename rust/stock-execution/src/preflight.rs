@@ -27,7 +27,7 @@
 //!
 //! # Check order
 //!
-//! The eleven checks of IMP-40 §10 run in the fixed order of [`CheckId::ALL`]
+//! The thirteen checks of IMP-40 §10 run in the fixed order of [`CheckId::ALL`]
 //! and the **first** failure returns. The order is part of the contract: when
 //! two conditions fail at once the reported [`DenyReason`] is the one belonging
 //! to the earlier check, so a deny is reproducible from a fixture. Kill is
@@ -38,15 +38,21 @@
 //! |---|---|---|
 //! | 1 | `KILL` | new risk while the kill switch is engaged (§17) |
 //! | 2 | `ACCOUNT_TRUTH` | a snapshot for another account (always), or account truth that is not `HEALTHY` (all but the protection fallback) |
-//! | 3 | `MODE_APPROVAL` | a live mode without approval evidence |
-//! | 4 | `SESSION_CAPABILITY` | a closed session or a broker that cannot take orders |
-//! | 5 | `INSTRUMENT_STATUS` | a halted instrument, or one whose status is unknown |
-//! | 6 | `MARKET_FRESHNESS` | unusable market quality, and the §17 stale tiers |
-//! | 7 | `QTY_POSITIVE` | a zero or negative quantity |
-//! | 8 | `TICK_LOT` | a quantity off the lot grid, a price off the tick grid |
-//! | 9 | `BUYING_POWER` | a buy larger than uncommitted cash |
-//! | 10 | `POSITION_REVISION` | an intent built on a superseded position revision |
-//! | 11 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required |
+//! | 3 | `POSITION_TRUTH` | an order on an instrument whose ownership blocks new risk, and any order with no position truth at all (§18, `STRATEGY.md` §14) |
+//! | 4 | `RECONCILE_STATE` | an order on an instrument whose open orders are not reconciled (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지") |
+//! | 5 | `MODE_APPROVAL` | a live mode without approval evidence |
+//! | 6 | `SESSION_CAPABILITY` | a closed session or a broker that cannot take orders |
+//! | 7 | `INSTRUMENT_STATUS` | a halted instrument, or one whose status is unknown |
+//! | 8 | `MARKET_FRESHNESS` | unusable market quality, and the §17 stale tiers |
+//! | 9 | `QTY_POSITIVE` | a zero or negative quantity |
+//! | 10 | `TICK_LOT` | a quantity off the lot grid, a price off the tick grid |
+//! | 11 | `BUYING_POWER` | a buy larger than uncommitted cash |
+//! | 12 | `POSITION_REVISION` | an intent built on a superseded position revision |
+//! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required |
+//!
+//! Checks 3 and 4 sit next to check 2 because all three ask the same question —
+//! *is our picture of this account and this position true enough to trade on?* —
+//! and all three answer it the same way: only the protection fallback passes.
 //!
 //! # Vocabulary
 //!
@@ -57,11 +63,16 @@
 //! the KRX 호가가격단위 table is not restated. Transport types
 //! (`ipc_domain::*V1`) are not used (`IMP-CODE-RULES` §1).
 //!
-//! Three types here are deliberately *views* rather than the real thing:
+//! Four types here are deliberately *views* rather than the real thing:
 //! [`PreflightIntent`] (of the execution `OrderIntent`), [`PreflightQuote`] (of
-//! `stock_provider::CanonicalQuote`) and [`PreflightOrderKind`]. Preflight
-//! needs only the fields it checks, and taking a narrow view keeps this module
-//! compilable without depending on the crate that owns the full type.
+//! `stock_provider::CanonicalQuote`), [`PreflightOrderKind`] and
+//! [`PositionTruth`] (of [`crate::reconcile::OwnershipReport`] and the
+//! [`ReconcileState`] of this instrument's open orders). Preflight needs only
+//! the fields it checks, and taking a narrow view keeps this module compilable
+//! without depending on the module that owns the full type — which is why
+//! [`PositionTruth::from_ownership`] lives in [`crate::bridge`] with the other
+//! adapters and not here: this module reads `stock-domain`'s [`ReconcileState`]
+//! vocabulary, never [`crate::reconcile`]'s report.
 
 use stock_data::tick::is_tick_aligned;
 use stock_domain::exec_mode::ExecutionMode;
@@ -69,6 +80,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money, Price, Qty};
 use stock_domain::quality::Quality;
+use stock_domain::reconcile::ReconcileState;
 use stock_position::{KillState, Purpose, Side};
 
 // ───────────────────────────────────────────────────────────── vocabulary
@@ -117,7 +129,7 @@ macro_rules! code_enum {
 }
 
 code_enum! {
-    /// The eleven checks of IMP-40 §10, in execution order.
+    /// The thirteen checks of IMP-40 §10, in execution order.
     ///
     /// `ALL` **is** the order: [`preflight`] walks it top to bottom and the
     /// permit returns it as the evidence of what was actually checked.
@@ -126,6 +138,11 @@ code_enum! {
         Kill => "KILL",
         /// Account snapshot identity and broker account truth.
         AccountTruth => "ACCOUNT_TRUTH",
+        /// Ownership of this instrument's holding (§18), and the presence of
+        /// any position truth at all.
+        PositionTruth => "POSITION_TRUTH",
+        /// Reconciliation state of this instrument's open orders.
+        ReconcileState => "RECONCILE_STATE",
         /// Execution mode crossed with approval evidence.
         ModeApproval => "MODE_APPROVAL",
         /// Session open and broker order capability.
@@ -166,6 +183,15 @@ code_enum! {
         AccountSnapshotMismatch => "ACCOUNT_SNAPSHOT_MISMATCH",
         /// Broker account truth is not `HEALTHY`.
         AccountTruthNotHealthy => "ACCOUNT_TRUTH_NOT_HEALTHY",
+        /// The instrument's holding is not ours to trade: an external orphan
+        /// (`IMP-40` §18) or a holding whose quantity could not be reconciled
+        /// (`STRATEGY.md` §14 `UNKNOWN_RECONCILED`).
+        OwnershipBlocked => "OWNERSHIP_BLOCKED",
+        /// No [`PositionTruth`] was supplied, so ownership is unknown.
+        PositionTruthMissing => "POSITION_TRUTH_MISSING",
+        /// This instrument's open orders are not reconciled
+        /// (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지").
+        ReconcilePending => "RECONCILE_PENDING",
         /// A live execution mode without complete approval evidence.
         ApprovalMissing => "APPROVAL_MISSING",
         /// The trading session is not open.
@@ -220,6 +246,10 @@ impl DenyReason {
             DenyReason::AccountSnapshotMismatch | DenyReason::AccountTruthNotHealthy => {
                 CheckId::AccountTruth
             }
+            DenyReason::OwnershipBlocked | DenyReason::PositionTruthMissing => {
+                CheckId::PositionTruth
+            }
+            DenyReason::ReconcilePending => CheckId::ReconcileState,
             DenyReason::ApprovalMissing => CheckId::ModeApproval,
             DenyReason::SessionClosed | DenyReason::OrderCapabilityDown => {
                 CheckId::SessionCapability
@@ -266,6 +296,11 @@ code_enum! {
         /// (`STRATEGY.md` §14 `UNKNOWN_RECONCILED` "보호 청산 허용", IMP-40 §17
         /// "protective policy는 fallback path").
         ProtectiveOverride => "PROTECTIVE_OVERRIDE",
+        /// This instrument's open orders disagree with broker truth in a way
+        /// that is understood and bounded ([`ReconcileState::Lagging`],
+        /// [`ReconcileState::DivergedKnown`]). The order passed; the
+        /// disagreement travels with it.
+        ReconcileLagging => "RECONCILE_LAGGING",
         /// Market data is stale past the escalation tier (§17 "30m operator
         /// escalation"); an operator must be told even though this order passed.
         OperatorEscalation => "OPERATOR_ESCALATION",
@@ -419,7 +454,7 @@ impl PreflightIntent {
     /// on: a blank identifier, and a `Market` order that carries a limit price.
     ///
     /// A non-positive quantity and a `Limit` order without a price are **not**
-    /// refused here — they are checks 7 and 8, and a caller must be able to see
+    /// refused here — they are checks 9 and 10, and a caller must be able to see
     /// which gate stopped them.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -539,7 +574,7 @@ impl BrokerSnapshot {
     /// Builds the snapshot, refusing a lot size below one share.
     ///
     /// There is no default lot: a broker that has not told us its lot grid has
-    /// not been read, and check 8 would otherwise divide by an invented number.
+    /// not been read, and check 10 would otherwise divide by an invented number.
     pub fn new(
         account_truth: Quality,
         session_open: bool,
@@ -592,6 +627,114 @@ impl BrokerSnapshot {
     /// When this snapshot was taken (ns since unix epoch).
     pub const fn observed_at_ns(self) -> i64 {
         self.observed_at_ns
+    }
+}
+
+/// What reconciliation knows about **one instrument's** position, as a value.
+///
+/// # Why a value and not the report
+///
+/// [`crate::reconcile::classify_holdings`] produces an
+/// [`crate::reconcile::OwnershipReport`] over every holding, and
+/// [`crate::reconcile::classify`] produces a
+/// [`crate::reconcile::ReconcileFinding`] per open order. The gate needs
+/// neither shape — it decides for one intent, on one instrument — so it takes
+/// the three answers it acts on and nothing else. The direction is one-way by
+/// construction: [`crate::reconcile`] does not know this type exists, and the
+/// adapter that fills it from a report is [`PositionTruth::from_ownership`] in
+/// [`crate::bridge`].
+///
+/// # The fields
+///
+/// | field | where it comes from |
+/// |---|---|
+/// | `ownership_blocked` | whether this instrument is in [`crate::reconcile::OwnershipReport::blocked`] — that is, [`crate::reconcile::OwnershipStatus::blocks_new_entry`] |
+/// | `protective_allowed` | [`crate::reconcile::OwnershipStatus::protective_exit_allowed`] for this instrument's holding |
+/// | `reconcile_state` | the **worst** [`ReconcileState`] among this instrument's open orders, or `None` when it has none |
+/// | `as_of_ns` | when the reconciliation pass that produced the above ran |
+///
+/// An instrument that appears in no holding is not blocked and its protective
+/// exit is allowed: there is nothing held to quarantine. That is the ordinary
+/// state of every name the bot has never traded, so it must not be a refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PositionTruth {
+    ownership_blocked: bool,
+    protective_allowed: bool,
+    reconcile_state: Option<ReconcileState>,
+    as_of_ns: i64,
+}
+
+impl PositionTruth {
+    /// Builds the truth, refusing the one combination no
+    /// [`crate::reconcile::OwnershipStatus`] can produce.
+    ///
+    /// `BOT_OWNED` is (`false`, `true`), `UNKNOWN_RECONCILED` is
+    /// (`true`, `true`) and `EXTERNAL` is (`true`, `false`). A holding that
+    /// permits new risk while forbidding a protective exit is not a
+    /// conservative reading of anything — it is an input that inverts the
+    /// carve-out, letting entries through on a position the bot may not close.
+    /// It is refused rather than repaired.
+    ///
+    /// # Errors
+    ///
+    /// [`DenyReason::MalformedSnapshot`] for that combination.
+    pub fn new(
+        ownership_blocked: bool,
+        protective_allowed: bool,
+        reconcile_state: Option<ReconcileState>,
+        as_of_ns: i64,
+    ) -> Result<PositionTruth, PreflightDeny> {
+        if !ownership_blocked && !protective_allowed {
+            return Err(PreflightDeny::new(
+                DenyReason::MalformedSnapshot,
+                "position truth allows new risk but forbids a protective exit, \
+                 which is no OwnershipStatus"
+                    .to_string(),
+            ));
+        }
+        Ok(PositionTruth {
+            ownership_blocked,
+            protective_allowed,
+            reconcile_state,
+            as_of_ns,
+        })
+    }
+
+    /// The same truth carrying the reconciliation state of this instrument's
+    /// open orders.
+    ///
+    /// The state **replaces** whatever was there; the caller folds its open
+    /// orders down to the worst one first. Folding here would mean this module
+    /// deciding which of six states is worse than which, and that ordering
+    /// belongs to the reconciler, not to the gate.
+    pub const fn with_reconcile(self, state: ReconcileState) -> PositionTruth {
+        PositionTruth {
+            ownership_blocked: self.ownership_blocked,
+            protective_allowed: self.protective_allowed,
+            reconcile_state: Some(state),
+            as_of_ns: self.as_of_ns,
+        }
+    }
+
+    /// Whether this instrument's holding blocks new risk.
+    pub const fn ownership_blocked(self) -> bool {
+        self.ownership_blocked
+    }
+
+    /// Whether the bot may run a protective exit on this instrument.
+    pub const fn protective_allowed(self) -> bool {
+        self.protective_allowed
+    }
+
+    /// Worst reconciliation state among this instrument's open orders.
+    pub const fn reconcile_state(self) -> Option<ReconcileState> {
+        self.reconcile_state
+    }
+
+    /// When the reconciliation pass behind this truth ran (ns since unix
+    /// epoch).
+    pub const fn as_of_ns(self) -> i64 {
+        self.as_of_ns
     }
 }
 
@@ -994,7 +1137,7 @@ impl ApprovalEvidence {
 
 // ───────────────────────────────────────────────────────────── the gate
 
-/// Runs the eleven checks of IMP-40 §10 in the order of [`CheckId::ALL`] and
+/// Runs the thirteen checks of IMP-40 §10 in the order of [`CheckId::ALL`] and
 /// returns at the first failure.
 ///
 /// See the module docs for the order table and the fail-closed rule. The
@@ -1003,17 +1146,23 @@ impl ApprovalEvidence {
 /// integer [`Fixed`] arithmetic with an overflow reported as
 /// [`DenyReason::NumericOverflow`] rather than wrapped.
 ///
+/// `truth` is `Option` because a caller may genuinely have no reconciliation
+/// answer for this instrument yet — at start-up, or after a pass failed. That
+/// is not a pass: see check 3 in the order table above.
+///
 /// # Errors
 ///
 /// [`PreflightDeny`], carrying the single [`DenyReason`] of the first check
 /// that refused. Because the order is fixed, the reason is deterministic when
 /// several conditions fail at once.
+#[allow(clippy::too_many_arguments)]
 pub fn preflight(
     intent: &PreflightIntent,
     broker: &BrokerSnapshot,
     market: &MarketState,
     quote: Option<&PreflightQuote>,
     account: &CapitalAccountSnapshot,
+    truth: Option<&PositionTruth>,
     approval: &ApprovalEvidence,
     now: PreflightClock,
 ) -> Result<PreflightPermit, PreflightDeny> {
@@ -1021,6 +1170,8 @@ pub fn preflight(
 
     check_kill(intent, market, &mut warnings)?;
     check_account_truth(intent, broker, account, &mut warnings)?;
+    check_position_truth(intent, truth, &mut warnings)?;
+    check_reconcile_state(intent, truth, &mut warnings)?;
     let route = check_mode_approval(intent, approval)?;
     check_session_capability(broker)?;
     check_instrument_status(broker)?;
@@ -1124,7 +1275,133 @@ fn check_account_truth(
     Ok(())
 }
 
-/// Check 3 — execution mode crossed with approval evidence (`STRATEGY.md` §14).
+/// Check 3 — the instrument's holding must be ours to trade.
+///
+/// This is where [`crate::reconcile::classify_holdings`] reaches the order
+/// path. Two rules meet here and they agree:
+///
+/// * `IMP-40` §18 — a broker holding we never opened gets **no** owner
+///   assigned, and "보호/reconcile 우선": it is quarantined from the entry logic
+///   *and* from the exit logic, which is why
+///   [`crate::reconcile::OwnershipStatus::External`] reports
+///   `protective_exit_allowed() == false` and a protective exit on it is
+///   refused here too. The bot never liquidates a position it did not open.
+/// * `STRATEGY.md` §14 — a holding whose quantity cannot be reconciled is
+///   `UNKNOWN_RECONCILED`: "신규 진입 차단 · 보호 청산 허용". It blocks and its
+///   protective exit is allowed, so the fallback passes carrying
+///   [`Warn::ProtectiveOverride`].
+///
+/// Everything that is neither is refused, including a discretionary
+/// [`Purpose::Exit`] and a planned [`Purpose::Reduce`] — the same line check 2
+/// draws on unreadable account truth, for the same reason: a reduce sized
+/// against a quantity we cannot confirm is an order against a book we cannot
+/// read. What is refused here becomes the reconcile path of IMP-40 §11.
+///
+/// A missing [`PositionTruth`] is the fail-closed case of `IMP-CODE-RULES` §10:
+/// required truth that could not be read is not a neutral value. New risk and
+/// discretionary orders refuse with [`DenyReason::PositionTruthMissing`]; the
+/// protection fallback stays open, because an exit blocked by an entry gate is
+/// the one failure mode §18's "보호 우선" forbids.
+fn check_position_truth(
+    intent: &PreflightIntent,
+    truth: Option<&PositionTruth>,
+    warnings: &mut Vec<Warn>,
+) -> Result<(), PreflightDeny> {
+    let Some(truth) = truth else {
+        if !intent.is_protective() {
+            return Err(PreflightDeny::new(
+                DenyReason::PositionTruthMissing,
+                format!(
+                    "no position truth for {} and {} is not the protection fallback",
+                    intent.instrument(),
+                    intent.purpose().code()
+                ),
+            ));
+        }
+        push_once(warnings, Warn::ProtectiveOverride);
+        return Ok(());
+    };
+
+    if !truth.ownership_blocked() {
+        return Ok(());
+    }
+    if intent.is_protective() && truth.protective_allowed() {
+        push_once(warnings, Warn::ProtectiveOverride);
+        return Ok(());
+    }
+    Err(PreflightDeny::new(
+        DenyReason::OwnershipBlocked,
+        format!(
+            "{} is blocked as of {}; {} {} is not an allowed protective exit \
+             (protective_allowed {})",
+            intent.instrument(),
+            truth.as_of_ns(),
+            intent.side().code(),
+            intent.purpose().code(),
+            truth.protective_allowed()
+        ),
+    ))
+}
+
+/// Check 4 — this instrument's open orders must be reconciled.
+///
+/// `STRATEGY.md` §14 states the rule for the order FSM — "unknown 은 재발사 전
+/// reconcile", "UNKNOWN 에서 재발사 금지" — and this is that rule where an order
+/// is actually stopped. The six [`ReconcileState`]s split three ways:
+///
+/// * [`ReconcileState::Matched`], and no open order at all (`None`) — silent;
+/// * [`ReconcileState::Lagging`] and [`ReconcileState::DivergedKnown`] — the
+///   disagreement is bounded and its cause is named, so the order passes
+///   carrying [`Warn::ReconcileLagging`];
+/// * [`ReconcileState::DivergedUnknown`], [`ReconcileState::Recovering`] and
+///   [`ReconcileState::ManualInterventionRequired`] — truth is being re-derived
+///   or has been handed to a human. Only the allowed protective exit passes.
+///
+/// [`ReconcileState::ManualInterventionRequired`] denies with `escalate` set:
+/// the state's own definition is that automation has given up and a human must
+/// act, so a refusal that nobody is told about would be the wrong shape.
+fn check_reconcile_state(
+    intent: &PreflightIntent,
+    truth: Option<&PositionTruth>,
+    warnings: &mut Vec<Warn>,
+) -> Result<(), PreflightDeny> {
+    let Some(truth) = truth else {
+        return Ok(());
+    };
+    let Some(state) = truth.reconcile_state() else {
+        return Ok(());
+    };
+    match state {
+        ReconcileState::Matched => Ok(()),
+        ReconcileState::Lagging | ReconcileState::DivergedKnown => {
+            push_once(warnings, Warn::ReconcileLagging);
+            Ok(())
+        }
+        ReconcileState::DivergedUnknown
+        | ReconcileState::Recovering
+        | ReconcileState::ManualInterventionRequired => {
+            if intent.is_protective() && truth.protective_allowed() {
+                push_once(warnings, Warn::ProtectiveOverride);
+                return Ok(());
+            }
+            let detail = format!(
+                "{} is {} as of {}; {} {} may not be fired before reconcile",
+                intent.instrument(),
+                state.code(),
+                truth.as_of_ns(),
+                intent.side().code(),
+                intent.purpose().code()
+            );
+            Err(if state == ReconcileState::ManualInterventionRequired {
+                PreflightDeny::escalating(DenyReason::ReconcilePending, detail)
+            } else {
+                PreflightDeny::new(DenyReason::ReconcilePending, detail)
+            })
+        }
+    }
+}
+
+/// Check 5 — execution mode crossed with approval evidence (`STRATEGY.md` §14).
 ///
 /// `REPLAY`, `SHADOW` and `LIVE_DRY_RUN` earn a [`Route::Shadow`] permit: the
 /// order path is exercised in full but nothing may reach a broker, which is why
@@ -1157,7 +1434,7 @@ fn check_mode_approval(
     }
 }
 
-/// Check 4 — the session must be open and the broker able to take orders.
+/// Check 6 — the session must be open and the broker able to take orders.
 fn check_session_capability(broker: &BrokerSnapshot) -> Result<(), PreflightDeny> {
     if !broker.session_open() {
         return Err(PreflightDeny::new(
@@ -1180,7 +1457,7 @@ fn check_session_capability(broker: &BrokerSnapshot) -> Result<(), PreflightDeny
     Ok(())
 }
 
-/// Check 5 — instrument tradability. `Unknown` refuses: an instrument whose
+/// Check 7 — instrument tradability. `Unknown` refuses: an instrument whose
 /// status could not be read is not an instrument that is known to trade.
 fn check_instrument_status(broker: &BrokerSnapshot) -> Result<(), PreflightDeny> {
     match broker.instrument_status() {
@@ -1196,7 +1473,7 @@ fn check_instrument_status(broker: &BrokerSnapshot) -> Result<(), PreflightDeny>
     }
 }
 
-/// Check 6 — market data quality and the three stale tiers of §17.
+/// Check 8 — market data quality and the three stale tiers of §17.
 ///
 /// Quality is judged before age, because an age computed from a `MISSING` feed
 /// is not an age. Then, with `age = now − last_market_event`:
@@ -1296,7 +1573,7 @@ fn push_once(warnings: &mut Vec<Warn>, warn: Warn) {
     }
 }
 
-/// Check 7 — quantity strictly positive.
+/// Check 9 — quantity strictly positive.
 fn check_qty_positive(intent: &PreflightIntent) -> Result<(), PreflightDeny> {
     if intent.qty().raw() <= 0 {
         return Err(PreflightDeny::new(
@@ -1311,7 +1588,7 @@ fn check_qty_positive(intent: &PreflightIntent) -> Result<(), PreflightDeny> {
     Ok(())
 }
 
-/// Check 8 — the lot grid and the tick grid.
+/// Check 10 — the lot grid and the tick grid.
 ///
 /// Quantity must be whole shares (`scale == 0`) and a multiple of the broker's
 /// lot. A limit order must carry a price and that price must already sit on the
@@ -1377,13 +1654,13 @@ fn check_tick_lot(intent: &PreflightIntent, broker: &BrokerSnapshot) -> Result<(
     }
 }
 
-/// Check 9 — uncommitted cash must cover a buy.
+/// Check 11 — uncommitted cash must cover a buy.
 ///
 /// Sells are skipped: a sell releases capital rather than consuming it.
 /// The comparison is `qty × price <= cash_available − cash_reserved`, all in
 /// integer [`Fixed`] arithmetic, and an exact equality passes. A market buy
 /// prices against the ask, so a market buy with no quote refuses with
-/// [`DenyReason::QuoteRequired`] here rather than reaching check 11 with an
+/// [`DenyReason::QuoteRequired`] here rather than reaching check 13 with an
 /// invented price.
 fn check_buying_power(
     intent: &PreflightIntent,
@@ -1417,7 +1694,7 @@ fn check_buying_power(
             format!("notional {} x {} left i64", price.raw(), intent.qty().raw()),
         )
     })?;
-    // `qty` is whole shares (check 8), so the product stays on the price grid.
+    // `qty` is whole shares (check 10), so the product stays on the price grid.
     let notional = Money::new(notional_raw, price.scale()).map_err(|err| {
         PreflightDeny::new(
             DenyReason::NumericOverflow,
@@ -1481,7 +1758,7 @@ fn compare_money(left: Money, right: Money) -> Result<core::cmp::Ordering, Prefl
     Ok(left.raw().cmp(&right.raw()))
 }
 
-/// Check 10 — the intent must have been built on the current position
+/// Check 12 — the intent must have been built on the current position
 /// revision, so a fill that landed between decision and submit cannot be
 /// traded over.
 fn check_position_revision(
@@ -1501,7 +1778,7 @@ fn check_position_revision(
     Ok(())
 }
 
-/// Check 11 — quote presence, age and quality.
+/// Check 13 — quote presence, age and quality.
 ///
 /// A market order always needs a quote. A limit order carries its own price and
 /// may pass without one; but a quote that *is* supplied is held to the same
