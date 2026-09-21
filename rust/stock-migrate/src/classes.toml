@@ -1,0 +1,194 @@
+# Class rules for `data/observe` (S8 E-4b, `ARCHITECTURE.md` §6).
+#
+# The rules are data, not code, because the tree is a measured fact that changes
+# between runs: a new producer adds a directory, and the operator has to be able
+# to classify it without a rebuild. `stock-migrate inventory --rules <path>`
+# loads a replacement file with this same shape.
+#
+# Matching: `path` is relative to the observe root and `/` separated. `*` matches
+# any run of characters inside one segment, `**` matches any number of segments
+# (including none). Rules are tried in file order and the **first match wins**,
+# so narrow rules come before broad ones. A path no rule matches is `UNMAPPED`
+# and is reported grouped by its top-level entry — never dropped.
+#
+# `class` is the migration destination judgement, one of:
+#   BARS                 -> lake/canonical/bars           (this crate's `bars` command)
+#   FEATURES_CANDIDATE   -> lake/features
+#   DECISIONS_CANDIDATE  -> decisions/ + lake/canonical/candidates
+#   RAW_ARCHIVE          -> archive/legacy_json (source payload or regenerable cache)
+#   LOG                  -> runtime log, no lake destination
+#   GENERATIONAL_SQLITE  -> superseded bulk index generations (OPS-16 keep 1+1)
+#   ORPHAN_TMP           -> crashed atomic write, no destination
+#   UNMAPPED             -> not yet judged
+
+schema_version = "observe_class_rules.v1"
+
+# ── bars ────────────────────────────────────────────────────────────────────
+
+[[rule]]
+id = "chart_series_daily"
+pattern = "chart_series/*_1d.json"
+class = "BARS"
+note = "latest daily chart per instrument; the only input of `stock-migrate bars`"
+
+[[rule]]
+id = "chart_series_intraday_1m"
+pattern = "chart_series/*_1m.json"
+class = "BARS"
+note = "intraday cache; bars.v1 tf=M1 partition, not converted in E-4b"
+
+[[rule]]
+id = "chart_series_intraday_5m"
+pattern = "chart_series/*_5m.json"
+class = "BARS"
+note = "intraday cache; bars.v1 tf=M5 partition, not converted in E-4b"
+
+[[rule]]
+id = "chart_series_intraday_15m"
+pattern = "chart_series/*_15m.json"
+class = "BARS"
+note = "intraday cache; bars.v1 tf=M15 partition, not converted in E-4b"
+
+[[rule]]
+id = "chart_series_revisions"
+pattern = "chart_series/by_id/*.json"
+class = "RAW_ARCHIVE"
+note = "immutable per-revision copies behind `bar_set_id`; superseded by lake generations"
+
+# ── features ────────────────────────────────────────────────────────────────
+
+[[rule]]
+id = "factor_snapshots"
+pattern = "factor_snapshots/*.jsonl"
+class = "FEATURES_CANDIDATE"
+note = "per-market daily factor rows -> lake/features long format"
+
+[[rule]]
+id = "first5m_volume"
+pattern = "first5m_volume/*.jsonl"
+class = "FEATURES_CANDIDATE"
+note = "opening-volume feature rows -> lake/features"
+
+[[rule]]
+id = "sector_snapshots"
+pattern = "sector_*_snapshot_*.json"
+class = "FEATURES_CANDIDATE"
+note = "sector RS / flow snapshots -> lake/features"
+
+# ── decisions / candidates ──────────────────────────────────────────────────
+
+[[rule]]
+id = "candidates"
+pattern = "candidates/*.json"
+class = "DECISIONS_CANDIDATE"
+note = "candidate.v1 scan output -> lake/canonical/candidates (display + measurement)"
+
+[[rule]]
+id = "reject_records"
+pattern = "reject_records/*.jsonl"
+class = "DECISIONS_CANDIDATE"
+note = "why-not rows -> decisions/ history"
+
+[[rule]]
+id = "live_session_audit"
+pattern = "live_session_audit/*.json"
+class = "DECISIONS_CANDIDATE"
+note = "per-session audit -> decisions/ history"
+
+# ── generational bulk indexes (OPS-16 rule R1) ──────────────────────────────
+
+[[rule]]
+id = "sec_generations"
+pattern = "sec_*/generations/**"
+class = "GENERATIONAL_SQLITE"
+note = "SEC bulk index generations; keep newest 1 + previous 1, rest are deletion candidates"
+
+[[rule]]
+id = "sec_source_payloads"
+pattern = "sec_*/*.zip"
+class = "RAW_ARCHIVE"
+note = "downloaded SEC bulk payload; re-downloadable, archive before deleting"
+
+[[rule]]
+id = "sec_manifests"
+pattern = "sec_*/*.json"
+class = "RAW_ARCHIVE"
+note = "generation pointer / manifest; protects a generation from R1, never a candidate"
+
+# ── caches (TTL, regenerable) ───────────────────────────────────────────────
+
+[[rule]]
+id = "dart_analysis_cache"
+pattern = "dart_analysis_cache/*.json"
+class = "RAW_ARCHIVE"
+note = "DART parsed-document cache with no TTL; retention rule R2"
+
+[[rule]]
+id = "company_analysis"
+pattern = "company_analysis/*.json"
+class = "RAW_ARCHIVE"
+note = "per-instrument analysis cache, regenerable"
+
+[[rule]]
+id = "display_extended_charts"
+pattern = "display_extended_charts/*.json"
+class = "RAW_ARCHIVE"
+note = "display-only chart cache, regenerable"
+
+[[rule]]
+id = "dashboard_cache"
+pattern = "dashboard_cache/*.json"
+class = "RAW_ARCHIVE"
+note = "dashboard lookup cache, regenerable"
+
+[[rule]]
+id = "broker_reports"
+pattern = "broker_reports/**"
+class = "RAW_ARCHIVE"
+note = "parsed owner-supplied reports; originals live in data/inbox"
+
+[[rule]]
+id = "surface_snapshots"
+pattern = "surface_*snapshot.json"
+class = "RAW_ARCHIVE"
+note = "full surface snapshot; retention rule R4 reports the desk/base duplicate"
+
+# ── logs ────────────────────────────────────────────────────────────────────
+
+[[rule]]
+id = "logs"
+pattern = "*.log"
+class = "LOG"
+note = "runtime log at the observe root"
+
+[[rule]]
+id = "rotated_logs"
+pattern = "*.log.*"
+class = "LOG"
+note = "rotated runtime log"
+
+[[rule]]
+id = "watchdog_ledger"
+pattern = "runner_watchdog.jsonl"
+class = "LOG"
+note = "runner watchdog observation ledger"
+
+[[rule]]
+id = "bar_integrity_ledger"
+pattern = "bar_integrity_verdicts-*.jsonl"
+class = "LOG"
+note = "daily bar integrity verdict ledger"
+
+[[rule]]
+id = "mem_watch"
+pattern = "mem_watch.csv"
+class = "LOG"
+note = "memory watch sampling"
+
+# ── crashed atomic writes ───────────────────────────────────────────────────
+
+[[rule]]
+id = "orphan_tmp"
+pattern = "tmp*.tmp"
+class = "ORPHAN_TMP"
+note = "temp file of an atomic write that never renamed; retention rule R3"

@@ -1,0 +1,312 @@
+//! `stock-migrate` — command line over [`stock_migrate`].
+//!
+//! ```text
+//! stock-migrate inventory --observe-root <dir> --out <dir> [--rules <file>]
+//! stock-migrate bars      --observe-root <dir> --lake-root <dir> --out <dir>
+//!                         [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
+//! stock-migrate retention --observe-root <dir> --out <dir>
+//!                         [--archive-root <dir>] [--dart-ttl-days N] [--tmp-age-days N]
+//!                         [--as-of <RFC3339>] [--apply --approval-file <file>]
+//! ```
+//!
+//! Dry run is the default everywhere: without `--apply` the tools read and write
+//! their report, nothing else. `retention --apply` additionally requires
+//! `--approval-file` (`.claude/rules/workflow.md` §7).
+//!
+//! Exit codes: `0` done, `1` a verification mismatch the operator must look at,
+//! `2` a usage error or a failure that stopped the run.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use chrono::{DateTime, NaiveDate};
+use stock_domain::market::MarketId;
+use stock_migrate::error::MigrateError;
+use stock_migrate::{bars, inventory, retention};
+
+/// Printed by `--help` and by every usage error.
+const USAGE: &str = "\
+stock-migrate — data/observe JSON retirement tools (S8 E-4b)
+
+  stock-migrate inventory --observe-root <dir> --out <dir> [--rules <file>]
+  stock-migrate bars      --observe-root <dir> --lake-root <dir> --out <dir>
+                          [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
+  stock-migrate retention --observe-root <dir> --out <dir> [--archive-root <dir>]
+                          [--dart-ttl-days N] [--tmp-age-days N] [--as-of <RFC3339>]
+                          [--apply --approval-file <file>]
+
+Dry run is the default. --apply writes; `retention --apply` also needs an owner
+approval file containing exactly `APPROVED-BY-OWNER <YYYY-MM-DD>`.
+";
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .init();
+    match run() {
+        Ok(code) => code,
+        Err(err) => {
+            tracing::error!("{err}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Parsed command line.
+struct Args {
+    command: String,
+    flags: Vec<(String, Option<String>)>,
+}
+
+impl Args {
+    fn parse(raw: Vec<String>) -> Result<Option<Args>, MigrateError> {
+        let mut iter = raw.into_iter().skip(1);
+        let Some(command) = iter.next() else {
+            return Ok(None);
+        };
+        if command == "--help" || command == "-h" {
+            return Ok(None);
+        }
+        let mut flags = Vec::new();
+        let mut pending = iter.collect::<Vec<_>>().into_iter().peekable();
+        while let Some(token) = pending.next() {
+            let Some(name) = token.strip_prefix("--") else {
+                return Err(MigrateError::invalid(
+                    "argument",
+                    format!("{token:?} is not a --flag"),
+                ));
+            };
+            let value = match pending.peek() {
+                Some(next) if !next.starts_with("--") => pending.next(),
+                _ => None,
+            };
+            flags.push((name.to_string(), value));
+        }
+        Ok(Some(Args { command, flags }))
+    }
+
+    fn value(&self, name: &str) -> Result<Option<&str>, MigrateError> {
+        let mut found = self.flags.iter().filter(|(flag, _)| flag == name);
+        let Some((_, value)) = found.next() else {
+            return Ok(None);
+        };
+        if found.next().is_some() {
+            return Err(MigrateError::invalid(name, "given more than once"));
+        }
+        match value {
+            Some(value) => Ok(Some(value.as_str())),
+            None => Err(MigrateError::invalid(name, "needs a value")),
+        }
+    }
+
+    fn required(&self, name: &str) -> Result<&str, MigrateError> {
+        self.value(name)?
+            .ok_or_else(|| MigrateError::invalid(name, "is required"))
+    }
+
+    fn path(&self, name: &str) -> Result<PathBuf, MigrateError> {
+        Ok(PathBuf::from(self.required(name)?))
+    }
+
+    fn switch(&self, name: &str) -> Result<bool, MigrateError> {
+        let mut found = self.flags.iter().filter(|(flag, _)| flag == name);
+        let Some((_, value)) = found.next() else {
+            return Ok(false);
+        };
+        if value.is_some() {
+            return Err(MigrateError::invalid(name, "takes no value"));
+        }
+        Ok(true)
+    }
+
+    /// Refuses a flag this command does not know, instead of ignoring it: a
+    /// silently dropped `--limit` would make a partial run look complete.
+    fn reject_unknown(&self, known: &[&str]) -> Result<(), MigrateError> {
+        for (flag, _) in &self.flags {
+            if !known.contains(&flag.as_str()) {
+                return Err(MigrateError::invalid(
+                    "argument",
+                    format!("--{flag} is not a flag of `{}`", self.command),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn run() -> Result<ExitCode, MigrateError> {
+    let Some(args) = Args::parse(std::env::args().collect())? else {
+        print!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    };
+    match args.command.as_str() {
+        "inventory" => run_inventory(&args),
+        "bars" => run_bars(&args),
+        "retention" => run_retention(&args),
+        other => Err(MigrateError::invalid(
+            "command",
+            format!("{other:?} is not one of inventory, bars, retention"),
+        )),
+    }
+}
+
+fn run_inventory(args: &Args) -> Result<ExitCode, MigrateError> {
+    args.reject_unknown(&["observe-root", "out", "rules", "dry-run"])?;
+    let observe_root = args.path("observe-root")?;
+    let out = args.path("out")?;
+    let rules = match args.value("rules")? {
+        Some(path) => inventory::ClassRules::load(Path::new(path))?,
+        None => inventory::ClassRules::embedded()?,
+    };
+    let report = inventory::build_report(&observe_root, &rules)?;
+    let written = inventory::write_inventory(&report, &out)?;
+    tracing::info!(
+        files = report.total_files,
+        bytes = report.total_bytes,
+        report = %written.display(),
+        "inventory complete"
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_bars(args: &Args) -> Result<ExitCode, MigrateError> {
+    args.reject_unknown(&[
+        "observe-root",
+        "lake-root",
+        "out",
+        "market",
+        "since",
+        "limit",
+        "apply",
+        "dry-run",
+    ])?;
+    let observe_root = args.path("observe-root")?;
+    let lake_root = args.path("lake-root")?;
+    let out = args.path("out")?;
+    let mut options = bars::BarsOptions::new(&observe_root, &lake_root);
+    options.apply = apply_requested(args)?;
+    if let Some(code) = args.value("market")? {
+        options.market = Some(MarketId::from_code(code)?);
+    }
+    if let Some(since) = args.value("since")? {
+        options.since = Some(
+            NaiveDate::parse_from_str(since, "%Y-%m-%d")
+                .map_err(|err| MigrateError::invalid("since", err.to_string()))?,
+        );
+    }
+    if let Some(limit) = args.value("limit")? {
+        options.limit = Some(
+            limit
+                .parse()
+                .map_err(|err| MigrateError::invalid("limit", format!("{limit:?}: {err}")))?,
+        );
+    }
+    let report = bars::run(&options)?;
+    let written = bars::write_report(&report, &out)?;
+    tracing::info!(
+        dry_run = report.dry_run,
+        files_ok = report.files_ok,
+        files_skipped = report.files_skipped,
+        partitions = report.partitions.len(),
+        rows = report.rows_total,
+        mismatches = report.mismatches,
+        report = %written.display(),
+        "bars migration complete"
+    );
+    if report.is_clean() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        tracing::error!(
+            mismatches = report.mismatches,
+            "committed rows do not match the source; see the report"
+        );
+        Ok(ExitCode::from(1))
+    }
+}
+
+fn run_retention(args: &Args) -> Result<ExitCode, MigrateError> {
+    args.reject_unknown(&[
+        "observe-root",
+        "out",
+        "archive-root",
+        "dart-ttl-days",
+        "tmp-age-days",
+        "keep-generations",
+        "as-of",
+        "apply",
+        "approval-file",
+        "dry-run",
+    ])?;
+    let observe_root = args.path("observe-root")?;
+    let out = args.path("out")?;
+    let archive_root = match args.value("archive-root")? {
+        Some(path) => PathBuf::from(path),
+        None => retention::default_archive_root(&observe_root)?,
+    };
+    let as_of_ns = match args.value("as-of")? {
+        Some(raw) => DateTime::parse_from_rfc3339(raw)
+            .map_err(|err| MigrateError::invalid("as-of", format!("{raw:?}: {err}")))?
+            .timestamp_nanos_opt()
+            .ok_or_else(|| MigrateError::invalid("as-of", "leaves the nanosecond range"))?,
+        None => stock_migrate::system_time_to_ns(&observe_root, std::time::SystemTime::now())?,
+    };
+    let mut params = retention::RetentionParams::new(as_of_ns);
+    if let Some(days) = args.value("dart-ttl-days")? {
+        params.dart_ttl_days = days
+            .parse()
+            .map_err(|err| MigrateError::invalid("dart-ttl-days", format!("{days:?}: {err}")))?;
+    }
+    if let Some(days) = args.value("tmp-age-days")? {
+        params.tmp_age_days = days
+            .parse()
+            .map_err(|err| MigrateError::invalid("tmp-age-days", format!("{days:?}: {err}")))?;
+    }
+    if let Some(keep) = args.value("keep-generations")? {
+        params.keep_generations = keep
+            .parse()
+            .map_err(|err| MigrateError::invalid("keep-generations", format!("{keep:?}: {err}")))?;
+    }
+
+    let plan = retention::build_plan(&observe_root, &archive_root, params)?;
+    let written = retention::write_plan(&plan, &out)?;
+    tracing::info!(
+        candidates = plan.total_candidates,
+        bytes = plan.total_bytes,
+        plan = %written.display(),
+        "retention plan written"
+    );
+
+    if !apply_requested(args)? {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let approval_path =
+        args.value("approval-file")?
+            .ok_or_else(|| MigrateError::ApprovalRefused {
+                reason: "--apply needs --approval-file <path>".to_string(),
+            })?;
+    let approval = retention::read_approval(Path::new(approval_path))?;
+    let applied = retention::apply_plan(&plan, &observe_root, &archive_root, &approval)?;
+    tracing::warn!(
+        approval = %applied.approval,
+        entries = applied.applied.len(),
+        bytes = applied.bytes,
+        "retention plan applied"
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--apply` turns the dry run off; `--dry-run` is accepted so a script can say
+/// the default out loud, and the two together are a contradiction rather than a
+/// precedence puzzle.
+fn apply_requested(args: &Args) -> Result<bool, MigrateError> {
+    let apply = args.switch("apply")?;
+    let dry_run = args.switch("dry-run")?;
+    if apply && dry_run {
+        return Err(MigrateError::invalid(
+            "argument",
+            "--apply and --dry-run contradict each other",
+        ));
+    }
+    Ok(apply)
+}
