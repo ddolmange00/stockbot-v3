@@ -23,17 +23,9 @@
 //! the same outcome as before this module existed: the file is left exactly as
 //! it is.
 //!
-//! **Nothing here is additive.** `CREATE TABLE / INDEX / TRIGGER IF NOT EXISTS`
-//! is applied by [`super::open_with_wal`] on every open, so a table, index or
-//! trigger that a later generation only *adds* needs no step: the DDL creates it
-//! whether or not a migration ran. The steps are therefore exactly the changes
-//! `IF NOT EXISTS` cannot make — a `CHECK` widened, a column added to an existing
-//! table, a column renamed — and each of those is a table rewrite, because SQLite
-//! `ALTER TABLE` cannot change a `CHECK`.
-//!
-//! That split is also what makes a crash between `COMMIT` and the DDL harmless:
-//! the file is at the new generation but may be missing an additive object, and
-//! the next open applies the idempotent DDL and completes it.
+//! IPC tables are explicit additive migration steps: their creation and the
+//! version bump commit together. The historical generation-1 rewrites retain
+//! their original behavior; subsequent open still applies the idempotent DDL.
 
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -43,7 +35,7 @@ code_enum! {
     /// Which state database a migration path belongs to.
     ///
     /// One kind per file, because the three files version independently:
-    /// `runtime.sqlite` is at generation 3 while the other two are at 2.
+    /// Runtime, execution and human are at generations 4, 3 and 2 respectively.
     pub enum DbKind {
         /// `data/state/runtime.sqlite` ([`super::RUNTIME_DDL`]).
         Runtime => "RUNTIME",
@@ -338,23 +330,37 @@ CREATE INDEX IF NOT EXISTS ix_orders_broker_id ON orders (broker_order_id);
 /// themselves need no step, because they are additive and
 /// `migrations/registry.sql` creates them with `IF NOT EXISTS` on every open; so
 /// does the `open_positions_pin_is_immutable` trigger.
-pub const RUNTIME_MIGRATIONS: &[Migration] = &[Migration {
-    from: 1,
-    to: 3,
-    steps: &[
-        LEASE_1_TO_NS,
-        RUNTIME_OPEN_ORDERS_1_TO_3,
-        RUNTIME_CAPITAL_GUARD_1_TO_3,
-        RUNTIME_CAPITAL_RESERVATIONS_1_TO_3,
-    ],
-}];
+pub const RUNTIME_MIGRATIONS: &[Migration] = &[
+    Migration {
+        from: 1,
+        to: 3,
+        steps: &[
+            LEASE_1_TO_NS,
+            RUNTIME_OPEN_ORDERS_1_TO_3,
+            RUNTIME_CAPITAL_GUARD_1_TO_3,
+            RUNTIME_CAPITAL_RESERVATIONS_1_TO_3,
+        ],
+    },
+    Migration {
+        from: 3,
+        to: 4,
+        steps: &[super::IPC_DDL],
+    },
+];
 
-/// `execution.sqlite` generation 1 → 2.
-pub const EXECUTION_MIGRATIONS: &[Migration] = &[Migration {
-    from: 1,
-    to: 2,
-    steps: &[LEASE_1_TO_NS, EXECUTION_ORDERS_1_TO_2],
-}];
+/// `execution.sqlite` generation 1 → 2 → 3.
+pub const EXECUTION_MIGRATIONS: &[Migration] = &[
+    Migration {
+        from: 1,
+        to: 2,
+        steps: &[LEASE_1_TO_NS, EXECUTION_ORDERS_1_TO_2],
+    },
+    Migration {
+        from: 2,
+        to: 3,
+        steps: &[super::IPC_DDL],
+    },
+];
 
 /// `human.sqlite` generation 1 → 2: the lease columns and nothing else.
 ///

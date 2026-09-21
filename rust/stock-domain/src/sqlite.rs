@@ -66,6 +66,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::error::DomainError;
 
+pub mod ipc;
 pub mod migrate;
 pub mod registry;
 
@@ -150,10 +151,14 @@ pub const OPEN_POSITION_PIN_COLUMNS: [&str; 8] = [
 /// positions still pinned to it, and SQLite offers no cross-file atomicity.
 pub const REGISTRY_DDL: &str = include_str!("../migrations/registry.sql");
 
+/// Transport checkpoint and outbox schema shared by both IPC peers.
+pub const IPC_DDL: &str = include_str!("../migrations/ipc.sql");
+
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime.sql"),
     include_str!("../migrations/registry.sql"),
+    include_str!("../migrations/ipc.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -172,10 +177,14 @@ pub const RUNTIME_DDL: &str = concat!(
 /// translating it. The mapping table is in
 /// [`migrate::RUNTIME_MIGRATIONS`] and the rule is written out in
 /// `migrations/runtime.sql`.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 3;
+/// Generation 4 adds the local IPC checkpoint and transactional outbox.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 4;
 
 /// DDL for `execution.sqlite`.
-pub const EXECUTION_DDL: &str = include_str!("../migrations/execution.sql");
+pub const EXECUTION_DDL: &str = concat!(
+    include_str!("../migrations/execution.sql"),
+    include_str!("../migrations/ipc.sql"),
+);
 /// Schema generation of [`EXECUTION_DDL`].
 ///
 /// Generation 2 added `PENDING_CANCEL` to the `orders.state` CHECK. A
@@ -184,7 +193,8 @@ pub const EXECUTION_DDL: &str = include_str!("../migrations/execution.sql");
 /// build. The other direction is migrated: the widening is purely additive, so
 /// [`migrate::EXECUTION_MIGRATIONS`] copies the rows unchanged and only the
 /// `CHECK` moves.
-pub const EXECUTION_SCHEMA_VERSION: i64 = 2;
+/// Generation 3 adds the local IPC checkpoint and transactional outbox.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 3;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_DDL: &str = include_str!("../migrations/human.sql");

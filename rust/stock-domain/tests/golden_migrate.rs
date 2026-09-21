@@ -9,7 +9,7 @@
 //!
 //! What these goldens own:
 //!
-//! * a generation-1 file opens as generation 3 / 2 with its rows intact and its
+//! * a generation-1 file opens as generation 4 / 3 with its rows intact and its
 //!   vocabulary translated only where the translation is decidable;
 //! * a failure anywhere in the plan leaves schema, rows **and** `user_version` at
 //!   the old generation — the property SQLite's `user_version` page does not
@@ -236,7 +236,7 @@ fn count(conn: &Connection, table: &str) -> i64 {
 // ① happy path
 // ---------------------------------------------------------------------------
 
-/// A committed generation-1 `runtime.sqlite` opens as generation 3, keeps every
+/// A committed generation-1 `runtime.sqlite` opens as generation 4, keeps every
 /// row, and translates only the values whose meaning carries over.
 #[test]
 fn a_generation_one_runtime_file_is_migrated_in_place() {
@@ -258,7 +258,9 @@ fn a_generation_one_runtime_file_is_migrated_in_place() {
 
     db.read(|conn| {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        assert_eq!(version, 3, "the file is generation 3 now");
+        assert_eq!(version, 4, "the file is generation 4 now");
+        assert_eq!(count(conn, "ipc_session_state"), 0);
+        assert_eq!(count(conn, "ipc_outbox"), 0);
 
         // Nothing was dropped on the way.
         assert_eq!(count(conn, "open_positions"), 1);
@@ -383,7 +385,7 @@ fn a_generation_one_runtime_file_is_migrated_in_place() {
     );
 }
 
-/// A committed generation-1 `execution.sqlite` opens as generation 2 with its
+/// A committed generation-1 `execution.sqlite` opens as generation 3 with its
 /// orders, fills and the foreign key between them intact.
 #[test]
 fn a_generation_one_execution_file_is_migrated_in_place() {
@@ -402,7 +404,9 @@ fn a_generation_one_execution_file_is_migrated_in_place() {
 
     db.read(|conn| {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
+        assert_eq!(count(conn, "ipc_session_state"), 0);
+        assert_eq!(count(conn, "ipc_outbox"), 0);
         assert_eq!(count(conn, "orders"), 2);
         assert_eq!(count(conn, "fills"), 1);
         assert_eq!(count(conn, "execution_reconcile"), 1);
@@ -531,7 +535,7 @@ fn a_live_foreign_lease_still_blocks_the_open_after_the_migration() {
     );
     assert_eq!(
         user_version(scratch.path()),
-        3,
+        sqlite::RUNTIME_SCHEMA_VERSION,
         "the file was migrated first"
     );
 }
@@ -615,7 +619,7 @@ fn a_failing_step_rolls_the_whole_generation_back() {
     )
     .expect("the retry migrates");
     drop(db);
-    assert_eq!(user_version(scratch.path()), 3);
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
 }
 
 /// `capital_reservations.state = 'RESERVED'` has no generation-3 meaning, so the
@@ -929,8 +933,8 @@ fn human_declares_only_the_lease_generation_and_invents_nothing() {
     }
 }
 
-/// The declared paths are the committed ones: runtime 1 → 3 (generation 2 was
-/// never released) and execution 1 → 2. A table edited without a fixture to
+/// The declared paths are runtime 1 → 3 → 4 (generation 2 was
+/// never released) and execution 1 → 2 → 3. A table edited without a fixture to
 /// match it fails here first.
 #[test]
 fn the_declared_paths_match_the_committed_generations() {
@@ -938,13 +942,16 @@ fn the_declared_paths_match_the_committed_generations() {
         .iter()
         .map(|m| (m.from, m.to))
         .collect();
-    assert_eq!(runtime, vec![(1, sqlite::RUNTIME_SCHEMA_VERSION)]);
+    assert_eq!(runtime, vec![(1, 3), (3, sqlite::RUNTIME_SCHEMA_VERSION)]);
 
     let execution: Vec<(i64, i64)> = migrate::EXECUTION_MIGRATIONS
         .iter()
         .map(|m| (m.from, m.to))
         .collect();
-    assert_eq!(execution, vec![(1, sqlite::EXECUTION_SCHEMA_VERSION)]);
+    assert_eq!(
+        execution,
+        vec![(1, 2), (2, sqlite::EXECUTION_SCHEMA_VERSION)]
+    );
 
     let human: Vec<(i64, i64)> = migrate::HUMAN_MIGRATIONS
         .iter()
@@ -966,4 +973,90 @@ fn the_declared_paths_match_the_committed_generations() {
     assert_eq!(DbKind::for_writer(WriterId::StockRuntime), DbKind::Runtime);
     assert_eq!(DbKind::for_writer(WriterId::StockExecd), DbKind::Execution);
     assert_eq!(DbKind::for_writer(WriterId::StockSurface), DbKind::Human);
+}
+
+#[test]
+fn ipc_migrations_commit_tables_and_version_together_preserving_domain_rows() {
+    for (kind, old, latest, ddl, rows, domain_table) in [
+        (
+            DbKind::Runtime,
+            3,
+            4,
+            RUNTIME_V1,
+            runtime_rows(&["CONSUMED"]),
+            "open_orders",
+        ),
+        (
+            DbKind::Execution,
+            2,
+            3,
+            EXECUTION_V1,
+            EXECUTION_ROWS.into(),
+            "orders",
+        ),
+    ] {
+        let scratch = Scratch::new(kind.code());
+        write_generation_one(scratch.path(), ddl, &rows);
+        let mut conn = Connection::open(scratch.path()).unwrap();
+        migrate::migrate(&mut conn, kind, 1, old).unwrap();
+        let before_schema = table_sql(&conn, domain_table);
+        let before_rows = count(&conn, domain_table);
+        let idem: String = conn
+            .query_row("SELECT request_hash FROM idempotency_keys", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let step = kind
+            .migrations()
+            .iter()
+            .find(|step| step.from == old)
+            .unwrap();
+
+        // Failure AFTER the real IPC DDL must remove both new tables, keeping
+        // the old generation and domain records exactly as they were.
+        let fail = Migration {
+            from: latest,
+            to: latest,
+            steps: &["INSERT INTO missing_ipc_migration_table VALUES (1)"],
+        };
+        assert!(migrate::apply_plan(&mut conn, &[step, &fail], old, latest).is_err());
+        assert_eq!(user_version(scratch.path()), old);
+        assert_eq!(conn.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('ipc_session_state', 'ipc_outbox')", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(count(&conn, domain_table), before_rows);
+        assert_eq!(table_sql(&conn, domain_table), before_schema);
+
+        let report = migrate::migrate(&mut conn, kind, old, latest).unwrap();
+        assert_eq!(
+            (
+                report.from,
+                report.to,
+                report.steps_applied,
+                report.rows_rewritten
+            ),
+            (old, latest, 1, 0)
+        );
+        assert_eq!(user_version(scratch.path()), latest);
+        assert_eq!(count(&conn, "ipc_session_state"), 0);
+        assert_eq!(count(&conn, "ipc_outbox"), 0);
+        assert_eq!(count(&conn, domain_table), before_rows);
+        assert_eq!(table_sql(&conn, domain_table), before_schema);
+        assert_eq!(
+            conn.query_row("SELECT request_hash FROM idempotency_keys", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            idem
+        );
+        if kind == DbKind::Execution {
+            assert_eq!(count(&conn, "fills"), 1);
+        } else {
+            assert_eq!(count(&conn, "pending_buys"), 1);
+            assert_eq!(count(&conn, "capital_reservations"), 1);
+        }
+        assert_eq!(
+            migrate::migrate(&mut conn, kind, latest, latest)
+                .unwrap()
+                .steps_applied,
+            0
+        );
+    }
 }

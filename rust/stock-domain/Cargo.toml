@@ -10,6 +10,8 @@ name = "stock_domain"
 path = "src/lib.rs"
 
 [dependencies]
+# Persistence uses the canonical pure wire validator, without pipe/async I/O.
+stock-ipc = { path = "../stock-ipc", default-features = false }
 serde = { workspace = true }
 thiserror = { workspace = true }
 arrow = { workspace = true }

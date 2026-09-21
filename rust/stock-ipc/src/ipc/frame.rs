@@ -30,6 +30,53 @@ pub struct FrameHeader {
     pub crc32: u32,
 }
 
+impl FrameHeader {
+    /// Validate exactly one encoded frame without copying or re-encoding bytes.
+    /// Checks the channel, version, size, nonzero sequence and checksum; partial
+    /// frames, trailing bytes and concatenated frames are refused. The wire has
+    /// no session ID: that identity remains owned by the handshake/checkpoint.
+    pub fn decode_exact(channel: Channel, bytes: &[u8]) -> Result<Self, IpcError> {
+        let header = read_header(channel, bytes)?;
+        if bytes.len() != HEADER_BYTES + header.len as usize
+            || checksum(&bytes[..15], &bytes[HEADER_BYTES..]) != header.crc32
+        {
+            return Err(IpcError::Corrupt);
+        }
+        Ok(header)
+    }
+}
+
+fn read_header(expected: Channel, bytes: &[u8]) -> Result<FrameHeader, IpcError> {
+    let b = bytes.get(..HEADER_BYTES).ok_or(IpcError::Corrupt)?;
+    let len = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+    validate_len(expected, u64::from(len))?;
+    let version = u16::from_be_bytes([b[4], b[5]]);
+    if version != PROTOCOL_VERSION {
+        return Err(IpcError::VersionMismatch {
+            expected: PROTOCOL_VERSION,
+            got: version,
+        });
+    }
+    let channel = Channel::from_code(b[6])?;
+    if channel != expected {
+        return Err(IpcError::ChannelMismatch {
+            expected: expected.code(),
+            got: channel.code(),
+        });
+    }
+    let seq = u64::from_be_bytes([b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14]]);
+    if seq == 0 {
+        return Err(IpcError::Corrupt);
+    }
+    Ok(FrameHeader {
+        version,
+        channel,
+        seq,
+        len,
+        crc32: u32::from_be_bytes([b[15], b[16], b[17], b[18]]),
+    })
+}
+
 /// A validated frame containing an uninterpreted payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -238,10 +285,8 @@ impl<C: ChannelKind> FrameDecoder<C> {
             if self.buffer.len() < HEADER_BYTES + header.len as usize {
                 continue;
             }
+            let header = FrameHeader::decode_exact(C::CHANNEL, &self.buffer)?;
             let payload = &self.buffer[HEADER_BYTES..];
-            if checksum(&self.buffer[..15], payload) != header.crc32 {
-                return Err(IpcError::Corrupt);
-            }
             events.push(DecodeEvent::Frame(Frame {
                 header,
                 payload: payload.to_vec(),
@@ -262,32 +307,6 @@ impl<C: ChannelKind> FrameDecoder<C> {
     }
 
     fn read_header(&self) -> Result<FrameHeader, IpcError> {
-        // Called only with the complete fixed header buffered.
-        let b = &self.buffer;
-        let version = u16::from_be_bytes([b[4], b[5]]);
-        if version != PROTOCOL_VERSION {
-            return Err(IpcError::VersionMismatch {
-                expected: PROTOCOL_VERSION,
-                got: version,
-            });
-        }
-        let channel = Channel::from_code(b[6])?;
-        if channel != C::CHANNEL {
-            return Err(IpcError::ChannelMismatch {
-                expected: C::CHANNEL.code(),
-                got: channel.code(),
-            });
-        }
-        let seq = u64::from_be_bytes([b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14]]);
-        if seq == 0 {
-            return Err(IpcError::Corrupt);
-        }
-        Ok(FrameHeader {
-            version,
-            channel,
-            seq,
-            len: self.read_len(),
-            crc32: u32::from_be_bytes([b[15], b[16], b[17], b[18]]),
-        })
+        read_header(C::CHANNEL, &self.buffer)
     }
 }

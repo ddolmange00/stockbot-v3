@@ -89,6 +89,8 @@ fn all_three_ddl_sets_apply_and_declare_their_tables() {
                 "open_orders",
                 "capital_reservations",
                 "pending_buys",
+                "ipc_session_state",
+                "ipc_outbox",
                 "strategy_instance_ownership",
                 "idempotency_keys",
                 "runtime_heartbeat",
@@ -105,6 +107,8 @@ fn all_three_ddl_sets_apply_and_declare_their_tables() {
                 "orders",
                 "fills",
                 "execution_reconcile",
+                "ipc_session_state",
+                "ipc_outbox",
                 "idempotency_keys",
                 "writer_lease",
             ],
@@ -484,8 +488,8 @@ fn a_file_written_by_another_schema_version_is_refused() {
 fn an_unreleased_runtime_generation_is_refused_not_translated() {
     assert_eq!(
         sqlite::RUNTIME_SCHEMA_VERSION,
-        3,
-        "the capital reservation split and PENDING_CANCEL are generation 3"
+        4,
+        "the IPC checkpoint and outbox are generation 4"
     );
 
     let scratch = Scratch::new("gen2");
@@ -506,7 +510,7 @@ fn an_unreleased_runtime_generation_is_refused_not_translated() {
             reason,
         }) => {
             assert_eq!(found, 2, "the file on disk claims generation 2");
-            assert_eq!(expected, 3, "this build is generation 3");
+            assert_eq!(expected, 4, "this build is generation 4");
             assert!(reason.contains("unreleased"), "{reason}");
         }
         other => panic!("expected SchemaMigrationUnavailable, got {other:?}"),

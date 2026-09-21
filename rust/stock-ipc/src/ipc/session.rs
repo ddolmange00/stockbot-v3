@@ -6,7 +6,102 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::IpcError;
 
-use super::{ChannelKind, Frame, PROTOCOL_VERSION};
+use super::{Channel, ChannelKind, Frame, PROTOCOL_VERSION};
+
+/// Durable correctness watermarks only; no physical connection survives restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SessionCheckpointWire")]
+pub struct SessionCheckpoint {
+    #[serde(serialize_with = "serialize_checkpoint_channel")]
+    channel: Channel,
+    session_id: String,
+    last_sent_seq: u64,
+    last_acked_seq: u64,
+    peer_last_acked: u64,
+    last_received_seq: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionCheckpointWire {
+    channel: u8,
+    session_id: String,
+    last_sent_seq: u64,
+    last_acked_seq: u64,
+    peer_last_acked: u64,
+    last_received_seq: u64,
+}
+
+impl TryFrom<SessionCheckpointWire> for SessionCheckpoint {
+    type Error = IpcError;
+
+    fn try_from(wire: SessionCheckpointWire) -> Result<Self, Self::Error> {
+        Self::new(
+            Channel::from_code(wire.channel)?,
+            wire.session_id,
+            wire.last_sent_seq,
+            wire.last_acked_seq,
+            wire.peer_last_acked,
+            wire.last_received_seq,
+        )
+    }
+}
+
+fn serialize_checkpoint_channel<S: serde::Serializer>(
+    channel: &Channel,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_u8(channel.code())
+}
+
+impl SessionCheckpoint {
+    /// Persisted channel identity.
+    pub fn channel(&self) -> Channel {
+        self.channel
+    }
+    /// Stable logical session identity.
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+    /// Highest allocated outbound sequence.
+    pub fn last_sent_seq(&self) -> u64 {
+        self.last_sent_seq
+    }
+    /// Highest durably handled inbound sequence.
+    pub fn last_acked_seq(&self) -> u64 {
+        self.last_acked_seq
+    }
+    /// Highest peer-acknowledged outbound sequence.
+    pub fn peer_last_acked(&self) -> u64 {
+        self.peer_last_acked
+    }
+    /// Highest contiguous inbound sequence observed.
+    pub fn last_received_seq(&self) -> u64 {
+        self.last_received_seq
+    }
+
+    /// Validate stored high-waters. `u64::MAX` is legal; allocation then stops.
+    pub fn new(
+        channel: Channel,
+        session_id: impl Into<String>,
+        last_sent_seq: u64,
+        last_acked_seq: u64,
+        peer_last_acked: u64,
+        last_received_seq: u64,
+    ) -> Result<Self, IpcError> {
+        let identity = Handshake::new(session_id, last_acked_seq, PROTOCOL_VERSION)?;
+        check_ack(0, peer_last_acked, last_sent_seq)?;
+        check_ack(0, last_acked_seq, last_received_seq)?;
+        Ok(Self {
+            channel,
+            session_id: identity.session_id,
+            last_sent_seq,
+            last_acked_seq,
+            peer_last_acked,
+            last_received_seq,
+        })
+    }
+}
 
 /// Validated reconnect exchange. Deserialization rejects unknown fields too.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +227,36 @@ pub struct Session<C: ChannelKind> {
 }
 
 impl<C: ChannelKind> Session<C> {
+    /// Snapshot transport correctness state for durable storage.
+    pub fn checkpoint(&self) -> SessionCheckpoint {
+        SessionCheckpoint {
+            channel: C::CHANNEL,
+            session_id: self.session_id.clone(),
+            last_sent_seq: self.last_sent_seq,
+            last_acked_seq: self.last_acked_seq,
+            peer_last_acked: self.peer_last_acked,
+            last_received_seq: self.last_received_seq,
+        }
+    }
+
+    /// Restore watermarks, requiring a new handshake and idempotency on replay.
+    pub fn restore(checkpoint: SessionCheckpoint) -> Result<Self, IpcError> {
+        if checkpoint.channel != C::CHANNEL {
+            return Err(IpcError::ChannelMismatch {
+                expected: C::CHANNEL.code(),
+                got: checkpoint.channel.code(),
+            });
+        }
+        let mut session = Self::new(checkpoint.session_id)?;
+        session.last_sent_seq = checkpoint.last_sent_seq;
+        session.last_acked_seq = checkpoint.last_acked_seq;
+        session.peer_last_acked = checkpoint.peer_last_acked;
+        session.last_received_seq = checkpoint.last_received_seq;
+        // An empty prior connection has no correctness-relevant history.
+        session.has_connected = checkpoint.last_sent_seq != 0 || checkpoint.last_received_seq != 0;
+        Ok(session)
+    }
+
     /// A new logical session starts with zero watermarks and no connection.
     pub fn new(session_id: impl Into<String>) -> Result<Self, IpcError> {
         let handshake = Handshake::new(session_id, 0, PROTOCOL_VERSION)?;
@@ -317,4 +442,192 @@ fn check_ack(previous: u64, got: u64, last: u64) -> Result<(), IpcError> {
         return Err(IpcError::AckBeyondSequence { last, got });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+    use crate::{Execution, Telemetry};
+
+    #[test]
+    fn checkpoint_roundtrip_restarts_with_handshake_and_ambiguous_replay() {
+        let mut original = Session::<Execution>::new("stable").unwrap();
+        original.connect(&original.handshake()).unwrap();
+        original.send(b"intent").unwrap();
+        original.acknowledge_peer(1).unwrap();
+        let frame = Frame::new(Channel::Execution, 1, b"broker feedback").unwrap();
+        assert!(matches!(
+            original.receive(frame.clone()),
+            SessionEvent::Frame(_)
+        ));
+        original.ack(1).unwrap();
+        assert_eq!(
+            original.receive(frame.clone()),
+            SessionEvent::Duplicate { seq: 1 }
+        );
+
+        let checkpoint = original.checkpoint();
+        let decoded = decode_fields(checkpoint_fields(&checkpoint)).unwrap();
+        assert_eq!(decoded, checkpoint);
+        let mut restored = Session::<Execution>::restore(decoded).unwrap();
+        assert_eq!(restored.checkpoint(), checkpoint);
+        assert_eq!(restored.health(), Health::AwaitingHandshake);
+        assert_eq!(restored.connection_received_seq, 0);
+        assert_eq!(restored.replay_through, 0);
+        assert_eq!(restored.duplicate_count(), 0);
+        assert_eq!(
+            restored.send(b"before handshake"),
+            Err(IpcError::NotConnected)
+        );
+        restored
+            .connect(&Handshake::new("stable", 1, PROTOCOL_VERSION).unwrap())
+            .unwrap();
+        assert_eq!(
+            restored.receive(frame.clone()),
+            SessionEvent::AmbiguousReplay { seq: 1, frame }
+        );
+        assert_eq!(restored.send(b"next").unwrap().header().seq, 2);
+    }
+
+    #[test]
+    fn unacknowledged_receive_survives_restart_as_ambiguity() {
+        let checkpoint = SessionCheckpoint::new(Channel::Execution, "stable", 0, 0, 0, 2).unwrap();
+        let mut restored = Session::<Execution>::restore(checkpoint).unwrap();
+        restored.connect(&restored.handshake()).unwrap();
+        for seq in 1..=2 {
+            let frame = Frame::new(Channel::Execution, seq, b"unacked").unwrap();
+            assert!(matches!(
+                restored.receive(frame),
+                SessionEvent::AmbiguousReplay { .. }
+            ));
+        }
+        assert_eq!(restored.last_acked_seq(), 0);
+    }
+
+    #[test]
+    fn checkpoint_rejects_channel_identity_and_impossible_acks() {
+        let cp = SessionCheckpoint::new(Channel::Telemetry, "s", 0, 0, 0, 0).unwrap();
+        assert!(matches!(
+            Session::<Execution>::restore(cp),
+            Err(IpcError::ChannelMismatch { .. })
+        ));
+        assert_eq!(
+            SessionCheckpoint::new(Channel::Execution, " \t\n", 0, 0, 0, 0),
+            Err(IpcError::InvalidSessionId)
+        );
+        assert!(matches!(
+            SessionCheckpoint::new(Channel::Execution, "s", 1, 0, 2, 0),
+            Err(IpcError::AckBeyondSequence { .. })
+        ));
+        assert!(matches!(
+            SessionCheckpoint::new(Channel::Execution, "s", 0, 2, 0, 1),
+            Err(IpcError::AckBeyondSequence { .. })
+        ));
+    }
+
+    #[test]
+    fn wire_rejects_unknown_fields_and_invalid_watermarks() {
+        let cp = SessionCheckpoint::new(Channel::Execution, "s", 0, 0, 0, 0).unwrap();
+        for (field, value) in [
+            ("unexpected", WireValue::Number(0)),
+            ("session_id", WireValue::Text("\t".into())),
+            ("peer_last_acked", WireValue::Number(1)),
+            ("last_acked_seq", WireValue::Number(1)),
+            ("last_sent_seq", WireValue::Negative),
+            ("channel", WireValue::Number(99)),
+        ] {
+            let mut bad = checkpoint_fields(&cp);
+            bad.retain(|(key, _)| *key != field);
+            bad.push((field, value));
+            assert!(decode_fields(bad).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn max_watermarks_roundtrip_and_send_never_wraps() {
+        let cp = SessionCheckpoint::new(
+            Channel::Telemetry,
+            "max",
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+        )
+        .unwrap();
+        let decoded = decode_fields(checkpoint_fields(&cp)).unwrap();
+        let mut session = Session::<Telemetry>::restore(decoded).unwrap();
+        session.connect(&session.handshake()).unwrap();
+        assert_eq!(session.send(b"exhausted"), Err(IpcError::SequenceExhausted));
+        assert_eq!(session.checkpoint(), cp);
+        assert!(matches!(
+            session.receive(Frame::new(Channel::Telemetry, u64::MAX, b"replay").unwrap()),
+            SessionEvent::AmbiguousReplay { seq: u64::MAX, .. }
+        ));
+    }
+
+    #[test]
+    fn zero_checkpoint_does_not_need_empty_connection_history() {
+        let mut original = Session::<Telemetry>::new("empty").unwrap();
+        original.connect(&original.handshake()).unwrap();
+        let mut restored = Session::<Telemetry>::restore(original.checkpoint()).unwrap();
+        restored.connect(&restored.handshake()).unwrap();
+        assert!(matches!(
+            restored.receive(Frame::new(Channel::Telemetry, 1, b"first").unwrap()),
+            SessionEvent::Frame(_)
+        ));
+    }
+
+    // Exercise serde's actual validated/deny_unknown_fields deserializer using
+    // its built-in value adapter; stock-ipc intentionally has no JSON dependency.
+    enum WireValue {
+        Text(String),
+        Number(u64),
+        Negative,
+    }
+
+    impl<'de> serde::de::IntoDeserializer<'de, serde::de::value::Error> for WireValue {
+        type Deserializer = Self;
+        fn into_deserializer(self) -> Self {
+            self
+        }
+    }
+
+    impl<'de> serde::Deserializer<'de> for WireValue {
+        type Error = serde::de::value::Error;
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            match self {
+                Self::Text(value) => visitor.visit_string(value),
+                Self::Number(value) => visitor.visit_u64(value),
+                Self::Negative => visitor.visit_i64(-1),
+            }
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    fn checkpoint_fields(cp: &SessionCheckpoint) -> Vec<(&'static str, WireValue)> {
+        vec![
+            ("channel", WireValue::Number(u64::from(cp.channel().code()))),
+            ("session_id", WireValue::Text(cp.session_id().into())),
+            ("last_sent_seq", WireValue::Number(cp.last_sent_seq())),
+            ("last_acked_seq", WireValue::Number(cp.last_acked_seq())),
+            ("peer_last_acked", WireValue::Number(cp.peer_last_acked())),
+            (
+                "last_received_seq",
+                WireValue::Number(cp.last_received_seq()),
+            ),
+        ]
+    }
+
+    fn decode_fields(
+        fields: Vec<(&str, WireValue)>,
+    ) -> Result<SessionCheckpoint, serde::de::value::Error> {
+        SessionCheckpoint::deserialize(serde::de::value::MapDeserializer::new(fields.into_iter()))
+    }
 }
