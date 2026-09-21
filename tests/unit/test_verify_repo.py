@@ -7,10 +7,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,9 @@ ALL_TOOLS = vr.ToolPaths(
     pip_audit="fake-pip-audit",
 )
 NO_TOOLS = vr.ToolPaths()
+AUDIT_CLEAN = json.dumps({"metadata": {"vulnerabilities": {
+    "info": 0, "low": 0, "moderate": 0, "high": 0, "critical": 0,
+}}})
 
 CLEAN_RUST = """
 //! Pure kernel module.
@@ -82,12 +86,14 @@ class FakeRunner:
     raises: dict[str, BaseException] = field(default_factory=dict)
     default: tuple[int, str, str] = (0, "", "")
     calls: list[str] = field(default_factory=list)
+    requests: list[tuple[list[str], Path, float]] = field(default_factory=list)
 
     def run(
         self, argv: Sequence[str], cwd: Path, timeout: float
     ) -> subprocess.CompletedProcess[str]:
         rendered = " ".join(argv)
         self.calls.append(rendered)
+        self.requests.append((list(argv), cwd, timeout))
         for key, exc in self.raises.items():
             if key in rendered:
                 raise exc
@@ -95,6 +101,8 @@ class FakeRunner:
             if key in rendered:
                 code, out, err = value
                 return subprocess.CompletedProcess(list(argv), code, out, err)
+        if list(argv) == ["fake-pnpm", "audit", "--json"]:
+            return subprocess.CompletedProcess(list(argv), 0, AUDIT_CLEAN, "")
         code, out, err = self.default
         return subprocess.CompletedProcess(list(argv), code, out, err)
 
@@ -107,6 +115,7 @@ def make_repo(tmp_path: Path, *, rust_source: str = CLEAN_RUST) -> Path:
     ui = tmp_path / vr.UI_DIR
     ui.mkdir(parents=True)
     (ui / "package.json").write_text("{}", encoding="utf-8")
+    (ui / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
     for rel in vr.CONFORMANCE_TESTS:
         target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +157,49 @@ def test_exit_codes():
     assert vr.exit_code(vr.PASS) == 0
     assert vr.exit_code(vr.FAIL) == 1
     assert vr.exit_code(vr.NOT_RUN) == 2
+
+
+@pytest.mark.parametrize("encoding", ["cp949", "ascii"])
+@pytest.mark.parametrize("expected_status, expected_code", [(vr.PASS, 0), (vr.FAIL, 1), (vr.NOT_RUN, 2)])
+def test_hostile_console_preserves_report_and_exit_codes(
+    tmp_path, monkeypatch, encoding, expected_status, expected_code,
+):
+    repo = make_repo(tmp_path / "report\u2014\U0001f642")
+    runner = FakeRunner(results={"git status --porcelain": (0, " M file.py\n", "")})
+    args = [] if expected_status == vr.FAIL else ["--allow-dirty"]
+    tools = replace(ALL_TOOLS, pnpm=None) if expected_status == vr.NOT_RUN else ALL_TOOLS
+    buffer = io.BytesIO()
+    with io.TextIOWrapper(buffer, encoding=encoding, errors="strict") as stream:
+        with monkeypatch.context() as patch:
+            patch.setattr(vr.sys, "stdout", stream)
+            code, report = run_main(repo, args, runner, tools=tools)
+        stream.flush()
+        rendered = buffer.getvalue().decode(encoding)
+    assert code == expected_code
+    assert report["overall"] == expected_status
+    assert f"overall={expected_status}" in rendered
+    assert r"\u2014" in rendered
+    assert r"\U0001f642" in rendered
+    assert "\u2014" in step(report, 1)["reason"]  # JSON retains the original Unicode.
+
+
+@pytest.mark.parametrize("args, expected_code, destination", [
+    (["--help"], 0, "stdout"),
+    (["--only", "\U0001f642"], 2, "stderr"),
+    (["--unknown-\U0001f642"], 2, "stderr"),
+])
+def test_hostile_console_handles_argparse(tmp_path, monkeypatch, args, expected_code, destination):
+    buffer = io.BytesIO()
+    with io.TextIOWrapper(buffer, encoding="cp949", errors="strict") as stream:
+        with monkeypatch.context() as patch:
+            patch.setattr(vr.sys, destination, stream)
+            with pytest.raises(SystemExit) as exc:
+                vr.main(args, root=tmp_path)
+        stream.flush()
+        rendered = buffer.getvalue().decode("cp949")
+    assert exc.value.code == expected_code
+    assert "usage: verify_repo" in rendered
+    assert r"\u2014" in rendered or r"\U0001f642" in rendered
 
 
 # ── 전 단계 실행 ─────────────────────────────────────────────────────────────
@@ -252,6 +304,113 @@ def test_os_error_is_recorded_as_fail(tmp_path):
     record = step(report, 5)
     assert record["status"] == vr.FAIL
     assert "실행 실패: FileNotFoundError" in record["reason"]
+    assert code == 1
+
+
+def test_python_stage_runs_full_test_tree(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    monkeypatch.setattr(vr, "_basetemp", lambda: tmp_path / "pytest-tmp")
+    runner = FakeRunner()
+    _, report = run_main(repo, ["--only", "3"], runner)
+    argv, cwd, timeout = next(r for r in runner.requests if r[0][1:3] == ["-m", "pytest"])
+    assert argv[:4] == ["fake-python", "-m", "pytest", "tests/"]
+    assert "tests/unit" not in argv and "tests/unit/" not in argv
+    assert cwd == repo
+    assert timeout == vr.TIMEOUT_PYTEST
+    assert "-m pytest tests/ -q" in step(report, 3)["command"][0]
+
+
+def test_audit_runs_pnpm_in_ui_directory_and_preserves_evidence(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(results={"fake-pnpm audit": (0, AUDIT_CLEAN, "registry audit evidence")})
+    _, report = run_main(repo, ["--only", "7"], runner)
+    record = step(report, 7)
+    assert record["status"] == vr.PASS
+    assert (["fake-pnpm", "audit", "--json"], repo / vr.UI_DIR, vr.TIMEOUT_AUDIT) in runner.requests
+    assert "fake-pnpm audit --json" in record["command"]
+    assert AUDIT_CLEAN in record["stdout_tail"]
+    assert "registry audit evidence" in record["stderr_tail"]
+
+
+@pytest.mark.parametrize("missing", ["pnpm", "package.json", "pnpm-lock.yaml"])
+def test_audit_cannot_pass_without_js_audit(tmp_path, missing):
+    repo = make_repo(tmp_path)
+    tools = ALL_TOOLS
+    if missing == "pnpm":
+        tools = replace(tools, pnpm=None)
+    else:
+        (repo / vr.UI_DIR / missing).unlink()
+    runner = FakeRunner()
+    code, report = run_main(repo, ["--only", "7"], runner, tools=tools)
+    record = step(report, 7)
+    assert record["status"] == vr.NOT_RUN
+    assert code == 2
+    assert missing in record["reason"]
+    assert any("audit --json" in command for command in record["command"])
+    assert not any("pnpm audit" in command for command in runner.calls)
+    assert "fake-cargo audit" in runner.calls
+    assert "fake-pip-audit --progress-spinner off" in runner.calls
+
+
+@pytest.mark.parametrize("returncode, output", [
+    (1, '{"error":{"code":"ERR_PNPM_AUDIT_BAD_RESPONSE","message":"registry unavailable"}}'),
+    (0, "registry unavailable"),  # Even an ignored registry error is not a scan.
+    (0, "{}"),
+    (0, AUDIT_CLEAN.replace('"low": 0', '"low": false')),
+])
+def test_unavailable_js_audit_is_not_run_with_evidence(tmp_path, returncode, output):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(results={"fake-pnpm audit": (returncode, output, "audit unavailable")})
+    code, report = run_main(repo, ["--only", "7"], runner)
+    record = step(report, 7)
+    assert record["status"] == vr.NOT_RUN
+    assert code == 2
+    assert output in record["stdout_tail"]
+    assert "audit unavailable" in record["stderr_tail"]
+    assert "JS/TS" in record["reason"]
+
+
+@pytest.mark.parametrize("error, reason, stdout", [
+    (FileNotFoundError(2, "pnpm unavailable"), "실행 실패: FileNotFoundError", ""),
+    (subprocess.TimeoutExpired(cmd="pnpm audit --json", timeout=900, output=b"audit started"),
+     "timeout 900s 초과", "audit started"),
+])
+def test_js_audit_launch_failure_or_timeout_is_not_run(tmp_path, error, reason, stdout):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(raises={"fake-pnpm audit": error})
+    code, report = run_main(repo, ["--only", "7"], runner)
+    assert step(report, 7)["status"] == vr.NOT_RUN
+    assert "JS/TS" in step(report, 7)["reason"]
+    assert reason in step(report, 7)["reason"]
+    assert stdout in step(report, 7)["stdout_tail"]
+    assert code == 2
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_js_vulnerabilities_fail_even_in_large_report(tmp_path, returncode):
+    repo = make_repo(tmp_path)
+    audit_report = json.loads(AUDIT_CLEAN)
+    audit_report["metadata"]["vulnerabilities"]["high"] = 1
+    audit_report["advisories"] = {"GHSA-test": {"detail": "x" * (vr.TAIL_CHARS + 100)}}
+    output = json.dumps(audit_report)
+    runner = FakeRunner(results={"fake-pnpm audit": (returncode, output, "")})
+    code, report = run_main(repo, ["--only", "7"], runner)
+    assert step(report, 7)["status"] == vr.FAIL
+    assert "JS/TS 취약점 1건" in step(report, 7)["reason"]
+    if returncode:
+        assert f"exit {returncode}" in step(report, 7)["reason"]
+    assert "fake-pnpm audit --json" in step(report, 7)["command"]
+    assert len(step(report, 7)["stdout_tail"]) <= vr.TAIL_CHARS
+    assert code == 1
+
+
+def test_audit_failure_outranks_unavailable_js_audit(tmp_path):
+    repo = make_repo(tmp_path)
+    runner = FakeRunner(results={"fake-cargo audit": (1, "Rust vulnerability", "")})
+    code, report = run_main(repo, ["--only", "7"], runner, tools=replace(ALL_TOOLS, pnpm=None))
+    assert step(report, 7)["status"] == vr.FAIL
+    assert "Rust vulnerability" in step(report, 7)["stdout_tail"]
+    assert "pnpm 미발견" in step(report, 7)["reason"]
     assert code == 1
 
 
@@ -424,7 +583,8 @@ def test_dry_run_executes_nothing_and_reports_plan(tmp_path):
     assert "fake-cargo build --workspace --all-targets" in plan_2
     assert "fake-cargo clippy --workspace --all-targets -- -D warnings" in plan_2
     assert "fake-cargo fmt --all --check" in plan_2
-    assert any("-m pytest tests/unit" in c for c in step(report, 3)["command"])
+    assert any("-m pytest tests/ -q" in c for c in step(report, 3)["command"])
+    assert "fake-pnpm audit --json" in step(report, 7)["command"]
     assert any("validate_state.py" in c for c in step(report, 6)["command"])
     assert "--dry-run" in step(report, 8)["reason"]
 

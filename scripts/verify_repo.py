@@ -42,6 +42,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TextIO
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -209,7 +210,8 @@ class Context:
     _git_meta: list[CommandOutcome] | None = None
 
     def execute(
-        self, argv: Sequence[str], *, timeout: float, cwd: Path | None = None
+        self, argv: Sequence[str], *, timeout: float, cwd: Path | None = None,
+        full_stdout: bool = False,
     ) -> CommandOutcome:
         """서브프로세스 1회. 예외를 삼키지 않고 FAIL + reason 으로 적는다."""
         rendered = _render(argv)
@@ -230,7 +232,9 @@ class Context:
             return CommandOutcome(rendered, FAIL, f"실행 실패: {type(exc).__name__}: {exc}")
         except Exception as exc:  # 러너 자체 결함도 통과시키지 않는다
             return CommandOutcome(rendered, FAIL, f"러너 예외: {type(exc).__name__}: {exc}")
-        stdout = _tail(_decode(completed.stdout))
+        stdout = _decode(completed.stdout)
+        if not full_stdout:
+            stdout = _tail(stdout)
         stderr = _tail(_decode(completed.stderr))
         if completed.returncode == 0:
             return CommandOutcome(rendered, PASS, None, stdout, stderr)
@@ -502,7 +506,7 @@ def _pytest_argv(python: str, targets: Sequence[str], basetemp: Path) -> list[st
 def step_python(ctx: Context) -> list[CommandOutcome]:
     python = ctx.tools.python
     basetemp = _basetemp()
-    pytest_argv = _pytest_argv(python or "python", ["tests/unit"], basetemp)
+    pytest_argv = _pytest_argv(python or "python", ["tests/"], basetemp)
     ruff_argv = [ctx.tools.ruff or "ruff", "check", "stockbot/", "tests/", "scripts/"]
     mypy_argv = [ctx.tools.mypy or "mypy", "stockbot"]
 
@@ -596,7 +600,47 @@ def step_audit(ctx: Context) -> list[CommandOutcome]:
         )
     else:
         outcomes.append(ctx.execute(pip_audit_argv, timeout=TIMEOUT_AUDIT))
+
+    pnpm_audit_argv = [ctx.tools.pnpm or "pnpm", "audit", "--json"]
+    ui_dir = ctx.root / UI_DIR
+    missing = [name for name in ("package.json", "pnpm-lock.yaml") if not (ui_dir / name).is_file()]
+    if ctx.tools.pnpm is None:
+        outcomes.append(ctx.skipped(pnpm_audit_argv, "pnpm 미발견 — JS/TS 취약점 스캔 미실행"))
+    elif missing:
+        outcomes.append(ctx.skipped(pnpm_audit_argv, f"{UI_DIR}: {', '.join(missing)} 없음"))
+    else:
+        outcome = ctx.execute(
+            pnpm_audit_argv, timeout=TIMEOUT_AUDIT, cwd=ui_dir, full_stdout=True,
+        )
+        outcomes.append(_pnpm_audit_result(outcome))
     return outcomes
+
+
+def _pnpm_audit_result(outcome: CommandOutcome) -> CommandOutcome:
+    """레지스트리/도구 오류는 NOT_RUN. 온전한 감사 결과만 PASS/FAIL 근거로 쓴다."""
+    if outcome.status == NOT_RUN:
+        return outcome
+    status, reason = outcome.status, outcome.reason
+    try:
+        report = json.loads(outcome.stdout)
+        counts = [
+            report["metadata"]["vulnerabilities"][severity]
+            for severity in ("info", "low", "moderate", "high", "critical")
+        ]
+        if "error" in report or any(type(count) is not int or count < 0 for count in counts):
+            raise ValueError("invalid audit report")
+    except (ValueError, KeyError, TypeError):
+        status = NOT_RUN
+        reason = "유효한 pnpm audit 결과 없음 — JS/TS 취약점 스캔 미완료"
+        if outcome.reason:
+            reason += f" ({outcome.reason})"
+    else:
+        if sum(counts):
+            status = FAIL
+            reason = f"JS/TS 취약점 {sum(counts)}건"
+            if outcome.reason:
+                reason += f" ({outcome.reason})"
+    return CommandOutcome(outcome.command, status, reason, _tail(outcome.stdout), outcome.stderr)
 
 
 def step_static(ctx: Context) -> list[CommandOutcome]:
@@ -747,6 +791,20 @@ def run_steps(ctx: Context, selected: set[int] | None) -> list[dict]:
     return records
 
 
+def _write_console(message: str, stream: TextIO) -> None:
+    """콘솔에 없는 문자는 보이는 escape로 남긴다. UTF-8 JSON 원문은 바꾸지 않는다."""
+    try:
+        stream.write(message)
+    except UnicodeEncodeError as exc:
+        stream.write(message.encode(exc.encoding, errors="backslashreplace").decode(exc.encoding))
+
+
+class ConsoleArgumentParser(argparse.ArgumentParser):
+    def _print_message(self, message: str, file: TextIO | None = None) -> None:
+        if message:
+            _write_console(message, file if file is not None else sys.stderr)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -754,7 +812,7 @@ def main(
     tools: ToolPaths | None = None,
     root: Path | None = None,
 ) -> int:
-    parser = argparse.ArgumentParser(
+    parser = ConsoleArgumentParser(
         prog="verify_repo",
         description="IMP-95-100-RELEASE §5 8단계 검증 — NOT_RUN 은 PASS 가 아니다.",
     )
@@ -805,10 +863,10 @@ def main(
 
     for step in steps:
         line = f"[{step['status']:<7}] {step['id']} {step['name']} ({step['duration_s']:.1f}s)"
-        print(line)
+        _write_console(line + "\n", sys.stdout)
         if step["reason"]:
-            print(f"          {step['reason']}")
-    print(f"overall={overall}  report={report_path}")
+            _write_console(f"          {step['reason']}\n", sys.stdout)
+    _write_console(f"overall={overall}  report={report_path}\n", sys.stdout)
     return exit_code(overall)
 
 
