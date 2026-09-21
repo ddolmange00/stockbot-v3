@@ -474,6 +474,42 @@ fn duplicate_keys_in_raw_scanner_output_cannot_claim_a_clean_scan() {
 }
 
 #[test]
+fn raw_scanner_bytes_keep_native_format_and_remain_identity_bound() {
+    let original = Fixture::new().bundle();
+    for ecosystem in ["cargo", "python", "pnpm"] {
+        for ending in ["", "\n", "\r\n", "\n\n"] {
+            let mut fixture = Fixture::new();
+            let mut artifact = fixture.artifact();
+            let mut scan = fixture.document(artifact["scans"][ecosystem].as_str().unwrap());
+            let report = fixture.document(scan["stdout"].as_str().unwrap());
+            let mut raw = serde_json::to_vec_pretty(&report).unwrap();
+            raw.extend_from_slice(ending.as_bytes());
+            let sha = fixture.put_bytes(raw.clone());
+            scan["stdout"] = sha.clone().into();
+            artifact["scans"][ecosystem] = fixture.put(scan).into();
+            fixture.set_artifact(artifact);
+            let mut bundle = fixture.bundle();
+            fixture.verify(&mut bundle).unwrap();
+            assert_eq!(bundle.promotable(), Ok(()));
+            assert_eq!(
+                bundle.supply_chain().unwrap().summary,
+                original.supply_chain().unwrap().summary
+            );
+            assert_ne!(bundle.identity(), original.identity());
+            assert_eq!(fixture.objects[&sha], raw);
+            // Even semantically harmless byte changes revoke verification when
+            // the content address has not been rebuilt.
+            fixture.objects.get_mut(&sha).unwrap().push(b' ');
+            assert!(fixture.verify(&mut bundle).is_err());
+            assert_eq!(
+                bundle.promotable(),
+                Err(ReleaseError::SupplyChainNotVerified)
+            );
+        }
+    }
+}
+
+#[test]
 fn canonical_utf8_and_escaped_controls_are_preserved_in_nested_strings() {
     let mut fixture = Fixture::new();
     let mut artifact = fixture.artifact();

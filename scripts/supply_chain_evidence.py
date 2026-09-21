@@ -1,4 +1,7 @@
-"""Semantic SSOT for IN-0048 supply-chain evidence. SHA-256 objects are immutable; missing inputs stay unverified.
+"""Development evidence generation for IN-0048; Rust owns release verification and promotion.
+
+SHA-256 objects are immutable; missing inputs stay unverified. Summaries here are
+development diagnostics, not authorization for a ReleaseBundle to promote.
 
 The inventory covers every package in the three locks, including transitive and
 platform-specific packages. Licenses come from matching local package metadata;

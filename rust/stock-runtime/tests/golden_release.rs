@@ -461,6 +461,84 @@ fn acceptance_rejects_missing_and_unverified_supply_chain() {
     }
 }
 
+#[test]
+fn changed_supply_chain_fixture_cannot_transfer_verification_or_acceptance() {
+    let original = release("rb-1");
+    let registry = full_registry("rb-1");
+    let accepted = PlatformAcceptance::evaluate(&original, &registry).unwrap();
+    assert_eq!(accepted.status(), AcceptanceStatus::Pass);
+
+    let mut fixture = Fixture::new();
+    let mut artifact = fixture.artifact();
+    let mut provenance = fixture.document(artifact["provenance"].as_str().unwrap());
+    provenance["source"] = serde_json::to_value(original.source()).unwrap();
+    artifact["provenance"] = fixture.put(provenance).into();
+    fixture.set_artifact(artifact.clone());
+    assert_eq!(original.supply_chain(), Some(&fixture.binding));
+
+    let mut draft: ReleaseBundleDraft =
+        serde_json::from_value(serde_json::to_value(&original).unwrap()).unwrap();
+    let mut restored = ReleaseBundle::try_from(draft.clone()).unwrap();
+    assert_eq!(restored.identity(), original.identity());
+    assert_eq!(
+        restored.promotable(),
+        Err(ReleaseError::SupplyChainNotVerified)
+    );
+    fixture.verify(&mut restored).unwrap();
+    assert_eq!(
+        PlatformAcceptance::evaluate(&restored, &registry).unwrap(),
+        accepted
+    );
+
+    // Only captured scanner bytes change; the source, locks and summary match.
+    let mut scan = fixture.document(artifact["scans"]["cargo"].as_str().unwrap());
+    scan["stderr"] = fixture.put_bytes(b"new scan diagnostics\n".to_vec()).into();
+    artifact["scans"]["cargo"] = fixture.put(scan).into();
+    fixture.set_artifact(artifact);
+    assert_eq!(
+        original.supply_chain().unwrap().summary,
+        fixture.binding.summary
+    );
+
+    let mut revoked = original.clone();
+    assert_eq!(
+        fixture.verify(&mut revoked),
+        Err(ReleaseError::InvalidField {
+            field: "release_bundle.supply_chain".into(),
+            reason: "artifact/object hash mismatch".into(),
+        })
+    );
+    assert_eq!(revoked.identity(), original.identity());
+    assert_eq!(
+        revoked.promotable(),
+        Err(ReleaseError::SupplyChainNotVerified)
+    );
+    assert_eq!(original.promotable(), Ok(()));
+
+    draft.supply_chain = Some(fixture.binding.clone());
+    let mut changed = ReleaseBundle::try_from(draft).unwrap();
+    let identity = changed.identity();
+    assert_eq!(changed.release_bundle_id(), original.release_bundle_id());
+    assert_ne!(identity, original.identity());
+    assert_eq!(
+        changed.promotable(),
+        Err(ReleaseError::SupplyChainNotVerified)
+    );
+    fixture.verify(&mut changed).unwrap();
+    assert_eq!(changed.identity(), identity);
+    assert_eq!(changed.promotable(), Ok(()));
+    let missing = ReleaseError::MissingGroupEvidence {
+        stage: LadderStage::ALL[0].code(),
+    };
+    assert_eq!(
+        PlatformAcceptance::evaluate(&changed, &registry).unwrap_err(),
+        missing
+    );
+    let stored: PlatformAcceptanceWire =
+        serde_json::from_value(serde_json::to_value(&accepted).unwrap()).unwrap();
+    assert_eq!(stored.verify(&changed, &registry).unwrap_err(), missing);
+}
+
 /// §1: *dirty build는 promotion 불가*. The manifest still builds — it is a real
 /// build — but it will not be promoted.
 #[test]
