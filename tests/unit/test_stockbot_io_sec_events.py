@@ -7,6 +7,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -15,6 +16,7 @@ import stockcore
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 
 from stockbot_io.jobs.ingest_events import main, merge_rows
+from stockbot_io.manifest import PIN_REGISTRY_SCHEMA
 from stockbot_io.providers.base import ProviderAdapter, ProviderError, RawRequest
 from stockbot_io.providers.us.sec_events import SecEventsProvider, exact_ns
 
@@ -304,3 +306,190 @@ def test_custom_user_agent_environment(body, tmp_path, monkeypatch):
             )
             == 0
         )
+
+
+# ── 커밋 뒤 gc ────────────────────────────────────────────────────────────
+#
+# `NOW`(2027-01-15) 는 이 테스트를 돌리는 실제 시계보다 한참 미래다. lake 의
+# `committed_at_ns` 는 `SystemTime::now`(실시계)로 찍히므로, gc 호출에 `now_ns=lambda: NOW`
+# 계열을 주면 grace(기본 24h)가 항상 이미 지난 것으로 판정된다 — 별도 FutureClock 없이도
+# gc collect 조건이 성립한다. 파티션은 `without_original(body)` 의 두 필링이 전부 2026년이라
+# `events`/`market=US/period=2026` 하나로 모인다.
+
+
+def partition_of() -> str:
+    return stockcore.canonical_partition("events", "2026-04-03", market="US")
+
+
+def with_filings(body, *new_entries: tuple[str, str, str]):
+    """`without_original(body)` + `(accession, filingDate, acceptanceDateTime)` 씩 덧붙인다.
+
+    매 호출은 원본부터 다시 쌓으므로(제출 피드는 누적 전량 재수집이다) 세 번째 커밋은
+    첫·둘째 커밋의 필링을 전부 포함한 채 새 필링 하나만 더 갖는다 — `merge_rows` 가 이미 아는
+    행은 건너뛰고 새 행만 세대를 늘린다.
+    """
+    result = without_original(body)
+    recent = result["filings"]["recent"]
+    for accession, filing_date, acceptance in new_entries:
+        for values in recent.values():
+            values.append(values[0])
+        recent["accessionNumber"][-1] = accession
+        recent["filingDate"][-1] = filing_date
+        recent["acceptanceDateTime"][-1] = acceptance
+    return result
+
+
+def gen_dirs(tmp_path: Path, partition: str) -> list[str]:
+    """파티션에 남은 세대 디렉터리 이름(`gen-<n>`), 세대 순."""
+    partition_dir = tmp_path / "lake" / "events" / partition
+    return sorted(
+        (p.name for p in partition_dir.iterdir() if p.is_dir() and p.name.startswith("gen-")),
+        key=lambda name: int(name.removeprefix("gen-")),
+    )
+
+
+def pin_registry(tmp_path: Path, *entries: dict[str, Any]) -> Path:
+    """`lake_pins.v1` 레지스트리 파일을 쓰고 경로를 돌려준다."""
+    path = tmp_path / "pins.json"
+    path.write_text(
+        json.dumps({"schema_version": PIN_REGISTRY_SCHEMA, "entries": list(entries)}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def pin_entry(*generations: int, partition: str, dataset: str = "events") -> dict[str, Any]:
+    return {"dataset": dataset, "partition": partition, "pinned_generations": list(generations)}
+
+
+def latest_manifest(tmp_path: Path) -> dict[str, Any]:
+    return json.loads(sorted((tmp_path / "jobs").glob("*.json"))[-1].read_text())
+
+
+SECOND_FILING = ("0099999999-26-000005", "2026-04-04", "2026-04-04T12:00:00Z")
+THIRD_FILING = ("0099999999-26-000006", "2026-04-05", "2026-04-05T12:00:00Z")
+
+
+def test_gc_without_pin_registry_keeps_every_generation(body, tmp_path):
+    """`--pin-registry` 없이 두 번 커밋하면 두 세대 모두 gc 없이 보존된다."""
+    partition = partition_of()
+    with client_for(with_filings(body)) as client:
+        assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW) == 0
+    with client_for(with_filings(body, SECOND_FILING)) as client:
+        assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW + 1) == 0
+    manifests = [
+        json.loads(path.read_text()) for path in sorted((tmp_path / "jobs").glob("*.json"))
+    ]
+    assert len(manifests) == 2
+    assert all(m["gc"] == {"skipped": "no_pin_registry"} for m in manifests)
+    assert gen_dirs(tmp_path, partition) == ["gen-1", "gen-2"]
+
+
+def test_gc_collects_unpinned_generations_once_a_registry_is_present(body, tmp_path):
+    """레지스트리가 생기고 grace 가 지나면 pin 안 된 이전 세대가 수거된다."""
+    partition = partition_of()
+    with client_for(with_filings(body)) as client:
+        assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW) == 0
+    with client_for(with_filings(body, SECOND_FILING)) as client:
+        assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW + 1) == 0
+    registry = pin_registry(tmp_path, pin_entry(partition=partition))
+    with client_for(with_filings(body, SECOND_FILING, THIRD_FILING)) as client:
+        assert (
+            main(
+                [*argv(tmp_path), "--commit", "--pin-registry", str(registry)],
+                client=client,
+                now_ns=lambda: NOW + 2,
+            )
+            == 0
+        )
+    gc = latest_manifest(tmp_path)["gc"]
+    assert gc["collected"] == [1, 2]
+    assert gc["current"] == 3
+    assert gc["pinned"] == []
+    assert gc["retained_pinned"] == []
+    assert gen_dirs(tmp_path, partition) == ["gen-3"]
+
+
+def test_gc_preserves_a_pinned_generation_while_collecting_the_rest(body, tmp_path):
+    """레지스트리가 세대 1을 pin 하면 세대 2만 수거되고 1은 살아남는다."""
+    partition = partition_of()
+    with client_for(with_filings(body)) as client:
+        assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW) == 0
+    with client_for(with_filings(body, SECOND_FILING)) as client:
+        assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW + 1) == 0
+    registry = pin_registry(tmp_path, pin_entry(1, partition=partition))
+    with client_for(with_filings(body, SECOND_FILING, THIRD_FILING)) as client:
+        assert (
+            main(
+                [*argv(tmp_path), "--commit", "--pin-registry", str(registry)],
+                client=client,
+                now_ns=lambda: NOW + 2,
+            )
+            == 0
+        )
+    gc = latest_manifest(tmp_path)["gc"]
+    assert gc["collected"] == [2]
+    assert gc["pinned"] == [1]
+    assert gc["retained_pinned"] == [1]
+    assert gen_dirs(tmp_path, partition) == ["gen-1", "gen-3"]
+
+
+def test_no_gc_flag_skips_gc_even_with_a_pin_registry(body, tmp_path):
+    """`--no-gc` 는 유효한 레지스트리와 새 행이 있어도 gc 자체를 부르지 않는다."""
+    partition = partition_of()
+    with client_for(with_filings(body)) as client:
+        assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW) == 0
+    registry = pin_registry(tmp_path, pin_entry(partition=partition))
+    with client_for(with_filings(body, SECOND_FILING)) as client:
+        assert (
+            main(
+                [*argv(tmp_path), "--commit", "--no-gc", "--pin-registry", str(registry)],
+                client=client,
+                now_ns=lambda: NOW + 1,
+            )
+            == 0
+        )
+    assert latest_manifest(tmp_path)["gc"] is None
+    assert gen_dirs(tmp_path, partition) == ["gen-1", "gen-2"]
+
+
+def test_dry_run_never_calls_gc_even_with_a_pin_registry(body, tmp_path, capsys):
+    """dry-run 은 커밋 이전에 끝나므로 레지스트리가 있어도 gc 필드는 `None` 이다."""
+    registry = pin_registry(tmp_path, pin_entry(partition=partition_of()))
+    with client_for(with_filings(body)) as client:
+        assert (
+            main(
+                [*argv(tmp_path), "--pin-registry", str(registry)],
+                client=client,
+                now_ns=lambda: NOW,
+            )
+            == 0
+        )
+    assert not (tmp_path / "lake").exists()
+    assert not (tmp_path / "jobs").exists()
+    manifest = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert manifest["dry_run"] is True
+    assert manifest["committed"] is False
+    assert manifest["gc"] is None
+
+
+def test_registry_parse_failure_skips_gc_without_failing_the_commit(body, tmp_path, capsys):
+    """레지스트리를 못 믿으면 gc 만 건너뛰고 이미 durable 한 커밋은 그대로 유지된다."""
+    bad = tmp_path / "bad_pins.json"
+    bad.write_text("{not valid json", encoding="utf-8")
+    with client_for(with_filings(body)) as client:
+        assert (
+            main(
+                [*argv(tmp_path), "--commit", "--pin-registry", str(bad)],
+                client=client,
+                now_ns=lambda: NOW,
+            )
+            == 0
+        )
+    gc = latest_manifest(tmp_path)["gc"]
+    assert gc["skipped"] == "registry_invalid"
+    assert gc["error"]
+    assert "registry_invalid" in capsys.readouterr().err
+    assert (
+        stockcore.lake_current_generation(str(tmp_path / "lake"), "events", partition_of()) == 1
+    )
