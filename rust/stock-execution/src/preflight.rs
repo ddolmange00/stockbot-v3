@@ -38,7 +38,7 @@
 //! |---|---|---|
 //! | 1 | `KILL` | new risk while the kill switch is engaged (§17) |
 //! | 2 | `ACCOUNT_TRUTH` | a snapshot for another account (always), or account truth that is not `HEALTHY` (all but the protection fallback) |
-//! | 3 | `POSITION_TRUTH` | an order on an instrument whose ownership blocks new risk, and any order with no position truth at all (§18, `STRATEGY.md` §14) |
+//! | 3 | `POSITION_TRUTH` | an order on an instrument whose ownership blocks new risk, and **every** order — protective exits included — when there is no position truth at all (§18, `STRATEGY.md` §14) |
 //! | 4 | `RECONCILE_STATE` | an order on an instrument whose open orders are not reconciled (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지") |
 //! | 5 | `MODE_APPROVAL` | a live mode without approval evidence |
 //! | 6 | `SESSION_CAPABILITY` | a closed session or a broker that cannot take orders |
@@ -51,8 +51,14 @@
 //! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required |
 //!
 //! Checks 3 and 4 sit next to check 2 because all three ask the same question —
-//! *is our picture of this account and this position true enough to trade on?* —
-//! and all three answer it the same way: only the protection fallback passes.
+//! *is our picture of this account and this position true enough to trade on?*
+//! Where the picture is merely **degraded** — account truth not `HEALTHY`, a
+//! blocked but classified ownership, an unreconciled open order — the
+//! protection fallback passes carrying [`Warn::ProtectiveOverride`]. Where the
+//! picture is **absent** — no [`PositionTruth`] at all — nothing passes: a
+//! protective SELL routed before ownership is classified can liquidate a
+//! holding the bot never opened, which is the one thing §18 quarantines
+//! (`GPT-AUTO-CHECK-8c-0006` P0-2).
 //!
 //! # Vocabulary
 //!
@@ -187,7 +193,9 @@ code_enum! {
         /// (`IMP-40` §18) or a holding whose quantity could not be reconciled
         /// (`STRATEGY.md` §14 `UNKNOWN_RECONCILED`).
         OwnershipBlocked => "OWNERSHIP_BLOCKED",
-        /// No [`PositionTruth`] was supplied, so ownership is unknown.
+        /// No [`PositionTruth`] was supplied, so ownership was never
+        /// classified. Refuses every broker order, the protection fallback
+        /// included, and escalates (`GPT-AUTO-CHECK-8c-0006` P0-2).
         PositionTruthMissing => "POSITION_TRUTH_MISSING",
         /// This instrument's open orders are not reconciled
         /// (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지").
@@ -1297,29 +1305,41 @@ fn check_account_truth(
 /// against a quantity we cannot confirm is an order against a book we cannot
 /// read. What is refused here becomes the reconcile path of IMP-40 §11.
 ///
-/// A missing [`PositionTruth`] is the fail-closed case of `IMP-CODE-RULES` §10:
-/// required truth that could not be read is not a neutral value. New risk and
-/// discretionary orders refuse with [`DenyReason::PositionTruthMissing`]; the
-/// protection fallback stays open, because an exit blocked by an entry gate is
-/// the one failure mode §18's "보호 우선" forbids.
+/// A missing [`PositionTruth`] refuses **every** broker order, the protection
+/// fallback included ([`DenyReason::PositionTruthMissing`], escalating).
+///
+/// This is `IMP-CODE-RULES` §10 read strictly: required truth that could not be
+/// read is not a neutral value, and it is not a weaker `External` either. A
+/// `None` proves less than
+/// [`OwnershipStatus::External`](crate::reconcile::OwnershipStatus::External)
+/// does — it cannot say the holding is `BOT_OWNED`, cannot say it is
+/// `UNKNOWN_RECONCILED`, and cannot rule out that it is exactly the manual
+/// orphan §18 quarantines. Since `External` is denied even for a protective
+/// exit, permitting one on evidence that is strictly weaker would let a
+/// broker-routed SELL liquidate a holding the bot never opened
+/// (`GPT-AUTO-CHECK-8c-0006` P0-2). The carve-out of `STRATEGY.md` §14 belongs
+/// to a *classified* ownership, so it is available only from a present truth
+/// whose `protective_allowed` is `true`.
+///
+/// The refusal escalates: an exit that cannot be routed because ownership was
+/// never classified is a condition an operator has to clear, not one the engine
+/// can wait out (§17).
 fn check_position_truth(
     intent: &PreflightIntent,
     truth: Option<&PositionTruth>,
     warnings: &mut Vec<Warn>,
 ) -> Result<(), PreflightDeny> {
     let Some(truth) = truth else {
-        if !intent.is_protective() {
-            return Err(PreflightDeny::new(
-                DenyReason::PositionTruthMissing,
-                format!(
-                    "no position truth for {} and {} is not the protection fallback",
-                    intent.instrument(),
-                    intent.purpose().code()
-                ),
-            ));
-        }
-        push_once(warnings, Warn::ProtectiveOverride);
-        return Ok(());
+        return Err(PreflightDeny::escalating(
+            DenyReason::PositionTruthMissing,
+            format!(
+                "no position truth for {}; {} {} may not be routed to the broker \
+                 before ownership is classified",
+                intent.instrument(),
+                intent.side().code(),
+                intent.purpose().code()
+            ),
+        ));
     };
 
     if !truth.ownership_blocked() {

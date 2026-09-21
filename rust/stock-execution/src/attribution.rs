@@ -225,7 +225,9 @@ impl FillAllocator {
     /// Every row must be on the same side (they are shares of one delta), carry
     /// whole positive shares, and have a distinct intent id and ordering key —
     /// an ambiguous order would make the apportionment depend on input order
-    /// (IN-0035).
+    /// (IN-0035). A non-null `lot_id` must also be distinct: two rows on one
+    /// lot would divide one broker fill into two applications the lot book
+    /// cannot distinguish ([`AttributionError::DuplicateLot`]).
     pub fn new(allocation: &[ExecutedAllocation]) -> Result<FillAllocator, AttributionError> {
         let Some(first) = allocation.first() else {
             return Err(AttributionError::NoAllocation);
@@ -256,6 +258,21 @@ impl FillAllocator {
                 return Err(AttributionError::AmbiguousOrdering(
                     row.ordering().stable_id.clone(),
                 ));
+            }
+            // One lot, one manager (`STRATEGY.md`:150). Every row here is on
+            // one side of one broker delta, so two rows on one lot would split
+            // one broker fill into two allocations the lot book cannot tell
+            // apart — an equal split replays instead of applying
+            // (`GPT-AUTO-CHECK-8c-0006` P0-1).
+            if let Some(lot) = row.lot_id()
+                && let Some(seen) = entries
+                    .iter()
+                    .find(|seen| seen.lot_id.as_ref() == Some(lot))
+            {
+                return Err(AttributionError::DuplicateLot {
+                    lot_id: lot.clone(),
+                    intents: vec![seen.intent_id.clone(), row.intent_id().clone()],
+                });
             }
             // The pin is what the lot book will be pinned to, and a row whose
             // pin names a different owner than the row's own strategy would
@@ -503,6 +520,28 @@ pub enum AttributionError {
     /// arbitrary (IN-0035).
     #[error("two allocation rows share ordering key {0}; order would not be deterministic")]
     AmbiguousOrdering(String),
+
+    /// Two allocation rows name the same lot. Every row of an allocator is on
+    /// one side of one broker delta, so both would receive a share of the same
+    /// broker fill — and an equal split makes the two
+    /// [`VirtualFillAllocation`]s identical in everything the lot book dedups
+    /// on ([`crate::fill`], IN-0053), so the second is applied as a replay and
+    /// the lot moves half of what the broker executed
+    /// (`GPT-AUTO-CHECK-8c-0006` P0-1).
+    ///
+    /// [`crate::netting::net_intents`] already refuses the batch that would
+    /// produce such a pair; this is the same rule at the allocator, so a
+    /// hand-assembled allocation cannot reach the lot book either.
+    #[error(
+        "allocation rows {} name lot {lot_id}; one lot has one manager",
+        .intents.iter().map(IntentId::as_str).collect::<Vec<_>>().join(", ")
+    )]
+    DuplicateLot {
+        /// Lot both rows name.
+        lot_id: LotId,
+        /// The two offending rows' intents, first seen first.
+        intents: Vec<IntentId>,
+    },
 
     /// The same `fill_id` was attributed once and has now arrived stating
     /// different facts ([`crate::fill`], IN-0053). The stored rows are not

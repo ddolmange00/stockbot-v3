@@ -783,6 +783,12 @@ fn p0_2_rung_of_ten_refuses_a_second_eight_share_fill() {
 
 /// An acknowledgement for one order cannot release capital attributable to
 /// another rung.
+///
+/// `o-L1` has 50 outstanding and `o-L2` has 10. 60 is the whole position's
+/// reserved quantity, not `o-L1`'s remainder, so it is refused; 50 — which is
+/// exactly `o-L1`'s remainder, the only figure a `CancelAck` may carry
+/// (GPT-AUTO-CHECK-8c-0006 P1-6) — releases `o-L1`'s share and leaves `o-L2`'s
+/// alone.
 #[test]
 fn p0_2_cancel_ack_for_one_order_cannot_release_another_rungs_reservation() {
     let ctx = ctx();
@@ -828,6 +834,112 @@ fn p0_2_cancel_ack_for_one_order_cannot_release_another_rungs_reservation() {
     assert_eq!(ok.reservation().reserved_qty(), shares(30));
     assert_eq!(remaining_of(&ok, "o-L2"), 10);
     assert_eq!(status_of(&ok, "L2"), RungStatus::Working);
+    assert_eq!(status_of(&ok, "L1"), RungStatus::Reaped);
+}
+
+/// `CancelAck` means the broker cancelled the **whole** remainder of that
+/// order. An acknowledgement one share short of it is broker divergence, not a
+/// partial cancellation, and the lot does not move
+/// (GPT-AUTO-CHECK-8c-0006 P1-6).
+///
+/// This is the same reading `stock-execution`'s order FSM already holds
+/// (`apply_cancel_ack`: "an acknowledged cancel must cover exactly the order's
+/// remainder"), so one broker message no longer means two different things in
+/// the two books.
+#[test]
+fn p1_8c0006_a_cancel_ack_short_of_the_remainder_is_refused() {
+    let ctx = ctx();
+    let mut state = apply(&ten_share_lot(), add_event(2, 0, "o-C1"), &ctx);
+    state = apply(
+        &state,
+        PositionEvent::CancelRequested {
+            ordering: key(3),
+            order_id: order("o-C1"),
+        },
+        &ctx,
+    );
+    assert_eq!(remaining_of(&state, "o-C1"), 10);
+    let before = state.clone();
+
+    let err = step(
+        &state,
+        PositionEvent::CancelAck {
+            ordering: key(4),
+            order_id: order("o-C1"),
+            released_qty: shares(9),
+        },
+        &ctx,
+    )
+    .expect_err("9 of 10 is not the remainder");
+    assert!(
+        matches!(
+            &err,
+            PositionError::ConservationViolated { detail, .. }
+                if detail == "an acknowledged cancel must cover exactly the order's remainder"
+        ),
+        "expected an exact-remainder refusal, got {err}"
+    );
+
+    // Refused means unchanged: the rung is still waiting on the broker and not
+    // one share of capital moved.
+    assert_eq!(state, before);
+    assert_eq!(status_of(&state, "C1"), RungStatus::CancelPending);
+    assert_eq!(remaining_of(&state, "o-C1"), 10);
+    assert_eq!(state.reservation().reserved_qty(), shares(10));
+    assert_eq!(state.reservation().saga(), SagaState::Submitting);
+}
+
+/// The acknowledgement that *does* cover the remainder retires the rung and
+/// releases exactly that order's reservation.
+#[test]
+fn p1_8c0006_a_cancel_ack_equal_to_the_remainder_releases_it() {
+    let ctx = ctx();
+    let mut state = apply(&ten_share_lot(), add_event(2, 0, "o-C1"), &ctx);
+    state = apply(
+        &state,
+        PositionEvent::PartialFill {
+            ordering: key(3),
+            fill_id: fill("f-1"),
+            order_id: Some(order("o-C1")),
+            filled_qty: shares(4),
+            remaining_qty: shares(6),
+            price: price(9_800),
+        },
+        &ctx,
+    );
+    state = apply(
+        &state,
+        PositionEvent::CancelRequested {
+            ordering: key(4),
+            order_id: order("o-C1"),
+        },
+        &ctx,
+    );
+
+    let reaped = apply(
+        &state,
+        PositionEvent::CancelAck {
+            ordering: key(5),
+            order_id: order("o-C1"),
+            released_qty: shares(6),
+        },
+        &ctx,
+    );
+    let progress = reaped
+        .ladder()
+        .by_order(&order("o-C1"))
+        .expect("order")
+        .1
+        .order()
+        .expect("progress")
+        .clone();
+    assert_eq!(progress.cumulative_filled(), shares(4));
+    assert_eq!(progress.remaining_qty(), shares(0));
+    assert_eq!(progress.cancelled_qty(), shares(6));
+    assert_eq!(status_of(&reaped, "C1"), RungStatus::Reaped);
+    assert_eq!(reaped.reservation().reserved_qty(), shares(0));
+    assert_eq!(reaped.reservation().committed_qty(), shares(4));
+    assert_eq!(reaped.reservation().saga(), SagaState::Committed);
 }
 
 /// A replayed fill id changes quantity and capital by exactly zero.

@@ -689,6 +689,33 @@ pub enum NettingError {
     #[error("duplicate intent id {0}")]
     DuplicateIntent(IntentId),
 
+    /// Two intents **on the same side** name the same lot. Both would become
+    /// [`ExecutedAllocation`] rows of one broker order, so one broker fill
+    /// would produce two [`VirtualFillAllocation`](crate::attribution::VirtualFillAllocation)
+    /// rows for one lot — and because lot identity is the broker `fill_id`
+    /// plus its facts ([`crate::fill`], IN-0053), an equal split (5/5 of a
+    /// fill of 10) makes the two rows *identical*: the lot book applies the
+    /// first and reports the second as a replay. The broker moved 10 shares
+    /// and the lot moved 5, with nothing raised
+    /// (`GPT-AUTO-CHECK-8c-0006` P0-1).
+    ///
+    /// `STRATEGY.md`:150 gives a lot one `management_owner_strategy` and says
+    /// two PMs mutating one lot is structurally impossible; the Position
+    /// Coordinator that guarantees it sits **before** this netter in the
+    /// frozen pipeline (`STRATEGY.md` §14). This refusal makes that promise
+    /// fail-closed here too, before a broker order exists.
+    #[error(
+        "intents {} name lot {lot_id} on the same side; one lot has one manager",
+        .intents.iter().map(IntentId::as_str).collect::<Vec<_>>().join(", ")
+    )]
+    DuplicateLot {
+        /// Lot both intents name.
+        lot_id: LotId,
+        /// The two offending intents, first seen first, in
+        /// [`OrderingKey`] order.
+        intents: Vec<IntentId>,
+    },
+
     /// Two intents share an [`OrderingKey`]. Ordering them arbitrarily would
     /// make the result depend on thread completion order (IN-0035), so the
     /// batch is refused instead.
@@ -818,6 +845,12 @@ pub(crate) fn apportion(
 /// "KR/US account cross-reference 0" (`IMP-40-LIFECYCLE.md` Acceptance) is
 /// enforced.
 ///
+/// Two intents on the **same side** naming the same lot are
+/// [`NettingError::DuplicateLot`], refused before any broker order is built:
+/// a lot has one manager (`STRATEGY.md`:150) and two contributors to one
+/// broker fill cannot both be applied to it. Opposite sides on one lot are the
+/// self-cross of §15 and stay legal — only the delta side is ever allocated.
+///
 /// # Limit resolution
 ///
 /// The delta carries one limit, but the contributing intents may each have
@@ -881,6 +914,25 @@ pub fn net_intents(
             .any(|seen| seen.intent_id == intent.intent_id)
         {
             return Err(NettingError::DuplicateIntent(intent.intent_id.clone()));
+        }
+        // One lot, one manager (`STRATEGY.md`:150) — enforced on the side
+        // axis, because that is where two contributors can reach one broker
+        // fill. Two same-side intents on one lot both land in
+        // `executed_allocation`, and an equal split makes their fill
+        // allocations indistinguishable, so the lot book replays the second
+        // instead of applying it (`GPT-AUTO-CHECK-8c-0006` P0-1). Opposite
+        // sides cannot: only the delta side is allocated, so the other side's
+        // row never exists — that is the self-cross of §15, which stays legal
+        // and internally netted.
+        if let Some(lot) = intent.lot_id.as_ref()
+            && let Some(seen) = sorted[..position]
+                .iter()
+                .find(|seen| seen.side == intent.side && seen.lot_id.as_ref() == Some(lot))
+        {
+            return Err(NettingError::DuplicateLot {
+                lot_id: lot.clone(),
+                intents: vec![seen.intent_id.clone(), intent.intent_id.clone()],
+            });
         }
     }
 

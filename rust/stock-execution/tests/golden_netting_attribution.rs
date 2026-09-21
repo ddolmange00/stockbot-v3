@@ -372,6 +372,219 @@ fn duplicate_intent_id_is_refused() {
     assert_eq!(err, NettingError::DuplicateIntent(intent_id("i-a")));
 }
 
+// ── P0 (GPT-AUTO-CHECK-8c-0006): one lot, one manager ────────────────────────
+//
+// The audit built two SELL 5 intents on one `lot-1`, netted them into a broker
+// SELL 10 and let one broker fill of 10 split back into two allocations of 5.
+// Lot identity is the broker `fill_id` plus its facts (`crate::fill`,
+// IN-0053), so the two rows were *identical*: `LotLedger::reduce_lot` applied
+// the first and reported the second as a replay. The broker moved 10 shares
+// and the lot moved 5, with nothing raised.
+//
+// `STRATEGY.md`:150 gives a lot one manager and says two PMs cannot mutate it
+// at once; the Position Coordinator that guarantees this sits before the
+// netter. These goldens make that promise fail-closed at the netter and at the
+// allocator, so the audit's step 4 cannot be constructed at all.
+
+/// One intent on a chosen lot, so a golden can put two intents on one lot —
+/// which the strategy-keyed [`intent`] helper cannot express.
+fn intent_on_lot(
+    id: &str,
+    strategy: &str,
+    lot: &str,
+    side: Side,
+    qty: i64,
+    seq: u64,
+) -> StrategyIntent {
+    StrategyIntent::new(
+        intent_id(id),
+        strategy_id(strategy),
+        pin(strategy, "1.0.0"),
+        Some(lot_id(lot)),
+        account(),
+        instrument(),
+        side,
+        shares(qty),
+        None,
+        key(seq),
+    )
+    .expect("intent")
+}
+
+/// The audit's repro, at the step before a broker order exists. An equal split
+/// is the worst case precisely because the two allocations come out identical.
+#[test]
+fn p0_8c0006_an_equal_split_of_one_lot_is_refused_before_the_broker_order() {
+    let intents = vec![
+        intent_on_lot("i-a", "S01", "lot-1", Side::Sell, 5, 1),
+        intent_on_lot("i-b", "S01", "lot-1", Side::Sell, 5, 2),
+    ];
+    let err = net_intents(&account(), &instrument(), &intents).expect_err("one lot, two managers");
+    assert_eq!(
+        err,
+        NettingError::DuplicateLot {
+            lot_id: lot_id("lot-1"),
+            intents: vec![intent_id("i-a"), intent_id("i-b")],
+        }
+    );
+}
+
+/// An unequal split is refused by the same rule. It would not have produced
+/// two identical rows, but it divides one lot between two contributors just
+/// the same, and the lot book has one owner per lot either way.
+#[test]
+fn p0_8c0006_an_unequal_split_of_one_lot_is_refused_the_same_way() {
+    let intents = vec![
+        intent_on_lot("i-a", "S01", "lot-1", Side::Sell, 3, 1),
+        intent_on_lot("i-b", "S01", "lot-1", Side::Sell, 7, 2),
+    ];
+    let err = net_intents(&account(), &instrument(), &intents).expect_err("one lot, two managers");
+    assert_eq!(
+        err,
+        NettingError::DuplicateLot {
+            lot_id: lot_id("lot-1"),
+            intents: vec![intent_id("i-a"), intent_id("i-b")],
+        }
+    );
+}
+
+/// The refusal is about the lot, not about the strategy: two lots managed by
+/// one strategy net exactly as before, each with its own allocation row.
+#[test]
+fn p0_8c0006_two_lots_of_one_strategy_still_net() {
+    let intents = vec![
+        intent_on_lot("i-a", "S01", "lot-1", Side::Sell, 5, 1),
+        intent_on_lot("i-b", "S01", "lot-2", Side::Sell, 5, 2),
+    ];
+    let result = net_intents(&account(), &instrument(), &intents).expect("netting");
+    assert_eq!(result.broker_qty_raw(), 10);
+    let lots: Vec<Option<&str>> = result
+        .executed_allocation()
+        .iter()
+        .map(|row| row.lot_id().map(LotId::as_str))
+        .collect();
+    assert_eq!(lots, vec![Some("lot-1"), Some("lot-2")]);
+}
+
+/// Opposite sides on one lot are the self-cross of §15, not this defect: only
+/// the delta side is allocated, so one broker fill still reaches one row.
+#[test]
+fn p0_8c0006_one_lot_on_opposite_sides_is_a_self_cross_not_a_split() {
+    let intents = vec![
+        intent_on_lot("i-buy", "S01", "lot-1", Side::Buy, 20, 1),
+        intent_on_lot("i-sell", "S01", "lot-1", Side::Sell, 5, 2),
+    ];
+    let result = net_intents(&account(), &instrument(), &intents).expect("netting");
+    assert_eq!(result.broker_qty_raw(), 15);
+    assert_eq!(result.internal_netted_qty_raw(), 5);
+    assert_eq!(
+        result.executed_allocation().len(),
+        1,
+        "only the delta side carries the broker order"
+    );
+}
+
+/// An intent with no lot names no lot, so two of them are not two managers of
+/// one lot. `None` is not an id that can collide.
+#[test]
+fn p0_8c0006_two_intents_without_a_lot_are_not_a_duplicate() {
+    let intents = vec![
+        StrategyIntent::new(
+            intent_id("i-a"),
+            strategy_id("S01"),
+            pin("S01", "1.0.0"),
+            None,
+            account(),
+            instrument(),
+            Side::Sell,
+            shares(5),
+            None,
+            key(1),
+        )
+        .expect("intent"),
+        StrategyIntent::new(
+            intent_id("i-b"),
+            strategy_id("S02"),
+            pin("S02", "1.0.0"),
+            None,
+            account(),
+            instrument(),
+            Side::Sell,
+            shares(5),
+            None,
+            key(2),
+        )
+        .expect("intent"),
+    ];
+    let result = net_intents(&account(), &instrument(), &intents).expect("netting");
+    assert_eq!(result.broker_qty_raw(), 10);
+    assert_eq!(result.executed_allocation().len(), 2);
+}
+
+/// The same rule at the allocator. `net_intents` is the only producer of an
+/// [`ExecutedAllocation`], but two separately netted rows can still be handed
+/// to one allocator, and that path must fail closed too — it is the one that
+/// actually reaches [`LotLedger`].
+#[test]
+fn p0_8c0006_the_allocator_alone_refuses_two_rows_on_one_lot() {
+    let owner = pin("S01", "1.0.0");
+    let mut rows = allocation_of(
+        "i-a",
+        "S01",
+        &owner,
+        Some(lot_id("lot-1")),
+        Side::Sell,
+        5,
+        1,
+    );
+    rows.extend(allocation_of(
+        "i-b",
+        "S01",
+        &owner,
+        Some(lot_id("lot-1")),
+        Side::Sell,
+        5,
+        2,
+    ));
+
+    let err = FillAllocator::new(&rows).expect_err("one lot, two rows");
+    assert_eq!(
+        err,
+        AttributionError::DuplicateLot {
+            lot_id: lot_id("lot-1"),
+            intents: vec![intent_id("i-a"), intent_id("i-b")],
+        }
+    );
+}
+
+/// The allocator still accepts the same two rows on two lots, so the guard is
+/// the lot collision and nothing wider.
+#[test]
+fn p0_8c0006_the_allocator_accepts_two_rows_on_two_lots() {
+    let owner = pin("S01", "1.0.0");
+    let mut rows = allocation_of(
+        "i-a",
+        "S01",
+        &owner,
+        Some(lot_id("lot-1")),
+        Side::Sell,
+        5,
+        1,
+    );
+    rows.extend(allocation_of(
+        "i-b",
+        "S01",
+        &owner,
+        Some(lot_id("lot-2")),
+        Side::Sell,
+        5,
+        2,
+    ));
+
+    let allocator = FillAllocator::new(&rows).expect("two lots, two rows");
+    assert_eq!(allocator.target_total_raw(), 10);
+}
+
 /// A quantity that is not strictly positive whole shares cannot reach a batch
 /// at all: it is refused where the intent is built.
 #[test]

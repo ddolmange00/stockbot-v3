@@ -320,6 +320,14 @@ fn on_cancel_requested(
 /// **this order's** remainder — an acknowledgement for one rung can never free
 /// capital attributable to another (GPT-AUTO-CHECK-8c-0002 P0-2).
 ///
+/// "This order's remainder" is the whole of it. The quantity the event carries
+/// must equal what is still live on that order, which is the meaning
+/// `stock-execution`'s order FSM already holds, so one broker message cannot
+/// mean two things in the two books (GPT-AUTO-CHECK-8c-0006 P1-6). The single
+/// definition lives in [`crate::OrderProgress::apply_cancel`]; a short or long
+/// figure is [`PositionError::ConservationViolated`] and the lot is unchanged.
+/// A rung whose cancel is acknowledged is therefore always [`RungStatus::Reaped`].
+///
 /// The event resolves [`RungStatus::CancelPending`] and nothing else. A
 /// `Working` rung has no cancel in flight, so an acknowledgement for it is a
 /// contradiction and is refused rather than treated as a shortcut from
@@ -352,15 +360,10 @@ fn on_cancel_ack(
         .order()
         .ok_or(PositionError::CorruptState("open rung without an order"))?;
     let progress = order.apply_cancel(released_qty)?;
-    let status = if progress.is_done() {
-        RungStatus::Reaped
-    } else {
-        rung.status()
-    };
     let reservation = state.reservation().release_remainder(released_qty)?;
     let ladder = state
         .ladder()
-        .replace(index, rung.with_order(progress, status))?;
+        .replace(index, rung.with_order(progress, RungStatus::Reaped))?;
     Ok((
         state.with_ladder(ladder).with_reservation(reservation),
         Vec::new(),

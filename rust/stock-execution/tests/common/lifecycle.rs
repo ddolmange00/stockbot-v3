@@ -889,11 +889,15 @@ fn assert_restart_is_continuous(a: &Acceptance<'_>) {
         );
     }
     if let Some(state) = a.position {
-        let reservation = state.reservation();
-        let text = serde_json::to_string(reservation).expect("serialize reservation");
-        let restored: Reservation = serde_json::from_str(&text).expect("deserialize reservation");
+        let restored = roundtrip_position(state);
         assert_eq!(
-            &restored, reservation,
+            &restored, state,
+            "{}: a position lot must survive a restart unchanged",
+            a.row
+        );
+        assert_eq!(
+            restored.reservation(),
+            state.reservation(),
             "{}: a capital reservation must survive a restart unchanged",
             a.row
         );
@@ -908,6 +912,18 @@ fn assert_restart_is_continuous(a: &Acceptance<'_>) {
 pub fn roundtrip_order(record: &OrderRecord) -> OrderRecord {
     let text = serde_json::to_string(record).expect("serialize order record");
     serde_json::from_str(&text).expect("deserialize order record")
+}
+
+/// One position lot through the wire shape and back.
+///
+/// `PositionState` deserialises through its validating wire type, so this is
+/// not only "the bytes came back": a lot that could not have been reached in
+/// process would fail to parse here rather than return a degraded value.
+/// `stock-position`'s own `golden_state_wire.rs` pins the refusals; this
+/// helper is how a lifecycle row states the positive half.
+pub fn roundtrip_position(state: &PositionState) -> PositionState {
+    let text = serde_json::to_string(state).expect("serialize position state");
+    serde_json::from_str(&text).expect("deserialize position state")
 }
 
 /// Acceptance 5 — position pin stable.
@@ -1045,6 +1061,9 @@ fn assert_no_blind_retry(row: &'static str) {
             order_id: Some(order_id("BRK-RETRY")),
             cumulative_filled: shares(100),
             avg_fill_price: Some(price(ENTRY)),
+            // No fill is held for attribution here, so identity is not read
+            // (`apply_reconciled`: the `held > 0 && delta > 0` row).
+            counted_fill_ids: None,
         },
     )
     .expect("reconciliation is the one way out")

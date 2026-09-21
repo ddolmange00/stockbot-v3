@@ -671,10 +671,27 @@ fn missing_position_truth_denies_a_discretionary_exit() {
     assert_eq!(deny.reason, DenyReason::PositionTruthMissing);
 }
 
+/// P0 (`GPT-AUTO-CHECK-8c-0006`): absent truth refuses the protection fallback
+/// too.
+///
+/// `None` proves less than `External` does — it cannot say the holding is
+/// `BOT_OWNED`, cannot say it is `UNKNOWN_RECONCILED`, and cannot rule out that
+/// it is the manual orphan §18 quarantines. Since an `External` orphan is
+/// denied even for a protective exit
+/// (`an_external_orphan_denies_even_a_protective_exit`), permitting one
+/// on strictly weaker evidence would let a broker-routed SELL liquidate a
+/// holding the bot never opened. It escalates, because an exit that cannot be
+/// routed is a condition an operator has to clear.
+///
+/// The carve-out itself is not gone, only conditioned on a *classified*
+/// ownership — `an_unknown_reconciled_holding_permits_the_protective_fallback`
+/// above is the same intent against a present truth, and it still passes.
 #[test]
-fn missing_position_truth_permits_the_protective_fallback() {
-    let permit = case_truth(None, IntentSpec::sell(Purpose::ProtectiveExit)).permit();
-    assert_eq!(permit.warnings, vec![Warn::ProtectiveOverride]);
+fn a_missing_position_truth_denies_even_the_protective_fallback() {
+    let deny = case_truth(None, IntentSpec::sell(Purpose::ProtectiveExit)).deny();
+    assert_eq!(deny.reason, DenyReason::PositionTruthMissing);
+    assert_eq!(deny.reason.check(), Some(CheckId::PositionTruth));
+    assert!(deny.escalate, "an unclassified holding needs a human");
 }
 
 // ───────── check 4 — reconcile state (`STRATEGY.md` §14: no re-fire on unknown)

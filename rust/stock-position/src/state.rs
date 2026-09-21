@@ -104,8 +104,16 @@ pub(crate) fn ceil_div(num: i64, den: i64) -> i64 {
 macro_rules! string_id {
     ($(#[$meta:meta])* $name:ident, $field:literal) => {
         $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
-        #[serde(transparent)]
+        ///
+        /// Both directions of serde go through the plain string: serializing
+        /// converts to [`String`], deserializing converts back through
+        /// [`TryFrom`], which calls `new`. A blank id therefore cannot arrive
+        /// from a stored ledger any more than from a call site.
+        #[derive(
+            Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
+            serde::Serialize, serde::Deserialize
+        )]
+        #[serde(into = "String", try_from = "String")]
         pub struct $name(String);
 
         impl $name {
@@ -122,6 +130,20 @@ macro_rules! string_id {
             /// The validated id.
             pub fn as_str(&self) -> &str {
                 &self.0
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(id: $name) -> String {
+                id.0
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = PositionError;
+
+            fn try_from(id: String) -> Result<$name, PositionError> {
+                $name::new(id)
             }
         }
 
@@ -266,13 +288,62 @@ impl RungStatus {
 /// recomputing it is deliberate: `STRATEGY.md` §14 requires the remaining
 /// reservation to be persisted per order, and a stored value that is validated
 /// on the way in cannot silently disagree with the other three.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+///
+/// Serde goes through `OrderProgressWire` in both directions, so a stored or
+/// transmitted order carries the same equation as one built in process: the
+/// `TryFrom` calls `OrderProgress::build`, the single construction path,
+/// rather than restating the check.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "OrderProgressWire", try_from = "OrderProgressWire")]
 pub struct OrderProgress {
     order_id: OrderId,
     submitted: Qty,
     cumulative_filled: Qty,
     remaining: Qty,
     cancelled: Qty,
+}
+
+/// Untrusted shape of [`OrderProgress`]; only reachable through `TryFrom`.
+///
+/// Field order matches [`OrderProgress`] exactly, so the JSON a ledger already
+/// holds is byte-for-byte what this type emits.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderProgressWire {
+    order_id: OrderId,
+    submitted: Qty,
+    cumulative_filled: Qty,
+    remaining: Qty,
+    cancelled: Qty,
+}
+
+impl From<OrderProgress> for OrderProgressWire {
+    fn from(progress: OrderProgress) -> OrderProgressWire {
+        OrderProgressWire {
+            order_id: progress.order_id,
+            submitted: progress.submitted,
+            cumulative_filled: progress.cumulative_filled,
+            remaining: progress.remaining,
+            cancelled: progress.cancelled,
+        }
+    }
+}
+
+impl TryFrom<OrderProgressWire> for OrderProgress {
+    type Error = PositionError;
+
+    fn try_from(wire: OrderProgressWire) -> Result<OrderProgress, PositionError> {
+        for value in [wire.cumulative_filled, wire.remaining, wire.cancelled] {
+            whole_shares("order.wire", value)?;
+        }
+        OrderProgress::build(
+            wire.order_id,
+            wire.submitted,
+            wire.cumulative_filled.raw(),
+            wire.remaining.raw(),
+            wire.cancelled.raw(),
+        )
+    }
 }
 
 impl OrderProgress {
@@ -285,6 +356,7 @@ impl OrderProgress {
         remaining: i64,
         cancelled: i64,
     ) -> Result<OrderProgress, PositionError> {
+        whole_shares("order.submitted", submitted)?;
         if cumulative_filled < 0 || remaining < 0 || cancelled < 0 {
             return Err(PositionError::ConservationViolated {
                 order: order_id.to_string(),
@@ -308,7 +380,6 @@ impl OrderProgress {
 
     /// Records a submitted order with nothing filled or cancelled yet.
     pub fn submitted(order_id: OrderId, submitted: Qty) -> Result<OrderProgress, PositionError> {
-        whole_shares("order.submitted", submitted)?;
         if submitted.raw() <= 0 {
             return Err(PositionError::invalid_field(
                 "order.submitted",
@@ -376,22 +447,39 @@ impl OrderProgress {
         )
     }
 
-    /// Applies an acknowledged cancellation, refusing one larger than this
-    /// order's own remainder.
+    /// Applies an acknowledged cancellation, which retires **exactly** this
+    /// order's remainder.
+    ///
+    /// [`crate::PositionEvent::CancelAck`] is the broker saying "the rest of
+    /// that order is gone" (IMP-40 §13: 100 submitted, 40 filled, cancel
+    /// acknowledged, release 60). A figure that is not the remainder is
+    /// therefore broker divergence, not a partial cancellation to adopt, and
+    /// `stock-execution`'s `apply_cancel_ack` already refuses it
+    /// (`ExecutionError::Conservation`). Accepting `0..=remaining` here made the
+    /// same broker message mean two different things in the two books
+    /// (GPT-AUTO-CHECK-8c-0006 P1-6), so this method carries the one meaning:
+    /// `cancelled == remaining` or the state does not move.
+    ///
+    /// A broker that genuinely cancels part of an order expresses it through
+    /// the frozen cancel/replace/reconcile chain — a fresh order for the
+    /// surviving quantity, or an attributed
+    /// [`crate::PositionEvent::Reconciled`] — never by overloading this
+    /// acknowledgement with a second meaning.
     pub fn apply_cancel(&self, cancelled: Qty) -> Result<OrderProgress, PositionError> {
         whole_shares("order.cancelled", cancelled)?;
         non_negative_qty("order.cancelled", cancelled)?;
-        if cancelled.raw() > self.remaining.raw() {
+        if cancelled.raw() != self.remaining.raw() {
             return Err(PositionError::ConservationViolated {
                 order: self.order_id.to_string(),
-                detail: "cancelled quantity exceeds this order's remaining quantity".to_string(),
+                detail: "an acknowledged cancel must cover exactly the order's remainder"
+                    .to_string(),
             });
         }
         OrderProgress::build(
             self.order_id.clone(),
             self.submitted,
             self.cumulative_filled.raw(),
-            self.remaining.raw() - cancelled.raw(),
+            0,
             self.cancelled.raw() + cancelled.raw(),
         )
     }
@@ -438,7 +526,13 @@ impl OrderProgress {
 
 /// One pre-declared add, with the price and size the plan froze for it, plus
 /// the progress of the order that was sent for it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+///
+/// Serde goes through `LadderRungWire` in both directions;
+/// `LadderRung::from_parts` is the single path that re-pairs a status with an
+/// order, so a restored rung cannot claim a cancel is pending with no order to
+/// cancel, nor call itself finished while shares are still live.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "LadderRungWire", try_from = "LadderRungWire")]
 pub struct LadderRung {
     id: RungId,
     kind: RungKind,
@@ -448,7 +542,93 @@ pub struct LadderRung {
     order: Option<OrderProgress>,
 }
 
+/// Untrusted shape of [`LadderRung`]; only reachable through `TryFrom`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LadderRungWire {
+    id: RungId,
+    kind: RungKind,
+    trigger_price: Price,
+    planned_qty: Qty,
+    status: RungStatus,
+    order: Option<OrderProgress>,
+}
+
+impl From<LadderRung> for LadderRungWire {
+    fn from(rung: LadderRung) -> LadderRungWire {
+        LadderRungWire {
+            id: rung.id,
+            kind: rung.kind,
+            trigger_price: rung.trigger_price,
+            planned_qty: rung.planned_qty,
+            status: rung.status,
+            order: rung.order,
+        }
+    }
+}
+
+impl TryFrom<LadderRungWire> for LadderRung {
+    type Error = PositionError;
+
+    fn try_from(wire: LadderRungWire) -> Result<LadderRung, PositionError> {
+        LadderRung::from_parts(
+            wire.id,
+            wire.kind,
+            wire.trigger_price,
+            wire.planned_qty,
+            wire.status,
+            wire.order,
+        )
+    }
+}
+
 impl LadderRung {
+    /// Rebuilds a rung from a stored status/order pair.
+    ///
+    /// The declaration half goes through [`LadderRung::new`]; what is added
+    /// here is the pairing rule the reducer holds by construction and a wire
+    /// document does not:
+    ///
+    /// * a rung past `PLANNED` names the order that took it — a
+    ///   `CANCEL_PENDING` with no order has nothing to cancel, and a `WORKING`
+    ///   one has nothing that could fill;
+    /// * a `PLANNED` rung has no order, because submitting one is what leaves
+    ///   `PLANNED`;
+    /// * a terminal rung (`FILLED`, `REAPED`) has no live remainder — a
+    ///   remainder means the broker can still fill it, which is the opposite of
+    ///   terminal, and [`LadderRung::open_qty`] would report zero for capital
+    ///   that is still at risk.
+    fn from_parts(
+        id: RungId,
+        kind: RungKind,
+        trigger_price: Price,
+        planned_qty: Qty,
+        status: RungStatus,
+        order: Option<OrderProgress>,
+    ) -> Result<LadderRung, PositionError> {
+        let declared = LadderRung::new(id, kind, trigger_price, planned_qty)?;
+        match (order, status) {
+            (None, RungStatus::Planned) => Ok(declared),
+            (None, _) => Err(PositionError::invalid_field(
+                "ladder_rung.order",
+                "a rung past PLANNED names the order that took it",
+            )),
+            (Some(_), RungStatus::Planned) => Err(PositionError::invalid_field(
+                "ladder_rung.status",
+                "a PLANNED rung has no order",
+            )),
+            (Some(progress), _) => {
+                if status.is_terminal() && progress.remaining_qty().raw() != 0 {
+                    return Err(PositionError::ConservationViolated {
+                        order: progress.order_id().to_string(),
+                        detail: "a terminal rung has no live remainder".to_string(),
+                    });
+                }
+                Ok(declared.with_order(progress, status))
+            }
+        }
+    }
+
     /// Declares a rung in [`RungStatus::Planned`].
     pub fn new(
         id: RungId,
@@ -544,9 +724,38 @@ impl LadderRung {
 /// * Pyramid legs: strictly ascending price, each at most half the previous
 ///   one, at most [`MAX_PYRAMID_ADDS`] of them (`STRATEGY.md` §7 "최대 3회 ·
 ///   직전 leg × 0.5").
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+///
+/// Serde goes through `PlannedLadderWire` in both directions, and the
+/// `TryFrom` calls [`PlannedLadder::new`] — the same geometry gate a plan
+/// passes when it is frozen. A restored plan therefore cannot carry two rungs
+/// with the same id, an ascending ladder or a fourth pyramid leg.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "PlannedLadderWire", try_from = "PlannedLadderWire")]
 pub struct PlannedLadder {
     rungs: Vec<LadderRung>,
+}
+
+/// Untrusted shape of [`PlannedLadder`]; only reachable through `TryFrom`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlannedLadderWire {
+    rungs: Vec<LadderRung>,
+}
+
+impl From<PlannedLadder> for PlannedLadderWire {
+    fn from(ladder: PlannedLadder) -> PlannedLadderWire {
+        PlannedLadderWire {
+            rungs: ladder.rungs,
+        }
+    }
+}
+
+impl TryFrom<PlannedLadderWire> for PlannedLadder {
+    type Error = PositionError;
+
+    fn try_from(wire: PlannedLadderWire) -> Result<PlannedLadder, PositionError> {
+        PlannedLadder::new(wire.rungs)
+    }
 }
 
 impl PlannedLadder {
@@ -724,7 +933,20 @@ pub struct PositionOpen {
 
 /// One position lot: immutable, advanced only through
 /// [`crate::reduce_position`].
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+///
+/// # Restart
+///
+/// Serde goes through `PositionStateWire` in both directions. Serializing
+/// converts into the wire and emits it; deserializing parses the wire and
+/// converts back through `TryFrom`, which runs
+/// [`crate::safety::check_state_wellformed`] — the *same* gate
+/// [`PositionState::open`] runs, not a second copy of it. A ledger row that
+/// would be refused in process is therefore refused on the way back in, and a
+/// restart cannot resume a position whose stop sits below its initial one,
+/// whose orders do not balance, or whose committed risk has escaped the frozen
+/// 1R (IN-0015: malformed input becomes a typed error, never a degraded state).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(into = "PositionStateWire", try_from = "PositionStateWire")]
 pub struct PositionState {
     pin: PositionPin,
     instrument_id: InstrumentId,
@@ -746,7 +968,125 @@ pub struct PositionState {
     last_event_seq: OrderingKey,
 }
 
+/// Untrusted shape of [`PositionState`]; only reachable through `TryFrom`.
+///
+/// Field order matches [`PositionState`] exactly, so the document this emits is
+/// the document the plain derive emitted before the wire existed.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PositionStateWire {
+    pin: PositionPin,
+    instrument_id: InstrumentId,
+    qty: Qty,
+    cost_basis: Money,
+    avg_price: Price,
+    stop: Option<Price>,
+    initial_stop: Option<Price>,
+    initial_risk_1r: Money,
+    ladder: PlannedLadder,
+    phase: PositionPhase,
+    sleeve: Sleeve,
+    kill: KillState,
+    reservation: Reservation,
+    mark: Option<Price>,
+    clock_ns: i64,
+    protection_due_ns: Option<i64>,
+    applied_fills: Vec<FillId>,
+    last_event_seq: OrderingKey,
+}
+
+impl From<PositionState> for PositionStateWire {
+    fn from(state: PositionState) -> PositionStateWire {
+        PositionStateWire {
+            pin: state.pin,
+            instrument_id: state.instrument_id,
+            qty: state.qty,
+            cost_basis: state.cost_basis,
+            avg_price: state.avg_price,
+            stop: state.stop,
+            initial_stop: state.initial_stop,
+            initial_risk_1r: state.initial_risk_1r,
+            ladder: state.ladder,
+            phase: state.phase,
+            sleeve: state.sleeve,
+            kill: state.kill,
+            reservation: state.reservation,
+            mark: state.mark,
+            clock_ns: state.clock_ns,
+            protection_due_ns: state.protection_due_ns,
+            applied_fills: state.applied_fills,
+            last_event_seq: state.last_event_seq,
+        }
+    }
+}
+
+impl TryFrom<PositionStateWire> for PositionState {
+    type Error = PositionError;
+
+    fn try_from(wire: PositionStateWire) -> Result<PositionState, PositionError> {
+        let state = PositionState {
+            pin: wire.pin,
+            instrument_id: wire.instrument_id,
+            qty: wire.qty,
+            cost_basis: wire.cost_basis,
+            avg_price: wire.avg_price,
+            stop: wire.stop,
+            initial_stop: wire.initial_stop,
+            initial_risk_1r: wire.initial_risk_1r,
+            ladder: wire.ladder,
+            phase: wire.phase,
+            sleeve: wire.sleeve,
+            kill: wire.kill,
+            reservation: wire.reservation,
+            mark: wire.mark,
+            clock_ns: wire.clock_ns,
+            protection_due_ns: wire.protection_due_ns,
+            applied_fills: wire.applied_fills,
+            last_event_seq: wire.last_event_seq,
+        };
+        state.check_restored()?;
+        Ok(state)
+    }
+}
+
 impl PositionState {
+    /// The three things a restored lot can get wrong that a lot built by
+    /// [`PositionState::open`] cannot, plus the shared well-formedness gate.
+    ///
+    /// * Every price on the lot lives on one grid. `open` fixes that grid by
+    ///   refusing a mismatched stop or ladder; a wire document has to be told.
+    /// * `applied_fills` is the replay guard
+    ///   ([`crate::PositionError::DuplicateFill`]). A list that already
+    ///   contains the same id twice is a ledger that lost count, and carrying
+    ///   it forward would make "have I seen this fill" unanswerable.
+    /// * Everything else — quantity, cost basis, the frozen budget, the
+    ///   stop floor, per-order conservation, the 1R ceiling — is
+    ///   [`crate::safety::check_state_wellformed`], which is also what the
+    ///   reducer runs on every event.
+    fn check_restored(&self) -> Result<(), PositionError> {
+        let scale = self.avg_price.scale();
+        for (field, price) in [
+            ("position.stop", self.stop),
+            ("position.initial_stop", self.initial_stop),
+            ("position.mark", self.mark),
+        ] {
+            if price.is_some_and(|p| p.scale() != scale) {
+                return Err(PositionError::ScaleMismatch(field));
+            }
+        }
+        if let Some(first) = self.ladder.rungs().first()
+            && first.trigger_price().scale() != scale
+        {
+            return Err(PositionError::ScaleMismatch("position.ladder"));
+        }
+        for (position, fill_id) in self.applied_fills.iter().enumerate() {
+            if self.applied_fills[..position].contains(fill_id) {
+                return Err(PositionError::DuplicateFill(fill_id.to_string()));
+            }
+        }
+        crate::safety::check_state_wellformed(self)
+    }
+
     /// Opens a position, refusing anything that is already inconsistent.
     ///
     /// In particular the opening quantity must already fit the frozen 1R

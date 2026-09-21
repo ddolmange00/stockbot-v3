@@ -32,8 +32,8 @@
 //! Every row is built from the existing pure API. No production code is touched
 //! and no new semantic rule is introduced here: where a row's full statement
 //! needs a layer this slice does not own — the registry's `RETIRED` gate for
-//! row 09, a `Deserialize` for `PositionState` in row 05 — the row asserts the
-//! part that exists and says in a comment which part it cannot.
+//! row 09 — the row asserts the part that exists and says in a comment which
+//! part it cannot.
 //!
 //! Numbers are hand-computed from the fixture in [`common::lifecycle`] and
 //! written out as literals, so a change in the arithmetic moves an assertion
@@ -45,8 +45,8 @@ use common::lifecycle::{
     Acceptance, ENTRY, Gate, KillState, LADDER_PRICE, LOT_SIZE, LotReplay, MIN_NS, NOW_NS,
     OPEN_QTY, STOP, TP1_PRICE, advance, allocation, apply, assert_acceptance, bot_owned_truth,
     engine_event, fill_event, fill_id, instrument, intent_id, ladder_lot, lot_id, money, order_id,
-    order_intent, ordering, pin, pin_v2, price, progress, resting, roundtrip_order, rung_status,
-    shares, solo, step, step_with, tp_lot, tp1_policy, view,
+    order_intent, ordering, pin, pin_v2, price, progress, resting, roundtrip_order,
+    roundtrip_position, rung_status, shares, solo, step, step_with, tp_lot, tp1_policy, view,
 };
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
@@ -487,22 +487,17 @@ fn e2e_02_partial_fill_cancel_request_releases_nothing() {
 /// The discriminating case for row 02's arithmetic: an acknowledgement one
 /// share short of the remainder.
 ///
-/// The two books read it differently, and this golden pins the difference
-/// rather than assuming it away.
+/// `CancelAck` carries one meaning in both books — the broker cancelled the
+/// **whole** remainder of that order — so a figure that is not the remainder is
+/// broker divergence and neither book adopts it
+/// (GPT-AUTO-CHECK-8c-0006 P1-6; IMP-40 §13's 100/40 example releases 60, not
+/// "up to 60"). The order FSM and the position reducer therefore refuse it
+/// identically, and each is left exactly as it was.
 ///
-/// * The order FSM refuses it outright: `OrderEvent::CancelAck` means "the
-///   broker cancelled the rest", so a figure that is not the rest is broker
-///   divergence, not a number to adopt.
-/// * The position reducer accepts it as a **partial** cancellation — 59
-///   released, one share still live, the rung still `CANCEL_PENDING` — and its
-///   conservation equation holds on the new figures: `40 + 1 + 59 == 100`.
-///
-/// Both readings are internally consistent, so nothing here is broken; what
-/// they are not is the same reading, and a runtime that maps one broker
-/// acknowledgement onto both events gets the stricter one first. Recorded as an
-/// asymmetry, not repaired: `src/**` is out of this slice's scope.
+/// A broker that really cancels part of an order says so through the frozen
+/// cancel/replace/reconcile chain, not by shrinking this acknowledgement.
 #[test]
-fn e2e_02_a_cancel_ack_short_of_the_remainder_splits_the_two_books() {
+fn e2e_02_a_cancel_ack_short_of_the_remainder_is_refused_by_both_books() {
     let batch = solo(
         "i-ladder",
         "W01",
@@ -531,6 +526,7 @@ fn e2e_02_a_cancel_ack_short_of_the_remainder_splits_the_two_books() {
         shares(60),
         "and the record is untouched"
     );
+    assert_eq!(record.state(), OrderState::PendingCancel);
 
     let working = apply(
         &ladder_lot(),
@@ -558,7 +554,7 @@ fn e2e_02_a_cancel_ack_short_of_the_remainder_splits_the_two_books() {
             order_id: order_id("BRK-2"),
         },
     );
-    let short = step(
+    let refused = step(
         &pending,
         PositionEvent::CancelAck {
             ordering: ordering(5),
@@ -566,40 +562,34 @@ fn e2e_02_a_cancel_ack_short_of_the_remainder_splits_the_two_books() {
             released_qty: shares(59),
         },
     )
-    .expect("the position reducer reads it as a partial cancellation")
-    .next;
-    let order = progress(&short, "BRK-2");
-    assert_eq!(order.cumulative_filled(), shares(40));
-    assert_eq!(order.remaining_qty(), shares(1), "one share is still live");
-    assert_eq!(order.cancelled_qty(), shares(59));
+    .expect_err("the position reducer reads it the same way");
     assert!(
-        order.conservation_holds(),
-        "40 + 1 + 59 == 100: the equation holds on the figures it was given"
-    );
-    assert_eq!(
-        rung_status(&short, "L1"),
-        RungStatus::CancelPending,
-        "a partial cancellation is not a reaped rung"
-    );
-    assert_eq!(short.reservation().reserved_qty(), shares(1));
-    assert_eq!(short.reservation().committed_qty(), shares(40));
-    assert_eq!(
-        short.reservation().reserved_qty().raw() + short.reservation().committed_qty().raw() + 59,
-        100,
-        "reserved + committed + released still accounts for every share reserved"
+        matches!(refused, PositionError::ConservationViolated { .. }),
+        "expected a conservation refusal, got {refused}"
     );
 
-    // And the acceptance equation is sensitive to the released figure: the row
-    // above closed at 60 released with nothing reserved, this one at 59 with
-    // one share still held, and the two cannot both satisfy it.
-    assert_ne!(
-        short.reservation().reserved_qty().raw() + short.reservation().committed_qty().raw() + 60,
-        100,
-        "claiming 60 released here would break the conservation assertion"
+    // Refused means unchanged, in the book as in the record: the rung is still
+    // waiting on the broker and not one share of capital moved.
+    let order = progress(&pending, "BRK-2");
+    assert_eq!(order.cumulative_filled(), shares(40));
+    assert_eq!(order.remaining_qty(), shares(60));
+    assert_eq!(order.cancelled_qty(), shares(0));
+    assert_eq!(rung_status(&pending, "L1"), RungStatus::CancelPending);
+    assert_eq!(pending.reservation().reserved_qty(), shares(60));
+    assert_eq!(pending.reservation().committed_qty(), shares(40));
+
+    // The two books now answer the same question the same way, which is what a
+    // 1:1 broker-event bridge needs: one message, one meaning, one outcome.
+    assert_eq!(
+        pending.reservation().reserved_qty().raw(),
+        record.remaining().raw(),
+        "the position's outstanding remainder is the order record's"
     );
 
     assert_acceptance(
-        &Acceptance::row("02a short cancel acknowledgement").position(&short, 100, 59),
+        &Acceptance::row("02a short cancel acknowledgement")
+            .orders(&[record])
+            .position(&pending, 100, 0),
     );
 }
 
@@ -660,6 +650,9 @@ fn e2e_03_lost_ack_reconciles_into_attributed_truth() {
             order_id: Some(order_id("BRK-3")),
             cumulative_filled: shares(100),
             avg_fill_price: Some(price(LADDER_PRICE)),
+            // No fill is held for attribution here, so identity is not read
+            // (`apply_reconciled`: the `held > 0 && delta > 0` row).
+            counted_fill_ids: None,
         },
     )
     .expect("reconciled");
@@ -879,14 +872,19 @@ fn e2e_04_duplicate_fill_moves_nothing() {
 // ── 05 — restart while an order is pending ───────────────────────────────────
 
 /// A restart in the middle of a pending cancel must not change what happens
-/// next. The order record and the capital reservation go through the wire and
-/// come back; the position is rebuilt by replaying its tape; then the same
-/// acknowledgement is applied to both copies and the results are compared.
+/// next. The order record and the position lot both go through the wire and
+/// come back; the same acknowledgement is then applied to every copy and the
+/// results are compared.
 ///
-/// What this row cannot state: `PositionState` is serialize-only today, so
-/// "restart" for the position book is tape replay rather than a wire
-/// round-trip. The two are the same claim only if replay is deterministic,
-/// which is what the first assertion below pins.
+/// Restart is stated twice for the position book, because the two statements
+/// are different claims. **Tape replay** says the same events from the same
+/// opening state rebuild the same lot — determinism. **Wire round-trip** says
+/// the durable row is enough on its own: `order_id`, the rung id, the
+/// cumulative filled quantity and the remaining reserved risk come back from
+/// JSON exactly as they went in (`STRATEGY.md` §14), and the validating
+/// `TryFrom` behind `PositionState`'s `Deserialize` means a row that could not
+/// have been reached in process does not parse at all. A runtime that
+/// restarted from its ledger rather than from its tape gets the same lot.
 #[test]
 fn e2e_05_restart_during_pending_order_is_continuous() {
     let batch = solo(
@@ -958,15 +956,21 @@ fn e2e_05_restart_during_pending_order_is_continuous() {
         "the same tape from the same state is the same state"
     );
 
-    // … and the capital reservation survives the wire unchanged.
-    let text = serde_json::to_string(live_position.reservation()).expect("serialize");
-    let restored_reservation: stock_position::Reservation =
-        serde_json::from_str(&text).expect("deserialize");
-    assert_eq!(&restored_reservation, live_position.reservation());
-    assert_eq!(restored_reservation.reserved_qty(), shares(60));
-    assert_eq!(restored_reservation.committed_qty(), shares(40));
+    // … and the lot itself survives the wire unchanged, per-order ledger and
+    // capital reservation included. This is the durable half of the restart:
+    // the row, not the tape.
+    let restored_position = roundtrip_position(&live_position);
+    assert_eq!(restored_position, live_position);
+    let restored_rung = restored_position.ladder().rung(0).expect("the ladder leg");
+    assert_eq!(restored_rung.status(), RungStatus::CancelPending);
+    let restored_progress = restored_rung.order().expect("the submitted order");
+    assert_eq!(restored_progress.order_id(), &order_id("BRK-2"));
+    assert_eq!(restored_progress.cumulative_filled(), shares(40));
+    assert_eq!(restored_progress.remaining_qty(), shares(60));
+    assert_eq!(restored_position.reservation().reserved_qty(), shares(60));
+    assert_eq!(restored_position.reservation().committed_qty(), shares(40));
 
-    // ③ the acknowledgement then produces the same result on both.
+    // ③ the acknowledgement then produces the same result on all three.
     let ack_event = |seq: u64| PositionEvent::CancelAck {
         ordering: ordering(seq),
         order_id: order_id("BRK-2"),
@@ -974,8 +978,12 @@ fn e2e_05_restart_during_pending_order_is_continuous() {
     };
     let live_settled = step(&live_position, ack_event(5)).expect("continuous");
     let replayed_settled = step(&replayed_position, ack_event(5)).expect("restarted");
+    let restored_settled = step(&restored_position, ack_event(5)).expect("restarted from the wire");
     assert_eq!(replayed_settled.next, live_settled.next);
     assert_eq!(replayed_settled.reason, live_settled.reason);
+    assert_eq!(restored_settled.next, live_settled.next);
+    assert_eq!(restored_settled.reason, live_settled.reason);
+    assert_eq!(restored_settled.intents, live_settled.intents);
     assert_eq!(
         replayed_settled.next.reservation().saga(),
         SagaState::Committed
