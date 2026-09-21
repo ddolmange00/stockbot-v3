@@ -1,0 +1,13 @@
+{
+  "status": "000",
+  "message": "Synthetic fictional values; account_id and rcept_dt are enrichment fields, not native fnlttSinglAcnt fields.",
+  "list": [
+    {"corp_code": "00999999", "bsns_year": "2025", "reprt_code": "11011", "stock_code": "999999", "fs_div": "CFS", "sj_div": "IS", "account_nm": "매출액", "account_id": "fictional_Revenue", "thstrm_amount": "123,456,789", "thstrm_dt": "2025.01.01 ~ 2025.12.31", "currency": "KRW", "rcept_no": "20260331009999", "rcept_dt": "20260331"},
+    {"corp_code": "00999999", "bsns_year": "2025", "reprt_code": "11011", "stock_code": "999999", "fs_div": "CFS", "sj_div": "IS", "account_nm": "영업이익", "account_id": "fictional_OperatingIncome", "thstrm_amount": "-1,234", "thstrm_dt": "2025.01.01 ~ 2025.12.31", "currency": "KRW", "rcept_no": "20260331009999", "rcept_dt": "20260331"},
+    {"corp_code": "00999999", "bsns_year": "2025", "reprt_code": "11011", "stock_code": "999999", "fs_div": "CFS", "sj_div": "IS", "account_nm": "당기순이익", "account_id": "fictional_NetIncome", "thstrm_amount": "0", "thstrm_dt": "2025.01.01 ~ 2025.12.31", "currency": "KRW", "rcept_no": "20260331009999", "rcept_dt": "20260331"},
+    {"corp_code": "00999999", "bsns_year": "2025", "reprt_code": "11011", "stock_code": "999999", "fs_div": "CFS", "sj_div": "BS", "account_nm": "자산총계", "account_id": "fictional_Assets", "thstrm_amount": "500,000,000", "thstrm_dt": "2025.12.31 현재", "currency": "KRW", "rcept_no": "20260331009999", "rcept_dt": "20260331"},
+    {"corp_code": "00999999", "bsns_year": "2025", "reprt_code": "11011", "stock_code": "999999", "fs_div": "CFS", "sj_div": "BS", "account_nm": "부채총계", "account_id": "fictional_Liabilities", "thstrm_amount": "200,000,000", "thstrm_dt": "2025.12.31 현재", "currency": "KRW", "rcept_no": "20260331009999", "rcept_dt": "20260331"},
+    {"corp_code": "00999999", "bsns_year": "2025", "reprt_code": "11011", "stock_code": "999999", "fs_div": "CFS", "sj_div": "BS", "account_nm": "자본총계", "account_id": "fictional_Equity", "thstrm_amount": "300,000,000", "thstrm_dt": "2025.12.31 현재", "currency": "KRW", "rcept_no": "20260331009999", "rcept_dt": "20260331"},
+    {"account_nm": "가상미매핑계정", "thstrm_amount": "999"}
+  ]
+}
