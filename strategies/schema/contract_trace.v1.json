@@ -887,6 +887,117 @@
         "golden_registry_activation"
       ],
       "crate": "stock-strategy"
+    },
+    {
+      "id": "lake.atomic_commit",
+      "source": "ARCH",
+      "section": "§6",
+      "crate": "stock-lake",
+      "quote": "이관 = 기존 `observe` JSON/JSONL → converter → Parquet → row/schema/checksum 검증",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/commit.rs",
+          "pattern": "pub fn commit_partition"
+        },
+        {
+          "file": "src/manifest.rs",
+          "pattern": "pub struct GenerationManifest"
+        },
+        {
+          "file": "src/reader.rs",
+          "pattern": "pub fn read_partition"
+        },
+        {
+          "file": "src/recover.rs",
+          "pattern": "pub fn recover"
+        },
+        {
+          "file": "src/compaction.rs",
+          "pattern": "pub fn compact"
+        }
+      ],
+      "tests": [
+        "golden_commit",
+        "golden_crash",
+        "golden_manifest",
+        "golden_compaction"
+      ]
+    },
+    {
+      "id": "lake.parquet_layout",
+      "source": "ARCH",
+      "section": "§6",
+      "crate": "stock-lake",
+      "quote": "Parquet(ZSTD, market/tf/date[/bucket] 파티션",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/schema.rs",
+          "pattern": "pub fn expected_schema"
+        },
+        {
+          "file": "src/layout.rs",
+          "pattern": "pub fn from_domain_partition"
+        }
+      ],
+      "tests": [
+        "golden_manifest",
+        "golden_commit"
+      ]
+    },
+    {
+      "id": "feed.hot_only",
+      "source": "ARCH",
+      "section": "§2-b",
+      "crate": "stock-feed",
+      "quote": "구독 대상 = **HOT 심볼만**",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/alloc.rs",
+          "pattern": "pub struct Allocator"
+        },
+        {
+          "file": "src/alloc.rs",
+          "pattern": "KIS_WS_SUBSCRIPTION_CAP_DEFAULT"
+        },
+        {
+          "file": "src/alloc.rs",
+          "pattern": "capacity_breach"
+        }
+      ],
+      "tests": [
+        "golden_alloc"
+      ]
+    },
+    {
+      "id": "provider.stream_1s_bars",
+      "source": "ARCH",
+      "section": "§2-b",
+      "crate": "stock-provider",
+      "quote": "틱 원장은 보관하지 않고 **1초봉 Parquet 압축**만",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/aggregate.rs",
+          "pattern": "pub struct TickAggregator"
+        },
+        {
+          "file": "src/kis/frame.rs",
+          "pattern": "pub fn parse_frame"
+        },
+        {
+          "file": "src/quote.rs",
+          "pattern": "pub struct CanonicalQuote"
+        }
+      ],
+      "tests": [
+        "golden_aggregate",
+        "golden_frame",
+        "golden_quote",
+        "golden_session_parity"
+      ]
     }
   ]
 }
