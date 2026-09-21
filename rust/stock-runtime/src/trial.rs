@@ -58,6 +58,13 @@ use crate::tape::{framed, framed_option};
 /// honest about which specs were counted under which rule.
 pub const TRIAL_SPEC_HASH_RULE_ID: &str = "trial_spec_hash.v1";
 
+/// Rule id framed into every [`ExecutionSpecHash`] input.
+///
+/// A different rule from [`TRIAL_SPEC_HASH_RULE_ID`] on purpose: the two hashes
+/// are derived from overlapping bytes, and the rule id is what keeps a row
+/// digest from ever being mistaken for an execution digest.
+pub const EXECUTION_SPEC_HASH_RULE_ID: &str = "execution_spec_hash.v1";
+
 /// Rejects a blank or whitespace-only value.
 ///
 /// The same rule `tape::non_blank` applies, re-stated for
@@ -607,6 +614,44 @@ impl TrialSpec {
                 .map(StrategyVersion::as_str),
         );
         buf.push('\n');
+        self.push_execution_axes(&mut buf);
+        buf.push_str("holdout_id=");
+        framed_option(&mut buf, self.holdout_id.as_ref().map(HoldoutId::as_str));
+        buf.push('\n');
+        for (field, value) in [
+            (
+                "preregistered_change_axis",
+                self.preregistered_change_axis.as_str(),
+            ),
+            ("variants_tested", &self.variants_tested.to_string()),
+        ] {
+            buf.push_str(field);
+            buf.push('=');
+            framed(&mut buf, value);
+            buf.push('\n');
+        }
+        buf
+    }
+
+    /// The bytes [`ExecutionSpecHash`] digests: the axes that decide *what
+    /// replay runs* — `STRATEGY.md` §11 "고유 실행 명세(파라미터 벡터 · 유니버스 ·
+    /// 기간 + 버전 축)". The lineage axes §11 lists separately (`trial_id` ·
+    /// `hypothesis_id` · `parent_strategy_version` · `preregistered_change_axis`
+    /// · `variants_tested` · `holdout_id`) describe *why* and *how many times*
+    /// it ran, not what ran, and are left out. Two specs equal here are one
+    /// trial for the overfitting gate, whatever their record ids say.
+    fn execution_hash_input(&self) -> String {
+        let mut buf = String::new();
+        buf.push_str(EXECUTION_SPEC_HASH_RULE_ID);
+        buf.push('\n');
+        self.push_execution_axes(&mut buf);
+        buf
+    }
+
+    /// Frames the execution axes, in §1 order, into `buf`. Shared by the row
+    /// hash and the execution hash so the two cannot drift on which bytes an
+    /// axis contributes.
+    fn push_execution_axes(&self, buf: &mut String) {
         for (field, value) in [
             (
                 "strategy_package.strategy_package_id",
@@ -624,15 +669,15 @@ impl TrialSpec {
         ] {
             buf.push_str(field);
             buf.push('=');
-            framed(&mut buf, value);
+            framed(buf, value);
             buf.push('\n');
         }
         buf.push_str("data_generation_count=");
-        framed(&mut buf, &self.data_generations.len().to_string());
+        framed(buf, &self.data_generations.len().to_string());
         buf.push('\n');
         for generation in &self.data_generations {
             buf.push_str("data_generation=");
-            framed(&mut buf, generation.as_str());
+            framed(buf, generation.as_str());
             buf.push('\n');
         }
         for (field, value) in [
@@ -655,11 +700,11 @@ impl TrialSpec {
         ] {
             buf.push_str(field);
             buf.push('=');
-            framed(&mut buf, value);
+            framed(buf, value);
             buf.push('\n');
         }
         buf.push_str("random_seed=");
-        framed_option(&mut buf, self.random_seed.map(|s| s.to_string()).as_deref());
+        framed_option(buf, self.random_seed.map(|s| s.to_string()).as_deref());
         buf.push('\n');
         for (field, value) in [
             ("data_window.start_ns", self.data_window.start_ns()),
@@ -667,25 +712,14 @@ impl TrialSpec {
         ] {
             buf.push_str(field);
             buf.push('=');
-            framed(&mut buf, &value.to_string());
+            framed(buf, &value.to_string());
             buf.push('\n');
         }
-        buf.push_str("holdout_id=");
-        framed_option(&mut buf, self.holdout_id.as_ref().map(HoldoutId::as_str));
-        buf.push('\n');
-        for (field, value) in [
-            (
-                "preregistered_change_axis",
-                self.preregistered_change_axis.as_str(),
-            ),
-            ("variants_tested", &self.variants_tested.to_string()),
-        ] {
-            buf.push_str(field);
-            buf.push('=');
-            framed(&mut buf, value);
-            buf.push('\n');
-        }
-        buf
+    }
+
+    /// The execution identity of this spec — see [`ExecutionSpecHash`].
+    pub fn execution_hash(&self) -> ExecutionSpecHash {
+        ExecutionSpecHash::derive(self)
     }
 }
 
@@ -736,37 +770,114 @@ impl core::fmt::Display for TrialSpecHash {
     }
 }
 
+/// The digest of a [`TrialSpec`]'s **execution** axes — 64 lower-case hex.
+///
+/// [`TrialSpecHash`] identifies a registered row: every §1 axis, lineage
+/// included, so the registry stays an append-only audit of what was declared.
+/// This hash identifies the *replay*: `STRATEGY.md` §11's "고유 실행 명세", the
+/// thing the overfitting gate's `N` counts. Two rows that differ only in
+/// `trial_id`, `variants_tested` or another lineage axis share one of these,
+/// and [`TrialRegistry::distinct_trials`] counts them once (GPT-AUTO-CHECK-0020).
+#[derive(
+    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String")]
+pub struct ExecutionSpecHash(String);
+
+impl ExecutionSpecHash {
+    /// Derives the hash from the execution axes only.
+    pub fn derive(spec: &TrialSpec) -> ExecutionSpecHash {
+        ExecutionSpecHash(hex::encode(Sha256::digest(
+            spec.execution_hash_input().as_bytes(),
+        )))
+    }
+
+    /// Accepts a previously derived hash.
+    ///
+    /// # Errors
+    ///
+    /// [`TrialError::InvalidField`] for anything that is not 64 lower-case hex.
+    pub fn parse(value: impl Into<String>) -> Result<ExecutionSpecHash, TrialError> {
+        Ok(ExecutionSpecHash(sha256_hex(
+            "execution_spec_hash",
+            value.into(),
+        )?))
+    }
+
+    /// The validated digest.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ExecutionSpecHash {
+    type Error = TrialError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        ExecutionSpecHash::parse(value)
+    }
+}
+
+impl core::fmt::Display for ExecutionSpecHash {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 // ── registry ─────────────────────────────────────────────────────────────────
 
 /// What a [`TrialRegistry::register`] call did.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Registered {
-    /// `true` when this hash had never been registered before.
+    /// `true` when this spec's **execution** identity had never been registered
+    /// before — the call added one to the multiplicity count.
     ///
     /// `false` is not a failure: re-running a specification is legitimate and
-    /// often necessary (`IMP-70` §11 uses it as the determinism check). It only
-    /// means the run added nothing to the multiplicity count.
+    /// often necessary (`IMP-70` §11 uses it as the determinism check), and a
+    /// new row that only re-labels a known replay (`trial_id`, lineage) is
+    /// audit, not a new trial.
     pub first: bool,
-    /// How many distinct specifications the registry holds after this call.
+    /// `true` when this exact row (every §1 axis) had never been stored — the
+    /// call appended to the audit ledger.
+    pub new_row: bool,
+    /// How many distinct **execution** specifications the registry holds after
+    /// this call.
     ///
     /// This is the `N` of `STRATEGY.md` §11's overfitting gate — the number
-    /// MinBTL bounds and DSR deflates by — which is why a repeat registration
-    /// leaves it unchanged.
+    /// MinBTL bounds and DSR deflates by — which is why neither a repeat
+    /// registration nor a re-labelled row changes it.
     pub count_distinct: usize,
 }
 
-/// Append-only ledger of registered [`TrialSpec`]s, keyed by
-/// [`TrialSpecHash`].
+/// The rows registered under one execution identity, in registration order,
+/// and the multiplicity they declare.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ExecutionLineage {
+    rows: Vec<TrialSpecHash>,
+    /// The largest `variants_tested` any row under this execution declared.
+    ///
+    /// The largest, not the sum: successive rows for one replay are revisions
+    /// of the same declaration, and summing them would count the same siblings
+    /// again with every re-registration (GPT-AUTO-CHECK-0020 P0-3).
+    variants_declared: u32,
+}
+
+/// Append-only ledger of registered [`TrialSpec`]s.
 ///
-/// There is no remove and no overwrite: `STRATEGY.md` §11 keeps failed siblings
-/// precisely because deleting them is how a search of five hundred variants
-/// reports itself as one. Re-registering an identical specification is a no-op
-/// on the count (`IMP-70` §1: *같은 TrialSpec hash 재실행은 새로운 독립 trial
-/// count가 아니다*), and since the hash covers every §1 axis, two specs that
-/// collide on it are the same specification.
+/// Two keys, two questions. Rows are keyed by [`TrialSpecHash`] (every §1 axis)
+/// and answer *what was declared*: there is no remove and no overwrite, because
+/// `STRATEGY.md` §11 keeps failed siblings precisely as deleting them is how a
+/// search of five hundred variants reports itself as one. Rows are grouped by
+/// [`ExecutionSpecHash`] (the execution axes only) and answer *what was run*:
+/// that group count is the `N` the overfitting gate deflates by. A row that
+/// re-labels a known replay — another `trial_id`, a revised `variants_tested`,
+/// another hypothesis — joins its group and adds nothing to `N` (`IMP-70` §1:
+/// *같은 TrialSpec hash 재실행은 새로운 독립 trial count가 아니다*, read at the
+/// execution identity per GPT-AUTO-CHECK-0020).
 #[derive(Clone, Debug, Default)]
 pub struct TrialRegistry {
-    specs: BTreeMap<TrialSpecHash, TrialSpec>,
+    rows: BTreeMap<TrialSpecHash, TrialSpec>,
+    executions: BTreeMap<ExecutionSpecHash, ExecutionLineage>,
 }
 
 impl TrialRegistry {
@@ -777,46 +888,70 @@ impl TrialRegistry {
 
     /// Registers a specification, or recognises it as one already held.
     pub fn register(&mut self, spec: TrialSpec) -> Registered {
-        let hash = TrialSpecHash::derive(&spec);
-        let first = !self.specs.contains_key(&hash);
-        self.specs.entry(hash).or_insert(spec);
+        let row_hash = TrialSpecHash::derive(&spec);
+        let execution_hash = spec.execution_hash();
+        let variants = spec.variants_tested();
+        let new_row = !self.rows.contains_key(&row_hash);
+        let first = !self.executions.contains_key(&execution_hash);
+        if new_row {
+            let lineage = self.executions.entry(execution_hash).or_default();
+            lineage.rows.push(row_hash.clone());
+            lineage.variants_declared = lineage.variants_declared.max(variants);
+            self.rows.insert(row_hash, spec);
+        }
         Registered {
             first,
-            count_distinct: self.specs.len(),
+            new_row,
+            count_distinct: self.executions.len(),
         }
     }
 
-    /// How many distinct specifications are registered — the `N` of the
-    /// overfitting gate.
+    /// How many distinct **execution** specifications are registered — the `N`
+    /// of the overfitting gate.
     pub fn distinct_trials(&self) -> usize {
-        self.specs.len()
+        self.executions.len()
     }
 
-    /// Total `variants_tested` across **distinct** specifications.
+    /// How many rows the audit ledger holds, lineage included.
+    pub fn rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Total declared multiplicity: for each distinct execution, the largest
+    /// `variants_tested` its rows declare, summed over executions.
     ///
-    /// Summed over the stored specs rather than over `register` calls: a repeat
-    /// registration must not inflate the variant count either, for the same
-    /// reason it must not inflate [`TrialRegistry::distinct_trials`].
+    /// Taken over executions rather than rows or `register` calls: a repeat
+    /// registration, a re-labelled row and a revised declaration must none of
+    /// them inflate the count, for the same reason they must not inflate
+    /// [`TrialRegistry::distinct_trials`].
     pub fn variants_tested_total(&self) -> u64 {
-        self.specs
+        self.executions
             .values()
-            .map(|spec| u64::from(spec.variants_tested()))
+            .map(|lineage| u64::from(lineage.variants_declared))
             .sum()
     }
 
-    /// Whether this hash is registered.
+    /// The rows registered under one execution identity, in registration
+    /// order; [`None`] when nothing ran under it.
+    pub fn lineage(&self, execution: &ExecutionSpecHash) -> Option<&[TrialSpecHash]> {
+        self.executions
+            .get(execution)
+            .map(|lineage| lineage.rows.as_slice())
+    }
+
+    /// Whether this row hash is registered.
     pub fn contains(&self, hash: &TrialSpecHash) -> bool {
-        self.specs.contains_key(hash)
+        self.rows.contains_key(hash)
     }
 
-    /// The registered specification for a hash.
+    /// The registered specification for a row hash.
     pub fn get(&self, hash: &TrialSpecHash) -> Option<&TrialSpec> {
-        self.specs.get(hash)
+        self.rows.get(hash)
     }
 
-    /// Every registered specification, ordered by hash.
+    /// Every registered row, ordered by row hash.
     pub fn iter(&self) -> impl Iterator<Item = (&TrialSpecHash, &TrialSpec)> {
-        self.specs.iter()
+        self.rows.iter()
     }
 }
 
@@ -1302,8 +1437,8 @@ impl LabelBar {
     /// # Errors
     ///
     /// [`TrialError::ScaleMismatch`] when `high`, `low` and `close` are not all
-    /// at one scale; [`TrialError::InvalidField`] when `high < low` or `close`
-    /// is outside `[low, high]`.
+    /// at one scale; [`TrialError::InvalidField`] when `low <= 0`, `high < low`
+    /// or `close` is outside `[low, high]`.
     pub fn new(
         high: Price,
         low: Price,
@@ -1312,6 +1447,14 @@ impl LabelBar {
     ) -> Result<LabelBar, TrialError> {
         same_scale("label.bar.low", high.scale(), low.scale())?;
         same_scale("label.bar.close", high.scale(), close.scale())?;
+        // `Fixed` carries a sign; a traded price does not. A bar at or below
+        // zero is not market data and must not enter the win/loss population.
+        if low.raw() <= 0 {
+            return Err(TrialError::invalid(
+                "label.bar.low",
+                "a traded price is positive",
+            ));
+        }
         if high.raw() < low.raw() {
             return Err(TrialError::invalid(
                 "label.bar.high",
@@ -1500,6 +1643,15 @@ pub fn label(
     let scale = entry.scale();
     same_scale("label.target", scale, target.scale())?;
     same_scale("label.stop", scale, stop.scale())?;
+    for (field, level) in [
+        ("label.entry", entry),
+        ("label.target", target),
+        ("label.stop", stop),
+    ] {
+        if level.raw() <= 0 {
+            return Err(TrialError::invalid(field, "a price level is positive"));
+        }
+    }
     match side {
         LabelSide::Long => {
             if target.raw() <= entry.raw() {

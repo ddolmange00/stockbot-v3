@@ -19,9 +19,9 @@ use std::collections::BTreeSet;
 use stock_domain::numeric::{Fixed, Price};
 use stock_runtime::error::TrialError;
 use stock_runtime::trial::{
-    BarStatus, CensorReason, DataRole, HoldoutId, IntervalMeta, LabelBar, LabelOutcome, LabelSide,
-    PackagePin, PackagePinWire, PurgeEmbargoSpec, PurgeReason, TimeRange, TimeRangeWire,
-    TrialRegistry, TrialSpec, TrialSpecDraft, TrialSpecHash, label, purge,
+    BarStatus, CensorReason, DataRole, ExecutionSpecHash, HoldoutId, IntervalMeta, LabelBar,
+    LabelOutcome, LabelSide, PackagePin, PackagePinWire, PurgeEmbargoSpec, PurgeReason, TimeRange,
+    TimeRangeWire, TrialRegistry, TrialSpec, TrialSpecDraft, TrialSpecHash, label, purge,
 };
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
@@ -487,12 +487,15 @@ fn registering_the_same_spec_twice_does_not_add_a_trial() {
     let mut registry = TrialRegistry::new();
     let first = registry.register(spec());
     assert!(first.first);
+    assert!(first.new_row);
     assert_eq!(first.count_distinct, 1);
 
     let again = registry.register(spec());
     assert!(!again.first, "a re-run is not a new independent trial");
+    assert!(!again.new_row, "nor a new row");
     assert_eq!(again.count_distinct, 1);
     assert_eq!(registry.distinct_trials(), 1);
+    assert_eq!(registry.rows(), 1);
     assert_eq!(
         registry.variants_tested_total(),
         7,
@@ -500,18 +503,236 @@ fn registering_the_same_spec_twice_does_not_add_a_trial() {
     );
 }
 
+/// A spec that changes an execution axis is another replay, so another trial.
 #[test]
 fn a_differing_spec_is_a_new_trial() {
     let mut registry = TrialRegistry::new();
     registry.register(spec());
     let mut other = draft();
-    other.preregistered_change_axis = "stop_distance".to_string();
+    other.cost_model_version = "cost-1.2".to_string();
     other.variants_tested = 5;
     let second = registry.register(TrialSpec::try_from(other).expect("second spec"));
     assert!(second.first);
+    assert!(second.new_row);
     assert_eq!(second.count_distinct, 2);
     assert_eq!(registry.distinct_trials(), 2);
+    assert_eq!(registry.rows(), 2);
     assert_eq!(registry.variants_tested_total(), 12);
+}
+
+/// GPT-AUTO-CHECK-0020 P0-1: a new `trial_id` on the same execution is a new
+/// audit row, not a new independent trial.
+#[test]
+fn a_new_trial_id_alone_is_the_same_execution() {
+    let mut registry = TrialRegistry::new();
+    registry.register(spec());
+    let mut renamed = draft();
+    renamed.trial_id = "trial-0002".to_string();
+    let renamed = TrialSpec::try_from(renamed).expect("spec");
+    assert_ne!(
+        TrialSpecHash::derive(&renamed),
+        TrialSpecHash::derive(&spec()),
+        "the row is another row"
+    );
+    assert_eq!(
+        renamed.execution_hash(),
+        spec().execution_hash(),
+        "the replay is the same replay"
+    );
+
+    let second = registry.register(renamed.clone());
+    assert!(!second.first, "N must not move");
+    assert!(second.new_row, "the audit ledger keeps both declarations");
+    assert_eq!(second.count_distinct, 1);
+    assert_eq!(registry.distinct_trials(), 1);
+    assert_eq!(registry.rows(), 2);
+    assert_eq!(registry.variants_tested_total(), 7);
+    assert_eq!(
+        registry.lineage(&spec().execution_hash()),
+        Some(
+            [
+                TrialSpecHash::derive(&spec()),
+                TrialSpecHash::derive(&renamed)
+            ]
+            .as_slice()
+        )
+    );
+}
+
+/// GPT-AUTO-CHECK-0020 P0-2/P0-3: a revised `variants_tested` on the same
+/// execution neither mints a trial nor is summed with the earlier declaration.
+#[test]
+fn variants_tested_alone_does_not_mint_a_trial_and_is_not_summed() {
+    let mut registry = TrialRegistry::new();
+    registry.register(spec());
+    for (declared, expected_total) in [(9_u32, 9_u64), (2, 9), (9, 9)] {
+        let mut revised = draft();
+        revised.variants_tested = declared;
+        let result = registry.register(TrialSpec::try_from(revised).expect("spec"));
+        assert!(!result.first, "variants_tested={declared}");
+        assert_eq!(result.count_distinct, 1);
+        assert_eq!(registry.distinct_trials(), 1);
+        assert_eq!(
+            registry.variants_tested_total(),
+            expected_total,
+            "the largest declaration stands once, variants_tested={declared}"
+        );
+    }
+    assert_eq!(registry.rows(), 3, "7, 9 and 2 are three declarations");
+}
+
+/// Expected: `execution_spec_hash.v1` over the execution axes of `draft()`.
+const PINNED_EXECUTION_SPEC_HASH: &str =
+    "394dc46168428a85700eca5428b97fdb3c51525eea40338c104f428c235aba65";
+
+#[test]
+fn execution_spec_hash_pinned_digest() {
+    assert_eq!(spec().execution_hash().as_str(), PINNED_EXECUTION_SPEC_HASH);
+    assert_ne!(
+        spec().execution_hash().as_str(),
+        PINNED_TRIAL_SPEC_HASH,
+        "the two identities are framed under different rule ids"
+    );
+    assert_eq!(
+        ExecutionSpecHash::parse(PINNED_EXECUTION_SPEC_HASH).expect("parse"),
+        spec().execution_hash()
+    );
+    assert!(ExecutionSpecHash::parse("not-a-digest").is_err());
+}
+
+/// `STRATEGY.md` §11 splits a trial into the execution specification and the
+/// overfitting lineage. Only the former moves the execution hash.
+#[test]
+fn execution_spec_hash_moves_for_execution_axes_only() {
+    let base = spec().execution_hash();
+    let lineage: Vec<(&str, Mutation)> = vec![
+        (
+            "trial_id",
+            Box::new(|d: &mut TrialSpecDraft| d.trial_id = "trial-0002".to_string()),
+        ),
+        (
+            "hypothesis_id",
+            Box::new(|d: &mut TrialSpecDraft| d.hypothesis_id = "hyp-us-vwap".to_string()),
+        ),
+        (
+            "parent_strategy_version",
+            Box::new(|d: &mut TrialSpecDraft| d.parent_strategy_version = None),
+        ),
+        (
+            "holdout_id",
+            Box::new(|d: &mut TrialSpecDraft| d.holdout_id = None),
+        ),
+        (
+            "preregistered_change_axis",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.preregistered_change_axis = "stop_distance".to_string()
+            }),
+        ),
+        (
+            "variants_tested",
+            Box::new(|d: &mut TrialSpecDraft| d.variants_tested = 8),
+        ),
+    ];
+    for (axis, mutate) in &lineage {
+        let mut d = draft();
+        mutate(&mut d);
+        let mutated = TrialSpec::try_from(d).expect("spec");
+        assert_eq!(mutated.execution_hash(), base, "lineage axis {axis}");
+        assert_ne!(
+            TrialSpecHash::derive(&mutated),
+            TrialSpecHash::derive(&spec()),
+            "row hash still moves for {axis}"
+        );
+    }
+
+    let execution: Vec<(&str, Mutation)> = vec![
+        (
+            "strategy_package_id",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.strategy_package.strategy_package_id = "pkg-W28".to_string()
+            }),
+        ),
+        (
+            "package_hash",
+            Box::new(|d: &mut TrialSpecDraft| d.strategy_package.package_hash = hex64('b')),
+        ),
+        (
+            "package_version",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.strategy_package.package_version = "3.1.1".to_string()
+            }),
+        ),
+        (
+            "universe_snapshot",
+            Box::new(|d: &mut TrialSpecDraft| d.universe_snapshot = "univ-2026-09-02".to_string()),
+        ),
+        (
+            "data_generations_order",
+            Box::new(|d: &mut TrialSpecDraft| {
+                d.data_generations = vec!["gen-news-2".to_string(), "gen-bars-7".to_string()]
+            }),
+        ),
+        (
+            "data_generations_count",
+            Box::new(|d: &mut TrialSpecDraft| d.data_generations = vec!["gen-bars-7".to_string()]),
+        ),
+        (
+            "calendar_revision",
+            Box::new(|d: &mut TrialSpecDraft| d.calendar_revision = "cal-r5".to_string()),
+        ),
+        (
+            "corporate_action_revision",
+            Box::new(|d: &mut TrialSpecDraft| d.corporate_action_revision = "ca-r10".to_string()),
+        ),
+        (
+            "feature_revision",
+            Box::new(|d: &mut TrialSpecDraft| d.feature_revision = "feat-r13".to_string()),
+        ),
+        (
+            "pm_policy_version",
+            Box::new(|d: &mut TrialSpecDraft| d.pm_policy_version = "pm-2.1".to_string()),
+        ),
+        (
+            "capital_policy_version",
+            Box::new(|d: &mut TrialSpecDraft| d.capital_policy_version = "cap-1.5".to_string()),
+        ),
+        (
+            "execution_model_version",
+            Box::new(|d: &mut TrialSpecDraft| d.execution_model_version = "exec-1.0".to_string()),
+        ),
+        (
+            "cost_model_version",
+            Box::new(|d: &mut TrialSpecDraft| d.cost_model_version = "cost-1.2".to_string()),
+        ),
+        (
+            "random_seed",
+            Box::new(|d: &mut TrialSpecDraft| d.random_seed = Some(43)),
+        ),
+        (
+            "random_seed_absent",
+            Box::new(|d: &mut TrialSpecDraft| d.random_seed = None),
+        ),
+        (
+            "data_window.start",
+            Box::new(|d: &mut TrialSpecDraft| d.data_window.start_ns = days(1_001)),
+        ),
+        (
+            "data_window.end",
+            Box::new(|d: &mut TrialSpecDraft| d.data_window.end_ns = days(1_401)),
+        ),
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    seen.insert(base.clone());
+    for (axis, mutate) in &execution {
+        let mut d = draft();
+        mutate(&mut d);
+        let hash = TrialSpec::try_from(d).expect("spec").execution_hash();
+        assert_ne!(hash, base, "execution axis {axis}");
+        assert!(
+            seen.insert(hash),
+            "execution axis {axis} collides with another"
+        );
+    }
 }
 
 #[test]
@@ -1019,6 +1240,35 @@ fn label_side_and_outcome_codes_are_stable() {
     }
     assert_eq!(PurgeReason::ALL.len(), 2);
     assert_eq!(CensorReason::ALL.len(), 3);
+}
+
+/// Astra(codex) 2026-09-21 P2-4: `Fixed` carries a sign, a traded price does
+/// not. A bar or a level at or below zero never reaches the win/loss population.
+#[test]
+fn label_refuses_non_positive_prices() {
+    for (high, low, close) in [(-80, -95, -90), (10, 0, 5), (5, -1, 0)] {
+        assert!(
+            matches!(
+                LabelBar::new(price(high), price(low), price(close), BarStatus::Trading),
+                Err(TrialError::InvalidField { field, .. }) if field == "label.bar.low"
+            ),
+            "bar ({high}, {low}, {close})"
+        );
+    }
+    let path = [bar(110, 90, 100)];
+    for (entry, target, stop, field) in [
+        (0, 10, -10, "label.entry"),
+        (100, 110, 0, "label.stop"),
+        (-100, -90, -110, "label.entry"),
+    ] {
+        assert!(
+            matches!(
+                label(&path, price(entry), price(target), price(stop), LabelSide::Long),
+                Err(TrialError::InvalidField { field: got, .. }) if got == field
+            ),
+            "levels ({entry}, {target}, {stop})"
+        );
+    }
 }
 
 // ── vocabulary ───────────────────────────────────────────────────────────────

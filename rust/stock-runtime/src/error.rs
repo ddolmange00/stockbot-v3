@@ -8,8 +8,12 @@
 //!
 //! [`RuntimeError`] is the live kernel's refusal: a malformed id, a capacity of
 //! zero, a class that has no in-process queue, a threshold table that is not
-//! ordered. Queue admission failures are **not** in it — they carry the refused
-//! envelope with them and live in [`crate::queue::Overload`].
+//! ordered — and, for the human/operations half of the kernel
+//! ([`crate::lifecycle`], [`crate::reaper`], [`crate::alert`]), a transition
+//! outside the table, a shutdown step out of order, a step that would abandon
+//! pending work, and a clock that ran backwards. Queue admission failures are
+//! **not** in it — they carry the refused envelope with them and live in
+//! [`crate::queue::Overload`].
 //!
 //! [`TapeError`] is the offline half: [`crate::tape`] and [`crate::replay`]
 //! record and compare runs rather than schedule them, and what they refuse is a
@@ -66,6 +70,96 @@ pub enum RuntimeError {
     /// process/job (`IMP-40` §3), so there is nothing here to construct.
     #[error("priority class {0} has no in-process queue")]
     OutOfProcess(&'static str),
+
+    /// A transition the machine's table does not contain
+    /// (`plan/impl/IMP-60-HUMAN-OPS.md` §8, §13).
+    ///
+    /// Refused rather than clamped to the nearest legal state: a service that
+    /// slid from `DRAINING` back to `READY`, or an incident that reported itself
+    /// `REVIEWED` from `DETECTED`, would be a state nobody can reconstruct the
+    /// history of. The machine keeps the state it had.
+    #[error("{machine}: {from} → {to} is not a transition")]
+    IllegalTransition {
+        /// Which state machine refused.
+        machine: &'static str,
+        /// State it is in.
+        from: &'static str,
+        /// State that was attempted.
+        to: &'static str,
+    },
+
+    /// A graceful-shutdown step completed out of the fixed §10 order.
+    ///
+    /// Covers skipping ahead, repeating a finished step and completing anything
+    /// after the sequence ended (`expected` is then `"NONE"`). §10's order is
+    /// the safety property itself — "flush durable" after "release lease" is a
+    /// flush nobody is fencing.
+    #[error("shutdown order: expected {expected}, attempted {attempted}")]
+    ShutdownOrder {
+        /// The step that must come next.
+        expected: &'static str,
+        /// The step that was attempted.
+        attempted: &'static str,
+    },
+
+    /// A shutdown step was completed while work it must not abandon is still
+    /// outstanding (`IMP-60` §10 and its "graceful shutdown pending order
+    /// safety" acceptance, OPS-17).
+    #[error(
+        "{step} refused: {pending_orders} pending order(s) and {capital_reservations} capital reservation(s) outstanding"
+    )]
+    PendingWork {
+        /// Contract code of the refused step.
+        step: &'static str,
+        /// Orders still live at or unanswered by the broker.
+        pending_orders: u32,
+        /// Capital reservations neither released nor deployed.
+        capital_reservations: u32,
+    },
+
+    /// An instant arrived that precedes the one already recorded.
+    ///
+    /// The same rule `stock_domain::sqlite::LeasePolicy::age_ns` applies to the
+    /// writer lease: a clock that went backwards is an incident, never a
+    /// negative age and never evidence for an action.
+    #[error("clock regression at {field}: {now_ns} is before {previous_ns}")]
+    ClockRegression {
+        /// Dotted field path of the instant that moved backwards.
+        field: &'static str,
+        /// The instant that arrived.
+        now_ns: i64,
+        /// The instant already on record.
+        previous_ns: i64,
+    },
+
+    /// A readiness statement was made about a condition this service does not
+    /// have (`IMP-60` §8 assigns each condition to exactly one service).
+    ///
+    /// Refused rather than ignored: an execd condition recorded against the
+    /// runtime would be a readiness the runtime never actually checked.
+    #[error("{kind} has no readiness condition {condition}")]
+    ConditionNotRequired {
+        /// Contract code of the service.
+        kind: &'static str,
+        /// Contract code of the condition.
+        condition: &'static str,
+    },
+
+    /// Readiness was asked of a service `IMP-60` §8 declares no conditions for.
+    ///
+    /// §9 forbids treating "the process is up" as ready, and that applies
+    /// hardest where no conditions were written down: answering `READY` for an
+    /// empty condition set would be exactly that refusal inverted.
+    #[error("{0} has no declared readiness conditions (IMP-60 §8)")]
+    ReadinessUndeclared(&'static str),
+
+    /// The alert ledger holds no row with this id.
+    ///
+    /// Refused rather than created on the spot: a delivery failure or an
+    /// acknowledgement for an alert that was never raised is a wiring fault, and
+    /// inventing the row would hide it (`IMP-60` §12).
+    #[error("unknown alert: {0}")]
+    UnknownAlert(String),
 
     /// A contract string did not name a known variant.
     #[error("unknown code: {0}")]

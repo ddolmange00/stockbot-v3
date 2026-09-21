@@ -1,0 +1,21 @@
+[package]
+name = "stock-surface"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stock_surface"
+path = "src/lib.rs"
+
+# Pure kernel only. No axum, no tokio, no rusqlite: the HTTP/WS surface and the
+# `human.sqlite` writer are the executable slice (`plan/S8.md` F), and putting
+# either here would make the intake rules untestable without a socket or a file.
+[dependencies]
+stock-domain = { path = "../stock-domain" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

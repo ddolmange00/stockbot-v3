@@ -20,6 +20,9 @@
 //! - [`tape`]     — Golden Decision Tape: causal step chain, chained hash, five-axis compare
 //! - [`replay`]   — replay modes, the §11 replay hash, `ReproCapsule`, determinism verdict
 //! - [`trial`]    — `TrialSpec`/registry, purge/embargo, target-before-stop labelling
+//! - [`lifecycle`] — service states, evidence-backed readiness, §10 graceful shutdown
+//! - [`reaper`]   — the orphan reaper's three-condition rule, by ownership not by name
+//! - [`alert`]    — durable alert rows with fingerprint dedup, and the incident review gate
 //! - [`error`]    — the refusal types: `RuntimeError` for the live kernel,
 //!   `TapeError` for tape/replay, `TrialError` for trial registration, purge
 //!   and labelling
@@ -37,10 +40,13 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod alert;
 pub mod error;
 pub mod event;
+pub mod lifecycle;
 pub mod pressure;
 pub mod queue;
+pub mod reaper;
 pub mod replay;
 pub mod schedule;
 pub mod tape;
@@ -56,7 +62,7 @@ pub use tape::{
     StepKind, TapeDiff, TerminalAccounting,
 };
 pub use trial::{
-    BarStatus, CensorReason, DataRole, IntervalMeta, LabelBar, LabelOutcome, LabelSide, PackagePin,
-    PurgeEmbargoSpec, PurgeReason, PurgeResult, Registered, TimeRange, TrialId, TrialRegistry,
-    TrialSpec, TrialSpecDraft, TrialSpecHash, label, purge,
+    BarStatus, CensorReason, DataRole, ExecutionSpecHash, IntervalMeta, LabelBar, LabelOutcome,
+    LabelSide, PackagePin, PurgeEmbargoSpec, PurgeReason, PurgeResult, Registered, TimeRange,
+    TrialId, TrialRegistry, TrialSpec, TrialSpecDraft, TrialSpecHash, label, purge,
 };

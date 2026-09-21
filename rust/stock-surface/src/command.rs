@@ -1,0 +1,1454 @@
+//! `HumanCommand` intake, authorisation evidence and the durable command book
+//! (`plan/impl/IMP-60-HUMAN-OPS.md` §3, §4, `plan/OPS.md` IN-0037/IN-0093).
+//!
+//! # The intake order is the contract
+//!
+//! `IMP-60` §3 fixes it, and [`CommandLedger::intake`] runs it in exactly that
+//! sequence:
+//!
+//! ```text
+//! now > expires_at            -> reject(EXPIRED)
+//! current_revision != expected -> reject(STALE_COMMAND)
+//! persist(command, RECEIVED)
+//! runtime.evaluate(command)      <- CommandLedger::dispatch
+//! persist(final_state, reason)   <- CommandLedger::apply / ::reject
+//! ```
+//!
+//! The order matters on its own: an expired command that also names a stale
+//! revision is `EXPIRED`, not `STALE_COMMAND`, so an operator reading the
+//! ledger sees the first thing that was wrong rather than whichever check a
+//! later refactor happened to run first.
+//!
+//! Both refusals are *recorded*: `human.sql` keeps `REJECTED` rows with a
+//! `reject_reason`, and "nothing happened" is not an answer to a click.
+//!
+//! # Idempotency
+//!
+//! `IMP-60` §3: *"더블클릭/reconnect 재전송은 command_id idempotent."* Resending
+//! the same command returns the first verdict with
+//! [`IntakeVerdict::is_first`] `false` and appends no entry. Resending a
+//! *different* command under an id already used is
+//! [`SurfaceError::CommandConflict`] — not a retry, and not silently dropped.
+//!
+//! # Authority
+//!
+//! `IMP-60` 금지: *"UI string issued_by를 인증으로 사용"*. [`HumanCommand::actor`]
+//! is a claim the UI made. [`ActorAuth`] is the credential, and
+//! [`CommandLedger::dispatch`] refuses when the authenticated principal is not
+//! bound to the claimed actor. The three risk classes differ in how much
+//! evidence they need, never in whether an authenticated actor is one of them.
+
+use std::collections::BTreeMap;
+
+use stock_domain::human::HumanCommandState;
+use stock_domain::numeric::Fixed;
+
+use crate::error::{SurfaceError, non_blank, positive_ns};
+
+surface_id!(
+    /// Client-generated identity of one command. The idempotency key: a double
+    /// click or a reconnect resend carries the same one.
+    CommandId,
+    "human_command.command_id"
+);
+surface_id!(
+    /// Who the UI says issued the command. A claim, not a credential — see
+    /// [`ActorAuth`].
+    ActorId,
+    "human_command.actor"
+);
+surface_id!(
+    /// Identity of the entity a command targets, inside its [`EntityKind`].
+    EntityId,
+    "entity_ref.id"
+);
+surface_id!(
+    /// Identity of one append-only approval audit event.
+    ApprovalId,
+    "risk_approval.approval.approval_id"
+);
+
+// ── target ───────────────────────────────────────────────────────────────────
+
+code_enum! {
+    /// What kind of thing a command points at.
+    ///
+    /// [`EntityKind::System`] is the process-wide scope the switches act on:
+    /// the kill switch and the live-enable flag belong to no single position.
+    pub enum EntityKind {
+        /// An open position / lot.
+        Position => "POSITION",
+        /// A broker order.
+        Order => "ORDER",
+        /// A queued scenario.
+        Scenario => "SCENARIO",
+        /// A scan candidate.
+        Candidate => "CANDIDATE",
+        /// The running system itself (kill switch, new-risk pause, live enable).
+        System => "SYSTEM",
+    }
+}
+
+/// A typed reference to the entity a command targets.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "EntityRefWire")]
+pub struct EntityRef {
+    kind: EntityKind,
+    id: EntityId,
+}
+
+/// Untrusted wire shape of [`EntityRef`]; only reachable through `TryFrom`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntityRefWire {
+    kind: EntityKind,
+    id: String,
+}
+
+impl TryFrom<EntityRefWire> for EntityRef {
+    type Error = SurfaceError;
+
+    fn try_from(wire: EntityRefWire) -> Result<EntityRef, SurfaceError> {
+        EntityRef::new(wire.kind, EntityId::new(wire.id)?)
+    }
+}
+
+impl EntityRef {
+    /// Builds a reference.
+    ///
+    /// # Errors
+    ///
+    /// Never fails today; the signature keeps the constructor the single
+    /// construction path so a future kind-specific rule has somewhere to live.
+    pub fn new(kind: EntityKind, id: EntityId) -> Result<EntityRef, SurfaceError> {
+        Ok(EntityRef { kind, id })
+    }
+
+    /// Which kind of entity.
+    pub const fn kind(&self) -> EntityKind {
+        self.kind
+    }
+
+    /// The entity id.
+    pub const fn id(&self) -> &EntityId {
+        &self.id
+    }
+}
+
+// ── command vocabulary ───────────────────────────────────────────────────────
+
+code_enum! {
+    /// Which side of the risk ledger a command moves, and therefore how much
+    /// evidence [`authorize`] demands (`IMP-60` §4).
+    pub enum RiskClass {
+        /// Adds exposure or removes a brake: all five §4 axes required.
+        Increasing => "RISK_INCREASING",
+        /// Removes exposure or applies a brake: allowed more readily, audit
+        /// still mandatory.
+        Reducing => "RISK_REDUCING",
+        /// Moves no risk at all.
+        Neutral => "NEUTRAL",
+    }
+}
+
+code_enum! {
+    /// Commands that increase exposure (`IMP-60` §4: *"ADD / new entry / kill
+    /// release / live enable"*).
+    ///
+    /// Releasing the kill switch and enabling live trading add risk by
+    /// removing a brake, which is why they sit beside `ADD` rather than beside
+    /// their activating counterparts in [`RiskReducing`].
+    pub enum RiskIncreasing {
+        /// Take a planned rung on an open position.
+        Add => "ADD",
+        /// Open a position that does not exist yet.
+        NewEntry => "NEW_ENTRY",
+        /// Clear the kill switch.
+        KillRelease => "KILL_RELEASE",
+        /// Enable live order submission.
+        LiveEnable => "LIVE_ENABLE",
+    }
+}
+
+code_enum! {
+    /// Commands that reduce exposure or apply a brake (`IMP-60` §4, §16
+    /// break-glass console).
+    pub enum RiskReducing {
+        /// Trim part of a position.
+        Reduce => "REDUCE",
+        /// Close a position.
+        Exit => "EXIT",
+        /// Engage the kill switch.
+        KillActivate => "KILL_ACTIVATE",
+        /// Stop taking new risk, leaving protection running.
+        PauseNewRisk => "PAUSE_NEW_RISK",
+        /// Ask execution to reconcile against broker truth.
+        RequestReconcile => "REQUEST_RECONCILE",
+    }
+}
+
+code_enum! {
+    /// Commands that move no risk in either direction.
+    pub enum NeutralCommand {
+        /// Attach an operator note to the target.
+        Note => "NOTE",
+        /// Acknowledge an alert or a state.
+        Acknowledge => "ACKNOWLEDGE",
+    }
+}
+
+/// What the human asked for, classified by what it does to risk.
+///
+/// The class is carried by the type rather than by a lookup table, so a new
+/// command cannot be added without deciding which evidence [`authorize`]
+/// requires for it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum HumanCommandKind {
+    /// Adds exposure or removes a brake.
+    RiskIncreasing(RiskIncreasing),
+    /// Reduces exposure or applies a brake.
+    RiskReducing(RiskReducing),
+    /// Moves no risk.
+    Neutral(NeutralCommand),
+}
+
+impl HumanCommandKind {
+    /// Every command, in declaration order.
+    pub const ALL: [HumanCommandKind; 11] = [
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable),
+        HumanCommandKind::RiskReducing(RiskReducing::Reduce),
+        HumanCommandKind::RiskReducing(RiskReducing::Exit),
+        HumanCommandKind::RiskReducing(RiskReducing::KillActivate),
+        HumanCommandKind::RiskReducing(RiskReducing::PauseNewRisk),
+        HumanCommandKind::RiskReducing(RiskReducing::RequestReconcile),
+        HumanCommandKind::Neutral(NeutralCommand::Note),
+        HumanCommandKind::Neutral(NeutralCommand::Acknowledge),
+    ];
+
+    /// Stable contract string — one flat code per command, which is what the
+    /// `human_commands.kind` column stores.
+    pub const fn code(self) -> &'static str {
+        match self {
+            HumanCommandKind::RiskIncreasing(kind) => kind.code(),
+            HumanCommandKind::RiskReducing(kind) => kind.code(),
+            HumanCommandKind::Neutral(kind) => kind.code(),
+        }
+    }
+
+    /// Which side of the risk ledger this command moves.
+    pub const fn risk_class(self) -> RiskClass {
+        match self {
+            HumanCommandKind::RiskIncreasing(_) => RiskClass::Increasing,
+            HumanCommandKind::RiskReducing(_) => RiskClass::Reducing,
+            HumanCommandKind::Neutral(_) => RiskClass::Neutral,
+        }
+    }
+
+    /// Parses a command code.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::UnknownCode`] for anything outside the three vocabularies.
+    pub fn from_code(code: &str) -> Result<HumanCommandKind, SurfaceError> {
+        HumanCommandKind::ALL
+            .into_iter()
+            .find(|kind| kind.code() == code)
+            .ok_or_else(|| SurfaceError::UnknownCode(code.to_string()))
+    }
+}
+
+impl core::fmt::Display for HumanCommandKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl serde::Serialize for HumanCommandKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.code())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for HumanCommandKind {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HumanCommandKind, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        HumanCommandKind::from_code(&code).map_err(serde::de::Error::custom)
+    }
+}
+
+// ── payload ──────────────────────────────────────────────────────────────────
+
+/// One payload value.
+///
+/// Quantities and money are [`Fixed`] integer ticks, never `f64`
+/// (`IMP-CODE-RULES` §3): a reduce command that says "sell 12.30 shares" must
+/// cross this boundary as the same integer the order will carry.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PayloadValue {
+    /// Free text an operator typed (a note, a reason).
+    Text(String),
+    /// A plain count (rung index, retry budget).
+    Count(i64),
+    /// A price, quantity or money amount in integer ticks.
+    Amount(Fixed),
+}
+
+/// The command's arguments, keyed by a non-blank field name.
+///
+/// `IMP-60` §3 names the field and nothing else, so nothing else is invented
+/// here: the payload is a validated, deterministically ordered bag that the
+/// runtime interprets per command kind. What this type *does* guarantee is
+/// that it carries no blank keys, no blank text and no floating-point money.
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(
+    into = "BTreeMap<String, PayloadValue>",
+    try_from = "BTreeMap<String, PayloadValue>"
+)]
+pub struct HumanPayload {
+    entries: BTreeMap<String, PayloadValue>,
+}
+
+impl From<HumanPayload> for BTreeMap<String, PayloadValue> {
+    fn from(payload: HumanPayload) -> BTreeMap<String, PayloadValue> {
+        payload.entries
+    }
+}
+
+impl TryFrom<BTreeMap<String, PayloadValue>> for HumanPayload {
+    type Error = SurfaceError;
+
+    fn try_from(entries: BTreeMap<String, PayloadValue>) -> Result<HumanPayload, SurfaceError> {
+        HumanPayload::new(entries)
+    }
+}
+
+impl HumanPayload {
+    /// A command with no arguments (a kill activate, an acknowledge).
+    pub fn empty() -> HumanPayload {
+        HumanPayload::default()
+    }
+
+    /// Builds a payload.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::InvalidField`] for a blank key or blank text: a note
+    /// whose text is whitespace is an empty click, not an operator statement.
+    pub fn new(entries: BTreeMap<String, PayloadValue>) -> Result<HumanPayload, SurfaceError> {
+        for (key, value) in &entries {
+            if key.trim().is_empty() {
+                return Err(SurfaceError::invalid_field(
+                    "human_command.payload",
+                    "keys must not be blank",
+                ));
+            }
+            if let PayloadValue::Text(text) = value
+                && text.trim().is_empty()
+            {
+                return Err(SurfaceError::invalid_field(
+                    &format!("human_command.payload.{key}"),
+                    "text must not be blank",
+                ));
+            }
+        }
+        Ok(HumanPayload { entries })
+    }
+
+    /// The value under `key`, if any.
+    pub fn get(&self, key: &str) -> Option<&PayloadValue> {
+        self.entries.get(key)
+    }
+
+    /// Every entry, ordered by key.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &PayloadValue)> {
+        self.entries.iter()
+    }
+
+    /// Whether the payload carries no arguments.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+// ── the command ──────────────────────────────────────────────────────────────
+
+/// One thing a human asked the system to do (`IMP-60` §3).
+///
+/// The eight fields are the §3 struct verbatim. Fields are private and serde
+/// routes through [`HumanCommand::new`], so a command with an expiry before
+/// its issue time cannot arrive from a socket any more than from a call site.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "HumanCommandWire")]
+pub struct HumanCommand {
+    command_id: CommandId,
+    actor: ActorId,
+    kind: HumanCommandKind,
+    target: EntityRef,
+    expected_revision: u64,
+    issued_at_ns: i64,
+    expires_at_ns: i64,
+    payload: HumanPayload,
+}
+
+/// Untrusted wire shape of [`HumanCommand`]; only reachable through `TryFrom`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HumanCommandWire {
+    command_id: CommandId,
+    actor: ActorId,
+    kind: HumanCommandKind,
+    target: EntityRef,
+    expected_revision: u64,
+    issued_at_ns: i64,
+    expires_at_ns: i64,
+    payload: HumanPayload,
+}
+
+impl TryFrom<HumanCommandWire> for HumanCommand {
+    type Error = SurfaceError;
+
+    fn try_from(wire: HumanCommandWire) -> Result<HumanCommand, SurfaceError> {
+        HumanCommand::new(
+            wire.command_id,
+            wire.actor,
+            wire.kind,
+            wire.target,
+            wire.expected_revision,
+            wire.issued_at_ns,
+            wire.expires_at_ns,
+            wire.payload,
+        )
+    }
+}
+
+impl HumanCommand {
+    /// Builds a command.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::InvalidField`] when a timestamp is not positive or the
+    /// TTL does not extend past issue. A command whose `expires_at_ns` equals
+    /// its `issued_at_ns` has no live window at all — every intake would
+    /// reject it as `EXPIRED`, which is a malformed request rather than a
+    /// judgement worth persisting.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        command_id: CommandId,
+        actor: ActorId,
+        kind: HumanCommandKind,
+        target: EntityRef,
+        expected_revision: u64,
+        issued_at_ns: i64,
+        expires_at_ns: i64,
+        payload: HumanPayload,
+    ) -> Result<HumanCommand, SurfaceError> {
+        let issued_at_ns = positive_ns("human_command.issued_at_ns", issued_at_ns)?;
+        let expires_at_ns = positive_ns("human_command.expires_at_ns", expires_at_ns)?;
+        if expires_at_ns <= issued_at_ns {
+            return Err(SurfaceError::invalid_field(
+                "human_command.expires_at_ns",
+                "must be after issued_at_ns",
+            ));
+        }
+        Ok(HumanCommand {
+            command_id,
+            actor,
+            kind,
+            target,
+            expected_revision,
+            issued_at_ns,
+            expires_at_ns,
+            payload,
+        })
+    }
+
+    /// Idempotency key.
+    pub const fn command_id(&self) -> &CommandId {
+        &self.command_id
+    }
+
+    /// Actor the UI claims issued this. Not a credential ([`ActorAuth`]).
+    pub const fn actor(&self) -> &ActorId {
+        &self.actor
+    }
+
+    /// What was asked for.
+    pub const fn kind(&self) -> HumanCommandKind {
+        self.kind
+    }
+
+    /// What it points at.
+    pub const fn target(&self) -> &EntityRef {
+        &self.target
+    }
+
+    /// Revision of the target the operator was looking at (IN-0037).
+    pub const fn expected_revision(&self) -> u64 {
+        self.expected_revision
+    }
+
+    /// When it was issued.
+    pub const fn issued_at_ns(&self) -> i64 {
+        self.issued_at_ns
+    }
+
+    /// When it stops being actionable.
+    pub const fn expires_at_ns(&self) -> i64 {
+        self.expires_at_ns
+    }
+
+    /// Its arguments.
+    pub const fn payload(&self) -> &HumanPayload {
+        &self.payload
+    }
+}
+
+// ── refusal reasons ──────────────────────────────────────────────────────────
+
+code_enum! {
+    /// Why a command was refused, as stored in `human_commands.reject_reason`.
+    ///
+    /// These are *judgements*, not contract errors: the command was
+    /// well-formed and the system declined it. Each one is a durable row.
+    pub enum RejectReason {
+        /// `now_ns` is past `expires_at_ns` (`IMP-60` §3).
+        Expired => "EXPIRED",
+        /// The target moved since the operator looked at it (`IMP-60` §3,
+        /// IN-0037: no automatic re-interpretation).
+        StaleCommand => "STALE_COMMAND",
+        /// A risk-increasing command arrived without the latest read-model
+        /// refresh (`IMP-60` §4).
+        MissingStateRefresh => "MISSING_STATE_REFRESH",
+        /// The refresh the operator acted on names a different revision than
+        /// the command does.
+        StateRefreshRevisionMismatch => "STATE_REFRESH_REVISION_MISMATCH",
+        /// The approval evidence does not state which revision it approved.
+        MissingExpectedRevision => "MISSING_EXPECTED_REVISION",
+        /// The approved revision is not the one the command carries.
+        ExpectedRevisionMismatch => "EXPECTED_REVISION_MISMATCH",
+        /// No explicit confirmation accompanied a risk-increasing command.
+        MissingConfirm => "MISSING_CONFIRM",
+        /// No authenticated actor. Required for every class — the audit trail
+        /// of a risk-reducing command is exactly this.
+        MissingActorAuth => "MISSING_ACTOR_AUTH",
+        /// The authenticated principal is bound to a different actor than the
+        /// command claims (`IMP-60` 금지: `issued_by` is not authentication).
+        ActorMismatch => "ACTOR_MISMATCH",
+        /// No append-only approval event backs a risk-increasing command.
+        MissingApproval => "MISSING_APPROVAL",
+    }
+}
+
+/// A refusal: the reason code that goes in the ledger plus the detail an
+/// operator needs to act on it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "RejectionWire")]
+pub struct Rejection {
+    reason: RejectReason,
+    detail: String,
+}
+
+/// Untrusted wire shape of [`Rejection`]; only reachable through `TryFrom`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RejectionWire {
+    reason: RejectReason,
+    detail: String,
+}
+
+impl TryFrom<RejectionWire> for Rejection {
+    type Error = SurfaceError;
+
+    fn try_from(wire: RejectionWire) -> Result<Rejection, SurfaceError> {
+        Rejection::new(wire.reason, wire.detail)
+    }
+}
+
+impl Rejection {
+    /// Builds a refusal.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::InvalidField`] for a blank detail: a rejected row whose
+    /// reason text is empty is the failure mode this whole ledger exists to
+    /// prevent.
+    pub fn new(reason: RejectReason, detail: impl Into<String>) -> Result<Rejection, SurfaceError> {
+        Ok(Rejection {
+            reason,
+            detail: non_blank("rejection.detail", detail.into())?,
+        })
+    }
+
+    /// The stored reason code.
+    pub const fn reason(&self) -> RejectReason {
+        self.reason
+    }
+
+    /// Why, in words.
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+}
+
+impl core::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}: {}", self.reason, self.detail)
+    }
+}
+
+// ── §4 evidence ──────────────────────────────────────────────────────────────
+
+/// The read-model refresh an operator acted on (`IMP-60` §4 "latest state
+/// refresh").
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "StateRefreshWire")]
+pub struct StateRefresh {
+    read_model_revision: u64,
+    observed_at_ns: i64,
+}
+
+/// Untrusted wire shape of [`StateRefresh`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateRefreshWire {
+    read_model_revision: u64,
+    observed_at_ns: i64,
+}
+
+impl TryFrom<StateRefreshWire> for StateRefresh {
+    type Error = SurfaceError;
+
+    fn try_from(wire: StateRefreshWire) -> Result<StateRefresh, SurfaceError> {
+        StateRefresh::new(wire.read_model_revision, wire.observed_at_ns)
+    }
+}
+
+impl StateRefresh {
+    /// Records which revision was on screen and when it was read.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::InvalidField`] for a non-positive timestamp.
+    pub fn new(
+        read_model_revision: u64,
+        observed_at_ns: i64,
+    ) -> Result<StateRefresh, SurfaceError> {
+        Ok(StateRefresh {
+            read_model_revision,
+            observed_at_ns: positive_ns("state_refresh.observed_at_ns", observed_at_ns)?,
+        })
+    }
+
+    /// Revision the operator saw.
+    pub const fn read_model_revision(&self) -> u64 {
+        self.read_model_revision
+    }
+
+    /// When they saw it.
+    pub const fn observed_at_ns(&self) -> i64 {
+        self.observed_at_ns
+    }
+}
+
+/// A deliberate second action by the operator (`IMP-60` §4 "explicit confirm").
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "ExplicitConfirmWire")]
+pub struct ExplicitConfirm {
+    actor: ActorId,
+    confirmed_at_ns: i64,
+}
+
+/// Untrusted wire shape of [`ExplicitConfirm`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExplicitConfirmWire {
+    actor: ActorId,
+    confirmed_at_ns: i64,
+}
+
+impl TryFrom<ExplicitConfirmWire> for ExplicitConfirm {
+    type Error = SurfaceError;
+
+    fn try_from(wire: ExplicitConfirmWire) -> Result<ExplicitConfirm, SurfaceError> {
+        ExplicitConfirm::new(wire.actor, wire.confirmed_at_ns)
+    }
+}
+
+impl ExplicitConfirm {
+    /// Records the confirmation.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::InvalidField`] for a non-positive timestamp.
+    pub fn new(actor: ActorId, confirmed_at_ns: i64) -> Result<ExplicitConfirm, SurfaceError> {
+        Ok(ExplicitConfirm {
+            actor,
+            confirmed_at_ns: positive_ns("explicit_confirm.confirmed_at_ns", confirmed_at_ns)?,
+        })
+    }
+
+    /// Who confirmed.
+    pub const fn actor(&self) -> &ActorId {
+        &self.actor
+    }
+
+    /// When.
+    pub const fn confirmed_at_ns(&self) -> i64 {
+        self.confirmed_at_ns
+    }
+}
+
+code_enum! {
+    /// How an actor was authenticated (`plan/OPS.md` IN-0014 P1/IN-0019: local
+    /// bind plus authenticated actor provenance).
+    pub enum AuthMethod {
+        /// Windows SID read off the named pipe / local socket peer.
+        WindowsSid => "WINDOWS_SID",
+        /// Physical break-glass console session (`IMP-60` §16).
+        LocalConsole => "LOCAL_CONSOLE",
+        /// A verified session token issued by the surface itself.
+        SessionToken => "SESSION_TOKEN",
+    }
+}
+
+/// Proof that an actor is who the command says they are (`IMP-60` §4 "actor
+/// auth").
+///
+/// `principal` is what the *verifier* saw — the peer SID, the console session
+/// owner, the subject the token was minted for. It is deliberately a different
+/// field from [`HumanCommand::actor`]: a UI that can type a name into
+/// `issued_by` cannot type one into a peer credential, and
+/// [`CommandLedger::dispatch`] refuses when the two do not belong together.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "ActorAuthWire")]
+pub struct ActorAuth {
+    actor: ActorId,
+    method: AuthMethod,
+    principal: String,
+    verified_at_ns: i64,
+}
+
+/// Untrusted wire shape of [`ActorAuth`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActorAuthWire {
+    actor: ActorId,
+    method: AuthMethod,
+    principal: String,
+    verified_at_ns: i64,
+}
+
+impl TryFrom<ActorAuthWire> for ActorAuth {
+    type Error = SurfaceError;
+
+    fn try_from(wire: ActorAuthWire) -> Result<ActorAuth, SurfaceError> {
+        ActorAuth::new(wire.actor, wire.method, wire.principal, wire.verified_at_ns)
+    }
+}
+
+impl ActorAuth {
+    /// Records a verified authentication.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::InvalidField`] for a blank principal or a non-positive
+    /// verification time. A blank principal is an unauthenticated session
+    /// wearing the shape of an authenticated one.
+    pub fn new(
+        actor: ActorId,
+        method: AuthMethod,
+        principal: impl Into<String>,
+        verified_at_ns: i64,
+    ) -> Result<ActorAuth, SurfaceError> {
+        Ok(ActorAuth {
+            actor,
+            method,
+            principal: non_blank("actor_auth.principal", principal.into())?,
+            verified_at_ns: positive_ns("actor_auth.verified_at_ns", verified_at_ns)?,
+        })
+    }
+
+    /// The actor this credential authenticates.
+    pub const fn actor(&self) -> &ActorId {
+        &self.actor
+    }
+
+    /// How it was verified.
+    pub const fn method(&self) -> AuthMethod {
+        self.method
+    }
+
+    /// The verified principal.
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+
+    /// When verification happened.
+    pub const fn verified_at_ns(&self) -> i64 {
+        self.verified_at_ns
+    }
+}
+
+/// An append-only approval audit event (`IMP-60` §4 "approval event",
+/// `plan/OPS.md`: approval/kill/package activation are append-only audit
+/// events).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "ApprovalEventWire")]
+pub struct ApprovalEvent {
+    approval_id: ApprovalId,
+    approver: ActorId,
+    granted_at_ns: i64,
+}
+
+/// Untrusted wire shape of [`ApprovalEvent`].
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalEventWire {
+    approval_id: ApprovalId,
+    approver: ActorId,
+    granted_at_ns: i64,
+}
+
+impl TryFrom<ApprovalEventWire> for ApprovalEvent {
+    type Error = SurfaceError;
+
+    fn try_from(wire: ApprovalEventWire) -> Result<ApprovalEvent, SurfaceError> {
+        ApprovalEvent::new(wire.approval_id, wire.approver, wire.granted_at_ns)
+    }
+}
+
+impl ApprovalEvent {
+    /// Records an approval.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::InvalidField`] for a non-positive grant time.
+    pub fn new(
+        approval_id: ApprovalId,
+        approver: ActorId,
+        granted_at_ns: i64,
+    ) -> Result<ApprovalEvent, SurfaceError> {
+        Ok(ApprovalEvent {
+            approval_id,
+            approver,
+            granted_at_ns: positive_ns("approval_event.granted_at_ns", granted_at_ns)?,
+        })
+    }
+
+    /// Identity of the audit row.
+    pub const fn approval_id(&self) -> &ApprovalId {
+        &self.approval_id
+    }
+
+    /// Who approved.
+    pub const fn approver(&self) -> &ActorId {
+        &self.approver
+    }
+
+    /// When.
+    pub const fn granted_at_ns(&self) -> i64 {
+        self.granted_at_ns
+    }
+}
+
+/// The five axes of evidence `IMP-60` §4 requires for a risk-increasing
+/// command, each present or explicitly absent.
+///
+/// Absence is `None` rather than a default-shaped value: there is no "empty
+/// approval" that could be mistaken for one that was granted.
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RiskApproval {
+    state_refresh: Option<StateRefresh>,
+    expected_revision: Option<u64>,
+    confirm: Option<ExplicitConfirm>,
+    actor_auth: Option<ActorAuth>,
+    approval: Option<ApprovalEvent>,
+}
+
+impl RiskApproval {
+    /// Evidence with nothing in it yet.
+    pub fn none() -> RiskApproval {
+        RiskApproval::default()
+    }
+
+    /// Adds the read-model refresh the operator acted on.
+    #[must_use]
+    pub fn with_state_refresh(mut self, refresh: StateRefresh) -> RiskApproval {
+        self.state_refresh = Some(refresh);
+        self
+    }
+
+    /// Adds the revision the evidence was gathered against.
+    #[must_use]
+    pub fn with_expected_revision(mut self, revision: u64) -> RiskApproval {
+        self.expected_revision = Some(revision);
+        self
+    }
+
+    /// Adds the operator's explicit confirmation.
+    #[must_use]
+    pub fn with_confirm(mut self, confirm: ExplicitConfirm) -> RiskApproval {
+        self.confirm = Some(confirm);
+        self
+    }
+
+    /// Adds the authenticated actor.
+    #[must_use]
+    pub fn with_actor_auth(mut self, auth: ActorAuth) -> RiskApproval {
+        self.actor_auth = Some(auth);
+        self
+    }
+
+    /// Adds the append-only approval event.
+    #[must_use]
+    pub fn with_approval(mut self, approval: ApprovalEvent) -> RiskApproval {
+        self.approval = Some(approval);
+        self
+    }
+
+    /// The read-model refresh, if any.
+    pub const fn state_refresh(&self) -> Option<&StateRefresh> {
+        self.state_refresh.as_ref()
+    }
+
+    /// The revision the evidence was gathered against, if stated.
+    pub const fn expected_revision(&self) -> Option<u64> {
+        self.expected_revision
+    }
+
+    /// The explicit confirmation, if any.
+    pub const fn confirm(&self) -> Option<&ExplicitConfirm> {
+        self.confirm.as_ref()
+    }
+
+    /// The authenticated actor, if any.
+    pub const fn actor_auth(&self) -> Option<&ActorAuth> {
+        self.actor_auth.as_ref()
+    }
+
+    /// The approval event, if any.
+    pub const fn approval(&self) -> Option<&ApprovalEvent> {
+        self.approval.as_ref()
+    }
+}
+
+/// Checks that `evidence` carries what `kind`'s risk class requires
+/// (`IMP-60` §4).
+///
+/// Risk-increasing commands need all five axes. Risk-reducing and neutral
+/// commands need an authenticated actor and nothing more: §4 allows them
+/// *"더 fail-safe하게"* — a kill must not be blocked for want of a
+/// countersignature — but keeps `audit 필수`, and the authenticated actor is
+/// what an audit row is made of.
+///
+/// This function deliberately sees only the class and the evidence. Whether
+/// the evidence is *about this command* — same actor, same revision — is a
+/// second question, answered by [`CommandLedger::dispatch`], which has the
+/// command in hand.
+///
+/// # Errors
+///
+/// A [`Rejection`] naming the first missing axis, in §4's order.
+pub fn authorize(kind: HumanCommandKind, evidence: &RiskApproval) -> Result<(), Rejection> {
+    match kind.risk_class() {
+        RiskClass::Increasing => {
+            if evidence.state_refresh().is_none() {
+                return Err(rejection(
+                    RejectReason::MissingStateRefresh,
+                    "risk-increasing commands require the read model refresh the operator acted on",
+                ));
+            }
+            if evidence.expected_revision().is_none() {
+                return Err(rejection(
+                    RejectReason::MissingExpectedRevision,
+                    "risk-increasing commands require the approved entity revision",
+                ));
+            }
+            if evidence.confirm().is_none() {
+                return Err(rejection(
+                    RejectReason::MissingConfirm,
+                    "risk-increasing commands require an explicit operator confirmation",
+                ));
+            }
+            if evidence.actor_auth().is_none() {
+                return Err(rejection(
+                    RejectReason::MissingActorAuth,
+                    "risk-increasing commands require an authenticated actor",
+                ));
+            }
+            if evidence.approval().is_none() {
+                return Err(rejection(
+                    RejectReason::MissingApproval,
+                    "risk-increasing commands require an append-only approval event",
+                ));
+            }
+            Ok(())
+        }
+        RiskClass::Reducing => {
+            if evidence.actor_auth().is_none() {
+                return Err(rejection(
+                    RejectReason::MissingActorAuth,
+                    "risk-reducing commands still require an authenticated actor for the audit record",
+                ));
+            }
+            Ok(())
+        }
+        RiskClass::Neutral => {
+            if evidence.actor_auth().is_none() {
+                return Err(rejection(
+                    RejectReason::MissingActorAuth,
+                    "every command is recorded against an authenticated actor",
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Builds a [`Rejection`] from a static detail.
+///
+/// The detail is a literal in this crate, so [`Rejection::new`]'s blank check
+/// cannot fail; matching on the result rather than unwrapping keeps the `src`
+/// tree free of `unwrap`/`expect` (`IMP-CODE-RULES` §10).
+fn rejection(reason: RejectReason, detail: &'static str) -> Rejection {
+    match Rejection::new(reason, detail) {
+        Ok(rejection) => rejection,
+        Err(_) => Rejection {
+            reason,
+            detail: detail.to_string(),
+        },
+    }
+}
+
+// ── verdicts ─────────────────────────────────────────────────────────────────
+
+/// What the ledger did with a command.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CommandOutcome {
+    /// The command moved to this state.
+    Accepted(HumanCommandState),
+    /// The command was refused and the reason persisted.
+    Rejected(Rejection),
+}
+
+impl CommandOutcome {
+    /// The lifecycle state the command is now in.
+    pub const fn state(&self) -> HumanCommandState {
+        match self {
+            CommandOutcome::Accepted(state) => *state,
+            CommandOutcome::Rejected(_) => HumanCommandState::Rejected,
+        }
+    }
+
+    /// The refusal, if this outcome is one.
+    pub const fn rejection(&self) -> Option<&Rejection> {
+        match self {
+            CommandOutcome::Accepted(_) => None,
+            CommandOutcome::Rejected(rejection) => Some(rejection),
+        }
+    }
+}
+
+/// The answer to one intake call.
+///
+/// [`IntakeVerdict::is_first`] is how a caller tells a click from its own
+/// double: the outcome is identical either way, and only the first one added a
+/// row.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IntakeVerdict {
+    outcome: CommandOutcome,
+    first: bool,
+}
+
+impl IntakeVerdict {
+    /// What was decided.
+    pub const fn outcome(&self) -> &CommandOutcome {
+        &self.outcome
+    }
+
+    /// The state the command was persisted in.
+    pub const fn state(&self) -> HumanCommandState {
+        self.outcome.state()
+    }
+
+    /// Whether this call is the one that wrote the row.
+    pub const fn is_first(&self) -> bool {
+        self.first
+    }
+}
+
+// ── the ledger ───────────────────────────────────────────────────────────────
+
+/// One append-only entry: a command changed state at a point in time.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CommandEntry {
+    /// Which command.
+    pub command_id: CommandId,
+    /// State it left, `None` for the intake row.
+    pub from: Option<HumanCommandState>,
+    /// State it entered.
+    pub to: HumanCommandState,
+    /// Why, for a refusal.
+    pub reason: Option<RejectReason>,
+    /// When the transition was recorded.
+    pub at_ns: i64,
+}
+
+/// The current row for one command — the `human_commands` columns, in memory.
+///
+/// `intake` is kept beside `state` on purpose: the row may have moved on to
+/// `DISPATCHED` or `APPLIED`, but a resend of the same `command_id` must get
+/// back the judgement intake made, not the state the command reached
+/// afterwards.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CommandRecord {
+    command: HumanCommand,
+    intake: CommandOutcome,
+    state: HumanCommandState,
+    rejection: Option<Rejection>,
+    received_at_ns: i64,
+    applied_at_ns: Option<i64>,
+}
+
+impl CommandRecord {
+    /// The command as it was received.
+    pub const fn command(&self) -> &HumanCommand {
+        &self.command
+    }
+
+    /// The intake judgement, replayed for every resend.
+    pub const fn intake(&self) -> &CommandOutcome {
+        &self.intake
+    }
+
+    /// Current lifecycle state (`human_commands.state`).
+    pub const fn state(&self) -> HumanCommandState {
+        self.state
+    }
+
+    /// Current refusal, if the row is `REJECTED`
+    /// (`human_commands.reject_reason`).
+    pub const fn rejection(&self) -> Option<&Rejection> {
+        self.rejection.as_ref()
+    }
+
+    /// When the row was first written.
+    pub const fn received_at_ns(&self) -> i64 {
+        self.received_at_ns
+    }
+
+    /// When it was applied (`human_commands.applied_at_ns`), if it was.
+    pub const fn applied_at_ns(&self) -> Option<i64> {
+        self.applied_at_ns
+    }
+}
+
+/// Whether the lifecycle allows `from -> to`.
+///
+/// `stock-domain` declares the four states but no transition table, so the
+/// table lives here, next to the only code that moves a row.
+/// `RECEIVED -> DISPATCHED -> APPLIED` is the happy path; `REJECTED` is
+/// reachable from either non-terminal state; terminal rows never move again,
+/// which is what makes a replayed broker-side retry or a second click harmless.
+const fn can_transition(from: HumanCommandState, to: HumanCommandState) -> bool {
+    matches!(
+        (from, to),
+        (HumanCommandState::Received, HumanCommandState::Dispatched)
+            | (HumanCommandState::Received, HumanCommandState::Rejected)
+            | (HumanCommandState::Dispatched, HumanCommandState::Applied)
+            | (HumanCommandState::Dispatched, HumanCommandState::Rejected)
+    )
+}
+
+/// The durable command book: one row per `command_id`, plus the append-only
+/// list of everything that happened to it.
+///
+/// This is the in-memory shape of `human_commands`
+/// (`stock-domain/migrations/human.sql`). It holds no connection and performs
+/// no I/O — the executable slice persists these rows; the rules about which
+/// rows may exist live here so they can be tested without a file.
+#[derive(Clone, Debug, Default)]
+pub struct CommandLedger {
+    records: BTreeMap<CommandId, CommandRecord>,
+    entries: Vec<CommandEntry>,
+}
+
+impl CommandLedger {
+    /// An empty book.
+    pub fn new() -> CommandLedger {
+        CommandLedger::default()
+    }
+
+    /// Runs `IMP-60` §3 intake: expiry, then revision, then persist.
+    ///
+    /// Resending the same command returns the first verdict with
+    /// [`IntakeVerdict::is_first`] `false` and appends nothing.
+    ///
+    /// # Errors
+    ///
+    /// * [`SurfaceError::CommandConflict`] — the id is taken by a different
+    ///   command.
+    /// * [`SurfaceError::InvalidField`] — `now_ns` is not positive, or it is
+    ///   before the command claims to have been issued. A command from the
+    ///   future is a clock incident, not an expiry judgement, and it is
+    ///   refused without touching the book rather than recorded as a decision.
+    pub fn intake(
+        &mut self,
+        command: HumanCommand,
+        now_ns: i64,
+        current_revision: u64,
+    ) -> Result<IntakeVerdict, SurfaceError> {
+        let now_ns = positive_ns("intake.now_ns", now_ns)?;
+        if now_ns < command.issued_at_ns() {
+            return Err(SurfaceError::invalid_field(
+                "intake.now_ns",
+                "must not be before the command's issued_at_ns",
+            ));
+        }
+        if let Some(existing) = self.records.get(command.command_id()) {
+            if existing.command() != &command {
+                return Err(SurfaceError::CommandConflict {
+                    command_id: command.command_id().to_string(),
+                });
+            }
+            return Ok(IntakeVerdict {
+                outcome: existing.intake().clone(),
+                first: false,
+            });
+        }
+
+        let outcome = if now_ns > command.expires_at_ns() {
+            CommandOutcome::Rejected(rejection(
+                RejectReason::Expired,
+                "command TTL elapsed before intake",
+            ))
+        } else if current_revision != command.expected_revision() {
+            CommandOutcome::Rejected(rejection(
+                RejectReason::StaleCommand,
+                "target revision moved since the operator read it",
+            ))
+        } else {
+            CommandOutcome::Accepted(HumanCommandState::Received)
+        };
+
+        let command_id = command.command_id().clone();
+        self.entries.push(CommandEntry {
+            command_id: command_id.clone(),
+            from: None,
+            to: outcome.state(),
+            reason: outcome.rejection().map(Rejection::reason),
+            at_ns: now_ns,
+        });
+        self.records.insert(
+            command_id,
+            CommandRecord {
+                command,
+                intake: outcome.clone(),
+                state: outcome.state(),
+                rejection: outcome.rejection().cloned(),
+                received_at_ns: now_ns,
+                applied_at_ns: None,
+            },
+        );
+        Ok(IntakeVerdict {
+            outcome,
+            first: true,
+        })
+    }
+
+    /// Hands a received command to the runtime, against §4 evidence.
+    ///
+    /// Three things are checked in order: the class has the axes it needs
+    /// ([`authorize`]), the authenticated actor is the actor the command
+    /// claims, and the evidence was gathered against the revision the command
+    /// carries. A failure at any of them is a durable `REJECTED` row, not an
+    /// error — the operator clicked, and the ledger has to say what happened.
+    ///
+    /// # Errors
+    ///
+    /// * [`SurfaceError::UnknownCommand`] — nothing was received under this id
+    ///   (durable-before-action).
+    /// * [`SurfaceError::IllegalTransition`] — the row is not `RECEIVED`.
+    pub fn dispatch(
+        &mut self,
+        command_id: &CommandId,
+        evidence: &RiskApproval,
+        now_ns: i64,
+    ) -> Result<CommandOutcome, SurfaceError> {
+        let now_ns = positive_ns("dispatch.now_ns", now_ns)?;
+        let record = self
+            .records
+            .get(command_id)
+            .ok_or_else(|| SurfaceError::UnknownCommand(command_id.to_string()))?;
+        if !can_transition(record.state(), HumanCommandState::Dispatched) {
+            return Err(SurfaceError::IllegalTransition {
+                from: record.state(),
+                to: HumanCommandState::Dispatched,
+            });
+        }
+
+        let refusal = match authorize(record.command().kind(), evidence) {
+            Err(rejection) => Some(rejection),
+            Ok(()) => Self::evidence_binding(record.command(), evidence),
+        };
+        let outcome = match refusal {
+            Some(rejection) => CommandOutcome::Rejected(rejection),
+            None => CommandOutcome::Accepted(HumanCommandState::Dispatched),
+        };
+        self.record_transition(command_id, &outcome, now_ns);
+        Ok(outcome)
+    }
+
+    /// Checks that the evidence is about *this* command.
+    ///
+    /// [`authorize`] proves the axes exist; this proves they belong together.
+    /// Without it, a genuine approval for one position would authorise a
+    /// command against another, and an authenticated session would authorise
+    /// commands issued under someone else's name — which is exactly the
+    /// "`issued_by` as authentication" failure in a different coat.
+    fn evidence_binding(command: &HumanCommand, evidence: &RiskApproval) -> Option<Rejection> {
+        if let Some(auth) = evidence.actor_auth()
+            && auth.actor() != command.actor()
+        {
+            return Some(rejection(
+                RejectReason::ActorMismatch,
+                "the authenticated actor is not the actor the command claims",
+            ));
+        }
+        if let Some(refresh) = evidence.state_refresh()
+            && refresh.read_model_revision() != command.expected_revision()
+        {
+            return Some(rejection(
+                RejectReason::StateRefreshRevisionMismatch,
+                "the read model refresh names a different revision than the command",
+            ));
+        }
+        if let Some(revision) = evidence.expected_revision()
+            && revision != command.expected_revision()
+        {
+            return Some(rejection(
+                RejectReason::ExpectedRevisionMismatch,
+                "the approved revision is not the revision the command carries",
+            ));
+        }
+        None
+    }
+
+    /// Records that the runtime applied a dispatched command.
+    ///
+    /// # Errors
+    ///
+    /// * [`SurfaceError::UnknownCommand`] — no row under this id.
+    /// * [`SurfaceError::IllegalTransition`] — the row is not `DISPATCHED`; a
+    ///   command that was never handed over cannot have been carried out.
+    /// * [`SurfaceError::InvalidField`] — the apply time precedes the row.
+    pub fn apply(&mut self, command_id: &CommandId, now_ns: i64) -> Result<(), SurfaceError> {
+        let now_ns = positive_ns("apply.now_ns", now_ns)?;
+        let record = self
+            .records
+            .get(command_id)
+            .ok_or_else(|| SurfaceError::UnknownCommand(command_id.to_string()))?;
+        if !can_transition(record.state(), HumanCommandState::Applied) {
+            return Err(SurfaceError::IllegalTransition {
+                from: record.state(),
+                to: HumanCommandState::Applied,
+            });
+        }
+        if now_ns < record.received_at_ns() {
+            return Err(SurfaceError::invalid_field(
+                "apply.now_ns",
+                "must not be before the command was received",
+            ));
+        }
+        self.record_transition(
+            command_id,
+            &CommandOutcome::Accepted(HumanCommandState::Applied),
+            now_ns,
+        );
+        Ok(())
+    }
+
+    /// Records a refusal decided outside intake — the runtime declined, or an
+    /// operator withdrew the command.
+    ///
+    /// # Errors
+    ///
+    /// * [`SurfaceError::UnknownCommand`] — no row under this id.
+    /// * [`SurfaceError::IllegalTransition`] — the row is already terminal.
+    pub fn reject(
+        &mut self,
+        command_id: &CommandId,
+        rejection: Rejection,
+        now_ns: i64,
+    ) -> Result<(), SurfaceError> {
+        let now_ns = positive_ns("reject.now_ns", now_ns)?;
+        let record = self
+            .records
+            .get(command_id)
+            .ok_or_else(|| SurfaceError::UnknownCommand(command_id.to_string()))?;
+        if !can_transition(record.state(), HumanCommandState::Rejected) {
+            return Err(SurfaceError::IllegalTransition {
+                from: record.state(),
+                to: HumanCommandState::Rejected,
+            });
+        }
+        self.record_transition(command_id, &CommandOutcome::Rejected(rejection), now_ns);
+        Ok(())
+    }
+
+    /// Writes one transition: the row's new state plus the append-only entry.
+    ///
+    /// Only called after the transition has been checked, so a missing record
+    /// here would be a bug in this module rather than bad input; the `if let`
+    /// keeps that impossible case from becoming a panic
+    /// (`IMP-CODE-RULES` §10).
+    fn record_transition(&mut self, command_id: &CommandId, outcome: &CommandOutcome, now_ns: i64) {
+        if let Some(record) = self.records.get_mut(command_id) {
+            let from = record.state;
+            record.state = outcome.state();
+            record.rejection = outcome.rejection().cloned();
+            if outcome.state() == HumanCommandState::Applied {
+                record.applied_at_ns = Some(now_ns);
+            }
+            self.entries.push(CommandEntry {
+                command_id: command_id.clone(),
+                from: Some(from),
+                to: outcome.state(),
+                reason: outcome.rejection().map(Rejection::reason),
+                at_ns: now_ns,
+            });
+        }
+    }
+
+    /// The row for one command.
+    pub fn record(&self, command_id: &CommandId) -> Option<&CommandRecord> {
+        self.records.get(command_id)
+    }
+
+    /// Every row, ordered by `command_id`.
+    pub fn records(&self) -> impl Iterator<Item = (&CommandId, &CommandRecord)> {
+        self.records.iter()
+    }
+
+    /// The append-only transition log, in the order it happened.
+    pub fn entries(&self) -> &[CommandEntry] {
+        &self.entries
+    }
+
+    /// How many rows the book holds.
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Whether the book is empty.
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
