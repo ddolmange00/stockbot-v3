@@ -62,7 +62,7 @@ pub struct CommitRequest<'a> {
     /// Dataset directory below the root (`bars`, `features`, ...).
     pub dataset: &'a str,
     /// Partition below the dataset, `/` separated
-    /// (`market=KR/tf=D1/date=2026-09-20`). Use
+    /// (`market=KR/tf=D1/period=2026-09`, intraday 는 `tf=M1/date=2026-09-20/bucket=NN`). Use
     /// [`crate::layout::from_domain_partition`] to derive it from a
     /// `stock_domain::lake` path.
     pub partition: &'a str,

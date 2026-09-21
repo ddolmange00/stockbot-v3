@@ -9,6 +9,7 @@
 2. `ts_ns` = 거래일 정규장 개장(KST 09:00)의 손계산 epoch
 3. `pit_available_at_ns` = 응답 수신 시각(거래일 00:00 도, 개장 시각도 아니다)
 4. 선택 필드 결손 = `DEGRADED`(0 으로 채우지 않는다) · 체결 없는 종목(가격 0) = 커밋 제외
+5. 기간 파티션 병합 = 기존 세대 유지 + 첫 관측 PIT 승계, 값이 달라진 같은 키는 거부
 """
 
 from __future__ import annotations
@@ -25,7 +26,9 @@ if str(_PYTHON_ROOT) not in sys.path:
 
 from stockbot_io.normalize.bars import (  # noqa: E402
     BARS_COLUMNS,
+    BarConflictError,
     NormalizeError,
+    merge_with_committed,
     session_open_ns,
 )
 from stockbot_io.providers.base import RawBatch, RawPayload, RawRequest  # noqa: E402
@@ -245,3 +248,83 @@ def test_rows_are_ordered_deterministically(provider) -> None:
 
 def _keys(rows: list[dict[str, Any]]) -> list[str]:
     return [str(row["instrument_id"]) for row in rows]
+
+
+# ── 기간 파티션 병합 (S8 E-5a) ──────────────────────────────────────────────
+#
+# `D1` 파티션은 한 달이고 lake 세대는 델타가 아니라 스냅샷이다. 같은 달의 둘째 날을 커밋할 때
+# 이번 행만 쓰면 첫째 날이 사라지므로, `merge_with_committed` 가 기존 세대와 합친다.
+
+
+def committed_bar(symbol: str, *, ts_ns: int = EXPECTED_TS_NS, **overrides: Any) -> dict[str, Any]:
+    """커밋돼 있는 bars 한 행(= `stockcore.lake_read_bars` 가 돌려주는 모양)."""
+    row: dict[str, Any] = {
+        "instrument_id": symbol,
+        "market": "KR",
+        "ts_ns": ts_ns,
+        "open": 71_000,
+        "high": 72_000,
+        "low": 70_500,
+        "close": 71_500,
+        "price_scale": 0,
+        "volume": 12_345,
+        "turnover": 880_000_000,
+        "pit_available_at_ns": FETCHED_AT_NS,
+        "quality": "HEALTHY",
+        "source_id": "krx_openapi",
+        "revision": 0,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_merge_of_a_new_trading_day_keeps_every_committed_row() -> None:
+    day_one = [committed_bar("005930"), committed_bar("000660")]
+    day_two = [
+        committed_bar("005930", ts_ns=EXPECTED_TS_NS + 86_400 * 10**9, pit_available_at_ns=1),
+        committed_bar("000660", ts_ns=EXPECTED_TS_NS + 86_400 * 10**9, pit_available_at_ns=1),
+    ]
+    merged = merge_with_committed(day_one, day_two)
+
+    assert merged.added_rows == 2
+    assert merged.carried_pit_rows == 0
+    assert len(merged.rows) == 4
+    for row in day_one:
+        assert row in merged.rows, "커밋된 행은 글자 하나 바뀌지 않는다"
+    # 정렬은 (instrument_id, ts_ns, revision) — 커밋 바이트가 수집 순서에 흔들리지 않는다.
+    assert [(r["instrument_id"], r["ts_ns"]) for r in merged.rows] == sorted(
+        (r["instrument_id"], r["ts_ns"]) for r in day_one + day_two
+    )
+
+
+def test_merge_of_the_same_day_carries_the_first_observation_time() -> None:
+    committed = [committed_bar("005930")]
+    # 같은 봉을 다시 받아왔다. 수신 시각만 다르다.
+    again = [committed_bar("005930", pit_available_at_ns=FETCHED_AT_NS + 10**12)]
+    merged = merge_with_committed(committed, again)
+
+    assert (merged.added_rows, merged.carried_pit_rows) == (0, 1)
+    assert merged.rows == committed, "재수집이 available_at 을 미래로 밀지 않는다"
+
+
+def test_a_changed_value_for_a_committed_bar_is_a_conflict_not_an_overwrite() -> None:
+    committed = [committed_bar("005930")]
+    corrected = [committed_bar("005930", close=71_600)]
+    with pytest.raises(BarConflictError) as caught:
+        merge_with_committed(committed, corrected)
+    message = str(caught.value)
+    assert "close" in message and "71500" in message and "71600" in message
+    assert "revision" in message
+
+
+def test_the_same_key_twice_in_one_collection_is_refused() -> None:
+    rows = [committed_bar("005930"), committed_bar("005930")]
+    with pytest.raises(BarConflictError, match="두 번"):
+        merge_with_committed([], rows)
+
+
+def test_a_row_that_is_not_the_bars_contract_is_refused_before_any_merge() -> None:
+    broken = committed_bar("005930")
+    del broken["turnover"]
+    with pytest.raises(NormalizeError, match="turnover"):
+        merge_with_committed([], [broken])

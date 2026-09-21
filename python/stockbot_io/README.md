@@ -21,7 +21,7 @@ provider 수집 **one-shot job** 패키지(S8 E-4c). `ARCHITECTURE.md`:56 의 "P
 ```text
 providers/base.py            ProviderAdapter Protocol · RawRequest/RawBatch/RawPayload · 계보(source_revisions)
 providers/kr/krx_daily.py    KRX Open API 일봉(sto/stk_bydd_trd · sto/ksq_bydd_trd)
-normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_ns = 개장 · PIT)
+normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_ns = 개장 · PIT) + 기간 파티션 병합
 jobs/ingest_bars.py          one-shot CLI
 manifest.py                  ingest_job.v1 job manifest (atomic write)
 ```
@@ -40,7 +40,7 @@ KRX_OPENAPI_KEY=<키> .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_bars \
 |---|---|
 | 0 | 커밋 성공 · dry-run 성공 · `--allow-empty` 로 선언한 0행 |
 | 2 | provider·정규화 실패(HTTP·응답 형식·행 계약·API 키 부재·설명 없는 0행) |
-| 3 | lake 실패(CAS 패배·schema 불일치·I/O) |
+| 3 | lake 실패(CAS 패배·schema 불일치·I/O) · 이미 커밋된 봉과 값 충돌 |
 
 manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없던 실행도 남긴다** —
 흔적이 성공한 실행에만 있으면 "돌지 않음"과 "돌았는데 못 넣음"을 구분할 수 없다. 예외는 인자
@@ -59,7 +59,11 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 | `quality` | 거래대금(`ACC_TRDVAL`) 결손 = `DEGRADED`, 그 외 `HEALTHY` | 결손을 0 으로 쓰지 않는다 |
 | 체결 없는 종목 | 가격 4개가 모두 0 + 거래량 0 = **커밋 제외**, manifest `no_trade_symbols` 에 기록 | KRX 는 미거래를 가격 0 으로 준다. 0 은 가격이 아니라 부재이고 bars 가격 열은 non-nullable 이다. 일부만 0 이거나 거래량이 있는데 0 이면 손상된 원문이라 오류 |
 | `source_revisions` | `krx_openapi:<date>:<endpoint>:<응답 sha256>` 정렬 | 계보는 lake 가 재시도에서 **순서까지** 정확 비교한다. 응답에서 기계적으로 유도돼야 재실행이 멱등하다 |
-| `expected_prev` | `CURRENT - 1`(없으면 0) | 재실행이 lake 의 멱등 경로로 들어가 같은 generation 을 돌려받는다. `rust/stock-migrate/src/bars.rs` 이관기와 같은 규칙 |
+| 파티션 | `stockcore.bars_partition` 이 준 것 그대로 — `D1` 은 거래일이 아니라 **한 달**(`market=KR/tf=D1/period=2026-09`) | 기간 절삭은 `stock_domain::lake::bars_period` 단일 지점. Python 이 `date[:7]` 을 하면 같은 규칙이 두 곳에 생긴다 |
+| 커밋 내용 | 기존 세대를 read-back 해 이번 행과 합친 **전체 스냅샷** | lake 세대는 델타가 아니다. 같은 달 둘째 날을 이번 행만으로 커밋하면 첫째 날 행이 사라진다 |
+| `source_revisions` 합집합 | 기존 세대의 계보 ∪ 이번 응답의 계보 | 한 세대의 행이 여러 실행에서 왔으므로 출처도 전부 남아야 하고, lake 의 재시도 검증이 계보를 정확 비교한다 |
+| 이미 커밋된 봉과 값 충돌 | `BarConflictError` → 종료코드 3 | 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지 않는다. 이 검사가 조용한 덮어쓰기를 막는 유일한 지점이고, 정정은 `revision` 을 올린 새 행이다 |
+| `expected_prev` | 새 파티션 0 · 새 행 없음(재실행) `CURRENT - 1` · 새 행 있음(누적) `CURRENT` | 재실행은 lake 의 멱등 경로로 들어가 같은 generation 을 돌려받고, 누적은 CAS 로 다음 세대를 발행한다. `rust/stock-migrate/src/bars.rs` 이관기와 같은 규칙 |
 
 ## 알려진 한계
 
@@ -68,7 +72,11 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 - 거래일 여부를 판단하지 않는다. KRX 는 휴장일·미발행·인증 문제를 모두 0행으로 주므로 0행은
   기본적으로 실패(종료코드 2)이고, 호출자가 `--allow-empty` 로 예상을 선언해야 정상 종료다.
 - intraday(분봉) 버킷 파티션은 `stockcore.lake_commit_bars(buckets=...)` 로 열려 있으나 이
-  job 은 D1 만 수집한다.
+  job 은 D1 만 수집한다. 저빈도 tf 에 `buckets` 를 주면 `ValueError` 다(기간 파티션은 이미
+  경계가 잡혀 있다).
+- 월 파티션은 커밋마다 **그 달 전체를 다시 쓴다**(세대 = 스냅샷). 전 종목 한 달이면 약
+  8,500 × 21 ≈ 18만 행이고, 매 거래일 read-back + 재작성 비용이 그만큼 늘어난다. 실측 벤치는
+  S8 E 잔여다.
 
 ## 검증
 

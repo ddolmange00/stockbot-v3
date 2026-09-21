@@ -195,8 +195,9 @@ recover 는 `CURRENT` 가 가리키는 generation 과 `_quarantine/` 를 절대 
   KR 전종목 M1 1일 = 8,500 종목 × 391 분 ≈ **3.3 M 행**; bars 14 열 중 Int64 8·Utf8 4·UInt8 1·UInt32 1 이므로
   Arrow in-memory ≈ 3.3 M × 약 110 B ≈ **약 360 MiB**. 이를 한 배치로 넘기면 그만큼이 상주하므로,
   intraday 는 `lake::bars_partition_bucketed`(기본 16 버킷)으로 쪼개 배치당 ≈ 23 MiB 로 유지한다.
-  D1 전종목 1일(8,500 행)은 1 MiB 미만이라 `below_min_file_bytes` 가 정상적으로 참이고, 이 경우 파티션 단위를
-  날짜가 아니라 월/연으로 넓히는 것이 정답이다.
+  D1 전종목 1일(8,500 행)은 1 MiB 미만이라 저빈도 tf 의 파티션 단위는 날짜가 아니라 기간이다(E-5a:
+  D1 = `period=YYYY-MM`, W1 = `period=YYYY` — `stock_domain::lake::bars_period`). 월 파티션도 8 MiB 미만일 수 있어
+  `below_min_file_bytes` 는 정보 신호일 뿐 오류가 아니다.
 - compaction 은 전체 입력을 concat 하지 않는다. 배치마다 승자만 `take` 한 뒤 그 결과만 병합하므로
   피크 메모리는 **입력 크기가 아니라 중복 제거 후 크기**에 비례한다.
 

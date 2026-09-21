@@ -5,7 +5,7 @@
 //! ```json
 //! {
 //!   "dataset": "bars",
-//!   "partition": "market=KR/tf=D1/date=2026-09-20",
+//!   "partition": "market=KR/tf=D1/period=2026-09",
 //!   "generation": 42,
 //!   "schema_version": "bars.v1",
 //!   "files": [{"path": "part-0000.parquet", "sha256": "...", "rows": 8500, "bytes": 401234}],

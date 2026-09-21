@@ -137,6 +137,8 @@ fn a_dry_run_plans_every_partition_and_writes_nothing_to_the_lake() {
     assert_eq!(report.mismatches, 0);
     assert!(report.is_clean());
 
+    // One D1 partition is one month, so 2026-09-17 and 2026-09-18 of the same
+    // market share a generation instead of owning a directory each.
     let partitions: Vec<&str> = report
         .partitions
         .iter()
@@ -145,11 +147,14 @@ fn a_dry_run_plans_every_partition_and_writes_nothing_to_the_lake() {
     assert_eq!(
         partitions,
         vec![
-            "market=KR/tf=D1/date=2026-09-17",
-            "market=KR/tf=D1/date=2026-09-18",
-            "market=US/tf=D1/date=2026-09-18",
+            "market=KR/tf=D1/period=2026-09",
+            "market=US/tf=D1/period=2026-09",
         ]
     );
+    let kr = &report.partitions[0];
+    assert_eq!((kr.period.as_str(), kr.dates, kr.rows), ("2026-09", 2, 2));
+    let us = &report.partitions[1];
+    assert_eq!((us.period.as_str(), us.dates, us.rows), ("2026-09", 1, 1));
     assert!(
         report
             .partitions
@@ -256,20 +261,25 @@ fn applying_commits_verifies_and_is_idempotent_on_re_run() {
 
     let files = list_files(lake.path());
     assert!(
-        files.contains(&"bars/market=KR/tf=D1/date=2026-09-18/CURRENT".to_string()),
+        files.contains(&"bars/market=KR/tf=D1/period=2026-09/CURRENT".to_string()),
         "{files:?}"
     );
+    assert!(
+        !files.iter().any(|path| path.contains("date=")),
+        "a D1 partition is a month; no date= directory may exist: {files:?}"
+    );
 
-    // The row that landed carries the session open, not midnight: read it back
-    // through the lake's own reader rather than trusting the report.
+    // Both trading dates of the month are in the one generation, and each row
+    // carries its own session open rather than midnight: read it back through
+    // the lake's own reader rather than trusting the report.
     let outcome = stock_lake::read_partition(
         lake.path(),
         "bars",
-        "market=KR/tf=D1/date=2026-09-17",
+        "market=KR/tf=D1/period=2026-09",
         stock_lake::Verify::Sha256,
     )
     .expect("read back");
-    assert_eq!(outcome.num_rows(), 1);
+    assert_eq!(outcome.num_rows(), 2);
     let timestamps = outcome.batches[0]
         .column_by_name("ts_ns")
         .and_then(|column| {
@@ -279,7 +289,12 @@ fn applying_commits_verifies_and_is_idempotent_on_re_run() {
                 .cloned()
         })
         .expect("ts_ns column");
-    assert_eq!(timestamps.value(0), KR_2026_09_17_NS);
+    assert_eq!(
+        (0..timestamps.len())
+            .map(|index| timestamps.value(index))
+            .collect::<Vec<_>>(),
+        vec![KR_2026_09_17_NS, KR_2026_09_18_NS]
+    );
 
     // Re-running the same conversion must recognise its own work: the lake's
     // retry path verifies the committed bytes instead of writing generation 2.
@@ -296,6 +311,68 @@ fn applying_commits_verifies_and_is_idempotent_on_re_run() {
         list_files(lake.path()),
         files,
         "a re-run must not add a single file to the lake"
+    );
+}
+
+/// A month is the partition, so bars either side of a month boundary are two
+/// generations and the exact date survives as `ts_ns` in the row.
+#[test]
+fn bars_split_at_the_month_boundary_and_nowhere_else() {
+    let root = TempRoot::new("bars-month-boundary");
+    root.write(
+        "chart_series/KR_000700_1d.json",
+        &chart_series(
+            "bars_kr0007",
+            "KR",
+            "000700",
+            "kis_daily",
+            KR_AS_OF,
+            Some(0),
+            &[
+                Bar {
+                    date: "2026-09-29",
+                    open: 100.0,
+                    high: 110.0,
+                    low: 90.0,
+                    close: 105.0,
+                    volume: 11.0,
+                },
+                Bar {
+                    date: "2026-09-30",
+                    open: 105.0,
+                    high: 115.0,
+                    low: 95.0,
+                    close: 110.0,
+                    volume: 12.0,
+                },
+                Bar {
+                    date: "2026-10-01",
+                    open: 110.0,
+                    high: 120.0,
+                    low: 100.0,
+                    close: 115.0,
+                    volume: 13.0,
+                },
+            ],
+        ),
+    );
+    let lake = TempRoot::new("bars-lake-month");
+    let mut opts = options(&root, &lake);
+    opts.apply = true;
+    let report = stock_migrate::bars::run(&opts).expect("run");
+    assert_eq!(report.mismatches, 0, "{:#?}", report.partitions);
+
+    let placed: Vec<(&str, &str, u64, u64)> = report
+        .partitions
+        .iter()
+        .map(|p| (p.partition.as_str(), p.period.as_str(), p.dates, p.rows))
+        .collect();
+    assert_eq!(
+        placed,
+        vec![
+            ("market=KR/tf=D1/period=2026-09", "2026-09", 2, 2),
+            ("market=KR/tf=D1/period=2026-10", "2026-10", 1, 1),
+        ]
     );
 }
 
@@ -364,7 +441,9 @@ fn filters_narrow_the_run_and_are_echoed_in_the_report() {
         report
             .partitions
             .iter()
-            .all(|partition| partition.date == "2026-09-18")
+            .all(|partition| partition.period == "2026-09" && partition.dates == 1),
+        "{:#?}",
+        report.partitions
     );
 
     let mut opts = options(&observe, &lake);
@@ -483,6 +562,9 @@ fn the_report_lands_on_disk_under_its_contract_name() {
         Some(REPORT_FILE)
     );
     let text = std::fs::read_to_string(&written).expect("read");
-    assert!(text.contains("\"schema_version\": \"bars_migration_report.v1\""));
+    assert!(text.contains("\"schema_version\": \"bars_migration_report.v2\""));
+    // v2 names the period it owns; a `"date"` key would be v1's one-day shape.
+    assert!(text.contains("\"period\": \"2026-09\""), "{text}");
+    assert!(text.contains("\"dates\": 2"), "{text}");
     assert!(text.ends_with("\n"));
 }

@@ -786,6 +786,10 @@
           "pattern": "pub fn bars_partition_bucketed"
         },
         {
+          "file": "src/lake.rs",
+          "pattern": "pub fn bars_period"
+        },
+        {
           "file": "src/arrow_schema.rs",
           "pattern": "Field::new(\"revision\", DataType::UInt32, false)"
         }

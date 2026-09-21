@@ -703,16 +703,74 @@
         "knowledge",
         "archive/legacy_json"
       ],
-      "notes": "bars 파티션 = market/tf/date (symbol 디렉터리 없음 — instrument_id 는 컬럼 + row-group 통계) · intraday 기본 = .../date=YYYY-MM-DD/bucket=NN (fnv1a64(instrument_id) % buckets, 기본 16, 최대 256). IN-0012 P0-1. 상수 = row-group 1,048,576 행 · 최소 파일 8 MiB(실측 벤치 = S8 E).",
+      "notes": "bars 파티션 = market/tf/기간 (symbol 디렉터리 없음 — instrument_id 는 컬럼 + row-group 통계) · 기간 = tf 별 grain: intraday DAY `date=YYYY-MM-DD` (+ bucket=NN, fnv1a64(instrument_id) % buckets, 기본 16, 최대 256) · D1 MONTH `period=YYYY-MM` · W1 YEAR `period=YYYY`. 입력은 언제나 거래일이고 절삭은 `bars_period` 가 한다(행의 ts_ns·revision 은 불변, 기간은 물리 배치일 뿐). 저빈도 tf 에 bucket 요청 = InvalidField. IN-0012 P0-1 · GPT-PROPOSAL-0003 §3. 상수 = row-group 1,048,576 행 · 최소 파일 8 MiB(실측 벤치 = S8 E).",
       "partition": {
-        "bars": "lake/canonical/bars/market={market}/tf={tf}/date={date_iso}",
+        "bars": "lake/canonical/bars/market={market}/tf={tf}/{period_segment}",
         "bars_bucketed": "lake/canonical/bars/market={market}/tf={tf}/date={date_iso}/bucket={bucket:02}",
+        "period_by_timeframe": {
+          "S1": {
+            "grain": "DAY",
+            "segment": "date=YYYY-MM-DD"
+          },
+          "M1": {
+            "grain": "DAY",
+            "segment": "date=YYYY-MM-DD"
+          },
+          "M5": {
+            "grain": "DAY",
+            "segment": "date=YYYY-MM-DD"
+          },
+          "M15": {
+            "grain": "DAY",
+            "segment": "date=YYYY-MM-DD"
+          },
+          "M30": {
+            "grain": "DAY",
+            "segment": "date=YYYY-MM-DD"
+          },
+          "H1": {
+            "grain": "DAY",
+            "segment": "date=YYYY-MM-DD"
+          },
+          "D1": {
+            "grain": "MONTH",
+            "segment": "period=YYYY-MM"
+          },
+          "W1": {
+            "grain": "YEAR",
+            "segment": "period=YYYY"
+          }
+        },
+        "bucketed_timeframe_grain": "DAY",
         "example": {
           "market": "KR",
           "tf": "D1",
           "date_iso": "2026-09-20",
-          "bars": "lake/canonical/bars/market=KR/tf=D1/date=2026-09-20"
+          "bars": "lake/canonical/bars/market=KR/tf=D1/period=2026-09"
         },
+        "examples": [
+          {
+            "market": "KR",
+            "tf": "M1",
+            "date_iso": "2026-09-20",
+            "bars": "lake/canonical/bars/market=KR/tf=M1/date=2026-09-20",
+            "bars_bucketed_prefix": "lake/canonical/bars/market=KR/tf=M1/date=2026-09-20/bucket="
+          },
+          {
+            "market": "KR",
+            "tf": "D1",
+            "date_iso": "2026-09-20",
+            "bars": "lake/canonical/bars/market=KR/tf=D1/period=2026-09",
+            "bars_bucketed_prefix": null
+          },
+          {
+            "market": "US",
+            "tf": "W1",
+            "date_iso": "2026-09-19",
+            "bars": "lake/canonical/bars/market=US/tf=W1/period=2026",
+            "bars_bucketed_prefix": null
+          }
+        ],
         "forbidden_segments": [
           "symbol="
         ],

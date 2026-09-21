@@ -13,6 +13,9 @@
    `session_open_ns` 와 같다.
 3. **`pit_available_at_ns` 는 응답 수신 완료 시각**이다. 일봉은 장 마감 후 발행되므로 거래일
    00:00 도, 개장 시각도 "알려진 순간"이 아니다.
+4. **lake 세대는 델타가 아니라 스냅샷**이다. `D1` 파티션은 한 달(`stock_domain::lake::bars_period`)
+   이므로 같은 달의 앞선 거래일이 같은 파티션에 이미 있다 — `merge_with_committed` 가 기존 행과
+   합쳐 전체를 다시 쓴다.
 
 행의 나머지 계약(열 집합·`quality` 어휘·봉 기하·scale 상한·market 일치)은
 `stockcore.lake_commit_bars` 가 커밋 직전에 강제한다. 여기서 다시 쓰지 않는다.
@@ -45,6 +48,10 @@ BARS_COLUMNS: tuple[str, ...] = (
     "revision",
 )
 
+#: 파티션 안에서 봉 하나를 가리키는 키(`IMP-50-DATA.md` §8). market·timeframe·기간은 파티션
+#: 경로가 담당하므로 남는 축은 이 셋이다. `rust/stock-py/src/lake_io.rs::BARS_KEY_COLUMNS` 와 같다.
+BARS_KEY_COLUMNS: tuple[str, ...] = ("instrument_id", "ts_ns", "revision")
+
 #: 계약 품질 어휘 중 이 정규화기가 쓰는 둘(`stock_domain::quality::Quality`).
 QUALITY_HEALTHY = "HEALTHY"
 QUALITY_DEGRADED = "DEGRADED"
@@ -63,6 +70,15 @@ class NormalizeError(ValueError):
     """행 계약 위반. 메시지에 리스트 위치와 종목을 담는다."""
 
 
+class BarConflictError(ValueError):
+    """이미 커밋된 봉과 키는 같은데 값이 다르다.
+
+    정정은 조용한 덮어쓰기가 아니라 `revision` 을 올린 새 행이다(`IMP-50-DATA.md` §9). 같은
+    (instrument, ts, revision) 을 다른 값으로 다시 쓰면 그 봉을 읽고 내린 과거 결정이 재현되지
+    않는다.
+    """
+
+
 @dataclass
 class NormalizedBars:
     """정규화 결과.
@@ -76,6 +92,88 @@ class NormalizedBars:
     no_trade_symbols: list[str] = field(default_factory=list)
     #: `quality = DEGRADED` 로 기록된 행 수(선택 필드 결손).
     degraded_rows: int = 0
+
+
+@dataclass(frozen=True)
+class MergedBars:
+    """기존 세대 + 이번 수집을 합친 결과."""
+
+    #: 커밋할 전체 스냅샷, `BARS_KEY_COLUMNS` 순 정렬.
+    rows: list[dict[str, Any]]
+    #: 이미 커밋돼 있어 첫 관측 `pit_available_at_ns` 를 유지한 행 수.
+    carried_pit_rows: int
+    #: 이번 수집이 새로 넣은 행 수. 0 이면 스냅샷이 기존 세대와 완전히 같다.
+    added_rows: int
+
+
+def _bar_key(row: Mapping[str, Any], what: str) -> tuple[Any, ...]:
+    if set(row) != set(BARS_COLUMNS):
+        missing = sorted(set(BARS_COLUMNS) - set(row))
+        extra = sorted(set(row) - set(BARS_COLUMNS))
+        raise NormalizeError(f"{what} 의 열 집합이 bars 계약과 다르다: 누락 {missing} · 잉여 {extra}")
+    return tuple(row[column] for column in BARS_KEY_COLUMNS)
+
+
+def merge_with_committed(
+    committed: Sequence[Mapping[str, Any]],
+    fetched: Sequence[Mapping[str, Any]],
+) -> MergedBars:
+    """이미 커밋된 행과 이번 수집 행의 합집합. lake 세대 = **스냅샷**이기 때문이다.
+
+    파티션이 기간(`D1` = 한 달)이면 같은 파티션에 같은 달의 앞선 거래일이 이미 들어 있다. 다음
+    세대에 이번 날짜만 쓰면 그 세대는 앞선 날들을 **지운다** — 세대는 델타가 아니라 스냅샷이다
+    (`rust/stock-lake` LakeWriter 와 같은 규약).
+
+    두 규칙이 전부다.
+
+    1. 이미 있는 키는 커밋된 행을 그대로 둔다. `pit_available_at_ns` 는 "이 값이 우리에게
+       **알려진** 순간"이라 같은 봉을 다시 받아도 옮겨가지 않는다. 이 규칙이 없으면 단순
+       재실행이 매번 다른 바이트를 만들어 lake 가 `RetryContentMismatch` 로 거부한다.
+    2. 같은 키인데 `pit_available_at_ns` 말고 다른 값이 달라졌으면 [`BarConflictError`] 다.
+       누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지 않으므로, 이 검사가 조용한
+       덮어쓰기를 막는 유일한 지점이다.
+    """
+    prior: dict[tuple[Any, ...], Mapping[str, Any]] = {}
+    for index, row in enumerate(committed):
+        key = _bar_key(row, f"커밋된 행[{index}]")
+        if key in prior:
+            raise BarConflictError(f"커밋된 세대에 중복 키가 있다: {key}")
+        prior[key] = row
+
+    merged: dict[tuple[Any, ...], Mapping[str, Any]] = dict(prior)
+    seen: set[tuple[Any, ...]] = set()
+    carried = 0
+    added = 0
+    for index, row in enumerate(fetched):
+        key = _bar_key(row, f"rows[{index}]")
+        if key in seen:
+            raise BarConflictError(f"rows[{index}]: 이번 수집 안에 같은 키가 두 번 있다: {key}")
+        seen.add(key)
+        known = prior.get(key)
+        if known is None:
+            merged[key] = row
+            added += 1
+            continue
+        differing = sorted(
+            column
+            for column in BARS_COLUMNS
+            if column != "pit_available_at_ns" and row[column] != known[column]
+        )
+        if differing:
+            detail = ", ".join(
+                f"{column}: 커밋됨 {known[column]!r} → 수집 {row[column]!r}" for column in differing
+            )
+            raise BarConflictError(
+                f"rows[{index}] {key} 는 이미 커밋돼 있고 값이 다르다 ({detail}) — "
+                "정정은 revision 을 올린 새 행이다"
+            )
+        carried += 1
+
+    return MergedBars(
+        rows=[dict(merged[key]) for key in sorted(merged)],
+        carried_pit_rows=carried,
+        added_rows=added,
+    )
 
 
 def session_open_ns(market: str, date_iso: str) -> int:
@@ -180,13 +278,17 @@ def bars_row(
 
 __all__ = [
     "BARS_COLUMNS",
+    "BARS_KEY_COLUMNS",
     "QUALITY_DEGRADED",
     "QUALITY_HEALTHY",
+    "BarConflictError",
+    "MergedBars",
     "NormalizeError",
     "NormalizedBars",
     "bars_row",
     "decimal_of",
     "integer_of",
+    "merge_with_committed",
     "price_scale_of",
     "raw_at_scale",
     "session_open_ns",

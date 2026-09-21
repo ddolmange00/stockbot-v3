@@ -46,7 +46,10 @@ stock-migrate bars --observe-root <dir> --lake-root <dir> --out <dir>
 
 `chart_series/<MARKET>_<SYMBOL>_1d.json`(latest 만 — `by_id/` 는 하위 디렉터리라 접미사 규칙에
 걸리지 않는다) → `bars.v1` Arrow → `stock-lake::commit_partition` 으로
-`bars/market=<M>/tf=D1/date=<D>` 파티션마다 generation 1개.
+`bars/market=<M>/tf=D1/period=<YYYY-MM>` 파티션마다 generation 1개. **`D1` 파티션은 하루가 아니라
+한 달**이다(`stock_domain::lake::bars_period` — 하루짜리 D1 파티션은 8,500행 몇백 KB 에 디렉터리·
+manifest·`CURRENT` 를 하나씩 쓰는 tiny-file 문제 자체다). 한 달의 전 종목·전 거래일이 한 세대에
+들어가고, 정확한 거래일은 행의 `ts_ns` 가 그대로 담는다.
 
 **기본 = dry-run**(파싱·스케일 복원·`Bar::new` 불변식 검사·파티션 편성까지 하고 lake 에 0 바이트).
 `--apply` 를 줘야 커밋한다. 커밋 직후 `read_partition(Verify::Sha256)` 으로 다시 읽어 행 수와
@@ -162,17 +165,20 @@ classes[]  (MappingClass::ALL 순서, 빈 클래스도 0으로 남는다)
   unmapped_groups[]  prefix · files · bytes · newest_mtime_ns · example   (UNMAPPED 전용)
 ```
 
-### `bars_migration_report.v1.json`
+### `bars_migration_report.v2.json`
 
 ```
-schema_version  "bars_migration_report.v1"
+schema_version  "bars_migration_report.v2"
 observe_root · lake_root · dry_run · market_filter · since · limit
 files[]       path · status(OK|SKIPPED) · reason · symbol · market · bar_set_id · bars
               · price_scale · quality · gap_count · pit_available_at_ns · session
-partitions[]  partition · market · date · rows · instruments · source_revisions[]
+partitions[]  partition · market · period · dates · rows · instruments · source_revisions[]
               · status(PLANNED|VERIFIED|MISMATCH) · generation · bytes · detail
 files_ok · files_skipped · rows_total · mismatches
 ```
+
+v2 = 파티션이 월이 되면서 `partitions[].date` 가 `period`(`YYYY-MM`) + `dates`(그 안의 거래일 수)로
+갈라진 판본이다. 한 파티션이 한 날짜였던 v1 모양을 그대로 읽으면 `period` 를 잘린 날짜로 오해한다.
 
 ### `retention_plan.v1.json`
 
@@ -292,7 +298,9 @@ inventory  86,880 files / 13.77 GB   (6.1s)
   RAW_ARCHIVE 85,031 / 7.094GB · LOG 29 / 0.333GB · GENERATIONAL_SQLITE 18 / 5.248GB
   ORPHAN_TMP 15 / 0.453GB · UNMAPPED 33 / 0.001GB (루트 소형 json 33종, 전부 그룹으로 열거)
 
-bars --dry-run  files_ok=1155 files_skipped=0 partitions=1774 rows=794,854 mismatches=0 (22s)
+bars --dry-run  files_ok=1155 files_skipped=0 partitions=88 rows=794,854 mismatches=0 (9.5s)
+  월 파티션 88 = KR 38 + US 50 (2022-08 ~ 2026-09). 파티션 안의 거래일 수 합계 = 1,774 로
+  일 파티션이던 판본의 개수와 같다(= 행이 옮겨간 것이 아니라 묶인 것). 한 파티션 최대 23,135행.
 
 retention --as-of 2026-09-21T09:00+09:00  candidates=18 / 1.086GB (19.4s — 후보 digest 계산 포함)
   R1 3 / 0.632GB (sec_ftd 구세대 3) · protected 6 (세 sec 디렉터리 각각 최신 1 + pointer 1) · blockers 0

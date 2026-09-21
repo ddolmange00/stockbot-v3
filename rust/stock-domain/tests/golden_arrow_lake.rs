@@ -155,11 +155,141 @@ fn lake_roots_match_the_target_layout() {
 #[test]
 fn bars_partition_has_no_symbol_directory() {
     let path = lake::bars_partition(MarketId::Kr, Timeframe::D1, "2026-09-20").expect("iso date");
-    assert_eq!(path, "lake/canonical/bars/market=KR/tf=D1/date=2026-09-20");
+    assert_eq!(path, "lake/canonical/bars/market=KR/tf=D1/period=2026-09");
     assert!(!path.contains("symbol="));
     assert_eq!(
         lake::bars_partition(MarketId::Us, Timeframe::W1, "2026-09-19").expect("iso date"),
-        "lake/canonical/bars/market=US/tf=W1/date=2026-09-19"
+        "lake/canonical/bars/market=US/tf=W1/period=2026"
+    );
+    assert_eq!(
+        lake::bars_partition(MarketId::Kr, Timeframe::M5, "2026-09-20").expect("iso date"),
+        "lake/canonical/bars/market=KR/tf=M5/date=2026-09-20"
+    );
+}
+
+/// Every timeframe has exactly one grain, and the path key says which: `date=`
+/// for a single trading day, `period=` for a span. Two spellings of "the
+/// partition's time" is how a reader ends up globbing for a directory that was
+/// never written (GPT-PROPOSAL-0003 §3).
+#[test]
+fn every_timeframe_declares_its_partition_grain() {
+    use lake::PartitionGrain;
+
+    let expected = [
+        (Timeframe::S1, PartitionGrain::Day, "date=2026-09-19"),
+        (Timeframe::M1, PartitionGrain::Day, "date=2026-09-19"),
+        (Timeframe::M5, PartitionGrain::Day, "date=2026-09-19"),
+        (Timeframe::M15, PartitionGrain::Day, "date=2026-09-19"),
+        (Timeframe::M30, PartitionGrain::Day, "date=2026-09-19"),
+        (Timeframe::H1, PartitionGrain::Day, "date=2026-09-19"),
+        (Timeframe::D1, PartitionGrain::Month, "period=2026-09"),
+        (Timeframe::W1, PartitionGrain::Year, "period=2026"),
+    ];
+    assert_eq!(
+        expected.len(),
+        Timeframe::ALL.len(),
+        "a new timeframe needs a grain here, not a default"
+    );
+    for (tf, grain, segment) in expected {
+        let period = lake::bars_period(tf, "2026-09-19").expect("iso date");
+        assert_eq!(period.grain, grain, "{}", tf.code());
+        assert_eq!(period.segment(), segment, "{}", tf.code());
+        // The partition builder uses the same truncation — no second spelling.
+        assert!(
+            lake::bars_partition(MarketId::Kr, tf, "2026-09-19")
+                .expect("iso date")
+                .ends_with(segment),
+            "{}",
+            tf.code()
+        );
+    }
+    assert_eq!(PartitionGrain::Day.code(), "DAY");
+    assert_eq!(PartitionGrain::Month.code(), "MONTH");
+    assert_eq!(PartitionGrain::Year.code(), "YEAR");
+    assert_eq!(PartitionGrain::Day.key(), "date");
+    assert_eq!(PartitionGrain::Month.key(), "period");
+    assert_eq!(PartitionGrain::Year.key(), "period");
+}
+
+/// Truncation is calendar truncation, not arithmetic on a day count: the last
+/// day of a month, the last day of a year and a leap day all land in the period
+/// that contains them.
+#[test]
+fn period_truncation_holds_at_month_year_and_leap_boundaries() {
+    let month = |date: &str| {
+        lake::bars_period(Timeframe::D1, date)
+            .expect("iso date")
+            .label
+    };
+    let year = |date: &str| {
+        lake::bars_period(Timeframe::W1, date)
+            .expect("iso date")
+            .label
+    };
+
+    assert_eq!(month("2026-01-01"), "2026-01");
+    assert_eq!(month("2026-01-31"), "2026-01");
+    assert_eq!(month("2026-02-01"), "2026-02");
+    assert_eq!(month("2026-12-31"), "2026-12");
+    assert_eq!(month("2027-01-01"), "2027-01");
+    // 2024 is a leap year: 02-29 exists and belongs to February, not to March.
+    assert_eq!(month("2024-02-29"), "2024-02");
+    assert_eq!(month("2024-03-01"), "2024-03");
+
+    assert_eq!(year("2026-01-01"), "2026");
+    assert_eq!(year("2026-12-31"), "2026");
+    assert_eq!(year("2027-01-01"), "2027");
+    assert_eq!(year("2024-02-29"), "2024");
+
+    // Every trading day of one month is one partition, and the neighbouring
+    // month is a different one.
+    let september =
+        lake::bars_partition(MarketId::Kr, Timeframe::D1, "2026-09-01").expect("iso date");
+    for day in ["2026-09-02", "2026-09-15", "2026-09-30"] {
+        assert_eq!(
+            lake::bars_partition(MarketId::Kr, Timeframe::D1, day).expect("iso date"),
+            september,
+            "{day}"
+        );
+    }
+    assert_ne!(
+        lake::bars_partition(MarketId::Kr, Timeframe::D1, "2026-10-01").expect("iso date"),
+        september
+    );
+}
+
+/// A `D1` month or a `W1` year is already one bounded directory. Bucketing it
+/// would multiply the directory count the coarser grain removed, so the request
+/// is refused rather than quietly served as a day partition.
+#[test]
+fn low_frequency_timeframes_refuse_buckets() {
+    for tf in [Timeframe::D1, Timeframe::W1] {
+        let err = lake::bars_partition_bucketed(
+            MarketId::Kr,
+            tf,
+            "2026-09-20",
+            "005930",
+            lake::INTRADAY_DEFAULT_BUCKETS,
+        )
+        .expect_err("a low-frequency bucket request must be refused");
+        match err {
+            DomainError::InvalidField { field, reason } => {
+                assert_eq!(field, "buckets");
+                assert!(reason.contains(tf.code()), "{reason}");
+            }
+            other => panic!("{}: {other:?}", tf.code()),
+        }
+    }
+    // Intraday is unchanged.
+    assert!(
+        lake::bars_partition_bucketed(
+            MarketId::Kr,
+            Timeframe::M1,
+            "2026-09-20",
+            "005930",
+            lake::INTRADAY_DEFAULT_BUCKETS
+        )
+        .is_ok()
     );
 }
 
@@ -264,6 +394,16 @@ fn partitions_refuse_non_iso_dates() {
         );
         assert!(
             lake::bars_partition_bucketed(MarketId::Kr, Timeframe::M1, bad, "A", 16).is_err(),
+            "{bad:?} must be refused"
+        );
+        // Truncating to a month or a year does not make a malformed date
+        // acceptable — `"2026-9"` would truncate to a partition that is not the
+        // one the trading date belongs to.
+        assert!(
+            matches!(
+                lake::bars_period(Timeframe::D1, bad),
+                Err(DomainError::InvalidDate)
+            ),
             "{bad:?} must be refused"
         );
     }

@@ -12,6 +12,12 @@
 //! predicate pushdown — and never a path segment. Intraday timeframes, where one
 //! date really is too large for a single file, split into a bounded number of
 //! hash buckets instead.
+//!
+//! The same constraint sets the *time* grain: a day of `D1` is a few hundred KB,
+//! so a day-grained `D1` partition would spend a directory, a manifest and a
+//! `CURRENT` on it. [`bars_period`] is the one place that decides how much
+//! calendar time a partition owns — day for intraday, month for `D1`, year for
+//! `W1`.
 
 use crate::arrow_schema::Timeframe;
 use crate::error::DomainError;
@@ -52,24 +58,124 @@ pub const INTRADAY_DEFAULT_BUCKETS: u16 = 16;
 /// Largest bucket count the layout allows.
 pub const MAX_BUCKETS: u16 = 256;
 
+/// How much calendar time one bars partition directory owns.
+///
+/// The grain is per timeframe because the failure mode is per timeframe. An
+/// intraday day is already a large file, so a day is the right owner. A `D1`
+/// day is ~8,500 rows — a day-grained `D1` partition means 250 directories,
+/// manifests and `CURRENT` files per year per market for a few hundred KB of
+/// data, which is the tiny-file problem this lake exists to end. A late
+/// correction still has to rewrite the whole generation it lands in, so the
+/// grain is the smallest one that removes the file explosion rather than the
+/// largest one that fits in a file (GPT-PROPOSAL-0003 §3).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PartitionGrain {
+    /// One trading date — every intraday timeframe.
+    Day,
+    /// One calendar month — `D1`.
+    Month,
+    /// One calendar year — `W1`.
+    Year,
+}
+
+impl PartitionGrain {
+    /// Contract string shared with the semantic ABI and Python.
+    pub const fn code(self) -> &'static str {
+        match self {
+            PartitionGrain::Day => "DAY",
+            PartitionGrain::Month => "MONTH",
+            PartitionGrain::Year => "YEAR",
+        }
+    }
+
+    /// Path key this grain writes.
+    ///
+    /// `date=` names a single trading date, `period=` names a span. They are
+    /// deliberately different words: a reader that finds `date=2026-09` would
+    /// have to guess whether it is a truncated day or a month, and a glob
+    /// written for one grain must not silently match the other.
+    pub const fn key(self) -> &'static str {
+        match self {
+            PartitionGrain::Day => "date",
+            PartitionGrain::Month | PartitionGrain::Year => "period",
+        }
+    }
+}
+
+/// The calendar span one bars partition owns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartitionPeriod {
+    /// How much calendar time the partition covers.
+    pub grain: PartitionGrain,
+    /// `YYYY-MM-DD`, `YYYY-MM` or `YYYY`, matching `grain`.
+    pub label: String,
+}
+
+impl PartitionPeriod {
+    /// The path segment: `date=2026-09-20`, `period=2026-09`, `period=2026`.
+    pub fn segment(&self) -> String {
+        format!("{}={}", self.grain.key(), self.label)
+    }
+}
+
+/// The partition period a trading date falls in, for one timeframe.
+///
+/// Public because every writer has to truncate the same way. A consumer that
+/// formats `&date_iso[..7]` itself is a second implementation of this rule, and
+/// the day it disagrees the rows land in a partition no reader looks in.
+///
+/// `date_iso` stays the **trading date** at every call site — the truncation is
+/// this function's job, never the caller's. The row keeps its exact `ts_ns` and
+/// `revision`; the period is physical placement only.
+pub fn bars_period(tf: Timeframe, date_iso: &str) -> Result<PartitionPeriod, DomainError> {
+    if !is_iso_date(date_iso) {
+        return Err(DomainError::InvalidDate);
+    }
+    // Exhaustive on purpose: a new timeframe must not inherit a default grain
+    // silently, it has to be placed here.
+    let grain = match tf {
+        Timeframe::S1
+        | Timeframe::M1
+        | Timeframe::M5
+        | Timeframe::M15
+        | Timeframe::M30
+        | Timeframe::H1 => PartitionGrain::Day,
+        Timeframe::D1 => PartitionGrain::Month,
+        Timeframe::W1 => PartitionGrain::Year,
+    };
+    // `is_iso_date` proved ten ASCII bytes, so these slices are on char
+    // boundaries.
+    let label = match grain {
+        PartitionGrain::Day => date_iso,
+        PartitionGrain::Month => &date_iso[..7],
+        PartitionGrain::Year => &date_iso[..4],
+    };
+    Ok(PartitionPeriod {
+        grain,
+        label: label.to_string(),
+    })
+}
+
 /// Partition directory for one market, timeframe and trading date.
 ///
 /// ```text
-/// lake/canonical/bars/market=KR/tf=D1/date=2026-09-20
+/// lake/canonical/bars/market=KR/tf=M5/date=2026-09-20   intraday: one day
+/// lake/canonical/bars/market=KR/tf=D1/period=2026-09    D1: one month
+/// lake/canonical/bars/market=KR/tf=W1/period=2026       W1: one year
 /// ```
 ///
-/// All instruments for that date live in this one directory; there is no
-/// `symbol=` level. `date_iso` must be ISO `YYYY-MM-DD` — a second spelling of
-/// the same day would silently split one trading date across two partitions.
+/// All instruments of that period live in this one directory; there is no
+/// `symbol=` level. `date_iso` is the trading date and must be ISO
+/// `YYYY-MM-DD` — a second spelling of the same day would silently split one
+/// trading date across two partitions. [`bars_period`] turns it into the
+/// period this timeframe owns.
 pub fn bars_partition(
     market: MarketId,
     tf: Timeframe,
     date_iso: &str,
 ) -> Result<String, DomainError> {
-    Ok(format!(
-        "{}/date={date_iso}",
-        bars_date_prefix(market, tf, date_iso)?
-    ))
+    let period = bars_period(tf, date_iso)?;
+    Ok(format!("{}/{}", bars_prefix(market, tf), period.segment()))
 }
 
 /// Bucketed partition for intraday timeframes, where one date is too large for a
@@ -83,6 +189,11 @@ pub fn bars_partition(
 /// the same bucket and a reader can prune to one directory instead of scanning
 /// the date. `buckets` is bounded by [`MAX_BUCKETS`] precisely so the directory
 /// count stays fixed as the universe grows.
+///
+/// Intraday only. A `D1` month or a `W1` year is a bounded partition already,
+/// and bucketing one would multiply the directory count the coarser grain was
+/// chosen to remove — so it is a [`DomainError::InvalidField`], not a silently
+/// ignored argument.
 pub fn bars_partition_bucketed(
     market: MarketId,
     tf: Timeframe,
@@ -96,24 +207,33 @@ pub fn bars_partition_bucketed(
             reason: format!("must be within 1..={MAX_BUCKETS}"),
         });
     }
-    let prefix = bars_date_prefix(market, tf, date_iso)?;
+    let period = bars_period(tf, date_iso)?;
+    if period.grain != PartitionGrain::Day {
+        return Err(DomainError::InvalidField {
+            field: "buckets".to_string(),
+            reason: format!(
+                "{} partitions are {} grained ({}); bucketing is intraday only",
+                tf.code(),
+                period.grain.code(),
+                period.segment()
+            ),
+        });
+    }
     let bucket = fnv1a64(instrument_id) % u64::from(buckets);
-    Ok(format!("{prefix}/date={date_iso}/bucket={bucket:02}"))
+    Ok(format!(
+        "{}/{}/bucket={bucket:02}",
+        bars_prefix(market, tf),
+        period.segment()
+    ))
 }
 
-fn bars_date_prefix(
-    market: MarketId,
-    tf: Timeframe,
-    date_iso: &str,
-) -> Result<String, DomainError> {
-    if !is_iso_date(date_iso) {
-        return Err(DomainError::InvalidDate);
-    }
-    Ok(format!(
+/// `lake/canonical/bars/market=<M>/tf=<TF>` — everything above the period.
+fn bars_prefix(market: MarketId, tf: Timeframe) -> String {
+    format!(
         "{LAKE_CANONICAL}/bars/market={}/tf={}",
         market.code(),
         tf.code()
-    ))
+    )
 }
 
 /// FNV-1a 64-bit. Chosen because the bucket assignment has to be reproducible

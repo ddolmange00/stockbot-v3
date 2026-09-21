@@ -379,7 +379,25 @@ fn bars_partition(market: &str, tf: &str, date_iso: &str) -> PyResult<String> {
     lake::bars_partition(market, tf, date_iso).map_err(to_py_err)
 }
 
+/// tf 별 파티션 기간(`lake.layout` 계약) = `{grain, label, segment}`.
+///
+/// 입력은 언제나 거래일(`YYYY-MM-DD`)이고 절삭은 stock-domain 이 한다 — Python 이 문자열을
+/// 자르면 같은 규칙이 두 곳에 생긴다. intraday = `DAY`/`date=…` · D1 = `MONTH`/`period=YYYY-MM` ·
+/// W1 = `YEAR`/`period=YYYY`.
+#[pyfunction]
+fn bars_period(tf: &str, date_iso: &str) -> PyResult<BTreeMap<String, String>> {
+    let tf = Timeframe::from_code(tf).map_err(to_py_err)?;
+    let period = lake::bars_period(tf, date_iso).map_err(to_py_err)?;
+    Ok(BTreeMap::from([
+        ("grain".to_string(), period.grain.code().to_string()),
+        ("label".to_string(), period.label.clone()),
+        ("segment".to_string(), period.segment()),
+    ]))
+}
+
 /// intraday 기본 버킷 파티션(`bucket = fnv1a64(instrument_id) % buckets`).
+///
+/// 저빈도 tf(D1·W1)는 이미 기간 파티션 하나라 버킷 요청이 `ValueError` 다.
 #[pyfunction]
 fn bars_partition_bucketed(
     market: &str,
@@ -449,6 +467,7 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(contract_items_by_crate, m)?)?;
     m.add_function(wrap_pyfunction!(candidate_id_parts, m)?)?;
     m.add_function(wrap_pyfunction!(bars_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_period, m)?)?;
     m.add_function(wrap_pyfunction!(bars_partition_bucketed, m)?)?;
     m.add_function(wrap_pyfunction!(lake_constants, m)?)?;
     m.add_function(wrap_pyfunction!(fingerprint, m)?)?;

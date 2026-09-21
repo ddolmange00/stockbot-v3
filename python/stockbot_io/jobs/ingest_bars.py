@@ -10,10 +10,14 @@
 3     lake 실패(CAS 패배·schema 불일치·I/O·quarantine)
 ===== ===============================================================
 
-멱등: 같은 거래일을 다시 돌리면 `expected_prev = CURRENT - 1` 로 커밋해 lake 의 재시도 경로에
-들어간다. 바이트와 계보가 같으면 **같은 generation** 이 돌아오고 새 세대는 생기지 않으며,
-내용이 달라졌으면 `RetryContentMismatch` 로 거부된다(정정은 revision 으로 올려야 한다,
-`IMP-50-DATA.md` §9). 이 규칙은 `rust/stock-migrate/src/bars.rs` 의 이관기와 같다.
+파티션은 거래일이 아니라 **기간**이다 — `D1` = 한 달(`stock_domain::lake::bars_period`). 같은
+달의 이전 거래일이 이미 커밋돼 있으므로 커밋은 누적 스냅샷이다: 기존 세대를 읽어 이번 행과 합친
+뒤(`snapshot_for_commit`) 전체를 다음 세대로 쓴다. lake 세대는 델타가 아니다.
+
+멱등: 같은 거래일을 다시 돌리면 새 행이 0개이므로 `expected_prev = CURRENT - 1` 로 커밋해 lake 의
+재시도 경로에 들어간다. 바이트와 계보가 같으면 **같은 generation** 이 돌아오고 새 세대는 생기지
+않는다. 이미 커밋된 봉이 다른 값으로 다시 오면 `BarConflictError` 로 거부한다(정정은 revision 을
+올려야 한다, `IMP-50-DATA.md` §9). 이 규칙은 `rust/stock-migrate/src/bars.rs` 의 이관기와 같다.
 
 API 키는 `--api-key-env` 가 지목한 환경변수에서만 읽는다. env 파일을 로드하지 않고
 (`.claude/rules/security.md` "load_dotenv 기본 탐색 금지"), 값은 로그·manifest·예외 메시지 어디에도
@@ -27,6 +31,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +39,7 @@ import httpx
 import stockcore
 
 from ..manifest import JobManifest, write_manifest
+from ..normalize.bars import BarConflictError, merge_with_committed
 from ..providers.base import ProviderAdapter, ProviderError, RawRequest, source_revisions
 
 EXIT_OK = 0
@@ -82,7 +88,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def bars_partition(market: str, timeframe: str, date_iso: str) -> str:
-    """dataset 아래 상대 파티션(`market=KR/tf=D1/date=2026-09-19`)."""
+    """dataset 아래 상대 파티션(`D1` 거래일 2026-09-19 → `market=KR/tf=D1/period=2026-09`).
+
+    거래일을 기간으로 절삭하는 것은 `stockcore.bars_partition`(= `stock_domain::lake`)이다.
+    여기서 문자열을 자르면 같은 규칙이 두 곳에 생긴다.
+    """
     domain_path = stockcore.bars_partition(market, timeframe, date_iso)
     if not domain_path.startswith(_DOMAIN_PREFIX):
         raise RuntimeError(f"bars 파티션 경로가 {_DOMAIN_PREFIX} 로 시작하지 않는다: {domain_path}")
@@ -104,47 +114,73 @@ def _build_provider(
     raise ProviderError(f"알 수 없는 provider: {name}")
 
 
-def _expected_prev(current: int | None) -> int:
-    """커밋이 들어갈 자리. `CURRENT - 1` 이라 재실행이 lake 의 멱등 경로로 들어간다."""
-    if current is None:
-        return 0
-    if current < 1:
-        raise RuntimeError(f"CURRENT 가 {current} 다 — 어떤 커밋도 쓰지 않는 값")
-    return current - 1
+@dataclass(frozen=True)
+class LakeSnapshot:
+    """다음 generation 으로 쓸 스냅샷과, 그것을 쓰는 자리."""
+
+    #: 파티션 전체 행(기존 세대 + 이번 수집).
+    rows: list[dict[str, Any]]
+    #: 계보 합집합. 세대 안의 행이 여러 실행에서 왔으므로 출처도 전부 남는다.
+    source_revisions: list[str]
+    #: 첫 관측 `pit_available_at_ns` 를 유지한 행 수.
+    carried_pit_rows: int
+    #: 이번 수집이 새로 넣은 행 수.
+    added_rows: int
+    #: CAS 자리. 아래 `snapshot_for_commit` 참조.
+    expected_prev: int
 
 
-def carry_forward_available_at(
+def snapshot_for_commit(
     lake_root: Path,
     market: str,
     timeframe: str,
     date_iso: str,
     rows: list[dict[str, Any]],
+    revisions: list[str],
     current: int | None,
-) -> int:
-    """이미 커밋된 봉의 `pit_available_at_ns` 를 그대로 유지한다. 반환 = 승계한 행 수.
+) -> LakeSnapshot:
+    """커밋할 스냅샷을 만든다 — 기간 파티션이라 기존 세대를 읽어 합쳐야 한다.
 
-    `pit_available_at_ns` 는 "이 값이 우리에게 **알려진** 순간"이다. 같은 봉을 다시 받아온다고
-    해서 그 순간이 옮겨가지는 않으므로, 이미 커밋된 (instrument, ts, revision) 은 첫 관측 시각을
-    유지한다. 이 규칙이 없으면 단순 재실행이 매번 다른 바이트를 만들어 lake 가 계보는 같은데
-    내용이 다른 커밋으로 거부한다(`RetryContentMismatch`) — 즉 멱등이 깨진다.
+    `D1` 파티션은 한 달(`stock_domain::lake::bars_period`)이고 lake 세대는 **스냅샷**이므로,
+    같은 달의 둘째 날을 이번 행만으로 커밋하면 첫째 날 행이 사라진다. 그래서 커밋된 세대를 다시
+    읽어 `merge_with_committed` 로 합치고, 계보도 합집합으로 이어받는다.
 
-    새 봉·revision 이 올라간 봉은 이번 응답의 수신 시각을 갖는다(첫 관측이므로).
+    `expected_prev` 세 가지:
+
+    * 파티션이 비었으면 **0** — 첫 세대.
+    * 새 행이 없으면(같은 날 재실행) **`CURRENT - 1`** — lake 의 멱등 경로로 들어가 같은 바이트·
+      같은 계보면 기존 generation 을 그대로 돌려받는다. 세대가 늘지 않는다.
+    * 새 행이 있으면(같은 달 다음 거래일) **`CURRENT`** — 다음 세대를 CAS 로 발행한다.
+
+    격리된 파일이 있으면 read-back 이 짧다는 뜻이고, 짧은 스냅샷에 합치면 그 행들이 다음 세대에서
+    사라진다. 그래서 병합하지 않고 오류다.
     """
     if current is None:
-        return 0
+        merged = merge_with_committed([], rows)
+        return LakeSnapshot(
+            rows=merged.rows,
+            source_revisions=sorted(set(revisions)),
+            carried_pit_rows=0,
+            added_rows=merged.added_rows,
+            expected_prev=0,
+        )
+    if current < 1:
+        raise RuntimeError(f"CURRENT 가 {current} 다 — 어떤 커밋도 쓰지 않는 값")
+
     outcome = stockcore.lake_read_bars(str(lake_root), market, timeframe, date_iso)
-    prior = {
-        (row["instrument_id"], row["ts_ns"], row["revision"]): row["pit_available_at_ns"]
-        for row in outcome["rows"]
-    }
-    carried = 0
-    for row in rows:
-        known = prior.get((row["instrument_id"], row["ts_ns"], row["revision"]))
-        if known is None:
-            continue
-        row["pit_available_at_ns"] = known
-        carried += 1
-    return carried
+    if outcome["quarantined"]:
+        raise RuntimeError(
+            f"generation {outcome['generation']} 에 격리된 파일이 있다 — 짧아진 스냅샷 위에 "
+            f"누적하면 그 행들이 사라진다: {outcome['quarantined']}"
+        )
+    merged = merge_with_committed(outcome["rows"], rows)
+    return LakeSnapshot(
+        rows=merged.rows,
+        source_revisions=sorted(set(outcome["source_revisions"]) | set(revisions)),
+        carried_pit_rows=merged.carried_pit_rows,
+        added_rows=merged.added_rows,
+        expected_prev=current - 1 if merged.added_rows == 0 else current,
+    )
 
 
 def main(
@@ -273,18 +309,28 @@ def main(
 
         try:
             current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-            carried = carry_forward_available_at(
-                lake_root, market, timeframe, args.date, rows, current
+            snapshot = snapshot_for_commit(
+                lake_root, market, timeframe, args.date, rows, revisions, current
             )
+        except BarConflictError as exc:
+            # 이미 커밋된 봉을 다른 값으로 덮으려는 시도. 누적 커밋은 새 바이트라 lake 의
+            # 재시도 검증에 걸리지 않으므로 여기서 막지 않으면 조용한 덮어쓰기가 된다.
+            return finish(exit_code=EXIT_LAKE, error=f"커밋된 세대와 충돌: {exc}", **common)
+        except ValueError as exc:  # 행 계약 위반 = 정규화 결함
+            return finish(exit_code=EXIT_PROVIDER, error=f"행 계약 위반: {exc}", **common)
+        except RuntimeError as exc:  # LakeError
+            return finish(exit_code=EXIT_LAKE, error=f"lake 거부: {exc}", **common)
+
+        try:
             summary = stockcore.lake_commit_bars(
                 str(lake_root),
                 market,
                 timeframe,
                 args.date,
-                rows,
+                snapshot.rows,
                 writer_id=args.writer_id,
-                source_revisions=revisions,
-                expected_prev=_expected_prev(current),
+                source_revisions=snapshot.source_revisions,
+                expected_prev=snapshot.expected_prev,
             )
         except ValueError as exc:  # 행 계약 위반 = 정규화 결함
             return finish(exit_code=EXIT_PROVIDER, error=f"행 계약 위반: {exc}", **common)
@@ -294,7 +340,7 @@ def main(
             exit_code=EXIT_OK,
             generation=int(summary["generation"]),
             committed=True,
-            carried_pit_rows=carried,
+            carried_pit_rows=snapshot.carried_pit_rows,
             **common,
         )
     finally:

@@ -11,6 +11,8 @@ PASS 를 보고한다). 빌드 = `cd rust/stock-py && maturin develop --release`
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,10 +27,14 @@ except ImportError as exc:  # pragma: no cover - 미설치는 통과가 아니�
         pytrace=False,
     )
 
+#: 계약 정본. `lake.layout` 항목의 기간 표를 runtime 과 대조한다.
+_ABI_PATH = Path(__file__).resolve().parents[2] / "strategies" / "schema" / "semantic_abi.v1.json"
+
 MARKET = "KR"
 TF = "D1"
 DATE = "2026-09-19"
-PARTITION = f"market={MARKET}/tf={TF}/date={DATE}"
+#: `D1` 파티션은 거래일이 아니라 **한 달**이다(`stock_domain::lake::bars_period`).
+PARTITION = f"market={MARKET}/tf={TF}/period=2026-09"
 WRITER = "test.lake_bindings"
 REVISIONS = ["krx_openapi:2026-09-19:sto/stk_bydd_trd:deadbeef"]
 #: 2026-09-19 09:00 KST = 20,715일 × 86,400초 × 1e9 (KST 09:00 = 같은 날 00:00 UTC).
@@ -88,6 +94,8 @@ def test_commit_read_round_trip_is_identical(tmp_path, rows) -> None:
     outcome = stockcore.lake_read_bars(str(tmp_path), MARKET, TF, DATE)
     assert outcome["generation"] == 1
     assert outcome["quarantined"] == []
+    # 기간 파티션은 여러 실행이 한 세대에 누적되므로 다음 커밋이 계보를 이어받아야 한다.
+    assert outcome["source_revisions"] == REVISIONS
     # 열 집합·값·None 이 그대로 돌아온다. turnover 없음은 0 이 아니라 None 이다.
     by_symbol = {row["instrument_id"]: row for row in outcome["rows"]}
     assert set(by_symbol) == {"005930", "000660", "035720"}
@@ -271,3 +279,59 @@ def test_bucketed_commit_round_trip(tmp_path) -> None:
     assert outcome["rows"] == single
     with pytest.raises(ValueError, match="bucket_of"):
         stockcore.lake_read_bars(str(tmp_path), MARKET, "M5", DATE, buckets=16)
+
+
+# ── 기간 파티션 (S8 E-5a) ───────────────────────────────────────────────────
+
+
+def test_partition_period_matches_the_semantic_abi_table() -> None:
+    """`lake.layout` 의 tf 별 기간 표 ↔ runtime 출력 (8 tf 전수).
+
+    `test_stockcore_conformance.py::test_lake_partition_matches_schema` 는 단일 예시만 본다.
+    기간 grain 은 tf 마다 다르므로 전수 대조가 아니면 한 tf 가 조용히 어긋날 수 있다.
+    """
+    abi = json.loads(_ABI_PATH.read_text(encoding="utf-8"))
+    spec = next(item for item in abi["items"] if item["id"] == "lake.layout")["partition"]
+
+    table = spec["period_by_timeframe"]
+    assert set(table) == set(stockcore.enum_values("timeframe.enum")), (
+        "기간 표는 Timeframe 전수를 덮어야 한다 — 빠진 tf 는 기본값으로 떨어진다"
+    )
+    for tf, declared in table.items():
+        period = stockcore.bars_period(tf, "2026-09-19")
+        assert period["grain"] == declared["grain"], tf
+        # 스키마는 모양(`period=YYYY-MM`)을, runtime 은 값(`period=2026-09`)을 말한다.
+        assert period["segment"].split("=")[0] == declared["segment"].split("=")[0], tf
+        assert len(period["segment"]) == len(declared["segment"]), tf
+        assert stockcore.bars_partition("KR", tf, "2026-09-19").endswith(period["segment"]), tf
+
+    for example in spec["examples"]:
+        got = stockcore.bars_partition(example["market"], example["tf"], example["date_iso"])
+        assert got == example["bars"], example
+        prefix = example["bars_bucketed_prefix"]
+        if prefix is None:
+            with pytest.raises(ValueError, match="buckets"):
+                stockcore.bars_partition_bucketed(
+                    example["market"], example["tf"], example["date_iso"], "005930", 16
+                )
+        else:
+            bucketed = stockcore.bars_partition_bucketed(
+                example["market"], example["tf"], example["date_iso"], "005930", 16
+            )
+            assert bucketed.startswith(prefix), example
+
+
+def test_every_day_of_a_month_commits_to_the_same_d1_partition(tmp_path) -> None:
+    # 같은 달의 다른 거래일을 주면 파티션은 같고, 세대는 스냅샷이므로 두 번째 커밋은 첫 행을
+    # 함께 실어야 한다(그 책임은 호출자 = ingest job 에 있다 — 여기서는 좌표만 확인한다).
+    first = [bar("005930")]
+    summary = stockcore.lake_commit_bars(
+        str(tmp_path), MARKET, TF, "2026-09-01", first,
+        writer_id=WRITER, source_revisions=REVISIONS, expected_prev=0,
+    )
+    assert summary["partition"] == PARTITION
+    for day in ("2026-09-15", "2026-09-30"):
+        assert stockcore.lake_read_bars(str(tmp_path), MARKET, TF, day)["rows"] == first
+    # 다음 달은 다른 파티션이라 아직 아무것도 커밋되지 않았다.
+    with pytest.raises(RuntimeError, match="has no committed generation"):
+        stockcore.lake_read_bars(str(tmp_path), MARKET, TF, "2026-10-01")

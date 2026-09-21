@@ -452,7 +452,11 @@ fn rows_of_batch(py: Python<'_>, batch: &RecordBatch, out: &Bound<'_, PyList>) -
     Ok(())
 }
 
-fn read_outcome_dict(py: Python<'_>, outcome: &ReadOutcome) -> PyResult<Py<PyDict>> {
+fn read_outcome_dict(
+    py: Python<'_>,
+    outcome: &ReadOutcome,
+    source_revisions: &[String],
+) -> PyResult<Py<PyDict>> {
     let rows = PyList::empty(py);
     for batch in &outcome.batches {
         rows_of_batch(py, batch, &rows)?;
@@ -468,6 +472,7 @@ fn read_outcome_dict(py: Python<'_>, outcome: &ReadOutcome) -> PyResult<Py<PyDic
     out.set_item("generation", outcome.generation)?;
     out.set_item("rows", rows)?;
     out.set_item("quarantined", quarantined)?;
+    out.set_item("source_revisions", source_revisions.to_vec())?;
     Ok(out.unbind())
 }
 
@@ -613,8 +618,14 @@ fn lake_commit_bars(
 
 /// 커밋된 generation 의 bars 행을 읽는다.
 ///
-/// 반환 = `{"generation", "rows", "quarantined"}`. 신뢰할 수 없는 파일은 **건너뛰는 것이 아니라**
-/// `quarantined` 에 경로·사유로 올라온다 — 짧아진 파티션을 온전한 것으로 읽으면 안 된다.
+/// 반환 = `{"generation", "rows", "quarantined", "source_revisions"}`. 신뢰할 수 없는 파일은
+/// **건너뛰는 것이 아니라** `quarantined` 에 경로·사유로 올라온다 — 짧아진 파티션을 온전한 것으로
+/// 읽으면 안 된다.
+///
+/// `source_revisions` = 그 generation 의 manifest 가 기록한 상류 계보다. 기간 파티션(D1 = 월)은
+/// 여러 날의 수집을 한 세대에 누적하므로, 다음 커밋이 이 계보를 **합집합**으로 이어받지 않으면
+/// 세대 안의 행 일부가 출처 없는 행이 되고 lake 의 재시도 검증도 `RetryProvenanceMismatch` 로
+/// 갈라진다.
 ///
 /// `buckets` 를 주면 `bucket_of`(instrument_id)도 줘야 한다: "이 종목이 들어 있는 버킷 파티션"이
 /// 읽기의 좌표다. 버킷 번호 표기를 호출자가 조립하면 layout 규칙이 두 곳으로 갈라진다.
@@ -647,15 +658,25 @@ fn lake_read_bars(
     };
     let partition = partition_of(market_id, timeframe, date_iso, buckets, instrument_id)?;
     let root = Path::new(root);
-    let outcome = py
-        .detach(|| stock_lake::read_partition(root, DATASET, &partition, verify))
+    let (outcome, revisions) = py
+        .detach(|| {
+            let outcome = stock_lake::read_partition(root, DATASET, &partition, verify)?;
+            let manifest = stock_lake::reader::read_manifest_at(
+                root,
+                DATASET,
+                &partition,
+                outcome.generation,
+            )?;
+            let revisions = manifest.source_revisions().to_vec();
+            Ok::<_, LakeError>((outcome, revisions))
+        })
         .map_err(lake_err)?;
-    read_outcome_dict(py, &outcome)
+    read_outcome_dict(py, &outcome, &revisions)
 }
 
 /// 파티션에 커밋된 generation. 아직 아무것도 커밋되지 않았으면 `None`.
 ///
-/// `partition` 은 dataset 아래 상대 경로(`market=KR/tf=D1/date=2026-09-19`)다 —
+/// `partition` 은 dataset 아래 상대 경로(`market=KR/tf=D1/period=2026-09`)다 —
 /// `bars_partition()` 이 주는 domain 경로가 아니다.
 #[pyfunction]
 fn lake_current_generation(

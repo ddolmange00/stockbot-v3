@@ -466,16 +466,29 @@ fn partition_paths_are_bound_to_the_domain_layout() {
     use stock_domain::arrow_schema::Timeframe;
     use stock_domain::market::MarketId;
 
-    let domain = stock_domain::lake::bars_partition(MarketId::Kr, Timeframe::D1, "2026-09-20")
+    // The period segment is `date=` for an intraday grain and `period=` for a
+    // month or a year. This crate never parses either: both have to survive
+    // `check_relative` and come back as the partition below the dataset.
+    let intraday = stock_domain::lake::bars_partition(MarketId::Kr, Timeframe::M5, "2026-09-20")
         .expect("domain partition");
     assert_eq!(
-        domain,
-        "lake/canonical/bars/market=KR/tf=D1/date=2026-09-20"
+        intraday,
+        "lake/canonical/bars/market=KR/tf=M5/date=2026-09-20"
     );
     assert_eq!(
-        layout::from_domain_partition("bars", &domain).expect("strip the lake root"),
-        PARTITION
+        layout::from_domain_partition("bars", &intraday).expect("strip the lake root"),
+        "market=KR/tf=M5/date=2026-09-20"
     );
+
+    let domain = stock_domain::lake::bars_partition(MarketId::Kr, Timeframe::D1, "2026-09-20")
+        .expect("domain partition");
+    assert_eq!(domain, "lake/canonical/bars/market=KR/tf=D1/period=2026-09");
+    assert_eq!(
+        layout::from_domain_partition("bars", &domain).expect("strip the lake root"),
+        "market=KR/tf=D1/period=2026-09"
+    );
+    layout::check_relative("partition", "market=KR/tf=W1/period=2026")
+        .expect("a year period is a partition name like any other");
     assert!(
         layout::from_domain_partition("features", &domain).is_err(),
         "the dataset has to match the path"

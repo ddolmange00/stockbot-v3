@@ -106,8 +106,10 @@ pub fn partition_dir(root: &Path, dataset: &str, partition: &str) -> Result<Path
 /// takes.
 ///
 /// `stock_domain::lake::bars_partition` returns the whole path from the `data/`
-/// root — `lake/canonical/bars/market=KR/tf=D1/date=2026-09-20` — because that
-/// is the layout SSOT. This crate takes the lake root and the dataset as
+/// root — `lake/canonical/bars/market=KR/tf=D1/period=2026-09` — because that
+/// is the layout SSOT. The last segment is `date=` or `period=` depending on the
+/// timeframe's grain, and this crate treats either as an opaque name. This crate
+/// takes the lake root and the dataset as
 /// separate arguments, so the domain path has to give up its first three
 /// segments. Doing that by hand at every call site is how a partition ends up
 /// nested one level deeper than its manifest says.
@@ -575,7 +577,8 @@ pub fn check_name(field: &str, value: &str) -> Result<(), LakeError> {
     Ok(())
 }
 
-/// A relative multi-segment path such as `market=KR/tf=D1/date=2026-09-20`.
+/// A relative multi-segment path such as `market=KR/tf=M5/date=2026-09-20` or
+/// `market=KR/tf=D1/period=2026-09`.
 ///
 /// Refuses the names this crate owns (`_tmp`, `_manifests`, `_quarantine`,
 /// `_lock`, `CURRENT`, `gen-*`) and a leading `lake` segment, which means the

@@ -9,7 +9,8 @@
 * `--dry-run` = fetch·normalize 만, lake 디렉터리 자체가 생기지 않는다
 * API 키 env 부재 = 종료코드 2, 키 값은 어디에도 남지 않는다
 * 재실행 = generation 불변(첫 관측 `pit_available_at_ns` 유지)
-* provider 오류 = 2 · lake 거부 = 3
+* 같은 달 다음 거래일 = 같은 파티션의 다음 generation, 앞선 날 행 불변(누적 스냅샷)
+* provider 오류 = 2 · lake 거부·커밋된 봉과 충돌 = 3
 """
 
 from __future__ import annotations
@@ -34,8 +35,16 @@ DATE = "2026-09-19"
 BAS_DD = "20260919"
 API_KEY_ENV = "KRX_OPENAPI_KEY_TEST"
 API_KEY = "not-a-real-key"
-PARTITION = f"market=KR/tf=D1/date={DATE}"
+#: `D1` 파티션은 거래일이 아니라 한 달이다 — 2026-09-19 는 `period=2026-09` 에 들어간다.
+PARTITION = "market=KR/tf=D1/period=2026-09"
 EXPECTED_TS_NS = 20_715 * 86_400 * 1_000_000_000
+#: 같은 달의 앞선 거래일 — 같은 파티션에 누적된다.
+DATE_18 = "2026-09-18"
+BAS_DD_18 = "20260918"
+TS_NS_18 = 20_714 * 86_400 * 1_000_000_000
+#: 다음 달 — 다른 파티션이다.
+DATE_10 = "2026-10-01"
+BAS_DD_10 = "20261001"
 
 KOSPI_PATH = "/svc/apis/sto/stk_bydd_trd"
 KOSDAQ_PATH = "/svc/apis/sto/ksq_bydd_trd"
@@ -62,6 +71,14 @@ DEFAULT_BOARDS: dict[str, list[dict[str, str]]] = {
     KOSPI_PATH: [krx_row("005930"), krx_row("000660")],
     KOSDAQ_PATH: [krx_row("035720", MKT_NM="KOSDAQ")],
 }
+
+
+def boards_for(bas_dd: str) -> dict[str, list[dict[str, str]]]:
+    """같은 종목 구성의 다른 거래일 응답. provider 가 `BAS_DD` 와 `--date` 일치를 강제한다."""
+    return {
+        KOSPI_PATH: [krx_row("005930", BAS_DD=bas_dd), krx_row("000660", BAS_DD=bas_dd)],
+        KOSDAQ_PATH: [krx_row("035720", MKT_NM="KOSDAQ", BAS_DD=bas_dd)],
+    }
 
 
 class Clock:
@@ -95,14 +112,14 @@ def client_for(
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-def argv(lake_root: Path, *extra: str) -> list[str]:
+def argv(lake_root: Path, *extra: str, date: str = DATE) -> list[str]:
     return [
         "--provider",
         "krx",
         "--market",
         "KR",
         "--date",
-        DATE,
+        date,
         "--lake-root",
         str(lake_root),
         "--api-key-env",
@@ -309,4 +326,72 @@ def test_changed_content_for_the_same_date_is_refused_as_a_lake_error(lake_root)
     assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
     rows = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)["rows"]
     assert {row["close"] for row in rows} == {71_500}
-    assert manifests(lake_root)[-1]["exit_code"] == EXIT_LAKE
+    latest = manifests(lake_root)[-1]
+    assert latest["exit_code"] == EXIT_LAKE
+    # 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지 않는다 — 거부 지점은 병합이고,
+    # 메시지가 어떤 열이 어떻게 달라졌는지 말한다.
+    assert "커밋된 세대와 충돌" in latest["error"]
+    assert "close" in latest["error"]
+    assert "71600" in latest["error"] or "71_600" in latest["error"]
+
+
+# ── 기간 파티션 누적 (S8 E-5a) ──────────────────────────────────────────────
+
+
+def test_a_second_trading_day_of_the_month_accumulates_into_the_next_generation(
+    lake_root,
+) -> None:
+    """`D1` 파티션 = 한 달. 둘째 날 수집이 첫째 날 행을 지우면 안 된다."""
+    clock = Clock()
+    with client_for(boards_for(BAS_DD_18)) as client:
+        assert main(argv(lake_root, date=DATE_18), client=client, now_ns=clock) == EXIT_OK
+    day_one = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE_18)
+    assert day_one["generation"] == 1
+    assert len(day_one["rows"]) == 3
+
+    with client_for() as client:
+        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_OK
+
+    # 같은 파티션, 다음 세대, 두 날의 행이 모두 있다.
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 2
+    both = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
+    assert both["generation"] == 2
+    assert len(both["rows"]) == 6
+    assert sorted({row["ts_ns"] for row in both["rows"]}) == [TS_NS_18, EXPECTED_TS_NS]
+    # 첫째 날 행은 글자 하나 바뀌지 않았다 — PIT 포함.
+    by_key = {(row["instrument_id"], row["ts_ns"]): row for row in both["rows"]}
+    for row in day_one["rows"]:
+        assert by_key[(row["instrument_id"], row["ts_ns"])] == row
+    # 계보는 합집합이다: 세대 안의 행이 두 실행에서 왔으므로 출처도 둘 다 남는다.
+    assert set(day_one["source_revisions"]) < set(both["source_revisions"])
+    assert len(both["source_revisions"]) == 4
+
+    manifest = manifests(lake_root)[-1]
+    assert manifest["partition"] == PARTITION
+    assert manifest["generation"] == 2
+    assert manifest["rows"] == 3, "manifest rows = 이번 실행이 수집한 행"
+    assert manifest["carried_pit_rows"] == 0
+
+    # 누적 뒤에 첫째 날을 다시 돌려도 세대는 움직이지 않는다(계보 합집합이 있어야 성립한다).
+    # manifest 는 job_id 정렬이라 `[-1]` 이 마지막 실행이 아니다 — 새로 생긴 것을 고른다.
+    before = {m["job_id"] for m in manifests(lake_root)}
+    with client_for(boards_for(BAS_DD_18)) as client:
+        assert main(argv(lake_root, date=DATE_18), client=client, now_ns=clock) == EXIT_OK
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 2
+    (rerun,) = [m for m in manifests(lake_root) if m["job_id"] not in before]
+    assert rerun["generation"] == 2, "새 행이 없으면 세대는 늘지 않는다"
+    assert rerun["carried_pit_rows"] == 3
+    assert len(stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)["rows"]) == 6
+
+
+def test_a_new_month_starts_a_new_partition(lake_root) -> None:
+    clock = Clock()
+    with client_for() as client:
+        assert main(argv(lake_root), client=client, now_ns=clock) == EXIT_OK
+    with client_for(boards_for(BAS_DD_10)) as client:
+        assert main(argv(lake_root, date=DATE_10), client=client, now_ns=clock) == EXIT_OK
+
+    october = "market=KR/tf=D1/period=2026-10"
+    assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) == 1
+    assert stockcore.lake_current_generation(str(lake_root), "bars", october) == 1
+    assert len(stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE_10)["rows"]) == 3

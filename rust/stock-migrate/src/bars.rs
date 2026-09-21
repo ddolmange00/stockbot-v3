@@ -19,6 +19,14 @@
 //! then converted back and compared: a value that does not round-trip is a
 //! `SKIPPED` file. Nothing is rounded into the contract.
 //!
+//! # Partitions
+//!
+//! One `D1` partition is one **month** — `stock_domain::lake::bars_period`
+//! decides the grain and this crate never truncates a date itself. Rows of every
+//! instrument and every trading date of that month go into a single generation,
+//! so the converter groups by `(market, period)` and the report names the period
+//! plus the number of dates in it.
+//!
 //! # Idempotency
 //!
 //! One partition is one `commit_partition` call. On a re-run the converter reads
@@ -51,9 +59,14 @@ use stock_lake::{layout, schema};
 use crate::error::MigrateError;
 
 /// Contract name of the report document.
-pub const REPORT_SCHEMA: &str = "bars_migration_report.v1";
+///
+/// v2: one partition is one **month** (`stock_domain::lake::bars_period`), so
+/// `partitions[].date` became `period` + `dates`. A reader that expects v1's
+/// one-date-per-partition shape has to be told, not left to misread `period` as
+/// a truncated date.
+pub const REPORT_SCHEMA: &str = "bars_migration_report.v2";
 /// File name [`write_report`] writes.
-pub const REPORT_FILE: &str = "bars_migration_report.v1.json";
+pub const REPORT_FILE: &str = "bars_migration_report.v2.json";
 /// Lake dataset written.
 pub const DATASET: &str = "bars";
 /// Directory of the legacy daily chart cache, relative to the observe root.
@@ -195,12 +208,16 @@ pub struct FileReport {
 /// One partition in the report.
 #[derive(Clone, Debug, Serialize)]
 pub struct PartitionReport {
-    /// Partition below the dataset, e.g. `market=KR/tf=D1/date=2026-09-18`.
+    /// Partition below the dataset, e.g. `market=KR/tf=D1/period=2026-09`.
     pub partition: String,
     /// Market code.
     pub market: String,
-    /// Trading date.
-    pub date: String,
+    /// Period the partition owns, `YYYY-MM` for `D1`.
+    pub period: String,
+    /// Distinct trading dates inside it. A `D1` partition is a month, so one
+    /// partition carries many dates and the count is the only place the report
+    /// still says how many.
+    pub dates: u64,
     /// Rows built for it.
     pub rows: u64,
     /// Distinct instruments in it.
@@ -311,12 +328,21 @@ struct BarRow {
 
 /// Rows accumulating for one partition.
 ///
-/// Keyed on the market **code** rather than on [`MarketId`]: the domain enum is
-/// deliberately not `Ord` (its variants have no ranking), and a `BTreeMap` is
-/// what keeps the partition order — and therefore the report — deterministic.
+/// Keyed on the market **code** and the period label rather than on [`MarketId`]
+/// and a date: the domain enum is deliberately not `Ord` (its variants have no
+/// ranking), and a `BTreeMap` is what keeps the partition order — and therefore
+/// the report — deterministic. `YYYY-MM` sorts chronologically as a string.
 struct PartitionBuild {
     market: MarketId,
-    date: NaiveDate,
+    /// `2026-09`, from [`stock_domain::lake::bars_period`].
+    period: String,
+    /// Any trading date of the period. Every date of one period maps to the
+    /// same partition, so the path does not depend on which one this is; it is
+    /// kept so the path is still built by `bars_partition` rather than
+    /// assembled from the label here.
+    anchor_date: NaiveDate,
+    /// Every distinct trading date that landed in this period, for the report.
+    dates: BTreeSet<NaiveDate>,
     rows: Vec<BarRow>,
     source_revisions: BTreeSet<String>,
 }
@@ -345,24 +371,33 @@ pub fn run(options: &BarsOptions) -> Result<BarsReport, MigrateError> {
     }
 
     let mut file_reports = Vec::with_capacity(files.len());
-    let mut partitions: BTreeMap<(&'static str, NaiveDate), PartitionBuild> = BTreeMap::new();
+    let mut partitions: BTreeMap<(&'static str, String), PartitionBuild> = BTreeMap::new();
     let mut claimed: BTreeMap<(&'static str, String), String> = BTreeMap::new();
 
     for (rel_path, path) in &files {
         match convert_file(path, rel_path, options, &mut claimed) {
             Ok(converted) => {
                 for row in converted.rows {
+                    // The period, not the date, is the partition. `bars_period`
+                    // is the only truncation authority — a `&date[..7]` here
+                    // would be a second one.
+                    let period =
+                        stock_domain::lake::bars_period(Timeframe::D1, &row.date.to_string())?
+                            .label;
                     let entry = partitions
-                        .entry((row.market.code(), row.date))
+                        .entry((row.market.code(), period.clone()))
                         .or_insert_with(|| PartitionBuild {
                             market: row.market,
-                            date: row.date,
+                            period,
+                            anchor_date: row.date,
+                            dates: BTreeSet::new(),
                             rows: Vec::new(),
                             source_revisions: BTreeSet::new(),
                         });
                     entry
                         .source_revisions
                         .insert(converted.source_revision.clone());
+                    entry.dates.insert(row.date);
                     entry.rows.push(row);
                 }
                 file_reports.push(converted.report);
@@ -747,8 +782,10 @@ fn commit_one(
     options: &BarsOptions,
 ) -> Result<PartitionReport, MigrateError> {
     let market = build.market;
-    let date_iso = build.date.to_string();
-    let domain_path = stock_domain::lake::bars_partition(market, Timeframe::D1, &date_iso)?;
+    // Every date of the period yields the same partition, so the anchor date is
+    // enough and `bars_partition` stays the only place the path is spelled.
+    let domain_path =
+        stock_domain::lake::bars_partition(market, Timeframe::D1, &build.anchor_date.to_string())?;
     let partition = layout::from_domain_partition(DATASET, &domain_path)?;
     let source_revisions: Vec<String> = build.source_revisions.iter().cloned().collect();
     let instruments = build
@@ -760,7 +797,8 @@ fn commit_one(
     let mut report = PartitionReport {
         partition: partition.clone(),
         market: market.code().to_string(),
-        date: date_iso,
+        period: build.period.clone(),
+        dates: build.dates.len() as u64,
         rows: build.rows.len() as u64,
         instruments,
         source_revisions: source_revisions.clone(),
